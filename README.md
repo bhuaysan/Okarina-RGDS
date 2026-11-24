@@ -17,7 +17,7 @@ decompilation project is used as a source (`AGENTS.md` §0).
 | --- | --- |
 | **Phase** | P0 tooling **done** · P0.5 payload **BLOCKED** · P1–P6 blocked behind it |
 | **Blocker** | the dump's `.code` is not ARM code — `PLAN.md` §2.1, risk R10 |
-| **Commits** | 9 · ROM never in git history · guard green · `sh tests/run.sh` 18/18 |
+| **History** | `main` only · ROM never in git history · guard green · `sh tests/run.sh` 18/18 |
 
 The tooling works end to end on a real dump: container verification, ExeFS
 extraction, an ELF32 ARM image REA/Ghidra can open, and an ELF-independent test
@@ -34,7 +34,7 @@ decrypted dump (`.cci` or `.3ds`).
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build
 
-sh tests/run.sh                    # 12 checks, synthetic fixtures, no ROM needed
+sh tests/run.sh                    # 18 checks, synthetic fixtures, no ROM needed
 sh tools/guard-repo.sh             # fails if ROM/derived artifacts reach git
 
 ROM="Legend of Zelda, …(Rev 1).cci"
