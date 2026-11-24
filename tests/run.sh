@@ -144,7 +144,36 @@ else
   echo "FAIL: romfs path inventory missing a known nested file"; fail=1
 fi
 
-# Assumption ledger: structural check so it cannot rot into decoration.
+# CI wiring: the workflow must call the one preflight script and may only name
+# scripts that exist. An earlier ci.yml named romtool/tests/run.sh and
+# tests/isa/run.sh behind `if [ -f ... ]` guards; neither ever existed, so the
+# job passed while testing nothing.
+if python3 -c '
+import pathlib, re
+raw = pathlib.Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
+wf = "\n".join(l.split("#", 1)[0] for l in raw.splitlines())  # live YAML only
+named = set(re.findall(r"[A-Za-z0-9_./-]*(?:tools|tests|romtool)/[A-Za-z0-9_./-]+\.(?:sh|py)", wf))
+missing = sorted(p for p in named if not pathlib.Path(p).exists())
+assert not missing, f"ci.yml names scripts that do not exist: {missing}"
+assert "tools/preflight.sh" in named, "ci.yml does not call tools/preflight.sh"
+assert "if [ -f" not in wf, "ci.yml still guards steps with `if [ -f`, which hides a missing script"
+print(f"{len(named)} script(s) named, all present")
+'; then
+  echo "ok:   CI calls preflight and names only existing scripts"
+else
+  echo "FAIL: CI wiring (.github/workflows/ci.yml)"; fail=1
+fi
+
+if grep -q "tests/run.sh" tools/preflight.sh &&
+   grep -q "guard-repo.sh" tools/preflight.sh &&
+   grep -q "rea-vibe-config.py --check" tools/preflight.sh &&
+   grep -q "cmake --build" tools/preflight.sh; then
+  echo "ok:   preflight runs build plus all three gates"
+else
+  echo "FAIL: tools/preflight.sh lost one of the gates"; fail=1
+fi
+
+# # Assumption ledger: structural check so it cannot rot into decoration.
 if python3 -c '
 import re, sys
 txt = open("docs/assumptions.md", encoding="utf-8").read()

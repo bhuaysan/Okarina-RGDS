@@ -34,8 +34,8 @@ decrypted dump (`.cci` or `.3ds`).
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build
 
-sh tests/run.sh                    # 37 checks, synthetic fixtures, no ROM needed
-sh tools/guard-repo.sh             # fails if ROM/derived artifacts reach git
+sh tools/preflight.sh              # local CI: build + 38 checks + guard + config drift
+sh tools/install-hooks.sh          # optional: run preflight on push, guard+tests on commit
 
 ROM="Legend of Zelda, …(Rev 1).cci"
 ./build/romtool verif   "$ROM"                       # container + hash verification
@@ -48,6 +48,17 @@ ROM="Legend of Zelda, …(Rev 1).cci"
 ```
 
 Everything ROM-derived lands in `build/` and stays out of git by design.
+
+### Checking your work
+
+`tools/preflight.sh` is the single definition of "green": it builds `romtool`,
+runs `tests/run.sh` (38 checks, synthetic fixtures only — **no ROM needed**),
+`tools/guard-repo.sh`, and the REA config drift check. It asserts each gate's
+verdict line as well as its exit code, because a check that exits 0 without
+printing anything is its own failure class. `.github/workflows/ci.yml` calls the
+same script (`ci/gate`), so CI is a backstop rather than a second, weaker copy —
+and on a private repo, whose Actions minutes are metered, the local run is the
+one that matters.
 
 ## Where to read next
 
