@@ -233,9 +233,27 @@ and assuming it mis-locates the end of the container. In this dump:
 | IVFC hash tree after the level-3 area | 3 709 968 B | level-2 array 3 670 432 B, level-1 array 28 704 B, 3 680 B spare |
 
 The level-3 area ends exactly where the last file ends; the hash tree lives
-*beyond* it. `romtool verif` still reports the RomFS merkle chain as
-`NOT verified` — the falsification pass verified it by hand (see
-`docs/reviews/002-romfs-fst.md`), and closing that gap is queue item 6.
+*beyond* it.
+
+**The hash tree verifies.** `romtool verif` walks all three levels and reports
+`RomFS merkle chain  114701 + 897 + 8 hashes, all match` in about 1.7 s on the
+451 MiB payload, so "this is the user's own dump, byte for byte" is now a command
+rather than a claim. The layout it uses, all three determined by verification
+rather than by the field names:
+
+```
+master hash array      at 0x60, one sha256 per level-1 block
+level 3 data           at 0x1000, size = IVFC +0x44
+level 1 array          at align(0x1000 + level 3 size)
+level 2 array          at align(level 1 array offset + level 1 size)
+block size             1 << IVFC +0x4C (0x1000 here), same for all three levels
+hashing                each block zero-padded to the full block size, tail included
+```
+
+That last line is the one that costs an afternoon: the final short block of each
+level is hashed *padded to 4096 bytes*, not truncated to its real length. With
+truncation every level reports exactly one mismatch — its last block — which
+looks like corruption rather than a padding mistake.
 
 The real tree (50 directories, walked — the previous "124 subdirectories,
 10 files" was a heuristic artifact of the name scan, not a measurement):

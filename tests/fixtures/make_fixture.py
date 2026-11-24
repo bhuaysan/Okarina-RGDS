@@ -56,7 +56,7 @@ def _pad4(b):
     return b + b"\0" * (-len(b) % NODE_ALIGN)
 
 
-def build_romfs(tamper_extent=False, tamper_cycle=False):
+def build_romfs(tamper_extent=False, tamper_cycle=False, tamper_merkle=False):
     """A minimal but structurally real RomFS: IVFC header, 4 sequential Level-3
     tables, offset-linked directory/file nodes, then the file data.
 
@@ -149,20 +149,43 @@ def build_romfs(tamper_extent=False, tamper_cycle=False):
     body += data
     del body_len
 
+    # The IVFC hash tree: one 4096-byte block at each level, so the chain is
+    # master -> level1 -> level2 -> level3 with one hash per level. Blocks are
+    # hashed zero-padded to the full block size, as the real container does.
+    block = 0x1000
+
+    def padded(b):
+        return b + b"\0" * (-len(b) % block)
+
+    l2_hash = hashlib.sha256(padded(body)).digest()      # hashes level-3 data
+    l1_hash = hashlib.sha256(padded(l2_hash)).digest()   # hashes the level-2 array
+    master = hashlib.sha256(padded(l1_hash)).digest()    # hashes the level-1 array
+    if tamper_merkle:
+        l2_hash = bytes(32)                              # level 1 -> level 2 breaks
+
     romfs = bytearray(0x1000)
     romfs[0:4] = b"IVFC"
     struct.pack_into("<I", romfs, 0x04, 0x00010000)
-    struct.pack_into("<I", romfs, 0x08, 0x100)
+    struct.pack_into("<I", romfs, 0x08, len(master))     # master hash array size
+    struct.pack_into("<Q", romfs, 0x0C, 0)               # level 1 logical offset
+    struct.pack_into("<Q", romfs, 0x14, len(l1_hash))    # level 1 array size
+    struct.pack_into("<I", romfs, 0x1C, 12)              # block size, log2
+    struct.pack_into("<Q", romfs, 0x24, 0x8000)          # level 2 logical offset
+    struct.pack_into("<Q", romfs, 0x2C, len(l2_hash))    # level 2 array size
+    struct.pack_into("<I", romfs, 0x34, 12)
     struct.pack_into("<Q", romfs, 0x3C, 0x1000)          # level 3 logical offset
     struct.pack_into("<Q", romfs, 0x44, len(body))       # level 3 logical size
-    struct.pack_into("<I", romfs, 0x4C, 12)              # block size, log2
-    romfs += body
+    struct.pack_into("<I", romfs, 0x4C, 12)
+    romfs[0x60:0x60 + len(master)] = master
+    romfs += padded(body)                                # level 3 at 0x1000
+    romfs += l1_hash + b"\0" * (block - 32)              # level 1 array
+    romfs += l2_hash + b"\0" * (block - 32)              # level 2 array
     return bytes(romfs).ljust(-(-len(romfs) // UNIT) * UNIT, b"\0")
 
 
 def build(tamper_exheader=False, tamper_exefs=False, tamper_superblock=False,
           tamper_code_hash=False, tamper_romfs_extent=False,
-          tamper_romfs_cycle=False, code_kind="arm"):
+          tamper_romfs_cycle=False, tamper_merkle=False, code_kind="arm"):
     # --- ExeFS: a fake ".code" plus banner and logo --------------------------
     code = arm_like_code() if code_kind == "arm" else noise_code(0x1200)
     files = [
@@ -186,7 +209,7 @@ def build(tamper_exheader=False, tamper_exefs=False, tamper_superblock=False,
     exefs = exefs.ljust(-(-len(exefs) // UNIT) * UNIT, b"\0")
 
     # --- RomFS: a real (tiny) FST, so romtool tree/get are testable ----------
-    romfs = build_romfs(tamper_romfs_extent, tamper_romfs_cycle)
+    romfs = build_romfs(tamper_romfs_extent, tamper_romfs_cycle, tamper_merkle)
 
     # --- ExHeader: 0x400 bytes whose sha256 goes into the NCCH header -------
     # Code Set Info: three {address, page count, size} segment triples, chained
@@ -258,12 +281,13 @@ def main():
     ap.add_argument("--tamper-code-hash", action="store_true")
     ap.add_argument("--tamper-romfs-extent", action="store_true")
     ap.add_argument("--tamper-romfs-cycle", action="store_true")
+    ap.add_argument("--tamper-merkle", action="store_true")
     ap.add_argument("--code-noise", action="store_true",
                     help="write a .code that is not ARM code (payload gate FAIL)")
     a = ap.parse_args()
     data = build(a.tamper_exheader, a.tamper_exefs, a.tamper_superblock,
                  a.tamper_code_hash, a.tamper_romfs_extent, a.tamper_romfs_cycle,
-                 "noise" if a.code_noise else "arm")
+                 a.tamper_merkle, "noise" if a.code_noise else "arm")
     with open(a.out, "wb") as f:
         f.write(data)
     print(f"wrote {a.out} ({len(data)} B)")

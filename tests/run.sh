@@ -18,6 +18,7 @@ python3 tests/fixtures/make_fixture.py "$FIX/bad-payload.cci" --code-noise >/dev
 python3 tests/fixtures/make_fixture.py "$FIX/bad-codehash.cci" --tamper-code-hash >/dev/null
 python3 tests/fixtures/make_fixture.py "$FIX/bad-romfs-extent.cci" --tamper-romfs-extent >/dev/null
 python3 tests/fixtures/make_fixture.py "$FIX/bad-romfs-cycle.cci" --tamper-romfs-cycle >/dev/null
+python3 tests/fixtures/make_fixture.py "$FIX/bad-merkle.cci" --tamper-merkle >/dev/null
 
 fail=0
 expect() { # expect <exit-code> <label> <cmd...>
@@ -49,6 +50,14 @@ case "$LAST_OUT" in
     echo "ok:   verif authenticates both superblocks" ;;
   *) echo "FAIL: verif did not verify the ExeFS/RomFS superblocks"; fail=1 ;;
 esac
+
+# The RomFS IVFC hash tree: the whole 451 MiB payload is only "the user's dump" if
+# Nintendo's own chain verifies, so verif must report it, not a NOT-verified note.
+case "$LAST_OUT" in
+  *"RomFS merkle chain"*"all match"*) echo "ok:   verif verifies the RomFS hash tree" ;;
+  *) echo "FAIL: verif did not verify the RomFS merkle chain"; fail=1 ;;
+esac
+expect 1 "verif rejects a broken merkle chain"   "$ROMTOOL" verif "$FIX/bad-merkle.cci"
 
 # Per-file hashes are what make "these are Nintendo's bytes" checkable: without
 # them every surprising payload could still be blamed on our extraction.

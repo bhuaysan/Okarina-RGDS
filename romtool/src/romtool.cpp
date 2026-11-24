@@ -452,6 +452,107 @@ RomfsTree read_romfs_tree(std::FILE* f, const NcchHeader& n) {
   return t;
 }
 
+// ------------------------------------------------------------ IVFC chain ----
+// The RomFS is wrapped in a three-level SHA-256 hash tree (3dbrew "RomFS",
+// physical order as measured on the dump):
+//   master hash @0x60  ->  hashes the level-1 array
+//   level-3 data @0x1000 (the FST + file data) -> hashed by the level-2 array
+//   level-1 array @align(0x1000 + level3_size), level-2 array after it
+// Every block is hashed zero-padded to the full block size, including the final
+// short one — the tail block is the only place a naive implementation differs.
+
+struct ChainResult {
+  std::string error;
+  size_t master_blocks = 0, l1_blocks = 0, l2_blocks = 0;
+  size_t mismatches = 0;
+  uint64_t first_bad_block = 0;
+  std::string first_bad_layer;
+};
+
+bool verify_layer(std::FILE* f, uint64_t data_off, uint64_t data_size,
+                  const std::vector<uint8_t>& hashes, uint32_t block,
+                  const char* layer, ChainResult& r) {
+  const size_t n = size_t((data_size + block - 1) / block);
+  std::vector<uint8_t> buf(block);
+  for (size_t j = 0; j < n; ++j) {
+    if (j * 32 + 32 > hashes.size()) {
+      if (!r.mismatches) {
+        r.first_bad_block = j;
+        r.first_bad_layer = layer;
+      }
+      ++r.mismatches;
+      continue;
+    }
+    const uint64_t boff = data_off + uint64_t(j) * block;
+    const size_t take =
+        size_t(std::min<uint64_t>(block, data_size - uint64_t(j) * block));
+    std::fill(buf.begin(), buf.end(), 0);
+    if (!read_at(f, boff, buf.data(), take)) return false;
+    Sha256 s;
+    s.update(buf.data(), buf.size());
+    auto d = s.digest();
+    if (std::memcmp(d.data(), &hashes[j * 32], 32) != 0) {
+      if (!r.mismatches) {
+        r.first_bad_block = j;
+        r.first_bad_layer = layer;
+      }
+      ++r.mismatches;
+    }
+  }
+  return true;
+}
+
+ChainResult verify_romfs_chain(std::FILE* f, const NcchHeader& n) {
+  ChainResult r;
+  const uint64_t base = n.offset + uint64_t(n.romfs_off) * kMediaUnit;
+  const uint64_t region = uint64_t(n.romfs_size) * kMediaUnit;
+  uint8_t ivfc[0x60]{};
+  if (!read_at(f, base, ivfc, sizeof ivfc) || std::memcmp(ivfc, "IVFC", 4) != 0) {
+    r.error = "IVFC header missing";
+    return r;
+  }
+  const uint32_t master_size = u32le(ivfc + 0x08);
+  const uint32_t b1 = u32le(ivfc + 0x1C), b2 = u32le(ivfc + 0x34), b3 = u32le(ivfc + 0x4C);
+  const uint64_t l1_size = u64le(ivfc + 0x14), l2_size = u64le(ivfc + 0x2C),
+                 l3_size = u64le(ivfc + 0x44);
+  if (b1 != b2 || b2 != b3 || b1 < 9 || b1 > 20) {
+    r.error = "per-level block sizes differ or are implausible";
+    return r;
+  }
+  const uint32_t block = 1u << b1;
+  const auto align_up = [&](uint64_t v) { return (v + block - 1) & ~uint64_t(block - 1); };
+  const uint64_t p_l3 = 0x1000;
+  const uint64_t p_l1 = align_up(p_l3 + l3_size);
+  const uint64_t p_l2 = align_up(p_l1 + l1_size);
+  if (master_size == 0 || master_size % 32 || l1_size == 0 || l2_size == 0 ||
+      l3_size == 0 || p_l2 + l2_size > region) {
+    r.error = "hash arrays do not fit the RomFS region";
+    return r;
+  }
+
+  auto read_array = [&](uint64_t off, uint64_t size, std::vector<uint8_t>& out) {
+    out.resize(size_t(size));
+    return read_at(f, base + off, out.data(), out.size());
+  };
+  std::vector<uint8_t> master, l1, l2;
+  if (!read_array(0x60, master_size, master) || !read_array(p_l1, l1_size, l1) ||
+      !read_array(p_l2, l2_size, l2)) {
+    r.error = "hash arrays unreadable";
+    return r;
+  }
+  r.master_blocks = master.size() / 32;
+  r.l1_blocks = l1.size() / 32;
+  r.l2_blocks = l2.size() / 32;
+
+  // verify_layer takes absolute file offsets: p_* are region-relative.
+  if (!verify_layer(f, base + p_l1, l1_size, master, block, "master -> level 1", r) ||
+      !verify_layer(f, base + p_l2, l2_size, l1, block, "level 1 -> level 2", r) ||
+      !verify_layer(f, base + p_l3, l3_size, l2, block, "level 2 -> level 3", r)) {
+    r.error = "short read while hashing";
+  }
+  return r;
+}
+
 // ------------------------------------------------------- payload sanity ----
 // Is the ExeFS .code a program image? The gate exists because the answer was
 // "no" on the real dump (PLAN.md §2.1, risk R10) and prose alone does not
@@ -816,13 +917,26 @@ int cmd_verif(const char* path) {
                    l.ncch.offset + uint64_t(l.ncch.romfs_off) * kMediaUnit,
                    l.ncch.romfs_superblock_hash);
 
+  const ChainResult chain = verify_romfs_chain(f, l.ncch);
+  if (!chain.error.empty())
+    r.bad("RomFS merkle chain", chain.error);
+  else if (chain.mismatches == 0)
+    r.ok("RomFS merkle chain", std::to_string(chain.l2_blocks) + " + " +
+                                   std::to_string(chain.l1_blocks) + " + " +
+                                   std::to_string(chain.master_blocks) +
+                                   " hashes, all match");
+  else
+    r.bad("RomFS merkle chain", std::to_string(chain.mismatches) +
+                                   " block(s) mismatch, first in \"" +
+                                   chain.first_bad_layer + "\" at block " +
+                                   std::to_string(chain.first_bad_block));
+
   std::printf("  --- info (not verified) ---\n");
   std::printf("  product code   %s\n", l.ncch.product_code.c_str());
   std::printf("  program id     %016llx\n", (unsigned long long)l.ncch.program_id);
   std::printf("  ExeFS @0x%08llx  RomFS @0x%08llx\n",
               (unsigned long long)(l.ncch.offset + uint64_t(l.ncch.exefs_off) * kMediaUnit),
               (unsigned long long)(l.ncch.offset + uint64_t(l.ncch.romfs_off) * kMediaUnit));
-  std::printf("  RomFS merkle   NOT verified (per-level hashes not decoded, see docs)\n");
 
   std::fclose(f);
   std::printf("RESULT: %s\n", r.fails == 0 ? "PASS" : "FAIL");
