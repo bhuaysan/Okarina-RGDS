@@ -32,7 +32,8 @@ of 0x200 bytes**.
 | 0x104 | content size (units) | `0x0E347C` |
 | 0x108 | partition id | `0035030000040000` |
 | 0x110 | maker code / version | `01` / `0x0002` |
-| 0x114 | program id | `0004000000035300` (Rev 1) |
+| 0x114 | reserved (0) | — |
+| 0x118 | program id | `0004000000033500` |
 | 0x150 | product code | `CTR-P-AQEE` |
 | 0x160 | exheader sha256 | — |
 | 0x180 | exheader size | `0x400` |
@@ -47,28 +48,51 @@ of 0x200 bytes**.
 
 ## ExeFS (file offset 0x4C00)
 
-Header at 0x4C00, 10 entries of `{offset u32, size u32, name[8]}`; file data
-starts at header + 0x200.
+Header at 0x4C00, 10 entries of **`{ char name[8], offset u32, size u32 }`** (name FIRST —
+this is verified against the dump and contradicts the common `{offset,size,name}`
+assumption; a parser using the latter silently reports every name one slot off);
+file data starts at header + 0x200.
 
 | File | Offset in data | Size | Notes |
 | --- | --- | --- | --- |
-| `.code` | 0x000000 | **2 720 416 B** (2.59 MiB) | plaintext ARM11 code, **not** BLZ-compressed (entropy ~7.2) |
+| `.code` | 0x000000 | **2 784 928 B** (2.66 MiB) | plaintext ARM11 code, **not** BLZ-compressed (entropy ~7.2), sha256 `53d792af…` |
 | `banner` | 0x2A8000 | 303 392 B | CBMD |
 | `icon` | 0x2F2200 | 14 016 B | |
 | `logo` | 0x2F5A00 | 8 192 B | |
 
 `.code` layout is the standard 3DS one: `.text` at the segment base (ARM), then
 `.rodata`/`.data`, with the CRT startup at the entry point from the exheader.
-`0x__` note: the first words already look like ARM (`EB`-class branch opcodes),
-so the recompiler can start recursive descent from the exheader entry point.
+The first words already look like ARM (`EB`-class branch opcodes), so the
+recompiler can start recursive descent from the exheader entry point.
 
 ## RomFS (file offset 0x2FC800, 451.6 MiB)
 
-Header `IVFC`, then master hash, then the Level-3 metadata (`FST`) whose
-directory entries use **UTF-16 names with a u32 byte-length prefix** — an
-8-bit-name parser produces garbage, which is the trap here. Directory entry is
-`{parent u32, sibling u32, name_len u32, name utf16[name_len]}` followed by
-subdirectory/file offsets and counts.
+Header `IVFC` at `0x2FC800`. The Level-3 metadata (`FST`) begins around
+`romfs+0x1100`; directory names are **UTF-16LE with a u32 byte-length prefix**
+(an 8-bit-name parser produces garbage, which is the first trap here).
+
+**OPEN ITEM (blocking asset extraction, not blocking M0/M1).** The exact
+directory-entry layout is *not* decoded yet. Observed facts, all reproducible
+with `romtool verif`/`list` and a hexdump:
+
+* the first name-bearing entry sits at `romfs+0x1128` (`name_len=0x0A`,
+  `"actor"`), preceded by what looks like the root entry at `romfs+0x110C`
+  (`parent=0xFFFFFFFF`, `name_len=0`);
+* every observed name is followed by a `0x00000000` word and then 3–4 more u32
+  fields that contain plausible subdir/file offsets and the counts **124**
+  (= root subdirectory count) and **10** (= root file count);
+* entry lengths differ between the root and its children (4 vs 5 trailing u32),
+  so a single fixed-stride assumption is wrong, and my stride-parameterised
+  search over `{pre,post} ∈ {0..3}×{3..6}` found no layout that walks the whole
+  table without failing a name check.
+
+Resolving it needs the `RomFS` page on 3dbrew, which is **blocked from this
+host's egress** ("Your request was blocked"). Open it from a browser, then
+either paste the layout table into this file or hand it over as a reference.
+Until then `romtool` deliberately produces a **validated name inventory only**
+(1572 names on this dump: `actor scene sound map Bmori DDAN … zelda_ahg.zar
+CmbVShader.shbin`) and reports `RomFS merkle NOT verified` rather than guessing
+offsets. Do not add extraction code that trusts unverified FST offsets.
 
 Root has **124 subdirectories, 10 files**. Verified top-level names:
 

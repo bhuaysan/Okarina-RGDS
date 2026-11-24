@@ -1,0 +1,65 @@
+#!/bin/sh
+# romtool test gate: runs against synthetic fixtures only (no game data).
+set -eu
+cd "$(dirname "$0")/.."
+
+BUILD=${BUILD:-build}
+ROMTOOL="$BUILD/romtool"
+FIX=build/fixtures
+mkdir -p "$FIX"
+
+[ -x "$ROMTOOL" ] || { echo "FAIL: build romtool first (cmake --build $BUILD)"; exit 1; }
+
+python3 tests/fixtures/make_fixture.py "$FIX/good.cci" >/dev/null
+python3 tests/fixtures/make_fixture.py "$FIX/bad-exheader.cci" --tamper-exheader >/dev/null
+python3 tests/fixtures/make_fixture.py "$FIX/bad-exefs.cci" --tamper-exefs >/dev/null
+
+fail=0
+expect() { # expect <exit-code> <label> <cmd...>
+  want=$1; label=$2; shift 2
+  set +e
+  out=$("$@" 2>&1); code=$?
+  set -e
+  if [ "$code" -ne "$want" ]; then
+    echo "FAIL: $label (exit $code, want $want)"
+    echo "$out" | sed 's/^/      /'
+    fail=1
+  else
+    echo "ok:   $label"
+  fi
+  LAST_OUT=$out
+}
+
+expect 0 "verif accepts a well-formed dump"      "$ROMTOOL" verif "$FIX/good.cci"
+case "$LAST_OUT" in
+  *"exheader sha256"*"decrypted + intact"*) echo "ok:   verif reports the decryption check" ;;
+  *) echo "FAIL: verif did not report the exheader check"; fail=1 ;;
+esac
+
+expect 1 "verif rejects a bad exheader hash"     "$ROMTOOL" verif "$FIX/bad-exheader.cci"
+expect 1 "verif rejects an exefs outside range"  "$ROMTOOL" verif "$FIX/bad-exefs.cci"
+expect 0 "list works"                            "$ROMTOOL" list "$FIX/good.cci"
+expect 0 "list --json works"                     "$ROMTOOL" list "$FIX/good.cci" --json
+
+# platform gcc links libstdc++ without the static runtime flag on some hosts
+expect 0 "extract writes files"                  "$ROMTOOL" extract "$FIX/good.cci" --out "$FIX/out1"
+expect 0 "extract is repeatable"                 "$ROMTOOL" extract "$FIX/good.cci" --out "$FIX/out2"
+
+if diff -q "$FIX/out1/manifest.json" "$FIX/out2/manifest.json" >/dev/null 2>&1; then
+  echo "ok:   manifest is deterministic"
+else
+  echo "FAIL: manifest differs between runs"; fail=1
+fi
+
+for f in exefs/code.bin exefs/banner exefs/logo; do
+  [ -s "$FIX/out1/$f" ] || { echo "FAIL: missing $f"; fail=1; }
+done
+grep -q '"code.bin"' "$FIX/out1/manifest.json" || { echo "FAIL: manifest lacks code.bin"; fail=1; }
+
+if [ -s "$FIX/out1/romfs-names.txt" ] && grep -qx "actor" "$FIX/out1/romfs-names.txt"; then
+  echo "ok:   romfs name inventory recovered"
+else
+  echo "FAIL: romfs name inventory empty"; fail=1
+fi
+
+[ "$fail" -eq 0 ] && echo "ROMTOOL TESTS: PASS" || { echo "ROMTOOL TESTS: FAIL"; exit 1; }
