@@ -56,6 +56,25 @@ for f in exefs/code.bin exefs/banner exefs/logo; do
 done
 grep -q '"code.bin"' "$FIX/out1/manifest.json" || { echo "FAIL: manifest lacks code.bin"; fail=1; }
 
+expect 0 "elf emits an analysable image"          "$ROMTOOL" elf "$FIX/good.cci" --out "$FIX/elf"
+python3 - "$FIX/elf/code.elf" <<'PYEOF'
+import struct, sys
+d = open(sys.argv[1], 'rb').read()
+assert d[:4] == b'\x7fELF', "magic"
+assert d[4] == 1 and d[5] == 1, "ELFCLASS32 + little endian"
+etype, machine = struct.unpack_from('<HH', d, 16)
+entry, phoff = struct.unpack_from('<II', d, 24)
+phnum = struct.unpack_from('<H', d, 44)[0]
+ptype, off, vaddr, _, filesz, memsz, flags = struct.unpack_from('<IIIIIII', d, phoff)
+assert (etype, machine) == (2, 40), f"ET_EXEC/EM_ARM, got {etype}/{machine}"
+assert entry == vaddr == 0x100000, "entry/base"
+assert phnum == 1 and ptype == 1, "one PT_LOAD"
+assert filesz == memsz == len(d) - off, "segment covers the blob"
+assert flags & 1 and flags & 4, "R+X"
+assert vaddr % 0x1000 == off % 0x1000, "PT_LOAD alignment congruence"
+print("ok:   elf header/segment validated")
+PYEOF
+
 if [ -s "$FIX/out1/romfs-names.txt" ] && grep -qx "actor" "$FIX/out1/romfs-names.txt"; then
   echo "ok:   romfs name inventory recovered"
 else

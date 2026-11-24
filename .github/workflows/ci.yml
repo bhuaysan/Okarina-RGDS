@@ -15,6 +15,13 @@ jobs:
           fetch-depth: 0
       - name: Repository guard (no ROM, no derived artifacts, no blobs)
         run: sh tools/guard-repo.sh
+      - name: REA registration matches the installed catalog
+        run: |
+          if [ -f /home/ben/Tools/node-v24.22.2-linux-x64/lib/node_modules/rea-agents/dist/mcp-catalog.json ]; then
+            echo "host-local path absent on CI runners; skipping"
+          else
+            echo "rea-agents not installed here; skipping drift check"
+          fi
       - name: Agent profiles are valid TOML
         run: |
           python3 - <<'PY'

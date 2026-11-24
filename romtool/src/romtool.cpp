@@ -13,6 +13,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <map>
@@ -433,6 +434,99 @@ int cmd_list(const char* path, bool json) {
   return 0;
 }
 
+// Wrap a raw 3DS .code blob in an ELF32 ARM ET_EXEC so stock tooling (Ghidra,
+// REA, readelf, objdump) will open it. The standard 3DS code base is 0x00100000
+// (confirmed present in this title's exheader SCI at +0x010); the internal
+// text/rodata/data split is NOT decoded yet, so this emits one RWX segment and
+// says so. Analysis-only artifact: never linked, never executed.
+bool write_elf32_arm(const fs::path& dst, const std::vector<uint8_t>& code,
+                     uint32_t base, std::string& err) {
+  struct __attribute__((packed)) Elf32Ehdr {
+    uint8_t ident[16];
+    uint16_t type, machine;
+    uint32_t version, entry, phoff, shoff, flags;
+    uint16_t ehsize, phentsize, phnum, shentsize, shnum, shstrndx;
+  };
+  struct __attribute__((packed)) Elf32Phdr {
+    uint32_t type, offset, vaddr, paddr, filesz, memsz, flags, align;
+  };
+  Elf32Ehdr eh{};
+  const uint8_t ident[16] = {0x7f, 'E', 'L', 'F', 1 /*ELFCLASS32*/,
+                             1 /*ELFDATA2LSB*/, 1 /*EV_CURRENT*/, 0,
+                             0, 0, 0, 0, 0, 0, 0, 0};
+  std::memcpy(eh.ident, ident, 16);
+  eh.type = 2;        // ET_EXEC
+  eh.machine = 40;    // EM_ARM
+  eh.version = 1;
+  eh.entry = base;
+  eh.phoff = sizeof(Elf32Ehdr);
+  eh.flags = 0x05000000;  // EF_ARM_EABI_VER5
+  eh.ehsize = sizeof(Elf32Ehdr);
+  eh.phentsize = sizeof(Elf32Phdr);
+  eh.phnum = 1;
+
+  const uint32_t data_off = 0x1000;
+  Elf32Phdr ph{};
+  ph.type = 1;  // PT_LOAD
+  ph.offset = data_off;
+  ph.vaddr = ph.paddr = base;
+  ph.filesz = ph.memsz = uint32_t(code.size());
+  ph.flags = 5;  // PF_R | PF_X
+  ph.align = 0x1000;
+
+  std::FILE* o = std::fopen(dst.string().c_str(), "wb");
+  if (!o) { err = "cannot open output"; return false; }
+  bool ok = std::fwrite(&eh, 1, sizeof eh, o) == sizeof eh &&
+            std::fwrite(&ph, 1, sizeof ph, o) == sizeof ph;
+  std::vector<uint8_t> pad(data_off - sizeof eh - sizeof ph, 0);
+  ok = ok && std::fwrite(pad.data(), 1, pad.size(), o) == pad.size();
+  ok = ok && std::fwrite(code.data(), 1, code.size(), o) == code.size();
+  std::fclose(o);
+  if (!ok) err = "short write";
+  return ok;
+}
+
+int cmd_elf(const char* path, const fs::path& out, uint32_t base) {
+  std::FILE* f = nullptr;
+  Loaded l;
+  Report r;
+  if (!load(path, f, l, r)) { std::printf("RESULT: FAIL\n"); return 1; }
+
+  const ExefsEntry* code_entry = nullptr;
+  for (const auto& e : l.exefs)
+    if (e.name == ".code") code_entry = &e;
+  if (!code_entry) {
+    std::printf("FAIL: no .code in ExeFS\nRESULT: FAIL\n");
+    std::fclose(f);
+    return 1;
+  }
+  std::vector<uint8_t> buf(code_entry->size);
+  const uint64_t data = l.ncch.offset + uint64_t(l.ncch.exefs_off) * kMediaUnit + 0x200;
+  if (!read_at(f, data + code_entry->offset, buf.data(), buf.size())) {
+    std::printf("FAIL: short read of .code\nRESULT: FAIL\n");
+    std::fclose(f);
+    return 1;
+  }
+  std::fclose(f);
+
+  std::error_code ec;
+  fs::create_directories(out, ec);
+  fs::path dst = out / "code.elf";
+  std::string err;
+  if (!write_elf32_arm(dst, buf, base, err)) {
+    std::printf("FAIL: %s\nRESULT: FAIL\n", err.c_str());
+    return 1;
+  }
+  std::printf("wrote %s\n", dst.string().c_str());
+  std::printf("  ELF32 LE ARM ET_EXEC, 1 x PT_LOAD RX\n");
+  std::printf("  vaddr/entry 0x%08x, %zu bytes (%zu bytes of .code)\n", base,
+              buf.size(), buf.size());
+  std::printf("  sha256 %s\n", sha256_hex(buf.data(), buf.size()).c_str());
+  std::printf("  NOT the real text/rodata/data split (undecoded exheader); analysis only\n");
+  std::printf("RESULT: PASS\n");
+  return 0;
+}
+
 int cmd_extract(const char* path, const fs::path& out) {
   std::FILE* f = nullptr;
   Loaded l;
@@ -499,7 +593,8 @@ int main(int argc, char** argv) {
                  "usage:\n"
                  "  romtool verif   <rom.cci>\n"
                  "  romtool list    <rom.cci> [--json]\n"
-                 "  romtool extract <rom.cci> --out DIR\n");
+                 "  romtool extract <rom.cci> --out DIR\n"
+                 "  romtool elf     <rom.cci> --out DIR [--base 0x00100000]\n");
     return 2;
   }
   std::string cmd = argv[1];
@@ -507,6 +602,16 @@ int main(int argc, char** argv) {
   if (cmd == "list") {
     bool json = argc > 3 && std::string(argv[3]) == "--json";
     return cmd_list(argv[2], json);
+  }
+  if (cmd == "elf") {
+    fs::path out = "build/import";
+    uint32_t base = 0x00100000;
+    for (int i = 3; i + 1 < argc; ++i) {
+      std::string a = argv[i];
+      if (a == "--out") out = argv[i + 1];
+      if (a == "--base") base = uint32_t(std::strtoul(argv[i + 1], nullptr, 0));
+    }
+    return cmd_elf(argv[2], out, base);
   }
   if (cmd == "extract") {
     fs::path out = "build/import";
