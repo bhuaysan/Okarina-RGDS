@@ -151,14 +151,14 @@ is unusable and no decompressor work is justified.
 
 ## RomFS (file offset 0x2FC800, 451.6 MiB)
 
-Header `IVFC` at `0x2FC800`. The Level-3 metadata (`FST`) begins around
-`romfs+0x1100`; directory names are **UTF-16LE with a u32 byte-length prefix**
-(an 8-bit-name parser produces garbage, which is the first trap here).
+Header `IVFC` at `0x2FC800`. Names are **UTF-16LE with a u32 byte-length field**
+(an 8-bit-name parser produces garbage, the first trap here), and every node
+length is padded to 4 bytes.
 
-**Partially decoded** (from the 3dbrew RomFS page, now checked in as
-`docs/RomFS - 3dbrew.html`). The Level-3 header sits at `romfs+0x1000`; it was
-found by requiring the four tables to be sequential, which only one candidate
-satisfied:
+The IVFC header's *level-3 offset* (`+0x3C`, `0x389000` here) is **not** where the
+tree starts — it describes level-3 hash data. The Level-3 partition begins at
+`romfs+0x1000`, and the four tables there must be sequential; that is the test
+that identifies the header, and only one candidate satisfies it:
 
 | Field | Value (relative to `romfs+0x1000`) |
 | --- | --- |
@@ -167,51 +167,104 @@ satisfied:
 | Directory Metadata table | `0xFC` + `0x794` |
 | File HashKey table | `0x890` + `0x1E74` |
 | File Metadata table | `0x2704` + `0x20DE4` |
-| File data | `0x234F0` |
+| File data | `0x234F0` (16-byte aligned) |
 
-Directory metadata entry: `{parent u32, nextSibling u32, firstChild u32,
-firstFile u32, nextInBucket u32, reserved u32, name utf16 at +0x18}`. Walking
-that recovered **50 directories and 1944 files** with real paths — `/sound`,
-`/scene`, `/message`, `/misc/.../english`, `/misc/hint/movie` — which settles
-that the payload is genuine OoT3D data.
-
-File metadata entry header is `0x20` bytes then the name at `+0x20`, with the
-name length in **bytes** at `+0x1C` (this is why a null-terminated reader
-produced garbage tails):
+Directory metadata entry (offsets in bytes, `0xFFFFFFFF` = none):
 
 ```
-+0x00 containing dir   +0x04 data offset   +0x10 data size (u64)
-+0x18 next in hash bucket (0xFFFFFFFF = none)   +0x1C name length (bytes)
++0x00 parent (self for root)   +0x04 next sibling dir   +0x08 first child dir
++0x0C first file               +0x10 next dir in hash bucket
++0x14 name length (bytes)      +0x18 name, padded to 4
 ```
 
-First entry decodes cleanly: `CmbVShader.shbin`, data offset `0x40`, size
-`0xC48` (3144 B), name length `0x20` (32 B = 16 UTF-16 chars).
-
-**Still unconfirmed:** the sibling/next-file link that chains several files
-inside one directory, and the padding rule between variable-length entries, so
-`romtool` still emits a name inventory rather than a full tree. Do not merge
-partial-tree code that trusts an unverified sibling field.
-
-Root has **124 subdirectories, 10 files**. Verified top-level names:
+File metadata entry — **the field layout this file previously had wrong**:
 
 ```
-actor  ending  kankyo  menu  message  misc  scene  sound  keep
-00_JP_JAPANESE  01_US_ENGLISH  02_EU_ENGLISH  03_EU_GERMAN  04_EU_FRENCH
-05_US_FRENCH    06_EU_SPANISH  07_US_SPANISH  08_EU_ITALIAN
-map/{ bdan, Bmori, DDAN, fm, fm_l, hakadan, hakadan_ch, HIDAN, ice,
-      jyasinzou, MIZUsin, YDAN  }  (+ *_i "interior" variants)
-movie/{ english, french, spanish, stream }
++0x00 containing directory     +0x04 next sibling file
++0x08 data offset (u64, from the start of the file-data region)
++0x10 data size (u64)          +0x18 next file in hash bucket
++0x1C name length (bytes)      +0x20 name, padded to 4
+```
+
+The earlier version of this file recorded `+0x04` as the data offset and the
+size as a u64 at `+0x10`, which made the "next sibling file" link look
+undiscovered and made every second file unreadable. 3dbrew's RomFS page has the
+layout; the tell is that `+0x08` holds a small ascending offset for the first
+directory's files while `+0x04` chains them.
+
+**The tree is now walked, not guessed.** `romtool tree` traverses from the root
+directory (offset 0) through `firstChild`/`nextSibling` and each directory's
+`firstFile`/`nextSibling` chain, and asserts the three acceptance tests from
+`ROADMAP.md` queue item 2:
+
+```
+build/romtool tree <rom.cci>
+  ok    level-3 tables sequential          4 tables + 16-byte-aligned file data
+  ok    directory metadata                 50 entries, all reachable
+  ok    file metadata                      1944 entries, all reachable
+  ok    tree walk                          no cycles, no dangling links
+  ok    data extents                       469654431 of 469667584 B, all inside
+```
+
+So: **50 directory entries (root included, so 49 subdirectories), 1944 files,
+every entry reachable, no cycles, no dangling links, and every `(offset, size)`
+inside the file-data region.** Independently re-checked: 0 files whose `+0x00`
+parent disagrees with the directory that reaches them, 0 duplicate names
+(case-insensitive), 0 overlapping extents, all data offsets 16-byte aligned, and
+Nintendo's own IVFC hash tree verifies on all 114 701 + 897 + 8 blocks — so this
+metadata describes the real payload, not our reading of it. Paths are real —
+`/sound/stream/STRM_QUEEN_ROLL.bcstm`, `/scene/bdan.zar`, `/CmbVShader.shbin`.
+Composition by extension: 724 `.zsi`, 576 `.ctxb`, 461 `.zar`, 136 `.moflex`,
+15 `.qly`, 8 `.qan`, 8 `.qsp`, 2 `.shbin`.
+
+`romtool get <rom.cci> <path> --out FILE` extracts one file from that tree; the
+two `.shbin` shaders came out with a `DVLB` header, confirming they are PICA200
+shader binaries rather than data files.
+
+**What the RomFS is *not*:** "four tables then file data" is too simple a model,
+and assuming it mis-locates the end of the container. In this dump:
+
+| Region | Size | Note |
+| --- | --- | --- |
+| header + 4 tables | `0x1028`–`0x234E8` | contiguous, zero gaps; tables are 4-aligned |
+| gap to file data | 8 B | file data is 16-byte aligned |
+| file data | 469 667 584 B | *derived*: IVFC level-3 size (`+0x44` = 469 812 208) minus `fileDataOff`; not a stored field |
+| ↳ actually used by files | 469 654 431 B | the remaining 13 153 B is inter-file 16-byte alignment |
+| IVFC hash tree after the level-3 area | 3 709 968 B | level-2 array 3 670 432 B, level-1 array 28 704 B, 3 680 B spare |
+
+The level-3 area ends exactly where the last file ends; the hash tree lives
+*beyond* it. `romtool verif` still reports the RomFS merkle chain as
+`NOT verified` — the falsification pass verified it by hand (see
+`docs/reviews/002-romfs-fst.md`), and closing that gap is queue item 6.
+
+The real tree (50 directories, walked — the previous "124 subdirectories,
+10 files" was a heuristic artifact of the name scan, not a measurement):
+
+```
+/                     8 dirs + 2 files (CmbVShader.shbin, profile.shbin)
+/actor    348 files   + /actor/keep
+/ending   1 file
+/kankyo   6 files
+/menu     5 files + 10 language dirs (00_JP_JAPANESE … 08_EU_ITALIAN)
+         + /menu/map/{bdan,Bmori,DDAN,fm,fm_l,hakadan,hakadan_ch,HIDAN,ice,jyasinzou,MIZUsin,YDAN},
+           each with an interior variant (_i / ddan_i / hidan_i / mizusin_i / ydan_i …)
+/message  7 files + /message/us
+/misc     32 files + /misc/hint (and /misc/hint/movie) + /misc/us/{english,french,spanish}
+/scene    830 files (bdan.zar, bdan_0_info.zsi, …)
+/sound    2 files + /sound/stream (bcstm streams)
 ```
 
 Asset notes for later milestones:
 
-* `*.zar` — Zelda archive (LZ-compressed bundles), e.g. `dk_board.zar`,
-  `zelda_ahg.zar`. Needs a decompressor in `romtool`.
-* `*.shbin` — **precompiled PICA200 vertex shaders** (`CmbVShader.shbin`,
-  `profile.shbin`). These are static, so they get AOT-translated to GLSL at
-  import time — this is the single biggest GPU-side win.
-* `movie/` + the exheader's `Mobiclip Debocker/Dec/Demuxer` strings mean
-  cutscene video is Mobiclip; treat it as a separate subsystem (risk R3).
+* `*.zar` — Zelda archive, 461 files, e.g. `dk_board.zar`; extracts to a `ZAR1`
+  header, so it is a container with its own compression inside, not raw LZ data.
+* `*.shbin` — **precompiled PICA200 vertex shaders**, 2 files
+  (`CmbVShader.shbin` 3144 B, `profile.shbin` 664 B), both starting with `DVLB`.
+  These are static, so they get AOT-translated to GLSL at import time — the
+  single biggest GPU-side win.
+* `*.zsi` (724) and `*.ctxb` (576) dominate by count; `*.moflex` (136) under
+  `/misc/hint/movie` plus the exheader's `Mobiclip Debocker/Dec/Demuxer` strings
+  mean cutscene video is Mobiclip — a separate subsystem (risk R3).
 
 ## Tooling rules
 

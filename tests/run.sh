@@ -16,6 +16,8 @@ python3 tests/fixtures/make_fixture.py "$FIX/bad-exefs.cci" --tamper-exefs >/dev
 python3 tests/fixtures/make_fixture.py "$FIX/bad-superblock.cci" --tamper-superblock >/dev/null
 python3 tests/fixtures/make_fixture.py "$FIX/bad-payload.cci" --code-noise >/dev/null
 python3 tests/fixtures/make_fixture.py "$FIX/bad-codehash.cci" --tamper-code-hash >/dev/null
+python3 tests/fixtures/make_fixture.py "$FIX/bad-romfs-extent.cci" --tamper-romfs-extent >/dev/null
+python3 tests/fixtures/make_fixture.py "$FIX/bad-romfs-cycle.cci" --tamper-romfs-cycle >/dev/null
 
 fail=0
 expect() { # expect <exit-code> <label> <cmd...>
@@ -112,10 +114,34 @@ case "$LAST_OUT" in
   *) echo "FAIL: sweep found no code in a fixture that is code"; fail=1 ;;
 esac
 
-if [ -s "$FIX/out1/romfs-names.txt" ] && grep -qx "actor" "$FIX/out1/romfs-names.txt"; then
-  echo "ok:   romfs name inventory recovered"
+# RomFS FST: the walk is the product here, so it is checked against the three
+# acceptance tests ROADMAP queue item 2 names, plus both failure modes - a
+# dangling data extent and a sibling cycle - which a heuristic scan cannot see.
+expect 0 "tree walks the FST"                    "$ROMTOOL" tree "$FIX/good.cci"
+case "$LAST_OUT" in
+  *"all reachable"*"no cycles"*"all inside"*)
+    echo "ok:   tree satisfies the FST acceptance tests" ;;
+  *) echo "FAIL: tree did not report the FST acceptance tests"; fail=1 ;;
+esac
+case "$LAST_OUT" in
+  *"/sound/Queen.bcsar"*"sound/stream.bcstm"*) echo "ok:   tree recovers real paths" ;;
+  *) echo "FAIL: tree did not recover the fixture's paths"; fail=1 ;;
+esac
+expect 1 "tree rejects a file outside the data region" "$ROMTOOL" tree "$FIX/bad-romfs-extent.cci"
+expect 1 "tree rejects a sibling cycle"          "$ROMTOOL" tree "$FIX/bad-romfs-cycle.cci"
+expect 0 "get extracts one RomFS file"           "$ROMTOOL" get "$FIX/good.cci" "sound/Queen.bcsar" --out "$FIX/queen.bcsar"
+if python3 - "$FIX/queen.bcsar" <<'PYEOF'
+import sys
+d = open(sys.argv[1], 'rb').read()
+assert d[:5] == b'BCSAR', d[:8]
+assert d[5:8] == b'\xcc' * 3, "expected the fixture's filler after the magic"
+PYEOF
+then echo "ok:   get returns the right bytes"; else echo "FAIL: get returned the wrong bytes"; fail=1; fi
+
+if [ -s "$FIX/out1/romfs-names.txt" ] && grep -qx "actor/dk_board.zar" "$FIX/out1/romfs-names.txt"; then
+  echo "ok:   extract writes the RomFS path inventory"
 else
-  echo "FAIL: romfs name inventory empty"; fail=1
+  echo "FAIL: romfs path inventory missing a known nested file"; fail=1
 fi
 
 # Assumption ledger: structural check so it cannot rot into decoration.

@@ -34,7 +34,7 @@ decrypted dump (`.cci` or `.3ds`).
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build
 
-sh tests/run.sh                    # 30 checks, synthetic fixtures, no ROM needed
+sh tests/run.sh                    # 37 checks, synthetic fixtures, no ROM needed
 sh tools/guard-repo.sh             # fails if ROM/derived artifacts reach git
 
 ROM="Legend of Zelda, …(Rev 1).cci"
@@ -43,6 +43,8 @@ ROM="Legend of Zelda, …(Rev 1).cci"
 ./build/romtool extract "$ROM" --out build/import    # .code/.banner/.icon/.logo + manifest
 ./build/romtool elf     "$ROM" --out build/import    # build/import/code.elf for Ghidra/REA
 ./build/romtool payload "$ROM" --scan                # is .code ARM code at all? (R10)
+./build/romtool tree    "$ROM"                       # RomFS FST walk + its acceptance checks
+./build/romtool get     "$ROM" CmbVShader.shbin --out build/import/CmbVShader.shbin
 ```
 
 Everything ROM-derived lands in `build/` and stays out of git by design.

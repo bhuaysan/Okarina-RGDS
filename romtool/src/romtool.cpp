@@ -8,6 +8,8 @@
 //   romtool extract <rom.cci> --out DIR  ExeFS files + manifest.json (sha256, size)
 //   romtool elf     <rom.cci> --out DIR  ELF32 wrapper around .code, for analysis
 //   romtool payload <rom.cci> [--scan]   is .code actually ARM code? exit 1 if not
+//   romtool tree    <rom.cci> [--limit N]  RomFS FST walk + its acceptance checks
+//   romtool get     <rom.cci> <path> --out FILE   one RomFS file, e.g. a .shbin
 //
 // Everything ROM-derived is written under --out and must stay inside build/.
 
@@ -273,39 +275,181 @@ bool parse_romfs(std::FILE* f, const NcchHeader& n, RomfsHeader& out) {
   return true;
 }
 
-// RomFS directory names are UTF-16LE with a u32 byte-length prefix. Until the
-// FST directory-entry layout is decoded (docs/rom-layout.md, open item), this
-// scans for that pattern to produce a *name inventory* only: names are real,
-// offsets/counts are not trusted yet.
-std::vector<std::string> romfs_name_scan(std::FILE* f, const NcchHeader& n,
-                                        size_t window) {
+// ---------------------------------------------------------------- RomFS -----
+// The Level-3 partition is four sequential tables plus file data, and the tree
+// is a set of offset-linked nodes (3dbrew "RomFS"). Field layout as verified on
+// the dump (docs/rom-layout.md): a file entry's +0x04 is the *next sibling file*
+// — not the data offset, which is a u64 at +0x08. Chaining a directory's files
+// through +0x04 is the whole "sibling link" that used to be the open question.
+
+struct RomfsFile {
+  std::string path;      // relative, no leading slash
+  uint64_t offset = 0;   // within the file-data region
+  uint64_t size = 0;
+};
+
+struct RomfsTree {
+  bool valid = false;
+  std::string error;
+  uint32_t dir_meta_len = 0, file_meta_len = 0;
+  size_t dir_entries = 0, file_entries = 0;
+  size_t dirs_visited = 0;
+  uint64_t data_region = 0;
+  uint32_t file_data_off = 0;
+  bool sequential = false, no_cycles = true, extents_inside = true;
+  bool parents_agree = true;   // each file's +0x00 names the dir that reaches it
+  std::vector<RomfsFile> files;
+};
+
+// Minimal UTF-8 encoding for UTF-16LE name fields; names are ASCII in practice
+// but a lossy conversion would silently merge two different paths.
+std::string utf16le_to_utf8(const uint8_t* p, uint32_t bytes) {
+  std::string out;
+  for (uint32_t i = 0; i + 1 < bytes; i += 2) {
+    uint32_t c = uint32_t(p[i] | (p[i + 1] << 8));
+    if (c >= 0xD800 && c <= 0xDFFF) { c = 0xFFFD; i += 2; }  // lone surrogate
+    if (c < 0x80) {
+      out.push_back(char(c));
+    } else if (c < 0x800) {
+      out.push_back(char(0xC0 | (c >> 6)));
+      out.push_back(char(0x80 | (c & 0x3F)));
+    } else {
+      out.push_back(char(0xE0 | (c >> 12)));
+      out.push_back(char(0x80 | ((c >> 6) & 0x3F)));
+      out.push_back(char(0x80 | (c & 0x3F)));
+    }
+  }
+  return out;
+}
+
+constexpr uint32_t kNoIndex = 0xFFFFFFFFu;
+
+RomfsTree read_romfs_tree(std::FILE* f, const NcchHeader& n) {
+  RomfsTree t;
   const uint64_t base = n.offset + uint64_t(n.romfs_off) * kMediaUnit;
   const uint64_t romfs_bytes = uint64_t(n.romfs_size) * kMediaUnit;
-  if (romfs_bytes <= 0x1000) return {};
-  window = std::min<uint64_t>(window, romfs_bytes - 0x1000);
-  std::vector<uint8_t> buf(window);
-  if (!read_at(f, base + 0x1000, buf.data(), buf.size())) return {};
-  std::set<std::string> names;
-  for (size_t i = 0; i + 8 < buf.size();) {
-    uint32_t len = u32le(&buf[i]);
-    bool plausible = (len >= 2 && len <= 64 && (len % 2) == 0);
-    if (plausible) {
-      std::string s;
-      bool ascii = true;
-      for (uint32_t c = 0; c < len; c += 2) {
-        uint16_t ch = uint16_t(buf[i + 4 + c] | (buf[i + 5 + c] << 8));
-        if (ch < 0x20 || ch > 0x7e) { ascii = false; break; }
-        s.push_back(char(ch));
-      }
-      if (ascii && !s.empty()) {
-        names.insert(s);
-        i += 4 + len;
-        continue;
-      }
-    }
-    i += 2;
+
+  uint8_t ivfc[0x60]{};
+  if (!read_at(f, base, ivfc, sizeof ivfc) || std::memcmp(ivfc, "IVFC", 4) != 0) {
+    t.error = "IVFC header missing";
+    return t;
   }
-  return {names.begin(), names.end()};
+  const uint64_t level3_size = u64le(ivfc + 0x44);   // logical size of level 3
+
+  // The Level-3 header sits at 0x1000: the IVFC level-3 offset describes where
+  // its *hash data* starts, so it cannot be used as the data start.
+  if (romfs_bytes <= 0x1000) {
+    t.error = "RomFS too small for a level-3 header";
+    return t;
+  }
+  uint8_t hdr[0x28]{};
+  if (!read_at(f, base + 0x1000, hdr, sizeof hdr)) {
+    t.error = "level-3 header unreadable";
+    return t;
+  }
+  const uint32_t hdr_len = u32le(hdr + 0x00);
+  const uint32_t dir_hash_off = u32le(hdr + 0x04), dir_hash_len = u32le(hdr + 0x08);
+  const uint32_t dir_meta_off = u32le(hdr + 0x0C), dir_meta_len = u32le(hdr + 0x10);
+  const uint32_t file_hash_off = u32le(hdr + 0x14), file_hash_len = u32le(hdr + 0x18);
+  const uint32_t file_meta_off = u32le(hdr + 0x1C), file_meta_len = u32le(hdr + 0x20);
+  const uint32_t file_data_off = u32le(hdr + 0x24);
+
+  // The tables are sequential and file data follows, 16-byte aligned. This is
+  // the check that identifies the real header, so it is worth asserting.
+  t.sequential = dir_hash_off == hdr_len &&
+                 dir_meta_off == dir_hash_off + dir_hash_len &&
+                 file_hash_off == dir_meta_off + dir_meta_len &&
+                 file_meta_off == file_hash_off + file_hash_len &&
+                 ((file_meta_off + file_meta_len + 15u) & ~15u) == file_data_off;
+  t.dir_meta_len = dir_meta_len;
+  t.file_meta_len = file_meta_len;
+  t.data_region = level3_size > file_data_off ? level3_size - file_data_off : 0;
+  t.file_data_off = file_data_off;
+
+  constexpr uint32_t kMaxMeta = 64u << 20;  // refuse absurd tables, not truncate
+  if (!t.sequential || dir_meta_len > kMaxMeta || file_meta_len > kMaxMeta) {
+    t.error = "level-3 tables are not sequential or implausibly large";
+    return t;
+  }
+
+  std::vector<uint8_t> dmeta(dir_meta_len), fmeta(file_meta_len);
+  if (!read_at(f, base + 0x1000 + dir_meta_off, dmeta.data(), dmeta.size()) ||
+      !read_at(f, base + 0x1000 + file_meta_off, fmeta.data(), fmeta.size())) {
+    t.error = "metadata tables unreadable";
+    return t;
+  }
+
+  struct DirNode { uint32_t sibling = kNoIndex, child = kNoIndex, first_file = kNoIndex; std::string name; };
+  std::map<uint32_t, DirNode> dirs;
+  for (uint32_t off = 0; off + 0x18 <= dmeta.size();) {
+    const uint32_t nlen = u32le(&dmeta[off + 0x14]);
+    if (nlen > 0x1000 || off + 0x18 + nlen > dmeta.size()) break;
+    DirNode d;
+    d.sibling = u32le(&dmeta[off + 0x04]);
+    d.child = u32le(&dmeta[off + 0x08]);
+    d.first_file = u32le(&dmeta[off + 0x0C]);
+    d.name = utf16le_to_utf8(&dmeta[off + 0x18], nlen);
+    dirs[off] = d;
+    off += 0x18 + ((nlen + 3) & ~3u);
+  }
+  struct FileNode {
+    uint32_t parent = kNoIndex, sibling = kNoIndex;
+    uint64_t offset = 0, size = 0;
+    std::string name;
+  };
+  std::map<uint32_t, FileNode> files;
+  for (uint32_t off = 0; off + 0x20 <= fmeta.size();) {
+    const uint32_t nlen = u32le(&fmeta[off + 0x1C]);
+    if (nlen > 0x1000 || off + 0x20 + nlen > fmeta.size()) break;
+    FileNode fe;
+    fe.parent = u32le(&fmeta[off + 0x00]);
+    fe.sibling = u32le(&fmeta[off + 0x04]);
+    fe.offset = u64le(&fmeta[off + 0x08]);
+    fe.size = u64le(&fmeta[off + 0x10]);
+    fe.name = utf16le_to_utf8(&fmeta[off + 0x20], nlen);
+    files[off] = fe;
+    off += 0x20 + ((nlen + 3) & ~3u);
+  }
+  t.dir_entries = dirs.size();
+  t.file_entries = files.size();
+  if (dirs.find(0) == dirs.end()) {
+    t.error = "no root directory at offset 0";
+    return t;
+  }
+
+  // Walk from the root. Both chains are visited with a per-chain guard as well
+  // as the global visited set: a cycle must be reported, never looped on.
+  std::map<uint32_t, std::string> dir_path{{0, ""}};
+  std::vector<uint32_t> pending{0};
+  std::set<uint32_t> seen_dir{0};
+  std::set<uint32_t> claimed_file;
+  t.dirs_visited = 0;
+  while (!pending.empty()) {
+    const uint32_t d = pending.back();
+    pending.pop_back();
+    ++t.dirs_visited;
+    const std::string& prefix = dir_path[d];
+    for (uint32_t fo = dirs[d].first_file; fo != kNoIndex;) {
+      auto it = files.find(fo);
+      if (it == files.end()) { t.no_cycles = false; break; }
+      if (!claimed_file.insert(fo).second) { t.no_cycles = false; break; }
+      if (it->second.parent != d) t.parents_agree = false;
+      t.files.push_back({prefix + "/" + it->second.name, it->second.offset, it->second.size});
+      fo = it->second.sibling;
+    }
+    for (uint32_t c = dirs[d].child; c != kNoIndex;) {
+      auto it = dirs.find(c);
+      if (it == dirs.end()) { t.no_cycles = false; break; }
+      if (!seen_dir.insert(c).second) { t.no_cycles = false; break; }
+      dir_path[c] = prefix + "/" + it->second.name;
+      pending.push_back(c);
+      c = it->second.sibling;
+    }
+  }
+  for (const auto& e : t.files)
+    if (e.offset + e.size > t.data_region) t.extents_inside = false;
+  t.valid = true;
+  return t;
 }
 
 // ------------------------------------------------------- payload sanity ----
@@ -473,6 +617,98 @@ bool load(const char* path, std::FILE*& f, Loaded& l, Report& r) {
   return true;
 }
 
+int cmd_tree(const char* path, size_t limit) {
+  std::FILE* f = nullptr;
+  Loaded l;
+  Report r;
+  std::printf("romtool tree %s\n", path);
+  if (!load(path, f, l, r)) { std::printf("RESULT: FAIL\n"); return 1; }
+  const RomfsTree t = read_romfs_tree(f, l.ncch);
+  std::fclose(f);
+
+  if (!t.valid) {
+    r.bad("RomFS level-3 tree", t.error);
+    std::printf("RESULT: FAIL\n");
+    return 1;
+  }
+  // Acceptance tests for the FST (ROADMAP queue item 2), each its own line so a
+  // regression names itself instead of showing up as a smaller file count.
+  if (t.sequential)
+    r.ok("level-3 tables sequential", "4 tables + 16-byte-aligned file data");
+  else
+    r.bad("level-3 tables sequential", "table offsets do not chain");
+  if (t.dirs_visited == t.dir_entries && t.dirs_visited > 0)
+    r.ok("directory metadata", std::to_string(t.dir_entries) + " entries, all reachable");
+  else
+    r.bad("directory metadata", std::to_string(t.dirs_visited) + "/" +
+                                    std::to_string(t.dir_entries) + " reachable");
+  if (t.files.size() == t.file_entries && t.file_entries > 0)
+    r.ok("file metadata", std::to_string(t.file_entries) + " entries, all reachable");
+  else
+    r.bad("file metadata", std::to_string(t.files.size()) + "/" +
+                               std::to_string(t.file_entries) + " reachable");
+  if (t.no_cycles)
+    r.ok("tree walk", "no cycles, no dangling links");
+  else
+    r.bad("tree walk", "cycle or dangling link");
+  if (t.parents_agree)
+    r.ok("file parent fields", "every file's +0x00 names its containing directory");
+  else
+    r.bad("file parent fields", "a file's +0x00 disagrees with the reaching directory");
+  uint64_t bytes = 0;
+  for (const auto& e : t.files) bytes += e.size;
+  if (t.extents_inside)
+    r.ok("data extents", std::to_string(bytes) + " of " +
+                             std::to_string(t.data_region) + " B, all inside");
+  else
+    r.bad("data extents", "at least one file lies outside the data region");
+
+  for (size_t i = 0; i < std::min(limit, t.files.size()); ++i)
+    std::printf("  %s  (%llu B)\n", t.files[i].path.c_str(),
+                (unsigned long long)t.files[i].size);
+  if (limit < t.files.size())
+    std::printf("  ... %zu more\n", t.files.size() - limit);
+  std::printf("RESULT: %s\n", r.fails == 0 ? "PASS" : "FAIL");
+  return r.fails == 0 ? 0 : 1;
+}
+
+int cmd_get(const char* path, const std::string& want, const fs::path& out) {
+  std::FILE* f = nullptr;
+  Loaded l;
+  Report r;
+  if (!load(path, f, l, r)) { std::printf("RESULT: FAIL\n"); return 1; }
+  const RomfsTree t = read_romfs_tree(f, l.ncch);
+  const RomfsFile* hit = nullptr;
+  for (const auto& e : t.files)
+    if (e.path == want || e.path == "/" + want) hit = &e;
+  if (!t.valid || !hit) {
+    std::printf("FAIL: %s not in the RomFS tree\n", want.c_str());
+    std::fclose(f);
+    return 1;
+  }
+  std::vector<uint8_t> buf(hit->size);
+  const uint64_t base = l.ncch.offset + uint64_t(l.ncch.romfs_off) * kMediaUnit;
+  if (!read_at(f, base + 0x1000 + t.file_data_off + hit->offset, buf.data(),
+               buf.size())) {
+    std::printf("FAIL: short read of %s\n", want.c_str());
+    std::fclose(f);
+    return 1;
+  }
+  std::fclose(f);
+  std::FILE* o = std::fopen(out.string().c_str(), "wb");
+  if (!o || std::fwrite(buf.data(), 1, buf.size(), o) != buf.size()) {
+    if (o) std::fclose(o);
+    std::printf("FAIL: cannot write %s\n", out.string().c_str());
+    return 1;
+  }
+  std::fclose(o);
+  std::printf("%s -> %s\n", hit->path.c_str(), out.string().c_str());
+  std::printf("  %zu B  sha256 %s\n", buf.size(),
+              sha256_hex(buf.data(), buf.size()).c_str());
+  std::printf("RESULT: PASS\n");
+  return 0;
+}
+
 int cmd_verif(const char* path) {
   std::FILE* f = nullptr;
   Loaded l;
@@ -598,7 +834,7 @@ int cmd_list(const char* path, bool json) {
   Loaded l;
   Report r;
   if (!load(path, f, l, r)) { std::printf("RESULT: FAIL\n"); return 1; }
-  auto names = romfs_name_scan(f, l.ncch, 0x20000);
+  const RomfsTree tree = read_romfs_tree(f, l.ncch);
   std::fclose(f);
 
   if (json) {
@@ -608,7 +844,8 @@ int cmd_list(const char* path, bool json) {
     for (size_t i = 0; i < l.exefs.size(); ++i)
       std::printf("    {\"name\": \"%s\", \"size\": %u}%s\n", l.exefs[i].name.c_str(),
                   l.exefs[i].size, i + 1 == l.exefs.size() ? "" : ",");
-    std::printf("  ],\n  \"romfs_name_inventory\": %zu\n}\n", names.size());
+    std::printf("  ],\n  \"romfs\": {\"directories\": %zu, \"files\": %zu}\n}\n",
+                tree.dirs_visited, tree.files.size());
     return 0;
   }
 
@@ -621,9 +858,8 @@ int cmd_list(const char* path, bool json) {
   for (const auto& e : l.exefs)
     std::printf("  0x%08x  %8u  %s%s\n", e.offset, e.size, e.name.c_str(),
                 e.name == ".code" ? "   <- recompiler input" : "");
-  std::printf(
-      "romfs: name inventory %zu entries (heuristic; FST layout not decoded yet)\n",
-      names.size());
+  std::printf("romfs: %zu directories, %zu files (FST walk)\n", tree.dirs_visited,
+              tree.files.size());
   return 0;
 }
 
@@ -874,13 +1110,14 @@ int cmd_extract(const char* path, const fs::path& out) {
     std::fclose(o);
     manifest[fn] = {buf.size(), sha256_hex(buf.data(), buf.size())};
   }
-  auto names = romfs_name_scan(f, l.ncch, 0x20000);
+  const RomfsTree tree = read_romfs_tree(f, l.ncch);
   std::fclose(f);
 
   fs::path names_file = out / "romfs-names.txt";
   std::FILE* nf = std::fopen(names_file.string().c_str(), "wb");
   if (nf) {
-    for (const auto& n : names) std::fprintf(nf, "%s\n", n.c_str());
+    for (const auto& e : tree.files)
+      std::fprintf(nf, "%s\n", e.path.size() > 1 ? e.path.c_str() + 1 : e.path.c_str());
     std::fclose(nf);
   }
 
@@ -897,7 +1134,8 @@ int cmd_extract(const char* path, const fs::path& out) {
     std::fprintf(m, "    \"%s\": {\"size\": %llu, \"sha256\": \"%s\"}%s\n", name.c_str(),
                  (unsigned long long)info.first, info.second.c_str(),
                  ++i == manifest.size() ? "" : ",");
-  std::fprintf(m, "  },\n  \"romfs_name_inventory\": %zu\n}\n", names.size());
+  std::fprintf(m, "  },\n  \"romfs\": {\"directories\": %zu, \"files\": %zu}\n}\n",
+               tree.dirs_visited, tree.files.size());
   std::fclose(m);
 
   std::printf("extracted %zu ExeFS files -> %s\n", manifest.size(), out.string().c_str());
@@ -918,7 +1156,9 @@ int main(int argc, char** argv) {
                  "  romtool list    <rom.cci> [--json]\n"
                  "  romtool extract <rom.cci> --out DIR\n"
                  "  romtool elf     <rom.cci> --out DIR [--base 0x00100000]\n"
-                 "  romtool payload <rom.cci> [--scan]\n");
+                 "  romtool payload <rom.cci> [--scan]\n"
+                 "  romtool tree    <rom.cci> [--limit N]\n"
+                 "  romtool get     <rom.cci> <romfs-path> --out FILE\n");
     return 2;
   }
   std::string cmd = argv[1];
@@ -932,6 +1172,23 @@ int main(int argc, char** argv) {
   if (cmd == "list") {
     bool json = argc > 3 && std::string(argv[3]) == "--json";
     return cmd_list(argv[2], json);
+  }
+  if (cmd == "tree") {
+    size_t limit = 10;
+    for (int i = 3; i + 1 < argc; ++i)
+      if (std::string(argv[i]) == "--limit")
+        limit = size_t(std::strtoul(argv[i + 1], nullptr, 0));
+    return cmd_tree(argv[2], limit);
+  }
+  if (cmd == "get") {
+    if (argc < 4) {
+      std::fprintf(stderr, "usage: romtool get <rom.cci> <romfs-path> --out FILE\n");
+      return 2;
+    }
+    fs::path out = "build/import/file.bin";
+    for (int i = 4; i + 1 < argc; ++i)
+      if (std::string(argv[i]) == "--out") out = argv[i + 1];
+    return cmd_get(argv[2], argv[3], out);
   }
   if (cmd == "elf") {
     fs::path out = "build/import";

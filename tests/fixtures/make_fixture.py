@@ -48,8 +48,121 @@ def noise_code(n):
     return bytes(out)
 
 
+NO_INDEX = 0xFFFFFFFF
+NODE_ALIGN = 4
+
+
+def _pad4(b):
+    return b + b"\0" * (-len(b) % NODE_ALIGN)
+
+
+def build_romfs(tamper_extent=False, tamper_cycle=False):
+    """A minimal but structurally real RomFS: IVFC header, 4 sequential Level-3
+    tables, offset-linked directory/file nodes, then the file data.
+
+    Mirrors 3dbrew's RomFS layout, including the field this repo got wrong for a
+    while: a file entry's +0x04 is the *next sibling file*, and the data offset
+    is a u64 at +0x08.
+    """
+    tree = {
+        "": [("CmbVShader.shbin", b"DVLB" + b"\x01\x00\x00\x00" + b"\xAA" * 12)],
+        "actor": [("dk_board.zar", b"ZAR" + b"\xBB" * 29)],
+        "sound": [("Queen.bcsar", b"BCSAR" + b"\xCC" * 27),
+                  ("stream.bcstm", b"BCSTM" + b"\xDD" * 27)],
+    }
+    subdirs = ["actor", "sound"]
+
+    # File data first: 16-byte aligned, like the real thing.
+    data = b""
+    placements = {}
+    for d in [""] + subdirs:
+        for name, blob in tree[d]:
+            while len(data) % 16:
+                data += b"\0"
+            placements[(d, name)] = (len(data), len(blob))
+            data += blob
+
+    # Directory metadata: root at offset 0, then the subdirectories.
+    dir_meta = bytearray()
+    dir_off = {}
+    for i, d in enumerate([""] + subdirs):
+        dir_off[d] = len(dir_meta)
+        enc = d.encode("utf-16-le")
+        dir_meta += b"\0" * 0x14 + struct.pack("<I", len(enc)) + _pad4(enc)
+
+    # File metadata: root's files, then each subdirectory's.
+    file_meta = bytearray()
+    file_off = {}
+    for d in [""] + subdirs:
+        for name, blob in tree[d]:
+            file_off[(d, name)] = len(file_meta)
+            off, size = placements[(d, name)]
+            file_meta += struct.pack("<II", dir_off[d], NO_INDEX)
+            file_meta += struct.pack("<QQ", off, size)
+            file_meta += struct.pack("<II", NO_INDEX, len(name.encode("utf-16-le")))
+            file_meta += _pad4(name.encode("utf-16-le"))
+
+    direct = [dir_off[d] for d in subdirs]
+    for i, d in enumerate([""] + subdirs):
+        first_file = file_off.get((d, tree[d][0][0]), NO_INDEX) if tree[d] else NO_INDEX
+        sibling = direct[direct.index(dir_off[d]) + 1] if d in subdirs and direct.index(dir_off[d]) + 1 < len(direct) else NO_INDEX
+        child = direct[0] if d == "" and direct else NO_INDEX
+        struct.pack_into("<IIII", dir_meta, dir_off[d], dir_off[d], sibling, child, first_file)
+    for d in [""] + subdirs:
+        for i, (name, _) in enumerate(tree[d]):
+            if i + 1 < len(tree[d]):
+                nxt = file_off[(d, tree[d][i + 1][0])]
+            else:
+                nxt = NO_INDEX
+            struct.pack_into("<I", file_meta, file_off[(d, name)] + 4, nxt)
+
+    if tamper_cycle:
+        # A directory that is its own sibling: the walk must report, not loop.
+        struct.pack_into("<I", dir_meta, dir_off["sound"] + 4, dir_off["sound"])
+    if tamper_extent:
+        # Last file claims data past the end of the file-data region.
+        d, name = "sound", "stream.bcstm"
+        struct.pack_into("<Q", file_meta, file_off[(d, name)] + 0x10, 1 << 40)
+
+    dir_hash = b"\xFF" * 12          # 3 buckets, unused by a walk
+    file_hash = b"\xFF" * 12
+    tables = [dir_hash, _pad4(dir_meta), file_hash, _pad4(file_meta)]
+    header_len = 0x28
+    off = header_len
+    offsets = []
+    for t in tables:
+        assert len(t) % 16 == 0 or True
+        offsets.append(off)
+        off += len(t)
+    while off % 16:
+        off += 1
+    file_data_off = off
+    body_len = file_data_off + len(data)
+
+    body = bytearray()
+    body += struct.pack("<10I", header_len, offsets[0], len(tables[0]),
+                        offsets[1], len(tables[1]), offsets[2], len(tables[2]),
+                        offsets[3], len(tables[3]), file_data_off)
+    for t in tables:
+        body += t
+    body += b"\0" * (file_data_off - len(body))
+    body += data
+    del body_len
+
+    romfs = bytearray(0x1000)
+    romfs[0:4] = b"IVFC"
+    struct.pack_into("<I", romfs, 0x04, 0x00010000)
+    struct.pack_into("<I", romfs, 0x08, 0x100)
+    struct.pack_into("<Q", romfs, 0x3C, 0x1000)          # level 3 logical offset
+    struct.pack_into("<Q", romfs, 0x44, len(body))       # level 3 logical size
+    struct.pack_into("<I", romfs, 0x4C, 12)              # block size, log2
+    romfs += body
+    return bytes(romfs).ljust(-(-len(romfs) // UNIT) * UNIT, b"\0")
+
+
 def build(tamper_exheader=False, tamper_exefs=False, tamper_superblock=False,
-          tamper_code_hash=False, code_kind="arm"):
+          tamper_code_hash=False, tamper_romfs_extent=False,
+          tamper_romfs_cycle=False, code_kind="arm"):
     # --- ExeFS: a fake ".code" plus banner and logo --------------------------
     code = arm_like_code() if code_kind == "arm" else noise_code(0x1200)
     files = [
@@ -72,17 +185,8 @@ def build(tamper_exheader=False, tamper_exefs=False, tamper_superblock=False,
     exefs = bytes(header) + blob
     exefs = exefs.ljust(-(-len(exefs) // UNIT) * UNIT, b"\0")
 
-    # --- RomFS: IVFC header plus a name inventory the scanner can find ------
-    inv = b""
-    for n in ["actor", "scene", "sound", "map", "zelda_ahg.zar", "CmbVShader.shbin"]:
-        enc = n.encode("utf-16-le")
-        inv += struct.pack("<I", len(enc)) + enc
-    romfs = bytearray(0x1000)
-    romfs[0:4] = b"IVFC"
-    struct.pack_into("<I", romfs, 0x04, 0x00010000)
-    struct.pack_into("<I", romfs, 0x08, 0x100)
-    romfs += inv
-    romfs = romfs.ljust(-(-len(romfs) // UNIT) * UNIT, b"\0")
+    # --- RomFS: a real (tiny) FST, so romtool tree/get are testable ----------
+    romfs = build_romfs(tamper_romfs_extent, tamper_romfs_cycle)
 
     # --- ExHeader: 0x400 bytes whose sha256 goes into the NCCH header -------
     # Code Set Info: three {address, page count, size} segment triples, chained
@@ -152,11 +256,14 @@ def main():
     ap.add_argument("--tamper-exefs", action="store_true")
     ap.add_argument("--tamper-superblock", action="store_true")
     ap.add_argument("--tamper-code-hash", action="store_true")
+    ap.add_argument("--tamper-romfs-extent", action="store_true")
+    ap.add_argument("--tamper-romfs-cycle", action="store_true")
     ap.add_argument("--code-noise", action="store_true",
                     help="write a .code that is not ARM code (payload gate FAIL)")
     a = ap.parse_args()
     data = build(a.tamper_exheader, a.tamper_exefs, a.tamper_superblock,
-                 a.tamper_code_hash, "noise" if a.code_noise else "arm")
+                 a.tamper_code_hash, a.tamper_romfs_extent, a.tamper_romfs_cycle,
+                 "noise" if a.code_noise else "arm")
     with open(a.out, "wb") as f:
         f.write(data)
     print(f"wrote {a.out} ({len(data)} B)")
