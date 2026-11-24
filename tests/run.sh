@@ -112,6 +112,32 @@ else
   echo "FAIL: docs/spikes/README.md missing verdict rule"; fail=1
 fi
 
+# Review process: the artifact template must keep its required fields, and the
+# reviewer profile must keep the falsification contract.
+if python3 -c '
+txt = open("docs/reviews/README.md", encoding="utf-8").read()
+need = ["Round:", "Claims under review", "## Verified", "## Not verified",
+        "## Verdict", "## Plan impact", "accept-with-fixes"]
+missing = [n for n in need if n not in txt]
+assert not missing, missing
+'; then
+  echo "ok:   review artifact template complete"
+else
+  echo "FAIL: docs/reviews/README.md lost required fields"; fail=1
+fi
+
+if python3 -c '
+import tomllib
+d = tomllib.load(open(".vibe/agents/perf-verifier.toml", "rb"))
+assert d["agent_type"] == "subagent"
+ins = d["instructions"]
+assert "FALSIFICATION" in ins and "accept-with-fixes" in ins
+'; then
+  echo "ok:   perf-verifier carries the falsification contract"
+else
+  echo "FAIL: perf-verifier.toml missing the review contract"; fail=1
+fi
+
 # Session-handover hook: must emit one parseable JSON object (anything else is
 # a hook "failure" that silently drops the context).
 if python3 tools/session-context.py | python3 -c '

@@ -17,7 +17,7 @@ decompilation project is used as a source (`AGENTS.md` §0).
 | --- | --- |
 | **Phase** | P0 tooling **done** · P0.5 payload **BLOCKED** · P1–P6 blocked behind it |
 | **Blocker** | the dump's `.code` is not ARM code — `PLAN.md` §2.1, risk R10 |
-| **Commits** | 5 · ROM never in git history · guard green, 12/12 fixture tests green |
+| **Commits** | 9 · ROM never in git history · guard green · `sh tests/run.sh` 18/18 |
 
 The tooling works end to end on a real dump: container verification, ExeFS
 extraction, an ELF32 ARM image REA/Ghidra can open, and an ELF-independent test
@@ -57,6 +57,7 @@ Everything ROM-derived lands in `build/` and stays out of git by design.
 | `docs/rom-layout.md` | verified `.cci` offsets, ExeFS/RomFS/FST structure |
 | `docs/rea-setup.md` | the REA analysis backend, and what it needs to be useful |
 | `docs/assumptions.md` | what we know, how it was checked, what would unmake it |
+| `docs/reviews/` | how a round of work is closed and falsified |
 | `docs/spikes/` | timeboxed questions awaiting a keep/kill verdict |
 | `docs/perf.md` | the measurement log — one row per run, no claim without one |
 | `docs/hle-services.md` | per-service implementation status |
