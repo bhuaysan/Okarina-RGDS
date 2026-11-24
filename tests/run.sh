@@ -81,6 +81,37 @@ else
   echo "FAIL: romfs name inventory empty"; fail=1
 fi
 
+# Assumption ledger: structural check so it cannot rot into decoration.
+if python3 -c '
+import re, sys
+txt = open("docs/assumptions.md", encoding="utf-8").read()
+rows = [l for l in txt.splitlines() if re.match(r"^\|\s*A\d+\s*\|", l)]
+assert rows, "no A-rows"
+allowed = {"verified", "open", "invalidated", "projection"}
+bad = []
+for r in rows:
+    cells = [c.strip() for c in r.strip().strip("|").split("|")]
+    if len(cells) != 6 or not all(cells):
+        bad.append((cells[0] if cells else "?", "column count/empties"))
+        continue
+    status = re.sub(r"[*_`]", "", cells[2]).split()[0].lower()
+    if status not in allowed:
+        bad.append((cells[0], "status " + status))
+assert not bad, bad
+assert any("invalidated" in r for r in rows), "no invalidated row recorded"
+print(f"ledger: {len(rows)} rows ok")
+'; then
+  echo "ok:   assumption ledger is well-formed"
+else
+  echo "FAIL: docs/assumptions.md malformed"; fail=1
+fi
+
+if grep -q "keep / kill / needs-more" docs/spikes/README.md; then
+  echo "ok:   spike rules present"
+else
+  echo "FAIL: docs/spikes/README.md missing verdict rule"; fail=1
+fi
+
 # Session-handover hook: must emit one parseable JSON object (anything else is
 # a hook "failure" that silently drops the context).
 if python3 tools/session-context.py | python3 -c '

@@ -56,6 +56,8 @@ Everything ROM-derived lands in `build/` and stays out of git by design.
 | `docs/device-rgds.md` | measured hardware facts: RK3568, Mali-G52, **two independent 640×480 displays** |
 | `docs/rom-layout.md` | verified `.cci` offsets, ExeFS/RomFS/FST structure |
 | `docs/rea-setup.md` | the REA analysis backend, and what it needs to be useful |
+| `docs/assumptions.md` | what we know, how it was checked, what would unmake it |
+| `docs/spikes/` | timeboxed questions awaiting a keep/kill verdict |
 | `docs/perf.md` | the measurement log — one row per run, no claim without one |
 | `docs/hle-services.md` | per-service implementation status |
 
