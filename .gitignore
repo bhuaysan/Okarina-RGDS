@@ -1,0 +1,69 @@
+# --- ROMs / disc images / game data (NEVER commit) ---
+*.cci
+*.3ds
+*.cia
+*.cxi
+*.app
+*.ncch
+*.romfs
+*.zar
+*.shbin
+*.bcsar
+*.bcstm
+*.bcgrp
+*.bffnt
+*.zsi
+
+# extracted game content
+assets/
+romfs/
+code.bin
+code.out
+extracted/
+import/
+
+# --- build output ---
+build/
+out/
+dist/
+*.o
+*.a
+*.so
+*.dylib
+*.dll
+*.elf
+*.apk
+*.aab
+*.jar
+*.class
+.gradle/
+local.properties
+.cxx/
+CMakeCache.txt
+CMakeFiles/
+
+# --- generated game code (derivative work, keep out of git) ---
+gen/
+recomp/out/
+runtime/gen/
+
+# --- saves / captures / traces ---
+*.sav
+*.state
+*.trace
+*.perfetto-trace
+*.trace-capture
+captures/
+screenshots/
+
+# --- signing ---
+*.jks
+*.keystore
+keystore.properties
+.env
+
+# --- editors / OS ---
+.idea/
+.vscode/
+*.swp
+.DS_Store

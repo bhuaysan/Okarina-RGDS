@@ -1,0 +1,71 @@
+# Device: Anbernic RG DS (measured)
+
+Not the RG DS Plus, not the RG DSXX. This is the first dual-screen Anbernic
+clamshell, and the numbers below were read off the actual unit over `adb`.
+
+## Identity
+
+```
+$ adb shell getprop ro.product.model     -> RG DS
+$ adb shell getprop ro.product.device    -> rk3568_u
+$ adb shell getprop ro.board.platform    -> rk356x
+$ adb shell getprop ro.hardware          -> rk30board
+$ adb shell getprop ro.build.version.*   -> 14 / SDK 34
+$ adb shell getprop ro.product.cpu.abi   -> arm64-v8a
+```
+
+## Compute
+
+| Item | Value |
+| --- | --- |
+| CPU | Rockchip RK3568, 4x Cortex-A55, up to 2.0 GHz (`nproc` = 4) |
+| GPU | ARM Mali-G52 2EE (`ro.hardware.egl = mali`) |
+| GLES | 3.2 (`ro.opengles.version = 196610`), `ro.hwui.use_vulkan = true` |
+| RAM | 3 027 716 kB total; ~1.9 GiB available idle; `dalvik.vm.heapsize = 512m` |
+
+No big.LITTLE: all four cores are A55. Do not assume a "big core" escape hatch;
+budget single-thread performance accordingly.
+
+## Displays (the important part)
+
+Two real Android displays, both 640x480 @ 60.000004 Hz:
+
+```
+mDisplayId=0  "Built-in Screen"  640x480  INTERNAL  density 160  touch INTERNAL
+mDisplayId=2  "HDMI Screen"      640x480  EXTERNAL  density 213  touch EXTERNAL
+                                       FLAG_PRESENTATION present
+```
+
+So the bottom screen is a normal `Presentation` target on `displayId=2`, and it
+reports `touch EXTERNAL` — touch events arrive with that display's coordinates.
+The app must:
+1. register `DisplayManager.DisplayListener` and handle display 2 appearing or
+   disappearing (fallback to the stacked single-display layout),
+2. create the `Presentation` from a `createDisplayContext(display2)`,
+3. scale touch `(x, y) from 640x480` to the guest `320x240` bottom screen,
+4. keep both surfaces in one EGL share group so the PICA framebuffers can be
+   shared between them (single GL context, two windows).
+
+`wm size` reports `640x480` / density 160 for the default display only.
+
+## adb recipes
+
+```bash
+export PATH="$PATH:/home/ben/Tools/android-sdk/platform-tools"
+
+adb devices -l
+adb shell dumpsys display | grep -E "DisplayDeviceInfo|mDisplayId"
+adb shell dumpsys SurfaceFlinger --latency <Surface>   # frame timing
+adb shell dumpsys gfxinfo <pkg>                        # jank
+adb shell dumpsys thermalservice                       # throttling baseline
+adb shell "cat /sys/class/thermal/thermal_zone*/temp"  # per-zone temperature
+adb shell perfetto -o /data/misc/perfetto-traces/t.pftrace -t 10s sched freq idle
+adb pull /data/misc/perfetto-traces/t.pftrace
+```
+
+## Constraints to design around
+
+* 2.9 GiB RAM with a 3 GB Android image: cap our RSS and enforce it in CI-perf.
+* Plastic clamshell + RK3568: thermal throttling is real, log it every perf run.
+* BSP Mali driver: GLES 3.1 is the safe surface; do not require Vulkan features.
+* Hall switch (lid) exists -> map lid close to `apt` suspend.

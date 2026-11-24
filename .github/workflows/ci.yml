@@ -1,0 +1,62 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  guard:
+    name: ci/guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Repository guard (no ROM, no derived artifacts, no blobs)
+        run: sh tools/guard-repo.sh
+      - name: Agent profiles are valid TOML
+        run: |
+          python3 - <<'PY'
+          import glob, tomllib, sys
+          bad = 0
+          for p in glob.glob('.vibe/agents/*.toml'):
+              try:
+                  d = tomllib.load(open(p, 'rb'))
+                  assert d.get('agent_type') == 'subagent', f'{p}: agent_type'
+                  assert d.get('description'), f'{p}: description'
+              except Exception as e:
+                  print(f'{p}: {e}', file=sys.stderr); bad = 1
+          sys.exit(bad)
+          PY
+
+  tests:
+    name: ci/tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: romtool unit tests
+        run: |
+          if [ -f romtool/Cargo.toml ]; then cargo test --locked; fi
+          if [ -f romtool/tests/run.sh ]; then sh romtool/tests/run.sh; fi
+      - name: ISA differential tests
+        run: |
+          if [ -f tests/isa/run.sh ]; then sh tests/isa/run.sh; fi
+
+  build:
+    name: ci/build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Host build (recompiler + runtime unit targets)
+        run: |
+          if [ -f CMakeLists.txt ]; then
+            cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+            cmake --build build --parallel
+          else
+            echo "no CMakeLists.txt yet (M0): nothing to build"
+          fi

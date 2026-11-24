@@ -1,0 +1,10 @@
+# Default owners: the integrator.
+*       @ben
+
+# Layer ownership (see AGENTS.md §5).
+/romtool/           @ben
+/recomp/            @ben
+/runtime/hle/       @ben
+/runtime/pica/      @ben
+/app/               @ben
+/docs/perf.md       @ben
