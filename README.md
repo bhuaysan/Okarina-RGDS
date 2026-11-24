@@ -17,7 +17,7 @@ decompilation project is used as a source (`AGENTS.md` §0).
 | --- | --- |
 | **Phase** | P0 tooling **done** · P0.5 payload **BLOCKED** · P1–P6 blocked behind it |
 | **Blocker** | the dump's `.code` is not ARM code — `PLAN.md` §2.1, risk R10 |
-| **History** | `main` only · ROM never in git history · guard green · `sh tests/run.sh` 18/18 |
+| **History** | `main` only · ROM never in git history · guard green · `sh tests/run.sh` 21/21 |
 
 The tooling works end to end on a real dump: container verification, ExeFS
 extraction, an ELF32 ARM image REA/Ghidra can open, and an ELF-independent test
@@ -34,7 +34,7 @@ decrypted dump (`.cci` or `.3ds`).
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build
 
-sh tests/run.sh                    # 18 checks, synthetic fixtures, no ROM needed
+sh tests/run.sh                    # 21 checks, synthetic fixtures, no ROM needed
 sh tools/guard-repo.sh             # fails if ROM/derived artifacts reach git
 
 ROM="Legend of Zelda, …(Rev 1).cci"
@@ -58,6 +58,8 @@ Everything ROM-derived lands in `build/` and stays out of git by design.
 | `docs/rea-setup.md` | the REA analysis backend, and what it needs to be useful |
 | `docs/assumptions.md` | what we know, how it was checked, what would unmake it |
 | `docs/reviews/` | how a round of work is closed and falsified |
+| `docs/learnings.md` | ≤10 rules distilled from past milestones, injected every session |
+| `docs/retros/` | one 20-line retro per closed phase — why the rules exist |
 | `docs/spikes/` | timeboxed questions awaiting a keep/kill verdict |
 | `docs/perf.md` | the measurement log — one row per run, no claim without one |
 | `docs/hle-services.md` | per-service implementation status |

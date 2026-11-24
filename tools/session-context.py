@@ -77,6 +77,18 @@ def build_context() -> str:
                 parts.append(f"queue item 1: {s[3:].replace('**', '')}")
                 break
 
+    # The durable distillation: at most 10 rules, injected so that no session
+    # has to decide to read docs/retros/. Cheap because it is capped by
+    # tests/run.sh, and current because a retro prunes it.
+    try:
+        raw = (ROOT / "docs" / "learnings.md").read_text(encoding="utf-8")
+        rules = [l.strip() for l in raw.splitlines() if l.startswith("- ")]
+    except Exception:
+        rules = []
+    if rules:
+        parts.append(f"learnings (docs/learnings.md, {len(rules)} rules):")
+        parts.extend(r[2:] if r.startswith("- ") else r for r in rules)
+
     parts.append(
         "verify before claiming: sh tests/run.sh · sh tools/guard-repo.sh · "
         "python3 tools/rea-vibe-config.py --check"
@@ -84,7 +96,7 @@ def build_context() -> str:
     parts.append("read ROADMAP.md (queue) and AGENTS.md (rules) before acting")
 
     text = "\n".join(f"- {p}" for p in parts)
-    return text[:1800]
+    return text[:2600]
 
 
 def main() -> int:

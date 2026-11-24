@@ -138,6 +138,52 @@ else
   echo "FAIL: perf-verifier.toml missing the review contract"; fail=1
 fi
 
+# Milestone retro gate: every phase ROADMAP.md marks done must have a retro,
+# the retro must keep its four headings and stay within 20 lines, and the
+# always-injected learnings file must stay within 10 rules. The caps only hold
+# because they fail here.
+if python3 -c '
+import glob, re, sys
+rows, closed = [], []
+for line in open("ROADMAP.md", encoding="utf-8").read().splitlines():
+    if not line.startswith("| **P"):
+        continue
+    cells = [c.strip() for c in line.strip().strip("|").split("|")]
+    pid = cells[0].replace("*", "").split()[0]
+    rows.append(pid)
+    if "done" in cells[-1].replace("*", "").lower():
+        closed.append(pid)
+assert rows, "no phase rows parsed from ROADMAP.md - parser out of date"
+missing = [p for p in closed if not glob.glob(f"docs/retros/{p}-*.md")]
+assert not missing, f"closed phases without a retro: {missing}"
+heads = ["## What cost the most time",
+         "## What a future implementer would get wrong",
+         "## Rule change", "## Skip next time"]
+for f in sorted(glob.glob("docs/retros/P*-*.md")):
+    txt = open(f, encoding="utf-8").read()
+    n = len(txt.splitlines())
+    assert n <= 20, f"{f}: {n} lines, cap is 20"
+    assert not [h for h in heads if h not in txt], f"{f}: lost headings"
+print(f"{len(closed)} closed phase(s), {len(rows)} tracked")
+'; then
+  echo "ok:   closed phases carry a retro within the line cap"
+else
+  echo "FAIL: retro gate (docs/retros/README.md)"; fail=1
+fi
+
+if python3 -c '
+lines = [l for l in open("docs/learnings.md", encoding="utf-8").read().splitlines()
+         if l.startswith("- ")]
+assert 0 < len(lines) <= 10, f"{len(lines)} rules, cap is 10"
+for l in lines:
+    assert len(l) <= 160, f"rule too long ({len(l)} chars): {l[:40]}..."
+print(f"{len(lines)} rules")
+'; then
+  echo "ok:   learnings capped at 10 one-line rules"
+else
+  echo "FAIL: docs/learnings.md over the cap - merge or delete a rule"; fail=1
+fi
+
 # Session-handover hook: must emit one parseable JSON object (anything else is
 # a hook "failure" that silently drops the context).
 if python3 tools/session-context.py | python3 -c '
@@ -149,6 +195,22 @@ assert "Derived repository state" in ctx and len(ctx) > 100
   echo "ok:   session-context hook emits valid JSON"
 else
   echo "FAIL: session-context hook output is not a usable payload"; fail=1
+fi
+
+# The learnings only help if a new session receives them without being told.
+if python3 tools/session-context.py | python3 -c '
+import json, sys
+ctx = json.load(sys.stdin)["hook_specific_output"]["additional_context"]
+head = "learnings (docs/learnings.md,"
+assert head in ctx, ctx
+body = ctx.split(head, 1)[1].splitlines()[1:]
+rules = [l for l in body if l.startswith("- ")]
+assert len(rules) >= 5, f"only {len(rules)} rules reached the session"
+assert not [l for l in rules if l.startswith("- - ")], "bullets are double-prefixed"
+'; then
+  echo "ok:   session-context injects the learnings"
+else
+  echo "FAIL: session-context does not inject docs/learnings.md"; fail=1
 fi
 
 if python3 -c '
