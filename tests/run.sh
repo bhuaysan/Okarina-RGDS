@@ -13,6 +13,9 @@ mkdir -p "$FIX"
 python3 tests/fixtures/make_fixture.py "$FIX/good.cci" >/dev/null
 python3 tests/fixtures/make_fixture.py "$FIX/bad-exheader.cci" --tamper-exheader >/dev/null
 python3 tests/fixtures/make_fixture.py "$FIX/bad-exefs.cci" --tamper-exefs >/dev/null
+python3 tests/fixtures/make_fixture.py "$FIX/bad-superblock.cci" --tamper-superblock >/dev/null
+python3 tests/fixtures/make_fixture.py "$FIX/bad-payload.cci" --code-noise >/dev/null
+python3 tests/fixtures/make_fixture.py "$FIX/bad-codehash.cci" --tamper-code-hash >/dev/null
 
 fail=0
 expect() { # expect <exit-code> <label> <cmd...>
@@ -36,8 +39,26 @@ case "$LAST_OUT" in
   *) echo "FAIL: verif did not report the exheader check"; fail=1 ;;
 esac
 
+# The superblock hashes authenticate the region headers, i.e. the entry table
+# .code is read through. Without them "the payload is not code" could always be
+# an offset of our own making rather than Nintendo's file.
+case "$LAST_OUT" in
+  *"ExeFS superblock sha256"*"matches"*"RomFS superblock sha256"*"matches"*)
+    echo "ok:   verif authenticates both superblocks" ;;
+  *) echo "FAIL: verif did not verify the ExeFS/RomFS superblocks"; fail=1 ;;
+esac
+
+# Per-file hashes are what make "these are Nintendo's bytes" checkable: without
+# them every surprising payload could still be blamed on our extraction.
+case "$LAST_OUT" in
+  *"ExeFS per-file sha256"*"match"*) echo "ok:   verif checks the per-file hashes" ;;
+  *) echo "FAIL: verif did not check the ExeFS per-file hashes"; fail=1 ;;
+esac
+
 expect 1 "verif rejects a bad exheader hash"     "$ROMTOOL" verif "$FIX/bad-exheader.cci"
 expect 1 "verif rejects an exefs outside range"  "$ROMTOOL" verif "$FIX/bad-exefs.cci"
+expect 1 "verif rejects a bad superblock hash"   "$ROMTOOL" verif "$FIX/bad-superblock.cci"
+expect 1 "verif rejects a per-file hash mismatch" "$ROMTOOL" verif "$FIX/bad-codehash.cci"
 expect 0 "list works"                            "$ROMTOOL" list "$FIX/good.cci"
 expect 0 "list --json works"                     "$ROMTOOL" list "$FIX/good.cci" --json
 
@@ -74,6 +95,22 @@ assert flags & 1 and flags & 4, "R+X"
 assert vaddr % 0x1000 == off % 0x1000, "PT_LOAD alignment congruence"
 print("ok:   elf header/segment validated")
 PYEOF
+
+# The payload gate: if .code is not ARM code the recompiler has nothing to
+# recompile, and prose alone does not notice when that changes. Both directions
+# are checked - a gate that can only fail proves nothing about a real dump, and
+# one that can only pass is decoration.
+expect 0 "payload accepts an ARM-like .code"      "$ROMTOOL" payload "$FIX/good.cci"
+case "$LAST_OUT" in
+  *"VERDICT"*"looks like an ARM program image"*) echo "ok:   payload states a usable verdict" ;;
+  *) echo "FAIL: payload printed no usable verdict"; fail=1 ;;
+esac
+expect 1 "payload rejects a non-code .code"       "$ROMTOOL" payload "$FIX/bad-payload.cci"
+expect 0 "payload --scan runs"                    "$ROMTOOL" payload "$FIX/good.cci" --scan
+case "$LAST_OUT" in
+  *"code-like layout present"*) echo "ok:   sweep locates ARM-like code" ;;
+  *) echo "FAIL: sweep found no code in a fixture that is code"; fail=1 ;;
+esac
 
 if [ -s "$FIX/out1/romfs-names.txt" ] && grep -qx "actor" "$FIX/out1/romfs-names.txt"; then
   echo "ok:   romfs name inventory recovered"

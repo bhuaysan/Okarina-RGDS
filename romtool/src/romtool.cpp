@@ -6,11 +6,14 @@
 //   romtool verif   <rom.cci>            structural + hash verification, exit 1 on failure
 //   romtool list    <rom.cci> [--json]   inventory (partitions, ExeFS, RomFS names)
 //   romtool extract <rom.cci> --out DIR  ExeFS files + manifest.json (sha256, size)
+//   romtool elf     <rom.cci> --out DIR  ELF32 wrapper around .code, for analysis
+//   romtool payload <rom.cci> [--scan]   is .code actually ARM code? exit 1 if not
 //
 // Everything ROM-derived is written under --out and must stay inside build/.
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -176,11 +179,20 @@ struct NcchHeader {
   uint32_t exheader_size = 0;
   uint32_t exefs_off = 0, exefs_size = 0, exefs_hash = 0;
   uint32_t romfs_off = 0, romfs_size = 0, romfs_hash = 0;
+  // Superblock hashes cover the first 0x200 bytes of each region (confirmed on
+  // the real dump, docs/rom-layout.md). They authenticate the entry table, so a
+  // .code read through it is Nintendo's file and not an offset of our making.
+  std::array<uint8_t, 32> exefs_superblock_hash{}, romfs_superblock_hash{};
 };
 
 struct ExefsEntry {
   std::string name;
   uint32_t offset = 0, size = 0;
+  // Per-file sha256 from the ExeFS header. GBATEK's ExeFS page: "File hashes
+  // are stored in reverse order, i.e. the hash at offset 0x1E0 corresponds to
+  // the first ExeFS section" — so entry i owns 0x200 - 32*(i+1). This is what
+  // makes "the extracted .code is Nintendo's file" checkable instead of assumed.
+  std::array<uint8_t, 32> hash{};
 };
 
 struct RomfsHeader {
@@ -224,6 +236,8 @@ bool parse_ncch(std::FILE* f, uint64_t off, NcchHeader& out) {
   out.romfs_off = u32le(h + 0x1B0);
   out.romfs_size = u32le(h + 0x1B4);
   out.romfs_hash = u32le(h + 0x1B8);
+  std::memcpy(out.exefs_superblock_hash.data(), h + 0x1C0, 32);
+  std::memcpy(out.romfs_superblock_hash.data(), h + 0x1E0, 32);
   return true;
 }
 
@@ -241,7 +255,9 @@ std::vector<ExefsEntry> parse_exefs(std::FILE* f, const NcchHeader& n) {
     for (char c : name) {
       if (c < 0x20 || c > 0x7e) return {};  // garbage header: refuse
     }
-    v.push_back({name, off, size});
+    ExefsEntry e{name, off, size};
+    std::memcpy(e.hash.data(), h + 0x200 - 32 * (i + 1), 32);
+    v.push_back(e);
   }
   return v;
 }
@@ -292,8 +308,133 @@ std::vector<std::string> romfs_name_scan(std::FILE* f, const NcchHeader& n,
   return {names.begin(), names.end()};
 }
 
-// --------------------------------------------------------------- commands ---
+// ------------------------------------------------------- payload sanity ----
+// Is the ExeFS .code a program image? The gate exists because the answer was
+// "no" on the real dump (PLAN.md §2.1, risk R10) and prose alone does not
+// notice when that changes. Threshold: >= 60 % of words with cond==0xE (real
+// ARM is 60-95 %, uniform random 6.25 %) and >= 1000 STMDB sp!,{...,lr}
+// prologues per MiB ("thousands" for a 2.66 MiB payload).
 
+struct CodeSetInfo {
+  bool valid = false;
+  uint32_t seg_addr[3]{};   // text, rodata, data
+  uint32_t seg_size[3]{};
+  uint32_t bss_size = 0;
+};
+
+// The three segment triples are {address, page count, size}. Confirmed by
+// page-chaining on the real dump: page_align(addr[i] + size[i]) == addr[i+1],
+// which only holds for the real field boundaries (docs/rom-layout.md).
+bool parse_codeset(std::FILE* f, const NcchHeader& n, CodeSetInfo& out) {
+  std::vector<uint8_t> exh(n.exheader_size ? n.exheader_size : 0x400);
+  if (exh.size() < 0x40 || !read_at(f, n.offset + 0x200, exh.data(), exh.size()))
+    return false;
+  static const int base[3] = {0x010, 0x020, 0x030};
+  for (int i = 0; i < 3; ++i) {
+    out.seg_addr[i] = u32le(&exh[base[i]]);
+    out.seg_size[i] = u32le(&exh[base[i] + 8]);
+  }
+  out.bss_size = u32le(&exh[0x03C]);
+  out.valid = out.seg_size[0] != 0;
+  return out.valid;
+}
+
+struct PayloadMetrics {
+  size_t bytes = 0;
+  double al_fraction = 0.0;     // words whose top nibble is 0xE (AL condition)
+  size_t prologues = 0;         // STMDB sp!, {..., lr}
+  size_t epilogues = 0;         // BX lr
+  size_t thumb_push = 0;        // B5xx push {..., lr}
+  size_t thumb_pop = 0;         // BDxx pop {..., pc}
+  size_t printable_runs = 0;    // runs of >= 8 printable ASCII bytes
+  size_t defined_bytes = 0;     // 256-bin histogram width
+  double entropy = 0.0;         // bits per byte, whole payload
+};
+
+PayloadMetrics analyse_payload(const std::vector<uint8_t>& b) {
+  PayloadMetrics m;
+  m.bytes = b.size();
+  const size_t words = b.size() / 4;
+  size_t al = 0;
+  for (size_t i = 0; i < words; ++i) {
+    const uint32_t w = u32le(&b[i * 4]);
+    if ((w >> 28) == 0xE) ++al;
+    if ((w & 0xFFFF4000u) == 0xE92D4000u) ++m.prologues;
+    if (w == 0xE12FFF1Eu) ++m.epilogues;
+  }
+  m.al_fraction = words ? double(al) / double(words) : 0.0;
+  const size_t halfwords = b.size() / 2;
+  for (size_t i = 0; i < halfwords; ++i) {
+    const uint16_t h = uint16_t(b[i * 2] | (b[i * 2 + 1] << 8));
+    if ((h & 0xFF00) == 0xB500) ++m.thumb_push;
+    if ((h & 0xFF00) == 0xBD00) ++m.thumb_pop;
+  }
+  size_t run = 0;
+  for (uint8_t c : b) {
+    const bool printable = c >= 0x20 && c <= 0x7e;
+    if (printable) {
+      ++run;
+    } else {
+      if (run >= 8) ++m.printable_runs;
+      run = 0;
+    }
+  }
+  if (run >= 8) ++m.printable_runs;
+
+  std::array<size_t, 256> hist{};
+  for (uint8_t c : b) ++hist[c];
+  double h = 0.0;
+  for (size_t c : hist) {
+    if (!c) continue;
+    ++m.defined_bytes;
+    const double p = double(c) / double(b.size());
+    h -= p * std::log2(p);
+  }
+  m.entropy = h;
+  return m;
+}
+
+struct SweepResult {
+  size_t windows = 0, al_strong = 0, code_like = 0;
+  double max_al = 0.0;
+  uint64_t max_off = 0, al_only_off = 0;
+};
+
+// Walk the whole media in 2 KiB windows, tiling it completely: if any real ARM
+// code hides anywhere in the container (a mis-derived offset, another
+// partition), this finds it. An empty result is a finding, so it is reported as
+// a number, never as silence.
+//
+// Both criteria are required, because AL alone is not enough: 16-bit sample data
+// puts 0xE_ in every fourth byte (0xE600 ~ -6656) and reaches 100 % AL with zero
+// prologues on this dump. That is a measured false positive, not a hypothetical.
+SweepResult sweep_media(std::FILE* f, uint64_t media_bytes) {
+  constexpr uint64_t kWindow = 2048;
+  constexpr size_t kMinProloguesPerWindow = 4;  // ~2000 per MiB
+  SweepResult s;
+  std::vector<uint8_t> buf(kWindow);
+  for (uint64_t off = 0; off + kWindow <= media_bytes; off += kWindow) {
+    if (!read_at(f, off, buf.data(), buf.size())) break;
+    const size_t words = kWindow / 4;
+    size_t al = 0, prologues = 0;
+    for (size_t i = 0; i < words; ++i) {
+      const uint32_t w = u32le(&buf[i * 4]);
+      if ((w >> 28) == 0xE) ++al;
+      if ((w & 0xFFFF4000u) == 0xE92D4000u) ++prologues;
+    }
+    const double frac = double(al) / double(words);
+    ++s.windows;
+    if (frac > s.max_al) { s.max_al = frac; s.max_off = off; }
+    if (frac >= 0.60) {
+      ++s.al_strong;
+      if (!s.al_only_off) s.al_only_off = off;
+      if (prologues >= kMinProloguesPerWindow) ++s.code_like;
+    }
+  }
+  return s;
+}
+
+// --------------------------------------------------------------- commands ---
 struct Loaded {
   NcsdHeader ncsd;
   NcchHeader ncch;
@@ -360,6 +501,8 @@ int cmd_verif(const char* path) {
   }
 
   // 2. ExeFS sanity.
+  const uint64_t exefs_base = l.ncch.offset + uint64_t(l.ncch.exefs_off) * kMediaUnit;
+  const uint64_t exefs_data = exefs_base + 0x200;
   if (l.exefs.empty()) {
     r.bad("ExeFS entries", "unreadable or implausible");
   } else {
@@ -376,6 +519,31 @@ int cmd_verif(const char* path) {
                std::to_string(total / 1024) + " KiB");
     else
       r.bad("ExeFS entries", "entry outside ExeFS region");
+
+    // The header's own per-file hashes: these say the bytes we read are the
+    // bytes Nintendo shipped, so a surprising payload cannot be blamed on our
+    // extraction. Without this the R10 finding would rest on an assumption.
+    size_t matched = 0;
+    std::string first_bad;
+    for (const auto& e : l.exefs) {
+      std::vector<uint8_t> buf(e.size);
+      if (!read_at(f, exefs_data + e.offset, buf.data(), buf.size())) continue;
+      Sha256 s;
+      s.update(buf.data(), buf.size());
+      auto d = s.digest();
+      if (std::memcmp(d.data(), e.hash.data(), 32) == 0)
+        ++matched;
+      else if (first_bad.empty())
+        first_bad = e.name;
+    }
+    if (matched == l.exefs.size())
+      r.ok("ExeFS per-file sha256",
+           std::to_string(matched) + "/" + std::to_string(l.exefs.size()) +
+               " match");
+    else
+      r.bad("ExeFS per-file sha256",
+            std::to_string(matched) + "/" + std::to_string(l.exefs.size()) +
+                " match, first mismatch: " + first_bad);
   }
 
   // 3. RomFS container.
@@ -387,13 +555,38 @@ int cmd_verif(const char* path) {
   else
     r.bad("RomFS header", "IVFC magic missing");
 
+  // 4. Superblock hashes: they authenticate the region headers, i.e. the very
+  //    entry table .code is read through. Without them "the payload is not
+  //    code" could always be our offset rather than Nintendo's file.
+  auto check_superblock = [&](const char* what, uint64_t off,
+                              const std::array<uint8_t, 32>& want) {
+    uint8_t h[0x200]{};
+    if (!read_at(f, off, h, sizeof h)) {
+      r.bad(what, "short read");
+      return;
+    }
+    Sha256 s;
+    s.update(h, sizeof h);
+    auto d = s.digest();
+    if (std::memcmp(d.data(), want.data(), 32) == 0)
+      r.ok(what, "sha256 of first 0x200 bytes matches");
+    else
+      r.bad(what, "expected " + hex(want.data(), 32) + " got " + hex(d.data(), 32));
+  };
+  check_superblock("ExeFS superblock sha256",
+                   l.ncch.offset + uint64_t(l.ncch.exefs_off) * kMediaUnit,
+                   l.ncch.exefs_superblock_hash);
+  check_superblock("RomFS superblock sha256",
+                   l.ncch.offset + uint64_t(l.ncch.romfs_off) * kMediaUnit,
+                   l.ncch.romfs_superblock_hash);
+
   std::printf("  --- info (not verified) ---\n");
   std::printf("  product code   %s\n", l.ncch.product_code.c_str());
   std::printf("  program id     %016llx\n", (unsigned long long)l.ncch.program_id);
   std::printf("  ExeFS @0x%08llx  RomFS @0x%08llx\n",
               (unsigned long long)(l.ncch.offset + uint64_t(l.ncch.exefs_off) * kMediaUnit),
               (unsigned long long)(l.ncch.offset + uint64_t(l.ncch.romfs_off) * kMediaUnit));
-  std::printf("  RomFS merkle   NOT verified (level hashes not decoded, see docs)\n");
+  std::printf("  RomFS merkle   NOT verified (per-level hashes not decoded, see docs)\n");
 
   std::fclose(f);
   std::printf("RESULT: %s\n", r.fails == 0 ? "PASS" : "FAIL");
@@ -484,6 +677,136 @@ bool write_elf32_arm(const fs::path& dst, const std::vector<uint8_t>& code,
   std::fclose(o);
   if (!ok) err = "short write";
   return ok;
+}
+
+int cmd_payload(const char* path, bool scan) {
+  std::FILE* f = nullptr;
+  Loaded l;
+  Report r;
+  std::printf("romtool payload %s\n", path);
+  if (!load(path, f, l, r)) { std::printf("RESULT: FAIL\n"); return 1; }
+
+  const ExefsEntry* code_entry = nullptr;
+  for (const auto& e : l.exefs)
+    if (e.name == ".code") code_entry = &e;
+  if (!code_entry) {
+    std::printf("FAIL: no .code in ExeFS\nRESULT: FAIL\n");
+    std::fclose(f);
+    return 1;
+  }
+  std::vector<uint8_t> buf(code_entry->size);
+  const uint64_t data = l.ncch.offset + uint64_t(l.ncch.exefs_off) * kMediaUnit + 0x200;
+  if (!read_at(f, data + code_entry->offset, buf.data(), buf.size())) {
+    std::printf("FAIL: short read of .code\nRESULT: FAIL\n");
+    std::fclose(f);
+    return 1;
+  }
+
+  const PayloadMetrics m = analyse_payload(buf);
+  CodeSetInfo cs;
+  const bool have_cs = parse_codeset(f, l.ncch, cs);
+
+  std::printf("  .code          %zu B (%.2f MiB)  sha256 %s\n", buf.size(),
+              double(buf.size()) / 1048576.0, sha256_hex(buf.data(), buf.size()).c_str());
+
+  // Structural feasibility: an uncompressed .code is the flat sum of the
+  // exheader's segments. If the ExeFS is too small to hold that, the payload is
+  // either compressed or not the program image at all — a second, independent
+  // reason to distrust it, and one no entropy statistic can supply.
+  uint64_t required = 0;
+  if (have_cs) {
+    for (int i = 0; i < 3; ++i) required += cs.seg_size[i];
+    std::printf("  exheader image text %u + rodata %u + data %u = %llu B (%.2f MiB)\n",
+                cs.seg_size[0], cs.seg_size[1], cs.seg_size[2],
+                (unsigned long long)required, double(required) / 1048576.0);
+    std::printf("  stored/required %.1f %%  (bss %u B not stored)\n",
+                required ? 100.0 * double(buf.size()) / double(required) : 0.0,
+                cs.bss_size);
+  } else {
+    r.warn("exheader code set info", "unreadable, no size cross-check");
+  }
+
+  std::printf("  --- ARM sanity (gate: AL >= 60 %%, >= 1000 prologues/MiB) ---\n");
+  const double prologues_per_mib =
+      buf.empty() ? 0.0 : double(m.prologues) * 1048576.0 / double(buf.size());
+  auto fact = [&](const char* what, const std::string& detail, bool ok) {
+    if (ok)
+      r.ok(what, detail);
+    else
+      r.bad(what, detail);
+  };
+  fact("words with cond == 0xE",
+       [&] {
+         char b[64];
+         std::snprintf(b, sizeof b, "%.2f %% (uniform random 6.25 %%)",
+                       m.al_fraction * 100.0);
+         return std::string(b);
+       }(),
+       m.al_fraction >= 0.60);
+  fact("STMDB sp!,{...,lr} prologues",
+       [&] {
+         char b[64];
+         std::snprintf(b, sizeof b, "%zu (%.0f per MiB)", m.prologues,
+                       prologues_per_mib);
+         return std::string(b);
+       }(),
+       prologues_per_mib >= 1000.0);
+  // The rest is reported, not gated: the verdict must be exactly the two
+  // roadmap criteria, or a fixture cannot tell PASS and FAIL apart cleanly.
+  std::printf("  info  BX lr epilogues          %zu\n", m.epilogues);
+  // Thumb would dodge the cond test, so it gets its own number: real Thumb code
+  // beats chance on push/pop halfwords, noise sits at or below it.
+  std::printf("  info  Thumb B5xx/BDxx          %zu/%zu (chance %.0f)\n", m.thumb_push,
+              m.thumb_pop, double(buf.size() / 2) / 256.0);
+  std::printf("  info  printable runs >= 8 B    %zu (0 = no rodata strings)\n",
+              m.printable_runs);
+  std::printf("  info  byte entropy             %.2f bits/byte, %zu distinct "
+              "(code ~6.0-6.5, compressed ~7.99)\n",
+              m.entropy, m.defined_bytes);
+
+  // Codec table: a documented 3DS payload codec leaves a signature. Their
+  // absence is the cheapest falsification of "it is compressed".
+  std::printf("  --- documented codec signatures ---\n");
+  bool any_sig = false;
+  auto sig = [&](const char* name, bool present, const char* how) {
+    std::printf("  %-6s %-22s %s\n", present ? "HIT" : "none", name, how);
+    any_sig = any_sig || present;
+  };
+  sig("BLZ", buf.size() > 8 && std::memcmp(&buf[4], "BLZ", 3) == 0, "magic at +4");
+  sig("LZ10 / LZ11", !buf.empty() && (buf[0] == 0x10 || buf[0] == 0x11),
+      "type byte at +0");
+  sig("Yaz0", buf.size() > 4 && std::memcmp(buf.data(), "Yaz0", 4) == 0, "magic at +0");
+  sig("LZ4 frame", buf.size() > 4 && u32le(buf.data()) == 0x184D2204u, "magic at +0");
+  sig("zlib", buf.size() > 2 && buf[0] == 0x78 && buf[1] == 0x9c, "0x78 0x9c at +0");
+  sig("gzip", buf.size() > 2 && buf[0] == 0x1f && buf[1] == 0x8b, "0x1f 0x8b at +0");
+  if (!any_sig) std::printf("  => no documented 3DS codec header on this payload\n");
+
+  if (scan) {
+    const SweepResult s = sweep_media(f, fs::file_size(path));
+    std::printf("  --- whole-media sweep, every 2 KiB window ---\n");
+    std::printf("  %zu windows, best AL %.2f %% at 0x%08llx\n", s.windows,
+                s.max_al * 100.0, (unsigned long long)s.max_off);
+    std::printf("  %zu window(s) with AL >= 60 %%, %zu with AL >= 60 %% AND a "
+                "prologue density of code\n",
+                s.al_strong, s.code_like);
+    if (s.al_strong > s.code_like && s.al_only_off)
+      std::printf("  => AL-only windows are asset data, not code: first at "
+                  "0x%08llx, 0 prologues\n",
+                  (unsigned long long)s.al_only_off);
+    if (s.code_like == 0 && s.windows > 0)
+      std::printf("  => no ARM code function layout anywhere in this container\n");
+    else if (s.code_like > 0)
+      std::printf("  => code-like layout present at 0x%08llx - check what that is\n",
+                  (unsigned long long)s.max_off);
+  }
+
+  std::fclose(f);
+  const bool arm_code = m.al_fraction >= 0.60 && prologues_per_mib >= 1000.0;
+  std::printf("VERDICT: .code %s\n",
+              arm_code ? "looks like an ARM program image"
+                       : "is NOT an ARM program image - do not recompile it");
+  std::printf("RESULT: %s\n", arm_code ? "PASS" : "FAIL");
+  return arm_code ? 0 : 1;
 }
 
 int cmd_elf(const char* path, const fs::path& out, uint32_t base) {
@@ -594,11 +917,18 @@ int main(int argc, char** argv) {
                  "  romtool verif   <rom.cci>\n"
                  "  romtool list    <rom.cci> [--json]\n"
                  "  romtool extract <rom.cci> --out DIR\n"
-                 "  romtool elf     <rom.cci> --out DIR [--base 0x00100000]\n");
+                 "  romtool elf     <rom.cci> --out DIR [--base 0x00100000]\n"
+                 "  romtool payload <rom.cci> [--scan]\n");
     return 2;
   }
   std::string cmd = argv[1];
   if (cmd == "verif") return cmd_verif(argv[2]);
+  if (cmd == "payload") {
+    bool scan = false;
+    for (int i = 3; i < argc; ++i)
+      if (std::string(argv[i]) == "--scan") scan = true;
+    return cmd_payload(argv[2], scan);
+  }
   if (cmd == "list") {
     bool json = argc > 3 && std::string(argv[3]) == "--json";
     return cmd_list(argv[2], json);
