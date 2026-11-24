@@ -59,6 +59,14 @@ Everything ROM-derived lands in `build/` and stays out of git by design.
 | `docs/perf.md` | the measurement log — one row per run, no claim without one |
 | `docs/hle-services.md` | per-service implementation status |
 
+## Handover
+
+There is no `START.md` to go stale. State is *derived*: `.vibe/hooks.toml` runs
+`tools/session-context.py` at session start and injects the current commit,
+phase, blocker and top of the queue as context. `AGENTS.md` carries the rules
+(loaded automatically), `ROADMAP.md` the queue. Run
+`python3 tools/session-context.py` to see exactly what a new session sees.
+
 ## Target hardware
 
 Anbernic RG DS (`rk3568_u`, Android 14): RK3568 4×Cortex-A55, Mali-G52 2EE,

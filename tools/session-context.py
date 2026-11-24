@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Emit the `session_start` hook payload for Vibe.
+
+Handover state that is *derived* at session start (git + ROADMAP.md) instead of
+remembered in prose, so it cannot drift from the repository.
+
+Contract (see the vibe skill, Hooks › Wire protocol): exit 0 and print one JSON
+object with `hook_specific_output.additional_context`. Anything else on stdout
+is treated as a failure and the session continues without context, so every
+path here prints valid JSON.
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def sh(*args: str) -> str:
+    try:
+        r = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, timeout=10)
+        return r.stdout.strip() if r.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+def row(texts: dict[str, str], needle: str) -> str:
+    """Pull one table row out of whichever doc owns it, stripped for prose."""
+    for text in texts.values():
+        for line in text.splitlines():
+            if needle in line:
+                cells = [c.strip().replace("**", "") for c in line.strip().strip("|").split("|")]
+                cells = [c for c in cells if c]
+                if len(cells) >= 2:
+                    return cells[1]
+    return ""
+
+
+def build_context() -> str:
+    texts: dict[str, str] = {}
+    for name in ("ROADMAP.md", "README.md"):
+        try:
+            texts[name] = (ROOT / name).read_text(encoding="utf-8")
+        except Exception:
+            pass
+    roadmap = texts.get("ROADMAP.md", "")
+
+    parts: list[str] = ["OoT3D-Native — derived project state"]
+
+    branch = sh("git", "rev-parse", "--abbrev-ref", "HEAD")
+    commit = sh("git", "log", "-1", "--pretty=%h %s")
+    count = sh("git", "rev-list", "--count", "HEAD")
+    dirty = sh("git", "status", "--porcelain")
+    if commit:
+        parts.append(f"git: {branch or '?'} @ {commit} ({count or '?'} commits"
+                     f"{', UNCOMMITTED CHANGES' if dirty else ''})")
+
+    phase = row(texts, "| **Phase**")
+    blocker = row(texts, "| **Blocker**")
+    if phase:
+        parts.append(f"phase: {phase}")
+    if blocker:
+        parts.append(f"blocker: {blocker}")
+
+    # First numbered item of the "Immediate queue" section.
+    if roadmap:
+        try:
+            tail = roadmap.split("## Immediate queue", 1)[1]
+        except IndexError:
+            tail = ""
+        for line in tail.splitlines():
+            s = line.strip()
+            if s.startswith("1. "):
+                parts.append(f"queue item 1: {s[3:].replace('**', '')}")
+                break
+
+    parts.append(
+        "verify before claiming: sh tests/run.sh · sh tools/guard-repo.sh · "
+        "python3 tools/rea-vibe-config.py --check"
+    )
+    parts.append("read ROADMAP.md (queue) and AGENTS.md (rules) before acting")
+
+    text = "\n".join(f"- {p}" for p in parts)
+    return text[:1800]
+
+
+def main() -> int:
+    try:
+        payload = {
+            "hook_specific_output": {
+                "additional_context": (
+                    "Derived repository state, injected by .vibe/hooks.toml at "
+                    "session start. Treat it as a pointer, not as verified fact.\n"
+                    + build_context()
+                )
+            }
+        }
+    except Exception as exc:  # never leave the hook output unparseable
+        payload = {
+            "hook_specific_output": {
+                "additional_context": f"(session-context hook failed: {exc})"
+            }
+        }
+    print(json.dumps(payload))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

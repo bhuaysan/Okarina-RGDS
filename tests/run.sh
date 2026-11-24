@@ -81,4 +81,27 @@ else
   echo "FAIL: romfs name inventory empty"; fail=1
 fi
 
+# Session-handover hook: must emit one parseable JSON object (anything else is
+# a hook "failure" that silently drops the context).
+if python3 tools/session-context.py | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+ctx = d["hook_specific_output"]["additional_context"]
+assert "Derived repository state" in ctx and len(ctx) > 100
+'; then
+  echo "ok:   session-context hook emits valid JSON"
+else
+  echo "FAIL: session-context hook output is not a usable payload"; fail=1
+fi
+
+if python3 -c '
+import tomllib
+h = tomllib.load(open(".vibe/hooks.toml", "rb"))["hooks"]
+assert any(x["type"] == "session_start" for x in h)
+'; then
+  echo "ok:   .vibe/hooks.toml declares a session_start hook"
+else
+  echo "FAIL: .vibe/hooks.toml missing or unparseable"; fail=1
+fi
+
 [ "$fail" -eq 0 ] && echo "ROMTOOL TESTS: PASS" || { echo "ROMTOOL TESTS: FAIL"; exit 1; }
