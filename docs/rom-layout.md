@@ -30,7 +30,7 @@ of 0x200 bytes**.
 | --- | --- | --- |
 | 0x100 | magic | `NCCH` |
 | 0x104 | content size (units) | `0x0E347C` |
-| 0x108 | partition id | `0035030000040000` |
+| 0x108 | partition id | `0035030000000400` |
 | 0x110 | maker code / version | `01` / `0x0002` |
 | 0x114 | reserved (0) | — |
 | 0x118 | program id | `0004000000033500` |
@@ -62,8 +62,8 @@ file data starts at header + 0x200.
 
 `.code` layout is the standard 3DS one: `.text` at the segment base (ARM), then
 `.rodata`/`.data`, with the CRT startup at the entry point from the exheader.
-The first words already look like ARM (`EB`-class branch opcodes), so the
-recompiler can start recursive descent from the exheader entry point.
+**The payload is not ARM code** — see the finding below. Do not start
+recursive descent on it.
 
 ## RomFS (file offset 0x2FC800, 451.6 MiB)
 
@@ -71,28 +71,42 @@ Header `IVFC` at `0x2FC800`. The Level-3 metadata (`FST`) begins around
 `romfs+0x1100`; directory names are **UTF-16LE with a u32 byte-length prefix**
 (an 8-bit-name parser produces garbage, which is the first trap here).
 
-**OPEN ITEM (blocking asset extraction, not blocking M0/M1).** The exact
-directory-entry layout is *not* decoded yet. Observed facts, all reproducible
-with `romtool verif`/`list` and a hexdump:
+**Partially decoded** (from the 3dbrew RomFS page, now checked in as
+`docs/RomFS - 3dbrew.html`). The Level-3 header sits at `romfs+0x1000`; it was
+found by requiring the four tables to be sequential, which only one candidate
+satisfied:
 
-* the first name-bearing entry sits at `romfs+0x1128` (`name_len=0x0A`,
-  `"actor"`), preceded by what looks like the root entry at `romfs+0x110C`
-  (`parent=0xFFFFFFFF`, `name_len=0`);
-* every observed name is followed by a `0x00000000` word and then 3–4 more u32
-  fields that contain plausible subdir/file offsets and the counts **124**
-  (= root subdirectory count) and **10** (= root file count);
-* entry lengths differ between the root and its children (4 vs 5 trailing u32),
-  so a single fixed-stride assumption is wrong, and my stride-parameterised
-  search over `{pre,post} ∈ {0..3}×{3..6}` found no layout that walks the whole
-  table without failing a name check.
+| Field | Value (relative to `romfs+0x1000`) |
+| --- | --- |
+| header length | `0x28` |
+| Directory HashKey table | `0x28` + `0xD4` |
+| Directory Metadata table | `0xFC` + `0x794` |
+| File HashKey table | `0x890` + `0x1E74` |
+| File Metadata table | `0x2704` + `0x20DE4` |
+| File data | `0x234F0` |
 
-Resolving it needs the `RomFS` page on 3dbrew, which is **blocked from this
-host's egress** ("Your request was blocked"). Open it from a browser, then
-either paste the layout table into this file or hand it over as a reference.
-Until then `romtool` deliberately produces a **validated name inventory only**
-(1572 names on this dump: `actor scene sound map Bmori DDAN … zelda_ahg.zar
-CmbVShader.shbin`) and reports `RomFS merkle NOT verified` rather than guessing
-offsets. Do not add extraction code that trusts unverified FST offsets.
+Directory metadata entry: `{parent u32, nextSibling u32, firstChild u32,
+firstFile u32, nextInBucket u32, reserved u32, name utf16 at +0x18}`. Walking
+that recovered **50 directories and 1944 files** with real paths — `/sound`,
+`/scene`, `/message`, `/misc/.../english`, `/misc/hint/movie` — which settles
+that the payload is genuine OoT3D data.
+
+File metadata entry header is `0x20` bytes then the name at `+0x20`, with the
+name length in **bytes** at `+0x1C` (this is why a null-terminated reader
+produced garbage tails):
+
+```
++0x00 containing dir   +0x04 data offset   +0x10 data size (u64)
++0x18 next in hash bucket (0xFFFFFFFF = none)   +0x1C name length (bytes)
+```
+
+First entry decodes cleanly: `CmbVShader.shbin`, data offset `0x40`, size
+`0xC48` (3144 B), name length `0x20` (32 B = 16 UTF-16 chars).
+
+**Still unconfirmed:** the sibling/next-file link that chains several files
+inside one directory, and the padding rule between variable-length entries, so
+`romtool` still emits a name inventory rather than a full tree. Do not merge
+partial-tree code that trusts an unverified sibling field.
 
 Root has **124 subdirectories, 10 files**. Verified top-level names:
 
