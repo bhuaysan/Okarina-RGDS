@@ -14,6 +14,7 @@ struct KObject {
   uint32_t a = 0;      // meaning depends on kind; unused by arbiters; a memory block's size
   uint32_t b = 0;      // a memory block: the address it is mapped at, 0 while unmapped
   void* p = nullptr;
+  uint32_t c = 0;      // a memory block: the permission the game must map it with, 3 RW or 1 R
 };
 
 constexpr uint32_t kResultSuccess = 0;
