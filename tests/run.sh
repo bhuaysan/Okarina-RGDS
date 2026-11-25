@@ -692,6 +692,31 @@ else
   echo "FAIL: session-context does not inject docs/learnings.md"; fail=1
 fi
 
+# The queue head a session is handed must be the first item still open. It used
+# to be the literal item 1, which stayed "next" long after it was closed. Checked
+# against ROADMAP.md itself: the reported item is not marked done, and every
+# top-level item before it is.
+if python3 tools/session-context.py | python3 -c '
+import json, re, sys
+ctx = json.load(sys.stdin)["hook_specific_output"]["additional_context"]
+queue = open("ROADMAP.md", encoding="utf-8").read().split("## Immediate queue", 1)[1].split("\n## ", 1)[0]
+items = [(int(m.group(1)), bool(re.search(r"\*\* \*Done", m.group(2))))
+         for m in (re.match(r"(\d+)\. (.*)", l) for l in queue.splitlines()) if m]
+assert items, "ROADMAP.md has no numbered queue items"
+still_open = [n for n, done in items if not done]
+head = re.search(r"^- queue item (\d+): (.*)$", ctx, re.M)
+if still_open:
+    assert head, "no queue head injected although items are open"
+    assert int(head.group(1)) == still_open[0], f"hook names item {head.group(1)}, first open is {still_open[0]}"
+    assert "*Done" not in head.group(2), "the injected queue head is a done item"
+else:
+    assert not head and "every item is marked done" in ctx, "drained queue not reported as drained"
+'; then
+  echo "ok:   session-context names the first open queue item"
+else
+  echo "FAIL: session-context hands a session a queue item that is already done"; fail=1
+fi
+
 if python3 -c '
 import tomllib
 h = tomllib.load(open(".vibe/hooks.toml", "rb"))["hooks"]
