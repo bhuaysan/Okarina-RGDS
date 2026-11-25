@@ -42,5 +42,9 @@ KObject* gsp_vblank();
 // where the RomFS level-3 image lies in the user's own file. Called by main() before the game
 // starts; false, with *why the reason, if the text is malformed or the range is not in the file.
 bool fs_romfs_set(const char* spec, const char** why);
+// The guest's --save-dir argument: the host directory of the save data, one subdirectory per
+// archive (the owner's rule D11); "build/save" when none is given. Called by main() before
+// the game starts; false, with *why the reason, if the name is empty or too long.
+bool fs_save_dir_set(const char* dir, const char** why);
 
 #endif  // RUNTIME_HLE_IPC_H

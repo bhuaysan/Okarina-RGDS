@@ -1,11 +1,12 @@
-// guest <code.elf> [--romfs <file>:<offset>:<size>]
+// guest <code.elf> [--romfs <file>:<offset>:<size>] [--save-dir <dir>]
 //
 // Loads the decoded 3DS program and runs it natively. --romfs names the RomFS level-3 image in
 // the user's own file, as `romtool romfs-range` prints it; without it, opening the RomFS stops.
+// --save-dir names the host directory of the game's save data (default build/save).
 // Every line this process prints about itself starts with "guest: "; the exit code says how
 // the run ended:
 //   0  the program called ExitProcess
-//   2  the image could not be loaded or patched, or --romfs was refused (the reason is printed)
+//   2  the image could not be loaded or patched, or an option was refused (the reason is printed)
 //   3  the program issued a service call that has no handler yet (printed as STOP)
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,13 +19,28 @@ __thread GuestCpu g_cpu __attribute__((tls_model("local-exec")));
 
 int main(int argc, char** argv) {
   setvbuf(stderr, nullptr, _IOLBF, 0);
-  if (argc != 2 && !(argc == 4 && strcmp(argv[2], "--romfs") == 0)) {
-    fprintf(stderr, "usage: guest <code.elf> [--romfs <file>:<offset>:<size>]\n");
-    return 2;
-  }
+  // Options after the image, each with its value, each at most once, in any order.
   const char* why = "";
-  if (argc == 4 && !fs_romfs_set(argv[3], &why)) {
-    fprintf(stderr, "guest: FAIL romfs: %s\n", why);
+  bool romfs = false, save_dir = false, usage = argc < 2 || argc % 2 != 0;
+  for (int i = 2; !usage && i < argc; i += 2) {
+    if (strcmp(argv[i], "--romfs") == 0 && !romfs) {
+      romfs = true;
+      if (!fs_romfs_set(argv[i + 1], &why)) {
+        fprintf(stderr, "guest: FAIL romfs: %s\n", why);
+        return 2;
+      }
+    } else if (strcmp(argv[i], "--save-dir") == 0 && !save_dir) {
+      save_dir = true;
+      if (!fs_save_dir_set(argv[i + 1], &why)) {
+        fprintf(stderr, "guest: FAIL save-dir: %s\n", why);
+        return 2;
+      }
+    } else {
+      usage = true;
+    }
+  }
+  if (usage) {
+    fprintf(stderr, "usage: guest <code.elf> [--romfs <file>:<offset>:<size>] [--save-dir <dir>]\n");
     return 2;
   }
   Image image;

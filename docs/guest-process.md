@@ -70,7 +70,8 @@ Run the real game (needs the owner's dump; never in CI, never committed):
 ```
 ./build/romtool elf "<rom.cci>" --out build/import        # writes build/import/code.elf
 sh tools/run-guest.sh build/import/code.elf 30 build/guest/guest \
-  --romfs "$(./build/romtool romfs-range "<rom.cci>")"     # the RomFS, read in place
+  --romfs "$(./build/romtool romfs-range "<rom.cci>")" \
+  --save-dir build/save                                     # the save data (the default)
 ```
 
 Output on 2026-11-25 **[measured]**, identical on the host and on the device:
@@ -114,6 +115,7 @@ Tests and the overnight gate read these lines. Do not change their wording witho
 | `guest: EXIT ExitProcess` | the game ended itself |
 | `guest: FAIL load: …` / `guest: FAIL patch: …` | the image was refused; the reason follows |
 | `guest: FAIL romfs: …` | the `--romfs <file>:<offset>:<size>` argument was refused (malformed, or the range is not inside the file) |
+| `guest: FAIL save-dir: …` | the `--save-dir <dir>` argument was refused (empty or too long); a second `--romfs` or `--save-dir`, or an unknown option, prints the usage line instead |
 
 | Exit code | Meaning |
 | --- | --- |
