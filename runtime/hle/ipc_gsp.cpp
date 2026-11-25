@@ -43,6 +43,19 @@ void gx_flush_cache_regions(const uint32_t* entry) {
   }
 }
 
+// A buffer of a transfer: "Addresses should be aligned to 8 bytes and should be in linear,
+// QTM or VRAM memory" (GSP Shared Memory). VRAM (0x1F000000, 0x600000 bytes: Memory layout)
+// is GPU memory that is not mapped here and that nothing here reads or writes, so a VRAM
+// buffer only has to lie inside it. A linear buffer must be guest memory in the linear heap
+// (0x14000000-0x1C000000), as for FlushDataCache. QTM is not modelled: false.
+bool gx_buffer_ok(uint32_t addr, uint64_t size) {
+  constexpr uint32_t kVram = 0x1F000000, kVramEnd = 0x1F600000;
+  if ((addr & 7) != 0) return false;
+  if (addr >= kVram && addr < kVramEnd) return size <= kVramEnd - addr;
+  return addr >= 0x14000000 && addr < 0x1C000000 && size <= 0x1C000000 - addr &&
+         guest_range_ok(addr, uint32_t(size));
+}
+
 // The interrupt queue of client 0, at +0 (GSP Shared Memory, Interrupt Queue): byte 0 the
 // index of the oldest unread entry, byte 1 the count, the list of interrupt ids at +0xC, 0x34
 // entries. The game reads the id at 0xC + index, then sets the index to (index + 1) % 0x34
@@ -50,6 +63,17 @@ void gx_flush_cache_regions(const uint32_t* entry) {
 constexpr uint32_t kInterruptList = 0xC, kInterruptEntries = 0x34;
 constexpr uint8_t kInterruptP3D = 5;   // 0=PSC0, 1=PSC1, 2=PDC0, 3=PDC1, 4=PPF, 5=P3D, 6=DMA
 constexpr uint8_t kInterruptPDC0 = 2, kInterruptPDC1 = 3;   // VBlank of the top, bottom screen
+constexpr uint8_t kInterruptPPF = 4;   // the transfer engine (DisplayTransfer)
+
+// The completion interrupts of GX commands, in the order the commands finished. They are not
+// written at once: by the owner's rule D10 each is queued by rule D9, when no guest thread can
+// run (gsp_vblank), before any VBlank (ledger A72). Command 1's P3D still goes at once (A55).
+uint8_t g_done[kInterruptEntries];
+uint32_t g_done_count = 0;
+void gsp_complete(uint8_t id) {
+  if (g_done_count == kInterruptEntries) hle_stop("GSP: 0x34 completion interrupts pending");
+  g_done[g_done_count++] = id;
+}
 constexpr uint8_t kPdcCountMax = 0x20;   // "Count (max 0x20 for PDC, 0x34 for others)"
 
 // "GSP fills the interrupt list, then triggers the event set with RegisterInterruptRelayQueue"
@@ -80,6 +104,41 @@ void gx_process_command_list(const uint32_t* entry) {
   gsp_raise_interrupt(kInterruptP3D);
 }
 
+// GX command 3, DisplayTransfer: word 1 the source, 2 the destination, 3 the source and 4 the
+// output dimensions (width in bits 0-15, height in 16-31), 5 the flags (GSP Shared Memory;
+// GPU_External Registers, Transfer Engine). For M2 the transfer is acknowledged and not done,
+// as command 1's list is not run (owner's rule D10, ledger A71): neither buffer is read or
+// written, it counts as finished at once, and its end queues PPF (gsp_complete). Only the documented tiled->linear transfers
+// that "Has interrupt" are accepted; every other mode or pair of formats stops.
+void gx_display_transfer(const uint32_t* entry) {
+  // PPF is not PDC: "other interrupts are only sent to the process with rendering rights".
+  if (!g_right) hle_stop("DisplayTransfer without the rendering rights");
+  const uint32_t src = entry[1], dst = entry[2], flags = entry[5];
+  const uint32_t in_w = entry[3] & 0xFFFF, in_h = entry[3] >> 16;
+  const uint32_t out_w = entry[4] & 0xFFFF, out_h = entry[4] >> 16;
+  const uint32_t in_fmt = flags >> 8 & 7, out_fmt = flags >> 12 & 7;
+  // Transfer flags: bit 0 flip, bit 2 crop, bits 8-10 and 12-14 the formats; every other bit
+  // is another mode (linear->tiled, TextureCopy, tiled->tiled, 32x32 blocks, downscale) or
+  // "Not writable". Formats 0-4: RGBA8, RGB8, RGB565, RGB5A1, RGBA4 (Framebuffer color
+  // formats). "Has interrupt": RGBA8 to any, RGB8 to RGB8, a 16-bit format to a 16-bit one.
+  const bool pair = in_fmt == 0 || (in_fmt == 1 && out_fmt == 1) || (in_fmt >= 2 && out_fmt >= 2);
+  // Tiled to linear: "Output dimensions must not be bigger than input ones", "Width
+  // dimensions must be >= 64", "Height dimensions must be >= 16"; widths aligned to 16 in an
+  // RGB8 transfer, else to 8 (read as pixels, the stricter reading); bit 2 "is required when
+  // the output width is less than the input width".
+  const uint32_t align = in_fmt == 1 || out_fmt == 1 ? 16 : 8;
+  if ((flags & ~0x7705u) != 0 || in_fmt > 4 || out_fmt > 4 || !pair || out_w > in_w ||
+      out_h > in_h || out_w < 64 || out_h < 16 || in_w % align != 0 || out_w % align != 0 ||
+      (out_w < in_w && (flags & 4) == 0))
+    hle_stop("DisplayTransfer %ux%u to %ux%u flags 0x%08x", unsigned(in_w), unsigned(in_h),
+             unsigned(out_w), unsigned(out_h), unsigned(flags));
+  static constexpr uint64_t kBytes[5] = {4, 3, 2, 2, 2};   // per pixel, by format
+  if (!gx_buffer_ok(src, in_w * in_h * kBytes[in_fmt]) ||
+      !gx_buffer_ok(dst, out_w * out_h * kBytes[out_fmt]))
+    hle_stop("DisplayTransfer 0x%08x to 0x%08x", unsigned(src), unsigned(dst));
+  gsp_complete(kInterruptPPF);
+}
+
 }  // namespace
 
 // The scheduler calls this when no guest thread can run and none sleeps (threads.cpp
@@ -92,9 +151,22 @@ void gx_process_command_list(const uint32_t* entry) {
 // nothing is queued and nothing signalled. At a count of 0x20 GSP would add to the missed-PDC
 // counters at +4 and +8 instead; that is not modelled: it stops. The game's reader takes every
 // entry before it waits again (0x00401CB0-0x00401DDC), so its queue does not fill from here.
+// The GX commands' completions come first (ledger A72): when any is pending, they, and no
+// VBlank, are written after the unread entries, in the order the commands finished, and the
+// event is returned; "skip PDC" does not hold them back. A full list (0x34) stops.
 KObject* gsp_vblank() {
   if (g_interrupt_event == nullptr || g_shared->b == 0) return nullptr;
   uint8_t* list = reinterpret_cast<uint8_t*>(g_shared->b);
+  if (g_done_count != 0) {   // a transfer ends long before the next VBlank
+    for (uint32_t i = 0; i < g_done_count; ++i) {
+      if (list[0] >= kInterruptEntries || list[1] >= kInterruptEntries)
+        hle_stop("GSP interrupt queue index %u count %u", unsigned(list[0]), unsigned(list[1]));
+      list[kInterruptList + (list[0] + list[1]) % kInterruptEntries] = g_done[i];
+      list[1] = uint8_t(list[1] + 1);
+    }
+    g_done_count = 0;
+    return g_interrupt_event;
+  }
   if ((list[3] & 1) != 0) return nullptr;
   const uint8_t ids[2] = {kInterruptPDC0, kInterruptPDC1};
   for (const uint8_t id : ids) {
@@ -164,12 +236,14 @@ void gsp_request(uint32_t* cmd) {
         // Header byte 0 is the command, byte 2 bit 0 "stop processing further commands". Byte
         // 3 "fail if GSP is busy": nothing is ever busy, every command ends before the reply.
         const uint32_t id = entry[0] & 0xFF;
-        if ((id != 1 && id != 5) || (entry[0] & 0x10000) != 0)
+        if ((id != 1 && id != 3 && id != 5) || (entry[0] & 0x10000) != 0)
           hle_stop("TriggerCmdReqQueue GX command 0x%08x", unsigned(entry[0]));
         queue[0] = uint8_t((index + 1) % kQueueEntries);
         queue[1] = uint8_t(queue[1] - 1);
         if (id == 1)
           gx_process_command_list(entry);
+        else if (id == 3)
+          gx_display_transfer(entry);
         else
           gx_flush_cache_regions(entry);
       }
