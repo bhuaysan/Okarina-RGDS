@@ -85,6 +85,10 @@ void wait_for_turn(GuestThread* t) {
 bool try_acquire(KObject* o) {   // a signalled object satisfies one waiter
   if (o->b == 0) return false;
   if (o->kind == ObjKind::event && o->a == kResetOneshot) o->b = 0;
+  // A semaphore's count is KObject::b, and a wait consumes one of it (docs/reference/
+  // Multi-threading - 3dbrew.html, Synchronization: "KSemaphore: This consumes a value from
+  // the semaphore count, if possible, otherwise continues to wait").
+  if (o->kind == ObjKind::semaphore) --o->b;
   return true;
 }
 

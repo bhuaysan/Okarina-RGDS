@@ -40,7 +40,12 @@ void srv_request(uint32_t* cmd) {
       cmd[1] = 0;
       return;
     case 0x00020000: {  // EnableNotification: the reply carries a semaphore handle
-      const uint32_t h = handle_open(object_new(ObjKind::semaphore));
+      // The semaphore counts the notifications waiting for this process (KObject::b).
+      // Nothing publishes one, so it starts at 0 and stays there: a thread that waits on it
+      // blocks (docs/overnight/022-semaphore-wait.md, ledger A40).
+      KObject* n = object_new(ObjKind::semaphore);
+      n->b = 0;
+      const uint32_t h = handle_open(n);
       cmd[0] = ipc_header(2, 1, 2);
       cmd[1] = 0;
       cmd[2] = 0;

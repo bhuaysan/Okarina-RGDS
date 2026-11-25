@@ -17,7 +17,8 @@ void threads_init();         // the main thread's object; called from hle_init()
 void threads_preempt();
 
 // Block the calling thread until one of objects[0..count) is signalled; returns its index.
-// An object that is already signalled returns at once. Kinds: event, thread.
+// An object that is already signalled returns at once. Kinds: event, thread, semaphore
+// (KObject::b of a semaphore is its count; a wait that returns for it consumes one).
 uint32_t threads_wait_any(KObject* const* objects, uint32_t count);
 
 // Mark an event signalled and wake the threads that wait for it (a ONESHOT event wakes
