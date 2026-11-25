@@ -102,6 +102,12 @@ CFG_PLD, CFG_LDR_EVEN = 0x58, 0x5C       # the hint, then the even-base LDR pc
 CFG_LDR_ODD = 0x64                       # ldr pc, [r1, #4]: the odd base
 CFG_BLX, CFG_AFTER_BLX = 0x68, 0x6C      # blx <ARM callee>; the caller's next block
 CFG_BLX_THUMB, CFG_BLX_TARGET = 0x70, 0x78
+# The fall-through chain: block ends with no decoded target that control still passes -
+# a call comes back, and a conditional instruction is skipped when its condition fails
+# (A8.3). Each is one block, entered from the one before it by exactly that edge.
+CFG_BL_FALL = 0x74                       # bl <the chain>, the word after the Thumb call
+CFG_BXEQ, CFG_BLX_RM, CFG_LDRLS, CFG_ADDLS = 0x80, 0x88, 0x8C, 0x90
+CFG_POPNE, CFG_MOVNE, CFG_BLXNE, CFG_BXNE, CFG_POP = 0x94, 0x98, 0x9C, 0xA0, 0xA4
 # The encodings themselves, so the bytes and the expectation cannot drift apart.
 LDR_PC_R0 = 0xE590F004   # ldr pc, [r0, #4]: A8.8.66, L = bit 20, Rn = bits 19-16
 LDR_PC_R1 = 0xE591F004   # ldr pc, [r1, #4]: the odd base the old bit-16 test caught
@@ -109,6 +115,15 @@ PLD_R1 = 0xF5D1F000      # pld [r1]:          A8.8.89, cond 1111, bits 27-26 == 
 BLX_THUMB = 0xFB000000   # blx <Thumb>:       A8.8.27, H (bit 24) == 1
 BX_LR = 0xE12FFF1E       # bx lr:             A8.8.26
 MOV_PC_LR = 0xE1A0F00E   # mov pc, lr:        A8.8.105, the other return form
+BXEQ_LR = 0x012FFF1E     # bxeq lr:           a return that is skipped when Z is clear
+BLX_R3 = 0xE12FFF33      # blx r3:            A8.8.28, an indirect call
+LDRLS_PC = 0x979FF100    # ldrls pc, [pc, r0, lsl #2]: the compiler's switch dispatch
+ADDLS_PC = 0x908FF100    # addls pc, pc, r0, lsl #2:   the other switch dispatch
+POPNE_PC = 0x18BD8010    # popne {r4, pc}:    LDM sp!, a conditional return
+MOVNE_PC_LR = 0x11A0F00E # movne pc, lr
+BLXNE_R3 = 0x112FFF33    # blxne r3:          a call either way
+BXNE_R2 = 0x112FFF12     # bxne r2:           an indirect jump that can be skipped
+POP_PC = 0xE8BD8010      # pop {r4, pc}:      unconditional, so the path ends here
 
 
 def branch_word(pc, target, cond=0xE, link=False):
@@ -154,7 +169,18 @@ CFG_WORDS = [  # (offset, word): every word that is not padding
     (CFG_BLX, blx_word(CFG_BLX, CFG_BLX_TARGET)),    # blx <callee>: an unconditional call
     (CFG_AFTER_BLX, MOV_PC_LR),                      # mov pc, lr: return
     (CFG_BLX_THUMB, BLX_THUMB),                      # blx <Thumb callee>: not an ARM block
+    (CFG_BL_FALL, branch_word(CFG_BL_FALL, CFG_BXEQ, link=True)),  # reached by falling through
     (CFG_BLX_TARGET, BX_LR),                         # bx lr: return
+    (CFG_BXEQ, 0xE3500000),                          # cmp r0, #0
+    (CFG_BXEQ + 4, BXEQ_LR),
+    (CFG_BLX_RM, BLX_R3),
+    (CFG_LDRLS, LDRLS_PC),
+    (CFG_ADDLS, ADDLS_PC),
+    (CFG_POPNE, POPNE_PC),
+    (CFG_MOVNE, MOVNE_PC_LR),
+    (CFG_BLXNE, BLXNE_R3),
+    (CFG_BXNE, BXNE_R2),
+    (CFG_POP, POP_PC),
 ]
 # (start, instruction offsets, terminator, [(target offset, edge kind)])
 CFG_BLOCKS = [
@@ -179,13 +205,25 @@ CFG_BLOCKS = [
     (CFG_BLX, [CFG_BLX], "branch",
      [(CFG_BLX_TARGET, "call"), (CFG_AFTER_BLX, "fallthrough")]),
     (CFG_AFTER_BLX, [CFG_AFTER_BLX], "return", []),
-    (CFG_BLX_THUMB, [CFG_BLX_THUMB], "unresolved", []),
+    (CFG_BLX_THUMB, [CFG_BLX_THUMB], "unresolved", [(CFG_BL_FALL, "fallthrough")]),
+    (CFG_BL_FALL, [CFG_BL_FALL], "branch",
+     [(CFG_BXEQ, "call"), (CFG_BLX_TARGET, "fallthrough")]),
     (CFG_BLX_TARGET, [CFG_BLX_TARGET], "return", []),
+    (CFG_BXEQ, [CFG_BXEQ, CFG_BXEQ + 4], "return", [(CFG_BLX_RM, "fallthrough")]),
+    (CFG_BLX_RM, [CFG_BLX_RM], "unresolved", [(CFG_LDRLS, "fallthrough")]),
+    (CFG_LDRLS, [CFG_LDRLS], "unresolved", [(CFG_ADDLS, "fallthrough")]),
+    (CFG_ADDLS, [CFG_ADDLS], "unresolved", [(CFG_POPNE, "fallthrough")]),
+    (CFG_POPNE, [CFG_POPNE], "return", [(CFG_MOVNE, "fallthrough")]),
+    (CFG_MOVNE, [CFG_MOVNE], "return", [(CFG_BLXNE, "fallthrough")]),
+    (CFG_BLXNE, [CFG_BLXNE], "unresolved", [(CFG_BXNE, "fallthrough")]),
+    (CFG_BXNE, [CFG_BXNE], "unresolved", [(CFG_POP, "fallthrough")]),
+    (CFG_POP, [CFG_POP], "return", []),
 ]
 # Two unresolved entries with one reason: an even and an odd LDR-pc base, which is the
 # pair the old bit-16 test told apart. The hint at CFG_PLD has no entry of its own.
 UNRESOLVED = [(CFG_AFTER, "bx-rm"), (CFG_LDR_EVEN, "ldr-pc"), (CFG_LDR_ODD, "ldr-pc"),
-              (CFG_BLX_THUMB, "blx-thumb")]
+              (CFG_BLX_THUMB, "blx-thumb"), (CFG_BLX_RM, "blx-rm"), (CFG_LDRLS, "ldr-pc"),
+              (CFG_ADDLS, "dp-pc"), (CFG_BLXNE, "blx-rm"), (CFG_BXNE, "bx-rm")]
 # Properties the expected graph must show, as names rather than counts: the check reads
 # these, so a decoder that stops seeing one of the classes fails on that line, not on a
 # total that three different bugs could keep equal.
@@ -195,6 +233,23 @@ CFG_PROBES = [
     ("hint", CFG_PLD),                    # a block start that must not be unresolved
     ("call", CFG_BLX, CFG_BLX_TARGET),    # exactly one call edge, and it is this one
     ("reason", CFG_BLX_THUMB, "blx-thumb"),   # a Thumb callee is named, not guessed at
+    ("ldr-pc", CFG_LDRLS),
+    # `falls`: the block ending at the first address continues at the second - a call, or a
+    # conditional end. `stops`: an unconditional jump or return has no way on.
+    ("falls", CFG_BLX_THUMB, CFG_BL_FALL),    # blx <Thumb>: a call comes back
+    ("falls", CFG_BXEQ + 4, CFG_BLX_RM),      # bxeq lr
+    ("falls", CFG_BLX_RM, CFG_LDRLS),         # blx r3
+    ("falls", CFG_LDRLS, CFG_ADDLS),          # ldrls pc, [...]
+    ("falls", CFG_ADDLS, CFG_POPNE),          # addls pc, ...
+    ("falls", CFG_POPNE, CFG_MOVNE),          # popne {..., pc}
+    ("falls", CFG_MOVNE, CFG_BLXNE),          # movne pc, lr
+    ("falls", CFG_BLXNE, CFG_BXNE),           # blxne r3
+    ("falls", CFG_BXNE, CFG_POP),             # bxne r2
+    ("stops", CFG_AFTER),                     # bx r3
+    ("stops", CFG_LDR_EVEN),                  # ldr pc, [r0, #4]
+    ("stops", CFG_AFTER_BLX),                 # mov pc, lr
+    ("stops", CFG_BLX_TARGET),                # bx lr
+    ("stops", CFG_POP),                       # pop {r4, pc}
 ]
 
 

@@ -242,13 +242,15 @@ python3 tests/fixtures/make_fixture.py "$FIX/cfg.cci" --cfg planted >/dev/null
 python3 tests/fixtures/make_fixture.py "$FIX/selfloop.cci" --cfg selfloop >/dev/null
 expect 0 "cfg recovers the planted graph"       "$ROMTOOL" cfg "$FIX/cfg.cci" --out "$FIX/cfg"
 case "$LAST_OUT" in
-  *"seeds prologues+image-base (1 prologue"*"unresolved 4"*)
-    echo "ok:   cfg states its seed set and its four unresolved block ends" ;;
+  *"seeds prologues+image-base (1 prologue"*"unresolved 9"*)
+    echo "ok:   cfg states its seed set and its nine unresolved block ends" ;;
   *) echo "FAIL: cfg did not state its seed set or its unresolved count"; fail=1 ;;
 esac
 # The planted tail is one block per ending form: two LDR-pc bases (even and odd, which the
 # old bit-16 test told apart), a prefetch hint that must not become an edge, and a BLX
-# <immediate> that must. cfg-check.py names each of them; this line proves the check ran.
+# <immediate> that must. Behind it is the fall-through chain: an indirect call and every
+# conditional block end, each of which must lead on to the next word, while the five
+# unconditional ends must not. cfg-check.py names each of them; this line proves it ran.
 python3 tests/cfg-check.py "$FIX/cfg/code.cfg.json" "$FIX/cfg.cci.cfg" ||
   { echo "FAIL: the CFG is not the planted graph"; fail=1; }
 # Only edge is a branch to itself: without a visited set the pass never returns. It also

@@ -66,6 +66,22 @@ def main(argv):
         at, why = int(args[0], 16), args[1]
         assert got_u.get(at) == why, f"{at:#x} is {got_u.get(at)!r}, not {why!r}"
         print(f"probe reason {at:#010x}: {why}")
+    # A block is named here by its last instruction, which is what the fixture plants.
+    last = {start + size - 4: start for start, (size, _, _) in got.items()}
+    for what, args in probes:
+        if what not in ("falls", "stops"):
+            continue
+        at = int(args[0], 16)
+        assert at in last, f"no block ends at {at:#x}"
+        out = sorted(e for e in got_e if e[0] == last[at])
+        if what == "falls":
+            to = int(args[1], 16)
+            assert (last[at], to, "fallthrough") in out, \
+                f"the block ending at {at:#x} does not fall through to {to:#x}: {out}"
+            print(f"probe falls {at:#010x} -> {to:#010x}: fallthrough edge")
+        else:
+            assert not out, f"the unconditional end at {at:#x} has a way on: {out}"
+            print(f"probe stops {at:#010x}: no outgoing edge")
     print(f"cfg: {len(got)} node(s), {len(got_e)} edge(s), {len(got_u)} unresolved, "
           f"{len(probes)} probe(s) - exactly the planted graph")
     return 0

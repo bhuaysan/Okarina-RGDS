@@ -21,17 +21,29 @@ says, and a target is written only when the instruction contains it.
 | Encoding | ARM ARM | Terminator | Edge |
 | --- | --- | --- | --- |
 | `B`, `B<cond>`, `BL` | A8.8.18, A8.8.25 | `branch` / `cond-branch` | `branch`; `call` for `BL` |
-| `BX lr` | A8.8.26 | `return` | none |
-| `BX Rm`, `Rm != lr` | A8.8.26 | `unresolved` `bx-rm` | none |
-| `BLX Rm` | A8.8.28 | `unresolved` `blx-rm` | none |
-| `BLX <immediate>`, H (bit 24) == 0 | A8.8.27 | `branch` | `call` to the decoded target |
-| `BLX <immediate>`, H == 1 | A8.8.27 | `unresolved` `blx-thumb` | none |
-| `LDR pc, [...]` | A8.8.66, A8.8.67 | `unresolved` `ldr-pc` | none |
-| `LDM Rn, {..., pc}`, `Rn == sp` | A5.5 | `return` | none |
-| `LDM Rn, {..., pc}`, `Rn != sp` | A5.5 | `unresolved` `ldm-pc` | none |
-| `MOV pc, lr` | A8.8.105 | `return` | none |
-| other data-processing writing `pc` | A5.2.1 | `unresolved` `dp-pc` | none |
+| `BX lr` | A8.8.26 | `return` | none ‡ |
+| `BX Rm`, `Rm != lr` | A8.8.26 | `unresolved` `bx-rm` | none ‡ |
+| `BLX Rm` | A8.8.28 | `unresolved` `blx-rm` | `fallthrough` — a call comes back |
+| `BLX <immediate>`, H (bit 24) == 0 | A8.8.27 | `branch` | `call` to the decoded target, `fallthrough` |
+| `BLX <immediate>`, H == 1 | A8.8.27 | `unresolved` `blx-thumb` | `fallthrough` — a call comes back |
+| `LDR pc, [...]` | A8.8.66, A8.8.67 | `unresolved` `ldr-pc` | none ‡ |
+| `LDM Rn, {..., pc}`, `Rn == sp` | A5.5 | `return` | none ‡ |
+| `LDM Rn, {..., pc}`, `Rn != sp` | A5.5 | `unresolved` `ldm-pc` | none ‡ |
+| `MOV pc, lr` | A8.8.105 | `return` | none ‡ |
+| other data-processing writing `pc` | A5.2.1 | `unresolved` `dp-pc` | none ‡ |
 | `PLD` / `PLI` | A8.8.89, A8.8.90 | none — the block continues | none |
+
+‡ **Unless the instruction is conditional.** With `cond != 1110` the instruction is skipped
+when its condition fails (A8.3), so the block keeps its terminator and gains a `fallthrough`
+edge to the next word. This is how the compiler writes an early return (`BXEQ lr`,
+`POPNE {…, pc}`) and a switch (`LDRLS pc, [pc, Rm, LSL #2]` or `ADDLS pc, pc, Rm, LSL #2`,
+followed by the branch to the default case). A terminator of `return` or `unresolved`
+therefore does **not** mean "no successor": the edge list is the authority. Before this
+rule the walk dropped that edge — and the one after every indirect call — and the code
+behind it was reachable only by luck.
+
+A word with `cond == 1111` that happens to carry the `BX`/`BLX Rm` bit pattern is not one
+of them: it belongs to the unconditional space below.
 
 The `cond == 1111` space is classified before the load/store and data-processing tests,
 because it reuses their encoding columns: `BLX <immediate>` is an unconditional encoding, and
@@ -50,8 +62,9 @@ emit: coverage here is deliberately ahead of the emitter, not behind it.
 
 ## What `unresolved` obliges
 
-Each entry is a block end whose target the decoder cannot resolve, so it gets no edge and
-`{vaddr, reason}` is appended; a decoded target outside `.text` gets no edge either. Every
+Each entry is a block end whose target the decoder cannot resolve, so it gets no edge *to
+that target* and `{vaddr, reason}` is appended (it may still fall through, per ‡ above); a
+decoded target outside `.text` gets no edge either. Every
 entry is what `PLAN.md` section 4.2 calls "the human-curated part of every recompiler":
 resolve it into the checked-in fixups list, or leave the block unemitted — never pick a
 target by heuristic.

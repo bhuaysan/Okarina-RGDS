@@ -1717,10 +1717,15 @@ struct Terminator {
 bool decode_terminator(uint32_t w, uint32_t pc, Terminator* t) {
   *t = Terminator{"fallthrough", nullptr, false, false, true, 0};
   const uint32_t cond = w >> 28, link = (w >> 24) & 1;
-  auto end = [t](const char* kind, const char* why) {  // a block end with no target
-    *t = Terminator{kind, why, false, false, false, 0};
+  // A block end with no decoded target. Control still reaches the next word in two cases,
+  // and dropping that edge hides the code behind it: the instruction is conditional, so it
+  // is skipped when its condition fails (A8.3), or it is a call, which comes back exactly
+  // as BL does. `falls` says which; only an unconditional jump or return ends the path.
+  auto end = [t](const char* kind, const char* why, bool falls) {
+    *t = Terminator{kind, why, false, false, falls, 0};
     return true;
   };
+  const bool skippable = cond != 0xE;  // used only below cond != 1111, where it is A8.3
   if (cond != 0xF && ((w >> 25) & 7) == 5) {  // B, BL: A8.8.18, A8.8.25
     int32_t imm = int32_t(w & 0xFFFFFF);
     if (imm & 0x800000) imm -= 0x1000000;  // 24-bit, signed, << 2
@@ -1733,9 +1738,13 @@ bool decode_terminator(uint32_t w, uint32_t pc, Terminator* t) {
   }
   // `bx lr` and `mov pc, lr` are the returns every function ends with: decoded
   // facts, so returns rather than unresolved hints.
-  if ((w & 0x0FFFFFF0u) == 0x012FFF10u)  // BX Rm: A8.8.26
-    return (w & 0xF) == 14 ? end("return", nullptr) : end("unresolved", "bx-rm");
-  if ((w & 0x0FFFFFF0u) == 0x012FFF30u) return end("unresolved", "blx-rm");  // A8.8.28
+  // cond == 1111 is excluded: that word is in the unconditional space (A5.7), not a BX.
+  if (cond != 0xF && (w & 0x0FFFFFF0u) == 0x012FFF10u)  // BX Rm: A8.8.26
+    return (w & 0xF) == 14 ? end("return", nullptr, skippable)
+                           : end("unresolved", "bx-rm", skippable);
+  // BLX Rm (A8.8.28) is a call: lr is set, so the next word is reached whatever the target.
+  if (cond != 0xF && (w & 0x0FFFFFF0u) == 0x012FFF30u)
+    return end("unresolved", "blx-rm", true);
   // The cond == 1111 space (A5.7.1 Table A5-23) is classified here, before the load/store
   // and data-processing tests: it reuses their encoding columns, so a test written for the
   // conditional space misfiles every word of it. Two classes end a block, one does not.
@@ -1746,8 +1755,9 @@ bool decode_terminator(uint32_t w, uint32_t pc, Terminator* t) {
       // The target is Align(pc,4) + SignExtend(imm24:H:'00'), so the low bit is not an
       // address bit: H (bit 24) is bit 1 of the address and the interworking state, and
       // H == 1 means the callee runs in Thumb, which this walk does not decode - so that
-      // call gets no edge rather than an ARM block start that is not one.
-      if ((w >> 24) & 1) return end("unresolved", "blx-thumb");
+      // call gets no call edge rather than an ARM block start that is not one. It is still
+      // a call, so it falls through to the word after it.
+      if ((w >> 24) & 1) return end("unresolved", "blx-thumb", true);
       t->has_target = true;
       t->target = pc + 8 + (uint32_t(imm) << 2);
       t->call = true;  // BLX always sets lr
@@ -1765,17 +1775,19 @@ bool decode_terminator(uint32_t w, uint32_t pc, Terminator* t) {
   // `LDR pc, [...]`: bit 20 is L (A8.8.66 / A8.8.67); bit 16 is the low bit of Rn, so a
   // test on it caught only an odd base and let `ldr pc,[r0,#4]` run on as straight-line.
   if (((w >> 26) & 3) == 1 && (w & (1u << 20)) && ((w >> 12) & 0xF) == 15)
-    return end("unresolved", "ldr-pc");
+    return end("unresolved", "ldr-pc", skippable);
   // LDM{cond} Rn, {..., pc}: a pop (return) when Rn is sp, a computed jump if not.
   if ((w & 0x0E000000u) == 0x08000000u && (w & 0x00100000u) && (w & 0x8000u))
-    return ((w >> 16) & 0xF) == 13 ? end("return", nullptr) : end("unresolved", "ldm-pc");
+    return ((w >> 16) & 0xF) == 13 ? end("return", nullptr, skippable)
+                                   : end("unresolved", "ldm-pc", skippable);
   if (((w >> 26) & 3) == 0 && ((w >> 12) & 0xF) == 15) {
     const uint32_t op = (w >> 21) & 0xF;
     // `mov pc, lr` again a return. Opcodes 8-11 (TST/TEQ/CMP/CMN) do not write Rd,
     // so their Rd must not be read as pc; any other pc value here is run-time.
     if (op == 13 && !(w & (1u << 25)) && !((w >> 20) & 1) && (w & 0xF) == 14)
-      return end("return", nullptr);
-    if (op != 8 && op != 9 && op != 10 && op != 11) return end("unresolved", "dp-pc");
+      return end("return", nullptr, skippable);
+    if (op != 8 && op != 9 && op != 10 && op != 11)
+      return end("unresolved", "dp-pc", skippable);
   }
   return false;
 }
