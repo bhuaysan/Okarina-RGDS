@@ -33,6 +33,9 @@ void hid_request(uint32_t* cmd);           // the input service hid:USER; ipc_hi
 void ndm_request(uint32_t* cmd);           // the network daemon manager ndm:u; ipc_ndm.cpp
 struct KObject;
 void fs_file_request(KObject* file, uint32_t* cmd);   // a file fs:USER opened; ipc_fs.cpp
+// When no guest thread can run: queue the VBlank of both screens for the game and return the
+// event to signal, or nullptr if the game cannot be told (ledger A69); ipc_gsp.cpp.
+KObject* gsp_vblank();
 
 // The guest's --romfs argument, "<file>:<offset>:<size>" (`romtool romfs-range` prints it):
 // where the RomFS level-3 image lies in the user's own file. Called by main() before the game

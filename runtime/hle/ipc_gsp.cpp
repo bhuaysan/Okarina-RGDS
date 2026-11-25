@@ -49,6 +49,8 @@ void gx_flush_cache_regions(const uint32_t* entry) {
 // and takes 1 from the count (0x00401CB0-0x00401D34), so a new id goes after the unread ones.
 constexpr uint32_t kInterruptList = 0xC, kInterruptEntries = 0x34;
 constexpr uint8_t kInterruptP3D = 5;   // 0=PSC0, 1=PSC1, 2=PDC0, 3=PDC1, 4=PPF, 5=P3D, 6=DMA
+constexpr uint8_t kInterruptPDC0 = 2, kInterruptPDC1 = 3;   // VBlank of the top, bottom screen
+constexpr uint8_t kPdcCountMax = 0x20;   // "Count (max 0x20 for PDC, 0x34 for others)"
 
 // "GSP fills the interrupt list, then triggers the event set with RegisterInterruptRelayQueue"
 // (GSP Shared Memory). A full list (count 0x34) is not modelled: it stops.
@@ -79,6 +81,31 @@ void gx_process_command_list(const uint32_t* entry) {
 }
 
 }  // namespace
+
+// The scheduler calls this when no guest thread can run and none sleeps (threads.cpp
+// idle_vblank; the owner's decision of 2026-11-25, ledger A69). If the game has registered its
+// relay event and mapped the shared memory, PDC0 and then PDC1 (the VBlank of the top and the
+// bottom screen) go after the unread entries of client 0's interrupt queue, as P3D does in
+// gsp_raise_interrupt, and the event is returned for the scheduler to signal: "GSP fills the
+// interrupt list, then triggers the event"; "PDC interrupts are sent to all processes", with
+// or without the rendering rights (GSP Shared Memory, Interrupt Queue). Flags bit 0 "skip PDC":
+// nothing is queued and nothing signalled. At a count of 0x20 GSP would add to the missed-PDC
+// counters at +4 and +8 instead; that is not modelled: it stops. The game's reader takes every
+// entry before it waits again (0x00401CB0-0x00401DDC), so its queue does not fill from here.
+KObject* gsp_vblank() {
+  if (g_interrupt_event == nullptr || g_shared->b == 0) return nullptr;
+  uint8_t* list = reinterpret_cast<uint8_t*>(g_shared->b);
+  if ((list[3] & 1) != 0) return nullptr;
+  const uint8_t ids[2] = {kInterruptPDC0, kInterruptPDC1};
+  for (const uint8_t id : ids) {
+    if (list[0] >= kInterruptEntries || list[1] >= kPdcCountMax)
+      hle_stop("GSP VBlank: interrupt queue index %u count %u", unsigned(list[0]),
+               unsigned(list[1]));
+    list[kInterruptList + (list[0] + list[1]) % kInterruptEntries] = id;
+    list[1] = uint8_t(list[1] + 1);
+  }
+  return g_interrupt_event;
+}
 
 void gsp_request(uint32_t* cmd) {
   switch (cmd[0]) {

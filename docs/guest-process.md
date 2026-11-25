@@ -301,8 +301,10 @@ where it jumps to it.
 - **Threads** follow `PLAN.md` §4.3: one host thread per guest thread, one guest thread
   running at a time, the lock handed over only inside a service call
   (`runtime/hle/threads.cpp`). Not modelled: a higher-priority thread woken from outside the
-  game's own calls (risk R13) — nothing outside the game wakes a thread yet. At most 8
-  threads, one page of thread-local blocks.
+  game's own calls (risk R13). The one wake from outside is the VBlank: when no thread is
+  ready and none sleeps, GSP queues interrupts 2 and 3 and signals the game's relay event
+  (ledgers A69, A70); with nothing to wake, the run stops. At most 8 threads, one page of
+  thread-local blocks.
   At thread start the guest can see the entry address in the word at `stack_top - 4`, and
   `lr` points at loader code (`guest_return_trap`), not at guest code.
 - **Configuration memory and shared page** are mapped but zero. The game will read fields

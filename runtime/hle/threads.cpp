@@ -17,6 +17,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "ipc.h"
 #include "svc_handlers.h"
 
 namespace {
@@ -61,6 +62,11 @@ pthread_cond_t g_turn;                                // CLOCK_MONOTONIC, set in
 GuestThread* g_threads[kMaxThreads];
 GuestThread* g_owner = nullptr;
 uint64_t g_seq = 0;
+// The VBlank raised when no thread can run (idle_vblank, ledger A69): true while it wakes its
+// waiters, so that make_ready() leaves the choice to hand_over(). g_vblank_woken: one bit per
+// slot of the threads the last such VBlank woke, kept while only they have had the lock since.
+bool g_idle = false;
+uint32_t g_vblank_woken = 0;
 
 bool before(const GuestThread* a, const GuestThread* b) {
   return b == nullptr || a->priority < b->priority ||
@@ -74,16 +80,43 @@ GuestThread* best_ready() {
   return best;
 }
 
-// The owner gives the lock away: to the best ready thread, or to nobody when none is ready.
+void wake_waiters(KObject* o);
+
+// No thread is ready and none sleeps: the display's VBlank is the one thing left that could
+// wake one (the owner's decision of 2026-11-25, ledger A69). GSP queues the top and bottom
+// screen's VBlank (gsp_vblank) and its relay event is signalled here; the threads that wait for
+// it become ready. Without a relay event, with "skip PDC" set, or with nobody waiting for the
+// event, nothing can wake a thread, and the run stops as before. It stops as well when the
+// last such VBlank ran only the threads it woke: the game then waits for something else.
+void idle_vblank() {
+  constexpr const char* kStuck = "no guest thread can run: every one is waiting or has ended";
+  if (g_vblank_woken != 0)
+    hle_stop("no guest thread can run: every one is waiting, and the last VBlank ran only the "
+             "threads it woke");
+  KObject* event = gsp_vblank();
+  if (event == nullptr) hle_stop("%s", kStuck);
+  g_idle = true;
+  event->b = 1;
+  wake_waiters(event);
+  g_idle = false;
+  for (GuestThread* t : g_threads)   // none was ready before: every ready one was woken now
+    if (t != nullptr && t->ready) g_vblank_woken |= 1u << t->slot;
+  if (g_vblank_woken == 0) hle_stop("%s", kStuck);
+  g_owner = best_ready();
+}
+
+// The owner gives the lock away: to the best ready thread, or to nobody when none is ready
+// and one sleeps (it wakes by itself). When none sleeps either, idle_vblank() decides.
 void hand_over() {
   g_owner = best_ready();
-  if (g_owner != nullptr) {
-    g_owner->ready = false;
-  } else {
+  if (g_owner == nullptr) {
     bool sleeper = false;
     for (GuestThread* t : g_threads) sleeper |= t != nullptr && t->sleeping;
-    // Nothing outside the game signals an object yet, so nobody could ever wake them.
-    if (!sleeper) hle_stop("no guest thread can run: every one is waiting or has ended");
+    if (!sleeper) idle_vblank();
+  }
+  if (g_owner != nullptr) {
+    g_owner->ready = false;
+    if ((g_vblank_woken >> g_owner->slot & 1) == 0) g_vblank_woken = 0;
   }
   pthread_cond_broadcast(&g_turn);
 }
@@ -91,7 +124,7 @@ void hand_over() {
 void make_ready(GuestThread* t) {
   t->ready = true;
   t->seq = ++g_seq;
-  if (g_owner == nullptr) hand_over();
+  if (g_owner == nullptr && !g_idle) hand_over();
 }
 
 void wait_for_turn(GuestThread* t) {
