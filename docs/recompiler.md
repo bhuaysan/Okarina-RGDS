@@ -97,3 +97,9 @@ its own `TForm` because `Form` is the ARM table, and no second halfword is ever 
 first halfword in `0xE800`–`0xFFFF` starts a Thumb-2 encoding (A6.1) and is refused by name.
 Interworking is decided by bit 0 of a `BX`/`BLX` target: this decodes `BX`/`BLX`, not the
 interworking *policy* — which state a block continues in is the CFG's.
+
+`set_flags` is `SetFlags::unset | yes | no`, and `unset` is a decode failure, not a synonym for
+`no`: A6.2.1–A6.2.4 have no S bit, so every opcode in those four forms writes NZCV (`MOVS`
+included); A6.2.5's `CMP` does and its `ADD`/`MOV` do not; loads, stores, push/pop and branches
+never do. The test holds the decoder to that rule on its own output, and `--self-check` proves the
+"every form has a row" check fails when a form is added without one.

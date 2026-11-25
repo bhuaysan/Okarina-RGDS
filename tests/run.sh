@@ -330,6 +330,35 @@ for prefix in e800 f000; do
     echo "ok:   0x$prefix is refused as Thumb-2" ||
     { echo "FAIL: 0x$prefix was not refused as unsupported Thumb-2"; fail=1; }
 done
+# Every implemented form must have a row; the count comes from the decode table, so a form added
+# with no fixture shows up short rather than passing on a hand-kept mask.
+forms=$(printf '%s\n' "$LAST_OUT" | sed -n 's/.* \([0-9]*\) of \([0-9]*\) forms covered with rows.*/\1 \2/p')
+set -- $forms
+[ "${1:-0}" -gt 0 ] && [ "${1:-0}" = "${2:-0}" ] &&
+  echo "ok:   all $2 implemented Thumb forms have a fixture row" ||
+  { echo "FAIL: Thumb form coverage reads '${forms:-none}' - some form has no row"; fail=1; }
+# A6.2.1-A6.2.4 have no S bit, so every opcode there writes NZCV; the count is asserted too, so
+# shrinking the policy table cannot pass quietly.
+printf '%s\n' "$LAST_OUT" | grep -q "^FLAGS: 4 forms always write flags (A6.2.1-A6.2.4)" &&
+  echo "ok:   the four always-flag forms are each asserted on a row" ||
+  { echo "FAIL: the Thumb flag-write policy no longer covers A6.2.1-A6.2.4"; fail=1; }
+
+# Completeness has to be able to fail, which round 004's reviewer disproved: a form added with no
+# fixture row left the gate green. The self-check feeds that mutation in, per form, and the
+# reverse one - a row naming a form the table does not have.
+expect 0 "thumb completeness check can fail" "$THUMB" --self-check
+case "$LAST_OUT" in
+  *"COMPLETENESS SELF-CHECK: PASS"*) echo "ok:   self-check states its verdict" ;;
+  *) echo "FAIL: thumb completeness self-check printed no verdict"; fail=1 ;;
+esac
+dropped=$(printf '%s\n' "$LAST_OUT" | sed -n 's/^self-check: \([0-9]*\) of \([0-9]*\) forms caught with no row.*/\1 \2/p')
+set -- $dropped
+[ "${1:-0}" -ge 11 ] && [ "${1:-0}" = "${2:-0}" ] &&
+  echo "ok:   each of the $2 forms fails coverage when its rows are dropped" ||
+  { echo "FAIL: self-check caught '${dropped:-none}' forms - the coverage check is vacuous"; fail=1; }
+printf '%s\n' "$LAST_OUT" | grep -q "^self-check: a row naming form 0x7f is caught" &&
+  echo "ok:   a row naming a form outside the table fails coverage" ||
+  { echo "FAIL: an unknown form in a row did not fail coverage"; fail=1; }
 
 # The payload gate: if .code is not ARM code the recompiler has nothing to
 # recompile, and prose alone does not notice when that changes. Both directions

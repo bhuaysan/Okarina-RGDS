@@ -15,12 +15,21 @@
 #ifndef RECOMP_THUMB_H
 #define RECOMP_THUMB_H
 
+#include <cstddef>
 #include <cstdint>
 
 #include "isa.h"  // recomp::Status, and the Decoded field vocabulary this mirrors
 
 namespace recomp {
 namespace thumb {
+
+// A6.2 states the flag write per encoding, and for two forms it depends on the opcode rather
+// than the form (A6.2.3 MOV/CMP/ADD/SUB, A6.2.5 ADD/CMP/MOV), so no per-form table can carry
+// it: each decoder branch states it instead. `unset` is therefore a real value, not a synonym
+// for `no` — it is what a refused halfword and a forgotten branch look like, and the decoder
+// refuses the latter by name. A default `false` here used to mean "this form writes no flags",
+// which is exactly how a recompiler drops NZCV updates the guest depends on, silently.
+enum class SetFlags : uint8_t { unset, yes, no };
 
 enum class TForm : uint8_t {
   none,             // status != ok
@@ -35,7 +44,25 @@ enum class TForm : uint8_t {
   push_pop,         // A6.2.14 PUSH/POP
   branch,           // A6.2.16 B
   branch_cond,      // A6.2.15 B<cond>
+  kCount,           // not a form: the enum's extent, so one cannot be added past kForms
 };
+
+// The decode table's form set, in enum order: the fixture test derives "every form has a row" from
+// it, not from a hand-written mask, and the static_asserts below make an omitted line fail to build.
+inline constexpr TForm kForms[] = {
+    TForm::shift_imm, TForm::add_sub,  TForm::imm8,   TForm::alu,         TForm::hi_reg,
+    TForm::branch_exchange, TForm::pc_load, TForm::load_store, TForm::push_pop, TForm::branch,
+    TForm::branch_cond,
+};
+constexpr bool forms_are_consecutive() {  // kForms starts after TForm::none, so enumerate from 1
+  for (std::size_t i = 0; i < sizeof(kForms) / sizeof(kForms[0]); ++i)
+    if (kForms[i] != TForm(i + 1)) return false;
+  return true;
+}
+static_assert(forms_are_consecutive(), "kForms must list TForm's forms in order, none excluded");
+static_assert(sizeof(kForms) / sizeof(kForms[0]) == std::size_t(TForm::kCount) - 1,
+              "a TForm enumerator was added without a kForms line: the fixture coverage check"
+              " derives from kForms, so it would silently stop covering that form");
 
 struct TDecoded {
   Status status = Status::ok;
@@ -43,7 +70,7 @@ struct TDecoded {
   TForm form = TForm::none;
   const char* mnemonic = "";  // no condition suffix: `cond` carries that
   uint8_t cond = 0xe;         // A6.2: only B<cond> has one; the rest always execute
-  bool set_flags = false;     // TST/CMP/CMN only
+  SetFlags set_flags = SetFlags::unset;  // A6.2 per form; `unset` when nothing was decoded
   uint8_t rd = 0, rn = 0, rm = 0;
   Shift shift = kLsl;         // A6.2.1
   uint8_t shift_imm = 0;      // 0-32: LSR/ASR of #0 is a shift by 32
