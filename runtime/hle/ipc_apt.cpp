@@ -1,6 +1,8 @@
 // The applet manager "APT:U" (docs/overnight/023-apt-lock.md). Command headers:
 // docs/reference/NS and APT Services - 3dbrew.html; request and reply of each command: its
 // own saved page. Only the commands the game's own run has asked for are answered.
+#include <string.h>
+
 #include "handles.h"
 #include "ipc.h"
 
@@ -115,6 +117,31 @@ void apt_request(uint32_t* cmd) {
       cmd[6] = 0;               // no handle: "value 0x0 is written" (IPC, Handle Translation)
       cmd[7] = (0 << 14) | 2;   // static buffer descriptor of 0 bytes
       cmd[8] = buffer[1];       // the caller's buffer, left untouched
+      return;
+    }
+    case 0x004B00C2: {  // AppletUtility (docs/reference/APT_AppletUtility - 3dbrew.html)
+      // Word 1 the utility, 2 the input size, 3 the output size, 4 the descriptor
+      // (input size << 14) | 0x402, 5 the input; at +0x100 the output's static buffer
+      // descriptor (output size << 14) | 2 and its address. The game sends utility 7
+      // UnlockTransition with the 4-byte transition 0x14, and utility 4 SleepIfShellClosed
+      // with a 1-byte input 0; each with a 1-byte output (sites 0x002D3470, 0x002D3444).
+      const uint32_t* out = cmd + 0x100 / 4;
+      const uint32_t utility = cmd[1], in_size = cmd[2], out_size = cmd[3];
+      uint32_t value = 0;
+      if (!((utility == 7 && in_size == 4) || (utility == 4 && in_size == 1)) || out_size != 1 ||
+          cmd[4] != ((in_size << 14) | 0x402) || out[0] != ((out_size << 14) | 2))
+        hle_stop("AppletUtility %u input 0x%x output 0x%x", unsigned(utility), unsigned(in_size),
+                 unsigned(out_size));
+      if (!guest_range_ok(cmd[5], in_size))
+        hle_stop("AppletUtility input at 0x%08x: not guest memory", unsigned(cmd[5]));
+      memcpy(&value, reinterpret_cast<const void*>(cmd[5]), in_size);   // may be unaligned
+      if (value != (utility == 7 ? 0x14u : 0u))
+        hle_stop("AppletUtility %u value 0x%08x", unsigned(utility), unsigned(value));
+      // Both are void on the page, so nothing is written to the output. The reply is the
+      // page's three words; result and Applet Result 0, as the game needs (ledger A51).
+      cmd[0] = ipc_header(0x4B, 2, 0);
+      cmd[1] = 0;               // result
+      cmd[2] = 0;               // Applet Result
       return;
     }
     default:
