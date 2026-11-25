@@ -24,6 +24,14 @@ of 0x200 bytes**.
 | 1 | `0x0E349C` | `0x0410` | 0.5 MiB | manual NCCH |
 | 7 | `0x0E38AC` | `0xF0E9` | 30.1 MiB | update partition |
 
+Confirmed on a second card image of the same title (`ROMFILE/… (Europe).3ds`,
+`CTR-P-AQEP`): same field offsets, media size `0x00100000`, game partition at
+`0x4000` (460.0 MiB), manual at `0x1CC0B800` (1.2 MiB), update at `0x1CD43800`
+(33.9 MiB). Two independent card images reproducing the offsets is what promotes
+this table from "read once" to `verified` (`docs/assumptions.md` A27). Note the
+magic sits at **0x100**, not 0 — byte 0 is the header signature, so a parser that
+tests `"NCSD"` at 0 reports every card image as unknown.
+
 ## Game NCCH (file offset 0x4000)
 
 | Offset | Field | Value |
@@ -143,10 +151,25 @@ this is not an extraction error on our side.
 
 **Conclusion.** Route (a) of `ROADMAP.md` queue item 1 is exhausted: there is no
 documented codec to try, no headerless variant that decodes, and no transform to
-undo. The remaining test is route (b), and it costs 32 bytes: compare the
-ExeFS `.code` hash field at **file offset 0x4DE0** (`dd bs=1 skip=$((0x4DE0))
-count=32`) against a second, independently obtained dump. Until then the payload
-is unusable and no decompressor work is justified.
+undo. Route (b) — compare the ExeFS `.code` hash field at **file offset 0x4DE0**
+against an independently obtained dump — has now been run twice, and both times
+the payload was authentic and not code.
+
+**Same-build containers agree byte for byte (2026-11-25).** A third container, an
+NCSD card image of the EUR build, holds a `.code` identical to the decrypted EUR
+`.cia`'s: 2 784 916 B, `sha256 fe5830b1…`, and `banner`/`logo` identical as well.
+Exactly 32 bytes differ in the whole 2.78 MB, and they are not in any file: they
+sit at ExeFS header offset `0x1A0`, which is hash slot 8 for an entry that does not
+exist. **Unused hash slots are not validated and their contents are arbitrary** —
+a comparison tool that hashes the whole ExeFS region will report a spurious
+difference. Compare per-file hashes and sizes, never the raw ExeFS blob.
+
+Two things follow. The encoding is deterministic and container-independent, so a
+decoder needs no key and no per-container state. And the 4.54 % overlap between
+the *USA* and *EUR* payloads says nothing about the codec: those are different
+builds, so their encoded bytes must differ. `docs/assumptions.md` A28 records that
+inference as invalidated, and `docs/spikes/S5-code-payload-codec.md` re-ranks its
+candidates accordingly.
 
 
 ## RomFS (file offset 0x2FC800, 451.6 MiB)

@@ -19,6 +19,7 @@ python3 tests/fixtures/make_fixture.py "$FIX/bad-codehash.cci" --tamper-code-has
 python3 tests/fixtures/make_fixture.py "$FIX/bad-romfs-extent.cci" --tamper-romfs-extent >/dev/null
 python3 tests/fixtures/make_fixture.py "$FIX/bad-romfs-cycle.cci" --tamper-romfs-cycle >/dev/null
 python3 tests/fixtures/make_fixture.py "$FIX/bad-merkle.cci" --tamper-merkle >/dev/null
+python3 tests/fixtures/make_fixture.py "$FIX/unused-hash.cci" --tamper-unused-hash >/dev/null
 
 fail=0
 expect() { # expect <exit-code> <label> <cmd...>
@@ -70,6 +71,18 @@ expect 1 "verif rejects a bad exheader hash"     "$ROMTOOL" verif "$FIX/bad-exhe
 expect 1 "verif rejects an exefs outside range"  "$ROMTOOL" verif "$FIX/bad-exefs.cci"
 expect 1 "verif rejects a bad superblock hash"   "$ROMTOOL" verif "$FIX/bad-superblock.cci"
 expect 1 "verif rejects a per-file hash mismatch" "$ROMTOOL" verif "$FIX/bad-codehash.cci"
+
+# Unused ExeFS hash slots hold arbitrary bytes in shipped containers: the owner's
+# .3ds and .cia of the same build differ only there and both verify (A27). A tool
+# that hashed the whole ExeFS region would call that corruption.
+expect 0 "verif accepts arbitrary unused hash slots" "$ROMTOOL" verif "$FIX/unused-hash.cci"
+n_unused=$("$ROMTOOL" payload "$FIX/unused-hash.cci" 2>/dev/null | sed -n 's/.*sha256 \([0-9a-f]\{64\}\).*/\1/p')
+n_good=$("$ROMTOOL" payload "$FIX/good.cci" 2>/dev/null | sed -n 's/.*sha256 \([0-9a-f]\{64\}\).*/\1/p')
+if [ -n "$n_unused" ] && [ "$n_unused" = "$n_good" ]; then
+  echo "ok:   unused hash slots do not disturb the .code hash"
+else
+  echo "FAIL: a tampered unused hash slot changed the .code hash"; fail=1
+fi
 expect 0 "list works"                            "$ROMTOOL" list "$FIX/good.cci"
 expect 0 "list --json works"                     "$ROMTOOL" list "$FIX/good.cci" --json
 

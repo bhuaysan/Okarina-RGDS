@@ -185,7 +185,8 @@ def build_romfs(tamper_extent=False, tamper_cycle=False, tamper_merkle=False):
 
 def build(tamper_exheader=False, tamper_exefs=False, tamper_superblock=False,
           tamper_code_hash=False, tamper_romfs_extent=False,
-          tamper_romfs_cycle=False, tamper_merkle=False, code_kind="arm"):
+          tamper_romfs_cycle=False, tamper_merkle=False, code_kind="arm",
+          tamper_unused_hash=False):
     # --- ExeFS: a fake ".code" plus banner and logo --------------------------
     code = arm_like_code() if code_kind == "arm" else noise_code(0x1200)
     files = [
@@ -205,6 +206,13 @@ def build(tamper_exheader=False, tamper_exefs=False, tamper_superblock=False,
             digest = bytes(32)
         header[0x200 - 32 * (i + 1):0x200 - 32 * i] = digest
         blob += data.ljust(0x40, b"\0")
+    # Hash slots for entries that do not exist are never validated: the owner's
+    # two containers of the same build differ in exactly this region and both
+    # verify (docs/assumptions.md A27). --tamper-unused-hash proves romtool does
+    # not mistake such a difference for a corrupt file.
+    if tamper_unused_hash:
+        for i in range(len(files), 10):
+            header[0x200 - 32 * (i + 1):0x200 - 32 * i] = b"\xAB" * 32
     exefs = bytes(header) + blob
     exefs = exefs.ljust(-(-len(exefs) // UNIT) * UNIT, b"\0")
 
@@ -282,12 +290,14 @@ def main():
     ap.add_argument("--tamper-romfs-extent", action="store_true")
     ap.add_argument("--tamper-romfs-cycle", action="store_true")
     ap.add_argument("--tamper-merkle", action="store_true")
+    ap.add_argument("--tamper-unused-hash", action="store_true")
     ap.add_argument("--code-noise", action="store_true",
                     help="write a .code that is not ARM code (payload gate FAIL)")
     a = ap.parse_args()
     data = build(a.tamper_exheader, a.tamper_exefs, a.tamper_superblock,
                  a.tamper_code_hash, a.tamper_romfs_extent, a.tamper_romfs_cycle,
-                 a.tamper_merkle, "noise" if a.code_noise else "arm")
+                 a.tamper_merkle, "noise" if a.code_noise else "arm",
+                 a.tamper_unused_hash)
     with open(a.out, "wb") as f:
         f.write(data)
     print(f"wrote {a.out} ({len(data)} B)")
