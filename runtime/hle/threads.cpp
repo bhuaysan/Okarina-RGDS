@@ -10,13 +10,11 @@
 // runs the highest-priority runnable thread and never time-slices).
 #include "threads.h"
 
-#include <errno.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 #include "ipc.h"
 #include "svc_handlers.h"
@@ -36,7 +34,8 @@ struct GuestThread {
   int32_t processor;     // CreateThread's processor id (-2, 0 or 1); 0 for the main thread
   uint64_t seq;          // when it last became ready or began to wait: first come, first served
   bool ready;            // wants the lock and is not blocked
-  bool sleeping;         // in SleepThread: wakes by itself
+  bool sleeping;         // in SleepThread: wakes when the clock reaches wake_at
+  uint64_t wake_at;      // while sleeping: the tick count at which it wakes
   KObject* const* wait;  // non-null while blocked in threads_wait_any
   uint32_t wait_count;
   uint32_t woken_by;     // index into wait, set by the thread that woke it
@@ -59,7 +58,7 @@ Exited g_exited[kMaxThreads];
 uint32_t g_exited_count = 0;
 
 pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;   // protects everything below
-pthread_cond_t g_turn;                                // CLOCK_MONOTONIC, set in threads_init()
+pthread_cond_t g_turn = PTHREAD_COND_INITIALIZER;
 GuestThread* g_threads[kMaxThreads];
 GuestThread* g_owner = nullptr;
 uint64_t g_seq = 0;
@@ -70,6 +69,31 @@ bool g_idle = false;
 uint32_t g_vblank_woken = 0;
 // The VBlank pairs raised so far, and --frames (0: no limit).
 uint32_t g_frames = 0, g_frames_max = 0;
+// The virtual clock that GetSystemTick reads (ledger A79): ARM11 ticks, 268,111,856 per second
+// (docs/reference/Hardware - 3dbrew.html), counted from 0 at the start of the process (A46).
+// It moves with the guest's progress only, never with host time, so that runs are the same:
+// each GetSystemTick call adds kTicksPerCall (A80); a sleeper's wake time is reached by those
+// steps or, when no thread is ready, by a jump to it; an idle VBlank pair moves it on to the
+// next 1/60 s boundary.
+constexpr uint64_t kTicksPerSecond = 268111856;
+constexpr uint64_t kTicksPerCall = 268;   // about 1 us (A80)
+uint64_t g_ticks = 0;
+
+// ns (> 0) as ticks, rounded up: a sleep never ends before the time asked. In two parts, so
+// that no product overflows.
+uint64_t ticks_from_ns(uint64_t ns) {
+  return ns / 1000000000 * kTicksPerSecond + (ns % 1000000000 * kTicksPerSecond + 999999999) / 1000000000;
+}
+
+// The first VBlank after now. VBlank k is at ceil(k * kTicksPerSecond / 60): a 60 Hz grid from
+// tick 0 (A79). k = floor(now * 60 / kTicksPerSecond), in two parts like ticks_from_ns.
+uint64_t vblank_at(uint64_t k) {
+  return k / 60 * kTicksPerSecond + (k % 60 * kTicksPerSecond + 59) / 60;
+}
+uint64_t next_vblank(uint64_t now) {
+  const uint64_t k = now / kTicksPerSecond * 60 + now % kTicksPerSecond * 60 / kTicksPerSecond;
+  return vblank_at(k) > now ? vblank_at(k) : vblank_at(k + 1);
+}
 
 bool before(const GuestThread* a, const GuestThread* b) {
   return b == nullptr || a->priority < b->priority ||
@@ -84,6 +108,23 @@ GuestThread* best_ready() {
 }
 
 void wake_waiters(KObject* o);
+void make_ready(GuestThread* t);
+
+// Every sleeper whose wake time the clock has reached becomes ready: the earliest wake time
+// first, and among equal ones the thread that went to sleep first.
+void wake_sleepers() {
+  for (;;) {
+    GuestThread* due = nullptr;
+    for (GuestThread* t : g_threads)
+      if (t != nullptr && t->sleeping && t->wake_at <= g_ticks &&
+          (due == nullptr || t->wake_at < due->wake_at ||
+           (t->wake_at == due->wake_at && t->seq < due->seq)))
+        due = t;
+    if (due == nullptr) return;
+    due->sleeping = false;
+    make_ready(due);
+  }
+}
 
 // No thread is ready and none sleeps: the display's VBlank is the one thing left that could
 // wake one (the owner's decision of 2026-11-25, ledger A69). GSP queues the top and bottom
@@ -95,6 +136,8 @@ void wake_waiters(KObject* o);
 // rule (the owner's rule D9, ledger A78): the event the game registered for it is signalled,
 // and the threads it wakes count as woken by this idle. With --frames N the run ends at the
 // first idle after the Nth pair (guest: END, exit 4), after the stops above have been checked.
+// A VBlank pair moves the virtual clock on to the next 1/60 s boundary (ledger A79); GX
+// completions alone do not move it ("a transfer ends long before the next VBlank").
 void idle_vblank() {
   constexpr const char* kStuck = "no guest thread can run: every one is waiting or has ended";
   if (g_vblank_woken != 0)
@@ -107,6 +150,7 @@ void idle_vblank() {
   bool pair = false;
   KObject* event = gsp_vblank(&pair);
   if (event == nullptr) hle_stop("%s", kStuck);
+  if (pair) g_ticks = next_vblank(g_ticks);
   g_idle = true;
   event->b = 1;
   wake_waiters(event);
@@ -125,14 +169,24 @@ void idle_vblank() {
   g_owner = best_ready();
 }
 
-// The owner gives the lock away: to the best ready thread, or to nobody when none is ready
-// and one sleeps (it wakes by itself). When none sleeps either, idle_vblank() decides.
+// The owner gives the lock away: to the best ready thread. When none is ready and one sleeps,
+// the virtual clock jumps to the earliest wake time and the sleepers due then wake (ledger
+// A79). When none sleeps either, idle_vblank() decides.
 void hand_over() {
   g_owner = best_ready();
   if (g_owner == nullptr) {
-    bool sleeper = false;
-    for (GuestThread* t : g_threads) sleeper |= t != nullptr && t->sleeping;
-    if (!sleeper) idle_vblank();
+    const GuestThread* first = nullptr;
+    for (const GuestThread* t : g_threads)
+      if (t != nullptr && t->sleeping && (first == nullptr || t->wake_at < first->wake_at)) first = t;
+    if (first == nullptr) {
+      idle_vblank();
+    } else {
+      if (first->wake_at > g_ticks) g_ticks = first->wake_at;
+      g_idle = true;   // make_ready() leaves the choice to the line below
+      wake_sleepers();
+      g_idle = false;
+      g_owner = best_ready();
+    }
   }
   if (g_owner != nullptr) {
     g_owner->ready = false;
@@ -224,10 +278,6 @@ bool thread_created_and_running(const KObject* thread) {
 }
 
 void threads_init() {
-  pthread_condattr_t attr;
-  pthread_condattr_init(&attr);
-  pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
-  pthread_cond_init(&g_turn, &attr);
   GuestThread* t = new GuestThread{};
   t->object = object_new(ObjKind::thread);
   t->object->p = t;
@@ -249,6 +299,15 @@ bool threads_frames_set(const char* text, const char** why) {
   }
   g_frames_max = n;
   return true;
+}
+
+uint64_t threads_system_tick() {
+  pthread_mutex_lock(&g_lock);
+  g_ticks += kTicksPerCall;
+  wake_sleepers();   // the caller keeps the lock; threads_preempt() lets a higher one run first
+  const uint64_t now = g_ticks;
+  pthread_mutex_unlock(&g_lock);
+  return now;
 }
 
 void threads_preempt() {
@@ -413,6 +472,8 @@ void svc_exit_thread(GuestCpu*) {
 }
 
 // svc 0x0A SleepThread. In: r0 nanoseconds low, r1 high (signed). Out: nothing.
+// The time is on the virtual clock (ledger A79): the thread wakes when GetSystemTick's count
+// reaches its count now plus the time asked, rounded up to whole ticks.
 // 0 or less only gives the lock to a ready thread of the same or higher priority. That
 // meaning is from memory, not from docs/reference/ (docs/assumptions.md A41).
 void svc_sleep_thread(GuestCpu* cpu) {
@@ -420,22 +481,10 @@ void svc_sleep_thread(GuestCpu* cpu) {
   pthread_mutex_lock(&g_lock);
   GuestThread* me = g_owner;
   if (ns > 0) {
-    timespec until;
-    clock_gettime(CLOCK_MONOTONIC, &until);
-    int64_t sec = int64_t(until.tv_sec) + ns / 1000000000;
-    long nsec = until.tv_nsec + long(ns % 1000000000);
-    if (nsec >= 1000000000) {
-      nsec -= 1000000000;
-      ++sec;
-    }
-    until.tv_sec = sec > 0x7FFFFFFF ? 0x7FFFFFFF : time_t(sec);
-    until.tv_nsec = nsec;
+    me->wake_at = g_ticks + ticks_from_ns(uint64_t(ns));
     me->sleeping = true;
+    me->seq = ++g_seq;
     hand_over();
-    while (pthread_cond_timedwait(&g_turn, &g_lock, &until) != ETIMEDOUT) {
-    }
-    me->sleeping = false;
-    make_ready(me);
   } else {
     make_ready(me);
     hand_over();

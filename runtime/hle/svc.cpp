@@ -5,15 +5,10 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <time.h>
 
 #include "ipc.h"
 #include "svc_handlers.h"
 #include "threads.h"
-
-namespace {
-timespec g_power_on;   // GetSystemTick counts from here: the start of this process (ledger A46)
-}
 
 void hle_init() {
   // The configuration page and the shared page are writable while this runs.
@@ -23,7 +18,6 @@ void hle_init() {
   // APPMEMTYPE table, type 0). That the game reads this word and sizes its heap from it is
   // measured.
   *reinterpret_cast<uint32_t*>(kConfigPage + 0x40) = 0x04000000;
-  clock_gettime(CLOCK_MONOTONIC, &g_power_on);
   gsp_vram_map();
   threads_init();
 }
@@ -68,19 +62,10 @@ void svc_output_debug_string(GuestCpu* cpu) {
 // "the total CPU ticks elapsed since the CPU was powered-on" (docs/reference/SVC - 3dbrew.html);
 // the counter runs at the ARM11 clock, 268,111,856 Hz on an original 3DS
 // (docs/reference/Hardware - 3dbrew.html, ARM11 and "svcGetSystemTick uses a tick counter
-// running at 268MHz").
+// running at 268MHz"). The count is virtual, not host time, so that runs are the same
+// (ledger A79): it starts at 0 and every call adds a fixed step (A80); threads.cpp keeps it.
 void svc_get_system_tick(GuestCpu* cpu) {
-  constexpr uint64_t kTicksPerSecond = 268111856;
-  timespec now;
-  clock_gettime(CLOCK_MONOTONIC, &now);
-  int64_t sec = int64_t(now.tv_sec) - int64_t(g_power_on.tv_sec);
-  int64_t nsec = int64_t(now.tv_nsec) - int64_t(g_power_on.tv_nsec);
-  if (nsec < 0) {
-    nsec += 1000000000;
-    --sec;
-  }
-  // In two parts, so that the product cannot overflow: nsec < 10^9.
-  const uint64_t ticks = uint64_t(sec) * kTicksPerSecond + uint64_t(nsec) * kTicksPerSecond / 1000000000;
+  const uint64_t ticks = threads_system_tick();
   cpu->r[0] = uint32_t(ticks);
   cpu->r[1] = uint32_t(ticks >> 32);
 }
