@@ -22,5 +22,11 @@ void svc_get_resource_limit_current_values(GuestCpu* cpu);  // 0x3A, svc_reslimi
 void svc_control_memory(GuestCpu* cpu);         // 0x01, svc_memory.cpp
 void svc_connect_to_port(GuestCpu* cpu);         // 0x2D, svc_ipc.cpp
 void svc_send_sync_request(GuestCpu* cpu);      // 0x32, svc_ipc.cpp
+void svc_create_thread(GuestCpu* cpu);          // 0x08, threads.cpp
+void svc_exit_thread(GuestCpu* cpu);            // 0x09, threads.cpp
+void svc_sleep_thread(GuestCpu* cpu);           // 0x0A, threads.cpp
+void svc_create_event(GuestCpu* cpu);           // 0x17, svc_sync.cpp
+void svc_signal_event(GuestCpu* cpu);           // 0x18, svc_sync.cpp
+void svc_wait_synchronization_n(GuestCpu* cpu);  // 0x25, svc_sync.cpp
 
 #endif  // RUNTIME_HLE_SVC_HANDLERS_H

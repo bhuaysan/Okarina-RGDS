@@ -1,11 +1,27 @@
-// The kernel object of the thread that is executing right now.
-// There is exactly one guest thread until CreateThread exists, so this is the main thread.
+// Guest threads and the guest lock (PLAN.md §4.3, docs/overnight/021-threads.md).
 #ifndef RUNTIME_HLE_THREADS_H
 #define RUNTIME_HLE_THREADS_H
 
 #include "handles.h"
 
-KObject* thread_current();
-void threads_init();   // creates the main thread's object; called from hle_init()
+// Event reset types (docs/reference/SVC - 3dbrew.html, enum ResetType). Stored in KObject::a
+// of an event; KObject::b of an event is 1 while it is signalled.
+constexpr uint32_t kResetOneshot = 0;
+constexpr uint32_t kResetSticky = 1;
+
+KObject* thread_current();   // the object of the thread that holds the guest lock
+void threads_init();         // the main thread's object; called from hle_init()
+
+// Called by svc_dispatch() after every handler: if a thread of higher priority than the
+// caller has become ready, the caller hands it the guest lock and waits for its turn.
+void threads_preempt();
+
+// Block the calling thread until one of objects[0..count) is signalled; returns its index.
+// An object that is already signalled returns at once. Kinds: event, thread.
+uint32_t threads_wait_any(KObject* const* objects, uint32_t count);
+
+// Mark an event signalled and wake the threads that wait for it (a ONESHOT event wakes
+// exactly one, the highest-priority waiter, and is reset by that).
+void threads_signal(KObject* event);
 
 #endif  // RUNTIME_HLE_THREADS_H

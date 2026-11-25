@@ -20,9 +20,10 @@
     .equ CPU_SVC,     0xD0
     .equ CPU_SITE,    0xD4
 
-@ [[noreturn]] void guest_enter(uint32_t entry, uint32_t sp)
-@ Start the game's main thread. The stack we were called on becomes the stack every
-@ service-call handler of this thread runs on; the guest never sees it.
+@ [[noreturn]] void guest_enter(uint32_t entry, uint32_t sp, uint32_t arg)
+@ Start a guest thread: r0 = arg (3dbrew "Multi-threading", CreateThread: "r0 will be
+@ initialized to the given arg"), sp = sp, everything else 0. The stack we were called on
+@ becomes the stack every service-call handler of this thread runs on; the guest never sees it.
     .globl guest_enter
     .type guest_enter, %function
 guest_enter:
@@ -32,7 +33,7 @@ guest_enter:
     str   sp, [r12, #CPU_HOST_SP]
     mov   lr, r0                       @ entry address
     mov   sp, r1
-    mov   r0, #0
+    mov   r0, r2                       @ the thread's argument
     mov   r1, #0
     mov   r2, #0
     mov   r3, #0
@@ -45,8 +46,8 @@ guest_enter:
     mov   r10, #0
     mov   r11, #0
     mov   r12, #0
-    msr   APSR_nzcvqg, r0
-    vmsr  fpscr, r0
+    msr   APSR_nzcvqg, r1
+    vmsr  fpscr, r1
     bx    lr                           @ lr still holds the entry address at the first instruction
 .Lcpu_off_enter:
     .word g_cpu(TPOFF)
