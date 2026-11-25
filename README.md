@@ -11,19 +11,20 @@ decompilation project is used as a source (`AGENTS.md` §0).
 
 ---
 
-## Status (2026-11-24)
+## Status (2026-11-25)
 
 | | |
 | --- | --- |
-| **Phase** | P0 tooling **done** · P0.5 payload **BLOCKED** · P1–P6 blocked behind it |
-| **Blocker** | the dump's `.code` is not ARM code — `PLAN.md` §2.1, risk R10 |
-| **History** | `main` only · ROM never in git history · guard green · `sh tests/run.sh` 21/21 |
+| **Phase** | P0 tooling **done** · P0.5 payload **done** · P1 ARM11 core **in progress** · P2–P6 blocked behind P1 |
+| **Blocker** | none for P1 — nothing generates C yet, so its gate stands at 0 of 10 000 blocks (`ROADMAP.md` phase table) |
+| **History** | ROM never in git history · guard green · `sh tools/preflight.sh` → `PREFLIGHT: PASS` |
 
 The tooling works end to end on a real dump: container verification, ExeFS
-extraction, an ELF32 ARM image REA/Ghidra can open, and an ELF-independent test
-gate. What does *not* work is the thing that matters — the code itself, because
-the payload we extract is noise (7.30 % of words carry `cond == 0xE`; see the
-measurements in `PLAN.md` §2.1).
+extraction, decoding the LZrev-compressed `.code` into the program image
+(`PLAN.md` §2.1), an ELF32 ARM image REA/Ghidra can open, basic-block recovery,
+and a ROM-independent test gate. What does *not* exist yet is the recompiler
+itself: `recomp/` decodes a first slice of the instruction set and no C is
+generated.
 
 ## Try it
 
