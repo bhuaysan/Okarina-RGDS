@@ -1,3 +1,4 @@
+// expect-stop: no guest thread can run
 #include "guest_test.h"
 void test_main(void) {
   struct Regs e = {{0, 0, 0, 0, 0, 0}};

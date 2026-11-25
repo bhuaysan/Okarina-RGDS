@@ -1,3 +1,4 @@
+// expect-stop: service APT:U command 0x00010040
 #include "guest_test.h"
 void test_main(void) {
   static const char port[] = "srv:";

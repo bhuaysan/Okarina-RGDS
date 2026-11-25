@@ -1,3 +1,4 @@
+// expect-stop: unimplemented svc 0x02 QueryMemory
 // A service call that has no handler must stop the process; it must never return.
 // 0x02 QueryMemory is used because this game never calls it, so it will stay unimplemented.
 #include "guest_test.h"
