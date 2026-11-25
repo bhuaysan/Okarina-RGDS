@@ -40,9 +40,13 @@ void guest_range_add(uint32_t addr, uint32_t len) {
 }
 
 bool guest_range_free(uint32_t addr, uint32_t len) {
+  // A range that runs past 2^32 wraps in 32 bits and would look free: it is not a range of
+  // the address space at all, so report it as not free (ROADMAP finding under review 030).
+  // Compared in 64 bits.
+  if (uint64_t(addr) + len > (uint64_t(1) << 32)) return false;
   for (unsigned i = 0; i < g_range_count; ++i) {
     const Range& r = g_ranges[i];
-    if (addr < r.addr + r.len && r.addr < addr + len) return false;
+    if (uint64_t(addr) < uint64_t(r.addr) + r.len && r.addr < uint64_t(addr) + len) return false;
   }
   return true;
 }

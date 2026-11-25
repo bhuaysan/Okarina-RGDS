@@ -22,7 +22,8 @@
 
 @ [[noreturn]] void guest_enter(uint32_t entry, uint32_t sp, uint32_t arg)
 @ Start a guest thread: r0 = arg (3dbrew "Multi-threading", CreateThread: "r0 will be
-@ initialized to the given arg"), sp = sp, lr = guest_return_trap, everything else 0. The
+@ initialized to the given arg"), sp = sp, lr = guest_return_trap, every other core register 0
+@ (d0-d15 keep the host's values; only FPSCR is cleared). The
 @ stack we were called on becomes the stack every service-call handler of this thread runs
 @ on; the guest never sees it. The entry address stays in the word at host_sp, for the
 @ trap. The reference gives a new thread only sp and r0, so what a return from the entry
