@@ -47,6 +47,11 @@ const Fixture kFixtures[] = {
      .form = Form::data_proc_reg, .mnemonic = "ADD", .rn = 1, .rm = 2, .shift_imm = 3},
     {.word = 0xE3A00005, .asm_text = "mov r0, #5", .arm_arm = "A5.2.3 / A5.2.4",
      .form = Form::data_proc_imm, .mnemonic = "MOV", .imm = 5},
+    // A5.2.4 ARMExpandImm_C, rotation direction: imm8 is 0xff and `rotate_imm` is 4, i.e.
+    // ROR by 8, so the constant is 0xff000000. A decoder that hands back the raw imm8 byte
+    // (0xff) fails on this row and on nothing else in the table.
+    {.word = 0xE3A004FF, .asm_text = "mov r0, #0xff000000", .arm_arm = "A5.2.3 / A5.2.4",
+     .form = Form::data_proc_imm, .mnemonic = "MOV", .imm = 0xff000000},
     {.word = 0xE2810004, .asm_text = "add r0, r1, #4", .arm_arm = "A5.2.3 / A8.8.5",
      .form = Form::data_proc_imm, .mnemonic = "ADD", .rn = 1, .imm = 4},
     {.word = 0xE2413001, .asm_text = "sub r3, r1, #1", .arm_arm = "A5.2.3 / A8.8.223",
@@ -69,12 +74,27 @@ const Fixture kFixtures[] = {
     {.word = 0xE5032008, .asm_text = "str r2, [r3, #-8]", .arm_arm = "A5.3 / A8.8.205",
      .form = Form::load_store, .mnemonic = "STR", .rd = 2, .rn = 3, .offset = 8,
      .ls_flags = recomp::kPreBit},
-    // Refusals: the first is undefined by A5.2.10 (not our gap), the second is real.
-    {.word = 0xE1100090, .asm_text = "(no instruction)",
-     .arm_arm = "A5.2.10 / Table A5-12", .status = Status::unallocated, .reason = "A5.2.10"},
+    // Refusals: the block transfer is real and unimplemented, the sync-space words are the
+    // A5.2.10 Table A5-12 row where `op` bits[23:20] hides the byte flag in bit 22.
     {.word = 0xE8B00006, .asm_text = "ldm r0!, {r1, r2}", .arm_arm = "A5.5 / Table A5-21",
      .status = Status::unsupported, .reason = "block data transfer"},
+    // `op` 0000: SWP. A real instruction, so the refusal names the form we do not implement.
+    {.word = 0xE1020091, .asm_text = "swp r0, r1, [r2]", .arm_arm = "A5.2.10 / A8.8.215",
+     .status = Status::unsupported, .reason = "SWP (A5.2.10)"},
+    // `op` 0100: SWPB, the same instruction with bit 22 (B) set. Any decoder that reads bit
+    // 21 as the byte flag reports this word as `unallocated`, which is the round-003 bug.
+    {.word = 0xE1420091, .asm_text = "swpb r0, r1, [r2]", .arm_arm = "A5.2.10 / A8.8.216",
+     .status = Status::unsupported, .reason = "SWPB (A5.2.10)"},
+    // `op` 0010 and 0001: no instruction. Refusing these as a swap is the other half of that
+    // bug, so both carry `unallocated` and the table that leaves them undefined.
+    {.word = 0xE1200090, .asm_text = "(no instruction: op == 0010)",
+     .arm_arm = "A5.2.10 / Table A5-12", .status = Status::unallocated, .reason = "A5.2.10"},
+    {.word = 0xE1100090, .asm_text = "(no instruction: op == 0001)",
+     .arm_arm = "A5.2.10 / Table A5-12", .status = Status::unallocated, .reason = "A5.2.10"},
 };
+// The three sync-space words whose statuses the table above asserts one at a time. Compared
+// with each other as well, because the bug this row exists for made two of them identical.
+const uint32_t kSyncWords[] = {0xE1020091u, 0xE1420091u, 0xE1200090u};  // SWP, SWPB, op 0010
 const char* const kFormName[] = {"none",         "data_proc_reg",  "data_proc_imm", "branch",
                                  "branch_link",  "branch_exchange", "load_store"};
 constexpr unsigned kAllForms = 0x7eu;  // one bit per implemented Form
@@ -90,8 +110,10 @@ int main() {
     const char* status = got == Status::ok            ? "ok"
                          : got == Status::unsupported ? "unsupported"
                                                       : "unallocated";
-    std::printf("%-11s %08x  %-24s %-15s %-20s %s\n", status, f.word, f.asm_text,
-                kFormName[size_t(d.form)], f.arm_arm, d.reason);
+    // `imm` is on the row because the expanded constant is the one decoder output a reader
+    // cannot otherwise see; tests/run.sh greps it to prove the rotation happened.
+    std::printf("%-11s %08x  %-24s %-15s %-20s imm=0x%08x  %s\n", status, f.word, f.asm_text,
+                kFormName[size_t(d.form)], f.arm_arm, d.imm, d.reason);
     auto num = [&](const char* what, long long found, long long want) {
       if (found != want) {
         std::printf("FAIL: %08x %-24s %s is %lld, want %lld\n", f.word, f.asm_text, what,
@@ -123,6 +145,18 @@ int main() {
   for (unsigned bits = forms_seen; bits; bits >>= 1) forms_covered += bits & 1u;
   if (forms_seen != kAllForms) {  // every Form needs a fixture, or a gap hides in the table
     std::printf("FAIL: fixture table misses an implemented form (%#x)\n", forms_seen);
+    ++bad;
+  }
+  // The sync space, compared with itself rather than with the table: SWP and SWPB must both
+  // be `unsupported` and must be told apart, while op 0010 must not borrow either answer.
+  Decoded sync[3];
+  Status sync_status[3];
+  for (size_t i = 0; i < 3; ++i) sync_status[i] = recomp::decode(kSyncWords[i], &sync[i]);
+  if (sync_status[0] != Status::unsupported || sync_status[1] != Status::unsupported ||
+      sync_status[2] != Status::unallocated || std::strcmp(sync[0].reason, sync[1].reason) == 0 ||
+      std::strcmp(sync[1].reason, sync[2].reason) == 0) {
+    std::printf("FAIL: SWP, SWPB and `op` 0010 were not told apart (%s / %s / %s)\n",
+                sync[0].reason, sync[1].reason, sync[2].reason);
     ++bad;
   }
   if (decoded == 0 || unallocated == 0 || unsupported == 0) {

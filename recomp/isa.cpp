@@ -83,11 +83,15 @@ Status decode(uint32_t word, Decoded* out) {
     if ((word & 0x0fc00000u) == 0)
       return refuse(out, Status::unsupported, "multiply and multiply-accumulate (A5.2.5)");
     if ((word & 0x0f000000u) == 0x01000000u) {
+      // A5.2.10 Table A5-12: `op` is bits[23:20] and bit 22 is inside it as B, so SWP is
+      // 0000 and SWPB is 0100. Reading bit 21 (0010) as the byte flag inverts both answers
+      // at once: it refuses SWPB, a real instruction, and reports an encoding the table
+      // leaves UNDEFINED as if it were a swap.
       const uint32_t prim = (word >> 20) & 0xfu;  // Table A5-12 `op`
-      if (prim == 0x0 || prim == 0x2)
-        return refuse(out, Status::unsupported, "swap: SWP/SWPB (A5.2.10)");
+      if (prim == 0x0) return refuse(out, Status::unsupported, "swap: SWP (A5.2.10)");
+      if (prim == 0x4) return refuse(out, Status::unsupported, "swap byte: SWPB (A5.2.10)");
       if (prim >= 0x8) return refuse(out, Status::unsupported, "LDREX/STREX (A5.2.10)");
-      // A5.2.10: "Other encodings in this space are UNDEFINED." 0001 and 0011 to 0111
+      // A5.2.10: "Other encodings in this space are UNDEFINED." 0001-0011 and 0101-0111
       // have no instruction, so this refusal is a fact about the word, not our gap.
       return refuse(out, Status::unallocated,
                     "no synchronization primitive at this op value: the space leaves the"

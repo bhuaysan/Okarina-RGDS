@@ -294,6 +294,21 @@ case "$LAST_OUT" in
     echo "ok:   an unimplemented form is refused by name" ;;
   *) echo "FAIL: no unsupported refusal naming the form"; fail=1 ;;
 esac
+# A5.2.10 Table A5-12: bit 22 is the byte flag, so SWPB is `op` 0100 - a real instruction -
+# and `op` 0010 is UNDEFINED. Round 003 read bit 21 as the byte flag and got both answers
+# backwards: SWPB refused as undefined, and 0010 reported as a swap. A substring check cannot
+# see that, so each word is matched on its own row.
+printf '%s\n' "$LAST_OUT" | grep -qE '^unsupported e1420091 .*SWPB' &&
+  echo "ok:   SWPB (op 0100) is refused as an unimplemented instruction" ||
+  { echo "FAIL: SWPB was not refused as unsupported with its name"; fail=1; }
+printf '%s\n' "$LAST_OUT" | grep -qE '^unallocated e1200090 .*UNDEFINED' &&
+  echo "ok:   sync op 0010 is refused as unallocated, not as a swap" ||
+  { echo "FAIL: sync op 0010 did not come back unallocated"; fail=1; }
+# A5.2.4: the modified constant is the imm8 byte rotated right by twice `rotate_imm`, so a
+# decoder that returns the raw byte is wrong on this row and right on every other immediate.
+printf '%s\n' "$LAST_OUT" | grep -qE '^ok +e3a004ff .*imm=0xff000000' &&
+  echo "ok:   a rotated immediate decodes to its rotated value" ||
+  { echo "FAIL: the rotated immediate was not expanded past its imm8 field"; fail=1; }
 
 # The Thumb-1 decoder (recomp/thumb_decode_test.cpp): same two-sided rule, plus the one this
 # slice exists for - both 32-bit prefix classes refused as Thumb-2, never read as two
