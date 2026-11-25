@@ -20,7 +20,9 @@ void threads_preempt();
 
 // Block the calling thread until one of objects[0..count) is signalled; returns its index.
 // An object that is already signalled returns at once. Kinds: event, thread, semaphore
-// (KObject::b of a semaphore is its count; a wait that returns for it consumes one).
+// (KObject::b of a semaphore is its count; a wait that returns for it consumes one), mutex
+// (KObject::b is 1 while it is held, KObject::p the owner's thread object; a wait that
+// returns for it locks it for the waiter).
 uint32_t threads_wait_any(KObject* const* objects, uint32_t count);
 
 // Mark an event signalled and wake the threads that wait for it (a ONESHOT event wakes

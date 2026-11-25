@@ -39,7 +39,9 @@ void svc_signal_event(GuestCpu* cpu) {
 // svc 0x25 WaitSynchronizationN. In: r0 timeout ns low, r1 pointer to the handles, r2 count,
 // r3 wait-all flag, r4 timeout ns high. Out: r0 result, r1 index of the handle that woke it.
 // Only "any of them" and "no timeout" (-1) are implemented; everything else stops.
-// Waitable: events, threads and semaphores (docs/overnight/022-semaphore-wait.md).
+// Waitable: events, threads, semaphores and mutexes (docs/overnight/022-semaphore-wait.md,
+// 023-apt-lock.md). A thread that waits on a mutex it already holds stops: whether the
+// kernel counts that as a second lock is not on a saved page.
 void svc_wait_synchronization_n(GuestCpu* cpu) {
   const uint64_t timeout = (uint64_t(cpu->r[4]) << 32) | cpu->r[0];
   const uint32_t list = cpu->r[1], count = cpu->r[2], wait_all = cpu->r[3];
@@ -65,8 +67,10 @@ void svc_wait_synchronization_n(GuestCpu* cpu) {
       return;
     }
     if (objects[i]->kind != ObjKind::event && objects[i]->kind != ObjKind::thread &&
-        objects[i]->kind != ObjKind::semaphore)
+        objects[i]->kind != ObjKind::semaphore && objects[i]->kind != ObjKind::mutex)
       hle_stop("WaitSynchronizationN on a %s", kKindName[unsigned(objects[i]->kind)]);
+    if (objects[i]->kind == ObjKind::mutex && objects[i]->b != 0 && objects[i]->p == thread_current())
+      hle_stop("WaitSynchronizationN on a mutex this thread already holds");
   }
   cpu->r[1] = threads_wait_any(objects, count);
   cpu->r[0] = kResultSuccess;
