@@ -1,4 +1,4 @@
-// expect-stop: service gsp::Gpu command 0x000c0000
+// expect-stop: service gsp::Gpu command 0x00010082
 #include "guest_test.h"
 void test_main(void) {
   static const char port[] = "srv:";
@@ -9,7 +9,7 @@ void test_main(void) {
   struct Regs r = {{c.r[1], 0, 0, 0, 0, 0}};
   svc_call(0x32, &r);
   const uint32_t gsp = cmd[3];                        // read the reply before reusing cmd[]
-  cmd[0] = 0x000C0000u;                               // TriggerCmdReqQueue: not answered
+  cmd[0] = 0x00010082u;                               // WriteHWRegs: not answered
   struct Regs q = {{gsp, 0, 0, 0, 0, 0}};
   svc_call(0x32, &q);
   PASS("s_gsp_no_commands");     // reaching this line is the failure

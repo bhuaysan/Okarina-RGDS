@@ -85,3 +85,32 @@ void svc_control_memory(GuestCpu* cpu) {
     cpu->r[1] = addr;
   }
 }
+
+// svc 0x1F MapMemoryBlock (docs/overnight/036-map-memory-block.md). In: r0 block handle, r1
+// address, r2 this process's permissions, r3 the other process's permissions
+// (docs/reference/SVC - 3dbrew.html). Out: r0 result. The only blocks are the one GSP hands
+// out (RegisterInterruptRelayQueue), and the game maps it once: at 0x10000000, read-write,
+// other permissions DONTCARE (site 0x0030DD34). The memory is anonymous, starts as zeros
+// (ledger A53) and is mapped at the game's address; the block keeps that address so that
+// its owner reaches the same memory. Every other shape of request stops.
+void svc_map_memory_block(GuestCpu* cpu) {
+  constexpr uint32_t kSharedBase = 0x10000000, kSharedEnd = 0x14000000;   // Memory layout
+  constexpr uint32_t kDontCare = 0x10000000;   // Memory Management, enum MemoryPermission
+  KObject* block = handle_get(cpu->r[0], ObjKind::memory_block);
+  const uint32_t addr = cpu->r[1];
+  if (block == nullptr) hle_stop("MapMemoryBlock handle 0x%08x", unsigned(cpu->r[0]));
+  if (block->b != 0) hle_stop("MapMemoryBlock of a block mapped at 0x%08x", unsigned(block->b));
+  if (cpu->r[2] != 3 || cpu->r[3] != kDontCare)
+    hle_stop("MapMemoryBlock permissions 0x%x 0x%08x", unsigned(cpu->r[2]), unsigned(cpu->r[3]));
+  const uint32_t size = block->a;
+  // Never compute addr + size: the range test must not be able to overflow.
+  if (addr % 0x1000 != 0 || addr < kSharedBase || addr > kSharedEnd - size ||
+      !guest_range_free(addr, size))
+    hle_stop("MapMemoryBlock at 0x%08x+0x%08x", unsigned(addr), unsigned(size));
+  void* mapped = mmap(reinterpret_cast<void*>(addr), size, PROT_READ | PROT_WRITE,
+                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+  if (reinterpret_cast<uint32_t>(mapped) != addr) hle_stop("MapMemoryBlock mmap failed");
+  guest_range_add(addr, size);
+  block->b = addr;
+  cpu->r[0] = kResultSuccess;
+}
