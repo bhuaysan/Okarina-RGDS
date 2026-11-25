@@ -69,3 +69,21 @@ adb pull /data/misc/perfetto-traces/t.pftrace
 * Plastic clamshell + RK3568: thermal throttling is real, log it every perf run.
 * BSP Mali driver: GLES 3.1 is the safe surface; do not require Vulkan features.
 * Hall switch (lid) exists -> map lid close to `apt` suspend.
+
+## Running the real program with `--romfs` (since round 029)
+
+The owner's container is on the device at `/data/local/tmp/oot3ds/oot3d.cci`. It was
+approved on 2026-11-25, is read-only in use, and its sha256 was checked against the host
+copy. Take the range from `romtool romfs-range <host .cci>` and replace the file part with
+the device path:
+
+```
+D=/data/local/tmp/oot3ds
+adb shell "chmod 755 $D/guest"
+adb shell "cd $D && ./guest code.elf --romfs $D/oot3d.cci:0x2fd800:0x1c00c3f0 > run.txt 2>&1; echo exit=\$?"
+adb shell "tail -n 13 $D/run.txt"
+```
+
+The host equivalent is
+`sh tools/run-guest.sh build/import/code.elf 30 build/guest/guest --romfs "<host .cci>:0x2fd800:0x1c00c3f0"`.
+The synthetic tests take `--romfs romfs.bin:0x1000:0x1800` (`tests/guest/build.sh` makes it).
