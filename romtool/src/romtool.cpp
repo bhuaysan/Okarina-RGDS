@@ -643,6 +643,11 @@ struct SweepResult {
   size_t windows = 0, al_strong = 0, code_like = 0;
   double max_al = 0.0;
   uint64_t max_off = 0, al_only_off = 0;
+  // The longest *contiguous* run of code-like windows. A single 2 KiB window
+  // proves nothing; a program image is thousands of them in a row, so this is
+  // what locates a decoded image inside a memory dump.
+  uint64_t run_off = 0;
+  size_t run_windows = 0;
 };
 
 // Walk the whole media in 2 KiB windows, tiling it completely: if any real ARM
@@ -657,6 +662,8 @@ SweepResult sweep_media(std::FILE* f, uint64_t media_bytes) {
   constexpr uint64_t kWindow = 2048;
   constexpr size_t kMinProloguesPerWindow = 4;  // ~2000 per MiB
   SweepResult s;
+  size_t run = 0;
+  uint64_t run_off = 0;
   std::vector<uint8_t> buf(kWindow);
   for (uint64_t off = 0; off + kWindow <= media_bytes; off += kWindow) {
     if (!read_at(f, off, buf.data(), buf.size())) break;
@@ -673,8 +680,15 @@ SweepResult sweep_media(std::FILE* f, uint64_t media_bytes) {
     if (frac >= 0.60) {
       ++s.al_strong;
       if (!s.al_only_off) s.al_only_off = off;
-      if (prologues >= kMinProloguesPerWindow) ++s.code_like;
+      if (prologues >= kMinProloguesPerWindow) {
+        ++s.code_like;
+        if (run == 0) run_off = off;
+        ++run;
+        if (run > s.run_windows) { s.run_windows = run; s.run_off = run_off; }
+        continue;
+      }
     }
+    run = 0;
   }
   return s;
 }
@@ -1143,6 +1157,11 @@ int cmd_payload(const char* path, bool scan) {
       std::printf("  => AL-only windows are asset data, not code: first at "
                   "0x%08llx, 0 prologues\n",
                   (unsigned long long)s.al_only_off);
+    if (s.run_windows)
+      std::printf("  longest contiguous code-like run: %zu window(s) (%.1f KiB) "
+                  "at 0x%08llx\n",
+                  s.run_windows, double(s.run_windows) * 2.0,
+                  (unsigned long long)s.run_off);
     if (s.code_like == 0 && s.windows > 0)
       std::printf("  => no ARM code function layout anywhere in this container\n");
     else if (s.code_like > 0)
@@ -1157,6 +1176,58 @@ int cmd_payload(const char* path, bool scan) {
                        : "is NOT an ARM program image - do not recompile it");
   std::printf("RESULT: %s\n", arm_code ? "PASS" : "FAIL");
   return arm_code ? 0 : 1;
+}
+
+// A raw blob: no container, no offsets, no name. This exists because the cheapest
+// way to settle what the ExeFS .code encoding is, is to look at a known *decoded*
+// image - a memory dump of the running game - and this is the tool that finds one
+// inside an arbitrary blob and measures it (ROADMAP queue item 1e).
+int cmd_raw(const char* path, bool scan) {
+  std::printf("romtool raw %s\n", path);
+  std::FILE* f = std::fopen(path, "rb");
+  if (!f) {
+    std::printf("FAIL: cannot open %s\nRESULT: FAIL\n", path);
+    return 1;
+  }
+  const uint64_t bytes = fs::file_size(path);
+  std::vector<uint8_t> buf(static_cast<size_t>(bytes));
+  const bool ok = read_at(f, 0, buf.data(), buf.size());
+  if (!ok) {
+    std::printf("FAIL: short read\nRESULT: FAIL\n");
+    std::fclose(f);
+    return 1;
+  }
+  const PayloadMetrics m = analyse_payload(buf);
+  std::printf("  blob           %llu B (%.2f MiB)  sha256 %s\n",
+              (unsigned long long)buf.size(), double(buf.size()) / 1048576.0,
+              sha256_hex(buf.data(), buf.size()).c_str());
+  const double prologues_per_mib =
+      m.bytes ? double(m.prologues) * 1048576.0 / double(m.bytes) : 0.0;
+  std::printf("  words with cond == 0xE   %.2f %% (uniform random 6.25 %%)\n",
+              m.al_fraction * 100.0);
+  std::printf("  STMDB sp!,{...,lr}       %zu (%.0f per MiB)\n", m.prologues,
+              prologues_per_mib);
+  std::printf("  byte entropy             %.2f bits/byte, %zu distinct\n",
+              m.entropy, m.defined_bytes);
+  if (scan) {
+    const SweepResult s = sweep_media(f, bytes);
+    std::printf("  --- sweep, every 2 KiB window ---\n");
+    std::printf("  %zu windows, best AL %.2f %% at 0x%08llx\n", s.windows,
+                s.max_al * 100.0, (unsigned long long)s.max_off);
+    std::printf("  %zu window(s) with AL >= 60 %%, %zu with AL >= 60 %% AND a "
+                "prologue density of code\n",
+                s.al_strong, s.code_like);
+    if (s.run_windows)
+      std::printf("  longest contiguous code-like run: %zu window(s) (%.1f KiB) "
+                  "at 0x%08llx\n",
+                  s.run_windows, double(s.run_windows) * 2.0,
+                  (unsigned long long)s.run_off);
+  }
+  std::fclose(f);
+  // A measurement, not a verdict: exit 0 whenever the numbers were produced, so a
+  // dump that holds no code is reported as 0 %, not as a tool failure.
+  std::printf("RESULT: PASS\n");
+  return 0;
 }
 
 int cmd_elf(const char* path, const fs::path& out, uint32_t base) {
@@ -1272,7 +1343,8 @@ int main(int argc, char** argv) {
                  "  romtool elf     <rom.cci> --out DIR [--base 0x00100000]\n"
                  "  romtool payload <rom.cci> [--scan]\n"
                  "  romtool tree    <rom.cci> [--limit N]\n"
-                 "  romtool get     <rom.cci> <romfs-path> --out FILE\n");
+                 "  romtool get     <rom.cci> <romfs-path> --out FILE\n"
+                 "  romtool raw     <blob> [--scan]\n");
     return 2;
   }
   std::string cmd = argv[1];
@@ -1282,6 +1354,12 @@ int main(int argc, char** argv) {
     for (int i = 3; i < argc; ++i)
       if (std::string(argv[i]) == "--scan") scan = true;
     return cmd_payload(argv[2], scan);
+  }
+  if (cmd == "raw") {
+    bool scan = false;
+    for (int i = 3; i < argc; ++i)
+      if (std::string(argv[i]) == "--scan") scan = true;
+    return cmd_raw(argv[2], scan);
   }
   if (cmd == "list") {
     bool json = argc > 3 && std::string(argv[3]) == "--json";

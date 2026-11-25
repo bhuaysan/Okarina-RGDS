@@ -316,6 +316,14 @@ Asset notes for later milestones:
 * `romtool payload` decides whether `.code` is a program image, and exits 1 when
   it is not. Nothing downstream may treat the payload as ARM code unless this
   passes; the gate is in `tests/run.sh` in both directions.
+* `romtool raw <blob> [--scan]` measures a file that has no container at all —
+  a memory dump, an extracted region — and, with `--scan`, reports the longest
+  contiguous run of code-like 2 KiB windows and where it starts. This is the tool
+  that turns "we need a known decoded image" into a measurement: point it at a
+  dump and it either finds a program image in it or says how many windows it
+  found (zero is reported as a number, never as silence). It exits 0 whenever it
+  produced numbers, because it is a measurement, not a verdict — `payload` owns
+  the verdict.
 * Every extraction writes a `manifest.json` with `path -> sha256, size`, and CI
   re-runs the pipeline twice to prove determinism.
 * Nothing extracted from the ROM is ever written outside `build/`.

@@ -56,6 +56,22 @@ def _pad4(b):
     return b + b"\0" * (-len(b) % NODE_ALIGN)
 
 
+def write_raw_blob(path, code_offset=0x4000, code_blocks=128, total=0x14000):
+    """A blob with no container: noise, a known code region, more noise.
+
+    This is the positive control for `romtool raw`, which exists to find a decoded
+    program image inside a memory dump (ROADMAP queue item 1e). The location is
+    known here so the sweep can be graded, not merely observed.
+    """
+    code = arm_like_code(code_blocks)
+    data = bytearray(noise_code(total))
+    if code_offset + len(code) > total:
+        data.extend(bytes(code_offset + len(code) - total))
+    data[code_offset:code_offset + len(code)] = code
+    with open(path, "wb") as f:
+        f.write(bytes(data))
+
+
 def build_romfs(tamper_extent=False, tamper_cycle=False, tamper_merkle=False):
     """A minimal but structurally real RomFS: IVFC header, 4 sequential Level-3
     tables, offset-linked directory/file nodes, then the file data.
@@ -282,7 +298,7 @@ def build(tamper_exheader=False, tamper_exefs=False, tamper_superblock=False,
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("out")
+    ap.add_argument("out", nargs="?", help="CCI path (omitted for --raw-blob)")
     ap.add_argument("--tamper-exheader", action="store_true")
     ap.add_argument("--tamper-exefs", action="store_true")
     ap.add_argument("--tamper-superblock", action="store_true")
@@ -291,9 +307,21 @@ def main():
     ap.add_argument("--tamper-romfs-cycle", action="store_true")
     ap.add_argument("--tamper-merkle", action="store_true")
     ap.add_argument("--tamper-unused-hash", action="store_true")
+    ap.add_argument("--raw-blob", metavar="PATH",
+                    help="write a containerless blob with a known code region")
+    ap.add_argument("--raw-nocode-blob", metavar="PATH",
+                    help="write a containerless blob with no code in it")
     ap.add_argument("--code-noise", action="store_true",
                     help="write a .code that is not ARM code (payload gate FAIL)")
     a = ap.parse_args()
+    if a.raw_nocode_blob:
+        write_raw_blob(a.raw_nocode_blob, code_blocks=0)
+        print(f"wrote {a.raw_nocode_blob} (raw blob, no code)")
+        return
+    if a.raw_blob:
+        write_raw_blob(a.raw_blob)
+        print(f"wrote {a.raw_blob} (raw blob, code region at 0x4000)")
+        return
     data = build(a.tamper_exheader, a.tamper_exefs, a.tamper_superblock,
                  a.tamper_code_hash, a.tamper_romfs_extent, a.tamper_romfs_cycle,
                  a.tamper_merkle, "noise" if a.code_noise else "arm",

@@ -20,6 +20,8 @@ python3 tests/fixtures/make_fixture.py "$FIX/bad-romfs-extent.cci" --tamper-romf
 python3 tests/fixtures/make_fixture.py "$FIX/bad-romfs-cycle.cci" --tamper-romfs-cycle >/dev/null
 python3 tests/fixtures/make_fixture.py "$FIX/bad-merkle.cci" --tamper-merkle >/dev/null
 python3 tests/fixtures/make_fixture.py "$FIX/unused-hash.cci" --tamper-unused-hash >/dev/null
+python3 tests/fixtures/make_fixture.py --raw-blob "$FIX/blob.bin" >/dev/null
+python3 tests/fixtures/make_fixture.py --raw-nocode-blob "$FIX/nocode.bin" >/dev/null
 
 fail=0
 expect() { # expect <exit-code> <label> <cmd...>
@@ -83,6 +85,21 @@ if [ -n "$n_unused" ] && [ "$n_unused" = "$n_good" ]; then
 else
   echo "FAIL: a tampered unused hash slot changed the .code hash"; fail=1
 fi
+# `romtool raw` is how a decoded image would be found inside a memory dump, so it is
+# graded against a blob whose code region we placed ourselves: the offset must come
+# back, and a dump with no code must report none rather than the best-looking window.
+expect 0 "raw measures a containerless blob"    "$ROMTOOL" raw "$FIX/blob.bin"
+expect 0 "raw --scan finds the code region"     "$ROMTOOL" raw "$FIX/blob.bin" --scan
+case "$LAST_OUT" in
+  *"longest contiguous code-like run:"*"at 0x00004000"*)
+    echo "ok:   raw locates the known code region" ;;
+  *) echo "FAIL: raw did not locate the planted code region at 0x4000"; fail=1 ;;
+esac
+expect 0 "raw --scan runs"                      "$ROMTOOL" raw "$FIX/nocode.bin" --scan
+case "$LAST_OUT" in
+  *"0 window(s) with AL >= 60 %"*) echo "ok:   raw reports no code in a noise-only blob" ;;
+  *) echo "FAIL: raw claims code where there is none"; fail=1 ;;
+esac
 expect 0 "list works"                            "$ROMTOOL" list "$FIX/good.cci"
 expect 0 "list --json works"                     "$ROMTOOL" list "$FIX/good.cci" --json
 
