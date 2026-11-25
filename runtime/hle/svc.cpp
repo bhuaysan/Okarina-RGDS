@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <time.h>
 
+#include "ipc.h"
 #include "svc_handlers.h"
 #include "threads.h"
 
@@ -23,6 +24,7 @@ void hle_init() {
   // measured.
   *reinterpret_cast<uint32_t*>(kConfigPage + 0x40) = 0x04000000;
   clock_gettime(CLOCK_MONOTONIC, &g_power_on);
+  gsp_vram_map();
   threads_init();
 }
 

@@ -37,6 +37,8 @@ void fs_file_request(KObject* file, uint32_t* cmd);   // a file fs:USER opened; 
 // with none pending, the VBlank of both screens for the game, and return the event to signal,
 // or nullptr if the game cannot be told (ledger A69); ipc_gsp.cpp.
 KObject* gsp_vblank();
+// VRAM, mapped read-only for the game and registered (ledger A76); called once by hle_init().
+void gsp_vram_map();
 
 // The guest's --romfs argument, "<file>:<offset>:<size>" (`romtool romfs-range` prints it):
 // where the RomFS level-3 image lies in the user's own file. Called by main() before the game
