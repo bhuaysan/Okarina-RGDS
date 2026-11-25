@@ -90,6 +90,82 @@ def planted_text(blocks=128, prologues=True):
     return bytes(out), planted
 
 
+# --- the CFG fixture: one list of layout constants -------------------------
+# Offsets are into .text (vaddr = TEXT_BASE + offset); addresses are *names*, so a wrong
+# offset cannot survive into the bytes and the expected graph is declared against them.
+CFG_ELSE, CFG_THEN, CFG_JOIN, CFG_AFTER, CFG_CALLEE = 0x20, 0x14, 0x30, 0x3C, 0x48
+
+
+def branch_word(pc, target, cond=0xE, link=False):
+    """Encode B/BL between two text offsets: ARM ARM A5.6, offset = target-pc-8."""
+    off = (target - (pc + 8)) >> 2
+    assert -0x800000 <= off < 0x800000, (pc, target)
+    return (cond << 28) | (0b101 << 25) | (int(link) << 24) | (off & 0xFFFFFF)
+
+
+CFG_WORDS = [  # (offset, word): every word that is not padding
+    (0x00, 0xE92D4FF0),                              # push {r4-r11, lr}: the seed
+    (0x04, branch_word(0x04, CFG_CALLEE, link=True)),    # bl callee
+    (0x08, 0xE1A00000),                              # mov r0, r0
+    (0x0C, 0xE3500000),                              # cmp r0, #0
+    (0x10, branch_word(0x10, CFG_ELSE, cond=0x1)),   # bne else
+    (CFG_THEN, 0xE3A01001),                          # mov r1, #1
+    (0x18, branch_word(0x18, CFG_JOIN)),             # b join
+    (CFG_ELSE, 0xE3A01002),                          # mov r1, #2
+    (0x24, branch_word(0x24, CFG_JOIN)),             # b join
+    (CFG_JOIN, 0xE2822001),                          # add r2, r1, #1
+    (0x34, 0xE3520008),                              # cmp r2, #8
+    (0x38, branch_word(0x38, CFG_JOIN, cond=0xB)),   # blt join: backward, self-loop
+    (CFG_AFTER, 0xE12FFF13),                         # bx r3: the indirect branch
+    (CFG_CALLEE, 0xE3A00000),                        # mov r0, #0
+    (0x4C, 0xE12FFF1E),                              # bx lr: return
+]
+# (start, instruction offsets, terminator, [(target offset, edge kind)])
+CFG_BLOCKS = [
+    (0x00, [0x00, 0x04], "branch", [(CFG_CALLEE, "call"), (0x08, "fallthrough")]),
+    (0x08, [0x08, 0x0C, 0x10], "cond-branch",
+     [(CFG_ELSE, "branch"), (CFG_THEN, "fallthrough")]),
+    (CFG_THEN, [CFG_THEN, 0x18], "branch", [(CFG_JOIN, "branch")]),
+    (CFG_ELSE, [CFG_ELSE, 0x24], "branch", [(CFG_JOIN, "branch")]),
+    (CFG_JOIN, [CFG_JOIN, 0x34, 0x38], "cond-branch",
+     [(CFG_JOIN, "branch"), (CFG_AFTER, "fallthrough")]),
+    (CFG_AFTER, [CFG_AFTER], "unresolved", []),
+    (CFG_CALLEE, [CFG_CALLEE, 0x4C], "return", []),
+]
+UNRESOLVED = [(CFG_AFTER, "bx-rm")]   # the planted indirect branch, and why
+
+
+def cfg_text(variant):
+    """Synthetic .text whose blocks are a fact of construction, plus the sidecar lines
+    the test grades against. `planted`: straight-line entry, conditional branch, two
+    arms, a join, one backward branch (a loop) and one indirect branch. `selfloop`: one
+    branch to itself and nothing else - it terminates only if the pass keeps a visited
+    set, and being prologue-free it is also the base-only seed case.
+    """
+    if variant == "selfloop":
+        words, blocks = [(0x00, 0xEAFFFFFE)], [(0x00, [0x00], "branch", [(0x00, "branch")])]
+        unresolved, seeds, arm = [], "image-base", 0
+    else:
+        words, blocks, unresolved = CFG_WORDS, CFG_BLOCKS, UNRESOLVED
+        seeds, arm = "prologues+image-base", 1
+    out = bytearray(struct.pack("<I", FILLER) * (TEXT_PAGE // 4))
+    for off, w in words:
+        struct.pack_into("<I", out, off, w)
+    # The seed set is a fact of construction: count it in the bytes (a filler that
+    # accidentally is a prologue would silently change the seed set).
+    halves = [struct.unpack_from("<H", out, o)[0] for o in range(0, TEXT_PAGE, 2)]
+    words32 = [struct.unpack_from("<I", out, o)[0] for o in range(0, TEXT_PAGE, 4)]
+    assert sum((w & 0xFFFFC000) == 0xE92D4000 for w in words32) == arm, "ARM prologues"
+    assert not [h for h in halves if (h & 0xFF00) == 0xB500], "a Thumb prologue"
+    sidecar = [f"seeds {seeds}"]
+    for start, offs, term, succ in blocks:
+        sidecar.append(f"node {TEXT_BASE + start:08x} {len(offs) * 4} {len(offs)} {term}")
+        sidecar += [f"edge {TEXT_BASE + start:08x} {TEXT_BASE + to:08x} {kind}"
+                    for to, kind in succ]
+    sidecar += [f"unresolved {TEXT_BASE + at:08x} {why}" for at, why in unresolved]
+    return bytes(out), sidecar
+
+
 def rodata_blob():
     """Prologue-shaped words where no code lives: the decoy set.
 
@@ -330,12 +406,19 @@ def build(tamper_exheader=False, tamper_exefs=False, tamper_superblock=False,
           tamper_code_hash=False, tamper_romfs_extent=False,
           tamper_romfs_cycle=False, tamper_merkle=False, code_kind="arm",
           tamper_unused_hash=False, code_compressed=False, flag_compressed=False,
-          code_noprologues=False):
+          code_noprologues=False, cfg_variant=None):
     # --- ExeFS: a fake ".code" plus banner and logo --------------------------
     # .code is the flat image the exheader's Code Set Info describes: .text then
     # .rodata, each whole pages. The compressed fixture stays single-segment, so the
     # codec gate keeps measuring exactly what it measured before.
-    if code_kind == "arm":
+    cfg_sidecar = None
+    if code_kind == "arm" and cfg_variant:
+        # Blocks from the layout constants: the graph is written out here, not derived
+        # from the tool later.
+        text, cfg_sidecar = cfg_text(cfg_variant)
+        planted = []
+        rodata, decoys = rodata_blob()
+    elif code_kind == "arm":
         text, planted = planted_text(prologues=not code_noprologues)
         rodata, decoys = rodata_blob()
     else:
@@ -447,7 +530,7 @@ def build(tamper_exheader=False, tamper_exefs=False, tamper_superblock=False,
     rodata_at = (TEXT_BASE + len(text) + 0xFFF) & ~0xFFF
     sidecar = [("text", kind, TEXT_BASE + off) for off, kind in planted]
     sidecar += [("rodata", kind, rodata_at + off) for off, kind in decoys]
-    return out.ljust(-(-len(out) // UNIT) * UNIT, b"\0"), sidecar
+    return out.ljust(-(-len(out) // UNIT) * UNIT, b"\0"), sidecar, cfg_sidecar
 
 
 def main():
@@ -472,6 +555,8 @@ def main():
                     help="write a containerless blob with no code in it")
     ap.add_argument("--code-noise", action="store_true",
                     help="write a .code that is not ARM code (payload gate FAIL)")
+    ap.add_argument("--cfg", choices=["planted", "selfloop"],
+                    help="plant .text from the CFG constants, graph to <cci>.cfg")
     ap.add_argument("--code-noprologues", action="store_true",
                     help="ARM-ish .text that contains no prologue: the symtab must "
                          "come back empty while the .rodata decoys stay in the image")
@@ -485,18 +570,20 @@ def main():
         print(f"wrote {a.raw_blob} (raw blob, code region at 0x4000)")
         return
     code_kind = "noise" if a.code_noise else "arm"
-    data, sidecar = build(a.tamper_exheader, a.tamper_exefs, a.tamper_superblock,
+    data, sidecar, cfg_sidecar = build(a.tamper_exheader, a.tamper_exefs, a.tamper_superblock,
                           a.tamper_code_hash, a.tamper_romfs_extent,
                           a.tamper_romfs_cycle, a.tamper_merkle, code_kind,
                           a.tamper_unused_hash, a.code_compressed,
                           a.code_compressed or a.compressed_lie,
-                          a.code_noprologues)
+                          a.code_noprologues, a.cfg)
     with open(a.out, "wb") as f:
         f.write(data)
     with open(a.out + ".prologues", "w") as f:
         f.write("# planted by make_fixture.py: <segment> <kind> <vaddr>, synthetic\n")
         for where, kind, addr in sidecar:
             f.write(f"{where} {kind} {addr:08x}\n")
+    if cfg_sidecar:
+        open(a.out + ".cfg", "w").write("\n".join(cfg_sidecar) + "\n")
     print(f"wrote {a.out} ({len(data)} B)")
 
 

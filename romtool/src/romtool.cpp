@@ -1650,6 +1650,217 @@ int cmd_elf(const char* path, const fs::path& out, uint32_t base) {
   return 0;
 }
 
+// --------------------------------------------------------- CFG recovery -----
+// PLAN.md §4.2: recursive descent from branch targets, and a fixups list for
+// indirect jumps. A `goto` may only be emitted for a target decoded out of the
+// instruction, so a register target is unresolved, never guessed (ARM ARM DDI 0406C
+// A5.6 / A8.8 for the encodings that end a block).
+struct CfgNode { uint32_t vaddr, size, instructions; const char* terminator; };
+struct CfgEdge { uint32_t from, to; const char* kind; };
+struct CfgUnresolved { uint32_t vaddr; const char* reason; };
+struct Cfg {
+  std::vector<CfgNode> nodes;
+  std::vector<CfgEdge> edges;
+  std::vector<CfgUnresolved> unresolved;
+  size_t truncated = 0;  // blocks cut by the segment end or by a cap
+};
+// What one instruction does to control flow; `pc` is its own address (pc + 8).
+struct Terminator {
+  const char* kind;    // fallthrough | cond-branch | branch | return | unresolved
+  const char* reason;  // set when kind is "unresolved"
+  bool has_target, call, has_fallthrough;
+  uint32_t target;
+};
+bool decode_terminator(uint32_t w, uint32_t pc, Terminator* t) {
+  *t = Terminator{"fallthrough", nullptr, false, false, true, 0};
+  const uint32_t cond = w >> 28, link = (w >> 24) & 1;
+  auto end = [t](const char* kind, const char* why) {  // a block end with no target
+    *t = Terminator{kind, why, false, false, false, 0};
+    return true;
+  };
+  if (cond != 0xF && ((w >> 25) & 7) == 5) {  // B, BL, BLX (immediate)
+    int32_t imm = int32_t(w & 0xFFFFFF);
+    if (imm & 0x800000) imm -= 0x1000000;  // 24-bit, signed, << 2
+    t->has_target = true;
+    t->target = pc + 8 + (uint32_t(imm) << 2);
+    t->call = link != 0;
+    t->kind = cond == 0xE ? "branch" : "cond-branch";
+    t->has_fallthrough = link != 0 || cond != 0xE;  // a call comes back
+    return true;
+  }
+  // `bx lr` and `mov pc, lr` are the returns every function ends with: decoded
+  // facts, so returns rather than unresolved hints.
+  if ((w & 0x0FFFFFF0u) == 0x012FFF10u)
+    return (w & 0xF) == 14 ? end("return", nullptr) : end("unresolved", "bx-rm");
+  if ((w & 0x0FFFFFF0u) == 0x012FFF30u) return end("unresolved", "blx-rm");
+  if (((w >> 26) & 3) == 1 && (w & 0x10000u) && ((w >> 12) & 0xF) == 15)
+    return end("unresolved", "ldr-pc");  // LDR pc, [...]
+  // LDM{cond} Rn, {..., pc}: a pop (return) when Rn is sp, a computed jump if not.
+  if ((w & 0x0E000000u) == 0x08000000u && (w & 0x00100000u) && (w & 0x8000u))
+    return ((w >> 16) & 0xF) == 13 ? end("return", nullptr) : end("unresolved", "ldm-pc");
+  if (((w >> 26) & 3) == 0 && ((w >> 12) & 0xF) == 15) {
+    const uint32_t op = (w >> 21) & 0xF;
+    // `mov pc, lr` again a return. Opcodes 8-11 (TST/TEQ/CMP/CMN) do not write Rd,
+    // so their Rd must not be read as pc; any other pc value here is run-time.
+    if (op == 13 && !(w & (1u << 25)) && !((w >> 20) & 1) && (w & 0xF) == 14)
+      return end("return", nullptr);
+    if (op != 8 && op != 9 && op != 10 && op != 11) return end("unresolved", "dp-pc");
+  }
+  return false;
+}
+
+constexpr size_t kMaxBlocks = 1u << 20;  // the graph can point at itself
+constexpr uint32_t kMaxBlockInsns = 4096;
+
+// Recursive descent. `starts` is both the visited set and the set of block boundaries: a
+// block that runs into another's first instruction stops, and a backward branch to a
+// queued address is a loop, not more work.
+Cfg recover_cfg(const std::vector<uint8_t>& code, const ElfSegment& seg,
+                const std::vector<uint32_t>& seeds) {
+  Cfg cfg;
+  const uint32_t lo = seg.vaddr, hi = seg.vaddr + seg.filesz;
+  std::set<uint32_t> starts;
+  std::vector<uint32_t> work;
+  auto enqueue = [&](uint32_t a) {
+    if (a >= lo && a < hi && ((a - lo) & 3) == 0 && starts.insert(a).second) work.push_back(a);
+  };
+  for (const uint32_t a : seeds) enqueue(a);
+  while (!work.empty() && cfg.nodes.size() < kMaxBlocks) {
+    const uint32_t start = work.back();
+    work.pop_back();
+    uint32_t pc = start;
+    Terminator t{"fallthrough", nullptr, false, false, true, 0};
+    for (;;) {
+      if (pc + 4 > hi || pc - start >= kMaxBlockInsns * 4) {  // out of room
+        t = Terminator{"fallthrough", nullptr, false, false, false, 0};
+        ++cfg.truncated;
+        break;
+      }
+      const bool term = decode_terminator(u32le(&code[seg.offset + (pc - lo)]), pc, &t);
+      pc += 4;
+      if (term || starts.count(pc)) break;
+    }
+    cfg.nodes.push_back({start, pc - start, (pc - start) / 4, t.kind});
+    if (std::strcmp(t.kind, "unresolved") == 0) cfg.unresolved.push_back({pc - 4, t.reason});
+    if (t.has_target && t.target >= lo && t.target < hi && ((t.target - lo) & 3) == 0) {
+      cfg.edges.push_back({start, t.target, t.call ? "call" : "branch"});
+      enqueue(t.target);
+    }  // a target outside the segment gets no edge: a `goto` needs a block to land on
+    if (t.has_fallthrough && pc < hi) {
+      cfg.edges.push_back({start, pc, "fallthrough"});
+      enqueue(pc);
+    } else if (t.has_fallthrough) {
+      ++cfg.truncated;  // ran off the end of the segment
+    }
+  }
+  if (!work.empty()) ++cfg.truncated;  // the block ceiling stopped the walk
+  return cfg;  // nodes come out in discovery order, which is deterministic
+}
+
+bool write_cfg_json(const fs::path& dst, const ElfSegment& seg,
+                    const std::string& seed_source, size_t prologue_seeds,
+                    size_t thumb_skipped, const Cfg& cfg) {
+  std::string s = "{\n";
+  auto add = [&s](const char* fmt, auto... a) {
+    char l[256];
+    std::snprintf(l, sizeof l, fmt, a...);
+    s += l;
+  };
+  auto hx = [](uint32_t v) {  // addresses in the JSON are hex strings, like the docs
+    char b[16];
+    std::snprintf(b, sizeof b, "0x%08x", v);
+    return std::string(b);
+  };
+  add("  \"image_base\": \"%s\",\n", hx(seg.vaddr).c_str());
+  add("  \"executable_segment\": {\"name\": \"%s\", \"size\": %u},\n", seg.name,
+      seg.filesz);
+  add("  \"seeds\": {\"source\": \"%s\", \"prologue_seeds\": %zu, "
+      "\"thumb_seeds_skipped\": %zu},\n",
+      seed_source.c_str(), prologue_seeds, thumb_skipped);
+  add("  \"counts\": {\"blocks\": %zu, \"edges\": %zu, \"unresolved\": %zu, "
+      "\"truncated\": %zu},\n",
+      cfg.nodes.size(), cfg.edges.size(), cfg.unresolved.size(), cfg.truncated);
+  add("  \"nodes\": [\n");
+  for (size_t i = 0; i < cfg.nodes.size(); ++i)
+    add("    {\"vaddr\": \"%s\", \"size\": %u, \"instructions\": %u, "
+        "\"terminator\": \"%s\"}%s\n",
+        hx(cfg.nodes[i].vaddr).c_str(), cfg.nodes[i].size, cfg.nodes[i].instructions,
+        cfg.nodes[i].terminator, i + 1 == cfg.nodes.size() ? "" : ",");
+  add("  ],\n  \"edges\": [\n");
+  for (size_t i = 0; i < cfg.edges.size(); ++i)
+    add("    {\"from\": \"%s\", \"to\": \"%s\", \"kind\": \"%s\"}%s\n",
+        hx(cfg.edges[i].from).c_str(), hx(cfg.edges[i].to).c_str(), cfg.edges[i].kind,
+        i + 1 == cfg.edges.size() ? "" : ",");
+  add("  ],\n  \"unresolved\": [\n");
+  for (size_t i = 0; i < cfg.unresolved.size(); ++i)
+    add("    {\"vaddr\": \"%s\", \"reason\": \"%s\"}%s\n",
+        hx(cfg.unresolved[i].vaddr).c_str(), cfg.unresolved[i].reason,
+        i + 1 == cfg.unresolved.size() ? "" : ",");
+  add("  ]\n}\n");
+  std::FILE* f = std::fopen(dst.string().c_str(), "wb");
+  if (!f) return false;
+  const bool ok = std::fwrite(s.data(), 1, s.size(), f) == s.size();
+  std::fclose(f);
+  return ok;
+}
+
+int cmd_cfg(const char* path, const fs::path& out) {
+  std::printf("romtool cfg %s\n", path);
+  std::FILE* f = nullptr;
+  Loaded l;
+  Report r;
+  if (!load(path, f, l, r)) { std::printf("RESULT: FAIL\n"); return 1; }
+  std::vector<uint8_t> buf, stored_buf;
+  bool was_compressed = false;
+  std::string read_err;
+  if (!load_code_image(f, l, &buf, &stored_buf, &was_compressed, &read_err)) {
+    std::printf("FAIL: %s\nRESULT: FAIL\n", read_err.c_str());
+    std::fclose(f);
+    return 1;
+  }
+  CodeSetInfo cs;
+  const bool have_cs = parse_codeset(f, l.ncch, cs);
+  std::fclose(f);
+  ElfSegment text{0x00100000u, 0, uint32_t(buf.size()), uint32_t(buf.size()), 5, ".code"};
+  if (have_cs && cs.seg_size[0] && cs.seg_size[0] <= buf.size())
+    text = ElfSegment{cs.seg_addr[0], 0, cs.seg_size[0], cs.seg_size[0], 5, ".text"};
+  else
+    std::printf("  segments       one flat RX segment: exheader split not applied\n");
+  // Seeds: the prologues round 001 seeds the analysis ELF with, plus the image base (the
+  // exheader carries extents, not an entry). Thumb seeds are skipped, not misread as ARM.
+  std::vector<PrologueSeed> prologues;
+  scan_prologues(buf, text, &prologues);
+  std::vector<uint32_t> seeds{text.vaddr};
+  size_t arm = 0, thumb = 0;
+  for (const auto& p : prologues) {
+    if (p.thumb) { ++thumb; continue; }
+    seeds.push_back(p.addr);
+    ++arm;
+  }
+  const std::string seed_source = arm ? "prologues+image-base" : "image-base";
+  const Cfg cfg = recover_cfg(buf, text, seeds);
+  std::error_code ec;
+  fs::create_directories(out, ec);
+  const fs::path dst = out / "code.cfg.json";
+  if (!write_cfg_json(dst, text, seed_source, arm, thumb, cfg)) {
+    std::printf("FAIL: cannot write %s\nRESULT: FAIL\n", dst.string().c_str());
+    return 1;
+  }
+  std::printf("  image base     0x%08x  segment %s %u B  seeds %s (%zu prologue, %zu Thumb "
+              "skipped)\n", text.vaddr, text.name, text.filesz, seed_source.c_str(), arm,
+              thumb);
+  std::printf("  blocks         %zu   edges %zu   unresolved %zu   cut short %zu\n",
+              cfg.nodes.size(), cfg.edges.size(), cfg.unresolved.size(), cfg.truncated);
+  // A human's work queue: print the reason, and cut a long list visibly, not silently.
+  for (size_t i = 0; i < cfg.unresolved.size() && i < 10; ++i)
+    std::printf("  unresolved     0x%08x  %s\n", cfg.unresolved[i].vaddr,
+                cfg.unresolved[i].reason);
+  if (cfg.unresolved.size() > 10)
+    std::printf("  ...            %zu more in the JSON\n", cfg.unresolved.size() - 10);
+  std::printf("  wrote          %s\nRESULT: PASS\n", dst.string().c_str());
+  return 0;
+}
+
 int cmd_extract(const char* path, const fs::path& out) {
   std::FILE* f = nullptr;
   Loaded l;
@@ -1724,7 +1935,8 @@ int main(int argc, char** argv) {
                  "  romtool tree    <rom.cci> [--limit N]\n"
                  "  romtool get     <rom.cci> <romfs-path> --out FILE\n"
                  "  romtool raw     <blob> [--scan]\n"
-                 "  romtool decode  <rom.cci> --out DIR\n");
+                 "  romtool decode  <rom.cci> --out DIR\n"
+                 "  romtool cfg     <rom.cci> --out DIR\n");
     return 2;
   }
   std::string cmd = argv[1];
@@ -1744,6 +1956,12 @@ int main(int argc, char** argv) {
       if (std::string(argv[i]) == "--out") return cmd_decode(argv[2], argv[i + 1]);
     std::fprintf(stderr, "usage: romtool decode <rom.cci> --out DIR\n");
     return 2;
+  }
+  if (cmd == "cfg") {
+    fs::path out = "build/import";
+    for (int i = 3; i + 1 < argc; ++i)
+      if (std::string(argv[i]) == "--out") out = argv[i + 1];
+    return cmd_cfg(argv[2], out);
   }
   if (cmd == "raw") {
     bool scan = false;

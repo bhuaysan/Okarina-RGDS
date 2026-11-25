@@ -45,6 +45,7 @@ ROM="Legend of Zelda, …(Rev 1).cci"
 ./build/romtool payload "$ROM" --scan                # is .code ARM code at all? (R10)
 ./build/romtool tree    "$ROM"                       # RomFS FST walk + its acceptance checks
 ./build/romtool get     "$ROM" CmbVShader.shbin --out build/import/CmbVShader.shbin
+./build/romtool cfg     "$ROM" --out build/import    # basic blocks + the unresolved jumps
 ```
 
 Everything ROM-derived lands in `build/` and stays out of git by design.

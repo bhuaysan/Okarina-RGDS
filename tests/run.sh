@@ -215,6 +215,26 @@ else
   echo "FAIL: the symtab does not match the planted prologues"; fail=1
 fi
 
+# CFG recovery: the graph is the product, so it is graded against the fixture's own
+# layout constants - node set, edge set, unresolved list - and never against the tool.
+TIMEOUT=$(command -v timeout || true)   # absent: CI's own limit is the backstop
+python3 tests/fixtures/make_fixture.py "$FIX/cfg.cci" --cfg planted >/dev/null
+python3 tests/fixtures/make_fixture.py "$FIX/selfloop.cci" --cfg selfloop >/dev/null
+expect 0 "cfg recovers the planted graph"       "$ROMTOOL" cfg "$FIX/cfg.cci" --out "$FIX/cfg"
+case "$LAST_OUT" in
+  *"seeds prologues+image-base (1 prologue"*"unresolved 1"*)
+    echo "ok:   cfg states its seed set and its one unresolved branch" ;;
+  *) echo "FAIL: cfg did not state its seed set or its unresolved count"; fail=1 ;;
+esac
+python3 tests/cfg-check.py "$FIX/cfg/code.cfg.json" "$FIX/cfg.cci.cfg" ||
+  { echo "FAIL: the CFG is not the planted graph"; fail=1; }
+# Only edge is a branch to itself: without a visited set the pass never returns. It also
+# carries no prologue, so the base is its only seed.
+expect 0 "cfg terminates on a self-loop" $TIMEOUT 20 "$ROMTOOL" cfg "$FIX/selfloop.cci" \
+  --out "$FIX/sl"
+python3 tests/cfg-check.py "$FIX/sl/code.cfg.json" "$FIX/selfloop.cci.cfg" ||
+  { echo "FAIL: the self-loop graph is not the planted one"; fail=1; }
+
 # The payload gate: if .code is not ARM code the recompiler has nothing to
 # recompile, and prose alone does not notice when that changes. Both directions
 # are checked - a gate that can only fail proves nothing about a real dump, and
