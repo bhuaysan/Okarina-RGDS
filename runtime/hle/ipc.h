@@ -15,6 +15,7 @@ enum ServiceId : uint32_t {
   kServiceDsp = 6,
   kServiceCfg = 7,
   kServiceHid = 8,
+  kServiceNdm = 9,
 };
 
 constexpr uint32_t ipc_header(uint32_t command, uint32_t normal, uint32_t translate) {
@@ -29,6 +30,7 @@ void gsp_request(uint32_t* cmd);           // the graphics service gsp::Gpu; ipc
 void dsp_request(uint32_t* cmd);           // the audio service dsp::DSP; ipc_dsp.cpp
 void cfg_request(uint32_t* cmd);           // the configuration service cfg:u; ipc_cfg.cpp
 void hid_request(uint32_t* cmd);           // the input service hid:USER; ipc_hid.cpp
+void ndm_request(uint32_t* cmd);           // the network daemon manager ndm:u; ipc_ndm.cpp
 struct KObject;
 void fs_file_request(KObject* file, uint32_t* cmd);   // a file fs:USER opened; ipc_fs.cpp
 
