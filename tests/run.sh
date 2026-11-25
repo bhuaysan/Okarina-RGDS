@@ -164,9 +164,15 @@ assert entry == 0x100000, "entry/base"
 assert phnum >= 1, "at least one PT_LOAD"
 PF_X, PF_W, PF_R = 1, 2, 4
 execs = 0
+stacks = []
 for i in range(phnum):
     ptype, off, vaddr, _, filesz, memsz, flags, align = struct.unpack_from(
         '<IIIIIIII', d, phoff + i * 32)
+    if ptype == 0x6474e551:   # PT_GNU_STACK: carries the main-thread stack size, maps nothing
+        assert (off, vaddr, filesz) == (0, 0, 0), "PT_GNU_STACK maps nothing"
+        assert flags == (PF_R | PF_W), "a stack is never executable"
+        stacks.append(memsz)
+        continue
     assert ptype == 1, "PT_LOAD"
     assert align == 0x1000, "page aligned"
     assert vaddr % 0x1000 == off % 0x1000, f"PT_LOAD {i} congruence"
@@ -179,13 +185,16 @@ for i in range(phnum):
 # Exactly one executable segment, and it is the lowest-addressed one: that is the
 # property that stops rodata being disassembled as code.
 assert execs == 1, f"exactly one executable segment, got {execs}"
+# The stack size is the fixture's planted exheader value (make_fixture.py STACK_SIZE): a
+# header that is missing, doubled or carries another number is a loader given a wrong stack.
+assert stacks == [0x4000], f"exactly one PT_GNU_STACK of 0x4000 bytes, got {stacks}"
 first = struct.unpack_from('<I', d, phoff + 8)[0]
 for i in range(phnum):
     vaddr, flags = struct.unpack_from('<I', d, phoff + i * 32 + 8)[0], \
                    struct.unpack_from('<I', d, phoff + i * 32 + 24)[0]
     if flags & PF_X:
         assert vaddr == first, "the executable segment is the lowest"
-print("ok:   elf header/segment validated")
+print("ok:   elf header/segment validated, stack size carried")
 PYEOF
 
 # Function seeding (PLAN.md 11, M1's entry gate: the analyser saw one procedure

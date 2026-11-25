@@ -565,6 +565,7 @@ struct CodeSetInfo {
   uint32_t seg_addr[3]{};   // text, rodata, data
   uint32_t seg_size[3]{};
   uint32_t bss_size = 0;
+  uint32_t stack_size = 0;  // main-thread stack, exheader +0x1C (3dbrew ExHeader, SCI)
 };
 
 // The three segment triples are {address, page count, size}. Confirmed by
@@ -580,6 +581,7 @@ bool parse_codeset(std::FILE* f, const NcchHeader& n, CodeSetInfo& out) {
     out.seg_size[i] = u32le(&exh[base[i] + 8]);
   }
   out.bss_size = u32le(&exh[0x03C]);
+  out.stack_size = u32le(&exh[0x01C]);
   out.valid = out.seg_size[0] != 0;
   return out.valid;
 }
@@ -1145,7 +1147,8 @@ void scan_prologues(const std::vector<uint8_t>& code, const ElfSegment& seg,
 
 bool write_elf32_arm(const fs::path& dst, const std::vector<uint8_t>& code,
                      uint32_t base, const std::vector<ElfSegment>& segs,
-                     bool seed_prologues, std::string& err, size_t* seed_count) {
+                     bool seed_prologues, std::string& err, size_t* seed_count,
+                     uint32_t stack_size) {
   struct __attribute__((packed)) Elf32Ehdr {
     uint8_t ident[16];
     uint16_t type, machine;
@@ -1178,7 +1181,7 @@ bool write_elf32_arm(const fs::path& dst, const std::vector<uint8_t>& code,
   eh.flags = 0x05000000;  // EF_ARM_EABI_VER5
   eh.ehsize = sizeof(Elf32Ehdr);
   eh.phentsize = sizeof(Elf32Phdr);
-  eh.phnum = uint16_t(segs.size());
+  eh.phnum = uint16_t(segs.size() + (stack_size ? 1 : 0));
 
   // One copy of the bytes, addressed by each segment. p_offset must be congruent
   // with p_vaddr modulo the page size, which holds because both are page-derived.
@@ -1193,6 +1196,17 @@ bool write_elf32_arm(const fs::path& dst, const std::vector<uint8_t>& code,
     ph.memsz = sg.memsz;
     ph.flags = sg.flags;
     ph.align = 0x1000;
+    phdrs.push_back(ph);
+  }
+  // The main thread's stack size travels in PT_GNU_STACK, the header ELF already has
+  // for it, so a loader needs this one file and cannot forget a second argument. It
+  // maps nothing: offset, vaddr and filesz stay zero.
+  if (stack_size) {
+    Elf32Phdr ph{};
+    ph.type = 0x6474e551;  // PT_GNU_STACK
+    ph.memsz = stack_size;
+    ph.flags = 6;  // R|W, never executable
+    ph.align = 0x10;
     phdrs.push_back(ph);
   }
 
@@ -1661,7 +1675,10 @@ int cmd_elf(const char* path, const fs::path& out, uint32_t base) {
   fs::path dst = out / "code.elf";
   std::string err;
   size_t seeds = 0;
-  if (!write_elf32_arm(dst, buf, uint32_t(img_base), segs, !flat, err, &seeds)) {
+  // A flat fallback means the exheader could not be applied, so its stack size is not
+  // trusted either: no PT_GNU_STACK, and a loader that needs one refuses the file.
+  const uint32_t stack_size = flat ? 0 : cs.stack_size;
+  if (!write_elf32_arm(dst, buf, uint32_t(img_base), segs, !flat, err, &seeds, stack_size)) {
     std::printf("FAIL: %s\nRESULT: FAIL\n", err.c_str());
     return 1;
   }
@@ -1671,6 +1688,9 @@ int cmd_elf(const char* path, const fs::path& out, uint32_t base) {
     std::printf("  %-8s vaddr 0x%08x  file %7u  mem %7u  %s%s%s\n", sg.name, sg.vaddr,
                 sg.filesz, sg.memsz, (sg.flags & 4) ? "R" : "-",
                 (sg.flags & 2) ? "W" : "-", (sg.flags & 1) ? "X" : "-");
+  if (stack_size)
+    std::printf("  stack    main thread %u B (exheader +0x1C), carried as PT_GNU_STACK\n",
+                stack_size);
   std::printf("  entry 0x%08x (image base - the true entry is not established; the "
               "first segment %s starts at 0x%08x)\n",
               uint32_t(img_base), segs.front().name, segs.front().vaddr);

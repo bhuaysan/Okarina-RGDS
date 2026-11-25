@@ -40,6 +40,7 @@ def arm_like_code(blocks=128):
 
 TEXT_BASE = 0x00100000
 TEXT_PAGE = 0x2000
+STACK_SIZE = 0x4000  # exheader +0x1C; `romtool elf` must carry it as PT_GNU_STACK
 RODATA_PAGE = 0x1000
 
 # The block head is the planted ARM prologue (STMDB sp!, {r4-r11, lr}: 0xE92D4xxx,
@@ -602,6 +603,7 @@ def build(tamper_exheader=False, tamper_exefs=False, tamper_superblock=False,
         struct.pack_into("<III", exheader, field, addr, -(-size // 0x1000), size)
         addr = (addr + size + 0xFFF) & ~0xFFF
     struct.pack_into("<I", exheader, 0x03C, 0x1000)          # bss
+    struct.pack_into("<I", exheader, 0x01C, STACK_SIZE)      # main-thread stack
     exh_hash = hashlib.sha256(bytes(exheader)).digest()
     if tamper_exheader:
         exh_hash = bytes(32)
