@@ -1067,13 +1067,29 @@ int cmd_list(const char* path, bool json) {
   return 0;
 }
 
-// Wrap a raw 3DS .code blob in an ELF32 ARM ET_EXEC so stock tooling (Ghidra,
-// REA, readelf, objdump) will open it. The standard 3DS code base is 0x00100000
-// (confirmed present in this title's exheader SCI at +0x010); the internal
-// text/rodata/data split is NOT decoded yet, so this emits one RWX segment and
-// says so. Analysis-only artifact: never linked, never executed.
+// Wrap the decoded 3DS .code in an ELF32 ARM ET_EXEC so stock tooling (Ghidra, REA,
+// readelf, objdump) will open it.
+//
+// The segments come from the exheader's Code Set Info, not from a guess: .text is
+// executable, .rodata is read-only and NOT executable, .data is writable, and .bss
+// is the writable tail with no file content. That split matters for analysis - a
+// loader that maps rodata as executable gets it disassembled as code, which inflates
+// procedure counts with artifacts and hides real ones among them.
+//
+// Analysis-only artifact: never linked, never executed, and the entry point is the
+// image base because the true entry is not established yet.
+struct ElfSegment {
+  uint32_t vaddr;
+  uint32_t offset;   // into `code`
+  uint32_t filesz;
+  uint32_t memsz;    // includes page rounding and, for .data, .bss
+  uint32_t flags;    // ELF p_flags: PF_X=1, PF_W=2, PF_R=4
+  const char* name;
+};
+
 bool write_elf32_arm(const fs::path& dst, const std::vector<uint8_t>& code,
-                     uint32_t base, std::string& err) {
+                     uint32_t base, const std::vector<ElfSegment>& segs,
+                     std::string& err) {
   struct __attribute__((packed)) Elf32Ehdr {
     uint8_t ident[16];
     uint16_t type, machine;
@@ -1083,6 +1099,8 @@ bool write_elf32_arm(const fs::path& dst, const std::vector<uint8_t>& code,
   struct __attribute__((packed)) Elf32Phdr {
     uint32_t type, offset, vaddr, paddr, filesz, memsz, flags, align;
   };
+  if (segs.empty()) { err = "no segments to emit"; return false; }
+
   Elf32Ehdr eh{};
   const uint8_t ident[16] = {0x7f, 'E', 'L', 'F', 1 /*ELFCLASS32*/,
                              1 /*ELFDATA2LSB*/, 1 /*EV_CURRENT*/, 0,
@@ -1096,22 +1114,30 @@ bool write_elf32_arm(const fs::path& dst, const std::vector<uint8_t>& code,
   eh.flags = 0x05000000;  // EF_ARM_EABI_VER5
   eh.ehsize = sizeof(Elf32Ehdr);
   eh.phentsize = sizeof(Elf32Phdr);
-  eh.phnum = 1;
+  eh.phnum = uint16_t(segs.size());
 
-  const uint32_t data_off = 0x1000;
-  Elf32Phdr ph{};
-  ph.type = 1;  // PT_LOAD
-  ph.offset = data_off;
-  ph.vaddr = ph.paddr = base;
-  ph.filesz = ph.memsz = uint32_t(code.size());
-  ph.flags = 5;  // PF_R | PF_X
-  ph.align = 0x1000;
+  // One copy of the bytes, addressed by each segment. p_offset must be congruent
+  // with p_vaddr modulo the page size, which holds because both are page-derived.
+  const uint32_t kDataOff = 0x1000;
+  std::vector<Elf32Phdr> phdrs;
+  for (const auto& sg : segs) {
+    Elf32Phdr ph{};
+    ph.type = 1;  // PT_LOAD
+    ph.offset = kDataOff + sg.offset;
+    ph.vaddr = ph.paddr = sg.vaddr;
+    ph.filesz = sg.filesz;
+    ph.memsz = sg.memsz;
+    ph.flags = sg.flags;
+    ph.align = 0x1000;
+    phdrs.push_back(ph);
+  }
 
   std::FILE* o = std::fopen(dst.string().c_str(), "wb");
   if (!o) { err = "cannot open output"; return false; }
-  bool ok = std::fwrite(&eh, 1, sizeof eh, o) == sizeof eh &&
-            std::fwrite(&ph, 1, sizeof ph, o) == sizeof ph;
-  std::vector<uint8_t> pad(data_off - sizeof eh - sizeof ph, 0);
+  bool ok = std::fwrite(&eh, 1, sizeof eh, o) == sizeof eh;
+  ok = ok && std::fwrite(phdrs.data(), sizeof(Elf32Phdr), phdrs.size(), o) ==
+               phdrs.size();
+  std::vector<uint8_t> pad(kDataOff - sizeof eh - phdrs.size() * sizeof(Elf32Phdr), 0);
   ok = ok && std::fwrite(pad.data(), 1, pad.size(), o) == pad.size();
   ok = ok && std::fwrite(code.data(), 1, code.size(), o) == code.size();
   std::fclose(o);
@@ -1420,26 +1446,66 @@ int cmd_elf(const char* path, const fs::path& out, uint32_t base) {
     std::fclose(f);
     return 1;
   }
+  CodeSetInfo cs_probe;
+  const bool have_cs_probe = parse_codeset(f, l.ncch, cs_probe);
   std::fclose(f);
   if (was_compressed)
     std::printf("  .code was LZrev-compressed; ELF built from the %zu B decoded "
                 "image\n", buf.size());
 
+  // Segments come from the exheader. If it cannot be read, or describes something
+  // the image cannot satisfy, fall back to one flat segment and SAY SO rather than
+  // emit a split that does not match the bytes.
+  const CodeSetInfo& cs = cs_probe;
+  const bool have_cs = have_cs_probe;
+  std::vector<ElfSegment> segs;
+  const uint64_t img_base = have_cs ? cs.seg_addr[0] : base;
+  if (have_cs && cs.seg_addr[0] == base) {
+    // PF_X=1, PF_W=2, PF_R=4 - the values are the spec's, not an intuitive
+    // R=1 ordering: getting these backwards maps .rodata as executable and invites
+    // the analyser to disassemble it.
+    static const uint32_t kFlags[3] = {5 /*R|X*/, 4 /*R*/, 6 /*R|W*/};
+    static const char* const kNames[3] = {".text", ".rodata", ".data"};
+    bool fits = true;
+    for (int i = 0; i < 3 && fits; ++i) {
+      if (cs.seg_size[i] == 0) continue;
+      const uint64_t off = uint64_t(cs.seg_addr[i]) - img_base;
+      const uint64_t memsz = (uint64_t(cs.seg_size[i]) + 0xFFF) & ~uint64_t(0xFFF);
+      if (off + cs.seg_size[i] > buf.size()) fits = false;
+      if (off + memsz > buf.size()) fits = false;
+      if (fits) {
+        segs.push_back({uint32_t(cs.seg_addr[i]), uint32_t(off), cs.seg_size[i],
+                        uint32_t(memsz), kFlags[i], kNames[i]});
+      }
+    }
+    // .bss has no file content: extend the writable segment's memsz instead.
+    if (fits && cs.bss_size && !segs.empty()) segs.back().memsz += cs.bss_size;
+    if (!fits) segs.clear();
+  }
+  if (segs.empty()) {
+    segs.push_back({uint32_t(base), 0, uint32_t(buf.size()), uint32_t(buf.size()),
+                    5, ".code"});
+    std::printf("  segments       one flat RX segment: the exheader's split could not "
+                "be applied\n");
+  }
+
   std::error_code ec;
   fs::create_directories(out, ec);
   fs::path dst = out / "code.elf";
   std::string err;
-  if (!write_elf32_arm(dst, buf, base, err)) {
+  if (!write_elf32_arm(dst, buf, uint32_t(img_base), segs, err)) {
     std::printf("FAIL: %s\nRESULT: FAIL\n", err.c_str());
     return 1;
   }
   std::printf("wrote %s\n", dst.string().c_str());
-  std::printf("  ELF32 LE ARM ET_EXEC, 1 x PT_LOAD RX\n");
-  std::printf("  vaddr/entry 0x%08x, %zu bytes (%zu bytes of .code)\n", base,
-              buf.size(), buf.size());
+  std::printf("  ELF32 LE ARM ET_EXEC, %zu x PT_LOAD\n", segs.size());
+  for (const auto& sg : segs)
+    std::printf("  %-8s vaddr 0x%08x  file %7u  mem %7u  %s%s%s\n", sg.name, sg.vaddr,
+                sg.filesz, sg.memsz, (sg.flags & 4) ? "R" : "-",
+                (sg.flags & 2) ? "W" : "-", (sg.flags & 1) ? "X" : "-");
+  std::printf("  entry 0x%08x (image base - the true entry is not established)\n",
+              uint32_t(img_base));
   std::printf("  sha256 %s\n", sha256_hex(buf.data(), buf.size()).c_str());
-  std::printf("  one flat RX segment: the exheader's text/rodata/data split is not yet "
-              "applied; analysis only\n");
   std::printf("RESULT: PASS\n");
   return 0;
 }

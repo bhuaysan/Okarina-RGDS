@@ -159,13 +159,30 @@ assert d[4] == 1 and d[5] == 1, "ELFCLASS32 + little endian"
 etype, machine = struct.unpack_from('<HH', d, 16)
 entry, phoff = struct.unpack_from('<II', d, 24)
 phnum = struct.unpack_from('<H', d, 44)[0]
-ptype, off, vaddr, _, filesz, memsz, flags = struct.unpack_from('<IIIIIII', d, phoff)
 assert (etype, machine) == (2, 40), f"ET_EXEC/EM_ARM, got {etype}/{machine}"
-assert entry == vaddr == 0x100000, "entry/base"
-assert phnum == 1 and ptype == 1, "one PT_LOAD"
-assert filesz == memsz == len(d) - off, "segment covers the blob"
-assert flags & 1 and flags & 4, "R+X"
-assert vaddr % 0x1000 == off % 0x1000, "PT_LOAD alignment congruence"
+assert entry == 0x100000, "entry/base"
+assert phnum >= 1, "at least one PT_LOAD"
+PF_X, PF_W, PF_R = 1, 2, 4
+execs = 0
+lowest = None
+for i in range(phnum):
+    ptype, off, vaddr, _, filesz, memsz, flags, align = struct.unpack_from(
+        '<IIIIIIII', d, phoff + i * 32)
+    assert ptype == 1, "PT_LOAD"
+    assert align == 0x1000, "page aligned"
+    assert vaddr % 0x1000 == off % 0x1000, f"PT_LOAD {i} congruence"
+    assert flags & PF_R, f"PT_LOAD {i} must be readable"
+    assert filesz <= memsz, f"PT_LOAD {i} filesz <= memsz"
+    assert off + filesz <= len(d), f"PT_LOAD {i} inside the file"
+    if flags & PF_X:
+        execs += 1
+        lowest = vaddr
+        assert not (flags & PF_W), "no writable+executable segment"
+# Exactly one executable segment, and it is the lowest-addressed one: that property
+# is what stops .rodata being mapped executable and disassembled as code.
+assert execs == 1, f"exactly one executable segment, got {execs}"
+assert lowest == min(struct.unpack_from('<I', d, phoff + k * 32 + 8)[0]
+                     for k in range(phnum)), "the executable segment is the lowest"
 print("ok:   elf header/segment validated")
 PYEOF
 
