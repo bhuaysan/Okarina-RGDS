@@ -117,17 +117,21 @@ void gx_display_transfer(const uint32_t* entry) {
   const uint32_t in_w = entry[3] & 0xFFFF, in_h = entry[3] >> 16;
   const uint32_t out_w = entry[4] & 0xFFFF, out_h = entry[4] >> 16;
   const uint32_t in_fmt = flags >> 8 & 7, out_fmt = flags >> 12 & 7;
-  // Transfer flags: bit 0 flip, bit 2 crop, bits 8-10 and 12-14 the formats; every other bit
-  // is another mode (linear->tiled, TextureCopy, tiled->tiled, 32x32 blocks, downscale) or
-  // "Not writable". Formats 0-4: RGBA8, RGB8, RGB565, RGB5A1, RGBA4 (Framebuffer color
+  // Transfer flags: bit 0 flip, bit 2 crop, bits 8-10 and 12-14 the formats, bits 24-25 the
+  // downscale (1 2x1, 2 2x2, "3 = invalid"); every other bit is another mode (linear->tiled,
+  // TextureCopy, tiled->tiled, 32x32 blocks) or "Not writable". Formats 0-4: RGBA8, RGB8, RGB565, RGB5A1, RGBA4 (Framebuffer color
   // formats). "Has interrupt": RGBA8 to any, RGB8 to RGB8, a 16-bit format to a 16-bit one.
   const bool pair = in_fmt == 0 || (in_fmt == 1 && out_fmt == 1) || (in_fmt >= 2 && out_fmt >= 2);
   // Tiled to linear: "Output dimensions must not be bigger than input ones", "Width
   // dimensions must be >= 64", "Height dimensions must be >= 16"; widths aligned to 16 in an
   // RGB8 transfer, else to 8 (read as pixels, the stricter reading); bit 2 "is required when
   // the output width is less than the input width".
+  // With a downscale "input and output dimensions should be the same ... and width/2 must
+  // also follow alignment constraints" (ledger A75).
   const uint32_t align = in_fmt == 1 || out_fmt == 1 ? 16 : 8;
-  if ((flags & ~0x7705u) != 0 || in_fmt > 4 || out_fmt > 4 || !pair || out_w > in_w ||
+  const uint32_t scale = flags >> 24 & 3;
+  if (scale == 3 || (scale != 0 && (in_w != out_w || in_h != out_h || in_w / 2 % align != 0)) ||
+      (flags & ~0x03007705u) != 0 || in_fmt > 4 || out_fmt > 4 || !pair || out_w > in_w ||
       out_h > in_h || out_w < 64 || out_h < 16 || in_w % align != 0 || out_w % align != 0 ||
       (out_w < in_w && (flags & 4) == 0))
     hle_stop("DisplayTransfer %ux%u to %ux%u flags 0x%08x", unsigned(in_w), unsigned(in_h),
@@ -282,6 +286,15 @@ void gsp_request(uint32_t* cmd) {
       cmd[1] = 0;               // result
       return;
     }
+    case 0x000B0040:  // SetLcdForceBlack (docs/reference/GSPGPU_SetLcdForceBlack - 3dbrew.html)
+      // Word 1 "u8 Black color fill flag": only its low byte - the game stores a byte into a
+      // word whose other bytes are left from earlier requests (0x0040205C). Nothing is shown
+      // on a screen in M2 (the owner's rule D10), so neither value changes anything (ledger
+      // A75); "Usually not" needing the rights (GSP Services) and no other process holds them.
+      // Reply: header and result; the game does not read it (0x003FD3F8).
+      cmd[0] = ipc_header(0xB, 1, 0);
+      cmd[1] = 0;               // result
+      return;
     default:
       hle_stop("service gsp::Gpu command 0x%08x", unsigned(cmd[0]));
   }

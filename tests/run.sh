@@ -817,13 +817,33 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     else
       echo "FAIL: guest accepted a --romfs range past the end of its file (exit $g5)"; tail -3 "$FIX/guest-badromfs.txt"; fail=1
     fi
+    # --save-dir (docs/overnight/052-save-archive-read.md): every C program below gets a fresh,
+    # not yet existing save directory under $FIX/save. A line "// save-file: <text>" in its
+    # source puts <text> and a line break there as savedata/read.bin first.
+    save_dir() {  # <program name> <source>: prints the directory
+      mkdir -p "$FIX/save" && rm -rf "$FIX/save/$1"
+      sf=$(sed -n 's|^// save-file: ||p' "$2" | head -n 1)
+      if [ -n "$sf" ]; then mkdir -p "$FIX/save/$1/savedata" && printf '%s\n' "$sf" >"$FIX/save/$1/savedata/read.bin"; fi
+      echo "$FIX/save/$1"
+    }
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --save-dir "" >"$FIX/guest-badsave.txt" 2>&1; g6=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --save-dir "$FIX/save/x" --save-dir "$FIX/save/y" >"$FIX/guest-twosave.txt" 2>&1; g7=$?
+    set -e
+    if [ "$g6" -eq 2 ] && grep -q '^guest: FAIL save-dir: the directory name is empty or too long$' "$FIX/guest-badsave.txt" &&
+       [ "$g7" -eq 2 ] && grep -q '^usage: guest <code.elf> \[--romfs' "$FIX/guest-twosave.txt" &&
+       ! grep -q '^guest: enter' "$FIX/guest-badsave.txt" "$FIX/guest-twosave.txt"; then
+      echo "ok:   guest refuses an empty --save-dir and a second one"
+    else
+      echo "FAIL: guest accepted a bad --save-dir (exit $g6, $g7)"; tail -2 "$FIX/guest-badsave.txt" "$FIX/guest-twosave.txt"; fail=1
+    fi
     # The C tests (tests/guest/guest_test.h). Adding tests/guest/t_<name>.c is all it takes:
     # it must end with PASS("<name>"), print no FAIL and reach no STOP.
     for src in tests/guest/t_*.c; do
       [ -e "$src" ] || continue
-      tname=$(basename "$src" .c); short=${tname#t_}
+      tname=$(basename "$src" .c); short=${tname#t_}; save=$(save_dir "$tname" "$src")
       set +e
-      sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" >"$FIX/guest-$tname.txt" 2>&1; grc=$?
+      sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$save" >"$FIX/guest-$tname.txt" 2>&1; grc=$?
       set -e
       if [ "$grc" -eq 0 ] && grep -q "^debug: PASS $short\$" "$FIX/guest-$tname.txt" &&
          ! grep -q 'FAIL\|STOP' "$FIX/guest-$tname.txt"; then
@@ -832,6 +852,12 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
         echo "FAIL: guest test $short (exit $grc):"; grep -v '^svc ' "$FIX/guest-$tname.txt" | tail -8; fail=1
       fi
     done
+    # The first OpenArchive made the archive's directory, and nothing in it (ledger A73).
+    if [ -d "$FIX/save/t_fs_save_archive/savedata" ] && [ -z "$(ls -A "$FIX/save/t_fs_save_archive/savedata")" ]; then
+      echo "ok:   guest made the empty save archive directory under --save-dir"
+    else
+      echo "FAIL: guest did not make the save archive directory under --save-dir"; fail=1
+    fi
     # s_<name>.c: a program that must be STOPPED - it asks for something that has no
     # implementation, and the only correct answer is exit 3 with a STOP line, before any PASS.
     for src in tests/guest/s_*.c; do
@@ -842,8 +868,9 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
       if [ -z "$want" ]; then
         echo "FAIL: $src has no first-line '// expect-stop: <text>' comment"; fail=1; continue
       fi
+      save=$(save_dir "$tname" "$src")
       set +e
-      sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" >"$FIX/guest-$tname.txt" 2>&1; grc=$?
+      sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$save" >"$FIX/guest-$tname.txt" 2>&1; grc=$?
       set -e
       stopline=$(grep -a '^guest: STOP ' "$FIX/guest-$tname.txt" | head -n 1)
       if [ "$grc" -eq 3 ] && printf '%s\n' "$stopline" | grep -aqF -- "$want" &&
