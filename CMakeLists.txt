@@ -29,3 +29,10 @@ add_executable(vfp_decode_test recomp/vfp_decode_test.cpp recomp/vfp.cpp)
 target_include_directories(vfp_decode_test PRIVATE recomp)
 target_compile_options(vfp_decode_test PRIVATE -Wall -Wextra -Werror)
 set_target_properties(vfp_decode_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+
+# The differential harness: the block interpreter against the qemu ARM11 oracle. qemu-arm is
+# a run-time dependency only, so the harness refuses loudly instead of passing quietly.
+add_executable(diff_test recomp/diff_test.cpp recomp/interp.cpp recomp/isa.cpp)
+target_include_directories(diff_test PRIVATE recomp)
+target_compile_options(diff_test PRIVATE -Wall -Wextra -Werror)
+set_target_properties(diff_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")

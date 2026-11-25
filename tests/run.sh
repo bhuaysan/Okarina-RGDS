@@ -393,6 +393,38 @@ printf '%s\n' "$LAST_OUT" | grep -qE '^unsupported ee310b02 .*double-precision' 
 printf '%s\n' "$LAST_OUT" | grep -qE '^unsupported f2220844 .*NEON' &&
   echo "ok:   a NEON word is refused by name" || { echo "FAIL: NEON not refused by name"; fail=1; }
 
+# The differential harness (recomp/diff_test.cpp) against `qemu-arm -cpu arm11mpcore`. Exit 0
+# alone proves neither that it compared anything nor that it could report a mismatch.
+DIFF="$BUILD/diff_test"
+[ -x "$DIFF" ] || { echo "FAIL: build diff_test first"; exit 1; }
+expect 0 "the interpreter matches the qemu oracle" "$DIFF"
+case "$LAST_OUT" in
+  *"DIFFERENTIAL: ok ("*"0 mismatches)"*) echo "ok:   the differential states 0 mismatches" ;;
+  *) echo "FAIL: the differential printed no clean verdict"; fail=1 ;;
+esac
+# A verdict of "0 of 0 compared" is the failure mode this whole loop exists to catch.
+n=$(printf '%s\n' "$LAST_OUT" | sed -n 's/^DIFFERENTIAL: ok (\([0-9]*\) compared.*/\1/p')
+[ "${n:-0}" -gt 0 ] && echo "ok:   the differential compared $n sequences" ||
+  { echo "FAIL: the differential compared ${n:-no} sequences"; fail=1; }
+printf '%s\n' "$LAST_OUT" | grep -q "refused by name: block data transfer" &&
+  echo "ok:   a form the decoder calls unsupported is refused, not executed" ||
+  { echo "FAIL: no refused sequence - the harness may be running regardless"; fail=1; }
+# The CPU must stay pinned: an unpinned oracle accepts ARMv7 words the ARM11 traps on.
+strings "$DIFF" | grep -q -- "-cpu arm11mpcore" &&
+  echo "ok:   the oracle invocation is pinned to -cpu arm11mpcore" ||
+  { echo "FAIL: the oracle invocation is not pinned in build/diff_test"; fail=1; }
+# Falsification: one bit of one expected value must surface as one mismatch.
+expect 1 "a corrupted expectation is reported" "$DIFF" --corrupt
+case "$LAST_OUT" in
+  *"corrupt: "*"DIFFERENTIAL: FAILED ("*"1 mismatch)"*)
+    echo "ok:   one wrong bit becomes one reported mismatch" ;;
+  *) echo "FAIL: --corrupt produced no mismatch; the comparison cannot fail"; fail=1 ;;
+esac
+# This harness proves the harness. Saying otherwise is the one thing the round forbids.
+case "$LAST_OUT" in
+  *"P1"*|*gate*) echo "FAIL: the differential claims a milestone it does not meet"; fail=1 ;;
+esac
+
 # The payload gate: if .code is not ARM code the recompiler has nothing to
 # recompile, and prose alone does not notice when that changes. Both directions
 # are checked - a gate that can only fail proves nothing about a real dump, and

@@ -35,6 +35,12 @@ Two things are load-bearing, and both were measured rather than assumed
    "the instruction behaved differently" would report a false mismatch; treat a
    silent 1 as a harness bug.
 
+Its one caller today is `recomp/diff_test` (`build/diff_test`): for each straight-line
+sequence it writes a static ELF32 ARM image to `build/diff-test/<name>.arm`, `chmod +x`es it,
+runs `qemu-arm -cpu arm11mpcore FILE` and reads 64 bytes of register file back from stdout
+(r0-r14, then the pc after the block). A short read is reported as a harness bug, not as a
+mismatch.
+
 What the oracle does **not** settle: it emulates a Linux ARM user process, so its
 syscall surface is Linux, not the 3DS's. It is an oracle for instruction
 semantics and for register/branch behaviour, not for HLE (`svc`) results.
