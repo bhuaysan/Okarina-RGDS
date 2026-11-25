@@ -201,8 +201,11 @@ void gsp_vram_map() {
 // entry before it waits again (0x00401CB0-0x00401DDC), so its queue does not fill from here.
 // The GX commands' completions come first (ledger A72): when any is pending, they, and no
 // VBlank, are written after the unread entries, in the order the commands finished, and the
-// event is returned; "skip PDC" does not hold them back. A full list (0x34) stops.
-KObject* gsp_vblank() {
+// event is returned; "skip PDC" does not hold them back. A full list (0x34) stops. *pair says
+// whether the VBlank pair was queued: only then does the scheduler count a frame and raise the
+// DSP's audio frame after it (ledger A78).
+KObject* gsp_vblank(bool* pair) {
+  *pair = false;
   if (g_interrupt_event == nullptr || g_shared->b == 0) return nullptr;
   uint8_t* list = reinterpret_cast<uint8_t*>(g_shared->b);
   if (g_done_count != 0) {   // a transfer ends long before the next VBlank
@@ -224,6 +227,7 @@ KObject* gsp_vblank() {
     list[kInterruptList + (list[0] + list[1]) % kInterruptEntries] = id;
     list[1] = uint8_t(list[1] + 1);
   }
+  *pair = true;
   return g_interrupt_event;
 }
 

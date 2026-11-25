@@ -837,6 +837,29 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     else
       echo "FAIL: guest accepted a bad --save-dir (exit $g6, $g7)"; tail -2 "$FIX/guest-badsave.txt" "$FIX/guest-twosave.txt"; fail=1
     fi
+    # --frames <n> (docs/overnight/055-dsp-audio-frame.md): 1 to 999999999, decimal, once. A
+    # program that never idles is not ended by it: smoke.elf still exits 0 by ExitProcess.
+    fr_ok=1
+    for bad in 0 12x "" 1000000000 -1; do
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --frames "$bad" >"$FIX/guest-badframes.txt" 2>&1; g8=$?
+      set -e
+      if [ "$g8" -ne 2 ] || ! grep -q '^guest: FAIL frames: not a whole number from 1 to 999999999$' "$FIX/guest-badframes.txt" ||
+         grep -q '^guest: enter' "$FIX/guest-badframes.txt"; then
+        echo "FAIL: guest accepted --frames '$bad' (exit $g8)"; tail -2 "$FIX/guest-badframes.txt"; fr_ok=0; fail=1
+      fi
+    done
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --frames 1 --frames 2 >"$FIX/guest-twoframes.txt" 2>&1; g9=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --frames 999999999 >"$FIX/guest-frames-smoke.txt" 2>&1; g10=$?
+    set -e
+    if [ "$fr_ok" -eq 1 ] && [ "$g9" -eq 2 ] && grep -q '^usage: guest <code.elf> \[--romfs' "$FIX/guest-twoframes.txt" &&
+       [ "$g10" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-frames-smoke.txt" &&
+       ! grep -q '^guest: END' "$FIX/guest-frames-smoke.txt"; then
+      echo "ok:   guest refuses a bad or second --frames, and a program that never idles still exits by itself"
+    else
+      echo "FAIL: guest --frames option (exit $g9, $g10)"; tail -2 "$FIX/guest-twoframes.txt" "$FIX/guest-frames-smoke.txt"; fail=1
+    fi
     # The C tests (tests/guest/guest_test.h). Adding tests/guest/t_<name>.c is all it takes:
     # it must end with PASS("<name>"), print no FAIL and reach no STOP.
     for src in tests/guest/t_*.c; do
@@ -911,6 +934,29 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
         echo "ok:   guest program $tname is killed as it must be"
       else
         echo "FAIL: $tname was not killed writing read-only memory (exit $grc):"; tail -5 "$FIX/guest-$tname.txt"; fail=1
+      fi
+    done
+    # f_<name>.c: a program that never ends by itself. Its first line "// frames: <n>" is passed
+    # as --frames <n>; it must print "debug: PASS <name>" and be ended with exit 4 and
+    # "guest: END after <n> frames" as its last guest line, with no FAIL and no STOP.
+    for src in tests/guest/f_*.c; do
+      [ -e "$src" ] || continue
+      tname=$(basename "$src" .c); short=${tname#f_}
+      n=$(sed -n '1s|^// frames: \([0-9][0-9]*\)$|\1|p' "$src")
+      if [ -z "$n" ]; then
+        echo "FAIL: $src has no first-line '// frames: <n>' comment"; fail=1; continue
+      fi
+      save=$(save_dir "$tname" "$src")
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$save" --frames "$n" >"$FIX/guest-$tname.txt" 2>&1; grc=$?
+      set -e
+      last=$(grep -a '^guest: ' "$FIX/guest-$tname.txt" | tail -n 1)
+      if [ "$grc" -eq 4 ] && [ "$last" = "guest: END after $n frames" ] &&
+         grep -aq "^debug: PASS $short\$" "$FIX/guest-$tname.txt" &&
+         ! grep -aq 'FAIL\|STOP' "$FIX/guest-$tname.txt"; then
+        echo "ok:   guest program $tname runs until --frames ends it"
+      else
+        echo "FAIL: $tname was not ended by --frames $n (exit $grc):"; grep -av '^svc ' "$FIX/guest-$tname.txt" | tail -5; fail=1
       fi
     done
   else

@@ -13,6 +13,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -67,6 +68,8 @@ uint64_t g_seq = 0;
 // slot of the threads the last such VBlank woke, kept while only they have had the lock since.
 bool g_idle = false;
 uint32_t g_vblank_woken = 0;
+// The VBlank pairs raised so far, and --frames (0: no limit).
+uint32_t g_frames = 0, g_frames_max = 0;
 
 bool before(const GuestThread* a, const GuestThread* b) {
   return b == nullptr || a->priority < b->priority ||
@@ -88,16 +91,33 @@ void wake_waiters(KObject* o);
 // it become ready. Without a relay event, with "skip PDC" set, or with nobody waiting for the
 // event, nothing can wake a thread, and the run stops as before. It stops as well when the
 // last such VBlank ran only the threads it woke: the game then waits for something else.
+// Each VBlank pair is a frame. After the pair the DSP's audio frame is raised by the same
+// rule (the owner's rule D9, ledger A78): the event the game registered for it is signalled,
+// and the threads it wakes count as woken by this idle. With --frames N the run ends at the
+// first idle after the Nth pair (guest: END, exit 4), after the stops above have been checked.
 void idle_vblank() {
   constexpr const char* kStuck = "no guest thread can run: every one is waiting or has ended";
   if (g_vblank_woken != 0)
     hle_stop("no guest thread can run: every one is waiting, and the last VBlank ran only the "
              "threads it woke");
-  KObject* event = gsp_vblank();
+  if (g_frames_max != 0 && g_frames == g_frames_max) {
+    fprintf(stderr, "guest: END after %u frames\n", unsigned(g_frames));
+    exit(4);
+  }
+  bool pair = false;
+  KObject* event = gsp_vblank(&pair);
   if (event == nullptr) hle_stop("%s", kStuck);
   g_idle = true;
   event->b = 1;
   wake_waiters(event);
+  if (pair) {
+    ++g_frames;
+    KObject* audio = dsp_audio_frame();
+    if (audio != nullptr) {
+      audio->b = 1;
+      wake_waiters(audio);
+    }
+  }
   g_idle = false;
   for (GuestThread* t : g_threads)   // none was ready before: every ready one was woken now
     if (t != nullptr && t->ready) g_vblank_woken |= 1u << t->slot;
@@ -217,6 +237,18 @@ void threads_init() {
   object_retain(t->object);
   g_threads[0] = t;
   g_owner = t;
+}
+
+bool threads_frames_set(const char* text, const char** why) {
+  uint32_t n = 0, digits = 0;
+  for (; text[digits] >= '0' && text[digits] <= '9' && digits < 10; ++digits)
+    n = n * 10 + uint32_t(text[digits] - '0');
+  if (digits == 0 || digits > 9 || text[digits] != '\0' || n == 0) {
+    *why = "not a whole number from 1 to 999999999";
+    return false;
+  }
+  g_frames_max = n;
+  return true;
 }
 
 void threads_preempt() {

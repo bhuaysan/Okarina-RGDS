@@ -11,6 +11,9 @@
 //   x_<name>.c   must print FAIL - it proves that a check is able to fail
 //   c_<name>.c   must be killed by the host (SIGSEGV, exit 139) after it prints a line - it
 //                writes memory the game may only read
+//   f_<name>.c   first line "// frames: <n>"; runs with --frames <n> and never ends by itself:
+//                it must print PASS <name> and then be ended by "guest: END after <n> frames"
+//                (exit 4), with no FAIL and no STOP
 //
 //   #include "guest_test.h"
 //   void test_main(void) {

@@ -71,10 +71,17 @@ Run the real game (needs the owner's dump; never in CI, never committed):
 ./build/romtool elf "<rom.cci>" --out build/import        # writes build/import/code.elf
 sh tools/run-guest.sh build/import/code.elf 30 build/guest/guest \
   --romfs "$(./build/romtool romfs-range "<rom.cci>")" \
-  --save-dir build/save                                     # the save data (the default)
+  --save-dir build/save --frames 60       # the save data (the default); end after 60 frames
 ```
 
-Output on 2026-11-25 **[measured]**, identical on the host and on the device:
+Since round 055 the game reaches its main loop and runs on without end (the audio frame and
+the VBlank are raised whenever no thread can run, `ROADMAP.md` D9). `--frames <n>` ends the run
+at the first idle after the `n`th VBlank pair with `guest: END after <n> frames` and exit 4;
+without it, only the runner's time limit ends the run (exit 137, no named line). **Every
+real-program command in a card or a doc passes `--frames`.** With `--frames 60` the run ends
+after about 9,400 lines (about 1 MB of log).
+
+Output on 2026-11-25 (the first rounds) **[measured]**, identical on the host and on the device:
 
 ```
 guest: image exec 0x00100000+0x3c99a8 end 0x005c8000 entry 0x00100000 stack 0x4000
@@ -116,12 +123,16 @@ Tests and the overnight gate read these lines. Do not change their wording witho
 | `guest: FAIL load: …` / `guest: FAIL patch: …` | the image was refused; the reason follows |
 | `guest: FAIL romfs: …` | the `--romfs <file>:<offset>:<size>` argument was refused (malformed, or the range is not inside the file) |
 | `guest: FAIL save-dir: …` | the `--save-dir <dir>` argument was refused (empty or too long); a second `--romfs` or `--save-dir`, or an unknown option, prints the usage line instead |
+| `guest: FAIL frames: not a whole number from 1 to 999999999` | the `--frames <n>` argument was refused; a second `--frames` prints the usage line instead |
+| `guest: END after <n> frames` | `--frames <n>` was given and the game has run `n` frames: the first time no thread could run after the `n`th VBlank pair (ledger A78); the process exits. A `STOP` for that idle (A70) comes first |
 
 | Exit code | Meaning |
 | --- | --- |
 | 0 | the game called `ExitProcess` |
-| 2 | load or patch failure |
+| 2 | load or patch failure, or a refused option |
 | 3 | `STOP`: a service call without a handler |
+| 4 | `END`: `--frames` ended the run |
+| 137 | `tools/run-guest.sh`'s time limit killed the guest (no named line) |
 
 ## 4. Address space
 
@@ -304,9 +315,10 @@ where it jumps to it.
 - **Threads** follow `PLAN.md` §4.3: one host thread per guest thread, one guest thread
   running at a time, the lock handed over only inside a service call
   (`runtime/hle/threads.cpp`). Not modelled: a higher-priority thread woken from outside the
-  game's own calls (risk R13). The one wake from outside is the VBlank: when no thread is
-  ready and none sleeps, GSP queues interrupts 2 and 3 and signals the game's relay event
-  (ledgers A69, A70); with nothing to wake, the run stops. At most 8 threads, one page of
+  game's own calls (risk R13). The wakes from outside are the VBlank and the audio frame:
+  when no thread is ready and none sleeps, GSP queues interrupts 2 and 3 and signals the
+  game's relay event, and then the DSP's registered event is signalled (ledgers A69, A70,
+  A78); with nothing to wake, the run stops. At most 8 threads, one page of
   thread-local blocks.
   At thread start the guest can see the entry address in the word at `stack_top - 4`, and
   `lr` points at loader code (`guest_return_trap`), not at guest code.
