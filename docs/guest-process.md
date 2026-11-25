@@ -48,17 +48,17 @@ sh tools/run-guest.sh <image.elf> <seconds> <guest-binary>
 Expected output, exactly **[measured]**:
 
 ```
-guest: image exec 0x00100000+0x254 end 0x00101000 entry 0x00100000 stack 0x4000
+guest: image exec 0x00100000+0x278 end 0x00101000 entry 0x00100000 stack 0x4000
 guest: patch svc=7 tls=3 barrier=2 cond_svc_like=1 stub_bytes=204
 guest: net seccomp=off
 guest: enter pc=0x00100000 sp=0x10000000
-svc 0x3d OutputDebugString r0=001001f8 r1=0000000a r2=22222222 r3=33333333 r4=44444444 lr=eeeeeee0 site=001000dc
+svc 0x3d OutputDebugString r0=00100210 r1=0000000a r2=22222222 r3=33333333 r4=44444444 lr=eeeeeee0 site=001000dc
 debug: smoke: mid
-svc 0x3d OutputDebugString r0=<address> r1=0000000b … (the taken half of a conditional call)
+svc 0x3d OutputDebugString r0=0010021a r1=0000000b r2=9fbe76c9 r3=40fe240c r4=44444444 lr=eeeeeee0 site=001001c0
 debug: smoke: cond
-svc 0x3d OutputDebugString … (the report wrapper)
+svc 0x3d OutputDebugString r0=00100225 r1=00000009 r2=9fbe76c9 r3=40fe240c r4=44444444 lr=001001d0 site=001001f8
 debug: smoke: ok
-svc 0x03 ExitProcess r0=00100202 r1=00000009 r2=9fbe76c9 r3=40fe240c r4=44444444 lr=001001bc site=001001bc
+svc 0x03 ExitProcess r0=00100225 r1=00000009 r2=9fbe76c9 r3=40fe240c r4=44444444 lr=001001d0 site=001001d0
 guest: EXIT ExitProcess
 ```
 
@@ -301,6 +301,8 @@ where it jumps to it.
   (`runtime/hle/threads.cpp`). Not modelled: a higher-priority thread woken from outside the
   game's own calls (risk R13) — nothing outside the game wakes a thread yet. At most 8
   threads, one page of thread-local blocks.
+  At thread start the guest can see the entry address in the word at `stack_top - 4`, and
+  `lr` points at loader code (`guest_return_trap`), not at guest code.
 - **Configuration memory and shared page** are mapped but zero. The game will read fields
   from them; which ones is not known yet.
 - **Preservation of `d0`–`d15` across a call is implemented but not proven by a test**: a
