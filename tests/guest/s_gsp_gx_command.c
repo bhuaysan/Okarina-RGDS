@@ -1,4 +1,4 @@
-// expect-stop: TriggerCmdReqQueue GX command 0x00000001
+// expect-stop: TriggerCmdReqQueue GX command 0x00000002
 #include "guest_test.h"
 static uint32_t gsp_mapped(void) {   // gsp::Gpu with rights and its shared memory at 0x10000000
   static const char port[] = "srv:";
@@ -22,10 +22,10 @@ static uint32_t gsp_mapped(void) {   // gsp::Gpu with rights and its shared memo
   return gsp;
 }
 
-void test_main(void) {   // ProcessCommandList: not run
+void test_main(void) {   // MemoryFill: not run
   const uint32_t gsp = gsp_mapped();
   volatile uint32_t* entry = (volatile uint32_t*)0x10000820u;   // entry 0 of client 0
-  entry[0] = 1; entry[1] = 0x10000000u; entry[2] = 0x10; entry[3] = 0; entry[4] = 0;
+  entry[0] = 2; entry[1] = 0x10000000u; entry[2] = 0x10; entry[3] = 0; entry[4] = 0;
   *(volatile uint8_t*)0x10000801u = 1;                // count 1
   uint32_t* cmd = t_cmd();
   cmd[0] = 0x000C0000u;                               // TriggerCmdReqQueue

@@ -5,6 +5,7 @@
 #include "ipc.h"
 
 #include "svc_handlers.h"
+#include "threads.h"
 
 namespace {
 
@@ -13,7 +14,7 @@ bool g_right = false;
 
 // RegisterInterruptRelayQueue: the game's event, which GSP signals when it has written an
 // interrupt into the shared memory, and that shared memory block. GSP keeps one reference to
-// each, as APT does to its events. Nothing signals the event yet. The block gets its memory
+// each, as APT does to its events. gsp_raise_interrupt signals it. The block gets its memory
 // when the game maps it (svc_map_memory_block); g_shared->b is then that address.
 KObject* g_interrupt_event = nullptr;
 KObject* g_shared = nullptr;
@@ -40,6 +41,41 @@ void gx_flush_cache_regions(const uint32_t* entry) {
     if (!guest_range_ok(addr, size))
       hle_stop("FlushCacheRegions buffer 0x%08x+0x%x", unsigned(addr), unsigned(size));
   }
+}
+
+// The interrupt queue of client 0, at +0 (GSP Shared Memory, Interrupt Queue): byte 0 the
+// index of the oldest unread entry, byte 1 the count, the list of interrupt ids at +0xC, 0x34
+// entries. The game reads the id at 0xC + index, then sets the index to (index + 1) % 0x34
+// and takes 1 from the count (0x00401CB0-0x00401D34), so a new id goes after the unread ones.
+constexpr uint32_t kInterruptList = 0xC, kInterruptEntries = 0x34;
+constexpr uint8_t kInterruptP3D = 5;   // 0=PSC0, 1=PSC1, 2=PDC0, 3=PDC1, 4=PPF, 5=P3D, 6=DMA
+
+// "GSP fills the interrupt list, then triggers the event set with RegisterInterruptRelayQueue"
+// (GSP Shared Memory). A full list (count 0x34) is not modelled: it stops.
+void gsp_raise_interrupt(uint8_t id) {
+  uint8_t* list = reinterpret_cast<uint8_t*>(g_shared->b);
+  if (list[0] >= kInterruptEntries || list[1] >= kInterruptEntries)
+    hle_stop("GSP interrupt queue index %u count %u", unsigned(list[0]), unsigned(list[1]));
+  list[kInterruptList + (list[0] + list[1]) % kInterruptEntries] = id;
+  list[1] = uint8_t(list[1] + 1);
+  threads_signal(g_interrupt_event);
+}
+
+// GX command 1, ProcessCommandList: word 1 the buffer address, 2 its size, 3 "update gas
+// additive blend results", 7 "flush buffer" (GSP Shared Memory). For M2 the list is
+// acknowledged and not run (the integrator's decision): it counts as finished at once, and a
+// finished list raises P3D, which its last command GPUREG_FINALIZE triggers (GPU_Internal
+// Registers; the command list unit is "P3D", GPU_External Registers). Ledger A55.
+void gx_process_command_list(const uint32_t* entry) {
+  // "Any process must have acquired rendering rights, otherwise the command does nothing."
+  if (!g_right) hle_stop("ProcessCommandList without the rendering rights");
+  const uint32_t addr = entry[1], size = entry[2];
+  // "Address and size should be both aligned to 8 bytes" (GSP Shared Memory).
+  if (((addr | size) & 7) != 0 || size == 0 || !guest_range_ok(addr, size))
+    hle_stop("ProcessCommandList buffer 0x%08x+0x%x", unsigned(addr), unsigned(size));
+  if (entry[3] != 0 || entry[7] > 1)   // a flush has nothing to flush, as in ledger A54
+    hle_stop("ProcessCommandList gas 0x%x flush 0x%x", unsigned(entry[3]), unsigned(entry[7]));
+  gsp_raise_interrupt(kInterruptP3D);
 }
 
 }  // namespace
@@ -97,12 +133,17 @@ void gsp_request(uint32_t* cmd) {
         if (index >= kQueueEntries || queue[1] > kQueueEntries)
           hle_stop("TriggerCmdReqQueue index %u count %u", unsigned(index), unsigned(queue[1]));
         const uint32_t* entry = reinterpret_cast<const uint32_t*>(queue + 0x20 + 0x20 * index);
-        // Header byte 0 is the command, byte 2 bit 0 "stop processing further commands".
-        if ((entry[0] & 0xFF) != 5 || (entry[0] & 0x10000) != 0)
+        // Header byte 0 is the command, byte 2 bit 0 "stop processing further commands". Byte
+        // 3 "fail if GSP is busy": nothing is ever busy, every command ends before the reply.
+        const uint32_t id = entry[0] & 0xFF;
+        if ((id != 1 && id != 5) || (entry[0] & 0x10000) != 0)
           hle_stop("TriggerCmdReqQueue GX command 0x%08x", unsigned(entry[0]));
         queue[0] = uint8_t((index + 1) % kQueueEntries);
         queue[1] = uint8_t(queue[1] - 1);
-        gx_flush_cache_regions(entry);
+        if (id == 1)
+          gx_process_command_list(entry);
+        else
+          gx_flush_cache_regions(entry);
       }
       cmd[0] = ipc_header(0xC, 1, 0);
       cmd[1] = 0;               // result
