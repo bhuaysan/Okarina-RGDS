@@ -46,15 +46,20 @@ void svc_wait_synchronization_n(GuestCpu* cpu) {
   if (timeout != ~uint64_t(0)) hle_stop("WaitSynchronizationN with a timeout of %lld ns", (long long)timeout);
   if (wait_all != 0) hle_stop("WaitSynchronizationN for all of %u handles", unsigned(count));
   if (count == 0 || count > kMaxWait) hle_stop("WaitSynchronizationN on %u handles", unsigned(count));
-  if (!guest_range_ok(list, count * 4)) {
-    cpu->r[0] = kResultInvalidHandle;   // the exact code is unknown; bit 31 is what the game tests
-    return;
-  }
+  // docs/reference/SVC - 3dbrew.html lists 0xE0E01BF5 "an invalid address was used", but no
+  // saved page says WaitSynchronizationN returns it for its handle list: stop, do not guess
+  // (review 037 N2).
+  if (!guest_range_ok(list, count * 4))
+    hle_stop("WaitSynchronizationN handle list 0x%08x (%u handles) outside guest memory", unsigned(list),
+             unsigned(count));
   KObject* objects[kMaxWait];
   for (uint32_t i = 0; i < count; ++i) {
     uint32_t handle;
     memcpy(&handle, reinterpret_cast<const void*>(list + i * 4), 4);   // may be unaligned
-    objects[i] = handle_get_any(handle);
+    // 0xFFFF8000 names the calling thread (docs/reference/SVC - 3dbrew.html, "Handle to the
+    // active thread"; Multi-threading - 3dbrew.html, "a handle alias for the currently active
+    // thread"). Review 037 N3.
+    objects[i] = handle == kHandleCurrentThread ? thread_current() : handle_get_any(handle);
     if (objects[i] == nullptr) {
       cpu->r[0] = kResultInvalidHandle;
       return;

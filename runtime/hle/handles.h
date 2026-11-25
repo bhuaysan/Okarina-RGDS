@@ -10,7 +10,7 @@ enum class ObjKind : uint8_t { arbiter, event, mutex, thread, session, memory_bl
 // the object is deleted when its last handle is closed.
 struct KObject {
   ObjKind kind;
-  uint32_t refs = 0;   // open handles plus threads waiting on it
+  uint32_t refs = 0;   // open handles, threads waiting on it, and a thread its own until it exits
   uint32_t a = 0;      // meaning depends on kind; unused by arbiters
   uint32_t b = 0;
   void* p = nullptr;
@@ -32,5 +32,6 @@ KObject* handle_get(uint32_t handle, ObjKind kind);   // nullptr unless open AND
 void object_retain(KObject* object);                  // +1 reference: keeps it alive, e.g. while a thread waits on it
 void object_release(KObject* object);                 // -1; deletes the object at zero
 bool handle_close(uint32_t handle);                   // false if the handle is not open
+uint32_t handle_count(const KObject* object);         // how many open handles name it
 
 #endif  // RUNTIME_HLE_HANDLES_H

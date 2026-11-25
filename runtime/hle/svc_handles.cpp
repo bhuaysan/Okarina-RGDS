@@ -9,7 +9,17 @@ void svc_create_address_arbiter(GuestCpu* cpu) {
 }
 
 // svc 0x23 CloseHandle. In: r0 handle. Out: r0 result.
+// "Using CloseHandle() with a KThread handle will terminate the specified thread only if the
+// reference count reaches 0" (docs/reference/Multi-threading - 3dbrew.html, Threads). Ending
+// a thread from outside is not implemented, so closing the last handle of a CreateThread
+// thread that has not exited stops (review 037 N6). The main thread is exempt: the game was
+// never given a handle to it, only duplicates of 0xFFFF8000, and closing those must not end
+// it (tests/guest/t_duplicate.c); no saved page says what else holds it.
 void svc_close_handle(GuestCpu* cpu) {
+  KObject* object = handle_get_any(cpu->r[0]);
+  if (object != nullptr && object->kind == ObjKind::thread && thread_created_and_running(object) &&
+      handle_count(object) == 1)
+    hle_stop("CloseHandle of the last handle of a thread that has not exited");
   cpu->r[0] = handle_close(cpu->r[0]) ? kResultSuccess : kResultInvalidHandle;
 }
 

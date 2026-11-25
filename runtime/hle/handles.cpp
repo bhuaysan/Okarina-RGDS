@@ -70,3 +70,9 @@ bool handle_close(uint32_t handle) {
   object_release(object);
   return true;
 }
+
+uint32_t handle_count(const KObject* object) {
+  uint32_t n = 0;
+  for (const Entry& e : kTable) n += e.handle != 0 && e.object == object;
+  return n;
+}

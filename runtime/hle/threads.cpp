@@ -38,7 +38,19 @@ struct GuestThread {
   uint32_t wait_count;
   uint32_t woken_by;     // index into wait, set by the thread that woke it
   uint32_t entry, stack_top, arg;
+  pthread_t host;        // not for the main thread (slot 0), which is not ours to join
+  void* sigstack;        // its signal stack (malloc); freed only after the host thread is joined
 };
+
+// Host threads that have run ExitThread but may still be on their way out of pthread_exit,
+// and so may still have their signal stack installed. The next CreateThread joins them and
+// frees the stacks (review 037 N5). At most every slot but the main thread's is here.
+struct Exited {
+  pthread_t host;
+  void* sigstack;
+};
+Exited g_exited[kMaxThreads];
+uint32_t g_exited_count = 0;
 
 pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;   // protects everything below
 pthread_cond_t g_turn;                                // CLOCK_MONOTONIC, set in threads_init()
@@ -119,6 +131,7 @@ void* thread_start(void* raw) {
   ss.ss_sp = malloc(kSignalStack);
   ss.ss_size = kSignalStack;
   if (ss.ss_sp == nullptr || sigaltstack(&ss, nullptr) != 0) hle_stop("CreateThread: no signal stack");
+  t->sigstack = ss.ss_sp;
   g_cpu.guest_tls = kTlsBase + t->slot * kTlsSize;
   pthread_mutex_lock(&g_lock);
   wait_for_turn(t);
@@ -132,6 +145,11 @@ KObject* thread_current() {
   return g_owner->object;
 }
 
+bool thread_created_and_running(const KObject* thread) {
+  const GuestThread* t = static_cast<const GuestThread*>(thread->p);   // null once it exited
+  return t != nullptr && t->slot != 0;
+}
+
 void threads_init() {
   pthread_condattr_t attr;
   pthread_condattr_init(&attr);
@@ -141,9 +159,9 @@ void threads_init() {
   t->object = object_new(ObjKind::thread);
   t->object->p = t;
   t->priority = kMainPriority;
-  // One handle that is never closed: it keeps the object's refcount above zero, so the
-  // object survives when the game closes every handle it was given.
-  handle_open(t->object);
+  // A running thread holds one reference to its own object, dropped by ExitThread: the
+  // object lives while the thread runs or a handle to it is open (review 037 N5/N6).
+  object_retain(t->object);
   g_threads[0] = t;
   g_owner = t;
 }
@@ -203,6 +221,18 @@ void svc_create_thread(GuestCpu* cpu) {
   if (!guest_range_ok(entry, 4) || stack_top < 8 || !guest_range_ok(stack_top - 8, 8))
     hle_stop("CreateThread entry 0x%08x stack 0x%08x outside guest memory", unsigned(entry),
              unsigned(stack_top));
+  // Join the host threads that have exited since the last call, then free their signal
+  // stacks: only now is no host thread left that could still be running on one.
+  pthread_mutex_lock(&g_lock);
+  Exited exited[kMaxThreads];
+  const uint32_t exited_count = g_exited_count;
+  memcpy(exited, g_exited, sizeof(Exited) * exited_count);
+  g_exited_count = 0;
+  pthread_mutex_unlock(&g_lock);
+  for (uint32_t i = 0; i < exited_count; ++i) {
+    if (pthread_join(exited[i].host, nullptr) != 0) hle_stop("CreateThread: cannot join an exited thread");
+    free(exited[i].sigstack);
+  }
   uint32_t slot = 1;
   while (slot < kMaxThreads && g_threads[slot] != nullptr) ++slot;
   if (slot == kMaxThreads) hle_stop("CreateThread: all %u thread-local blocks are in use", unsigned(kMaxThreads));
@@ -216,14 +246,11 @@ void svc_create_thread(GuestCpu* cpu) {
   t->entry = entry;
   t->stack_top = stack_top;
   t->arg = arg;
-  handle_open(t->object);   // never closed, as for the main thread
-  pthread_attr_t attr;
-  pthread_attr_init(&attr);
-  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-  pthread_t host;
+  object_retain(t->object);   // the running thread's own reference, as for the main thread
   pthread_mutex_lock(&g_lock);
   g_threads[slot] = t;
-  if (pthread_create(&host, &attr, thread_start, t) != 0) hle_stop("CreateThread: no host thread");
+  // Joinable: CreateThread joins it after it has exited, before its signal stack is freed.
+  if (pthread_create(&t->host, nullptr, thread_start, t) != 0) hle_stop("CreateThread: no host thread");
   make_ready(t);   // it runs when the caller next gives up the lock: threads_preempt() or a wait
   pthread_mutex_unlock(&g_lock);
   cpu->r[1] = handle_open(t->object);
@@ -231,14 +258,18 @@ void svc_create_thread(GuestCpu* cpu) {
 }
 
 // svc 0x09 ExitThread. No arguments; does not return. The thread's object becomes signalled,
-// which wakes whoever waits for the thread to end.
+// which wakes whoever waits for the thread to end. The thread drops its own reference: the
+// object goes with the last handle (or at once, if none is open). Its host thread and signal
+// stack are reclaimed by the next CreateThread.
 void svc_exit_thread(GuestCpu*) {
   pthread_mutex_lock(&g_lock);
   GuestThread* me = g_owner;
   g_threads[me->slot] = nullptr;
   me->object->b = 1;
-  me->object->p = nullptr;
+  me->object->p = nullptr;   // KObject::p of a thread is null once it has exited
   wake_waiters(me->object);
+  object_release(me->object);
+  if (me->slot != 0) g_exited[g_exited_count++] = Exited{me->host, me->sigstack};
   hand_over();
   pthread_mutex_unlock(&g_lock);
   delete me;
@@ -246,7 +277,8 @@ void svc_exit_thread(GuestCpu*) {
 }
 
 // svc 0x0A SleepThread. In: r0 nanoseconds low, r1 high (signed). Out: nothing.
-// 0 or less only gives the lock to a ready thread of the same or higher priority.
+// 0 or less only gives the lock to a ready thread of the same or higher priority. That
+// meaning is from memory, not from docs/reference/ (docs/assumptions.md A41).
 void svc_sleep_thread(GuestCpu* cpu) {
   const int64_t ns = int64_t((uint64_t(cpu->r[1]) << 32) | cpu->r[0]);
   pthread_mutex_lock(&g_lock);
