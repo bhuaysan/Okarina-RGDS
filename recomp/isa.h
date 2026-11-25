@@ -3,8 +3,10 @@
 // and docs/recompiler.md carries the status table.
 //
 // A word this build does not implement is REFUSED BY NAME: `unsupported` is a real form we
-// do not implement, `unallocated` is an encoding the ARM ARM leaves UNDEFINED. A decoder
-// that quietly treats an unknown word as plausible poisons every block downstream of it.
+// do not implement, `unallocated` is a word no architectural form assigns — UNDEFINED, or a bit
+// the encoding diagram fixes that is set (UNPREDICTABLE, ARM ARM A5.1.2), and the reason says
+// which. A decoder that quietly treats an unknown word as plausible poisons every block
+// downstream of it.
 #ifndef RECOMP_ISA_H
 #define RECOMP_ISA_H
 

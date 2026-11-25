@@ -86,10 +86,10 @@ DDI 0406C; a row changes when a form *and* its fixtures (`recomp/decode_test.cpp
 | Thumb-1 other A6.2.4 ALU rows; `LDRH`/`STRH`/`LDRSB`/`LDRSH`; SP-relative; load address; add-SP; `LDMIA`/`STMIA`; `SVC`; ARMv7 hints/`IT`/`CBZ` | absent | A6.2.4–A6.2.13 |
 | Thumb-2: every 32-bit encoding, incl. `BL`/`BLX` suffix, `B.W` | refused by name | A6.1 |
 | VFPv2 single `VADD`/`VSUB`/`VMUL`/`VDIV`, `VMOV` (register), `VCMP`/`VCMPE` in both encodings and both `E` values | done | A7.5 Table A7-16, A8.8.304 |
-| `VMOV` (immediate): VFPv3/ARMv7 only, decoded anyway | done | A7.5, A2.7.5 |
-| VFPv2 `VLDR`/`VSTR`, single register, `sz` = 0 (`bit 24 = 1`, `W` = 0); `VMRS`/`VMSR` with `bits[3:0] = 0000` | done | A7.6 Table A7-19, A8.8.349 |
-| VFPv2 `VMLA`/`VNMLS`/`VFMA`/`VFNSM`, `VNMUL`, unary, `VMOV` core ↔ single, 64-bit `VMOV` core ↔ doubleword | refused by name | A7.5, A7.9 |
-| VFPv2 `VLDM`/`VSTM`/`VPUSH`/`VPOP` (`bit 24 = 0, bit 23 = 1`, or `bit 24 = 1` with `W = 1`); `SVC`; the rows A7.6 Table A7-19 leaves UNDEFINED; the reserved-field words | refused by name | A7.6 Table A7-19, A5.6 |
+| `VMOV` (immediate): VFPv3/ARMv7 only, decoded anyway | done | A7.5, A8.8.340, A2.7.5 |
+| VFPv2 `VLDR`/`VSTR`, single register, `sz` = 0 (`bit 24 = 1`, `W` = 0); `VMRS`/`VMSR` with `bits[7:5] = 000` and `bits[3:0] = 0000` | done | A7.6 Table A7-19, A8.8.349, B9.3.21 |
+| VFPv2 `VMLA`/`VNMLS`/`VFMA`/`VFNSM`, `VNMUL`, unary, `VMOV` core ↔ single, 64-bit `VMOV` core ↔ doubleword | refused by name | A7.5, A8.8.344, A7.9 |
+| VFPv2 `VLDM`/`VSTM`/`VPUSH`/`VPOP` (`bit 24 = 0, bit 23 = 1`, or `bit 24 = 1` with `W = 1`); `SVC`; the rows A7.6 Table A7-19 leaves UNDEFINED; the words whose fixed `(0)` bits are set | refused by name | A7.6 Table A7-19, A5.6, A5.1.2 |
 | VFPv2 double precision (`sz` = 1); NEON | refused by name | A7.5, cp11, A5.7 |
 
 The `absent` rows are known gaps, and the decoder says so per word. Over the decoded
@@ -117,9 +117,18 @@ name rather than decoded as `VLDR` with a pre-decrement this slice does not mode
 with bit 23 = 0 is the 64-bit core transfer (A7.9) at `0010x` and UNDEFINED otherwise. `sz`
 (bit 8) separates single from double, and double stays refused. On a compare, A8.8.304 makes
 **`E` (bit 7) a free field** — 0 is `VCMP`, 1 is `VCMPE` — so it is decoded, not required; the
-fixed bit in the `#0.0` row is bit 5, and `bits[3:0]` must be zero. On a transfer, A8.8.349
-fixes `bits[3:0] = 0000` and `bits[19:16]` names the system register of B1-24 (0 = `FPSID`,
-1 = `FPSCR`, 6/7 = `MVFR1`/`MVFR0`, 8 = `FPEXC`), which is recorded rather than pinned to 1.
+fixed bit in the `#0.0` row is bit 5, and `bits[3:0]` must be zero. On a transfer, A8.8.349 and
+A8.8.350 fix `bits[7:5] = 000` and `bits[3:0] = 0000`; Table A7-22 has no bit-7 column, and bit 7
+is `N`, the last bit of the single register number, on the core ↔ single row next to it
+(A8.8.344, `n = UInt(Vn:N)`) — so the same bit is a register there and a fault here, and a
+decoder that fixes it globally is wrong in one of the two. `bits[19:16]` names the system
+register that B9.3.21 encodes (0 = `FPSID`, 1 = `FPSCR`, 6/7 = `MVFR1`/`MVFR0`, 8 = `FPEXC`;
+001x/010x UNPREDICTABLE), which is recorded rather than pinned to 1.
+
+The name of a refusal carries a category. A bit the encoding diagram marks `(0)` is
+**UNPREDICTABLE** when it is set (A5.1.2), not UNDEFINED, and only a word no row of the table
+matches is UNDEFINED (A7.8). The messages say which, and the fixtures annotate which, because
+"refused" without the category is what let three of these be described as the other one.
 
 `set_flags` is `SetFlags::unset | yes | no`, and `unset` is a decode failure, not a synonym for
 `no`: A6.2.1–A6.2.4 have no S bit, so every opcode in those four forms writes NZCV (`MOVS`

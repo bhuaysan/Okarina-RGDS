@@ -51,12 +51,12 @@ const Fixture kFixtures[] = {
      .form = VForm::load_store, .mnemonic = "VLDR", .vd = 3, .rn = 2, .offset = 8, .load = true},
     {.word = 0xED420A01, .asm_text = "vstr s1, [r2, #-4]", .arm_arm = "A7.6 Table A7-19 1xx00",
      .form = VForm::load_store, .mnemonic = "VSTR", .vd = 1, .rn = 2, .offset = 4, .add = false},
-    // A8.8.349: bits[3:0] = 0000; bits[19:16] is the system register of Table B1-24.
+    // A8.8.349: bits[7:5] and bits[3:0] = 0000; bits[19:16] is the system register of B9.3.21.
     {.word = 0xEEF10A10, .asm_text = "vmrs r0, fpscr", .arm_arm = "A8.8.349",
      .form = VForm::core_transfer, .mnemonic = "VMRS", .sysreg = 1, .load = true},
     {.word = 0xEEE13A10, .asm_text = "vmsr fpscr, r3", .arm_arm = "A8.8.349",
      .form = VForm::core_transfer, .mnemonic = "VMSR", .rt = 3, .sysreg = 1},
-    {.word = 0xEEF80A10, .asm_text = "vmrs r0, fpexc", .arm_arm = "A8.8.349 / B1-24 (0b1000)",
+    {.word = 0xEEF80A10, .asm_text = "vmrs r0, fpexc", .arm_arm = "A8.8.349 / B9.3.21 (0b1000)",
      .form = VForm::core_transfer, .mnemonic = "VMRS", .sysreg = 8, .load = true},
     // Refusals: named real forms, plus words no A7 table assigns.
     {.word = 0xEE310B02, .asm_text = "vadd.f64 d0, d1, d2", .arm_arm = "A7.5, sz = 1",
@@ -84,16 +84,30 @@ const Fixture kFixtures[] = {
      .status = Status::unsupported, .reason = "SVC"},
     {.word = 0xF2220844, .asm_text = "vadd.i32 q0, q1, q2", .arm_arm = "A5.7 advanced SIMD",
      .status = Status::unsupported, .reason = "NEON", .cond = 0xf},
-    {.word = 0xEEB00A20, .asm_text = "(no A7.5 row: VMOV class, bits[7:5] = 001)",
-     .arm_arm = "A7.5, UNDEFINED", .status = Status::unallocated, .reason = "bits[7:5]"},
+    {.word = 0xEEB00A20, .asm_text = "(no A8.8.340 row: VMOV immediate, bits[7:5] = 001)",
+     .arm_arm = "A8.8.340 (0) bit, UNPREDICTABLE (A5.1.2)", .status = Status::unallocated,
+     .reason = "bits[7:5]"},
     {.word = 0xEEB50A60, .asm_text = "(no A8.8.304 row: VCMP #0.0 with bit 5 set)",
-     .arm_arm = "A8.8.304, UNDEFINED", .status = Status::unallocated, .reason = "bits[5]"},
+     .arm_arm = "A8.8.304 (0) bit 5, UNPREDICTABLE (A5.1.2)", .status = Status::unallocated,
+     .reason = "bits[5]"},
     {.word = 0xEEB50A41, .asm_text = "(no A8.8.304 row: VCMP #0.0 with imm4 = 0001)",
-     .arm_arm = "A8.8.304, UNDEFINED", .status = Status::unallocated, .reason = "imm4"},
+     .arm_arm = "A8.8.304 (0) imm4, UNPREDICTABLE (A5.1.2)", .status = Status::unallocated,
+     .reason = "imm4"},
     {.word = 0xEEF10A11, .asm_text = "(no A8.8.349 row: VMRS with bits[3:0] = 0001)",
-     .arm_arm = "A8.8.349, UNDEFINED", .status = Status::unallocated, .reason = "bits[3:0]"},
-    {.word = 0xEEB00A80, .asm_text = "(no A7.5 row: VMOV immediate with bit 7 set)",
-     .arm_arm = "A7.5, UNDEFINED", .status = Status::unallocated, .reason = "bits[7:5]"},
+     .arm_arm = "A8.8.349 (0) bits[3:0], UNPREDICTABLE (A5.1.2)", .status = Status::unallocated,
+     .reason = "bits[3:0]"},
+    {.word = 0xEEB00A80, .asm_text = "(no A8.8.340 row: VMOV immediate with bit 7 set)",
+     .arm_arm = "A8.8.340 (0) bit 7, UNPREDICTABLE (A5.1.2)", .status = Status::unallocated,
+     .reason = "bits[7:5]"},
+    // Bit 7 is not a column of A7.8's Table A7-22; each row owns it. It is N on the core <-> single
+    // row — the last bit of the single register number, A8.8.344's `n = UInt(Vn:N)` — and a fixed
+    // (0) on the system row (A8.8.349), so the same bit is a register in one row and a fault in the
+    // other. The pair below is that pair: one word refused for the bit, one refused for its row.
+    {.word = 0xEEF10A90, .asm_text = "(no A8.8.349 row: VMRS with bit 7 set)",
+     .arm_arm = "A8.8.349 (0) bit 7, UNPREDICTABLE (A5.1.2)", .status = Status::unallocated,
+     .reason = "bit 7"},
+    {.word = 0xEE000A90, .asm_text = "vmov s1, r0", .arm_arm = "A8.8.344, N is bit 7",
+     .status = Status::unsupported, .reason = "ARM core and single"},
 };
 const char* const kFormName[] = {"none",    "data_proc", "move_imm", "move_reg",
                                  "compare", "load_store", "core_transfer"};

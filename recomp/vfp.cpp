@@ -81,18 +81,29 @@ Status decode(uint32_t word, VDecoded* out) {
     return out->status;
   }
   if (word & (1u << 4)) {  // bits[27:24] = 1110 with bit 4: a register transfer (A7.8)
-    // A7.8/Table A7-22 fixes bits[6:5] = 00; bit 7 is the s-register's high bit.
+    // Table A7-22 keys this space on L, C (bit 8), A (bits[23:21]) and B (bits[6:5]) — bit 7 is
+    // not one of its columns, because each row owns it: on the cp10 core-transfer row it is N, the
+    // last bit of the single register number (A8.8.344, n = UInt(Vn:N)), and on the cp10 system
+    // row it is a fixed (0) (A8.8.349, A8.8.350), so it is checked only where its row fixes it.
     if ((word >> 5) & 3u)
       return refuse(out, Status::unallocated,
-                    "A7.8 transfer space: bits[6:5] must be 00, so no VFP form assigns this");
+                    "A7.8 transfer space: bits[6:5] are (0) on the cp10 rows (A8.8.344, "
+                    "A8.8.349) and select NEON's scalar rows on cp11 (Table A7-22), so a set "
+                    "bit is UNPREDICTABLE (A5.1.2) or NEON, not VFPv2");
     if (sz)  // cp11: the 64-bit transfer
       return refuse(out, Status::unsupported, "64-bit VMRS/VMSR (sz = 1): VFPv2 has it");
     if (((word >> 21) & 7u) == 7u) {  // bits[23:21] = 111: Table A7-22, L (20) picks the way
-      // A8.8.349 fixes bits[3:0] = 0000; bits[19:16] is the system register, whose map is
-      // B1-24 (0 = FPSID, 1 = FPSCR, 6/7 = MVFR1/0, 8 = FPEXC), so it is recorded, not checked.
+      // A8.8.349/A8.8.350 fix bits[7:5] = 000 and bits[3:0] = 0000; bits[19:16] is the system
+      // register, whose encodings B9.3.21 gives (0 = FPSID, 1 = FPSCR, 6/7 = MVFR1/0, 8 = FPEXC,
+      // 001x/010x UNPREDICTABLE), so it is recorded, not pinned to 1.
+      if (word & (1u << 7))
+        return refuse(out, Status::unallocated,
+                      "A8.8.349/A8.8.350 VMRS/VMSR: bit 7 is (0), so a set bit is "
+                      "UNPREDICTABLE (A5.1.2)");
       if (word & 0xfu)
         return refuse(out, Status::unallocated,
-                      "A8.8.349 VMRS/VMSR: bits[3:0] must be 0000, so no VFP form assigns this");
+                      "A8.8.349/A8.8.350 VMRS/VMSR: bits[3:0] are (0), so a set bit is "
+                      "UNPREDICTABLE (A5.1.2)");
       out->form = VForm::core_transfer;
       out->load = ((word >> 20) & 1u) != 0;
       out->mnemonic = out->load ? "VMRS" : "VMSR";
@@ -101,7 +112,9 @@ Status decode(uint32_t word, VDecoded* out) {
       return out->status;
     }
     if (((word >> 21) & 7u) == 0u)  // MRC/MCR against cp10: A7.8's core <-> single moves
-      return refuse(out, Status::unsupported, "VMOV between ARM core and single (MRC/MCR, A7.8)");
+      return refuse(out, Status::unsupported,
+                    "VMOV between ARM core and single (MRC/MCR, A8.8.344): bit 7 is its N field, "
+                    "so a set bit names a register, not a fault");
     return refuse(out, Status::unsupported, "coprocessor register transfer with no VFPv2 form (A7.8)");
   }
   if (sz) return refuse(out, Status::unsupported, "double-precision VFP data-processing (sz = 1)");
@@ -124,7 +137,9 @@ Status decode(uint32_t word, VDecoded* out) {
   const uint32_t vn_field = (word >> 16) & 0xfu;
   if (!opc3) {  // bits[7:6] = 00: VMOV (immediate), which needs bits[7:5] = 000
     if ((word >> 5) & 7u)
-      return refuse(out, Status::unallocated, "A7.5 VMOV immediate needs bits[7:5] = 000");
+      return refuse(out, Status::unallocated,
+                    "A8.8.340 VMOV (immediate): bits[7:5] are (0), so a set bit is "
+                    "UNPREDICTABLE (A5.1.2)");
     out->form = VForm::move_imm;
     out->mnemonic = "VMOV";
     out->vd = single(word, 12, 22);
@@ -146,10 +161,12 @@ Status decode(uint32_t word, VDecoded* out) {
     if (vn_field == 5) {
       if (word & (1u << 5))
         return refuse(out, Status::unallocated,
-                      "A8.8.304 VCMP against #0.0: bits[5] and [3:0] are 0000, so no VFP form "
-                      "assigns this");
+                      "A8.8.304 VCMP against #0.0: bits[5] and bits[3:0] are (0), so a set bit "
+                      "is UNPREDICTABLE (A5.1.2)");
       if (word & 0xfu)
-        return refuse(out, Status::unallocated, "A8.8.304 VCMP against #0.0: imm4 must be 0000");
+        return refuse(out, Status::unallocated,
+                      "A8.8.304 VCMP against #0.0: imm4 (bits[3:0]) is (0), so a set bit is "
+                      "UNPREDICTABLE (A5.1.2)");
     }
     out->form = VForm::compare;
     out->mnemonic = "VCMP";

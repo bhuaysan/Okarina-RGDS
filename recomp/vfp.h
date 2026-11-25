@@ -37,7 +37,7 @@ struct VDecoded {
   uint8_t vd = 0, vn = 0, vm = 0;
   uint8_t rn = 0;       // load_store: the ARM base register
   uint8_t rt = 0;       // core_transfer: the ARM core register
-  uint8_t sysreg = 0;   // core_transfer: bits[19:16]; 1 = FPSCR, 0 = FPSID, 8 = FPEXC (B1-24)
+  uint8_t sysreg = 0;   // core_transfer: bits[19:16]; 1 = FPSCR, 0 = FPSID, 8 = FPEXC (B9.3.21)
   uint32_t imm = 0;     // move_imm: the expanded constant, not the imm8 field
   uint32_t offset = 0;  // load_store: imm8 * 4; the sign is `add`
   bool exact = false;         // compare: VCMPE (signals on a NaN compare), bit 7

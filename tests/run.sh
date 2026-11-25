@@ -413,10 +413,28 @@ printf '%s\n' "$LAST_OUT" | grep -qE '^unallocated ec000a00 .*no row' &&
 # a real instruction and must still decode; the row's fixed bit is bit 5.
 printf '%s\n' "$LAST_OUT" | grep -qE '^ok +eeb50a40 .*compare +VCMP' &&
   echo "ok:   a compare with zero and E = 0 is VCMP, and decodes" || { echo "FAIL: the quiet compare with zero was refused"; fail=1; }
-printf '%s\n' "$LAST_OUT" | grep -qE '^unallocated eeb50a60 .*bits\[5\]' &&
-  echo "ok:   a compare with zero and E = 0 and bit 5 set is refused" || { echo "FAIL: an unallocated compare-with-zero word was accepted"; fail=1; }
-printf '%s\n' "$LAST_OUT" | grep -qE '^unallocated eef10a11 .*bits\[3:0\]' &&
-  echo "ok:   a system-register transfer with bits[3:0] != 0 is refused" || { echo "FAIL: a VMRS with non-zero low bits was accepted"; fail=1; }
+# A bit the encoding diagram marks (0) is UNPREDICTABLE when set, not UNDEFINED (A5.1.2). The two
+# are different categories and the whole point of naming a refusal is which one it is, so each of
+# the three instruction pages with a (0) bit is asserted on the word it refuses *and* on the word
+# its message must not use. One row per page: A8.8.340 VMOV (immediate) bits[7:5], A8.8.304 VCMP
+# against #0.0, A8.8.349 VMRS/VMSR bits[3:0].
+for row in eeb00a20 eeb50a60 eef10a11; do
+  line=$(printf '%s\n' "$LAST_OUT" | grep -E "^unallocated $row ")
+  case "$line" in
+    *UNPREDICTABLE*) echo "ok:   $row is refused as UNPREDICTABLE, with A5.1.2 named" ;;
+    *) echo "FAIL: $row is refused without naming the category a (0) bit gives"; fail=1 ;;
+  esac
+  case "$line" in
+    *UNDEFINED*) echo "FAIL: $row calls a set (0) bit UNDEFINED - that is a different category"; fail=1 ;;
+  esac
+done
+# Bit 7 of the A7.8 transfer space is not a fixed bit: A8.8.344 makes it N, the last bit of the
+# single register number, and only A8.8.349 fixes it. Both directions, or one reading silently
+# replaces the other - a global bit-7 check would pass the first word and refuse the second.
+printf '%s\n' "$LAST_OUT" | grep -qE '^unallocated eef10a90 .*bit 7 is [(]0[)].*UNPREDICTABLE' &&
+  echo "ok:   a system-register transfer with bit 7 set is refused for that bit" || { echo "FAIL: bit 7 set on the VMRS row was accepted"; fail=1; }
+printf '%s\n' "$LAST_OUT" | grep -qE '^unsupported ee000a90 .*ARM core and single' &&
+  echo "ok:   a core-to-single move with bit 7 set is refused as its own form, not for the bit" || { echo "FAIL: bit 7 was read as fixed on the core-to-single row"; fail=1; }
 
 # The differential harness (recomp/diff_test.cpp) against `qemu-arm -cpu arm11mpcore`. Exit 0
 # alone proves neither that it compared anything nor that it could report a mismatch.
