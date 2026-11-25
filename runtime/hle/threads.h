@@ -34,4 +34,12 @@ bool threads_release_mutex(KObject* mutex);
 // exactly one, the highest-priority waiter, and is reset by that).
 void threads_signal(KObject* event);
 
+// Block the calling thread on an address of an address arbiter until
+// threads_arbitrate_signal() names the same arbiter and address (svc_handles.cpp).
+void threads_arbitrate_wait(KObject* arbiter, uint32_t address);
+
+// Wake up to count of the threads that wait on that arbiter and address, the highest priority
+// first; a negative count wakes all of them.
+void threads_arbitrate_signal(KObject* arbiter, uint32_t address, int32_t count);
+
 #endif  // RUNTIME_HLE_THREADS_H

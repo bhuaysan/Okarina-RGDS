@@ -1,3 +1,5 @@
+#include <string.h>
+
 #include "handles.h"
 #include "svc_handlers.h"
 #include "threads.h"
@@ -8,19 +10,38 @@ void svc_create_address_arbiter(GuestCpu* cpu) {
   cpu->r[0] = kResultSuccess;
 }
 
-// svc 0x22 ArbitrateAddress. In: r0 arbiter handle, r1 address, r2 type, r3 value, r4/r5
-// timeout. Out: r0 result. Only type 0 SIGNAL: it "will resume up to value of the threads
-// waiting on addr" (docs/reference/Multi-threading - 3dbrew.html, ArbitrateAddress). The
-// waiting types stop, so no thread ever waits on an address and a signal wakes nobody.
+// svc 0x22 ArbitrateAddress. In: r0 arbiter handle, r1 address, r2 type, r3 value (s32), r4/r5
+// timeout. Out: r0 result. docs/reference/Multi-threading - 3dbrew.html, ArbitrateAddress:
+// SIGNAL (0) "will resume up to value of the threads waiting on addr using an arbiter,
+// starting with the highest-priority threads. If value is negative, all of these threads are
+// released"; WAIT_IF_LESS_THAN (1) puts the thread "to sleep if that word is smaller than
+// value" until a SIGNAL of the address; DECREMENT_AND_WAIT_IF_LESS_THAN (2) "will furthermore
+// decrement the memory value before the comparison". The waiters belong to the arbiter
+// (docs/reference/KAddressArbiter - 3dbrew.html: its first and last KThread; KThread -
+// 3dbrew.html: "Arbitration address"). The types with a timeout (3, 4) stop. A wait answers 0
+// whether it slept or not, and the word is compared as an s32: ledger A49.
 void svc_arbitrate_address(GuestCpu* cpu) {
-  if (handle_get(cpu->r[0], ObjKind::arbiter) == nullptr) {
+  KObject* arbiter = handle_get(cpu->r[0], ObjKind::arbiter);
+  if (arbiter == nullptr) {
     cpu->r[0] = kResultInvalidHandle;
     return;
   }
-  if (cpu->r[2] != 0) hle_stop("ArbitrateAddress type %u", unsigned(cpu->r[2]));
+  const uint32_t address = cpu->r[1], type = cpu->r[2];
+  const int32_t value = int32_t(cpu->r[3]);
+  if (type > 2) hle_stop("ArbitrateAddress type %u", unsigned(type));
   // What the kernel returns for an address outside the process is not on a saved page.
-  if (!guest_range_ok(cpu->r[1], 4))
-    hle_stop("ArbitrateAddress address 0x%08x", unsigned(cpu->r[1]));
+  if (!guest_range_ok(address, 4)) hle_stop("ArbitrateAddress address 0x%08x", unsigned(address));
+  if (type == 0) {
+    threads_arbitrate_signal(arbiter, address, value);
+  } else {
+    uint32_t word;
+    memcpy(&word, reinterpret_cast<const void*>(address), 4);   // may be unaligned
+    if (type == 2) {
+      --word;
+      memcpy(reinterpret_cast<void*>(address), &word, 4);
+    }
+    if (int32_t(word) < value) threads_arbitrate_wait(arbiter, address);
+  }
   cpu->r[0] = kResultSuccess;
 }
 

@@ -37,6 +37,8 @@ struct GuestThread {
   KObject* const* wait;  // non-null while blocked in threads_wait_any
   uint32_t wait_count;
   uint32_t woken_by;     // index into wait, set by the thread that woke it
+  KObject* arbiter;      // non-null while blocked in threads_arbitrate_wait
+  uint32_t address;      // the address it waits on there
   uint32_t mutexes;      // how many mutexes it holds
   uint32_t entry, stack_top, arg;
   pthread_t host;        // not for the main thread (slot 0), which is not ours to join
@@ -233,6 +235,32 @@ void threads_signal(KObject* event) {
   pthread_mutex_lock(&g_lock);
   event->b = 1;
   wake_waiters(event);
+  pthread_mutex_unlock(&g_lock);
+}
+
+void threads_arbitrate_wait(KObject* arbiter, uint32_t address) {
+  pthread_mutex_lock(&g_lock);
+  GuestThread* me = g_owner;
+  object_retain(arbiter);   // alive until the wait ends, as for threads_wait_any
+  me->arbiter = arbiter;
+  me->address = address;
+  me->seq = ++g_seq;
+  hand_over();
+  wait_for_turn(me);
+  object_release(arbiter);
+  pthread_mutex_unlock(&g_lock);
+}
+
+void threads_arbitrate_signal(KObject* arbiter, uint32_t address, int32_t count) {
+  pthread_mutex_lock(&g_lock);
+  for (int32_t woken = 0; count < 0 || woken < count; ++woken) {
+    GuestThread* best = nullptr;
+    for (GuestThread* t : g_threads)
+      if (t != nullptr && t->arbiter == arbiter && t->address == address && before(t, best)) best = t;
+    if (best == nullptr) break;
+    best->arbiter = nullptr;
+    make_ready(best);   // threads_preempt() lets it run first if it outranks the caller
+  }
   pthread_mutex_unlock(&g_lock);
 }
 
