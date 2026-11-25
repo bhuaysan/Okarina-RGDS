@@ -1,10 +1,10 @@
 #include "guest_test.h"
 
-// Round 057: GetSystemTick reads a virtual clock (ledger A79). It starts at 0, and every call
-// moves it on by 268 ticks (A80), so two calls never return the same count and a run is the
-// same every time. A SleepThread with no other thread ready moves it on to the wake time:
-// now plus the time asked at 268,111,856 ticks per second, rounded up. SleepThread(0) does not
-// move it.
+// Round 057: GetSystemTick reads a virtual clock (ledger A79). It starts at 0, and every
+// service call moves it on by 268 ticks before its handler runs (A80; review 110), so two calls
+// never return the same count and a run is the same every time. A SleepThread with no other
+// thread ready moves it on to the wake time: its count after its own step plus the time asked
+// at 268,111,856 ticks per second, rounded up. SleepThread(0) adds only its step.
 static uint64_t tick(void) {                           // svc 0x28 GetSystemTick
   struct Regs t = {{0, 0, 0, 0, 0, 0}};
   svc_call(0x28, &t);
@@ -27,10 +27,10 @@ void test_main(void) {
   }
   CHECK(steps_ok == 1);
   CHECK(last == 268u * 1001u);
-  sleep_ns(1000000);                                  // 1 ms = 268111.856 ticks: 268112
-  CHECK(tick() == last + 268112u + 268u);
-  last += 268112u + 268u;
-  sleep_ns(0);                                        // a yield: no time passes
-  CHECK(tick() == last + 268u);
+  sleep_ns(1000000);                                  // its step, then 1 ms = 268112 ticks
+  CHECK(tick() == last + 268u + 268112u + 268u);
+  last += 268u + 268112u + 268u;
+  sleep_ns(0);                                        // a yield: only its step
+  CHECK(tick() == last + 268u + 268u);
   PASS("clock_call");
 }

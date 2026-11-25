@@ -63,7 +63,8 @@ void svc_output_debug_string(GuestCpu* cpu) {
 // the counter runs at the ARM11 clock, 268,111,856 Hz on an original 3DS
 // (docs/reference/Hardware - 3dbrew.html, ARM11 and "svcGetSystemTick uses a tick counter
 // running at 268MHz"). The count is virtual, not host time, so that runs are the same
-// (ledger A79): it starts at 0 and every call adds a fixed step (A80); threads.cpp keeps it.
+// (ledger A79): it starts at 0 and every service call adds a fixed step (A80), this one's
+// before it is read; threads.cpp keeps it.
 void svc_get_system_tick(GuestCpu* cpu) {
   const uint64_t ticks = threads_system_tick();
   cpu->r[0] = uint32_t(ticks);
@@ -96,6 +97,7 @@ extern "C" void svc_dispatch(GuestCpu* cpu) {
     hle_stop("unimplemented svc 0x%02x %s at site 0x%08x", unsigned(cpu->svc), name,
              unsigned(cpu->svc_site));
   }
+  threads_clock_step();   // every call moves the virtual clock and wakes due sleepers (A80)
   e.handler(cpu);
   threads_preempt();   // a higher-priority thread made ready by this call runs first
 }
