@@ -19,6 +19,15 @@ big=$(git ls-files -z | xargs -0 -r ls -l 2>/dev/null | awk '$5 > 1048576 {print
       | grep -v '^docs/' || true)
 [ -n "$big" ] && die "files over 1 MiB outside docs/: $big"
 
+# 3b. A drop folder for the owner's own dumps must be ignored wholly, not just by
+#     extension: a renamed or extension-less dump would otherwise pass rule 1.
+for d in ROMFILE .roms dumps; do
+  [ -d "$d" ] || continue
+  bad=$(git ls-files "$d" || true)
+  [ -n "$bad" ] && die "files under $d/ are tracked: $bad"
+  git check-ignore -q "$d" || die "$d/ exists next to the repo but is not gitignored"
+done
+
 # 4. No secrets.
 bad=$(git ls-files | grep -Ei '(\.jks|\.keystore|keystore\.properties|^\.env)' || true)
 [ -n "$bad" ] && die "signing material / secrets tracked: $bad"

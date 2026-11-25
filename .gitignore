@@ -1,4 +1,7 @@
 # --- ROMs / disc images / game data (NEVER commit) ---
+# Drop folder for the owner's own dumps; ignore it whole so a renamed or
+# extension-less file cannot slip in on the extension rule alone.
+ROMFILE/
 *.cci
 *.3ds
 *.cia
@@ -61,6 +64,12 @@ screenshots/
 *.keystore
 keystore.properties
 .env
+
+# --- overnight loop local state (evidence, never history) ---
+runs/
+.night-worktrees/
+.night/
+.vibe/STOP
 
 # --- editors / OS ---
 .idea/
