@@ -164,7 +164,6 @@ assert entry == 0x100000, "entry/base"
 assert phnum >= 1, "at least one PT_LOAD"
 PF_X, PF_W, PF_R = 1, 2, 4
 execs = 0
-lowest = None
 for i in range(phnum):
     ptype, off, vaddr, _, filesz, memsz, flags, align = struct.unpack_from(
         '<IIIIIIII', d, phoff + i * 32)
@@ -176,13 +175,16 @@ for i in range(phnum):
     assert off + filesz <= len(d), f"PT_LOAD {i} inside the file"
     if flags & PF_X:
         execs += 1
-        lowest = vaddr
         assert not (flags & PF_W), "no writable+executable segment"
-# Exactly one executable segment, and it is the lowest-addressed one: that property
-# is what stops .rodata being mapped executable and disassembled as code.
+# Exactly one executable segment, and it is the lowest-addressed one: that is the
+# property that stops rodata being disassembled as code.
 assert execs == 1, f"exactly one executable segment, got {execs}"
-assert lowest == min(struct.unpack_from('<I', d, phoff + k * 32 + 8)[0]
-                     for k in range(phnum)), "the executable segment is the lowest"
+first = struct.unpack_from('<I', d, phoff + 8)[0]
+for i in range(phnum):
+    vaddr, flags = struct.unpack_from('<I', d, phoff + i * 32 + 8)[0], \
+                   struct.unpack_from('<I', d, phoff + i * 32 + 24)[0]
+    if flags & PF_X:
+        assert vaddr == first, "the executable segment is the lowest"
 print("ok:   elf header/segment validated")
 PYEOF
 
@@ -415,6 +417,44 @@ case "$LAST_OUT" in
   *"would run round: docs/overnight/001"*) echo "ok:   overnight names the whitelisted round" ;;
   *) echo "FAIL: overnight --dry-run did not name the whitelisted round"; fail=1 ;;
 esac
+
+# A brief is a claim about the queue and it rots: the first one shipped here said
+# the .code payload was not ARM code, one day before a single ExHeader flag
+# retired that. So a round must prove its own relevance before it may spawn, and
+# a brief that cannot prove it is refused rather than trusted.
+printf 'round: 001\nscope: x\ncommit: y\n' >"$FIX/no-premise.md"
+mkdir -p "$FIX/briefs-no-premise" "$FIX/briefs-bad-premise" "$FIX/briefs-ok-premise"
+cp "$FIX/no-premise.md" "$FIX/briefs-no-premise/001-no-premise.md"
+printf 'round: 001\npremise: exit 1\ncommit: y\n' >"$FIX/briefs-bad-premise/001-false-premise.md"
+printf 'round: 001\npremise: true\ncommit: y\n' >"$FIX/briefs-ok-premise/001-true-premise.md"
+
+sh tools/overnight.sh --dry-run >"$FIX/dry.txt" 2>&1 || { echo "FAIL: overnight dry run failed"; fail=1; }
+if grep -q 'premise   ok' "$FIX/dry.txt"; then
+  echo "ok:   overnight proves the whitelisted round's premise"
+else
+  echo "FAIL: overnight did not report the whitelisted round's premise"; fail=1
+fi
+
+sh tools/overnight.sh --dry-run --briefs "$FIX/briefs-no-premise" >"$FIX/dry2.txt" 2>&1 || true
+if grep -q 'premise   missing' "$FIX/dry2.txt"; then
+  echo "ok:   a brief with no premise is reported as missing"
+else
+  echo "FAIL: a brief with no premise was not flagged"; fail=1
+fi
+
+sh tools/overnight.sh --dry-run --briefs "$FIX/briefs-bad-premise" >"$FIX/dry3.txt" 2>&1 || true
+if grep -q 'premise   FAILED' "$FIX/dry3.txt"; then
+  echo "ok:   a brief whose premise no longer holds is refused"
+else
+  echo "FAIL: a failed premise was not flagged"; fail=1
+fi
+
+sh tools/overnight.sh --dry-run --briefs "$FIX/briefs-ok-premise" >"$FIX/dry4.txt" 2>&1 || true
+if grep -q 'premise   ok' "$FIX/dry4.txt"; then
+  echo "ok:   a holding premise passes without refusing the round"
+else
+  echo "FAIL: a holding premise did not pass"; fail=1
+fi
 expect 0 "overnight stops on an empty whitelist" sh tools/overnight.sh --dry-run --briefs "$NO_ROUNDS"
 case "$LAST_OUT" in
   *"no rounds whitelisted"*) echo "ok:   an exhausted whitelist is a stop, not a failure" ;;

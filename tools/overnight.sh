@@ -6,6 +6,7 @@
 # on disk, so a session that starts ten rounds does not carry ten transcripts.
 #
 # Per whitelisted round in docs/overnight/NNN-*.md, in filename order:
+#   0. run the brief's `premise:` — if it no longer holds, refuse before spawning
 #   1. cut a worktree from the task branch
 #   2. spawn a fresh headless session (`vibe -p`) with the brief
 #   3. re-run tools/preflight.sh there — a worker's "done" is not evidence
@@ -109,8 +110,27 @@ for brief in "$BRIEFS"/[0-9][0-9][0-9]-*.md; do
   wtbranch="night/$DATE-$round"
   run="$RUNS/$round"
 
+  # 0. The premise. A brief is a claim about the queue, and claims rot: the
+  # first brief this loop shipped asserted the .code payload was not ARM code,
+  # and one ExHeader flag retired it a day later. A round whose premise no
+  # longer holds is a round that spends tokens on an answered question, so it is
+  # refused before anything is spawned.
+  premise=$(sed -n 's/^premise: //p' "$brief" | head -1)
+  if [ -z "$premise" ]; then
+    premise_state="missing"
+    premise_rc=1
+    premise_out="no \`premise:\` line, so the brief cannot show it is still worth running"
+  else
+    set +e
+    premise_out=$(sh -c "$premise" 2>&1)
+    premise_rc=$?
+    set -e
+    if [ "$premise_rc" -eq 0 ]; then premise_state=ok; else premise_state=FAILED; fi
+  fi
+
   if [ "$DRY" -eq 1 ]; then
     say "would run round: $brief"
+    say "  premise   $premise_state   $premise"
     say "  worktree  $wt   branch $wtbranch   from $BRANCH"
     say "  spawn     vibe -p --workdir $wt --trust --auto-approve --output json"
     say "            --prompt-file $run/worker-prompt.md --output-dir $run/worker"
@@ -120,8 +140,21 @@ for brief in "$BRIEFS"/[0-9][0-9][0-9]-*.md; do
     continue
   fi
 
+  if [ "$premise_rc" -ne 0 ]; then
+    refused=$((refused + 1))
+    premise_note=$(printf '%s' "$premise_out" | head -1)
+    [ -n "$premise_note" ] || premise_note="printed nothing, exit $premise_rc"
+    say "OVERNIGHT: round $round REFUSED — premise $premise_state: \`$premise\` — $premise_note"
+    printf '| %s | refused | premise %s: `%s` — %s |\n' "$round" "$premise_state" \
+      "$premise" "$premise_note" >>"$RUNS/rows.txt"
+    printf -- '- `%s` refused: its `premise:` no longer holds — `%s` gave: %s. Retire the brief, or rewrite the premise to the fact that now makes it worth running.\n' \
+      "$round" "$premise" "$premise_note" >>"$RUNS/needs.txt"
+    continue
+  fi
+
   say "OVERNIGHT: round $round — starting"
   mkdir -p "$run"
+  printf '%s\n' "$premise" >"$run/premise.txt"
   [ -e "$wt" ] && die "worktree $wt already exists; a previous run left it — inspect and remove it"
 
   git worktree add -b "$wtbranch" "$wt" "$BRANCH" >"$run/worktree.log" 2>&1 ||
@@ -265,8 +298,9 @@ fi
     printf 'Nothing refused. Review the accepted rounds against `docs/reviews/README.md`.\n'
   fi
   printf '\n## Not verified by this run\n\n'
-  printf 'The falsifier checked each round against its own brief. It cannot check\n'
-  printf 'that the brief asked for the right thing — that is still a human read.\n'
+  printf 'A round is checked against its own brief by an independent pass, which\n'
+  printf 'cannot check that the brief asked the right question. A refused round was\n'
+  printf 'not checked at all. Both remain a human read.\n'
   printf '\nWorktrees are kept under `.night-worktrees/` for inspection; remove one\n'
   printf 'with `git worktree remove .night-worktrees/<round>` once reviewed.\n'
 } >"$RUNS/handover.md"
