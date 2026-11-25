@@ -1,20 +1,273 @@
-// The main thread as a kernel object: what the game names with the alias
-// kHandleCurrentThread (docs/reference/SVC - 3dbrew.html, reproduced in handles.h) when
-// it asks for a real handle to itself with DuplicateHandle (docs/hle-services.md, 0x27).
-// There is exactly one guest thread until CreateThread exists, so this is the main thread.
+// Guest threads and the guest lock (PLAN.md §4.3, docs/overnight/021-threads.md).
+//
+// Each guest thread is one host thread with its own GuestCpu (g_cpu is thread-local), its own
+// thread-local block and its own signal stack. Exactly one guest thread runs at a time: the
+// one g_owner names. Ownership changes hands only inside a service call - when the owner
+// blocks, sleeps or exits, or when it made a higher-priority thread ready - and it is handed
+// directly to the chosen thread, never left for the host scheduler to decide.
+// Choice: the lowest priority number among the ready threads; within one priority, the one
+// that became ready first (docs/reference/Multi-threading - 3dbrew.html: the scheduler always
+// runs the highest-priority runnable thread and never time-slices).
 #include "threads.h"
 
+#include <errno.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "svc_handlers.h"
+
 namespace {
-KObject* kMainThread = nullptr;
+
+constexpr uint32_t kMaxThreads = kPage / kTlsSize;   // one page of thread-local blocks: 8
+constexpr uint32_t kMainPriority = 0x30;             // Multi-threading: "seems to be 0x30"
+constexpr uint32_t kSignalStack = 64 * 1024;         // as trap.cpp's for the main thread
+// CreateThread with a priority above 0x3F (docs/reference/Multi-threading - 3dbrew.html).
+constexpr uint32_t kResultBadPriority = 0xE0E01BFD;
+
+struct GuestThread {
+  KObject* object;
+  uint32_t slot;         // index of its thread-local block, and into g_threads
+  uint32_t priority;     // lower number = higher priority
+  uint64_t seq;          // when it last became ready or began to wait: first come, first served
+  bool ready;            // wants the lock and is not blocked
+  bool sleeping;         // in SleepThread: wakes by itself
+  KObject* const* wait;  // non-null while blocked in threads_wait_any
+  uint32_t wait_count;
+  uint32_t woken_by;     // index into wait, set by the thread that woke it
+  uint32_t entry, stack_top, arg;
+};
+
+pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;   // protects everything below
+pthread_cond_t g_turn;                                // CLOCK_MONOTONIC, set in threads_init()
+GuestThread* g_threads[kMaxThreads];
+GuestThread* g_owner = nullptr;
+uint64_t g_seq = 0;
+
+bool before(const GuestThread* a, const GuestThread* b) {
+  return b == nullptr || a->priority < b->priority ||
+         (a->priority == b->priority && a->seq < b->seq);
 }
 
+GuestThread* best_ready() {
+  GuestThread* best = nullptr;
+  for (GuestThread* t : g_threads)
+    if (t != nullptr && t->ready && before(t, best)) best = t;
+  return best;
+}
+
+// The owner gives the lock away: to the best ready thread, or to nobody when none is ready.
+void hand_over() {
+  g_owner = best_ready();
+  if (g_owner != nullptr) {
+    g_owner->ready = false;
+  } else {
+    bool sleeper = false;
+    for (GuestThread* t : g_threads) sleeper |= t != nullptr && t->sleeping;
+    // Nothing outside the game signals an object yet, so nobody could ever wake them.
+    if (!sleeper) hle_stop("no guest thread can run: every one is waiting or has ended");
+  }
+  pthread_cond_broadcast(&g_turn);
+}
+
+void make_ready(GuestThread* t) {
+  t->ready = true;
+  t->seq = ++g_seq;
+  if (g_owner == nullptr) hand_over();
+}
+
+void wait_for_turn(GuestThread* t) {
+  while (g_owner != t) pthread_cond_wait(&g_turn, &g_lock);
+}
+
+bool try_acquire(KObject* o) {   // a signalled object satisfies one waiter
+  if (o->b == 0) return false;
+  if (o->kind == ObjKind::event && o->a == kResetOneshot) o->b = 0;
+  return true;
+}
+
+void wake_waiters(KObject* o) {
+  for (;;) {
+    GuestThread* best = nullptr;
+    uint32_t index = 0;
+    for (GuestThread* t : g_threads) {
+      if (t == nullptr || t->wait == nullptr || !before(t, best)) continue;
+      for (uint32_t i = 0; i < t->wait_count; ++i) {
+        if (t->wait[i] != o) continue;
+        best = t;
+        index = i;
+        break;
+      }
+    }
+    if (best == nullptr || !try_acquire(o)) return;
+    best->wait = nullptr;
+    best->woken_by = index;
+    make_ready(best);
+  }
+}
+
+void* thread_start(void* raw) {
+  GuestThread* t = static_cast<GuestThread*>(raw);
+  // sigaltstack is per thread; trap.cpp's handler runs SA_ONSTACK, never on the guest stack.
+  stack_t ss{};
+  ss.ss_sp = malloc(kSignalStack);
+  ss.ss_size = kSignalStack;
+  if (ss.ss_sp == nullptr || sigaltstack(&ss, nullptr) != 0) hle_stop("CreateThread: no signal stack");
+  g_cpu.guest_tls = kTlsBase + t->slot * kTlsSize;
+  pthread_mutex_lock(&g_lock);
+  wait_for_turn(t);
+  pthread_mutex_unlock(&g_lock);
+  guest_enter(t->entry, t->stack_top, t->arg);
+}
+
+}  // namespace
+
 KObject* thread_current() {
-  return kMainThread;
+  return g_owner->object;
 }
 
 void threads_init() {
-  kMainThread = object_new(ObjKind::thread);
+  pthread_condattr_t attr;
+  pthread_condattr_init(&attr);
+  pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+  pthread_cond_init(&g_turn, &attr);
+  GuestThread* t = new GuestThread{};
+  t->object = object_new(ObjKind::thread);
+  t->object->p = t;
+  t->priority = kMainPriority;
   // One handle that is never closed: it keeps the object's refcount above zero, so the
   // object survives when the game closes every handle it was given.
-  handle_open(kMainThread);
+  handle_open(t->object);
+  g_threads[0] = t;
+  g_owner = t;
+}
+
+void threads_preempt() {
+  pthread_mutex_lock(&g_lock);
+  GuestThread* me = g_owner;
+  const GuestThread* best = best_ready();
+  if (best != nullptr && best->priority < me->priority) {
+    make_ready(me);
+    hand_over();
+    wait_for_turn(me);
+  }
+  pthread_mutex_unlock(&g_lock);
+}
+
+uint32_t threads_wait_any(KObject* const* objects, uint32_t count) {
+  pthread_mutex_lock(&g_lock);
+  for (uint32_t i = 0; i < count; ++i) {
+    if (try_acquire(objects[i])) {
+      pthread_mutex_unlock(&g_lock);
+      return i;
+    }
+  }
+  GuestThread* me = g_owner;
+  for (uint32_t i = 0; i < count; ++i) object_retain(objects[i]);   // alive until the wait ends
+  me->wait = objects;
+  me->wait_count = count;
+  me->seq = ++g_seq;
+  hand_over();
+  wait_for_turn(me);
+  const uint32_t index = me->woken_by;
+  for (uint32_t i = 0; i < count; ++i) object_release(objects[i]);
+  pthread_mutex_unlock(&g_lock);
+  return index;
+}
+
+void threads_signal(KObject* event) {
+  pthread_mutex_lock(&g_lock);
+  event->b = 1;
+  wake_waiters(event);
+  pthread_mutex_unlock(&g_lock);
+}
+
+// svc 0x08 CreateThread. In: r0 priority, r1 entry, r2 argument, r3 stack top, r4 processor
+// id. Out: r0 result, r1 thread handle (docs/reference/Multi-threading - 3dbrew.html).
+void svc_create_thread(GuestCpu* cpu) {
+  const uint32_t priority = cpu->r[0], entry = cpu->r[1], arg = cpu->r[2];
+  const uint32_t stack_top = cpu->r[3] & ~7u;   // the kernel clears the low three bits
+  const int32_t processor = int32_t(cpu->r[4]);
+  if (priority > 0x3F) {
+    cpu->r[0] = kResultBadPriority;
+    return;
+  }
+  if (priority < 0x18) hle_stop("CreateThread priority 0x%x (applications use 0x18-0x3F)", unsigned(priority));
+  if (processor != -2) hle_stop("CreateThread on processor %d", int(processor));
+  if (!guest_range_ok(entry, 4) || stack_top < 8 || !guest_range_ok(stack_top - 8, 8))
+    hle_stop("CreateThread entry 0x%08x stack 0x%08x outside guest memory", unsigned(entry),
+             unsigned(stack_top));
+  uint32_t slot = 1;
+  while (slot < kMaxThreads && g_threads[slot] != nullptr) ++slot;
+  if (slot == kMaxThreads) hle_stop("CreateThread: all %u thread-local blocks are in use", unsigned(kMaxThreads));
+  memset(reinterpret_cast<void*>(kTlsBase + slot * kTlsSize), 0, kTlsSize);
+
+  GuestThread* t = new GuestThread{};
+  t->object = object_new(ObjKind::thread);
+  t->object->p = t;
+  t->slot = slot;
+  t->priority = priority;
+  t->entry = entry;
+  t->stack_top = stack_top;
+  t->arg = arg;
+  handle_open(t->object);   // never closed, as for the main thread
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  pthread_t host;
+  pthread_mutex_lock(&g_lock);
+  g_threads[slot] = t;
+  if (pthread_create(&host, &attr, thread_start, t) != 0) hle_stop("CreateThread: no host thread");
+  make_ready(t);   // it runs when the caller next gives up the lock: threads_preempt() or a wait
+  pthread_mutex_unlock(&g_lock);
+  cpu->r[1] = handle_open(t->object);
+  cpu->r[0] = kResultSuccess;
+}
+
+// svc 0x09 ExitThread. No arguments; does not return. The thread's object becomes signalled,
+// which wakes whoever waits for the thread to end.
+void svc_exit_thread(GuestCpu*) {
+  pthread_mutex_lock(&g_lock);
+  GuestThread* me = g_owner;
+  g_threads[me->slot] = nullptr;
+  me->object->b = 1;
+  me->object->p = nullptr;
+  wake_waiters(me->object);
+  hand_over();
+  pthread_mutex_unlock(&g_lock);
+  delete me;
+  pthread_exit(nullptr);
+}
+
+// svc 0x0A SleepThread. In: r0 nanoseconds low, r1 high (signed). Out: nothing.
+// 0 or less only gives the lock to a ready thread of the same or higher priority.
+void svc_sleep_thread(GuestCpu* cpu) {
+  const int64_t ns = int64_t((uint64_t(cpu->r[1]) << 32) | cpu->r[0]);
+  pthread_mutex_lock(&g_lock);
+  GuestThread* me = g_owner;
+  if (ns > 0) {
+    timespec until;
+    clock_gettime(CLOCK_MONOTONIC, &until);
+    int64_t sec = int64_t(until.tv_sec) + ns / 1000000000;
+    long nsec = until.tv_nsec + long(ns % 1000000000);
+    if (nsec >= 1000000000) {
+      nsec -= 1000000000;
+      ++sec;
+    }
+    until.tv_sec = sec > 0x7FFFFFFF ? 0x7FFFFFFF : time_t(sec);
+    until.tv_nsec = nsec;
+    me->sleeping = true;
+    hand_over();
+    while (pthread_cond_timedwait(&g_turn, &g_lock, &until) != ETIMEDOUT) {
+    }
+    me->sleeping = false;
+    make_ready(me);
+  } else {
+    make_ready(me);
+    hand_over();
+  }
+  wait_for_turn(me);
+  pthread_mutex_unlock(&g_lock);
 }

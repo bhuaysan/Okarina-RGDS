@@ -75,4 +75,5 @@ extern "C" void svc_dispatch(GuestCpu* cpu) {
              unsigned(cpu->svc_site));
   }
   e.handler(cpu);
+  threads_preempt();   // a higher-priority thread made ready by this call runs first
 }

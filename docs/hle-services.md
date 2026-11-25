@@ -26,19 +26,19 @@ page `docs/reference/SVC - 3dbrew.html`.
 | --- | --- | --- | --- | --- | --- | --- |
 | `0x01` | ControlMemory | 1 | `r0` operation, `r1` addr0, `r2` addr1, `r3` size, `r4` permissions | `r0` result, `r1` address | partial — commit and free, heap and linear; other actions stop; `tests/run.sh` "guest test memory" | verified, site `0x00301A18` |
 | `0x03` | ExitProcess | 2 | none | does not return | done — `tests/run.sh` "guest runs the synthetic program" | — |
-| `0x08` | CreateThread | 1 | `r0` priority (0x18–0x3F for applications, lower is higher), `r1` entry point, `r2` argument, `r3` stack top, `r4` processor id (−2 = the process's default core) | `r0` result, `r1` thread handle | todo | verified, site `0x0042218C`; the same register list is stated in the reference (Multi-threading) |
-| `0x09` | ExitThread | 1 | none | does not return | todo | verified, site `0x00447F84` |
-| `0x0A` | SleepThread | 14 | `r0` nanoseconds low, `r1` nanoseconds high | none | todo | two registers verified, site `0x00208CF4` (both zero there, so which is low and which is high is from memory) |
+| `0x08` | CreateThread | 1 | `r0` priority (0x18–0x3F for applications, lower is higher), `r1` entry point, `r2` argument, `r3` stack top, `r4` processor id (−2 = the process's default core) | `r0` result, `r1` thread handle | partial — processor -2 and priorities 0x18–0x3F; at most 8 threads; `tests/run.sh` "guest test threads" | verified, site `0x0042218C`; the same register list is stated in the reference (Multi-threading) |
+| `0x09` | ExitThread | 1 | none | does not return | done — `tests/run.sh` "guest test threads" | verified, site `0x00447F84` |
+| `0x0A` | SleepThread | 14 | `r0` nanoseconds low, `r1` nanoseconds high | none | done — `tests/run.sh` "guest test threads" | two registers verified, site `0x00208CF4` (both zero there, so which is low and which is high is from memory) |
 | `0x14` | ReleaseMutex | 21 | `r0` mutex handle | `r0` result | todo | verified, site `0x002C32BC` |
-| `0x17` | CreateEvent | 1 | `r1` reset type | `r0` result, `r1` event handle | todo | verified, site `0x0030DD68` |
-| `0x18` | SignalEvent | 11 | `r0` event handle | `r0` result | todo | verified, site `0x002135E8` |
+| `0x17` | CreateEvent | 1 | `r1` reset type | `r0` result, `r1` event handle | partial — ONESHOT and STICKY; PULSE stops; `tests/run.sh` "guest test threads" | verified, site `0x0030DD68` |
+| `0x18` | SignalEvent | 11 | `r0` event handle | `r0` result | done — `tests/run.sh` "guest test threads" | verified, site `0x002135E8` |
 | `0x19` | ClearEvent | 8 | `r0` event handle | `r0` result | todo | verified, site `0x002C34FC` |
 | `0x1F` | MapMemoryBlock | 1 | `r0` block handle, `r1` address, `r2` my permissions, `r3` other permissions | `r0` result | todo | verified, site `0x0030DD34` |
 | `0x20` | UnmapMemoryBlock | 1 | `r0` block handle, `r1` address | `r0` result | todo | `r0`/`r1` from memory; result test verified, site `0x0030E360` |
 | `0x21` | CreateAddressArbiter | 1 | none | `r0` result, `r1` arbiter handle | done — `tests/run.sh` "guest test handles" | verified, site `0x0041A4A8` |
 | `0x22` | ArbitrateAddress | 48 | `r0` arbiter handle, `r1` address, `r2` type, `r3` value, `r4`/`r5` timeout ns low/high | `r0` result | todo | `r0`, `r2`, `r3` verified, site `0x002135E0`; `r1`, `r4`, `r5` from memory. Types (reference, Multi-threading): 0 signal, 1 wait-if-less-than, 2 decrement-and-wait, 3 and 4 the same with a timeout |
 | `0x23` | CloseHandle | 64 | `r0` handle | `r0` result | done — `tests/run.sh` "guest test handles" | verified, site `0x002C136C` |
-| `0x25` | WaitSynchronizationN | 1 | `r0` timeout ns low, `r1` pointer to handle array, `r2` handle count, `r3` wait-all flag, `r4` timeout ns high | `r0` result, `r1` index of the handle that woke it | todo | verified, site `0x0030DBE0` |
+| `0x25` | WaitSynchronizationN | 1 | `r0` timeout ns low, `r1` pointer to handle array, `r2` handle count, `r3` wait-all flag, `r4` timeout ns high | `r0` result, `r1` index of the handle that woke it | partial — events and threads, any-of, no timeout; everything else stops; `tests/run.sh` "guest test threads" | verified, site `0x0030DBE0` |
 | `0x27` | DuplicateHandle | 1 | `r1` original handle | `r0` result, `r1` new handle | partial — any open handle and the current thread; the current process stops; `tests/run.sh` "guest test duplicate" | verified, site `0x00100068` |
 | `0x28` | GetSystemTick | 36 | none | `r0` ticks low, `r1` ticks high (no result code) | todo | verified, site `0x002CE514` |
 | `0x2D` | ConnectToPort | 1 | `r1` pointer to the port name (a C string) | `r0` result, `r1` session handle | partial — only the port `srv:`; every other port stops; `tests/run.sh` "guest test srv" | verified, site `0x002FA7BC` |

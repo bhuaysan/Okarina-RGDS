@@ -288,8 +288,11 @@ void svc_get_system_tick(GuestCpu* cpu) {
   where that build stopped. Those rounds are cards in `docs/overnight/`; nothing of them is
   in the tree yet.
 
-- **Threads.** One guest thread exists. `CreateThread` has no handler. The planned model
-  is in `PLAN.md` §4.3; do not invent another.
+- **Threads** follow `PLAN.md` §4.3: one host thread per guest thread, one guest thread
+  running at a time, the lock handed over only inside a service call
+  (`runtime/hle/threads.cpp`). Not modelled: a higher-priority thread woken from outside the
+  game's own calls (risk R13) — nothing outside the game wakes a thread yet. At most 8
+  threads, one page of thread-local blocks.
 - **Configuration memory and shared page** are mapped but zero. The game will read fields
   from them; which ones is not known yet.
 - **Preservation of `d0`–`d15` across a call is implemented but not proven by a test**: a

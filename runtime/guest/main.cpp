@@ -42,5 +42,5 @@ int main(int argc, char** argv) {
   fprintf(stderr, "guest: net seccomp=%s\n", install_svc_net() ? "on" : "off");
   g_cpu.guest_tls = kTlsBase;   // the main thread owns the first thread-local block
   fprintf(stderr, "guest: enter pc=0x%08x sp=0x%08x\n", unsigned(image.entry), unsigned(kStackTop));
-  guest_enter(image.entry, kStackTop);
+  guest_enter(image.entry, kStackTop, 0);
 }

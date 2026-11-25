@@ -93,7 +93,9 @@ bool install_svc_net();
 
 // --- entry.s ------------------------------------------------------------------------------
 extern "C" {
-[[noreturn]] void guest_enter(uint32_t entry, uint32_t sp);
+// Start a guest thread at `entry` with stack pointer `sp` and r0 = `arg` (CreateThread's
+// argument; 0 for the main thread). Every other register, the flags and FPSCR start at 0.
+[[noreturn]] void guest_enter(uint32_t entry, uint32_t sp, uint32_t arg);
 void svc_common();                 // reached only from a generated stub
 void svc_dispatch(GuestCpu* cpu);  // runtime/hle/svc.cpp
 }
