@@ -1,6 +1,7 @@
-// svc 0x17 CreateEvent, 0x18 SignalEvent and 0x25 WaitSynchronizationN
-// (docs/overnight/021-threads.md). Signatures: docs/reference/SVC - 3dbrew.html; what waiting
-// on each object kind means: docs/reference/Multi-threading - 3dbrew.html, Synchronization.
+// svc 0x17 CreateEvent, 0x18 SignalEvent, 0x19 ClearEvent and 0x25 WaitSynchronizationN
+// (docs/overnight/021-threads.md, 025-apt-initialize.md). Signatures:
+// docs/reference/SVC - 3dbrew.html; what waiting on each object kind means:
+// docs/reference/Multi-threading - 3dbrew.html, Synchronization.
 #include <string.h>
 
 #include "handles.h"
@@ -33,6 +34,19 @@ void svc_signal_event(GuestCpu* cpu) {
     return;
   }
   threads_signal(e);
+  cpu->r[0] = kResultSuccess;
+}
+
+// svc 0x19 ClearEvent. In: r0 event handle. Out: r0 result. Resets the event, so a wait on it
+// blocks until it is signalled again: "STICKY timers/events wake up threads until they are
+// explicitly reset by some thread" (docs/reference/SVC - 3dbrew.html, enum ResetType).
+void svc_clear_event(GuestCpu* cpu) {
+  KObject* e = handle_get(cpu->r[0], ObjKind::event);
+  if (e == nullptr) {
+    cpu->r[0] = kResultInvalidHandle;
+    return;
+  }
+  e->b = 0;
   cpu->r[0] = kResultSuccess;
 }
 

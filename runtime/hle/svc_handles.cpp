@@ -8,6 +8,22 @@ void svc_create_address_arbiter(GuestCpu* cpu) {
   cpu->r[0] = kResultSuccess;
 }
 
+// svc 0x22 ArbitrateAddress. In: r0 arbiter handle, r1 address, r2 type, r3 value, r4/r5
+// timeout. Out: r0 result. Only type 0 SIGNAL: it "will resume up to value of the threads
+// waiting on addr" (docs/reference/Multi-threading - 3dbrew.html, ArbitrateAddress). The
+// waiting types stop, so no thread ever waits on an address and a signal wakes nobody.
+void svc_arbitrate_address(GuestCpu* cpu) {
+  if (handle_get(cpu->r[0], ObjKind::arbiter) == nullptr) {
+    cpu->r[0] = kResultInvalidHandle;
+    return;
+  }
+  if (cpu->r[2] != 0) hle_stop("ArbitrateAddress type %u", unsigned(cpu->r[2]));
+  // What the kernel returns for an address outside the process is not on a saved page.
+  if (!guest_range_ok(cpu->r[1], 4))
+    hle_stop("ArbitrateAddress address 0x%08x", unsigned(cpu->r[1]));
+  cpu->r[0] = kResultSuccess;
+}
+
 // svc 0x23 CloseHandle. In: r0 handle. Out: r0 result.
 // "Using CloseHandle() with a KThread handle will terminate the specified thread only if the
 // reference count reaches 0" (docs/reference/Multi-threading - 3dbrew.html, Threads). Ending
