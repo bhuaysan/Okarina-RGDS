@@ -22,6 +22,7 @@ void svc_duplicate_handle(GuestCpu* cpu);        // 0x27, svc_handles.cpp
 void svc_get_resource_limit(GuestCpu* cpu);     // 0x38, svc_reslimit.cpp
 void svc_get_resource_limit_current_values(GuestCpu* cpu);  // 0x3A, svc_reslimit.cpp
 void svc_control_memory(GuestCpu* cpu);         // 0x01, svc_memory.cpp
+void svc_map_memory_block(GuestCpu* cpu);       // 0x1F, svc_memory.cpp
 void svc_connect_to_port(GuestCpu* cpu);         // 0x2D, svc_ipc.cpp
 void svc_send_sync_request(GuestCpu* cpu);      // 0x32, svc_ipc.cpp
 void svc_create_thread(GuestCpu* cpu);          // 0x08, threads.cpp

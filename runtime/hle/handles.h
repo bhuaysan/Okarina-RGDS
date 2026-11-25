@@ -11,8 +11,8 @@ enum class ObjKind : uint8_t { arbiter, event, mutex, thread, session, memory_bl
 struct KObject {
   ObjKind kind;
   uint32_t refs = 0;   // open handles, threads waiting on it, and a thread its own until it exits
-  uint32_t a = 0;      // meaning depends on kind; unused by arbiters
-  uint32_t b = 0;
+  uint32_t a = 0;      // meaning depends on kind; unused by arbiters; a memory block's size
+  uint32_t b = 0;      // a memory block: the address it is mapped at, 0 while unmapped
   void* p = nullptr;
 };
 

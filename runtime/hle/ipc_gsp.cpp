@@ -13,8 +13,8 @@ bool g_right = false;
 
 // RegisterInterruptRelayQueue: the game's event, which GSP signals when it has written an
 // interrupt into the shared memory, and that shared memory block. GSP keeps one reference to
-// each, as APT does to its events. Nothing signals the event yet, and the block is not
-// backed by memory until it is mapped (MapMemoryBlock, the next card).
+// each, as APT does to its events. Nothing signals the event yet. The block gets its memory
+// when the game maps it (svc_map_memory_block); g_shared->b is then that address.
 KObject* g_interrupt_event = nullptr;
 KObject* g_shared = nullptr;
 
