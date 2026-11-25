@@ -90,8 +90,18 @@ Status decode(uint32_t word, VDecoded* out) {
                     "A7.8 transfer space: bits[6:5] are (0) on the cp10 rows (A8.8.344, "
                     "A8.8.349) and select NEON's scalar rows on cp11 (Table A7-22), so a set "
                     "bit is UNPREDICTABLE (A5.1.2) or NEON, not VFPv2");
-    if (sz)  // cp11: the 64-bit transfer
-      return refuse(out, Status::unsupported, "64-bit VMRS/VMSR (sz = 1): VFPv2 has it");
+    // C (bit 8) is not sz in this space. A7.8's Table A7-22 gives its C = 1 rows to the 8, 16 and
+    // 32-bit scalar transfers — A8.8.342 (ARM core register to scalar) and A8.8.343 (scalar to ARM
+    // core register) — and the word forms of both are VFPv2 (`opc1:opc2 == '0x00'`,
+    // `U:opc1:opc2 == '00x00'`). One refusal covers the branch, so it names the rows rather than
+    // one sub-encoding: inside it, the byte and halfword forms are Advanced SIMD only and the
+    // A = 1xx words on the to-scalar row have no Table A7-22 row at all, and this slice refuses
+    // them together.
+    if (sz)
+      return refuse(out, Status::unsupported,
+                    "A7.8 Table A7-22, C = 1: the scalar transfers VMOV (ARM core register to "
+                    "scalar, A8.8.342) and VMOV (scalar to ARM core register, A8.8.343), VFPv2 "
+                    "in word form, not decoded");
     if (((word >> 21) & 7u) == 7u) {  // bits[23:21] = 111: Table A7-22, L (20) picks the way
       // A8.8.349/A8.8.350 fix bits[7:5] = 000 and bits[3:0] = 0000; bits[19:16] is the system
       // register, whose encodings B9.3.21 gives (0 = FPSID, 1 = FPSCR, 6/7 = MVFR1/0, 8 = FPEXC,

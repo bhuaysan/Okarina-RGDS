@@ -108,6 +108,16 @@ const Fixture kFixtures[] = {
      .reason = "bit 7"},
     {.word = 0xEE000A90, .asm_text = "vmov s1, r0", .arm_arm = "A8.8.344, N is bit 7",
      .status = Status::unsupported, .reason = "ARM core and single"},
+    // Bit 8 is C here, not sz: with C = 1, Table A7-22 hands the space to the scalar transfers,
+    // and both rows have a VFPv2 word encoding (A8.8.342 `opc1:opc2 == '0x00'`, A8.8.343
+    // `U:opc1:opc2 == '00x00'`). One word per row, so neither the to-scalar nor the from-scalar
+    // row can be renamed for the other. Refusals of real rows, not UNDEFINED words.
+    {.word = 0xEE000B10, .asm_text = "vmov.32 d0[0], r0",
+     .arm_arm = "A7.8 Table A7-22 (C = 1), A8.8.342", .status = Status::unsupported,
+     .reason = "scalar transfer"},
+    {.word = 0xEE100B10, .asm_text = "vmov.32 r0, d0[0]",
+     .arm_arm = "A7.8 Table A7-22 (C = 1), A8.8.343", .status = Status::unsupported,
+     .reason = "scalar transfer"},
 };
 const char* const kFormName[] = {"none",    "data_proc", "move_imm", "move_reg",
                                  "compare", "load_store", "core_transfer"};

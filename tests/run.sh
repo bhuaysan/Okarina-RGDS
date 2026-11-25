@@ -435,6 +435,23 @@ printf '%s\n' "$LAST_OUT" | grep -qE '^unallocated eef10a90 .*bit 7 is [(]0[)].*
   echo "ok:   a system-register transfer with bit 7 set is refused for that bit" || { echo "FAIL: bit 7 set on the VMRS row was accepted"; fail=1; }
 printf '%s\n' "$LAST_OUT" | grep -qE '^unsupported ee000a90 .*ARM core and single' &&
   echo "ok:   a core-to-single move with bit 7 set is refused as its own form, not for the bit" || { echo "FAIL: bit 7 was read as fixed on the core-to-single row"; fail=1; }
+# Bit 8 in this space is C, not sz: Table A7-22 gives its C = 1 rows to the scalar transfers, and
+# A8.8.342 (core -> scalar) and A8.8.343 (scalar -> core) are separate rows. A refusal that names
+# one mnemonic for the whole space is a claim about an instruction that does not exist, so both
+# rows are asserted, the message must name both sections, and neither may claim VMRS/VMSR or a
+# 64-bit form. Both directions: the rows next door still come back as themselves.
+printf '%s\n' "$LAST_OUT" | grep -qE '^unsupported ee000b10 .*A8[.]8[.]342.*A8[.]8[.]343' &&
+  echo "ok:   a core-to-scalar word is refused as the scalar-transfer row, naming both rows" || { echo "FAIL: the C = 1 space is refused without naming its scalar-transfer rows"; fail=1; }
+printf '%s\n' "$LAST_OUT" | grep -qE '^unsupported ee100b10 .*scalar transfer' &&
+  echo "ok:   a scalar-to-core word is refused as the same pair of rows" || { echo "FAIL: the from-scalar row was not refused as a scalar transfer"; fail=1; }
+for row in ee000b10 ee100b10; do
+  line=$(printf '%s\n' "$LAST_OUT" | grep -E "^unsupported $row ")
+  case "$line" in
+    *VMRS*|*64-bit*) echo "FAIL: $row is refused as a mnemonic Table A7-22 does not give this space"; fail=1 ;;
+  esac
+done
+printf '%s\n' "$LAST_OUT" | grep -qE '^ok +eef10a10 .*core_transfer +VMRS' &&
+  echo "ok:   the neighbouring C = 0 row still decodes as VMRS" || { echo "FAIL: the scalar-transfer naming swallowed the system-register row"; fail=1; }
 
 # The differential harness (recomp/diff_test.cpp) against `qemu-arm -cpu arm11mpcore`. Exit 0
 # alone proves neither that it compared anything nor that it could report a mismatch.
