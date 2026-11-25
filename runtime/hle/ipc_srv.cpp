@@ -23,6 +23,7 @@ constexpr ServiceEntry kServices[] = {
     {"dsp::DSP", 8, kServiceDsp},
     {"cfg:u", 5, kServiceCfg},
     {"hid:USER", 8, kServiceHid},
+    {"ndm:u", 5, kServiceNdm},
 };
 
 }  // namespace
@@ -43,6 +44,8 @@ const char* service_name(uint32_t id) {
       return "cfg:u";
     case kServiceHid:
       return "hid:USER";
+    case kServiceNdm:
+      return "ndm:u";
     default:
       return "?";
   }
