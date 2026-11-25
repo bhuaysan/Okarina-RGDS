@@ -461,6 +461,43 @@ case "$LAST_OUT" in
   *) echo "FAIL: overnight did not report an empty whitelist"; fail=1 ;;
 esac
 
+# The verdict must come from the answer, never from the instructions. The prompt
+# itself lists "VERDICT: accept", "accept-with-fixes" and "reject" as the permitted
+# answers, so a grep over the whole transcript reads the question and calls it the
+# answer: the first live round was reported as an acceptance by a falsifier that
+# had said nothing at all. These three fixtures are that failure, an answer, and a
+# reviewer that hedged.
+cat >"$FIX/falsifier-silent.json" <<'EOF'
+[{"type": "message", "role": "user", "content": [{"type": "text", "text": "End with exactly one line: \"VERDICT: accept\", \"VERDICT: accept-with-fixes\", or \"VERDICT: reject\"."}]},
+ {"type": "message", "role": "assistant", "content": [{"type": "text", "text": "Checking the first claim, then the second."}]}]
+EOF
+cat >"$FIX/falsifier-accept.json" <<'EOF'
+[{"type": "message", "role": "user", "content": [{"type": "text", "text": "End with \"VERDICT: reject\" if it is false."}]},
+ {"type": "message", "role": "assistant", "content": [{"type": "text", "text": "Re-measured the count.\n\nVERDICT: accept"}]}]
+EOF
+cat >"$FIX/falsifier-hedged.json" <<'EOF'
+[{"type": "message", "role": "user", "content": [{"type": "text", "text": "One verdict line."}]},
+ {"type": "message", "role": "assistant", "content": [{"type": "text", "text": "VERDICT: accept-with-fixes\n\nActually: VERDICT: reject"}]}]
+EOF
+
+expect 0 "verdict reads the answer, not the prompt" python3 tools/verdict.py "$FIX/falsifier-silent.json"
+case "$LAST_OUT" in
+  "VERDICT: none") echo "ok:   a silent falsifier is a refusal, not an acceptance" ;;
+  *) echo "FAIL: a silent falsifier did not report none (got: $LAST_OUT)"; fail=1 ;;
+esac
+expect 0 "verdict reads an answer" python3 tools/verdict.py "$FIX/falsifier-accept.json"
+case "$LAST_OUT" in
+  "VERDICT: accept") echo "ok:   an answered verdict is reported" ;;
+  *) echo "FAIL: an answered verdict was not reported (got: $LAST_OUT)"; fail=1 ;;
+esac
+expect 0 "verdict refuses a hedged answer" python3 tools/verdict.py "$FIX/falsifier-hedged.json"
+case "$LAST_OUT" in
+  "VERDICT: ambiguous") echo "ok:   two different verdicts are ambiguous, not the first one" ;;
+  *) echo "FAIL: a hedged verdict was resolved by position (got: $LAST_OUT)"; fail=1 ;;
+esac
+printf 'not a transcript\n' >"$FIX/falsifier-broken.json"
+expect 2 "verdict treats a broken transcript as a harness fault" python3 tools/verdict.py "$FIX/falsifier-broken.json"
+
 # A dry run that says "nothing was created" must have created nothing: the first
 # version wrote runs/<date>/ before it printed that line. Only checked when no
 # evidence directory is present, so a real night run does not fail the gate.

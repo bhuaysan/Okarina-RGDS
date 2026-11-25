@@ -215,15 +215,23 @@ for brief in "$BRIEFS"/[0-9][0-9][0-9]-*.md; do
         cat "$wt/.night/claims.md"
         printf '\n## The diff\n\n```diff\n'
         git -C "$wt" diff "$BRANCH" | head -700
-        printf '\n```\n\nEnd with exactly one line, alone: "VERDICT: accept",\n'
+        printf '\n```\n\nBudget your turns: you have 40. If you cannot check every claim,\n'
+        printf 'say which ones you did not check and still deliver the verdict - a pass\n'
+        printf 'with no verdict line is recorded as a refusal, and the round is wasted.\n\n'
+        printf 'End with exactly one line, alone: "VERDICT: accept",\n'
         printf '"VERDICT: accept-with-fixes", or "VERDICT: reject".\n'
       } >"$run/falsify-prompt.md"
       set +e
       vibe --prompt-file "$ROOT/$run/falsify-prompt.md" --workdir "$wt" --trust \
         --auto-approve --output json --output-dir "$run/falsifier" \
-        --max-turns 20 --time-limit 1200 >"$run/falsifier.out" 2>"$run/falsifier.err"
+        --max-turns 40 --time-limit 1800 >"$run/falsifier.out" 2>"$run/falsifier.err"
       set -e
-      verdict=$(grep -o 'VERDICT: [a-z-]*' "$run/falsifier.out" | head -1 || true)
+      # Read the verdict from the *answer*, never from the transcript at large:
+      # the prompt lists the three permitted verdicts as examples, so a grep over
+      # the whole file lifts "accept" out of the instructions. The first live
+      # round was reported as an acceptance by a falsifier that had said nothing.
+      # tools/verdict.py returns none/ambiguous for the cases that must refuse.
+      verdict=$(python3 tools/verdict.py "$run/falsifier.out" 2>"$run/verdict.err" || true)
       [ -n "$verdict" ] || verdict='VERDICT: none'
     else
       verdict='VERDICT: no-claims'
@@ -257,7 +265,9 @@ for brief in "$BRIEFS"/[0-9][0-9][0-9]-*.md; do
   } >"$run/commit-msg.txt"
 
   git -C "$wt" add -A
-  if ! git -C "$wt" commit -F "$run/commit-msg.txt" >"$run/commit.log" 2>&1; then
+  # Absolute, because `git -C <worktree>` resolves a relative -F against the
+  # worktree: every round died here with "could not read commit-msg.txt".
+  if ! git -C "$wt" commit -F "$ROOT/$run/commit-msg.txt" >"$run/commit.log" 2>&1; then
     refused=$((refused + 1))
     say "OVERNIGHT: round $round refused — commit failed (see $run/commit.log)"
     printf '| %s | refused | commit failed, tree left in %s |\n' "$round" "$wt" >>"$RUNS/rows.txt"
