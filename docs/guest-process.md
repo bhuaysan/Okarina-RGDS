@@ -3,8 +3,9 @@
 This is the working reference for anyone changing `runtime/guest/` or `runtime/hle/`.
 Design intent is in `PLAN.md` §4; this file is the facts, the commands and the contracts.
 Every statement marked **[measured]** was produced by a command in this repository on
-2026-11-25. Every statement marked **[from memory]** was written down without access to its
-source and must be confirmed before code relies on it (section 10).
+2026-11-25. **[reference]** means the saved documentation page in `docs/reference/` says
+so (the page is named). **[from memory]** means it was written down without its source
+open and must be confirmed before code relies on it (section 10).
 
 ## 1. What it is
 
@@ -127,14 +128,14 @@ linked at `0x60000000` so that nothing of ours sits below `0x40000000`.
 | --- | --- | --- | --- |
 | `0x00100000`–`0x005C8000` | the program: `.text` R+X, `.rodata` R, `.data`+bss RW | `loader.cpp`, from the ELF's `PT_LOAD`s | **[measured]** |
 | `0x01000000`–`0x01100000` | our stubs (section 5), R+X | `patch.cpp` | **[measured]** |
-| `0x08000000`–`0x10000000` | heap, allocated by the game through `ControlMemory` | HLE, not yet | **[from memory]** |
-| `0x0FFFC000`–`0x10000000` | main-thread stack, 0x4000 bytes, ends at `0x10000000` | `loader.cpp`; size from the ELF's `PT_GNU_STACK` | size **[measured]**, address **[from memory]** |
-| `0x10000000`–`0x14000000` | shared memory blocks | HLE, not yet | **[from memory]** |
-| `0x14000000`–`0x1C000000` | linear heap | HLE, not yet | **[from memory]** |
-| `0x1F000000`–`0x1F600000` | VRAM | HLE, not yet | **[from memory]** |
-| `0x1FF80000` | configuration memory, one page, read-only | `loader.cpp`, zero-filled for now | **[from memory]** |
-| `0x1FF81000` | shared page, one page, read-only | `loader.cpp`, zero-filled for now | **[from memory]** |
-| `0x1FF82000` | thread-local blocks, 0x200 bytes per thread; the main thread has the first | `loader.cpp`, one page | **[from memory]**; the game reads it at start and runs on, which fits |
+| `0x08000000`–`0x10000000` | heap, allocated by the game through `ControlMemory` | HLE, not yet | **[reference]** Memory layout |
+| `0x0FFFC000`–`0x10000000` | main-thread stack, 0x4000 bytes, ends at `0x10000000` | `loader.cpp`; size from the ELF's `PT_GNU_STACK` | size **[measured]**; address **[reference]** Memory layout ("0x10000000-StackSize") |
+| `0x10000000`–`0x14000000` | shared memory blocks | HLE, not yet | **[reference]** Memory layout |
+| `0x14000000`–`0x1C000000` | linear heap | HLE, not yet | **[reference]** Memory layout |
+| `0x1F000000`–`0x1F600000` | VRAM | HLE, not yet | **[reference]** Memory layout |
+| `0x1FF80000` | configuration memory, one page, read-only | `loader.cpp`, zero-filled until `hle_init()` writes fields | **[reference]** Memory layout, Configuration Memory |
+| `0x1FF81000` | shared page, one page, read-only | `loader.cpp`, zero-filled for now | **[reference]** Memory layout |
+| `0x1FF82000` | thread-local blocks, 0x200 bytes per thread (eight per page); the main thread has the first. In each block the service-request buffer is at `+0x80`, 0x100 bytes | `loader.cpp`, one page | **[reference]** Memory layout, Thread Local Storage |
 | `0x60000000`– | the loader and its C library | the kernel | **[measured]** |
 
 All seven regions the game needs map at their exact addresses on the device **[measured]**
@@ -304,17 +305,28 @@ void svc_get_system_tick(GuestCpu* cpu) {
   would execute as a Linux system call there and as a slow-path call on the device, so a
   run that prints a `slow path` line on the device is one the host cannot reproduce.
 
-## 10. What must be confirmed before code relies on it
+## 10. Sources: what is confirmed, what is not
 
-This host cannot fetch 3dbrew (the site refuses automated clients), so the items marked
-**[from memory]** above, and the argument orders in `docs/hle-services.md` that are not
-marked as verified at a call site, were written without their source open.
+The owner saved the documentation pages into `docs/reference/` on 2026-11-25. Read a page
+there before relying on a fact; do not look anything up elsewhere (`AGENTS.md` §0).
 
-The owner saves these pages from a browser into `docs/reference/` (as was done once for
-`docs/RomFS - 3dbrew.html`): `SVC`, `Memory layout`, `Thread Local Storage`,
-`Configuration Memory`, `IPC`, `Services`, `Services API`, `NCCH/Extended Header`.
-Until a page is there, a handler that depends on an unverified fact says so in a comment
-and its row in `docs/hle-services.md` stays `partial`.
+Checked against those pages and found correct: the user address map of section 4 (Memory
+layout), the thread-local block layout (Thread Local Storage), configuration memory
+`+0x40` = application memory size, 64 MiB for a retail unit (Configuration Memory, Memory
+layout), the request header layout and the service manager's request headers (IPC,
+Services), the result code for an invalid handle (SVC), the two handle aliases (SVC), the
+names and argument lists of every kernel call in `docs/hle-services.md` (SVC), and the
+scheduler rules behind `PLAN.md` §4.3 (Multi-threading).
+
+**Still [from memory]** — the saved pages do not contain them:
+
+- the values of `ControlMemory`'s operation word (1 free, 3 commit, bit 16 linear) and of
+  its permissions. The two calls the game makes are consistent with them. The page that
+  would settle it is "Memory Management".
+- that resource-limit name 1 means committed memory. The heap size the game derives from
+  our answer is consistent with it (ledger A36).
+- the header word of each service *reply* (the request headers are confirmed).
+- where the kernel places a linear allocation; we hand them out upwards from `0x14000000`.
 
 A second, always-available source is the game itself: the code around a `svc` shows which
 registers it loads before the call and which it reads after. That is how the register
