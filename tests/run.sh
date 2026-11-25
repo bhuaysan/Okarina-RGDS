@@ -647,6 +647,8 @@ else
   fi
 fi
 
+# A round carries its review artifact: AGENTS.md section 8, checked by the guard
+# because six rounds landed without one while the rule lived only in prose.
 cat >"$FIX/d-good.diff" <<'EOF'
 diff --git a/docs/rom-layout.md b/docs/rom-layout.md
 --- a/docs/rom-layout.md
@@ -654,6 +656,20 @@ diff --git a/docs/rom-layout.md b/docs/rom-layout.md
 @@ -1,2 +1,3 @@
  intro
 +a new line
+diff --git a/docs/reviews/099-fixture.md b/docs/reviews/099-fixture.md
+--- /dev/null
++++ b/docs/reviews/099-fixture.md
+@@ -0,0 +1 @@
++# 099 - fixture
+EOF
+cat >"$FIX/d-no-review.diff" <<'EOF'
+diff --git a/romtool/src/romtool.cpp b/romtool/src/romtool.cpp
+--- a/romtool/src/romtool.cpp
++++ b/romtool/src/romtool.cpp
+@@ -1,2 +1,3 @@
+ int main() {
++  return 0;
+ }
 EOF
 cat >"$FIX/d-data.diff" <<'EOF'
 diff --git a/assets/kokiri.zar b/assets/kokiri.zar
@@ -717,5 +733,6 @@ index 0000000..1b2c3d4
 Binary files /dev/null and b/tests/fixtures/__pycache__/make_fixture.cpython-314.pyc differ
 EOF
 expect 1 "guard-autonomy refuses a binary change" sh tools/guard-autonomy.sh --diff-file "$FIX/d-binary.diff"
+expect 1 "guard-autonomy refuses a round with no review artifact" sh tools/guard-autonomy.sh --diff-file "$FIX/d-no-review.diff"
 
 [ "$fail" -eq 0 ] && echo "ROMTOOL TESTS: PASS" || { echo "ROMTOOL TESTS: FAIL"; exit 1; }

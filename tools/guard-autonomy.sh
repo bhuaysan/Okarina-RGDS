@@ -106,6 +106,13 @@ if grep -qx 'ROADMAP.md' "$tmp/files"; then
     refuse "ROADMAP.md advanced without a docs/reviews/ artifact in the same diff"
 fi
 
+# 7. AGENTS.md section 8: an implementation round is closed by a review artifact,
+#    not an opinion. Rule 6 above only catches a ROADMAP status line; this is the
+#    rule itself, and its absence is how six rounds landed unreviewed.
+if ! grep -qE '^docs/reviews/[0-9]{3}-.+\.md$' "$tmp/files"; then
+  refuse "no docs/reviews/NNN-*.md artifact: AGENTS.md section 8 closes every round with one, and six rounds landed without it"
+fi
+
 if [ "$fail" -ne 0 ]; then
   printf 'GUARD-AUTONOMY: FAILED\n'
   exit 1

@@ -36,6 +36,13 @@ FALSIFIER=1
 DRY=0
 DATE=$(date +%Y%m%d)
 RUNS=runs/night-$DATE
+# Two runs on one night used to share a directory, and the second truncated the
+# first one's rows.txt: the evidence of an accepted run vanished. Suffix instead.
+if [ "$DRY" -eq 0 ] && [ -e "$RUNS/rows.txt" ]; then
+  n=2
+  while [ -e "runs/night-$DATE-r$n/rows.txt" ]; do n=$((n + 1)); done
+  RUNS="runs/night-$DATE-r$n"
+fi
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'OVERNIGHT: %s\n' "$*" >&2; exit 2; }
@@ -174,6 +181,9 @@ for brief in "$BRIEFS"/[0-9][0-9][0-9]-*.md; do
     printf '  public runtime/ header: tools/guard-autonomy.sh refuses that diff.\n'
     printf -- '- Never put ROM-derived byte ranges, hashes or sizes into docs or a\n'
     printf '  commit message. Cite offsets and types, or use the fixtures.\n'
+    printf -- '- Write docs/reviews/NNN-<slug>.md for this round in the same change:\n'
+    printf '  contract (what the commands showed), falsification (what would make it\n'
+    printf '  false), blast radius. tools/guard-autonomy.sh refuses a round without it.\n'
     printf -- '- Finish by writing .night/claims.md in the worktree root. If you could\n'
     printf '  not settle the round, say so there instead of widening the change.\n'
   } >"$run/worker-prompt.md"
