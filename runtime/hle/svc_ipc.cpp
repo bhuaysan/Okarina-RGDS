@@ -58,6 +58,9 @@ void svc_send_sync_request(GuestCpu* cpu) {
     case kServiceGsp:
       gsp_request(cmd);
       break;
+    case kServiceDsp:
+      dsp_request(cmd);
+      break;
     case kServiceFsFile:
       fs_file_request(s, cmd);
       break;

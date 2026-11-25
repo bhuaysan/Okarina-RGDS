@@ -12,6 +12,7 @@ enum ServiceId : uint32_t {
   kServiceFsUser = 3,
   kServiceFsFile = 4,
   kServiceGsp = 5,
+  kServiceDsp = 6,
 };
 
 constexpr uint32_t ipc_header(uint32_t command, uint32_t normal, uint32_t translate) {
@@ -23,6 +24,7 @@ void srv_request(uint32_t* cmd);           // the service manager; ipc_srv.cpp
 void apt_request(uint32_t* cmd);           // the applet manager APT:U; ipc_apt.cpp
 void fs_request(uint32_t* cmd);            // the file system fs:USER; ipc_fs.cpp
 void gsp_request(uint32_t* cmd);           // the graphics service gsp::Gpu; ipc_gsp.cpp
+void dsp_request(uint32_t* cmd);           // the audio service dsp::DSP; ipc_dsp.cpp
 struct KObject;
 void fs_file_request(KObject* file, uint32_t* cmd);   // a file fs:USER opened; ipc_fs.cpp
 
