@@ -1643,9 +1643,12 @@ int cmd_elf(const char* path, const fs::path& out, uint32_t base) {
   }
   bool flat = false;
   if (segs.empty()) {
-    // One segment at the image base, so the entry below stays inside the only
-    // segment emitted. The address is the caller's base here, not the CLI's, because
-    // this is also the path where an unreadable exheader left no address of its own.
+    // One segment at `img_base`, so the entry below stays inside the only segment
+    // emitted. Which base that is depends on why the split failed: an exheader that
+    // parsed and authenticated keeps its own code address - a `--base` that disagrees
+    // with it, and triples that overrun the image, both land in this branch - while
+    // `--base` is used only when no exheader address survived at all. Neither case
+    // makes the bytes code, so the seed count below stays zero either way.
     segs.push_back({uint32_t(img_base), 0, uint32_t(buf.size()), uint32_t(buf.size()),
                     5, ".code"});
     flat = true;

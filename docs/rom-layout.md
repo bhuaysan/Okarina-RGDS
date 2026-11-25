@@ -205,11 +205,24 @@ here; do not infer one from the base.
 
 `romtool elf` applies the split only when the NCCH header's exheader `sha256`
 authenticates the exheader it was read from, because an unverified split is a guess
-about which bytes are code. When that check fails, or the triples do not fit the
-image, the ELF carries one flat RX segment and **no seeds at all** and prints the
-reason: a flat segment is executable because the real range is unknown, not because
-every byte in it is code, so a prologue-shaped word anywhere in it is as likely to
-be a rodata constant as a function.
+about which bytes are code. When that check fails, when `--base` disagrees with the
+address the exheader gives for `.text`, or when the triples do not fit the image, the
+ELF carries one flat RX segment and **no seeds at all** and prints the reason. That
+segment and the tool's entry share one value: the exheader's own code address once it
+authenticated, `--base` only when no exheader address survived. A `--base` that
+disagrees with an authenticated exheader therefore does not move the flat segment; it
+only makes the split inapplicable.
+
+A flat segment is executable because the real range is unknown, not because every
+byte in it is code: in this path **no byte range is known to be code**, so a
+prologue-shaped word in it is an unresolved candidate — the tool cannot say whether
+it begins a function or is a constant wearing that shape, and neither does this file.
+The one measurement that bears on it is ledger A31, and it is not a likelihood: with
+the real three-segment split Ghidra reported 9 592 procedures against 9 589 for the
+flat RWX layout (+3, +0.03 %), so mapping `.rodata` as code did not manufacture
+procedures. That is a fact about one analyser's *discovery*, not about how often a
+constant happens to decode as a prologue — enough to justify refusing the seed, not
+enough to promise any density.
 
 
 ## RomFS (file offset 0x2FC800, 451.6 MiB)
