@@ -337,11 +337,15 @@ set -- $forms
 [ "${1:-0}" -gt 0 ] && [ "${1:-0}" = "${2:-0}" ] &&
   echo "ok:   all $2 implemented Thumb forms have a fixture row" ||
   { echo "FAIL: Thumb form coverage reads '${forms:-none}' - some form has no row"; fail=1; }
-# A6.2.1-A6.2.4 have no S bit, so every opcode there writes NZCV; the count is asserted too, so
-# shrinking the policy table cannot pass quietly.
-printf '%s\n' "$LAST_OUT" | grep -q "^FLAGS: 4 forms always write flags (A6.2.1-A6.2.4)" &&
-  echo "ok:   the four always-flag forms are each asserted on a row" ||
-  { echo "FAIL: the Thumb flag-write policy no longer covers A6.2.1-A6.2.4"; fail=1; }
+# The four forms whose every opcode writes NZCV have no S bit, so a decoder that reports none is
+# wrong. The count in this line is built from decoded rows (status ok, form matched, set_flags
+# yes), so deleting one of those forms from the decoder drops it to 3 and this fails: it printed
+# "4 ... each asserted" from the fixture table before round 011, in the one state where those rows
+# all refused. The section labels come from the policy table, one per form, because their numbering
+# is unsettled (docs/spikes/S6) and a range label would assert the settlement.
+printf '%s\n' "$LAST_OUT" | grep -q "^FLAGS: 4 always-flag forms confirmed on a decoded row:" &&
+  echo "ok:   the four always-flag forms are each confirmed by a decoded row" ||
+  { echo "FAIL: the Thumb flag-write policy no longer covers the four always-flag forms"; fail=1; }
 
 # Completeness has to be able to fail, which round 004's reviewer disproved: a form added with no
 # fixture row left the gate green. The self-check feeds that mutation in, per form, and the

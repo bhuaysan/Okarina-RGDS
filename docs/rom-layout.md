@@ -214,15 +214,27 @@ disagrees with an authenticated exheader therefore does not move the flat segmen
 only makes the split inapplicable.
 
 A flat segment is executable because the real range is unknown, not because every
-byte in it is code: in this path **no byte range is known to be code**, so a
-prologue-shaped word in it is an unresolved candidate — the tool cannot say whether
-it begins a function or is a constant wearing that shape, and neither does this file.
-The one measurement that bears on it is ledger A31, and it is not a likelihood: with
-the real three-segment split Ghidra reported 9 592 procedures against 9 589 for the
-flat RWX layout (+3, +0.03 %), so mapping `.rodata` as code did not manufacture
-procedures. That is a fact about one analyser's *discovery*, not about how often a
-constant happens to decode as a prologue — enough to justify refusing the seed, not
-enough to promise any density.
+byte in it is code: in this path **no byte range is known to be code**, so no
+symbol is placed at all — not one per candidate. A prologue-shaped word in it is
+therefore an unresolved candidate, and the tool does not guess whether it begins a
+function or is a constant wearing that shape.
+
+What is measured about that shape, in bytes known **not** to be code: the 2 KiB
+whole-media sweep finds 56 windows reaching AL ≥ 60 %, of which **0** also carry a
+prologue density (262 144 windows swept), and this title's `.code` payload — a file
+A2 and A17 record as not ARM code, though mangled rather than plain data — carries
+89 `STMDB sp!,{…, lr}` words in 2.66 MiB, 34 per MiB, against the ~1000+/MiB the
+table above expects of real code. So a prologue-shaped word is rare in the non-code
+bytes this project has measured, at the unit it was measured in. That is a density
+in those bytes; it is not an inference about the flat segment, where nothing here
+separates the two populations — which is why the seed is refused rather than
+filtered.
+
+The one measurement of the *cost* of refusing is ledger A31, and it is about
+discovery, not density: with the real three-segment split Ghidra reported
+9 592 procedures against 9 589 for the flat RWX layout (+3, +0.03 %), so mapping
+`.rodata` as code did not manufacture procedures there. Nothing promises a
+procedure density in the flat path either way.
 
 
 ## RomFS (file offset 0x2FC800, 451.6 MiB)

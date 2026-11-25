@@ -64,6 +64,35 @@ static_assert(sizeof(kForms) / sizeof(kForms[0]) == std::size_t(TForm::kCount) -
               "a TForm enumerator was added without a kForms line: the fixture coverage check"
               " derives from kForms, so it would silently stop covering that form");
 
+// Neither assert above can see an enumerator appended AFTER `kCount`: the sentinel is not a bound,
+// its value does not move, so both comparisons still balance while the new form is never covered.
+// This total switch is what closes that: it has no `default:`, so -Wswitch (in -Wall, and -Werror on
+// every recomp target) names any enumerator it does not handle, wherever it was inserted. The
+// assert keeps the function evaluated and fails on the other half of the hole — an explicit value
+// that would make `kCount` stop being the count.
+constexpr std::size_t form_ordinal(TForm f) {
+  switch (f) {
+    case TForm::none: return 0;
+    case TForm::shift_imm: return 1;
+    case TForm::add_sub: return 2;
+    case TForm::imm8: return 3;
+    case TForm::alu: return 4;
+    case TForm::hi_reg: return 5;
+    case TForm::branch_exchange: return 6;
+    case TForm::pc_load: return 7;
+    case TForm::load_store: return 8;
+    case TForm::push_pop: return 9;
+    case TForm::branch: return 10;
+    case TForm::branch_cond: return 11;
+    case TForm::kCount: return 12;
+  }
+  return 0;  // unreachable for a TForm that came from this enum
+}
+static_assert(form_ordinal(TForm::kCount) == std::size_t(TForm::kCount),
+              "kCount disagrees with form_ordinal's table: a form was inserted without updating"
+              " it, or an explicit value was given — either way `kForms == kCount - 1` in the"
+              " coverage check above no longer means what it says");
+
 struct TDecoded {
   Status status = Status::ok;
   const char* reason = "";  // empty when ok, else why: the form, or the space

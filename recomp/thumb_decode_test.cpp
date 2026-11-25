@@ -5,8 +5,13 @@
 //
 // Three things this file must be able to fail at: a 32-bit prefix read as two Thumb-1
 // instructions, a form that always writes NZCV reporting none, and a form added to the decode
-// table with no row — the last was green before this round because the expected set was a mask
+// table with no row — the last was green before round 008 because the expected set was a mask
 // kept by hand. It is `thumb::kForms` now, and `--self-check` feeds both mutations back in.
+//
+// The `FLAGS:` count is read from decoded rows, not from the fixture table: it says how many
+// always-flag forms the decoder was observed to state a flag write for. Counting the policy table
+// printed "4 forms, each asserted" while every shifted-register row refused, so a pruned decoder
+// left the gate green on the one line named after that rule.
 #include <cstdio>
 #include <cstring>
 
@@ -121,8 +126,11 @@ const char* const kFormName[] = {"none",    "shift_imm", "add_sub",   "imm8",
                                  "pc_load", "load_store", "push_pop", "branch",
                                  "branch_cond"};
 
-// A6.2.1-A6.2.4: no S bit in the 16-bit encodings, so the whole form writes NZCV. A6.2.5 is the
-// exception (only CMP writes flags), and the loads, stores, push/pop and branches never do.
+// The four forms that write NZCV on every opcode: no S bit exists in their 16-bit encodings, so
+// the write is not per-instruction. A6.2.5 is the exception (only CMP writes flags), and the
+// loads, stores, push/pop and branches never do. `section` is the A6.2 subsection each rule in
+// thumb.cpp cites; this table repeats the citation so the verdict line can name it per form,
+// which is why it does not print the four as one range — the numbering is `docs/spikes/S6`.
 struct FormPolicy { TForm form; bool always_flags; const char* section; };
 constexpr FormPolicy kPolicy[] = {
     {TForm::shift_imm, true, "A6.2.1"},  {TForm::add_sub, true, "A6.2.2"},
@@ -195,6 +203,7 @@ int main(int argc, char** argv) {
 
   int bad = 0;
   unsigned flag_forms = 0;
+  unsigned flag_confirmed[kPolicyCount] = {};  // decoded rows per always-flag form, by policy index
   std::size_t decoded = 0, unallocated = 0, unsupported = 0;
   for (const Fixture& f : kFixtures) {
     TDecoded d;
@@ -229,22 +238,28 @@ int main(int argc, char** argv) {
       num("reason names the form", std::strstr(d.reason, f.reason) != nullptr, 1);
       (got == Status::unallocated ? unallocated : unsupported) += 1;
     }
-    // The form's rule on the decoder's output, not the row's expectation: flags must be stated.
-    for (const FormPolicy& p : kPolicy)
-      if (got == Status::ok && d.form == p.form && p.always_flags && d.set_flags != SF::yes) {
+    // The form's rule on the decoder's output, not the row's expectation: flags must be stated,
+    // and a stated write is what the count below is made of.
+    for (std::size_t pi = 0; pi < kPolicyCount; ++pi) {
+      const FormPolicy& p = kPolicy[pi];
+      if (got != Status::ok || d.form != p.form || !p.always_flags) continue;
+      if (d.set_flags != SF::yes) {
         std::printf("FAIL: %04x %-20s form %s always writes flags (%s) but reports none\n",
                     f.half, f.asm_text, kFormName[std::size_t(d.form)], p.section);
         ++bad;
+      } else {
+        ++flag_confirmed[pi];
       }
+    }
   }
-  for (const FormPolicy& p : kPolicy) {
+  for (std::size_t pi = 0; pi < kPolicyCount; ++pi) {
+    const FormPolicy& p = kPolicy[pi];
     if (!p.always_flags) continue;
-    bool exercised = false;
-    for (const Fixture& f : kFixtures) exercised |= f.status == Status::ok && f.form == p.form;
-    if (!exercised) {
-      std::printf("FAIL: no decoded row exercises the %s flag write (%s)\n",
+    if (flag_confirmed[pi] == 0) {  // a pruned decoder loses this form here, and the count drops
+      std::printf("FAIL: no decoded row states the %s flag write (%s)\n",
                   kFormName[std::size_t(p.form)], p.section);
       ++bad;
+      continue;
     }
     ++flag_forms;
   }
@@ -266,7 +281,11 @@ int main(int argc, char** argv) {
     std::printf("FAIL: need an ok, an unallocated and an unsupported fixture\n");
     ++bad;
   }
-  std::printf("FLAGS: %u forms always write flags (A6.2.1-A6.2.4), each asserted\n", flag_forms);
+  std::printf("FLAGS: %u always-flag forms confirmed on a decoded row:", flag_forms);
+  for (std::size_t pi = 0; pi < kPolicyCount; ++pi)
+    if (kPolicy[pi].always_flags && flag_confirmed[pi] != 0)
+      std::printf(" %s (%s)", kFormName[std::size_t(kPolicy[pi].form)], kPolicy[pi].section);
+  std::printf("\n");
   std::printf("THUMB: %zu of %zu fixture halfwords decoded, %zu of %zu forms covered with rows,"
               " %zu refused by name (%zu unallocated, %zu unsupported)\n", decoded, kFixtureCount,
               kFormCount - c.missing, kFormCount, unallocated + unsupported, unallocated,
