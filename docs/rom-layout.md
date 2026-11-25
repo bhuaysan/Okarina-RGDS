@@ -157,12 +157,19 @@ the payload was authentic and not code.
 
 **Same-build containers agree byte for byte (2026-11-25).** A third container, an
 NCSD card image of the EUR build, holds a `.code` identical to the decrypted EUR
-`.cia`'s: 2 784 916 B, `sha256 fe5830b1…`, and `banner`/`logo` identical as well.
-Exactly 32 bytes differ in the whole 2.78 MB, and they are not in any file: they
-sit at ExeFS header offset `0x1A0`, which is hash slot 8 for an entry that does not
-exist. **Unused hash slots are not validated and their contents are arbitrary** —
-a comparison tool that hashes the whole ExeFS region will report a spurious
-difference. Compare per-file hashes and sizes, never the raw ExeFS blob.
+`.cia`'s: 2 784 916 B, `fe5830b1b147…`, and `banner`/`logo` identical as well.
+The two ExeFS regions differ in 36 bytes, and **none of them are in `.code`**: 32
+at `0x1A0` — which is the hash slot of entry 2 under the reverse-order rule, i.e.
+the hash of `icon` — and 4 inside `icon` itself, at `icon+0x2018`, the SMDH
+region-lockout field. The icon hash slot differs *because* the icon differs; that
+is a consistent container, not a spurious difference. The pair also differs in one
+exheader bit (`+0x0D`, xor `0x02`, SD application) and in the two derived NCCH
+header hashes, so the two are not untouched copies of one dump.
+
+**Do not conclude that a hash slot for a nonexistent entry is free space.** The
+ExeFS superblock hash covers bytes `0..0x1FF`, slots included, so rewriting one
+without rehashing makes `verif` fail. Compare per-file data and per-file hashes,
+never the raw ExeFS blob as a unit.
 
 Two things follow. The encoding is deterministic and container-independent, so a
 decoder needs no key and no per-container state. And the 4.54 % overlap between

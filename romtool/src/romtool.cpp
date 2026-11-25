@@ -584,6 +584,76 @@ bool parse_codeset(std::FILE* f, const NcchHeader& n, CodeSetInfo& out) {
   return out.valid;
 }
 
+// ExHeader+0x0D bit 0 = "Compressed .code file" (3dbrew `ExHeader`, GBATEK `20Dh`).
+// This one bit is the whole reason the payload looked like noise: when it is set
+// the ExeFS .code is LZrev-compressed, so it is not code and must be decompressed
+// before anything measures it. Returns false when the exheader cannot be read.
+bool exheader_code_compressed(std::FILE* f, const NcchHeader& n, bool* compressed) {
+  std::vector<uint8_t> exh(n.exheader_size ? n.exheader_size : 0x400);
+  if (exh.size() < 0x10 || !read_at(f, n.offset + 0x200, exh.data(), exh.size()))
+    return false;
+  *compressed = (exh[0x0D] & 0x01) != 0;
+  return true;
+}
+
+// LZrev ("reverse LZSS") as documented by GBATEK, `LZ Decompression Functions` ->
+// `LZrev - Reverse Decompression`, which names "3DS .code files (within NCCH ExeFS
+// filesystems)" as one of its users. Differences from ordinary LZSS that matter:
+// src and dst are both consumed from the high end downwards, the length/offset
+// header is replaced by a FOOTER, and a match copies from disp+3, not disp+1.
+//
+// Footer, relative to the end of the stored stream:
+//   end-8 .. end-6   24-bit LE  compressed length, to locate `fin`
+//   end-5            1 byte     footer length (8 when the footer is flush)
+//   end-4 .. end-1   32-bit LE  delta: decoded size = stored size + delta
+bool lzrev_decode(const std::vector<uint8_t>& src, std::vector<uint8_t>* out,
+                  std::string* err) {
+  const size_t n = src.size();
+  if (n < 16) { *err = "stored stream shorter than its footer"; return false; }
+  const uint32_t delta = u32le(&src[n - 4]);
+  const uint64_t dest_size = uint64_t(n) + delta;
+  if (dest_size < n || dest_size > (uint64_t(1) << 31)) {
+    *err = "footer delta gives an implausible decoded size";
+    return false;
+  }
+  const uint64_t footer_len = src[n - 5];
+  out->assign(size_t(dest_size), 0);
+  std::memcpy(out->data(), src.data(), n);
+  int64_t dst = int64_t(dest_size) - 1;
+  const int64_t fin = int64_t(n) - int64_t(u32le(&src[n - 8]) & 0x00FFFFFFu);
+  int64_t s = int64_t(n) - int64_t(footer_len) - 1;
+  uint32_t flagbits = 0;
+  int numflags = 0;
+  uint8_t* buf = out->data();
+  while (s > fin) {
+    if (numflags == 0) {
+      if (s < 0) { *err = "flag byte read before the stream start"; return false; }
+      flagbits = buf[s]; --s; numflags = 8;
+    }
+    --numflags;
+    flagbits *= 2;
+    if ((flagbits & 0x100) == 0) {
+      if (dst < 0 || s < 0) { *err = "literal ran past the buffer"; return false; }
+      buf[dst] = buf[s]; --dst; --s;
+    } else {
+      if (s < 1 || dst < 0) { *err = "match ran past the buffer"; return false; }
+      const int64_t len = (buf[s] >> 4) + 3;
+      const int64_t disp = int64_t((buf[s] & 0x0F)) * 256 + buf[s - 1] + 3;
+      s -= 2;
+      for (int64_t i = 0; i < len; ++i) {
+        const int64_t from = dst + disp;
+        if (dst < 0 || from >= int64_t(dest_size) || from < 0) {
+          *err = "match referenced outside the decoded image";
+          return false;
+        }
+        buf[dst] = buf[from];
+        --dst;
+      }
+    }
+  }
+  return true;
+}
+
 struct PayloadMetrics {
   size_t bytes = 0;
   double al_fraction = 0.0;     // words whose top nibble is 0xE (AL condition)
@@ -665,9 +735,15 @@ SweepResult sweep_media(std::FILE* f, uint64_t media_bytes) {
   size_t run = 0;
   uint64_t run_off = 0;
   std::vector<uint8_t> buf(kWindow);
-  for (uint64_t off = 0; off + kWindow <= media_bytes; off += kWindow) {
-    if (!read_at(f, off, buf.data(), buf.size())) break;
-    const size_t words = kWindow / 4;
+  // Tile the media completely, including a short final window: a blob smaller than
+  // one window is still a blob, and reporting 0 windows for 2 KiB of solid code
+  // would be a wrong answer rather than a conservative one.
+  const uint64_t step = media_bytes < kWindow ? media_bytes : kWindow;
+  for (uint64_t off = 0; off + 1 <= media_bytes; off += step) {
+    const size_t want = size_t(std::min<uint64_t>(kWindow, media_bytes - off));
+    if (!read_at(f, off, buf.data(), want)) break;
+    const size_t words = want / 4;
+    if (words == 0) break;
     size_t al = 0, prologues = 0;
     for (size_t i = 0; i < words; ++i) {
       const uint32_t w = u32le(&buf[i * 4]);
@@ -1043,6 +1119,29 @@ bool write_elf32_arm(const fs::path& dst, const std::vector<uint8_t>& code,
   return ok;
 }
 
+// Read the ExeFS .code and, when ExHeader+0x0D bit 0 says so, decode it. Every
+// consumer that wants machine code must go through this, or it will analyse
+// compressed bytes and conclude there is no program in the game at all - which is
+// exactly what this project concluded for a day.
+bool load_code_image(std::FILE* f, const Loaded& l, std::vector<uint8_t>* out,
+                     std::vector<uint8_t>* stored, bool* was_compressed,
+                     std::string* err) {
+  const ExefsEntry* code_entry = nullptr;
+  for (const auto& e : l.exefs)
+    if (e.name == ".code") code_entry = &e;
+  if (!code_entry) { *err = "no .code in ExeFS"; return false; }
+  stored->assign(code_entry->size, 0);
+  const uint64_t data = l.ncch.offset + uint64_t(l.ncch.exefs_off) * kMediaUnit + 0x200;
+  if (!read_at(f, data + code_entry->offset, stored->data(), stored->size())) {
+    *err = "short read of .code";
+    return false;
+  }
+  bool compressed = false;
+  *was_compressed = exheader_code_compressed(f, l.ncch, &compressed) && compressed;
+  if (!*was_compressed) { *out = *stored; return true; }
+  return lzrev_decode(*stored, out, err);
+}
+
 int cmd_payload(const char* path, bool scan) {
   std::FILE* f = nullptr;
   Loaded l;
@@ -1050,28 +1149,36 @@ int cmd_payload(const char* path, bool scan) {
   std::printf("romtool payload %s\n", path);
   if (!load(path, f, l, r)) { std::printf("RESULT: FAIL\n"); return 1; }
 
-  const ExefsEntry* code_entry = nullptr;
-  for (const auto& e : l.exefs)
-    if (e.name == ".code") code_entry = &e;
-  if (!code_entry) {
-    std::printf("FAIL: no .code in ExeFS\nRESULT: FAIL\n");
-    std::fclose(f);
-    return 1;
-  }
-  std::vector<uint8_t> buf(code_entry->size);
-  const uint64_t data = l.ncch.offset + uint64_t(l.ncch.exefs_off) * kMediaUnit + 0x200;
-  if (!read_at(f, data + code_entry->offset, buf.data(), buf.size())) {
-    std::printf("FAIL: short read of .code\nRESULT: FAIL\n");
+  std::vector<uint8_t> stored_buf, buf;
+  bool was_compressed = false;
+  std::string read_err;
+  if (!load_code_image(f, l, &buf, &stored_buf, &was_compressed, &read_err)) {
+    std::printf("FAIL: %s\nRESULT: FAIL\n", read_err.c_str());
     std::fclose(f);
     return 1;
   }
 
-  const PayloadMetrics m = analyse_payload(buf);
   CodeSetInfo cs;
   const bool have_cs = parse_codeset(f, l.ncch, cs);
 
-  std::printf("  .code          %zu B (%.2f MiB)  sha256 %s\n", buf.size(),
-              double(buf.size()) / 1048576.0, sha256_hex(buf.data(), buf.size()).c_str());
+  std::printf("  .code stored   %zu B (%.2f MiB)  sha256 %s\n", stored_buf.size(),
+              double(stored_buf.size()) / 1048576.0,
+              sha256_hex(stored_buf.data(), stored_buf.size()).c_str());
+
+  // The exheader settles this before any statistic does: bit 0 of ExHeader+0x0D
+  // says the stored bytes are LZrev-compressed, so measuring them as machine code
+  // is a category error - the error this project made for a day.
+  if (was_compressed) {
+    std::printf("  exheader flag  .code compressed (ExHeader+0x0D bit 0 set) -> "
+                "LZrev decoded\n");
+    std::printf("  .code decoded  %zu B (%.2f MiB)  sha256 %s\n", buf.size(),
+                double(buf.size()) / 1048576.0,
+                sha256_hex(buf.data(), buf.size()).c_str());
+  } else {
+    std::printf("  exheader flag  .code NOT compressed (ExHeader+0x0D bit 0 clear)\n");
+  }
+
+  const PayloadMetrics m = analyse_payload(buf);
 
   // Structural feasibility: an uncompressed .code is the flat sum of the
   // exheader's segments. If the ExeFS is too small to hold that, the payload is
@@ -1083,9 +1190,27 @@ int cmd_payload(const char* path, bool scan) {
     std::printf("  exheader image text %u + rodata %u + data %u = %llu B (%.2f MiB)\n",
                 cs.seg_size[0], cs.seg_size[1], cs.seg_size[2],
                 (unsigned long long)required, double(required) / 1048576.0);
-    std::printf("  stored/required %.1f %%  (bss %u B not stored)\n",
-                required ? 100.0 * double(buf.size()) / double(required) : 0.0,
-                cs.bss_size);
+    if (was_compressed) {
+      // The decoded image covers the page-aligned span from the first segment to
+      // the end of the last, so it is legitimately LARGER than the flat sum: the
+      // gaps between segments are stored too. Equality here is the check that the
+      // decode produced the size the exheader describes.
+      const uint64_t last_end = (uint64_t(cs.seg_addr[2]) + cs.seg_size[2] + 0xFFFu) & ~uint64_t(0xFFF);
+      const uint64_t span = last_end - uint64_t(cs.seg_addr[0]);
+      std::printf("  stored/required %llu / %llu B = %.1f %%  (bss %u B not stored)\n",
+                  (unsigned long long)stored_buf.size(), (unsigned long long)span,
+                  span ? 100.0 * double(stored_buf.size()) / double(span) : 0.0,
+                  cs.bss_size);
+      std::printf("  decoded vs exheader page-aligned span %llu B: %s (%+lld B)\n",
+                  (unsigned long long)span,
+                  buf.size() == span ? "exact match" : "MISMATCH",
+                  (long long)(buf.size()) - (long long)(span));
+      if (buf.size() != span) r.bad("decoded size matches the exheader", "mismatch");
+    } else {
+      std::printf("  stored/required %.1f %%  (bss %u B not stored)\n",
+                  required ? 100.0 * double(buf.size()) / double(required) : 0.0,
+                  cs.bss_size);
+    }
   } else {
     r.warn("exheader code set info", "unreadable, no size cross-check");
   }
@@ -1136,6 +1261,9 @@ int cmd_payload(const char* path, bool scan) {
     std::printf("  %-6s %-22s %s\n", present ? "HIT" : "none", name, how);
     any_sig = any_sig || present;
   };
+  if (was_compressed)
+    std::printf("  n/a            codec is identified by the exheader flag, not by "
+                "a magic: LZrev carries its header as a FOOTER\n");
   sig("BLZ", buf.size() > 8 && std::memcmp(&buf[4], "BLZ", 3) == 0, "magic at +4");
   sig("LZ10 / LZ11", !buf.empty() && (buf[0] == 0x10 || buf[0] == 0x11),
       "type byte at +0");
@@ -1184,12 +1312,22 @@ int cmd_payload(const char* path, bool scan) {
 // inside an arbitrary blob and measures it (ROADMAP queue item 1e).
 int cmd_raw(const char* path, bool scan) {
   std::printf("romtool raw %s\n", path);
+  std::error_code ec;
+  if (!fs::is_regular_file(path, ec)) {
+    std::printf("FAIL: not a regular file: %s\nRESULT: FAIL\n", path);
+    return 1;
+  }
   std::FILE* f = std::fopen(path, "rb");
   if (!f) {
     std::printf("FAIL: cannot open %s\nRESULT: FAIL\n", path);
     return 1;
   }
-  const uint64_t bytes = fs::file_size(path);
+  const uint64_t bytes = fs::file_size(path, ec);
+  if (ec) {
+    std::printf("FAIL: cannot size %s\nRESULT: FAIL\n", path);
+    std::fclose(f);
+    return 1;
+  }
   std::vector<uint8_t> buf(static_cast<size_t>(bytes));
   const bool ok = read_at(f, 0, buf.data(), buf.size());
   if (!ok) {
@@ -1217,15 +1355,53 @@ int cmd_raw(const char* path, bool scan) {
     std::printf("  %zu window(s) with AL >= 60 %%, %zu with AL >= 60 %% AND a "
                 "prologue density of code\n",
                 s.al_strong, s.code_like);
+    std::printf("  longest contiguous code-like run: %zu window(s) (%.1f KiB)%s\n",
+                s.run_windows, double(s.run_windows) * 2.0,
+                s.run_windows ? "" : " - no code found anywhere in this blob");
     if (s.run_windows)
-      std::printf("  longest contiguous code-like run: %zu window(s) (%.1f KiB) "
-                  "at 0x%08llx\n",
-                  s.run_windows, double(s.run_windows) * 2.0,
-                  (unsigned long long)s.run_off);
+      std::printf("  run starts at  0x%08llx\n", (unsigned long long)s.run_off);
   }
   std::fclose(f);
   // A measurement, not a verdict: exit 0 whenever the numbers were produced, so a
   // dump that holds no code is reported as 0 %, not as a tool failure.
+  std::printf("RESULT: PASS\n");
+  return 0;
+}
+
+int cmd_decode(const char* path, const fs::path& out) {
+  std::printf("romtool decode %s\n", path);
+  std::FILE* f = nullptr;
+  Loaded l;
+  Report r;
+  if (!load(path, f, l, r)) { std::printf("RESULT: FAIL\n"); return 1; }
+  std::vector<uint8_t> buf, stored_buf;
+  bool was_compressed = false;
+  std::string err;
+  if (!load_code_image(f, l, &buf, &stored_buf, &was_compressed, &err)) {
+    std::printf("FAIL: %s\nRESULT: FAIL\n", err.c_str());
+    std::fclose(f);
+    return 1;
+  }
+  std::fclose(f);
+  std::printf("  compressed     %s\n", was_compressed ? "yes (LZrev)" : "no");
+  std::printf("  stored         %zu B\n", stored_buf.size());
+  std::printf("  image          %zu B  sha256 %s\n", buf.size(),
+              sha256_hex(buf.data(), buf.size()).c_str());
+  if (!was_compressed)
+    std::printf("  note           exheader flag bit 0 is clear, so this is the "
+                "stored .code written verbatim\n");
+
+  std::error_code ec;
+  fs::create_directories(out, ec);
+  const fs::path dst = out / "code.image";
+  std::FILE* o = std::fopen(dst.string().c_str(), "wb");
+  if (!o || std::fwrite(buf.data(), 1, buf.size(), o) != buf.size()) {
+    if (o) std::fclose(o);
+    std::printf("FAIL: cannot write %s\nRESULT: FAIL\n", dst.string().c_str());
+    return 1;
+  }
+  std::fclose(o);
+  std::printf("  wrote          %s\n", dst.string().c_str());
   std::printf("RESULT: PASS\n");
   return 0;
 }
@@ -1236,22 +1412,18 @@ int cmd_elf(const char* path, const fs::path& out, uint32_t base) {
   Report r;
   if (!load(path, f, l, r)) { std::printf("RESULT: FAIL\n"); return 1; }
 
-  const ExefsEntry* code_entry = nullptr;
-  for (const auto& e : l.exefs)
-    if (e.name == ".code") code_entry = &e;
-  if (!code_entry) {
-    std::printf("FAIL: no .code in ExeFS\nRESULT: FAIL\n");
-    std::fclose(f);
-    return 1;
-  }
-  std::vector<uint8_t> buf(code_entry->size);
-  const uint64_t data = l.ncch.offset + uint64_t(l.ncch.exefs_off) * kMediaUnit + 0x200;
-  if (!read_at(f, data + code_entry->offset, buf.data(), buf.size())) {
-    std::printf("FAIL: short read of .code\nRESULT: FAIL\n");
+  std::vector<uint8_t> buf, stored_buf;
+  bool was_compressed = false;
+  std::string read_err;
+  if (!load_code_image(f, l, &buf, &stored_buf, &was_compressed, &read_err)) {
+    std::printf("FAIL: %s\nRESULT: FAIL\n", read_err.c_str());
     std::fclose(f);
     return 1;
   }
   std::fclose(f);
+  if (was_compressed)
+    std::printf("  .code was LZrev-compressed; ELF built from the %zu B decoded "
+                "image\n", buf.size());
 
   std::error_code ec;
   fs::create_directories(out, ec);
@@ -1266,7 +1438,8 @@ int cmd_elf(const char* path, const fs::path& out, uint32_t base) {
   std::printf("  vaddr/entry 0x%08x, %zu bytes (%zu bytes of .code)\n", base,
               buf.size(), buf.size());
   std::printf("  sha256 %s\n", sha256_hex(buf.data(), buf.size()).c_str());
-  std::printf("  NOT the real text/rodata/data split (undecoded exheader); analysis only\n");
+  std::printf("  one flat RX segment: the exheader's text/rodata/data split is not yet "
+              "applied; analysis only\n");
   std::printf("RESULT: PASS\n");
   return 0;
 }
@@ -1344,7 +1517,8 @@ int main(int argc, char** argv) {
                  "  romtool payload <rom.cci> [--scan]\n"
                  "  romtool tree    <rom.cci> [--limit N]\n"
                  "  romtool get     <rom.cci> <romfs-path> --out FILE\n"
-                 "  romtool raw     <blob> [--scan]\n");
+                 "  romtool raw     <blob> [--scan]\n"
+                 "  romtool decode  <rom.cci> --out DIR\n");
     return 2;
   }
   std::string cmd = argv[1];
@@ -1354,6 +1528,16 @@ int main(int argc, char** argv) {
     for (int i = 3; i < argc; ++i)
       if (std::string(argv[i]) == "--scan") scan = true;
     return cmd_payload(argv[2], scan);
+  }
+  if (cmd == "decode") {
+    if (argc < 4) {
+      std::fprintf(stderr, "usage: romtool decode <rom.cci> --out DIR\n");
+      return 2;
+    }
+    for (int i = 3; i + 1 < argc; ++i)
+      if (std::string(argv[i]) == "--out") return cmd_decode(argv[2], argv[i + 1]);
+    std::fprintf(stderr, "usage: romtool decode <rom.cci> --out DIR\n");
+    return 2;
   }
   if (cmd == "raw") {
     bool scan = false;

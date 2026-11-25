@@ -22,6 +22,9 @@ python3 tests/fixtures/make_fixture.py "$FIX/bad-merkle.cci" --tamper-merkle >/d
 python3 tests/fixtures/make_fixture.py "$FIX/unused-hash.cci" --tamper-unused-hash >/dev/null
 python3 tests/fixtures/make_fixture.py --raw-blob "$FIX/blob.bin" >/dev/null
 python3 tests/fixtures/make_fixture.py --raw-nocode-blob "$FIX/nocode.bin" >/dev/null
+python3 tests/fixtures/make_fixture.py "$FIX/compressed.cci" --code-compressed >/dev/null
+python3 tests/fixtures/make_fixture.py "$FIX/lie.cci" --compressed-lie >/dev/null
+: > "$FIX/empty.bin"
 
 fail=0
 expect() { # expect <exit-code> <label> <cmd...>
@@ -91,15 +94,44 @@ fi
 expect 0 "raw measures a containerless blob"    "$ROMTOOL" raw "$FIX/blob.bin"
 expect 0 "raw --scan finds the code region"     "$ROMTOOL" raw "$FIX/blob.bin" --scan
 case "$LAST_OUT" in
-  *"longest contiguous code-like run:"*"at 0x00004000"*)
+  *"longest contiguous code-like run: 2 window"*"run starts at  0x00004000"*)
     echo "ok:   raw locates the known code region" ;;
   *) echo "FAIL: raw did not locate the planted code region at 0x4000"; fail=1 ;;
 esac
+expect 0 "raw states a zero finding"            "$ROMTOOL" raw "$FIX/empty.bin" --scan
+case "$LAST_OUT" in
+  *"no code found anywhere"*) echo "ok:   raw states the zero instead of omitting it" ;;
+  *) echo "FAIL: raw reported zero by silence"; fail=1 ;;
+esac
+expect 1 "raw refuses a directory"              "$ROMTOOL" raw "$FIX" --scan
 expect 0 "raw --scan runs"                      "$ROMTOOL" raw "$FIX/nocode.bin" --scan
 case "$LAST_OUT" in
   *"0 window(s) with AL >= 60 %"*) echo "ok:   raw reports no code in a noise-only blob" ;;
   *) echo "FAIL: raw claims code where there is none"; fail=1 ;;
 esac
+# The payload is not code when the exheader says it is compressed: it is LZrev. Every
+# conclusion this project drew for a day came from measuring the stored bytes, so the
+# decoder and its refusals are gated rather than trusted.
+expect 0 "payload decodes a compressed .code"   "$ROMTOOL" payload "$FIX/compressed.cci"
+case "$LAST_OUT" in
+  *"LZrev decoded"*) echo "ok:   payload names the codec it applied" ;;
+  *) echo "FAIL: payload decoded without saying so"; fail=1 ;;
+esac
+case "$LAST_OUT" in
+  *"page-aligned span 8192 B: exact match"*)
+    echo "ok:   decoded size matches the exheader" ;;
+  *) echo "FAIL: decoded size did not match the exheader span"; fail=1 ;;
+esac
+expect 0 "decode writes the image"              "$ROMTOOL" decode "$FIX/compressed.cci" --out "$FIX/dec"
+if [ "$(wc -c < "$FIX/dec/code.image" 2>/dev/null || echo 0)" = "8192" ]; then
+  echo "ok:   decoded image is the declared size on disk"
+else
+  echo "FAIL: decode wrote the wrong number of bytes"; fail=1
+fi
+# A flag that lies must be refused: reporting garbage as code is worse than failing.
+expect 1 "payload refuses a lying compressed flag" "$ROMTOOL" payload "$FIX/lie.cci"
+# Hashing is over the stored bytes, so compression must not disturb verification.
+expect 0 "verif accepts a compressed .code"     "$ROMTOOL" verif "$FIX/compressed.cci"
 expect 0 "list works"                            "$ROMTOOL" list "$FIX/good.cci"
 expect 0 "list --json works"                     "$ROMTOOL" list "$FIX/good.cci" --json
 

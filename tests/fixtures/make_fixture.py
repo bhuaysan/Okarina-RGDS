@@ -72,6 +72,63 @@ def write_raw_blob(path, code_offset=0x4000, code_blocks=128, total=0x14000):
         f.write(bytes(data))
 
 
+def lzrev_encode(plain):
+    """Our own LZrev encoder: the positive control for `romtool decode`.
+
+    Transcribed from GBATEK's `LZrev - Reverse Decompression` pseudocode in the
+    reverse direction (src and dst both consumed from the high end down, header as
+    a footer, match copies from disp+3). Greedy: only needs to be correct, not
+    small. Synthetic input only - this never touches game data.
+    """
+    out = plain
+    D = len(out)
+    i = D - 1
+    groups, toks, flags = [], [], 0
+
+    def flush():
+        nonlocal toks, flags
+        if not toks:
+            return
+        f = (flags << (8 - len(toks))) & 0xFF   # first token must land on bit 7
+        groups.append(b"".join(reversed(toks)) + bytes([f]))
+        toks, flags = [], 0
+
+    while i >= 0:
+        best = (0, 0)
+        hi = min(0x1002, D - 1 - i)
+        for ln in range(min(18, i + 1), 2, -1):
+            hit = None
+            for disp in range(3, hi + 1):
+                if out[i - ln + 1:i + 1] == out[i - ln + 1 + disp:i + 1 + disp]:
+                    hit = disp
+                    break
+            if hit:
+                best = (ln, hit)
+                break
+        if best[0]:
+            ln, disp = best
+            b0 = ((ln - 3) << 4) | ((disp - 3) >> 8)
+            b1 = (disp - 3) & 0xFF
+            toks.append(bytes([b1, b0]))        # decoder reads b0 at the higher address
+            flags = (flags << 1) | 1
+            i -= ln
+        else:
+            toks.append(bytes([out[i]]))
+            flags <<= 1
+            i -= 1
+        if len(toks) == 8:
+            flush()
+    flush()
+    low = i + 1
+    body = b"".join(reversed(groups))
+    delta = D - (low + len(body) + 8)
+    if delta <= 0:
+        raise SystemExit("fixture does not compress: choose a larger or more "
+                         "repetitive code image")
+    footer = struct.pack("<I", len(body) + 8)[:3] + bytes([8]) + struct.pack("<I", delta)
+    return out[:low] + body + footer
+
+
 def build_romfs(tamper_extent=False, tamper_cycle=False, tamper_merkle=False):
     """A minimal but structurally real RomFS: IVFC header, 4 sequential Level-3
     tables, offset-linked directory/file nodes, then the file data.
@@ -202,9 +259,16 @@ def build_romfs(tamper_extent=False, tamper_cycle=False, tamper_merkle=False):
 def build(tamper_exheader=False, tamper_exefs=False, tamper_superblock=False,
           tamper_code_hash=False, tamper_romfs_extent=False,
           tamper_romfs_cycle=False, tamper_merkle=False, code_kind="arm",
-          tamper_unused_hash=False):
+          tamper_unused_hash=False, code_compressed=False, flag_compressed=False):
     # --- ExeFS: a fake ".code" plus banner and logo --------------------------
-    code = arm_like_code() if code_kind == "arm" else noise_code(0x1200)
+    plain = arm_like_code() if code_kind == "arm" else noise_code(0x1200)
+    if code_compressed:
+        # Page-aligned, because a real .code is: the exheader describes the decoded
+        # image's page span, and `romtool payload` checks the decode against it.
+        plain = (plain * 2)[:0x2000].ljust(0x2000, b"\0")
+        code = lzrev_encode(plain)
+    else:
+        code = plain
     files = [
         (".code", code),
         ("banner", b"B" * 0x40),
@@ -222,10 +286,12 @@ def build(tamper_exheader=False, tamper_exefs=False, tamper_superblock=False,
             digest = bytes(32)
         header[0x200 - 32 * (i + 1):0x200 - 32 * i] = digest
         blob += data.ljust(0x40, b"\0")
-    # Hash slots for entries that do not exist are never validated: the owner's
-    # two containers of the same build differ in exactly this region and both
-    # verify (docs/assumptions.md A27). --tamper-unused-hash proves romtool does
-    # not mistake such a difference for a corrupt file.
+    # Rewriting slots for entries that do not exist, *and rehashing the superblock*,
+    # must still verify: a rebuild tool can produce that. It does not mean the slots
+    # are free to vary in a shipped container - the ExeFS superblock hash covers
+    # 0..0x1FF, so they are authenticated; --tamper-unused-hash only proves romtool
+    # checks per-file hashes rather than hashing the whole region as if slots were
+    # file data (docs/reviews/006, finding 3).
     if tamper_unused_hash:
         for i in range(len(files), 10):
             header[0x200 - 32 * (i + 1):0x200 - 32 * i] = b"\xAB" * 32
@@ -240,9 +306,12 @@ def build(tamper_exheader=False, tamper_exefs=False, tamper_superblock=False,
     # so page_align(addr[i] + size[i]) == addr[i+1] as on the real dump.
     exheader = bytearray(0x400)
     exheader[0:8] = b"CtrApp\0\0"
+    # ExHeader+0x0D bit 0 = Compressed .code file (3dbrew `ExHeader`, GBATEK 20Dh).
+    if code_compressed or flag_compressed:
+        exheader[0x0D] |= 0x01
     struct.pack_into("<Q", exheader, 0x200, 0x0004000000035300)
     addr = 0x00100000
-    for i, (base, size) in enumerate(((0x010, len(code)), (0x020, 0), (0x030, 0))):
+    for i, (base, size) in enumerate(((0x010, len(plain)), (0x020, 0), (0x030, 0))):
         struct.pack_into("<III", exheader, base, addr, -(-size // 0x1000), size)
         addr = (addr + size + 0xFFF) & ~0xFFF
     struct.pack_into("<I", exheader, 0x03C, 0x1000)          # bss
@@ -307,6 +376,11 @@ def main():
     ap.add_argument("--tamper-romfs-cycle", action="store_true")
     ap.add_argument("--tamper-merkle", action="store_true")
     ap.add_argument("--tamper-unused-hash", action="store_true")
+    ap.add_argument("--code-compressed", action="store_true",
+                    help="store .code LZrev-compressed and set the exheader flag")
+    ap.add_argument("--compressed-lie", action="store_true",
+                    help="set the compressed flag but store plaintext: the decoder "
+                         "must refuse it, not report garbage as code")
     ap.add_argument("--raw-blob", metavar="PATH",
                     help="write a containerless blob with a known code region")
     ap.add_argument("--raw-nocode-blob", metavar="PATH",
@@ -322,10 +396,13 @@ def main():
         write_raw_blob(a.raw_blob)
         print(f"wrote {a.raw_blob} (raw blob, code region at 0x4000)")
         return
+    code_kind = "noise" if a.code_noise else "arm"
+    compressed = a.code_compressed or a.compressed_lie
     data = build(a.tamper_exheader, a.tamper_exefs, a.tamper_superblock,
                  a.tamper_code_hash, a.tamper_romfs_extent, a.tamper_romfs_cycle,
-                 a.tamper_merkle, "noise" if a.code_noise else "arm",
-                 a.tamper_unused_hash)
+                 a.tamper_merkle, code_kind,
+                 a.tamper_unused_hash, a.code_compressed,
+                 a.code_compressed or a.compressed_lie)
     with open(a.out, "wb") as f:
         f.write(data)
     print(f"wrote {a.out} ({len(data)} B)")
