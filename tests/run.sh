@@ -386,4 +386,95 @@ else
   echo "FAIL: .vibe/hooks.toml missing or unparseable"; fail=1
 fi
 
+# The overnight loop. An unattended session is only as safe as the gate that
+# refuses its diff, so both scripts are exercised here instead of trusted: the
+# whitelist says what it is, an exhausted whitelist is a normal stop rather than
+# a silent no-op, and the guard refuses each thing a round may not spend.
+NO_ROUNDS=$FIX/no-rounds
+mkdir -p "$NO_ROUNDS"
+
+expect 0 "overnight dry-run runs"                sh tools/overnight.sh --dry-run
+case "$LAST_OUT" in
+  *"would run round: docs/overnight/001"*) echo "ok:   overnight names the whitelisted round" ;;
+  *) echo "FAIL: overnight --dry-run did not name the whitelisted round"; fail=1 ;;
+esac
+expect 0 "overnight stops on an empty whitelist" sh tools/overnight.sh --dry-run --briefs "$NO_ROUNDS"
+case "$LAST_OUT" in
+  *"no rounds whitelisted"*) echo "ok:   an exhausted whitelist is a stop, not a failure" ;;
+  *) echo "FAIL: overnight did not report an empty whitelist"; fail=1 ;;
+esac
+
+# A dry run that says "nothing was created" must have created nothing: the first
+# version wrote runs/<date>/ before it printed that line. Only checked when no
+# evidence directory is present, so a real night run does not fail the gate.
+if [ -d runs ]; then
+  echo "skip  overnight creates no state on a dry run (runs/ already present)"
+else
+  sh tools/overnight.sh --dry-run >/dev/null 2>&1 || { echo "FAIL: overnight dry run failed"; fail=1; }
+  if [ -e runs ]; then
+    echo "FAIL: overnight --dry-run created runs/ while claiming it created nothing"; fail=1
+  else
+    echo "ok:   overnight --dry-run creates no state"
+  fi
+fi
+
+cat >"$FIX/d-good.diff" <<'EOF'
+diff --git a/docs/rom-layout.md b/docs/rom-layout.md
+--- a/docs/rom-layout.md
++++ b/docs/rom-layout.md
+@@ -1,2 +1,3 @@
+ intro
++a new line
+EOF
+cat >"$FIX/d-data.diff" <<'EOF'
+diff --git a/assets/kokiri.zar b/assets/kokiri.zar
+--- /dev/null
++++ b/assets/kokiri.zar
+@@ -0,0 +1 @@
++not really
+EOF
+cat >"$FIX/d-iface.diff" <<'EOF'
+diff --git a/runtime/memory.h b/runtime/memory.h
+--- a/runtime/memory.h
++++ b/runtime/memory.h
+@@ -1,2 +1,2 @@
+-uint8_t* guest_ptr(uint32_t);
++uint8_t* guest_ptr(uint32_t, size_t);
+EOF
+cat >"$FIX/d-authority.diff" <<'EOF'
+diff --git a/AGENTS.md b/AGENTS.md
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -1,2 +1,2 @@
+-# AGENTS.md
++# AGENTS.md (edited at 03:00)
+EOF
+cat >"$FIX/d-status.diff" <<'EOF'
+diff --git a/ROADMAP.md b/ROADMAP.md
+--- a/ROADMAP.md
++++ b/ROADMAP.md
+@@ -1,2 +1,2 @@
+-| **P1** | | blocked on P0.5 |
++| **P1** | | done |
+EOF
+{
+  printf 'diff --git a/docs/big.md b/docs/big.md\n'
+  printf -- '--- a/docs/big.md\n+++ b/docs/big.md\n@@ -0,0 +1,401 @@\n'
+  i=0
+  while [ "$i" -lt 401 ]; do printf '+line %s\n' "$i"; i=$((i + 1)); done
+} >"$FIX/d-big.diff"
+: >"$FIX/d-empty.diff"
+
+expect 0 "guard-autonomy accepts a small docs change" sh tools/guard-autonomy.sh --diff-file "$FIX/d-good.diff"
+case "$LAST_OUT" in
+  *"GUARD-AUTONOMY: ok"*) echo "ok:   guard-autonomy states a usable verdict" ;;
+  *) echo "FAIL: guard-autonomy printed no verdict"; fail=1 ;;
+esac
+expect 1 "guard-autonomy refuses game data"      sh tools/guard-autonomy.sh --diff-file "$FIX/d-data.diff"
+expect 1 "guard-autonomy refuses a runtime header" sh tools/guard-autonomy.sh --diff-file "$FIX/d-iface.diff"
+expect 1 "guard-autonomy refuses authority files" sh tools/guard-autonomy.sh --diff-file "$FIX/d-authority.diff"
+expect 1 "guard-autonomy refuses a status line with no review" sh tools/guard-autonomy.sh --diff-file "$FIX/d-status.diff"
+expect 1 "guard-autonomy refuses an oversized round" sh tools/guard-autonomy.sh --diff-file "$FIX/d-big.diff"
+expect 1 "guard-autonomy refuses an empty diff"  sh tools/guard-autonomy.sh --diff-file "$FIX/d-empty.diff"
+
 [ "$fail" -eq 0 ] && echo "ROMTOOL TESTS: PASS" || { echo "ROMTOOL TESTS: FAIL"; exit 1; }
