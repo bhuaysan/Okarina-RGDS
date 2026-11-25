@@ -79,7 +79,8 @@ the VBlank are raised whenever no thread can run, `ROADMAP.md` D9). `--frames <n
 at the first idle after the `n`th VBlank pair with `guest: END after <n> frames` and exit 4;
 without it, only the runner's time limit ends the run (exit 137, no named line). **Every
 real-program command in a card or a doc passes `--frames`.** With `--frames 60` the run ends
-after about 9,400 lines (about 1 MB of log).
+after about 9,400 lines (about 1 MB of log). `--input-script <file>` presses buttons at given
+frames (section 11); without it no button is ever pressed and the game stays on its title loop.
 
 Output on 2026-11-25 (the first rounds) **[measured]**, identical on the host and on the device:
 
@@ -124,6 +125,7 @@ Tests and the overnight gate read these lines. Do not change their wording witho
 | `guest: FAIL romfs: …` | the `--romfs <file>:<offset>:<size>` argument was refused (malformed, or the range is not inside the file) |
 | `guest: FAIL save-dir: …` | the `--save-dir <dir>` argument was refused (empty or too long); a second `--romfs` or `--save-dir`, or an unknown option, prints the usage line instead |
 | `guest: FAIL frames: not a whole number from 1 to 999999999` | the `--frames <n>` argument was refused; a second `--frames` prints the usage line instead |
+| `guest: FAIL input-script: …` | the `--input-script <file>` argument was refused: the file cannot be read or is 16384 bytes or more, a line is malformed, or no line is left (section 11); a second `--input-script` prints the usage line instead |
 | `guest: END after <n> frames` | `--frames <n>` was given and the game has run `n` frames: the first time no thread could run after the `n`th VBlank pair (ledger A78); the process exits. A `STOP` for that idle (A70) comes first |
 
 | Exit code | Meaning |
@@ -366,3 +368,34 @@ never paste the output into a doc or a commit message):
 llvm-objdump -d --triple=armv6k --mattr=+vfp2 --no-show-raw-insn \
   --start-address=0x<site-36> --stop-address=0x<site+28> build/import/code.elf
 ```
+
+## 11. The input script (`--input-script`)
+
+Input in P2 is a scripted, deterministic button sequence (`ROADMAP.md` D12, ledger A81). The
+file is plain text, at most 16383 bytes; lines end with a line break. An empty line, or one that
+starts with `#`, is skipped. Every other line is
+
+```
+<frame> <buttons>
+```
+
+- `<frame>`: a decimal number from 1 to 999999999, above the previous line's. Frame `k` is the
+  `k`th VBlank pair (the frames `--frames` counts).
+- `<buttons>`: `none`, or button names joined by `+`, each at most once, with no spaces:
+  `A B SELECT START RIGHT LEFT UP DOWN R L X Y` (the PAD bits 0-11 of `docs/reference/HID
+  Shared Memory - 3dbrew.html`, in that order). The circle pad stays centred, nothing touches
+  the touch screen.
+
+The buttons of a line are held from its frame until the next line's frame; before the first
+line nothing is held. A press is therefore two lines, e.g. `100 START` and `106 none`.
+
+What the guest does with it: at the idle of every VBlank pair, after the audio frame, once the
+game has mapped HID's shared memory, it writes one PAD entry as the saved page describes — the
+virtual clock's tick at `+0` (the previous one moved to `+8`), the entry index at `+0x10`
+(0, 1, …, 7, then 0 again), the held buttons at `+0x1C`, and the entry at `+0x28 + 0x10 ×
+index`: held, newly pressed, newly released, circle pad 0 — and signals HID's first two events
+("signaled … when the sharedmem +0(PAD/circle-pad) … region was updated",
+`HID_GetIPCHandles`). The block is read-only for the game (A66); it is made writable only for
+that write, while no guest thread runs. Without the option nothing is written and no event is
+signalled (A66 unchanged).
+

@@ -1,10 +1,15 @@
 // The input service "hid:USER" (docs/overnight/046-hid-shared-memory.md). Command headers:
 // docs/reference/HID Services - 3dbrew.html; request and reply of each command: its own saved
-// page, HID_<command> - 3dbrew.html; the shared memory: HID Shared Memory - 3dbrew.html. Input
-// is not built yet (PLAN.md §4.6: it will come from the app): nothing writes the shared memory,
-// so it reads as no button pressed, the circle pad centred and no touch (ledger A66). Only what
-// the game's own run has asked for is answered.
+// page, HID_<command> - 3dbrew.html; the shared memory: HID Shared Memory - 3dbrew.html. Real
+// input is not built yet (PLAN.md §4.6: it will come from the app). Without --input-script
+// nothing writes the shared memory, so it reads as no button pressed, the circle pad centred and
+// no touch (ledger A66); with it, the PAD section is written at each frame (the owner's rule
+// D12, ledger A81; docs/overnight/056-a-input-script.md). Only what the game's own run has
+// asked for is answered.
+#include <fcntl.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 #include "handles.h"
 #include "ipc.h"
@@ -38,7 +43,106 @@ constexpr float kRawToDps = 0.0625f;
 constexpr int16_t kCalibrate[10] = {0, kUnitPoint, -kUnitPoint, 0, kUnitPoint, -kUnitPoint,
                                     0, kUnitPoint, -kUnitPoint, 0};
 
+// --input-script: from frame g_script[i].frame on, the buttons g_script[i].pad are held, until
+// the next line's frame (ledger A81). g_script_count 0: no script, nothing is written.
+struct ScriptLine {
+  uint32_t frame, pad;
+};
+ScriptLine g_script[256];
+uint32_t g_script_count = 0, g_script_next = 0;
+uint32_t g_pad = 0;           // the buttons held now
+uint32_t g_pad_updates = 0;   // PAD entries written so far
+
+// HID Shared Memory, "PAD State": bits 0-11 are these buttons, in this order.
+constexpr const char* kButtons[12] = {"A",  "B",    "SELECT", "START", "RIGHT", "LEFT",
+                                      "UP", "DOWN", "R",      "L",     "X",     "Y"};
+
+// One line of the script, [p, end): "<frame> <buttons>", the frame a decimal from 1 to
+// 999999999, the buttons "none" or names of kButtons joined by '+', each at most once.
+bool script_line(const char* p, const char* end, uint32_t* frame, uint32_t* pad) {
+  uint32_t n = 0, digits = 0;
+  for (; p < end && *p >= '0' && *p <= '9' && digits < 10; ++p, ++digits)
+    n = n * 10 + uint32_t(*p - '0');
+  if (digits == 0 || digits > 9 || n == 0 || p == end || *p != ' ') return false;
+  *frame = n;
+  *pad = 0;
+  ++p;
+  if (end - p == 4 && memcmp(p, "none", 4) == 0) return true;
+  for (;;) {
+    const char* q = p;
+    while (q < end && *q != '+') ++q;
+    const size_t length = size_t(q - p);
+    uint32_t bit = 0;
+    while (bit < 12 && (strlen(kButtons[bit]) != length || memcmp(p, kButtons[bit], length) != 0))
+      ++bit;
+    if (bit == 12 || (*pad >> bit & 1) != 0) return false;
+    *pad |= 1u << bit;
+    if (q == end) return true;
+    p = q + 1;
+  }
+}
+
 }  // namespace
+
+bool hid_input_script_set(const char* path, const char** why) {
+  static char text[16384];
+  *why = "cannot read the file, or it is not smaller than 16384 bytes";
+  const int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+  if (fd < 0) return false;
+  size_t size = 0;
+  for (;;) {
+    const ssize_t n = read(fd, text + size, sizeof text - size);
+    if (n < 0) size = sizeof text;   // a read error refuses the file, as one too large
+    if (n <= 0 || (size += size_t(n)) == sizeof text) break;
+  }
+  close(fd);
+  if (size >= sizeof text) return false;
+  // Lines end with '\n'; empty lines and lines that start with '#' are skipped.
+  *why = "a line is not \"<frame> <buttons>\" with rising frames, or there are more than 256";
+  for (const char* p = text; p < text + size;) {
+    const char* end = static_cast<const char*>(memchr(p, '\n', size_t(text + size - p)));
+    if (end == nullptr) end = text + size;
+    if (end != p && *p != '#') {
+      uint32_t frame = 0, pad = 0;
+      if (g_script_count == 256 || !script_line(p, end, &frame, &pad) ||
+          (g_script_count != 0 && frame <= g_script[g_script_count - 1].frame))
+        return false;
+      g_script[g_script_count++] = {frame, pad};
+    }
+    p = end + 1;
+  }
+  *why = "the script has no line";
+  return g_script_count != 0;
+}
+
+uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events) {
+  if (g_script_count == 0 || g_shared == nullptr || g_shared->b == 0) return 0;
+  while (g_script_next < g_script_count && g_script[g_script_next].frame <= frame)
+    g_pad = g_script[g_script_next++].pad;
+  // HID Shared Memory, offset 0: +0 the tick of this update, +8 the one before, +0x10 the index
+  // of the entry written last, +0x1C the current PAD state, +0x20 the raw circle pad (0); the
+  // entries of 0x10 bytes at +0x28, index 0 first, then 1, ..., 7, then 0 again: the PAD state,
+  // the bits that went 0 to 1 and those that went 1 to 0 since the last update, the circle pad
+  // (centred: 0). The game maps the block read-only (A66): it is made writable here, while no
+  // guest thread runs, and read-only again before any does (A81).
+  uint8_t* block = reinterpret_cast<uint8_t*>(g_shared->b);
+  if (mprotect(block, kSharedSize, PROT_READ | PROT_WRITE) != 0) hle_stop("HID input: mprotect");
+  const uint32_t index = g_pad_updates++ % 8;
+  uint32_t last;
+  memcpy(&last, block + 0x1C, 4);
+  const uint32_t entry[4] = {g_pad, g_pad & ~last, last & ~g_pad, 0};
+  memcpy(block + 0x8, block, 8);
+  memcpy(block, &ticks, 8);
+  memcpy(block + 0x28 + 0x10 * index, entry, sizeof entry);
+  memcpy(block + 0x10, &index, 4);
+  memcpy(block + 0x1C, &g_pad, 4);
+  if (mprotect(block, kSharedSize, PROT_READ) != 0) hle_stop("HID input: mprotect");
+  // HID_GetIPCHandles: the first two events are each "signaled by HID-module, when the
+  // sharedmem +0(PAD/circle-pad)/+0xA8(touch-screen) region was updated".
+  events[0] = g_events[0];
+  events[1] = g_events[1];
+  return 2;
+}
 
 void hid_request(uint32_t* cmd) {
   switch (cmd[0]) {
