@@ -31,6 +31,7 @@ struct GuestThread {
   KObject* object;
   uint32_t slot;         // index of its thread-local block, and into g_threads
   uint32_t priority;     // lower number = higher priority
+  int32_t processor;     // CreateThread's processor id (-2, 0 or 1); 0 for the main thread
   uint64_t seq;          // when it last became ready or began to wait: first come, first served
   bool ready;            // wants the lock and is not blocked
   bool sleeping;         // in SleepThread: wakes by itself
@@ -275,7 +276,14 @@ void svc_create_thread(GuestCpu* cpu) {
     return;
   }
   if (priority < 0x18) hle_stop("CreateThread priority 0x%x (applications use 0x18-0x3F)", unsigned(priority));
-  if (processor != -2) hle_stop("CreateThread on processor %d", int(processor));
+  // docs/reference/Multi-threading - 3dbrew.html: processor 0 is the application core, 1 the
+  // system core, -2 the process's default. The game passes -2 at most sites, 1 for its sound
+  // thread (set at 0x0041AD84, created at 0x004660A0) and 0 for that thread's helper
+  // (created at 0x0046624C). Each one runs as an ordinary guest thread under the one guest
+  // lock and the one priority rule, never alongside another (PLAN.md section 4.3, ledger
+  // A62). Any other id (-1 all cores, 2 and 3 New 3DS cores) stops.
+  if (processor != -2 && processor != 0 && processor != 1)
+    hle_stop("CreateThread on processor %d", int(processor));
   if (!guest_range_ok(entry, 4) || stack_top < 8 || !guest_range_ok(stack_top - 8, 8))
     hle_stop("CreateThread entry 0x%08x stack 0x%08x outside guest memory", unsigned(entry),
              unsigned(stack_top));
@@ -301,6 +309,7 @@ void svc_create_thread(GuestCpu* cpu) {
   t->object->p = t;
   t->slot = slot;
   t->priority = priority;
+  t->processor = processor;
   t->entry = entry;
   t->stack_top = stack_top;
   t->arg = arg;
