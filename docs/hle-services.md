@@ -38,7 +38,7 @@ page `docs/reference/SVC - 3dbrew.html`.
 | `0x21` | CreateAddressArbiter | 1 | none | `r0` result, `r1` arbiter handle | done — `tests/run.sh` "guest test handles" | verified, site `0x0041A4A8` |
 | `0x22` | ArbitrateAddress | 48 | `r0` arbiter handle, `r1` address, `r2` type, `r3` value, `r4`/`r5` timeout ns low/high | `r0` result | todo | `r0`, `r2`, `r3` verified, site `0x002135E0`; `r1`, `r4`, `r5` from memory. Types (reference, Multi-threading): 0 signal, 1 wait-if-less-than, 2 decrement-and-wait, 3 and 4 the same with a timeout |
 | `0x23` | CloseHandle | 64 | `r0` handle | `r0` result | done — `tests/run.sh` "guest test handles" | verified, site `0x002C136C` |
-| `0x25` | WaitSynchronizationN | 1 | `r0` timeout ns low, `r1` pointer to handle array, `r2` handle count, `r3` wait-all flag, `r4` timeout ns high | `r0` result, `r1` index of the handle that woke it | partial — events and threads, any-of, no timeout; everything else stops; `tests/run.sh` "guest test threads" | verified, site `0x0030DBE0` |
+| `0x25` | WaitSynchronizationN | 1 | `r0` timeout ns low, `r1` pointer to handle array, `r2` handle count, `r3` wait-all flag, `r4` timeout ns high | `r0` result, `r1` index of the handle that woke it | partial — events, threads and semaphores, any-of, no timeout; everything else stops; `tests/run.sh` "guest test threads", "guest test semaphore" | verified, site `0x0030DBE0` |
 | `0x27` | DuplicateHandle | 1 | `r1` original handle | `r0` result, `r1` new handle | partial — any open handle and the current thread; the current process stops; `tests/run.sh` "guest test duplicate" | verified, site `0x00100068` |
 | `0x28` | GetSystemTick | 36 | none | `r0` ticks low, `r1` ticks high (no result code) | todo | verified, site `0x002CE514` |
 | `0x2D` | ConnectToPort | 1 | `r1` pointer to the port name (a C string) | `r0` result, `r1` session handle | partial — only the port `srv:`; every other port stops; `tests/run.sh` "guest test srv" | verified, site `0x002FA7BC` |
@@ -83,11 +83,11 @@ that service.
 
 | Service | Status | Since | Evidence |
 | --- | --- | --- | --- |
-| `srv:` service manager | partial — RegisterClient, EnableNotification, GetServiceHandle("APT:U"); `tests/run.sh` "guest test srv" | 2026-11-25 | requests `0x00010002`, `0x00020000`, `0x00050100` seen |
+| `srv:` service manager | partial — RegisterClient, EnableNotification (its semaphore is never signalled: nothing publishes a notification), GetServiceHandle("APT:U"); `tests/run.sh` "guest test srv", "guest test semaphore" | 2026-11-25 | requests `0x00010002`, `0x00020000`, `0x00050100` seen |
 | `fs:USER` (RomFS + saves) | unknown | — | — |
 | `hid:USER` | unknown | — | — |
 | `gsp::Gpu` (framebuffers, command lists, vblank) | unknown | — | — |
-| `APT:U` (lifecycle, lid) | todo | — | asked for by name; first request header `0x00010040` (loose run) |
+| `APT:U` (lifecycle, lid) | todo | — | first request header `0x00010040` (GetLockHandle in the reference, NS and APT Services), measured 2026-11-25 |
 | `cfg:u` | unknown | — | — |
 | `ptm:u` / `ptm:s` | unknown | — | — |
 | `ndm:u` | unknown | — | — |
