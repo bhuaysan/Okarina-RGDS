@@ -8,3 +8,11 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_executable(romtool romtool/src/romtool.cpp)
 target_compile_options(romtool PRIVATE -Wall -Wextra -Werror)
 set_target_properties(romtool PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+
+# The ISA decoder's fixture test. Hand-encoded words, no ROM, no assembler: it
+# must build warning-clean, because a decoder that warns is a decoder nobody
+# reads the output of.
+add_executable(decode_test recomp/decode_test.cpp recomp/isa.cpp)
+target_include_directories(decode_test PRIVATE recomp)
+target_compile_options(decode_test PRIVATE -Wall -Wextra -Werror)
+set_target_properties(decode_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")

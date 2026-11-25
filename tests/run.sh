@@ -235,6 +235,38 @@ expect 0 "cfg terminates on a self-loop" $TIMEOUT 20 "$ROMTOOL" cfg "$FIX/selflo
 python3 tests/cfg-check.py "$FIX/sl/code.cfg.json" "$FIX/selfloop.cci.cfg" ||
   { echo "FAIL: the self-loop graph is not the planted one"; fail=1; }
 
+# The ISA decoder, graded on hand-encoded words (recomp/decode_test.cpp). What this adds
+# is what such a table cannot say about itself: that it covered anything, and that both
+# refusal directions ran - decoding nothing, or refusing nothing, also exits 0.
+DECODE="$BUILD/decode_test"
+[ -x "$DECODE" ] || { echo "FAIL: build decode_test first (cmake --build $BUILD)"; exit 1; }
+expect 0 "decoder accepts its fixture table" "$DECODE"
+case "$LAST_OUT" in
+  *"DECODE TESTS: PASS"*) echo "ok:   decoder states its verdict" ;;
+  *) echo "FAIL: decoder printed no verdict"; fail=1 ;;
+esac
+# "ISA: N of M fixture words decoded" needs 0 < N < M: refusing everything and
+# accepting everything are both wrong, and both satisfy a one-sided check.
+counts=$(printf '%s\n' "$LAST_OUT" |
+  sed -n 's/^ISA: \([0-9]*\) of \([0-9]*\) fixture words decoded.*/\1 \2/p')
+set -- $counts
+if [ "${1:-0}" -gt 0 ] && [ "${1:-0}" -lt "${2:-0}" ]; then
+  echo "ok:   ISA coverage is $1 of $2 words, refusals counted"
+else
+  echo "FAIL: ISA coverage line reads '${counts:-none}' - need 0 < decoded < total"
+  fail=1
+fi
+# Unallocated and unsupported must be told apart, each with a stated reason.
+case "$LAST_OUT" in
+  *"unallocated"*"UNDEFINED"*) echo "ok:   an unallocated encoding is refused as unallocated" ;;
+  *) echo "FAIL: no unallocated refusal carrying its reason"; fail=1 ;;
+esac
+case "$LAST_OUT" in
+  *"unsupported"*"block data transfer"*)
+    echo "ok:   an unimplemented form is refused by name" ;;
+  *) echo "FAIL: no unsupported refusal naming the form"; fail=1 ;;
+esac
+
 # The payload gate: if .code is not ARM code the recompiler has nothing to
 # recompile, and prose alone does not notice when that changes. Both directions
 # are checked - a gate that can only fail proves nothing about a real dump, and
