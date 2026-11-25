@@ -149,6 +149,37 @@ void gsp_request(uint32_t* cmd) {
       cmd[1] = 0;               // result
       return;
     }
+    case 0x00080082: {  // FlushDataCache (docs/reference/GSPGPU_FlushDataCache - 3dbrew.html)
+      // Word 1 the address, 2 the size, 3 zero, 4 the process handle; "the address must be
+      // within the linearmem region" (0x14000000, 0x08000000 bytes: Memory layout). The game
+      // sends a buffer of its own and the current process (0x00453F48, request at 0x004663A8;
+      // callers 0x002BAD50, 0x002C165C, 0x002D158C, 0x002D15B8, none of which reads the
+      // result). Our GPU reads nothing from guest memory yet, so there is nothing to flush
+      // (ledger A64, as A54 for FlushCacheRegions); a buffer elsewhere stops.
+      const uint32_t addr = cmd[1], size = cmd[2];
+      // guest_range_ok holds only inside one region we mapped, and the linear heap ends at
+      // 0x1C000000, so a buffer that starts in it also ends in it.
+      if (cmd[3] != 0 || cmd[4] != kHandleCurrentProcess || addr < 0x14000000 ||
+          addr >= 0x1C000000 || !guest_range_ok(addr, size))
+        hle_stop("FlushDataCache 0x%08x+0x%x process 0x%08x", unsigned(addr), unsigned(size),
+                 unsigned(cmd[4]));
+      cmd[0] = ipc_header(0x8, 1, 0);
+      cmd[1] = 0;               // result
+      return;
+    }
+    case 0x001E0080: {  // SetInternalPriorities
+                        // (docs/reference/GSPGPU_SetInternalPriorities - 3dbrew.html)
+      // Word 1 the priority of GSP's thread for this session, 2 that of its command queue
+      // reader; both must be < 0x40. Here GSP has no threads of its own: every command runs
+      // on the calling thread, so the values change nothing (ledger A63). The game sends
+      // 0x19 and 0x1A (0x0041BD54 with mode 1 from 0x0041679C; request at 0x004236FC) and
+      // does not read the result (0x004167A0).
+      if (cmd[1] != 0x19 || cmd[2] != 0x1A)
+        hle_stop("SetInternalPriorities 0x%x 0x%x", unsigned(cmd[1]), unsigned(cmd[2]));
+      cmd[0] = ipc_header(0x1E, 1, 0);
+      cmd[1] = 0;               // result
+      return;
+    }
     default:
       hle_stop("service gsp::Gpu command 0x%08x", unsigned(cmd[0]));
   }
