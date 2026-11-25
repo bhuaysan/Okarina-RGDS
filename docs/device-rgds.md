@@ -80,10 +80,14 @@ the device path:
 ```
 D=/data/local/tmp/oot3ds
 adb shell "chmod 755 $D/guest"
-adb shell "cd $D && ./guest code.elf --romfs $D/oot3d.cci:0x2fd800:0x1c00c3f0 > run.txt 2>&1; echo exit=\$?"
+adb shell "cd $D && ./guest code.elf --romfs $D/oot3d.cci:0x2fd800:0x1c00c3f0 --frames 60 > run.txt 2>&1; echo exit=\$?"
 adb shell "tail -n 13 $D/run.txt"
 ```
 
+Since round 055 the game runs its main loop without end; `--frames 60` ends it with
+`guest: END after 60 frames` and exit 4 (`docs/guest-process.md` section 3). Never run the
+real program on the device without `--frames`: no time limit stops it there.
+
 The host equivalent is
-`sh tools/run-guest.sh build/import/code.elf 30 build/guest/guest --romfs "<host .cci>:0x2fd800:0x1c00c3f0"`.
+`sh tools/run-guest.sh build/import/code.elf 30 build/guest/guest --romfs "<host .cci>:0x2fd800:0x1c00c3f0" --frames 60`.
 The synthetic tests take `--romfs romfs.bin:0x1000:0x1800` (`tests/guest/build.sh` makes it).

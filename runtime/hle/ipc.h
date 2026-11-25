@@ -35,8 +35,13 @@ struct KObject;
 void fs_file_request(KObject* file, uint32_t* cmd);   // a file fs:USER opened; ipc_fs.cpp
 // When no guest thread can run: queue the pending completions of GX commands (ledger A72) or,
 // with none pending, the VBlank of both screens for the game, and return the event to signal,
-// or nullptr if the game cannot be told (ledger A69); ipc_gsp.cpp.
-KObject* gsp_vblank();
+// or nullptr if the game cannot be told (ledger A69). *pair is set true only when the VBlank
+// pair was queued; ipc_gsp.cpp.
+KObject* gsp_vblank(bool* pair);
+// The event the DSP signals once per audio frame: the one the game registered for interrupt 2,
+// channel 2, once the start-up pipe write has started the DSP; nullptr before (ledger A78);
+// ipc_dsp.cpp.
+KObject* dsp_audio_frame();
 // VRAM, mapped read-only for the game and registered (ledger A76); called once by hle_init().
 void gsp_vram_map();
 
@@ -48,5 +53,10 @@ bool fs_romfs_set(const char* spec, const char** why);
 // archive (the owner's rule D11); "build/save" when none is given. Called by main() before
 // the game starts; false, with *why the reason, if the name is empty or too long.
 bool fs_save_dir_set(const char* dir, const char** why);
+// The guest's --frames argument, a decimal number from 1 to 999999999: the run ends at the
+// first idle after that many VBlank pairs ("guest: END after N frames", exit 4; ledger A78).
+// Called by main() before the game starts; false, with *why the reason, if it is not such a
+// number. Without it the run never ends this way; threads.cpp.
+bool threads_frames_set(const char* text, const char** why);
 
 #endif  // RUNTIME_HLE_IPC_H

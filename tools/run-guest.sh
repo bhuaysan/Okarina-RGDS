@@ -2,8 +2,10 @@
 # Run the guest loader on this host, under qemu-arm.
 # Usage: sh tools/run-guest.sh <image.elf> [seconds] [guest-binary] [guest options...]
 #        defaults: 30 seconds, build/guest/guest; options (e.g. --romfs <file>:<offset>:<size>)
-#        go to the guest after the image, so seconds and guest-binary must be given first
-# Exit code: the guest's own (docs/guest-process.md §3), or 137 when the time limit killed it.
+#        go to the guest after the image, so seconds and guest-binary must be given first.
+#        The real program runs its main loop without end: give it --frames <n> (exit 4).
+# Exit code: the guest's own (docs/guest-process.md §3: 0 EXIT, 2 refused, 3 STOP, 4 END
+# after --frames), or 137 when the time limit killed it.
 #
 # Two things here are load-bearing:
 #   unshare -Urpf   a private pid namespace. The 32-bit C library refuses process ids above

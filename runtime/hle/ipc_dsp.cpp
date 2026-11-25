@@ -17,7 +17,8 @@ namespace {
 bool g_loaded = false;
 
 // RegisterInterruptEvents: the game's event for interrupt 2 (pipes), channel 2 (audio). DSP
-// keeps one reference, as GSP does to its relay event. SetSemaphore signals it once (A59).
+// keeps one reference, as GSP does to its relay event. SetSemaphore signals it once (A59), the
+// scheduler once per audio frame (dsp_audio_frame, A78).
 KObject* g_pipe_event = nullptr;
 
 // GetSemaphoreEventHandle: the event of the DSP semaphore, made by the first request. DSP keeps
@@ -49,6 +50,18 @@ void dsp_memory_map() {
 }
 
 }  // namespace
+
+// The audio frame (the owner's rule D9, ledger A78). docs/reference/DSP_RegisterInterruptEvents
+// - 3dbrew.html: an interrupt-2 event "is signalled when data is available on the related pipe
+// or when a related event occurs"; DSP Memory Region - 3dbrew.html: the DSP works in audio
+// frames ("160 samples per audio frame"); DSP_GetSemaphoreEventHandle - 3dbrew.html: the
+// application finishes its writes "this audio frame". No page says more, so a frame is the
+// signal alone: no pipe data, no DSP memory written (no frame count, no samples). A DSP not
+// yet started by the start-up pipe write runs no frames. The scheduler signals the event
+// (threads.cpp idle_vblank), after the VBlank pair.
+KObject* dsp_audio_frame() {
+  return g_pipe_written ? g_pipe_event : nullptr;
+}
 
 void dsp_request(uint32_t* cmd) {
   switch (cmd[0]) {
@@ -142,7 +155,8 @@ void dsp_request(uint32_t* cmd) {
       // Word 1 the value, a halfword: the game writes only the low half (0x00465DC8). It sends
       // 0x4000 after its pipe write and again before its first frame (0x0044AA54, 0x0044AC18;
       // site 0x00465DD4) and does not read the result. The first one after the pipe write
-      // signals the pipe event; later ones signal nothing, no DSP runs (ledger A59).
+      // signals the pipe event; later ones signal nothing (ledger A59). The audio frames
+      // signal it too, from the scheduler (dsp_audio_frame, ledger A78).
       if ((cmd[1] & 0xFFFF) != 0x4000) hle_stop("SetSemaphore 0x%x", unsigned(cmd[1] & 0xFFFF));
       if (g_signal_due) {
         if (g_pipe_event == nullptr) hle_stop("SetSemaphore with no pipe event registered");
