@@ -27,4 +27,7 @@ for src in t_*.c s_*.c x_*.c; do
   $CC $TARGET $LINK -Wl,-N -Wl,-z,stack-size=0x4000 -O1 -ffreestanding -fno-builtin -Wall -Wextra -Werror \
     -o "$OUT/${src%.c}.elf" rt.s "$src" rt_mem.c
 done
+# The synthetic RomFS file tests/run.sh passes with --romfs: 0x3000 bytes, byte p is
+# (p ^ (p >> 8)) & 0xFF. Our own pattern, generated here and never committed.
+python3 -c 'import sys; open(sys.argv[1], "wb").write(bytes((p ^ (p >> 8)) & 0xFF for p in range(0x3000)))' "$OUT/romfs.bin"
 echo "GUEST FIXTURES: PASS $OUT"

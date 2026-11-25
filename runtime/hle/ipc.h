@@ -4,8 +4,14 @@
 
 #include <stdint.h>
 
-// Which service a session talks to. Stored in KObject::a of a session object.
-enum ServiceId : uint32_t { kServiceSrv = 1, kServiceAptU = 2, kServiceFsUser = 3 };
+// Which service a session talks to. Stored in KObject::a of a session object. kServiceFsFile
+// is a file that fs:USER opened.
+enum ServiceId : uint32_t {
+  kServiceSrv = 1,
+  kServiceAptU = 2,
+  kServiceFsUser = 3,
+  kServiceFsFile = 4,
+};
 
 constexpr uint32_t ipc_header(uint32_t command, uint32_t normal, uint32_t translate) {
   return (command << 16) | (normal << 6) | translate;
@@ -15,5 +21,12 @@ const char* service_name(uint32_t id);     // "srv:", "APT:U", ... for messages
 void srv_request(uint32_t* cmd);           // the service manager; ipc_srv.cpp
 void apt_request(uint32_t* cmd);           // the applet manager APT:U; ipc_apt.cpp
 void fs_request(uint32_t* cmd);            // the file system fs:USER; ipc_fs.cpp
+struct KObject;
+void fs_file_request(KObject* file, uint32_t* cmd);   // a file fs:USER opened; ipc_fs.cpp
+
+// The guest's --romfs argument, "<file>:<offset>:<size>" (`romtool romfs-range` prints it):
+// where the RomFS level-3 image lies in the user's own file. Called by main() before the game
+// starts; false, with *why the reason, if the text is malformed or the range is not in the file.
+bool fs_romfs_set(const char* spec, const char** why);
 
 #endif  // RUNTIME_HLE_IPC_H
