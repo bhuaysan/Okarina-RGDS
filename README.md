@@ -17,7 +17,7 @@ recompilation, decompilation or emulator project is used as a source
 
 | | |
 | --- | --- |
-| **Phase** | P0 tooling **done** · P0.5 payload **done** · P1 the game's code runs **done** · P2 boot **next** · P3–P6 blocked behind it |
+| **Phase** | P0 tooling **done** · P0.5 payload **done** · P1 the game's code runs **done** · P2 boot **done** · P3 graphics **next** · P4–P6 blocked behind it |
 | **Blocker** | none — P2 is answering the game's service calls in order; the next one is always the `guest: STOP …` line of `sh tools/run-guest.sh build/import/code.elf`, and cards 016–020 are in `docs/overnight/` |
 | **History** | ROM never in git history · guard green · `sh tools/preflight.sh` → `PREFLIGHT: PASS` |
 
