@@ -9,6 +9,8 @@
 //   s_<name>.c   must be STOPPED by the loader (exit 3, a "guest: STOP" line) before it
 //                reaches a PASS - for requests that have no implementation on purpose
 //   x_<name>.c   must print FAIL - it proves that a check is able to fail
+//   c_<name>.c   must be killed by the host (SIGSEGV, exit 139) after it prints a line - it
+//                writes memory the game may only read
 //
 //   #include "guest_test.h"
 //   void test_main(void) {

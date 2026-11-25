@@ -5,6 +5,7 @@
 #   t_*.c                C tests on guest_test.h; each must print "PASS <name>"
 #   s_*.c                C programs the loader must STOP (exit 3) before they can pass
 #   x_*.c                C programs that must FAIL (they prove a check can fail)
+#   c_*.c                C programs the host must kill (SIGSEGV): they write read-only memory
 # Usage: sh tests/guest/build.sh <out-dir>
 set -eu
 OUT=$(mkdir -p "${1:?usage: build.sh <out-dir>}" && cd "$1" && pwd)
@@ -19,7 +20,7 @@ asm() {  # <source.s> <out-name> <stack-size>
 asm smoke.s smoke 0x4000
 asm stop.s stop 0x4000
 asm smoke.s smoke-nostack 0     # the same program without a stack size: the loader must refuse it
-for src in t_*.c s_*.c x_*.c; do
+for src in t_*.c s_*.c x_*.c c_*.c; do
   [ -e "$src" ] || continue
   # rt.s first: its _start must be the first bytes of .text, at the entry address.
   # -N puts code and data into one segment at 0x00100000: a C program has data, and the

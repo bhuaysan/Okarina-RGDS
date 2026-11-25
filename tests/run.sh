@@ -897,6 +897,22 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
         echo "FAIL: $tname did not report a failure:"; tail -5 "$FIX/guest-$tname.txt"; fail=1
       fi
     done
+    # c_<name>.c: a program that writes memory the game may only read (VRAM, ledger A76). The
+    # host must kill it (SIGSEGV: exit 139) after its line "debug: VRAM read", before any PASS.
+    # No core file: qemu would write one into the working directory.
+    for src in tests/guest/c_*.c; do
+      [ -e "$src" ] || continue
+      tname=$(basename "$src" .c)
+      set +e
+      (ulimit -c 0; sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" >"$FIX/guest-$tname.txt" 2>&1); grc=$?
+      set -e
+      if [ "$grc" -eq 139 ] && grep -aq '^debug: VRAM read$' "$FIX/guest-$tname.txt" &&
+         ! grep -aq '^debug: PASS\|^debug: FAIL\|^guest: STOP' "$FIX/guest-$tname.txt"; then
+        echo "ok:   guest program $tname is killed as it must be"
+      else
+        echo "FAIL: $tname was not killed writing read-only memory (exit $grc):"; tail -5 "$FIX/guest-$tname.txt"; fail=1
+      fi
+    done
   else
     echo "FAIL: guest loader or its synthetic programs do not build:"; cat "$FIX/guest-build.txt"; fail=1
   fi

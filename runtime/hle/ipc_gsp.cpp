@@ -1,6 +1,9 @@
 // The graphics service "gsp::Gpu" (docs/overnight/035-gsp-acquire-relay.md). Command headers:
 // docs/reference/GSP Services - 3dbrew.html; request and reply of each command: its own saved
 // page. Only the commands the game's own run has asked for are answered.
+#include <string.h>
+#include <sys/mman.h>
+
 #include "handles.h"
 #include "ipc.h"
 
@@ -18,6 +21,16 @@ bool g_right = false;
 // when the game maps it (svc_map_memory_block); g_shared->b is then that address.
 KObject* g_interrupt_event = nullptr;
 KObject* g_shared = nullptr;
+
+// VRAM: 0x600000 bytes at 0x1F000000 of the application's address space (docs/reference/Memory
+// layout - 3dbrew.html, ARM11 User-land memory regions: "VRAM, access to this is specified by
+// the exheader"). The game's exheader maps all of it read-only (one Map IO/static address range,
+// bit 20 set on its first descriptor: "map read-only"; NCCH_Extended Header - 3dbrew.html), so
+// the game reads VRAM directly and never writes it; GSP writes it (RequestDMA: "When the
+// destination address is within VRAM, GSP places itself as the destination process", GSP
+// Shared Memory). Mapped at start, zero-filled ("These VRAM framebuffers are cleared when
+// launching regular applications", Memory layout). Nothing is rendered into it (D10), ledger A76.
+constexpr uint32_t kVram = 0x1F000000, kVramSize = 0x600000, kVramEnd = kVram + kVramSize;
 
 // The block holds the areas of up to four clients; the last command queue ends at
 // 0x800 + 4 * 0x200 (docs/reference/GSP Shared Memory - 3dbrew.html, GSP Services: "a maximum
@@ -44,12 +57,10 @@ void gx_flush_cache_regions(const uint32_t* entry) {
 }
 
 // A buffer of a transfer: "Addresses should be aligned to 8 bytes and should be in linear,
-// QTM or VRAM memory" (GSP Shared Memory). VRAM (0x1F000000, 0x600000 bytes: Memory layout)
-// is GPU memory that is not mapped here and that nothing here reads or writes, so a VRAM
-// buffer only has to lie inside it. A linear buffer must be guest memory in the linear heap
-// (0x14000000-0x1C000000), as for FlushDataCache. QTM is not modelled: false.
+// QTM or VRAM memory" (GSP Shared Memory). A VRAM buffer only has to lie inside VRAM, which
+// nothing here reads or writes for a transfer (D10). A linear buffer must be guest memory in
+// the linear heap (0x14000000-0x1C000000), as for FlushDataCache. QTM is not modelled: false.
 bool gx_buffer_ok(uint32_t addr, uint64_t size) {
-  constexpr uint32_t kVram = 0x1F000000, kVramEnd = 0x1F600000;
   if ((addr & 7) != 0) return false;
   if (addr >= kVram && addr < kVramEnd) return size <= kVramEnd - addr;
   return addr >= 0x14000000 && addr < 0x1C000000 && size <= 0x1C000000 - addr &&
@@ -64,6 +75,7 @@ constexpr uint32_t kInterruptList = 0xC, kInterruptEntries = 0x34;
 constexpr uint8_t kInterruptP3D = 5;   // 0=PSC0, 1=PSC1, 2=PDC0, 3=PDC1, 4=PPF, 5=P3D, 6=DMA
 constexpr uint8_t kInterruptPDC0 = 2, kInterruptPDC1 = 3;   // VBlank of the top, bottom screen
 constexpr uint8_t kInterruptPPF = 4;   // the transfer engine (DisplayTransfer)
+constexpr uint8_t kInterruptDMA = 6;   // RequestDMA (ledger A77)
 
 // The completion interrupts of GX commands, in the order the commands finished. They are not
 // written at once: by the owner's rule D10 each is queued by rule D9, when no guest thread can
@@ -85,6 +97,30 @@ void gsp_raise_interrupt(uint8_t id) {
   list[kInterruptList + (list[0] + list[1]) % kInterruptEntries] = id;
   list[1] = uint8_t(list[1] + 1);
   threads_signal(g_interrupt_event);
+}
+
+// GX command 0, RequestDMA: word 1 the source, 2 the destination, 3 the size, 7 "flush source
+// (0 = don't flush, 1 = flush)" (GSP Shared Memory). A DMA is a plain copy, so it is done (the
+// owner's rule D10: documented copies are performed). Only a destination inside VRAM is
+// answered, the one the game uses: there GSP is the destination process, so the game's
+// read-only mapping does not matter. "The source buffer must be mapped as readable in the
+// source process ... otherwise GSP calls svcBreak": a source outside guest memory stops. A
+// size of 0 and a flush other than 0 or 1 are on no page: they stop. A flush has nothing to
+// flush (ledger A54). Its end queues DMA, interrupt 6, by rule D9 like PPF (ledger A77).
+void gx_request_dma(const uint32_t* entry) {
+  // "Any process must have acquired rendering rights, otherwise the command does nothing."
+  if (!g_right) hle_stop("RequestDMA without the rendering rights");
+  const uint32_t src = entry[1], dst = entry[2], size = entry[3];
+  if (size == 0 || entry[7] > 1 || dst < kVram || dst >= kVramEnd || size > kVramEnd - dst ||
+      !guest_range_ok(src, size))
+    hle_stop("RequestDMA 0x%08x to 0x%08x size 0x%x flush %u", unsigned(src), unsigned(dst),
+             unsigned(size), unsigned(entry[7]));
+  // Only the thread that holds the guest lock runs, so no game code sees VRAM writable.
+  void* vram = reinterpret_cast<void*>(kVram);
+  if (mprotect(vram, kVramSize, PROT_READ | PROT_WRITE) != 0) hle_stop("RequestDMA: mprotect");
+  memmove(reinterpret_cast<void*>(dst), reinterpret_cast<const void*>(src), size);
+  if (mprotect(vram, kVramSize, PROT_READ) != 0) hle_stop("RequestDMA: mprotect");
+  gsp_complete(kInterruptDMA);
 }
 
 // GX command 1, ProcessCommandList: word 1 the buffer address, 2 its size, 3 "update gas
@@ -144,6 +180,14 @@ void gx_display_transfer(const uint32_t* entry) {
 }
 
 }  // namespace
+
+void gsp_vram_map() {
+  if (!guest_range_free(kVram, kVramSize)) hle_stop("VRAM is mapped already");
+  void* mapped = mmap(reinterpret_cast<void*>(kVram), kVramSize, PROT_READ,
+                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+  if (reinterpret_cast<uint32_t>(mapped) != kVram) hle_stop("VRAM mmap failed");
+  guest_range_add(kVram, kVramSize);
+}
 
 // The scheduler calls this when no guest thread can run and none sleeps (threads.cpp
 // idle_vblank; the owner's decision of 2026-11-25, ledger A69). If the game has registered its
@@ -240,11 +284,13 @@ void gsp_request(uint32_t* cmd) {
         // Header byte 0 is the command, byte 2 bit 0 "stop processing further commands". Byte
         // 3 "fail if GSP is busy": nothing is ever busy, every command ends before the reply.
         const uint32_t id = entry[0] & 0xFF;
-        if ((id != 1 && id != 3 && id != 5) || (entry[0] & 0x10000) != 0)
+        if ((id != 0 && id != 1 && id != 3 && id != 5) || (entry[0] & 0x10000) != 0)
           hle_stop("TriggerCmdReqQueue GX command 0x%08x", unsigned(entry[0]));
         queue[0] = uint8_t((index + 1) % kQueueEntries);
         queue[1] = uint8_t(queue[1] - 1);
-        if (id == 1)
+        if (id == 0)
+          gx_request_dma(entry);
+        else if (id == 1)
           gx_process_command_list(entry);
         else if (id == 3)
           gx_display_transfer(entry);

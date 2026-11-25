@@ -136,7 +136,7 @@ linked at `0x60000000` so that nothing of ours sits below `0x40000000`.
 | `0x0FFFC000`–`0x10000000` | main-thread stack, 0x4000 bytes, ends at `0x10000000` | `loader.cpp`; size from the ELF's `PT_GNU_STACK` | size **[measured]**; address **[reference]** Memory layout ("0x10000000-StackSize") |
 | `0x10000000`–`0x14000000` | shared memory blocks | HLE, not yet | **[reference]** Memory layout |
 | `0x14000000`–`0x1C000000` | linear heap | HLE, not yet | **[reference]** Memory layout |
-| `0x1F000000`–`0x1F600000` | VRAM | HLE, not yet | **[reference]** Memory layout |
+| `0x1F000000`–`0x1F600000` | VRAM, read-only for the game, zero-filled; only GSP writes it (RequestDMA), ledger A76 | `ipc_gsp.cpp` (`gsp_vram_map`, from `hle_init()`) | **[reference]** Memory layout; read-only: the game's exheader |
 | `0x1FF80000` | configuration memory, one page, read-only | `loader.cpp`, zero-filled until `hle_init()` writes fields | **[reference]** Memory layout, Configuration Memory |
 | `0x1FF81000` | shared page, one page, read-only | `loader.cpp`, zero-filled for now | **[reference]** Memory layout |
 | `0x1FF82000` | thread-local blocks, 0x200 bytes per thread (eight per page); the main thread has the first. In each block the service-request buffer is at `+0x80`, 0x100 bytes | `loader.cpp`, one page | **[reference]** Memory layout, Thread Local Storage |
@@ -237,8 +237,9 @@ Its header comment is the manual; the short version:
 | `t_<name>.c` | make real service calls with `svc_call()`, `CHECK()` the answers, end with `PASS("<name>")` | `ok:   guest test <name>` |
 | `s_<name>.c` | ask for something that has no implementation; the loader must stop it (exit 3) before its `PASS` | `ok:   guest program s_<name> is stopped as it must be` |
 | `x_<name>.c` | fail a `CHECK` on purpose | `ok:   guest program x_<name> fails as it must` |
+| `c_<name>.c` | print `VRAM read`, then write memory the game may only read; the host must kill it (exit 139) before its `PASS` | `ok:   guest program c_<name> is killed as it must be` |
 
-Adding a file is all it takes; `tests/run.sh` picks up every `t_*.c`, `s_*.c` and `x_*.c`.
+Adding a file is all it takes; `tests/run.sh` picks up every `t_*.c`, `s_*.c`, `x_*.c` and `c_*.c`.
 Set-up that must happen before the game's first instruction goes into `hle_init()`
 (`runtime/hle/svc.cpp`), which runs while the two system pages are still writable.
 
