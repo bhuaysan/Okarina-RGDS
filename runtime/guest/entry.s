@@ -22,16 +22,22 @@
 
 @ [[noreturn]] void guest_enter(uint32_t entry, uint32_t sp, uint32_t arg)
 @ Start a guest thread: r0 = arg (3dbrew "Multi-threading", CreateThread: "r0 will be
-@ initialized to the given arg"), sp = sp, everything else 0. The stack we were called on
-@ becomes the stack every service-call handler of this thread runs on; the guest never sees it.
+@ initialized to the given arg"), sp = sp, lr = guest_return_trap, everything else 0. The
+@ stack we were called on becomes the stack every service-call handler of this thread runs
+@ on; the guest never sees it. The entry address stays in the word at host_sp, for the
+@ trap. The reference gives a new thread only sp and r0, so what a return from the entry
+@ function reaches on a 3DS is unknown: the trap stops the process by name instead
+@ (docs/overnight/024-thread-return.md).
     .globl guest_enter
     .type guest_enter, %function
 guest_enter:
     mrc   p15, 0, r12, c13, c0, 3      @ this thread's pointer, as libc set it
     ldr   r3, .Lcpu_off_enter
     add   r12, r12, r3                 @ &g_cpu
+    push  {r0, r1}                     @ the entry, for guest_return_trap; sp stays 8-aligned
     str   sp, [r12, #CPU_HOST_SP]
-    mov   lr, r0                       @ entry address
+    str   r0, [r1, #-4]                @ the entry, just below the guest's stack top
+    adr   lr, guest_return_trap        @ where a return from the entry function lands
     mov   sp, r1
     mov   r0, r2                       @ the thread's argument
     mov   r1, #0
@@ -48,10 +54,25 @@ guest_enter:
     mov   r12, #0
     msr   APSR_nzcvqg, r1
     vmsr  fpscr, r1
-    bx    lr                           @ lr still holds the entry address at the first instruction
+    ldr   pc, [sp, #-4]                @ to the entry; interworking, as bx would be
 .Lcpu_off_enter:
     .word g_cpu(TPOFF)
     .size guest_enter, . - guest_enter
+
+@ guest_return_trap: reached only when a guest thread returns from its entry function. Back
+@ onto the thread's host stack, then guest_thread_returned(entry) (runtime/hle/svc.cpp),
+@ which stops the process and does not return.
+    .type guest_return_trap, %function
+guest_return_trap:
+    mrc   p15, 0, r12, c13, c0, 3
+    ldr   r0, .Lcpu_off_trap
+    add   r12, r12, r0                 @ &g_cpu
+    ldr   sp, [r12, #CPU_HOST_SP]
+    ldr   r0, [sp]                     @ the entry guest_enter kept there
+    bl    guest_thread_returned
+.Lcpu_off_trap:
+    .word g_cpu(TPOFF)
+    .size guest_return_trap, . - guest_return_trap
 
 @ svc_common: reached from a stub that patch.cpp generated for one `svc N` site.
 @   on entry: lr -> { &svc_common, site + 4, N }     (the stub's literal table)

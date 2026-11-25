@@ -30,6 +30,14 @@ void hle_stop(const char* format, ...) {
   exit(3);
 }
 
+// Reached from entry.s (guest_return_trap) when a guest thread, the main thread included,
+// returns from its entry function instead of calling ExitThread. The reference gives a new
+// thread only sp and r0 (docs/reference/Multi-threading - 3dbrew.html, CreateThread), so
+// where such a return goes on a 3DS is unknown: stop (docs/overnight/024-thread-return.md).
+extern "C" [[noreturn]] void guest_thread_returned(uint32_t entry) {
+  hle_stop("guest thread returned from its entry 0x%08x", unsigned(entry));
+}
+
 // svc 0x03 ExitProcess: no arguments, does not return (3dbrew "SVC").
 void svc_exit_process(GuestCpu*) {
   fprintf(stderr, "guest: EXIT ExitProcess\n");
