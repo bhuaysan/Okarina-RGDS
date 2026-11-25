@@ -460,9 +460,11 @@ NO_ROUNDS=$FIX/no-rounds
 mkdir -p "$NO_ROUNDS"
 
 expect 0 "overnight dry-run runs"                sh tools/overnight.sh --dry-run
+# Any whitelisted round, not a named one: the briefs are the live queue and a gate
+# that hardcodes 001 fails the day 001 is retired, which is not a defect in the loop.
 case "$LAST_OUT" in
-  *"would run round: docs/overnight/001"*) echo "ok:   overnight names the whitelisted round" ;;
-  *) echo "FAIL: overnight --dry-run did not name the whitelisted round"; fail=1 ;;
+  *"would run round: docs/overnight/"*) echo "ok:   overnight names the whitelisted round" ;;
+  *) echo "FAIL: overnight --dry-run did not name a whitelisted round"; fail=1 ;;
 esac
 
 # A brief is a claim about the queue and it rots: the first one shipped here said
@@ -617,5 +619,17 @@ expect 1 "guard-autonomy refuses authority files" sh tools/guard-autonomy.sh --d
 expect 1 "guard-autonomy refuses a status line with no review" sh tools/guard-autonomy.sh --diff-file "$FIX/d-status.diff"
 expect 1 "guard-autonomy refuses an oversized round" sh tools/guard-autonomy.sh --diff-file "$FIX/d-big.diff"
 expect 1 "guard-autonomy refuses an empty diff"  sh tools/guard-autonomy.sh --diff-file "$FIX/d-empty.diff"
+
+# A binary can enter a round *after* the guard has approved it: the falsifier runs
+# with tool access, and its python runs wrote a __pycache__/*.pyc into one worktree,
+# which the commit then swept in. The driver re-runs the guard before committing;
+# this is the check that the guard refuses that diff at all.
+cat >"$FIX/d-binary.diff" <<'EOF'
+diff --git a/tests/fixtures/__pycache__/make_fixture.cpython-314.pyc b/tests/fixtures/__pycache__/make_fixture.cpython-314.pyc
+new file mode 100644
+index 0000000..1b2c3d4
+Binary files /dev/null and b/tests/fixtures/__pycache__/make_fixture.cpython-314.pyc differ
+EOF
+expect 1 "guard-autonomy refuses a binary change" sh tools/guard-autonomy.sh --diff-file "$FIX/d-binary.diff"
 
 [ "$fail" -eq 0 ] && echo "ROMTOOL TESTS: PASS" || { echo "ROMTOOL TESTS: FAIL"; exit 1; }

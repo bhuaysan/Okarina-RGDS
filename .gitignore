@@ -76,3 +76,7 @@ runs/
 .vscode/
 *.swp
 .DS_Store
+
+# Python bytecode from our own tools (fixture generators, gates)
+__pycache__/
+*.pyc
