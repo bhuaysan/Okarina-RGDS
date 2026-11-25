@@ -85,11 +85,11 @@ DDI 0406C; a row changes when a form *and* its fixtures (`recomp/decode_test.cpp
 | Thumb-1 `PUSH`/`POP`, `B`, `B<cond>` (`UDF` refused as undefined, `SVC` named) | done | A6.2.14–A6.2.16 |
 | Thumb-1 other A6.2.4 ALU rows; `LDRH`/`STRH`/`LDRSB`/`LDRSH`; SP-relative; load address; add-SP; `LDMIA`/`STMIA`; `SVC`; ARMv7 hints/`IT`/`CBZ` | absent | A6.2.4–A6.2.13 |
 | Thumb-2: every 32-bit encoding, incl. `BL`/`BLX` suffix, `B.W` | refused by name | A6.1 |
-| VFPv2 single `VADD`/`VSUB`/`VMUL`/`VDIV`, `VMOV` (register), `VCMP`/`VCMPE` | done | A7.5 Table A7-16 |
+| VFPv2 single `VADD`/`VSUB`/`VMUL`/`VDIV`, `VMOV` (register), `VCMP`/`VCMPE` in both encodings and both `E` values | done | A7.5 Table A7-16, A8.8.304 |
 | `VMOV` (immediate): VFPv3/ARMv7 only, decoded anyway | done | A7.5, A2.7.5 |
-| VFPv2 `VLDR`/`VSTR` single; `VMRS`/`VMSR` (any system register) | done | A7.6, A7.5 |
-| VFPv2 `VMLA`/`VNMLS`/`VFMA`/`VFNSM`, `VNMUL`, unary, `VMOV` core ↔ single | refused by name | A7.5 |
-| VFPv2 `VLDM`/`VSTM`/`VPUSH`/`VPOP`; `SVC`; two reserved-field rows | refused by name | A7.7, A5.6 |
+| VFPv2 `VLDR`/`VSTR`, single register, `sz` = 0 (`bit 24 = 1`, `W` = 0); `VMRS`/`VMSR` with `bits[3:0] = 0000` | done | A7.6 Table A7-19, A8.8.349 |
+| VFPv2 `VMLA`/`VNMLS`/`VFMA`/`VFNSM`, `VNMUL`, unary, `VMOV` core ↔ single, 64-bit `VMOV` core ↔ doubleword | refused by name | A7.5, A7.9 |
+| VFPv2 `VLDM`/`VSTM`/`VPUSH`/`VPOP` (`bit 24 = 0, bit 23 = 1`, or `bit 24 = 1` with `W = 1`); `SVC`; the rows A7.6 Table A7-19 leaves UNDEFINED; the reserved-field words | refused by name | A7.6 Table A7-19, A5.6 |
 | VFPv2 double precision (`sz` = 1); NEON | refused by name | A7.5, cp11, A5.7 |
 
 The `absent` rows are known gaps, and the decoder says so per word. Over the decoded
@@ -108,6 +108,18 @@ FPSCR state — AGENTS.md §2 owns that. `recomp::decode` still refuses every co
 nothing is wired yet: a `done` row says a form is decodable, not that a block uses it. A2.7.5's
 `VFPExpandImm` turns `VMOV`'s imm8 into the constant, and the register split (`s = field << 1 |
 high`, not `s = field`) was settled on two decoders — review 018 lists what that missed.
+
+Three bits decide whether a word is the instruction the decoder would name it, and each has a
+fixture in both directions (review 023). A7.6's Table A7-19 keys this whole space on
+bits[24:20], so **bit 24 = 1 and `W` = 0 is the single register form**: bit 24 = 0 with
+bit 23 = 1 is `VLDM`/`VSTM`, a register list with its own count and base-update rule, refused by
+name rather than decoded as `VLDR` with a pre-decrement this slice does not model; bit 24 = 0
+with bit 23 = 0 is the 64-bit core transfer (A7.9) at `0010x` and UNDEFINED otherwise. `sz`
+(bit 8) separates single from double, and double stays refused. On a compare, A8.8.304 makes
+**`E` (bit 7) a free field** — 0 is `VCMP`, 1 is `VCMPE` — so it is decoded, not required; the
+fixed bit in the `#0.0` row is bit 5, and `bits[3:0]` must be zero. On a transfer, A8.8.349
+fixes `bits[3:0] = 0000` and `bits[19:16]` names the system register of B1-24 (0 = `FPSID`,
+1 = `FPSCR`, 6/7 = `MVFR1`/`MVFR0`, 8 = `FPEXC`), which is recorded rather than pinned to 1.
 
 `set_flags` is `SetFlags::unset | yes | no`, and `unset` is a decode failure, not a synonym for
 `no`: A6.2.1–A6.2.4 have no S bit, so every opcode in those four forms writes NZCV (`MOVS`

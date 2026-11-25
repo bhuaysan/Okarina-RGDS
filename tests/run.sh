@@ -382,8 +382,10 @@ set -- $counts
 # One grep per row: a substring check cannot see a row decoded as the wrong form.
 for row in "ee388a89 data_proc VADD" "ee732a63 data_proc VSUB" "ee6ffa2e data_proc VMUL" \
            "eec54a25 data_proc VDIV" "eeb70a00 move_imm VMOV" "eef02a43 move_reg VMOV" \
-           "eeb40a60 compare VCMP" "edd21a02 load_store VLDR" "ed420a01 load_store VSTR" \
-           "eef10a10 core_transfer VMRS" "eee13a10 core_transfer VMSR"; do
+           "eeb40a60 compare VCMP" "eeb50a40 compare VCMP" "eeb50ac0 compare VCMP" \
+           "edd21a02 load_store VLDR" "ed420a01 load_store VSTR" \
+           "eef10a10 core_transfer VMRS" "eee13a10 core_transfer VMSR" \
+           "eef80a10 core_transfer VMRS"; do
   set -- $row
   printf '%s\n' "$LAST_OUT" | grep -qE "^ok +$1 .* $2 +$3 " && echo "ok:   $1 decodes as $3 ($2)" ||
     { echo "FAIL: $1 did not decode as $3 in form $2"; fail=1; }
@@ -392,6 +394,29 @@ printf '%s\n' "$LAST_OUT" | grep -qE '^unsupported ee310b02 .*double-precision' 
   echo "ok:   a double-precision word is refused as unsupported" || { echo "FAIL: double precision not refused"; fail=1; }
 printf '%s\n' "$LAST_OUT" | grep -qE '^unsupported f2220844 .*NEON' &&
   echo "ok:   a NEON word is refused by name" || { echo "FAIL: NEON not refused by name"; fail=1; }
+
+# The fields this decoder exists to get right, each a word that used to pass as the instruction
+# it is not. A7.6 Table A7-19 keys bits[24:20], so bit 24 = 0 is a register list (VLDM/VSTM),
+# not a VLDR/VSTR with pre = 0: a prologue push read as one load has neither the right count nor
+# the right base update. Refused by name rather than decoded.
+printf '%s\n' "$LAST_OUT" | grep -qE '^unsupported ec921a02 .*register list' &&
+  echo "ok:   a vldmia word is refused by name, not read as VLDR" || { echo "FAIL: a P = 0 load word decoded as VLDR"; fail=1; }
+printf '%s\n' "$LAST_OUT" | grep -qE '^unsupported ec821a02 .*register list' &&
+  echo "ok:   a vstmia word is refused by name, not read as VSTR" || { echo "FAIL: a P = 0 store word decoded as VSTR"; fail=1; }
+printf '%s\n' "$LAST_OUT" | grep -qE '^unsupported ed2d8a04 .*multiple load/store' &&
+  echo "ok:   a vpush word is refused by name" || { echo "FAIL: vpush not refused by name"; fail=1; }
+printf '%s\n' "$LAST_OUT" | grep -qE '^unsupported ec510b10 .*doubleword' &&
+  echo "ok:   a 64-bit core transfer is refused as itself, not as a register list" || { echo "FAIL: vmov r0, r1, d0 was decoded"; fail=1; }
+printf '%s\n' "$LAST_OUT" | grep -qE '^unallocated ec000a00 .*no row' &&
+  echo "ok:   a word in the register-list space with no A7.6 row is refused as UNDEFINED" || { echo "FAIL: an UNDEFINED word from the A7.6 space was accepted"; fail=1; }
+# A8.8.304: bit 7 (E) is a free field - 0 is VCMP, 1 is VCMPE - so a quiet compare with zero is
+# a real instruction and must still decode; the row's fixed bit is bit 5.
+printf '%s\n' "$LAST_OUT" | grep -qE '^ok +eeb50a40 .*compare +VCMP' &&
+  echo "ok:   a compare with zero and E = 0 is VCMP, and decodes" || { echo "FAIL: the quiet compare with zero was refused"; fail=1; }
+printf '%s\n' "$LAST_OUT" | grep -qE '^unallocated eeb50a60 .*bits\[5\]' &&
+  echo "ok:   a compare with zero and E = 0 and bit 5 set is refused" || { echo "FAIL: an unallocated compare-with-zero word was accepted"; fail=1; }
+printf '%s\n' "$LAST_OUT" | grep -qE '^unallocated eef10a11 .*bits\[3:0\]' &&
+  echo "ok:   a system-register transfer with bits[3:0] != 0 is refused" || { echo "FAIL: a VMRS with non-zero low bits was accepted"; fail=1; }
 
 # The differential harness (recomp/diff_test.cpp) against `qemu-arm -cpu arm11mpcore`. Exit 0
 # alone proves neither that it compared anything nor that it could report a mismatch.

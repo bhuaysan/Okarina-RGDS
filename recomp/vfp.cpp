@@ -1,6 +1,8 @@
-// VFPv2 decoder. Only source: ARM ARM (ARMv7-A/R, DDI 0406C) chapter A7, with VFPExpandImm from
-// A2.7.5; each rule names its section. Decode only: nothing here evaluates a floating-point
-// operation, picks a rounding mode or reads FPSCR (AGENTS.md §2).
+// VFPv2 decoder. Only source: ARM ARM (ARMv7-A/R, DDI 0406C.d) chapter A7 and the instruction
+// pages it points at in A8.8, with VFPExpandImm from A2.7.5; each rule names its section. A
+// word outside a row this build models is refused by name — a plausible misdecode propagates.
+// Decode only: nothing here evaluates a floating-point operation, picks a rounding mode or
+// reads FPSCR (AGENTS.md §2).
 #include "vfp.h"
 namespace recomp {
 namespace vfp {
@@ -43,41 +45,64 @@ Status decode(uint32_t word, VDecoded* out) {
     return refuse(out, Status::unsupported, "not a coprocessor-space word (A5.1), so not VFP");
   if (space == 7 && (word & (1u << 24)))
     return refuse(out, Status::unsupported, "SVC (A5.6), not VFP");
-  if (space == 6) {  // bits[27:24] = 110P: A7.6 VLDR/VSTR — or the register-list forms
-    // W (bit 21) means A7.7's VLDM/VSTM/VPUSH/VPOP: a prologue push read as one VLDR.
-    if (word & (1u << 21))
+  if (space == 6) {  // bits[27:24] = 110P: A7.6, whose Table A7-19 keys this whole space on
+                     // bits[24:20] — so bit 24 is not a spare, it selects the instruction class.
+    if (!((word >> 24) & 1u)) {  // bit 24 = 0: never a single register, whatever the other bits.
+      if (!((word >> 23) & 1u))  // bit 23 = 0 leaves one row here: the 64-bit core transfer.
+        return ((word >> 21) & 3u) == 2u  // bits[22:21] = 01: the 0010x row of Table A7-19
+                   ? refuse(out, Status::unsupported,
+                            "VMOV between two ARM core registers and a doubleword (A7.9), "
+                            "not decoded")
+                   : refuse(out, Status::unallocated,
+                            "A7.6 Table A7-19 has no row here, so the word is UNDEFINED");
+      // bit 23 = 1: VLDM/VSTM, or VPUSH/VPOP when Rn = 1101 — a register list with its own
+      // count and base-update rule, which this slice does not model.
       return refuse(out, Status::unsupported,
-                    "VFP multiple load/store (VLDM/VSTM/VPUSH/VPOP, A7.7), not decoded");
+                    "VFP multiple load/store register list (VLDM/VSTM, A7.6 Table A7-19, "
+                    "bit 24 = 0): not decoded");
+    }
+    // W (bit 21) set with bit 24 = 1 is the writeback register-list row, and needs bit 23 = 0.
+    if (word & (1u << 21)) {
+      if (word & (1u << 23))
+        return refuse(out, Status::unallocated,
+                      "A7.6 Table A7-19 has no row here, so the word is UNDEFINED");
+      return refuse(out, Status::unsupported,
+                    "VFP multiple load/store (VLDM/VSTM/VPUSH/VPOP, A7.6 Table A7-19), not decoded");
+    }
     if (sz)
       return refuse(out, Status::unsupported, "double-precision VLDR/VSTR (sz = 1), not decoded");
     out->form = VForm::load_store;
     out->load = ((word >> 20) & 1u) != 0;
     out->mnemonic = out->load ? "VLDR" : "VSTR";
-    out->pre = ((word >> 24) & 1u) != 0;  // P
     out->add = ((word >> 23) & 1u) != 0;  // U
     out->rn = uint8_t((word >> 16) & 0xfu);
     out->vd = single(word, 12, 22);
     out->offset = (word & 0xffu) * 4u;
     return out->status;
   }
-  if (word & (1u << 4)) {  // bits[27:24] = 1110 with bit 4: a register transfer (A7.5)
-    // A7.5 fixes bits[6:5] = 00; bit 7 is the s-register's high bit.
+  if (word & (1u << 4)) {  // bits[27:24] = 1110 with bit 4: a register transfer (A7.8)
+    // A7.8/Table A7-22 fixes bits[6:5] = 00; bit 7 is the s-register's high bit.
     if ((word >> 5) & 3u)
       return refuse(out, Status::unallocated,
-                    "A7.5 transfer space: bits[6:5] must be 00, so no VFP form assigns this");
+                    "A7.8 transfer space: bits[6:5] must be 00, so no VFP form assigns this");
     if (sz)  // cp11: the 64-bit transfer
       return refuse(out, Status::unsupported, "64-bit VMRS/VMSR (sz = 1): VFPv2 has it");
-    if (((word >> 21) & 7u) == 7u) {  // bits[23:21] = 111: VMRS when L (bit 20) is set
+    if (((word >> 21) & 7u) == 7u) {  // bits[23:21] = 111: Table A7-22, L (20) picks the way
+      // A8.8.349 fixes bits[3:0] = 0000; bits[19:16] is the system register, whose map is
+      // B1-24 (0 = FPSID, 1 = FPSCR, 6/7 = MVFR1/0, 8 = FPEXC), so it is recorded, not checked.
+      if (word & 0xfu)
+        return refuse(out, Status::unallocated,
+                      "A8.8.349 VMRS/VMSR: bits[3:0] must be 0000, so no VFP form assigns this");
       out->form = VForm::core_transfer;
       out->load = ((word >> 20) & 1u) != 0;
       out->mnemonic = out->load ? "VMRS" : "VMSR";
-      out->sysreg = uint8_t((word >> 16) & 0xfu);  // 1 = FPSCR
+      out->sysreg = uint8_t((word >> 16) & 0xfu);
       out->rt = uint8_t((word >> 12) & 0xfu);
       return out->status;
     }
-    if (((word >> 21) & 7u) == 0u)  // MRC/MCR against cp10: A7.5's core <-> single moves
-      return refuse(out, Status::unsupported, "VMOV between ARM core and single (MRC/MCR, A7.5)");
-    return refuse(out, Status::unsupported, "coprocessor register transfer with no VFPv2 form (A7.5)");
+    if (((word >> 21) & 7u) == 0u)  // MRC/MCR against cp10: A7.8's core <-> single moves
+      return refuse(out, Status::unsupported, "VMOV between ARM core and single (MRC/MCR, A7.8)");
+    return refuse(out, Status::unsupported, "coprocessor register transfer with no VFPv2 form (A7.8)");
   }
   if (sz) return refuse(out, Status::unsupported, "double-precision VFP data-processing (sz = 1)");
   const uint32_t op = (((word >> 23) & 1u) << 2) | ((word >> 20) & 3u);  // A7.5, bit 22 is D
@@ -116,8 +141,16 @@ Status decode(uint32_t word, VDecoded* out) {
     return out->status;
   }
   if (vn_field == 4 || vn_field == 5) {
-    if (vn_field == 5 && (word & 0xfu) != 0)  // #0.0: A7.5 fixes imm4 = 0000 in this row
-      return refuse(out, Status::unallocated, "A7.5 VCMP against #0.0: imm4 must be 0000");
+    // A8.8.304: E (bit 7) is a free field on both rows — 0 is VCMP (quiet), 1 is VCMPE — so
+    // it is not a fixed bit. The zero row fixes bit 5 and bits[3:0] instead (T2/A2).
+    if (vn_field == 5) {
+      if (word & (1u << 5))
+        return refuse(out, Status::unallocated,
+                      "A8.8.304 VCMP against #0.0: bits[5] and [3:0] are 0000, so no VFP form "
+                      "assigns this");
+      if (word & 0xfu)
+        return refuse(out, Status::unallocated, "A8.8.304 VCMP against #0.0: imm4 must be 0000");
+    }
     out->form = VForm::compare;
     out->mnemonic = "VCMP";
     out->vd = single(word, 12, 22);
