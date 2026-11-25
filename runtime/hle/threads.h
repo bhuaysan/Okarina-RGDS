@@ -14,6 +14,15 @@ void threads_init();         // the main thread's object; called from hle_init()
 // True for a thread made by CreateThread that has not exited yet (never for the main thread).
 bool thread_created_and_running(const KObject* thread);
 
+// Called by svc_dispatch() before every handler: the virtual clock moves on by one call's step
+// (ledger A79, A80), and the sleepers whose wake time it reaches become ready. Every call, not
+// only GetSystemTick, so that a thread that yields or polls in a loop while another sleeps
+// lets the sleeper's time come (review 110, B1).
+void threads_clock_step();
+
+// svc 0x28 GetSystemTick's count: the virtual clock, after this call's own step.
+uint64_t threads_system_tick();
+
 // Called by svc_dispatch() after every handler: if a thread of higher priority than the
 // caller has become ready, the caller hands it the guest lock and waits for its turn.
 void threads_preempt();
