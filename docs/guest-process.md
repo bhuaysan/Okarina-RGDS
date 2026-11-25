@@ -1,0 +1,327 @@
+# The guest process — how the game's code runs
+
+This is the working reference for anyone changing `runtime/guest/` or `runtime/hle/`.
+Design intent is in `PLAN.md` §4; this file is the facts, the commands and the contracts.
+Every statement marked **[measured]** was produced by a command in this repository on
+2026-11-25. Every statement marked **[from memory]** was written down without access to its
+source and must be confirmed before code relies on it (section 10).
+
+## 1. What it is
+
+The Anbernic RG DS has a 64-bit Android, but its CPU and kernel can execute 32-bit ARM
+programs (`docs/spikes/S7-native-aarch32.md`, `S8-app-launch.md`). The game is 32-bit ARM
+code. So the game is not translated: its decoded program image is mapped at the same
+addresses the 3DS uses and the CPU executes it directly.
+
+```
+  64-bit app process (Kotlin + C++)            32-bit guest process  (this document)
+  ---------------------------------            ----------------------------------------
+  two displays, GLES, audio out, input         build/guest/guest  (static, built by NDK)
+  PICA200 command lists -> GLES                  loader    map the image at 0x00100000
+        ^                                        patcher   rewrite 3 instruction kinds
+        |  shared memory, one hand-over          HLE       answer the game's service calls
+        +---- per frame ------------------------ the game's own code, executing natively
+```
+
+Only the 32-bit process exists today. The 64-bit side and the shared memory are `PLAN.md`
+§4.4–§4.6 and later phases.
+
+## 2. Build it, run it
+
+Needs the NDK (`docs/toolchain.md`). All commands from the repository root.
+
+```
+sh tools/build-guest.sh                       # -> GUEST BUILD: PASS build/guest/guest
+sh tests/guest/build.sh build/guest           # -> GUEST FIXTURES: PASS build/guest
+```
+
+Run on the host, always through the runner script. It starts `qemu-arm` inside a private
+pid namespace (the 32-bit C library refuses process ids above 65535, and a desktop hands
+those out) and kills a guest that runs longer than the limit (exit code 137):
+
+```
+sh tools/run-guest.sh build/guest/smoke.elf              # 30 seconds by default
+sh tools/run-guest.sh <image.elf> <seconds> <guest-binary>
+```
+
+Expected output, exactly **[measured]**:
+
+```
+guest: image exec 0x00100000+0x254 end 0x00101000 entry 0x00100000 stack 0x4000
+guest: patch svc=7 tls=3 barrier=2 cond_svc_like=1 stub_bytes=204
+guest: net seccomp=off
+guest: enter pc=0x00100000 sp=0x10000000
+svc 0x3d OutputDebugString r0=001001f8 r1=0000000a r2=22222222 r3=33333333 r4=44444444 lr=eeeeeee0 site=001000dc
+debug: smoke: mid
+svc 0x3d OutputDebugString r0=<address> r1=0000000b … (the taken half of a conditional call)
+debug: smoke: cond
+svc 0x3d OutputDebugString … (the report wrapper)
+debug: smoke: ok
+svc 0x03 ExitProcess r0=00100202 r1=00000009 r2=9fbe76c9 r3=40fe240c r4=44444444 lr=001001bc site=001001bc
+guest: EXIT ExitProcess
+```
+
+`seccomp=off` is normal under `qemu-arm` (it does not implement the filter) and `seccomp=on`
+is what the device prints.
+
+Run the real game (needs the owner's dump; never in CI, never committed):
+
+```
+./build/romtool elf "<rom.cci>" --out build/import        # writes build/import/code.elf
+sh tools/run-guest.sh build/import/code.elf
+```
+
+Output on 2026-11-25 **[measured]**, identical on the host and on the device:
+
+```
+guest: image exec 0x00100000+0x3c99a8 end 0x005c8000 entry 0x00100000 stack 0x4000
+guest: patch svc=326 tls=221 barrier=61 cond_svc_like=1261 stub_bytes=10476
+guest: net seccomp=off                    (seccomp=on on the device)
+guest: enter pc=0x00100000 sp=0x10000000
+svc 0x21 CreateAddressArbiter r0=0fffffe8 r1=00000000 r2=00000000 r3=00000000 r4=0054ab54 lr=00417cc0 site=0041a4a8
+guest: STOP unimplemented svc 0x21 CreateAddressArbiter at site 0x0041a4a8
+```
+
+That last line is the work queue: the process stops at the first service call that has no
+handler and names it. Implement that call, run again, read the next `STOP`.
+
+Run on the device (root shell; the only directory we may use is `/data/local/tmp/oot3ds/`):
+
+```
+ADB=/home/ben/Tools/android-sdk/platform-tools/adb
+$ADB push build/guest/guest build/guest/smoke.elf /data/local/tmp/oot3ds/
+$ADB shell 'cd /data/local/tmp/oot3ds && ./guest smoke.elf; echo exit=$?'
+```
+
+## 3. Output contract
+
+Tests and the overnight gate read these lines. Do not change their wording without changing
+`tests/run.sh` in the same commit.
+
+| Line prefix | Meaning |
+| --- | --- |
+| `guest: image …` | the image was mapped; values are from the ELF |
+| `guest: patch svc=N tls=N barrier=N cond_svc_like=N stub_bytes=N` | how many sites of each kind were rewritten |
+| `guest: net seccomp=on\|off` | whether the safety net (section 6) is active |
+| `guest: enter pc=… sp=…` | the game's first instruction is about to run |
+| `svc 0xNN Name r0=… r1=… r2=… r3=… r4=… lr=… site=…` | one service call arrived, with the registers as the game set them; `site` is the address of the `svc` instruction |
+| `guest: STOP <reason>` | a handler met something it has no implementation for (an unknown operation, service or command); the process exits |
+| `debug: …` | text the game passed to `OutputDebugString` |
+| `guest: slow path: unpatched … svc … at …` | a service call came through the safety net; printed once per site |
+| `guest: STOP unimplemented svc 0xNN Name at site …` | no handler; the process exits |
+| `guest: EXIT ExitProcess` | the game ended itself |
+| `guest: FAIL load: …` / `guest: FAIL patch: …` | the image was refused; the reason follows |
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | the game called `ExitProcess` |
+| 2 | load or patch failure |
+| 3 | `STOP`: a service call without a handler |
+
+## 4. Address space
+
+The guest process reproduces the 3DS user address space one to one. The loader itself is
+linked at `0x60000000` so that nothing of ours sits below `0x40000000`.
+
+| Range | What | Who maps it | State |
+| --- | --- | --- | --- |
+| `0x00100000`–`0x005C8000` | the program: `.text` R+X, `.rodata` R, `.data`+bss RW | `loader.cpp`, from the ELF's `PT_LOAD`s | **[measured]** |
+| `0x01000000`–`0x01100000` | our stubs (section 5), R+X | `patch.cpp` | **[measured]** |
+| `0x08000000`–`0x10000000` | heap, allocated by the game through `ControlMemory` | HLE, not yet | **[from memory]** |
+| `0x0FFFC000`–`0x10000000` | main-thread stack, 0x4000 bytes, ends at `0x10000000` | `loader.cpp`; size from the ELF's `PT_GNU_STACK` | size **[measured]**, address **[from memory]** |
+| `0x10000000`–`0x14000000` | shared memory blocks | HLE, not yet | **[from memory]** |
+| `0x14000000`–`0x1C000000` | linear heap | HLE, not yet | **[from memory]** |
+| `0x1F000000`–`0x1F600000` | VRAM | HLE, not yet | **[from memory]** |
+| `0x1FF80000` | configuration memory, one page, read-only | `loader.cpp`, zero-filled for now | **[from memory]** |
+| `0x1FF81000` | shared page, one page, read-only | `loader.cpp`, zero-filled for now | **[from memory]** |
+| `0x1FF82000` | thread-local blocks, 0x200 bytes per thread; the main thread has the first | `loader.cpp`, one page | **[from memory]**; the game reads it at start and runs on, which fits |
+| `0x60000000`– | the loader and its C library | the kernel | **[measured]** |
+
+All seven regions the game needs map at their exact addresses on the device **[measured]**
+(spike S7). The whole range `0x00100000`–`0x40000000` is reserved with `PROT_NONE` before
+anything else is mapped, so a stray allocation can never land inside it.
+
+The constants are in `runtime/guest/guest.h`. Use them; never write an address literal.
+
+## 5. The three rewritten instruction kinds
+
+The game contains three kinds of instruction that cannot run as they stand. `patch.cpp`
+rewrites them once, at load time, before `.text` is made read-only.
+
+| Kind | Bit test on the instruction word `w` | Sites in the game **[measured]** | Replaced by |
+| --- | --- | --- | --- |
+| service call `svc N`: unconditional with any `N < 0x80`, or conditional with `0 < N < 0x80` | `(w & 0x0FFFFF80) == 0x0F000000` and `w >> 28 != 15`, and (`w >> 28 == 14` or `(w & 0x7F) != 0`) | 326 (322 unconditional, 4 conditional) | `b<cond> stub`; the stub enters `svc_common` |
+| thread-register read `mrc p15, 0, Rt, c13, c0, 3`, any condition | `(w & 0x0FFF0FFF) == 0x0E1D0F70` and `w >> 28 != 15` | 221 (53 conditional) | `b<cond> stub`; the stub loads `g_cpu.guest_tls` into `Rt` |
+| CP15 barrier `mcr p15, 0, Rt, c7, c10, 4` or `…, 5`, any condition | `(w & 0x0FFF0FDF) == 0x0E070F9A` and `w >> 28 != 15` | 61 (1 conditional) | in place: `0xF57FF04F` (DSB) or `0xF57FF05F` (DMB) |
+
+Why each one:
+
+- **`svc N`**: on this kernel a 32-bit `svc` ignores `N` and runs the Linux system call
+  whose number happens to be in `r7`. It does not fault. It does something arbitrary.
+- **thread register**: the game expects it to hold its thread-local block. In this process
+  the C library owns that register.
+- **barriers**: they work untouched, but the kernel traps and emulates each one (about
+  0.4 µs). The replacement is what the CPU executes natively.
+
+Not rewritten, on purpose:
+
+- **A conditional `svc 0`.** The word `0x3F000000` is `svclo #0` and also the float `0.5`;
+  `0xBF000000` is `svclt #0` and `-0.5`. The game's literal pools contain 1261 such words
+  and nothing else of that shape **[measured]**, and the 3DS has no service call 0. They
+  are counted as `cond_svc_like` and left alone.
+- **Nothing in Thumb.** No `svc N; bx lr` pair exists in Thumb form in this game
+  **[measured]**.
+
+Stub for one service-call site (six words, generated at run time):
+
+```
+stub+0x00  push {lr}                 0xE52DE004
+stub+0x04  ldr  lr, [pc, #0]         0xE59FE000    loads the word at stub+0x0C
+stub+0x08  blx  lr                   0xE12FFF3E    lr becomes stub+0x0C
+stub+0x0C  .word &svc_common
+stub+0x10  .word site + 4            where the game resumes
+stub+0x14  .word N                   the service-call number
+```
+
+Stub for one thread-register read into `Rt` (three words):
+
+```
+stub+0x00  mrc  p15, 0, Rt, c13, c0, 3     reads the C library's thread pointer
+stub+0x04  ldr  Rt, [Rt, #offset]          offset of g_cpu.guest_tls from that pointer
+stub+0x08  b    site + 4
+```
+
+The synthetic program `tests/guest/smoke.s` contains one of every kind and checks the
+result itself; `tests/run.sh` asserts the counts `svc=7 tls=3 barrier=2 cond_svc_like=1`.
+
+## 6. The safety net
+
+`trap.cpp` installs a seccomp filter: any system call issued from an instruction address
+inside `0x00100000`–`0x40000000` is turned into the signal `SIGSYS`. The handler reads the
+number from the `svc` instruction and calls the same `svc_dispatch()` as the fast path.
+
+- Cost on the device: about 6 µs per call, against about 6 ns for a rewritten site
+  **[measured]**, so it is a net and not a path. Each site that uses it prints one
+  `guest: slow path:` line.
+- It does not exist under `qemu-arm` (`seccomp=off`). A host test must therefore never
+  execute an unpatched `svc`.
+
+## 7. Writing a service-call handler
+
+Every guest `svc N` arrives in `svc_dispatch()` (`runtime/hle/svc.cpp`) with the thread's
+registers in a `GuestCpu`. The table of calls is `runtime/hle/svc_list.inc`.
+
+To implement call `0xNN`:
+
+1. In `runtime/hle/svc_list.inc`, change its line from `SVC_TODO(0xNN, Name)` to
+   `SVC(0xNN, Name, svc_name)`.
+2. Write `void svc_name(GuestCpu* cpu)` in a `.cpp` file in `runtime/hle/`. If it is a new
+   file, add it to the compiler line in `tools/build-guest.sh`. Declare the function in
+   `runtime/hle/svc_handlers.h`, next to the other handlers.
+3. Read arguments from `cpu->r[0]` … `cpu->r[4]` exactly as `docs/hle-services.md` lists
+   them for that call. Write results to `cpu->r[0]` (the result code, `0` = success) and
+   `cpu->r[1]` (the output value, when the call has one). Touch nothing else.
+4. Write its test as a C file in `tests/guest/` (next paragraph) and update the call's row
+   in `docs/hle-services.md`.
+
+**Tests are C programs that run inside the loader**, built on `tests/guest/guest_test.h`.
+Its header comment is the manual; the short version:
+
+| File name | Must do | `tests/run.sh` prints |
+| --- | --- | --- |
+| `t_<name>.c` | make real service calls with `svc_call()`, `CHECK()` the answers, end with `PASS("<name>")` | `ok:   guest test <name>` |
+| `s_<name>.c` | ask for something that has no implementation; the loader must stop it (exit 3) before its `PASS` | `ok:   guest program s_<name> is stopped as it must be` |
+| `x_<name>.c` | fail a `CHECK` on purpose | `ok:   guest program x_<name> fails as it must` |
+
+Adding a file is all it takes; `tests/run.sh` picks up every `t_*.c`, `s_*.c` and `x_*.c`.
+Set-up that must happen before the game's first instruction goes into `hle_init()`
+(`runtime/hle/svc.cpp`), which runs while the two system pages are still writable.
+
+Rules, each of which exists because breaking it produces a crash far from its cause:
+
+- **Never read or write through a pointer the game passed without `guest_range_ok(addr,
+  len)` first.** It returns false for anything this process has not mapped for the guest.
+  On false, return an error result; do not touch the memory.
+- **Every region the HLE maps for the guest must be registered with
+  `guest_range_add(addr, len)`**, or the next handler will refuse pointers into it.
+- **A handler changes only its documented result registers.** `entry.s` restores every
+  other register, the flags, `FPSCR` and `d0`–`d15` from `GuestCpu` when the handler returns.
+- **A call the game makes that has no handler stops the process.** Never return a made-up
+  success to "get further"; a wrong answer shows up thousands of instructions later. The
+  same holds inside a handler: an operation, a service or a command you have no
+  implementation for ends in `hle_stop("…")` (declared in `runtime/hle/svc_handlers.h`).
+- **Result codes**: bit 31 set means failure (the game tests exactly that bit after most
+  calls **[measured]**). `0` is success.
+
+A minimal handler, complete:
+
+```cpp
+// svc 0x28 GetSystemTick: no arguments; returns a 64-bit tick count in r0 (low) and r1 (high).
+void svc_get_system_tick(GuestCpu* cpu) {
+  const uint64_t ticks = current_ticks();
+  cpu->r[0] = uint32_t(ticks);
+  cpu->r[1] = uint32_t(ticks >> 32);
+}
+```
+
+## 8. How a service call travels (for whoever touches `entry.s`)
+
+1. The game reaches a rewritten site and branches to its stub.
+2. The stub pushes `lr`, loads `&svc_common` and calls it; `lr` now points at the stub's
+   three literal words.
+3. `svc_common` stores `r0`–`r12`, `sp`, `lr`, the flags, `FPSCR` and `d0`–`d15` into this
+   thread's `g_cpu`, sets `g_cpu.pc` to `site + 4`, switches `sp` to `g_cpu.host_sp` and
+   calls `svc_dispatch(&g_cpu)`. The guest stack is only 16 KiB **[measured]**, which is why
+   handlers never run on it. At most 12 bytes of guest stack are used, briefly.
+4. On return it restores everything from `g_cpu` and jumps to `g_cpu.pc`.
+
+`GuestCpu`'s field offsets are used by the assembly. `guest.h` pins them with
+`static_assert`; `entry.s` repeats them as `.equ`. Change both or neither.
+
+## 9. What is not done, and what is not proven
+
+- **The game's first eleven service calls are known** (measured 2026-11-25 with a
+  throwaway build of rounds 016-020, identical on host and device): CreateAddressArbiter,
+  GetResourceLimit, GetResourceLimitCurrentValues, CloseHandle, ControlMemory twice,
+  DuplicateHandle, ConnectToPort `srv:`, two requests to `srv:`, then **CreateThread**,
+  where that build stopped. Those rounds are cards in `docs/overnight/`; nothing of them is
+  in the tree yet.
+
+- **Threads.** One guest thread exists. `CreateThread` has no handler. The planned model
+  is in `PLAN.md` §4.3; do not invent another.
+- **Configuration memory and shared page** are mapped but zero. The game will read fields
+  from them; which ones is not known yet.
+- **Preservation of `d0`–`d15` across a call is implemented but not proven by a test**: a
+  build that skips the restore still passes, because no current handler disturbs those
+  registers. The flags and the core registers are proven (a build that skips either fails).
+- **VFP short-vector mode** does not exist on this CPU. The game's single `FPSCR` write
+  does not request it **[measured]**; if that ever changes, the results will be wrong
+  silently.
+- **Three rewritten words lie outside every block `romtool cfg` recovers** (two `svc`, one
+  barrier). An independent reviewer judged them to be code inside functions the block
+  recovery does not reach. Nothing has run into them.
+- **On the host there is no safety net** (`seccomp=off`). A `svc` that the patcher missed
+  would execute as a Linux system call there and as a slow-path call on the device, so a
+  run that prints a `slow path` line on the device is one the host cannot reproduce.
+
+## 10. What must be confirmed before code relies on it
+
+This host cannot fetch 3dbrew (the site refuses automated clients), so the items marked
+**[from memory]** above, and the argument orders in `docs/hle-services.md` that are not
+marked as verified at a call site, were written without their source open.
+
+The owner saves these pages from a browser into `docs/reference/` (as was done once for
+`docs/RomFS - 3dbrew.html`): `SVC`, `Memory layout`, `Thread Local Storage`,
+`Configuration Memory`, `IPC`, `Services`, `Services API`, `NCCH/Extended Header`.
+Until a page is there, a handler that depends on an unverified fact says so in a comment
+and its row in `docs/hle-services.md` stays `partial`.
+
+A second, always-available source is the game itself: the code around a `svc` shows which
+registers it loads before the call and which it reads after. That is how the register
+columns in `docs/hle-services.md` were verified. To look at a site (local analysis only,
+never paste the output into a doc or a commit message):
+
+```
+llvm-objdump -d --triple=armv6k --mattr=+vfp2 --no-show-raw-insn \
+  --start-address=0x<site-36> --stop-address=0x<site+28> build/import/code.elf
+```

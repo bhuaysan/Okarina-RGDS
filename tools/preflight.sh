@@ -35,6 +35,9 @@ gate() { # gate <label> <expected verdict substring> <command...>
     fail=1
   else
     say "ok:   $label"
+    # A part that was skipped is not covered. Say so here, or PREFLIGHT: PASS reads as
+    # coverage the run did not have (the hosted runner skips the guest checks: no NDK).
+    printf '%s\n' "$out" | grep '^skip ' | sed 's/^/      /' || true
   fi
 }
 

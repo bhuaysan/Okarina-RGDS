@@ -738,6 +738,102 @@ else
   echo "FAIL: .vibe/hooks.toml missing or unparseable"; fail=1
 fi
 
+# The guest loader (runtime/guest, runtime/hle): the 32-bit process that runs the game's
+# code natively. It is built with the NDK and exercised under qemu-arm (tools/run-guest.sh).
+# Three synthetic assembly programs, no ROM: one that uses every rewritten
+# instruction kind and checks the result itself, one that reaches a call with no handler,
+# and one whose image carries no stack size.
+GUEST_NDK=${ANDROID_NDK:-/home/ben/Tools/android-sdk/ndk/27.2.12479018}
+if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
+   command -v qemu-arm >/dev/null 2>&1 && unshare -Urpf true 2>/dev/null; then
+  # tools/run-guest.sh is the one way to run the loader on a host: it owns the pid
+  # namespace and the time limit, so a guest that hangs is killed (exit 137), not waited on.
+  if sh tools/build-guest.sh "$FIX/guest" >"$FIX/guest-build.txt" 2>&1 &&
+     sh tests/guest/build.sh "$FIX/guest" >>"$FIX/guest-build.txt" 2>&1; then
+    echo "ok:   guest loader and its synthetic programs build"
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" >"$FIX/guest-smoke.txt" 2>&1; g1=$?
+    sh tools/run-guest.sh "$FIX/guest/stop.elf" 30 "$FIX/guest/guest" >"$FIX/guest-stop.txt" 2>&1; g2=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke-nostack.elf" 30 "$FIX/guest/guest" >"$FIX/guest-nostack.txt" 2>&1; g3=$?
+    set -e
+    # Every rewritten kind is counted, and the 0.5f literal is counted as left alone.
+    if [ "$g1" -eq 0 ] &&
+       grep -q '^guest: patch svc=7 tls=3 barrier=2 cond_svc_like=1 ' "$FIX/guest-smoke.txt" &&
+       [ "$(grep -c '^debug: smoke: cond$' "$FIX/guest-smoke.txt")" -eq 1 ] &&
+       grep -q '^debug: smoke: ok$' "$FIX/guest-smoke.txt" &&
+       grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-smoke.txt" &&
+       ! grep -q 'FAIL' "$FIX/guest-smoke.txt"; then
+      echo "ok:   guest runs the synthetic program: every rewritten kind behaves like the original"
+    else
+      echo "FAIL: guest smoke run (exit $g1):"; cat "$FIX/guest-smoke.txt"; fail=1
+    fi
+    if [ "$g2" -eq 3 ] &&
+       grep -q '^guest: STOP unimplemented svc 0x02 QueryMemory at site 0x00100000$' "$FIX/guest-stop.txt" &&
+       ! grep -q 'EXIT' "$FIX/guest-stop.txt"; then
+      echo "ok:   guest stops at a service call with no handler and names it"
+    else
+      echo "FAIL: guest did not stop at the unimplemented call (exit $g2):"; cat "$FIX/guest-stop.txt"; fail=1
+    fi
+    if [ "$g3" -eq 2 ] && grep -q '^guest: FAIL load: no usable PT_GNU_STACK' "$FIX/guest-nostack.txt" &&
+       ! grep -q 'enter' "$FIX/guest-nostack.txt"; then
+      echo "ok:   guest refuses an image that does not state its stack size"
+    else
+      echo "FAIL: guest accepted an image with no stack size (exit $g3):"; cat "$FIX/guest-nostack.txt"; fail=1
+    fi
+    # The C tests (tests/guest/guest_test.h). Adding tests/guest/t_<name>.c is all it takes:
+    # it must end with PASS("<name>"), print no FAIL and reach no STOP.
+    for src in tests/guest/t_*.c; do
+      [ -e "$src" ] || continue
+      tname=$(basename "$src" .c); short=${tname#t_}
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" >"$FIX/guest-$tname.txt" 2>&1; grc=$?
+      set -e
+      if [ "$grc" -eq 0 ] && grep -q "^debug: PASS $short\$" "$FIX/guest-$tname.txt" &&
+         ! grep -q 'FAIL\|STOP' "$FIX/guest-$tname.txt"; then
+        echo "ok:   guest test $short"
+      else
+        echo "FAIL: guest test $short (exit $grc):"; grep -v '^svc ' "$FIX/guest-$tname.txt" | tail -8; fail=1
+      fi
+    done
+    # s_<name>.c: a program that must be STOPPED - it asks for something that has no
+    # implementation, and the only correct answer is exit 3 with a STOP line, before any PASS.
+    for src in tests/guest/s_*.c; do
+      [ -e "$src" ] || continue
+      tname=$(basename "$src" .c)
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" >"$FIX/guest-$tname.txt" 2>&1; grc=$?
+      set -e
+      if [ "$grc" -eq 3 ] && grep -q '^guest: STOP ' "$FIX/guest-$tname.txt" &&
+         ! grep -q '^debug: PASS\|^debug: FAIL' "$FIX/guest-$tname.txt"; then
+        echo "ok:   guest program $tname is stopped as it must be"
+      else
+        echo "FAIL: $tname was not stopped (exit $grc):"; grep -v '^svc ' "$FIX/guest-$tname.txt" | tail -5; fail=1
+      fi
+    done
+    # ...and the programs that must fail, so that a CHECK which cannot fail is noticed.
+    for src in tests/guest/x_*.c; do
+      [ -e "$src" ] || continue
+      tname=$(basename "$src" .c)
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" >"$FIX/guest-$tname.txt" 2>&1
+      set -e
+      if grep -q "^debug: FAIL $tname.c:" "$FIX/guest-$tname.txt" &&
+         ! grep -q '^debug: PASS' "$FIX/guest-$tname.txt"; then
+        echo "ok:   guest program $tname fails as it must"
+      else
+        echo "FAIL: $tname did not report a failure:"; tail -5 "$FIX/guest-$tname.txt"; fail=1
+      fi
+    done
+  else
+    echo "FAIL: guest loader or its synthetic programs do not build:"; cat "$FIX/guest-build.txt"; fail=1
+  fi
+elif [ -n "${CI:-}" ]; then
+  # The hosted runner has no NDK. Saying so is the point: a silent pass would read as coverage.
+  echo "skip  guest loader: no NDK, qemu-arm or user namespaces on this runner (no guest check was run)"
+else
+  echo "FAIL: guest loader checks need the NDK, qemu-arm and unshare (docs/toolchain.md)"; fail=1
+fi
+
 # The overnight loop. An unattended session is only as safe as the gate that
 # refuses its diff, so both scripts are exercised here instead of trusted: the
 # whitelist says what it is, an exhausted whitelist is a normal stop rather than
@@ -886,12 +982,22 @@ diff --git a/assets/kokiri.zar b/assets/kokiri.zar
 +not really
 EOF
 cat >"$FIX/d-iface.diff" <<'EOF'
-diff --git a/runtime/memory.h b/runtime/memory.h
---- a/runtime/memory.h
-+++ b/runtime/memory.h
+diff --git a/runtime/guest/guest.h b/runtime/guest/guest.h
+--- a/runtime/guest/guest.h
++++ b/runtime/guest/guest.h
 @@ -1,2 +1,2 @@
--uint8_t* guest_ptr(uint32_t);
-+uint8_t* guest_ptr(uint32_t, size_t);
+-bool guest_range_ok(uint32_t addr, uint32_t len);
++bool guest_range_ok(uint32_t addr, uint32_t len, int prot);
+EOF
+# The other direction: a header inside runtime/hle is internal. The guard may refuse this
+# diff for other reasons (it carries no review artifact), but not as an interface change.
+cat >"$FIX/d-hle-header.diff" <<'EOF'
+diff --git a/runtime/hle/handles.h b/runtime/hle/handles.h
+--- a/runtime/hle/handles.h
++++ b/runtime/hle/handles.h
+@@ -1,2 +1,2 @@
+-uint32_t handle_create(int kind);
++uint32_t handle_create(ObjKind kind);
 EOF
 cat >"$FIX/d-authority.diff" <<'EOF'
 diff --git a/AGENTS.md b/AGENTS.md
@@ -923,7 +1029,12 @@ case "$LAST_OUT" in
   *) echo "FAIL: guard-autonomy printed no verdict"; fail=1 ;;
 esac
 expect 1 "guard-autonomy refuses game data"      sh tools/guard-autonomy.sh --diff-file "$FIX/d-data.diff"
-expect 1 "guard-autonomy refuses a runtime header" sh tools/guard-autonomy.sh --diff-file "$FIX/d-iface.diff"
+expect 1 "guard-autonomy refuses the public runtime header" sh tools/guard-autonomy.sh --diff-file "$FIX/d-iface.diff"
+if sh tools/guard-autonomy.sh --diff-file "$FIX/d-hle-header.diff" 2>&1 | grep -q 'public runtime interface'; then
+  echo "FAIL: guard-autonomy treats an internal HLE header as the public interface"; fail=1
+else
+  echo "ok:   guard-autonomy lets a round change an internal HLE header"
+fi
 expect 1 "guard-autonomy refuses authority files" sh tools/guard-autonomy.sh --diff-file "$FIX/d-authority.diff"
 expect 1 "guard-autonomy refuses a status line with no review" sh tools/guard-autonomy.sh --diff-file "$FIX/d-status.diff"
 expect 1 "guard-autonomy refuses an oversized round" sh tools/guard-autonomy.sh --diff-file "$FIX/d-big.diff"

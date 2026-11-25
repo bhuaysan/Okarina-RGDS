@@ -80,3 +80,6 @@ runs/
 # Python bytecode from our own tools (fixture generators, gates)
 __pycache__/
 *.pyc
+
+# Crash dumps qemu-arm leaves in the working directory when a guest program dies.
+qemu_*.core

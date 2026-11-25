@@ -10,7 +10,51 @@ are what the tool prints; do not trim them to a major number here.
 | `python3` | `/usr/bin/python3` | fixtures, gates | present |
 | `qemu-arm` | 10.2.2 (`qemu-user-10.2.2-1.fc44`) | P1's differential oracle | present, 2026-11-25 |
 | `clang++` | — | — | **absent**; nothing may depend on it |
-| Android NDK / build-tools / `sdkmanager` | — | P3 and later | **absent** (`ROADMAP.md` queue item 4) |
+| Android command-line tools | 23.0 (`android` CLI 1.1.16919734) | installing SDK packages | present, 2026-11-25 |
+| Android build-tools | 35.0.0 | `aapt2`, `d8`, `zipalign`, `apksigner` | present, 2026-11-25 |
+| Android platform | `android-34` | `android.jar` | present, 2026-11-25 |
+| Android NDK | 27.2.12479018 (r27c, Clang 18.0.3) | native code for the device | present, 2026-11-25 |
+
+## The Android tools: where they are and how they are driven
+
+Everything is under `/home/ben/Tools/android-sdk` (not on `PATH`). Two things differ from
+what older notes and tutorials say:
+
+1. **`sdkmanager` is a deprecated wrapper.** Packages are installed with
+   `cmdline-tools/latest/bin/android --sdk=<sdk> sdk install <package>/<version>`, and the
+   names use a slash, not a semicolon: `build-tools/35.0.0`, `platforms/android-34`,
+   `ndk/27.2.12479018`. `android sdk list --all` prints them.
+2. **A static 32-bit executable must target the device's API level.** Built with
+   `armv7a-linux-androideabi26-clang -static` it aborts at start ("TLS segment is
+   underaligned"); `androideabi34` works (`docs/spikes/S8-app-launch.md`).
+
+Native code for the device configures with
+`cmake -DCMAKE_TOOLCHAIN_FILE=<sdk>/ndk/27.2.12479018/build/cmake/android.toolchain.cmake
+-DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-34`. An APK can be built without Gradle;
+`docs/spikes/s8-app-launch/build.sh` is the working example.
+
+## The guest process: build, run, test
+
+| Command | What it does | Verdict line |
+| --- | --- | --- |
+| `sh tools/build-guest.sh [out-dir]` | builds the 32-bit guest process (`runtime/guest` + `runtime/hle`) with the NDK | `GUEST BUILD: PASS <path>` |
+| `sh tests/guest/build.sh <out-dir>` | builds the synthetic ARMv6K test programs | `GUEST FIXTURES: PASS <path>` |
+| `sh tools/run-guest.sh <image.elf> [seconds] [guest]` | runs the guest process on this host under `qemu-arm`, in a pid namespace, with a time limit | the guest's exit code; 137 if the limit killed it |
+
+Three things about this that cost time once and need not again:
+
+1. **`unshare` is not optional.** The 32-bit C library aborts when its process id is above
+   65535 ("32 bit bionic libc only accepts pid <= 65535"), and a desktop is past that.
+   `tools/run-guest.sh` starts the guest in a private pid namespace.
+2. **`timeout` must be a child of the namespace's first process.** As that first process
+   it exits 125 without running anything; outside the namespace it cannot kill the guest.
+   The script has the working form.
+3. **`qemu-arm` here is not the oracle and takes no `-cpu`.** The guest process itself is
+   ARMv7 code from the NDK, so it runs under `qemu-arm`'s default CPU. `-cpu arm11mpcore`
+   is only for programs that must be pure ARMv6K (next section, and spike S7).
+
+A guest program that crashes under `qemu-arm` leaves a `qemu_*.core` file in the current
+directory; they are gitignored.
 
 ## The oracle: how to invoke it
 

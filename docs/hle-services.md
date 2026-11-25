@@ -1,21 +1,90 @@
-# HLE service status
+# HLE status — kernel calls and services
 
-Owner: `hle-kernel`. Update on every change; CI greps this file for `unknown`
-rows in services the current milestone needs.
+Owner: `hle-kernel`. Update the row in the same change that touches the handler.
 
-Status legend: `unknown` (never observed) | `stubbed` (returns a default) |
-`partial` (main path works) | `done` (exercised by a milestone demo).
+Status legend: `unknown` (never observed) | `todo` (the game uses it, no handler) |
+`stubbed` (returns a fixed answer) | `partial` (main path works, limits listed) |
+`done` (exercised by a test or a milestone demo).
 
-| Service / SVC | Status | Since | Evidence |
+How to add a handler: `docs/guest-process.md` §7.
+
+## 1. Kernel calls (`svc`)
+
+These are **all** the service-call numbers that occur as an unconditional `svc` in the
+game's code: 23 numbers, 322 sites (measured over the whole `.text` of the USA image,
+2026-11-25). Four more sites are conditional: three `CloseHandle` and one `ExitProcess`,
+both already in the table. A number that is not in this table is not called by this game.
+
+Register columns: what the game puts in each register before the `svc`, and where it reads
+the answer afterwards. **Verified** means it was read off the game's own code around the
+call site named in the last column — the game loads those registers before the call and
+reads those registers after it. `r0` after every call is the result code: `0` = success,
+bit 31 set = failure.
+
+| Nr | Name | Sites | In | Out | Status | Register evidence |
+| --- | --- | --- | --- | --- | --- | --- |
+| `0x01` | ControlMemory | 1 | `r0` operation, `r1` addr0, `r2` addr1, `r3` size, `r4` permissions | `r0` result, `r1` address | todo | verified, site `0x00301A18` |
+| `0x03` | ExitProcess | 2 | none | does not return | done — `tests/run.sh` "guest runs the synthetic program" | — |
+| `0x08` | CreateThread | 1 | `r0` priority, `r1` entry point, `r2` argument, `r3` stack top, `r4` processor id | `r0` result, `r1` thread handle | todo | verified, site `0x0042218C` |
+| `0x09` | ExitThread | 1 | none | does not return | todo | verified, site `0x00447F84` |
+| `0x0A` | SleepThread | 14 | `r0` nanoseconds low, `r1` nanoseconds high | none | todo | two registers verified, site `0x00208CF4` (both zero there, so which is low and which is high is from memory) |
+| `0x14` | ReleaseMutex | 21 | `r0` mutex handle | `r0` result | todo | verified, site `0x002C32BC` |
+| `0x17` | CreateEvent | 1 | `r1` reset type | `r0` result, `r1` event handle | todo | verified, site `0x0030DD68` |
+| `0x18` | SignalEvent | 11 | `r0` event handle | `r0` result | todo | verified, site `0x002135E8` |
+| `0x19` | ClearEvent | 8 | `r0` event handle | `r0` result | todo | verified, site `0x002C34FC` |
+| `0x1F` | MapMemoryBlock | 1 | `r0` block handle, `r1` address, `r2` my permissions, `r3` other permissions | `r0` result | todo | verified, site `0x0030DD34` |
+| `0x20` | UnmapMemoryBlock | 1 | `r0` block handle, `r1` address | `r0` result | todo | `r0`/`r1` from memory; result test verified, site `0x0030E360` |
+| `0x21` | CreateAddressArbiter | 1 | none | `r0` result, `r1` arbiter handle | todo — **the game's first call** | verified, site `0x0041A4A8` |
+| `0x22` | ArbitrateAddress | 48 | `r0` arbiter handle, `r1` address, `r2` type, `r3` value, `r4`/`r5` timeout ns low/high | `r0` result | todo | `r0`, `r2`, `r3` verified, site `0x002135E0`; `r1`, `r4`, `r5` from memory |
+| `0x23` | CloseHandle | 64 | `r0` handle | `r0` result | todo | verified, site `0x002C136C` |
+| `0x25` | WaitSynchronizationN | 1 | `r0` timeout ns low, `r1` pointer to handle array, `r2` handle count, `r3` wait-all flag, `r4` timeout ns high | `r0` result, `r1` index of the handle that woke it | todo | verified, site `0x0030DBE0` |
+| `0x27` | DuplicateHandle | 1 | `r1` original handle | `r0` result, `r1` new handle | todo | verified, site `0x00100068` |
+| `0x28` | GetSystemTick | 36 | none | `r0` ticks low, `r1` ticks high (no result code) | todo | verified, site `0x002CE514` |
+| `0x2D` | ConnectToPort | 1 | `r1` pointer to the port name (a C string) | `r0` result, `r1` session handle | todo | verified, site `0x002FA7BC` |
+| `0x32` | SendSyncRequest | 104 | `r0` session handle; the request is in the thread-local block at `+0x80` | `r0` result; the reply is in the same place | todo | `r0` verified, site `0x002C48A4`; the `+0x80` buffer from memory |
+| `0x35` | GetProcessId | 1 | `r1` process handle | `r0` result, `r1` process id | todo | verified, site `0x00307950` |
+| `0x38` | GetResourceLimit | 1 | `r1` process handle | `r0` result, `r1` resource-limit handle | todo | verified, site `0x00416CB0` |
+| `0x3A` | GetResourceLimitCurrentValues | 1 | `r0` pointer to the output array of 64-bit values, `r1` resource-limit handle, `r2` pointer to the array of limit names (32-bit each), `r3` count | `r0` result | todo | verified, site `0x0041659C` |
+| `0x3C` | Break | 1 | `r0` reason | unknown — a return instruction follows the call site, so do not assume it never returns | todo | `r0` passed through unchanged, site `0x002FB92C` |
+| `0x3D` | OutputDebugString | 0 in the game; used by our test programs | `r0` pointer to text, `r1` length | none | done — `tests/run.sh` "guest runs the synthetic program" | from memory |
+
+Notes that follow from the table:
+
+- The game never calls `CreateMutex` (`0x13`), yet releases mutexes 21 times. The mutex
+  handles therefore come from somewhere else — a service reply. Do not add `CreateMutex`
+  because it "must be needed".
+- The game never calls `WaitSynchronization1` (`0x24`); every wait goes through
+  `WaitSynchronizationN`, which has a single site (a shared wrapper).
+- Two handle values are not real handles but aliases the kernel understands:
+  `0xFFFF8001` = the current process, `0xFFFF8000` = the current thread. The meaning is
+  from memory; that the game passes exactly these values is measured (`GetResourceLimit`
+  gets `0xFFFF8001`, `DuplicateHandle` gets `0xFFFF8000`).
+- **Order of the first calls** (measured 2026-11-25, identical on host and device):
+  `0x21`, `0x38`, `0x3A`, `0x23`, `0x01`, `0x01`, `0x27`, `0x2D`, `0x32`, `0x32`, `0x08`.
+  Rounds 016-020 in `docs/overnight/` implement them in that order, up to but not
+  including `0x08`.
+- `ControlMemory`: the game's two start-up calls pass `r4 = 3` (read and write), measured.
+- `CreateThread`: the game's first call passes `r0 = 0x18` (priority), `r4 = 0xFFFFFFFE`
+  (processor id), and a stack top inside the program's own data segment, measured.
+
+## 2. Services (reached through `ConnectToPort` and `SendSyncRequest`)
+
+Observed so far (2026-11-25): the game connects to the port `srv:`, sends it the requests
+with headers `0x00010002` and `0x00020000`, creates a thread, and then asks `srv:` for
+`APT:U` (header `0x00050100`). A throwaway run that answered loosely also saw `fs:USER`
+and the error port `err:f`, in that order; those two are not reliable beyond their names,
+because by then the answers the game had been given were wrong.
+
+A row changes only when a log line of a build **in the tree** shows the game asking for
+that service.
+
+| Service | Status | Since | Evidence |
 | --- | --- | --- | --- |
-| `svc` memory (control/query) | unknown | — | — |
-| `svc` threads, mutex, event, semaphore | unknown | — | — |
-| `svc` arbitration, timers, cache no-ops | unknown | — | — |
-| `srv:` service manager | unknown | — | — |
+| `srv:` service manager | todo — round 020 | — | requests `0x00010002`, `0x00020000`, `0x00050100` seen |
 | `fs:USER` (RomFS + saves) | unknown | — | — |
 | `hid:USER` | unknown | — | — |
-| `gsp::Gpu` (framebuffers, cmds, vblank) | unknown | — | — |
-| `apt` / `apt:u` (lifecycle, lid) | unknown | — | — |
+| `gsp::Gpu` (framebuffers, command lists, vblank) | unknown | — | — |
+| `APT:U` (lifecycle, lid) | todo | — | asked for by name; first request header `0x00010040` (loose run) |
 | `cfg:u` | unknown | — | — |
 | `ptm:u` / `ptm:s` | unknown | — | — |
 | `ndm:u` | unknown | — | — |

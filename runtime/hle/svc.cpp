@@ -1,0 +1,70 @@
+// Service-call dispatch. Every guest `svc N` arrives here with the thread's registers in
+// *cpu, whether it came through a rewritten site (entry.s) or the seccomp net (trap.cpp).
+// A handler reads its arguments from cpu->r[] and writes its results back into cpu->r[];
+// every register it does not write returns to the game unchanged.
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "svc_handlers.h"
+
+void hle_init() {
+  // Nothing yet. The configuration page and the shared page are writable while this runs.
+}
+
+void hle_stop(const char* format, ...) {
+  va_list args;
+  va_start(args, format);
+  fputs("guest: STOP ", stderr);
+  vfprintf(stderr, format, args);
+  fputc('\n', stderr);
+  va_end(args);
+  exit(3);
+}
+
+// svc 0x03 ExitProcess: no arguments, does not return (3dbrew "SVC").
+void svc_exit_process(GuestCpu*) {
+  fprintf(stderr, "guest: EXIT ExitProcess\n");
+  exit(0);
+}
+
+// svc 0x3D OutputDebugString(const char* text, s32 length): no result (3dbrew "SVC").
+// The pointer comes from the game, so it is range-checked before it is read.
+void svc_output_debug_string(GuestCpu* cpu) {
+  const uint32_t text = cpu->r[0], length = cpu->r[1];
+  if (length > 4096 || !guest_range_ok(text, length)) {
+    fprintf(stderr, "guest: OutputDebugString with a bad range 0x%08x+0x%x\n", unsigned(text),
+            unsigned(length));
+    return;
+  }
+  fprintf(stderr, "debug: %.*s\n", int(length), reinterpret_cast<const char*>(text));
+}
+
+namespace {
+struct Entry {
+  const char* name;
+  void (*handler)(GuestCpu*);
+};
+const Entry kSvc[0x80] = {
+#define SVC(number, name, fn) [number] = {#name, fn},
+#define SVC_TODO(number, name) [number] = {#name, nullptr},
+#include "svc_list.inc"
+#undef SVC
+#undef SVC_TODO
+};
+}  // namespace
+
+extern "C" void svc_dispatch(GuestCpu* cpu) {
+  const Entry& e = kSvc[cpu->svc & 0x7Fu];
+  const char* name = (cpu->svc < 0x80 && e.name) ? e.name : "unknown";
+  fprintf(stderr, "svc 0x%02x %s r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x lr=%08x site=%08x\n",
+          unsigned(cpu->svc), name, unsigned(cpu->r[0]), unsigned(cpu->r[1]), unsigned(cpu->r[2]),
+          unsigned(cpu->r[3]), unsigned(cpu->r[4]), unsigned(cpu->lr), unsigned(cpu->svc_site));
+  if (cpu->svc >= 0x80 || e.handler == nullptr) {
+    // Stop instead of guessing a return value: a wrong answer here surfaces thousands of
+    // instructions later as a crash nobody can trace back.
+    hle_stop("unimplemented svc 0x%02x %s at site 0x%08x", unsigned(cpu->svc), name,
+             unsigned(cpu->svc_site));
+  }
+  e.handler(cpu);
+}

@@ -1,4 +1,10 @@
-# Recompiler notes
+# Recompiler notes — FROZEN
+
+**This work is frozen as of 2026-11-25.** The game's code is executed natively instead of
+being recompiled (`ROADMAP.md` decision D8, `docs/guest-process.md`). `recomp/` and
+`romtool cfg` stay in the tree as the fallback named in D8's reversal trigger and because
+block recovery is useful for analysis. Do not extend them, and do not take tasks from this
+file. Everything below is the state at the freeze.
 
 ## CFG recovery — `romtool cfg`
 
