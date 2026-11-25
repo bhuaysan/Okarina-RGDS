@@ -24,7 +24,7 @@ page `docs/reference/SVC - 3dbrew.html`.
 
 | Nr | Name | Sites | In | Out | Status | Register evidence |
 | --- | --- | --- | --- | --- | --- | --- |
-| `0x01` | ControlMemory | 1 | `r0` operation, `r1` addr0, `r2` addr1, `r3` size, `r4` permissions | `r0` result, `r1` address | todo | verified, site `0x00301A18` |
+| `0x01` | ControlMemory | 1 | `r0` operation, `r1` addr0, `r2` addr1, `r3` size, `r4` permissions | `r0` result, `r1` address | partial — commit and free, heap and linear; other actions stop; `tests/run.sh` "guest test memory" | verified, site `0x00301A18` |
 | `0x03` | ExitProcess | 2 | none | does not return | done — `tests/run.sh` "guest runs the synthetic program" | — |
 | `0x08` | CreateThread | 1 | `r0` priority (0x18–0x3F for applications, lower is higher), `r1` entry point, `r2` argument, `r3` stack top, `r4` processor id (−2 = the process's default core) | `r0` result, `r1` thread handle | todo | verified, site `0x0042218C`; the same register list is stated in the reference (Multi-threading) |
 | `0x09` | ExitThread | 1 | none | does not return | todo | verified, site `0x00447F84` |
@@ -35,17 +35,17 @@ page `docs/reference/SVC - 3dbrew.html`.
 | `0x19` | ClearEvent | 8 | `r0` event handle | `r0` result | todo | verified, site `0x002C34FC` |
 | `0x1F` | MapMemoryBlock | 1 | `r0` block handle, `r1` address, `r2` my permissions, `r3` other permissions | `r0` result | todo | verified, site `0x0030DD34` |
 | `0x20` | UnmapMemoryBlock | 1 | `r0` block handle, `r1` address | `r0` result | todo | `r0`/`r1` from memory; result test verified, site `0x0030E360` |
-| `0x21` | CreateAddressArbiter | 1 | none | `r0` result, `r1` arbiter handle | todo — **the game's first call** | verified, site `0x0041A4A8` |
+| `0x21` | CreateAddressArbiter | 1 | none | `r0` result, `r1` arbiter handle | done — `tests/run.sh` "guest test handles" | verified, site `0x0041A4A8` |
 | `0x22` | ArbitrateAddress | 48 | `r0` arbiter handle, `r1` address, `r2` type, `r3` value, `r4`/`r5` timeout ns low/high | `r0` result | todo | `r0`, `r2`, `r3` verified, site `0x002135E0`; `r1`, `r4`, `r5` from memory. Types (reference, Multi-threading): 0 signal, 1 wait-if-less-than, 2 decrement-and-wait, 3 and 4 the same with a timeout |
-| `0x23` | CloseHandle | 64 | `r0` handle | `r0` result | todo | verified, site `0x002C136C` |
+| `0x23` | CloseHandle | 64 | `r0` handle | `r0` result | done — `tests/run.sh` "guest test handles" | verified, site `0x002C136C` |
 | `0x25` | WaitSynchronizationN | 1 | `r0` timeout ns low, `r1` pointer to handle array, `r2` handle count, `r3` wait-all flag, `r4` timeout ns high | `r0` result, `r1` index of the handle that woke it | todo | verified, site `0x0030DBE0` |
-| `0x27` | DuplicateHandle | 1 | `r1` original handle | `r0` result, `r1` new handle | todo | verified, site `0x00100068` |
+| `0x27` | DuplicateHandle | 1 | `r1` original handle | `r0` result, `r1` new handle | partial — any open handle and the current thread; the current process stops; `tests/run.sh` "guest test duplicate" | verified, site `0x00100068` |
 | `0x28` | GetSystemTick | 36 | none | `r0` ticks low, `r1` ticks high (no result code) | todo | verified, site `0x002CE514` |
-| `0x2D` | ConnectToPort | 1 | `r1` pointer to the port name (a C string) | `r0` result, `r1` session handle | todo | verified, site `0x002FA7BC` |
-| `0x32` | SendSyncRequest | 104 | `r0` session handle; the request is in the thread-local block at `+0x80` | `r0` result; the reply is in the same place | todo | `r0` verified, site `0x002C48A4`; the `+0x80` buffer per reference (Thread Local Storage) |
+| `0x2D` | ConnectToPort | 1 | `r1` pointer to the port name (a C string) | `r0` result, `r1` session handle | partial — only the port `srv:`; every other port stops; `tests/run.sh` "guest test srv" | verified, site `0x002FA7BC` |
+| `0x32` | SendSyncRequest | 104 | `r0` session handle; the request is in the thread-local block at `+0x80` | `r0` result; the reply is in the same place | partial — only sessions to `srv:`; a request to any other service stops; `tests/run.sh` "guest test srv" | `r0` verified, site `0x002C48A4`; the `+0x80` buffer per reference (Thread Local Storage) |
 | `0x35` | GetProcessId | 1 | `r1` process handle | `r0` result, `r1` process id | todo | verified, site `0x00307950` |
-| `0x38` | GetResourceLimit | 1 | `r1` process handle | `r0` result, `r1` resource-limit handle | todo | verified, site `0x00416CB0` |
-| `0x3A` | GetResourceLimitCurrentValues | 1 | `r0` pointer to the output array of 64-bit values, `r1` resource-limit handle, `r2` pointer to the array of limit names (32-bit each), `r3` count | `r0` result | todo | verified, site `0x0041659C` |
+| `0x38` | GetResourceLimit | 1 | `r1` process handle | `r0` result, `r1` resource-limit handle | partial — only the committed-memory name (1) and only the current process; `tests/run.sh` "guest test reslimit" | verified, site `0x00416CB0` |
+| `0x3A` | GetResourceLimitCurrentValues | 1 | `r0` pointer to the output array of 64-bit values, `r1` resource-limit handle, `r2` pointer to the array of limit names (32-bit each), `r3` count | `r0` result | partial — only the committed-memory name (1) and only the current process; `tests/run.sh` "guest test reslimit" | verified, site `0x0041659C` |
 | `0x3C` | Break | 1 | `r0` reason | unknown — a return instruction follows the call site, so do not assume it never returns | todo | `r0` passed through unchanged, site `0x002FB92C` |
 | `0x3D` | OutputDebugString | 0 in the game; used by our test programs | `r0` pointer to text, `r1` length | none | done — `tests/run.sh` "guest runs the synthetic program" | signature per reference (SVC) |
 
@@ -83,7 +83,7 @@ that service.
 
 | Service | Status | Since | Evidence |
 | --- | --- | --- | --- |
-| `srv:` service manager | todo — round 020 | — | requests `0x00010002`, `0x00020000`, `0x00050100` seen |
+| `srv:` service manager | partial — RegisterClient, EnableNotification, GetServiceHandle("APT:U"); `tests/run.sh` "guest test srv" | 2026-11-25 | requests `0x00010002`, `0x00020000`, `0x00050100` seen |
 | `fs:USER` (RomFS + saves) | unknown | — | — |
 | `hid:USER` | unknown | — | — |
 | `gsp::Gpu` (framebuffers, command lists, vblank) | unknown | — | — |

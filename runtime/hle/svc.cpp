@@ -7,9 +7,17 @@
 #include <stdlib.h>
 
 #include "svc_handlers.h"
+#include "threads.h"
 
 void hle_init() {
-  // Nothing yet. The configuration page and the shared page are writable while this runs.
+  // The configuration page and the shared page are writable while this runs.
+  // Configuration memory +0x40, APPMEMALLOC: the total memory the application may allocate
+  // (docs/reference/Configuration Memory - 3dbrew.html). 64 MiB is the size of the application
+  // region on a retail original 3DS (docs/reference/Memory layout - 3dbrew.html, the
+  // APPMEMTYPE table, type 0). That the game reads this word and sizes its heap from it is
+  // measured.
+  *reinterpret_cast<uint32_t*>(kConfigPage + 0x40) = 0x04000000;
+  threads_init();
 }
 
 void hle_stop(const char* format, ...) {
