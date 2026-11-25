@@ -9,9 +9,11 @@
 //   s_<name>.c   must be STOPPED by the loader (exit 3, a "guest: STOP" line) before it
 //                reaches a PASS - for requests that have no implementation on purpose
 //   x_<name>.c   must print FAIL - it proves that a check is able to fail
-//   c_<name>.c   must be killed by the host (SIGSEGV, exit 139) after it prints a line - it
+//   c_<name>.c   must be killed by the host (SIGSEGV, exit 139) after it prints a line (with
+//                --input-script c_<name>.input if that file exists) - it
 //                writes memory the game may only read
-//   f_<name>.c   first line "// frames: <n>"; runs with --frames <n> and never ends by itself:
+//   f_<name>.c   first line "// frames: <n>"; runs with --frames <n> (and --input-script
+//                f_<name>.input if that file exists) and never ends by itself:
 //                it must print PASS <name> and then be ended by "guest: END after <n> frames"
 //                (exit 4), with no FAIL and no STOP
 //

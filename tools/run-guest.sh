@@ -13,7 +13,10 @@
 #   timeout         as a child of the namespace's first process. As that first process
 #                   itself it fails with exit 125, and outside the namespace it cannot kill
 #                   the guest - a hanging guest would then hang the caller.
+# A guest that crashes writes no core file: qemu's would be the game's memory, about 95 MB, in
+# the working directory (reviews 102, 105).
 set -eu
+ulimit -c 0
 IMAGE=${1:?usage: run-guest.sh <image.elf> [seconds] [guest-binary]}
 SECONDS_LIMIT=${2:-30}
 GUEST=${3:-build/guest/guest}

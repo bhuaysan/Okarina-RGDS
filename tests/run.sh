@@ -824,6 +824,12 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
       mkdir -p "$FIX/save" && rm -rf "$FIX/save/$1"
       sf=$(sed -n 's|^// save-file: ||p' "$2" | head -n 1)
       if [ -n "$sf" ]; then mkdir -p "$FIX/save/$1/savedata" && printf '%s\n' "$sf" >"$FIX/save/$1/savedata/read.bin"; fi
+      # "// save-link: <name>" plants a symlink savedata/<name> -> read.bin, "// save-fifo: <name>"
+      # a FIFO: things only the host can make, which the guest must not follow or wait on.
+      sl=$(sed -n 's|^// save-link: ||p' "$2" | head -n 1)
+      if [ -n "$sl" ]; then mkdir -p "$FIX/save/$1/savedata" && ln -s read.bin "$FIX/save/$1/savedata/$sl"; fi
+      sp=$(sed -n 's|^// save-fifo: ||p' "$2" | head -n 1)
+      if [ -n "$sp" ]; then mkdir -p "$FIX/save/$1/savedata" && mkfifo "$FIX/save/$1/savedata/$sp"; fi
       echo "$FIX/save/$1"
     }
     set +e
@@ -860,6 +866,38 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     else
       echo "FAIL: guest --frames option (exit $g9, $g10)"; tail -2 "$FIX/guest-twoframes.txt" "$FIX/guest-frames-smoke.txt"; fail=1
     fi
+    # --input-script (ledger A81): a file that cannot be read, a malformed line (frame 0, a
+    # frame that does not rise, an unknown, repeated or missing button, no space) and a script
+    # without a line are refused before the game starts; a second one prints the usage line.
+    printf '2 A\n2 B\n' >"$FIX/in-norise.txt"; printf '0 A\n' >"$FIX/in-zero.txt"
+    printf '3 Z\n' >"$FIX/in-button.txt"; printf '3 A+A\n' >"$FIX/in-twice.txt"
+    printf '3 A+\n' >"$FIX/in-plus.txt"; printf '3A\n' >"$FIX/in-space.txt"
+    printf '# nothing\n\n' >"$FIX/in-empty.txt"; printf '1 none\n' >"$FIX/in-ok.txt"
+    in_ok=1
+    for bad in missing norise zero button twice plus space empty; do
+      case $bad in
+        missing) want='cannot read the file, or it is not smaller than 16384 bytes' ;;
+        empty) want='the script has no line' ;;
+        *) want='a line is not "<frame> <buttons>" with rising frames, or there are more than 256' ;;
+      esac
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --input-script "$FIX/in-$bad.txt" >"$FIX/guest-badinput.txt" 2>&1; g11=$?
+      set -e
+      if [ "$g11" -ne 2 ] || [ "$(grep -a '^guest: FAIL' "$FIX/guest-badinput.txt")" != "guest: FAIL input-script: $want" ] ||
+         grep -q '^guest: enter' "$FIX/guest-badinput.txt"; then
+        echo "FAIL: guest accepted --input-script '$bad' (exit $g11)"; tail -2 "$FIX/guest-badinput.txt"; in_ok=0; fail=1
+      fi
+    done
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --input-script "$FIX/in-ok.txt" --input-script "$FIX/in-ok.txt" >"$FIX/guest-twoinput.txt" 2>&1; g12=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --input-script "$FIX/in-ok.txt" >"$FIX/guest-input-smoke.txt" 2>&1; g13=$?
+    set -e
+    if [ "$in_ok" -eq 1 ] && [ "$g12" -eq 2 ] && grep -q '^usage: guest <code.elf> \[--romfs' "$FIX/guest-twoinput.txt" &&
+       [ "$g13" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-input-smoke.txt"; then
+      echo "ok:   guest refuses a bad or second --input-script and runs with a good one"
+    else
+      echo "FAIL: guest --input-script option (exit $g12, $g13)"; tail -2 "$FIX/guest-twoinput.txt" "$FIX/guest-input-smoke.txt"; fail=1
+    fi
     # The C tests (tests/guest/guest_test.h). Adding tests/guest/t_<name>.c is all it takes:
     # it must end with PASS("<name>"), print no FAIL and reach no STOP.
     for src in tests/guest/t_*.c; do
@@ -880,6 +918,18 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
       echo "ok:   guest made the empty save archive directory under --save-dir"
     else
       echo "FAIL: guest did not make the save archive directory under --save-dir"; fail=1
+    fi
+    # t_fs_save_write wrote savedata/new.bin through Write: 0x14DC bytes, byte i (i * 7 + 3) & 0xFF,
+    # bytes 0x14D8-0x14DB those of 1-4 (ledger A82).
+    if python3 -c '
+import sys
+d = open(sys.argv[1], "rb").read()
+want = bytearray((i * 7 + 3) & 0xFF for i in range(0x14DC))
+want[0x14D8:0x14DC] = want[1:5]
+sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.bin" 2>/dev/null; then
+      echo "ok:   guest wrote the save file the game asked for into --save-dir"
+    else
+      echo "FAIL: guest did not write savedata/new.bin as t_fs_save_write asked"; fail=1
     fi
     # s_<name>.c: a program that must be STOPPED - it asks for something that has no
     # implementation, and the only correct answer is exit 3 with a STOP line, before any PASS.
@@ -920,14 +970,19 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
         echo "FAIL: $tname did not report a failure:"; tail -5 "$FIX/guest-$tname.txt"; fail=1
       fi
     done
-    # c_<name>.c: a program that writes memory the game may only read (VRAM, ledger A76). The
-    # host must kill it (SIGSEGV: exit 139) after its line "debug: VRAM read", before any PASS.
+    # c_<name>.c: a program that writes memory the game may only read (VRAM, ledger A76; HID's
+    # block, A81). The host must kill it (SIGSEGV: exit 139) after its line "debug: VRAM read",
+    # before any PASS. tests/guest/c_<name>.input, if there is one, is passed as --input-script.
     # No core file: qemu would write one into the working directory.
     for src in tests/guest/c_*.c; do
       [ -e "$src" ] || continue
       tname=$(basename "$src" .c)
       set +e
-      (ulimit -c 0; sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" >"$FIX/guest-$tname.txt" 2>&1); grc=$?
+      if [ -e "tests/guest/$tname.input" ]; then
+        (ulimit -c 0; sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --input-script "tests/guest/$tname.input" >"$FIX/guest-$tname.txt" 2>&1); grc=$?
+      else
+        (ulimit -c 0; sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" >"$FIX/guest-$tname.txt" 2>&1); grc=$?
+      fi
       set -e
       if [ "$grc" -eq 139 ] && grep -aq '^debug: VRAM read$' "$FIX/guest-$tname.txt" &&
          ! grep -aq '^debug: PASS\|^debug: FAIL\|^guest: STOP' "$FIX/guest-$tname.txt"; then
@@ -937,8 +992,9 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
       fi
     done
     # f_<name>.c: a program that never ends by itself. Its first line "// frames: <n>" is passed
-    # as --frames <n>; it must print "debug: PASS <name>" and be ended with exit 4 and
-    # "guest: END after <n> frames" as its last guest line, with no FAIL and no STOP.
+    # as --frames <n>, and tests/guest/f_<name>.input, if there is one, as --input-script; it
+    # must print "debug: PASS <name>" and be ended with exit 4 and "guest: END after <n> frames"
+    # as its last guest line, with no FAIL and no STOP.
     for src in tests/guest/f_*.c; do
       [ -e "$src" ] || continue
       tname=$(basename "$src" .c); short=${tname#f_}
@@ -948,7 +1004,11 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
       fi
       save=$(save_dir "$tname" "$src")
       set +e
-      sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$save" --frames "$n" >"$FIX/guest-$tname.txt" 2>&1; grc=$?
+      if [ -e "tests/guest/$tname.input" ]; then
+        sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$save" --frames "$n" --input-script "tests/guest/$tname.input" >"$FIX/guest-$tname.txt" 2>&1; grc=$?
+      else
+        sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$save" --frames "$n" >"$FIX/guest-$tname.txt" 2>&1; grc=$?
+      fi
       set -e
       last=$(grep -a '^guest: ' "$FIX/guest-$tname.txt" | tail -n 1)
       if [ "$grc" -eq 4 ] && [ "$last" = "guest: END after $n frames" ] &&

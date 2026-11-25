@@ -42,6 +42,11 @@ KObject* gsp_vblank(bool* pair);
 // channel 2, once the start-up pipe write has started the DSP; nullptr before (ledger A78);
 // ipc_dsp.cpp.
 KObject* dsp_audio_frame();
+// With --input-script, once the game has mapped HID's shared memory: at the idle of VBlank pair
+// `frame` (from 1), write one PAD entry with the buttons the script holds then, stamped with the
+// virtual clock's `ticks`; put the two events to signal into events[0..1] and return 2. Else
+// return 0 and write nothing (ledgers A66, A81); ipc_hid.cpp.
+uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events);
 // VRAM, mapped read-only for the game and registered (ledger A76); called once by hle_init().
 void gsp_vram_map();
 
@@ -53,6 +58,10 @@ bool fs_romfs_set(const char* spec, const char** why);
 // archive (the owner's rule D11); "build/save" when none is given. Called by main() before
 // the game starts; false, with *why the reason, if the name is empty or too long.
 bool fs_save_dir_set(const char* dir, const char** why);
+// The guest's --input-script argument: a text file of lines "<frame> <buttons>" (the owner's
+// rule D12, docs/guest-process.md §11). Called by main() before the game starts; false, with
+// *why the reason, if the file cannot be read or a line is malformed; ipc_hid.cpp.
+bool hid_input_script_set(const char* path, const char** why);
 // The guest's --frames argument, a decimal number from 1 to 999999999: the run ends at the
 // first idle after that many VBlank pairs ("guest: END after N frames", exit 4; ledger A78).
 // Called by main() before the game starts; false, with *why the reason, if it is not such a
