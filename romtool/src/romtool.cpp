@@ -565,6 +565,7 @@ struct CodeSetInfo {
   uint32_t seg_addr[3]{};   // text, rodata, data
   uint32_t seg_size[3]{};
   uint32_t bss_size = 0;
+  uint32_t stack_size = 0;  // main-thread stack, exheader +0x1C (3dbrew ExHeader, SCI)
 };
 
 // The three segment triples are {address, page count, size}. Confirmed by
@@ -580,8 +581,24 @@ bool parse_codeset(std::FILE* f, const NcchHeader& n, CodeSetInfo& out) {
     out.seg_size[i] = u32le(&exh[base[i] + 8]);
   }
   out.bss_size = u32le(&exh[0x03C]);
+  out.stack_size = u32le(&exh[0x01C]);
   out.valid = out.seg_size[0] != 0;
   return out.valid;
+}
+
+// A split read out of an exheader the NCCH header does not authenticate is a
+// description of some other image: the triples are bytes like any others, so
+// without the hash at NCCH+0x160 there is nothing to check them against. Callers
+// that use the split to say which bytes are CODE must ask this first - a wrong
+// split turns rodata into a function.
+bool exheader_authentic(std::FILE* f, const NcchHeader& n) {
+  std::vector<uint8_t> exh(n.exheader_size ? n.exheader_size : 0x400);
+  if (exh.size() < 0x40 || !read_at(f, n.offset + 0x200, exh.data(), exh.size()))
+    return false;
+  Sha256 h;
+  h.update(exh.data(), exh.size());
+  const auto d = h.digest();
+  return std::memcmp(d.data(), n.exheader_hash.data(), 32) == 0;
 }
 
 // ExHeader+0x0D bit 0 = "Compressed .code file" (3dbrew `ExHeader`, GBATEK `20Dh`).
@@ -1076,8 +1093,15 @@ int cmd_list(const char* path, bool json) {
 // loader that maps rodata as executable gets it disassembled as code, which inflates
 // procedure counts with artifacts and hides real ones among them.
 //
+// When the split cannot be applied - the exheader is unreadable, its sha256 is not
+// the one the NCCH header carries, or its triples do not fit the image - the ELF
+// carries one flat RX segment and NO symbols: the segment is executable because the
+// real range is unknown, not because every byte in it is code (docs/rom-layout.md,
+// "Function seeds in the analysis ELF").
+//
 // Analysis-only artifact: never linked, never executed, and the entry point is the
-// image base because the true entry is not established yet.
+// image base because the ExHeader's Code Set Info carries extents (three
+// {address, pages, size} triples at +0x010/+0x020/+0x030), not an entry.
 struct ElfSegment {
   uint32_t vaddr;
   uint32_t offset;   // into `code`
@@ -1087,9 +1111,44 @@ struct ElfSegment {
   const char* name;
 };
 
+// A prologue is a decodable word, so "a function starts here" is a fact about the
+// bytes, not an analyser's guess; where it ENDS is not decodable, hence no length.
+struct PrologueSeed {
+  uint32_t addr;
+  bool thumb;
+};
+
+// ARM ARM (ARMv7-A/R, DDI 0406C) A5.6 and the STM/LDM entry in A7.7: a compiler's
+// prologue `STMDB sp!, {..., lr}` is cond AL, bits 27-25 = 100, P=1 U=0 S=0 W=1
+// L=0, Rn = sp, register-list bit 14 (LR) set and bit 15 (PC) clear, so
+//     (w & 0xFFFFC000) == 0xE92D4000
+// Thumb-1 PUSH is the 16-bit `1011 010M register_list` encoding: 0xB4xx, and
+// 0xB5xx once M = 1 puts LR in the list. The two masks cannot both fire at one
+// address: an ARM push's low half has bit 15 clear (bit 14 is LR), and 0xB5xx has
+// bit 15 set, so an address is seeded once. Thumb seeds set bit 0 of st_value,
+// which is how the Arm ELF ABI (IHI 0045, symbol values) says "decode these bytes
+// as Thumb"; without it an analyser reads ARM and the seed is worse than nothing.
+void scan_prologues(const std::vector<uint8_t>& code, const ElfSegment& seg,
+                    std::vector<PrologueSeed>* out) {
+  const size_t end = std::min<size_t>(size_t(seg.offset) + seg.filesz, code.size());
+  for (size_t o = seg.offset; o + 4 <= end; o += 4)
+    if ((u32le(&code[o]) & 0xFFFFC000u) == 0xE92D4000u)
+      out->push_back({seg.vaddr + uint32_t(o - seg.offset), false});
+  for (size_t o = seg.offset; o + 2 <= end; o += 2) {
+    const uint16_t h = uint16_t(code[o] | (code[o + 1] << 8));
+    if ((h & 0xFF00u) == 0xB500u)
+      out->push_back({seg.vaddr + uint32_t(o - seg.offset), true});
+  }
+  std::sort(out->begin(), out->end(),
+            [](const PrologueSeed& a, const PrologueSeed& b) {
+              return a.addr != b.addr ? a.addr < b.addr : a.thumb < b.thumb;
+            });
+}
+
 bool write_elf32_arm(const fs::path& dst, const std::vector<uint8_t>& code,
                      uint32_t base, const std::vector<ElfSegment>& segs,
-                     std::string& err) {
+                     bool seed_prologues, std::string& err, size_t* seed_count,
+                     uint32_t stack_size) {
   struct __attribute__((packed)) Elf32Ehdr {
     uint8_t ident[16];
     uint16_t type, machine;
@@ -1098,6 +1157,14 @@ bool write_elf32_arm(const fs::path& dst, const std::vector<uint8_t>& code,
   };
   struct __attribute__((packed)) Elf32Phdr {
     uint32_t type, offset, vaddr, paddr, filesz, memsz, flags, align;
+  };
+  struct __attribute__((packed)) Elf32Shdr {
+    uint32_t name, type, flags, addr, offset, size, link, info, addralign, entsize;
+  };
+  struct __attribute__((packed)) Elf32Sym {
+    uint32_t name, value, size;
+    uint8_t info, other;
+    uint16_t shndx;
   };
   if (segs.empty()) { err = "no segments to emit"; return false; }
 
@@ -1114,7 +1181,7 @@ bool write_elf32_arm(const fs::path& dst, const std::vector<uint8_t>& code,
   eh.flags = 0x05000000;  // EF_ARM_EABI_VER5
   eh.ehsize = sizeof(Elf32Ehdr);
   eh.phentsize = sizeof(Elf32Phdr);
-  eh.phnum = uint16_t(segs.size());
+  eh.phnum = uint16_t(segs.size() + (stack_size ? 1 : 0));
 
   // One copy of the bytes, addressed by each segment. p_offset must be congruent
   // with p_vaddr modulo the page size, which holds because both are page-derived.
@@ -1131,6 +1198,107 @@ bool write_elf32_arm(const fs::path& dst, const std::vector<uint8_t>& code,
     ph.align = 0x1000;
     phdrs.push_back(ph);
   }
+  // The main thread's stack size travels in PT_GNU_STACK, the header ELF already has
+  // for it, so a loader needs this one file and cannot forget a second argument. It
+  // maps nothing: offset, vaddr and filesz stay zero.
+  if (stack_size) {
+    Elf32Phdr ph{};
+    ph.type = 0x6474e551;  // PT_GNU_STACK
+    ph.memsz = stack_size;
+    ph.flags = 6;  // R|W, never executable
+    ph.align = 0x10;
+    phdrs.push_back(ph);
+  }
+
+  // Seeds come from the executable segment alone: rodata that happens to decode as
+  // a push is the artifact this ELF's split exists to keep out of the symbol table.
+  // That argument needs the split. A caller that fell back to one flat segment has
+  // an executable range only because the real one is unknown, so it passes false and
+  // gets an empty table: "these bytes run" is not something it can say.
+  std::vector<PrologueSeed> seeds;
+  size_t exec_index = segs.size();
+  for (size_t i = 0; i < segs.size(); ++i)
+    if (segs[i].flags & 1) { exec_index = i; break; }
+  if (seed_prologues && exec_index < segs.size())
+    scan_prologues(code, segs[exec_index], &seeds);
+  if (seed_count) *seed_count = seeds.size();
+
+  // Sections: one per PT_LOAD segment (so st_shndx can name the segment a symbol
+  // lives in), then .symtab/.strtab/.shstrtab. A loader ignores all of this; the
+  // analyser does not.
+  const uint16_t kSegSec = 1;                       // section 0 is the null section
+  const uint16_t kSymSec = uint16_t(1 + segs.size());
+  const uint16_t kStrSec = uint16_t(kSymSec + 1);
+  const uint16_t kShStrSec = uint16_t(kStrSec + 1);
+
+  std::string strtab(1, '\0');
+  std::vector<Elf32Sym> syms(1);  // index 0 is the required null symbol
+  for (const auto& s : seeds) {
+    char nm[32];
+    std::snprintf(nm, sizeof nm, "sub_%08x", s.addr);
+    Elf32Sym e{};
+    e.name = uint32_t(strtab.size());
+    e.value = s.addr | (s.thumb ? 1u : 0u);  // bit 0: decode these bytes as Thumb
+    e.size = 0;                              // a prologue does not tell you the end
+    e.info = 0x12;                           // STB_GLOBAL (1) << 4 | STT_FUNC (2)
+    e.shndx = uint16_t(kSegSec + exec_index);
+    strtab += nm;
+    strtab += '\0';
+    syms.push_back(e);
+  }
+  std::string shstr(1, '\0');
+  std::vector<uint32_t> seg_name_at;
+  auto add_name = [&shstr](const char* s) {
+    const uint32_t at = uint32_t(shstr.size());
+    shstr += s;
+    shstr += '\0';
+    return at;
+  };
+  for (const auto& sg : segs) seg_name_at.push_back(add_name(sg.name));
+  const uint32_t n_symtab = add_name(".symtab");
+  const uint32_t n_strtab = add_name(".strtab");
+  const uint32_t n_shstrtab = add_name(".shstrtab");
+
+  std::vector<uint8_t> tail;  // symtab, strtab, shstrtab, section headers
+  uint32_t cur = kDataOff + uint32_t(code.size());
+  auto align4 = [&] {
+    while (cur % 4) { tail.push_back(0); ++cur; }
+  };
+  auto emit = [&](const void* p, size_t n) {
+    const uint32_t at = cur;
+    const uint8_t* b = static_cast<const uint8_t*>(p);
+    tail.insert(tail.end(), b, b + n);
+    cur += uint32_t(n);
+    return at;
+  };
+  align4();
+  const uint32_t sym_off = emit(syms.data(), syms.size() * sizeof(Elf32Sym));
+  const uint32_t str_off = emit(strtab.data(), strtab.size());
+  const uint32_t shstr_off = emit(shstr.data(), shstr.size());
+  align4();
+
+  std::vector<Elf32Shdr> shdrs(kShStrSec + 1);  // [0] is the null section
+  for (size_t i = 0; i < segs.size(); ++i)
+    shdrs[kSegSec + i] = Elf32Shdr{seg_name_at[i], 1 /*SHT_PROGBITS*/,
+                                   2 /*SHF_ALLOC*/ |
+                                       ((segs[i].flags & 2) ? 1u : 0u) /*SHF_WRITE*/ |
+                                       ((segs[i].flags & 1) ? 4u : 0u) /*EXECINSTR*/,
+                                   segs[i].vaddr, kDataOff + segs[i].offset,
+                                   segs[i].filesz, 0, 0, 4, 0};
+  shdrs[kSymSec] = Elf32Shdr{n_symtab, 2 /*SHT_SYMTAB*/, 0, 0, sym_off,
+                             uint32_t(syms.size() * sizeof(Elf32Sym)), kStrSec,
+                             1 /*first non-local: the null entry is local*/, 4,
+                             sizeof(Elf32Sym)};
+  shdrs[kStrSec] = Elf32Shdr{n_strtab, 3 /*SHT_STRTAB*/, 0, 0, str_off,
+                             uint32_t(strtab.size()), 0, 0, 1, 0};
+  shdrs[kShStrSec] = Elf32Shdr{n_shstrtab, 3 /*SHT_STRTAB*/, 0, 0, shstr_off,
+                               uint32_t(shstr.size()), 0, 0, 1, 0};
+  const uint32_t shoff = emit(shdrs.data(), shdrs.size() * sizeof(Elf32Shdr));
+
+  eh.shoff = shoff;
+  eh.shentsize = sizeof(Elf32Shdr);
+  eh.shnum = uint16_t(shdrs.size());
+  eh.shstrndx = kShStrSec;
 
   std::FILE* o = std::fopen(dst.string().c_str(), "wb");
   if (!o) { err = "cannot open output"; return false; }
@@ -1140,6 +1308,7 @@ bool write_elf32_arm(const fs::path& dst, const std::vector<uint8_t>& code,
   std::vector<uint8_t> pad(kDataOff - sizeof eh - phdrs.size() * sizeof(Elf32Phdr), 0);
   ok = ok && std::fwrite(pad.data(), 1, pad.size(), o) == pad.size();
   ok = ok && std::fwrite(code.data(), 1, code.size(), o) == code.size();
+  ok = ok && std::fwrite(tail.data(), 1, tail.size(), o) == tail.size();
   std::fclose(o);
   if (!ok) err = "short write";
   return ok;
@@ -1447,7 +1616,11 @@ int cmd_elf(const char* path, const fs::path& out, uint32_t base) {
     return 1;
   }
   CodeSetInfo cs_probe;
-  const bool have_cs_probe = parse_codeset(f, l.ncch, cs_probe);
+  // Two halves, both required before the split says anything about this image: the
+  // triples must parse, and they must come from the exheader the NCCH header
+  // authenticates. An unverified split is a guess about which bytes are code.
+  const bool have_cs_probe =
+      parse_codeset(f, l.ncch, cs_probe) && exheader_authentic(f, l.ncch);
   std::fclose(f);
   if (was_compressed)
     std::printf("  .code was LZrev-compressed; ELF built from the %zu B decoded "
@@ -1482,9 +1655,17 @@ int cmd_elf(const char* path, const fs::path& out, uint32_t base) {
     if (fits && cs.bss_size && !segs.empty()) segs.back().memsz += cs.bss_size;
     if (!fits) segs.clear();
   }
+  bool flat = false;
   if (segs.empty()) {
-    segs.push_back({uint32_t(base), 0, uint32_t(buf.size()), uint32_t(buf.size()),
+    // One segment at `img_base`, so the entry below stays inside the only segment
+    // emitted. Which base that is depends on why the split failed: an exheader that
+    // parsed and authenticated keeps its own code address - a `--base` that disagrees
+    // with it, and triples that overrun the image, both land in this branch - while
+    // `--base` is used only when no exheader address survived at all. Neither case
+    // makes the bytes code, so the seed count below stays zero either way.
+    segs.push_back({uint32_t(img_base), 0, uint32_t(buf.size()), uint32_t(buf.size()),
                     5, ".code"});
+    flat = true;
     std::printf("  segments       one flat RX segment: the exheader's split could not "
                 "be applied\n");
   }
@@ -1493,7 +1674,11 @@ int cmd_elf(const char* path, const fs::path& out, uint32_t base) {
   fs::create_directories(out, ec);
   fs::path dst = out / "code.elf";
   std::string err;
-  if (!write_elf32_arm(dst, buf, uint32_t(img_base), segs, err)) {
+  size_t seeds = 0;
+  // A flat fallback means the exheader could not be applied, so its stack size is not
+  // trusted either: no PT_GNU_STACK, and a loader that needs one refuses the file.
+  const uint32_t stack_size = flat ? 0 : cs.stack_size;
+  if (!write_elf32_arm(dst, buf, uint32_t(img_base), segs, !flat, err, &seeds, stack_size)) {
     std::printf("FAIL: %s\nRESULT: FAIL\n", err.c_str());
     return 1;
   }
@@ -1503,10 +1688,279 @@ int cmd_elf(const char* path, const fs::path& out, uint32_t base) {
     std::printf("  %-8s vaddr 0x%08x  file %7u  mem %7u  %s%s%s\n", sg.name, sg.vaddr,
                 sg.filesz, sg.memsz, (sg.flags & 4) ? "R" : "-",
                 (sg.flags & 2) ? "W" : "-", (sg.flags & 1) ? "X" : "-");
-  std::printf("  entry 0x%08x (image base - the true entry is not established)\n",
-              uint32_t(img_base));
+  if (stack_size)
+    std::printf("  stack    main thread %u B (exheader +0x1C), carried as PT_GNU_STACK\n",
+                stack_size);
+  std::printf("  entry 0x%08x (image base - the true entry is not established; the "
+              "first segment %s starts at 0x%08x)\n",
+              uint32_t(img_base), segs.front().name, segs.front().vaddr);
+  // Zero is a finding: an analyser given no symbols falls back to heuristics, and
+  // that fallback has to be a decision rather than a shrug. In the flat path the
+  // decision is that there is no range known to be code, so saying "no prologue was
+  // found" would be a different and false statement.
+  if (flat)
+    std::printf("  symtab         0 seeds: exheader split not applied, so no byte "
+                "range is known to be code\n");
+  else if (seeds)
+    std::printf("  symtab         %zu STT_FUNC seeds from prologues in the "
+                "executable segment (st_size 0 - a prologue has no length)\n",
+                seeds);
+  else
+    std::printf("  symtab         0 STT_FUNC seeds - no ARM or Thumb prologue in "
+                "the executable segment, nothing to seed\n");
   std::printf("  sha256 %s\n", sha256_hex(buf.data(), buf.size()).c_str());
   std::printf("RESULT: PASS\n");
+  return 0;
+}
+
+// --------------------------------------------------------- CFG recovery -----
+// PLAN.md §4.2: recursive descent from branch targets, and a fixups list for
+// indirect jumps. A `goto` may only be emitted for a target decoded out of the
+// instruction, so a register target is unresolved, never guessed (ARM ARM DDI 0406C
+// A5.6 / A8.8 for the encodings that end a block).
+struct CfgNode { uint32_t vaddr, size, instructions; const char* terminator; };
+struct CfgEdge { uint32_t from, to; const char* kind; };
+struct CfgUnresolved { uint32_t vaddr; const char* reason; };
+struct Cfg {
+  std::vector<CfgNode> nodes;
+  std::vector<CfgEdge> edges;
+  std::vector<CfgUnresolved> unresolved;
+  size_t truncated = 0;  // blocks cut by the segment end or by a cap
+};
+// What one instruction does to control flow; `pc` is its own address (pc + 8).
+struct Terminator {
+  const char* kind;    // fallthrough | cond-branch | branch | return | unresolved
+  const char* reason;  // set when kind is "unresolved"
+  bool has_target, call, has_fallthrough;
+  uint32_t target;
+};
+bool decode_terminator(uint32_t w, uint32_t pc, Terminator* t) {
+  *t = Terminator{"fallthrough", nullptr, false, false, true, 0};
+  const uint32_t cond = w >> 28, link = (w >> 24) & 1;
+  // A block end with no decoded target. Control still reaches the next word in two cases,
+  // and dropping that edge hides the code behind it: the instruction is conditional, so it
+  // is skipped when its condition fails (A8.3), or it is a call, which comes back exactly
+  // as BL does. `falls` says which; only an unconditional jump or return ends the path.
+  auto end = [t](const char* kind, const char* why, bool falls) {
+    *t = Terminator{kind, why, false, false, falls, 0};
+    return true;
+  };
+  const bool skippable = cond != 0xE;  // used only below cond != 1111, where it is A8.3
+  if (cond != 0xF && ((w >> 25) & 7) == 5) {  // B, BL: A8.8.18, A8.8.25
+    int32_t imm = int32_t(w & 0xFFFFFF);
+    if (imm & 0x800000) imm -= 0x1000000;  // 24-bit, signed, << 2
+    t->has_target = true;
+    t->target = pc + 8 + (uint32_t(imm) << 2);
+    t->call = link != 0;
+    t->kind = cond == 0xE ? "branch" : "cond-branch";
+    t->has_fallthrough = link != 0 || cond != 0xE;  // a call comes back
+    return true;
+  }
+  // `bx lr` and `mov pc, lr` are the returns every function ends with: decoded
+  // facts, so returns rather than unresolved hints.
+  // cond == 1111 is excluded: that word is in the unconditional space (A5.7), not a BX.
+  if (cond != 0xF && (w & 0x0FFFFFF0u) == 0x012FFF10u)  // BX Rm: A8.8.26
+    return (w & 0xF) == 14 ? end("return", nullptr, skippable)
+                           : end("unresolved", "bx-rm", skippable);
+  // BLX Rm (A8.8.28) is a call: lr is set, so the next word is reached whatever the target.
+  if (cond != 0xF && (w & 0x0FFFFFF0u) == 0x012FFF30u)
+    return end("unresolved", "blx-rm", true);
+  // The cond == 1111 space (A5.7.1 Table A5-23) is classified here, before the load/store
+  // and data-processing tests: it reuses their encoding columns, so a test written for the
+  // conditional space misfiles every word of it. Two classes end a block, one does not.
+  if (cond == 0xF) {
+    if (((w >> 25) & 7) == 5) {  // `1111 101H imm24`: BLX <immediate>, A8.8.27
+      int32_t imm = int32_t(w & 0xFFFFFF);
+      if (imm & 0x800000) imm -= 0x1000000;
+      // The target is Align(pc,4) + SignExtend(imm24:H:'00'), so the low bit is not an
+      // address bit: H (bit 24) is bit 1 of the address and the interworking state, and
+      // H == 1 means the callee runs in Thumb, which this walk does not decode - so that
+      // call gets no call edge rather than an ARM block start that is not one. It is still
+      // a call, so it falls through to the word after it.
+      if ((w >> 24) & 1) return end("unresolved", "blx-thumb", true);
+      t->has_target = true;
+      t->target = pc + 8 + (uint32_t(imm) << 2);
+      t->call = true;  // BLX always sets lr
+      t->kind = "branch";
+      t->has_fallthrough = true;  // a call comes back
+      return true;
+    }
+    // Left in this space: `PLD`/`PLI` (A8.8.89 / A8.8.90, bits 27-26 == 01 with Rd == 1111
+    // for the immediate form) are prefetch hints. They write no register, so the block
+    // continues - a hint is not a jump, and reporting one would invent control flow. The
+    // rest (`SRS`/`RFE`/`CPS`/`SETEND`, NEON, and the unallocated words) is listed as
+    // absent in docs/recompiler.md; a block runs through them rather than guessing an end.
+    return false;
+  }
+  // `LDR pc, [...]`: bit 20 is L (A8.8.66 / A8.8.67); bit 16 is the low bit of Rn, so a
+  // test on it caught only an odd base and let `ldr pc,[r0,#4]` run on as straight-line.
+  if (((w >> 26) & 3) == 1 && (w & (1u << 20)) && ((w >> 12) & 0xF) == 15)
+    return end("unresolved", "ldr-pc", skippable);
+  // LDM{cond} Rn, {..., pc}: a pop (return) when Rn is sp, a computed jump if not.
+  if ((w & 0x0E000000u) == 0x08000000u && (w & 0x00100000u) && (w & 0x8000u))
+    return ((w >> 16) & 0xF) == 13 ? end("return", nullptr, skippable)
+                                   : end("unresolved", "ldm-pc", skippable);
+  if (((w >> 26) & 3) == 0 && ((w >> 12) & 0xF) == 15) {
+    const uint32_t op = (w >> 21) & 0xF;
+    // `mov pc, lr` again a return. Opcodes 8-11 (TST/TEQ/CMP/CMN) do not write Rd,
+    // so their Rd must not be read as pc; any other pc value here is run-time.
+    if (op == 13 && !(w & (1u << 25)) && !((w >> 20) & 1) && (w & 0xF) == 14)
+      return end("return", nullptr, skippable);
+    if (op != 8 && op != 9 && op != 10 && op != 11)
+      return end("unresolved", "dp-pc", skippable);
+  }
+  return false;
+}
+
+constexpr size_t kMaxBlocks = 1u << 20;  // the graph can point at itself
+constexpr uint32_t kMaxBlockInsns = 4096;
+
+// Recursive descent. `starts` is both the visited set and the set of block boundaries: a
+// block that runs into another's first instruction stops, and a backward branch to a
+// queued address is a loop, not more work.
+Cfg recover_cfg(const std::vector<uint8_t>& code, const ElfSegment& seg,
+                const std::vector<uint32_t>& seeds) {
+  Cfg cfg;
+  const uint32_t lo = seg.vaddr, hi = seg.vaddr + seg.filesz;
+  std::set<uint32_t> starts;
+  std::vector<uint32_t> work;
+  auto enqueue = [&](uint32_t a) {
+    if (a >= lo && a < hi && ((a - lo) & 3) == 0 && starts.insert(a).second) work.push_back(a);
+  };
+  for (const uint32_t a : seeds) enqueue(a);
+  while (!work.empty() && cfg.nodes.size() < kMaxBlocks) {
+    const uint32_t start = work.back();
+    work.pop_back();
+    uint32_t pc = start;
+    Terminator t{"fallthrough", nullptr, false, false, true, 0};
+    for (;;) {
+      if (pc + 4 > hi || pc - start >= kMaxBlockInsns * 4) {  // out of room
+        t = Terminator{"fallthrough", nullptr, false, false, false, 0};
+        ++cfg.truncated;
+        break;
+      }
+      const bool term = decode_terminator(u32le(&code[seg.offset + (pc - lo)]), pc, &t);
+      pc += 4;
+      if (term || starts.count(pc)) break;
+    }
+    cfg.nodes.push_back({start, pc - start, (pc - start) / 4, t.kind});
+    if (std::strcmp(t.kind, "unresolved") == 0) cfg.unresolved.push_back({pc - 4, t.reason});
+    if (t.has_target && t.target >= lo && t.target < hi && ((t.target - lo) & 3) == 0) {
+      cfg.edges.push_back({start, t.target, t.call ? "call" : "branch"});
+      enqueue(t.target);
+    }  // a target outside the segment gets no edge: a `goto` needs a block to land on
+    if (t.has_fallthrough && pc < hi) {
+      cfg.edges.push_back({start, pc, "fallthrough"});
+      enqueue(pc);
+    } else if (t.has_fallthrough) {
+      ++cfg.truncated;  // ran off the end of the segment
+    }
+  }
+  if (!work.empty()) ++cfg.truncated;  // the block ceiling stopped the walk
+  return cfg;  // nodes come out in discovery order, which is deterministic
+}
+
+bool write_cfg_json(const fs::path& dst, const ElfSegment& seg,
+                    const std::string& seed_source, size_t prologue_seeds,
+                    size_t thumb_skipped, const Cfg& cfg) {
+  std::string s = "{\n";
+  auto add = [&s](const char* fmt, auto... a) {
+    char l[256];
+    std::snprintf(l, sizeof l, fmt, a...);
+    s += l;
+  };
+  auto hx = [](uint32_t v) {  // addresses in the JSON are hex strings, like the docs
+    char b[16];
+    std::snprintf(b, sizeof b, "0x%08x", v);
+    return std::string(b);
+  };
+  add("  \"image_base\": \"%s\",\n", hx(seg.vaddr).c_str());
+  add("  \"executable_segment\": {\"name\": \"%s\", \"size\": %u},\n", seg.name,
+      seg.filesz);
+  add("  \"seeds\": {\"source\": \"%s\", \"prologue_seeds\": %zu, "
+      "\"thumb_seeds_skipped\": %zu},\n",
+      seed_source.c_str(), prologue_seeds, thumb_skipped);
+  add("  \"counts\": {\"blocks\": %zu, \"edges\": %zu, \"unresolved\": %zu, "
+      "\"truncated\": %zu},\n",
+      cfg.nodes.size(), cfg.edges.size(), cfg.unresolved.size(), cfg.truncated);
+  add("  \"nodes\": [\n");
+  for (size_t i = 0; i < cfg.nodes.size(); ++i)
+    add("    {\"vaddr\": \"%s\", \"size\": %u, \"instructions\": %u, "
+        "\"terminator\": \"%s\"}%s\n",
+        hx(cfg.nodes[i].vaddr).c_str(), cfg.nodes[i].size, cfg.nodes[i].instructions,
+        cfg.nodes[i].terminator, i + 1 == cfg.nodes.size() ? "" : ",");
+  add("  ],\n  \"edges\": [\n");
+  for (size_t i = 0; i < cfg.edges.size(); ++i)
+    add("    {\"from\": \"%s\", \"to\": \"%s\", \"kind\": \"%s\"}%s\n",
+        hx(cfg.edges[i].from).c_str(), hx(cfg.edges[i].to).c_str(), cfg.edges[i].kind,
+        i + 1 == cfg.edges.size() ? "" : ",");
+  add("  ],\n  \"unresolved\": [\n");
+  for (size_t i = 0; i < cfg.unresolved.size(); ++i)
+    add("    {\"vaddr\": \"%s\", \"reason\": \"%s\"}%s\n",
+        hx(cfg.unresolved[i].vaddr).c_str(), cfg.unresolved[i].reason,
+        i + 1 == cfg.unresolved.size() ? "" : ",");
+  add("  ]\n}\n");
+  std::FILE* f = std::fopen(dst.string().c_str(), "wb");
+  if (!f) return false;
+  const bool ok = std::fwrite(s.data(), 1, s.size(), f) == s.size();
+  std::fclose(f);
+  return ok;
+}
+
+int cmd_cfg(const char* path, const fs::path& out) {
+  std::printf("romtool cfg %s\n", path);
+  std::FILE* f = nullptr;
+  Loaded l;
+  Report r;
+  if (!load(path, f, l, r)) { std::printf("RESULT: FAIL\n"); return 1; }
+  std::vector<uint8_t> buf, stored_buf;
+  bool was_compressed = false;
+  std::string read_err;
+  if (!load_code_image(f, l, &buf, &stored_buf, &was_compressed, &read_err)) {
+    std::printf("FAIL: %s\nRESULT: FAIL\n", read_err.c_str());
+    std::fclose(f);
+    return 1;
+  }
+  CodeSetInfo cs;
+  const bool have_cs = parse_codeset(f, l.ncch, cs);
+  std::fclose(f);
+  ElfSegment text{0x00100000u, 0, uint32_t(buf.size()), uint32_t(buf.size()), 5, ".code"};
+  if (have_cs && cs.seg_size[0] && cs.seg_size[0] <= buf.size())
+    text = ElfSegment{cs.seg_addr[0], 0, cs.seg_size[0], cs.seg_size[0], 5, ".text"};
+  else
+    std::printf("  segments       one flat RX segment: exheader split not applied\n");
+  // Seeds: the prologues round 001 seeds the analysis ELF with, plus the image base (the
+  // exheader carries extents, not an entry). Thumb seeds are skipped, not misread as ARM.
+  std::vector<PrologueSeed> prologues;
+  scan_prologues(buf, text, &prologues);
+  std::vector<uint32_t> seeds{text.vaddr};
+  size_t arm = 0, thumb = 0;
+  for (const auto& p : prologues) {
+    if (p.thumb) { ++thumb; continue; }
+    seeds.push_back(p.addr);
+    ++arm;
+  }
+  const std::string seed_source = arm ? "prologues+image-base" : "image-base";
+  const Cfg cfg = recover_cfg(buf, text, seeds);
+  std::error_code ec;
+  fs::create_directories(out, ec);
+  const fs::path dst = out / "code.cfg.json";
+  if (!write_cfg_json(dst, text, seed_source, arm, thumb, cfg)) {
+    std::printf("FAIL: cannot write %s\nRESULT: FAIL\n", dst.string().c_str());
+    return 1;
+  }
+  std::printf("  image base     0x%08x  segment %s %u B  seeds %s (%zu prologue, %zu Thumb "
+              "skipped)\n", text.vaddr, text.name, text.filesz, seed_source.c_str(), arm,
+              thumb);
+  std::printf("  blocks         %zu   edges %zu   unresolved %zu   cut short %zu\n",
+              cfg.nodes.size(), cfg.edges.size(), cfg.unresolved.size(), cfg.truncated);
+  // A human's work queue: print the reason, and cut a long list visibly, not silently.
+  for (size_t i = 0; i < cfg.unresolved.size() && i < 10; ++i)
+    std::printf("  unresolved     0x%08x  %s\n", cfg.unresolved[i].vaddr,
+                cfg.unresolved[i].reason);
+  if (cfg.unresolved.size() > 10)
+    std::printf("  ...            %zu more in the JSON\n", cfg.unresolved.size() - 10);
+  std::printf("  wrote          %s\nRESULT: PASS\n", dst.string().c_str());
   return 0;
 }
 
@@ -1584,7 +2038,8 @@ int main(int argc, char** argv) {
                  "  romtool tree    <rom.cci> [--limit N]\n"
                  "  romtool get     <rom.cci> <romfs-path> --out FILE\n"
                  "  romtool raw     <blob> [--scan]\n"
-                 "  romtool decode  <rom.cci> --out DIR\n");
+                 "  romtool decode  <rom.cci> --out DIR\n"
+                 "  romtool cfg     <rom.cci> --out DIR\n");
     return 2;
   }
   std::string cmd = argv[1];
@@ -1604,6 +2059,12 @@ int main(int argc, char** argv) {
       if (std::string(argv[i]) == "--out") return cmd_decode(argv[2], argv[i + 1]);
     std::fprintf(stderr, "usage: romtool decode <rom.cci> --out DIR\n");
     return 2;
+  }
+  if (cmd == "cfg") {
+    fs::path out = "build/import";
+    for (int i = 3; i + 1 < argc; ++i)
+      if (std::string(argv[i]) == "--out") out = argv[i + 1];
+    return cmd_cfg(argv[2], out);
   }
   if (cmd == "raw") {
     bool scan = false;

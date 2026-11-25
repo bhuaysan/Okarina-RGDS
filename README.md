@@ -1,29 +1,32 @@
 # OoT3D-Native
 
-Clean-room static recompilation of **The Legend of Zelda: Ocarina of Time 3D**
-(Nintendo 3DS, `CTR-P-AQEE` Rev 1) into a native Android app for the
-**Anbernic RG DS** — both screens, no emulator in the shipping path.
+Clean-room native port of **The Legend of Zelda: Ocarina of Time 3D**
+(Nintendo 3DS, `CTR-P-AQEE` Rev 1) to the **Anbernic RG DS** — both screens, no
+emulator and no recompiler: the device's CPU executes the game's own 32-bit ARM
+code directly.
 
-Our own stack, written from hardware documentation only: an ARM11→C static
-recompiler, a hand-written HLE layer for the 3DS OS services, and a PICA200
-command-stream translator targeting GLES 3.1. No other 3DS recompilation or
-decompilation project is used as a source (`AGENTS.md` §0).
+Our own stack, written from hardware documentation only: a loader that maps the
+game's program where the 3DS maps it, a hand-written HLE layer for the 3DS kernel
+and services, and a PICA200 command-stream translator targeting GLES 3.1. No 3DS
+recompilation, decompilation or emulator project is used as a source
+(`AGENTS.md` §0).
 
 ---
 
-## Status (2026-11-24)
+## Status (2026-11-25)
 
 | | |
 | --- | --- |
-| **Phase** | P0 tooling **done** · P0.5 payload **BLOCKED** · P1–P6 blocked behind it |
-| **Blocker** | the dump's `.code` is not ARM code — `PLAN.md` §2.1, risk R10 |
-| **History** | `main` only · ROM never in git history · guard green · `sh tests/run.sh` 21/21 |
+| **Phase** | P0 tooling **done** · P0.5 payload **done** · P1 the game's code runs **done** · P2 boot **next** · P3–P6 blocked behind it |
+| **Blocker** | none — P2 is answering the game's service calls in order; the next one is always the `guest: STOP …` line of `sh tools/run-guest.sh build/import/code.elf`, and cards 016–020 are in `docs/overnight/` |
+| **History** | ROM never in git history · guard green · `sh tools/preflight.sh` → `PREFLIGHT: PASS` |
 
-The tooling works end to end on a real dump: container verification, ExeFS
-extraction, an ELF32 ARM image REA/Ghidra can open, and an ELF-independent test
-gate. What does *not* work is the thing that matters — the code itself, because
-the payload we extract is noise (7.30 % of words carry `cond == 0xE`; see the
-measurements in `PLAN.md` §2.1).
+The game is not recompiled or emulated: the RG DS can execute the game's 32-bit ARM code
+directly, so a small 32-bit process maps the decoded program at the addresses the 3DS uses
+and runs it (`docs/guest-process.md`). It runs the real program, on the device, from its
+entry point to its first call into the 3DS operating system. What does *not* exist yet is
+that operating system (one of the 23 kernel calls the game uses is answered) and all of
+the graphics.
 
 ## Try it
 
@@ -34,7 +37,7 @@ decrypted dump (`.cci` or `.3ds`).
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build
 
-sh tools/preflight.sh              # local CI: build + 41 checks + guard + config drift
+sh tools/preflight.sh              # local CI: build + all tests + guard + config drift
 sh tools/install-hooks.sh          # optional: run preflight on push, guard+tests on commit
 
 ROM="Legend of Zelda, …(Rev 1).cci"
@@ -45,6 +48,7 @@ ROM="Legend of Zelda, …(Rev 1).cci"
 ./build/romtool payload "$ROM" --scan                # is .code ARM code at all? (R10)
 ./build/romtool tree    "$ROM"                       # RomFS FST walk + its acceptance checks
 ./build/romtool get     "$ROM" CmbVShader.shbin --out build/import/CmbVShader.shbin
+./build/romtool cfg     "$ROM" --out build/import    # basic blocks + the unresolved jumps
 ```
 
 Everything ROM-derived lands in `build/` and stays out of git by design.
@@ -52,7 +56,7 @@ Everything ROM-derived lands in `build/` and stays out of git by design.
 ### Checking your work
 
 `tools/preflight.sh` is the single definition of "green": it builds `romtool`,
-runs `tests/run.sh` (41 checks, synthetic fixtures only — **no ROM needed**),
+runs `tests/run.sh` (synthetic fixtures and synthetic guest programs only — **no ROM needed**),
 `tools/guard-repo.sh`, and the REA config drift check. It asserts each gate's
 verdict line as well as its exit code, because a check that exits 0 without
 printing anything is its own failure class. `.github/workflows/ci.yml` calls the

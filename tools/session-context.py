@@ -12,6 +12,7 @@ path here prints valid JSON.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -65,17 +66,28 @@ def build_context() -> str:
     if blocker:
         parts.append(f"blocker: {blocker}")
 
-    # First numbered item of the "Immediate queue" section.
+    # First top-level item of the "Immediate queue" that is not marked done.
+    # It used to be the literal item 1, which stayed the queue head long after
+    # it was closed — a done item reported as the next thing to do. An item is
+    # done when its bold title is followed by "*Done", the form ROADMAP.md uses.
     if roadmap:
         try:
-            tail = roadmap.split("## Immediate queue", 1)[1]
+            tail = roadmap.split("## Immediate queue", 1)[1].split("\n## ", 1)[0]
         except IndexError:
             tail = ""
+        seen = False
         for line in tail.splitlines():
-            s = line.strip()
-            if s.startswith("1. "):
-                parts.append(f"queue item 1: {s[3:].replace('**', '')}")
-                break
+            m = re.match(r"(\d+)\. (.*)", line)  # column 0: sub-items are indented
+            if not m:
+                continue
+            seen = True
+            if re.search(r"\*\* \*Done", m.group(2)):
+                continue
+            parts.append(f"queue item {m.group(1)}: {m.group(2).replace('**', '')}")
+            break
+        else:
+            if seen:
+                parts.append("queue: every item is marked done — ask what is next")
 
     # The durable distillation: at most 10 rules, injected so that no session
     # has to decide to read docs/retros/. Cheap because it is capped by

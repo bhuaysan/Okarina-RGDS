@@ -179,6 +179,64 @@ inference as invalidated, and `docs/spikes/S5-code-payload-codec.md` re-ranks it
 candidates accordingly.
 
 
+## Function seeds in the analysis ELF
+
+`romtool elf` writes `.symtab` + `.strtab` + `.shstrtab` after the `PT_LOAD`
+segments: one `STT_FUNC` symbol per prologue decoded **in the executable
+segment's bytes** — one per address. Only that segment is scanned: the exheader's
+split says `.rodata` is not executable, so a prologue-shaped word there is data
+that happens to decode. A **seed** is an address where a function begins:
+
+* ARM `STMDB sp!, {…, lr}` is `0xE92D4xxx` with register bit 14 (LR) set and bit
+  15 (PC) clear; Thumb-1 `PUSH {…, lr}` is `0xB5xx`, i.e. `1011 010M
+  register_list` with M=1 (ARM ARM, load/store-multiple and 16-bit encodings).
+* `st_size` is **0: a prologue does not tell you where the function ends**. The
+  analyser follows the control flow; a length guessed by looking for the next
+  prologue is wrong for every function not immediately followed by one.
+* The name derives from the address (`sub_<hex>`), never from a ROM string table.
+  A Thumb seed sets bit 0 of `st_value`, the Arm ELF ABI's "decode as Thumb";
+  without it an analyser reads the bytes as ARM.
+
+The entry point stays at the image base, and that is not a gap being papered over:
+the ExHeader carries code-set **extents** (the `{address, page count, size}` triples
+at `+0x010`/`+0x020`/`+0x030` above) and no entry field, and neither the NCCH header
+nor the ExeFS entry table names one. If a real entry is ever found, name its offset
+here; do not infer one from the base.
+
+`romtool elf` applies the split only when the NCCH header's exheader `sha256`
+authenticates the exheader it was read from, because an unverified split is a guess
+about which bytes are code. When that check fails, when `--base` disagrees with the
+address the exheader gives for `.text`, or when the triples do not fit the image, the
+ELF carries one flat RX segment and **no seeds at all** and prints the reason. That
+segment and the tool's entry share one value: the exheader's own code address once it
+authenticated, `--base` only when no exheader address survived. A `--base` that
+disagrees with an authenticated exheader therefore does not move the flat segment; it
+only makes the split inapplicable.
+
+A flat segment is executable because the real range is unknown, not because every
+byte in it is code: in this path **no byte range is known to be code**, so no
+symbol is placed at all — not one per candidate. A prologue-shaped word in it is
+therefore an unresolved candidate, and the tool does not guess whether it begins a
+function or is a constant wearing that shape.
+
+What is measured about that shape, in bytes known **not** to be code: the 2 KiB
+whole-media sweep finds 56 windows reaching AL ≥ 60 %, of which **0** also carry a
+prologue density (262 144 windows swept), and this title's `.code` payload — a file
+A2 and A17 record as not ARM code, though mangled rather than plain data — carries
+89 `STMDB sp!,{…, lr}` words in 2.66 MiB, 34 per MiB, against the ~1000+/MiB the
+table above expects of real code. So a prologue-shaped word is rare in the non-code
+bytes this project has measured, at the unit it was measured in. That is a density
+in those bytes; it is not an inference about the flat segment, where nothing here
+separates the two populations — which is why the seed is refused rather than
+filtered.
+
+The one measurement of the *cost* of refusing is ledger A31, and it is about
+discovery, not density: with the real three-segment split Ghidra reported
+9 592 procedures against 9 589 for the flat RWX layout (+3, +0.03 %), so mapping
+`.rodata` as code did not manufacture procedures there. Nothing promises a
+procedure density in the flat path either way.
+
+
 ## RomFS (file offset 0x2FC800, 451.6 MiB)
 
 Header `IVFC` at `0x2FC800`. Names are **UTF-16LE with a u32 byte-length field**

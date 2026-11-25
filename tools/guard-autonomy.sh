@@ -77,8 +77,12 @@ sed -n -e 's|^+++ b/||p' -e 's|^--- a/||p' "$tmp/diff" |
 bad=$(grep -E '^(AGENTS\.md|PLAN\.md|docs/learnings\.md)$|^\.vibe/' "$tmp/files" || true)
 [ -n "$bad" ] && refuse "authority files are the human's, not a round's: $(printf '%s' "$bad" | tr '\n' ' ')"
 
-# 2. The public interface in runtime/ (AGENTS.md section 7, stop condition).
-bad=$(grep -E '^runtime/.*\.h$' "$tmp/files" || true)
+# 2. The public interface in runtime/ (AGENTS.md section 7, stop condition). Two things
+#    are public: runtime/guest/guest.h, whose GuestCpu layout the assembly reads by fixed
+#    offsets, and everything in runtime/shared/, the contract between the two processes.
+#    Headers inside runtime/hle/ are internal - a round adding a kernel call must be able
+#    to declare its helpers, or no such round could ever land.
+bad=$(grep -E '^runtime/(guest/guest\.h|shared/.*\.h)$' "$tmp/files" || true)
 [ -n "$bad" ] && refuse "public runtime interface changed: $(printf '%s' "$bad" | tr '\n' ' ')"
 
 # 3. Game data and derived artifacts (AGENTS.md section 1, legal hygiene).
@@ -104,6 +108,13 @@ fi
 if grep -qx 'ROADMAP.md' "$tmp/files"; then
   grep -qE '^docs/reviews/[0-9]{3}-.*\.md$' "$tmp/files" ||
     refuse "ROADMAP.md advanced without a docs/reviews/ artifact in the same diff"
+fi
+
+# 7. AGENTS.md section 8: an implementation round is closed by a review artifact,
+#    not an opinion. Rule 6 above only catches a ROADMAP status line; this is the
+#    rule itself, and its absence is how six rounds landed unreviewed.
+if ! grep -qE '^docs/reviews/[0-9]{3}-.+\.md$' "$tmp/files"; then
+  refuse "no docs/reviews/NNN-*.md artifact: AGENTS.md section 8 closes every round with one, and six rounds landed without it"
 fi
 
 if [ "$fail" -ne 0 ]; then

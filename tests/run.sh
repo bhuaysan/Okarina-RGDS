@@ -164,10 +164,15 @@ assert entry == 0x100000, "entry/base"
 assert phnum >= 1, "at least one PT_LOAD"
 PF_X, PF_W, PF_R = 1, 2, 4
 execs = 0
-lowest = None
+stacks = []
 for i in range(phnum):
     ptype, off, vaddr, _, filesz, memsz, flags, align = struct.unpack_from(
         '<IIIIIIII', d, phoff + i * 32)
+    if ptype == 0x6474e551:   # PT_GNU_STACK: carries the main-thread stack size, maps nothing
+        assert (off, vaddr, filesz) == (0, 0, 0), "PT_GNU_STACK maps nothing"
+        assert flags == (PF_R | PF_W), "a stack is never executable"
+        stacks.append(memsz)
+        continue
     assert ptype == 1, "PT_LOAD"
     assert align == 0x1000, "page aligned"
     assert vaddr % 0x1000 == off % 0x1000, f"PT_LOAD {i} congruence"
@@ -176,15 +181,320 @@ for i in range(phnum):
     assert off + filesz <= len(d), f"PT_LOAD {i} inside the file"
     if flags & PF_X:
         execs += 1
-        lowest = vaddr
         assert not (flags & PF_W), "no writable+executable segment"
-# Exactly one executable segment, and it is the lowest-addressed one: that property
-# is what stops .rodata being mapped executable and disassembled as code.
+# Exactly one executable segment, and it is the lowest-addressed one: that is the
+# property that stops rodata being disassembled as code.
 assert execs == 1, f"exactly one executable segment, got {execs}"
-assert lowest == min(struct.unpack_from('<I', d, phoff + k * 32 + 8)[0]
-                     for k in range(phnum)), "the executable segment is the lowest"
-print("ok:   elf header/segment validated")
+# The stack size is the fixture's planted exheader value (make_fixture.py STACK_SIZE): a
+# header that is missing, doubled or carries another number is a loader given a wrong stack.
+assert stacks == [0x4000], f"exactly one PT_GNU_STACK of 0x4000 bytes, got {stacks}"
+first = struct.unpack_from('<I', d, phoff + 8)[0]
+for i in range(phnum):
+    vaddr, flags = struct.unpack_from('<I', d, phoff + i * 32 + 8)[0], \
+                   struct.unpack_from('<I', d, phoff + i * 32 + 24)[0]
+    if flags & PF_X:
+        assert vaddr == first, "the executable segment is the lowest"
+print("ok:   elf header/segment validated, stack size carried")
 PYEOF
+
+# Function seeding (PLAN.md 11, M1's entry gate: the analyser saw one procedure
+# because we handed it no symbols). A seed is a decodable prologue word, so the
+# fixture plants a known set in .text AND decoys in .rodata: the scan must find the
+# first and ignore the second. Empty is checked first - an always-empty table passes
+# a loosely written positive case.
+planted=$(grep -c '^text ' "$FIX/good.cci.prologues")
+case "$LAST_OUT" in  # the elf run above
+  *"symtab         $planted STT_FUNC seeds"*)
+    echo "ok:   the printed seed count is the fixture's planted $planted" ;;
+  *) echo "FAIL: the seed count is not the planted $planted"; fail=1 ;;
+esac
+python3 tests/fixtures/make_fixture.py "$FIX/noprologues.cci" --code-noprologues >/dev/null
+expect 0 "elf seeds nothing from a .text with no prologue" \
+  "$ROMTOOL" elf "$FIX/noprologues.cci" --out "$FIX/elf0"
+case "$LAST_OUT" in
+  *"symtab         0 STT_FUNC seeds"*"nothing to seed"*)
+    echo "ok:   an empty seed set is stated, not left silent" ;;
+  *) echo "FAIL: elf did not report zero seeds"; fail=1 ;;
+esac
+if python3 tests/elf-symtab.py "$FIX/elf0/code.elf" "$FIX/noprologues.cci.prologues" \
+     --expect-empty &&
+   python3 tests/elf-symtab.py "$FIX/elf/code.elf" "$FIX/good.cci.prologues"; then
+  echo "ok:   the symtab is exactly the planted prologues, decoys excluded"
+else
+  echo "FAIL: the symtab does not match the planted prologues"; fail=1
+fi
+
+# The flat fallback (docs/rom-layout.md): when the exheader's split cannot be applied
+# there is no byte range known to be code, so seeding is refused instead of run over
+# the whole image - which is how a "seed from prologues" pass turns .rodata constants
+# into functions. The fixture plants prologues in .text AND decoys in .rodata, so
+# "0 symbols" cannot come from an image that merely has no prologues; the sidecar
+# proves the words are there. The three-segment run above is the other direction.
+expect 0 "elf refuses to seed a flat image" \
+  "$ROMTOOL" elf "$FIX/bad-exheader.cci" --out "$FIX/elfflat"
+case "$LAST_OUT" in
+  *"one flat RX segment"*"0 seeds: exheader split not applied, so no byte range is known to be code"*)
+    echo "ok:   the flat image prints why it seeded nothing" ;;
+  *) echo "FAIL: the flat elf did not state that no code range is known"; fail=1 ;;
+esac
+if python3 tests/elf-symtab.py "$FIX/elfflat/code.elf" "$FIX/bad-exheader.cci.prologues" \
+     --expect-refused; then
+  echo "ok:   the flat symtab is empty although the image holds prologues"
+else
+  echo "FAIL: the flat symtab is not the refused empty table"; fail=1
+fi
+
+# CFG recovery: the graph is the product, so it is graded against the fixture's own
+# layout constants - node set, edge set, unresolved list - and never against the tool.
+TIMEOUT=$(command -v timeout || true)   # absent: CI's own limit is the backstop
+python3 tests/fixtures/make_fixture.py "$FIX/cfg.cci" --cfg planted >/dev/null
+python3 tests/fixtures/make_fixture.py "$FIX/selfloop.cci" --cfg selfloop >/dev/null
+expect 0 "cfg recovers the planted graph"       "$ROMTOOL" cfg "$FIX/cfg.cci" --out "$FIX/cfg"
+case "$LAST_OUT" in
+  *"seeds prologues+image-base (1 prologue"*"unresolved 9"*)
+    echo "ok:   cfg states its seed set and its nine unresolved block ends" ;;
+  *) echo "FAIL: cfg did not state its seed set or its unresolved count"; fail=1 ;;
+esac
+# The planted tail is one block per ending form: two LDR-pc bases (even and odd, which the
+# old bit-16 test told apart), a prefetch hint that must not become an edge, and a BLX
+# <immediate> that must. Behind it is the fall-through chain: an indirect call and every
+# conditional block end, each of which must lead on to the next word, while the five
+# unconditional ends must not. cfg-check.py names each of them; this line proves it ran.
+python3 tests/cfg-check.py "$FIX/cfg/code.cfg.json" "$FIX/cfg.cci.cfg" ||
+  { echo "FAIL: the CFG is not the planted graph"; fail=1; }
+# Only edge is a branch to itself: without a visited set the pass never returns. It also
+# carries no prologue, so the base is its only seed - and none of the planted ending forms,
+# so it is the negative direction: a graph with no such word must acquire no such entry.
+expect 0 "cfg terminates on a self-loop" $TIMEOUT 20 "$ROMTOOL" cfg "$FIX/selfloop.cci" \
+  --out "$FIX/sl"
+case "$LAST_OUT" in
+  *"unresolved 0"*) echo "ok:   a graph without an indirect jump reports none" ;;
+  *) echo "FAIL: the self-loop graph acquired an unresolved entry"; fail=1 ;;
+esac
+python3 tests/cfg-check.py "$FIX/sl/code.cfg.json" "$FIX/selfloop.cci.cfg" ||
+  { echo "FAIL: the self-loop graph is not the planted one"; fail=1; }
+
+# The ISA decoder, graded on hand-encoded words (recomp/decode_test.cpp). What this adds
+# is what such a table cannot say about itself: that it covered anything, and that both
+# refusal directions ran - decoding nothing, or refusing nothing, also exits 0.
+DECODE="$BUILD/decode_test"
+[ -x "$DECODE" ] || { echo "FAIL: build decode_test first (cmake --build $BUILD)"; exit 1; }
+expect 0 "decoder accepts its fixture table" "$DECODE"
+case "$LAST_OUT" in
+  *"DECODE TESTS: PASS"*) echo "ok:   decoder states its verdict" ;;
+  *) echo "FAIL: decoder printed no verdict"; fail=1 ;;
+esac
+# "ISA: N of M fixture words decoded" needs 0 < N < M: refusing everything and
+# accepting everything are both wrong, and both satisfy a one-sided check.
+counts=$(printf '%s\n' "$LAST_OUT" |
+  sed -n 's/^ISA: \([0-9]*\) of \([0-9]*\) fixture words decoded.*/\1 \2/p')
+set -- $counts
+if [ "${1:-0}" -gt 0 ] && [ "${1:-0}" -lt "${2:-0}" ]; then
+  echo "ok:   ISA coverage is $1 of $2 words, refusals counted"
+else
+  echo "FAIL: ISA coverage line reads '${counts:-none}' - need 0 < decoded < total"
+  fail=1
+fi
+# Unallocated and unsupported must be told apart, each with a stated reason.
+case "$LAST_OUT" in
+  *"unallocated"*"UNDEFINED"*) echo "ok:   an unallocated encoding is refused as unallocated" ;;
+  *) echo "FAIL: no unallocated refusal carrying its reason"; fail=1 ;;
+esac
+case "$LAST_OUT" in
+  *"unsupported"*"block data transfer"*)
+    echo "ok:   an unimplemented form is refused by name" ;;
+  *) echo "FAIL: no unsupported refusal naming the form"; fail=1 ;;
+esac
+# A5.2.10 Table A5-12: bit 22 is the byte flag, so SWPB is `op` 0100 - a real instruction -
+# and `op` 0010 is UNDEFINED. Round 003 read bit 21 as the byte flag and got both answers
+# backwards: SWPB refused as undefined, and 0010 reported as a swap. A substring check cannot
+# see that, so each word is matched on its own row.
+printf '%s\n' "$LAST_OUT" | grep -qE '^unsupported e1420091 .*SWPB' &&
+  echo "ok:   SWPB (op 0100) is refused as an unimplemented instruction" ||
+  { echo "FAIL: SWPB was not refused as unsupported with its name"; fail=1; }
+printf '%s\n' "$LAST_OUT" | grep -qE '^unallocated e1200090 .*UNDEFINED' &&
+  echo "ok:   sync op 0010 is refused as unallocated, not as a swap" ||
+  { echo "FAIL: sync op 0010 did not come back unallocated"; fail=1; }
+# A5.2.4: the modified constant is the imm8 byte rotated right by twice `rotate_imm`, so a
+# decoder that returns the raw byte is wrong on this row and right on every other immediate.
+printf '%s\n' "$LAST_OUT" | grep -qE '^ok +e3a004ff .*imm=0xff000000' &&
+  echo "ok:   a rotated immediate decodes to its rotated value" ||
+  { echo "FAIL: the rotated immediate was not expanded past its imm8 field"; fail=1; }
+
+# The Thumb-1 decoder (recomp/thumb_decode_test.cpp): same two-sided rule, plus the one this
+# slice exists for - both 32-bit prefix classes refused as Thumb-2, never read as two
+# instructions. Emptiness is asserted too: a table with no rows would also exit 0.
+THUMB="$BUILD/thumb_decode_test"
+[ -x "$THUMB" ] || { echo "FAIL: build thumb_decode_test first"; exit 1; }
+expect 0 "thumb decoder accepts its fixture table" "$THUMB"
+case "$LAST_OUT" in
+  *"THUMB DECODE TESTS: PASS"*) echo "ok:   thumb decoder states its verdict" ;;
+  *) echo "FAIL: thumb decoder printed no verdict"; fail=1 ;;
+esac
+counts=$(printf '%s\n' "$LAST_OUT" | sed -n 's/^THUMB: \([0-9]*\) of \([0-9]*\) fixture.*/\1 \2/p')
+set -- $counts
+[ "${1:-0}" -gt 0 ] && [ "${1:-0}" -lt "${2:-0}" ] &&
+  echo "ok:   Thumb coverage is $1 of $2 halfwords, refusals counted" ||
+  { echo "FAIL: Thumb coverage reads '${counts:-none}' - need 0 < decoded < total"; fail=1; }
+for prefix in e800 f000; do
+  printf '%s\n' "$LAST_OUT" | grep -q "^unsupported $prefix .*Thumb-2" &&
+    echo "ok:   0x$prefix is refused as Thumb-2" ||
+    { echo "FAIL: 0x$prefix was not refused as unsupported Thumb-2"; fail=1; }
+done
+# Every implemented form must have a row; the count comes from the decode table, so a form added
+# with no fixture shows up short rather than passing on a hand-kept mask.
+forms=$(printf '%s\n' "$LAST_OUT" | sed -n 's/.* \([0-9]*\) of \([0-9]*\) forms covered with rows.*/\1 \2/p')
+set -- $forms
+[ "${1:-0}" -gt 0 ] && [ "${1:-0}" = "${2:-0}" ] &&
+  echo "ok:   all $2 implemented Thumb forms have a fixture row" ||
+  { echo "FAIL: Thumb form coverage reads '${forms:-none}' - some form has no row"; fail=1; }
+# The four forms whose every opcode writes NZCV have no S bit, so a decoder that reports none is
+# wrong. The count in this line is built from decoded rows (status ok, form matched, set_flags
+# yes), so deleting one of those forms from the decoder drops it to 3 and this fails: it printed
+# "4 ... each asserted" from the fixture table before round 011, in the one state where those rows
+# all refused. The section labels come from the policy table, one per form, because their numbering
+# is unsettled (docs/spikes/S6) and a range label would assert the settlement.
+printf '%s\n' "$LAST_OUT" | grep -q "^FLAGS: 4 always-flag forms confirmed on a decoded row:" &&
+  echo "ok:   the four always-flag forms are each confirmed by a decoded row" ||
+  { echo "FAIL: the Thumb flag-write policy no longer covers the four always-flag forms"; fail=1; }
+
+# Completeness has to be able to fail, which round 004's reviewer disproved: a form added with no
+# fixture row left the gate green. The self-check feeds that mutation in, per form, and the
+# reverse one - a row naming a form the table does not have.
+expect 0 "thumb completeness check can fail" "$THUMB" --self-check
+case "$LAST_OUT" in
+  *"COMPLETENESS SELF-CHECK: PASS"*) echo "ok:   self-check states its verdict" ;;
+  *) echo "FAIL: thumb completeness self-check printed no verdict"; fail=1 ;;
+esac
+dropped=$(printf '%s\n' "$LAST_OUT" | sed -n 's/^self-check: \([0-9]*\) of \([0-9]*\) forms caught with no row.*/\1 \2/p')
+set -- $dropped
+[ "${1:-0}" -ge 11 ] && [ "${1:-0}" = "${2:-0}" ] &&
+  echo "ok:   each of the $2 forms fails coverage when its rows are dropped" ||
+  { echo "FAIL: self-check caught '${dropped:-none}' forms - the coverage check is vacuous"; fail=1; }
+printf '%s\n' "$LAST_OUT" | grep -q "^self-check: a row naming form 0x7f is caught" &&
+  echo "ok:   a row naming a form outside the table fails coverage" ||
+  { echo "FAIL: an unknown form in a row did not fail coverage"; fail=1; }
+
+# The VFPv2 decoder (recomp/vfp_decode_test.cpp): same two-sided rule, plus the two refusals
+# this slice is accountable for - double precision refused as unsupported, NEON by name - and
+# the decoded-count floor, because a decoder that decodes nothing exits 0.
+VFP="$BUILD/vfp_decode_test"
+[ -x "$VFP" ] || { echo "FAIL: build vfp_decode_test first"; exit 1; }
+expect 0 "vfp decoder accepts its fixture table" "$VFP"
+case "$LAST_OUT" in
+  *"VFP DECODE TESTS: PASS"*) echo "ok:   vfp decoder states its verdict" ;;
+  *) echo "FAIL: vfp decoder printed no verdict"; fail=1 ;;
+esac
+counts=$(printf '%s\n' "$LAST_OUT" | sed -n 's/^VFP: \([0-9]*\) of \([0-9]*\) fixture words decoded.*/\1 \2/p')
+set -- $counts
+[ "${1:-0}" -gt 0 ] && [ "${1:-0}" -lt "${2:-0}" ] &&
+  echo "ok:   VFP coverage is $1 of $2 words, refusals counted" ||
+  { echo "FAIL: VFP coverage reads '${counts:-none}' - need 0 < decoded < total"; fail=1; }
+# One grep per row: a substring check cannot see a row decoded as the wrong form.
+for row in "ee388a89 data_proc VADD" "ee732a63 data_proc VSUB" "ee6ffa2e data_proc VMUL" \
+           "eec54a25 data_proc VDIV" "eeb70a00 move_imm VMOV" "eef02a43 move_reg VMOV" \
+           "eeb40a60 compare VCMP" "eeb50a40 compare VCMP" "eeb50ac0 compare VCMP" \
+           "edd21a02 load_store VLDR" "ed420a01 load_store VSTR" \
+           "eef10a10 core_transfer VMRS" "eee13a10 core_transfer VMSR" \
+           "eef80a10 core_transfer VMRS"; do
+  set -- $row
+  printf '%s\n' "$LAST_OUT" | grep -qE "^ok +$1 .* $2 +$3 " && echo "ok:   $1 decodes as $3 ($2)" ||
+    { echo "FAIL: $1 did not decode as $3 in form $2"; fail=1; }
+done
+printf '%s\n' "$LAST_OUT" | grep -qE '^unsupported ee310b02 .*double-precision' &&
+  echo "ok:   a double-precision word is refused as unsupported" || { echo "FAIL: double precision not refused"; fail=1; }
+printf '%s\n' "$LAST_OUT" | grep -qE '^unsupported f2220844 .*NEON' &&
+  echo "ok:   a NEON word is refused by name" || { echo "FAIL: NEON not refused by name"; fail=1; }
+
+# The fields this decoder exists to get right, each a word that used to pass as the instruction
+# it is not. A7.6 Table A7-19 keys bits[24:20], so bit 24 = 0 is a register list (VLDM/VSTM),
+# not a VLDR/VSTR with pre = 0: a prologue push read as one load has neither the right count nor
+# the right base update. Refused by name rather than decoded.
+printf '%s\n' "$LAST_OUT" | grep -qE '^unsupported ec921a02 .*register list' &&
+  echo "ok:   a vldmia word is refused by name, not read as VLDR" || { echo "FAIL: a P = 0 load word decoded as VLDR"; fail=1; }
+printf '%s\n' "$LAST_OUT" | grep -qE '^unsupported ec821a02 .*register list' &&
+  echo "ok:   a vstmia word is refused by name, not read as VSTR" || { echo "FAIL: a P = 0 store word decoded as VSTR"; fail=1; }
+printf '%s\n' "$LAST_OUT" | grep -qE '^unsupported ed2d8a04 .*multiple load/store' &&
+  echo "ok:   a vpush word is refused by name" || { echo "FAIL: vpush not refused by name"; fail=1; }
+printf '%s\n' "$LAST_OUT" | grep -qE '^unsupported ec510b10 .*doubleword' &&
+  echo "ok:   a 64-bit core transfer is refused as itself, not as a register list" || { echo "FAIL: vmov r0, r1, d0 was decoded"; fail=1; }
+printf '%s\n' "$LAST_OUT" | grep -qE '^unallocated ec000a00 .*no row' &&
+  echo "ok:   a word in the register-list space with no A7.6 row is refused as UNDEFINED" || { echo "FAIL: an UNDEFINED word from the A7.6 space was accepted"; fail=1; }
+# A8.8.304: bit 7 (E) is a free field - 0 is VCMP, 1 is VCMPE - so a quiet compare with zero is
+# a real instruction and must still decode; the row's fixed bit is bit 5.
+printf '%s\n' "$LAST_OUT" | grep -qE '^ok +eeb50a40 .*compare +VCMP' &&
+  echo "ok:   a compare with zero and E = 0 is VCMP, and decodes" || { echo "FAIL: the quiet compare with zero was refused"; fail=1; }
+# A bit the encoding diagram marks (0) is UNPREDICTABLE when set, not UNDEFINED (A5.1.2). The two
+# are different categories and the whole point of naming a refusal is which one it is, so each of
+# the three instruction pages with a (0) bit is asserted on the word it refuses *and* on the word
+# its message must not use. One row per page: A8.8.340 VMOV (immediate) bits[7:5], A8.8.304 VCMP
+# against #0.0, A8.8.349 VMRS/VMSR bits[3:0].
+for row in eeb00a20 eeb50a60 eef10a11; do
+  line=$(printf '%s\n' "$LAST_OUT" | grep -E "^unallocated $row ")
+  case "$line" in
+    *UNPREDICTABLE*) echo "ok:   $row is refused as UNPREDICTABLE, with A5.1.2 named" ;;
+    *) echo "FAIL: $row is refused without naming the category a (0) bit gives"; fail=1 ;;
+  esac
+  case "$line" in
+    *UNDEFINED*) echo "FAIL: $row calls a set (0) bit UNDEFINED - that is a different category"; fail=1 ;;
+  esac
+done
+# Bit 7 of the A7.8 transfer space is not a fixed bit: A8.8.344 makes it N, the last bit of the
+# single register number, and only A8.8.349 fixes it. Both directions, or one reading silently
+# replaces the other - a global bit-7 check would pass the first word and refuse the second.
+printf '%s\n' "$LAST_OUT" | grep -qE '^unallocated eef10a90 .*bit 7 is [(]0[)].*UNPREDICTABLE' &&
+  echo "ok:   a system-register transfer with bit 7 set is refused for that bit" || { echo "FAIL: bit 7 set on the VMRS row was accepted"; fail=1; }
+printf '%s\n' "$LAST_OUT" | grep -qE '^unsupported ee000a90 .*ARM core and single' &&
+  echo "ok:   a core-to-single move with bit 7 set is refused as its own form, not for the bit" || { echo "FAIL: bit 7 was read as fixed on the core-to-single row"; fail=1; }
+# Bit 8 in this space is C, not sz: Table A7-22 gives its C = 1 rows to the scalar transfers, and
+# A8.8.342 (core -> scalar) and A8.8.343 (scalar -> core) are separate rows. A refusal that names
+# one mnemonic for the whole space is a claim about an instruction that does not exist, so both
+# rows are asserted, the message must name both sections, and neither may claim VMRS/VMSR or a
+# 64-bit form. Both directions: the rows next door still come back as themselves.
+printf '%s\n' "$LAST_OUT" | grep -qE '^unsupported ee000b10 .*A8[.]8[.]342.*A8[.]8[.]343' &&
+  echo "ok:   a core-to-scalar word is refused as the scalar-transfer row, naming both rows" || { echo "FAIL: the C = 1 space is refused without naming its scalar-transfer rows"; fail=1; }
+printf '%s\n' "$LAST_OUT" | grep -qE '^unsupported ee100b10 .*scalar transfer' &&
+  echo "ok:   a scalar-to-core word is refused as the same pair of rows" || { echo "FAIL: the from-scalar row was not refused as a scalar transfer"; fail=1; }
+for row in ee000b10 ee100b10; do
+  line=$(printf '%s\n' "$LAST_OUT" | grep -E "^unsupported $row ")
+  case "$line" in
+    *VMRS*|*64-bit*) echo "FAIL: $row is refused as a mnemonic Table A7-22 does not give this space"; fail=1 ;;
+  esac
+done
+printf '%s\n' "$LAST_OUT" | grep -qE '^ok +eef10a10 .*core_transfer +VMRS' &&
+  echo "ok:   the neighbouring C = 0 row still decodes as VMRS" || { echo "FAIL: the scalar-transfer naming swallowed the system-register row"; fail=1; }
+
+# The differential harness (recomp/diff_test.cpp) against `qemu-arm -cpu arm11mpcore`. Exit 0
+# alone proves neither that it compared anything nor that it could report a mismatch.
+DIFF="$BUILD/diff_test"
+[ -x "$DIFF" ] || { echo "FAIL: build diff_test first"; exit 1; }
+expect 0 "the interpreter matches the qemu oracle" "$DIFF"
+case "$LAST_OUT" in
+  *"DIFFERENTIAL: ok ("*"0 mismatches)"*) echo "ok:   the differential states 0 mismatches" ;;
+  *) echo "FAIL: the differential printed no clean verdict"; fail=1 ;;
+esac
+# A verdict of "0 of 0 compared" is the failure mode this whole loop exists to catch.
+n=$(printf '%s\n' "$LAST_OUT" | sed -n 's/^DIFFERENTIAL: ok (\([0-9]*\) compared.*/\1/p')
+[ "${n:-0}" -gt 0 ] && echo "ok:   the differential compared $n sequences" ||
+  { echo "FAIL: the differential compared ${n:-no} sequences"; fail=1; }
+printf '%s\n' "$LAST_OUT" | grep -q "refused by name: block data transfer" &&
+  echo "ok:   a form the decoder calls unsupported is refused, not executed" ||
+  { echo "FAIL: no refused sequence - the harness may be running regardless"; fail=1; }
+# The CPU must stay pinned: an unpinned oracle accepts ARMv7 words the ARM11 traps on.
+strings "$DIFF" | grep -q -- "-cpu arm11mpcore" &&
+  echo "ok:   the oracle invocation is pinned to -cpu arm11mpcore" ||
+  { echo "FAIL: the oracle invocation is not pinned in build/diff_test"; fail=1; }
+# Falsification: one bit of one expected value must surface as one mismatch.
+expect 1 "a corrupted expectation is reported" "$DIFF" --corrupt
+case "$LAST_OUT" in
+  *"corrupt: "*"DIFFERENTIAL: FAILED ("*"1 mismatch)"*)
+    echo "ok:   one wrong bit becomes one reported mismatch" ;;
+  *) echo "FAIL: --corrupt produced no mismatch; the comparison cannot fail"; fail=1 ;;
+esac
+# This harness proves the harness. Saying otherwise is the one thing the round forbids.
+case "$LAST_OUT" in
+  *"P1"*|*gate*) echo "FAIL: the differential claims a milestone it does not meet"; fail=1 ;;
+esac
 
 # The payload gate: if .code is not ARM code the recompiler has nothing to
 # recompile, and prose alone does not notice when that changes. Both directions
@@ -393,6 +703,31 @@ else
   echo "FAIL: session-context does not inject docs/learnings.md"; fail=1
 fi
 
+# The queue head a session is handed must be the first item still open. It used
+# to be the literal item 1, which stayed "next" long after it was closed. Checked
+# against ROADMAP.md itself: the reported item is not marked done, and every
+# top-level item before it is.
+if python3 tools/session-context.py | python3 -c '
+import json, re, sys
+ctx = json.load(sys.stdin)["hook_specific_output"]["additional_context"]
+queue = open("ROADMAP.md", encoding="utf-8").read().split("## Immediate queue", 1)[1].split("\n## ", 1)[0]
+items = [(int(m.group(1)), bool(re.search(r"\*\* \*Done", m.group(2))))
+         for m in (re.match(r"(\d+)\. (.*)", l) for l in queue.splitlines()) if m]
+assert items, "ROADMAP.md has no numbered queue items"
+still_open = [n for n, done in items if not done]
+head = re.search(r"^- queue item (\d+): (.*)$", ctx, re.M)
+if still_open:
+    assert head, "no queue head injected although items are open"
+    assert int(head.group(1)) == still_open[0], f"hook names item {head.group(1)}, first open is {still_open[0]}"
+    assert "*Done" not in head.group(2), "the injected queue head is a done item"
+else:
+    assert not head and "every item is marked done" in ctx, "drained queue not reported as drained"
+'; then
+  echo "ok:   session-context names the first open queue item"
+else
+  echo "FAIL: session-context hands a session a queue item that is already done"; fail=1
+fi
+
 if python3 -c '
 import tomllib
 h = tomllib.load(open(".vibe/hooks.toml", "rb"))["hooks"]
@@ -403,6 +738,102 @@ else
   echo "FAIL: .vibe/hooks.toml missing or unparseable"; fail=1
 fi
 
+# The guest loader (runtime/guest, runtime/hle): the 32-bit process that runs the game's
+# code natively. It is built with the NDK and exercised under qemu-arm (tools/run-guest.sh).
+# Three synthetic assembly programs, no ROM: one that uses every rewritten
+# instruction kind and checks the result itself, one that reaches a call with no handler,
+# and one whose image carries no stack size.
+GUEST_NDK=${ANDROID_NDK:-/home/ben/Tools/android-sdk/ndk/27.2.12479018}
+if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
+   command -v qemu-arm >/dev/null 2>&1 && unshare -Urpf true 2>/dev/null; then
+  # tools/run-guest.sh is the one way to run the loader on a host: it owns the pid
+  # namespace and the time limit, so a guest that hangs is killed (exit 137), not waited on.
+  if sh tools/build-guest.sh "$FIX/guest" >"$FIX/guest-build.txt" 2>&1 &&
+     sh tests/guest/build.sh "$FIX/guest" >>"$FIX/guest-build.txt" 2>&1; then
+    echo "ok:   guest loader and its synthetic programs build"
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" >"$FIX/guest-smoke.txt" 2>&1; g1=$?
+    sh tools/run-guest.sh "$FIX/guest/stop.elf" 30 "$FIX/guest/guest" >"$FIX/guest-stop.txt" 2>&1; g2=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke-nostack.elf" 30 "$FIX/guest/guest" >"$FIX/guest-nostack.txt" 2>&1; g3=$?
+    set -e
+    # Every rewritten kind is counted, and the 0.5f literal is counted as left alone.
+    if [ "$g1" -eq 0 ] &&
+       grep -q '^guest: patch svc=7 tls=3 barrier=2 cond_svc_like=1 ' "$FIX/guest-smoke.txt" &&
+       [ "$(grep -c '^debug: smoke: cond$' "$FIX/guest-smoke.txt")" -eq 1 ] &&
+       grep -q '^debug: smoke: ok$' "$FIX/guest-smoke.txt" &&
+       grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-smoke.txt" &&
+       ! grep -q 'FAIL' "$FIX/guest-smoke.txt"; then
+      echo "ok:   guest runs the synthetic program: every rewritten kind behaves like the original"
+    else
+      echo "FAIL: guest smoke run (exit $g1):"; cat "$FIX/guest-smoke.txt"; fail=1
+    fi
+    if [ "$g2" -eq 3 ] &&
+       grep -q '^guest: STOP unimplemented svc 0x02 QueryMemory at site 0x00100000$' "$FIX/guest-stop.txt" &&
+       ! grep -q 'EXIT' "$FIX/guest-stop.txt"; then
+      echo "ok:   guest stops at a service call with no handler and names it"
+    else
+      echo "FAIL: guest did not stop at the unimplemented call (exit $g2):"; cat "$FIX/guest-stop.txt"; fail=1
+    fi
+    if [ "$g3" -eq 2 ] && grep -q '^guest: FAIL load: no usable PT_GNU_STACK' "$FIX/guest-nostack.txt" &&
+       ! grep -q 'enter' "$FIX/guest-nostack.txt"; then
+      echo "ok:   guest refuses an image that does not state its stack size"
+    else
+      echo "FAIL: guest accepted an image with no stack size (exit $g3):"; cat "$FIX/guest-nostack.txt"; fail=1
+    fi
+    # The C tests (tests/guest/guest_test.h). Adding tests/guest/t_<name>.c is all it takes:
+    # it must end with PASS("<name>"), print no FAIL and reach no STOP.
+    for src in tests/guest/t_*.c; do
+      [ -e "$src" ] || continue
+      tname=$(basename "$src" .c); short=${tname#t_}
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" >"$FIX/guest-$tname.txt" 2>&1; grc=$?
+      set -e
+      if [ "$grc" -eq 0 ] && grep -q "^debug: PASS $short\$" "$FIX/guest-$tname.txt" &&
+         ! grep -q 'FAIL\|STOP' "$FIX/guest-$tname.txt"; then
+        echo "ok:   guest test $short"
+      else
+        echo "FAIL: guest test $short (exit $grc):"; grep -v '^svc ' "$FIX/guest-$tname.txt" | tail -8; fail=1
+      fi
+    done
+    # s_<name>.c: a program that must be STOPPED - it asks for something that has no
+    # implementation, and the only correct answer is exit 3 with a STOP line, before any PASS.
+    for src in tests/guest/s_*.c; do
+      [ -e "$src" ] || continue
+      tname=$(basename "$src" .c)
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" >"$FIX/guest-$tname.txt" 2>&1; grc=$?
+      set -e
+      if [ "$grc" -eq 3 ] && grep -q '^guest: STOP ' "$FIX/guest-$tname.txt" &&
+         ! grep -q '^debug: PASS\|^debug: FAIL' "$FIX/guest-$tname.txt"; then
+        echo "ok:   guest program $tname is stopped as it must be"
+      else
+        echo "FAIL: $tname was not stopped (exit $grc):"; grep -v '^svc ' "$FIX/guest-$tname.txt" | tail -5; fail=1
+      fi
+    done
+    # ...and the programs that must fail, so that a CHECK which cannot fail is noticed.
+    for src in tests/guest/x_*.c; do
+      [ -e "$src" ] || continue
+      tname=$(basename "$src" .c)
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" >"$FIX/guest-$tname.txt" 2>&1
+      set -e
+      if grep -q "^debug: FAIL $tname.c:" "$FIX/guest-$tname.txt" &&
+         ! grep -q '^debug: PASS' "$FIX/guest-$tname.txt"; then
+        echo "ok:   guest program $tname fails as it must"
+      else
+        echo "FAIL: $tname did not report a failure:"; tail -5 "$FIX/guest-$tname.txt"; fail=1
+      fi
+    done
+  else
+    echo "FAIL: guest loader or its synthetic programs do not build:"; cat "$FIX/guest-build.txt"; fail=1
+  fi
+elif [ -n "${CI:-}" ]; then
+  # The hosted runner has no NDK. Saying so is the point: a silent pass would read as coverage.
+  echo "skip  guest loader: no NDK, qemu-arm or user namespaces on this runner (no guest check was run)"
+else
+  echo "FAIL: guest loader checks need the NDK, qemu-arm and unshare (docs/toolchain.md)"; fail=1
+fi
+
 # The overnight loop. An unattended session is only as safe as the gate that
 # refuses its diff, so both scripts are exercised here instead of trusted: the
 # whitelist says what it is, an exhausted whitelist is a normal stop rather than
@@ -410,16 +841,100 @@ fi
 NO_ROUNDS=$FIX/no-rounds
 mkdir -p "$NO_ROUNDS"
 
-expect 0 "overnight dry-run runs"                sh tools/overnight.sh --dry-run
+# These check the *mechanism*, against a fixture whitelist, not the live queue: a
+# drained queue is a legal state (the loop says so and stops), and a gate that needs
+# a round to exist fails the day the work is finished.
+printf 'round: 001\nscope: x\ncommit: y\n' >"$FIX/no-premise.md"
+mkdir -p "$FIX/briefs-no-premise" "$FIX/briefs-bad-premise" "$FIX/briefs-ok-premise"
+cp "$FIX/no-premise.md" "$FIX/briefs-no-premise/001-no-premise.md"
+printf 'round: 001\npremise: exit 1\ncommit: y\n' >"$FIX/briefs-bad-premise/001-false-premise.md"
+printf 'round: 001\npremise: true\ncommit: y\n' >"$FIX/briefs-ok-premise/001-true-premise.md"
+
+expect 0 "overnight dry-run runs"                sh tools/overnight.sh --dry-run --briefs "$FIX/briefs-ok-premise"
 case "$LAST_OUT" in
-  *"would run round: docs/overnight/001"*) echo "ok:   overnight names the whitelisted round" ;;
-  *) echo "FAIL: overnight --dry-run did not name the whitelisted round"; fail=1 ;;
+  *"would run round: "*"001-true-premise"*) echo "ok:   overnight names the whitelisted round" ;;
+  *) echo "FAIL: overnight --dry-run did not name a whitelisted round"; fail=1 ;;
 esac
+
+# A brief is a claim about the queue and it rots: the first one shipped here said
+# the .code payload was not ARM code, one day before a single ExHeader flag
+# retired that. So a round must prove its own relevance before it may spawn, and
+# a brief that cannot prove it is refused rather than trusted.
+
+sh tools/overnight.sh --dry-run --briefs "$FIX/briefs-ok-premise" >"$FIX/dry.txt" 2>&1 || { echo "FAIL: overnight dry run failed"; fail=1; }
+# The verdict is a property of the queue's current state, not of the loop: the last
+# round of a queue brackets the defect it names, so every remaining premise becomes
+# false together and "some premise is ok" would fail the day the queue is drained,
+# which is not a defect either. So this asks only that the dry run *reports* the
+# whitelisted round's premise; the three fixture briefs below own the classification.
+if grep -Eq '^  premise   (ok|missing|FAILED) ' "$FIX/dry.txt"; then
+  echo "ok:   overnight reports the whitelisted round's premise"
+else
+  echo "FAIL: overnight did not report the whitelisted round's premise"; fail=1
+fi
+
+sh tools/overnight.sh --dry-run --briefs "$FIX/briefs-no-premise" >"$FIX/dry2.txt" 2>&1 || true
+if grep -q 'premise   missing' "$FIX/dry2.txt"; then
+  echo "ok:   a brief with no premise is reported as missing"
+else
+  echo "FAIL: a brief with no premise was not flagged"; fail=1
+fi
+
+sh tools/overnight.sh --dry-run --briefs "$FIX/briefs-bad-premise" >"$FIX/dry3.txt" 2>&1 || true
+if grep -q 'premise   FAILED' "$FIX/dry3.txt"; then
+  echo "ok:   a brief whose premise no longer holds is refused"
+else
+  echo "FAIL: a failed premise was not flagged"; fail=1
+fi
+
+sh tools/overnight.sh --dry-run --briefs "$FIX/briefs-ok-premise" >"$FIX/dry4.txt" 2>&1 || true
+if grep -q 'premise   ok' "$FIX/dry4.txt"; then
+  echo "ok:   a holding premise passes without refusing the round"
+else
+  echo "FAIL: a holding premise did not pass"; fail=1
+fi
 expect 0 "overnight stops on an empty whitelist" sh tools/overnight.sh --dry-run --briefs "$NO_ROUNDS"
 case "$LAST_OUT" in
   *"no rounds whitelisted"*) echo "ok:   an exhausted whitelist is a stop, not a failure" ;;
   *) echo "FAIL: overnight did not report an empty whitelist"; fail=1 ;;
 esac
+
+# The verdict must come from the answer, never from the instructions. The prompt
+# itself lists "VERDICT: accept", "accept-with-fixes" and "reject" as the permitted
+# answers, so a grep over the whole transcript reads the question and calls it the
+# answer: the first live round was reported as an acceptance by a falsifier that
+# had said nothing at all. These three fixtures are that failure, an answer, and a
+# reviewer that hedged.
+cat >"$FIX/falsifier-silent.json" <<'EOF'
+[{"type": "message", "role": "user", "content": [{"type": "text", "text": "End with exactly one line: \"VERDICT: accept\", \"VERDICT: accept-with-fixes\", or \"VERDICT: reject\"."}]},
+ {"type": "message", "role": "assistant", "content": [{"type": "text", "text": "Checking the first claim, then the second."}]}]
+EOF
+cat >"$FIX/falsifier-accept.json" <<'EOF'
+[{"type": "message", "role": "user", "content": [{"type": "text", "text": "End with \"VERDICT: reject\" if it is false."}]},
+ {"type": "message", "role": "assistant", "content": [{"type": "text", "text": "Re-measured the count.\n\nVERDICT: accept"}]}]
+EOF
+cat >"$FIX/falsifier-hedged.json" <<'EOF'
+[{"type": "message", "role": "user", "content": [{"type": "text", "text": "One verdict line."}]},
+ {"type": "message", "role": "assistant", "content": [{"type": "text", "text": "VERDICT: accept-with-fixes\n\nActually: VERDICT: reject"}]}]
+EOF
+
+expect 0 "verdict reads the answer, not the prompt" python3 tools/verdict.py "$FIX/falsifier-silent.json"
+case "$LAST_OUT" in
+  "VERDICT: none") echo "ok:   a silent falsifier is a refusal, not an acceptance" ;;
+  *) echo "FAIL: a silent falsifier did not report none (got: $LAST_OUT)"; fail=1 ;;
+esac
+expect 0 "verdict reads an answer" python3 tools/verdict.py "$FIX/falsifier-accept.json"
+case "$LAST_OUT" in
+  "VERDICT: accept") echo "ok:   an answered verdict is reported" ;;
+  *) echo "FAIL: an answered verdict was not reported (got: $LAST_OUT)"; fail=1 ;;
+esac
+expect 0 "verdict refuses a hedged answer" python3 tools/verdict.py "$FIX/falsifier-hedged.json"
+case "$LAST_OUT" in
+  "VERDICT: ambiguous") echo "ok:   two different verdicts are ambiguous, not the first one" ;;
+  *) echo "FAIL: a hedged verdict was resolved by position (got: $LAST_OUT)"; fail=1 ;;
+esac
+printf 'not a transcript\n' >"$FIX/falsifier-broken.json"
+expect 2 "verdict treats a broken transcript as a harness fault" python3 tools/verdict.py "$FIX/falsifier-broken.json"
 
 # A dry run that says "nothing was created" must have created nothing: the first
 # version wrote runs/<date>/ before it printed that line. Only checked when no
@@ -435,6 +950,8 @@ else
   fi
 fi
 
+# A round carries its review artifact: AGENTS.md section 8, checked by the guard
+# because six rounds landed without one while the rule lived only in prose.
 cat >"$FIX/d-good.diff" <<'EOF'
 diff --git a/docs/rom-layout.md b/docs/rom-layout.md
 --- a/docs/rom-layout.md
@@ -442,6 +959,20 @@ diff --git a/docs/rom-layout.md b/docs/rom-layout.md
 @@ -1,2 +1,3 @@
  intro
 +a new line
+diff --git a/docs/reviews/099-fixture.md b/docs/reviews/099-fixture.md
+--- /dev/null
++++ b/docs/reviews/099-fixture.md
+@@ -0,0 +1 @@
++# 099 - fixture
+EOF
+cat >"$FIX/d-no-review.diff" <<'EOF'
+diff --git a/romtool/src/romtool.cpp b/romtool/src/romtool.cpp
+--- a/romtool/src/romtool.cpp
++++ b/romtool/src/romtool.cpp
+@@ -1,2 +1,3 @@
+ int main() {
++  return 0;
+ }
 EOF
 cat >"$FIX/d-data.diff" <<'EOF'
 diff --git a/assets/kokiri.zar b/assets/kokiri.zar
@@ -451,12 +982,22 @@ diff --git a/assets/kokiri.zar b/assets/kokiri.zar
 +not really
 EOF
 cat >"$FIX/d-iface.diff" <<'EOF'
-diff --git a/runtime/memory.h b/runtime/memory.h
---- a/runtime/memory.h
-+++ b/runtime/memory.h
+diff --git a/runtime/guest/guest.h b/runtime/guest/guest.h
+--- a/runtime/guest/guest.h
++++ b/runtime/guest/guest.h
 @@ -1,2 +1,2 @@
--uint8_t* guest_ptr(uint32_t);
-+uint8_t* guest_ptr(uint32_t, size_t);
+-bool guest_range_ok(uint32_t addr, uint32_t len);
++bool guest_range_ok(uint32_t addr, uint32_t len, int prot);
+EOF
+# The other direction: a header inside runtime/hle is internal. The guard may refuse this
+# diff for other reasons (it carries no review artifact), but not as an interface change.
+cat >"$FIX/d-hle-header.diff" <<'EOF'
+diff --git a/runtime/hle/handles.h b/runtime/hle/handles.h
+--- a/runtime/hle/handles.h
++++ b/runtime/hle/handles.h
+@@ -1,2 +1,2 @@
+-uint32_t handle_create(int kind);
++uint32_t handle_create(ObjKind kind);
 EOF
 cat >"$FIX/d-authority.diff" <<'EOF'
 diff --git a/AGENTS.md b/AGENTS.md
@@ -488,10 +1029,28 @@ case "$LAST_OUT" in
   *) echo "FAIL: guard-autonomy printed no verdict"; fail=1 ;;
 esac
 expect 1 "guard-autonomy refuses game data"      sh tools/guard-autonomy.sh --diff-file "$FIX/d-data.diff"
-expect 1 "guard-autonomy refuses a runtime header" sh tools/guard-autonomy.sh --diff-file "$FIX/d-iface.diff"
+expect 1 "guard-autonomy refuses the public runtime header" sh tools/guard-autonomy.sh --diff-file "$FIX/d-iface.diff"
+if sh tools/guard-autonomy.sh --diff-file "$FIX/d-hle-header.diff" 2>&1 | grep -q 'public runtime interface'; then
+  echo "FAIL: guard-autonomy treats an internal HLE header as the public interface"; fail=1
+else
+  echo "ok:   guard-autonomy lets a round change an internal HLE header"
+fi
 expect 1 "guard-autonomy refuses authority files" sh tools/guard-autonomy.sh --diff-file "$FIX/d-authority.diff"
 expect 1 "guard-autonomy refuses a status line with no review" sh tools/guard-autonomy.sh --diff-file "$FIX/d-status.diff"
 expect 1 "guard-autonomy refuses an oversized round" sh tools/guard-autonomy.sh --diff-file "$FIX/d-big.diff"
 expect 1 "guard-autonomy refuses an empty diff"  sh tools/guard-autonomy.sh --diff-file "$FIX/d-empty.diff"
+
+# A binary can enter a round *after* the guard has approved it: the falsifier runs
+# with tool access, and its python runs wrote a __pycache__/*.pyc into one worktree,
+# which the commit then swept in. The driver re-runs the guard before committing;
+# this is the check that the guard refuses that diff at all.
+cat >"$FIX/d-binary.diff" <<'EOF'
+diff --git a/tests/fixtures/__pycache__/make_fixture.cpython-314.pyc b/tests/fixtures/__pycache__/make_fixture.cpython-314.pyc
+new file mode 100644
+index 0000000..1b2c3d4
+Binary files /dev/null and b/tests/fixtures/__pycache__/make_fixture.cpython-314.pyc differ
+EOF
+expect 1 "guard-autonomy refuses a binary change" sh tools/guard-autonomy.sh --diff-file "$FIX/d-binary.diff"
+expect 1 "guard-autonomy refuses a round with no review artifact" sh tools/guard-autonomy.sh --diff-file "$FIX/d-no-review.diff"
 
 [ "$fail" -eq 0 ] && echo "ROMTOOL TESTS: PASS" || { echo "ROMTOOL TESTS: FAIL"; exit 1; }
