@@ -1,3 +1,4 @@
+// expect-stop: GetResourceLimitCurrentValues name 9
 #include "guest_test.h"
 
 void test_main(void) {

@@ -14,5 +14,10 @@ set -eu
 IMAGE=${1:?usage: run-guest.sh <image.elf> [seconds] [guest-binary]}
 SECONDS_LIMIT=${2:-30}
 GUEST=${3:-build/guest/guest}
+# The default binary is built only by tools/build-guest.sh; preflight does not refresh it.
+if [ -z "${3:-}" ] && [ -e "$GUEST" ] &&
+   [ -n "$(find runtime -type f -newer "$GUEST" 2>/dev/null | head -n 1)" ]; then
+  echo "run-guest: warning: $GUEST is older than runtime/ sources — run sh tools/build-guest.sh" >&2
+fi
 exec unshare -Urpf --mount-proc sh -c \
   'timeout -s KILL "$3" qemu-arm "$1" "$2"; exit $?' run-guest "$GUEST" "$IMAGE" "$SECONDS_LIMIT"
