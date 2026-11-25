@@ -33,6 +33,7 @@ BRANCH=
 ROUND_SECONDS=3600
 ROUND_TURNS=120
 FALSIFIER=1
+FALSIFY_TURNS=60
 DRY=0
 DATE=$(date +%Y%m%d)
 RUNS=runs/night-$DATE
@@ -54,6 +55,7 @@ while [ $# -gt 0 ]; do
     --branch) BRANCH=$2; shift 2 ;;
     --round-seconds) ROUND_SECONDS=$2; shift 2 ;;
     --round-turns) ROUND_TURNS=$2; shift 2 ;;
+    --falsify-turns) FALSIFY_TURNS=$2; shift 2 ;;
     --no-falsifier) FALSIFIER=0; shift ;;
     --dry-run) DRY=1; shift ;;
     -h|--help) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -225,7 +227,7 @@ for brief in "$BRIEFS"/[0-9][0-9][0-9]-*.md; do
         cat "$wt/.night/claims.md"
         printf '\n## The diff\n\n```diff\n'
         git -C "$wt" diff "$BRANCH" | head -700
-        printf '\n```\n\nBudget your turns: you have 40. If you cannot check every claim,\n'
+        printf '\n```\n\nBudget your turns: you have %s. If you cannot check every claim,\n' "$FALSIFY_TURNS"
         printf 'say which ones you did not check and still deliver the verdict - a pass\n'
         printf 'with no verdict line is recorded as a refusal, and the round is wasted.\n\n'
         printf 'End with exactly one line, alone: "VERDICT: accept",\n'
@@ -234,7 +236,7 @@ for brief in "$BRIEFS"/[0-9][0-9][0-9]-*.md; do
       set +e
       vibe --prompt-file "$ROOT/$run/falsify-prompt.md" --workdir "$wt" --trust \
         --auto-approve --output json --output-dir "$run/falsifier" \
-        --max-turns 40 --time-limit 1800 >"$run/falsifier.out" 2>"$run/falsifier.err"
+        --max-turns "$FALSIFY_TURNS" --time-limit 1800 >"$run/falsifier.out" 2>"$run/falsifier.err"
       set -e
       # Read the verdict from the *answer*, never from the transcript at large:
       # the prompt lists the three permitted verdicts as examples, so a grep over

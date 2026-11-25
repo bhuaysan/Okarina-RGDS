@@ -692,11 +692,18 @@ fi
 NO_ROUNDS=$FIX/no-rounds
 mkdir -p "$NO_ROUNDS"
 
-expect 0 "overnight dry-run runs"                sh tools/overnight.sh --dry-run
-# Any whitelisted round, not a named one: the briefs are the live queue and a gate
-# that hardcodes 001 fails the day 001 is retired, which is not a defect in the loop.
+# These check the *mechanism*, against a fixture whitelist, not the live queue: a
+# drained queue is a legal state (the loop says so and stops), and a gate that needs
+# a round to exist fails the day the work is finished.
+printf 'round: 001\nscope: x\ncommit: y\n' >"$FIX/no-premise.md"
+mkdir -p "$FIX/briefs-no-premise" "$FIX/briefs-bad-premise" "$FIX/briefs-ok-premise"
+cp "$FIX/no-premise.md" "$FIX/briefs-no-premise/001-no-premise.md"
+printf 'round: 001\npremise: exit 1\ncommit: y\n' >"$FIX/briefs-bad-premise/001-false-premise.md"
+printf 'round: 001\npremise: true\ncommit: y\n' >"$FIX/briefs-ok-premise/001-true-premise.md"
+
+expect 0 "overnight dry-run runs"                sh tools/overnight.sh --dry-run --briefs "$FIX/briefs-ok-premise"
 case "$LAST_OUT" in
-  *"would run round: docs/overnight/"*) echo "ok:   overnight names the whitelisted round" ;;
+  *"would run round: "*"001-true-premise"*) echo "ok:   overnight names the whitelisted round" ;;
   *) echo "FAIL: overnight --dry-run did not name a whitelisted round"; fail=1 ;;
 esac
 
@@ -704,13 +711,8 @@ esac
 # the .code payload was not ARM code, one day before a single ExHeader flag
 # retired that. So a round must prove its own relevance before it may spawn, and
 # a brief that cannot prove it is refused rather than trusted.
-printf 'round: 001\nscope: x\ncommit: y\n' >"$FIX/no-premise.md"
-mkdir -p "$FIX/briefs-no-premise" "$FIX/briefs-bad-premise" "$FIX/briefs-ok-premise"
-cp "$FIX/no-premise.md" "$FIX/briefs-no-premise/001-no-premise.md"
-printf 'round: 001\npremise: exit 1\ncommit: y\n' >"$FIX/briefs-bad-premise/001-false-premise.md"
-printf 'round: 001\npremise: true\ncommit: y\n' >"$FIX/briefs-ok-premise/001-true-premise.md"
 
-sh tools/overnight.sh --dry-run >"$FIX/dry.txt" 2>&1 || { echo "FAIL: overnight dry run failed"; fail=1; }
+sh tools/overnight.sh --dry-run --briefs "$FIX/briefs-ok-premise" >"$FIX/dry.txt" 2>&1 || { echo "FAIL: overnight dry run failed"; fail=1; }
 # The verdict is a property of the queue's current state, not of the loop: the last
 # round of a queue brackets the defect it names, so every remaining premise becomes
 # false together and "some premise is ok" would fail the day the queue is drained,
