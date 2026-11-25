@@ -360,6 +360,35 @@ printf '%s\n' "$LAST_OUT" | grep -q "^self-check: a row naming form 0x7f is caug
   echo "ok:   a row naming a form outside the table fails coverage" ||
   { echo "FAIL: an unknown form in a row did not fail coverage"; fail=1; }
 
+# The VFPv2 decoder (recomp/vfp_decode_test.cpp): same two-sided rule, plus the two refusals
+# this slice is accountable for - double precision refused as unsupported, NEON by name - and
+# the decoded-count floor, because a decoder that decodes nothing exits 0.
+VFP="$BUILD/vfp_decode_test"
+[ -x "$VFP" ] || { echo "FAIL: build vfp_decode_test first"; exit 1; }
+expect 0 "vfp decoder accepts its fixture table" "$VFP"
+case "$LAST_OUT" in
+  *"VFP DECODE TESTS: PASS"*) echo "ok:   vfp decoder states its verdict" ;;
+  *) echo "FAIL: vfp decoder printed no verdict"; fail=1 ;;
+esac
+counts=$(printf '%s\n' "$LAST_OUT" | sed -n 's/^VFP: \([0-9]*\) of \([0-9]*\) fixture words decoded.*/\1 \2/p')
+set -- $counts
+[ "${1:-0}" -gt 0 ] && [ "${1:-0}" -lt "${2:-0}" ] &&
+  echo "ok:   VFP coverage is $1 of $2 words, refusals counted" ||
+  { echo "FAIL: VFP coverage reads '${counts:-none}' - need 0 < decoded < total"; fail=1; }
+# One grep per row: a substring check cannot see a row decoded as the wrong form.
+for row in "ee388a89 data_proc VADD" "ee732a63 data_proc VSUB" "ee6ffa2e data_proc VMUL" \
+           "eec54a25 data_proc VDIV" "eeb70a00 move_imm VMOV" "eef02a43 move_reg VMOV" \
+           "eeb40a60 compare VCMP" "edd21a02 load_store VLDR" "ed420a01 load_store VSTR" \
+           "eef10a10 core_transfer VMRS" "eee13a10 core_transfer VMSR"; do
+  set -- $row
+  printf '%s\n' "$LAST_OUT" | grep -qE "^ok +$1 .* $2 +$3 " && echo "ok:   $1 decodes as $3 ($2)" ||
+    { echo "FAIL: $1 did not decode as $3 in form $2"; fail=1; }
+done
+printf '%s\n' "$LAST_OUT" | grep -qE '^unsupported ee310b02 .*double-precision' &&
+  echo "ok:   a double-precision word is refused as unsupported" || { echo "FAIL: double precision not refused"; fail=1; }
+printf '%s\n' "$LAST_OUT" | grep -qE '^unsupported f2220844 .*NEON' &&
+  echo "ok:   a NEON word is refused by name" || { echo "FAIL: NEON not refused by name"; fail=1; }
+
 # The payload gate: if .code is not ARM code the recompiler has nothing to
 # recompile, and prose alone does not notice when that changes. Both directions
 # are checked - a gate that can only fail proves nothing about a real dump, and

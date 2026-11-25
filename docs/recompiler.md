@@ -56,7 +56,7 @@ entry is what `PLAN.md` section 4.2 calls "the human-curated part of every recom
 resolve it into the checked-in fixups list, or leave the block unemitted — never pick a
 target by heuristic.
 
-## ISA coverage: `recomp/isa.{h,cpp}`
+## ISA coverage: `recomp/isa.{h,cpp}`, `thumb.{h,cpp}`, `vfp.{h,cpp}`
 
 `recomp::decode(uint32_t word, Decoded* out)` returns `ok | unsupported | unallocated`
 plus, when not `ok`, a reason: the form when the encoding is real, the table that leaves
@@ -85,7 +85,12 @@ DDI 0406C; a row changes when a form *and* its fixtures (`recomp/decode_test.cpp
 | Thumb-1 `PUSH`/`POP`, `B`, `B<cond>` (`UDF` refused as undefined, `SVC` named) | done | A6.2.14–A6.2.16 |
 | Thumb-1 other A6.2.4 ALU rows; `LDRH`/`STRH`/`LDRSB`/`LDRSH`; SP-relative; load address; add-SP; `LDMIA`/`STMIA`; `SVC`; ARMv7 hints/`IT`/`CBZ` | absent | A6.2.4–A6.2.13 |
 | Thumb-2: every 32-bit encoding, incl. `BL`/`BLX` suffix, `B.W` | refused by name | A6.1 |
-| VFPv2 data-processing | absent | A7 |
+| VFPv2 single `VADD`/`VSUB`/`VMUL`/`VDIV`, `VMOV` (register), `VCMP`/`VCMPE` | done | A7.5 Table A7-16 |
+| `VMOV` (immediate): VFPv3/ARMv7 only, decoded anyway | done | A7.5, A2.7.5 |
+| VFPv2 `VLDR`/`VSTR` single; `VMRS`/`VMSR` (any system register) | done | A7.6, A7.5 |
+| VFPv2 `VMLA`/`VNMLS`/`VFMA`/`VFNSM`, `VNMUL`, unary, `VMOV` core ↔ single | refused by name | A7.5 |
+| VFPv2 `VLDM`/`VSTM`/`VPUSH`/`VPOP`; `SVC`; two reserved-field rows | refused by name | A7.7, A5.6 |
+| VFPv2 double precision (`sz` = 1); NEON | refused by name | A7.5, cp11, A5.7 |
 
 The `absent` rows are known gaps, and the decoder says so per word. Over the decoded
 image's CFG-reachable `.text` words, refusals follow the code — VFP first, then halfword
@@ -97,6 +102,12 @@ its own `TForm` because `Form` is the ARM table, and no second halfword is ever 
 first halfword in `0xE800`–`0xFFFF` starts a Thumb-2 encoding (A6.1) and is refused by name.
 Interworking is decided by bit 0 of a `BX`/`BLX` target: this decodes `BX`/`BLX`, not the
 interworking *policy* — which state a block continues in is the CFG's.
+
+VFPv2 decoding is `recomp/vfp.{h,cpp}`: decode only, with no evaluation, no rounding mode and no
+FPSCR state — AGENTS.md §2 owns that. `recomp::decode` still refuses every coprocessor word, so
+nothing is wired yet: a `done` row says a form is decodable, not that a block uses it. A2.7.5's
+`VFPExpandImm` turns `VMOV`'s imm8 into the constant, and the register split (`s = field << 1 |
+high`, not `s = field`) was settled on two decoders — review 018 lists what that missed.
 
 `set_flags` is `SetFlags::unset | yes | no`, and `unset` is a decode failure, not a synonym for
 `no`: A6.2.1–A6.2.4 have no S bit, so every opcode in those four forms writes NZCV (`MOVS`

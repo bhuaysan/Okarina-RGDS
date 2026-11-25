@@ -23,3 +23,9 @@ add_executable(thumb_decode_test recomp/thumb_decode_test.cpp recomp/thumb.cpp)
 target_include_directories(thumb_decode_test PRIVATE recomp)
 target_compile_options(thumb_decode_test PRIVATE -Wall -Wextra -Werror)
 set_target_properties(thumb_decode_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+
+# The VFPv2 decoder's fixture test, plus the refusals that carry this slice.
+add_executable(vfp_decode_test recomp/vfp_decode_test.cpp recomp/vfp.cpp)
+target_include_directories(vfp_decode_test PRIVATE recomp)
+target_compile_options(vfp_decode_test PRIVATE -Wall -Wextra -Werror)
+set_target_properties(vfp_decode_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
