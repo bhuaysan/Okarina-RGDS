@@ -107,6 +107,7 @@ void gsp_request(uint32_t* cmd) {
       g_interrupt_event = event;
       g_shared = object_new(ObjKind::memory_block);
       g_shared->a = kSharedSize;   // a memory block's KObject::a is its size
+      g_shared->c = 3;             // read-write, as the game maps it (0x0030DD24)
       object_retain(g_shared);
       // Result 0 and thread index 0, the first and only client (ledger A52). The game takes
       // the index as its client id in the shared memory and maps the block next.
