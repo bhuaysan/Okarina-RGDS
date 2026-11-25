@@ -315,18 +315,15 @@ layout), the thread-local block layout (Thread Local Storage), configuration mem
 `+0x40` = application memory size, 64 MiB for a retail unit (Configuration Memory, Memory
 layout), the request header layout and the service manager's request headers (IPC,
 Services), the result code for an invalid handle (SVC), the two handle aliases (SVC), the
-names and argument lists of every kernel call in `docs/hle-services.md` (SVC), and the
-scheduler rules behind `PLAN.md` §4.3 (Multi-threading).
+names and argument lists of every kernel call in `docs/hle-services.md` (SVC), the
+scheduler rules behind `PLAN.md` §4.3 (Multi-threading), and `ControlMemory`'s operation
+and permission values, including that the linear heap grows upwards (Memory Management).
 
 **Still [from memory]** — the saved pages do not contain them:
 
-- the values of `ControlMemory`'s operation word (1 free, 3 commit, bit 16 linear) and of
-  its permissions. The two calls the game makes are consistent with them. The page that
-  would settle it is "Memory Management".
 - that resource-limit name 1 means committed memory. The heap size the game derives from
   our answer is consistent with it (ledger A36).
 - the header word of each service *reply* (the request headers are confirmed).
-- where the kernel places a linear allocation; we hand them out upwards from `0x14000000`.
 
 A second, always-available source is the game itself: the code around a `svc` shows which
 registers it loads before the call and which it reads after. That is how the register
