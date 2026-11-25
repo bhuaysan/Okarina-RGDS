@@ -19,6 +19,13 @@ KObject* g_apt_lock = nullptr;
 KObject* g_notification = nullptr;
 KObject* g_resume = nullptr;
 
+// Enable was answered (it is answered once). g_parameter: APT holds a parameter for the
+// application, "the current parameter data from NS state" that ReceiveParameter returns once
+// (docs/reference/APT_ReceiveParameter - 3dbrew.html). The only one is the start parameter
+// Initialize puts there: command 1 COMMAND_WAKEUP from the Home Menu, no data, no handle (A50).
+bool g_enabled = false;
+bool g_parameter = false;
+
 KObject* apt_event(uint32_t signalled) {
   KObject* e = object_new(ObjKind::event);
   e->a = kResetSticky;
@@ -58,11 +65,56 @@ void apt_request(uint32_t* cmd) {
       // execution", so it starts signalled (both quotes: the page, Response).
       g_notification = apt_event(0);
       g_resume = apt_event(1);
+      // ReceiveParameter "is called when the second APT:Initialize event is triggered. It
+      // returns a signal type indicating why it was triggered" (its page): the start of
+      // execution leaves a parameter waiting, the one this process gets (ledger A50).
+      g_parameter = true;
       cmd[0] = ipc_header(2, 1, 3);
       cmd[1] = 0;               // result
       cmd[2] = 0x04000000;      // translate descriptor: two handles, copied (reference, IPC)
       cmd[3] = handle_open(g_notification);
       cmd[4] = handle_open(g_resume);
+      return;
+    }
+    case 0x00030040: {  // Enable (docs/reference/APT_Enable - 3dbrew.html)
+      // Request word 1 is the AppletAttr; the game sends that of its Initialize, 0, once and
+      // after Initialize. The page gives only the layout: what NS does on Enable beyond its
+      // reply is on no saved page, and nothing is done here (ledger A50).
+      if (g_notification == nullptr) hle_stop("Enable before Initialize");
+      if (cmd[1] != 0) hle_stop("Enable AppletAttr 0x%08x", unsigned(cmd[1]));
+      if (g_enabled) hle_stop("Enable a second time");
+      g_enabled = true;
+      cmd[0] = ipc_header(3, 1, 0);
+      cmd[1] = 0;               // result
+      return;
+    }
+    case 0x00430040:  // NotifyToWait (docs/reference/APT_NotifyToWait - 3dbrew.html)
+      // Word 1 is an AppID (the game sends 0x300). "This function is a stub in the NS module.
+      // It does nothing and always returns 0."
+      cmd[0] = ipc_header(0x43, 1, 0);
+      cmd[1] = 0;               // result
+      return;
+    case 0x000D0080: {  // ReceiveParameter (docs/reference/APT_ReceiveParameter - 3dbrew.html)
+      // Word 1 the AppID, word 2 the parameter size the caller takes ("max is 0x1000"), and at
+      // +0x100 the static buffer descriptor (size << 14) | 2 and its address. The game sends
+      // 0x300, 0x1000 and an unaligned address (site 0x00493EDC).
+      const uint32_t* buffer = cmd + 0x100 / 4;
+      if (cmd[1] != 0x300) hle_stop("ReceiveParameter AppID 0x%08x", unsigned(cmd[1]));
+      if (cmd[2] > 0x1000 || buffer[0] != ((cmd[2] << 14) | 2))
+        hle_stop("ReceiveParameter size 0x%08x descriptor 0x%08x", unsigned(cmd[2]),
+                 unsigned(buffer[0]));
+      // Without a parameter the command "will return an error"; which one, the page does not say.
+      if (!g_parameter) hle_stop("ReceiveParameter with no parameter");
+      g_parameter = false;      // "NS will clear a flag in the NS state"
+      cmd[0] = ipc_header(0xD, 4, 4);   // 0x000D0104, as on the page
+      cmd[1] = 0;               // result
+      cmd[2] = 0x101;           // sender AppID: Home Menu (NS and APT Services, AppIDs; A50)
+      cmd[3] = 1;               // command: COMMAND_WAKEUP (NS and APT Services, Command; A50)
+      cmd[4] = 0;               // actual parameter size: no data, so nothing is copied
+      cmd[5] = 0x10;            // move handle descriptor (the page)
+      cmd[6] = 0;               // no handle: "value 0x0 is written" (IPC, Handle Translation)
+      cmd[7] = (0 << 14) | 2;   // static buffer descriptor of 0 bytes
+      cmd[8] = buffer[1];       // the caller's buffer, left untouched
       return;
     }
     default:
