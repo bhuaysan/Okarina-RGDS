@@ -33,7 +33,8 @@ void svc_connect_to_port(GuestCpu* cpu) {
     cpu->r[0] = kResultSuccess;
     return;
   }
-  hle_stop("ConnectToPort '%s'", name);
+  // name is not zero-terminated: print exactly the len characters read (len < 12 here).
+  hle_stop("ConnectToPort '%.*s'", static_cast<int>(len), name);
 }
 
 // svc 0x32 SendSyncRequest. In: r0 session handle; request at thread-local block +0x80.
