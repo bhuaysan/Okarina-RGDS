@@ -824,6 +824,12 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
       mkdir -p "$FIX/save" && rm -rf "$FIX/save/$1"
       sf=$(sed -n 's|^// save-file: ||p' "$2" | head -n 1)
       if [ -n "$sf" ]; then mkdir -p "$FIX/save/$1/savedata" && printf '%s\n' "$sf" >"$FIX/save/$1/savedata/read.bin"; fi
+      # "// save-link: <name>" plants a symlink savedata/<name> -> read.bin, "// save-fifo: <name>"
+      # a FIFO: things only the host can make, which the guest must not follow or wait on.
+      sl=$(sed -n 's|^// save-link: ||p' "$2" | head -n 1)
+      if [ -n "$sl" ]; then mkdir -p "$FIX/save/$1/savedata" && ln -s read.bin "$FIX/save/$1/savedata/$sl"; fi
+      sp=$(sed -n 's|^// save-fifo: ||p' "$2" | head -n 1)
+      if [ -n "$sp" ]; then mkdir -p "$FIX/save/$1/savedata" && mkfifo "$FIX/save/$1/savedata/$sp"; fi
       echo "$FIX/save/$1"
     }
     set +e
@@ -912,6 +918,18 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
       echo "ok:   guest made the empty save archive directory under --save-dir"
     else
       echo "FAIL: guest did not make the save archive directory under --save-dir"; fail=1
+    fi
+    # t_fs_save_write wrote savedata/new.bin through Write: 0x14DC bytes, byte i (i * 7 + 3) & 0xFF,
+    # bytes 0x14D8-0x14DB those of 1-4 (ledger A82).
+    if python3 -c '
+import sys
+d = open(sys.argv[1], "rb").read()
+want = bytearray((i * 7 + 3) & 0xFF for i in range(0x14DC))
+want[0x14D8:0x14DC] = want[1:5]
+sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.bin" 2>/dev/null; then
+      echo "ok:   guest wrote the save file the game asked for into --save-dir"
+    else
+      echo "FAIL: guest did not write savedata/new.bin as t_fs_save_write asked"; fail=1
     fi
     # s_<name>.c: a program that must be STOPPED - it asks for something that has no
     # implementation, and the only correct answer is exit 3 with a STOP line, before any PASS.

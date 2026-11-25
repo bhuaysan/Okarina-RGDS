@@ -1,5 +1,6 @@
 // The file system service "fs:USER" and the files it opens (docs/overnight/026-mutex-recursion.md,
-// 028-romfs-open.md, 029-romfs-read.md). Command headers:
+// 028-romfs-open.md, 029-romfs-read.md, 052-save-archive-read.md, 056-b-save-write.md).
+// Command headers:
 // docs/reference/Filesystem services - 3dbrew.html; request and reply of each command: its own
 // saved page. Only the commands the game's own run has asked for are answered.
 #include <errno.h>
@@ -45,6 +46,10 @@ bool archive_open(uint64_t handle) {
     if (handle != 0 && a == handle) return true;
   return false;
 }
+
+// A save file is at most this large: SetSize beyond it stops. The game asks for 0x14DC
+// (ledger A82); the archive's real quota is on no saved page.
+constexpr uint64_t kSaveFileMax = 0x100000;
 
 }  // namespace
 
@@ -128,6 +133,7 @@ void fs_request(uint32_t* cmd) {
       if (g_romfs_fd < 0) hle_stop("OpenFileDirectly RomFS: no --romfs was given");
       KObject* file = object_new(ObjKind::session);
       file->a = kServiceFsFile;
+      file->b = 1u << 1;   // open flags 1, Read
       // Reply (the page, Response): header, result, word 2, the file session handle. Word 2 is
       // the handle's translate descriptor, 0x10: moved (IPC, Handle Translation; ledger A48).
       cmd[0] = ipc_header(0x803, 1, 2);
@@ -172,16 +178,36 @@ void fs_request(uint32_t* cmd) {
       cmd[1] = 0;   // result
       return;
     }
+    case 0x080D0144: {  // ControlArchive (docs/reference/FS_ControlArchive - 3dbrew.html)
+      // Words: 1-2 the u64 archive handle, 3 action, 4 input size, 5 output size,
+      // 6 "(inputSize << 4) | 0xA", 7 input, 8 "(outputSize << 4) | 0xC", 9 output. Answered:
+      // what the game sends (ledger A82) - action 0 "Commits save data changes", input and
+      // output "None". The game still passes one byte each, two bytes of its stack it neither
+      // sets nor reads (0x002FC070-0x002FC0B8): sizes 1, and neither buffer is touched. Host
+      // files are written through (D11), so there is nothing to commit. Reply: header, result.
+      const uint64_t handle = cmd[1] | uint64_t(cmd[2]) << 32;
+      if (!archive_open(handle))
+        hle_stop("ControlArchive 0x%llx: not open", (unsigned long long)handle);
+      if (cmd[3] != 0 || cmd[4] != 1 || cmd[5] != 1 || cmd[6] != 0x1A || cmd[8] != 0x1C)
+        hle_stop("ControlArchive action %u input 0x%x output 0x%x", unsigned(cmd[3]),
+                 unsigned(cmd[4]), unsigned(cmd[5]));
+      cmd[0] = ipc_header(0x80D, 1, 0);
+      cmd[1] = 0;   // result
+      return;
+    }
     case 0x080201C2: {  // OpenFile (docs/reference/FS_OpenFile - 3dbrew.html)
       // Words: 1 transaction, 2-3 the u64 archive handle, 4/5 path type/size (with the
       // terminator), 6 open flags, 7 attributes, 8 "(Size << 14) | 2", 9 the path. Answered:
-      // what the game sends (ledger A74) - a UTF16 path (Filesystem services: PathType) of
-      // one name in the archive's root, open flags 1 Read (OpenFlags), attributes 0.
+      // what the game sends (ledgers A74, A82) - a UTF16 path (Filesystem services: PathType)
+      // of one name in the archive's root, attributes 0, open flags (OpenFlags: bit 0 Read,
+      // 1 Write, 2 Create) either 1 Read, or 6 Write|Create: the file is made, empty, when it
+      // does not exist.
       const uint64_t archive = cmd[2] | uint64_t(cmd[3]) << 32;
       if (!archive_open(archive))
         hle_stop("OpenFile archive 0x%llx: not open", (unsigned long long)archive);
-      if (cmd[6] != 1 || cmd[7] != 0)
-        hle_stop("OpenFile open flags 0x%x attributes 0x%x", unsigned(cmd[6]), unsigned(cmd[7]));
+      const uint32_t flags = cmd[6];
+      if ((flags != 1 && flags != 6) || cmd[7] != 0)
+        hle_stop("OpenFile open flags 0x%x attributes 0x%x", unsigned(flags), unsigned(cmd[7]));
       const uint32_t size = cmd[5];
       if (cmd[4] != 4 || size < 6 || size > 0x200 || size % 2 != 0 ||
           cmd[8] != ((size << 14) | 2) || !guest_range_ok(cmd[9], size))
@@ -203,7 +229,10 @@ void fs_request(uint32_t* cmd) {
       }
       char path[4400];
       snprintf(path, sizeof path, "%s/savedata%s", g_save_dir, name);
-      const int fd = open(path, O_RDONLY | O_CLOEXEC);
+      // Never through a link, and never waiting for a writer of a FIFO: either is the host's,
+      // not the game's, and stops below (review 102).
+      const int mode = flags == 1 ? O_RDONLY : O_WRONLY | O_CREAT;
+      const int fd = open(path, mode | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0644);
       if (fd < 0) {
         if (errno != ENOENT) hle_stop("OpenFile: cannot open %s", path);
         // No such file: 0xC8804478, "Object doesn't exist / failed to open object(file)"
@@ -219,6 +248,7 @@ void fs_request(uint32_t* cmd) {
       }
       KObject* file = object_new(ObjKind::session);
       file->a = kServiceFsFile;
+      file->b = flags << 1;         // its open flags; bit 0 is set by Close
       file->c = uint32_t(fd) + 1;   // a save file; 0 is the RomFS image
       // Reply (the page, Response): header, result, the moved-handle descriptor, the handle.
       cmd[0] = ipc_header(0x802, 1, 2);
@@ -233,10 +263,17 @@ void fs_request(uint32_t* cmd) {
 }
 
 // A file session: from OpenFileDirectly the RomFS level-3 image (KObject::c 0), from OpenFile a
-// save file (KObject::c its host descriptor + 1). KObject::b is 1 once the game has sent
-// Close; the handle itself goes with CloseHandle.
+// save file (KObject::c its host descriptor + 1). KObject::b: bit 0 is set once the game has
+// sent Close (the handle itself goes with CloseHandle), bits 1-3 are the open flags. Read needs
+// flag Read, SetSize and Write need flag Write; without it they stop (no saved page gives the
+// result a console answers).
 void fs_file_request(KObject* file, uint32_t* cmd) {
-  if (file->b != 0) hle_stop("file command 0x%08x after Close", unsigned(cmd[0]));
+  if ((file->b & 1) != 0) hle_stop("file command 0x%08x after Close", unsigned(cmd[0]));
+  const uint32_t flags = file->b >> 1;
+  const bool write = cmd[0] == 0x08030102 || cmd[0] == 0x08050080;
+  if ((cmd[0] == 0x080200C2 && (flags & 1) == 0) || (write && (flags & 2) == 0))
+    hle_stop("file command 0x%08x on a file opened with flags 0x%x", unsigned(cmd[0]),
+             unsigned(flags));
   switch (cmd[0]) {
     case 0x080200C2: {  // Read (docs/reference/FSFile_Read - 3dbrew.html)
       // Words 1-2 the u64 file offset, 3 the size, 4 "(Size << 4) | 0xC" (a buffer mapping
@@ -276,8 +313,57 @@ void fs_file_request(KObject* file, uint32_t* cmd) {
       cmd[2] = size;
       return;
     }
+    case 0x08050080: {  // SetSize (docs/reference/FSFile_SetSize - 3dbrew.html)
+      // Words 1-2 the u64 new size; reply header and result. Only a save file (a RomFS file is
+      // opened Read only); bytes it adds read as zeros (ftruncate).
+      const uint64_t size = cmd[1] | uint64_t(cmd[2]) << 32;
+      if (size > kSaveFileMax)
+        hle_stop("FSFile SetSize 0x%llx: above 0x%llx", (unsigned long long)size,
+                 (unsigned long long)kSaveFileMax);
+      if (ftruncate64(int(file->c - 1), off64_t(size)) != 0)
+        hle_stop("FSFile SetSize: the save file cannot be resized");
+      cmd[0] = ipc_header(0x805, 1, 0);
+      cmd[1] = 0;   // result
+      return;
+    }
+    case 0x08030102: {  // Write (docs/reference/FSFile_Write - 3dbrew.html)
+      // Words 1-2 the u64 file offset, 3 the size, 4 WriteOption, 5 "(Size << 4) | 0xA" (a
+      // buffer mapping the server reads, IPC), 6 the data. Answered: what the game sends (ledger
+      // A82) - WriteOption 0x101, "Flush" and "Update Time Stamp" (Filesystem services,
+      // WriteOption): the host write is made at once, and the host sets the time. A write that
+      // does not lie inside the file as large as it is now stops: the game sets the size first,
+      // and how the server answers one past the end is not on a saved page.
+      const uint64_t offset = cmd[1] | uint64_t(cmd[2]) << 32;
+      const uint32_t size = cmd[3];
+      const int fd = int(file->c - 1);
+      if (size > 0x0FFFFFFF || cmd[5] != ((size << 4) | 0xA))
+        hle_stop("FSFile Write descriptor 0x%08x for 0x%x bytes", unsigned(cmd[5]), unsigned(size));
+      if (cmd[4] != 0x101) hle_stop("FSFile Write option 0x%x", unsigned(cmd[4]));
+      struct stat64 st;
+      if (fstat64(fd, &st) != 0) hle_stop("FSFile Write: the save file cannot be read");
+      const uint64_t total = uint64_t(st.st_size);
+      if (offset > total || size > total - offset)
+        hle_stop("FSFile Write 0x%x bytes at 0x%llx beyond the save file (0x%llx bytes)",
+                 unsigned(size), (unsigned long long)offset, (unsigned long long)total);
+      if (!guest_range_ok(cmd[6], size))
+        hle_stop("FSFile Write from 0x%08x, 0x%x bytes: not guest memory", unsigned(cmd[6]),
+                 unsigned(size));
+      const char* from = reinterpret_cast<const char*>(cmd[6]);
+      for (uint32_t done = 0; done < size;) {
+        const ssize_t n = pwrite64(fd, from + done, size - done, off64_t(offset + done));
+        if (n <= 0)
+          hle_stop("FSFile Write: the save file took no data at 0x%llx",
+                   (unsigned long long)(offset + done));
+        done += uint32_t(n);
+      }
+      // Reply (the page, Response): header, result, "Total written data".
+      cmd[0] = ipc_header(0x803, 2, 0);
+      cmd[1] = 0;   // result
+      cmd[2] = size;
+      return;
+    }
     case 0x08080000:  // Close (docs/reference/FSFile_Close - 3dbrew.html): header and result
-      file->b = 1;
+      file->b |= 1;
       if (file->c != 0) close(int(file->c - 1));   // a save file's host descriptor
       cmd[0] = ipc_header(0x808, 1, 0);
       cmd[1] = 0;   // result
