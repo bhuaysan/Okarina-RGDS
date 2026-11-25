@@ -535,6 +535,23 @@ assert d[:5] == b'BCSAR', d[:8]
 assert d[5:8] == b'\xcc' * 3, "expected the fixture's filler after the magic"
 PYEOF
 then echo "ok:   get returns the right bytes"; else echo "FAIL: get returned the wrong bytes"; fail=1; fi
+# romfs-range: the guest's --romfs argument. Graded against what make_fixture.py wrote, not a
+# second parse: the range must begin with the level-3 header length 0x28 and end with the last
+# bytes of the last file (stream.bcstm's filler), and be the only line printed.
+expect 0 "romfs-range names the level-3 image"   "$ROMTOOL" romfs-range "$FIX/good.cci"
+if python3 - "$LAST_OUT" "$FIX/good.cci" <<'PYEOF'
+import sys
+line, cci = sys.argv[1], sys.argv[2]
+path, off, size = line.rsplit(':', 2)
+assert path == cci and off.startswith('0x') and size.startswith('0x'), line
+off, size = int(off, 16), int(size, 16)
+d = open(cci, 'rb').read()
+assert d[off:off + 4] == b'\x28\0\0\0', d[off:off + 4]
+assert d[off + size - 27:off + size] == b'\xdd' * 27, "range does not end at the last file"
+PYEOF
+then echo "ok:   romfs-range starts at the level-3 header and ends at the last file"
+else echo "FAIL: romfs-range printed a wrong range: $LAST_OUT"; fail=1; fi
+expect 1 "romfs-range refuses a broken hash chain" "$ROMTOOL" romfs-range "$FIX/bad-merkle.cci"
 
 if [ -s "$FIX/out1/romfs-names.txt" ] && grep -qx "actor/dk_board.zar" "$FIX/out1/romfs-names.txt"; then
   echo "ok:   extract writes the RomFS path inventory"
