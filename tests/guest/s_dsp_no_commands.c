@@ -1,4 +1,4 @@
-// expect-stop: service dsp::DSP command 0x000d0082
+// expect-stop: service dsp::DSP command 0x00010040
 #include "guest_test.h"
 void test_main(void) {
   static const char port[] = "srv:";
@@ -9,7 +9,7 @@ void test_main(void) {
   struct Regs r = {{c.r[1], 0, 0, 0, 0, 0}};
   svc_call(0x32, &r);
   const uint32_t dsp = cmd[3];                        // read the reply before reusing cmd[]
-  cmd[0] = 0x000D0082u;                               // WriteProcessPipe: not answered
+  cmd[0] = 0x00010040u;                               // RecvData: not answered
   struct Regs q = {{dsp, 0, 0, 0, 0, 0}};
   svc_call(0x32, &q);
   PASS("s_dsp_no_commands");     // reaching this line is the failure
