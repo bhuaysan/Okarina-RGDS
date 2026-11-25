@@ -38,6 +38,76 @@ def arm_like_code(blocks=128):
     return b"".join(struct.pack("<I", w) for _ in range(blocks) for w in words)
 
 
+TEXT_BASE = 0x00100000
+TEXT_PAGE = 0x2000
+RODATA_PAGE = 0x1000
+
+# The block head is the planted ARM prologue (STMDB sp!, {r4-r11, lr}: 0xE92D4xxx,
+# LR bit in the list); every other word is neither an ARM nor a Thumb prologue.
+TEXT_BLOCK = [
+    0xE92D4FF0,  # ARM   push {r4-r11, lr}   <- planted prologue
+    0xE1A00000,  # mov   r0, r0
+    0xE24DD010,  # sub   sp, sp, #0x10
+    0xE59D0004,  # ldr   r0, [sp, #4]
+    0xE2800001,  # add   r0, r0, #1
+    0xE58D0004,  # str   r0, [sp, #4]
+    0xEB000000,  # bl    .+8
+    0xEAFFFFFE,  # b     .
+    0xE8BD8FF0,  # pop   {r4-r11, pc}
+]
+# Thumb-1 prologues are 16-bit: 1011 010M register_list, so 0xB5xx when M puts LR
+# in the list. Two are planted here, at halfword indices 0 and 4.
+THUMB_TAIL = [0xB5F0, 0x2200, 0x2301, 0x4770, 0xB510, 0x2000, 0xBD10, 0xBF00]
+THUMB_PUSH_AT = (0, 4)
+NO_PUSH = 0x4608     # mov r0, r1: a 16-bit word that is not a push
+FILLER = 0xE1A00000  # mov r0, r0: AL (so the payload gate still passes), no prologue
+
+
+def planted_text(blocks=128, prologues=True):
+    """Synthetic .text whose prologue offsets are a fact of construction.
+
+    Returns (bytes, planted) with planted = [(offset, 'arm' | 'thumb')]: the
+    fixture's ground truth, so the test grades against what was written, not
+    against a second scan that would share the tool's assumption.
+    """
+    head = TEXT_BLOCK[0] if prologues else FILLER
+    out = bytearray()
+    for _ in range(blocks):
+        out += struct.pack("<I", head)
+        for w in TEXT_BLOCK[1:]:
+            out += struct.pack("<I", w)
+    thumb_at = len(out)
+    for i, h in enumerate(THUMB_TAIL):
+        out += struct.pack("<H", h if (prologues or i not in THUMB_PUSH_AT) else NO_PUSH)
+    while len(out) < TEXT_PAGE:
+        out += struct.pack("<I", FILLER)
+    assert len(out) == TEXT_PAGE, "text must be a whole number of pages"
+    planted = []
+    if prologues:
+        stride = len(TEXT_BLOCK) * 4
+        planted += [(i * stride, "arm") for i in range(blocks)]
+        planted += [(thumb_at + i * 2, "thumb") for i in THUMB_PUSH_AT]
+    return bytes(out), planted
+
+
+def rodata_blob():
+    """Prologue-shaped words where no code lives: the decoy set.
+
+    The ELF maps this as a non-executable PT_LOAD, so a scan that honours the
+    segment flags cannot find them; one that greps the whole image turns every one
+    into a "function". Returns (bytes, decoys) like planted_text.
+    """
+    out = bytearray()
+    decoys = []
+    while len(out) + 32 <= RODATA_PAGE:
+        decoys.append((len(out), "arm"))          # 0xE92D4FF0
+        out += struct.pack("<I", 0xE92D4FF0)
+        decoys.append((len(out), "thumb"))        # 0xB5F0
+        out += struct.pack("<HH", 0xB5F0, 0x4770)
+        out += b"synthetic rodata string\0"
+    return bytes(out).ljust(RODATA_PAGE, b"\0"), decoys
+
+
 def noise_code(n):
     """Deterministic filler: a payload that is not code and not a known codec."""
     out = bytearray()
@@ -259,16 +329,26 @@ def build_romfs(tamper_extent=False, tamper_cycle=False, tamper_merkle=False):
 def build(tamper_exheader=False, tamper_exefs=False, tamper_superblock=False,
           tamper_code_hash=False, tamper_romfs_extent=False,
           tamper_romfs_cycle=False, tamper_merkle=False, code_kind="arm",
-          tamper_unused_hash=False, code_compressed=False, flag_compressed=False):
+          tamper_unused_hash=False, code_compressed=False, flag_compressed=False,
+          code_noprologues=False):
     # --- ExeFS: a fake ".code" plus banner and logo --------------------------
-    plain = arm_like_code() if code_kind == "arm" else noise_code(0x1200)
+    # .code is the flat image the exheader's Code Set Info describes: .text then
+    # .rodata, each whole pages. The compressed fixture stays single-segment, so the
+    # codec gate keeps measuring exactly what it measured before.
+    if code_kind == "arm":
+        text, planted = planted_text(prologues=not code_noprologues)
+        rodata, decoys = rodata_blob()
+    else:
+        text, planted = noise_code(TEXT_PAGE), []
+        rodata, decoys = b"", []
     if code_compressed:
         # Page-aligned, because a real .code is: the exheader describes the decoded
         # image's page span, and `romtool payload` checks the decode against it.
-        plain = (plain * 2)[:0x2000].ljust(0x2000, b"\0")
-        code = lzrev_encode(plain)
+        text = (arm_like_code() * 2)[:0x2000].ljust(0x2000, b"\0")
+        rodata, planted, decoys = b"", [], []
+        code = lzrev_encode(text)
     else:
-        code = plain
+        code = text + rodata
     files = [
         (".code", code),
         ("banner", b"B" * 0x40),
@@ -310,9 +390,10 @@ def build(tamper_exheader=False, tamper_exefs=False, tamper_superblock=False,
     if code_compressed or flag_compressed:
         exheader[0x0D] |= 0x01
     struct.pack_into("<Q", exheader, 0x200, 0x0004000000035300)
-    addr = 0x00100000
-    for i, (base, size) in enumerate(((0x010, len(plain)), (0x020, 0), (0x030, 0))):
-        struct.pack_into("<III", exheader, base, addr, -(-size // 0x1000), size)
+    addr = TEXT_BASE
+    for i, (field, size) in enumerate(((0x010, len(text)), (0x020, len(rodata)),
+                                       (0x030, 0))):
+        struct.pack_into("<III", exheader, field, addr, -(-size // 0x1000), size)
         addr = (addr + size + 0xFFF) & ~0xFFF
     struct.pack_into("<I", exheader, 0x03C, 0x1000)          # bss
     exh_hash = hashlib.sha256(bytes(exheader)).digest()
@@ -362,7 +443,11 @@ def build(tamper_exheader=False, tamper_exefs=False, tamper_superblock=False,
     struct.pack_into("<I", head, 0x120, 0x20)                  # partition 0 @0x4000
     struct.pack_into("<I", head, 0x124, len(image) // UNIT)
     out = bytes(head) + b"\0" * (0x4000 - 0x200) + image
-    return out.ljust(-(-len(out) // UNIT) * UNIT, b"\0")
+    # The planted offsets in virtual addresses: what the symtab test grades against.
+    rodata_at = (TEXT_BASE + len(text) + 0xFFF) & ~0xFFF
+    sidecar = [("text", kind, TEXT_BASE + off) for off, kind in planted]
+    sidecar += [("rodata", kind, rodata_at + off) for off, kind in decoys]
+    return out.ljust(-(-len(out) // UNIT) * UNIT, b"\0"), sidecar
 
 
 def main():
@@ -387,6 +472,9 @@ def main():
                     help="write a containerless blob with no code in it")
     ap.add_argument("--code-noise", action="store_true",
                     help="write a .code that is not ARM code (payload gate FAIL)")
+    ap.add_argument("--code-noprologues", action="store_true",
+                    help="ARM-ish .text that contains no prologue: the symtab must "
+                         "come back empty while the .rodata decoys stay in the image")
     a = ap.parse_args()
     if a.raw_nocode_blob:
         write_raw_blob(a.raw_nocode_blob, code_blocks=0)
@@ -397,14 +485,18 @@ def main():
         print(f"wrote {a.raw_blob} (raw blob, code region at 0x4000)")
         return
     code_kind = "noise" if a.code_noise else "arm"
-    compressed = a.code_compressed or a.compressed_lie
-    data = build(a.tamper_exheader, a.tamper_exefs, a.tamper_superblock,
-                 a.tamper_code_hash, a.tamper_romfs_extent, a.tamper_romfs_cycle,
-                 a.tamper_merkle, code_kind,
-                 a.tamper_unused_hash, a.code_compressed,
-                 a.code_compressed or a.compressed_lie)
+    data, sidecar = build(a.tamper_exheader, a.tamper_exefs, a.tamper_superblock,
+                          a.tamper_code_hash, a.tamper_romfs_extent,
+                          a.tamper_romfs_cycle, a.tamper_merkle, code_kind,
+                          a.tamper_unused_hash, a.code_compressed,
+                          a.code_compressed or a.compressed_lie,
+                          a.code_noprologues)
     with open(a.out, "wb") as f:
         f.write(data)
+    with open(a.out + ".prologues", "w") as f:
+        f.write("# planted by make_fixture.py: <segment> <kind> <vaddr>, synthetic\n")
+        for where, kind, addr in sidecar:
+            f.write(f"{where} {kind} {addr:08x}\n")
     print(f"wrote {a.out} ({len(data)} B)")
 
 

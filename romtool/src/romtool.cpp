@@ -1077,7 +1077,8 @@ int cmd_list(const char* path, bool json) {
 // procedure counts with artifacts and hides real ones among them.
 //
 // Analysis-only artifact: never linked, never executed, and the entry point is the
-// image base because the true entry is not established yet.
+// image base because the ExHeader's Code Set Info carries extents (three
+// {address, pages, size} triples at +0x010/+0x020/+0x030), not an entry.
 struct ElfSegment {
   uint32_t vaddr;
   uint32_t offset;   // into `code`
@@ -1087,9 +1088,43 @@ struct ElfSegment {
   const char* name;
 };
 
+// A prologue is a decodable word, so "a function starts here" is a fact about the
+// bytes, not an analyser's guess; where it ENDS is not decodable, hence no length.
+struct PrologueSeed {
+  uint32_t addr;
+  bool thumb;
+};
+
+// ARM ARM (ARMv7-A/R, DDI 0406C) A5.6 and the STM/LDM entry in A7.7: a compiler's
+// prologue `STMDB sp!, {..., lr}` is cond AL, bits 27-25 = 100, P=1 U=0 S=0 W=1
+// L=0, Rn = sp, register-list bit 14 (LR) set and bit 15 (PC) clear, so
+//     (w & 0xFFFFC000) == 0xE92D4000
+// Thumb-1 PUSH is the 16-bit `1011 010M register_list` encoding: 0xB4xx, and
+// 0xB5xx once M = 1 puts LR in the list. The two masks cannot both fire at one
+// address: an ARM push's low half has bit 15 clear (bit 14 is LR), and 0xB5xx has
+// bit 15 set, so an address is seeded once. Thumb seeds set bit 0 of st_value,
+// which is how the Arm ELF ABI (IHI 0045, symbol values) says "decode these bytes
+// as Thumb"; without it an analyser reads ARM and the seed is worse than nothing.
+void scan_prologues(const std::vector<uint8_t>& code, const ElfSegment& seg,
+                    std::vector<PrologueSeed>* out) {
+  const size_t end = std::min<size_t>(size_t(seg.offset) + seg.filesz, code.size());
+  for (size_t o = seg.offset; o + 4 <= end; o += 4)
+    if ((u32le(&code[o]) & 0xFFFFC000u) == 0xE92D4000u)
+      out->push_back({seg.vaddr + uint32_t(o - seg.offset), false});
+  for (size_t o = seg.offset; o + 2 <= end; o += 2) {
+    const uint16_t h = uint16_t(code[o] | (code[o + 1] << 8));
+    if ((h & 0xFF00u) == 0xB500u)
+      out->push_back({seg.vaddr + uint32_t(o - seg.offset), true});
+  }
+  std::sort(out->begin(), out->end(),
+            [](const PrologueSeed& a, const PrologueSeed& b) {
+              return a.addr != b.addr ? a.addr < b.addr : a.thumb < b.thumb;
+            });
+}
+
 bool write_elf32_arm(const fs::path& dst, const std::vector<uint8_t>& code,
                      uint32_t base, const std::vector<ElfSegment>& segs,
-                     std::string& err) {
+                     std::string& err, size_t* seed_count) {
   struct __attribute__((packed)) Elf32Ehdr {
     uint8_t ident[16];
     uint16_t type, machine;
@@ -1098,6 +1133,14 @@ bool write_elf32_arm(const fs::path& dst, const std::vector<uint8_t>& code,
   };
   struct __attribute__((packed)) Elf32Phdr {
     uint32_t type, offset, vaddr, paddr, filesz, memsz, flags, align;
+  };
+  struct __attribute__((packed)) Elf32Shdr {
+    uint32_t name, type, flags, addr, offset, size, link, info, addralign, entsize;
+  };
+  struct __attribute__((packed)) Elf32Sym {
+    uint32_t name, value, size;
+    uint8_t info, other;
+    uint16_t shndx;
   };
   if (segs.empty()) { err = "no segments to emit"; return false; }
 
@@ -1132,6 +1175,92 @@ bool write_elf32_arm(const fs::path& dst, const std::vector<uint8_t>& code,
     phdrs.push_back(ph);
   }
 
+  // Seeds come from the executable segment alone: rodata that happens to decode as
+  // a push is the artifact this ELF's split exists to keep out of the symbol table.
+  std::vector<PrologueSeed> seeds;
+  size_t exec_index = segs.size();
+  for (size_t i = 0; i < segs.size(); ++i)
+    if (segs[i].flags & 1) { exec_index = i; break; }
+  if (exec_index < segs.size()) scan_prologues(code, segs[exec_index], &seeds);
+  if (seed_count) *seed_count = seeds.size();
+
+  // Sections: one per PT_LOAD segment (so st_shndx can name the segment a symbol
+  // lives in), then .symtab/.strtab/.shstrtab. A loader ignores all of this; the
+  // analyser does not.
+  const uint16_t kSegSec = 1;                       // section 0 is the null section
+  const uint16_t kSymSec = uint16_t(1 + segs.size());
+  const uint16_t kStrSec = uint16_t(kSymSec + 1);
+  const uint16_t kShStrSec = uint16_t(kStrSec + 1);
+
+  std::string strtab(1, '\0');
+  std::vector<Elf32Sym> syms(1);  // index 0 is the required null symbol
+  for (const auto& s : seeds) {
+    char nm[32];
+    std::snprintf(nm, sizeof nm, "sub_%08x", s.addr);
+    Elf32Sym e{};
+    e.name = uint32_t(strtab.size());
+    e.value = s.addr | (s.thumb ? 1u : 0u);  // bit 0: decode these bytes as Thumb
+    e.size = 0;                              // a prologue does not tell you the end
+    e.info = 0x12;                           // STB_GLOBAL (1) << 4 | STT_FUNC (2)
+    e.shndx = uint16_t(kSegSec + exec_index);
+    strtab += nm;
+    strtab += '\0';
+    syms.push_back(e);
+  }
+  std::string shstr(1, '\0');
+  std::vector<uint32_t> seg_name_at;
+  auto add_name = [&shstr](const char* s) {
+    const uint32_t at = uint32_t(shstr.size());
+    shstr += s;
+    shstr += '\0';
+    return at;
+  };
+  for (const auto& sg : segs) seg_name_at.push_back(add_name(sg.name));
+  const uint32_t n_symtab = add_name(".symtab");
+  const uint32_t n_strtab = add_name(".strtab");
+  const uint32_t n_shstrtab = add_name(".shstrtab");
+
+  std::vector<uint8_t> tail;  // symtab, strtab, shstrtab, section headers
+  uint32_t cur = kDataOff + uint32_t(code.size());
+  auto align4 = [&] {
+    while (cur % 4) { tail.push_back(0); ++cur; }
+  };
+  auto emit = [&](const void* p, size_t n) {
+    const uint32_t at = cur;
+    const uint8_t* b = static_cast<const uint8_t*>(p);
+    tail.insert(tail.end(), b, b + n);
+    cur += uint32_t(n);
+    return at;
+  };
+  align4();
+  const uint32_t sym_off = emit(syms.data(), syms.size() * sizeof(Elf32Sym));
+  const uint32_t str_off = emit(strtab.data(), strtab.size());
+  const uint32_t shstr_off = emit(shstr.data(), shstr.size());
+  align4();
+
+  std::vector<Elf32Shdr> shdrs(kShStrSec + 1);  // [0] is the null section
+  for (size_t i = 0; i < segs.size(); ++i)
+    shdrs[kSegSec + i] = Elf32Shdr{seg_name_at[i], 1 /*SHT_PROGBITS*/,
+                                   2 /*SHF_ALLOC*/ |
+                                       ((segs[i].flags & 2) ? 1u : 0u) /*SHF_WRITE*/ |
+                                       ((segs[i].flags & 1) ? 4u : 0u) /*EXECINSTR*/,
+                                   segs[i].vaddr, kDataOff + segs[i].offset,
+                                   segs[i].filesz, 0, 0, 4, 0};
+  shdrs[kSymSec] = Elf32Shdr{n_symtab, 2 /*SHT_SYMTAB*/, 0, 0, sym_off,
+                             uint32_t(syms.size() * sizeof(Elf32Sym)), kStrSec,
+                             1 /*first non-local: the null entry is local*/, 4,
+                             sizeof(Elf32Sym)};
+  shdrs[kStrSec] = Elf32Shdr{n_strtab, 3 /*SHT_STRTAB*/, 0, 0, str_off,
+                             uint32_t(strtab.size()), 0, 0, 1, 0};
+  shdrs[kShStrSec] = Elf32Shdr{n_shstrtab, 3 /*SHT_STRTAB*/, 0, 0, shstr_off,
+                               uint32_t(shstr.size()), 0, 0, 1, 0};
+  const uint32_t shoff = emit(shdrs.data(), shdrs.size() * sizeof(Elf32Shdr));
+
+  eh.shoff = shoff;
+  eh.shentsize = sizeof(Elf32Shdr);
+  eh.shnum = uint16_t(shdrs.size());
+  eh.shstrndx = kShStrSec;
+
   std::FILE* o = std::fopen(dst.string().c_str(), "wb");
   if (!o) { err = "cannot open output"; return false; }
   bool ok = std::fwrite(&eh, 1, sizeof eh, o) == sizeof eh;
@@ -1140,6 +1269,7 @@ bool write_elf32_arm(const fs::path& dst, const std::vector<uint8_t>& code,
   std::vector<uint8_t> pad(kDataOff - sizeof eh - phdrs.size() * sizeof(Elf32Phdr), 0);
   ok = ok && std::fwrite(pad.data(), 1, pad.size(), o) == pad.size();
   ok = ok && std::fwrite(code.data(), 1, code.size(), o) == code.size();
+  ok = ok && std::fwrite(tail.data(), 1, tail.size(), o) == tail.size();
   std::fclose(o);
   if (!ok) err = "short write";
   return ok;
@@ -1493,7 +1623,8 @@ int cmd_elf(const char* path, const fs::path& out, uint32_t base) {
   fs::create_directories(out, ec);
   fs::path dst = out / "code.elf";
   std::string err;
-  if (!write_elf32_arm(dst, buf, uint32_t(img_base), segs, err)) {
+  size_t seeds = 0;
+  if (!write_elf32_arm(dst, buf, uint32_t(img_base), segs, err, &seeds)) {
     std::printf("FAIL: %s\nRESULT: FAIL\n", err.c_str());
     return 1;
   }
@@ -1505,6 +1636,15 @@ int cmd_elf(const char* path, const fs::path& out, uint32_t base) {
                 (sg.flags & 2) ? "W" : "-", (sg.flags & 1) ? "X" : "-");
   std::printf("  entry 0x%08x (image base - the true entry is not established)\n",
               uint32_t(img_base));
+  // Zero is a finding: an analyser given no symbols falls back to heuristics, and
+  // that fallback has to be a decision rather than a shrug.
+  if (seeds)
+    std::printf("  symtab         %zu STT_FUNC seeds from prologues in the "
+                "executable segment (st_size 0 - a prologue has no length)\n",
+                seeds);
+  else
+    std::printf("  symtab         0 STT_FUNC seeds - no ARM or Thumb prologue in "
+                "the executable segment, nothing to seed\n");
   std::printf("  sha256 %s\n", sha256_hex(buf.data(), buf.size()).c_str());
   std::printf("RESULT: PASS\n");
   return 0;

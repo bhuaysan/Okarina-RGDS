@@ -179,6 +179,31 @@ inference as invalidated, and `docs/spikes/S5-code-payload-codec.md` re-ranks it
 candidates accordingly.
 
 
+## Function seeds in the analysis ELF
+
+`romtool elf` writes `.symtab` + `.strtab` + `.shstrtab` after the `PT_LOAD`
+segments: one `STT_FUNC` symbol per prologue decoded **in the executable
+segment's bytes** — one per address. Only that segment is scanned: the exheader's
+split says `.rodata` is not executable, so a prologue-shaped word there is data
+that happens to decode. A **seed** is an address where a function begins:
+
+* ARM `STMDB sp!, {…, lr}` is `0xE92D4xxx` with register bit 14 (LR) set and bit
+  15 (PC) clear; Thumb-1 `PUSH {…, lr}` is `0xB5xx`, i.e. `1011 010M
+  register_list` with M=1 (ARM ARM, load/store-multiple and 16-bit encodings).
+* `st_size` is **0: a prologue does not tell you where the function ends**. The
+  analyser follows the control flow; a length guessed by looking for the next
+  prologue is wrong for every function not immediately followed by one.
+* The name derives from the address (`sub_<hex>`), never from a ROM string table.
+  A Thumb seed sets bit 0 of `st_value`, the Arm ELF ABI's "decode as Thumb";
+  without it an analyser reads the bytes as ARM.
+
+The entry point stays at the image base, and that is not a gap being papered over:
+the ExHeader carries code-set **extents** (the `{address, page count, size}` triples
+at `+0x010`/`+0x020`/`+0x030` above) and no entry field, and neither the NCCH header
+nor the ExeFS entry table names one. If a real entry is ever found, name its offset
+here; do not infer one from the base.
+
+
 ## RomFS (file offset 0x2FC800, 451.6 MiB)
 
 Header `IVFC` at `0x2FC800`. Names are **UTF-16LE with a u32 byte-length field**

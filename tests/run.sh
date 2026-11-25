@@ -188,6 +188,33 @@ for i in range(phnum):
 print("ok:   elf header/segment validated")
 PYEOF
 
+# Function seeding (PLAN.md 11, M1's entry gate: the analyser saw one procedure
+# because we handed it no symbols). A seed is a decodable prologue word, so the
+# fixture plants a known set in .text AND decoys in .rodata: the scan must find the
+# first and ignore the second. Empty is checked first - an always-empty table passes
+# a loosely written positive case.
+planted=$(grep -c '^text ' "$FIX/good.cci.prologues")
+case "$LAST_OUT" in  # the elf run above
+  *"symtab         $planted STT_FUNC seeds"*)
+    echo "ok:   the printed seed count is the fixture's planted $planted" ;;
+  *) echo "FAIL: the seed count is not the planted $planted"; fail=1 ;;
+esac
+python3 tests/fixtures/make_fixture.py "$FIX/noprologues.cci" --code-noprologues >/dev/null
+expect 0 "elf seeds nothing from a .text with no prologue" \
+  "$ROMTOOL" elf "$FIX/noprologues.cci" --out "$FIX/elf0"
+case "$LAST_OUT" in
+  *"symtab         0 STT_FUNC seeds"*"nothing to seed"*)
+    echo "ok:   an empty seed set is stated, not left silent" ;;
+  *) echo "FAIL: elf did not report zero seeds"; fail=1 ;;
+esac
+if python3 tests/elf-symtab.py "$FIX/elf0/code.elf" "$FIX/noprologues.cci.prologues" \
+     --expect-empty &&
+   python3 tests/elf-symtab.py "$FIX/elf/code.elf" "$FIX/good.cci.prologues"; then
+  echo "ok:   the symtab is exactly the planted prologues, decoys excluded"
+else
+  echo "FAIL: the symtab does not match the planted prologues"; fail=1
+fi
+
 # The payload gate: if .code is not ARM code the recompiler has nothing to
 # recompile, and prose alone does not notice when that changes. Both directions
 # are checked - a gate that can only fail proves nothing about a real dump, and
