@@ -279,6 +279,14 @@ void svc_get_system_tick(GuestCpu* cpu) {
 `GuestCpu`'s field offsets are used by the assembly. `guest.h` pins them with
 `static_assert`; `entry.s` repeats them as `.equ`. Change both or neither.
 
+A thread starts in `guest_enter` with `lr` pointing at `guest_return_trap` (also in
+`entry.s`), the main thread included. The reference gives a new thread only `sp` and `r0`
+(Multi-threading, CreateThread), so a thread that returns from its entry function instead of
+calling ExitThread lands there and stops with `guest: STOP guest thread returned from its
+entry 0x…` (round 024). `guest_enter` keeps the entry address in the word at `g_cpu.host_sp`
+for that line, and writes it once into the word just below the guest's stack top, from
+where it jumps to it.
+
 ## 9. What is not done, and what is not proven
 
 - **The game's first eleven service calls are known** (measured 2026-11-25 with a
