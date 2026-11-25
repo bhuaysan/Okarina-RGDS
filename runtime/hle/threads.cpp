@@ -72,11 +72,11 @@ uint32_t g_frames = 0, g_frames_max = 0;
 // The virtual clock that GetSystemTick reads (ledger A79): ARM11 ticks, 268,111,856 per second
 // (docs/reference/Hardware - 3dbrew.html), counted from 0 at the start of the process (A46).
 // It moves with the guest's progress only, never with host time, so that runs are the same:
-// each GetSystemTick call adds kTicksPerCall (A80); a sleeper's wake time is reached by those
-// steps or, when no thread is ready, by a jump to it; an idle VBlank pair moves it on to the
-// next 1/60 s boundary.
+// each service call adds kTicksPerCall (A80), before its handler runs; a sleeper's wake time is
+// reached by those steps or, when no thread is ready, by a jump to it; an idle VBlank pair
+// moves it on to the next 1/60 s boundary.
 constexpr uint64_t kTicksPerSecond = 268111856;
-constexpr uint64_t kTicksPerCall = 268;   // about 1 us (A80)
+constexpr uint64_t kTicksPerCall = 268;   // about 1 us per service call (A80)
 uint64_t g_ticks = 0;
 
 // ns (> 0) as ticks, rounded up: a sleep never ends before the time asked. In two parts, so
@@ -301,10 +301,17 @@ bool threads_frames_set(const char* text, const char** why) {
   return true;
 }
 
-uint64_t threads_system_tick() {
+void threads_clock_step() {
   pthread_mutex_lock(&g_lock);
   g_ticks += kTicksPerCall;
-  wake_sleepers();   // the caller keeps the lock; threads_preempt() lets a higher one run first
+  // The caller keeps the lock: its handler runs next, and the woken threads are in the choice
+  // of whatever gives the lock away (a yield, a wait, a sleep) or of threads_preempt() after it.
+  wake_sleepers();
+  pthread_mutex_unlock(&g_lock);
+}
+
+uint64_t threads_system_tick() {
+  pthread_mutex_lock(&g_lock);
   const uint64_t now = g_ticks;
   pthread_mutex_unlock(&g_lock);
   return now;

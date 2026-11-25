@@ -1,10 +1,11 @@
 #include "guest_test.h"
 
 // Round 057: a sleeping thread wakes when the virtual clock reaches its wake time (ledger
-// A79). While another thread is ready, only that thread's GetSystemTick calls move the clock:
-// main (priority 0x30) sleeps 100 us = 26811.1856 ticks, 26812 rounded up; low (0x31) runs
-// and calls GetSystemTick in a loop. Its 101st call reaches the wake time (100 x 268 = 26800
-// is short of it), so main becomes ready and runs at once, before that call returns to low.
+// A79). While another thread is ready, only that thread's service calls move the clock, 268
+// ticks each (A80): main (priority 0x30) sleeps 100 us = 26811.1856 ticks, 26812 rounded up,
+// from its count after the sleep's own step; low (0x31) runs and calls GetSystemTick in a loop.
+// Its 101st call reaches the wake time (100 x 268 = 26800 is short of it), so main becomes
+// ready and runs at once, before that call returns to low.
 static uint64_t stack_low[256];
 static volatile uint32_t low_calls;
 
@@ -29,6 +30,6 @@ void test_main(void) {
   struct Regs s = {{100000, 0, 0, 0, 0, 0}};
   svc_call(0x0A, &s);                                 // SleepThread 100 us: low runs
   CHECK(low_calls == 100);                            // main woke inside low's 101st call
-  CHECK(tick() == a + 101u * 268u + 268u);            // low's 101 steps, then this one
+  CHECK(tick() == a + 268u + 101u * 268u + 268u);     // the sleep's, low's 101, this one
   PASS("clock_sleep_wake");
 }
