@@ -52,6 +52,9 @@ void svc_send_sync_request(GuestCpu* cpu) {
     case kServiceAptU:
       apt_request(cmd);
       break;
+    case kServiceFsUser:
+      fs_request(cmd);
+      break;
     default:
       hle_stop("service %s command 0x%08x", service_name(s->a), unsigned(cmd[0]));
   }
