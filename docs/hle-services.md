@@ -27,7 +27,7 @@ page `docs/reference/SVC - 3dbrew.html`.
 | `0x01` | ControlMemory | 1 | `r0` operation, `r1` addr0, `r2` addr1, `r3` size, `r4` permissions | `r0` result, `r1` address | partial — commit and free, heap and linear; other actions stop; `tests/run.sh` "guest test memory" | verified, site `0x00301A18` |
 | `0x03` | ExitProcess | 2 | none | does not return | done — `tests/run.sh` "guest runs the synthetic program" | — |
 | `0x08` | CreateThread | 1 | `r0` priority (0x18–0x3F for applications, lower is higher), `r1` entry point, `r2` argument, `r3` stack top, `r4` processor id (−2 = the process's default core) | `r0` result, `r1` thread handle | partial — processor -2 and priorities 0x18–0x3F; at most 8 threads; `tests/run.sh` "guest test threads" | verified, site `0x0042218C`; the same register list is stated in the reference (Multi-threading) |
-| `0x09` | ExitThread | 1 | none | does not return | done — the object goes with its last handle, the host thread and signal stack at the next CreateThread; `tests/run.sh` "guest test threads", "guest test thread_cycles" | verified, site `0x00447F84` |
+| `0x09` | ExitThread | 1 | none | does not return | partial — a thread that holds a mutex stops (releasing it on exit is not implemented); the object goes with its last handle, the host thread and signal stack at the next CreateThread; `tests/run.sh` "guest test threads", "guest test thread_cycles" | verified, site `0x00447F84` |
 | `0x0A` | SleepThread | 14 | `r0` nanoseconds low, `r1` nanoseconds high | none | partial — 2026-11-25: the 0-or-less "yield to the same or higher priority" meaning is from memory (`docs/assumptions.md` A41); `tests/run.sh` "guest test threads", "guest test sleep_yield" | two registers verified, site `0x00208CF4` (both zero there, so which is low and which is high is from memory) |
 | `0x14` | ReleaseMutex | 21 | `r0` mutex handle | `r0` result | todo | verified, site `0x002C32BC` |
 | `0x17` | CreateEvent | 1 | `r1` reset type | `r0` result, `r1` event handle | partial — ONESHOT and STICKY; PULSE stops; `tests/run.sh` "guest test threads" | verified, site `0x0030DD68` |
@@ -38,7 +38,7 @@ page `docs/reference/SVC - 3dbrew.html`.
 | `0x21` | CreateAddressArbiter | 1 | none | `r0` result, `r1` arbiter handle | done — `tests/run.sh` "guest test handles" | verified, site `0x0041A4A8` |
 | `0x22` | ArbitrateAddress | 48 | `r0` arbiter handle, `r1` address, `r2` type, `r3` value, `r4`/`r5` timeout ns low/high | `r0` result | todo | `r0`, `r2`, `r3` verified, site `0x002135E0`; `r1`, `r4`, `r5` from memory. Types (reference, Multi-threading): 0 signal, 1 wait-if-less-than, 2 decrement-and-wait, 3 and 4 the same with a timeout |
 | `0x23` | CloseHandle | 64 | `r0` handle | `r0` result | partial — 2026-11-25: closing the last handle of a thread that has not exited stops (the reference says it would end the thread); `tests/run.sh` "guest test handles", "guest program s_close_running_thread" | verified, site `0x002C136C` |
-| `0x25` | WaitSynchronizationN | 1 | `r0` timeout ns low, `r1` pointer to handle array, `r2` handle count, `r3` wait-all flag, `r4` timeout ns high | `r0` result, `r1` index of the handle that woke it | partial — events, threads and semaphores, the current-thread alias `0xFFFF8000`, any-of, no timeout; a handle list outside guest memory and everything else stops; `tests/run.sh` "guest test threads", "guest test semaphore", "guest test wait_self", "guest program s_wait_bad_list" | verified, site `0x0030DBE0` |
+| `0x25` | WaitSynchronizationN | 1 | `r0` timeout ns low, `r1` pointer to handle array, `r2` handle count, `r3` wait-all flag, `r4` timeout ns high | `r0` result, `r1` index of the handle that woke it | partial — events, threads, semaphores and mutexes (a mutex the caller already holds stops), the current-thread alias `0xFFFF8000`, any-of, no timeout; a handle list outside guest memory and everything else stops; `tests/run.sh` "guest test threads", "guest test semaphore", "guest test wait_self", "guest test apt_lock", "guest program s_wait_bad_list" | verified, site `0x0030DBE0` |
 | `0x27` | DuplicateHandle | 1 | `r1` original handle | `r0` result, `r1` new handle | partial — any open handle and the current thread; the current process stops; `tests/run.sh` "guest test duplicate" | verified, site `0x00100068` |
 | `0x28` | GetSystemTick | 36 | none | `r0` ticks low, `r1` ticks high (no result code) | todo | verified, site `0x002CE514` |
 | `0x2D` | ConnectToPort | 1 | `r1` pointer to the port name (a C string) | `r0` result, `r1` session handle | partial — only the port `srv:`; every other port stops; `tests/run.sh` "guest test srv" | verified, site `0x002FA7BC` |
@@ -52,8 +52,9 @@ page `docs/reference/SVC - 3dbrew.html`.
 Notes that follow from the table:
 
 - The game never calls `CreateMutex` (`0x13`), yet releases mutexes 21 times. The mutex
-  handles therefore come from somewhere else — a service reply. Do not add `CreateMutex`
-  because it "must be needed".
+  handles therefore come from somewhere else — a service reply. One is traced: the lock
+  handle in the reply to `APT:U` GetLockHandle, which the game waits on next (round 023).
+  Do not add `CreateMutex` because it "must be needed".
 - The game never calls `WaitSynchronization1` (`0x24`); every wait goes through
   `WaitSynchronizationN`, which has a single site (a shared wrapper).
 - Two handle values are not real handles but aliases the kernel understands:
@@ -87,7 +88,7 @@ that service.
 | `fs:USER` (RomFS + saves) | unknown | — | — |
 | `hid:USER` | unknown | — | — |
 | `gsp::Gpu` (framebuffers, command lists, vblank) | unknown | — | — |
-| `APT:U` (lifecycle, lid) | todo | — | first request header `0x00010040` (GetLockHandle in the reference, NS and APT Services), measured 2026-11-25 |
+| `APT:U` (lifecycle, lid) | partial — GetLockHandle (flags 0 only; the lock is one mutex, free at start); every other command stops; `tests/run.sh` "guest test apt_lock" | 2026-11-25 | requests `0x00010040` (GetLockHandle), then `0x00020080` (Initialize) seen |
 | `cfg:u` | unknown | — | — |
 | `ptm:u` / `ptm:s` | unknown | — | — |
 | `ndm:u` | unknown | — | — |

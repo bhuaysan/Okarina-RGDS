@@ -13,5 +13,6 @@ constexpr uint32_t ipc_header(uint32_t command, uint32_t normal, uint32_t transl
 
 const char* service_name(uint32_t id);     // "srv:", "APT:U", ... for messages
 void srv_request(uint32_t* cmd);           // the service manager; ipc_srv.cpp
+void apt_request(uint32_t* cmd);           // the applet manager APT:U; ipc_apt.cpp
 
 #endif  // RUNTIME_HLE_IPC_H

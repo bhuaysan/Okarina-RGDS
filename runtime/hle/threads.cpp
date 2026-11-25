@@ -37,6 +37,7 @@ struct GuestThread {
   KObject* const* wait;  // non-null while blocked in threads_wait_any
   uint32_t wait_count;
   uint32_t woken_by;     // index into wait, set by the thread that woke it
+  uint32_t mutexes;      // how many mutexes it holds
   uint32_t entry, stack_top, arg;
   pthread_t host;        // not for the main thread (slot 0), which is not ours to join
   void* sigstack;        // its signal stack (malloc); freed only after the host thread is joined
@@ -94,7 +95,17 @@ void wait_for_turn(GuestThread* t) {
   while (g_owner != t) pthread_cond_wait(&g_turn, &g_lock);
 }
 
-bool try_acquire(KObject* o) {   // a signalled object satisfies one waiter
+bool try_acquire(KObject* o, GuestThread* by) {   // a signalled object satisfies one waiter
+  // A mutex is free while KObject::b is 0; a wait locks it for the waiter, which becomes its
+  // owner (KObject::p, its thread object). docs/reference/Multi-threading - 3dbrew.html,
+  // Synchronization: "KMutex: Acquires a lock on the mutex (blocks until this succeeds)".
+  if (o->kind == ObjKind::mutex) {
+    if (o->b != 0) return false;
+    o->b = 1;
+    o->p = by->object;
+    ++by->mutexes;
+    return true;
+  }
   if (o->b == 0) return false;
   if (o->kind == ObjKind::event && o->a == kResetOneshot) o->b = 0;
   // A semaphore's count is KObject::b, and a wait consumes one of it (docs/reference/
@@ -117,7 +128,7 @@ void wake_waiters(KObject* o) {
         break;
       }
     }
-    if (best == nullptr || !try_acquire(o)) return;
+    if (best == nullptr || !try_acquire(o, best)) return;
     best->wait = nullptr;
     best->woken_by = index;
     make_ready(best);
@@ -181,7 +192,7 @@ void threads_preempt() {
 uint32_t threads_wait_any(KObject* const* objects, uint32_t count) {
   pthread_mutex_lock(&g_lock);
   for (uint32_t i = 0; i < count; ++i) {
-    if (try_acquire(objects[i])) {
+    if (try_acquire(objects[i], g_owner)) {
       pthread_mutex_unlock(&g_lock);
       return i;
     }
@@ -264,6 +275,10 @@ void svc_create_thread(GuestCpu* cpu) {
 void svc_exit_thread(GuestCpu*) {
   pthread_mutex_lock(&g_lock);
   GuestThread* me = g_owner;
+  // The kernel releases every mutex the thread holds (Multi-threading, ExitThread); that
+  // release is not implemented, so the exit stops instead of leaving the mutex locked, with
+  // its owner (KObject::p) naming this thread's object, which object_release() below may free.
+  if (me->mutexes != 0) hle_stop("ExitThread while holding %u mutex(es)", unsigned(me->mutexes));
   g_threads[me->slot] = nullptr;
   me->object->b = 1;
   me->object->p = nullptr;   // KObject::p of a thread is null once it has exited
