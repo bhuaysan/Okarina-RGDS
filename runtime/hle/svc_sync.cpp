@@ -1,5 +1,6 @@
-// svc 0x17 CreateEvent, 0x18 SignalEvent, 0x19 ClearEvent and 0x25 WaitSynchronizationN
-// (docs/overnight/021-threads.md, 025-apt-initialize.md). Signatures:
+// svc 0x14 ReleaseMutex, 0x17 CreateEvent, 0x18 SignalEvent, 0x19 ClearEvent and 0x25
+// WaitSynchronizationN (docs/overnight/021-threads.md, 025-apt-initialize.md,
+// 026-mutex-recursion.md). Signatures:
 // docs/reference/SVC - 3dbrew.html; what waiting on each object kind means:
 // docs/reference/Multi-threading - 3dbrew.html, Synchronization.
 #include <string.h>
@@ -13,6 +14,20 @@ constexpr uint32_t kMaxWait = 64;   // our limit, not the kernel's: more stops
 // For STOP lines; in the order of enum class ObjKind (handles.h).
 const char* const kKindName[] = {"arbiter", "event", "mutex", "thread",
                                  "session", "memory block", "resource limit", "semaphore"};
+}
+
+// svc 0x14 ReleaseMutex. In: r0 mutex handle. Out: r0 result. Undoes one lock of the caller's
+// (ledger A45); the last one frees the mutex and wakes a waiter. Signature: Result
+// ReleaseMutex(Handle mutex) (docs/reference/SVC - 3dbrew.html). What the kernel answers when
+// the caller does not hold the mutex is not on a saved page: that stops.
+void svc_release_mutex(GuestCpu* cpu) {
+  KObject* m = handle_get(cpu->r[0], ObjKind::mutex);
+  if (m == nullptr) {
+    cpu->r[0] = kResultInvalidHandle;
+    return;
+  }
+  if (!threads_release_mutex(m)) hle_stop("ReleaseMutex on a mutex this thread does not hold");
+  cpu->r[0] = kResultSuccess;
 }
 
 // svc 0x17 CreateEvent. In: r1 reset type. Out: r0 result, r1 event handle.
@@ -54,8 +69,8 @@ void svc_clear_event(GuestCpu* cpu) {
 // r3 wait-all flag, r4 timeout ns high. Out: r0 result, r1 index of the handle that woke it.
 // Only "any of them" and "no timeout" (-1) are implemented; everything else stops.
 // Waitable: events, threads, semaphores and mutexes (docs/overnight/022-semaphore-wait.md,
-// 023-apt-lock.md). A thread that waits on a mutex it already holds stops: whether the
-// kernel counts that as a second lock is not on a saved page.
+// 023-apt-lock.md). A thread that waits on a mutex it already holds locks it once more
+// (026-mutex-recursion.md, ledger A45).
 void svc_wait_synchronization_n(GuestCpu* cpu) {
   const uint64_t timeout = (uint64_t(cpu->r[4]) << 32) | cpu->r[0];
   const uint32_t list = cpu->r[1], count = cpu->r[2], wait_all = cpu->r[3];
@@ -83,8 +98,6 @@ void svc_wait_synchronization_n(GuestCpu* cpu) {
     if (objects[i]->kind != ObjKind::event && objects[i]->kind != ObjKind::thread &&
         objects[i]->kind != ObjKind::semaphore && objects[i]->kind != ObjKind::mutex)
       hle_stop("WaitSynchronizationN on a %s", kKindName[unsigned(objects[i]->kind)]);
-    if (objects[i]->kind == ObjKind::mutex && objects[i]->b != 0 && objects[i]->p == thread_current())
-      hle_stop("WaitSynchronizationN on a mutex this thread already holds");
   }
   cpu->r[1] = threads_wait_any(objects, count);
   cpu->r[0] = kResultSuccess;

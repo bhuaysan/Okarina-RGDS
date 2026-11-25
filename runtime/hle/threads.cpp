@@ -99,7 +99,13 @@ bool try_acquire(KObject* o, GuestThread* by) {   // a signalled object satisfie
   // A mutex is free while KObject::b is 0; a wait locks it for the waiter, which becomes its
   // owner (KObject::p, its thread object). docs/reference/Multi-threading - 3dbrew.html,
   // Synchronization: "KMutex: Acquires a lock on the mutex (blocks until this succeeds)".
+  // The owner's own wait locks it once more and returns at once: KObject::b counts the locks
+  // (ledger A45, from the game's nested lock at 0x00423AF0 inside the one at 0x00418274).
   if (o->kind == ObjKind::mutex) {
+    if (o->b != 0 && o->p == by->object) {
+      ++o->b;
+      return true;
+    }
     if (o->b != 0) return false;
     o->b = 1;
     o->p = by->object;
@@ -208,6 +214,19 @@ uint32_t threads_wait_any(KObject* const* objects, uint32_t count) {
   for (uint32_t i = 0; i < count; ++i) object_release(objects[i]);
   pthread_mutex_unlock(&g_lock);
   return index;
+}
+
+bool threads_release_mutex(KObject* mutex) {
+  pthread_mutex_lock(&g_lock);
+  GuestThread* me = g_owner;
+  const bool held = mutex->b != 0 && mutex->p == me->object;
+  if (held && --mutex->b == 0) {
+    mutex->p = nullptr;
+    --me->mutexes;
+    wake_waiters(mutex);   // the best waiter locks it; threads_preempt() lets it run first
+  }
+  pthread_mutex_unlock(&g_lock);
+  return held;
 }
 
 void threads_signal(KObject* event) {

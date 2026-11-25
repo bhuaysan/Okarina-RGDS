@@ -18,6 +18,7 @@ struct ServiceEntry {
 
 constexpr ServiceEntry kServices[] = {
     {"APT:U", 5, kServiceAptU},
+    {"fs:USER", 7, kServiceFsUser},
 };
 
 }  // namespace
@@ -28,6 +29,8 @@ const char* service_name(uint32_t id) {
       return "srv:";
     case kServiceAptU:
       return "APT:U";
+    case kServiceFsUser:
+      return "fs:USER";
     default:
       return "?";
   }

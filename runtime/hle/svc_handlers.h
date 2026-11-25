@@ -14,6 +14,7 @@
 
 void svc_exit_process(GuestCpu* cpu);          // 0x03, svc.cpp
 void svc_output_debug_string(GuestCpu* cpu);   // 0x3D, svc.cpp
+void svc_get_system_tick(GuestCpu* cpu);        // 0x28, svc.cpp
 void svc_create_address_arbiter(GuestCpu* cpu);  // 0x21, svc_handles.cpp
 void svc_arbitrate_address(GuestCpu* cpu);      // 0x22, svc_handles.cpp
 void svc_close_handle(GuestCpu* cpu);           // 0x23, svc_handles.cpp
@@ -26,6 +27,7 @@ void svc_send_sync_request(GuestCpu* cpu);      // 0x32, svc_ipc.cpp
 void svc_create_thread(GuestCpu* cpu);          // 0x08, threads.cpp
 void svc_exit_thread(GuestCpu* cpu);            // 0x09, threads.cpp
 void svc_sleep_thread(GuestCpu* cpu);           // 0x0A, threads.cpp
+void svc_release_mutex(GuestCpu* cpu);          // 0x14, svc_sync.cpp
 void svc_create_event(GuestCpu* cpu);           // 0x17, svc_sync.cpp
 void svc_signal_event(GuestCpu* cpu);           // 0x18, svc_sync.cpp
 void svc_clear_event(GuestCpu* cpu);            // 0x19, svc_sync.cpp
