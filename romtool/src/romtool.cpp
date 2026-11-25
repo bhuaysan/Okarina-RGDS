@@ -584,6 +584,21 @@ bool parse_codeset(std::FILE* f, const NcchHeader& n, CodeSetInfo& out) {
   return out.valid;
 }
 
+// A split read out of an exheader the NCCH header does not authenticate is a
+// description of some other image: the triples are bytes like any others, so
+// without the hash at NCCH+0x160 there is nothing to check them against. Callers
+// that use the split to say which bytes are CODE must ask this first - a wrong
+// split turns rodata into a function.
+bool exheader_authentic(std::FILE* f, const NcchHeader& n) {
+  std::vector<uint8_t> exh(n.exheader_size ? n.exheader_size : 0x400);
+  if (exh.size() < 0x40 || !read_at(f, n.offset + 0x200, exh.data(), exh.size()))
+    return false;
+  Sha256 h;
+  h.update(exh.data(), exh.size());
+  const auto d = h.digest();
+  return std::memcmp(d.data(), n.exheader_hash.data(), 32) == 0;
+}
+
 // ExHeader+0x0D bit 0 = "Compressed .code file" (3dbrew `ExHeader`, GBATEK `20Dh`).
 // This one bit is the whole reason the payload looked like noise: when it is set
 // the ExeFS .code is LZrev-compressed, so it is not code and must be decompressed
@@ -1076,6 +1091,12 @@ int cmd_list(const char* path, bool json) {
 // loader that maps rodata as executable gets it disassembled as code, which inflates
 // procedure counts with artifacts and hides real ones among them.
 //
+// When the split cannot be applied - the exheader is unreadable, its sha256 is not
+// the one the NCCH header carries, or its triples do not fit the image - the ELF
+// carries one flat RX segment and NO symbols: the segment is executable because the
+// real range is unknown, not because every byte in it is code (docs/rom-layout.md,
+// "Function seeds in the analysis ELF").
+//
 // Analysis-only artifact: never linked, never executed, and the entry point is the
 // image base because the ExHeader's Code Set Info carries extents (three
 // {address, pages, size} triples at +0x010/+0x020/+0x030), not an entry.
@@ -1124,7 +1145,7 @@ void scan_prologues(const std::vector<uint8_t>& code, const ElfSegment& seg,
 
 bool write_elf32_arm(const fs::path& dst, const std::vector<uint8_t>& code,
                      uint32_t base, const std::vector<ElfSegment>& segs,
-                     std::string& err, size_t* seed_count) {
+                     bool seed_prologues, std::string& err, size_t* seed_count) {
   struct __attribute__((packed)) Elf32Ehdr {
     uint8_t ident[16];
     uint16_t type, machine;
@@ -1177,11 +1198,15 @@ bool write_elf32_arm(const fs::path& dst, const std::vector<uint8_t>& code,
 
   // Seeds come from the executable segment alone: rodata that happens to decode as
   // a push is the artifact this ELF's split exists to keep out of the symbol table.
+  // That argument needs the split. A caller that fell back to one flat segment has
+  // an executable range only because the real one is unknown, so it passes false and
+  // gets an empty table: "these bytes run" is not something it can say.
   std::vector<PrologueSeed> seeds;
   size_t exec_index = segs.size();
   for (size_t i = 0; i < segs.size(); ++i)
     if (segs[i].flags & 1) { exec_index = i; break; }
-  if (exec_index < segs.size()) scan_prologues(code, segs[exec_index], &seeds);
+  if (seed_prologues && exec_index < segs.size())
+    scan_prologues(code, segs[exec_index], &seeds);
   if (seed_count) *seed_count = seeds.size();
 
   // Sections: one per PT_LOAD segment (so st_shndx can name the segment a symbol
@@ -1577,7 +1602,11 @@ int cmd_elf(const char* path, const fs::path& out, uint32_t base) {
     return 1;
   }
   CodeSetInfo cs_probe;
-  const bool have_cs_probe = parse_codeset(f, l.ncch, cs_probe);
+  // Two halves, both required before the split says anything about this image: the
+  // triples must parse, and they must come from the exheader the NCCH header
+  // authenticates. An unverified split is a guess about which bytes are code.
+  const bool have_cs_probe =
+      parse_codeset(f, l.ncch, cs_probe) && exheader_authentic(f, l.ncch);
   std::fclose(f);
   if (was_compressed)
     std::printf("  .code was LZrev-compressed; ELF built from the %zu B decoded "
@@ -1612,9 +1641,14 @@ int cmd_elf(const char* path, const fs::path& out, uint32_t base) {
     if (fits && cs.bss_size && !segs.empty()) segs.back().memsz += cs.bss_size;
     if (!fits) segs.clear();
   }
+  bool flat = false;
   if (segs.empty()) {
-    segs.push_back({uint32_t(base), 0, uint32_t(buf.size()), uint32_t(buf.size()),
+    // One segment at the image base, so the entry below stays inside the only
+    // segment emitted. The address is the caller's base here, not the CLI's, because
+    // this is also the path where an unreadable exheader left no address of its own.
+    segs.push_back({uint32_t(img_base), 0, uint32_t(buf.size()), uint32_t(buf.size()),
                     5, ".code"});
+    flat = true;
     std::printf("  segments       one flat RX segment: the exheader's split could not "
                 "be applied\n");
   }
@@ -1624,7 +1658,7 @@ int cmd_elf(const char* path, const fs::path& out, uint32_t base) {
   fs::path dst = out / "code.elf";
   std::string err;
   size_t seeds = 0;
-  if (!write_elf32_arm(dst, buf, uint32_t(img_base), segs, err, &seeds)) {
+  if (!write_elf32_arm(dst, buf, uint32_t(img_base), segs, !flat, err, &seeds)) {
     std::printf("FAIL: %s\nRESULT: FAIL\n", err.c_str());
     return 1;
   }
@@ -1634,11 +1668,17 @@ int cmd_elf(const char* path, const fs::path& out, uint32_t base) {
     std::printf("  %-8s vaddr 0x%08x  file %7u  mem %7u  %s%s%s\n", sg.name, sg.vaddr,
                 sg.filesz, sg.memsz, (sg.flags & 4) ? "R" : "-",
                 (sg.flags & 2) ? "W" : "-", (sg.flags & 1) ? "X" : "-");
-  std::printf("  entry 0x%08x (image base - the true entry is not established)\n",
-              uint32_t(img_base));
+  std::printf("  entry 0x%08x (image base - the true entry is not established; the "
+              "first segment %s starts at 0x%08x)\n",
+              uint32_t(img_base), segs.front().name, segs.front().vaddr);
   // Zero is a finding: an analyser given no symbols falls back to heuristics, and
-  // that fallback has to be a decision rather than a shrug.
-  if (seeds)
+  // that fallback has to be a decision rather than a shrug. In the flat path the
+  // decision is that there is no range known to be code, so saying "no prologue was
+  // found" would be a different and false statement.
+  if (flat)
+    std::printf("  symtab         0 seeds: exheader split not applied, so no byte "
+                "range is known to be code\n");
+  else if (seeds)
     std::printf("  symtab         %zu STT_FUNC seeds from prologues in the "
                 "executable segment (st_size 0 - a prologue has no length)\n",
                 seeds);

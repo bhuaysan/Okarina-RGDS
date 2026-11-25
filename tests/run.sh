@@ -215,6 +215,26 @@ else
   echo "FAIL: the symtab does not match the planted prologues"; fail=1
 fi
 
+# The flat fallback (docs/rom-layout.md): when the exheader's split cannot be applied
+# there is no byte range known to be code, so seeding is refused instead of run over
+# the whole image - which is how a "seed from prologues" pass turns .rodata constants
+# into functions. The fixture plants prologues in .text AND decoys in .rodata, so
+# "0 symbols" cannot come from an image that merely has no prologues; the sidecar
+# proves the words are there. The three-segment run above is the other direction.
+expect 0 "elf refuses to seed a flat image" \
+  "$ROMTOOL" elf "$FIX/bad-exheader.cci" --out "$FIX/elfflat"
+case "$LAST_OUT" in
+  *"one flat RX segment"*"0 seeds: exheader split not applied, so no byte range is known to be code"*)
+    echo "ok:   the flat image prints why it seeded nothing" ;;
+  *) echo "FAIL: the flat elf did not state that no code range is known"; fail=1 ;;
+esac
+if python3 tests/elf-symtab.py "$FIX/elfflat/code.elf" "$FIX/bad-exheader.cci.prologues" \
+     --expect-refused; then
+  echo "ok:   the flat symtab is empty although the image holds prologues"
+else
+  echo "FAIL: the flat symtab is not the refused empty table"; fail=1
+fi
+
 # CFG recovery: the graph is the product, so it is graded against the fixture's own
 # layout constants - node set, edge set, unresolved list - and never against the tool.
 TIMEOUT=$(command -v timeout || true)   # absent: CI's own limit is the backstop
@@ -539,8 +559,13 @@ printf 'round: 001\npremise: exit 1\ncommit: y\n' >"$FIX/briefs-bad-premise/001-
 printf 'round: 001\npremise: true\ncommit: y\n' >"$FIX/briefs-ok-premise/001-true-premise.md"
 
 sh tools/overnight.sh --dry-run >"$FIX/dry.txt" 2>&1 || { echo "FAIL: overnight dry run failed"; fail=1; }
-if grep -q 'premise   ok' "$FIX/dry.txt"; then
-  echo "ok:   overnight proves the whitelisted round's premise"
+# The verdict is a property of the queue's current state, not of the loop: the last
+# round of a queue brackets the defect it names, so every remaining premise becomes
+# false together and "some premise is ok" would fail the day the queue is drained,
+# which is not a defect either. So this asks only that the dry run *reports* the
+# whitelisted round's premise; the three fixture briefs below own the classification.
+if grep -Eq '^  premise   (ok|missing|FAILED) ' "$FIX/dry.txt"; then
+  echo "ok:   overnight reports the whitelisted round's premise"
 else
   echo "FAIL: overnight did not report the whitelisted round's premise"; fail=1
 fi

@@ -5,7 +5,10 @@ The fixture writes its planted prologue addresses to `<cci>.prologues`, so this
 compares the symbols against what was *written*, never against a second scan (a
 scan would share the tool's assumption and could not catch it).
 
-    elf-symtab.py <code.elf> <cci.prologues> [--expect-empty]
+    elf-symtab.py <code.elf> <cci.prologues> [--expect-empty | --expect-refused]
+
+`--expect-empty` is a clean scan of a .text with no prologue; `--expect-refused`
+is the flat image, where the prologues are present and the table is still empty.
 """
 import struct
 import sys
@@ -65,6 +68,15 @@ def main(argv):
         assert not planted and not found, f"{len(found)} symbol(s) with no prologue planted"
         print(f"empty: 0 functions from a .text with no prologue, {len(decoys)} "
               "rodata decoy(s) still in the image")
+        return 0
+    if "--expect-refused" in argv[3:]:
+        # The opposite of a clean scan: the image is full of prologue-shaped words and
+        # the table is empty because the tool cannot say which of them are code. Both
+        # halves are asserted, or an image that simply had no prologues would pass.
+        assert planted, "refusal is only meaningful on an image that carries prologues"
+        assert not found, f"{len(found)} symbol(s) seeded from an unknown code range"
+        print(f"refused: 0 symbols from an image with {len(planted)} planted prologue(s) "
+              f"and {len(decoys)} rodata decoy(s)")
         return 0
     assert planted, "the fixture planted no prologue"
     diff = sorted(set(found) ^ {a for a, _ in planted})

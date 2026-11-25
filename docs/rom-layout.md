@@ -203,6 +203,14 @@ at `+0x010`/`+0x020`/`+0x030` above) and no entry field, and neither the NCCH he
 nor the ExeFS entry table names one. If a real entry is ever found, name its offset
 here; do not infer one from the base.
 
+`romtool elf` applies the split only when the NCCH header's exheader `sha256`
+authenticates the exheader it was read from, because an unverified split is a guess
+about which bytes are code. When that check fails, or the triples do not fit the
+image, the ELF carries one flat RX segment and **no seeds at all** and prints the
+reason: a flat segment is executable because the real range is unknown, not because
+every byte in it is code, so a prologue-shaped word anywhere in it is as likely to
+be a rodata constant as a function.
+
 
 ## RomFS (file offset 0x2FC800, 451.6 MiB)
 
