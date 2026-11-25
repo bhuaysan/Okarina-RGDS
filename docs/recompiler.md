@@ -46,9 +46,20 @@ DDI 0406C; a row changes when a form *and* its fixtures (`recomp/decode_test.cpp
 | Media instructions (parallel add/sub, extend) | absent | A5.4 |
 | Coprocessor instructions and `SVC` (incl. VFP access) | absent | A5.6 |
 | Unconditional space: `BLX` (immediate), `PLD`, `SRS`/`RFE`, NEON | absent | A5.7 Table A5-23 |
-| Thumb-1, VFPv2 data-processing | absent | A6, A7 |
+| Thumb-1 shifts, `ADD`/`SUB`, `MOV`/`CMP`/`ADD`/`SUB` immediate, `TST`/`CMP`/`CMN` | done | A6.2.1–A6.2.4 |
+| Thumb-1 high-register `ADD`/`CMP`/`MOV`, `BX`/`BLX`; `LDR`/`STR`/`LDRB`/`STRB`, `LDR` literal | done | A6.2.5–A6.2.7, A6.2.9 |
+| Thumb-1 `PUSH`/`POP`, `B`, `B<cond>` (`UDF` refused as undefined, `SVC` named) | done | A6.2.14–A6.2.16 |
+| Thumb-1 other A6.2.4 ALU rows; `LDRH`/`STRH`/`LDRSB`/`LDRSH`; SP-relative; load address; add-SP; `LDMIA`/`STMIA`; `SVC`; ARMv7 hints/`IT`/`CBZ` | absent | A6.2.4–A6.2.13 |
+| Thumb-2: every 32-bit encoding, incl. `BL`/`BLX` suffix, `B.W` | refused by name | A6.1 |
+| VFPv2 data-processing | absent | A7 |
 
 The `absent` rows are known gaps, and the decoder says so per word. Over the decoded
 image's CFG-reachable `.text` words, refusals follow the code — VFP first, then halfword
 and signed loads, then block transfers — and **no** word lands in `unallocated`, so no
 garbage bucket is absorbing real code.
+
+Thumb-1 decoding is `recomp/thumb.{h,cpp}`: the ARM slice's `decode()` shape and `Status`,
+its own `TForm` because `Form` is the ARM table, and no second halfword is ever consumed — a
+first halfword in `0xE800`–`0xFFFF` starts a Thumb-2 encoding (A6.1) and is refused by name.
+Interworking is decided by bit 0 of a `BX`/`BLX` target: this decodes `BX`/`BLX`, not the
+interworking *policy* — which state a block continues in is the CFG's.

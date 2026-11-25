@@ -16,3 +16,10 @@ add_executable(decode_test recomp/decode_test.cpp recomp/isa.cpp)
 target_include_directories(decode_test PRIVATE recomp)
 target_compile_options(decode_test PRIVATE -Wall -Wextra -Werror)
 set_target_properties(decode_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+
+# The Thumb-1 decoder's fixture test: same discipline, own table, and a 32-bit first halfword
+# is refused by name rather than paired with a second one. Test only; the loop cap is real.
+add_executable(thumb_decode_test recomp/thumb_decode_test.cpp recomp/thumb.cpp)
+target_include_directories(thumb_decode_test PRIVATE recomp)
+target_compile_options(thumb_decode_test PRIVATE -Wall -Wextra -Werror)
+set_target_properties(thumb_decode_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")

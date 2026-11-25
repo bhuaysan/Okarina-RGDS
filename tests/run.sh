@@ -267,6 +267,27 @@ case "$LAST_OUT" in
   *) echo "FAIL: no unsupported refusal naming the form"; fail=1 ;;
 esac
 
+# The Thumb-1 decoder (recomp/thumb_decode_test.cpp): same two-sided rule, plus the one this
+# slice exists for - both 32-bit prefix classes refused as Thumb-2, never read as two
+# instructions. Emptiness is asserted too: a table with no rows would also exit 0.
+THUMB="$BUILD/thumb_decode_test"
+[ -x "$THUMB" ] || { echo "FAIL: build thumb_decode_test first"; exit 1; }
+expect 0 "thumb decoder accepts its fixture table" "$THUMB"
+case "$LAST_OUT" in
+  *"THUMB DECODE TESTS: PASS"*) echo "ok:   thumb decoder states its verdict" ;;
+  *) echo "FAIL: thumb decoder printed no verdict"; fail=1 ;;
+esac
+counts=$(printf '%s\n' "$LAST_OUT" | sed -n 's/^THUMB: \([0-9]*\) of \([0-9]*\) fixture.*/\1 \2/p')
+set -- $counts
+[ "${1:-0}" -gt 0 ] && [ "${1:-0}" -lt "${2:-0}" ] &&
+  echo "ok:   Thumb coverage is $1 of $2 halfwords, refusals counted" ||
+  { echo "FAIL: Thumb coverage reads '${counts:-none}' - need 0 < decoded < total"; fail=1; }
+for prefix in e800 f000; do
+  printf '%s\n' "$LAST_OUT" | grep -q "^unsupported $prefix .*Thumb-2" &&
+    echo "ok:   0x$prefix is refused as Thumb-2" ||
+    { echo "FAIL: 0x$prefix was not refused as unsupported Thumb-2"; fail=1; }
+done
+
 # The payload gate: if .code is not ARM code the recompiler has nothing to
 # recompile, and prose alone does not notice when that changes. Both directions
 # are checked - a gate that can only fail proves nothing about a real dump, and
