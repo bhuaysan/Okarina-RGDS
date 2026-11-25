@@ -1,4 +1,4 @@
-// expect-stop: ConnectToPort 'abc:
+// expect-stop: ConnectToPort 'abc:'
 #include "guest_test.h"
 void test_main(void) {
   static const char port[] = "abc:";
