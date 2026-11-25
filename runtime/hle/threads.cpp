@@ -165,12 +165,14 @@ uint32_t threads_wait_any(KObject* const* objects, uint32_t count) {
     }
   }
   GuestThread* me = g_owner;
+  for (uint32_t i = 0; i < count; ++i) object_retain(objects[i]);   // alive until the wait ends
   me->wait = objects;
   me->wait_count = count;
   me->seq = ++g_seq;
   hand_over();
   wait_for_turn(me);
   const uint32_t index = me->woken_by;
+  for (uint32_t i = 0; i < count; ++i) object_release(objects[i]);
   pthread_mutex_unlock(&g_lock);
   return index;
 }

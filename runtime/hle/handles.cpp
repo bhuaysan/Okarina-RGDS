@@ -51,6 +51,15 @@ KObject* handle_get(uint32_t handle, ObjKind kind) {
   return object;
 }
 
+void object_retain(KObject* object) {
+  ++object->refs;
+}
+
+// The one place an object is deleted: when its last reference (handle or wait) goes.
+void object_release(KObject* object) {
+  if (--object->refs == 0) delete object;
+}
+
 bool handle_close(uint32_t handle) {
   if (handle == 0) return false;
   Entry* e = find(handle);
@@ -58,6 +67,6 @@ bool handle_close(uint32_t handle) {
   KObject* object = e->object;
   e->handle = 0;
   e->object = nullptr;
-  if (--object->refs == 0) delete object;
+  object_release(object);
   return true;
 }
