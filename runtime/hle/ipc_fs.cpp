@@ -1,5 +1,5 @@
 // The file system service "fs:USER" and the files it opens (docs/overnight/026-mutex-recursion.md,
-// 028-romfs-open.md). Command headers:
+// 028-romfs-open.md, 029-romfs-read.md). Command headers:
 // docs/reference/Filesystem services - 3dbrew.html; request and reply of each command: its own
 // saved page. Only the commands the game's own run has asked for are answered.
 #include <fcntl.h>
@@ -115,8 +115,46 @@ void fs_request(uint32_t* cmd) {
   }
 }
 
-// A file OpenFileDirectly opened: the RomFS level-3 image. No file command is answered yet;
-// each stops by name.
-void fs_file_request(KObject* /*file*/, uint32_t* cmd) {
-  hle_stop("service fs:USER file command 0x%08x", unsigned(cmd[0]));
+// A file session from OpenFileDirectly: the RomFS level-3 image. KObject::b is 1 once the game
+// has sent Close; the handle itself goes with CloseHandle.
+void fs_file_request(KObject* file, uint32_t* cmd) {
+  if (file->b != 0) hle_stop("file command 0x%08x after Close", unsigned(cmd[0]));
+  switch (cmd[0]) {
+    case 0x080200C2: {  // Read (docs/reference/FSFile_Read - 3dbrew.html)
+      // Words 1-2 the u64 file offset, 3 the size, 4 "(Size << 4) | 0xC" (a buffer mapping
+      // the server writes, IPC, Buffer Mapping Translation), 5 the buffer.
+      const uint64_t offset = cmd[1] | uint64_t(cmd[2]) << 32;
+      const uint32_t size = cmd[3];
+      if (size > 0x0FFFFFFF || cmd[4] != ((size << 4) | 0xC))
+        hle_stop("FSFile Read descriptor 0x%08x for 0x%x bytes", unsigned(cmd[4]), unsigned(size));
+      // How the server answers a read past the end is not on a saved page: that stops.
+      if (offset > g_romfs_size || size > g_romfs_size - offset)
+        hle_stop("FSFile Read 0x%x bytes at 0x%llx beyond the RomFS image (0x%llx bytes)",
+                 unsigned(size), (unsigned long long)offset, (unsigned long long)g_romfs_size);
+      if (!guest_range_ok(cmd[5], size))
+        hle_stop("FSFile Read into 0x%08x, 0x%x bytes: not guest memory", unsigned(cmd[5]),
+                 unsigned(size));
+      char* to = reinterpret_cast<char*>(cmd[5]);
+      for (uint32_t done = 0; done < size;) {
+        const ssize_t n =
+            pread64(g_romfs_fd, to + done, size - done, off64_t(g_romfs_offset + offset + done));
+        if (n <= 0)
+          hle_stop("FSFile Read: the RomFS file gave no data at 0x%llx",
+                   (unsigned long long)(offset + done));
+        done += uint32_t(n);
+      }
+      // Reply (the page, Response): header, result, "Total read data".
+      cmd[0] = ipc_header(0x802, 2, 0);
+      cmd[1] = 0;   // result
+      cmd[2] = size;
+      return;
+    }
+    case 0x08080000:  // Close (docs/reference/FSFile_Close - 3dbrew.html): header and result
+      file->b = 1;
+      cmd[0] = ipc_header(0x808, 1, 0);
+      cmd[1] = 0;   // result
+      return;
+    default:
+      hle_stop("service fs:USER file command 0x%08x", unsigned(cmd[0]));
+  }
 }
