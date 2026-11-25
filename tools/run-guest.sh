@@ -1,7 +1,8 @@
 #!/bin/sh
 # Run the guest loader on this host, under qemu-arm.
-# Usage: sh tools/run-guest.sh <image.elf> [seconds] [guest-binary]
-#        defaults: 30 seconds, build/guest/guest
+# Usage: sh tools/run-guest.sh <image.elf> [seconds] [guest-binary] [guest options...]
+#        defaults: 30 seconds, build/guest/guest; options (e.g. --romfs <file>:<offset>:<size>)
+#        go to the guest after the image, so seconds and guest-binary must be given first
 # Exit code: the guest's own (docs/guest-process.md §3), or 137 when the time limit killed it.
 #
 # Two things here are load-bearing:
@@ -19,5 +20,7 @@ if [ -z "${3:-}" ] && [ -e "$GUEST" ] &&
    [ -n "$(find runtime -type f -newer "$GUEST" 2>/dev/null | head -n 1)" ]; then
   echo "run-guest: warning: $GUEST is older than runtime/ sources — run sh tools/build-guest.sh" >&2
 fi
+if [ $# -gt 3 ]; then shift 3; else shift $#; fi
 exec unshare -Urpf --mount-proc sh -c \
-  'timeout -s KILL "$3" qemu-arm "$1" "$2"; exit $?' run-guest "$GUEST" "$IMAGE" "$SECONDS_LIMIT"
+  'g=$1 i=$2 s=$3; shift 3; timeout -s KILL "$s" qemu-arm "$g" "$i" "$@"; exit $?' \
+  run-guest "$GUEST" "$IMAGE" "$SECONDS_LIMIT" "$@"

@@ -381,6 +381,12 @@ Asset notes for later milestones:
 * `romtool payload` decides whether `.code` is a program image, and exits 1 when
   it is not. Nothing downstream may treat the payload as ARM code unless this
   passes; the gate is in `tests/run.sh` in both directions.
+* `romtool romfs-range <rom.cci>` prints one line, `<file>:0x<offset>:0x<size>`: the RomFS
+  level-3 image (`romfs+0x1000`, IVFC `+0x44` bytes), which is what the game opens as archive
+  `0x3` with an all-zero binary file path (`docs/reference/Filesystem services - 3dbrew.html`,
+  RomFS). It prints only after the RomFS superblock hash and the whole IVFC chain verify; on
+  this dump the range is `0x2fd800:0x1c00c3f0` (469 812 208 B). The line is the guest's
+  `--romfs` argument. NCSD only, like every other subcommand.
 * `romtool raw <blob> [--scan]` measures a file that has no container at all —
   a memory dump, an extracted region — and, with `--scan`, reports the longest
   contiguous run of code-like 2 KiB windows and where it starts. This is the tool

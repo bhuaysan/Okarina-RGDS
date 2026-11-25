@@ -917,6 +917,39 @@ int cmd_get(const char* path, const std::string& want, const fs::path& out) {
   return 0;
 }
 
+// Where the RomFS level-3 image lies in the container, for the guest's --romfs option:
+// archive 0x3 (SelfNCCH) with an all-zero 0xC-byte file path opens exactly that image
+// (docs/reference/Filesystem services - 3dbrew.html, RomFS). It starts at romfs+0x1000 and is
+// IVFC +0x44 bytes long (docs/rom-layout.md). Printed only after the RomFS superblock hash
+// and the whole IVFC hash chain verify; the chain's last level hashes those very bytes.
+// Success prints one line, "<file>:0x<offset>:0x<size>", and nothing else.
+int cmd_romfs_range(const char* path) {
+  std::FILE* f = nullptr;
+  Loaded l;
+  Report r;
+  if (!load(path, f, l, r)) { std::printf("RESULT: FAIL\n"); return 1; }
+  const uint64_t base = l.ncch.offset + uint64_t(l.ncch.romfs_off) * kMediaUnit;
+  uint8_t ivfc[0x200]{};
+  if (!l.romfs.valid || !read_at(f, base, ivfc, sizeof ivfc)) {
+    r.bad("RomFS header", "IVFC magic missing");
+  } else {
+    Sha256 s;
+    s.update(ivfc, sizeof ivfc);
+    if (std::memcmp(s.digest().data(), l.ncch.romfs_superblock_hash.data(), 32) != 0)
+      r.bad("RomFS superblock sha256", "does not match");
+    const ChainResult chain = verify_romfs_chain(f, l.ncch);
+    if (!chain.error.empty())
+      r.bad("RomFS merkle chain", chain.error);
+    else if (chain.mismatches != 0)
+      r.bad("RomFS merkle chain", std::to_string(chain.mismatches) + " block(s) mismatch");
+  }
+  std::fclose(f);
+  if (r.fails != 0) { std::printf("RESULT: FAIL\n"); return 1; }
+  std::printf("%s:0x%llx:0x%llx\n", path, (unsigned long long)(base + 0x1000),
+              (unsigned long long)u64le(ivfc + 0x44));
+  return 0;
+}
+
 int cmd_verif(const char* path) {
   std::FILE* f = nullptr;
   Loaded l;
@@ -2037,6 +2070,7 @@ int main(int argc, char** argv) {
                  "  romtool payload <rom.cci> [--scan]\n"
                  "  romtool tree    <rom.cci> [--limit N]\n"
                  "  romtool get     <rom.cci> <romfs-path> --out FILE\n"
+                 "  romtool romfs-range <rom.cci>\n"
                  "  romtool raw     <blob> [--scan]\n"
                  "  romtool decode  <rom.cci> --out DIR\n"
                  "  romtool cfg     <rom.cci> --out DIR\n");
@@ -2093,6 +2127,7 @@ int main(int argc, char** argv) {
       if (std::string(argv[i]) == "--out") out = argv[i + 1];
     return cmd_get(argv[2], argv[3], out);
   }
+  if (cmd == "romfs-range") return cmd_romfs_range(argv[2]);
   if (cmd == "elf") {
     fs::path out = "build/import";
     uint32_t base = 0x00100000;

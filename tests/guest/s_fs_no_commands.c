@@ -1,4 +1,4 @@
-// expect-stop: service fs:USER command 0x08030204
+// expect-stop: service fs:USER command 0x080c00c2
 #include "guest_test.h"
 void test_main(void) {
   static const char port[] = "srv:";
@@ -9,7 +9,7 @@ void test_main(void) {
   struct Regs r = {{c.r[1], 0, 0, 0, 0, 0}};
   svc_call(0x32, &r);
   const uint32_t fs = cmd[3];
-  cmd[0] = 0x08030204u;                                // OpenFileDirectly: not answered yet
+  cmd[0] = 0x080C00C2u;                                // OpenArchive: not answered yet
   struct Regs q = {{fs, 0, 0, 0, 0, 0}};
   svc_call(0x32, &q);
   PASS("s_fs_no_commands");      // reaching this line is the failure

@@ -535,6 +535,23 @@ assert d[:5] == b'BCSAR', d[:8]
 assert d[5:8] == b'\xcc' * 3, "expected the fixture's filler after the magic"
 PYEOF
 then echo "ok:   get returns the right bytes"; else echo "FAIL: get returned the wrong bytes"; fail=1; fi
+# romfs-range: the guest's --romfs argument. Graded against what make_fixture.py wrote, not a
+# second parse: the range must begin with the level-3 header length 0x28 and end with the last
+# bytes of the last file (stream.bcstm's filler), and be the only line printed.
+expect 0 "romfs-range names the level-3 image"   "$ROMTOOL" romfs-range "$FIX/good.cci"
+if python3 - "$LAST_OUT" "$FIX/good.cci" <<'PYEOF'
+import sys
+line, cci = sys.argv[1], sys.argv[2]
+path, off, size = line.rsplit(':', 2)
+assert path == cci and off.startswith('0x') and size.startswith('0x'), line
+off, size = int(off, 16), int(size, 16)
+d = open(cci, 'rb').read()
+assert d[off:off + 4] == b'\x28\0\0\0', d[off:off + 4]
+assert d[off + size - 27:off + size] == b'\xdd' * 27, "range does not end at the last file"
+PYEOF
+then echo "ok:   romfs-range starts at the level-3 header and ends at the last file"
+else echo "FAIL: romfs-range printed a wrong range: $LAST_OUT"; fail=1; fi
+expect 1 "romfs-range refuses a broken hash chain" "$ROMTOOL" romfs-range "$FIX/bad-merkle.cci"
 
 if [ -s "$FIX/out1/romfs-names.txt" ] && grep -qx "actor/dk_board.zar" "$FIX/out1/romfs-names.txt"; then
   echo "ok:   extract writes the RomFS path inventory"
@@ -780,13 +797,33 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     else
       echo "FAIL: guest accepted an image with no stack size (exit $g3):"; cat "$FIX/guest-nostack.txt"; fail=1
     fi
+    # --romfs (docs/overnight/028-romfs-open.md): every C program below gets the synthetic RomFS
+    # file from tests/guest/build.sh. Without the option the game's RomFS open stops by name, and
+    # a range that does not lie inside its file is refused before the program starts.
+    ROMFS="$FIX/guest/romfs.bin:0x1000:0x1800"
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/t_fs_open.elf" 30 "$FIX/guest/guest" >"$FIX/guest-noromfs.txt" 2>&1; g4=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x2001" >"$FIX/guest-badromfs.txt" 2>&1; g5=$?
+    set -e
+    if [ "$g4" -eq 3 ] && grep -q '^guest: STOP OpenFileDirectly RomFS: no --romfs was given$' "$FIX/guest-noromfs.txt" &&
+       ! grep -q '^debug: PASS' "$FIX/guest-noromfs.txt"; then
+      echo "ok:   guest stops at the RomFS open when no --romfs was given"
+    else
+      echo "FAIL: guest without --romfs did not stop at the RomFS open (exit $g4)"; tail -3 "$FIX/guest-noromfs.txt"; fail=1
+    fi
+    if [ "$g5" -eq 2 ] && grep -q '^guest: FAIL romfs: the range does not lie inside the file$' "$FIX/guest-badromfs.txt" &&
+       ! grep -q '^guest: enter' "$FIX/guest-badromfs.txt"; then
+      echo "ok:   guest refuses a --romfs range that is not inside its file"
+    else
+      echo "FAIL: guest accepted a --romfs range past the end of its file (exit $g5)"; tail -3 "$FIX/guest-badromfs.txt"; fail=1
+    fi
     # The C tests (tests/guest/guest_test.h). Adding tests/guest/t_<name>.c is all it takes:
     # it must end with PASS("<name>"), print no FAIL and reach no STOP.
     for src in tests/guest/t_*.c; do
       [ -e "$src" ] || continue
       tname=$(basename "$src" .c); short=${tname#t_}
       set +e
-      sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" >"$FIX/guest-$tname.txt" 2>&1; grc=$?
+      sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" >"$FIX/guest-$tname.txt" 2>&1; grc=$?
       set -e
       if [ "$grc" -eq 0 ] && grep -q "^debug: PASS $short\$" "$FIX/guest-$tname.txt" &&
          ! grep -q 'FAIL\|STOP' "$FIX/guest-$tname.txt"; then
@@ -806,7 +843,7 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
         echo "FAIL: $src has no first-line '// expect-stop: <text>' comment"; fail=1; continue
       fi
       set +e
-      sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" >"$FIX/guest-$tname.txt" 2>&1; grc=$?
+      sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" >"$FIX/guest-$tname.txt" 2>&1; grc=$?
       set -e
       stopline=$(grep -a '^guest: STOP ' "$FIX/guest-$tname.txt" | head -n 1)
       if [ "$grc" -eq 3 ] && printf '%s\n' "$stopline" | grep -aqF -- "$want" &&
