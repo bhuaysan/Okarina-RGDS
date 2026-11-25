@@ -93,7 +93,22 @@ def planted_text(blocks=128, prologues=True):
 # --- the CFG fixture: one list of layout constants -------------------------
 # Offsets are into .text (vaddr = TEXT_BASE + offset); addresses are *names*, so a wrong
 # offset cannot survive into the bytes and the expected graph is declared against them.
-CFG_ELSE, CFG_THEN, CFG_JOIN, CFG_AFTER, CFG_CALLEE = 0x20, 0x14, 0x30, 0x3C, 0x48
+# The tail is a chain of blocks reached only by a call, one per block-ending form: the
+# graph must contain each of them and no others, so a form the decoder forgets (no
+# unresolved entry) fails as loudly as one it invents (an entry where there is none).
+CFG_ELSE, CFG_THEN, CFG_JOIN, CFG_AFTER = 0x20, 0x14, 0x30, 0x3C
+CFG_BL_PLD, CFG_BL_LDR, CFG_BL_BLX, CFG_BL_THUMB = 0x48, 0x4C, 0x50, 0x54  # dispatch
+CFG_PLD, CFG_LDR_EVEN = 0x58, 0x5C       # the hint, then the even-base LDR pc
+CFG_LDR_ODD = 0x64                       # ldr pc, [r1, #4]: the odd base
+CFG_BLX, CFG_AFTER_BLX = 0x68, 0x6C      # blx <ARM callee>; the caller's next block
+CFG_BLX_THUMB, CFG_BLX_TARGET = 0x70, 0x78
+# The encodings themselves, so the bytes and the expectation cannot drift apart.
+LDR_PC_R0 = 0xE590F004   # ldr pc, [r0, #4]: A8.8.66, L = bit 20, Rn = bits 19-16
+LDR_PC_R1 = 0xE591F004   # ldr pc, [r1, #4]: the odd base the old bit-16 test caught
+PLD_R1 = 0xF5D1F000      # pld [r1]:          A8.8.89, cond 1111, bits 27-26 == 01
+BLX_THUMB = 0xFB000000   # blx <Thumb>:       A8.8.27, H (bit 24) == 1
+BX_LR = 0xE12FFF1E       # bx lr:             A8.8.26
+MOV_PC_LR = 0xE1A0F00E   # mov pc, lr:        A8.8.105, the other return form
 
 
 def branch_word(pc, target, cond=0xE, link=False):
@@ -103,9 +118,21 @@ def branch_word(pc, target, cond=0xE, link=False):
     return (cond << 28) | (0b101 << 25) | (int(link) << 24) | (off & 0xFFFFFF)
 
 
+def blx_word(pc, target):
+    """Encode BLX <immediate>: A8.8.27, `1111 101H imm24`, offset = target-pc-8.
+
+    Bit 24 is H, which is bit 1 of the target address and therefore the interworking
+    state, not an address bit: an ARM callee is word-aligned, so H is 0 here.
+    """
+    off = target - (pc + 8)
+    assert target % 4 == 0 and off % 4 == 0, (pc, target)
+    assert -0x800000 <= off < 0x800000, (pc, target)
+    return 0xFA000000 | ((off >> 2) & 0xFFFFFF)
+
+
 CFG_WORDS = [  # (offset, word): every word that is not padding
     (0x00, 0xE92D4FF0),                              # push {r4-r11, lr}: the seed
-    (0x04, branch_word(0x04, CFG_CALLEE, link=True)),    # bl callee
+    (0x04, branch_word(0x04, CFG_BL_PLD, link=True)),  # bl <the dispatch chain>
     (0x08, 0xE1A00000),                              # mov r0, r0
     (0x0C, 0xE3500000),                              # cmp r0, #0
     (0x10, branch_word(0x10, CFG_ELSE, cond=0x1)),   # bne else
@@ -117,12 +144,21 @@ CFG_WORDS = [  # (offset, word): every word that is not padding
     (0x34, 0xE3520008),                              # cmp r2, #8
     (0x38, branch_word(0x38, CFG_JOIN, cond=0xB)),   # blt join: backward, self-loop
     (CFG_AFTER, 0xE12FFF13),                         # bx r3: the indirect branch
-    (CFG_CALLEE, 0xE3A00000),                        # mov r0, #0
-    (0x4C, 0xE12FFF1E),                              # bx lr: return
+    (CFG_BL_PLD, branch_word(CFG_BL_PLD, CFG_PLD, link=True)),    # bl <pld block>
+    (CFG_BL_LDR, branch_word(CFG_BL_LDR, CFG_LDR_ODD, link=True)),  # bl <odd base>
+    (CFG_BL_BLX, branch_word(CFG_BL_BLX, CFG_BLX, link=True)),    # bl <blx block>
+    (CFG_BL_THUMB, branch_word(CFG_BL_THUMB, CFG_BLX_THUMB, link=True)),
+    (CFG_PLD, PLD_R1),                               # pld [r1]: a hint, not a jump
+    (CFG_LDR_EVEN, LDR_PC_R0),                       # ldr pc, [r0, #4]
+    (CFG_LDR_ODD, LDR_PC_R1),                        # ldr pc, [r1, #4]
+    (CFG_BLX, blx_word(CFG_BLX, CFG_BLX_TARGET)),    # blx <callee>: an unconditional call
+    (CFG_AFTER_BLX, MOV_PC_LR),                      # mov pc, lr: return
+    (CFG_BLX_THUMB, BLX_THUMB),                      # blx <Thumb callee>: not an ARM block
+    (CFG_BLX_TARGET, BX_LR),                         # bx lr: return
 ]
 # (start, instruction offsets, terminator, [(target offset, edge kind)])
 CFG_BLOCKS = [
-    (0x00, [0x00, 0x04], "branch", [(CFG_CALLEE, "call"), (0x08, "fallthrough")]),
+    (0x00, [0x00, 0x04], "branch", [(CFG_BL_PLD, "call"), (0x08, "fallthrough")]),
     (0x08, [0x08, 0x0C, 0x10], "cond-branch",
      [(CFG_ELSE, "branch"), (CFG_THEN, "fallthrough")]),
     (CFG_THEN, [CFG_THEN, 0x18], "branch", [(CFG_JOIN, "branch")]),
@@ -130,24 +166,53 @@ CFG_BLOCKS = [
     (CFG_JOIN, [CFG_JOIN, 0x34, 0x38], "cond-branch",
      [(CFG_JOIN, "branch"), (CFG_AFTER, "fallthrough")]),
     (CFG_AFTER, [CFG_AFTER], "unresolved", []),
-    (CFG_CALLEE, [CFG_CALLEE, 0x4C], "return", []),
+    (CFG_BL_PLD, [CFG_BL_PLD], "branch",
+     [(CFG_PLD, "call"), (CFG_BL_LDR, "fallthrough")]),
+    (CFG_BL_LDR, [CFG_BL_LDR], "branch",
+     [(CFG_LDR_ODD, "call"), (CFG_BL_BLX, "fallthrough")]),
+    (CFG_BL_BLX, [CFG_BL_BLX], "branch",
+     [(CFG_BLX, "call"), (CFG_BL_THUMB, "fallthrough")]),
+    (CFG_BL_THUMB, [CFG_BL_THUMB], "branch",
+     [(CFG_BLX_THUMB, "call"), (CFG_PLD, "fallthrough")]),
+    (CFG_PLD, [CFG_PLD, CFG_LDR_EVEN], "unresolved", []),   # the hint runs into the load
+    (CFG_LDR_ODD, [CFG_LDR_ODD], "unresolved", []),
+    (CFG_BLX, [CFG_BLX], "branch",
+     [(CFG_BLX_TARGET, "call"), (CFG_AFTER_BLX, "fallthrough")]),
+    (CFG_AFTER_BLX, [CFG_AFTER_BLX], "return", []),
+    (CFG_BLX_THUMB, [CFG_BLX_THUMB], "unresolved", []),
+    (CFG_BLX_TARGET, [CFG_BLX_TARGET], "return", []),
 ]
-UNRESOLVED = [(CFG_AFTER, "bx-rm")]   # the planted indirect branch, and why
+# Two unresolved entries with one reason: an even and an odd LDR-pc base, which is the
+# pair the old bit-16 test told apart. The hint at CFG_PLD has no entry of its own.
+UNRESOLVED = [(CFG_AFTER, "bx-rm"), (CFG_LDR_EVEN, "ldr-pc"), (CFG_LDR_ODD, "ldr-pc"),
+              (CFG_BLX_THUMB, "blx-thumb")]
+# Properties the expected graph must show, as names rather than counts: the check reads
+# these, so a decoder that stops seeing one of the classes fails on that line, not on a
+# total that three different bugs could keep equal.
+CFG_PROBES = [
+    ("ldr-pc", CFG_LDR_EVEN),
+    ("ldr-pc", CFG_LDR_ODD),
+    ("hint", CFG_PLD),                    # a block start that must not be unresolved
+    ("call", CFG_BLX, CFG_BLX_TARGET),    # exactly one call edge, and it is this one
+    ("reason", CFG_BLX_THUMB, "blx-thumb"),   # a Thumb callee is named, not guessed at
+]
 
 
 def cfg_text(variant):
     """Synthetic .text whose blocks are a fact of construction, plus the sidecar lines
     the test grades against. `planted`: straight-line entry, conditional branch, two
-    arms, a join, one backward branch (a loop) and one indirect branch. `selfloop`: one
-    branch to itself and nothing else - it terminates only if the pass keeps a visited
-    set, and being prologue-free it is also the base-only seed case.
+    arms, a join, one backward branch (a loop), one indirect branch, and the tail of
+    block-ending forms below. `selfloop`: one branch to itself and nothing else - it
+    terminates only if the pass keeps a visited set, and being prologue-free it is also
+    the base-only seed case; it plants none of the tail, so it is also the negative
+    direction for every one of those forms.
     """
     if variant == "selfloop":
         words, blocks = [(0x00, 0xEAFFFFFE)], [(0x00, [0x00], "branch", [(0x00, "branch")])]
-        unresolved, seeds, arm = [], "image-base", 0
+        unresolved, probes, seeds, arm = [], [], "image-base", 0
     else:
         words, blocks, unresolved = CFG_WORDS, CFG_BLOCKS, UNRESOLVED
-        seeds, arm = "prologues+image-base", 1
+        probes, seeds, arm = CFG_PROBES, "prologues+image-base", 1
     out = bytearray(struct.pack("<I", FILLER) * (TEXT_PAGE // 4))
     for off, w in words:
         struct.pack_into("<I", out, off, w)
@@ -163,6 +228,9 @@ def cfg_text(variant):
         sidecar += [f"edge {TEXT_BASE + start:08x} {TEXT_BASE + to:08x} {kind}"
                     for to, kind in succ]
     sidecar += [f"unresolved {TEXT_BASE + at:08x} {why}" for at, why in unresolved]
+    sidecar += ["probe " + " ".join(
+        [what] + [f"{TEXT_BASE + a:08x}" if isinstance(a, int) else a for a in addrs])
+        for what, *addrs in probes]
     return bytes(out), sidecar
 
 

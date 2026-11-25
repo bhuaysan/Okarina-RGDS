@@ -1678,7 +1678,7 @@ bool decode_terminator(uint32_t w, uint32_t pc, Terminator* t) {
     *t = Terminator{kind, why, false, false, false, 0};
     return true;
   };
-  if (cond != 0xF && ((w >> 25) & 7) == 5) {  // B, BL, BLX (immediate)
+  if (cond != 0xF && ((w >> 25) & 7) == 5) {  // B, BL: A8.8.18, A8.8.25
     int32_t imm = int32_t(w & 0xFFFFFF);
     if (imm & 0x800000) imm -= 0x1000000;  // 24-bit, signed, << 2
     t->has_target = true;
@@ -1690,11 +1690,39 @@ bool decode_terminator(uint32_t w, uint32_t pc, Terminator* t) {
   }
   // `bx lr` and `mov pc, lr` are the returns every function ends with: decoded
   // facts, so returns rather than unresolved hints.
-  if ((w & 0x0FFFFFF0u) == 0x012FFF10u)
+  if ((w & 0x0FFFFFF0u) == 0x012FFF10u)  // BX Rm: A8.8.26
     return (w & 0xF) == 14 ? end("return", nullptr) : end("unresolved", "bx-rm");
-  if ((w & 0x0FFFFFF0u) == 0x012FFF30u) return end("unresolved", "blx-rm");
-  if (((w >> 26) & 3) == 1 && (w & 0x10000u) && ((w >> 12) & 0xF) == 15)
-    return end("unresolved", "ldr-pc");  // LDR pc, [...]
+  if ((w & 0x0FFFFFF0u) == 0x012FFF30u) return end("unresolved", "blx-rm");  // A8.8.28
+  // The cond == 1111 space (A5.7.1 Table A5-23) is classified here, before the load/store
+  // and data-processing tests: it reuses their encoding columns, so a test written for the
+  // conditional space misfiles every word of it. Two classes end a block, one does not.
+  if (cond == 0xF) {
+    if (((w >> 25) & 7) == 5) {  // `1111 101H imm24`: BLX <immediate>, A8.8.27
+      int32_t imm = int32_t(w & 0xFFFFFF);
+      if (imm & 0x800000) imm -= 0x1000000;
+      // The target is Align(pc,4) + SignExtend(imm24:H:'00'), so the low bit is not an
+      // address bit: H (bit 24) is bit 1 of the address and the interworking state, and
+      // H == 1 means the callee runs in Thumb, which this walk does not decode - so that
+      // call gets no edge rather than an ARM block start that is not one.
+      if ((w >> 24) & 1) return end("unresolved", "blx-thumb");
+      t->has_target = true;
+      t->target = pc + 8 + (uint32_t(imm) << 2);
+      t->call = true;  // BLX always sets lr
+      t->kind = "branch";
+      t->has_fallthrough = true;  // a call comes back
+      return true;
+    }
+    // Left in this space: `PLD`/`PLI` (A8.8.89 / A8.8.90, bits 27-26 == 01 with Rd == 1111
+    // for the immediate form) are prefetch hints. They write no register, so the block
+    // continues - a hint is not a jump, and reporting one would invent control flow. The
+    // rest (`SRS`/`RFE`/`CPS`/`SETEND`, NEON, and the unallocated words) is listed as
+    // absent in docs/recompiler.md; a block runs through them rather than guessing an end.
+    return false;
+  }
+  // `LDR pc, [...]`: bit 20 is L (A8.8.66 / A8.8.67); bit 16 is the low bit of Rn, so a
+  // test on it caught only an odd base and let `ldr pc,[r0,#4]` run on as straight-line.
+  if (((w >> 26) & 3) == 1 && (w & (1u << 20)) && ((w >> 12) & 0xF) == 15)
+    return end("unresolved", "ldr-pc");
   // LDM{cond} Rn, {..., pc}: a pop (return) when Rn is sp, a computed jump if not.
   if ((w & 0x0E000000u) == 0x08000000u && (w & 0x00100000u) && (w & 0x8000u))
     return ((w >> 16) & 0xF) == 13 ? end("return", nullptr) : end("unresolved", "ldm-pc");
