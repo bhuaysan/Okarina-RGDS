@@ -21,6 +21,7 @@ constexpr ServiceEntry kServices[] = {
     {"fs:USER", 7, kServiceFsUser},
     {"gsp::Gpu", 8, kServiceGsp},
     {"dsp::DSP", 8, kServiceDsp},
+    {"cfg:u", 5, kServiceCfg},
 };
 
 }  // namespace
@@ -37,6 +38,8 @@ const char* service_name(uint32_t id) {
       return "gsp::Gpu";
     case kServiceDsp:
       return "dsp::DSP";
+    case kServiceCfg:
+      return "cfg:u";
     default:
       return "?";
   }
