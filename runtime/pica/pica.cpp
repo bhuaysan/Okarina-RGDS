@@ -23,14 +23,11 @@ bool store(Gpu&, uint32_t, uint32_t, uint32_t) { return true; }
 // settles both for it.
 bool trigger(Gpu&, uint32_t, uint32_t, uint32_t) { return false; }
 
-// GPUREG_FIXEDATTRIB_DATAi (0x233-0x235): "If immediate-mode vertex submission is enabled (by
-// writing 0xF to the index register) then vertex data is input here directly" (3dbrew, 0x232
-// bits 0-3 "0xF = immediate-mode submission"; gbatek: "[GPUREG_FIXEDATTRIB_INDEX]=0Fh does
-// directly send vertex attribute(s) to the shader unit"). That is vertex input, so a write while
-// 0x232 holds 0xF stops, whatever its value and mask; otherwise it loads a fixed attribute.
-bool fixedattrib_data(Gpu& gpu, uint32_t, uint32_t, uint32_t) {
-  return (gpu.reg(0x232) & 0xF) != 0xF;
-}
+// GPUREG_VTX_FUNC (0x231): "Trigger (0 = idle, non-zero = clear post-vertex cache)" (3dbrew);
+// "drawing seems to work without doing so" (gbatek). runtime/pica keeps no post-vertex cache: a
+// draw fetches every vertex it uses, so a clear needs nothing done. Every write of the game in
+// frames 0-1000 is 1 with mask 0xF, right after its DRAWELEMENTS; any other stops (A88, A129).
+bool vtx_func(Gpu&, uint32_t, uint32_t param, uint32_t mask) { return mask == 0xF && param == 1; }
 
 // GPUREG_GAS_ACCMAX_FEEDBACK (0x125): "Writing bits 0-15 while gas mode is selected in
 // GPUREG_COLOR_OPERATION resets the maximum ... Writes made while another fragment operation
@@ -75,17 +72,19 @@ bool vsh_inputbuffer_config(Gpu&, uint32_t, uint32_t param, uint32_t mask) {
 //   0x011-0x01F  GPUREG_IRQ_REQ, whose bytes trigger the P3D interrupt; 0x010 is the first
 //                (3DS GPU - gbatek.html, "Finalize Interrupt registers");
 //   0x063        GPUREG_EARLYDEPTH_CLEAR, "Trigger (0 = idle, 1 = clear)" (3dbrew);
-//   0x22E, 0x22F GPUREG_DRAWARRAYS, GPUREG_DRAWELEMENTS, "Trigger" (3dbrew);
-//   0x231        GPUREG_VTX_FUNC, "Trigger (... clear post-vertex cache)" (3dbrew);
+//   0x22E        GPUREG_DRAWARRAYS, "Trigger" (3dbrew);
 //   0x23C, 0x23D GPUREG_CMDBUF_JUMP0/1, "Trigger (... execute command buffer)" (3dbrew);
-//   0x25F        GPUREG_RESTART_PRIMITIVE, "Trigger (0 = idle, 1 = reset primitive)" (3dbrew),
-//                and the ids gbatek lists as its mirrors ("Unused Registers that Mirror to
-//                GPUREG_RESTART_PRIMITIVE"): 0x070-0x07F, 0x0FE-0x0FF, 0x127-0x12F,
-//                0x1E0-0x1FF, 0x240-0x241, 0x246-0x249, 0x24B-0x24F, 0x258-0x25D, 0x260-0x27F;
+//   0x070-0x07F, 0x0FE-0x0FF, 0x127-0x12F, 0x1E0-0x1FF, 0x240-0x241, 0x246-0x249, 0x24B-0x24F,
+//                0x258-0x25D, 0x260-0x27F, the ids gbatek lists as mirrors of
+//                GPUREG_RESTART_PRIMITIVE ("Unused Registers that Mirror to
+//                GPUREG_RESTART_PRIMITIVE"), which the game never writes;
 //   0x28F        GPUREG_GSH_CODETRANSFER_END, "Signal transfer end" (3dbrew), and 0x2EF,
 //                GPUREG_VSH2_CODETRANSFER_END (gbatek).
 // Plus 0x110 and 0x111 without a renderer (below), 0x125 in gas mode, 0x233-0x235 in immediate mode, the geometry-shader modes and the
-// vertex shader's transfer registers (above, below). GPUREG_VSH_CODETRANSFER_END (0x2BF) is
+// vertex shader's transfer registers (above, below), and what the draw's handlers stop at (card
+// 068-b, below): GPUREG_DRAWELEMENTS (0x22F), GPUREG_VTX_FUNC (0x231, above),
+// GPUREG_FIXEDATTRIB_INDEX and _DATAi (0x232-0x235), GPUREG_RESTART_PRIMITIVE (0x25F), each with
+// any value or mask the game does not send. GPUREG_VSH_CODETRANSFER_END (0x2BF) is
 // store(): runtime/pica runs the code memory as it stands at a draw, so the end of a transfer
 // needs nothing done (ledger A117). Every other id is store(),
 // GPUREG_TEXUNIT_CONFIG (0x080) among them: its bit 16 is "Clear texture cache (0 = don't clear,
@@ -101,9 +100,8 @@ struct Range {
 };
 constexpr Range kTriggers[] = {
     {0x011, 0x01F}, {0x063, 0x063}, {0x070, 0x07F}, {0x0FE, 0x0FF}, {0x127, 0x12F},
-    {0x1E0, 0x1FF}, {0x22E, 0x22F}, {0x231, 0x231}, {0x23C, 0x23D}, {0x240, 0x241},
-    {0x246, 0x249}, {0x24B, 0x24F}, {0x258, 0x25D}, {0x25F, 0x27F}, {0x28F, 0x28F},
-    {0x2EF, 0x2EF},
+    {0x1E0, 0x1FF}, {0x22E, 0x22E}, {0x23C, 0x23D}, {0x240, 0x241}, {0x246, 0x249},
+    {0x24B, 0x24F}, {0x258, 0x25D}, {0x260, 0x27F}, {0x28F, 0x28F}, {0x2EF, 0x2EF},
 };
 
 struct Table {
@@ -117,7 +115,11 @@ constexpr Table make_table() {
   t.h[kFinalize] = finalize;
   t.h[0x125] = gas_accmax_feedback;
   t.h[0x110] = t.h[0x111] = framebuffer_cache;
+  t.h[0x22F] = draw_elements;
+  t.h[0x231] = vtx_func;
+  t.h[0x232] = fixedattrib_index;
   for (uint32_t id = 0x233; id <= 0x235; ++id) t.h[id] = fixedattrib_data;
+  t.h[0x25F] = restart_primitive;
   t.h[0x229] = geostage_config;
   t.h[0x244] = vsh_com_mode;
   t.h[0x2B9] = vsh_inputbuffer_config;
@@ -210,6 +212,70 @@ bool framebuffer_cache(Gpu& g, uint32_t id, uint32_t param, uint32_t mask) {
   return false;
 }
 
+// GPUREG_FIXEDATTRIB_INDEX (0x232) bits 0-3 "Fixed attribute index (0-11, 0xF = immediate-mode
+// submission)" and GPUREG_FIXEDATTRIB_DATAi (0x233-0x235): three words, "Stored in the fixed
+// attribute currently specified"; DATA0 holds W in bits 8-31 and Z's bits 16-23 in 0-7, DATA1
+// Z's bits 0-15 in 16-31 and Y's bits 8-23 in 0-15, DATA2 Y's bits 0-7 in 24-31 and X in 0-23
+// (3dbrew; gbatek the same as one 96-bit value written "HIGH,MID,LOW", the three ids "mirrors of
+// each other"). A DATA write while the index is 0xF is immediate-mode vertex input (3dbrew,
+// "If immediate-mode vertex submission is enabled ... then vertex data is input here directly";
+// gbatek "does directly send vertex attribute(s) to the shader unit"), which stops whatever its
+// value and mask. What no page settles stops too (ledger A128): a DATA write with a mask other
+// than 0xF, one before any INDEX write or after the third word (whether the index moves on is on
+// no page), an index of 12-14, and an INDEX write with a value partly written. The game writes
+// INDEX, then three DATA words, every time.
+bool fixedattrib_index(Gpu& g, uint32_t, uint32_t, uint32_t) {
+  if (g.fixed_n_ == 1 || g.fixed_n_ == 2) return false;
+  g.fixed_n_ = 0;
+  return true;
+}
+bool fixedattrib_data(Gpu& g, uint32_t, uint32_t param, uint32_t mask) {
+  const uint32_t i = g.reg(0x232) & 0xF;
+  if (i == 0xF || i >= 12 || mask != 0xF || g.fixed_n_ >= 3) return false;
+  g.fixed_words_[g.fixed_n_++] = param;
+  if (g.fixed_n_ < 3) return true;
+  const uint32_t* p = g.fixed_words_;
+  g.fixed_[i][0] = p[2] & 0xFFFFFF;
+  g.fixed_[i][1] = (p[1] & 0xFFFF) << 8 | p[2] >> 24;
+  g.fixed_[i][2] = (p[0] & 0xFF) << 16 | p[1] >> 16;
+  g.fixed_[i][3] = p[0] >> 8;
+  g.fixed_set_ |= 1u << i;
+  return true;
+}
+
+bool Gpu::fixed_attribute(uint32_t i, uint32_t xyzw[4]) const {
+  if (i >= 12 || !(fixed_set_ >> i & 1)) return false;
+  for (int c = 0; c < 4; ++c) xyzw[c] = fixed_[i][c];
+  return true;
+}
+
+// GPUREG_RESTART_PRIMITIVE (0x25F): "Trigger (0 = idle, 1 = reset primitive)" (3dbrew); "Used to
+// terminate a triangle strip/fan ... the restart must be issued at BEGIN of each strip/fan"
+// (gbatek). The game writes 1 with mask 0xF before every one of its draws (ledger A129); any
+// other write stops (A88). A draw is one primitive to the renderer, so a restart only records
+// that the next draw starts a new strip; a strip drawn without one stops at the draw, naming
+// this register (it would go on with the strip before).
+bool restart_primitive(Gpu& g, uint32_t, uint32_t param, uint32_t mask) {
+  if (mask != 0xF || param != 1) return false;
+  g.restarted_ = true;
+  return true;
+}
+
+// GPUREG_DRAWELEMENTS (0x22F): "Trigger (0 = idle, non-zero = draw elements)" (3dbrew); "writing
+// any value starts drawing" (gbatek). Every write of the game in frames 0-1000 is 1 with mask
+// 0xF (A129); any other stops (A88), and so does a draw without a renderer. The registers are
+// decoded (draw_config) and the renderer draws; either may name the register to stop at.
+bool draw_elements(Gpu& g, uint32_t id, uint32_t param, uint32_t mask) {
+  if (mask != 0xF || param != 1 || g.renderer_ == nullptr) return false;
+  Draw d;
+  uint32_t stop = draw_config(g, &d);
+  if (stop == kNumRegs && d.primitive == Primitive::kTriangleStrip && !g.restarted_) stop = 0x25F;
+  g.restarted_ = false;
+  if (stop == kNumRegs && g.renderer_->draw(g, d, &stop)) return true;
+  g.stop_at(stop == kNumRegs ? id : stop);
+  return false;
+}
+
 // The framebuffer registers (GPU_Internal Registers - 3dbrew.html; 3DS GPU - gbatek.html):
 //   0x117 COLORBUFFER_FORMAT bits 0-1 pixel size (2 = 32-bit), 16-18 format (0 = RGBA8);
 //   0x116 DEPTHBUFFER_FORMAT bits 0-1 (3 = "24-bit depth + 8-bit stencil");
@@ -280,6 +346,9 @@ const char* format_stop(const Status& s, char* buf, size_t size) {
     case Stop::kUnfinalized:
       snprintf(buf, size, "pica: STOP list without FINALIZE frame %u", s.frame);
       break;
+    case Stop::kVertexShader:
+      snprintf(buf, size, "pica: STOP vertex shader frame %u", s.frame);
+      break;
     case Stop::kNone:
       buf[0] = '\0';
       break;
@@ -299,7 +368,7 @@ bool Gpu::write(uint32_t id, uint32_t param, uint32_t mask) {
 }
 
 void Gpu::stop_at(uint32_t id) {
-  status_.stop = Stop::kRegister;
+  status_.stop = id == kVertexShader ? Stop::kVertexShader : Stop::kRegister;
   status_.id = id;
   status_.frame = frame_;
 }

@@ -1,0 +1,113 @@
+// The replay's renderer up to the vertex shader (pipeline.h).
+#include "pipeline.h"
+
+#include <GLES3/gl32.h>
+#include <stdlib.h>
+#include <string.h>
+
+namespace pipeline {
+namespace {
+
+// The vertex attribute types ("0 = Byte, 1 = Unsigned byte, 2 = Short, 3 = Float", 3dbrew
+// GPUREG_ATTRIBBUFFERS_FORMAT_LOW) as GL types, passed to the shader as integers converted to
+// float, not normalized (ledger A127).
+constexpr GLenum kTypes[4] = {GL_BYTE, GL_UNSIGNED_BYTE, GL_SHORT, GL_FLOAT};
+// DEPTH_COLOR_MASK's depth functions: "0 Never, 1 Always, 2 Equal, 3 Not equal, 4 Less than,
+// 5 Less than or equal, 6 Greater than, 7 Greater than or equal" (3DS GPU - gbatek.html).
+constexpr GLenum kDepthFuncs[8] = {GL_NEVER, GL_ALWAYS, GL_EQUAL,   GL_NOTEQUAL,
+                                   GL_LESS,  GL_LEQUAL, GL_GREATER, GL_GEQUAL};
+
+}  // namespace
+
+Pipeline::~Pipeline() {
+  if (vao_ == 0) return;
+  glDeleteVertexArrays(1, &vao_);
+  glDeleteBuffers(1, &ibo_);
+  glDeleteBuffers(12, vbo_);
+}
+
+// The replay's bytes at physical `addr`, all `size` of them in VRAM or in FCRAM, or nullptr.
+const uint8_t* Pipeline::at(uint32_t addr, uint64_t size) const {
+  if (addr >= pica::kVramPhysical && addr - pica::kVramPhysical + size <= pica::kVramBytes)
+    return vram_ + (addr - pica::kVramPhysical);
+  if (addr >= kFcramPhysical && addr - kFcramPhysical + size <= kFcramBytes)
+    return fcram_ + (addr - kFcramPhysical);
+  return nullptr;
+}
+
+bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
+  // The indices: the vertices from the smallest to the largest are fetched, and the indices
+  // rebased to the smallest.
+  const uint8_t* list = at(d.index_addr, uint64_t(d.count) * 2);
+  *stop = 0x227;
+  if (list == nullptr) return false;
+  *stop = 0x111;  // a GL failure, or a write-back that fails, is not the game's (targets.h)
+  if (!targets_.sync(d.index_addr, d.count * 2, false)) return false;
+  uint16_t* indices = static_cast<uint16_t*>(malloc(size_t(d.count) * 2));
+  if (indices == nullptr) return false;
+  memcpy(indices, list, size_t(d.count) * 2);
+  uint32_t lo = 0xFFFF, hi = 0;
+  for (uint32_t i = 0; i < d.count; ++i) {
+    if (indices[i] < lo) lo = indices[i];
+    if (indices[i] > hi) hi = indices[i];
+  }
+  for (uint32_t i = 0; i < d.count; ++i) indices[i] = uint16_t(indices[i] - lo);
+  if (vao_ == 0) {
+    glGenVertexArrays(1, &vao_);
+    glGenBuffers(1, &ibo_);
+    glGenBuffers(12, vbo_);
+  }
+  glBindVertexArray(vao_);
+  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo_);
+  glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(d.count) * 2, indices, GL_STREAM_DRAW);
+  free(indices);
+  // The vertex arrays, one GL buffer each.
+  for (uint32_t b = 0; b < 12; ++b) {
+    const pica::VertexBuffer& v = d.buffer[b];
+    if (!v.used) continue;
+    const uint64_t first = uint64_t(v.addr) + uint64_t(lo) * v.stride;
+    const uint64_t bytes = uint64_t(hi - lo + 1) * v.stride;
+    const uint8_t* p = first >> 32 ? nullptr : at(uint32_t(first), bytes);
+    *stop = 0x203 + 3 * b;
+    if (p == nullptr) return false;
+    *stop = 0x111;
+    if (!targets_.sync(uint32_t(first), uint32_t(bytes), false)) return false;
+    glBindBuffer(GL_ARRAY_BUFFER, vbo_[b]);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(bytes), p, GL_STREAM_DRAW);
+  }
+  // The attributes, at the input register each feeds; the other registers get no array.
+  for (GLuint reg = 0; reg < 16; ++reg) glDisableVertexAttribArray(reg);
+  for (uint32_t c = 0; c < d.attributes; ++c) {
+    const pica::Attribute& a = d.attr[c];
+    if (a.fixed) {
+      glVertexAttrib4fv(a.reg, a.value);
+      continue;
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, vbo_[a.buffer]);
+    glVertexAttribPointer(a.reg, a.size, kTypes[a.type], GL_FALSE, GLsizei(d.buffer[a.buffer].stride),
+                          reinterpret_cast<const void*>(uintptr_t(a.offset)));
+    glEnableVertexAttribArray(a.reg);
+  }
+  // The colour and depth buffers, and the state of the draw (ledger A130). GL's window
+  // coordinates are the buffer's own axes: x along FRAMEBUFFER_DIM's first, y its rows (A121).
+  *stop = targets_.bind(gpu);
+  if (*stop != pica::kNumRegs) return false;
+  glViewport(d.viewport_x, d.viewport_y, GLsizei(d.viewport_w), GLsizei(d.viewport_h));
+  if (d.cull_back) {
+    glEnable(GL_CULL_FACE);
+    glFrontFace(GL_CCW);
+    glCullFace(GL_BACK);
+  } else {
+    glDisable(GL_CULL_FACE);
+  }
+  // "Setting the 'Depth test enabled' bit to 0 will not also disable depth writes. It will
+  // instead behave as if the depth function were set to 'Always'" (3dbrew): GL's test stays on.
+  glEnable(GL_DEPTH_TEST);
+  glDepthFunc(d.depth_test ? kDepthFuncs[d.depth_func] : GL_ALWAYS);
+  glDepthMask(d.depth_write ? GL_TRUE : GL_FALSE);
+  glColorMask(d.colour_write[0], d.colour_write[1], d.colour_write[2], d.colour_write[3]);
+  *stop = glGetError() == GL_NO_ERROR ? pica::kVertexShader : 0x111;
+  return false;
+}
+
+}  // namespace pipeline

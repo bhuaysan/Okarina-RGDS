@@ -1,10 +1,10 @@
 // Round 065 (review 124 survivors, review 121 non-blocker 3): the edge values of the two
 // conditional stops, and the last words of a list.
-//   0x233-0x235 stop while the LOW NIBBLE of 0x232 is 0xF (immediate-mode vertex submission);
+//   0x233-0x235 stop while the LOW NIBBLE of 0x232 is 0xF (immediate-mode vertex submission)
+//   or, since card 068-b (A128), 0xC-0xE (no such fixed attribute);
 //   0x125 stops while the LOW TWO BITS of 0x100 are 1 (gas mode).
 // t_stop tries one value that does and a few that do not; here every value of the low byte and
-// some with high bits set, so a mask of 3 bits, a comparison against 0xE, or a mask of 4 bits
-// for the mode cannot pass.
+// some with high bits set, so a mask of 3 bits or a mask of 4 bits for the mode cannot pass.
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -26,7 +26,8 @@ int main() {
         g.begin_frame(3);
         const uint32_t list[] = {value, hdr(0x232, 0xF, 0, false), 0x44, hdr(id, 0xF, 0, false)};
         const pica::Status s = g.submit(list, 4);
-        if (id <= 0x235 && (value & 0xF) == 0xF) {
+        // 0xF: immediate mode; 0xC-0xE: no such fixed attribute (card 068-b, A128).
+        if (id <= 0x235 && (value & 0xF) >= 0xC) {
           CHECK(stops_at(s, id) && s.frame == 3);
           CHECK(g.reg(id) == 0x44);  // stored first
         } else {

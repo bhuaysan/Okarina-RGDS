@@ -8,6 +8,8 @@
 //       the other buffer only, in both directions;
 //   (3) a buffer changed by a draw that wrote depth or stencil only, and then moved by the
 //       registers, stops at the register that names the other buffer, in bind and in flush.
+// Since card 068-a (A126) a flush writes nothing to VRAM: the flushed bytes reach it at the
+// first reader or at the end (Targets::finish), which writes back only what changed.
 #include <GLES3/gl32.h>
 
 #include "egl.h"
@@ -84,6 +86,8 @@ int main() {
     set_word(at(kColour, 0, 0), kSentinel);
     put(g, 0x111, 1);
     CHECK(g.status().stop == pica::Stop::kNone);
+    CHECK(word(at(kDepth, 0, 0)) == kDepth00);  // lazy: nothing written at the flush
+    CHECK(t.finish());
     CHECK(word(at(kDepth, 0, 0)) == (0x7Eu << 24 | kDepth00));
     CHECK(word(at(kDepth, 5, 3)) == (0x7Eu << 24 | ((0x35u * 0x10101u) & 0xFFFFFF)));
     CHECK(word(at(kColour, 0, 0)) == kSentinel);
@@ -104,6 +108,7 @@ int main() {
     set_word(at(kColour, 0, 0), kSentinel);
     put(g, 0x111, 1);
     CHECK(g.status().stop == pica::Stop::kNone);
+    CHECK(t.finish());
     CHECK(word(at(kDepth, 0, 0)) == 0x00FFFFFFu);      // depth written, the stencil (0) kept
     CHECK(word(at(kColour, 0, 0)) == kSentinel);
     CHECK(word(at(kColour, 1, 0)) == 0x01FE5B80u);      // another pixel: as loaded
@@ -122,6 +127,7 @@ int main() {
     set_word(at(kDepth, 0, 0), kSentinel);
     put(g, 0x111, 1);
     CHECK(g.status().stop == pica::Stop::kNone);
+    CHECK(t.finish());
     CHECK(word(at(kColour, 0, 0)) == 0x0000FFFFu);      // the bytes A, B, G, R of opaque blue
     CHECK(word(at(kDepth, 0, 0)) == kSentinel);
   }

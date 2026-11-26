@@ -20,7 +20,12 @@ enum class Stop : uint8_t {
   kRegister,   // a write to `id` with no implementation: a trigger (pica.cpp), or an id >= kNumRegs
   kTruncated,  // the command starting at word `word` of the list runs past the list's end
   kUnfinalized,  // submit_list(): the list was processed to its end without a FINALIZE write
+  kVertexShader,  // a draw needs its vertex shader, which has no translation yet (card 068-c)
 };
+
+// Not a register: what a renderer names (Renderer::draw) when a draw reaches its vertex shader
+// without a translation of it; the stop is then kVertexShader.
+constexpr uint32_t kVertexShader = 0x10000;
 
 struct Status {
   Stop stop = Stop::kNone;
@@ -33,8 +38,9 @@ struct Status {
 // kRegister: "pica: STOP DRAWELEMENTS (0x22F) frame 3", the name (GPUREG_ dropped)
 // from the saved 3dbrew page, or "pica: STOP 0x045 frame 3" where the page has none and for ids
 // >= kNumRegs. kTruncated: "pica: STOP truncated command at word 5
-// frame 3". kUnfinalized: "pica: STOP list without FINALIZE frame 3". kNone: "". The one place
-// the line is made, so that register names go in here.
+// frame 3". kUnfinalized: "pica: STOP list without FINALIZE frame 3". kVertexShader: "pica: STOP
+// vertex shader frame 3". kNone: "". The one place the line is made, so that register names go
+// in here.
 const char* format_stop(const Status& s, char* buf, size_t size);
 
 // The vertex shader's uploaded memory (card 066; GPU_Internal Registers - 3dbrew.html, "Shader
@@ -93,19 +99,69 @@ constexpr uint32_t tiled_index(uint32_t x, uint32_t y, uint32_t width) {
                                                  (y & 2) << 2 | (x & 4) << 2 | (y & 4) << 3);
 }
 
+// A float1.7.16 value in bits 0-23 ("float24": sign bit 23, exponent bits 16-22 biased by 63,
+// mantissa bits 0-15; 3DS GPU - gbatek.html, "Float24") as a float. Exponent 0 is a zero of that
+// sign, mantissa dropped; exponent 0x7F an infinity or NaN (ledger A128).
+float f24(uint32_t v);
+
+// A draw as the vertex registers describe it (card 068-b; GPU_Internal Registers - 3dbrew.html,
+// "Geometry pipeline registers"; 3DS GPU - gbatek.html, "Vertex Attribute Arrays"), decoded by
+// draw_config(). Addresses are physical. Each of the `attributes` vertex attributes feeds the
+// shader's input register `reg` (VSH_ATTRIBUTES_PERMUTATION) either from a vertex array, as
+// `size` components of `type` (0 byte, 1 unsigned byte, 2 short, 3 float) at byte `offset` of
+// a vertex of buffer `buffer`, or with the fixed value `value` (ledger A127).
+struct Attribute {
+  bool fixed;
+  uint8_t reg, type, size, buffer;
+  uint32_t offset;
+  float value[4];
+};
+struct VertexBuffer {
+  bool used;
+  uint32_t addr, stride;
+};
+enum class Primitive : uint8_t { kTriangles, kTriangleStrip };
+struct Draw {
+  Primitive primitive;
+  uint32_t index_addr, count;  // `count` 16-bit indices at `index_addr`
+  uint32_t attributes;
+  Attribute attr[12];
+  VertexBuffer buffer[12];
+  bool cull_back;  // FACECULLING_CONFIG 2, else 0: no culling (ledger A130)
+  int32_t viewport_x, viewport_y;
+  uint32_t viewport_w, viewport_h;  // along FRAMEBUFFER_DIM's first and second axis (A121)
+  float depth_scale, depth_offset;  // depth = scale * z / w + offset (Z-buffer mode)
+  bool depth_test, depth_write, colour_write[4];
+  uint8_t depth_func;  // 0 never, 1 always, 2 equal, 3 not equal, 4 less, 5 less or equal, ...
+};
+// Decodes the registers a DRAWELEMENTS reads into `d`. Returns kNumRegs when they select what
+// runtime/pica implements, else the id of the first register that selects anything else, for
+// its STOP line (ledgers A84, A127-A130).
+uint32_t draw_config(const Gpu& gpu, Draw* d);
+
 // What runtime/pica hands to the renderer that holds the colour and depth buffers (the replay's
-// GL targets, runtime/pica/replay/targets.h): GPUREG_FRAMEBUFFER_FLUSH and _INVALIDATE. Each
-// returns false when it meets something it has no implementation for, with `*stop` the
-// register to name. Without a renderer both registers stop.
+// GL targets, runtime/pica/replay/targets.h): GPUREG_FRAMEBUFFER_FLUSH and _INVALIDATE, and the
+// draws (card 068-b). Each returns false when it meets something it has no implementation for,
+// with `*stop` the register to name. Without a renderer these registers stop; a renderer that
+// does not draw stops at DRAWELEMENTS.
 class Renderer {
  public:
   virtual bool flush(const Gpu& gpu, uint32_t* stop) = 0;
   virtual bool invalidate(const Gpu& gpu, uint32_t* stop) = 0;
+  virtual bool draw(const Gpu&, const Draw&, uint32_t* stop) {
+    *stop = 0x22F;
+    return false;
+  }
 
  protected:
   ~Renderer() = default;
 };
 bool framebuffer_cache(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
+// The handlers of the draw (pica.cpp): the fixed attributes, RESTART_PRIMITIVE, DRAWELEMENTS.
+bool fixedattrib_index(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
+bool fixedattrib_data(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
+bool restart_primitive(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
+bool draw_elements(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
 
 class Gpu {
  public:
@@ -139,9 +195,17 @@ class Gpu {
   const ShaderMemory& vsh() const { return vsh_; }
   uint64_t vsh_program_hash() const;
 
+  // Fixed attribute `i` (0-11) as last written through FIXEDATTRIB_DATA: its float24 X, Y, Z, W;
+  // false when it was never written.
+  bool fixed_attribute(uint32_t i, uint32_t xyzw[4]) const;
+
  private:
   friend bool vsh_transfer(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
   friend bool framebuffer_cache(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
+  friend bool fixedattrib_index(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
+  friend bool fixedattrib_data(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
+  friend bool restart_primitive(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
+  friend bool draw_elements(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
   bool write(uint32_t id, uint32_t param, uint32_t mask);
   void stop_at(uint32_t id);
 
@@ -157,6 +221,11 @@ class Gpu {
   uint32_t code_at_ = 0, opdesc_at_ = 0, float_at_ = 0, pending_n_ = 0;
   bool float32_ = false;
   uint32_t pending_[4] = {};
+  // The fixed attributes (float24 X, Y, Z, W), which of them were written, the words of the one
+  // being written (3: complete, a new FIXEDATTRIB_INDEX comes first), and whether a
+  // RESTART_PRIMITIVE came since the last draw.
+  uint32_t fixed_[12][4] = {}, fixed_set_ = 0, fixed_n_ = 3, fixed_words_[3] = {};
+  bool restarted_ = false;
 };
 
 }  // namespace pica
