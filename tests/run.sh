@@ -988,6 +988,17 @@ else
   echo "FAIL: retro gate (docs/retros/README.md)"; fail=1
 fi
 
+# ROADMAP.md is the state file, not the history (ROADMAP D19). It had grown to 1094 lines,
+# most of them closed queue items and review findings that every session then read. Closed
+# items are in git log, non-blockers in docs/findings.md. The cap only holds because it
+# fails here.
+roadmap_lines=$(wc -l <ROADMAP.md)
+if [ "$roadmap_lines" -le 320 ] && [ -f docs/findings.md ]; then
+  echo "ok:   ROADMAP.md is a state file within its line cap"
+else
+  echo "FAIL: ROADMAP.md has $roadmap_lines lines (cap 320) or docs/findings.md is missing - history goes to docs/roadmap-archive.md, findings to docs/findings.md"; fail=1
+fi
+
 if python3 -c '
 lines = [l for l in open("docs/learnings.md", encoding="utf-8").read().splitlines()
          if l.startswith("- ")]
