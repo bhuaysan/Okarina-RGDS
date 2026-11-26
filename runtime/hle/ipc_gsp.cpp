@@ -199,7 +199,7 @@ void gsp_vram_map() {
   void* mapped = mmap(reinterpret_cast<void*>(kVram), kVramSize, PROT_READ,
                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
   if (reinterpret_cast<uint32_t>(mapped) != kVram) hle_stop("VRAM mmap failed");
-  guest_range_add(kVram, kVramSize);
+  guest_range_add(kVram, kVramSize, false);   // RequestDMA makes it writable around its copy
 }
 
 // The scheduler calls this when no guest thread can run and none sleeps (threads.cpp

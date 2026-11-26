@@ -46,7 +46,7 @@ void dsp_memory_map() {
   void* mapped = mmap(reinterpret_cast<void*>(kDspMemory), kDspMemorySize,
                       PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
   if (reinterpret_cast<uint32_t>(mapped) != kDspMemory) hle_stop("DSP memory mmap failed");
-  guest_range_add(kDspMemory, kDspMemorySize);
+  guest_range_add(kDspMemory, kDspMemorySize, true);
 }
 
 }  // namespace
@@ -179,6 +179,9 @@ void dsp_request(uint32_t* cmd) {
                  unsigned(cmd[1]), unsigned(cmd[2]), unsigned(size), unsigned(buffer[0]));
       if (!guest_range_ok(addr, size))
         hle_stop("ReadPipeIfPossible buffer 0x%08x+0x%x", unsigned(addr), unsigned(size));
+      if (!guest_range_writable(addr, size))   // card 071: the copy below would fault
+        hle_stop("ReadPipeIfPossible buffer 0x%08x+0x%x: read-only memory", unsigned(addr),
+                 unsigned(size));
       const uint32_t n = size < g_pipe_left ? size : g_pipe_left;
       const uint8_t* queued = reinterpret_cast<const uint8_t*>(kPipeAnswer);
       memcpy(reinterpret_cast<void*>(addr), queued + (sizeof kPipeAnswer - g_pipe_left), n);
