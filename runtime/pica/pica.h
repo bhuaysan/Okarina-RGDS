@@ -29,7 +29,9 @@ struct Status {
 };
 
 // The STOP line for `s`, without a line break, into `buf` (always terminated); returns `buf`.
-// kRegister: "pica: STOP 0x22F frame 3". kTruncated: "pica: STOP truncated command at word 5
+// kRegister: "pica: STOP DRAWELEMENTS (0x22F) frame 3", the name (GPUREG_ dropped)
+// from the saved 3dbrew page, or "pica: STOP 0x045 frame 3" where the page has none and for ids
+// >= kNumRegs. kTruncated: "pica: STOP truncated command at word 5
 // frame 3". kNone: "". The one place the line is made, so that register names go in here.
 const char* format_stop(const Status& s, char* buf, size_t size);
 
