@@ -149,7 +149,9 @@ bool Targets::sync(uint32_t addr, uint32_t size, bool write) {
     owed |= in && unwritten_[i];
   }
   if (write && hit && (changed_[0] || changed_[1])) return false;
-  if (owed && !write_back()) return false;
+  // A writer that meets a held buffer drops both (below), so everything a flush left is written
+  // back first: nothing may stay unwritten once nothing is held (review 146).
+  if ((owed || (write && hit)) && !write_back()) return false;
   if (write && hit) held_ = false;
   return true;
 }
