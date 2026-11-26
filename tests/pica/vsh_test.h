@@ -43,6 +43,19 @@ constexpr uint32_t mad(uint32_t dst, uint32_t src1, uint32_t src2, uint32_t src3
 constexpr uint32_t kAdd = 0x00, kDp3 = 0x01, kDp4 = 0x02, kMul = 0x08, kMax = 0x0C,
                    kRcp = 0x0E, kRsq = 0x0F, kMova = 0x12, kMov = 0x13;
 constexpr uint32_t kNop = 0x21u << 26, kEnd = 0x22u << 26;
+// Format 1c, CMP: CMPX, CMPY (0 EQ, 1 NE, 2 LT, 3 LE, 4 GT, 5 GE), then as format 1.
+constexpr uint32_t cmp(uint32_t x, uint32_t y, uint32_t src1, uint32_t src2, uint32_t d,
+                       uint32_t idx = 0) {
+  return 0x2Eu << 26 | x << 24 | y << 21 | idx << 19 | src1 << 12 | src2 << 7 | d;
+}
+// Formats 2 and 3: CALL, IFU (bool b), IFC (CONDOP 0 OR, 1 AND, 2 X, 3 Y; REFX, REFY); DST, NUM.
+constexpr uint32_t call(uint32_t dst, uint32_t num) { return 0x24u << 26 | dst << 10 | num; }
+constexpr uint32_t ifu(uint32_t b, uint32_t dst, uint32_t num) {
+  return 0x27u << 26 | b << 22 | dst << 10 | num;
+}
+constexpr uint32_t ifc(uint32_t condop, uint32_t refx, uint32_t refy, uint32_t dst, uint32_t num) {
+  return 0x28u << 26 | refx << 25 | refy << 24 | condop << 22 | dst << 10 | num;
+}
 
 inline void put(pica::Gpu& g, uint32_t id, uint32_t value) {
   const uint32_t w[] = {value, hdr(id, 0xF, 0, false)};

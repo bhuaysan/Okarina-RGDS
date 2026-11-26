@@ -4,8 +4,9 @@
 // only the instructions runtime/pica implements; any other stops by name. No GL here.
 //
 // Pages: docs/reference/GPU_Shader Instruction Set - 3dbrew.html (instruction formats, opcodes,
-// operand descriptors, relative addressing, registers) and GPU_Internal Registers - 3dbrew.html
-// (GPUREG_SH_ENTRYPOINT, _BOOLUNIFORM, _OUTMAP_TOTAL, _OUTMAP_Oi, _OUTMAP_MASK).
+// operand descriptors, relative addressing, comparison, conditions, control flow, registers) and
+// GPU_Internal Registers - 3dbrew.html (GPUREG_SH_ENTRYPOINT, _BOOLUNIFORM, _OUTMAP_TOTAL,
+// _OUTMAP_Oi, _OUTMAP_MASK).
 #pragma once
 
 #include <stddef.h>
@@ -35,8 +36,8 @@ uint32_t vsh_config(const Gpu& gpu, VshConfig* v);
 
 // The id a renderer names for a stop in the program (not a register; Gpu::stop_at makes it
 // Stop::kVertexShader): the instruction at code word `word` has no implementation, or an operand
-// or a placement of it has none; word kShaderCodeWords: the program runs past its last code word
-// without an END.
+// or a placement of it has none (for the translation: its place in the program's flow, vsh.cpp
+// block()); word kShaderCodeWords: the program runs past its last code word without an END.
 constexpr uint32_t vsh_stop(uint32_t word, uint32_t opcode) {
   return kVertexShader | word << 6 | (opcode & 0x3F);
 }
@@ -46,12 +47,15 @@ const char* vsh_opcode_name(uint32_t opcode);
 // The program from the entry point as GLSL ES 3.00 source, into `*source` (malloc'd, the caller
 // frees it; nullptr on a stop): input register vN at attribute location N, output k written to
 // `out vec4 pica_o<k>`, the position to gl_Position with the depth map of `uniform vec2
-// pica_depth` (scale, offset), the float uniforms as `uniform vec4 c[96]`. `*inputs` gets the
-// input registers the program reads (bit N for vN). Returns kNumRegs, or a vsh_stop() id.
+// pica_depth` (scale, offset), the float uniforms as `uniform vec4 c[96]`, the bool uniforms as
+// `uniform int pica_b` (bit N for bN). `*inputs` gets the input registers the program reads
+// (bit N for vN). Returns kNumRegs, or a vsh_stop() id.
 uint32_t vsh_glsl(const Gpu& gpu, const VshConfig& v, char** source, uint32_t* inputs);
 
-// The same program run on one vertex: `in` holds v0-v15, `out` gets o0-o15 as the program
-// leaves them. Returns kNumRegs, or the vsh_stop() id vsh_glsl() returns for this program.
+// The same program run on one vertex, the page's control flow followed as written: `in` holds
+// v0-v15, `out` gets o0-o15 as the program leaves them. Returns kNumRegs, or the vsh_stop() id of
+// the instruction it cannot run, which vsh_glsl() stops at too; vsh_glsl() also stops on
+// programs whose flow it cannot express as GLSL, which this runs.
 uint32_t vsh_run(const Gpu& gpu, const VshConfig& v, const float in[16][4], float out[16][4]);
 
 }  // namespace pica

@@ -59,6 +59,7 @@ uint32_t Cache::get(const pica::Gpu& gpu, const pica::VshConfig& v, uint32_t* sh
 
 void set_uniforms(uint32_t program, const pica::VshConfig& v, const pica::Draw& d) {
   glUniform4fv(glGetUniformLocation(program, "c"), pica::kFloatUniforms, &v.c[0][0]);
+  glUniform1i(glGetUniformLocation(program, "pica_b"), GLint(v.bools));
   glUniform2f(glGetUniformLocation(program, "pica_depth"), d.depth_scale, d.depth_offset);
 }
 

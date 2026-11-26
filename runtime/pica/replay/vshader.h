@@ -38,7 +38,7 @@ class Cache {
 };
 
 // Sets the draw's uniforms on `program` (linked from a Cache shader, current): c0-c95 as
-// `v.c`, and pica_depth = (depth scale, depth offset) of `d`.
+// `v.c`, pica_b = b0-b15 (bit N for bN), and pica_depth = (depth scale, depth offset) of `d`.
 void set_uniforms(uint32_t program, const pica::VshConfig& v, const pica::Draw& d);
 
 }  // namespace vshader
