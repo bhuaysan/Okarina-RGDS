@@ -53,6 +53,23 @@ bool gas_accmax_feedback(Gpu& gpu, uint32_t, uint32_t, uint32_t) {
 // full-mask write ends the list (Gpu::submit), and any other write stops (A99).
 bool finalize(Gpu&, uint32_t, uint32_t param, uint32_t mask) { return mask == 0xF && param != 0; }
 
+// Modes of the shader stages that runtime/pica does not run: the geometry shader. Each stops
+// when the write writes the byte that selects it ("Parameter masking"); the game never does
+// (ledger A120). GPUREG_GEOSTAGE_CONFIG (0x229) bits 0-1 "Geometry shader in use (0 = not in
+// use, 2 = in use)"; GPUREG_VSH_COM_MODE (0x244) bit 0 "Geometry shader configuration enabled";
+// GPUREG_VSH_INPUTBUFFER_CONFIG (0x2B9) bits 8-15 "Use reserved geometry shader subdivision ...
+// (always 0 for vertex shaders)" and bits 24-31 "Use geometry shader (0x8 = use, 0xA0 = don't
+// use) (always 0xA0 for vertex shaders)" (all GPU_Internal Registers - 3dbrew.html).
+bool geostage_config(Gpu&, uint32_t, uint32_t param, uint32_t mask) {
+  return !(mask & 1) || (param & 3) == 0;
+}
+bool vsh_com_mode(Gpu&, uint32_t, uint32_t param, uint32_t mask) {
+  return !(mask & 1) || (param & 1) == 0;
+}
+bool vsh_inputbuffer_config(Gpu&, uint32_t, uint32_t param, uint32_t mask) {
+  return (!(mask & 2) || (param & 0xFF00) == 0) && (!(mask & 8) || (param >> 24) == 0xA0);
+}
+
 // The registers whose write starts an action, with the saved page that says so:
 //   0x010        GPUREG_FINALIZE (above);
 //   0x011-0x01F  GPUREG_IRQ_REQ, whose bytes trigger the P3D interrupt; 0x010 is the first
@@ -66,9 +83,12 @@ bool finalize(Gpu&, uint32_t, uint32_t param, uint32_t mask) { return mask == 0x
 //                and the ids gbatek lists as its mirrors ("Unused Registers that Mirror to
 //                GPUREG_RESTART_PRIMITIVE"): 0x070-0x07F, 0x0FE-0x0FF, 0x127-0x12F,
 //                0x1E0-0x1FF, 0x240-0x241, 0x246-0x249, 0x24B-0x24F, 0x258-0x25D, 0x260-0x27F;
-//   0x28F, 0x2BF GPUREG_GSH_/VSH_CODETRANSFER_END, "Signal transfer end" (3dbrew), and 0x2EF,
+//   0x28F        GPUREG_GSH_CODETRANSFER_END, "Signal transfer end" (3dbrew), and 0x2EF,
 //                GPUREG_VSH2_CODETRANSFER_END (gbatek).
-// Plus 0x125 in gas mode and 0x233-0x235 in immediate mode (above). Every other id is store(),
+// Plus 0x125 in gas mode, 0x233-0x235 in immediate mode, the geometry-shader modes and the
+// vertex shader's transfer registers (above, below). GPUREG_VSH_CODETRANSFER_END (0x2BF) is
+// store(): runtime/pica runs the code memory as it stands at a draw, so the end of a transfer
+// needs nothing done (ledger A117). Every other id is store(),
 // GPUREG_TEXUNIT_CONFIG (0x080) among them: its bit 16 is "Clear texture cache (0 = don't clear,
 // 1 = clear)" (3dbrew), "(0=No change, 1=Clear) (W)" (gbatek), and a write that sets it needs
 // nothing done here: runtime/pica keeps no texture cache, so a draw will read its textures from
@@ -84,7 +104,7 @@ constexpr Range kTriggers[] = {
     {0x011, 0x01F}, {0x063, 0x063}, {0x070, 0x07F}, {0x0FE, 0x0FF}, {0x110, 0x111},
     {0x127, 0x12F}, {0x1E0, 0x1FF}, {0x22E, 0x22F}, {0x231, 0x231}, {0x23C, 0x23D},
     {0x240, 0x241}, {0x246, 0x249}, {0x24B, 0x24F}, {0x258, 0x25D}, {0x25F, 0x27F},
-    {0x28F, 0x28F}, {0x2BF, 0x2BF}, {0x2EF, 0x2EF},
+    {0x28F, 0x28F}, {0x2EF, 0x2EF},
 };
 
 struct Table {
@@ -98,6 +118,11 @@ constexpr Table make_table() {
   t.h[kFinalize] = finalize;
   t.h[0x125] = gas_accmax_feedback;
   for (uint32_t id = 0x233; id <= 0x235; ++id) t.h[id] = fixedattrib_data;
+  t.h[0x229] = geostage_config;
+  t.h[0x244] = vsh_com_mode;
+  t.h[0x2B9] = vsh_inputbuffer_config;
+  for (uint32_t id = 0x2C0; id <= 0x2DD; ++id)
+    if (id != 0x2C9 && id != 0x2CA && id != 0x2D4) t.h[id] = vsh_transfer;
   return t;
 }
 constexpr Table kHandlers = make_table();
@@ -115,6 +140,72 @@ constexpr uint32_t byte_mask(uint32_t mask) {
 }
 
 }  // namespace
+
+// The vertex shader's transfer registers (GPU_Internal Registers - 3dbrew.html, "Shader
+// registers"; gbatek "Shader 1 (Vertex Shader)"). Each INDEX register sets where its DATA
+// registers write next; each DATA id of a group (DATA0-7) is the same FIFO (gbatek "Aliases"):
+//   0x2C0 FLOATUNIFORM_INDEX: bits 0-7 the uniform (0-95 = c0-c95), bit 31 the mode (0 =
+//         float1.7.16, 1 = float1.8.23). 0x2C1-0x2C8 DATA: "after each time a 4-component
+//         uniform register is successfully set, the target register index is incremented";
+//         float24 is three words "ZZWWWWWW", "YYYYZZZZ", "XXXXXXYY", float32 four, "each the
+//         float32 value of the uniform register's 4 components, in the reverse order": W, Z, Y,
+//         X (ledger A118).
+//   0x2CB CODETRANSFER_INDEX, 0x2D5 OPDESCS_INDEX: bits 0-11 the offset. 0x2CC-0x2D3, 0x2D6-0x2DD
+//         DATA: "writes the provided value ... at the offset ... The offset in question is
+//         incremented after each write".
+// What no page settles stops, naming the id (ledger A119): a mask other than 0xF, set bits
+// outside an INDEX register's fields, a DATA write before its INDEX register was ever written,
+// a write past the end of its memory (A118), and a new uniform index while a uniform is only
+// partly written. The game does none of these in frames 0-1000.
+bool vsh_transfer(Gpu& g, uint32_t id, uint32_t param, uint32_t mask) {
+  if (mask != 0xF) return false;
+  ShaderMemory& m = g.vsh_;
+  if (id == 0x2C0) {
+    if ((param & 0x7FFFFF00) != 0 || g.pending_n_ != 0) return false;
+    g.float_at_ = param & 0xFF;
+    g.float32_ = (param >> 31) != 0;
+    return true;
+  }
+  if (id <= 0x2C8) {
+    if (g.written(0x2C0) == 0 || g.float_at_ >= kFloatUniforms) return false;
+    g.pending_[g.pending_n_++] = param;
+    if (g.pending_n_ < (g.float32_ ? 4u : 3u)) return true;
+    const uint32_t* p = g.pending_;
+    FloatUniform& f = m.f[g.float_at_++];
+    if (g.float32_) {
+      f = {p[3], p[2], p[1], p[0], true};
+    } else {
+      f = {p[2] >> 8, (p[1] >> 16) | (p[2] & 0xFF) << 16, (p[0] >> 24) | (p[1] & 0xFFFF) << 8,
+           p[0] & 0xFFFFFF, false};
+    }
+    g.pending_n_ = 0;
+    return true;
+  }
+  if (id == 0x2CB || id == 0x2D5) {
+    if ((param & ~0xFFFu) != 0) return false;
+    (id == 0x2CB ? g.code_at_ : g.opdesc_at_) = param;
+    return true;
+  }
+  if (id <= 0x2D3) {
+    if (g.written(0x2CB) == 0 || g.code_at_ >= kShaderCodeWords) return false;
+    m.code[g.code_at_++] = param;
+    return true;
+  }
+  if (g.written(0x2D5) == 0 || g.opdesc_at_ >= kShaderOpdescs) return false;
+  m.opdesc[g.opdesc_at_++] = param;
+  return true;
+}
+
+uint64_t Gpu::vsh_program_hash() const {
+  uint64_t h = 0xCBF29CE484222325u;
+  auto add = [&h](const uint32_t* w, uint32_t n) {
+    for (uint32_t i = 0; i < n; ++i)
+      for (uint32_t b = 0; b < 4; ++b) h = (h ^ ((w[i] >> (8 * b)) & 0xFF)) * 0x100000001B3u;
+  };
+  add(vsh_.code, kShaderCodeWords);
+  add(vsh_.opdesc, kShaderOpdescs);
+  return h;
+}
 
 const char* format_stop(const Status& s, char* buf, size_t size) {
   if (size == 0) return buf;

@@ -1,7 +1,8 @@
 // The named stop (ROADMAP D16): a write to a trigger register ends processing with
 // "pica: STOP <NAME> (0xNNN) frame <n>" (t_names); nothing after it is processed, in this list or a later one.
 // Every id of 0x000-0x2FF is tried: the triggers listed here stop, whatever the value and the
-// mask; every other id, the 11 without a name on the page among them, is stored and goes on.
+// mask; every other id, the 11 without a name on the page among them, is stored and goes on,
+// but for the vertex shader's registers that stop on a fresh Gpu (vsh_stops).
 #include "pica_test.h"
 
 // The trigger ids of runtime/pica/pica.cpp, written out again from the saved pages.
@@ -10,10 +11,19 @@ static bool is_trigger(uint32_t id) {
       {0x010, 0x01F}, {0x063, 0x063}, {0x070, 0x07F}, {0x0FE, 0x0FF}, {0x110, 0x111},
       {0x127, 0x12F}, {0x1E0, 0x1FF}, {0x22E, 0x22F}, {0x231, 0x231}, {0x23C, 0x23D},
       {0x240, 0x241}, {0x246, 0x249}, {0x24B, 0x24F}, {0x258, 0x25D}, {0x25F, 0x27F},
-      {0x28F, 0x28F}, {0x2BF, 0x2BF}, {0x2EF, 0x2EF}};
+      {0x28F, 0x28F}, {0x2EF, 0x2EF}};
   for (const auto& x : r)
     if (id >= x[0] && id <= x[1]) return true;
   return false;
+}
+
+// The vertex shader's registers that stop on a fresh Gpu (t_vsh tests their rules): a transfer
+// register written with mask 0, a DATA register before its INDEX register, and
+// VSH_INPUTBUFFER_CONFIG (0x2B9) with byte 3 written as 0 (not 0xA0).
+static bool vsh_stops(uint32_t id, bool mask0) {
+  const bool transfer = id >= 0x2C0 && id <= 0x2DD && id != 0x2C9 && id != 0x2CA && id != 0x2D4;
+  const bool data = transfer && id != 0x2C0 && id != 0x2CB && id != 0x2D5;
+  return (transfer && mask0) || data || (id == 0x2B9 && !mask0);
 }
 
 // A register stop of `id` in `frame`, with or without the name: the names themselves are pinned
@@ -64,7 +74,7 @@ int main() {
       t.begin_frame(id);
       const uint32_t w[] = {m, hdr(id, m ? 0x0 : 0xF, 0, false)};
       const pica::Status st = t.submit(w, 2);
-      if (is_trigger(id)) {
+      if (is_trigger(id) || vsh_stops(id, m == 1)) {
         CHECK(stop_of(st, id, id));
       } else {
         CHECK(st.stop == pica::Stop::kNone && line_is(st, ""));
