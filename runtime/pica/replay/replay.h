@@ -22,3 +22,29 @@ struct Shot {
 // so does a `shot` (or nullptr) for a frame the recording does not have or that has no screen
 // loaded yet.
 int replay(const char* dir, const Shot* shot);
+
+// The same replay fed one frame record at a time (round 078): by the boundary's reader on the
+// host (pica-live) and the app on the device, each frame as it arrives in a slot of the frame
+// queue (runtime/shared/boundary.h). The GLES 3.2 context is the caller's, current on the
+// calling thread for every call here (on the host headless::open, on the device the app's window
+// context); the session creates no context of its own.
+struct Session;
+// A session with VRAM and the linear heap at zero; nullptr when out of memory.
+Session* session_open();
+// Replays frame record k, `size` bytes at `frame` (docs/pica-capture.md, "Frame record"), with
+// the checks replay() makes; the frames must come 0, 1, 2, ... With `shot` naming frame k the two
+// screens are written as replay() writes them. Returns 0, or 3 for a STOP and 2 for a FAIL, whose
+// line session_line() returns ("pica: STOP ..." as replay() prints it, or the FAIL's text); after
+// either, every later call returns 2.
+int session_frame(Session* session, const uint8_t* frame, uint32_t size, uint32_t k,
+                  const Shot* shot);
+// Writes the two screens at the end of frame shot->frame, the frame session_frame() replayed
+// last, as replay() writes them; false (the reason in session_line()) when it is not that frame
+// or a screen is not loaded.
+bool session_shot(Session* session, const Shot* shot);
+const char* session_line(const Session* session);
+// Screen 0 (top) or 1 (bottom) as GSP last loaded it: *rows rows (400, 320) of 240 pixels of the
+// bytes B, G, R (the framebuffer info's RGB8, stride 0x2D0, ledger A125), or nullptr while no
+// DisplayTransfer has loaded it. Valid until the next session_frame().
+const uint8_t* session_screen(const Session* session, int screen, uint32_t* rows);
+void session_close(Session* session);

@@ -78,6 +78,11 @@ add_executable(pica-replay runtime/pica/replay/main.cpp runtime/pica/replay/repl
 target_link_libraries(pica-replay PRIVATE pica_gl)
 target_compile_options(pica-replay PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 set_target_properties(pica-replay PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+# pica-live (round 078-b): the boundary's reader on the host, the app's loop without a window.
+add_executable(pica-live runtime/pica/replay/live.cpp runtime/pica/replay/replay.cpp)
+target_link_libraries(pica-live PRIVATE pica_gl)
+target_compile_options(pica-live PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(pica-live PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 file(GLOB PICA_GL_TESTS CONFIGURE_DEPENDS tests/pica/g_*.cpp)
 foreach(src ${PICA_GL_TESTS})
   get_filename_component(name ${src} NAME_WE)
@@ -86,4 +91,17 @@ foreach(src ${PICA_GL_TESTS})
   target_compile_options(pica_${name} PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
   set_target_properties(pica_${name} PROPERTIES OUTPUT_NAME ${name}
                         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/pica")
+endforeach()
+
+# The boundary between the guest and the app (runtime/shared/boundary.h, ROADMAP D17, round 078):
+# one host program per tests/boundary/t_<name>.cpp, built as build/boundary/t_<name> and run by
+# tests/run.sh with a scratch directory.
+file(GLOB BOUNDARY_TESTS CONFIGURE_DEPENDS tests/boundary/t_*.cpp)
+foreach(src ${BOUNDARY_TESTS})
+  get_filename_component(name ${src} NAME_WE)
+  add_executable(boundary_${name} ${src})
+  target_include_directories(boundary_${name} PRIVATE runtime/shared)
+  target_compile_options(boundary_${name} PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+  set_target_properties(boundary_${name} PROPERTIES OUTPUT_NAME ${name}
+                        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/boundary")
 endforeach()

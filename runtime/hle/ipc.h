@@ -73,6 +73,14 @@ bool threads_frames_set(const char* text, const char** why);
 // main() before the game starts; false, with *why the reason, if the files cannot be created.
 // Without it every capture_* call below does nothing; capture.cpp.
 bool capture_set(const char* dir, const char** why);
+// The guest's --boundary argument: the boundary file the app created (runtime/shared/
+// boundary.h, ROADMAP D17); each frame record is published into its frame queue as well (round
+// 078). Called by main() before the game starts; false, with *why the reason, if the file cannot
+// be opened or is not this build's layout; capture.cpp.
+bool capture_boundary_set(const char* path, const char** why);
+// The code the process is about to exit with (0 ExitProcess, 3 STOP, 4 END), for the boundary's
+// control page; called just before each exit().
+void capture_exit_code(int code);
 // A GX command about to run: unless it is FlushCacheRegions, first the linear-heap bytes changed
 // since they were last recorded (ledger A111), then its 8 words.
 void capture_gx(const uint32_t* entry);

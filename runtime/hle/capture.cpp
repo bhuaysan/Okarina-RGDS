@@ -1,7 +1,7 @@
 // --capture DIR: a recording of what the game hands to the GPU, frame by frame, for pica-replay
 // (ROADMAP D13) and, one frame at a time, for the boundary's frame slots (D17). The format is
-// docs/pica-capture.md; docs/overnight/058-a-capture.md is the card. Without --capture every
-// function here returns at once and nothing else in the process changes.
+// docs/pica-capture.md; docs/overnight/058-a-capture.md is the card. Without --capture and
+// --boundary every function here returns at once and nothing else in the process changes.
 //
 // What the GPU can read is VRAM and the linear heap. VRAM is written only by RequestDMA (ledger
 // A76, A77), so its records rebuild it from zeros. The bytes of every range the game flushes from
@@ -12,6 +12,15 @@
 // invalidated), so before every GX command that reads memory the linear-heap bytes that changed
 // since they were last recorded are recorded too, found by comparing the heap with a copy of
 // what the recording holds (ledger A111). Nothing here decodes a PICA200 register.
+//
+// --boundary PATH (round 078, ROADMAP D17): each frame record, as it ends, is also published
+// into the frame queue of the boundary file the app created (runtime/shared/boundary.h); the
+// record is built by the same code whether it goes to capture.bin, to a slot, or to both. While
+// the ring is full the guest waits for the app (back-pressure, S11). The app asking to stop ends
+// the run with "guest: END the app asked to stop after <n> frames" (exit 5); the app found gone
+// at a wait's timeout (its lock released) ends it with "guest: END the app is gone after <n>
+// frames" (exit 6); a frame larger than a slot stops by name (exit 3). Every end of the process
+// is written to the control page (run_state, exit_code).
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -21,6 +30,7 @@
 #include <unistd.h>
 
 #include "../guest/guest.h"
+#include "../shared/boundary.h"
 #include "ipc.h"
 
 namespace {
@@ -33,6 +43,11 @@ constexpr uint32_t kFbInfoBytes = 0x80;   // client 0's top (+0x200) and bottom 
 
 FILE* g_data = nullptr;    // DIR/capture.bin
 FILE* g_index = nullptr;   // DIR/index.bin
+boundary::Map g_boundary;  // --boundary: the mapped file, while frames go there
+bool g_on = false;         // either is open: frame records are built
+bool g_exiting = false;    // at_exit is running: a publish must not call exit() again
+bool g_frame_ended = false;  // the boundary ended the run after the last frame was ended
+int g_exit_code = -1;      // the code the process exits with, once capture_exit_code() named it
 uint64_t g_offset = 0;     // where the next frame record starts in capture.bin
 uint32_t g_frame = 0;      // the frame being recorded: VBlank pairs raised before it
 uint8_t* g_buf = nullptr;  // the frame record being built: header, then its records
@@ -99,23 +114,72 @@ void fbinfo() {
 
 // The frame record ends with the framebuffer info as it is now; it goes to capture.bin and its
 // entry to index.bin, and both are flushed, so a run that is killed leaves whole frames.
+// The boundary's end of this run: the line, the control page, and (outside at_exit) the exit.
+void boundary_end(int code, const char* line) {
+  fprintf(stderr, "%s\n", line);
+  if (!g_exiting) g_exit_code = code;   // in at_exit the process ends with the code it has
+  boundary::set_state(g_boundary, boundary::kStopped, g_exit_code);
+  g_boundary.control = nullptr;   // nothing more is published
+  // The frame was ended (and recorded) before the publish that ended the run: at_exit must not
+  // end it a second time (review 178: it was then recorded twice and pica-replay refused it).
+  g_frame_ended = true;
+  if (!g_exiting) exit(code);
+}
+
+// --boundary: the finished frame record into the next slot (boundary.h, publish()).
+void publish() {
+  if (g_boundary.control == nullptr) return;
+  char line[160];
+  switch (boundary::publish(g_boundary, g_frame, g_buf, g_used)) {
+    case boundary::Publish::kOk:
+      return;
+    case boundary::Publish::kStop:
+      snprintf(line, sizeof line, "guest: END the app asked to stop after %u frames", g_frame);
+      return boundary_end(5, line);
+    case boundary::Publish::kGone:
+      snprintf(line, sizeof line, "guest: END the app is gone after %u frames", g_frame);
+      return boundary_end(6, line);
+    case boundary::Publish::kTooBig:
+      snprintf(line, sizeof line,
+               "guest: STOP boundary: frame %u is %u bytes, a slot holds %u", g_frame, g_used,
+               boundary::kFrameSlotBytes - boundary::kSlotHeaderBytes);
+      return boundary_end(3, line);
+  }
+}
+
 void frame_end() {
   fbinfo();
   memcpy(g_buf + 8, &g_used, 4);
   memcpy(g_buf + 12, &g_records, 4);
-  const uint32_t entry[4] = {g_frame, g_used, uint32_t(g_offset), uint32_t(g_offset >> 32)};
-  if (fwrite(g_buf, 1, g_used, g_data) != g_used || fwrite(entry, 4, 4, g_index) != 4 ||
-      fflush(g_data) != 0 || fflush(g_index) != 0)
-    fail("cannot write the recording");
-  g_offset += g_used;
+  if (g_data != nullptr) {
+    const uint32_t entry[4] = {g_frame, g_used, uint32_t(g_offset), uint32_t(g_offset >> 32)};
+    if (fwrite(g_buf, 1, g_used, g_data) != g_used || fwrite(entry, 4, 4, g_index) != 4 ||
+        fflush(g_data) != 0 || fflush(g_index) != 0)
+      fail("cannot write the recording");
+    g_offset += g_used;
+  }
+  publish();
 }
 
-// Any exit (ExitProcess, STOP, END) ends the frame being recorded.
+// Any exit (ExitProcess, STOP, END) ends the frame being recorded; with --boundary it is
+// published and the guest's end written to the control page.
 void at_exit() {
-  if (g_data == nullptr) return;
-  frame_end();
-  if (fclose(g_data) != 0 || fclose(g_index) != 0) fail("cannot write the recording");
+  if (!g_on) return;
+  g_exiting = true;
+  if (!g_frame_ended) frame_end();
+  if (g_data != nullptr && (fclose(g_data) != 0 || fclose(g_index) != 0))
+    fail("cannot write the recording");
   g_data = nullptr;
+  if (g_boundary.control != nullptr) boundary::set_state(g_boundary, boundary::kStopped, g_exit_code);
+  g_on = false;
+}
+
+// Frame records are built from the first --capture or --boundary on, once.
+void start() {
+  if (g_on) return;
+  g_on = true;
+  frame_begin();
+  atexit(at_exit);
 }
 
 FILE* create(const char* dir, const char* name, const char magic[8], uint32_t third) {
@@ -180,13 +244,24 @@ bool capture_set(const char* dir, const char** why) {
   g_index = create(dir, "index.bin", "PICAIDX", 16);    // version, bytes per entry
   if (g_data == nullptr || g_index == nullptr) return false;
   g_offset = 16;
-  frame_begin();
-  atexit(at_exit);
+  start();
   return true;
 }
 
+bool capture_boundary_set(const char* path, const char** why) {
+  if (!boundary::attach(path, &g_boundary, why)) {
+    g_boundary.control = nullptr;
+    return false;
+  }
+  boundary::set_state(g_boundary, boundary::kRunning, 0);
+  start();
+  return true;
+}
+
+void capture_exit_code(int code) { g_exit_code = code; }
+
 void capture_gx(const uint32_t* entry) {
-  if (g_data == nullptr) return;
+  if (!g_on) return;
   // Every command reads memory but FlushCacheRegions (5), which records its buffers itself.
   if ((entry[0] & 0xFF) != 5) record_changes();
   record(kRecordGx, 32);
@@ -194,7 +269,7 @@ void capture_gx(const uint32_t* entry) {
 }
 
 void capture_list(uint32_t addr, uint32_t size) {
-  if (g_data == nullptr) return;
+  if (!g_on) return;
   record(kRecordList, 8 + size);   // ProcessCommandList: size is a multiple of 8
   put_u32(addr);
   put_u32(size);
@@ -202,7 +277,7 @@ void capture_list(uint32_t addr, uint32_t size) {
 }
 
 void capture_memory(uint32_t addr, uint32_t size) {
-  if (g_data == nullptr) return;
+  if (!g_on) return;
   static const uint8_t zeros[3] = {};
   const uint32_t pad = (4 - size % 4) % 4;
   if (size > 0xFFFFFFF0u - pad) fail("a memory range is larger than 4 GiB");
@@ -219,12 +294,12 @@ void capture_memory(uint32_t addr, uint32_t size) {
 }
 
 void capture_framebuffer_info() {
-  if (g_data == nullptr) return;
+  if (!g_on) return;
   fbinfo();
 }
 
 void capture_frame(uint32_t frame) {
-  if (g_data == nullptr) return;
+  if (!g_on) return;
   frame_end();
   g_frame = frame;
   frame_begin();

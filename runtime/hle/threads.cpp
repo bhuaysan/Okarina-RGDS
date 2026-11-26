@@ -148,6 +148,7 @@ void idle_vblank() {
              "threads it woke");
   if (g_frames_max != 0 && g_frames == g_frames_max) {
     fprintf(stderr, "guest: END after %u frames\n", unsigned(g_frames));
+    capture_exit_code(4);
     exit(4);
   }
   bool pair = false;
