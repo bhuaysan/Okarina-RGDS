@@ -46,8 +46,20 @@ bool gas_accmax_feedback(Gpu& gpu, uint32_t, uint32_t, uint32_t) {
   return (gpu.reg(0x100) & 3) != 1;
 }
 
+// GPUREG_FINALIZE (0x010): "Trigger P3D Interrupt (0 = idle, non-zero = trigger) ... Writing to
+// this register seems to signal the GPU to stop processing GPU commands from the current buffer;
+// any command following a write to this register will be ignored. The value written to this
+// register does not appear to matter, although 0x12345678 is the value typically written"
+// (GPU_Internal Registers - 3dbrew.html). gbatek ("Finalize Interrupt registers") makes it the
+// first of the GPUREG_IRQ_REQ bytes, which raise the interrupt when a byte equals its compare
+// byte, and stop the list only with GPUREG_IRQ_AUTOSTOP set: the pages disagree on what a value
+// of 0, a partial mask, or a command after it does. Every list of the game up to frame 1000 ends
+// with one full-mask write of 0x12345678 and nothing after it (ledger A106). So a non-zero
+// full-mask write ends the list (Gpu::submit), and any other write stops (A99).
+bool finalize(Gpu&, uint32_t, uint32_t param, uint32_t mask) { return mask == 0xF && param != 0; }
+
 // The registers whose write starts an action, with the saved page that says so:
-//   0x010        GPUREG_FINALIZE, "Trigger P3D Interrupt" (GPU_Internal Registers - 3dbrew.html);
+//   0x010        GPUREG_FINALIZE (above);
 //   0x011-0x01F  GPUREG_IRQ_REQ, whose bytes trigger the P3D interrupt; 0x010 is the first
 //                (3DS GPU - gbatek.html, "Finalize Interrupt registers");
 //   0x063        GPUREG_EARLYDEPTH_CLEAR, "Trigger (0 = idle, 1 = clear)" (3dbrew);
@@ -63,11 +75,12 @@ bool gas_accmax_feedback(Gpu& gpu, uint32_t, uint32_t, uint32_t) {
 //                GPUREG_VSH2_CODETRANSFER_END (gbatek).
 // Plus GPUREG_TEXUNIT_CONFIG bit 16 (texunit_config), 0x125 in gas mode and 0x233-0x235 in
 // immediate mode (above). Every other id is store().
+constexpr uint32_t kFinalize = 0x010;
 struct Range {
   uint16_t first, last;
 };
 constexpr Range kTriggers[] = {
-    {0x010, 0x01F}, {0x063, 0x063}, {0x070, 0x07F}, {0x0FE, 0x0FF}, {0x110, 0x111},
+    {0x011, 0x01F}, {0x063, 0x063}, {0x070, 0x07F}, {0x0FE, 0x0FF}, {0x110, 0x111},
     {0x127, 0x12F}, {0x1E0, 0x1FF}, {0x22E, 0x22F}, {0x231, 0x231}, {0x23C, 0x23D},
     {0x240, 0x241}, {0x246, 0x249}, {0x24B, 0x24F}, {0x258, 0x25D}, {0x25F, 0x27F},
     {0x28F, 0x28F}, {0x2BF, 0x2BF}, {0x2EF, 0x2EF},
@@ -81,6 +94,7 @@ constexpr Table make_table() {
   for (uint32_t id = 0; id < kNumRegs; ++id) t.h[id] = store;
   for (const Range& r : kTriggers)
     for (uint32_t id = r.first; id <= r.last; ++id) t.h[id] = trigger;
+  t.h[kFinalize] = finalize;
   t.h[0x080] = texunit_config;
   t.h[0x125] = gas_accmax_feedback;
   for (uint32_t id = 0x233; id <= 0x235; ++id) t.h[id] = fixedattrib_data;
@@ -114,6 +128,9 @@ const char* format_stop(const Status& s, char* buf, size_t size) {
     case Stop::kTruncated:
       snprintf(buf, size, "pica: STOP truncated command at word %zu frame %u", s.word, s.frame);
       break;
+    case Stop::kUnfinalized:
+      snprintf(buf, size, "pica: STOP list without FINALIZE frame %u", s.frame);
+      break;
     case Stop::kNone:
       buf[0] = '\0';
       break;
@@ -128,10 +145,14 @@ bool Gpu::write(uint32_t id, uint32_t param, uint32_t mask) {
     written_[id] |= uint8_t(mask);
     if (kHandlers.h[id](*this, id, param, mask)) return true;
   }
+  stop_at(id);
+  return false;
+}
+
+void Gpu::stop_at(uint32_t id) {
   status_.stop = Stop::kRegister;
   status_.id = id;
   status_.frame = frame_;
-  return false;
 }
 
 // "Command Header": bits 0-15 the register id, 16-19 the parameter mask, 20-27 the number of
@@ -139,10 +160,16 @@ bool Gpu::write(uint32_t id, uint32_t param, uint32_t mask) {
 // the extra parameters, and a padding word when that is an odd number of words: "Each command
 // is at least 8 bytes wide ... (potentially including a padding word to align commands to
 // multiples of 8 bytes)". In consecutive mode the id increments after each parameter; otherwise
-// every parameter goes to the same id ("Overview").
+// every parameter goes to the same id ("Overview"). After a FINALIZE write, anything left in the
+// list, a parameter of the same command or a later command, stops naming FINALIZE (A106).
 Status Gpu::submit(const uint32_t* words, size_t count) {
   size_t i = 0;
+  finalized_ = false;
   while (status_.stop == Stop::kNone && i < count) {
+    if (finalized_) {
+      stop_at(kFinalize);
+      break;
+    }
     const uint32_t header = count - i >= 2 ? words[i + 1] : 0;
     const uint32_t extra = (header >> 20) & 0xFF;
     const size_t size = 2 + extra + (extra & 1);
@@ -155,9 +182,24 @@ Status Gpu::submit(const uint32_t* words, size_t count) {
     const uint32_t id = header & 0xFFFF, mask = (header >> 16) & 0xF;
     const bool consecutive = (header >> 31) != 0;
     for (uint32_t k = 0; k <= extra; ++k) {
-      if (!write(consecutive ? id + k : id, k == 0 ? words[i] : words[i + 1 + k], mask)) break;
+      const uint32_t reg = consecutive ? id + k : id;
+      if (finalized_) {
+        stop_at(kFinalize);
+        break;
+      }
+      if (!write(reg, k == 0 ? words[i] : words[i + 1 + k], mask)) break;
+      if (reg == kFinalize) finalized_ = true;
     }
     i += size;
+  }
+  return status_;
+}
+
+Status Gpu::submit_list(const uint32_t* words, size_t count) {
+  submit(words, count);
+  if (status_.stop == Stop::kNone && !finalized_) {
+    status_.stop = Stop::kUnfinalized;
+    status_.frame = frame_;
   }
   return status_;
 }

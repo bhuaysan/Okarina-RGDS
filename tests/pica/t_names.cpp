@@ -13,8 +13,9 @@ static bool stops_with(uint32_t pre_id, uint32_t pre_val, uint32_t id, uint32_t 
 }
 
 int main() {
-  // Two triggers: GPUREG_FINALIZE (0x010) and GPUREG_DRAWELEMENTS (0x22F).
-  CHECK(stops_with(0x041, 0, 0x010, 3, "pica: STOP FINALIZE (0x010) frame 3"));
+  // Two triggers: GPUREG_FRAMEBUFFER_FLUSH (0x111) and GPUREG_DRAWELEMENTS (0x22F). (FINALIZE's
+  // name is pinned by t_finalize: written as here, with 1, it ends the list.)
+  CHECK(stops_with(0x041, 0, 0x111, 3, "pica: STOP FRAMEBUFFER_FLUSH (0x111) frame 3"));
   CHECK(stops_with(0x041, 0, 0x22F, 12, "pica: STOP DRAWELEMENTS (0x22F) frame 12"));
   // The immediate-mode id GPUREG_FIXEDATTRIB_DATA0 (0x233) while 0x232 holds 0xF.
   CHECK(stops_with(0x232, 0xF, 0x233, 5, "pica: STOP FIXEDATTRIB_DATA0 (0x233) frame 5"));

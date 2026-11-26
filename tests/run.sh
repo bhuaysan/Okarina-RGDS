@@ -515,6 +515,86 @@ for src in tests/pica/t_*.cpp; do
 done
 [ "$npica" -gt 0 ] || { echo "FAIL: no pica test ran (tests/pica/t_*.cpp)"; fail=1; }
 
+# pica-replay's image path (card 060-a, ROADMAP D14, D15): the headless GLES context clears a 4x4
+# image, its top row in a second colour, on Mesa's software renderer llvmpipe, and the PNG equals
+# the committed synthetic golden at tolerance 0 (an exact 8-bit clear colour reads back exactly,
+# ledger A107). The compare fails one pixel past its tolerance and passes at it, and the reader
+# refuses a PNG it was not made to read. The golden and the test PNGs come from
+# tests/pica/make-png.py (Python's zlib), not from the code under test.
+PR="$BUILD/pica-replay"
+rm -f "$FIX/replay-clear.png"
+set +e
+LIBGL_ALWAYS_SOFTWARE=1 "$PR" clear "$FIX/replay-clear.png" 4 4 336699FF CC9966FF >"$FIX/replay-clear.txt" 2>&1; prc=$?
+"$PR" compare "$FIX/replay-clear.png" tests/pica/golden/clear-4x4.png 0 >"$FIX/replay-golden.txt" 2>&1; pgc=$?
+set -e
+if [ "$prc" -eq 0 ] && [ "$pgc" -eq 0 ] && grep -q '^pica-replay: GL_RENDERER llvmpipe' "$FIX/replay-clear.txt" &&
+   grep -qx 'pica-replay: SAME max difference 0 (tolerance 0)' "$FIX/replay-golden.txt"; then
+  echo "ok:   pica-replay clears an image on llvmpipe and it equals the synthetic golden"
+else
+  echo "FAIL: pica-replay clear (exit $prc) or its compare with the golden (exit $pgc):"
+  cat "$FIX/replay-clear.txt" "$FIX/replay-golden.txt" | sed 's/^/      /'; fail=1
+fi
+python3 tests/pica/make-png.py "$FIX/replay-off3.png" 4 4 336699FF CC9966FF --pixel 2 1 366699FF
+python3 tests/pica/make-png.py "$FIX/replay-off2.png" 4 4 336699FF CC9966FF --pixel 2 1 356699FF
+python3 tests/pica/make-png.py "$FIX/replay-zip.png" 4 4 336699FF CC9966FF --compressed
+set +e
+"$PR" compare tests/pica/golden/clear-4x4.png "$FIX/replay-off3.png" 2 >"$FIX/replay-off3.txt" 2>&1; p3=$?
+"$PR" compare tests/pica/golden/clear-4x4.png "$FIX/replay-off2.png" 2 >"$FIX/replay-off2.txt" 2>&1; p2=$?
+"$PR" compare tests/pica/golden/clear-4x4.png "$FIX/replay-zip.png" 0 >"$FIX/replay-zip.txt" 2>&1; pz=$?
+set -e
+if [ "$p3" -eq 1 ] && grep -qx 'pica-replay: DIFFER at x=2 y=1 R 51 vs 54 (tolerance 2)' "$FIX/replay-off3.txt" &&
+   [ "$p2" -eq 0 ] && grep -qx 'pica-replay: SAME max difference 2 (tolerance 2)' "$FIX/replay-off2.txt"; then
+  echo "ok:   pica-replay compare fails one pixel past the tolerance and passes at it"
+else
+  echo "FAIL: pica-replay compare (exit $p3 past, $p2 at the tolerance):"
+  cat "$FIX/replay-off3.txt" "$FIX/replay-off2.txt" | sed 's/^/      /'; fail=1
+fi
+if [ "$pz" -eq 2 ] && grep -qx "pica-replay: FAIL $FIX/replay-zip.png: a compressed deflate block: only stored blocks are read" "$FIX/replay-zip.txt"; then
+  echo "ok:   pica-replay refuses a PNG with compressed data by name"
+else
+  echo "FAIL: pica-replay read a compressed PNG (exit $pz):"; sed 's/^/      /' "$FIX/replay-zip.txt"; fail=1
+fi
+
+# pica-replay replay (card 060-b, ROADMAP D13, D16) on synthetic recordings that
+# tests/pica/make-capture.py writes, which also prints what the replay must print: the memory
+# line from its own image of VRAM and the linear heap, and the last line. Each recording's last
+# line is pinned here as well, with its exit: END 0, STOP 3, a malformed recording 2 (a named
+# FAIL, never a crash).
+nrep=0; brep=""
+for case in "end|0|pica: END after 4 frames" \
+            "draw|3|pica: STOP DRAWELEMENTS (0x22F) frame 2" \
+            "transfer|3|pica: STOP GX DisplayTransfer frame 1" \
+            "outside|3|pica: STOP MEMORY 0x08000000+0x8 outside VRAM and the linear heap frame 1" \
+            "bad-header|2|pica-replay: FAIL capture.bin: the header is not \"PICACAP\", version 1, first frame at 16" \
+            "bad-offset|2|pica-replay: FAIL frame 3: index offset 0x434, the frame before ends at 0x430" \
+            "bad-type|2|pica-replay: FAIL frame 2 record 0: unknown type 9" \
+            "cut|2|pica-replay: FAIL frame 1 record 0: size 140" \
+            "bad-list|2|pica-replay: FAIL frame 2 record 4: LIST 0x14000208+0x20, but GX ProcessCommandList names LIST 0x14000200+0x20" \
+            "missing|2|pica-replay: FAIL frame 2 record 2: GX FlushCacheRegions is not followed by the records it causes"; do
+  kind=${case%%|*}; rest=${case#*|}; want=${rest%%|*}; last=${rest#*|}
+  rm -rf "$FIX/rec-$kind"
+  python3 tests/pica/make-capture.py "$FIX/rec-$kind" "$kind" >"$FIX/rec-$kind.want"
+  set +e
+  "$PR" replay "$FIX/rec-$kind" >"$FIX/rec-$kind.got" 2>&1; rc=$?
+  set -e
+  if [ "$rc" -eq "$want" ] && cmp -s "$FIX/rec-$kind.want" "$FIX/rec-$kind.got" &&
+     [ "$(tail -n 1 "$FIX/rec-$kind.got")" = "$last" ]; then
+    nrep=$((nrep + 1))
+  else
+    brep="$brep $kind"; echo "      $kind: exit $rc, want $want:"; sed 's/^/        /' "$FIX/rec-$kind.got"
+  fi
+done
+if [ "$nrep" -eq 10 ]; then
+  echo "ok:   pica-replay replays 10 synthetic recordings: END, three named STOPs, six named FAILs"
+else
+  echo "FAIL: pica-replay replay:$brep"; fail=1
+fi
+if python3 tests/capture-check.py "$FIX/rec-end" | grep -qx 'CAPTURE CHECK: PASS 4 frames, 19 records'; then
+  echo "ok:   the synthetic recording passes the capture's first reader"
+else
+  echo "FAIL: tests/capture-check.py refuses tests/pica/make-capture.py's recording"; fail=1
+fi
+
 # The payload gate: if .code is not ARM code the recompiler has nothing to
 # recompile, and prose alone does not notice when that changes. Both directions
 # are checked - a gate that can only fail proves nothing about a real dump, and
@@ -1095,6 +1175,16 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
       echo "ok:   the capture of a program that draws nothing is five framebuffer-info frames"
     else
       echo "FAIL: the capture of f_hid_no_input:"; cat "$FIX/capture-check-a.txt"; fail=1
+    fi
+    # Card 060-b: the guest's own recording of f_capture replays: its list (TEXUNIT_CONFIG, then
+    # FINALIZE) is processed, and its DisplayTransfer is the first thing without an implementation.
+    set +e
+    "$BUILD/pica-replay" replay "$FIX/cap-e" >"$FIX/replay-cap-e.txt" 2>&1; rc=$?
+    set -e
+    if [ "$rc" -eq 3 ] && [ "$(tail -n 1 "$FIX/replay-cap-e.txt")" = "pica: STOP GX DisplayTransfer frame 0" ]; then
+      echo "ok:   pica-replay replays f_capture's recording to its DisplayTransfer"
+    else
+      echo "FAIL: pica-replay on f_capture's recording (exit $rc):"; sed 's/^/      /' "$FIX/replay-cap-e.txt"; fail=1
     fi
   else
     echo "FAIL: guest loader or its synthetic programs do not build:"; cat "$FIX/guest-build.txt"; fail=1

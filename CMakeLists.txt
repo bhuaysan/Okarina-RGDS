@@ -54,3 +54,15 @@ foreach(src ${PICA_TESTS})
   set_target_properties(pica_${name} PROPERTIES OUTPUT_NAME ${name}
                         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/pica")
 endforeach()
+
+# pica-replay (cards 060-a, 060-b): the host tool that replays a --capture recording through
+# runtime/pica headless and writes and compares PNGs (ROADMAP D13-D15). Host only, 64-bit. Its one
+# outside dependency is the system's Mesa EGL and GLES 3.2 (D15), found through pkg-config: a host
+# without them fails here, by name, not in a test.
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(MESA_GLES REQUIRED IMPORTED_TARGET egl glesv2)
+add_executable(pica-replay runtime/pica/replay/main.cpp runtime/pica/replay/png.cpp
+               runtime/pica/replay/egl.cpp runtime/pica/replay/replay.cpp)
+target_link_libraries(pica-replay PRIVATE pica PkgConfig::MESA_GLES)
+target_compile_options(pica-replay PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(pica-replay PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")

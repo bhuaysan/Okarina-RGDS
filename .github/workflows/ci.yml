@@ -28,5 +28,11 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
             cmake ninja-build g++ python3 qemu-user
+      # ROADMAP D15: pica-replay builds against the system's Mesa EGL and GLES 3.2 and its tests
+      # render on Mesa's software renderer (llvmpipe) through the surfaceless EGL platform.
+      - name: Mesa EGL and GLES 3.2
+        run: |
+          sudo apt-get install -y -qq --no-install-recommends \
+            pkg-config libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri
       - name: Local CI (build + guard + fixture tests + REA drift)
         run: sh tools/preflight.sh
