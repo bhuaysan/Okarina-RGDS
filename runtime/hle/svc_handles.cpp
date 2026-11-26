@@ -37,6 +37,9 @@ void svc_arbitrate_address(GuestCpu* cpu) {
     uint32_t word;
     memcpy(&word, reinterpret_cast<const void*>(address), 4);   // may be unaligned
     if (type == 2) {
+      // Type 2 writes the word back: on a read-only address that would fault (card 071).
+      if (!guest_range_writable(address, 4))
+        hle_stop("ArbitrateAddress address 0x%08x: read-only memory", unsigned(address));
       --word;
       memcpy(reinterpret_cast<void*>(address), &word, 4);
     }

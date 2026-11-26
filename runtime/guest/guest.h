@@ -21,6 +21,14 @@ constexpr uint32_t kSharedPage = 0x1FF81000;  // shared page, read-only to the g
 constexpr uint32_t kTlsBase = 0x1FF82000;     // thread-local blocks, 0x200 bytes per thread
 constexpr uint32_t kTlsSize = 0x200;
 constexpr uint32_t kPage = 0x1000;
+// Guest threads, the main thread included, one thread-local block each. Memory layout -
+// 3dbrew, Thread Local Storage: the area at 0x1FF82000 is "Number of threads * 0x1000 / 8"
+// bytes, so it grows with the limit; nothing else is mapped above it. The assembly does not
+// read this area: a thread reaches its block only through GuestCpu::guest_tls (card 071).
+constexpr uint32_t kMaxThreads = 16;
+constexpr uint32_t kTlsArea = kMaxThreads * kTlsSize;
+static_assert(kTlsSize == kPage / 8, "Memory layout - 3dbrew: 0x1000 bytes per 8 threads");
+static_assert(kTlsArea % kPage == 0, "the thread-local area is mapped in whole pages");
 
 // --- one guest thread's registers while a service call is being answered -----------------
 struct GuestCpu {
@@ -62,8 +70,15 @@ bool protect_image(const char** why);
 // True when [addr, addr + len) lies inside memory this process has mapped for the guest.
 // Every pointer that arrives in a service-call argument goes through this before use.
 bool guest_range_ok(uint32_t addr, uint32_t len);
-// Record a mapped range so guest_range_ok() accepts it. Used by the loader and by the HLE.
-void guest_range_add(uint32_t addr, uint32_t len);
+// True when [addr, addr + len) lies inside one range registered writable. A handler that writes
+// into a buffer the game names checks this after guest_range_ok() and stops by name when it is
+// false: a write into read-only memory (code, the system pages, VRAM, a read-only block) would
+// kill the host process instead (card 071, ledger A137).
+bool guest_range_writable(uint32_t addr, uint32_t len);
+// Record a mapped range so guest_range_ok() accepts it; `writable` says whether the game may
+// write it once it runs (its final protection: protect_image() sets that of the image and the
+// system pages later). Used by the loader and by the HLE.
+void guest_range_add(uint32_t addr, uint32_t len, bool writable);
 // True when no registered range overlaps [addr, addr + len): the space is free to map.
 bool guest_range_free(uint32_t addr, uint32_t len);
 // Forget a range again (the game freed it). Returns false if no range starts at addr with
