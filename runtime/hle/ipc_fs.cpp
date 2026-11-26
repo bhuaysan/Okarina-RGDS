@@ -299,6 +299,10 @@ void fs_file_request(KObject* file, uint32_t* cmd) {
       if (!guest_range_ok(cmd[5], size))
         hle_stop("FSFile Read into 0x%08x, 0x%x bytes: not guest memory", unsigned(cmd[5]),
                  unsigned(size));
+      // pread into a read-only page fails (EFAULT) and would stop as "gave no data" (review 058).
+      if (!guest_range_writable(cmd[5], size))
+        hle_stop("FSFile Read into 0x%08x, 0x%x bytes: read-only memory", unsigned(cmd[5]),
+                 unsigned(size));
       char* to = reinterpret_cast<char*>(cmd[5]);
       for (uint32_t done = 0; done < size;) {
         const ssize_t n = pread64(fd, to + done, size - done, off64_t(base + offset + done));

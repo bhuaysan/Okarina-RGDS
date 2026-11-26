@@ -1,4 +1,4 @@
-// expect-stop: FSFile Read: the RomFS file gave no data at 0x0
+// expect-stop: FSFile Read into 0x1ff80000, 0x8 bytes: read-only memory
 #include "guest_test.h"
 static const uint32_t path[3] = {0, 0, 0};
 void test_main(void) {
@@ -16,7 +16,7 @@ void test_main(void) {
   svc_call(0x32, &q);
   struct Regs f = {{cmd[3], 0, 0, 0, 0, 0}};
   cmd[0] = 0x080200C2u; cmd[1] = 0; cmd[2] = 0; cmd[3] = 8; cmd[4] = 0x8C;
-  cmd[5] = 0x1FF80000u;   // the read-only configuration page: guest_range_ok accepts it, pread fails (EFAULT), the stop differs
+  cmd[5] = 0x1FF80000u;   // the read-only configuration page: guest_range_ok accepts it, guest_range_writable does not (card 071)
   svc_call(0x32, &f);
   PASS("s_fs_read_dest_config");  // reaching this line is the failure
 }

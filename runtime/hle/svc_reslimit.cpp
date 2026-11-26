@@ -34,6 +34,9 @@ void svc_get_resource_limit_current_values(GuestCpu* cpu) {
     cpu->r[0] = kResultInvalidHandle;
     return;
   }
+  // What the kernel answers for values in read-only memory is on no saved page (card 071).
+  if (!guest_range_writable(cpu->r[0], 8 * count))
+    hle_stop("GetResourceLimitCurrentValues values at 0x%08x: read-only memory", unsigned(cpu->r[0]));
   const uint32_t* names = reinterpret_cast<const uint32_t*>(cpu->r[2]);
   uint64_t* values = reinterpret_cast<uint64_t*>(cpu->r[0]);
   for (uint32_t i = 0; i < count; ++i) {

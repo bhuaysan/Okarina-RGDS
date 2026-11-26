@@ -156,7 +156,7 @@ linked at `0x60000000` so that nothing of ours sits below `0x40000000`.
 | `0x1F000000`–`0x1F600000` | VRAM, read-only for the game, zero-filled; only GSP writes it (RequestDMA), ledger A76 | `ipc_gsp.cpp` (`gsp_vram_map`, from `hle_init()`) | **[reference]** Memory layout; read-only: the game's exheader |
 | `0x1FF80000` | configuration memory, one page, read-only | `loader.cpp`, zero-filled until `hle_init()` writes fields | **[reference]** Memory layout, Configuration Memory |
 | `0x1FF81000` | shared page, one page, read-only | `loader.cpp`, zero-filled for now | **[reference]** Memory layout |
-| `0x1FF82000` | thread-local blocks, 0x200 bytes per thread (eight per page); the main thread has the first. In each block the service-request buffer is at `+0x80`, 0x100 bytes | `loader.cpp`, one page | **[reference]** Memory layout, Thread Local Storage |
+| `0x1FF82000` | thread-local blocks, 0x200 bytes per thread (eight per page), `kMaxThreads` (16) of them; the main thread has the first. In each block the service-request buffer is at `+0x80`, 0x100 bytes | `loader.cpp`, `kTlsArea` (two pages) | **[reference]** Memory layout, Thread Local Storage ("Number of threads * 0x1000 / 8") |
 | `0x60000000`– | the loader and its C library | the kernel | **[measured]** |
 
 All seven regions the game needs map at their exact addresses on the device **[measured]**
@@ -264,9 +264,14 @@ Rules, each of which exists because breaking it produces a crash far from its ca
 
 - **Never read or write through a pointer the game passed without `guest_range_ok(addr,
   len)` first.** It returns false for anything this process has not mapped for the guest.
-  On false, return an error result; do not touch the memory.
+  On false, return an error result; do not touch the memory. **Before writing** into such a
+  buffer, also check `guest_range_writable(addr, len)` and stop by name when it is false: the
+  program's code, the system pages and VRAM are registered but read-only, and a write there
+  kills the host process (card 071).
 - **Every region the HLE maps for the guest must be registered with
-  `guest_range_add(addr, len)`**, or the next handler will refuse pointers into it.
+  `guest_range_add(addr, len, writable)`**, or the next handler will refuse pointers into it;
+  `writable` is the protection the game will have there, not the one the HLE has while it
+  sets the region up.
 - **A handler changes only its documented result registers.** `entry.s` restores every
   other register, the flags, `FPSCR` and `d0`–`d15` from `GuestCpu` when the handler returns.
 - **A call the game makes that has no handler stops the process.** Never return a made-up
@@ -324,8 +329,8 @@ where it jumps to it.
   game's own calls (risk R13). The wakes from outside are the VBlank and the audio frame:
   when no thread is ready and none sleeps, GSP queues interrupts 2 and 3 and signals the
   game's relay event, and then the DSP's registered event is signalled (ledgers A69, A70,
-  A78); with nothing to wake, the run stops. At most 8 threads, one page of
-  thread-local blocks.
+  A78); with nothing to wake, the run stops. At most `kMaxThreads` (16) threads, one
+  thread-local block each (card 071, ledger A139).
   At thread start the guest can see the entry address in the word at `stack_top - 4`, and
   `lr` points at loader code (`guest_return_trap`), not at guest code.
 - **Configuration memory and shared page** are mapped but zero. The game will read fields
