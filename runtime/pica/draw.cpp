@@ -41,6 +41,7 @@ uint32_t attributes(const Gpu& g, Draw* d) {
   const uint64_t format = g.reg(0x201) | uint64_t(high) << 32;
   const uint64_t perm = g.reg(0x2BB) | uint64_t(g.reg(0x2BC)) << 32;
   const uint32_t n = (high >> 28) + 1, fixed = high >> 16 & 0xFFF;
+  if (n > 12) return 0x202;  // 13-16 attributes: there are 12 (review 150)
   if ((base & ~0x1FFFFFFEu) != 0) return 0x200;
   if ((g.reg(0x242) & 0xF) + 1 != n || (g.reg(0x242) & ~0xFu) != 0) return 0x242;
   if ((g.reg(0x2B9) & 0xF) + 1 != n || (g.reg(0x2B9) & 0x00FF00F0) != 0) return 0x2B9;
