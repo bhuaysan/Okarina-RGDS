@@ -59,7 +59,6 @@ int main() {
 
   // Every id, once with mask 0xF and value 0, once with mask 0 and value 1.
   for (uint32_t id = 0; id < pica::kNumRegs; ++id) {
-    if (id == 0x080) continue;
     for (uint32_t m = 0; m < 2; ++m) {
       pica::Gpu t;
       t.begin_frame(id);
@@ -73,16 +72,22 @@ int main() {
     }
   }
 
-  // GPUREG_TEXUNIT_CONFIG (0x080): configuration, except bit 16 "Clear texture cache".
-  pica::Gpu u;
-  u.begin_frame(2);
-  const uint32_t cfg[] = {0xFFFEFFFF, hdr(0x080, 0xF, 0, false)};
-  CHECK(u.submit(cfg, 2).stop == pica::Stop::kNone && u.reg(0x080) == 0xFFFEFFFF);
-  const uint32_t clear[] = {0x00010000, hdr(0x080, 0x4, 0, false)};
-  CHECK(line_is(u.submit(clear, 2), "pica: STOP TEXUNIT_CONFIG (0x080) frame 2"));
-  pica::Gpu v;
-  const uint32_t clear0[] = {0x00010000, hdr(0x080, 0x0, 0, false)};
-  CHECK(line_is(v.submit(clear0, 2), "pica: STOP TEXUNIT_CONFIG (0x080) frame 0"));
+  // GPUREG_TEXUNIT_CONFIG (0x080) bit 16 "Clear texture cache" goes on, with every mask the
+  // game sends it with (0xD, 0x1, 0x3, 0x4) and with 0xF and 0: runtime/pica keeps no texture
+  // cache (ledger A110). Each write is stored under its mask, and the command after it is
+  // processed.
+  const uint32_t masks[] = {0xD, 0x1, 0x3, 0x4, 0xF, 0x0};
+  for (uint32_t m : masks) {
+    pica::Gpu u;
+    u.begin_frame(2);
+    const uint32_t clear[] = {0xA5A5A5A5, hdr(0x080, 0xF, 0, false), 0x00011007,
+                              hdr(0x080, m, 0, false), 0x33, hdr(0x041, 0xF, 0, false)};
+    const uint32_t keep = (m & 4) ? 0x00010000 : 0x00A50000;
+    const uint32_t lo = ((m & 1) ? 0x07 : 0xA5) | ((m & 2) ? 0x1000 : 0xA500);
+    const uint32_t hi = (m & 8) ? 0 : 0xA5000000;
+    CHECK(u.submit(clear, 6).stop == pica::Stop::kNone && line_is(u.status(), ""));
+    CHECK(u.reg(0x080) == (hi | keep | lo) && u.reg(0x041) == 0x33);
+  }
 
   // Immediate-mode vertex submission: 0x233-0x235 stop while 0x232 holds 0xF in its low nibble,
   // whatever the value and mask; with another index they are stored. The value is stored first.
