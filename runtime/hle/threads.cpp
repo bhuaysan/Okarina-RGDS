@@ -158,6 +158,7 @@ void idle_vblank() {
   wake_waiters(event);
   if (pair) {
     ++g_frames;
+    capture_frame(g_frames);   // --capture: the frame before it is complete
     KObject* audio = dsp_audio_frame();
     if (audio != nullptr) {
       audio->b = 1;

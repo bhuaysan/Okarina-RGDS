@@ -53,6 +53,7 @@ void gx_flush_cache_regions(const uint32_t* entry) {
     if (size == 0) return;
     if (!guest_range_ok(addr, size))
       hle_stop("FlushCacheRegions buffer 0x%08x+0x%x", unsigned(addr), unsigned(size));
+    capture_memory(addr, size);   // what the GPU sees there from now on (ledger A111)
   }
 }
 
@@ -120,6 +121,7 @@ void gx_request_dma(const uint32_t* entry) {
   if (mprotect(vram, kVramSize, PROT_READ | PROT_WRITE) != 0) hle_stop("RequestDMA: mprotect");
   memmove(reinterpret_cast<void*>(dst), reinterpret_cast<const void*>(src), size);
   if (mprotect(vram, kVramSize, PROT_READ) != 0) hle_stop("RequestDMA: mprotect");
+  capture_memory(dst, size);   // VRAM's new bytes: the copy, read where it landed
   gsp_complete(kInterruptDMA);
 }
 
@@ -137,6 +139,7 @@ void gx_process_command_list(const uint32_t* entry) {
     hle_stop("ProcessCommandList buffer 0x%08x+0x%x", unsigned(addr), unsigned(size));
   if (entry[3] != 0 || entry[7] > 1)   // a flush has nothing to flush, as in ledger A54
     hle_stop("ProcessCommandList gas 0x%x flush 0x%x", unsigned(entry[3]), unsigned(entry[7]));
+  capture_list(addr, size);
   gsp_raise_interrupt(kInterruptP3D);
 }
 
@@ -176,10 +179,20 @@ void gx_display_transfer(const uint32_t* entry) {
   if (!gx_buffer_ok(src, in_w * in_h * kBytes[in_fmt]) ||
       !gx_buffer_ok(dst, out_w * out_h * kBytes[out_fmt]))
     hle_stop("DisplayTransfer 0x%08x to 0x%08x", unsigned(src), unsigned(dst));
+  // GSP loads the framebuffer info "once the GPU finishes processing GX commands 3 or 4"
+  // (GSP Shared Memory, Framebuffer Info): what it would load now.
+  capture_framebuffer_info();
   gsp_complete(kInterruptPPF);
 }
 
 }  // namespace
+
+// "The framebuffer info structure for the top LCD is located at sharedMemBase + 0x200 +
+// (clientID * 0x80)", the bottom's at + 0x240 (GSP Shared Memory, Framebuffer Info); client 0.
+const uint8_t* gsp_framebuffer_info() {
+  if (g_shared == nullptr || g_shared->b == 0) return nullptr;
+  return reinterpret_cast<const uint8_t*>(g_shared->b + 0x200);
+}
 
 void gsp_vram_map() {
   if (!guest_range_free(kVram, kVramSize)) hle_stop("VRAM is mapped already");
@@ -292,6 +305,7 @@ void gsp_request(uint32_t* cmd) {
           hle_stop("TriggerCmdReqQueue GX command 0x%08x", unsigned(entry[0]));
         queue[0] = uint8_t((index + 1) % kQueueEntries);
         queue[1] = uint8_t(queue[1] - 1);
+        capture_gx(entry);
         if (id == 0)
           gx_request_dma(entry);
         else if (id == 1)
@@ -319,6 +333,7 @@ void gsp_request(uint32_t* cmd) {
           addr >= 0x1C000000 || !guest_range_ok(addr, size))
         hle_stop("FlushDataCache 0x%08x+0x%x process 0x%08x", unsigned(addr), unsigned(size),
                  unsigned(cmd[4]));
+      capture_memory(addr, size);   // what the GPU sees there from now on (ledger A111)
       cmd[0] = ipc_header(0x8, 1, 0);
       cmd[1] = 0;               // result
       return;

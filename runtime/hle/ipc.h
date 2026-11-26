@@ -68,4 +68,23 @@ bool hid_input_script_set(const char* path, const char** why);
 // number. Without it the run never ends this way; threads.cpp.
 bool threads_frames_set(const char* text, const char** why);
 
+// The guest's --capture argument: a directory (made if missing) that receives capture.bin and
+// index.bin, what the game hands to the GPU frame by frame (docs/pica-capture.md). Called by
+// main() before the game starts; false, with *why the reason, if the files cannot be created.
+// Without it every capture_* call below does nothing; capture.cpp.
+bool capture_set(const char* dir, const char** why);
+// A GX command about to run: unless it is FlushCacheRegions, first the linear-heap bytes changed
+// since they were last recorded (ledger A111), then its 8 words.
+void capture_gx(const uint32_t* entry);
+void capture_list(uint32_t addr, uint32_t size);        // ProcessCommandList's list, as it is now
+void capture_memory(uint32_t addr, uint32_t size);      // guest bytes the GPU sees from now on
+void capture_framebuffer_info();                        // GSP's framebuffer info, as it is now
+void capture_frame(uint32_t frame);                     // VBlank pair `frame` was raised
+// The end of the linear heap handed out so far: every linear allocation of ControlMemory lies
+// in 0x14000000 up to this address (a freed one is no longer guest memory); svc_memory.cpp.
+uint32_t linear_heap_end();
+// Client 0's framebuffer info in GSP's shared memory (+0x200, 0x80 bytes), or nullptr while the
+// game has not mapped it; ipc_gsp.cpp.
+const uint8_t* gsp_framebuffer_info();
+
 #endif  // RUNTIME_HLE_IPC_H

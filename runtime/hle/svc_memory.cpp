@@ -5,11 +5,15 @@
 #include <sys/mman.h>
 
 #include "handles.h"
+#include "ipc.h"
 #include "svc_handlers.h"
 
 constexpr uint32_t kHeapBase = 0x08000000, kHeapEnd = 0x10000000;       // 3dbrew "Memory layout"
 constexpr uint32_t kLinearBase = 0x14000000, kLinearEnd = 0x1C000000;
 static uint32_t g_linear_next = kLinearBase;   // linear allocations are handed out upwards
+
+// Every linear allocation lies below this address (ipc.h; read by capture.cpp).
+uint32_t linear_heap_end() { return g_linear_next; }
 
 // svc 0x01 ControlMemory. In: r0 operation, r1 addr0, r2 addr1, r3 size, r4 permissions.
 // Out: r0 result, r1 address.
