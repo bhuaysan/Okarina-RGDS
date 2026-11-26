@@ -99,8 +99,21 @@ def synthetic():
     fb_a = words(*[0xFB000000 | i for i in range(32)])
     fb_b = words(*[0xFB100000 | i for i in range(32)])
     dim = 16 << 16 | 64
+    # The linear heap (0x2000 bytes) at the first GX command that reads memory: none of it is
+    # recorded yet but the flushed 0x80-0xA0, and byte 0x80 changed after that flush, so every
+    # 32-byte block differs from what the recording holds and the whole heap is one record.
+    heap = bytearray(mem(0, 0x2000))
+    heap[0x80] = 0
+    heap[0x100:0x110] = list_a
+    # Changed after frame 0's request, recorded at frame 1's list, block by block (32 bytes):
+    # bytes 0, 0x40 and 0x100 and the unflushed VERTS at 0x400-0x43B.
+    later = bytearray(heap)
+    later[0] = later[0x40] = 0
+    later[0x100:0x104] = words(0xDEAD)
+    later[0x400:0x43C] = bytes(0xC0 + i for i in range(0x3C))
     return [
         (0, [(MEMORY, L + 0x80, mem(0x80, 0xA1)),                       # FlushDataCache
+             (MEMORY, L, bytes(heap)),                                  # changed since recorded
              (GX, (0x01000100, L, V + 0x100, 0x40, 0, 0, 0, 1)),         # RequestDMA
              (MEMORY, V + 0x100, mem(0, 0x40)),                         #   what landed in VRAM
              (GX, (0x01000105, L + 0x100, 0x10, L + 0x40, 6, 0, 0, 0)),  # FlushCacheRegions
@@ -113,6 +126,10 @@ def synthetic():
              (FBINFO, fb_a)]),                                          # the frame's end
         (1, [(GX, (0x01000105, L + 0x200, 0x20, 0, 0, 0, 0, 0)),
              (MEMORY, L + 0x200, list_b),
+             (MEMORY, L, bytes(later[0:0x20])),                         # changed since recorded
+             (MEMORY, L + 0x40, bytes(later[0x40:0x60])),
+             (MEMORY, L + 0x100, bytes(later[0x100:0x120])),
+             (MEMORY, L + 0x400, bytes(later[0x400:0x440])),            #   VERTS, second contents
              (GX, (0x01000101, L + 0x200, 0x20, 0, 0, 0, 0, 0)),
              (LIST, L + 0x200, list_b),
              (FBINFO, fb_b)]),

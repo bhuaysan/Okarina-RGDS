@@ -5,10 +5,14 @@
 // This program sends hand-written work in frames 0 and 1 and nothing after; tests/run.sh runs it
 // once without --capture (here: PASS, END after 3 frames) and twice with it, and
 // tests/capture-check.py compares the recording, field by field, with what is sent here. Each
-// range recorded from the linear heap is changed after it was sent, so a late copy is caught.
+// range recorded from the linear heap is changed after it was sent, so a late copy is caught;
+// the change is recorded before the next GX command that reads memory, with the bytes the guest
+// holds then. VERTS is never flushed and rewritten between the two lists, as the game does with
+// its vertex buffers (review 119): the second list must see its second contents.
 #define MEM ((volatile uint8_t*)DT_LINEAR)            // 0x2000 bytes: byte i is i * 7 + 1
 #define LIST_A ((volatile uint32_t*)(DT_LINEAR + 0x100))
 #define LIST_B ((volatile uint32_t*)(DT_LINEAR + 0x200))
+#define VERTS ((volatile uint8_t*)(DT_LINEAR + 0x400))  // 0x3C bytes, never flushed
 #define FBINFO ((volatile uint32_t*)0x10000200u)      // client 0's top and bottom info, 0x80 bytes
 
 static volatile uint32_t pairs;                       // PDC1 entries the reader took
@@ -61,7 +65,7 @@ void test_main(void) {
 
   // Frame 0: a flush outside the queue, then four GX commands in one request.
   CHECK(flush_data(DT_LINEAR + 0x80, 0x21) == 0);     // an odd size: the record is padded
-  MEM[0x80] = 0;                                      // after the flush: not in the recording
+  MEM[0x80] = 0;                                      // after the flush: recorded at the next command
   entry(0, 0x01000100u, DT_LINEAR, DT_VRAM + 0x100, 0x40, 0, 0, 0, 1);              // RequestDMA
   entry(1, 0x01000105u, DT_LINEAR + 0x100, 0x10, DT_LINEAR + 0x40, 6, 0, 0, 0);     // FlushCacheRegions
   entry(2, 0x01000101u, DT_LINEAR + 0x100, 0x10, 0, 0, 0, 0, 1);                    // ProcessCommandList
@@ -69,11 +73,13 @@ void test_main(void) {
   GSP_QUEUE[1] = 4;
   CHECK(gsp_trigger(dt_gsp) == 0 && t_cmd()[1] == 0);
   CHECK(GSP_QUEUE[0] == 4 && GSP_QUEUE[1] == 0);
-  MEM[0] = 0; MEM[0x40] = 0; LIST_A[0] = 0xDEADu;     // after the request: not in the recording
+  MEM[0] = 0; MEM[0x40] = 0; LIST_A[0] = 0xDEADu;     // after the request: recorded at frame 1
   wait_pairs(1);
 
-  // Frame 1: new framebuffer info, then a second list with its flush.
+  // Frame 1: new framebuffer info, VERTS rewritten without a flush, then a second list with
+  // its flush.
   for (uint32_t i = 0; i < 32; ++i) FBINFO[i] = 0xFB100000u | i;
+  for (uint32_t i = 0; i < 0x3C; ++i) VERTS[i] = (uint8_t)(0xC0 + i);
   for (uint32_t i = 0; i < 8; ++i) LIST_B[i] = 0xB0000000u | i;
   entry(4, 0x01000105u, DT_LINEAR + 0x200, 0x20, 0, 0, 0, 0, 0);
   entry(5, 0x01000101u, DT_LINEAR + 0x200, 0x20, 0, 0, 0, 0, 0);

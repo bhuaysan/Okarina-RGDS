@@ -4,11 +4,14 @@
 // function here returns at once and nothing else in the process changes.
 //
 // What the GPU can read is VRAM and the linear heap. VRAM is written only by RequestDMA (ledger
-// A76, A77), so its records rebuild it from zeros. A CPU write to the linear heap reaches the GPU
-// once the game flushes it from the CPU's data cache: FlushDataCache "calls
-// svcFlushProcessDataCache with the specified KProcess handle, address, and size"
-// (GSPGPU_FlushDataCache), FlushCacheRegions "calls svcFlushProcessDataCache for each buffer"
-// (GSP Shared Memory). So the bytes of every flushed range are recorded at the flush (A91).
+// A76, A77), so its records rebuild it from zeros. The bytes of every range the game flushes from
+// the CPU's data cache are recorded at the flush: FlushDataCache "calls svcFlushProcessDataCache
+// with the specified KProcess handle, address, and size" (GSPGPU_FlushDataCache),
+// FlushCacheRegions "calls svcFlushProcessDataCache for each buffer" (GSP Shared Memory). The
+// game also rewrites linear-heap buffers its draws read without flushing them (review 119, A91
+// invalidated), so before every GX command that reads memory the linear-heap bytes that changed
+// since they were last recorded are recorded too, found by comparing the heap with a copy of
+// what the recording holds (ledger A111). Nothing here decodes a PICA200 register.
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -17,6 +20,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "../guest/guest.h"
 #include "ipc.h"
 
 namespace {
@@ -33,6 +37,18 @@ uint64_t g_offset = 0;     // where the next frame record starts in capture.bin
 uint32_t g_frame = 0;      // the frame being recorded: VBlank pairs raised before it
 uint8_t* g_buf = nullptr;  // the frame record being built: header, then its records
 uint32_t g_used = 0, g_size = 0, g_records = 0;
+
+// The linear heap as a replay of the recording has it so far: zeros at the start, like the heap
+// (fresh anonymous memory, svc_memory.cpp), and every MEMORY record inside the heap is copied
+// here too. g_shadow[i] is the byte at kLinear + i; g_shadow_size grows with the heap.
+constexpr uint32_t kLinear = 0x14000000, kLinearEnd = 0x1C000000;   // Memory layout
+// The heap is compared page by page (memcmp of a page whose bytes are all recorded is the fast
+// path), and a changed page block by block: a run of changed 32-byte blocks is one record. A
+// record costs 16 bytes of header, so a block of 32 keeps the overhead of a lone changed block at
+// a third, where a whole page would record 4 KiB for the game's 60-byte vertex buffers.
+constexpr uint32_t kPage = 0x1000, kBlock = 32;
+uint8_t* g_shadow = nullptr;
+uint32_t g_shadow_size = 0;
 
 [[noreturn]] void fail(const char* what) {
   // _exit: this also runs from the atexit handler, where exit() must not be called again.
@@ -113,6 +129,45 @@ FILE* create(const char* dir, const char* name, const char magic[8], uint32_t th
   return file;
 }
 
+// The shadow covers the linear heap up to `end` (new bytes zero, as the heap's are).
+void shadow_grow(uint32_t end) {
+  const uint32_t want = end - kLinear;
+  if (want <= g_shadow_size) return;
+  uint8_t* grown = static_cast<uint8_t*>(realloc(g_shadow, want));
+  if (grown == nullptr) fail("out of memory");
+  memset(grown + g_shadow_size, 0, want - g_shadow_size);
+  g_shadow = grown;
+  g_shadow_size = want;
+}
+
+// One MEMORY record per run of 32-byte blocks of the linear heap whose bytes differ from what the
+// recording holds, in address order; afterwards a replay's heap equals the guest's. A page that is
+// not guest memory (freed) is skipped: nothing may read it.
+void record_changes() {
+  const uint32_t end = linear_heap_end();
+  shadow_grow(end);
+  uint32_t run = 0;   // the start of the open run, 0 while none is open
+  const auto close = [&run](uint32_t at) {
+    if (run != 0) capture_memory(run, at - run);
+    run = 0;
+  };
+  for (uint32_t page = kLinear; page < end; page += kPage) {
+    const uint8_t* now = reinterpret_cast<const uint8_t*>(page);
+    const uint8_t* had = g_shadow + (page - kLinear);
+    if (!guest_range_ok(page, kPage) || memcmp(now, had, kPage) == 0) {
+      close(page);
+      continue;
+    }
+    for (uint32_t b = 0; b < kPage; b += kBlock) {
+      if (memcmp(now + b, had + b, kBlock) == 0)
+        close(page + b);
+      else if (run == 0)
+        run = page + b;
+    }
+  }
+  close(end);
+}
+
 }  // namespace
 
 bool capture_set(const char* dir, const char** why) {
@@ -132,6 +187,8 @@ bool capture_set(const char* dir, const char** why) {
 
 void capture_gx(const uint32_t* entry) {
   if (g_data == nullptr) return;
+  // Every command reads memory but FlushCacheRegions (5), which records its buffers itself.
+  if ((entry[0] & 0xFF) != 5) record_changes();
   record(kRecordGx, 32);
   put(entry, 32);
 }
@@ -154,6 +211,11 @@ void capture_memory(uint32_t addr, uint32_t size) {
   put_u32(size);
   put(reinterpret_cast<const void*>(addr), size);
   put(zeros, pad);
+  if (addr >= kLinear && addr < kLinearEnd) {   // what a replay now holds there
+    const uint32_t n = size < kLinearEnd - addr ? size : kLinearEnd - addr;
+    shadow_grow(addr + n);
+    memcpy(g_shadow + (addr - kLinear), reinterpret_cast<const void*>(addr), n);
+  }
 }
 
 void capture_framebuffer_info() {

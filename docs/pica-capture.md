@@ -93,6 +93,12 @@ A `GX` record is followed by the records it causes, before any other:
 | 3 DisplayTransfer | one `FBINFO`: what GSP loads "once the GPU finishes processing GX commands 3 or 4" (GSP Shared Memory, Framebuffer Info) |
 | 5 FlushCacheRegions | one `MEMORY` per buffer, in order, up to the first size of 0 |
 
+Before the `GX` record of every command except FlushCacheRegions (5) — the commands that read
+memory — come the `MEMORY` records of the linear-heap bytes that changed since they were last
+recorded (below), so the `GX` record of a RequestDMA, ProcessCommandList or DisplayTransfer may
+be preceded by `MEMORY` records that no command causes. A reader that applies every `MEMORY`
+record in order needs nothing else from this; the record and its layout are those of the table.
+
 `MemoryFill` (2) and `TextureCopy` (4) end the run with a guest `STOP` today
 (`runtime/hle/ipc_gsp.cpp`); a `GX` record of them will be followed by whatever their card defines, with a version bump if a
 reader of version 1 could misread it. Outside the GX queue, gsp::Gpu `FlushDataCache` writes one
@@ -112,29 +118,48 @@ outside VRAM and the linear heap.) The guest needs no knowledge of the PICA200 f
 
 - **VRAM** is written only by RequestDMA (A76, A77; the game maps it read-only and nothing is
   rendered into it, D10), and every RequestDMA is recorded with the bytes it wrote.
-- **The linear heap**: a CPU write there is seen by the GPU once the game flushes it from the
-  CPU's data cache; FlushDataCache and FlushCacheRegions both call `svcFlushProcessDataCache`
-  (`docs/reference/GSPGPU_FlushDataCache - 3dbrew.html`, GSP Shared Memory). Every flushed range
-  is recorded with its bytes at the moment of the flush.
-  This is ledger **A91**, the choice made instead of scanning the texture registers in the
-  guest: it needs no register decoding, and it records exactly what the game declares visible.
+- **The linear heap**: the game flushes some ranges from the CPU's data cache — FlushDataCache
+  and FlushCacheRegions both call `svcFlushProcessDataCache`
+  (`docs/reference/GSPGPU_FlushDataCache - 3dbrew.html`, GSP Shared Memory) — and every flushed
+  range is recorded with its bytes at the moment of the flush. But it also rewrites buffers its
+  draws read **without** flushing them (review 119: two vertex buffers, flushed once at frame
+  214 and rewritten for every use after it), so flushes alone are not complete (ledger A91,
+  invalidated). Therefore the recorder keeps a copy of the linear heap as a replay has it (every
+  `MEMORY` record inside the heap is copied there too) and, before every GX command that reads
+  memory (all but FlushCacheRegions, so before every `ProcessCommandList` too), compares the heap
+  with that copy and writes one `MEMORY` record per run of changed 32-byte blocks, in address
+  order. After them a replay's linear heap equals the guest's, byte for byte, whatever the game
+  flushed. The heap is compared page by page (4 KiB) and a changed page block by block; a block
+  of 32 bytes keeps a lone changed block's record header (16 bytes) at a third of the record,
+  where whole pages would record 4 KiB for each of the game's 60-byte vertex buffers. Pages the
+  game freed are skipped. The guest decodes no PICA200 register for this. This is ledger
+  **A111**.
 
-**Completeness check (review 118), frames 0–1000 of the real program:** the image
-rebuilt from the `MEMORY` records equals the guest's own memory, by FNV-1a 64 hash at the moment
-of the list, for every texture enabled at every draw (2505 lists, 35,026 draws, 36,337
-bindings: 27,884 distinct list/texture pairs, 5161 in the linear heap and 22,723 in VRAM, sizes
-including the mip levels) and for the whole of VRAM at lists 0, 300, 1200 and 2504; the vertex
-arrays' base address of every draw lies in VRAM. Dropping the `FlushDataCache` records makes
-all 5161 linear-heap textures differ, so the check can fail. The game's `FlushCacheRegions`
-buffers in that window are exactly the buffers of the `ProcessCommandList` that follows, so
-each list's bytes appear twice (once as `MEMORY`, once as `LIST`); that is half the recording's
-size and is kept, because the format must not depend on what one game flushes.
+**Completeness check (round 058 fix, review 119), frames 0–1000 of the real program:** a
+scratch decoder of the recording (review 119's, written from `GPU_Internal Registers` and
+gbatek) lists every range each list's draws read — every enabled texture with its mip levels
+and cube faces, every index list, every vertex array from the lowest to the highest index the
+draw uses: 187,234 distinct list/range pairs over 2505 lists and 35,026 draws (textures 5161 in
+the linear heap and 22,723 in VRAM; index lists 4,523 and 30,441; vertex arrays 9,265 and
+115,121) — and a scratch guest compares each range, by CRC-32 at the moment of its list, with
+the image rebuilt from the recording, and all of VRAM at every 10th list (251). **All 187,234
+and all 251 are equal.** The same check on the recording without the change records (round 058
+as merged) finds 1,179 vertex-array ranges at 393 lists different, as review 119 found. Each
+list's bytes appear twice (once as the `FlushCacheRegions` buffer, once as `LIST`); that is kept,
+because the format must not depend on what one game flushes.
+
+The rebuilt image is the guest's memory at the moment a command is submitted. What the 3DS's
+GPU reads from a line the game wrote and did not flush depends on when the CPU's data cache
+writes it back, which nothing here models: a replay sees the newest bytes.
 
 ## Size (frames 0–1000 of the real program, measured)
 
-130 MB for 1001 frames: `LIST` 62.2 MB, `MEMORY` 67.2 MB (62.1 MB of it the lists' own
-flushes, the rest RequestDMA and FlushDataCache, mostly in frames 10–22), `GX` 0.26 MB,
-`FBINFO` 0.27 MB. A frame record is 41 KB at the median (every other frame has no list),
-309 KB at the 95th percentile and 2.3 MB at most (frame 10, the game loading). The boundary's
-slot size (D17) must take the largest frame or the frame must be split; that is the boundary
-card's decision. A 1000-frame run on the host takes 1.6–1.7 s with `--capture` and without.
+156 MB for 1001 frames (124,000 records): `LIST` 62.2 MB, `MEMORY` 93.6 MB (62.1 MB of it the
+lists' own flushes, 26.4 MB in 107,622 records the bytes changed without a flush, the rest
+RequestDMA and FlushDataCache, mostly in frames 10–22), `GX` 0.26 MB, `FBINFO` 0.27 MB. A frame
+record is 42 KB at the median (every other frame has no list), 373 KB at the 95th percentile and
+7.2 MB at most (frame 2: the first comparison records everything the game put in the heap
+before it). The boundary's slot size (D17) must take the largest frame or the frame must be
+split; that is the boundary card's decision. A 1000-frame run on the host takes 1.8–2.0 s
+without `--capture` and 49–50 s with it: the heap (0x1B00000 bytes in this window) is compared
+before each of 4070 GX commands, under qemu.

@@ -1067,7 +1067,7 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
     set -e
     if [ "$(cat "$FIX/guest-cap-e.code")" -eq 4 ] && [ "$(cat "$FIX/guest-cap-f.code")" -eq 4 ] &&
        cmp -s "$FIX/cap-e/capture.bin" "$FIX/cap-f/capture.bin" && cmp -s "$FIX/cap-e/index.bin" "$FIX/cap-f/index.bin" &&
-       grep -qx 'CAPTURE CHECK: PASS 4 frames, 18 records' "$FIX/capture-check-e.txt"; then
+       grep -qx 'CAPTURE CHECK: PASS 4 frames, 23 records' "$FIX/capture-check-e.txt"; then
       echo "ok:   the capture holds what f_capture sent, field by field, the same in two runs"
     else
       echo "FAIL: the capture of f_capture (exit $(cat "$FIX/guest-cap-e.code")):"; cat "$FIX/capture-check-e.txt"; fail=1

@@ -53,7 +53,7 @@ void gx_flush_cache_regions(const uint32_t* entry) {
     if (size == 0) return;
     if (!guest_range_ok(addr, size))
       hle_stop("FlushCacheRegions buffer 0x%08x+0x%x", unsigned(addr), unsigned(size));
-    capture_memory(addr, size);   // what the GPU sees there from now on (ledger A91)
+    capture_memory(addr, size);   // what the GPU sees there from now on (ledger A111)
   }
 }
 
@@ -333,7 +333,7 @@ void gsp_request(uint32_t* cmd) {
           addr >= 0x1C000000 || !guest_range_ok(addr, size))
         hle_stop("FlushDataCache 0x%08x+0x%x process 0x%08x", unsigned(addr), unsigned(size),
                  unsigned(cmd[4]));
-      capture_memory(addr, size);   // what the GPU sees there from now on (ledger A91)
+      capture_memory(addr, size);   // what the GPU sees there from now on (ledger A111)
       cmd[0] = ipc_header(0x8, 1, 0);
       cmd[1] = 0;               // result
       return;
