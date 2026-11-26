@@ -26,6 +26,8 @@ int main() {
   CHECK(s.stop == pica::Stop::kRegister && s.id == 0x22F && s.frame == 7);
   CHECK(line_is(s, "pica: STOP 0x22F frame 7"));
   CHECK(g.reg(0x041) == 1 && g.reg(0x042) == 0);
+  // The trigger's own value is stored before the stop.
+  CHECK(g.reg(0x22F) == 5 && g.written(0x22F) == 0xF);
   // A later list, in a later frame, is not processed, and the stop still names frame 7.
   g.begin_frame(8);
   const uint32_t later[] = {3, hdr(0x043, 0xF, 0, false)};
@@ -67,5 +69,36 @@ int main() {
   pica::Gpu v;
   const uint32_t clear0[] = {0x00010000, hdr(0x080, 0x0, 0, false)};
   CHECK(line_is(v.submit(clear0, 2), "pica: STOP 0x080 frame 0"));
+
+  // Immediate-mode vertex submission: 0x233-0x235 stop while 0x232 holds 0xF in its low nibble,
+  // whatever the value and mask; with another index they are stored. The value is stored first.
+  for (uint32_t id = 0x233; id <= 0x235; ++id) {
+    pica::Gpu w;
+    w.begin_frame(9);
+    const uint32_t fixed[] = {0x5, hdr(0x232, 0xF, 0, false), 0x11, hdr(id, 0xF, 0, false)};
+    CHECK(w.submit(fixed, 4).stop == pica::Stop::kNone && w.reg(id) == 0x11);
+    const uint32_t imm[] = {0xFFFFFFFF, hdr(0x232, 0x1, 0, false), 0x22, hdr(id, 0xF, 0, false),
+                            0x33, hdr(0x041, 0xF, 0, false)};
+    char want[64];
+    snprintf(want, sizeof want, "pica: STOP 0x%03X frame 9", id);
+    CHECK(line_is(w.submit(imm, 6), want));
+    CHECK(w.reg(id) == 0x22 && w.reg(0x041) == 0);
+    pica::Gpu z;  // mask 0 and value 0 stop too (A88)
+    const uint32_t imm0[] = {0xF, hdr(0x232, 0xF, 0, false), 0, hdr(id, 0x0, 0, false)};
+    CHECK(z.submit(imm0, 4).stop == pica::Stop::kRegister && z.status().id == id);
+  }
+
+  // GPUREG_GAS_ACCMAX_FEEDBACK (0x125): stops only while 0x100 bits 0-1 select gas mode (1).
+  for (uint32_t mode = 0; mode < 4; ++mode) {
+    pica::Gpu y;
+    y.begin_frame(6);
+    const uint32_t gas[] = {0x100 | mode, hdr(0x100, 0xF, 0, false), 0x7, hdr(0x125, 0xF, 0, false)};
+    const pica::Status st = y.submit(gas, 4);
+    if (mode == 1) {
+      CHECK(line_is(st, "pica: STOP 0x125 frame 6") && y.reg(0x125) == 7);
+    } else {
+      CHECK(st.stop == pica::Stop::kNone && y.reg(0x125) == 7);
+    }
+  }
   return pass("stop");
 }

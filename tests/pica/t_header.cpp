@@ -36,6 +36,14 @@ int main() {
   CHECK(g.submit(big, sizeof big / sizeof big[0]).stop == pica::Stop::kNone);
   CHECK(g.reg(0x2C1) == 0x1081 && g.reg(0x0C3) == 0xE0);
 
+  // Bits 28-30 are unused: set, they change nothing. Not consecutive (bit 31 clear) all three
+  // parameters go to 0x0D0; with bit 31 set they go to 0x0E0, 0x0E1, 0x0E2.
+  const uint32_t unused[] = {0x01, hdr(0x0D0, 0xF, 2, false) | 0x70000000u, 0x02, 0x03,
+                             0x11, hdr(0x0E0, 0xF, 2, true) | 0x70000000u, 0x12, 0x13};
+  CHECK(g.submit(unused, 8).stop == pica::Stop::kNone);
+  CHECK(g.reg(0x0D0) == 0x03 && g.reg(0x0D1) == 0);
+  CHECK(g.reg(0x0E0) == 0x11 && g.reg(0x0E1) == 0x12 && g.reg(0x0E2) == 0x13);
+
   // An empty list is processed: nothing happens.
   CHECK(g.submit(nullptr, 0).stop == pica::Stop::kNone);
   return pass("header");
