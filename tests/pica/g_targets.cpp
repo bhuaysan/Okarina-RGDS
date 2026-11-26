@@ -1,7 +1,8 @@
-// The colour and depth buffers as GL targets (card 067-a; runtime/pica/replay/targets.h) on
-// register values and VRAM bytes we wrote, in a headless GLES 3.2 context: pica::framebuffer()
-// and each register it stops at, the load from VRAM's 8x8 tiles, the write-back at
-// FRAMEBUFFER_FLUSH, and what FLUSH and INVALIDATE leave alone. The tile layout is checked
+// The colour and depth buffers as GL targets (cards 067-a, 068-a; runtime/pica/replay/targets.h)
+// on register values and VRAM bytes we wrote, in a headless GLES 3.2 context: pica::framebuffer()
+// and each register it stops at, the load from VRAM's 8x8 tiles, the lazy write-back of what
+// FRAMEBUFFER_FLUSH left (at a reader or writer of VRAM, a bind to other buffers, an INVALIDATE
+// after draws, the end), and what FLUSH and INVALIDATE leave alone. The tile layout is checked
 // against gbatek's own "Swizzled texture, 1 tile" table, not against pica::tiled_index.
 #include <GLES3/gl32.h>
 
@@ -13,6 +14,7 @@ namespace {
 
 uint8_t vram[pica::kVramBytes];
 constexpr uint32_t kW = 16, kH = 16, kColour = 0x18001000, kDepth = 0x18003000;
+constexpr uint32_t kBytes = kW * kH * 4, kOther = 0x18005000;
 
 // "3DS Video Texture Swizzling", "Swizzled texture, 1 tile" (3DS GPU - gbatek.html): memory
 // position i of a tile holds the pixel y * 8 + x given here.
@@ -47,6 +49,12 @@ uint32_t word(const uint8_t* p) {
   uint32_t v;
   memcpy(&v, p, 4);
   return v;
+}
+
+// A "draw" that changes only the colour buffer: a clear to R, G, B, A (0-255 each).
+void paint(uint32_t r, uint32_t g, uint32_t b, uint32_t a) {
+  glClearColor(r / 255.0f, g / 255.0f, b / 255.0f, a / 255.0f);
+  glClear(GL_COLOR_BUFFER_BIT);
 }
 
 // The pattern: pixel n = y * 16 + x is R n, G 255 - n, B n ^ 0x5A, A 0x80 (VRAM bytes A, B, G,
@@ -113,7 +121,8 @@ int main() {
   CHECK(glGetError() == GL_NO_ERROR);
   for (uint32_t n = 0; n < kW * kH; ++n) CHECK(got[n] == (((n * 0x10101u) & 0xFFFFFF) << 8 | n));
 
-  // A "draw" (a clear, then one pixel at x 9, y 2) and FLUSH: both buffers written back in tiles.
+  // A "draw" (a clear, then one pixel at x 9, y 2) and FLUSH, then a reader of one colour byte:
+  // both buffers are written back in tiles at the reader, not at the flush (A126).
   glClearColor(0x33 / 255.0f, 0x66 / 255.0f, 0x99 / 255.0f, 0xCC / 255.0f);
   glClearDepthf(1.0f);
   glClearStencil(0x5A);
@@ -129,6 +138,10 @@ int main() {
   memcpy(vram + (after - pica::kVramPhysical), &sentinel, 4);
   put(g, 0x111, 1);
   CHECK(g.status().stop == pica::Stop::kNone);
+  CHECK(word(at(kColour, 0, 0)) == 0x00FF5A80u && word(at(kDepth, 0, 0)) == 0x00000000u);
+  CHECK(t.sync(after, 4, false));  // a reader next to the buffers: nothing is written
+  CHECK(word(at(kColour, 0, 0)) == 0x00FF5A80u && word(at(kDepth, 0, 0)) == 0x00000000u);
+  CHECK(t.sync(kColour + kBytes - 1, 1, false));
   for (uint32_t y = 0; y < kH; ++y)
     for (uint32_t x = 0; x < kW; ++x) {
       const bool one = x == 9 && y == 2;
@@ -137,20 +150,63 @@ int main() {
     }
   CHECK(word(vram + (after - pica::kVramPhysical)) == sentinel);
 
-  // Nothing changed since that flush: a second FLUSH writes nothing.
+  // Nothing changed since that flush: a second FLUSH writes nothing. A writer of VRAM in the
+  // buffers (here the test's own fill) syncs first; the next bind loads what it wrote.
+  CHECK(t.sync(kDepth, kBytes, true));
   fill();
   put(g, 0x111, 1);
   CHECK(word(at(kColour, 0, 0)) == 0x00FF5A80u && g.status().stop == pica::Stop::kNone);
 
   // INVALIDATE drops what was not flushed; the next bind loads VRAM again.
   CHECK(t.bind(g) == pica::kNumRegs);
-  glClear(GL_COLOR_BUFFER_BIT);
+  glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, got);
+  CHECK(got[0] == 0x805AFF00u);
+  paint(0x10, 0x20, 0x30, 0x40);
   put(g, 0x110, 1);
   put(g, 0x111, 1);
   CHECK(word(at(kColour, 0, 0)) == 0x00FF5A80u);
   CHECK(t.bind(g) == pica::kNumRegs);
   glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, got);
   CHECK(got[0] == 0x805AFF00u);
+
+  // The game's pattern: a draw, FLUSH, INVALIDATE, the next bind. Nothing is written and
+  // nothing is loaded: GL keeps what it holds, and VRAM gets it at the end (finish).
+  paint(0x11, 0x22, 0x33, 0x44);
+  put(g, 0x111, 1);
+  put(g, 0x110, 1);
+  CHECK(t.bind(g) == pica::kNumRegs);
+  glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, got);
+  CHECK(got[0] == 0x44332211u && word(at(kColour, 0, 0)) == 0x00FF5A80u);
+  CHECK(t.finish());
+  CHECK(word(at(kColour, 0, 0)) == 0x11223344u && word(at(kColour, 15, 15)) == 0x11223344u);
+
+  // After a FLUSH, more draws and an INVALIDATE: the flushed bytes reach VRAM, the rest is lost,
+  // and the next bind loads the flushed bytes.
+  CHECK(t.bind(g) == pica::kNumRegs);
+  paint(0x55, 0x66, 0x77, 0x88);
+  put(g, 0x111, 1);
+  CHECK(t.bind(g) == pica::kNumRegs);
+  paint(0x99, 0xAA, 0xBB, 0xCC);
+  put(g, 0x110, 1);
+  CHECK(word(at(kColour, 0, 0)) == 0x55667788u);
+  CHECK(t.bind(g) == pica::kNumRegs);
+  glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, got);
+  CHECK(got[0] == 0x88776655u);
+
+  // A writer of VRAM over a buffer with draws not flushed cannot go on: false, nothing changes.
+  CHECK(!t.sync(kDepth + 8, 4, true));
+  put(g, 0x111, 1);
+
+  // Draws that move to other buffers: what a flush left of the old ones is written back first.
+  CHECK(t.bind(g) == pica::kNumRegs);
+  paint(0x01, 0x02, 0x03, 0x04);
+  put(g, 0x111, 1);
+  put(g, 0x110, 1);
+  put(g, 0x11D, kOther >> 3);
+  CHECK(t.bind(g) == pica::kNumRegs);
+  CHECK(word(at(kColour, 0, 0)) == 0x01020304u);
+  put(g, 0x110, 1);
+  put(g, 0x11D, kColour >> 3);
 
   // With COLORBUFFER_WRITE and DEPTHBUFFER_WRITE off, a bind marks nothing changed.
   put(g, 0x110, 1);
@@ -159,7 +215,8 @@ int main() {
   CHECK(t.bind(g) == pica::kNumRegs);
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
   put(g, 0x111, 1);
-  CHECK(word(at(kColour, 0, 0)) == 0x00FF5A80u && word(at(kDepth, 0, 0)) == 0x00000000u);
+  CHECK(t.finish());
+  CHECK(word(at(kColour, 0, 0)) == 0x01020304u && word(at(kDepth, 0, 0)) == 0x00000000u);
 
   // A changed buffer that the registers move away from before a flush stops, naming the register.
   put(g, 0x113, 0xF);

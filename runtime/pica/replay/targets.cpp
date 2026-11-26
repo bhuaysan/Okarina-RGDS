@@ -39,8 +39,10 @@ void copy(uint8_t* tiled, uint32_t* linear, uint32_t w, uint32_t h, bool colour,
 Targets::~Targets() {
   if (fbo_ == 0) return;
   glDeleteFramebuffers(1, &fbo_);
+  glDeleteFramebuffers(1, &flushed_fbo_);
   glDeleteTextures(1, &colour_);
   glDeleteTextures(1, &depth_);
+  glDeleteTextures(2, flushed_);
 }
 
 uint32_t Targets::moved(const pica::Framebuffer& fb) const {
@@ -53,25 +55,34 @@ uint32_t Targets::moved(const pica::Framebuffer& fb) const {
 uint32_t Targets::bind(const pica::Gpu& gpu) {
   pica::Framebuffer fb;
   uint32_t stop = pica::framebuffer(gpu, &fb);
-  if (stop == pica::kNumRegs && held_ && (colour_changed_ || depth_changed_)) stop = moved(fb);
+  if (stop == pica::kNumRegs && held_ && (changed_[0] || changed_[1])) stop = moved(fb);
   if (stop != pica::kNumRegs) return stop;
   const uint32_t w = fb.width, h = fb.height;
   if (!held_ || moved(fb) != pica::kNumRegs) {
+    // The buffers held before go to VRAM first: the new ones may be loaded from the same bytes.
+    if (!write_back()) return 0x111;
     if (fbo_ == 0) {
       glGenFramebuffers(1, &fbo_);
+      glGenFramebuffers(1, &flushed_fbo_);
       glGenTextures(1, &colour_);
       glGenTextures(1, &depth_);
+      glGenTextures(2, flushed_);
     }
     if (w != width_ || h != height_) {
-      glBindTexture(GL_TEXTURE_2D, colour_);
-      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, GLsizei(w), GLsizei(h), 0, GL_RGBA, GL_UNSIGNED_BYTE,
-                   nullptr);
-      glBindTexture(GL_TEXTURE_2D, depth_);
-      glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, GLsizei(w), GLsizei(h), 0,
-                   GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
-      glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
-      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colour_, 0);
-      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, depth_, 0);
+      const uint32_t fbos[2] = {fbo_, flushed_fbo_}, colours[2] = {colour_, flushed_[0]},
+                     depths[2] = {depth_, flushed_[1]};
+      for (int i = 0; i < 2; ++i) {
+        glBindTexture(GL_TEXTURE_2D, colours[i]);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, GLsizei(w), GLsizei(h), 0, GL_RGBA,
+                     GL_UNSIGNED_BYTE, nullptr);
+        glBindTexture(GL_TEXTURE_2D, depths[i]);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, GLsizei(w), GLsizei(h), 0,
+                     GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbos[i]);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colours[i], 0);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D,
+                               depths[i], 0);
+      }
       width_ = w, height_ = h;
     }
     uint32_t* linear = static_cast<uint32_t*>(malloc(size_t(w) * h * 4));
@@ -86,48 +97,89 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
                     GL_UNSIGNED_INT_24_8, linear);
     free(linear);
     held_ = true;
-    colour_changed_ = depth_changed_ = false;
+    changed_[0] = changed_[1] = false;
   }
   fb_ = fb;
-  colour_changed_ |= fb.colour_write;
-  depth_changed_ |= fb.depth_write || fb.stencil_write;
+  changed_[0] |= fb.colour_write;
+  changed_[1] |= fb.depth_write || fb.stencil_write;
   glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
   // A GL failure is not the game's: it stops at the flush register rather than going on.
   return glGetError() == GL_NO_ERROR ? pica::kNumRegs : 0x111;
 }
 
 bool Targets::flush(const pica::Gpu& gpu, uint32_t* stop) {
-  if (!colour_changed_ && !depth_changed_) return true;
+  if (!changed_[0] && !changed_[1]) return true;
   pica::Framebuffer fb;
   *stop = pica::framebuffer(gpu, &fb);
   if (*stop == pica::kNumRegs) *stop = moved(fb);
   if (*stop != pica::kNumRegs) return false;
   *stop = 0x111;
+  // The flushed copies take what changed, inside GL; nothing is read back here (A126).
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo_);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, flushed_fbo_);
+  const GLbitfield bits = (changed_[0] ? GL_COLOR_BUFFER_BIT : 0) |
+                          (changed_[1] ? GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT : 0);
+  glBlitFramebuffer(0, 0, GLsizei(width_), GLsizei(height_), 0, 0, GLsizei(width_),
+                    GLsizei(height_), bits, GL_NEAREST);
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
+  if (glGetError() != GL_NO_ERROR) return false;
+  for (int i = 0; i < 2; ++i) {
+    unwritten_[i] |= changed_[i];
+    changed_[i] = false;
+  }
+  return true;
+}
+
+bool Targets::invalidate(const pica::Gpu&, uint32_t* stop) {
+  if (!changed_[0] && !changed_[1]) return true;
+  *stop = 0x110;
+  if (!write_back()) return false;
+  held_ = changed_[0] = changed_[1] = false;
+  return true;
+}
+
+bool Targets::sync(uint32_t addr, uint32_t size, bool write) {
+  if (!held_) return true;
+  const uint64_t end = uint64_t(addr) + size, bytes = uint64_t(width_) * height_ * 4;
+  const uint32_t at[2] = {fb_.colour_addr, fb_.depth_addr};
+  bool hit = false, owed = false;
+  for (int i = 0; i < 2; ++i) {
+    const bool in = addr < at[i] + bytes && at[i] < end;
+    hit |= in;
+    owed |= in && unwritten_[i];
+  }
+  if (write && hit && (changed_[0] || changed_[1])) return false;
+  if (owed && !write_back()) return false;
+  if (write && hit) held_ = false;
+  return true;
+}
+
+bool Targets::finish() { return write_back(); }
+
+// Reads the flushed copies of the buffers that owe VRAM bytes back and writes them in tiles (colour
+// by glReadPixels; depth and stencil by GL_NV_read_depth_stencil, which Mesa's llvmpipe has).
+bool Targets::write_back() {
+  if (!unwritten_[0] && !unwritten_[1]) return true;
   uint32_t* linear = static_cast<uint32_t*>(malloc(size_t(width_) * height_ * 4));
   if (linear == nullptr) return false;
-  glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
+  glBindFramebuffer(GL_FRAMEBUFFER, flushed_fbo_);
   glPixelStorei(GL_PACK_ALIGNMENT, 4);
   bool ok = true;
-  if (colour_changed_) {
+  if (unwritten_[0]) {
     glReadPixels(0, 0, GLsizei(width_), GLsizei(height_), GL_RGBA, GL_UNSIGNED_BYTE, linear);
     ok = glGetError() == GL_NO_ERROR;
     if (ok) copy(vram_ + (fb_.colour_addr - pica::kVramPhysical), linear, width_, height_, true, true);
   }
-  // Reading depth and stencil back needs GL_NV_read_depth_stencil, which Mesa's llvmpipe has.
-  if (ok && depth_changed_) {
+  if (ok && unwritten_[1]) {
     glReadPixels(0, 0, GLsizei(width_), GLsizei(height_), GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8,
                  linear);
     ok = glGetError() == GL_NO_ERROR;
     if (ok) copy(vram_ + (fb_.depth_addr - pica::kVramPhysical), linear, width_, height_, false, true);
   }
   free(linear);
-  if (ok) colour_changed_ = depth_changed_ = false;
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
+  if (ok) unwritten_[0] = unwritten_[1] = false;
   return ok;
-}
-
-bool Targets::invalidate(const pica::Gpu&, uint32_t*) {
-  held_ = colour_changed_ = depth_changed_ = false;
-  return true;
 }
 
 }  // namespace targets
