@@ -1,0 +1,71 @@
+// The named stop (ROADMAP D16): a write to a trigger register ends processing with
+// "pica: STOP 0xNNN frame <n>"; nothing after it is processed, in this list or a later one.
+// Every id of 0x000-0x2FF is tried: the triggers listed here stop, whatever the value and the
+// mask; every other id, the 11 without a name on the page among them, is stored and goes on.
+#include "pica_test.h"
+
+// The trigger ids of runtime/pica/pica.cpp, written out again from the saved pages.
+static bool is_trigger(uint32_t id) {
+  static const uint32_t r[][2] = {
+      {0x010, 0x01F}, {0x063, 0x063}, {0x070, 0x07F}, {0x0FE, 0x0FF}, {0x110, 0x111},
+      {0x127, 0x12F}, {0x1E0, 0x1FF}, {0x22E, 0x22F}, {0x231, 0x231}, {0x23C, 0x23D},
+      {0x240, 0x241}, {0x246, 0x249}, {0x24B, 0x24F}, {0x258, 0x25D}, {0x25F, 0x27F},
+      {0x28F, 0x28F}, {0x2BF, 0x2BF}, {0x2EF, 0x2EF}};
+  for (const auto& x : r)
+    if (id >= x[0] && id <= x[1]) return true;
+  return false;
+}
+
+int main() {
+  // A draw in frame 7: what comes before it is stored, what comes after it is not.
+  pica::Gpu g;
+  g.begin_frame(7);
+  const uint32_t list[] = {1, hdr(0x041, 0xF, 0, false), 5, hdr(0x22F, 0xF, 0, false),
+                           9, hdr(0x042, 0xF, 0, false)};
+  const pica::Status s = g.submit(list, 6);
+  CHECK(s.stop == pica::Stop::kRegister && s.id == 0x22F && s.frame == 7);
+  CHECK(line_is(s, "pica: STOP 0x22F frame 7"));
+  CHECK(g.reg(0x041) == 1 && g.reg(0x042) == 0);
+  // A later list, in a later frame, is not processed, and the stop still names frame 7.
+  g.begin_frame(8);
+  const uint32_t later[] = {3, hdr(0x043, 0xF, 0, false)};
+  CHECK(line_is(g.submit(later, 2), "pica: STOP 0x22F frame 7"));
+  CHECK(g.reg(0x043) == 0);
+
+  // Inside one consecutive command: the parameter after the trigger (0x230) is not written.
+  pica::Gpu c;
+  c.begin_frame(4294967295u);
+  const uint32_t run[] = {1, hdr(0x22F, 0xF, 1, true), 2, 0};
+  CHECK(line_is(c.submit(run, 4), "pica: STOP 0x22F frame 4294967295"));
+  CHECK(c.reg(0x230) == 0);
+
+  // Every id, once with mask 0xF and value 0, once with mask 0 and value 1.
+  for (uint32_t id = 0; id < pica::kNumRegs; ++id) {
+    if (id == 0x080) continue;
+    for (uint32_t m = 0; m < 2; ++m) {
+      pica::Gpu t;
+      t.begin_frame(id);
+      const uint32_t w[] = {m, hdr(id, m ? 0x0 : 0xF, 0, false)};
+      const pica::Status st = t.submit(w, 2);
+      char want[64];
+      snprintf(want, sizeof want, "pica: STOP 0x%03X frame %u", id, id);
+      if (is_trigger(id)) {
+        CHECK(st.stop == pica::Stop::kRegister && st.id == id && line_is(st, want));
+      } else {
+        CHECK(st.stop == pica::Stop::kNone && line_is(st, ""));
+      }
+    }
+  }
+
+  // GPUREG_TEXUNIT_CONFIG (0x080): configuration, except bit 16 "Clear texture cache".
+  pica::Gpu u;
+  u.begin_frame(2);
+  const uint32_t cfg[] = {0xFFFEFFFF, hdr(0x080, 0xF, 0, false)};
+  CHECK(u.submit(cfg, 2).stop == pica::Stop::kNone && u.reg(0x080) == 0xFFFEFFFF);
+  const uint32_t clear[] = {0x00010000, hdr(0x080, 0x4, 0, false)};
+  CHECK(line_is(u.submit(clear, 2), "pica: STOP 0x080 frame 2"));
+  pica::Gpu v;
+  const uint32_t clear0[] = {0x00010000, hdr(0x080, 0x0, 0, false)};
+  CHECK(line_is(v.submit(clear0, 2), "pica: STOP 0x080 frame 0"));
+  return pass("stop");
+}

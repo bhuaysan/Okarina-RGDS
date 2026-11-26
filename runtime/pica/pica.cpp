@@ -16,12 +16,53 @@ using Handler = bool (*)(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
 // feature that reads it adds its handler.
 bool store(Gpu&, uint32_t, uint32_t, uint32_t) { return true; }
 
+// A register whose write starts an action, none of which has an implementation yet. It stops
+// whatever the value and the mask: the pages give an idle value for most ("0 = idle") but not
+// for all (GPUREG_RESTART_PRIMITIVE and GPUREG_CMDBUF_JUMPi act on any value, gbatek), and
+// whether a mask-0 write still acts is on no page (ledger A88). The card that implements one
+// settles both for it.
+bool trigger(Gpu&, uint32_t, uint32_t, uint32_t) { return false; }
+
+// GPUREG_TEXUNIT_CONFIG (0x080) is configuration except bit 16, "Clear texture cache (0 = don't
+// clear, 1 = clear)" (GPU_Internal Registers - 3dbrew.html). A write with bit 16 set stops,
+// whatever its mask, for the same reason as trigger().
+bool texunit_config(Gpu&, uint32_t, uint32_t param, uint32_t) { return (param & 0x10000) == 0; }
+
+// The registers whose write starts an action, with the saved page that says so:
+//   0x010        GPUREG_FINALIZE, "Trigger P3D Interrupt" (GPU_Internal Registers - 3dbrew.html);
+//   0x011-0x01F  GPUREG_IRQ_REQ, whose bytes trigger the P3D interrupt; 0x010 is the first
+//                (3DS GPU - gbatek.html, "Finalize Interrupt registers");
+//   0x063        GPUREG_EARLYDEPTH_CLEAR, "Trigger (0 = idle, 1 = clear)" (3dbrew);
+//   0x110, 0x111 GPUREG_FRAMEBUFFER_INVALIDATE, _FLUSH, "Trigger" (3dbrew);
+//   0x22E, 0x22F GPUREG_DRAWARRAYS, GPUREG_DRAWELEMENTS, "Trigger" (3dbrew);
+//   0x231        GPUREG_VTX_FUNC, "Trigger (... clear post-vertex cache)" (3dbrew);
+//   0x23C, 0x23D GPUREG_CMDBUF_JUMP0/1, "Trigger (... execute command buffer)" (3dbrew);
+//   0x25F        GPUREG_RESTART_PRIMITIVE, "Trigger (0 = idle, 1 = reset primitive)" (3dbrew),
+//                and the ids gbatek lists as its mirrors ("Unused Registers that Mirror to
+//                GPUREG_RESTART_PRIMITIVE"): 0x070-0x07F, 0x0FE-0x0FF, 0x127-0x12F,
+//                0x1E0-0x1FF, 0x240-0x241, 0x246-0x249, 0x24B-0x24F, 0x258-0x25D, 0x260-0x27F;
+//   0x28F, 0x2BF GPUREG_GSH_/VSH_CODETRANSFER_END, "Signal transfer end" (3dbrew), and 0x2EF,
+//                GPUREG_VSH2_CODETRANSFER_END (gbatek).
+// Plus GPUREG_TEXUNIT_CONFIG bit 16 (texunit_config). Every other id is store().
+struct Range {
+  uint16_t first, last;
+};
+constexpr Range kTriggers[] = {
+    {0x010, 0x01F}, {0x063, 0x063}, {0x070, 0x07F}, {0x0FE, 0x0FF}, {0x110, 0x111},
+    {0x127, 0x12F}, {0x1E0, 0x1FF}, {0x22E, 0x22F}, {0x231, 0x231}, {0x23C, 0x23D},
+    {0x240, 0x241}, {0x246, 0x249}, {0x24B, 0x24F}, {0x258, 0x25D}, {0x25F, 0x27F},
+    {0x28F, 0x28F}, {0x2BF, 0x2BF}, {0x2EF, 0x2EF},
+};
+
 struct Table {
   Handler h[kNumRegs];
 };
 constexpr Table make_table() {
   Table t{};
   for (uint32_t id = 0; id < kNumRegs; ++id) t.h[id] = store;
+  for (const Range& r : kTriggers)
+    for (uint32_t id = r.first; id <= r.last; ++id) t.h[id] = trigger;
+  t.h[0x080] = texunit_config;
   return t;
 }
 constexpr Table kHandlers = make_table();
