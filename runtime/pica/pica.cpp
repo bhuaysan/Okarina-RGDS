@@ -28,6 +28,24 @@ bool trigger(Gpu&, uint32_t, uint32_t, uint32_t) { return false; }
 // whatever its mask, for the same reason as trigger().
 bool texunit_config(Gpu&, uint32_t, uint32_t param, uint32_t) { return (param & 0x10000) == 0; }
 
+// GPUREG_FIXEDATTRIB_DATAi (0x233-0x235): "If immediate-mode vertex submission is enabled (by
+// writing 0xF to the index register) then vertex data is input here directly" (3dbrew, 0x232
+// bits 0-3 "0xF = immediate-mode submission"; gbatek: "[GPUREG_FIXEDATTRIB_INDEX]=0Fh does
+// directly send vertex attribute(s) to the shader unit"). That is vertex input, so a write while
+// 0x232 holds 0xF stops, whatever its value and mask; otherwise it loads a fixed attribute.
+bool fixedattrib_data(Gpu& gpu, uint32_t, uint32_t, uint32_t) {
+  return (gpu.reg(0x232) & 0xF) != 0xF;
+}
+
+// GPUREG_GAS_ACCMAX_FEEDBACK (0x125): "Writing bits 0-15 while gas mode is selected in
+// GPUREG_COLOR_OPERATION resets the maximum ... Writes made while another fragment operation
+// mode is selected do not reset the maximum" (3dbrew). Gas mode is fragment operation mode 1,
+// bits 0-1 of 0x100 (3dbrew, GPUREG_COLOR_OPERATION). In gas mode it stops, whatever the value
+// and mask (A88); the mode is read as stored at the time of the write (ledger A105).
+bool gas_accmax_feedback(Gpu& gpu, uint32_t, uint32_t, uint32_t) {
+  return (gpu.reg(0x100) & 3) != 1;
+}
+
 // The registers whose write starts an action, with the saved page that says so:
 //   0x010        GPUREG_FINALIZE, "Trigger P3D Interrupt" (GPU_Internal Registers - 3dbrew.html);
 //   0x011-0x01F  GPUREG_IRQ_REQ, whose bytes trigger the P3D interrupt; 0x010 is the first
@@ -43,7 +61,8 @@ bool texunit_config(Gpu&, uint32_t, uint32_t param, uint32_t) { return (param & 
 //                0x1E0-0x1FF, 0x240-0x241, 0x246-0x249, 0x24B-0x24F, 0x258-0x25D, 0x260-0x27F;
 //   0x28F, 0x2BF GPUREG_GSH_/VSH_CODETRANSFER_END, "Signal transfer end" (3dbrew), and 0x2EF,
 //                GPUREG_VSH2_CODETRANSFER_END (gbatek).
-// Plus GPUREG_TEXUNIT_CONFIG bit 16 (texunit_config). Every other id is store().
+// Plus GPUREG_TEXUNIT_CONFIG bit 16 (texunit_config), 0x125 in gas mode and 0x233-0x235 in
+// immediate mode (above). Every other id is store().
 struct Range {
   uint16_t first, last;
 };
@@ -63,6 +82,8 @@ constexpr Table make_table() {
   for (const Range& r : kTriggers)
     for (uint32_t id = r.first; id <= r.last; ++id) t.h[id] = trigger;
   t.h[0x080] = texunit_config;
+  t.h[0x125] = gas_accmax_feedback;
+  for (uint32_t id = 0x233; id <= 0x235; ++id) t.h[id] = fixedattrib_data;
   return t;
 }
 constexpr Table kHandlers = make_table();
