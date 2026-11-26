@@ -180,6 +180,10 @@ bool Targets::write_back() {
   }
   free(linear);
   glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
+  // What was written is what the watcher must forget, also when GL failed half way (card 074-b).
+  const uint32_t bytes = width_ * height_ * 4;
+  if (watcher_ != nullptr && unwritten_[0]) watcher_->written(fb_.colour_addr, bytes);
+  if (watcher_ != nullptr && unwritten_[1]) watcher_->written(fb_.depth_addr, bytes);
   if (ok) unwritten_[0] = unwritten_[1] = false;
   return ok;
 }

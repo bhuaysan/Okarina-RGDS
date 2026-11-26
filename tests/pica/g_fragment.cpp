@@ -226,12 +226,12 @@ int main() {
     CHECK(g.status().stop == pica::Stop::kNone && filled(one) && p.programs().size() == 2);
   }
 
-  // The stops of the fragment stage, in their order: the combiner's register, a texture read,
+  // The stops of the fragment stage, in their order: the combiner's register, a texture unit,
   // fog (gas), the colour operation, the blend, the alpha test; and an unmapped colour alpha.
   {
     const uint32_t cases[][3] = {
         {0x0C8, 0x0FF10FFF, 0},  // stage 1 reads the fragment primary colour (lighting)
-        {0x0C0, 0x0EE30EE3, 1},  // stage 0 reads texture 0 ...
+        {0x0C0, 0x0EE30EE3, 1},  // stage 0 reads texture 0, its unit disabled ...
         {0x0E0, 0x00000005, 2},  // ... with fog on: the texture first
         {0x0E0, 0x00000007, 3},  // gas
         {0x100, 0x00E40000, 3},  // a logic op

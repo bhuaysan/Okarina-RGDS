@@ -93,11 +93,11 @@ bool vsh_inputbuffer_config(Gpu&, uint32_t, uint32_t param, uint32_t mask) {
 // needs nothing done (ledger A117). Every other id is store(),
 // GPUREG_TEXUNIT_CONFIG (0x080) among them: its bit 16 is "Clear texture cache (0 = don't clear,
 // 1 = clear)" (3dbrew), "(0=No change, 1=Clear) (W)" (gbatek), and a write that sets it needs
-// nothing done here: runtime/pica keeps no texture cache, so a draw will read its textures from
-// the memory as it is at that draw (A111), which is what the hardware reads after a clear. A card
-// that adds a cache of decoded textures gives 0x080 a handler that empties it. A write whose mask
-// lacks bit 2 does not write bit 16 at all ("Parameter masking"), so it clears nothing; here the
-// outcome is the same (ledger A110).
+// nothing done here: a draw reads its textures from the memory as it is at that draw (A111),
+// which is what the hardware reads after a clear. The replay's cache of decoded textures (card
+// 074-b) needs no clear either: every write to the memory a texture was decoded from drops it
+// (A153). A write whose mask lacks bit 2 does not write bit 16 at all ("Parameter masking"), so
+// it clears nothing; here the outcome is the same (ledger A110).
 constexpr uint32_t kFinalize = 0x010;
 struct Range {
   uint16_t first, last;

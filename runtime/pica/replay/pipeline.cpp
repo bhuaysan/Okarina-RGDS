@@ -20,6 +20,7 @@ constexpr GLenum kDepthFuncs[8] = {GL_NEVER, GL_ALWAYS, GL_EQUAL,   GL_NOTEQUAL,
 }  // namespace
 
 Pipeline::~Pipeline() {
+  targets_.watch(nullptr);
   if (vao_ == 0) return;
   glDeleteVertexArrays(1, &vao_);
   glDeleteBuffers(1, &ibo_);
@@ -118,25 +119,51 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   for (uint32_t c = 0; c < d.attributes; ++c) fed |= 1u << d.attr[c].reg;
   *stop = 0x2BB;
   if ((inputs & ~fed) != 0) return false;
-  // The combiner (card 072-b). A stage that reads a texture stops at the texture units, which
-  // have no implementation yet (S12 card 9: it supplies combiner_glsl()'s pica_texture<N>()); a
-  // texture unit enabled that no stage reads changes no pixel. Then the fragment operations.
+  // The combiner (card 072-b), then the texture units its stages read (card 074-b); a texture
+  // unit enabled that no stage reads changes no pixel (A141). Each unit's memory is synced with
+  // the targets first, all of them before any is bound, so that no write-back drops a texture
+  // this draw has bound. Then the fragment operations.
   pica::Combiner c;
   *stop = pica::combiner_config(gpu, &c);
   if (*stop != pica::kNumRegs) return false;
-  *stop = 0x080;
-  if ((c.sources & pica::kTextureSources) != 0) return false;
+  const uint32_t units = c.sources >> pica::kSrcTexture0 & 7;
+  pica::TexUnit t[3];
+  const uint8_t* texels[3] = {};
+  float bias[3] = {0, 0, 0};
+  char text[1024];
+  for (uint32_t n = 0; n < 3; ++n) {
+    if (!(units >> n & 1)) continue;
+    uint8_t uv[2];
+    *stop = pica::texunit_config(gpu, n, &t[n]);
+    if (*stop != pica::kNumRegs) return false;
+    *stop = 0x050;
+    if (!pica::texunit_coords(v, n, uv)) return false;
+    texels[n] = at(t[n].addr, t[n].bytes);
+    *stop = pica::texunit_reg(n, 4);
+    if (texels[n] == nullptr) return false;
+    *stop = 0x111;
+    if (!targets_.sync(t[n].addr, t[n].bytes, false)) return false;
+    bias[n] = t[n].bias;
+  }
+  for (uint32_t n = 0; n < 3; ++n) {
+    if (!(units >> n & 1)) continue;
+    *stop = textures_.bind(n, t[n], texels[n]);
+    if (*stop != pica::kNumRegs) return false;
+  }
+  *stop = 0x111;  // the text not fitting is ours
+  if (units != 0 && !pica::texunit_glsl(c, v, units, text, sizeof text)) return false;
   *stop = pica::fragment_ops(gpu);
   if (*stop != pica::kNumRegs) return false;
   pica::Fog fog;  // fragment_ops() passed it (card 076)
   pica::fog_config(gpu, &fog);
   c.fog = fog.on;
   uint32_t program;
-  *stop = programs_.get(c, v, shader, nullptr, &program);
+  *stop = programs_.get(c, v, shader, units != 0 ? text : nullptr, &program);
   if (*stop != pica::kNumRegs) return false;
   glUseProgram(program);
   vshader::set_uniforms(program, v, d);
   fshader::set_uniforms(program, c);
+  textures::set_uniforms(program, units, bias);
   if (fog.on) fshader::set_fog_uniforms(program, fog);
   // GL's own steps after the fragment shader that the PICA's registers do not ask for are off:
   // fragment_ops() passed only a blend that leaves the source unchanged, and no scissor test.

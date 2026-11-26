@@ -6,7 +6,9 @@
 //           anywhere else stops by name. No assumption about which event wrote it. The GPU's
 //           own writes land in the same image: flushed GL targets, DisplayTransfer. Every
 //           reader and writer of VRAM here calls Targets::sync() first (card 068-a), and the
-//           replay's end Targets::finish(), so that what a flush left reaches VRAM in time.
+//           replay's end Targets::finish(), so that what a flush left reaches VRAM in time;
+//           every writer of either memory tells the pipeline's texture cache (Pipeline::written,
+//           card 074-b), and the targets tell it of their own writes.
 //   LIST    fed to runtime/pica as one command list (pica::Gpu::submit_list), in order; its
 //           FRAMEBUFFER_FLUSH and _INVALIDATE act on the GL targets (targets.h), which hold the
 //           colour and depth buffers between VRAM and GL, and its draws go to the pipeline
@@ -74,6 +76,7 @@ struct State {
   uint8_t* linear = nullptr;
   pica::Gpu gpu;
   targets::Targets* targets = nullptr;
+  pipeline::Pipeline* pipeline = nullptr;
   Expected expected[3];
   int expect_next = 0, expect_end = 0;
   uint32_t gx = 0;  // the GX command whose records are expected
@@ -128,6 +131,13 @@ uint8_t* place(State& s, uint32_t addr, uint32_t size) {
       size <= kLinearSize - (addr - kLinearBase))
     return s.linear + (addr - kLinearBase);
   return nullptr;
+}
+
+// The physical address of `addr` in VRAM or the linear heap (place() found it there): VRAM from
+// pica::kVramPhysical, the linear heap from the start of FCRAM (Memory layout - 3dbrew.html).
+uint32_t physical(uint32_t addr) {
+  return addr >= kVramBase ? addr - kVramBase + pica::kVramPhysical
+                           : addr - kLinearBase + pipeline::Pipeline::kFcramPhysical;
 }
 
 // Before a reader (`write` false) or a writer of `size` bytes at `addr`: the GL targets write
@@ -213,6 +223,7 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
       if (!sync(s, w[1], in_bytes, false) || !sync(s, w[2], out_bytes, true))
         return bad("pica: STOP GX DisplayTransfer into render targets not flushed frame %u", k);
       pica::display_transfer(t, from, to);
+      s.pipeline->written(physical(w[2]), out_bytes);
       s.expected[s.expect_end++] = {kFbInfo, 0, 0};
     } else if (s.gx < 6) {
       return bad("pica: STOP GX %s frame %u", kGxNames[s.gx], k);
@@ -255,6 +266,7 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
                size, k);
   }
   memcpy(to, r + 16, size);
+  s.pipeline->written(physical(addr), size);
   return true;
 }
 
@@ -354,6 +366,7 @@ int replay(const char* dir, const Shot* shot) {
   targets::Targets targets(s.vram);
   pipeline::Pipeline pipeline(targets, s.vram, s.linear);
   s.targets = &targets;
+  s.pipeline = &pipeline;
   s.gpu.set_renderer(&pipeline);
   uint32_t frames = 0;
   bool stop = false, ok = false;
