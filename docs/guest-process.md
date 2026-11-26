@@ -81,6 +81,8 @@ without it, only the runner's time limit ends the run (exit 137, no named line).
 real-program command in a card or a doc passes `--frames`.** With `--frames 60` the run ends
 after about 9,400 lines (about 1 MB of log). `--input-script <file>` presses buttons at given
 frames (section 11); without it no button is ever pressed and the game stays on its title loop.
+`--capture <dir>` records, frame by frame, what the game hands to the GPU into `<dir>/capture.bin`
+and `<dir>/index.bin` (`docs/pica-capture.md`); put it under `build/` (1000 frames are 130 MB).
 
 Output on 2026-11-25 (the first rounds) **[measured]**, identical on the host and on the device:
 
@@ -126,12 +128,14 @@ Tests and the overnight gate read these lines. Do not change their wording witho
 | `guest: FAIL save-dir: …` | the `--save-dir <dir>` argument was refused (empty or too long); a second `--romfs` or `--save-dir`, or an unknown option, prints the usage line instead |
 | `guest: FAIL frames: not a whole number from 1 to 999999999` | the `--frames <n>` argument was refused; a second `--frames` prints the usage line instead |
 | `guest: FAIL input-script: …` | the `--input-script <file>` argument was refused: the file cannot be read or is 16384 bytes or more, a line is malformed, or no line is left (section 11); a second `--input-script` prints the usage line instead |
+| `guest: capture <dir>` | `--capture <dir>` was given: the recording is open, just before `enter`; the only line the option adds |
+| `guest: FAIL capture: …` | `--capture <dir>` was refused (an empty name, the directory cannot be made, the files cannot be created), or the recording could not be written (then the exit code is 2 whatever ended the run); a second `--capture` prints the usage line instead |
 | `guest: END after <n> frames` | `--frames <n>` was given and the game has run `n` frames: the first time no thread could run after the `n`th VBlank pair (ledger A78); the process exits. A `STOP` for that idle (A70) comes first |
 
 | Exit code | Meaning |
 | --- | --- |
 | 0 | the game called `ExitProcess` |
-| 2 | load or patch failure, or a refused option |
+| 2 | load or patch failure, a refused option, or a recording (`--capture`) that could not be written |
 | 3 | `STOP`: a service call without a handler |
 | 4 | `END`: `--frames` ended the run |
 | 137 | `tools/run-guest.sh`'s time limit killed the guest (no named line) |

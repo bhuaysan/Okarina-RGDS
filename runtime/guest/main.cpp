@@ -1,5 +1,5 @@
 // guest <code.elf> [--romfs <file>:<offset>:<size>] [--save-dir <dir>] [--frames <n>]
-//       [--input-script <file>]
+//       [--input-script <file>] [--capture <dir>]
 //
 // Loads the decoded 3DS program and runs it natively. --romfs names the RomFS level-3 image in
 // the user's own file, as `romtool romfs-range` prints it; without it, opening the RomFS stops.
@@ -8,10 +8,13 @@
 // a game that keeps running is ended only by the runner's time limit.
 // --input-script names a text file of the buttons to hold from given frames on
 // (docs/guest-process.md §11); without it no button is ever pressed.
+// --capture names a directory that receives a recording of what the game hands to the GPU,
+// frame by frame (docs/pica-capture.md); without it nothing is recorded.
 // Every line this process prints about itself starts with "guest: "; the exit code says how
 // the run ended:
 //   0  the program called ExitProcess
-//   2  the image could not be loaded or patched, or an option was refused (the reason is printed)
+//   2  the image could not be loaded or patched, an option was refused, or the --capture
+//      recording could not be written (the reason is printed)
 //   3  the program issued a service call that has no handler yet (printed as STOP)
 //   4  --frames: the game ran the frames it was given (printed as END)
 #include <stdio.h>
@@ -28,6 +31,7 @@ int main(int argc, char** argv) {
   // Options after the image, each with its value, each at most once, in any order.
   const char* why = "";
   bool romfs = false, save_dir = false, frames = false, input = false;
+  const char* capture = nullptr;
   bool usage = argc < 2 || argc % 2 != 0;
   for (int i = 2; !usage && i < argc; i += 2) {
     if (strcmp(argv[i], "--romfs") == 0 && !romfs) {
@@ -54,13 +58,15 @@ int main(int argc, char** argv) {
         fprintf(stderr, "guest: FAIL input-script: %s\n", why);
         return 2;
       }
+    } else if (strcmp(argv[i], "--capture") == 0 && capture == nullptr) {
+      capture = argv[i + 1];   // opened just before the game starts, once nothing can refuse
     } else {
       usage = true;
     }
   }
   if (usage) {
     fprintf(stderr, "usage: guest <code.elf> [--romfs <file>:<offset>:<size>] [--save-dir <dir>] "
-                    "[--frames <n>] [--input-script <file>]\n");
+                    "[--frames <n>] [--input-script <file>] [--capture <dir>]\n");
     return 2;
   }
   Image image;
@@ -84,6 +90,13 @@ int main(int argc, char** argv) {
   fprintf(stderr, "guest: patch svc=%u tls=%u barrier=%u cond_svc_like=%u stub_bytes=%u\n", st.svc,
           st.tls, st.barrier, st.cond_svc_like, st.stub_bytes);
   fprintf(stderr, "guest: net seccomp=%s\n", install_svc_net() ? "on" : "off");
+  if (capture != nullptr) {
+    if (!capture_set(capture, &why)) {
+      fprintf(stderr, "guest: FAIL capture: %s\n", why);
+      return 2;
+    }
+    fprintf(stderr, "guest: capture %s\n", capture);
+  }
   g_cpu.guest_tls = kTlsBase;   // the main thread owns the first thread-local block
   fprintf(stderr, "guest: enter pc=0x%08x sp=0x%08x\n", unsigned(image.entry), unsigned(kStackTop));
   guest_enter(image.entry, kStackTop, 0);

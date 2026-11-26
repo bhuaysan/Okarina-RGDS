@@ -1019,6 +1019,40 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
         echo "FAIL: $tname was not ended by --frames $n (exit $grc):"; grep -av '^svc ' "$FIX/guest-$tname.txt" | tail -5; fail=1
       fi
     done
+    # --capture (docs/pica-capture.md, card 058-a): f_hid_no_input, run above without it, runs
+    # twice more with it. Each log is the plain run's plus one line naming the directory, the two
+    # recordings are the same bytes: an index of frames 0-4 behind its header. An empty directory
+    # name and a second --capture are refused before the program starts.
+    rm -rf "$FIX/cap-a" "$FIX/cap-b"
+    set +e
+    for c in a b; do
+      sh tools/run-guest.sh "$FIX/guest/f_hid_no_input.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir f_hid_no_input tests/guest/f_hid_no_input.c)" --frames 4 --capture "$FIX/cap-$c" >"$FIX/guest-cap-$c.txt" 2>&1
+      echo $? >"$FIX/guest-cap-$c.code"
+    done
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --capture "" >"$FIX/guest-cap-empty.txt" 2>&1; ce=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --capture "$FIX/cap-c" --capture "$FIX/cap-d" >"$FIX/guest-cap-two.txt" 2>&1; ct=$?
+    set -e
+    if [ "$(cat "$FIX/guest-cap-a.code")" -eq 4 ] && [ "$(grep -ac '^guest: capture ' "$FIX/guest-cap-a.txt")" -eq 1 ] &&
+       grep -aqx "guest: capture $FIX/cap-a" "$FIX/guest-cap-a.txt" &&
+       grep -av '^guest: capture ' "$FIX/guest-cap-a.txt" | cmp -s - "$FIX/guest-f_hid_no_input.txt"; then
+      echo "ok:   guest --capture adds one line to the log and changes nothing else"
+    else
+      echo "FAIL: guest --capture changed the run (exit $(cat "$FIX/guest-cap-a.code")):"; tail -3 "$FIX/guest-cap-a.txt"; fail=1
+    fi
+    if [ "$(cat "$FIX/guest-cap-b.code")" -eq 4 ] && [ "$(head -c 7 "$FIX/cap-a/capture.bin")" = PICACAP ] &&
+       [ "$(wc -c <"$FIX/cap-a/index.bin")" -eq 96 ] &&
+       cmp -s "$FIX/cap-a/capture.bin" "$FIX/cap-b/capture.bin" && cmp -s "$FIX/cap-a/index.bin" "$FIX/cap-b/index.bin"; then
+      echo "ok:   two captured runs write the same recording of frames 0-4"
+    else
+      echo "FAIL: the two captured runs of f_hid_no_input differ or are not frames 0-4"; fail=1
+    fi
+    if [ "$ce" -eq 2 ] && grep -aqx 'guest: FAIL capture: the directory name is empty' "$FIX/guest-cap-empty.txt" &&
+       [ "$ct" -eq 2 ] && grep -q '^usage: guest <code.elf> \[--romfs' "$FIX/guest-cap-two.txt" &&
+       ! grep -q '^guest: enter' "$FIX/guest-cap-empty.txt" "$FIX/guest-cap-two.txt" && [ ! -e "$FIX/cap-c" ]; then
+      echo "ok:   guest refuses an empty --capture and a second one"
+    else
+      echo "FAIL: guest accepted a bad --capture (exit $ce, $ct)"; tail -n 2 "$FIX/guest-cap-empty.txt" "$FIX/guest-cap-two.txt"; fail=1
+    fi
   else
     echo "FAIL: guest loader or its synthetic programs do not build:"; cat "$FIX/guest-build.txt"; fail=1
   fi
