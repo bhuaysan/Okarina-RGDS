@@ -1351,6 +1351,84 @@ else
   echo "FAIL: guest loader checks need the NDK, qemu-arm and unshare (docs/toolchain.md)"; fail=1
 fi
 
+# --- round 069 (review 151): the survivors of reviews 136, 142 and 144 ---------------------------
+# (1) Guards of replay.cpp that no recording hit (tests/pica/make-capture-guards.py writes each
+# and prints the last line pica-replay must end with): MEMORY records one byte over, one byte past,
+# one byte below or exactly fitting the ends of VRAM and the linear heap (place()), a DisplayTransfer
+# whose output overlaps or only touches its input, framebuffer-info entry index 1 and 2, the top
+# screen's AB with a right framebuffer of its own, AB on the bottom screen, DMA size 2 and 3, a
+# framebuffer that fits for one row or for all 400/320, and a screenshot of the last frame, of the
+# frame after it and of one far past it. Exit 0 for END, 3 for a STOP, 2 for a FAIL.
+GK=$FIX/guards; rm -rf "$GK"; mkdir -p "$GK"
+ngk=0; bgk=""
+for kind in $(python3 tests/pica/make-capture-guards.py list); do
+  case $kind in shot-last) sarg=3;; shot-end) sarg=4;; shot-past) sarg=9;; *) sarg="";; esac
+  want=$(python3 tests/pica/make-capture-guards.py "$GK/$kind" "$kind")
+  case $want in "pica: END "*) wrc=0;; "pica: STOP "*) wrc=3;; *) wrc=2;; esac
+  set +e
+  if [ -n "$sarg" ]; then
+    "$PR" replay "$GK/$kind" "$sarg" "$GK/$kind-top.png" "$GK/$kind-bottom.png" >"$GK/$kind.got" 2>&1; grc=$?
+  else
+    "$PR" replay "$GK/$kind" >"$GK/$kind.got" 2>&1; grc=$?
+  fi
+  set -e
+  if [ "$grc" -eq "$wrc" ] && [ "$(tail -n 1 "$GK/$kind.got")" = "$want" ] &&
+     { [ "$kind" != shot-last ] || { [ -s "$GK/$kind-top.png" ] && [ -s "$GK/$kind-bottom.png" ]; }; }; then
+    ngk=$((ngk + 1))
+  else
+    bgk="$bgk $kind"; echo "      $kind: exit $grc, want $wrc, last line [$(tail -n 1 "$GK/$kind.got")], want [$want]"
+  fi
+done
+if [ "$ngk" -eq 31 ]; then
+  echo "ok:   pica-replay's guards: place() at both ends, transfer overlap, FBINFO fields, row bounds, screenshot frame (31 recordings)"
+else
+  echo "FAIL: pica-replay guard recordings ($ngk of 31):$bgk"; fail=1
+fi
+# (2) Review 136: the PNG reader compares all 32 bits of the Adler-32 (the existing damaged file
+# flips its last byte, this one its first).
+python3 tests/pica/make-png.py "$GK/png-base.png" 4 4 336699FF CC9966FF
+python3 tests/pica/corrupt-png.py "$GK/png-base.png" "$GK/png-adler-high.png" adler-high
+set +e
+"$PR" compare tests/pica/golden/clear-4x4.png "$GK/png-adler-high.png" 0 >"$GK/png-adler-high.txt" 2>&1; ahc=$?
+set -e
+if [ "$ahc" -eq 2 ] && grep -qx "pica-replay: FAIL $GK/png-adler-high.png: the Adler-32 checksum is missing or does not match" "$GK/png-adler-high.txt"; then
+  echo "ok:   pica-replay refuses a PNG whose Adler-32 differs in its high half only"
+else
+  echo "FAIL: pica-replay read a PNG with a damaged high half of the Adler-32 (exit $ahc)"; fail=1
+fi
+# (3) Review 136: the check of this file's FAIL branches (round 065, item 4) saw only
+# double-quoted file arguments. This one sees any two or more arguments of a `tail -N` (quoted
+# or not) outside comments; its control lines must be seen, and the legal forms must not be.
+t=tail
+tail_multi() { grep -vE '^[[:space:]]*#' | sed -E 's/[0-9]*[<>]+&?[^ ]*//g' | grep -E 'tail -[0-9]+( +("[^"]*"|[^ "|;&<>()]+)){2,}'; }
+tm_ok=1
+for bad in "$t -2 \$a \$b" "$t -2 \"\$a\" \$b" "$t -2 \$a \"\$b\"" "$t -2 \"\$a\" \"\$b\"" "x; $t -3 a b; y"; do
+  printf '%s\n' "$bad" | tail_multi >/dev/null || { tm_ok=0; echo "      not seen: $bad"; }
+done
+for good in "$t -2 \$a" "$t -n 2 \$a \$b" "x | $t -2" "$t -2 \"\$a\"; fail=1" "$t -2 \$a 2>&1" "# $t -2 a b"; do
+  printf '%s\n' "$good" | tail_multi >/dev/null && { tm_ok=0; echo "      seen: $good"; }
+done
+if [ "$tm_ok" -eq 1 ] && ! tail_multi <tests/run.sh >/dev/null; then
+  echo "ok:   no line of tests/run.sh has a multi-file 'tail -N' (quoted or not); the check sees both forms"
+else
+  echo "FAIL: tests/run.sh has a multi-file 'tail -N' (use tail -n N), or the check cannot see one"; fail=1
+fi
+# (4) Review 136, capture: the first and last byte of a page and of a 32-byte block of the linear
+# heap (tests/guest/f_capture_heap_edge.c, tests/capture-heap-edge-check.py).
+if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/f_capture_heap_edge.elf" ]; then
+  rm -rf "$FIX/cap-he"
+  set +e
+  sh tools/run-guest.sh "$FIX/guest/f_capture_heap_edge.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 3 --capture "$FIX/cap-he" >"$FIX/guest-cap-he.txt" 2>&1; che=$?
+  python3 tests/capture-heap-edge-check.py "$FIX/cap-he" >"$FIX/capture-heap-edge.txt" 2>&1
+  set -e
+  if [ "$che" -eq 4 ] && grep -qx 'CAPTURE HEAP EDGE: PASS 4 frames, the model equals the guest heap at 3 commands' "$FIX/capture-heap-edge.txt"; then
+    echo "ok:   the capture records a change in the first or last byte of a page and of a block"
+  else
+    echo "FAIL: the capture of f_capture_heap_edge (exit $che):"; cat "$FIX/capture-heap-edge.txt"; fail=1
+  fi
+fi
+# --- end of round 069 ---------------------------------------------------------------------------
+
 # The overnight loop. An unattended session is only as safe as the gate that
 # refuses its diff, so both scripts are exercised here instead of trusted: the
 # whitelist says what it is, an exhausted whitelist is a normal stop rather than
