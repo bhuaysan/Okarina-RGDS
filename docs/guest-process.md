@@ -131,6 +131,11 @@ Tests and the overnight gate read these lines. Do not change their wording witho
 | `guest: capture <dir>` | `--capture <dir>` was given: the recording is open, just before `enter`; the only line the option adds |
 | `guest: FAIL capture: …` | `--capture <dir>` was refused (an empty name, the directory cannot be made, the files cannot be created), or the recording could not be written (then the exit code is 2 whatever ended the run); a second `--capture` prints the usage line instead |
 | `guest: END after <n> frames` | `--frames <n>` was given and the game has run `n` frames: the first time no thread could run after the `n`th VBlank pair (ledger A78); the process exits. A `STOP` for that idle (A70) comes first |
+| `guest: boundary <file>` | `--boundary <file>` was given (round 078): the boundary file the app made (`runtime/shared/boundary.h`, ROADMAP D17) is mapped and accepted, just before `enter`; each frame record (`docs/pica-capture.md`) is published into its frame queue, the guest waiting while the three slots are full |
+| `guest: FAIL boundary: …` | `--boundary <file>` was refused: the file cannot be opened, is not the size this build expects, cannot be mapped, or its identity or sizes are not this build's; a second `--boundary` prints the usage line instead |
+| `guest: END the app asked to stop after <n> frames` | `--boundary`: the app set `app_request` to stop; `n` frames were published; the process exits |
+| `guest: END the app is gone after <n> frames` | `--boundary`: a wait on the full ring timed out and the app's lock on the file was released (the app died); the process exits |
+| `guest: STOP boundary: frame <k> is <n> bytes, a slot holds <m>` | `--boundary`: a frame record does not fit a slot; nothing of it is published |
 
 | Exit code | Meaning |
 | --- | --- |
@@ -138,6 +143,8 @@ Tests and the overnight gate read these lines. Do not change their wording witho
 | 2 | load or patch failure, a refused option, or a recording (`--capture`) that could not be written |
 | 3 | `STOP`: a service call without a handler |
 | 4 | `END`: `--frames` ended the run |
+| 5 | `END`: `--boundary`, the app asked the guest to stop |
+| 6 | `END`: `--boundary`, the app is gone |
 | 137 | `tools/run-guest.sh`'s time limit killed the guest (no named line) |
 
 ## 4. Address space

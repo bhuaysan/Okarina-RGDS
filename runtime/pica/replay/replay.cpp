@@ -294,6 +294,20 @@ bool write_screens(const State& s, const Shot& shot, uint32_t k) {
   return true;
 }
 
+// Frame record k (`size` bytes at `frame`, read whole): checked, then each record acted on, then
+// the screens written if `shot` names frame k. False with g_line set, *stop as in act().
+bool one_frame(State& s, const uint8_t* frame, uint32_t size, uint32_t k, const Shot* shot,
+               bool* stop) {
+  bool ok = check_frame(frame, size, k);
+  s.gpu.begin_frame(k);
+  for (uint32_t p = 16, n = 0; ok && p < size; p += u32(frame + p + 4), ++n)
+    ok = act(s, frame + p, k, n, stop);
+  if (ok && s.expect_next < s.expect_end)
+    ok = bad("frame %u: GX %s is not followed by the records it causes", k, kGxNames[s.gx]);
+  if (ok && shot != nullptr && k == shot->frame) ok = write_screens(s, *shot, k);
+  return ok;
+}
+
 // The whole replay; false with g_line set, *stop as in act().
 bool run(State& s, FILE* data, FILE* index, const Shot* shot, uint32_t* frames, bool* stop) {
   uint8_t head[16];
@@ -336,13 +350,7 @@ bool run(State& s, FILE* data, FILE* index, const Shot* shot, uint32_t* frames, 
       ok = bad("frame %u: cannot read capture.bin", k);
       break;
     }
-    ok = check_frame(frame, size, k);
-    s.gpu.begin_frame(k);
-    for (uint32_t p = 16, n = 0; ok && p < size; p += u32(frame + p + 4), ++n)
-      ok = act(s, frame + p, k, n, stop);
-    if (ok && s.expect_next < s.expect_end)
-      ok = bad("frame %u: GX %s is not followed by the records it causes", k, kGxNames[s.gx]);
-    if (ok && shot != nullptr && k == shot->frame) ok = write_screens(s, *shot, k);
+    ok = one_frame(s, frame, size, k, shot, stop);
     at += size;
   }
   free(frame);
@@ -399,4 +407,69 @@ int replay(const char* dir, const Shot* shot) {
   free(s.vram);
   free(s.linear);
   return code;
+}
+
+// --- one frame at a time (replay.h, Session; round 078) ----------------------------------------
+struct Session {
+  State s;
+  targets::Targets targets;
+  pipeline::Pipeline pipeline;
+  uint32_t next = 0;  // the frame record expected next
+  bool over = false;  // a STOP or FAIL ended the replay
+  Session(uint8_t* vram, uint8_t* linear) : targets(vram), pipeline(targets, vram, linear) {
+    s.vram = vram;
+    s.linear = linear;
+    s.targets = &targets;
+    s.pipeline = &pipeline;
+    s.gpu.set_renderer(&pipeline);
+  }
+};
+
+Session* session_open() {
+  uint8_t* vram = static_cast<uint8_t*>(calloc(kVramSize, 1));
+  uint8_t* linear = static_cast<uint8_t*>(calloc(kLinearSize, 1));
+  if (vram == nullptr || linear == nullptr) {
+    free(vram);
+    free(linear);
+    return nullptr;
+  }
+  return new Session(vram, linear);
+}
+
+int session_frame(Session* session, const uint8_t* frame, uint32_t size, uint32_t k,
+                  const Shot* shot) {
+  if (session->over) {
+    bad("the replay has ended");
+    return 2;
+  }
+  bool stop = false;
+  if (k != session->next) {
+    bad("frame %u: frame %u was expected", k, session->next);
+  } else if (one_frame(session->s, frame, size, k, shot, &stop)) {
+    ++session->next;
+    return 0;
+  }
+  session->over = true;
+  return stop ? 3 : 2;
+}
+
+bool session_shot(Session* session, const Shot* shot) {
+  return session->next > 0 && shot->frame + 1 == session->next &&
+         write_screens(session->s, *shot, shot->frame);
+}
+
+const char* session_line(const Session*) { return g_line; }
+
+const uint8_t* session_screen(const Session* session, int screen, uint32_t* rows) {
+  if (screen < 0 || screen > 1) return nullptr;
+  *rows = kRows[screen];
+  return session->s.screen[screen];
+}
+
+void session_close(Session* session) {
+  uint8_t* vram = session->s.vram;
+  uint8_t* linear = session->s.linear;
+  delete session;
+  free(vram);
+  free(linear);
 }

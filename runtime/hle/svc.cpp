@@ -29,6 +29,7 @@ void hle_stop(const char* format, ...) {
   vfprintf(stderr, format, args);
   fputc('\n', stderr);
   va_end(args);
+  capture_exit_code(3);
   exit(3);
 }
 
@@ -43,6 +44,7 @@ extern "C" [[noreturn]] void guest_thread_returned(uint32_t entry) {
 // svc 0x03 ExitProcess: no arguments, does not return (3dbrew "SVC").
 void svc_exit_process(GuestCpu*) {
   fprintf(stderr, "guest: EXIT ExitProcess\n");
+  capture_exit_code(0);
   exit(0);
 }
 
