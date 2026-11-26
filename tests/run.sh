@@ -563,7 +563,7 @@ fi
 # FAIL, never a crash).
 nrep=0; brep=""
 for case in "end|0|pica: END after 4 frames" \
-            "draw|3|pica: STOP TEXUNIT_CONFIG (0x080) frame 2" \
+            "draw|3|pica: STOP COLOR_OPERATION (0x100) frame 2" \
             "transfer|3|pica: STOP GX DisplayTransfer 64x16 to 64x16 flags 0x00001001 frame 1" \
             "fbinfo|3|pica: STOP FBINFO top format 0x00000122 frame 1" \
             "outside|3|pica: STOP MEMORY 0x08000000+0x8 outside VRAM and the linear heap frame 1" \
@@ -608,6 +608,26 @@ if [ "$rc" -eq 0 ] && cmp -s "$FIX/rec-screens.want" "$FIX/rec-screens.got" && [
 else
   echo "FAIL: pica-replay screens (exit $rc, compares $ct $cb):"
   cat "$FIX/rec-screens.got" "$FIX/rec-top.txt" "$FIX/rec-bottom.txt" | sed 's/^/      /'; fail=1
+fi
+# The triangles (card 072-b, D14): two draws into the bottom screen's buffer, one in its vertices'
+# colours and one in a combiner constant, transferred and presented; the bottom screen at the end
+# of frame 3 equals, within 2 per channel, the one tests/pica/make-capture.py computes on its own
+# (pixel centres inside or outside, colours interpolated; llvmpipe measured 0), the top screen
+# (nothing drawn) exactly. The memory line is not compared: it holds GL's interpolated bytes.
+rm -rf "$FIX/rec-triangle"
+python3 tests/pica/make-capture.py "$FIX/rec-triangle" triangle >"$FIX/rec-triangle.want"
+set +e
+"$PR" replay "$FIX/rec-triangle" 3 "$FIX/rec-triangle/top.png" "$FIX/rec-triangle/bottom.png" \
+  >"$FIX/rec-triangle.got" 2>&1; rc=$?
+"$PR" compare "$FIX/rec-triangle/bottom.png" "$FIX/rec-triangle/want-bottom.png" 2 >"$FIX/rec-tri-b.txt" 2>&1; cb=$?
+"$PR" compare "$FIX/rec-triangle/top.png" "$FIX/rec-triangle/want-top.png" 0 >"$FIX/rec-tri-t.txt" 2>&1; ct=$?
+set -e
+if [ "$rc" -eq 0 ] && grep -v '^pica-replay: memory ' "$FIX/rec-triangle.got" | cmp -s "$FIX/rec-triangle.want" - &&
+   [ "$cb" -eq 0 ] && [ "$ct" -eq 0 ] && [ "$(tail -n 1 "$FIX/rec-triangle.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   pica-replay draws a vertex-colour and a constant-colour triangle like the synthetic golden"
+else
+  echo "FAIL: pica-replay triangle (exit $rc, compares $cb $ct):"
+  cat "$FIX/rec-triangle.got" "$FIX/rec-tri-b.txt" "$FIX/rec-tri-t.txt" | sed 's/^/      /'; fail=1
 fi
 if python3 tests/capture-check.py "$FIX/rec-end" | grep -qx 'CAPTURE CHECK: PASS 4 frames, 19 records'; then
   echo "ok:   the synthetic recording passes the capture's first reader"

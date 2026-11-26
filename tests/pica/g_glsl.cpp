@@ -2,7 +2,8 @@
 // by GL on programs we wrote, in a headless GLES 3.2 context, and compared with the reference
 // interpreter vsh_run() (whose results t_shader pins by hand): transform feedback captures the
 // outputs and gl_Position of each vertex. Program A of t_shader, then 200 programs drawn from a
-// fixed seed. Also the shader cache, and a draw through the pipeline up to its fragment stage.
+// fixed seed. Also the shader cache, and a draw through the pipeline up to its fragment
+// operations.
 #include "egl.h"
 #include "glsl_test.h"
 #include "pipeline.h"
@@ -149,21 +150,22 @@ int main() {
     CHECK(matches(g, cfg, scale, offset, 4, ins, out));
   }
 
-  // The pipeline: a draw whose program the translation takes reaches the fragment stage, which
-  // stops at the texture units when one is enabled, else at the combiner; one that reads an
-  // input no attribute feeds stops at the permutation; an opcode without an implementation
-  // stops with its line.
+  // The pipeline: a draw whose program the translation takes reaches the fragment stage, where
+  // its combiner (stages of zeros: the primary colour) reads no texture, enabled or not, and the
+  // colour operation, zero, selects a logic op (g_fragment draws on); one that reads an input
+  // no attribute feeds stops at the permutation; an opcode without an implementation stops with
+  // its line.
   targets::Targets tg(vram);
   pipeline::Pipeline p(tg, vram, fcram);
   const uint32_t mov[] = {f1(kMov, o(0), v(0), 0, 0), kEnd};
   pica::Gpu h;
   draw(h, p, mov, 2);
-  CHECK(line_is(h.status(), "pica: STOP TEXENV0_SOURCE (0x0C0) frame 0"));
+  CHECK(line_is(h.status(), "pica: STOP COLOR_OPERATION (0x100) frame 0"));
   CHECK(p.shaders().size() == 1);
   pica::Gpu k;
   put(k, 0x080, 0x11001);
   draw(k, p, mov, 2);
-  CHECK(line_is(k.status(), "pica: STOP TEXUNIT_CONFIG (0x080) frame 0"));
+  CHECK(line_is(k.status(), "pica: STOP COLOR_OPERATION (0x100) frame 0"));
   CHECK(p.shaders().size() == 1);
   const uint32_t unfed[] = {f1(kMov, o(0), v(1), 0, 0), kEnd};
   pica::Gpu u;

@@ -1,0 +1,229 @@
+// The texture combiner (card 072-a; runtime/pica/combiner.h) on register values we wrote: the
+// six stages decoded, what stops and at which register, the reference evaluator's results
+// worked out by hand for each combine mode, operand, scale and the chain of stages, the colour's
+// place in the vertex shader's output map and what the GLSL needs from it, and the fragment
+// operations a draw may pass.
+#include <math.h>
+
+#include "combiner.h"
+#include "pica_test.h"
+#include "vsh_test.h"
+
+namespace {
+
+void set(pica::Gpu& g, uint32_t id, uint32_t value) {
+  const uint32_t w[] = {value, hdr(id, 0xF, 0, false)};
+  g.submit(w, 2);
+}
+
+// Stage i: SOURCE, OPERAND, COMBINER, COLOR, SCALE.
+void stage(pica::Gpu& g, uint32_t i, uint32_t src, uint32_t op, uint32_t comb, uint32_t colour,
+           uint32_t scale) {
+  const uint32_t b = pica::texenv_reg(i), v[5] = {src, op, comb, colour, scale};
+  for (uint32_t k = 0; k < 5; ++k) set(g, b + k, v[k]);
+}
+
+// Stages `from`-5 pass the previous stage's result on, as the game's stages 3-5 do: every source
+// previous (0x0FFF0FFF), Replace, 1x.
+void pass_on(pica::Gpu& g, uint32_t from) {
+  for (uint32_t i = from; i < 6; ++i) stage(g, i, 0x0FFF0FFF, 0, 0, 0, 0);
+}
+
+bool near(float got, float want) { return fabsf(got - want) <= 1e-6f; }
+bool rgba_is(const float* o, float r, float g, float b, float a) {
+  if (near(o[0], r) && near(o[1], g) && near(o[2], b) && near(o[3], a)) return true;
+  printf("got %.7f %.7f %.7f %.7f\n", o[0], o[1], o[2], o[3]);
+  return false;
+}
+
+const float kPrimary[4] = {0.5f, 0.25f, 1.5f, -0.5f};  // clamped to 0.5, 0.25, 1, 0
+const float kTexel[3][4] = {{0.1f, 0.2f, 0.3f, 0.4f}, {0.9f, 0.7f, 0.5f, 0.3f}, {1, 0, 0.5f, 1}};
+constexpr uint32_t kConst = 0xCC996633;  // R 0x33, G 0x66, B 0x99, A 0xCC: 0.2, 0.4, 0.6, 0.8
+
+// One stage 0 of (sources, operands, combiner, scale) with the constant kConst, the rest passing
+// it on; its result for kPrimary and kTexel.
+const float* run(uint32_t src, uint32_t op, uint32_t comb, uint32_t scale) {
+  static float out[4];
+  pica::Gpu g;
+  stage(g, 0, src, op, comb, kConst, scale);
+  pass_on(g, 1);
+  pica::Combiner c;
+  CHECK(pica::combiner_config(g, &c) == pica::kNumRegs);
+  pica::combiner_run(c, kPrimary, kTexel, out);
+  return out;
+}
+
+}  // namespace
+
+int main() {
+  // Decoding: stage 1 RGB "multiply then add" of texture 2, texture 1 and previous, alpha Replace
+  // of previous; its unread alpha source 1 is the fragment primary colour (lighting), which only
+  // stops when read (the game's frame-34 draws). Operands, scale, the constant as 0..1.
+  {
+    pica::Gpu g;
+    stage(g, 0, 0x0E300E30, 0x00000000, 0x00010001, 0x80FF0040, 0x00000001);
+    stage(g, 1, 0x0E1F0F45, 0x00102301, 0x00000008, 0, 0x00020000);
+    pass_on(g, 2);
+    pica::Combiner c;
+    CHECK(pica::combiner_config(g, &c) == pica::kNumRegs);
+    const pica::TevStage& s = c.stage[1];
+    CHECK(s.src[0][0] == 5 && s.src[0][1] == 4 && s.src[0][2] == 15);
+    CHECK(s.src[1][0] == 15 && s.src[1][1] == 1 && s.src[1][2] == 14);
+    CHECK(s.op[0][0] == 1 && s.op[0][1] == 0 && s.op[0][2] == 3);
+    CHECK(s.op[1][0] == 2 && s.op[1][1] == 0 && s.op[1][2] == 1);
+    CHECK(s.combine[0] == 8 && s.combine[1] == 0 && s.scale[0] == 1 && s.scale[1] == 4);
+    CHECK(c.stage[0].scale[0] == 2 && c.stage[0].scale[1] == 1 && c.stage[0].combine[1] == 1);
+    CHECK(c.sources == (1u << 0 | 1u << 3 | 1u << 4 | 1u << 5 | 1u << 15));
+    CHECK(c.constant[0][0] == 64 / 255.0f && c.constant[0][1] == 0 && c.constant[0][2] == 1 &&
+          c.constant[0][3] == 128 / 255.0f);
+  }
+
+  // What stops, at the register of the first stage that selects it.
+  {
+    struct Case {
+      uint32_t stage, reg, value, want;
+    } cases[] = {
+        {0, 0, 0x1EE00EE0, 0x0C0},  // a SOURCE bit the page does not list
+        {0, 0, 0x0EE007E0, 0x0C0},  // source 7, not listed (even where Replace does not read it)
+        {2, 1, 0x00008000, 0x0D1},  // an OPERAND bit not listed
+        {0, 1, 0x00000006, 0x0C1},  // RGB operand 6, not listed
+        {1, 2, 0x00000010, 0x0CA},  // a COMBINER bit not listed
+        {0, 2, 0x00000006, 0x0C2},  // Dot3 RGB
+        {0, 2, 0x00070000, 0x0C2},  // Dot3 RGBA on the alpha half
+        {5, 2, 0x0000000A, 0x0FA},  // combine 10, not listed
+        {0, 4, 0x00000004, 0x0C4},  // a SCALE bit not listed
+        {4, 4, 0x00030000, 0x0F4},  // scale 3 ("3=?", gbatek)
+        {0, 0, 0x0EE00EE1, 0x0C0},  // the fragment primary colour read (lighting)
+        {0, 0, 0x0EE20EE0, 0x0C0},  // the fragment secondary colour read
+        {3, 0, 0x0FF60FFF, 0x0D8},  // texture 3 read
+        {1, 0, 0x0FFD0FFF, 0x0C8},  // the previous buffer read
+        {0, 0, 0x0EEF0EE0, 0x0C0},  // previous read by the first stage
+    };
+    for (const Case& k : cases) {
+      pica::Gpu g;
+      stage(g, 0, 0x0EE00EE0, 0, 0, 0, 0);
+      pass_on(g, 1);
+      set(g, pica::texenv_reg(k.stage) + k.reg, k.value);
+      pica::Combiner c;
+      const uint32_t got = pica::combiner_config(g, &c);
+      if (got != k.want) printf("stage %u +%u = 0x%08X: 0x%03X\n", k.stage, k.reg, k.value, got);
+      CHECK(got == k.want);
+    }
+    // The same sources where the combine does not read them: no stop.
+    pica::Gpu g;
+    stage(g, 0, 0x0D200D10, 0, 0, 0, 0);
+    stage(g, 1, 0x0D6F0D6F, 0, 0, 0, 0);
+    pass_on(g, 2);
+    pica::Combiner c;
+    CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && c.sources == (1u | 1u << 15));
+  }
+
+  // The combine modes (GL ES 1.1's table; A140 for 8, 9), sources 0 primary, 3 texture 0, 14
+  // constant: constant 0.2, 0.4, 0.6, 0.8; texture 0 0.1, 0.2, 0.3, 0.4; primary 0.5, 0.25, 1, 0.
+  CHECK(rgba_is(run(0x0EE00EE0, 0, 0, 0), 0.5f, 0.25f, 1, 0));                  // Replace
+  CHECK(rgba_is(run(0x0E0E0E0E, 0, 0x00010001, 0), 0.1f, 0.1f, 0.6f, 0));       // Modulate
+  CHECK(rgba_is(run(0x0E3E0E3E, 0, 0x00020002, 0x1), 0.6f, 1, 1, 1));            // Add, 2x RGB
+  CHECK(rgba_is(run(0x0E3E0E3E, 0, 0x00030003, 0), 0, 0.1f, 0.4f, 0.7f));       // Add signed
+  CHECK(rgba_is(run(0x003E003E, 0, 0x00040004, 0),                               // Interpolate
+                0.2f * 0.5f + 0.1f * 0.5f, 0.4f * 0.25f + 0.2f * 0.75f, 0.6f, 0.4f));
+  CHECK(rgba_is(run(0x0EE30EE3, 0, 0x00050005, 0), 0, 0, 0, 0));                 // Subtract
+  CHECK(rgba_is(run(0x0E3E0E3E, 0, 0x00050005, 0), 0.1f, 0.2f, 0.3f, 0.4f));
+  CHECK(rgba_is(run(0x003E003E, 0, 0x00080008, 0), 0.52f, 0.33f, 1, 0.32f));     // Multiply, add
+  CHECK(rgba_is(run(0x003E003E, 0, 0x00090009, 0), 0.15f, 0.15f, 0.9f, 0));      // Add, multiply
+  CHECK(rgba_is(run(0x0E3E0E3E, 0, 0x00090009, 0), 0.3f * 0.2f, 0.6f * 0.4f, 0.9f * 0.6f, 0.8f));
+  // Scale 4 on alpha alone: 0.8 * 0.4 * 4 = 1.28, clamped.
+  CHECK(rgba_is(run(0x0E3E0E3E, 0, 0x00010001, 0x20000), 0.02f, 0.08f, 0.18f, 1));
+
+  // The operands, on the constant: RGB 2 alpha, 3 one minus alpha, 5 one minus red, 8 green,
+  // 13 one minus blue; alpha 1 one minus alpha, 2 red, 7 one minus blue.
+  CHECK(rgba_is(run(0x0EEE0EEE, 0x00000002, 0, 0), 0.8f, 0.8f, 0.8f, 0.8f));
+  CHECK(rgba_is(run(0x0EEE0EEE, 0x00001003, 0, 0), 0.2f, 0.2f, 0.2f, 0.2f));
+  CHECK(rgba_is(run(0x0EEE0EEE, 0x00002005, 0, 0), 0.8f, 0.8f, 0.8f, 0.2f));
+  CHECK(rgba_is(run(0x0EEE0EEE, 0x00007008, 0, 0), 0.4f, 0.4f, 0.4f, 0.4f));
+  CHECK(rgba_is(run(0x0EEE0EEE, 0x0000000D, 0, 0), 0.4f, 0.4f, 0.4f, 0.8f));
+  // Modulate: RGB constant x (one minus primary), alpha (one minus primary alpha) x texture 0's.
+  CHECK(rgba_is(run(0x0E300E0E, 0x00001010, 0x00010001, 0), 0.1f, 0.3f, 0, 0.4f));
+
+  // The chain: stage 0 primary x texture 1, stage 1 previous + constant 1 (0.1 each), stage 2
+  // one minus previous (RGB) and previous's alpha, stages 3-5 passing on.
+  {
+    pica::Gpu g;
+    stage(g, 0, 0x0E400E40, 0, 0x00010001, 0, 0);
+    stage(g, 1, 0x0EEF0EEF, 0, 0x00020002, 0x1A1A1A1A, 0);
+    stage(g, 2, 0x0FFF0FFF, 0x00000001, 0, 0, 0);
+    pass_on(g, 3);
+    pica::Combiner c;
+    CHECK(pica::combiner_config(g, &c) == pica::kNumRegs);
+    float out[4];
+    pica::combiner_run(c, kPrimary, kTexel, out);
+    const float k = 26 / 255.0f;
+    CHECK(rgba_is(out, 1 - (0.45f + k), 1 - (0.175f + k), 1 - (0.5f + k), k));
+  }
+
+  // vsh_config() records where the colour is (semantics 0x08-0x0B): output 1's z and w, output
+  // 2's x, output 3's y; and which semantics the outputs carry.
+  {
+    pica::Gpu g;
+    const uint32_t map[4] = {0x03020100, 0x09081F1F, 0x1F1F1F0A, 0x1F1F0B1F};
+    vt::config(g, 0, 0, 4, map);
+    pica::VshConfig v;
+    CHECK(pica::vsh_config(g, &v) == pica::kNumRegs);
+    CHECK(v.colour[0] == 6 && v.colour[1] == 7 && v.colour[2] == 8 && v.colour[3] == 13);
+    CHECK(v.semantics == 0xF0F);
+  }
+
+  // The GLSL: a stage that reads the primary colour needs all four colour components mapped
+  // (else SH_OUTMAP_O0); the colour comes from the outputs that carry it, clamped; a texture
+  // source calls pica_texture<N>(), which the caller's text defines.
+  {
+    pica::Gpu g;
+    stage(g, 0, 0x0E300E30, 0, 0x00010001, 0, 0);
+    pass_on(g, 1);
+    pica::Combiner c;
+    CHECK(pica::combiner_config(g, &c) == pica::kNumRegs);
+    pica::VshConfig v = {};
+    v.semantics = 0x70F;  // position and colour R, G, B: no alpha
+    v.colour[0] = 6, v.colour[1] = 7, v.colour[2] = 8, v.colour[3] = 13;
+    char* src = nullptr;
+    CHECK(pica::combiner_glsl(c, v, "", &src) == 0x050 && src == nullptr);
+    v.semantics = 0xF0F;
+    CHECK(pica::combiner_glsl(c, v, "vec4 pica_texture0() { return vec4(1.0); }\n", &src) ==
+          pica::kNumRegs);
+    CHECK(src != nullptr);
+    CHECK(strstr(src, "in vec4 pica_o1;\nin vec4 pica_o2;\nin vec4 pica_o3;\n") != nullptr);
+    CHECK(strstr(src, "pica_primary = clamp(vec4(pica_o1.z, pica_o1.w, pica_o2.x, pica_o3.y), "
+                      "0.0, 1.0);") != nullptr);
+    CHECK(strstr(src, "vec4 pica_tex0 = pica_texture0();") != nullptr);
+    CHECK(strstr(src, "pica_texture1") == nullptr && strstr(src, "in vec4 pica_o0;") == nullptr);
+    free(src);
+    // Without the primary colour, no output is read.
+    stage(g, 0, 0x0EEE0EEE, 0, 0, 0, 0);
+    CHECK(pica::combiner_config(g, &c) == pica::kNumRegs);
+    v.semantics = 0x00F;
+    CHECK(pica::combiner_glsl(c, v, nullptr, &src) == pica::kNumRegs);
+    CHECK(strstr(src, "in vec4") == nullptr && strstr(src, "pica_const[0]") != nullptr);
+    free(src);
+  }
+
+  // The fragment operations: what the game's first draw holds passes; each one stops.
+  {
+    const uint32_t ok[][2] = {{0x100, 0x00E40100}, {0x101, 0x01010000}, {0x104, 0x60},
+                              {0x0E0, 0x1100}};
+    struct Case {
+      uint32_t reg, value;
+    } cases[] = {{0x0E0, 0x1105}, {0x0E0, 0x7},       {0x100, 0x00E40000}, {0x100, 0x00E40101},
+                 {0x100, 0x00E40103}, {0x101, 0x76760000}, {0x101, 0x01010001}, {0x104, 0x61},
+                 {0x105, 0x1},    {0x047, 0x1},       {0x062, 0x1},        {0x118, 0x1},
+                 {0x065, 0x3}};
+    pica::Gpu g;
+    for (const auto& r : ok) set(g, r[0], r[1]);
+    CHECK(pica::fragment_ops(g) == pica::kNumRegs);
+    for (const Case& k : cases) {
+      pica::Gpu h;
+      for (const auto& r : ok) set(h, r[0], r[1]);
+      set(h, k.reg, k.value);
+      CHECK(pica::fragment_ops(h) == k.reg);
+    }
+  }
+  return pass("combiner");
+}

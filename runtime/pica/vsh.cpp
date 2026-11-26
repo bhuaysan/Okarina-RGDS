@@ -504,9 +504,11 @@ uint32_t vsh_config(const Gpu& g, VshConfig* v) {
       if (sem == 0x11 || sem == 0x15 || sem > 0x17 || (seen >> sem & 1)) return 0x050 + k;
       seen |= 1u << sem;
       if (sem < 4) v->position[sem] = uint8_t(4 * k + c);
+      if (sem >= 8 && sem < 12) v->colour[sem - 8] = uint8_t(4 * k + c);
     }
   }
   if ((seen & 0xF) != 0xF) return 0x050;
+  v->semantics = seen;
   for (uint32_t i = 0; i < kFloatUniforms; ++i) {
     const FloatUniform& f = g.vsh().f[i];
     const uint32_t w[4] = {f.x, f.y, f.z, f.w};

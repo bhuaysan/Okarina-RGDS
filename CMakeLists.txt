@@ -40,7 +40,7 @@ set_target_properties(diff_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BIN
 # runtime/pica: the PICA200 command processor (ROADMAP D13, D16). Host code, 64-bit here and
 # later Android arm64: no exceptions, no RTTI (AGENTS.md section 3), no GL in it yet.
 add_library(pica STATIC runtime/pica/pica.cpp runtime/pica/draw.cpp runtime/pica/transfer.cpp
-            runtime/pica/vsh.cpp)
+            runtime/pica/vsh.cpp runtime/pica/combiner.cpp)
 target_sources(pica PRIVATE runtime/pica/texture.cpp)  # card 073, texture decoders
 target_include_directories(pica PUBLIC runtime/pica)
 target_compile_options(pica PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
@@ -67,7 +67,7 @@ pkg_check_modules(MESA_GLES REQUIRED IMPORTED_TARGET egl glesv2)
 # GL context, link it too; they are built as build/pica/g_<name> and run like the t_ tests.
 add_library(pica_gl STATIC runtime/pica/replay/png.cpp runtime/pica/replay/egl.cpp
             runtime/pica/replay/targets.cpp runtime/pica/replay/pipeline.cpp
-            runtime/pica/replay/vshader.cpp)
+            runtime/pica/replay/vshader.cpp runtime/pica/replay/fshader.cpp)
 target_include_directories(pica_gl PUBLIC runtime/pica/replay)
 target_link_libraries(pica_gl PUBLIC pica PkgConfig::MESA_GLES)
 target_compile_options(pica_gl PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
