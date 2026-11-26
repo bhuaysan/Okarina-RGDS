@@ -498,13 +498,14 @@ esac
 
 # runtime/pica (ROADMAP D13, D16) on command lists we wrote by hand (tests/pica/pica_test.h):
 # each tests/pica/t_<name>.cpp is built as $BUILD/pica/t_<name>; it must exit 0 with the last
-# line "PASS <name>" and no FAIL. No program at all is a failure too.
+# line "PASS <name>" and no FAIL. No program at all is a failure too. tests/pica/g_<name>.cpp
+# (card 067-a) is the same with a headless GL context, on Mesa's software renderer.
 npica=0
-for src in tests/pica/t_*.cpp; do
+for src in tests/pica/t_*.cpp tests/pica/g_*.cpp; do
   [ -e "$src" ] || continue
-  tname=$(basename "$src" .cpp); short=${tname#t_}; npica=$((npica + 1))
+  tname=$(basename "$src" .cpp); short=${tname#?_}; npica=$((npica + 1))
   set +e
-  out=$("$BUILD/pica/$tname" 2>&1); prc=$?
+  out=$(LIBGL_ALWAYS_SOFTWARE=1 "$BUILD/pica/$tname" 2>&1); prc=$?
   set -e
   if [ "$prc" -eq 0 ] && [ "$(printf '%s\n' "$out" | tail -n 1)" = "PASS $short" ] &&
      ! printf '%s\n' "$out" | grep -q 'FAIL'; then
@@ -563,7 +564,8 @@ fi
 nrep=0; brep=""
 for case in "end|0|pica: END after 4 frames" \
             "draw|3|pica: STOP DRAWELEMENTS (0x22F) frame 2" \
-            "transfer|3|pica: STOP GX DisplayTransfer frame 1" \
+            "transfer|3|pica: STOP GX DisplayTransfer 64x16 to 64x16 flags 0x00001001 frame 1" \
+            "fbinfo|3|pica: STOP FBINFO top format 0x00000122 frame 1" \
             "outside|3|pica: STOP MEMORY 0x08000000+0x8 outside VRAM and the linear heap frame 1" \
             "bad-header|2|pica-replay: FAIL capture.bin: the header is not \"PICACAP\", version 1, first frame at 16" \
             "bad-offset|2|pica-replay: FAIL frame 3: index offset 0x434, the frame before ends at 0x430" \
@@ -584,10 +586,28 @@ for case in "end|0|pica: END after 4 frames" \
     brep="$brep $kind"; echo "      $kind: exit $rc, want $want:"; sed 's/^/        /' "$FIX/rec-$kind.got"
   fi
 done
-if [ "$nrep" -eq 10 ]; then
-  echo "ok:   pica-replay replays 10 synthetic recordings: END, three named STOPs, six named FAILs"
+if [ "$nrep" -eq 11 ]; then
+  echo "ok:   pica-replay replays 11 synthetic recordings: END, four named STOPs, six named FAILs"
 else
   echo "FAIL: pica-replay replay:$brep"; fail=1
+fi
+# The screens (card 067-b): the game's three kinds of DisplayTransfer from tiled buffers we
+# filled, and the two screens' images at the end of frame 1 equal, at tolerance 0, the ones
+# tests/pica/make-capture.py computes on its own (D14: a synthetic golden, written at test time).
+rm -rf "$FIX/rec-screens"
+python3 tests/pica/make-capture.py "$FIX/rec-screens" screens >"$FIX/rec-screens.want"
+set +e
+"$PR" replay "$FIX/rec-screens" 1 "$FIX/rec-screens/top.png" "$FIX/rec-screens/bottom.png" \
+  >"$FIX/rec-screens.got" 2>&1; rc=$?
+"$PR" compare "$FIX/rec-screens/top.png" "$FIX/rec-screens/want-top.png" 0 >"$FIX/rec-top.txt" 2>&1; ct=$?
+"$PR" compare "$FIX/rec-screens/bottom.png" "$FIX/rec-screens/want-bottom.png" 0 >"$FIX/rec-bottom.txt" 2>&1; cb=$?
+set -e
+if [ "$rc" -eq 0 ] && cmp -s "$FIX/rec-screens.want" "$FIX/rec-screens.got" && [ "$ct" -eq 0 ] &&
+   [ "$cb" -eq 0 ] && [ "$(tail -n 1 "$FIX/rec-screens.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   pica-replay transfers and presents both screens of a synthetic recording exactly"
+else
+  echo "FAIL: pica-replay screens (exit $rc, compares $ct $cb):"
+  cat "$FIX/rec-screens.got" "$FIX/rec-top.txt" "$FIX/rec-bottom.txt" | sed 's/^/      /'; fail=1
 fi
 if python3 tests/capture-check.py "$FIX/rec-end" | grep -qx 'CAPTURE CHECK: PASS 4 frames, 19 records'; then
   echo "ok:   the synthetic recording passes the capture's first reader"
@@ -1269,12 +1289,13 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
       echo "FAIL: the capture of f_hid_no_input:"; cat "$FIX/capture-check-a.txt"; fail=1
     fi
     # Card 060-b: the guest's own recording of f_capture replays: its list (TEXUNIT_CONFIG, then
-    # FINALIZE) is processed, and its DisplayTransfer is the first thing without an implementation.
+    # FINALIZE) is processed, its DisplayTransfer is done (card 067-b), and the framebuffer info it
+    # loads, the program's made-up words, is the first thing without an implementation.
     set +e
     "$BUILD/pica-replay" replay "$FIX/cap-e" >"$FIX/replay-cap-e.txt" 2>&1; rc=$?
     set -e
-    if [ "$rc" -eq 3 ] && [ "$(tail -n 1 "$FIX/replay-cap-e.txt")" = "pica: STOP GX DisplayTransfer frame 0" ]; then
-      echo "ok:   pica-replay replays f_capture's recording to its DisplayTransfer"
+    if [ "$rc" -eq 3 ] && [ "$(tail -n 1 "$FIX/replay-cap-e.txt")" = "pica: STOP FBINFO top header 0xFB000000 frame 0" ]; then
+      echo "ok:   pica-replay replays f_capture's recording through its DisplayTransfer"
     else
       echo "FAIL: pica-replay on f_capture's recording (exit $rc):"; sed 's/^/      /' "$FIX/replay-cap-e.txt"; fail=1
     fi

@@ -3,14 +3,20 @@
 // allow. What the replay does with each record:
 //   MEMORY  copied, where it stands in the recording, into its own image of VRAM or the linear
 //           heap, which start as zeros (the document's "The memory a replay starts from");
-//           anywhere else stops by name. No assumption about which event wrote it.
-//   LIST    fed to runtime/pica as one command list (pica::Gpu::submit_list), in order.
+//           anywhere else stops by name. No assumption about which event wrote it. The GPU's
+//           own writes land in the same image: flushed GL targets, DisplayTransfer.
+//   LIST    fed to runtime/pica as one command list (pica::Gpu::submit_list), in order; its
+//           FRAMEBUFFER_FLUSH and _INVALIDATE act on the GL targets (targets.h), which hold the
+//           colour and depth buffers between VRAM and GL.
 //   GX      RequestDMA and FlushCacheRegions have done their work through the MEMORY records that
 //           follow them, ProcessCommandList through its LIST; each must be followed by those
 //           records, in order, before the next GX or FBINFO record (other MEMORY records may come
-//           between them). Every other GX command has no implementation yet and stops by name
-//           (ROADMAP D16; ledger A108).
-//   FBINFO  not read yet: it describes the screens, which nothing presents yet.
+//           between them). DisplayTransfer (card 067-b) is done here, from our image to our image
+//           (runtime/pica/transfer.h), and is followed by its FBINFO. Every other GX command, and
+//           a transfer of another kind, has no implementation yet and stops by name (ROADMAP D16;
+//           ledger A108).
+//   FBINFO  the one a DisplayTransfer causes loads the screens (load_screens); the others, at a
+//           frame's end, are what the game wrote and change nothing.
 #include "replay.h"
 
 #include <stdarg.h>
@@ -20,6 +26,8 @@
 
 #include "pica.h"
 #include "png.h"
+#include "targets.h"
+#include "transfer.h"
 
 namespace {
 
@@ -63,7 +71,16 @@ struct State {
   Expected expected[3];
   int expect_next = 0, expect_end = 0;
   uint32_t gx = 0;  // the GX command whose records are expected
+  // Each screen's framebuffer in our memory as GSP last loaded it (top, bottom), or nullptr.
+  const uint8_t* screen[2] = {nullptr, nullptr};
 };
+
+// The screens' framebuffers: rows of 240 RGB8 pixels (the framebuffer info's stride, 0x2D0
+// bytes), 400 rows on the top screen and 320 on the bottom ("800x240, with only 400 usable pixels
+// per eye per line", "320x240", Hardware - 3dbrew.html; which panel axis a row is, no page says:
+// ledger A125). Images are written in these axes.
+constexpr uint32_t kRowPixels = 240, kRows[2] = {400, 320};
+const char* const kScreen[2] = {"top", "bottom"};
 
 // The frame record at `frame` (its header included, `size` bytes): every record's type and size
 // as docs/pica-capture.md allows them, the count in the header, and an FBINFO last.
@@ -107,6 +124,37 @@ uint8_t* place(State& s, uint32_t addr, uint32_t size) {
   return nullptr;
 }
 
+// The FBINFO a DisplayTransfer causes: GSP "loads this framebuffer info entry data into GSP state
+// once the GPU finishes processing GX commands 3 or 4" when the header's flag (byte 1 bit 0) is
+// set. The entry is the one header byte 0 names ("it sets index to (index+1) & 1. Then it writes
+// the framebuffer info entry"), 0x1C bytes from +4: word 1 the left framebuffer, 2 the right,
+// 3 the stride, 4 the format (GSP Shared Memory - 3dbrew.html; format bits: GPU_External
+// Registers - 3dbrew.html, "Framebuffer format"). Implemented, the game's (ledger A125): format
+// RGB8 (bits 0-2 = 1), interlacing A, or on the top screen AB with the right framebuffer the
+// left one (the same picture for both eyes), DMA size 0-2 (bits 8-9), no other bit; stride
+// 0x2D0. Anything else stops, and so does a clear flag (GSP then "toggles the active
+// framebuffer", which is not modelled).
+bool load_screens(State& s, const uint8_t* info, uint32_t k) {
+  for (int i = 0; i < 2; ++i) {
+    const uint8_t* b = info + 0x40 * i;
+    if ((b[1] & 1) == 0 || b[0] > 1)
+      return bad("pica: STOP FBINFO %s header 0x%08X frame %u", kScreen[i], u32(b), k);
+    const uint8_t* e = b + 4 + 0x1C * b[0];
+    const uint32_t left = u32(e + 4), right = u32(e + 8), stride = u32(e + 12), format = u32(e + 16);
+    const uint32_t mode = format >> 4 & 3;
+    if ((format & ~0x337u) != 0 || (format & 7) != 1 || (format >> 8 & 3) == 3 ||
+        !(mode == 0 || (i == 0 && mode == 2 && right == left)))
+      return bad("pica: STOP FBINFO %s format 0x%08X frame %u", kScreen[i], format, k);
+    if (stride != kRowPixels * 3)
+      return bad("pica: STOP FBINFO %s stride 0x%X frame %u", kScreen[i], stride, k);
+    s.screen[i] = place(s, left, stride * kRows[i]);
+    if (s.screen[i] == nullptr)
+      return bad("pica: STOP FBINFO %s 0x%08X outside VRAM and the linear heap frame %u",
+                 kScreen[i], left, k);
+  }
+  return true;
+}
+
 // One record. Returns false with g_line set: *stop tells a STOP line from a FAIL.
 bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
   const uint32_t type = u32(r), addr = u32(r + 8), size = u32(r + 12);
@@ -114,6 +162,13 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
   const Expected* want = expecting ? &s.expected[s.expect_next] : nullptr;
   const char* gx = s.gx < 6 ? kGxNames[s.gx] : "";
   if (type == kGx || type == kFbInfo) {
+    if (type == kFbInfo && want != nullptr && want->type == kFbInfo) {
+      ++s.expect_next;
+      *stop = true;
+      if (!load_screens(s, r + 8, k)) return false;
+      *stop = false;
+      return true;
+    }
     if (expecting)
       return bad("frame %u record %u: GX %s is not followed by the records it causes", k, index, gx);
     if (type == kFbInfo) return true;
@@ -130,6 +185,19 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
     } else if (s.gx == 5) {  // FlushCacheRegions: three (address, size), up to the first size 0
       for (int b = 0; b < 3 && w[2 + 2 * b] != 0; ++b)
         s.expected[s.expect_end++] = {kMemory, w[1 + 2 * b], w[2 + 2 * b]};
+    } else if (s.gx == 3) {  // DisplayTransfer: word 1 the source, 2 the destination
+      const pica::Transfer t = {w[3] & 0xFFFF, w[3] >> 16, w[4] & 0xFFFF, w[4] >> 16, w[5]};
+      uint32_t in_bytes, out_bytes;
+      if (!pica::transfer_sizes(t, &in_bytes, &out_bytes))
+        return bad("pica: STOP GX DisplayTransfer %ux%u to %ux%u flags 0x%08X frame %u", t.in_w,
+                   t.in_h, t.out_w, t.out_h, t.flags, k);
+      const uint8_t* from = place(s, w[1], in_bytes);
+      uint8_t* to = place(s, w[2], out_bytes);
+      if (from == nullptr || to == nullptr || (from < to + out_bytes && to < from + in_bytes))
+        return bad("pica: STOP GX DisplayTransfer 0x%08X+0x%X to 0x%08X+0x%X frame %u", w[1],
+                   in_bytes, w[2], out_bytes, k);
+      pica::display_transfer(t, from, to);
+      s.expected[s.expect_end++] = {kFbInfo, 0, 0};
     } else if (s.gx < 6) {
       return bad("pica: STOP GX %s frame %u", kGxNames[s.gx], k);
     } else {
@@ -169,8 +237,32 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
   return true;
 }
 
+// The two screens at the end of frame k (replay.h, Shot), in the framebuffer's own axes: image
+// row y is framebuffer row y; a pixel's bytes B, G, R (A125) become R, G, B and an opaque A.
+bool write_screens(const State& s, const Shot& shot, uint32_t k) {
+  for (int i = 0; i < 2; ++i) {
+    if (s.screen[i] == nullptr)
+      return bad("frame %u: no DisplayTransfer has loaded the %s screen", k, kScreen[i]);
+    png::Image image;
+    image.width = kRowPixels, image.height = kRows[i];
+    image.rgba = static_cast<uint8_t*>(malloc(size_t(kRowPixels) * kRows[i] * 4));
+    if (image.rgba == nullptr) return bad("out of memory");
+    for (size_t p = 0; p < size_t(kRowPixels) * kRows[i]; ++p) {
+      const uint8_t* q = s.screen[i] + 3 * p;
+      uint8_t* o = image.rgba + 4 * p;
+      o[0] = q[2], o[1] = q[1], o[2] = q[0], o[3] = 255;
+    }
+    const char* why;
+    const bool ok = png::write(shot.path[i], image, &why);
+    png::release(&image);
+    if (!ok) return bad("%s: %s", shot.path[i], why);
+    printf("pica-replay: wrote %s %ux%u\n", shot.path[i], kRowPixels, kRows[i]);
+  }
+  return true;
+}
+
 // The whole replay; false with g_line set, *stop as in act().
-bool run(State& s, FILE* data, FILE* index, uint32_t* frames, bool* stop) {
+bool run(State& s, FILE* data, FILE* index, const Shot* shot, uint32_t* frames, bool* stop) {
   uint8_t head[16];
   if (fread(head, 1, 16, data) != 16 || memcmp(head, "PICACAP", 8) != 0 || u32(head + 8) != kVersion ||
       u32(head + 12) != 16)
@@ -217,16 +309,19 @@ bool run(State& s, FILE* data, FILE* index, uint32_t* frames, bool* stop) {
       ok = act(s, frame + p, k, n, stop);
     if (ok && s.expect_next < s.expect_end)
       ok = bad("frame %u: GX %s is not followed by the records it causes", k, kGxNames[s.gx]);
+    if (ok && shot != nullptr && k == shot->frame) ok = write_screens(s, *shot, k);
     at += size;
   }
   free(frame);
   *frames = k;
+  if (ok && shot != nullptr && shot->frame >= k)
+    ok = bad("frame %u: the recording has %u frames", shot->frame, k);
   return ok;
 }
 
 }  // namespace
 
-int replay(const char* dir) {
+int replay(const char* dir, const Shot* shot) {
   char path[4096];
   snprintf(path, sizeof path, "%s/capture.bin", dir);
   FILE* data = fopen(path, "rb");
@@ -235,6 +330,8 @@ int replay(const char* dir) {
   State s;
   s.vram = static_cast<uint8_t*>(calloc(kVramSize, 1));
   s.linear = static_cast<uint8_t*>(calloc(kLinearSize, 1));
+  targets::Targets targets(s.vram);
+  s.gpu.set_renderer(&targets);
   uint32_t frames = 0;
   bool stop = false, ok = false;
   if (data == nullptr || index == nullptr)
@@ -242,7 +339,7 @@ int replay(const char* dir) {
   else if (s.vram == nullptr || s.linear == nullptr)
     bad("out of memory");
   else
-    ok = run(s, data, index, &frames, &stop);
+    ok = run(s, data, index, shot, &frames, &stop);
   if (data != nullptr) fclose(data);
   if (index != nullptr) fclose(index);
   int code = 2;

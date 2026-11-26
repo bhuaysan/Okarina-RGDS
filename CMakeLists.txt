@@ -39,7 +39,7 @@ set_target_properties(diff_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BIN
 
 # runtime/pica: the PICA200 command processor (ROADMAP D13, D16). Host code, 64-bit here and
 # later Android arm64: no exceptions, no RTTI (AGENTS.md section 3), no GL in it yet.
-add_library(pica STATIC runtime/pica/pica.cpp)
+add_library(pica STATIC runtime/pica/pica.cpp runtime/pica/transfer.cpp)
 target_include_directories(pica PUBLIC runtime/pica)
 target_compile_options(pica PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 
@@ -61,8 +61,23 @@ endforeach()
 # without them fails here, by name, not in a test.
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(MESA_GLES REQUIRED IMPORTED_TARGET egl glesv2)
-add_executable(pica-replay runtime/pica/replay/main.cpp runtime/pica/replay/png.cpp
-               runtime/pica/replay/egl.cpp runtime/pica/replay/replay.cpp)
-target_link_libraries(pica-replay PRIVATE pica PkgConfig::MESA_GLES)
+# Its GL half (card 067-a) is a library, so that tests/pica/g_<name>.cpp, the tests that need a
+# GL context, link it too; they are built as build/pica/g_<name> and run like the t_ tests.
+add_library(pica_gl STATIC runtime/pica/replay/png.cpp runtime/pica/replay/egl.cpp
+            runtime/pica/replay/targets.cpp)
+target_include_directories(pica_gl PUBLIC runtime/pica/replay)
+target_link_libraries(pica_gl PUBLIC pica PkgConfig::MESA_GLES)
+target_compile_options(pica_gl PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+add_executable(pica-replay runtime/pica/replay/main.cpp runtime/pica/replay/replay.cpp)
+target_link_libraries(pica-replay PRIVATE pica_gl)
 target_compile_options(pica-replay PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 set_target_properties(pica-replay PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+file(GLOB PICA_GL_TESTS CONFIGURE_DEPENDS tests/pica/g_*.cpp)
+foreach(src ${PICA_GL_TESTS})
+  get_filename_component(name ${src} NAME_WE)
+  add_executable(pica_${name} ${src})
+  target_link_libraries(pica_${name} PRIVATE pica_gl)
+  target_compile_options(pica_${name} PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+  set_target_properties(pica_${name} PROPERTIES OUTPUT_NAME ${name}
+                        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/pica")
+endforeach()

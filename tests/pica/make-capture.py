@@ -10,8 +10,14 @@ computed here, apart from runtime/pica/replay: the memory line from our own imag
 linear heap after applying every MEMORY record in order, then the last line.
 
   end        4 frames that replay to "pica: END after 4 frames"
-  draw       the same, and frame 2's list draws (DRAWELEMENTS)
-  transfer   the same, and frame 1 sends a DisplayTransfer
+  draw       the same, and frame 2's list flushes and invalidates the framebuffer, then draws
+             (DRAWELEMENTS)
+  transfer   the same, and frame 1 sends a DisplayTransfer of a kind not implemented (flipped)
+  screens    the same, and frame 1 sends the game's three kinds of DisplayTransfer (2x1 downscale,
+             crop, plain) from tiled buffers we filled, with framebuffer info for both screens;
+             also writes DIR/want-top.png and DIR/want-bottom.png, the screens at the end of
+             frame 1, for `pica-replay replay DIR 1 DIR/top.png DIR/bottom.png`
+  fbinfo     the same as screens, with a top-screen format that is not implemented
   outside    the same, and frame 1 flushes memory outside VRAM and the linear heap
   bad-header, bad-offset, bad-type, cut, bad-list, missing
              malformed recordings, each refused with the named FAIL line printed
@@ -48,14 +54,56 @@ def ranged(kind, addr, data):
     return (kind, struct.pack('<II', addr, len(data)) + data + bytes(pad))
 
 
+TOP_IN, BOTTOM_IN = VRAM + 0x10000, VRAM + 0x100000
+TOP_OUT, CROP_OUT, BOTTOM_OUT = LINEAR + 0x100000, LINEAR + 0x200000, LINEAR + 0x300000
+
+
+def tiled_index(x, y, w):
+    """8x8 tiles along the first axis, x and y bits interleaved inside a tile, x first (gbatek
+    "3DS Video Texture Swizzling"); written here apart from runtime/pica."""
+    m = 0
+    for bit in range(3):
+        m |= ((x >> bit) & 1) << (2 * bit) | ((y >> bit) & 1) << (2 * bit + 1)
+    return ((y // 8) * (w // 8) + x // 8) * 64 + m
+
+
+def tiled(w, h, pixel):
+    """A tiled RGBA8 buffer: pixel(x, y) gives R, G, B, stored as the bytes A, B, G, R."""
+    out = bytearray(w * h * 4)
+    for y in range(h):
+        for x in range(w):
+            r, g, b = pixel(x, y)
+            i = 4 * tiled_index(x, y, w)
+            out[i:i + 4] = bytes((0x77, b, g, r))
+    return bytes(out)
+
+
+def screens_frame(kind):
+    """Frame 1 of 'screens' and 'fbinfo'. In each pair of top pixels along the first axis every
+    channel has two values of the same parity, so that the downscale's mean needs no rounding."""
+    top = tiled(480, 400, lambda x, y: ((x - (x & 1) + 2 * (x & 1)) & 0xFF, (3 * y) & 0xFF,
+                                        (4 * x + y) & 0xFF))
+    bottom = tiled(240, 320, lambda x, y: (x & 0xFF, y & 0xFF, (x ^ y) & 0xFF))
+    top_format = 0x122 if kind == 'fbinfo' else 0x121
+    info = words(0x100, 0, TOP_OUT, TOP_OUT, 0x2D0, top_format, 0, 0, *[0] * 8,
+                 0x100, 0, BOTTOM_OUT, 0, 0x2D0, 0x101, 0, 0, *[0] * 8)
+    return [ranged(MEMORY, TOP_IN, top), ranged(MEMORY, BOTTOM_IN, bottom),
+            gx(0x01000103, TOP_IN, TOP_OUT, 400 << 16 | 480, 400 << 16 | 480, 0x01001000),
+            (FBINFO, info),
+            gx(0x01000103, TOP_IN, CROP_OUT, 400 << 16 | 480, 400 << 16 | 240, 0x1004),
+            (FBINFO, info),
+            gx(0x01000103, BOTTOM_IN, BOTTOM_OUT, 320 << 16 | 240, 320 << 16 | 240, 0x1000),
+            (FBINFO, info), (FBINFO, info)]
+
+
 def frames(kind):
     """The frames, each a list of (type, payload) records, before any breakage."""
     L, V = LINEAR, VRAM
     list_a = words(0x00000001, 0x000F0080, *FIN)  # TEXUNIT_CONFIG = 1, then FINALIZE
     # VIEWPORT_WIDTH .. VIEWPORT_INVH (0x041-0x044) consecutively, then FINALIZE.
     list_b = words(0x11, 0x803F0041, 0x22, 0x33, 0x44, 0, *FIN)
-    if kind == 'draw':  # DRAWELEMENTS (0x22F) before the FINALIZE
-        list_b = words(0x11, 0x000F0041, 0x1, 0x000F022F, *FIN)
+    if kind == 'draw':  # FRAMEBUFFER_FLUSH, _INVALIDATE, DRAWELEMENTS (0x111, 0x110, 0x22F)
+        list_b = words(0x11, 0x000F0041, 0x1, 0x000F0111, 0x1, 0x000F0110, 0x1, 0x000F022F, *FIN)
     fb = words(*[0xFB000000 | i for i in range(32)])
     f0 = [ranged(MEMORY, L + 0x80, counter(0x21, 1)),               # FlushDataCache, odd size
           gx(0x01000100, L, V + 0x100, 0x40, 0, 0, 0, 1),            # RequestDMA
@@ -69,7 +117,9 @@ def frames(kind):
           (FBINFO, fb)]
     f1 = [(FBINFO, fb)]
     if kind == 'transfer':
-        f1 = [gx(0x01000103, V, L + 0x1000, 16 << 16 | 64, 16 << 16 | 64, 0x1000), (FBINFO, fb), (FBINFO, fb)]
+        f1 = [gx(0x01000103, V, L + 0x1000, 16 << 16 | 64, 16 << 16 | 64, 0x1001), (FBINFO, fb), (FBINFO, fb)]
+    if kind in ('screens', 'fbinfo'):
+        f1 = screens_frame(kind)
     if kind == 'outside':
         f1 = [ranged(MEMORY, 0x08000000, counter(8, 5)), (FBINFO, fb)]
     f2 = [ranged(MEMORY, L + 0x80, counter(0x10, 6)),               # overwrites part of frame 0's
@@ -103,7 +153,36 @@ def write(directory, fr, kind):
     open(os.path.join(directory, 'index.bin'), 'wb').write(index)
 
 
-def expected(fr, kind):
+def transfer(mem, w):
+    """A DisplayTransfer of the three kinds the recordings send: tiled RGBA8 to linear RGB8 (bytes
+    B, G, R), with crop (the first out_w pixels of each row) or 2x1 downscale (the mean)."""
+    in_w, in_h, out_w = w[3] & 0xFFFF, w[3] >> 16, w[4] & 0xFFFF
+    half = (w[5] >> 24 & 3) == 1
+    ow = out_w // 2 if half else out_w
+    src, dst = mem(w[1]), mem(w[2])
+    for y in range(in_h):
+        for x in range(ow):
+            a = src[0][src[1] + 4 * tiled_index(2 * x if half else x, y, in_w):][1:4]
+            b = src[0][src[1] + 4 * tiled_index(2 * x + 1, y, in_w):][1:4] if half else a
+            o = dst[1] + 3 * (y * ow + x)
+            dst[0][o:o + 3] = bytes((p + q) // 2 for p, q in zip(a, b))
+
+
+def png(path, width, height, rgb, at):
+    """An 8-bit RGBA PNG (zlib level 0, as tests/pica/make-png.py) of rows of RGB8 bytes B, G, R."""
+    raw = b''.join(b'\0' + b''.join(bytes((rgb[at + 3 * (y * width + x) + 2], rgb[at + 3 * (y * width + x) + 1],
+                                            rgb[at + 3 * (y * width + x)], 255)) for x in range(width))
+                   for y in range(height))
+
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+
+    with open(path, 'wb') as f:
+        f.write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 6, 0, 0, 0)) +
+                chunk(b'IDAT', zlib.compress(raw, 0)) + chunk(b'IEND', b''))
+
+
+def expected(fr, kind, directory):
     fails = {
         'bad-header': 'capture.bin: the header is not "PICACAP", version 1, first frame at 16',
         'bad-offset': 'frame 3: index offset 0x%X, the frame before ends at 0x%X',
@@ -119,7 +198,8 @@ def expected(fr, kind):
             line = line % (end + 4, end)
         return 'pica-replay: FAIL %s\n' % line
     vram, linear = bytearray(VRAM_SIZE), bytearray(LINEAR_SIZE)
-    last = 'pica: END after %d frames' % len(fr)
+    mem = lambda a: (vram, a - VRAM) if VRAM <= a < VRAM + VRAM_SIZE else (linear, a - LINEAR)
+    last, shots, pending = 'pica: END after %d frames' % len(fr), '', False
     for k, records in enumerate(fr):
         for t, p in records:
             if t == MEMORY:
@@ -131,20 +211,34 @@ def expected(fr, kind):
                 else:
                     last = 'pica: STOP MEMORY 0x%08X+0x%X outside VRAM and the linear heap frame %d' % (addr, n, k)
             elif t == GX and struct.unpack_from('<I', p)[0] & 0xFF == 3:
-                last = 'pica: STOP GX DisplayTransfer frame %d' % k
+                w = struct.unpack_from('<8I', p)
+                if w[5] in (0x1000, 0x1004, 0x01001000):
+                    transfer(mem, w)
+                    pending = True  # the FBINFO that follows loads the screens
+                else:
+                    last = 'pica: STOP GX DisplayTransfer %dx%d to %dx%d flags 0x%08X frame %d' % (
+                        w[3] & 0xFFFF, w[3] >> 16, w[4] & 0xFFFF, w[4] >> 16, w[5], k)
+            elif t == FBINFO and pending:
+                pending = False
+                if struct.unpack_from('<I', p, 20)[0] != 0x121:
+                    last = 'pica: STOP FBINFO top format 0x%08X frame %d' % (struct.unpack_from('<I', p, 20)[0], k)
             elif t == LIST and kind == 'draw' and k == 2:
                 last = 'pica: STOP DRAWELEMENTS (0x22F) frame 2'
             if last.startswith('pica: STOP'):
                 break
         if last.startswith('pica: STOP'):
             break
-    return 'pica-replay: memory VRAM crc32 %08X linear heap crc32 %08X\n%s\n' % (
+        if kind == 'screens' and k == 1:
+            for name, at, rows in (('top', TOP_OUT, 400), ('bottom', BOTTOM_OUT, 320)):
+                png(os.path.join(directory, 'want-%s.png' % name), 240, rows, linear, at - LINEAR)
+                shots += 'pica-replay: wrote %s 240x%d\n' % (os.path.join(directory, name + '.png'), rows)
+    return shots + 'pica-replay: memory VRAM crc32 %08X linear heap crc32 %08X\n%s\n' % (
         zlib.crc32(vram), zlib.crc32(linear), last)
 
 
 def main(argv):
-    kinds = ('end', 'draw', 'transfer', 'outside', 'bad-header', 'bad-offset', 'bad-type', 'cut',
-             'bad-list', 'missing')
+    kinds = ('end', 'draw', 'transfer', 'screens', 'fbinfo', 'outside', 'bad-header', 'bad-offset',
+             'bad-type', 'cut', 'bad-list', 'missing')
     if len(argv) != 3 or argv[2] not in kinds:
         print('usage: make-capture.py DIR {%s}' % ','.join(kinds), file=sys.stderr)
         return 2
@@ -156,7 +250,7 @@ def main(argv):
     if kind == 'missing':  # frame 2's FlushCacheRegions without its MEMORY record
         del fr[2][2]
     write(argv[1], fr, kind)
-    sys.stdout.write(expected(fr, kind))
+    sys.stdout.write(expected(fr, kind, argv[1]))
     return 0
 
 

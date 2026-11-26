@@ -1,9 +1,10 @@
 // pica-replay: the host tool of ROADMAP D13-D16. 64-bit, headless.
 //
-//   pica-replay replay <capture-dir>
+//   pica-replay replay <capture-dir> [<frame> <top.png> <bottom.png>]
 //       replays a --capture recording (docs/pica-capture.md) through runtime/pica; its last line
 //       is "pica: END after <n> frames" (exit 0) or the "pica: STOP ..." line of the first thing
-//       without an implementation (exit 3) — replay.h.
+//       without an implementation (exit 3) — replay.h. With a frame and two paths it also writes
+//       the two screens' images at the end of that frame (replay.h, Shot).
 //   pica-replay clear <out.png> <width> <height> <RRGGBBAA> <RRGGBBAA>
 //       opens the headless GLES 3.2 context (D15), clears an image to the first colour and its
 //       top row to the second, and writes it as a PNG: the smoke test of the GL path. Prints
@@ -28,7 +29,7 @@ namespace {
 
 int usage() {
   fprintf(stderr,
-          "usage: pica-replay replay <capture-dir>\n"
+          "usage: pica-replay replay <capture-dir> [<frame> <top.png> <bottom.png>]\n"
           "       pica-replay clear <out.png> <width> <height> <RRGGBBAA> <RRGGBBAA>\n"
           "       pica-replay compare <a.png> <b.png> <tolerance>\n");
   return 2;
@@ -111,7 +112,10 @@ int compare(char** argv) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc == 3 && strcmp(argv[1], "replay") == 0) return replay(argv[2]);
+  if (argc == 3 && strcmp(argv[1], "replay") == 0) return replay(argv[2], nullptr);
+  Shot shot = {0, {argc == 6 ? argv[4] : nullptr, argc == 6 ? argv[5] : nullptr}};
+  if (argc == 6 && strcmp(argv[1], "replay") == 0)
+    return number(argv[3], 0, 0xFFFFFFFF, &shot.frame) ? replay(argv[2], &shot) : usage();
   if (argc == 7 && strcmp(argv[1], "clear") == 0) return clear(argv);
   if (argc == 5 && strcmp(argv[1], "compare") == 0) return compare(argv);
   return usage();

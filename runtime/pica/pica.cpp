@@ -75,7 +75,6 @@ bool vsh_inputbuffer_config(Gpu&, uint32_t, uint32_t param, uint32_t mask) {
 //   0x011-0x01F  GPUREG_IRQ_REQ, whose bytes trigger the P3D interrupt; 0x010 is the first
 //                (3DS GPU - gbatek.html, "Finalize Interrupt registers");
 //   0x063        GPUREG_EARLYDEPTH_CLEAR, "Trigger (0 = idle, 1 = clear)" (3dbrew);
-//   0x110, 0x111 GPUREG_FRAMEBUFFER_INVALIDATE, _FLUSH, "Trigger" (3dbrew);
 //   0x22E, 0x22F GPUREG_DRAWARRAYS, GPUREG_DRAWELEMENTS, "Trigger" (3dbrew);
 //   0x231        GPUREG_VTX_FUNC, "Trigger (... clear post-vertex cache)" (3dbrew);
 //   0x23C, 0x23D GPUREG_CMDBUF_JUMP0/1, "Trigger (... execute command buffer)" (3dbrew);
@@ -85,7 +84,7 @@ bool vsh_inputbuffer_config(Gpu&, uint32_t, uint32_t param, uint32_t mask) {
 //                0x1E0-0x1FF, 0x240-0x241, 0x246-0x249, 0x24B-0x24F, 0x258-0x25D, 0x260-0x27F;
 //   0x28F        GPUREG_GSH_CODETRANSFER_END, "Signal transfer end" (3dbrew), and 0x2EF,
 //                GPUREG_VSH2_CODETRANSFER_END (gbatek).
-// Plus 0x125 in gas mode, 0x233-0x235 in immediate mode, the geometry-shader modes and the
+// Plus 0x110 and 0x111 without a renderer (below), 0x125 in gas mode, 0x233-0x235 in immediate mode, the geometry-shader modes and the
 // vertex shader's transfer registers (above, below). GPUREG_VSH_CODETRANSFER_END (0x2BF) is
 // store(): runtime/pica runs the code memory as it stands at a draw, so the end of a transfer
 // needs nothing done (ledger A117). Every other id is store(),
@@ -101,10 +100,10 @@ struct Range {
   uint16_t first, last;
 };
 constexpr Range kTriggers[] = {
-    {0x011, 0x01F}, {0x063, 0x063}, {0x070, 0x07F}, {0x0FE, 0x0FF}, {0x110, 0x111},
-    {0x127, 0x12F}, {0x1E0, 0x1FF}, {0x22E, 0x22F}, {0x231, 0x231}, {0x23C, 0x23D},
-    {0x240, 0x241}, {0x246, 0x249}, {0x24B, 0x24F}, {0x258, 0x25D}, {0x25F, 0x27F},
-    {0x28F, 0x28F}, {0x2EF, 0x2EF},
+    {0x011, 0x01F}, {0x063, 0x063}, {0x070, 0x07F}, {0x0FE, 0x0FF}, {0x127, 0x12F},
+    {0x1E0, 0x1FF}, {0x22E, 0x22F}, {0x231, 0x231}, {0x23C, 0x23D}, {0x240, 0x241},
+    {0x246, 0x249}, {0x24B, 0x24F}, {0x258, 0x25D}, {0x25F, 0x27F}, {0x28F, 0x28F},
+    {0x2EF, 0x2EF},
 };
 
 struct Table {
@@ -117,6 +116,7 @@ constexpr Table make_table() {
     for (uint32_t id = r.first; id <= r.last; ++id) t.h[id] = trigger;
   t.h[kFinalize] = finalize;
   t.h[0x125] = gas_accmax_feedback;
+  t.h[0x110] = t.h[0x111] = framebuffer_cache;
   for (uint32_t id = 0x233; id <= 0x235; ++id) t.h[id] = fixedattrib_data;
   t.h[0x229] = geostage_config;
   t.h[0x244] = vsh_com_mode;
@@ -196,6 +196,64 @@ bool vsh_transfer(Gpu& g, uint32_t id, uint32_t param, uint32_t mask) {
   return true;
 }
 
+// GPUREG_FRAMEBUFFER_INVALIDATE (0x110) and GPUREG_FRAMEBUFFER_FLUSH (0x111): bit 0 "Trigger (0 =
+// idle, 1 = invalidate)", "(0 = idle, 1 = flush)", bits 1-31 "0x0". "Writing 1 to this register
+// flushes the framebuffer cache to memory"; the invalidate "does not flush the cache" (GPU_Internal
+// Registers - 3dbrew.html). The renderer holds the buffers and does both. Every write of the game
+// in frames 0-1000 is 1 with mask 0xF (ledger A123); any other value or mask stops (A88), and so
+// does any write without a renderer.
+bool framebuffer_cache(Gpu& g, uint32_t id, uint32_t param, uint32_t mask) {
+  if (mask != 0xF || param != 1 || g.renderer_ == nullptr) return false;
+  uint32_t stop = id;
+  if (id == 0x111 ? g.renderer_->flush(g, &stop) : g.renderer_->invalidate(g, &stop)) return true;
+  g.stop_at(stop);
+  return false;
+}
+
+// The framebuffer registers (GPU_Internal Registers - 3dbrew.html; 3DS GPU - gbatek.html):
+//   0x117 COLORBUFFER_FORMAT bits 0-1 pixel size (2 = 32-bit), 16-18 format (0 = RGBA8);
+//   0x116 DEPTHBUFFER_FORMAT bits 0-1 (3 = "24-bit depth + 8-bit stencil");
+//   0x11B FRAMEBUFFER_BLOCK32 bit 0 (0 = "8x8 blocks");
+//   0x11E FRAMEBUFFER_DIM bits 0-10 and 12-21 (the sizes, A121), 24 "Vertical flip? (0 =
+//         enable, 1 = disable)"; 0x06E RENDERBUF_DIM the same fields, "should be usually set
+//         to the same value" (gbatek);
+//   0x11D COLORBUFFER_LOC, 0x11C DEPTHBUFFER_LOC bits 0-27 "physical address >> 3" (3dbrew);
+//         gbatek has bits 3-27 "in 64-byte units" and 0-2 "UNKNOWN": the two agree when bits 0-2
+//         are 0;
+//   0x112, 0x113 COLORBUFFER_READ, _WRITE bits 0-3 (0 = disable, 0xF = enable); 0x114, 0x115
+//         DEPTHBUFFER_READ, _WRITE bit 0 stencil, bit 1 depth.
+// The game's values in frames 0-1000 are each accepted (ledger A122); anything else stops.
+uint32_t framebuffer(const Gpu& g, Framebuffer* fb) {
+  const uint32_t dim = g.reg(0x11E);
+  fb->width = dim & 0x7FF;
+  fb->height = (dim >> 12 & 0x3FF) + 1;
+  fb->colour_addr = g.reg(0x11D) << 3;
+  fb->depth_addr = g.reg(0x11C) << 3;
+  fb->colour_write = g.reg(0x113) == 0xF;
+  fb->depth_write = (g.reg(0x115) & 2) != 0;
+  fb->stencil_write = (g.reg(0x115) & 1) != 0;
+  const uint64_t bytes = uint64_t(fb->width) * fb->height * 4;
+  auto in_vram = [bytes](uint32_t loc) {
+    const uint64_t a = uint64_t(loc) << 3;
+    return (loc & ~0x0FFFFFF8u) == 0 && a >= kVramPhysical &&
+           a + bytes <= uint64_t(kVramPhysical) + kVramBytes;
+  };
+  if (g.reg(0x117) != 0x2) return 0x117;
+  if (g.reg(0x116) != 0x3) return 0x116;
+  if (g.reg(0x11B) != 0) return 0x11B;
+  if ((dim & ~0x013FF7FFu) != 0 || (dim >> 24 & 1) == 0 || fb->width == 0 || fb->width % 8 != 0 ||
+      fb->height % 8 != 0)
+    return 0x11E;
+  if (g.reg(0x06E) != dim) return 0x06E;
+  if (!in_vram(g.reg(0x11D))) return 0x11D;
+  if (!in_vram(g.reg(0x11C))) return 0x11C;
+  for (uint32_t id = 0x112; id <= 0x113; ++id)
+    if (g.reg(id) != 0 && g.reg(id) != 0xF) return id;
+  for (uint32_t id = 0x114; id <= 0x115; ++id)
+    if (g.reg(id) > 3) return id;
+  return kNumRegs;
+}
+
 uint64_t Gpu::vsh_program_hash() const {
   uint64_t h = 0xCBF29CE484222325u;
   auto add = [&h](const uint32_t* w, uint32_t n) {
@@ -236,7 +294,7 @@ bool Gpu::write(uint32_t id, uint32_t param, uint32_t mask) {
     written_[id] |= uint8_t(mask);
     if (kHandlers.h[id](*this, id, param, mask)) return true;
   }
-  stop_at(id);
+  if (status_.stop == Stop::kNone) stop_at(id);  // a handler may have named another register
   return false;
 }
 

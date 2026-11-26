@@ -63,10 +63,57 @@ class Gpu;
 // The handler of the vertex shader's transfer registers (pica.cpp).
 bool vsh_transfer(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
 
+// VRAM's physical range, where the colour and depth buffers must lie: "18000000 - 18600000:
+// VRAM" (docs/reference/Memory layout - 3dbrew.html).
+constexpr uint32_t kVramPhysical = 0x18000000, kVramBytes = 0x00600000;
+
+// The colour and depth buffers as the framebuffer registers describe them (card 067-a; GPU_Internal
+// Registers - 3dbrew.html, "Framebuffer registers"): physical addresses (COLORBUFFER_LOC,
+// DEPTHBUFFER_LOC, "physical address >> 3"), FRAMEBUFFER_DIM's two sizes in the buffer's own axes
+// (`width` its bits 0-10, the axis along which a row of 8x8 tiles runs; `height` its bits 12-21
+// plus 1; ledger A121), and whether a draw may write each buffer (COLORBUFFER_WRITE,
+// DEPTHBUFFER_WRITE bit 1 depth, bit 0 stencil).
+struct Framebuffer {
+  uint32_t colour_addr, depth_addr, width, height;
+  bool colour_write, depth_write, stencil_write;
+};
+// Decodes the registers into `fb`. Returns kNumRegs when they select what runtime/pica
+// implements, else the id of the first register that selects anything else, for its STOP line:
+// a colour buffer other than RGBA8, a depth buffer other than D24S8, 32x32 blocks, a size not a
+// multiple of 8 or a RENDERBUF_DIM unlike FRAMEBUFFER_DIM, a buffer outside VRAM, an enable
+// value the page does not list (ledger A122).
+uint32_t framebuffer(const Gpu& gpu, Framebuffer* fb);
+
+// The pixel index of (x, y) in a buffer of 8x8 tiles that is `width` pixels wide (x along its
+// first axis): tiles one after the other along x, then the next row of tiles; inside a tile the
+// bits of x and y interleaved, x first ("3DS Video Texture Swizzling", 3DS GPU - gbatek.html:
+// "the interleave occurs on lower three x/y bits only"; ledger A121).
+constexpr uint32_t tiled_index(uint32_t x, uint32_t y, uint32_t width) {
+  return ((y / 8) * (width / 8) + x / 8) * 64 + ((x & 1) | (y & 1) << 1 | (x & 2) << 1 |
+                                                 (y & 2) << 2 | (x & 4) << 2 | (y & 4) << 3);
+}
+
+// What runtime/pica hands to the renderer that holds the colour and depth buffers (the replay's
+// GL targets, runtime/pica/replay/targets.h): GPUREG_FRAMEBUFFER_FLUSH and _INVALIDATE. Each
+// returns false when it meets something it has no implementation for, with `*stop` the
+// register to name. Without a renderer both registers stop.
+class Renderer {
+ public:
+  virtual bool flush(const Gpu& gpu, uint32_t* stop) = 0;
+  virtual bool invalidate(const Gpu& gpu, uint32_t* stop) = 0;
+
+ protected:
+  ~Renderer() = default;
+};
+bool framebuffer_cache(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
+
 class Gpu {
  public:
   // The frame number the next STOP line names. Processing state is not changed by it.
   void begin_frame(uint32_t frame) { frame_ = frame; }
+
+  // The renderer that FRAMEBUFFER_FLUSH and _INVALIDATE act on (not owned), or nullptr.
+  void set_renderer(Renderer* renderer) { renderer_ = renderer; }
 
   // Processes one command list of `count` 32-bit words in order. Returns status(): kNone if
   // every command was processed. Once stopped, it stays stopped: later lists, and the rest of
@@ -94,6 +141,7 @@ class Gpu {
 
  private:
   friend bool vsh_transfer(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
+  friend bool framebuffer_cache(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
   bool write(uint32_t id, uint32_t param, uint32_t mask);
   void stop_at(uint32_t id);
 
@@ -102,6 +150,7 @@ class Gpu {
   uint32_t frame_ = 0;
   bool finalized_ = false;  // the list being processed has written FINALIZE
   Status status_;
+  Renderer* renderer_ = nullptr;
   ShaderMemory vsh_ = {};
   // The transfer cursors: the next code word, descriptor and float uniform written, the mode of
   // the uniform transfer, and the words of the uniform not yet complete.
