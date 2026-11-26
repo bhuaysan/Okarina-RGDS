@@ -604,7 +604,7 @@ if python3 tools/gen-pica-names.py | cmp -s - runtime/pica/pica_names.inc; then
 else
   echo "FAIL: runtime/pica/pica_names.inc differs from python3 tools/gen-pica-names.py (hand edit, or a page change)"; fail=1
 fi
-if python3 tools/gen-pica-names.py | sed 's/"TEXUNIT0_ADDR2"/"TEXUNIT0_ADDR9"/' | cmp -s - runtime/pica/pica_names.inc; then
+if python3 tools/gen-pica-names.py | sed 's/"TEXUNIT0_ADDR2"/"TEXUNIT0_ADDR9"/' 2>/dev/null | cmp -s - runtime/pica/pica_names.inc; then
   echo "FAIL: the names-table comparison cannot fail (a renamed id compares equal)"; fail=1
 else
   echo "ok:   the names-table comparison fails on a renamed id"
