@@ -13,20 +13,20 @@ recompilation, decompilation or emulator project is used as a source
 
 ---
 
-## Status (2026-11-25)
+## Status (2026-11-27)
 
 | | |
 | --- | --- |
-| **Phase** | P0 tooling **done** · P0.5 payload **done** · P1 the game's code runs **done** · P2 boot **done** · P3 graphics **next** · P4–P6 blocked behind it |
-| **Blocker** | none — P3 starts with the lookahead spike S12 (`ROADMAP.md` item 50); the renderer is built host first from recordings (D13) and stops by name on what it does not handle (D16) |
+| **Phase** | P0 tooling **done** · P0.5 payload **done** · P1 the game's code runs **done** · P2 boot **done** · P3 first frames **done** · P4 playable **next** · P5–P6 blocked behind it |
+| **Blocker** | none — P3 closed 2026-11-27 (the title on the RG DS, accepted by the owner's look); P4 starts with the device frame's cost and the app's input (`ROADMAP.md` items 66, 68) |
 | **History** | ROM never in git history · guard green · `sh tools/preflight.sh` → `PREFLIGHT: PASS` |
 
 The game is not recompiled or emulated: the RG DS can execute the game's 32-bit ARM code
 directly, so a small 32-bit process maps the decoded program at the addresses the 3DS uses
-and runs it (`docs/guest-process.md`). It runs the real program, on the device, from its
-entry point to its first call into the 3DS operating system. What does *not* exist yet is
-that operating system (one of the 23 kernel calls the game uses is answered) and all of
-the graphics.
+and runs it (`docs/guest-process.md`). Our implementation of the 3DS services it calls carries
+it into its main loop, and the app draws its title screen on both RG DS displays through our
+PICA200 translation (`runtime/pica`). What does *not* exist yet is input from the app, audio and
+a playable frame rate — that is P4 (`ROADMAP.md`).
 
 ## Try it
 
