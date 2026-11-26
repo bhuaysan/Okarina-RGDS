@@ -23,11 +23,6 @@ bool store(Gpu&, uint32_t, uint32_t, uint32_t) { return true; }
 // settles both for it.
 bool trigger(Gpu&, uint32_t, uint32_t, uint32_t) { return false; }
 
-// GPUREG_TEXUNIT_CONFIG (0x080) is configuration except bit 16, "Clear texture cache (0 = don't
-// clear, 1 = clear)" (GPU_Internal Registers - 3dbrew.html). A write with bit 16 set stops,
-// whatever its mask, for the same reason as trigger().
-bool texunit_config(Gpu&, uint32_t, uint32_t param, uint32_t) { return (param & 0x10000) == 0; }
-
 // GPUREG_FIXEDATTRIB_DATAi (0x233-0x235): "If immediate-mode vertex submission is enabled (by
 // writing 0xF to the index register) then vertex data is input here directly" (3dbrew, 0x232
 // bits 0-3 "0xF = immediate-mode submission"; gbatek: "[GPUREG_FIXEDATTRIB_INDEX]=0Fh does
@@ -73,8 +68,14 @@ bool finalize(Gpu&, uint32_t, uint32_t param, uint32_t mask) { return mask == 0x
 //                0x1E0-0x1FF, 0x240-0x241, 0x246-0x249, 0x24B-0x24F, 0x258-0x25D, 0x260-0x27F;
 //   0x28F, 0x2BF GPUREG_GSH_/VSH_CODETRANSFER_END, "Signal transfer end" (3dbrew), and 0x2EF,
 //                GPUREG_VSH2_CODETRANSFER_END (gbatek).
-// Plus GPUREG_TEXUNIT_CONFIG bit 16 (texunit_config), 0x125 in gas mode and 0x233-0x235 in
-// immediate mode (above). Every other id is store().
+// Plus 0x125 in gas mode and 0x233-0x235 in immediate mode (above). Every other id is store(),
+// GPUREG_TEXUNIT_CONFIG (0x080) among them: its bit 16 is "Clear texture cache (0 = don't clear,
+// 1 = clear)" (3dbrew), "(0=No change, 1=Clear) (W)" (gbatek), and a write that sets it needs
+// nothing done here: runtime/pica keeps no texture cache, so a draw will read its textures from
+// the memory as it is at that draw (A111), which is what the hardware reads after a clear. A card
+// that adds a cache of decoded textures gives 0x080 a handler that empties it. A write whose mask
+// lacks bit 2 does not write bit 16 at all ("Parameter masking"), so it clears nothing; here the
+// outcome is the same (ledger A110).
 constexpr uint32_t kFinalize = 0x010;
 struct Range {
   uint16_t first, last;
@@ -95,7 +96,6 @@ constexpr Table make_table() {
   for (const Range& r : kTriggers)
     for (uint32_t id = r.first; id <= r.last; ++id) t.h[id] = trigger;
   t.h[kFinalize] = finalize;
-  t.h[0x080] = texunit_config;
   t.h[0x125] = gas_accmax_feedback;
   for (uint32_t id = 0x233; id <= 0x235; ++id) t.h[id] = fixedattrib_data;
   return t;
