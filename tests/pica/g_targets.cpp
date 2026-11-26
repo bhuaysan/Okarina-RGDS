@@ -1,0 +1,183 @@
+// The colour and depth buffers as GL targets (card 067-a; runtime/pica/replay/targets.h) on
+// register values and VRAM bytes we wrote, in a headless GLES 3.2 context: pica::framebuffer()
+// and each register it stops at, the load from VRAM's 8x8 tiles, the write-back at
+// FRAMEBUFFER_FLUSH, and what FLUSH and INVALIDATE leave alone. The tile layout is checked
+// against gbatek's own "Swizzled texture, 1 tile" table, not against pica::tiled_index.
+#include <GLES3/gl32.h>
+
+#include "egl.h"
+#include "pica_test.h"
+#include "targets.h"
+
+namespace {
+
+uint8_t vram[pica::kVramBytes];
+constexpr uint32_t kW = 16, kH = 16, kColour = 0x18001000, kDepth = 0x18003000;
+
+// "3DS Video Texture Swizzling", "Swizzled texture, 1 tile" (3DS GPU - gbatek.html): memory
+// position i of a tile holds the pixel y * 8 + x given here.
+constexpr uint8_t kTile[64] = {
+    0x00, 0x01, 0x08, 0x09, 0x02, 0x03, 0x0A, 0x0B, 0x10, 0x11, 0x18, 0x19, 0x12, 0x13, 0x1A, 0x1B,
+    0x04, 0x05, 0x0C, 0x0D, 0x06, 0x07, 0x0E, 0x0F, 0x14, 0x15, 0x1C, 0x1D, 0x16, 0x17, 0x1E, 0x1F,
+    0x20, 0x21, 0x28, 0x29, 0x22, 0x23, 0x2A, 0x2B, 0x30, 0x31, 0x38, 0x39, 0x32, 0x33, 0x3A, 0x3B,
+    0x24, 0x25, 0x2C, 0x2D, 0x26, 0x27, 0x2E, 0x2F, 0x34, 0x35, 0x3C, 0x3D, 0x36, 0x37, 0x3E, 0x3F};
+
+// The VRAM bytes of pixel (x, y) of the buffer at physical `pa`: tiles along x, then rows of tiles.
+uint8_t* at(uint32_t pa, uint32_t x, uint32_t y) {
+  uint32_t i = 0;
+  while (kTile[i] != (y % 8) * 8 + x % 8) ++i;
+  return vram + (pa - pica::kVramPhysical) + 4 * (((y / 8) * (kW / 8) + x / 8) * 64 + i);
+}
+
+void put(pica::Gpu& g, uint32_t id, uint32_t value, uint32_t mask = 0xF) {
+  const uint32_t w[] = {value, hdr(id, mask, 0, false)};
+  g.submit(w, 2);
+}
+
+// A 16x16 RGBA8 colour buffer and a D24S8 depth buffer, both written by draws.
+void setup(pica::Gpu& g) {
+  const uint32_t dim = 1u << 24 | (kH - 1) << 12 | kW;
+  const uint32_t regs[][2] = {{0x117, 0x2},         {0x116, 0x3},          {0x11B, 0},
+                              {0x11E, dim},         {0x06E, dim},          {0x11D, kColour >> 3},
+                              {0x11C, kDepth >> 3}, {0x112, 0xF}, {0x113, 0xF}, {0x114, 3}, {0x115, 3}};
+  for (const auto& r : regs) put(g, r[0], r[1]);
+}
+
+uint32_t word(const uint8_t* p) {
+  uint32_t v;
+  memcpy(&v, p, 4);
+  return v;
+}
+
+// The pattern: pixel n = y * 16 + x is R n, G 255 - n, B n ^ 0x5A, A 0x80 (VRAM bytes A, B, G,
+// R), depth n * 0x10101 and stencil n (depth in bits 0-23 of the VRAM word, A124).
+void fill() {
+  for (uint32_t y = 0; y < kH; ++y)
+    for (uint32_t x = 0; x < kW; ++x) {
+      const uint8_t n = uint8_t(y * kW + x), c[4] = {0x80, uint8_t(n ^ 0x5A), uint8_t(255 - n), n};
+      memcpy(at(kColour, x, y), c, 4);
+      const uint32_t d = uint32_t(n) << 24 | ((n * 0x10101u) & 0xFFFFFF);
+      memcpy(at(kDepth, x, y), &d, 4);
+    }
+}
+
+}  // namespace
+
+int main() {
+  const char* why = "";
+  const bool opened = headless::open(&why);
+  if (!opened) printf("no GLES 3.2 context: %s\n", why);
+  CHECK(opened);
+  printf("GL_RENDERER %s\n", headless::renderer());
+
+  // Decoding, and every register that stops it.
+  {
+    pica::Gpu g;
+    setup(g);
+    pica::Framebuffer fb;
+    CHECK(pica::framebuffer(g, &fb) == pica::kNumRegs);
+    CHECK(fb.colour_addr == kColour && fb.depth_addr == kDepth && fb.width == 16 && fb.height == 16);
+    CHECK(fb.colour_write && fb.depth_write && fb.stencil_write);
+    const uint32_t bad[][3] = {
+        {0x117, 0x3, 0x117},        {0x117, 0x10002, 0x117},          {0x116, 0x2, 0x116},
+        {0x11B, 0x1, 0x11B},        {0x11E, 0x0000F010, 0x11E},       {0x11E, 0x0100F00C, 0x11E},
+        {0x11E, 0x0100F810, 0x11E}, {0x11E, 0x0300F010, 0x11E},       {0x06E, 0x0100F018, 0x06E},
+        {0x11D, 0x20000000 >> 3, 0x11D}, {0x11D, 0x185FFF00 >> 3, 0x11D}, {0x11D, (kColour >> 3) | 1, 0x11D},
+        {0x11C, 0x17FFFF00 >> 3, 0x11C}, {0x112, 0x1, 0x112},           {0x113, 0x7, 0x113},
+        {0x114, 0x4, 0x114},        {0x115, 0x8, 0x115}};
+    for (const auto& b : bad) {
+      pica::Gpu h;
+      setup(h);
+      put(h, b[0], b[1]);
+      CHECK(pica::framebuffer(h, &fb) == b[2]);
+    }
+  }
+
+  pica::Gpu g;
+  targets::Targets t(vram);
+  g.set_renderer(&t);
+  // As in the game's frame 0: FLUSH and INVALIDATE with nothing held and no buffer set act on
+  // nothing and do not stop.
+  put(g, 0x111, 1);
+  put(g, 0x110, 1);
+  CHECK(g.status().stop == pica::Stop::kNone);
+
+  // Bind loads both buffers from VRAM, untiled: GL row y is the buffer's row y.
+  setup(g);
+  fill();
+  CHECK(t.bind(g) == pica::kNumRegs);
+  static uint32_t got[kW * kH];
+  glReadPixels(0, 0, kW, kH, GL_RGBA, GL_UNSIGNED_BYTE, got);
+  for (uint32_t n = 0; n < kW * kH; ++n) CHECK(got[n] == (0x80u << 24 | (n ^ 0x5A) << 16 | (255 - n) << 8 | n));
+  glReadPixels(0, 0, kW, kH, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, got);
+  CHECK(glGetError() == GL_NO_ERROR);
+  for (uint32_t n = 0; n < kW * kH; ++n) CHECK(got[n] == (((n * 0x10101u) & 0xFFFFFF) << 8 | n));
+
+  // A "draw" (a clear, then one pixel at x 9, y 2) and FLUSH: both buffers written back in tiles.
+  glClearColor(0x33 / 255.0f, 0x66 / 255.0f, 0x99 / 255.0f, 0xCC / 255.0f);
+  glClearDepthf(1.0f);
+  glClearStencil(0x5A);
+  glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+  glEnable(GL_SCISSOR_TEST);
+  glScissor(9, 2, 1, 1);
+  glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+  glClearDepthf(0.0f);
+  glClearStencil(0x01);
+  glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+  glDisable(GL_SCISSOR_TEST);
+  const uint32_t after = kDepth + kW * kH * 4, sentinel = 0xA5A5A5A5;
+  memcpy(vram + (after - pica::kVramPhysical), &sentinel, 4);
+  put(g, 0x111, 1);
+  CHECK(g.status().stop == pica::Stop::kNone);
+  for (uint32_t y = 0; y < kH; ++y)
+    for (uint32_t x = 0; x < kW; ++x) {
+      const bool one = x == 9 && y == 2;
+      CHECK(word(at(kColour, x, y)) == (one ? 0xFF0000FFu : 0x336699CCu));
+      CHECK(word(at(kDepth, x, y)) == (one ? 0x01000000u : 0x5AFFFFFFu));
+    }
+  CHECK(word(vram + (after - pica::kVramPhysical)) == sentinel);
+
+  // Nothing changed since that flush: a second FLUSH writes nothing.
+  fill();
+  put(g, 0x111, 1);
+  CHECK(word(at(kColour, 0, 0)) == 0x00FF5A80u && g.status().stop == pica::Stop::kNone);
+
+  // INVALIDATE drops what was not flushed; the next bind loads VRAM again.
+  CHECK(t.bind(g) == pica::kNumRegs);
+  glClear(GL_COLOR_BUFFER_BIT);
+  put(g, 0x110, 1);
+  put(g, 0x111, 1);
+  CHECK(word(at(kColour, 0, 0)) == 0x00FF5A80u);
+  CHECK(t.bind(g) == pica::kNumRegs);
+  glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, got);
+  CHECK(got[0] == 0x805AFF00u);
+
+  // With COLORBUFFER_WRITE and DEPTHBUFFER_WRITE off, a bind marks nothing changed.
+  put(g, 0x110, 1);
+  put(g, 0x113, 0);
+  put(g, 0x115, 0);
+  CHECK(t.bind(g) == pica::kNumRegs);
+  glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+  put(g, 0x111, 1);
+  CHECK(word(at(kColour, 0, 0)) == 0x00FF5A80u && word(at(kDepth, 0, 0)) == 0x00000000u);
+
+  // A changed buffer that the registers move away from before a flush stops, naming the register.
+  put(g, 0x113, 0xF);
+  CHECK(t.bind(g) == pica::kNumRegs);
+  put(g, 0x11D, (kColour + 0x2000) >> 3);
+  CHECK(t.bind(g) == 0x11D);
+  put(g, 0x111, 1);
+  CHECK(line_is(g.status(), "pica: STOP COLORBUFFER_LOC (0x11D) frame 0"));
+
+  // A value other than 1, or a mask other than 0xF, stops (A88, A123).
+  pica::Gpu v;
+  v.set_renderer(&t);
+  v.begin_frame(4);
+  put(v, 0x111, 0);
+  CHECK(line_is(v.status(), "pica: STOP FRAMEBUFFER_FLUSH (0x111) frame 4"));
+  pica::Gpu m;
+  m.set_renderer(&t);
+  put(m, 0x110, 1, 0x1);
+  CHECK(line_is(m.status(), "pica: STOP FRAMEBUFFER_INVALIDATE (0x110) frame 0"));
+  return pass("targets");
+}

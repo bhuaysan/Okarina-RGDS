@@ -498,13 +498,14 @@ esac
 
 # runtime/pica (ROADMAP D13, D16) on command lists we wrote by hand (tests/pica/pica_test.h):
 # each tests/pica/t_<name>.cpp is built as $BUILD/pica/t_<name>; it must exit 0 with the last
-# line "PASS <name>" and no FAIL. No program at all is a failure too.
+# line "PASS <name>" and no FAIL. No program at all is a failure too. tests/pica/g_<name>.cpp
+# (card 067-a) is the same with a headless GL context, on Mesa's software renderer.
 npica=0
-for src in tests/pica/t_*.cpp; do
+for src in tests/pica/t_*.cpp tests/pica/g_*.cpp; do
   [ -e "$src" ] || continue
-  tname=$(basename "$src" .cpp); short=${tname#t_}; npica=$((npica + 1))
+  tname=$(basename "$src" .cpp); short=${tname#?_}; npica=$((npica + 1))
   set +e
-  out=$("$BUILD/pica/$tname" 2>&1); prc=$?
+  out=$(LIBGL_ALWAYS_SOFTWARE=1 "$BUILD/pica/$tname" 2>&1); prc=$?
   set -e
   if [ "$prc" -eq 0 ] && [ "$(printf '%s\n' "$out" | tail -n 1)" = "PASS $short" ] &&
      ! printf '%s\n' "$out" | grep -q 'FAIL'; then

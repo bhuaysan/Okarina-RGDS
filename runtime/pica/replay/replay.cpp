@@ -4,7 +4,9 @@
 //   MEMORY  copied, where it stands in the recording, into its own image of VRAM or the linear
 //           heap, which start as zeros (the document's "The memory a replay starts from");
 //           anywhere else stops by name. No assumption about which event wrote it.
-//   LIST    fed to runtime/pica as one command list (pica::Gpu::submit_list), in order.
+//   LIST    fed to runtime/pica as one command list (pica::Gpu::submit_list), in order; its
+//           FRAMEBUFFER_FLUSH and _INVALIDATE act on the GL targets (targets.h), which hold the
+//           colour and depth buffers between VRAM and GL.
 //   GX      RequestDMA and FlushCacheRegions have done their work through the MEMORY records that
 //           follow them, ProcessCommandList through its LIST; each must be followed by those
 //           records, in order, before the next GX or FBINFO record (other MEMORY records may come
@@ -20,6 +22,7 @@
 
 #include "pica.h"
 #include "png.h"
+#include "targets.h"
 
 namespace {
 
@@ -235,6 +238,8 @@ int replay(const char* dir) {
   State s;
   s.vram = static_cast<uint8_t*>(calloc(kVramSize, 1));
   s.linear = static_cast<uint8_t*>(calloc(kLinearSize, 1));
+  targets::Targets targets(s.vram);
+  s.gpu.set_renderer(&targets);
   uint32_t frames = 0;
   bool stop = false, ok = false;
   if (data == nullptr || index == nullptr)

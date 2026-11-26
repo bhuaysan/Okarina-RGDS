@@ -10,7 +10,8 @@ computed here, apart from runtime/pica/replay: the memory line from our own imag
 linear heap after applying every MEMORY record in order, then the last line.
 
   end        4 frames that replay to "pica: END after 4 frames"
-  draw       the same, and frame 2's list draws (DRAWELEMENTS)
+  draw       the same, and frame 2's list flushes and invalidates the framebuffer, then draws
+             (DRAWELEMENTS)
   transfer   the same, and frame 1 sends a DisplayTransfer
   outside    the same, and frame 1 flushes memory outside VRAM and the linear heap
   bad-header, bad-offset, bad-type, cut, bad-list, missing
@@ -54,8 +55,8 @@ def frames(kind):
     list_a = words(0x00000001, 0x000F0080, *FIN)  # TEXUNIT_CONFIG = 1, then FINALIZE
     # VIEWPORT_WIDTH .. VIEWPORT_INVH (0x041-0x044) consecutively, then FINALIZE.
     list_b = words(0x11, 0x803F0041, 0x22, 0x33, 0x44, 0, *FIN)
-    if kind == 'draw':  # DRAWELEMENTS (0x22F) before the FINALIZE
-        list_b = words(0x11, 0x000F0041, 0x1, 0x000F022F, *FIN)
+    if kind == 'draw':  # FRAMEBUFFER_FLUSH, _INVALIDATE, DRAWELEMENTS (0x111, 0x110, 0x22F)
+        list_b = words(0x11, 0x000F0041, 0x1, 0x000F0111, 0x1, 0x000F0110, 0x1, 0x000F022F, *FIN)
     fb = words(*[0xFB000000 | i for i in range(32)])
     f0 = [ranged(MEMORY, L + 0x80, counter(0x21, 1)),               # FlushDataCache, odd size
           gx(0x01000100, L, V + 0x100, 0x40, 0, 0, 0, 1),            # RequestDMA
