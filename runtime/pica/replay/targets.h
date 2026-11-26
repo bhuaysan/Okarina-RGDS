@@ -60,12 +60,37 @@ class Targets final : public pica::Renderer {
   // The end of a replay: writes back everything a flush left. False when GL fails.
   bool finish();
 
+  // After sync(), bind(), flush(), invalidate() or finish() failed: what GL could not do (a
+  // name, e.g. "the depth/stencil read-back's shader does not compile"), or nullptr when the
+  // failure was not GL's (sync()'s write over draws not flushed). Cleared by each of them.
+  const char* gl_failure() const { return gl_failure_; }
+
+  // The depth/stencil read-back (round 079, targets.cpp) on `count` values in a texture of its
+  // own: depth first + i * step (mod 2^24), stencil 255 minus its low byte, uploaded, read back
+  // through the pass and compared. False with gl_failure() naming the first value that came back
+  // changed (or the GL failure). Needs a current GLES 3.1 context; holds no buffers. Chooses the
+  // pass's depth conversion first if none is chosen yet (targets.cpp), as the first depth
+  // read-back of a Targets does; tests/pica/g_targets runs it on all 2^24 depths on the host, and
+  // the app with --ei depthcheck 1 on the device. depth_conversion(): the one chosen, -1 none.
+  int depth_conversion() const { return depth_model_; }
+  bool depth_check(uint32_t first, uint32_t count, uint32_t step);
+
   // `watcher` (not owned, or nullptr) is told of every write back to VRAM, after it is done.
   void watch(Watcher* watcher) { watcher_ = watcher; }
 
  private:
   uint32_t moved(const pica::Framebuffer& fb) const;
   bool write_back();
+  bool read_depth_stencil(uint32_t texture, uint32_t w, uint32_t h, uint32_t* linear);
+  const char* gl_failure_ = nullptr;
+  bool depth_model();
+  bool check(uint32_t first, uint32_t count, uint32_t step);
+  int depth_model_ = -1;  // the pass's depth conversion (targets.cpp), -1 until chosen
+  char check_line_[448] = {};
+  // The depth/stencil read-back's pass (round 079): its two programs (depth, stencil), a vertex
+  // array with no attributes, and an RGBA8 texture on a framebuffer object of the buffers' size.
+  uint32_t pack_program_[2] = {}, pack_vao_ = 0, pack_texture_ = 0, pack_fbo_ = 0;
+  uint32_t pack_width_ = 0, pack_height_ = 0;
   uint8_t* vram_;
   pica::Framebuffer fb_ = {};
   // Of the colour buffer [0] and the depth and stencil buffer [1]: changed by a draw since the

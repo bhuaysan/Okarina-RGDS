@@ -1,14 +1,17 @@
 // The app (round 078-c, PLAN.md §4.5; Java as spikes S8, S11 and S13 built it, not Kotlin: the
-// APK is built without Gradle, docs/reviews/178). One activity on display 0 holds the top
-// screen's SurfaceView; a Presentation on the presentation display (display 2 on the RG DS,
-// docs/spikes/S13-display2-surface-touch.md) holds the bottom screen's. Once both surfaces exist
-// the native library (app/jni/app.cpp) takes them, starts the guest and renders its frames.
+// APK is built without Gradle, docs/reviews/178). One activity on display 0 and a Presentation on
+// the presentation display (display 2 on the RG DS, docs/spikes/S13-display2-surface-touch.md)
+// each hold a SurfaceView; TOP_ON_PRESENTATION says which of them shows the 3DS top screen. Once
+// both surfaces exist the native library (app/jni/app.cpp) takes them, starts the guest and
+// renders its frames.
 // Intent extras (am start ... --ei <name> <value>):
 //   frames   the guest's --frames (default 600)
 //   interval the EGL swap interval, 1 vsync, 0 uncapped (default 1)
 //   warmup   seconds before the measurement starts (default 0)
 //   measure  seconds measured, then the guest is asked to stop; 0 measures nothing (default 0)
 //   wait     the boundary's wait timeout in ms (default 100, S11's)
+//   depthcheck 1: before the guest starts, check the renderer's depth/stencil read-back on all
+//            2^24 depths on this GPU and log the result (round 079, ledger A167; default 0)
 // and (am start ... --es <name> <value>; round 079), each a plain file or directory name in the
 // app's private files directory, never a path (AGENTS.md section 6; app/push-game.sh puts the
 // files there):
@@ -37,12 +40,21 @@ import android.view.WindowManager;
 public final class Main extends Activity {
     private static final String TAG = "OOT3D";
 
+    // Which display shows which 3DS screen, the one place it is decided (round 079). On the RG DS
+    // display 0 is the LOWER panel and display 2 the UPPER one: the owner saw round 079's app (top
+    // screen on display 0) show the 3DS top screen on the lower panel (2026-11-26, ledger A168,
+    // A103 invalidated). So the 3DS top screen goes to the presentation display (2) and the bottom
+    // screen, the one with touch on a 3DS, to the activity's display (0).
+    private static final boolean TOP_ON_PRESENTATION = true;
+
     static {
         System.loadLibrary("oot3d");
     }
 
-    private static native void start(Surface top, Surface bottom, String files, String libs,
+    private static native void start(Surface top, Surface bottom, int topDisplay,
+                                     int bottomDisplay, String files, String libs,
                                      int frames, int interval, int warmup, int measure, int wait,
+                                     int depthcheck,
                                      String image, String romfs, String save);
 
     private static String text(Intent i, String name, String otherwise) {
@@ -50,7 +62,8 @@ public final class Main extends Activity {
         return v != null ? v : otherwise;
     }
 
-    private final Surface[] surface = new Surface[2];
+    private final Surface[] surface = new Surface[2];  // [0] the 3DS top screen, [1] the bottom
+    private final int[] displayId = new int[2];
     private Presentation presentation;
     private boolean started;
 
@@ -78,10 +91,11 @@ public final class Main extends Activity {
         if (started || surface[0] == null || surface[1] == null) return;
         started = true;
         Intent i = getIntent();
-        start(surface[0], surface[1], getFilesDir().getPath(),
+        start(surface[0], surface[1], displayId[0], displayId[1], getFilesDir().getPath(),
               getApplicationInfo().nativeLibraryDir, i.getIntExtra("frames", 600),
               i.getIntExtra("interval", 1), i.getIntExtra("warmup", 0),
-              i.getIntExtra("measure", 0), i.getIntExtra("wait", 100), text(i, "image", ""),
+              i.getIntExtra("measure", 0), i.getIntExtra("wait", 100),
+              i.getIntExtra("depthcheck", 0), text(i, "image", ""),
               text(i, "romfs", ""), text(i, "save", "save"));
     }
 
@@ -95,25 +109,30 @@ public final class Main extends Activity {
     }
 
     @Override
+    @SuppressWarnings("deprecation")
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         fullscreen(getWindow());
-        SurfaceView top = new SurfaceView(this);
-        top.getHolder().addCallback(new Holder(0));
-        setContentView(top);
+        final int onActivity = TOP_ON_PRESENTATION ? 1 : 0, onPresentation = 1 - onActivity;
+        SurfaceView own = new SurfaceView(this);
+        own.getHolder().addCallback(new Holder(onActivity));
+        setContentView(own);
+        displayId[onActivity] = getWindowManager().getDefaultDisplay().getDisplayId();  // API 26
         DisplayManager dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
         Display[] ds = dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION);
         if (ds.length == 0) {
-            Log.i(TAG, "FAIL no presentation display: the bottom screen has nowhere to go");
+            Log.i(TAG, "FAIL no presentation display: one screen has nowhere to go");
             return;
         }
         presentation = new Presentation(this, ds[0]);
-        SurfaceView bottom = new SurfaceView(presentation.getContext());
-        bottom.getHolder().addCallback(new Holder(1));
-        presentation.setContentView(bottom);
+        SurfaceView other = new SurfaceView(presentation.getContext());
+        other.getHolder().addCallback(new Holder(onPresentation));
+        presentation.setContentView(other);
         presentation.show();
-        Log.i(TAG, "presentation on display " + ds[0].getDisplayId());
+        displayId[onPresentation] = ds[0].getDisplayId();
+        Log.i(TAG, "presentation on display " + ds[0].getDisplayId() + "; top screen on display "
+                   + displayId[0] + ", bottom screen on display " + displayId[1]);
     }
 
     @Override

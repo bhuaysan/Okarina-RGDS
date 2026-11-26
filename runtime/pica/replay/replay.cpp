@@ -223,8 +223,13 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
       if (from == nullptr || to == nullptr || (from < to + out_bytes && to < from + in_bytes))
         return bad("pica: STOP GX DisplayTransfer 0x%08X+0x%X to 0x%08X+0x%X frame %u", w[1],
                    in_bytes, w[2], out_bytes, k);
-      if (!sync(s, w[1], in_bytes, false) || !sync(s, w[2], out_bytes, true))
+      if (!sync(s, w[1], in_bytes, false) || !sync(s, w[2], out_bytes, true)) {
+        if (s.targets->gl_failure() != nullptr) {  // ours, not the game's: a FAIL (review 179)
+          *stop = false;
+          return bad("GL: frame %u GX DisplayTransfer: %s", k, s.targets->gl_failure());
+        }
         return bad("pica: STOP GX DisplayTransfer into render targets not flushed frame %u", k);
+      }
       pica::display_transfer(t, from, to);
       s.pipeline->written(physical(w[2]), out_bytes);
       s.expected[s.expect_end++] = {kFbInfo, 0, 0};
@@ -264,7 +269,9 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
                size, k);
   }
   if (!sync(s, addr, size, true)) {
-    *stop = true;
+    *stop = s.targets->gl_failure() == nullptr;
+    if (!*stop)
+      return bad("GL: frame %u MEMORY 0x%08X+0x%X: %s", k, addr, size, s.targets->gl_failure());
     return bad("pica: STOP MEMORY 0x%08X+0x%X into render targets not flushed frame %u", addr,
                size, k);
   }
@@ -407,7 +414,8 @@ int replay(const char* dir, const Shot* shot) {
   // The end of the replay is the last reader of VRAM: what a flush left is written now (A126).
   if ((ok || stop) && !targets.finish()) {
     ok = stop = false;
-    bad("GL: the render targets could not be written back to VRAM");
+    bad("GL: the render targets could not be written back to VRAM: %s",
+        targets.gl_failure() != nullptr ? targets.gl_failure() : "?");
   }
   int code = 2;
   if (ok || stop) {

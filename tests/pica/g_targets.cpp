@@ -256,6 +256,63 @@ int main() {
     CHECK(word(at(kColour, 0, 0)) == 0xDEADBEEFu && h.status().stop == pica::Stop::kNone);
   }
 
+  // Round 079: the depth/stencil read-back's shader pass gives every loaded value back exactly.
+  // The pattern's 256 depths n * 0x10101 (0 to 0xFFFFFF) and stencils n are loaded, flushed
+  // unchanged and written back: VRAM holds the same words, depth and colour; the GL state the
+  // pass uses (program, vertex array, viewport, colour mask, scissor test) is as it was.
+  {
+    pica::Gpu h;
+    targets::Targets u(vram);
+    h.set_renderer(&u);
+    setup(h);
+    fill();
+    static uint8_t before[kBytes];
+    memcpy(before, at(kDepth, 0, 0), kBytes);
+    CHECK(u.bind(h) == pica::kNumRegs);
+    put(h, 0x111, 1);
+    glViewport(1, 2, 3, 4);
+    glColorMask(GL_TRUE, GL_FALSE, GL_TRUE, GL_FALSE);
+    glEnable(GL_SCISSOR_TEST);
+    GLuint vao = 0;
+    glGenVertexArrays(1, &vao);
+    glBindVertexArray(vao);
+    CHECK(u.sync(kDepth, 4, false));
+    CHECK(u.gl_failure() == nullptr);
+    for (uint32_t n = 0; n < kW * kH; ++n) {
+      if (memcmp(before + 4 * n, at(kDepth, 0, 0) + 4 * n, 4) != 0)
+        printf("depth word %u: 0x%08X came back as 0x%08X\n", n, word(before + 4 * n),
+               word(at(kDepth, 0, 0) + 4 * n));
+      CHECK(memcmp(before + 4 * n, at(kDepth, 0, 0) + 4 * n, 4) == 0);
+    }
+    GLint vp[4], bound = 0;
+    GLboolean mask[4];
+    glGetIntegerv(GL_VIEWPORT, vp);
+    glGetBooleanv(GL_COLOR_WRITEMASK, mask);
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &bound);
+    CHECK(vp[0] == 1 && vp[1] == 2 && vp[2] == 3 && vp[3] == 4);
+    CHECK(mask[0] && !mask[1] && mask[2] && !mask[3] && glIsEnabled(GL_SCISSOR_TEST));
+    CHECK(GLuint(bound) == vao);
+    glDisable(GL_SCISSOR_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glBindVertexArray(0);
+    glDeleteVertexArrays(1, &vao);
+    CHECK(glGetError() == GL_NO_ERROR);
+    // Every one of the 2^24 depths (each with a stencil byte), in 16 textures of 1024x1024. One
+    // value cannot come back: llvmpipe's sampler gives n x fl(1 / (2^24 - 1)), which is 1.0 for
+    // both 0xFFFFFE and 0xFFFFFF (the only two depths it does not tell apart, review 179), so
+    // 0xFFFFFE is read as 0xFFFFFF. That one difference is pinned here (ledger A167).
+    for (uint32_t part = 0; part < 16; ++part) {
+      const bool exact = u.depth_check(part << 20, 1u << 20, 1);
+      if (!exact) printf("%s\n", u.gl_failure());
+      if (part < 15) CHECK(exact);
+      else
+        CHECK(!exact && strcmp(u.gl_failure(),
+                               "the depth/stencil read-back is not exact on this GPU: 1 of 1048576 "
+                               "values came back changed, the first depth 0xFFFFFE stencil 0x01 "
+                               "as 0xFFFFFF 0x01") == 0);
+    }
+  }
+
   // A value other than 1, or a mask other than 0xF, stops (A88, A123).
   pica::Gpu v;
   v.set_renderer(&t);

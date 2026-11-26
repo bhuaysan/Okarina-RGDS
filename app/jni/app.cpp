@@ -1,6 +1,7 @@
 // The app's native library (round 078-c, PLAN.md §4.5, ROADMAP D17): one render thread that owns
-// the one EGL context, with a window surface on display 0 (the top screen) and one on display 2
-// (the bottom screen, a Presentation; docs/spikes/S13-display2-surface-touch.md). It creates the
+// the one EGL context, with a window surface for the 3DS top screen and one for the bottom screen,
+// on the displays Main.java chooses (TOP_ON_PRESENTATION; since round 079 the top screen on
+// display 2, the RG DS's upper panel, and the bottom on display 0). It creates the
 // boundary file (runtime/shared/boundary.h) in the app's private storage, starts the 32-bit
 // guest from the native-library directory (docs/spikes/S8-app-launch.md), and for each frame the
 // guest publishes: replays it through runtime/pica (replay.h, Session, in this context), frees
@@ -35,6 +36,7 @@
 
 #include "../../runtime/shared/boundary.h"
 #include "replay.h"
+#include "targets.h"
 
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "OOT3D", __VA_ARGS__)
 
@@ -45,7 +47,8 @@ namespace {
 struct Options {
   char files[1024];
   char libs[1024];
-  int frames, interval, warmup_s, measure_s, wait_ms;
+  int frames, interval, warmup_s, measure_s, wait_ms, depthcheck;
+  int display[2];  // the Android display id each screen is on (top, bottom), for the log
   char image[256], romfs[256], save[256];  // names in `files` (Main.java); image "" = synthetic
 };
 
@@ -138,7 +141,8 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, const uint8_t* i
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     eglSwapInterval(display, g_opt.interval);
     // Surface y counts from the bottom; the log gives the top-left corner as screencap sees it.
-    LOG("present display %d surface %dx%d image %ux240 at x=%d y=%d size %dx%d", index == 0 ? 0 : 2,
+    LOG("present %s screen on display %d surface %dx%d image %ux240 at x=%d y=%d size %dx%d",
+        index == 0 ? "top" : "bottom", g_opt.display[index],
         s.width, s.height, width, s.x, s.height - s.y - s.h, s.w, s.h);
   }
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -191,6 +195,19 @@ void* run(void*) {
     return nullptr;
   }
   LOG("GL_RENDERER %s GL_VERSION %s", glGetString(GL_RENDERER), glGetString(GL_VERSION));
+  if (g_opt.depthcheck != 0) {
+    // The read-back of runtime/pica's depth/stencil buffers on this GPU (targets.h): all 2^24
+    // depths, 16 textures of 1024x1024; logs the conversion chosen and every part that differs.
+    targets::Targets probe(nullptr);
+    uint32_t parts_exact = 0;
+    const uint64_t t0 = now_ns();
+    for (uint32_t part = 0; part < 16; ++part) {
+      if (probe.depth_check(part << 20, 1u << 20, 1)) ++parts_exact;
+      else LOG("DEPTHCHECK part %u: %s", part, probe.gl_failure());
+    }
+    LOG("DEPTHCHECK conversion %d: %u of 16 parts exact (%.0f ms)", probe.depth_conversion(),
+        parts_exact, double(now_ns() - t0) / 1e6);
+  }
   const GLuint program = glCreateProgram();
   glAttachShader(program, compile(GL_VERTEX_SHADER, kVertex));
   glAttachShader(program, compile(GL_FRAGMENT_SHADER, kFragment));
@@ -303,7 +320,7 @@ void* run(void*) {
     for (int i = 0; i < 2; ++i) {
       screen_shown(img[i], rows[i], shown[i]);
       if (!present(display, context, screen[i], shown[i], rows[i], program, vao, i)) {
-        LOG("FAIL present display %d: EGL error 0x%x", i, eglGetError());
+        LOG("FAIL present display %d: EGL error 0x%x", g_opt.display[i], eglGetError());
         ok = false;
       }
     }
@@ -357,8 +374,10 @@ void* run(void*) {
 }  // namespace
 
 extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_start(
-    JNIEnv* env, jclass, jobject top, jobject bottom, jstring files, jstring libs, jint frames,
-    jint interval, jint warmup_s, jint measure_s, jint wait_ms, jstring image, jstring romfs,
+    JNIEnv* env, jclass, jobject top, jobject bottom, jint top_display, jint bottom_display,
+    jstring files, jstring libs, jint frames,
+    jint interval, jint warmup_s, jint measure_s, jint wait_ms, jint depthcheck, jstring image,
+    jstring romfs,
     jstring save) {
   g_window[0] = ANativeWindow_fromSurface(env, top);
   g_window[1] = ANativeWindow_fromSurface(env, bottom);
@@ -377,6 +396,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_start(
     env->ReleaseStringUTFChars(from[i], s);
   }
   g_opt.frames = frames, g_opt.interval = interval, g_opt.warmup_s = warmup_s;
-  g_opt.measure_s = measure_s, g_opt.wait_ms = wait_ms;
+  g_opt.measure_s = measure_s, g_opt.wait_ms = wait_ms, g_opt.depthcheck = depthcheck;
+  g_opt.display[0] = top_display, g_opt.display[1] = bottom_display;
   pthread_create(&g_thread, nullptr, run, nullptr);
 }
