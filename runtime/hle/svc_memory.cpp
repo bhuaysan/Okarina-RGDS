@@ -61,7 +61,7 @@ void svc_control_memory(GuestCpu* cpu) {
     if (reinterpret_cast<uint32_t>(mapped) != addr) {
       hle_stop("ControlMemory mmap failed");
     }
-    guest_range_add(addr, size);
+    guest_range_add(addr, size, perm == 3);
     guest_commit_add(int32_t(size));
     cpu->r[0] = kResultSuccess;
     cpu->r[1] = addr;
@@ -117,7 +117,7 @@ void svc_map_memory_block(GuestCpu* cpu) {
   void* mapped = mmap(reinterpret_cast<void*>(addr), size, prot,
                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
   if (reinterpret_cast<uint32_t>(mapped) != addr) hle_stop("MapMemoryBlock mmap failed");
-  guest_range_add(addr, size);
+  guest_range_add(addr, size, block->c == 3);
   block->b = addr;
   cpu->r[0] = kResultSuccess;
 }
