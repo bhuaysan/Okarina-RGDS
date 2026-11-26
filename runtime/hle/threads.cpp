@@ -21,7 +21,8 @@
 
 namespace {
 
-constexpr uint32_t kMaxThreads = kPage / kTlsSize;   // one page of thread-local blocks: 8
+// kMaxThreads (guest.h): one thread-local block per slot; g_vblank_woken has one bit per slot.
+static_assert(kMaxThreads <= 32, "g_vblank_woken holds one bit per thread slot");
 constexpr uint32_t kMainPriority = 0x30;             // Multi-threading: "seems to be 0x30"
 constexpr uint32_t kSignalStack = 64 * 1024;         // as trap.cpp's for the main thread
 // CreateThread with a priority above 0x3F (docs/reference/Multi-threading - 3dbrew.html).
@@ -426,6 +427,10 @@ void svc_create_thread(GuestCpu* cpu) {
   if (!guest_range_ok(entry, 4) || stack_top < 8 || !guest_range_ok(stack_top - 8, 8))
     hle_stop("CreateThread entry 0x%08x stack 0x%08x outside guest memory", unsigned(entry),
              unsigned(stack_top));
+  // guest_enter stores the entry at stack_top - 4 before the first guest instruction: a stack
+  // top in read-only memory would fault there (review 044; card 071).
+  if (!guest_range_writable(stack_top - 8, 8))
+    hle_stop("CreateThread stack top 0x%08x: read-only memory", unsigned(stack_top));
   // Join the host threads that have exited since the last call, then free their signal
   // stacks: only now is no host thread left that could still be running on one.
   pthread_mutex_lock(&g_lock);
@@ -475,6 +480,9 @@ void svc_exit_thread(GuestCpu*) {
   // its owner (KObject::p) naming this thread's object, which object_release() below may free.
   if (me->mutexes != 0) hle_stop("ExitThread while holding %u mutex(es)", unsigned(me->mutexes));
   g_threads[me->slot] = nullptr;
+  // The slot may be reused by a thread created later, which the VBlank did not wake (review 096
+  // N1): the exited thread leaves the set of woken ones.
+  g_vblank_woken &= ~(1u << me->slot);
   me->object->b = 1;
   me->object->p = nullptr;   // KObject::p of a thread is null once it has exited
   wake_waiters(me->object);

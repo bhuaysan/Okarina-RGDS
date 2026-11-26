@@ -50,6 +50,8 @@ void cfg_request(uint32_t* cmd) {
                  unsigned(size), unsigned(desc));
       if (!guest_range_ok(addr, size))   // the whole buffer, not only its first byte
         hle_stop("GetConfigInfoBlk2 buffer 0x%08x", unsigned(addr));
+      if (!guest_range_writable(addr, size))   // card 071: the copy below would fault
+        hle_stop("GetConfigInfoBlk2 buffer 0x%08x: read-only memory", unsigned(addr));
       memcpy(reinterpret_cast<void*>(addr), block->data, size);
       cmd[0] = ipc_header(0x1, 1, 0);
       cmd[1] = 0;               // result

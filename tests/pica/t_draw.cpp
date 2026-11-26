@@ -199,6 +199,7 @@ int main() {
   CHECK(draw_stops(0x204, 0x4, "pica: STOP ATTRIBBUFFER0_CONFIG1 (0x204) frame 2"));
   CHECK(draw_stops(0x20A, 0x01, "pica: STOP ATTRIBBUFFER2_CONFIG1 (0x20A) frame 2"));
   CHECK(draw_stops(0x202, 0x30000000, "pica: STOP ATTRIBBUFFERS_FORMAT_HIGH (0x202) frame 2"));
+  CHECK(draw_stops(0x202, 0xC0080000, "pica: STOP ATTRIBBUFFERS_FORMAT_HIGH (0x202) frame 2"));
   CHECK(draw_stops(0x2BB, 0x2100, "pica: STOP VSH_ATTRIBUTES_PERMUTATION_LOW (0x2BB) frame 2"));
   CHECK(draw_stops(0x040, 1, "pica: STOP FACECULLING_CONFIG (0x040) frame 2"));
   CHECK(draw_stops(0x041, 0x41F000, "pica: STOP VIEWPORT_WIDTH (0x041) frame 2"));
