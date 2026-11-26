@@ -149,9 +149,14 @@ constexpr uint32_t byte_mask(uint32_t mask) {
 //   0x2C0 FLOATUNIFORM_INDEX: bits 0-7 the uniform (0-95 = c0-c95), bit 31 the mode (0 =
 //         float1.7.16, 1 = float1.8.23). 0x2C1-0x2C8 DATA: "after each time a 4-component
 //         uniform register is successfully set, the target register index is incremented";
-//         float24 is three words "ZZWWWWWW", "YYYYZZZZ", "XXXXXXYY", float32 four, "each the
-//         float32 value of the uniform register's 4 components, in the reverse order": W, Z, Y,
-//         X (ledger A118).
+//         float32 is four words, "each the float32 value of the uniform register's 4
+//         components, in the reverse order": W, Z, Y, X. float24 is three words laid out as
+//         GPUREG_FIXEDATTRIB_DATAi's: the first W in bits 8-31 and Z's bits 16-23 in 0-7, the
+//         second Z's bits 0-15 in 16-31 and Y's bits 8-23 in 0-15, the third Y's bits 0-7 in
+//         24-31 and X in 0-23. 3dbrew's "ZZWWWWWW", "YYYYZZZZ", "XXXXXXYY" is that word's bytes
+//         in memory order; gbatek: "uh, reverse of GPUREG_FIXEDATTRIB_DATA ??". The game's own
+//         values decide both orders (ledger A131, which settles A118's order and A128's uniform
+//         layout).
 //   0x2CB CODETRANSFER_INDEX, 0x2D5 OPDESCS_INDEX: bits 0-11 the offset. 0x2CC-0x2D3, 0x2D6-0x2DD
 //         DATA: "writes the provided value ... at the offset ... The offset in question is
 //         incremented after each write".
@@ -177,8 +182,8 @@ bool vsh_transfer(Gpu& g, uint32_t id, uint32_t param, uint32_t mask) {
     if (g.float32_) {
       f = {p[3], p[2], p[1], p[0], true};
     } else {
-      f = {p[2] >> 8, (p[1] >> 16) | (p[2] & 0xFF) << 16, (p[0] >> 24) | (p[1] & 0xFFFF) << 8,
-           p[0] & 0xFFFFFF, false};
+      f = {p[2] & 0xFFFFFF, (p[1] & 0xFFFF) << 8 | p[2] >> 24, (p[0] & 0xFF) << 16 | p[1] >> 16,
+           p[0] >> 8, false};
     }
     g.pending_n_ = 0;
     return true;

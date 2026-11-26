@@ -41,11 +41,24 @@ int main() {
   const pica::FloatUniform& c5 = g.vsh().f[5];
   CHECK(c5.x == 0x3F800000 && c5.y == 0x40000000 && c5.z == 0x40400000 && c5.w == 0x40800000);
   CHECK(c5.f32 && g.vsh().f[6].x == 0xA1 && g.vsh().f[6].w == 0xA4 && g.vsh().f[6].f32);
-  // float24 (bit 31 clear): three words "ZZWWWWWW", "YYYYZZZZ", "XXXXXXYY" per uniform.
-  const uint32_t f24[] = {7, hdr(0x2C0, 0xF, 3, true), 0xC3D1D2D3, 0xB2B3C1C2, 0xA1A2A3B1, 0};
+  // float24 (bit 31 clear): three words laid out as FIXEDATTRIB_DATA's (ledger A131): W << 8 |
+  // Z's top byte, Z's low 16 bits << 16 | Y's top 16, Y's low byte << 24 | X.
+  const uint32_t f24[] = {7, hdr(0x2C0, 0xF, 3, true), 0xD1D2D3C1, 0xC2C3B1B2, 0xB3A1A2A3, 0};
   CHECK(g.submit(f24, sizeof f24 / 4).stop == pica::Stop::kNone);
   const pica::FloatUniform& c7 = g.vsh().f[7];
   CHECK(c7.x == 0xA1A2A3 && c7.y == 0xB1B2B3 && c7.z == 0xC1C2C3 && c7.w == 0xD1D2D3 && !c7.f32);
+  // The values the game's uniforms hold (A131): (0, 1, 2, 3) as float24 words, and the same
+  // decode as FIXEDATTRIB_DATA's for one set of words.
+  const uint32_t nums[] = {9, hdr(0x2C0, 0xF, 3, true), 0x40800040, 0x00003F00, 0x00000000, 0,
+                           3, hdr(0x232, 0xF, 0, false), 0x40800040, hdr(0x233, 0xF, 2, true),
+                           0x00003F00, 0x00000000};
+  CHECK(g.submit(nums, sizeof nums / 4).stop == pica::Stop::kNone);
+  const pica::FloatUniform& c9 = g.vsh().f[9];
+  CHECK(pica::f24(c9.x) == 0.0f && pica::f24(c9.y) == 1.0f && pica::f24(c9.z) == 2.0f);
+  CHECK(pica::f24(c9.w) == 3.0f && !c9.f32);
+  uint32_t fixed[4];
+  CHECK(g.fixed_attribute(3, fixed) && fixed[0] == c9.x && fixed[1] == c9.y && fixed[2] == c9.z &&
+        fixed[3] == c9.w);
   CHECK(g.vsh().f[8].x == 0 && !g.vsh().f[8].f32);
   // An incomplete uniform is not set: two of three words leave c8 as it was.
   const uint32_t part[] = {8, hdr(0x2C0, 0xF, 2, true), 0x11, 0x22};

@@ -53,7 +53,8 @@ const char* format_stop(const Status& s, char* buf, size_t size);
 constexpr uint32_t kShaderCodeWords = 512, kShaderOpdescs = 128, kFloatUniforms = 96;
 
 // One float uniform as written: each component's bits, float1.8.23 when `f32`, else
-// float1.7.16 in bits 0-23 ("Transfer mode (0 = float1.7.16, 1 = float1.8.23)", 3dbrew).
+// float1.7.16 in bits 0-23 ("Transfer mode (0 = float1.7.16, 1 = float1.8.23)", 3dbrew); the
+// word order of both modes is vsh_transfer's (pica.cpp, ledger A131).
 struct FloatUniform {
   uint32_t x, y, z, w;
   bool f32;
@@ -99,9 +100,14 @@ constexpr uint32_t tiled_index(uint32_t x, uint32_t y, uint32_t width) {
                                                  (y & 2) << 2 | (x & 4) << 2 | (y & 4) << 3);
 }
 
-// A float1.7.16 value in bits 0-23 ("float24": sign bit 23, exponent bits 16-22 biased by 63,
-// mantissa bits 0-15; 3DS GPU - gbatek.html, "Float24") as a float. Exponent 0 is a zero of that
-// sign, mantissa dropped; exponent 0x7F an infinity or NaN (ledger A128).
+// A float1.7.16 value in bits 0-23 ("float24": sign bit 23, exponent bits 16-22, mantissa bits
+// 0-15) as a float. The exponent is biased by 63, which no page states as a number but the saved
+// 3DS GPU - gbatek.html shows twice: "(float32)*2-40000000h ;convert float1.8.23 to float1.7.24"
+// takes 64 from the exponent of a float32 (IEEE single precision, bias 127), and
+// "[GPUREG_VIEWPORT_V_SCALE]=0045E000h ;240/2 ;.float24 120.0" is exponent 0x45 = 63 + 6 with
+// mantissa 0xE000: 1.875 x 2^6 (GPU_Shader Instruction Set - 3dbrew.html: "1.0 can be
+// multiplied 63 times by 0.5 until the result compares equal zero"). Exponent 0 is a zero of
+// that sign, mantissa dropped; exponent 0x7F an infinity or NaN (ledger A128).
 float f24(uint32_t v);
 
 // A draw as the vertex registers describe it (card 068-b; GPU_Internal Registers - 3dbrew.html,
