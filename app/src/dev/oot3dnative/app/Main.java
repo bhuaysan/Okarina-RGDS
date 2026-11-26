@@ -9,6 +9,14 @@
 //   warmup   seconds before the measurement starts (default 0)
 //   measure  seconds measured, then the guest is asked to stop; 0 measures nothing (default 0)
 //   wait     the boundary's wait timeout in ms (default 100, S11's)
+// and (am start ... --es <name> <value>; round 079), each a plain file or directory name in the
+// app's private files directory, never a path (AGENTS.md section 6; app/push-game.sh puts the
+// files there):
+//   image    the program the guest runs, e.g. code.elf (default: the synthetic program
+//            f_boundary_draw from the native-library directory, round 078's run)
+//   romfs    the guest's --romfs, <name>:<offset>:<size>, e.g. oot3d.cci:0x2fd800:0x1c00c3f0
+//            (default: none)
+//   save     the guest's --save-dir (default save); a new name gives a run without save files
 package dev.oot3dnative.app;
 
 import android.app.Activity;
@@ -34,7 +42,13 @@ public final class Main extends Activity {
     }
 
     private static native void start(Surface top, Surface bottom, String files, String libs,
-                                     int frames, int interval, int warmup, int measure, int wait);
+                                     int frames, int interval, int warmup, int measure, int wait,
+                                     String image, String romfs, String save);
+
+    private static String text(Intent i, String name, String otherwise) {
+        final String v = i.getStringExtra(name);
+        return v != null ? v : otherwise;
+    }
 
     private final Surface[] surface = new Surface[2];
     private Presentation presentation;
@@ -67,7 +81,8 @@ public final class Main extends Activity {
         start(surface[0], surface[1], getFilesDir().getPath(),
               getApplicationInfo().nativeLibraryDir, i.getIntExtra("frames", 600),
               i.getIntExtra("interval", 1), i.getIntExtra("warmup", 0),
-              i.getIntExtra("measure", 0), i.getIntExtra("wait", 100));
+              i.getIntExtra("measure", 0), i.getIntExtra("wait", 100), text(i, "image", ""),
+              text(i, "romfs", ""), text(i, "save", "save"));
     }
 
     @SuppressWarnings("deprecation")

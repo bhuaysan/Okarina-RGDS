@@ -4,9 +4,11 @@
 // boundary file (runtime/shared/boundary.h) in the app's private storage, starts the 32-bit
 // guest from the native-library directory (docs/spikes/S8-app-launch.md), and for each frame the
 // guest publishes: replays it through runtime/pica (replay.h, Session, in this context), frees
-// its slot, and shows the two screens' images as the library hands them over today (240-pixel
-// rows, row 0 at the top; card 077 settles the screens' orientation), each centred at its own
-// size, or scaled down to fit. Everything it reports goes to logcat, tag "OOT3D".
+// its slot, and shows the two screens' images turned by the library's screen_shown() - the same
+// images pica-replay writes as PNGs since card 077 (400x240 top, 320x240 bottom, ledger A164) -
+// each centred at its own size, or scaled down to fit. The guest runs the synthetic program of
+// round 078 or, named by the intent's extras (Main.java), a program and a container from the
+// app's private files directory (round 079). Everything it reports goes to logcat, tag "OOT3D".
 //
 // Measurement (docs/perf.md): every presented frame's time (CLOCK_MONOTONIC, after both swaps)
 // is kept from warmup seconds after the first frame for measure seconds; then the frame
@@ -44,6 +46,7 @@ struct Options {
   char files[1024];
   char libs[1024];
   int frames, interval, warmup_s, measure_s, wait_ms;
+  char image[256], romfs[256], save[256];  // names in `files` (Main.java); image "" = synthetic
 };
 
 ANativeWindow* g_window[2];
@@ -69,7 +72,14 @@ long rss_kb(pid_t pid) {
   return kb;
 }
 
-// The blit: one quad covering the viewport, sampling an RGB texture whose bytes are B, G, R.
+// A name the extras give must name a file in the app's own files directory (AGENTS.md section 6):
+// not empty, no '/', not "." or "..".
+bool plain_name(const char* s, size_t n) {
+  return n > 0 && memchr(s, '/', n) == nullptr && !(n == 1 && s[0] == '.') &&
+         !(n == 2 && s[0] == '.' && s[1] == '.');
+}
+
+// The blit: one quad covering the viewport, sampling the RGBA texture of screen_shown()'s image.
 const char* const kVertex =
     "#version 300 es\n"
     "out vec2 uv;\n"
@@ -84,7 +94,7 @@ const char* const kFragment =
     "uniform sampler2D image;\n"
     "in vec2 uv;\n"
     "out vec4 colour;\n"
-    "void main() { colour = vec4(texture(image, uv).bgr, 1.0); }\n";
+    "void main() { colour = vec4(texture(image, uv).rgb, 1.0); }\n";
 
 GLuint compile(GLenum kind, const char* text) {
   const GLuint s = glCreateShader(kind);
@@ -104,31 +114,32 @@ struct Screen {
   bool placed = false;
 };
 
-// Shows screen i's image on its surface and swaps.
+// Shows screen i's image (screen_shown(): `width` x 240 pixels R, G, B, A, rows top first) on
+// its surface and swaps.
 bool present(EGLDisplay display, EGLContext context, Screen& s, const uint8_t* image,
-             uint32_t rows, GLuint program, GLuint vao, int index) {
+             uint32_t width, GLuint program, GLuint vao, int index) {
   if (!eglMakeCurrent(display, s.surface, s.surface, context)) return false;
   if (!s.placed) {
     eglQuerySurface(display, s.surface, EGL_WIDTH, &s.width);
     eglQuerySurface(display, s.surface, EGL_HEIGHT, &s.height);
     // Its own size when it fits, else scaled down keeping its shape.
     float scale = 1.0f;
-    if (240 > s.width || int(rows) > s.height)
-      scale = fminf(float(s.width) / 240.0f, float(s.height) / float(rows));
-    s.w = int(240 * scale), s.h = int(float(rows) * scale);
+    if (int(width) > s.width || 240 > s.height)
+      scale = fminf(float(s.width) / float(width), float(s.height) / 240.0f);
+    s.w = int(float(width) * scale), s.h = int(240 * scale);
     s.x = (s.width - s.w) / 2, s.y = (s.height - s.h) / 2;
     s.placed = true;
     glGenTextures(1, &s.texture);
     glBindTexture(GL_TEXTURE_2D, s.texture);
-    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGB8, 240, GLsizei(rows));
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, GLsizei(width), 240);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     eglSwapInterval(display, g_opt.interval);
     // Surface y counts from the bottom; the log gives the top-left corner as screencap sees it.
-    LOG("present display %d surface %dx%d image 240x%u at x=%d y=%d size %dx%d", index == 0 ? 0 : 2,
-        s.width, s.height, rows, s.x, s.height - s.y - s.h, s.w, s.h);
+    LOG("present display %d surface %dx%d image %ux240 at x=%d y=%d size %dx%d", index == 0 ? 0 : 2,
+        s.width, s.height, width, s.x, s.height - s.y - s.h, s.w, s.h);
   }
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
   glDisable(GL_DEPTH_TEST);
@@ -142,8 +153,8 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, const uint8_t* i
   glClear(GL_COLOR_BUFFER_BIT);
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, s.texture);
-  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);  // 720-byte rows
-  glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 240, GLsizei(rows), GL_RGB, GL_UNSIGNED_BYTE, image);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+  glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLsizei(width), 240, GL_RGBA, GL_UNSIGNED_BYTE, image);
   glViewport(s.x, s.y, s.w, s.h);
   glUseProgram(program);
   glBindVertexArray(vao);
@@ -190,12 +201,24 @@ void* run(void*) {
   glGenVertexArrays(1, &vao);
 
   // --- the boundary and the guest ----------------------------------------------------------
-  char path[1200], guest[1200], image[1200], frames[32], save[1200], log[1200];
+  char path[1200], guest[1200], image[1300], frames[32], save[1300], log[1200], romfs[1300];
+  // The names the extras give (Main.java): files of the app's private storage only. The romfs
+  // name is what comes before its first ':'; the guest checks <offset>:<size> itself.
+  const char* colon = strchr(g_opt.romfs, ':');
+  if ((g_opt.image[0] != '\0' && !plain_name(g_opt.image, strlen(g_opt.image))) ||
+      (g_opt.romfs[0] != '\0' && (colon == nullptr || !plain_name(g_opt.romfs, size_t(colon - g_opt.romfs)))) ||
+      !plain_name(g_opt.save, strlen(g_opt.save))) {
+    LOG("FAIL image \"%s\", romfs \"%s\", save \"%s\": each must name a file in %s", g_opt.image,
+        g_opt.romfs, g_opt.save, g_opt.files);
+    return nullptr;
+  }
   snprintf(path, sizeof path, "%s/boundary.bin", g_opt.files);
   snprintf(guest, sizeof guest, "%s/libguest.so", g_opt.libs);
-  snprintf(image, sizeof image, "%s/libf_boundary_draw.so", g_opt.libs);
+  if (g_opt.image[0] == '\0') snprintf(image, sizeof image, "%s/libf_boundary_draw.so", g_opt.libs);
+  else snprintf(image, sizeof image, "%s/%s", g_opt.files, g_opt.image);
+  snprintf(romfs, sizeof romfs, "%s/%s", g_opt.files, g_opt.romfs);
   snprintf(frames, sizeof frames, "%d", g_opt.frames);
-  snprintf(save, sizeof save, "%s/save", g_opt.files);
+  snprintf(save, sizeof save, "%s/%s", g_opt.files, g_opt.save);
   snprintf(log, sizeof log, "%s/guest.log", g_opt.files);
   mkdir(save, 0700);
   boundary::Map m;
@@ -215,11 +238,13 @@ void* run(void*) {
   posix_spawn_file_actions_adddup2(&actions, 1, 2);
   char* argv[] = {guest, image, const_cast<char*>("--frames"), frames,
                   const_cast<char*>("--save-dir"), save, const_cast<char*>("--boundary"), path,
-                  nullptr};
+                  const_cast<char*>("--romfs"), romfs, nullptr};
+  if (g_opt.romfs[0] == '\0') argv[8] = nullptr;  // no container: the synthetic program's run
   pid_t child = -1;
   const int sp = posix_spawn(&child, guest, &actions, nullptr, argv, environ);
-  LOG("guest started: %s pid %d (spawn %d), frames %s, wait %d ms, swap interval %d", guest,
-      int(child), sp, frames, g_opt.wait_ms, g_opt.interval);
+  LOG("guest started: %s pid %d (spawn %d), image %s, romfs %s, save %s, frames %s, wait %d ms, "
+      "swap interval %d", guest, int(child), sp, image, g_opt.romfs[0] ? romfs : "none", save,
+      frames, g_opt.wait_ms, g_opt.interval);
   if (sp != 0) return nullptr;
 
   // --- the frames --------------------------------------------------------------------------
@@ -229,6 +254,8 @@ void* run(void*) {
   // The work of a frame without the display: from the slot found to the slot freed (the replay
   // through runtime/pica and the GL calls it queues, not their completion on the GPU).
   uint64_t* work = static_cast<uint64_t*>(malloc(max_times * sizeof(uint64_t)));
+  // The two screens as screen_shown() turns them (at most 400 x 240 pixels of 4 bytes).
+  static uint8_t shown[2][400 * 240 * 4];
   size_t ntimes = 0, nwork = 0;
   uint64_t first = 0, measure_from = 0, measure_to = 0;
   bool stopping = false, ok = true, exited = false;
@@ -273,11 +300,13 @@ void* run(void*) {
     uint32_t rows[2];
     const uint8_t* img[2] = {session_screen(session, 0, &rows[0]), session_screen(session, 1, &rows[1])};
     if (img[0] == nullptr || img[1] == nullptr) continue;
-    for (int i = 0; i < 2; ++i)
-      if (!present(display, context, screen[i], img[i], rows[i], program, vao, i)) {
+    for (int i = 0; i < 2; ++i) {
+      screen_shown(img[i], rows[i], shown[i]);
+      if (!present(display, context, screen[i], shown[i], rows[i], program, vao, i)) {
         LOG("FAIL present display %d: EGL error 0x%x", i, eglGetError());
         ok = false;
       }
+    }
     const uint64_t t = now_ns();
     if (first == 0) {
       first = t;
@@ -329,15 +358,24 @@ void* run(void*) {
 
 extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_start(
     JNIEnv* env, jclass, jobject top, jobject bottom, jstring files, jstring libs, jint frames,
-    jint interval, jint warmup_s, jint measure_s, jint wait_ms) {
+    jint interval, jint warmup_s, jint measure_s, jint wait_ms, jstring image, jstring romfs,
+    jstring save) {
   g_window[0] = ANativeWindow_fromSurface(env, top);
   g_window[1] = ANativeWindow_fromSurface(env, bottom);
-  const char* f = env->GetStringUTFChars(files, nullptr);
-  const char* l = env->GetStringUTFChars(libs, nullptr);
-  snprintf(g_opt.files, sizeof g_opt.files, "%s", f);
-  snprintf(g_opt.libs, sizeof g_opt.libs, "%s", l);
-  env->ReleaseStringUTFChars(files, f);
-  env->ReleaseStringUTFChars(libs, l);
+  // A string longer than its buffer is refused, not cut (a cut name could name another file).
+  const jstring from[] = {files, libs, image, romfs, save};
+  char* const to[] = {g_opt.files, g_opt.libs, g_opt.image, g_opt.romfs, g_opt.save};
+  const size_t size[] = {sizeof g_opt.files, sizeof g_opt.libs, sizeof g_opt.image,
+                         sizeof g_opt.romfs, sizeof g_opt.save};
+  for (int i = 0; i < 5; ++i) {
+    const char* s = env->GetStringUTFChars(from[i], nullptr);
+    if (size_t(snprintf(to[i], size[i], "%s", s)) >= size[i]) {
+      LOG("FAIL an extra or a directory name is longer than %zu bytes: %s", size[i] - 1, s);
+      env->ReleaseStringUTFChars(from[i], s);
+      return;
+    }
+    env->ReleaseStringUTFChars(from[i], s);
+  }
   g_opt.frames = frames, g_opt.interval = interval, g_opt.warmup_s = warmup_s;
   g_opt.measure_s = measure_s, g_opt.wait_ms = wait_ms;
   pthread_create(&g_thread, nullptr, run, nullptr);
