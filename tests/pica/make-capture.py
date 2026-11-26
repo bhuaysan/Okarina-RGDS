@@ -26,6 +26,13 @@ linear heap after applying every MEMORY record in order, then the last line.
              exercise the fragment operations (card 075): the depth test and write, blending
              with the game's kinds of factors and BLEND_COLOR, the alpha test keeping and
              discarding a triangle, the colour write mask; DIR/want-bottom.png as computed here
+  textured   the same as end, and frames 2 and 3 draw textured quads into the bottom screen's
+             buffer (card 074-b): RGBA4, RGB565, ETC1, ETC1A4, IA8 (its alpha shown) and I8
+             textures in VRAM and the linear heap, unit 0 and unit 2, nearest filters, clamp to
+             edge, mirrored and repeat wraps, mipmap level 1 of a minified quad; frame 3 then
+             overwrites one texture with a MEMORY record and one with a DisplayTransfer and draws
+             both again; also writes DIR/want-bottom.png as computed here (texels decoded here,
+             t = 0 the last row in memory), compared like triangle's
   transfer   the same, and frame 1 sends a DisplayTransfer of a kind not implemented (flipped)
   screens    the same, and frame 1 sends the game's three kinds of DisplayTransfer (2x1 downscale,
              crop, plain) from tiled buffers we filled, with framebuffer info for both screens;
@@ -36,6 +43,7 @@ linear heap after applying every MEMORY record in order, then the last line.
   bad-header, bad-offset, bad-type, cut, bad-list, missing
              malformed recordings, each refused with the named FAIL line printed
 """
+import math
 import os
 import struct
 import sys
@@ -296,6 +304,203 @@ def fragment_raster(vram):
                         vram[o + 3 - k] = min(255, int(out[k] * 255 + 0.5))
 
 
+# The textures of 'textured' (card 074-b), every texel made up here: (name, format, width,
+# height, levels, address). Formats as GPUREG_TEXUNITi_TYPE numbers them (gbatek): 3 RGB565,
+# 4 RGBA4, 5 IA8, 7 I8, 12 ETC1, 13 ETC1A4. Addresses as the recording names them (VRAM or the
+# linear heap); the texture units get the physical ones.
+TEXTURES = {
+    'rgba4': (4, 32, 32, 1, VRAM + 0x20000),
+    'rgb565': (3, 32, 32, 1, LINEAR + 0x10000),
+    'etc1': (12, 32, 32, 1, VRAM + 0x21000),
+    'etc1a4': (13, 16, 16, 1, LINEAR + 0x11000),
+    'ia8': (5, 16, 16, 1, LINEAR + 0x12000),
+    'i8': (7, 16, 16, 1, VRAM + 0x22000),
+    'mip': (3, 16, 16, 2, VRAM + 0x23000),
+    'target': (3, 32, 32, 1, LINEAR + 0x13000),  # a DisplayTransfer overwrites it in frame 3
+}
+ETC1_MOD = ((2, 8), (5, 17), (9, 29), (13, 42), (18, 60), (24, 80), (33, 106), (47, 183))
+
+
+def ext(v, bits):
+    """A channel of `bits` bits widened to 8 by replicating its top bits."""
+    return (v << (8 - bits) | v >> (2 * bits - 8)) & 0xFF if bits < 8 else v
+
+
+def texel_bytes(fmt, w, h, seed):
+    """Made-up texture bytes: a word per texel from the texel's own position (tiled order does
+    not matter for made-up data), ETC1 blocks in individual mode (always defined)."""
+    if fmt in (12, 13):
+        out = bytearray()
+        for b in range(w * h // 16):
+            k = b * 7 + seed
+            word = ((k & 15) << 60 | (k * 3 & 15) << 56 | (k * 5 & 15) << 52 | (k * 9 & 15) << 48 |
+                    (k * 11 & 15) << 44 | (k * 13 & 15) << 40 | (k & 7) << 37 | (k >> 1 & 7) << 34 |
+                    (k & 1) << 32 | (k * 0x9E3779B1 + seed) & 0xFFFFFFFF)
+            if fmt == 13:
+                out += struct.pack('<Q', (k * 0x0123456789ABCDEF + seed) & 0xFFFFFFFFFFFFFFFF)
+            out += struct.pack('<Q', word)
+        return bytes(out)
+    size = {3: 2, 4: 2, 5: 2, 7: 1}[fmt]
+    return bytes((i * 37 + seed * 11 + (i >> 5) * 3) & 0xFF for i in range(w * h * size))
+
+
+def texel(data, fmt, w, x, y):
+    """Texel (x, y) of `data` (y the row in memory) as R, G, B, A, decoded here apart from
+    runtime/pica: gbatek's formats and tiles, the Khronos ETC1 block (A145-A147)."""
+    if fmt in (12, 13):
+        bsize = 8 if fmt == 12 else 16
+        tile = (y // 8) * (w // 8) + x // 8
+        blk = tile * 4 + ((y % 8) // 4) * 2 + (x % 8) // 4
+        p = blk * bsize
+        alpha = struct.unpack_from('<Q', data, p)[0] if fmt == 13 else None
+        word = struct.unpack_from('<Q', data, p + (8 if fmt == 13 else 0))[0]
+        px, py = x % 4, y % 4
+        i = px * 4 + py
+        sub = (py if word >> 32 & 1 else px) >= 2
+        base = [ext(word >> (60 - 8 * c - 4 * sub) & 15, 4) for c in range(3)]
+        cw = word >> (34 if sub else 37) & 7
+        m = ETC1_MOD[cw][word >> i & 1] * (-1 if word >> (16 + i) & 1 else 1)
+        a = ext(alpha >> (4 * i) & 15, 4) if alpha is not None else 255
+        return tuple(min(255, max(0, c + m)) for c in base) + (a,)
+    i = tiled_index(x, y, w)
+    if fmt == 7:
+        return (data[i], data[i], data[i], 255)
+    v = struct.unpack_from('<H', data, 2 * i)[0]
+    if fmt == 3:
+        return (ext(v >> 11, 5), ext(v >> 5 & 63, 6), ext(v & 31, 5), 255)
+    if fmt == 4:
+        return (ext(v >> 12, 4), ext(v >> 8 & 15, 4), ext(v >> 4 & 15, 4), ext(v & 15, 4))
+    return (v >> 8, v >> 8, v >> 8, v & 0xFF)  # IA8: intensity in bits 8-15, alpha 0-7
+
+
+def wrap(f, mode):
+    """GL's wrap of a coordinate in texels' units of [0, 1): 0 clamp to edge, 2 repeat,
+    3 mirrored repeat."""
+    if mode == 2:
+        return f - math.floor(f)
+    if mode == 3:
+        n = math.floor(f)
+        return f - n if n % 2 == 0 else 1 - (f - n)
+    return min(max(f, 0.0), 0.999999)
+
+
+# The quads: (frame, texture, unit, x, y, width, height, (u0, v0, u1, v1), wrap S, wrap T,
+# show alpha). Window coordinates of the bottom buffer; texcoords at the quad's corners, v0 at
+# row y. Every pixel centre samples a texel centre (nearest filters), so the image is exact.
+QUADS = [
+    (2, 'rgba4', 0, 8, 8, 32, 32, (0, 0, 1, 1), 0, 0, False),
+    (2, 'rgb565', 0, 48, 8, 32, 32, (0, 0, 1, 1), 0, 0, False),
+    (2, 'etc1', 0, 88, 8, 32, 32, (0, 0, 1, 1), 0, 0, False),
+    (2, 'target', 0, 128, 8, 32, 32, (0, 0, 1, 1), 0, 0, False),
+    (2, 'etc1a4', 0, 168, 8, 16, 16, (0, 0, 1, 1), 0, 0, False),
+    (2, 'ia8', 0, 192, 8, 16, 16, (0, 0, 1, 1), 0, 0, True),
+    (2, 'i8', 2, 216, 8, 16, 16, (0, 0, 1, 1), 0, 0, False),
+    (2, 'rgb565', 0, 8, 48, 64, 32, (-1, 0, 1, 1), 3, 0, False),      # mirrored S
+    (2, 'etc1', 0, 80, 48, 48, 32, (-0.5, 0, 1, 1), 0, 0, False),     # clamp to edge S
+    (2, 'rgba4', 0, 136, 48, 32, 64, (0, -1, 1, 1), 0, 2, False),     # repeat T
+    (2, 'mip', 0, 176, 48, 8, 8, (0, 0, 1, 1), 0, 0, False),          # level 1, minified
+    (3, 'rgb565', 0, 8, 128, 32, 32, (0, 0, 1, 1), 0, 0, False),      # after a MEMORY record
+    (3, 'target', 0, 48, 128, 32, 32, (0, 0, 1, 1), 0, 0, False),     # after a DisplayTransfer
+]
+TEX_BASE = [(0x117, 0x2), (0x116, 0x3), (0x11B, 0), (0x11E, 0x0113F0F0), (0x06E, 0x0113F0F0),
+            (0x11D, 0x18100000 >> 3), (0x11C, 0x18200000 >> 3), (0x112, 0xF), (0x113, 0xF),
+            (0x114, 0), (0x115, 0), (0x25E, 0x306), (0x229, 0x100), (0x253, 0x100),
+            (0x228, 6), (0x200, 0x18000000 >> 3), (0x201, 0xFF), (0x202, 0x10000000),
+            (0x242, 1), (0x2B9, 0xA0000001), (0x203, 0x4000), (0x204, 0x10), (0x205, 0x20200000),
+            (0x2BB, 0x10), (0x041, f24(120)), (0x043, f24(160)), (0x04C, 0), (0x06D, 1),
+            (0x107, 0x0F00), (0x100, 0x00E40100), (0x101, 0x01010000), (0x2CB, 0),
+            (0x2CC, 0x4C000000), (0x2CC, 0x4C201000), (0x2CC, 0x88000000), (0x2D5, 0),
+            (0x2D6, 0x36F), (0x2BA, 0x7FFF0000), (0x2B0, 0x7FFF0000), (0x04F, 2),
+            (0x050, 0x03020100), (0x051, 0x17160D0C), (0x2BD, 3), (0x064, 1)] + \
+           [(0x0C0 + 8 * i if i < 4 else 0x0F0 + 8 * (i - 4), 0x0FFF0FFF) for i in range(1, 6)]
+
+
+def physical(addr):
+    return addr - VRAM + 0x18000000 if addr >= VRAM else addr - LINEAR + 0x20000000
+
+
+def tex_list(frame):
+    """The command list of `frame`: the base setup (frame 2), then per quad its texture unit,
+    combiner stage 0 and draw; FLUSH at the end."""
+    regs = TEX_BASE[:] if frame == 2 else []
+    for q, (f, name, unit, x, y, w, h, uv, ws, wt, alpha) in enumerate(QUADS):
+        if f != frame:
+            continue
+        fmt, tw, th, levels, addr = TEXTURES[name]
+        base = (0x082, 0x083, 0x084, 0x085, 0x08E) if unit == 0 else (0x09A, 0x09B, 0x09C, 0x09D, 0x09E)
+        regs += [(0x080, 0x00011000 | 1 << unit), (base[0], tw << 16 | th),
+                 (base[1], ws << 12 | wt << 8 | (0x20 if fmt == 12 else 0)),
+                 (base[2], (levels - 1) << 16), (base[3], physical(addr) >> 3), (base[4], fmt),
+                 (0x0C0, 0x00030003 if unit == 0 else 0x00050005), (0x0C1, 2 if alpha else 0),
+                 (0x0C2, 0), (0x227, 0x80000000 | (0x08000500 + 12 * q)), (0x25F, 1), (0x22F, 1),
+                 (0x231, 1)]
+    regs += [(0x111, 1)]
+    return words(*[w for reg, value in regs for w in (value, 0x000F0000 | reg)], *FIN)
+
+
+def tex_vertices():
+    """Four vertices per quad, float x4 position and float x4 (u, v, u, v), and six indices."""
+    verts, idx = b'', b''
+    for q, (f, name, unit, x, y, w, h, uv, ws, wt, alpha) in enumerate(QUADS):
+        u0, v0, u1, v1 = uv
+        for cx, cy, u, v in ((x, y, u0, v0), (x + w, y, u1, v0), (x, y + h, u0, v1),
+                             (x + w, y + h, u1, v1)):
+            verts += struct.pack('<8f', cx / 120 - 1, cy / 160 - 1, -0.5, 1, u, v, u, v)
+        idx += struct.pack('<6H', 4 * q, 4 * q + 1, 4 * q + 2, 4 * q + 1, 4 * q + 3, 4 * q + 2)
+    return verts, idx
+
+
+def tex_rasterize(vram, mem, frame):
+    """The quads of `frame` into the bottom buffer, apart from runtime/pica: pixel (i, j) of a
+    quad samples at its centre, nearest, the texel row counted from t = 0 at the last row in
+    memory (A151); level 1 of 'mip' (its 8x8 quad is minified 2:1)."""
+    for f, name, unit, x, y, w, h, uv, ws, wt, alpha in QUADS:
+        if f != frame:
+            continue
+        fmt, tw, th, levels, addr = TEXTURES[name]
+        buf, at = mem(addr)
+        if levels == 2:  # level 1 follows level 0
+            at += tw * th * 2
+            tw, th = tw // 2, th // 2
+        data = bytes(buf[at:at + tw * th * 4])
+        u0, v0, u1, v1 = uv
+        for j in range(h):
+            for i in range(w):
+                s = wrap(u0 + (i + 0.5) / w * (u1 - u0), ws)
+                t = wrap(v0 + (j + 0.5) / h * (v1 - v0), wt)
+                c = texel(data, fmt, tw, int(s * tw), th - 1 - int(t * th))
+                if alpha:
+                    c = (c[3], c[3], c[3], c[3])
+                o = BOTTOM_IN - VRAM + 4 * tiled_index(x + i, y + j, 240)
+                vram[o:o + 4] = bytes((c[3], c[2], c[1], c[0]))
+
+
+def tex_frames():
+    """Frames 2 and 3 of 'textured'."""
+    L, V = LINEAR, VRAM
+    verts, idx = tex_vertices()
+    mem = []
+    for n, (name, (fmt, w, h, levels, addr)) in enumerate(TEXTURES.items()):
+        data = b''.join(texel_bytes(fmt, w >> l, h >> l, 16 * n + l) for l in range(levels))
+        mem.append(ranged(MEMORY, addr, data))
+    a, b = tex_list(2), tex_list(3)
+    info = words(0x100, 0, TOP_OUT, TOP_OUT, 0x2D0, 0x121, 0, 0, *[0] * 8,
+                 0x100, 0, BOTTOM_OUT, 0, 0x2D0, 0x101, 0, 0, *[0] * 8)
+    f2 = [ranged(MEMORY, BOTTOM_IN, tiled(240, 320, lambda x, y: (0x10, 0x20, 0x30))), *mem,
+          ranged(MEMORY, V + 0x4000, verts), ranged(MEMORY, L + 0x500, idx),
+          gx(0x01000105, L + 0x600, len(a)), ranged(MEMORY, L + 0x600, a),
+          gx(0x01000101, L + 0x600, len(a)), ranged(LIST, L + 0x600, a), (FBINFO, info)]
+    target = TEXTURES['target'][4]
+    f3 = [ranged(MEMORY, TEXTURES['rgb565'][4], texel_bytes(3, 32, 32, 99)),
+          ranged(MEMORY, V + 0x30000, counter(64 * 16 * 4, 9)),
+          gx(0x01000103, V + 0x30000, target, 16 << 16 | 64, 16 << 16 | 64, 0x1000), (FBINFO, info),
+          gx(0x01000105, L + 0x2000, len(b)), ranged(MEMORY, L + 0x2000, b),
+          gx(0x01000101, L + 0x2000, len(b)), ranged(LIST, L + 0x2000, b),
+          gx(0x01000103, BOTTOM_IN, BOTTOM_OUT, 320 << 16 | 240, 320 << 16 | 240, 0x1000),
+          (FBINFO, info), (FBINFO, info)]
+    return f2, f3
+
+
 def frames(kind):
     """The frames, each a list of (type, payload) records, before any breakage."""
     L, V = LINEAR, VRAM
@@ -356,6 +561,8 @@ def frames(kind):
                      0x100, 0, BOTTOM_OUT, 0, 0x2D0, 0x101, 0, 0, *[0] * 8)
         f3 = [gx(0x01000103, BOTTOM_IN, BOTTOM_OUT, 320 << 16 | 240, 320 << 16 | 240, 0x1000),
               (FBINFO, info), (FBINFO, info)]
+    if kind == 'textured':
+        f2, f3 = tex_frames()
     return [f0, f1, f2, f3]
 
 
@@ -454,22 +661,24 @@ def expected(fr, kind, directory):
                 rasterize(vram)
             elif t == LIST and kind == 'fragment' and k == 2:
                 fragment_raster(vram)
+            elif t == LIST and kind == 'textured':
+                tex_rasterize(vram, mem, k)
             if last.startswith('pica: STOP'):
                 break
         if last.startswith('pica: STOP'):
             break
-        if (kind, k) in (('screens', 1), ('triangle', 3), ('fragment', 3)):
+        if (kind, k) in (('screens', 1), ('triangle', 3), ('fragment', 3), ('textured', 3)):
             for name, at, rows in (('top', TOP_OUT, 400), ('bottom', BOTTOM_OUT, 320)):
                 png(os.path.join(directory, 'want-%s.png' % name), 240, rows, linear, at - LINEAR)
                 shots += 'pica-replay: wrote %s 240x%d\n' % (os.path.join(directory, name + '.png'), rows)
-    if kind in ('triangle', 'fragment'):
+    if kind in ('triangle', 'fragment', 'textured'):
         return shots + last + '\n'
     return shots + 'pica-replay: memory VRAM crc32 %08X linear heap crc32 %08X\n%s\n' % (
         zlib.crc32(vram), zlib.crc32(linear), last)
 
 
 def main(argv):
-    kinds = ('end', 'draw', 'triangle', 'fragment', 'transfer', 'screens', 'fbinfo', 'outside', 'bad-header',
+    kinds = ('end', 'draw', 'triangle', 'fragment', 'textured', 'transfer', 'screens', 'fbinfo', 'outside', 'bad-header',
              'bad-offset', 'bad-type', 'cut', 'bad-list', 'missing')
     if len(argv) != 3 or argv[2] not in kinds:
         print('usage: make-capture.py DIR {%s}' % ','.join(kinds), file=sys.stderr)

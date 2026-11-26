@@ -1,0 +1,260 @@
+// The replay's texture cache (card 074-b; runtime/pica/replay/textures.h) in a headless GLES 3.2
+// context, on textures we wrote: the rows uploaded so that GL's t = 0 is the last row in memory
+// (A151), every mipmap level from the bytes after the one before, the sampler of a unit's
+// registers, a texture decoded once and reused, dropped by a write to any of its bytes and by the
+// render targets' write-back to VRAM (A153), an ETC1 block the decoder refuses; and through the
+// pipeline the stops of a texture read in their order.
+#include <GLES3/gl32.h>
+
+#include "egl.h"
+#include "pipeline.h"
+#include "targets.h"
+#include "texture.h"
+#include "textures.h"
+#include "vsh_test.h"
+
+using namespace vt;
+
+namespace {
+
+uint8_t vram[pica::kVramBytes];
+uint8_t fcram[pipeline::Pipeline::kFcramBytes];
+
+uint8_t* mem(uint32_t pa) { return vram + (pa - pica::kVramPhysical); }
+
+// Level `level` of GL texture `texture`, read back through a framebuffer: GL's rows from t = 0.
+void read_level(GLuint texture, uint32_t level, uint32_t w, uint32_t h, uint8_t* out) {
+  GLuint fbo;
+  glGenFramebuffers(1, &fbo);
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture,
+                         GLint(level));
+  CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+  glReadPixels(0, 0, GLsizei(w), GLsizei(h), GL_RGBA, GL_UNSIGNED_BYTE, out);
+  glDeleteFramebuffers(1, &fbo);
+}
+
+GLuint bound(uint32_t unit) {
+  GLint t = 0;
+  glActiveTexture(GL_TEXTURE0 + unit);
+  glGetIntegerv(GL_TEXTURE_BINDING_2D, &t);
+  glActiveTexture(GL_TEXTURE0);
+  return GLuint(t);
+}
+
+// An 8x8 RGBA8 texture at `pa`: texel (x, y), y the row in memory, is R = 16x + y, G = 32y,
+// B = 7, A = 0xFF, stored as the bytes A, B, G, R at the tiled index.
+void rgba8(uint32_t pa) {
+  for (uint32_t y = 0; y < 8; ++y)
+    for (uint32_t x = 0; x < 8; ++x) {
+      uint8_t* p = mem(pa) + 4 * pica::tiled_index(x, y, 8);
+      p[0] = 0xFF, p[1] = 7, p[2] = uint8_t(32 * y), p[3] = uint8_t(16 * x + y);
+    }
+}
+
+pica::TexUnit unit(uint32_t addr, uint32_t format, uint32_t w, uint32_t h, uint32_t levels) {
+  pica::TexUnit t = {};
+  t.addr = addr, t.format = format, t.width = w, t.height = h, t.levels = levels;
+  for (uint32_t l = 0; l < levels; ++l)
+    t.bytes += uint32_t(pica::texture_bytes(format, w >> l, h >> l));
+  return t;
+}
+
+// The draw of g_fragment (a quad over a 16x16 target, o0 the position, o1 the colour) with the
+// game's output map, so texcoord0 is o2.xy, and stage 0 replacing with texture 0.
+const uint32_t kSetup[][2] = {
+    {0x117, 0x2}, {0x116, 0x3}, {0x11B, 0}, {0x11E, 1u << 24 | 15 << 12 | 16},
+    {0x06E, 1u << 24 | 15 << 12 | 16}, {0x11D, 0x18020000 >> 3}, {0x11C, 0x18030000 >> 3},
+    {0x112, 0xF}, {0x113, 0xF}, {0x114, 0x2}, {0x115, 0x2},
+    {0x25E, 0x306}, {0x229, 0x100}, {0x253, 0x100}, {0x227, 0x80000100}, {0x228, 6},
+    {0x200, 0x18010000 >> 3}, {0x201, 0xFF}, {0x202, 0x10000000}, {0x242, 1}, {0x2B9, 0xA0000001},
+    {0x203, 0x200}, {0x204, 0x10}, {0x205, 0x20200000}, {0x2BB, 0x10},
+    {0x041, 0x420000}, {0x043, 0x420000}, {0x04C, 0}, {0x06D, 1}, {0x107, 0x0F00},
+    {0x100, 0x00E40100}, {0x101, 0x01010000},
+    {0x0C0, 0x00030003}, {0x080, 0x00011001}, {0x064, 1}, {0x082, 8u << 16 | 8}, {0x083, 0},
+    {0x084, 0}, {0x085, 0x18040000 >> 3}, {0x08E, pica::kTexRGBA8}};
+
+void draw(pica::Gpu& g, pipeline::Pipeline& p) {
+  g.set_renderer(&p);
+  for (const auto& r : kSetup) put(g, r[0], r[1]);
+  for (uint32_t i = 1; i < 6; ++i) put(g, pica::texenv_reg(i), 0x0FFF0FFF);
+  const uint32_t code[] = {f1(kMov, o(0), v(0), 0, 0), f1(kMov, o(1), v(1), 0, 0),
+                           f1(kMov, o(2), v(1), 0, 0), kEnd};
+  const uint32_t d = desc(kAll);
+  load(g, code, 4, &d, 1);
+  config(g, 0, 0, 3, kMap);
+  put(g, 0x25F, 1);
+  put(g, 0x22F, 1);
+}
+
+}  // namespace
+
+int main() {
+  const char* why = "";
+  const bool opened = headless::open(&why);
+  if (!opened) printf("no GLES 3.2 context: %s\n", why);
+  CHECK(opened);
+  uint8_t px[32 * 16 * 4];
+
+  // An 8x8 RGBA8 texture: GL's row r is the memory's row 7 - r; decoded once, then reused.
+  {
+    textures::Cache cache;
+    rgba8(0x18040000);
+    const pica::TexUnit t = unit(0x18040000, pica::kTexRGBA8, 8, 8, 1);
+    CHECK(cache.bind(1, t, mem(t.addr)) == pica::kNumRegs);
+    CHECK(cache.size() == 1 && cache.decodes() == 1 && bound(1) != 0);
+    read_level(bound(1), 0, 8, 8, px);
+    for (uint32_t r = 0; r < 8; ++r)
+      for (uint32_t x = 0; x < 8; ++x) {
+        const uint8_t* q = px + 4 * (8 * r + x);
+        CHECK(q[0] == 16 * x + (7 - r) && q[1] == 32 * (7 - r) && q[2] == 7 && q[3] == 0xFF);
+      }
+    CHECK(cache.bind(1, t, mem(t.addr)) == pica::kNumRegs && cache.decodes() == 1);
+    // Another size at the same address is another texture.
+    const pica::TexUnit tall = unit(0x18040000, pica::kTexRGBA8, 8, 16, 1);
+    CHECK(cache.bind(0, tall, mem(t.addr)) == pica::kNumRegs);
+    CHECK(cache.size() == 2 && cache.decodes() == 2);
+    // Writes next to the textures keep them; one inside the 8x16 only drops it; the 8x8's last
+    // byte drops the 8x8; after a decode again, its first byte too.
+    cache.written(0x18040000 - 4, 4);
+    cache.written(0x18040000 + 8 * 16 * 4, 16);
+    CHECK(cache.size() == 2);
+    cache.written(0x18040000 + 300, 4);
+    CHECK(cache.size() == 1);
+    cache.written(0x18040000 + 8 * 8 * 4 - 1, 1);
+    CHECK(cache.size() == 0);
+    mem(0x18040000)[3] = 0x99;  // texel (0, 0)'s red: GL's row 7
+    CHECK(cache.bind(1, t, mem(t.addr)) == pica::kNumRegs && cache.decodes() == 3);
+    read_level(bound(1), 0, 8, 8, px);
+    CHECK(px[4 * 56] == 0x99);
+    cache.written(0x18040000, 1);
+    CHECK(cache.size() == 0);
+
+    // The sampler of the game's most common setup (linear, mipmaps linear, repeat, 3 levels of a
+    // 32x16 RGB565), level 1 the 16x8 after level 0's bytes, level 2 the 8x4 ... too small: two.
+    pica::TexUnit m = unit(0x20100000, pica::kTexRGB565, 32, 16, 2);
+    m.mag_linear = m.min_linear = m.mip_linear = true;
+    m.wrap_s = pica::kWrapRepeat, m.wrap_t = pica::kWrapMirror, m.min_level = 1;
+    uint8_t* src = fcram + 0x100000;
+    for (uint32_t i = 0; i < 32 * 16; ++i) src[2 * i] = 0x00, src[2 * i + 1] = 0xF8;  // red
+    for (uint32_t i = 0; i < 16 * 8; ++i) src[1024 + 2 * i] = 0x1F, src[1024 + 2 * i + 1] = 0;
+    CHECK(cache.bind(2, m, src) == pica::kNumRegs);
+    read_level(bound(2), 1, 16, 8, px);
+    CHECK(px[0] == 0 && px[1] == 0 && px[2] == 0xFF && px[4 * 127 + 2] == 0xFF);
+    read_level(bound(2), 0, 32, 16, px);
+    CHECK(px[0] == 0xFF && px[2] == 0);
+    GLint s = 0, value = 0;
+    glActiveTexture(GL_TEXTURE2);
+    glGetIntegerv(GL_SAMPLER_BINDING, &s);
+    glActiveTexture(GL_TEXTURE0);
+    CHECK(s != 0);
+    glGetSamplerParameteriv(GLuint(s), GL_TEXTURE_MIN_FILTER, &value);
+    CHECK(value == GL_LINEAR_MIPMAP_LINEAR);
+    glGetSamplerParameteriv(GLuint(s), GL_TEXTURE_MAG_FILTER, &value);
+    CHECK(value == GL_LINEAR);
+    glGetSamplerParameteriv(GLuint(s), GL_TEXTURE_WRAP_S, &value);
+    CHECK(value == GL_REPEAT);
+    glGetSamplerParameteriv(GLuint(s), GL_TEXTURE_WRAP_T, &value);
+    CHECK(value == GL_MIRRORED_REPEAT);
+    float lod[2];
+    glGetSamplerParameterfv(GLuint(s), GL_TEXTURE_MIN_LOD, &lod[0]);
+    glGetSamplerParameterfv(GLuint(s), GL_TEXTURE_MAX_LOD, &lod[1]);
+    CHECK(lod[0] == 1.0f && lod[1] == 1.0f);
+    glBindTexture(GL_TEXTURE_2D, bound(2));
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, &value);
+    CHECK(value == 1);
+    // Nearest, nearest mipmaps, clamp to edge.
+    m.mag_linear = m.min_linear = m.mip_linear = false;
+    m.wrap_s = m.wrap_t = pica::kWrapEdge;
+    CHECK(cache.bind(2, m, src) == pica::kNumRegs && cache.decodes() == 4);
+    glGetSamplerParameteriv(GLuint(s), GL_TEXTURE_MIN_FILTER, &value);
+    CHECK(value == GL_NEAREST_MIPMAP_NEAREST);
+    glGetSamplerParameteriv(GLuint(s), GL_TEXTURE_WRAP_S, &value);
+    CHECK(value == GL_CLAMP_TO_EDGE);
+
+    // An ETC1 block in differential mode whose red leaves 0..31 (31 + 1): refused, not kept.
+    uint8_t* e = fcram + 0x200000;
+    memset(e, 0, 32);
+    e[7] = 0xF9;  // red 31, delta +1
+    e[4] = 0x02;  // the diff bit (bit 33)
+    const uint32_t held = cache.size();
+    CHECK(cache.bind(0, unit(0x20200000, pica::kTexETC1, 8, 8, 1), e) == 0x085);
+    CHECK(cache.bind(1, unit(0x20200000, pica::kTexETC1, 8, 8, 1), e) == 0x095);
+    CHECK(cache.size() == held && glGetError() == GL_NO_ERROR);
+  }
+
+  // The render targets' write-back drops a texture decoded from those bytes: a 16x16 colour
+  // buffer cleared to green and flushed is what the texture shows once synced.
+  {
+    targets::Targets tg(vram);
+    textures::Cache cache;
+    tg.watch(&cache);
+    memset(mem(0x18020000), 0, 16 * 16 * 4);
+    const pica::TexUnit t = unit(0x18020000, pica::kTexRGBA8, 16, 16, 1);
+    CHECK(cache.bind(0, t, mem(t.addr)) == pica::kNumRegs && cache.size() == 1);
+    pica::Gpu g;
+    for (uint32_t i = 0; i < 11; ++i) put(g, kSetup[i][0], kSetup[i][1]);
+    CHECK(tg.bind(g) == pica::kNumRegs);
+    glClearColor(0, 1, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    uint32_t stop = 0;
+    CHECK(tg.flush(g, &stop));
+    CHECK(cache.size() == 1);  // the flush writes nothing to VRAM yet (A126)
+    CHECK(tg.sync(t.addr, t.bytes, false) && cache.size() == 0);
+    CHECK(cache.bind(0, t, mem(t.addr)) == pica::kNumRegs && cache.decodes() == 2);
+    read_level(bound(0), 0, 16, 16, px);
+    CHECK(px[0] == 0 && px[1] == 0xFF && px[2] == 0 && px[3] == 0xFF);
+    tg.watch(nullptr);
+  }
+
+  // Through the pipeline: an 8x8 RGBA8 texture over the 16x16 quad (texcoords 0..1 from the
+  // colour attribute's x, y), then each stop of a texture read in its order.
+  {
+    const uint16_t quad_index[6] = {0, 1, 2, 0, 2, 3};
+    memcpy(mem(0x18010100), quad_index, sizeof quad_index);
+    const float quad[4][8] = {{-1, -1, -0.5f, 1, 0, 0, 0, 1}, {1, -1, -0.5f, 1, 1, 0, 0, 1},
+                              {1, 1, -0.5f, 1, 1, 1, 0, 1}, {-1, 1, -0.5f, 1, 0, 1, 0, 1}};
+    memcpy(mem(0x18010200), quad, sizeof quad);
+    rgba8(0x18040000);
+    targets::Targets tg(vram);
+    pipeline::Pipeline p(tg, vram, fcram);
+    pica::Gpu g;
+    draw(g, p);
+    CHECK(g.status().stop == pica::Stop::kNone && p.textures().decodes() == 1);
+    // Pixel (x, y) of the buffer, GL row y, samples texel (x / 2, 7 - y / 2) of memory.
+    glReadPixels(0, 0, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    for (uint32_t y = 0; y < 16; ++y)
+      for (uint32_t x = 0; x < 16; ++x) {
+        const uint8_t* q = px + 4 * (16 * y + x);
+        CHECK(q[0] == 16 * (x / 2) + (7 - y / 2) && q[1] == 32 * (7 - y / 2) && q[2] == 7);
+      }
+    // A MEMORY-like write through the pipeline drops it; the next draw decodes again.
+    p.written(0x18040000 + 100, 4);
+    CHECK(p.textures().size() == 0);
+
+    struct Case {
+      uint32_t reg, value;
+      const char* line;
+    };
+    const Case cases[] = {
+        {0x080, 0x00011000, "pica: STOP TEXUNIT_CONFIG (0x080) frame 0"},
+        {0x08E, pica::kTexA4, "pica: STOP TEXUNIT0_TYPE (0x08E) frame 0"},
+        {0x052, 0x1F101F0C, "pica: STOP SH_OUTMAP_O0 (0x050) frame 0"},
+        {0x085, 0x18600000 >> 3, "pica: STOP TEXUNIT0_ADDR1 (0x085) frame 0"},
+        {0x085, 0x27FFFF80 >> 3, "pica: STOP TEXUNIT0_ADDR1 (0x085) frame 0"},
+        {0x101, 0x01010001, "pica: STOP BLEND_FUNC (0x101) frame 0"},  // Subtract (card 075)
+    };
+    for (const Case& k : cases) {
+      pica::Gpu h;
+      draw(h, p);
+      CHECK(h.status().stop == pica::Stop::kNone);
+      put(h, k.reg, k.value);
+      put(h, 0x25F, 1);
+      put(h, 0x22F, 1);
+      if (!line_is(h.status(), k.line)) printf("register 0x%03X\n", k.reg);
+      CHECK(line_is(h.status(), k.line));
+    }
+  }
+  CHECK(glGetError() == GL_NO_ERROR);
+  return pass("textures");
+}

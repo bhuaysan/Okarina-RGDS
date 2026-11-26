@@ -648,6 +648,26 @@ else
   echo "FAIL: pica-replay fragment (exit $rc, compare $cb):"
   cat "$FIX/rec-fragment.got" "$FIX/rec-frag-b.txt" | sed 's/^/      /'; fail=1
 fi
+
+# The textured quads (card 074-b, D14): six texture formats in VRAM and the linear heap through
+# units 0 and 2, three wraps and a mipmap level, then a texture overwritten by a MEMORY record and
+# one by a DisplayTransfer and both drawn again (the texture cache dropping them, A153); the bottom
+# screen at the end of frame 3 equals, within 1 per channel, the one tests/pica/make-capture.py
+# computes with its own decoders (nearest filters at texel centres; llvmpipe measured 0).
+rm -rf "$FIX/rec-textured"
+python3 tests/pica/make-capture.py "$FIX/rec-textured" textured >"$FIX/rec-textured.want"
+set +e
+"$PR" replay "$FIX/rec-textured" 3 "$FIX/rec-textured/top.png" "$FIX/rec-textured/bottom.png" \
+  >"$FIX/rec-textured.got" 2>&1; rc=$?
+"$PR" compare "$FIX/rec-textured/bottom.png" "$FIX/rec-textured/want-bottom.png" 1 >"$FIX/rec-tex-b.txt" 2>&1; cb=$?
+set -e
+if [ "$rc" -eq 0 ] && grep -v '^pica-replay: memory ' "$FIX/rec-textured.got" | cmp -s "$FIX/rec-textured.want" - &&
+   [ "$cb" -eq 0 ] && [ "$(tail -n 1 "$FIX/rec-textured.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   pica-replay draws textured quads like the synthetic golden, also after their memory changes"
+else
+  echo "FAIL: pica-replay textured (exit $rc, compare $cb):"
+  cat "$FIX/rec-textured.got" "$FIX/rec-tex-b.txt" | sed 's/^/      /'; fail=1
+fi
 if python3 tests/capture-check.py "$FIX/rec-end" | grep -qx 'CAPTURE CHECK: PASS 4 frames, 19 records'; then
   echo "ok:   the synthetic recording passes the capture's first reader"
 else
