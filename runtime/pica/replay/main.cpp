@@ -13,7 +13,8 @@
 //       compares two PNGs of our own kind (png.h) pixel by pixel: a channel may differ by at
 //       most <tolerance> (D15: a host golden is compared with a tolerance stated per test).
 //       Prints "pica-replay: SAME max difference <d> (tolerance <t>)", or "pica-replay: DIFFER
-//       ..." naming the size or the first pixel and channel past the tolerance (exit 1).
+//       ..." naming the size, or the first pixel and channel past the tolerance and then a line
+//       "DIFFER pixels <n> max difference <d>" over the whole image (exit 1).
 //
 // Exit 0 done, 1 the images differ, 2 a usage error or a named failure ("pica-replay: FAIL ..."),
 // 3 a replay stopped.
@@ -89,19 +90,30 @@ int compare(char** argv) {
   }
   int code = 0;
   uint32_t max = 0;
+  size_t over = 0;  // pixels with a channel past the tolerance
   if (a.width != b.width || a.height != b.height) {
     printf("pica-replay: DIFFER size %ux%u vs %ux%u\n", a.width, a.height, b.width, b.height);
     code = 1;
   }
-  for (size_t i = 0; code == 0 && i < size_t(a.width) * a.height * 4; ++i) {
-    const uint32_t d = a.rgba[i] > b.rgba[i] ? a.rgba[i] - b.rgba[i] : b.rgba[i] - a.rgba[i];
-    if (d > max) max = d;
-    if (d > tolerance) {
-      const size_t pixel = i / 4;
-      printf("pica-replay: DIFFER at x=%zu y=%zu %c %u vs %u (tolerance %u)\n", pixel % a.width,
-             pixel / a.width, "RGBA"[i % 4], a.rgba[i], b.rgba[i], tolerance);
-      code = 1;
+  for (size_t p = 0; code == 0 && p < size_t(a.width) * a.height; ++p) {
+    bool past = false;
+    for (size_t c = 0; c < 4; ++c) {
+      const size_t i = p * 4 + c;
+      const uint32_t d = a.rgba[i] > b.rgba[i] ? a.rgba[i] - b.rgba[i] : b.rgba[i] - a.rgba[i];
+      if (d > max) max = d;
+      if (d > tolerance && !past) {
+        past = true;
+        if (over == 0)
+          printf("pica-replay: DIFFER at x=%zu y=%zu %c %u vs %u (tolerance %u)\n", p % a.width,
+                 p / a.width, "RGBA"[c], a.rgba[i], b.rgba[i], tolerance);
+      }
     }
+    if (past) ++over;
+  }
+  if (over > 0) {
+    // The whole image is scanned, so a caller can tell one stray pixel from a different picture.
+    printf("pica-replay: DIFFER pixels %zu max difference %u (tolerance %u)\n", over, max, tolerance);
+    code = 1;
   }
   if (code == 0) printf("pica-replay: SAME max difference %u (tolerance %u)\n", max, tolerance);
   png::release(&a);
