@@ -236,5 +236,31 @@ int main() {
     put(etc + 8, block(hi(dcol(31, 1, 4, 0, 3, 0), 0, 0, true, false), 0, 0));
     CHECK(pica::texture_decode(pica::kTexETC1, 8, 8, etc, sizeof etc, out) == TexResult::kBadBlock);
   }
+  // Table 6 (33, 106) on base (17,34,51), all pixels one index: -33, -106, +106, +33 (the first
+  // two clamp at 0, the pair is the table's 7th entry).
+  {
+    uint8_t etc[32];
+    const uint32_t h6 = hi(indiv(1, 1, 2, 2, 3, 3), 6, 6, false, false);
+    put(etc, block(h6, 0xFFFF, 0x0000)), put(etc + 8, block(h6, 0xFFFF, 0xFFFF));
+    put(etc + 16, block(h6, 0x0000, 0xFFFF)), put(etc + 24, block(h6, 0x0000, 0x0000));
+    memset(out, 0x5A, sizeof out);
+    CHECK(pica::texture_decode(pica::kTexETC1, 8, 8, etc, sizeof etc, out) == TexResult::kOk);
+    CHECK(same(p8(0, 0), 0, 1, 18, 255) && same(p8(4, 0), 0, 0, 0, 255));
+    CHECK(same(p8(0, 4), 123, 140, 157, 255) && same(p8(4, 4), 50, 67, 84, 255));
+  }
+  // More refusals: height not a multiple of 8, width above the bound, a bad block that is the
+  // last of eight.
+  {
+    memset(mem, 0, sizeof mem);
+    CHECK(pica::texture_decode(pica::kTexI8, 8, 12, mem, sizeof mem, out) == TexResult::kBadSize);
+    CHECK(pica::texture_decode(pica::kTexI8, 1032, 8, mem, sizeof mem, out) == TexResult::kBadSize);
+    CHECK(pica::texture_bytes(pica::kTexI8, 1024, 8) == 8192 && pica::texture_bytes(pica::kTexI8, 1032, 8) == 0);
+    uint8_t etc[64];
+    for (int k = 0; k < 7; ++k) put(etc + 8 * k, blk_c());
+    put(etc + 56, block(hi(dcol(0, uint32_t(-1), 4, 0, 3, 0), 0, 0, true, false), 0, 0));
+    memset(out, 0x5A, sizeof out);
+    CHECK(pica::texture_decode(pica::kTexETC1, 16, 8, etc, sizeof etc, out) == TexResult::kBadBlock);
+    CHECK(out[0] == 0x5A && out[16 * 8 * 4 - 1] == 0x5A);
+  }
   return pass("texture");
 }
