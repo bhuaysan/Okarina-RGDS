@@ -28,6 +28,7 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
   add(&vs, 4);
   add(c.stage, sizeof c.stage);
   add(&c.sources, 4);
+  add(&c.fog, 1);
   if (c.sources & 1u << pica::kSrcPrimary) add(v.colour, 4);
   add(&alpha_func, 1);
   for (const char* p = textures; p != nullptr && *p != '\0'; ++p) add(p, 1);
@@ -76,6 +77,12 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
 
 void set_uniforms(uint32_t program, const pica::Combiner& c) {
   glUniform4fv(glGetUniformLocation(program, "pica_const"), 6, &c.constant[0][0]);
+}
+
+void set_fog_uniforms(uint32_t program, const pica::Fog& f) {
+  const float colour[4] = {f.colour[0], f.colour[1], f.colour[2], f.flip ? 1.0f : 0.0f};
+  glUniform4fv(glGetUniformLocation(program, "pica_fog_colour"), 1, colour);
+  glUniform4fv(glGetUniformLocation(program, "pica_fog_lut"), pica::kFogEntries / 2, &f.lut[0][0]);
 }
 
 }  // namespace fshader

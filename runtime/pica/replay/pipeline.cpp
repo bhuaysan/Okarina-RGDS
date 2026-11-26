@@ -165,12 +165,17 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   if (*stop != pica::kNumRegs) return false;
   pica::Fragment f;
   pica::fragment_config(gpu, &f);  // fragment_ops() passed it
+  pica::Fog fog;  // fragment_ops() passed it (card 076)
+  pica::fog_config(gpu, &fog);
+  c.fog = fog.on;
   uint32_t program;
   *stop = programs_.get(c, v, shader, units != 0 ? text : nullptr, &program, f.alpha_func);
   if (*stop != pica::kNumRegs) return false;
   glUseProgram(program);
   vshader::set_uniforms(program, v, d);
   fshader::set_uniforms(program, c);
+  textures::set_uniforms(program, units, bias);
+  if (fog.on) fshader::set_fog_uniforms(program, fog);
   // The alpha test's reference (in the shader, A156) and the blend (card 075, A154): equation
   // Add, the function values as GL's factors of the same names, BLEND_COLOR as GL's constant.
   glUniform1f(glGetUniformLocation(program, "pica_alpha_ref"), float(f.alpha_ref));
@@ -183,7 +188,6 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   } else {
     glDisable(GL_BLEND);
   }
-  textures::set_uniforms(program, units, bias);
   // GL's own steps after the fragment shader that the PICA's registers do not ask for are off:
   // fragment_ops() passed no scissor test, no stencil test.
   glDisable(GL_SCISSOR_TEST);

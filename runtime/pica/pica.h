@@ -169,6 +169,9 @@ bool fixedattrib_index(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
 bool fixedattrib_data(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
 bool restart_primitive(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
 bool draw_elements(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
+// The handler of the fog table's transfer registers, FOG_LUT_INDEX and _DATA0-7 (pica.cpp).
+bool fog_lut(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
+constexpr uint32_t kFogEntries = 128;  // "Fog Look-Up Table, 128 elements" (3dbrew)
 
 class Gpu {
  public:
@@ -206,6 +209,11 @@ class Gpu {
   // false when it was never written.
   bool fixed_attribute(uint32_t i, uint32_t xyzw[4]) const;
 
+  // The fog table (card 076): its kFogEntries 24-bit words as written through FOG_LUT_DATAi
+  // (0 before any write), and whether every entry has been written at least once.
+  const uint32_t* fog_table() const { return fog_lut_; }
+  bool fog_table_complete() const { return fog_written_ == kFogEntries; }
+
  private:
   friend bool vsh_transfer(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
   friend bool framebuffer_cache(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
@@ -213,6 +221,7 @@ class Gpu {
   friend bool fixedattrib_data(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
   friend bool restart_primitive(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
   friend bool draw_elements(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
+  friend bool fog_lut(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
   bool write(uint32_t id, uint32_t param, uint32_t mask);
   void stop_at(uint32_t id);
 
@@ -233,6 +242,10 @@ class Gpu {
   // RESTART_PRIMITIVE came since the last draw.
   uint32_t fixed_[12][4] = {}, fixed_set_ = 0, fixed_n_ = 3, fixed_words_[3] = {};
   bool restarted_ = false;
+  // The fog table, the next entry FOG_LUT_DATAi writes (kFogEntries + 1: no FOG_LUT_INDEX write
+  // yet), which entries were ever written and how many.
+  uint32_t fog_lut_[kFogEntries] = {}, fog_at_ = kFogEntries + 1, fog_written_ = 0;
+  bool fog_set_[kFogEntries] = {};
 };
 
 }  // namespace pica

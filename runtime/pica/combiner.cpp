@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "fog.h"
+
 namespace pica {
 namespace {
 
@@ -199,8 +201,9 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
   for (uint32_t k = 0; primary && k < 4; ++k) ins |= 1u << (v.colour[k] / 4);
   for (uint32_t k = 0; k < kShaderOutputs; ++k)
     if (ins >> k & 1) put(t, "in vec4 pica_o%u;\n", k);
-  put(t, "uniform vec4 pica_const[6];\n%sout vec4 pica_colour;\n%s",
-      alpha_func != 1 ? "uniform float pica_alpha_ref;\n" : "", textures ? textures : "");
+  put(t, "uniform vec4 pica_const[6];\n%sout vec4 pica_colour;\n%s%s",
+      alpha_func != 1 ? "uniform float pica_alpha_ref;\n" : "", textures ? textures : "",
+      c.fog ? fog_glsl() : "");
   put(t, "void main() {\n  vec4 prev = vec4(0.0);\n");
   if (primary) {
     put(t, "  vec4 pica_primary = clamp(vec4(");
@@ -249,7 +252,7 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
   else if (alpha_func != 1)
     put(t, "  if (!(floor(prev.a * 255.0 + 0.5) %s pica_alpha_ref)) discard;\n",
         kAlphaOps[alpha_func & 7]);
-  put(t, "  pica_colour = prev;\n}\n");
+  put(t, "  pica_colour = %s;\n}\n", c.fog ? "pica_fog(prev)" : "prev");
   *source = t.p;
   t.p = nullptr;
   return kNumRegs;
@@ -257,8 +260,10 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
 
 // What else a fragment meets after the combiner (GPU_Internal Registers - 3dbrew.html), each
 // stopped at its register unless it is off or its effect is none (ledger A142):
-//   0x0E0 TEXENV_UPDATE_BUFFER bits 0-2 the fog mode, "0 Disabled" (fog and gas are S12 card 12);
-//         bits 8-15, the buffer inputs, act only through source 13, which stops (combiner_config);
+//   0x0E0 TEXENV_UPDATE_BUFFER bits 0-2 the fog mode: off, or fog (mode 5) as fog_config()
+//         decodes it (card 076), which names the register to stop at for the rest (gas, S12 card
+//         12, among them); bits 8-15, the buffer inputs, act only through source 13, which stops
+//         (combiner_config);
 //   0x100 COLOR_OPERATION bits 0-1 "Fragment operation mode" 0 "Default", bit 8 "Blend mode" 1
 //         "Blend", bits 16-25 "0x0E4"; logic ops, gas and shadow modes stop;
 //   0x101 BLEND_FUNC, 0x103 BLEND_COLOR, 0x104 FRAGOP_ALPHA_TEST: what fragment_config()
@@ -267,7 +272,8 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
 //         0x118 EARLYDEPTH_TEST2 bit 0 "Enabled (0 = disabled ...)", 0x065 SCISSORTEST_MODE bits
 //         0-1 "0 = disabled, 3 = enabled": off.
 uint32_t fragment_ops(const Gpu& g) {
-  if ((g.reg(0x0E0) & 7) != 0) return 0x0E0;
+  Fog fog;
+  if (const uint32_t stop = fog_config(g, &fog); stop != kNumRegs) return stop;
   if (g.reg(0x100) != 0x00E40100) return 0x100;
   Fragment f;
   const uint32_t stop = fragment_config(g, &f);
