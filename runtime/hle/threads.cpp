@@ -475,6 +475,9 @@ void svc_exit_thread(GuestCpu*) {
   // its owner (KObject::p) naming this thread's object, which object_release() below may free.
   if (me->mutexes != 0) hle_stop("ExitThread while holding %u mutex(es)", unsigned(me->mutexes));
   g_threads[me->slot] = nullptr;
+  // The slot may be reused by a thread created later, which the VBlank did not wake (review 096
+  // N1): the exited thread leaves the set of woken ones.
+  g_vblank_woken &= ~(1u << me->slot);
   me->object->b = 1;
   me->object->p = nullptr;   // KObject::p of a thread is null once it has exited
   wake_waiters(me->object);

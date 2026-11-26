@@ -226,6 +226,31 @@ int main() {
   put(g, 0x111, 1);
   CHECK(line_is(g.status(), "pica: STOP COLORBUFFER_LOC (0x11D) frame 0"));
 
+  // Review 146: a writer that meets one buffer (here the depth buffer) while the other owes a
+  // flush's bytes writes both back first. A reader of the colour buffer then sees the flushed
+  // colour, and a later write there is not overwritten at the end.
+  {
+    pica::Gpu h;
+    targets::Targets u(vram);
+    h.set_renderer(&u);
+    setup(h);
+    put(h, 0x114, 0);
+    put(h, 0x115, 0);
+    fill();
+    CHECK(u.bind(h) == pica::kNumRegs);
+    paint(0x11, 0x22, 0x33, 0x44);
+    put(h, 0x111, 1);
+    put(h, 0x110, 1);
+    CHECK(u.sync(kDepth, 4, true));
+    CHECK(u.sync(kColour, 4, false));
+    CHECK(word(at(kColour, 0, 0)) == 0x11223344u);
+    CHECK(u.sync(kColour, 4, true));
+    const uint32_t beef = 0xDEADBEEF;
+    memcpy(at(kColour, 0, 0), &beef, 4);
+    CHECK(u.finish());
+    CHECK(word(at(kColour, 0, 0)) == 0xDEADBEEFu && h.status().stop == pica::Stop::kNone);
+  }
+
   // A value other than 1, or a mask other than 0xF, stops (A88, A123).
   pica::Gpu v;
   v.set_renderer(&t);
