@@ -5,7 +5,8 @@
 //              for the app (a full ring) in the second; each frame's payload is made from its
 //              own number and checked against the number the app expects next, so a lost,
 //              repeated or stale frame fails, not only a bad checksum; any wait that ended by its
-//              timeout fails (a wake sent before the publish, or one lost, ends in a timeout);
+//              timeout fails (a lost wake-up ends in a timeout; a wake sent before the publish
+//              does not: the frame then arrives with the next signal, one frame late);
 //   stop       the app's stop request wakes a guest that waits on a full ring, at once;
 //   state      the guest's end (run_state) wakes an app that waits for a frame, at once;
 //   gone       the app dies while the guest waits: the guest's wait times out and it sees the

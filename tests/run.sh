@@ -1465,13 +1465,16 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
     fi
     # (3) The app's stop request wakes the guest waiting on a full ring: after 2 frames the reader
     # waits until the guest has published 5 (the ring is full) and waits, then asks; the guest
-    # ends with exit 5 and its line, and no wait on either side timed out.
+    # ends with exit 5 and its line, and no wait on either side timed out. Its --capture of the
+    # same run replays: frames 0-5 once each (review 178: the stop recorded frame 5 twice).
     set +e
-    "$BUILD/pica-live" "$LV/s.bin" "$LV/stop" 2000 --stop-after 2 -- sh tools/run-guest.sh "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir f_boundary_draw tests/guest/f_boundary_draw.c)" --frames 100 --boundary "$LV/s.bin" >"$LV/stop.txt" 2>&1; src=$?
+    "$BUILD/pica-live" "$LV/s.bin" "$LV/stop" 2000 --stop-after 2 -- sh tools/run-guest.sh "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir f_boundary_draw tests/guest/f_boundary_draw.c)" --frames 100 --capture "$LV/stopcap" --boundary "$LV/s.bin" >"$LV/stop.txt" 2>&1; src=$?
+    "$PR" replay "$LV/stopcap" >"$LV/stopcap.txt" 2>&1
     set -e
     if [ "$src" -eq 0 ] && grep -aqx 'guest: END the app asked to stop after 5 frames' "$LV/stop.txt" &&
        grep -qx 'pica-live: 2 frames, timeouts guest 0 app 0, run_state 2 exit_code 5' "$LV/stop.txt" &&
-       grep -qx 'pica-live: command exit 5' "$LV/stop.txt"; then
+       grep -qx 'pica-live: command exit 5' "$LV/stop.txt" &&
+       [ "$(tail -n 1 "$LV/stopcap.txt")" = "pica: END after 6 frames" ]; then
       echo "ok:   the app's stop wakes the guest waiting on a full ring, which ends with exit 5"
     else
       echo "FAIL: the stop request through the boundary (exit $src):"; grep -a '^pica-live\|^guest: ' "$LV/stop.txt" | tail -n 4; fail=1
@@ -1524,6 +1527,16 @@ if [ "$tbc" -eq 0 ] && [ "$(tail -n 1 "$FIX/boundary/t_boundary.txt")" = "PASS b
   echo "ok:   the boundary's protocol holds between two processes (t_boundary)"
 else
   echo "FAIL: t_boundary (exit $tbc):"; sed 's/^/      /' "$FIX/boundary/t_boundary.txt" | tail -n 8; fail=1
+fi
+# Review 178's blocker, forced: the guest's last publish and its stop between next()'s two loads
+# (tests/boundary/t_boundary_order.cpp) must not lose the last frame.
+set +e
+timeout -s KILL 60 "$BUILD/boundary/t_boundary_order" "$FIX/boundary" >"$FIX/boundary/t_boundary_order.txt" 2>&1; tbo=$?
+set -e
+if [ "$tbo" -eq 0 ] && [ "$(tail -n 1 "$FIX/boundary/t_boundary_order.txt")" = "PASS boundary_order" ]; then
+  echo "ok:   a publish and a stop between the reader's two loads lose no frame (t_boundary_order)"
+else
+  echo "FAIL: t_boundary_order (exit $tbo):"; sed 's/^/      /' "$FIX/boundary/t_boundary_order.txt"; fail=1
 fi
 
 # --- round 069 (review 151): the survivors of reviews 136, 142 and 144 ---------------------------

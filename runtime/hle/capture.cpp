@@ -46,6 +46,7 @@ FILE* g_index = nullptr;   // DIR/index.bin
 boundary::Map g_boundary;  // --boundary: the mapped file, while frames go there
 bool g_on = false;         // either is open: frame records are built
 bool g_exiting = false;    // at_exit is running: a publish must not call exit() again
+bool g_frame_ended = false;  // the boundary ended the run after the last frame was ended
 int g_exit_code = -1;      // the code the process exits with, once capture_exit_code() named it
 uint64_t g_offset = 0;     // where the next frame record starts in capture.bin
 uint32_t g_frame = 0;      // the frame being recorded: VBlank pairs raised before it
@@ -119,6 +120,9 @@ void boundary_end(int code, const char* line) {
   if (!g_exiting) g_exit_code = code;   // in at_exit the process ends with the code it has
   boundary::set_state(g_boundary, boundary::kStopped, g_exit_code);
   g_boundary.control = nullptr;   // nothing more is published
+  // The frame was ended (and recorded) before the publish that ended the run: at_exit must not
+  // end it a second time (review 178: it was then recorded twice and pica-replay refused it).
+  g_frame_ended = true;
   if (!g_exiting) exit(code);
 }
 
@@ -162,7 +166,7 @@ void frame_end() {
 void at_exit() {
   if (!g_on) return;
   g_exiting = true;
-  frame_end();
+  if (!g_frame_ended) frame_end();
   if (g_data != nullptr && (fclose(g_data) != 0 || fclose(g_index) != 0))
     fail("cannot write the recording");
   g_data = nullptr;

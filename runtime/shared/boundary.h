@@ -44,6 +44,13 @@
 #include <time.h>
 #include <unistd.h>
 
+// A test's hook between next()'s load of run_state and its load of frame_seq
+// (tests/boundary/t_boundary_order.cpp forces the guest's last publish and stop there); empty
+// in every build of the guest, the app and the tools.
+#ifndef BOUNDARY_BETWEEN_LOADS
+#define BOUNDARY_BETWEEN_LOADS()
+#endif
+
 namespace boundary {
 
 constexpr uint32_t kMagic = 0x4233544Fu;  // the bytes "OT3B" in file order (review 117's nit)
@@ -188,23 +195,31 @@ inline Next next(Map& m, uint32_t k, const uint8_t** record, uint32_t* size, boo
   *bad = false;
   for (;;) {
     const uint32_t seen = load(c.guest_signal);
+    // run_state before frame_seq (review 178, falsification): the guest stores its last frame_seq
+    // and then run_state, both with release order, so a reader that sees kStopped here also sees
+    // the last frame below. Loaded the other way round, a publish and a stop falling between the
+    // two loads ended the read one frame short with no error.
+    const bool stopped = load(c.run_state) == kStopped;
+    BOUNDARY_BETWEEN_LOADS();
     const uint32_t ahead = load(c.frame_seq) - k;  // differences: a wrap does no harm (S11)
     if (ahead >= 1 && ahead <= kFrameSlots) {
+      // Each field of the slot is read once from shared memory, then checked and used as read.
       const uint8_t* s = slot(m, k);
-      const SlotHeader* h = reinterpret_cast<const SlotHeader*>(s);
       const uint8_t* r = s + kSlotHeaderBytes;
-      uint32_t magic, number, bytes;
+      uint32_t seq, used, magic, number, bytes;
+      memcpy(&seq, s, 4);
+      memcpy(&used, s + 4, 4);
       memcpy(&magic, r, 4);
       memcpy(&number, r + 4, 4);
       memcpy(&bytes, r + 8, 4);
-      if (h->seq != k || h->bytes_used < 16 || h->bytes_used > kFrameSlotBytes - kSlotHeaderBytes ||
-          magic != 0x4D415246u || number != k || bytes != h->bytes_used) {
+      if (seq != k || used < 16 || used > kFrameSlotBytes - kSlotHeaderBytes ||
+          magic != 0x4D415246u || number != k || bytes != used) {
         *bad = true;
         *why = "a slot does not hold the frame its sequence number names";
         return Next::kStopped;
       }
       *record = r;
-      *size = h->bytes_used;
+      *size = used;
       return Next::kFrame;
     }
     if (ahead != 0) {
@@ -212,7 +227,7 @@ inline Next next(Map& m, uint32_t k, const uint8_t** record, uint32_t* size, boo
       *why = "frame_seq is behind the frames read or more than the ring ahead of them";
       return Next::kStopped;
     }
-    if (load(c.run_state) == kStopped) return Next::kStopped;
+    if (stopped) return Next::kStopped;
     if (!wait(c.guest_signal, seen, c.wait_ms)) {
       store(c.app_timeouts, c.app_timeouts + 1);
       return Next::kTimeout;

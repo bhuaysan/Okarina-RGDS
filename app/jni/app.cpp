@@ -310,6 +310,11 @@ void* run(void*) {
     }
     code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
   }
+  // A clean end has read every frame the guest published (review 178).
+  if (ok && k != boundary::load(c.frame_seq)) {
+    LOG("FAIL frames read %u, published %u", k, boundary::load(c.frame_seq));
+    ok = false;
+  }
   LOG("END %s: frames read %u, published %u, done %u, timeouts guest %u app %u, run_state %u "
       "exit_code %d, guest exit %d",
       ok ? "ok" : "FAIL", k, c.frame_seq, c.frame_done, c.guest_timeouts, c.app_timeouts,

@@ -166,6 +166,12 @@ int main(int argc, char** argv) {
   }
   fclose(frames);
   if (!exited) code = reap(child);
+  // A clean end has read every frame the guest published (review 178); --stop-after stops reading
+  // on purpose and leaves the ring's frames unread.
+  if (ok && stop_after < 0 && k != boundary::load(c.frame_seq)) {
+    printf("pica-live: FAIL frames read %u, published %u\n", k, boundary::load(c.frame_seq));
+    ok = false;
+  }
   printf("pica-live: %u frames, timeouts guest %u app %u, run_state %u exit_code %d\n", k,
          c.guest_timeouts, c.app_timeouts, c.run_state, c.exit_code);
   printf("pica-live: command exit %d\n", code);
