@@ -88,6 +88,12 @@ constexpr Table make_table() {
 }
 constexpr Table kHandlers = make_table();
 
+// Register names, GPUREG_ prefix dropped, nullptr where the page lists none. Generated from
+// docs/reference/GPU_Internal Registers - 3dbrew.html by tools/gen-pica-names.py.
+constexpr const char* kNames[kNumRegs] = {
+#include "pica_names.inc"
+};
+
 // "Parameter masking": header bit 16 + i set means byte i of the parameter is written.
 constexpr uint32_t byte_mask(uint32_t mask) {
   return ((mask & 1) ? 0x000000FFu : 0) | ((mask & 2) ? 0x0000FF00u : 0) |
@@ -100,7 +106,10 @@ const char* format_stop(const Status& s, char* buf, size_t size) {
   if (size == 0) return buf;
   switch (s.stop) {
     case Stop::kRegister:
-      snprintf(buf, size, "pica: STOP 0x%03X frame %u", s.id, s.frame);
+      if (s.id < kNumRegs && kNames[s.id])
+        snprintf(buf, size, "pica: STOP %s (0x%03X) frame %u", kNames[s.id], s.id, s.frame);
+      else
+        snprintf(buf, size, "pica: STOP 0x%03X frame %u", s.id, s.frame);
       break;
     case Stop::kTruncated:
       snprintf(buf, size, "pica: STOP truncated command at word %zu frame %u", s.word, s.frame);
