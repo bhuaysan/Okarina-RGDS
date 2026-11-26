@@ -38,6 +38,7 @@ struct Combiner {
   TevStage stage[6];
   uint32_t sources;       // bit N: some stage's combine reads source value N
   float constant[6][4];   // GPUREG_TEXENVi_COLOR as R, G, B, A in 0..1
+  bool fog;               // the fog follows the stages (fog.h; false here, set by the caller)
 };
 
 // The first register of stage i's five (SOURCE, OPERAND, COMBINER, COLOR, SCALE follow it).
@@ -52,7 +53,8 @@ uint32_t combiner_config(const Gpu& gpu, Combiner* c);
 // semantics (`in vec4 pica_o<k>`, as vsh_glsl() writes them), the constants as `uniform vec4
 // pica_const[6]`, the result to `out vec4 pica_colour`. A texture source N calls `vec4
 // pica_texture<N>()`, which `textures` must define (GLSL text put before main(); the texture
-// units' card supplies it); nullptr when `c` reads no texture. Returns kNumRegs, or SH_OUTMAP_O0
+// units' card supplies it); nullptr when `c` reads no texture. With `c.fog` the result goes
+// through fog_glsl()'s pica_fog() (card 076). Returns kNumRegs, or SH_OUTMAP_O0
 // (0x050) when a stage reads the primary colour and `v` does not map all four of its components.
 uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textures,
                        char** source);

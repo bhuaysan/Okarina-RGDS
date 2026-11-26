@@ -22,6 +22,11 @@ linear heap after applying every MEMORY record in order, then the last line.
              (each pixel centre inside or outside, the colours interpolated), for `pica-replay
              replay DIR 3 DIR/top.png DIR/bottom.png`. The memory line is not computed: GL's
              interpolation is compared through the PNG, with a tolerance
+  fog        the same as triangle, with two quads in a combiner constant through fog mode 5 (card
+             076): the top half of the bottom buffer without, the bottom half with Z flip, each
+             with its depth running from 0 to 1 across the buffer's first axis, and a fog table
+             of our own sent in frame 2's list; DIR/want-bottom.png as computed here (the table
+             read at each pixel centre's depth, ledger A158, A159)
   transfer   the same, and frame 1 sends a DisplayTransfer of a kind not implemented (flipped)
   screens    the same, and frame 1 sends the game's three kinds of DisplayTransfer (2x1 downscale,
              crop, plain) from tiled buffers we filled, with framebuffer info for both screens;
@@ -196,6 +201,54 @@ def rasterize(vram):
                 vram[o:o + 4] = bytes(min(255, int(c[k] * 255 + 0.5)) for k in (3, 2, 1, 0))
 
 
+# The fog of 'fog' (card 076): a table of our own, entry i of value round(2047 * (1 - (i / 128)^2))
+# in 2048ths, each difference the next value minus this one (the last to 0 at depth 1), sent as
+# INDEX 0, 64 DATA0 writes, INDEX 64 and 64 DATA5 writes (the DATA ids are one queue); the colour
+# of the fragments TRI_CONSTANT, the fog colours of the two draws, and their TEXENV_UPDATE_BUFFER
+# (mode 5; the second with Z flip, and buffer inputs that change nothing).
+FOG_VALUES = [round(2047 * (1 - (i / 128) ** 2)) for i in range(129)]
+FOG_COLOURS = (0x00306090, 0x00C0A020)
+FOG_MODES = (0x00000005, 0x00011105)
+
+
+def fog_entry(i):
+    return FOG_VALUES[i] << 13 | ((FOG_VALUES[i + 1] - FOG_VALUES[i]) & 0x1FFF)
+
+
+FOG_SETUP = [r for r in TRI_SETUP if r[0] not in (0x227, 0x25F, 0x22F, 0x231, 0x111, 0x0C3)
+             and not (r[0] == 0x0C0 and r[1] == 0x0EE00EE0)] + \
+            [(0x0C0, 0x0EEE0EEE), (0x0C3, TRI_CONSTANT), (0x228, 6), (0x0E6, 0)] + \
+            [(0x0E8, fog_entry(i)) for i in range(64)] + [(0x0E6, 64)] + \
+            [(0x0ED, fog_entry(i)) for i in range(64, 128)] + \
+            [(0x0E1, FOG_COLOURS[0]), (0x0E0, FOG_MODES[0]), (0x227, 0x88000500), (0x25F, 1),
+             (0x22F, 1), (0x231, 1), (0x0E1, FOG_COLOURS[1]), (0x0E0, FOG_MODES[1]),
+             (0x227, 0x8800050C), (0x25F, 1), (0x22F, 1), (0x231, 1), (0x111, 1)]
+
+
+def fog_factor(depth, flip):
+    """The table read at a depth (ledger A158), apart from runtime/pica: 128 entries over 0..1,
+    entry floor(depth * 128), its value plus its difference times the fraction past it."""
+    d = min(1.0, max(0.0, 1 - depth if flip else depth))
+    x = d * 128
+    i = min(int(x), 127)
+    v, diff = FOG_VALUES[i], FOG_VALUES[i + 1] - FOG_VALUES[i]
+    return min(1.0, max(0.0, (v + diff * (x - i)) / 2048))
+
+
+def fog_pixels(vram):
+    """The two quads of 'fog' into the bottom buffer: rows 0-159 the first draw, 160-319 the
+    second; pixel (x, y) at depth (x + 0.5) / 240; RGB = colour * f + fog * (1 - f), alpha 1."""
+    const = [(TRI_CONSTANT >> s & 0xFF) / 255 for s in (0, 8, 16)]
+    for y in range(320):
+        t = 0 if y < 160 else 1
+        fog = [(FOG_COLOURS[t] >> s & 0xFF) / 255 for s in (0, 8, 16)]
+        for x in range(240):
+            f = fog_factor((x + 0.5) / 240, t == 1)
+            c = [const[k] * f + fog[k] * (1 - f) for k in range(3)] + [1.0]
+            o = BOTTOM_IN - VRAM + 4 * tiled_index(x, y, 240)
+            vram[o:o + 4] = bytes(min(255, int(c[k] * 255 + 0.5)) for k in (3, 2, 1, 0))
+
+
 def frames(kind):
     """The frames, each a list of (type, payload) records, before any breakage."""
     L, V = LINEAR, VRAM
@@ -233,13 +286,23 @@ def frames(kind):
           ranged(MEMORY, L + LINEAR_SIZE - 4, counter(4, 7)),       # the heap's last word
           (FBINFO, fb)]
     f3 = [(FBINFO, fb)]
-    if kind == 'triangle':
+    if kind in ('triangle', 'fog'):
         tri = words(*[w for reg, value in TRI_SETUP for w in (value, 0x000F0000 | reg)], *FIN)
         verts = b''.join(struct.pack('<8f', x / 120 - 1, y / 160 - 1, -0.5, 1, r, g, b, 1)
                          for x, y, r, g, b in TRI_VERTICES)
+        indices = words(0x00010000, 0x00030002, 0x00050004, 0)
+        if kind == 'fog':
+            # Two quads, x from -1 to 1 at depth 0 to 1 (z = -depth, w = 1, the depth map off):
+            # the first over y -1..0 (rows 0-159), the second over 0..1.
+            tri = words(*[w for reg, value in FOG_SETUP for w in (value, 0x000F0000 | reg)], *FIN)
+            verts = b''.join(struct.pack('<8f', x, y, -(x + 1) / 2, 1, 1, 1, 1, 1)
+                             for y0, y1 in ((-1, 0), (0, 1))
+                             for x, y in ((-1, y0), (1, y0), (1, y1), (-1, y1)))
+            indices = words(0x00010000, 0x00000002, 0x00030002, 0x00050004, 0x00040006,
+                            0x00070006)
         f2 = [ranged(MEMORY, BOTTOM_IN, tiled(240, 320, lambda x, y: (0x10, 0x20, 0x30))),
               ranged(MEMORY, V + 0x4000, verts),
-              ranged(MEMORY, L + 0x500, words(0x00010000, 0x00030002, 0x00050004, 0)),
+              ranged(MEMORY, L + 0x500, indices),
               gx(0x01000105, L + 0x600, len(tri)),
               ranged(MEMORY, L + 0x600, tri),
               gx(0x01000101, L + 0x600, len(tri)),
@@ -345,22 +408,24 @@ def expected(fr, kind, directory):
                 last = 'pica: STOP COLOR_OPERATION (0x100) frame 2'
             elif t == LIST and kind == 'triangle' and k == 2:
                 rasterize(vram)
+            elif t == LIST and kind == 'fog' and k == 2:
+                fog_pixels(vram)
             if last.startswith('pica: STOP'):
                 break
         if last.startswith('pica: STOP'):
             break
-        if (kind, k) in (('screens', 1), ('triangle', 3)):
+        if (kind, k) in (('screens', 1), ('triangle', 3), ('fog', 3)):
             for name, at, rows in (('top', TOP_OUT, 400), ('bottom', BOTTOM_OUT, 320)):
                 png(os.path.join(directory, 'want-%s.png' % name), 240, rows, linear, at - LINEAR)
                 shots += 'pica-replay: wrote %s 240x%d\n' % (os.path.join(directory, name + '.png'), rows)
-    if kind == 'triangle':
+    if kind in ('triangle', 'fog'):
         return shots + last + '\n'
     return shots + 'pica-replay: memory VRAM crc32 %08X linear heap crc32 %08X\n%s\n' % (
         zlib.crc32(vram), zlib.crc32(linear), last)
 
 
 def main(argv):
-    kinds = ('end', 'draw', 'triangle', 'transfer', 'screens', 'fbinfo', 'outside', 'bad-header',
+    kinds = ('end', 'draw', 'triangle', 'fog', 'transfer', 'screens', 'fbinfo', 'outside', 'bad-header',
              'bad-offset', 'bad-type', 'cut', 'bad-list', 'missing')
     if len(argv) != 3 or argv[2] not in kinds:
         print('usage: make-capture.py DIR {%s}' % ','.join(kinds), file=sys.stderr)

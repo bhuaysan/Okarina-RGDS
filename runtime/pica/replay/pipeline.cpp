@@ -128,12 +128,16 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   if ((c.sources & pica::kTextureSources) != 0) return false;
   *stop = pica::fragment_ops(gpu);
   if (*stop != pica::kNumRegs) return false;
+  pica::Fog fog;  // fragment_ops() passed it (card 076)
+  pica::fog_config(gpu, &fog);
+  c.fog = fog.on;
   uint32_t program;
   *stop = programs_.get(c, v, shader, nullptr, &program);
   if (*stop != pica::kNumRegs) return false;
   glUseProgram(program);
   vshader::set_uniforms(program, v, d);
   fshader::set_uniforms(program, c);
+  if (fog.on) fshader::set_fog_uniforms(program, fog);
   // GL's own steps after the fragment shader that the PICA's registers do not ask for are off:
   // fragment_ops() passed only a blend that leaves the source unchanged, and no scissor test.
   glDisable(GL_BLEND);

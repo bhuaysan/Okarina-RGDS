@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #include "combiner.h"
+#include "fog.h"
 
 namespace fshader {
 
@@ -40,5 +41,8 @@ class Cache {
 // Sets the combiner's uniforms on `program` (from a Cache, current): pica_const[0-5], the six
 // stages' constant colours.
 void set_uniforms(uint32_t program, const pica::Combiner& c);
+// And the fog's (card 076), on a program made with Combiner::fog: pica_fog_colour (Z flip in w),
+// pica_fog_lut, the table's 128 entries two to a vec4.
+void set_fog_uniforms(uint32_t program, const pica::Fog& f);
 
 }  // namespace fshader
