@@ -25,15 +25,14 @@ sh tests/guest/build.sh "$OUT/guest" >/dev/null
 cp "$OUT/guest/guest" "$LIB/libguest.so"
 cp "$OUT/guest/f_boundary_draw.elf" "$LIB/libf_boundary_draw.so"
 
-# The native library: runtime/pica, the replay's GL half (headless egl.cpp only links), the app.
+# The native library: every runtime/pica source, the replay's GL half without its two programs
+# (headless egl.cpp only links), the app. --no-undefined: a source missing here fails the build,
+# not the library's load on the device.
+PICA=$(ls runtime/pica/*.cpp runtime/pica/replay/*.cpp | grep -v -e '/replay/main.cpp$' -e '/replay/live.cpp$')
+# shellcheck disable=SC2086
 "$BIN/aarch64-linux-android34-clang++" -std=c++20 -O2 -shared -fPIC -Wall -Wextra -Werror \
-  -fno-exceptions -fno-rtti -I runtime/pica -I runtime/pica/replay \
-  -o "$LIB/liboot3d.so" app/jni/app.cpp \
-  runtime/pica/pica.cpp runtime/pica/draw.cpp runtime/pica/transfer.cpp runtime/pica/vsh.cpp \
-  runtime/pica/combiner.cpp runtime/pica/texture.cpp runtime/pica/texunit.cpp \
-  runtime/pica/replay/png.cpp runtime/pica/replay/egl.cpp runtime/pica/replay/targets.cpp \
-  runtime/pica/replay/pipeline.cpp runtime/pica/replay/vshader.cpp runtime/pica/replay/fshader.cpp \
-  runtime/pica/replay/textures.cpp runtime/pica/replay/replay.cpp \
+  -fno-exceptions -fno-rtti -I runtime/pica -I runtime/pica/replay -Wl,--no-undefined \
+  -o "$LIB/liboot3d.so" app/jni/app.cpp $PICA \
   -landroid -llog -lEGL -lGLESv3 -static-libstdc++
 
 "$BT/aapt2" link -o "$OUT/base.apk" --manifest app/AndroidManifest.xml -I "$JAR"
