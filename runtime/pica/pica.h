@@ -20,7 +20,12 @@ enum class Stop : uint8_t {
   kRegister,   // a write to `id` with no implementation: a trigger (pica.cpp), or an id >= kNumRegs
   kTruncated,  // the command starting at word `word` of the list runs past the list's end
   kUnfinalized,  // submit_list(): the list was processed to its end without a FINALIZE write
+  kVertexShader,  // a draw needs its vertex shader, which has no translation yet (card 068-c)
 };
+
+// Not a register: what a renderer names (Renderer::draw) when a draw reaches its vertex shader
+// without a translation of it; the stop is then kVertexShader.
+constexpr uint32_t kVertexShader = 0x10000;
 
 struct Status {
   Stop stop = Stop::kNone;
@@ -33,8 +38,9 @@ struct Status {
 // kRegister: "pica: STOP DRAWELEMENTS (0x22F) frame 3", the name (GPUREG_ dropped)
 // from the saved 3dbrew page, or "pica: STOP 0x045 frame 3" where the page has none and for ids
 // >= kNumRegs. kTruncated: "pica: STOP truncated command at word 5
-// frame 3". kUnfinalized: "pica: STOP list without FINALIZE frame 3". kNone: "". The one place
-// the line is made, so that register names go in here.
+// frame 3". kUnfinalized: "pica: STOP list without FINALIZE frame 3". kVertexShader: "pica: STOP
+// vertex shader frame 3". kNone: "". The one place the line is made, so that register names go
+// in here.
 const char* format_stop(const Status& s, char* buf, size_t size);
 
 // The vertex shader's uploaded memory (card 066; GPU_Internal Registers - 3dbrew.html, "Shader

@@ -9,7 +9,8 @@
 //           replay's end Targets::finish(), so that what a flush left reaches VRAM in time.
 //   LIST    fed to runtime/pica as one command list (pica::Gpu::submit_list), in order; its
 //           FRAMEBUFFER_FLUSH and _INVALIDATE act on the GL targets (targets.h), which hold the
-//           colour and depth buffers between VRAM and GL.
+//           colour and depth buffers between VRAM and GL, and its draws go to the pipeline
+//           (pipeline.h, card 068-c), in the headless GL context the replay opens first.
 //   GX      RequestDMA and FlushCacheRegions have done their work through the MEMORY records that
 //           follow them, ProcessCommandList through its LIST; each must be followed by those
 //           records, in order, before the next GX or FBINFO record (other MEMORY records may come
@@ -26,7 +27,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "egl.h"
 #include "pica.h"
+#include "pipeline.h"
 #include "png.h"
 #include "targets.h"
 #include "transfer.h"
@@ -349,14 +352,18 @@ int replay(const char* dir, const Shot* shot) {
   s.vram = static_cast<uint8_t*>(calloc(kVramSize, 1));
   s.linear = static_cast<uint8_t*>(calloc(kLinearSize, 1));
   targets::Targets targets(s.vram);
+  pipeline::Pipeline pipeline(targets, s.vram, s.linear);
   s.targets = &targets;
-  s.gpu.set_renderer(&targets);
+  s.gpu.set_renderer(&pipeline);
   uint32_t frames = 0;
   bool stop = false, ok = false;
+  const char* why = "";
   if (data == nullptr || index == nullptr)
     bad("%s: cannot open capture.bin and index.bin", dir);
   else if (s.vram == nullptr || s.linear == nullptr)
     bad("out of memory");
+  else if (!headless::open(&why))
+    bad("EGL: %s", why);
   else
     ok = run(s, data, index, shot, &frames, &stop);
   if (data != nullptr) fclose(data);

@@ -346,6 +346,9 @@ const char* format_stop(const Status& s, char* buf, size_t size) {
     case Stop::kUnfinalized:
       snprintf(buf, size, "pica: STOP list without FINALIZE frame %u", s.frame);
       break;
+    case Stop::kVertexShader:
+      snprintf(buf, size, "pica: STOP vertex shader frame %u", s.frame);
+      break;
     case Stop::kNone:
       buf[0] = '\0';
       break;
@@ -365,7 +368,7 @@ bool Gpu::write(uint32_t id, uint32_t param, uint32_t mask) {
 }
 
 void Gpu::stop_at(uint32_t id) {
-  status_.stop = Stop::kRegister;
+  status_.stop = id == kVertexShader ? Stop::kVertexShader : Stop::kRegister;
   status_.id = id;
   status_.frame = frame_;
 }

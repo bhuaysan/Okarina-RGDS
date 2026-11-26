@@ -12,7 +12,7 @@ linear heap after applying every MEMORY record in order, then the last line.
   end        4 frames that replay to "pica: END after 4 frames"
   draw       the same, and frame 2's list flushes and invalidates the framebuffer, then sets up
              and draws one triangle of a vertex array in VRAM with 16-bit indices in the linear
-             heap (DRAWELEMENTS, card 068-b)
+             heap (DRAWELEMENTS, card 068-b), which stops at its vertex shader (card 068-c)
   transfer   the same, and frame 1 sends a DisplayTransfer of a kind not implemented (flipped)
   screens    the same, and frame 1 sends the game's three kinds of DisplayTransfer (2x1 downscale,
              crop, plain) from tiled buffers we filled, with framebuffer info for both screens;
@@ -245,7 +245,7 @@ def expected(fr, kind, directory):
                 if struct.unpack_from('<I', p, 20)[0] != 0x121:
                     last = 'pica: STOP FBINFO top format 0x%08X frame %d' % (struct.unpack_from('<I', p, 20)[0], k)
             elif t == LIST and kind == 'draw' and k == 2:
-                last = 'pica: STOP DRAWELEMENTS (0x22F) frame 2'
+                last = 'pica: STOP vertex shader frame 2'
             if last.startswith('pica: STOP'):
                 break
         if last.startswith('pica: STOP'):

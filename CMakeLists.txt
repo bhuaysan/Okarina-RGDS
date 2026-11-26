@@ -64,7 +64,7 @@ pkg_check_modules(MESA_GLES REQUIRED IMPORTED_TARGET egl glesv2)
 # Its GL half (card 067-a) is a library, so that tests/pica/g_<name>.cpp, the tests that need a
 # GL context, link it too; they are built as build/pica/g_<name> and run like the t_ tests.
 add_library(pica_gl STATIC runtime/pica/replay/png.cpp runtime/pica/replay/egl.cpp
-            runtime/pica/replay/targets.cpp)
+            runtime/pica/replay/targets.cpp runtime/pica/replay/pipeline.cpp)
 target_include_directories(pica_gl PUBLIC runtime/pica/replay)
 target_link_libraries(pica_gl PUBLIC pica PkgConfig::MESA_GLES)
 target_compile_options(pica_gl PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
