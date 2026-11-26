@@ -14,8 +14,9 @@ using Handler = bool (*)(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
 
 // Configuration and data-transfer registers, the 11 ids without a name on the page among them
 // (D16, spike S12): stored, no effect. A data-transfer register (a FIFO such as
-// GPUREG_VSH_FLOATUNIFORM_DATAi) keeps only its last value here; the card that implements the
-// feature that reads it adds its handler.
+// GPUREG_VSH_FLOATUNIFORM_DATAi, the fog table's GPUREG_FOG_LUT_DATAi) keeps only its last value
+// here until the card that implements the feature that reads it adds its handler (cards 066,
+// 076 did).
 bool store(Gpu&, uint32_t, uint32_t, uint32_t) { return true; }
 
 // A register whose write starts an action, none of which has an implementation yet. It stops
@@ -82,7 +83,8 @@ bool vsh_inputbuffer_config(Gpu&, uint32_t, uint32_t param, uint32_t mask) {
 //                GPUREG_RESTART_PRIMITIVE"), which the game never writes;
 //   0x28F        GPUREG_GSH_CODETRANSFER_END, "Signal transfer end" (3dbrew), and 0x2EF,
 //                GPUREG_VSH2_CODETRANSFER_END (gbatek).
-// Plus 0x110 and 0x111 without a renderer (below), 0x125 in gas mode, 0x233-0x235 in immediate mode, the geometry-shader modes and the
+// Plus the fog table's transfer registers 0x0E6 and 0x0E8-0x0EF (card 076, below), 0x110 and
+// 0x111 without a renderer (below), 0x125 in gas mode, 0x233-0x235 in immediate mode, the geometry-shader modes and the
 // vertex shader's transfer registers (above, below), and what the draw's handlers stop at (card
 // 068-b, below): GPUREG_DRAWELEMENTS (0x22F), GPUREG_VTX_FUNC (0x231, above),
 // GPUREG_FIXEDATTRIB_INDEX and _DATAi (0x232-0x235), GPUREG_RESTART_PRIMITIVE (0x25F), each with
@@ -122,6 +124,8 @@ constexpr Table make_table() {
   t.h[0x232] = fixedattrib_index;
   for (uint32_t id = 0x233; id <= 0x235; ++id) t.h[id] = fixedattrib_data;
   t.h[0x25F] = restart_primitive;
+  t.h[0x0E6] = fog_lut;
+  for (uint32_t id = 0x0E8; id <= 0x0EF; ++id) t.h[id] = fog_lut;
   t.h[0x229] = geostage_config;
   t.h[0x244] = vsh_com_mode;
   t.h[0x2B9] = vsh_inputbuffer_config;
@@ -217,6 +221,31 @@ bool framebuffer_cache(Gpu& g, uint32_t id, uint32_t param, uint32_t mask) {
   if (id == 0x111 ? g.renderer_->flush(g, &stop) : g.renderer_->invalidate(g, &stop)) return true;
   g.stop_at(stop);
   return false;
+}
+
+// GPUREG_FOG_LUT_INDEX (0x0E6) and GPUREG_FOG_LUT_DATA0-7 (0x0E8-0x0EF), card 076: the index
+// "is used to set what index to write to with GPUREG_FOG_LUT_DATAi", bits 0-15 (3dbrew), 0-6
+// "(0..7Fh)" (gbatek); the DATA registers "behave as a FIFO queue. Each write to these registers
+// writes the provided value to the fog look-up table, starting at the index selected" (3dbrew),
+// and "the index is incremented on FOG_LUT_DATA writes" (gbatek); an entry is bits 0-23 of "128
+// elements" (both pages). What no page settles stops, naming the id (ledger A160): a mask other
+// than 0xF, an index past 127, a DATA write before any INDEX write or past the table's end
+// (whether the index wraps is on no page), a DATA value with bits 24-31 set. The game writes
+// INDEX 0, then 128 DATA0 words, mask 0xF, every time (frames 0-1000: 20,762 times).
+bool fog_lut(Gpu& g, uint32_t id, uint32_t param, uint32_t mask) {
+  if (mask != 0xF) return false;
+  if (id == 0x0E6) {
+    if (param >= kFogEntries) return false;
+    g.fog_at_ = param;
+    return true;
+  }
+  if (g.fog_at_ >= kFogEntries || (param >> 24) != 0) return false;
+  if (!g.fog_set_[g.fog_at_]) {
+    g.fog_set_[g.fog_at_] = true;
+    ++g.fog_written_;
+  }
+  g.fog_lut_[g.fog_at_++] = param;
+  return true;
 }
 
 // GPUREG_FIXEDATTRIB_INDEX (0x232) bits 0-3 "Fixed attribute index (0-11, 0xF = immediate-mode

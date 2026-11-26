@@ -16,6 +16,15 @@ constexpr GLenum kTypes[4] = {GL_BYTE, GL_UNSIGNED_BYTE, GL_SHORT, GL_FLOAT};
 // 5 Less than or equal, 6 Greater than, 7 Greater than or equal" (3DS GPU - gbatek.html).
 constexpr GLenum kDepthFuncs[8] = {GL_NEVER, GL_ALWAYS, GL_EQUAL,   GL_NOTEQUAL,
                                    GL_LESS,  GL_LEQUAL, GL_GREATER, GL_GEQUAL};
+// BLEND_FUNC's function values 0-13 in the page's order ("0 Zero, 1 One, 2 Source color, ...,
+// 13 One minus constant alpha", GPU_Internal Registers - 3dbrew.html) as GL's factors of the
+// same names (card 075, ledger A154); 14 and 15 stop in pica::fragment_config().
+constexpr GLenum kBlendFactors[14] = {
+    GL_ZERO,           GL_ONE,         GL_SRC_COLOR,      GL_ONE_MINUS_SRC_COLOR,
+    GL_DST_COLOR,      GL_ONE_MINUS_DST_COLOR,            GL_SRC_ALPHA,
+    GL_ONE_MINUS_SRC_ALPHA,            GL_DST_ALPHA,      GL_ONE_MINUS_DST_ALPHA,
+    GL_CONSTANT_COLOR, GL_ONE_MINUS_CONSTANT_COLOR,       GL_CONSTANT_ALPHA,
+    GL_ONE_MINUS_CONSTANT_ALPHA};
 
 }  // namespace
 
@@ -90,7 +99,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     glEnableVertexAttribArray(a.reg);
   }
   // The colour and depth buffers, and the state of the draw (ledger A130). GL's window
-  // coordinates are the buffer's own axes: x along FRAMEBUFFER_DIM's first, y its rows (A121).
+  // coordinates are the buffer's own axes: x along FRAMEBUFFER_DIM's first, y its rows, window
+  // row y held in memory row height - 1 - y (A121, A162; targets.cpp).
   *stop = targets_.bind(gpu);
   if (*stop != pica::kNumRegs) return false;
   glViewport(d.viewport_x, d.viewport_y, GLsizei(d.viewport_w), GLsizei(d.viewport_h));
@@ -154,16 +164,33 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   if (units != 0 && !pica::texunit_glsl(c, v, units, text, sizeof text)) return false;
   *stop = pica::fragment_ops(gpu);
   if (*stop != pica::kNumRegs) return false;
+  pica::Fragment f;
+  pica::fragment_config(gpu, &f);  // fragment_ops() passed it
+  pica::Fog fog;  // fragment_ops() passed it (card 076)
+  pica::fog_config(gpu, &fog);
+  c.fog = fog.on;
   uint32_t program;
-  *stop = programs_.get(c, v, shader, units != 0 ? text : nullptr, &program);
+  *stop = programs_.get(c, v, shader, units != 0 ? text : nullptr, &program, f.alpha_func);
   if (*stop != pica::kNumRegs) return false;
   glUseProgram(program);
   vshader::set_uniforms(program, v, d);
   fshader::set_uniforms(program, c);
   textures::set_uniforms(program, units, bias);
+  if (fog.on) fshader::set_fog_uniforms(program, fog);
+  // The alpha test's reference (in the shader, A156) and the blend (card 075, A154): equation
+  // Add, the function values as GL's factors of the same names, BLEND_COLOR as GL's constant.
+  glUniform1f(glGetUniformLocation(program, "pica_alpha_ref"), float(f.alpha_ref));
+  if (f.blend) {
+    glEnable(GL_BLEND);
+    glBlendEquation(GL_FUNC_ADD);
+    glBlendFuncSeparate(kBlendFactors[f.src[0]], kBlendFactors[f.dst[0]], kBlendFactors[f.src[1]],
+                        kBlendFactors[f.dst[1]]);
+    glBlendColor(f.colour[0], f.colour[1], f.colour[2], f.colour[3]);
+  } else {
+    glDisable(GL_BLEND);
+  }
   // GL's own steps after the fragment shader that the PICA's registers do not ask for are off:
-  // fragment_ops() passed only a blend that leaves the source unchanged, and no scissor test.
-  glDisable(GL_BLEND);
+  // fragment_ops() passed no scissor test, no stencil test.
   glDisable(GL_SCISSOR_TEST);
   glDisable(GL_STENCIL_TEST);
   glDisable(GL_DITHER);

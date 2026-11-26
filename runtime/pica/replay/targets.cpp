@@ -18,11 +18,14 @@ uint32_t to_gl(uint32_t v, bool colour) { return colour ? __builtin_bswap32(v) :
 uint32_t to_vram(uint32_t w, bool colour) { return colour ? __builtin_bswap32(w) : w >> 8 | w << 24; }
 
 // Copies a whole buffer between VRAM at `tiled` (8x8 tiles, pica::tiled_index) and `linear`,
-// GL's rows from its first: GL row y is the buffer's row y (ledger A121).
+// GL's rows from its first: GL row y (window y) is the buffer's row h - 1 - y in memory, the rows
+// counted from the end as a texture's are (A151), so memory row 0 holds the window's top row
+// (card 077, ledger A162: the game's title reads unmirrored only so, A163; no page gives the
+// buffer's row order, and the same screens would come from a DisplayTransfer that reversed rows).
 void copy(uint8_t* tiled, uint32_t* linear, uint32_t w, uint32_t h, bool colour, bool to_tiled) {
   for (uint32_t y = 0; y < h; ++y)
     for (uint32_t x = 0; x < w; ++x) {
-      uint8_t* p = tiled + 4 * size_t(pica::tiled_index(x, y, w));
+      uint8_t* p = tiled + 4 * size_t(pica::tiled_index(x, h - 1 - y, w));
       uint32_t v;
       if (to_tiled) {
         v = to_vram(linear[size_t(y) * w + x], colour);

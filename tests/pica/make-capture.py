@@ -29,6 +29,21 @@ linear heap after applying every MEMORY record in order, then the last line.
              overwrites one texture with a MEMORY record and one with a DisplayTransfer and draws
              both again; also writes DIR/want-bottom.png as computed here (texels decoded here,
              t = 0 the last row in memory), compared like triangle's
+  fragment   the same as triangle, with seven overlapping triangles in constant colours that
+             exercise the fragment operations (card 075): the depth test and write, blending
+             with the game's kinds of factors and BLEND_COLOR, the alpha test keeping and
+             discarding a triangle, the colour write mask; DIR/want-bottom.png as computed here
+  fog        the same as triangle, with two quads in a combiner constant through fog mode 5 (card
+             076): the top half of the bottom buffer without, the bottom half with Z flip, each
+             with its depth running from 0 to 1 across the buffer's first axis, and a fog table
+             of our own sent in frame 2's list; DIR/want-bottom.png as computed here (the table
+             read at each pixel centre's depth, ledger A158, A159)
+  orient     the same as end, and frame 2 draws an "L" and a textured quad into the bottom screen's
+             buffer, frame 3 transfers it (card 077): every texel of the 16x16 RGB565 texture
+             differs, the L has no symmetry. Also writes DIR/want-bottom.png, painted directly in
+             the screen's axes (orient_golden), and prints the memory line from this file's own
+             rasterizer (orient_rasterize), so that the image and the bytes of the render target
+             each pin the chain from the vertices to the screen (A162-A164)
   transfer   the same, and frame 1 sends a DisplayTransfer of a kind not implemented (flipped)
   screens    the same, and frame 1 sends the game's three kinds of DisplayTransfer (2x1 downscale,
              crop, plain) from tiled buffers we filled, with framebuffer info for both screens;
@@ -183,7 +198,8 @@ def rasterize(vram):
     pixel (x, y) is covered when its centre (x + 0.5, y + 0.5) is inside. The vertices lie on the
     1/8 grid, which a rasterizer's subpixel grid (1/256 on llvmpipe) holds exactly, and no centre
     lies on an edge (checked here in eighths, as integers), so no rule for edges is needed.
-    The colour is the vertices' interpolated linearly (w is 1), or the constant; stored A, B, G, R."""
+    The colour is the vertices' interpolated linearly (w is 1), or the constant; stored A, B, G, R,
+    window row y in the buffer's memory row 319 - y (A162)."""
     const = [(TRI_CONSTANT >> s & 0xFF) / 255 for s in (0, 8, 16, 24)]
     for t in range(2):
         v = [(int(8 * x), int(8 * y), (r, g, b, 1.0)) for x, y, r, g, b in TRI_VERTICES[3 * t:3 * t + 3]]
@@ -200,7 +216,7 @@ def rasterize(vram):
                 if min(w) < 0:
                     continue
                 c = const if t == 1 else [sum(w[i] * v[i][2][k] for i in range(3)) for k in range(4)]
-                o = BOTTOM_IN - VRAM + 4 * tiled_index(x, y, 240)
+                o = BOTTOM_IN - VRAM + 4 * tiled_index(x, 319 - y, 240)  # A162
                 vram[o:o + 4] = bytes(min(255, int(c[k] * 255 + 0.5)) for k in (3, 2, 1, 0))
 
 
@@ -353,7 +369,8 @@ def tex_vertices():
 def tex_rasterize(vram, mem, frame):
     """The quads of `frame` into the bottom buffer, apart from runtime/pica: pixel (i, j) of a
     quad samples at its centre, nearest, the texel row counted from t = 0 at the last row in
-    memory (A151); level 1 of 'mip' (its 8x8 quad is minified 2:1)."""
+    memory (A151); level 1 of 'mip' (its 8x8 quad is minified 2:1); window row y in the buffer's
+    memory row 319 - y (A162)."""
     for f, name, unit, x, y, w, h, uv, ws, wt, alpha in QUADS:
         if f != frame:
             continue
@@ -371,8 +388,115 @@ def tex_rasterize(vram, mem, frame):
                 c = texel(data, fmt, tw, int(s * tw), th - 1 - int(t * th))
                 if alpha:
                     c = (c[3], c[3], c[3], c[3])
-                o = BOTTOM_IN - VRAM + 4 * tiled_index(x + i, y + j, 240)
+                o = BOTTOM_IN - VRAM + 4 * tiled_index(x + i, 319 - (y + j), 240)  # A162
                 vram[o:o + 4] = bytes((c[3], c[2], c[1], c[0]))
+
+
+# The quads of 'orient' (card 077), each given as the rectangle a viewer of the bottom screen sees
+# (x, y from the top-left of its 320x240 image, width, height) and the texel it shows: None for the
+# whole texture, upright (memory row 0 at the top) and unmirrored, else one texel (column, memory
+# row) filling the rectangle. Together a thick "L" (a bar and a foot to its right) and the texture
+# to the right of it: under any mirror, turn or transposition of the chain the image differs.
+ORIENT_QUADS = [((40, 40, 16, 120), (15, 0)), ((40, 160, 80, 16), (0, 15)), ((200, 40, 64, 64), None)]
+ORIENT_TEX = VRAM + 0x24000  # 16x16 RGB565
+
+
+def orient_texel(c, r):
+    """Texel (column c, memory row r) of the 'orient' texture as RGB565 fields."""
+    return 2 * c, 4 * r, (c * 7 + r * 3) & 31
+
+
+def orient_rgb(c, r):
+    f = orient_texel(c, r)
+    return ext(f[0], 5), ext(f[1], 6), ext(f[2], 5)
+
+
+def orient_texture():
+    out = bytearray(16 * 16 * 2)
+    for r in range(16):
+        for c in range(16):
+            f = orient_texel(c, r)
+            struct.pack_into('<H', out, 2 * tiled_index(c, r, 16), f[0] << 11 | f[1] << 5 | f[2])
+    return bytes(out)
+
+
+def orient_window(q):
+    """A quad's vertices in the bottom buffer's window coordinates (x along FRAMEBUFFER_DIM's first
+    axis, y its rows), with texcoords: the screen shows window x = 240 - its y and window y = 320 -
+    its x (A162-A164), so the texture's u runs against window y and its t (up on the screen)
+    along window x. A single texel is sampled at its centre (t = 0 the last memory row, A151)."""
+    (vx, vy, vw, vh), tex = q
+    out = []
+    for cx in (240 - vy - vh, 240 - vy):
+        for cy in (320 - vx - vw, 320 - vx):
+            if tex is None:
+                u, t = (320 - cy - vx) / vw, 1 - (240 - cx - vy) / vh
+            else:
+                u, t = (tex[0] + 0.5) / 16, (15 - tex[1] + 0.5) / 16
+            out.append((cx, cy, u, t))
+    return out
+
+
+def orient_list():
+    regs = TEX_BASE[:]
+    for q in range(len(ORIENT_QUADS)):
+        regs += [(0x080, 0x00011001), (0x082, 16 << 16 | 16), (0x083, 0), (0x084, 0),
+                 (0x085, physical(ORIENT_TEX) >> 3), (0x08E, 3), (0x0C0, 0x00030003), (0x0C1, 0),
+                 (0x0C2, 0), (0x227, 0x80000000 | (0x08000500 + 12 * q)), (0x25F, 1), (0x22F, 1),
+                 (0x231, 1)]
+    regs += [(0x111, 1)]
+    return words(*[w for reg, value in regs for w in (value, 0x000F0000 | reg)], *FIN)
+
+
+def orient_frames():
+    """Frames 2 and 3 of 'orient'."""
+    L, V = LINEAR, VRAM
+    verts, idx = b'', b''
+    for q, quad in enumerate(ORIENT_QUADS):
+        for cx, cy, u, t in orient_window(quad):
+            verts += struct.pack('<8f', cx / 120 - 1, cy / 160 - 1, -0.5, 1, u, t, u, t)
+        idx += struct.pack('<6H', 4 * q, 4 * q + 1, 4 * q + 2, 4 * q + 1, 4 * q + 3, 4 * q + 2)
+    a = orient_list()
+    info = words(0x100, 0, TOP_OUT, TOP_OUT, 0x2D0, 0x121, 0, 0, *[0] * 8,
+                 0x100, 0, BOTTOM_OUT, 0, 0x2D0, 0x101, 0, 0, *[0] * 8)
+    f2 = [ranged(MEMORY, BOTTOM_IN, tiled(240, 320, lambda x, y: (0x10, 0x20, 0x30))),
+          ranged(MEMORY, ORIENT_TEX, orient_texture()),
+          ranged(MEMORY, V + 0x4000, verts), ranged(MEMORY, L + 0x500, idx),
+          gx(0x01000105, L + 0x600, len(a)), ranged(MEMORY, L + 0x600, a),
+          gx(0x01000101, L + 0x600, len(a)), ranged(LIST, L + 0x600, a), (FBINFO, info)]
+    f3 = [gx(0x01000103, BOTTOM_IN, BOTTOM_OUT, 320 << 16 | 240, 320 << 16 | 240, 0x1000),
+          (FBINFO, info), (FBINFO, info)]
+    return f2, f3
+
+
+def orient_rasterize(vram):
+    """The quads of 'orient' into the bottom buffer as GL draws them, apart from runtime/pica:
+    each window pixel inside a quad samples, nearest, its texcoords interpolated at its centre,
+    the texel row counted from t = 0 at the last row in memory (A151); window row y stored in
+    the buffer's memory row 319 - y (A162)."""
+    for quad in ORIENT_QUADS:
+        v = orient_window(quad)
+        x0, x1, y0, y1 = v[0][0], v[3][0], v[0][1], v[3][1]
+        for wx in range(x0, x1):
+            for wy in range(y0, y1):
+                fx, fy = (wx + 0.5 - x0) / (x1 - x0), (wy + 0.5 - y0) / (y1 - y0)
+                u = v[0][2] + fx * (v[2][2] - v[0][2]) + fy * (v[1][2] - v[0][2])
+                t = v[0][3] + fx * (v[2][3] - v[0][3]) + fy * (v[1][3] - v[0][3])
+                r, g, b = orient_rgb(int(u * 16), 15 - int(t * 16))
+                o = BOTTOM_IN - VRAM + 4 * tiled_index(wx, 319 - wy, 240)
+                vram[o:o + 4] = bytes((255, b, g, r))
+
+
+def orient_golden(path):
+    """The bottom screen of 'orient' as a viewer sees it, painted in its own axes from
+    ORIENT_QUADS alone: the background, the L in its texels' colours, the texture upright."""
+    img = [[(0x10, 0x20, 0x30)] * 320 for _ in range(240)]
+    for (vx, vy, vw, vh), tex in ORIENT_QUADS:
+        for y in range(vy, vy + vh):
+            for x in range(vx, vx + vw):
+                c, r = tex if tex is not None else ((x - vx) * 16 // vw, (y - vy) * 16 // vh)
+                img[y][x] = orient_rgb(c, r)
+    write_png(path, 320, 240, b''.join(b'\0' + b''.join(bytes(p) + b'\xff' for p in row) for row in img))
 
 
 def tex_frames():
@@ -399,6 +523,150 @@ def tex_frames():
           gx(0x01000103, BOTTOM_IN, BOTTOM_OUT, 320 << 16 | 240, 320 << 16 | 240, 0x1000),
           (FBINFO, info), (FBINFO, info)]
     return f2, f3
+
+
+# The draws of 'fragment' (card 075), into the same buffers as 'triangle' with the depth buffer
+# read and written (D24S8 at 0x18200000, all zero: depth 0) and the depth map off (depth = -z / w,
+# A135). Stage 0 replaces with its constant, stages 1-5 pass it on. Each draw: its three
+# vertices (window coordinates on the 1/8 grid), z, the constant (R, G, B, A bytes),
+# DEPTH_COLOR_MASK, BLEND_FUNC, BLEND_COLOR and FRAGOP_ALPHA_TEST:
+#   1 red, depth test Greater with write (0.5 over 0)
+#   2 green behind it, at depth 0.25: hidden where 1 lies
+#   3 blue, alpha 0x40, blended source alpha, one minus source alpha (One, Zero on alpha), no
+#     depth test or write
+#   4 grey, alpha 0x66, the alpha test Greater than 0x65 (kept), blended destination colour,
+#     Zero (a multiply), only red and alpha written
+#   5 yellow, alpha 0x66, the alpha test Greater than 0x66 (discarded), depth written at 0.9
+#   6 white at depth 0.1, Greater with write, over 5: drawn where 5 would have left 0.9 only
+#     because 5 was discarded; hidden where 1 or 2 lie
+#   7 source colour, constant alpha (BLEND_COLOR alpha 0x40) on RGB, source alpha, One on alpha
+FRAG_DRAWS = [
+    (((16.125, 24.125), (200.125, 40.125), (60.125, 280.125)), -0.5, (0xE0, 0x20, 0x20, 0xFF),
+     0x1F61, 0x01010000, 0, 0),
+    (((100.125, 8.125), (232.125, 150.125), (120.125, 300.125)), -0.25, (0x20, 0xE0, 0x20, 0xFF),
+     0x1F61, 0x01010000, 0, 0),
+    (((8.125, 160.125), (180.125, 120.125), (140.125, 316.125)), -0.5, (0x20, 0x20, 0xE0, 0x40),
+     0x0F00, 0x01760000, 0, 0),
+    (((30.125, 100.125), (220.125, 90.125), (110.125, 210.125)), -0.5, (0xC0, 0xC0, 0xC0, 0x66),
+     0x0900, 0x01040000, 0, 0x6561),
+    (((150.125, 200.125), (236.125, 230.125), (170.125, 318.125)), -0.9, (0xE0, 0xE0, 0x20, 0x66),
+     0x1F00, 0x01010000, 0, 0x6661),
+    (((130.125, 180.125), (238.125, 190.125), (200.125, 319.125)), -0.1, (0xF0, 0xF0, 0xF0, 0xFF),
+     0x1F61, 0x01010000, 0, 0),
+    (((4.125, 4.125), (90.125, 12.125), (20.125, 90.125)), -0.5, (0x80, 0x40, 0xC0, 0xFF),
+     0x0F00, 0x16C20000, 0x40FFFFFF, 0),
+]
+FRAG_SETUP = [(r, 2 if r in (0x114, 0x115) else v) for r, v in TRI_SETUP[:TRI_SETUP.index((0x2BD, 3)) + 6]] + \
+             [(0x0C0, 0x0EEE0EEE)] + \
+             [w for t, (_, _, c, mask, blend, colour, alpha) in enumerate(FRAG_DRAWS)
+              for w in ((0x0C3, c[3] << 24 | c[2] << 16 | c[1] << 8 | c[0]), (0x107, mask),
+                        (0x101, blend), (0x103, colour), (0x104, alpha),
+                        (0x227, 0x88000500 + 6 * t), (0x25F, 1), (0x22F, 1), (0x231, 1))] + \
+             [(0x111, 1)]
+
+
+def blend_factor(fn, src, dst, const):
+    """BLEND_FUNC's function values 0-13 by their names (3dbrew), per channel of R, G, B, A."""
+    return [[0] * 4, [1] * 4, src, [1 - x for x in src], dst, [1 - x for x in dst], [src[3]] * 4,
+            [1 - src[3]] * 4, [dst[3]] * 4, [1 - dst[3]] * 4, const, [1 - x for x in const],
+            [const[3]] * 4, [1 - const[3]] * 4][fn]
+
+
+def compare(fn, a, b):
+    """The functions of DEPTH_COLOR_MASK and FRAGOP_ALPHA_TEST: 0 never ... 7 greater or equal."""
+    return [False, True, a == b, a != b, a < b, a <= b, a > b, a >= b][fn]
+
+
+def fragment_raster(vram):
+    """The draws of 'fragment' into the bottom buffer in vram, apart from runtime/pica: per pixel
+    centre inside a triangle (as rasterize()), the alpha test on the constant's alpha byte, the
+    depth test against the depth the earlier draws wrote (exact here: every depth is a multiple of
+    1/20 and no two compare equal), the depth write, the blend in 0..1 with the destination as
+    its byte / 255, rounded to a byte, and the colour write mask."""
+    depth = [[0.0] * 240 for _ in range(320)]
+    for t, (verts, z, c, mask, blend, colour, alpha) in enumerate(FRAG_DRAWS):
+        v = [(int(8 * x), int(8 * y)) for x, y in verts]
+        area = (v[1][0] - v[0][0]) * (v[2][1] - v[0][1]) - (v[2][0] - v[0][0]) * (v[1][1] - v[0][1])
+        src = [x / 255 for x in c]
+        const = [(colour >> s & 0xFF) / 255 for s in (0, 8, 16, 24)]
+        if alpha & 1 and not compare(alpha >> 4 & 7, c[3], alpha >> 8 & 0xFF):
+            continue  # the alpha test fails at every pixel of a constant colour
+        for y in range(320):
+            for x in range(240):
+                px, py = 8 * x + 4, 8 * y + 4
+                inside = True
+                for i in range(3):
+                    a, b = v[(i + 1) % 3], v[(i + 2) % 3]
+                    e = (b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0])
+                    assert e != 0, (t, x, y)
+                    inside = inside and e / area > 0
+                if not inside:
+                    continue
+                d = -z
+                if mask & 1 and not compare(mask >> 4 & 7, d, depth[y][x]):
+                    continue
+                if mask >> 12 & 1:
+                    depth[y][x] = d
+                o = BOTTOM_IN - VRAM + 4 * tiled_index(x, 319 - y, 240)  # A162
+                dst = [vram[o + 3] / 255, vram[o + 2] / 255, vram[o + 1] / 255, vram[o] / 255]
+                out = list(src)
+                if blend != 0x01010000:
+                    fs = [blend_factor(blend >> 16 & 0xF, src, dst, const),
+                          blend_factor(blend >> 24 & 0xF, src, dst, const)]
+                    fd = [blend_factor(blend >> 20 & 0xF, src, dst, const),
+                          blend_factor(blend >> 28 & 0xF, src, dst, const)]
+                    out = [min(1, src[k] * fs[k // 3][k] + dst[k] * fd[k // 3][k]) for k in range(4)]
+                for k in range(4):
+                    if mask >> (8 + k) & 1:
+                        vram[o + 3 - k] = min(255, int(out[k] * 255 + 0.5))
+
+
+# The fog of 'fog' (card 076): a table of our own, entry i of value round(2047 * (1 - (i / 128)^2))
+# in 2048ths, each difference the next value minus this one (the last to 0 at depth 1), sent as
+# INDEX 0, 64 DATA0 writes, INDEX 64 and 64 DATA5 writes (the DATA ids are one queue); the colour
+# of the fragments TRI_CONSTANT, the fog colours of the two draws, and their TEXENV_UPDATE_BUFFER
+# (mode 5; the second with Z flip, and buffer inputs that change nothing).
+FOG_VALUES = [round(2047 * (1 - (i / 128) ** 2)) for i in range(129)]
+FOG_COLOURS = (0x00306090, 0x00C0A020)
+FOG_MODES = (0x00000005, 0x00011105)
+
+
+def fog_entry(i):
+    return FOG_VALUES[i] << 13 | ((FOG_VALUES[i + 1] - FOG_VALUES[i]) & 0x1FFF)
+
+
+FOG_SETUP = [r for r in TRI_SETUP if r[0] not in (0x227, 0x25F, 0x22F, 0x231, 0x111, 0x0C3)
+             and not (r[0] == 0x0C0 and r[1] == 0x0EE00EE0)] + \
+            [(0x0C0, 0x0EEE0EEE), (0x0C3, TRI_CONSTANT), (0x228, 6), (0x0E6, 0)] + \
+            [(0x0E8, fog_entry(i)) for i in range(64)] + [(0x0E6, 64)] + \
+            [(0x0ED, fog_entry(i)) for i in range(64, 128)] + \
+            [(0x0E1, FOG_COLOURS[0]), (0x0E0, FOG_MODES[0]), (0x227, 0x88000500), (0x25F, 1),
+             (0x22F, 1), (0x231, 1), (0x0E1, FOG_COLOURS[1]), (0x0E0, FOG_MODES[1]),
+             (0x227, 0x8800050C), (0x25F, 1), (0x22F, 1), (0x231, 1), (0x111, 1)]
+
+
+def fog_factor(depth, flip):
+    """The table read at a depth (ledger A158), apart from runtime/pica: 128 entries over 0..1,
+    entry floor(depth * 128), its value plus its difference times the fraction past it."""
+    d = min(1.0, max(0.0, 1 - depth if flip else depth))
+    x = d * 128
+    i = min(int(x), 127)
+    v, diff = FOG_VALUES[i], FOG_VALUES[i + 1] - FOG_VALUES[i]
+    return min(1.0, max(0.0, (v + diff * (x - i)) / 2048))
+
+
+def fog_pixels(vram):
+    """The two quads of 'fog' into the bottom buffer: rows 0-159 the first draw, 160-319 the
+    second; pixel (x, y) at depth (x + 0.5) / 240; RGB = colour * f + fog * (1 - f), alpha 1."""
+    const = [(TRI_CONSTANT >> s & 0xFF) / 255 for s in (0, 8, 16)]
+    for y in range(320):
+        t = 0 if y < 160 else 1
+        fog = [(FOG_COLOURS[t] >> s & 0xFF) / 255 for s in (0, 8, 16)]
+        for x in range(240):
+            f = fog_factor((x + 0.5) / 240, t == 1)
+            c = [const[k] * f + fog[k] * (1 - f) for k in range(3)] + [1.0]
+            o = BOTTOM_IN - VRAM + 4 * tiled_index(x, 319 - y, 240)  # A162
+            vram[o:o + 4] = bytes(min(255, int(c[k] * 255 + 0.5)) for k in (3, 2, 1, 0))
 
 
 def frames(kind):
@@ -438,13 +706,28 @@ def frames(kind):
           ranged(MEMORY, L + LINEAR_SIZE - 4, counter(4, 7)),       # the heap's last word
           (FBINFO, fb)]
     f3 = [(FBINFO, fb)]
-    if kind == 'triangle':
-        tri = words(*[w for reg, value in TRI_SETUP for w in (value, 0x000F0000 | reg)], *FIN)
+    if kind in ('triangle', 'fragment', 'fog'):
+        setup = {'triangle': TRI_SETUP, 'fragment': FRAG_SETUP, 'fog': FOG_SETUP}[kind]
+        tri = words(*[w for reg, value in setup for w in (value, 0x000F0000 | reg)], *FIN)
         verts = b''.join(struct.pack('<8f', x / 120 - 1, y / 160 - 1, -0.5, 1, r, g, b, 1)
                          for x, y, r, g, b in TRI_VERTICES)
+        indices = words(0x00010000, 0x00030002, 0x00050004, 0)
+        if kind == 'fragment':
+            verts = b''.join(struct.pack('<8f', x / 120 - 1, y / 160 - 1, z, 1, 0, 0, 0, 1)
+                             for vs, z, *_ in FRAG_DRAWS for x, y in vs)
+            n = 3 * len(FRAG_DRAWS)
+            indices = struct.pack('<%dH' % (n + 1), *range(n), 0)
+        if kind == 'fog':
+            # Two quads, x from -1 to 1 at depth 0 to 1 (z = -depth, w = 1, the depth map off):
+            # the first over y -1..0 (rows 0-159), the second over 0..1.
+            verts = b''.join(struct.pack('<8f', x, y, -(x + 1) / 2, 1, 1, 1, 1, 1)
+                             for y0, y1 in ((-1, 0), (0, 1))
+                             for x, y in ((-1, y0), (1, y0), (1, y1), (-1, y1)))
+            indices = words(0x00010000, 0x00000002, 0x00030002, 0x00050004, 0x00040006,
+                            0x00070006)
         f2 = [ranged(MEMORY, BOTTOM_IN, tiled(240, 320, lambda x, y: (0x10, 0x20, 0x30))),
               ranged(MEMORY, V + 0x4000, verts),
-              ranged(MEMORY, L + 0x500, words(0x00010000, 0x00030002, 0x00050004, 0)),
+              ranged(MEMORY, L + 0x500, indices),
               gx(0x01000105, L + 0x600, len(tri)),
               ranged(MEMORY, L + 0x600, tri),
               gx(0x01000101, L + 0x600, len(tri)),
@@ -456,6 +739,8 @@ def frames(kind):
               (FBINFO, info), (FBINFO, info)]
     if kind == 'textured':
         f2, f3 = tex_frames()
+    if kind == 'orient':
+        f2, f3 = orient_frames()
     return [f0, f1, f2, f3]
 
 
@@ -494,11 +779,18 @@ def transfer(mem, w):
             dst[0][o:o + 3] = bytes((p + q) // 2 for p, q in zip(a, b))
 
 
-def png(path, width, height, rgb, at):
-    """An 8-bit RGBA PNG (zlib level 0, as tests/pica/make-png.py) of rows of RGB8 bytes B, G, R."""
-    raw = b''.join(b'\0' + b''.join(bytes((rgb[at + 3 * (y * width + x) + 2], rgb[at + 3 * (y * width + x) + 1],
-                                            rgb[at + 3 * (y * width + x)], 255)) for x in range(width))
-                   for y in range(height))
+def png(path, rows, rgb, at):
+    """An 8-bit RGBA PNG (zlib level 0, as tests/pica/make-png.py) of a screen's framebuffer, `rows`
+    rows of 240 RGB8 pixels (bytes B, G, R), as the 3DS held normally shows it (A164): rows x 240,
+    image pixel (x, y) the framebuffer's row x, pixel 239 - y."""
+    def px(x, y):
+        o = at + 3 * (x * 240 + 239 - y)
+        return bytes((rgb[o + 2], rgb[o + 1], rgb[o], 255))
+    write_png(path, rows, 240, b''.join(b'\0' + b''.join(px(x, y) for x in range(rows)) for y in range(240)))
+
+
+def write_png(path, width, height, raw):
+    """An 8-bit RGBA PNG of `raw`, its rows each led by filter byte 0."""
 
     def chunk(kind, data):
         return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
@@ -552,24 +844,33 @@ def expected(fr, kind, directory):
                 last = 'pica: STOP COLOR_OPERATION (0x100) frame 2'
             elif t == LIST and kind == 'triangle' and k == 2:
                 rasterize(vram)
+            elif t == LIST and kind == 'fragment' and k == 2:
+                fragment_raster(vram)
+            elif t == LIST and kind == 'fog' and k == 2:
+                fog_pixels(vram)
             elif t == LIST and kind == 'textured':
                 tex_rasterize(vram, mem, k)
+            elif t == LIST and kind == 'orient':
+                orient_rasterize(vram)
             if last.startswith('pica: STOP'):
                 break
         if last.startswith('pica: STOP'):
             break
-        if (kind, k) in (('screens', 1), ('triangle', 3), ('textured', 3)):
+        if (kind, k) in (('screens', 1), ('triangle', 3), ('textured', 3), ('fragment', 3), ('fog', 3), ('orient', 3)):
             for name, at, rows in (('top', TOP_OUT, 400), ('bottom', BOTTOM_OUT, 320)):
-                png(os.path.join(directory, 'want-%s.png' % name), 240, rows, linear, at - LINEAR)
-                shots += 'pica-replay: wrote %s 240x%d\n' % (os.path.join(directory, name + '.png'), rows)
-    if kind in ('triangle', 'textured'):
+                png(os.path.join(directory, 'want-%s.png' % name), rows, linear, at - LINEAR)
+                if kind == 'orient' and name == 'bottom':
+                    orient_golden(os.path.join(directory, 'want-bottom.png'))
+                shots += 'pica-replay: wrote %s %dx240\n' % (os.path.join(directory, name + '.png'), rows)
+    if kind in ('triangle', 'textured', 'fragment', 'fog'):
         return shots + last + '\n'
     return shots + 'pica-replay: memory VRAM crc32 %08X linear heap crc32 %08X\n%s\n' % (
         zlib.crc32(vram), zlib.crc32(linear), last)
 
 
 def main(argv):
-    kinds = ('end', 'draw', 'triangle', 'textured', 'transfer', 'screens', 'fbinfo', 'outside', 'bad-header',
+    kinds = ('end', 'draw', 'triangle', 'textured', 'fragment', 'fog', 'orient', 'transfer', 'screens',
+             'fbinfo', 'outside', 'bad-header',
              'bad-offset', 'bad-type', 'cut', 'bad-list', 'missing')
     if len(argv) != 3 or argv[2] not in kinds:
         print('usage: make-capture.py DIR {%s}' % ','.join(kinds), file=sys.stderr)

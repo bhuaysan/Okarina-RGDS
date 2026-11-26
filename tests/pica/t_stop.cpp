@@ -22,11 +22,15 @@ static bool is_trigger(uint32_t id) {
 // The vertex shader's registers that stop on a fresh Gpu (t_vsh tests their rules): a transfer
 // register written with mask 0, a DATA register before its INDEX register, and
 // VSH_INPUTBUFFER_CONFIG (0x2B9) with byte 3 written as 0 (not 0xA0); and FIXEDATTRIB_DATAi
-// (0x233-0x235) before any FIXEDATTRIB_INDEX write (t_draw, card 068-b).
+// (0x233-0x235) before any FIXEDATTRIB_INDEX write (t_draw, card 068-b); and the fog table's
+// FOG_LUT_INDEX (0x0E6) with mask 0 and FOG_LUT_DATA0-7 (0x0E8-0x0EF) before any INDEX write
+// (t_fog, card 076).
 static bool vsh_stops(uint32_t id, bool mask0) {
   const bool transfer = id >= 0x2C0 && id <= 0x2DD && id != 0x2C9 && id != 0x2CA && id != 0x2D4;
   const bool data = transfer && id != 0x2C0 && id != 0x2CB && id != 0x2D5;
-  return (transfer && mask0) || data || (id == 0x2B9 && !mask0) || (id >= 0x233 && id <= 0x235);
+  const bool fog = (id == 0x0E6 && mask0) || (id >= 0x0E8 && id <= 0x0EF);
+  return (transfer && mask0) || data || (id == 0x2B9 && !mask0) || (id >= 0x233 && id <= 0x235) ||
+         fog;
 }
 
 // A register stop of `id` in `frame`, with or without the name: the names themselves are pinned
