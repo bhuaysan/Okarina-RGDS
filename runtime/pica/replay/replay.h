@@ -5,7 +5,8 @@
 
 // The screens to write (card 067-b): at the end of frame `frame`, the top screen's image to
 // `path[0]` and the bottom's to `path[1]` (PNG), as GSP last loaded them from the framebuffer
-// info, each with the line "pica-replay: wrote <path> 240x<rows>".
+// info, turned the way the 3DS held normally shows them (card 077: 400x240 and 320x240, ledger
+// A164), each with the line "pica-replay: wrote <path> <rows>x240".
 struct Shot {
   uint32_t frame;
   const char* path[2];

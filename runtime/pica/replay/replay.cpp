@@ -86,8 +86,11 @@ struct State {
 
 // The screens' framebuffers: rows of 240 RGB8 pixels (the framebuffer info's stride, 0x2D0
 // bytes), 400 rows on the top screen and 320 on the bottom ("800x240, with only 400 usable pixels
-// per eye per line", "320x240", Hardware - 3dbrew.html; which panel axis a row is, no page says:
-// ledger A125). Images are written in these axes.
+// per eye per line", "320x240", Hardware - 3dbrew.html). A row is a column of the panel as the
+// 3DS is held: "If the 3DS is held normally, the first pixel is in the bottom-left corner"
+// (GPU_External Registers - 3dbrew.html, "LCD Source Framebuffer Setup"; the rows are the
+// panel's 240-pixel lines, which run up from there, and the next row is the next column to the
+// right). Images are written as the screen shows them (write_screens, ledger A164).
 constexpr uint32_t kRowPixels = 240, kRows[2] = {400, 320};
 const char* const kScreen[2] = {"top", "bottom"};
 
@@ -270,26 +273,29 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
   return true;
 }
 
-// The two screens at the end of frame k (replay.h, Shot), in the framebuffer's own axes: image
-// row y is framebuffer row y; a pixel's bytes B, G, R (A125) become R, G, B and an opaque A.
+// The two screens at the end of frame k (replay.h, Shot), as the 3DS held normally shows them
+// (card 077, ledger A164): rows x 240 pixels (400x240 top, 320x240 bottom), image pixel (x, y)
+// (y from the top) the framebuffer's row x, pixel 239 - y; its bytes B, G, R (A125) become
+// R, G, B and an opaque A.
 bool write_screens(const State& s, const Shot& shot, uint32_t k) {
   for (int i = 0; i < 2; ++i) {
     if (s.screen[i] == nullptr)
       return bad("frame %u: no DisplayTransfer has loaded the %s screen", k, kScreen[i]);
     png::Image image;
-    image.width = kRowPixels, image.height = kRows[i];
+    image.width = kRows[i], image.height = kRowPixels;
     image.rgba = static_cast<uint8_t*>(malloc(size_t(kRowPixels) * kRows[i] * 4));
     if (image.rgba == nullptr) return bad("out of memory");
-    for (size_t p = 0; p < size_t(kRowPixels) * kRows[i]; ++p) {
-      const uint8_t* q = s.screen[i] + 3 * p;
-      uint8_t* o = image.rgba + 4 * p;
-      o[0] = q[2], o[1] = q[1], o[2] = q[0], o[3] = 255;
-    }
+    for (uint32_t y = 0; y < kRowPixels; ++y)
+      for (uint32_t x = 0; x < kRows[i]; ++x) {
+        const uint8_t* q = s.screen[i] + 3 * (size_t(x) * kRowPixels + (kRowPixels - 1 - y));
+        uint8_t* o = image.rgba + 4 * (size_t(y) * kRows[i] + x);
+        o[0] = q[2], o[1] = q[1], o[2] = q[0], o[3] = 255;
+      }
     const char* why;
     const bool ok = png::write(shot.path[i], image, &why);
     png::release(&image);
     if (!ok) return bad("%s: %s", shot.path[i], why);
-    printf("pica-replay: wrote %s %ux%u\n", shot.path[i], kRowPixels, kRows[i]);
+    printf("pica-replay: wrote %s %ux%u\n", shot.path[i], kRows[i], kRowPixels);
   }
   return true;
 }
