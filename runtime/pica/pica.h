@@ -19,6 +19,7 @@ enum class Stop : uint8_t {
   kNone,
   kRegister,   // a write to `id` with no implementation: a trigger (pica.cpp), or an id >= kNumRegs
   kTruncated,  // the command starting at word `word` of the list runs past the list's end
+  kUnfinalized,  // submit_list(): the list was processed to its end without a FINALIZE write
 };
 
 struct Status {
@@ -32,7 +33,8 @@ struct Status {
 // kRegister: "pica: STOP DRAWELEMENTS (0x22F) frame 3", the name (GPUREG_ dropped)
 // from the saved 3dbrew page, or "pica: STOP 0x045 frame 3" where the page has none and for ids
 // >= kNumRegs. kTruncated: "pica: STOP truncated command at word 5
-// frame 3". kNone: "". The one place the line is made, so that register names go in here.
+// frame 3". kUnfinalized: "pica: STOP list without FINALIZE frame 3". kNone: "". The one place
+// the line is made, so that register names go in here.
 const char* format_stop(const Status& s, char* buf, size_t size);
 
 class Gpu {
@@ -45,6 +47,12 @@ class Gpu {
   // this one, are not processed.
   Status submit(const uint32_t* words, size_t count);
 
+  // One command list as the game submits it (GX ProcessCommandList): submit(), and a list that
+  // was processed to its end without a FINALIZE write stops with kUnfinalized ("Failure to write
+  // to this register in any command buffer will result in the GPU hanging", 3dbrew
+  // GPUREG_FINALIZE; ledger A106).
+  Status submit_list(const uint32_t* words, size_t count);
+
   const Status& status() const { return status_; }
 
   // The register file: each id's value as merged by its writes (0 before any write), and the
@@ -55,10 +63,12 @@ class Gpu {
 
  private:
   bool write(uint32_t id, uint32_t param, uint32_t mask);
+  void stop_at(uint32_t id);
 
   uint32_t regs_[kNumRegs] = {};
   uint8_t written_[kNumRegs] = {};
   uint32_t frame_ = 0;
+  bool finalized_ = false;  // the list being processed has written FINALIZE
   Status status_;
 };
 
