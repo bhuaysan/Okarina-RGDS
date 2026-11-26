@@ -18,7 +18,7 @@ recompilation, decompilation or emulator project is used as a source
 | | |
 | --- | --- |
 | **Phase** | P0 tooling **done** · P0.5 payload **done** · P1 the game's code runs **done** · P2 boot **done** · P3 graphics **next** · P4–P6 blocked behind it |
-| **Blocker** | none — P2 is answering the game's service calls in order; the next one is always the `guest: STOP …` line of `sh tools/run-guest.sh build/import/code.elf`, and cards 016–020 are in `docs/overnight/` |
+| **Blocker** | none — P3 starts with the lookahead spike S12 (`ROADMAP.md` item 50); the renderer is built host first from recordings (D13) and stops by name on what it does not handle (D16) |
 | **History** | ROM never in git history · guard green · `sh tools/preflight.sh` → `PREFLIGHT: PASS` |
 
 The game is not recompiled or emulated: the RG DS can execute the game's 32-bit ARM code
