@@ -25,7 +25,9 @@ int main() {
   CHECK(g.reg(0x0C0) == 0xC0 && g.reg(0x0C1) == 0xC1 && g.reg(0x0C2) == 0xD0);
 
   // 0x81 extra parameters (bit 27 of the header), odd, so padded: 2 + 0x81 + 1 words, all to
-  // 0x2C1, then one more command.
+  // 0x2C1, then one more command. 0x2C1 is the float-uniform FIFO: its index is set first (t_vsh).
+  const uint32_t at[] = {0x80000000, hdr(0x2C0, 0xF, 0, false)};
+  CHECK(g.submit(at, 2).stop == pica::Stop::kNone);
   uint32_t big[2 + 0x81 + 1 + 2];
   big[0] = 0;
   big[1] = hdr(0x2C1, 0xF, 0x81, false);
