@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #include "combiner.h"
+#include "fog.h"
 
 namespace fshader {
 
@@ -22,9 +23,10 @@ class Cache {
   // pica::combiner_glsl() takes it (nullptr until the texture units' card); a program made with
   // it is keyed by its text. Returns pica::kNumRegs, the pica::combiner_glsl() stop, or 0x111
   // when GL does not compile or link (a failure of ours, not the game's: the info log goes to
-  // stderr). Needs a current GLES context.
+  // stderr). Needs a current GLES context. `alpha_func` as pica::combiner_glsl() takes it, part
+  // of the key (card 075).
   uint32_t get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t vs,
-               const char* textures, uint32_t* program);
+               const char* textures, uint32_t* program, uint8_t alpha_func = 1);
   // How many programs were made.
   uint32_t size() const { return n_; }
 
@@ -40,5 +42,8 @@ class Cache {
 // Sets the combiner's uniforms on `program` (from a Cache, current): pica_const[0-5], the six
 // stages' constant colours.
 void set_uniforms(uint32_t program, const pica::Combiner& c);
+// And the fog's (card 076), on a program made with Combiner::fog: pica_fog_colour (Z flip in w),
+// pica_fog_lut, the table's 128 entries two to a vec4.
+void set_fog_uniforms(uint32_t program, const pica::Fog& f);
 
 }  // namespace fshader

@@ -648,6 +648,45 @@ else
   echo "FAIL: pica-replay textured (exit $rc, compare $cb):"
   cat "$FIX/rec-textured.got" "$FIX/rec-tex-b.txt" | sed 's/^/      /'; fail=1
 fi
+# The fragment operations (card 075, D14): seven overlapping triangles with the depth test and
+# write, four kinds of blend with BLEND_COLOR, the alpha test keeping one triangle and discarding
+# another (whose depth would hide a later one), and the colour write mask; the bottom screen at
+# the end of frame 3 equals, within 2 per channel, the one tests/pica/make-capture.py computes on
+# its own (llvmpipe measured 0).
+rm -rf "$FIX/rec-fragment"
+python3 tests/pica/make-capture.py "$FIX/rec-fragment" fragment >"$FIX/rec-fragment.want"
+set +e
+"$PR" replay "$FIX/rec-fragment" 3 "$FIX/rec-fragment/top.png" "$FIX/rec-fragment/bottom.png" \
+  >"$FIX/rec-fragment.got" 2>&1; rc=$?
+"$PR" compare "$FIX/rec-fragment/bottom.png" "$FIX/rec-fragment/want-bottom.png" 2 >"$FIX/rec-frag-b.txt" 2>&1; cb=$?
+set -e
+if [ "$rc" -eq 0 ] && grep -v '^pica-replay: memory ' "$FIX/rec-fragment.got" | cmp -s "$FIX/rec-fragment.want" - &&
+   [ "$cb" -eq 0 ] && [ "$(tail -n 1 "$FIX/rec-fragment.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   pica-replay draws blended, alpha-tested and depth-tested triangles like the synthetic golden"
+else
+  echo "FAIL: pica-replay fragment (exit $rc, compare $cb):"
+  cat "$FIX/rec-fragment.got" "$FIX/rec-frag-b.txt" | sed 's/^/      /'; fail=1
+fi
+# The fog (card 076, D14): two quads in a combiner constant through fog mode 5, one with Z flip,
+# their depth running 0 to 1 across the buffer, with a fog table of our own sent through
+# FOG_LUT_INDEX and two of the DATA ids; the bottom screen at the end of frame 3 equals, within 2
+# per channel, the one tests/pica/make-capture.py computes on its own (the table read at each
+# pixel centre's depth, ledger A158, A159; llvmpipe measured 1), the top screen exactly.
+rm -rf "$FIX/rec-fog"
+python3 tests/pica/make-capture.py "$FIX/rec-fog" fog >"$FIX/rec-fog.want"
+set +e
+"$PR" replay "$FIX/rec-fog" 3 "$FIX/rec-fog/top.png" "$FIX/rec-fog/bottom.png" \
+  >"$FIX/rec-fog.got" 2>&1; rc=$?
+"$PR" compare "$FIX/rec-fog/bottom.png" "$FIX/rec-fog/want-bottom.png" 2 >"$FIX/rec-fog-b.txt" 2>&1; cb=$?
+"$PR" compare "$FIX/rec-fog/top.png" "$FIX/rec-fog/want-top.png" 0 >"$FIX/rec-fog-t.txt" 2>&1; ct=$?
+set -e
+if [ "$rc" -eq 0 ] && grep -v '^pica-replay: memory ' "$FIX/rec-fog.got" | cmp -s "$FIX/rec-fog.want" - &&
+   [ "$cb" -eq 0 ] && [ "$ct" -eq 0 ] && [ "$(tail -n 1 "$FIX/rec-fog.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   pica-replay draws two depth-graded quads through a fog table like the synthetic golden"
+else
+  echo "FAIL: pica-replay fog (exit $rc, compares $cb $ct):"
+  cat "$FIX/rec-fog.got" "$FIX/rec-fog-b.txt" "$FIX/rec-fog-t.txt" | sed 's/^/      /'; fail=1
+fi
 if python3 tests/capture-check.py "$FIX/rec-end" | grep -qx 'CAPTURE CHECK: PASS 4 frames, 19 records'; then
   echo "ok:   the synthetic recording passes the capture's first reader"
 else

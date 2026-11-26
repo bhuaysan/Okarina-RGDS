@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "fog.h"
+
 namespace pica {
 namespace {
 
@@ -185,7 +187,7 @@ void combiner_run(const Combiner& c, const float primary[4], const float texel[3
 // with their operands, the combine, then the scale and clamp into `prev`, which the next stage
 // reads as "previous" (ledger A140, A141).
 uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textures,
-                       char** source) {
+                       char** source, uint8_t alpha_func) {
   static const char kComp[] = "rgba";
   *source = nullptr;
   const bool primary = (c.sources >> kSrcPrimary & 1) != 0;
@@ -199,7 +201,9 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
   for (uint32_t k = 0; primary && k < 4; ++k) ins |= 1u << (v.colour[k] / 4);
   for (uint32_t k = 0; k < kShaderOutputs; ++k)
     if (ins >> k & 1) put(t, "in vec4 pica_o%u;\n", k);
-  put(t, "uniform vec4 pica_const[6];\nout vec4 pica_colour;\n%s", textures ? textures : "");
+  put(t, "uniform vec4 pica_const[6];\n%sout vec4 pica_colour;\n%s%s",
+      alpha_func != 1 ? "uniform float pica_alpha_ref;\n" : "", textures ? textures : "",
+      c.fog ? fog_glsl() : "");
   put(t, "void main() {\n  vec4 prev = vec4(0.0);\n");
   if (primary) {
     put(t, "  vec4 pica_primary = clamp(vec4(");
@@ -238,7 +242,17 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
     put(t, "    prev = clamp(vec4((%s) * %u.0, (%s) * %u.0), 0.0, 1.0);\n  }\n",
         combine_glsl(s.combine[0]), s.scale[0], alpha, s.scale[1]);
   }
-  put(t, "  pica_colour = prev;\n}\n");
+  // The alpha test (card 075, A156): the result's alpha as the 8-bit value the colour buffer
+  // would hold, on the left of the function, the reference on its right ("0 Never, 1 Always,
+  // 2 Equal, 3 Not equal, 4 Less than, 5 Less than or equal, 6 Greater than, 7 Greater than or
+  // equal", GPUREG_FRAGOP_ALPHA_TEST); a fragment that fails writes neither colour nor depth.
+  static const char* const kAlphaOps[8] = {"", "", "==", "!=", "<", "<=", ">", ">="};
+  if (alpha_func == 0)
+    put(t, "  discard;\n");
+  else if (alpha_func != 1)
+    put(t, "  if (!(floor(prev.a * 255.0 + 0.5) %s pica_alpha_ref)) discard;\n",
+        kAlphaOps[alpha_func & 7]);
+  put(t, "  pica_colour = %s;\n}\n", c.fog ? "pica_fog(prev)" : "prev");
   *source = t.p;
   t.p = nullptr;
   return kNumRegs;
@@ -246,25 +260,66 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
 
 // What else a fragment meets after the combiner (GPU_Internal Registers - 3dbrew.html), each
 // stopped at its register unless it is off or its effect is none (ledger A142):
-//   0x0E0 TEXENV_UPDATE_BUFFER bits 0-2 the fog mode, "0 Disabled" (fog and gas are S12 card 12);
-//         bits 8-15, the buffer inputs, act only through source 13, which stops (combiner_config);
+//   0x0E0 TEXENV_UPDATE_BUFFER bits 0-2 the fog mode: off, or fog (mode 5) as fog_config()
+//         decodes it (card 076), which names the register to stop at for the rest (gas, S12 card
+//         12, among them); bits 8-15, the buffer inputs, act only through source 13, which stops
+//         (combiner_config);
 //   0x100 COLOR_OPERATION bits 0-1 "Fragment operation mode" 0 "Default", bit 8 "Blend mode" 1
 //         "Blend", bits 16-25 "0x0E4"; logic ops, gas and shadow modes stop;
-//   0x101 BLEND_FUNC: equation Add (0) on both, source function One (1), destination Zero (0):
-//         the source unchanged. Any other blend is S12 card 11;
-//   0x104 FRAGOP_ALPHA_TEST, 0x105 STENCIL_TEST, 0x047 FRAGOP_CLIP, 0x062 EARLYDEPTH_TEST1,
+//   0x101 BLEND_FUNC, 0x103 BLEND_COLOR, 0x104 FRAGOP_ALPHA_TEST: what fragment_config()
+//         takes (card 075), checked here in its order;
+//   0x105 STENCIL_TEST, 0x047 FRAGOP_CLIP, 0x062 EARLYDEPTH_TEST1,
 //         0x118 EARLYDEPTH_TEST2 bit 0 "Enabled (0 = disabled ...)", 0x065 SCISSORTEST_MODE bits
 //         0-1 "0 = disabled, 3 = enabled": off.
 uint32_t fragment_ops(const Gpu& g) {
-  if ((g.reg(0x0E0) & 7) != 0) return 0x0E0;
+  Fog fog;
+  if (const uint32_t stop = fog_config(g, &fog); stop != kNumRegs) return stop;
   if (g.reg(0x100) != 0x00E40100) return 0x100;
-  if (g.reg(0x101) != 0x01010000) return 0x101;
-  if ((g.reg(0x104) & 1) != 0) return 0x104;
+  Fragment f;
+  const uint32_t stop = fragment_config(g, &f);
+  if (stop != kNumRegs) return stop;
   if ((g.reg(0x105) & 1) != 0) return 0x105;
   if ((g.reg(0x047) & 1) != 0) return 0x047;
   if ((g.reg(0x062) & 1) != 0) return 0x062;
   if ((g.reg(0x118) & 1) != 0) return 0x118;
   if ((g.reg(0x065) & 3) != 0) return 0x065;
+  return kNumRegs;
+}
+
+// GPU_Internal Registers - 3dbrew.html, GPUREG_BLEND_FUNC: bits 0-2 the RGB equation, 8-10 the
+// alpha equation ("0 Add, 1 Subtract, 2 Reverse subtract, 3 Minimum, 4 Maximum"; "5, 6, 7 appear
+// to behave the same as blend equation 0 (Add)", not relied on); 16-19, 20-23 the RGB source and
+// destination functions, 24-27, 28-31 the alpha ones ("0 Zero, 1 One, 2 Source color, 3 One
+// minus source color, 4 Destination color, 5 One minus destination color, 6 Source alpha,
+// 7 One minus source alpha, 8 Destination alpha, 9 One minus destination alpha, 10 Constant
+// color, 11 One minus constant color, 12 Constant alpha, 13 One minus constant alpha, 14 Source
+// alpha saturate"; gbatek: "Fh = ?"); what the names compute is A154. GPUREG_BLEND_COLOR bits
+// 0-7 red ... 24-31 alpha. GPUREG_FRAGOP_ALPHA_TEST bit 0 enabled, 4-6 the function, 8-15 the
+// reference value (A156). GPUREG_COLORBUFFER_READ bits 0-3 "Allow read (0 = disable, 0xF =
+// enable)"; gbatek: "Unknown what happens on read disable": a blend that reads the colour buffer
+// (a destination function, or a destination factor other than Zero) then stops (A155).
+uint32_t fragment_config(const Gpu& g, Fragment* f) {
+  memset(f, 0, sizeof *f);
+  const uint32_t blend = g.reg(0x101);
+  if ((blend & 0x0000FFFFu) != 0) return 0x101;  // equations other than Add, unlisted bits
+  bool reads_dst = false;
+  for (uint32_t h = 0; h < 2; ++h) {
+    f->src[h] = uint8_t(blend >> (16 + 8 * h) & 0xF);
+    f->dst[h] = uint8_t(blend >> (20 + 8 * h) & 0xF);
+    for (uint32_t k = 0; k < 2; ++k) {
+      const uint8_t fn = k == 0 ? f->src[h] : f->dst[h];
+      if (fn >= 14) return 0x101;
+      if (fn == 4 || fn == 5 || fn == 8 || fn == 9) reads_dst = true;
+    }
+    if (f->dst[h] != 0) reads_dst = true;
+    if (f->src[h] != 1 || f->dst[h] != 0) f->blend = true;
+  }
+  if (reads_dst && g.reg(0x112) != 0xF) return 0x112;
+  for (uint32_t k = 0; k < 4; ++k) f->colour[k] = float(g.reg(0x103) >> (8 * k) & 0xFF) / 255.0f;
+  const uint32_t alpha = g.reg(0x104);
+  if ((alpha & ~0xFF71u) != 0) return 0x104;
+  f->alpha_func = (alpha & 1) != 0 ? uint8_t(alpha >> 4 & 7) : 1;
+  f->alpha_ref = uint8_t(alpha >> 8 & 0xFF);
   return kNumRegs;
 }
 
