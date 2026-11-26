@@ -5,7 +5,9 @@
 // but for the vertex shader's registers that stop on a fresh Gpu (vsh_stops).
 #include "pica_test.h"
 
-// The trigger ids of runtime/pica/pica.cpp, written out again from the saved pages.
+// The trigger ids of runtime/pica/pica.cpp, written out again from the saved pages, and the
+// draw's DRAWELEMENTS, VTX_FUNC and RESTART_PRIMITIVE (card 068-b), which stop on both writes
+// of the loop below (value 0 with mask 0xF, value 1 with mask 0) and without a renderer.
 static bool is_trigger(uint32_t id) {
   static const uint32_t r[][2] = {
       {0x010, 0x01F}, {0x063, 0x063}, {0x070, 0x07F}, {0x0FE, 0x0FF}, {0x110, 0x111},
@@ -19,11 +21,12 @@ static bool is_trigger(uint32_t id) {
 
 // The vertex shader's registers that stop on a fresh Gpu (t_vsh tests their rules): a transfer
 // register written with mask 0, a DATA register before its INDEX register, and
-// VSH_INPUTBUFFER_CONFIG (0x2B9) with byte 3 written as 0 (not 0xA0).
+// VSH_INPUTBUFFER_CONFIG (0x2B9) with byte 3 written as 0 (not 0xA0); and FIXEDATTRIB_DATAi
+// (0x233-0x235) before any FIXEDATTRIB_INDEX write (t_draw, card 068-b).
 static bool vsh_stops(uint32_t id, bool mask0) {
   const bool transfer = id >= 0x2C0 && id <= 0x2DD && id != 0x2C9 && id != 0x2CA && id != 0x2D4;
   const bool data = transfer && id != 0x2C0 && id != 0x2CB && id != 0x2D5;
-  return (transfer && mask0) || data || (id == 0x2B9 && !mask0);
+  return (transfer && mask0) || data || (id == 0x2B9 && !mask0) || (id >= 0x233 && id <= 0x235);
 }
 
 // A register stop of `id` in `frame`, with or without the name: the names themselves are pinned
@@ -100,12 +103,13 @@ int main() {
   }
 
   // Immediate-mode vertex submission: 0x233-0x235 stop while 0x232 holds 0xF in its low nibble,
-  // whatever the value and mask; with another index they are stored. The value is stored first.
+  // whatever the value and mask; with another index they load a fixed attribute (three words).
+  // The value is stored first.
   for (uint32_t id = 0x233; id <= 0x235; ++id) {
     pica::Gpu w;
     w.begin_frame(9);
-    const uint32_t fixed[] = {0x5, hdr(0x232, 0xF, 0, false), 0x11, hdr(id, 0xF, 0, false)};
-    CHECK(w.submit(fixed, 4).stop == pica::Stop::kNone && w.reg(id) == 0x11);
+    const uint32_t fixed[] = {0x5, hdr(0x232, 0xF, 0, false), 0x11, hdr(id, 0xF, 2, false), 0x11, 0x11};
+    CHECK(w.submit(fixed, 6).stop == pica::Stop::kNone && w.reg(id) == 0x11);
     const uint32_t imm[] = {0xFFFFFFFF, hdr(0x232, 0x1, 0, false), 0x22, hdr(id, 0xF, 0, false),
                             0x33, hdr(0x041, 0xF, 0, false)};
     CHECK(stop_of(w.submit(imm, 6), id, 9));

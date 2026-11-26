@@ -10,8 +10,9 @@ computed here, apart from runtime/pica/replay: the memory line from our own imag
 linear heap after applying every MEMORY record in order, then the last line.
 
   end        4 frames that replay to "pica: END after 4 frames"
-  draw       the same, and frame 2's list flushes and invalidates the framebuffer, then draws
-             (DRAWELEMENTS)
+  draw       the same, and frame 2's list flushes and invalidates the framebuffer, then sets up
+             and draws one triangle of a vertex array in VRAM with 16-bit indices in the linear
+             heap (DRAWELEMENTS, card 068-b)
   transfer   the same, and frame 1 sends a DisplayTransfer of a kind not implemented (flipped)
   screens    the same, and frame 1 sends the game's three kinds of DisplayTransfer (2x1 downscale,
              crop, plain) from tiled buffers we filled, with framebuffer info for both screens;
@@ -96,14 +97,32 @@ def screens_frame(kind):
             (FBINFO, info), (FBINFO, info)]
 
 
+# The draw of 'draw' (card 068-b), as (register, value) writes with mask 0xF: a 16x16 RGBA8 and
+# D24S8 framebuffer at physical 0x18001000 and 0x18002000; a triangle list (PRIMITIVE_CONFIG
+# 0x306, GEOSTAGE bit 8) of 3 16-bit indices at physical 0x20000400 (the linear heap's 0x400:
+# base 0x18000000 plus 0x08000400); attribute 0 float x3 and 1 unsigned byte x4 in buffer 0 at
+# 0x18003000 (stride 16), attribute 2 fixed (1.0, -2.0, 0.5, 0.0 in float24, three DATA words);
+# v0-v2 in order; no culling; a 16x16 viewport; the depth map scale -1; DEPTH_COLOR_MASK 0x1F41;
+# FLUSH and INVALIDATE, RESTART_PRIMITIVE, then DRAWELEMENTS, VTX_FUNC and FLUSH.
+DRAW = [(0x117, 0x2), (0x116, 0x3), (0x11B, 0), (0x11E, 0x0100F010), (0x06E, 0x0100F010),
+        (0x11D, 0x18001000 >> 3), (0x11C, 0x18002000 >> 3), (0x112, 0xF), (0x113, 0xF),
+        (0x114, 0x2), (0x115, 0x2), (0x25E, 0x306), (0x229, 0x100), (0x253, 0x100),
+        (0x227, 0x88000400), (0x228, 3), (0x200, 0x18000000 >> 3), (0x201, 0xDB),
+        (0x202, 0x20040000), (0x242, 2), (0x2B9, 0xA0000002), (0x203, 0x3000), (0x204, 0x10),
+        (0x205, 0x20100000), (0x2BB, 0x210), (0x232, 2), (0x233, 0x3E), (0x234, 0xC000),
+        (0x235, 0x3F0000), (0x041, 0x420000), (0x043, 0x420000), (0x04C, 1), (0x04D, 0xBF0000),
+        (0x06D, 1), (0x107, 0x1F41), (0x111, 1), (0x110, 1), (0x25F, 1), (0x22F, 1), (0x231, 1),
+        (0x111, 1)]
+
+
 def frames(kind):
     """The frames, each a list of (type, payload) records, before any breakage."""
     L, V = LINEAR, VRAM
     list_a = words(0x00000001, 0x000F0080, *FIN)  # TEXUNIT_CONFIG = 1, then FINALIZE
     # VIEWPORT_WIDTH .. VIEWPORT_INVH (0x041-0x044) consecutively, then FINALIZE.
     list_b = words(0x11, 0x803F0041, 0x22, 0x33, 0x44, 0, *FIN)
-    if kind == 'draw':  # FRAMEBUFFER_FLUSH, _INVALIDATE, DRAWELEMENTS (0x111, 0x110, 0x22F)
-        list_b = words(0x11, 0x000F0041, 0x1, 0x000F0111, 0x1, 0x000F0110, 0x1, 0x000F022F, *FIN)
+    if kind == 'draw':
+        list_b = words(*[w for reg, value in DRAW for w in (value, 0x000F0000 | reg)], *FIN)
     fb = words(*[0xFB000000 | i for i in range(32)])
     f0 = [ranged(MEMORY, L + 0x80, counter(0x21, 1)),               # FlushDataCache, odd size
           gx(0x01000100, L, V + 0x100, 0x40, 0, 0, 0, 1),            # RequestDMA
@@ -123,6 +142,9 @@ def frames(kind):
     if kind == 'outside':
         f1 = [ranged(MEMORY, 0x08000000, counter(8, 5)), (FBINFO, fb)]
     f2 = [ranged(MEMORY, L + 0x80, counter(0x10, 6)),               # overwrites part of frame 0's
+          *([ranged(MEMORY, V + 0x3000, counter(0x80, 8)),          # 'draw': 8 vertices,
+             ranged(MEMORY, L + 0x400, words(0x00060005, 0x0007))]  #   indices 5, 6, 7
+            if kind == 'draw' else []),
           gx(0x01000105, L + 0x200, len(list_b)),
           ranged(MEMORY, L + 0x200, list_b),
           gx(0x01000101, L + 0x200, len(list_b)),

@@ -39,7 +39,7 @@ set_target_properties(diff_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BIN
 
 # runtime/pica: the PICA200 command processor (ROADMAP D13, D16). Host code, 64-bit here and
 # later Android arm64: no exceptions, no RTTI (AGENTS.md section 3), no GL in it yet.
-add_library(pica STATIC runtime/pica/pica.cpp runtime/pica/transfer.cpp)
+add_library(pica STATIC runtime/pica/pica.cpp runtime/pica/draw.cpp runtime/pica/transfer.cpp)
 target_include_directories(pica PUBLIC runtime/pica)
 target_compile_options(pica PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 
