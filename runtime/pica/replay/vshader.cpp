@@ -1,0 +1,65 @@
+// The replay's vertex shaders (vshader.h).
+#include "vshader.h"
+
+#include <GLES3/gl32.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+namespace vshader {
+
+Cache::~Cache() {
+  for (uint32_t i = 0; i < n_; ++i) glDeleteShader(entries_[i].shader);
+  free(entries_);
+}
+
+uint32_t Cache::get(const pica::Gpu& gpu, const pica::VshConfig& v, uint32_t* shader,
+                    uint32_t* inputs) {
+  // The key: 64-bit FNV-1a over the program hash and what else the source is made from (the
+  // entry point, the outputs and the position's place); the uniforms are set per draw.
+  uint64_t key = 0xCBF29CE484222325u;
+  auto add = [&key](uint64_t x, uint32_t bytes) {
+    for (uint32_t b = 0; b < bytes; ++b) key = (key ^ ((x >> (8 * b)) & 0xFF)) * 0x100000001B3u;
+  };
+  add(gpu.vsh_program_hash(), 8);
+  add(v.entry, 4);
+  add(v.outputs, 4);
+  for (uint32_t k = 0; k < pica::kShaderOutputs; ++k) add(v.out_reg[k], 1);
+  for (uint32_t c = 0; c < 4; ++c) add(v.position[c], 1);
+  for (uint32_t i = 0; i < n_; ++i) {
+    if (entries_[i].key != key) continue;
+    *shader = entries_[i].shader;
+    *inputs = entries_[i].inputs;
+    return pica::kNumRegs;
+  }
+  char* source;
+  const uint32_t stop = pica::vsh_glsl(gpu, v, &source, inputs);
+  if (stop != pica::kNumRegs) return stop;
+  const GLuint s = glCreateShader(GL_VERTEX_SHADER);
+  glShaderSource(s, 1, &source, nullptr);
+  glCompileShader(s);
+  free(source);
+  GLint ok = GL_FALSE;
+  glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+  if (ok != GL_TRUE) {
+    char log[1024] = "";
+    glGetShaderInfoLog(s, sizeof log, nullptr, log);
+    fprintf(stderr, "pica-replay: the vertex shader translation does not compile: %s\n", log);
+    glDeleteShader(s);
+    return 0x111;
+  }
+  if (n_ == cap_) {
+    cap_ = cap_ ? 2 * cap_ : 8;
+    entries_ = static_cast<Entry*>(realloc(entries_, cap_ * sizeof *entries_));
+    if (entries_ == nullptr) abort();
+  }
+  entries_[n_++] = {key, s, *inputs};
+  *shader = s;
+  return pica::kNumRegs;
+}
+
+void set_uniforms(uint32_t program, const pica::VshConfig& v, const pica::Draw& d) {
+  glUniform4fv(glGetUniformLocation(program, "c"), pica::kFloatUniforms, &v.c[0][0]);
+  glUniform2f(glGetUniformLocation(program, "pica_depth"), d.depth_scale, d.depth_offset);
+}
+
+}  // namespace vshader

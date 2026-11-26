@@ -563,7 +563,7 @@ fi
 # FAIL, never a crash).
 nrep=0; brep=""
 for case in "end|0|pica: END after 4 frames" \
-            "draw|3|pica: STOP vertex shader frame 2" \
+            "draw|3|pica: STOP TEXUNIT_CONFIG (0x080) frame 2" \
             "transfer|3|pica: STOP GX DisplayTransfer 64x16 to 64x16 flags 0x00001001 frame 1" \
             "fbinfo|3|pica: STOP FBINFO top format 0x00000122 frame 1" \
             "outside|3|pica: STOP MEMORY 0x08000000+0x8 outside VRAM and the linear heap frame 1" \

@@ -20,16 +20,16 @@ enum class Stop : uint8_t {
   kRegister,   // a write to `id` with no implementation: a trigger (pica.cpp), or an id >= kNumRegs
   kTruncated,  // the command starting at word `word` of the list runs past the list's end
   kUnfinalized,  // submit_list(): the list was processed to its end without a FINALIZE write
-  kVertexShader,  // a draw needs its vertex shader, which has no translation yet (card 068-c)
+  kVertexShader,  // a draw's vertex shader program holds what has no implementation (vsh.h)
 };
 
-// Not a register: what a renderer names (Renderer::draw) when a draw reaches its vertex shader
-// without a translation of it; the stop is then kVertexShader.
+// Not a register: the ids from here on are what a renderer names (Renderer::draw) for a stop in
+// the vertex shader's program, made by vsh_stop() (vsh.h); the stop is then kVertexShader.
 constexpr uint32_t kVertexShader = 0x10000;
 
 struct Status {
   Stop stop = Stop::kNone;
-  uint32_t id = 0;     // kRegister: the register id written
+  uint32_t id = 0;     // kRegister: the register id written; kVertexShader: the vsh_stop() id
   size_t word = 0;     // kTruncated: index of the command's first word in its list
   uint32_t frame = 0;  // the frame of begin_frame() when it stopped
 };
@@ -39,8 +39,9 @@ struct Status {
 // from the saved 3dbrew page, or "pica: STOP 0x045 frame 3" where the page has none and for ids
 // >= kNumRegs. kTruncated: "pica: STOP truncated command at word 5
 // frame 3". kUnfinalized: "pica: STOP list without FINALIZE frame 3". kVertexShader: "pica: STOP
-// vertex shader frame 3". kNone: "". The one place the line is made, so that register names go
-// in here.
+// vertex shader IFC (0x28) at word 2 frame 3" with the opcode's name from the 3dbrew page ("pica:
+// STOP vertex shader 0x10 at word 2 frame 3" where it has none), or "pica: STOP vertex shader
+// without END frame 3". kNone: "". The one place the line is made, so that names go in here.
 const char* format_stop(const Status& s, char* buf, size_t size);
 
 // The vertex shader's uploaded memory (card 066; GPU_Internal Registers - 3dbrew.html, "Shader

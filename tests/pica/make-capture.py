@@ -12,7 +12,8 @@ linear heap after applying every MEMORY record in order, then the last line.
   end        4 frames that replay to "pica: END after 4 frames"
   draw       the same, and frame 2's list flushes and invalidates the framebuffer, then sets up
              and draws one triangle of a vertex array in VRAM with 16-bit indices in the linear
-             heap (DRAWELEMENTS, card 068-b), which stops at its vertex shader (card 068-c)
+             heap (DRAWELEMENTS, card 068-b) with a vertex program we wrote (card 070-b), which
+             stops at the fragment stage: TEXUNIT_CONFIG, which frame 0 set to 1
   transfer   the same, and frame 1 sends a DisplayTransfer of a kind not implemented (flipped)
   screens    the same, and frame 1 sends the game's three kinds of DisplayTransfer (2x1 downscale,
              crop, plain) from tiled buffers we filled, with framebuffer info for both screens;
@@ -103,6 +104,8 @@ def screens_frame(kind):
 # base 0x18000000 plus 0x08000400); attribute 0 float x3 and 1 unsigned byte x4 in buffer 0 at
 # 0x18003000 (stride 16), attribute 2 fixed (1.0, -2.0, 0.5, 0.0 in float24, three DATA words);
 # v0-v2 in order; no culling; a 16x16 viewport; the depth map scale -1; DEPTH_COLOR_MASK 0x1F41;
+# the vertex program MOV o0, v0; MOV o1, v1; END (operand descriptor 0: mask xyzw, selector
+# .xyzw), entry 0, o0 the position and o1 the colour (card 070-b);
 # FLUSH and INVALIDATE, RESTART_PRIMITIVE, then DRAWELEMENTS, VTX_FUNC and FLUSH.
 DRAW = [(0x117, 0x2), (0x116, 0x3), (0x11B, 0), (0x11E, 0x0100F010), (0x06E, 0x0100F010),
         (0x11D, 0x18001000 >> 3), (0x11C, 0x18002000 >> 3), (0x112, 0xF), (0x113, 0xF),
@@ -111,8 +114,10 @@ DRAW = [(0x117, 0x2), (0x116, 0x3), (0x11B, 0), (0x11E, 0x0100F010), (0x06E, 0x0
         (0x202, 0x20040000), (0x242, 2), (0x2B9, 0xA0000002), (0x203, 0x3000), (0x204, 0x10),
         (0x205, 0x20100000), (0x2BB, 0x210), (0x232, 2), (0x233, 0x3E), (0x234, 0xC000),
         (0x235, 0x3F0000), (0x041, 0x420000), (0x043, 0x420000), (0x04C, 1), (0x04D, 0xBF0000),
-        (0x06D, 1), (0x107, 0x1F41), (0x111, 1), (0x110, 1), (0x25F, 1), (0x22F, 1), (0x231, 1),
-        (0x111, 1)]
+        (0x06D, 1), (0x107, 0x1F41), (0x2CB, 0), (0x2CC, 0x4C000000), (0x2CC, 0x4C201000),
+        (0x2CC, 0x88000000), (0x2D5, 0), (0x2D6, 0x36F), (0x2BA, 0x7FFF0000), (0x2B0, 0x7FFF0000),
+        (0x04F, 2), (0x050, 0x03020100), (0x051, 0x0B0A0908), (0x2BD, 3), (0x111, 1), (0x110, 1),
+        (0x25F, 1), (0x22F, 1), (0x231, 1), (0x111, 1)]
 
 
 def frames(kind):
@@ -245,7 +250,7 @@ def expected(fr, kind, directory):
                 if struct.unpack_from('<I', p, 20)[0] != 0x121:
                     last = 'pica: STOP FBINFO top format 0x%08X frame %d' % (struct.unpack_from('<I', p, 20)[0], k)
             elif t == LIST and kind == 'draw' and k == 2:
-                last = 'pica: STOP vertex shader frame 2'
+                last = 'pica: STOP TEXUNIT_CONFIG (0x080) frame 2'
             if last.startswith('pica: STOP'):
                 break
         if last.startswith('pica: STOP'):

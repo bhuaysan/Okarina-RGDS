@@ -3,6 +3,8 @@
 
 #include <stdio.h>
 
+#include "vsh.h"
+
 namespace pica {
 namespace {
 
@@ -351,9 +353,18 @@ const char* format_stop(const Status& s, char* buf, size_t size) {
     case Stop::kUnfinalized:
       snprintf(buf, size, "pica: STOP list without FINALIZE frame %u", s.frame);
       break;
-    case Stop::kVertexShader:
-      snprintf(buf, size, "pica: STOP vertex shader frame %u", s.frame);
+    case Stop::kVertexShader: {
+      const uint32_t word = s.id >> 6 & 0x3FF, op = s.id & 0x3F;
+      if (word >= kShaderCodeWords)
+        snprintf(buf, size, "pica: STOP vertex shader without END frame %u", s.frame);
+      else if (vsh_opcode_name(op))
+        snprintf(buf, size, "pica: STOP vertex shader %s (0x%02X) at word %u frame %u",
+                 vsh_opcode_name(op), op, word, s.frame);
+      else
+        snprintf(buf, size, "pica: STOP vertex shader 0x%02X at word %u frame %u", op, word,
+                 s.frame);
       break;
+    }
     case Stop::kNone:
       buf[0] = '\0';
       break;
@@ -373,7 +384,7 @@ bool Gpu::write(uint32_t id, uint32_t param, uint32_t mask) {
 }
 
 void Gpu::stop_at(uint32_t id) {
-  status_.stop = id == kVertexShader ? Stop::kVertexShader : Stop::kRegister;
+  status_.stop = id >= kVertexShader ? Stop::kVertexShader : Stop::kRegister;
   status_.id = id;
   status_.frame = frame_;
 }
