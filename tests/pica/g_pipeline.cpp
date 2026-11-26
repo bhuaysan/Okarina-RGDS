@@ -2,9 +2,10 @@
 // and memory we wrote, in a headless GLES 3.2 context: the indices and the vertices they name in
 // GL buffers (rebased to the smallest index), each attribute at its input register with its
 // type, size, stride and offset or its fixed value, the colour and depth buffers bound, the
-// viewport, culling, depth test and write masks set, and the STOP line that names the vertex
-// shader. Also the memory a draw cannot place, a register Targets::bind names, and a vertex
-// array read from a render target that a flush left unwritten.
+// viewport, culling, depth test and write masks set, and then the vertex shader's configuration,
+// which these draws do not set: they stop at VSH_ENTRYPOINT (card 070-b; g_glsl draws on to the
+// fragment stage). Also the memory a draw cannot place, a register Targets::bind names, and a
+// vertex array read from a render target that a flush left unwritten.
 #include <GLES3/gl32.h>
 
 #include "egl.h"
@@ -110,8 +111,7 @@ int main() {
   g.set_renderer(&p);
   setup(g);
   draw(g);
-  CHECK(line_is(g.status(), "pica: STOP vertex shader frame 0"));
-  CHECK(g.status().stop == pica::Stop::kVertexShader);
+  CHECK(line_is(g.status(), "pica: STOP VSH_ENTRYPOINT (0x2BA) frame 0"));
 
   // The buffers: indices rebased to 3, vertices 3-6 of each array.
   const uint16_t rebased[6] = {0, 2, 1, 2, 3, 0};
@@ -160,7 +160,7 @@ int main() {
     put(h, 0x040, 0);
     put(h, 0x107, 0x0C40);
     draw(h);
-    CHECK(line_is(h.status(), "pica: STOP vertex shader frame 0"));
+    CHECK(line_is(h.status(), "pica: STOP VSH_ENTRYPOINT (0x2BA) frame 0"));
     CHECK(!glIsEnabled(GL_CULL_FACE) && glIsEnabled(GL_DEPTH_TEST) && get(GL_DEPTH_FUNC) == GL_ALWAYS);
     glGetBooleanv(GL_DEPTH_WRITEMASK, &dm);
     glGetBooleanv(GL_COLOR_WRITEMASK, cm);
@@ -179,7 +179,7 @@ int main() {
     put(h, 0x111, 1);
     put(h, 0x209, kColour - kBase);
     draw(h);
-    CHECK(line_is(h.status(), "pica: STOP vertex shader frame 0"));
+    CHECK(line_is(h.status(), "pica: STOP VSH_ENTRYPOINT (0x2BA) frame 0"));
     const uint8_t abgr[8] = {0x88, 0x77, 0x66, 0x55, 0x88, 0x77, 0x66, 0x55};
     uint8_t want[32];
     for (int i = 0; i < 4; ++i) memcpy(want + 8 * i, abgr, 8);

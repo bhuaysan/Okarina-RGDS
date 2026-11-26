@@ -106,7 +106,22 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   glDepthFunc(d.depth_test ? kDepthFuncs[d.depth_func] : GL_ALWAYS);
   glDepthMask(d.depth_write ? GL_TRUE : GL_FALSE);
   glColorMask(d.colour_write[0], d.colour_write[1], d.colour_write[2], d.colour_write[3]);
-  *stop = glGetError() == GL_NO_ERROR ? pica::kVertexShader : 0x111;
+  // The vertex shader (card 070-b): from the cache, or translated and compiled. Every input
+  // register it reads must be fed by an attribute of the draw: another would read GL's current
+  // value, which is not the PICA's (no page gives one).
+  pica::VshConfig v;
+  *stop = pica::vsh_config(gpu, &v);
+  if (*stop != pica::kNumRegs) return false;
+  uint32_t shader, inputs, fed = 0;
+  *stop = shaders_.get(gpu, v, &shader, &inputs);
+  if (*stop != pica::kNumRegs) return false;
+  for (uint32_t c = 0; c < d.attributes; ++c) fed |= 1u << d.attr[c].reg;
+  *stop = 0x2BB;
+  if ((inputs & ~fed) != 0) return false;
+  // The fragment stage has no implementation yet (S12 cards 9-12): the texture units when one is
+  // enabled (TEXUNIT_CONFIG bits 0-2, "Texture 0 enabled" ..., and 10, "Texture 3 enabled",
+  // 3dbrew), else the combiner's first stage.
+  *stop = glGetError() != GL_NO_ERROR ? 0x111 : (gpu.reg(0x080) & 0x407) != 0 ? 0x080 : 0x0C0;
   return false;
 }
 

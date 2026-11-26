@@ -20,16 +20,16 @@ enum class Stop : uint8_t {
   kRegister,   // a write to `id` with no implementation: a trigger (pica.cpp), or an id >= kNumRegs
   kTruncated,  // the command starting at word `word` of the list runs past the list's end
   kUnfinalized,  // submit_list(): the list was processed to its end without a FINALIZE write
-  kVertexShader,  // a draw needs its vertex shader, which has no translation yet (card 068-c)
+  kVertexShader,  // a draw's vertex shader program holds what has no implementation (vsh.h)
 };
 
-// Not a register: what a renderer names (Renderer::draw) when a draw reaches its vertex shader
-// without a translation of it; the stop is then kVertexShader.
+// Not a register: the ids from here on are what a renderer names (Renderer::draw) for a stop in
+// the vertex shader's program, made by vsh_stop() (vsh.h); the stop is then kVertexShader.
 constexpr uint32_t kVertexShader = 0x10000;
 
 struct Status {
   Stop stop = Stop::kNone;
-  uint32_t id = 0;     // kRegister: the register id written
+  uint32_t id = 0;     // kRegister: the register id written; kVertexShader: the vsh_stop() id
   size_t word = 0;     // kTruncated: index of the command's first word in its list
   uint32_t frame = 0;  // the frame of begin_frame() when it stopped
 };
@@ -39,8 +39,9 @@ struct Status {
 // from the saved 3dbrew page, or "pica: STOP 0x045 frame 3" where the page has none and for ids
 // >= kNumRegs. kTruncated: "pica: STOP truncated command at word 5
 // frame 3". kUnfinalized: "pica: STOP list without FINALIZE frame 3". kVertexShader: "pica: STOP
-// vertex shader frame 3". kNone: "". The one place the line is made, so that register names go
-// in here.
+// vertex shader IFC (0x28) at word 2 frame 3" with the opcode's name from the 3dbrew page ("pica:
+// STOP vertex shader 0x10 at word 2 frame 3" where it has none), or "pica: STOP vertex shader
+// without END frame 3". kNone: "". The one place the line is made, so that names go in here.
 const char* format_stop(const Status& s, char* buf, size_t size);
 
 // The vertex shader's uploaded memory (card 066; GPU_Internal Registers - 3dbrew.html, "Shader
@@ -53,7 +54,8 @@ const char* format_stop(const Status& s, char* buf, size_t size);
 constexpr uint32_t kShaderCodeWords = 512, kShaderOpdescs = 128, kFloatUniforms = 96;
 
 // One float uniform as written: each component's bits, float1.8.23 when `f32`, else
-// float1.7.16 in bits 0-23 ("Transfer mode (0 = float1.7.16, 1 = float1.8.23)", 3dbrew).
+// float1.7.16 in bits 0-23 ("Transfer mode (0 = float1.7.16, 1 = float1.8.23)", 3dbrew); the
+// word order of both modes is vsh_transfer's (pica.cpp, ledger A131).
 struct FloatUniform {
   uint32_t x, y, z, w;
   bool f32;
@@ -99,9 +101,14 @@ constexpr uint32_t tiled_index(uint32_t x, uint32_t y, uint32_t width) {
                                                  (y & 2) << 2 | (x & 4) << 2 | (y & 4) << 3);
 }
 
-// A float1.7.16 value in bits 0-23 ("float24": sign bit 23, exponent bits 16-22 biased by 63,
-// mantissa bits 0-15; 3DS GPU - gbatek.html, "Float24") as a float. Exponent 0 is a zero of that
-// sign, mantissa dropped; exponent 0x7F an infinity or NaN (ledger A128).
+// A float1.7.16 value in bits 0-23 ("float24": sign bit 23, exponent bits 16-22, mantissa bits
+// 0-15) as a float. The exponent is biased by 63, which no page states as a number but the saved
+// 3DS GPU - gbatek.html shows twice: "(float32)*2-40000000h ;convert float1.8.23 to float1.7.24"
+// takes 64 from the exponent of a float32 (IEEE single precision, bias 127), and
+// "[GPUREG_VIEWPORT_V_SCALE]=0045E000h ;240/2 ;.float24 120.0" is exponent 0x45 = 63 + 6 with
+// mantissa 0xE000: 1.875 x 2^6 (GPU_Shader Instruction Set - 3dbrew.html: "1.0 can be
+// multiplied 63 times by 0.5 until the result compares equal zero"). Exponent 0 is a zero of
+// that sign, mantissa dropped; exponent 0x7F an infinity or NaN (ledger A128).
 float f24(uint32_t v);
 
 // A draw as the vertex registers describe it (card 068-b; GPU_Internal Registers - 3dbrew.html,
