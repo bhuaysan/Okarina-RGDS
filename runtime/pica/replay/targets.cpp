@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "profile.h"
+
 namespace targets {
 namespace {
 
@@ -350,6 +352,7 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
       }
       width_ = w, height_ = h;
     }
+    profile::Scope load(profile::kLoad);
     uint32_t* linear = static_cast<uint32_t*>(malloc(size_t(w) * h * 4));
     if (linear == nullptr) {
       gl_failure_ = "out of memory for loading the buffers";
@@ -380,6 +383,7 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
 bool Targets::flush(const pica::Gpu& gpu, uint32_t* stop) {
   gl_failure_ = nullptr;
   if (!changed_[0] && !changed_[1]) return true;
+  profile::Scope scope(profile::kFlush);
   pica::Framebuffer fb;
   *stop = pica::framebuffer(gpu, &fb);
   if (*stop == pica::kNumRegs) *stop = moved(fb);
@@ -446,12 +450,17 @@ bool Targets::write_back() {
     gl_failure_ = "out of memory for the read-back";
     return false;
   }
+  profile::gpu_wait();
   glBindFramebuffer(GL_FRAMEBUFFER, flushed_fbo_);
   glPixelStorei(GL_PACK_ALIGNMENT, 4);
   bool ok = true;
   if (unwritten_[0]) {
-    glReadPixels(0, 0, GLsizei(width_), GLsizei(height_), GL_RGBA, GL_UNSIGNED_BYTE, linear);
-    ok = glGetError() == GL_NO_ERROR;
+    {
+      profile::Scope read(profile::kReadColour);
+      glReadPixels(0, 0, GLsizei(width_), GLsizei(height_), GL_RGBA, GL_UNSIGNED_BYTE, linear);
+      ok = glGetError() == GL_NO_ERROR;
+    }
+    profile::Scope detile(profile::kDetileColour);
     if (ok) copy(vram_ + (fb_.colour_addr - pica::kVramPhysical), linear, width_, height_, true, true);
     else gl_failure_ = "glReadPixels of the colour buffer failed";
   }
@@ -462,7 +471,11 @@ bool Targets::write_back() {
     glBindFramebuffer(GL_FRAMEBUFFER, flushed_fbo_);
   }
   if (ok && unwritten_[1]) {
-    ok = read_depth_stencil(flushed_[1], width_, height_, linear);
+    {
+      profile::Scope pass(profile::kDepthPass);
+      ok = read_depth_stencil(flushed_[1], width_, height_, linear);
+    }
+    profile::Scope detile(profile::kDetileDepth);
     if (ok) copy(vram_ + (fb_.depth_addr - pica::kVramPhysical), linear, width_, height_, false, true);
   }
   free(linear);

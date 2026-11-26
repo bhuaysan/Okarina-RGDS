@@ -33,6 +33,7 @@
 #include "pica.h"
 #include "pipeline.h"
 #include "png.h"
+#include "profile.h"
 #include "targets.h"
 #include "transfer.h"
 
@@ -230,7 +231,10 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
         }
         return bad("pica: STOP GX DisplayTransfer into render targets not flushed frame %u", k);
       }
-      pica::display_transfer(t, from, to);
+      {
+        profile::Scope transfer(profile::kTransfer);
+        pica::display_transfer(t, from, to);
+      }
       s.pipeline->written(physical(w[2]), out_bytes);
       s.expected[s.expect_end++] = {kFbInfo, 0, 0};
     } else if (s.gx < 6) {
@@ -468,7 +472,7 @@ int session_frame(Session* session, const uint8_t* frame, uint32_t size, uint32_
   bool stop = false;
   if (k != session->next) {
     bad("frame %u: frame %u was expected", k, session->next);
-  } else if (one_frame(session->s, frame, size, k, shot, &stop)) {
+  } else if (profile::Scope parse(profile::kParse); one_frame(session->s, frame, size, k, shot, &stop)) {
     ++session->next;
     return 0;
   }

@@ -1,0 +1,50 @@
+// Where a replayed frame's time goes (round 081, ROADMAP queue item 66): the time of each stage
+// of the replay, summed, for the per-stage breakdown in docs/perf.md. Off unless a caller turns it
+// on (the app with --ei profile 1 or 2); then each Scope adds the time spent in its stage,
+// exclusive: entering a stage pauses the one around it, so the stages add up to the time spent
+// in them. Times are the CPU's (CLOCK_MONOTONIC) and GL work runs later on the GPU, so a GL
+// call that waits for the GPU (glReadPixels, eglSwapBuffers) also carries the GPU time of the
+// work queued before it. With `finish` set, gpu_wait() first waits for that work with glFinish,
+// in its own stage, so that a read-back's time is its own.
+#pragma once
+
+#include <stdint.h>
+
+namespace profile {
+
+enum Stage : int {
+  kParse,         // session_frame() outside every stage below: records, command lists, registers
+  kDraw,          // Pipeline::draw() on the CPU: vertex and index uploads, state, the GL calls
+  kFlush,         // Targets::flush(): the flushed copies' blits, queued
+  kLoad,          // loading render targets from VRAM: tiled to linear, upload
+  kGpuWait,       // with `finish`: glFinish before a read-back (the GPU work queued before it)
+  kReadColour,    // glReadPixels of a colour buffer
+  kDetileColour,  // linear to tiled, colour
+  kDepthPass,     // the depth/stencil pack pass and its glReadPixels
+  kDetileDepth,   // linear to tiled, depth and stencil
+  kTransfer,      // DisplayTransfer
+  kStages
+};
+
+extern bool on;      // accumulate (default false)
+extern bool finish;  // glFinish in gpu_wait() (default false)
+extern uint64_t ns[kStages];
+uint64_t now_ns();
+// Clears every stage's sum.
+void reset();
+// With `finish`: glFinish(), its time in kGpuWait.
+void gpu_wait();
+
+class Scope {
+ public:
+  explicit Scope(Stage s);
+  ~Scope();
+  Scope(const Scope&) = delete;
+  Scope& operator=(const Scope&) = delete;
+
+ private:
+  int previous_ = -1;
+  bool active_ = false;
+};
+
+}  // namespace profile
