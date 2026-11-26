@@ -4,10 +4,13 @@
 //   MEMORY  copied, where it stands in the recording, into its own image of VRAM or the linear
 //           heap, which start as zeros (the document's "The memory a replay starts from");
 //           anywhere else stops by name. No assumption about which event wrote it. The GPU's
-//           own writes land in the same image: flushed GL targets, DisplayTransfer.
+//           own writes land in the same image: flushed GL targets, DisplayTransfer. Every
+//           reader and writer of VRAM here calls Targets::sync() first (card 068-a), and the
+//           replay's end Targets::finish(), so that what a flush left reaches VRAM in time.
 //   LIST    fed to runtime/pica as one command list (pica::Gpu::submit_list), in order; its
 //           FRAMEBUFFER_FLUSH and _INVALIDATE act on the GL targets (targets.h), which hold the
-//           colour and depth buffers between VRAM and GL.
+//           colour and depth buffers between VRAM and GL, and its draws go to the pipeline
+//           (pipeline.h, card 068-c), in the headless GL context the replay opens first.
 //   GX      RequestDMA and FlushCacheRegions have done their work through the MEMORY records that
 //           follow them, ProcessCommandList through its LIST; each must be followed by those
 //           records, in order, before the next GX or FBINFO record (other MEMORY records may come
@@ -24,7 +27,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "egl.h"
 #include "pica.h"
+#include "pipeline.h"
 #include "png.h"
 #include "targets.h"
 #include "transfer.h"
@@ -68,6 +73,7 @@ struct State {
   uint8_t* vram = nullptr;
   uint8_t* linear = nullptr;
   pica::Gpu gpu;
+  targets::Targets* targets = nullptr;
   Expected expected[3];
   int expect_next = 0, expect_end = 0;
   uint32_t gx = 0;  // the GX command whose records are expected
@@ -122,6 +128,14 @@ uint8_t* place(State& s, uint32_t addr, uint32_t size) {
       size <= kLinearSize - (addr - kLinearBase))
     return s.linear + (addr - kLinearBase);
   return nullptr;
+}
+
+// Before a reader (`write` false) or a writer of `size` bytes at `addr`: the GL targets write
+// back what they owe VRAM there (Targets::sync). Memory outside VRAM needs nothing. False when
+// the targets cannot (a write over draws not flushed, A126).
+bool sync(State& s, uint32_t addr, uint32_t size, bool write) {
+  if (addr < kVramBase || addr - kVramBase >= kVramSize) return true;
+  return s.targets->sync(addr - kVramBase + pica::kVramPhysical, size, write);
 }
 
 // The FBINFO a DisplayTransfer causes: GSP "loads this framebuffer info entry data into GSP state
@@ -196,6 +210,8 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
       if (from == nullptr || to == nullptr || (from < to + out_bytes && to < from + in_bytes))
         return bad("pica: STOP GX DisplayTransfer 0x%08X+0x%X to 0x%08X+0x%X frame %u", w[1],
                    in_bytes, w[2], out_bytes, k);
+      if (!sync(s, w[1], in_bytes, false) || !sync(s, w[2], out_bytes, true))
+        return bad("pica: STOP GX DisplayTransfer into render targets not flushed frame %u", k);
       pica::display_transfer(t, from, to);
       s.expected[s.expect_end++] = {kFbInfo, 0, 0};
     } else if (s.gx < 6) {
@@ -231,6 +247,11 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
   if (to == nullptr) {
     *stop = true;
     return bad("pica: STOP MEMORY 0x%08X+0x%X outside VRAM and the linear heap frame %u", addr,
+               size, k);
+  }
+  if (!sync(s, addr, size, true)) {
+    *stop = true;
+    return bad("pica: STOP MEMORY 0x%08X+0x%X into render targets not flushed frame %u", addr,
                size, k);
   }
   memcpy(to, r + 16, size);
@@ -331,17 +352,27 @@ int replay(const char* dir, const Shot* shot) {
   s.vram = static_cast<uint8_t*>(calloc(kVramSize, 1));
   s.linear = static_cast<uint8_t*>(calloc(kLinearSize, 1));
   targets::Targets targets(s.vram);
-  s.gpu.set_renderer(&targets);
+  pipeline::Pipeline pipeline(targets, s.vram, s.linear);
+  s.targets = &targets;
+  s.gpu.set_renderer(&pipeline);
   uint32_t frames = 0;
   bool stop = false, ok = false;
+  const char* why = "";
   if (data == nullptr || index == nullptr)
     bad("%s: cannot open capture.bin and index.bin", dir);
   else if (s.vram == nullptr || s.linear == nullptr)
     bad("out of memory");
+  else if (!headless::open(&why))
+    bad("EGL: %s", why);
   else
     ok = run(s, data, index, shot, &frames, &stop);
   if (data != nullptr) fclose(data);
   if (index != nullptr) fclose(index);
+  // The end of the replay is the last reader of VRAM: what a flush left is written now (A126).
+  if ((ok || stop) && !targets.finish()) {
+    ok = stop = false;
+    bad("GL: the render targets could not be written back to VRAM");
+  }
   int code = 2;
   if (ok || stop) {
     printf("pica-replay: memory VRAM crc32 %08X linear heap crc32 %08X\n",
