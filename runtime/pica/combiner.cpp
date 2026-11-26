@@ -1,0 +1,271 @@
+// The texture combiner of a draw (combiner.h).
+#include "combiner.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+namespace pica {
+namespace {
+
+// GPUREG_TEXENVi_COMBINER's combine values (3dbrew; gbatek "Combine mode values").
+enum : uint8_t {
+  kReplace = 0,
+  kModulate = 1,
+  kAdd = 2,
+  kAddSigned = 3,
+  kInterpolate = 4,
+  kSubtract = 5,
+  kMultiplyAdd = 8,
+  kAddMultiply = 9,
+};
+
+// How many of the three sources a combine reads: "GL_REPLACE Arg0", "GL_MODULATE Arg0 x Arg1",
+// "GL_ADD", "GL_ADD_SIGNED", "GL_SUBTRACT" two, "GL_INTERPOLATE Arg0 x Arg2 + Arg1 x (1 - Arg2)"
+// three (glTexEnv - Khronos (OpenGL ES 1.1).html); "Multiply then add" and "Add then multiply"
+// three (A140). 0: a value without an implementation (6, 7 Dot3 RGB and RGBA; 10-15 unlisted).
+constexpr uint8_t kArgs[16] = {1, 2, 2, 2, 3, 2, 0, 0, 3, 3, 0, 0, 0, 0, 0, 0};
+
+// The source values listed (3dbrew "Source values"): 0 primary colour, 1 and 2 the fragment
+// primary and secondary colour (lighting), 3-6 textures 0-3, 13 previous buffer, 14 constant,
+// 15 previous; 7-12 are not listed.
+constexpr uint32_t kListedSources = 0xE07F;
+// RGB operands listed: 0-5, 8, 9, 12, 13 ("Source color" ... "One minus source blue").
+constexpr uint32_t kListedRgbOps = 0x333F;
+
+// A growing text, for the GLSL source. A host without the memory for it ends the process.
+struct Text {
+  char* p = nullptr;
+  size_t n = 0, cap = 0;
+  ~Text() { free(p); }
+};
+
+__attribute__((format(printf, 2, 3))) void put(Text& t, const char* format, ...) {
+  for (;;) {
+    va_list args;
+    va_start(args, format);
+    const int k = vsnprintf(t.p ? t.p + t.n : nullptr, t.p ? t.cap - t.n : 0, format, args);
+    va_end(args);
+    if (k < 0) abort();
+    if (t.p && t.n + size_t(k) < t.cap) {
+      t.n += size_t(k);
+      return;
+    }
+    t.cap = (t.cap + size_t(k) + 1) * 2;
+    t.p = static_cast<char*>(realloc(t.p, t.cap));
+    if (t.p == nullptr) abort();
+  }
+}
+
+float clamp01(float x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
+
+// The operands (3dbrew "RGB operand values", "Alpha operand values"): the component of the
+// source each output component takes (0-3 R, G, B, A, the same for all three when `one`), and
+// whether it is one minus that.
+struct Operand {
+  int comp[3];
+  bool minus;
+};
+Operand rgb_operand(uint8_t op) {
+  if (op < 2) return {{0, 1, 2}, op == 1};
+  const int c = op < 4 ? 3 : op / 4 - 1;  // 2, 3 alpha; 4, 5 red; 8, 9 green; 12, 13 blue
+  return {{c, c, c}, (op & 1) != 0};
+}
+Operand alpha_operand(uint8_t op) {
+  const int c = op < 2 ? 3 : op / 2 - 1;  // 0, 1 alpha; 2, 3 red; 4, 5 green; 6, 7 blue
+  return {{c, c, c}, (op & 1) != 0};
+}
+
+// One combine on one component: GL ES 1.1's table for 0-5, A140 for 8 and 9; then the scale and
+// the clamp: "The RGB and alpha results of the texture function are multiplied by the values of
+// GL_RGB_SCALE and GL_ALPHA_SCALE, respectively, and clamped to the range [0, 1]" (glTexEnv).
+float combine(uint8_t mode, float a, float b, float c, uint8_t scale) {
+  float r = a;
+  switch (mode) {
+    case kModulate: r = a * b; break;
+    case kAdd: r = a + b; break;
+    case kAddSigned: r = a + b - 0.5f; break;
+    case kInterpolate: r = a * c + b * (1 - c); break;
+    case kSubtract: r = a - b; break;
+    case kMultiplyAdd: r = a * b + c; break;
+    case kAddMultiply: r = (a + b < 1 ? a + b : 1) * c; break;
+    default: break;
+  }
+  return clamp01(r * scale);
+}
+
+// The GLSL of the same combine, over the arguments x0-x2 (vec3 or float).
+const char* combine_glsl(uint8_t mode) {
+  switch (mode) {
+    case kModulate: return "x0 * x1";
+    case kAdd: return "x0 + x1";
+    case kAddSigned: return "x0 + x1 - 0.5";
+    case kInterpolate: return "x0 * x2 + x1 * (1.0 - x2)";
+    case kSubtract: return "x0 - x1";
+    case kMultiplyAdd: return "x0 * x1 + x2";
+    case kAddMultiply: return "min(x0 + x1, 1.0) * x2";
+    default: return "x0";
+  }
+}
+
+}  // namespace
+
+// GPUREG_TEXENVi_SOURCE bits 0-11 the RGB sources, 16-27 the alpha sources, 4 bits each;
+// _OPERAND bits 0-11 the RGB operands (4 bits each), 12-14, 16-18, 20-22 the alpha operands;
+// _COMBINER bits 0-3 RGB, 16-19 alpha; _COLOR R, G, B, A in bits 0-7 ... 24-31; _SCALE bits 0-1
+// RGB, 16-17 alpha, "0 1x, 1 2x, 2 4x" (3dbrew; gbatek: "3=?"). What stops (A141): a bit the page
+// does not list, a value it does not list, Dot3, scale 3; and, for a source the stage's combine
+// reads, the fragment colours of lighting (1, 2), texture 3 (6), the previous buffer (13), and
+// previous in the first stage (3dbrew: "Using Previous (15) as a source in the first TEV stage
+// returns the value of source 3", which does not say which source that is).
+uint32_t combiner_config(const Gpu& g, Combiner* c) {
+  memset(c, 0, sizeof *c);
+  for (uint32_t i = 0; i < 6; ++i) {
+    const uint32_t b = texenv_reg(i);
+    const uint32_t src = g.reg(b), op = g.reg(b + 1), comb = g.reg(b + 2), col = g.reg(b + 3);
+    const uint32_t scale = g.reg(b + 4);
+    TevStage& s = c->stage[i];
+    if ((src & ~0x0FFF0FFFu) != 0) return b;
+    if ((op & ~0x00777FFFu) != 0) return b + 1;
+    if ((comb & ~0x000F000Fu) != 0) return b + 2;
+    if ((scale & ~0x00030003u) != 0) return b + 4;
+    for (uint32_t h = 0; h < 2; ++h) {
+      s.combine[h] = uint8_t(comb >> (16 * h) & 0xF);
+      const uint32_t sc = scale >> (16 * h) & 3;
+      if (sc == 3) return b + 4;
+      s.scale[h] = uint8_t(1u << sc);
+      for (uint32_t k = 0; k < 3; ++k) {
+        s.src[h][k] = uint8_t(src >> (16 * h + 4 * k) & 0xF);
+        s.op[h][k] = uint8_t(h == 0 ? op >> (4 * k) & 0xF : op >> (12 + 4 * k) & 0x7);
+        if (!(kListedSources >> s.src[h][k] & 1)) return b;
+        if (h == 0 && !(kListedRgbOps >> s.op[h][k] & 1)) return b + 1;
+      }
+      if (kArgs[s.combine[h]] == 0) return b + 2;
+    }
+    for (uint32_t h = 0; h < 2; ++h)
+      for (uint32_t k = 0; k < kArgs[s.combine[h]]; ++k) {
+        const uint8_t v = s.src[h][k];
+        if (v == 1 || v == 2 || v == 6 || v == 13 || (v == kSrcPrevious && i == 0)) return b;
+        c->sources |= 1u << v;
+      }
+    for (uint32_t k = 0; k < 4; ++k) c->constant[i][k] = float(col >> (8 * k) & 0xFF) / 255.0f;
+  }
+  return kNumRegs;
+}
+
+void combiner_run(const Combiner& c, const float primary[4], const float texel[3][4],
+                  float out[4]) {
+  float prim[4], prev[4] = {0, 0, 0, 0};
+  for (uint32_t k = 0; k < 4; ++k) prim[k] = clamp01(primary[k]);
+  for (uint32_t i = 0; i < 6; ++i) {
+    const TevStage& s = c.stage[i];
+    float next[4];
+    for (uint32_t h = 0; h < 2; ++h) {
+      float x[3][3] = {};
+      for (uint32_t k = 0; k < kArgs[s.combine[h]]; ++k) {
+        const uint8_t v = s.src[h][k];
+        const float* src = v == kSrcPrimary    ? prim
+                           : v == kSrcConstant ? c.constant[i]
+                           : v == kSrcPrevious ? prev
+                                               : texel[v - kSrcTexture0];
+        const Operand o = h == 0 ? rgb_operand(s.op[h][k]) : alpha_operand(s.op[h][k]);
+        for (uint32_t n = 0; n < 3; ++n)
+          x[k][n] = o.minus ? 1 - src[o.comp[n]] : src[o.comp[n]];
+      }
+      for (uint32_t n = 0; n < (h == 0 ? 3u : 1u); ++n)
+        next[h == 0 ? n : 3] = combine(s.combine[h], x[0][n], x[1][n], x[2][n], s.scale[h]);
+    }
+    memcpy(prev, next, sizeof prev);
+  }
+  memcpy(out, prev, sizeof prev);
+}
+
+// Each stage a block: its arguments x0-x2 (vec3 for RGB, then float for alpha) from the sources
+// with their operands, the combine, then the scale and clamp into `prev`, which the next stage
+// reads as "previous" (ledger A140, A141).
+uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textures,
+                       char** source) {
+  static const char kComp[] = "rgba";
+  *source = nullptr;
+  const bool primary = (c.sources >> kSrcPrimary & 1) != 0;
+  if (primary && (v.semantics >> 8 & 0xF) != 0xF) return 0x050;
+  Text t;
+  put(t,
+      "#version 300 es\n"
+      "// The PICA200 texture combiner, translated by runtime/pica/combiner.cpp.\n"
+      "precision highp float;\n");
+  uint32_t ins = 0;
+  for (uint32_t k = 0; primary && k < 4; ++k) ins |= 1u << (v.colour[k] / 4);
+  for (uint32_t k = 0; k < kShaderOutputs; ++k)
+    if (ins >> k & 1) put(t, "in vec4 pica_o%u;\n", k);
+  put(t, "uniform vec4 pica_const[6];\nout vec4 pica_colour;\n%s", textures ? textures : "");
+  put(t, "void main() {\n  vec4 prev = vec4(0.0);\n");
+  if (primary) {
+    put(t, "  vec4 pica_primary = clamp(vec4(");
+    for (uint32_t k = 0; k < 4; ++k)
+      put(t, "%spica_o%u.%c", k ? ", " : "", v.colour[k] / 4, "xyzw"[v.colour[k] % 4]);
+    put(t, "), 0.0, 1.0);\n");
+  }
+  for (uint32_t n = 0; n < 3; ++n)
+    if (c.sources >> (kSrcTexture0 + n) & 1)
+      put(t, "  vec4 pica_tex%u = pica_texture%u();\n", n, n);
+  for (uint32_t i = 0; i < 6; ++i) {
+    const TevStage& s = c.stage[i];
+    put(t, "  {\n");
+    for (uint32_t h = 0; h < 2; ++h) {
+      for (uint32_t k = 0; k < kArgs[s.combine[h]]; ++k) {
+        const uint8_t src = s.src[h][k];
+        char name[24];
+        if (src == kSrcPrimary) snprintf(name, sizeof name, "pica_primary");
+        else if (src == kSrcConstant) snprintf(name, sizeof name, "pica_const[%u]", i);
+        else if (src == kSrcPrevious) snprintf(name, sizeof name, "prev");
+        else snprintf(name, sizeof name, "pica_tex%u", src - kSrcTexture0);
+        const Operand o = h == 0 ? rgb_operand(s.op[h][k]) : alpha_operand(s.op[h][k]);
+        const char* minus = o.minus ? "1.0 - " : "";
+        if (h == 0)
+          put(t, "    vec3 x%u = %s%s.%c%c%c;\n", k, minus, name, kComp[o.comp[0]],
+              kComp[o.comp[1]], kComp[o.comp[2]]);
+        else
+          put(t, "    float y%u = %s%s.%c;\n", k, minus, name, kComp[o.comp[0]]);
+      }
+    }
+    // The alpha half's arguments are y0-y2: its combine is written over them.
+    char alpha[64];
+    snprintf(alpha, sizeof alpha, "%s", combine_glsl(s.combine[1]));
+    for (char* p = alpha; *p; ++p)
+      if (*p == 'x' && p[1] >= '0' && p[1] <= '2') *p = 'y';
+    put(t, "    prev = clamp(vec4((%s) * %u.0, (%s) * %u.0), 0.0, 1.0);\n  }\n",
+        combine_glsl(s.combine[0]), s.scale[0], alpha, s.scale[1]);
+  }
+  put(t, "  pica_colour = prev;\n}\n");
+  *source = t.p;
+  t.p = nullptr;
+  return kNumRegs;
+}
+
+// What else a fragment meets after the combiner (GPU_Internal Registers - 3dbrew.html), each
+// stopped at its register unless it is off or its effect is none (ledger A142):
+//   0x0E0 TEXENV_UPDATE_BUFFER bits 0-2 the fog mode, "0 Disabled" (fog and gas are S12 card 12);
+//         bits 8-15, the buffer inputs, act only through source 13, which stops (combiner_config);
+//   0x100 COLOR_OPERATION bits 0-1 "Fragment operation mode" 0 "Default", bit 8 "Blend mode" 1
+//         "Blend", bits 16-25 "0x0E4"; logic ops, gas and shadow modes stop;
+//   0x101 BLEND_FUNC: equation Add (0) on both, source function One (1), destination Zero (0):
+//         the source unchanged. Any other blend is S12 card 11;
+//   0x104 FRAGOP_ALPHA_TEST, 0x105 STENCIL_TEST, 0x047 FRAGOP_CLIP, 0x062 EARLYDEPTH_TEST1,
+//         0x118 EARLYDEPTH_TEST2 bit 0 "Enabled (0 = disabled ...)", 0x065 SCISSORTEST_MODE bits
+//         0-1 "0 = disabled, 3 = enabled": off.
+uint32_t fragment_ops(const Gpu& g) {
+  if ((g.reg(0x0E0) & 7) != 0) return 0x0E0;
+  if (g.reg(0x100) != 0x00E40100) return 0x100;
+  if (g.reg(0x101) != 0x01010000) return 0x101;
+  if ((g.reg(0x104) & 1) != 0) return 0x104;
+  if ((g.reg(0x105) & 1) != 0) return 0x105;
+  if ((g.reg(0x047) & 1) != 0) return 0x047;
+  if ((g.reg(0x062) & 1) != 0) return 0x062;
+  if ((g.reg(0x118) & 1) != 0) return 0x118;
+  if ((g.reg(0x065) & 3) != 0) return 0x065;
+  return kNumRegs;
+}
+
+}  // namespace pica
