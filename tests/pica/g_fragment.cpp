@@ -1,0 +1,264 @@
+// The combiner's GLSL ES translation (card 072-b; runtime/pica/combiner.h, replay/fshader.h) run
+// by GL in a headless GLES 3.2 context and compared with the reference evaluator combiner_run()
+// (whose results t_combiner pins by hand): 600 six-stage setups drawn from a fixed seed, each
+// drawn into a 1x1 RGBA8 target. Then draws through the pipeline into the colour buffer, the
+// program cache (a constant is a uniform, a combine another program), and the stops of the
+// fragment stage in their order.
+#include "egl.h"
+#include "glsl_test.h"
+#include "pipeline.h"
+
+using namespace vt;
+
+namespace {
+
+// A vertex shader for the setups: one triangle over the target, colour and texels as uniforms.
+const char* const kVs =
+    "#version 300 es\n"
+    "uniform vec4 colour;\n"
+    "out vec4 pica_o0;\n"
+    "void main() {\n"
+    "  pica_o0 = colour;\n"
+    "  gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0,\n"
+    "                     1.0);\n"
+    "}\n";
+const char* const kTextures =
+    "uniform vec4 pica_t[3];\n"
+    "vec4 pica_texture0() { return pica_t[0]; }\n"
+    "vec4 pica_texture1() { return pica_t[1]; }\n"
+    "vec4 pica_texture2() { return pica_t[2]; }\n";
+
+// A random setup: per stage and half, sources from those implemented (previous not in stage 0),
+// listed operands, the implemented combines, scales 1x-4x, a random constant.
+void random_setup(pica::Gpu& g) {
+  static const uint32_t kSrc[] = {0, 3, 4, 5, 14, 15};
+  static const uint32_t kRgbOp[] = {0, 1, 2, 3, 4, 5, 8, 9, 12, 13};
+  static const uint32_t kComb[] = {0, 1, 2, 3, 4, 5, 8, 9};
+  for (uint32_t i = 0; i < 6; ++i) {
+    uint32_t src = 0, op = 0, comb = 0, scale = 0;
+    for (uint32_t h = 0; h < 2; ++h) {
+      for (uint32_t k = 0; k < 3; ++k) {
+        src |= kSrc[rnd(i == 0 ? 5 : 6)] << (16 * h + 4 * k);
+        op |= h == 0 ? kRgbOp[rnd(10)] << (4 * k) : rnd(8) << (12 + 4 * k);
+      }
+      comb |= kComb[rnd(8)] << (16 * h);
+      scale |= rnd(3) << (16 * h);
+    }
+    const uint32_t b = pica::texenv_reg(i);
+    put(g, b, src);
+    put(g, b + 1, op);
+    put(g, b + 2, comb);
+    put(g, b + 3, rnd(256) | rnd(256) << 8 | rnd(256) << 16 | rnd(256) << 24);
+    put(g, b + 4, scale);
+  }
+}
+
+GLuint compile(GLenum kind, const char* source) {
+  const GLuint s = glCreateShader(kind);
+  glShaderSource(s, 1, &source, nullptr);
+  glCompileShader(s);
+  GLint ok = GL_FALSE;
+  glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+  if (ok != GL_TRUE) {
+    char log[1024] = "";
+    glGetShaderInfoLog(s, sizeof log, nullptr, log);
+    printf("compile: %s\n%s\n", log, source);
+  }
+  CHECK(ok == GL_TRUE);
+  return s;
+}
+
+// 8 bits of a value in 0..1 as GL writes it, and whether GL's byte is within 1 of it.
+bool close(uint8_t got, float want) {
+  const int w = int(want * 255.0f + 0.5f);
+  return got + 1 >= w && got <= w + 1;
+}
+
+// The draw of g_glsl with two float x4 arrays (position v0, colour v1) of a quad over a 16x16
+// RGBA8/D24S8 target, colour writes on, no depth test or write; the program MOV o0, v0; MOV o1,
+// v1; END with o0 the position and o1 the colour; and fragment operations that leave the colour
+// as the combiner gives it.
+uint8_t vram[pica::kVramBytes];
+uint8_t fcram[pipeline::Pipeline::kFcramBytes];
+constexpr uint32_t kColour = 0x18020000;
+const uint32_t kSetup[][2] = {
+    {0x117, 0x2}, {0x116, 0x3}, {0x11B, 0}, {0x11E, 1u << 24 | 15 << 12 | 16},
+    {0x06E, 1u << 24 | 15 << 12 | 16}, {0x11D, kColour >> 3}, {0x11C, 0x18030000 >> 3},
+    {0x112, 0xF}, {0x113, 0xF}, {0x114, 0x2}, {0x115, 0x2},
+    {0x25E, 0x306}, {0x229, 0x100}, {0x253, 0x100}, {0x227, 0x80000100}, {0x228, 6},
+    {0x200, 0x18010000 >> 3}, {0x201, 0xFF}, {0x202, 0x10000000}, {0x242, 1}, {0x2B9, 0xA0000001},
+    {0x203, 0x200}, {0x204, 0x10}, {0x205, 0x20200000}, {0x2BB, 0x10},
+    {0x041, 0x420000}, {0x043, 0x420000}, {0x04C, 0}, {0x06D, 1}, {0x107, 0x0F00},
+    {0x100, 0x00E40100}, {0x101, 0x01010000}};
+const uint16_t kQuad[6] = {0, 1, 2, 0, 2, 3};
+
+void draw(pica::Gpu& g, pipeline::Pipeline& p) {
+  g.set_renderer(&p);
+  for (const auto& r : kSetup) put(g, r[0], r[1]);
+  const uint32_t code[] = {f1(kMov, o(0), v(0), 0, 0), f1(kMov, o(1), v(1), 0, 0), kEnd};
+  const uint32_t d = desc(kAll);
+  load(g, code, 3, &d, 1);
+  config(g, 0, 0, 2, kMap);
+}
+
+void go(pica::Gpu& g) {
+  put(g, 0x25F, 1);
+  put(g, 0x22F, 1);
+}
+
+// Every pixel of the bound colour buffer within 1 of `want` (R, G, B, A in 0..1).
+bool filled(const float want[4]) {
+  uint8_t px[16 * 16 * 4];
+  glReadPixels(0, 0, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, px);
+  for (uint32_t i = 0; i < sizeof px; ++i)
+    if (!close(px[i], want[i % 4])) {
+      printf("pixel %u channel %u: %u, want %.4f\n", i / 4, i % 4, px[i], want[i % 4] * 255);
+      return false;
+    }
+  return true;
+}
+
+}  // namespace
+
+int main() {
+  const char* why = "";
+  const bool opened = headless::open(&why);
+  if (!opened) printf("no GLES 3.2 context: %s\n", why);
+  CHECK(opened);
+
+  // 600 setups: the translation, compiled with kVs and kTextures, against combiner_run().
+  {
+    const GLuint vs = compile(GL_VERTEX_SHADER, kVs);
+    GLuint fbo, rb, vao;
+    glGenFramebuffers(1, &fbo);
+    glGenRenderbuffers(1, &rb);
+    glBindRenderbuffer(GL_RENDERBUFFER, rb);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, 1, 1);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb);
+    glGenVertexArrays(1, &vao);
+    glBindVertexArray(vao);
+    glViewport(0, 0, 1, 1);
+    glDisable(GL_DITHER);
+    pica::VshConfig v = {};
+    v.semantics = 0xF0F;
+    for (uint8_t k = 0; k < 4; ++k) v.colour[k] = k;
+    for (uint32_t t = 0; t < 600; ++t) {
+      pica::Gpu g;
+      random_setup(g);
+      pica::Combiner c;
+      CHECK(pica::combiner_config(g, &c) == pica::kNumRegs);
+      char* source = nullptr;
+      CHECK(pica::combiner_glsl(c, v, kTextures, &source) == pica::kNumRegs);
+      const GLuint fs = compile(GL_FRAGMENT_SHADER, source);
+      free(source);
+      const GLuint prog = glCreateProgram();
+      glAttachShader(prog, vs);
+      glAttachShader(prog, fs);
+      glLinkProgram(prog);
+      GLint ok = GL_FALSE;
+      glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+      CHECK(ok == GL_TRUE);
+      glUseProgram(prog);
+      float primary[4], texel[3][4], want[4];
+      for (float& x : primary) x = float(rnd(1501)) / 1000.0f - 0.25f;  // -0.25 .. 1.25
+      for (auto& tx : texel)
+        for (float& x : tx) x = float(rnd(256)) / 255.0f;
+      glUniform4fv(glGetUniformLocation(prog, "colour"), 1, primary);
+      glUniform4fv(glGetUniformLocation(prog, "pica_t"), 3, &texel[0][0]);
+      fshader::set_uniforms(prog, c);
+      glDrawArrays(GL_TRIANGLES, 0, 3);
+      uint8_t px[4];
+      glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+      pica::combiner_run(c, primary, texel, want);
+      for (uint32_t k = 0; k < 4; ++k)
+        if (!close(px[k], want[k])) {
+          printf("setup %u channel %u: GL %u, reference %.4f\n", t, k, px[k], want[k] * 255);
+          CHECK(close(px[k], want[k]));
+        }
+      glDeleteProgram(prog);
+      glDeleteShader(fs);
+    }
+    glDeleteShader(vs);
+    glDeleteVertexArrays(1, &vao);
+    glDeleteRenderbuffers(1, &rb);
+    glDeleteFramebuffers(1, &fbo);
+    CHECK(glGetError() == GL_NO_ERROR);
+  }
+
+  // Through the pipeline: the quad's colour (0.2, 0.4, 0.6, 0.8) times constant 0x80 on every
+  // channel, 2x on RGB, then stages 1-5 passing it on: every pixel of the colour buffer. The
+  // memory: the indices, the quad at z -0.5 (depth 0.5).
+  memcpy(vram + (0x18010100 - pica::kVramPhysical), kQuad, sizeof kQuad);
+  const float quad[4][8] = {{-1, -1, -0.5f, 1, 0.2f, 0.4f, 0.6f, 0.8f},
+                            {1, -1, -0.5f, 1, 0.2f, 0.4f, 0.6f, 0.8f},
+                            {1, 1, -0.5f, 1, 0.2f, 0.4f, 0.6f, 0.8f},
+                            {-1, 1, -0.5f, 1, 0.2f, 0.4f, 0.6f, 0.8f}};
+  memcpy(vram + (0x18010200 - pica::kVramPhysical), quad, sizeof quad);
+  targets::Targets tg(vram);
+  pipeline::Pipeline p(tg, vram, fcram);
+  const float k = 128 / 255.0f, modulated[4] = {0.4f * k, 0.8f * k, 1.2f * k, 0.8f * k};
+  {
+    pica::Gpu g;
+    draw(g, p);
+    put(g, 0x0C0, 0x0E0E0E0E);
+    put(g, 0x0C2, 0x00010001);
+    put(g, 0x0C3, 0x80808080);
+    put(g, 0x0C4, 0x00000001);
+    for (uint32_t i = 1; i < 6; ++i) put(g, pica::texenv_reg(i), 0x0FFF0FFF);
+    go(g);
+    CHECK(g.status().stop == pica::Stop::kNone);
+    CHECK(filled(modulated));
+    CHECK(p.programs().size() == 1 && p.shaders().size() == 1);
+    // Another constant: the same program, its uniform changed.
+    put(g, 0x0C3, 0xFFFFFFFF);
+    go(g);
+    const float whole[4] = {0.4f, 0.8f, 1, 0.8f};
+    CHECK(g.status().stop == pica::Stop::kNone && filled(whole) && p.programs().size() == 1);
+    // A texture unit enabled that no stage reads: drawn as before.
+    put(g, 0x080, 0x00011001);
+    go(g);
+    CHECK(g.status().stop == pica::Stop::kNone && filled(whole) && p.programs().size() == 1);
+    // Another combine on the same sources (Add, 2x: every channel past 1): another program.
+    put(g, 0x0C2, 0x00020002);
+    go(g);
+    const float one[4] = {1, 1, 1, 1};
+    CHECK(g.status().stop == pica::Stop::kNone && filled(one) && p.programs().size() == 2);
+  }
+
+  // The stops of the fragment stage, in their order: the combiner's register, a texture read,
+  // fog, the colour operation, the blend, the alpha test; and an unmapped colour alpha.
+  {
+    const uint32_t cases[][3] = {
+        {0x0C8, 0x0FF10FFF, 0},  // stage 1 reads the fragment primary colour (lighting)
+        {0x0C0, 0x0EE30EE3, 1},  // stage 0 reads texture 0 ...
+        {0x0E0, 0x00000005, 2},  // ... with fog on: the texture first
+        {0x0E0, 0x00000005, 3},
+        {0x100, 0x00E40000, 3},  // a logic op
+        {0x101, 0x76760000, 4},  // blending source alpha, one minus source alpha
+        {0x104, 0x00000061, 5},  // the alpha test on
+        {0x051, 0x1F0A0908, 6},  // the colour's alpha unmapped
+    };
+    const char* const want[] = {
+        "pica: STOP TEXENV1_SOURCE (0x0C8) frame 0",
+        "pica: STOP TEXUNIT_CONFIG (0x080) frame 0",
+        "pica: STOP TEXUNIT_CONFIG (0x080) frame 0",
+        "pica: STOP TEXENV_UPDATE_BUFFER (0x0E0) frame 0",
+        "pica: STOP COLOR_OPERATION (0x100) frame 0",
+        "pica: STOP BLEND_FUNC (0x101) frame 0",
+        "pica: STOP FRAGOP_ALPHA_TEST (0x104) frame 0",
+        "pica: STOP SH_OUTMAP_O0 (0x050) frame 0"};
+    for (uint32_t n = 0; n < sizeof cases / sizeof *cases; ++n) {
+      pica::Gpu g;
+      draw(g, p);
+      for (uint32_t i = 1; i < 6; ++i) put(g, pica::texenv_reg(i), 0x0FFF0FFF);
+      if (n == 2) put(g, 0x0C0, 0x0EE30EE3);
+      put(g, cases[n][0], cases[n][1]);
+      go(g);
+      if (!line_is(g.status(), want[n])) printf("case %u\n", n);
+      CHECK(line_is(g.status(), want[n]));
+    }
+  }
+  CHECK(glGetError() == GL_NO_ERROR);
+  return pass("fragment");
+}

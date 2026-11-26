@@ -1,4 +1,4 @@
-// The replay's renderer up to the vertex shader (pipeline.h).
+// The replay's renderer (pipeline.h).
 #include "pipeline.h"
 
 #include <GLES3/gl32.h>
@@ -118,11 +118,34 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   for (uint32_t c = 0; c < d.attributes; ++c) fed |= 1u << d.attr[c].reg;
   *stop = 0x2BB;
   if ((inputs & ~fed) != 0) return false;
-  // The fragment stage has no implementation yet (S12 cards 9-12): the texture units when one is
-  // enabled (TEXUNIT_CONFIG bits 0-2, "Texture 0 enabled" ..., and 10, "Texture 3 enabled",
-  // 3dbrew), else the combiner's first stage.
-  *stop = glGetError() != GL_NO_ERROR ? 0x111 : (gpu.reg(0x080) & 0x407) != 0 ? 0x080 : 0x0C0;
-  return false;
+  // The combiner (card 072-b). A stage that reads a texture stops at the texture units, which
+  // have no implementation yet (S12 card 9: it supplies combiner_glsl()'s pica_texture<N>()); a
+  // texture unit enabled that no stage reads changes no pixel. Then the fragment operations.
+  pica::Combiner c;
+  *stop = pica::combiner_config(gpu, &c);
+  if (*stop != pica::kNumRegs) return false;
+  *stop = 0x080;
+  if ((c.sources & pica::kTextureSources) != 0) return false;
+  *stop = pica::fragment_ops(gpu);
+  if (*stop != pica::kNumRegs) return false;
+  uint32_t program;
+  *stop = programs_.get(c, v, shader, nullptr, &program);
+  if (*stop != pica::kNumRegs) return false;
+  glUseProgram(program);
+  vshader::set_uniforms(program, v, d);
+  fshader::set_uniforms(program, c);
+  // GL's own steps after the fragment shader that the PICA's registers do not ask for are off:
+  // fragment_ops() passed only a blend that leaves the source unchanged, and no scissor test.
+  glDisable(GL_BLEND);
+  glDisable(GL_SCISSOR_TEST);
+  glDisable(GL_STENCIL_TEST);
+  glDisable(GL_DITHER);
+  glDisable(GL_POLYGON_OFFSET_FILL);
+  glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+  glDrawElements(d.primitive == pica::Primitive::kTriangles ? GL_TRIANGLES : GL_TRIANGLE_STRIP,
+                 GLsizei(d.count), GL_UNSIGNED_SHORT, nullptr);
+  *stop = 0x111;
+  return glGetError() == GL_NO_ERROR;
 }
 
 }  // namespace pipeline

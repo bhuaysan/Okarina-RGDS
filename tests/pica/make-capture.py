@@ -12,8 +12,16 @@ linear heap after applying every MEMORY record in order, then the last line.
   end        4 frames that replay to "pica: END after 4 frames"
   draw       the same, and frame 2's list flushes and invalidates the framebuffer, then sets up
              and draws one triangle of a vertex array in VRAM with 16-bit indices in the linear
-             heap (DRAWELEMENTS, card 068-b) with a vertex program we wrote (card 070-b), which
-             stops at the fragment stage: TEXUNIT_CONFIG, which frame 0 set to 1
+             heap (DRAWELEMENTS, card 068-b) with a vertex program we wrote (card 070-b), whose
+             combiner (stages of zeros) reads no texture (frame 0 enabled unit 0) and which stops
+             at COLOR_OPERATION, zero: a logic op (card 072-b)
+  triangle   the same as end, and frame 2 draws two triangles into the bottom screen's buffer
+             (card 072-b): one in the vertices' colours, one in a combiner constant, over a
+             background we filled; frame 3 transfers it and loads the framebuffer info; also
+             writes DIR/want-bottom.png, the bottom screen at the end of frame 3 as computed here
+             (each pixel centre inside or outside, the colours interpolated), for `pica-replay
+             replay DIR 3 DIR/top.png DIR/bottom.png`. The memory line is not computed: GL's
+             interpolation is compared through the PNG, with a tolerance
   transfer   the same, and frame 1 sends a DisplayTransfer of a kind not implemented (flipped)
   screens    the same, and frame 1 sends the game's three kinds of DisplayTransfer (2x1 downscale,
              crop, plain) from tiled buffers we filled, with framebuffer info for both screens;
@@ -120,6 +128,74 @@ DRAW = [(0x117, 0x2), (0x116, 0x3), (0x11B, 0), (0x11E, 0x0100F010), (0x06E, 0x0
         (0x25F, 1), (0x22F, 1), (0x231, 1), (0x111, 1)]
 
 
+def f24(v):
+    """A float as float1.7.16 (pica.h f24: sign 23, exponent 16-22 biased by 63, mantissa 0-15)."""
+    if v == 0:
+        return 0
+    s, v = (1 << 23 if v < 0 else 0), abs(v)
+    e = 0
+    while v >= 2 ** (e + 1):
+        e += 1
+    while v < 2 ** e:
+        e -= 1
+    m = round((v / 2 ** e - 1) * 65536)
+    assert m < 65536 and (1 + m / 65536) * 2 ** e == v, v
+    return s | (e + 63) << 16 | m
+
+
+# The draws of 'triangle', into the bottom screen's 240x320 buffer at BOTTOM_IN (physical
+# 0x18100000; depth at 0x18200000, neither tested nor written): two triangle lists of 3 16-bit
+# indices each in the linear heap's 0x500 and 0x506; vertices in VRAM's 0x4000, float x4 position
+# (v0) and float x4 colour (v1), stride 32; the vertex program MOV o0, v0; MOV o1, v1; END with
+# o0 the position and o1 the colour; a 240x320 viewport; the colour operation a blend of One and
+# Zero (the source unchanged), no alpha test, no fog; stages 1-5 passing the previous on. The
+# first draw's stage 0 replaces with the primary colour, the second's with its constant.
+# The vertices in window coordinates, on the 1/8 grid, and the colours of the first triangle's.
+TRI_VERTICES = [(24.125, 16.125, 1, 0, 0), (204.125, 64.125, 0, 1, 0), (84.125, 296.125, 0, 0, 1),
+                (132.125, 128.125, 1, 1, 1), (228.125, 208.125, 1, 1, 1), (144.125, 312.125, 1, 1, 1)]
+TRI_CONSTANT = 0xFF2080E0  # R 0xE0, G 0x80, B 0x20, A 0xFF
+TRI_SETUP = [(0x117, 0x2), (0x116, 0x3), (0x11B, 0), (0x11E, 0x0113F0F0), (0x06E, 0x0113F0F0),
+             (0x11D, 0x18100000 >> 3), (0x11C, 0x18200000 >> 3), (0x112, 0xF), (0x113, 0xF),
+             (0x114, 0), (0x115, 0), (0x25E, 0x306), (0x229, 0x100), (0x253, 0x100),
+             (0x228, 3), (0x200, 0x18000000 >> 3), (0x201, 0xFF), (0x202, 0x10000000),
+             (0x242, 1), (0x2B9, 0xA0000001), (0x203, 0x4000), (0x204, 0x10), (0x205, 0x20200000),
+             (0x2BB, 0x10), (0x041, f24(120)), (0x043, f24(160)), (0x04C, 0), (0x06D, 1),
+             (0x107, 0x0F00), (0x100, 0x00E40100), (0x101, 0x01010000), (0x2CB, 0),
+             (0x2CC, 0x4C000000), (0x2CC, 0x4C201000), (0x2CC, 0x88000000), (0x2D5, 0),
+             (0x2D6, 0x36F), (0x2BA, 0x7FFF0000), (0x2B0, 0x7FFF0000), (0x04F, 2),
+             (0x050, 0x03020100), (0x051, 0x0B0A0908), (0x2BD, 3)] + \
+            [(0x0C0 + 8 * i if i < 4 else 0x0F0 + 8 * (i - 4), 0x0FFF0FFF) for i in range(1, 6)] + \
+            [(0x0C0, 0x0EE00EE0), (0x227, 0x88000500), (0x25F, 1), (0x22F, 1), (0x231, 1),
+             (0x0C0, 0x0EEE0EEE), (0x0C3, TRI_CONSTANT), (0x227, 0x88000506), (0x25F, 1),
+             (0x22F, 1), (0x231, 1), (0x111, 1)]
+
+
+def rasterize(vram):
+    """The two triangles of 'triangle' into the bottom buffer in vram, apart from runtime/pica:
+    pixel (x, y) is covered when its centre (x + 0.5, y + 0.5) is inside. The vertices lie on the
+    1/8 grid, which a rasterizer's subpixel grid (1/256 on llvmpipe) holds exactly, and no centre
+    lies on an edge (checked here in eighths, as integers), so no rule for edges is needed.
+    The colour is the vertices' interpolated linearly (w is 1), or the constant; stored A, B, G, R."""
+    const = [(TRI_CONSTANT >> s & 0xFF) / 255 for s in (0, 8, 16, 24)]
+    for t in range(2):
+        v = [(int(8 * x), int(8 * y), (r, g, b, 1.0)) for x, y, r, g, b in TRI_VERTICES[3 * t:3 * t + 3]]
+        area = (v[1][0] - v[0][0]) * (v[2][1] - v[0][1]) - (v[2][0] - v[0][0]) * (v[1][1] - v[0][1])
+        for y in range(320):
+            for x in range(240):
+                px, py = 8 * x + 4, 8 * y + 4
+                w = []
+                for i in range(3):
+                    a, b = v[(i + 1) % 3], v[(i + 2) % 3]
+                    e = (b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0])
+                    assert e != 0, (t, x, y)
+                    w.append(e / area)
+                if min(w) < 0:
+                    continue
+                c = const if t == 1 else [sum(w[i] * v[i][2][k] for i in range(3)) for k in range(4)]
+                o = BOTTOM_IN - VRAM + 4 * tiled_index(x, y, 240)
+                vram[o:o + 4] = bytes(min(255, int(c[k] * 255 + 0.5)) for k in (3, 2, 1, 0))
+
+
 def frames(kind):
     """The frames, each a list of (type, payload) records, before any breakage."""
     L, V = LINEAR, VRAM
@@ -157,6 +233,22 @@ def frames(kind):
           ranged(MEMORY, L + LINEAR_SIZE - 4, counter(4, 7)),       # the heap's last word
           (FBINFO, fb)]
     f3 = [(FBINFO, fb)]
+    if kind == 'triangle':
+        tri = words(*[w for reg, value in TRI_SETUP for w in (value, 0x000F0000 | reg)], *FIN)
+        verts = b''.join(struct.pack('<8f', x / 120 - 1, y / 160 - 1, -0.5, 1, r, g, b, 1)
+                         for x, y, r, g, b in TRI_VERTICES)
+        f2 = [ranged(MEMORY, BOTTOM_IN, tiled(240, 320, lambda x, y: (0x10, 0x20, 0x30))),
+              ranged(MEMORY, V + 0x4000, verts),
+              ranged(MEMORY, L + 0x500, words(0x00010000, 0x00030002, 0x00050004, 0)),
+              gx(0x01000105, L + 0x600, len(tri)),
+              ranged(MEMORY, L + 0x600, tri),
+              gx(0x01000101, L + 0x600, len(tri)),
+              ranged(LIST, L + 0x600, tri),
+              (FBINFO, fb)]
+        info = words(0x100, 0, TOP_OUT, TOP_OUT, 0x2D0, 0x121, 0, 0, *[0] * 8,
+                     0x100, 0, BOTTOM_OUT, 0, 0x2D0, 0x101, 0, 0, *[0] * 8)
+        f3 = [gx(0x01000103, BOTTOM_IN, BOTTOM_OUT, 320 << 16 | 240, 320 << 16 | 240, 0x1000),
+              (FBINFO, info), (FBINFO, info)]
     return [f0, f1, f2, f3]
 
 
@@ -250,22 +342,26 @@ def expected(fr, kind, directory):
                 if struct.unpack_from('<I', p, 20)[0] != 0x121:
                     last = 'pica: STOP FBINFO top format 0x%08X frame %d' % (struct.unpack_from('<I', p, 20)[0], k)
             elif t == LIST and kind == 'draw' and k == 2:
-                last = 'pica: STOP TEXUNIT_CONFIG (0x080) frame 2'
+                last = 'pica: STOP COLOR_OPERATION (0x100) frame 2'
+            elif t == LIST and kind == 'triangle' and k == 2:
+                rasterize(vram)
             if last.startswith('pica: STOP'):
                 break
         if last.startswith('pica: STOP'):
             break
-        if kind == 'screens' and k == 1:
+        if (kind, k) in (('screens', 1), ('triangle', 3)):
             for name, at, rows in (('top', TOP_OUT, 400), ('bottom', BOTTOM_OUT, 320)):
                 png(os.path.join(directory, 'want-%s.png' % name), 240, rows, linear, at - LINEAR)
                 shots += 'pica-replay: wrote %s 240x%d\n' % (os.path.join(directory, name + '.png'), rows)
+    if kind == 'triangle':
+        return shots + last + '\n'
     return shots + 'pica-replay: memory VRAM crc32 %08X linear heap crc32 %08X\n%s\n' % (
         zlib.crc32(vram), zlib.crc32(linear), last)
 
 
 def main(argv):
-    kinds = ('end', 'draw', 'transfer', 'screens', 'fbinfo', 'outside', 'bad-header', 'bad-offset',
-             'bad-type', 'cut', 'bad-list', 'missing')
+    kinds = ('end', 'draw', 'triangle', 'transfer', 'screens', 'fbinfo', 'outside', 'bad-header',
+             'bad-offset', 'bad-type', 'cut', 'bad-list', 'missing')
     if len(argv) != 3 or argv[2] not in kinds:
         print('usage: make-capture.py DIR {%s}' % ','.join(kinds), file=sys.stderr)
         return 2
