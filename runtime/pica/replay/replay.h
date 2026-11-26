@@ -48,3 +48,9 @@ const char* session_line(const Session* session);
 // DisplayTransfer has loaded it. Valid until the next session_frame().
 const uint8_t* session_screen(const Session* session, int screen, uint32_t* rows);
 void session_close(Session* session);
+
+// Turns a screen's framebuffer as session_screen() returns it (`rows` rows of 240 pixels B, G, R)
+// into the image the 3DS held normally shows (card 077, ledger A164): `rows` x 240 pixels, rows
+// top first, 4 bytes R, G, B, A per pixel, written to `rgba` (rows * 240 * 4 bytes). The PNGs of
+// replay() and session_shot() are these images, and the app presents the same (round 079).
+void screen_shown(const uint8_t* framebuffer, uint32_t rows, uint8_t* rgba);

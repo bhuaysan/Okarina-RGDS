@@ -223,8 +223,13 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
       if (from == nullptr || to == nullptr || (from < to + out_bytes && to < from + in_bytes))
         return bad("pica: STOP GX DisplayTransfer 0x%08X+0x%X to 0x%08X+0x%X frame %u", w[1],
                    in_bytes, w[2], out_bytes, k);
-      if (!sync(s, w[1], in_bytes, false) || !sync(s, w[2], out_bytes, true))
+      if (!sync(s, w[1], in_bytes, false) || !sync(s, w[2], out_bytes, true)) {
+        if (s.targets->gl_failure() != nullptr) {  // ours, not the game's: a FAIL (review 179)
+          *stop = false;
+          return bad("GL: frame %u GX DisplayTransfer: %s", k, s.targets->gl_failure());
+        }
         return bad("pica: STOP GX DisplayTransfer into render targets not flushed frame %u", k);
+      }
       pica::display_transfer(t, from, to);
       s.pipeline->written(physical(w[2]), out_bytes);
       s.expected[s.expect_end++] = {kFbInfo, 0, 0};
@@ -264,7 +269,9 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
                size, k);
   }
   if (!sync(s, addr, size, true)) {
-    *stop = true;
+    *stop = s.targets->gl_failure() == nullptr;
+    if (!*stop)
+      return bad("GL: frame %u MEMORY 0x%08X+0x%X: %s", k, addr, size, s.targets->gl_failure());
     return bad("pica: STOP MEMORY 0x%08X+0x%X into render targets not flushed frame %u", addr,
                size, k);
   }
@@ -273,10 +280,24 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
   return true;
 }
 
-// The two screens at the end of frame k (replay.h, Shot), as the 3DS held normally shows them
-// (card 077, ledger A164): rows x 240 pixels (400x240 top, 320x240 bottom), image pixel (x, y)
-// (y from the top) the framebuffer's row x, pixel 239 - y; its bytes B, G, R (A125) become
-// R, G, B and an opaque A.
+}  // namespace
+
+// The screen as the 3DS held normally shows it (replay.h; card 077, ledger A164): image pixel
+// (x, y) (y from the top) is the framebuffer's row x, pixel 239 - y; its bytes B, G, R (A125)
+// become R, G, B and an opaque A.
+void screen_shown(const uint8_t* framebuffer, uint32_t rows, uint8_t* rgba) {
+  for (uint32_t y = 0; y < kRowPixels; ++y)
+    for (uint32_t x = 0; x < rows; ++x) {
+      const uint8_t* q = framebuffer + 3 * (size_t(x) * kRowPixels + (kRowPixels - 1 - y));
+      uint8_t* o = rgba + 4 * (size_t(y) * rows + x);
+      o[0] = q[2], o[1] = q[1], o[2] = q[0], o[3] = 255;
+    }
+}
+
+namespace {
+
+// The two screens at the end of frame k (replay.h, Shot), turned by screen_shown(): rows x 240
+// pixels (400x240 top, 320x240 bottom). The app presents the same images (round 079).
 bool write_screens(const State& s, const Shot& shot, uint32_t k) {
   for (int i = 0; i < 2; ++i) {
     if (s.screen[i] == nullptr)
@@ -285,12 +306,7 @@ bool write_screens(const State& s, const Shot& shot, uint32_t k) {
     image.width = kRows[i], image.height = kRowPixels;
     image.rgba = static_cast<uint8_t*>(malloc(size_t(kRowPixels) * kRows[i] * 4));
     if (image.rgba == nullptr) return bad("out of memory");
-    for (uint32_t y = 0; y < kRowPixels; ++y)
-      for (uint32_t x = 0; x < kRows[i]; ++x) {
-        const uint8_t* q = s.screen[i] + 3 * (size_t(x) * kRowPixels + (kRowPixels - 1 - y));
-        uint8_t* o = image.rgba + 4 * (size_t(y) * kRows[i] + x);
-        o[0] = q[2], o[1] = q[1], o[2] = q[0], o[3] = 255;
-      }
+    screen_shown(s.screen[i], kRows[i], image.rgba);
     const char* why;
     const bool ok = png::write(shot.path[i], image, &why);
     png::release(&image);
@@ -398,7 +414,8 @@ int replay(const char* dir, const Shot* shot) {
   // The end of the replay is the last reader of VRAM: what a flush left is written now (A126).
   if ((ok || stop) && !targets.finish()) {
     ok = stop = false;
-    bad("GL: the render targets could not be written back to VRAM");
+    bad("GL: the render targets could not be written back to VRAM: %s",
+        targets.gl_failure() != nullptr ? targets.gl_failure() : "?");
   }
   int code = 2;
   if (ok || stop) {

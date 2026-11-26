@@ -36,13 +36,17 @@ mDisplayId=2  "HDMI Screen"      640x480  EXTERNAL  density 213  touch EXTERNAL
                                        FLAG_PRESENTATION present
 ```
 
-So the bottom screen is a normal `Presentation` target on `displayId=2`, and it
-reports `touch EXTERNAL` — touch events arrive with that display's coordinates.
+Which panel is which (the owner's look, 2026-11-26, ledger A168; A103 invalidated):
+display 0 is the **lower** panel and display 2 the **upper** one. So the 3DS top
+screen is a `Presentation` on `displayId=2` and the bottom screen is the activity's
+own window on display 0 (`app/src/dev/oot3dnative/app/Main.java`,
+`TOP_ON_PRESENTATION`). `dumpsys input` maps `gt9xx-0` to display 0 and `gt9xx-1` to
+display 2; which controller a finger on each panel reaches is not yet checked (A103).
 The app must:
 1. register `DisplayManager.DisplayListener` and handle display 2 appearing or
    disappearing (fallback to the stacked single-display layout),
 2. create the `Presentation` from a `createDisplayContext(display2)`,
-3. scale touch `(x, y) from 640x480` to the guest `320x240` bottom screen,
+3. scale touch `(x, y) from 640x480` on display 0 to the guest `320x240` bottom screen,
 4. keep both surfaces in one EGL share group so the PICA framebuffers can be
    shared between them (single GL context, two windows).
 
