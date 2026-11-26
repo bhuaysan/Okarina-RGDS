@@ -1,0 +1,136 @@
+// The replay's textures (textures.h).
+#include "textures.h"
+
+#include <GLES3/gl32.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "texture.h"
+
+namespace textures {
+namespace {
+
+// GPUREG_TEXUNITi_PARAM's wraps as GL's (texunit.h): 0 clamp to edge, 2 repeat, 3 mirrored.
+GLint wrap(uint8_t w) {
+  return w == pica::kWrapRepeat ? GL_REPEAT : w == pica::kWrapMirror ? GL_MIRRORED_REPEAT
+                                                                     : GL_CLAMP_TO_EDGE;
+}
+
+// Decodes level after level into a new GL texture; false (nothing kept) when texture_decode()
+// refuses one, with *bad set, or when GL fails.
+bool upload(const pica::TexUnit& t, const uint8_t* src, GLuint* texture, bool* bad) {
+  *bad = false;
+  uint8_t* rgba = static_cast<uint8_t*>(malloc(size_t(t.width) * t.height * 4));
+  uint8_t* row = static_cast<uint8_t*>(malloc(size_t(t.width) * 4));
+  if (rgba == nullptr || row == nullptr) {
+    free(rgba);
+    free(row);
+    return false;
+  }
+  glGenTextures(1, texture);
+  glBindTexture(GL_TEXTURE_2D, *texture);
+  glTexStorage2D(GL_TEXTURE_2D, GLsizei(t.levels), GL_RGBA8, GLsizei(t.width), GLsizei(t.height));
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, GLint(t.levels - 1));
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+  size_t at = 0;
+  bool ok = true;
+  for (uint32_t l = 0; ok && l < t.levels; ++l) {
+    const uint32_t w = t.width >> l, h = t.height >> l;
+    const size_t bytes = pica::texture_bytes(t.format, w, h);
+    if (pica::texture_decode(t.format, w, h, src + at, t.bytes - at, rgba) !=
+        pica::TexResult::kOk) {
+      *bad = true;
+      ok = false;
+      break;
+    }
+    // Row 0 of the decoded image is the first row in memory; GL's first row is t = 0, which is
+    // the last row in memory (A151), so the rows are reversed.
+    const size_t stride = size_t(w) * 4;
+    for (uint32_t y = 0; y < h / 2; ++y) {
+      memcpy(row, rgba + y * stride, stride);
+      memcpy(rgba + y * stride, rgba + (h - 1 - y) * stride, stride);
+      memcpy(rgba + (h - 1 - y) * stride, row, stride);
+    }
+    glTexSubImage2D(GL_TEXTURE_2D, GLint(l), 0, 0, GLsizei(w), GLsizei(h), GL_RGBA,
+                    GL_UNSIGNED_BYTE, rgba);
+    at += bytes;
+  }
+  free(rgba);
+  free(row);
+  if (ok) ok = glGetError() == GL_NO_ERROR;
+  if (!ok) glDeleteTextures(1, texture);
+  return ok;
+}
+
+}  // namespace
+
+Cache::~Cache() {
+  for (uint32_t i = 0; i < n_; ++i) glDeleteTextures(1, &entries_[i].texture);
+  if (samplers_[0] != 0) glDeleteSamplers(3, samplers_);
+  free(entries_);
+}
+
+uint32_t Cache::bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src) {
+  GLuint texture = 0;
+  for (uint32_t i = 0; i < n_ && texture == 0; ++i) {
+    const Entry& e = entries_[i];
+    if (e.addr == t.addr && e.format == t.format && e.width == t.width && e.height == t.height &&
+        e.levels == t.levels)
+      texture = e.texture;
+  }
+  if (texture == 0) {
+    bool bad;
+    if (!upload(t, src, &texture, &bad)) return bad ? pica::texunit_reg(n, 4) : 0x111;
+    ++decodes_;
+    if (n_ == cap_) {
+      cap_ = cap_ ? 2 * cap_ : 16;
+      entries_ = static_cast<Entry*>(realloc(entries_, cap_ * sizeof *entries_));
+      if (entries_ == nullptr) abort();
+    }
+    entries_[n_++] = {t.addr, t.bytes, t.format, t.width, t.height, t.levels, texture};
+  }
+  if (samplers_[0] == 0) glGenSamplers(3, samplers_);
+  const GLuint s = samplers_[n];
+  // The PICA's filters as GL's: the minification filter with the mipmap filter, which only acts
+  // between the levels the texture has (A150).
+  const GLint min = t.min_linear
+                        ? (t.mip_linear ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR_MIPMAP_NEAREST)
+                        : (t.mip_linear ? GL_NEAREST_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_NEAREST);
+  glSamplerParameteri(s, GL_TEXTURE_MIN_FILTER, min);
+  glSamplerParameteri(s, GL_TEXTURE_MAG_FILTER, t.mag_linear ? GL_LINEAR : GL_NEAREST);
+  glSamplerParameteri(s, GL_TEXTURE_WRAP_S, wrap(t.wrap_s));
+  glSamplerParameteri(s, GL_TEXTURE_WRAP_T, wrap(t.wrap_t));
+  glSamplerParameterf(s, GL_TEXTURE_MIN_LOD, float(t.min_level));
+  glSamplerParameterf(s, GL_TEXTURE_MAX_LOD, float(t.levels - 1));
+  glActiveTexture(GL_TEXTURE0 + n);
+  glBindTexture(GL_TEXTURE_2D, texture);
+  glBindSampler(n, s);
+  glActiveTexture(GL_TEXTURE0);
+  return glGetError() == GL_NO_ERROR ? pica::kNumRegs : 0x111;
+}
+
+void Cache::written(uint32_t addr, uint32_t size) {
+  const uint64_t end = uint64_t(addr) + size;
+  for (uint32_t i = 0; i < n_;) {
+    const Entry& e = entries_[i];
+    if (addr < uint64_t(e.addr) + e.bytes && e.addr < end) {
+      glDeleteTextures(1, &e.texture);
+      entries_[i] = entries_[--n_];
+    } else {
+      ++i;
+    }
+  }
+}
+
+void set_uniforms(uint32_t program, uint32_t units, const float bias[3]) {
+  char name[24];
+  for (uint32_t n = 0; n < 3; ++n) {
+    if (!(units >> n & 1)) continue;
+    snprintf(name, sizeof name, "pica_sampler%u", n);
+    glUniform1i(glGetUniformLocation(program, name), GLint(n));
+  }
+  glUniform1fv(glGetUniformLocation(program, "pica_bias"), 3, bias);
+}
+
+}  // namespace textures

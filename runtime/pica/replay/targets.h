@@ -14,6 +14,16 @@
 
 namespace targets {
 
+// Told of each range of VRAM the targets write (card 074-b): what was made from those bytes, the
+// texture cache's decoded textures, is no longer what memory holds.
+class Watcher {
+ public:
+  virtual void written(uint32_t addr, uint32_t size) = 0;  // physical
+
+ protected:
+  ~Watcher() = default;
+};
+
 class Targets final : public pica::Renderer {
  public:
   // `vram`: the replay's image of VRAM, pica::kVramBytes bytes from physical pica::kVramPhysical.
@@ -50,6 +60,9 @@ class Targets final : public pica::Renderer {
   // The end of a replay: writes back everything a flush left. False when GL fails.
   bool finish();
 
+  // `watcher` (not owned, or nullptr) is told of every write back to VRAM, after it is done.
+  void watch(Watcher* watcher) { watcher_ = watcher; }
+
  private:
   uint32_t moved(const pica::Framebuffer& fb) const;
   bool write_back();
@@ -61,6 +74,7 @@ class Targets final : public pica::Renderer {
   // The buffers draws go to (fbo_, colour_, depth_) and their flushed copies.
   uint32_t fbo_ = 0, colour_ = 0, depth_ = 0, width_ = 0, height_ = 0;
   uint32_t flushed_fbo_ = 0, flushed_[2] = {};
+  Watcher* watcher_ = nullptr;
 };
 
 }  // namespace targets

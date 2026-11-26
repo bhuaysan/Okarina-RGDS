@@ -1,0 +1,52 @@
+// The replay's textures (card 074-b; S12 card 9; ROADMAP D13, D15, D16): the texture units'
+// images decoded (pica::texture_decode) into GL textures, every mipmap level, kept in a cache
+// keyed by address, format, size and levels, and bound with a sampler per unit for a draw.
+//
+// A cached texture is what memory held when it was decoded. Every writer of the replay's memory
+// therefore tells the cache (written()): the MEMORY records and DisplayTransfer destinations
+// (replay.cpp, through Pipeline::written) and the render targets' write-back to VRAM
+// (targets::Watcher). A texture whose bytes a writer touched is dropped and decoded again at its
+// next use (ledger A153).
+#pragma once
+
+#include <stdint.h>
+
+#include "targets.h"
+#include "texunit.h"
+
+namespace textures {
+
+class Cache final : public targets::Watcher {
+ public:
+  Cache() = default;
+  Cache(const Cache&) = delete;
+  Cache& operator=(const Cache&) = delete;
+  ~Cache();
+
+  // Binds unit n's texture to GL texture unit n with a sampler of `t`'s filters, wraps and
+  // levels. `src` holds its t.bytes bytes (every level). From the cache, or decoded and uploaded
+  // so that GL's t = 0 is the last row in memory (A151). Returns pica::kNumRegs, the unit's
+  // ADDR1 when texture_decode() refuses the data (an ETC1 block it leaves undefined), or 0x111
+  // when GL fails. Needs a current GLES context.
+  uint32_t bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src);
+
+  // Physical [addr, addr + size) was written: the textures made from any of those bytes go.
+  void written(uint32_t addr, uint32_t size) override;
+
+  uint32_t size() const { return n_; }           // textures held
+  uint32_t decodes() const { return decodes_; }  // textures decoded so far
+
+ private:
+  struct Entry {
+    uint32_t addr, bytes, format, width, height, levels, texture;
+  };
+  Entry* entries_ = nullptr;
+  uint32_t n_ = 0, cap_ = 0, decodes_ = 0;
+  uint32_t samplers_[3] = {};
+};
+
+// Sets the texture uniforms on `program` (current): pica_sampler<n> to texture unit n for each
+// unit in `units`, pica_bias to `bias`.
+void set_uniforms(uint32_t program, uint32_t units, const float bias[3]);
+
+}  // namespace textures

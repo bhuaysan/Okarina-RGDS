@@ -28,6 +28,7 @@ struct VshConfig {
   uint8_t out_reg[kShaderOutputs];  // o(out_reg[k]), the k-th set bit of VSH_OUTMAP_MASK
   uint8_t position[4];  // position x, y, z, w: component position[i] % 4 of output position[i] / 4
   uint8_t colour[4];    // the same for the colour's R, G, B, A, where `semantics` holds them
+  uint8_t texcoord[3][2];  // the same for texcoord0-2's u and v (card 074-a)
   uint32_t semantics;   // bit S: an output component carries semantic S (0x00-0x17)
   float c[kFloatUniforms][4];  // c0-c95: a float32 uniform's bits, a float24 one through f24()
 };
