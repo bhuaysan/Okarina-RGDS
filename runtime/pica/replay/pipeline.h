@@ -4,9 +4,9 @@
 // shader input register it feeds (an array, or its fixed value), the colour and depth buffers
 // are bound (targets.h), the viewport, culling, depth test and write masks are set, the vertex
 // shader is translated and compiled (vshader.h), the combiner is translated and linked with it
-// (fshader.h), and the triangles are drawn into the colour and depth buffers. What the fragment
-// stage has no implementation for yet stops by name: texture sources (S12 card 9), blending,
-// the alpha test (card 11), fog (card 12).
+// (fshader.h) with the alpha test, the blend is set (card 075), and the triangles are drawn into
+// the colour and depth buffers. What the fragment stage has no implementation for yet stops by
+// name: texture sources (S12 card 9), fog (card 12), the blends and tests fragment_ops() refuses.
 #pragma once
 
 #include <stdint.h>

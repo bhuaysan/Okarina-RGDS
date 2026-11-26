@@ -22,6 +22,10 @@ linear heap after applying every MEMORY record in order, then the last line.
              (each pixel centre inside or outside, the colours interpolated), for `pica-replay
              replay DIR 3 DIR/top.png DIR/bottom.png`. The memory line is not computed: GL's
              interpolation is compared through the PNG, with a tolerance
+  fragment   the same as triangle, with seven overlapping triangles in constant colours that
+             exercise the fragment operations (card 075): the depth test and write, blending
+             with the game's kinds of factors and BLEND_COLOR, the alpha test keeping and
+             discarding a triangle, the colour write mask; DIR/want-bottom.png as computed here
   transfer   the same, and frame 1 sends a DisplayTransfer of a kind not implemented (flipped)
   screens    the same, and frame 1 sends the game's three kinds of DisplayTransfer (2x1 downscale,
              crop, plain) from tiled buffers we filled, with framebuffer info for both screens;
@@ -196,6 +200,102 @@ def rasterize(vram):
                 vram[o:o + 4] = bytes(min(255, int(c[k] * 255 + 0.5)) for k in (3, 2, 1, 0))
 
 
+# The draws of 'fragment' (card 075), into the same buffers as 'triangle' with the depth buffer
+# read and written (D24S8 at 0x18200000, all zero: depth 0) and the depth map off (depth = -z / w,
+# A135). Stage 0 replaces with its constant, stages 1-5 pass it on. Each draw: its three
+# vertices (window coordinates on the 1/8 grid), z, the constant (R, G, B, A bytes),
+# DEPTH_COLOR_MASK, BLEND_FUNC, BLEND_COLOR and FRAGOP_ALPHA_TEST:
+#   1 red, depth test Greater with write (0.5 over 0)
+#   2 green behind it, at depth 0.25: hidden where 1 lies
+#   3 blue, alpha 0x40, blended source alpha, one minus source alpha (One, Zero on alpha), no
+#     depth test or write
+#   4 grey, alpha 0x66, the alpha test Greater than 0x65 (kept), blended destination colour,
+#     Zero (a multiply), only red and alpha written
+#   5 yellow, alpha 0x66, the alpha test Greater than 0x66 (discarded), depth written at 0.9
+#   6 white at depth 0.1, Greater with write, over 5: drawn where 5 would have left 0.9 only
+#     because 5 was discarded; hidden where 1 or 2 lie
+#   7 source colour, constant alpha (BLEND_COLOR alpha 0x40) on RGB, source alpha, One on alpha
+FRAG_DRAWS = [
+    (((16.125, 24.125), (200.125, 40.125), (60.125, 280.125)), -0.5, (0xE0, 0x20, 0x20, 0xFF),
+     0x1F61, 0x01010000, 0, 0),
+    (((100.125, 8.125), (232.125, 150.125), (120.125, 300.125)), -0.25, (0x20, 0xE0, 0x20, 0xFF),
+     0x1F61, 0x01010000, 0, 0),
+    (((8.125, 160.125), (180.125, 120.125), (140.125, 316.125)), -0.5, (0x20, 0x20, 0xE0, 0x40),
+     0x0F00, 0x01760000, 0, 0),
+    (((30.125, 100.125), (220.125, 90.125), (110.125, 210.125)), -0.5, (0xC0, 0xC0, 0xC0, 0x66),
+     0x0900, 0x01040000, 0, 0x6561),
+    (((150.125, 200.125), (236.125, 230.125), (170.125, 318.125)), -0.9, (0xE0, 0xE0, 0x20, 0x66),
+     0x1F00, 0x01010000, 0, 0x6661),
+    (((130.125, 180.125), (238.125, 190.125), (200.125, 319.125)), -0.1, (0xF0, 0xF0, 0xF0, 0xFF),
+     0x1F61, 0x01010000, 0, 0),
+    (((4.125, 4.125), (90.125, 12.125), (20.125, 90.125)), -0.5, (0x80, 0x40, 0xC0, 0xFF),
+     0x0F00, 0x16C20000, 0x40FFFFFF, 0),
+]
+FRAG_SETUP = [(r, 2 if r in (0x114, 0x115) else v) for r, v in TRI_SETUP[:TRI_SETUP.index((0x2BD, 3)) + 6]] + \
+             [(0x0C0, 0x0EEE0EEE)] + \
+             [w for t, (_, _, c, mask, blend, colour, alpha) in enumerate(FRAG_DRAWS)
+              for w in ((0x0C3, c[3] << 24 | c[2] << 16 | c[1] << 8 | c[0]), (0x107, mask),
+                        (0x101, blend), (0x103, colour), (0x104, alpha),
+                        (0x227, 0x88000500 + 6 * t), (0x25F, 1), (0x22F, 1), (0x231, 1))] + \
+             [(0x111, 1)]
+
+
+def blend_factor(fn, src, dst, const):
+    """BLEND_FUNC's function values 0-13 by their names (3dbrew), per channel of R, G, B, A."""
+    return [[0] * 4, [1] * 4, src, [1 - x for x in src], dst, [1 - x for x in dst], [src[3]] * 4,
+            [1 - src[3]] * 4, [dst[3]] * 4, [1 - dst[3]] * 4, const, [1 - x for x in const],
+            [const[3]] * 4, [1 - const[3]] * 4][fn]
+
+
+def compare(fn, a, b):
+    """The functions of DEPTH_COLOR_MASK and FRAGOP_ALPHA_TEST: 0 never ... 7 greater or equal."""
+    return [False, True, a == b, a != b, a < b, a <= b, a > b, a >= b][fn]
+
+
+def fragment_raster(vram):
+    """The draws of 'fragment' into the bottom buffer in vram, apart from runtime/pica: per pixel
+    centre inside a triangle (as rasterize()), the alpha test on the constant's alpha byte, the
+    depth test against the depth the earlier draws wrote (exact here: every depth is a multiple of
+    1/20 and no two compare equal), the depth write, the blend in 0..1 with the destination as
+    its byte / 255, rounded to a byte, and the colour write mask."""
+    depth = [[0.0] * 240 for _ in range(320)]
+    for t, (verts, z, c, mask, blend, colour, alpha) in enumerate(FRAG_DRAWS):
+        v = [(int(8 * x), int(8 * y)) for x, y in verts]
+        area = (v[1][0] - v[0][0]) * (v[2][1] - v[0][1]) - (v[2][0] - v[0][0]) * (v[1][1] - v[0][1])
+        src = [x / 255 for x in c]
+        const = [(colour >> s & 0xFF) / 255 for s in (0, 8, 16, 24)]
+        if alpha & 1 and not compare(alpha >> 4 & 7, c[3], alpha >> 8 & 0xFF):
+            continue  # the alpha test fails at every pixel of a constant colour
+        for y in range(320):
+            for x in range(240):
+                px, py = 8 * x + 4, 8 * y + 4
+                inside = True
+                for i in range(3):
+                    a, b = v[(i + 1) % 3], v[(i + 2) % 3]
+                    e = (b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0])
+                    assert e != 0, (t, x, y)
+                    inside = inside and e / area > 0
+                if not inside:
+                    continue
+                d = -z
+                if mask & 1 and not compare(mask >> 4 & 7, d, depth[y][x]):
+                    continue
+                if mask >> 12 & 1:
+                    depth[y][x] = d
+                o = BOTTOM_IN - VRAM + 4 * tiled_index(x, y, 240)
+                dst = [vram[o + 3] / 255, vram[o + 2] / 255, vram[o + 1] / 255, vram[o] / 255]
+                out = list(src)
+                if blend != 0x01010000:
+                    fs = [blend_factor(blend >> 16 & 0xF, src, dst, const),
+                          blend_factor(blend >> 24 & 0xF, src, dst, const)]
+                    fd = [blend_factor(blend >> 20 & 0xF, src, dst, const),
+                          blend_factor(blend >> 28 & 0xF, src, dst, const)]
+                    out = [min(1, src[k] * fs[k // 3][k] + dst[k] * fd[k // 3][k]) for k in range(4)]
+                for k in range(4):
+                    if mask >> (8 + k) & 1:
+                        vram[o + 3 - k] = min(255, int(out[k] * 255 + 0.5))
+
+
 def frames(kind):
     """The frames, each a list of (type, payload) records, before any breakage."""
     L, V = LINEAR, VRAM
@@ -233,13 +333,20 @@ def frames(kind):
           ranged(MEMORY, L + LINEAR_SIZE - 4, counter(4, 7)),       # the heap's last word
           (FBINFO, fb)]
     f3 = [(FBINFO, fb)]
-    if kind == 'triangle':
-        tri = words(*[w for reg, value in TRI_SETUP for w in (value, 0x000F0000 | reg)], *FIN)
+    if kind in ('triangle', 'fragment'):
+        setup = TRI_SETUP if kind == 'triangle' else FRAG_SETUP
+        tri = words(*[w for reg, value in setup for w in (value, 0x000F0000 | reg)], *FIN)
         verts = b''.join(struct.pack('<8f', x / 120 - 1, y / 160 - 1, -0.5, 1, r, g, b, 1)
                          for x, y, r, g, b in TRI_VERTICES)
+        indices = words(0x00010000, 0x00030002, 0x00050004, 0)
+        if kind == 'fragment':
+            verts = b''.join(struct.pack('<8f', x / 120 - 1, y / 160 - 1, z, 1, 0, 0, 0, 1)
+                             for vs, z, *_ in FRAG_DRAWS for x, y in vs)
+            n = 3 * len(FRAG_DRAWS)
+            indices = struct.pack('<%dH' % (n + 1), *range(n), 0)
         f2 = [ranged(MEMORY, BOTTOM_IN, tiled(240, 320, lambda x, y: (0x10, 0x20, 0x30))),
               ranged(MEMORY, V + 0x4000, verts),
-              ranged(MEMORY, L + 0x500, words(0x00010000, 0x00030002, 0x00050004, 0)),
+              ranged(MEMORY, L + 0x500, indices),
               gx(0x01000105, L + 0x600, len(tri)),
               ranged(MEMORY, L + 0x600, tri),
               gx(0x01000101, L + 0x600, len(tri)),
@@ -345,22 +452,24 @@ def expected(fr, kind, directory):
                 last = 'pica: STOP COLOR_OPERATION (0x100) frame 2'
             elif t == LIST and kind == 'triangle' and k == 2:
                 rasterize(vram)
+            elif t == LIST and kind == 'fragment' and k == 2:
+                fragment_raster(vram)
             if last.startswith('pica: STOP'):
                 break
         if last.startswith('pica: STOP'):
             break
-        if (kind, k) in (('screens', 1), ('triangle', 3)):
+        if (kind, k) in (('screens', 1), ('triangle', 3), ('fragment', 3)):
             for name, at, rows in (('top', TOP_OUT, 400), ('bottom', BOTTOM_OUT, 320)):
                 png(os.path.join(directory, 'want-%s.png' % name), 240, rows, linear, at - LINEAR)
                 shots += 'pica-replay: wrote %s 240x%d\n' % (os.path.join(directory, name + '.png'), rows)
-    if kind == 'triangle':
+    if kind in ('triangle', 'fragment'):
         return shots + last + '\n'
     return shots + 'pica-replay: memory VRAM crc32 %08X linear heap crc32 %08X\n%s\n' % (
         zlib.crc32(vram), zlib.crc32(linear), last)
 
 
 def main(argv):
-    kinds = ('end', 'draw', 'triangle', 'transfer', 'screens', 'fbinfo', 'outside', 'bad-header',
+    kinds = ('end', 'draw', 'triangle', 'fragment', 'transfer', 'screens', 'fbinfo', 'outside', 'bad-header',
              'bad-offset', 'bad-type', 'cut', 'bad-list', 'missing')
     if len(argv) != 3 or argv[2] not in kinds:
         print('usage: make-capture.py DIR {%s}' % ','.join(kinds), file=sys.stderr)

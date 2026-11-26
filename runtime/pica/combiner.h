@@ -52,10 +52,13 @@ uint32_t combiner_config(const Gpu& gpu, Combiner* c);
 // semantics (`in vec4 pica_o<k>`, as vsh_glsl() writes them), the constants as `uniform vec4
 // pica_const[6]`, the result to `out vec4 pica_colour`. A texture source N calls `vec4
 // pica_texture<N>()`, which `textures` must define (GLSL text put before main(); the texture
-// units' card supplies it); nullptr when `c` reads no texture. Returns kNumRegs, or SH_OUTMAP_O0
-// (0x050) when a stage reads the primary colour and `v` does not map all four of its components.
+// units' card supplies it); nullptr when `c` reads no texture. `alpha_func` is the alpha test's
+// function (Fragment::alpha_func): with any but Always (1) the result's alpha is compared with
+// `uniform float pica_alpha_ref` and a fragment that fails is discarded (card 075, A156).
+// Returns kNumRegs, or SH_OUTMAP_O0 (0x050) when a stage reads the primary colour and `v` does
+// not map all four of its components.
 uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textures,
-                       char** source);
+                       char** source, uint8_t alpha_func = 1);
 
 // The same stages on one fragment: `primary` the colour as the vertices give it (clamped here
 // like the GLSL), `texel[N]` texture N's colour, all in 0..1; the result in `out`.
@@ -65,5 +68,21 @@ void combiner_run(const Combiner& c, const float primary[4], const float texel[3
 // The fragment operations and fragment-stage features beyond the combiner: kNumRegs when the
 // registers select only what a draw can do now, else the register to stop at (ledger A142).
 uint32_t fragment_ops(const Gpu& gpu);
+
+// The blend and the alpha test of a draw (card 075, S12 card 11; ledger A154-A157), as
+// fragment_config() decodes them from BLEND_FUNC (0x101), BLEND_COLOR (0x103) and
+// FRAGOP_ALPHA_TEST (0x104).
+struct Fragment {
+  bool blend;              // false: equation Add, One and Zero on both halves (the source)
+  uint8_t src[2], dst[2];  // [0] RGB, [1] alpha: BLEND_FUNC's function values 0-13
+  float colour[4];         // BLEND_COLOR R, G, B, A in 0..1
+  uint8_t alpha_func;      // 0 never ... 7 greater or equal; 1 (Always) when the test is off
+  uint8_t alpha_ref;       // the reference value, 0-255
+};
+// kNumRegs and `*f`, or the register to stop at: BLEND_FUNC for an equation other than Add (0),
+// a function value 14 (source alpha saturate) or 15, or a bit the page does not list;
+// COLORBUFFER_READ (0x112) when a blend reads the colour buffer and that register does not allow
+// reading; FRAGOP_ALPHA_TEST for a bit the page does not list. fragment_ops() includes it.
+uint32_t fragment_config(const Gpu& gpu, Fragment* f);
 
 }  // namespace pica
