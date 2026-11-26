@@ -86,3 +86,16 @@ foreach(src ${PICA_GL_TESTS})
   set_target_properties(pica_${name} PROPERTIES OUTPUT_NAME ${name}
                         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/pica")
 endforeach()
+
+# The boundary between the guest and the app (runtime/shared/boundary.h, ROADMAP D17, round 078):
+# one host program per tests/boundary/t_<name>.cpp, built as build/boundary/t_<name> and run by
+# tests/run.sh with a scratch directory.
+file(GLOB BOUNDARY_TESTS CONFIGURE_DEPENDS tests/boundary/t_*.cpp)
+foreach(src ${BOUNDARY_TESTS})
+  get_filename_component(name ${src} NAME_WE)
+  add_executable(boundary_${name} ${src})
+  target_include_directories(boundary_${name} PRIVATE runtime/shared)
+  target_compile_options(boundary_${name} PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+  set_target_properties(boundary_${name} PROPERTIES OUTPUT_NAME ${name}
+                        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/boundary")
+endforeach()

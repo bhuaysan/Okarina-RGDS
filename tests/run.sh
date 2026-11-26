@@ -1390,6 +1390,20 @@ else
   echo "FAIL: guest loader checks need the NDK, qemu-arm and unshare (docs/toolchain.md)"; fail=1
 fi
 
+# --- round 078-a (docs/reviews/178): the boundary's protocol, both sides in two host processes -
+# (tests/boundary/t_boundary.cpp, killed after 120 s: a lost wake-up costs 2 s a frame): 2000
+# frames bound to their numbers, no wait timed out, the stop
+# and the guest's end wake the waiter, the guest sees a dead app, other layouts are refused.
+mkdir -p "$FIX/boundary"
+set +e
+timeout -s KILL 120 "$BUILD/boundary/t_boundary" "$FIX/boundary" >"$FIX/boundary/t_boundary.txt" 2>&1; tbc=$?
+set -e
+if [ "$tbc" -eq 0 ] && [ "$(tail -n 1 "$FIX/boundary/t_boundary.txt")" = "PASS boundary" ]; then
+  echo "ok:   the boundary's protocol holds between two processes (t_boundary)"
+else
+  echo "FAIL: t_boundary (exit $tbc):"; sed 's/^/      /' "$FIX/boundary/t_boundary.txt" | tail -n 8; fail=1
+fi
+
 # --- round 069 (review 151): the survivors of reviews 136, 142 and 144 ---------------------------
 # (1) Guards of replay.cpp that no recording hit (tests/pica/make-capture-guards.py writes each
 # and prints the last line pica-replay must end with): MEMORY records one byte over, one byte past,
