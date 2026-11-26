@@ -7,7 +7,8 @@ boundary carries (D17, `docs/spikes/S11-frame-handover.md`): it holds its own si
 number of its records; from the frames before it, a reader needs only the memory their `MEMORY`
 records built (below).
 
-The recording is written by `runtime/hle/capture.cpp`.
+The recording is written by `runtime/hle/capture.cpp` and read by `tests/capture-check.py`
+(card `058-b`), which checks the rules below.
 
 A recording holds the game's own command lists and memory, so one of the real program is
 ROM-derived: it stays under `build/` and is never committed (`AGENTS.md` §1).

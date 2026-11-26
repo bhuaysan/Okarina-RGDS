@@ -1053,6 +1053,30 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
     else
       echo "FAIL: guest accepted a bad --capture (exit $ce, $ct)"; tail -n 2 "$FIX/guest-cap-empty.txt" "$FIX/guest-cap-two.txt"; fail=1
     fi
+    # Card 058-b: tests/capture-check.py reads a recording by docs/pica-capture.md. f_capture's,
+    # taken twice, is the same bytes and holds, field by field, what the program sent; the
+    # recording above is well-formed: five frames, each only its framebuffer info.
+    rm -rf "$FIX/cap-e" "$FIX/cap-f"
+    set +e
+    for c in e f; do
+      sh tools/run-guest.sh "$FIX/guest/f_capture.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir f_capture tests/guest/f_capture.c)" --frames 3 --capture "$FIX/cap-$c" >"$FIX/guest-cap-$c.txt" 2>&1
+      echo $? >"$FIX/guest-cap-$c.code"
+    done
+    python3 tests/capture-check.py "$FIX/cap-e" --synthetic >"$FIX/capture-check-e.txt" 2>&1
+    python3 tests/capture-check.py "$FIX/cap-a" >"$FIX/capture-check-a.txt" 2>&1
+    set -e
+    if [ "$(cat "$FIX/guest-cap-e.code")" -eq 4 ] && [ "$(cat "$FIX/guest-cap-f.code")" -eq 4 ] &&
+       cmp -s "$FIX/cap-e/capture.bin" "$FIX/cap-f/capture.bin" && cmp -s "$FIX/cap-e/index.bin" "$FIX/cap-f/index.bin" &&
+       grep -qx 'CAPTURE CHECK: PASS 4 frames, 18 records' "$FIX/capture-check-e.txt"; then
+      echo "ok:   the capture holds what f_capture sent, field by field, the same in two runs"
+    else
+      echo "FAIL: the capture of f_capture (exit $(cat "$FIX/guest-cap-e.code")):"; cat "$FIX/capture-check-e.txt"; fail=1
+    fi
+    if grep -qx 'CAPTURE CHECK: PASS 5 frames, 5 records' "$FIX/capture-check-a.txt"; then
+      echo "ok:   the capture of a program that draws nothing is five framebuffer-info frames"
+    else
+      echo "FAIL: the capture of f_hid_no_input:"; cat "$FIX/capture-check-a.txt"; fail=1
+    fi
   else
     echo "FAIL: guest loader or its synthetic programs do not build:"; cat "$FIX/guest-build.txt"; fail=1
   fi
