@@ -688,7 +688,7 @@ if echo 'int main() { return 0; }' | c++ -x c++ -fsanitize=address,undefined - -
     tname=$(basename "$src" .cpp); rm -f "$FIX/asan/$tname"
     set +e
     c++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-exceptions -fno-rtti \
-      -I runtime/pica -I tests/pica runtime/pica/pica.cpp "$src" -o "$FIX/asan/$tname" >"$FIX/asan/$tname.txt" 2>&1
+      -I runtime/pica -I tests/pica runtime/pica/*.cpp "$src" -o "$FIX/asan/$tname" >"$FIX/asan/$tname.txt" 2>&1
     [ -x "$FIX/asan/$tname" ] && "$FIX/asan/$tname" >>"$FIX/asan/$tname.txt" 2>&1; sc=$?
     set -e
     if [ "$sc" -eq 0 ] && [ "$(tail -n 1 "$FIX/asan/$tname.txt")" = "PASS ${tname#t_}" ]; then

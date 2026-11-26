@@ -39,4 +39,4 @@ addr, size = KINDS[sys.argv[2]]
 fr = mc.frames('end')
 fr[1] = [mc.ranged(mc.MEMORY, addr, mc.counter(size, 5)), fr[1][-1]]
 mc.write(sys.argv[1], fr, 'end')
-sys.stdout.write(mc.expected(fr, 'end'))
+sys.stdout.write(mc.expected(fr, 'end', sys.argv[1]))
