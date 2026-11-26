@@ -29,6 +29,12 @@ linear heap after applying every MEMORY record in order, then the last line.
              overwrites one texture with a MEMORY record and one with a DisplayTransfer and draws
              both again; also writes DIR/want-bottom.png as computed here (texels decoded here,
              t = 0 the last row in memory), compared like triangle's
+  orient     the same as end, and frame 2 draws an "L" and a textured quad into the bottom screen's
+             buffer, frame 3 transfers it (card 077): every texel of the 16x16 RGB565 texture
+             differs, the L has no symmetry. Also writes DIR/want-bottom.png, painted directly in
+             the screen's axes (orient_golden), and prints the memory line from this file's own
+             rasterizer (orient_rasterize), so that the image and the bytes of the render target
+             each pin the chain from the vertices to the screen (A162-A164)
   transfer   the same, and frame 1 sends a DisplayTransfer of a kind not implemented (flipped)
   screens    the same, and frame 1 sends the game's three kinds of DisplayTransfer (2x1 downscale,
              crop, plain) from tiled buffers we filled, with framebuffer info for both screens;
@@ -183,7 +189,8 @@ def rasterize(vram):
     pixel (x, y) is covered when its centre (x + 0.5, y + 0.5) is inside. The vertices lie on the
     1/8 grid, which a rasterizer's subpixel grid (1/256 on llvmpipe) holds exactly, and no centre
     lies on an edge (checked here in eighths, as integers), so no rule for edges is needed.
-    The colour is the vertices' interpolated linearly (w is 1), or the constant; stored A, B, G, R."""
+    The colour is the vertices' interpolated linearly (w is 1), or the constant; stored A, B, G, R,
+    window row y in the buffer's memory row 319 - y (A162)."""
     const = [(TRI_CONSTANT >> s & 0xFF) / 255 for s in (0, 8, 16, 24)]
     for t in range(2):
         v = [(int(8 * x), int(8 * y), (r, g, b, 1.0)) for x, y, r, g, b in TRI_VERTICES[3 * t:3 * t + 3]]
@@ -200,7 +207,7 @@ def rasterize(vram):
                 if min(w) < 0:
                     continue
                 c = const if t == 1 else [sum(w[i] * v[i][2][k] for i in range(3)) for k in range(4)]
-                o = BOTTOM_IN - VRAM + 4 * tiled_index(x, y, 240)
+                o = BOTTOM_IN - VRAM + 4 * tiled_index(x, 319 - y, 240)  # A162
                 vram[o:o + 4] = bytes(min(255, int(c[k] * 255 + 0.5)) for k in (3, 2, 1, 0))
 
 
@@ -353,7 +360,8 @@ def tex_vertices():
 def tex_rasterize(vram, mem, frame):
     """The quads of `frame` into the bottom buffer, apart from runtime/pica: pixel (i, j) of a
     quad samples at its centre, nearest, the texel row counted from t = 0 at the last row in
-    memory (A151); level 1 of 'mip' (its 8x8 quad is minified 2:1)."""
+    memory (A151); level 1 of 'mip' (its 8x8 quad is minified 2:1); window row y in the buffer's
+    memory row 319 - y (A162)."""
     for f, name, unit, x, y, w, h, uv, ws, wt, alpha in QUADS:
         if f != frame:
             continue
@@ -371,8 +379,115 @@ def tex_rasterize(vram, mem, frame):
                 c = texel(data, fmt, tw, int(s * tw), th - 1 - int(t * th))
                 if alpha:
                     c = (c[3], c[3], c[3], c[3])
-                o = BOTTOM_IN - VRAM + 4 * tiled_index(x + i, y + j, 240)
+                o = BOTTOM_IN - VRAM + 4 * tiled_index(x + i, 319 - (y + j), 240)  # A162
                 vram[o:o + 4] = bytes((c[3], c[2], c[1], c[0]))
+
+
+# The quads of 'orient' (card 077), each given as the rectangle a viewer of the bottom screen sees
+# (x, y from the top-left of its 320x240 image, width, height) and the texel it shows: None for the
+# whole texture, upright (memory row 0 at the top) and unmirrored, else one texel (column, memory
+# row) filling the rectangle. Together a thick "L" (a bar and a foot to its right) and the texture
+# to the right of it: under any mirror, turn or transposition of the chain the image differs.
+ORIENT_QUADS = [((40, 40, 16, 120), (15, 0)), ((40, 160, 80, 16), (0, 15)), ((200, 40, 64, 64), None)]
+ORIENT_TEX = VRAM + 0x24000  # 16x16 RGB565
+
+
+def orient_texel(c, r):
+    """Texel (column c, memory row r) of the 'orient' texture as RGB565 fields."""
+    return 2 * c, 4 * r, (c * 7 + r * 3) & 31
+
+
+def orient_rgb(c, r):
+    f = orient_texel(c, r)
+    return ext(f[0], 5), ext(f[1], 6), ext(f[2], 5)
+
+
+def orient_texture():
+    out = bytearray(16 * 16 * 2)
+    for r in range(16):
+        for c in range(16):
+            f = orient_texel(c, r)
+            struct.pack_into('<H', out, 2 * tiled_index(c, r, 16), f[0] << 11 | f[1] << 5 | f[2])
+    return bytes(out)
+
+
+def orient_window(q):
+    """A quad's vertices in the bottom buffer's window coordinates (x along FRAMEBUFFER_DIM's first
+    axis, y its rows), with texcoords: the screen shows window x = 240 - its y and window y = 320 -
+    its x (A162-A164), so the texture's u runs against window y and its t (up on the screen)
+    along window x. A single texel is sampled at its centre (t = 0 the last memory row, A151)."""
+    (vx, vy, vw, vh), tex = q
+    out = []
+    for cx in (240 - vy - vh, 240 - vy):
+        for cy in (320 - vx - vw, 320 - vx):
+            if tex is None:
+                u, t = (320 - cy - vx) / vw, 1 - (240 - cx - vy) / vh
+            else:
+                u, t = (tex[0] + 0.5) / 16, (15 - tex[1] + 0.5) / 16
+            out.append((cx, cy, u, t))
+    return out
+
+
+def orient_list():
+    regs = TEX_BASE[:]
+    for q in range(len(ORIENT_QUADS)):
+        regs += [(0x080, 0x00011001), (0x082, 16 << 16 | 16), (0x083, 0), (0x084, 0),
+                 (0x085, physical(ORIENT_TEX) >> 3), (0x08E, 3), (0x0C0, 0x00030003), (0x0C1, 0),
+                 (0x0C2, 0), (0x227, 0x80000000 | (0x08000500 + 12 * q)), (0x25F, 1), (0x22F, 1),
+                 (0x231, 1)]
+    regs += [(0x111, 1)]
+    return words(*[w for reg, value in regs for w in (value, 0x000F0000 | reg)], *FIN)
+
+
+def orient_frames():
+    """Frames 2 and 3 of 'orient'."""
+    L, V = LINEAR, VRAM
+    verts, idx = b'', b''
+    for q, quad in enumerate(ORIENT_QUADS):
+        for cx, cy, u, t in orient_window(quad):
+            verts += struct.pack('<8f', cx / 120 - 1, cy / 160 - 1, -0.5, 1, u, t, u, t)
+        idx += struct.pack('<6H', 4 * q, 4 * q + 1, 4 * q + 2, 4 * q + 1, 4 * q + 3, 4 * q + 2)
+    a = orient_list()
+    info = words(0x100, 0, TOP_OUT, TOP_OUT, 0x2D0, 0x121, 0, 0, *[0] * 8,
+                 0x100, 0, BOTTOM_OUT, 0, 0x2D0, 0x101, 0, 0, *[0] * 8)
+    f2 = [ranged(MEMORY, BOTTOM_IN, tiled(240, 320, lambda x, y: (0x10, 0x20, 0x30))),
+          ranged(MEMORY, ORIENT_TEX, orient_texture()),
+          ranged(MEMORY, V + 0x4000, verts), ranged(MEMORY, L + 0x500, idx),
+          gx(0x01000105, L + 0x600, len(a)), ranged(MEMORY, L + 0x600, a),
+          gx(0x01000101, L + 0x600, len(a)), ranged(LIST, L + 0x600, a), (FBINFO, info)]
+    f3 = [gx(0x01000103, BOTTOM_IN, BOTTOM_OUT, 320 << 16 | 240, 320 << 16 | 240, 0x1000),
+          (FBINFO, info), (FBINFO, info)]
+    return f2, f3
+
+
+def orient_rasterize(vram):
+    """The quads of 'orient' into the bottom buffer as GL draws them, apart from runtime/pica:
+    each window pixel inside a quad samples, nearest, its texcoords interpolated at its centre,
+    the texel row counted from t = 0 at the last row in memory (A151); window row y stored in
+    the buffer's memory row 319 - y (A162)."""
+    for quad in ORIENT_QUADS:
+        v = orient_window(quad)
+        x0, x1, y0, y1 = v[0][0], v[3][0], v[0][1], v[3][1]
+        for wx in range(x0, x1):
+            for wy in range(y0, y1):
+                fx, fy = (wx + 0.5 - x0) / (x1 - x0), (wy + 0.5 - y0) / (y1 - y0)
+                u = v[0][2] + fx * (v[2][2] - v[0][2]) + fy * (v[1][2] - v[0][2])
+                t = v[0][3] + fx * (v[2][3] - v[0][3]) + fy * (v[1][3] - v[0][3])
+                r, g, b = orient_rgb(int(u * 16), 15 - int(t * 16))
+                o = BOTTOM_IN - VRAM + 4 * tiled_index(wx, 319 - wy, 240)
+                vram[o:o + 4] = bytes((255, b, g, r))
+
+
+def orient_golden(path):
+    """The bottom screen of 'orient' as a viewer sees it, painted in its own axes from
+    ORIENT_QUADS alone: the background, the L in its texels' colours, the texture upright."""
+    img = [[(0x10, 0x20, 0x30)] * 320 for _ in range(240)]
+    for (vx, vy, vw, vh), tex in ORIENT_QUADS:
+        for y in range(vy, vy + vh):
+            for x in range(vx, vx + vw):
+                c, r = tex if tex is not None else ((x - vx) * 16 // vw, (y - vy) * 16 // vh)
+                img[y][x] = orient_rgb(c, r)
+    write_png(path, 320, 240, b''.join(b'\0' + b''.join(bytes(p) + b'\xff' for p in row) for row in img))
 
 
 def tex_frames():
@@ -456,6 +571,8 @@ def frames(kind):
               (FBINFO, info), (FBINFO, info)]
     if kind == 'textured':
         f2, f3 = tex_frames()
+    if kind == 'orient':
+        f2, f3 = orient_frames()
     return [f0, f1, f2, f3]
 
 
@@ -494,11 +611,18 @@ def transfer(mem, w):
             dst[0][o:o + 3] = bytes((p + q) // 2 for p, q in zip(a, b))
 
 
-def png(path, width, height, rgb, at):
-    """An 8-bit RGBA PNG (zlib level 0, as tests/pica/make-png.py) of rows of RGB8 bytes B, G, R."""
-    raw = b''.join(b'\0' + b''.join(bytes((rgb[at + 3 * (y * width + x) + 2], rgb[at + 3 * (y * width + x) + 1],
-                                            rgb[at + 3 * (y * width + x)], 255)) for x in range(width))
-                   for y in range(height))
+def png(path, rows, rgb, at):
+    """An 8-bit RGBA PNG (zlib level 0, as tests/pica/make-png.py) of a screen's framebuffer, `rows`
+    rows of 240 RGB8 pixels (bytes B, G, R), as the 3DS held normally shows it (A164): rows x 240,
+    image pixel (x, y) the framebuffer's row x, pixel 239 - y."""
+    def px(x, y):
+        o = at + 3 * (x * 240 + 239 - y)
+        return bytes((rgb[o + 2], rgb[o + 1], rgb[o], 255))
+    write_png(path, rows, 240, b''.join(b'\0' + b''.join(px(x, y) for x in range(rows)) for y in range(240)))
+
+
+def write_png(path, width, height, raw):
+    """An 8-bit RGBA PNG of `raw`, its rows each led by filter byte 0."""
 
     def chunk(kind, data):
         return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
@@ -554,14 +678,18 @@ def expected(fr, kind, directory):
                 rasterize(vram)
             elif t == LIST and kind == 'textured':
                 tex_rasterize(vram, mem, k)
+            elif t == LIST and kind == 'orient':
+                orient_rasterize(vram)
             if last.startswith('pica: STOP'):
                 break
         if last.startswith('pica: STOP'):
             break
-        if (kind, k) in (('screens', 1), ('triangle', 3), ('textured', 3)):
+        if (kind, k) in (('screens', 1), ('triangle', 3), ('textured', 3), ('orient', 3)):
             for name, at, rows in (('top', TOP_OUT, 400), ('bottom', BOTTOM_OUT, 320)):
-                png(os.path.join(directory, 'want-%s.png' % name), 240, rows, linear, at - LINEAR)
-                shots += 'pica-replay: wrote %s 240x%d\n' % (os.path.join(directory, name + '.png'), rows)
+                png(os.path.join(directory, 'want-%s.png' % name), rows, linear, at - LINEAR)
+                if kind == 'orient' and name == 'bottom':
+                    orient_golden(os.path.join(directory, 'want-bottom.png'))
+                shots += 'pica-replay: wrote %s %dx240\n' % (os.path.join(directory, name + '.png'), rows)
     if kind in ('triangle', 'textured'):
         return shots + last + '\n'
     return shots + 'pica-replay: memory VRAM crc32 %08X linear heap crc32 %08X\n%s\n' % (
@@ -569,7 +697,7 @@ def expected(fr, kind, directory):
 
 
 def main(argv):
-    kinds = ('end', 'draw', 'triangle', 'textured', 'transfer', 'screens', 'fbinfo', 'outside', 'bad-header',
+    kinds = ('end', 'draw', 'triangle', 'textured', 'orient', 'transfer', 'screens', 'fbinfo', 'outside', 'bad-header',
              'bad-offset', 'bad-type', 'cut', 'bad-list', 'missing')
     if len(argv) != 3 or argv[2] not in kinds:
         print('usage: make-capture.py DIR {%s}' % ','.join(kinds), file=sys.stderr)

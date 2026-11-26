@@ -90,7 +90,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     glEnableVertexAttribArray(a.reg);
   }
   // The colour and depth buffers, and the state of the draw (ledger A130). GL's window
-  // coordinates are the buffer's own axes: x along FRAMEBUFFER_DIM's first, y its rows (A121).
+  // coordinates are the buffer's own axes: x along FRAMEBUFFER_DIM's first, y its rows, window
+  // row y held in memory row height - 1 - y (A121, A162; targets.cpp).
   *stop = targets_.bind(gpu);
   if (*stop != pica::kNumRegs) return false;
   glViewport(d.viewport_x, d.viewport_y, GLsizei(d.viewport_w), GLsizei(d.viewport_h));

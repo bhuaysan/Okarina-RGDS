@@ -197,13 +197,24 @@ int main() {
     CHECK(tg.bind(g) == pica::kNumRegs);
     glClearColor(0, 1, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
+    // One red pixel at window (3, 12): the buffer's rows and the texture's are counted alike
+    // (card 077, A162 and A151), so the texture shows it at GL's (3, 12) too.
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(3, 12, 1, 1);
+    glClearColor(1, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
     uint32_t stop = 0;
     CHECK(tg.flush(g, &stop));
     CHECK(cache.size() == 1);  // the flush writes nothing to VRAM yet (A126)
     CHECK(tg.sync(t.addr, t.bytes, false) && cache.size() == 0);
     CHECK(cache.bind(0, t, mem(t.addr)) == pica::kNumRegs && cache.decodes() == 2);
     read_level(bound(0), 0, 16, 16, px);
-    CHECK(px[0] == 0 && px[1] == 0xFF && px[2] == 0 && px[3] == 0xFF);
+    for (uint32_t i = 0; i < 16 * 16; ++i) {
+      const bool red = i == 12 * 16 + 3;
+      const uint8_t* q = px + 4 * i;
+      CHECK(q[0] == (red ? 0xFF : 0) && q[1] == (red ? 0 : 0xFF) && q[2] == 0 && q[3] == 0xFF);
+    }
     tg.watch(nullptr);
   }
 
