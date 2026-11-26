@@ -615,6 +615,98 @@ else
   echo "FAIL: tests/capture-check.py refuses tests/pica/make-capture.py's recording"; fail=1
 fi
 
+# --- round 065 host checks (review 136) ---------------------------------------------------------
+# (1) Review 126: runtime/pica/pica_names.inc is exactly what the generator makes from the saved
+# page (a hand edit of one of the ~740 ids no test pins would otherwise pass). The control: the
+# same table with one name changed must differ, so that the comparison can fail.
+if python3 tools/gen-pica-names.py | cmp -s - runtime/pica/pica_names.inc; then
+  echo "ok:   pica_names.inc equals tools/gen-pica-names.py's output"
+else
+  echo "FAIL: runtime/pica/pica_names.inc differs from python3 tools/gen-pica-names.py (hand edit, or a page change)"; fail=1
+fi
+if python3 tools/gen-pica-names.py | sed 's/"TEXUNIT0_ADDR2"/"TEXUNIT0_ADDR9"/' 2>/dev/null | cmp -s - runtime/pica/pica_names.inc; then
+  echo "FAIL: the names-table comparison cannot fail (a renamed id compares equal)"; fail=1
+else
+  echo "ok:   the names-table comparison fails on a renamed id"
+fi
+# (2) Review 128, M8 and M9: the PNG reader refuses a wrong chunk CRC (each critical chunk) and a
+# wrong Adler-32, by name. The damaged files come from tests/pica/corrupt-png.py.
+python3 tests/pica/make-png.py "$FIX/png-base.png" 4 4 336699FF CC9966FF
+nbad=0; bbad=""
+for kind in crc-ihdr crc-idat crc-iend adler; do
+  python3 tests/pica/corrupt-png.py "$FIX/png-base.png" "$FIX/png-$kind.png" "$kind"
+  case $kind in adler) wantmsg='the Adler-32 checksum is missing or does not match' ;; *) wantmsg="a chunk's CRC does not match" ;; esac
+  set +e
+  "$PR" compare tests/pica/golden/clear-4x4.png "$FIX/png-$kind.png" 0 >"$FIX/png-$kind.txt" 2>&1; pk=$?
+  set -e
+  if [ "$pk" -eq 2 ] && grep -qx "pica-replay: FAIL $FIX/png-$kind.png: $wantmsg" "$FIX/png-$kind.txt"; then
+    nbad=$((nbad + 1))
+  else
+    bbad="$bbad $kind"
+  fi
+done
+if [ "$nbad" -eq 4 ]; then
+  echo "ok:   pica-replay refuses a wrong chunk CRC (three chunks) and a wrong Adler-32 by name"
+else
+  echo "FAIL: pica-replay read a PNG with a damaged checksum:$bbad"; fail=1
+fi
+# (3) Review 128, M2: a MEMORY record that starts before, crosses or lies past the end of VRAM or
+# of the linear heap is a named STOP (a weakened bound would overflow the replay's image).
+# tests/pica/make-capture-edge.py writes it and prints what the replay must print.
+nedge=0; bedge=""
+for kind in vram-over vram-past vram-below linear-over linear-past linear-below; do
+  rm -rf "$FIX/edge-$kind"
+  python3 tests/pica/make-capture-edge.py "$FIX/edge-$kind" "$kind" >"$FIX/edge-$kind.want"
+  set +e
+  "$PR" replay "$FIX/edge-$kind" >"$FIX/edge-$kind.got" 2>&1; er=$?
+  set -e
+  if [ "$er" -eq 3 ] && cmp -s "$FIX/edge-$kind.want" "$FIX/edge-$kind.got" &&
+     tail -n 1 "$FIX/edge-$kind.got" | grep -q '^pica: STOP MEMORY 0x[0-9A-F]*+0x[0-9A-F]* outside VRAM and the linear heap frame 1$'; then
+    nedge=$((nedge + 1))
+  else
+    bedge="$bedge $kind"
+  fi
+done
+if [ "$nedge" -eq 6 ]; then
+  echo "ok:   pica-replay stops on records that cross or lie past the ends of VRAM and the linear heap"
+else
+  echo "FAIL: pica-replay on edge recordings:$bedge"; fail=1
+fi
+# (4) The FAIL branches of this file print with `tail -n 2 a b`: the old form `tail -2 a b` is
+# refused by this host's tail, and then `set -e` ended the suite at the first FAIL it reported.
+if grep -nE 'tail -[0-9]+ +"[^"]*" +"' tests/run.sh >/dev/null; then
+  echo "FAIL: tests/run.sh has a multi-file 'tail -N a b' (use tail -n N)"; fail=1
+else
+  echo "ok:   no FAIL branch of tests/run.sh uses a multi-file 'tail -N'"
+fi
+# (5) Review 121: runtime/pica's tests also run built with AddressSanitizer and UBSan, so that a
+# read one word past a list (which a plain build only notices at a page boundary) is a failure.
+# A host whose compiler has no sanitizer runtime says so; it does not pass silently.
+if echo 'int main() { return 0; }' | c++ -x c++ -fsanitize=address,undefined - -o "$FIX/asan-probe" >/dev/null 2>&1; then
+  mkdir -p "$FIX/asan"; nsan=0; bsan=""
+  for src in tests/pica/t_*.cpp; do
+    tname=$(basename "$src" .cpp); rm -f "$FIX/asan/$tname"
+    set +e
+    c++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-exceptions -fno-rtti \
+      -I runtime/pica -I tests/pica runtime/pica/*.cpp "$src" -o "$FIX/asan/$tname" >"$FIX/asan/$tname.txt" 2>&1
+    [ -x "$FIX/asan/$tname" ] && "$FIX/asan/$tname" >>"$FIX/asan/$tname.txt" 2>&1; sc=$?
+    set -e
+    if [ "$sc" -eq 0 ] && [ "$(tail -n 1 "$FIX/asan/$tname.txt")" = "PASS ${tname#t_}" ]; then
+      nsan=$((nsan + 1))
+    else
+      bsan="$bsan $tname"; sed 's/^/      /' "$FIX/asan/$tname.txt" | tail -n 8
+    fi
+  done
+  if [ -z "$bsan" ] && [ "$nsan" -gt 0 ]; then
+    echo "ok:   the $nsan pica tests pass built with AddressSanitizer and UBSan"
+  else
+    echo "FAIL: pica tests under the sanitizers:$bsan"; fail=1
+  fi
+else
+  echo "skip  pica sanitizer run: this compiler has no -fsanitize=address,undefined runtime"
+fi
+# --- end of round 065 host checks ---------------------------------------------------------------
+
 # The payload gate: if .code is not ARM code the recompiler has nothing to
 # recompile, and prose alone does not notice when that changes. Both directions
 # are checked - a gate that can only fail proves nothing about a real dump, and
@@ -960,7 +1052,7 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
        ! grep -q '^guest: enter' "$FIX/guest-badsave.txt" "$FIX/guest-twosave.txt"; then
       echo "ok:   guest refuses an empty --save-dir and a second one"
     else
-      echo "FAIL: guest accepted a bad --save-dir (exit $g6, $g7)"; tail -2 "$FIX/guest-badsave.txt" "$FIX/guest-twosave.txt"; fail=1
+      echo "FAIL: guest accepted a bad --save-dir (exit $g6, $g7)"; tail -n 2 "$FIX/guest-badsave.txt" "$FIX/guest-twosave.txt"; fail=1
     fi
     # --frames <n> (docs/overnight/055-dsp-audio-frame.md): 1 to 999999999, decimal, once. A
     # program that never idles is not ended by it: smoke.elf still exits 0 by ExitProcess.
@@ -983,7 +1075,7 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
        ! grep -q '^guest: END' "$FIX/guest-frames-smoke.txt"; then
       echo "ok:   guest refuses a bad or second --frames, and a program that never idles still exits by itself"
     else
-      echo "FAIL: guest --frames option (exit $g9, $g10)"; tail -2 "$FIX/guest-twoframes.txt" "$FIX/guest-frames-smoke.txt"; fail=1
+      echo "FAIL: guest --frames option (exit $g9, $g10)"; tail -n 2 "$FIX/guest-twoframes.txt" "$FIX/guest-frames-smoke.txt"; fail=1
     fi
     # --input-script (ledger A81): a file that cannot be read, a malformed line (frame 0, a
     # frame that does not rise, an unknown, repeated or missing button, no space) and a script
@@ -1015,7 +1107,7 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
        [ "$g13" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-input-smoke.txt"; then
       echo "ok:   guest refuses a bad or second --input-script and runs with a good one"
     else
-      echo "FAIL: guest --input-script option (exit $g12, $g13)"; tail -2 "$FIX/guest-twoinput.txt" "$FIX/guest-input-smoke.txt"; fail=1
+      echo "FAIL: guest --input-script option (exit $g12, $g13)"; tail -n 2 "$FIX/guest-twoinput.txt" "$FIX/guest-input-smoke.txt"; fail=1
     fi
     # The C tests (tests/guest/guest_test.h). Adding tests/guest/t_<name>.c is all it takes:
     # it must end with PASS("<name>"), print no FAIL and reach no STOP.
@@ -1207,6 +1299,48 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
     else
       echo "FAIL: pica-replay on f_capture's recording (exit $rc):"; sed 's/^/      /' "$FIX/replay-cap-e.txt"; fail=1
     fi
+    # --- round 065 guest checks (review 136) -------------------------------------------------
+    # (1) Review 129: what --capture compares of the linear heap. f_capture_heap (4 pages, run
+    # above without --capture by the f_ loop) is captured, and tests/capture-heap-check.py replays
+    # the MEMORY records onto a model heap and compares it, at each RequestDMA, with the heap the
+    # program held: a last page never compared, blocks compared on their first 16 bytes only and a
+    # page fast path on its first 2 KiB only each leave the model wrong.
+    rm -rf "$FIX/cap-h"
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/f_capture_heap.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir f_capture_heap tests/guest/f_capture_heap.c)" --frames 3 --capture "$FIX/cap-h" >"$FIX/guest-cap-h.txt" 2>&1; ch=$?
+    python3 tests/capture-heap-check.py heap "$FIX/cap-h" >"$FIX/capture-heap-h.txt" 2>&1
+    set -e
+    if [ "$ch" -eq 4 ] && grep -qx 'CAPTURE HEAP: PASS 4 frames, the model equals the guest heap at 3 commands' "$FIX/capture-heap-h.txt"; then
+      echo "ok:   the capture rebuilds the guest's linear heap at each command (edge pages, blocks, halves)"
+    else
+      echo "FAIL: the capture of f_capture_heap (exit $ch):"; cat "$FIX/capture-heap-h.txt"; fail=1
+    fi
+    # (2) A killed run leaves whole frames: both files are flushed at every frame's end. The
+    # program ends by a write the host kills (139), no exit handler runs; the checker cuts
+    # capture.bin after the last indexed frame (a kill can fall between the two flushes) and
+    # requires at least frames 0-2 to be there and well formed.
+    rm -rf "$FIX/cap-k"
+    set +e
+    (ulimit -c 0; sh tools/run-guest.sh "$FIX/guest/c_capture_kill.elf" 30 "$FIX/guest/guest" --capture "$FIX/cap-k" >"$FIX/guest-cap-k.txt" 2>&1); ck=$?
+    python3 tests/capture-heap-check.py killed "$FIX/cap-k" >"$FIX/capture-killed-k.txt" 2>&1
+    set -e
+    if [ "$ck" -eq 139 ] && grep -aq '^debug: VRAM read$' "$FIX/guest-cap-k.txt" && grep -q '^CAPTURE KILLED: PASS ' "$FIX/capture-killed-k.txt"; then
+      echo "ok:   a killed captured run leaves its finished frames whole on disk"
+    else
+      echo "FAIL: the capture of c_capture_kill (exit $ck):"; cat "$FIX/capture-killed-k.txt"; fail=1
+    fi
+    # (3) Review 107, M01: --frames 1 on a program that is stuck (the audio frame woke only
+    # threads that wait again) must still end in the STOP, not in END: the stop check comes first.
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/s_dsp_frame_only.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir s_dsp_frame_only_1 tests/guest/s_dsp_frame_only.c)" --frames 1 >"$FIX/guest-dsp-only-1.txt" 2>&1; cd1=$?
+    set -e
+    if [ "$cd1" -eq 3 ] && grep -aq '^guest: STOP no guest thread can run: every one is waiting, and the last VBlank ran only the threads it woke$' "$FIX/guest-dsp-only-1.txt" &&
+       ! grep -aq '^guest: END' "$FIX/guest-dsp-only-1.txt"; then
+      echo "ok:   --frames 1 on a stuck program ends in the stop, not in END"
+    else
+      echo "FAIL: s_dsp_frame_only with --frames 1 (exit $cd1):"; grep -av '^svc ' "$FIX/guest-dsp-only-1.txt" | tail -4; fail=1
+    fi
+    # --- end of round 065 guest checks -------------------------------------------------------
   else
     echo "FAIL: guest loader or its synthetic programs do not build:"; cat "$FIX/guest-build.txt"; fail=1
   fi
@@ -1216,6 +1350,84 @@ elif [ -n "${CI:-}" ]; then
 else
   echo "FAIL: guest loader checks need the NDK, qemu-arm and unshare (docs/toolchain.md)"; fail=1
 fi
+
+# --- round 069 (review 151): the survivors of reviews 136, 142 and 144 ---------------------------
+# (1) Guards of replay.cpp that no recording hit (tests/pica/make-capture-guards.py writes each
+# and prints the last line pica-replay must end with): MEMORY records one byte over, one byte past,
+# one byte below or exactly fitting the ends of VRAM and the linear heap (place()), a DisplayTransfer
+# whose output overlaps or only touches its input, framebuffer-info entry index 1 and 2, the top
+# screen's AB with a right framebuffer of its own, AB on the bottom screen, DMA size 2 and 3, a
+# framebuffer that fits for one row or for all 400/320, and a screenshot of the last frame, of the
+# frame after it and of one far past it. Exit 0 for END, 3 for a STOP, 2 for a FAIL.
+GK=$FIX/guards; rm -rf "$GK"; mkdir -p "$GK"
+ngk=0; bgk=""
+for kind in $(python3 tests/pica/make-capture-guards.py list); do
+  case $kind in shot-last) sarg=3;; shot-end) sarg=4;; shot-past) sarg=9;; *) sarg="";; esac
+  want=$(python3 tests/pica/make-capture-guards.py "$GK/$kind" "$kind")
+  case $want in "pica: END "*) wrc=0;; "pica: STOP "*) wrc=3;; *) wrc=2;; esac
+  set +e
+  if [ -n "$sarg" ]; then
+    "$PR" replay "$GK/$kind" "$sarg" "$GK/$kind-top.png" "$GK/$kind-bottom.png" >"$GK/$kind.got" 2>&1; grc=$?
+  else
+    "$PR" replay "$GK/$kind" >"$GK/$kind.got" 2>&1; grc=$?
+  fi
+  set -e
+  if [ "$grc" -eq "$wrc" ] && [ "$(tail -n 1 "$GK/$kind.got")" = "$want" ] &&
+     { [ "$kind" != shot-last ] || { [ -s "$GK/$kind-top.png" ] && [ -s "$GK/$kind-bottom.png" ]; }; }; then
+    ngk=$((ngk + 1))
+  else
+    bgk="$bgk $kind"; echo "      $kind: exit $grc, want $wrc, last line [$(tail -n 1 "$GK/$kind.got")], want [$want]"
+  fi
+done
+if [ "$ngk" -eq 31 ]; then
+  echo "ok:   pica-replay's guards: place() at both ends, transfer overlap, FBINFO fields, row bounds, screenshot frame (31 recordings)"
+else
+  echo "FAIL: pica-replay guard recordings ($ngk of 31):$bgk"; fail=1
+fi
+# (2) Review 136: the PNG reader compares all 32 bits of the Adler-32 (the existing damaged file
+# flips its last byte, this one its first).
+python3 tests/pica/make-png.py "$GK/png-base.png" 4 4 336699FF CC9966FF
+python3 tests/pica/corrupt-png.py "$GK/png-base.png" "$GK/png-adler-high.png" adler-high
+set +e
+"$PR" compare tests/pica/golden/clear-4x4.png "$GK/png-adler-high.png" 0 >"$GK/png-adler-high.txt" 2>&1; ahc=$?
+set -e
+if [ "$ahc" -eq 2 ] && grep -qx "pica-replay: FAIL $GK/png-adler-high.png: the Adler-32 checksum is missing or does not match" "$GK/png-adler-high.txt"; then
+  echo "ok:   pica-replay refuses a PNG whose Adler-32 differs in its high half only"
+else
+  echo "FAIL: pica-replay read a PNG with a damaged high half of the Adler-32 (exit $ahc)"; fail=1
+fi
+# (3) Review 136: the check of this file's FAIL branches (round 065, item 4) saw only
+# double-quoted file arguments. This one sees any two or more arguments of a `tail -N` (quoted
+# or not) outside comments; its control lines must be seen, and the legal forms must not be.
+t=tail
+tail_multi() { grep -vE '^[[:space:]]*#' | sed -E 's/[0-9]*[<>]+&?[^ ]*//g' | grep -E 'tail -[0-9]+( +("[^"]*"|[^ "|;&<>()]+)){2,}'; }
+tm_ok=1
+for bad in "$t -2 \$a \$b" "$t -2 \"\$a\" \$b" "$t -2 \$a \"\$b\"" "$t -2 \"\$a\" \"\$b\"" "x; $t -3 a b; y"; do
+  printf '%s\n' "$bad" | tail_multi >/dev/null || { tm_ok=0; echo "      not seen: $bad"; }
+done
+for good in "$t -2 \$a" "$t -n 2 \$a \$b" "x | $t -2" "$t -2 \"\$a\"; fail=1" "$t -2 \$a 2>&1" "# $t -2 a b"; do
+  printf '%s\n' "$good" | tail_multi >/dev/null && { tm_ok=0; echo "      seen: $good"; }
+done
+if [ "$tm_ok" -eq 1 ] && ! tail_multi <tests/run.sh >/dev/null; then
+  echo "ok:   no line of tests/run.sh has a multi-file 'tail -N' (quoted or not); the check sees both forms"
+else
+  echo "FAIL: tests/run.sh has a multi-file 'tail -N' (use tail -n N), or the check cannot see one"; fail=1
+fi
+# (4) Review 136, capture: the first and last byte of a page and of a 32-byte block of the linear
+# heap (tests/guest/f_capture_heap_edge.c, tests/capture-heap-edge-check.py).
+if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/f_capture_heap_edge.elf" ]; then
+  rm -rf "$FIX/cap-he"
+  set +e
+  sh tools/run-guest.sh "$FIX/guest/f_capture_heap_edge.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 3 --capture "$FIX/cap-he" >"$FIX/guest-cap-he.txt" 2>&1; che=$?
+  python3 tests/capture-heap-edge-check.py "$FIX/cap-he" >"$FIX/capture-heap-edge.txt" 2>&1
+  set -e
+  if [ "$che" -eq 4 ] && grep -qx 'CAPTURE HEAP EDGE: PASS 4 frames, the model equals the guest heap at 3 commands' "$FIX/capture-heap-edge.txt"; then
+    echo "ok:   the capture records a change in the first or last byte of a page and of a block"
+  else
+    echo "FAIL: the capture of f_capture_heap_edge (exit $che):"; cat "$FIX/capture-heap-edge.txt"; fail=1
+  fi
+fi
+# --- end of round 069 ---------------------------------------------------------------------------
 
 # The overnight loop. An unattended session is only as safe as the gate that
 # refuses its diff, so both scripts are exercised here instead of trusted: the
