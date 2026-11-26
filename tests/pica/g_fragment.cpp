@@ -1,9 +1,10 @@
 // The combiner's GLSL ES translation (card 072-b; runtime/pica/combiner.h, replay/fshader.h) run
 // by GL in a headless GLES 3.2 context and compared with the reference evaluator combiner_run()
 // (whose results t_combiner pins by hand): 600 six-stage setups drawn from a fixed seed, each
-// drawn into a 1x1 RGBA8 target. Then draws through the pipeline into the colour buffer, the
-// program cache (a constant is a uniform, a combine another program), and the stops of the
-// fragment stage in their order.
+// drawn into a 1x1 RGBA8 target with a random alpha test (card 075), whose result is computed
+// here apart from runtime/pica. Then draws through the pipeline into the colour buffer, the
+// program cache (a constant is a uniform, a combine another program), a blend and the alpha
+// test through the pipeline (card 075), and the stops of the fragment stage in their order.
 #include "egl.h"
 #include "glsl_test.h"
 #include "pipeline.h"
@@ -67,6 +68,9 @@ GLuint compile(GLenum kind, const char* source) {
   CHECK(ok == GL_TRUE);
   return s;
 }
+
+// The 1x1 target's colour before each setup: what a discarded fragment leaves.
+const uint8_t kClear[4] = {0x5A, 0x3C, 0xA5, 0xC3};
 
 // 8 bits of a value in 0..1 as GL writes it, and whether GL's byte is within 1 of it.
 bool close(uint8_t got, float want) {
@@ -143,13 +147,15 @@ int main() {
     pica::VshConfig v = {};
     v.semantics = 0xF0F;
     for (uint8_t k = 0; k < 4; ++k) v.colour[k] = k;
+    uint32_t kept_n = 0;
     for (uint32_t t = 0; t < 600; ++t) {
       pica::Gpu g;
       random_setup(g);
       pica::Combiner c;
       CHECK(pica::combiner_config(g, &c) == pica::kNumRegs);
+      const uint8_t func = uint8_t(rnd(8)), ref = uint8_t(rnd(256));
       char* source = nullptr;
-      CHECK(pica::combiner_glsl(c, v, kTextures, &source) == pica::kNumRegs);
+      CHECK(pica::combiner_glsl(c, v, kTextures, &source, func) == pica::kNumRegs);
       const GLuint fs = compile(GL_FRAGMENT_SHADER, source);
       free(source);
       const GLuint prog = glCreateProgram();
@@ -167,18 +173,34 @@ int main() {
       glUniform4fv(glGetUniformLocation(prog, "colour"), 1, primary);
       glUniform4fv(glGetUniformLocation(prog, "pica_t"), 3, &texel[0][0]);
       fshader::set_uniforms(prog, c);
+      glUniform1f(glGetUniformLocation(prog, "pica_alpha_ref"), float(ref));
+      glClearColor(kClear[0] / 255.0f, kClear[1] / 255.0f, kClear[2] / 255.0f, kClear[3] / 255.0f);
+      glClear(GL_COLOR_BUFFER_BIT);
       glDrawArrays(GL_TRIANGLES, 0, 3);
       uint8_t px[4];
       glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
       pica::combiner_run(c, primary, texel, want);
-      for (uint32_t k = 0; k < 4; ++k)
-        if (!close(px[k], want[k])) {
-          printf("setup %u channel %u: GL %u, reference %.4f\n", t, k, px[k], want[k] * 255);
-          CHECK(close(px[k], want[k]));
-        }
       glDeleteProgram(prog);
       glDeleteShader(fs);
+      // The alpha test on the 8-bit alpha (A156); an alpha within 0.01 of a rounding step is
+      // not judged, since float differences may round it either way.
+      const float a = want[3] * 255.0f;
+      if (fabsf(a - floorf(a) - 0.5f) < 0.01f) continue;
+      const int a8 = int(a + 0.5f);
+      const bool kept = func == 1 || (func == 2 && a8 == ref) || (func == 3 && a8 != ref) ||
+                        (func == 4 && a8 < ref) || (func == 5 && a8 <= ref) ||
+                        (func == 6 && a8 > ref) || (func == 7 && a8 >= ref);
+      kept_n += kept;
+      for (uint32_t k = 0; k < 4; ++k)
+        if (kept ? !close(px[k], want[k]) : px[k] != kClear[k]) {
+          printf("setup %u channel %u: GL %u, reference %.4f, alpha test %u ref %u: %s\n", t, k,
+                 px[k], want[k] * 255, func, ref, kept ? "kept" : "discarded");
+          CHECK(false);
+        }
     }
+    // Both outcomes of the test were seen often.
+    printf("alpha test: %u of 600 kept\n", kept_n);
+    CHECK(kept_n > 150 && kept_n < 450);
     glDeleteShader(vs);
     glDeleteVertexArrays(1, &vao);
     glDeleteRenderbuffers(1, &rb);
@@ -226,6 +248,47 @@ int main() {
     CHECK(g.status().stop == pica::Stop::kNone && filled(one) && p.programs().size() == 2);
   }
 
+  // A blend and the alpha test through the pipeline (card 075): the quad in constant 0x40C04020
+  // (R 0x20, G 0x40, B 0xC0, A 0x40) blended source alpha, one minus source alpha on RGB, One,
+  // Zero on alpha over the colour buffer the block above left (Add, 2x: every channel 1):
+  // RGB = src * a + dst * (1 - a). Then the alpha test Greater than 0x80 discards the quad in
+  // another colour, Greater or equal keeps it; and a blend the colour buffer read refuses stops.
+  {
+    pica::Gpu g;
+    draw(g, p);
+    put(g, 0x0C0, 0x0EEE0EEE);
+    put(g, 0x0C2, 0);
+    put(g, 0x0C3, 0x40C04020);
+    put(g, 0x0C4, 0);
+    for (uint32_t i = 1; i < 6; ++i) put(g, pica::texenv_reg(i), 0x0FFF0FFF);
+    put(g, 0x101, 0x01760000);
+    go(g);
+    const float a = 64 / 255.0f, src[3] = {0x20 / 255.0f, 0x40 / 255.0f, 0xC0 / 255.0f};
+    float mixed[4];
+    for (uint32_t k = 0; k < 3; ++k) mixed[k] = src[k] * a + 1 * (1 - a);
+    mixed[3] = a;
+    CHECK(g.status().stop == pica::Stop::kNone && filled(mixed));
+    const uint32_t programs = p.programs().size();
+    put(g, 0x101, 0x01010000);
+    put(g, 0x0C3, 0x80FFFFFF);
+    put(g, 0x104, 0x8061);  // greater than 0x80: the alpha 0x80 fails
+    go(g);
+    CHECK(g.status().stop == pica::Stop::kNone && filled(mixed));
+    CHECK(p.programs().size() == programs + 1);  // the test is part of the program
+    put(g, 0x104, 0x8071);  // greater or equal: kept
+    go(g);
+    const float white[4] = {1, 1, 1, 128 / 255.0f};
+    CHECK(g.status().stop == pica::Stop::kNone && filled(white));
+    put(g, 0x104, 0x0071);  // greater or equal 0: the same program, its reference changed
+    go(g);
+    CHECK(g.status().stop == pica::Stop::kNone && filled(white));
+    CHECK(p.programs().size() == programs + 2);
+    put(g, 0x112, 0);
+    put(g, 0x101, 0x01760000);
+    go(g);
+    CHECK(line_is(g.status(), "pica: STOP COLORBUFFER_READ (0x112) frame 0"));
+  }
+
   // The stops of the fragment stage, in their order: the combiner's register, a texture unit,
   // fog (gas), the colour operation, the blend, the alpha test; and an unmapped colour alpha.
   {
@@ -235,8 +298,8 @@ int main() {
         {0x0E0, 0x00000005, 2},  // ... with fog on: the texture first
         {0x0E0, 0x00000007, 3},  // gas
         {0x100, 0x00E40000, 3},  // a logic op
-        {0x101, 0x76760000, 4},  // blending source alpha, one minus source alpha
-        {0x104, 0x00000061, 5},  // the alpha test on
+        {0x101, 0x01010001, 4},  // the blend equation Subtract
+        {0x104, 0x00010061, 5},  // the alpha test with a bit the page does not list
         {0x051, 0x1F0A0908, 6},  // the colour's alpha unmapped
     };
     const char* const want[] = {

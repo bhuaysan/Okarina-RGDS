@@ -16,9 +16,10 @@ Cache::~Cache() {
 }
 
 uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t vs,
-                    const char* textures, uint32_t* program) {
+                    const char* textures, uint32_t* program, uint8_t alpha_func) {
   // The key: 64-bit FNV-1a over the vertex shader, the stages, the sources read, the colour's
-  // outputs when a stage reads it, and the texture text; the constants are uniforms.
+  // outputs when a stage reads it, the alpha test's function (card 075) and the texture text;
+  // the constants and the alpha test's reference are uniforms.
   uint64_t key = 0xCBF29CE484222325u;
   auto add = [&key](const void* p, size_t bytes) {
     for (size_t b = 0; b < bytes; ++b)
@@ -29,6 +30,7 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
   add(&c.sources, 4);
   add(&c.fog, 1);
   if (c.sources & 1u << pica::kSrcPrimary) add(v.colour, 4);
+  add(&alpha_func, 1);
   for (const char* p = textures; p != nullptr && *p != '\0'; ++p) add(p, 1);
   for (uint32_t i = 0; i < n_; ++i) {
     if (entries_[i].key != key) continue;
@@ -36,7 +38,7 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
     return pica::kNumRegs;
   }
   char* source;
-  const uint32_t stop = pica::combiner_glsl(c, v, textures, &source);
+  const uint32_t stop = pica::combiner_glsl(c, v, textures, &source, alpha_func);
   if (stop != pica::kNumRegs) return stop;
   const GLuint fs = glCreateShader(GL_FRAGMENT_SHADER);
   glShaderSource(fs, 1, &source, nullptr);

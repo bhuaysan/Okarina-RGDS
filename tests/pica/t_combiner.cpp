@@ -212,7 +212,10 @@ int main() {
     struct Case {
       uint32_t reg, value;
     } cases[] = {{0x0E0, 0x1101}, {0x0E0, 0x7},       {0x100, 0x00E40000}, {0x100, 0x00E40101},
-                 {0x100, 0x00E40103}, {0x101, 0x76760000}, {0x101, 0x01010001}, {0x104, 0x61},
+                 {0x100, 0x00E40103}, {0x101, 0x01010001}, {0x101, 0x01010100},
+                 {0x101, 0x01010005}, {0x101, 0x01010008}, {0x101, 0x01010800},
+                 {0x101, 0x010E0000}, {0x101, 0x01F10000}, {0x101, 0x0E010000},
+                 {0x101, 0xF1010000}, {0x104, 0x10061}, {0x104, 0x69}, {0x104, 0x63},
                  {0x105, 0x1},    {0x047, 0x1},       {0x062, 0x1},        {0x118, 0x1},
                  {0x065, 0x3}};
     pica::Gpu g;
@@ -222,7 +225,75 @@ int main() {
       pica::Gpu h;
       for (const auto& r : ok) set(h, r[0], r[1]);
       set(h, k.reg, k.value);
+      if (pica::fragment_ops(h) != k.reg) printf("0x%03X = 0x%08X\n", k.reg, k.value);
       CHECK(pica::fragment_ops(h) == k.reg);
+    }
+  }
+
+  // The blend and the alpha test (card 075): the game's six factor pairs and every documented
+  // function decode, BLEND_COLOR is the constant, a blend that reads the colour buffer stops
+  // when COLORBUFFER_READ does not allow it, one that does not read it passes.
+  {
+    pica::Gpu g;
+    set(g, 0x112, 0xF);
+    set(g, 0x101, 0x76C20000);  // RGB SrcColor, ConstantAlpha; alpha SrcAlpha, 1 - SrcAlpha
+    set(g, 0x103, 0x40806010);
+    set(g, 0x104, 0x6661);      // greater than 0x66
+    pica::Fragment f;
+    CHECK(pica::fragment_config(g, &f) == pica::kNumRegs);
+    CHECK(f.blend && f.src[0] == 2 && f.dst[0] == 12 && f.src[1] == 6 && f.dst[1] == 7);
+    CHECK(f.colour[0] == 0x10 / 255.0f && f.colour[1] == 0x60 / 255.0f &&
+          f.colour[2] == 0x80 / 255.0f && f.colour[3] == 0x40 / 255.0f);
+    CHECK(f.alpha_func == 6 && f.alpha_ref == 0x66);
+    for (uint32_t fn = 0; fn < 14; ++fn) {
+      set(g, 0x101, fn << 16 | (13 - fn) << 20 | fn << 24 | (13 - fn) << 28);
+      CHECK(pica::fragment_config(g, &f) == pica::kNumRegs);
+      CHECK(f.src[0] == fn && f.dst[0] == 13 - fn && f.src[1] == fn && f.dst[1] == 13 - fn);
+    }
+    // The test off: Always, whatever the function bits say; its reference is still read.
+    set(g, 0x104, 0x7F70);
+    CHECK(pica::fragment_config(g, &f) == pica::kNumRegs && f.alpha_func == 1 &&
+          f.alpha_ref == 0x7F);
+    set(g, 0x104, 0x0001);  // on, Never
+    CHECK(pica::fragment_config(g, &f) == pica::kNumRegs && f.alpha_func == 0);
+    // One, Zero on both halves is no blend; the colour buffer is then not read.
+    set(g, 0x112, 0);
+    set(g, 0x101, 0x01010000);
+    CHECK(pica::fragment_config(g, &f) == pica::kNumRegs && !f.blend);
+    const uint32_t reads[] = {0x76760000, 0x01410000, 0x01810000, 0x81010000, 0x01160000,
+                              0x10010000, 0x04010000, 0x09010000};
+    for (const uint32_t r : reads) {
+      set(g, 0x101, r);
+      CHECK(pica::fragment_config(g, &f) == 0x112);
+    }
+    // A blend without the destination: Zero for the destination, no destination function.
+    const uint32_t no_read[] = {0x01020000, 0x0D0A0000, 0x060C0000, 0x01060000};
+    for (const uint32_t r : no_read) {
+      set(g, 0x101, r);
+      CHECK(pica::fragment_config(g, &f) == pica::kNumRegs && f.blend);
+    }
+  }
+
+  // The alpha test's GLSL: Always writes nothing, Never discards, the others compare.
+  {
+    pica::Gpu g;
+    stage(g, 0, 0x0EEE0EEE, 0, 0, 0, 0);
+    pass_on(g, 1);
+    pica::Combiner c;
+    CHECK(pica::combiner_config(g, &c) == pica::kNumRegs);
+    pica::VshConfig v = {};
+    v.semantics = 0x00F;
+    const char* const want[8] = {"  discard;\n", nullptr, " == pica_alpha_ref)) discard;",
+                                 " != pica_alpha_ref)) discard;", " < pica_alpha_ref)) discard;",
+                                 " <= pica_alpha_ref)) discard;", " > pica_alpha_ref)) discard;",
+                                 " >= pica_alpha_ref)) discard;"};
+    for (uint8_t fn = 0; fn < 8; ++fn) {
+      char* src = nullptr;
+      CHECK(pica::combiner_glsl(c, v, nullptr, &src, fn) == pica::kNumRegs);
+      CHECK(want[fn] == nullptr ? strstr(src, "discard") == nullptr &&
+                                      strstr(src, "pica_alpha_ref") == nullptr
+                                : strstr(src, want[fn]) != nullptr);
+      free(src);
     }
   }
   return pass("combiner");

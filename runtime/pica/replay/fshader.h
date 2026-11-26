@@ -23,9 +23,10 @@ class Cache {
   // pica::combiner_glsl() takes it (nullptr until the texture units' card); a program made with
   // it is keyed by its text. Returns pica::kNumRegs, the pica::combiner_glsl() stop, or 0x111
   // when GL does not compile or link (a failure of ours, not the game's: the info log goes to
-  // stderr). Needs a current GLES context.
+  // stderr). Needs a current GLES context. `alpha_func` as pica::combiner_glsl() takes it, part
+  // of the key (card 075).
   uint32_t get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t vs,
-               const char* textures, uint32_t* program);
+               const char* textures, uint32_t* program, uint8_t alpha_func = 1);
   // How many programs were made.
   uint32_t size() const { return n_; }
 
