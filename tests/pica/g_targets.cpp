@@ -110,18 +110,22 @@ int main() {
   put(g, 0x110, 1);
   CHECK(g.status().stop == pica::Stop::kNone);
 
-  // Bind loads both buffers from VRAM, untiled: GL row y is the buffer's row y.
+  // Bind loads both buffers from VRAM, untiled: GL row y (window y) is the buffer's memory row
+  // kH - 1 - y, the rows counted from the end as a texture's (card 077, A162).
   setup(g);
   fill();
   CHECK(t.bind(g) == pica::kNumRegs);
   static uint32_t got[kW * kH];
+  auto gl = [](uint32_t n) { return (kH - 1 - n / kW) * kW + n % kW; };  // memory pixel n in GL
   glReadPixels(0, 0, kW, kH, GL_RGBA, GL_UNSIGNED_BYTE, got);
-  for (uint32_t n = 0; n < kW * kH; ++n) CHECK(got[n] == (0x80u << 24 | (n ^ 0x5A) << 16 | (255 - n) << 8 | n));
+  for (uint32_t n = 0; n < kW * kH; ++n)
+    CHECK(got[gl(n)] == (0x80u << 24 | (n ^ 0x5A) << 16 | (255 - n) << 8 | n));
   glReadPixels(0, 0, kW, kH, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, got);
   CHECK(glGetError() == GL_NO_ERROR);
-  for (uint32_t n = 0; n < kW * kH; ++n) CHECK(got[n] == (((n * 0x10101u) & 0xFFFFFF) << 8 | n));
+  for (uint32_t n = 0; n < kW * kH; ++n) CHECK(got[gl(n)] == (((n * 0x10101u) & 0xFFFFFF) << 8 | n));
 
-  // A "draw" (a clear, then one pixel at x 9, y 2) and FLUSH, then a reader of one colour byte:
+  // A "draw" (a clear, then one pixel at GL's x 9, y 2: memory row 13) and FLUSH, then a reader
+  // of one colour byte:
   // both buffers are written back in tiles at the reader, not at the flush (A126).
   glClearColor(0x33 / 255.0f, 0x66 / 255.0f, 0x99 / 255.0f, 0xCC / 255.0f);
   glClearDepthf(1.0f);
@@ -144,7 +148,7 @@ int main() {
   CHECK(t.sync(kColour + kBytes - 1, 1, false));
   for (uint32_t y = 0; y < kH; ++y)
     for (uint32_t x = 0; x < kW; ++x) {
-      const bool one = x == 9 && y == 2;
+      const bool one = x == 9 && y == kH - 1 - 2;
       CHECK(word(at(kColour, x, y)) == (one ? 0xFF0000FFu : 0x336699CCu));
       CHECK(word(at(kDepth, x, y)) == (one ? 0x01000000u : 0x5AFFFFFFu));
     }
@@ -157,16 +161,17 @@ int main() {
   put(g, 0x111, 1);
   CHECK(word(at(kColour, 0, 0)) == 0x00FF5A80u && g.status().stop == pica::Stop::kNone);
 
-  // INVALIDATE drops what was not flushed; the next bind loads VRAM again.
+  // INVALIDATE drops what was not flushed; the next bind loads VRAM again (memory pixel 0 is GL's
+  // top row, A162).
   CHECK(t.bind(g) == pica::kNumRegs);
-  glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, got);
+  glReadPixels(0, kH - 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, got);
   CHECK(got[0] == 0x805AFF00u);
   paint(0x10, 0x20, 0x30, 0x40);
   put(g, 0x110, 1);
   put(g, 0x111, 1);
   CHECK(word(at(kColour, 0, 0)) == 0x00FF5A80u);
   CHECK(t.bind(g) == pica::kNumRegs);
-  glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, got);
+  glReadPixels(0, kH - 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, got);
   CHECK(got[0] == 0x805AFF00u);
 
   // The game's pattern: a draw, FLUSH, INVALIDATE, the next bind. Nothing is written and

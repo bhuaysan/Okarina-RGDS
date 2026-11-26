@@ -687,6 +687,27 @@ else
   echo "FAIL: pica-replay fog (exit $rc, compares $cb $ct):"
   cat "$FIX/rec-fog.got" "$FIX/rec-fog-b.txt" "$FIX/rec-fog-t.txt" | sed 's/^/      /'; fail=1
 fi
+# The orientation (card 077, A162-A164): an "L" and a 16x16 texture whose texels all differ, drawn
+# into the bottom screen's buffer, transferred and presented. The bottom screen at the end of
+# frame 3 equals, exactly, the image tests/pica/make-capture.py paints in the screen's own axes
+# (the L upright, the texture upright and unmirrored, memory row 0 at the top), and the memory
+# line equals the one its own rasterizer gives (window row y in memory row 319 - y): a mirror,
+# turn or transposition anywhere from the vertices to the PNG changes one or the other.
+rm -rf "$FIX/rec-orient"
+python3 tests/pica/make-capture.py "$FIX/rec-orient" orient >"$FIX/rec-orient.want"
+set +e
+"$PR" replay "$FIX/rec-orient" 3 "$FIX/rec-orient/top.png" "$FIX/rec-orient/bottom.png" \
+  >"$FIX/rec-orient.got" 2>&1; rc=$?
+"$PR" compare "$FIX/rec-orient/bottom.png" "$FIX/rec-orient/want-bottom.png" 0 >"$FIX/rec-ori-b.txt" 2>&1; cb=$?
+"$PR" compare "$FIX/rec-orient/top.png" "$FIX/rec-orient/want-top.png" 0 >"$FIX/rec-ori-t.txt" 2>&1; ct=$?
+set -e
+if [ "$rc" -eq 0 ] && cmp -s "$FIX/rec-orient.want" "$FIX/rec-orient.got" && [ "$cb" -eq 0 ] &&
+   [ "$ct" -eq 0 ] && [ "$(tail -n 1 "$FIX/rec-orient.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   pica-replay shows an L and a texture upright and unmirrored on the bottom screen"
+else
+  echo "FAIL: pica-replay orient (exit $rc, compares $cb $ct):"
+  cat "$FIX/rec-orient.got" "$FIX/rec-ori-b.txt" "$FIX/rec-ori-t.txt" | sed 's/^/      /'; fail=1
+fi
 if python3 tests/capture-check.py "$FIX/rec-end" | grep -qx 'CAPTURE CHECK: PASS 4 frames, 19 records'; then
   echo "ok:   the synthetic recording passes the capture's first reader"
 else
