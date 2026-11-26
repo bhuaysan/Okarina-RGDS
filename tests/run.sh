@@ -496,6 +496,25 @@ case "$LAST_OUT" in
   *"P1"*|*gate*) echo "FAIL: the differential claims a milestone it does not meet"; fail=1 ;;
 esac
 
+# runtime/pica (ROADMAP D13, D16) on command lists we wrote by hand (tests/pica/pica_test.h):
+# each tests/pica/t_<name>.cpp is built as $BUILD/pica/t_<name>; it must exit 0 with the last
+# line "PASS <name>" and no FAIL. No program at all is a failure too.
+npica=0
+for src in tests/pica/t_*.cpp; do
+  [ -e "$src" ] || continue
+  tname=$(basename "$src" .cpp); short=${tname#t_}; npica=$((npica + 1))
+  set +e
+  out=$("$BUILD/pica/$tname" 2>&1); prc=$?
+  set -e
+  if [ "$prc" -eq 0 ] && [ "$(printf '%s\n' "$out" | tail -n 1)" = "PASS $short" ] &&
+     ! printf '%s\n' "$out" | grep -q 'FAIL'; then
+    echo "ok:   pica test $short"
+  else
+    echo "FAIL: pica test $short (exit $prc):"; printf '%s\n' "$out" | tail -5 | sed 's/^/      /'; fail=1
+  fi
+done
+[ "$npica" -gt 0 ] || { echo "FAIL: no pica test ran (tests/pica/t_*.cpp)"; fail=1; }
+
 # The payload gate: if .code is not ARM code the recompiler has nothing to
 # recompile, and prose alone does not notice when that changes. Both directions
 # are checked - a gate that can only fail proves nothing about a real dump, and
