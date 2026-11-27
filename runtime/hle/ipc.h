@@ -80,6 +80,10 @@ bool capture_set(const char* dir, const char** why);
 // 078). Called by main() before the game starts; false, with *why the reason, if the file cannot
 // be opened or is not this build's layout; capture.cpp.
 bool capture_boundary_set(const char* path, const char** why);
+// The guest's --measure argument (round 089): with --capture or --boundary, a line "guest: MEASURE
+// frames a-b ..." every that many frames, the guest's frame time split into stages; capture.cpp.
+// False, with *why the reason, unless it is a number from 1 to 100000.
+bool capture_measure_set(const char* text, const char** why);
 // The code the process is about to exit with (0 ExitProcess, 3 STOP, 4 END), for the boundary's
 // control page; called just before each exit().
 void capture_exit_code(int code);
@@ -93,6 +97,9 @@ void capture_gx(const uint32_t* entry);
 void capture_list(uint32_t addr, uint32_t size);        // ProcessCommandList's list, as it is now
 void capture_memory(uint32_t addr, uint32_t size);      // guest bytes the GPU sees from now on
 void capture_framebuffer_info();                        // GSP's framebuffer info, as it is now
+// A system call is about to write these guest bytes (FSFile Read's pread): with --capture or
+// --boundary the write tracking's read-only pages there become writable first (round 089).
+void capture_will_write(uint32_t addr, uint32_t size);
 void capture_frame(uint32_t frame);                     // VBlank pair `frame` was raised
 // The end of the linear heap handed out so far: every linear allocation of ControlMemory lies
 // in 0x14000000 up to this address (a freed one is no longer guest memory); svc_memory.cpp.

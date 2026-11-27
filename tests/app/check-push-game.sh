@@ -1,0 +1,60 @@
+#!/bin/sh
+# Host test of app/push-game.sh (round 092, ROADMAP item 73), without the device: a fake adb
+# (a shell script over two directories, "the device's /data/local/tmp/oot3ds" and "the app's
+# files") answers the five commands the script uses. Cases: a push into an empty app, a repeat
+# that copies nothing, a stale copy that is replaced, a source missing on the device, a copy that
+# arrives damaged, and no adb at all. The script must end FAIL (exit 1/2) in each bad case.
+# Usage: sh tests/app/check-push-game.sh <scratch dir>   Prints "PUSH-GAME CHECK: PASS".
+set -u
+cd "$(dirname "$0")/../.."
+OUT=${1:?usage: check-push-game.sh <scratch dir>}
+rm -rf "$OUT"
+mkdir -p "$OUT"
+bad=0
+fail() { echo "FAIL: $*"; bad=1; }
+
+cat >"$OUT/adb" <<'EOF'
+#!/bin/sh
+# Fake adb: DEV/src is /data/local/tmp/oot3ds, DEV/files is the app's files directory.
+# FAKE_CORRUPT=1: cp stores one byte too many.
+map() { case "$1" in /data/local/tmp/oot3ds/*) echo "$DEV/src/${1##*/}";; files/*) echo "$DEV/files/${1#files/}";; *) echo "$1";; esac; }
+[ "$1" = shell ] || exit 1
+shift
+if [ "$1" = run-as ]; then shift 2; fi   # run-as <package>
+cmd=$1
+shift
+case "$cmd" in
+  md5sum) f=$(map "$1"); [ -f "$f" ] || { echo "md5sum: $1: No such file or directory"; exit 1; }
+          echo "$(md5sum <"$f" | cut -d' ' -f1)  $1" ;;
+  cp)  cp "$(map "$1")" "$(map "$2")" && { [ "${FAKE_CORRUPT:-0}" != 1 ] || echo x >>"$(map "$2")"; } ;;
+  mv)  mv "$(map "$1")" "$(map "$2")" ;;
+  chmod) chmod "$1" "$(map "$2")" ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$OUT/adb"
+
+fresh() { rm -rf "$OUT/dev"; mkdir -p "$OUT/dev/src" "$OUT/dev/files"; printf 'program' >"$OUT/dev/src/code.elf"; printf 'container' >"$OUT/dev/src/oot3d.cci"; }
+run() { DEV="$OUT/dev" ADB="$OUT/adb" sh app/push-game.sh >"$OUT/log.txt" 2>&1; rc=$?; }
+
+# 1. an empty app: both files copied, PASS
+fresh; run
+if [ "$rc" -eq 0 ] && grep -qx 'PUSH GAME: PASS' "$OUT/log.txt" && cmp -s "$OUT/dev/src/code.elf" "$OUT/dev/files/code.elf" &&
+   cmp -s "$OUT/dev/src/oot3d.cci" "$OUT/dev/files/oot3d.cci"; then :; else fail "fresh push (exit $rc)"; cat "$OUT/log.txt"; fi
+# 2. the same again: PASS, and nothing is copied (no .part file is ever made)
+rm -f "$OUT/dev/files/code.elf.part"; run
+[ "$rc" -eq 0 ] && grep -qx 'PUSH GAME: PASS' "$OUT/log.txt" || fail "repeat push (exit $rc)"
+# 3. a stale copy is replaced
+printf 'old' >"$OUT/dev/files/code.elf"; run
+if [ "$rc" -eq 0 ] && cmp -s "$OUT/dev/src/code.elf" "$OUT/dev/files/code.elf"; then :; else fail "stale copy not replaced (exit $rc)"; fi
+# 4. a source missing on the device: FAIL naming the file, exit 1, and no PASS
+fresh; rm "$OUT/dev/src/oot3d.cci"; run
+if [ "$rc" -eq 1 ] && grep -q '^PUSH GAME: FAIL oot3d.cci' "$OUT/log.txt" && ! grep -q 'PUSH GAME: PASS' "$OUT/log.txt"; then :; else fail "missing source (exit $rc)"; cat "$OUT/log.txt"; fi
+# 5. a copy that arrives damaged: FAIL on the md5, never PASS
+fresh; FAKE_CORRUPT=1 DEV="$OUT/dev" ADB="$OUT/adb" sh app/push-game.sh >"$OUT/log.txt" 2>&1; rc=$?
+if [ "$rc" -eq 1 ] && grep -q '^PUSH GAME: FAIL code.elf: md5' "$OUT/log.txt" && ! grep -q 'PUSH GAME: PASS' "$OUT/log.txt"; then :; else fail "damaged copy (exit $rc)"; cat "$OUT/log.txt"; fi
+# 6. no adb: a FAIL line that names it, not silence
+ADB="$OUT/no-such-adb" sh app/push-game.sh >"$OUT/log.txt" 2>&1; rc=$?
+if [ "$rc" -ne 0 ] && grep -q '^PUSH GAME: FAIL no adb at ' "$OUT/log.txt"; then :; else fail "no adb (exit $rc)"; cat "$OUT/log.txt"; fi
+
+[ "$bad" -eq 0 ] && echo "PUSH-GAME CHECK: PASS" || { echo "PUSH-GAME CHECK: FAIL"; exit 1; }

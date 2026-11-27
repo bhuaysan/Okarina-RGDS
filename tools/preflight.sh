@@ -16,7 +16,7 @@ cd "$(dirname "$0")/.."
 
 BUILD=${BUILD:-build}
 fail=0
-skipped=""
+skipped=""  # "; name" per block that was not run, printed in the verdict
 
 say() { printf '%s\n' "$*"; }
 
@@ -37,7 +37,10 @@ gate() { # gate <label> <expected verdict substring> <command...>
     say "ok:   $label"
     # A part that was skipped is not covered. Say so here, or PREFLIGHT: PASS reads as
     # coverage the run did not have (the hosted runner skips the guest checks: no NDK).
+    # The verdict line names each one (up to the first colon), so it cannot read as coverage.
     printf '%s\n' "$out" | grep '^skip ' | sed 's/^/      /' || true
+    skipnames=$(printf '%s\n' "$out" | grep '^skip ' | sed -e 's/^skip  *//' -e 's/:.*//' | sed ':a;N;$!ba;s/\n/; /g')
+    [ -z "$skipnames" ] || skipped="$skipped; $skipnames"
   fi
 }
 
@@ -64,6 +67,18 @@ fi
 gate "fixture tests (no ROM needed)" "ROMTOOL TESTS: PASS" sh tests/run.sh
 gate "repository guard" "GUARD: ok" sh tools/guard-repo.sh
 
+# 2b. The device path: the app's APK (app/build.sh) is part of the gate when the SDK and NDK it
+#     needs are here, so a source missing from its build shows on the host, not on the device
+#     (review 178). Without them it is named as skipped in the verdict, never silently green.
+APP_SDK=${ANDROID_SDK:-/home/ben/Tools/android-sdk}
+if [ -x "$APP_SDK/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang++" ] &&
+   [ -x "$APP_SDK/build-tools/35.0.0/aapt2" ] && [ -f "$APP_SDK/platforms/android-34/android.jar" ]; then
+  gate "app APK builds (app/build.sh)" "APP BUILD: PASS" sh app/build.sh "$BUILD/app"
+else
+  say "skip  app APK build: no NDK/SDK under $APP_SDK (the device path was not built)"
+  skipped="$skipped; app APK build"
+fi
+
 # 3. REA toolset drift. The catalog is host-specific, so "cannot check here" is
 #    reported as skipped, never as green — that distinction is the point.
 rea_out=$(python3 tools/rea-vibe-config.py --check 2>&1)
@@ -71,7 +86,7 @@ rea_code=$?
 case "$rea_out" in
   *"missing REA catalog"*)
     say "skip  REA toolset drift (REA not installed on this host)"
-    skipped="$skipped REA"
+    skipped="$skipped; REA toolset drift"
     ;;
   *)
     if [ "$rea_code" -eq 0 ]; then
@@ -89,7 +104,7 @@ if [ "$fail" -ne 0 ]; then
   exit 1
 fi
 if [ -n "$skipped" ]; then
-  say "PREFLIGHT: PASS (skipped:$skipped — not checked, not green)"
+  say "PREFLIGHT: PASS (skipped: ${skipped#; } — not checked, not green)"
 else
   say "PREFLIGHT: PASS"
 fi

@@ -13,8 +13,15 @@ set -eu
 ADB=${ADB:-/home/ben/Tools/android-sdk/platform-tools/adb}
 APP=dev.oot3dnative.app
 SRC=/data/local/tmp/oot3ds
+# Without adb every command below would fail with nothing on stdout (set -e): say so (round 092).
+[ -x "$ADB" ] || { echo "PUSH GAME: FAIL no adb at $ADB (set ADB)"; exit 2; }
 for f in code.elf oot3d.cci; do
   want=$("$ADB" shell md5sum "$SRC/$f" | cut -d' ' -f1)
+  # adb shell passes an error text through as output, so "no md5" is "not 32 hex digits".
+  if ! printf '%s' "$want" | grep -Eq '^[0-9a-f]{32}$'; then
+    echo "PUSH GAME: FAIL $f: no md5 for $SRC/$f (is it on the device?): $want"
+    exit 1
+  fi
   have=$("$ADB" shell run-as "$APP" md5sum "files/$f" 2>/dev/null | cut -d' ' -f1 || true)
   if [ "$want" != "$have" ]; then
     "$ADB" shell run-as "$APP" cp "$SRC/$f" "files/$f.part"

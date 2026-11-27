@@ -132,6 +132,7 @@ Tests and the overnight gate read these lines. Do not change their wording witho
 | `guest: FAIL capture: …` | `--capture <dir>` was refused (an empty name, the directory cannot be made, the files cannot be created), or the recording could not be written (then the exit code is 2 whatever ended the run); a second `--capture` prints the usage line instead |
 | `guest: END after <n> frames` | `--frames <n>` was given and the game has run `n` frames: the first time no thread could run after the `n`th VBlank pair (ledger A78); the process exits. A `STOP` for that idle (A70) comes first |
 | `guest: boundary <file>` | `--boundary <file>` was given (round 078): the boundary file the app made (`runtime/shared/boundary.h`, ROADMAP D17) is mapped and accepted, just before `enter`; each frame record (`docs/pica-capture.md`) is published into its frame queue, the guest waiting while the three slots are full |
+| `guest: MEASURE frames <a>-<b>, mean ms per frame: …` | `--measure <n>` was given (round 089) with `--capture` or `--boundary`: every `n` frames, the guest's wall time per frame split into the game (its code and every other service call), the heap compare, the copies into the frame record, the `capture.bin` writes, the wait for a free slot and the copy into it, with the GX commands, pages compared, write faults and record bytes per frame. The times differ run to run; without the option no such line is printed. `guest: FAIL measure: …` refuses a value that is not 1 to 100000 |
 | `guest: FAIL boundary: …` | `--boundary <file>` was refused: the file cannot be opened, is not the size this build expects, cannot be mapped, or its identity or sizes are not this build's; a second `--boundary` prints the usage line instead |
 | `guest: END the app asked to stop after <n> frames` | `--boundary`: the app set `app_request` to stop; `n` frames were published; the process exits |
 | `guest: END the app is gone after <n> frames` | `--boundary`: a wait on the full ring timed out and the app's lock on the file was released (the app died); the process exits |
@@ -234,6 +235,15 @@ number from the `svc` instruction and calls the same `svc_dispatch()` as the fas
   `guest: slow path:` line.
 - It does not exist under `qemu-arm` (`seccomp=off`). A host test must therefore never
   execute an unpatched `svc`.
+
+With `--capture` or `--boundary` there is a second signal handler (round 089): `capture.cpp`
+write-protects the pages of the linear heap that a compare found equal to the recording, and
+its SIGSEGV handler (SA_ONSTACK, on the same per-thread signal stacks) makes a page writable
+again at its first write and marks it for the next compare. Any other fault goes to the action
+that was there before, so a write to VRAM, HID's block or a freed page still ends the process
+(exit 139). A handler that lets the kernel write into guest memory (a system call with a guest
+output buffer, like FSFile Read's `pread64`) must call `capture_will_write()` first: the kernel
+does not fault on a read-only page, it fails with EFAULT (ledger A217).
 
 ## 7. Writing a service-call handler
 

@@ -1,5 +1,5 @@
 // guest <code.elf> [--romfs <file>:<offset>:<size>] [--save-dir <dir>] [--frames <n>]
-//       [--input-script <file>] [--capture <dir>] [--boundary <file>]
+//       [--input-script <file>] [--capture <dir>] [--boundary <file>] [--measure <n>]
 //
 // Loads the decoded 3DS program and runs it natively. --romfs names the RomFS level-3 image in
 // the user's own file, as `romtool romfs-range` prints it; without it, opening the RomFS stops.
@@ -13,6 +13,8 @@
 // --boundary names the boundary file the app created (runtime/shared/boundary.h, ROADMAP D17):
 // the same frame records are published into its frame queue, one per frame, waiting for the app
 // while its three slots are full (round 078).
+// --measure, with --capture or --boundary, prints the guest's frame time split into stages as a
+// mean per frame over every n frames: "guest: MEASURE frames a-b ..." (round 089).
 // Every line this process prints about itself starts with "guest: "; the exit code says how
 // the run ended:
 //   0  the program called ExitProcess
@@ -35,7 +37,7 @@ int main(int argc, char** argv) {
   setvbuf(stderr, nullptr, _IOLBF, 0);
   // Options after the image, each with its value, each at most once, in any order.
   const char* why = "";
-  bool romfs = false, save_dir = false, frames = false, input = false;
+  bool romfs = false, save_dir = false, frames = false, input = false, measure = false;
   const char* capture = nullptr;
   const char* boundary = nullptr;
   bool usage = argc < 2 || argc % 2 != 0;
@@ -64,6 +66,12 @@ int main(int argc, char** argv) {
         fprintf(stderr, "guest: FAIL input-script: %s\n", why);
         return 2;
       }
+    } else if (strcmp(argv[i], "--measure") == 0 && !measure) {
+      measure = true;
+      if (!capture_measure_set(argv[i + 1], &why)) {
+        fprintf(stderr, "guest: FAIL measure: %s\n", why);
+        return 2;
+      }
     } else if (strcmp(argv[i], "--capture") == 0 && capture == nullptr) {
       capture = argv[i + 1];   // opened just before the game starts, once nothing can refuse
     } else if (strcmp(argv[i], "--boundary") == 0 && boundary == nullptr) {
@@ -75,7 +83,7 @@ int main(int argc, char** argv) {
   if (usage) {
     fprintf(stderr, "usage: guest <code.elf> [--romfs <file>:<offset>:<size>] [--save-dir <dir>] "
                     "[--frames <n>] [--input-script <file>] [--capture <dir>] "
-                    "[--boundary <file>]\n");
+                    "[--boundary <file>] [--measure <n>]\n");
     return 2;
   }
   Image image;
