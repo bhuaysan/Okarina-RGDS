@@ -49,18 +49,243 @@ void dsp_memory_map() {
   guest_range_add(kDspMemory, kDspMemorySize, true);
 }
 
+// ---- The voice protocol (round 097, spike S15 round A) ----------------------------------------
+// docs/reference/DSP Memory Region - 3dbrew.html: two 0x8000-byte areas the DSP alternates
+// between, "The frame with the higher count is the current region"; 24 inputs, each with a
+// 192-byte input configuration (application → DSP) and a 12-byte input status ("set by the
+// DSP"). Offsets of the structures inside an area are our layout (kPipeAnswer, ledger A58):
+// DSP address a lies at area + (a - 0x8000) * 2. No samples are made here (the mixer is a later
+// round): the DSP keeps each input's state, follows its buffers in time and reports them.
+constexpr uint32_t kArea[2] = {0x1FF50000, 0x1FF70000};
+constexpr uint32_t kConfigs = (0x8002 - 0x8000) * 2, kConfigSize = 0xC0;
+constexpr uint32_t kStatuses = (0x8902 - 0x8000) * 2, kStatusSize = 0xC;
+constexpr uint32_t kCoefficients = (0x8992 - 0x8000) * 2, kCoefficientSize = 0x20;
+constexpr uint32_t kDspStatus = (0x8B70 - 0x8000) * 2;
+constexpr uint32_t kInputs = 24;
+constexpr uint32_t kFrameSamples = 160;   // the page: "160 samples per audio frame"
+
+// The dirty flags at configuration +0: a plain 32-bit word the game ORs one mask per setter into
+// (ledgers A261-A270, each mask with its setter in build/import/code.elf). Not halfword-swapped:
+// the setters load, OR and store it whole, unlike the address fields (A261; A246 invalidated).
+constexpr uint32_t kDirtyCoefficients = 1u << 2;    // structure 4 of the input, 0x004A0148
+constexpr uint32_t kDirtyActive = 1u << 16;         // +160, 0x004A392C (1) and 0x002BF48C (0)
+constexpr uint32_t kDirtyInterpolation = 1u << 17;  // +56, +57, 0x0047DB18
+constexpr uint32_t kDirtyRate = 1u << 18;           // +52, 0x0047DB80
+constexpr uint32_t kDirtyQueue = 1u << 19;          // +74 and +76 + 20 i, 0x004BACC4
+constexpr uint32_t kDirtyFilterEnable = 1u << 22;   // +58, 0x0047DBE0
+constexpr uint32_t kDirtySimpleFilter = 1u << 23;   // +60, 0x0047DC38
+constexpr uint32_t kDirtyBiquadFilter = 1u << 24;   // +64, 0x0047DC98
+constexpr uint32_t kDirtyGains = 7u << 25;          // +4, all three set together, 0x00485994
+constexpr uint32_t kDirtySync = 1u << 28;           // +162, 0x004A3980
+constexpr uint32_t kDirtyReset = 1u << 29;          // no field: the stop path, 0x004A01BC
+constexpr uint32_t kDirtyEmbedded = (1u << 21) | (1u << 30);   // +164-+190, both, 0x004BAE24
+constexpr uint32_t kDirtyKnown = kDirtyCoefficients | kDirtyActive | kDirtyInterpolation |
+                                 kDirtyRate | kDirtyQueue | kDirtyFilterEnable |
+                                 kDirtySimpleFilter | kDirtyBiquadFilter | kDirtyGains |
+                                 kDirtySync | kDirtyReset | kDirtyEmbedded;
+
+struct DspBuffer {
+  uint32_t address, samples;   // physical address (A247), sample count
+  uint8_t adpcm[6];            // the page's AdpcmData
+  bool looping;
+  uint16_t id;
+  bool pending;                // queued, not yet played
+};
+
+struct DspInput {
+  // As the game last wrote them. Kept for the mixer round; not read here except rate/active.
+  uint8_t active = 0;
+  uint16_t sync = 0;
+  float rate = 0;
+  uint8_t interpolation = 0, polyphase = 0;
+  uint16_t filter_enable = 0, format = 0, embedded_flags = 0;
+  uint8_t simple_filter[4] = {}, biquad_filter[10] = {}, coefficients[kCoefficientSize] = {};
+  float gains[12] = {};
+  DspBuffer queue[4] = {};
+  // What the DSP plays: the buffer, the position in it (16 fraction bits), what it reports.
+  DspBuffer playing = {};
+  bool has_buffer = false;
+  uint64_t position = 0;
+  uint16_t buffer_id = 0;
+  bool buffer_id_dirty = false;
+};
+DspInput g_inputs[kInputs];
+
+// The game stores each u32 of the configuration's buffer fields with its halfwords swapped
+// (`ror #16` before the store: 0x004BAF10, 0x004BAF20 embedded, 0x004BADBC, 0x004BADC8 queue)
+// and reads the status position the same way (0x004A05C8); ledger A266, which corrects A246.
+uint32_t dsp_swapped(const uint8_t* p) {
+  uint32_t v;
+  memcpy(&v, p, 4);
+  return (v >> 16) | (v << 16);
+}
+
+void dsp_buffer_read(DspBuffer* b, const uint8_t* p) {   // the page's Buffer, 20 bytes
+  b->address = dsp_swapped(p);
+  b->samples = dsp_swapped(p + 4);
+  memcpy(b->adpcm, p + 8, 6);
+  b->looping = p[15] != 0;
+  memcpy(&b->id, p + 16, 2);
+  b->pending = true;
+}
+
+// Apply the fields one input's dirty flags name, then clear the flags and the queue's dirty
+// bitmap: the game only ORs into both and never clears them (ledger A261; with them left set,
+// every start reappears two frames later, A250 invalidated).
+void dsp_input_apply(uint32_t i, uint8_t* c, const uint8_t* coefficients) {
+  DspInput& in = g_inputs[i];
+  uint32_t dirty;
+  memcpy(&dirty, c, 4);
+  if (dirty == 0) return;
+  if ((dirty & ~kDirtyKnown) != 0)
+    hle_stop("DSP input %u: dirty flags 0x%08x name no field the game's setters write",
+             unsigned(i), unsigned(dirty & ~kDirtyKnown));
+  if ((dirty & kDirtyEmbedded) != 0 && (dirty & kDirtyEmbedded) != kDirtyEmbedded)
+    hle_stop("DSP input %u: embedded-buffer dirty flags 0x%08x, not both", unsigned(i),
+             unsigned(dirty & kDirtyEmbedded));
+  if ((dirty & kDirtyGains) != 0 && (dirty & kDirtyGains) != kDirtyGains)
+    hle_stop("DSP input %u: gain dirty flags 0x%08x, not all three", unsigned(i),
+             unsigned(dirty & kDirtyGains));
+  // The stop path's flag (0x002C01E8-0x002C0210: active 0, then this bit; the pause path sets
+  // active 0 alone): the input's buffers are forgotten (ledger A270).
+  if (dirty & kDirtyReset) {
+    in.has_buffer = false;
+    in.position = 0;
+    for (DspBuffer& q : in.queue) q.pending = false;
+  }
+  if (dirty & kDirtyCoefficients) memcpy(in.coefficients, coefficients, kCoefficientSize);
+  if (dirty & kDirtyEmbedded) {   // +164 position, +172 address, +176 count, +180-+190
+    const uint32_t start = dsp_swapped(c + 164);
+    if (start != 0)   // 0x004BAF84 stores 0; any other start is not seen
+      hle_stop("DSP input %u: embedded buffer starts at sample %u", unsigned(i),
+               unsigned(start));
+    in.playing.address = dsp_swapped(c + 172);
+    in.playing.samples = dsp_swapped(c + 176);
+    memcpy(&in.format, c + 180, 2);
+    memcpy(in.playing.adpcm, c + 182, 6);
+    memcpy(&in.embedded_flags, c + 188, 2);
+    in.playing.looping = (in.embedded_flags & 2) != 0;   // the page: bit[1] "Is looping?"
+    memcpy(&in.playing.id, c + 190, 2);
+    in.playing.pending = false;
+    if (in.playing.samples == 0)
+      hle_stop("DSP input %u: embedded buffer of 0 samples", unsigned(i));
+    in.has_buffer = true;
+    in.position = 0;
+    in.buffer_id = in.playing.id;   // the first buffer: no buffer-id flag (the page)
+    for (DspBuffer& q : in.queue) q.pending = false;   // a new embedded buffer starts a new list
+  }
+  if (dirty & kDirtyQueue) {      // +74 the bitmap of new entries, +76 + 20 j the entries
+    uint16_t bitmap;
+    memcpy(&bitmap, c + 74, 2);
+    if (bitmap == 0 || bitmap > 0xF)
+      hle_stop("DSP input %u: buffer queue bitmap 0x%x", unsigned(i), unsigned(bitmap));
+    for (uint32_t j = 0; j < 4; ++j)
+      if (bitmap & (1u << j)) {
+        dsp_buffer_read(&in.queue[j], c + 76 + 20 * j);
+        if (in.queue[j].samples == 0)
+          hle_stop("DSP input %u: queued buffer of 0 samples", unsigned(i));
+      }
+    memset(c + 74, 0, 2);
+  }
+  if (dirty & kDirtyRate) memcpy(&in.rate, c + 52, 4);
+  if (dirty & kDirtyInterpolation) {
+    in.interpolation = c[56];
+    in.polyphase = c[57];
+  }
+  if (dirty & kDirtyFilterEnable) memcpy(&in.filter_enable, c + 58, 2);
+  if (dirty & kDirtySimpleFilter) memcpy(in.simple_filter, c + 60, 4);
+  if (dirty & kDirtyBiquadFilter) memcpy(in.biquad_filter, c + 64, 10);
+  if (dirty & kDirtyGains) memcpy(in.gains, c + 4, 48);
+  if (dirty & kDirtySync) memcpy(&in.sync, c + 162, 2);
+  if (dirty & kDirtyActive) in.active = c[160];   // the game writes the low byte (0x004A3968)
+  memset(c, 0, 4);
+}
+
+// One audio frame of playback without samples: an enabled input consumes 160 output samples'
+// worth of its buffer at its rate ("1.0x == native DSP rate", the page), then moves on at the
+// buffer's end — round again if it loops, else to the queued buffer with the next id, else it
+// ends (ledgers A263-A265).
+void dsp_input_play(uint32_t i) {
+  DspInput& in = g_inputs[i];
+  in.buffer_id_dirty = false;
+  if (!in.active || !in.has_buffer) return;
+  if (!(in.rate >= 0.0f && in.rate <= 64.0f))   // NaN fails both
+    hle_stop("DSP input %u: rate multiplier %g", unsigned(i), double(in.rate));
+  in.position += uint64_t(double(in.rate) * kFrameSamples * 65536.0);
+  for (uint32_t turns = 0; (in.position >> 16) >= in.playing.samples; ++turns) {
+    if (turns == 64) hle_stop("DSP input %u: 64 buffer ends in one audio frame", unsigned(i));
+    in.position -= uint64_t(in.playing.samples) << 16;
+    if (in.playing.looping) continue;
+    DspBuffer* next = nullptr;
+    for (DspBuffer& q : in.queue)   // the lowest id after the one playing, modulo 2^16
+      if (q.pending && (next == nullptr || uint16_t(q.id - in.playing.id) <
+                                               uint16_t(next->id - in.playing.id)))
+        next = &q;
+    if (next == nullptr) {
+      in.has_buffer = false;
+      in.position = 0;
+      return;
+    }
+    next->pending = false;
+    in.playing = *next;
+    in.buffer_id = next->id;
+    in.buffer_id_dirty = true;   // "set to 1 when buffer (after the first) starts playing"
+  }
+}
+
+// The input status the page gives, written into both areas, a design choice: the game reads it
+// from one of them, chosen by a flag of its own (0x002C336C-0x002C337C: the current region if the
+// byte at 0x005B76DD is 0, the other area if not; it was 1 in the S15 runs), and nothing of the
+// game reads or writes the input status of the other area.
+void dsp_status_write() {
+  for (uint32_t i = 0; i < kInputs; ++i) {
+    const DspInput& in = g_inputs[i];
+    uint8_t s[kStatusSize] = {};
+    s[0] = in.active && in.has_buffer ? 1 : 0;               // "Input Enabled?"
+    s[1] = in.buffer_id_dirty ? 1 : 0;                       // "Dirty flag for buffer id"
+    memcpy(s + 2, &in.sync, 2);                              // "Sync count"
+    const uint32_t pos = in.has_buffer ? uint32_t(in.position >> 16) : 0;
+    const uint32_t swapped = (pos >> 16) | (pos << 16);      // read with ror #16, 0x004A05C8
+    memcpy(s + 4, &swapped, 4);                              // "Position (number of samples)"
+    memcpy(s + 8, &in.buffer_id, 2);                         // "Buffer id"
+    for (uint32_t a : kArea)
+      memcpy(reinterpret_cast<void*>(a + kStatuses + i * kStatusSize), s, kStatusSize);
+  }
+  // DSP status +2, "Number of dropped frames": none are. The game adds it up each frame
+  // (0x004A010C, from 0x00497910); its other fields are "?" on the page and are not written.
+  for (uint32_t a : kArea) memset(reinterpret_cast<void*>(a + kDspStatus + 2), 0, 2);
+}
+
+void dsp_voices_frame() {
+  uint16_t count[2];
+  for (uint32_t k = 0; k < 2; ++k) memcpy(&count[k], reinterpret_cast<void*>(kArea[k]), 2);
+  if (count[0] == count[1]) return;   // neither area written yet: no current region
+  // "The frame with the higher count is the current region"; the game's u16 count wraps
+  // (0x002C3354-0x002C3368), so higher is taken modulo 2^16.
+  const uint32_t cur = int16_t(uint16_t(count[0] - count[1])) > 0 ? kArea[0] : kArea[1];
+  for (uint32_t i = 0; i < kInputs; ++i) {
+    dsp_input_apply(i, reinterpret_cast<uint8_t*>(cur + kConfigs + i * kConfigSize),
+                    reinterpret_cast<const uint8_t*>(cur + kCoefficients + i * kCoefficientSize));
+    dsp_input_play(i);
+  }
+  dsp_status_write();
+}
+
 }  // namespace
 
 // The audio frame (the owner's rule D9, ledger A78). docs/reference/DSP_RegisterInterruptEvents
 // - 3dbrew.html: an interrupt-2 event "is signalled when data is available on the related pipe
 // or when a related event occurs"; DSP Memory Region - 3dbrew.html: the DSP works in audio
 // frames ("160 samples per audio frame"); DSP_GetSemaphoreEventHandle - 3dbrew.html: the
-// application finishes its writes "this audio frame". No page says more, so a frame is the
-// signal alone: no pipe data, no DSP memory written (no frame count, no samples). A DSP not
-// yet started by the start-up pipe write runs no frames. The scheduler signals the event
-// (threads.cpp idle_vblank), after the VBlank pair.
+// application finishes its writes "this audio frame". No pipe data is queued. A DSP not yet
+// started by the start-up pipe write runs no frames. The scheduler signals the event
+// (threads.cpp idle_vblank), after the VBlank pair; no guest thread runs then, so the game's
+// sound thread has finished writing its area. Since round 097 the frame also runs the voice
+// protocol (dsp_voices_frame): input configurations in, input status out; no samples.
 KObject* dsp_audio_frame() {
-  return g_pipe_written ? g_pipe_event : nullptr;
+  if (!g_pipe_written) return nullptr;
+  dsp_voices_frame();
+  return g_pipe_event;
 }
 
 void dsp_request(uint32_t* cmd) {
