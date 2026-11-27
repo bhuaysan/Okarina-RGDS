@@ -478,6 +478,13 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     argv[argc++] = const_cast<char*>("--input-script");
     argv[argc++] = input;
   }
+  // Review 197 N8: a run ended during its start (stop() or a takeover during the depth check)
+  // starts no guest only to ask it to stop and kill it.
+  if (g_quit) {
+    posix_spawn_file_actions_destroy(&actions);
+    LOG("the run ended before its guest was started");
+    return end(r, g_quit_why.load());
+  }
   pid_t& child = r.child;
   int sp = EAGAIN;
   if (strcmp(g_opt.fault, "spawn") == 0)

@@ -34,6 +34,8 @@
 //   takeover      a second start() while the first run goes on (review 197 N4): the first ends
 //                 by name and is released, the second runs; the first's calls do nothing to it
 //   no-surfaceless  without EGL_KHR_surfaceless_context the run ends at its start, by name
+//   stop-in-startup stop() during the run's start (its depth check): no guest is started
+//                 (review 197 N8), the run ends by name, nothing is left
 // Every case: no EGL misuse (tests/app/fake.h, egl_misuse).
 #include <errno.h>
 #include <stdio.h>
@@ -349,6 +351,21 @@ int main(int argc, char** argv) {
     stop(second);
     check_released("after the second stop()");
     check(fake::log_lines("guest started:") == 2, "not two guests started");
+  } else if (strcmp(g_case, "stop-in-startup") == 0) {
+    fake::depth_check_ms(20);  // 16 parts: 320 ms of start-up
+    Args a;
+    a.depthcheck = 1;
+    start(a);
+    usleep(100000);
+    stop();
+    check(fake::log_lines("guest started:") == 0, "a guest was started for a run already ended");
+    check(fake::log_lines("the run ended before its guest was started") == 1,
+          "no line says the run ended before its guest");
+    const char* end = fake::log_wait("END ", 0);
+    check(end != nullptr && strncmp(end, "END FAIL", 8) == 0 &&
+              strstr(end, "ended: the activity ended") != nullptr,
+          "the run did not end by name");
+    check_released("after stop()");
   } else if (strcmp(g_case, "no-surfaceless") == 0) {
     fake::no_surfaceless(true);
     start(Args());
