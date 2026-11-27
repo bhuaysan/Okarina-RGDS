@@ -11,7 +11,7 @@ line per checkpoint and, last, exactly one line:
   picture: DIFF <route> <checkpoint> max <n> at <x,y>  the checkpoint furthest over its tolerance
   picture: ERROR <what>                                it could not compare (exit 2)
 
-Exit 0 END, 1 DIFF, 2 ERROR. Needs Python 3 with PIL and numpy.
+Exit 0 END, 1 DIFF, 2 ERROR. Python 3 standard library only (tools/pngread.py).
 
 Checkpoint list, one per line, '#' comments, fields separated by spaces:
   <name> <our-frame> <top|bottom> <reference path> <tolerance>
@@ -34,30 +34,34 @@ Measured values are in docs/input/title.checkpoints. Limit: a pair accepted with
 tolerance hides a difference below that; the cure is a reference of the same instant, not a
 cleverer metric.
 """
+import os
 import sys
+import zlib
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pngread  # noqa: E402
 
 BLOCK = 8
 
 
-def load(path):
-    from PIL import Image
-    import numpy as np
-    return np.asarray(Image.open(path).convert('RGB')).astype(np.int16)
-
-
-def block_max(a, b):
-    """(largest block mean of the max-channel difference, x, y of that block's corner)."""
-    import numpy as np
-    d = np.abs(a - b).max(axis=2).astype(np.float64)
-    h, w = d.shape
-    hb, wb = -(-h // BLOCK), -(-w // BLOCK)
-    pad = np.zeros((hb * BLOCK, wb * BLOCK))
-    cnt = np.zeros_like(pad)
-    pad[:h, :w] = d
-    cnt[:h, :w] = 1
-    s = pad.reshape(hb, BLOCK, wb, BLOCK).sum((1, 3)) / cnt.reshape(hb, BLOCK, wb, BLOCK).sum((1, 3))
-    by, bx = np.unravel_index(int(s.argmax()), s.shape)
-    return float(s[by, bx]), int(bx * BLOCK), int(by * BLOCK)
+def block_max(a, b, w, h):
+    """(largest block mean of the max-channel difference, x, y of that block's corner).
+    a, b: lists of rows of w*3 bytes."""
+    sums = {}
+    for y in range(h):
+        ra, rb = a[y], b[y]
+        by = y // BLOCK
+        for x in range(w):
+            i = x * 3
+            d = max(abs(ra[i] - rb[i]), abs(ra[i + 1] - rb[i + 1]), abs(ra[i + 2] - rb[i + 2]))
+            if d:
+                sums[(by, x // BLOCK)] = sums.get((by, x // BLOCK), 0) + d
+    best = (0.0, 0, 0)
+    for (by, bx), t in sorted(sums.items()):
+        n = min(BLOCK, h - by * BLOCK) * min(BLOCK, w - bx * BLOCK)
+        if t / n > best[0]:
+            best = (t / n, bx * BLOCK, by * BLOCK)
+    return best
 
 
 def main(argv):
@@ -65,12 +69,6 @@ def main(argv):
         print('picture: ERROR usage: route-compare.py <route> <checkpoints> <our-dir> <reference-root>')
         return 2
     route, cps, ours, ref = argv[1:]
-    try:
-        import numpy  # noqa: F401
-        import PIL  # noqa: F401
-    except ImportError as e:
-        print('picture: ERROR needs PIL and numpy (%s)' % e)
-        return 2
     rows = []
     try:
         for n, line in enumerate(open(cps), 1):
@@ -92,15 +90,16 @@ def main(argv):
         a_path = '%s/%s-%d.png' % (ours, screen, frame)
         b_path = '%s/%s' % (ref, rpath)
         try:
-            a, b = load(a_path), load(b_path)
-        except (OSError, ValueError) as e:
+            aw, ah, a = pngread.read_rgb(a_path)
+            bw, bh, b = pngread.read_rgb(b_path)
+        except (OSError, ValueError, zlib.error) as e:
             print('picture: ERROR checkpoint %s: %s' % (name, e))
             return 2
-        if a.shape != b.shape:
+        if (aw, ah) != (bw, bh):
             print('picture: ERROR checkpoint %s: our frame is %dx%d, the reference %dx%d' % (
-                name, a.shape[1], a.shape[0], b.shape[1], b.shape[0]))
+                name, aw, ah, bw, bh))
             return 2
-        m, x, y = block_max(a, b)
+        m, x, y = block_max(a, b, aw, ah)
         verdict = 'ok' if m <= tol else 'OVER'
         print('route %s checkpoint %s frame %d %s: max %.1f at %d,%d tolerance %g %s' % (
             route, name, frame, screen, m, x, y, tol, verdict))

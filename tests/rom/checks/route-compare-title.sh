@@ -11,5 +11,4 @@ if [ ! -d "$RF/azahar-title" ]; then
   echo "skip no reference frames in $RF/azahar-title"
   exit 0
 fi
-python3 -c 'import PIL, numpy' 2>/dev/null || { echo "skip python3 with PIL and numpy is missing"; exit 0; }
 sh tools/route-compare.sh title
