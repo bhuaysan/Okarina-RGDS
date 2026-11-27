@@ -42,4 +42,14 @@ bool pull(AAudioStream* s, int16_t* out, int32_t frames);
 // Callbacks the fake was asked to make on a closed stream (always refused; a test fails on any).
 int calls_after_close();
 
+// --- EGL, the native window, the replay library (fake_platform.cpp; app.cpp only) ------------
+// Each counted from its creation to its release.
+int windows_live();
+int egl_surfaces_live();
+int egl_contexts_live();
+int sessions_live();
+int frames_replayed();  // session_frame() calls
+// session_open() returns nullptr from now on (the app's "out of memory").
+void session_fails(bool fails);
+
 }  // namespace fake

@@ -1872,6 +1872,21 @@ if [ -z "$bas" ]; then
 else
   echo "FAIL: t_audio_sink:$bas"; for c in $bas; do sed 's/^/      /' "$AS/$c.txt" | tail -n 8; done; fail=1
 fi
+# The app's run (tests/app/t_app.cpp over app/jni/app.cpp, audio.cpp and input.cpp with the
+# stand-ins of tests/app/fake.h; the guest is build/app/fake_guest): one process per case.
+TA=$FIX/app-run; rm -rf "$TA"; mkdir -p "$TA"
+nta=0; bta=""
+for c in normal exit; do
+  set +e
+  timeout -s KILL 60 "$BUILD/app/t_app" "$c" "$TA" "$BUILD/app/fake_guest" >"$TA/$c.txt" 2>&1; rta=$?
+  set -e
+  if [ "$rta" -eq 0 ] && [ "$(tail -n 1 "$TA/$c.txt")" = "PASS $c" ]; then nta=$((nta + 1)); else bta="$bta $c"; fi
+done
+if [ -z "$bta" ]; then
+  echo "ok:   the app's run on the host: a normal run, a guest that exits at once ($nta cases, t_app)"
+else
+  echo "FAIL: t_app:$bta"; for c in $bta; do sed 's/^/      /' "$TA/$c.txt" | tail -n 8; done; fail=1
+fi
 
 # --- round 069 (review 151): the survivors of reviews 136, 142 and 144 ---------------------------
 # (1) Guards of replay.cpp that no recording hit (tests/pica/make-capture-guards.py writes each

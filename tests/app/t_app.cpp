@@ -1,0 +1,120 @@
+// Host test of the app's run (app/jni/app.cpp, round 105): the very files the app runs (app.cpp,
+// audio.cpp, input.cpp), compiled against the stand-ins of tests/app/fake/ and
+// tests/app/fake_*.cpp (tests/app/fake.h), started through the app's own JNI entry point. The
+// guest it starts is tests/app/fake_guest.cpp, a host program that does what the image's name
+// says. One case per process: t_app <case> <scratch dir> <fake guest>. Prints "PASS <case>" last,
+// or "FAIL <case>: ..." and exits 1.
+//   normal  a 5-frame run with sound: END ok, every frame read, the guest reaped, no stream
+//   exit    a guest that exits at once: the run ends by name, the guest reaped, no stream
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <jni.h>
+
+#include "fake.h"
+
+extern "C" void Java_dev_oot3dnative_app_Main_start(
+    JNIEnv* env, jclass, jobject top, jobject bottom, jint top_display, jint bottom_display,
+    jstring files, jstring libs, jint frames, jint interval, jint warmup_s, jint measure_s,
+    jint wait_ms, jint depthcheck, jint profile, jint audio, jint audio_hw, jstring image,
+    jstring romfs, jstring save, jstring input);
+
+namespace {
+
+int failures = 0;
+const char* g_case = "";
+char g_files[1200], g_libs[1200];
+
+void check(bool ok, const char* what) {
+  if (ok) return;
+  printf("FAIL %s: %s\n", g_case, what);
+  ++failures;
+}
+
+jstring js(const char* s) { return reinterpret_cast<jstring>(const_cast<char*>(s)); }
+
+struct Args {
+  const char* image = "frames";
+  int frames = 5;
+  int audio = 1;
+};
+
+void start(const Args& a) {
+  static JNIEnv env;
+  static int surface[2];
+  Java_dev_oot3dnative_app_Main_start(&env, nullptr, reinterpret_cast<jobject>(&surface[0]),
+                                      reinterpret_cast<jobject>(&surface[1]), 2, 0, js(g_files),
+                                      js(g_libs), a.frames, 1, 0, 0, 100, 0, 0, a.audio, 8,
+                                      js(a.image), js(""), js("save"), js(""));
+}
+
+// The guest's pid from the app's "guest started" line; -1 when it has none.
+int guest_pid(int from) {
+  const char* l = fake::log_wait("guest started:", 0, from);
+  const char* p = l != nullptr ? strstr(l, " pid ") : nullptr;
+  return p != nullptr ? atoi(p + 5) : -1;
+}
+
+// No child of this process is left (the app's render thread runs in it, so its guest is ours).
+bool reaped(int pid) {
+  int status;
+  return pid > 0 && waitpid(pid, &status, WNOHANG) == -1 && errno == ECHILD;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc != 4) {
+    printf("usage: t_app <case> <scratch dir> <fake guest>\n");
+    return 2;
+  }
+  g_case = argv[1];
+  char dir[1024], link[1300];
+  snprintf(dir, sizeof dir, "%s/%s", argv[2], g_case);
+  snprintf(g_files, sizeof g_files, "%s/files", dir);
+  snprintf(g_libs, sizeof g_libs, "%s/libs", dir);
+  mkdir(dir, 0700);
+  mkdir(g_files, 0700);
+  mkdir(g_libs, 0700);
+  snprintf(link, sizeof link, "%s/libguest.so", g_libs);
+  unlink(link);
+  char guest[4096];
+  if (realpath(argv[3], guest) == nullptr || symlink(guest, link) != 0) {
+    printf("FAIL %s: cannot link the fake guest\n", g_case);
+    return 1;
+  }
+
+  if (strcmp(g_case, "normal") == 0) {
+    start(Args());
+    const char* end = fake::log_wait("END ", 5000);
+    check(end != nullptr && strncmp(end, "END ok: frames read 5, published 5,", 35) == 0,
+          "the run did not end ok with 5 frames read");
+    check(end != nullptr && strstr(end, "guest exit 4;") != nullptr, "the guest did not exit 4");
+    check(fake::frames_replayed() == 5, "not 5 frames replayed");
+    check(reaped(guest_pid(0)), "the guest was not reaped");
+    check(fake::streams_open() == 0, "a stream is left open");
+  } else if (strcmp(g_case, "exit") == 0) {
+    Args a;
+    a.image = "exit";
+    start(a);
+    check(fake::log_wait("FAIL the guest ended without a word, exit 2", 5000) != nullptr,
+          "no line names the guest's end");
+    const char* end = fake::log_wait("END ", 5000);
+    check(end != nullptr && strncmp(end, "END FAIL", 8) == 0, "the run did not end FAIL");
+    check(reaped(guest_pid(0)), "the guest was not reaped");
+    check(fake::streams_open() == 0, "a stream is left open");
+  } else {
+    printf("FAIL %s: no such case\n", g_case);
+    return 2;
+  }
+  check(fake::calls_after_close() == 0, "a callback was asked of a closed stream");
+  if (failures != 0) return 1;
+  printf("PASS %s\n", g_case);
+  return 0;
+}
