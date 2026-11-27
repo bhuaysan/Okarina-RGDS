@@ -26,11 +26,13 @@
 #include <aaudio/AAudio.h>
 #include <android/log.h>
 #include <pthread.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 #include <atomic>
 #include <initializer_list>
+#include <mutex>
 
 #include "resample.h"
 
@@ -50,15 +52,24 @@ uint64_t now_ns() {
 
 // The stream and the callback's state. Only the callback touches the resampler and `pending`;
 // open/reopen set them while no callback runs (before requestStart, after close).
-std::atomic<AAudioStream*> g_stream{nullptr};
 std::atomic<boundary::Map*> g_map{nullptr};
 resample::Linear g_rs;
 int16_t g_pending[kFrame * 2];   // the ring frame being resampled
 uint32_t g_pos = 0, g_count = 0; // its frames consumed, its frames
-std::atomic<bool> g_reopening{false}, g_stopped{false};
-// Error callbacks so far (round 105): one that finds a reopen already running only counts itself
-// here, and that reopen goes round again for it (reopen() below).
-std::atomic<uint32_t> g_errors{0};
+// Round 107 (review 197 N1): the stream's life - open, start, pause, close - is decided under
+// g_mu, by the render thread (open, start, pause, resume, stop) and by the reopen threads, never
+// by an AAudio callback (on_error only starts a thread; the data callback takes no lock, the
+// reference's rule). g_run counts the runs: each open() starts a new one, and a stream's error
+// callback carries the run it was opened in (its userData), so a reopen thread acts only on the
+// stream that reported the error and only while that run lasts - whenever it gets the lock. The
+// old flag (g_reopening) let a pass that was late across stop() and the next open() close the
+// next run's stream.
+std::mutex g_mu;
+AAudioStream* g_stream = nullptr;  // under g_mu
+uint32_t g_run = 0;                // under g_mu
+bool g_stopped = false, g_paused = false;  // under g_mu
+std::atomic<uint32_t> g_run_seen{0};  // g_run, for on_error's early refusal (a hint only)
+std::atomic<int> g_live{0};  // reopen threads started and not yet ended (stop() waits for 0)
 
 // Counters: written by the callback (relaxed: each has one writer), read by the render thread.
 std::atomic<uint32_t> c_read{0}, c_underruns{0}, c_callbacks{0}, c_reopened{0};
@@ -114,6 +125,7 @@ aaudio_data_callback_result_t on_data(AAudioStream* stream, void*, void* data, i
 void on_error(AAudioStream*, void*, aaudio_result_t error);
 
 // Opens g_stream with the settings above and sets the resampler for its rate. False, logged.
+// Under g_mu.
 bool open_stream() {
   AAudioStreamBuilder* b = nullptr;
   aaudio_result_t r = AAudio_createStreamBuilder(&b);
@@ -129,7 +141,8 @@ bool open_stream() {
   AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
   AAudioStreamBuilder_setUsage(b, AAUDIO_USAGE_GAME);
   AAudioStreamBuilder_setDataCallback(b, on_data, nullptr);
-  AAudioStreamBuilder_setErrorCallback(b, on_error, nullptr);
+  AAudioStreamBuilder_setErrorCallback(
+      b, on_error, reinterpret_cast<void*>(uintptr_t(g_run)));  // the run, for on_error
   AAudioStream* s = nullptr;
   r = AAudioStreamBuilder_openStream(b, &s);
   AAudioStreamBuilder_delete(b);
@@ -158,59 +171,79 @@ bool open_stream() {
   return true;
 }
 
-// Holds g_reopening (taken by on_error, or here for a further pass). Each pass closes the stream
-// and opens a new one, unless stop() has begun (g_stopped is checked while g_reopening is held,
-// so a pass that begins after stop() set it opens nothing). Review 196: an error of the reopened
-// stream that came before g_reopening was cleared found it taken and was lost, and the sound with
-// it. Now on_error counts every error before it tries to take g_reopening, and a pass ends only
-// when no error came since it began (`seen`); otherwise it takes g_reopening again for one more
-// pass - or leaves it to the thread an error callback has started meanwhile. An error counted
-// after the last check finds g_reopening free (it was cleared before the check) and starts its
-// own thread. So every error is followed by a pass that began after it.
-void* reopen(void*) {
-  for (;;) {
-    const uint32_t seen = g_errors.load();
-    AAudioStream* old = g_stream.exchange(nullptr);
-    if (old != nullptr) {
-      AAudioStream_requestStop(old);
-      AAudioStream_close(old);  // no callback of `old` runs after this
-      c_xruns_closed.fetch_add(c_xruns_open.exchange(0));
-    }
-    if (!g_stopped.load() && open_stream()) {
-      c_reopened.fetch_add(1);
-      const aaudio_result_t r = AAudioStream_requestStart(g_stream.load());
-      LOG("AUDIO reopened after an error: requestStart %s", AAudio_convertResultToText(r));
+// A reopen thread (on_error): the stream that reported the error and the run it belongs to.
+struct Reopen {
+  AAudioStream* stream;
+  uint32_t run;
+};
+
+// Under g_mu: closes the stream with the error and opens a new one, started unless the run is
+// paused - but only when that stream is still this run's g_stream. An error of a stream already
+// replaced, or of a run that stop() has ended or a later open() has replaced, does nothing. So
+// every error of the current stream is followed by its replacement (review 196: also an error of
+// the reopened stream that comes while its reopen still runs - its own thread waits for g_mu and
+// then finds that stream current), and nothing a run started acts on the next run's stream.
+void* reopen(void* arg) {
+  const Reopen q = *static_cast<Reopen*>(arg);
+  free(arg);
+  {
+    std::lock_guard<std::mutex> l(g_mu);
+    if (q.run != g_run || g_stopped || q.stream != g_stream) {
+      LOG("AUDIO an error of a stream that is no longer the run's (run %u, now %u%s): nothing to "
+          "reopen", q.run, g_run, g_stopped ? ", stopped" : "");
     } else {
-      LOG("AUDIO the stream could not be reopened: no sound from here on");
+      g_stream = nullptr;
+      AAudioStream_requestStop(q.stream);
+      AAudioStream_close(q.stream);  // no data callback of it runs after this (ledger A333)
+      c_xruns_closed.fetch_add(c_xruns_open.exchange(0));
+      if (open_stream()) {
+        c_reopened.fetch_add(1);
+        if (g_paused) {
+          LOG("AUDIO reopened after an error, paused: it starts on resume");
+        } else {
+          const aaudio_result_t r = AAudioStream_requestStart(g_stream);
+          LOG("AUDIO reopened after an error: requestStart %s", AAudio_convertResultToText(r));
+        }
+      } else {
+        LOG("AUDIO the stream could not be reopened: no sound from here on");
+      }
     }
-    g_reopening.store(false);
-    if (g_errors.load() == seen) break;
-    bool idle = false;
-    if (!g_reopening.compare_exchange_strong(idle, true)) break;
   }
+  g_live.fetch_sub(1);
   return nullptr;
 }
 
-void on_error(AAudioStream*, void*, aaudio_result_t) {
-  // The guide: launch a new thread to handle the disconnect; only one at a time (one that is
-  // running takes this error too: reopen()).
-  g_errors.fetch_add(1);
-  bool idle = false;
-  if (g_stopped.load() || !g_reopening.compare_exchange_strong(idle, true)) return;
+// The error callback (AAudio's thread): the guide says to launch a new thread for the disconnect,
+// since "the stopping and closing" must not be done here; it takes no lock (the reopen thread
+// waits for g_mu, not this callback). Each error starts its own thread: they are rare (a route
+// change), and each one acts only on its own stream (reopen()).
+void on_error(AAudioStream* stream, void* user, aaudio_result_t) {
+  const uint32_t run = uint32_t(reinterpret_cast<uintptr_t>(user));
+  if (run != g_run_seen.load()) return;  // an older run's stream: reopen() would refuse it too
+  Reopen* q = static_cast<Reopen*>(malloc(sizeof(Reopen)));
+  if (q == nullptr) return;
+  q->stream = stream, q->run = run;
+  g_live.fetch_add(1);
   pthread_t t;
-  if (pthread_create(&t, nullptr, reopen, nullptr) == 0) pthread_detach(t);
-  else g_reopening.store(false);
+  if (pthread_create(&t, nullptr, reopen, q) == 0) {
+    pthread_detach(t);
+  } else {
+    free(q);
+    g_live.fetch_sub(1);
+  }
 }
 
 }  // namespace
 
 bool open() {
-  // Round 105: a second run in the same process (am start after the first run, Main.java's
-  // onNewIntent) starts from nothing of the first: its stop() left g_stopped set (an error
-  // callback would then reopen nothing) and its counts. No stream and no reopen exist here (the
-  // last stop() has returned), so nothing else touches these.
-  g_stopped.store(false);
-  g_errors.store(0);
+  // Each open() starts a run (round 105: a second run in the same process, am start after the
+  // first, starts from nothing of the first). Round 107: a reopen thread of an earlier run that
+  // gets g_mu after this finds g_run changed and does nothing (reopen()).
+  std::lock_guard<std::mutex> l(g_mu);
+  ++g_run;
+  g_run_seen.store(g_run);
+  g_stopped = false;
+  g_paused = false;
   for (std::atomic<uint32_t>* c : {&c_read, &c_underruns, &c_callbacks, &c_reopened}) c->store(0);
   for (std::atomic<uint64_t>* c : {&c_silent, &c_first, &c_last}) c->store(0);
   for (std::atomic<int32_t>* c : {&c_min, &c_max, &c_xruns_closed, &c_xruns_open}) c->store(0);
@@ -219,33 +252,54 @@ bool open() {
 }
 
 bool start(boundary::Map* m) {
-  AAudioStream* s = g_stream.load();
-  if (s == nullptr) return false;
+  std::lock_guard<std::mutex> l(g_mu);
+  if (g_stream == nullptr) return false;
   g_map.store(m, std::memory_order_release);
-  const aaudio_result_t r = AAudioStream_requestStart(s);
+  const aaudio_result_t r = AAudioStream_requestStart(g_stream);
   LOG("AUDIO requestStart: %s", AAudio_convertResultToText(r));
   return r == AAUDIO_OK;
 }
 
-void stop() {
-  g_stopped.store(true);
-  // A reopen that began before g_stopped finishes first. One more pass of it (reopen()) can take
-  // g_reopening after this wait; it sees g_stopped and only closes the stream if it takes it
-  // before the exchange below: the second wait lets that close finish before stop() returns.
-  const auto wait_reopen = [] {
-    while (g_reopening.load()) {
-      struct timespec t = {0, 1000000};
-      nanosleep(&t, nullptr);
-    }
-  };
-  wait_reopen();
-  AAudioStream* s = g_stream.exchange(nullptr);
-  if (s != nullptr) {
-    AAudioStream_requestStop(s);
-    AAudioStream_close(s);
-    c_xruns_closed.fetch_add(c_xruns_open.exchange(0));
+// Round 107: the app has left the screen. The reference: requestPause "will freeze the data flow
+// but not flush any buffers. Use AAudioStream_requestStart() to resume playback after a pause."
+// No callback reads the ring while paused, so the guest fills it and then waits (D24's
+// back-pressure). A stream reopened during the pause stays unstarted until resume().
+void pause() {
+  std::lock_guard<std::mutex> l(g_mu);
+  g_paused = true;
+  if (g_stream != nullptr) {
+    const aaudio_result_t r = AAudioStream_requestPause(g_stream);
+    LOG("AUDIO requestPause: %s", AAudio_convertResultToText(r));
   }
-  wait_reopen();
+}
+
+void resume() {
+  std::lock_guard<std::mutex> l(g_mu);
+  g_paused = false;
+  if (g_stream != nullptr && !g_stopped) {
+    const aaudio_result_t r = AAudioStream_requestStart(g_stream);
+    LOG("AUDIO requestStart after the pause: %s", AAudio_convertResultToText(r));
+  }
+}
+
+void stop() {
+  {
+    std::lock_guard<std::mutex> l(g_mu);
+    g_stopped = true;
+    if (g_stream != nullptr) {
+      AAudioStream_requestStop(g_stream);
+      AAudioStream_close(g_stream);
+      g_stream = nullptr;
+      c_xruns_closed.fetch_add(c_xruns_open.exchange(0));
+    }
+  }
+  // The reopen threads started so far end without touching a stream (each finds g_stopped under
+  // g_mu); one an error callback starts after this - only if a callback of a closed stream can
+  // still run (ledger A333) - finds g_stopped too, or g_run changed, and does nothing.
+  while (g_live.load() != 0) {
+    struct timespec t = {0, 1000000};
+    nanosleep(&t, nullptr);
+  }
   g_map.store(nullptr, std::memory_order_release);
 }
 

@@ -20,7 +20,8 @@ const char* log_wait(const char* prefix, int ms, int from = 0, int* at = nullptr
 int log_lines(const char* prefix);
 
 // --- AAudio (fake_audio.cpp) ---------------------------------------------------------------
-// Streams opened and not yet closed; of those, started and not stopped.
+// Streams opened and not yet closed; of those, started and not stopped. streams_opened() and
+// stream_at() count opens, also those that reused a slot.
 int streams_open();
 int streams_running();
 int streams_opened();  // in total
@@ -34,6 +35,17 @@ void fail_opens(int n);
 // Calls the stream's error callback on this thread (as AAudio does on a thread of its own after a
 // disconnect). Refused (false) once the stream is closed: AAudio calls nothing after close.
 bool fire_error(AAudioStream* s);
+// Calls the error callback of the n-th stream opened (0-based), with the stream and the userData
+// it was opened with, even when it is closed: an error callback that was in flight across
+// AAudioStream_close, which no saved page rules out (review 197 N2, ledger A333).
+void fire_error_late(int n);
+// From now on an open takes the slot (the address) of the stream closed last, if any.
+void reuse_closed(bool reuse);
+// Called at the start of each openStream, outside the fake's lock, with the number of streams
+// opened so far (a test may sleep in it to hold a reopen there).
+void on_open(void (*hook)(int n));
+// requestPause calls so far (a paused stream counts as not running).
+int pauses();
 // Called inside AAudioStream_requestStart, after the stream counts as started.
 void on_start(void (*hook)(AAudioStream* s));
 // Calls the stream's data callback for `frames` output frames into `out` (2 x frames s16).
