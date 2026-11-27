@@ -65,6 +65,22 @@ int main() {
     CHECK(t.bytes == 128 * 256 * 2);
   }
 
+  // The game's A4 setup after START (round 083, frame 752 of the recording with START at frame
+  // 650): unit 0, a 256x256 A4 texture in FCRAM, one level, linear filters, clamp to edge.
+  {
+    pica::Gpu g;
+    game_unit(g, 0);
+    put(g, 0x082, 256u << 16 | 256);
+    put(g, 0x083, 0x00000006);
+    put(g, 0x084, 0);
+    put(g, 0x085, 0x04156150);
+    put(g, 0x08E, pica::kTexA4);
+    pica::TexUnit t;
+    CHECK(pica::texunit_config(g, 0, &t) == pica::kNumRegs);
+    CHECK(t.format == pica::kTexA4 && t.addr == 0x20AB0A80 && t.bytes == 256 * 256 / 2);
+    CHECK(t.levels == 1 && t.mag_linear && t.min_linear && t.wrap_s == pica::kWrapEdge);
+  }
+
   // The bias: 13 bits, two's complement, 8 fraction bits (A152).
   {
     const uint32_t lod[] = {0x1E99, 0x1E4C, 0x0080, 0x0FFF, 0x1000};
