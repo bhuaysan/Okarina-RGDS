@@ -158,6 +158,30 @@ int main() {
   CHECK(decode(pica::kTexA8, 1) == TexResult::kOk);
   for (uint32_t y = 0; y < kH; ++y)
     for (uint32_t x = 0; x < kW; ++x) CHECK(same(px(x, y), 0, 0, 0, int(raw(x, y) & 255)));
+  // A4 (round 083): two pixels to a byte in the tile order, the even memory position in bits
+  // 0-3 and the odd one in bits 4-7 (A187); black, the 4 bits x 0x11 as alpha. Pixel (x, y) at
+  // memory position pos(x, y) holds raw(x, y) & 15, so a byte's two nibbles always differ.
+  {
+    memset(mem, 0xEE, sizeof mem);
+    for (uint32_t y = 0; y < kH; ++y)
+      for (uint32_t x = 0; x < kW; ++x) {
+        const uint32_t i = pos(x, y);
+        uint8_t& b = mem[i / 2];
+        b = uint8_t(i % 2 ? (b & 0x0F) | (raw(x, y) & 15) << 4 : (b & 0xF0) | (raw(x, y) & 15));
+      }
+    memset(out, 0x5A, sizeof out);
+    CHECK(pica::texture_bytes(pica::kTexA4, kW, kH) == kW * kH / 2);
+    CHECK(pica::texture_decode(pica::kTexA4, kW, kH, mem, kW * kH / 2, out) == TexResult::kOk);
+    for (uint32_t y = 0; y < kH; ++y)
+      for (uint32_t x = 0; x < kW; ++x) CHECK(same(px(x, y), 0, 0, 0, int(raw(x, y) & 15) * 17));
+    // The ends of the widening, and pixels (0, 0) and (1, 0) sharing memory byte 0.
+    memset(mem, 0, sizeof mem);
+    mem[0] = 0xF0;
+    CHECK(pica::texture_decode(pica::kTexA4, kW, kH, mem, kW * kH / 2, out) == TexResult::kOk);
+    CHECK(same(px(0, 0), 0, 0, 0, 0) && same(px(1, 0), 0, 0, 0, 255));
+    CHECK(pica::texture_decode(pica::kTexA4, kW, kH, mem, kW * kH / 2 - 1, out) ==
+          TexResult::kBadSize);
+  }
 
   // ETC1, 16 x 8 (two tiles, eight blocks): tile 0 = A B C D (Z order: A top left, B top right,
   // C bottom left, D bottom right), tile 1 = D C B A.
@@ -210,7 +234,7 @@ int main() {
   // What is refused, and that nothing is written then.
   {
     memset(mem, 0, sizeof mem);
-    const uint32_t not_handled[] = {2, 6, 9, 10, 11, 14, 15, 99};
+    const uint32_t not_handled[] = {2, 6, 9, 10, 14, 15, 99};
     for (uint32_t f : not_handled) {
       memset(out, 0x5A, sizeof out);
       CHECK(pica::texture_decode(f, 8, 8, mem, sizeof mem, out) == TexResult::kNotHandled);
