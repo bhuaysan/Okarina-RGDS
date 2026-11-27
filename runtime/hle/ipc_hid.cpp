@@ -45,14 +45,17 @@ constexpr float kRawToDps = 0.0625f;
 constexpr int16_t kCalibrate[10] = {0, kUnitPoint, -kUnitPoint, 0, kUnitPoint, -kUnitPoint,
                                     0, kUnitPoint, -kUnitPoint, 0};
 
-// --input-script: from frame g_script[i].frame on, the buttons g_script[i].pad are held, until
-// the next line's frame (ledger A81). g_script_count 0: no script, nothing is written.
+// --input-script: from frame g_script[i].frame on, the buttons g_script[i].pad are held and the
+// circle pad stands at g_script[i].cpad, until the next line's frame (ledger A81, A198).
+// g_script_count 0: no script, nothing is written.
 struct ScriptLine {
-  uint32_t frame, pad;
+  uint32_t frame, pad, cpad;
 };
 ScriptLine g_script[256];
 uint32_t g_script_count = 0, g_script_next = 0;
 uint32_t g_pad = 0;           // the buttons held now
+uint32_t g_cpad = 0;          // the circle pad now: X in bits 0-15, Y in 16-31 (s16 each)
+uint32_t g_entry_pad = 0;     // the PAD state of the entry written last, bits 28-31 included
 uint32_t g_pad_updates = 0;   // PAD entries written so far
 // --boundary (round 082): the touch of the app's last sample and whether one was taken, for the
 // log line that names every change.
@@ -63,16 +66,51 @@ bool g_app_seen = false;
 constexpr const char* kButtons[12] = {"A",  "B",    "SELECT", "START", "RIGHT", "LEFT",
                                       "UP", "DOWN", "R",      "L",     "X",     "Y"};
 
+// HID Shared Memory, entry +0xC: "The range for these fields is approximately: -0x9C
+// (bottom/left) - 0x9C(top/right)"; a script value outside it is refused.
+constexpr int32_t kCpadMax = 0x9C;
+
+// One coordinate of " CPAD <x> <y>": an optional '-' and 1 to 3 decimal digits, at most kCpadMax
+// in size. On success *p is past it.
+bool script_coordinate(const char** p, const char* end, int32_t* v) {
+  const char* q = *p;
+  const bool negative = q < end && *q == '-';
+  if (negative) ++q;
+  int32_t n = 0, digits = 0;
+  for (; q < end && *q >= '0' && *q <= '9' && digits < 4; ++q, ++digits) n = n * 10 + (*q - '0');
+  if (digits == 0 || digits > 3 || n > kCpadMax) return false;
+  *v = negative ? -n : n;
+  *p = q;
+  return true;
+}
+
 // One line of the script, [p, end): "<frame> <buttons>", the frame a decimal from 1 to
-// 999999999, the buttons "none" or names of kButtons joined by '+', each at most once.
-bool script_line(const char* p, const char* end, uint32_t* frame, uint32_t* pad) {
+// 999999999, the buttons "none" or names of kButtons joined by '+', each at most once; then,
+// optionally, " CPAD <x> <y>" (round 085): the circle pad's X and Y in the units of the PAD
+// entry's +0xC field, each from -kCpadMax to kCpadMax. A line without it centres the pad (0, 0).
+bool script_line(const char* p, const char* end, uint32_t* frame, uint32_t* pad, uint32_t* cpad) {
   uint32_t n = 0, digits = 0;
   for (; p < end && *p >= '0' && *p <= '9' && digits < 10; ++p, ++digits)
     n = n * 10 + uint32_t(*p - '0');
   if (digits == 0 || digits > 9 || n == 0 || p == end || *p != ' ') return false;
   *frame = n;
   *pad = 0;
+  *cpad = 0;
   ++p;
+  // The buttons end at the line's end or at the space before "CPAD".
+  const char* buttons_end = static_cast<const char*>(memchr(p, ' ', size_t(end - p)));
+  if (buttons_end == nullptr) buttons_end = end;
+  if (buttons_end != end) {
+    const char* c = buttons_end;
+    int32_t x = 0, y = 0;
+    if (end - c < 6 || memcmp(c, " CPAD ", 6) != 0) return false;
+    c += 6;
+    if (!script_coordinate(&c, end, &x) || c == end || *c++ != ' ' ||
+        !script_coordinate(&c, end, &y) || c != end)
+      return false;
+    *cpad = (uint32_t(x) & 0xFFFF) | uint32_t(y) << 16;
+  }
+  end = buttons_end;
   if (end - p == 4 && memcmp(p, "none", 4) == 0) return true;
   for (;;) {
     const char* q = p;
@@ -86,6 +124,15 @@ bool script_line(const char* p, const char* end, uint32_t* frame, uint32_t* pad)
     if (q == end) return true;
     p = q + 1;
   }
+}
+
+// HID Shared Memory, "PAD State": bit 28 "Circle pad right (X >= 41)", 29 "left (X <= -41)", 30
+// "up (Y >= 41)", 31 "down (Y <= -41)"; "Bit28-31 only apply to the PAD fields in the array
+// entries" (ledger A199).
+uint32_t cpad_bits(uint32_t cpad) {
+  const int32_t x = int16_t(cpad & 0xFFFF), y = int16_t(cpad >> 16);
+  return (x >= 41 ? 1u << 28 : 0) | (x <= -41 ? 1u << 29 : 0) | (y >= 41 ? 1u << 30 : 0) |
+         (y <= -41 ? 1u << 31 : 0);
 }
 
 }  // namespace
@@ -109,11 +156,11 @@ bool hid_input_script_set(const char* path, const char** why) {
     const char* end = static_cast<const char*>(memchr(p, '\n', size_t(text + size - p)));
     if (end == nullptr) end = text + size;
     if (end != p && *p != '#') {
-      uint32_t frame = 0, pad = 0;
-      if (g_script_count == 256 || !script_line(p, end, &frame, &pad) ||
+      uint32_t frame = 0, pad = 0, cpad = 0;
+      if (g_script_count == 256 || !script_line(p, end, &frame, &pad, &cpad) ||
           (g_script_count != 0 && frame <= g_script[g_script_count - 1].frame))
         return false;
-      g_script[g_script_count++] = {frame, pad};
+      g_script[g_script_count++] = {frame, pad, cpad};
     }
     p = end + 1;
   }
@@ -129,8 +176,10 @@ uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events) {
   uint32_t touch_xy = 0, touch_down = 0;
   bool app = false;
   if (g_script_count != 0) {
-    while (g_script_next < g_script_count && g_script[g_script_next].frame <= frame)
-      g_pad = g_script[g_script_next++].pad;
+    while (g_script_next < g_script_count && g_script[g_script_next].frame <= frame) {
+      g_pad = g_script[g_script_next].pad;
+      g_cpad = g_script[g_script_next++].cpad;
+    }
   } else {
     uint32_t pad = 0;
     if (!capture_boundary_input(&pad, &touch_xy, &touch_down)) return 0;
@@ -149,17 +198,22 @@ uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events) {
     app = true;
   }
   // HID Shared Memory, offset 0: +0 the tick of this update, +8 the one before, +0x10 the index
-  // of the entry written last, +0x1C the current PAD state, +0x20 the raw circle pad (0); the
-  // entries of 0x10 bytes at +0x28, index 0 first, then 1, ..., 7, then 0 again: the PAD state,
-  // the bits that went 0 to 1 and those that went 1 to 0 since the last update, the circle pad
-  // (centred: 0). The game maps the block read-only (A66): it is made writable here, while no
-  // guest thread runs, and read-only again before any does (A81).
+  // of the entry written last, +0x1C the current PAD state (the buttons only: bits 28-31 "only
+  // apply to the PAD fields in the array entries"), +0x20 the raw circle pad (left 0: the page
+  // gives no format and the game does not read it, A198); the entries of 0x10 bytes at +0x28,
+  // index 0 first, then 1, ..., 7, then 0 again: the PAD state with the circle pad's direction
+  // bits (A199), the bits that went 0 to 1 and those that went 1 to 0 since the last update, and
+  // the circle pad, "the low s16 is the X coordinate, the high s16 is the Y coordinate", centred
+  // 0 (the script's CPAD, round 085; the app gives none: 0). The game maps the block read-only
+  // (A66): it is made writable here, while no guest thread runs, and read-only again before any
+  // does (A81).
   uint8_t* block = reinterpret_cast<uint8_t*>(g_shared->b);
   if (mprotect(block, kSharedSize, PROT_READ | PROT_WRITE) != 0) hle_stop("HID input: mprotect");
   const uint32_t index = g_pad_updates++ % 8;
-  uint32_t last;
-  memcpy(&last, block + 0x1C, 4);
-  const uint32_t entry[4] = {g_pad, g_pad & ~last, last & ~g_pad, 0};
+  const uint32_t cpad = app ? 0 : g_cpad;
+  const uint32_t pad = g_pad | cpad_bits(cpad), last = g_entry_pad;
+  const uint32_t entry[4] = {pad, pad & ~last, last & ~pad, cpad};
+  g_entry_pad = pad;
   memcpy(block + 0x8, block, 8);
   memcpy(block, &ticks, 8);
   memcpy(block + 0x28 + 0x10 * index, entry, sizeof entry);

@@ -1197,8 +1197,13 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     printf '3 Z\n' >"$FIX/in-button.txt"; printf '3 A+A\n' >"$FIX/in-twice.txt"
     printf '3 A+\n' >"$FIX/in-plus.txt"; printf '3A\n' >"$FIX/in-space.txt"
     printf '# nothing\n\n' >"$FIX/in-empty.txt"; printf '1 none\n' >"$FIX/in-ok.txt"
+    # Round 085, the circle pad: a value past the page's 156, no y, a word other than CPAD, a
+    # second space, a sign without digits.
+    printf '3 none CPAD 157 0\n' >"$FIX/in-cpadbig.txt"; printf '3 A CPAD 10\n' >"$FIX/in-cpadone.txt"
+    printf '3 A STICK 1 1\n' >"$FIX/in-cpadword.txt"; printf '3 A CPAD 1  1\n' >"$FIX/in-cpadspace.txt"
+    printf '3 A CPAD - 1\n' >"$FIX/in-cpadsign.txt"
     in_ok=1
-    for bad in missing norise zero button twice plus space empty; do
+    for bad in missing norise zero button twice plus space empty cpadbig cpadone cpadword cpadspace cpadsign; do
       case $bad in
         missing) want='cannot read the file, or it is not smaller than 16384 bytes' ;;
         empty) want='the script has no line' ;;
