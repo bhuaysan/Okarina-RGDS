@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "profile.h"
+
 namespace pipeline {
 namespace {
 
@@ -46,6 +48,7 @@ const uint8_t* Pipeline::at(uint32_t addr, uint64_t size) const {
 }
 
 bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
+  profile::Scope scope(profile::kDraw);
   // The indices: the vertices from the smallest to the largest are fetched, and the indices
   // rebased to the smallest.
   const uint8_t* list = at(d.index_addr, uint64_t(d.count) * 2);

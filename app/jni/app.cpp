@@ -5,16 +5,22 @@
 // boundary file (runtime/shared/boundary.h) in the app's private storage, starts the 32-bit
 // guest from the native-library directory (docs/spikes/S8-app-launch.md), and for each frame the
 // guest publishes: replays it through runtime/pica (replay.h, Session, in this context), frees
-// its slot, and shows the two screens' images turned by the library's screen_shown() - the same
-// images pica-replay writes as PNGs since card 077 (400x240 top, 320x240 bottom, ledger A164) -
-// each centred at its own size, or scaled down to fit. The guest runs the synthetic program of
+// its slot, and shows the two screens turned as the library's screen_shown() turns them - the
+// same images pica-replay writes as PNGs since card 077 (400x240 top, 320x240 bottom, ledger
+// A164) - each centred at its own size, or scaled down to fit. Since round 081 the screens come
+// from GL (session_screen_texture: the texture a DisplayTransfer in GL wrote), turned by the
+// blit's shader; nothing is read back for them. The guest runs the synthetic program of
 // round 078 or, named by the intent's extras (Main.java), a program and a container from the
 // app's private files directory (round 079). Everything it reports goes to logcat, tag "OOT3D".
 //
 // Measurement (docs/perf.md): every presented frame's time (CLOCK_MONOTONIC, after both swaps)
 // is kept from warmup seconds after the first frame for measure seconds; then the frame
 // intervals' p50/p95, the app's and the guest's RSS are logged, the guest is asked to stop, and
-// the frames still in the ring are read so that frames read equals frames published.
+// the frames still in the ring are read so that frames read equals frames published. With
+// --ei profile 1 or 2 (round 081) the measured frames' time is also split into stages
+// (profile.h, and the app's own: the wait for a frame, the turn, the present, the swaps) and
+// logged as a mean per frame; 2 also waits for the GPU (glFinish) before each read-back and
+// before the swaps, so that a stage's time includes the GPU work it queued.
 #include <android/log.h>
 #include <android/native_window_jni.h>
 #include <EGL/egl.h>
@@ -36,6 +42,7 @@
 
 #include "../../runtime/shared/boundary.h"
 #include "input.h"
+#include "profile.h"
 #include "replay.h"
 #include "targets.h"
 
@@ -48,7 +55,7 @@ namespace {
 struct Options {
   char files[1024];
   char libs[1024];
-  int frames, interval, warmup_s, measure_s, wait_ms, depthcheck;
+  int frames, interval, warmup_s, measure_s, wait_ms, depthcheck, profile;
   int display[2];  // the Android display id each screen is on (top, bottom), for the log
   char image[256], romfs[256], save[256];  // names in `files` (Main.java); image "" = synthetic
 };
@@ -83,7 +90,10 @@ bool plain_name(const char* s, size_t n) {
          !(n == 2 && s[0] == '.' && s[1] == '.');
 }
 
-// The blit: one quad covering the viewport, sampling the RGBA texture of screen_shown()'s image.
+// The blit: one quad covering the viewport; each fragment is the image pixel (x, y) (y from the
+// top, `rows` x 240) that screen_shown() makes of the framebuffer's row x, pixel 239 - y, and
+// fetches that texel of the screen's texture (session_screen_texture: texel (p, r) pixel p of row
+// r). The pixel is the one GL_NEAREST picks from uv on a rows x 240 image (round 079's blit).
 const char* const kVertex =
     "#version 300 es\n"
     "out vec2 uv;\n"
@@ -94,11 +104,16 @@ const char* const kVertex =
     "}\n";
 const char* const kFragment =
     "#version 300 es\n"
-    "precision mediump float;\n"
-    "uniform sampler2D image;\n"
+    "precision highp float;\n"
+    "precision highp int;\n"
+    "uniform highp sampler2D image;\n"
+    "uniform int rows;\n"
     "in vec2 uv;\n"
     "out vec4 colour;\n"
-    "void main() { colour = vec4(texture(image, uv).rgb, 1.0); }\n";
+    "void main() {\n"
+    "  ivec2 i = clamp(ivec2(floor(uv * vec2(float(rows), 240.0))), ivec2(0), ivec2(rows - 1, 239));\n"
+    "  colour = vec4(texelFetch(image, ivec2(239 - i.y, i.x), 0).rgb, 1.0);\n"
+    "}\n";
 
 GLuint compile(GLenum kind, const char* text) {
   const GLuint s = glCreateShader(kind);
@@ -112,16 +127,15 @@ GLuint compile(GLenum kind, const char* text) {
 
 struct Screen {
   EGLSurface surface = EGL_NO_SURFACE;
-  GLuint texture = 0;
   EGLint width = 0, height = 0;
   int x = 0, y = 0, w = 0, h = 0;  // where the image goes
   bool placed = false;
 };
 
-// Shows screen i's image (screen_shown(): `width` x 240 pixels R, G, B, A, rows top first) on
-// its surface and swaps.
-bool present(EGLDisplay display, EGLContext context, Screen& s, const uint8_t* image,
-             uint32_t width, GLuint program, GLuint vao, int index) {
+// Shows screen i (its framebuffer's `width` rows as the GL texture `image`, 240 x width) turned
+// as an image of width x 240 pixels on its surface, and swaps.
+bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, uint32_t width,
+             GLuint program, GLuint vao, int index, uint64_t* swap_ns) {
   if (!eglMakeCurrent(display, s.surface, s.surface, context)) return false;
   if (!s.placed) {
     eglQuerySurface(display, s.surface, EGL_WIDTH, &s.width);
@@ -133,13 +147,6 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, const uint8_t* i
     s.w = int(float(width) * scale), s.h = int(240 * scale);
     s.x = (s.width - s.w) / 2, s.y = (s.height - s.h) / 2;
     s.placed = true;
-    glGenTextures(1, &s.texture);
-    glBindTexture(GL_TEXTURE_2D, s.texture);
-    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, GLsizei(width), 240);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     eglSwapInterval(display, g_opt.interval);
     // Surface y counts from the bottom; the log gives the top-left corner as screencap sees it.
     LOG("present %s screen on display %d surface %dx%d image %ux240 at x=%d y=%d size %dx%d",
@@ -158,14 +165,18 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, const uint8_t* i
   glClearColor(0, 0, 0, 1);
   glClear(GL_COLOR_BUFFER_BIT);
   glActiveTexture(GL_TEXTURE0);
-  glBindTexture(GL_TEXTURE_2D, s.texture);
-  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-  glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLsizei(width), 240, GL_RGBA, GL_UNSIGNED_BYTE, image);
+  glBindTexture(GL_TEXTURE_2D, image);
+  glBindSampler(0, 0);
   glViewport(s.x, s.y, s.w, s.h);
   glUseProgram(program);
+  glUniform1i(glGetUniformLocation(program, "rows"), GLint(width));
   glBindVertexArray(vao);
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-  return eglSwapBuffers(display, s.surface) == EGL_TRUE;
+  if (g_opt.profile == 2) glFinish();
+  const uint64_t t = now_ns();
+  const bool ok = eglSwapBuffers(display, s.surface) == EGL_TRUE;
+  *swap_ns += now_ns() - t;
+  return ok;
 }
 
 int compare_u64(const void* a, const void* b) {
@@ -197,6 +208,14 @@ void* run(void*) {
     return nullptr;
   }
   LOG("GL_RENDERER %s GL_VERSION %s", glGetString(GL_RENDERER), glGetString(GL_VERSION));
+  {
+    // Whether GPU timer queries exist here (round 081: the stage breakdown uses glFinish).
+    const char* ext = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+    LOG("GL_EXT_disjoint_timer_query %s",
+        ext != nullptr && strstr(ext, "GL_EXT_disjoint_timer_query") != nullptr ? "yes" : "no");
+  }
+  profile::on = g_opt.profile != 0;
+  profile::finish = g_opt.profile == 2;
   if (g_opt.depthcheck != 0) {
     // The read-back of runtime/pica's depth/stencil buffers on this GPU (targets.h): all 2^24
     // depths, 16 textures of 1024x1024; logs the conversion chosen and every part that differs.
@@ -274,9 +293,12 @@ void* run(void*) {
   // The work of a frame without the display: from the slot found to the slot freed (the replay
   // through runtime/pica and the GL calls it queues, not their completion on the GPU).
   uint64_t* work = static_cast<uint64_t*>(malloc(max_times * sizeof(uint64_t)));
-  // The two screens as screen_shown() turns them (at most 400 x 240 pixels of 4 bytes).
-  static uint8_t shown[2][400 * 240 * 4];
   size_t ntimes = 0, nwork = 0;
+  // The measured frames' app stages (ns): the wait for the frame, the screens' textures (the
+  // turn until round 081), the present before the swaps, the swaps; the replay's own are
+  // profile::ns.
+  uint64_t app_wait = 0, app_shown = 0, app_present = 0, app_swap = 0;
+  bool counting = false;
   uint64_t first = 0, measure_from = 0, measure_to = 0;
   bool stopping = false, ok = true, exited = false;
   int code = -1;
@@ -285,6 +307,7 @@ void* run(void*) {
     const uint8_t* record;
     uint32_t size;
     bool bad;
+    const uint64_t wait0 = now_ns();
     const boundary::Next r = boundary::next(m, k, &record, &size, &bad, &why);
     if (r == boundary::Next::kTimeout) {
       int status;
@@ -306,6 +329,13 @@ void* run(void*) {
       break;
     }
     const uint64_t w0 = now_ns();
+    if (!stopping && measure_from != 0 && w0 >= measure_from && !counting) {
+      counting = true;  // the first measured frame: the stages count from here
+      profile::reset();
+      app_wait = app_shown = app_present = app_swap = 0;
+    }
+    const bool counted = counting && !stopping;
+    if (counted) app_wait += w0 - wait0;
     const int rc = session_frame(session, record, size, k, nullptr);
     boundary::done(m, k);
     if (!stopping && measure_from != 0 && w0 >= measure_from && nwork < max_times)
@@ -317,15 +347,31 @@ void* run(void*) {
       break;
     }
     ++k;
+    // Until a DisplayTransfer has loaded both screens nothing is shown (the game's first frames).
     uint32_t rows[2];
-    const uint8_t* img[2] = {session_screen(session, 0, &rows[0]), session_screen(session, 1, &rows[1])};
-    if (img[0] == nullptr || img[1] == nullptr) continue;
-    for (int i = 0; i < 2; ++i) {
-      screen_shown(img[i], rows[i], shown[i]);
-      if (!present(display, context, screen[i], shown[i], rows[i], program, vao, i)) {
+    if (!session_screen_loaded(session, 0) || !session_screen_loaded(session, 1)) continue;
+    uint64_t swap = 0;
+    bool shown = true;
+    for (int i = 0; i < 2 && shown; ++i) {
+      const uint64_t p0 = now_ns();
+      const GLuint image = session_screen_texture(session, i, &rows[i]);
+      const uint64_t p1 = now_ns();
+      if (image == 0) {
+        LOG("FAIL %s", session_line(session));
+        shown = false;
+        continue;
+      }
+      if (!present(display, context, screen[i], image, rows[i], program, vao, i, &swap)) {
         LOG("FAIL present display %d: EGL error 0x%x", g_opt.display[i], eglGetError());
         ok = false;
       }
+      if (counted) app_shown += p1 - p0, app_present += now_ns() - p1;
+    }
+    if (counted) app_present -= swap, app_swap += swap;
+    if (!shown) {
+      ok = false;
+      boundary::request_stop(m);
+      break;
     }
     const uint64_t t = now_ns();
     if (first == 0) {
@@ -349,6 +395,22 @@ void* run(void*) {
       LOG("MEASURE frame work without the display (%zu frames): p50 %.3f ms p95 %.3f ms max %.3f ms",
           nwork, double(work[nwork / 2]) / 1e6, double(work[nwork * 95 / 100]) / 1e6,
           double(work[nwork - 1]) / 1e6);
+      if (g_opt.profile != 0 && nwork > 0) {
+        // Mean per measured frame, ms, over the frames from the first measured one to this one.
+        const double f = 1e6 * double(nwork);
+        const uint64_t* p = profile::ns;
+        LOG("MEASURE stages, profile %d, mean ms per frame over %zu frames: wait %.3f | replay: "
+            "parse %.3f draw %.3f flush %.3f load %.3f gpu-wait %.3f read-colour %.3f "
+            "detile-colour %.3f depth-pass %.3f detile-depth %.3f transfer %.3f | screens %.3f "
+            "present %.3f swap %.3f",
+            g_opt.profile, nwork, double(app_wait) / f, double(p[profile::kParse]) / f,
+            double(p[profile::kDraw]) / f, double(p[profile::kFlush]) / f,
+            double(p[profile::kLoad]) / f, double(p[profile::kGpuWait]) / f,
+            double(p[profile::kReadColour]) / f, double(p[profile::kDetileColour]) / f,
+            double(p[profile::kDepthPass]) / f, double(p[profile::kDetileDepth]) / f,
+            double(p[profile::kTransfer]) / f, double(app_shown) / f, double(app_present) / f,
+            double(app_swap) / f);
+      }
       stopping = true;
       boundary::request_stop(m);  // the frames already in the ring are still read
     }
@@ -379,7 +441,8 @@ void* run(void*) {
 extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_start(
     JNIEnv* env, jclass, jobject top, jobject bottom, jint top_display, jint bottom_display,
     jstring files, jstring libs, jint frames,
-    jint interval, jint warmup_s, jint measure_s, jint wait_ms, jint depthcheck, jstring image,
+    jint interval, jint warmup_s, jint measure_s, jint wait_ms, jint depthcheck, jint profile,
+    jstring image,
     jstring romfs,
     jstring save) {
   g_window[0] = ANativeWindow_fromSurface(env, top);
@@ -400,6 +463,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_start(
   }
   g_opt.frames = frames, g_opt.interval = interval, g_opt.warmup_s = warmup_s;
   g_opt.measure_s = measure_s, g_opt.wait_ms = wait_ms, g_opt.depthcheck = depthcheck;
+  g_opt.profile = profile;
   g_opt.display[0] = top_display, g_opt.display[1] = bottom_display;
   pthread_create(&g_thread, nullptr, run, nullptr);
 }

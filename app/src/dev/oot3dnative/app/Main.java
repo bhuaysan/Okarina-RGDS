@@ -12,6 +12,8 @@
 //   wait     the boundary's wait timeout in ms (default 100, S11's)
 //   depthcheck 1: before the guest starts, check the renderer's depth/stencil read-back on all
 //            2^24 depths on this GPU and log the result (round 079, ledger A167; default 0)
+//   profile  1: log the measured frames' time per stage (round 081, app/jni/app.cpp); 2: the
+//            same with glFinish before each read-back and before the swaps (default 0)
 // and (am start ... --es <name> <value>; round 079), each a plain file or directory name in the
 // app's private files directory, never a path (AGENTS.md section 6; app/push-game.sh puts the
 // files there):
@@ -56,7 +58,7 @@ public final class Main extends Activity {
     private static native void start(Surface top, Surface bottom, int topDisplay,
                                      int bottomDisplay, String files, String libs,
                                      int frames, int interval, int warmup, int measure, int wait,
-                                     int depthcheck,
+                                     int depthcheck, int profile,
                                      String image, String romfs, String save);
 
     private static String text(Intent i, String name, String otherwise) {
@@ -97,7 +99,8 @@ public final class Main extends Activity {
               getApplicationInfo().nativeLibraryDir, i.getIntExtra("frames", 600),
               i.getIntExtra("interval", 1), i.getIntExtra("warmup", 0),
               i.getIntExtra("measure", 0), i.getIntExtra("wait", 100),
-              i.getIntExtra("depthcheck", 0), text(i, "image", ""),
+              i.getIntExtra("depthcheck", 0), i.getIntExtra("profile", 0),
+              text(i, "image", ""),
               text(i, "romfs", ""), text(i, "save", "save"));
     }
 

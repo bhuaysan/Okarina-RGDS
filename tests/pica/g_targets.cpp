@@ -3,18 +3,22 @@
 // and each register it stops at, the load from VRAM's 8x8 tiles, the lazy write-back of what
 // FRAMEBUFFER_FLUSH left (at a reader or writer of VRAM, a bind to other buffers, an INVALIDATE
 // after draws, the end), and what FLUSH and INVALIDATE leave alone. The tile layout is checked
-// against gbatek's own "Swizzled texture, 1 tile" table, not against pica::tiled_index.
+// against gbatek's own "Swizzled texture, 1 tile" table, not against pica::tiled_index. Round 081:
+// pairs of buffers that share no byte held at once, and the DisplayTransfer in GL against
+// pica::display_transfer().
 #include <GLES3/gl32.h>
 
 #include "egl.h"
 #include "pica_test.h"
 #include "targets.h"
+#include "transfer.h"
 
 namespace {
 
 uint8_t vram[pica::kVramBytes];
+uint8_t fcram[targets::kFcramBytes];
 constexpr uint32_t kW = 16, kH = 16, kColour = 0x18001000, kDepth = 0x18003000;
-constexpr uint32_t kBytes = kW * kH * 4, kOther = 0x18005000;
+constexpr uint32_t kBytes = kW * kH * 4, kOther = 0x18005000, kOtherDepth = 0x18007000;
 
 // "3DS Video Texture Swizzling", "Swizzled texture, 1 tile" (3DS GPU - gbatek.html): memory
 // position i of a tile holds the pixel y * 8 + x given here.
@@ -36,14 +40,17 @@ void put(pica::Gpu& g, uint32_t id, uint32_t value, uint32_t mask = 0xF) {
   g.submit(w, 2);
 }
 
-// A 16x16 RGBA8 colour buffer and a D24S8 depth buffer, both written by draws.
-void setup(pica::Gpu& g) {
-  const uint32_t dim = 1u << 24 | (kH - 1) << 12 | kW;
-  const uint32_t regs[][2] = {{0x117, 0x2},         {0x116, 0x3},          {0x11B, 0},
-                              {0x11E, dim},         {0x06E, dim},          {0x11D, kColour >> 3},
-                              {0x11C, kDepth >> 3}, {0x112, 0xF}, {0x113, 0xF}, {0x114, 3}, {0x115, 3}};
+// A w x h RGBA8 colour buffer and a D24S8 depth buffer, both written by draws.
+void setup_at(pica::Gpu& g, uint32_t w, uint32_t h, uint32_t colour, uint32_t depth) {
+  const uint32_t dim = 1u << 24 | (h - 1) << 12 | w;
+  const uint32_t regs[][2] = {{0x117, 0x2},        {0x116, 0x3},          {0x11B, 0},
+                              {0x11E, dim},        {0x06E, dim},          {0x11D, colour >> 3},
+                              {0x11C, depth >> 3}, {0x112, 0xF}, {0x113, 0xF}, {0x114, 3}, {0x115, 3}};
   for (const auto& r : regs) put(g, r[0], r[1]);
 }
+
+// The 16x16 pair most checks use.
+void setup(pica::Gpu& g) { setup_at(g, kW, kH, kColour, kDepth); }
 
 uint32_t word(const uint8_t* p) {
   uint32_t v;
@@ -202,7 +209,8 @@ int main() {
   CHECK(!t.sync(kDepth + 8, 4, true));
   put(g, 0x111, 1);
 
-  // Draws that move to other buffers: what a flush left of the old ones is written back first.
+  // Draws that move to other buffers that share bytes with the old ones (here the depth
+  // buffer): what a flush left of the old ones is written back first.
   CHECK(t.bind(g) == pica::kNumRegs);
   paint(0x01, 0x02, 0x03, 0x04);
   put(g, 0x111, 1);
@@ -311,6 +319,158 @@ int main() {
                                "values came back changed, the first depth 0xFFFFFE stencil 0x01 "
                                "as 0xFFFFFF 0x01") == 0);
     }
+  }
+
+  // Round 081: pairs of buffers that share no byte stay held when the draws move between them
+  // (the game's two screens): the old pair is neither written back at the move nor loaded again
+  // when the draws come back; VRAM gets its bytes when something reads them there, or at the end.
+  {
+    pica::Gpu h;
+    targets::Targets u(vram);
+    h.set_renderer(&u);
+    setup(h);
+    fill();
+    memset(vram + (kOther - pica::kVramPhysical), 0, kBytes);
+    CHECK(u.bind(h) == pica::kNumRegs);
+    paint(0x11, 0x22, 0x33, 0x44);
+    put(h, 0x111, 1);
+    put(h, 0x11D, kOther >> 3);
+    put(h, 0x11C, kOtherDepth >> 3);
+    CHECK(u.bind(h) == pica::kNumRegs);
+    CHECK(word(at(kColour, 0, 0)) == 0x00FF5A80u);  // not written back at the move
+    paint(0x55, 0x66, 0x77, 0x88);
+    put(h, 0x111, 1);
+    put(h, 0x11D, kColour >> 3);
+    put(h, 0x11C, kDepth >> 3);
+    const uint32_t beef = 0xDEADBEEF;
+    memcpy(at(kColour, 1, 0), &beef, 4);  // not a sync()ed write: a load would bring it into GL
+    CHECK(u.bind(h) == pica::kNumRegs);
+    static uint32_t got[kW * kH];
+    glReadPixels(0, 0, kW, kH, GL_RGBA, GL_UNSIGNED_BYTE, got);
+    for (uint32_t n = 0; n < kW * kH; ++n) CHECK(got[n] == 0x44332211u);  // not loaded again
+    CHECK(word(at(kColour, 0, 0)) == 0x00FF5A80u && word(at(kOther, 0, 0)) == 0u);
+    CHECK(u.sync(kOther, 4, false));  // a reader of the other pair: it is written back, alone
+    CHECK(word(at(kOther, 0, 0)) == 0x55667788u && word(at(kColour, 0, 0)) == 0x00FF5A80u);
+    CHECK(u.finish());
+    CHECK(word(at(kColour, 0, 0)) == 0x11223344u && word(at(kColour, 1, 0)) == 0x11223344u);
+  }
+
+  // Round 081: a DisplayTransfer from a held colour buffer whose flushed copy VRAM does not hold
+  // yet runs in GL. Its output stays in GL until something reads it (or writes part of it) or the
+  // end, and is then pica::display_transfer()'s, byte for byte, for the three kinds the game uses
+  // (plain, crop, 2x1 downscale), on pseudo-random pixels, into the linear heap and into VRAM.
+  {
+    const pica::Transfer kinds[3] = {{128, 16, 128, 16, 0x1000},
+                                     {128, 16, 64, 16, 0x1004},
+                                     {128, 16, 128, 16, 0x01001000}};
+    const uint32_t big = 0x18010000, big_depth = 0x18014000, dst[2] = {0x20100000, 0x18020000};
+    uint32_t seed = 12345;
+    for (int kind = 0; kind < 3; ++kind)
+      for (int where = 0; where < 2; ++where) {
+        const pica::Transfer& tr = kinds[kind];
+        uint32_t in_bytes = 0, out_bytes = 0;
+        CHECK(pica::transfer_sizes(tr, &in_bytes, &out_bytes));
+        pica::Gpu h;
+        targets::Targets u(vram, fcram);
+        h.set_renderer(&u);
+        setup_at(h, 128, 16, big, big_depth);
+        uint8_t* in = vram + (big - pica::kVramPhysical);
+        for (uint32_t i = 0; i < in_bytes; ++i) in[i] = uint8_t((seed = seed * 1103515245u + 12345u) >> 16);
+        static uint8_t ref[128 * 16 * 3];
+        pica::display_transfer(tr, in, ref);
+        uint8_t* out = where == 0 ? fcram + (dst[0] - targets::kFcramPhysical)
+                                  : vram + (dst[1] - pica::kVramPhysical);
+        memset(out, 0xA5, out_bytes);
+        bool done = false;
+        CHECK(u.transfer(tr, big, in_bytes, dst[where], out_bytes, &done) && !done);  // not flushed
+        CHECK(u.bind(h) == pica::kNumRegs);
+        CHECK(u.transfer(tr, big, in_bytes, dst[where], out_bytes, &done) && !done);  // nor yet
+        put(h, 0x111, 1);
+        CHECK(u.transfer(tr, big, in_bytes, dst[where], out_bytes, &done) && done);
+        CHECK(out[0] == 0xA5 && out[out_bytes - 1] == 0xA5);  // held in GL
+        CHECK(u.sync(dst[where] + out_bytes - 1, 1, false));
+        for (uint32_t i = 0; i < out_bytes; ++i)
+          if (out[i] != ref[i]) {
+            printf("transfer kind %d byte %u: 0x%02X, the CPU's 0x%02X\n", kind, i, out[i], ref[i]);
+            CHECK(out[i] == ref[i]);
+          }
+      }
+  }
+
+  // The output's life (round 081): a writer of part of it gets it in memory first, a writer of
+  // all of it drops it; no transfer runs in GL from a colour buffer VRAM already holds, or into a
+  // held buffer; screen_texture() gives the output's own texture, or loads memory.
+  {
+    const pica::Transfer tr = {240, 16, 240, 16, 0x1000};
+    const uint32_t src = 0x18010000, src_depth = 0x18014000, dst = 0x20200000;
+    uint32_t in_bytes = 0, out_bytes = 0;
+    CHECK(pica::transfer_sizes(tr, &in_bytes, &out_bytes));
+    pica::Gpu h;
+    targets::Targets u(vram, fcram);
+    h.set_renderer(&u);
+    setup_at(h, 240, 16, src, src_depth);
+    uint8_t* in = vram + (src - pica::kVramPhysical);
+    for (uint32_t i = 0; i < in_bytes; ++i) in[i] = uint8_t(i * 7 + (i >> 8));
+    static uint8_t ref[240 * 16 * 3];
+    pica::display_transfer(tr, in, ref);
+    uint8_t* out = fcram + (dst - targets::kFcramPhysical);
+    memset(out, 0xA5, out_bytes);
+    CHECK(u.bind(h) == pica::kNumRegs);
+    put(h, 0x111, 1);
+    bool done = false;
+    CHECK(u.transfer(tr, src, in_bytes, dst, out_bytes, &done) && done);
+    // The screen is the output's texture: texel (p, r) holds pixel p of row r as R, G, B.
+    const GLuint texture = u.screen_texture(dst, 16, 0);
+    CHECK(texture != 0 && out[0] == 0xA5);
+    GLuint fbo = 0;
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    static uint8_t texels[240 * 16 * 4];
+    glReadPixels(0, 0, 240, 16, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+    for (uint32_t n = 0; n < 240 * 16; ++n)
+      CHECK(texels[4 * n] == ref[3 * n + 2] && texels[4 * n + 1] == ref[3 * n + 1] &&
+            texels[4 * n + 2] == ref[3 * n]);
+    // A writer of 4 bytes in it: the rest is the output's.
+    CHECK(u.sync(dst + 8, 4, true));
+    memset(out + 8, 0x5A, 4);
+    CHECK(u.finish());
+    for (uint32_t i = 0; i < out_bytes; ++i) CHECK(out[i] == (i >= 8 && i < 12 ? 0x5A : ref[i]));
+    // Not owed any more: the screen comes from memory, in its own texture, the same texels.
+    const GLuint loaded = u.screen_texture(dst, 16, 1);
+    CHECK(loaded != 0 && loaded != texture);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, loaded, 0);
+    glReadPixels(0, 0, 240, 16, GL_RGBA, GL_UNSIGNED_BYTE, texels);
+    for (uint32_t n = 0; n < 240 * 16; ++n)
+      CHECK(texels[4 * n] == out[3 * n + 2] && texels[4 * n + 3] == 255);
+    // A writer of all of it: the output is dropped, the end writes nothing there.
+    CHECK(u.bind(h) == pica::kNumRegs);
+    put(h, 0x111, 1);
+    CHECK(u.transfer(tr, src, in_bytes, dst, out_bytes, &done) && done);
+    CHECK(u.sync(dst, out_bytes, true));
+    memset(out, 0x3C, out_bytes);
+    CHECK(u.finish());
+    CHECK(out[0] == 0x3C && out[out_bytes - 1] == 0x3C);
+    // The colour buffer written back (finish): VRAM holds it, the transfer is the caller's.
+    CHECK(u.bind(h) == pica::kNumRegs);
+    CHECK(u.transfer(tr, src, in_bytes, dst, out_bytes, &done) && !done);
+    // Into a held buffer (its own depth buffer): the caller's.
+    put(h, 0x111, 1);
+    CHECK(u.transfer(tr, src, in_bytes, src_depth, out_bytes, &done) && !done);
+    // An output held in GL in VRAM, where draws then bind buffers: it reaches VRAM before the
+    // load reads it.
+    const uint32_t there = 0x18040000;
+    uint8_t* v = vram + (there - pica::kVramPhysical);
+    memset(v, 0xA5, out_bytes);
+    CHECK(u.transfer(tr, src, in_bytes, there, out_bytes, &done) && done);
+    CHECK(v[0] == 0xA5);
+    setup_at(h, 240, 16, there, 0x18050000);
+    CHECK(u.bind(h) == pica::kNumRegs);
+    CHECK(memcmp(v, ref, out_bytes) == 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDeleteFramebuffers(1, &fbo);
+    CHECK(glGetError() == GL_NO_ERROR);
   }
 
   // A value other than 1, or a mask other than 0xF, stops (A88, A123).
