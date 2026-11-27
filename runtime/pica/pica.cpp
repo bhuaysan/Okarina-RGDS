@@ -70,6 +70,21 @@ bool vsh_inputbuffer_config(Gpu&, uint32_t, uint32_t param, uint32_t mask) {
   return (!(mask & 2) || (param & 0xFF00) == 0) && (!(mask & 8) || (param >> 24) == 0xA0);
 }
 
+// GPUREG_FLAT_SHADING (0x058): bit 0 "Flat shading (0 = disabled, 1 = enabled)"; "when flat shading
+// is enabled, the vertex color (including alpha) of the last vertex of each triangle is used for
+// the whole triangle"; "bit 8 has no known effect" (GPU_Internal Registers - 3dbrew.html). The
+// draws interpolate every output, so a write that leaves bit 0 set stops by name (round 090; D16).
+// The register as stored is read, so a masked write that keeps an earlier bit stops too.
+bool flat_shading(Gpu& gpu, uint32_t id, uint32_t, uint32_t) { return (gpu.reg(id) & 1) == 0; }
+
+// GPUREG_RASTER_PIXEL_MASK (0x060): bits 8-9 "Raster pixel mask mode ... 0 All pixels", the other
+// values restrict rasterization to some pixels of each 2x2 block; bit 0 "Unknown" (same page). The
+// draws rasterize every pixel, so a write that leaves a mode other than 0 stops by name (round 090;
+// D16). Bit 0 alone does not: nothing says what it does.
+bool raster_pixel_mask(Gpu& gpu, uint32_t id, uint32_t, uint32_t) {
+  return (gpu.reg(id) >> 8 & 3) == 0;
+}
+
 // The registers whose write starts an action, with the saved page that says so:
 //   0x010        GPUREG_FINALIZE (above);
 //   0x011-0x01F  GPUREG_IRQ_REQ, whose bytes trigger the P3D interrupt; 0x010 is the first
@@ -117,6 +132,8 @@ constexpr Table make_table() {
   for (const Range& r : kTriggers)
     for (uint32_t id = r.first; id <= r.last; ++id) t.h[id] = trigger;
   t.h[kFinalize] = finalize;
+  t.h[0x058] = flat_shading;
+  t.h[0x060] = raster_pixel_mask;
   t.h[0x125] = gas_accmax_feedback;
   t.h[0x110] = t.h[0x111] = framebuffer_cache;
   t.h[0x22F] = draw_elements;

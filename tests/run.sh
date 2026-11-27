@@ -594,6 +594,34 @@ if [ "$nrep" -eq 13 ]; then
 else
   echo "FAIL: pica-replay replay:$brep"; fail=1
 fi
+# Round 090 (ROADMAP item 69, review 179 m13): a GL failure in a draw's bind() is a whole FAIL
+# line naming the call and GL's error (exit 2), not "STOP FRAMEBUFFER_FLUSH (0x111)". The failure
+# comes from tests/pica/glfail-shim.c, an LD_PRELOAD that leaves GL_INVALID_ENUM pending after
+# the first glBindFramebuffer, so the code under test has no hook. And a line longer than the old
+# 200 bytes is not cut: a capture directory whose path is 600 bytes long.
+SHIMDIR=$(mktemp -d /tmp/glfail.XXXXXX)  # LD_PRELOAD cannot take a path with a space
+if cc -shared -fPIC -o "$SHIMDIR/glfail-shim.so" tests/pica/glfail-shim.c -ldl; then
+  rm -rf "$FIX/rec-glfail"
+  python3 tests/pica/make-capture.py "$FIX/rec-glfail" triangle >/dev/null
+  set +e
+  GLFAIL_NTH=1 LD_PRELOAD="$SHIMDIR/glfail-shim.so" "$PR" replay "$FIX/rec-glfail" >"$FIX/rec-glfail.got" 2>&1; grc=$?
+  set -e
+  longdir="$SHIMDIR"; seg=$(printf 'd%.0s' $(seq 1 100))
+  for i in 1 2 3 4 5 6; do longdir="$longdir/$seg"; done
+  set +e
+  "$PR" replay "$longdir" >"$FIX/rec-long.got" 2>&1; lrc=$?
+  set -e
+  if [ "$grc" -eq 2 ] && [ "$(tail -n 1 "$FIX/rec-glfail.got")" = "pica-replay: FAIL GL: bind 0x0500 frame 2: loading or binding the buffers failed in GL" ] &&
+     [ "$lrc" -eq 2 ] && [ "$(tail -n 1 "$FIX/rec-long.got")" = "pica-replay: FAIL $longdir: cannot open capture.bin and index.bin" ]; then
+    echo "ok:   pica-replay prints a GL failure in bind() as a whole FAIL GL line, and a 600-byte line uncut"
+  else
+    echo "FAIL: pica-replay GL failure line (exit $grc) or long line (exit $lrc):"
+    tail -n 2 "$FIX/rec-glfail.got" "$FIX/rec-long.got" | sed 's/^/      /'; fail=1
+  fi
+else
+  echo "FAIL: cannot build tests/pica/glfail-shim.c"; fail=1
+fi
+rm -rf "$SHIMDIR"
 # The screens (card 067-b): the game's three kinds of DisplayTransfer from tiled buffers we
 # filled, and the two screens' images at the end of frame 1 equal, at tolerance 0, the ones
 # tests/pica/make-capture.py computes on its own (D14: a synthetic golden, written at test time).
