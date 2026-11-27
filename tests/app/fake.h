@@ -1,0 +1,55 @@
+// The host test seam of the app's native code (round 105): app/jni/*.cpp compile unchanged
+// against the stand-in headers in tests/app/fake/ (AAudio, liblog; for app.cpp also EGL, JNI and
+// the native window) and the stubs in tests/app/fake_*.cpp, which the tests steer and inspect
+// through this header. What the fakes do not model is listed in docs/reviews/197.
+#pragma once
+
+#include <aaudio/AAudio.h>
+#include <stdint.h>
+
+namespace fake {
+
+// --- liblog (fake_audio.cpp) ---------------------------------------------------------------
+// Every line logged so far, in order; a line stays valid for the run of the test.
+int log_count();
+const char* log_line(int i);
+// The first line from `from` on that starts with `prefix` (its index in *at when given), waiting
+// up to `ms` milliseconds for it; nullptr when none came.
+const char* log_wait(const char* prefix, int ms, int from = 0, int* at = nullptr);
+// How many lines start with `prefix`.
+int log_lines(const char* prefix);
+
+// --- AAudio (fake_audio.cpp) ---------------------------------------------------------------
+// Streams opened and not yet closed; of those, started and not stopped.
+int streams_open();
+int streams_running();
+int streams_opened();  // in total
+// The stream opened last (nullptr before the first).
+AAudioStream* stream_last();
+// The n-th stream opened (0-based), nullptr when there is none.
+AAudioStream* stream_at(int n);
+bool stream_closed(AAudioStream* s);
+// The next `n` openStream calls fail.
+void fail_opens(int n);
+// Calls the stream's error callback on this thread (as AAudio does on a thread of its own after a
+// disconnect). Refused (false) once the stream is closed: AAudio calls nothing after close.
+bool fire_error(AAudioStream* s);
+// Called inside AAudioStream_requestStart, after the stream counts as started.
+void on_start(void (*hook)(AAudioStream* s));
+// Calls the stream's data callback for `frames` output frames into `out` (2 x frames s16).
+// Refused (false) unless the stream is open and started.
+bool pull(AAudioStream* s, int16_t* out, int32_t frames);
+// Callbacks the fake was asked to make on a closed stream (always refused; a test fails on any).
+int calls_after_close();
+
+// --- EGL, the native window, the replay library (fake_platform.cpp; app.cpp only) ------------
+// Each counted from its creation to its release.
+int windows_live();
+int egl_surfaces_live();
+int egl_contexts_live();
+int sessions_live();
+int frames_replayed();  // session_frame() calls
+// session_open() returns nullptr from now on (the app's "out of memory").
+void session_fails(bool fails);
+
+}  // namespace fake

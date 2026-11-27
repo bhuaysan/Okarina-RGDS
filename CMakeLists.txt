@@ -114,3 +114,28 @@ target_compile_options(app_t_resample PRIVATE -Wall -Wextra -Werror -fno-excepti
 target_link_libraries(app_t_resample PRIVATE m)
 set_target_properties(app_t_resample PROPERTIES OUTPUT_NAME t_resample
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
+# The app's audio sink (app/jni/audio.cpp, round 105): the file the app runs, compiled against the
+# AAudio and liblog stand-ins in tests/app/fake/ (tests/app/fake.h), as build/app/t_audio_sink.
+add_executable(app_t_audio_sink tests/app/t_audio_sink.cpp tests/app/fake_audio.cpp app/jni/audio.cpp)
+target_include_directories(app_t_audio_sink PRIVATE tests/app/fake tests/app app/jni)
+target_compile_options(app_t_audio_sink PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+target_link_libraries(app_t_audio_sink PRIVATE pthread)
+set_target_properties(app_t_audio_sink PROPERTIES OUTPUT_NAME t_audio_sink
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
+# The app's run (app/jni/app.cpp with audio.cpp and input.cpp, round 105): compiled against the
+# stand-ins in tests/app/fake/ (EGL, JNI, the native window, AAudio, liblog; GLES is the host's
+# header with stub definitions), as build/app/t_app; the guest it starts is build/app/fake_guest.
+add_executable(app_fake_guest tests/app/fake_guest.cpp)
+target_compile_options(app_fake_guest PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(app_fake_guest PROPERTIES OUTPUT_NAME fake_guest
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+add_executable(app_t_app tests/app/t_app.cpp tests/app/fake_audio.cpp tests/app/fake_platform.cpp
+               app/jni/app.cpp app/jni/audio.cpp app/jni/input.cpp)
+target_include_directories(app_t_app PRIVATE tests/app/fake tests/app app/jni runtime/pica
+                           runtime/pica/replay)
+target_compile_options(app_t_app PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+target_link_libraries(app_t_app PRIVATE pthread)
+set_target_properties(app_t_app PROPERTIES OUTPUT_NAME t_app
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")

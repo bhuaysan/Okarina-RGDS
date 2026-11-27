@@ -50,6 +50,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <atomic>
+
 #include "../../runtime/shared/boundary.h"
 #include "audio.h"
 #include "input.h"
@@ -68,15 +70,28 @@ struct Options {
   char libs[1024];
   int frames, interval, warmup_s, measure_s, wait_ms, depthcheck, profile;
   int audio, audio_hw;  // round 104: 1 plays the audio ring; its high-water mark in frames
+  int quiet_ms;  // round 105: a guest that publishes no frame for this long is ended (0: never)
   int display[2];  // the Android display id each screen is on (top, bottom), for the log
   char image[256], romfs[256], save[256];  // names in `files` (Main.java); image "" = synthetic
   char input[256];  // round 094: the guest's --input-script, a name in `files`; "" = none
+  char fault[32];   // round 105: a start-up failure to force (run()), "" = none
 };
 
 ANativeWindow* g_window[2];
 Options g_opt;
 pthread_t g_thread;
-volatile bool g_quit = false;
+// Round 105: one run per start(), and stop() (Main.java's onDestroy) ends it and releases what
+// it left: the render thread runs the run and ends with it (g_running false); the EGL surfaces
+// and the context stay with the last frame on both screens, and the boundary file stays mapped
+// (the UI thread may still write input into it), until stop() - on the UI thread, after the
+// join - destroys and unmaps them. So a second start() in the same process (am start after the
+// run, Main.java's onNewIntent) begins with nothing of the first.
+std::atomic<bool> g_quit{false}, g_running{false};
+bool g_thread_live = false;  // the UI thread's: g_thread is to be joined
+EGLDisplay g_display = EGL_NO_DISPLAY;
+EGLContext g_context = EGL_NO_CONTEXT;
+EGLSurface g_surface[2] = {EGL_NO_SURFACE, EGL_NO_SURFACE};
+boundary::Map g_boundary;
 
 uint64_t now_ns() {
   struct timespec t;
@@ -282,77 +297,37 @@ struct GpuTimer {
   }
 };
 
-void* run(void*) {
-  GpuTimer gpu_timer;
-  // --- EGL: one context, a window surface per display --------------------------------------
-  EGLDisplay display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-  eglInitialize(display, nullptr, nullptr);
-  const EGLint config_attribs[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_SURFACE_TYPE,
-                                   EGL_WINDOW_BIT,      EGL_RED_SIZE,        8,
-                                   EGL_GREEN_SIZE,      8,                   EGL_BLUE_SIZE,
-                                   8,                   EGL_NONE};
-  EGLConfig config;
-  EGLint count = 0;
-  eglChooseConfig(display, config_attribs, &config, 1, &count);
-  const EGLint context_attribs[] = {EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 2,
-                                    EGL_NONE};
-  EGLContext context = eglCreateContext(display, config, EGL_NO_CONTEXT, context_attribs);
-  Screen screen[2];
-  for (int i = 0; i < 2; ++i)
-    screen[i].surface = eglCreateWindowSurface(display, config, g_window[i], nullptr);
-  if (count != 1 || context == EGL_NO_CONTEXT || screen[0].surface == EGL_NO_SURFACE ||
-      screen[1].surface == EGL_NO_SURFACE ||
-      !eglMakeCurrent(display, screen[0].surface, screen[0].surface, context)) {
-    LOG("FAIL EGL: configs %d, error 0x%x", count, eglGetError());
-    return nullptr;
-  }
-  LOG("GL_RENDERER %s GL_VERSION %s", glGetString(GL_RENDERER), glGetString(GL_VERSION));
-  {
-    // Whether GPU timer queries exist here (round 081: the stage breakdown uses glFinish).
-    const char* ext = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
-    const bool timer = ext != nullptr && strstr(ext, "GL_EXT_disjoint_timer_query") != nullptr;
-    LOG("GL_EXT_disjoint_timer_query %s", timer ? "yes" : "no");
-    gpu_timer.open(g_opt.profile != 0, timer);
-  }
-  profile::on = g_opt.profile != 0;
-  profile::finish = g_opt.profile == 2;
-  if (g_opt.depthcheck != 0) {
-    // The read-back of runtime/pica's depth/stencil buffers on this GPU (targets.h): all 2^24
-    // depths, 16 textures of 1024x1024; logs the conversion chosen and every part that differs.
-    targets::Targets probe(nullptr);
-    uint32_t parts_exact = 0;
-    const uint64_t t0 = now_ns();
-    for (uint32_t part = 0; part < 16; ++part) {
-      if (probe.depth_check(part << 20, 1u << 20, 1)) ++parts_exact;
-      else LOG("DEPTHCHECK part %u: %s", part, probe.gl_failure());
-    }
-    LOG("DEPTHCHECK conversion %d: %u of 16 parts exact (%.0f ms)", probe.depth_conversion(),
-        parts_exact, double(now_ns() - t0) / 1e6);
-  }
-  const GLuint program = glCreateProgram();
-  glAttachShader(program, compile(GL_VERTEX_SHADER, kVertex));
-  glAttachShader(program, compile(GL_FRAGMENT_SHADER, kFragment));
-  glLinkProgram(program);
-  glUseProgram(program);
-  glUniform1i(glGetUniformLocation(program, "image"), 0);
-  GLuint vao;
-  glGenVertexArrays(1, &vao);
+// One run, from the boundary to the END line (round 105): play() takes what the run needs and
+// fills this in as far as it gets; finish() ends all of it. run() calls the two in a row, so every
+// way out of play() - a start-up failure or the end of the frames - goes through finish(): the
+// sink is stopped (review 196: two early returns after audio::start() left the stream running
+// with its g_map on this thread's stack, and a failed boundary::create() left it open) and the
+// guest is ended and waited for.
+struct Run {
+  boundary::Map m;
+  bool sink = false;   // audio::open() succeeded: finish() stops (closes) the stream
+  bool sound = false;  // the stream plays the ring (started, audio_consumer set)
+  Session* session = nullptr;
+  pid_t child = -1;    // the guest, once posix_spawn() has started it
+  bool exited = false; // waited for (code is its end)
+  int code = -1;
+  uint32_t k = 0;      // frames read
+  bool ok = true;
+  // Round 105: the app's waits for a frame (from the moment it asks for the next frame until it
+  // has it; its own work on a frame does not count), the first one and the longest after it.
+  uint64_t first_wait_ns = 0, longest_wait_ns = 0;
+  char ended[160] = "";  // why the run ended, for the END line
+};
 
-  // --- the boundary and the guest ----------------------------------------------------------
+void end(Run& r, const char* why) {
+  r.ok = false;
+  snprintf(r.ended, sizeof r.ended, "%s", why);
+}
+
+void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint program,
+          GLuint vao, GpuTimer& gpu_timer) {
   char path[1200], guest[1200], image[1300], frames[32], save[1300], log[1200], romfs[1300];
   char input[1300];
-  // The names the extras give (Main.java): files of the app's private storage only. The romfs
-  // name is what comes before its first ':'; the guest checks <offset>:<size> itself. The input
-  // script (round 094) is optional like the image; the guest checks its lines itself.
-  const char* colon = strchr(g_opt.romfs, ':');
-  if ((g_opt.image[0] != '\0' && !plain_name(g_opt.image, strlen(g_opt.image))) ||
-      (g_opt.romfs[0] != '\0' && (colon == nullptr || !plain_name(g_opt.romfs, size_t(colon - g_opt.romfs)))) ||
-      !plain_name(g_opt.save, strlen(g_opt.save)) ||
-      (g_opt.input[0] != '\0' && !plain_name(g_opt.input, strlen(g_opt.input)))) {
-    LOG("FAIL image \"%s\", romfs \"%s\", save \"%s\", input \"%s\": each must name a file in %s",
-        g_opt.image, g_opt.romfs, g_opt.save, g_opt.input, g_opt.files);
-    return nullptr;
-  }
   snprintf(path, sizeof path, "%s/boundary.bin", g_opt.files);
   snprintf(guest, sizeof guest, "%s/libguest.so", g_opt.libs);
   if (g_opt.image[0] == '\0') snprintf(image, sizeof image, "%s/libf_boundary_draw.so", g_opt.libs);
@@ -366,16 +341,19 @@ void* run(void*) {
   if (g_opt.audio_hw < 1 || g_opt.audio_hw > int(boundary::kAudioRingFrames)) {
     LOG("FAIL audiohw %d: the high-water mark is 1-%u audio frames", g_opt.audio_hw,
         boundary::kAudioRingFrames);
-    return nullptr;
+    return end(r, "start-up: the audiohw extra is out of range");
   }
   // Round 104: the stream first, so that the boundary says the app reads the ring only when a
   // stream exists to read it (audio_consumer; without it the guest neither writes nor waits).
-  bool sound = g_opt.audio != 0 && audio::open();
-  boundary::Map m;
+  r.sink = g_opt.audio != 0 && audio::open();
+  bool& sound = r.sound;
+  sound = r.sink;
+  boundary::Map& m = r.m;
   const char* why;
   if (!boundary::create(path, uint32_t(g_opt.wait_ms), &m, &why, sound, uint32_t(g_opt.audio_hw))) {
     LOG("FAIL boundary: %s", why);
-    return nullptr;
+    m.control = nullptr;  // create() may fail after the mapping: the run has no control page
+    return end(r, "start-up: the boundary file could not be made");
   }
   if (sound && !audio::start(&m)) {
     m.control->audio_consumer = 0;  // before the guest starts: it never waits on a silent stream
@@ -383,10 +361,12 @@ void* run(void*) {
   }
   LOG("audio %s, high-water %d frames", sound ? "on" : "off", g_opt.audio_hw);
   input_attach(m.control);  // round 082: the UI thread's input goes into the block from now on
-  Session* session = session_open();
+  Session*& session = r.session;
+  if (strcmp(g_opt.fault, "session") == 0) LOG("FAULT session: session_open() is not called");
+  else session = session_open();
   if (session == nullptr) {
     LOG("FAIL out of memory");
-    return nullptr;
+    return end(r, "start-up: no replay session");
   }
   posix_spawn_file_actions_t actions;
   posix_spawn_file_actions_init(&actions);
@@ -411,12 +391,21 @@ void* run(void*) {
     argv[argc++] = const_cast<char*>("--input-script");
     argv[argc++] = input;
   }
-  pid_t child = -1;
-  const int sp = posix_spawn(&child, guest, &actions, nullptr, argv, environ);
+  pid_t& child = r.child;
+  int sp = EAGAIN;
+  if (strcmp(g_opt.fault, "spawn") == 0)
+    LOG("FAULT spawn: posix_spawn() is not called, it fails as EAGAIN");
+  else
+    sp = posix_spawn(&child, guest, &actions, nullptr, argv, environ);
+  posix_spawn_file_actions_destroy(&actions);
   LOG("guest started: %s pid %d (spawn %d), image %s, romfs %s, save %s, frames %s, wait %d ms, "
       "swap interval %d, input %s", guest, int(child), sp, image, g_opt.romfs[0] ? romfs : "none",
       save, frames, g_opt.wait_ms, g_opt.interval, g_opt.input[0] ? input : "none");
-  if (sp != 0) return nullptr;
+  if (sp != 0) {
+    child = -1;
+    LOG("FAIL the guest could not be started: posix_spawn %d (%s)", sp, strerror(sp));
+    return end(r, "start-up: the guest could not be started");
+  }
 
   // --- the frames --------------------------------------------------------------------------
   boundary::Control& c = *m.control;
@@ -432,9 +421,16 @@ void* run(void*) {
   uint64_t app_wait = 0, app_shown = 0, app_present = 0, app_swap = 0;
   bool counting = false;
   uint64_t first = 0, measure_from = 0, measure_to = 0;
-  bool stopping = false, ok = true, exited = false;
-  int code = -1;
-  uint32_t k = 0, measured_from_k = 0;  // frames read; the one shown first in the measure window
+  bool stopping = false;
+  bool &ok = r.ok, &exited = r.exited;
+  int& code = r.code;
+  uint32_t& k = r.k;
+  uint32_t measured_from_k = 0;  // frames read; the one shown first in the measure window
+  // Round 105 (reviews 122, 178): a guest that stops publishing frames reads neither app_request
+  // nor the app's lock, so it would live on until --frames. The app measures how long it has
+  // waited for the next frame; past quiet_ms the run ends and finish() ends the guest (asked,
+  // then killed). 0 while no wait is going on.
+  uint64_t waiting_since = 0;
   // Round 104: an AUDIO line every 10 s from the guest's start, with the rate over those 10 s.
   const uint64_t audio_from = now_ns();
   uint64_t audio_next = audio_from + 10000000000ull;
@@ -456,27 +452,40 @@ void* run(void*) {
     uint32_t size;
     bool bad;
     const uint64_t wait0 = now_ns();
-    const boundary::Next r = boundary::next(m, k, &record, &size, &bad, &why);
-    if (r == boundary::Next::kTimeout) {
+    if (waiting_since == 0) waiting_since = wait0;
+    const boundary::Next got = boundary::next(m, k, &record, &size, &bad, &why);
+    if (got == boundary::Next::kTimeout) {
       int status;
       if (waitpid(child, &status, WNOHANG) == child) {
         exited = true;
         code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
         LOG("FAIL the guest ended without a word, exit %d", code);
-        ok = false;
+        end(r, "the guest exited without a word");
+        break;
+      }
+      const uint64_t quiet = now_ns() - waiting_since;
+      if (g_opt.quiet_ms > 0 && quiet >= uint64_t(g_opt.quiet_ms) * 1000000ull) {
+        LOG("FAIL the guest has published no frame for %llu ms (after frame %u; quiet %d ms): "
+            "it is ended", (unsigned long long)(quiet / 1000000ull), k, g_opt.quiet_ms);
+        end(r, "the guest went quiet");
         break;
       }
       continue;
     }
-    if (r == boundary::Next::kStopped) {
+    if (got == boundary::Next::kStopped) {
       if (bad) {
         LOG("FAIL frame %u: %s", k, why);
         boundary::request_stop(m);  // the guest must not wait for ever on a ring nobody reads
+        end(r, "a frame broke the frame queue's protocol");
+      } else if (r.ended[0] == '\0') {
+        snprintf(r.ended, sizeof r.ended, "the guest ended");
       }
-      ok = ok && !bad;
       break;
     }
     const uint64_t w0 = now_ns();
+    if (k == 0) r.first_wait_ns = w0 - waiting_since;
+    else if (w0 - waiting_since > r.longest_wait_ns) r.longest_wait_ns = w0 - waiting_since;
+    waiting_since = 0;
     if (!stopping && measure_from != 0 && w0 >= measure_from && !counting) {
       counting = true;  // the first measured frame: the stages count from here
       profile::reset();
@@ -494,7 +503,7 @@ void* run(void*) {
       work[nwork++] = now_ns() - w0;
     if (rc != 0) {
       LOG("%s%s", rc == 2 ? "FAIL " : "", session_line(session));
-      ok = false;
+      end(r, "a frame did not replay");
       boundary::request_stop(m);
       break;
     }
@@ -521,7 +530,7 @@ void* run(void*) {
     }
     if (counted) app_present -= swap, app_swap += swap;
     if (!shown) {
-      ok = false;
+      end(r, "a screen could not be shown");
       boundary::request_stop(m);
       break;
     }
@@ -578,15 +587,56 @@ void* run(void*) {
             gpu_timer.frames, gpu_timer.disjoint, gpu_timer.skipped);
       }
       stopping = true;
+      snprintf(r.ended, sizeof r.ended, "the measurement ended: the app asked the guest to stop");
       boundary::request_stop(m);  // the frames already in the ring are still read
     }
   }
-  if (!exited) {
+  if (g_quit) end(r, "the activity ended");
+  free(times);
+  free(work);
+}
+
+// Ends whatever play() got as far as, then logs the END line with why the run ended.
+// Round 105: how long finish() waits for a guest to end by itself - after its own stop, or after
+// the app asked it to stop - before it kills it. A guest that is asked ends at its next publish
+// or audio wait, within a frame or two; one that has stopped only has its exit left.
+constexpr uint64_t kGuestGraceMs = 1000;
+
+void finish(Run& r) {
+  bool& ok = r.ok;
+  if (r.child > 0 && !r.exited) {
     int status = 0;
-    while (waitpid(child, &status, 0) < 0) {
+    if (r.m.control != nullptr && boundary::load(r.m.control->run_state) != boundary::kStopped)
+      boundary::request_stop(r.m);  // the guest sees it at its next publish or audio wait
+    // Waited for without blocking, then killed: the guest is our child, so its pid stays ours
+    // (a zombie) until waitpid() takes it, and the kill cannot reach another process.
+    const uint64_t t0 = now_ns();
+    pid_t w = 0;
+    while ((w = waitpid(r.child, &status, WNOHANG)) == 0 &&
+           now_ns() - t0 < kGuestGraceMs * 1000000ull) {
+      struct timespec t = {0, 5000000};
+      nanosleep(&t, nullptr);
     }
-    code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+    if (w == 0) {
+      kill(r.child, SIGKILL);
+      LOG("FAIL the guest did not end within %llu ms of the stop: killed",
+          (unsigned long long)kGuestGraceMs);
+      ok = false;
+      while ((w = waitpid(r.child, &status, 0)) < 0 && errno == EINTR) {
+      }
+    }
+    r.exited = true;
+    r.code = w == r.child ? (WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status)) : -1;
   }
+  if (r.sink) audio::stop();  // no callback runs after this, and none reads the ring
+  if (r.m.control == nullptr) {
+    LOG("END FAIL: %s", r.ended);
+    return;
+  }
+  const boundary::Control& c = *r.m.control;
+  const uint32_t k = r.k;
+  const int code = r.code;
+  const bool sound = r.sound;
   // A clean end has read every frame the guest published (review 178).
   if (ok && k != boundary::load(c.frame_seq)) {
     LOG("FAIL frames read %u, published %u", k, boundary::load(c.frame_seq));
@@ -594,7 +644,6 @@ void* run(void*) {
   }
   // Round 104: the sound's counts (round 103's non-blocker: the END line printed none). The rate
   // is the frames read over the time from the first to the last; a broken ring index fails.
-  if (sound) audio::stop();
   const audio::Counts a = audio::counts();
   if (a.bad) {
     LOG("FAIL audio: the ring's audio_read %u is not within the ring behind audio_written %u",
@@ -607,14 +656,112 @@ void* run(void*) {
   LOG("END %s: frames read %u, published %u, done %u, timeouts guest %u app %u, run_state %u "
       "exit_code %d, guest exit %d; audio %s: frames read %u of %u written (%.2f a second), "
       "underruns %u (%llu frames of silence), xruns %d, guest audio timeouts %u dropped %u, "
-      "callbacks %u of %d-%d frames, reopened %u",
+      "callbacks %u of %d-%d frames, reopened %u; waits for a frame: the first %llu ms, the "
+      "longest after it %llu ms; ended: %s",
       ok ? "ok" : "FAIL", k, c.frame_seq, c.frame_done, c.guest_timeouts, c.app_timeouts,
       c.run_state, c.exit_code, code, sound ? "on" : "off", a.read, c.audio_written, audio_rate,
       a.underruns, (unsigned long long)a.silent, a.xruns, c.audio_timeouts, c.audio_dropped,
-      a.callbacks, a.min_frames, a.max_frames, a.reopened);
-  free(times);
-  free(work);
+      a.callbacks, a.min_frames, a.max_frames, a.reopened,
+      (unsigned long long)(r.first_wait_ns / 1000000ull),
+      (unsigned long long)(r.longest_wait_ns / 1000000ull), r.ended[0] ? r.ended : "?");
+}
+
+void* run(void*) {
+  GpuTimer gpu_timer;
+  // --- EGL: one context, a window surface per display --------------------------------------
+  EGLDisplay display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+  eglInitialize(display, nullptr, nullptr);
+  const EGLint config_attribs[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_SURFACE_TYPE,
+                                   EGL_WINDOW_BIT,      EGL_RED_SIZE,        8,
+                                   EGL_GREEN_SIZE,      8,                   EGL_BLUE_SIZE,
+                                   8,                   EGL_NONE};
+  EGLConfig config;
+  EGLint count = 0;
+  eglChooseConfig(display, config_attribs, &config, 1, &count);
+  const EGLint context_attribs[] = {EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 2,
+                                    EGL_NONE};
+  EGLContext context = eglCreateContext(display, config, EGL_NO_CONTEXT, context_attribs);
+  Screen screen[2];
+  for (int i = 0; i < 2; ++i)
+    screen[i].surface = eglCreateWindowSurface(display, config, g_window[i], nullptr);
+  g_display = display, g_context = context;  // stop() destroys them
+  for (int i = 0; i < 2; ++i) g_surface[i] = screen[i].surface;
+  if (count != 1 || context == EGL_NO_CONTEXT || screen[0].surface == EGL_NO_SURFACE ||
+      screen[1].surface == EGL_NO_SURFACE ||
+      !eglMakeCurrent(display, screen[0].surface, screen[0].surface, context)) {
+    LOG("FAIL EGL: configs %d, error 0x%x", count, eglGetError());
+    LOG("END FAIL: start-up: no EGL context or surface");
+    return nullptr;
+  }
+  LOG("GL_RENDERER %s GL_VERSION %s", glGetString(GL_RENDERER), glGetString(GL_VERSION));
+  {
+    // Whether GPU timer queries exist here (round 081: the stage breakdown uses glFinish).
+    const char* ext = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+    const bool timer = ext != nullptr && strstr(ext, "GL_EXT_disjoint_timer_query") != nullptr;
+    LOG("GL_EXT_disjoint_timer_query %s", timer ? "yes" : "no");
+    gpu_timer.open(g_opt.profile != 0, timer);
+  }
+  profile::on = g_opt.profile != 0;
+  profile::finish = g_opt.profile == 2;
+  if (g_opt.depthcheck != 0) {
+    // The read-back of runtime/pica's depth/stencil buffers on this GPU (targets.h): all 2^24
+    // depths, 16 textures of 1024x1024; logs the conversion chosen and every part that differs.
+    targets::Targets probe(nullptr);
+    uint32_t parts_exact = 0;
+    const uint64_t t0 = now_ns();
+    for (uint32_t part = 0; part < 16; ++part) {
+      if (probe.depth_check(part << 20, 1u << 20, 1)) ++parts_exact;
+      else LOG("DEPTHCHECK part %u: %s", part, probe.gl_failure());
+    }
+    LOG("DEPTHCHECK conversion %d: %u of 16 parts exact (%.0f ms)", probe.depth_conversion(),
+        parts_exact, double(now_ns() - t0) / 1e6);
+  }
+  const GLuint program = glCreateProgram();
+  glAttachShader(program, compile(GL_VERTEX_SHADER, kVertex));
+  glAttachShader(program, compile(GL_FRAGMENT_SHADER, kFragment));
+  glLinkProgram(program);
+  glUseProgram(program);
+  glUniform1i(glGetUniformLocation(program, "image"), 0);
+  GLuint vao;
+  glGenVertexArrays(1, &vao);
+
+  // --- the boundary and the guest (play) ---------------------------------------------------
+  // The names the extras give (Main.java): files of the app's private storage only. The romfs
+  // name is what comes before its first ':'; the guest checks <offset>:<size> itself. The input
+  // script (round 094) is optional like the image; the guest checks its lines itself.
+  const char* colon = strchr(g_opt.romfs, ':');
+  if ((g_opt.image[0] != '\0' && !plain_name(g_opt.image, strlen(g_opt.image))) ||
+      (g_opt.romfs[0] != '\0' && (colon == nullptr || !plain_name(g_opt.romfs, size_t(colon - g_opt.romfs)))) ||
+      !plain_name(g_opt.save, strlen(g_opt.save)) ||
+      (g_opt.input[0] != '\0' && !plain_name(g_opt.input, strlen(g_opt.input)))) {
+    LOG("FAIL image \"%s\", romfs \"%s\", save \"%s\", input \"%s\": each must name a file in %s",
+        g_opt.image, g_opt.romfs, g_opt.save, g_opt.input, g_opt.files);
+    LOG("END FAIL: start-up: an extra names no plain file");
+    return nullptr;
+  }
+  // Round 105: --es fault <name> forces one start-up failure on the device, where it cannot be
+  // made otherwise: "session" (no replay session), "spawn" (posix_spawn fails).
+  if (strcmp(g_opt.fault, "") != 0 && strcmp(g_opt.fault, "session") != 0 &&
+      strcmp(g_opt.fault, "spawn") != 0) {
+    LOG("FAIL fault \"%s\": not one of session, spawn", g_opt.fault);
+    LOG("END FAIL: start-up: an unknown fault");
+    return nullptr;
+  }
+  Run r;
+  play(r, display, context, screen, program, vao, gpu_timer);
+  finish(r);
+  if (r.session != nullptr) session_close(r.session);  // its GL objects: the context is current
+  g_boundary = r.m;  // stop() unmaps it (also one create() left half made)
   // The last frame stays on both screens until the activity ends.
+  return nullptr;
+}
+
+void* run_thread(void*) {
+  run(nullptr);
+  if (g_display != EGL_NO_DISPLAY)
+    eglMakeCurrent(g_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+  eglReleaseThread();
+  g_running.store(false);
   return nullptr;
 }
 
@@ -628,15 +775,23 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_start(
     jstring image,
     jstring romfs,
     jstring save,
-    jstring input) {
+    jstring input,
+    jstring fault,
+    jint quiet_ms) {
+  if (g_thread_live) {
+    LOG("FAIL start: the last run's thread has not been stopped");
+    return;
+  }
   g_window[0] = ANativeWindow_fromSurface(env, top);
   g_window[1] = ANativeWindow_fromSurface(env, bottom);
   // A string longer than its buffer is refused, not cut (a cut name could name another file).
-  const jstring from[] = {files, libs, image, romfs, save, input};
-  char* const to[] = {g_opt.files, g_opt.libs, g_opt.image, g_opt.romfs, g_opt.save, g_opt.input};
+  const jstring from[] = {files, libs, image, romfs, save, input, fault};
+  char* const to[] = {g_opt.files, g_opt.libs, g_opt.image, g_opt.romfs, g_opt.save, g_opt.input,
+                      g_opt.fault};
   const size_t size[] = {sizeof g_opt.files, sizeof g_opt.libs, sizeof g_opt.image,
-                         sizeof g_opt.romfs, sizeof g_opt.save, sizeof g_opt.input};
-  for (int i = 0; i < 6; ++i) {
+                         sizeof g_opt.romfs, sizeof g_opt.save, sizeof g_opt.input,
+                         sizeof g_opt.fault};
+  for (int i = 0; i < 7; ++i) {
     const char* s = env->GetStringUTFChars(from[i], nullptr);
     if (size_t(snprintf(to[i], size[i], "%s", s)) >= size[i]) {
       LOG("FAIL an extra or a directory name is longer than %zu bytes: %s", size[i] - 1, s);
@@ -649,6 +804,45 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_start(
   g_opt.measure_s = measure_s, g_opt.wait_ms = wait_ms, g_opt.depthcheck = depthcheck;
   g_opt.profile = profile;
   g_opt.audio = audio, g_opt.audio_hw = audio_hw;
+  g_opt.quiet_ms = quiet_ms;
   g_opt.display[0] = top_display, g_opt.display[1] = bottom_display;
-  pthread_create(&g_thread, nullptr, run, nullptr);
+  g_quit.store(false);
+  g_running.store(true);
+  g_thread_live = pthread_create(&g_thread, nullptr, run_thread, nullptr) == 0;
+  if (!g_thread_live) {
+    g_running.store(false);
+    LOG("FAIL start: no render thread");
+  }
+}
+
+// Whether a run is going on (Main.java: a new intent while it is is ignored).
+extern "C" JNIEXPORT jboolean JNICALL Java_dev_oot3dnative_app_Main_running(JNIEnv*, jclass) {
+  return g_running.load() ? 1 : 0;
+}
+
+// The activity ends (round 105, Main.java's onDestroy, on the UI thread): a run that still goes
+// on ends ("ended: the activity ended"; finish() ends the guest and the sink), its thread is
+// joined, and what the run left is released: the boundary file (input first stops writing to
+// it: input.cpp writes on this same thread), the EGL surfaces and the context, the windows.
+extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass) {
+  if (g_thread_live) {
+    g_quit.store(true);
+    pthread_join(g_thread, nullptr);
+    g_thread_live = false;
+  }
+  input_attach(nullptr);
+  if (g_boundary.base != nullptr) munmap(g_boundary.base, boundary::kFileBytes);
+  if (g_boundary.fd >= 0) close(g_boundary.fd);
+  g_boundary = boundary::Map();
+  for (int i = 0; i < 2; ++i) {
+    if (g_surface[i] != EGL_NO_SURFACE) eglDestroySurface(g_display, g_surface[i]);
+    g_surface[i] = EGL_NO_SURFACE;
+  }
+  if (g_context != EGL_NO_CONTEXT) eglDestroyContext(g_display, g_context);
+  g_context = EGL_NO_CONTEXT;
+  for (int i = 0; i < 2; ++i) {
+    if (g_window[i] != nullptr) ANativeWindow_release(g_window[i]);
+    g_window[i] = nullptr;
+  }
+  LOG("stopped: the run, its guest, its sink, the boundary file, EGL and the windows are released");
 }

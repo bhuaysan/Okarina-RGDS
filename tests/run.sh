@@ -1856,6 +1856,38 @@ else
   echo "FAIL: t_resample (exit $trs):"; sed 's/^/      /' "$FIX/t_resample.txt"; fail=1
 fi
 
+# --- round 105 (docs/reviews/197): the app's audio sink on the host ----------------------------
+# (tests/app/t_audio_sink.cpp over app/jni/audio.cpp with the AAudio stand-in, tests/app/fake.h):
+# one process per case, each with its own boundary file.
+AS=$FIX/audio-sink; rm -rf "$AS"; mkdir -p "$AS"
+nas=0; bas=""
+for c in play open-fails reopen error-in-reopen second-run; do
+  set +e
+  timeout -s KILL 30 "$BUILD/app/t_audio_sink" "$c" "$AS" >"$AS/$c.txt" 2>&1; ras=$?
+  set -e
+  if [ "$ras" -eq 0 ] && [ "$(tail -n 1 "$AS/$c.txt")" = "PASS $c" ]; then nas=$((nas + 1)); else bas="$bas $c"; fi
+done
+if [ -z "$bas" ]; then
+  echo "ok:   the app's audio sink: play, a failed open, a reopen after an error, an error during the reopen, a second run ($nas cases, t_audio_sink)"
+else
+  echo "FAIL: t_audio_sink:$bas"; for c in $bas; do sed 's/^/      /' "$AS/$c.txt" | tail -n 8; done; fail=1
+fi
+# The app's run (tests/app/t_app.cpp over app/jni/app.cpp, audio.cpp and input.cpp with the
+# stand-ins of tests/app/fake.h; the guest is build/app/fake_guest): one process per case.
+TA=$FIX/app-run; rm -rf "$TA"; mkdir -p "$TA"
+nta=0; bta=""
+for c in normal exit session-fails session-fault spawn-fails spawn-fault boundary-fails quiet slow restart activity-end; do
+  set +e
+  timeout -s KILL 60 "$BUILD/app/t_app" "$c" "$TA" "$BUILD/app/fake_guest" >"$TA/$c.txt" 2>&1; rta=$?
+  set -e
+  if [ "$rta" -eq 0 ] && [ "$(tail -n 1 "$TA/$c.txt")" = "PASS $c" ]; then nta=$((nta + 1)); else bta="$bta $c"; fi
+done
+if [ -z "$bta" ]; then
+  echo "ok:   the app's run on the host: a normal run, a guest that exits at once, five start-up failures that stop the sink, a guest gone quiet ended and killed, a slow one not, a second run, the activity's end ($nta cases, t_app)"
+else
+  echo "FAIL: t_app:$bta"; for c in $bta; do sed 's/^/      /' "$TA/$c.txt" | tail -n 8; done; fail=1
+fi
+
 # --- round 069 (review 151): the survivors of reviews 136, 142 and 144 ---------------------------
 # (1) Guards of replay.cpp that no recording hit (tests/pica/make-capture-guards.py writes each
 # and prints the last line pica-replay must end with): MEMORY records one byte over, one byte past,

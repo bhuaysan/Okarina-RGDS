@@ -17,6 +17,8 @@
 //   audio    1: play the guest's audio through an AAudio stream, which then paces the guest
 //            (round 104, app/jni/audio.cpp); 0: no sound, the guest unpaced as before (default 1)
 //   audiohw  the audio ring's high-water mark in audio frames of 4.9 ms, 1-32 (default 8)
+//   quiet    ms the app waits for the guest's next frame before it ends the run and the guest
+//            (round 105; 0 never; default 5000)
 // and (am start ... --es <name> <value>; round 079), each a plain file or directory name in the
 // app's private files directory, never a path (AGENTS.md section 6; app/push-game.sh puts the
 // files there):
@@ -27,6 +29,8 @@
 //   save     the guest's --save-dir (default save); a new name gives a run without save files
 //   input    the guest's --input-script, e.g. walk.input (round 094; default: none, the buttons
 //            are the player's). With a script the guest takes no input from the app.
+//   fault    a start-up failure to force on the device (round 105): session (no replay
+//            session) or spawn (posix_spawn fails); the run ends by name (default: none)
 package dev.oot3dnative.app;
 
 import android.app.Activity;
@@ -64,7 +68,12 @@ public final class Main extends Activity {
                                      int bottomDisplay, String files, String libs,
                                      int frames, int interval, int warmup, int measure, int wait,
                                      int depthcheck, int profile, int audio, int audioHw,
-                                     String image, String romfs, String save, String input);
+                                     String image, String romfs, String save, String input,
+                                     String fault, int quiet);
+    // Round 105: whether the run is still going on; and the activity's end, which ends a run
+    // that still goes on and releases what the run left (app/jni/app.cpp).
+    private static native boolean running();
+    private static native void stop();
 
     private static String text(Intent i, String name, String otherwise) {
         final String v = i.getStringExtra(name);
@@ -107,7 +116,8 @@ public final class Main extends Activity {
               i.getIntExtra("depthcheck", 0), i.getIntExtra("profile", 0),
               i.getIntExtra("audio", 1), i.getIntExtra("audiohw", 8),
               text(i, "image", ""),
-              text(i, "romfs", ""), text(i, "save", "save"), text(i, "input", ""));
+              text(i, "romfs", ""), text(i, "save", "save"), text(i, "input", ""),
+              text(i, "fault", ""), i.getIntExtra("quiet", 5000));
     }
 
     @SuppressWarnings("deprecation")
@@ -160,8 +170,27 @@ public final class Main extends Activity {
         return Input.motion(e) || super.dispatchGenericMotionEvent(e);
     }
 
+    // Round 105 (owner, 2026-11-27: am start while the activity outlived its guest started no
+    // new guest). The activity is singleTop (AndroidManifest.xml), so an am start of it while it
+    // is on top arrives here. After the run has ended, the activity starts again with the new
+    // intent: recreate() ends this instance (onDestroy: stop()) and makes a new one, which takes
+    // getIntent() - the new one. While a run goes on, the intent is ignored and the log says so
+    // (pausing and resuming a run is the next slice's, ROADMAP item 70).
+    @Override
+    protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        if (started && running()) {
+            Log.i(TAG, "new intent while the run goes on: ignored");
+            return;
+        }
+        Log.i(TAG, "new intent after the run: the activity starts again with it");
+        setIntent(i);
+        recreate();
+    }
+
     @Override
     protected void onDestroy() {
+        if (started) stop();
         if (presentation != null) presentation.dismiss();
         super.onDestroy();
     }
