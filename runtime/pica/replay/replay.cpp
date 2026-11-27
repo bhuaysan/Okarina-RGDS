@@ -54,7 +54,10 @@ constexpr uint32_t kLinearBase = 0x14000000, kLinearSize = 0x08000000;
 const char* const kGxNames[] = {"RequestDMA",      "ProcessCommandList", "MemoryFill",
                                 "DisplayTransfer", "TextureCopy",        "FlushCacheRegions"};
 
-char g_line[200];  // the FAIL or STOP line
+// The FAIL or STOP line. The longest the code makes is a GL failure's text, which a Targets
+// (targets.h) holds in 448 bytes at most, with its prefix and frame number; or a path the caller
+// gave, which is at most PATH_MAX (4096) with its reason; none is cut at this size (round 090).
+char g_line[8192];
 
 __attribute__((format(printf, 1, 2))) bool bad(const char* format, ...) {
   va_list args;
@@ -275,6 +278,13 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
     if (st.stop == pica::Stop::kNone) return true;
     *stop = true;
     pica::format_stop(st, g_line, sizeof g_line);
+    // A GL failure in bind(), invalidate() or sync() is ours, not the game's: the FAIL line names
+    // the call and GL's error, where the register they stop at would blame the game (review 179, m13).
+    if (st.stop == pica::Stop::kRegister && (st.id == 0x110 || st.id == 0x111) &&
+        s.targets->gl_line(g_line, sizeof g_line, k)) {
+      *stop = false;
+      return false;
+    }
     // A draw's reader or an INVALIDATE that met a buffer drawn into after a FLUSH (round 086):
     // the case, not the register the handler stopped at.
     if (s.targets->stop_case() != nullptr) bad("pica: STOP %s frame %u", s.targets->stop_case(), k);
