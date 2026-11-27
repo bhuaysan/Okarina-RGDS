@@ -24,7 +24,7 @@ class Pipeline final : public pica::Renderer {
  public:
   // `vram`: pica::kVramBytes bytes from physical pica::kVramPhysical; `fcram`: kFcramBytes from
   // physical kFcramPhysical (the replay's linear heap). Needs a current GLES 3.2 context.
-  static constexpr uint32_t kFcramPhysical = 0x20000000, kFcramBytes = 0x08000000;
+  static constexpr uint32_t kFcramPhysical = targets::kFcramPhysical, kFcramBytes = targets::kFcramBytes;
   // The targets tell the texture cache of their writes to VRAM (textures.h).
   Pipeline(targets::Targets& targets, const uint8_t* vram, const uint8_t* fcram)
       : targets_(targets), vram_(vram), fcram_(fcram) {
