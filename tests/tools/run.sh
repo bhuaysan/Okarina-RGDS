@@ -222,5 +222,95 @@ EOF
 expect 1 "guard-autonomy refuses a binary change" sh tools/guard-autonomy.sh --diff-file "$FIX/d-binary.diff"
 expect 1 "guard-autonomy refuses a round with no review artifact" sh tools/guard-autonomy.sh --diff-file "$FIX/d-no-review.diff"
 
+# --- round 106 (docs/reviews/198): the gate's stages ----------------------------------------
+# (1) The fast stage's selection (tools/test-areas.sh) fails safe: a path no rule names, or a
+# change to the gate itself, runs every area; the frozen recompiler's tests run only for
+# recomp/ or romtool/; the docs gates run always. Each case is the paths in, the areas out.
+ta() { printf '%s\n' "$@" | sh tools/test-areas.sh; }
+ALLA=$(sh tools/test-areas.sh --all)
+ta_ok=1
+ta_case() { # ta_case <want> <path...>
+  w=$1; shift
+  g=$(ta "$@")
+  [ "$g" = "$w" ] || { ta_ok=0; echo "      [$*] -> [$g], want [$w]"; }
+}
+ta_case "$ALLA" "nowhere/new-file.txt"
+ta_case "$ALLA" "runtime/hle/svc.cpp" "nowhere/new-file.txt"
+ta_case "$ALLA" "tests/lib.sh"
+ta_case "$ALLA" "tools/preflight.sh"
+ta_case "$ALLA" "CMakeLists.txt"
+ta_case "docs" "docs/reviews/198-round-106-staged-gate.md" "ROADMAP.md"
+ta_case "docs" ""
+ta_case "docs guest" "runtime/hle/svc.cpp"
+ta_case "docs guest" "tools/build-guest.sh"
+ta_case "recomp docs" "recomp/isa.cpp"
+ta_case "romtool recomp docs" "romtool/src/romtool.cpp"
+ta_case "pica docs app guest" "runtime/pica/draw.cpp"
+ta_case "pica docs app guest boundary" "runtime/shared/boundary.h"
+ta_case "pica docs" "docs/reference/GPU_Internal Registers - 3dbrew.html"
+ta_case "docs tools" ".vibe/STOP"
+if [ "$ta_ok" -eq 1 ]; then
+  echo "ok:   the fast stage's area selection: unknown paths and gate files run everything, recomp only for recomp/ (15 cases)"
+else
+  echo "FAIL: tools/test-areas.sh selects the wrong areas"; fail=1
+fi
+# (2) The three lists of areas agree: tools/test-areas.sh, tests/run.sh, and the directories
+# tests/<area>/run.sh (tests/rom is the ROM stage, not an area). An area added in one place only
+# would never run in the fast stage, or never at all.
+drv=$(sed -n 's/^ALL="\(.*\)"$/\1/p' tests/run.sh)
+dirs=$(for d in tests/*/run.sh; do a=${d#tests/}; a=${a%/run.sh}; [ "$a" = rom ] || echo "$a"; done | sort | tr '\n' ' ')
+sorted=$(printf '%s\n' $ALLA | sort | tr '\n' ' ')
+if [ -n "$drv" ] && [ "$ALLA" = "$drv" ] && [ "$dirs" = "$sorted" ]; then
+  echo "ok:   test-areas.sh, tests/run.sh and tests/*/run.sh name the same $(printf '%s\n' $ALLA | wc -l) areas"
+else
+  echo "FAIL: the areas differ: test-areas.sh [$ALLA], tests/run.sh [$drv], directories [$dirs]"; fail=1
+fi
+# (3) No tracked file of code or tests selects the docs gates alone: such a change would commit
+# untested. (tests/docs is the docs area itself, tools/session-context.py one of its gates;
+# tests/rom runs in the full stage only.)
+nfile=0; bfile=""
+for p in $(git ls-files runtime app recomp romtool tests tools | grep -v '^tests/docs/\|^tests/rom/\|^tools/session-context.py$'); do
+  nfile=$((nfile + 1))
+  [ "$(ta "$p")" != docs ] || bfile="$bfile $p"
+done
+if [ -z "$bfile" ] && [ "$nfile" -gt 100 ]; then
+  echo "ok:   every tracked file of code, tests and tools selects a test area beyond the docs gates ($nfile files)"
+else
+  echo "FAIL: these tracked files select only the docs gates ($nfile files looked at):$bfile"; fail=1
+fi
+# (4) The hooks: pre-commit runs the fast stage, pre-push the full one (the text install-hooks
+# writes, printed instead of written: .git/hooks is shared by every worktree).
+if sh tools/install-hooks.sh --print pre-commit | grep -qx 'exec sh tools/preflight.sh --fast' &&
+   sh tools/install-hooks.sh --print pre-push | grep -qx 'exec sh tools/preflight.sh' &&
+   ! sh tools/install-hooks.sh --print pre-merge >/dev/null 2>&1; then
+  echo "ok:   the pre-commit hook runs preflight's fast stage, the pre-push hook its full stage"
+else
+  echo "FAIL: tools/install-hooks.sh does not write the two stages' hooks"; fail=1
+fi
+expect 1 "tests/run.sh refuses an area it does not have" sh tests/run.sh nosuch-area
+case "$LAST_OUT" in
+  *"FAIL: tests/run.sh: no area named 'nosuch-area'"*"ROMTOOL TESTS: FAIL"*) echo "ok:   the driver names the unknown area and fails" ;;
+  *) echo "FAIL: the driver's answer to an unknown area: $LAST_OUT"; fail=1 ;;
+esac
+# (5) The ROM stage's run checks (ROADMAP item 79), without a ROM: a check passes only when it
+# exits 0 and its last line is its `# expect:` line; a wrong line, a failed exit and a check
+# with no expectation each fail the stage.
+RC=$FIX/romchecks; rm -rf "$RC"; mkdir -p "$RC/ok" "$RC/bad"
+printf '# expect: count 3\necho noise\necho "count 3"\n' >"$RC/ok/pass.sh"
+printf '# expect: count 3\necho "count 4"\n' >"$RC/bad/wrong.sh"
+printf '# expect: count 3\necho "count 3"; exit 1\n' >"$RC/bad/exit.sh"
+printf 'echo "count 3"\n' >"$RC/bad/noexpect.sh"
+expect 0 "the ROM stage runs a check that prints its expected line" env ROM_CHECKS="$RC/ok" sh tests/rom/run.sh --checks-only
+case "$LAST_OUT" in
+  *"ok:   ROM check pass: count 3"*"ROM checks: 1 in"*"ROM STAGE: PASS"*) echo "ok:   the ROM stage names the check and its line" ;;
+  *) echo "FAIL: the ROM stage's check output: $LAST_OUT"; fail=1 ;;
+esac
+expect 1 "the ROM stage fails a wrong line, a failed exit, a missing expectation" env ROM_CHECKS="$RC/bad" sh tests/rom/run.sh --checks-only
+if [ "$(printf '%s\n' "$LAST_OUT" | grep -c '^FAIL: ROM check ')" -eq 3 ]; then
+  echo "ok:   each of the three bad checks is its own FAIL line"
+else
+  echo "FAIL: the bad ROM checks: $LAST_OUT"; fail=1
+fi
+
 
 area_done tools

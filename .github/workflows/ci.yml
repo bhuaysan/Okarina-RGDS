@@ -34,5 +34,5 @@ jobs:
         run: |
           sudo apt-get install -y -qq --no-install-recommends \
             pkg-config libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri
-      - name: Local CI (build + guard + fixture tests + REA drift)
+      - name: Local CI, full stage (build + every test area + guard + REA drift; no ROM here)
         run: sh tools/preflight.sh

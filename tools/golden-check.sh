@@ -1,9 +1,10 @@
 #!/bin/sh
 # The accepted frames as a regression check (ROADMAP D14). Local only, never in tests/run.sh:
 # it needs the owner's ROM and the accepted images, which are frames of the game and stay out
-# of git (build/golden/title-host/).
+# of git (build/golden/title-host/). The full gate's ROM stage runs it (tests/rom/run.sh).
 #
 # Usage: sh tools/golden-check.sh [--make] [golden-dir] [capture-dir]
+#        sh tools/golden-check.sh --device <frames-dir> [set-dir]   (the device set, below)
 #   golden-dir   holding top-<n>.png, bottom-<n>.png and renderer.txt (one line: the GL_RENDERER
 #                string of the renderer that made them). Default: <main checkout>/build/golden/
 #                title-host, where the main checkout is the parent of git's common dir, so a
@@ -38,6 +39,53 @@ if [ "${1:-}" = "--make" ]; then MAKE=1; shift; fi
 err() { echo "golden: ERROR $*"; exit 2; }
 COMMON=$(git rev-parse --git-common-dir) || err "not a git checkout; pass the golden directory"
 MAIN=$(cd "$COMMON/.." && pwd)
+
+# --device <frames-dir> [set-dir]: the device-set mode (round 106). The RG DS's frames in
+# frames-dir (<f>-top-device.png, <f>-bottom-device.png for f in 120 250 600, cropped from the
+# device's screenshots as a device round writes them) against a device set (default the
+# accepted <main>/build/golden/title-device/), per channel at TOL. No guest run and no renderer
+# probe: both sides are the device's pixels. When frames-dir holds a renderer.txt it must equal
+# the set's. Same last lines and exits as above.
+if [ "${1:-}" = "--device" ]; then
+  [ "$MAKE" -eq 0 ] || err "--make and --device do not go together"
+  DEV=${2:-}
+  [ -n "$DEV" ] && [ -d "$DEV" ] || err "--device needs the directory of the device's frames"
+  SET=${3:-$MAIN/build/golden/title-device}
+  PR=${PICA_REPLAY:-build/pica-replay}
+  [ -e "$PR" ] || err "missing $PR"
+  [ -e "$SET/renderer.txt" ] || err "$SET/renderer.txt is missing: the set does not name the renderer that made it"
+  if [ -e "$DEV/renderer.txt" ] && [ "$(head -n 1 "$DEV/renderer.txt")" != "$(head -n 1 "$SET/renderer.txt")" ]; then
+    err "refusing to compare across renderers ($DEV/renderer.txt differs from $SET/renderer.txt)"
+  fi
+  TOL=${TOL:-0}
+  max=0
+  WORK=$(mktemp -d)
+  trap 'rm -rf "$WORK"' EXIT
+  for f in 120 250 600; do
+    for s in top bottom; do
+      a=$DEV/$f-$s-device.png; b=$SET/$f-$s-device.png
+      for g in "$a" "$b"; do [ -e "$g" ] || err "missing $g"; done
+      # The device's crops are RGB, which pica-replay's reader refuses; app/screen-check.py reads
+      # RGB and RGBA. At 0,0 in both directions, so each image must fit the other: equal sizes.
+      rc=0
+      python3 app/screen-check.py "$a" "$b" 0 0 "$TOL" >"$WORK/cmp.log" 2>&1 &&
+        python3 app/screen-check.py "$b" "$a" 0 0 "$TOL" >>"$WORK/cmp.log" 2>&1 || rc=$?
+      line=$(grep -m 1 '^SCREEN CHECK: FAIL' "$WORK/cmp.log" || true)
+      if [ "$rc" -eq 0 ]; then
+        d=$(sed -n 's/^SCREEN CHECK: PASS max \([0-9]*\),.*/\1/p' "$WORK/cmp.log" | head -n 1)
+        [ -n "$d" ] || err "compare frame $f $s (device): no verdict from app/screen-check.py"
+        if [ "$d" -gt "$max" ]; then max=$d; fi
+      elif [ -n "$line" ]; then
+        echo "golden: FAIL frame $f $s (device): ${line#SCREEN CHECK: FAIL }"
+        exit 1
+      else
+        err "compare frame $f $s (device): $(head -n 1 "$WORK/cmp.log")"
+      fi
+    done
+  done
+  echo "golden: PASS 6 device images, max difference $max (tolerance $TOL)"
+  exit 0
+fi
 GOLD=${1:-$MAIN/build/golden/title-host}
 CAP=${2:-}
 TOL=${TOL:-0}

@@ -1,0 +1,50 @@
+#!/bin/sh
+# Which test areas (tests/<area>/run.sh) a change needs: the fast stage's selection.
+#
+# Usage: <paths, one per line> | sh tools/test-areas.sh        (sh tools/test-areas.sh --all: every area)
+# Prints the areas on one line, in tests/run.sh's order. The docs area (the cheap process gates:
+# ROADMAP line cap, retros, learnings cap, ledger, CI wiring) is always in it.
+#
+# It fails safe: a path no rule below names runs every area, and so does a change to the gate
+# itself (the driver, the prelude, preflight, the hooks, this file, the build). The frozen
+# recompiler's tests (romtool cfg, the decoders, the differential) run only when recomp/ or
+# romtool/ (where `romtool cfg` lives) or their fixtures changed. A rule lists every area that
+# reads the path, not only the one named after it: runtime/pica is replayed by the guest's tests
+# and linked into the app's.
+set -eu
+ALL="romtool recomp pica docs app guest boundary tools"  # tests/run.sh's order (tests/tools checks)
+[ "${1:-}" != --all ] || { echo "$ALL"; exit 0; }
+
+sel=" docs "
+add() { for a in "$@"; do case "$sel" in *" $a "*) ;; *) sel="$sel$a " ;; esac; done; }
+everything=0
+while IFS= read -r p || [ -n "$p" ]; do
+  [ -n "$p" ] || continue
+  case "$p" in
+    tests/run.sh|tests/lib.sh|tools/preflight.sh|tools/install-hooks.sh|tools/test-areas.sh|\
+    CMakeLists.txt|.github/*) everything=1 ;;
+    tests/rom/*) ;;  # the ROM stage: the full stage only (it needs the owner's ROM)
+    recomp/*|tests/recomp/*|tests/cfg-check.py) add recomp ;;
+    romtool/*|tests/fixtures/*) add romtool recomp ;;
+    tests/romtool/*|tests/elf-symtab.py) add romtool ;;
+    runtime/pica/*|tests/pica/*|tools/gen-pica-names.py) add pica guest app ;;
+    runtime/guest/*|runtime/hle/*|tests/guest/*|tools/build-guest.sh|tools/run-guest.sh|\
+    tests/capture-*.py) add guest ;;
+    runtime/shared/*) add boundary guest app pica ;;
+    tests/boundary/*) add boundary guest ;;
+    app/*|tests/app/*) add app ;;
+    tools/overnight.sh|tools/guard-autonomy.sh|tools/verdict.py|docs/overnight/*|tests/tools/*) add tools ;;
+    .vibe/*) add tools ;;
+    docs/input/*) add guest app ;;
+    docs/reference/*) add pica ;;
+    docs/*|tests/docs/*|.claude/*|tools/session-context.py|ROADMAP.md|AGENTS.md|PLAN.md|README.md) ;;
+    *) everything=1 ;;
+  esac
+done
+if [ "$everything" -eq 1 ]; then
+  echo "$ALL"
+  exit 0
+fi
+out=""
+for a in $ALL; do case "$sel" in *" $a "*) out="$out $a" ;; esac; done
+echo "${out# }"
