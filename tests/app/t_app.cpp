@@ -6,6 +6,13 @@
 // or "FAIL <case>: ..." and exits 1.
 //   normal  a 5-frame run with sound: END ok, every frame read, the guest reaped, no stream
 //   exit    a guest that exits at once: the run ends by name, the guest reaped, no stream
+// Every exit after the sink exists stops it (review 196): each of these ends with an END line
+// naming a start-up failure, no stream open and no guest left:
+//   session-fails   session_open() returns nullptr (after audio::start)
+//   session-fault   --es fault session, the same on the device
+//   spawn-fails     posix_spawn fails (no guest program in the library directory)
+//   spawn-fault     --es fault spawn, the same on the device
+//   boundary-fails  boundary::create fails (the file's name is a directory; after audio::open)
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,7 +30,7 @@ extern "C" void Java_dev_oot3dnative_app_Main_start(
     JNIEnv* env, jclass, jobject top, jobject bottom, jint top_display, jint bottom_display,
     jstring files, jstring libs, jint frames, jint interval, jint warmup_s, jint measure_s,
     jint wait_ms, jint depthcheck, jint profile, jint audio, jint audio_hw, jstring image,
-    jstring romfs, jstring save, jstring input);
+    jstring romfs, jstring save, jstring input, jstring fault);
 
 namespace {
 
@@ -43,6 +50,7 @@ struct Args {
   const char* image = "frames";
   int frames = 5;
   int audio = 1;
+  const char* fault = "";
 };
 
 void start(const Args& a) {
@@ -51,7 +59,8 @@ void start(const Args& a) {
   Java_dev_oot3dnative_app_Main_start(&env, nullptr, reinterpret_cast<jobject>(&surface[0]),
                                       reinterpret_cast<jobject>(&surface[1]), 2, 0, js(g_files),
                                       js(g_libs), a.frames, 1, 0, 0, 100, 0, 0, a.audio, 8,
-                                      js(a.image), js(""), js("save"), js(""));
+                                      js(a.image), js(""), js("save"), js(""),
+                                      js(a.fault));
 }
 
 // The guest's pid from the app's "guest started" line; -1 when it has none.
@@ -85,7 +94,8 @@ int main(int argc, char** argv) {
   snprintf(link, sizeof link, "%s/libguest.so", g_libs);
   unlink(link);
   char guest[4096];
-  if (realpath(argv[3], guest) == nullptr || symlink(guest, link) != 0) {
+  if (realpath(argv[3], guest) == nullptr ||
+      (strcmp(g_case, "spawn-fails") != 0 && symlink(guest, link) != 0)) {
     printf("FAIL %s: cannot link the fake guest\n", g_case);
     return 1;
   }
@@ -108,6 +118,25 @@ int main(int argc, char** argv) {
     const char* end = fake::log_wait("END ", 5000);
     check(end != nullptr && strncmp(end, "END FAIL", 8) == 0, "the run did not end FAIL");
     check(reaped(guest_pid(0)), "the guest was not reaped");
+    check(fake::streams_open() == 0, "a stream is left open");
+  } else if (strncmp(g_case, "session-", 8) == 0 || strncmp(g_case, "spawn-", 6) == 0 ||
+             strcmp(g_case, "boundary-fails") == 0) {
+    Args a;
+    if (strcmp(g_case, "session-fails") == 0) fake::session_fails(true);
+    if (strcmp(g_case, "session-fault") == 0) a.fault = "session";
+    if (strcmp(g_case, "spawn-fault") == 0) a.fault = "spawn";
+    char bdir[1300];
+    snprintf(bdir, sizeof bdir, "%s/boundary.bin", g_files);
+    if (strcmp(g_case, "boundary-fails") == 0) mkdir(bdir, 0700);
+    start(a);
+    const char* end = fake::log_wait("END ", 5000);
+    check(end != nullptr && strncmp(end, "END FAIL", 8) == 0 && strstr(end, "start-up: ") != nullptr,
+          "the run did not end with a named start-up failure");
+    const bool spawned = strncmp(g_case, "spawn-", 6) == 0;
+    check(fake::log_lines("guest started:") == (spawned ? 1 : 0),
+          "a guest was started where none should be, or none was tried");
+    check(guest_pid(0) == -1 || reaped(guest_pid(0)), "a guest is left");
+    check(fake::streams_opened() == 1, "no stream was opened");
     check(fake::streams_open() == 0, "a stream is left open");
   } else {
     printf("FAIL %s: no such case\n", g_case);

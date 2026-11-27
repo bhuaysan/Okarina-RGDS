@@ -27,6 +27,8 @@
 //   save     the guest's --save-dir (default save); a new name gives a run without save files
 //   input    the guest's --input-script, e.g. walk.input (round 094; default: none, the buttons
 //            are the player's). With a script the guest takes no input from the app.
+//   fault    a start-up failure to force on the device (round 105): session (no replay
+//            session) or spawn (posix_spawn fails); the run ends by name (default: none)
 package dev.oot3dnative.app;
 
 import android.app.Activity;
@@ -64,7 +66,8 @@ public final class Main extends Activity {
                                      int bottomDisplay, String files, String libs,
                                      int frames, int interval, int warmup, int measure, int wait,
                                      int depthcheck, int profile, int audio, int audioHw,
-                                     String image, String romfs, String save, String input);
+                                     String image, String romfs, String save, String input,
+                                     String fault);
 
     private static String text(Intent i, String name, String otherwise) {
         final String v = i.getStringExtra(name);
@@ -107,7 +110,8 @@ public final class Main extends Activity {
               i.getIntExtra("depthcheck", 0), i.getIntExtra("profile", 0),
               i.getIntExtra("audio", 1), i.getIntExtra("audiohw", 8),
               text(i, "image", ""),
-              text(i, "romfs", ""), text(i, "save", "save"), text(i, "input", ""));
+              text(i, "romfs", ""), text(i, "save", "save"), text(i, "input", ""),
+              text(i, "fault", ""));
     }
 
     @SuppressWarnings("deprecation")
