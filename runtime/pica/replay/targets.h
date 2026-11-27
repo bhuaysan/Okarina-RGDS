@@ -1,11 +1,19 @@
 // The PICA200's colour and depth buffers as GL objects (cards 067-a, 068-a; ROADMAP D13, D15): an
 // RGBA8 texture and a DEPTH24_STENCIL8 texture on one framebuffer object, the size of
 // FRAMEBUFFER_DIM. They are the GPU's framebuffer cache: loaded from the replay's image of VRAM
-// when a draw binds buffers they do not hold. A flush copies what draws changed into a second
-// pair of textures, the flushed copies, inside GL; VRAM gets those bytes, in the PICA's tiled
-// layout, only when something else reads or writes VRAM there, when the draws move to buffers
-// that share bytes with them, or at the end of a replay (the lazy write-back, ledger A126). So
-// VRAM stays the one memory truth for every reader the replay has: each calls sync() first.
+// when a draw binds buffers they do not hold. A flush marks what draws changed as owed to VRAM;
+// VRAM gets those bytes, in the PICA's tiled layout, only when something else reads or writes
+// VRAM there, when the draws move to buffers that share bytes with them, or at the end of a
+// replay (the lazy write-back, ledger A126). So VRAM stays the one memory truth for every reader
+// the replay has: each calls sync() first.
+//
+// Round 086 (ROADMAP queue item 71): the flush copies nothing (until then it copied the changed
+// buffers into a second pair of textures inside GL, the replay's largest stage on the RG DS,
+// review 180). The write-back reads the buffers themselves, which hold the flushed bytes only
+// while no draw follows the flush. So a reader of memory, an INVALIDATE or the end of a replay
+// that meets a buffer flushed and then drawn into, where the flushed bytes and the buffer differ,
+// stops by name (stop_case(), ROADMAP D16) instead of seeing the flushed bytes; a writer there
+// stops as before. The game's title never does (review 185).
 //
 // Round 081 (ROADMAP queue item 66): up to kSets pairs of buffers are held at once, so that draws
 // that move between buffers sharing no byte (the game's two screens) neither write the old ones
@@ -55,11 +63,13 @@ class Targets final : public pica::Renderer {
   // buffers (ledger A123).
   uint32_t bind(const pica::Gpu& gpu);
 
-  // FRAMEBUFFER_FLUSH: copies each changed buffer of the pair bound last into its flushed copy,
-  // to be written to VRAM later, and holds it as unchanged; with none changed, nothing is done
-  // and no register is read. FRAMEBUFFER_INVALIDATE: changes not flushed are lost ("it does not
-  // flush the cache"): what earlier flushes left is written to VRAM and the pair is no longer
-  // held. With no change held, GL already holds what VRAM holds, and nothing is done (A126).
+  // FRAMEBUFFER_FLUSH: marks each changed buffer of the pair bound last as owed to VRAM, to be
+  // written there later from the buffer itself, and holds it as unchanged; with none changed,
+  // nothing is done and no register is read. FRAMEBUFFER_INVALIDATE: changes not flushed are lost
+  // ("it does not flush the cache"): what earlier flushes left is written to VRAM and the pair is
+  // no longer held; when a buffer that owes a flush's bytes was drawn into since, it stops at
+  // 0x110 with stop_case() set (round 086). With no change held, GL already holds what VRAM
+  // holds, and nothing is done (A126).
   bool flush(const pica::Gpu& gpu, uint32_t* stop) override;
   bool invalidate(const pica::Gpu& gpu, uint32_t* stop) override;
 
@@ -70,14 +80,15 @@ class Targets final : public pica::Renderer {
   // is also no longer held, so that the next bind loads what was written. A transfer's output
   // held in GL in the range reaches memory first; a write that covers all of it drops it
   // instead. Returns false, changing nothing, when `write` meets a held buffer while draws are
-  // not flushed (the game never does, A126), or when GL fails.
+  // not flushed (the game never does, A126); when a reader meets a pair whose buffer owes a
+  // flush's bytes and was drawn into since (round 086), with stop_case() set; or when GL fails.
   bool sync(uint32_t addr, uint32_t size, bool write);
 
   // A DisplayTransfer (pica::display_transfer's, transfer.h) of `in_bytes` from physical `src`
   // to `out_bytes` at `dst`, which do not overlap. When its source is exactly the colour buffer
-  // of a held pair whose flushed copy VRAM does not hold yet, and nothing else held in GL shares
-  // a byte with the source or a held buffer with the destination, it runs in GL: from the
-  // flushed copy into a texture that holds the output until sync() or finish() writes it to
+  // of a held pair, flushed, not drawn into since and not yet in VRAM, and nothing else held in
+  // GL shares a byte with the source or a held buffer with the destination, it runs in GL: from
+  // that buffer into a texture that holds the output until sync() or finish() writes it to
   // memory; *done is set. Otherwise nothing is done and *done is cleared: the caller syncs and
   // runs it on the CPU. False when GL fails (gl_failure()).
   bool transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes, uint32_t dst,
@@ -92,7 +103,8 @@ class Targets final : public pica::Renderer {
   uint32_t screen_texture(uint32_t addr, uint32_t rows, int screen);
 
   // The end of a replay: writes back everything a flush left and every transfer output held in
-  // GL. False when GL fails.
+  // GL. False when GL fails, and false with stop_case() set when a buffer that owes a flush's
+  // bytes was drawn into since (round 086): that buffer is not written, everything else is.
   bool finish();
 
   // After sync(), bind(), flush(), invalidate(), transfer(), screen_texture() or finish()
@@ -100,6 +112,11 @@ class Targets final : public pica::Renderer {
   // compile"), or nullptr when the failure was not GL's (sync()'s write over draws not
   // flushed). Cleared by each of them.
   const char* gl_failure() const { return gl_failure_; }
+
+  // After invalidate(), sync() or finish() returned false for the game's reason, not GL's: the
+  // case it stopped at, named after "pica: STOP " (round 086), else nullptr. Cleared by each
+  // call that clears gl_failure().
+  const char* stop_case() const { return stop_case_; }
 
   // The depth/stencil read-back (round 079, targets.cpp) on `count` values in a texture of its
   // own: depth first + i * step (mod 2^24), stencil 255 minus its low byte, uploaded, read back
@@ -120,12 +137,11 @@ class Targets final : public pica::Renderer {
   // A pair of buffers (colour [0], depth and stencil [1]) as GL holds them.
   struct Set {
     pica::Framebuffer fb = {};
-    // Held; each buffer changed by a draw since the last flush; flushed into its copy, and those
-    // bytes not yet written to VRAM.
+    // Held; each buffer changed by a draw since the last flush; flushed, and those bytes not yet
+    // written to VRAM.
     bool held = false, changed[2] = {}, unwritten[2] = {};
-    // The buffers draws go to (fbo, colour, depth) and their flushed copies.
+    // The buffers draws go to (fbo, colour, depth).
     uint32_t fbo = 0, colour = 0, depth = 0, width = 0, height = 0;
-    uint32_t flushed_fbo = 0, flushed[2] = {};
     uint64_t bound = 0;  // when it was bound last (bind()'s count)
   };
   // A transfer's output in GL: `bytes` at physical `addr`, `width` pixels by `rows`, owed to
@@ -138,9 +154,13 @@ class Targets final : public pica::Renderer {
   uint8_t* memory(uint32_t addr, uint32_t size) const;
   uint32_t moved(const Set& s, const pica::Framebuffer& fb) const;
   bool write_back(Set& s);
+  // A buffer of `s` owes VRAM a flush's bytes and was drawn into since (round 086).
+  static bool after_flush(const Set& s);
   bool write_output(Output& o);
   bool read_depth_stencil(uint32_t texture, uint32_t w, uint32_t h, uint32_t* linear);
   const char* gl_failure_ = nullptr;
+  const char* stop_case_ = nullptr;
+  char stop_line_[96] = {};
   bool depth_model();
   bool check(uint32_t first, uint32_t count, uint32_t step);
   int depth_model_ = -1;  // the pass's depth conversion (targets.cpp), -1 until chosen

@@ -51,6 +51,11 @@ linear heap after applying every MEMORY record in order, then the last line.
              frame 1, for `pica-replay replay DIR 1 DIR/top.png DIR/bottom.png`
   fbinfo     the same as screens, with a top-screen format that is not implemented
   outside    the same, and frame 1 flushes memory outside VRAM and the linear heap
+  after-invalidate, after-read
+             the same as triangle with a FLUSH after the first triangle (round 086): the second is
+             drawn after a FLUSH, and the list ends with an INVALIDATE instead of its FLUSH, or
+             with neither, so that frame 3's DisplayTransfer reads the buffer; each stops by name,
+             and nothing reaches the render target's memory
   bad-header, bad-offset, bad-type, cut, bad-list, missing
              malformed recordings, each refused with the named FAIL line printed
 """
@@ -706,8 +711,16 @@ def frames(kind):
           ranged(MEMORY, L + LINEAR_SIZE - 4, counter(4, 7)),       # the heap's last word
           (FBINFO, fb)]
     f3 = [(FBINFO, fb)]
-    if kind in ('triangle', 'fragment', 'fog'):
-        setup = {'triangle': TRI_SETUP, 'fragment': FRAG_SETUP, 'fog': FOG_SETUP}[kind]
+    if kind in ('triangle', 'fragment', 'fog', 'after-invalidate', 'after-read'):
+        setup = {'triangle': TRI_SETUP, 'fragment': FRAG_SETUP, 'fog': FOG_SETUP}.get(kind, TRI_SETUP)
+        if kind.startswith('after-'):
+            # Round 086: a FLUSH after the first triangle, so that the second is drawn after a
+            # FLUSH; the list's last FLUSH becomes an INVALIDATE, or goes, leaving frame 3's
+            # DisplayTransfer to read the buffer.
+            first = setup.index((0x231, 1)) + 1
+            setup = setup[:first] + [(0x111, 1)] + setup[first:-1]
+            if kind == 'after-invalidate':
+                setup = setup + [(0x110, 1)]
         tri = words(*[w for reg, value in setup for w in (value, 0x000F0000 | reg)], *FIN)
         verts = b''.join(struct.pack('<8f', x / 120 - 1, y / 160 - 1, -0.5, 1, r, g, b, 1)
                          for x, y, r, g, b in TRI_VERTICES)
@@ -830,7 +843,10 @@ def expected(fr, kind, directory):
                     last = 'pica: STOP MEMORY 0x%08X+0x%X outside VRAM and the linear heap frame %d' % (addr, n, k)
             elif t == GX and struct.unpack_from('<I', p)[0] & 0xFF == 3:
                 w = struct.unpack_from('<8I', p)
-                if w[5] in (0x1000, 0x1004, 0x01001000):
+                if kind == 'after-read':  # its source drawn into after a FLUSH (round 086)
+                    last = ('pica: STOP GX DisplayTransfer read of 0x%08X+0x%X in render targets '
+                            'drawn into after a FLUSH frame %d' % (physical(w[1]), 4 * (w[3] & 0xFFFF) * (w[3] >> 16), k))
+                elif w[5] in (0x1000, 0x1004, 0x01001000):
                     transfer(mem, w)
                     pending = True  # the FBINFO that follows loads the screens
                 else:
@@ -842,6 +858,8 @@ def expected(fr, kind, directory):
                     last = 'pica: STOP FBINFO top format 0x%08X frame %d' % (struct.unpack_from('<I', p, 20)[0], k)
             elif t == LIST and kind == 'draw' and k == 2:
                 last = 'pica: STOP COLOR_OPERATION (0x100) frame 2'
+            elif t == LIST and kind == 'after-invalidate' and k == 2:
+                last = 'pica: STOP FRAMEBUFFER_INVALIDATE (0x110) after draws that follow a FLUSH frame 2'
             elif t == LIST and kind == 'triangle' and k == 2:
                 rasterize(vram)
             elif t == LIST and kind == 'fragment' and k == 2:
@@ -870,7 +888,7 @@ def expected(fr, kind, directory):
 
 def main(argv):
     kinds = ('end', 'draw', 'triangle', 'textured', 'fragment', 'fog', 'orient', 'transfer', 'screens',
-             'fbinfo', 'outside', 'bad-header',
+             'fbinfo', 'outside', 'after-invalidate', 'after-read', 'bad-header',
              'bad-offset', 'bad-type', 'cut', 'bad-list', 'missing')
     if len(argv) != 3 or argv[2] not in kinds:
         print('usage: make-capture.py DIR {%s}' % ','.join(kinds), file=sys.stderr)

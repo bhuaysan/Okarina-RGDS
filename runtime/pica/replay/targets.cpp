@@ -48,7 +48,7 @@ bool overlap(uint64_t a, uint64_t a_size, uint64_t b, uint64_t b_size) {
 // "Only three format / type parameter pairs are accepted" - RGBA / UNSIGNED_BYTE and two integer
 // pairs - plus one the implementation chooses (glReadPixels - Khronos (OpenGL ES 3).html);
 // GL_NV_read_depth_stencil adds DEPTH_STENCIL, and Mesa's llvmpipe has that extension while the
-// RG DS's Mali-G52 has not (its extension list, review 179). So the flushed DEPTH24_STENCIL8
+// RG DS's Mali-G52 has not (its extension list, review 179). So the DEPTH24_STENCIL8
 // texture is drawn into an RGBA8 texture, one fragment per pixel (texelFetch at the fragment's own
 // window position), and that is read: pass 1 samples depth (a sampler2D with
 // DEPTH_STENCIL_TEXTURE_MODE = DEPTH_COMPONENT, "the depth component of the texel in R"), pass 2
@@ -101,14 +101,14 @@ const char* const kPackFragment[2] = {
     "}\n"};
 
 // The DisplayTransfer in GL (round 081): one fragment per output pixel, pica::display_transfer()'s
-// arithmetic (transfer.cpp) on the flushed colour copy. Output pixel x of row y (the second axis;
-// out_h == in_h) reads input pixel x, or 2x and 2x + 1 with the 2x1 downscale, of memory row y,
-// which is GL row in_h - 1 - y (copy() above). Each channel is the byte b the RGBA8 texel holds
-// (texelFetch gives b / 255, round() of it times 255 gives b back), the mean of the two rounded
-// down as transfer.cpp takes it, written as q / 255 into a UNORM8 channel, which stores q (the
-// pack pass's premise above). GL's R, G, B are the input's bytes R, G, B (to_gl()), so the
-// output texel's r, g, b are the output's bytes 2, 1, 0 (B, G, R in memory). Output row y is the
-// output texture's GL row y.
+// arithmetic (transfer.cpp) on the colour buffer itself, flushed and not drawn into since (round
+// 086). Output pixel x of row y (the second axis; out_h == in_h) reads input pixel x, or 2x and
+// 2x + 1 with the 2x1 downscale, of memory row y, which is GL row in_h - 1 - y (copy() above).
+// Each channel is the byte b the RGBA8 texel holds (texelFetch gives b / 255, round() of it
+// times 255 gives b back), the mean of the two rounded down as transfer.cpp takes it, written as
+// q / 255 into a UNORM8 channel, which stores q (the pack pass's premise above). GL's R, G, B are
+// the input's bytes R, G, B (to_gl()), so the output texel's r, g, b are the output's bytes 2, 1,
+// 0 (B, G, R in memory). Output row y is the output texture's GL row y.
 const char* const kTransferFragment =
     "#version 310 es\n"
     "precision highp float;\n"
@@ -381,10 +381,8 @@ Targets::~Targets() {
   for (Set& s : set_) {
     if (s.fbo == 0) continue;
     glDeleteFramebuffers(1, &s.fbo);
-    glDeleteFramebuffers(1, &s.flushed_fbo);
     glDeleteTextures(1, &s.colour);
     glDeleteTextures(1, &s.depth);
-    glDeleteTextures(2, s.flushed);
   }
   for (Output& o : output_) {
     if (o.texture == 0) continue;
@@ -402,7 +400,7 @@ uint32_t Targets::moved(const Set& s, const pica::Framebuffer& fb) const {
 }
 
 uint32_t Targets::bind(const pica::Gpu& gpu) {
-  gl_failure_ = nullptr;
+  gl_failure_ = stop_case_ = nullptr;
   pica::Framebuffer fb;
   uint32_t stop = pica::framebuffer(gpu, &fb);
   Set* cur = current_ >= 0 && set_[current_].held ? &set_[current_] : nullptr;
@@ -443,30 +441,24 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
     s.held = false;
     if (s.fbo == 0) {
       glGenFramebuffers(1, &s.fbo);
-      glGenFramebuffers(1, &s.flushed_fbo);
       glGenTextures(1, &s.colour);
       glGenTextures(1, &s.depth);
-      glGenTextures(2, s.flushed);
     }
     if (w != s.width || h != s.height) {
-      const uint32_t fbos[2] = {s.fbo, s.flushed_fbo}, colours[2] = {s.colour, s.flushed[0]},
-                     depths[2] = {s.depth, s.flushed[1]};
-      for (int k = 0; k < 2; ++k) {
-        glBindTexture(GL_TEXTURE_2D, colours[k]);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, GLsizei(w), GLsizei(h), 0, GL_RGBA,
-                     GL_UNSIGNED_BYTE, nullptr);
-        // The transfer reads the flushed colour copy with texelFetch (a complete texture: no
-        // mipmaps, so a minification filter without them).
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        glBindTexture(GL_TEXTURE_2D, depths[k]);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, GLsizei(w), GLsizei(h), 0,
-                     GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
-        glBindFramebuffer(GL_FRAMEBUFFER, fbos[k]);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colours[k], 0);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D,
-                               depths[k], 0);
-      }
+      glBindTexture(GL_TEXTURE_2D, s.colour);
+      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, GLsizei(w), GLsizei(h), 0, GL_RGBA,
+                   GL_UNSIGNED_BYTE, nullptr);
+      // The transfer reads the colour buffer with texelFetch (a complete texture: no mipmaps, so
+      // a minification filter without them).
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+      glBindTexture(GL_TEXTURE_2D, s.depth);
+      glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, GLsizei(w), GLsizei(h), 0,
+                   GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
+      glBindFramebuffer(GL_FRAMEBUFFER, s.fbo);
+      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s.colour, 0);
+      glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, s.depth,
+                             0);
       s.width = w, s.height = h;
     }
     // The load reads VRAM: a transfer's output held in GL there reaches it first (round 081).
@@ -506,30 +498,18 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
 }
 
 bool Targets::flush(const pica::Gpu& gpu, uint32_t* stop) {
-  gl_failure_ = nullptr;
+  gl_failure_ = stop_case_ = nullptr;
   if (current_ < 0 || !set_[current_].held) return true;
   Set& s = set_[current_];
   if (!s.changed[0] && !s.changed[1]) return true;
-  profile::gpu_wait();
   profile::Scope scope(profile::kFlush);
   pica::Framebuffer fb;
   *stop = pica::framebuffer(gpu, &fb);
   if (*stop == pica::kNumRegs) *stop = moved(s, fb);
   if (*stop != pica::kNumRegs) return false;
-  *stop = 0x111;
-  // The flushed copies take what changed, inside GL; nothing is read back here (A126).
-  glBindFramebuffer(GL_READ_FRAMEBUFFER, s.fbo);
-  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s.flushed_fbo);
-  const GLbitfield bits = (s.changed[0] ? GL_COLOR_BUFFER_BIT : 0) |
-                          (s.changed[1] ? GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT : 0);
-  glBlitFramebuffer(0, 0, GLsizei(s.width), GLsizei(s.height), 0, 0, GLsizei(s.width),
-                    GLsizei(s.height), bits, GL_NEAREST);
-  profile::gpu_done();
-  glBindFramebuffer(GL_FRAMEBUFFER, s.fbo);
-  if (glGetError() != GL_NO_ERROR) {
-    gl_failure_ = "the flush's copy failed in GL";
-    return false;
-  }
+  // Round 086: nothing is copied, in GL or out of it. The buffers that changed owe VRAM their
+  // bytes, which the write-back reads from the buffers themselves; while no draw follows, those
+  // are the flushed bytes (A126).
   for (int i = 0; i < 2; ++i) {
     s.unwritten[i] |= s.changed[i];
     s.changed[i] = false;
@@ -538,18 +518,24 @@ bool Targets::flush(const pica::Gpu& gpu, uint32_t* stop) {
 }
 
 bool Targets::invalidate(const pica::Gpu&, uint32_t* stop) {
-  gl_failure_ = nullptr;
+  gl_failure_ = stop_case_ = nullptr;
   if (current_ < 0 || !set_[current_].held) return true;
   Set& s = set_[current_];
   if (!s.changed[0] && !s.changed[1]) return true;
   *stop = 0x110;
+  // A buffer flushed and drawn into since: the flushed bytes are no longer held anywhere
+  // (round 086), so the INVALIDATE that would drop the later draws stops by name (D16).
+  if (after_flush(s)) {
+    stop_case_ = "FRAMEBUFFER_INVALIDATE (0x110) after draws that follow a FLUSH";
+    return false;
+  }
   if (!write_back(s)) return false;
   s.held = s.changed[0] = s.changed[1] = false;
   return true;
 }
 
 bool Targets::sync(uint32_t addr, uint32_t size, bool write) {
-  gl_failure_ = nullptr;
+  gl_failure_ = stop_case_ = nullptr;
   const uint64_t end = uint64_t(addr) + size;
   // Only the pair bound last can hold changes not flushed (bind() stops before it moves away).
   if (write && current_ >= 0) {
@@ -571,6 +557,14 @@ bool Targets::sync(uint32_t addr, uint32_t size, bool write) {
     }
     // A writer that meets a held buffer drops both (below), so everything a flush left is
     // written back first: nothing may stay unwritten once nothing is held (review 146).
+    if ((owed || (write && hit)) && after_flush(s)) {
+      // A reader of a buffer flushed and drawn into since (a writer stops above): it would see
+      // the flushed bytes, which are no longer held anywhere (round 086, D16).
+      snprintf(stop_line_, sizeof stop_line_,
+               "read of 0x%08X+0x%X in render targets drawn into after a FLUSH", addr, size);
+      stop_case_ = stop_line_;
+      return false;
+    }
     if ((owed || (write && hit)) && !write_back(s)) return false;
     if (write && hit) s.held = false;
   }
@@ -586,22 +580,24 @@ bool Targets::sync(uint32_t addr, uint32_t size, bool write) {
 
 bool Targets::transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes, uint32_t dst,
                        uint32_t out_bytes, bool* done) {
-  gl_failure_ = nullptr;
+  gl_failure_ = stop_case_ = nullptr;
   *done = false;
   const bool half = (t.flags >> 24 & 3) == 1;
   const uint32_t out_w = half ? t.out_w / 2 : t.out_w;
   uint8_t* to = memory(dst, out_bytes);
-  // The source: exactly the colour buffer of a held pair, its flushed copy not yet in VRAM (so
-  // the copy holds what VRAM should; once written back, VRAM is read as before).
+  // The source: exactly the colour buffer of a held pair, flushed, not yet in VRAM and not drawn
+  // into since (so the buffer holds what VRAM should; once written back, VRAM is read as before;
+  // drawn into since, the caller's sync() stops, round 086).
   int i = 0;
-  while (i < kSets && !(set_[i].held && set_[i].unwritten[0] && set_[i].fb.colour_addr == src &&
-                        set_[i].width == t.in_w && set_[i].height == t.in_h))
+  while (i < kSets && !(set_[i].held && set_[i].unwritten[0] && !set_[i].changed[0] &&
+                        set_[i].fb.colour_addr == src && set_[i].width == t.in_w &&
+                        set_[i].height == t.in_h))
     ++i;
   if (i == kSets || to == nullptr || uint64_t(t.in_w) * t.in_h * 4 != in_bytes ||
       uint64_t(out_w) * t.out_h * 3 != out_bytes)
     return true;
   // Nothing else held in GL shares a byte with the source, and no held buffer with the
-  // destination: then the source's bytes are the flushed copy's, and the destination is memory
+  // destination: then the source's bytes are the flushed ones, and the destination is memory
   // or an output (sync() below) alone. Otherwise the caller syncs and runs it from memory.
   for (int j = 0; j < kSets; ++j) {
     const Set& s = set_[j];
@@ -650,7 +646,7 @@ bool Targets::transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes,
   glBindFramebuffer(GL_FRAMEBUFFER, o.fbo);
   bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
   glViewport(0, 0, GLsizei(out_w), GLsizei(t.out_h));
-  pass_state(pack_vao_, set_[i].flushed[0]);
+  pass_state(pack_vao_, set_[i].colour);
   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
   glUseProgram(transfer_program_);
   glUniform1i(glGetUniformLocation(transfer_program_, "transfer_in"), GLint(kPackUnit));
@@ -705,7 +701,7 @@ bool Targets::write_output(Output& o) {
 }
 
 uint32_t Targets::screen_texture(uint32_t addr, uint32_t rows, int screen) {
-  gl_failure_ = nullptr;
+  gl_failure_ = stop_case_ = nullptr;
   const uint32_t bytes = rows * 240 * 3;
   for (const Output& o : output_)
     if (o.owed && o.addr == addr && o.bytes == bytes && o.width == 240 && o.rows == rows)
@@ -737,18 +733,41 @@ uint32_t Targets::screen_texture(uint32_t addr, uint32_t rows, int screen) {
 }
 
 bool Targets::finish() {
-  gl_failure_ = nullptr;
-  for (Set& s : set_)
-    if (!write_back(s)) return false;
+  gl_failure_ = stop_case_ = nullptr;
+  // A buffer flushed and drawn into since (round 086): its flushed bytes are no longer held, so it
+  // is not written; the rest is, and the end names the case (D16).
+  bool after = false;
+  for (Set& s : set_) {
+    bool skip[2];
+    for (int i = 0; i < 2; ++i) {
+      skip[i] = s.unwritten[i] && s.changed[i];
+      after |= skip[i];
+      if (skip[i]) s.unwritten[i] = false;
+    }
+    const bool ok = write_back(s);
+    for (int i = 0; i < 2; ++i) s.unwritten[i] |= skip[i];
+    if (!ok) return false;
+  }
   for (Output& o : output_)
     if (o.owed && !write_output(o)) return false;
-  return true;
+  if (after) stop_case_ = "the end of the replay after draws that follow a FLUSH";
+  return !after;
 }
 
-// Reads the flushed copies of the buffers that owe VRAM bytes back and writes them in tiles (colour
-// by glReadPixels; depth and stencil through read_depth_stencil(), the same on host and device).
+bool Targets::after_flush(const Set& s) {
+  return (s.unwritten[0] && s.changed[0]) || (s.unwritten[1] && s.changed[1]);
+}
+
+// Reads the buffers that owe VRAM bytes back and writes them in tiles (colour by glReadPixels;
+// depth and stencil through read_depth_stencil(), the same on host and device). Since round 086
+// the buffers themselves are read: every caller has made sure that no draw followed the flush in
+// a buffer that owes bytes (after_flush()), so they hold what the flush left.
 bool Targets::write_back(Set& s) {
   if (!s.unwritten[0] && !s.unwritten[1]) return true;
+  if (after_flush(s)) {  // a caller's mistake, not the game's
+    gl_failure_ = "a write-back met draws after a FLUSH (targets.cpp)";
+    return false;
+  }
   uint32_t* linear = static_cast<uint32_t*>(malloc(size_t(s.width) * s.height * 4));
   if (linear == nullptr) {
     gl_failure_ = "out of memory for the read-back";
@@ -757,7 +776,7 @@ bool Targets::write_back(Set& s) {
   profile::gpu_wait();
   GLint draw = 0;
   glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
-  glBindFramebuffer(GL_FRAMEBUFFER, s.flushed_fbo);
+  glBindFramebuffer(GL_FRAMEBUFFER, s.fbo);
   glPixelStorei(GL_PACK_ALIGNMENT, 4);
   bool ok = true;
   if (s.unwritten[0]) {
@@ -774,12 +793,12 @@ bool Targets::write_back(Set& s) {
     // Once, before the first depth read-back: the conversion that gives a sample back exactly
     // (ledger A167). The values: every 257th depth, so that each low byte occurs.
     ok = depth_model();
-    glBindFramebuffer(GL_FRAMEBUFFER, s.flushed_fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, s.fbo);
   }
   if (ok && s.unwritten[1]) {
     {
       profile::Scope pass(profile::kDepthPass);
-      ok = read_depth_stencil(s.flushed[1], s.width, s.height, linear);
+      ok = read_depth_stencil(s.depth, s.width, s.height, linear);
     }
     profile::Scope detile(profile::kDetileDepth);
     if (ok) copy(vram_ + (s.fb.depth_addr - pica::kVramPhysical), linear, s.width, s.height, false, true);

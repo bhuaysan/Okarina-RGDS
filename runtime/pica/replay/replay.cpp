@@ -238,6 +238,8 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
           *stop = false;
           return bad("GL: frame %u GX DisplayTransfer: %s", k, s.targets->gl_failure());
         }
+        if (s.targets->stop_case() != nullptr)  // round 086: its source drawn into after a FLUSH
+          return bad("pica: STOP GX DisplayTransfer %s frame %u", s.targets->stop_case(), k);
         return bad("pica: STOP GX DisplayTransfer into render targets not flushed frame %u", k);
       }
       if (!in_gl) {
@@ -273,6 +275,9 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
     if (st.stop == pica::Stop::kNone) return true;
     *stop = true;
     pica::format_stop(st, g_line, sizeof g_line);
+    // A draw's reader or an INVALIDATE that met a buffer drawn into after a FLUSH (round 086):
+    // the case, not the register the handler stopped at.
+    if (s.targets->stop_case() != nullptr) bad("pica: STOP %s frame %u", s.targets->stop_case(), k);
     return false;
   }
   uint8_t* to = place(s, addr, size);
@@ -316,7 +321,10 @@ bool write_screens(State& s, const Shot& shot, uint32_t k) {
   for (int i = 0; i < 2; ++i) {
     if (s.screen[i] == nullptr)
       return bad("frame %u: no DisplayTransfer has loaded the %s screen", k, kScreen[i]);
-    if (!sync(s, s.screen_addr[i], kRowPixels * 3 * kRows[i], false))
+    const bool synced = sync(s, s.screen_addr[i], kRowPixels * 3 * kRows[i], false);
+    if (!synced && s.targets->stop_case() != nullptr)  // round 086
+      return bad("pica: STOP %s screen %s frame %u", kScreen[i], s.targets->stop_case(), k);
+    if (!synced)
       return bad("GL: frame %u %s screen: %s", k, kScreen[i],
                  s.targets->gl_failure() != nullptr ? s.targets->gl_failure() : "?");
     png::Image image;
@@ -343,7 +351,10 @@ bool one_frame(State& s, const uint8_t* frame, uint32_t size, uint32_t k, const 
     ok = act(s, frame + p, k, n, stop);
   if (ok && s.expect_next < s.expect_end)
     ok = bad("frame %u: GX %s is not followed by the records it causes", k, kGxNames[s.gx]);
-  if (ok && shot != nullptr && k == shot->frame) ok = write_screens(s, *shot, k);
+  if (ok && shot != nullptr && k == shot->frame) {
+    ok = write_screens(s, *shot, k);
+    if (!ok) *stop = s.targets->stop_case() != nullptr;  // round 086: a STOP, not a FAIL
+  }
   return ok;
 }
 
@@ -429,7 +440,14 @@ int replay(const char* dir, const Shot* shot) {
   if (data != nullptr) fclose(data);
   if (index != nullptr) fclose(index);
   // The end of the replay is the last reader of VRAM: what a flush left is written now (A126).
-  if ((ok || stop) && !targets.finish()) {
+  const bool written = !(ok || stop) || targets.finish();
+  if (!written && targets.stop_case() != nullptr) {
+    // Round 086: a buffer drawn into after a FLUSH is not written; the rest is. A replay that ran
+    // to its end stops naming that; one that stopped before keeps its own line.
+    if (ok) bad("pica: STOP %s after %u frames", targets.stop_case(), frames);
+    ok = false;
+    stop = true;
+  } else if (!written) {
     ok = stop = false;
     bad("GL: the render targets could not be written back to VRAM: %s",
         targets.gl_failure() != nullptr ? targets.gl_failure() : "?");
@@ -506,8 +524,11 @@ const uint8_t* session_screen(Session* session, int screen, uint32_t* rows) {
   *rows = kRows[screen];
   if (s.screen[screen] == nullptr) return nullptr;
   if (!sync(s, s.screen_addr[screen], kRowPixels * 3 * kRows[screen], false)) {
-    bad("GL: the %s screen: %s", kScreen[screen],
-        s.targets->gl_failure() != nullptr ? s.targets->gl_failure() : "?");
+    if (s.targets->stop_case() != nullptr)  // round 086
+      bad("pica: STOP %s screen %s", kScreen[screen], s.targets->stop_case());
+    else
+      bad("GL: the %s screen: %s", kScreen[screen],
+          s.targets->gl_failure() != nullptr ? s.targets->gl_failure() : "?");
     return nullptr;
   }
   return s.screen[screen];
@@ -524,7 +545,9 @@ uint32_t session_screen_texture(Session* session, int screen, uint32_t* rows) {
   if (s.screen[screen] == nullptr) return 0;
   const uint32_t texture =
       s.targets->screen_texture(physical(s.screen_addr[screen]), kRows[screen], screen);
-  if (texture == 0)
+  if (texture == 0 && s.targets->stop_case() != nullptr)  // round 086
+    bad("pica: STOP %s screen %s", kScreen[screen], s.targets->stop_case());
+  else if (texture == 0)
     bad("GL: the %s screen: %s", kScreen[screen],
         s.targets->gl_failure() != nullptr ? s.targets->gl_failure() : "not in memory");
   return texture;
