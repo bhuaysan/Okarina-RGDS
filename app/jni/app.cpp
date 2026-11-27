@@ -366,8 +366,16 @@ void* run(void*) {
   posix_spawn_file_actions_adddup2(&actions, 1, 2);
   char* argv[] = {guest, image, const_cast<char*>("--frames"), frames,
                   const_cast<char*>("--save-dir"), save, const_cast<char*>("--boundary"), path,
-                  const_cast<char*>("--romfs"), romfs, nullptr};
-  if (g_opt.romfs[0] == '\0') argv[8] = nullptr;  // no container: the synthetic program's run
+                  nullptr, nullptr, nullptr, nullptr, nullptr};
+  int argc = 8;
+  if (g_opt.profile != 0) {  // round 089: the guest's stages, every 100 frames, into guest.log
+    argv[argc++] = const_cast<char*>("--measure");
+    argv[argc++] = const_cast<char*>("100");
+  }
+  if (g_opt.romfs[0] != '\0') {  // without a container: the synthetic program's run
+    argv[argc++] = const_cast<char*>("--romfs");
+    argv[argc++] = romfs;
+  }
   pid_t child = -1;
   const int sp = posix_spawn(&child, guest, &actions, nullptr, argv, environ);
   LOG("guest started: %s pid %d (spawn %d), image %s, romfs %s, save %s, frames %s, wait %d ms, "
@@ -391,7 +399,7 @@ void* run(void*) {
   uint64_t first = 0, measure_from = 0, measure_to = 0;
   bool stopping = false, ok = true, exited = false;
   int code = -1;
-  uint32_t k = 0;
+  uint32_t k = 0, measured_from_k = 0;  // frames read; the one shown first in the measure window
   while (!g_quit) {
     const uint8_t* record;
     uint32_t size;
@@ -473,17 +481,24 @@ void* run(void*) {
       measure_to = measure_from + uint64_t(g_opt.measure_s) * 1000000000ull;
       LOG("first frame shown");
     }
+    if (!stopping && t >= measure_from && ntimes == 0) measured_from_k = k - 1;
     if (!stopping && t >= measure_from && ntimes < max_times) times[ntimes++] = t;
     if (!stopping && g_opt.measure_s > 0 && t >= measure_to) {
       // The measurement: intervals between frames shown, sorted.
       const size_t n = ntimes - 1;
+      // The mean rate (round 089): frames shown per second from the first measured frame to the
+      // last, since the intervals' p50 falls on either of two modes (review 185).
+      const double mean_fps = double(n) * 1e9 / double(times[n] - times[0]);
       for (size_t i = 0; i < n; ++i) times[i] = times[i + 1] - times[i];
       qsort(times, n, sizeof(uint64_t), compare_u64);
       const double p50 = double(times[n / 2]) / 1e6, p95 = double(times[n * 95 / 100]) / 1e6;
       LOG("MEASURE interval %d: %zu frames in %d s after %d s warm-up; frame time p50 %.3f ms "
-          "p95 %.3f ms max %.3f ms; fps p50 %.2f p95 %.2f; RSS app %ld kB guest %ld kB",
+          "p95 %.3f ms max %.3f ms; fps p50 %.2f p95 %.2f mean %.2f; RSS app %ld kB guest %ld kB",
           g_opt.interval, n, g_opt.measure_s, g_opt.warmup_s, p50, p95,
-          double(times[n - 1]) / 1e6, 1000.0 / p50, 1000.0 / p95, rss_kb(getpid()), rss_kb(child));
+          double(times[n - 1]) / 1e6, 1000.0 / p50, 1000.0 / p95, mean_fps, rss_kb(getpid()),
+          rss_kb(child));
+      LOG("MEASURE guest frames %u-%u read in the window (guest.log: guest: MEASURE lines)",
+          measured_from_k, k - 1);
       qsort(work, nwork, sizeof(uint64_t), compare_u64);
       LOG("MEASURE frame work without the display (%zu frames): p50 %.3f ms p95 %.3f ms max %.3f ms",
           nwork, double(work[nwork / 2]) / 1e6, double(work[nwork * 95 / 100]) / 1e6,

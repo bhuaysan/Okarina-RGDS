@@ -80,6 +80,10 @@ bool capture_set(const char* dir, const char** why);
 // 078). Called by main() before the game starts; false, with *why the reason, if the file cannot
 // be opened or is not this build's layout; capture.cpp.
 bool capture_boundary_set(const char* path, const char** why);
+// The guest's --measure argument (round 089): with --capture or --boundary, a line "guest: MEASURE
+// frames a-b ..." every that many frames, the guest's frame time split into stages; capture.cpp.
+// False, with *why the reason, unless it is a number from 1 to 100000.
+bool capture_measure_set(const char* text, const char** why);
 // The code the process is about to exit with (0 ExitProcess, 3 STOP, 4 END), for the boundary's
 // control page; called just before each exit().
 void capture_exit_code(int code);

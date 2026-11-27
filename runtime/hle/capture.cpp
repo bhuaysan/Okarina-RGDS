@@ -27,6 +27,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "../guest/guest.h"
@@ -53,6 +54,34 @@ uint32_t g_frame = 0;      // the frame being recorded: VBlank pairs raised befo
 uint8_t* g_buf = nullptr;  // the frame record being built: header, then its records
 uint32_t g_used = 0, g_size = 0, g_records = 0;
 
+// --measure N (round 089): the guest's own frame time split into stages, as a mean per frame
+// over each N frames, on one line "guest: MEASURE ..." (stderr). Off (0) by default: the times
+// differ run to run and every other line of the log must not. The stages (ns, summed over the
+// window): the compare of the linear heap with what the recording holds (record_changes without
+// the copies it makes), the copies into the frame record (lists, memory ranges, framebuffer
+// info), the writes of capture.bin, the wait for a free slot of the ring and the copy into it.
+// The rest of the frame's wall time is the game's code and every other service call.
+uint32_t g_measure = 0;       // N, 0 while off
+uint64_t g_measure_at = 0;    // when the window began (0: at the next frame boundary)
+uint32_t g_measure_from = 0;  // its first frame
+enum Stage { kCompare, kCopy, kFile, kWait, kSlot, kStages };
+uint64_t g_stage[kStages] = {};
+uint64_t g_pages = 0, g_commands = 0, g_bytes = 0, g_faults = 0;   // summed over the window
+
+uint64_t now_ns() {
+  timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return uint64_t(t.tv_sec) * 1000000000ull + uint64_t(t.tv_nsec);
+}
+uint64_t stage_start() { return g_measure != 0 ? now_ns() : 0; }
+// Adds the time since t0 to a stage while --measure is on; returns now (0 while off).
+uint64_t stage_add(Stage s, uint64_t t0) {
+  if (g_measure == 0) return 0;
+  const uint64_t t = now_ns();
+  g_stage[s] += t - t0;
+  return t;
+}
+
 // The linear heap as a replay of the recording has it so far: zeros at the start, like the heap
 // (fresh anonymous memory, svc_memory.cpp), and every MEMORY record inside the heap is copied
 // here too. g_shadow[i] is the byte at kLinear + i; g_shadow_size grows with the heap.
@@ -72,6 +101,7 @@ uint32_t g_shadow_size = 0;
 }
 
 void put(const void* bytes, uint32_t size) {
+  const uint64_t t0 = stage_start();
   if (size > g_size - g_used) {
     uint32_t want = g_size == 0 ? 0x10000 : g_size;
     while (want - g_used < size) {
@@ -85,6 +115,7 @@ void put(const void* bytes, uint32_t size) {
   }
   memcpy(g_buf + g_used, bytes, size);
   g_used += size;
+  stage_add(kCopy, t0);
 }
 
 void put_u32(uint32_t value) { put(&value, 4); }
@@ -130,7 +161,24 @@ void boundary_end(int code, const char* line) {
 void publish() {
   if (g_boundary.control == nullptr) return;
   char line[160];
-  switch (boundary::publish(g_boundary, g_frame, g_buf, g_used)) {
+  uint64_t t0 = stage_start();
+  if (g_measure != 0) {
+    // The wait for a free slot apart from the copy into it: publish()'s own wait, run here first
+    // (one wait at most per try, as there); publish() then finds the slot free, or the stop, or
+    // after its own timeout the app gone, and says so as without --measure.
+    boundary::Control& c = *g_boundary.control;
+    for (;;) {
+      const uint32_t seen = boundary::load(c.app_signal);
+      if (boundary::load(c.app_request) == boundary::kStop ||
+          g_frame - boundary::load(c.frame_done) < boundary::kFrameSlots ||
+          !boundary::wait(c.app_signal, seen, c.wait_ms))
+        break;
+    }
+    t0 = stage_add(kWait, t0);
+  }
+  const boundary::Publish published = boundary::publish(g_boundary, g_frame, g_buf, g_used);
+  stage_add(kSlot, t0);
+  switch (published) {
     case boundary::Publish::kOk:
       return;
     case boundary::Publish::kStop:
@@ -151,14 +199,44 @@ void frame_end() {
   fbinfo();
   memcpy(g_buf + 8, &g_used, 4);
   memcpy(g_buf + 12, &g_records, 4);
+  g_bytes += g_used;
   if (g_data != nullptr) {
+    const uint64_t t0 = stage_start();
     const uint32_t entry[4] = {g_frame, g_used, uint32_t(g_offset), uint32_t(g_offset >> 32)};
     if (fwrite(g_buf, 1, g_used, g_data) != g_used || fwrite(entry, 4, 4, g_index) != 4 ||
         fflush(g_data) != 0 || fflush(g_index) != 0)
       fail("cannot write the recording");
     g_offset += g_used;
+    stage_add(kFile, t0);
   }
   publish();
+}
+
+// --measure: at a frame boundary, the line for the window that ends here, every N frames.
+void measure_reset(uint64_t at, uint32_t frame) {
+  g_measure_at = at, g_measure_from = frame;
+  for (uint64_t& v : g_stage) v = 0;
+  g_pages = g_commands = g_bytes = g_faults = 0;
+}
+void measure_frame(uint32_t frame) {
+  if (g_measure == 0) return;
+  const uint64_t t = now_ns();
+  if (g_measure_at == 0) return measure_reset(t, frame);   // the first window starts here
+  const uint32_t n = frame - g_measure_from;
+  if (n < g_measure) return;
+  const double f = 1e6 * n;
+  const uint64_t all = t - g_measure_at;
+  uint64_t parts = 0;
+  for (uint64_t v : g_stage) parts += v;
+  fprintf(stderr,
+          "guest: MEASURE frames %u-%u, mean ms per frame: frame %.3f | game %.3f | compare %.3f "
+          "copy %.3f file %.3f | wait %.3f slot %.3f | per frame: %.1f GX commands, %.0f heap "
+          "pages compared, %.1f write faults, %.0f record bytes\n",
+          g_measure_from, frame - 1, double(all) / f, double(all - parts) / f,
+          double(g_stage[kCompare]) / f, double(g_stage[kCopy]) / f, double(g_stage[kFile]) / f,
+          double(g_stage[kWait]) / f, double(g_stage[kSlot]) / f, double(g_commands) / n,
+          double(g_pages) / n, double(g_faults) / n, double(g_bytes) / n);
+  measure_reset(t, frame);
 }
 
 // Any exit (ExitProcess, STOP, END) ends the frame being recorded; with --boundary it is
@@ -208,6 +286,8 @@ void shadow_grow(uint32_t end) {
 // recording holds, in address order; afterwards a replay's heap equals the guest's. A page that is
 // not guest memory (freed) is skipped: nothing may read it.
 void record_changes() {
+  const uint64_t t0 = stage_start();
+  const uint64_t copied = g_stage[kCopy];
   const uint32_t end = linear_heap_end();
   shadow_grow(end);
   uint32_t run = 0;   // the start of the open run, 0 while none is open
@@ -218,6 +298,7 @@ void record_changes() {
   for (uint32_t page = kLinear; page < end; page += kPage) {
     const uint8_t* now = reinterpret_cast<const uint8_t*>(page);
     const uint8_t* had = g_shadow + (page - kLinear);
+    ++g_pages;
     if (!guest_range_ok(page, kPage) || memcmp(now, had, kPage) == 0) {
       close(page);
       continue;
@@ -230,6 +311,7 @@ void record_changes() {
     }
   }
   close(end);
+  if (g_measure != 0) g_stage[kCompare] += now_ns() - t0 - (g_stage[kCopy] - copied);
 }
 
 }  // namespace
@@ -272,6 +354,7 @@ bool capture_boundary_input(uint32_t* pad, uint32_t* touch_xy, uint32_t* touch_d
 void capture_gx(const uint32_t* entry) {
   if (!g_on) return;
   // Every command reads memory but FlushCacheRegions (5), which records its buffers itself.
+  ++g_commands;
   if ((entry[0] & 0xFF) != 5) record_changes();
   record(kRecordGx, 32);
   put(entry, 32);
@@ -312,4 +395,14 @@ void capture_frame(uint32_t frame) {
   frame_end();
   g_frame = frame;
   frame_begin();
+  measure_frame(frame);
+}
+
+bool capture_measure_set(const char* text, const char** why) {
+  *why = "not a number of frames from 1 to 100000";
+  char* end = nullptr;
+  const unsigned long n = strtoul(text, &end, 10);
+  if (text[0] < '1' || text[0] > '9' || *end != 0 || n > 100000) return false;
+  g_measure = uint32_t(n);
+  return true;
 }
