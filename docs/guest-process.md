@@ -444,3 +444,13 @@ up|down <x> <y>` at frame 1 and at every change. A sample the app cannot write (
 touch off the 320x240 screen) stops by name. With both options the script wins and the app's
 block is not read, so every scripted test runs as before.
 
+**The app's circle pad and short presses (round 096, ledger A253-A255).** The sample also carries
+the circle pad (X and Y in the PAD entry's units, -156 to 156, Y up), which the guest writes where
+the script's `CPAD` goes: each entry's `+0xC`/`+0xE` and its direction bits 28-31 (A199). A pad
+past that range stops by name (`guest: STOP boundary input: circle pad (<x>, <y>) is not a sample
+the app writes`); every change of it prints `guest: input frame <n> cpad <x> <y>`. A press shorter
+than one frame is latched: the sample's `pressed` word holds every button of every sample the app
+wrote since the one the guest acknowledged last, and the guest takes `pad | pressed` from a sample
+it has not read before and `pad` from one it has (`boundary::take_input`), so such a press is held
+for exactly the next frame.
+

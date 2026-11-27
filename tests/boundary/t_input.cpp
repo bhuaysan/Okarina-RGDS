@@ -8,12 +8,22 @@
 //              Reads that met the writer mid-write are allowed (they return false) and counted;
 //     no wait  with input_seq held odd (a writer stopped mid-write), read_input returns false
 //              after its bounded tries instead of waiting, and leaves the old sample alone.
-//   t_input live <file> <pad> <touch_xy> <touch_down> -- <command...>
-//     the app's side for a guest program: creates the boundary file, writes one input sample,
-//     runs the command (the guest with --boundary <file>), reads and frees every frame it
-//     publishes until it ends, and prints "t_input: command exit <n>"; exits 0 when it could do
-//     that, 1 otherwise.
+//     latch    (round 096) a press and release written between two guest reads (write_sample,
+//              take_input) is in the buttons of the next read and not in the one after; a held
+//              button stays; a latch the guest has acknowledged starts again; a failed read
+//              acknowledges nothing; a press missed by the acknowledgement race is seen once
+//              more, never lost;
+//     stick    (round 096) the app's stick mapping (app/jni/input.h, stick_cpad): the dead zone,
+//              the scale, the sign of Y, the clamp.
+//   t_input live <file> <pad> <touch_xy> <touch_down> [cpad=<x>,<y>] [then=<pad>] -- <command...>
+//     the app's side for a guest program: creates the boundary file, writes one input sample
+//     (with the circle pad <x>, <y>; then, with then=, a second sample with the buttons <pad>,
+//     both before the guest starts, through the latch as the app writes them), runs the command
+//     (the guest with --boundary <file>), reads and frees every frame it publishes until it ends,
+//     and prints "t_input: command exit <n>"; exits 0 when it could do that, 1 otherwise.
 #include "boundary.h"
+
+#include "../../app/jni/input.h"
 
 #include <signal.h>
 #include <stdio.h>
@@ -36,29 +46,111 @@ int g_fail = 0;
     }                                                                  \
   } while (0)
 
-// Sample c: the pad's twelve bits are c's low bits, touch_xy the rest of c, touch_down a hash of
-// c. A sample whose words come from two counters fails consistent(); the file's first sample,
-// all zero, is counter 0.
+// Sample c: the pad's twelve bits are c's low bits, touch_xy the rest of c, touch_down, cpad and
+// pressed hashes of c. A sample whose words come from two counters fails consistent(); the
+// file's first sample, all zero, is counter 0.
 Input make(uint32_t c) {
   Input in;
   in.pad = c & kPadMask;
   in.touch_xy = c >> 12;
   in.touch_down = c * 2654435761u ^ 0x5A5A5A5Au;
+  in.cpad = c * 40503u ^ 0xA5A5A5A5u;
+  in.pressed = c * 2246822519u ^ 0x3C3C3C3Cu;
   return in;
 }
 bool consistent(const Input& in, uint32_t* c) {
   *c = in.pad | in.touch_xy << 12;
-  if (in.pad == 0 && in.touch_xy == 0 && in.touch_down == 0) return true;  // before the writer
+  if (in.pad == 0 && in.touch_xy == 0 && in.touch_down == 0 && in.cpad == 0 && in.pressed == 0)
+    return true;  // before the writer
   const Input want = make(*c);
-  return in.pad == want.pad && in.touch_xy == want.touch_xy && in.touch_down == want.touch_down;
+  return in.pad == want.pad && in.touch_xy == want.touch_xy && in.touch_down == want.touch_down &&
+         in.cpad == want.cpad && in.pressed == want.pressed;
+}
+
+// latch: the app's writes and the guest's reads in one process, in a chosen order.
+void latch_tests(Control& c) {
+  Latch l;
+  Reader r;
+  Input in;
+  auto app = [&](uint32_t pad) {
+    in.pad = pad;
+    write_sample(c, l, in);
+  };
+  // A press and release between two reads: seen by the next read, not by the one after.
+  app(0x001);
+  app(0x000);
+  CHECK(take_input(c, r) == 0x001);
+  CHECK(take_input(c, r) == 0x000);
+  CHECK(load(c.input_ack) == load(c.input_seq));
+  // A held button stays while held, and goes at the read after its release.
+  app(0x002);
+  CHECK(take_input(c, r) == 0x002);
+  CHECK(take_input(c, r) == 0x002);
+  app(0x000);
+  CHECK(take_input(c, r) == 0x000);
+  // The latch starts again once the guest has acknowledged: a press of X after the guest read
+  // the release of B brings X alone, not B.
+  app(0x400);
+  app(0x000);
+  CHECK(take_input(c, r) == 0x400);
+  // Two short presses between two reads: both are seen in the one frame.
+  app(0x001);
+  app(0x000);
+  app(0x800);
+  app(0x000);
+  CHECK(take_input(c, r) == 0x801);
+  CHECK(take_input(c, r) == 0x000);
+  // A read that meets a write (input_seq odd) takes and acknowledges nothing: the press written
+  // before it is still seen at the next read that succeeds.
+  app(0x010);
+  app(0x000);
+  const uint32_t acked = load(c.input_ack);
+  store(c.input_seq, load(c.input_seq) + 1);
+  CHECK(take_input(c, r) == 0x000);   // the old sample, already taken
+  CHECK(load(c.input_ack) == acked);
+  store(c.input_seq, load(c.input_seq) + 1);
+  CHECK(take_input(c, r) == 0x010);
+  // The race: the guest reads the last sample after the app loaded input_ack and before its
+  // next write (forced here by leaving the acknowledgement behind): the press is seen once more,
+  // never lost.
+  app(0x020);
+  app(0x000);
+  CHECK(take_input(c, r) == 0x020);
+  store(c.input_ack, load(c.input_seq) - 2);   // as if the acknowledgement came late
+  app(0x000);   // the app's next event: its latch still holds 0x020
+  CHECK(load(c.input_pressed) == 0x020);
+  CHECK(take_input(c, r) == 0x020);
+  CHECK(take_input(c, r) == 0x000);
+  app(0x000);   // acknowledged now: the latch starts again
+  CHECK(load(c.input_pressed) == 0x000);
+  CHECK(take_input(c, r) == 0x000);
+  // The stick goes with the sample, untouched by the latch.
+  in.cpad = cpad_word(-156, 156);
+  app(0x000);
+  CHECK(take_input(c, r) == 0x000 && r.last.cpad == cpad_word(-156, 156));
+  in.cpad = 0;
+}
+
+void stick_tests() {
+  CHECK(stick_cpad(0, 0) == 0);
+  CHECK(stick_cpad(0.09f, 0) == 0 && stick_cpad(0.07f, -0.07f) == 0);   // inside the dead zone
+  CHECK(stick_cpad(0.11f, 0) == cpad_word(17, 0));                       // 0.11 * 156 = 17.16
+  CHECK(stick_cpad(1, 0) == cpad_word(156, 0) && stick_cpad(-1, 0) == cpad_word(-156, 0));
+  CHECK(stick_cpad(0, -1) == cpad_word(0, 156));                         // Android up is 3DS up
+  CHECK(stick_cpad(0, 1) == cpad_word(0, -156));
+  CHECK(stick_cpad(1.2f, -1.5f) == cpad_word(156, 156));                 // clamped
+  CHECK(stick_cpad(0.5f, 0.5f) == cpad_word(78, -78));
+  CHECK(stick_cpad(__builtin_nanf(""), 0.5f) == 0);
 }
 
 int tests(const char* dir) {
   // layout
   CHECK(offsetof(Control, input_seq) == 0x100 && offsetof(Control, input_pad) == 0x104);
   CHECK(offsetof(Control, input_touch_xy) == 0x108 && offsetof(Control, input_touch_down) == 0x10c);
+  CHECK(offsetof(Control, input_cpad) == 0x110 && offsetof(Control, input_pressed) == 0x114);
+  CHECK(offsetof(Control, input_ack) == 0x140 && offsetof(Control, input_ack) % 64 == 0);
   CHECK(offsetof(Control, input_seq) % 64 == 0 && offsetof(Control, input_seq) >= 0x084 + 60);
-  CHECK(kLayoutVersion == 2 && sizeof(Control) == 0x1000 && kFileBytes == 0x1000 + 3 * (8u << 20));
+  CHECK(kLayoutVersion == 3 && sizeof(Control) == 0x1000 && kFileBytes == 0x1000 + 3 * (8u << 20));
   char path[4096];
   snprintf(path, sizeof path, "%s/input.bin", dir);
   Map m;
@@ -69,7 +161,8 @@ int tests(const char* dir) {
   }
   CHECK(slot(m, 0) == m.base + 0x1000 && slot(m, 1) == m.base + 0x1000 + (8u << 20));
   Input z;
-  CHECK(read_input(*m.control, &z) && z.pad == 0 && z.touch_xy == 0 && z.touch_down == 0);
+  CHECK(read_input(*m.control, &z) && z.pad == 0 && z.touch_xy == 0 && z.touch_down == 0 &&
+        z.cpad == 0 && z.pressed == 0);
 
   // tear: the child writes, this process reads.
   constexpr uint32_t kSamples = 2000000;
@@ -120,6 +213,9 @@ int tests(const char* dir) {
   store(m.control->input_seq, load(m.control->input_seq) + 1);
   uint32_t c = 0;
   CHECK(read_input(*m.control, &keep) && consistent(keep, &c) && c == 77);
+
+  latch_tests(*m.control);
+  stick_tests();
   unlink(path);
   if (g_fail) return 1;
   printf("PASS input\n");
@@ -127,9 +223,21 @@ int tests(const char* dir) {
 }
 
 int live(int argc, char** argv) {
-  // live <file> <pad> <touch_xy> <touch_down> -- <command...>
-  if (argc < 8 || strcmp(argv[6], "--") != 0) {
-    printf("usage: t_input live <file> <pad> <touch_xy> <touch_down> -- <command...>\n");
+  // live <file> <pad> <touch_xy> <touch_down> [cpad=<x>,<y>] [then=<pad>] -- <command...>
+  int dash = 6;
+  int cx = 0, cy = 0;
+  long then = -1;
+  for (; dash < argc && strcmp(argv[dash], "--") != 0; ++dash) {
+    if (sscanf(argv[dash], "cpad=%d,%d", &cx, &cy) == 2) continue;
+    if (strncmp(argv[dash], "then=", 5) == 0) {
+      then = strtol(argv[dash] + 5, nullptr, 0);
+      continue;
+    }
+    dash = argc;
+  }
+  if (argc < 8 || dash + 1 >= argc) {
+    printf("usage: t_input live <file> <pad> <touch_xy> <touch_down> [cpad=<x>,<y>] [then=<pad>] "
+           "-- <command...>\n");
     return 1;
   }
   Map m;
@@ -142,10 +250,16 @@ int live(int argc, char** argv) {
   in.pad = uint32_t(strtoul(argv[3], nullptr, 0));
   in.touch_xy = uint32_t(strtoul(argv[4], nullptr, 0));
   in.touch_down = uint32_t(strtoul(argv[5], nullptr, 0));
-  write_input(*m.control, in);
+  in.cpad = cpad_word(cx, cy);
+  Latch latch;
+  write_sample(*m.control, latch, in);
+  if (then >= 0) {
+    in.pad = uint32_t(then);
+    write_sample(*m.control, latch, in);
+  }
   const pid_t child = fork();
   if (child == 0) {
-    execvp(argv[7], argv + 7);
+    execvp(argv[dash + 1], argv + dash + 1);
     _exit(127);
   }
   uint32_t k = 0;

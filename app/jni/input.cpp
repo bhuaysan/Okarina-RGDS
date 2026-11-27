@@ -8,6 +8,10 @@
 // (y - top) * 240 / h), rounded down, (0, 0) at the image's top left (ledger A180). A finger off
 // the image, or before the first frame placed it, is no touch: the 3DS has no touch outside its
 // screen, and nothing is clamped onto the edge.
+//
+// Round 096: the left stick is the circle pad (input.h, stick_cpad), and every sample goes
+// through boundary::write_sample, whose latch keeps a press shorter than one guest frame for the
+// next frame the guest reads.
 #include "input.h"
 
 #include <android/log.h>
@@ -22,10 +26,11 @@ boundary::Control* g_control = nullptr;  // set by the render thread, read by th
 int g_place[5];                          // x, y, w, h, width; valid once g_placed is 1
 uint32_t g_placed = 0;
 boundary::Input g_sample;                // the UI thread's latest sample
+boundary::Latch g_latch;                 // the buttons latched for the guest (UI thread only)
 
 void publish() {
   boundary::Control* c = __atomic_load_n(&g_control, __ATOMIC_ACQUIRE);
-  if (c != nullptr) boundary::write_input(*c, g_sample);
+  if (c != nullptr) boundary::write_sample(*c, g_latch, g_sample);
   // Before the boundary exists the sample is only kept: it is written with the next event.
 }
 
@@ -72,5 +77,16 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_touch(JNIEnv*, 
         unsigned(xy & 0xFFFF), unsigned(xy >> 16));
   g_sample.touch_xy = xy;
   g_sample.touch_down = touched;
+  publish();
+}
+
+extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_stick(JNIEnv*, jclass, jfloat x,
+                                                                       jfloat y) {
+  const uint32_t cpad = stick_cpad(x, y);
+  if (cpad == g_sample.cpad) return;
+  if (cpad == 0 || g_sample.cpad == 0)  // a line when the stick leaves or reaches the centre
+    LOG("input: stick %.2f %.2f -> cpad %d %d", double(x), double(y), int(int16_t(cpad & 0xFFFF)),
+        int(int16_t(cpad >> 16)));
+  g_sample.cpad = cpad;
   publish();
 }

@@ -13,6 +13,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include "../shared/boundary.h"
 #include "handles.h"
 #include "ipc.h"
 
@@ -58,8 +59,8 @@ uint32_t g_cpad = 0;          // the circle pad now: X in bits 0-15, Y in 16-31 
 uint32_t g_entry_pad = 0;     // the PAD state of the entry written last, bits 28-31 included
 uint32_t g_pad_updates = 0;   // PAD entries written so far
 // --boundary (round 082): the touch of the app's last sample and whether one was taken, for the
-// log line that names every change.
-uint32_t g_app_touch_xy = 0, g_app_touch_down = 0;
+// log line that names every change; the circle pad's for its own line (round 096).
+uint32_t g_app_touch_xy = 0, g_app_touch_down = 0, g_app_cpad = 0;
 bool g_app_seen = false;
 
 // HID Shared Memory, "PAD State": bits 0-11 are these buttons, in this order.
@@ -67,8 +68,10 @@ constexpr const char* kButtons[12] = {"A",  "B",    "SELECT", "START", "RIGHT", 
                                       "UP", "DOWN", "R",      "L",     "X",     "Y"};
 
 // HID Shared Memory, entry +0xC: "The range for these fields is approximately: -0x9C
-// (bottom/left) - 0x9C(top/right)"; a script value outside it is refused.
+// (bottom/left) - 0x9C(top/right)"; a script value outside it is refused, and so is an app's
+// (boundary::kCpadMax, the same value: round 096).
 constexpr int32_t kCpadMax = 0x9C;
+static_assert(kCpadMax == boundary::kCpadMax);
 
 // One coordinate of " CPAD <x> <y>": an optional '-' and 1 to 3 decimal digits, at most kCpadMax
 // in size. On success *p is past it.
@@ -181,20 +184,32 @@ uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events) {
       g_cpad = g_script[g_script_next++].cpad;
     }
   } else {
-    uint32_t pad = 0;
-    if (!capture_boundary_input(&pad, &touch_xy, &touch_down)) return 0;
+    // pad: this frame's buttons, the latch applied (boundary::take_input, round 096): a
+    // button pressed and released since the last frame is pressed in this one.
+    uint32_t pad = 0, latched = 0, cpad = 0;
+    if (!capture_boundary_input(&pad, &latched, &touch_xy, &touch_down, &cpad)) return 0;
     // The app writes only the twelve buttons and a pixel of the 320x240 bottom screen
     // (boundary.h, "Input"); anything else is a broken app, stopped by name, never passed on.
     const uint32_t x = touch_xy & 0xFFFF, y = touch_xy >> 16;
-    if ((pad & ~0xFFFu) != 0 || touch_down > 1 || (touch_down == 0 && touch_xy != 0) || x >= 320 ||
-        y >= 240)
+    if (((pad | latched) & ~0xFFFu) != 0 || touch_down > 1 || (touch_down == 0 && touch_xy != 0) ||
+        x >= 320 || y >= 240)
       hle_stop("boundary input: pad 0x%08x touch %u at (%u, %u) is not a sample the app writes",
-               unsigned(pad), unsigned(touch_down), unsigned(x), unsigned(y));
+               unsigned(pad | latched), unsigned(touch_down), unsigned(x), unsigned(y));
+    // The circle pad: within the range the script's CPAD has (round 096), else stopped by name.
+    const int32_t cx = int16_t(cpad & 0xFFFF), cy = int16_t(cpad >> 16);
+    if (cx < -kCpadMax || cx > kCpadMax || cy < -kCpadMax || cy > kCpadMax)
+      hle_stop("boundary input: circle pad (%d, %d) is not a sample the app writes", int(cx),
+               int(cy));
     if (!g_app_seen || pad != g_pad || touch_xy != g_app_touch_xy ||
         touch_down != g_app_touch_down)
       fprintf(stderr, "guest: input frame %u pad 0x%03x touch %s %u %u\n", unsigned(frame),
               unsigned(pad), touch_down != 0 ? "down" : "up", unsigned(x), unsigned(y));
+    if (cpad != g_app_cpad)   // centred from the start: a line only once the stick moves
+      fprintf(stderr, "guest: input frame %u cpad %d %d\n", unsigned(frame), int(cx), int(cy));
     g_pad = pad, g_app_touch_xy = touch_xy, g_app_touch_down = touch_down, g_app_seen = true;
+    g_app_cpad = cpad;
+    // The app's circle pad goes where the script's CPAD goes (round 096): one path below.
+    g_cpad = cpad;
     app = true;
   }
   // HID Shared Memory, offset 0: +0 the tick of this update, +8 the one before, +0x10 the index
@@ -204,15 +219,14 @@ uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events) {
   // index 0 first, then 1, ..., 7, then 0 again: the PAD state with the circle pad's direction
   // bits (A199), the bits that went 0 to 1 and those that went 1 to 0 since the last update, and
   // the circle pad, "the low s16 is the X coordinate, the high s16 is the Y coordinate", centred
-  // 0 (the script's CPAD, round 085; the app gives none: 0). The game maps the block read-only
+  // 0 (the script's CPAD, round 085, or the app's stick, round 096). The game maps the block read-only
   // (A66): it is made writable here, while no guest thread runs, and read-only again before any
   // does (A81).
   uint8_t* block = reinterpret_cast<uint8_t*>(g_shared->b);
   if (mprotect(block, kSharedSize, PROT_READ | PROT_WRITE) != 0) hle_stop("HID input: mprotect");
   const uint32_t index = g_pad_updates++ % 8;
-  const uint32_t cpad = app ? 0 : g_cpad;
-  const uint32_t pad = g_pad | cpad_bits(cpad), last = g_entry_pad;
-  const uint32_t entry[4] = {pad, pad & ~last, last & ~pad, cpad};
+  const uint32_t pad = g_pad | cpad_bits(g_cpad), last = g_entry_pad;
+  const uint32_t entry[4] = {pad, pad & ~last, last & ~pad, g_cpad};
   g_entry_pad = pad;
   memcpy(block + 0x8, block, 8);
   memcpy(block, &ticks, 8);

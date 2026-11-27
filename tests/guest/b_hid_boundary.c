@@ -14,7 +14,13 @@
 //     index move as the PAD's do) and its entry is all zero;
 //   sample A again with --input-script giving SELECT+START (0x00C) from frame 1: the script wins
 //     (guest-process.md section 11): the PAD holds 0x00C and the touch section stays all zero.
-// The program tells the three apart by the PAD state it reads.
+//   round 096: sample C, pad 0x002 (B), circle pad (-100, 120), not touched: each entry's +0xC
+//     holds the pad (X -100, Y 120), its PAD state 0x002 with bits 29 (X <= -41) and 30
+//     (Y >= 41) (ledger A199), +0x1C the buttons only;
+//   round 096: sample D, pad 0x001 (A) written and then pad 0 (released) before the guest's first
+//     read, a press shorter than a frame: frame 1's entry holds A pressed, frame 2's A released,
+//     the later ones nothing (the latch, runtime/shared/boundary.h).
+// The program tells the runs apart by the PAD state it reads at frame 1.
 static uint32_t pad_event[2], pad_done;
 static uint64_t pad_stack[256];
 
@@ -54,12 +60,20 @@ void test_main(void) {
     CHECK(shared[2] == (uint32_t)before && shared[3] == (uint32_t)(before >> 32));
     CHECK(shared[0x10 / 4] == index);
     if (k == 1) pad = shared[0x1C / 4];
-    CHECK(pad == 0x009 || pad == 0x0A0 || pad == 0x00C);
-    CHECK(shared[0x1C / 4] == pad && shared[0x20 / 4] == 0);
+    CHECK(pad == 0x009 || pad == 0x0A0 || pad == 0x00C || pad == 0x002 || pad == 0x001);
+    const uint32_t held = pad == 0x001 && k > 1 ? 0 : pad;   // sample D: A for one frame only
+    CHECK(shared[0x1C / 4] == held && shared[0x20 / 4] == 0);
     const volatile uint32_t* entry = shared + (0x28 + 0x10 * index) / 4;
-    CHECK(entry[0] == pad);
-    CHECK(entry[1] == (k == 1 ? pad : 0));            // pressed in the first update only
-    CHECK(entry[2] == 0 && entry[3] == 0);
+    if (pad == 0x002) {                               // sample C: the circle pad
+      CHECK(entry[0] == (0x002u | 1u << 29 | 1u << 30));
+      CHECK(entry[1] == (k == 1 ? (0x002u | 1u << 29 | 1u << 30) : 0));
+      CHECK(entry[2] == 0 && entry[3] == ((uint32_t)(-100 & 0xFFFF) | 120u << 16));
+    } else {
+      CHECK(entry[0] == held);
+      CHECK(entry[1] == (k == 1 ? pad : 0));          // pressed in the first update only
+      CHECK(entry[2] == (pad == 0x001 && k == 2 ? 0x001u : 0));   // sample D: released at 2
+      CHECK(entry[3] == 0);
+    }
     const volatile uint32_t* item = touch + (0x20 + 8 * index) / 4;
     if (pad == 0x00C) {                               // the script's run: no touch written
       for (uint32_t i = 0; i < 0x60 / 4; ++i) CHECK(touch[i] == 0);

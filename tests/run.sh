@@ -1686,6 +1686,36 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
     if [ "$in88_ok" -eq 1 ]; then
       echo "ok:   each rule of a bad input sample stops by name (y 240, a position while up, pad bit 12, touch_down 2)"
     fi
+    # --- round 096 (docs/reviews/189): the app's circle pad and the latch of short presses -------
+    # (i) B held, circle pad (-100, 120): the PAD entries hold the pad and its direction bits
+    # (b_hid_boundary sample C), the guest logs it once; (j) A written and released before the
+    # guest's first read: A is pressed in frame 1 and released in frame 2 (sample D); (k) a circle
+    # pad at X 157, past the range: the guest stops by name.
+    in96_ok=1
+    for c in i j k; do
+      case $c in
+        i) smp="0x002 0 0 cpad=-100,120"; want_exit=4; want_stop=""; want_in="guest: input frame 1 pad 0x002 touch up 0 0|guest: input frame 1 cpad -100 120|" ;;
+        j) smp="0x001 0 0 then=0"; want_exit=4; want_stop=""; want_in="guest: input frame 1 pad 0x001 touch up 0 0|guest: input frame 2 pad 0x000 touch up 0 0|" ;;
+        k) smp="0x000 0 0 cpad=157,0"; want_exit=3; want_stop="guest: STOP boundary input: circle pad (157, 0) is not a sample the app writes"; want_in="" ;;
+      esac
+      set +e
+      # shellcheck disable=SC2086
+      timeout -s KILL 120 "$BUILD/boundary/t_input" live "$LV/in-$c.bin" $smp -- sh tools/run-guest.sh "$FIX/guest/b_hid_boundary.elf" 30 "$FIX/guest/guest" --save-dir "$(save_dir b_hid_boundary tests/guest/b_hid_boundary.c)" --frames 10 --boundary "$LV/in-$c.bin" >"$LV/in-$c.txt" 2>&1; irc=$?
+      set -e
+      inputs=$(grep -a '^guest: input ' "$LV/in-$c.txt" | tr '\n' '|')
+      if [ "$irc" -ne 0 ] || [ "$inputs" != "$want_in" ] || ! grep -aqx "t_input: command exit $want_exit" "$LV/in-$c.txt"; then
+        echo "FAIL: b_hid_boundary sample $c (exit $irc):"; grep -a '^guest: \|^t_input\|^debug' "$LV/in-$c.txt" | tail -n 4; in96_ok=0; fail=1
+      elif [ "$want_exit" -eq 3 ]; then
+        [ "$(grep -a '^guest: STOP' "$LV/in-$c.txt")" = "$want_stop" ] ||
+          { echo "FAIL: b_hid_boundary sample $c did not stop by name:"; grep -a '^guest: STOP' "$LV/in-$c.txt"; in96_ok=0; fail=1; }
+      elif ! grep -aqx 'debug: PASS hid_boundary' "$LV/in-$c.txt" || grep -aq 'FAIL\|STOP' "$LV/in-$c.txt" ||
+           [ "$(grep -a '^guest: ' "$LV/in-$c.txt" | tail -n 1)" != "guest: END after 10 frames" ]; then
+        echo "FAIL: b_hid_boundary sample $c:"; grep -a '^guest: \|^debug' "$LV/in-$c.txt" | tail -n 4; in96_ok=0; fail=1
+      fi
+    done
+    if [ "$in96_ok" -eq 1 ]; then
+      echo "ok:   the app's circle pad reaches the PAD entries; a press released before a frame is seen in it; a pad past the range stops"
+    fi
     # --- end of round 078 guest checks -------------------------------------------------------
   else
     echo "FAIL: guest loader or its synthetic programs do not build:"; cat "$FIX/guest-build.txt"; fail=1
@@ -1729,7 +1759,7 @@ set +e
 timeout -s KILL 60 "$BUILD/boundary/t_input" "$FIX/boundary" >"$FIX/boundary/t_input.txt" 2>&1; tin=$?
 set -e
 if [ "$tin" -eq 0 ] && [ "$(tail -n 1 "$FIX/boundary/t_input.txt")" = "PASS input" ]; then
-  echo "ok:   the boundary's input block: layout, no torn sample, no wait (t_input)"
+  echo "ok:   the boundary's input block: layout, no torn sample, no wait, the latch, the stick (t_input)"
 else
   echo "FAIL: t_input (exit $tin):"; sed 's/^/      /' "$FIX/boundary/t_input.txt"; fail=1
 fi
