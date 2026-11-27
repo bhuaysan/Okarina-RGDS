@@ -357,19 +357,26 @@ inline uint32_t take_input(Control& c, Reader& r) {
 }
 
 // --- the app ----------------------------------------------------------------------------------
-// Creates (or truncates) the file, maps it, writes the identity and the sizes, and takes the
-// exclusive lock that tells the guest the app is alive. Before the guest is started.
+// Creates (or, once it holds the lock, empties) the file, maps it, writes the identity and the
+// sizes, and takes the exclusive lock that tells the guest the app is alive. Before the guest is
+// started.
 // audio_consumer (round 103): the app reads the audio ring (read_audio) and so paces the guest
 // (D24); high_water: the guest's wait mark, 1 to kAudioRingFrames.
 inline bool create(const char* path, uint32_t wait_ms, Map* m, const char** why,
                    bool audio_consumer = false, uint32_t high_water = kAudioHighWater) {
+  // Round 107 (ROADMAP item 85): the file is opened without O_TRUNC and emptied only once the
+  // lock is held. Truncated at open(2), a second create on a path that an earlier run still holds
+  // (the app's next activity before the last one's run is released, review 197 N4) shrank the
+  // file under that run's mappings - its guest's and its app's - before the lock refused it, and
+  // their next access past the end raised SIGBUS. Holding the lock, the file is emptied and sized
+  // again (two ftruncate(2)s), so a new run starts from a zeroed control page as before.
   *why = "cannot create the boundary file";
-  m->fd = open(path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  m->fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
   if (m->fd < 0) return false;
   *why = "cannot lock the boundary file";
   if (flock(m->fd, LOCK_EX | LOCK_NB) != 0) return false;
   *why = "cannot size or map the boundary file";
-  if (ftruncate(m->fd, kFileBytes) != 0) return false;
+  if (ftruncate(m->fd, 0) != 0 || ftruncate(m->fd, kFileBytes) != 0) return false;
   void* p = mmap(nullptr, kFileBytes, PROT_READ | PROT_WRITE, MAP_SHARED, m->fd, 0);
   if (p == MAP_FAILED) return false;
   m->base = static_cast<uint8_t*>(p);

@@ -53,5 +53,18 @@ else
   echo "FAIL: t_audio (exit $tau):"; sed 's/^/      /' "$FIX/boundary/t_audio.txt"; fail=1
 fi
 
+# --- round 107 (ROADMAP item 85): create() on a path an earlier run still holds ----------------
+# (tests/boundary/t_create.cpp): the second create fails by the lock and the first mapping stays
+# whole (the old O_TRUNC at open shrank the file under it: SIGBUS, exit 135); once released, the
+# path is created afresh from a zeroed control page.
+set +e
+timeout -s KILL 60 "$BUILD/boundary/t_create" "$FIX/boundary" >"$FIX/boundary/t_create.txt" 2>&1; tcr=$?
+set -e
+if [ "$tcr" -eq 0 ] && [ "$(tail -n 1 "$FIX/boundary/t_create.txt")" = "PASS create" ]; then
+  echo "ok:   a second create on a held boundary file fails by the lock and leaves the first mapping whole (t_create)"
+else
+  echo "FAIL: t_create (exit $tcr):"; sed 's/^/      /' "$FIX/boundary/t_create.txt"; fail=1
+fi
+
 
 area_done boundary
