@@ -7,6 +7,8 @@
 #   x_*.c                C programs that must FAIL (they prove a check can fail)
 #   c_*.c                C programs the host must kill (SIGSEGV): they write read-only memory
 #   f_*.c                C programs that never end by themselves: --frames must end them (exit 4)
+#   b_*.c                f_ programs that need the boundary's input block: tests/run.sh runs them
+#                        only under tests/boundary/t_input (round 082)
 # Usage: sh tests/guest/build.sh <out-dir>
 set -eu
 OUT=$(mkdir -p "${1:?usage: build.sh <out-dir>}" && cd "$1" && pwd)
@@ -21,7 +23,7 @@ asm() {  # <source.s> <out-name> <stack-size>
 asm smoke.s smoke 0x4000
 asm stop.s stop 0x4000
 asm smoke.s smoke-nostack 0     # the same program without a stack size: the loader must refuse it
-for src in t_*.c s_*.c x_*.c c_*.c f_*.c; do
+for src in t_*.c s_*.c x_*.c c_*.c f_*.c b_*.c; do
   [ -e "$src" ] || continue
   # rt.s first: its _start must be the first bytes of .text, at the entry address.
   # -N puts code and data into one segment at 0x00100000: a C program has data, and the

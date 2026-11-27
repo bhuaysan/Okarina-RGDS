@@ -28,6 +28,11 @@
 // flock(2) - Linux man-pages 6.13.txt), so the app opens the file O_CLOEXEC and the guest, which
 // opens it itself, can take a shared lock only once the app has died: then the app is gone.
 // The guest's end is what the app sees in run_state, and its exit code in exit_code.
+//
+// Input (round 082, ROADMAP item 68, owner's approval 2026-11-27 for this region only; layout
+// version 2): the app's latest buttons and touch, one sample of three words at 0x100 of the
+// control page, on cache lines of its own. One writer (the app's UI thread), one reader (the
+// guest, once per frame); the file size and the frame slots do not move. See "Input" below.
 #ifndef RUNTIME_SHARED_BOUNDARY_H
 #define RUNTIME_SHARED_BOUNDARY_H
 
@@ -54,7 +59,7 @@
 namespace boundary {
 
 constexpr uint32_t kMagic = 0x4233544Fu;  // the bytes "OT3B" in file order (review 117's nit)
-constexpr uint32_t kLayoutVersion = 1;
+constexpr uint32_t kLayoutVersion = 2;  // 2: the input block (round 082)
 constexpr uint32_t kPage = 0x1000;
 // The ring: one slot the guest writes, one the app renders, one ready (S11).
 constexpr uint32_t kFrameSlots = 3;
@@ -95,7 +100,16 @@ struct Control {              // offset 0, one page
   uint8_t pad1[0x080 - 0x044];
   uint32_t app_signal;        // 0x080 app; futex word the guest waits on: +1 after each change
                               //       of frame_done and of app_request
-  uint8_t pad2[0x1000 - 0x084];
+  uint8_t pad2[0x100 - 0x084];
+  // 0x100 app: the input sample (struct Input below), read by the guest once per frame
+  uint32_t input_seq;         // 0x100 even: the words below are one whole sample; odd: the app
+                              //       is writing them (a sequence lock, see read_input)
+  uint32_t input_pad;         // 0x104 PAD bits 0-11 as "PAD State" of docs/reference/HID Shared
+                              //       Memory - 3dbrew.html (bit set = pressed); no other bit
+  uint32_t input_touch_xy;    // 0x108 bottom-screen pixel: x (0-319) in bits 0-15, y (0-239) in
+                              //       bits 16-31; 0 while not touched
+  uint32_t input_touch_down;  // 0x10c 1 while the bottom screen is touched, else 0
+  uint8_t pad3[0x1000 - 0x110];
 };
 
 struct SlotHeader {           // at the start of each slot
@@ -112,6 +126,9 @@ static_assert(offsetof(Control, wait_ms) == 0x020 && offsetof(Control, guest_tim
 static_assert(offsetof(Control, app_timeouts) == 0x028 && offsetof(Control, frame_seq) == 0x02c);
 static_assert(offsetof(Control, frame_done) == 0x030);
 static_assert(offsetof(Control, guest_signal) == 0x040 && offsetof(Control, app_signal) == 0x080);
+static_assert(offsetof(Control, input_seq) == 0x100 && offsetof(Control, input_pad) == 0x104);
+static_assert(offsetof(Control, input_touch_xy) == 0x108 &&
+              offsetof(Control, input_touch_down) == 0x10c);
 static_assert(sizeof(Control) == kPage);
 static_assert(offsetof(SlotHeader, seq) == 0 && offsetof(SlotHeader, bytes_used) == 4);
 static_assert(sizeof(SlotHeader) == kSlotHeaderBytes);
@@ -153,6 +170,56 @@ inline bool wait(uint32_t& word, uint32_t seen, uint32_t ms) {
     if (errno == ETIMEDOUT) return false;
     if (errno != EINTR) return true;   // the caller re-checks every condition
   }
+}
+
+// --- input (round 082) ------------------------------------------------------------------------
+// One sample: the buttons and the touch the app saw last.
+struct Input {
+  uint32_t pad = 0;         // PAD bits 0-11
+  uint32_t touch_xy = 0;    // x | y << 16, 0 while not touched
+  uint32_t touch_down = 0;  // 1 while touched
+};
+constexpr uint32_t kPadMask = 0xFFFu;  // the twelve buttons of "PAD State", bits 0-11
+constexpr uint32_t kTouchWidth = 320, kTouchHeight = 240;  // the 3DS bottom screen
+
+// A sequence lock, so that a read never mixes two samples and the guest never waits for the app
+// (a design decision of round 082). Its correctness rests on the fence rules of the C++ memory
+// model ([atomics.fences]: a release fence before a relaxed store synchronises with an acquire
+// fence after a relaxed load that reads it), which no page in docs/reference/ holds, and on the
+// compilers emitting a DMB for those fences on armv7a and aarch64: ledger A178, measured by
+// tests/boundary/t_input on the host and on the RG DS. The writer makes input_seq odd, issues a
+// release fence, stores the words (relaxed atomics) and makes input_seq even again with a
+// release store; the reader loads input_seq (acquire), the words (relaxed), issues an acquire
+// fence and loads input_seq again: equal and even, the words are one sample. Every access is a
+// 32-bit __atomic, as for the futex words above, so none is a data race. One writer only: two
+// would need a lock between them; the app writes from its UI thread alone.
+inline void write_input(Control& c, const Input& in) {
+  const uint32_t s = __atomic_load_n(&c.input_seq, __ATOMIC_RELAXED);
+  __atomic_store_n(&c.input_seq, s + 1, __ATOMIC_RELAXED);
+  __atomic_thread_fence(__ATOMIC_RELEASE);
+  __atomic_store_n(&c.input_pad, in.pad, __ATOMIC_RELAXED);
+  __atomic_store_n(&c.input_touch_xy, in.touch_xy, __ATOMIC_RELAXED);
+  __atomic_store_n(&c.input_touch_down, in.touch_down, __ATOMIC_RELAXED);
+  __atomic_store_n(&c.input_seq, s + 2, __ATOMIC_RELEASE);
+}
+
+// Reads one whole sample into *out. It tries `tries` times and never waits: false when every try
+// met the writer in the middle of a write (the caller then keeps the sample it had).
+inline bool read_input(const Control& c, Input* out, uint32_t tries = 64) {
+  for (uint32_t i = 0; i < tries; ++i) {
+    const uint32_t s0 = __atomic_load_n(&c.input_seq, __ATOMIC_ACQUIRE);
+    Input in;
+    in.pad = __atomic_load_n(&c.input_pad, __ATOMIC_RELAXED);
+    in.touch_xy = __atomic_load_n(&c.input_touch_xy, __ATOMIC_RELAXED);
+    in.touch_down = __atomic_load_n(&c.input_touch_down, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    const uint32_t s1 = __atomic_load_n(&c.input_seq, __ATOMIC_RELAXED);
+    if (s0 == s1 && (s0 & 1) == 0) {
+      *out = in;
+      return true;
+    }
+  }
+  return false;
 }
 
 // --- the app ----------------------------------------------------------------------------------

@@ -260,6 +260,15 @@ bool capture_boundary_set(const char* path, const char** why) {
 
 void capture_exit_code(int code) { g_exit_code = code; }
 
+// --boundary's input block (round 082): the app's latest sample, read without waiting.
+bool capture_boundary_input(uint32_t* pad, uint32_t* touch_xy, uint32_t* touch_down) {
+  if (g_boundary.control == nullptr) return false;
+  static boundary::Input last;   // kept when every try met the app in a write (read_input)
+  boundary::read_input(*g_boundary.control, &last);
+  *pad = last.pad, *touch_xy = last.touch_xy, *touch_down = last.touch_down;
+  return true;
+}
+
 void capture_gx(const uint32_t* entry) {
   if (!g_on) return;
   // Every command reads memory but FlushCacheRegions (5), which records its buffers itself.
