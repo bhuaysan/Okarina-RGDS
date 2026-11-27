@@ -13,12 +13,18 @@
 //   spawn-fails     posix_spawn fails (no guest program in the library directory)
 //   spawn-fault     --es fault spawn, the same on the device
 //   boundary-fails  boundary::create fails (the file's name is a directory; after audio::open)
+//   quiet   a guest that publishes 2 frames and then nothing, ignoring every request (reviews
+//           122, 178: an orphan until --frames): the run ends by name about quiet_ms (300) after
+//           the last frame, the guest is killed after the grace and reaped, no stream is left
+//   slow    20 frames 150 ms apart (3 s) with quiet_ms 400: the quiet time counts from the last
+//           frame, not from the start, so the run ends ok
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <signal.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -30,7 +36,7 @@ extern "C" void Java_dev_oot3dnative_app_Main_start(
     JNIEnv* env, jclass, jobject top, jobject bottom, jint top_display, jint bottom_display,
     jstring files, jstring libs, jint frames, jint interval, jint warmup_s, jint measure_s,
     jint wait_ms, jint depthcheck, jint profile, jint audio, jint audio_hw, jstring image,
-    jstring romfs, jstring save, jstring input, jstring fault);
+    jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms);
 
 namespace {
 
@@ -51,6 +57,7 @@ struct Args {
   int frames = 5;
   int audio = 1;
   const char* fault = "";
+  int quiet = 5000;
 };
 
 void start(const Args& a) {
@@ -60,7 +67,7 @@ void start(const Args& a) {
                                       reinterpret_cast<jobject>(&surface[1]), 2, 0, js(g_files),
                                       js(g_libs), a.frames, 1, 0, 0, 100, 0, 0, a.audio, 8,
                                       js(a.image), js(""), js("save"), js(""),
-                                      js(a.fault));
+                                      js(a.fault), a.quiet);
 }
 
 // The guest's pid from the app's "guest started" line; -1 when it has none.
@@ -119,6 +126,41 @@ int main(int argc, char** argv) {
     check(end != nullptr && strncmp(end, "END FAIL", 8) == 0, "the run did not end FAIL");
     check(reaped(guest_pid(0)), "the guest was not reaped");
     check(fake::streams_open() == 0, "a stream is left open");
+  } else if (strcmp(g_case, "slow") == 0) {
+    Args a;
+    a.image = "slow";
+    a.frames = 20;
+    a.quiet = 400;
+    start(a);
+    const char* end = fake::log_wait("END ", 10000);
+    check(end != nullptr && strncmp(end, "END ok: frames read 20, published 20,", 37) == 0,
+          "the run did not end ok with 20 frames read");
+    const char* l = end != nullptr ? strstr(end, "the longest after it ") : nullptr;
+    check(l != nullptr && atoi(l + 21) >= 140 && atoi(l + 21) < 400,
+          "the longest wait is not one frame's 150 ms");
+    check(reaped(guest_pid(0)), "the guest was not reaped");
+  } else if (strcmp(g_case, "quiet") == 0) {
+    Args a;
+    a.image = "quiet";
+    a.quiet = 300;
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    start(a);
+    check(fake::log_wait("FAIL the guest has published no frame for ", 5000) != nullptr,
+          "no line names the quiet guest");
+    const char* end = fake::log_wait("END ", 5000);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    const double s = double(t1.tv_sec - t0.tv_sec) + double(t1.tv_nsec - t0.tv_nsec) / 1e9;
+    check(end != nullptr && strncmp(end, "END FAIL: frames read 2, published 2,", 37) == 0,
+          "the run did not end FAIL after the guest's 2 frames");
+    check(end != nullptr && strstr(end, "guest exit 137;") != nullptr, "the guest was not killed");
+    check(end != nullptr && strstr(end, "ended: the guest went quiet") != nullptr,
+          "the END line does not say the guest went quiet");
+    check(s < 3.0, "the run took 3 s or more to end");
+    check(fake::log_lines("FAIL the guest did not end within 1000 ms of the stop: killed") == 1,
+          "no line names the kill");
+    check(reaped(guest_pid(0)), "the guest was not reaped");
+    check(fake::streams_open() == 0, "a stream is left open");
   } else if (strncmp(g_case, "session-", 8) == 0 || strncmp(g_case, "spawn-", 6) == 0 ||
              strcmp(g_case, "boundary-fails") == 0) {
     Args a;
@@ -143,6 +185,17 @@ int main(int argc, char** argv) {
     return 2;
   }
   check(fake::calls_after_close() == 0, "a callback was asked of a closed stream");
+  // A failed case must not leave its guest behind on the host: one still running (our child,
+  // not yet waited for, so its pid cannot be another process's) is killed.
+  for (int i = 0, at = 0; fake::log_wait("guest started:", 0, at, &i) != nullptr; at = i + 1) {
+    const int pid = guest_pid(i);
+    int status;
+    if (pid > 0 && waitpid(pid, &status, WNOHANG) == 0) {
+      kill(pid, SIGKILL);
+      waitpid(pid, &status, 0);
+      check(false, "a guest was still running at the end");
+    }
+  }
   if (failures != 0) return 1;
   printf("PASS %s\n", g_case);
   return 0;

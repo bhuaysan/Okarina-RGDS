@@ -68,6 +68,7 @@ struct Options {
   char libs[1024];
   int frames, interval, warmup_s, measure_s, wait_ms, depthcheck, profile;
   int audio, audio_hw;  // round 104: 1 plays the audio ring; its high-water mark in frames
+  int quiet_ms;  // round 105: a guest that publishes no frame for this long is ended (0: never)
   int display[2];  // the Android display id each screen is on (top, bottom), for the log
   char image[256], romfs[256], save[256];  // names in `files` (Main.java); image "" = synthetic
   char input[256];  // round 094: the guest's --input-script, a name in `files`; "" = none
@@ -299,6 +300,9 @@ struct Run {
   int code = -1;
   uint32_t k = 0;      // frames read
   bool ok = true;
+  // Round 105: the app's waits for a frame (from the moment it asks for the next frame until it
+  // has it; its own work on a frame does not count), the first one and the longest after it.
+  uint64_t first_wait_ns = 0, longest_wait_ns = 0;
   char ended[160] = "";  // why the run ended, for the END line
 };
 
@@ -409,6 +413,11 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   int& code = r.code;
   uint32_t& k = r.k;
   uint32_t measured_from_k = 0;  // frames read; the one shown first in the measure window
+  // Round 105 (reviews 122, 178): a guest that stops publishing frames reads neither app_request
+  // nor the app's lock, so it would live on until --frames. The app measures how long it has
+  // waited for the next frame; past quiet_ms the run ends and finish() ends the guest (asked,
+  // then killed). 0 while no wait is going on.
+  uint64_t waiting_since = 0;
   // Round 104: an AUDIO line every 10 s from the guest's start, with the rate over those 10 s.
   const uint64_t audio_from = now_ns();
   uint64_t audio_next = audio_from + 10000000000ull;
@@ -430,6 +439,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     uint32_t size;
     bool bad;
     const uint64_t wait0 = now_ns();
+    if (waiting_since == 0) waiting_since = wait0;
     const boundary::Next got = boundary::next(m, k, &record, &size, &bad, &why);
     if (got == boundary::Next::kTimeout) {
       int status;
@@ -438,6 +448,13 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
         code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
         LOG("FAIL the guest ended without a word, exit %d", code);
         end(r, "the guest exited without a word");
+        break;
+      }
+      const uint64_t quiet = now_ns() - waiting_since;
+      if (g_opt.quiet_ms > 0 && quiet >= uint64_t(g_opt.quiet_ms) * 1000000ull) {
+        LOG("FAIL the guest has published no frame for %llu ms (after frame %u; quiet %d ms): "
+            "it is ended", (unsigned long long)(quiet / 1000000ull), k, g_opt.quiet_ms);
+        end(r, "the guest went quiet");
         break;
       }
       continue;
@@ -453,6 +470,9 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       break;
     }
     const uint64_t w0 = now_ns();
+    if (k == 0) r.first_wait_ns = w0 - waiting_since;
+    else if (w0 - waiting_since > r.longest_wait_ns) r.longest_wait_ns = w0 - waiting_since;
+    waiting_since = 0;
     if (!stopping && measure_from != 0 && w0 >= measure_from && !counting) {
       counting = true;  // the first measured frame: the stages count from here
       profile::reset();
@@ -564,16 +584,36 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
 }
 
 // Ends whatever play() got as far as, then logs the END line with why the run ended.
+// Round 105: how long finish() waits for a guest to end by itself - after its own stop, or after
+// the app asked it to stop - before it kills it. A guest that is asked ends at its next publish
+// or audio wait, within a frame or two; one that has stopped only has its exit left.
+constexpr uint64_t kGuestGraceMs = 1000;
+
 void finish(Run& r) {
   bool& ok = r.ok;
   if (r.child > 0 && !r.exited) {
     int status = 0;
     if (r.m.control != nullptr && boundary::load(r.m.control->run_state) != boundary::kStopped)
       boundary::request_stop(r.m);  // the guest sees it at its next publish or audio wait
-    while (waitpid(r.child, &status, 0) < 0) {
+    // Waited for without blocking, then killed: the guest is our child, so its pid stays ours
+    // (a zombie) until waitpid() takes it, and the kill cannot reach another process.
+    const uint64_t t0 = now_ns();
+    pid_t w = 0;
+    while ((w = waitpid(r.child, &status, WNOHANG)) == 0 &&
+           now_ns() - t0 < kGuestGraceMs * 1000000ull) {
+      struct timespec t = {0, 5000000};
+      nanosleep(&t, nullptr);
+    }
+    if (w == 0) {
+      kill(r.child, SIGKILL);
+      LOG("FAIL the guest did not end within %llu ms of the stop: killed",
+          (unsigned long long)kGuestGraceMs);
+      ok = false;
+      while ((w = waitpid(r.child, &status, 0)) < 0 && errno == EINTR) {
+      }
     }
     r.exited = true;
-    r.code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+    r.code = w == r.child ? (WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status)) : -1;
   }
   if (r.sink) audio::stop();  // no callback runs after this, and none reads the ring
   if (r.m.control == nullptr) {
@@ -603,11 +643,14 @@ void finish(Run& r) {
   LOG("END %s: frames read %u, published %u, done %u, timeouts guest %u app %u, run_state %u "
       "exit_code %d, guest exit %d; audio %s: frames read %u of %u written (%.2f a second), "
       "underruns %u (%llu frames of silence), xruns %d, guest audio timeouts %u dropped %u, "
-      "callbacks %u of %d-%d frames, reopened %u; ended: %s",
+      "callbacks %u of %d-%d frames, reopened %u; waits for a frame: the first %llu ms, the "
+      "longest after it %llu ms; ended: %s",
       ok ? "ok" : "FAIL", k, c.frame_seq, c.frame_done, c.guest_timeouts, c.app_timeouts,
       c.run_state, c.exit_code, code, sound ? "on" : "off", a.read, c.audio_written, audio_rate,
       a.underruns, (unsigned long long)a.silent, a.xruns, c.audio_timeouts, c.audio_dropped,
-      a.callbacks, a.min_frames, a.max_frames, a.reopened, r.ended[0] ? r.ended : "?");
+      a.callbacks, a.min_frames, a.max_frames, a.reopened,
+      (unsigned long long)(r.first_wait_ns / 1000000ull),
+      (unsigned long long)(r.longest_wait_ns / 1000000ull), r.ended[0] ? r.ended : "?");
 }
 
 void* run(void*) {
@@ -707,7 +750,8 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_start(
     jstring romfs,
     jstring save,
     jstring input,
-    jstring fault) {
+    jstring fault,
+    jint quiet_ms) {
   g_window[0] = ANativeWindow_fromSurface(env, top);
   g_window[1] = ANativeWindow_fromSurface(env, bottom);
   // A string longer than its buffer is refused, not cut (a cut name could name another file).
@@ -730,6 +774,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_start(
   g_opt.measure_s = measure_s, g_opt.wait_ms = wait_ms, g_opt.depthcheck = depthcheck;
   g_opt.profile = profile;
   g_opt.audio = audio, g_opt.audio_hw = audio_hw;
+  g_opt.quiet_ms = quiet_ms;
   g_opt.display[0] = top_display, g_opt.display[1] = bottom_display;
   pthread_create(&g_thread, nullptr, run, nullptr);
 }

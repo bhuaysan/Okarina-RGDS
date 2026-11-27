@@ -17,6 +17,8 @@
 //   audio    1: play the guest's audio through an AAudio stream, which then paces the guest
 //            (round 104, app/jni/audio.cpp); 0: no sound, the guest unpaced as before (default 1)
 //   audiohw  the audio ring's high-water mark in audio frames of 4.9 ms, 1-32 (default 8)
+//   quiet    ms the app waits for the guest's next frame before it ends the run and the guest
+//            (round 105; 0 never; default 5000)
 // and (am start ... --es <name> <value>; round 079), each a plain file or directory name in the
 // app's private files directory, never a path (AGENTS.md section 6; app/push-game.sh puts the
 // files there):
@@ -67,7 +69,7 @@ public final class Main extends Activity {
                                      int frames, int interval, int warmup, int measure, int wait,
                                      int depthcheck, int profile, int audio, int audioHw,
                                      String image, String romfs, String save, String input,
-                                     String fault);
+                                     String fault, int quiet);
 
     private static String text(Intent i, String name, String otherwise) {
         final String v = i.getStringExtra(name);
@@ -111,7 +113,7 @@ public final class Main extends Activity {
               i.getIntExtra("audio", 1), i.getIntExtra("audiohw", 8),
               text(i, "image", ""),
               text(i, "romfs", ""), text(i, "save", "save"), text(i, "input", ""),
-              text(i, "fault", ""));
+              text(i, "fault", ""), i.getIntExtra("quiet", 5000));
     }
 
     @SuppressWarnings("deprecation")

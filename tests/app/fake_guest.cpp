@@ -5,6 +5,7 @@
 //           next()'s checks: the record's magic, number and size) and ends as the guest does:
 //           kStopped and exit 4 after N frames, exit 5 when the app asks it to stop, 6 when the
 //           app is gone
+//   slow    as frames, one frame every 150 ms
 //   quiet   publishes 2 frames, then never publishes, reads nothing and never exits (a guest
 //           that has gone quiet: review 122's orphan)
 //   exit    exits 2 at once without touching the boundary
@@ -34,9 +35,10 @@ int main(int argc, char** argv) {
     return 2;
   }
   boundary::set_state(m, boundary::kRunning, 0);
-  const bool quiet = strcmp(mode, "quiet") == 0;
+  const bool quiet = strcmp(mode, "quiet") == 0, slow = strcmp(mode, "slow") == 0;
   if (quiet) frames = 2;
   for (uint32_t k = 0; k < frames; ++k) {
+    if (slow) usleep(150000);  // longer than the 100 ms wait: the app times out between frames
     const uint32_t record[4] = {0x4D415246u, k, 16, 0};  // "FRAM", frame k, 16 bytes, 0 records
     switch (boundary::publish(m, k, record, sizeof record)) {
       case boundary::Publish::kOk:
