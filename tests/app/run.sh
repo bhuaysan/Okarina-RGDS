@@ -1,0 +1,65 @@
+#!/bin/sh
+# tests/app: the app's host tests (app/jni over the stand-ins of tests/app/fake.h; app/push-game.sh).
+# Run by tests/run.sh, or alone: sh tests/app/run.sh
+. "$(dirname "$0")/../lib.sh"
+
+# --- round 092 (ROADMAP item 73): the device path's host tests, no device and no NDK ------------
+# The app's extras checks (cut out of app/jni/app.cpp) and app/push-game.sh against a fake adb.
+if sh tests/app/check-extras.sh "$FIX/app-extras" 2>&1 | tee "$FIX/app-extras.txt" | grep -qx 'EXTRAS CHECK: PASS 30 cases'; then
+  echo "ok:   the app's extras checks refuse each bad name and accept the good ones (30 cases, input script included)"
+else
+  echo "FAIL: the app's extras checks:"; sed 's/^/      /' "$FIX/app-extras.txt"; fail=1
+fi
+if sh tests/app/check-push-game.sh "$FIX/app-push" 2>&1 | tee "$FIX/app-push.txt" | grep -qx 'PUSH-GAME CHECK: PASS'; then
+  echo "ok:   app/push-game.sh passes only on equal md5s (fake adb: fresh, repeat, stale, missing, damaged, no adb; input scripts, bad input names)"
+else
+  echo "FAIL: app/push-game.sh:"; sed 's/^/      /' "$FIX/app-push.txt"; fail=1
+fi
+
+# --- round 104 (docs/reviews/196): the app's audio resampler, 32728 -> 48000 Hz -------------------
+# (tests/app/t_resample.cpp over app/jni/resample.h, the header the app's AAudio callback runs):
+# refused rates, equal rates, every frame against linear interpolation at its exact position,
+# a stream cut into calls equal to one call, exact rate over 10 s, a 1000 Hz tone kept at 1000 Hz.
+set +e
+timeout -s KILL 60 "$BUILD/app/t_resample" >"$FIX/t_resample.txt" 2>&1; trs=$?
+set -e
+if [ "$trs" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_resample.txt")" = "PASS resample" ]; then
+  echo "ok:   the app's audio resampler: rates, identity, values, chunks, exact rate, frequency (t_resample)"
+else
+  echo "FAIL: t_resample (exit $trs):"; sed 's/^/      /' "$FIX/t_resample.txt"; fail=1
+fi
+
+# --- round 105 (docs/reviews/197): the app's audio sink on the host ----------------------------
+# (tests/app/t_audio_sink.cpp over app/jni/audio.cpp with the AAudio stand-in, tests/app/fake.h):
+# one process per case, each with its own boundary file.
+AS=$FIX/audio-sink; rm -rf "$AS"; mkdir -p "$AS"
+nas=0; bas=""
+for c in play open-fails reopen error-in-reopen second-run; do
+  set +e
+  timeout -s KILL 30 "$BUILD/app/t_audio_sink" "$c" "$AS" >"$AS/$c.txt" 2>&1; ras=$?
+  set -e
+  if [ "$ras" -eq 0 ] && [ "$(tail -n 1 "$AS/$c.txt")" = "PASS $c" ]; then nas=$((nas + 1)); else bas="$bas $c"; fi
+done
+if [ -z "$bas" ]; then
+  echo "ok:   the app's audio sink: play, a failed open, a reopen after an error, an error during the reopen, a second run ($nas cases, t_audio_sink)"
+else
+  echo "FAIL: t_audio_sink:$bas"; for c in $bas; do sed 's/^/      /' "$AS/$c.txt" | tail -n 8; done; fail=1
+fi
+# The app's run (tests/app/t_app.cpp over app/jni/app.cpp, audio.cpp and input.cpp with the
+# stand-ins of tests/app/fake.h; the guest is build/app/fake_guest): one process per case.
+TA=$FIX/app-run; rm -rf "$TA"; mkdir -p "$TA"
+nta=0; bta=""
+for c in normal exit session-fails session-fault spawn-fails spawn-fault boundary-fails quiet slow restart activity-end; do
+  set +e
+  timeout -s KILL 60 "$BUILD/app/t_app" "$c" "$TA" "$BUILD/app/fake_guest" >"$TA/$c.txt" 2>&1; rta=$?
+  set -e
+  if [ "$rta" -eq 0 ] && [ "$(tail -n 1 "$TA/$c.txt")" = "PASS $c" ]; then nta=$((nta + 1)); else bta="$bta $c"; fi
+done
+if [ -z "$bta" ]; then
+  echo "ok:   the app's run on the host: a normal run, a guest that exits at once, five start-up failures that stop the sink, a guest gone quiet ended and killed, a slow one not, a second run, the activity's end ($nta cases, t_app)"
+else
+  echo "FAIL: t_app:$bta"; for c in $bta; do sed 's/^/      /' "$TA/$c.txt" | tail -n 8; done; fail=1
+fi
+
+
+area_done app
