@@ -20,7 +20,9 @@
 // --ei profile 1 or 2 (round 081) the measured frames' time is also split into stages
 // (profile.h, and the app's own: the wait for a frame, the turn, the present, the swaps) and
 // logged as a mean per frame; 2 also waits for the GPU (glFinish) before each read-back and
-// before the swaps, so that a stage's time includes the GPU work it queued.
+// before the swaps, so that a stage's time includes the GPU work it queued. Since round 086 both
+// also log the GPU time of each replayed frame's work from timer queries (GpuTimer), where the
+// GPU has GL_EXT_disjoint_timer_query.
 #include <android/log.h>
 #include <android/native_window_jni.h>
 #include <EGL/egl.h>
@@ -184,7 +186,93 @@ int compare_u64(const void* a, const void* b) {
   return x < y ? -1 : x > y;
 }
 
+// The GPU's time for each replayed frame (round 086): with --ei profile 1 or 2 and
+// GL_EXT_disjoint_timer_query, a TIME_ELAPSED query around session_frame() measures the GPU
+// time of the work that frame's replay queued (its draws, loads, transfers, read-backs), read a
+// few frames later so that nothing waits for it. Results from a frame during which the GPU
+// reported a disjoint operation (GPU_DISJOINT_EXT: the counter may be wrong) are dropped and
+// counted. The query runs on every frame from the first measured one; frames before are not
+// queried. Entry points from eglGetProcAddress (the extension's own, *EXT). The tokens, the
+// result in nanoseconds and the disjoint check are the extension's (`docs/reference/
+// EXT_disjoint_timer_query - Khronos.txt`: TIME_ELAPSED_EXT 0x88BF, GPU_DISJOINT_EXT 0x8FBB,
+// QUERY_RESULT(_AVAILABLE)_EXT 0x8866/0x8867, the core GL_QUERY_RESULT(_AVAILABLE) values). The
+// page warns that on "tiling GPUs fully realized might refer to the framebuffer being in tile
+// memory": the Mali-G52 is one, so the time may leave out writing tiles to memory.
+struct GpuTimer {
+  static constexpr GLenum kTimeElapsed = 0x88BF, kDisjoint = 0x8FBB;  // the extension's tokens
+  static constexpr int kRing = 8;
+  void (*gen)(GLsizei, GLuint*) = nullptr;
+  void (*begin)(GLenum, GLuint) = nullptr;
+  void (*end)(GLenum) = nullptr;
+  void (*get_uiv)(GLuint, GLenum, GLuint*) = nullptr;
+  void (*get_u64v)(GLuint, GLenum, uint64_t*) = nullptr;
+  GLuint id[kRing] = {};
+  bool pending[kRing] = {};
+  int next = 0;
+  bool usable = false, running = false;
+  uint64_t sum_ns = 0;
+  uint32_t frames = 0, disjoint = 0, skipped = 0;
+
+  void open(bool wanted, bool has_extension) {
+    if (!wanted || !has_extension) return;
+    gen = reinterpret_cast<void (*)(GLsizei, GLuint*)>(eglGetProcAddress("glGenQueriesEXT"));
+    begin = reinterpret_cast<void (*)(GLenum, GLuint)>(eglGetProcAddress("glBeginQueryEXT"));
+    end = reinterpret_cast<void (*)(GLenum)>(eglGetProcAddress("glEndQueryEXT"));
+    get_uiv = reinterpret_cast<void (*)(GLuint, GLenum, GLuint*)>(
+        eglGetProcAddress("glGetQueryObjectuivEXT"));
+    get_u64v = reinterpret_cast<void (*)(GLuint, GLenum, uint64_t*)>(
+        eglGetProcAddress("glGetQueryObjectui64vEXT"));
+    usable = gen != nullptr && begin != nullptr && end != nullptr && get_uiv != nullptr &&
+             get_u64v != nullptr;
+    if (usable) {
+      while (glGetError() != GL_NO_ERROR) {
+      }
+      gen(kRing, id);
+      GLint d = 0;
+      glGetIntegerv(kDisjoint, &d);  // clears the flag
+      usable = glGetError() == GL_NO_ERROR;
+    }
+    LOG("GPU timer: %s", usable ? "TIME_ELAPSED queries per replayed frame" : "not usable");
+  }
+  void reset() { sum_ns = 0, frames = disjoint = skipped = 0; }
+  // Reads the results that are ready (all of them when `wait`).
+  void poll(bool wait) {
+    for (int n = 0; n < kRing; ++n) {
+      const int i = (next + n) % kRing;
+      if (!pending[i]) continue;
+      GLuint ready = 0;
+      get_uiv(id[i], GL_QUERY_RESULT_AVAILABLE, &ready);
+      if (!ready && !wait) return;  // in order: a later one is not ready either
+      uint64_t ns = 0;
+      get_u64v(id[i], GL_QUERY_RESULT, &ns);
+      pending[i] = false;
+      GLint d = 0;
+      glGetIntegerv(kDisjoint, &d);
+      if (d != 0) ++disjoint;
+      else sum_ns += ns, ++frames;
+    }
+  }
+  void start() {
+    if (!usable) return;
+    poll(false);
+    if (pending[next]) {  // the ring is full: this frame is not queried
+      ++skipped;
+      return;
+    }
+    begin(kTimeElapsed, id[next]);
+    running = true;
+  }
+  void stop() {
+    if (!running) return;
+    end(kTimeElapsed);
+    pending[next] = true;
+    next = (next + 1) % kRing;
+    running = false;
+  }
+};
+
 void* run(void*) {
+  GpuTimer gpu_timer;
   // --- EGL: one context, a window surface per display --------------------------------------
   EGLDisplay display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
   eglInitialize(display, nullptr, nullptr);
@@ -211,8 +299,9 @@ void* run(void*) {
   {
     // Whether GPU timer queries exist here (round 081: the stage breakdown uses glFinish).
     const char* ext = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
-    LOG("GL_EXT_disjoint_timer_query %s",
-        ext != nullptr && strstr(ext, "GL_EXT_disjoint_timer_query") != nullptr ? "yes" : "no");
+    const bool timer = ext != nullptr && strstr(ext, "GL_EXT_disjoint_timer_query") != nullptr;
+    LOG("GL_EXT_disjoint_timer_query %s", timer ? "yes" : "no");
+    gpu_timer.open(g_opt.profile != 0, timer);
   }
   profile::on = g_opt.profile != 0;
   profile::finish = g_opt.profile == 2;
@@ -332,11 +421,15 @@ void* run(void*) {
     if (!stopping && measure_from != 0 && w0 >= measure_from && !counting) {
       counting = true;  // the first measured frame: the stages count from here
       profile::reset();
+      gpu_timer.poll(true);
+      gpu_timer.reset();
       app_wait = app_shown = app_present = app_swap = 0;
     }
     const bool counted = counting && !stopping;
     if (counted) app_wait += w0 - wait0;
+    if (counted) gpu_timer.start();
     const int rc = session_frame(session, record, size, k, nullptr);
+    gpu_timer.stop();
     boundary::done(m, k);
     if (!stopping && measure_from != 0 && w0 >= measure_from && nwork < max_times)
       work[nwork++] = now_ns() - w0;
@@ -410,6 +503,13 @@ void* run(void*) {
             double(p[profile::kDepthPass]) / f, double(p[profile::kDetileDepth]) / f,
             double(p[profile::kTransfer]) / f, double(app_shown) / f, double(app_present) / f,
             double(app_swap) / f);
+      }
+      if (gpu_timer.usable) {
+        gpu_timer.poll(true);
+        LOG("MEASURE gpu (timer queries) replay per queried frame: mean %.3f ms over %u frames, "
+            "%u dropped as disjoint, %u not queried (ring full)",
+            gpu_timer.frames > 0 ? double(gpu_timer.sum_ns) / 1e6 / gpu_timer.frames : 0.0,
+            gpu_timer.frames, gpu_timer.disjoint, gpu_timer.skipped);
       }
       stopping = true;
       boundary::request_stop(m);  // the frames already in the ring are still read

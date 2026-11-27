@@ -5,7 +5,8 @@
 // after draws, the end), and what FLUSH and INVALIDATE leave alone. The tile layout is checked
 // against gbatek's own "Swizzled texture, 1 tile" table, not against pica::tiled_index. Round 081:
 // pairs of buffers that share no byte held at once, and the DisplayTransfer in GL against
-// pica::display_transfer().
+// pica::display_transfer(). Round 086: the flush copies nothing, so a reader, an INVALIDATE or the
+// end that meets a buffer drawn into after a FLUSH stops, naming the case.
 #include <GLES3/gl32.h>
 
 #include "egl.h"
@@ -189,25 +190,91 @@ int main() {
   CHECK(t.bind(g) == pica::kNumRegs);
   glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, got);
   CHECK(got[0] == 0x44332211u && word(at(kColour, 0, 0)) == 0x00FF5A80u);
+  // Round 086: a bind is a draw's start (it marks the buffers changed), so the end right after it
+  // meets a buffer drawn into after a FLUSH and stops, writing nothing there; the game flushes
+  // after every draw, and after the next FLUSH the end writes the buffer.
+  CHECK(!t.finish() && t.stop_case() != nullptr && word(at(kColour, 0, 0)) == 0x00FF5A80u);
+  put(g, 0x111, 1);
   CHECK(t.finish());
   CHECK(word(at(kColour, 0, 0)) == 0x11223344u && word(at(kColour, 15, 15)) == 0x11223344u);
 
-  // After a FLUSH, more draws and an INVALIDATE: the flushed bytes reach VRAM, the rest is lost,
-  // and the next bind loads the flushed bytes.
+  // After a FLUSH, more draws (round 086; the INVALIDATE is in its own block below, as it stops).
   CHECK(t.bind(g) == pica::kNumRegs);
   paint(0x55, 0x66, 0x77, 0x88);
   put(g, 0x111, 1);
   CHECK(t.bind(g) == pica::kNumRegs);
   paint(0x99, 0xAA, 0xBB, 0xCC);
-  put(g, 0x110, 1);
-  CHECK(word(at(kColour, 0, 0)) == 0x55667788u);
-  CHECK(t.bind(g) == pica::kNumRegs);
-  glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, got);
-  CHECK(got[0] == 0x88776655u);
 
   // A writer of VRAM over a buffer with draws not flushed cannot go on: false, nothing changes.
   CHECK(!t.sync(kDepth + 8, 4, true));
+  CHECK(t.stop_case() == nullptr && t.gl_failure() == nullptr);
   put(g, 0x111, 1);
+  CHECK(g.status().stop == pica::Stop::kNone);
+
+  // Round 086: the flush copies nothing, so the flushed bytes live only in the buffer until a
+  // draw follows. After a FLUSH and more draws, an INVALIDATE, a reader of VRAM there and the end
+  // of a replay each stop, naming the case (D16), instead of seeing the flushed bytes; VRAM is
+  // left as it was. A reader elsewhere, and a reader after the next FLUSH, go on.
+  for (int c = 0; c < 3; ++c) {
+    pica::Gpu h;
+    targets::Targets u(vram);
+    h.set_renderer(&u);
+    setup(h);
+    fill();
+    CHECK(u.bind(h) == pica::kNumRegs);
+    paint(0x55, 0x66, 0x77, 0x88);
+    put(h, 0x111, 1);
+    CHECK(u.bind(h) == pica::kNumRegs);
+    paint(0x99, 0xAA, 0xBB, 0xCC);
+    CHECK(u.sync(kDepth + kBytes, 4, false) && u.stop_case() == nullptr);
+    if (c == 0) {
+      put(h, 0x110, 1);
+      CHECK(line_is(h.status(), "pica: STOP FRAMEBUFFER_INVALIDATE (0x110) frame 0"));
+      CHECK(u.stop_case() != nullptr &&
+            strcmp(u.stop_case(),
+                   "FRAMEBUFFER_INVALIDATE (0x110) after draws that follow a FLUSH") == 0);
+    } else if (c == 1) {
+      CHECK(!u.sync(kColour + 4, 4, false) && u.gl_failure() == nullptr);
+      CHECK(u.stop_case() != nullptr &&
+            strcmp(u.stop_case(),
+                   "read of 0x18001004+0x4 in render targets drawn into after a FLUSH") == 0);
+    } else {
+      CHECK(!u.finish() && u.gl_failure() == nullptr);
+      CHECK(u.stop_case() != nullptr &&
+            strcmp(u.stop_case(), "the end of the replay after draws that follow a FLUSH") == 0);
+    }
+    CHECK(word(at(kColour, 0, 0)) == 0x00FF5A80u && word(at(kColour, 15, 15)) != 0x99AABBCCu);
+    if (c == 1) {  // the next FLUSH: the buffer holds the flushed bytes again, the reader goes on
+      put(h, 0x111, 1);
+      CHECK(u.sync(kColour + 4, 4, false) && u.stop_case() == nullptr);
+      CHECK(word(at(kColour, 0, 0)) == 0x99AABBCCu);
+    }
+  }
+  // Only a buffer that owes a flush's bytes and was drawn into since stops: depth drawn into and
+  // flushed, then a draw into colour alone; a reader of depth goes on (depth holds the flushed
+  // bytes), and an INVALIDATE drops colour's draws, which no flush made owed, as before.
+  {
+    pica::Gpu h;
+    targets::Targets u(vram);
+    h.set_renderer(&u);
+    setup(h);
+    fill();
+    put(h, 0x113, 0);  // colour not written: the draw changes depth and stencil alone
+    CHECK(u.bind(h) == pica::kNumRegs);
+    glClearDepthf(0.25f);
+    glClear(GL_DEPTH_BUFFER_BIT);
+    put(h, 0x111, 1);
+    put(h, 0x113, 0xF);
+    put(h, 0x114, 0);
+    put(h, 0x115, 0);
+    CHECK(u.bind(h) == pica::kNumRegs);  // colour only
+    paint(0x12, 0x34, 0x56, 0x78);
+    CHECK(u.sync(kDepth, 4, false) && u.stop_case() == nullptr && u.gl_failure() == nullptr);
+    CHECK(word(at(kDepth, 0, 0)) != 0u);  // the flushed depth, written back
+    put(h, 0x110, 1);
+    CHECK(h.status().stop == pica::Stop::kNone);
+    CHECK(word(at(kColour, 0, 0)) == 0x00FF5A80u);  // colour's draws dropped, as before
+  }
 
   // Draws that move to other buffers that share bytes with the old ones (here the depth
   // buffer): what a flush left of the old ones is written back first.
@@ -351,6 +418,9 @@ int main() {
     CHECK(word(at(kColour, 0, 0)) == 0x00FF5A80u && word(at(kOther, 0, 0)) == 0u);
     CHECK(u.sync(kOther, 4, false));  // a reader of the other pair: it is written back, alone
     CHECK(word(at(kOther, 0, 0)) == 0x55667788u && word(at(kColour, 0, 0)) == 0x00FF5A80u);
+    // Round 086: the bind back marked the pair changed; the end stops until the next FLUSH.
+    CHECK(!u.finish() && u.stop_case() != nullptr && word(at(kColour, 0, 0)) == 0x00FF5A80u);
+    put(h, 0x111, 1);
     CHECK(u.finish());
     CHECK(word(at(kColour, 0, 0)) == 0x11223344u && word(at(kColour, 1, 0)) == 0x11223344u);
   }
@@ -394,6 +464,11 @@ int main() {
             printf("transfer kind %d byte %u: 0x%02X, the CPU's 0x%02X\n", kind, i, out[i], ref[i]);
             CHECK(out[i] == ref[i]);
           }
+        // Round 086: drawn into after the FLUSH, the buffer no longer holds the flushed bytes;
+        // the transfer is the caller's, whose sync() of the source stops by name.
+        CHECK(u.bind(h) == pica::kNumRegs);
+        CHECK(u.transfer(tr, big, in_bytes, dst[where], out_bytes, &done) && !done);
+        CHECK(!u.sync(big, in_bytes, false) && u.stop_case() != nullptr);
       }
   }
 

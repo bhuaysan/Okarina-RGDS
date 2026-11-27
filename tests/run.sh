@@ -568,6 +568,8 @@ for case in "end|0|pica: END after 4 frames" \
             "transfer|3|pica: STOP GX DisplayTransfer 64x16 to 64x16 flags 0x00001001 frame 1" \
             "fbinfo|3|pica: STOP FBINFO top format 0x00000122 frame 1" \
             "outside|3|pica: STOP MEMORY 0x08000000+0x8 outside VRAM and the linear heap frame 1" \
+            "after-invalidate|3|pica: STOP FRAMEBUFFER_INVALIDATE (0x110) after draws that follow a FLUSH frame 2" \
+            "after-read|3|pica: STOP GX DisplayTransfer read of 0x18100000+0x4B000 in render targets drawn into after a FLUSH frame 3" \
             "bad-header|2|pica-replay: FAIL capture.bin: the header is not \"PICACAP\", version 1, first frame at 16" \
             "bad-offset|2|pica-replay: FAIL frame 3: index offset 0x434, the frame before ends at 0x430" \
             "bad-type|2|pica-replay: FAIL frame 2 record 0: unknown type 9" \
@@ -587,8 +589,8 @@ for case in "end|0|pica: END after 4 frames" \
     brep="$brep $kind"; echo "      $kind: exit $rc, want $want:"; sed 's/^/        /' "$FIX/rec-$kind.got"
   fi
 done
-if [ "$nrep" -eq 11 ]; then
-  echo "ok:   pica-replay replays 11 synthetic recordings: END, four named STOPs, six named FAILs"
+if [ "$nrep" -eq 13 ]; then
+  echo "ok:   pica-replay replays 13 synthetic recordings: END, six named STOPs, six named FAILs"
 else
   echo "FAIL: pica-replay replay:$brep"; fail=1
 fi

@@ -6,7 +6,7 @@
 // call that waits for the GPU (glReadPixels, eglSwapBuffers) also carries the GPU time of the
 // work queued before it. With `finish` set, gpu_wait() first waits for that work with glFinish,
 // in its own stage, and gpu_done() waits in the stage that queued the work, so that a read-back's,
-// a load's or a flush's copy's time is its own (and the draws' GPU time shows as gpu-wait).
+// a load's time is its own (and the draws' GPU time shows as gpu-wait).
 #pragma once
 
 #include <stdint.h>
@@ -16,7 +16,7 @@ namespace profile {
 enum Stage : int {
   kParse,         // session_frame() outside every stage below: records, command lists, registers
   kDraw,          // Pipeline::draw() on the CPU: vertex and index uploads, state, the GL calls
-  kFlush,         // Targets::flush(): the flushed copies' blits, queued
+  kFlush,         // Targets::flush(): marking the buffers owed (round 086; a blit until then)
   kLoad,          // loading render targets from VRAM: tiled to linear, upload
   kGpuWait,       // with `finish`: glFinish before a read-back, a load or a flush's copy (the
                   // GPU work queued before it: mostly the draws')
