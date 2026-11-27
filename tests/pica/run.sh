@@ -1,0 +1,415 @@
+#!/bin/sh
+# tests/pica: runtime/pica and pica-replay on command lists and recordings we wrote (ROADMAP D13-D16).
+# Run by tests/run.sh, or alone: sh tests/pica/run.sh
+. "$(dirname "$0")/../lib.sh"
+
+
+# runtime/pica (ROADMAP D13, D16) on command lists we wrote by hand (tests/pica/pica_test.h):
+# each tests/pica/t_<name>.cpp is built as $BUILD/pica/t_<name>; it must exit 0 with the last
+# line "PASS <name>" and no FAIL. No program at all is a failure too. tests/pica/g_<name>.cpp
+# (card 067-a) is the same with a headless GL context, on Mesa's software renderer.
+npica=0
+for src in tests/pica/t_*.cpp tests/pica/g_*.cpp; do
+  [ -e "$src" ] || continue
+  tname=$(basename "$src" .cpp); short=${tname#?_}; npica=$((npica + 1))
+  set +e
+  out=$(LIBGL_ALWAYS_SOFTWARE=1 "$BUILD/pica/$tname" 2>&1); prc=$?
+  set -e
+  if [ "$prc" -eq 0 ] && [ "$(printf '%s\n' "$out" | tail -n 1)" = "PASS $short" ] &&
+     ! printf '%s\n' "$out" | grep -q 'FAIL'; then
+    echo "ok:   pica test $short"
+  else
+    echo "FAIL: pica test $short (exit $prc):"; printf '%s\n' "$out" | tail -5 | sed 's/^/      /'; fail=1
+  fi
+done
+[ "$npica" -gt 0 ] || { echo "FAIL: no pica test ran (tests/pica/t_*.cpp)"; fail=1; }
+
+# pica-replay's image path (card 060-a, ROADMAP D14, D15): the headless GLES context clears a 4x4
+# image, its top row in a second colour, on Mesa's software renderer llvmpipe, and the PNG equals
+# the committed synthetic golden at tolerance 0 (an exact 8-bit clear colour reads back exactly,
+# ledger A107). The compare fails one pixel past its tolerance and passes at it, and the reader
+# refuses a PNG it was not made to read. The golden and the test PNGs come from
+# tests/pica/make-png.py (Python's zlib), not from the code under test.
+PR="$BUILD/pica-replay"
+rm -f "$FIX/replay-clear.png"
+set +e
+LIBGL_ALWAYS_SOFTWARE=1 "$PR" clear "$FIX/replay-clear.png" 4 4 336699FF CC9966FF >"$FIX/replay-clear.txt" 2>&1; prc=$?
+"$PR" compare "$FIX/replay-clear.png" tests/pica/golden/clear-4x4.png 0 >"$FIX/replay-golden.txt" 2>&1; pgc=$?
+set -e
+if [ "$prc" -eq 0 ] && [ "$pgc" -eq 0 ] && grep -q '^pica-replay: GL_RENDERER llvmpipe' "$FIX/replay-clear.txt" &&
+   grep -qx 'pica-replay: SAME max difference 0 (tolerance 0)' "$FIX/replay-golden.txt"; then
+  echo "ok:   pica-replay clears an image on llvmpipe and it equals the synthetic golden"
+else
+  echo "FAIL: pica-replay clear (exit $prc) or its compare with the golden (exit $pgc):"
+  cat "$FIX/replay-clear.txt" "$FIX/replay-golden.txt" | sed 's/^/      /'; fail=1
+fi
+genfix "$FIX/replay-off3.png" python3 tests/pica/make-png.py "$FIX/replay-off3.png" 4 4 336699FF CC9966FF --pixel 2 1 366699FF
+genfix "$FIX/replay-off2.png" python3 tests/pica/make-png.py "$FIX/replay-off2.png" 4 4 336699FF CC9966FF --pixel 2 1 356699FF
+genfix "$FIX/replay-zip.png" python3 tests/pica/make-png.py "$FIX/replay-zip.png" 4 4 336699FF CC9966FF --compressed
+set +e
+"$PR" compare tests/pica/golden/clear-4x4.png "$FIX/replay-off3.png" 2 >"$FIX/replay-off3.txt" 2>&1; p3=$?
+"$PR" compare tests/pica/golden/clear-4x4.png "$FIX/replay-off2.png" 2 >"$FIX/replay-off2.txt" 2>&1; p2=$?
+"$PR" compare tests/pica/golden/clear-4x4.png "$FIX/replay-zip.png" 0 >"$FIX/replay-zip.txt" 2>&1; pz=$?
+set -e
+if [ "$p3" -eq 1 ] && grep -qx 'pica-replay: DIFFER at x=2 y=1 R 51 vs 54 (tolerance 2)' "$FIX/replay-off3.txt" &&
+   grep -qx 'pica-replay: DIFFER pixels 1 max difference 3 (tolerance 2)' "$FIX/replay-off3.txt" &&
+   [ "$p2" -eq 0 ] && grep -qx 'pica-replay: SAME max difference 2 (tolerance 2)' "$FIX/replay-off2.txt"; then
+  echo "ok:   pica-replay compare fails one pixel past the tolerance and passes at it"
+else
+  echo "FAIL: pica-replay compare (exit $p3 past, $p2 at the tolerance):"
+  cat "$FIX/replay-off3.txt" "$FIX/replay-off2.txt" | sed 's/^/      /'; fail=1
+fi
+if [ "$pz" -eq 2 ] && grep -qx "pica-replay: FAIL $FIX/replay-zip.png: a compressed deflate block: only stored blocks are read" "$FIX/replay-zip.txt"; then
+  echo "ok:   pica-replay refuses a PNG with compressed data by name"
+else
+  echo "FAIL: pica-replay read a compressed PNG (exit $pz):"; sed 's/^/      /' "$FIX/replay-zip.txt"; fail=1
+fi
+
+# pica-replay replay (card 060-b, ROADMAP D13, D16) on synthetic recordings that
+# tests/pica/make-capture.py writes, which also prints what the replay must print: the memory
+# line from its own image of VRAM and the linear heap, and the last line. Each recording's last
+# line is pinned here as well, with its exit: END 0, STOP 3, a malformed recording 2 (a named
+# FAIL, never a crash).
+nrep=0; brep=""
+for case in "end|0|pica: END after 4 frames" \
+            "draw|3|pica: STOP COLOR_OPERATION (0x100) frame 2" \
+            "transfer|3|pica: STOP GX DisplayTransfer 64x16 to 64x16 flags 0x00001001 frame 1" \
+            "fbinfo|3|pica: STOP FBINFO top format 0x00000122 frame 1" \
+            "outside|3|pica: STOP MEMORY 0x08000000+0x8 outside VRAM and the linear heap frame 1" \
+            "after-invalidate|3|pica: STOP FRAMEBUFFER_INVALIDATE (0x110) after draws that follow a FLUSH frame 2" \
+            "after-read|3|pica: STOP GX DisplayTransfer read of 0x18100000+0x4B000 in render targets drawn into after a FLUSH frame 3" \
+            "bad-header|2|pica-replay: FAIL capture.bin: the header is not \"PICACAP\", version 1, first frame at 16" \
+            "bad-offset|2|pica-replay: FAIL frame 3: index offset 0x434, the frame before ends at 0x430" \
+            "bad-type|2|pica-replay: FAIL frame 2 record 0: unknown type 9" \
+            "cut|2|pica-replay: FAIL frame 1 record 0: size 140" \
+            "bad-list|2|pica-replay: FAIL frame 2 record 4: LIST 0x14000208+0x20, but GX ProcessCommandList names LIST 0x14000200+0x20" \
+            "missing|2|pica-replay: FAIL frame 2 record 2: GX FlushCacheRegions is not followed by the records it causes"; do
+  kind=${case%%|*}; rest=${case#*|}; want=${rest%%|*}; last=${rest#*|}
+  rm -rf "$FIX/rec-$kind"
+  genfix "$FIX/rec-$kind" python3 tests/pica/make-capture.py "$FIX/rec-$kind" "$kind" >"$FIX/rec-$kind.want"
+  set +e
+  "$PR" replay "$FIX/rec-$kind" >"$FIX/rec-$kind.got" 2>&1; rc=$?
+  set -e
+  if [ "$rc" -eq "$want" ] && cmp -s "$FIX/rec-$kind.want" "$FIX/rec-$kind.got" &&
+     [ "$(tail -n 1 "$FIX/rec-$kind.got")" = "$last" ]; then
+    nrep=$((nrep + 1))
+  else
+    brep="$brep $kind"; echo "      $kind: exit $rc, want $want:"; sed 's/^/        /' "$FIX/rec-$kind.got"
+  fi
+done
+if [ "$nrep" -eq 13 ]; then
+  echo "ok:   pica-replay replays 13 synthetic recordings: END, six named STOPs, six named FAILs"
+else
+  echo "FAIL: pica-replay replay:$brep"; fail=1
+fi
+# Round 090 (ROADMAP item 69, review 179 m13): a GL failure in a draw's bind() is a whole FAIL
+# line naming the call and GL's error (exit 2), not "STOP FRAMEBUFFER_FLUSH (0x111)". The failure
+# comes from tests/pica/glfail-shim.c, an LD_PRELOAD that leaves GL_INVALID_ENUM pending after
+# the first glBindFramebuffer, so the code under test has no hook. And a line longer than the old
+# 200 bytes is not cut: a capture directory whose path is 600 bytes long.
+SHIMDIR=$(mktemp -d /tmp/glfail.XXXXXX)  # LD_PRELOAD cannot take a path with a space
+if cc -shared -fPIC -o "$SHIMDIR/glfail-shim.so" tests/pica/glfail-shim.c -ldl; then
+  rm -rf "$FIX/rec-glfail"
+  genfix "$FIX/rec-glfail" python3 tests/pica/make-capture.py "$FIX/rec-glfail" triangle >/dev/null
+  set +e
+  GLFAIL_NTH=1 LD_PRELOAD="$SHIMDIR/glfail-shim.so" "$PR" replay "$FIX/rec-glfail" >"$FIX/rec-glfail.got" 2>&1; grc=$?
+  set -e
+  longdir="$SHIMDIR"; seg=$(printf 'd%.0s' $(seq 1 100))
+  for i in 1 2 3 4 5 6; do longdir="$longdir/$seg"; done
+  set +e
+  "$PR" replay "$longdir" >"$FIX/rec-long.got" 2>&1; lrc=$?
+  set -e
+  if [ "$grc" -eq 2 ] && [ "$(tail -n 1 "$FIX/rec-glfail.got")" = "pica-replay: FAIL GL: bind 0x0500 frame 2: loading or binding the buffers failed in GL" ] &&
+     [ "$lrc" -eq 2 ] && [ "$(tail -n 1 "$FIX/rec-long.got")" = "pica-replay: FAIL $longdir: cannot open capture.bin and index.bin" ]; then
+    echo "ok:   pica-replay prints a GL failure in bind() as a whole FAIL GL line, and a 600-byte line uncut"
+  else
+    echo "FAIL: pica-replay GL failure line (exit $grc) or long line (exit $lrc):"
+    tail -n 2 "$FIX/rec-glfail.got" "$FIX/rec-long.got" | sed 's/^/      /'; fail=1
+  fi
+else
+  echo "FAIL: cannot build tests/pica/glfail-shim.c"; fail=1
+fi
+rm -rf "$SHIMDIR"
+# The screens (card 067-b): the game's three kinds of DisplayTransfer from tiled buffers we
+# filled, and the two screens' images at the end of frame 1 equal, at tolerance 0, the ones
+# tests/pica/make-capture.py computes on its own (D14: a synthetic golden, written at test time).
+rm -rf "$FIX/rec-screens"
+genfix "$FIX/rec-screens" python3 tests/pica/make-capture.py "$FIX/rec-screens" screens >"$FIX/rec-screens.want"
+set +e
+"$PR" replay "$FIX/rec-screens" 1 "$FIX/rec-screens/top.png" "$FIX/rec-screens/bottom.png" \
+  >"$FIX/rec-screens.got" 2>&1; rc=$?
+"$PR" compare "$FIX/rec-screens/top.png" "$FIX/rec-screens/want-top.png" 0 >"$FIX/rec-top.txt" 2>&1; ct=$?
+"$PR" compare "$FIX/rec-screens/bottom.png" "$FIX/rec-screens/want-bottom.png" 0 >"$FIX/rec-bottom.txt" 2>&1; cb=$?
+set -e
+if [ "$rc" -eq 0 ] && cmp -s "$FIX/rec-screens.want" "$FIX/rec-screens.got" && [ "$ct" -eq 0 ] &&
+   [ "$cb" -eq 0 ] && [ "$(tail -n 1 "$FIX/rec-screens.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   pica-replay transfers and presents both screens of a synthetic recording exactly"
+else
+  echo "FAIL: pica-replay screens (exit $rc, compares $ct $cb):"
+  cat "$FIX/rec-screens.got" "$FIX/rec-top.txt" "$FIX/rec-bottom.txt" | sed 's/^/      /'; fail=1
+fi
+# The triangles (card 072-b, D14): two draws into the bottom screen's buffer, one in its vertices'
+# colours and one in a combiner constant, transferred and presented; the bottom screen at the end
+# of frame 3 equals, within 2 per channel, the one tests/pica/make-capture.py computes on its own
+# (pixel centres inside or outside, colours interpolated; llvmpipe measured 0), the top screen
+# (nothing drawn) exactly. The memory line is not compared: it holds GL's interpolated bytes.
+rm -rf "$FIX/rec-triangle"
+genfix "$FIX/rec-triangle" python3 tests/pica/make-capture.py "$FIX/rec-triangle" triangle >"$FIX/rec-triangle.want"
+set +e
+"$PR" replay "$FIX/rec-triangle" 3 "$FIX/rec-triangle/top.png" "$FIX/rec-triangle/bottom.png" \
+  >"$FIX/rec-triangle.got" 2>&1; rc=$?
+"$PR" compare "$FIX/rec-triangle/bottom.png" "$FIX/rec-triangle/want-bottom.png" 2 >"$FIX/rec-tri-b.txt" 2>&1; cb=$?
+"$PR" compare "$FIX/rec-triangle/top.png" "$FIX/rec-triangle/want-top.png" 0 >"$FIX/rec-tri-t.txt" 2>&1; ct=$?
+set -e
+if [ "$rc" -eq 0 ] && grep -v '^pica-replay: memory ' "$FIX/rec-triangle.got" | cmp -s "$FIX/rec-triangle.want" - &&
+   [ "$cb" -eq 0 ] && [ "$ct" -eq 0 ] && [ "$(tail -n 1 "$FIX/rec-triangle.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   pica-replay draws a vertex-colour and a constant-colour triangle like the synthetic golden"
+else
+  echo "FAIL: pica-replay triangle (exit $rc, compares $cb $ct):"
+  cat "$FIX/rec-triangle.got" "$FIX/rec-tri-b.txt" "$FIX/rec-tri-t.txt" | sed 's/^/      /'; fail=1
+fi
+# The textured quads (card 074-b, D14): six texture formats in VRAM and the linear heap through
+# units 0 and 2, three wraps and a mipmap level, then a texture overwritten by a MEMORY record and
+# one by a DisplayTransfer and both drawn again (the texture cache dropping them, A153); the bottom
+# screen at the end of frame 3 equals, within 1 per channel, the one tests/pica/make-capture.py
+# computes with its own decoders (nearest filters at texel centres; llvmpipe measured 0).
+rm -rf "$FIX/rec-textured"
+genfix "$FIX/rec-textured" python3 tests/pica/make-capture.py "$FIX/rec-textured" textured >"$FIX/rec-textured.want"
+set +e
+"$PR" replay "$FIX/rec-textured" 3 "$FIX/rec-textured/top.png" "$FIX/rec-textured/bottom.png" \
+  >"$FIX/rec-textured.got" 2>&1; rc=$?
+"$PR" compare "$FIX/rec-textured/bottom.png" "$FIX/rec-textured/want-bottom.png" 1 >"$FIX/rec-tex-b.txt" 2>&1; cb=$?
+set -e
+if [ "$rc" -eq 0 ] && grep -v '^pica-replay: memory ' "$FIX/rec-textured.got" | cmp -s "$FIX/rec-textured.want" - &&
+   [ "$cb" -eq 0 ] && [ "$(tail -n 1 "$FIX/rec-textured.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   pica-replay draws textured quads like the synthetic golden, also after their memory changes"
+else
+  echo "FAIL: pica-replay textured (exit $rc, compare $cb):"
+  cat "$FIX/rec-textured.got" "$FIX/rec-tex-b.txt" | sed 's/^/      /'; fail=1
+fi
+# The fragment operations (card 075, D14): seven overlapping triangles with the depth test and
+# write, four kinds of blend with BLEND_COLOR, the alpha test keeping one triangle and discarding
+# another (whose depth would hide a later one), and the colour write mask; the bottom screen at
+# the end of frame 3 equals, within 2 per channel, the one tests/pica/make-capture.py computes on
+# its own (llvmpipe measured 0).
+rm -rf "$FIX/rec-fragment"
+genfix "$FIX/rec-fragment" python3 tests/pica/make-capture.py "$FIX/rec-fragment" fragment >"$FIX/rec-fragment.want"
+# On llvmpipe, like the hosted runner (round 092, ROADMAP item 73): on this host's radeonsi the golden
+# lost one 4x4 block of triangle 2 in 4 of 504 runs under load (16 busy loops, 8 parallel lanes; 0 of
+# 504 on llvmpipe, review 173's failure had the same block missing): a depth-tested draw on the GPU
+# driver, not our inputs, which are deterministic.
+set +e
+LIBGL_ALWAYS_SOFTWARE=1 "$PR" replay "$FIX/rec-fragment" 3 "$FIX/rec-fragment/top.png" "$FIX/rec-fragment/bottom.png" \
+  >"$FIX/rec-fragment.got" 2>&1; rc=$?
+"$PR" compare "$FIX/rec-fragment/bottom.png" "$FIX/rec-fragment/want-bottom.png" 2 >"$FIX/rec-frag-b.txt" 2>&1; cb=$?
+set -e
+if [ "$rc" -eq 0 ] && grep -v '^pica-replay: memory ' "$FIX/rec-fragment.got" | cmp -s "$FIX/rec-fragment.want" - &&
+   [ "$cb" -eq 0 ] && [ "$(tail -n 1 "$FIX/rec-fragment.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   pica-replay draws blended, alpha-tested and depth-tested triangles like the synthetic golden"
+else
+  echo "FAIL: pica-replay fragment (exit $rc, compare $cb):"
+  cat "$FIX/rec-fragment.got" "$FIX/rec-frag-b.txt" | sed 's/^/      /'; fail=1
+fi
+# The fog (card 076, D14): two quads in a combiner constant through fog mode 5, one with Z flip,
+# their depth running 0 to 1 across the buffer, with a fog table of our own sent through
+# FOG_LUT_INDEX and two of the DATA ids; the bottom screen at the end of frame 3 equals, within 2
+# per channel, the one tests/pica/make-capture.py computes on its own (the table read at each
+# pixel centre's depth, ledger A158, A159; llvmpipe measured 1), the top screen exactly.
+rm -rf "$FIX/rec-fog"
+genfix "$FIX/rec-fog" python3 tests/pica/make-capture.py "$FIX/rec-fog" fog >"$FIX/rec-fog.want"
+set +e
+"$PR" replay "$FIX/rec-fog" 3 "$FIX/rec-fog/top.png" "$FIX/rec-fog/bottom.png" \
+  >"$FIX/rec-fog.got" 2>&1; rc=$?
+"$PR" compare "$FIX/rec-fog/bottom.png" "$FIX/rec-fog/want-bottom.png" 2 >"$FIX/rec-fog-b.txt" 2>&1; cb=$?
+"$PR" compare "$FIX/rec-fog/top.png" "$FIX/rec-fog/want-top.png" 0 >"$FIX/rec-fog-t.txt" 2>&1; ct=$?
+set -e
+if [ "$rc" -eq 0 ] && grep -v '^pica-replay: memory ' "$FIX/rec-fog.got" | cmp -s "$FIX/rec-fog.want" - &&
+   [ "$cb" -eq 0 ] && [ "$ct" -eq 0 ] && [ "$(tail -n 1 "$FIX/rec-fog.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   pica-replay draws two depth-graded quads through a fog table like the synthetic golden"
+else
+  echo "FAIL: pica-replay fog (exit $rc, compares $cb $ct):"
+  cat "$FIX/rec-fog.got" "$FIX/rec-fog-b.txt" "$FIX/rec-fog-t.txt" | sed 's/^/      /'; fail=1
+fi
+# The orientation (card 077, A162-A164): an "L" and a 16x16 texture whose texels all differ, drawn
+# into the bottom screen's buffer, transferred and presented. The bottom screen at the end of
+# frame 3 equals, exactly, the image tests/pica/make-capture.py paints in the screen's own axes
+# (the L upright, the texture upright and unmirrored, memory row 0 at the top), and the memory
+# line equals the one its own rasterizer gives (window row y in memory row 319 - y): a mirror,
+# turn or transposition anywhere from the vertices to the PNG changes one or the other.
+rm -rf "$FIX/rec-orient"
+genfix "$FIX/rec-orient" python3 tests/pica/make-capture.py "$FIX/rec-orient" orient >"$FIX/rec-orient.want"
+set +e
+"$PR" replay "$FIX/rec-orient" 3 "$FIX/rec-orient/top.png" "$FIX/rec-orient/bottom.png" \
+  >"$FIX/rec-orient.got" 2>&1; rc=$?
+"$PR" compare "$FIX/rec-orient/bottom.png" "$FIX/rec-orient/want-bottom.png" 0 >"$FIX/rec-ori-b.txt" 2>&1; cb=$?
+"$PR" compare "$FIX/rec-orient/top.png" "$FIX/rec-orient/want-top.png" 0 >"$FIX/rec-ori-t.txt" 2>&1; ct=$?
+set -e
+if [ "$rc" -eq 0 ] && cmp -s "$FIX/rec-orient.want" "$FIX/rec-orient.got" && [ "$cb" -eq 0 ] &&
+   [ "$ct" -eq 0 ] && [ "$(tail -n 1 "$FIX/rec-orient.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   pica-replay shows an L and a texture upright and unmirrored on the bottom screen"
+else
+  echo "FAIL: pica-replay orient (exit $rc, compares $cb $ct):"
+  cat "$FIX/rec-orient.got" "$FIX/rec-ori-b.txt" "$FIX/rec-ori-t.txt" | sed 's/^/      /'; fail=1
+fi
+if python3 tests/capture-check.py "$FIX/rec-end" | grep -qx 'CAPTURE CHECK: PASS 4 frames, 19 records'; then
+  echo "ok:   the synthetic recording passes the capture's first reader"
+else
+  echo "FAIL: tests/capture-check.py refuses tests/pica/make-capture.py's recording"; fail=1
+fi
+
+# --- round 065 host checks (review 136) ---------------------------------------------------------
+# (1) Review 126: runtime/pica/pica_names.inc is exactly what the generator makes from the saved
+# page (a hand edit of one of the ~740 ids no test pins would otherwise pass). The control: the
+# same table with one name changed must differ, so that the comparison can fail.
+if python3 tools/gen-pica-names.py | cmp -s - runtime/pica/pica_names.inc; then
+  echo "ok:   pica_names.inc equals tools/gen-pica-names.py's output"
+else
+  echo "FAIL: runtime/pica/pica_names.inc differs from python3 tools/gen-pica-names.py (hand edit, or a page change)"; fail=1
+fi
+if python3 tools/gen-pica-names.py | sed 's/"TEXUNIT0_ADDR2"/"TEXUNIT0_ADDR9"/' 2>/dev/null | cmp -s - runtime/pica/pica_names.inc; then
+  echo "FAIL: the names-table comparison cannot fail (a renamed id compares equal)"; fail=1
+else
+  echo "ok:   the names-table comparison fails on a renamed id"
+fi
+# (2) Review 128, M8 and M9: the PNG reader refuses a wrong chunk CRC (each critical chunk) and a
+# wrong Adler-32, by name. The damaged files come from tests/pica/corrupt-png.py.
+genfix "$FIX/png-base.png" python3 tests/pica/make-png.py "$FIX/png-base.png" 4 4 336699FF CC9966FF
+nbad=0; bbad=""
+for kind in crc-ihdr crc-idat crc-iend adler; do
+  python3 tests/pica/corrupt-png.py "$FIX/png-base.png" "$FIX/png-$kind.png" "$kind"
+  case $kind in adler) wantmsg='the Adler-32 checksum is missing or does not match' ;; *) wantmsg="a chunk's CRC does not match" ;; esac
+  set +e
+  "$PR" compare tests/pica/golden/clear-4x4.png "$FIX/png-$kind.png" 0 >"$FIX/png-$kind.txt" 2>&1; pk=$?
+  set -e
+  if [ "$pk" -eq 2 ] && grep -qx "pica-replay: FAIL $FIX/png-$kind.png: $wantmsg" "$FIX/png-$kind.txt"; then
+    nbad=$((nbad + 1))
+  else
+    bbad="$bbad $kind"
+  fi
+done
+if [ "$nbad" -eq 4 ]; then
+  echo "ok:   pica-replay refuses a wrong chunk CRC (three chunks) and a wrong Adler-32 by name"
+else
+  echo "FAIL: pica-replay read a PNG with a damaged checksum:$bbad"; fail=1
+fi
+# (3) Review 128, M2: a MEMORY record that starts before, crosses or lies past the end of VRAM or
+# of the linear heap is a named STOP (a weakened bound would overflow the replay's image).
+# tests/pica/make-capture-edge.py writes it and prints what the replay must print.
+nedge=0; bedge=""
+for kind in vram-over vram-past vram-below linear-over linear-past linear-below; do
+  rm -rf "$FIX/edge-$kind"
+  genfix "$FIX/edge-$kind" python3 tests/pica/make-capture-edge.py "$FIX/edge-$kind" "$kind" >"$FIX/edge-$kind.want"
+  set +e
+  "$PR" replay "$FIX/edge-$kind" >"$FIX/edge-$kind.got" 2>&1; er=$?
+  set -e
+  if [ "$er" -eq 3 ] && cmp -s "$FIX/edge-$kind.want" "$FIX/edge-$kind.got" &&
+     tail -n 1 "$FIX/edge-$kind.got" | grep -q '^pica: STOP MEMORY 0x[0-9A-F]*+0x[0-9A-F]* outside VRAM and the linear heap frame 1$'; then
+    nedge=$((nedge + 1))
+  else
+    bedge="$bedge $kind"
+  fi
+done
+if [ "$nedge" -eq 6 ]; then
+  echo "ok:   pica-replay stops on records that cross or lie past the ends of VRAM and the linear heap"
+else
+  echo "FAIL: pica-replay on edge recordings:$bedge"; fail=1
+fi
+# (4) The FAIL branches of the test scripts (tests/run.sh, tests/lib.sh, tests/*/run.sh) print
+# with `tail -n 2 a b`: the old form `tail -2 a b` is refused by this host's tail, and then
+# `set -e` ended the suite at the first FAIL it reported.
+if grep -nE 'tail -[0-9]+ +"[^"]*" +"' tests/run.sh tests/lib.sh tests/*/run.sh >/dev/null; then
+  echo "FAIL: a test script has a multi-file 'tail -N a b' (use tail -n N)"; fail=1
+else
+  echo "ok:   no FAIL branch of tests/run.sh, tests/lib.sh or tests/*/run.sh uses a multi-file 'tail -N'"
+fi
+# (5) Review 121: runtime/pica's tests also run built with AddressSanitizer and UBSan, so that a
+# read one word past a list (which a plain build only notices at a page boundary) is a failure.
+# A host whose compiler has no sanitizer runtime says so; it does not pass silently.
+if echo 'int main() { return 0; }' | c++ -x c++ -fsanitize=address,undefined - -o "$FIX/asan-probe" >/dev/null 2>&1; then
+  mkdir -p "$FIX/asan"; nsan=0; bsan=""
+  for src in tests/pica/t_*.cpp; do
+    tname=$(basename "$src" .cpp); rm -f "$FIX/asan/$tname"
+    set +e
+    c++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-exceptions -fno-rtti \
+      -I runtime/pica -I tests/pica runtime/pica/*.cpp "$src" -o "$FIX/asan/$tname" >"$FIX/asan/$tname.txt" 2>&1
+    [ -x "$FIX/asan/$tname" ] && "$FIX/asan/$tname" >>"$FIX/asan/$tname.txt" 2>&1; sc=$?
+    set -e
+    if [ "$sc" -eq 0 ] && [ "$(tail -n 1 "$FIX/asan/$tname.txt")" = "PASS ${tname#t_}" ]; then
+      nsan=$((nsan + 1))
+    else
+      bsan="$bsan $tname"; sed 's/^/      /' "$FIX/asan/$tname.txt" | tail -n 8
+    fi
+  done
+  if [ -z "$bsan" ] && [ "$nsan" -gt 0 ]; then
+    echo "ok:   the $nsan pica tests pass built with AddressSanitizer and UBSan"
+  else
+    echo "FAIL: pica tests under the sanitizers:$bsan"; fail=1
+  fi
+else
+  echo "skip  pica sanitizer run: this compiler has no -fsanitize=address,undefined runtime"
+fi
+# --- end of round 065 host checks ---------------------------------------------------------------
+# --- round 069 (review 151): the survivors of reviews 136, 142 and 144 ---------------------------
+# (1) Guards of replay.cpp that no recording hit (tests/pica/make-capture-guards.py writes each
+# and prints the last line pica-replay must end with): MEMORY records one byte over, one byte past,
+# one byte below or exactly fitting the ends of VRAM and the linear heap (place()), a DisplayTransfer
+# whose output overlaps or only touches its input, framebuffer-info entry index 1 and 2, the top
+# screen's AB with a right framebuffer of its own, AB on the bottom screen, DMA size 2 and 3, a
+# framebuffer that fits for one row or for all 400/320, and a screenshot of the last frame, of the
+# frame after it and of one far past it. Exit 0 for END, 3 for a STOP, 2 for a FAIL.
+GK=$FIX/guards; rm -rf "$GK"; mkdir -p "$GK"
+ngk=0; bgk=""
+for kind in $(python3 tests/pica/make-capture-guards.py list); do
+  case $kind in shot-last) sarg=3;; shot-end) sarg=4;; shot-past) sarg=9;; *) sarg="";; esac
+  want=$(python3 tests/pica/make-capture-guards.py "$GK/$kind" "$kind")
+  case $want in "pica: END "*) wrc=0;; "pica: STOP "*) wrc=3;; *) wrc=2;; esac
+  set +e
+  if [ -n "$sarg" ]; then
+    "$PR" replay "$GK/$kind" "$sarg" "$GK/$kind-top.png" "$GK/$kind-bottom.png" >"$GK/$kind.got" 2>&1; grc=$?
+  else
+    "$PR" replay "$GK/$kind" >"$GK/$kind.got" 2>&1; grc=$?
+  fi
+  set -e
+  if [ "$grc" -eq "$wrc" ] && [ "$(tail -n 1 "$GK/$kind.got")" = "$want" ] &&
+     { [ "$kind" != shot-last ] || { [ -s "$GK/$kind-top.png" ] && [ -s "$GK/$kind-bottom.png" ]; }; }; then
+    ngk=$((ngk + 1))
+  else
+    bgk="$bgk $kind"; echo "      $kind: exit $grc, want $wrc, last line [$(tail -n 1 "$GK/$kind.got")], want [$want]"
+  fi
+done
+if [ "$ngk" -eq 31 ]; then
+  echo "ok:   pica-replay's guards: place() at both ends, transfer overlap, FBINFO fields, row bounds, screenshot frame (31 recordings)"
+else
+  echo "FAIL: pica-replay guard recordings ($ngk of 31):$bgk"; fail=1
+fi
+# (2) Review 136: the PNG reader compares all 32 bits of the Adler-32 (the existing damaged file
+# flips its last byte, this one its first).
+genfix "$GK/png-base.png" python3 tests/pica/make-png.py "$GK/png-base.png" 4 4 336699FF CC9966FF
+python3 tests/pica/corrupt-png.py "$GK/png-base.png" "$GK/png-adler-high.png" adler-high
+set +e
+"$PR" compare tests/pica/golden/clear-4x4.png "$GK/png-adler-high.png" 0 >"$GK/png-adler-high.txt" 2>&1; ahc=$?
+set -e
+if [ "$ahc" -eq 2 ] && grep -qx "pica-replay: FAIL $GK/png-adler-high.png: the Adler-32 checksum is missing or does not match" "$GK/png-adler-high.txt"; then
+  echo "ok:   pica-replay refuses a PNG whose Adler-32 differs in its high half only"
+else
+  echo "FAIL: pica-replay read a PNG with a damaged high half of the Adler-32 (exit $ahc)"; fail=1
+fi
+# (3) Review 136: the check of this file's FAIL branches (round 065, item 4) saw only
+# double-quoted file arguments. This one sees any two or more arguments of a `tail -N` (quoted
+# or not) outside comments; its control lines must be seen, and the legal forms must not be.
+t=tail
+tail_multi() { grep -vE '^[[:space:]]*#' | sed -E 's/[0-9]*[<>]+&?[^ ]*//g' | grep -E 'tail -[0-9]+( +("[^"]*"|[^ "|;&<>()]+)){2,}'; }
+tm_ok=1
+for bad in "$t -2 \$a \$b" "$t -2 \"\$a\" \$b" "$t -2 \$a \"\$b\"" "$t -2 \"\$a\" \"\$b\"" "x; $t -3 a b; y"; do
+  printf '%s\n' "$bad" | tail_multi >/dev/null || { tm_ok=0; echo "      not seen: $bad"; }
+done
+for good in "$t -2 \$a" "$t -n 2 \$a \$b" "x | $t -2" "$t -2 \"\$a\"; fail=1" "$t -2 \$a 2>&1" "# $t -2 a b"; do
+  printf '%s\n' "$good" | tail_multi >/dev/null && { tm_ok=0; echo "      seen: $good"; }
+done
+if [ "$tm_ok" -eq 1 ] && ! cat tests/run.sh tests/lib.sh tests/*/run.sh | tail_multi >/dev/null; then
+  echo "ok:   no line of tests/run.sh, tests/lib.sh or tests/*/run.sh has a multi-file 'tail -N' (quoted or not); the check sees both forms"
+else
+  echo "FAIL: a test script has a multi-file 'tail -N' (use tail -n N), or the check cannot see one"; fail=1
+fi
+
+area_done pica

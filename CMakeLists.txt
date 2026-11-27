@@ -139,3 +139,30 @@ target_compile_options(app_t_app PRIVATE -Wall -Wextra -Werror -fno-exceptions -
 target_link_libraries(app_t_app PRIVATE pthread)
 set_target_properties(app_t_app PROPERTIES OUTPUT_NAME t_app
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
+# The guest process (runtime/guest + runtime/hle, 32-bit, built with the NDK by
+# tools/build-guest.sh) is part of the build (round 106): a source of it newer than
+# build/guest/guest rebuilds it, so a stale guest cannot survive `cmake --build`. Its
+# dependencies are every file under the guest's source directories (globbed, so a new file is
+# one at once) and the build script. Without the NDK there is no target; tools/preflight.sh
+# names that as a skip.
+set(GUEST_NDK "$ENV{ANDROID_NDK}")
+if(NOT GUEST_NDK)
+  set(GUEST_NDK "/home/ben/Tools/android-sdk/ndk/27.2.12479018")
+endif()
+set(GUEST_CXX "${GUEST_NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi34-clang++")
+if(EXISTS "${GUEST_CXX}")
+  file(GLOB_RECURSE GUEST_SOURCES CONFIGURE_DEPENDS
+       runtime/guest/* runtime/hle/* runtime/shared/*)
+  add_custom_command(
+    OUTPUT "${CMAKE_BINARY_DIR}/guest/guest"
+    COMMAND ${CMAKE_COMMAND} -E env "ANDROID_NDK=${GUEST_NDK}"
+            sh "${CMAKE_SOURCE_DIR}/tools/build-guest.sh" "${CMAKE_BINARY_DIR}/guest"
+    DEPENDS ${GUEST_SOURCES} "${CMAKE_SOURCE_DIR}/tools/build-guest.sh"
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    COMMENT "guest process (tools/build-guest.sh)"
+    VERBATIM)
+  add_custom_target(guest ALL DEPENDS "${CMAKE_BINARY_DIR}/guest/guest")
+else()
+  message(STATUS "guest process: no NDK compiler at ${GUEST_CXX}; build/guest/guest is not built")
+endif()

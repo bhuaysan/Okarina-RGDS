@@ -1,0 +1,289 @@
+#!/bin/sh
+# tests/romtool: romtool on synthetic containers: verif, raw, payload, decode, extract, elf, tree, get, romfs-range.
+# Run by tests/run.sh, or alone: sh tests/romtool/run.sh
+. "$(dirname "$0")/../lib.sh"
+
+genfix "$FIX/good.cci" python3 tests/fixtures/make_fixture.py "$FIX/good.cci" >/dev/null
+genfix "$FIX/bad-exheader.cci" python3 tests/fixtures/make_fixture.py "$FIX/bad-exheader.cci" --tamper-exheader >/dev/null
+genfix "$FIX/bad-exefs.cci" python3 tests/fixtures/make_fixture.py "$FIX/bad-exefs.cci" --tamper-exefs >/dev/null
+genfix "$FIX/bad-superblock.cci" python3 tests/fixtures/make_fixture.py "$FIX/bad-superblock.cci" --tamper-superblock >/dev/null
+genfix "$FIX/bad-payload.cci" python3 tests/fixtures/make_fixture.py "$FIX/bad-payload.cci" --code-noise >/dev/null
+genfix "$FIX/bad-codehash.cci" python3 tests/fixtures/make_fixture.py "$FIX/bad-codehash.cci" --tamper-code-hash >/dev/null
+genfix "$FIX/bad-romfs-extent.cci" python3 tests/fixtures/make_fixture.py "$FIX/bad-romfs-extent.cci" --tamper-romfs-extent >/dev/null
+genfix "$FIX/bad-romfs-cycle.cci" python3 tests/fixtures/make_fixture.py "$FIX/bad-romfs-cycle.cci" --tamper-romfs-cycle >/dev/null
+genfix "$FIX/bad-merkle.cci" python3 tests/fixtures/make_fixture.py "$FIX/bad-merkle.cci" --tamper-merkle >/dev/null
+genfix "$FIX/unused-hash.cci" python3 tests/fixtures/make_fixture.py "$FIX/unused-hash.cci" --tamper-unused-hash >/dev/null
+python3 tests/fixtures/make_fixture.py --raw-blob "$FIX/blob.bin" >/dev/null
+python3 tests/fixtures/make_fixture.py --raw-nocode-blob "$FIX/nocode.bin" >/dev/null
+genfix "$FIX/compressed.cci" python3 tests/fixtures/make_fixture.py "$FIX/compressed.cci" --code-compressed >/dev/null
+genfix "$FIX/lie.cci" python3 tests/fixtures/make_fixture.py "$FIX/lie.cci" --compressed-lie >/dev/null
+: > "$FIX/empty.bin"
+
+expect 0 "verif accepts a well-formed dump"      "$ROMTOOL" verif "$FIX/good.cci"
+case "$LAST_OUT" in
+  *"exheader sha256"*"decrypted + intact"*) echo "ok:   verif reports the decryption check" ;;
+  *) echo "FAIL: verif did not report the exheader check"; fail=1 ;;
+esac
+
+# The superblock hashes authenticate the region headers, i.e. the entry table
+# .code is read through. Without them "the payload is not code" could always be
+# an offset of our own making rather than Nintendo's file.
+case "$LAST_OUT" in
+  *"ExeFS superblock sha256"*"matches"*"RomFS superblock sha256"*"matches"*)
+    echo "ok:   verif authenticates both superblocks" ;;
+  *) echo "FAIL: verif did not verify the ExeFS/RomFS superblocks"; fail=1 ;;
+esac
+
+# The RomFS IVFC hash tree: the whole 451 MiB payload is only "the user's dump" if
+# Nintendo's own chain verifies, so verif must report it, not a NOT-verified note.
+case "$LAST_OUT" in
+  *"RomFS merkle chain"*"all match"*) echo "ok:   verif verifies the RomFS hash tree" ;;
+  *) echo "FAIL: verif did not verify the RomFS merkle chain"; fail=1 ;;
+esac
+expect 1 "verif rejects a broken merkle chain"   "$ROMTOOL" verif "$FIX/bad-merkle.cci"
+
+# Per-file hashes are what make "these are Nintendo's bytes" checkable: without
+# them every surprising payload could still be blamed on our extraction.
+case "$LAST_OUT" in
+  *"ExeFS per-file sha256"*"match"*) echo "ok:   verif checks the per-file hashes" ;;
+  *) echo "FAIL: verif did not check the ExeFS per-file hashes"; fail=1 ;;
+esac
+
+expect 1 "verif rejects a bad exheader hash"     "$ROMTOOL" verif "$FIX/bad-exheader.cci"
+expect 1 "verif rejects an exefs outside range"  "$ROMTOOL" verif "$FIX/bad-exefs.cci"
+expect 1 "verif rejects a bad superblock hash"   "$ROMTOOL" verif "$FIX/bad-superblock.cci"
+expect 1 "verif rejects a per-file hash mismatch" "$ROMTOOL" verif "$FIX/bad-codehash.cci"
+
+# Unused ExeFS hash slots hold arbitrary bytes in shipped containers: the owner's
+# .3ds and .cia of the same build differ only there and both verify (A27). A tool
+# that hashed the whole ExeFS region would call that corruption.
+expect 0 "verif accepts arbitrary unused hash slots" "$ROMTOOL" verif "$FIX/unused-hash.cci"
+n_unused=$("$ROMTOOL" payload "$FIX/unused-hash.cci" 2>/dev/null | sed -n 's/.*sha256 \([0-9a-f]\{64\}\).*/\1/p')
+n_good=$("$ROMTOOL" payload "$FIX/good.cci" 2>/dev/null | sed -n 's/.*sha256 \([0-9a-f]\{64\}\).*/\1/p')
+if [ -n "$n_unused" ] && [ "$n_unused" = "$n_good" ]; then
+  echo "ok:   unused hash slots do not disturb the .code hash"
+else
+  echo "FAIL: a tampered unused hash slot changed the .code hash"; fail=1
+fi
+# `romtool raw` is how a decoded image would be found inside a memory dump, so it is
+# graded against a blob whose code region we placed ourselves: the offset must come
+# back, and a dump with no code must report none rather than the best-looking window.
+expect 0 "raw measures a containerless blob"    "$ROMTOOL" raw "$FIX/blob.bin"
+expect 0 "raw --scan finds the code region"     "$ROMTOOL" raw "$FIX/blob.bin" --scan
+case "$LAST_OUT" in
+  *"longest contiguous code-like run: 2 window"*"run starts at  0x00004000"*)
+    echo "ok:   raw locates the known code region" ;;
+  *) echo "FAIL: raw did not locate the planted code region at 0x4000"; fail=1 ;;
+esac
+expect 0 "raw states a zero finding"            "$ROMTOOL" raw "$FIX/empty.bin" --scan
+case "$LAST_OUT" in
+  *"no code found anywhere"*) echo "ok:   raw states the zero instead of omitting it" ;;
+  *) echo "FAIL: raw reported zero by silence"; fail=1 ;;
+esac
+expect 1 "raw refuses a directory"              "$ROMTOOL" raw "$FIX" --scan
+expect 0 "raw --scan runs"                      "$ROMTOOL" raw "$FIX/nocode.bin" --scan
+case "$LAST_OUT" in
+  *"0 window(s) with AL >= 60 %"*) echo "ok:   raw reports no code in a noise-only blob" ;;
+  *) echo "FAIL: raw claims code where there is none"; fail=1 ;;
+esac
+# The payload is not code when the exheader says it is compressed: it is LZrev. Every
+# conclusion this project drew for a day came from measuring the stored bytes, so the
+# decoder and its refusals are gated rather than trusted.
+expect 0 "payload decodes a compressed .code"   "$ROMTOOL" payload "$FIX/compressed.cci"
+case "$LAST_OUT" in
+  *"LZrev decoded"*) echo "ok:   payload names the codec it applied" ;;
+  *) echo "FAIL: payload decoded without saying so"; fail=1 ;;
+esac
+case "$LAST_OUT" in
+  *"page-aligned span 8192 B: exact match"*)
+    echo "ok:   decoded size matches the exheader" ;;
+  *) echo "FAIL: decoded size did not match the exheader span"; fail=1 ;;
+esac
+expect 0 "decode writes the image"              "$ROMTOOL" decode "$FIX/compressed.cci" --out "$FIX/dec"
+if [ "$(wc -c < "$FIX/dec/code.image" 2>/dev/null || echo 0)" = "8192" ]; then
+  echo "ok:   decoded image is the declared size on disk"
+else
+  echo "FAIL: decode wrote the wrong number of bytes"; fail=1
+fi
+# A flag that lies must be refused: reporting garbage as code is worse than failing.
+expect 1 "payload refuses a lying compressed flag" "$ROMTOOL" payload "$FIX/lie.cci"
+# Hashing is over the stored bytes, so compression must not disturb verification.
+expect 0 "verif accepts a compressed .code"     "$ROMTOOL" verif "$FIX/compressed.cci"
+expect 0 "list works"                            "$ROMTOOL" list "$FIX/good.cci"
+expect 0 "list --json works"                     "$ROMTOOL" list "$FIX/good.cci" --json
+
+# platform gcc links libstdc++ without the static runtime flag on some hosts
+expect 0 "extract writes files"                  "$ROMTOOL" extract "$FIX/good.cci" --out "$FIX/out1"
+expect 0 "extract is repeatable"                 "$ROMTOOL" extract "$FIX/good.cci" --out "$FIX/out2"
+
+if diff -q "$FIX/out1/manifest.json" "$FIX/out2/manifest.json" >/dev/null 2>&1; then
+  echo "ok:   manifest is deterministic"
+else
+  echo "FAIL: manifest differs between runs"; fail=1
+fi
+
+for f in exefs/code.bin exefs/banner exefs/logo; do
+  [ -s "$FIX/out1/$f" ] || { echo "FAIL: missing $f"; fail=1; }
+done
+grep -q '"code.bin"' "$FIX/out1/manifest.json" || { echo "FAIL: manifest lacks code.bin"; fail=1; }
+
+expect 0 "elf emits an analysable image"          "$ROMTOOL" elf "$FIX/good.cci" --out "$FIX/elf"
+python3 - "$FIX/elf/code.elf" <<'PYEOF'
+import struct, sys
+d = open(sys.argv[1], 'rb').read()
+assert d[:4] == b'\x7fELF', "magic"
+assert d[4] == 1 and d[5] == 1, "ELFCLASS32 + little endian"
+etype, machine = struct.unpack_from('<HH', d, 16)
+entry, phoff = struct.unpack_from('<II', d, 24)
+phnum = struct.unpack_from('<H', d, 44)[0]
+assert (etype, machine) == (2, 40), f"ET_EXEC/EM_ARM, got {etype}/{machine}"
+assert entry == 0x100000, "entry/base"
+assert phnum >= 1, "at least one PT_LOAD"
+PF_X, PF_W, PF_R = 1, 2, 4
+execs = 0
+stacks = []
+for i in range(phnum):
+    ptype, off, vaddr, _, filesz, memsz, flags, align = struct.unpack_from(
+        '<IIIIIIII', d, phoff + i * 32)
+    if ptype == 0x6474e551:   # PT_GNU_STACK: carries the main-thread stack size, maps nothing
+        assert (off, vaddr, filesz) == (0, 0, 0), "PT_GNU_STACK maps nothing"
+        assert flags == (PF_R | PF_W), "a stack is never executable"
+        stacks.append(memsz)
+        continue
+    assert ptype == 1, "PT_LOAD"
+    assert align == 0x1000, "page aligned"
+    assert vaddr % 0x1000 == off % 0x1000, f"PT_LOAD {i} congruence"
+    assert flags & PF_R, f"PT_LOAD {i} must be readable"
+    assert filesz <= memsz, f"PT_LOAD {i} filesz <= memsz"
+    assert off + filesz <= len(d), f"PT_LOAD {i} inside the file"
+    if flags & PF_X:
+        execs += 1
+        assert not (flags & PF_W), "no writable+executable segment"
+# Exactly one executable segment, and it is the lowest-addressed one: that is the
+# property that stops rodata being disassembled as code.
+assert execs == 1, f"exactly one executable segment, got {execs}"
+# The stack size is the fixture's planted exheader value (make_fixture.py STACK_SIZE): a
+# header that is missing, doubled or carries another number is a loader given a wrong stack.
+assert stacks == [0x4000], f"exactly one PT_GNU_STACK of 0x4000 bytes, got {stacks}"
+first = struct.unpack_from('<I', d, phoff + 8)[0]
+for i in range(phnum):
+    vaddr, flags = struct.unpack_from('<I', d, phoff + i * 32 + 8)[0], \
+                   struct.unpack_from('<I', d, phoff + i * 32 + 24)[0]
+    if flags & PF_X:
+        assert vaddr == first, "the executable segment is the lowest"
+print("ok:   elf header/segment validated, stack size carried")
+PYEOF
+
+# Function seeding (PLAN.md 11, M1's entry gate: the analyser saw one procedure
+# because we handed it no symbols). A seed is a decodable prologue word, so the
+# fixture plants a known set in .text AND decoys in .rodata: the scan must find the
+# first and ignore the second. Empty is checked first - an always-empty table passes
+# a loosely written positive case.
+planted=$(grep -c '^text ' "$FIX/good.cci.prologues")
+case "$LAST_OUT" in  # the elf run above
+  *"symtab         $planted STT_FUNC seeds"*)
+    echo "ok:   the printed seed count is the fixture's planted $planted" ;;
+  *) echo "FAIL: the seed count is not the planted $planted"; fail=1 ;;
+esac
+genfix "$FIX/noprologues.cci" python3 tests/fixtures/make_fixture.py "$FIX/noprologues.cci" --code-noprologues >/dev/null
+expect 0 "elf seeds nothing from a .text with no prologue" \
+  "$ROMTOOL" elf "$FIX/noprologues.cci" --out "$FIX/elf0"
+case "$LAST_OUT" in
+  *"symtab         0 STT_FUNC seeds"*"nothing to seed"*)
+    echo "ok:   an empty seed set is stated, not left silent" ;;
+  *) echo "FAIL: elf did not report zero seeds"; fail=1 ;;
+esac
+if python3 tests/elf-symtab.py "$FIX/elf0/code.elf" "$FIX/noprologues.cci.prologues" \
+     --expect-empty &&
+   python3 tests/elf-symtab.py "$FIX/elf/code.elf" "$FIX/good.cci.prologues"; then
+  echo "ok:   the symtab is exactly the planted prologues, decoys excluded"
+else
+  echo "FAIL: the symtab does not match the planted prologues"; fail=1
+fi
+
+# The flat fallback (docs/rom-layout.md): when the exheader's split cannot be applied
+# there is no byte range known to be code, so seeding is refused instead of run over
+# the whole image - which is how a "seed from prologues" pass turns .rodata constants
+# into functions. The fixture plants prologues in .text AND decoys in .rodata, so
+# "0 symbols" cannot come from an image that merely has no prologues; the sidecar
+# proves the words are there. The three-segment run above is the other direction.
+expect 0 "elf refuses to seed a flat image" \
+  "$ROMTOOL" elf "$FIX/bad-exheader.cci" --out "$FIX/elfflat"
+case "$LAST_OUT" in
+  *"one flat RX segment"*"0 seeds: exheader split not applied, so no byte range is known to be code"*)
+    echo "ok:   the flat image prints why it seeded nothing" ;;
+  *) echo "FAIL: the flat elf did not state that no code range is known"; fail=1 ;;
+esac
+if python3 tests/elf-symtab.py "$FIX/elfflat/code.elf" "$FIX/bad-exheader.cci.prologues" \
+     --expect-refused; then
+  echo "ok:   the flat symtab is empty although the image holds prologues"
+else
+  echo "FAIL: the flat symtab is not the refused empty table"; fail=1
+fi
+
+
+# The payload gate: if .code is not ARM code the recompiler has nothing to
+# recompile, and prose alone does not notice when that changes. Both directions
+# are checked - a gate that can only fail proves nothing about a real dump, and
+# one that can only pass is decoration.
+expect 0 "payload accepts an ARM-like .code"      "$ROMTOOL" payload "$FIX/good.cci"
+case "$LAST_OUT" in
+  *"VERDICT"*"looks like an ARM program image"*) echo "ok:   payload states a usable verdict" ;;
+  *) echo "FAIL: payload printed no usable verdict"; fail=1 ;;
+esac
+expect 1 "payload rejects a non-code .code"       "$ROMTOOL" payload "$FIX/bad-payload.cci"
+expect 0 "payload --scan runs"                    "$ROMTOOL" payload "$FIX/good.cci" --scan
+case "$LAST_OUT" in
+  *"code-like layout present"*) echo "ok:   sweep locates ARM-like code" ;;
+  *) echo "FAIL: sweep found no code in a fixture that is code"; fail=1 ;;
+esac
+
+# RomFS FST: the walk is the product here, so it is checked against the three
+# acceptance tests ROADMAP queue item 2 names, plus both failure modes - a
+# dangling data extent and a sibling cycle - which a heuristic scan cannot see.
+expect 0 "tree walks the FST"                    "$ROMTOOL" tree "$FIX/good.cci"
+case "$LAST_OUT" in
+  *"all reachable"*"no cycles"*"all inside"*)
+    echo "ok:   tree satisfies the FST acceptance tests" ;;
+  *) echo "FAIL: tree did not report the FST acceptance tests"; fail=1 ;;
+esac
+case "$LAST_OUT" in
+  *"/sound/Queen.bcsar"*"sound/stream.bcstm"*) echo "ok:   tree recovers real paths" ;;
+  *) echo "FAIL: tree did not recover the fixture's paths"; fail=1 ;;
+esac
+expect 1 "tree rejects a file outside the data region" "$ROMTOOL" tree "$FIX/bad-romfs-extent.cci"
+expect 1 "tree rejects a sibling cycle"          "$ROMTOOL" tree "$FIX/bad-romfs-cycle.cci"
+expect 0 "get extracts one RomFS file"           "$ROMTOOL" get "$FIX/good.cci" "sound/Queen.bcsar" --out "$FIX/queen.bcsar"
+if python3 - "$FIX/queen.bcsar" <<'PYEOF'
+import sys
+d = open(sys.argv[1], 'rb').read()
+assert d[:5] == b'BCSAR', d[:8]
+assert d[5:8] == b'\xcc' * 3, "expected the fixture's filler after the magic"
+PYEOF
+then echo "ok:   get returns the right bytes"; else echo "FAIL: get returned the wrong bytes"; fail=1; fi
+# romfs-range: the guest's --romfs argument. Graded against what make_fixture.py wrote, not a
+# second parse: the range must begin with the level-3 header length 0x28 and end with the last
+# bytes of the last file (stream.bcstm's filler), and be the only line printed.
+expect 0 "romfs-range names the level-3 image"   "$ROMTOOL" romfs-range "$FIX/good.cci"
+if python3 - "$LAST_OUT" "$FIX/good.cci" <<'PYEOF'
+import sys
+line, cci = sys.argv[1], sys.argv[2]
+path, off, size = line.rsplit(':', 2)
+assert path == cci and off.startswith('0x') and size.startswith('0x'), line
+off, size = int(off, 16), int(size, 16)
+d = open(cci, 'rb').read()
+assert d[off:off + 4] == b'\x28\0\0\0', d[off:off + 4]
+assert d[off + size - 27:off + size] == b'\xdd' * 27, "range does not end at the last file"
+PYEOF
+then echo "ok:   romfs-range starts at the level-3 header and ends at the last file"
+else echo "FAIL: romfs-range printed a wrong range: $LAST_OUT"; fail=1; fi
+expect 1 "romfs-range refuses a broken hash chain" "$ROMTOOL" romfs-range "$FIX/bad-merkle.cci"
+
+if [ -s "$FIX/out1/romfs-names.txt" ] && grep -qx "actor/dk_board.zar" "$FIX/out1/romfs-names.txt"; then
+  echo "ok:   extract writes the RomFS path inventory"
+else
+  echo "FAIL: romfs path inventory missing a known nested file"; fail=1
+fi
+
+
+area_done romtool

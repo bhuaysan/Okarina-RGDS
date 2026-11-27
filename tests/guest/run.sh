@@ -1,0 +1,743 @@
+#!/bin/sh
+# tests/guest: the guest process (runtime/guest, runtime/hle) on synthetic programs under qemu-arm.
+# Run by tests/run.sh, or alone: sh tests/guest/run.sh
+. "$(dirname "$0")/../lib.sh"
+PR="$BUILD/pica-replay"  # the guest's recordings replay through it (was set by the pica part)
+
+# The guest loader (runtime/guest, runtime/hle): the 32-bit process that runs the game's
+# code natively. It is built with the NDK and exercised under qemu-arm (tools/run-guest.sh).
+# Three synthetic assembly programs, no ROM: one that uses every rewritten
+# instruction kind and checks the result itself, one that reaches a call with no handler,
+# and one whose image carries no stack size.
+GUEST_NDK=${ANDROID_NDK:-/home/ben/Tools/android-sdk/ndk/27.2.12479018}
+if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
+   command -v qemu-arm >/dev/null 2>&1 && unshare -Urpf true 2>/dev/null; then
+  # tools/run-guest.sh is the one way to run the loader on a host: it owns the pid
+  # namespace and the time limit, so a guest that hangs is killed (exit 137), not waited on.
+  if sh tools/build-guest.sh "$FIX/guest" >"$FIX/guest-build.txt" 2>&1 &&
+     sh tests/guest/build.sh "$FIX/guest" >>"$FIX/guest-build.txt" 2>&1; then
+    echo "ok:   guest loader and its synthetic programs build"
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" >"$FIX/guest-smoke.txt" 2>&1; g1=$?
+    sh tools/run-guest.sh "$FIX/guest/stop.elf" 30 "$FIX/guest/guest" >"$FIX/guest-stop.txt" 2>&1; g2=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke-nostack.elf" 30 "$FIX/guest/guest" >"$FIX/guest-nostack.txt" 2>&1; g3=$?
+    set -e
+    # Every rewritten kind is counted, and the 0.5f literal is counted as left alone.
+    if [ "$g1" -eq 0 ] &&
+       grep -q '^guest: patch svc=7 tls=3 barrier=2 cond_svc_like=1 ' "$FIX/guest-smoke.txt" &&
+       [ "$(grep -c '^debug: smoke: cond$' "$FIX/guest-smoke.txt")" -eq 1 ] &&
+       grep -q '^debug: smoke: ok$' "$FIX/guest-smoke.txt" &&
+       grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-smoke.txt" &&
+       ! grep -q 'FAIL' "$FIX/guest-smoke.txt"; then
+      echo "ok:   guest runs the synthetic program: every rewritten kind behaves like the original"
+    else
+      echo "FAIL: guest smoke run (exit $g1):"; cat "$FIX/guest-smoke.txt"; fail=1
+    fi
+    if [ "$g2" -eq 3 ] &&
+       grep -q '^guest: STOP unimplemented svc 0x02 QueryMemory at site 0x00100000$' "$FIX/guest-stop.txt" &&
+       ! grep -q 'EXIT' "$FIX/guest-stop.txt"; then
+      echo "ok:   guest stops at a service call with no handler and names it"
+    else
+      echo "FAIL: guest did not stop at the unimplemented call (exit $g2):"; cat "$FIX/guest-stop.txt"; fail=1
+    fi
+    if [ "$g3" -eq 2 ] && grep -q '^guest: FAIL load: no usable PT_GNU_STACK' "$FIX/guest-nostack.txt" &&
+       ! grep -q 'enter' "$FIX/guest-nostack.txt"; then
+      echo "ok:   guest refuses an image that does not state its stack size"
+    else
+      echo "FAIL: guest accepted an image with no stack size (exit $g3):"; cat "$FIX/guest-nostack.txt"; fail=1
+    fi
+    # --romfs (docs/overnight/028-romfs-open.md): every C program below gets the synthetic RomFS
+    # file from tests/guest/build.sh. Without the option the game's RomFS open stops by name, and
+    # a range that does not lie inside its file is refused before the program starts.
+    ROMFS="$FIX/guest/romfs.bin:0x1000:0x1800"
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/t_fs_open.elf" 30 "$FIX/guest/guest" >"$FIX/guest-noromfs.txt" 2>&1; g4=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x2001" >"$FIX/guest-badromfs.txt" 2>&1; g5=$?
+    set -e
+    if [ "$g4" -eq 3 ] && grep -q '^guest: STOP OpenFileDirectly RomFS: no --romfs was given$' "$FIX/guest-noromfs.txt" &&
+       ! grep -q '^debug: PASS' "$FIX/guest-noromfs.txt"; then
+      echo "ok:   guest stops at the RomFS open when no --romfs was given"
+    else
+      echo "FAIL: guest without --romfs did not stop at the RomFS open (exit $g4)"; tail -3 "$FIX/guest-noromfs.txt"; fail=1
+    fi
+    if [ "$g5" -eq 2 ] && grep -q '^guest: FAIL romfs: the range does not lie inside the file$' "$FIX/guest-badromfs.txt" &&
+       ! grep -q '^guest: enter' "$FIX/guest-badromfs.txt"; then
+      echo "ok:   guest refuses a --romfs range that is not inside its file"
+    else
+      echo "FAIL: guest accepted a --romfs range past the end of its file (exit $g5)"; tail -3 "$FIX/guest-badromfs.txt"; fail=1
+    fi
+    # --save-dir (docs/overnight/052-save-archive-read.md): every C program below gets a fresh,
+    # not yet existing save directory under $FIX/save. A line "// save-file: <text>" in its
+    # source puts <text> and a line break there as savedata/read.bin first.
+    save_dir() {  # <program name> <source>: prints the directory
+      mkdir -p "$FIX/save" && rm -rf "$FIX/save/$1"
+      sf=$(sed -n 's|^// save-file: ||p' "$2" | head -n 1)
+      if [ -n "$sf" ]; then mkdir -p "$FIX/save/$1/savedata" && printf '%s\n' "$sf" >"$FIX/save/$1/savedata/read.bin"; fi
+      # "// save-link: <name>" plants a symlink savedata/<name> -> read.bin, "// save-fifo: <name>"
+      # a FIFO: things only the host can make, which the guest must not follow or wait on.
+      sl=$(sed -n 's|^// save-link: ||p' "$2" | head -n 1)
+      if [ -n "$sl" ]; then mkdir -p "$FIX/save/$1/savedata" && ln -s read.bin "$FIX/save/$1/savedata/$sl"; fi
+      sp=$(sed -n 's|^// save-fifo: ||p' "$2" | head -n 1)
+      if [ -n "$sp" ]; then mkdir -p "$FIX/save/$1/savedata" && mkfifo "$FIX/save/$1/savedata/$sp"; fi
+      echo "$FIX/save/$1"
+    }
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --save-dir "" >"$FIX/guest-badsave.txt" 2>&1; g6=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --save-dir "$FIX/save/x" --save-dir "$FIX/save/y" >"$FIX/guest-twosave.txt" 2>&1; g7=$?
+    set -e
+    if [ "$g6" -eq 2 ] && grep -q '^guest: FAIL save-dir: the directory name is empty or too long$' "$FIX/guest-badsave.txt" &&
+       [ "$g7" -eq 2 ] && grep -q '^usage: guest <code.elf> \[--romfs' "$FIX/guest-twosave.txt" &&
+       ! grep -q '^guest: enter' "$FIX/guest-badsave.txt" "$FIX/guest-twosave.txt"; then
+      echo "ok:   guest refuses an empty --save-dir and a second one"
+    else
+      echo "FAIL: guest accepted a bad --save-dir (exit $g6, $g7)"; tail -n 2 "$FIX/guest-badsave.txt" "$FIX/guest-twosave.txt"; fail=1
+    fi
+    # --frames <n> (docs/overnight/055-dsp-audio-frame.md): 1 to 999999999, decimal, once. A
+    # program that never idles is not ended by it: smoke.elf still exits 0 by ExitProcess.
+    fr_ok=1
+    for bad in 0 12x "" 1000000000 -1; do
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --frames "$bad" >"$FIX/guest-badframes.txt" 2>&1; g8=$?
+      set -e
+      if [ "$g8" -ne 2 ] || ! grep -q '^guest: FAIL frames: not a whole number from 1 to 999999999$' "$FIX/guest-badframes.txt" ||
+         grep -q '^guest: enter' "$FIX/guest-badframes.txt"; then
+        echo "FAIL: guest accepted --frames '$bad' (exit $g8)"; tail -2 "$FIX/guest-badframes.txt"; fr_ok=0; fail=1
+      fi
+    done
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --frames 1 --frames 2 >"$FIX/guest-twoframes.txt" 2>&1; g9=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --frames 999999999 >"$FIX/guest-frames-smoke.txt" 2>&1; g10=$?
+    set -e
+    if [ "$fr_ok" -eq 1 ] && [ "$g9" -eq 2 ] && grep -q '^usage: guest <code.elf> \[--romfs' "$FIX/guest-twoframes.txt" &&
+       [ "$g10" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-frames-smoke.txt" &&
+       ! grep -q '^guest: END' "$FIX/guest-frames-smoke.txt"; then
+      echo "ok:   guest refuses a bad or second --frames, and a program that never idles still exits by itself"
+    else
+      echo "FAIL: guest --frames option (exit $g9, $g10)"; tail -n 2 "$FIX/guest-twoframes.txt" "$FIX/guest-frames-smoke.txt"; fail=1
+    fi
+    # --input-script (ledger A81): a file that cannot be read, a malformed line (frame 0, a
+    # frame that does not rise, an unknown, repeated or missing button, no space) and a script
+    # without a line are refused before the game starts; a second one prints the usage line.
+    printf '2 A\n2 B\n' >"$FIX/in-norise.txt"; printf '0 A\n' >"$FIX/in-zero.txt"
+    printf '3 Z\n' >"$FIX/in-button.txt"; printf '3 A+A\n' >"$FIX/in-twice.txt"
+    printf '3 A+\n' >"$FIX/in-plus.txt"; printf '3A\n' >"$FIX/in-space.txt"
+    printf '# nothing\n\n' >"$FIX/in-empty.txt"; printf '1 none\n' >"$FIX/in-ok.txt"
+    # Round 085, the circle pad: a value past the page's 156, no y, a word other than CPAD, a
+    # second space, a sign without digits.
+    printf '3 none CPAD 157 0\n' >"$FIX/in-cpadbig.txt"; printf '3 A CPAD 10\n' >"$FIX/in-cpadone.txt"
+    printf '3 A STICK 1 1\n' >"$FIX/in-cpadword.txt"; printf '3 A CPAD 1  1\n' >"$FIX/in-cpadspace.txt"
+    printf '3 A CPAD - 1\n' >"$FIX/in-cpadsign.txt"
+    in_ok=1
+    for bad in missing norise zero button twice plus space empty cpadbig cpadone cpadword cpadspace cpadsign; do
+      case $bad in
+        missing) want='cannot read the file, or it is not smaller than 16384 bytes' ;;
+        empty) want='the script has no line' ;;
+        *) want='a line is not "<frame> <buttons>" with rising frames, or there are more than 256' ;;
+      esac
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --input-script "$FIX/in-$bad.txt" >"$FIX/guest-badinput.txt" 2>&1; g11=$?
+      set -e
+      if [ "$g11" -ne 2 ] || [ "$(grep -a '^guest: FAIL' "$FIX/guest-badinput.txt")" != "guest: FAIL input-script: $want" ] ||
+         grep -q '^guest: enter' "$FIX/guest-badinput.txt"; then
+        echo "FAIL: guest accepted --input-script '$bad' (exit $g11)"; tail -2 "$FIX/guest-badinput.txt"; in_ok=0; fail=1
+      fi
+    done
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --input-script "$FIX/in-ok.txt" --input-script "$FIX/in-ok.txt" >"$FIX/guest-twoinput.txt" 2>&1; g12=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --input-script "$FIX/in-ok.txt" >"$FIX/guest-input-smoke.txt" 2>&1; g13=$?
+    set -e
+    if [ "$in_ok" -eq 1 ] && [ "$g12" -eq 2 ] && grep -q '^usage: guest <code.elf> \[--romfs' "$FIX/guest-twoinput.txt" &&
+       [ "$g13" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-input-smoke.txt"; then
+      echo "ok:   guest refuses a bad or second --input-script and runs with a good one"
+    else
+      echo "FAIL: guest --input-script option (exit $g12, $g13)"; tail -n 2 "$FIX/guest-twoinput.txt" "$FIX/guest-input-smoke.txt"; fail=1
+    fi
+    # The committed scripts (docs/input/*.input, e.g. new-game.input of round 084): the real
+    # program needs the owner's ROM, so here the guest only has to accept each one and run.
+    for script in docs/input/*.input; do
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --input-script "$script" >"$FIX/guest-docinput.txt" 2>&1; g14=$?
+      set -e
+      if [ "$g14" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-docinput.txt"; then
+        echo "ok:   guest accepts the input script $script"
+      else
+        echo "FAIL: guest refused the input script $script (exit $g14)"; tail -n 2 "$FIX/guest-docinput.txt"; fail=1
+      fi
+    done
+    # The C tests (tests/guest/guest_test.h). Adding tests/guest/t_<name>.c is all it takes:
+    # it must end with PASS("<name>"), print no FAIL and reach no STOP.
+    for src in tests/guest/t_*.c; do
+      [ -e "$src" ] || continue
+      tname=$(basename "$src" .c); short=${tname#t_}; save=$(save_dir "$tname" "$src")
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$save" >"$FIX/guest-$tname.txt" 2>&1; grc=$?
+      set -e
+      if [ "$grc" -eq 0 ] && grep -q "^debug: PASS $short\$" "$FIX/guest-$tname.txt" &&
+         ! grep -q 'FAIL\|STOP' "$FIX/guest-$tname.txt"; then
+        echo "ok:   guest test $short"
+      else
+        echo "FAIL: guest test $short (exit $grc):"; grep -v '^svc ' "$FIX/guest-$tname.txt" | tail -8; fail=1
+      fi
+    done
+    # Round 098: the DSP's mixer. The tones in tests/guest/dsp_mix_tones.h are what
+    # tests/guest/dsp_mix.py makes (our own encoder); each t_dsp_mix_* program runs again with
+    # --audio-out, its file must be what dsp_mix.py's model of the same frames makes, and its log
+    # must be the one of the run without the option. A file that cannot be made is refused.
+    if python3 tests/guest/dsp_mix.py header - | cmp -s - tests/guest/dsp_mix_tones.h; then
+      echo "ok:   tests/guest/dsp_mix_tones.h is what tests/guest/dsp_mix.py makes"
+    else
+      echo "FAIL: tests/guest/dsp_mix_tones.h differs from 'python3 tests/guest/dsp_mix.py header -'"; fail=1
+    fi
+    for tname in t_dsp_mix_pcm t_dsp_mix_adpcm; do
+      rm -f "$FIX/$tname.wav"
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir "$tname" "tests/guest/$tname.c")" --audio-out "$FIX/$tname.wav" >"$FIX/guest-$tname-wav.txt" 2>&1; arc=$?
+      python3 tests/guest/dsp_mix.py check "$tname" "$FIX/$tname.wav" >"$FIX/dsp-mix-$tname.txt" 2>&1; mrc=$?
+      set -e
+      if [ "$arc" -eq 0 ] && [ "$mrc" -eq 0 ] && cmp -s "$FIX/guest-$tname-wav.txt" "$FIX/guest-$tname.txt"; then
+        echo "ok:   --audio-out of $tname is the model's mix, and the log is unchanged ($(cat "$FIX/dsp-mix-$tname.txt"))"
+      else
+        echo "FAIL: --audio-out of $tname (exit $arc, model $mrc):"; cat "$FIX/dsp-mix-$tname.txt"
+        cmp "$FIX/guest-$tname-wav.txt" "$FIX/guest-$tname.txt" | head -2; fail=1
+      fi
+    done
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --audio-out "$FIX/no-such-dir/a.wav" >"$FIX/guest-badwav.txt" 2>&1; g15=$?
+    set -e
+    if [ "$g15" -eq 2 ] && grep -q '^guest: FAIL audio-out: cannot create the file$' "$FIX/guest-badwav.txt" &&
+       ! grep -q '^guest: enter' "$FIX/guest-badwav.txt"; then
+      echo "ok:   guest refuses an --audio-out file it cannot create"
+    else
+      echo "FAIL: guest accepted an --audio-out file it cannot create (exit $g15)"; tail -2 "$FIX/guest-badwav.txt"; fail=1
+    fi
+    # The first OpenArchive made the archive's directory, and nothing in it (ledger A73).
+    if [ -d "$FIX/save/t_fs_save_archive/savedata" ] && [ -z "$(ls -A "$FIX/save/t_fs_save_archive/savedata")" ]; then
+      echo "ok:   guest made the empty save archive directory under --save-dir"
+    else
+      echo "FAIL: guest did not make the save archive directory under --save-dir"; fail=1
+    fi
+    # t_fs_save_write wrote savedata/new.bin through Write: 0x14DC bytes, byte i (i * 7 + 3) & 0xFF,
+    # bytes 0x14D8-0x14DB those of 1-4 (ledger A82).
+    if python3 -c '
+import sys
+d = open(sys.argv[1], "rb").read()
+want = bytearray((i * 7 + 3) & 0xFF for i in range(0x14DC))
+want[0x14D8:0x14DC] = want[1:5]
+sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.bin" 2>/dev/null; then
+      echo "ok:   guest wrote the save file the game asked for into --save-dir"
+    else
+      echo "FAIL: guest did not write savedata/new.bin as t_fs_save_write asked"; fail=1
+    fi
+    # s_<name>.c: a program that must be STOPPED - it asks for something that has no
+    # implementation, and the only correct answer is exit 3 with a STOP line, before any PASS.
+    for src in tests/guest/s_*.c; do
+      [ -e "$src" ] || continue
+      tname=$(basename "$src" .c)
+      # The first line, "// expect-stop: <text>", names the reason: <text> must be on the STOP line.
+      want=$(sed -n '1s|^// expect-stop: ||p' "$src")
+      if [ -z "$want" ]; then
+        echo "FAIL: $src has no first-line '// expect-stop: <text>' comment"; fail=1; continue
+      fi
+      save=$(save_dir "$tname" "$src")
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$save" >"$FIX/guest-$tname.txt" 2>&1; grc=$?
+      set -e
+      stopline=$(grep -a '^guest: STOP ' "$FIX/guest-$tname.txt" | head -n 1)
+      if [ "$grc" -eq 3 ] && printf '%s\n' "$stopline" | grep -aqF -- "$want" &&
+         ! grep -q '^debug: PASS\|^debug: FAIL' "$FIX/guest-$tname.txt"; then
+        echo "ok:   guest program $tname is stopped as it must be"
+      else
+        echo "FAIL: $tname was not stopped for the reason it names (exit $grc):"
+        echo "      expected a STOP line containing: $want"
+        echo "      actual STOP line:                ${stopline:-<none>}"
+        grep -v '^svc ' "$FIX/guest-$tname.txt" | tail -5; fail=1
+      fi
+    done
+    # ...and the programs that must fail, so that a CHECK which cannot fail is noticed.
+    for src in tests/guest/x_*.c; do
+      [ -e "$src" ] || continue
+      tname=$(basename "$src" .c)
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" >"$FIX/guest-$tname.txt" 2>&1
+      set -e
+      if grep -q "^debug: FAIL $tname.c:" "$FIX/guest-$tname.txt" &&
+         ! grep -q '^debug: PASS' "$FIX/guest-$tname.txt"; then
+        echo "ok:   guest program $tname fails as it must"
+      else
+        echo "FAIL: $tname did not report a failure:"; tail -5 "$FIX/guest-$tname.txt"; fail=1
+      fi
+    done
+    # c_<name>.c: a program that writes memory the game may only read (VRAM, ledger A76; HID's
+    # block, A81). The host must kill it (SIGSEGV: exit 139) after its line "debug: VRAM read",
+    # before any PASS. tests/guest/c_<name>.input, if there is one, is passed as --input-script.
+    # No core file: qemu would write one into the working directory.
+    for src in tests/guest/c_*.c; do
+      [ -e "$src" ] || continue
+      tname=$(basename "$src" .c)
+      set +e
+      if [ -e "tests/guest/$tname.input" ]; then
+        (ulimit -c 0; sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --input-script "tests/guest/$tname.input" >"$FIX/guest-$tname.txt" 2>&1); grc=$?
+      else
+        (ulimit -c 0; sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" >"$FIX/guest-$tname.txt" 2>&1); grc=$?
+      fi
+      set -e
+      if [ "$grc" -eq 139 ] && grep -aq '^debug: VRAM read$' "$FIX/guest-$tname.txt" &&
+         ! grep -aq '^debug: PASS\|^debug: FAIL\|^guest: STOP' "$FIX/guest-$tname.txt"; then
+        echo "ok:   guest program $tname is killed as it must be"
+      else
+        echo "FAIL: $tname was not killed writing read-only memory (exit $grc):"; tail -5 "$FIX/guest-$tname.txt"; fail=1
+      fi
+    done
+    # f_<name>.c: a program that never ends by itself. Its first line "// frames: <n>" is passed
+    # as --frames <n>, and tests/guest/f_<name>.input, if there is one, as --input-script; it
+    # must print "debug: PASS <name>" and be ended with exit 4 and "guest: END after <n> frames"
+    # as its last guest line, with no FAIL and no STOP.
+    for src in tests/guest/f_*.c; do
+      [ -e "$src" ] || continue
+      tname=$(basename "$src" .c); short=${tname#f_}
+      n=$(sed -n '1s|^// frames: \([0-9][0-9]*\)$|\1|p' "$src")
+      if [ -z "$n" ]; then
+        echo "FAIL: $src has no first-line '// frames: <n>' comment"; fail=1; continue
+      fi
+      save=$(save_dir "$tname" "$src")
+      set +e
+      if [ -e "tests/guest/$tname.input" ]; then
+        sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$save" --frames "$n" --input-script "tests/guest/$tname.input" >"$FIX/guest-$tname.txt" 2>&1; grc=$?
+      else
+        sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$save" --frames "$n" >"$FIX/guest-$tname.txt" 2>&1; grc=$?
+      fi
+      set -e
+      last=$(grep -a '^guest: ' "$FIX/guest-$tname.txt" | tail -n 1)
+      if [ "$grc" -eq 4 ] && [ "$last" = "guest: END after $n frames" ] &&
+         grep -aq "^debug: PASS $short\$" "$FIX/guest-$tname.txt" &&
+         ! grep -aq 'FAIL\|STOP' "$FIX/guest-$tname.txt"; then
+        echo "ok:   guest program $tname runs until --frames ends it"
+      else
+        echo "FAIL: $tname was not ended by --frames $n (exit $grc):"; grep -av '^svc ' "$FIX/guest-$tname.txt" | tail -5; fail=1
+      fi
+    done
+    # Round 101 (D23, ledger A299-A301): the audio frames on the virtual clock. The line before
+    # END counts them: those due before the VBlank pair after the last frame (the formulas in
+    # f_dsp_frame.c): 207 for --frames 60, 4094 for --frames 1200.
+    for case in "f_dsp_frame|207" "f_dsp_frame_count|4094"; do
+      tname=${case%%|*}; want=${case#*|}
+      if [ "$(grep -a '^dsp: ' "$FIX/guest-$tname.txt")" = "dsp: $want audio frames" ]; then
+        echo "ok:   guest program $tname raises $want audio frames on the virtual clock"
+      else
+        echo "FAIL: $tname: want 'dsp: $want audio frames', got '$(grep -a '^dsp: ' "$FIX/guest-$tname.txt")'"; fail=1
+      fi
+    done
+    # --capture (docs/pica-capture.md, card 058-a): f_hid_no_input, run above without it, runs
+    # twice more with it. Each log is the plain run's plus one line naming the directory, the two
+    # recordings are the same bytes: an index of frames 0-4 behind its header. An empty directory
+    # name and a second --capture are refused before the program starts.
+    rm -rf "$FIX/cap-a" "$FIX/cap-b"
+    set +e
+    for c in a b; do
+      sh tools/run-guest.sh "$FIX/guest/f_hid_no_input.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir f_hid_no_input tests/guest/f_hid_no_input.c)" --frames 4 --capture "$FIX/cap-$c" >"$FIX/guest-cap-$c.txt" 2>&1
+      echo $? >"$FIX/guest-cap-$c.code"
+    done
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --capture "" >"$FIX/guest-cap-empty.txt" 2>&1; ce=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --capture "$FIX/cap-c" --capture "$FIX/cap-d" >"$FIX/guest-cap-two.txt" 2>&1; ct=$?
+    set -e
+    if [ "$(cat "$FIX/guest-cap-a.code")" -eq 4 ] && [ "$(grep -ac '^guest: capture ' "$FIX/guest-cap-a.txt")" -eq 1 ] &&
+       grep -aqx "guest: capture $FIX/cap-a" "$FIX/guest-cap-a.txt" &&
+       grep -av '^guest: capture ' "$FIX/guest-cap-a.txt" | cmp -s - "$FIX/guest-f_hid_no_input.txt"; then
+      echo "ok:   guest --capture adds one line to the log and changes nothing else"
+    else
+      echo "FAIL: guest --capture changed the run (exit $(cat "$FIX/guest-cap-a.code")):"; tail -3 "$FIX/guest-cap-a.txt"; fail=1
+    fi
+    if [ "$(cat "$FIX/guest-cap-b.code")" -eq 4 ] && [ "$(head -c 7 "$FIX/cap-a/capture.bin")" = PICACAP ] &&
+       [ "$(wc -c <"$FIX/cap-a/index.bin")" -eq 96 ] &&
+       cmp -s "$FIX/cap-a/capture.bin" "$FIX/cap-b/capture.bin" && cmp -s "$FIX/cap-a/index.bin" "$FIX/cap-b/index.bin"; then
+      echo "ok:   two captured runs write the same recording of frames 0-4"
+    else
+      echo "FAIL: the two captured runs of f_hid_no_input differ or are not frames 0-4"; fail=1
+    fi
+    if [ "$ce" -eq 2 ] && grep -aqx 'guest: FAIL capture: the directory name is empty' "$FIX/guest-cap-empty.txt" &&
+       [ "$ct" -eq 2 ] && grep -q '^usage: guest <code.elf> \[--romfs' "$FIX/guest-cap-two.txt" &&
+       ! grep -q '^guest: enter' "$FIX/guest-cap-empty.txt" "$FIX/guest-cap-two.txt" && [ ! -e "$FIX/cap-c" ]; then
+      echo "ok:   guest refuses an empty --capture and a second one"
+    else
+      echo "FAIL: guest accepted a bad --capture (exit $ce, $ct)"; tail -n 2 "$FIX/guest-cap-empty.txt" "$FIX/guest-cap-two.txt"; fail=1
+    fi
+    # Card 058-b: tests/capture-check.py reads a recording by docs/pica-capture.md. f_capture's,
+    # taken twice, is the same bytes and holds, field by field, what the program sent; the
+    # recording above is well-formed: five frames, each only its framebuffer info.
+    rm -rf "$FIX/cap-e" "$FIX/cap-f"
+    set +e
+    for c in e f; do
+      sh tools/run-guest.sh "$FIX/guest/f_capture.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir f_capture tests/guest/f_capture.c)" --frames 3 --capture "$FIX/cap-$c" >"$FIX/guest-cap-$c.txt" 2>&1
+      echo $? >"$FIX/guest-cap-$c.code"
+    done
+    python3 tests/capture-check.py "$FIX/cap-e" --synthetic >"$FIX/capture-check-e.txt" 2>&1
+    python3 tests/capture-check.py "$FIX/cap-a" >"$FIX/capture-check-a.txt" 2>&1
+    set -e
+    if [ "$(cat "$FIX/guest-cap-e.code")" -eq 4 ] && [ "$(cat "$FIX/guest-cap-f.code")" -eq 4 ] &&
+       cmp -s "$FIX/cap-e/capture.bin" "$FIX/cap-f/capture.bin" && cmp -s "$FIX/cap-e/index.bin" "$FIX/cap-f/index.bin" &&
+       grep -qx 'CAPTURE CHECK: PASS 4 frames, 23 records' "$FIX/capture-check-e.txt"; then
+      echo "ok:   the capture holds what f_capture sent, field by field, the same in two runs"
+    else
+      echo "FAIL: the capture of f_capture (exit $(cat "$FIX/guest-cap-e.code")):"; cat "$FIX/capture-check-e.txt"; fail=1
+    fi
+    if grep -qx 'CAPTURE CHECK: PASS 5 frames, 5 records' "$FIX/capture-check-a.txt"; then
+      echo "ok:   the capture of a program that draws nothing is five framebuffer-info frames"
+    else
+      echo "FAIL: the capture of f_hid_no_input:"; cat "$FIX/capture-check-a.txt"; fail=1
+    fi
+    # Card 060-b: the guest's own recording of f_capture replays: its list (TEXUNIT_CONFIG, then
+    # FINALIZE) is processed, its DisplayTransfer is done (card 067-b), and the framebuffer info it
+    # loads, the program's made-up words, is the first thing without an implementation.
+    set +e
+    "$BUILD/pica-replay" replay "$FIX/cap-e" >"$FIX/replay-cap-e.txt" 2>&1; rc=$?
+    set -e
+    if [ "$rc" -eq 3 ] && [ "$(tail -n 1 "$FIX/replay-cap-e.txt")" = "pica: STOP FBINFO top header 0xFB000000 frame 0" ]; then
+      echo "ok:   pica-replay replays f_capture's recording through its DisplayTransfer"
+    else
+      echo "FAIL: pica-replay on f_capture's recording (exit $rc):"; sed 's/^/      /' "$FIX/replay-cap-e.txt"; fail=1
+    fi
+    # --- round 065 guest checks (review 136) -------------------------------------------------
+    # (1) Review 129: what --capture compares of the linear heap. f_capture_heap (4 pages, run
+    # above without --capture by the f_ loop) is captured, and tests/capture-heap-check.py replays
+    # the MEMORY records onto a model heap and compares it, at each RequestDMA, with the heap the
+    # program held: a last page never compared, blocks compared on their first 16 bytes only and a
+    # page fast path on its first 2 KiB only each leave the model wrong.
+    rm -rf "$FIX/cap-h"
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/f_capture_heap.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir f_capture_heap tests/guest/f_capture_heap.c)" --frames 3 --capture "$FIX/cap-h" >"$FIX/guest-cap-h.txt" 2>&1; ch=$?
+    python3 tests/capture-heap-check.py heap "$FIX/cap-h" >"$FIX/capture-heap-h.txt" 2>&1
+    set -e
+    if [ "$ch" -eq 4 ] && grep -qx 'CAPTURE HEAP: PASS 4 frames, the model equals the guest heap at 3 commands' "$FIX/capture-heap-h.txt"; then
+      echo "ok:   the capture rebuilds the guest's linear heap at each command (edge pages, blocks, halves)"
+    else
+      echo "FAIL: the capture of f_capture_heap (exit $ch):"; cat "$FIX/capture-heap-h.txt"; fail=1
+    fi
+    # (2) A killed run leaves whole frames: both files are flushed at every frame's end. The
+    # program ends by a write the host kills (139), no exit handler runs; the checker cuts
+    # capture.bin after the last indexed frame (a kill can fall between the two flushes) and
+    # requires at least frames 0-2 to be there and well formed.
+    rm -rf "$FIX/cap-k"
+    set +e
+    (ulimit -c 0; sh tools/run-guest.sh "$FIX/guest/c_capture_kill.elf" 30 "$FIX/guest/guest" --capture "$FIX/cap-k" >"$FIX/guest-cap-k.txt" 2>&1); ck=$?
+    python3 tests/capture-heap-check.py killed "$FIX/cap-k" >"$FIX/capture-killed-k.txt" 2>&1
+    set -e
+    if [ "$ck" -eq 139 ] && grep -aq '^debug: VRAM read$' "$FIX/guest-cap-k.txt" && grep -q '^CAPTURE KILLED: PASS ' "$FIX/capture-killed-k.txt"; then
+      echo "ok:   a killed captured run leaves its finished frames whole on disk"
+    else
+      echo "FAIL: the capture of c_capture_kill (exit $ck):"; cat "$FIX/capture-killed-k.txt"; fail=1
+    fi
+    # (3) Review 107, M01: --frames 1 on a program that is stuck (the audio frame woke only
+    # threads that wait again) must still end in the STOP, not in END: the stop check comes first.
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/s_dsp_frame_only.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir s_dsp_frame_only_1 tests/guest/s_dsp_frame_only.c)" --frames 1 >"$FIX/guest-dsp-only-1.txt" 2>&1; cd1=$?
+    set -e
+    if [ "$cd1" -eq 3 ] && grep -aq '^guest: STOP no guest thread can run: every one is waiting, and the last VBlank ran only the threads it woke$' "$FIX/guest-dsp-only-1.txt" &&
+       ! grep -aq '^guest: END' "$FIX/guest-dsp-only-1.txt"; then
+      echo "ok:   --frames 1 on a stuck program ends in the stop, not in END"
+    else
+      echo "FAIL: s_dsp_frame_only with --frames 1 (exit $cd1):"; grep -av '^svc ' "$FIX/guest-dsp-only-1.txt" | tail -4; fail=1
+    fi
+    # --- end of round 065 guest checks -------------------------------------------------------
+    # --- round 078 (docs/reviews/178): the boundary between the guest and the app --------------
+    # (1) runtime/shared/boundary.h compiles for the three builds that share it, the guest's
+    # (NDK armv7a), the app's (NDK aarch64) and the host's: its static_asserts pin the layout.
+    NDKBIN=${ANDROID_NDK:-/home/ben/Tools/android-sdk/ndk/27.2.12479018}/toolchains/llvm/prebuilt/linux-x86_64/bin
+    nhb=0
+    for cxx in "$NDKBIN/armv7a-linux-androideabi34-clang++" "$NDKBIN/aarch64-linux-android34-clang++" c++; do
+      printf '#include "boundary.h"\nint main() { return boundary::kFileBytes == 0; }\n' |
+        "$cxx" -std=c++20 -Wall -Wextra -Werror -fno-exceptions -fno-rtti -I runtime/shared -x c++ - -c -o /dev/null >/dev/null 2>&1 &&
+        nhb=$((nhb + 1))
+    done
+    if [ "$nhb" -eq 3 ]; then
+      echo "ok:   the boundary header compiles for the guest, the app and the host"
+    else
+      echo "FAIL: the boundary header does not compile for all three builds ($nhb of 3)"; fail=1
+    fi
+    # (2) f_boundary_draw runs with --capture and --boundary at once under pica-live, the 64-bit
+    # reader: every frame the guest publishes is read once, in order, with the bytes the capture
+    # recorded for it (live-check.py); no wait on either side ended by its timeout (wait 2000 ms:
+    # a lost wake-up would); the guest's END wakes the waiting reader; the reader's images of
+    # frames 0, 3 and 6 equal pica-replay's of the capture at tolerance 0 (one renderer, one
+    # host), and consecutive frames differ on both screens.
+    LV=$FIX/live; rm -rf "$LV"; mkdir -p "$LV"
+    set +e
+    "$BUILD/pica-live" "$LV/b.bin" "$LV/out" 2000 -- sh tools/run-guest.sh "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir f_boundary_draw tests/guest/f_boundary_draw.c)" --frames 6 --capture "$LV/cap" --boundary "$LV/b.bin" >"$LV/run.txt" 2>&1; lrc=$?
+    python3 tests/boundary/live-check.py "$LV/cap" "$LV/out/frames.txt" >"$LV/check.txt" 2>&1
+    nli=0
+    for k in 0 3 6; do
+      "$PR" replay "$LV/cap" "$k" "$LV/want-top-$k.png" "$LV/want-bottom-$k.png" >/dev/null 2>&1 &&
+        "$PR" compare "$LV/want-top-$k.png" "$LV/out/top-$k.png" 0 >/dev/null 2>&1 &&
+        "$PR" compare "$LV/want-bottom-$k.png" "$LV/out/bottom-$k.png" 0 >/dev/null 2>&1 && nli=$((nli + 1))
+    done
+    "$PR" compare "$LV/out/top-2.png" "$LV/out/top-3.png" 0 >/dev/null 2>&1; d1=$?
+    "$PR" compare "$LV/out/bottom-2.png" "$LV/out/bottom-3.png" 0 >/dev/null 2>&1; d2=$?
+    set -e
+    if [ "$lrc" -eq 0 ] && grep -qx 'LIVE CHECK: PASS 7 frames' "$LV/check.txt" &&
+       grep -qx 'pica-live: 7 frames, timeouts guest 0 app 0, run_state 2 exit_code 4' "$LV/run.txt" &&
+       grep -qx 'pica-live: command exit 4' "$LV/run.txt" &&
+       [ "$(grep -a '^guest: ' "$LV/run.txt" | tail -n 1)" = "guest: END after 6 frames" ] &&
+       [ "$nli" -eq 3 ] && [ "$d1" -eq 1 ] && [ "$d2" -eq 1 ]; then
+      echo "ok:   every frame crosses the boundary once, in order, and renders as pica-replay renders it"
+    else
+      echo "FAIL: f_boundary_draw through the boundary (exit $lrc, $nli of 3 images, differ $d1 $d2):"
+      cat "$LV/check.txt"; grep -a '^pica-live\|^guest: ' "$LV/run.txt" | tail -n 4; fail=1
+    fi
+    # (3) The app's stop request wakes the guest waiting on a full ring: after 2 frames the reader
+    # waits until the guest has published 5 (the ring is full) and waits, then asks; the guest
+    # ends with exit 5 and its line, and no wait on either side timed out. Its --capture of the
+    # same run replays: frames 0-5 once each (review 178: the stop recorded frame 5 twice).
+    set +e
+    "$BUILD/pica-live" "$LV/s.bin" "$LV/stop" 2000 --stop-after 2 -- sh tools/run-guest.sh "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir f_boundary_draw tests/guest/f_boundary_draw.c)" --frames 100 --capture "$LV/stopcap" --boundary "$LV/s.bin" >"$LV/stop.txt" 2>&1; src=$?
+    "$PR" replay "$LV/stopcap" >"$LV/stopcap.txt" 2>&1
+    set -e
+    if [ "$src" -eq 0 ] && grep -aqx 'guest: END the app asked to stop after 5 frames' "$LV/stop.txt" &&
+       grep -qx 'pica-live: 2 frames, timeouts guest 0 app 0, run_state 2 exit_code 5' "$LV/stop.txt" &&
+       grep -qx 'pica-live: command exit 5' "$LV/stop.txt" &&
+       [ "$(tail -n 1 "$LV/stopcap.txt")" = "pica: END after 6 frames" ]; then
+      echo "ok:   the app's stop wakes the guest waiting on a full ring, which ends with exit 5"
+    else
+      echo "FAIL: the stop request through the boundary (exit $src):"; grep -a '^pica-live\|^guest: ' "$LV/stop.txt" | tail -n 4; fail=1
+    fi
+    # (4) The app dies: the reader exits after 2 frames without a word. The guest fills the ring,
+    # its wait times out (300 ms), it finds the app's lock released and ends with exit 6 and its
+    # line (boundary.h, "Liveness") instead of waiting for ever.
+    rm -f "$LV/gone.rc"
+    set +e
+    "$BUILD/pica-live" "$LV/g.bin" "$LV/gone" 300 --die-after 2 -- sh -c 'sh tools/run-guest.sh "$@"; echo $? >"$0"' "$LV/gone.rc" "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir f_boundary_draw tests/guest/f_boundary_draw.c)" --frames 100 --boundary "$LV/g.bin" >"$LV/gone.txt" 2>&1; grc=$?
+    i=0; while [ ! -s "$LV/gone.rc" ] && [ "$i" -lt 150 ]; do sleep 0.2; i=$((i + 1)); done
+    set -e
+    if [ "$grc" -eq 0 ] && [ "$(cat "$LV/gone.rc" 2>/dev/null)" = 6 ] &&
+       grep -aqx 'pica-live: dying after 2 frames' "$LV/gone.txt" &&
+       grep -aqx 'guest: END the app is gone after 5 frames' "$LV/gone.txt"; then
+      echo "ok:   a guest whose app died ends at its next wait's timeout with exit 6"
+    else
+      echo "FAIL: the guest after the app died (reader exit $grc, guest exit $(cat "$LV/gone.rc" 2>/dev/null)):"; grep -a '^pica-live\|^guest: ' "$LV/gone.txt" | tail -n 4; fail=1
+    fi
+    # (5) A boundary file the guest cannot use is refused before the program starts.
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --boundary "$LV/none.bin" >"$LV/refuse.txt" 2>&1; rrc=$?
+    set -e
+    if [ "$rrc" -eq 2 ] && grep -aqx 'guest: FAIL boundary: cannot open the boundary file' "$LV/refuse.txt" &&
+       ! grep -aq '^guest: enter' "$LV/refuse.txt"; then
+      echo "ok:   guest refuses a boundary file it cannot open"
+    else
+      echo "FAIL: guest accepted a missing boundary file (exit $rrc)"; tail -n 2 "$LV/refuse.txt"; fail=1
+    fi
+    # --- round 082 (docs/reviews/181): input from the app through the boundary's input block ----
+    # tests/guest/b_hid_boundary.c under tests/boundary/t_input (the app's side: it creates the
+    # boundary file, writes one input sample and reads the frames). (a) A+START, touched at
+    # (123, 201): the PAD section and the touch entry hold them; (b) LEFT+DOWN, not touched: the
+    # touch entry is all zero; (c) sample (a) with --input-script SELECT+START: the script wins,
+    # the touch section stays zero, the guest prints no input line; (d) a touch at x 320, off the
+    # bottom screen: the guest stops by name.
+    printf '1 SELECT+START\n' >"$LV/ss.input"
+    in_ok=1
+    for c in a b c d; do
+      case $c in
+        a) smp="0x009 0x00C9007B 1"; extra="" ;;
+        b) smp="0x0A0 0 0"; extra="" ;;
+        c) smp="0x009 0x00C9007B 1"; extra="--input-script $LV/ss.input" ;;
+        d) smp="0x009 0x00C90140 1"; extra="" ;;
+      esac
+      set +e
+      # shellcheck disable=SC2086
+      timeout -s KILL 120 "$BUILD/boundary/t_input" live "$LV/in-$c.bin" $smp -- sh tools/run-guest.sh "$FIX/guest/b_hid_boundary.elf" 30 "$FIX/guest/guest" --save-dir "$(save_dir b_hid_boundary tests/guest/b_hid_boundary.c)" --frames 10 --boundary "$LV/in-$c.bin" $extra >"$LV/in-$c.txt" 2>&1; irc=$?
+      set -e
+      inputs=$(grep -a '^guest: input ' "$LV/in-$c.txt" | tr '\n' '|')
+      case $c in
+        a) want_exit=4; want_in="guest: input frame 1 pad 0x009 touch down 123 201|" ;;
+        b) want_exit=4; want_in="guest: input frame 1 pad 0x0a0 touch up 0 0|" ;;
+        c) want_exit=4; want_in="" ;;
+        d) want_exit=3; want_in="" ;;
+      esac
+      if [ "$irc" -ne 0 ] || [ "$inputs" != "$want_in" ] ||
+         ! grep -aqx "t_input: command exit $want_exit" "$LV/in-$c.txt"; then
+        echo "FAIL: b_hid_boundary sample $c (exit $irc):"; grep -a '^guest: \|^t_input\|^debug' "$LV/in-$c.txt" | tail -n 4; in_ok=0; fail=1
+      elif [ "$c" = d ]; then
+        [ "$(grep -a '^guest: STOP' "$LV/in-d.txt")" = "guest: STOP boundary input: pad 0x00000009 touch 1 at (320, 201) is not a sample the app writes" ] ||
+          { echo "FAIL: b_hid_boundary sample d did not stop by name"; in_ok=0; fail=1; }
+      elif ! grep -aqx 'debug: PASS hid_boundary' "$LV/in-$c.txt" || grep -aq 'FAIL\|STOP' "$LV/in-$c.txt" ||
+           [ "$(grep -a '^guest: ' "$LV/in-$c.txt" | tail -n 1)" != "guest: END after 10 frames" ]; then
+        echo "FAIL: b_hid_boundary sample $c:"; grep -a '^guest: \|^debug' "$LV/in-$c.txt" | tail -n 4; in_ok=0; fail=1
+      fi
+    done
+    if [ "$in_ok" -eq 1 ]; then
+      echo "ok:   the app's input sample reaches HID's PAD and touch sections; the script wins; a bad sample stops"
+    fi
+    # --- round 088 (docs/findings.md, round 082): the other guards of a bad input sample ---------
+    # Each sample breaks one rule of the boundary's input block (boundary.h, "Input") and nothing
+    # else, so it kills the mutation that drops that one condition of ipc_hid.cpp's stop: (e) a
+    # touch at y 240 (x in range); (f) "not down" that still carries a position; (g) pad bit 12;
+    # (h) touch_down 2.
+    in88_ok=1
+    for c in e f g h; do
+      case $c in
+        e) smp="0x009 0x00F00010 1"; want_exit=3; want_stop="guest: STOP boundary input: pad 0x00000009 touch 1 at (16, 240) is not a sample the app writes"; want_in="" ;;
+        f) smp="0x009 0x00C9007B 0"; want_exit=3; want_stop="guest: STOP boundary input: pad 0x00000009 touch 0 at (123, 201) is not a sample the app writes"; want_in="" ;;
+        g) smp="0x1000 0 0"; want_exit=3; want_stop="guest: STOP boundary input: pad 0x00001000 touch 0 at (0, 0) is not a sample the app writes"; want_in="" ;;
+        h) smp="0x009 0x00C9007B 2"; want_exit=3; want_stop="guest: STOP boundary input: pad 0x00000009 touch 2 at (123, 201) is not a sample the app writes"; want_in="" ;;
+      esac
+      set +e
+      # shellcheck disable=SC2086
+      timeout -s KILL 120 "$BUILD/boundary/t_input" live "$LV/in-$c.bin" $smp -- sh tools/run-guest.sh "$FIX/guest/b_hid_boundary.elf" 30 "$FIX/guest/guest" --save-dir "$(save_dir b_hid_boundary tests/guest/b_hid_boundary.c)" --frames 10 --boundary "$LV/in-$c.bin" >"$LV/in-$c.txt" 2>&1; irc=$?
+      set -e
+      inputs=$(grep -a '^guest: input ' "$LV/in-$c.txt" | tr '\n' '|')
+      if [ "$irc" -ne 0 ] || [ "$inputs" != "$want_in" ] || ! grep -aqx "t_input: command exit $want_exit" "$LV/in-$c.txt"; then
+        echo "FAIL: b_hid_boundary sample $c (exit $irc):"; grep -a '^guest: \|^t_input\|^debug' "$LV/in-$c.txt" | tail -n 4; in88_ok=0; fail=1
+      elif [ "$want_exit" -eq 3 ]; then
+        [ "$(grep -a '^guest: STOP' "$LV/in-$c.txt")" = "$want_stop" ] ||
+          { echo "FAIL: b_hid_boundary sample $c did not stop by name:"; grep -a '^guest: STOP' "$LV/in-$c.txt"; in88_ok=0; fail=1; }
+      elif ! grep -aqx 'debug: PASS hid_boundary' "$LV/in-$c.txt" || grep -aq 'FAIL\|STOP' "$LV/in-$c.txt"; then
+        echo "FAIL: b_hid_boundary sample $c:"; grep -a '^guest: \|^debug' "$LV/in-$c.txt" | tail -n 4; in88_ok=0; fail=1
+      fi
+    done
+    if [ "$in88_ok" -eq 1 ]; then
+      echo "ok:   each rule of a bad input sample stops by name (y 240, a position while up, pad bit 12, touch_down 2)"
+    fi
+    # --- round 096 (docs/reviews/189): the app's circle pad and the latch of short presses -------
+    # (i) B held, circle pad (-100, 120): the PAD entries hold the pad and its direction bits
+    # (b_hid_boundary sample C), the guest logs it once; (j) A written and released before the
+    # guest's first read: A is pressed in frame 1 and released in frame 2 (sample D); (k) a circle
+    # pad at X 157, past the range: the guest stops by name.
+    in96_ok=1
+    for c in i j k; do
+      case $c in
+        i) smp="0x002 0 0 cpad=-100,120"; want_exit=4; want_stop=""; want_in="guest: input frame 1 pad 0x002 touch up 0 0|guest: input frame 1 cpad -100 120|" ;;
+        j) smp="0x001 0 0 then=0"; want_exit=4; want_stop=""; want_in="guest: input frame 1 pad 0x001 touch up 0 0|guest: input frame 2 pad 0x000 touch up 0 0|" ;;
+        k) smp="0x000 0 0 cpad=157,0"; want_exit=3; want_stop="guest: STOP boundary input: circle pad (157, 0) is not a sample the app writes"; want_in="" ;;
+      esac
+      set +e
+      # shellcheck disable=SC2086
+      timeout -s KILL 120 "$BUILD/boundary/t_input" live "$LV/in-$c.bin" $smp -- sh tools/run-guest.sh "$FIX/guest/b_hid_boundary.elf" 30 "$FIX/guest/guest" --save-dir "$(save_dir b_hid_boundary tests/guest/b_hid_boundary.c)" --frames 10 --boundary "$LV/in-$c.bin" >"$LV/in-$c.txt" 2>&1; irc=$?
+      set -e
+      inputs=$(grep -a '^guest: input ' "$LV/in-$c.txt" | tr '\n' '|')
+      if [ "$irc" -ne 0 ] || [ "$inputs" != "$want_in" ] || ! grep -aqx "t_input: command exit $want_exit" "$LV/in-$c.txt"; then
+        echo "FAIL: b_hid_boundary sample $c (exit $irc):"; grep -a '^guest: \|^t_input\|^debug' "$LV/in-$c.txt" | tail -n 4; in96_ok=0; fail=1
+      elif [ "$want_exit" -eq 3 ]; then
+        [ "$(grep -a '^guest: STOP' "$LV/in-$c.txt")" = "$want_stop" ] ||
+          { echo "FAIL: b_hid_boundary sample $c did not stop by name:"; grep -a '^guest: STOP' "$LV/in-$c.txt"; in96_ok=0; fail=1; }
+      elif ! grep -aqx 'debug: PASS hid_boundary' "$LV/in-$c.txt" || grep -aq 'FAIL\|STOP' "$LV/in-$c.txt" ||
+           [ "$(grep -a '^guest: ' "$LV/in-$c.txt" | tail -n 1)" != "guest: END after 10 frames" ]; then
+        echo "FAIL: b_hid_boundary sample $c:"; grep -a '^guest: \|^debug' "$LV/in-$c.txt" | tail -n 4; in96_ok=0; fail=1
+      fi
+    done
+    if [ "$in96_ok" -eq 1 ]; then
+      echo "ok:   the app's circle pad reaches the PAD entries; a press released before a frame is seen in it; a pad past the range stops"
+    fi
+    # --- round 103 (docs/reviews/195): the guest's audio frames into the boundary's audio ring ---
+    # Under tests/boundary/t_audio live (a consumer reading the ring on its own thread, and every
+    # frame), the guest with --boundary and --audio-out: the ring carries exactly the bytes of the
+    # WAV's data, every audio frame once, no wait timed out, none dropped. f_dsp_frame_count makes
+    # 4094 frames (the ring wraps; the guest waits at the high-water mark), t_dsp_mix_pcm the
+    # mixer's tones.
+    au_ok=1
+    for c in "f_dsp_frame_count|--frames 1200|4|4094" "t_dsp_mix_pcm||0|8"; do
+      an=${c%%|*}; r=${c#*|}; aargs=${r%%|*}; r=${r#*|}; aexit=${r%%|*}; afr=${r#*|}
+      rm -f "$LV/au-$an.wav" "$LV/au-$an.raw"
+      set +e
+      # shellcheck disable=SC2086
+      timeout -s KILL 120 "$BUILD/boundary/t_audio" live "$LV/au-$an.bin" "$LV/au-$an.raw" -- sh tools/run-guest.sh "$FIX/guest/$an.elf" 60 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir "$an" "tests/guest/$an.c")" $aargs --boundary "$LV/au-$an.bin" --audio-out "$LV/au-$an.wav" >"$LV/au-$an.txt" 2>&1; arc=$?
+      set -e
+      if [ "$arc" -ne 0 ] || ! grep -aqx "t_audio: command exit $aexit" "$LV/au-$an.txt" ||
+         ! grep -aq "^t_audio: [0-9]* frames, $afr audio frames, timeouts guest 0 audio 0, dropped 0\$" "$LV/au-$an.txt" ||
+         ! tail -c +45 "$LV/au-$an.wav" | cmp -s - "$LV/au-$an.raw"; then
+        echo "FAIL: the audio ring under $an (exit $arc):"; grep -a '^t_audio\|^guest: \|^dsp:' "$LV/au-$an.txt" | tail -n 4; au_ok=0; fail=1
+      fi
+    done
+    if [ "$au_ok" -eq 1 ]; then
+      echo "ok:   the guest's audio frames cross the boundary's audio ring as --audio-out writes them (4094 and 8 frames)"
+    fi
+    # --- end of round 078 guest checks -------------------------------------------------------
+  else
+    echo "FAIL: guest loader or its synthetic programs do not build:"; cat "$FIX/guest-build.txt"; fail=1
+  fi
+elif [ -n "${CI:-}" ]; then
+  # The hosted runner has no NDK. Saying so is the point: a silent pass would read as coverage.
+  echo "skip  guest loader: no NDK, qemu-arm or user namespaces on this runner (no guest check was run)"
+  echo "skip  boundary header three-compiler check: no NDK on this runner (only the host compiler could run; none did)"
+else
+  echo "FAIL: guest loader checks need the NDK, qemu-arm and unshare (docs/toolchain.md)"; fail=1
+fi
+
+# (4) Review 136, capture: the first and last byte of a page and of a 32-byte block of the linear
+# heap (tests/guest/f_capture_heap_edge.c, tests/capture-heap-edge-check.py).
+if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/f_capture_heap_edge.elf" ]; then
+  rm -rf "$FIX/cap-he"
+  set +e
+  sh tools/run-guest.sh "$FIX/guest/f_capture_heap_edge.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 3 --capture "$FIX/cap-he" >"$FIX/guest-cap-he.txt" 2>&1; che=$?
+  python3 tests/capture-heap-edge-check.py "$FIX/cap-he" >"$FIX/capture-heap-edge.txt" 2>&1
+  set -e
+  if [ "$che" -eq 4 ] && grep -qx 'CAPTURE HEAP EDGE: PASS 4 frames, the model equals the guest heap at 3 commands' "$FIX/capture-heap-edge.txt"; then
+    echo "ok:   the capture records a change in the first or last byte of a page and of a block"
+  else
+    echo "FAIL: the capture of f_capture_heap_edge (exit $che):"; cat "$FIX/capture-heap-edge.txt"; fail=1
+  fi
+fi
+# (5) Round 089, capture's write tracking (review 186): every writer of the linear heap reaches
+# the recording - the program's own store into a page protected by a compare, FSFile Read's
+# pread (a kernel write, no fault), a service's memcpy (CFG), a page committed after the
+# tracking began, a second store after the page was protected again
+# (tests/guest/f_capture_track.c, tests/capture-track-check.py); and a write to a page freed
+# after a compare protected it still kills the process under --capture (c_capture_freed, run
+# without --capture by the c_ loop above).
+if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/f_capture_track.elf" ] && [ -e "$FIX/guest/c_capture_freed.elf" ]; then
+  rm -rf "$FIX/cap-tr" "$FIX/cap-fr"
+  set +e
+  sh tools/run-guest.sh "$FIX/guest/f_capture_track.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-tr" >"$FIX/guest-cap-tr.txt" 2>&1; ctr=$?
+  python3 tests/capture-track-check.py "$FIX/cap-tr" >"$FIX/capture-track.txt" 2>&1
+  (ulimit -c 0; sh tools/run-guest.sh "$FIX/guest/c_capture_freed.elf" 30 "$FIX/guest/guest" --capture "$FIX/cap-fr" >"$FIX/guest-cap-fr.txt" 2>&1); cfr=$?
+  set -e
+  if [ "$ctr" -eq 4 ] && grep -aqx 'debug: PASS capture_track' "$FIX/guest-cap-tr.txt" &&
+     grep -qx 'CAPTURE TRACK: PASS 5 frames, the model equals the guest heap at 4 commands' "$FIX/capture-track.txt"; then
+    echo "ok:   the capture's write tracking records every writer of the linear heap (store, pread, service, new page)"
+  else
+    echo "FAIL: the capture of f_capture_track (exit $ctr):"; cat "$FIX/capture-track.txt"; tail -n 3 "$FIX/guest-cap-tr.txt"; fail=1
+  fi
+  if [ "$cfr" -eq 139 ] && grep -aq '^debug: VRAM read$' "$FIX/guest-cap-fr.txt" &&
+     ! grep -aq '^debug: PASS\|^debug: FAIL\|^guest: STOP' "$FIX/guest-cap-fr.txt"; then
+    echo "ok:   under --capture a write to a freed linear page still kills the process"
+  else
+    echo "FAIL: c_capture_freed under --capture was not killed (exit $cfr):"; tail -n 3 "$FIX/guest-cap-fr.txt"; fail=1
+  fi
+fi
+# --- end of round 069 ---------------------------------------------------------------------------
+
+# --- round 106 (docs/reviews/198): the build builds the guest -----------------------------------
+# build/guest/guest is a target of the build (CMakeLists.txt, target guest), so a guest source
+# newer than the binary rebuilds it and a stale guest cannot survive `cmake --build`. Up to date,
+# the build leaves it alone; after a touch of a .cpp and of a header of runtime/hle (contents
+# unchanged), it rebuilds it each time.
+GCXX=$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi34-clang++
+if [ -x "$GCXX" ] && [ -f "$BUILD/CMakeCache.txt" ]; then
+  GB=$BUILD/guest/guest; gr_ok=1
+  set +e
+  cmake --build "$BUILD" --target guest >"$FIX/guest-target-0.txt" 2>&1 || gr_ok=0
+  [ -x "$GB" ] || gr_ok=0
+  touch -r "$GB" "$FIX/guest-stamp"
+  cmake --build "$BUILD" --target guest >"$FIX/guest-target-1.txt" 2>&1 || gr_ok=0
+  if grep -q 'GUEST BUILD: PASS' "$FIX/guest-target-1.txt" || [ "$GB" -nt "$FIX/guest-stamp" ]; then
+    gr_ok=0; echo "      the build rebuilt an up-to-date guest"
+  fi
+  hdr=$(ls runtime/hle/*.h | head -n 1)
+  for src in runtime/hle/svc.cpp "$hdr"; do
+    touch -r "$GB" "$FIX/guest-stamp"
+    touch "$src"
+    cmake --build "$BUILD" --target guest >"$FIX/guest-target-2.txt" 2>&1 || gr_ok=0
+    if ! grep -q 'GUEST BUILD: PASS' "$FIX/guest-target-2.txt" || ! [ "$GB" -nt "$FIX/guest-stamp" ]; then
+      gr_ok=0; echo "      a touched $src did not rebuild $GB"; tail -n 3 "$FIX/guest-target-2.txt"
+    fi
+  done
+  set -e
+  if [ "$gr_ok" -eq 1 ]; then
+    echo "ok:   the build rebuilds build/guest/guest after a touched runtime/hle source and header, and leaves an up-to-date one alone"
+  else
+    echo "FAIL: the build does not keep build/guest/guest current (CMakeLists.txt target guest)"; fail=1
+  fi
+elif [ -n "${CI:-}" ]; then
+  echo "skip  guest rebuild check: no NDK on this runner (the build has no guest target)"
+else
+  echo "FAIL: the guest rebuild check needs the NDK and a configured $BUILD (cmake -B $BUILD)"; fail=1
+fi
+
+
+area_done guest

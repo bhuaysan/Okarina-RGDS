@@ -1,0 +1,57 @@
+#!/bin/sh
+# tests/boundary: the boundary between the app and the guest (runtime/shared), both sides as host processes.
+# Run by tests/run.sh, or alone: sh tests/boundary/run.sh
+. "$(dirname "$0")/../lib.sh"
+
+# --- round 078-a (docs/reviews/178): the boundary's protocol, both sides in two host processes -
+# (tests/boundary/t_boundary.cpp, killed after 120 s: a lost wake-up costs 2 s a frame): 2000
+# frames bound to their numbers, no wait timed out, the stop
+# and the guest's end wake the waiter, the guest sees a dead app, other layouts are refused.
+mkdir -p "$FIX/boundary"
+set +e
+timeout -s KILL 120 "$BUILD/boundary/t_boundary" "$FIX/boundary" >"$FIX/boundary/t_boundary.txt" 2>&1; tbc=$?
+set -e
+if [ "$tbc" -eq 0 ] && [ "$(tail -n 1 "$FIX/boundary/t_boundary.txt")" = "PASS boundary" ]; then
+  echo "ok:   the boundary's protocol holds between two processes (t_boundary)"
+else
+  echo "FAIL: t_boundary (exit $tbc):"; sed 's/^/      /' "$FIX/boundary/t_boundary.txt" | tail -n 8; fail=1
+fi
+# Review 178's blocker, forced: the guest's last publish and its stop between next()'s two loads
+# (tests/boundary/t_boundary_order.cpp) must not lose the last frame.
+set +e
+timeout -s KILL 60 "$BUILD/boundary/t_boundary_order" "$FIX/boundary" >"$FIX/boundary/t_boundary_order.txt" 2>&1; tbo=$?
+set -e
+if [ "$tbo" -eq 0 ] && [ "$(tail -n 1 "$FIX/boundary/t_boundary_order.txt")" = "PASS boundary_order" ]; then
+  echo "ok:   a publish and a stop between the reader's two loads lose no frame (t_boundary_order)"
+else
+  echo "FAIL: t_boundary_order (exit $tbo):"; sed 's/^/      /' "$FIX/boundary/t_boundary_order.txt"; fail=1
+fi
+
+# --- round 082 (docs/reviews/181): the boundary's input block ---------------------------------
+# (tests/boundary/t_input.cpp): its layout, no torn sample under a concurrent writer process
+# (2,000,000 samples), and a reader that never waits for a writer stopped mid-write.
+set +e
+timeout -s KILL 60 "$BUILD/boundary/t_input" "$FIX/boundary" >"$FIX/boundary/t_input.txt" 2>&1; tin=$?
+set -e
+if [ "$tin" -eq 0 ] && [ "$(tail -n 1 "$FIX/boundary/t_input.txt")" = "PASS input" ]; then
+  echo "ok:   the boundary's input block: layout, no torn sample, no wait, the latch, the stick (t_input)"
+else
+  echo "FAIL: t_input (exit $tin):"; sed 's/^/      /' "$FIX/boundary/t_input.txt"; fail=1
+fi
+
+# --- round 103 (docs/reviews/195): the boundary's audio ring -----------------------------------
+# (tests/boundary/t_audio.cpp): its layout, 20,000 frames through the 32-entry ring with no torn
+# or lost frame and never more than the high-water mark unread, the guest's wait at the mark,
+# the stop request waking it, a stalled consumer (one counted timeout, then counted drops), a
+# dead consumer, a broken index.
+set +e
+timeout -s KILL 60 "$BUILD/boundary/t_audio" "$FIX/boundary" >"$FIX/boundary/t_audio.txt" 2>&1; tau=$?
+set -e
+if [ "$tau" -eq 0 ] && [ "$(tail -n 1 "$FIX/boundary/t_audio.txt")" = "PASS audio" ]; then
+  echo "ok:   the boundary's audio ring: layout, wrap, high-water wait, stop, stall, gone, bad index (t_audio)"
+else
+  echo "FAIL: t_audio (exit $tau):"; sed 's/^/      /' "$FIX/boundary/t_audio.txt"; fail=1
+fi
+
+
+area_done boundary
