@@ -9,7 +9,9 @@
 #      ($DEVICE_SET, default the accepted build/golden/title-device/); without DEVICE_FRAMES a skip
 #   4. the run checks (ROADMAP item 79): every tests/rom/checks/<name>.sh. A check gets the paths
 #      in its environment (ELF, GUEST, ROM, OUT: its own empty directory) and prints, last, the
-#      line its first `# expect: <line>` comment names; anything else is a FAIL.
+#      line its first `# expect: <line>` comment names; anything else is a FAIL. A check that
+#      cannot run (an input outside the repository is missing) exits 0 with the last line
+#      `skip <why>`: a named skip.
 #
 # Without the ROM file every part is one named skip. With it, a missing build/import/code.elf
 # (a worktree: the uncommitted symlink to the main checkout's build/import) is a FAIL.
@@ -38,6 +40,8 @@ run_checks() {
     last=$(tail -n 1 "$out.txt")
     if [ -z "$want" ]; then
       echo "FAIL: ROM check $name has no '# expect: <line>' comment"; fail=1
+    elif [ "$rc" -eq 0 ] && [ "$last" != "${last#skip }" ]; then
+      echo "skip  ROM check $name: ${last#skip }"
     elif [ "$rc" -eq 0 ] && [ "$last" = "$want" ]; then
       echo "ok:   ROM check $name: $want"
     else

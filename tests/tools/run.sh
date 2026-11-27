@@ -339,11 +339,15 @@ printf '# expect: count 3\necho noise\necho "count 3"\n' >"$RC/ok/pass.sh"
 printf '# expect: count 3\necho "count 4"\n' >"$RC/bad/wrong.sh"
 printf '# expect: count 3\necho "count 3"; exit 1\n' >"$RC/bad/exit.sh"
 printf 'echo "count 3"\n' >"$RC/bad/noexpect.sh"
+mkdir -p "$RC/skipdir"
+printf '# expect: count 3\necho "skip no reference"\n' >"$RC/skipdir/skip.sh"
 expect 0 "the ROM stage runs a check that prints its expected line" env ROM_CHECKS="$RC/ok" sh tests/rom/run.sh --checks-only
 case "$LAST_OUT" in
   *"ok:   ROM check pass: count 3"*"ROM checks: 1 in"*"ROM STAGE: PASS"*) echo "ok:   the ROM stage names the check and its line" ;;
   *) echo "FAIL: the ROM stage's check output: $LAST_OUT"; fail=1 ;;
 esac
+expect 0 "the ROM stage names a check that skips itself" env ROM_CHECKS="$RC/skipdir" sh tests/rom/run.sh --checks-only
+case "$LAST_OUT" in *"skip  ROM check skip: no reference"*"ROM STAGE: PASS"*) echo "ok:   a skipping check is a named skip, not a pass" ;; *) echo "FAIL: the skipping check: $LAST_OUT"; fail=1 ;; esac
 expect 1 "the ROM stage fails a wrong line, a failed exit, a missing expectation" env ROM_CHECKS="$RC/bad" sh tests/rom/run.sh --checks-only
 if [ "$(printf '%s\n' "$LAST_OUT" | grep -c '^FAIL: ROM check ')" -eq 3 ]; then
   echo "ok:   each of the three bad checks is its own FAIL line"
@@ -351,5 +355,44 @@ else
   echo "FAIL: the bad ROM checks: $LAST_OUT"; fail=1
 fi
 
+
+# (6) The picture comparison (ROADMAP item 81, tools/route-compare.sh), on synthetic images only:
+# no ROM, no build/reference. Needs PIL and numpy; without them one named skip.
+if python3 -c 'import PIL, numpy' 2>/dev/null; then
+  RCD=$FIX/route-compare; rm -rf "$RCD"; mkdir -p "$RCD/ref" "$RCD/ours" "$RCD/noisy" "$RCD/wrong"
+  python3 - "$RCD" <<'PY'
+import sys
+import numpy as np
+from PIL import Image
+d = sys.argv[1]
+y, x = np.mgrid[0:240, 0:400]
+ref = np.stack([x % 256, y % 256, (x + y) % 256], axis=2).astype(np.uint8)
+Image.fromarray(ref).save(d + '/ref/shot.png')
+Image.fromarray(ref).save(d + '/ours/top-7.png')
+rng = np.random.RandomState(1)  # filtering noise: +-3 on every channel
+noisy = np.clip(ref.astype(int) + rng.randint(-3, 4, ref.shape), 0, 255).astype(np.uint8)
+Image.fromarray(noisy).save(d + '/noisy/top-7.png')
+wrong = ref.copy()  # a real difference: a 24x16 region (x 40..63, y 32..47) wrong by 120
+wrong[32:48, 40:64] = np.where(ref[32:48, 40:64] < 128, ref[32:48, 40:64] + 120, ref[32:48, 40:64] - 120)
+Image.fromarray(wrong).save(d + '/wrong/top-7.png')
+PY
+  printf 'a 7 top shot.png 8\n' >"$RCD/cp.txt"
+  rcc() { env CHECKPOINTS="$RCD/cp.txt" REF="$RCD/ref" OURS="$RCD/$1" sh tools/route-compare.sh synth; }
+  expect 0 "route-compare: an identical frame is END" rcc ours
+  case "$LAST_OUT" in *"
+picture: END") echo "ok:   route-compare ends with exactly picture: END" ;; *) echo "FAIL: route-compare END line: $LAST_OUT"; fail=1 ;; esac
+  expect 0 "route-compare: filtering noise (+-3) is within tolerance" rcc noisy
+  expect 1 "route-compare: a wrong region is DIFF" rcc wrong
+  case "$LAST_OUT" in
+    *"
+picture: DIFF synth a max 120 at 40,32") echo "ok:   route-compare names the wrong block: max 120 at 40,32" ;;
+    *) echo "FAIL: route-compare DIFF line: $LAST_OUT"; fail=1 ;;
+  esac
+  printf 'a 7 top missing.png 8\n' >"$RCD/cp-missing.txt"
+  expect 2 "route-compare: a missing reference is an ERROR, not END" env CHECKPOINTS="$RCD/cp-missing.txt" REF="$RCD/ref" OURS="$RCD/ours" sh tools/route-compare.sh synth
+  case "$LAST_OUT" in *"picture: ERROR checkpoint a"*) echo "ok:   route-compare names the failed checkpoint" ;; *) echo "FAIL: route-compare ERROR line: $LAST_OUT"; fail=1 ;; esac
+else
+  echo "skip  route-compare tests: python3 with PIL and numpy is missing"
+fi
 
 area_done tools
