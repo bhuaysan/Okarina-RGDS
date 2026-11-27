@@ -252,6 +252,9 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
       s.pipeline->written(physical(w[2]), out_bytes);
       s.expected[s.expect_end++] = {kFbInfo, 0, 0};
     } else if (s.gx < 6) {
+      // MemoryFill, TextureCopy. A TextureCopy copies bytes as they are, alpha included: an
+      // implementation must refuse a source that holds a colour buffer of unknown alpha
+      // (Pipeline::stop_case, round 100, A292).
       return bad("pica: STOP GX %s frame %u", kGxNames[s.gx], k);
     } else {
       return bad("pica: STOP GX 0x%02X frame %u", s.gx, k);
@@ -288,6 +291,9 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
     // A draw's reader or an INVALIDATE that met a buffer drawn into after a FLUSH (round 086):
     // the case, not the register the handler stopped at.
     if (s.targets->stop_case() != nullptr) bad("pica: STOP %s frame %u", s.targets->stop_case(), k);
+    // A draw stopped for one of round 100's cases (Pipeline::stop_case): the case.
+    if (st.stop == pica::Stop::kRegister && s.pipeline->stop_case() != nullptr)
+      bad("pica: STOP %s frame %u", s.pipeline->stop_case(), k);
     return false;
   }
   uint8_t* to = place(s, addr, size);

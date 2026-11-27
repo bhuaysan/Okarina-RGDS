@@ -2,6 +2,7 @@
 #include "pipeline.h"
 
 #include <GLES3/gl32.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -47,13 +48,39 @@ const uint8_t* Pipeline::at(uint32_t addr, uint64_t size) const {
   return nullptr;
 }
 
+bool Pipeline::unknown_alpha(uint64_t addr, uint64_t size) const {
+  for (uint32_t i = 0; i < unknowns_; ++i) {
+    const UnknownAlpha& u = unknown_[i];
+    const uint64_t bytes = uint64_t(u.width) * u.height * 4;  // RGBA8 (pica::framebuffer)
+    if (addr < u.addr + bytes && u.addr < addr + size) return true;
+  }
+  return false;
+}
+
+bool Pipeline::refuse(uint32_t reg, const char* what, uint32_t* stop) {
+  // The register's name as pica::format_stop() gives it ("pica: STOP NAME (0xID) frame 0").
+  char name[96];
+  pica::Status s;
+  s.stop = pica::Stop::kRegister;
+  s.id = reg;
+  pica::format_stop(s, name, sizeof name);
+  if (char* f = strstr(name, " frame ")) *f = 0;
+  snprintf(stop_line_, sizeof stop_line_, "%s %s", name + strlen("pica: STOP "), what);
+  stop_case_ = stop_line_;
+  *stop = reg;
+  return false;
+}
+
 bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   profile::Scope scope(profile::kDraw);
+  stop_case_ = nullptr;
+  static const char kReads[] = "reads a colour buffer's alpha left unknown by lighting off";
   // The indices: the vertices from the smallest to the largest are fetched, and the indices
   // rebased to the smallest.
   const uint8_t* list = at(d.index_addr, uint64_t(d.count) * 2);
   *stop = 0x227;
   if (list == nullptr) return false;
+  if (unknown_alpha(d.index_addr, uint64_t(d.count) * 2)) return refuse(0x227, kReads, stop);
   *stop = 0x111;  // a GL failure, or a write-back that fails, is not the game's (targets.h)
   if (!targets_.sync(d.index_addr, d.count * 2, false)) return false;
   uint16_t* indices = static_cast<uint16_t*>(malloc(size_t(d.count) * 2));
@@ -83,6 +110,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     const uint8_t* p = first >> 32 ? nullptr : at(uint32_t(first), bytes);
     *stop = 0x203 + 3 * b;
     if (p == nullptr) return false;
+    if (unknown_alpha(first, bytes)) return refuse(0x203 + 3 * b, kReads, stop);
     *stop = 0x111;
     if (!targets_.sync(uint32_t(first), uint32_t(bytes), false)) return false;
     glBindBuffer(GL_ARRAY_BUFFER, vbo_[b]);
@@ -104,6 +132,23 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   // The colour and depth buffers, and the state of the draw (ledger A130). GL's window
   // coordinates are the buffer's own axes: x along FRAMEBUFFER_DIM's first, y its rows, window
   // row y held in memory row height - 1 - y (A121, A162; targets.cpp).
+  // Round 100: a depth buffer over a colour buffer of unknown alpha, or a colour buffer laid
+  // over one another way, would take those bytes for depth, stencil or colour (A292).
+  pica::Framebuffer fb;
+  uint32_t same = kUnknownBuffers;
+  *stop = pica::framebuffer(gpu, &fb);  // pica::draw_config() passed it
+  if (*stop != pica::kNumRegs) return false;
+  {
+    const uint64_t bytes = uint64_t(fb.width) * fb.height * 4;
+    if (unknown_alpha(fb.depth_addr, bytes)) return refuse(0x11C, kReads, stop);
+    for (uint32_t i = 0; i < unknowns_; ++i) {
+      const UnknownAlpha& u = unknown_[i];
+      if (u.addr == fb.colour_addr && u.width == fb.width && u.height == fb.height) same = i;
+      else if (fb.colour_addr < u.addr + uint64_t(u.width) * u.height * 4 &&
+               u.addr < fb.colour_addr + bytes)
+        return refuse(0x11D, kReads, stop);
+    }
+  }
   *stop = targets_.bind(gpu);
   if (*stop != pica::kNumRegs) return false;
   glViewport(d.viewport_x, d.viewport_y, GLsizei(d.viewport_w), GLsizei(d.viewport_h));
@@ -165,6 +210,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     texels[n] = at(t[n].addr, t[n].bytes);
     *stop = pica::texunit_reg(n, 4);
     if (texels[n] == nullptr) return false;
+    if (unknown_alpha(t[n].addr, t[n].bytes))
+      return refuse(pica::texunit_reg(n, 4), kReads, stop);
     *stop = 0x111;
     if (!targets_.sync(t[n].addr, t[n].bytes, false)) return false;
     bias[n] = t[n].bias;
@@ -183,6 +230,26 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   pica::Fog fog;  // fragment_ops() passed it (card 076)
   pica::fog_config(gpu, &fog);
   c.fog = fog.on;
+  // Round 100 (A291, A292). The blend's colour channels read the source alpha with the function
+  // values 6, 7 ("Source alpha", "One minus source alpha") and the destination alpha with 8, 9
+  // (14, "Source alpha saturate", stopped in fragment_config()); its alpha half writes only the
+  // alpha (A154). What else fragment_ops() lets through reads no alpha but the alpha test: the
+  // fog leaves it unchanged (A159).
+  auto colour_reads = [&f](uint8_t lo, uint8_t hi) {
+    return f.blend && ((f.src[0] >= lo && f.src[0] <= hi) || (f.dst[0] >= lo && f.dst[0] <= hi));
+  };
+  if (same != kUnknownBuffers && colour_reads(8, 9)) return refuse(0x101, kReads, stop);
+  if (c.unknown_alpha) {
+    static const char kShown[] = "with lighting off reaches the alpha test or the blend's colour";
+    if (f.alpha_func != 1 || colour_reads(6, 7)) return refuse(c.unknown_reg, kShown, stop);
+    if (d.colour_write[3] && same == kUnknownBuffers) {
+      if (unknowns_ == kUnknownBuffers)
+        return refuse(0x11D, "is a fifth colour buffer left with an unknown alpha", stop);
+      unknown_[unknowns_++] = {fb.colour_addr, fb.width, fb.height};
+    }
+    // The alpha is not written: what the buffer held stays, whatever the value (A291).
+    glColorMask(d.colour_write[0], d.colour_write[1], d.colour_write[2], GL_FALSE);
+  }
   uint32_t program;
   *stop = programs_.get(c, v, shader, units != 0 ? text : nullptr, &program, f.alpha_func);
   if (*stop != pica::kNumRegs) return false;

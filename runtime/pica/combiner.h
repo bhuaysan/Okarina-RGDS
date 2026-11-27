@@ -17,9 +17,13 @@
 namespace pica {
 
 // The source values of GPUREG_TEXENVi_SOURCE that runtime/pica implements: primary colour,
-// textures 0-2, the stage's constant, the previous stage's result.
+// textures 0-2, the stage's constant, the previous stage's result; and the fragment primary and
+// secondary colour (the lighting's output) only with lighting off and only where no colour
+// channel depends on them (Combiner::unknown_alpha, round 100).
 enum : uint8_t {
   kSrcPrimary = 0,
+  kSrcFragPrimary = 1,
+  kSrcFragSecondary = 2,
   kSrcTexture0 = 3,
   kSrcTexture1 = 4,
   kSrcTexture2 = 5,
@@ -39,13 +43,27 @@ struct Combiner {
   uint32_t sources;       // bit N: some stage's combine reads source value N
   float constant[6][4];   // GPUREG_TEXENVi_COLOR as R, G, B, A in 0..1
   bool fog;               // the fog follows the stages (fog.h; false here, set by the caller)
+  // Round 100 (ledger A291): with lighting off a stage may read sources 1 and 2, whose value no
+  // page gives, as long as the result's colour channels do not depend on them. `unknown_alpha`:
+  // the result's alpha does; `unknown_reg`: the SOURCE register of the first stage that reads
+  // source 1 or 2 (0 when none does), where a draw that could show that alpha stops
+  // (pipeline::Pipeline::draw).
+  bool unknown_alpha;
+  uint32_t unknown_reg;
 };
+
+// What sources 1 and 2 are in the GLSL and in combiner_run() where combiner_config() let them
+// through: a stand-in that reaches no colour channel and whose alpha no draw writes (A291).
+constexpr float kUnknownValue = 0.0f;
 
 // The first register of stage i's five (SOURCE, OPERAND, COMBINER, COLOR, SCALE follow it).
 constexpr uint32_t texenv_reg(uint32_t i) { return i < 4 ? 0x0C0 + 8 * i : 0x0F0 + 8 * (i - 4); }
 
 // Decodes the six stages into `c`. Returns kNumRegs when they select what runtime/pica
 // implements, else the register of the first stage that selects anything else (ledger A141).
+// A read of source 1 or 2 (the lighting's output) stops at the first stage that reads either,
+// unless lighting is off (LIGHTING_ENABLE0 = 0 and LIGHTING_ENABLE1 = 1) and no colour channel
+// of the result depends on them; then unknown_alpha says whether the result's alpha does (A291).
 uint32_t combiner_config(const Gpu& gpu, Combiner* c);
 
 // The fragment shader of `c` as GLSL ES 3.00 source, into `*source` (malloc'd, the caller frees

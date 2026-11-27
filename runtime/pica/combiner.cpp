@@ -118,11 +118,24 @@ const char* combine_glsl(uint8_t mode) {
 // _COMBINER bits 0-3 RGB, 16-19 alpha; _COLOR R, G, B, A in bits 0-7 ... 24-31; _SCALE bits 0-1
 // RGB, 16-17 alpha, "0 1x, 1 2x, 2 4x" (3dbrew; gbatek: "3=?"). What stops (A141): a bit the page
 // does not list, a value it does not list, Dot3, scale 3; and, for a source the stage's combine
-// reads, the fragment colours of lighting (1, 2), texture 3 (6), the previous buffer (13), and
+// reads, the fragment colours of lighting (1, 2; but see round 100 below), texture 3 (6), the
+// previous buffer (13), and
 // previous in the first stage (3dbrew: "Using Previous (15) as a source in the first TEV stage
 // returns the value of source 3", which does not say which source that is).
+//
+// Round 100 (ledger A291): sources 1 and 2 are the fragment lighting's output. With lighting off
+// ("GPUREG_LIGHTING_ENABLE0 ... 0 = disabled"; GPUREG_LIGHTING_ENABLE1 "set to 1 when fragment
+// lighting is disabled", 3dbrew) no page gives their value. Which parts of each stage's result
+// depend on them is followed through the stages: an argument depends on them when it is source
+// 1 or 2, or Previous through an operand that takes a part of the previous result (its colour
+// channels, as one, or its alpha) that does; a half depends when an argument its combine reads
+// does. A result whose colour channels depend stops at the first stage that reads source 1 or 2,
+// as does any read with lighting on or the two registers saying otherwise; a result whose alpha
+// alone depends is unknown_alpha.
 uint32_t combiner_config(const Gpu& g, Combiner* c) {
   memset(c, 0, sizeof *c);
+  const bool lighting_off = g.reg(0x08F) == 0 && g.reg(0x1C6) == 1;
+  bool dep_rgb = false, dep_alpha = false;  // the previous stage's result depends on 1 or 2
   for (uint32_t i = 0; i < 6; ++i) {
     const uint32_t b = texenv_reg(i);
     const uint32_t src = g.reg(b), op = g.reg(b + 1), comb = g.reg(b + 2), col = g.reg(b + 3);
@@ -145,19 +158,35 @@ uint32_t combiner_config(const Gpu& g, Combiner* c) {
       }
       if (kArgs[s.combine[h]] == 0) return b + 2;
     }
+    bool dep[2] = {false, false};
     for (uint32_t h = 0; h < 2; ++h)
       for (uint32_t k = 0; k < kArgs[s.combine[h]]; ++k) {
         const uint8_t v = s.src[h][k];
-        if (v == 1 || v == 2 || v == 6 || v == 13 || (v == kSrcPrevious && i == 0)) return b;
+        if (v == 6 || v == 13 || (v == kSrcPrevious && i == 0)) return b;
+        if (v == kSrcFragPrimary || v == kSrcFragSecondary) {
+          if (!lighting_off) return b;
+          if (c->unknown_reg == 0) c->unknown_reg = b;
+          dep[h] = true;
+        } else if (v == kSrcPrevious) {
+          // The part of the previous result the operand takes (rgb_operand, alpha_operand).
+          const Operand o = h == 0 ? rgb_operand(s.op[h][k]) : alpha_operand(s.op[h][k]);
+          const int comp = o.comp[0];
+          dep[h] |= comp == 3 ? dep_alpha : dep_rgb;
+        }
         c->sources |= 1u << v;
       }
+    dep_rgb = dep[0];
+    dep_alpha = dep[1];
     for (uint32_t k = 0; k < 4; ++k) c->constant[i][k] = float(col >> (8 * k) & 0xFF) / 255.0f;
   }
+  if (dep_rgb) return c->unknown_reg;
+  c->unknown_alpha = dep_alpha;
   return kNumRegs;
 }
 
 void combiner_run(const Combiner& c, const float primary[4], const float texel[3][4],
                   float out[4]) {
+  static const float kUnknown[4] = {kUnknownValue, kUnknownValue, kUnknownValue, kUnknownValue};
   float prim[4], prev[4] = {0, 0, 0, 0};
   for (uint32_t k = 0; k < 4; ++k) prim[k] = clamp01(primary[k]);
   for (uint32_t i = 0; i < 6; ++i) {
@@ -168,6 +197,7 @@ void combiner_run(const Combiner& c, const float primary[4], const float texel[3
       for (uint32_t k = 0; k < kArgs[s.combine[h]]; ++k) {
         const uint8_t v = s.src[h][k];
         const float* src = v == kSrcPrimary    ? prim
+                           : v == kSrcFragPrimary || v == kSrcFragSecondary ? kUnknown
                            : v == kSrcConstant ? c.constant[i]
                            : v == kSrcPrevious ? prev
                                                : texel[v - kSrcTexture0];
@@ -222,6 +252,8 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
         const uint8_t src = s.src[h][k];
         char name[24];
         if (src == kSrcPrimary) snprintf(name, sizeof name, "pica_primary");
+        else if (src == kSrcFragPrimary || src == kSrcFragSecondary)
+          snprintf(name, sizeof name, "vec4(%.1f)", double(kUnknownValue));  // A291
         else if (src == kSrcConstant) snprintf(name, sizeof name, "pica_const[%u]", i);
         else if (src == kSrcPrevious) snprintf(name, sizeof name, "prev");
         else snprintf(name, sizeof name, "pica_tex%u", src - kSrcTexture0);

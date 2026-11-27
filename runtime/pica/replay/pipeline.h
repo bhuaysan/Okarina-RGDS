@@ -38,7 +38,8 @@ class Pipeline final : public pica::Renderer {
   bool invalidate(const pica::Gpu& gpu, uint32_t* stop) override {
     return targets_.invalidate(gpu, stop);
   }
-  // Everything above, and true when the draw was drawn, or when its alpha test is Never and
+  // Everything above (and round 100's cases, stop_case()), and true when the draw was drawn, or
+  // when its alpha test is Never and
   // pica::fragment_ops() passes (it changes no pixel: not drawn, no texture unit read). Else false with the register whose
   // memory is outside VRAM and FCRAM (INDEXBUFFER_CONFIG, ATTRIBBUFFERi_OFFSET), the one
   // Targets::bind or pica::vsh_config() names, the vertex shader's stop (vshader::Cache::get),
@@ -63,8 +64,35 @@ class Pipeline final : public pica::Renderer {
   // targets (a MEMORY record, a DisplayTransfer): the textures made from it are dropped.
   void written(uint32_t addr, uint32_t size) { textures_.written(addr, size); }
 
+  // After draw() returned false for one of round 100's cases, the case, named after "pica: STOP "
+  // (the replay prints it in place of the register's line), else nullptr; cleared by each draw.
+  //
+  // Round 100 (ledger A291, A292): a draw whose combined alpha depends on the lighting's output
+  // with lighting off (pica::Combiner::unknown_alpha) is drawn with its alpha not written, when
+  // nothing in the draw shows that alpha: no alpha test but Always, no blend factor of the
+  // source alpha on the colour channels. Its colour buffer (address and size) is then kept as
+  // one whose alpha no longer is what the game drew, for the rest of the replay. Every later
+  // draw that could read that alpha stops by name: a blend factor of the destination alpha on
+  // the colour channels over that buffer, a colour buffer laid over its bytes another way, a
+  // depth buffer, an index or vertex array or a texture that shares a byte with it. A
+  // DisplayTransfer reads it as before: its only output kind is RGB8 (A292). Neither a MEMORY
+  // record nor a later draw takes a buffer off the list.
+  const char* stop_case() const { return stop_case_; }
+
  private:
+  static constexpr uint32_t kUnknownBuffers = 4;
+  struct UnknownAlpha {
+    uint32_t addr, width, height;  // a colour buffer: physical address, FRAMEBUFFER_DIM's sizes
+  };
   const uint8_t* at(uint32_t addr, uint64_t size) const;
+  // True when physical [addr, addr + size) shares a byte with a colour buffer of unknown_.
+  bool unknown_alpha(uint64_t addr, uint64_t size) const;
+  // Sets stop_case_ to "<name of reg> <what>" and *stop to reg; returns false.
+  bool refuse(uint32_t reg, const char* what, uint32_t* stop);
+  UnknownAlpha unknown_[kUnknownBuffers] = {};
+  uint32_t unknowns_ = 0;
+  char stop_line_[192] = {};
+  const char* stop_case_ = nullptr;
   targets::Targets& targets_;
   const uint8_t* vram_;
   const uint8_t* fcram_;
