@@ -118,6 +118,69 @@ int main() {
     CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && c.sources == (1u | 1u << 15));
   }
 
+  // Round 100 (A291): with lighting off (LIGHTING_ENABLE0 0, LIGHTING_ENABLE1 1) sources 1 and 2
+  // are let through where only the result's alpha depends on them, followed through the stages
+  // by the part of the previous result each operand takes. Stage 0 the constant kConst; stage 1
+  // RGB Replace of previous, alpha Modulate(previous, source 1) (the game's crawlspace draw).
+  {
+    auto lit = [](pica::Gpu& g) {
+      set(g, 0x08F, 0);
+      set(g, 0x1C6, 1);
+      stage(g, 0, 0x0EEE0EEE, 0, 0, kConst, 0);
+      stage(g, 1, 0x0E1F0E1F, 0, 0x00010000, 0, 0);
+      pass_on(g, 2);
+    };
+    const struct {
+      uint32_t stage, reg, value, want;
+      bool unknown_alpha;
+      uint32_t unknown_reg;
+    } cases[] = {
+        {2, 0, 0x0FFF0FFF, pica::kNumRegs, true, 0x0C8},   // passed on: the alpha unknown
+        {2, 0, 0x0FFE0FFF, pica::kNumRegs, false, 0x0C8},  // stage 2 alpha Replace of constant
+        {2, 1, 0x00002000, pica::kNumRegs, false, 0x0C8},  // stage 2 alpha from previous red
+        {2, 1, 0x00000002, 0x0C8, false, 0x0C8},           // stage 2 RGB from previous alpha
+        {2, 1, 0x00000004, pica::kNumRegs, true, 0x0C8},   // stage 2 RGB from previous red
+        {1, 2, 0x00010001, 0x0C8, false, 0x0C8},           // stage 1 RGB Modulate(prev, src 1)
+        {1, 0, 0x0E1F0E12, 0x0C8, false, 0x0C8},           // RGB Replace of source 2
+        {1, 0, 0x0EEF0E1F, pica::kNumRegs, false, 0},      // source 1 not read: no unknown
+    };
+    for (const auto& k : cases) {
+      pica::Gpu g;
+      lit(g);
+      set(g, pica::texenv_reg(k.stage) + k.reg, k.value);
+      pica::Combiner c;
+      const uint32_t got = pica::combiner_config(g, &c);
+      const bool ok = got == k.want && (got != pica::kNumRegs ||
+                                        (c.unknown_alpha == k.unknown_alpha &&
+                                         c.unknown_reg == k.unknown_reg));
+      if (!ok) printf("stage %u +%u = 0x%08X: 0x%03X %u 0x%03X\n", k.stage, k.reg, k.value, got,
+                      c.unknown_alpha, c.unknown_reg);
+      CHECK(ok);
+    }
+    // Source 2 in stage 3's alpha: the first stage that reads it is named.
+    pica::Gpu g;
+    lit(g);
+    stage(g, 1, 0x0FFF0FFF, 0, 0, 0, 0);
+    stage(g, 3, 0x0E2F0FFF, 0, 0x00010000, 0, 0);
+    pica::Combiner c;
+    CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && c.unknown_alpha &&
+          c.unknown_reg == 0x0D8 && (c.sources >> pica::kSrcFragSecondary & 1));
+    // The evaluator takes sources 1 and 2 as kUnknownValue, as the GLSL does.
+    pica::Gpu e;
+    lit(e);
+    CHECK(pica::combiner_config(e, &c) == pica::kNumRegs && c.unknown_alpha);
+    float out[4];
+    pica::combiner_run(c, kPrimary, kTexel, out);
+    CHECK(rgba_is(out, 0.2f, 0.4f, 0.6f, 0.8f * pica::kUnknownValue));
+    // Lighting on, or the registers disagreeing: the stage stops as before.
+    for (uint32_t n = 0; n < 3; ++n) {
+      pica::Gpu h;
+      lit(h);
+      set(h, n == 0 ? 0x08F : 0x1C6, n == 0 ? 1 : n == 1 ? 0 : 3);
+      CHECK(pica::combiner_config(h, &c) == 0x0C8);
+    }
+  }
+
   // The combine modes (GL ES 1.1's table; A140 for 8, 9), sources 0 primary, 3 texture 0, 14
   // constant: constant 0.2, 0.4, 0.6, 0.8; texture 0 0.1, 0.2, 0.3, 0.4; primary 0.5, 0.25, 1, 0.
   CHECK(rgba_is(run(0x0EE00EE0, 0, 0, 0), 0.5f, 0.25f, 1, 0));                  // Replace

@@ -372,6 +372,119 @@ int main() {
       CHECK(line_is(g.status(), want[n]));
     }
   }
+
+  // Round 100 (A291, A292): the game's crawlspace draw, lighting off (LIGHTING_ENABLE0 0,
+  // LIGHTING_ENABLE1 1), stage 0 Replace of the constant, stage 1 RGB Replace of previous and
+  // alpha previous x source 1 (the fragment primary colour), stages 2-5 passing it on. Its colour
+  // is drawn and its alpha not written: the buffer keeps the alpha a plain draw left. With its
+  // alpha writes masked the buffer joins no list; with them on it does, and a later blend that
+  // reads the destination alpha on the colour channels stops by name, as does a read of its
+  // bytes as indices, as depth or as a colour buffer laid another way; one that reads it on the
+  // alpha half only is drawn. What still stops at stage 1: the alpha test or a blend of the
+  // source alpha on that draw, lighting on, the two registers disagreeing, a colour channel that
+  // depends on source 1.
+  {
+    const char kReads[] = "reads a colour buffer's alpha left unknown by lighting off";
+    const float plain[4] = {0xC0 / 255.0f, 0xB0 / 255.0f, 0xA0 / 255.0f, 0x30 / 255.0f};
+    const float kept[4] = {0x80 / 255.0f, 0x40 / 255.0f, 0x20 / 255.0f, 0x30 / 255.0f};
+    // `lit`: the crawlspace draw; else the plain draw of constant 0x30A0B0C0.
+    auto setup = [&p](pica::Gpu& g, bool lit) {
+      draw(g, p);
+      put(g, 0x0C0, 0x0EEE0EEE);
+      put(g, 0x0C2, 0);
+      put(g, 0x0C3, lit ? 0xFF204080 : 0x30A0B0C0);
+      for (uint32_t i = 1; i < 6; ++i) put(g, pica::texenv_reg(i), 0x0FFF0FFF);
+      if (lit) {
+        put(g, 0x08F, 0);
+        put(g, 0x1C6, 1);
+        put(g, 0x0C8, 0x0E1F0E1F);
+        put(g, 0x0CA, 0x00010000);
+      }
+    };
+    auto refused = [&p](pica::Gpu& g, const char* line, const char* why) {
+      if (!line_is(g.status(), line)) return false;
+      if (why == nullptr) return p.stop_case() == nullptr;
+      if (p.stop_case() == nullptr) return false;
+      char want[192];  // the line's register, then the case
+      snprintf(want, sizeof want, "%s", line + strlen("pica: STOP "));
+      *strstr(want, " frame 0") = 0;
+      const size_t n = strlen(want);
+      snprintf(want + n, sizeof want - n, " %s", why);
+      if (strcmp(p.stop_case(), want) != 0) printf("stop case: %s\n", p.stop_case());
+      return strcmp(p.stop_case(), want) == 0;
+    };
+    const uint32_t blend_dst_alpha = 0x01860000;  // RGB: source alpha, destination alpha
+    pica::Gpu g;
+    setup(g, false);
+    go(g);
+    CHECK(g.status().stop == pica::Stop::kNone && filled(plain));
+    // Alpha writes masked (DEPTH_COLOR_MASK bit 11 clear): drawn, the buffer on no list, so a
+    // blend of the destination alpha afterwards is drawn too.
+    pica::Gpu m;
+    setup(m, true);
+    put(m, 0x107, 0x0700);
+    go(m);
+    CHECK(m.status().stop == pica::Stop::kNone && filled(kept));
+    pica::Gpu r;
+    setup(r, false);
+    put(r, 0x101, blend_dst_alpha);
+    go(r);
+    CHECK(r.status().stop == pica::Stop::kNone && p.stop_case() == nullptr);
+    go(g);  // the plain colour back
+    CHECK(g.status().stop == pica::Stop::kNone && filled(plain));
+    // Alpha writes on: the colour drawn, the alpha kept.
+    pica::Gpu l;
+    setup(l, true);
+    go(l);
+    CHECK(l.status().stop == pica::Stop::kNone && p.stop_case() == nullptr && filled(kept));
+    // A plain draw whose blend reads the destination alpha on the alpha half only (RGB source
+    // alpha, One; alpha the same): drawn.
+    pica::Gpu a;
+    setup(a, false);
+    put(a, 0x101, 0x16160000);
+    go(a);
+    CHECK(a.status().stop == pica::Stop::kNone && p.stop_case() == nullptr);
+    // The later readers.
+    const struct {
+      uint32_t reg, value;
+      const char* line;
+    } readers[] = {
+        {0x101, blend_dst_alpha, "pica: STOP BLEND_FUNC (0x101) frame 0"},
+        {0x101, 0x01960000, "pica: STOP BLEND_FUNC (0x101) frame 0"},  // one minus dst alpha
+        {0x227, 0x80010000, "pica: STOP INDEXBUFFER_CONFIG (0x227) frame 0"},  // at kColour
+        {0x11C, kColour >> 3, "pica: STOP DEPTHBUFFER_LOC (0x11C) frame 0"},
+        {0x11D, (kColour + 0x200) >> 3, "pica: STOP COLORBUFFER_LOC (0x11D) frame 0"},
+    };
+    for (const auto& rd : readers) {
+      pica::Gpu h;
+      setup(h, false);
+      put(h, rd.reg, rd.value);
+      go(h);
+      CHECK(refused(h, rd.line, kReads));
+    }
+    // What still stops at stage 1 on the lit draw.
+    const char kShown[] = "with lighting off reaches the alpha test or the blend's colour";
+    const char kStage1[] = "pica: STOP TEXENV1_SOURCE (0x0C8) frame 0";
+    const struct {
+      uint32_t reg, value;
+      const char* why;
+    } shown[] = {
+        {0x104, 0x8061, kShown},             // the alpha test Greater than
+        {0x101, 0x01760000, kShown},         // RGB source alpha, one minus source alpha
+        {0x08F, 1, nullptr},                 // lighting on
+        {0x1C6, 0, nullptr},                 // LIGHTING_ENABLE1 says on
+        {0x0CA, 0x00010001, nullptr},        // RGB Modulate(previous, source 1)
+        {0x0D1, 0x00000002, nullptr},        // stage 2 RGB Replace of previous's alpha
+    };
+    for (uint32_t n = 0; n < sizeof shown / sizeof *shown; ++n) {
+      pica::Gpu h;
+      setup(h, true);
+      put(h, shown[n].reg, shown[n].value);
+      go(h);
+      if (!refused(h, kStage1, shown[n].why)) printf("stage 1 case %u\n", n);
+      CHECK(refused(h, kStage1, shown[n].why));
+    }
+  }
   CHECK(glGetError() == GL_NO_ERROR);
   return pass("fragment");
 }
