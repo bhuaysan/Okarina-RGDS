@@ -25,6 +25,12 @@
 // GPU has GL_EXT_disjoint_timer_query. Since round 089 the MEASURE line also has the mean rate
 // (frames shown per second over the window), and with profile 1 or 2 the guest is started with
 // --measure 100: its own stages go to guest.log, every 100 frames ("guest: MEASURE ...").
+//
+// Sound (round 104, audio.h): unless --ei audio 0, an AAudio stream plays the guest's audio ring,
+// and the boundary is created with audio_consumer set, so the guest is paced by the stream (D24;
+// --ei audiohw sets the ring's high-water mark, 1-32 frames of 4.9 ms, default 8). An AUDIO line
+// every 10 s and the END line give the frames read, their rate (204.55 a second is real time),
+// the underruns, the stream's own xruns and the guest's audio timeouts and drops.
 #include <android/log.h>
 #include <android/native_window_jni.h>
 #include <EGL/egl.h>
@@ -45,6 +51,7 @@
 #include <unistd.h>
 
 #include "../../runtime/shared/boundary.h"
+#include "audio.h"
 #include "input.h"
 #include "profile.h"
 #include "replay.h"
@@ -60,6 +67,7 @@ struct Options {
   char files[1024];
   char libs[1024];
   int frames, interval, warmup_s, measure_s, wait_ms, depthcheck, profile;
+  int audio, audio_hw;  // round 104: 1 plays the audio ring; its high-water mark in frames
   int display[2];  // the Android display id each screen is on (top, bottom), for the log
   char image[256], romfs[256], save[256];  // names in `files` (Main.java); image "" = synthetic
   char input[256];  // round 094: the guest's --input-script, a name in `files`; "" = none
@@ -355,12 +363,25 @@ void* run(void*) {
   snprintf(log, sizeof log, "%s/guest.log", g_opt.files);
   snprintf(input, sizeof input, "%s/%s", g_opt.files, g_opt.input);
   mkdir(save, 0700);
+  if (g_opt.audio_hw < 1 || g_opt.audio_hw > int(boundary::kAudioRingFrames)) {
+    LOG("FAIL audiohw %d: the high-water mark is 1-%u audio frames", g_opt.audio_hw,
+        boundary::kAudioRingFrames);
+    return nullptr;
+  }
+  // Round 104: the stream first, so that the boundary says the app reads the ring only when a
+  // stream exists to read it (audio_consumer; without it the guest neither writes nor waits).
+  bool sound = g_opt.audio != 0 && audio::open();
   boundary::Map m;
   const char* why;
-  if (!boundary::create(path, uint32_t(g_opt.wait_ms), &m, &why)) {
+  if (!boundary::create(path, uint32_t(g_opt.wait_ms), &m, &why, sound, uint32_t(g_opt.audio_hw))) {
     LOG("FAIL boundary: %s", why);
     return nullptr;
   }
+  if (sound && !audio::start(&m)) {
+    m.control->audio_consumer = 0;  // before the guest starts: it never waits on a silent stream
+    sound = false;
+  }
+  LOG("audio %s, high-water %d frames", sound ? "on" : "off", g_opt.audio_hw);
   input_attach(m.control);  // round 082: the UI thread's input goes into the block from now on
   Session* session = session_open();
   if (session == nullptr) {
@@ -414,7 +435,23 @@ void* run(void*) {
   bool stopping = false, ok = true, exited = false;
   int code = -1;
   uint32_t k = 0, measured_from_k = 0;  // frames read; the one shown first in the measure window
+  // Round 104: an AUDIO line every 10 s from the guest's start, with the rate over those 10 s.
+  const uint64_t audio_from = now_ns();
+  uint64_t audio_next = audio_from + 10000000000ull;
+  uint32_t audio_read_before = 0;
   while (!g_quit) {
+    if (sound && now_ns() >= audio_next) {
+      const audio::Counts a = audio::counts();
+      LOG("AUDIO at %llu s: read %u (%.2f a second over the last 10 s), underruns %u (%llu frames "
+          "of silence), xruns %d, guest audio timeouts %u dropped %u; frame queue timeouts guest "
+          "%u app %u",
+          (unsigned long long)((audio_next - audio_from) / 1000000000ull), a.read,
+          double(a.read - audio_read_before) / 10.0, a.underruns, (unsigned long long)a.silent,
+          a.xruns, boundary::load(c.audio_timeouts), boundary::load(c.audio_dropped),
+          boundary::load(c.guest_timeouts), boundary::load(c.app_timeouts));
+      audio_read_before = a.read;
+      audio_next += 10000000000ull;
+    }
     const uint8_t* record;
     uint32_t size;
     bool bad;
@@ -555,10 +592,26 @@ void* run(void*) {
     LOG("FAIL frames read %u, published %u", k, boundary::load(c.frame_seq));
     ok = false;
   }
+  // Round 104: the sound's counts (round 103's non-blocker: the END line printed none). The rate
+  // is the frames read over the time from the first to the last; a broken ring index fails.
+  if (sound) audio::stop();
+  const audio::Counts a = audio::counts();
+  if (a.bad) {
+    LOG("FAIL audio: the ring's audio_read %u is not within the ring behind audio_written %u",
+        boundary::load(c.audio_read), boundary::load(c.audio_written));
+    ok = false;
+  }
+  const double audio_rate = a.read > 1 && a.last_ns > a.first_ns
+                                ? double(a.read - 1) * 1e9 / double(a.last_ns - a.first_ns)
+                                : 0.0;
   LOG("END %s: frames read %u, published %u, done %u, timeouts guest %u app %u, run_state %u "
-      "exit_code %d, guest exit %d",
+      "exit_code %d, guest exit %d; audio %s: frames read %u of %u written (%.2f a second), "
+      "underruns %u (%llu frames of silence), xruns %d, guest audio timeouts %u dropped %u, "
+      "callbacks %u of %d-%d frames, reopened %u",
       ok ? "ok" : "FAIL", k, c.frame_seq, c.frame_done, c.guest_timeouts, c.app_timeouts,
-      c.run_state, c.exit_code, code);
+      c.run_state, c.exit_code, code, sound ? "on" : "off", a.read, c.audio_written, audio_rate,
+      a.underruns, (unsigned long long)a.silent, a.xruns, c.audio_timeouts, c.audio_dropped,
+      a.callbacks, a.min_frames, a.max_frames, a.reopened);
   free(times);
   free(work);
   // The last frame stays on both screens until the activity ends.
@@ -571,6 +624,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_start(
     JNIEnv* env, jclass, jobject top, jobject bottom, jint top_display, jint bottom_display,
     jstring files, jstring libs, jint frames,
     jint interval, jint warmup_s, jint measure_s, jint wait_ms, jint depthcheck, jint profile,
+    jint audio, jint audio_hw,
     jstring image,
     jstring romfs,
     jstring save,
@@ -594,6 +648,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_start(
   g_opt.frames = frames, g_opt.interval = interval, g_opt.warmup_s = warmup_s;
   g_opt.measure_s = measure_s, g_opt.wait_ms = wait_ms, g_opt.depthcheck = depthcheck;
   g_opt.profile = profile;
+  g_opt.audio = audio, g_opt.audio_hw = audio_hw;
   g_opt.display[0] = top_display, g_opt.display[1] = bottom_display;
   pthread_create(&g_thread, nullptr, run, nullptr);
 }

@@ -32,8 +32,8 @@ PICA=$(ls runtime/pica/*.cpp runtime/pica/replay/*.cpp | grep -v -e '/replay/mai
 # shellcheck disable=SC2086
 "$BIN/aarch64-linux-android34-clang++" -std=c++20 -O2 -shared -fPIC -Wall -Wextra -Werror \
   -fno-exceptions -fno-rtti -I runtime/pica -I runtime/pica/replay -Wl,--no-undefined \
-  -o "$LIB/liboot3d.so" app/jni/app.cpp app/jni/input.cpp $PICA \
-  -landroid -llog -lEGL -lGLESv3 -static-libstdc++
+  -o "$LIB/liboot3d.so" app/jni/app.cpp app/jni/audio.cpp app/jni/input.cpp $PICA \
+  -landroid -llog -lEGL -lGLESv3 -laaudio -static-libstdc++
 
 "$BT/aapt2" link -o "$OUT/base.apk" --manifest app/AndroidManifest.xml -I "$JAR"
 javac --release 11 -Xlint:-options -cp "$JAR" -d "$OUT/classes" \

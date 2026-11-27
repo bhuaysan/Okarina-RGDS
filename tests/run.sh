@@ -1843,6 +1843,19 @@ else
   echo "FAIL: t_audio (exit $tau):"; sed 's/^/      /' "$FIX/boundary/t_audio.txt"; fail=1
 fi
 
+# --- round 104 (docs/reviews/196): the app's audio resampler, 32728 -> 48000 Hz -------------------
+# (tests/app/t_resample.cpp over app/jni/resample.h, the header the app's AAudio callback runs):
+# refused rates, equal rates, every frame against linear interpolation at its exact position,
+# a stream cut into calls equal to one call, exact rate over 10 s, a 1000 Hz tone kept at 1000 Hz.
+set +e
+timeout -s KILL 60 "$BUILD/app/t_resample" >"$FIX/t_resample.txt" 2>&1; trs=$?
+set -e
+if [ "$trs" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_resample.txt")" = "PASS resample" ]; then
+  echo "ok:   the app's audio resampler: rates, identity, values, chunks, exact rate, frequency (t_resample)"
+else
+  echo "FAIL: t_resample (exit $trs):"; sed 's/^/      /' "$FIX/t_resample.txt"; fail=1
+fi
+
 # --- round 069 (review 151): the survivors of reviews 136, 142 and 144 ---------------------------
 # (1) Guards of replay.cpp that no recording hit (tests/pica/make-capture-guards.py writes each
 # and prints the last line pica-replay must end with): MEMORY records one byte over, one byte past,
