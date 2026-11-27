@@ -62,6 +62,7 @@ struct Options {
   int frames, interval, warmup_s, measure_s, wait_ms, depthcheck, profile;
   int display[2];  // the Android display id each screen is on (top, bottom), for the log
   char image[256], romfs[256], save[256];  // names in `files` (Main.java); image "" = synthetic
+  char input[256];  // round 094: the guest's --input-script, a name in `files`; "" = none
 };
 
 ANativeWindow* g_window[2];
@@ -331,14 +332,17 @@ void* run(void*) {
 
   // --- the boundary and the guest ----------------------------------------------------------
   char path[1200], guest[1200], image[1300], frames[32], save[1300], log[1200], romfs[1300];
+  char input[1300];
   // The names the extras give (Main.java): files of the app's private storage only. The romfs
-  // name is what comes before its first ':'; the guest checks <offset>:<size> itself.
+  // name is what comes before its first ':'; the guest checks <offset>:<size> itself. The input
+  // script (round 094) is optional like the image; the guest checks its lines itself.
   const char* colon = strchr(g_opt.romfs, ':');
   if ((g_opt.image[0] != '\0' && !plain_name(g_opt.image, strlen(g_opt.image))) ||
       (g_opt.romfs[0] != '\0' && (colon == nullptr || !plain_name(g_opt.romfs, size_t(colon - g_opt.romfs)))) ||
-      !plain_name(g_opt.save, strlen(g_opt.save))) {
-    LOG("FAIL image \"%s\", romfs \"%s\", save \"%s\": each must name a file in %s", g_opt.image,
-        g_opt.romfs, g_opt.save, g_opt.files);
+      !plain_name(g_opt.save, strlen(g_opt.save)) ||
+      (g_opt.input[0] != '\0' && !plain_name(g_opt.input, strlen(g_opt.input)))) {
+    LOG("FAIL image \"%s\", romfs \"%s\", save \"%s\", input \"%s\": each must name a file in %s",
+        g_opt.image, g_opt.romfs, g_opt.save, g_opt.input, g_opt.files);
     return nullptr;
   }
   snprintf(path, sizeof path, "%s/boundary.bin", g_opt.files);
@@ -349,6 +353,7 @@ void* run(void*) {
   snprintf(frames, sizeof frames, "%d", g_opt.frames);
   snprintf(save, sizeof save, "%s/%s", g_opt.files, g_opt.save);
   snprintf(log, sizeof log, "%s/guest.log", g_opt.files);
+  snprintf(input, sizeof input, "%s/%s", g_opt.files, g_opt.input);
   mkdir(save, 0700);
   boundary::Map m;
   const char* why;
@@ -368,7 +373,7 @@ void* run(void*) {
   posix_spawn_file_actions_adddup2(&actions, 1, 2);
   char* argv[] = {guest, image, const_cast<char*>("--frames"), frames,
                   const_cast<char*>("--save-dir"), save, const_cast<char*>("--boundary"), path,
-                  nullptr, nullptr, nullptr, nullptr, nullptr};
+                  nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
   int argc = 8;
   if (g_opt.profile != 0) {  // round 089: the guest's stages, every 100 frames, into guest.log
     argv[argc++] = const_cast<char*>("--measure");
@@ -378,11 +383,18 @@ void* run(void*) {
     argv[argc++] = const_cast<char*>("--romfs");
     argv[argc++] = romfs;
   }
+  // Round 094: a script of presses (docs/input/*.input; app/push-game.sh puts them in `files`).
+  // With it the guest reads no input from the app: the script wins (runtime/hle/ipc_hid.cpp,
+  // hid_input_frame, D12), so the run is the host's run of the same script.
+  if (g_opt.input[0] != '\0') {
+    argv[argc++] = const_cast<char*>("--input-script");
+    argv[argc++] = input;
+  }
   pid_t child = -1;
   const int sp = posix_spawn(&child, guest, &actions, nullptr, argv, environ);
   LOG("guest started: %s pid %d (spawn %d), image %s, romfs %s, save %s, frames %s, wait %d ms, "
-      "swap interval %d", guest, int(child), sp, image, g_opt.romfs[0] ? romfs : "none", save,
-      frames, g_opt.wait_ms, g_opt.interval);
+      "swap interval %d, input %s", guest, int(child), sp, image, g_opt.romfs[0] ? romfs : "none",
+      save, frames, g_opt.wait_ms, g_opt.interval, g_opt.input[0] ? input : "none");
   if (sp != 0) return nullptr;
 
   // --- the frames --------------------------------------------------------------------------
@@ -561,15 +573,16 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_start(
     jint interval, jint warmup_s, jint measure_s, jint wait_ms, jint depthcheck, jint profile,
     jstring image,
     jstring romfs,
-    jstring save) {
+    jstring save,
+    jstring input) {
   g_window[0] = ANativeWindow_fromSurface(env, top);
   g_window[1] = ANativeWindow_fromSurface(env, bottom);
   // A string longer than its buffer is refused, not cut (a cut name could name another file).
-  const jstring from[] = {files, libs, image, romfs, save};
-  char* const to[] = {g_opt.files, g_opt.libs, g_opt.image, g_opt.romfs, g_opt.save};
+  const jstring from[] = {files, libs, image, romfs, save, input};
+  char* const to[] = {g_opt.files, g_opt.libs, g_opt.image, g_opt.romfs, g_opt.save, g_opt.input};
   const size_t size[] = {sizeof g_opt.files, sizeof g_opt.libs, sizeof g_opt.image,
-                         sizeof g_opt.romfs, sizeof g_opt.save};
-  for (int i = 0; i < 5; ++i) {
+                         sizeof g_opt.romfs, sizeof g_opt.save, sizeof g_opt.input};
+  for (int i = 0; i < 6; ++i) {
     const char* s = env->GetStringUTFChars(from[i], nullptr);
     if (size_t(snprintf(to[i], size[i], "%s", s)) >= size[i]) {
       LOG("FAIL an extra or a directory name is longer than %zu bytes: %s", size[i] - 1, s);

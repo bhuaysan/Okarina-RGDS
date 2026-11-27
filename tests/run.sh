@@ -1127,13 +1127,13 @@ fi
 
 # --- round 092 (ROADMAP item 73): the device path's host tests, no device and no NDK ------------
 # The app's extras checks (cut out of app/jni/app.cpp) and app/push-game.sh against a fake adb.
-if sh tests/app/check-extras.sh "$FIX/app-extras" 2>&1 | tee "$FIX/app-extras.txt" | grep -qx 'EXTRAS CHECK: PASS 22 cases'; then
-  echo "ok:   the app's extras checks refuse each bad name and accept the good ones (22 cases)"
+if sh tests/app/check-extras.sh "$FIX/app-extras" 2>&1 | tee "$FIX/app-extras.txt" | grep -qx 'EXTRAS CHECK: PASS 30 cases'; then
+  echo "ok:   the app's extras checks refuse each bad name and accept the good ones (30 cases, input script included)"
 else
   echo "FAIL: the app's extras checks:"; sed 's/^/      /' "$FIX/app-extras.txt"; fail=1
 fi
 if sh tests/app/check-push-game.sh "$FIX/app-push" 2>&1 | tee "$FIX/app-push.txt" | grep -qx 'PUSH-GAME CHECK: PASS'; then
-  echo "ok:   app/push-game.sh passes only on equal md5s (fake adb: fresh, repeat, stale, missing, damaged, no adb)"
+  echo "ok:   app/push-game.sh passes only on equal md5s (fake adb: fresh, repeat, stale, missing, damaged, no adb; input scripts, bad input names)"
 else
   echo "FAIL: app/push-game.sh:"; sed 's/^/      /' "$FIX/app-push.txt"; fail=1
 fi

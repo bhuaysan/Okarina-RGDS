@@ -22,6 +22,8 @@
 //   romfs    the guest's --romfs, <name>:<offset>:<size>, e.g. oot3d.cci:0x2fd800:0x1c00c3f0
 //            (default: none)
 //   save     the guest's --save-dir (default save); a new name gives a run without save files
+//   input    the guest's --input-script, e.g. walk.input (round 094; default: none, the buttons
+//            are the player's). With a script the guest takes no input from the app.
 package dev.oot3dnative.app;
 
 import android.app.Activity;
@@ -59,7 +61,7 @@ public final class Main extends Activity {
                                      int bottomDisplay, String files, String libs,
                                      int frames, int interval, int warmup, int measure, int wait,
                                      int depthcheck, int profile,
-                                     String image, String romfs, String save);
+                                     String image, String romfs, String save, String input);
 
     private static String text(Intent i, String name, String otherwise) {
         final String v = i.getStringExtra(name);
@@ -101,7 +103,7 @@ public final class Main extends Activity {
               i.getIntExtra("measure", 0), i.getIntExtra("wait", 100),
               i.getIntExtra("depthcheck", 0), i.getIntExtra("profile", 0),
               text(i, "image", ""),
-              text(i, "romfs", ""), text(i, "save", "save"));
+              text(i, "romfs", ""), text(i, "save", "save"), text(i, "input", ""));
     }
 
     @SuppressWarnings("deprecation")
