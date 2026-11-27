@@ -42,6 +42,11 @@ KObject* gsp_vblank(bool* pair);
 // channel 2, once the start-up pipe write has started the DSP; nullptr before (ledger A78);
 // ipc_dsp.cpp.
 KObject* dsp_audio_frame();
+// The guest's --audio-out argument: a WAV file (32728 Hz, stereo, s16) that receives every
+// audio frame the DSP's mixer makes (round 098). Called by main() before the game starts; false,
+// with *why the reason, if the file cannot be created. Without it nothing is written; the mixer
+// runs the same either way; ipc_dsp.cpp.
+bool dsp_audio_out_set(const char* path, const char** why);
 // With --input-script, once the game has mapped HID's shared memory: at the idle of VBlank pair
 // `frame` (from 1), write one PAD entry with the buttons the script holds then, stamped with the
 // virtual clock's `ticks`; put the two events to signal into events[0..1] and return 2. Without

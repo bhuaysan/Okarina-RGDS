@@ -83,6 +83,11 @@ after about 9,400 lines (about 1 MB of log). `--input-script <file>` presses but
 frames (section 11); without it no button is ever pressed and the game stays on its title loop.
 `--capture <dir>` records, frame by frame, what the game hands to the GPU into `<dir>/capture.bin`
 and `<dir>/index.bin` (`docs/pica-capture.md`); put it under `build/` (1000 frames are 130 MB).
+`--audio-out <file.wav>` (round 098) writes every audio frame the DSP's mixer makes as a WAV
+file, 32728 Hz, stereo, 16 bits (640 bytes per frame); it prints nothing and changes nothing
+else in the run. Until the audio frame runs on the virtual clock (spike S15 round B) there are
+60 audio frames per game second instead of 204.55, so a WAV of the real game holds 0.29 s of
+sound per second of play: do not judge the game's sound by it.
 
 Output on 2026-11-25 (the first rounds) **[measured]**, identical on the host and on the device:
 
