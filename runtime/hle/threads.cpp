@@ -12,6 +12,7 @@
 
 #include <pthread.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,8 +22,9 @@
 
 namespace {
 
-// kMaxThreads (guest.h): one thread-local block per slot; g_vblank_woken has one bit per slot.
-static_assert(kMaxThreads <= 32, "g_vblank_woken holds one bit per thread slot");
+// kMaxThreads (guest.h): one thread-local block per slot; g_vblank_woken and g_audio_woken
+// have one bit per slot.
+static_assert(kMaxThreads <= 32, "g_vblank_woken and g_audio_woken hold one bit per slot");
 constexpr uint32_t kMainPriority = 0x30;             // Multi-threading: "seems to be 0x30"
 constexpr uint32_t kSignalStack = 64 * 1024;         // as trap.cpp's for the main thread
 // CreateThread with a priority above 0x3F (docs/reference/Multi-threading - 3dbrew.html).
@@ -68,6 +70,9 @@ uint64_t g_seq = 0;
 // slot of the threads the last such VBlank woke, kept while only they have had the lock since.
 bool g_idle = false;
 uint32_t g_vblank_woken = 0;
+// g_audio_woken: the same for the last audio frame (idle_audio); it stops a run only when no
+// VBlank can be raised (A302).
+uint32_t g_audio_woken = 0;
 // The VBlank pairs raised so far, and --frames (0: no limit).
 uint32_t g_frames = 0, g_frames_max = 0;
 // The virtual clock that GetSystemTick reads (ledger A79): ARM11 ticks, 268,111,856 per second
@@ -86,14 +91,51 @@ uint64_t ticks_from_ns(uint64_t ns) {
   return ns / 1000000000 * kTicksPerSecond + (ns % 1000000000 * kTicksPerSecond + 999999999) / 1000000000;
 }
 
-// The first VBlank after now. VBlank k is at ceil(k * kTicksPerSecond / 60): a 60 Hz grid from
-// tick 0 (A79). k = floor(now * 60 / kTicksPerSecond), in two parts like ticks_from_ns.
+// VBlank k is at ceil(k * kTicksPerSecond / 60): a 60 Hz grid from tick 0 (A79). The index of
+// the one after now: k = floor(now * 60 / kTicksPerSecond), in two parts like ticks_from_ns.
 uint64_t vblank_at(uint64_t k) {
   return k / 60 * kTicksPerSecond + (k % 60 * kTicksPerSecond + 59) / 60;
 }
-uint64_t next_vblank(uint64_t now) {
+uint64_t next_vblank_index(uint64_t now) {
   const uint64_t k = now / kTicksPerSecond * 60 + now % kTicksPerSecond * 60 / kTicksPerSecond;
-  return vblank_at(k) > now ? vblank_at(k) : vblank_at(k + 1);
+  return vblank_at(k) > now ? k : k + 1;
+}
+// g_vblank_k: the grid index of the next VBlank pair (A303). It moves on past a raised pair, and
+// past the grid points a sleeper's wake-up jump passes (a sleep passes boundaries without a
+// VBlank, A79). A grid point the clock passes by service-call steps, which since round 101 also
+// happens while the sound thread runs just after an audio frame due shortly before a VBlank, is
+// not lost: that pair is raised at the next idle with none sleeping, at once.
+uint64_t g_vblank_k = 1;
+
+// The DSP's audio frames on the virtual clock (the owner's decision D23, ledger A299): frame k
+// at ceil(k * 268,111,856 * 160 / 32,728) ticks, a grid from tick 0 like VBlank's. The rate:
+// docs/reference/Hardware - 3dbrew.html, the DSP "24ch 32728Hz sampling rates", the ARM11
+// "268,111,856.0" Hz; DSP Memory Region - 3dbrew.html, "160 samples per audio frame". So a frame
+// is 1,310,739.95 ticks, 204.55 a second. 160 / 32,728 = 20 / 4,091; in two parts like vblank_at.
+constexpr uint64_t kAudioNum = kTicksPerSecond * 20, kAudioDen = 4091;
+uint64_t audio_at(uint64_t k) {
+  return k / kAudioDen * kAudioNum + (k % kAudioDen * kAudioNum + kAudioDen - 1) / kAudioDen;
+}
+// The index of the first audio frame after now (A300: the DSP's first frame is the first grid
+// point after the start-up pipe write has started it, seen at an idle).
+uint64_t next_audio(uint64_t now) {
+  const uint64_t k = now / kAudioNum * kAudioDen + now % kAudioNum * kAudioDen / kAudioNum;
+  return audio_at(k) > now ? k : k + 1;
+}
+// g_audio_k: the index of the next audio frame to raise, valid once g_audio_on; g_audio_frames:
+// the audio frames raised so far (printed with guest: END).
+bool g_audio_on = false;
+uint64_t g_audio_k = 0;
+uint32_t g_audio_frames = 0;
+
+// When the next audio frame is due, or UINT64_MAX while the DSP has not started (A78).
+uint64_t audio_due() {
+  if (!g_audio_on) {
+    if (!dsp_started()) return UINT64_MAX;
+    g_audio_on = true;
+    g_audio_k = next_audio(g_ticks);
+  }
+  return audio_at(g_audio_k);
 }
 
 bool before(const GuestThread* a, const GuestThread* b) {
@@ -127,45 +169,51 @@ void wake_sleepers() {
   }
 }
 
+// With --frames N the run ends at the first idle after the Nth VBlank pair that would queue GX
+// completions or the next pair (guest: END, exit 4): the audio frames due before that are still
+// raised (A301). The line before it counts the audio frames raised in the run.
+void end_if_done() {
+  if (g_frames_max != 0 && g_frames == g_frames_max) {
+    fprintf(stderr, "dsp: %u audio frames\n", unsigned(g_audio_frames));
+    fprintf(stderr, "guest: END after %u frames\n", unsigned(g_frames));
+    capture_exit_code(4);
+    exit(4);
+  }
+}
+
 // No thread is ready and none sleeps: the display's VBlank is the one thing left that could
 // wake one (the owner's decision of 2026-11-25, ledger A69). GSP queues the top and bottom
 // screen's VBlank (gsp_vblank) and its relay event is signalled here; the threads that wait for
 // it become ready. Without a relay event, with "skip PDC" set, or with nobody waiting for the
 // event, nothing can wake a thread, and the run stops as before. It stops as well when the
-// last such VBlank ran only the threads it woke: the game then waits for something else.
-// Each VBlank pair is a frame. After the pair the DSP's audio frame is raised by the same
-// rule (the owner's rule D9, ledger A78): the event the game registered for it is signalled,
-// and the threads it wakes count as woken by this idle. With --frames N the run ends at the
-// first idle after the Nth pair (guest: END, exit 4), after the stops above have been checked.
+// last such VBlank ran only the threads it woke (with the audio frames' since, A301): the game
+// then waits for something else. Each VBlank pair is a frame; with --frames N the run ends at
+// the first idle after the Nth pair, after the stops above have been checked. The audio frame
+// is no longer raised here but on its own grid (idle_audio, D23).
 // With --input-script or the app's input (--boundary), HID's sections are written last and its
 // two events are signalled (ledgers A81, A177).
-// A VBlank pair moves the virtual clock on to the next 1/60 s boundary (ledger A79); GX
-// completions alone do not move it ("a transfer ends long before the next VBlank").
+// A VBlank pair moves the virtual clock on to its 1/60 s boundary (ledger A79), or leaves it
+// when service-call steps have passed that boundary (A303); GX completions alone do not move it
+// ("a transfer ends long before the next VBlank").
 void idle_vblank() {
   constexpr const char* kStuck = "no guest thread can run: every one is waiting or has ended";
   if (g_vblank_woken != 0)
     hle_stop("no guest thread can run: every one is waiting, and the last VBlank ran only the "
              "threads it woke");
-  if (g_frames_max != 0 && g_frames == g_frames_max) {
-    fprintf(stderr, "guest: END after %u frames\n", unsigned(g_frames));
-    capture_exit_code(4);
-    exit(4);
-  }
+  end_if_done();
   bool pair = false;
   KObject* event = gsp_vblank(&pair);
   if (event == nullptr) hle_stop("%s", kStuck);
-  if (pair) g_ticks = next_vblank(g_ticks);
+  if (pair) {   // on its grid point, or at once when overdue (A303); the next one after both
+    if (vblank_at(g_vblank_k) > g_ticks) g_ticks = vblank_at(g_vblank_k);
+    g_vblank_k = next_vblank_index(g_ticks);
+  }
   g_idle = true;
   event->b = 1;
   wake_waiters(event);
   if (pair) {
     ++g_frames;
     capture_frame(g_frames);   // --capture: the frame before it is complete
-    KObject* audio = dsp_audio_frame();
-    if (audio != nullptr) {
-      audio->b = 1;
-      wake_waiters(audio);
-    }
     KObject* input[2];   // the script's or the app's input, then HID's events (A81, A177)
     for (uint32_t i = 0, n = hid_input_frame(g_frames, g_ticks, input); i < n; ++i) {
       input[i]->b = 1;
@@ -179,19 +227,65 @@ void idle_vblank() {
   g_owner = best_ready();
 }
 
-// The owner gives the lock away: to the best ready thread. When none is ready and one sleeps,
-// the virtual clock jumps to the earliest wake time and the sleepers due then wake (ledger
-// A79). When none sleeps either, idle_vblank() decides.
+// No thread is ready, and the next audio frame is due before every other event (D23, A301):
+// the clock moves on to it (an overdue one is raised at once), the DSP runs the frame
+// (dsp_audio_frame: the voices, the mixer, --audio-out) and the event the game registered for
+// it is signalled (A78's signal). The threads it wakes count with the last VBlank's for A70
+// while only those have had the lock since. It may wake none: hand_over() then looks again.
+// alone: no thread sleeps and no VBlank can be raised, so audio frames are all that is left to
+// wake a thread (A302): the run stops, as it did before audio frames had a clock, when this
+// one wakes none, or when the last one ran only the threads it woke.
+void idle_audio(uint64_t at, bool alone) {
+  constexpr const char* kStuck = "no guest thread can run: every one is waiting or has ended";
+  if (alone && g_audio_woken != 0)
+    hle_stop("no guest thread can run: every one is waiting, and the last audio frame ran only "
+             "the threads it woke");
+  if (at > g_ticks) g_ticks = at;
+  ++g_audio_k;
+  ++g_audio_frames;
+  KObject* audio = dsp_audio_frame();
+  if (audio != nullptr) {
+    g_idle = true;
+    audio->b = 1;
+    wake_waiters(audio);
+    g_idle = false;
+  }
+  for (GuestThread* t : g_threads)   // none was ready before: every ready one was woken now
+    if (t != nullptr && t->ready) {
+      g_audio_woken |= 1u << t->slot;
+      if (g_vblank_woken != 0) g_vblank_woken |= 1u << t->slot;
+    }
+  if (alone && g_audio_woken == 0) hle_stop("%s", kStuck);
+  g_owner = best_ready();
+}
+
+// The owner gives the lock away: to the best ready thread. When none is ready, the earliest
+// event in clock order (A301): a sleeper's wake time (the clock jumps to it and the sleepers due
+// then wake, ledger A79), the next audio frame (idle_audio), or, when none sleeps, pending GX
+// completions (at once, before any audio frame) and the VBlank (idle_vblank). On a tie the
+// sleeper or the VBlank goes first. With none sleeping and no VBlank possible, a started DSP's
+// audio frames are the only events left (A302).
 void hand_over() {
   g_owner = best_ready();
-  if (g_owner == nullptr) {
+  while (g_owner == nullptr) {
     const GuestThread* first = nullptr;
     for (const GuestThread* t : g_threads)
       if (t != nullptr && t->sleeping && (first == nullptr || t->wake_at < first->wake_at)) first = t;
+    const uint64_t audio = audio_due();
     if (first == nullptr) {
-      idle_vblank();
+      const bool vblank = gsp_idle_possible();
+      if (audio != UINT64_MAX && !vblank) idle_audio(audio, true);
+      else if (!gsp_completions_pending() && audio < vblank_at(g_vblank_k)) idle_audio(audio, false);
+      else idle_vblank();
+    } else if (audio < first->wake_at) {
+      idle_audio(audio, false);
     } else {
+      const uint64_t from = g_ticks;
       if (first->wake_at > g_ticks) g_ticks = first->wake_at;
+      // The grid points the jump passes go without a VBlank (A79); one passed before it by
+      // steps stays due (A303).
+      if (vblank_at(g_vblank_k) > from && vblank_at(g_vblank_k) <= g_ticks)
+        g_vblank_k = next_vblank_index(g_ticks);
       g_idle = true;   // make_ready() leaves the choice to the line below
       wake_sleepers();
       g_idle = false;
@@ -201,6 +295,7 @@ void hand_over() {
   if (g_owner != nullptr) {
     g_owner->ready = false;
     if ((g_vblank_woken >> g_owner->slot & 1) == 0) g_vblank_woken = 0;
+    if ((g_audio_woken >> g_owner->slot & 1) == 0) g_audio_woken = 0;
   }
   pthread_cond_broadcast(&g_turn);
 }
@@ -484,6 +579,7 @@ void svc_exit_thread(GuestCpu*) {
   // The slot may be reused by a thread created later, which the VBlank did not wake (review 096
   // N1): the exited thread leaves the set of woken ones.
   g_vblank_woken &= ~(1u << me->slot);
+  g_audio_woken &= ~(1u << me->slot);
   me->object->b = 1;
   me->object->p = nullptr;   // KObject::p of a thread is null once it has exited
   wake_waiters(me->object);
