@@ -352,6 +352,7 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
       }
       width_ = w, height_ = h;
     }
+    profile::gpu_wait();
     profile::Scope load(profile::kLoad);
     uint32_t* linear = static_cast<uint32_t*>(malloc(size_t(w) * h * 4));
     if (linear == nullptr) {
@@ -366,6 +367,7 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
     glBindTexture(GL_TEXTURE_2D, depth_);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLsizei(w), GLsizei(h), GL_DEPTH_STENCIL,
                     GL_UNSIGNED_INT_24_8, linear);
+    profile::gpu_done();
     free(linear);
     held_ = true;
     changed_[0] = changed_[1] = false;
@@ -383,6 +385,7 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
 bool Targets::flush(const pica::Gpu& gpu, uint32_t* stop) {
   gl_failure_ = nullptr;
   if (!changed_[0] && !changed_[1]) return true;
+  profile::gpu_wait();
   profile::Scope scope(profile::kFlush);
   pica::Framebuffer fb;
   *stop = pica::framebuffer(gpu, &fb);
@@ -396,6 +399,7 @@ bool Targets::flush(const pica::Gpu& gpu, uint32_t* stop) {
                           (changed_[1] ? GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT : 0);
   glBlitFramebuffer(0, 0, GLsizei(width_), GLsizei(height_), 0, 0, GLsizei(width_),
                     GLsizei(height_), bits, GL_NEAREST);
+  profile::gpu_done();
   glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
   if (glGetError() != GL_NO_ERROR) {
     gl_failure_ = "the flush's copy failed in GL";

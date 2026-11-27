@@ -29,6 +29,10 @@ void gpu_wait() {
   glFinish();
 }
 
+void gpu_done() {
+  if (on && finish) glFinish();
+}
+
 Scope::Scope(Stage s) {
   if (!on) return;
   const uint64_t t = now_ns();

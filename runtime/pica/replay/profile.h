@@ -5,7 +5,8 @@
 // in them. Times are the CPU's (CLOCK_MONOTONIC) and GL work runs later on the GPU, so a GL
 // call that waits for the GPU (glReadPixels, eglSwapBuffers) also carries the GPU time of the
 // work queued before it. With `finish` set, gpu_wait() first waits for that work with glFinish,
-// in its own stage, so that a read-back's time is its own.
+// in its own stage, and gpu_done() waits in the stage that queued the work, so that a read-back's,
+// a load's or a flush's copy's time is its own (and the draws' GPU time shows as gpu-wait).
 #pragma once
 
 #include <stdint.h>
@@ -17,7 +18,8 @@ enum Stage : int {
   kDraw,          // Pipeline::draw() on the CPU: vertex and index uploads, state, the GL calls
   kFlush,         // Targets::flush(): the flushed copies' blits, queued
   kLoad,          // loading render targets from VRAM: tiled to linear, upload
-  kGpuWait,       // with `finish`: glFinish before a read-back (the GPU work queued before it)
+  kGpuWait,       // with `finish`: glFinish before a read-back, a load or a flush's copy (the
+                  // GPU work queued before it: mostly the draws')
   kReadColour,    // glReadPixels of a colour buffer
   kDetileColour,  // linear to tiled, colour
   kDepthPass,     // the depth/stencil pack pass and its glReadPixels
@@ -34,6 +36,8 @@ uint64_t now_ns();
 void reset();
 // With `finish`: glFinish(), its time in kGpuWait.
 void gpu_wait();
+// With `finish`: glFinish(), its time in the stage that runs.
+void gpu_done();
 
 class Scope {
  public:
