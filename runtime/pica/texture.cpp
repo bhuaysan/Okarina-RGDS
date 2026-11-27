@@ -77,7 +77,7 @@ size_t texture_bytes(uint32_t format, uint32_t w, uint32_t h) {
     case kTexRGBA8: return px * 4;
     case kTexRGB8: return px * 3;
     case kTexRGBA4: case kTexRGB565: case kTexIA8: return px * 2;
-    case kTexI8: case kTexA8: case kTexETC1A4: return px;
+    case kTexI8: case kTexA8: case kTexIA4: case kTexETC1A4: return px;
     case kTexETC1: case kTexA4: return px / 2;
     default: return 0;
   }
@@ -85,8 +85,7 @@ size_t texture_bytes(uint32_t format, uint32_t w, uint32_t h) {
 
 TexResult texture_decode(uint32_t format, uint32_t w, uint32_t h, const uint8_t* src,
                          size_t src_len, uint8_t* dst) {
-  if (format > kTexETC1A4 || format == kTexRGBA5551 || format == kTexHILO8 || format == kTexIA4 ||
-      format == kTexI4)
+  if (format > kTexETC1A4 || format == kTexRGBA5551 || format == kTexHILO8 || format == kTexI4)
     return TexResult::kNotHandled;
   const size_t need = texture_bytes(format, w, h);
   if (need == 0 || src_len < need) return TexResult::kBadSize;
@@ -140,6 +139,9 @@ TexResult texture_decode(uint32_t format, uint32_t w, uint32_t h, const uint8_t*
           d[0] = d[1] = d[2] = src[2 * i + 1], d[3] = src[2 * i];
           break;
         case kTexI8: d[0] = d[1] = d[2] = src[i], d[3] = 255; break;
+        case kTexIA4:  // one pixel to a byte: intensity in bits 4-7, alpha in bits 0-3 (gbatek)
+          d[0] = d[1] = d[2] = ext4(uint32_t(src[i] >> 4)), d[3] = ext4(uint32_t(src[i] & 15));
+          break;
         case kTexA4:  // two pixels to a byte, the even one in bits 0-3 (A187)
           d[0] = d[1] = d[2] = 0, d[3] = ext4(uint32_t(src[i / 2] >> (i & 1) * 4 & 15));
           break;
