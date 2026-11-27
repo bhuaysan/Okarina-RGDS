@@ -51,6 +51,8 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <condition_variable>
+#include <mutex>
 
 #include "../../runtime/shared/boundary.h"
 #include "audio.h"
@@ -77,9 +79,30 @@ struct Options {
   char fault[32];   // round 105: a start-up failure to force (run()), "" = none
 };
 
-ANativeWindow* g_window[2];
+ANativeWindow* g_window[2];  // under g_present_mu once the render thread runs
 Options g_opt;
 pthread_t g_thread;
+// Round 107: leaving the screen and coming back (Main.java: pause() when the activity is paused or
+// a surface is destroyed, resume() when it is resumed with both surfaces). The window surfaces are
+// made, used and destroyed only under g_present_mu: the render thread holds it while it presents
+// (and is current on them only then: between presents, and for the replay's own work, its context
+// is current without a surface, EGL_KHR_surfaceless_context), and pause() - on the UI thread,
+// before surfaceDestroyed returns - destroys them under it. That is the page's rule: "If you have
+// a rendering thread that directly accesses the surface, you must ensure that thread is no longer
+// touching the Surface before returning" (`docs/reference/SurfaceHolder.Callback - Android
+// Developers.txt`). While paused the render thread waits on g_resume_cv at the top of its frame
+// loop (play(), park()): it reads no frame, so the guest fills the frame queue and waits there by
+// itself (S11's back-pressure; its audio wait too, D24), and the sink is paused.
+std::mutex g_present_mu;
+std::condition_variable g_resume_cv;  // with g_present_mu: !g_paused, or g_quit
+bool g_paused = false;                // under g_present_mu
+uint32_t g_surfaces_made = 0;         // under g_present_mu: +1 each time the surfaces are made
+EGLConfig g_config = nullptr;         // the render thread's, before g_display is set
+// Round 107 (review 197 N4): the run that start() made last, by its number, and what ends a run
+// that still goes on (the END line's `ended:`). Main.java passes the number back to running(),
+// pause(), resume() and stop(), so an activity that a newer one has replaced acts on nothing.
+uint64_t g_run_id = 0, g_runs = 0;  // the UI thread's
+std::atomic<const char*> g_quit_why{"the activity ended"};
 // Round 105: one run per start(), and stop() (Main.java's onDestroy) ends it and releases what
 // it left: the render thread runs the run and ends with it (g_running false); the EGL surfaces
 // and the context stay with the last frame on both screens, and the boundary file stays mapped
@@ -154,20 +177,50 @@ GLuint compile(GLenum kind, const char* text) {
 }
 
 struct Screen {
-  EGLSurface surface = EGL_NO_SURFACE;
   EGLint width = 0, height = 0;
   int x = 0, y = 0, w = 0, h = 0;  // where the image goes
   bool placed = false;
+  uint32_t made = 0;  // the g_surfaces_made it was placed on (a new surface is placed again)
 };
 
+// Under g_present_mu: makes the window surfaces that are missing from the windows there are
+// (the render thread at its start, resume()). False, logged, when one cannot be made.
+bool make_surfaces() {
+  bool ok = true;
+  for (int i = 0; i < 2; ++i) {
+    if (g_surface[i] != EGL_NO_SURFACE || g_window[i] == nullptr) continue;
+    g_surface[i] = eglCreateWindowSurface(g_display, g_config, g_window[i], nullptr);
+    if (g_surface[i] == EGL_NO_SURFACE) {
+      LOG("FAIL EGL: no window surface for the %s screen: error 0x%x", i == 0 ? "top" : "bottom",
+          eglGetError());
+      ok = false;
+    }
+  }
+  ++g_surfaces_made;
+  return ok && g_surface[0] != EGL_NO_SURFACE && g_surface[1] != EGL_NO_SURFACE;
+}
+
+// Under g_present_mu, on the UI thread: destroys the window surfaces (current on no thread: the
+// render thread is current on them only while it holds the lock) and releases the windows.
+void drop_surfaces() {
+  for (int i = 0; i < 2; ++i) {
+    if (g_surface[i] != EGL_NO_SURFACE) eglDestroySurface(g_display, g_surface[i]);
+    g_surface[i] = EGL_NO_SURFACE;
+    if (g_window[i] != nullptr) ANativeWindow_release(g_window[i]);
+    g_window[i] = nullptr;
+  }
+}
+
 // Shows screen i (its framebuffer's `width` rows as the GL texture `image`, 240 x width) turned
-// as an image of width x 240 pixels on its surface, and swaps.
+// as an image of width x 240 pixels on its surface, and swaps. Under g_present_mu.
 bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, uint32_t width,
              GLuint program, GLuint vao, int index, uint64_t* swap_ns) {
-  if (!eglMakeCurrent(display, s.surface, s.surface, context)) return false;
+  const EGLSurface surface = g_surface[index];
+  if (!eglMakeCurrent(display, surface, surface, context)) return false;
+  if (s.made != g_surfaces_made) s.placed = false, s.made = g_surfaces_made;
   if (!s.placed) {
-    eglQuerySurface(display, s.surface, EGL_WIDTH, &s.width);
-    eglQuerySurface(display, s.surface, EGL_HEIGHT, &s.height);
+    eglQuerySurface(display, surface, EGL_WIDTH, &s.width);
+    eglQuerySurface(display, surface, EGL_HEIGHT, &s.height);
     // Its own size when it fits, else scaled down keeping its shape.
     float scale = 1.0f;
     if (int(width) > s.width || 240 > s.height)
@@ -202,7 +255,7 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   if (g_opt.profile == 2) glFinish();
   const uint64_t t = now_ns();
-  const bool ok = eglSwapBuffers(display, s.surface) == EGL_TRUE;
+  const bool ok = eglSwapBuffers(display, surface) == EGL_TRUE;
   *swap_ns += now_ns() - t;
   return ok;
 }
@@ -316,12 +369,46 @@ struct Run {
   // Round 105: the app's waits for a frame (from the moment it asks for the next frame until it
   // has it; its own work on a frame does not count), the first one and the longest after it.
   uint64_t first_wait_ns = 0, longest_wait_ns = 0;
+  // Round 107: the pauses (park()), their time, and the guest's waits that timed out in them
+  // (it waits on the full frame queue then, which the run's timeouts count too).
+  uint32_t pauses = 0, pause_guest_timeouts = 0, pause_audio_timeouts = 0;
+  uint64_t paused_ns = 0;
   char ended[160] = "";  // why the run ended, for the END line
 };
 
 void end(Run& r, const char* why) {
   r.ok = false;
   snprintf(r.ended, sizeof r.ended, "%s", why);
+}
+
+// Round 107: at the top of the frame loop, while pause() has left the screen: the sink is paused
+// and the thread waits until resume() or the run's end (g_quit). True when it waited.
+bool park(Run& r, bool sound, const boundary::Control& c) {
+  std::unique_lock<std::mutex> l(g_present_mu);
+  if (!g_paused || g_quit) return false;
+  const uint64_t t0 = now_ns();
+  const uint32_t gt = boundary::load(c.guest_timeouts), at = boundary::load(c.audio_timeouts);
+  LOG("PAUSE after frame %u: no frame is read or shown until the app is back; the guest waits on "
+      "the full frame queue", r.k);
+  l.unlock();
+  if (sound) audio::pause();
+  l.lock();
+  g_resume_cv.wait(l, [] { return !g_paused || g_quit.load(); });
+  l.unlock();
+  const uint64_t ns = now_ns() - t0;
+  ++r.pauses;
+  r.paused_ns += ns;
+  r.pause_guest_timeouts += boundary::load(c.guest_timeouts) - gt;
+  r.pause_audio_timeouts += boundary::load(c.audio_timeouts) - at;
+  if (g_quit) {
+    LOG("PAUSE ended by the run's end after %llu ms", (unsigned long long)(ns / 1000000ull));
+    return true;  // finish() stops the sink
+  }
+  if (sound) audio::resume();
+  LOG("RESUME after %llu ms paused, at frame %u; the guest's waits that timed out in the pause: "
+      "frame queue %u, audio %u", (unsigned long long)(ns / 1000000ull), r.k,
+      boundary::load(c.guest_timeouts) - gt, boundary::load(c.audio_timeouts) - at);
+  return true;
 }
 
 void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint program,
@@ -436,6 +523,11 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   uint64_t audio_next = audio_from + 10000000000ull;
   uint32_t audio_read_before = 0;
   while (!g_quit) {
+    // Round 107: paused (the app has left the screen) the thread waits here; review 197 N6: the
+    // quiet time is CLOCK_MONOTONIC, which also runs while the app is paused or frozen, so a wait
+    // for a frame that began before the pause starts again after it.
+    if (park(r, sound, c)) waiting_since = 0;
+    if (g_quit) break;
     if (sound && now_ns() >= audio_next) {
       const audio::Counts a = audio::counts();
       LOG("AUDIO at %llu s: read %u (%.2f a second over the last 10 s), underruns %u (%llu frames "
@@ -513,20 +605,26 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     if (!session_screen_loaded(session, 0) || !session_screen_loaded(session, 1)) continue;
     uint64_t swap = 0;
     bool shown = true;
-    for (int i = 0; i < 2 && shown; ++i) {
-      const uint64_t p0 = now_ns();
-      const GLuint image = session_screen_texture(session, i, &rows[i]);
-      const uint64_t p1 = now_ns();
-      if (image == 0) {
-        LOG("FAIL %s", session_line(session));
-        shown = false;
-        continue;
+    {
+      // Round 107: the surfaces only under the lock, and current only inside it; paused (a
+      // pause() between the loop's top and here), the frame is replayed but not shown.
+      std::lock_guard<std::mutex> l(g_present_mu);
+      for (int i = 0; i < 2 && shown && !g_paused; ++i) {
+        const uint64_t p0 = now_ns();
+        const GLuint image = session_screen_texture(session, i, &rows[i]);
+        const uint64_t p1 = now_ns();
+        if (image == 0) {
+          LOG("FAIL %s", session_line(session));
+          shown = false;
+          continue;
+        }
+        if (!present(display, context, screen[i], image, rows[i], program, vao, i, &swap)) {
+          LOG("FAIL present display %d: EGL error 0x%x", g_opt.display[i], eglGetError());
+          ok = false;
+        }
+        if (counted) app_shown += p1 - p0, app_present += now_ns() - p1;
       }
-      if (!present(display, context, screen[i], image, rows[i], program, vao, i, &swap)) {
-        LOG("FAIL present display %d: EGL error 0x%x", g_opt.display[i], eglGetError());
-        ok = false;
-      }
-      if (counted) app_shown += p1 - p0, app_present += now_ns() - p1;
+      eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context);
     }
     if (counted) app_present -= swap, app_swap += swap;
     if (!shown) {
@@ -591,7 +689,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       boundary::request_stop(m);  // the frames already in the ring are still read
     }
   }
-  if (g_quit) end(r, "the activity ended");
+  if (g_quit) end(r, g_quit_why.load());
   free(times);
   free(work);
 }
@@ -657,13 +755,16 @@ void finish(Run& r) {
       "exit_code %d, guest exit %d; audio %s: frames read %u of %u written (%.2f a second), "
       "underruns %u (%llu frames of silence), xruns %d, guest audio timeouts %u dropped %u, "
       "callbacks %u of %d-%d frames, reopened %u; waits for a frame: the first %llu ms, the "
-      "longest after it %llu ms; ended: %s",
+      "longest after it %llu ms; paused %u times for %llu ms (guest timeouts in them: frame queue "
+      "%u, audio %u); ended: %s",
       ok ? "ok" : "FAIL", k, c.frame_seq, c.frame_done, c.guest_timeouts, c.app_timeouts,
       c.run_state, c.exit_code, code, sound ? "on" : "off", a.read, c.audio_written, audio_rate,
       a.underruns, (unsigned long long)a.silent, a.xruns, c.audio_timeouts, c.audio_dropped,
       a.callbacks, a.min_frames, a.max_frames, a.reopened,
       (unsigned long long)(r.first_wait_ns / 1000000ull),
-      (unsigned long long)(r.longest_wait_ns / 1000000ull), r.ended[0] ? r.ended : "?");
+      (unsigned long long)(r.longest_wait_ns / 1000000ull), r.pauses,
+      (unsigned long long)(r.paused_ns / 1000000ull), r.pause_guest_timeouts,
+      r.pause_audio_timeouts, r.ended[0] ? r.ended : "?");
 }
 
 void* run(void*) {
@@ -682,14 +783,22 @@ void* run(void*) {
                                     EGL_NONE};
   EGLContext context = eglCreateContext(display, config, EGL_NO_CONTEXT, context_attribs);
   Screen screen[2];
-  for (int i = 0; i < 2; ++i)
-    screen[i].surface = eglCreateWindowSurface(display, config, g_window[i], nullptr);
-  g_display = display, g_context = context;  // stop() destroys them
-  for (int i = 0; i < 2; ++i) g_surface[i] = screen[i].surface;
-  if (count != 1 || context == EGL_NO_CONTEXT || screen[0].surface == EGL_NO_SURFACE ||
-      screen[1].surface == EGL_NO_SURFACE ||
-      !eglMakeCurrent(display, screen[0].surface, screen[0].surface, context)) {
-    LOG("FAIL EGL: configs %d, error 0x%x", count, eglGetError());
+  // Round 107: the context is current without a surface except while presenting (the globals'
+  // comment): EGL_KHR_surfaceless_context, "eglMakeCurrent ... with EGL_NO_SURFACE" for draw and
+  // read (`docs/reference/EGL_KHR_surfaceless_context - Khronos.txt`); without it the run ends.
+  const char* egl_ext = eglQueryString(display, EGL_EXTENSIONS);
+  const bool surfaceless =
+      egl_ext != nullptr && strstr(egl_ext, "EGL_KHR_surfaceless_context") != nullptr;
+  bool made = false;
+  {
+    std::lock_guard<std::mutex> l(g_present_mu);
+    g_display = display, g_context = context, g_config = config;  // stop() destroys them
+    made = count == 1 && context != EGL_NO_CONTEXT && (g_paused || make_surfaces());
+  }
+  if (!made || !surfaceless ||
+      !eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context)) {
+    LOG("FAIL EGL: configs %d, EGL_KHR_surfaceless_context %s, error 0x%x", count,
+        surfaceless ? "yes" : "no", eglGetError());
     LOG("END FAIL: start-up: no EGL context or surface");
     return nullptr;
   }
@@ -765,9 +874,40 @@ void* run_thread(void*) {
   return nullptr;
 }
 
+// Ends the run start() made last, if its thread still lives (`why` is its END line's `ended:`),
+// joins the thread, and releases what the run left: the boundary file (input first stops writing
+// to it: input.cpp writes on this same thread), the EGL surfaces and the context, the windows. On
+// the UI thread.
+void release_run(const char* why) {
+  if (g_thread_live) {
+    {
+      std::lock_guard<std::mutex> l(g_present_mu);
+      g_quit_why.store(why);
+      g_quit.store(true);
+    }
+    g_resume_cv.notify_all();  // a paused run wakes and ends
+    pthread_join(g_thread, nullptr);
+    g_thread_live = false;
+  }
+  input_attach(nullptr);
+  if (g_boundary.base != nullptr) munmap(g_boundary.base, boundary::kFileBytes);
+  if (g_boundary.fd >= 0) close(g_boundary.fd);
+  g_boundary = boundary::Map();
+  std::lock_guard<std::mutex> l(g_present_mu);
+  drop_surfaces();
+  if (g_context != EGL_NO_CONTEXT) eglDestroyContext(g_display, g_context);
+  g_context = EGL_NO_CONTEXT;
+  g_paused = false;
+}
+
 }  // namespace
 
-extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_start(
+// Starts a run on the two surfaces and returns its number (0: none started). Round 107 (review
+// 197 N4): a new activity can be made before the last one's onDestroy (BACK during a run and an
+// immediate am start; am start --activity-clear-task) - the last one is then on its way out, so
+// its run is ended here ("ended: a newer activity started a run") and released, and the new run
+// starts; that activity's own stop() later finds its number out of date and does nothing.
+extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
     JNIEnv* env, jclass, jobject top, jobject bottom, jint top_display, jint bottom_display,
     jstring files, jstring libs, jint frames,
     jint interval, jint warmup_s, jint measure_s, jint wait_ms, jint depthcheck, jint profile,
@@ -778,9 +918,13 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_start(
     jstring input,
     jstring fault,
     jint quiet_ms) {
-  if (g_thread_live) {
-    LOG("FAIL start: the last run's thread has not been stopped");
-    return;
+  if (g_run_id != 0) {
+    LOG("start: run %llu is still held by an activity that has not ended: it is ended first",
+        (unsigned long long)g_run_id);
+    release_run("a newer activity started a run");
+    LOG("stopped: run %llu, its guest, its sink, the boundary file, EGL and the windows are "
+        "released", (unsigned long long)g_run_id);
+    g_run_id = 0;
   }
   g_window[0] = ANativeWindow_fromSurface(env, top);
   g_window[1] = ANativeWindow_fromSurface(env, bottom);
@@ -796,7 +940,8 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_start(
     if (size_t(snprintf(to[i], size[i], "%s", s)) >= size[i]) {
       LOG("FAIL an extra or a directory name is longer than %zu bytes: %s", size[i] - 1, s);
       env->ReleaseStringUTFChars(from[i], s);
-      return;
+      for (ANativeWindow*& w : g_window) ANativeWindow_release(w), w = nullptr;
+      return 0;
     }
     env->ReleaseStringUTFChars(from[i], s);
   }
@@ -807,42 +952,71 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_start(
   g_opt.quiet_ms = quiet_ms;
   g_opt.display[0] = top_display, g_opt.display[1] = bottom_display;
   g_quit.store(false);
+  g_quit_why.store("the activity ended");
   g_running.store(true);
   g_thread_live = pthread_create(&g_thread, nullptr, run_thread, nullptr) == 0;
   if (!g_thread_live) {
     g_running.store(false);
     LOG("FAIL start: no render thread");
   }
+  g_run_id = ++g_runs;  // released by its stop() even without a thread (the windows)
+  LOG("run %llu started", (unsigned long long)g_run_id);
+  return jlong(g_run_id);
 }
 
-// Whether a run is going on (Main.java: a new intent while it is is ignored).
-extern "C" JNIEXPORT jboolean JNICALL Java_dev_oot3dnative_app_Main_running(JNIEnv*, jclass) {
-  return g_running.load() ? 1 : 0;
+// Whether run `id` is going on (Main.java: a new intent while it is is ignored).
+extern "C" JNIEXPORT jboolean JNICALL Java_dev_oot3dnative_app_Main_running(JNIEnv*, jclass,
+                                                                          jlong id) {
+  return uint64_t(id) == g_run_id && g_running.load() ? 1 : 0;
 }
 
-// The activity ends (round 105, Main.java's onDestroy, on the UI thread): a run that still goes
-// on ends ("ended: the activity ended"; finish() ends the guest and the sink), its thread is
-// joined, and what the run left is released: the boundary file (input first stops writing to
-// it: input.cpp writes on this same thread), the EGL surfaces and the context, the windows.
-extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass) {
-  if (g_thread_live) {
-    g_quit.store(true);
-    pthread_join(g_thread, nullptr);
-    g_thread_live = false;
+// Round 107: the activity has left the screen (paused, or a surface destroyed: Main.java, on the
+// UI thread, before surfaceDestroyed returns). The window surfaces are destroyed and the windows
+// released under g_present_mu - the render thread presents only while it holds it, and is current
+// on them only then - and the run pauses at the top of its frame loop (park()). Returns once no
+// thread touches either surface: at most the length of one present (two swaps).
+extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_pause(JNIEnv*, jclass, jlong id) {
+  if (uint64_t(id) != g_run_id) return;
+  std::lock_guard<std::mutex> l(g_present_mu);
+  if (g_paused) return;
+  g_paused = true;
+  drop_surfaces();
+  LOG("pause: run %llu, the surfaces are released", (unsigned long long)g_run_id);
+}
+
+// Round 107: the activity is back with both surfaces: new windows and window surfaces for them,
+// and the run goes on (park()). Surfaces that cannot be made are logged; the run then fails its
+// presents by name.
+extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_resume(JNIEnv* env, jclass,
+                                                                      jlong id, jobject top,
+                                                                      jobject bottom) {
+  if (uint64_t(id) != g_run_id) return;
+  {
+    std::lock_guard<std::mutex> l(g_present_mu);
+    if (!g_paused) return;
+    g_window[0] = ANativeWindow_fromSurface(env, top);
+    g_window[1] = ANativeWindow_fromSurface(env, bottom);
+    // Before the render thread has its EGL display it makes the surfaces itself (run()).
+    const bool egl = g_display != EGL_NO_DISPLAY && g_context != EGL_NO_CONTEXT;
+    const bool made = egl && make_surfaces();
+    g_paused = false;
+    LOG("resume: run %llu, surfaces %s", (unsigned long long)g_run_id,
+        !egl ? "left to the render thread" : made ? "made" : "FAIL not made");
   }
-  input_attach(nullptr);
-  if (g_boundary.base != nullptr) munmap(g_boundary.base, boundary::kFileBytes);
-  if (g_boundary.fd >= 0) close(g_boundary.fd);
-  g_boundary = boundary::Map();
-  for (int i = 0; i < 2; ++i) {
-    if (g_surface[i] != EGL_NO_SURFACE) eglDestroySurface(g_display, g_surface[i]);
-    g_surface[i] = EGL_NO_SURFACE;
+  g_resume_cv.notify_all();
+}
+
+// The activity ends (round 105, Main.java's onDestroy, on the UI thread): run `id`, if it is still
+// the current one, ends ("ended: the activity ended"; finish() ends the guest and the sink) and
+// what it left is released (release_run()). Round 107: an older run's number does nothing - a
+// newer activity's start() has already ended and released it.
+extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass, jlong id) {
+  if (uint64_t(id) != g_run_id) {
+    LOG("stop: run %llu was already ended and released (the current run is %llu)",
+        (unsigned long long)id, (unsigned long long)g_run_id);
+    return;
   }
-  if (g_context != EGL_NO_CONTEXT) eglDestroyContext(g_display, g_context);
-  g_context = EGL_NO_CONTEXT;
-  for (int i = 0; i < 2; ++i) {
-    if (g_window[i] != nullptr) ANativeWindow_release(g_window[i]);
-    g_window[i] = nullptr;
-  }
+  release_run("the activity ended");
+  g_run_id = 0;
   LOG("stopped: the run, its guest, its sink, the boundary file, EGL and the windows are released");
 }

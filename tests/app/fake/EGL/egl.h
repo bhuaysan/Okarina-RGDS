@@ -36,6 +36,7 @@ typedef void (*__eglMustCastToProperFunctionPointerType)(void);
 #define EGL_WINDOW_BIT 0x0004
 #define EGL_CONTEXT_MAJOR_VERSION 0x3098
 #define EGL_CONTEXT_MINOR_VERSION 0x30FB
+#define EGL_EXTENSIONS 0x3055
 
 EGLDisplay eglGetDisplay(EGLNativeDisplayType display_id);
 EGLBoolean eglInitialize(EGLDisplay dpy, EGLint* major, EGLint* minor);
@@ -54,3 +55,4 @@ __eglMustCastToProperFunctionPointerType eglGetProcAddress(const char* procname)
 EGLBoolean eglDestroySurface(EGLDisplay dpy, EGLSurface surface);
 EGLBoolean eglDestroyContext(EGLDisplay dpy, EGLContext ctx);
 EGLBoolean eglReleaseThread(void);
+const char* eglQueryString(EGLDisplay dpy, EGLint name);
