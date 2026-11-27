@@ -25,6 +25,7 @@ final class Input {
 
     static native void pad(int bits);
     static native void touch(boolean down, float x, float y);
+    static native void stick(float x, float y);
 
     // The RG DS's controller ("retrogame_joypad") through its key layout
     // (/system/usr/keylayout/Vendor_484b_Product_1101.kl on the device: 304 BUTTON_A, 305
@@ -33,8 +34,10 @@ final class Input {
     // the 3DS button of the same name - KEYCODE_BUTTON_A is 3DS A, B is B, X is X, Y is Y - which
     // is right if the buttons labelled A/B/X/Y on the RG DS send those codes, as their names say.
     // If the owner finds A and B (or X and Y) swapped, swap them here. L2/R2, the stick clicks, C,
-    // Z and MODE have no button among the 3DS's twelve and are left to Android; the two analog
-    // sticks are not mapped (the circle pad is not part of this round).
+    // Z and MODE have no button among the 3DS's twelve and are left to Android. Round 096: the
+    // left analog stick (AXIS_X/AXIS_Y) is the circle pad (app/jni/input.h, stick_cpad); the
+    // right stick is not mapped (the old 3DS has no second stick; no saved page says the game
+    // reads one).
     static int bit(int keyCode) {
         switch (keyCode) {
             case KeyEvent.KEYCODE_BUTTON_A: return A;
@@ -63,7 +66,8 @@ final class Input {
         return true;
     }
 
-    // A joystick motion event: its hat axes are the d-pad (-1 left/up, +1 right/down).
+    // A joystick motion event: its hat axes are the d-pad (-1 left/up, +1 right/down), its X and
+    // Y axes the left stick, the circle pad (round 096).
     static boolean motion(MotionEvent e) {
         if ((e.getSource() & InputDevice.SOURCE_JOYSTICK) != InputDevice.SOURCE_JOYSTICK
                 || e.getAction() != MotionEvent.ACTION_MOVE) return false;
@@ -72,6 +76,7 @@ final class Input {
         hat = (hx < -0.5f ? LEFT : 0) | (hx > 0.5f ? RIGHT : 0) | (hy < -0.5f ? UP : 0)
                 | (hy > 0.5f ? DOWN : 0);
         pad(keys | hat);
+        stick(e.getAxisValue(MotionEvent.AXIS_X), e.getAxisValue(MotionEvent.AXIS_Y));
         return true;
     }
 

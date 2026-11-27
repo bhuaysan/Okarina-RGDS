@@ -33,6 +33,11 @@
 // version 2): the app's latest buttons and touch, one sample of three words at 0x100 of the
 // control page, on cache lines of its own. One writer (the app's UI thread), one reader (the
 // guest, once per frame); the file size and the frame slots do not move. See "Input" below.
+// Round 096 (ROADMAP item 76, D21: the integrator's approval; layout version 3) adds two words
+// to the sample, the circle pad (0x110) and the buttons pressed since the guest's last read
+// (0x114), and one word the guest writes, the sequence number of the sample it read last
+// (0x140, a cache line of its own): a press and release between two guest frames is then still
+// seen for one frame ("The latch" below).
 #ifndef RUNTIME_SHARED_BOUNDARY_H
 #define RUNTIME_SHARED_BOUNDARY_H
 
@@ -59,7 +64,7 @@
 namespace boundary {
 
 constexpr uint32_t kMagic = 0x4233544Fu;  // the bytes "OT3B" in file order (review 117's nit)
-constexpr uint32_t kLayoutVersion = 2;  // 2: the input block (round 082)
+constexpr uint32_t kLayoutVersion = 3;  // 2: the input block (round 082); 3: stick, latch (096)
 constexpr uint32_t kPage = 0x1000;
 // The ring: one slot the guest writes, one the app renders, one ready (S11).
 constexpr uint32_t kFrameSlots = 3;
@@ -109,7 +114,14 @@ struct Control {              // offset 0, one page
   uint32_t input_touch_xy;    // 0x108 bottom-screen pixel: x (0-319) in bits 0-15, y (0-239) in
                               //       bits 16-31; 0 while not touched
   uint32_t input_touch_down;  // 0x10c 1 while the bottom screen is touched, else 0
-  uint8_t pad3[0x1000 - 0x110];
+  uint32_t input_cpad;        // 0x110 the circle pad: X (s16) in bits 0-15, Y (s16) in bits
+                              //       16-31, each from -kCpadMax to kCpadMax, Y positive up
+                              //       (round 096)
+  uint32_t input_pressed;     // 0x114 PAD bits 0-11 held in any sample the app wrote since the
+                              //       sample the guest acknowledged last (the latch, round 096)
+  uint8_t pad3[0x140 - 0x118];
+  uint32_t input_ack;         // 0x140 guest: the input_seq of the last sample it read (round 096)
+  uint8_t pad4[0x1000 - 0x144];
 };
 
 struct SlotHeader {           // at the start of each slot
@@ -129,6 +141,8 @@ static_assert(offsetof(Control, guest_signal) == 0x040 && offsetof(Control, app_
 static_assert(offsetof(Control, input_seq) == 0x100 && offsetof(Control, input_pad) == 0x104);
 static_assert(offsetof(Control, input_touch_xy) == 0x108 &&
               offsetof(Control, input_touch_down) == 0x10c);
+static_assert(offsetof(Control, input_cpad) == 0x110 && offsetof(Control, input_pressed) == 0x114);
+static_assert(offsetof(Control, input_ack) == 0x140);
 static_assert(sizeof(Control) == kPage);
 static_assert(offsetof(SlotHeader, seq) == 0 && offsetof(SlotHeader, bytes_used) == 4);
 static_assert(sizeof(SlotHeader) == kSlotHeaderBytes);
@@ -178,9 +192,15 @@ struct Input {
   uint32_t pad = 0;         // PAD bits 0-11
   uint32_t touch_xy = 0;    // x | y << 16, 0 while not touched
   uint32_t touch_down = 0;  // 1 while touched
+  uint32_t cpad = 0;        // the circle pad: X (s16) | Y (s16) << 16, 0 centred (round 096)
+  uint32_t pressed = 0;     // the latch (round 096): set by write_sample(), not by its caller
 };
 constexpr uint32_t kPadMask = 0xFFFu;  // the twelve buttons of "PAD State", bits 0-11
 constexpr uint32_t kTouchWidth = 320, kTouchHeight = 240;  // the 3DS bottom screen
+// The circle pad's range: docs/reference/HID Shared Memory - 3dbrew.html, PAD entry +0xC, "The
+// range for these fields is approximately: -0x9C (bottom/left) - 0x9C(top/right)" (ledger A200).
+constexpr int32_t kCpadMax = 0x9C;
+inline uint32_t cpad_word(int32_t x, int32_t y) { return (uint32_t(x) & 0xFFFFu) | uint32_t(y) << 16; }
 
 // A sequence lock, so that a read never mixes two samples and the guest never waits for the app
 // (a design decision of round 082). Its correctness rests on the fence rules of the C++ memory
@@ -200,26 +220,86 @@ inline void write_input(Control& c, const Input& in) {
   __atomic_store_n(&c.input_pad, in.pad, __ATOMIC_RELAXED);
   __atomic_store_n(&c.input_touch_xy, in.touch_xy, __ATOMIC_RELAXED);
   __atomic_store_n(&c.input_touch_down, in.touch_down, __ATOMIC_RELAXED);
+  __atomic_store_n(&c.input_cpad, in.cpad, __ATOMIC_RELAXED);
+  __atomic_store_n(&c.input_pressed, in.pressed, __ATOMIC_RELAXED);
   __atomic_store_n(&c.input_seq, s + 2, __ATOMIC_RELEASE);
 }
 
-// Reads one whole sample into *out. It tries `tries` times and never waits: false when every try
-// met the writer in the middle of a write (the caller then keeps the sample it had).
-inline bool read_input(const Control& c, Input* out, uint32_t tries = 64) {
+// Reads one whole sample into *out (and its input_seq into *seq when given). It tries `tries`
+// times and never waits: false when every try met the writer in the middle of a write (the
+// caller then keeps the sample it had).
+inline bool read_input(const Control& c, Input* out, uint32_t tries = 64, uint32_t* seq = nullptr) {
   for (uint32_t i = 0; i < tries; ++i) {
     const uint32_t s0 = __atomic_load_n(&c.input_seq, __ATOMIC_ACQUIRE);
     Input in;
     in.pad = __atomic_load_n(&c.input_pad, __ATOMIC_RELAXED);
     in.touch_xy = __atomic_load_n(&c.input_touch_xy, __ATOMIC_RELAXED);
     in.touch_down = __atomic_load_n(&c.input_touch_down, __ATOMIC_RELAXED);
+    in.cpad = __atomic_load_n(&c.input_cpad, __ATOMIC_RELAXED);
+    in.pressed = __atomic_load_n(&c.input_pressed, __ATOMIC_RELAXED);
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
     const uint32_t s1 = __atomic_load_n(&c.input_seq, __ATOMIC_RELAXED);
     if (s0 == s1 && (s0 & 1) == 0) {
       *out = in;
+      if (seq != nullptr) *seq = s0;
       return true;
     }
   }
   return false;
+}
+
+// --- the latch (round 096, ROADMAP item 76) ---------------------------------------------------
+// The guest reads the block once per frame and the app writes it at every event, so a press and
+// release between two reads left no trace (review 181: three 3-7 ms presses lost). Now each
+// sample also carries `pressed`, the OR of the buttons of every sample the app wrote since the
+// one the guest acknowledged last, and the guest takes `pad | pressed` for a sample it has not
+// taken before and `pad` alone for one it has (take_input): a press shorter than a frame is held
+// for exactly the next frame the guest reads, and a held button is unchanged. A design decision
+// of round 096; the alternative of holding a release back in the app needs a timer and a second
+// writer.
+//
+// Each word still has one writer: the sample's words the app (write_sample, its UI thread), the
+// acknowledgement input_ack the guest (take_input, release store after its read). The app loads
+// input_ack (acquire) before it writes a sample; equal to the input_seq of the app's own last
+// sample, the guest has read that sample, which held every latched button, so the latch starts
+// again from the new sample's buttons. A guest that reads the last sample just after the app
+// loaded input_ack (not yet equal) makes the app keep the latch one sample longer: the button is
+// then seen in one more frame, never in none. A failed read (every try met a write) takes and
+// acknowledges nothing.
+struct Latch {
+  uint32_t pressed = 0;  // the buttons latched since the guest's last acknowledged sample
+};
+
+// The app: writes `in` (its pressed field is ignored) with the latch.
+inline void write_sample(Control& c, Latch& l, Input in) {
+  const uint32_t mine = __atomic_load_n(&c.input_seq, __ATOMIC_RELAXED);  // the app's own word
+  if (__atomic_load_n(&c.input_ack, __ATOMIC_ACQUIRE) == mine) l.pressed = 0;
+  l.pressed |= in.pad & kPadMask;
+  in.pressed = l.pressed;
+  write_input(c, in);
+}
+
+struct Reader {
+  Input last;         // the last sample read (kept when a read fails)
+  uint32_t seq = 1;   // its input_seq; odd: no sample taken yet (input_seq is even after a write)
+  bool taken = false; // whether `last` has already given its latched buttons to a frame
+};
+
+// The guest, once per frame: reads the latest sample into r.last (the old one is kept when every
+// try met a write) and returns the buttons of this frame: pad | pressed for a sample not taken
+// before, pad for one already taken. Acknowledges the sample it read.
+inline uint32_t take_input(Control& c, Reader& r) {
+  uint32_t seq = 0;
+  Input in;
+  if (read_input(c, &in, 64, &seq)) {
+    if (seq != r.seq) r.taken = false;
+    r.last = in;
+    r.seq = seq;
+    __atomic_store_n(&c.input_ack, seq, __ATOMIC_RELEASE);
+  }
+  const uint32_t buttons = r.taken ? r.last.pad : r.last.pad | r.last.pressed;
+  r.taken = true;
+  return buttons;
 }
 
 // --- the app ----------------------------------------------------------------------------------

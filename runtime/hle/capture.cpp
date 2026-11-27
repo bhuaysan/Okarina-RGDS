@@ -449,12 +449,16 @@ bool capture_boundary_set(const char* path, const char** why) {
 
 void capture_exit_code(int code) { g_exit_code = code; }
 
-// --boundary's input block (round 082): the app's latest sample, read without waiting.
-bool capture_boundary_input(uint32_t* pad, uint32_t* touch_xy, uint32_t* touch_down) {
+// --boundary's input block (round 082): the app's latest sample, read without waiting; the
+// latch (round 096) applied by boundary::take_input, which also acknowledges the sample.
+bool capture_boundary_input(uint32_t* pad, uint32_t* latched, uint32_t* touch_xy,
+                            uint32_t* touch_down, uint32_t* cpad) {
   if (g_boundary.control == nullptr) return false;
-  static boundary::Input last;   // kept when every try met the app in a write (read_input)
-  boundary::read_input(*g_boundary.control, &last);
-  *pad = last.pad, *touch_xy = last.touch_xy, *touch_down = last.touch_down;
+  static boundary::Reader reader;   // its sample is kept when every try met the app in a write
+  *pad = boundary::take_input(*g_boundary.control, reader);
+  const boundary::Input& last = reader.last;
+  *latched = last.pressed, *touch_xy = last.touch_xy, *touch_down = last.touch_down;
+  *cpad = last.cpad;
   return true;
 }
 

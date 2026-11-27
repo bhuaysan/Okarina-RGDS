@@ -94,8 +94,12 @@ bool capture_measure_set(const char* text, const char** why);
 void capture_exit_code(int code);
 // --boundary (round 082): the input sample the app wrote last into the boundary's input block
 // (runtime/shared/boundary.h, "Input"), read without waiting for the app; false, and nothing
-// set, without --boundary or once the run has ended there.
-bool capture_boundary_input(uint32_t* pad, uint32_t* touch_xy, uint32_t* touch_down);
+// set, without --boundary. *pad is this frame's buttons with the latch applied (round 096,
+// boundary::take_input: a button pressed and released since the last read is in it once),
+// *latched the sample's latch word as written (for the guest's check of the sample), *cpad the
+// circle pad (X s16 in bits 0-15, Y s16 in 16-31).
+bool capture_boundary_input(uint32_t* pad, uint32_t* latched, uint32_t* touch_xy,
+                            uint32_t* touch_down, uint32_t* cpad);
 // A GX command about to run: unless it is FlushCacheRegions, first the linear-heap bytes changed
 // since they were last recorded (ledger A111), then its 8 words.
 void capture_gx(const uint32_t* entry);
