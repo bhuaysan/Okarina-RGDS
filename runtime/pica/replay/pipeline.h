@@ -38,7 +38,8 @@ class Pipeline final : public pica::Renderer {
   bool invalidate(const pica::Gpu& gpu, uint32_t* stop) override {
     return targets_.invalidate(gpu, stop);
   }
-  // Everything above, and true when the draw was drawn. Else false with the register whose
+  // Everything above, and true when the draw was drawn, or when its alpha test is Never and
+  // pica::fragment_ops() passes (it changes no pixel: not drawn, no texture unit read). Else false with the register whose
   // memory is outside VRAM and FCRAM (INDEXBUFFER_CONFIG, ATTRIBBUFFERi_OFFSET), the one
   // Targets::bind or pica::vsh_config() names, the vertex shader's stop (vshader::Cache::get),
   // VSH_ATTRIBUTES_PERMUTATION_LOW (0x2BB) when the program reads an input register no attribute
