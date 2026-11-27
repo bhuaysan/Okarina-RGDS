@@ -162,7 +162,7 @@ linked at `0x60000000` so that nothing of ours sits below `0x40000000`.
 | `0x14000000`–`0x1C000000` | linear heap | HLE, not yet | **[reference]** Memory layout |
 | `0x1F000000`–`0x1F600000` | VRAM, read-only for the game, zero-filled; only GSP writes it (RequestDMA), ledger A76 | `ipc_gsp.cpp` (`gsp_vram_map`, from `hle_init()`) | **[reference]** Memory layout; read-only: the game's exheader |
 | `0x1FF80000` | configuration memory, one page, read-only | `loader.cpp`, zero-filled until `hle_init()` writes fields | **[reference]** Memory layout, Configuration Memory |
-| `0x1FF81000` | shared page, one page, read-only | `loader.cpp`, zero-filled for now | **[reference]** Memory layout |
+| `0x1FF81000` | shared page, one page, read-only | `loader.cpp`, zero-filled; `hle_init` writes DATETIME_0 (`+0x20`) | **[reference]** Memory layout |
 | `0x1FF82000` | thread-local blocks, 0x200 bytes per thread (eight per page), `kMaxThreads` (16) of them; the main thread has the first. In each block the service-request buffer is at `+0x80`, 0x100 bytes | `loader.cpp`, `kTlsArea` (two pages) | **[reference]** Memory layout, Thread Local Storage ("Number of threads * 0x1000 / 8") |
 | `0x60000000`– | the loader and its C library | the kernel | **[measured]** |
 
@@ -340,8 +340,9 @@ where it jumps to it.
   thread-local block each (card 071, ledger A139).
   At thread start the guest can see the entry address in the word at `stack_top - 4`, and
   `lr` points at loader code (`guest_return_trap`), not at guest code.
-- **Configuration memory and shared page** are mapped but zero. The game will read fields
-  from them; which ones is not known yet.
+- **Configuration memory and shared page** are mapped zero-filled; `hle_init` writes the
+  configuration page's APPMEMALLOC (`+0x40`) and the shared page's DATETIME_0 (`+0x20`, round
+  087, ledger A214/A215). The game reads other fields; which ones is not known yet.
 - **Preservation of `d0`–`d15` across a call is implemented but not proven by a test**: a
   build that skips the restore still passes, because no current handler disturbs those
   registers. The flags and the core registers are proven (a build that skips either fails).
