@@ -1,9 +1,10 @@
 #!/bin/sh
-# Host test of the app's extras checks (app/jni/app.cpp, round 092, ROADMAP item 73): the names the
-# intent gives (Main.java --es image / romfs / save) must be plain file names of the app's files
-# directory. The device runs this code only inside the app; here the very text of `plain_name` and
-# of the check in the app's run function is cut out of app.cpp (no copy to drift) and compiled for
-# the host, so a bad extra the app would accept fails this test.
+# Host test of the app's extras checks (app/jni/app.cpp, round 092, ROADMAP item 73; the input
+# script, round 094): the names the intent gives (Main.java --es image / romfs / save / input)
+# must be plain file names of the app's files directory. The device runs this code only inside
+# the app; here the very text of `plain_name` and of the check in the app's run function is cut
+# out of app.cpp (no copy to drift) and compiled for the host, so a bad extra the app would accept
+# fails this test.
 # Usage: sh tests/app/check-extras.sh <scratch dir>      Prints "EXTRAS CHECK: PASS <n> cases".
 set -eu
 cd "$(dirname "$0")/../.."
@@ -24,7 +25,7 @@ cat >"$OUT/extras.cpp" <<'CPP'
 #include <cstdio>
 #include <cstring>
 #define LOG(...) ((void)0)
-struct Options { char files[1024]; char image[256], romfs[256], save[256]; };
+struct Options { char files[1024]; char image[256], romfs[256], save[256], input[256]; };
 #include "plain_name.inc"
 // The cut check returns nullptr to refuse; any other pointer means accepted.
 static void* accepts(const Options& g_opt) {
@@ -32,7 +33,7 @@ static void* accepts(const Options& g_opt) {
   return const_cast<Options*>(&g_opt);
 }
 int main() {
-  struct C { const char *image, *romfs, *save; bool ok; };
+  struct C { const char *image, *romfs, *save; bool ok; const char* input = ""; };
   const C cases[] = {
       // accepted: the synthetic run, the device run, a fresh save name
       {"", "", "save", true},
@@ -49,6 +50,11 @@ int main() {
       // save: never empty, never a path
       {"", "", "", false}, {"", "", ".", false}, {"", "", "..", false}, {"", "", "a/b", false},
       {"", "", "/abs", false}, {"", "", "../up", false},
+      // input (round 094): optional; when given, a plain name like the others
+      {"", "", "save", true, "walk.input"}, {"code.elf", "oot3d.cci:1:2", "run-1", true, "a..b"},
+      {"", "", "save", false, "../walk.input"}, {"", "", "save", false, "/data/x"},
+      {"", "", "save", false, "sub/walk.input"}, {"", "", "save", false, "."},
+      {"", "", "save", false, ".."}, {"", "", "save", false, "walk.input/"},
   };
   int bad = 0, n = 0;
   for (const C& c : cases) {
@@ -57,10 +63,12 @@ int main() {
     snprintf(o.image, sizeof o.image, "%s", c.image);
     snprintf(o.romfs, sizeof o.romfs, "%s", c.romfs);
     snprintf(o.save, sizeof o.save, "%s", c.save);
+    snprintf(o.input, sizeof o.input, "%s", c.input);
     const bool got = accepts(o) != nullptr;
     ++n;
     if (got != c.ok) {
-      printf("FAIL image \"%s\" romfs \"%s\" save \"%s\": app %s, want %s\n", c.image, c.romfs, c.save,
+      printf("FAIL image \"%s\" romfs \"%s\" save \"%s\" input \"%s\": app %s, want %s\n", c.image, c.romfs,
+             c.save, c.input,
              got ? "accepts" : "refuses", c.ok ? "accept" : "refuse");
       ++bad;
     }
