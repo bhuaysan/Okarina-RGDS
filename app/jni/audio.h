@@ -28,7 +28,12 @@ struct Counts {
 bool open();
 // Starts the stream reading `m`'s ring; `m` must stay mapped until stop().
 bool start(boundary::Map* m);
-// Stops and closes the stream (no callback runs after it returns).
+// Round 107: pauses the stream (no callback reads the ring) and starts it again; a stream reopened
+// after an error while paused starts only on resume(). open() begins unpaused.
+void pause();
+void resume();
+// Stops and closes the stream; when it returns no reopen thread of this run is left, and none
+// that an error callback may still start acts on a stream (audio.cpp, reopen()).
 void stop();
 Counts counts();
 
