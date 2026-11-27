@@ -38,10 +38,18 @@ void fs_file_request(KObject* file, uint32_t* cmd);   // a file fs:USER opened; 
 // or nullptr if the game cannot be told (ledger A69). *pair is set true only when the VBlank
 // pair was queued; ipc_gsp.cpp.
 KObject* gsp_vblank(bool* pair);
+// True while GX completions wait to be queued by gsp_vblank (ledger A72); ipc_gsp.cpp.
+bool gsp_completions_pending();
+// True when gsp_vblank would queue something and return the event (it has no other effect);
+// ipc_gsp.cpp.
+bool gsp_idle_possible();
 // The event the DSP signals once per audio frame: the one the game registered for interrupt 2,
 // channel 2, once the start-up pipe write has started the DSP; nullptr before (ledger A78);
 // ipc_dsp.cpp.
 KObject* dsp_audio_frame();
+// True once the start-up pipe write has started the DSP: from then on the scheduler raises an
+// audio frame every 160/32728 s of the virtual clock (D23, ledger A299); ipc_dsp.cpp.
+bool dsp_started();
 // The guest's --audio-out argument: a WAV file (32728 Hz, stereo, s16) that receives every
 // audio frame the DSP's mixer makes (round 098). Called by main() before the game starts; false,
 // with *why the reason, if the file cannot be created. Without it nothing is written; the mixer

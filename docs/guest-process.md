@@ -75,8 +75,10 @@ sh tools/run-guest.sh build/import/code.elf 30 build/guest/guest \
 ```
 
 Since round 055 the game reaches its main loop and runs on without end (the audio frame and
-the VBlank are raised whenever no thread can run, `ROADMAP.md` D9). `--frames <n>` ends the run
-at the first idle after the `n`th VBlank pair with `guest: END after <n> frames` and exit 4;
+the VBlank are raised whenever no thread can run, `ROADMAP.md` D9; since round 101 the audio
+frame on its own grid of the virtual clock, 204.55 a second, D23). `--frames <n>` ends the run
+at the first idle after the `n`th VBlank pair that would queue GX completions or the next pair,
+with `dsp: <k> audio frames` and `guest: END after <n> frames` and exit 4;
 without it, only the runner's time limit ends the run (exit 137, no named line). **Every
 real-program command in a card or a doc passes `--frames`.** With `--frames 60` the run ends
 after about 9,400 lines (about 1 MB of log). `--input-script <file>` presses buttons at given
@@ -85,9 +87,9 @@ frames (section 11); without it no button is ever pressed and the game stays on 
 and `<dir>/index.bin` (`docs/pica-capture.md`); put it under `build/` (1000 frames are 130 MB).
 `--audio-out <file.wav>` (round 098) writes every audio frame the DSP's mixer makes as a WAV
 file, 32728 Hz, stereo, 16 bits (640 bytes per frame); it prints nothing and changes nothing
-else in the run. Until the audio frame runs on the virtual clock (spike S15 round B) there are
-60 audio frames per game second instead of 204.55, so a WAV of the real game holds 0.29 s of
-sound per second of play: do not judge the game's sound by it.
+else in the run. Since round 101 the audio frame runs on the virtual clock (D23): 204.55 audio
+frames per second of the clock. The clock passes VBlank boundaries while a thread sleeps without
+raising them (ledger A79, A303), so 60 frames from boot are 1.33 s of sound (272 audio frames), not 1 s.
 
 Output on 2026-11-25 (the first rounds) **[measured]**, identical on the host and on the device:
 
@@ -135,7 +137,8 @@ Tests and the overnight gate read these lines. Do not change their wording witho
 | `guest: FAIL input-script: …` | the `--input-script <file>` argument was refused: the file cannot be read or is 16384 bytes or more, a line is malformed, or no line is left (section 11); a second `--input-script` prints the usage line instead |
 | `guest: capture <dir>` | `--capture <dir>` was given: the recording is open, just before `enter`; the only line the option adds |
 | `guest: FAIL capture: …` | `--capture <dir>` was refused (an empty name, the directory cannot be made, the files cannot be created), or the recording could not be written (then the exit code is 2 whatever ended the run); a second `--capture` prints the usage line instead |
-| `guest: END after <n> frames` | `--frames <n>` was given and the game has run `n` frames: the first time no thread could run after the `n`th VBlank pair (ledger A78); the process exits. A `STOP` for that idle (A70) comes first |
+| `dsp: <k> audio frames` | `--frames <n>` was given: the line before `guest: END`, the audio frames raised in the run (round 101, ledger A301); 0 when no DSP was started |
+| `guest: END after <n> frames` | `--frames <n>` was given and the game has run `n` frames: the first time no thread could run after the `n`th VBlank pair at which GX completions or the next pair would be raised (the audio frames due before that are raised first; ledgers A78, A301); the process exits. A `STOP` for that idle (A70) comes first |
 | `guest: boundary <file>` | `--boundary <file>` was given (round 078): the boundary file the app made (`runtime/shared/boundary.h`, ROADMAP D17) is mapped and accepted, just before `enter`; each frame record (`docs/pica-capture.md`) is published into its frame queue, the guest waiting while the three slots are full |
 | `guest: MEASURE frames <a>-<b>, mean ms per frame: …` | `--measure <n>` was given (round 089) with `--capture` or `--boundary`: every `n` frames, the guest's wall time per frame split into the game (its code and every other service call), the heap compare, the copies into the frame record, the `capture.bin` writes, the wait for a free slot and the copy into it, with the GX commands, pages compared, write faults and record bytes per frame. The times differ run to run; without the option no such line is printed. `guest: FAIL measure: …` refuses a value that is not 1 to 100000 |
 | `guest: FAIL boundary: …` | `--boundary <file>` was refused: the file cannot be opened, is not the size this build expects, cannot be mapped, or its identity or sizes are not this build's; a second `--boundary` prints the usage line instead |
@@ -350,8 +353,10 @@ where it jumps to it.
   (`runtime/hle/threads.cpp`). Not modelled: a higher-priority thread woken from outside the
   game's own calls (risk R13). The wakes from outside are the VBlank and the audio frame:
   when no thread is ready and none sleeps, GSP queues interrupts 2 and 3 and signals the
-  game's relay event, and then the DSP's registered event is signalled (ledgers A69, A70,
-  A78); with nothing to wake, the run stops. At most `kMaxThreads` (16) threads, one
+  game's relay event (ledgers A69, A70); when no thread is ready and the DSP's next audio
+  frame is due before every other event (a sleeper's wake time, the next VBlank), the DSP runs
+  that frame and its registered event is signalled (round 101, D23, ledgers A299-A302); with
+  nothing to wake, the run stops. At most `kMaxThreads` (16) threads, one
   thread-local block each (card 071, ledger A139).
   At thread start the guest can see the entry address in the word at `stack_top - 4`, and
   `lr` points at loader code (`guest_return_trap`), not at guest code.
@@ -427,7 +432,7 @@ before the first line nothing is held. A press is therefore two lines, e.g. `100
 `106 none`. A malformed line, `CPAD` part included, is refused with the message about
 `"<frame> <buttons>"`.
 
-What the guest does with it: at the idle of every VBlank pair, after the audio frame, once the
+What the guest does with it: at the idle of every VBlank pair, after the relay event, once the
 game has mapped HID's shared memory, it writes one PAD entry as the saved page describes — the
 virtual clock's tick at `+0` (the previous one moved to `+8`), the entry index at `+0x10`
 (0, 1, …, 7, then 0 again), the held buttons at `+0x1C`, and the entry at `+0x28 + 0x10 ×

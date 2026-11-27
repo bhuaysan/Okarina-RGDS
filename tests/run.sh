@@ -1450,6 +1450,17 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
         echo "FAIL: $tname was not ended by --frames $n (exit $grc):"; grep -av '^svc ' "$FIX/guest-$tname.txt" | tail -5; fail=1
       fi
     done
+    # Round 101 (D23, ledger A299-A301): the audio frames on the virtual clock. The line before
+    # END counts them: those due before the VBlank pair after the last frame (the formulas in
+    # f_dsp_frame.c): 207 for --frames 60, 4094 for --frames 1200.
+    for case in "f_dsp_frame|207" "f_dsp_frame_count|4094"; do
+      tname=${case%%|*}; want=${case#*|}
+      if [ "$(grep -a '^dsp: ' "$FIX/guest-$tname.txt")" = "dsp: $want audio frames" ]; then
+        echo "ok:   guest program $tname raises $want audio frames on the virtual clock"
+      else
+        echo "FAIL: $tname: want 'dsp: $want audio frames', got '$(grep -a '^dsp: ' "$FIX/guest-$tname.txt")'"; fail=1
+      fi
+    done
     # --capture (docs/pica-capture.md, card 058-a): f_hid_no_input, run above without it, runs
     # twice more with it. Each log is the plain run's plus one line naming the directory, the two
     # recordings are the same bytes: an index of frames 0-4 behind its header. An empty directory

@@ -522,12 +522,14 @@ void dsp_audio_out_frame() {
 // frames ("160 samples per audio frame"); DSP_GetSemaphoreEventHandle - 3dbrew.html: the
 // application finishes its writes "this audio frame". No pipe data is queued. A DSP not yet
 // started by the start-up pipe write runs no frames. The scheduler signals the event
-// (threads.cpp idle_vblank), after the VBlank pair; no guest thread runs then, so the game's
-// sound thread has finished writing its area. Since round 097 the frame also runs the voice
-// protocol (dsp_voices_frame): input configurations in, input status out; since round 098 the
-// mixer too: one frame of 160 stereo samples, appended to the --audio-out file if one is given.
-// The frame is still raised by D9's rule (60 a second, not 204.55: ledger A78), so the samples
-// of the real game come out at the wrong speed until the virtual-clock round (S15 round B).
+// (threads.cpp idle_audio) at an idle, every 160/32728 s of the virtual clock (the owner's
+// decision D23, ledger A299; until round 101 once per VBlank pair, A78); no guest thread runs
+// then, so the game's sound thread has finished writing its area. Since round 097 the frame also
+// runs the voice protocol (dsp_voices_frame): input configurations in, input status out; since
+// round 098 the mixer too: one frame of 160 stereo samples, appended to the --audio-out file if
+// one is given.
+bool dsp_started() { return g_pipe_written; }
+
 KObject* dsp_audio_frame() {
   if (!g_pipe_written) return nullptr;
   dsp_voices_frame();
