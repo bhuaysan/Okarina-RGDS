@@ -139,6 +139,17 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   pica::Combiner c;
   *stop = pica::combiner_config(gpu, &c);
   if (*stop != pica::kNumRegs) return false;
+  // The alpha test on with function Never ("0 Never", GPUREG_FRAGOP_ALPHA_TEST): every fragment
+  // fails it and writes neither colour nor depth (A156), and fragment_ops() stops at what else
+  // could write (stencil, early depth, gas). Such a draw changes no pixel whatever its combiner
+  // computes, so no texture unit is read and nothing is drawn: the game's draw in the title's
+  // attract demo modulates with texture 0 while TEXUNIT_CONFIG disables unit 0 (round 093,
+  // A230). The targets stay bound and marked as above, as for any draw.
+  if (pica::Fragment never; pica::fragment_config(gpu, &never) == pica::kNumRegs &&
+                            never.alpha_func == 0) {
+    *stop = pica::fragment_ops(gpu);
+    return *stop == pica::kNumRegs;
+  }
   const uint32_t units = c.sources >> pica::kSrcTexture0 & 7;
   pica::TexUnit t[3];
   const uint8_t* texels[3] = {};

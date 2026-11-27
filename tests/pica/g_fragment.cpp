@@ -4,7 +4,8 @@
 // drawn into a 1x1 RGBA8 target with a random alpha test (card 075), whose result is computed
 // here apart from runtime/pica. Then draws through the pipeline into the colour buffer, the
 // program cache (a constant is a uniform, a combine another program), a blend and the alpha
-// test through the pipeline (card 075), and the stops of the fragment stage in their order.
+// test through the pipeline (card 075), a draw with the alpha test Never that is not drawn
+// (round 093), and the stops of the fragment stage in their order.
 #include "egl.h"
 #include "glsl_test.h"
 #include "pipeline.h"
@@ -287,6 +288,55 @@ int main() {
     put(g, 0x101, 0x01760000);
     go(g);
     CHECK(line_is(g.status(), "pica: STOP COLORBUFFER_READ (0x112) frame 0"));
+  }
+
+  // Round 093 (A230): the alpha test Never. The game's draw in the title's attract demo: stage 0
+  // RGB primary colour x texture 0, alpha the primary's, TEXUNIT_CONFIG 0x00011000 (unit 0 off,
+  // its other registers never set here), the test on with function 0. It changes no pixel: not
+  // drawn (the colour buffer keeps the constant quad drawn first), no program built, no stop.
+  // The same draw with the test Greater than stops at the unit; with the stencil test on, at the
+  // stencil (fragment_ops() still runs); with a bit the page does not list, it is not taken as
+  // Never: the draw stops at the unit, as without the test.
+  {
+    pica::Gpu g;
+    draw(g, p);
+    put(g, 0x0C0, 0x0EEE0EEE);
+    put(g, 0x0C2, 0);
+    put(g, 0x0C3, 0x60402010);
+    for (uint32_t i = 1; i < 6; ++i) put(g, pica::texenv_reg(i), 0x0FFF0FFF);
+    go(g);
+    const float drawn[4] = {0x10 / 255.0f, 0x20 / 255.0f, 0x40 / 255.0f, 0x60 / 255.0f};
+    CHECK(g.status().stop == pica::Stop::kNone && filled(drawn));
+    const uint32_t programs = p.programs().size();
+    put(g, 0x080, 0x00011000);
+    put(g, 0x0C0, 0x0EE00E30);
+    put(g, 0x0C2, 0x00000001);
+    put(g, 0x104, 0x0001);
+    go(g);
+    CHECK(g.status().stop == pica::Stop::kNone && filled(drawn));
+    CHECK(p.programs().size() == programs);
+    put(g, 0x104, 0x0061);
+    go(g);
+    CHECK(line_is(g.status(), "pica: STOP TEXUNIT_CONFIG (0x080) frame 0"));
+    pica::Gpu h;
+    draw(h, p);
+    for (uint32_t i = 1; i < 6; ++i) put(h, pica::texenv_reg(i), 0x0FFF0FFF);
+    put(h, 0x080, 0x00011000);
+    put(h, 0x0C0, 0x0EE00E30);
+    put(h, 0x0C2, 0x00000001);
+    put(h, 0x104, 0x0001);
+    put(h, 0x105, 0x00000001);
+    go(h);
+    CHECK(line_is(h.status(), "pica: STOP STENCIL_TEST (0x105) frame 0"));
+    pica::Gpu k;
+    draw(k, p);
+    for (uint32_t i = 1; i < 6; ++i) put(k, pica::texenv_reg(i), 0x0FFF0FFF);
+    put(k, 0x080, 0x00011000);
+    put(k, 0x0C0, 0x0EE00E30);
+    put(k, 0x0C2, 0x00000001);
+    put(k, 0x104, 0x00010001);
+    go(k);
+    CHECK(line_is(k.status(), "pica: STOP TEXUNIT_CONFIG (0x080) frame 0"));
   }
 
   // The stops of the fragment stage, in their order: the combiner's register, a texture unit,
