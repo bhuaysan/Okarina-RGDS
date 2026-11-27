@@ -7,6 +7,8 @@
 //              (read), stop: the stream is closed and nothing runs
 //   open-fails an openStream that fails: open() false, no stream
 //   reopen     an error callback: the stream is closed and a new one opened and started
+//   error-in-reopen  the reopened stream reports an error before the reopen has ended: one more
+//              reopen (review 196: the sound was lost for the rest of the run)
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -89,6 +91,29 @@ int main(int argc, char** argv) {
     check(fake::streams_opened() == 2 && fake::streams_running() == 1,
           "the reopened stream is not the one running");
     check(audio::counts().reopened == 1, "counts().reopened is not 1");
+    audio::stop();
+    check(fake::streams_open() == 0, "stop() left a stream open");
+  } else if (strcmp(g_case, "error-in-reopen") == 0) {
+    // Review 196: the reopened stream reports an error while the reopen that opened it still
+    // runs (here from inside its requestStart). That error must bring a further reopen.
+    fake::on_start([](AAudioStream* s) {
+      static bool fired = false;
+      if (s == fake::stream_at(1) && !fired) {
+        fired = true;
+        fake::fire_error(s);
+      }
+    });
+    check(audio::open() && audio::start(&m), "open() or start() refused");
+    check(fake::fire_error(fake::stream_at(0)), "the error callback was refused");
+    int at = -1;
+    check(fake::log_wait("AUDIO reopened after an error", 2000, 0, &at) != nullptr, "no reopen");
+    check(fake::log_wait("AUDIO reopened after an error", 2000, at + 1) != nullptr,
+          "the error of the reopened stream brought no second reopen");
+    sleep_ms(50);
+    check(fake::streams_opened() == 3 && fake::stream_closed(fake::stream_at(1)) &&
+              fake::streams_running() == 1 && !fake::stream_closed(fake::stream_at(2)),
+          "the stream that runs is not the one opened after the second error");
+    check(audio::counts().reopened == 2, "counts().reopened is not 2");
     audio::stop();
     check(fake::streams_open() == 0, "stop() left a stream open");
   } else {

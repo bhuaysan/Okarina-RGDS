@@ -1861,14 +1861,14 @@ fi
 # one process per case, each with its own boundary file.
 AS=$FIX/audio-sink; rm -rf "$AS"; mkdir -p "$AS"
 nas=0; bas=""
-for c in play open-fails reopen; do
+for c in play open-fails reopen error-in-reopen; do
   set +e
   timeout -s KILL 30 "$BUILD/app/t_audio_sink" "$c" "$AS" >"$AS/$c.txt" 2>&1; ras=$?
   set -e
   if [ "$ras" -eq 0 ] && [ "$(tail -n 1 "$AS/$c.txt")" = "PASS $c" ]; then nas=$((nas + 1)); else bas="$bas $c"; fi
 done
 if [ -z "$bas" ]; then
-  echo "ok:   the app's audio sink: play, a failed open, a reopen after an error ($nas cases, t_audio_sink)"
+  echo "ok:   the app's audio sink: play, a failed open, a reopen after an error, an error during the reopen ($nas cases, t_audio_sink)"
 else
   echo "FAIL: t_audio_sink:$bas"; for c in $bas; do sed 's/^/      /' "$AS/$c.txt" | tail -n 8; done; fail=1
 fi

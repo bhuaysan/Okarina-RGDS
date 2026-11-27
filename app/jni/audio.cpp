@@ -55,6 +55,9 @@ resample::Linear g_rs;
 int16_t g_pending[kFrame * 2];   // the ring frame being resampled
 uint32_t g_pos = 0, g_count = 0; // its frames consumed, its frames
 std::atomic<bool> g_reopening{false}, g_stopped{false};
+// Error callbacks so far (round 105): one that finds a reopen already running only counts itself
+// here, and that reopen goes round again for it (reopen() below).
+std::atomic<uint32_t> g_errors{0};
 
 // Counters: written by the callback (relaxed: each has one writer), read by the render thread.
 std::atomic<uint32_t> c_read{0}, c_underruns{0}, c_callbacks{0}, c_reopened{0};
@@ -154,26 +157,43 @@ bool open_stream() {
   return true;
 }
 
+// Holds g_reopening (taken by on_error, or here for a further pass). Each pass closes the stream
+// and opens a new one, unless stop() has begun (g_stopped is checked while g_reopening is held,
+// so a pass that begins after stop() set it opens nothing). Review 196: an error of the reopened
+// stream that came before g_reopening was cleared found it taken and was lost, and the sound with
+// it. Now on_error counts every error before it tries to take g_reopening, and a pass ends only
+// when no error came since it began (`seen`); otherwise it takes g_reopening again for one more
+// pass - or leaves it to the thread an error callback has started meanwhile. An error counted
+// after the last check finds g_reopening free (it was cleared before the check) and starts its
+// own thread. So every error is followed by a pass that began after it.
 void* reopen(void*) {
-  AAudioStream* old = g_stream.exchange(nullptr);
-  if (old != nullptr) {
-    AAudioStream_requestStop(old);
-    AAudioStream_close(old);  // no callback of `old` runs after this
-    c_xruns_closed.fetch_add(c_xruns_open.exchange(0));
+  for (;;) {
+    const uint32_t seen = g_errors.load();
+    AAudioStream* old = g_stream.exchange(nullptr);
+    if (old != nullptr) {
+      AAudioStream_requestStop(old);
+      AAudioStream_close(old);  // no callback of `old` runs after this
+      c_xruns_closed.fetch_add(c_xruns_open.exchange(0));
+    }
+    if (!g_stopped.load() && open_stream()) {
+      c_reopened.fetch_add(1);
+      const aaudio_result_t r = AAudioStream_requestStart(g_stream.load());
+      LOG("AUDIO reopened after an error: requestStart %s", AAudio_convertResultToText(r));
+    } else {
+      LOG("AUDIO the stream could not be reopened: no sound from here on");
+    }
+    g_reopening.store(false);
+    if (g_errors.load() == seen) break;
+    bool idle = false;
+    if (!g_reopening.compare_exchange_strong(idle, true)) break;
   }
-  if (!g_stopped.load() && open_stream()) {
-    c_reopened.fetch_add(1);
-    const aaudio_result_t r = AAudioStream_requestStart(g_stream.load());
-    LOG("AUDIO reopened after an error: requestStart %s", AAudio_convertResultToText(r));
-  } else {
-    LOG("AUDIO the stream could not be reopened: no sound from here on");
-  }
-  g_reopening.store(false);
   return nullptr;
 }
 
 void on_error(AAudioStream*, void*, aaudio_result_t) {
-  // The guide: launch a new thread to handle the disconnect; only one at a time.
+  // The guide: launch a new thread to handle the disconnect; only one at a time (one that is
+  // running takes this error too: reopen()).
+  g_errors.fetch_add(1);
   bool idle = false;
   if (g_stopped.load() || !g_reopening.compare_exchange_strong(idle, true)) return;
   pthread_t t;
@@ -196,16 +216,23 @@ bool start(boundary::Map* m) {
 
 void stop() {
   g_stopped.store(true);
-  while (g_reopening.load()) {
-    struct timespec t = {0, 1000000};
-    nanosleep(&t, nullptr);
-  }
+  // A reopen that began before g_stopped finishes first. One more pass of it (reopen()) can take
+  // g_reopening after this wait; it sees g_stopped and only closes the stream if it takes it
+  // before the exchange below: the second wait lets that close finish before stop() returns.
+  const auto wait_reopen = [] {
+    while (g_reopening.load()) {
+      struct timespec t = {0, 1000000};
+      nanosleep(&t, nullptr);
+    }
+  };
+  wait_reopen();
   AAudioStream* s = g_stream.exchange(nullptr);
   if (s != nullptr) {
     AAudioStream_requestStop(s);
     AAudioStream_close(s);
     c_xruns_closed.fetch_add(c_xruns_open.exchange(0));
   }
+  wait_reopen();
   g_map.store(nullptr, std::memory_order_release);
 }
 
