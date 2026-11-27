@@ -10,20 +10,34 @@ mkdir -p "$FIX"
 
 [ -x "$ROMTOOL" ] || { echo "FAIL: build romtool first (cmake --build $BUILD)"; exit 1; }
 
-python3 tests/fixtures/make_fixture.py "$FIX/good.cci" >/dev/null
-python3 tests/fixtures/make_fixture.py "$FIX/bad-exheader.cci" --tamper-exheader >/dev/null
-python3 tests/fixtures/make_fixture.py "$FIX/bad-exefs.cci" --tamper-exefs >/dev/null
-python3 tests/fixtures/make_fixture.py "$FIX/bad-superblock.cci" --tamper-superblock >/dev/null
-python3 tests/fixtures/make_fixture.py "$FIX/bad-payload.cci" --code-noise >/dev/null
-python3 tests/fixtures/make_fixture.py "$FIX/bad-codehash.cci" --tamper-code-hash >/dev/null
-python3 tests/fixtures/make_fixture.py "$FIX/bad-romfs-extent.cci" --tamper-romfs-extent >/dev/null
-python3 tests/fixtures/make_fixture.py "$FIX/bad-romfs-cycle.cci" --tamper-romfs-cycle >/dev/null
-python3 tests/fixtures/make_fixture.py "$FIX/bad-merkle.cci" --tamper-merkle >/dev/null
-python3 tests/fixtures/make_fixture.py "$FIX/unused-hash.cci" --tamper-unused-hash >/dev/null
+# A fixture generator that fails (disk full, unwritable build/, a python error) must say which
+# file it was writing: under `set -e` the script used to stop with nothing on stdout (review 133).
+# genfix <output path> <generator command...>: the path is the generator's own first argument.
+genfix() {
+  out=$1
+  shift
+  "$@" || { echo "FAIL: fixture write failed, exit $?: $out ($*)" >&2; exit 1; }
+  [ -e "$out" ] || { echo "FAIL: fixture generator exited 0 but wrote nothing: $out" >&2; exit 1; }
+}
+# Whatever else ends the script early under `set -e`, it still names itself: a gate that stops
+# without a verdict is a failure that says so.
+verdict=0
+trap 'rc=$?; if [ "$rc" -ne 0 ] && [ "$verdict" -eq 0 ]; then echo "FAIL: tests/run.sh stopped with exit $rc before its verdict (a command failed under set -e; see the lines above)"; fi' EXIT
+
+genfix "$FIX/good.cci" python3 tests/fixtures/make_fixture.py "$FIX/good.cci" >/dev/null
+genfix "$FIX/bad-exheader.cci" python3 tests/fixtures/make_fixture.py "$FIX/bad-exheader.cci" --tamper-exheader >/dev/null
+genfix "$FIX/bad-exefs.cci" python3 tests/fixtures/make_fixture.py "$FIX/bad-exefs.cci" --tamper-exefs >/dev/null
+genfix "$FIX/bad-superblock.cci" python3 tests/fixtures/make_fixture.py "$FIX/bad-superblock.cci" --tamper-superblock >/dev/null
+genfix "$FIX/bad-payload.cci" python3 tests/fixtures/make_fixture.py "$FIX/bad-payload.cci" --code-noise >/dev/null
+genfix "$FIX/bad-codehash.cci" python3 tests/fixtures/make_fixture.py "$FIX/bad-codehash.cci" --tamper-code-hash >/dev/null
+genfix "$FIX/bad-romfs-extent.cci" python3 tests/fixtures/make_fixture.py "$FIX/bad-romfs-extent.cci" --tamper-romfs-extent >/dev/null
+genfix "$FIX/bad-romfs-cycle.cci" python3 tests/fixtures/make_fixture.py "$FIX/bad-romfs-cycle.cci" --tamper-romfs-cycle >/dev/null
+genfix "$FIX/bad-merkle.cci" python3 tests/fixtures/make_fixture.py "$FIX/bad-merkle.cci" --tamper-merkle >/dev/null
+genfix "$FIX/unused-hash.cci" python3 tests/fixtures/make_fixture.py "$FIX/unused-hash.cci" --tamper-unused-hash >/dev/null
 python3 tests/fixtures/make_fixture.py --raw-blob "$FIX/blob.bin" >/dev/null
 python3 tests/fixtures/make_fixture.py --raw-nocode-blob "$FIX/nocode.bin" >/dev/null
-python3 tests/fixtures/make_fixture.py "$FIX/compressed.cci" --code-compressed >/dev/null
-python3 tests/fixtures/make_fixture.py "$FIX/lie.cci" --compressed-lie >/dev/null
+genfix "$FIX/compressed.cci" python3 tests/fixtures/make_fixture.py "$FIX/compressed.cci" --code-compressed >/dev/null
+genfix "$FIX/lie.cci" python3 tests/fixtures/make_fixture.py "$FIX/lie.cci" --compressed-lie >/dev/null
 : > "$FIX/empty.bin"
 
 fail=0
@@ -208,7 +222,7 @@ case "$LAST_OUT" in  # the elf run above
     echo "ok:   the printed seed count is the fixture's planted $planted" ;;
   *) echo "FAIL: the seed count is not the planted $planted"; fail=1 ;;
 esac
-python3 tests/fixtures/make_fixture.py "$FIX/noprologues.cci" --code-noprologues >/dev/null
+genfix "$FIX/noprologues.cci" python3 tests/fixtures/make_fixture.py "$FIX/noprologues.cci" --code-noprologues >/dev/null
 expect 0 "elf seeds nothing from a .text with no prologue" \
   "$ROMTOOL" elf "$FIX/noprologues.cci" --out "$FIX/elf0"
 case "$LAST_OUT" in
@@ -247,8 +261,8 @@ fi
 # CFG recovery: the graph is the product, so it is graded against the fixture's own
 # layout constants - node set, edge set, unresolved list - and never against the tool.
 TIMEOUT=$(command -v timeout || true)   # absent: CI's own limit is the backstop
-python3 tests/fixtures/make_fixture.py "$FIX/cfg.cci" --cfg planted >/dev/null
-python3 tests/fixtures/make_fixture.py "$FIX/selfloop.cci" --cfg selfloop >/dev/null
+genfix "$FIX/cfg.cci" python3 tests/fixtures/make_fixture.py "$FIX/cfg.cci" --cfg planted >/dev/null
+genfix "$FIX/selfloop.cci" python3 tests/fixtures/make_fixture.py "$FIX/selfloop.cci" --cfg selfloop >/dev/null
 expect 0 "cfg recovers the planted graph"       "$ROMTOOL" cfg "$FIX/cfg.cci" --out "$FIX/cfg"
 case "$LAST_OUT" in
   *"seeds prologues+image-base (1 prologue"*"unresolved 9"*)
@@ -535,9 +549,9 @@ else
   echo "FAIL: pica-replay clear (exit $prc) or its compare with the golden (exit $pgc):"
   cat "$FIX/replay-clear.txt" "$FIX/replay-golden.txt" | sed 's/^/      /'; fail=1
 fi
-python3 tests/pica/make-png.py "$FIX/replay-off3.png" 4 4 336699FF CC9966FF --pixel 2 1 366699FF
-python3 tests/pica/make-png.py "$FIX/replay-off2.png" 4 4 336699FF CC9966FF --pixel 2 1 356699FF
-python3 tests/pica/make-png.py "$FIX/replay-zip.png" 4 4 336699FF CC9966FF --compressed
+genfix "$FIX/replay-off3.png" python3 tests/pica/make-png.py "$FIX/replay-off3.png" 4 4 336699FF CC9966FF --pixel 2 1 366699FF
+genfix "$FIX/replay-off2.png" python3 tests/pica/make-png.py "$FIX/replay-off2.png" 4 4 336699FF CC9966FF --pixel 2 1 356699FF
+genfix "$FIX/replay-zip.png" python3 tests/pica/make-png.py "$FIX/replay-zip.png" 4 4 336699FF CC9966FF --compressed
 set +e
 "$PR" compare tests/pica/golden/clear-4x4.png "$FIX/replay-off3.png" 2 >"$FIX/replay-off3.txt" 2>&1; p3=$?
 "$PR" compare tests/pica/golden/clear-4x4.png "$FIX/replay-off2.png" 2 >"$FIX/replay-off2.txt" 2>&1; p2=$?
@@ -578,7 +592,7 @@ for case in "end|0|pica: END after 4 frames" \
             "missing|2|pica-replay: FAIL frame 2 record 2: GX FlushCacheRegions is not followed by the records it causes"; do
   kind=${case%%|*}; rest=${case#*|}; want=${rest%%|*}; last=${rest#*|}
   rm -rf "$FIX/rec-$kind"
-  python3 tests/pica/make-capture.py "$FIX/rec-$kind" "$kind" >"$FIX/rec-$kind.want"
+  genfix "$FIX/rec-$kind" python3 tests/pica/make-capture.py "$FIX/rec-$kind" "$kind" >"$FIX/rec-$kind.want"
   set +e
   "$PR" replay "$FIX/rec-$kind" >"$FIX/rec-$kind.got" 2>&1; rc=$?
   set -e
@@ -602,7 +616,7 @@ fi
 SHIMDIR=$(mktemp -d /tmp/glfail.XXXXXX)  # LD_PRELOAD cannot take a path with a space
 if cc -shared -fPIC -o "$SHIMDIR/glfail-shim.so" tests/pica/glfail-shim.c -ldl; then
   rm -rf "$FIX/rec-glfail"
-  python3 tests/pica/make-capture.py "$FIX/rec-glfail" triangle >/dev/null
+  genfix "$FIX/rec-glfail" python3 tests/pica/make-capture.py "$FIX/rec-glfail" triangle >/dev/null
   set +e
   GLFAIL_NTH=1 LD_PRELOAD="$SHIMDIR/glfail-shim.so" "$PR" replay "$FIX/rec-glfail" >"$FIX/rec-glfail.got" 2>&1; grc=$?
   set -e
@@ -626,7 +640,7 @@ rm -rf "$SHIMDIR"
 # filled, and the two screens' images at the end of frame 1 equal, at tolerance 0, the ones
 # tests/pica/make-capture.py computes on its own (D14: a synthetic golden, written at test time).
 rm -rf "$FIX/rec-screens"
-python3 tests/pica/make-capture.py "$FIX/rec-screens" screens >"$FIX/rec-screens.want"
+genfix "$FIX/rec-screens" python3 tests/pica/make-capture.py "$FIX/rec-screens" screens >"$FIX/rec-screens.want"
 set +e
 "$PR" replay "$FIX/rec-screens" 1 "$FIX/rec-screens/top.png" "$FIX/rec-screens/bottom.png" \
   >"$FIX/rec-screens.got" 2>&1; rc=$?
@@ -646,7 +660,7 @@ fi
 # (pixel centres inside or outside, colours interpolated; llvmpipe measured 0), the top screen
 # (nothing drawn) exactly. The memory line is not compared: it holds GL's interpolated bytes.
 rm -rf "$FIX/rec-triangle"
-python3 tests/pica/make-capture.py "$FIX/rec-triangle" triangle >"$FIX/rec-triangle.want"
+genfix "$FIX/rec-triangle" python3 tests/pica/make-capture.py "$FIX/rec-triangle" triangle >"$FIX/rec-triangle.want"
 set +e
 "$PR" replay "$FIX/rec-triangle" 3 "$FIX/rec-triangle/top.png" "$FIX/rec-triangle/bottom.png" \
   >"$FIX/rec-triangle.got" 2>&1; rc=$?
@@ -666,7 +680,7 @@ fi
 # screen at the end of frame 3 equals, within 1 per channel, the one tests/pica/make-capture.py
 # computes with its own decoders (nearest filters at texel centres; llvmpipe measured 0).
 rm -rf "$FIX/rec-textured"
-python3 tests/pica/make-capture.py "$FIX/rec-textured" textured >"$FIX/rec-textured.want"
+genfix "$FIX/rec-textured" python3 tests/pica/make-capture.py "$FIX/rec-textured" textured >"$FIX/rec-textured.want"
 set +e
 "$PR" replay "$FIX/rec-textured" 3 "$FIX/rec-textured/top.png" "$FIX/rec-textured/bottom.png" \
   >"$FIX/rec-textured.got" 2>&1; rc=$?
@@ -685,9 +699,13 @@ fi
 # the end of frame 3 equals, within 2 per channel, the one tests/pica/make-capture.py computes on
 # its own (llvmpipe measured 0).
 rm -rf "$FIX/rec-fragment"
-python3 tests/pica/make-capture.py "$FIX/rec-fragment" fragment >"$FIX/rec-fragment.want"
+genfix "$FIX/rec-fragment" python3 tests/pica/make-capture.py "$FIX/rec-fragment" fragment >"$FIX/rec-fragment.want"
+# On llvmpipe, like the hosted runner (round 092, ROADMAP item 73): on this host's radeonsi the golden
+# lost one 4x4 block of triangle 2 in 4 of 504 runs under load (16 busy loops, 8 parallel lanes; 0 of
+# 504 on llvmpipe, review 173's failure had the same block missing): a depth-tested draw on the GPU
+# driver, not our inputs, which are deterministic.
 set +e
-"$PR" replay "$FIX/rec-fragment" 3 "$FIX/rec-fragment/top.png" "$FIX/rec-fragment/bottom.png" \
+LIBGL_ALWAYS_SOFTWARE=1 "$PR" replay "$FIX/rec-fragment" 3 "$FIX/rec-fragment/top.png" "$FIX/rec-fragment/bottom.png" \
   >"$FIX/rec-fragment.got" 2>&1; rc=$?
 "$PR" compare "$FIX/rec-fragment/bottom.png" "$FIX/rec-fragment/want-bottom.png" 2 >"$FIX/rec-frag-b.txt" 2>&1; cb=$?
 set -e
@@ -704,7 +722,7 @@ fi
 # per channel, the one tests/pica/make-capture.py computes on its own (the table read at each
 # pixel centre's depth, ledger A158, A159; llvmpipe measured 1), the top screen exactly.
 rm -rf "$FIX/rec-fog"
-python3 tests/pica/make-capture.py "$FIX/rec-fog" fog >"$FIX/rec-fog.want"
+genfix "$FIX/rec-fog" python3 tests/pica/make-capture.py "$FIX/rec-fog" fog >"$FIX/rec-fog.want"
 set +e
 "$PR" replay "$FIX/rec-fog" 3 "$FIX/rec-fog/top.png" "$FIX/rec-fog/bottom.png" \
   >"$FIX/rec-fog.got" 2>&1; rc=$?
@@ -725,7 +743,7 @@ fi
 # line equals the one its own rasterizer gives (window row y in memory row 319 - y): a mirror,
 # turn or transposition anywhere from the vertices to the PNG changes one or the other.
 rm -rf "$FIX/rec-orient"
-python3 tests/pica/make-capture.py "$FIX/rec-orient" orient >"$FIX/rec-orient.want"
+genfix "$FIX/rec-orient" python3 tests/pica/make-capture.py "$FIX/rec-orient" orient >"$FIX/rec-orient.want"
 set +e
 "$PR" replay "$FIX/rec-orient" 3 "$FIX/rec-orient/top.png" "$FIX/rec-orient/bottom.png" \
   >"$FIX/rec-orient.got" 2>&1; rc=$?
@@ -761,7 +779,7 @@ else
 fi
 # (2) Review 128, M8 and M9: the PNG reader refuses a wrong chunk CRC (each critical chunk) and a
 # wrong Adler-32, by name. The damaged files come from tests/pica/corrupt-png.py.
-python3 tests/pica/make-png.py "$FIX/png-base.png" 4 4 336699FF CC9966FF
+genfix "$FIX/png-base.png" python3 tests/pica/make-png.py "$FIX/png-base.png" 4 4 336699FF CC9966FF
 nbad=0; bbad=""
 for kind in crc-ihdr crc-idat crc-iend adler; do
   python3 tests/pica/corrupt-png.py "$FIX/png-base.png" "$FIX/png-$kind.png" "$kind"
@@ -786,7 +804,7 @@ fi
 nedge=0; bedge=""
 for kind in vram-over vram-past vram-below linear-over linear-past linear-below; do
   rm -rf "$FIX/edge-$kind"
-  python3 tests/pica/make-capture-edge.py "$FIX/edge-$kind" "$kind" >"$FIX/edge-$kind.want"
+  genfix "$FIX/edge-$kind" python3 tests/pica/make-capture-edge.py "$FIX/edge-$kind" "$kind" >"$FIX/edge-$kind.want"
   set +e
   "$PR" replay "$FIX/edge-$kind" >"$FIX/edge-$kind.got" 2>&1; er=$?
   set -e
@@ -1105,6 +1123,19 @@ assert any(x["type"] == "session_start" for x in h)
   echo "ok:   .vibe/hooks.toml declares a session_start hook"
 else
   echo "FAIL: .vibe/hooks.toml missing or unparseable"; fail=1
+fi
+
+# --- round 092 (ROADMAP item 73): the device path's host tests, no device and no NDK ------------
+# The app's extras checks (cut out of app/jni/app.cpp) and app/push-game.sh against a fake adb.
+if sh tests/app/check-extras.sh "$FIX/app-extras" 2>&1 | tee "$FIX/app-extras.txt" | grep -qx 'EXTRAS CHECK: PASS 22 cases'; then
+  echo "ok:   the app's extras checks refuse each bad name and accept the good ones (22 cases)"
+else
+  echo "FAIL: the app's extras checks:"; sed 's/^/      /' "$FIX/app-extras.txt"; fail=1
+fi
+if sh tests/app/check-push-game.sh "$FIX/app-push" 2>&1 | tee "$FIX/app-push.txt" | grep -qx 'PUSH-GAME CHECK: PASS'; then
+  echo "ok:   app/push-game.sh passes only on equal md5s (fake adb: fresh, repeat, stale, missing, damaged, no adb)"
+else
+  echo "FAIL: app/push-game.sh:"; sed 's/^/      /' "$FIX/app-push.txt"; fail=1
 fi
 
 # The guest loader (runtime/guest, runtime/hle): the 32-bit process that runs the game's
@@ -1662,6 +1693,7 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
 elif [ -n "${CI:-}" ]; then
   # The hosted runner has no NDK. Saying so is the point: a silent pass would read as coverage.
   echo "skip  guest loader: no NDK, qemu-arm or user namespaces on this runner (no guest check was run)"
+  echo "skip  boundary header three-compiler check: no NDK on this runner (only the host compiler could run; none did)"
 else
   echo "FAIL: guest loader checks need the NDK, qemu-arm and unshare (docs/toolchain.md)"; fail=1
 fi
@@ -1737,7 +1769,7 @@ else
 fi
 # (2) Review 136: the PNG reader compares all 32 bits of the Adler-32 (the existing damaged file
 # flips its last byte, this one its first).
-python3 tests/pica/make-png.py "$GK/png-base.png" 4 4 336699FF CC9966FF
+genfix "$GK/png-base.png" python3 tests/pica/make-png.py "$GK/png-base.png" 4 4 336699FF CC9966FF
 python3 tests/pica/corrupt-png.py "$GK/png-base.png" "$GK/png-adler-high.png" adler-high
 set +e
 "$PR" compare tests/pica/golden/clear-4x4.png "$GK/png-adler-high.png" 0 >"$GK/png-adler-high.txt" 2>&1; ahc=$?
@@ -1999,4 +2031,5 @@ EOF
 expect 1 "guard-autonomy refuses a binary change" sh tools/guard-autonomy.sh --diff-file "$FIX/d-binary.diff"
 expect 1 "guard-autonomy refuses a round with no review artifact" sh tools/guard-autonomy.sh --diff-file "$FIX/d-no-review.diff"
 
+verdict=1
 [ "$fail" -eq 0 ] && echo "ROMTOOL TESTS: PASS" || { echo "ROMTOOL TESTS: FAIL"; exit 1; }

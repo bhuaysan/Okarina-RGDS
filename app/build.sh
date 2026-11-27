@@ -38,7 +38,9 @@ PICA=$(ls runtime/pica/*.cpp runtime/pica/replay/*.cpp | grep -v -e '/replay/mai
 "$BT/aapt2" link -o "$OUT/base.apk" --manifest app/AndroidManifest.xml -I "$JAR"
 javac --release 11 -Xlint:-options -cp "$JAR" -d "$OUT/classes" \
   app/src/dev/oot3dnative/app/Main.java app/src/dev/oot3dnative/app/Input.java
-"$BT/d8" --lib "$JAR" --min-api 26 --output "$OUT/dex" $(find "$OUT/classes" -name '*.class')
+# xargs -0: the path may hold spaces (a checkout under "3DS Port OoT"), which a $(find) would split.
+find "$OUT/classes" -name '*.class' -print0 |
+  xargs -0 "$BT/d8" --lib "$JAR" --min-api 26 --output "$OUT/dex"
 cp "$OUT/dex/classes.dex" "$OUT/apk/"
 cp "$OUT/base.apk" "$OUT/unsigned.apk"
 (cd "$OUT/apk" && zip -q -r ../unsigned.apk classes.dex lib)
