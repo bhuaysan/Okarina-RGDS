@@ -210,5 +210,39 @@ else
   echo "FAIL: .vibe/hooks.toml missing or unparseable"; fail=1
 fi
 
+# docs/findings.md holds non-blockers only (ROADMAP item 78, D26): one finding per line,
+# `- [tag] text (source)`, at most 200 characters, tag test/perf/doc/decision, at most 40
+# lines. A blocker (crash, deadlock, data loss, security, flaky test, wrong result reported as
+# success) is a ROADMAP queue item, so a blocker tag or such wording is refused. FINDINGS
+# overrides the path, for the experiments.
+if FINDINGS="${FINDINGS:-docs/findings.md}" python3 -c '
+import os, re
+lines = open(os.environ["FINDINGS"], encoding="utf-8").read().splitlines()
+bullets = [(n, l) for n, l in enumerate(lines, 1) if l.startswith("- [")]
+bad = []
+for n, l in bullets:
+    m = re.match(r"- \[([a-z-]+)\] \S.* \(\S.*\)$", l)
+    if not m:
+        bad.append(f"line {n}: not `- [tag] text (source)`")
+        continue
+    if m.group(1) not in ("test", "perf", "doc", "decision"):
+        bad.append(f"line {n}: tag [{m.group(1)}] (a blocker is a ROADMAP queue item)"
+                   if m.group(1) in ("crash", "deadlock", "data-loss", "security", "flaky", "wrong-result")
+                   else f"line {n}: unknown tag [{m.group(1)}]")
+    if len(l) > 200:
+        bad.append(f"line {n}: {len(l)} characters (max 200)")
+    if re.search(r"crash|deadlock|data[- ]loss|security|flaky|wrong result", l, re.I):
+        bad.append(f"line {n}: blocker wording (a blocker is a ROADMAP queue item)")
+stray = [n for n, l in enumerate(lines, 1) if l.startswith("- ") and not l.startswith("- [") and n > 17]
+bad += [f"line {n}: a bullet without a tag" for n in stray]
+if len(bullets) > 40:
+    bad.append(f"{len(bullets)} finding lines (max 40)")
+assert not bad, "; ".join(bad)
+print(len(bullets), "findings ok")
+'; then
+  echo "ok:   docs/findings.md is tagged lines of at most 200 characters, at most 40, no blocker"
+else
+  echo "FAIL: docs/findings.md breaks its form (docs/findings.md header; ROADMAP item 78)"; fail=1
+fi
 
 area_done docs
