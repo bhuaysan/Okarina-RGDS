@@ -1590,6 +1590,36 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
     if [ "$in_ok" -eq 1 ]; then
       echo "ok:   the app's input sample reaches HID's PAD and touch sections; the script wins; a bad sample stops"
     fi
+    # --- round 088 (docs/findings.md, round 082): the other guards of a bad input sample ---------
+    # Each sample breaks one rule of the boundary's input block (boundary.h, "Input") and nothing
+    # else, so it kills the mutation that drops that one condition of ipc_hid.cpp's stop: (e) a
+    # touch at y 240 (x in range); (f) "not down" that still carries a position; (g) pad bit 12;
+    # (h) touch_down 2.
+    in88_ok=1
+    for c in e f g h; do
+      case $c in
+        e) smp="0x009 0x00F00010 1"; want_exit=3; want_stop="guest: STOP boundary input: pad 0x00000009 touch 1 at (16, 240) is not a sample the app writes"; want_in="" ;;
+        f) smp="0x009 0x00C9007B 0"; want_exit=3; want_stop="guest: STOP boundary input: pad 0x00000009 touch 0 at (123, 201) is not a sample the app writes"; want_in="" ;;
+        g) smp="0x1000 0 0"; want_exit=3; want_stop="guest: STOP boundary input: pad 0x00001000 touch 0 at (0, 0) is not a sample the app writes"; want_in="" ;;
+        h) smp="0x009 0x00C9007B 2"; want_exit=3; want_stop="guest: STOP boundary input: pad 0x00000009 touch 2 at (123, 201) is not a sample the app writes"; want_in="" ;;
+      esac
+      set +e
+      # shellcheck disable=SC2086
+      timeout -s KILL 120 "$BUILD/boundary/t_input" live "$LV/in-$c.bin" $smp -- sh tools/run-guest.sh "$FIX/guest/b_hid_boundary.elf" 30 "$FIX/guest/guest" --save-dir "$(save_dir b_hid_boundary tests/guest/b_hid_boundary.c)" --frames 10 --boundary "$LV/in-$c.bin" >"$LV/in-$c.txt" 2>&1; irc=$?
+      set -e
+      inputs=$(grep -a '^guest: input ' "$LV/in-$c.txt" | tr '\n' '|')
+      if [ "$irc" -ne 0 ] || [ "$inputs" != "$want_in" ] || ! grep -aqx "t_input: command exit $want_exit" "$LV/in-$c.txt"; then
+        echo "FAIL: b_hid_boundary sample $c (exit $irc):"; grep -a '^guest: \|^t_input\|^debug' "$LV/in-$c.txt" | tail -n 4; in88_ok=0; fail=1
+      elif [ "$want_exit" -eq 3 ]; then
+        [ "$(grep -a '^guest: STOP' "$LV/in-$c.txt")" = "$want_stop" ] ||
+          { echo "FAIL: b_hid_boundary sample $c did not stop by name:"; grep -a '^guest: STOP' "$LV/in-$c.txt"; in88_ok=0; fail=1; }
+      elif ! grep -aqx 'debug: PASS hid_boundary' "$LV/in-$c.txt" || grep -aq 'FAIL\|STOP' "$LV/in-$c.txt"; then
+        echo "FAIL: b_hid_boundary sample $c:"; grep -a '^guest: \|^debug' "$LV/in-$c.txt" | tail -n 4; in88_ok=0; fail=1
+      fi
+    done
+    if [ "$in88_ok" -eq 1 ]; then
+      echo "ok:   each rule of a bad input sample stops by name (y 240, a position while up, pad bit 12, touch_down 2)"
+    fi
     # --- end of round 078 guest checks -------------------------------------------------------
   else
     echo "FAIL: guest loader or its synthetic programs do not build:"; cat "$FIX/guest-build.txt"; fail=1
