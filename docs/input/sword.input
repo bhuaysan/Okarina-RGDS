@@ -1,0 +1,289 @@
+# The real program (OoT3D, USA Rev 1) from its title to Link holding the Kokiri Sword (round 099;
+# format in docs/guest-process.md section 11, CPAD is the circle pad). The lines before 15100 are
+# docs/input/walk.input's; run it, as that one, with a fresh, empty --save-dir:
+#
+#   sh tools/run-guest.sh build/import/code.elf 3000 build/guest/guest --romfs <rom.cci>:0x2fd800:0x1c00c3f0 \
+#     --save-dir "$(mktemp -d)" --frames 18900 --input-script docs/input/sword.input --capture <dir>
+#   build/pica-replay replay <dir> [<frame> <top.png> <bottom.png>]
+#
+# It ends "guest: END after 18900 frames" (about 30 s on the host). The run needs the owner's ROM,
+# so tests/run.sh only checks that the guest accepts this file. The replay of the recording stops
+# at frame 16568, in the crawlspace: "pica: STOP TEXENV1_SOURCE (0x0C8) frame 16568", a combiner
+# stage whose alpha reads the fragment-lighting colour (source 1) while lighting is disabled.
+#
+# Written in closed loop and committed open loop: a throwaway guest (never in git) read Link's
+# position each frame and steered the circle pad towards waypoints, relative to the camera; its
+# stick changes are the lines below, and the replay of this file gives the same positions and
+# the same game state frame for frame. Positions are Link's (x, y, z), ledger A282; the sword is
+# the save byte of ledger A281. The way, in the game's units (x east, z south):
+#   15100-16100 from the foot of Link's house (-31, -78, 801) north up the slope, west to
+#               (-540, 0, 48), up onto the western ledge (y 120) and south along it to the
+#               Kokiri by the training ground's hole (-610, 120, 963);
+#   16101-16236 to (-784, 120, 960), then south against the hole in the cliff at x -784
+#               (z 1043); 16237 A crawls in; 16243-16900 the circle pad held towards the
+#               south crawls through and out (z 1390);
+#   16903-17000 east along the maze's northern passage (z ~1525) to (-702, 120, 1531), and
+#               waits there: a boulder rolls round the maze's loop (x -575..-247,
+#               z 1538..1869) once every 440 frames; it turns south at (-575, 1538) near 17262;
+#   17356-17762 behind it: east, south along x -575, east along z 1869, then south off the
+#               loop at x -247 (the boulder turns north there) up to the chest's stump; Link
+#               stops at (-231, 178, 2203), facing the chest at (-232, 178, 2245);
+#   17783 A opens the chest; Link lifts the sword out ("You got the Kokiri Sword!", the save
+#               byte of A281 goes 0 -> 1 at frame 18260); A at 18500 and 18600 turns the text's
+#               pages; from about 18730 Link stands by the open chest under control.
+# The boulder is timed by frame: a change before 17356 that makes Link late or early meets it.
+# The script holds 254 of the 256 lines the guest takes.
+650 START
+656 none
+900 A
+906 none
+1000 START
+1006 none
+1150 A
+1156 none
+1300 A
+1306 none
+1450 A
+1456 none
+1550 UP
+1556 none
+1600 A
+1606 none
+1750 A
+1756 none
+1900 A
+1906 none
+2050 A
+2056 none
+2200 A
+2206 none
+2350 A
+2356 none
+2500 A
+2506 none
+2650 A
+2656 none
+2800 A
+2806 none
+2950 A
+2956 none
+3100 A
+3106 none
+3250 A
+3256 none
+3400 A
+3406 none
+3550 A
+3556 none
+3700 A
+3706 none
+3850 A
+3856 none
+4000 A
+4006 none
+4150 A
+4156 none
+4300 A
+4306 none
+4450 A
+4456 none
+4600 A
+4606 none
+4750 A
+4756 none
+4900 A
+4906 none
+5050 A
+5056 none
+5200 A
+5206 none
+5350 A
+5356 none
+5500 A
+5506 none
+5650 A
+5656 none
+5800 A
+5806 none
+5950 A
+5956 none
+6100 A
+6106 none
+6250 A
+6256 none
+6400 A
+6406 none
+6550 A
+6556 none
+6700 A
+6706 none
+6850 A
+6856 none
+7000 A
+7006 none
+7150 A
+7156 none
+7300 A
+7306 none
+7450 A
+7456 none
+7600 A
+7606 none
+7750 A
+7756 none
+7900 A
+7906 none
+8050 A
+8056 none
+8200 A
+8206 none
+8350 A
+8356 none
+8500 A
+8506 none
+8650 A
+8656 none
+8800 A
+8806 none
+8950 A
+8956 none
+9100 A
+9106 none
+9250 A
+9256 none
+9400 A
+9406 none
+9550 A
+9556 none
+9700 A
+9706 none
+9850 A
+9856 none
+10000 A
+10006 none
+10150 A
+10156 none
+10300 A
+10306 none
+10450 A
+10456 none
+10600 A
+10606 none
+10750 A
+10756 none
+10900 A
+10906 none
+11050 A
+11056 none
+11200 A
+11206 none
+11350 A
+11356 none
+11500 A
+11506 none
+11650 A
+11656 none
+11800 A
+11806 none
+11950 A
+11956 none
+12100 A
+12106 none
+12250 A
+12256 none
+12400 A
+12406 none
+12550 A
+12556 none
+12700 A
+12706 none
+12850 A
+12856 none
+13000 A
+13006 none
+13150 A
+13156 none
+13300 A
+13306 none
+13400 none CPAD -156 0
+14300 none
+14400 A
+14406 none
+14550 A
+14556 none
+14700 A
+14706 none
+14800 none CPAD 0 -156
+15100 none CPAD 78 -135
+15191 none CPAD 128 -89
+15199 none CPAD 155 14
+15203 none CPAD 110 -110
+15213 none CPAD 147 -53
+15225 none CPAD 154 27
+15237 none CPAD 120 100
+15253 none CPAD 66 141
+15277 none CPAD 0 156
+15325 none CPAD -66 141
+15359 none CPAD 0 156
+15421 none CPAD 66 141
+15439 none CPAD 0 156
+15449 none CPAD -78 135
+15497 none CPAD -154 -27
+15583 none CPAD -147 53
+15595 none CPAD -110 110
+15615 none CPAD -53 147
+15643 none CPAD 27 154
+15663 none CPAD -53 147
+15711 none CPAD 27 154
+15855 none CPAD -66 141
+15937 none CPAD 0 156
+16101 none CPAD 156 0
+16127 none CPAD 147 53
+16133 none CPAD 120 100
+16139 none CPAD 89 128
+16143 none CPAD 128 89
+16157 none CPAD 100 120
+16171 none CPAD 53 147
+16175 none CPAD 0 156
+16177 none
+16197 none CPAD -154 -27
+16209 none CPAD -155 14
+16217 none CPAD -141 66
+16225 none CPAD -110 110
+16233 none CPAD -66 141
+16237 A
+16243 none CPAD -78 135
+16803 none CPAD -14 155
+16903 none CPAD -100 120
+16925 none CPAD 66 -141
+16965 none CPAD 120 -100
+16973 none CPAD 154 -27
+16981 none CPAD 151 40
+16987 none CPAD 120 100
+16993 none CPAD 66 141
+16997 none CPAD -40 151
+16999 none
+17356 none CPAD 27 154
+17381 none CPAD -40 151
+17401 none CPAD 156 0
+17427 none CPAD 141 66
+17437 none CPAD 100 120
+17457 none CPAD 40 151
+17493 none CPAD -27 154
+17521 none CPAD -154 27
+17537 none CPAD -135 78
+17549 none CPAD -100 120
+17567 none CPAD -40 151
+17603 none CPAD 27 154
+17641 none CPAD 141 66
+17661 none CPAD 100 120
+17681 none CPAD 40 151
+17709 none CPAD -27 154
+17741 none CPAD 40 151
+17763 none
+17783 A
+17789 none
+18500 A
+18506 none
+18600 A
+18606 none
