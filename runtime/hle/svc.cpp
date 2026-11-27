@@ -18,6 +18,21 @@ void hle_init() {
   // APPMEMTYPE table, type 0). That the game reads this word and sizes its heap from it is
   // measured.
   *reinterpret_cast<uint32_t*>(kConfigPage + 0x40) = 0x04000000;
+  // Shared page DATETIME_0 at +0x20 (docs/reference/Configuration Memory - 3dbrew.html): u64
+  // milliseconds since 1900-01-01, u64 system tick at which that was written, u32 0x0FFB0FF0 (the
+  // page: "set by PTM"), three u32 zero. The selector at +0 (bit 0) stays 0, so the game reads this
+  // slot. The game's reader (sub_004538b8, 0x0045399C-0x004539F0) takes a GetSystemTick count now,
+  // subtracts the tick field and scales the difference by 1000 / the u32 at +0x10, so a value
+  // written once against the virtual clock (A79; tick 0 at process start, A46) keeps the date right
+  // as the clock moves: no later update is needed. The start date is a choice (ledger A214).
+  constexpr uint64_t kDaysTo2026 = 126ull * 365 + 31;  // 1900-01-01 to 2026-01-01; 31 leap years
+  volatile uint32_t* dt = reinterpret_cast<volatile uint32_t*>(kSharedPage + 0x20);
+  const uint64_t ms = kDaysTo2026 * 86400000ull;
+  dt[0] = uint32_t(ms);
+  dt[1] = uint32_t(ms >> 32);
+  dt[2] = 0;  // tick at update: the virtual clock's start
+  dt[3] = 0;
+  dt[4] = 0x0FFB0FF0;  // 268,111,856: the tick rate (A46), the divisor the reader uses
   gsp_vram_map();
   threads_init();
 }
