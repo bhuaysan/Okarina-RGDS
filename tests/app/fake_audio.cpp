@@ -240,6 +240,7 @@ aaudio_result_t AAudioStream_requestStart(AAudioStream* s) {
 }
 aaudio_result_t AAudioStream_requestStop(AAudioStream* s) {
   std::lock_guard<std::recursive_mutex> l(g_lock);
+  if (s->closed) ++g_after_close;  // round 107: a call on a closed stream counts as one too
   s->started = false;
   return AAUDIO_OK;
 }
@@ -252,6 +253,7 @@ aaudio_result_t AAudioStream_requestPause(AAudioStream* s) {
 }
 aaudio_result_t AAudioStream_close(AAudioStream* s) {
   std::lock_guard<std::recursive_mutex> l(g_lock);
+  if (s->closed) ++g_after_close;
   g_last_closed = int(s - g_streams);
   s->closed = true;
   s->started = false;

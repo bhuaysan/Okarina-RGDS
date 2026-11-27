@@ -9,7 +9,7 @@
 //   interval the EGL swap interval, 1 vsync, 0 uncapped (default 1)
 //   warmup   seconds before the measurement starts (default 0)
 //   measure  seconds measured, then the guest is asked to stop; 0 measures nothing (default 0)
-//   wait     the boundary's wait timeout in ms (default 100, S11's)
+//   wait     the boundary's wait timeout in ms (default 1000 since round 107, WAIT_MS; S11's 100)
 //   depthcheck 1: before the guest starts, check the renderer's depth/stencil read-back on all
 //            2^24 depths on this GPU and log the result (round 079, ledger A167; default 0)
 //   profile  1: log the measured frames' time per stage (round 081, app/jni/app.cpp); 2: the
@@ -59,6 +59,16 @@ public final class Main extends Activity {
     // A103 invalidated). So the 3DS top screen goes to the presentation display (2) and the bottom
     // screen, the one with touch on a 3DS, to the activity's display (0).
     private static final boolean TOP_ON_PRESENTATION = true;
+
+    // Round 107: the boundary's wait timeout by default, ms (the "wait" extra). S11's 100 ms is
+    // shorter than waits that are no stall: on the RG DS the first frame's wait (the guest's
+    // start, 200-262 ms) and the app's slowest title frames (a shader compile: frame work up to
+    // 142 ms, while the guest waits on the full frame queue) timed out in every title run
+    // ("timeouts guest 0-1 app 2"), so a timeout said nothing was wrong. At 1000 ms a timeout
+    // means one side gave no sign for a second. The cost: the guest notices a dead app, and the
+    // app a guest that exits without a word, up to a second later (each named when it happens);
+    // a quiet guest is still ended by its own limit (quiet), checked once per timeout.
+    private static final int WAIT_MS = 1000;
 
     static {
         System.loadLibrary("oot3d");
@@ -158,7 +168,7 @@ public final class Main extends Activity {
         run = start(surface[0], surface[1], displayId[0], displayId[1], getFilesDir().getPath(),
               getApplicationInfo().nativeLibraryDir, i.getIntExtra("frames", 600),
               i.getIntExtra("interval", 1), i.getIntExtra("warmup", 0),
-              i.getIntExtra("measure", 0), i.getIntExtra("wait", 100),
+              i.getIntExtra("measure", 0), i.getIntExtra("wait", WAIT_MS),
               i.getIntExtra("depthcheck", 0), i.getIntExtra("profile", 0),
               i.getIntExtra("audio", 1), i.getIntExtra("audiohw", 8),
               text(i, "image", ""),
