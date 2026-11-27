@@ -1313,6 +1313,37 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
         echo "FAIL: guest test $short (exit $grc):"; grep -v '^svc ' "$FIX/guest-$tname.txt" | tail -8; fail=1
       fi
     done
+    # Round 098: the DSP's mixer. The tones in tests/guest/dsp_mix_tones.h are what
+    # tests/guest/dsp_mix.py makes (our own encoder); each t_dsp_mix_* program runs again with
+    # --audio-out, its file must be what dsp_mix.py's model of the same frames makes, and its log
+    # must be the one of the run without the option. A file that cannot be made is refused.
+    if python3 tests/guest/dsp_mix.py header - | cmp -s - tests/guest/dsp_mix_tones.h; then
+      echo "ok:   tests/guest/dsp_mix_tones.h is what tests/guest/dsp_mix.py makes"
+    else
+      echo "FAIL: tests/guest/dsp_mix_tones.h differs from 'python3 tests/guest/dsp_mix.py header -'"; fail=1
+    fi
+    for tname in t_dsp_mix_pcm t_dsp_mix_adpcm; do
+      rm -f "$FIX/$tname.wav"
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir "$tname" "tests/guest/$tname.c")" --audio-out "$FIX/$tname.wav" >"$FIX/guest-$tname-wav.txt" 2>&1; arc=$?
+      python3 tests/guest/dsp_mix.py check "$tname" "$FIX/$tname.wav" >"$FIX/dsp-mix-$tname.txt" 2>&1; mrc=$?
+      set -e
+      if [ "$arc" -eq 0 ] && [ "$mrc" -eq 0 ] && cmp -s "$FIX/guest-$tname-wav.txt" "$FIX/guest-$tname.txt"; then
+        echo "ok:   --audio-out of $tname is the model's mix, and the log is unchanged ($(cat "$FIX/dsp-mix-$tname.txt"))"
+      else
+        echo "FAIL: --audio-out of $tname (exit $arc, model $mrc):"; cat "$FIX/dsp-mix-$tname.txt"
+        cmp "$FIX/guest-$tname-wav.txt" "$FIX/guest-$tname.txt" | head -2; fail=1
+      fi
+    done
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --audio-out "$FIX/no-such-dir/a.wav" >"$FIX/guest-badwav.txt" 2>&1; g15=$?
+    set -e
+    if [ "$g15" -eq 2 ] && grep -q '^guest: FAIL audio-out: cannot create the file$' "$FIX/guest-badwav.txt" &&
+       ! grep -q '^guest: enter' "$FIX/guest-badwav.txt"; then
+      echo "ok:   guest refuses an --audio-out file it cannot create"
+    else
+      echo "FAIL: guest accepted an --audio-out file it cannot create (exit $g15)"; tail -2 "$FIX/guest-badwav.txt"; fail=1
+    fi
     # The first OpenArchive made the archive's directory, and nothing in it (ledger A73).
     if [ -d "$FIX/save/t_fs_save_archive/savedata" ] && [ -z "$(ls -A "$FIX/save/t_fs_save_archive/savedata")" ]; then
       echo "ok:   guest made the empty save archive directory under --save-dir"

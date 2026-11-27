@@ -12,6 +12,15 @@
 #define DV_CONFIG(area, i) ((volatile uint8_t*)((area) + 0x4u + (i) * 0xC0u))
 #define DV_STATUS(area, i) ((volatile uint8_t*)((area) + 0x1204u + (i) * 0xCu))
 #define DV_DSP_STATUS(area) ((volatile uint8_t*)((area) + 0x16E0u))
+#define DV_COEFF(area, i) ((volatile uint8_t*)((area) + 0x1324u + (i) * 0x20u))
+// The DSP configuration (structure 5) and its master volume (round 098, ledger A277): the f32
+// at +4 under dirty bit 16, as the game's setter 0x002D37C0 writes it.
+#define DV_CONFIG5(area) ((volatile uint8_t*)((area) + 0x1624u))
+#define DV_MASTER (1u << 16)
+// Linear memory for the buffers (round 098: the mixer reads them): 0x300000 bytes at virtual
+// 0x14000000, physical 0x20000000 (ledger A247), zero-filled; zeros decode as silence in every
+// codec (ADPCM: header 0 is pair 0, whose coefficients are 0 until set).
+#define DV_LINEAR_SIZE 0x300000u
 
 // The game's dirty masks (A261-A270): a start is what 0x004A39D8 and its callers send.
 #define DV_COEFFS (1u << 2)
@@ -52,6 +61,10 @@ static inline uint32_t dv_r32s(volatile const uint8_t* p) {
   return (v >> 16) | (v << 16);
 }
 static inline void dv_dirty(volatile uint8_t* c, uint32_t mask) { dv_w32(c, dv_r32(c) | mask); }
+static inline void dv_master(uint32_t area, uint32_t volume_f32) {
+  dv_w32(DV_CONFIG5(area) + 4, volume_f32);
+  dv_dirty(DV_CONFIG5(area), DV_MASTER);
+}
 
 // The sound thread: wakes at each audio frame and tells main (so that main is not woken by the
 // VBlank itself, threads.cpp idle_vblank).
@@ -67,8 +80,12 @@ static void dv_thread(uint32_t arg) {
 }
 
 // dsp::DSP set up as the game does it (0x0044A9F0): the frame count 4 in area 0, the pipe
-// write that starts the DSP, SetSemaphore; then the sound thread and the VBlank reader.
+// write that starts the DSP, SetSemaphore; then the sound thread and the VBlank reader; and,
+// for the mixer, the linear memory and a master volume of 1.0 in the area of the first frame.
 static inline void dv_setup(void) {
+  struct Regs l = {{0x10003, 0, 0, DV_LINEAR_SIZE, 3, 0}};   // ControlMemory: linear memory
+  svc_call(0x01, &l);
+  CHECK(l.r[0] == 0 && l.r[1] == 0x14000000u);
   vb_setup(1);
   CHECK(vb_start_reader() == 0);
   const uint32_t dsp = dsp_ready(&dv_event);
@@ -82,6 +99,7 @@ static inline void dv_setup(void) {
   struct Regs t = {{0x18, (uint32_t)dv_thread, 0, (uint32_t)(dv_stack + 256), 0xFFFFFFFEu, 0}};
   svc_call(0x08, &t);
   CHECK(t.r[0] == 0);
+  dv_master(dv_area(), DV_F32_1);
 }
 // The game's send (0x0049357C): the count into the area it wrote this frame, count + 1; then
 // one audio frame passes.

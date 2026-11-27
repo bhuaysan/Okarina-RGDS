@@ -15,6 +15,8 @@
 // while its three slots are full (round 078).
 // --measure, with --capture or --boundary, prints the guest's frame time split into stages as a
 // mean per frame over every n frames: "guest: MEASURE frames a-b ..." (round 089).
+// --audio-out names a WAV file (32728 Hz, stereo, s16) that receives every audio frame the
+// DSP's mixer makes (round 098); without it nothing is written, and the run is the same.
 // Every line this process prints about itself starts with "guest: "; the exit code says how
 // the run ended:
 //   0  the program called ExitProcess
@@ -37,7 +39,8 @@ int main(int argc, char** argv) {
   setvbuf(stderr, nullptr, _IOLBF, 0);
   // Options after the image, each with its value, each at most once, in any order.
   const char* why = "";
-  bool romfs = false, save_dir = false, frames = false, input = false, measure = false;
+  bool romfs = false, save_dir = false, frames = false, input = false, measure = false,
+       audio_out = false;
   const char* capture = nullptr;
   const char* boundary = nullptr;
   bool usage = argc < 2 || argc % 2 != 0;
@@ -72,6 +75,12 @@ int main(int argc, char** argv) {
         fprintf(stderr, "guest: FAIL measure: %s\n", why);
         return 2;
       }
+    } else if (strcmp(argv[i], "--audio-out") == 0 && !audio_out) {
+      audio_out = true;   // nothing is printed: the log is the same with and without it
+      if (!dsp_audio_out_set(argv[i + 1], &why)) {
+        fprintf(stderr, "guest: FAIL audio-out: %s\n", why);
+        return 2;
+      }
     } else if (strcmp(argv[i], "--capture") == 0 && capture == nullptr) {
       capture = argv[i + 1];   // opened just before the game starts, once nothing can refuse
     } else if (strcmp(argv[i], "--boundary") == 0 && boundary == nullptr) {
@@ -83,7 +92,7 @@ int main(int argc, char** argv) {
   if (usage) {
     fprintf(stderr, "usage: guest <code.elf> [--romfs <file>:<offset>:<size>] [--save-dir <dir>] "
                     "[--frames <n>] [--input-script <file>] [--capture <dir>] "
-                    "[--boundary <file>] [--measure <n>]\n");
+                    "[--boundary <file>] [--measure <n>] [--audio-out <file.wav>]\n");
     return 2;
   }
   Image image;
