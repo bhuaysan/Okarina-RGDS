@@ -1,0 +1,134 @@
+# The real program (OoT3D, USA Rev 1) from its title to a new game (round 084; format in
+# docs/guest-process.md section 11: "<frame> <buttons>", held from that frame until the next
+# line's). Every press is held 6 frames; the game samples the input once per frame. Run it with a
+# fresh, empty --save-dir: with a saved file 1 the presses land on other screens.
+#
+#   sh tools/run-guest.sh build/import/code.elf 2400 build/guest/guest --romfs <rom.cci>:0x2fd800:0x1c00c3f0 \
+#     --save-dir "$(mktemp -d)" --frames 9600 --input-script docs/input/new-game.input --capture <dir>
+#   build/pica-replay replay <dir> [<frame> <top.png> <bottom.png>]
+#
+# The run needs the owner's ROM, so tests/run.sh only checks that the guest accepts this file.
+#
+# The title: START opens the file select (its first frame is 752).
+650 START
+656 none
+# File 1, "New Game": A opens the name entry with the name "Link" filled in.
+900 A
+906 none
+# START moves the keyboard's cursor to OK; A takes the name; A answers "Is this name OK?" Yes.
+1000 START
+1006 none
+1150 A
+1156 none
+1300 A
+1306 none
+# "Save completed.": A returns to the file select. Its cursor is then on file 2 (an A would open
+# file 2's name entry); UP moves it to file 1.
+1450 A
+1456 none
+1550 UP
+1556 none
+# File 1 "Link": A at 1600 opens it, A at 1750 presses Start; the screens go black near frame
+# 2000 and the opening begins (the Deku Tree's words near 2300). A every 150 frames turns its text
+# pages, up to Link coming out of his house (near 8900). From about 9050 Link stands in Kokiri
+# Forest under the player's control; nothing more is pressed (--frames 9600).
+1600 A
+1606 none
+1750 A
+1756 none
+1900 A
+1906 none
+2050 A
+2056 none
+2200 A
+2206 none
+2350 A
+2356 none
+2500 A
+2506 none
+2650 A
+2656 none
+2800 A
+2806 none
+2950 A
+2956 none
+3100 A
+3106 none
+3250 A
+3256 none
+3400 A
+3406 none
+3550 A
+3556 none
+3700 A
+3706 none
+3850 A
+3856 none
+4000 A
+4006 none
+4150 A
+4156 none
+4300 A
+4306 none
+4450 A
+4456 none
+4600 A
+4606 none
+4750 A
+4756 none
+4900 A
+4906 none
+5050 A
+5056 none
+5200 A
+5206 none
+5350 A
+5356 none
+5500 A
+5506 none
+5650 A
+5656 none
+5800 A
+5806 none
+5950 A
+5956 none
+6100 A
+6106 none
+6250 A
+6256 none
+6400 A
+6406 none
+6550 A
+6556 none
+6700 A
+6706 none
+6850 A
+6856 none
+7000 A
+7006 none
+7150 A
+7156 none
+7300 A
+7306 none
+7450 A
+7456 none
+7600 A
+7606 none
+7750 A
+7756 none
+7900 A
+7906 none
+8050 A
+8056 none
+8200 A
+8206 none
+8350 A
+8356 none
+8500 A
+8506 none
+8650 A
+8656 none
+8800 A
+8806 none
+8950 A
+8956 none

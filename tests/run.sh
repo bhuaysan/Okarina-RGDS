@@ -1222,6 +1222,18 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     else
       echo "FAIL: guest --input-script option (exit $g12, $g13)"; tail -n 2 "$FIX/guest-twoinput.txt" "$FIX/guest-input-smoke.txt"; fail=1
     fi
+    # The committed scripts (docs/input/*.input, e.g. new-game.input of round 084): the real
+    # program needs the owner's ROM, so here the guest only has to accept each one and run.
+    for script in docs/input/*.input; do
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --input-script "$script" >"$FIX/guest-docinput.txt" 2>&1; g14=$?
+      set -e
+      if [ "$g14" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-docinput.txt"; then
+        echo "ok:   guest accepts the input script $script"
+      else
+        echo "FAIL: guest refused the input script $script (exit $g14)"; tail -n 2 "$FIX/guest-docinput.txt"; fail=1
+      fi
+    done
     # The C tests (tests/guest/guest_test.h). Adding tests/guest/t_<name>.c is all it takes:
     # it must end with PASS("<name>"), print no FAIL and reach no STOP.
     for src in tests/guest/t_*.c; do
