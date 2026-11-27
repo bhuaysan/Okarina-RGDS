@@ -5,9 +5,11 @@
 // boundary file (runtime/shared/boundary.h) in the app's private storage, starts the 32-bit
 // guest from the native-library directory (docs/spikes/S8-app-launch.md), and for each frame the
 // guest publishes: replays it through runtime/pica (replay.h, Session, in this context), frees
-// its slot, and shows the two screens' images turned by the library's screen_shown() - the same
-// images pica-replay writes as PNGs since card 077 (400x240 top, 320x240 bottom, ledger A164) -
-// each centred at its own size, or scaled down to fit. The guest runs the synthetic program of
+// its slot, and shows the two screens turned as the library's screen_shown() turns them - the
+// same images pica-replay writes as PNGs since card 077 (400x240 top, 320x240 bottom, ledger
+// A164) - each centred at its own size, or scaled down to fit. Since round 081 the screens come
+// from GL (session_screen_texture: the texture a DisplayTransfer in GL wrote), turned by the
+// blit's shader; nothing is read back for them. The guest runs the synthetic program of
 // round 078 or, named by the intent's extras (Main.java), a program and a container from the
 // app's private files directory (round 079). Everything it reports goes to logcat, tag "OOT3D".
 //
@@ -87,7 +89,10 @@ bool plain_name(const char* s, size_t n) {
          !(n == 2 && s[0] == '.' && s[1] == '.');
 }
 
-// The blit: one quad covering the viewport, sampling the RGBA texture of screen_shown()'s image.
+// The blit: one quad covering the viewport; each fragment is the image pixel (x, y) (y from the
+// top, `rows` x 240) that screen_shown() makes of the framebuffer's row x, pixel 239 - y, and
+// fetches that texel of the screen's texture (session_screen_texture: texel (p, r) pixel p of row
+// r). The pixel is the one GL_NEAREST picks from uv on a rows x 240 image (round 079's blit).
 const char* const kVertex =
     "#version 300 es\n"
     "out vec2 uv;\n"
@@ -98,11 +103,16 @@ const char* const kVertex =
     "}\n";
 const char* const kFragment =
     "#version 300 es\n"
-    "precision mediump float;\n"
-    "uniform sampler2D image;\n"
+    "precision highp float;\n"
+    "precision highp int;\n"
+    "uniform highp sampler2D image;\n"
+    "uniform int rows;\n"
     "in vec2 uv;\n"
     "out vec4 colour;\n"
-    "void main() { colour = vec4(texture(image, uv).rgb, 1.0); }\n";
+    "void main() {\n"
+    "  ivec2 i = clamp(ivec2(floor(uv * vec2(float(rows), 240.0))), ivec2(0), ivec2(rows - 1, 239));\n"
+    "  colour = vec4(texelFetch(image, ivec2(239 - i.y, i.x), 0).rgb, 1.0);\n"
+    "}\n";
 
 GLuint compile(GLenum kind, const char* text) {
   const GLuint s = glCreateShader(kind);
@@ -116,16 +126,15 @@ GLuint compile(GLenum kind, const char* text) {
 
 struct Screen {
   EGLSurface surface = EGL_NO_SURFACE;
-  GLuint texture = 0;
   EGLint width = 0, height = 0;
   int x = 0, y = 0, w = 0, h = 0;  // where the image goes
   bool placed = false;
 };
 
-// Shows screen i's image (screen_shown(): `width` x 240 pixels R, G, B, A, rows top first) on
-// its surface and swaps.
-bool present(EGLDisplay display, EGLContext context, Screen& s, const uint8_t* image,
-             uint32_t width, GLuint program, GLuint vao, int index, uint64_t* swap_ns) {
+// Shows screen i (its framebuffer's `width` rows as the GL texture `image`, 240 x width) turned
+// as an image of width x 240 pixels on its surface, and swaps.
+bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, uint32_t width,
+             GLuint program, GLuint vao, int index, uint64_t* swap_ns) {
   if (!eglMakeCurrent(display, s.surface, s.surface, context)) return false;
   if (!s.placed) {
     eglQuerySurface(display, s.surface, EGL_WIDTH, &s.width);
@@ -137,13 +146,6 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, const uint8_t* i
     s.w = int(float(width) * scale), s.h = int(240 * scale);
     s.x = (s.width - s.w) / 2, s.y = (s.height - s.h) / 2;
     s.placed = true;
-    glGenTextures(1, &s.texture);
-    glBindTexture(GL_TEXTURE_2D, s.texture);
-    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, GLsizei(width), 240);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     eglSwapInterval(display, g_opt.interval);
     // Surface y counts from the bottom; the log gives the top-left corner as screencap sees it.
     LOG("present %s screen on display %d surface %dx%d image %ux240 at x=%d y=%d size %dx%d",
@@ -161,11 +163,11 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, const uint8_t* i
   glClearColor(0, 0, 0, 1);
   glClear(GL_COLOR_BUFFER_BIT);
   glActiveTexture(GL_TEXTURE0);
-  glBindTexture(GL_TEXTURE_2D, s.texture);
-  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-  glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLsizei(width), 240, GL_RGBA, GL_UNSIGNED_BYTE, image);
+  glBindTexture(GL_TEXTURE_2D, image);
+  glBindSampler(0, 0);
   glViewport(s.x, s.y, s.w, s.h);
   glUseProgram(program);
+  glUniform1i(glGetUniformLocation(program, "rows"), GLint(width));
   glBindVertexArray(vao);
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   if (g_opt.profile == 2) glFinish();
@@ -288,11 +290,10 @@ void* run(void*) {
   // The work of a frame without the display: from the slot found to the slot freed (the replay
   // through runtime/pica and the GL calls it queues, not their completion on the GPU).
   uint64_t* work = static_cast<uint64_t*>(malloc(max_times * sizeof(uint64_t)));
-  // The two screens as screen_shown() turns them (at most 400 x 240 pixels of 4 bytes).
-  static uint8_t shown[2][400 * 240 * 4];
   size_t ntimes = 0, nwork = 0;
-  // The measured frames' app stages (ns): the wait for the frame, the turn, the present before
-  // the swaps, the swaps; the replay's own are profile::ns.
+  // The measured frames' app stages (ns): the wait for the frame, the screens' textures (the
+  // turn until round 081), the present before the swaps, the swaps; the replay's own are
+  // profile::ns.
   uint64_t app_wait = 0, app_shown = 0, app_present = 0, app_swap = 0;
   bool counting = false;
   uint64_t first = 0, measure_from = 0, measure_to = 0;
@@ -343,21 +344,32 @@ void* run(void*) {
       break;
     }
     ++k;
+    // Until a DisplayTransfer has loaded both screens nothing is shown (the game's first frames).
     uint32_t rows[2];
-    const uint8_t* img[2] = {session_screen(session, 0, &rows[0]), session_screen(session, 1, &rows[1])};
-    if (img[0] == nullptr || img[1] == nullptr) continue;
+    if (!session_screen_loaded(session, 0) || !session_screen_loaded(session, 1)) continue;
     uint64_t swap = 0;
-    for (int i = 0; i < 2; ++i) {
+    bool shown = true;
+    for (int i = 0; i < 2 && shown; ++i) {
       const uint64_t p0 = now_ns();
-      screen_shown(img[i], rows[i], shown[i]);
+      const GLuint image = session_screen_texture(session, i, &rows[i]);
       const uint64_t p1 = now_ns();
-      if (!present(display, context, screen[i], shown[i], rows[i], program, vao, i, &swap)) {
+      if (image == 0) {
+        LOG("FAIL %s", session_line(session));
+        shown = false;
+        continue;
+      }
+      if (!present(display, context, screen[i], image, rows[i], program, vao, i, &swap)) {
         LOG("FAIL present display %d: EGL error 0x%x", g_opt.display[i], eglGetError());
         ok = false;
       }
       if (counted) app_shown += p1 - p0, app_present += now_ns() - p1;
     }
     if (counted) app_present -= swap, app_swap += swap;
+    if (!shown) {
+      ok = false;
+      boundary::request_stop(m);
+      break;
+    }
     const uint64_t t = now_ns();
     if (first == 0) {
       first = t;
@@ -386,7 +398,7 @@ void* run(void*) {
         const uint64_t* p = profile::ns;
         LOG("MEASURE stages, profile %d, mean ms per frame over %zu frames: wait %.3f | replay: "
             "parse %.3f draw %.3f flush %.3f load %.3f gpu-wait %.3f read-colour %.3f "
-            "detile-colour %.3f depth-pass %.3f detile-depth %.3f transfer %.3f | turn %.3f "
+            "detile-colour %.3f depth-pass %.3f detile-depth %.3f transfer %.3f | screens %.3f "
             "present %.3f swap %.3f",
             g_opt.profile, nwork, double(app_wait) / f, double(p[profile::kParse]) / f,
             double(p[profile::kDraw]) / f, double(p[profile::kFlush]) / f,

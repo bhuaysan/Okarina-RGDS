@@ -45,8 +45,17 @@ bool session_shot(Session* session, const Shot* shot);
 const char* session_line(const Session* session);
 // Screen 0 (top) or 1 (bottom) as GSP last loaded it: *rows rows (400, 320) of 240 pixels of the
 // bytes B, G, R (the framebuffer info's RGB8, stride 0x2D0, ledger A125), or nullptr while no
-// DisplayTransfer has loaded it. Valid until the next session_frame().
-const uint8_t* session_screen(const Session* session, int screen, uint32_t* rows);
+// DisplayTransfer has loaded it (or when GL fails writing it to memory, the reason in
+// session_line()). Valid until the next session_frame().
+const uint8_t* session_screen(Session* session, int screen, uint32_t* rows);
+// The same screen as a GL texture of the session's context (Targets::screen_texture, round 081):
+// 240 x *rows texels, texel (p, r) pixel p of row r, its R, G, B in r, g, b; the texture a
+// DisplayTransfer in GL wrote, so that it is presented without a read-back, else one loaded from
+// memory. 0 while no DisplayTransfer has loaded it, or when GL fails (session_line()). Valid
+// until the next call here.
+uint32_t session_screen_texture(Session* session, int screen, uint32_t* rows);
+// Whether a DisplayTransfer has loaded screen 0 or 1 (nothing is synced or read).
+bool session_screen_loaded(const Session* session, int screen);
 void session_close(Session* session);
 
 // Turns a screen's framebuffer as session_screen() returns it (`rows` rows of 240 pixels B, G, R)

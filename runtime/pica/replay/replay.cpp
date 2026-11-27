@@ -5,8 +5,10 @@
 //           heap, which start as zeros (the document's "The memory a replay starts from");
 //           anywhere else stops by name. No assumption about which event wrote it. The GPU's
 //           own writes land in the same image: flushed GL targets, DisplayTransfer. Every
-//           reader and writer of VRAM here calls Targets::sync() first (card 068-a), and the
-//           replay's end Targets::finish(), so that what a flush left reaches VRAM in time;
+//           reader and writer of either memory here calls Targets::sync() first (card 068-a;
+//           since round 081 also of the linear heap, where a transfer's output may be held in
+//           GL), and the replay's end Targets::finish(), so that what a flush or a transfer in
+//           GL left reaches memory in time;
 //           every writer of either memory tells the pipeline's texture cache (Pipeline::written,
 //           card 074-b), and the targets tell it of their own writes.
 //   LIST    fed to runtime/pica as one command list (pica::Gpu::submit_list), in order; its
@@ -17,7 +19,8 @@
 //           follow them, ProcessCommandList through its LIST; each must be followed by those
 //           records, in order, before the next GX or FBINFO record (other MEMORY records may come
 //           between them). DisplayTransfer (card 067-b) is done here, from our image to our image
-//           (runtime/pica/transfer.h), and is followed by its FBINFO. Every other GX command, and
+//           (runtime/pica/transfer.h), or in GL from a held colour buffer (Targets::transfer,
+//           round 081), and is followed by its FBINFO. Every other GX command, and
 //           a transfer of another kind, has no implementation yet and stops by name (ROADMAP D16;
 //           ledger A108).
 //   FBINFO  the one a DisplayTransfer causes loads the screens (load_screens); the others, at a
@@ -81,8 +84,10 @@ struct State {
   Expected expected[3];
   int expect_next = 0, expect_end = 0;
   uint32_t gx = 0;  // the GX command whose records are expected
-  // Each screen's framebuffer in our memory as GSP last loaded it (top, bottom), or nullptr.
+  // Each screen's framebuffer in our memory as GSP last loaded it (top, bottom), or nullptr,
+  // and its address (as the framebuffer info gives it).
   const uint8_t* screen[2] = {nullptr, nullptr};
+  uint32_t screen_addr[2] = {0, 0};
 };
 
 // The screens' framebuffers: rows of 240 RGB8 pixels (the framebuffer info's stride, 0x2D0
@@ -144,12 +149,12 @@ uint32_t physical(uint32_t addr) {
                            : addr - kLinearBase + pipeline::Pipeline::kFcramPhysical;
 }
 
-// Before a reader (`write` false) or a writer of `size` bytes at `addr`: the GL targets write
-// back what they owe VRAM there (Targets::sync). Memory outside VRAM needs nothing. False when
-// the targets cannot (a write over draws not flushed, A126).
+// Before a reader (`write` false) or a writer of `size` bytes at `addr` (place() found them): the
+// GL targets write back what they owe memory there (Targets::sync), a flush's buffers in VRAM or
+// a transfer's output in either. False when the targets cannot (a write over draws not flushed,
+// A126).
 bool sync(State& s, uint32_t addr, uint32_t size, bool write) {
-  if (addr < kVramBase || addr - kVramBase >= kVramSize) return true;
-  return s.targets->sync(addr - kVramBase + pica::kVramPhysical, size, write);
+  return s.targets->sync(physical(addr), size, write);
 }
 
 // The FBINFO a DisplayTransfer causes: GSP "loads this framebuffer info entry data into GSP state
@@ -176,6 +181,7 @@ bool load_screens(State& s, const uint8_t* info, uint32_t k) {
     if (stride != kRowPixels * 3)
       return bad("pica: STOP FBINFO %s stride 0x%X frame %u", kScreen[i], stride, k);
     s.screen[i] = place(s, left, stride * kRows[i]);
+    s.screen_addr[i] = left;
     if (s.screen[i] == nullptr)
       return bad("pica: STOP FBINFO %s 0x%08X outside VRAM and the linear heap frame %u",
                  kScreen[i], left, k);
@@ -224,14 +230,17 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
       if (from == nullptr || to == nullptr || (from < to + out_bytes && to < from + in_bytes))
         return bad("pica: STOP GX DisplayTransfer 0x%08X+0x%X to 0x%08X+0x%X frame %u", w[1],
                    in_bytes, w[2], out_bytes, k);
-      if (!sync(s, w[1], in_bytes, false) || !sync(s, w[2], out_bytes, true)) {
+      // In GL when the source is a held colour buffer (round 081): nothing is read back.
+      bool in_gl = false;
+      if (!s.targets->transfer(t, physical(w[1]), in_bytes, physical(w[2]), out_bytes, &in_gl) ||
+          (!in_gl && (!sync(s, w[1], in_bytes, false) || !sync(s, w[2], out_bytes, true)))) {
         if (s.targets->gl_failure() != nullptr) {  // ours, not the game's: a FAIL (review 179)
           *stop = false;
           return bad("GL: frame %u GX DisplayTransfer: %s", k, s.targets->gl_failure());
         }
         return bad("pica: STOP GX DisplayTransfer into render targets not flushed frame %u", k);
       }
-      {
+      if (!in_gl) {
         profile::Scope transfer(profile::kTransfer);
         pica::display_transfer(t, from, to);
       }
@@ -301,11 +310,15 @@ void screen_shown(const uint8_t* framebuffer, uint32_t rows, uint8_t* rgba) {
 namespace {
 
 // The two screens at the end of frame k (replay.h, Shot), turned by screen_shown(): rows x 240
-// pixels (400x240 top, 320x240 bottom). The app presents the same images (round 079).
-bool write_screens(const State& s, const Shot& shot, uint32_t k) {
+// pixels (400x240 top, 320x240 bottom), from memory after a sync (a transfer's output held in GL
+// is written there first). The app presents the same images from GL (round 081).
+bool write_screens(State& s, const Shot& shot, uint32_t k) {
   for (int i = 0; i < 2; ++i) {
     if (s.screen[i] == nullptr)
       return bad("frame %u: no DisplayTransfer has loaded the %s screen", k, kScreen[i]);
+    if (!sync(s, s.screen_addr[i], kRowPixels * 3 * kRows[i], false))
+      return bad("GL: frame %u %s screen: %s", k, kScreen[i],
+                 s.targets->gl_failure() != nullptr ? s.targets->gl_failure() : "?");
     png::Image image;
     image.width = kRows[i], image.height = kRowPixels;
     image.rgba = static_cast<uint8_t*>(malloc(size_t(kRowPixels) * kRows[i] * 4));
@@ -397,7 +410,7 @@ int replay(const char* dir, const Shot* shot) {
   State s;
   s.vram = static_cast<uint8_t*>(calloc(kVramSize, 1));
   s.linear = static_cast<uint8_t*>(calloc(kLinearSize, 1));
-  targets::Targets targets(s.vram);
+  targets::Targets targets(s.vram, s.linear);
   pipeline::Pipeline pipeline(targets, s.vram, s.linear);
   s.targets = &targets;
   s.pipeline = &pipeline;
@@ -443,7 +456,7 @@ struct Session {
   pipeline::Pipeline pipeline;
   uint32_t next = 0;  // the frame record expected next
   bool over = false;  // a STOP or FAIL ended the replay
-  Session(uint8_t* vram, uint8_t* linear) : targets(vram), pipeline(targets, vram, linear) {
+  Session(uint8_t* vram, uint8_t* linear) : targets(vram, linear), pipeline(targets, vram, linear) {
     s.vram = vram;
     s.linear = linear;
     s.targets = &targets;
@@ -487,10 +500,34 @@ bool session_shot(Session* session, const Shot* shot) {
 
 const char* session_line(const Session*) { return g_line; }
 
-const uint8_t* session_screen(const Session* session, int screen, uint32_t* rows) {
+const uint8_t* session_screen(Session* session, int screen, uint32_t* rows) {
   if (screen < 0 || screen > 1) return nullptr;
+  State& s = session->s;
   *rows = kRows[screen];
-  return session->s.screen[screen];
+  if (s.screen[screen] == nullptr) return nullptr;
+  if (!sync(s, s.screen_addr[screen], kRowPixels * 3 * kRows[screen], false)) {
+    bad("GL: the %s screen: %s", kScreen[screen],
+        s.targets->gl_failure() != nullptr ? s.targets->gl_failure() : "?");
+    return nullptr;
+  }
+  return s.screen[screen];
+}
+
+bool session_screen_loaded(const Session* session, int screen) {
+  return screen >= 0 && screen <= 1 && session->s.screen[screen] != nullptr;
+}
+
+uint32_t session_screen_texture(Session* session, int screen, uint32_t* rows) {
+  if (screen < 0 || screen > 1) return 0;
+  State& s = session->s;
+  *rows = kRows[screen];
+  if (s.screen[screen] == nullptr) return 0;
+  const uint32_t texture =
+      s.targets->screen_texture(physical(s.screen_addr[screen]), kRows[screen], screen);
+  if (texture == 0)
+    bad("GL: the %s screen: %s", kScreen[screen],
+        s.targets->gl_failure() != nullptr ? s.targets->gl_failure() : "not in memory");
+  return texture;
 }
 
 void session_close(Session* session) {
