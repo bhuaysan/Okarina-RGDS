@@ -9,6 +9,10 @@ set -eu
 cd "$(dirname "$0")/.."
 
 ALL="romtool recomp pica docs app guest boundary tools"
+# The driver's own test (tests/tools) runs it over stub areas: AREA_ROOT holds <area>/run.sh
+# in place of tests/, AREA_LIST names them in place of ALL.
+[ -z "${AREA_LIST:-}" ] || ALL=$AREA_LIST
+ROOT=${AREA_ROOT:-tests}
 [ "$#" -gt 0 ] || set -- $ALL
 
 tmp=$(mktemp -d)
@@ -19,12 +23,12 @@ for a in "$@"; do
     *" $a "*) ;;
     *) echo "FAIL: tests/run.sh: no area named '$a' (areas: $ALL)"; fail=1; continue ;;
   esac
-  { set +e; sh "tests/$a/run.sh"; echo "$?" >"$tmp/$a.rc"; } | tee "$tmp/$a.out"
+  { set +e; sh "$ROOT/$a/run.sh"; echo "$?" >"$tmp/$a.rc"; } | tee "$tmp/$a.out"
   rc=$(cat "$tmp/$a.rc")
   if [ "$rc" -ne 0 ]; then
-    fail=1
+    echo "FAIL: $ROOT/$a/run.sh exited $rc"; fail=1
   elif ! grep -qx "AREA $a: PASS" "$tmp/$a.out"; then
-    echo "FAIL: tests/$a/run.sh exited 0 without its verdict line"; fail=1
+    echo "FAIL: $ROOT/$a/run.sh exited 0 without its verdict line"; fail=1
   fi
 done
 

@@ -292,6 +292,45 @@ case "$LAST_OUT" in
   *"FAIL: tests/run.sh: no area named 'nosuch-area'"*"ROMTOOL TESTS: FAIL"*) echo "ok:   the driver names the unknown area and fails" ;;
   *) echo "FAIL: the driver's answer to an unknown area: $LAST_OUT"; fail=1 ;;
 esac
+# (4b) The driver over stub areas (review 198's survivor: nothing exercised its verdict): an
+# area that fails, an area that exits 0 without its verdict line, and an unknown area each end
+# the gate non-zero with no PASS line; a passing area alone passes (the control).
+DS=$FIX/driver-stubs; rm -rf "$DS"; mkdir -p "$DS/good" "$DS/bad" "$DS/silent"
+printf 'echo "ok:   stub"\necho "AREA good: PASS"\n' >"$DS/good/run.sh"
+printf 'echo "FAIL: stub"\nexit 1\n' >"$DS/bad/run.sh"
+printf 'echo "ok:   stub"\n' >"$DS/silent/run.sh"
+drv_ok=1
+drv() { # drv <want exit> <want line> <area...>
+  w=$1; l=$2; shift 2
+  set +e
+  o=$(AREA_ROOT="$DS" AREA_LIST="good bad silent" sh tests/run.sh "$@" 2>&1); c=$?
+  set -e
+  if [ "$c" -ne "$w" ] || ! printf '%s\n' "$o" | grep -qx "$l"; then
+    drv_ok=0; echo "      [$*]: exit $c, want $w with [$l]"
+  fi
+  if [ "$w" -ne 0 ] && printf '%s\n' "$o" | grep -q 'TESTS: PASS'; then
+    drv_ok=0; echo "      [$*]: a PASS line although an area failed"
+  fi
+}
+drv 0 "ROMTOOL TESTS: PASS" good
+drv 1 "ROMTOOL TESTS: FAIL" good bad
+drv 1 "FAIL: $DS/bad/run.sh exited 1" bad good
+drv 1 "FAIL: $DS/silent/run.sh exited 0 without its verdict line" good silent
+drv 1 "FAIL: tests/run.sh: no area named 'nosuch' (areas: good bad silent)" good nosuch
+if [ "$drv_ok" -eq 1 ]; then
+  echo "ok:   the driver fails a failing area, an area without its verdict and an unknown area, with no PASS line"
+else
+  echo "FAIL: tests/run.sh's verdict over stub areas"; fail=1
+fi
+# (4c) The fast stage takes its areas from the mapping: preflight --fast over a docs-only change
+# (FAST_PATHS) runs the docs area alone and names every other area as not run.
+printf 'docs/reviews/README.md\n' >"$FIX/fast-docs.paths"
+expect 0 "preflight --fast over a docs-only change" env FAST_PATHS="$FIX/fast-docs.paths" sh tools/preflight.sh --fast
+case "$LAST_OUT" in
+  *"ok:   fixture tests, areas: docs"*"time  fast stage: "*"PREFLIGHT: PASS (skipped: test areas romtool recomp pica app guest boundary tools;"*"the full stage's APK, REA drift and ROM stage"*)
+    echo "ok:   the fast stage runs the mapped areas and names the rest as not run" ;;
+  *) echo "FAIL: preflight --fast over a docs-only change:"; printf '%s\n' "$LAST_OUT" | grep -v '^ok:' | sed 's/^/      /'; fail=1 ;;
+esac
 # (5) The ROM stage's run checks (ROADMAP item 79), without a ROM: a check passes only when it
 # exits 0 and its last line is its `# expect:` line; a wrong line, a failed exit and a check
 # with no expectation each fail the stage.
