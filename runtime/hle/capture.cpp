@@ -22,6 +22,12 @@
 // at a wait's timeout (its lock released) ends it with "guest: END the app is gone after <n>
 // frames" (exit 6); a frame larger than a slot stops by name (exit 3). Every end of the process
 // is written to the control page (run_state, exit_code).
+//
+// Round 103 (ROADMAP item 75, D24): when the app said it reads the boundary's audio ring
+// (audio_consumer), each audio frame the DSP's mixer makes is written there too, the guest
+// waiting at that idle while the app has the high-water mark's frames unread (boundary.h,
+// "Audio"); the app's stop request and the app found gone end the run there as at the frame
+// queue, a broken ring stops by name. Without --boundary, or without a consumer, nothing waits.
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -62,7 +68,8 @@ uint32_t g_used = 0, g_size = 0, g_records = 0;
 // differ run to run and every other line of the log must not. The stages (ns, summed over the
 // window): the compare of the linear heap with what the recording holds (record_changes without
 // the copies it makes), the copies into the frame record (lists, memory ranges, framebuffer
-// info), the writes of capture.bin, the wait for a free slot of the ring and the copy into it.
+// info), the writes of capture.bin, the wait for a free slot of the ring (since round 103 with
+// the audio ring's wait and copy: the audio frames' time inside the frame) and the copy into it.
 // The rest of the frame's wall time is the game's code and every other service call.
 uint32_t g_measure = 0;       // N, 0 while off
 uint64_t g_measure_at = 0;    // when the window began (0: at the next frame boundary)
@@ -218,14 +225,16 @@ void fbinfo() {
 // The frame record ends with the framebuffer info as it is now; it goes to capture.bin and its
 // entry to index.bin, and both are flushed, so a run that is killed leaves whole frames.
 // The boundary's end of this run: the line, the control page, and (outside at_exit) the exit.
-void boundary_end(int code, const char* line) {
+// ended: the frame being recorded was ended before (a publish); an end at an audio frame comes
+// in the middle of one, which at_exit ends as at any other exit.
+void boundary_end(int code, const char* line, bool ended = true) {
   fprintf(stderr, "%s\n", line);
   if (!g_exiting) g_exit_code = code;   // in at_exit the process ends with the code it has
   boundary::set_state(g_boundary, boundary::kStopped, g_exit_code);
   g_boundary.control = nullptr;   // nothing more is published
   // The frame was ended (and recorded) before the publish that ended the run: at_exit must not
   // end it a second time (review 178: it was then recorded twice and pica-replay refused it).
-  g_frame_ended = true;
+  g_frame_ended = ended;
   if (!g_exiting) exit(code);
 }
 
@@ -448,6 +457,33 @@ bool capture_boundary_set(const char* path, const char** why) {
 }
 
 void capture_exit_code(int code) { g_exit_code = code; }
+
+// --boundary's audio ring (round 103): one audio frame of the mixer, at the idle that raised it.
+void capture_boundary_audio(const int16_t* frame) {
+  if (g_boundary.control == nullptr || g_boundary.control->audio_consumer == 0) return;
+  static boundary::AudioWriter writer;
+  char line[160];
+  const uint64_t t0 = stage_start();
+  const boundary::Audio a = boundary::write_audio(g_boundary, writer, frame);
+  stage_add(kWait, t0);
+  switch (a) {
+    case boundary::Audio::kWritten:
+    case boundary::Audio::kDropped:
+      return;
+    case boundary::Audio::kStop:
+      snprintf(line, sizeof line, "guest: END the app asked to stop after %u frames", g_frame);
+      return boundary_end(5, line, false);
+    case boundary::Audio::kGone:
+      snprintf(line, sizeof line, "guest: END the app is gone after %u frames", g_frame);
+      return boundary_end(6, line, false);
+    case boundary::Audio::kBad:
+      snprintf(line, sizeof line,
+               "guest: STOP boundary: audio_read %u is not within the ring behind audio_written %u",
+               boundary::load(g_boundary.control->audio_read),
+               boundary::load(g_boundary.control->audio_written));
+      return boundary_end(3, line, false);
+  }
+}
 
 // --boundary's input block (round 082): the app's latest sample, read without waiting; the
 // latch (round 096) applied by boundary::take_input, which also acknowledges the sample.

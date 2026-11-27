@@ -38,6 +38,11 @@
 // (0x114), and one word the guest writes, the sequence number of the sample it read last
 // (0x140, a cache line of its own): a press and release between two guest frames is then still
 // seen for one frame ("The latch" below).
+// Round 103 (ROADMAP item 75, D21: the integrator's approval; layout version 4) adds the audio
+// ring (spike S15, Q3): the guest's mixed audio frames, 160 stereo s16 samples each, in a ring
+// of its own after the frame slots, with its indices and constants on the control page at
+// 0x200-0x307. The app says at create() whether it reads the ring; only then does the guest
+// write it and wait on it (D24's back-pressure). See "Audio" below.
 #ifndef RUNTIME_SHARED_BOUNDARY_H
 #define RUNTIME_SHARED_BOUNDARY_H
 
@@ -64,7 +69,8 @@
 namespace boundary {
 
 constexpr uint32_t kMagic = 0x4233544Fu;  // the bytes "OT3B" in file order (review 117's nit)
-constexpr uint32_t kLayoutVersion = 3;  // 2: the input block (round 082); 3: stick, latch (096)
+// 2: the input block (round 082); 3: stick, latch (096); 4: the audio ring (round 103)
+constexpr uint32_t kLayoutVersion = 4;
 constexpr uint32_t kPage = 0x1000;
 // The ring: one slot the guest writes, one the app renders, one ready (S11).
 constexpr uint32_t kFrameSlots = 3;
@@ -77,7 +83,25 @@ constexpr uint32_t kFrameSlots = 3;
 // A larger frame is refused by name (publish(), kTooBig), never cut.
 constexpr uint32_t kFrameSlotBytes = 8u << 20;
 constexpr uint32_t kSlotHeaderBytes = 0x40;
-constexpr uint32_t kFileBytes = kPage + kFrameSlots * kFrameSlotBytes;
+// The audio ring (round 103, "Audio" below): after the frame slots, so that they and the input
+// block do not move. One entry is one audio frame of the DSP: "160 samples per audio frame"
+// (docs/reference/DSP Memory Region - 3dbrew.html) at "32728Hz" (docs/reference/Hardware -
+// 3dbrew.html), stereo s16 interleaved left, right: the stream --audio-out writes (round 098).
+constexpr uint32_t kAudioFrameSamples = 160;
+constexpr uint32_t kAudioRate = 32728;
+constexpr uint32_t kAudioFrameBytes = kAudioFrameSamples * 2 * 2;   // 640
+// The guest waits while this many frames are unread (39.1 ms at 32728 Hz): S15 Q3's proposal,
+// two of the RG DS mixer's 20 ms bursts; the app may set another (audio_high_water), from 1 to
+// kAudioRingFrames, without a layout change (round E measures it on the device, ledger A308).
+constexpr uint32_t kAudioHighWater = 8;
+// The guest never writes past the high-water mark (it waits instead, and drops while the app is
+// stalled, "Audio" below), so entries past it would never be filled: S15's 128 (626 ms, sized
+// for a guest that runs on past a stalled app) shrinks to 4 x the default high-water mark,
+// room for round E to raise it to 156 ms. 5 pages.
+constexpr uint32_t kAudioRingFrames = 32;
+constexpr uint32_t kAudioRingOffset = kPage + kFrameSlots * kFrameSlotBytes;
+constexpr uint32_t kAudioRingBytes = kAudioRingFrames * kAudioFrameBytes;
+constexpr uint32_t kFileBytes = kAudioRingOffset + kAudioRingBytes;
 // Every wait ends after this many milliseconds unless the app sets another (wait_ms), S11's.
 constexpr uint32_t kDefaultWaitMs = 100;
 
@@ -121,7 +145,27 @@ struct Control {              // offset 0, one page
                               //       sample the guest acknowledged last (the latch, round 096)
   uint8_t pad3[0x140 - 0x118];
   uint32_t input_ack;         // 0x140 guest: the input_seq of the last sample it read (round 096)
-  uint8_t pad4[0x1000 - 0x144];
+  uint8_t pad4[0x200 - 0x144];
+  // 0x200-0x307: the audio ring (round 103, "Audio" below); each counter on a cache line of its
+  // own, the app's constants together.
+  uint32_t audio_written;     // 0x200 guest: audio frames written in total (frame n is in entry
+                              //       n % kAudioRingFrames)
+  uint8_t pad5[0x240 - 0x204];
+  uint32_t audio_read;        // 0x240 app: audio frames it has finished reading, in total
+  uint8_t pad6[0x280 - 0x244];
+  uint32_t audio_signal;      // 0x280 app; futex word the guest waits on at the high-water mark:
+                              //       +1 after each change of audio_read and of app_request
+  uint8_t pad7[0x2c0 - 0x284];
+  uint32_t audio_ring_frames;    // 0x2c0 app: kAudioRingFrames
+  uint32_t audio_frame_samples;  // 0x2c4 app: kAudioFrameSamples
+  uint32_t audio_rate;           // 0x2c8 app: kAudioRate
+  uint32_t audio_high_water;     // 0x2cc app: the guest waits while this many frames are unread
+  uint32_t audio_consumer;       // 0x2d0 app: 1 when it reads the ring, 0 when it does not (the
+                                 //       guest then neither writes nor waits on it)
+  uint8_t pad8[0x300 - 0x2d4];
+  uint32_t audio_timeouts;    // 0x300 guest: audio waits that ended by their timeout
+  uint32_t audio_dropped;     // 0x304 guest: audio frames not written because the app was stalled
+  uint8_t pad9[0x1000 - 0x308];
 };
 
 struct SlotHeader {           // at the start of each slot
@@ -143,6 +187,16 @@ static_assert(offsetof(Control, input_touch_xy) == 0x108 &&
               offsetof(Control, input_touch_down) == 0x10c);
 static_assert(offsetof(Control, input_cpad) == 0x110 && offsetof(Control, input_pressed) == 0x114);
 static_assert(offsetof(Control, input_ack) == 0x140);
+static_assert(offsetof(Control, audio_written) == 0x200 && offsetof(Control, audio_read) == 0x240);
+static_assert(offsetof(Control, audio_signal) == 0x280);
+static_assert(offsetof(Control, audio_ring_frames) == 0x2c0 &&
+              offsetof(Control, audio_frame_samples) == 0x2c4);
+static_assert(offsetof(Control, audio_rate) == 0x2c8 && offsetof(Control, audio_high_water) == 0x2cc);
+static_assert(offsetof(Control, audio_consumer) == 0x2d0);
+static_assert(offsetof(Control, audio_timeouts) == 0x300 && offsetof(Control, audio_dropped) == 0x304);
+static_assert(kAudioFrameBytes == 640 && kAudioRingOffset == 0x1801000 && kAudioRingBytes == 0x5000);
+static_assert(kAudioRingOffset % kPage == 0 && kAudioRingBytes % kPage == 0 && kFileBytes == 0x1806000);
+static_assert(kAudioHighWater >= 1 && kAudioHighWater <= kAudioRingFrames);
 static_assert(sizeof(Control) == kPage);
 static_assert(offsetof(SlotHeader, seq) == 0 && offsetof(SlotHeader, bytes_used) == 4);
 static_assert(sizeof(SlotHeader) == kSlotHeaderBytes);
@@ -305,7 +359,10 @@ inline uint32_t take_input(Control& c, Reader& r) {
 // --- the app ----------------------------------------------------------------------------------
 // Creates (or truncates) the file, maps it, writes the identity and the sizes, and takes the
 // exclusive lock that tells the guest the app is alive. Before the guest is started.
-inline bool create(const char* path, uint32_t wait_ms, Map* m, const char** why) {
+// audio_consumer (round 103): the app reads the audio ring (read_audio) and so paces the guest
+// (D24); high_water: the guest's wait mark, 1 to kAudioRingFrames.
+inline bool create(const char* path, uint32_t wait_ms, Map* m, const char** why,
+                   bool audio_consumer = false, uint32_t high_water = kAudioHighWater) {
   *why = "cannot create the boundary file";
   m->fd = open(path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
   if (m->fd < 0) return false;
@@ -323,6 +380,11 @@ inline bool create(const char* path, uint32_t wait_ms, Map* m, const char** why)
   c.frame_slots = kFrameSlots;
   c.frame_slot_bytes = kFrameSlotBytes;
   c.wait_ms = wait_ms;
+  c.audio_ring_frames = kAudioRingFrames;
+  c.audio_frame_samples = kAudioFrameSamples;
+  c.audio_rate = kAudioRate;
+  c.audio_high_water = high_water;
+  c.audio_consumer = audio_consumer ? 1 : 0;
   store(c.magic, kMagic);
   return true;
 }
@@ -388,10 +450,12 @@ inline void done(Map& m, uint32_t k) {
   signal(m.control->app_signal);
 }
 
-// The app asks the guest to end; the guest sees it at its next publish or wait.
+// The app asks the guest to end; the guest sees it at its next publish or wait, the audio
+// ring's wait too (its own futex word, so it is bumped as well: round 103).
 inline void request_stop(Map& m) {
   store(m.control->app_request, kStop);
   signal(m.control->app_signal);
+  signal(m.control->audio_signal);
 }
 
 // --- the guest --------------------------------------------------------------------------------
@@ -413,7 +477,10 @@ inline bool attach(const char* path, Map* m, const char** why) {
   *why = "the boundary file's identity or sizes are not this build's";
   return load(c.magic) == kMagic && c.layout_version == kLayoutVersion &&
          c.file_bytes == kFileBytes && c.frame_slots == kFrameSlots &&
-         c.frame_slot_bytes == kFrameSlotBytes && c.wait_ms != 0;
+         c.frame_slot_bytes == kFrameSlotBytes && c.wait_ms != 0 &&
+         c.audio_ring_frames == kAudioRingFrames && c.audio_frame_samples == kAudioFrameSamples &&
+         c.audio_rate == kAudioRate && c.audio_high_water >= 1 &&
+         c.audio_high_water <= kAudioRingFrames && c.audio_consumer <= 1;
 }
 
 // True once the app's exclusive lock is gone: the app has died (above, "Liveness").
@@ -452,6 +519,90 @@ inline Publish publish(Map& m, uint32_t k, const void* record, uint32_t size) {
   store(c.frame_seq, k + 1);  // release: the slot's bytes are visible before the count
   signal(c.guest_signal);
   return Publish::kOk;
+}
+
+// --- audio (round 103, ROADMAP item 75, D24) -------------------------------------------------
+// One producer, the guest, at each audio frame it raises (an idle: no guest thread runs), and one
+// consumer, the app's audio thread. The guest writes entry audio_written % kAudioRingFrames and
+// then stores audio_written + 1 (release); the app loads audio_written (acquire), copies the
+// unread entries, stores audio_read (release) and bumps audio_signal. So an entry's bytes are
+// written before the app can see them counted, and read before the guest can see them free: no
+// frame is ever read while it is written (the frame queue's rule; acquire and release as in
+// load()/store() above). The app never waits (its callback must not block) and the guest never
+// wakes it: the app reads at its own rate.
+//
+// Back-pressure (the owner's decision D24): with audio_consumer set, the guest writes while fewer
+// than audio_high_water frames are unread and waits on audio_signal while that many are, so the
+// app's reading paces the game in real time. A wait ends by the app's read, its stop request
+// (request_stop bumps audio_signal too) or wait_ms. A timeout is counted (audio_timeouts) and
+// the app's lock checked: the app gone, the guest ends as at the frame queue. The app alive but
+// not reading (its audio stalled) must not stall the game for ever, nor make every audio frame
+// cost wait_ms: after one timeout the guest drops each new frame at once, counted
+// (audio_dropped), for as long as audio_read stays where the timeout found it, and waits again
+// once the app has read. The newest frame is the one dropped, not the oldest unread: the app may
+// be copying the oldest at that moment, and only the drop keeps every entry with one writer at a
+// time. A design decision of round 103 (ledger A309).
+inline int16_t* audio_entry(const Map& m, uint32_t n) {
+  return reinterpret_cast<int16_t*>(m.base + kAudioRingOffset + (n % kAudioRingFrames) * kAudioFrameBytes);
+}
+
+// The app: copies up to `max` unread audio frames (2 x kAudioFrameSamples s16 each, left, right)
+// into `out`, oldest first, frees them for the guest and returns how many; never waits. *bad, and
+// 0, when audio_written is behind audio_read or more than the ring ahead of it (a broken
+// protocol).
+inline uint32_t read_audio(Map& m, int16_t* out, uint32_t max, bool* bad) {
+  Control& c = *m.control;
+  const uint32_t r = __atomic_load_n(&c.audio_read, __ATOMIC_RELAXED);   // the app's own word
+  const uint32_t unread = load(c.audio_written) - r;   // differences: a wrap does no harm
+  *bad = unread > kAudioRingFrames;
+  if (*bad || unread == 0 || max == 0) return 0;
+  const uint32_t n = unread < max ? unread : max;
+  for (uint32_t i = 0; i < n; ++i)
+    memcpy(out + i * 2 * kAudioFrameSamples, audio_entry(m, r + i), kAudioFrameBytes);
+  store(c.audio_read, r + n);   // release: the copies are done before the guest may reuse them
+  signal(c.audio_signal);
+  return n;
+}
+
+// The guest's state between audio frames: whether a wait has timed out with the app alive, and
+// the audio_read it found then (above: drop while it stays there).
+struct AudioWriter {
+  bool stalled = false;
+  uint32_t stalled_read = 0;
+};
+
+enum class Audio { kWritten, kDropped, kStop, kGone, kBad };
+
+// The guest, once per audio frame, when audio_consumer is set: writes `frame` (2 x
+// kAudioFrameSamples s16) into the next entry, waiting while audio_high_water frames are unread
+// (above). kDropped: not written, the app is stalled (counted); kStop: the app asked the guest to
+// end; kGone: a wait timed out and the app has died; kBad: audio_read is ahead of audio_written or
+// more than the ring behind it. Nothing is written in those cases.
+inline Audio write_audio(Map& m, AudioWriter& w, const int16_t* frame) {
+  Control& c = *m.control;
+  const uint32_t n = __atomic_load_n(&c.audio_written, __ATOMIC_RELAXED);   // the guest's own
+  for (;;) {
+    const uint32_t seen = load(c.audio_signal);
+    if (load(c.app_request) == kStop) return Audio::kStop;
+    const uint32_t r = load(c.audio_read);
+    if (n - r > kAudioRingFrames) return Audio::kBad;
+    if (n - r < c.audio_high_water) break;
+    if (w.stalled && r == w.stalled_read) {
+      store(c.audio_dropped, c.audio_dropped + 1);
+      return Audio::kDropped;
+    }
+    w.stalled = false;
+    if (!wait(c.audio_signal, seen, c.wait_ms)) {
+      store(c.audio_timeouts, c.audio_timeouts + 1);
+      if (app_gone(m)) return Audio::kGone;
+      w.stalled = true;   // the next pass drops this frame unless the app has read meanwhile
+      w.stalled_read = r;
+    }
+  }
+  w.stalled = false;
+  memcpy(audio_entry(m, n), frame, kAudioFrameBytes);
+  store(c.audio_written, n + 1);   // release: the entry's bytes are visible before the count
+  return Audio::kWritten;
 }
 
 }  // namespace boundary

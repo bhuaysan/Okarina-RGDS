@@ -100,6 +100,12 @@ bool capture_measure_set(const char* text, const char** why);
 // The code the process is about to exit with (0 ExitProcess, 3 STOP, 4 END), for the boundary's
 // control page; called just before each exit().
 void capture_exit_code(int code);
+// --boundary (round 103): one audio frame of the DSP's mixer (2 x 160 s16, left, right), raised
+// at an idle, into the boundary's audio ring when the app reads it (runtime/shared/boundary.h,
+// "Audio"): waits while the app has the high-water mark's frames unread; may end the run (the
+// app's stop request, the app gone, a broken ring). Returns at once without --boundary or
+// without a consumer; capture.cpp.
+void capture_boundary_audio(const int16_t* frame);
 // --boundary (round 082): the input sample the app wrote last into the boundary's input block
 // (runtime/shared/boundary.h, "Input"), read without waiting for the app; false, and nothing
 // set, without --boundary. *pad is this frame's buttons with the latch applied (round 096,
