@@ -22,7 +22,9 @@
 // logged as a mean per frame; 2 also waits for the GPU (glFinish) before each read-back and
 // before the swaps, so that a stage's time includes the GPU work it queued. Since round 086 both
 // also log the GPU time of each replayed frame's work from timer queries (GpuTimer), where the
-// GPU has GL_EXT_disjoint_timer_query.
+// GPU has GL_EXT_disjoint_timer_query. Since round 089 the MEASURE line also has the mean rate
+// (frames shown per second over the window), and with profile 1 or 2 the guest is started with
+// --measure 100: its own stages go to guest.log, every 100 frames ("guest: MEASURE ...").
 #include <android/log.h>
 #include <android/native_window_jni.h>
 #include <EGL/egl.h>

@@ -133,7 +133,10 @@ outside VRAM and the linear heap.) The guest needs no knowledge of the PICA200 f
   of 32 bytes keeps a lone changed block's record header (16 bytes) at a third of the record,
   where whole pages would record 4 KiB for each of the game's 60-byte vertex buffers. Pages the
   game freed are skipped. The guest decodes no PICA200 register for this. This is ledger
-  **A111**.
+  **A111**. Since round 089 (review 186) only the pages written since their last compare are
+  compared: a compared page is made read-only, its first write faults once and marks it (write
+  tracking, `runtime/hle/capture.cpp`; ledgers A216, A217). The records are the same bytes as
+  the full compare's; the cost before each command is the written pages, not the whole heap.
 
 **Completeness check (round 058 fix, review 119), frames 0–1000 of the real program:** a
 scratch decoder of the recording (review 119's, written from `GPU_Internal Registers` and

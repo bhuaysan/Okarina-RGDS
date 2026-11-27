@@ -1750,6 +1750,33 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/f_capture_heap_edge.elf" ]; the
     echo "FAIL: the capture of f_capture_heap_edge (exit $che):"; cat "$FIX/capture-heap-edge.txt"; fail=1
   fi
 fi
+# (5) Round 089, capture's write tracking (review 186): every writer of the linear heap reaches
+# the recording - the program's own store into a page protected by a compare, FSFile Read's
+# pread (a kernel write, no fault), a service's memcpy (CFG), a page committed after the
+# tracking began, a second store after the page was protected again
+# (tests/guest/f_capture_track.c, tests/capture-track-check.py); and a write to a page freed
+# after a compare protected it still kills the process under --capture (c_capture_freed, run
+# without --capture by the c_ loop above).
+if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/f_capture_track.elf" ] && [ -e "$FIX/guest/c_capture_freed.elf" ]; then
+  rm -rf "$FIX/cap-tr" "$FIX/cap-fr"
+  set +e
+  sh tools/run-guest.sh "$FIX/guest/f_capture_track.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-tr" >"$FIX/guest-cap-tr.txt" 2>&1; ctr=$?
+  python3 tests/capture-track-check.py "$FIX/cap-tr" >"$FIX/capture-track.txt" 2>&1
+  (ulimit -c 0; sh tools/run-guest.sh "$FIX/guest/c_capture_freed.elf" 30 "$FIX/guest/guest" --capture "$FIX/cap-fr" >"$FIX/guest-cap-fr.txt" 2>&1); cfr=$?
+  set -e
+  if [ "$ctr" -eq 4 ] && grep -aqx 'debug: PASS capture_track' "$FIX/guest-cap-tr.txt" &&
+     grep -qx 'CAPTURE TRACK: PASS 5 frames, the model equals the guest heap at 4 commands' "$FIX/capture-track.txt"; then
+    echo "ok:   the capture's write tracking records every writer of the linear heap (store, pread, service, new page)"
+  else
+    echo "FAIL: the capture of f_capture_track (exit $ctr):"; cat "$FIX/capture-track.txt"; tail -n 3 "$FIX/guest-cap-tr.txt"; fail=1
+  fi
+  if [ "$cfr" -eq 139 ] && grep -aq '^debug: VRAM read$' "$FIX/guest-cap-fr.txt" &&
+     ! grep -aq '^debug: PASS\|^debug: FAIL\|^guest: STOP' "$FIX/guest-cap-fr.txt"; then
+    echo "ok:   under --capture a write to a freed linear page still kills the process"
+  else
+    echo "FAIL: c_capture_freed under --capture was not killed (exit $cfr):"; tail -n 3 "$FIX/guest-cap-fr.txt"; fail=1
+  fi
+fi
 # --- end of round 069 ---------------------------------------------------------------------------
 
 # The overnight loop. An unattended session is only as safe as the gate that

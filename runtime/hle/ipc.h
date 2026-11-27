@@ -97,6 +97,9 @@ void capture_gx(const uint32_t* entry);
 void capture_list(uint32_t addr, uint32_t size);        // ProcessCommandList's list, as it is now
 void capture_memory(uint32_t addr, uint32_t size);      // guest bytes the GPU sees from now on
 void capture_framebuffer_info();                        // GSP's framebuffer info, as it is now
+// A system call is about to write these guest bytes (FSFile Read's pread): with --capture or
+// --boundary the write tracking's read-only pages there become writable first (round 089).
+void capture_will_write(uint32_t addr, uint32_t size);
 void capture_frame(uint32_t frame);                     // VBlank pair `frame` was raised
 // The end of the linear heap handed out so far: every linear allocation of ControlMemory lies
 // in 0x14000000 up to this address (a freed one is no longer guest memory); svc_memory.cpp.
