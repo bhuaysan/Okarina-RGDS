@@ -30,6 +30,8 @@ import android.hardware.display.DisplayManager;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.Display;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -118,6 +120,7 @@ public final class Main extends Activity {
         SurfaceView own = new SurfaceView(this);
         own.getHolder().addCallback(new Holder(onActivity));
         setContentView(own);
+        own.setOnTouchListener(Input.TOUCH);  // round 082: the bottom screen's touches
         displayId[onActivity] = getWindowManager().getDefaultDisplay().getDisplayId();  // API 26
         DisplayManager dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
         Display[] ds = dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION);
@@ -129,10 +132,23 @@ public final class Main extends Activity {
         SurfaceView other = new SurfaceView(presentation.getContext());
         other.getHolder().addCallback(new Holder(onPresentation));
         presentation.setContentView(other);
+        // Round 082: the presentation never takes the key focus: the buttons reach the activity.
+        presentation.getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
         presentation.show();
         displayId[onPresentation] = ds[0].getDisplayId();
         Log.i(TAG, "presentation on display " + ds[0].getDisplayId() + "; top screen on display "
                    + displayId[0] + ", bottom screen on display " + displayId[1]);
+    }
+
+    // Round 082: the RG DS's buttons and d-pad go to the guest (Input.java); others to Android.
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        return Input.key(e) || super.dispatchKeyEvent(e);
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent e) {
+        return Input.motion(e) || super.dispatchGenericMotionEvent(e);
     }
 
     @Override

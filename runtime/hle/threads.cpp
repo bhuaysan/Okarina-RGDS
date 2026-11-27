@@ -137,8 +137,8 @@ void wake_sleepers() {
 // rule (the owner's rule D9, ledger A78): the event the game registered for it is signalled,
 // and the threads it wakes count as woken by this idle. With --frames N the run ends at the
 // first idle after the Nth pair (guest: END, exit 4), after the stops above have been checked.
-// With --input-script, HID's PAD section is written last and its two events are signalled
-// (ledger A81).
+// With --input-script or the app's input (--boundary), HID's sections are written last and its
+// two events are signalled (ledgers A81, A177).
 // A VBlank pair moves the virtual clock on to the next 1/60 s boundary (ledger A79); GX
 // completions alone do not move it ("a transfer ends long before the next VBlank").
 void idle_vblank() {
@@ -166,7 +166,7 @@ void idle_vblank() {
       audio->b = 1;
       wake_waiters(audio);
     }
-    KObject* input[2];   // --input-script: this frame's PAD entry, then its events (A81)
+    KObject* input[2];   // the script's or the app's input, then HID's events (A81, A177)
     for (uint32_t i = 0, n = hid_input_frame(g_frames, g_ticks, input); i < n; ++i) {
       input[i]->b = 1;
       wake_waiters(input[i]);

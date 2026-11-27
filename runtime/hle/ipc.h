@@ -44,8 +44,10 @@ KObject* gsp_vblank(bool* pair);
 KObject* dsp_audio_frame();
 // With --input-script, once the game has mapped HID's shared memory: at the idle of VBlank pair
 // `frame` (from 1), write one PAD entry with the buttons the script holds then, stamped with the
-// virtual clock's `ticks`; put the two events to signal into events[0..1] and return 2. Else
-// return 0 and write nothing (ledgers A66, A81); ipc_hid.cpp.
+// virtual clock's `ticks`; put the two events to signal into events[0..1] and return 2. Without
+// the script but with --boundary (round 082): the same, with the app's latest buttons, and one
+// touch-screen entry with its latest touch. Else return 0 and write nothing (ledgers A66, A81,
+// A177); ipc_hid.cpp.
 uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events);
 // VRAM, mapped read-only for the game and registered (ledger A76); called once by hle_init().
 void gsp_vram_map();
@@ -81,6 +83,10 @@ bool capture_boundary_set(const char* path, const char** why);
 // The code the process is about to exit with (0 ExitProcess, 3 STOP, 4 END), for the boundary's
 // control page; called just before each exit().
 void capture_exit_code(int code);
+// --boundary (round 082): the input sample the app wrote last into the boundary's input block
+// (runtime/shared/boundary.h, "Input"), read without waiting for the app; false, and nothing
+// set, without --boundary or once the run has ended there.
+bool capture_boundary_input(uint32_t* pad, uint32_t* touch_xy, uint32_t* touch_down);
 // A GX command about to run: unless it is FlushCacheRegions, first the linear-heap bytes changed
 // since they were last recorded (ledger A111), then its 8 words.
 void capture_gx(const uint32_t* entry);
