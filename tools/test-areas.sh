@@ -33,11 +33,10 @@ while IFS= read -r p || [ -n "$p" ]; do
     runtime/shared/*) add boundary guest app pica ;;
     tests/boundary/*) add boundary guest ;;
     app/*|tests/app/*) add app ;;
-    tools/overnight.sh|tools/guard-autonomy.sh|tools/verdict.py|docs/overnight/*|tests/tools/*) add tools ;;
-    .vibe/*) add tools ;;
+    tests/tools/*) add tools ;;
     docs/input/*) add guest app ;;
     docs/reference/*) add pica ;;
-    docs/*|tests/docs/*|.claude/*|tools/session-context.py|ROADMAP.md|AGENTS.md|PLAN.md|README.md) ;;
+    docs/*|tests/docs/*|.claude/*|ROADMAP.md|AGENTS.md|PLAN.md|README.md) ;;
     *) everything=1 ;;
   esac
 done

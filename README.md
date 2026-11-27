@@ -84,11 +84,9 @@ one that matters.
 
 ## Handover
 
-There is no `START.md` to go stale. State is *derived*: `.vibe/hooks.toml` runs
-`tools/session-context.py` at session start and injects the current commit,
-phase, blocker and top of the queue as context. `AGENTS.md` carries the rules
-(loaded automatically), `ROADMAP.md` the queue. Run
-`python3 tools/session-context.py` to see exactly what a new session sees.
+There is no `START.md` to go stale. `AGENTS.md` carries the rules (loaded
+automatically), `ROADMAP.md` the live queue, `docs/learnings.md` the rules
+retros merged. A session reads them at its start.
 
 ## Target hardware
 
