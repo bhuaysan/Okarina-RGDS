@@ -35,6 +35,7 @@
 #include <unistd.h>
 
 #include "../../runtime/shared/boundary.h"
+#include "input.h"
 #include "replay.h"
 #include "targets.h"
 
@@ -144,6 +145,7 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, const uint8_t* i
     LOG("present %s screen on display %d surface %dx%d image %ux240 at x=%d y=%d size %dx%d",
         index == 0 ? "top" : "bottom", g_opt.display[index],
         s.width, s.height, width, s.x, s.height - s.y - s.h, s.w, s.h);
+    if (index == 1) input_place(s.x, s.height - s.y - s.h, s.w, s.h, int(width));  // round 082
   }
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
   glDisable(GL_DEPTH_TEST);
@@ -244,6 +246,7 @@ void* run(void*) {
     LOG("FAIL boundary: %s", why);
     return nullptr;
   }
+  input_attach(m.control);  // round 082: the UI thread's input goes into the block from now on
   Session* session = session_open();
   if (session == nullptr) {
     LOG("FAIL out of memory");

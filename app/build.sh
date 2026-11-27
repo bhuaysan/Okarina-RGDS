@@ -32,12 +32,12 @@ PICA=$(ls runtime/pica/*.cpp runtime/pica/replay/*.cpp | grep -v -e '/replay/mai
 # shellcheck disable=SC2086
 "$BIN/aarch64-linux-android34-clang++" -std=c++20 -O2 -shared -fPIC -Wall -Wextra -Werror \
   -fno-exceptions -fno-rtti -I runtime/pica -I runtime/pica/replay -Wl,--no-undefined \
-  -o "$LIB/liboot3d.so" app/jni/app.cpp $PICA \
+  -o "$LIB/liboot3d.so" app/jni/app.cpp app/jni/input.cpp $PICA \
   -landroid -llog -lEGL -lGLESv3 -static-libstdc++
 
 "$BT/aapt2" link -o "$OUT/base.apk" --manifest app/AndroidManifest.xml -I "$JAR"
 javac --release 11 -Xlint:-options -cp "$JAR" -d "$OUT/classes" \
-  app/src/dev/oot3dnative/app/Main.java
+  app/src/dev/oot3dnative/app/Main.java app/src/dev/oot3dnative/app/Input.java
 "$BT/d8" --lib "$JAR" --min-api 26 --output "$OUT/dex" $(find "$OUT/classes" -name '*.class')
 cp "$OUT/dex/classes.dex" "$OUT/apk/"
 cp "$OUT/base.apk" "$OUT/unsigned.apk"

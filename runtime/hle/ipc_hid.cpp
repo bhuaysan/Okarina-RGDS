@@ -1,12 +1,14 @@
 // The input service "hid:USER" (docs/overnight/046-hid-shared-memory.md). Command headers:
 // docs/reference/HID Services - 3dbrew.html; request and reply of each command: its own saved
 // page, HID_<command> - 3dbrew.html; the shared memory: HID Shared Memory - 3dbrew.html. Real
-// input is not built yet (PLAN.md §4.6: it will come from the app). Without --input-script
-// nothing writes the shared memory, so it reads as no button pressed, the circle pad centred and
-// no touch (ledger A66); with it, the PAD section is written at each frame (the owner's rule
-// D12, ledger A81; docs/overnight/056-a-input-script.md). Only what the game's own run has
-// asked for is answered.
+// input comes from the app through the boundary (round 082, ledger A177). Without
+// --input-script and without --boundary nothing writes the shared memory, so it reads as no
+// button pressed, the circle pad centred and no touch (ledger A66); with the script, the PAD
+// section is written at each frame (the owner's rule D12, ledger A81); with the boundary and no
+// script, the PAD and touch sections from the app's latest sample. Only what the game's own run
+// has asked for is answered.
 #include <fcntl.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -52,6 +54,10 @@ ScriptLine g_script[256];
 uint32_t g_script_count = 0, g_script_next = 0;
 uint32_t g_pad = 0;           // the buttons held now
 uint32_t g_pad_updates = 0;   // PAD entries written so far
+// --boundary (round 082): the touch of the app's last sample and whether one was taken, for the
+// log line that names every change.
+uint32_t g_app_touch_xy = 0, g_app_touch_down = 0;
+bool g_app_seen = false;
 
 // HID Shared Memory, "PAD State": bits 0-11 are these buttons, in this order.
 constexpr const char* kButtons[12] = {"A",  "B",    "SELECT", "START", "RIGHT", "LEFT",
@@ -116,9 +122,32 @@ bool hid_input_script_set(const char* path, const char** why) {
 }
 
 uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events) {
-  if (g_script_count == 0 || g_shared == nullptr || g_shared->b == 0) return 0;
-  while (g_script_next < g_script_count && g_script[g_script_next].frame <= frame)
-    g_pad = g_script[g_script_next++].pad;
+  if (g_shared == nullptr || g_shared->b == 0) return 0;
+  // The source of this frame's input: the script when there is one (D12: it stays the test
+  // tool, and a run with both reads nothing from the app), else the app's latest sample through
+  // the boundary (round 082, ledger A177), else none: nothing is written (A66).
+  uint32_t touch_xy = 0, touch_down = 0;
+  bool app = false;
+  if (g_script_count != 0) {
+    while (g_script_next < g_script_count && g_script[g_script_next].frame <= frame)
+      g_pad = g_script[g_script_next++].pad;
+  } else {
+    uint32_t pad = 0;
+    if (!capture_boundary_input(&pad, &touch_xy, &touch_down)) return 0;
+    // The app writes only the twelve buttons and a pixel of the 320x240 bottom screen
+    // (boundary.h, "Input"); anything else is a broken app, stopped by name, never passed on.
+    const uint32_t x = touch_xy & 0xFFFF, y = touch_xy >> 16;
+    if ((pad & ~0xFFFu) != 0 || touch_down > 1 || (touch_down == 0 && touch_xy != 0) || x >= 320 ||
+        y >= 240)
+      hle_stop("boundary input: pad 0x%08x touch %u at (%u, %u) is not a sample the app writes",
+               unsigned(pad), unsigned(touch_down), unsigned(x), unsigned(y));
+    if (!g_app_seen || pad != g_pad || touch_xy != g_app_touch_xy ||
+        touch_down != g_app_touch_down)
+      fprintf(stderr, "guest: input frame %u pad 0x%03x touch %s %u %u\n", unsigned(frame),
+              unsigned(pad), touch_down != 0 ? "down" : "up", unsigned(x), unsigned(y));
+    g_pad = pad, g_app_touch_xy = touch_xy, g_app_touch_down = touch_down, g_app_seen = true;
+    app = true;
+  }
   // HID Shared Memory, offset 0: +0 the tick of this update, +8 the one before, +0x10 the index
   // of the entry written last, +0x1C the current PAD state, +0x20 the raw circle pad (0); the
   // entries of 0x10 bytes at +0x28, index 0 first, then 1, ..., 7, then 0 again: the PAD state,
@@ -136,6 +165,26 @@ uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events) {
   memcpy(block + 0x28 + 0x10 * index, entry, sizeof entry);
   memcpy(block + 0x10, &index, 4);
   memcpy(block + 0x1C, &g_pad, 4);
+  if (app) {
+    // HID Shared Memory, offset 0xA8, the touch screen: +0 the tick of this update, +8 the one
+    // before, +0x10 the index of the entry written last, +0x18 the raw entry (left 0: the page
+    // does not give its format and the game's reader does not read it, A179), the entries of 8
+    // bytes at +0x20, index 0 to 7 as for the PAD: X (u16), Y (u16), at +4 the u8 "0x1 indicates
+    // that this entry contains actual data"; "all-zero when the touch-screen is not being
+    // touched". The game's touch reader (0x0044B248, called with a count of 1 from 0x00436CD4)
+    // reads the ticks, the index and the entry at the index (A179); X and Y are pixels of the
+    // 320x240 bottom screen with (0, 0) at its top left as the app maps them (A180).
+    uint8_t* touch = block + 0xA8;
+    uint8_t item[8] = {};
+    if (touch_down != 0) {
+      memcpy(item, &touch_xy, 4);   // X in bits 0-15, Y in 16-31: the entry's +0 and +2
+      item[4] = 1;
+    }
+    memcpy(touch + 0x8, touch, 8);
+    memcpy(touch, &ticks, 8);
+    memcpy(touch + 0x20 + 8 * index, item, 8);
+    memcpy(touch + 0x10, &index, 4);
+  }
   if (mprotect(block, kSharedSize, PROT_READ) != 0) hle_stop("HID input: mprotect");
   // HID_GetIPCHandles: the first two events are each "signaled by HID-module, when the
   // sharedmem +0(PAD/circle-pad)/+0xA8(touch-screen) region was updated".
