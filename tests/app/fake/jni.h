@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 typedef int32_t jint;
+typedef int64_t jlong;
 typedef float jfloat;
 typedef uint8_t jboolean;
 typedef struct _jobject* jobject;

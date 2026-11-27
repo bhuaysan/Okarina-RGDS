@@ -24,6 +24,17 @@
 //                 is left; the sink reopens after an error in both runs, its counts per run
 //   activity-end  stop() while a run goes on: the run ends by name ("ended: the activity
 //                 ended"), the guest is asked and ends, nothing is left, within 2 s
+// Leaving the screen and coming back (round 107; Main.java's pause and resume):
+//   pause         pause() during a run releases the windows and surfaces at once, the run reads
+//                 no frame and the sink pauses while the guest lives; resume() makes new ones and
+//                 the run ends ok with every frame
+//   pause-quiet   a pause during a wait for a frame does not count towards quiet (review 197 N6)
+//   pause-stop    stop() of a paused run ends it by name within 2 s
+//   pause-early   pause() and resume() while the run starts: no surface on a released window
+//   takeover      a second start() while the first run goes on (review 197 N4): the first ends
+//                 by name and is released, the second runs; the first's calls do nothing to it
+//   no-surfaceless  without EGL_KHR_surfaceless_context the run ends at its start, by name
+// Every case: no EGL misuse (tests/app/fake.h, egl_misuse).
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,13 +49,15 @@
 
 #include "fake.h"
 
-extern "C" void Java_dev_oot3dnative_app_Main_start(
+extern "C" jlong Java_dev_oot3dnative_app_Main_start(
     JNIEnv* env, jclass, jobject top, jobject bottom, jint top_display, jint bottom_display,
     jstring files, jstring libs, jint frames, jint interval, jint warmup_s, jint measure_s,
     jint wait_ms, jint depthcheck, jint profile, jint audio, jint audio_hw, jstring image,
     jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms);
-extern "C" void Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass);
-extern "C" jboolean Java_dev_oot3dnative_app_Main_running(JNIEnv*, jclass);
+extern "C" void Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass, jlong);
+extern "C" jboolean Java_dev_oot3dnative_app_Main_running(JNIEnv*, jclass, jlong);
+extern "C" void Java_dev_oot3dnative_app_Main_pause(JNIEnv*, jclass, jlong);
+extern "C" void Java_dev_oot3dnative_app_Main_resume(JNIEnv*, jclass, jlong, jobject, jobject);
 
 namespace {
 
@@ -66,16 +79,20 @@ struct Args {
   int audio = 1;
   const char* fault = "";
   int quiet = 5000;
+  int depthcheck = 0;
 };
 
-void start(const Args& a) {
-  static JNIEnv env;
-  static int surface[2];
-  Java_dev_oot3dnative_app_Main_start(&env, nullptr, reinterpret_cast<jobject>(&surface[0]),
-                                      reinterpret_cast<jobject>(&surface[1]), 2, 0, js(g_files),
-                                      js(g_libs), a.frames, 1, 0, 0, 100, 0, 0, a.audio, 8,
-                                      js(a.image), js(""), js("save"), js(""),
-                                      js(a.fault), a.quiet);
+JNIEnv g_env;
+int g_surface[2];
+jlong g_run = 0;  // the run start() made last
+
+jlong start(const Args& a) {
+  g_run = Java_dev_oot3dnative_app_Main_start(
+      &g_env, nullptr, reinterpret_cast<jobject>(&g_surface[0]),
+      reinterpret_cast<jobject>(&g_surface[1]), 2, 0, js(g_files), js(g_libs), a.frames, 1, 0, 0,
+      100, a.depthcheck, 0, a.audio, 8, js(a.image), js(""), js("save"), js(""), js(a.fault),
+      a.quiet);
+  return g_run;
 }
 
 // The guest's pid from the app's "guest started" line; -1 when it has none.
@@ -85,8 +102,20 @@ int guest_pid(int from) {
   return p != nullptr ? atoi(p + 5) : -1;
 }
 
-void stop() { Java_dev_oot3dnative_app_Main_stop(nullptr, nullptr); }
-bool running() { return Java_dev_oot3dnative_app_Main_running(nullptr, nullptr) != 0; }
+void stop(jlong id = g_run) { Java_dev_oot3dnative_app_Main_stop(nullptr, nullptr, id); }
+bool running(jlong id = g_run) {
+  return Java_dev_oot3dnative_app_Main_running(nullptr, nullptr, id) != 0;
+}
+void pause_run(jlong id = g_run) { Java_dev_oot3dnative_app_Main_pause(nullptr, nullptr, id); }
+void resume(jlong id = g_run) {
+  Java_dev_oot3dnative_app_Main_resume(&g_env, nullptr, id, reinterpret_cast<jobject>(&g_surface[0]),
+                                       reinterpret_cast<jobject>(&g_surface[1]));
+}
+double seconds_since(const struct timespec& t0) {
+  struct timespec t1;
+  clock_gettime(CLOCK_MONOTONIC, &t1);
+  return double(t1.tv_sec - t0.tv_sec) + double(t1.tv_nsec - t0.tv_nsec) / 1e9;
+}
 
 // Nothing a run makes is left after stop().
 void check_released(const char* when) {
@@ -194,6 +223,142 @@ int main(int argc, char** argv) {
     check(s < 2.0, "stop() took 2 s or more");
     check(reaped(guest_pid(0)), "the guest was not reaped");
     check_released("after stop()");
+  } else if (strcmp(g_case, "pause") == 0) {
+    Args a;
+    a.image = "slow";
+    a.frames = 20;
+    a.quiet = 400;
+    start(a);
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame");
+    struct timespec t0;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    pause_run();
+    check(seconds_since(t0) < 0.5, "pause() took 0.5 s or more");
+    check(fake::egl_surfaces_live() == 0 && fake::windows_live() == 0,
+          "pause() left a window or a window surface");
+    check(fake::log_wait("PAUSE after frame ", 1000) != nullptr, "the run did not pause");
+    check(fake::log_wait("AUDIO requestPause", 1000) != nullptr && fake::pauses() == 1,
+          "the sink was not paused");
+    const int replayed = fake::frames_replayed();
+    usleep(800000);
+    check(fake::frames_replayed() - replayed <= 1, "frames were read during the pause");
+    int status;
+    check(waitpid(guest_pid(0), &status, WNOHANG) == 0, "the guest did not live through the pause");
+    resume();
+    check(fake::egl_surfaces_live() == 2 && fake::windows_live() == 2,
+          "resume() did not make two windows and surfaces");
+    check(fake::log_wait("RESUME after ", 1000) != nullptr, "the run did not resume");
+    const char* end = fake::log_wait("END ", 10000);
+    check(end != nullptr && strncmp(end, "END ok: frames read 20, published 20,", 37) == 0,
+          "the run did not end ok with 20 frames read after the pause");
+    check(end != nullptr && strstr(end, "paused 1 times for ") != nullptr,
+          "the END line does not give the pause");
+    check(fake::log_lines("FAIL") == 0, "a FAIL line");
+    check(reaped(guest_pid(0)), "the guest was not reaped");
+    stop();
+    check_released("after stop()");
+  } else if (strcmp(g_case, "pause-quiet") == 0) {
+    // Review 197 N6: a wait for a frame that began before the pause starts again after it. The
+    // guest publishes 2 frames, then nothing; the pause comes 300 ms into the wait and lasts 2 s,
+    // longer than quiet (1500 ms): the quiet end comes 1.5 s after the resume, not at once.
+    Args a;
+    a.image = "quiet";
+    a.quiet = 1500;
+    start(a);
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame");
+    usleep(300000);
+    pause_run();
+    usleep(2000000);
+    struct timespec t0;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    resume();
+    check(fake::log_wait("FAIL the guest has published no frame for ", 5000) != nullptr,
+          "no line names the quiet guest");
+    const double s = seconds_since(t0);
+    check(s >= 1.2, "the quiet end came less than 1.2 s after the resume: the pause was counted");
+    check(fake::log_wait("END ", 5000) != nullptr, "no END line");
+    check(reaped(guest_pid(0)), "the guest was not reaped");
+    stop();
+    check_released("after stop()");
+  } else if (strcmp(g_case, "pause-stop") == 0) {
+    Args a;
+    a.image = "slow";
+    a.frames = 1000;
+    start(a);
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame");
+    pause_run();
+    check(fake::log_wait("PAUSE after frame ", 1000) != nullptr, "the run did not pause");
+    usleep(300000);
+    struct timespec t0;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    stop();
+    check(seconds_since(t0) < 2.0, "stop() of a paused run took 2 s or more");
+    const char* end = fake::log_wait("END ", 0);
+    check(end != nullptr && strncmp(end, "END FAIL", 8) == 0 &&
+              strstr(end, "ended: the activity ended") != nullptr &&
+              strstr(end, "guest exit 5;") != nullptr,
+          "the paused run did not end by name with the guest's own end");
+    check(reaped(guest_pid(0)), "the guest was not reaped");
+    check_released("after stop()");
+  } else if (strcmp(g_case, "pause-early") == 0) {
+    // A pause and a resume while the run is still starting (its depth check, 16 x 20 ms): the
+    // render thread makes no surface on a window pause() has released (fake::egl_misuse).
+    fake::depth_check_ms(20);
+    Args a;
+    a.depthcheck = 1;
+    start(a);
+    pause_run();
+    usleep(100000);
+    resume();
+    const char* end = fake::log_wait("END ", 5000);
+    check(end != nullptr && strncmp(end, "END ok: frames read 5, published 5,", 35) == 0,
+          "the run did not end ok after a pause during its start");
+    check(fake::egl_surfaces_live() == 2 && fake::windows_live() == 2,
+          "not two windows and surfaces after the resume");
+    stop();
+    check_released("after stop()");
+  } else if (strcmp(g_case, "takeover") == 0) {
+    // Review 197 N4: a new activity's start() while the last one's run goes on (its onDestroy
+    // comes later): the last run ends by name and is released, the new one runs, and the last
+    // activity's pause(), resume() and stop() change nothing of it.
+    Args a;
+    a.image = "slow";
+    a.frames = 1000;
+    const jlong first = start(a);
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame");
+    Args b;
+    b.image = "slow";
+    b.frames = 20;
+    const int from = fake::log_count();
+    const jlong second = start(b);
+    check(second != 0 && second != first, "the second start() gave no new run");
+    int at = -1;
+    const char* end = fake::log_wait("END ", 0, from, &at);
+    check(end != nullptr && strstr(end, "ended: a newer activity started a run") != nullptr,
+          "the first run did not end by name when the second started");
+    check(reaped(guest_pid(0)), "the first run's guest was not reaped");
+    check(fake::log_wait("first frame shown", 5000, from) != nullptr, "the second run shows nothing");
+    pause_run(first);
+    resume(first);
+    stop(first);
+    check(running(second) && fake::egl_surfaces_live() == 2 && fake::windows_live() == 2,
+          "the first activity's pause, resume or stop touched the second run");
+    const char* end2 = fake::log_wait("END ", 10000, at + 1);
+    check(end2 != nullptr && strncmp(end2, "END ok: frames read 20, published 20,", 37) == 0,
+          "the second run did not end ok");
+    stop(second);
+    check_released("after the second stop()");
+    check(fake::log_lines("guest started:") == 2, "not two guests started");
+  } else if (strcmp(g_case, "no-surfaceless") == 0) {
+    fake::no_surfaceless(true);
+    start(Args());
+    check(fake::log_wait("FAIL EGL: configs 1, EGL_KHR_surfaceless_context no", 5000) != nullptr,
+          "no line names the missing extension");
+    check(fake::log_wait("END FAIL: start-up: no EGL context or surface", 5000) != nullptr,
+          "the run did not end at its start");
+    check(fake::log_lines("guest started:") == 0, "a guest was started");
+    stop();
+    check_released("after stop()");
   } else if (strcmp(g_case, "slow") == 0) {
     Args a;
     a.image = "slow";
@@ -253,6 +418,8 @@ int main(int argc, char** argv) {
     return 2;
   }
   check(fake::calls_after_close() == 0, "a callback was asked of a closed stream");
+  check(fake::egl_misuse() == 0, "EGL was misused (a surface on a released window, a swap or a "
+                                 "makeCurrent on a destroyed surface, a current surface destroyed)");
   // A failed case must not leave its guest behind on the host: one still running (our child,
   // not yet waited for, so its pid cannot be another process's) is killed.
   for (int i = 0, at = 0; fake::log_wait("guest started:", 0, at, &i) != nullptr; at = i + 1) {

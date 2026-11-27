@@ -5,9 +5,13 @@
 // <GLES3/gl32.h>, D13); EGL's are tests/app/fake/EGL/egl.h.
 #include <EGL/egl.h>
 #include <GLES3/gl32.h>
+#include <time.h>
 #include <android/native_window_jni.h>
 
 #include <atomic>
+#include <map>
+#include <mutex>
+#include <set>
 
 #include "fake.h"
 #include "profile.h"
@@ -22,6 +26,17 @@ struct Session {
 };
 
 namespace {
+// Round 107: which windows and surfaces exist and which surface each thread has current, so a test
+// sees a misuse: a surface made on a released window, a present on a destroyed surface, a surface
+// destroyed while a thread has it current (the pause's rule, app.cpp g_present_mu).
+std::mutex g_egl_mu;
+std::set<ANativeWindow*> g_live_windows;
+std::set<EGLSurface> g_live_surfaces;
+std::map<EGLSurface, int> g_current;  // surface -> threads that have it current
+thread_local EGLSurface t_current = EGL_NO_SURFACE;
+std::atomic<int> g_misuse{0};
+std::atomic<bool> g_no_surfaceless{false};
+std::atomic<int> g_depth_check_ms{0};
 std::atomic<int> g_windows{0}, g_surfaces{0}, g_contexts{0}, g_sessions{0}, g_frames{0};
 std::atomic<bool> g_session_fails{false};
 int g_display, g_config, g_context;
@@ -34,6 +49,9 @@ int egl_contexts_live() { return g_contexts.load(); }
 int sessions_live() { return g_sessions.load(); }
 int frames_replayed() { return g_frames.load(); }
 void session_fails(bool fails) { g_session_fails.store(fails); }
+int egl_misuse() { return g_misuse.load(); }
+void no_surfaceless(bool none) { g_no_surfaceless.store(none); }
+void depth_check_ms(int ms) { g_depth_check_ms.store(ms); }
 }  // namespace fake
 
 // --- the native window ----------------------------------------------------------------------
@@ -41,12 +59,16 @@ ANativeWindow* ANativeWindow_fromSurface(JNIEnv*, jobject) {
   ANativeWindow* w = new ANativeWindow;
   w->refs = 1;
   ++g_windows;
+  std::lock_guard<std::mutex> l(g_egl_mu);
+  g_live_windows.insert(w);
   return w;
 }
 void ANativeWindow_release(ANativeWindow* w) {
   if (w == nullptr) return;
   if (--w->refs == 0) {
     --g_windows;
+    std::lock_guard<std::mutex> l(g_egl_mu);
+    g_live_windows.erase(w);
     delete w;
   }
 }
@@ -65,20 +87,51 @@ EGLContext eglCreateContext(EGLDisplay, EGLConfig, EGLContext, const EGLint*) {
 }
 EGLSurface eglCreateWindowSurface(EGLDisplay, EGLConfig, EGLNativeWindowType win, const EGLint*) {
   if (win == nullptr) return EGL_NO_SURFACE;
+  std::lock_guard<std::mutex> l(g_egl_mu);
+  if (g_live_windows.count(win) == 0) {
+    ++g_misuse;
+    return EGL_NO_SURFACE;
+  }
   ++g_surfaces;
+  g_live_surfaces.insert(win);
   return win;  // a distinct, non-null handle per window
 }
-EGLBoolean eglMakeCurrent(EGLDisplay, EGLSurface, EGLSurface, EGLContext) { return EGL_TRUE; }
+EGLBoolean eglMakeCurrent(EGLDisplay, EGLSurface draw, EGLSurface, EGLContext ctx) {
+  std::lock_guard<std::mutex> l(g_egl_mu);
+  if (draw != EGL_NO_SURFACE && g_live_surfaces.count(draw) == 0) {
+    ++g_misuse;
+    return EGL_FALSE;
+  }
+  if (draw == EGL_NO_SURFACE && ctx != EGL_NO_CONTEXT && g_no_surfaceless.load()) return EGL_FALSE;
+  if (t_current != EGL_NO_SURFACE && --g_current[t_current] == 0) g_current.erase(t_current);
+  t_current = draw;
+  if (draw != EGL_NO_SURFACE) ++g_current[draw];
+  return EGL_TRUE;
+}
+const char* eglQueryString(EGLDisplay, EGLint name) {
+  if (name != EGL_EXTENSIONS) return nullptr;
+  return g_no_surfaceless.load() ? "EGL_KHR_fence_sync" : "EGL_KHR_fence_sync EGL_KHR_surfaceless_context";
+}
 EGLint eglGetError(void) { return EGL_SUCCESS; }
 EGLBoolean eglQuerySurface(EGLDisplay, EGLSurface, EGLint attribute, EGLint* value) {
   *value = attribute == EGL_WIDTH ? 640 : 480;
   return EGL_TRUE;
 }
 EGLBoolean eglSwapInterval(EGLDisplay, EGLint) { return EGL_TRUE; }
-EGLBoolean eglSwapBuffers(EGLDisplay, EGLSurface) { return EGL_TRUE; }
+EGLBoolean eglSwapBuffers(EGLDisplay, EGLSurface s) {
+  std::lock_guard<std::mutex> l(g_egl_mu);
+  if (g_live_surfaces.count(s) == 0 || s != t_current) {
+    ++g_misuse;
+    return EGL_FALSE;
+  }
+  return EGL_TRUE;
+}
 __eglMustCastToProperFunctionPointerType eglGetProcAddress(const char*) { return nullptr; }
 EGLBoolean eglDestroySurface(EGLDisplay, EGLSurface s) {
-  if (s != EGL_NO_SURFACE) --g_surfaces;
+  if (s == EGL_NO_SURFACE) return EGL_TRUE;
+  std::lock_guard<std::mutex> l(g_egl_mu);
+  if (g_live_surfaces.erase(s) == 0 || g_current.count(s) != 0) ++g_misuse;
+  --g_surfaces;
   return EGL_TRUE;
 }
 EGLBoolean eglDestroyContext(EGLDisplay, EGLContext c) {
@@ -149,7 +202,15 @@ namespace targets {
 Targets::~Targets() {}
 bool Targets::flush(const pica::Gpu&, uint32_t*) { return true; }
 bool Targets::invalidate(const pica::Gpu&, uint32_t*) { return true; }
-bool Targets::depth_check(uint32_t, uint32_t, uint32_t) { return true; }
+bool Targets::depth_check(uint32_t, uint32_t, uint32_t) {
+  // Round 107: a start-up of a given length (fake::depth_check_ms, per part).
+  const int ms = g_depth_check_ms.load();
+  if (ms > 0) {
+    struct timespec t = {ms / 1000, long(ms % 1000) * 1000000L};
+    nanosleep(&t, nullptr);
+  }
+  return true;
+}
 }  // namespace targets
 
 namespace profile {

@@ -63,5 +63,12 @@ int sessions_live();
 int frames_replayed();  // session_frame() calls
 // session_open() returns nullptr from now on (the app's "out of memory").
 void session_fails(bool fails);
+// Round 107: EGL misuses so far - a window surface made on a released window, a swap or a
+// makeCurrent on a destroyed surface, a surface destroyed while a thread has it current.
+int egl_misuse();
+// EGL_KHR_surfaceless_context is missing from now on (eglMakeCurrent without a surface fails).
+void no_surfaceless(bool none);
+// Each part of the depth check (--ei depthcheck 1: 16 parts) takes `ms` milliseconds from now on.
+void depth_check_ms(int ms);
 
 }  // namespace fake
