@@ -30,6 +30,7 @@
 #include <time.h>
 
 #include <atomic>
+#include <initializer_list>
 
 #include "resample.h"
 
@@ -203,7 +204,19 @@ void on_error(AAudioStream*, void*, aaudio_result_t) {
 
 }  // namespace
 
-bool open() { return open_stream(); }
+bool open() {
+  // Round 105: a second run in the same process (am start after the first run, Main.java's
+  // onNewIntent) starts from nothing of the first: its stop() left g_stopped set (an error
+  // callback would then reopen nothing) and its counts. No stream and no reopen exist here (the
+  // last stop() has returned), so nothing else touches these.
+  g_stopped.store(false);
+  g_errors.store(0);
+  for (std::atomic<uint32_t>* c : {&c_read, &c_underruns, &c_callbacks, &c_reopened}) c->store(0);
+  for (std::atomic<uint64_t>* c : {&c_silent, &c_first, &c_last}) c->store(0);
+  for (std::atomic<int32_t>* c : {&c_min, &c_max, &c_xruns_closed, &c_xruns_open}) c->store(0);
+  c_bad.store(false);
+  return open_stream();
+}
 
 bool start(boundary::Map* m) {
   AAudioStream* s = g_stream.load();

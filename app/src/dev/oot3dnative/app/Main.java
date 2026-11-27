@@ -70,6 +70,10 @@ public final class Main extends Activity {
                                      int depthcheck, int profile, int audio, int audioHw,
                                      String image, String romfs, String save, String input,
                                      String fault, int quiet);
+    // Round 105: whether the run is still going on; and the activity's end, which ends a run
+    // that still goes on and releases what the run left (app/jni/app.cpp).
+    private static native boolean running();
+    private static native void stop();
 
     private static String text(Intent i, String name, String otherwise) {
         final String v = i.getStringExtra(name);
@@ -166,8 +170,27 @@ public final class Main extends Activity {
         return Input.motion(e) || super.dispatchGenericMotionEvent(e);
     }
 
+    // Round 105 (owner, 2026-11-27: am start while the activity outlived its guest started no
+    // new guest). The activity is singleTop (AndroidManifest.xml), so an am start of it while it
+    // is on top arrives here. After the run has ended, the activity starts again with the new
+    // intent: recreate() ends this instance (onDestroy: stop()) and makes a new one, which takes
+    // getIntent() - the new one. While a run goes on, the intent is ignored and the log says so
+    // (pausing and resuming a run is the next slice's, ROADMAP item 70).
+    @Override
+    protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        if (started && running()) {
+            Log.i(TAG, "new intent while the run goes on: ignored");
+            return;
+        }
+        Log.i(TAG, "new intent after the run: the activity starts again with it");
+        setIntent(i);
+        recreate();
+    }
+
     @Override
     protected void onDestroy() {
+        if (started) stop();
         if (presentation != null) presentation.dismiss();
         super.onDestroy();
     }

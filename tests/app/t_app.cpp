@@ -18,6 +18,12 @@
 //           the last frame, the guest is killed after the grace and reaped, no stream is left
 //   slow    20 frames 150 ms apart (3 s) with quiet_ms 400: the quiet time counts from the last
 //           frame, not from the start, so the run ends ok
+// The activity's end and a second start (round 105; Main.java's onDestroy and onNewIntent):
+//   restart       a run, stop(), a second run in the same process, stop(): each ends ok, and
+//                 after each stop() no window, EGL surface or context, session, stream or guest
+//                 is left; the sink reopens after an error in both runs, its counts per run
+//   activity-end  stop() while a run goes on: the run ends by name ("ended: the activity
+//                 ended"), the guest is asked and ends, nothing is left, within 2 s
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,6 +43,8 @@ extern "C" void Java_dev_oot3dnative_app_Main_start(
     jstring files, jstring libs, jint frames, jint interval, jint warmup_s, jint measure_s,
     jint wait_ms, jint depthcheck, jint profile, jint audio, jint audio_hw, jstring image,
     jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms);
+extern "C" void Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass);
+extern "C" jboolean Java_dev_oot3dnative_app_Main_running(JNIEnv*, jclass);
 
 namespace {
 
@@ -75,6 +83,21 @@ int guest_pid(int from) {
   const char* l = fake::log_wait("guest started:", 0, from);
   const char* p = l != nullptr ? strstr(l, " pid ") : nullptr;
   return p != nullptr ? atoi(p + 5) : -1;
+}
+
+void stop() { Java_dev_oot3dnative_app_Main_stop(nullptr, nullptr); }
+bool running() { return Java_dev_oot3dnative_app_Main_running(nullptr, nullptr) != 0; }
+
+// Nothing a run makes is left after stop().
+void check_released(const char* when) {
+  char what[200];
+  snprintf(what, sizeof what, "%s: windows %d, EGL surfaces %d, contexts %d, sessions %d, streams %d",
+           when, fake::windows_live(), fake::egl_surfaces_live(), fake::egl_contexts_live(),
+           fake::sessions_live(), fake::streams_open());
+  check(fake::windows_live() == 0 && fake::egl_surfaces_live() == 0 &&
+            fake::egl_contexts_live() == 0 && fake::sessions_live() == 0 &&
+            fake::streams_open() == 0,
+        what);
 }
 
 // No child of this process is left (the app's render thread runs in it, so its guest is ours).
@@ -126,6 +149,51 @@ int main(int argc, char** argv) {
     check(end != nullptr && strncmp(end, "END FAIL", 8) == 0, "the run did not end FAIL");
     check(reaped(guest_pid(0)), "the guest was not reaped");
     check(fake::streams_open() == 0, "a stream is left open");
+  } else if (strcmp(g_case, "restart") == 0) {
+    int at = -1;
+    for (int run = 0; run < 2; ++run) {
+      Args a;
+      a.image = "slow";  // 20 frames, 3 s: time for an error of the stream during the run
+      a.frames = 20;
+      const int from = fake::log_count();
+      start(a);
+      check(fake::log_wait("first frame shown", 5000, from) != nullptr, "no first frame");
+      check(running(), "running() is false during the run");
+      check(fake::fire_error(fake::stream_last()), "the error callback was refused");
+      check(fake::log_wait("AUDIO reopened after an error", 2000, at + 1, &at) != nullptr,
+            "the stream was not reopened after its error");
+      const char* end = fake::log_wait("END ", 10000, from);
+      check(end != nullptr && strncmp(end, "END ok: frames read 20, published 20,", 37) == 0,
+            run == 0 ? "the first run did not end ok" : "the second run did not end ok");
+      check(end != nullptr && strstr(end, "reopened 1;") != nullptr,
+            "the END line's reopen count is not this run's 1");
+      for (int i = 0; i < 100 && running(); ++i) usleep(10000);
+      check(!running(), "running() is still true after the END line");
+      check(reaped(guest_pid(from)), "the guest was not reaped");
+      stop();
+      check_released(run == 0 ? "after the first stop()" : "after the second stop()");
+    }
+    check(fake::log_lines("guest started:") == 2, "not two guests started");
+  } else if (strcmp(g_case, "activity-end") == 0) {
+    Args a;
+    a.image = "slow";
+    a.frames = 1000;
+    start(a);
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame");
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    stop();
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    const double s = double(t1.tv_sec - t0.tv_sec) + double(t1.tv_nsec - t0.tv_nsec) / 1e9;
+    const char* end = fake::log_wait("END ", 0);
+    check(end != nullptr && strncmp(end, "END FAIL", 8) == 0 &&
+              strstr(end, "ended: the activity ended") != nullptr,
+          "the run did not end by name when the activity ended");
+    check(end != nullptr && strstr(end, "guest exit 5;") != nullptr,
+          "the guest did not end on the app's stop request (exit 5)");
+    check(s < 2.0, "stop() took 2 s or more");
+    check(reaped(guest_pid(0)), "the guest was not reaped");
+    check_released("after stop()");
   } else if (strcmp(g_case, "slow") == 0) {
     Args a;
     a.image = "slow";

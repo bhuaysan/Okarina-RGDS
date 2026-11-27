@@ -9,6 +9,8 @@
 //   reopen     an error callback: the stream is closed and a new one opened and started
 //   error-in-reopen  the reopened stream reports an error before the reopen has ended: one more
 //              reopen (review 196: the sound was lost for the rest of the run)
+//   second-run open, an error and its reopen, stop; then open again (a second run in the same
+//              process): the counts start at 0, and an error reopens again
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -116,6 +118,19 @@ int main(int argc, char** argv) {
     check(audio::counts().reopened == 2, "counts().reopened is not 2");
     audio::stop();
     check(fake::streams_open() == 0, "stop() left a stream open");
+  } else if (strcmp(g_case, "second-run") == 0) {
+    int at = -1;
+    for (int run = 0; run < 2; ++run) {
+      check(audio::open() && audio::start(&m), "open() or start() refused");
+      check(audio::counts().reopened == 0, "a run's counts do not start at 0");
+      check(fake::fire_error(fake::stream_last()), "the error callback was refused");
+      check(fake::log_wait("AUDIO reopened after an error", 2000, at + 1, &at) != nullptr,
+            run == 0 ? "no reopen in the first run" : "no reopen in the second run");
+      sleep_ms(50);
+      check(audio::counts().reopened == 1, "counts().reopened is not 1");
+      audio::stop();
+      check(fake::streams_open() == 0, "stop() left a stream open");
+    }
   } else {
     printf("FAIL %s: no such case\n", g_case);
     return 2;

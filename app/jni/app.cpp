@@ -50,6 +50,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <atomic>
+
 #include "../../runtime/shared/boundary.h"
 #include "audio.h"
 #include "input.h"
@@ -78,7 +80,18 @@ struct Options {
 ANativeWindow* g_window[2];
 Options g_opt;
 pthread_t g_thread;
-volatile bool g_quit = false;
+// Round 105: one run per start(), and stop() (Main.java's onDestroy) ends it and releases what
+// it left: the render thread runs the run and ends with it (g_running false); the EGL surfaces
+// and the context stay with the last frame on both screens, and the boundary file stays mapped
+// (the UI thread may still write input into it), until stop() - on the UI thread, after the
+// join - destroys and unmaps them. So a second start() in the same process (am start after the
+// run, Main.java's onNewIntent) begins with nothing of the first.
+std::atomic<bool> g_quit{false}, g_running{false};
+bool g_thread_live = false;  // the UI thread's: g_thread is to be joined
+EGLDisplay g_display = EGL_NO_DISPLAY;
+EGLContext g_context = EGL_NO_CONTEXT;
+EGLSurface g_surface[2] = {EGL_NO_SURFACE, EGL_NO_SURFACE};
+boundary::Map g_boundary;
 
 uint64_t now_ns() {
   struct timespec t;
@@ -578,7 +591,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       boundary::request_stop(m);  // the frames already in the ring are still read
     }
   }
-  if (g_quit) end(r, "the app was told to quit");
+  if (g_quit) end(r, "the activity ended");
   free(times);
   free(work);
 }
@@ -671,6 +684,8 @@ void* run(void*) {
   Screen screen[2];
   for (int i = 0; i < 2; ++i)
     screen[i].surface = eglCreateWindowSurface(display, config, g_window[i], nullptr);
+  g_display = display, g_context = context;  // stop() destroys them
+  for (int i = 0; i < 2; ++i) g_surface[i] = screen[i].surface;
   if (count != 1 || context == EGL_NO_CONTEXT || screen[0].surface == EGL_NO_SURFACE ||
       screen[1].surface == EGL_NO_SURFACE ||
       !eglMakeCurrent(display, screen[0].surface, screen[0].surface, context)) {
@@ -735,7 +750,18 @@ void* run(void*) {
   Run r;
   play(r, display, context, screen, program, vao, gpu_timer);
   finish(r);
+  if (r.session != nullptr) session_close(r.session);  // its GL objects: the context is current
+  g_boundary = r.m;  // stop() unmaps it (also one create() left half made)
   // The last frame stays on both screens until the activity ends.
+  return nullptr;
+}
+
+void* run_thread(void*) {
+  run(nullptr);
+  if (g_display != EGL_NO_DISPLAY)
+    eglMakeCurrent(g_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+  eglReleaseThread();
+  g_running.store(false);
   return nullptr;
 }
 
@@ -752,6 +778,10 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_start(
     jstring input,
     jstring fault,
     jint quiet_ms) {
+  if (g_thread_live) {
+    LOG("FAIL start: the last run's thread has not been stopped");
+    return;
+  }
   g_window[0] = ANativeWindow_fromSurface(env, top);
   g_window[1] = ANativeWindow_fromSurface(env, bottom);
   // A string longer than its buffer is refused, not cut (a cut name could name another file).
@@ -776,5 +806,43 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_start(
   g_opt.audio = audio, g_opt.audio_hw = audio_hw;
   g_opt.quiet_ms = quiet_ms;
   g_opt.display[0] = top_display, g_opt.display[1] = bottom_display;
-  pthread_create(&g_thread, nullptr, run, nullptr);
+  g_quit.store(false);
+  g_running.store(true);
+  g_thread_live = pthread_create(&g_thread, nullptr, run_thread, nullptr) == 0;
+  if (!g_thread_live) {
+    g_running.store(false);
+    LOG("FAIL start: no render thread");
+  }
+}
+
+// Whether a run is going on (Main.java: a new intent while it is is ignored).
+extern "C" JNIEXPORT jboolean JNICALL Java_dev_oot3dnative_app_Main_running(JNIEnv*, jclass) {
+  return g_running.load() ? 1 : 0;
+}
+
+// The activity ends (round 105, Main.java's onDestroy, on the UI thread): a run that still goes
+// on ends ("ended: the activity ended"; finish() ends the guest and the sink), its thread is
+// joined, and what the run left is released: the boundary file (input first stops writing to
+// it: input.cpp writes on this same thread), the EGL surfaces and the context, the windows.
+extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass) {
+  if (g_thread_live) {
+    g_quit.store(true);
+    pthread_join(g_thread, nullptr);
+    g_thread_live = false;
+  }
+  input_attach(nullptr);
+  if (g_boundary.base != nullptr) munmap(g_boundary.base, boundary::kFileBytes);
+  if (g_boundary.fd >= 0) close(g_boundary.fd);
+  g_boundary = boundary::Map();
+  for (int i = 0; i < 2; ++i) {
+    if (g_surface[i] != EGL_NO_SURFACE) eglDestroySurface(g_display, g_surface[i]);
+    g_surface[i] = EGL_NO_SURFACE;
+  }
+  if (g_context != EGL_NO_CONTEXT) eglDestroyContext(g_display, g_context);
+  g_context = EGL_NO_CONTEXT;
+  for (int i = 0; i < 2; ++i) {
+    if (g_window[i] != nullptr) ANativeWindow_release(g_window[i]);
+    g_window[i] = nullptr;
+  }
+  LOG("stopped: the run, its guest, its sink, the boundary file, EGL and the windows are released");
 }
