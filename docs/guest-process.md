@@ -393,23 +393,31 @@ starts with `#`, is skipped. Every other line is
 
 ```
 <frame> <buttons>
+<frame> <buttons> CPAD <x> <y>
 ```
 
 - `<frame>`: a decimal number from 1 to 999999999, above the previous line's. Frame `k` is the
   `k`th VBlank pair (the frames `--frames` counts).
 - `<buttons>`: `none`, or button names joined by `+`, each at most once, with no spaces:
   `A B SELECT START RIGHT LEFT UP DOWN R L X Y` (the PAD bits 0-11 of `docs/reference/HID
-  Shared Memory - 3dbrew.html`, in that order). The circle pad stays centred, nothing touches
-  the touch screen.
+  Shared Memory - 3dbrew.html`, in that order). Nothing touches the touch screen.
+- `CPAD <x> <y>` (round 085, optional, after one space): the circle pad, `<x>` and `<y>` each an
+  optional `-` and a decimal from 0 to 156 (the page's range, "approximately -0x9C(bottom/left)
+  - 0x9C(top/right)"), so `x` is right and `y` is up. A line without it centres the pad. The game
+  reads a pad within 40 of the centre as centred (ledger A200).
 
-The buttons of a line are held from its frame until the next line's frame; before the first
-line nothing is held. A press is therefore two lines, e.g. `100 START` and `106 none`.
+The buttons and the circle pad of a line are held from its frame until the next line's frame;
+before the first line nothing is held. A press is therefore two lines, e.g. `100 START` and
+`106 none`. A malformed line, `CPAD` part included, is refused with the message about
+`"<frame> <buttons>"`.
 
 What the guest does with it: at the idle of every VBlank pair, after the audio frame, once the
 game has mapped HID's shared memory, it writes one PAD entry as the saved page describes — the
 virtual clock's tick at `+0` (the previous one moved to `+8`), the entry index at `+0x10`
 (0, 1, …, 7, then 0 again), the held buttons at `+0x1C`, and the entry at `+0x28 + 0x10 ×
-index`: held, newly pressed, newly released, circle pad 0 — and signals HID's first two events
+index`: held (with the circle pad's direction bits 28-31 from the page's thresholds, ±41;
+A199), newly pressed, newly released, and the circle pad (X the low, Y the high `s16`; the raw
+circle pad at `+0x20` stays 0, A198) — and signals HID's first two events
 ("signaled … when the sharedmem +0(PAD/circle-pad) … region was updated",
 `HID_GetIPCHandles`). The block is read-only for the game (A66); it is made writable only for
 that write, while no guest thread runs. Without the option nothing is written and no event is
