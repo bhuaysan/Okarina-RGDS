@@ -1,0 +1,18 @@
+# Checkpoints of the title route (no input: the game boots and idles). ROADMAP item 81.
+# <name> <our frame> <top|bottom> <reference under build/reference/> <tolerance>
+# Names and numbers only; the images are frames of the game and stay out of the repository.
+#
+# The pairing is the one the owner looked at when accepting frames 120, 250 and 600 (review 179,
+# D14/D20): the Azahar shot nearest our frame by mean difference, which a fresh search over all
+# 58 shots confirmed. Azahar's shots are wall-clock (azahar-title/README.md), not frame-exact,
+# so each pair is a moment off. The tolerance is the largest 8x8 block mean of the accepted pair
+# (measured on the accepted host set, build/golden/title-host/) plus a margin; the metric is in
+# tools/route-compare.py. Measured block max (x,y of the block) -> tolerance: 120 top 45.1 (328,24) -> 50;
+# 250 top 28.0 (336,40) -> 35; 600 top 118.1 (128,160) -> 125; 120 bottom 47.0 (88,112) -> 55;
+# 250 bottom 0.1 -> 8; 600 bottom 0.7 -> 8 (the two bottom screens that match are held tight).
+120-top    120 top    azahar-title/top/052_t108.2s.png    50
+250-top    250 top    azahar-title/top/053_t110.3s.png    35
+600-top    600 top    azahar-title/top/006_t012.5s.png    125
+120-bottom 120 bottom azahar-title/bottom/042_t087.4s.png 55
+250-bottom 250 bottom azahar-title/bottom/022_t045.8s.png 8
+600-bottom 600 bottom azahar-title/bottom/036_t075.0s.png 8
