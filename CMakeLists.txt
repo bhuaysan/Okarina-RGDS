@@ -105,3 +105,12 @@ foreach(src ${BOUNDARY_TESTS})
   set_target_properties(boundary_${name} PROPERTIES OUTPUT_NAME ${name}
                         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/boundary")
 endforeach()
+
+# The app's audio resampler (app/jni/resample.h, round 104): the header the app's AAudio callback
+# uses, built for the host as build/app/t_resample and run by tests/run.sh.
+add_executable(app_t_resample tests/app/t_resample.cpp)
+target_include_directories(app_t_resample PRIVATE app/jni)
+target_compile_options(app_t_resample PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+target_link_libraries(app_t_resample PRIVATE m)
+set_target_properties(app_t_resample PROPERTIES OUTPUT_NAME t_resample
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")

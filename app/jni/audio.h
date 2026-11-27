@@ -1,0 +1,35 @@
+// The app's audio sink (round 104, spike S15 round E, ROADMAP item 75, D24): an AAudio output
+// stream whose data callback reads the boundary's audio ring (runtime/shared/boundary.h,
+// read_audio) and resamples it from 32728 Hz to the stream's rate (resample.h).
+#pragma once
+
+#include <stdint.h>
+
+#include "../../runtime/shared/boundary.h"
+
+namespace audio {
+
+// What the sink saw (read by the render thread at any time; written by the callback).
+struct Counts {
+  uint32_t read = 0;        // audio frames (160 stereo samples) read from the ring
+  uint32_t underruns = 0;   // callbacks that found the ring short while the guest ran (counted
+                            // from the first frame read until the guest stops or is asked to)
+  uint64_t silent = 0;      // output frames of silence those callbacks wrote
+  uint64_t first_ns = 0, last_ns = 0;  // CLOCK_MONOTONIC of the first and the last frame read
+  uint32_t callbacks = 0;
+  int32_t min_frames = 0, max_frames = 0;  // numFrames of the callbacks, smallest and largest
+  int32_t xruns = 0;        // AAudioStream_getXRunCount: the stream's own underruns, all streams
+  uint32_t reopened = 0;    // streams reopened after an error callback (a route change)
+  bool bad = false;         // read_audio found a broken index: the callback stopped reading
+};
+
+// Opens the stream (not yet started). False, logged, when there is none: the app then runs
+// without sound and must not set audio_consumer.
+bool open();
+// Starts the stream reading `m`'s ring; `m` must stay mapped until stop().
+bool start(boundary::Map* m);
+// Stops and closes the stream (no callback runs after it returns).
+void stop();
+Counts counts();
+
+}  // namespace audio
