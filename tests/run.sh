@@ -1537,6 +1537,47 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
     else
       echo "FAIL: guest accepted a missing boundary file (exit $rrc)"; tail -n 2 "$LV/refuse.txt"; fail=1
     fi
+    # --- round 082 (docs/reviews/181): input from the app through the boundary's input block ----
+    # tests/guest/b_hid_boundary.c under tests/boundary/t_input (the app's side: it creates the
+    # boundary file, writes one input sample and reads the frames). (a) A+START, touched at
+    # (123, 201): the PAD section and the touch entry hold them; (b) LEFT+DOWN, not touched: the
+    # touch entry is all zero; (c) sample (a) with --input-script SELECT+START: the script wins,
+    # the touch section stays zero, the guest prints no input line; (d) a touch at x 320, off the
+    # bottom screen: the guest stops by name.
+    printf '1 SELECT+START\n' >"$LV/ss.input"
+    in_ok=1
+    for c in a b c d; do
+      case $c in
+        a) smp="0x009 0x00C9007B 1"; extra="" ;;
+        b) smp="0x0A0 0 0"; extra="" ;;
+        c) smp="0x009 0x00C9007B 1"; extra="--input-script $LV/ss.input" ;;
+        d) smp="0x009 0x00C90140 1"; extra="" ;;
+      esac
+      set +e
+      # shellcheck disable=SC2086
+      timeout -s KILL 120 "$BUILD/boundary/t_input" live "$LV/in-$c.bin" $smp -- sh tools/run-guest.sh "$FIX/guest/b_hid_boundary.elf" 30 "$FIX/guest/guest" --save-dir "$(save_dir b_hid_boundary tests/guest/b_hid_boundary.c)" --frames 10 --boundary "$LV/in-$c.bin" $extra >"$LV/in-$c.txt" 2>&1; irc=$?
+      set -e
+      inputs=$(grep -a '^guest: input ' "$LV/in-$c.txt" | tr '\n' '|')
+      case $c in
+        a) want_exit=4; want_in="guest: input frame 1 pad 0x009 touch down 123 201|" ;;
+        b) want_exit=4; want_in="guest: input frame 1 pad 0x0a0 touch up 0 0|" ;;
+        c) want_exit=4; want_in="" ;;
+        d) want_exit=3; want_in="" ;;
+      esac
+      if [ "$irc" -ne 0 ] || [ "$inputs" != "$want_in" ] ||
+         ! grep -aqx "t_input: command exit $want_exit" "$LV/in-$c.txt"; then
+        echo "FAIL: b_hid_boundary sample $c (exit $irc):"; grep -a '^guest: \|^t_input\|^debug' "$LV/in-$c.txt" | tail -n 4; in_ok=0; fail=1
+      elif [ "$c" = d ]; then
+        [ "$(grep -a '^guest: STOP' "$LV/in-d.txt")" = "guest: STOP boundary input: pad 0x00000009 touch 1 at (320, 201) is not a sample the app writes" ] ||
+          { echo "FAIL: b_hid_boundary sample d did not stop by name"; in_ok=0; fail=1; }
+      elif ! grep -aqx 'debug: PASS hid_boundary' "$LV/in-$c.txt" || grep -aq 'FAIL\|STOP' "$LV/in-$c.txt" ||
+           [ "$(grep -a '^guest: ' "$LV/in-$c.txt" | tail -n 1)" != "guest: END after 10 frames" ]; then
+        echo "FAIL: b_hid_boundary sample $c:"; grep -a '^guest: \|^debug' "$LV/in-$c.txt" | tail -n 4; in_ok=0; fail=1
+      fi
+    done
+    if [ "$in_ok" -eq 1 ]; then
+      echo "ok:   the app's input sample reaches HID's PAD and touch sections; the script wins; a bad sample stops"
+    fi
     # --- end of round 078 guest checks -------------------------------------------------------
   else
     echo "FAIL: guest loader or its synthetic programs do not build:"; cat "$FIX/guest-build.txt"; fail=1
@@ -1570,6 +1611,18 @@ if [ "$tbo" -eq 0 ] && [ "$(tail -n 1 "$FIX/boundary/t_boundary_order.txt")" = "
   echo "ok:   a publish and a stop between the reader's two loads lose no frame (t_boundary_order)"
 else
   echo "FAIL: t_boundary_order (exit $tbo):"; sed 's/^/      /' "$FIX/boundary/t_boundary_order.txt"; fail=1
+fi
+
+# --- round 082 (docs/reviews/181): the boundary's input block ---------------------------------
+# (tests/boundary/t_input.cpp): its layout, no torn sample under a concurrent writer process
+# (2,000,000 samples), and a reader that never waits for a writer stopped mid-write.
+set +e
+timeout -s KILL 60 "$BUILD/boundary/t_input" "$FIX/boundary" >"$FIX/boundary/t_input.txt" 2>&1; tin=$?
+set -e
+if [ "$tin" -eq 0 ] && [ "$(tail -n 1 "$FIX/boundary/t_input.txt")" = "PASS input" ]; then
+  echo "ok:   the boundary's input block: layout, no torn sample, no wait (t_input)"
+else
+  echo "FAIL: t_input (exit $tin):"; sed 's/^/      /' "$FIX/boundary/t_input.txt"; fail=1
 fi
 
 # --- round 069 (review 151): the survivors of reviews 136, 142 and 144 ---------------------------

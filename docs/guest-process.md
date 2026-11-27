@@ -415,3 +415,13 @@ index`: held, newly pressed, newly released, circle pad 0 — and signals HID's 
 that write, while no guest thread runs. Without the option nothing is written and no event is
 signalled (A66 unchanged).
 
+**Input from the app (round 082, ledger A177).** Under the app (`--boundary`) and without
+`--input-script`, the source is the boundary's input block (`runtime/shared/boundary.h`,
+"Input"): at the same point of every frame the guest reads the app's latest sample without
+waiting for the app (a sequence lock, A178) and writes the PAD update above with the app's buttons
+and one touch-screen update at `+0xA8` (tick, previous tick, index, the entry X, Y and the byte 1,
+or all zero when not touched; A179, A180). It prints `guest: input frame <n> pad 0x<bits> touch
+up|down <x> <y>` at frame 1 and at every change. A sample the app cannot write (a bit above 11, a
+touch off the 320x240 screen) stops by name. With both options the script wins and the app's
+block is not read, so every scripted test runs as before.
+
