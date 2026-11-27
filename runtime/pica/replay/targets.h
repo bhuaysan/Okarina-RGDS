@@ -113,6 +113,14 @@ class Targets final : public pica::Renderer {
   // flushed). Cleared by each of them.
   const char* gl_failure() const { return gl_failure_; }
 
+  // After bind(), invalidate() or sync() failed in GL (gl_failure() set; flush() makes no GL
+  // call since round 086): the whole line "GL: <site> 0x<glGetError value> frame <frame>:
+  // <what>" into `buf` (site: "bind", "invalidate" or "sync", the call the game's draw or write
+  // met it in; the value 0x0000 when GL raised no error, e.g. out of memory or an incomplete
+  // framebuffer), and true; else false and `buf` is not touched. The replay prints it as a FAIL
+  // (review 179, m13), not as the STOP of the register the call stops at.
+  bool gl_line(char* buf, size_t size, uint32_t frame) const;
+
   // After invalidate(), sync() or finish() returned false for the game's reason, not GL's: the
   // case it stopped at, named after "pica: STOP " (round 086), else nullptr. Cleared by each
   // call that clears gl_failure().
@@ -158,6 +166,20 @@ class Targets final : public pica::Renderer {
   static bool after_flush(const Set& s);
   bool write_output(Output& o);
   bool read_depth_stencil(uint32_t texture, uint32_t w, uint32_t h, uint32_t* linear);
+  // gl_ok(): glGetError() == GL_NO_ERROR, keeping the first error's value for gl_line().
+  bool gl_ok();
+  // The outermost of bind(), invalidate() and sync() running, for gl_line()'s site.
+  struct Entry {
+    Entry(Targets& t, const char* site);
+    ~Entry();
+    Entry(const Entry&) = delete;
+    Entry& operator=(const Entry&) = delete;
+    Targets& t_;
+    bool outer_;
+  };
+  const char* site_ = nullptr;       // the outermost entry running
+  const char* fail_site_ = nullptr;  // the one that ended with gl_failure() set
+  uint32_t gl_error_ = 0;
   const char* gl_failure_ = nullptr;
   const char* stop_case_ = nullptr;
   char stop_line_[96] = {};

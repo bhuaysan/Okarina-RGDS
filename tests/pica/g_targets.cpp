@@ -372,14 +372,16 @@ int main() {
     glBindVertexArray(0);
     glDeleteVertexArrays(1, &vao);
     CHECK(glGetError() == GL_NO_ERROR);
-    // Every one of the 2^24 depths (each with a stencil byte), in 16 textures of 1024x1024. One
-    // value cannot come back: llvmpipe's sampler gives n x fl(1 / (2^24 - 1)), which is 1.0 for
-    // both 0xFFFFFE and 0xFFFFFF (the only two depths it does not tell apart, review 179), so
-    // 0xFFFFFE is read as 0xFFFFFF. That one difference is pinned here (ledger A167).
+    // Every one of the 2^24 depths (each with a stencil byte), in 16 textures of 1024x1024. On
+    // llvmpipe one value cannot come back: its sampler gives n x fl(1 / (2^24 - 1)), which is 1.0
+    // for both 0xFFFFFE and 0xFFFFFF (the only two depths it does not tell apart, review 179), so
+    // 0xFFFFFE is read as 0xFFFFFF. That one difference is pinned there (ledger A167). Any other
+    // renderer (radeonsi measured exact, round 091) must give every value back.
+    const bool soft = strncmp(headless::renderer(), "llvmpipe", 8) == 0;
     for (uint32_t part = 0; part < 16; ++part) {
       const bool exact = u.depth_check(part << 20, 1u << 20, 1);
       if (!exact) printf("%s\n", u.gl_failure());
-      if (part < 15) CHECK(exact);
+      if (part < 15 || !soft) CHECK(exact);
       else
         CHECK(!exact && strcmp(u.gl_failure(),
                                "the depth/stencil read-back is not exact on this GPU: 1 of 1048576 "

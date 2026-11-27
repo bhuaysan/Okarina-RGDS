@@ -297,7 +297,7 @@ bool Targets::read_depth_stencil(uint32_t texture, uint32_t w, uint32_t h, uint3
     glPixelStorei(GL_PACK_ALIGNMENT, 4);
     glReadPixels(0, 0, GLsizei(w), GLsizei(h), GL_RGBA, GL_UNSIGNED_BYTE, linear);
   }
-  ok = glGetError() == GL_NO_ERROR && ok;
+  ok = gl_ok() && ok;
   restore(saved);
   if (!ok) gl_failure_ = "the depth/stencil read-back's pass failed in GL";
   return ok;
@@ -349,7 +349,7 @@ bool Targets::check(uint32_t first, uint32_t count, uint32_t step) {
   glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, GLsizei(w), GLsizei(h), 0, GL_DEPTH_STENCIL,
                GL_UNSIGNED_INT_24_8, words);
   glBindTexture(GL_TEXTURE_2D, GLuint(before));
-  bool ok = glGetError() == GL_NO_ERROR && read_depth_stencil(texture, w, h, back);
+  bool ok = gl_ok() && read_depth_stencil(texture, w, h, back);
   glDeleteTextures(1, &texture);
   uint32_t changed = 0, first_changed = 0;
   for (uint32_t i = 0; ok && i < count; ++i)
@@ -399,8 +399,36 @@ uint32_t Targets::moved(const Set& s, const pica::Framebuffer& fb) const {
   return pica::kNumRegs;
 }
 
+bool Targets::gl_ok() {
+  const GLenum error = glGetError();
+  if (error != GL_NO_ERROR && gl_error_ == 0) gl_error_ = error;
+  return error == GL_NO_ERROR;
+}
+
+// Only the outermost of the three counts: bind() calls sync() and write_back(), and the failure
+// is the game's draw's, which met it in bind().
+Targets::Entry::Entry(Targets& t, const char* site) : t_(t), outer_(t.site_ == nullptr) {
+  if (!outer_) return;
+  t.site_ = site;
+  t.fail_site_ = nullptr;
+  t.gl_error_ = 0;
+}
+
+Targets::Entry::~Entry() {
+  if (!outer_) return;
+  if (t_.gl_failure_ != nullptr) t_.fail_site_ = t_.site_;
+  t_.site_ = nullptr;
+}
+
+bool Targets::gl_line(char* buf, size_t size, uint32_t frame) const {
+  if (gl_failure_ == nullptr || fail_site_ == nullptr) return false;
+  snprintf(buf, size, "GL: %s 0x%04X frame %u: %s", fail_site_, gl_error_, frame, gl_failure_);
+  return true;
+}
+
 uint32_t Targets::bind(const pica::Gpu& gpu) {
   gl_failure_ = stop_case_ = nullptr;
+  Entry entry(*this, "bind");
   pica::Framebuffer fb;
   uint32_t stop = pica::framebuffer(gpu, &fb);
   Set* cur = current_ >= 0 && set_[current_].held ? &set_[current_] : nullptr;
@@ -492,7 +520,7 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
   s.changed[1] |= fb.depth_write || fb.stencil_write;
   glBindFramebuffer(GL_FRAMEBUFFER, s.fbo);
   // A GL failure is not the game's: it stops at the flush register rather than going on.
-  if (glGetError() == GL_NO_ERROR) return pica::kNumRegs;
+  if (gl_ok()) return pica::kNumRegs;
   gl_failure_ = "loading or binding the buffers failed in GL";
   return 0x111;
 }
@@ -519,6 +547,7 @@ bool Targets::flush(const pica::Gpu& gpu, uint32_t* stop) {
 
 bool Targets::invalidate(const pica::Gpu&, uint32_t* stop) {
   gl_failure_ = stop_case_ = nullptr;
+  Entry entry(*this, "invalidate");
   if (current_ < 0 || !set_[current_].held) return true;
   Set& s = set_[current_];
   if (!s.changed[0] && !s.changed[1]) return true;
@@ -536,6 +565,7 @@ bool Targets::invalidate(const pica::Gpu&, uint32_t* stop) {
 
 bool Targets::sync(uint32_t addr, uint32_t size, bool write) {
   gl_failure_ = stop_case_ = nullptr;
+  Entry entry(*this, "sync");
   const uint64_t end = uint64_t(addr) + size;
   // Only the pair bound last can hold changes not flushed (bind() stops before it moves away).
   if (write && current_ >= 0) {
@@ -653,7 +683,7 @@ bool Targets::transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes,
   glUniform1i(glGetUniformLocation(transfer_program_, "transfer_half"), half ? 1 : 0);
   glUniform1i(glGetUniformLocation(transfer_program_, "transfer_rows"), GLint(t.in_h));
   if (ok) glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-  ok = glGetError() == GL_NO_ERROR && ok;
+  ok = gl_ok() && ok;
   restore(saved);
   if (!ok) {
     gl_failure_ = "the transfer's pass failed in GL";
@@ -684,7 +714,7 @@ bool Targets::write_output(Output& o) {
     glReadPixels(0, 0, GLsizei(o.width), GLsizei(o.rows), GL_RGBA, GL_UNSIGNED_BYTE, linear);
   }
   glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(read));
-  const bool ok = glGetError() == GL_NO_ERROR;
+  const bool ok = gl_ok();
   if (ok) {
     const uint8_t* p = reinterpret_cast<const uint8_t*>(linear);
     for (size_t n = 0; n < size_t(o.width) * o.rows; ++n, p += 4)
@@ -727,7 +757,7 @@ uint32_t Targets::screen_texture(uint32_t addr, uint32_t rows, int screen) {
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
   glBindTexture(GL_TEXTURE_2D, GLuint(before));
   free(rgba);
-  if (glGetError() == GL_NO_ERROR) return screen_[screen];
+  if (gl_ok()) return screen_[screen];
   gl_failure_ = "loading a screen into GL failed";
   return 0;
 }
@@ -783,7 +813,7 @@ bool Targets::write_back(Set& s) {
     {
       profile::Scope read(profile::kReadColour);
       glReadPixels(0, 0, GLsizei(s.width), GLsizei(s.height), GL_RGBA, GL_UNSIGNED_BYTE, linear);
-      ok = glGetError() == GL_NO_ERROR;
+      ok = gl_ok();
     }
     profile::Scope detile(profile::kDetileColour);
     if (ok) copy(vram_ + (s.fb.colour_addr - pica::kVramPhysical), linear, s.width, s.height, true, true);
