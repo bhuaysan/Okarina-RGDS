@@ -1758,6 +1758,29 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
     if [ "$in96_ok" -eq 1 ]; then
       echo "ok:   the app's circle pad reaches the PAD entries; a press released before a frame is seen in it; a pad past the range stops"
     fi
+    # --- round 103 (docs/reviews/195): the guest's audio frames into the boundary's audio ring ---
+    # Under tests/boundary/t_audio live (a consumer reading the ring on its own thread, and every
+    # frame), the guest with --boundary and --audio-out: the ring carries exactly the bytes of the
+    # WAV's data, every audio frame once, no wait timed out, none dropped. f_dsp_frame_count makes
+    # 4094 frames (the ring wraps; the guest waits at the high-water mark), t_dsp_mix_pcm the
+    # mixer's tones.
+    au_ok=1
+    for c in "f_dsp_frame_count|--frames 1200|4|4094" "t_dsp_mix_pcm||0|8"; do
+      an=${c%%|*}; r=${c#*|}; aargs=${r%%|*}; r=${r#*|}; aexit=${r%%|*}; afr=${r#*|}
+      rm -f "$LV/au-$an.wav" "$LV/au-$an.raw"
+      set +e
+      # shellcheck disable=SC2086
+      timeout -s KILL 120 "$BUILD/boundary/t_audio" live "$LV/au-$an.bin" "$LV/au-$an.raw" -- sh tools/run-guest.sh "$FIX/guest/$an.elf" 60 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir "$an" "tests/guest/$an.c")" $aargs --boundary "$LV/au-$an.bin" --audio-out "$LV/au-$an.wav" >"$LV/au-$an.txt" 2>&1; arc=$?
+      set -e
+      if [ "$arc" -ne 0 ] || ! grep -aqx "t_audio: command exit $aexit" "$LV/au-$an.txt" ||
+         ! grep -aq "^t_audio: [0-9]* frames, $afr audio frames, timeouts guest 0 audio 0, dropped 0\$" "$LV/au-$an.txt" ||
+         ! tail -c +45 "$LV/au-$an.wav" | cmp -s - "$LV/au-$an.raw"; then
+        echo "FAIL: the audio ring under $an (exit $arc):"; grep -a '^t_audio\|^guest: \|^dsp:' "$LV/au-$an.txt" | tail -n 4; au_ok=0; fail=1
+      fi
+    done
+    if [ "$au_ok" -eq 1 ]; then
+      echo "ok:   the guest's audio frames cross the boundary's audio ring as --audio-out writes them (4094 and 8 frames)"
+    fi
     # --- end of round 078 guest checks -------------------------------------------------------
   else
     echo "FAIL: guest loader or its synthetic programs do not build:"; cat "$FIX/guest-build.txt"; fail=1
@@ -1804,6 +1827,20 @@ if [ "$tin" -eq 0 ] && [ "$(tail -n 1 "$FIX/boundary/t_input.txt")" = "PASS inpu
   echo "ok:   the boundary's input block: layout, no torn sample, no wait, the latch, the stick (t_input)"
 else
   echo "FAIL: t_input (exit $tin):"; sed 's/^/      /' "$FIX/boundary/t_input.txt"; fail=1
+fi
+
+# --- round 103 (docs/reviews/195): the boundary's audio ring -----------------------------------
+# (tests/boundary/t_audio.cpp): its layout, 20,000 frames through the 32-entry ring with no torn
+# or lost frame and never more than the high-water mark unread, the guest's wait at the mark,
+# the stop request waking it, a stalled consumer (one counted timeout, then counted drops), a
+# dead consumer, a broken index.
+set +e
+timeout -s KILL 60 "$BUILD/boundary/t_audio" "$FIX/boundary" >"$FIX/boundary/t_audio.txt" 2>&1; tau=$?
+set -e
+if [ "$tau" -eq 0 ] && [ "$(tail -n 1 "$FIX/boundary/t_audio.txt")" = "PASS audio" ]; then
+  echo "ok:   the boundary's audio ring: layout, wrap, high-water wait, stop, stall, gone, bad index (t_audio)"
+else
+  echo "FAIL: t_audio (exit $tau):"; sed 's/^/      /' "$FIX/boundary/t_audio.txt"; fail=1
 fi
 
 # --- round 069 (review 151): the survivors of reviews 136, 142 and 144 ---------------------------

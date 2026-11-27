@@ -150,7 +150,9 @@ int tests(const char* dir) {
   CHECK(offsetof(Control, input_cpad) == 0x110 && offsetof(Control, input_pressed) == 0x114);
   CHECK(offsetof(Control, input_ack) == 0x140 && offsetof(Control, input_ack) % 64 == 0);
   CHECK(offsetof(Control, input_seq) % 64 == 0 && offsetof(Control, input_seq) >= 0x084 + 60);
-  CHECK(kLayoutVersion == 3 && sizeof(Control) == 0x1000 && kFileBytes == 0x1000 + 3 * (8u << 20));
+  // Round 103 (layout 4) adds the audio ring after the frame slots: they do not move.
+  CHECK(kLayoutVersion == 4 && sizeof(Control) == 0x1000 &&
+        kFileBytes == 0x1000 + 3 * (8u << 20) + 0x5000);
   char path[4096];
   snprintf(path, sizeof path, "%s/input.bin", dir);
   Map m;

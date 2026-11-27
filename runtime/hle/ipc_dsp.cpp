@@ -527,13 +527,15 @@ void dsp_audio_out_frame() {
 // then, so the game's sound thread has finished writing its area. Since round 097 the frame also
 // runs the voice protocol (dsp_voices_frame): input configurations in, input status out; since
 // round 098 the mixer too: one frame of 160 stereo samples, appended to the --audio-out file if
-// one is given.
+// one is given; since round 103 also to the boundary's audio ring when the app reads it (the
+// guest may wait there, D24).
 bool dsp_started() { return g_pipe_written; }
 
 KObject* dsp_audio_frame() {
   if (!g_pipe_written) return nullptr;
   dsp_voices_frame();
   dsp_audio_out_frame();
+  capture_boundary_audio(g_frame_out);   // round 103: the same frame into the boundary's ring
   return g_pipe_event;
 }
 
