@@ -73,7 +73,8 @@ int main(int argc, char** argv) {
   boundary::Map m;
   const char* why = "";
   if (frames == nullptr || !boundary::create(file, wait_ms, &m, &why)) {
-    printf("pica-live: FAIL %s\n", frames == nullptr ? "cannot write frames.txt" : why);
+    printf("pica-live: FAIL %s%s\n", frames == nullptr ? "cannot write " : "",
+           frames == nullptr ? path : why);
     return 1;
   }
   if (!headless::open(&why)) {
