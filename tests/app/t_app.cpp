@@ -33,6 +33,8 @@
 //   pause-early   pause() and resume() while the run starts: no surface on a released window
 //   takeover      a second start() while the first run goes on (review 197 N4): the first ends
 //                 by name and is released, the second runs; the first's calls do nothing to it
+//   takeover-paused  the same while the first run is paused (BACK pauses the run before the new
+//                 activity starts): the second run starts unpaused and shows its frames
 //   no-surfaceless  without EGL_KHR_surfaceless_context the run ends at its start, by name
 //   stop-in-startup stop() during the run's start (its depth check): no guest is started
 //                 (review 197 N8), the run ends by name, nothing is left
@@ -351,6 +353,26 @@ int main(int argc, char** argv) {
     stop(second);
     check_released("after the second stop()");
     check(fake::log_lines("guest started:") == 2, "not two guests started");
+  } else if (strcmp(g_case, "takeover-paused") == 0) {
+    Args a;
+    a.image = "slow";
+    a.frames = 1000;
+    const jlong first = start(a);
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame");
+    pause_run(first);
+    check(fake::log_wait("PAUSE after frame ", 1000) != nullptr, "the first run did not pause");
+    Args b;
+    b.frames = 5;
+    const int from = fake::log_count();
+    const jlong second = start(b);
+    check(fake::log_wait("first frame shown", 5000, from) != nullptr,
+          "the second run shows nothing: it started paused");
+    const char* end = fake::log_wait("END ok: frames read 5, published 5,", 5000, from);
+    check(end != nullptr && strstr(end, "paused 0 times") != nullptr,
+          "the second run did not end ok without a pause");
+    stop(first);
+    stop(second);
+    check_released("after both stop()s");
   } else if (strcmp(g_case, "stop-in-startup") == 0) {
     fake::depth_check_ms(20);  // 16 parts: 320 ms of start-up
     Args a;
