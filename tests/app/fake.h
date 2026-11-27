@@ -51,7 +51,8 @@ void on_start(void (*hook)(AAudioStream* s));
 // Calls the stream's data callback for `frames` output frames into `out` (2 x frames s16).
 // Refused (false) unless the stream is open and started.
 bool pull(AAudioStream* s, int16_t* out, int32_t frames);
-// Callbacks the fake was asked to make on a closed stream (always refused; a test fails on any).
+// Callbacks the fake was asked to make on a closed stream (always refused; a test fails on any),
+// and (round 107) requestStop or close calls on a stream already closed.
 int calls_after_close();
 
 // --- EGL, the native window, the replay library (fake_platform.cpp; app.cpp only) ------------

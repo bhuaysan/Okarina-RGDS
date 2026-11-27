@@ -21,7 +21,12 @@
 //   stop-in-reopen  stop() while a reopen is opening the new stream (held there 300 ms): stop()
 //              returns with no stream open, and the next run's stream is left alone
 //   pause      pause(): the stream stops being called; an error while paused reopens without
-//              starting; resume() starts the new stream
+//              starting; resume() starts the new stream, and an error after it reopens started
+// Round 107, review 199's falsification:
+//   reopen-reused  a reopen whose new stream has the old one's address; a late error of the old
+//              stream then changes nothing (only the stream's serial tells them apart)
+//   pause-next-run a run that ends paused; the next run's reopen after an error starts its stream
+//   reopen-fails   the reopen's openStream fails: no stream, and stop() closes nothing twice
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -196,6 +201,52 @@ int main(int argc, char** argv) {
     audio::resume();
     check(fake::streams_running() == 1 && fake::pull(fake::stream_last(), out, 960),
           "resume() did not start the reopened stream");
+    int at = -1;
+    fake::log_wait("AUDIO reopened after an error, paused", 0, 0, &at);
+    check(fake::fire_error(fake::stream_last()), "the error callback was refused");
+    check(fake::log_wait("AUDIO reopened after an error: requestStart", 2000, at + 1) != nullptr,
+          "an error after resume() reopened the stream without starting it");
+    sleep_ms(50);
+    check(fake::streams_opened() == 3 && fake::streams_running() == 1,
+          "the stream reopened after resume() is not running");
+    audio::stop();
+    check(fake::streams_open() == 0, "stop() left a stream open");
+  } else if (strcmp(g_case, "reopen-reused") == 0) {
+    fake::reuse_closed(true);
+    check(audio::open() && audio::start(&m), "open() or start() refused");
+    check(fake::fire_error(fake::stream_at(0)), "the error callback was refused");
+    check(fake::log_wait("AUDIO reopened after an error", 2000) != nullptr, "no reopen");
+    sleep_ms(50);
+    check(fake::stream_at(1) == fake::stream_at(0), "the reopened stream is not at the old address");
+    fake::fire_error_late(0);
+    sleep_ms(200);
+    check(fake::streams_opened() == 2 && fake::streams_running() == 1 &&
+              fake::log_lines("AUDIO reopened") == 1,
+          "a late error of the replaced stream replaced the new one at its address");
+    audio::stop();
+    check(fake::streams_open() == 0, "stop() left a stream open");
+  } else if (strcmp(g_case, "pause-next-run") == 0) {
+    check(audio::open() && audio::start(&m), "open() or start() refused");
+    audio::pause();
+    audio::stop();
+    check(audio::open() && audio::start(&m), "the next run's open() or start() refused");
+    check(fake::fire_error(fake::stream_last()), "the error callback was refused");
+    check(fake::log_wait("AUDIO reopened after an error: requestStart", 2000) != nullptr,
+          "the next run's reopen did not start its stream (the last run's pause was kept)");
+    sleep_ms(50);
+    check(fake::streams_running() == 1, "the next run's reopened stream is not running");
+    audio::stop();
+    check(fake::streams_open() == 0, "stop() left a stream open");
+  } else if (strcmp(g_case, "reopen-fails") == 0) {
+    check(audio::open() && audio::start(&m), "open() or start() refused");
+    fake::fail_opens(1);
+    check(fake::fire_error(fake::stream_at(0)), "the error callback was refused");
+    check(fake::log_wait("AUDIO the stream could not be reopened", 2000) != nullptr,
+          "no line names the failed reopen");
+    sleep_ms(50);
+    check(fake::streams_open() == 0, "a stream is open after the failed reopen");
+    audio::pause();
+    audio::resume();
     audio::stop();
     check(fake::streams_open() == 0, "stop() left a stream open");
   } else {
