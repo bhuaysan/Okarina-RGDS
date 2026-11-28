@@ -55,6 +55,7 @@ aaudio_result_t AAudioStreamBuilder_openStream(AAudioStreamBuilder* b, AAudioStr
 aaudio_result_t AAudioStreamBuilder_delete(AAudioStreamBuilder* b);
 aaudio_result_t AAudioStream_requestStart(AAudioStream* s);
 aaudio_result_t AAudioStream_requestStop(AAudioStream* s);
+aaudio_result_t AAudioStream_requestPause(AAudioStream* s);
 aaudio_result_t AAudioStream_close(AAudioStream* s);
 int32_t AAudioStream_getSampleRate(AAudioStream* s);
 aaudio_format_t AAudioStream_getFormat(AAudioStream* s);

@@ -9,7 +9,7 @@
 //   interval the EGL swap interval, 1 vsync, 0 uncapped (default 1)
 //   warmup   seconds before the measurement starts (default 0)
 //   measure  seconds measured, then the guest is asked to stop; 0 measures nothing (default 0)
-//   wait     the boundary's wait timeout in ms (default 100, S11's)
+//   wait     the boundary's wait timeout in ms (default 1000 since round 107, WAIT_MS; S11's 100)
 //   depthcheck 1: before the guest starts, check the renderer's depth/stencil read-back on all
 //            2^24 depths on this GPU and log the result (round 079, ledger A167; default 0)
 //   profile  1: log the measured frames' time per stage (round 081, app/jni/app.cpp); 2: the
@@ -60,20 +60,36 @@ public final class Main extends Activity {
     // screen, the one with touch on a 3DS, to the activity's display (0).
     private static final boolean TOP_ON_PRESENTATION = true;
 
+    // Round 107: the boundary's wait timeout by default, ms (the "wait" extra). S11's 100 ms is
+    // shorter than waits that are no stall: on the RG DS the first frame's wait (the guest's
+    // start, 200-262 ms) and the app's slowest title frames (a shader compile: frame work up to
+    // 142 ms, while the guest waits on the full frame queue) timed out in every title run
+    // ("timeouts guest 0-1 app 2"), so a timeout said nothing was wrong. At 1000 ms a timeout
+    // means one side gave no sign for a second. The cost: the guest notices a dead app, and the
+    // app a guest that exits without a word, up to a second later (each named when it happens);
+    // a quiet guest is still ended by its own limit (quiet), checked once per timeout.
+    private static final int WAIT_MS = 1000;
+
     static {
         System.loadLibrary("oot3d");
     }
 
-    private static native void start(Surface top, Surface bottom, int topDisplay,
+    // Round 107: start() returns the run's number (0: none), and the calls below take it, so an
+    // activity that a newer one has replaced acts on nothing (app/jni/app.cpp).
+    private static native long start(Surface top, Surface bottom, int topDisplay,
                                      int bottomDisplay, String files, String libs,
                                      int frames, int interval, int warmup, int measure, int wait,
                                      int depthcheck, int profile, int audio, int audioHw,
                                      String image, String romfs, String save, String input,
                                      String fault, int quiet);
     // Round 105: whether the run is still going on; and the activity's end, which ends a run
-    // that still goes on and releases what the run left (app/jni/app.cpp).
-    private static native boolean running();
-    private static native void stop();
+    // that still goes on and releases what the run left (app/jni/app.cpp). Round 107: pause()
+    // when the activity leaves the screen (it returns once the render thread no longer touches
+    // either surface), resume() when it is back with both.
+    private static native boolean running(long run);
+    private static native void pause(long run);
+    private static native void resume(long run, Surface top, Surface bottom);
+    private static native void stop(long run);
 
     private static String text(Intent i, String name, String otherwise) {
         final String v = i.getStringExtra(name);
@@ -84,6 +100,9 @@ public final class Main extends Activity {
     private final int[] displayId = new int[2];
     private Presentation presentation;
     private boolean started;
+    private long run;          // the native run this activity started (0: none)
+    private boolean resumed;   // between onResume and onPause
+    private boolean shown;     // the run has the two surfaces (not paused)
 
     private final class Holder implements SurfaceHolder.Callback {
         private final int screen;
@@ -97,22 +116,59 @@ public final class Main extends Activity {
         @Override public void surfaceChanged(SurfaceHolder h, int format, int w, int hh) {
             Log.i(TAG, "surface " + screen + " " + w + "x" + hh);
             surface[screen] = h.getSurface();
-            maybeStart();
+            update();
         }
 
+        // SurfaceHolder.Callback: "If you have a rendering thread that directly accesses the
+        // surface, you must ensure that thread is no longer touching the Surface before returning
+        // from this function" (docs/reference/SurfaceHolder.Callback - Android Developers.txt):
+        // update() pauses the run, and the native pause() returns only then.
         @Override public void surfaceDestroyed(SurfaceHolder h) {
             Log.i(TAG, "surface " + screen + " destroyed");
+            surface[screen] = null;
+            update();
         }
     }
 
-    private void maybeStart() {
-        if (started || surface[0] == null || surface[1] == null) return;
+    // Round 107: the run is shown while the activity is resumed and both surfaces exist; the
+    // first time that holds it starts, after that it is paused and resumed (app/jni/app.cpp).
+    // Leaving the app pauses the game rather than ending it (the integrator's decision for
+    // round 107): HOME or the screen going off pauses it, coming back resumes it. On the RG DS
+    // HOME destroys only the activity's surface (display 0); the presentation's stays.
+    private void update() {
+        final boolean want = resumed && surface[0] != null && surface[1] != null;
+        if (!started) {
+            if (want) startRun();
+            return;
+        }
+        if (want == shown) return;
+        shown = want;
+        if (want) resume(run, surface[0], surface[1]);
+        else pause(run);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        update();
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        update();
+        super.onPause();
+    }
+
+    private void startRun() {
         started = true;
+        shown = true;
         Intent i = getIntent();
-        start(surface[0], surface[1], displayId[0], displayId[1], getFilesDir().getPath(),
+        run = start(surface[0], surface[1], displayId[0], displayId[1], getFilesDir().getPath(),
               getApplicationInfo().nativeLibraryDir, i.getIntExtra("frames", 600),
               i.getIntExtra("interval", 1), i.getIntExtra("warmup", 0),
-              i.getIntExtra("measure", 0), i.getIntExtra("wait", 100),
+              i.getIntExtra("measure", 0), i.getIntExtra("wait", WAIT_MS),
               i.getIntExtra("depthcheck", 0), i.getIntExtra("profile", 0),
               i.getIntExtra("audio", 1), i.getIntExtra("audiohw", 8),
               text(i, "image", ""),
@@ -172,15 +228,17 @@ public final class Main extends Activity {
 
     // Round 105 (owner, 2026-11-27: am start while the activity outlived its guest started no
     // new guest). The activity is singleTop (AndroidManifest.xml), so an am start of it while it
-    // is on top arrives here. After the run has ended, the activity starts again with the new
-    // intent: recreate() ends this instance (onDestroy: stop()) and makes a new one, which takes
-    // getIntent() - the new one. While a run goes on, the intent is ignored and the log says so
-    // (pausing and resuming a run is the next slice's, ROADMAP item 70).
+    // is on top arrives here - also while it is in the background, before onResume. After the run
+    // has ended, the activity starts again with the new intent: recreate() ends this instance
+    // (onDestroy: stop()) and makes a new one, which takes getIntent() - the new one. Round 107,
+    // decided: while a run goes on the intent is ignored, its extras too, and the log says so:
+    // bringing the app back (am start, the recents list) resumes the paused game rather than
+    // ending it; a fresh run with other extras is BACK (which ends the run) and then am start.
     @Override
     protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
-        if (started && running()) {
-            Log.i(TAG, "new intent while the run goes on: ignored");
+        if (started && running(run)) {
+            Log.i(TAG, "new intent while the run goes on: ignored (the run resumes when shown)");
             return;
         }
         Log.i(TAG, "new intent after the run: the activity starts again with it");
@@ -190,7 +248,7 @@ public final class Main extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (started) stop();
+        if (started) stop(run);
         if (presentation != null) presentation.dismiss();
         super.onDestroy();
     }
