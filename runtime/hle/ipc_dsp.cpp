@@ -3,8 +3,9 @@
 // own saved page, DSP_<command> - 3dbrew.html. The DSP's firmware is never run (PLAN.md §6.1,
 // risk R4): its work on the shared memory is done here, once per audio frame - the voice
 // protocol (round 097) and the mixer (round 098, spike S15 round C).
-// HLE-STATUS [dsp::DSP] partial: audio frame on the virtual clock (D23); mix 0 only (A276)
+// HLE-STATUS [dsp::DSP] partial: audio frame on the virtual clock (D23); mix 0 and, round 121, the aux buses 1, 2 through structure 8; no DSP effects, no front bypass, stereo only
 #include <fcntl.h>
+#include <stdint.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -378,8 +379,12 @@ void dsp_input_check(const DspInput& in, uint32_t i) {
 // interpolation from sample n - 1 to sample n by f (ledger A274), weighted by the mix-0 gains:
 // the page's input gain f32[3][2][2] holds "three sets of 4 audio channels (two left, two
 // right)", its intermediate sample orders them Left A, Right A, Left B, Right B; left = A + B
-// (ledger A273). Mixes 1 and 2 feed the aux buses and effects, which are not made (A276).
-void dsp_input_play(uint32_t i, double* mix) {
+// (ledger A273). Round 121: mixes 1 and 2 (gains 4-7, 8-11, in the same channel order) feed the
+// aux buses 0 and 1 while the game has the bus enabled (g_aux_on, dsp_aux_frame), planar: bus
+// k's channel c is aux[k][c][0..159].
+constexpr uint32_t kAuxChannels = 4;
+bool g_aux_on[2] = {};
+void dsp_input_play(uint32_t i, double* mix, double (*aux)[kAuxChannels][kFrameSamples]) {
   DspInput& in = g_inputs[i];
   in.buffer_id_dirty = false;
   if (!in.active || !in.has_buffer) return;
@@ -389,6 +394,17 @@ void dsp_input_play(uint32_t i, double* mix) {
   const uint64_t d = uint64_t(double(in.rate) * kFrameSamples * 65536.0);
   const double left = double(in.gains[0]) + double(in.gains[2]);
   const double right = double(in.gains[1]) + double(in.gains[3]);
+  double send[2][kAuxChannels] = {};
+  for (uint32_t k = 0; k < 2; ++k) {
+    if (!g_aux_on[k]) continue;
+    for (uint32_t c = 0; c < kAuxChannels; ++c) {
+      const float g = in.gains[4 + 4 * k + c];
+      if (!(g >= -1e30f && g <= 1e30f))   // NaN fails both
+        hle_stop("DSP input %u: mix-%u gain %u is %g", unsigned(i), unsigned(k + 1), unsigned(c),
+                 double(g));
+      send[k][c] = double(g);
+    }
+  }
   uint32_t turns = 0;
   uint64_t moved = 0;
   for (uint32_t k = 0; k <= kFrameSamples; ++k) {
@@ -402,6 +418,9 @@ void dsp_input_play(uint32_t i, double* mix) {
     const int32_t s = in.prev + int32_t((int64_t(in.cur - in.prev) * f) >> 16);
     mix[2 * k] += double(s) * left;
     mix[2 * k + 1] += double(s) * right;
+    for (uint32_t b = 0; b < 2; ++b)
+      if (g_aux_on[b])
+        for (uint32_t c = 0; c < kAuxChannels; ++c) aux[b][c][k] += double(s) * send[b][c];
   }
 }
 
@@ -439,6 +458,25 @@ constexpr uint32_t kDspConfig = (0x8B12 - 0x8000) * 2;
 constexpr uint32_t kConfigDirtyMasterVolume = 1u << 16, kConfigDirtyOutputMode = 1u << 26;
 float g_master_volume = 0;
 bool g_master_volume_set = false;
+// Round 121, the aux buses (ledger A362), from the game's setters of structure 5:
+// - bits 24, 25, the f32 at +8, +12: aux 0's and 1's volume, through 0x002D37C0's mask bits 8, 9
+//   (`tst r4, #256` / `#512`, `vstrne s0, [r1, #4]` / `#8` with r1 = structure + 4; the mask is
+//   ORed `ror #16`), sent by 0x002E2134 with the bus number. docs/reference/ndsp.h - libctru
+//   documentation.html names the call "Sets the volume of an auxiliary output".
+// - bits 8, 9, the u16 at +40, +42: the bus enabled, by 0x002E1E3C (`strh r6, [r1, #36]` with
+//   r1 = structure + 4 + 2 × bus; `orr #256` / `#512`), which 0x002E2010 sends with 1 when it
+//   stores a callback for the bus (the page above: ndspAuxSetEnable, ndspAuxSetCallback).
+// - bits 6, 7, the u16 at +36, +38, by 0x002E1FA4 (`strh r6, [r1, #32]`, `orr #64` / `#128`):
+//   the page's "front bypass" of an aux output (ndspAuxSetFrontBypass) by its place among these
+//   setters; what it does is on no page, so anything but 0 stops by name.
+// - bits 12, 13, a 52-byte block per bus at +84, by 0x002E21EC: the DSP's own effects (the page
+//   DSP Memory Region names a delay and a reverb in this structure without a layout). Its u16 at
+//   +0 is ORed with the caller's mask of the fields it sends (`orr r2, r2, r3`, `strh r2, [r0,
+//   #80]`): bit 0 the u16 at +2, bit 1 five words at +8, bit 2 the u16 at +6 and twelve at +28.
+//   The game sends only the u16 at +2, as 0; any byte after the mask that is not 0 stops by
+//   name.
+float g_aux_volume[2] = {};
+constexpr uint32_t kConfigDirtyAux = (3u << 6) | (3u << 8) | (3u << 12) | (3u << 24);
 
 void dsp_config_apply(uint8_t* c) {
   uint32_t dirty;
@@ -455,12 +493,75 @@ void dsp_config_apply(uint8_t* c) {
     if (mode != 1)   // cfg's "mono=0, stereo=1, surround=2" (A61)
       hle_stop("DSP output mode %u (only stereo is mixed)", unsigned(mode));
   }
-  dirty &= ~(kConfigDirtyMasterVolume | kConfigDirtyOutputMode);
+  for (uint32_t k = 0; k < 2; ++k) {
+    if (dirty & (1u << (24 + k))) {
+      memcpy(&g_aux_volume[k], c + 8 + 4 * k, 4);
+      if (!(g_aux_volume[k] >= 0.0f && g_aux_volume[k] <= 64.0f))   // NaN fails both
+        hle_stop("DSP aux %u volume %g", unsigned(k), double(g_aux_volume[k]));
+    }
+    if (dirty & (1u << (8 + k))) {
+      uint16_t on;
+      memcpy(&on, c + 40 + 2 * k, 2);
+      if (on > 1) hle_stop("DSP aux %u enable %u", unsigned(k), unsigned(on));
+      g_aux_on[k] = on == 1;
+    }
+    if (dirty & (1u << (6 + k))) {
+      uint16_t bypass;
+      memcpy(&bypass, c + 36 + 2 * k, 2);
+      if (bypass != 0)
+        hle_stop("DSP aux %u front bypass %u (no page says what it does)", unsigned(k),
+                 unsigned(bypass));
+    }
+    if (dirty & (1u << (12 + k))) {
+      for (uint32_t b = 2; b < 52; ++b)
+        if (c[84 + 52 * k + b] != 0)
+          hle_stop("DSP aux %u effect block byte %u is 0x%02x (the DSP's effects are not made)",
+                   unsigned(k), unsigned(b), unsigned(c[84 + 52 * k + b]));
+    }
+  }
+  dirty &= ~(kConfigDirtyMasterVolume | kConfigDirtyOutputMode | kConfigDirtyAux);
   memcpy(c, &dirty, 4);
 }
 
 // The audio frame the mixer made: 160 stereo s16 samples, interleaved left, right.
 int16_t g_frame_out[2 * kFrameSamples];
+
+// Round 121, the aux buses (ledger A362). Structure 8, "Intermediate mix samples", is "Read/
+// Write. PCM32. Also serves an aux function, allowing the ARM11 to apply custom effects to audio"
+// (docs/reference/DSP Memory Region - 3dbrew.html), 5120 bytes: two buses of 4 channels of 160
+// s32. The layout is the game's, not the page's interleaved IntermediateSample: an impulse put
+// into one word comes back from the game's effect spread along the adjacent words (round 119's
+// probe; round 121's: word 10 of bus 0 returns at words 10-20, 13 and more frames later), so a
+// channel's 160 samples are adjacent; and the page ndsp.h hands an aux callback "nsamples" and
+// "void *samples[4]". The game rewrites, in place, structure 8 of the area that is current at
+// the next audio frame (round 121's probe: markers in both areas, only that one rewritten, words
+// 0-319 of bus 0; the impulse is taken from there). So each frame, for each enabled bus, the
+// samples there now (the game's effect output) are mixed into the output by the bus's volume,
+// left = channel 0 + channel 2, right = 1 + 3 (as mix 0, A273), and this frame's bus goes into
+// structure 8 of the other area, for the game to work on before that area is current: a frame
+// of latency on the effects. ASSUMPTION: the returned bus is added to mix 0 before the master
+// volume, its samples in the s16 scale of mix 0 (the game's effects are linear: an impulse 100
+// times larger came back 100 times larger, unclamped); flips if the owner hears the effects too
+// loud or too soft against the dry sound, or a page gives the DSP's order.
+constexpr uint32_t kIntermediate = (0x94F0 - 0x8000) * 2;
+void dsp_aux_frame(uint32_t cur, const double (*aux)[kAuxChannels][kFrameSamples], double* mix) {
+  const uint32_t next = cur == kArea[0] ? kArea[1] : kArea[0];
+  for (uint32_t k = 0; k < 2; ++k) {
+    if (!g_aux_on[k]) continue;
+    const uint32_t at = k * kAuxChannels * kFrameSamples * 4;
+    const uint8_t* back = reinterpret_cast<const uint8_t*>(cur + kIntermediate + at);
+    uint8_t* out = reinterpret_cast<uint8_t*>(next + kIntermediate + at);
+    for (uint32_t c = 0; c < kAuxChannels; ++c)
+      for (uint32_t j = 0; j < kFrameSamples; ++j) {
+        int32_t r;
+        memcpy(&r, back + 4 * (c * kFrameSamples + j), 4);
+        mix[2 * j + (c & 1)] += double(r) * double(g_aux_volume[k]);
+        const double v = aux[k][c][j];
+        const int32_t w = v >= 2147483647.0 ? INT32_MAX : v <= -2147483648.0 ? INT32_MIN : int32_t(v);
+        memcpy(out + 4 * (c * kFrameSamples + j), &w, 4);
+      }
+  }
+}
 
 // The sum of every input, scaled by the master volume and saturated to s16: past 32767 or
 // -32768 the sample stays there (ledger A278); inside, it is truncated toward zero.
@@ -483,14 +584,17 @@ void dsp_voices_frame() {
   // (0x002C3354-0x002C3368), so higher is taken modulo 2^16.
   const uint32_t cur = int16_t(uint16_t(count[0] - count[1])) > 0 ? kArea[0] : kArea[1];
   dsp_config_apply(reinterpret_cast<uint8_t*>(cur + kDspConfig));
+  static double aux[2][kAuxChannels][kFrameSamples];
+  memset(aux, 0, sizeof aux);
   for (uint32_t i = 0; i < kInputs; ++i) {
     dsp_input_apply(i, reinterpret_cast<uint8_t*>(cur + kConfigs + i * kConfigSize),
                     reinterpret_cast<const uint8_t*>(cur + kCoefficients + i * kCoefficientSize));
     DspInput& in = g_inputs[i];
     if (in.active && in.has_buffer && !g_master_volume_set)
       hle_stop("DSP input %u plays before the master volume is set", unsigned(i));
-    dsp_input_play(i, mix);
+    dsp_input_play(i, mix, aux);
   }
+  dsp_aux_frame(cur, aux, mix);
   dsp_output(mix);
   dsp_status_write();
 }
