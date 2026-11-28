@@ -230,7 +230,21 @@ void source(Text& t, const Ins& i, uint32_t s, uint32_t* inputs) {
 // SRC1 * SRC2 + SRC3, MOVA "Casts the float value given by SRC1 to an integer (truncating the
 // fractional part) and assigns the result to (a0.x, a0.y, _, _), respecting the destination
 // component mask".
-void statement(Text& t, const Ins& i, uint32_t* inputs) {
+// Round 123: the components of r0-r15 that may hold an infinity (bit 4 * reg + component, x
+// first), from may_be_infinite(). A product reads through pmul()/pdot3()/pdot4() only when one of
+// the components it multiplies is among them; any other product is the GPU's own (on the RG DS
+// every wrapped product made the program's link slower: the game's program took 4.3 s with all
+// products wrapped, 1.25 s with none, round 123's device measurement).
+bool tainted(const Ins& i, uint32_t s, uint32_t comps, uint64_t taint) {
+  const uint32_t raw = i.src[s];
+  if (raw < 0x10 || raw >= 0x20) return false;
+  for (uint32_t c = 0; c < 4; ++c)
+    if ((comps >> c & 1) && (taint >> (4 * (raw - 0x10) + (i.swz[s] >> (6 - 2 * c) & 3)) & 1))
+      return true;
+  return false;
+}
+
+void statement(Text& t, const Ins& i, uint32_t* inputs, uint64_t taint) {
   if (i.op == kCmp) {  // "Comparison operator": 0 EQ, 1 NE, 2 LT, 3 LE, 4 GT, 5 GE
     static const char* const kOps[6] = {"==", "!=", "<", "<=", ">", ">="};
     put(t, "  {\n    vec4 s = ");
@@ -266,16 +280,25 @@ void statement(Text& t, const Ins& i, uint32_t* inputs) {
   static const char* const kRsqParts[] = {"vec4(inversesqrt((", ").x))"};
   static const char* const kMovParts[] = {"", ""};
   static const char* const kMadParts[] = {"pmul(", ", ", ") + (", ")"};
+  static const char* const kDp3Ieee[] = {"vec4(dot((", ").xyz, (", ").xyz))"};
+  static const char* const kDp4Ieee[] = {"vec4(dot(", ", ", "))"};
+  static const char* const kMulIeee[] = {"(", ") * (", ")"};
+  static const char* const kMadIeee[] = {"(", ") * (", ") + (", ")"};
+  // The components a product reads: DP3 x, y, z, DP4 all, MUL and MAD those the mask writes.
+  const uint32_t read = i.op == kDp3 ? 0x7 : i.op == kDp4 ? 0xF
+                        : uint32_t((i.mask >> 3 & 1) | (i.mask >> 1 & 2) | (i.mask << 1 & 4) |
+                                   (i.mask << 3 & 8));
+  const bool exact = tainted(i, 0, read, taint) || tainted(i, 1, read, taint);
   switch (i.op) {
     case kAdd: parts = kAddParts; break;
-    case kDp3: parts = kDp3Parts; break;
-    case kDp4: parts = kDp4Parts; break;
-    case kMul: parts = kMulParts; break;
+    case kDp3: parts = exact ? kDp3Parts : kDp3Ieee; break;
+    case kDp4: parts = exact ? kDp4Parts : kDp4Ieee; break;
+    case kMul: parts = exact ? kMulParts : kMulIeee; break;
     case kMax: parts = kMaxParts; break;
     case kRcp: parts = kRcpParts; break;
     case kRsq: parts = kRsqParts; break;
     case kMov: parts = kMovParts; break;
-    default: parts = kMadParts; break;
+    default: parts = exact ? kMadParts : kMadIeee; break;
   }
   for (uint32_t s = 0; s < i.n; ++s) {
     put(t, "%s", parts[s]);
@@ -402,10 +425,54 @@ constexpr uint32_t kSteps = 1u << 16;
 // the program stops at that instruction (ledger A136).
 enum : int { kFail, kEnded, kOn };
 
+// Round 123: which components of r0-r15 may hold an infinity, flow-insensitively over every
+// instruction in the code memory (so a superset of any path's). The page's "Floating-Point
+// Behavior" gives the infinities of finite operands: "rcp(0)" and "rcp(-0)" = "+inf", "rsq(-0)"
+// = "+inf" (and rsq(0)); of the implemented opcodes only RCP and RSQ make one, so their results
+// are infinite-capable, and every ADD, DP3, DP4, MUL, MAD, MAX or MOV component that reads one
+// is too (an infinity carries through them: "max(0, +inf)" = "+inf"), through swizzles and
+// whatever the mask writes. ASSUMPTION: the inputs v0-v15 and the uniforms c0-c95 are finite, and
+// no sum or product of finite values overflows to infinity; flips if a draw's attribute or
+// uniform is +-inf or NaN (vsh_run() then differs from the GL program), or a program scales
+// values past 3.4e38 (the GL float's range: an IEEE overflow to inf before a product with 0).
+uint64_t may_be_infinite(const ShaderMemory& m) {
+  uint64_t taint = 0;
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (uint32_t pc = 0; pc < kShaderCodeWords; ++pc) {
+      Ins i;
+      if (!decode(m, pc, &i) || i.dst < 0x10 || i.dst >= 0x20 || i.mask == 0) continue;
+      uint32_t comps = 0;   // the result's components (x = bit 0) that may be infinite
+      switch (i.op) {
+        case kRcp: case kRsq:
+          comps = 0xF;
+          break;
+        case kDp3: case kDp4: {
+          const uint32_t read = i.op == kDp3 ? 0x7 : 0xF;
+          if (tainted(i, 0, read, taint) || tainted(i, 1, read, taint)) comps = 0xF;
+          break;
+        }
+        case kAdd: case kMul: case kMax: case kMov: case kMad:
+          for (uint32_t c = 0; c < 4; ++c)
+            for (uint32_t s = 0; s < i.n; ++s)
+              if (tainted(i, s, 1u << c, taint)) comps |= 1u << c;
+          break;
+        default:
+          continue;
+      }
+      const uint32_t mask = (i.mask >> 3 & 1) | (i.mask >> 1 & 2) | (i.mask << 1 & 4) | (i.mask << 3 & 8);
+      const uint64_t add = uint64_t(comps & mask) << (4 * (i.dst - 0x10));
+      if ((taint | add) != taint) taint |= add, changed = true;
+    }
+  }
+  return taint;
+}
+
 struct Walk {
   const ShaderMemory& m;
   uint32_t* inputs;
   uint32_t steps = 0, stop = kNumRegs, functions = 0;
+  uint64_t taint = 0;  // may_be_infinite()
   uint32_t fn_at[kShaderCodeWords] = {}, fn_num[kShaderCodeWords] = {};
   Text fn[kShaderCodeWords];
   Walk(const ShaderMemory& memory, uint32_t* in) : m(memory), inputs(in) {}
@@ -469,7 +536,7 @@ int block(Walk& w, Text* t, uint32_t start, uint32_t end, uint32_t cont, Flow& f
       ++pc;
       continue;
     }
-    if (t && i.op != kNop) statement(*t, i, w.inputs);
+    if (t && i.op != kNop) statement(*t, i, w.inputs, w.taint);
     if (next_pc(f, pc, kNoJump) != after) return w.fail(pc);
     ++pc;
   }
@@ -542,6 +609,7 @@ uint32_t vsh_glsl(const Gpu& g, const VshConfig& v, char** source, uint32_t* inp
   *source = nullptr;
   *inputs = 0;
   Walk* w = new Walk(g.vsh(), inputs);
+  w->taint = may_be_infinite(g.vsh());
   Text body;
   Flow f = {};
   const int r = block(*w, &body, v.entry, kShaderCodeWords, kShaderCodeWords, f, false);
