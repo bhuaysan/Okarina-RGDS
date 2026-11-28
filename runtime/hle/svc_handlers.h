@@ -12,6 +12,10 @@
 // and exits with code 3. Never return a made-up success instead.
 [[noreturn]] void hle_stop(const char* format, ...) __attribute__((format(printf, 1, 2)));
 
+// Round 121: with --boundary (the app), the per-call "svc ..." lines are kept in memory, the last
+// kSvcKept of them, and written when the process exits (svc.cpp). False until main() asks.
+void svc_trace_in_memory();
+
 void svc_exit_process(GuestCpu* cpu);          // 0x03, svc.cpp
 void svc_output_debug_string(GuestCpu* cpu);   // 0x3D, svc.cpp
 void svc_get_system_tick(GuestCpu* cpu);        // 0x28, svc.cpp

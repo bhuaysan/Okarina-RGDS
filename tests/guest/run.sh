@@ -536,6 +536,15 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
       echo "FAIL: f_boundary_draw through the boundary (exit $lrc, $nli of 3 images, differ $d1 $d2):"
       cat "$LV/check.txt"; grep -a '^pica-live\|^guest: ' "$LV/run.txt" | tail -n 4; fail=1
     fi
+    # Round 121: with --boundary the per-call svc lines are kept in memory and only the last 64
+    # are written, after the END line, under their header (runtime/hle/svc.cpp).
+    svc_before=$(sed -n '/^guest: END after 6 frames$/q;p' "$LV/run.txt" | grep -ac '^svc 0x' || true)
+    svc_after=$(sed -n '/^svc: the last 64 of [0-9]* calls (kept in memory with --boundary):$/,$p' "$LV/run.txt" | grep -ac '^svc 0x' || true)
+    if [ "$svc_before" -eq 0 ] && [ "$svc_after" -eq 64 ]; then
+      echo "ok:   with --boundary no svc line is written per call; the last 64 follow the END line"
+    else
+      echo "FAIL: --boundary's svc lines: $svc_before before the END line (want 0), $svc_after under the header (want 64)"; fail=1
+    fi
     # (3) The app's stop request wakes the guest waiting on a full ring: after 2 frames the reader
     # waits until the guest has published 5 (the ring is full) and waits, then asks; the guest
     # ends with exit 5 and its line, and no wait on either side timed out. Its --capture of the
