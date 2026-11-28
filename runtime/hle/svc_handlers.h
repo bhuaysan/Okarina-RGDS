@@ -14,7 +14,12 @@
 
 // Round 121: with --boundary (the app), the per-call "svc ..." lines are kept in memory, the last
 // kSvcKept of them, and written when the process exits (svc.cpp). False until main() asks.
+// Round 124: also written when a catchable fatal signal ends the process; main() calls this
+// before --capture/--boundary install the write tracking, which chains to it (svc.cpp).
 void svc_trace_in_memory();
+// Writes the kept lines now (once; nothing without --boundary): for a path that ends the
+// process with _exit, where the atexit handler does not run.
+void svc_kept_flush();
 
 void svc_exit_process(GuestCpu* cpu);          // 0x03, svc.cpp
 void svc_output_debug_string(GuestCpu* cpu);   // 0x3D, svc.cpp
