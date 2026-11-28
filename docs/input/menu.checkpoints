@@ -1,0 +1,25 @@
+# Checkpoints of the menu route (docs/input/menu.input; round 123, ROADMAP item 89's pause menus).
+# <name> <our frame> <top|bottom> <reference under build/reference/> <tolerance>
+# Names and numbers only; the images are frames of the game and stay out of the repository.
+#
+# The route needs the owner's save (build/owner-save-20261128/, never in git), which
+# tools/route-compare.sh's own run does not give: record the route first with a save dir holding
+# it as savedata/save00.bin (the command in menu.input) and pass that recording:
+#   sh tools/route-compare.sh menu <capture-dir>
+# The references (build/reference/azahar-menu/, README there) are Azahar with the same save
+# (D20), wall-clock shots: the same screens, other moments of their animations (the hearts' pulse,
+# Navi's glow on VIEW, the tunic turning on the top screen, Link's idle). The tolerance is the
+# largest 8x8 block mean of round 123's pair (route-compare.py's metric) plus a margin; the
+# measured max (x,y) -> tolerance: house-top 92.4 (200,96) -> 100; house-bottom 77.8 (112,0, the
+# hearts) -> 85; gear-top 105.0 (184,64, the tunic) -> 115; gear-bottom 41.0 (168,104, the
+# selection's glow) -> 50; items-top 34.4 (200,144) -> 45; items-bottom 2.6 -> 8; porch-bottom
+# 37.7 (112,0, the hearts) -> 45. Before round 123's 2b17f8c the bottom screens had no item icons
+# and no button labels: the same recording replayed before it gives house-bottom 204.3,
+# gear-bottom 191.3, items-bottom 142.4, porch-bottom 204.3, each over its tolerance.
+house-top     1250 top    azahar-menu/top/003_t056.0s_house.png     100
+house-bottom  1250 bottom azahar-menu/bottom/003_t056.0s_house.png  85
+gear-top      1450 top    azahar-menu/top/005_t071.0s_gear2.png     115
+gear-bottom   1450 bottom azahar-menu/bottom/005_t071.0s_gear2.png  50
+items-top     1650 top    azahar-menu/top/007_t081.9s_items2.png    45
+items-bottom  1650 bottom azahar-menu/bottom/007_t081.9s_items2.png 8
+porch-bottom  2399 bottom azahar-menu/bottom/010_t128.1s_porch.png  45

@@ -423,21 +423,30 @@ starts with `#`, is skipped. Every other line is
 ```
 <frame> <buttons>
 <frame> <buttons> CPAD <x> <y>
+<frame> <buttons> TOUCH <x> <y>
+<frame> <buttons> CPAD <x> <y> TOUCH <x> <y>
 ```
 
 - `<frame>`: a decimal number from 1 to 999999999, above the previous line's. Frame `k` is the
   `k`th VBlank pair (the frames `--frames` counts).
 - `<buttons>`: `none`, or button names joined by `+`, each at most once, with no spaces:
   `A B SELECT START RIGHT LEFT UP DOWN R L X Y` (the PAD bits 0-11 of `docs/reference/HID
-  Shared Memory - 3dbrew.html`, in that order). Nothing touches the touch screen.
+  Shared Memory - 3dbrew.html`, in that order).
 - `CPAD <x> <y>` (round 085, optional, after one space): the circle pad, `<x>` and `<y>` each an
   optional `-` and a decimal from 0 to 156 (the page's range, "approximately -0x9C(bottom/left)
   - 0x9C(top/right)"), so `x` is right and `y` is up. A line without it centres the pad. The game
   reads a pad within 40 of the centre as centred (ledger A200).
+- `TOUCH <x> <y>` (round 123, optional, after one space, after `CPAD` when both are given): the
+  bottom screen touched at pixel (`<x>`, `<y>`), `<x>` 0 to 319 and `<y>` 0 to 239, each 1 to 3
+  decimal digits, (0, 0) at the screen's top left as the app maps a touch (A180). A line without
+  it leaves the screen untouched. A script with at least one `TOUCH` writes the touch section at
+  every frame exactly as the app's samples do (the same code, below: the entry with X, Y and the
+  byte 1 while touched, all zero while not); a script without one writes no touch section, as
+  before.
 
 The buttons and the circle pad of a line are held from its frame until the next line's frame;
 before the first line nothing is held. A press is therefore two lines, e.g. `100 START` and
-`106 none`. A malformed line, `CPAD` part included, is refused with the message about
+`106 none`. A malformed line, `CPAD` and `TOUCH` parts included, is refused with the message about
 `"<frame> <buttons>"`.
 
 **Anchors (round 113).** A frame counted from the start moves with every change of the run's

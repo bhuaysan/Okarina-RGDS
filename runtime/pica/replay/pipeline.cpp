@@ -370,6 +370,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   *stop = pica::vsh_config(gpu, &v);
   if (*stop != pica::kNumRegs) return false;
   uint32_t shader, inputs, fed = 0;
+  shaders_.set_lazy(fshader::binary_dir_set());  // round 123: compiled only to link
   *stop = shaders_.get(gpu, v, &shader, &inputs);
   if (*stop != pica::kNumRegs) return false;
   for (uint32_t c = 0; c < d.attributes; ++c) fed |= 1u << d.attr[c].reg;
@@ -456,7 +457,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   }
   uint32_t program;
   const char* units_text = units != 0 ? text : nullptr;
-  *stop = programs_.get(c, v, shader, units_text, &program, f.alpha_func);
+  *stop = programs_.get(c, v, shader, units_text, &program, f.alpha_func, false, &shaders_);
   if (*stop != pica::kNumRegs) return false;
   // The uniforms of the draw's program, and of the count's: the values vshader::set_uniforms,
   // fshader::set_uniforms, textures::set_uniforms and fshader::set_fog_uniforms set, through
@@ -524,7 +525,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     // are, under an occlusion query. One such fragment stops the draw by name.
     const UnknownAlpha& u = unknown_[same];
     uint32_t counter;
-    *stop = programs_.get(c, v, shader, units_text, &counter, f.alpha_func, true);
+    *stop = programs_.get(c, v, shader, units_text, &counter, f.alpha_func, true, &shaders_);
     if (*stop != pica::kNumRegs) return false;
     glCopyImageSubData(u.tag, GL_TEXTURE_2D, 0, 0, 0, 0, u.copy, GL_TEXTURE_2D, 0, 0, 0, 0,
                        GLsizei(u.width), GLsizei(u.height), 1);

@@ -121,12 +121,18 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     printf '2 A\n2 B\n' >"$FIX/in-norise.txt"; printf '0 A\n' >"$FIX/in-zero.txt"
     printf '3 Z\n' >"$FIX/in-button.txt"; printf '3 A+A\n' >"$FIX/in-twice.txt"
     printf '3 A+\n' >"$FIX/in-plus.txt"; printf '3A\n' >"$FIX/in-space.txt"
-    printf '# nothing\n\n' >"$FIX/in-empty.txt"; printf '1 none\n' >"$FIX/in-ok.txt"
+    printf '# nothing\n\n' >"$FIX/in-empty.txt"; printf '1 none\n2 A CPAD 1 -1 TOUCH 0 0\n3 none TOUCH 319 239\n' >"$FIX/in-ok.txt"
     # Round 085, the circle pad: a value past the page's 156, no y, a word other than CPAD, a
     # second space, a sign without digits.
     printf '3 none CPAD 157 0\n' >"$FIX/in-cpadbig.txt"; printf '3 A CPAD 10\n' >"$FIX/in-cpadone.txt"
     printf '3 A STICK 1 1\n' >"$FIX/in-cpadword.txt"; printf '3 A CPAD 1  1\n' >"$FIX/in-cpadspace.txt"
     printf '3 A CPAD - 1\n' >"$FIX/in-cpadsign.txt"
+    # Round 123, the touch screen: x past 319, y past 239, no y, TOUCH before CPAD, a sign, four
+    # digits, text after it.
+    printf '3 none TOUCH 320 0\n' >"$FIX/in-touchx.txt"; printf '3 none TOUCH 0 240\n' >"$FIX/in-touchy.txt"
+    printf '3 A TOUCH 10\n' >"$FIX/in-touchone.txt"; printf '3 A TOUCH 1 1 CPAD 1 1\n' >"$FIX/in-touchorder.txt"
+    printf '3 A TOUCH -1 0\n' >"$FIX/in-touchneg.txt"; printf '3 A TOUCH 0001 0\n' >"$FIX/in-touchlong.txt"
+    printf '3 A TOUCH 1 1 x\n' >"$FIX/in-touchtail.txt"
     # Round 113, anchors: a relative line before any anchor, an absolute one after one, "+0", an
     # unknown kind, a name without '/', a '/' in an open name, "//" in a RomFS path, a script
     # that ends with an anchor, and a RomFS anchor naming no file of --romfs's image (without
@@ -148,7 +154,7 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     awk 'BEGIN { for (i = 1; i <= 3000; ++i) printf "%d %s\n", i, (i % 2 ? "A+B" : "none") }' >"$FIX/in-long.txt"
     head -c 1048576 /dev/zero | tr '\0' '#' >"$FIX/in-huge.txt"
     in_ok=1
-    for bad in missing norise zero button twice plus space empty cpadbig cpadone cpadword cpadspace cpadsign huge anrel anabs anzero ankind anslash andir antwo anend annone-tree anempty-tree anprefix-tree anlong-tree annorise; do
+    for bad in missing norise zero button twice plus space empty cpadbig cpadone cpadword cpadspace cpadsign touchx touchy touchone touchorder touchneg touchlong touchtail huge anrel anabs anzero ankind anslash andir antwo anend annone-tree anempty-tree anprefix-tree anlong-tree annorise; do
       romfs_arg=""
       case $bad in
         missing|huge) want='cannot read the file, or it is not smaller than 1048576 bytes' ;;
