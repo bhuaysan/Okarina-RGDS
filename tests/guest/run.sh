@@ -604,10 +604,13 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
     # The reader runs in the background; t.done marks its end, which is waited for too, so that
     # nothing still holds the boundary file's lock when the next test (or run) starts.
     rm -rf "$LV/t" "$LV/t.rc" "$LV/t.txt" "$LV/t.done"; mkdir -p "$LV/ts"
-    ("$BUILD/pica-live" "$LV/t.bin" "$LV/t" 2000 -- sh -c 'sh tools/run-guest.sh "$@"; echo $? >"$0"' "$LV/t.rc" "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$LV/ts" --frames 999999 --boundary "$LV/t.bin" >"$LV/t.txt" 2>&1; echo end >"$LV/t.done") &
+    # Falsify round 124: the boundary file by its absolute path, which pkill below matches, so
+    # that the SIGTERM reaches only this tree's guest, never a concurrent run's in another worktree.
+    ALV=$(pwd)/$LV
+    ("$BUILD/pica-live" "$ALV/t.bin" "$LV/t" 2000 -- sh -c 'sh tools/run-guest.sh "$@"; echo $? >"$0"' "$LV/t.rc" "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$LV/ts" --frames 999999 --boundary "$ALV/t.bin" >"$LV/t.txt" 2>&1; echo end >"$LV/t.done") &
     i=0; while ! grep -aq '^guest: enter' "$LV/t.txt" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
     sleep 1
-    pkill -TERM -f "^qemu-arm .*--boundary $LV/t.bin" || true
+    pkill -TERM -f "^qemu-arm .*--boundary $ALV/t.bin" || true
     i=0; while [ ! -s "$LV/t.done" ] && [ "$i" -lt 200 ]; do sleep 0.2; i=$((i + 1)); done
     if [ "$(cat "$LV/t.rc" 2>/dev/null)" = 143 ] &&
        grep -aqx 'svc: the last 64 of [0-9]* calls (kept in memory with --boundary):' "$LV/t.txt" &&
@@ -615,6 +618,64 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
       echo "ok:   a guest ended by SIGTERM with --boundary writes its 64 kept svc lines (exit 143 kept)"
     else
       echo "FAIL: a SIGTERM with --boundary (exit $(cat "$LV/t.rc" 2>/dev/null)):"; grep -a '^guest\|^svc:\|^pica-live' "$LV/t.txt" | tail -4; fail=1
+    fi
+    # Falsify round 124. endless <tag> [signal to start ignored]: f_boundary_draw under --boundary
+    # without end, as in (c); sets epid to its qemu-arm process once it has entered the guest.
+    # endless_end <tag>: waits for its reader to end (t.done above). <tag>.rc is the guest's exit.
+    endless() {
+      rm -rf "$LV/$1" "$LV/$1.rc" "$LV/$1.txt" "$LV/$1.done"; mkdir -p "$LV/$1s"
+      (if [ -n "${2:-}" ]; then trap '' "$2"; fi
+       "$BUILD/pica-live" "$ALV/$1.bin" "$LV/$1" 2000 -- sh -c 'sh tools/run-guest.sh "$@"; echo $? >"$0"' "$LV/$1.rc" "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$LV/$1s" --frames 999999 --boundary "$ALV/$1.bin" >"$LV/$1.txt" 2>&1; echo end >"$LV/$1.done") &
+      i=0; while ! grep -aq '^guest: enter' "$LV/$1.txt" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+      sleep 1
+      epid=$(pgrep -f "^qemu-arm .*--boundary $ALV/$1.bin" | head -n 1 || true)
+    }
+    endless_end() { i=0; while [ ! -s "$LV/$1.done" ] && [ "$i" -lt 200 ]; do sleep 0.2; i=$((i + 1)); done; }
+    # (d) Each fatal signal the handler names that a run can be sent here ends the guest with its
+    # own status (128 + n), after the 64 kept lines. SIGINT and SIGQUIT are not here: a background
+    # job of sh starts with them ignored, which the handler keeps (e). SIGABRT is not here: the
+    # host's qemu-arm ends by a SIGABRT sent to it without passing it to the program.
+    for sg in HUP:129 BUS:135 ILL:132 TRAP:133 FPE:136 SEGV:139; do
+      s=${sg%:*} want=${sg#*:}
+      endless "d$s"
+      [ -n "$epid" ] && kill -s "$s" "$epid" 2>/dev/null
+      endless_end "d$s"
+      if [ "$(cat "$LV/d$s.rc" 2>/dev/null)" = "$want" ] &&
+         grep -aqx 'svc: the last 64 of [0-9]* calls (kept in memory with --boundary):' "$LV/d$s.txt" &&
+         [ "$(ring "$LV/d$s.txt" | wc -l)" -eq 64 ]; then
+        echo "ok:   a guest sent SIG$s with --boundary writes its 64 kept svc lines (exit $want kept)"
+      else
+        echo "FAIL: a SIG$s with --boundary (exit $(cat "$LV/d$s.rc" 2>/dev/null), want $want):"; grep -a '^guest\|^svc:\|^pica-live' "$LV/d$s.txt" | tail -4; fail=1
+      fi
+    done
+    # (e) A signal the guest started with ignored stays ignored (svc.cpp installs only over a
+    # default action): SIGHUP to it neither ends it nor writes the ring; only the SIGKILL does (137).
+    endless eHUP HUP
+    [ -n "$epid" ] && kill -s HUP "$epid" 2>/dev/null
+    sleep 1.5
+    ealive=no; [ -n "$epid" ] && kill -0 "$epid" 2>/dev/null && ealive=yes
+    [ -n "$epid" ] && kill -s KILL "$epid" 2>/dev/null
+    endless_end eHUP
+    if [ "$ealive" = yes ] && [ "$(cat "$LV/eHUP.rc" 2>/dev/null)" = 137 ] &&
+       ! grep -aq '^svc: the last' "$LV/eHUP.txt"; then
+      echo "ok:   a signal the guest started with ignored stays ignored with --boundary, and writes no kept svc lines"
+    else
+      echo "FAIL: an ignored SIGHUP with --boundary (alive after it: $ealive, exit $(cat "$LV/eHUP.rc" 2>/dev/null), ring headers $(grep -ac '^svc: the last' "$LV/eHUP.txt"))"; fail=1
+    fi
+    # (f) SIGTERM to the guest's own second thread (f_boundary_draw's reader, the newest thread
+    # of the process; tgkill) ends the run as one to the process does: 143, after the 64 lines.
+    endless fT
+    ftid=$(ls "/proc/${epid:-none}/task" 2>/dev/null | sort -n | tail -n 1 || true)
+    fn=$(ls "/proc/${epid:-none}/task" 2>/dev/null | wc -l || true)
+    [ -n "$ftid" ] && python3 -c 'import ctypes, os, sys
+nr = {"x86_64": 234, "aarch64": 131}[os.uname().machine]
+sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys.argv[2]), 15) != 0)' "$epid" "$ftid" || true
+    endless_end fT
+    if [ "$fn" -ge 3 ] && [ "$ftid" != "$epid" ] && [ "$(cat "$LV/fT.rc" 2>/dev/null)" = 143 ] &&
+       [ "$(ring "$LV/fT.txt" | wc -l)" -eq 64 ]; then
+      echo "ok:   a SIGTERM to a guest thread other than the main one writes the 64 kept svc lines (exit 143 kept)"
+    else
+      echo "FAIL: a SIGTERM to the guest's second thread ($fn threads, exit $(cat "$LV/fT.rc" 2>/dev/null)):"; grep -a '^guest\|^svc:\|^pica-live' "$LV/fT.txt" | tail -4; fail=1
     fi
     # (3) The app's stop request wakes the guest waiting on a full ring: after 2 frames the reader
     # waits until the guest has published 5 (the ring is full) and waits, then asks; the guest
