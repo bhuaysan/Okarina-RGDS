@@ -545,6 +545,27 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
     else
       echo "FAIL: --boundary's svc lines: $svc_before before the END line (want 0), $svc_after under the header (want 64)"; fail=1
     fi
+    # Falsify round 121: the 64 kept are the last 64, in order - the same lines a host run of the
+    # same program (no --boundary) writes last before its END; and a STOP with --boundary is
+    # followed by the ring too, whose last line is the call that stopped.
+    rm -rf "$LV/h"; mkdir -p "$LV/h"
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$LV/h" --frames 6 >"$LV/host.txt" 2>&1; hrc=$?
+    "$BUILD/pica-live" "$LV/s.bin" "$LV/sout" 2000 -- sh tools/run-guest.sh "$FIX/guest/stop.elf" 30 "$FIX/guest/guest" --boundary "$LV/s.bin" >"$LV/stop.txt" 2>&1; src=$?
+    set -e
+    grep -a '^svc 0x' "$LV/host.txt" | tail -n 64 >"$LV/host64.txt"
+    sed -n '/^svc: the last 64 of [0-9]* calls (kept in memory with --boundary):$/,$p' "$LV/run.txt" | grep -a '^svc 0x' >"$LV/ring64.txt"
+    if [ "$hrc" -eq 4 ] && [ "$(wc -l <"$LV/host64.txt")" -eq 64 ] && cmp -s "$LV/host64.txt" "$LV/ring64.txt"; then
+      echo "ok:   --boundary's 64 kept svc lines are the host run's last 64, in order"
+    else
+      echo "FAIL: --boundary's kept svc lines are not the host run's last 64 (host exit $hrc)"; diff "$LV/host64.txt" "$LV/ring64.txt" | head -4; fail=1
+    fi
+    if [ "$src" -eq 0 ] && grep -qx 'pica-live: command exit 3' "$LV/stop.txt" &&
+       [ "$(grep -a '^guest: STOP\|^svc' "$LV/stop.txt" | tr '\n' '|')" = "guest: STOP unimplemented svc 0x02 QueryMemory at site 0x00100000|svc: the last 1 of 1 calls (kept in memory with --boundary):|svc 0x02 QueryMemory r0=00000000 r1=00000000 r2=00000000 r3=00000000 r4=00000000 lr=01000000 site=00100000|" ]; then
+      echo "ok:   a STOP with --boundary is followed by the kept svc lines, the stopping call last"
+    else
+      echo "FAIL: a STOP with --boundary did not write its kept svc lines after the STOP line (exit $src)"; grep -a '^guest: STOP\|^svc\|^pica-live' "$LV/stop.txt" | head -5; fail=1
+    fi
     # (3) The app's stop request wakes the guest waiting on a full ring: after 2 frames the reader
     # waits until the guest has published 5 (the ring is full) and waits, then asks; the guest
     # ends with exit 5 and its line, and no wait on either side timed out. Its --capture of the
