@@ -43,7 +43,10 @@ import android.app.Presentation;
 import android.content.Context;
 import android.content.Intent;
 import android.hardware.display.DisplayManager;
+import android.graphics.Color;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 import android.view.Display;
 import android.view.KeyEvent;
@@ -53,6 +56,8 @@ import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.Window;
+import android.widget.FrameLayout;
+import android.widget.TextView;
 import android.view.WindowManager;
 
 public final class Main extends Activity {
@@ -102,6 +107,8 @@ public final class Main extends Activity {
     private static native void pause(long run);
     private static native void resume(long run, Surface top, Surface bottom);
     private static native void stop(long run);
+    // Round 118: how the run ended, a line for the player; null while it goes on.
+    private static native String ended(long run);
 
     private static String text(Intent i, String name, String otherwise) {
         final String v = i.getStringExtra(name);
@@ -115,6 +122,24 @@ public final class Main extends Activity {
     private long run;          // the native run this activity started (0: none)
     private boolean resumed;   // between onResume and onPause
     private boolean shown;     // the run has the two surfaces (not paused)
+    // Round 118: the owner took a renderer's stop, whose screens stay frozen, for a hang. Once a
+    // second the activity asks whether the run has ended; when it has, the line ended() gives is
+    // shown over the lower panel (and logged), and the screens keep their last frame below it.
+    private TextView endText;
+    private final Handler poll = new Handler(Looper.getMainLooper());
+    private final Runnable check = new Runnable() {
+        @Override public void run() {
+            if (!started) return;
+            final String why = running(run) ? null : ended(run);
+            if (why == null) {
+                poll.postDelayed(this, 1000);
+                return;
+            }
+            Log.i(TAG, "shown: " + why);
+            endText.setText(why);
+            endText.setVisibility(View.VISIBLE);
+        }
+    };
 
     private final class Holder implements SurfaceHolder.Callback {
         private final int screen;
@@ -186,6 +211,7 @@ public final class Main extends Activity {
               text(i, "image", ""),
               text(i, "romfs", ""), text(i, "save", "save"), text(i, "input", ""),
               text(i, "fault", ""), i.getIntExtra("quiet", 5000), i.getIntExtra("skip", SKIP));
+        poll.postDelayed(check, 1000);
     }
 
     @SuppressWarnings("deprecation")
@@ -206,7 +232,18 @@ public final class Main extends Activity {
         final int onActivity = TOP_ON_PRESENTATION ? 1 : 0, onPresentation = 1 - onActivity;
         SurfaceView own = new SurfaceView(this);
         own.getHolder().addCallback(new Holder(onActivity));
-        setContentView(own);
+        // Round 118: the line of how the run ended, over the picture, hidden until then.
+        endText = new TextView(this);
+        endText.setTextColor(Color.WHITE);
+        endText.setBackgroundColor(0xC0000000);
+        endText.setTextSize(16);
+        endText.setPadding(16, 16, 16, 16);
+        endText.setVisibility(View.GONE);
+        FrameLayout layout = new FrameLayout(this);
+        layout.addView(own);
+        layout.addView(endText, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT, android.view.Gravity.BOTTOM));
+        setContentView(layout);
         own.setOnTouchListener(Input.TOUCH);  // round 082: the bottom screen's touches
         displayId[onActivity] = getWindowManager().getDefaultDisplay().getDisplayId();  // API 26
         DisplayManager dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
@@ -260,6 +297,7 @@ public final class Main extends Activity {
 
     @Override
     protected void onDestroy() {
+        poll.removeCallbacks(check);
         if (started) stop(run);
         if (presentation != null) presentation.dismiss();
         super.onDestroy();

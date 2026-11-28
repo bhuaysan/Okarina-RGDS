@@ -19,5 +19,7 @@ typedef struct _jstring* jstring;
 struct _JNIEnv {
   const char* GetStringUTFChars(jstring s, jboolean*) { return reinterpret_cast<const char*>(s); }
   void ReleaseStringUTFChars(jstring, const char*) {}
+  // Round 118 (Main.ended): the text itself, as above; valid while the app keeps it.
+  jstring NewStringUTF(const char* s) { return reinterpret_cast<jstring>(const_cast<char*>(s)); }
 };
 typedef _JNIEnv JNIEnv;

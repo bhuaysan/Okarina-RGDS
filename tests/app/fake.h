@@ -89,5 +89,7 @@ void frame_ms(int ms);
 // Round 115: from now on frames 1, 1 + n, 1 + 2n, ... change the screens (session_screen_changes;
 // default 1, every frame), the others leave them as they were.
 void screen_change_every(int n);
+// Round 118: session_frame() call n (from 0) stops (returns 3, a STOP); -1 never.
+void stop_at_frame(int n);
 
 }  // namespace fake
