@@ -34,7 +34,16 @@
 
 #include "guest.h"
 
+extern "C" void guest_return_trap();   // entry.s
+
 namespace {
+// Round 113: the first stub, at a fixed address, is where every guest thread's lr points
+// (entry.s, RETURN_TRAP). The game keeps that lr on its stacks in the linear heap (review 190,
+// finding 1); the loader's own address of guest_return_trap moves with every guest build, this
+// one does not, so a recording of the heap no longer depends on the guest's layout.
+constexpr uint32_t kReturnTrap = kStubBase;
+static_assert(kReturnTrap == 0x01000000, "entry.s's RETURN_TRAP");
+
 uint32_t* g_stub_next = nullptr;
 uint32_t* g_stub_end = nullptr;
 
@@ -56,6 +65,11 @@ bool apply_patches(const Image& image, PatchStats* out, const char** why) {
   if (base != reinterpret_cast<void*>(kStubBase)) { *why = "cannot map the stub area"; return false; }
   g_stub_next = static_cast<uint32_t*>(base);
   g_stub_end = g_stub_next + kStubSize / 4;
+  // The return trap (kReturnTrap): A8.8.62 LDR (literal), `ldr pc, [pc, #-4]` loads the next
+  // word, guest_return_trap's address, into pc (an ARM address: bit 0 clear, ARM state stays).
+  g_stub_next[0] = 0xE51FF004u;
+  g_stub_next[1] = uint32_t(reinterpret_cast<uintptr_t>(&guest_return_trap));
+  g_stub_next += 2;
 
   const int32_t tls_off = guest_tls_offset();
   if (tls_off <= -4096 || tls_off >= 4096) { *why = "g_cpu is out of reach of a 12-bit load offset"; return false; }

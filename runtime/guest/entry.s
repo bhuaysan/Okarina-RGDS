@@ -19,10 +19,16 @@
     .equ CPU_HOST_SP, 0xC8
     .equ CPU_SVC,     0xD0
     .equ CPU_SITE,    0xD4
+@ Where a guest thread's lr points (round 113): the first stub of the stub area at kStubBase
+@ (guest.h), which patch.cpp fills with a jump to guest_return_trap. The game pushes lr onto its
+@ stacks in the linear heap, so this word must not depend on where the loader's own text lies;
+@ patch.cpp's static_assert keeps the two in step.
+    .equ RETURN_TRAP, 0x01000000
 
 @ [[noreturn]] void guest_enter(uint32_t entry, uint32_t sp, uint32_t arg)
 @ Start a guest thread: r0 = arg (3dbrew "Multi-threading", CreateThread: "r0 will be
-@ initialized to the given arg"), sp = sp, lr = guest_return_trap, every other core register 0
+@ initialized to the given arg"), sp = sp, lr = RETURN_TRAP (which reaches guest_return_trap),
+@ every other core register 0
 @ (d0-d15 keep the host's values; only FPSCR is cleared). The
 @ stack we were called on becomes the stack every service-call handler of this thread runs
 @ on; the guest never sees it. The entry address stays in the word at host_sp, for the
@@ -38,7 +44,7 @@ guest_enter:
     push  {r0, r1}                     @ the entry, for guest_return_trap; sp stays 8-aligned
     str   sp, [r12, #CPU_HOST_SP]
     str   r0, [r1, #-4]                @ the entry, just below the guest's stack top
-    adr   lr, guest_return_trap        @ where a return from the entry function lands
+    mov   lr, #RETURN_TRAP             @ where a return from the entry function lands
     mov   sp, r1
     mov   r0, r2                       @ the thread's argument
     mov   r1, #0
@@ -60,9 +66,11 @@ guest_enter:
     .word g_cpu(TPOFF)
     .size guest_enter, . - guest_enter
 
-@ guest_return_trap: reached only when a guest thread returns from its entry function. Back
+@ guest_return_trap: reached only when a guest thread returns from its entry function (through
+@ the stub at RETURN_TRAP). Back
 @ onto the thread's host stack, then guest_thread_returned(entry) (runtime/hle/svc.cpp),
 @ which stops the process and does not return.
+    .globl guest_return_trap
     .type guest_return_trap, %function
 guest_return_trap:
     mrc   p15, 0, r12, c13, c0, 3

@@ -332,8 +332,12 @@ void svc_get_system_tick(GuestCpu* cpu) {
 `GuestCpu`'s field offsets are used by the assembly. `guest.h` pins them with
 `static_assert`; `entry.s` repeats them as `.equ`. Change both or neither.
 
-A thread starts in `guest_enter` with `lr` pointing at `guest_return_trap` (also in
-`entry.s`), the main thread included. The reference gives a new thread only `sp` and `r0`
+A thread starts in `guest_enter` with `lr` = `0x01000000`, the main thread included: the first
+stub of the stub area (`kStubBase`), which `patch.cpp` fills with a jump to `guest_return_trap`
+(also in `entry.s`). The address is fixed so that the copies the game pushes onto its stacks in
+the linear heap are the same in every guest build (round 113; before, `lr` was the trap's own
+address in the loader's text, and every recording's heap changed with the guest's layout,
+review 190 finding 1). The reference gives a new thread only `sp` and `r0`
 (Multi-threading, CreateThread), so a thread that returns from its entry function instead of
 calling ExitThread lands there and stops with `guest: STOP guest thread returned from its
 entry 0x…` (round 024). `guest_enter` keeps the entry address in the word at `g_cpu.host_sp`
@@ -360,7 +364,7 @@ where it jumps to it.
   nothing to wake, the run stops. At most `kMaxThreads` (16) threads, one
   thread-local block each (card 071, ledger A139).
   At thread start the guest can see the entry address in the word at `stack_top - 4`, and
-  `lr` points at loader code (`guest_return_trap`), not at guest code.
+  `lr` points at the return trap's stub (`0x01000000`, round 113), not at guest code.
 - **Configuration memory and shared page** are mapped zero-filled; `hle_init` writes the
   configuration page's APPMEMALLOC (`+0x40`) and the shared page's DATETIME_0 (`+0x20`, round
   087, ledger A214/A215). The game reads other fields; which ones is not known yet.
