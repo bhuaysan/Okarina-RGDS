@@ -77,6 +77,22 @@ bool fs_save_dir_set(const char* dir, const char** why);
 // rule D12, docs/guest-process.md §11). Called by main() before the game starts; false, with
 // *why the reason, if the file cannot be read or a line is malformed; ipc_hid.cpp.
 bool hid_input_script_set(const char* path, const char** why);
+// Round 113: after every argument is read, look up the RomFS file of each "@ romfs" anchor of the
+// script (fs_romfs_file) when --romfs was given; false, with *why the reason, if one is not a
+// file there.
+bool hid_input_script_resolve(const char** why);
+// The events an anchor of the script waits for (round 113, docs/guest-process.md section 11):
+// the game asked to open the save file `name` ("/" and its name; ipc_fs.cpp, OpenFile), and the
+// game read `size` bytes of the RomFS level-3 image at `offset` (FSFile Read).
+void hid_input_open_seen(const char* name);
+void hid_input_romfs_read_seen(uint64_t offset, uint64_t size);
+// The data of the RomFS file `path` ("/dir/name") in the level-3 image of --romfs: its offset
+// there and its size, from the image's own directory and file tables (docs/reference/RomFS -
+// 3dbrew.html, "Level 3 Format"). False, with *why the reason, if there is no --romfs, no such
+// file, or the tables cannot be read; ipc_fs.cpp.
+bool fs_romfs_file(const char* path, uint64_t* offset, uint64_t* size, const char** why);
+// True once --romfs was given (fs_romfs_set); ipc_fs.cpp.
+bool fs_romfs_given();
 // The guest's --frames argument, a decimal number from 1 to 999999999: the run ends at the
 // first idle after that many VBlank pairs ("guest: END after N frames", exit 4; ledger A78).
 // Called by main() before the game starts; false, with *why the reason, if it is not such a

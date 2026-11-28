@@ -9,6 +9,7 @@
 // has asked for is answered.
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -48,11 +49,31 @@ constexpr int16_t kCalibrate[10] = {0, kUnitPoint, -kUnitPoint, 0, kUnitPoint, -
 
 // --input-script: from frame g_script[i].frame on, the buttons g_script[i].pad are held and the
 // circle pad stands at g_script[i].cpad, until the next line's frame (ledger A81, A198).
-// g_script_count 0: no script, nothing is written.
+// g_script_count 0: no script, nothing is written. A line of anchor k (from 1, round 113) counts
+// its frame from the frame at which anchor k was seen; a line of anchor 0 counts from frame 0.
 struct ScriptLine {
-  uint32_t frame, pad, cpad;
+  uint32_t frame, pad, cpad, anchor;
 };
-ScriptLine g_script[256];
+// An anchor (round 113, docs/guest-process.md section 11): "@ open /<name>", the next OpenFile of
+// that name in the save archive, or "@ romfs /<path>", the next RomFS read that touches that
+// file's data. It is watched once every line before it is held and the anchor before it was
+// seen ("the next": an event before that does not count); the frame it is seen at is the
+// VBlank pairs raised by then, the clock of every other line.
+enum class AnchorKind : uint8_t { open, romfs };
+struct Anchor {
+  AnchorKind kind;
+  char name[256];         // as the script writes it, with its leading '/'
+  uint32_t first_line;    // the index of its first line: the lines before are held when it is watched
+  uint32_t frame;         // the frame it was seen at, once seen
+  uint64_t begin, end;    // romfs: the file's data in the level-3 image, [begin, end)
+};
+Anchor* g_anchors = nullptr;
+uint32_t g_anchor_count = 0, g_anchor_next = 0;   // g_anchor_next: the one watched, or count
+uint32_t g_frame_now = 0;   // the VBlank pairs raised so far, as hid_input_frame was last told
+// The lines are as many as the file holds (round 113: the 256 of round 056 were only an array's
+// size); the file itself is refused from kScriptMax bytes on.
+constexpr size_t kScriptMax = 1 << 20;
+ScriptLine* g_script = nullptr;
 uint32_t g_script_count = 0, g_script_next = 0;
 uint32_t g_pad = 0;           // the buttons held now
 uint32_t g_cpad = 0;          // the circle pad now: X in bits 0-15, Y in 16-31 (s16 each)
@@ -138,40 +159,133 @@ uint32_t cpad_bits(uint32_t cpad) {
          (y <= -41 ? 1u << 31 : 0);
 }
 
+// "@ open /<name>" or "@ romfs /<path>", [p, end): the name 1 to 255 characters of letters,
+// digits, '_', '-', '.' and (romfs) '/', starting with '/'. The open name is one name in the
+// archive's root, as OpenFile takes it (ipc_fs.cpp); the RomFS path is looked up later
+// (hid_input_script_resolve), once --romfs is known.
+bool script_anchor(const char* p, const char* end, Anchor* a) {
+  const size_t n = size_t(end - p);
+  size_t at = 0;
+  if (n > 7 && memcmp(p, "@ open ", 7) == 0) {
+    a->kind = AnchorKind::open, at = 7;
+  } else if (n > 8 && memcmp(p, "@ romfs ", 8) == 0) {
+    a->kind = AnchorKind::romfs, at = 8;
+  } else {
+    return false;
+  }
+  const size_t length = n - at;
+  if (length < 2 || length >= sizeof a->name || p[at] != '/') return false;
+  for (size_t i = 1; i < length; ++i) {
+    const char c = p[at + i];
+    const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                    c == '_' || c == '-' || c == '.' || (c == '/' && a->kind == AnchorKind::romfs);
+    if (!ok || (c == '/' && p[at + i - 1] == '/')) return false;
+  }
+  if (p[n - 1] == '/') return false;
+  memcpy(a->name, p + at, length);
+  a->name[length] = 0;
+  a->frame = 0;
+  a->begin = a->end = 0;
+  return true;
+}
+
+void anchor_seen(const char* what) {
+  Anchor& a = g_anchors[g_anchor_next];
+  a.frame = g_frame_now;
+  fprintf(stderr, "guest: input anchor %u %s %s at frame %u\n", unsigned(g_anchor_next + 1), what,
+          a.name, unsigned(a.frame));
+  ++g_anchor_next;
+}
+
+// The anchor watched now, of this kind; null when there is none: every anchor seen, or the
+// lines before the next one are not all held yet.
+const Anchor* anchor_watched(AnchorKind kind) {
+  if (g_anchor_next == g_anchor_count) return nullptr;
+  const Anchor& a = g_anchors[g_anchor_next];
+  return a.kind == kind && g_script_next >= a.first_line ? &a : nullptr;
+}
+
 }  // namespace
 
+void hid_input_open_seen(const char* name) {
+  const Anchor* a = anchor_watched(AnchorKind::open);
+  if (a != nullptr && strcmp(a->name, name) == 0) anchor_seen("open");
+}
+
+void hid_input_romfs_read_seen(uint64_t offset, uint64_t size) {
+  const Anchor* a = anchor_watched(AnchorKind::romfs);
+  if (a != nullptr && size != 0 && offset < a->end && a->begin < offset + size)
+    anchor_seen("romfs");
+}
+
+bool hid_input_script_resolve(const char** why) {
+  // Without --romfs the game cannot read the RomFS (OpenFileDirectly stops), so such an anchor
+  // can never be seen: nothing to look up. tests/run.sh runs every docs/input script that way.
+  if (!fs_romfs_given()) return true;
+  for (uint32_t k = 0; k < g_anchor_count; ++k) {
+    Anchor& a = g_anchors[k];
+    if (a.kind != AnchorKind::romfs) continue;
+    uint64_t size = 0;
+    if (!fs_romfs_file(a.name, &a.begin, &size, why)) return false;
+    a.end = a.begin + size;
+  }
+  return true;
+}
+
 bool hid_input_script_set(const char* path, const char** why) {
-  static char text[16384];
-  *why = "cannot read the file, or it is not smaller than 16384 bytes";
+  *why = "cannot read the file, or it is not smaller than 1048576 bytes";
+  char* text = static_cast<char*>(malloc(kScriptMax));
+  if (text == nullptr) return false;
   const int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
   if (fd < 0) return false;
   size_t size = 0;
   for (;;) {
-    const ssize_t n = read(fd, text + size, sizeof text - size);
-    if (n < 0) size = sizeof text;   // a read error refuses the file, as one too large
-    if (n <= 0 || (size += size_t(n)) == sizeof text) break;
+    const ssize_t n = read(fd, text + size, kScriptMax - size);
+    if (n < 0) size = kScriptMax;   // a read error refuses the file, as one too large
+    if (n <= 0 || (size += size_t(n)) == kScriptMax) break;
   }
   close(fd);
-  if (size >= sizeof text) return false;
-  // Lines end with '\n'; empty lines and lines that start with '#' are skipped.
-  *why = "a line is not \"<frame> <buttons>\" with rising frames, or there are more than 256";
+  if (size >= kScriptMax) return false;
+  // At most one line per line break, and one after the last.
+  size_t lines = 1;
+  for (size_t i = 0; i < size; ++i) lines += text[i] == '\n';
+  g_script = static_cast<ScriptLine*>(malloc(lines * sizeof(ScriptLine)));
+  g_anchors = static_cast<Anchor*>(malloc(lines * sizeof(Anchor)));
+  if (g_script == nullptr || g_anchors == nullptr) return false;
+  // Lines end with '\n'; empty lines and lines that start with '#' are skipped. Up to the first
+  // anchor a line's frame is absolute ("<frame>"), after one it counts from it ("+<frames>").
   for (const char* p = text; p < text + size;) {
     const char* end = static_cast<const char*>(memchr(p, '\n', size_t(text + size - p)));
     if (end == nullptr) end = text + size;
-    if (end != p && *p != '#') {
+    if (end != p && *p == '@') {
+      *why = "an anchor is not \"@ open /<name>\" or \"@ romfs /<path>\"";
+      Anchor& a = g_anchors[g_anchor_count];
+      if (!script_anchor(p, end, &a)) return false;
+      a.first_line = g_script_count;
+      ++g_anchor_count;
+    } else if (end != p && *p != '#') {
+      *why = "a line is not \"<frame> <buttons>\" with rising frames, or \"+<frames> <buttons>\" "
+             "after an anchor";
+      const bool relative = *p == '+';
       uint32_t frame = 0, pad = 0, cpad = 0;
-      if (g_script_count == 256 || !script_line(p, end, &frame, &pad, &cpad) ||
-          (g_script_count != 0 && frame <= g_script[g_script_count - 1].frame))
+      if (relative != (g_anchor_count != 0) || !script_line(p + relative, end, &frame, &pad, &cpad))
         return false;
-      g_script[g_script_count++] = {frame, pad, cpad};
+      // Rising within the anchor: the first line of an anchor may have any frame.
+      const bool first = g_script_count == 0 ||
+                         (g_anchor_count != 0 && g_anchors[g_anchor_count - 1].first_line == g_script_count);
+      if (!first && frame <= g_script[g_script_count - 1].frame) return false;
+      g_script[g_script_count++] = {frame, pad, cpad, g_anchor_count};
     }
     p = end + 1;
   }
-  *why = "the script has no line";
-  return g_script_count != 0;
+  free(text);
+  *why = "the script has no line, or ends with an anchor";
+  return g_script_count != 0 &&
+         (g_anchor_count == 0 || g_anchors[g_anchor_count - 1].first_line != g_script_count);
 }
 
 uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events) {
+  g_frame_now = frame;
   if (g_shared == nullptr || g_shared->b == 0) return 0;
   // The source of this frame's input: the script when there is one (D12: it stays the test
   // tool, and a run with both reads nothing from the app), else the app's latest sample through
@@ -179,9 +293,15 @@ uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events) {
   uint32_t touch_xy = 0, touch_down = 0;
   bool app = false;
   if (g_script_count != 0) {
-    while (g_script_next < g_script_count && g_script[g_script_next].frame <= frame) {
-      g_pad = g_script[g_script_next].pad;
-      g_cpad = g_script[g_script_next++].cpad;
+    // A line is due at its frame; an anchor's line at the anchor's frame plus its own, once the
+    // anchor was seen (both at most 999999999: the sum fits).
+    for (; g_script_next < g_script_count; ++g_script_next) {
+      const ScriptLine& line = g_script[g_script_next];
+      if (line.anchor != 0 && line.anchor > g_anchor_next) break;   // not seen yet
+      const uint32_t due = line.frame + (line.anchor != 0 ? g_anchors[line.anchor - 1].frame : 0);
+      if (due > frame) break;
+      g_pad = line.pad;
+      g_cpad = line.cpad;
     }
   } else {
     // pad: this frame's buttons, the latch applied (boundary::take_input, round 096): a

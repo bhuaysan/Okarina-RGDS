@@ -1,0 +1,9 @@
+# Round 113: tests/guest/f_input_anchor.c, the anchors of docs/guest-process.md section 11.
+2 A
+4 none
+@ open /anchor.bin
++2 B
++4 none
+@ romfs /dir/three.bin
++1 X
++3 none

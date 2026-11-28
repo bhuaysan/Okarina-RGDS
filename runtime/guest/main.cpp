@@ -89,6 +89,12 @@ int main(int argc, char** argv) {
       usage = true;
     }
   }
+  // Round 113: an "@ romfs" anchor of the script names a file of the RomFS, which --romfs (in
+  // any order of the arguments) gives.
+  if (!usage && input && !hid_input_script_resolve(&why)) {
+    fprintf(stderr, "guest: FAIL input-script: %s\n", why);
+    return 2;
+  }
   if (usage) {
     fprintf(stderr, "usage: guest <code.elf> [--romfs <file>:<offset>:<size>] [--save-dir <dir>] "
                     "[--frames <n>] [--input-script <file>] [--capture <dir>] "

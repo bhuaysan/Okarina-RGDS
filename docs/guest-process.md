@@ -134,7 +134,7 @@ Tests and the overnight gate read these lines. Do not change their wording witho
 | `guest: FAIL romfs: …` | the `--romfs <file>:<offset>:<size>` argument was refused (malformed, or the range is not inside the file) |
 | `guest: FAIL save-dir: …` | the `--save-dir <dir>` argument was refused (empty or too long); a second `--romfs` or `--save-dir`, or an unknown option, prints the usage line instead |
 | `guest: FAIL frames: not a whole number from 1 to 999999999` | the `--frames <n>` argument was refused; a second `--frames` prints the usage line instead |
-| `guest: FAIL input-script: …` | the `--input-script <file>` argument was refused: the file cannot be read or is 16384 bytes or more, a line is malformed, or no line is left (section 11); a second `--input-script` prints the usage line instead |
+| `guest: FAIL input-script: …` | the `--input-script <file>` argument was refused: the file cannot be read or is 1048576 bytes (1 MiB) or more, a line or an anchor is malformed, no line is left, or a RomFS anchor names no file (section 11); a second `--input-script` prints the usage line instead |
 | `guest: capture <dir>` | `--capture <dir>` was given: the recording is open, just before `enter`; the only line the option adds |
 | `guest: FAIL capture: …` | `--capture <dir>` was refused (an empty name, the directory cannot be made, the files cannot be created), or the recording could not be written (then the exit code is 2 whatever ended the run); a second `--capture` prints the usage line instead |
 | `dsp: <k> audio frames` | `--frames <n>` was given: the line before `guest: END`, the audio frames raised in the run (round 101, ledger A301); 0 when no DSP was started |
@@ -332,8 +332,12 @@ void svc_get_system_tick(GuestCpu* cpu) {
 `GuestCpu`'s field offsets are used by the assembly. `guest.h` pins them with
 `static_assert`; `entry.s` repeats them as `.equ`. Change both or neither.
 
-A thread starts in `guest_enter` with `lr` pointing at `guest_return_trap` (also in
-`entry.s`), the main thread included. The reference gives a new thread only `sp` and `r0`
+A thread starts in `guest_enter` with `lr` = `0x01000000`, the main thread included: the first
+stub of the stub area (`kStubBase`), which `patch.cpp` fills with a jump to `guest_return_trap`
+(also in `entry.s`). The address is fixed so that the copies the game pushes onto its stacks in
+the linear heap are the same in every guest build (round 113; before, `lr` was the trap's own
+address in the loader's text, and every recording's heap changed with the guest's layout,
+review 190 finding 1). The reference gives a new thread only `sp` and `r0`
 (Multi-threading, CreateThread), so a thread that returns from its entry function instead of
 calling ExitThread lands there and stops with `guest: STOP guest thread returned from its
 entry 0x…` (round 024). `guest_enter` keeps the entry address in the word at `g_cpu.host_sp`
@@ -360,7 +364,7 @@ where it jumps to it.
   nothing to wake, the run stops. At most `kMaxThreads` (16) threads, one
   thread-local block each (card 071, ledger A139).
   At thread start the guest can see the entry address in the word at `stack_top - 4`, and
-  `lr` points at loader code (`guest_return_trap`), not at guest code.
+  `lr` points at the return trap's stub (`0x01000000`, round 113), not at guest code.
 - **Configuration memory and shared page** are mapped zero-filled; `hle_init` writes the
   configuration page's APPMEMALLOC (`+0x40`) and the shared page's DATETIME_0 (`+0x20`, round
   087, ledger A214/A215). The game reads other fields; which ones is not known yet.
@@ -410,7 +414,8 @@ llvm-objdump -d --triple=armv6k --mattr=+vfp2 --no-show-raw-insn \
 ## 11. The input script (`--input-script`)
 
 Input in P2 is a scripted, deterministic button sequence (`ROADMAP.md` D12, ledger A81). The
-file is plain text, at most 16383 bytes; lines end with a line break. An empty line, or one that
+file is plain text, smaller than 1 MiB, with as many lines as it holds (round 113; up to then
+256 lines and 16383 bytes); lines end with a line break. An empty line, or one that
 starts with `#`, is skipped. Every other line is
 
 ```
@@ -432,6 +437,36 @@ The buttons and the circle pad of a line are held from its frame until the next 
 before the first line nothing is held. A press is therefore two lines, e.g. `100 START` and
 `106 none`. A malformed line, `CPAD` part included, is refused with the message about
 `"<frame> <buttons>"`.
+
+**Anchors (round 113).** A frame counted from the start moves with every change of the run's
+timing before it (a longer load, another order of audio frames). An anchor line names something
+the game asks of our own handlers, and the lines after it count their frames from the frame at
+which that is seen:
+
+```
+@ open /<name>          the game's next OpenFile of the save file /<name> (ipc_fs.cpp)
+@ romfs /<dir>/<file>   the game's next FSFile Read of the RomFS that touches any byte of that
+                        file, found by name in the image's own directory and file tables
+                        (docs/reference/RomFS - 3dbrew.html, "Level 3 Format")
++<frames> <buttons>     a line after an anchor: held from the anchor's frame plus <frames>
+```
+
+- Lines before the first anchor are absolute, as above, so a script without anchors runs as it
+  always did; every line after an anchor is `+<frames>` (1 to 999999999, rising within the
+  anchor, `CPAD` as above). A `+` line before the first anchor, an absolute line after one, a
+  script that ends with an anchor, or a RomFS file that `--romfs`'s image does not hold is
+  refused before the game starts (without `--romfs` no RomFS read can come, so the file is not
+  looked up).
+- An anchor is watched only once every line before it is held and the anchor before it was seen;
+  an event before that does not count, and one event sees one anchor. "The next" open or read is
+  therefore the first one after the press that leads to it.
+- The frame an anchor is seen at is the VBlank pairs raised when the game makes the request (the
+  counter `--frames` uses), so `+1` is the next frame. The guest prints `guest: input anchor <k>
+  open|romfs <name> at frame <n>` when it sees anchor `k`. An anchor never seen holds the last
+  line before it for the rest of the run.
+- In the run of `docs/input/sword.input` the game reads every RomFS file whole, at offset 0, when
+  it loads it; a load reads several files over up to 18 frames, so an anchor on a file late in a
+  load absorbs more of that load's length than one early in it.
 
 What the guest does with it: at the idle of every VBlank pair, after the relay event, once the
 game has mapped HID's shared memory, it writes one PAD entry as the saved page describes — the
