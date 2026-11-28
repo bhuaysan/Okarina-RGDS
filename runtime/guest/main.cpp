@@ -123,6 +123,9 @@ int main(int argc, char** argv) {
   fprintf(stderr, "guest: patch svc=%u tls=%u barrier=%u cond_svc_like=%u stub_bytes=%u\n", st.svc,
           st.tls, st.barrier, st.cond_svc_like, st.stub_bytes);
   fprintf(stderr, "guest: net seccomp=%s\n", install_svc_net() ? "on" : "off");
+  // Before capture_set/capture_boundary_set: their SIGSEGV write tracking keeps the action it
+  // finds and goes to it for a fault not its own, which is then the kept ring's writer (svc.cpp).
+  if (boundary != nullptr) svc_trace_in_memory();
   if (capture != nullptr) {
     if (!capture_set(capture, &why)) {
       fprintf(stderr, "guest: FAIL capture: %s\n", why);
@@ -136,7 +139,6 @@ int main(int argc, char** argv) {
       return 2;
     }
     fprintf(stderr, "guest: boundary %s\n", boundary);
-    svc_trace_in_memory();
   }
   g_cpu.guest_tls = kTlsBase;   // the main thread owns the first thread-local block
   fprintf(stderr, "guest: enter pc=0x%08x sp=0x%08x\n", unsigned(image.entry), unsigned(kStackTop));
