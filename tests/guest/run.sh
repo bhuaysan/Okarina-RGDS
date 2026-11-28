@@ -760,32 +760,43 @@ fi
 # build/guest/guest is a target of the build (CMakeLists.txt, target guest), so a guest source
 # newer than the binary rebuilds it and a stale guest cannot survive `cmake --build`. Up to date,
 # the build leaves it alone; after a touch of a .cpp and of a header of runtime/hle (contents
-# unchanged), it rebuilds it each time.
+# unchanged), it rebuilds it each time. Round 122: the touches land on a copy of the tree with
+# its own build directory, never on the working tree (a touch there made every later build of
+# the guest rebuild it, and raced with a parallel build): the check ends by verifying the tree's
+# own files kept their modification times.
 GCXX=$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi34-clang++
-if [ -x "$GCXX" ] && [ -f "$BUILD/CMakeCache.txt" ]; then
-  GB=$BUILD/guest/guest; gr_ok=1
+if [ -x "$GCXX" ] && command -v cmake >/dev/null 2>&1; then
+  GSRC=$FIX/guest-rebuild-src; GBLD=$FIX/guest-rebuild-build; gr_ok=1
+  rm -rf "$GSRC" "$GBLD"; mkdir -p "$GSRC"
+  hdr=$(ls runtime/hle/*.h | head -n 1)
+  mt_before=$(stat -c %Y runtime/hle/svc.cpp "$hdr" CMakeLists.txt)
   set +e
-  cmake --build "$BUILD" --target guest >"$FIX/guest-target-0.txt" 2>&1 || gr_ok=0
+  tar --exclude=./build --exclude=./.git -cf - . | tar -xf - -C "$GSRC" || gr_ok=0
+  cmake -S "$GSRC" -B "$GBLD" >"$FIX/guest-target-cfg.txt" 2>&1 || gr_ok=0
+  GB=$GBLD/guest/guest
+  cmake --build "$GBLD" --target guest >"$FIX/guest-target-0.txt" 2>&1 || gr_ok=0
   [ -x "$GB" ] || gr_ok=0
   touch -r "$GB" "$FIX/guest-stamp"
-  cmake --build "$BUILD" --target guest >"$FIX/guest-target-1.txt" 2>&1 || gr_ok=0
+  cmake --build "$GBLD" --target guest >"$FIX/guest-target-1.txt" 2>&1 || gr_ok=0
   if grep -q 'GUEST BUILD: PASS' "$FIX/guest-target-1.txt" || [ "$GB" -nt "$FIX/guest-stamp" ]; then
     gr_ok=0; echo "      the build rebuilt an up-to-date guest"
   fi
-  hdr=$(ls runtime/hle/*.h | head -n 1)
   for src in runtime/hle/svc.cpp "$hdr"; do
     touch -r "$GB" "$FIX/guest-stamp"
-    touch "$src"
-    cmake --build "$BUILD" --target guest >"$FIX/guest-target-2.txt" 2>&1 || gr_ok=0
+    touch "$GSRC/$src"
+    cmake --build "$GBLD" --target guest >"$FIX/guest-target-2.txt" 2>&1 || gr_ok=0
     if ! grep -q 'GUEST BUILD: PASS' "$FIX/guest-target-2.txt" || ! [ "$GB" -nt "$FIX/guest-stamp" ]; then
       gr_ok=0; echo "      a touched $src did not rebuild $GB"; tail -n 3 "$FIX/guest-target-2.txt"
     fi
   done
   set -e
+  if [ "$mt_before" != "$(stat -c %Y runtime/hle/svc.cpp "$hdr" CMakeLists.txt)" ]; then
+    gr_ok=0; echo "      the check changed a modification time in the working tree"
+  fi
   if [ "$gr_ok" -eq 1 ]; then
-    echo "ok:   the build rebuilds build/guest/guest after a touched runtime/hle source and header, and leaves an up-to-date one alone"
+    echo "ok:   the build rebuilds the guest after a touched runtime/hle source and header, and leaves an up-to-date one alone (on a copy; the tree untouched)"
   else
-    echo "FAIL: the build does not keep build/guest/guest current (CMakeLists.txt target guest)"; fail=1
+    echo "FAIL: the build does not keep the guest current (CMakeLists.txt target guest)"; fail=1
   fi
 elif [ -n "${CI:-}" ]; then
   echo "skip  guest rebuild check: no NDK on this runner (the build has no guest target)"
