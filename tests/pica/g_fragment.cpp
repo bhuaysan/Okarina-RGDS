@@ -462,6 +462,76 @@ int main() {
       go(h);
       CHECK(refused(h, rd.line, kReads));
     }
+    // Round 118 (A360): for the blend the record is per pixel. A plain draw over the left half
+    // writes its alpha there: a blend of the destination alpha over the left half is drawn
+    // (source alpha, destination alpha on RGB, the left half holding the plain colour: twice
+    // the colour times 0x30), over the whole quad it still stops (the right half is the lit
+    // draw's). With a depth test the count is the fragments that pass it: after a lit draw at
+    // depth 0.5, the blend at depth 0.5 with Less is drawn and changes nothing, with Greater or
+    // equal it stops. A plain draw over the whole quad, then the blend: drawn.
+    {
+      const float left[4][8] = {{-1, -1, -0.5f, 1, 0, 0, 0, 0},
+                                {0, -1, -0.5f, 1, 0, 0, 0, 0},
+                                {0, 1, -0.5f, 1, 0, 0, 0, 0},
+                                {-1, 1, -0.5f, 1, 0, 0, 0, 0}};
+      memcpy(vram + (0x18010300 - pica::kVramPhysical), left, sizeof left);
+      // Every pixel of columns [x0, x1) within 1 of `want`.
+      auto columns = [](uint32_t x0, uint32_t x1, const float want[4]) {
+        uint8_t px[16 * 16 * 4];
+        glReadPixels(0, 0, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        for (uint32_t i = 0; i < sizeof px; ++i)
+          if (i / 4 % 16 >= x0 && i / 4 % 16 < x1 && !close(px[i], want[i % 4])) {
+            printf("pixel %u channel %u: %u, want %.4f\n", i / 4, i % 4, px[i], want[i % 4] * 255);
+            return false;
+          }
+        return true;
+      };
+      go(g);  // the plain colour, its alpha 0x30 written
+      go(l);  // the lit draw: its colour, the alpha 0x30 kept
+      CHECK(l.status().stop == pica::Stop::kNone && filled(kept));
+      pica::Gpu x;
+      setup(x, false);
+      put(x, 0x203, 0x300);
+      go(x);
+      CHECK(x.status().stop == pica::Stop::kNone && columns(0, 8, plain) && columns(8, 16, kept));
+      pica::Gpu y;
+      setup(y, false);
+      put(y, 0x203, 0x300);
+      put(y, 0x101, blend_dst_alpha);
+      go(y);
+      float twice[4];
+      for (uint32_t c = 0; c < 3; ++c) twice[c] = 2 * plain[c] * plain[3];
+      twice[3] = plain[3];
+      CHECK(y.status().stop == pica::Stop::kNone && p.stop_case() == nullptr);
+      CHECK(columns(0, 8, twice) && columns(8, 16, kept));
+      pica::Gpu z;
+      setup(z, false);
+      put(z, 0x101, blend_dst_alpha);
+      go(z);
+      CHECK(refused(z, "pica: STOP BLEND_FUNC (0x101) frame 0", kReads));
+      CHECK(columns(0, 8, twice) && columns(8, 16, kept));  // not drawn
+      pica::Gpu lit;
+      setup(lit, true);
+      put(lit, 0x107, 0x1F11);  // depth test Always, depth written
+      go(lit);
+      CHECK(lit.status().stop == pica::Stop::kNone && filled(kept));
+      pica::Gpu less;
+      setup(less, false);
+      put(less, 0x101, blend_dst_alpha);
+      put(less, 0x107, 0x0F41);  // Less: the quad's depth 0.5 fails everywhere
+      go(less);
+      CHECK(less.status().stop == pica::Stop::kNone && p.stop_case() == nullptr && filled(kept));
+      put(less, 0x107, 0x0F71);  // Greater or equal: passes
+      go(less);
+      CHECK(refused(less, "pica: STOP BLEND_FUNC (0x101) frame 0", kReads));
+      go(g);  // the plain draw over all of it
+      CHECK(g.status().stop == pica::Stop::kNone && filled(plain));
+      pica::Gpu w;
+      setup(w, false);
+      put(w, 0x101, blend_dst_alpha);
+      go(w);
+      CHECK(w.status().stop == pica::Stop::kNone && p.stop_case() == nullptr && filled(twice));
+    }
     // What still stops at stage 1 on the lit draw.
     const char kShown[] = "with lighting off reaches the alpha test or the blend's colour";
     const char kStage1[] = "pica: STOP TEXENV1_SOURCE (0x0C8) frame 0";

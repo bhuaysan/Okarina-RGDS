@@ -75,10 +75,15 @@ uint32_t combiner_config(const Gpu& gpu, Combiner* c);
 // function (Fragment::alpha_func): with any but Always (1) the result's alpha is compared with
 // `uniform float pica_alpha_ref` and a fragment that fails is discarded (card 075, A156). With
 // `c.fog` the result goes through fog_glsl()'s pica_fog() (card 076).
+// Round 118: the colour is output 0, and output 1 is `out vec4 pica_tag`, every channel `uniform
+// float pica_tag_value` (pipeline::Pipeline's per-pixel record of an alpha left unknown, A360).
+// With `tag_check` a fragment at a pixel whose texel of `uniform highp sampler2D pica_tag_map`
+// is below 0.5 is discarded after the alpha test: the pass that counts the fragments of a draw
+// that would read such an alpha.
 // Returns kNumRegs, or SH_OUTMAP_O0 (0x050) when a stage reads the primary colour and `v` does
 // not map all four of its components.
 uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textures,
-                       char** source, uint8_t alpha_func = 1);
+                       char** source, uint8_t alpha_func = 1, bool tag_check = false);
 
 // The same stages on one fragment: `primary` the colour as the vertices give it (clamped here
 // like the GLSL), `texel[N]` texture N's colour, all in 0..1; the result in `out`.

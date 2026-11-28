@@ -24,9 +24,11 @@ class Cache {
   // it is keyed by its text. Returns pica::kNumRegs, the pica::combiner_glsl() stop, or 0x111
   // when GL does not compile or link (a failure of ours, not the game's: the info log goes to
   // stderr). Needs a current GLES context. `alpha_func` as pica::combiner_glsl() takes it, part
-  // of the key (card 075).
+  // of the key (card 075), and so is `tag_check` (round 118: the program that counts the
+  // fragments that would read an alpha left unknown, pica::combiner_glsl()).
   uint32_t get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t vs,
-               const char* textures, uint32_t* program, uint8_t alpha_func = 1);
+               const char* textures, uint32_t* program, uint8_t alpha_func = 1,
+               bool tag_check = false);
   // How many programs were made.
   uint32_t size() const { return n_; }
 

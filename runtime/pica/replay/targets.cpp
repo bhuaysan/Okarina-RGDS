@@ -487,6 +487,12 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
       glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s.colour, 0);
       glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, s.depth,
                              0);
+      if (s.tag != 0) {  // a record of the buffer before, of its size (tag())
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, 0, 0);
+        const GLenum one = GL_COLOR_ATTACHMENT0;
+        glDrawBuffers(1, &one);
+        s.tag = 0;
+      }
       s.width = w, s.height = h;
     }
     // The load reads VRAM: a transfer's output held in GL there reaches it first (round 081).
@@ -523,6 +529,17 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
   if (gl_ok()) return pica::kNumRegs;
   gl_failure_ = "loading or binding the buffers failed in GL";
   return 0x111;
+}
+
+void Targets::tag(uint32_t texture) {
+  if (current_ < 0) return;
+  Set& s = set_[current_];
+  if (s.tag == texture) return;
+  // bind() left s.fbo bound.
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, texture, 0);
+  const GLenum both[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
+  glDrawBuffers(texture != 0 ? 2 : 1, both);
+  s.tag = texture;
 }
 
 bool Targets::flush(const pica::Gpu& gpu, uint32_t* stop) {

@@ -9,7 +9,10 @@
 # It ends "guest: END after 18900 frames" (about 30 s on the host). The run needs the owner's ROM,
 # so tests/run.sh only checks that the guest accepts this file. The replay of the recording ends
 # "pica: END after 18901 frames" (round 113; up to item 78 it stopped at frame 16568 in the
-# crawlspace, "pica: STOP TEXENV1_SOURCE (0x0C8)").
+# crawlspace, "pica: STOP TEXENV1_SOURCE (0x0C8)"). Since round 118 the lines go on from the chest
+# back out of the crawlspace: --frames 21500 ends "guest: END after 21500 frames" (about 60 s), and
+# its replay "pica: END after 21501 frames" (main 9d057d1 stopped at frame 20278, "pica: STOP
+# BLEND_FUNC (0x101) reads a colour buffer's alpha left unknown by lighting off").
 #
 # Written in closed loop and committed open loop: a throwaway guest (never in git) read Link's
 # position each frame and steered the circle pad towards waypoints, relative to the camera; its
@@ -31,7 +34,14 @@
 #   17783 A opens the chest; Link lifts the sword out ("You got the Kokiri Sword!", the save
 #               byte of A281 goes 0 -> 1 at frame 18260); A at 18500 and 18600 turns the text's
 #               pages; from about 18730 Link stands by the open chest under control.
-# The frames above are those of a run of this file on main 56aab9c's timing.
+#   18800-19435 (round 118, all counted from the maze's room load, +2180 on) back the way he came,
+#               but round the loop the boulder's way: north along x -247, west along z 1538 to
+#               (-575, 1538), on to (-752, 1489); 19435-19883 in short pushes to the hole's
+#               southern mouth (-784, 1400); 19883 the circle pad north and A crawls in; 19923-20523
+#               held, he crawls north and out at z 1043 (about 20500), along the ledge, and runs
+#               to (-687, 120, 987) by 20611, where he stands to 21500.
+# The frames above are those of a run of this file on main 56aab9c's timing (round 118's on
+# 9d057d1's).
 #
 # Anchors (round 113, docs/guest-process.md section 11; ledger A353). Only the title's START is
 # absolute; every later line counts from the last anchor before it, a request the game makes of
@@ -308,3 +318,197 @@
 +1886 none
 +1980 A
 +1986 none
++2180 none CPAD -27 -154
++2187 none CPAD -53 -147
++2191 none CPAD -78 -135
++2195 none CPAD -100 -120
++2199 none CPAD -120 -100
++2203 none CPAD -135 -78
++2207 none CPAD -154 -27
++2211 none CPAD -156 0
++2215 none CPAD -154 27
++2219 none CPAD -147 53
++2223 none CPAD -135 78
++2227 none CPAD -120 100
++2231 none CPAD -100 120
++2233 none CPAD -78 135
++2237 none CPAD -100 120
++2243 none CPAD -120 100
++2249 none CPAD -135 78
++2255 none CPAD -147 53
++2261 none CPAD -154 27
++2267 none CPAD -156 0
++2273 none CPAD -154 -27
++2277 none CPAD -147 -53
++2281 none CPAD -135 -78
++2285 none CPAD -120 -100
++2289 none CPAD -100 -120
++2293 none CPAD -78 -135
++2297 none CPAD -53 -147
++2299 none CPAD -27 -154
++2319 none CPAD -53 -147
++2341 none CPAD -27 -154
++2355 none CPAD 0 -156
++2359 none CPAD 27 -154
++2363 none CPAD 53 -147
++2367 none CPAD 78 -135
++2381 none CPAD 53 -147
++2385 none CPAD 27 -154
++2389 none CPAD 0 -156
++2393 none CPAD -27 -154
++2397 none CPAD -53 -147
++2399 none CPAD -78 -135
++2403 none CPAD -100 -120
++2405 none CPAD 0 -156
++2409 none CPAD 27 -154
++2423 none CPAD 0 -156
++2431 none CPAD -27 -154
++2443 none CPAD -53 -147
++2455 none CPAD -27 -154
++2475 none CPAD -53 -147
++2481 none CPAD -27 -154
++2539 none CPAD 0 -156
++2543 none CPAD -27 -154
++2581 none CPAD 0 -156
++2591 none CPAD -27 -154
++2595 none CPAD 120 -100
++2597 none CPAD 135 -78
++2601 none CPAD 154 -27
++2605 none CPAD 156 0
++2607 none CPAD 154 27
++2611 none CPAD 147 53
++2613 none CPAD 135 78
++2617 none CPAD 120 100
++2619 none CPAD 100 120
++2621 none CPAD 147 53
++2625 none CPAD 154 27
++2629 none CPAD 147 53
++2635 none CPAD 135 78
++2639 none CPAD 120 100
++2643 none CPAD 100 120
++2645 none CPAD 78 135
++2649 none CPAD 53 147
++2653 none CPAD 27 154
++2657 none CPAD 0 156
++2661 none CPAD -27 154
++2665 none CPAD -53 147
++2667 none CPAD -78 135
++2671 none CPAD -100 120
++2675 none CPAD -120 100
++2681 none CPAD -135 78
++2687 none CPAD 0 156
++2689 none CPAD 27 154
++2693 none CPAD 53 147
++2697 none CPAD 78 135
++2701 none CPAD 100 120
++2705 none CPAD 120 100
++2715 none CPAD 100 120
++2721 none CPAD 78 135
++2725 none CPAD 53 147
++2729 none CPAD 27 154
++2733 none CPAD 0 156
++2737 none CPAD -27 154
++2739 none CPAD -53 147
++2741 none CPAD -100 120
++2743 none CPAD 27 154
++2749 none CPAD 53 147
++2755 none CPAD 27 154
++2759 none CPAD 0 156
++2763 none CPAD -27 154
++2767 none CPAD -53 147
++2769 none CPAD 0 156
++2773 none CPAD 27 154
++2783 none CPAD 0 156
++2787 none CPAD -27 154
++2789 none CPAD 100 120
++2793 none CPAD 120 100
++2797 none CPAD 135 78
++2801 none CPAD 147 53
++2807 none CPAD 135 78
++2809 none CPAD 120 100
++2811 none CPAD 100 120
++2813 none CPAD 53 147
++2815 none CPAD 138 73
++2823 none
++2831 none CPAD 43 150
++2839 none
++2847 none CPAD -156 3
++2855 none
++2863 none CPAD 79 -135
++2871 none
++2879 none CPAD -152 -35
++2887 none
++2895 none CPAD -115 -105
++2900 none
++2911 none CPAD -119 -101
++2916 none
++2927 none CPAD -148 -50
++2932 none
++2943 none CPAD -148 -49
++2948 none
++2959 none CPAD -150 -43
++2964 none
++2975 none CPAD -151 -39
++2980 none
++2991 none CPAD -152 -35
++2996 none
++3007 none CPAD -153 -30
++3012 none
++3023 none CPAD -154 -26
++3028 none
++3039 none CPAD -154 -23
++3044 none
++3055 none CPAD -155 -18
++3060 none
++3071 none CPAD 138 73
++3076 none
++3087 none CPAD 141 67
++3092 none
++3103 none CPAD 138 72
++3108 none
++3119 none CPAD 138 73
++3124 none
++3135 none CPAD 137 75
++3140 none
++3151 none CPAD 134 79
++3156 none
++3167 none CPAD 134 81
++3172 none
++3183 none CPAD 132 83
++3188 none
++3199 none CPAD 132 84
++3204 none
++3215 none CPAD 129 87
++3220 none
++3231 none CPAD 127 90
++3236 none
++3247 none CPAD 127 90
++3252 none
++3263 none CPAD 133 82
++3277 A CPAD 133 82
++3283 none
++3301 none CPAD -78 135
++3900 none CPAD 147 -53
++3907 none CPAD 135 -78
++3909 none CPAD 120 -100
++3913 none CPAD 100 -120
++3917 none CPAD 78 -135
++3919 none CPAD 53 -147
++3923 none CPAD 27 -154
++3927 none CPAD -27 -154
++3931 none CPAD -53 -147
++3933 none CPAD -78 -135
++3937 none CPAD -100 -120
++3941 none CPAD -120 -100
++3943 none CPAD -135 -78
++3947 none CPAD -147 -53
++3951 none CPAD -154 -27
++3957 none CPAD -156 0
++3963 none CPAD -154 27
++3967 none CPAD -147 53
++3971 none CPAD -135 78
++3977 none CPAD -120 100
++3981 none CPAD -100 120
++3985 none CPAD -78 135
++3989 none CPAD -53 147
++3991 none

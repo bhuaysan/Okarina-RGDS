@@ -18,7 +18,8 @@ Cache::~Cache() {
 }
 
 uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t vs,
-                    const char* textures, uint32_t* program, uint8_t alpha_func) {
+                    const char* textures, uint32_t* program, uint8_t alpha_func,
+                    bool tag_check) {
   // The key: 64-bit FNV-1a over the vertex shader, the stages, the sources read, the colour's
   // outputs when a stage reads it, the alpha test's function (card 075) and the texture text;
   // the constants and the alpha test's reference are uniforms.
@@ -33,6 +34,7 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
   add(&c.fog, 1);
   if (c.sources & 1u << pica::kSrcPrimary) add(v.colour, 4);
   add(&alpha_func, 1);
+  add(&tag_check, 1);
   for (const char* p = textures; p != nullptr && *p != '\0'; ++p) add(p, 1);
   for (uint32_t i = 0; i < n_; ++i) {
     if (entries_[i].key != key) continue;
@@ -42,7 +44,7 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
   // Round 111: a miss's translation, compile and link count as the shader stage (profile.h).
   profile::Scope build(profile::kShader);
   char* source;
-  const uint32_t stop = pica::combiner_glsl(c, v, textures, &source, alpha_func);
+  const uint32_t stop = pica::combiner_glsl(c, v, textures, &source, alpha_func, tag_check);
   if (stop != pica::kNumRegs) return stop;
   const GLuint fs = glCreateShader(GL_FRAGMENT_SHADER);
   glShaderSource(fs, 1, &source, nullptr);

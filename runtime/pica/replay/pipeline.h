@@ -77,16 +77,30 @@ class Pipeline final : public pica::Renderer {
   // depth buffer, an index or vertex array or a texture that shares a byte with it. A
   // DisplayTransfer reads it as before: its only output kind is RGB8 (A292). Neither a MEMORY
   // record nor a later draw takes a buffer off the list.
+  //
+  // Round 118 (ledger A360): for the blend the list is per pixel. Each listed buffer has a
+  // record, an R8 texture of its size at colour attachment 1 of every draw into it
+  // (Targets::tag): 1 where a draw of the kind above left the alpha, 0 where a draw wrote an
+  // alpha of its own (alpha writes on, no blend factor of the destination on the alpha half),
+  // unchanged where a draw did not write the alpha or made it from the alpha there. A blend of
+  // the destination alpha on the colour channels over a listed buffer first counts, with an
+  // occlusion query, the fragments of the same draw (its depth test and alpha test included)
+  // that land on a pixel recorded 1; it stops by name when there is one and is drawn when there
+  // is none. The other readers still stop on the whole buffer.
   const char* stop_case() const { return stop_case_; }
 
  private:
   static constexpr uint32_t kUnknownBuffers = 4;
   struct UnknownAlpha {
     uint32_t addr, width, height;  // a colour buffer: physical address, FRAMEBUFFER_DIM's sizes
+    uint32_t tag, copy;            // its record (R8, 1 = alpha left unknown) and a copy of it
   };
   const uint8_t* at(uint32_t addr, uint64_t size) const;
   // True when physical [addr, addr + size) shares a byte with a colour buffer of unknown_.
   bool unknown_alpha(uint64_t addr, uint64_t size) const;
+  // Makes u's record and its copy, all 0 (no alpha left unknown yet); false when GL fails.
+  static bool make_tag(UnknownAlpha* u);
+  uint32_t query_ = 0;  // the occlusion query of the blend's count (round 118)
   // Sets stop_case_ to "<name of reg> <what>" and *stop to reg; returns false.
   bool refuse(uint32_t reg, const char* what, uint32_t* stop);
   UnknownAlpha unknown_[kUnknownBuffers] = {};
