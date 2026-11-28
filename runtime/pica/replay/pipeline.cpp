@@ -33,6 +33,11 @@ constexpr GLenum kBlendFactors[14] = {
 
 Pipeline::~Pipeline() {
   targets_.watch(nullptr);
+  for (uint32_t i = 0; i < unknowns_; ++i) {
+    const GLuint t[2] = {unknown_[i].tag, unknown_[i].copy};
+    glDeleteTextures(2, t);
+  }
+  if (query_ != 0) glDeleteQueries(1, &query_);
   if (vao_ == 0) return;
   glDeleteVertexArrays(1, &vao_);
   glDeleteBuffers(1, &ibo_);
@@ -55,6 +60,30 @@ bool Pipeline::unknown_alpha(uint64_t addr, uint64_t size) const {
     if (addr < u.addr + bytes && u.addr < addr + size) return true;
   }
   return false;
+}
+
+bool Pipeline::make_tag(UnknownAlpha* u) {
+  GLuint t[2];
+  glGenTextures(2, t);
+  u->tag = t[0], u->copy = t[1];
+  uint8_t* zero = static_cast<uint8_t*>(calloc(size_t(u->width) * u->height, 1));
+  if (zero == nullptr) return false;
+  // Unit 3: units 0-2 are the texture units' (textures.h), bound for the draw being set up.
+  glActiveTexture(GL_TEXTURE3);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+  for (GLuint texture : t) {
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_R8, GLsizei(u->width), GLsizei(u->height));
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLsizei(u->width), GLsizei(u->height), GL_RED,
+                    GL_UNSIGNED_BYTE, zero);
+  }
+  glBindTexture(GL_TEXTURE_2D, 0);
+  glActiveTexture(GL_TEXTURE0);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+  free(zero);
+  return glGetError() == GL_NO_ERROR;
 }
 
 bool Pipeline::refuse(uint32_t reg, const char* what, uint32_t* stop) {
@@ -165,6 +194,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   glDepthFunc(d.depth_test ? kDepthFuncs[d.depth_func] : GL_ALWAYS);
   glDepthMask(d.depth_write ? GL_TRUE : GL_FALSE);
   glColorMask(d.colour_write[0], d.colour_write[1], d.colour_write[2], d.colour_write[3]);
+  // Set again just before the draw (round 118: the blend's count writes nothing).
+  GLboolean mask[4] = {d.colour_write[0], d.colour_write[1], d.colour_write[2], d.colour_write[3]};
   // The vertex shader (card 070-b): from the cache, or translated and compiled. Every input
   // register it reads must be fed by an attribute of the draw: another would read GL's current
   // value, which is not the PICA's (no page gives one).
@@ -238,31 +269,46 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   auto colour_reads = [&f](uint8_t lo, uint8_t hi) {
     return f.blend && ((f.src[0] >= lo && f.src[0] <= hi) || (f.dst[0] >= lo && f.dst[0] <= hi));
   };
-  if (same != kUnknownBuffers && colour_reads(8, 9)) return refuse(0x101, kReads, stop);
+  // Round 118 (A360): over a listed buffer the destination alpha's blend is counted first, per
+  // pixel, below.
+  const bool count = same != kUnknownBuffers && colour_reads(8, 9);
   if (c.unknown_alpha) {
     static const char kShown[] = "with lighting off reaches the alpha test or the blend's colour";
     if (f.alpha_func != 1 || colour_reads(6, 7)) return refuse(c.unknown_reg, kShown, stop);
     if (d.colour_write[3] && same == kUnknownBuffers) {
       if (unknowns_ == kUnknownBuffers)
         return refuse(0x11D, "is a fifth colour buffer left with an unknown alpha", stop);
-      unknown_[unknowns_++] = {fb.colour_addr, fb.width, fb.height};
+      UnknownAlpha& u = unknown_[unknowns_];
+      u = {fb.colour_addr, fb.width, fb.height, 0, 0};
+      same = unknowns_++;
+      *stop = 0x111;  // GL's failure, not the game's
+      if (!make_tag(&u)) return false;
     }
     // The alpha is not written: what the buffer held stays, whatever the value (A291).
-    glColorMask(d.colour_write[0], d.colour_write[1], d.colour_write[2], GL_FALSE);
+    mask[3] = GL_FALSE;
   }
   uint32_t program;
-  *stop = programs_.get(c, v, shader, units != 0 ? text : nullptr, &program, f.alpha_func);
+  const char* units_text = units != 0 ? text : nullptr;
+  *stop = programs_.get(c, v, shader, units_text, &program, f.alpha_func);
   if (*stop != pica::kNumRegs) return false;
-  glUseProgram(program);
-  vshader::set_uniforms(program, v, d);
-  fshader::set_uniforms(program, c);
-  textures::set_uniforms(program, units, bias);
-  if (fog.on) fshader::set_fog_uniforms(program, fog);
-  // The alpha test's reference (in the shader, A156) and the blend (card 075, A154): equation
-  // Add, the function values as GL's factors of the same names, BLEND_COLOR as GL's constant.
-  glUniform1f(glGetUniformLocation(program, "pica_alpha_ref"), float(f.alpha_ref));
+  // The uniforms of the draw's program, and of the count's.
+  auto uniforms = [&](GLuint p) {
+    glUseProgram(p);
+    vshader::set_uniforms(p, v, d);
+    fshader::set_uniforms(p, c);
+    textures::set_uniforms(p, units, bias);
+    if (fog.on) fshader::set_fog_uniforms(p, fog);
+    // The alpha test's reference (in the shader, A156).
+    glUniform1f(glGetUniformLocation(p, "pica_alpha_ref"), float(f.alpha_ref));
+    // The record's value where the draw writes it (A360): 1 for an alpha left unknown.
+    glUniform1f(glGetUniformLocation(p, "pica_tag_value"), c.unknown_alpha ? 1.0f : 0.0f);
+  };
+  uniforms(program);
+  // The blend (card 075, A154): equation Add, the function values as GL's factors of the same
+  // names, BLEND_COLOR as GL's constant; never on the record (attachment 1).
   if (f.blend) {
     glEnable(GL_BLEND);
+    glDisablei(GL_BLEND, 1);
     glBlendEquation(GL_FUNC_ADD);
     glBlendFuncSeparate(kBlendFactors[f.src[0]], kBlendFactors[f.dst[0]], kBlendFactors[f.src[1]],
                         kBlendFactors[f.dst[1]]);
@@ -277,8 +323,50 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   glDisable(GL_DITHER);
   glDisable(GL_POLYGON_OFFSET_FILL);
   glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
-  glDrawElements(d.primitive == pica::Primitive::kTriangles ? GL_TRIANGLES : GL_TRIANGLE_STRIP,
-                 GLsizei(d.count), GL_UNSIGNED_SHORT, nullptr);
+  const GLenum mode = d.primitive == pica::Primitive::kTriangles ? GL_TRIANGLES : GL_TRIANGLE_STRIP;
+  // Round 118 (A360): the record of a listed buffer is attachment 1; any other buffer has none.
+  targets_.tag(same != kUnknownBuffers ? unknown_[same].tag : 0);
+  if (count) {
+    // The fragments of this draw that would blend over a pixel recorded 1: the same draw with the
+    // count's program (pica::combiner_glsl's tag_check, reading a copy of the record: GL may not
+    // sample a texture it draws into), nothing written, its depth test and alpha test as they
+    // are, under an occlusion query. One such fragment stops the draw by name.
+    const UnknownAlpha& u = unknown_[same];
+    uint32_t counter;
+    *stop = programs_.get(c, v, shader, units_text, &counter, f.alpha_func, true);
+    if (*stop != pica::kNumRegs) return false;
+    glCopyImageSubData(u.tag, GL_TEXTURE_2D, 0, 0, 0, 0, u.copy, GL_TEXTURE_2D, 0, 0, 0, 0,
+                       GLsizei(u.width), GLsizei(u.height), 1);
+    uniforms(counter);
+    glActiveTexture(GL_TEXTURE3);
+    glBindTexture(GL_TEXTURE_2D, u.copy);
+    glUniform1i(glGetUniformLocation(counter, "pica_tag_map"), 3);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glDepthMask(GL_FALSE);
+    if (query_ == 0) glGenQueries(1, &query_);
+    glBeginQuery(GL_ANY_SAMPLES_PASSED, query_);
+    glDrawElements(mode, GLsizei(d.count), GL_UNSIGNED_SHORT, nullptr);
+    glEndQuery(GL_ANY_SAMPLES_PASSED);
+    GLuint any = 0;
+    glGetQueryObjectuiv(query_, GL_QUERY_RESULT, &any);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE0);
+    *stop = 0x111;
+    if (glGetError() != GL_NO_ERROR) return false;
+    if (any != 0) return refuse(0x101, kReads, stop);
+    glUseProgram(program);
+  }
+  glDepthMask(d.depth_write ? GL_TRUE : GL_FALSE);
+  glColorMask(mask[0], mask[1], mask[2], mask[3]);
+  // The record: written where the draw writes its alpha, unless the alpha half's blend makes the
+  // new alpha from the one there (factors 4, 5, 8, 9, or a destination factor but Zero), which
+  // leaves what the pixel had, known or not; an alpha left unknown is recorded where the draw's
+  // alpha would have been written.
+  const bool from_dst = f.blend && (f.src[1] == 4 || f.src[1] == 5 || f.src[1] == 8 ||
+                                    f.src[1] == 9 || f.dst[1] != 0);
+  glColorMaski(1, d.colour_write[3] && (c.unknown_alpha || !from_dst), GL_FALSE, GL_FALSE,
+               GL_FALSE);
+  glDrawElements(mode, GLsizei(d.count), GL_UNSIGNED_SHORT, nullptr);
   *stop = 0x111;
   return glGetError() == GL_NO_ERROR;
 }

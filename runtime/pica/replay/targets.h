@@ -139,6 +139,12 @@ class Targets final : public pica::Renderer {
   // `watcher` (not owned, or nullptr) is told of every write to memory, after it is done.
   void watch(Watcher* watcher) { watcher_ = watcher; }
 
+  // Round 118 (ledger A360): attaches `texture`, an R8 texture the size of the colour buffer
+  // bind() bound last, or 0 for none, to that pair's framebuffer object at colour attachment 1,
+  // with the draw buffers attachments 0 and 1, or 0 alone. It is the pipeline's record of where
+  // that buffer's alpha was left unknown; nothing here reads or writes it. Call after bind().
+  void tag(uint32_t texture);
+
   static constexpr int kSets = 4, kOutputs = 8;
 
  private:
@@ -150,6 +156,7 @@ class Targets final : public pica::Renderer {
     bool held = false, changed[2] = {}, unwritten[2] = {};
     // The buffers draws go to (fbo, colour, depth).
     uint32_t fbo = 0, colour = 0, depth = 0, width = 0, height = 0;
+    uint32_t tag = 0;    // the texture at colour attachment 1 (tag()), 0 none
     uint64_t bound = 0;  // when it was bound last (bind()'s count)
   };
   // A transfer's output in GL: `bytes` at physical `addr`, `width` pixels by `rows`, owed to

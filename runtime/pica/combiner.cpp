@@ -217,7 +217,7 @@ void combiner_run(const Combiner& c, const float primary[4], const float texel[3
 // with their operands, the combine, then the scale and clamp into `prev`, which the next stage
 // reads as "previous" (ledger A140, A141).
 uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textures,
-                       char** source, uint8_t alpha_func) {
+                       char** source, uint8_t alpha_func, bool tag_check) {
   static const char kComp[] = "rgba";
   *source = nullptr;
   const bool primary = (c.sources >> kSrcPrimary & 1) != 0;
@@ -231,8 +231,11 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
   for (uint32_t k = 0; primary && k < 4; ++k) ins |= 1u << (v.colour[k] / 4);
   for (uint32_t k = 0; k < kShaderOutputs; ++k)
     if (ins >> k & 1) put(t, "in vec4 pica_o%u;\n", k);
-  put(t, "uniform vec4 pica_const[6];\n%sout vec4 pica_colour;\n%s%s",
-      alpha_func != 1 ? "uniform float pica_alpha_ref;\n" : "", textures ? textures : "",
+  put(t,
+      "uniform vec4 pica_const[6];\n%slayout(location = 0) out vec4 pica_colour;\n"
+      "layout(location = 1) out vec4 pica_tag;\nuniform float pica_tag_value;\n%s%s%s",
+      alpha_func != 1 ? "uniform float pica_alpha_ref;\n" : "",
+      tag_check ? "uniform highp sampler2D pica_tag_map;\n" : "", textures ? textures : "",
       c.fog ? fog_glsl() : "");
   put(t, "void main() {\n  vec4 prev = vec4(0.0);\n");
   if (primary) {
@@ -284,7 +287,10 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
   else if (alpha_func != 1)
     put(t, "  if (!(floor(prev.a * 255.0 + 0.5) %s pica_alpha_ref)) discard;\n",
         kAlphaOps[alpha_func & 7]);
-  put(t, "  pica_colour = %s;\n}\n", c.fog ? "pica_fog(prev)" : "prev");
+  if (tag_check)
+    put(t, "  if (texelFetch(pica_tag_map, ivec2(gl_FragCoord.xy), 0).r < 0.5) discard;\n");
+  put(t, "  pica_colour = %s;\n  pica_tag = vec4(pica_tag_value);\n}\n",
+      c.fog ? "pica_fog(prev)" : "prev");
   *source = t.p;
   t.p = nullptr;
   return kNumRegs;
