@@ -62,6 +62,10 @@
 //   present-changed-behind  rule 4, replays of 10 ms behind a guest that publishes at once, every
 //                 frame changing the screens: as rule 1 (frames unshown, at most 3 in a row, the
 //                 last two shown), none counted unchanged
+//   measure-pictures  --ei profile 1, a 2 s window, the guest one frame every 150 ms (every frame
+//                 shown), the screens changing on every second: the MEASURE pictures line counts
+//                 the intervals between new pictures only, about half the presents, all of 4+
+//                 refreshes (300 ms)
 //   skip-low, skip-high  --ei skip -1 and 5: refused by name at the start, no guest, nothing left
 //   pause-changed  rule 4 and "pause", only the first frame changing the screens: the first frame
 //                 after the resume is shown all the same (new surfaces), and no other
@@ -581,6 +585,31 @@ int main(int argc, char** argv) {
               1,
           "the refused begin was not named once");
     check(fake::frames_replayed() == 40, "not 40 frames replayed");
+  } else if (strcmp(g_case, "measure-pictures") == 0) {
+    fake::screen_change_every(2);
+    Args a;
+    a.image = "slow";
+    a.frames = 24;
+    a.profile = 1;
+    a.measure = 2;
+    start(a);
+    const char* end = fake::log_wait("END ", 20000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    const char* m = fake::log_wait("MEASURE interval 1: ", 0);
+    const char* q = fake::log_wait("MEASURE pictures: ", 0);
+    unsigned presents = 0, total = 0, b[5] = {};
+    check(m != nullptr && sscanf(m, "MEASURE interval 1: %u frames", &presents) == 1,
+          "no MEASURE interval line");
+    check(q != nullptr && sscanf(q, "MEASURE pictures: %u intervals between presents of a new "
+                                    "picture; in refreshes: 1: %u, 2: %u, 3: %u, 4+: %u",
+                                 &total, &b[1], &b[2], &b[3], &b[4]) == 5,
+          "no MEASURE pictures line");
+    printf("%s: %u intervals between presents, %u between new pictures\n", g_case, presents, total);
+    check(presents >= 8, "fewer than 8 intervals in the window");
+    check(total + 2 >= presents / 2 && total <= presents / 2 + 1,
+          "the new pictures' intervals are not about half the presents' intervals");
+    check(b[4] == total && total == b[1] + b[2] + b[3] + b[4],
+          "not every interval between new pictures in 4+ refreshes");
   } else if (strcmp(g_case, "skip-low") == 0 || strcmp(g_case, "skip-high") == 0) {
     Args a;
     a.skip = strcmp(g_case, "skip-low") == 0 ? -1 : 5;  // one below and one above rules 0-4

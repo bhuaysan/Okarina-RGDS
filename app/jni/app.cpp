@@ -382,6 +382,18 @@ struct Causes {
   uint64_t intervals = 0, slow = 0, two = 0, more = 0;
   uint64_t all_ns[kN] = {}, slow_ns[kN] = {}, by_count[kN] = {}, by_ns[kN] = {};
   uint64_t builds = 0, uploads = 0, slow_builds = 0, slow_uploads = 0;
+  // Round 115: the intervals between presents of a new picture (a frame whose screens changed
+  // since the last present, session_screen_changes()), in refreshes rounded (1, 2, 3, 4 or more):
+  // what the motion looks like, where the intervals above count every present, also those that
+  // show the same picture again.
+  uint64_t last_new = 0, pictures[5] = {};
+  void picture(uint64_t t) {
+    if (last_new != 0) {
+      const uint64_t r = (t - last_new + kRefreshNs / 2) / kRefreshNs;
+      ++pictures[r < 1 ? 1 : r > 4 ? 4 : r];
+    }
+    last_new = t;
+  }
   void take() {
     memcpy(snap, profile::ns, sizeof snap);
     memcpy(snap_count, profile::count, sizeof snap_count);
@@ -849,7 +861,10 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     }
     if (!stopping && t >= measure_from && ntimes == 0) measured_from_k = k - 1;
     if (!stopping && t >= measure_from && ntimes < max_times) times[ntimes++] = t;
-    if (counted && g_opt.profile != 0) causes.shown(t);
+    if (counted && g_opt.profile != 0) {
+      causes.shown(t);
+      if (changed) causes.picture(t);
+    }
     if (!stopping && g_opt.measure_s > 0 && t >= measure_to) {
       // The measurement: intervals between frames shown, sorted.
       const size_t n = ntimes - 1;
@@ -886,7 +901,14 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
             double(p[profile::kTransfer]) / f, double(app_shown) / f, double(app_present) / f,
             double(app_swap) / f);
       }
-      if (g_opt.profile != 0) causes.log();
+      if (g_opt.profile != 0) {
+        causes.log();
+        const uint64_t* q = causes.pictures;
+        LOG("MEASURE pictures: %llu intervals between presents of a new picture; in refreshes: "
+            "1: %llu, 2: %llu, 3: %llu, 4+: %llu",
+            (unsigned long long)(q[1] + q[2] + q[3] + q[4]), (unsigned long long)q[1],
+            (unsigned long long)q[2], (unsigned long long)q[3], (unsigned long long)q[4]);
+      }
       if (sound && audio_window_from != 0) {
         const audio::Counts a = audio::counts();
         const double s = double(now_ns() - audio_window_from) / 1e9;
