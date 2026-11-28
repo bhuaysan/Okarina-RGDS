@@ -75,8 +75,12 @@ public final class Main extends Activity {
     // a quiet guest is still ended by its own limit (quiet), checked once per timeout.
     private static final int WAIT_MS = 1000;
 
-    // Round 115: the skip rule by default (the "skip" extra; app/jni/app.cpp skip_present).
-    private static final int SKIP = 0;
+    // Round 115: the skip rule by default (the "skip" extra; app/jni/app.cpp skip_present): 4,
+    // only a frame whose screens changed is presented. Measured on the RG DS title
+    // (docs/reviews/202): it keeps the sound in real time (204.43 audio frames/s, 0.06 %
+    // silence) and shows 89 % of the new pictures exactly two refreshes after the one before,
+    // against 83 % (rule 1) and 67 % (rule 0, round 111's).
+    private static final int SKIP = 4;
 
     static {
         System.loadLibrary("oot3d");
