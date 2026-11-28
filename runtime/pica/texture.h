@@ -19,7 +19,7 @@ enum TexFormat : uint32_t {
 
 enum class TexResult {
   kOk,
-  kNotHandled,  // a format with no decoder here (5551, HILO8, I4, numbers above 13)
+  kNotHandled,  // a format number above 13 (no format on the pages)
   kBadSize,     // width or height not a multiple of 8, zero, or above 1024; or too few bytes
   kBadBlock     // an ETC1 block whose differential colour leaves 0..31 (undefined on the page)
 };
@@ -40,7 +40,9 @@ size_t texture_bytes(uint32_t format, uint32_t w, uint32_t h);
 // into a byte, the even memory position in bits 0-3 and the odd one in bits 4-7 (A187), and is
 // black with the 4 bits as alpha (gbatek's table: colour "00h", alpha "Bit3-0"). IA4 (round 084)
 // is one pixel to a byte, grey from bits 4-7 and alpha from bits 0-3 (gbatek's "LA44": colour
-// "Bit7-4", alpha "Bit3-0").
+// "Bit7-4", alpha "Bit3-0"). Round 119: RGBA5551 as a 16 bit word, R bits 15-11, G 10-6, B 5-1,
+// A bit 0 (0 or FF); HILO8 as a 16 bit word, R bits 15-8, G bits 7-0, B 00, A FF; I4 (gbatek's
+// "L4") two pixels to a byte in A4's order (A361), grey from the 4 bits, alpha FF.
 TexResult texture_decode(uint32_t format, uint32_t w, uint32_t h, const uint8_t* src,
                          size_t src_len, uint8_t* dst);
 

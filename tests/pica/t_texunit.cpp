@@ -98,6 +98,30 @@ int main() {
     CHECK(t.levels == 1 && t.mag_linear && t.min_linear && t.wrap_s == pica::kWrapEdge);
   }
 
+  // Round 119: the three formats the game's format map (0x0030807C) gives and round 118 stopped
+  // at (owner's run 2: TEXUNIT0_TYPE frame 48970): RGBA5551 and HILO8 two bytes a texel, I4 half.
+  {
+    const uint32_t formats[3] = {pica::kTexRGBA5551, pica::kTexHILO8, pica::kTexI4};
+    const uint32_t bytes[3] = {64 * 64 * 2, 64 * 64 * 2, 64 * 64 / 2};
+    for (uint32_t k = 0; k < 3; ++k) {
+      pica::Gpu g;
+      game_unit(g, 0);
+      put(g, 0x082, 64u << 16 | 64);
+      put(g, 0x083, 0x00000006);
+      put(g, 0x084, 0);
+      put(g, 0x08E, formats[k]);
+      pica::TexUnit t;
+      CHECK(pica::texunit_config(g, 0, &t) == pica::kNumRegs);
+      CHECK(t.format == formats[k] && t.bytes == bytes[k]);
+      // Review 204 N1: the game's other TYPE writers (0x002D11E4, 0x00482FB0) take bits 4-31
+      // from earlier state; any of them set still stops at the unit's TYPE, also on these formats.
+      put(g, 0x08E, 0x10u | formats[k]);
+      CHECK(pica::texunit_config(g, 0, &t) == 0x08E);
+      put(g, 0x08E, 0x80000000u | formats[k]);
+      CHECK(pica::texunit_config(g, 0, &t) == 0x08E);
+    }
+  }
+
   // The bias: 13 bits, two's complement, 8 fraction bits (A152).
   {
     const uint32_t lod[] = {0x1E99, 0x1E4C, 0x0080, 0x0FFF, 0x1000};
@@ -123,7 +147,7 @@ int main() {
         {0x080, 0x00010002, 0x080},  // bit 12, "0x1", clear
         {0x080, 0x01011002, 0x080},  // bit 24, "0x0" (gbatek: unknown)
         {0x064, 0, 0x064},           // the level of detail off
-        {0x096, pica::kTexHILO8, 0x096},
+        {0x096, 14, 0x096},  // a format number beyond gbatek's table
         {0x096, 0x10 | pica::kTexETC1, 0x096},
         {0x092, 128u << 16 | 260, 0x092},   // a height not a multiple of 8
         {0x092, 2048u << 16 | 256, 0x092},  // bit 27, beyond the width

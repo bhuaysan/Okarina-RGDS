@@ -418,7 +418,9 @@ struct Causes {
     part[kReadBack] = d(profile::kGpuWait) + d(profile::kReadColour) + d(profile::kDetileColour) +
                       d(profile::kDepthPass) + d(profile::kDetileDepth);
     part[kTransfer] = d(profile::kTransfer);
-    part[kReplay] = d(profile::kParse) + d(profile::kDraw) + d(profile::kFlush) + d(profile::kLoad);
+    part[kReplay] = d(profile::kParse) + d(profile::kDraw) + d(profile::kDrawArrays) +
+                    d(profile::kDrawConfig) + d(profile::kDrawGl) + d(profile::kFlush) +
+                    d(profile::kLoad);
     part[kPresent] = present;
     part[kSwap] = swap;
     uint64_t sum = 0;
@@ -466,6 +468,53 @@ struct Causes {
         in_slow, (unsigned long long)slow_builds, (unsigned long long)slow_uploads);
     LOG("MEASURE causes: ms in all intervals: %s; shader builds %llu, texture uploads %llu", all,
         (unsigned long long)builds, (unsigned long long)uploads);
+  }
+};
+
+// Round 119: with profile 1 or 2, one "WINDOW" line a second of the measure window, so that a
+// burst of underruns can be placed (the guest frames read in that second) and attributed (where
+// the app's time went in it: the replay's stages, the wait for the guest's frames, the present
+// and the swaps; the longest interval between two frames shown). The sums over all windows are
+// the MEASURE lines' own.
+struct Window {
+  static constexpr uint64_t kNs = 1000000000ull;
+  uint64_t next = 0, longest = 0, last_shown = 0;
+  uint32_t from_k = 0;
+  uint64_t snap[profile::kStages] = {}, snap_count[profile::kStages] = {};
+  uint64_t wait = 0, present = 0, swap = 0;  // app stages since the window began
+  audio::Counts a0;
+  void begin(uint64_t t, uint32_t k, bool sound) {
+    next = t + kNs, longest = 0, from_k = k, wait = present = swap = 0;
+    memcpy(snap, profile::ns, sizeof snap);
+    memcpy(snap_count, profile::count, sizeof snap_count);
+    if (sound) a0 = audio::counts();
+  }
+  void shown(uint64_t t) {
+    if (last_shown != 0 && t - last_shown > longest) longest = t - last_shown;
+    last_shown = t;
+  }
+  double ms(int stage) const { return double(profile::ns[stage] - snap[stage]) / 1e6; }
+  void log(uint64_t t, uint64_t since, uint32_t k, bool sound) const {
+    audio::Counts a;
+    if (sound) a = audio::counts();
+    LOG("WINDOW %.0f s: guest frames %u-%u; audio read %u, underruns %u, silence %llu; ms wait "
+        "%.1f parse %.1f draw %.1f (%llu draws: arrays %.1f config %.1f gl %.1f rest %.1f) flush "
+        "%.1f load %.1f read-back %.1f transfer %.1f shader %.1f "
+        "(%llu) texture %.1f (%llu) present %.1f swap %.1f; longest interval %.1f ms",
+        double(t - since) / 1e9, from_k, k, a.read - a0.read, a.underruns - a0.underruns,
+        (unsigned long long)(a.silent - a0.silent), double(wait) / 1e6, ms(profile::kParse),
+        ms(profile::kDraw) + ms(profile::kDrawArrays) + ms(profile::kDrawConfig) +
+            ms(profile::kDrawGl),
+        (unsigned long long)(profile::count[profile::kDraw] - snap_count[profile::kDraw]),
+        ms(profile::kDrawArrays), ms(profile::kDrawConfig), ms(profile::kDrawGl),
+        ms(profile::kDraw), ms(profile::kFlush), ms(profile::kLoad),
+        ms(profile::kGpuWait) + ms(profile::kReadColour) + ms(profile::kDetileColour) +
+            ms(profile::kDepthPass) + ms(profile::kDetileDepth),
+        ms(profile::kTransfer), ms(profile::kShader),
+        (unsigned long long)(profile::count[profile::kShader] - snap_count[profile::kShader]),
+        ms(profile::kTexUpload),
+        (unsigned long long)(profile::count[profile::kTexUpload] - snap_count[profile::kTexUpload]),
+        double(present) / 1e6, double(swap) / 1e6, double(longest) / 1e6);
   }
 };
 
@@ -703,6 +752,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   // profile::ns.
   uint64_t app_wait = 0, app_shown = 0, app_present = 0, app_swap = 0;
   Causes causes;  // round 111: with profile 1 or 2
+  Window window;  // round 119: with profile 1 or 2
   audio::Counts audio_at_window;  // round 111: the sink's counts at the window's first frame
   uint64_t audio_window_from = 0;
   bool counting = false;
@@ -787,9 +837,14 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       causes = Causes();
       causes.take();
       if (sound) audio_at_window = audio::counts(), audio_window_from = w0;
+      window.begin(w0, k, sound);
     }
     const bool counted = counting && !stopping;
-    if (counted) app_wait += w0 - wait0, causes.wait += w0 - wait0;
+    if (counted && g_opt.profile != 0 && w0 >= window.next) {
+      window.log(w0, measure_from, k, sound);
+      window.begin(w0, k, sound);
+    }
+    if (counted) app_wait += w0 - wait0, causes.wait += w0 - wait0, window.wait += w0 - wait0;
     if (counted) gpu_timer.start();
     const int rc = session_frame(session, record, size, k, nullptr);
     gpu_timer.stop();
@@ -849,9 +904,10 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
         if (counted) app_shown += p1 - p0, app_present += now_ns() - p1;
       }
       eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context);
-      if (counted) causes.present += now_ns() - p_all;
+      if (counted) causes.present += now_ns() - p_all, window.present += now_ns() - p_all;
     }
     if (counted) app_present -= swap, app_swap += swap, causes.present -= swap, causes.swap += swap;
+    if (counted) window.present -= swap, window.swap += swap;
     if (!shown) {
       end(r, "a screen could not be shown");
       boundary::request_stop(m);
@@ -869,6 +925,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     if (!stopping && t >= measure_from && ntimes < max_times) times[ntimes++] = t;
     if (counted && g_opt.profile != 0) {
       causes.shown(t);
+      window.shown(t);
       if (changed) causes.picture(t);
     }
     if (!stopping && g_opt.measure_s > 0 && t >= measure_to) {
@@ -896,11 +953,16 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
         const double f = 1e6 * double(nwork);
         const uint64_t* p = profile::ns;
         LOG("MEASURE stages, profile %d, mean ms per frame over %zu frames: wait %.3f | replay: "
-            "parse %.3f draw %.3f flush %.3f load %.3f gpu-wait %.3f read-colour %.3f "
+            "parse %.3f draw %.3f (arrays %.3f config %.3f gl %.3f rest %.3f, %.1f draws) flush "
+            "%.3f load %.3f gpu-wait %.3f read-colour %.3f "
             "detile-colour %.3f depth-pass %.3f detile-depth %.3f transfer %.3f | screens %.3f "
             "present %.3f swap %.3f",
             g_opt.profile, nwork, double(app_wait) / f, double(p[profile::kParse]) / f,
-            double(p[profile::kDraw]) / f, double(p[profile::kFlush]) / f,
+            double(p[profile::kDraw] + p[profile::kDrawArrays] + p[profile::kDrawConfig] +
+                   p[profile::kDrawGl]) / f,
+            double(p[profile::kDrawArrays]) / f, double(p[profile::kDrawConfig]) / f,
+            double(p[profile::kDrawGl]) / f, double(p[profile::kDraw]) / f,
+            double(profile::count[profile::kDraw]) * 1e6 / f, double(p[profile::kFlush]) / f,
             double(p[profile::kLoad]) / f, double(p[profile::kGpuWait]) / f,
             double(p[profile::kReadColour]) / f, double(p[profile::kDetileColour]) / f,
             double(p[profile::kDepthPass]) / f, double(p[profile::kDetileDepth]) / f,

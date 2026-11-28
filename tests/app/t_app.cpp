@@ -659,6 +659,18 @@ int main(int argc, char** argv) {
           "the new pictures' intervals are not about half the presents' intervals");
     check(b[4] == total && total == b[1] + b[2] + b[3] + b[4],
           "not every interval between new pictures in 4+ refreshes");
+    // Round 119: one WINDOW line a second of the window, the guest frames read in it (one every
+    // 150 ms: 6 or 7) and where its time went.
+    const char* w = fake::log_wait("WINDOW 1 s: ", 0);
+    unsigned from = 0, to = 0, draws = 1;
+    check(w != nullptr && sscanf(w, "WINDOW 1 s: guest frames %u-%u", &from, &to) == 2 &&
+              strstr(w, "; ms wait ") != nullptr && strstr(w, "longest interval") != nullptr,
+          "no WINDOW line for the window's first second");
+    check(to >= from + 5 && to <= from + 8, "the WINDOW line's frames are not one second's");
+    check(w != nullptr && strstr(w, " draws: arrays ") != nullptr &&
+              sscanf(strstr(w, "draw ") + 5, "%*f (%u draws", &draws) == 1,
+          "the WINDOW line has no draw parts");
+    printf("%s: WINDOW 1 s guest frames %u-%u, %u draws\n", g_case, from, to, draws);
   } else if (strcmp(g_case, "skip-low") == 0 || strcmp(g_case, "skip-high") == 0) {
     Args a;
     a.skip = strcmp(g_case, "skip-low") == 0 ? -1 : 5;  // one below and one above rules 0-4

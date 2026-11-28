@@ -76,17 +76,17 @@ size_t texture_bytes(uint32_t format, uint32_t w, uint32_t h) {
   switch (format) {
     case kTexRGBA8: return px * 4;
     case kTexRGB8: return px * 3;
-    case kTexRGBA4: case kTexRGB565: case kTexIA8: return px * 2;
+    case kTexRGBA5551: case kTexRGBA4: case kTexRGB565: case kTexIA8: case kTexHILO8:
+      return px * 2;
     case kTexI8: case kTexA8: case kTexIA4: case kTexETC1A4: return px;
-    case kTexETC1: case kTexA4: return px / 2;
+    case kTexETC1: case kTexA4: case kTexI4: return px / 2;
     default: return 0;
   }
 }
 
 TexResult texture_decode(uint32_t format, uint32_t w, uint32_t h, const uint8_t* src,
                          size_t src_len, uint8_t* dst) {
-  if (format > kTexETC1A4 || format == kTexRGBA5551 || format == kTexHILO8 || format == kTexI4)
-    return TexResult::kNotHandled;
+  if (format > kTexETC1A4) return TexResult::kNotHandled;
   const size_t need = texture_bytes(format, w, h);
   if (need == 0 || src_len < need) return TexResult::kBadSize;
 
@@ -130,6 +130,16 @@ TexResult texture_decode(uint32_t format, uint32_t w, uint32_t h, const uint8_t*
           d[3] = ext4(v & 15);
           break;
         }
+        case kTexRGBA5551: {  // R bits 15-11, G 10-6, B 5-1, A bit 0 (gbatek); 1 bit -> 0 or FF
+          const uint32_t v = src[2 * i] | src[2 * i + 1] << 8;
+          d[0] = ext5(v >> 11), d[1] = ext5(v >> 6 & 31), d[2] = ext5(v >> 1 & 31);
+          d[3] = (v & 1) ? 255 : 0;
+          break;
+        }
+        case kTexHILO8: {  // R bits 15-8, G bits 7-0, B 00h, A FFh (gbatek's "HILO88")
+          d[0] = src[2 * i + 1], d[1] = src[2 * i], d[2] = 0, d[3] = 255;
+          break;
+        }
         case kTexRGB565: {
           const uint32_t v = src[2 * i] | src[2 * i + 1] << 8;
           d[0] = ext5(v >> 11), d[1] = ext6(v >> 5 & 63), d[2] = ext5(v & 31), d[3] = 255;
@@ -141,6 +151,9 @@ TexResult texture_decode(uint32_t format, uint32_t w, uint32_t h, const uint8_t*
         case kTexI8: d[0] = d[1] = d[2] = src[i], d[3] = 255; break;
         case kTexIA4:  // one pixel to a byte: intensity in bits 4-7, alpha in bits 0-3 (gbatek)
           d[0] = d[1] = d[2] = ext4(uint32_t(src[i] >> 4)), d[3] = ext4(uint32_t(src[i] & 15));
+          break;
+        case kTexI4:  // gbatek's "L4": grey from the 4 bits, alpha FF; A4's nibble order (A361)
+          d[0] = d[1] = d[2] = ext4(uint32_t(src[i / 2] >> (i & 1) * 4 & 15)), d[3] = 255;
           break;
         case kTexA4:  // two pixels to a byte, the even one in bits 0-3 (A187)
           d[0] = d[1] = d[2] = 0, d[3] = ext4(uint32_t(src[i / 2] >> (i & 1) * 4 & 15));

@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <optional>
+
 #include "profile.h"
 
 namespace pipeline {
@@ -206,6 +208,8 @@ uint8_t* Pipeline::stream(int w, uint32_t target, uint32_t bytes, uint32_t* at) 
 
 bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   profile::Scope scope(profile::kDraw);
+  std::optional<profile::Scope> part;  // round 119: the draw's parts (profile.h)
+  part.emplace(profile::kDrawArrays);
   stop_case_ = nullptr;
   static const char kReads[] = "reads a colour buffer's alpha left unknown by lighting off";
   // The indices: the vertices from the smallest to the largest are fetched, and the indices
@@ -269,6 +273,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     memcpy(m, p, size_t(bytes));
     if (bytes != 0 && glUnmapBuffer(GL_ARRAY_BUFFER) != GL_TRUE) return false;
   }
+  part.reset();
+  part.emplace(profile::kDrawGl);
   // The attributes, at the input register each feeds; the other registers get no array.
   for (GLuint reg = 0; reg < 16; ++reg) glDisableVertexAttribArray(reg);
   for (uint32_t c = 0; c < d.attributes; ++c) {
@@ -287,6 +293,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   // row y held in memory row height - 1 - y (A121, A162; targets.cpp).
   // Round 100: a depth buffer over a colour buffer of unknown alpha, or a colour buffer laid
   // over one another way, would take those bytes for depth, stencil or colour (A292).
+  part.reset();
+  part.emplace(profile::kDrawConfig);
   pica::Framebuffer fb;
   uint32_t same = kUnknownBuffers;
   *stop = pica::framebuffer(gpu, &fb);  // pica::draw_config() passed it
@@ -302,6 +310,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
         return refuse(0x11D, kReads, stop);
     }
   }
+  part.reset();
+  part.emplace(profile::kDrawGl);
   *stop = targets_.bind(gpu);
   if (*stop != pica::kNumRegs) return false;
   glViewport(d.viewport_x, d.viewport_y, GLsizei(d.viewport_w), GLsizei(d.viewport_h));
@@ -323,6 +333,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   // The vertex shader (card 070-b): from the cache, or translated and compiled. Every input
   // register it reads must be fed by an attribute of the draw: another would read GL's current
   // value, which is not the PICA's (no page gives one).
+  part.reset();
+  part.emplace(profile::kDrawConfig);
   pica::VshConfig v;
   *stop = pica::vsh_config(gpu, &v);
   if (*stop != pica::kNumRegs) return false;
@@ -444,6 +456,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     const float tag = c.unknown_alpha ? 1.0f : 0.0f;
     set(s, kUTagValue, &tag);
   };
+  part.reset();
+  part.emplace(profile::kDrawGl);
   uniforms(program);
   // The blend (card 075, A154): equation Add, the function values as GL's factors of the same
   // names, BLEND_COLOR as GL's constant; never on the record (attachment 1).
