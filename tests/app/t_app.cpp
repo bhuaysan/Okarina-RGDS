@@ -39,6 +39,13 @@
 //   stop-in-startup stop() during the run's start (its depth check): no guest is started
 //                 (review 197 N8), the run ends by name, nothing is left
 // Measuring (round 111):
+//   present-newest  a guest that publishes as fast as it can and swaps of 25 ms (the app
+//                 behind real time): every frame is replayed, END ok, but a frame is presented
+//                 only when no newer one is ready - fewer presents than frames, never more than 4
+//                 frames per present (kMaxSkipped 3), and the last frame is the one shown last
+//   present-cap   replays of 10 ms behind a guest that publishes at once (the queue never empties
+//                 until the end): every 4th frame is still shown, and the last
+//   present-all   the same guest one frame every 150 ms (the app ahead): every frame is shown
 //   timer-fails   --ei profile 1 where the timer query's begin fails (the RG DS since round 107):
 //                 the timer is turned off by name and every frame replays, END ok
 // Every case: no EGL misuse (tests/app/fake.h, egl_misuse).
@@ -392,6 +399,35 @@ int main(int argc, char** argv) {
               strstr(end, "ended: the activity ended") != nullptr,
           "the run did not end by name");
     check_released("after stop()");
+  } else if (strcmp(g_case, "present-newest") == 0 || strcmp(g_case, "present-all") == 0 ||
+             strcmp(g_case, "present-cap") == 0) {
+    const bool behind = strcmp(g_case, "present-all") != 0;
+    if (strcmp(g_case, "present-cap") == 0) fake::frame_ms(10);
+    Args a;
+    a.frames = behind ? 60 : 12;
+    a.image = behind ? "frames" : "slow";
+    if (strcmp(g_case, "present-newest") == 0) fake::swap_ms(25);
+    start(a);
+    const char* end = fake::log_wait("END ", 20000);
+    char want[64];
+    snprintf(want, sizeof want, "END ok: frames read %d, published %d,", a.frames, a.frames);
+    check(end != nullptr && strncmp(end, want, strlen(want)) == 0, "the run did not end ok with every frame read");
+    check(fake::frames_replayed() == a.frames, "not every frame replayed");
+    check(fake::frames_at_last_swap() == a.frames, "the last frame was not the one shown last");
+    char line[200];
+    const int shown = fake::swaps() / 2, skipped = a.frames - shown;
+    printf("%s: %d frames, %d swaps, at most %d frames per present\n", g_case, a.frames,
+           fake::swaps(), fake::most_frames_per_present());
+    snprintf(line, sizeof line, "not shown, a newer frame ready: %d;", skipped);
+    check(end != nullptr && strstr(end, line) != nullptr, "the END line's count of frames not shown is not frames - presents");
+    if (behind) {
+      check(skipped > a.frames / 2, "the app behind real time presented more than half its frames");
+      check(fake::most_frames_per_present() <= 4, "more than 3 frames in a row went unshown");
+      if (strcmp(g_case, "present-cap") == 0)
+        check(fake::most_frames_per_present() == 4, "the cap of 3 frames unshown was not reached");
+    } else {
+      check(skipped == 0, "a frame was not shown though the app was ahead");
+    }
   } else if (strcmp(g_case, "timer-fails") == 0) {
     fake::timer(2);
     Args a;

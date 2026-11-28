@@ -44,6 +44,9 @@ std::atomic<bool> g_session_fails{false};
 // how long each eglSwapBuffers takes (fake::swap_ms).
 std::atomic<GLenum> g_error{GL_NO_ERROR};
 std::atomic<int> g_timer{0}, g_swap_ms{0}, g_swaps{0};
+// Round 111: frames replayed at the last swap, and the most replayed between two swaps that
+// followed different frames (the frames one present stands for).
+std::atomic<int> g_frames_at_swap{0}, g_most_between{0}, g_frame_ms{0};
 int g_display, g_config, g_context;
 }  // namespace
 
@@ -60,6 +63,9 @@ void depth_check_ms(int ms) { g_depth_check_ms.store(ms); }
 void timer(int mode) { g_timer.store(mode); }
 void swap_ms(int ms) { g_swap_ms.store(ms); }
 int swaps() { return g_swaps.load(); }
+int frames_at_last_swap() { return g_frames_at_swap.load(); }
+void frame_ms(int ms) { g_frame_ms.store(ms); }
+int most_frames_per_present() { return g_most_between.load(); }
 }  // namespace fake
 
 // --- the native window ----------------------------------------------------------------------
@@ -128,6 +134,9 @@ EGLBoolean eglQuerySurface(EGLDisplay, EGLSurface, EGLint attribute, EGLint* val
 EGLBoolean eglSwapInterval(EGLDisplay, EGLint) { return EGL_TRUE; }
 EGLBoolean eglSwapBuffers(EGLDisplay, EGLSurface s) {
   ++g_swaps;
+  if (const int f = g_frames.load(), last = g_frames_at_swap.exchange(f); f != last &&
+                                                                         f - last > g_most_between)
+    g_most_between.store(f - last);
   if (const int ms = g_swap_ms.load(); ms > 0) {  // round 111: a swap that waits (a refresh)
     struct timespec t = {ms / 1000, long(ms % 1000) * 1000000L};
     nanosleep(&t, nullptr);
@@ -221,6 +230,10 @@ Session* session_open() {
 }
 // As the replay does after its GL work (round 111): an error left in GL's flag fails the frame.
 int session_frame(Session* s, const uint8_t*, uint32_t, uint32_t, const Shot*) {
+  if (const int ms = g_frame_ms.load(); ms > 0) {  // round 111: a replay of a given length
+    struct timespec t = {ms / 1000, long(ms % 1000) * 1000000L};
+    nanosleep(&t, nullptr);
+  }
   ++s->frames;
   ++g_frames;
   return glGetError() == GL_NO_ERROR ? 0 : 2;

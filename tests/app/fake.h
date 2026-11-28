@@ -78,5 +78,11 @@ void timer(int mode);
 // Each eglSwapBuffers takes `ms` milliseconds from now on (a swap that waits for a refresh).
 void swap_ms(int ms);
 int swaps();  // eglSwapBuffers calls so far
+// session_frame() calls before the last swap; the most frames replayed from one present to the
+// next (1 when every frame is shown).
+int frames_at_last_swap();
+int most_frames_per_present();
+// Each session_frame() takes `ms` milliseconds from now on (a replay slower than the guest).
+void frame_ms(int ms);
 
 }  // namespace fake

@@ -475,7 +475,13 @@ struct Run {
   uint32_t pauses = 0, pause_guest_timeouts = 0, pause_audio_timeouts = 0;
   uint64_t paused_ns = 0;
   char ended[160] = "";  // why the run ended, for the END line
+  // Round 111: frames replayed and not shown because a newer one was ready, and how many in a row
+  // up to now.
+  uint32_t skipped = 0, skipped_in_row = 0;
 };
+
+// Round 111: frames in a row not shown at most (play(): the newest ready frame is shown).
+constexpr uint32_t kMaxSkipped = 3;
 
 void end(Run& r, const char* why) {
   r.ok = false;
@@ -717,6 +723,18 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     // Until a DisplayTransfer has loaded both screens nothing is shown (the game's first frames).
     uint32_t rows[2];
     if (!session_screen_loaded(session, 0) || !session_screen_loaded(session, 1)) continue;
+    // Round 111 (D24 amended, ROADMAP item 75): the frame queue blocks the guest, because frame
+    // records are deltas and every one must be replayed; so when the app falls behind real time
+    // it catches up by not presenting a frame whose successor is already published - the newest
+    // ready frame is the one shown. A present (two swaps, each waiting for a buffer of its
+    // display) costs about as much as a replay, so a frame not shown is about half a frame's work
+    // saved. At most kMaxSkipped frames in a row go unshown, so a replay that stays slower than
+    // real time still shows every (kMaxSkipped + 1)-th frame instead of freezing the picture.
+    if (boundary::load(c.frame_seq) != k && r.skipped_in_row < kMaxSkipped) {
+      ++r.skipped, ++r.skipped_in_row;
+      continue;
+    }
+    r.skipped_in_row = 0;
     uint64_t swap = 0;
     bool shown = true;
     {
@@ -885,7 +903,7 @@ void finish(Run& r) {
       "underruns %u (%llu frames of silence), xruns %d, guest audio timeouts %u dropped %u, "
       "callbacks %u of %d-%d frames, reopened %u; waits for a frame: the first %llu ms, the "
       "longest after it %llu ms; paused %u times for %llu ms (guest timeouts in them: frame queue "
-      "%u, audio %u); ended: %s",
+      "%u, audio %u); not shown, a newer frame ready: %u; ended: %s",
       ok ? "ok" : "FAIL", k, c.frame_seq, c.frame_done, c.guest_timeouts, c.app_timeouts,
       c.run_state, c.exit_code, code, sound ? "on" : "off", a.read, c.audio_written, audio_rate,
       a.underruns, (unsigned long long)a.silent, a.xruns, c.audio_timeouts, c.audio_dropped,
@@ -893,7 +911,7 @@ void finish(Run& r) {
       (unsigned long long)(r.first_wait_ns / 1000000ull),
       (unsigned long long)(r.longest_wait_ns / 1000000ull), r.pauses,
       (unsigned long long)(r.paused_ns / 1000000ull), r.pause_guest_timeouts,
-      r.pause_audio_timeouts, r.ended[0] ? r.ended : "?");
+      r.pause_audio_timeouts, r.skipped, r.ended[0] ? r.ended : "?");
 }
 
 void* run(void*) {
