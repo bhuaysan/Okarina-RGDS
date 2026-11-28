@@ -574,10 +574,9 @@ uint32_t vsh_glsl(const Gpu& g, const VshConfig& v, char** source, uint32_t* inp
       "vec4 vmax(vec4 a, vec4 b) { return mix(b, a, greaterThan(a, b)); }\n"
       "int mova(float f) { return isnan(f) ? 0 : int(clamp(trunc(f), -32768.0, 32767.0)); }\n"
       "vec4 pmul(vec4 a, vec4 b) {\n"
-      "  bvec4 za = equal(a, vec4(0.0)), zb = equal(b, vec4(0.0)), ia = isinf(a), ib = isinf(b);\n"
-      "  bvec4 z = bvec4(za.x && ib.x || zb.x && ia.x, za.y && ib.y || zb.y && ia.y,\n"
-      "                  za.z && ib.z || zb.z && ia.z, za.w && ib.w || zb.w && ia.w);\n"
-      "  return mix(a * b, vec4(0.0), z);\n"
+      "  vec4 z = vec4(equal(a, vec4(0.0))) * vec4(isinf(b)) +\n"
+      "           vec4(equal(b, vec4(0.0))) * vec4(isinf(a));\n"
+      "  return mix(a * b, vec4(0.0), greaterThan(z, vec4(0.0)));\n"
       "}\n"
       "float pdot3(vec4 a, vec4 b) { vec4 m = pmul(a, b); return m.x + m.y + m.z; }\n"
       "float pdot4(vec4 a, vec4 b) { vec4 m = pmul(a, b); return m.x + m.y + m.z + m.w; }\n");
