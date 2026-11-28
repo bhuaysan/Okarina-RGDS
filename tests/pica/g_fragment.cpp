@@ -249,6 +249,37 @@ int main() {
     CHECK(g.status().stop == pica::Stop::kNone && filled(one) && p.programs().size() == 2);
   }
 
+  // Round 118: the indices of each draw from its own place in the index stream. After the
+  // quads above, three other indices (2, 3, 0: the upper left half) draw that half only; the
+  // first draw's three (0, 1, 2) would draw the lower right one.
+  {
+    const uint16_t half[3] = {2, 3, 0};
+    memcpy(vram + (0x18010180 - pica::kVramPhysical), half, sizeof half);
+    pica::Gpu g;
+    draw(g, p);
+    put(g, 0x0C0, 0x0EEE0EEE);
+    put(g, 0x0C2, 0);
+    put(g, 0x0C3, 0x00000000);
+    for (uint32_t i = 1; i < 6; ++i) put(g, pica::texenv_reg(i), 0x0FFF0FFF);
+    put(g, 0x227, 0x80000180);
+    put(g, 0x228, 3);
+    go(g);
+    CHECK(g.status().stop == pica::Stop::kNone);
+    uint32_t upper_left = 0, lower_right = 0;
+    glReadPixels(1, 14, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &upper_left);
+    glReadPixels(14, 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &lower_right);
+    if (!(upper_left == 0 && lower_right == 0xFFFFFFFFu))
+      printf("upper left %08x lower right %08x\n", upper_left, lower_right);
+    CHECK(upper_left == 0 && lower_right == 0xFFFFFFFFu);  // drawn black; the quads' white
+    // The whole quad white again, as the block below expects.
+    put(g, 0x227, 0x80000100);
+    put(g, 0x228, 6);
+    put(g, 0x0C3, 0xFFFFFFFF);
+    go(g);
+    const float white[4] = {1, 1, 1, 1};
+    CHECK(g.status().stop == pica::Stop::kNone && filled(white));
+  }
+
   // A blend and the alpha test through the pipeline (card 075): the quad in constant 0x40C04020
   // (R 0x20, G 0x40, B 0xC0, A 0x40) blended source alpha, one minus source alpha on RGB, One,
   // Zero on alpha over the colour buffer the block above left (Add, 2x: every channel 1):

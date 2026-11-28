@@ -116,8 +116,7 @@ Pipeline::~Pipeline() {
   if (query_ != 0) glDeleteQueries(1, &query_);
   if (vao_ == 0) return;
   glDeleteVertexArrays(1, &vao_);
-  glDeleteBuffers(1, &ibo_);
-  glDeleteBuffers(12, vbo_);
+  glDeleteBuffers(2, stream_);
 }
 
 // The replay's bytes at physical `addr`, all `size` of them in VRAM or in FCRAM, or nullptr.
@@ -176,6 +175,35 @@ bool Pipeline::refuse(uint32_t reg, const char* what, uint32_t* stop) {
   return false;
 }
 
+bool Pipeline::reserve(int w, uint32_t target, uint64_t bytes) {
+  // Each array may start up to 3 bytes after the one before: 3 per array (12 at most) spare.
+  if (bytes + 36 > kStreamBytes) return false;
+  if (stream_end_[w] + bytes + 36 <= kStreamBytes) return true;
+  glBindBuffer(target, stream_[w]);
+  // "glBufferData creates a new data store ... Any pre-existing data store is deleted"
+  // (glBufferData - Khronos (OpenGL ES 3).html): the draws before it, which GL runs in order,
+  // read the old one; so no range of a store is written while a draw may read it, which
+  // GL_MAP_UNSYNCHRONIZED_BIT needs ("the result of such previous and any subsequent
+  // operations is undefined", glMapBufferRange - Khronos (OpenGL ES 3).html).
+  glBufferData(target, kStreamBytes, nullptr, GL_STREAM_DRAW);
+  stream_end_[w] = 0;
+  return true;
+}
+
+uint8_t* Pipeline::stream(int w, uint32_t target, uint32_t bytes, uint32_t* at) {
+  glBindBuffer(target, stream_[w]);
+  // After the array before, at a multiple of 4 bytes: an attribute's components (1, 2 or 4
+  // bytes) are aligned to their size from the start of its array (draw.cpp).
+  const uint32_t end = (stream_end_[w] + 3) & ~3u;
+  if (uint64_t(end) + bytes > kStreamBytes) return nullptr;  // reserve() was not asked first
+  *at = end;
+  stream_end_[w] = end + bytes;
+  if (bytes == 0) return reinterpret_cast<uint8_t*>(at);  // nothing to write; not nullptr
+  return static_cast<uint8_t*>(glMapBufferRange(
+      target, GLintptr(end), GLsizeiptr(bytes),
+      GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_UNSYNCHRONIZED_BIT));
+}
+
 bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   profile::Scope scope(profile::kDraw);
   stop_case_ = nullptr;
@@ -188,25 +216,43 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   if (unknown_alpha(d.index_addr, uint64_t(d.count) * 2)) return refuse(0x227, kReads, stop);
   *stop = 0x111;  // a GL failure, or a write-back that fails, is not the game's (targets.h)
   if (!targets_.sync(d.index_addr, d.count * 2, false)) return false;
-  uint16_t* indices = static_cast<uint16_t*>(malloc(size_t(d.count) * 2));
-  if (indices == nullptr) return false;
-  memcpy(indices, list, size_t(d.count) * 2);
   uint32_t lo = 0xFFFF, hi = 0;
   for (uint32_t i = 0; i < d.count; ++i) {
-    if (indices[i] < lo) lo = indices[i];
-    if (indices[i] > hi) hi = indices[i];
+    uint16_t x;
+    memcpy(&x, list + 2 * i, 2);  // the game's memory: no alignment assumed
+    if (x < lo) lo = x;
+    if (x > hi) hi = x;
   }
-  for (uint32_t i = 0; i < d.count; ++i) indices[i] = uint16_t(indices[i] - lo);
   if (vao_ == 0) {
     glGenVertexArrays(1, &vao_);
-    glGenBuffers(1, &ibo_);
-    glGenBuffers(12, vbo_);
+    glGenBuffers(2, stream_);
+    for (int w = 0; w < 2; ++w) {
+      glBindBuffer(w == 0 ? GL_ARRAY_BUFFER : GL_ELEMENT_ARRAY_BUFFER, stream_[w]);
+      glBufferData(w == 0 ? GL_ARRAY_BUFFER : GL_ELEMENT_ARRAY_BUFFER, kStreamBytes, nullptr,
+                   GL_STREAM_DRAW);
+    }
   }
-  glBindVertexArray(vao_);
-  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo_);
-  glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(d.count) * 2, indices, GL_STREAM_DRAW);
-  free(indices);
-  // The vertex arrays, one GL buffer each.
+  glBindVertexArray(vao_);  // the index buffer bound below is the vertex array's
+  {
+    if (!reserve(1, GL_ELEMENT_ARRAY_BUFFER, uint64_t(d.count) * 2)) return false;
+    uint8_t* m = stream(1, GL_ELEMENT_ARRAY_BUFFER, d.count * 2, &index_at_);
+    if (m == nullptr) return false;
+    for (uint32_t i = 0; i < d.count; ++i) {
+      uint16_t x;
+      memcpy(&x, list + 2 * i, 2);
+      x = uint16_t(x - lo);
+      memcpy(m + 2 * i, &x, 2);
+    }
+    if (d.count != 0 && glUnmapBuffer(GL_ELEMENT_ARRAY_BUFFER) != GL_TRUE) return false;
+  }
+  // The vertex arrays, one after another in the vertex stream, all of a draw in one store: a
+  // draw binds the buffer, so arrays left in a store given up would be read from the new one.
+  {
+    uint64_t all = 0;
+    for (uint32_t b = 0; b < 12; ++b)
+      if (d.buffer[b].used) all += uint64_t(hi - lo + 1) * d.buffer[b].stride;
+    if (!reserve(0, GL_ARRAY_BUFFER, all)) return false;
+  }
   for (uint32_t b = 0; b < 12; ++b) {
     const pica::VertexBuffer& v = d.buffer[b];
     if (!v.used) continue;
@@ -218,8 +264,10 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     if (unknown_alpha(first, bytes)) return refuse(0x203 + 3 * b, kReads, stop);
     *stop = 0x111;
     if (!targets_.sync(uint32_t(first), uint32_t(bytes), false)) return false;
-    glBindBuffer(GL_ARRAY_BUFFER, vbo_[b]);
-    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(bytes), p, GL_STREAM_DRAW);
+    uint8_t* m = stream(0, GL_ARRAY_BUFFER, uint32_t(bytes), &vertex_at_[b]);
+    if (m == nullptr) return false;
+    memcpy(m, p, size_t(bytes));
+    if (bytes != 0 && glUnmapBuffer(GL_ARRAY_BUFFER) != GL_TRUE) return false;
   }
   // The attributes, at the input register each feeds; the other registers get no array.
   for (GLuint reg = 0; reg < 16; ++reg) glDisableVertexAttribArray(reg);
@@ -229,9 +277,9 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
       glVertexAttrib4fv(a.reg, a.value);
       continue;
     }
-    glBindBuffer(GL_ARRAY_BUFFER, vbo_[a.buffer]);
+    glBindBuffer(GL_ARRAY_BUFFER, stream_[0]);
     glVertexAttribPointer(a.reg, a.size, kTypes[a.type], GL_FALSE, GLsizei(d.buffer[a.buffer].stride),
-                          reinterpret_cast<const void*>(uintptr_t(a.offset)));
+                          reinterpret_cast<const void*>(uintptr_t(vertex_at_[a.buffer] + a.offset)));
     glEnableVertexAttribArray(a.reg);
   }
   // The colour and depth buffers, and the state of the draw (ledger A130). GL's window
@@ -439,7 +487,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     glDepthMask(GL_FALSE);
     if (query_ == 0) glGenQueries(1, &query_);
     glBeginQuery(GL_ANY_SAMPLES_PASSED, query_);
-    glDrawElements(mode, GLsizei(d.count), GL_UNSIGNED_SHORT, nullptr);
+    glDrawElements(mode, GLsizei(d.count), GL_UNSIGNED_SHORT,
+                   reinterpret_cast<const void*>(uintptr_t(index_at_)));
     glEndQuery(GL_ANY_SAMPLES_PASSED);
     GLuint any = 0;
     glGetQueryObjectuiv(query_, GL_QUERY_RESULT, &any);
@@ -460,7 +509,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
                                     f.src[1] == 9 || f.dst[1] != 0);
   glColorMaski(1, d.colour_write[3] && (c.unknown_alpha || !from_dst), GL_FALSE, GL_FALSE,
                GL_FALSE);
-  glDrawElements(mode, GLsizei(d.count), GL_UNSIGNED_SHORT, nullptr);
+  glDrawElements(mode, GLsizei(d.count), GL_UNSIGNED_SHORT,
+                   reinterpret_cast<const void*>(uintptr_t(index_at_)));
   *stop = 0x111;
   return glGetError() == GL_NO_ERROR;
 }

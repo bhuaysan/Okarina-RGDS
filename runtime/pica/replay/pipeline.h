@@ -48,14 +48,27 @@ class Pipeline final : public pica::Renderer {
   // pica::texunit_config() names, SH_OUTMAP_O0 (0x050) when its coordinates are not mapped, its
   // ADDR1 when its levels are not all in VRAM or FCRAM or their data is refused
   // (textures::Cache::bind), the one pica::fragment_ops() names, the combiner translation's stop
-  // (fshader::Cache::get), or FRAMEBUFFER_FLUSH (0x111) when GL fails. The GL objects (vao(),
-  // index_buffer(), vertex_buffer(b)) keep what the last draw put there; shaders() holds the
-  // compiled vertex shaders, programs() the linked programs.
+  // (fshader::Cache::get), or FRAMEBUFFER_FLUSH (0x111) when GL fails. The GL objects keep what
+  // the last draw put there: vao(), the indices at index_offset() of index_buffer(), vertex
+  // array b at vertex_offset(b) of vertex_buffer(b); shaders() holds the compiled vertex
+  // shaders, programs() the linked programs.
+  //
+  // Round 118: the indices and the vertex arrays are not each a buffer of their own any more,
+  // made anew for every draw (glBufferData), but go one after another into two streams, a
+  // buffer for indices and one for vertices of kStreamBytes each, written through
+  // glMapBufferRange without waiting for the GPU (GL_MAP_UNSYNCHRONIZED_BIT: no range is written
+  // twice before the stream is given new storage, glBufferData with no data, when a draw's
+  // bytes would not fit after the last). On the RG DS the uploads and the draw call were most
+  // of a draw's CPU time (docs/reviews/203).
   bool draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) override;
 
   uint32_t vao() const { return vao_; }
-  uint32_t index_buffer() const { return ibo_; }
-  uint32_t vertex_buffer(uint32_t b) const { return vbo_[b]; }
+  uint32_t index_buffer() const { return stream_[1]; }
+  uint32_t index_offset() const { return index_at_; }
+  uint32_t vertex_buffer(uint32_t) const { return stream_[0]; }
+  uint32_t vertex_offset(uint32_t b) const { return vertex_at_[b]; }
+  // 16 MiB: a draw's vertex array is at most 65536 vertices of a stride below 256 bytes.
+  static constexpr uint32_t kStreamBytes = 16u << 20;
   const vshader::Cache& shaders() const { return shaders_; }
   const fshader::Cache& programs() const { return programs_; }
   const textures::Cache& textures() const { return textures_; }
@@ -131,7 +144,17 @@ class Pipeline final : public pica::Renderer {
   targets::Targets& targets_;
   const uint8_t* vram_;
   const uint8_t* fcram_;
-  uint32_t vao_ = 0, ibo_ = 0, vbo_[12] = {};
+  uint32_t vao_ = 0;
+  // Round 118: the two streams (0 vertices, 1 indices), where the next bytes go in each, and
+  // where the last draw's indices and vertex arrays are.
+  uint32_t stream_[2] = {}, stream_end_[2] = {}, index_at_ = 0, vertex_at_[12] = {};
+  // Makes room for `bytes` in stream w (bound to `target`), all in its present store or else
+  // in a new one; false when they are more than kStreamBytes.
+  bool reserve(int w, uint32_t target, uint64_t bytes);
+  // `bytes` of stream w (bound to `target`) for writing, its offset in *at, after the bytes
+  // given to the last call; nullptr when GL fails or reserve() made no room for them. Zero
+  // bytes map nothing (*at is still set).
+  uint8_t* stream(int w, uint32_t target, uint32_t bytes, uint32_t* at);
   vshader::Cache shaders_;
   fshader::Cache programs_;
   textures::Cache textures_;
