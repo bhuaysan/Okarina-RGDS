@@ -9,6 +9,7 @@
 // has asked for is answered.
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -52,7 +53,10 @@ constexpr int16_t kCalibrate[10] = {0, kUnitPoint, -kUnitPoint, 0, kUnitPoint, -
 struct ScriptLine {
   uint32_t frame, pad, cpad;
 };
-ScriptLine g_script[256];
+// The lines are as many as the file holds (round 113: the 256 of round 056 were only an array's
+// size); the file itself is refused from kScriptMax bytes on.
+constexpr size_t kScriptMax = 1 << 20;
+ScriptLine* g_script = nullptr;
 uint32_t g_script_count = 0, g_script_next = 0;
 uint32_t g_pad = 0;           // the buttons held now
 uint32_t g_cpad = 0;          // the circle pad now: X in bits 0-15, Y in 16-31 (s16 each)
@@ -141,32 +145,39 @@ uint32_t cpad_bits(uint32_t cpad) {
 }  // namespace
 
 bool hid_input_script_set(const char* path, const char** why) {
-  static char text[16384];
-  *why = "cannot read the file, or it is not smaller than 16384 bytes";
+  *why = "cannot read the file, or it is not smaller than 1048576 bytes";
+  char* text = static_cast<char*>(malloc(kScriptMax));
+  if (text == nullptr) return false;
   const int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
   if (fd < 0) return false;
   size_t size = 0;
   for (;;) {
-    const ssize_t n = read(fd, text + size, sizeof text - size);
-    if (n < 0) size = sizeof text;   // a read error refuses the file, as one too large
-    if (n <= 0 || (size += size_t(n)) == sizeof text) break;
+    const ssize_t n = read(fd, text + size, kScriptMax - size);
+    if (n < 0) size = kScriptMax;   // a read error refuses the file, as one too large
+    if (n <= 0 || (size += size_t(n)) == kScriptMax) break;
   }
   close(fd);
-  if (size >= sizeof text) return false;
+  if (size >= kScriptMax) return false;
+  // At most one line per line break, and one after the last.
+  size_t lines = 1;
+  for (size_t i = 0; i < size; ++i) lines += text[i] == '\n';
+  g_script = static_cast<ScriptLine*>(malloc(lines * sizeof(ScriptLine)));
+  if (g_script == nullptr) return false;
   // Lines end with '\n'; empty lines and lines that start with '#' are skipped.
-  *why = "a line is not \"<frame> <buttons>\" with rising frames, or there are more than 256";
+  *why = "a line is not \"<frame> <buttons>\" with rising frames";
   for (const char* p = text; p < text + size;) {
     const char* end = static_cast<const char*>(memchr(p, '\n', size_t(text + size - p)));
     if (end == nullptr) end = text + size;
     if (end != p && *p != '#') {
       uint32_t frame = 0, pad = 0, cpad = 0;
-      if (g_script_count == 256 || !script_line(p, end, &frame, &pad, &cpad) ||
+      if (!script_line(p, end, &frame, &pad, &cpad) ||
           (g_script_count != 0 && frame <= g_script[g_script_count - 1].frame))
         return false;
       g_script[g_script_count++] = {frame, pad, cpad};
     }
     p = end + 1;
   }
+  free(text);
   *why = "the script has no line";
   return g_script_count != 0;
 }

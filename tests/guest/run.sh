@@ -127,12 +127,16 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     printf '3 none CPAD 157 0\n' >"$FIX/in-cpadbig.txt"; printf '3 A CPAD 10\n' >"$FIX/in-cpadone.txt"
     printf '3 A STICK 1 1\n' >"$FIX/in-cpadword.txt"; printf '3 A CPAD 1  1\n' >"$FIX/in-cpadspace.txt"
     printf '3 A CPAD - 1\n' >"$FIX/in-cpadsign.txt"
+    # Round 113: the lines are as many as the file holds (no longer 256); a file of 1 MiB or more
+    # is refused. in-long.txt has 3000 lines in 33 KB: past both old limits (256 lines, 16 KB).
+    awk 'BEGIN { for (i = 1; i <= 3000; ++i) printf "%d %s\n", i, (i % 2 ? "A+B" : "none") }' >"$FIX/in-long.txt"
+    head -c 1048576 /dev/zero | tr '\0' '#' >"$FIX/in-huge.txt"
     in_ok=1
-    for bad in missing norise zero button twice plus space empty cpadbig cpadone cpadword cpadspace cpadsign; do
+    for bad in missing norise zero button twice plus space empty cpadbig cpadone cpadword cpadspace cpadsign huge; do
       case $bad in
-        missing) want='cannot read the file, or it is not smaller than 16384 bytes' ;;
+        missing|huge) want='cannot read the file, or it is not smaller than 1048576 bytes' ;;
         empty) want='the script has no line' ;;
-        *) want='a line is not "<frame> <buttons>" with rising frames, or there are more than 256' ;;
+        *) want='a line is not "<frame> <buttons>" with rising frames' ;;
       esac
       set +e
       sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --input-script "$FIX/in-$bad.txt" >"$FIX/guest-badinput.txt" 2>&1; g11=$?
@@ -145,12 +149,14 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     set +e
     sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --input-script "$FIX/in-ok.txt" --input-script "$FIX/in-ok.txt" >"$FIX/guest-twoinput.txt" 2>&1; g12=$?
     sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --input-script "$FIX/in-ok.txt" >"$FIX/guest-input-smoke.txt" 2>&1; g13=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --input-script "$FIX/in-long.txt" >"$FIX/guest-input-long.txt" 2>&1; g13l=$?
     set -e
     if [ "$in_ok" -eq 1 ] && [ "$g12" -eq 2 ] && grep -q '^usage: guest <code.elf> \[--romfs' "$FIX/guest-twoinput.txt" &&
-       [ "$g13" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-input-smoke.txt"; then
-      echo "ok:   guest refuses a bad or second --input-script and runs with a good one"
+       [ "$g13" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-input-smoke.txt" &&
+       [ "$g13l" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-input-long.txt"; then
+      echo "ok:   guest refuses a bad or second --input-script and runs with a good one, 3000 lines long"
     else
-      echo "FAIL: guest --input-script option (exit $g12, $g13)"; tail -n 2 "$FIX/guest-twoinput.txt" "$FIX/guest-input-smoke.txt"; fail=1
+      echo "FAIL: guest --input-script option (exit $g12, $g13, $g13l)"; tail -n 2 "$FIX/guest-twoinput.txt" "$FIX/guest-input-smoke.txt" "$FIX/guest-input-long.txt"; fail=1
     fi
     # The committed scripts (docs/input/*.input, e.g. new-game.input of round 084): the real
     # program needs the owner's ROM, so here the guest only has to accept each one and run.

@@ -134,7 +134,7 @@ Tests and the overnight gate read these lines. Do not change their wording witho
 | `guest: FAIL romfs: …` | the `--romfs <file>:<offset>:<size>` argument was refused (malformed, or the range is not inside the file) |
 | `guest: FAIL save-dir: …` | the `--save-dir <dir>` argument was refused (empty or too long); a second `--romfs` or `--save-dir`, or an unknown option, prints the usage line instead |
 | `guest: FAIL frames: not a whole number from 1 to 999999999` | the `--frames <n>` argument was refused; a second `--frames` prints the usage line instead |
-| `guest: FAIL input-script: …` | the `--input-script <file>` argument was refused: the file cannot be read or is 16384 bytes or more, a line is malformed, or no line is left (section 11); a second `--input-script` prints the usage line instead |
+| `guest: FAIL input-script: …` | the `--input-script <file>` argument was refused: the file cannot be read or is 1048576 bytes (1 MiB) or more, a line is malformed, or no line is left (section 11); a second `--input-script` prints the usage line instead |
 | `guest: capture <dir>` | `--capture <dir>` was given: the recording is open, just before `enter`; the only line the option adds |
 | `guest: FAIL capture: …` | `--capture <dir>` was refused (an empty name, the directory cannot be made, the files cannot be created), or the recording could not be written (then the exit code is 2 whatever ended the run); a second `--capture` prints the usage line instead |
 | `dsp: <k> audio frames` | `--frames <n>` was given: the line before `guest: END`, the audio frames raised in the run (round 101, ledger A301); 0 when no DSP was started |
@@ -410,7 +410,8 @@ llvm-objdump -d --triple=armv6k --mattr=+vfp2 --no-show-raw-insn \
 ## 11. The input script (`--input-script`)
 
 Input in P2 is a scripted, deterministic button sequence (`ROADMAP.md` D12, ledger A81). The
-file is plain text, at most 16383 bytes; lines end with a line break. An empty line, or one that
+file is plain text, smaller than 1 MiB, with as many lines as it holds (round 113; up to then
+256 lines and 16383 bytes); lines end with a line break. An empty line, or one that
 starts with `#`, is skipped. Every other line is
 
 ```
