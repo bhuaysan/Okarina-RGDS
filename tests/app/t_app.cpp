@@ -62,6 +62,7 @@
 //   present-changed-behind  rule 4, replays of 10 ms behind a guest that publishes at once, every
 //                 frame changing the screens: as rule 1 (frames unshown, at most 3 in a row, the
 //                 last two shown), none counted unchanged
+//   skip-low, skip-high  --ei skip -1 and 5: refused by name at the start, no guest, nothing left
 //   pause-changed  rule 4 and "pause", only the first frame changing the screens: the first frame
 //                 after the resume is shown all the same (new surfaces), and no other
 //   timer-fails   --ei profile 1 where the timer query's begin fails (the RG DS since round 107):
@@ -580,6 +581,19 @@ int main(int argc, char** argv) {
               1,
           "the refused begin was not named once");
     check(fake::frames_replayed() == 40, "not 40 frames replayed");
+  } else if (strcmp(g_case, "skip-low") == 0 || strcmp(g_case, "skip-high") == 0) {
+    Args a;
+    a.skip = strcmp(g_case, "skip-low") == 0 ? -1 : 5;  // one below and one above rules 0-4
+    start(a);
+    char want[64];
+    snprintf(want, sizeof want, "FAIL skip %d: the rules are 0-4", a.skip);
+    check(fake::log_wait(want, 5000) != nullptr, "no line refuses the skip extra by name");
+    check(fake::log_wait("END FAIL: start-up: the skip extra is out of range", 5000) != nullptr,
+          "the run did not end at its start");
+    check(fake::log_lines("present: skip rule") == 0, "a rule was named for a refused value");
+    check(fake::log_lines("guest started:") == 0, "a guest was started");
+    stop();
+    check_released("after stop()");
   } else if (strcmp(g_case, "no-surfaceless") == 0) {
     fake::no_surfaceless(true);
     start(Args());
