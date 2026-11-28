@@ -56,6 +56,12 @@ const uint8_t* session_screen(Session* session, int screen, uint32_t* rows);
 uint32_t session_screen_texture(Session* session, int screen, uint32_t* rows);
 // Whether a DisplayTransfer has loaded screen 0 or 1 (nothing is synced or read).
 bool session_screen_loaded(const Session* session, int screen);
+// Round 115: how many times, since the session opened, what the screens show may have changed:
+// a DisplayTransfer's framebuffer info loaded the screens, or a MEMORY record wrote into a
+// loaded screen's framebuffer. Equal before and after a frame: its screens are the ones before
+// it. A draw into a screen's framebuffer does not count (ledger A359: the game does not draw
+// there; it draws into colour buffers that a DisplayTransfer copies to the screens).
+uint32_t session_screen_changes(const Session* session);
 void session_close(Session* session);
 
 // Turns a screen's framebuffer as session_screen() returns it (`rows` rows of 240 pixels B, G, R)

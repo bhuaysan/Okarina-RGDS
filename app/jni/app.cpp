@@ -481,6 +481,12 @@ struct Run {
   // up to now.
   uint32_t skipped = 0, skipped_in_row = 0;
   uint64_t last_present_ns = 0;  // round 115: when the last present's swaps ended; 0 before it
+  // Round 115, rule 4: frames not shown because their screens were those already shown; the
+  // replay's count of screen changes at the last present (session_screen_changes()), and whether
+  // the next frame must be shown whatever it holds (none shown yet, or the app is back from a
+  // pause with new surfaces).
+  uint32_t unchanged = 0, changes_shown = 0;
+  bool must_show = true;
 };
 
 // Round 111: frames in a row not shown at most (play(): the newest ready frame is shown).
@@ -497,19 +503,37 @@ constexpr uint32_t kMaxSkipped = 3;
 //   2 cap1     a newer frame is published and the frame before was shown: at most 1 in a row
 //   3 refresh  a newer frame is published and less than one refresh (60 Hz) has passed since the
 //              last present ended; at most kMaxSkipped in a row
-enum SkipRule : int { kSkipNewest = 0, kSkipBacklog = 1, kSkipCap1 = 2, kSkipRefresh = 3 };
-constexpr int kSkipRules = 4;
-const char* const kSkipName[kSkipRules] = {"newest", "backlog", "cap1", "refresh"};
+//   4 changed  the frame's screens are the ones the last present showed (no DisplayTransfer or
+//              write into a screen since, replay.h session_screen_changes()): it is not shown,
+//              whatever is published, since a present would show the same picture again; a frame
+//              with a new picture is skipped as by rule 1. On the title the game sends a new
+//              picture every second frame (ledger A359), so the other rules spend a present (two
+//              swaps, about as much as a replay, review 200) on every unchanged frame and then
+//              skip frames at random, which shows a new picture a frame late or not at all.
+// Rules 0-3 leave a frame unshown only while a newer one is published, so the last frame of a
+// stretch the app keeps up with is shown; rule 4 leaves out an unchanged last frame, whose
+// picture is on the screens already.
+enum SkipRule : int {
+  kSkipNewest = 0,
+  kSkipBacklog = 1,
+  kSkipCap1 = 2,
+  kSkipRefresh = 3,
+  kSkipChanged = 4
+};
+constexpr int kSkipRules = 5;
+const char* const kSkipName[kSkipRules] = {"newest", "backlog", "cap1", "refresh", "changed"};
 constexpr uint64_t kRefreshNs = 16666667;  // the RG DS's displays: 60 Hz (docs/device-rgds.md)
 
 }  // namespace
 
 // Whether the frame just replayed goes unshown: `newer` frames after it are published,
-// `in_row` frames before it in a row went unshown, the last present ended `since_ns` ago
-// (UINT64_MAX before the first). Outside the anonymous namespace so that tests/app/t_app.cpp
-// checks every rule case by case (skip-rules).
-bool skip_present(int rule, uint32_t newer, uint32_t in_row, uint64_t since_ns) {
+// `in_row` frames before it in a row went unshown (rule 4: of those with a new picture), the last
+// present ended `since_ns` ago (UINT64_MAX before the first), `changed`: its screens are not the
+// ones the last present showed (rule 4 only). Outside the anonymous namespace so that
+// tests/app/t_app.cpp checks every rule case by case (skip-rules).
+bool skip_present(int rule, uint32_t newer, uint32_t in_row, uint64_t since_ns, bool changed) {
   switch (rule) {
+    case kSkipChanged: return !changed || (newer >= 2 && in_row < kMaxSkipped);
     case kSkipBacklog: return newer >= 2 && in_row < kMaxSkipped;
     case kSkipCap1: return newer >= 1 && in_row < 1;
     case kSkipRefresh: return newer >= 1 && in_row < kMaxSkipped && since_ns < kRefreshNs;
@@ -684,7 +708,8 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     // Round 107: paused (the app has left the screen) the thread waits here; review 197 N6: the
     // quiet time is CLOCK_MONOTONIC, which also runs while the app is paused or frozen, so a wait
     // for a frame that began before the pause starts again after it.
-    if (park(r, sound, c)) waiting_since = 0;
+    // Rule 4: back from a pause the surfaces are new, so the next frame is shown whatever it holds.
+    if (park(r, sound, c)) waiting_since = 0, r.must_show = true;
     if (g_quit) break;
     if (sound && now_ns() >= audio_next) {
       const audio::Counts a = audio::counts();
@@ -773,11 +798,16 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     // real time still shows every (kMaxSkipped + 1)-th frame instead of freezing the picture.
     // Round 115: which frames is the skip rule's choice (skip_present).
     const uint64_t since = r.last_present_ns == 0 ? UINT64_MAX : now_ns() - r.last_present_ns;
-    if (skip_present(g_opt.skip, boundary::load(c.frame_seq) - k, r.skipped_in_row, since)) {
-      ++r.skipped, ++r.skipped_in_row;
+    const uint32_t changes = session_screen_changes(session);
+    const bool changed = r.must_show || changes != r.changes_shown;
+    if (skip_present(g_opt.skip, boundary::load(c.frame_seq) - k, r.skipped_in_row, since,
+                     changed)) {
+      if (g_opt.skip == kSkipChanged && !changed) ++r.unchanged;  // its picture is shown already
+      else ++r.skipped, ++r.skipped_in_row;
       continue;
     }
     r.skipped_in_row = 0;
+    r.changes_shown = changes, r.must_show = false;
     uint64_t swap = 0;
     bool shown = true;
     {
@@ -947,7 +977,7 @@ void finish(Run& r) {
       "underruns %u (%llu frames of silence), xruns %d, guest audio timeouts %u dropped %u, "
       "callbacks %u of %d-%d frames, reopened %u; waits for a frame: the first %llu ms, the "
       "longest after it %llu ms; paused %u times for %llu ms (guest timeouts in them: frame queue "
-      "%u, audio %u); not shown, a newer frame ready: %u; ended: %s",
+      "%u, audio %u); not shown, a newer frame ready: %u; not shown, unchanged: %u; ended: %s",
       ok ? "ok" : "FAIL", k, c.frame_seq, c.frame_done, c.guest_timeouts, c.app_timeouts,
       c.run_state, c.exit_code, code, sound ? "on" : "off", a.read, c.audio_written, audio_rate,
       a.underruns, (unsigned long long)a.silent, a.xruns, c.audio_timeouts, c.audio_dropped,
@@ -955,7 +985,7 @@ void finish(Run& r) {
       (unsigned long long)(r.first_wait_ns / 1000000ull),
       (unsigned long long)(r.longest_wait_ns / 1000000ull), r.pauses,
       (unsigned long long)(r.paused_ns / 1000000ull), r.pause_guest_timeouts,
-      r.pause_audio_timeouts, r.skipped, r.ended[0] ? r.ended : "?");
+      r.pause_audio_timeouts, r.skipped, r.unchanged, r.ended[0] ? r.ended : "?");
 }
 
 void* run(void*) {

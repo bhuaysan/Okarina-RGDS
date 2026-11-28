@@ -22,7 +22,8 @@
 //            (round 105; 0 never; default 5000)
 //   skip     which replayed frames are not presented while a newer one is ready (round 115,
 //            app/jni/app.cpp skip_present): 0 newest (round 111), 1 backlog of 2, 2 at most one
-//            in a row, 3 within a refresh of the last present (default SKIP)
+//            in a row, 3 within a refresh of the last present, 4 only a frame whose screens
+//            changed since the last present (else as 1) (default SKIP)
 // and (am start ... --es <name> <value>; round 079), each a plain file or directory name in the
 // app's private files directory, never a path (AGENTS.md section 6; app/push-game.sh puts the
 // files there):
