@@ -178,6 +178,58 @@ int main() {
     CHECK(pica::texture_decode(pica::kTexIA4, kW, kH, mem, kW * kH - 1, out) == TexResult::kBadSize);
     CHECK(out[0] == 0x5A);
   }
+  // RGBA5551 (round 119): R bits 15-11, G 10-6, B 5-1, A bit 0 (gbatek), 5 bits widened as
+  // RGB565's, the alpha bit 0 or FF; raw(x, y) is odd or even by x, so both alphas occur.
+  CHECK(pica::texture_bytes(pica::kTexRGBA5551, kW, kH) == kW * kH * 2);
+  CHECK(decode(pica::kTexRGBA5551, 2) == TexResult::kOk);
+  for (uint32_t y = 0; y < kH; ++y)
+    for (uint32_t x = 0; x < kW; ++x) {
+      const uint32_t v = raw(x, y), r = v >> 11, g = v >> 6 & 31, b = v >> 1 & 31;
+      CHECK(same(px(x, y), int(r << 3 | r >> 2), int(g << 3 | g >> 2), int(b << 3 | b >> 2),
+                 (v & 1) ? 255 : 0));
+    }
+  {  // The channels apart: only R's top bit, only G's low bit, only B's low bit, only A.
+    memset(mem, 0, sizeof mem);
+    const uint16_t w[4] = {0x8000, 0x0040, 0x0002, 0x0001};
+    for (uint32_t k = 0; k < 4; ++k)
+      mem[2 * pos(k, 0)] = uint8_t(w[k]), mem[2 * pos(k, 0) + 1] = uint8_t(w[k] >> 8);
+    CHECK(pica::texture_decode(pica::kTexRGBA5551, kW, kH, mem, sizeof mem, out) == TexResult::kOk);
+    CHECK(same(px(0, 0), 132, 0, 0, 0) && same(px(1, 0), 0, 8, 0, 0) &&
+          same(px(2, 0), 0, 0, 8, 0) && same(px(3, 0), 0, 0, 0, 255));
+  }
+  // HILO8 (round 119): R from bits 15-8 (the second byte), G from bits 7-0, B 00, A FF (gbatek).
+  CHECK(pica::texture_bytes(pica::kTexHILO8, kW, kH) == kW * kH * 2);
+  CHECK(decode(pica::kTexHILO8, 2) == TexResult::kOk);
+  for (uint32_t y = 0; y < kH; ++y)
+    for (uint32_t x = 0; x < kW; ++x) {
+      const int v = int(raw(x, y));
+      CHECK(same(px(x, y), v >> 8, v & 255, 0, 255));
+    }
+  // I4 (round 119; gbatek's "L4"): two pixels to a byte in A4's order (A361), grey from the 4
+  // bits x 0x11, alpha FF.
+  {
+    memset(mem, 0xEE, sizeof mem);
+    for (uint32_t y = 0; y < kH; ++y)
+      for (uint32_t x = 0; x < kW; ++x) {
+        const uint32_t i = pos(x, y);
+        uint8_t& b = mem[i / 2];
+        b = uint8_t(i % 2 ? (b & 0x0F) | (raw(x, y) & 15) << 4 : (b & 0xF0) | (raw(x, y) & 15));
+      }
+    memset(out, 0x5A, sizeof out);
+    CHECK(pica::texture_bytes(pica::kTexI4, kW, kH) == kW * kH / 2);
+    CHECK(pica::texture_decode(pica::kTexI4, kW, kH, mem, kW * kH / 2, out) == TexResult::kOk);
+    for (uint32_t y = 0; y < kH; ++y)
+      for (uint32_t x = 0; x < kW; ++x) {
+        const int v = int(raw(x, y) & 15) * 17;
+        CHECK(same(px(x, y), v, v, v, 255));
+      }
+    memset(mem, 0, sizeof mem);
+    mem[0] = 0xF0;
+    CHECK(pica::texture_decode(pica::kTexI4, kW, kH, mem, kW * kH / 2, out) == TexResult::kOk);
+    CHECK(same(px(0, 0), 0, 0, 0, 255) && same(px(1, 0), 255, 255, 255, 255));
+    CHECK(pica::texture_decode(pica::kTexI4, kW, kH, mem, kW * kH / 2 - 1, out) ==
+          TexResult::kBadSize);
+  }
   // A4 (round 083): two pixels to a byte in the tile order, the even memory position in bits
   // 0-3 and the odd one in bits 4-7 (A187); black, the 4 bits x 0x11 as alpha. Pixel (x, y) at
   // memory position pos(x, y) holds raw(x, y) & 15, so a byte's two nibbles always differ.
@@ -254,7 +306,7 @@ int main() {
   // What is refused, and that nothing is written then.
   {
     memset(mem, 0, sizeof mem);
-    const uint32_t not_handled[] = {2, 6, 10, 14, 15, 99};
+    const uint32_t not_handled[] = {14, 15, 99};
     for (uint32_t f : not_handled) {
       memset(out, 0x5A, sizeof out);
       CHECK(pica::texture_decode(f, 8, 8, mem, sizeof mem, out) == TexResult::kNotHandled);
