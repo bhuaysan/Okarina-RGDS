@@ -231,4 +231,110 @@ esac
   echo "ok:   golden-check removes its temporary directory" ||
   { echo "FAIL: golden-check left a temporary directory in $GCB"; fail=1; }
 
+# --- round 122 (findings, round 116's reviews 180-198) ----------------------------------------
+# (a) Outside a git checkout golden-check prints its own error first: no git "fatal:" line before
+# it. The script is copied into a tree git cannot see (the ceiling stops git's upward search).
+GCN=$FIX/gc-nogit; rm -rf "$GCN"; mkdir -p "$GCN/tools"
+cp tools/golden-check.sh "$GCN/tools/golden-check.sh"
+expect 2 "golden-check: outside a git checkout it is an ERROR" env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR GIT_CEILING_DIRECTORIES="$(cd "$FIX" && pwd)" sh "$GCN/tools/golden-check.sh"
+case "$LAST_OUT" in
+  "golden: ERROR not a git checkout"*) echo "ok:   golden-check's own error comes first, with no git error before it" ;;
+  *) echo "FAIL: golden-check outside git: $LAST_OUT"; fail=1 ;;
+esac
+# (b) The probe and each replay are processes of their own, so no GL context is shared between
+# them. A stub tool logs "<subcommand> <pid>" and passes a whole run (goldens and capture given).
+GCP=$FIX/gc-pids; rm -rf "$GCP"; mkdir -p "$GCP/b/guest" "$GCP/b/import" "$GCP/gold" "$GCP/cap"
+cat >"$GCP/b/pica-replay" <<'STUB'
+#!/bin/sh
+echo "$1 $$" >>"$(dirname "$0")/calls"
+case "$1" in
+  clear) echo "pica-replay: GL_RENDERER stub" ;;
+  replay) : >"$4"; : >"$5" ;;
+  compare) echo "pica-replay: SAME max difference 0 (tolerance 0)" ;;
+esac
+STUB
+chmod +x "$GCP/b/pica-replay"
+: >"$GCP/b/guest/guest"; : >"$GCP/b/import/code.elf"; echo stub >"$GCP/gold/renderer.txt"
+for f in 120 250 600; do : >"$GCP/gold/top-$f.png"; : >"$GCP/gold/bottom-$f.png"; done
+gcpids() { # gcpids <script>: run it over the stub, print the verdict line
+  rm -f "$GCP/b/calls"
+  env BUILD="$GCP/b" sh "$1" "$GCP/gold" "$GCP/cap" 2>&1 | tail -n 1
+}
+gcpids_ok() { # the probe and the three replays: four different processes
+  [ "$(gcpids "$1")" = "golden: PASS 6 images, max difference 0 (tolerance 0)" ] &&
+    [ "$(grep -c '^clear \|^replay ' "$GCP/b/calls")" -eq 4 ] &&
+    [ "$(grep '^clear \|^replay ' "$GCP/b/calls" | cut -d' ' -f2 | sort -u | wc -l)" -eq 4 ]
+}
+if gcpids_ok tools/golden-check.sh; then
+  echo "ok:   golden-check runs its probe and each replay as a process of its own (no shared GL context)"
+else
+  echo "FAIL: golden-check's probe and replays share a process: $(cat "$GCP/b/calls" 2>/dev/null | tr '\n' ';')"; fail=1
+fi
+
+# (c) One PNG unfilter loop: tools/pngread.py's, which app/screen-check.py imports. A synthetic
+# RGBA image whose rows use all five filter types, encoded here by its own filter code (not
+# pngread's), is read back exactly by both, and screen-check names the one wrong pixel.
+UFD=$FIX/unfilter; rm -rf "$UFD"; mkdir -p "$UFD"
+ufp=0
+python3 - "$UFD" <<'PY' || ufp=$?
+import struct
+import sys
+import zlib
+d = sys.argv[1]
+W, H, BPP = 9, 10, 4
+px = [bytes(((x * 29 + y * 7 + c * 61) * (y + 3)) % 256 for c in range(4)) for y in range(H) for x in range(W)]
+rows = [b''.join(px[y * W:(y + 1) * W]) for y in range(H)]
+
+
+def paeth(a, b, c):
+    p = a + b - c
+    pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+    return a if pa <= pb and pa <= pc else b if pb <= pc else c
+
+
+def filt(f, row, prev):
+    out = bytearray()
+    for i, v in enumerate(row):
+        a = row[i - BPP] if i >= BPP else 0
+        b = prev[i]
+        c = prev[i - BPP] if i >= BPP else 0
+        pr = (0, a, b, (a + b) // 2, paeth(a, b, c))[f]
+        out.append((v - pr) & 0xFF)
+    return bytes([f]) + bytes(out)
+
+
+def png(path, rows):
+    def ch(k, b):
+        return struct.pack('>I', len(b)) + k + b + struct.pack('>I', zlib.crc32(k + b) & 0xFFFFFFFF)
+    prev, raw = bytes(W * BPP), b''
+    for y, r in enumerate(rows):
+        raw += filt(y % 5, r, prev)
+        prev = r
+    open(path, 'wb').write(b'\x89PNG\r\n\x1a\n' + ch(b'IHDR', struct.pack('>IIBBBBB', W, H, 8, 6, 0, 0, 0)) +
+                           ch(b'IDAT', zlib.compress(raw)) + ch(b'IEND', b''))
+
+
+png(d + '/a.png', rows)
+bad = list(rows)
+r = bytearray(bad[7]); r[5 * BPP + 1] ^= 0x08; bad[7] = bytes(r)
+png(d + '/b.png', bad)
+sys.path.insert(0, 'tools')
+import pngread
+w, h, got = pngread.read_rgb(d + '/a.png')
+want = [b''.join(r[i:i + 3] for i in range(0, W * BPP, BPP)) for r in rows]
+assert (w, h) == (W, H) and got == want, 'pngread differs from the encoder input'
+PY
+case "$ufp" in 0) echo "ok:   pngread unfilters all five filter types to the encoder's pixels" ;; *) echo "FAIL: pngread's unfilter over the five filter types"; fail=1 ;; esac
+expect 0 "screen-check: an image equals itself" python3 app/screen-check.py "$UFD/a.png" "$UFD/a.png" 0 0 0
+expect 1 "screen-check: one pixel off by 8 is a FAIL" python3 app/screen-check.py "$UFD/a.png" "$UFD/b.png" 0 0 5
+case "$LAST_OUT" in
+  *"SCREEN CHECK: FAIL max 8, 1 pixels past the tolerance 5 (allowed 0), first at 5,7") echo "ok:   screen-check reads the five filter types and names the wrong pixel (5,7)" ;;
+  *) echo "FAIL: screen-check's verdict over the filtered image: $LAST_OUT"; fail=1 ;;
+esac
+if ! grep -q 'line\[i\] = (line\[i\] + ' app/screen-check.py && grep -q 'pngread.unfilter' app/screen-check.py; then
+  echo "ok:   app/screen-check.py has no unfilter loop of its own, it calls pngread.unfilter"
+else
+  echo "FAIL: app/screen-check.py carries its own unfilter loop"; fail=1
+fi
+
 area_done tools
