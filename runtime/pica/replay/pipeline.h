@@ -100,6 +100,27 @@ class Pipeline final : public pica::Renderer {
   bool unknown_alpha(uint64_t addr, uint64_t size) const;
   // Makes u's record and its copy, all 0 (no alpha left unknown yet); false when GL fails.
   static bool make_tag(UnknownAlpha* u);
+  // Round 118: the uniforms a draw sets on its program (pipeline.cpp's table, kUniformName), and
+  // per linked program their locations, looked up once, and the bytes last sent. A program keeps
+  // a uniform's value until it is set again or the program is linked again (glUniform -
+  // Khronos (OpenGL ES 3).html), and the cache's programs are linked once: a value equal to the
+  // last one sent need not be sent again. On the RG DS the draws' uniform calls were the largest
+  // part of a draw's CPU time but the draw call (round 118, docs/reviews/203).
+  enum Uniform : int {
+    kUC, kUB, kUDepth, kUConst, kUSampler0, kUSampler1, kUSampler2, kUBias, kUFogColour,
+    kUFogLut, kUAlphaRef, kUTagValue, kUTagMap, kUniforms
+  };
+  struct Sent {
+    int32_t loc[kUniforms];
+    bool have[kUniforms];
+    uint8_t* last;  // each uniform's bytes at its offset (pipeline.cpp, kUniformAt)
+  };
+  Sent& sent(uint32_t program);
+  // Sends uniform u (its size and type from the table) to the program in use, `s` its record,
+  // unless the program has that value already.
+  static void set(Sent& s, Uniform u, const void* value);
+  Sent** sent_ = nullptr;  // by program name; nullptr until that program's first draw
+  uint32_t sent_cap_ = 0;
   uint32_t query_ = 0;  // the occlusion query of the blend's count (round 118)
   // Sets stop_case_ to "<name of reg> <what>" and *stop to reg; returns false.
   bool refuse(uint32_t reg, const char* what, uint32_t* stop);
