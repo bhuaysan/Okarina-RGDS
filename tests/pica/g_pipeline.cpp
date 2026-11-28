@@ -50,12 +50,14 @@ void draw(pica::Gpu& g) {
 }
 
 // The `n` bytes of GL buffer `buffer` (bound to `target`) equal `want`.
-bool holds(GLenum target, uint32_t buffer, const void* want, size_t n) {
+// Round 118: the arrays are in the pipeline's streams, at an offset (pipeline.h).
+bool holds(GLenum target, uint32_t buffer, uint32_t offset, const void* want, size_t n) {
   glBindBuffer(target, buffer);
   GLint size = 0;
   glGetBufferParameteriv(target, GL_BUFFER_SIZE, &size);
-  const void* p = glMapBufferRange(target, 0, GLsizeiptr(n), GL_MAP_READ_BIT);
-  const bool same = p != nullptr && size_t(size) == n && memcmp(p, want, n) == 0;
+  const void* p = glMapBufferRange(target, offset, GLsizeiptr(n), GL_MAP_READ_BIT);
+  const bool same = p != nullptr && size_t(size) == pipeline::Pipeline::kStreamBytes &&
+                    offset % 4 == 0 && memcmp(p, want, n) == 0;
   glUnmapBuffer(target);
   return same;
 }
@@ -117,14 +119,17 @@ int main() {
   const uint16_t rebased[6] = {0, 2, 1, 2, 3, 0};
   CHECK(get(GL_VERTEX_ARRAY_BINDING) == GLint(p.vao()));
   CHECK(get(GL_ELEMENT_ARRAY_BUFFER_BINDING) == GLint(p.index_buffer()));
-  CHECK(holds(GL_ELEMENT_ARRAY_BUFFER, p.index_buffer(), rebased, sizeof rebased));
-  CHECK(holds(GL_ARRAY_BUFFER, p.vertex_buffer(0), vram + (kBase + 0x10 + 36 - pica::kVramPhysical), 48));
-  CHECK(holds(GL_ARRAY_BUFFER, p.vertex_buffer(2), fcram + 0x100 + 24, 32));
+  CHECK(holds(GL_ELEMENT_ARRAY_BUFFER, p.index_buffer(), p.index_offset(), rebased, sizeof rebased));
+  CHECK(holds(GL_ARRAY_BUFFER, p.vertex_buffer(0), p.vertex_offset(0),
+              vram + (kBase + 0x10 + 36 - pica::kVramPhysical), 48));
+  CHECK(holds(GL_ARRAY_BUFFER, p.vertex_buffer(2), p.vertex_offset(2), fcram + 0x100 + 24, 32));
+  // One after the other in the stream: array 0's 48 bytes, then array 2's.
+  CHECK(p.vertex_offset(2) == p.vertex_offset(0) + 48);
 
   // The attributes at their input registers, as integers not normalized; v2 the fixed value.
-  CHECK(array_at(0, 3, GL_FLOAT, 12, 0, p.vertex_buffer(0)));
-  CHECK(array_at(3, 4, GL_UNSIGNED_BYTE, 8, 0, p.vertex_buffer(2)));
-  CHECK(array_at(1, 2, GL_SHORT, 8, 4, p.vertex_buffer(2)));
+  CHECK(array_at(0, 3, GL_FLOAT, 12, p.vertex_offset(0), p.vertex_buffer(0)));
+  CHECK(array_at(3, 4, GL_UNSIGNED_BYTE, 8, p.vertex_offset(2), p.vertex_buffer(2)));
+  CHECK(array_at(1, 2, GL_SHORT, 8, p.vertex_offset(2) + 4, p.vertex_buffer(2)));
   GLint on = 1;
   float v[4];
   glGetVertexAttribiv(2, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &on);
@@ -183,7 +188,42 @@ int main() {
     const uint8_t abgr[8] = {0x88, 0x77, 0x66, 0x55, 0x88, 0x77, 0x66, 0x55};
     uint8_t want[32];
     for (int i = 0; i < 4; ++i) memcpy(want + 8 * i, abgr, 8);
-    CHECK(holds(GL_ARRAY_BUFFER, p.vertex_buffer(2), want, 32));
+    CHECK(holds(GL_ARRAY_BUFFER, p.vertex_buffer(2), p.vertex_offset(2), want, 32));
+  }
+
+  // Round 118: the streams. Draws of indices 0, 65535, 1 fetch 65536 vertices of each array
+  // (786,432 bytes of buffer 0, 524,288 of buffer 2, both in FCRAM here): they go one after
+  // another into the vertex stream until one would not fit, which starts again at 0 in new
+  // storage; every draw's arrays hold their source's bytes, first and last.
+  {
+    const uint16_t wide[3] = {0, 65535, 1};
+    memcpy(vram + (kBase + 0x200 - pica::kVramPhysical), wide, sizeof wide);
+    const uint32_t a0 = 0x200000, a2 = 0x400000, n0 = 65536 * 12, n2 = 65536 * 8;
+    for (uint32_t i = 0; i < n0; ++i) fcram[a0 + i] = uint8_t(i * 7 + 1);
+    for (uint32_t i = 0; i < n2; ++i) fcram[a2 + i] = uint8_t(i * 5 + 3);
+    uint32_t wraps = 0, last = 0;
+    for (int k = 0; k < 14; ++k) {
+      pica::Gpu h;
+      h.set_renderer(&p);
+      setup(h);
+      put(h, 0x203, kFcram + a0 - kBase);
+      put(h, 0x209, kFcram + a2 - kBase);
+      put(h, 0x227, 0x80000200);
+      put(h, 0x228, 3);
+      draw(h);
+      CHECK(line_is(h.status(), "pica: STOP VSH_ENTRYPOINT (0x2BA) frame 0"));
+      const uint16_t rebased_wide[3] = {0, 65535, 1};
+      CHECK(holds(GL_ELEMENT_ARRAY_BUFFER, p.index_buffer(), p.index_offset(), rebased_wide, 6));
+      const uint32_t o0 = p.vertex_offset(0), o2 = p.vertex_offset(2);
+      CHECK(holds(GL_ARRAY_BUFFER, p.vertex_buffer(0), o0, fcram + a0, 64));
+      CHECK(holds(GL_ARRAY_BUFFER, p.vertex_buffer(0), o0 + n0 - 64, fcram + a0 + n0 - 64, 64));
+      CHECK(holds(GL_ARRAY_BUFFER, p.vertex_buffer(2), o2 + n2 - 64, fcram + a2 + n2 - 64, 64));
+      CHECK(o2 == o0 + n0);  // the draw's arrays in one store, one after the other (n0 % 4 == 0)
+      CHECK(o2 + n2 <= pipeline::Pipeline::kStreamBytes);
+      if (k > 0 && o0 < last) ++wraps;
+      last = o0;
+    }
+    CHECK(wraps == 1);  // 14 draws of 1.31 MB: 16 MiB holds 12
   }
 
   // Memory outside VRAM and FCRAM stops, naming the register that put it there.

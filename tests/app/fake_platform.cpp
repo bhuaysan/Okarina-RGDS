@@ -46,7 +46,7 @@ std::atomic<GLenum> g_error{GL_NO_ERROR};
 std::atomic<int> g_timer{0}, g_swap_ms{0}, g_swaps{0};
 // Round 111: frames replayed at the last swap, and the most replayed between two swaps that
 // followed different frames (the frames one present stands for).
-std::atomic<int> g_frames_at_swap{0}, g_most_between{0}, g_frame_ms{0};
+std::atomic<int> g_frames_at_swap{0}, g_most_between{0}, g_frame_ms{0}, g_stop_at{-1};
 // Round 115: which replayed frames a swap followed (by session_frame() calls at the swap).
 constexpr int kShownFrames = 4096;
 // Round 115: every how many frames the screens change (session_screen_changes), from the first.
@@ -73,6 +73,7 @@ void frame_ms(int ms) { g_frame_ms.store(ms); }
 int most_frames_per_present() { return g_most_between.load(); }
 bool frame_shown(int n) { return n >= 0 && n < kShownFrames && g_shown[n].load(); }
 void screen_change_every(int n) { g_change_every.store(n); }
+void stop_at_frame(int n) { g_stop_at.store(n); }
 }  // namespace fake
 
 // --- the native window ----------------------------------------------------------------------
@@ -242,6 +243,7 @@ int session_frame(Session* s, const uint8_t*, uint32_t, uint32_t, const Shot*) {
     struct timespec t = {ms / 1000, long(ms % 1000) * 1000000L};
     nanosleep(&t, nullptr);
   }
+  if (int(s->frames) == g_stop_at.load()) return 3;  // round 118: a STOP, the frame not replayed
   ++s->frames;
   ++g_frames;
   return glGetError() == GL_NO_ERROR ? 0 : 2;

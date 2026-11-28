@@ -71,6 +71,11 @@
 //                 after the resume is shown all the same (new surfaces), and no other
 //   timer-fails   --ei profile 1 where the timer query's begin fails (the RG DS since round 107):
 //                 the timer is turned off by name and every frame replays, END ok
+// How a run ended, for the player (round 118; Main.java shows Main.ended()):
+//   end-text      a run whose frame 3 stops (the replay's STOP): ended() is null while it goes
+//                 on, and once it has ended names the stop and the replay's line; a run that
+//                 reaches its frames ends with "The run ended: " and why; an older run's
+//                 number gets null
 // Every case: no EGL misuse (tests/app/fake.h, egl_misuse).
 #include <errno.h>
 #include <stdint.h>
@@ -96,6 +101,7 @@ extern "C" void Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass, jlong);
 bool skip_present(int rule, uint32_t newer, uint32_t in_row, uint64_t since_ns,
                   bool changed);  // app.cpp
 extern "C" jboolean Java_dev_oot3dnative_app_Main_running(JNIEnv*, jclass, jlong);
+extern "C" jstring Java_dev_oot3dnative_app_Main_ended(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_oot3dnative_app_Main_pause(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_oot3dnative_app_Main_resume(JNIEnv*, jclass, jlong, jobject, jobject);
 
@@ -145,6 +151,9 @@ int guest_pid(int from) {
 }
 
 void stop(jlong id = g_run) { Java_dev_oot3dnative_app_Main_stop(nullptr, nullptr, id); }
+const char* ended(jlong id = g_run) {
+  return reinterpret_cast<const char*>(Java_dev_oot3dnative_app_Main_ended(&g_env, nullptr, id));
+}
 bool running(jlong id = g_run) {
   return Java_dev_oot3dnative_app_Main_running(nullptr, nullptr, id) != 0;
 }
@@ -569,6 +578,46 @@ int main(int argc, char** argv) {
       for (int f = 1; f <= 12; ++f) exact = exact && fake::frame_shown(f) == (f % 2 == 1);
       check(exact, "not exactly the frames that changed the screens were shown");
     }
+  } else if (strcmp(g_case, "end-text") == 0) {
+    fake::frame_ms(100);
+    fake::stop_at_frame(3);
+    Args a;
+    a.frames = 20;
+    start(a);
+    const char* during = ended();
+    check(during == nullptr, "ended() gave a line while the run went on");
+    const char* end = fake::log_wait("END ", 5000);
+    check(end != nullptr && strncmp(end, "END FAIL", 8) == 0 &&
+              strstr(end, "ended: a frame did not replay") != nullptr,
+          "the run did not end FAIL on the frame that did not replay");
+    for (int i = 0; i < 200 && running(); ++i) {
+      struct timespec t = {0, 10000000};
+      nanosleep(&t, nullptr);
+    }
+    const char* why = ended();
+    check(why != nullptr && strstr(why, "The game stopped") == why &&
+              strstr(why, "pica: fake session") != nullptr,
+          "ended() does not name the stop and the replay's line");
+    if (why != nullptr) printf("ended: %s\n", why);
+    const jlong first = g_run;
+    stop();
+    fake::stop_at_frame(-1);
+    fake::frame_ms(0);
+    const int from = fake::log_count();
+    a.frames = 5;
+    start(a);
+    const char* end2 = fake::log_wait("END ", 5000, from);
+    check(end2 != nullptr && strncmp(end2, "END ok", 6) == 0, "the second run did not end ok");
+    for (int i = 0; i < 200 && running(); ++i) {
+      struct timespec t = {0, 10000000};
+      nanosleep(&t, nullptr);
+    }
+    const char* why2 = ended();
+    check(why2 != nullptr && strncmp(why2, "The run ended: ", 15) == 0,
+          "ended() of a run that reached its frames does not say it ended");
+    if (why2 != nullptr) printf("ended: %s\n", why2);
+    check(ended(first) == nullptr, "an older run's number gets a line");
+    stop();
   } else if (strcmp(g_case, "timer-fails") == 0) {
     fake::timer(2);
     Args a;

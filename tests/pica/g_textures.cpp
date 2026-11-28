@@ -266,6 +266,28 @@ int main() {
       CHECK(line_is(h.status(), k.line));
     }
   }
+  // Round 118: a texture decoded for unit 1 leaves unit 0's binding as it was: unit 0 bound
+  // first (a miss), then unit 1 a miss too, as a draw binds them in turn.
+  {
+    textures::Cache cache;
+    memset(mem(0x18040000), 0x11, 8 * 8 * 4);
+    memset(mem(0x18041000), 0x22, 8 * 8 * 4);
+    const pica::TexUnit a = unit(0x18040000, pica::kTexRGBA8, 8, 8, 1);
+    const pica::TexUnit b = unit(0x18041000, pica::kTexRGBA8, 8, 8, 1);
+    GLint zero = 0, one = 0;
+    CHECK(cache.bind(0, a, mem(a.addr)) == pica::kNumRegs);
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &zero);
+    CHECK(cache.bind(1, b, mem(b.addr)) == pica::kNumRegs && cache.decodes() == 2);
+    GLint after = 0;
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &after);
+    glActiveTexture(GL_TEXTURE1);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &one);
+    glActiveTexture(GL_TEXTURE0);
+    if (after != zero) printf("unit 0 holds texture %d, bound %d; unit 1 %d\n", after, zero, one);
+    CHECK(zero != 0 && after == zero && one != 0 && one != zero);
+  }
   CHECK(glGetError() == GL_NO_ERROR);
   return pass("textures");
 }

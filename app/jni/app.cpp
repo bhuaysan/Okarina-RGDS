@@ -114,6 +114,10 @@ std::atomic<const char*> g_quit_why{"the activity ended"};
 // join - destroys and unmaps them. So a second start() in the same process (am start after the
 // run, Main.java's onNewIntent) begins with nothing of the first.
 std::atomic<bool> g_quit{false}, g_running{false};
+// Round 118: how the run ended, in a line for the player (Main.java shows it on the lower panel
+// once running() is false; the owner took a renderer's stop, whose screens stay frozen, for a
+// hang). Written by the render thread before g_running goes false, read by the UI thread after.
+char g_end_text[400] = "";
 bool g_thread_live = false;  // the UI thread's: g_thread is to be joined
 EGLDisplay g_display = EGL_NO_DISPLAY;
 EGLContext g_context = EGL_NO_CONTEXT;
@@ -489,6 +493,7 @@ struct Run {
   uint32_t pauses = 0, pause_guest_timeouts = 0, pause_audio_timeouts = 0;
   uint64_t paused_ns = 0;
   char ended[160] = "";  // why the run ended, for the END line
+  char stop[256] = "";   // round 118: the replay's line when a frame did not replay
   // Round 111: frames replayed and not shown because a newer one was ready, and how many in a row
   // up to now.
   uint32_t skipped = 0, skipped_in_row = 0;
@@ -793,6 +798,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       work[nwork++] = now_ns() - w0;
     if (rc != 0) {
       LOG("%s%s", rc == 2 ? "FAIL " : "", session_line(session));
+      snprintf(r.stop, sizeof r.stop, "%s%s", rc == 2 ? "FAIL " : "", session_line(session));
       end(r, "a frame did not replay");
       boundary::request_stop(m);
       break;
@@ -970,6 +976,14 @@ void finish(Run& r) {
     r.code = w == r.child ? (WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status)) : -1;
   }
   if (r.sink) audio::stop();  // no callback runs after this, and none reads the ring
+  // Round 118: the line Main.java shows once the run has ended (g_end_text).
+  if (strncmp(r.stop, "FAIL ", 5) == 0)
+    snprintf(g_end_text, sizeof g_end_text, "The renderer failed: %s", r.stop + 5);
+  else if (r.stop[0] != '\0')
+    snprintf(g_end_text, sizeof g_end_text, "The game stopped; the renderer has no implementation "
+             "for what it asked next: %s", r.stop);
+  else
+    snprintf(g_end_text, sizeof g_end_text, "The run ended (FAIL): %s", r.ended[0] ? r.ended : "?");
   if (r.m.control == nullptr) {
     LOG("END FAIL: %s", r.ended);
     return;
@@ -1008,6 +1022,9 @@ void finish(Run& r) {
       (unsigned long long)(r.longest_wait_ns / 1000000ull), r.pauses,
       (unsigned long long)(r.paused_ns / 1000000ull), r.pause_guest_timeouts,
       r.pause_audio_timeouts, r.skipped, r.unchanged, r.ended[0] ? r.ended : "?");
+  if (r.stop[0] == '\0')  // the checks above may have failed the run
+    snprintf(g_end_text, sizeof g_end_text, "The run ended%s: %s", ok ? "" : " (FAIL)",
+             r.ended[0] ? r.ended : "?");
 }
 
 void* run(void*) {
@@ -1113,6 +1130,9 @@ void* run_thread(void*) {
   if (g_display != EGL_NO_DISPLAY)
     eglMakeCurrent(g_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
   eglReleaseThread();
+  if (g_end_text[0] == '\0')  // a start-up failure, which ends before finish()
+    snprintf(g_end_text, sizeof g_end_text,
+             "The run ended (FAIL) at its start; the log (logcat -s OOT3D) says why");
   g_running.store(false);
   return nullptr;
 }
@@ -1197,9 +1217,11 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
   g_opt.display[0] = top_display, g_opt.display[1] = bottom_display;
   g_quit.store(false);
   g_quit_why.store("the activity ended");
+  g_end_text[0] = '\0';
   g_running.store(true);
   g_thread_live = pthread_create(&g_thread, nullptr, run_thread, nullptr) == 0;
   if (!g_thread_live) {
+    snprintf(g_end_text, sizeof g_end_text, "The run did not start: no render thread");
     g_running.store(false);
     LOG("FAIL start: no render thread");
   }
@@ -1212,6 +1234,14 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
 extern "C" JNIEXPORT jboolean JNICALL Java_dev_oot3dnative_app_Main_running(JNIEnv*, jclass,
                                                                           jlong id) {
   return uint64_t(id) == g_run_id && g_running.load() ? 1 : 0;
+}
+
+// Round 118: how run `id` ended, a line for the player (g_end_text); null while it goes on, or
+// for a run that is not the current one.
+extern "C" JNIEXPORT jstring JNICALL Java_dev_oot3dnative_app_Main_ended(JNIEnv* env, jclass,
+                                                                        jlong id) {
+  if (uint64_t(id) != g_run_id || g_running.load()) return nullptr;
+  return env->NewStringUTF(g_end_text);
 }
 
 // Round 107: the activity has left the screen (paused, or a surface destroyed: Main.java, on the

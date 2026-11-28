@@ -29,10 +29,86 @@ constexpr GLenum kBlendFactors[14] = {
     GL_CONSTANT_COLOR, GL_ONE_MINUS_CONSTANT_COLOR,       GL_CONSTANT_ALPHA,
     GL_ONE_MINUS_CONSTANT_ALPHA};
 
+// Round 118 (Pipeline::Sent): each uniform a draw sets, in Pipeline::Uniform's order - its name in
+// the shaders (vshader.cpp, combiner.cpp, texunit.cpp, fog.cpp), its GL type and count, the
+// way vshader::set_uniforms, fshader::set_uniforms, set_fog_uniforms and textures::set_uniforms
+// send it.
+enum Kind : uint8_t { kVec4, kInt, kVec2, kFloat, kFloats };
+struct UniformInfo {
+  const char* name;
+  Kind kind;
+  uint32_t count;  // vec4s, floats or 1
+};
+constexpr UniformInfo kUniformInfo[] = {
+    {"c", kVec4, pica::kFloatUniforms},      {"pica_b", kInt, 1},
+    {"pica_depth", kVec2, 1},                {"pica_const", kVec4, 6},
+    {"pica_sampler0", kInt, 1},              {"pica_sampler1", kInt, 1},
+    {"pica_sampler2", kInt, 1},              {"pica_bias", kFloats, 3},
+    {"pica_fog_colour", kVec4, 1},           {"pica_fog_lut", kVec4, pica::kFogEntries / 2},
+    {"pica_alpha_ref", kFloat, 1},           {"pica_tag_value", kFloat, 1},
+    {"pica_tag_map", kInt, 1}};
+constexpr int kUniformCount = int(sizeof kUniformInfo / sizeof *kUniformInfo);
+constexpr uint32_t bytes_of(const UniformInfo& u) {
+  return u.kind == kVec4 ? 16 * u.count : u.kind == kVec2 ? 8 : 4 * u.count;
+}
+// Each uniform's offset in Sent::last, and the bytes of all of them.
+struct Offsets {
+  uint32_t at[kUniformCount + 1];
+  constexpr Offsets() : at() {
+    for (int u = 0; u < kUniformCount; ++u) at[u + 1] = at[u] + bytes_of(kUniformInfo[u]);
+  }
+};
+constexpr Offsets kUniformAt;
+
 }  // namespace
+
+Pipeline::Sent& Pipeline::sent(uint32_t program) {
+  static_assert(kUniformCount == kUniforms);
+  if (program >= sent_cap_) {
+    const uint32_t cap = program + 64;
+    sent_ = static_cast<Sent**>(realloc(sent_, cap * sizeof *sent_));
+    if (sent_ == nullptr) abort();
+    for (uint32_t i = sent_cap_; i < cap; ++i) sent_[i] = nullptr;
+    sent_cap_ = cap;
+  }
+  if (sent_[program] == nullptr) {
+    Sent* s = static_cast<Sent*>(calloc(1, sizeof(Sent)));
+    if (s == nullptr) abort();
+    s->last = static_cast<uint8_t*>(malloc(kUniformAt.at[kUniforms]));
+    if (s->last == nullptr) abort();
+    for (int u = 0; u < kUniforms; ++u)
+      s->loc[u] = glGetUniformLocation(program, kUniformInfo[u].name);
+    sent_[program] = s;
+  }
+  return *sent_[program];
+}
+
+void Pipeline::set(Sent& s, Uniform u, const void* value) {
+  if (s.loc[u] < 0) return;  // not in this program: glUniform on -1 would do nothing either
+  const UniformInfo& i = kUniformInfo[u];
+  uint8_t* last = s.last + kUniformAt.at[u];
+  const uint32_t bytes = bytes_of(i);
+  if (s.have[u] && memcmp(last, value, bytes) == 0) return;
+  memcpy(last, value, bytes);
+  s.have[u] = true;
+  const float* f = static_cast<const float*>(value);
+  switch (i.kind) {
+    case kVec4: glUniform4fv(s.loc[u], GLsizei(i.count), f); break;
+    case kInt: glUniform1i(s.loc[u], *static_cast<const GLint*>(value)); break;
+    case kVec2: glUniform2f(s.loc[u], f[0], f[1]); break;
+    case kFloat: glUniform1f(s.loc[u], f[0]); break;
+    case kFloats: glUniform1fv(s.loc[u], GLsizei(i.count), f); break;
+  }
+}
 
 Pipeline::~Pipeline() {
   targets_.watch(nullptr);
+  for (uint32_t i = 0; i < sent_cap_; ++i) {
+    if (sent_[i] == nullptr) continue;
+    free(sent_[i]->last);
+    free(sent_[i]);
+  }
+  free(sent_);
   for (uint32_t i = 0; i < unknowns_; ++i) {
     const GLuint t[2] = {unknown_[i].tag, unknown_[i].copy};
     glDeleteTextures(2, t);
@@ -40,8 +116,7 @@ Pipeline::~Pipeline() {
   if (query_ != 0) glDeleteQueries(1, &query_);
   if (vao_ == 0) return;
   glDeleteVertexArrays(1, &vao_);
-  glDeleteBuffers(1, &ibo_);
-  glDeleteBuffers(12, vbo_);
+  glDeleteBuffers(2, stream_);
 }
 
 // The replay's bytes at physical `addr`, all `size` of them in VRAM or in FCRAM, or nullptr.
@@ -100,6 +175,35 @@ bool Pipeline::refuse(uint32_t reg, const char* what, uint32_t* stop) {
   return false;
 }
 
+bool Pipeline::reserve(int w, uint32_t target, uint64_t bytes) {
+  // Each array may start up to 3 bytes after the one before: 3 per array (12 at most) spare.
+  if (bytes + 36 > kStreamBytes) return false;
+  if (stream_end_[w] + bytes + 36 <= kStreamBytes) return true;
+  glBindBuffer(target, stream_[w]);
+  // "glBufferData creates a new data store ... Any pre-existing data store is deleted"
+  // (glBufferData - Khronos (OpenGL ES 3).html): the draws before it, which GL runs in order,
+  // read the old one; so no range of a store is written while a draw may read it, which
+  // GL_MAP_UNSYNCHRONIZED_BIT needs ("the result of such previous and any subsequent
+  // operations is undefined", glMapBufferRange - Khronos (OpenGL ES 3).html).
+  glBufferData(target, kStreamBytes, nullptr, GL_STREAM_DRAW);
+  stream_end_[w] = 0;
+  return true;
+}
+
+uint8_t* Pipeline::stream(int w, uint32_t target, uint32_t bytes, uint32_t* at) {
+  glBindBuffer(target, stream_[w]);
+  // After the array before, at a multiple of 4 bytes: an attribute's components (1, 2 or 4
+  // bytes) are aligned to their size from the start of its array (draw.cpp).
+  const uint32_t end = (stream_end_[w] + 3) & ~3u;
+  if (uint64_t(end) + bytes > kStreamBytes) return nullptr;  // reserve() was not asked first
+  *at = end;
+  stream_end_[w] = end + bytes;
+  if (bytes == 0) return reinterpret_cast<uint8_t*>(at);  // nothing to write; not nullptr
+  return static_cast<uint8_t*>(glMapBufferRange(
+      target, GLintptr(end), GLsizeiptr(bytes),
+      GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_UNSYNCHRONIZED_BIT));
+}
+
 bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   profile::Scope scope(profile::kDraw);
   stop_case_ = nullptr;
@@ -112,25 +216,43 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   if (unknown_alpha(d.index_addr, uint64_t(d.count) * 2)) return refuse(0x227, kReads, stop);
   *stop = 0x111;  // a GL failure, or a write-back that fails, is not the game's (targets.h)
   if (!targets_.sync(d.index_addr, d.count * 2, false)) return false;
-  uint16_t* indices = static_cast<uint16_t*>(malloc(size_t(d.count) * 2));
-  if (indices == nullptr) return false;
-  memcpy(indices, list, size_t(d.count) * 2);
   uint32_t lo = 0xFFFF, hi = 0;
   for (uint32_t i = 0; i < d.count; ++i) {
-    if (indices[i] < lo) lo = indices[i];
-    if (indices[i] > hi) hi = indices[i];
+    uint16_t x;
+    memcpy(&x, list + 2 * i, 2);  // the game's memory: no alignment assumed
+    if (x < lo) lo = x;
+    if (x > hi) hi = x;
   }
-  for (uint32_t i = 0; i < d.count; ++i) indices[i] = uint16_t(indices[i] - lo);
   if (vao_ == 0) {
     glGenVertexArrays(1, &vao_);
-    glGenBuffers(1, &ibo_);
-    glGenBuffers(12, vbo_);
+    glGenBuffers(2, stream_);
+    for (int w = 0; w < 2; ++w) {
+      glBindBuffer(w == 0 ? GL_ARRAY_BUFFER : GL_ELEMENT_ARRAY_BUFFER, stream_[w]);
+      glBufferData(w == 0 ? GL_ARRAY_BUFFER : GL_ELEMENT_ARRAY_BUFFER, kStreamBytes, nullptr,
+                   GL_STREAM_DRAW);
+    }
   }
-  glBindVertexArray(vao_);
-  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo_);
-  glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(d.count) * 2, indices, GL_STREAM_DRAW);
-  free(indices);
-  // The vertex arrays, one GL buffer each.
+  glBindVertexArray(vao_);  // the index buffer bound below is the vertex array's
+  {
+    if (!reserve(1, GL_ELEMENT_ARRAY_BUFFER, uint64_t(d.count) * 2)) return false;
+    uint8_t* m = stream(1, GL_ELEMENT_ARRAY_BUFFER, d.count * 2, &index_at_);
+    if (m == nullptr) return false;
+    for (uint32_t i = 0; i < d.count; ++i) {
+      uint16_t x;
+      memcpy(&x, list + 2 * i, 2);
+      x = uint16_t(x - lo);
+      memcpy(m + 2 * i, &x, 2);
+    }
+    if (d.count != 0 && glUnmapBuffer(GL_ELEMENT_ARRAY_BUFFER) != GL_TRUE) return false;
+  }
+  // The vertex arrays, one after another in the vertex stream, all of a draw in one store: a
+  // draw binds the buffer, so arrays left in a store given up would be read from the new one.
+  {
+    uint64_t all = 0;
+    for (uint32_t b = 0; b < 12; ++b)
+      if (d.buffer[b].used) all += uint64_t(hi - lo + 1) * d.buffer[b].stride;
+    if (!reserve(0, GL_ARRAY_BUFFER, all)) return false;
+  }
   for (uint32_t b = 0; b < 12; ++b) {
     const pica::VertexBuffer& v = d.buffer[b];
     if (!v.used) continue;
@@ -142,8 +264,10 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     if (unknown_alpha(first, bytes)) return refuse(0x203 + 3 * b, kReads, stop);
     *stop = 0x111;
     if (!targets_.sync(uint32_t(first), uint32_t(bytes), false)) return false;
-    glBindBuffer(GL_ARRAY_BUFFER, vbo_[b]);
-    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(bytes), p, GL_STREAM_DRAW);
+    uint8_t* m = stream(0, GL_ARRAY_BUFFER, uint32_t(bytes), &vertex_at_[b]);
+    if (m == nullptr) return false;
+    memcpy(m, p, size_t(bytes));
+    if (bytes != 0 && glUnmapBuffer(GL_ARRAY_BUFFER) != GL_TRUE) return false;
   }
   // The attributes, at the input register each feeds; the other registers get no array.
   for (GLuint reg = 0; reg < 16; ++reg) glDisableVertexAttribArray(reg);
@@ -153,9 +277,9 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
       glVertexAttrib4fv(a.reg, a.value);
       continue;
     }
-    glBindBuffer(GL_ARRAY_BUFFER, vbo_[a.buffer]);
+    glBindBuffer(GL_ARRAY_BUFFER, stream_[0]);
     glVertexAttribPointer(a.reg, a.size, kTypes[a.type], GL_FALSE, GLsizei(d.buffer[a.buffer].stride),
-                          reinterpret_cast<const void*>(uintptr_t(a.offset)));
+                          reinterpret_cast<const void*>(uintptr_t(vertex_at_[a.buffer] + a.offset)));
     glEnableVertexAttribArray(a.reg);
   }
   // The colour and depth buffers, and the state of the draw (ledger A130). GL's window
@@ -291,17 +415,34 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   const char* units_text = units != 0 ? text : nullptr;
   *stop = programs_.get(c, v, shader, units_text, &program, f.alpha_func);
   if (*stop != pica::kNumRegs) return false;
-  // The uniforms of the draw's program, and of the count's.
+  // The uniforms of the draw's program, and of the count's: the values vshader::set_uniforms,
+  // fshader::set_uniforms, textures::set_uniforms and fshader::set_fog_uniforms set, through
+  // the program's record of what it was sent last (round 118, sent()).
   auto uniforms = [&](GLuint p) {
     glUseProgram(p);
-    vshader::set_uniforms(p, v, d);
-    fshader::set_uniforms(p, c);
-    textures::set_uniforms(p, units, bias);
-    if (fog.on) fshader::set_fog_uniforms(p, fog);
+    Sent& s = sent(p);
+    const GLint bools = GLint(v.bools);
+    const float depth[2] = {d.depth_scale, d.depth_offset};
+    set(s, kUC, &v.c[0][0]);
+    set(s, kUB, &bools);
+    set(s, kUDepth, depth);
+    set(s, kUConst, &c.constant[0][0]);
+    for (uint32_t n = 0; n < 3; ++n) {
+      const GLint unit = GLint(n);
+      if (units >> n & 1) set(s, Uniform(kUSampler0 + n), &unit);
+    }
+    set(s, kUBias, bias);
+    if (fog.on) {
+      const float colour[4] = {fog.colour[0], fog.colour[1], fog.colour[2], fog.flip ? 1.0f : 0.0f};
+      set(s, kUFogColour, colour);
+      set(s, kUFogLut, &fog.lut[0][0]);
+    }
     // The alpha test's reference (in the shader, A156).
-    glUniform1f(glGetUniformLocation(p, "pica_alpha_ref"), float(f.alpha_ref));
+    const float ref = float(f.alpha_ref);
+    set(s, kUAlphaRef, &ref);
     // The record's value where the draw writes it (A360): 1 for an alpha left unknown.
-    glUniform1f(glGetUniformLocation(p, "pica_tag_value"), c.unknown_alpha ? 1.0f : 0.0f);
+    const float tag = c.unknown_alpha ? 1.0f : 0.0f;
+    set(s, kUTagValue, &tag);
   };
   uniforms(program);
   // The blend (card 075, A154): equation Add, the function values as GL's factors of the same
@@ -340,12 +481,14 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     uniforms(counter);
     glActiveTexture(GL_TEXTURE3);
     glBindTexture(GL_TEXTURE_2D, u.copy);
-    glUniform1i(glGetUniformLocation(counter, "pica_tag_map"), 3);
+    const GLint tag_unit = 3;
+    set(sent(counter), kUTagMap, &tag_unit);
     glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
     glDepthMask(GL_FALSE);
     if (query_ == 0) glGenQueries(1, &query_);
     glBeginQuery(GL_ANY_SAMPLES_PASSED, query_);
-    glDrawElements(mode, GLsizei(d.count), GL_UNSIGNED_SHORT, nullptr);
+    glDrawElements(mode, GLsizei(d.count), GL_UNSIGNED_SHORT,
+                   reinterpret_cast<const void*>(uintptr_t(index_at_)));
     glEndQuery(GL_ANY_SAMPLES_PASSED);
     GLuint any = 0;
     glGetQueryObjectuiv(query_, GL_QUERY_RESULT, &any);
@@ -366,7 +509,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
                                     f.src[1] == 9 || f.dst[1] != 0);
   glColorMaski(1, d.colour_write[3] && (c.unknown_alpha || !from_dst), GL_FALSE, GL_FALSE,
                GL_FALSE);
-  glDrawElements(mode, GLsizei(d.count), GL_UNSIGNED_SHORT, nullptr);
+  glDrawElements(mode, GLsizei(d.count), GL_UNSIGNED_SHORT,
+                   reinterpret_cast<const void*>(uintptr_t(index_at_)));
   *stop = 0x111;
   return glGetError() == GL_NO_ERROR;
 }

@@ -83,7 +83,12 @@ uint32_t Cache::bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src) {
   if (texture == 0) {
     bool bad;
     profile::Scope scope(profile::kTexUpload);  // round 111: a miss's decode and upload
-    if (!upload(t, src, &texture, &bad)) return bad ? pica::texunit_reg(n, 4) : 0x111;
+    // Round 118: upload() binds the new texture on the active unit; that is unit n, which gets it
+    // below anyway. On unit 0 it replaced the texture a draw had just bound there for unit 0.
+    glActiveTexture(GL_TEXTURE0 + n);
+    const bool uploaded = upload(t, src, &texture, &bad);
+    glActiveTexture(GL_TEXTURE0);
+    if (!uploaded) return bad ? pica::texunit_reg(n, 4) : 0x111;
     ++decodes_;
     if (n_ == cap_) {
       cap_ = cap_ ? 2 * cap_ : 16;
