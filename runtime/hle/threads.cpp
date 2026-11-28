@@ -174,6 +174,7 @@ void wake_sleepers() {
 // raised (A301). The line before it counts the audio frames raised in the run.
 void end_if_done() {
   if (g_frames_max != 0 && g_frames == g_frames_max) {
+    hid_input_report_unseen();   // an anchor that never came (round 117)
     fprintf(stderr, "dsp: %u audio frames\n", unsigned(g_audio_frames));
     fprintf(stderr, "guest: END after %u frames\n", unsigned(g_frames));
     capture_exit_code(4);

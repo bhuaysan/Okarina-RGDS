@@ -218,6 +218,14 @@ void hid_input_romfs_read_seen(uint64_t offset, uint64_t size) {
     anchor_seen("romfs");
 }
 
+void hid_input_report_unseen() {
+  if (g_anchor_next == g_anchor_count) return;
+  const Anchor& a = g_anchors[g_anchor_next];
+  fprintf(stderr, "guest: input anchor %u %s %s never seen; %u script lines not held\n",
+          unsigned(g_anchor_next + 1), a.kind == AnchorKind::open ? "open" : "romfs", a.name,
+          unsigned(g_script_count - g_script_next));
+}
+
 bool hid_input_script_resolve(const char** why) {
   // Without --romfs the game cannot read the RomFS (OpenFileDirectly stops), so such an anchor
   // can never be seen: nothing to look up. tests/run.sh runs every docs/input script that way.
@@ -247,10 +255,14 @@ bool hid_input_script_set(const char* path, const char** why) {
   close(fd);
   if (size >= kScriptMax) return false;
   // At most one line per line break, and one after the last.
-  size_t lines = 1;
-  for (size_t i = 0; i < size; ++i) lines += text[i] == '\n';
+  // One Anchor (288 bytes) per "@" line, not per line (review 201, non-blocker 8).
+  size_t lines = 1, anchors = 0;
+  for (size_t i = 0; i < size; ++i) {
+    lines += text[i] == '\n';
+    anchors += text[i] == '@' && (i == 0 || text[i - 1] == '\n');
+  }
   g_script = static_cast<ScriptLine*>(malloc(lines * sizeof(ScriptLine)));
-  g_anchors = static_cast<Anchor*>(malloc(lines * sizeof(Anchor)));
+  g_anchors = static_cast<Anchor*>(malloc((anchors + 1) * sizeof(Anchor)));
   if (g_script == nullptr || g_anchors == nullptr) return false;
   // Lines end with '\n'; empty lines and lines that start with '#' are skipped. Up to the first
   // anchor a line's frame is absolute ("<frame>"), after one it counts from it ("+<frames>").
