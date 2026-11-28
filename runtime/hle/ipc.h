@@ -86,6 +86,9 @@ bool hid_input_script_resolve(const char** why);
 // game read `size` bytes of the RomFS level-3 image at `offset` (FSFile Read).
 void hid_input_open_seen(const char* name);
 void hid_input_romfs_read_seen(uint64_t offset, uint64_t size);
+// At the end of a --frames run: names the anchor of the script that was never seen, and how many
+// of its lines were never held (nothing when every anchor was seen); ipc_hid.cpp.
+void hid_input_report_unseen();
 // The data of the RomFS file `path` ("/dir/name") in the level-3 image of --romfs: its offset
 // there and its size, from the image's own directory and file tables (docs/reference/RomFS -
 // 3dbrew.html, "Level 3 Format"). False, with *why the reason, if there is no --romfs, no such

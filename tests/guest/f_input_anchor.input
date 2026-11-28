@@ -7,3 +7,6 @@
 @ romfs /dir/three.bin
 +1 X
 +3 none
+@ romfs /one.bin
++2 B
++4 none
