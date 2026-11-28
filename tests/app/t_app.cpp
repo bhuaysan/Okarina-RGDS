@@ -38,6 +38,9 @@
 //   no-surfaceless  without EGL_KHR_surfaceless_context the run ends at its start, by name
 //   stop-in-startup stop() during the run's start (its depth check): no guest is started
 //                 (review 197 N8), the run ends by name, nothing is left
+// Measuring (round 111):
+//   timer-fails   --ei profile 1 where the timer query's begin fails (the RG DS since round 107):
+//                 the timer is turned off by name and every frame replays, END ok
 // Every case: no EGL misuse (tests/app/fake.h, egl_misuse).
 #include <errno.h>
 #include <stdio.h>
@@ -84,6 +87,7 @@ struct Args {
   const char* fault = "";
   int quiet = 5000;
   int depthcheck = 0;
+  int warmup = 0, measure = 0, profile = 0;  // round 111
 };
 
 JNIEnv g_env;
@@ -93,8 +97,8 @@ jlong g_run = 0;  // the run start() made last
 jlong start(const Args& a) {
   g_run = Java_dev_oot3dnative_app_Main_start(
       &g_env, nullptr, reinterpret_cast<jobject>(&g_surface[0]),
-      reinterpret_cast<jobject>(&g_surface[1]), 2, 0, js(g_files), js(g_libs), a.frames, 1, 0, 0,
-      100, a.depthcheck, 0, a.audio, 8, js(a.image), js(""), js("save"), js(""), js(a.fault),
+      reinterpret_cast<jobject>(&g_surface[1]), 2, 0, js(g_files), js(g_libs), a.frames, 1, a.warmup, a.measure,
+      100, a.depthcheck, a.profile, a.audio, 8, js(a.image), js(""), js("save"), js(""), js(a.fault),
       a.quiet);
   return g_run;
 }
@@ -388,6 +392,22 @@ int main(int argc, char** argv) {
               strstr(end, "ended: the activity ended") != nullptr,
           "the run did not end by name");
     check_released("after stop()");
+  } else if (strcmp(g_case, "timer-fails") == 0) {
+    fake::timer(2);
+    Args a;
+    a.frames = 40;
+    a.profile = 1;
+    a.measure = 30;  // a window from the first frame shown; the 40 frames end the run before it
+    start(a);
+    const char* end = fake::log_wait("END ", 5000);
+    check(end != nullptr && strncmp(end, "END ok: frames read 40, published 40,", 37) == 0,
+          "the run did not end ok with 40 frames read");
+    check(fake::log_lines("GPU timer: TIME_ELAPSED queries per replayed frame") == 1,
+          "the timer was not usable at the start");
+    check(fake::log_lines("GPU timer: the begin of a TIME_ELAPSED query failed (GL error 0x502)") ==
+              1,
+          "the refused begin was not named once");
+    check(fake::frames_replayed() == 40, "not 40 frames replayed");
   } else if (strcmp(g_case, "no-surfaceless") == 0) {
     fake::no_surfaceless(true);
     start(Args());

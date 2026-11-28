@@ -5,6 +5,7 @@
 // <GLES3/gl32.h>, D13); EGL's are tests/app/fake/EGL/egl.h.
 #include <EGL/egl.h>
 #include <GLES3/gl32.h>
+#include <string.h>
 #include <time.h>
 #include <android/native_window_jni.h>
 
@@ -39,6 +40,10 @@ std::atomic<bool> g_no_surfaceless{false};
 std::atomic<int> g_depth_check_ms{0};
 std::atomic<int> g_windows{0}, g_surfaces{0}, g_contexts{0}, g_sessions{0}, g_frames{0};
 std::atomic<bool> g_session_fails{false};
+// Round 111: GL's error flag (one context), GL_EXT_disjoint_timer_query's mode (fake::timer) and
+// how long each eglSwapBuffers takes (fake::swap_ms).
+std::atomic<GLenum> g_error{GL_NO_ERROR};
+std::atomic<int> g_timer{0}, g_swap_ms{0}, g_swaps{0};
 int g_display, g_config, g_context;
 }  // namespace
 
@@ -52,6 +57,9 @@ void session_fails(bool fails) { g_session_fails.store(fails); }
 int egl_misuse() { return g_misuse.load(); }
 void no_surfaceless(bool none) { g_no_surfaceless.store(none); }
 void depth_check_ms(int ms) { g_depth_check_ms.store(ms); }
+void timer(int mode) { g_timer.store(mode); }
+void swap_ms(int ms) { g_swap_ms.store(ms); }
+int swaps() { return g_swaps.load(); }
 }  // namespace fake
 
 // --- the native window ----------------------------------------------------------------------
@@ -119,6 +127,11 @@ EGLBoolean eglQuerySurface(EGLDisplay, EGLSurface, EGLint attribute, EGLint* val
 }
 EGLBoolean eglSwapInterval(EGLDisplay, EGLint) { return EGL_TRUE; }
 EGLBoolean eglSwapBuffers(EGLDisplay, EGLSurface s) {
+  ++g_swaps;
+  if (const int ms = g_swap_ms.load(); ms > 0) {  // round 111: a swap that waits (a refresh)
+    struct timespec t = {ms / 1000, long(ms % 1000) * 1000000L};
+    nanosleep(&t, nullptr);
+  }
   std::lock_guard<std::mutex> l(g_egl_mu);
   if (g_live_surfaces.count(s) == 0 || s != t_current) {
     ++g_misuse;
@@ -126,7 +139,30 @@ EGLBoolean eglSwapBuffers(EGLDisplay, EGLSurface s) {
   }
   return EGL_TRUE;
 }
-__eglMustCastToProperFunctionPointerType eglGetProcAddress(const char*) { return nullptr; }
+// Round 111: GL_EXT_disjoint_timer_query's entry points, with fake::timer(1) or (2): the queries
+// give no results (never available); with (2) the begin sets GL_INVALID_OPERATION, as the RG DS's
+// Mali does on a context current on no surface.
+namespace {
+void GL_APIENTRY fake_gen_queries(GLsizei n, GLuint* ids) {
+  for (GLsizei i = 0; i < n; ++i) ids[i] = GLuint(100 + i);
+}
+void GL_APIENTRY fake_begin_query(GLenum, GLuint) {
+  if (g_timer.load() == 2) g_error.store(GL_INVALID_OPERATION);
+}
+void GL_APIENTRY fake_end_query(GLenum) {}
+void GL_APIENTRY fake_query_uiv(GLuint, GLenum, GLuint* v) { *v = 0; }
+void GL_APIENTRY fake_query_u64v(GLuint, GLenum, uint64_t* v) { *v = 0; }
+}  // namespace
+__eglMustCastToProperFunctionPointerType eglGetProcAddress(const char* name) {
+  using F = __eglMustCastToProperFunctionPointerType;
+  if (g_timer.load() == 0) return nullptr;
+  if (strcmp(name, "glGenQueriesEXT") == 0) return reinterpret_cast<F>(fake_gen_queries);
+  if (strcmp(name, "glBeginQueryEXT") == 0) return reinterpret_cast<F>(fake_begin_query);
+  if (strcmp(name, "glEndQueryEXT") == 0) return reinterpret_cast<F>(fake_end_query);
+  if (strcmp(name, "glGetQueryObjectuivEXT") == 0) return reinterpret_cast<F>(fake_query_uiv);
+  if (strcmp(name, "glGetQueryObjectui64vEXT") == 0) return reinterpret_cast<F>(fake_query_u64v);
+  return nullptr;
+}
 EGLBoolean eglDestroySurface(EGLDisplay, EGLSurface s) {
   if (s == EGL_NO_SURFACE) return EGL_TRUE;
   std::lock_guard<std::mutex> l(g_egl_mu);
@@ -146,7 +182,9 @@ void GL_APIENTRY glShaderSource(GLuint, GLsizei, const GLchar* const*, const GLi
 void GL_APIENTRY glCompileShader(GLuint) {}
 void GL_APIENTRY glGetShaderiv(GLuint, GLenum, GLint* params) { *params = GL_TRUE; }
 void GL_APIENTRY glDeleteShader(GLuint) {}
-const GLubyte* GL_APIENTRY glGetString(GLenum) {
+const GLubyte* GL_APIENTRY glGetString(GLenum name) {
+  if (name == GL_EXTENSIONS && g_timer.load() != 0)
+    return reinterpret_cast<const GLubyte*>("fake GL_EXT_disjoint_timer_query");
   return reinterpret_cast<const GLubyte*>("fake");
 }
 void GL_APIENTRY glBindFramebuffer(GLenum, GLuint) {}
@@ -164,7 +202,7 @@ GLint GL_APIENTRY glGetUniformLocation(GLuint, const GLchar*) { return 0; }
 void GL_APIENTRY glBindVertexArray(GLuint) {}
 void GL_APIENTRY glDrawArrays(GLenum, GLint, GLsizei) {}
 void GL_APIENTRY glFinish(void) {}
-GLenum GL_APIENTRY glGetError(void) { return GL_NO_ERROR; }
+GLenum GL_APIENTRY glGetError(void) { return g_error.exchange(GL_NO_ERROR); }
 void GL_APIENTRY glGetIntegerv(GLenum, GLint* data) { *data = 0; }
 GLuint GL_APIENTRY glCreateProgram(void) { return 2; }
 void GL_APIENTRY glAttachShader(GLuint, GLuint) {}
@@ -181,10 +219,11 @@ Session* session_open() {
   ++g_sessions;
   return new Session;
 }
+// As the replay does after its GL work (round 111): an error left in GL's flag fails the frame.
 int session_frame(Session* s, const uint8_t*, uint32_t, uint32_t, const Shot*) {
   ++s->frames;
   ++g_frames;
-  return 0;
+  return glGetError() == GL_NO_ERROR ? 0 : 2;
 }
 const char* session_line(const Session*) { return "pica: fake session"; }
 uint32_t session_screen_texture(Session*, int screen, uint32_t* rows) {
@@ -216,7 +255,9 @@ bool Targets::depth_check(uint32_t, uint32_t, uint32_t) {
 namespace profile {
 bool on = false, finish = false;
 uint64_t ns[kStages];
+uint64_t count[kStages];
 void reset() {
   for (uint64_t& v : ns) v = 0;
+  for (uint64_t& v : count) v = 0;
 }
 }  // namespace profile

@@ -25,14 +25,18 @@ enum Stage : int {
   kDepthPass,     // the depth/stencil pack pass and its glReadPixels
   kDetileDepth,   // linear to tiled, depth and stencil
   kTransfer,      // DisplayTransfer
+  kShader,        // round 111: a vertex or fragment shader not in its cache: translated,
+                  // compiled and linked (the cache's misses only)
+  kTexUpload,     // round 111: a texture not in its cache: decoded and uploaded
   kStages
 };
 
 extern bool on;      // accumulate (default false)
 extern bool finish;  // glFinish in gpu_wait() (default false)
 extern uint64_t ns[kStages];
+extern uint64_t count[kStages];  // round 111: how often each stage was entered (a Scope's start)
 uint64_t now_ns();
-// Clears every stage's sum.
+// Clears every stage's sum and count.
 void reset();
 // With `finish`: glFinish(), its time in kGpuWait.
 void gpu_wait();

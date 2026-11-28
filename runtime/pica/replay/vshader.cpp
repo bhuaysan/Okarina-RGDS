@@ -5,6 +5,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "profile.h"
+
 namespace vshader {
 
 Cache::~Cache() {
@@ -31,6 +33,8 @@ uint32_t Cache::get(const pica::Gpu& gpu, const pica::VshConfig& v, uint32_t* sh
     *inputs = entries_[i].inputs;
     return pica::kNumRegs;
   }
+  // Round 111: a miss's translation, compile and link count as the shader stage (profile.h).
+  profile::Scope build(profile::kShader);
   char* source;
   const uint32_t stop = pica::vsh_glsl(gpu, v, &source, inputs);
   if (stop != pica::kNumRegs) return stop;
