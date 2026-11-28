@@ -46,10 +46,34 @@
 //   present-cap   replays of 10 ms behind a guest that publishes at once (the queue never empties
 //                 until the end): every 4th frame is still shown, and the last
 //   present-all   the same guest one frame every 150 ms (the app ahead): every frame is shown
+// The skip rules (round 115, --ei skip; app.cpp skip_present):
+//   skip-rules    each rule's answer for the backlog, the frames unshown in a row and the time
+//                 since the last present, case by case
+//   present-backlog  rule 1, replays of 10 ms behind a guest that publishes at once: frames go
+//                 unshown, but the last two frames (one newer frame or none) are both shown
+//   present-cap1  rule 2, the same: never two frames in a row unshown, and one often
+//   present-refresh  rule 3, replays of 20 ms (longer than a refresh) behind the same guest:
+//                 every frame is shown, though a newer one is always ready
+//   present-refresh-short  rule 3, replays of 2 ms: frames within a refresh of the last present
+//                 go unshown, at most 3 in a row
+//   present-changed  rule 4, the guest one frame every 150 ms (the app ahead), the screens
+//                 changing on every second frame: exactly the frames that change them are shown,
+//                 the END line counts the others as unchanged and none as behind a newer one
+//   present-changed-behind  rule 4, replays of 10 ms behind a guest that publishes at once, every
+//                 frame changing the screens: as rule 1 (frames unshown, at most 3 in a row, the
+//                 last two shown), none counted unchanged
+//   measure-pictures  --ei profile 1, a 2 s window, the guest one frame every 150 ms (every frame
+//                 shown), the screens changing on every second: the MEASURE pictures line counts
+//                 the intervals between new pictures only, about half the presents, all of 4+
+//                 refreshes (300 ms)
+//   skip-low, skip-high  --ei skip -1 and 5: refused by name at the start, no guest, nothing left
+//   pause-changed  rule 4 and "pause", only the first frame changing the screens: the first frame
+//                 after the resume is shown all the same (new surfaces), and no other
 //   timer-fails   --ei profile 1 where the timer query's begin fails (the RG DS since round 107):
 //                 the timer is turned off by name and every frame replays, END ok
 // Every case: no EGL misuse (tests/app/fake.h, egl_misuse).
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -67,8 +91,10 @@ extern "C" jlong Java_dev_oot3dnative_app_Main_start(
     JNIEnv* env, jclass, jobject top, jobject bottom, jint top_display, jint bottom_display,
     jstring files, jstring libs, jint frames, jint interval, jint warmup_s, jint measure_s,
     jint wait_ms, jint depthcheck, jint profile, jint audio, jint audio_hw, jstring image,
-    jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms);
+    jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms, jint skip);
 extern "C" void Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass, jlong);
+bool skip_present(int rule, uint32_t newer, uint32_t in_row, uint64_t since_ns,
+                  bool changed);  // app.cpp
 extern "C" jboolean Java_dev_oot3dnative_app_Main_running(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_oot3dnative_app_Main_pause(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_oot3dnative_app_Main_resume(JNIEnv*, jclass, jlong, jobject, jobject);
@@ -95,6 +121,7 @@ struct Args {
   int quiet = 5000;
   int depthcheck = 0;
   int warmup = 0, measure = 0, profile = 0;  // round 111
+  int skip = 0;                              // round 115
 };
 
 JNIEnv g_env;
@@ -106,7 +133,7 @@ jlong start(const Args& a) {
       &g_env, nullptr, reinterpret_cast<jobject>(&g_surface[0]),
       reinterpret_cast<jobject>(&g_surface[1]), 2, 0, js(g_files), js(g_libs), a.frames, 1, a.warmup, a.measure,
       100, a.depthcheck, a.profile, a.audio, 8, js(a.image), js(""), js("save"), js(""), js(a.fault),
-      a.quiet);
+      a.quiet, a.skip);
   return g_run;
 }
 
@@ -238,8 +265,10 @@ int main(int argc, char** argv) {
     check(s < 2.0, "stop() took 2 s or more");
     check(reaped(guest_pid(0)), "the guest was not reaped");
     check_released("after stop()");
-  } else if (strcmp(g_case, "pause") == 0) {
+  } else if (strcmp(g_case, "pause") == 0 || strcmp(g_case, "pause-changed") == 0) {
+    const bool changed_rule = strcmp(g_case, "pause-changed") == 0;
     Args a;
+    if (changed_rule) a.skip = 4, fake::screen_change_every(1000);
     a.image = "slow";
     a.frames = 20;
     a.quiet = 400;
@@ -268,6 +297,8 @@ int main(int argc, char** argv) {
           "the run did not end ok with 20 frames read after the pause");
     check(end != nullptr && strstr(end, "paused 1 times for ") != nullptr,
           "the END line does not give the pause");
+    if (changed_rule)  // the first frame, and the first after the resume on the new surfaces
+      check(fake::swaps() == 4, "not exactly the first frame and the first after the resume shown");
     check(fake::log_lines("FAIL") == 0, "a FAIL line");
     check(reaped(guest_pid(0)), "the guest was not reaped");
     stop();
@@ -428,6 +459,116 @@ int main(int argc, char** argv) {
     } else {
       check(skipped == 0, "a frame was not shown though the app was ahead");
     }
+  } else if (strcmp(g_case, "skip-rules") == 0) {
+    struct C { int rule; uint32_t newer, in_row; uint64_t since_ns; bool skip; bool changed = true; };
+    const uint64_t kNone = UINT64_MAX, kShort = 16000000, kLong = 16700000;  // a refresh: 16.67 ms
+    const C cases[] = {
+        // 0 newest: any newer frame, at most 3 in a row
+        {0, 0, 0, kShort, false}, {0, 1, 0, kLong, true}, {0, 3, 2, kNone, true},
+        {0, 1, 3, kShort, false}, {0, 2, 3, kShort, false},
+        // 1 backlog: two or more newer frames, at most 3 in a row
+        {1, 0, 0, kShort, false}, {1, 1, 0, kShort, false}, {1, 2, 0, kLong, true},
+        {1, 3, 2, kShort, true}, {1, 2, 3, kShort, false},
+        // 2 cap1: any newer frame, never two in a row
+        {2, 0, 0, kShort, false}, {2, 1, 0, kLong, true}, {2, 3, 0, kNone, true},
+        {2, 1, 1, kShort, false}, {2, 3, 2, kShort, false},
+        // 3 refresh: any newer frame within a refresh of the last present, at most 3 in a row
+        {3, 0, 0, kShort, false}, {3, 1, 0, kShort, true}, {3, 3, 2, 0, true},
+        {3, 1, 0, kLong, false}, {3, 3, 0, kNone, false}, {3, 1, 3, kShort, false},
+        // rules 0-3 do not look at whether the screens changed
+        {0, 0, 0, kShort, false, false}, {1, 1, 0, kShort, false, false},
+        {2, 0, 0, kNone, false, false}, {3, 1, 0, kLong, false, false},
+        // 4 changed: an unchanged frame never shown; a changed one as rule 1
+        {4, 0, 0, kNone, true, false}, {4, 0, 3, kShort, true, false}, {4, 1, 0, kLong, true, false},
+        {4, 0, 0, kShort, false}, {4, 1, 0, kShort, false}, {4, 2, 0, kLong, true},
+        {4, 3, 2, kShort, true}, {4, 2, 3, kShort, false},
+    };
+    int n = 0;
+    for (const C& c : cases) {
+      ++n;
+      if (skip_present(c.rule, c.newer, c.in_row, c.since_ns, c.changed) == c.skip) continue;
+      char what[160];
+      snprintf(what, sizeof what, "rule %d, %u newer, %u in a row, %llu ns since, %s: %s", c.rule,
+               c.newer, c.in_row, (unsigned long long)c.since_ns,
+               c.changed ? "changed" : "unchanged", c.skip ? "shown" : "skipped");
+      check(false, what);
+    }
+    printf("skip-rules: %d cases\n", n);
+  } else if (strcmp(g_case, "present-backlog") == 0 || strcmp(g_case, "present-cap1") == 0 ||
+             strcmp(g_case, "present-refresh") == 0 || strcmp(g_case, "present-refresh-short") == 0) {
+    const bool refresh = strcmp(g_case, "present-refresh") == 0;
+    const bool short_replays = strcmp(g_case, "present-refresh-short") == 0;
+    fake::frame_ms(refresh ? 20 : short_replays ? 2 : 10);
+    Args a;
+    a.frames = 60;
+    a.skip = strcmp(g_case, "present-backlog") == 0 ? 1 : refresh || short_replays ? 3 : 2;
+    start(a);
+    const char* end = fake::log_wait("END ", 20000);
+    check(end != nullptr && strncmp(end, "END ok: frames read 60, published 60,", 37) == 0,
+          "the run did not end ok with every frame read");
+    char rule[64];
+    snprintf(rule, sizeof rule, "present: skip rule %d", a.skip);
+    check(fake::log_lines(rule) == 1, "the run does not name its skip rule");
+    check(fake::frames_replayed() == 60, "not every frame replayed");
+    check(fake::frames_at_last_swap() == 60, "the last frame was not the one shown last");
+    const int shown = fake::swaps() / 2, skipped = 60 - shown;
+    printf("%s: 60 frames, %d swaps, at most %d frames per present\n", g_case, fake::swaps(),
+           fake::most_frames_per_present());
+    char line[200];
+    snprintf(line, sizeof line, "not shown, a newer frame ready: %d;", skipped);
+    check(end != nullptr && strstr(end, line) != nullptr,
+          "the END line's count of frames not shown is not frames - presents");
+    if (a.skip == 1) {
+      check(skipped > 0, "no frame went unshown behind a full queue");
+      check(fake::most_frames_per_present() <= 4, "more than 3 frames in a row went unshown");
+      check(fake::frame_shown(59), "frame 59 (one newer frame published) was not shown");
+    } else if (a.skip == 2) {
+      check(fake::most_frames_per_present() == 2,
+            "not at most one frame in a row unshown, or never one");
+      check(skipped >= 20, "fewer than a third of the frames unshown behind a full queue");
+    } else if (refresh) {
+      check(skipped == 0, "a frame was not shown though a refresh had passed since the last");
+    } else {
+      check(skipped > 0, "no frame went unshown within a refresh of the last present");
+      check(fake::most_frames_per_present() <= 4, "more than 3 frames in a row went unshown");
+    }
+  } else if (strcmp(g_case, "present-changed") == 0 ||
+             strcmp(g_case, "present-changed-behind") == 0) {
+    const bool behind = strcmp(g_case, "present-changed-behind") == 0;
+    if (behind) fake::frame_ms(10);
+    else fake::screen_change_every(2);
+    Args a;
+    a.frames = behind ? 60 : 12;
+    a.image = behind ? "frames" : "slow";
+    a.skip = 4;
+    start(a);
+    const char* end = fake::log_wait("END ", 20000);
+    char want[64];
+    snprintf(want, sizeof want, "END ok: frames read %d, published %d,", a.frames, a.frames);
+    check(end != nullptr && strncmp(end, want, strlen(want)) == 0,
+          "the run did not end ok with every frame read");
+    check(fake::log_lines("present: skip rule 4 (changed)") == 1, "the run does not name rule 4");
+    check(fake::frames_replayed() == a.frames, "not every frame replayed");
+    const int shown = fake::swaps() / 2;
+    printf("%s: %d frames, %d swaps, at most %d frames per present\n", g_case, a.frames,
+           fake::swaps(), fake::most_frames_per_present());
+    char line[200];
+    if (behind) {
+      snprintf(line, sizeof line, "not shown, a newer frame ready: %d; not shown, unchanged: 0;",
+               a.frames - shown);
+      check(end != nullptr && strstr(end, line) != nullptr,
+            "the END line does not count every frame not shown as behind a newer one");
+      check(shown < a.frames, "no frame went unshown behind a full queue");
+      check(fake::most_frames_per_present() <= 4, "more than 3 frames in a row went unshown");
+      check(fake::frame_shown(59) && fake::frame_shown(60), "frame 59 or 60 was not shown");
+    } else {
+      check(end != nullptr &&
+                strstr(end, "not shown, a newer frame ready: 0; not shown, unchanged: 6;") != nullptr,
+            "the END line does not count 6 unchanged frames and none behind a newer one");
+      bool exact = shown == 6;
+      for (int f = 1; f <= 12; ++f) exact = exact && fake::frame_shown(f) == (f % 2 == 1);
+      check(exact, "not exactly the frames that changed the screens were shown");
+    }
   } else if (strcmp(g_case, "timer-fails") == 0) {
     fake::timer(2);
     Args a;
@@ -444,6 +585,44 @@ int main(int argc, char** argv) {
               1,
           "the refused begin was not named once");
     check(fake::frames_replayed() == 40, "not 40 frames replayed");
+  } else if (strcmp(g_case, "measure-pictures") == 0) {
+    fake::screen_change_every(2);
+    Args a;
+    a.image = "slow";
+    a.frames = 24;
+    a.profile = 1;
+    a.measure = 2;
+    start(a);
+    const char* end = fake::log_wait("END ", 20000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    const char* m = fake::log_wait("MEASURE interval 1: ", 0);
+    const char* q = fake::log_wait("MEASURE pictures: ", 0);
+    unsigned presents = 0, total = 0, b[5] = {};
+    check(m != nullptr && sscanf(m, "MEASURE interval 1: %u frames", &presents) == 1,
+          "no MEASURE interval line");
+    check(q != nullptr && sscanf(q, "MEASURE pictures: %u intervals between presents of a new "
+                                    "picture; in refreshes: 1: %u, 2: %u, 3: %u, 4+: %u",
+                                 &total, &b[1], &b[2], &b[3], &b[4]) == 5,
+          "no MEASURE pictures line");
+    printf("%s: %u intervals between presents, %u between new pictures\n", g_case, presents, total);
+    check(presents >= 8, "fewer than 8 intervals in the window");
+    check(total + 2 >= presents / 2 && total <= presents / 2 + 1,
+          "the new pictures' intervals are not about half the presents' intervals");
+    check(b[4] == total && total == b[1] + b[2] + b[3] + b[4],
+          "not every interval between new pictures in 4+ refreshes");
+  } else if (strcmp(g_case, "skip-low") == 0 || strcmp(g_case, "skip-high") == 0) {
+    Args a;
+    a.skip = strcmp(g_case, "skip-low") == 0 ? -1 : 5;  // one below and one above rules 0-4
+    start(a);
+    char want[64];
+    snprintf(want, sizeof want, "FAIL skip %d: the rules are 0-4", a.skip);
+    check(fake::log_wait(want, 5000) != nullptr, "no line refuses the skip extra by name");
+    check(fake::log_wait("END FAIL: start-up: the skip extra is out of range", 5000) != nullptr,
+          "the run did not end at its start");
+    check(fake::log_lines("present: skip rule") == 0, "a rule was named for a refused value");
+    check(fake::log_lines("guest started:") == 0, "a guest was started");
+    stop();
+    check_released("after stop()");
   } else if (strcmp(g_case, "no-surfaceless") == 0) {
     fake::no_surfaceless(true);
     start(Args());

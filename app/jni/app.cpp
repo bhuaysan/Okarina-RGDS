@@ -45,6 +45,7 @@
 #include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -75,6 +76,7 @@ struct Options {
   int frames, interval, warmup_s, measure_s, wait_ms, depthcheck, profile;
   int audio, audio_hw;  // round 104: 1 plays the audio ring; its high-water mark in frames
   int quiet_ms;  // round 105: a guest that publishes no frame for this long is ended (0: never)
+  int skip;      // round 115: which replayed frames go unshown (SkipRule, --ei skip)
   int display[2];  // the Android display id each screen is on (top, bottom), for the log
   char image[256], romfs[256], save[256];  // names in `files` (Main.java); image "" = synthetic
   char input[256];  // round 094: the guest's --input-script, a name in `files`; "" = none
@@ -380,6 +382,18 @@ struct Causes {
   uint64_t intervals = 0, slow = 0, two = 0, more = 0;
   uint64_t all_ns[kN] = {}, slow_ns[kN] = {}, by_count[kN] = {}, by_ns[kN] = {};
   uint64_t builds = 0, uploads = 0, slow_builds = 0, slow_uploads = 0;
+  // Round 115: the intervals between presents of a new picture (a frame whose screens changed
+  // since the last present, session_screen_changes()), in refreshes rounded (1, 2, 3, 4 or more):
+  // what the motion looks like, where the intervals above count every present, also those that
+  // show the same picture again.
+  uint64_t last_new = 0, pictures[5] = {};
+  void picture(uint64_t t) {
+    if (last_new != 0) {
+      const uint64_t r = (t - last_new + kRefreshNs / 2) / kRefreshNs;
+      ++pictures[r < 1 ? 1 : r > 4 ? 4 : r];
+    }
+    last_new = t;
+  }
   void take() {
     memcpy(snap, profile::ns, sizeof snap);
     memcpy(snap_count, profile::count, sizeof snap_count);
@@ -478,10 +492,68 @@ struct Run {
   // Round 111: frames replayed and not shown because a newer one was ready, and how many in a row
   // up to now.
   uint32_t skipped = 0, skipped_in_row = 0;
+  uint64_t last_present_ns = 0;  // round 115: when the last present's swaps ended; 0 before it
+  // Round 115, rule 4: frames not shown because their screens were those already shown; the
+  // replay's count of screen changes at the last present (session_screen_changes()), and whether
+  // the next frame must be shown whatever it holds (none shown yet, or the app is back from a
+  // pause with new surfaces).
+  uint32_t unchanged = 0, changes_shown = 0;
+  bool must_show = true;
 };
 
 // Round 111: frames in a row not shown at most (play(): the newest ready frame is shown).
 constexpr uint32_t kMaxSkipped = 3;
+
+// Round 115 (ROADMAP item 87, D24, D25; docs/reviews/202): when a frame just replayed is not
+// presented (--ei skip). Every rule leaves a frame unshown only while a newer one is published,
+// so the last frame of a stretch the app keeps up with is shown. Round 111's rule (0) skipped
+// whenever a newer frame was ready, 38 % of the title's frames on the RG DS where its costs
+// needed about 20 %, and gave the picture uneven steps of 2, 3 and 4 refreshes (review 200). The
+// other rules are less eager, each measured on the RG DS (docs/perf.md, round 115):
+//   0 newest   a newer frame is published; at most kMaxSkipped in a row (round 111)
+//   1 backlog  two or more newer frames are published; at most kMaxSkipped in a row
+//   2 cap1     a newer frame is published and the frame before was shown: at most 1 in a row
+//   3 refresh  a newer frame is published and less than one refresh (60 Hz) has passed since the
+//              last present ended; at most kMaxSkipped in a row
+//   4 changed  the frame's screens are the ones the last present showed (no DisplayTransfer or
+//              write into a screen since, replay.h session_screen_changes()): it is not shown,
+//              whatever is published, since a present would show the same picture again; a frame
+//              with a new picture is skipped as by rule 1. On the title the game sends a new
+//              picture every second frame (ledger A359), so the other rules spend a present (two
+//              swaps, about as much as a replay, review 200) on every unchanged frame and then
+//              skip frames at random, which shows a new picture a frame late or not at all.
+// Rules 0-3 leave a frame unshown only while a newer one is published, so the last frame of a
+// stretch the app keeps up with is shown; rule 4 leaves out an unchanged last frame, whose
+// picture is on the screens already.
+enum SkipRule : int {
+  kSkipNewest = 0,
+  kSkipBacklog = 1,
+  kSkipCap1 = 2,
+  kSkipRefresh = 3,
+  kSkipChanged = 4
+};
+constexpr int kSkipRules = 5;
+const char* const kSkipName[kSkipRules] = {"newest", "backlog", "cap1", "refresh", "changed"};
+constexpr uint64_t kRefreshNs = 16666667;  // the RG DS's displays: 60 Hz (docs/device-rgds.md)
+
+}  // namespace
+
+// Whether the frame just replayed goes unshown: `newer` frames after it are published,
+// `in_row` frames before it in a row went unshown (rule 4: of those with a new picture), the last
+// present ended `since_ns` ago (UINT64_MAX before the first), `changed`: its screens are not the
+// ones the last present showed (rule 4 only). Outside the anonymous namespace so that
+// tests/app/t_app.cpp checks every rule case by case (skip-rules).
+bool skip_present(int rule, uint32_t newer, uint32_t in_row, uint64_t since_ns, bool changed) {
+  switch (rule) {
+    case kSkipChanged: return !changed || (newer >= 2 && in_row < kMaxSkipped);
+    case kSkipBacklog: return newer >= 2 && in_row < kMaxSkipped;
+    case kSkipCap1: return newer >= 1 && in_row < 1;
+    case kSkipRefresh: return newer >= 1 && in_row < kMaxSkipped && since_ns < kRefreshNs;
+    default: return newer >= 1 && in_row < kMaxSkipped;
+  }
+}
+
+namespace {
 
 void end(Run& r, const char* why) {
   r.ok = false;
@@ -537,6 +609,10 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
         boundary::kAudioRingFrames);
     return end(r, "start-up: the audiohw extra is out of range");
   }
+  if (g_opt.skip < 0 || g_opt.skip >= kSkipRules) {
+    LOG("FAIL skip %d: the rules are 0-%d", g_opt.skip, kSkipRules - 1);
+    return end(r, "start-up: the skip extra is out of range");
+  }
   // Round 104: the stream first, so that the boundary says the app reads the ring only when a
   // stream exists to read it (audio_consumer; without it the guest neither writes nor waits).
   r.sink = g_opt.audio != 0 && audio::open();
@@ -554,6 +630,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     sound = false;
   }
   LOG("audio %s, high-water %d frames", sound ? "on" : "off", g_opt.audio_hw);
+  LOG("present: skip rule %d (%s)", g_opt.skip, kSkipName[g_opt.skip]);
   input_attach(m.control);  // round 082: the UI thread's input goes into the block from now on
   Session*& session = r.session;
   if (strcmp(g_opt.fault, "session") == 0) LOG("FAULT session: session_open() is not called");
@@ -643,7 +720,8 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     // Round 107: paused (the app has left the screen) the thread waits here; review 197 N6: the
     // quiet time is CLOCK_MONOTONIC, which also runs while the app is paused or frozen, so a wait
     // for a frame that began before the pause starts again after it.
-    if (park(r, sound, c)) waiting_since = 0;
+    // Rule 4: back from a pause the surfaces are new, so the next frame is shown whatever it holds.
+    if (park(r, sound, c)) waiting_since = 0, r.must_show = true;
     if (g_quit) break;
     if (sound && now_ns() >= audio_next) {
       const audio::Counts a = audio::counts();
@@ -730,11 +808,18 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     // display) costs about as much as a replay, so a frame not shown is about half a frame's work
     // saved. At most kMaxSkipped frames in a row go unshown, so a replay that stays slower than
     // real time still shows every (kMaxSkipped + 1)-th frame instead of freezing the picture.
-    if (boundary::load(c.frame_seq) != k && r.skipped_in_row < kMaxSkipped) {
-      ++r.skipped, ++r.skipped_in_row;
+    // Round 115: which frames is the skip rule's choice (skip_present).
+    const uint64_t since = r.last_present_ns == 0 ? UINT64_MAX : now_ns() - r.last_present_ns;
+    const uint32_t changes = session_screen_changes(session);
+    const bool changed = r.must_show || changes != r.changes_shown;
+    if (skip_present(g_opt.skip, boundary::load(c.frame_seq) - k, r.skipped_in_row, since,
+                     changed)) {
+      if (g_opt.skip == kSkipChanged && !changed) ++r.unchanged;  // its picture is shown already
+      else ++r.skipped, ++r.skipped_in_row;
       continue;
     }
     r.skipped_in_row = 0;
+    r.changes_shown = changes, r.must_show = false;
     uint64_t swap = 0;
     bool shown = true;
     {
@@ -767,6 +852,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       break;
     }
     const uint64_t t = now_ns();
+    r.last_present_ns = t;
     if (first == 0) {
       first = t;
       measure_from = first + uint64_t(g_opt.warmup_s) * 1000000000ull;
@@ -775,7 +861,10 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     }
     if (!stopping && t >= measure_from && ntimes == 0) measured_from_k = k - 1;
     if (!stopping && t >= measure_from && ntimes < max_times) times[ntimes++] = t;
-    if (counted && g_opt.profile != 0) causes.shown(t);
+    if (counted && g_opt.profile != 0) {
+      causes.shown(t);
+      if (changed) causes.picture(t);
+    }
     if (!stopping && g_opt.measure_s > 0 && t >= measure_to) {
       // The measurement: intervals between frames shown, sorted.
       const size_t n = ntimes - 1;
@@ -812,7 +901,14 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
             double(p[profile::kTransfer]) / f, double(app_shown) / f, double(app_present) / f,
             double(app_swap) / f);
       }
-      if (g_opt.profile != 0) causes.log();
+      if (g_opt.profile != 0) {
+        causes.log();
+        const uint64_t* q = causes.pictures;
+        LOG("MEASURE pictures: %llu intervals between presents of a new picture; in refreshes: "
+            "1: %llu, 2: %llu, 3: %llu, 4+: %llu",
+            (unsigned long long)(q[1] + q[2] + q[3] + q[4]), (unsigned long long)q[1],
+            (unsigned long long)q[2], (unsigned long long)q[3], (unsigned long long)q[4]);
+      }
       if (sound && audio_window_from != 0) {
         const audio::Counts a = audio::counts();
         const double s = double(now_ns() - audio_window_from) / 1e9;
@@ -903,7 +999,7 @@ void finish(Run& r) {
       "underruns %u (%llu frames of silence), xruns %d, guest audio timeouts %u dropped %u, "
       "callbacks %u of %d-%d frames, reopened %u; waits for a frame: the first %llu ms, the "
       "longest after it %llu ms; paused %u times for %llu ms (guest timeouts in them: frame queue "
-      "%u, audio %u); not shown, a newer frame ready: %u; ended: %s",
+      "%u, audio %u); not shown, a newer frame ready: %u; not shown, unchanged: %u; ended: %s",
       ok ? "ok" : "FAIL", k, c.frame_seq, c.frame_done, c.guest_timeouts, c.app_timeouts,
       c.run_state, c.exit_code, code, sound ? "on" : "off", a.read, c.audio_written, audio_rate,
       a.underruns, (unsigned long long)a.silent, a.xruns, c.audio_timeouts, c.audio_dropped,
@@ -911,7 +1007,7 @@ void finish(Run& r) {
       (unsigned long long)(r.first_wait_ns / 1000000ull),
       (unsigned long long)(r.longest_wait_ns / 1000000ull), r.pauses,
       (unsigned long long)(r.paused_ns / 1000000ull), r.pause_guest_timeouts,
-      r.pause_audio_timeouts, r.skipped, r.ended[0] ? r.ended : "?");
+      r.pause_audio_timeouts, r.skipped, r.unchanged, r.ended[0] ? r.ended : "?");
 }
 
 void* run(void*) {
@@ -1064,7 +1160,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
     jstring save,
     jstring input,
     jstring fault,
-    jint quiet_ms) {
+    jint quiet_ms, jint skip) {
   if (g_run_id != 0) {
     LOG("start: run %llu is still held by an activity that has not ended: it is ended first",
         (unsigned long long)g_run_id);
@@ -1097,6 +1193,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
   g_opt.profile = profile;
   g_opt.audio = audio, g_opt.audio_hw = audio_hw;
   g_opt.quiet_ms = quiet_ms;
+  g_opt.skip = skip;
   g_opt.display[0] = top_display, g_opt.display[1] = bottom_display;
   g_quit.store(false);
   g_quit_why.store("the activity ended");

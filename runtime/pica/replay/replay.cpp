@@ -91,6 +91,8 @@ struct State {
   // and its address (as the framebuffer info gives it).
   const uint8_t* screen[2] = {nullptr, nullptr};
   uint32_t screen_addr[2] = {0, 0};
+  // Round 115: the events that can change what the screens show (session_screen_changes()).
+  uint32_t screen_changes = 0;
 };
 
 // The screens' framebuffers: rows of 240 RGB8 pixels (the framebuffer info's stride, 0x2D0
@@ -203,6 +205,7 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
       ++s.expect_next;
       *stop = true;
       if (!load_screens(s, r + 8, k)) return false;
+      ++s.screen_changes;  // round 115: a DisplayTransfer's output, now on the screens
       *stop = false;
       return true;
     }
@@ -311,6 +314,10 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
   }
   memcpy(to, r + 16, size);
   s.pipeline->written(physical(addr), size);
+  for (int i = 0; i < 2; ++i)  // round 115: bytes written into a screen's framebuffer
+    if (s.screen[i] != nullptr && addr < s.screen_addr[i] + kRowPixels * 3 * kRows[i] &&
+        s.screen_addr[i] < addr + size)
+      ++s.screen_changes;
   return true;
 }
 
@@ -549,6 +556,8 @@ const uint8_t* session_screen(Session* session, int screen, uint32_t* rows) {
   }
   return s.screen[screen];
 }
+
+uint32_t session_screen_changes(const Session* session) { return session->s.screen_changes; }
 
 bool session_screen_loaded(const Session* session, int screen) {
   return screen >= 0 && screen <= 1 && session->s.screen[screen] != nullptr;

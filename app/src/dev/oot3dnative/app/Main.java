@@ -20,6 +20,10 @@
 //   audiohw  the audio ring's high-water mark in audio frames of 4.9 ms, 1-32 (default 8)
 //   quiet    ms the app waits for the guest's next frame before it ends the run and the guest
 //            (round 105; 0 never; default 5000)
+//   skip     which replayed frames are not presented while a newer one is ready (round 115,
+//            app/jni/app.cpp skip_present): 0 newest (round 111), 1 backlog of 2, 2 at most one
+//            in a row, 3 within a refresh of the last present, 4 only a frame whose screens
+//            changed since the last present (else as 1) (default SKIP)
 // and (am start ... --es <name> <value>; round 079), each a plain file or directory name in the
 // app's private files directory, never a path (AGENTS.md section 6; app/push-game.sh puts the
 // files there):
@@ -71,6 +75,13 @@ public final class Main extends Activity {
     // a quiet guest is still ended by its own limit (quiet), checked once per timeout.
     private static final int WAIT_MS = 1000;
 
+    // Round 115: the skip rule by default (the "skip" extra; app/jni/app.cpp skip_present): 4,
+    // only a frame whose screens changed is presented. Measured on the RG DS title
+    // (docs/reviews/202): it keeps the sound in real time (204.43 audio frames/s, 0.06 %
+    // silence) and shows 89 % of the new pictures exactly two refreshes after the one before,
+    // against 83 % (rule 1) and 67 % (rule 0, round 111's).
+    private static final int SKIP = 4;
+
     static {
         System.loadLibrary("oot3d");
     }
@@ -82,7 +93,7 @@ public final class Main extends Activity {
                                      int frames, int interval, int warmup, int measure, int wait,
                                      int depthcheck, int profile, int audio, int audioHw,
                                      String image, String romfs, String save, String input,
-                                     String fault, int quiet);
+                                     String fault, int quiet, int skip);
     // Round 105: whether the run is still going on; and the activity's end, which ends a run
     // that still goes on and releases what the run left (app/jni/app.cpp). Round 107: pause()
     // when the activity leaves the screen (it returns once the render thread no longer touches
@@ -174,7 +185,7 @@ public final class Main extends Activity {
               i.getIntExtra("audio", 1), i.getIntExtra("audiohw", 8),
               text(i, "image", ""),
               text(i, "romfs", ""), text(i, "save", "save"), text(i, "input", ""),
-              text(i, "fault", ""), i.getIntExtra("quiet", 5000));
+              text(i, "fault", ""), i.getIntExtra("quiet", 5000), i.getIntExtra("skip", SKIP));
     }
 
     @SuppressWarnings("deprecation")

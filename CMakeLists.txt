@@ -87,6 +87,10 @@ file(GLOB PICA_GL_TESTS CONFIGURE_DEPENDS tests/pica/g_*.cpp)
 foreach(src ${PICA_GL_TESTS})
   get_filename_component(name ${src} NAME_WE)
   add_executable(pica_${name} ${src})
+  # Round 115: g_session drives the replay's session (replay.h), which lives in replay.cpp.
+  if(name STREQUAL "g_session")
+    target_sources(pica_${name} PRIVATE runtime/pica/replay/replay.cpp)
+  endif()
   target_link_libraries(pica_${name} PRIVATE pica_gl)
   target_compile_options(pica_${name} PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
   set_target_properties(pica_${name} PROPERTIES OUTPUT_NAME ${name}

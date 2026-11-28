@@ -47,6 +47,11 @@ std::atomic<int> g_timer{0}, g_swap_ms{0}, g_swaps{0};
 // Round 111: frames replayed at the last swap, and the most replayed between two swaps that
 // followed different frames (the frames one present stands for).
 std::atomic<int> g_frames_at_swap{0}, g_most_between{0}, g_frame_ms{0};
+// Round 115: which replayed frames a swap followed (by session_frame() calls at the swap).
+constexpr int kShownFrames = 4096;
+// Round 115: every how many frames the screens change (session_screen_changes), from the first.
+std::atomic<int> g_change_every{1};
+std::atomic<bool> g_shown[kShownFrames];
 int g_display, g_config, g_context;
 }  // namespace
 
@@ -66,6 +71,8 @@ int swaps() { return g_swaps.load(); }
 int frames_at_last_swap() { return g_frames_at_swap.load(); }
 void frame_ms(int ms) { g_frame_ms.store(ms); }
 int most_frames_per_present() { return g_most_between.load(); }
+bool frame_shown(int n) { return n >= 0 && n < kShownFrames && g_shown[n].load(); }
+void screen_change_every(int n) { g_change_every.store(n); }
 }  // namespace fake
 
 // --- the native window ----------------------------------------------------------------------
@@ -134,6 +141,7 @@ EGLBoolean eglQuerySurface(EGLDisplay, EGLSurface, EGLint attribute, EGLint* val
 EGLBoolean eglSwapInterval(EGLDisplay, EGLint) { return EGL_TRUE; }
 EGLBoolean eglSwapBuffers(EGLDisplay, EGLSurface s) {
   ++g_swaps;
+  if (const int f = g_frames.load(); f >= 0 && f < kShownFrames) g_shown[f].store(true);
   if (const int f = g_frames.load(), last = g_frames_at_swap.exchange(f); f != last &&
                                                                          f - last > g_most_between)
     g_most_between.store(f - last);
@@ -244,6 +252,11 @@ uint32_t session_screen_texture(Session*, int screen, uint32_t* rows) {
   return 7;
 }
 bool session_screen_loaded(const Session*, int) { return true; }
+// Round 115: frames 1, 1 + n, 1 + 2n, ... (session_frame() calls) change the screens.
+uint32_t session_screen_changes(const Session* s) {
+  const int n = g_change_every.load();
+  return uint32_t((s->frames + n - 1) / n);
+}
 void session_close(Session* s) {
   if (s == nullptr) return;
   --g_sessions;
