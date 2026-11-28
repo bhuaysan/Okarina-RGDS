@@ -60,6 +60,36 @@ const uint32_t kCodeC[] = {f1(kMov, o(0), v(1), 0, 0), f1(kMul, o(1), c(3), v(1)
                            mad(o(2), v(1), c(3), v(1), 0), f1(kDp4, o(3), c(3), v(1), 0),
                            f1(kDp3, o(4), c(3), v(1), 0), kEnd};
 
+// Falsifier of round 123: the taint's other ways. c2 = 0, c3 = (0, 2, 0, -1), c4 = (0, 1, 0, 0);
+// descriptor 4 writes z only, 5 x and y, 6 z and w. Format 1's SRC2 has 5 bits (no constant), so
+// the constants are SRC1. The infinities are made in a function placed after END (so a single
+// pass over the code memory in address order would not see them before their readers), in r15
+// (the last temporary), in r9.z and by RSQ; each reaches a product by 0 through another opcode.
+//   0  MOV o0, v1           the position
+//   1  CALL 15, 3           RCP r15, c2 (inf); RCP r9.z, c2: r9 = (0, 0, inf, 0); RSQ r10, c2
+//                           (inf: the page's "rsq(rcp(-inf))" = "+inf", rcp(-inf) being 0)
+//   2  ADD r5, c2, r15      inf (ADD carries it)
+//   3  MUL o1, c2, r5       0
+//   4  MUL r6, c3, r15      (0, inf, 0, -inf) (MUL carries it)
+//   5  MUL o2, c2, r6       0
+//   6  DP3 r7, c4, r15      0 + inf + 0 = inf (DP3 carries it)
+//   7  MUL o3, c2, r7       0
+//   8  MAD r8, v1, c2, r15  0 + inf = inf (MAD carries SRC3's)
+//   9  MUL o4, c2, r8       0
+//  10  MUL o5.xy, c2, r15   0 (r15 itself)
+//  11  MUL o5.zw, c2, r10   0 (RSQ's)
+//  12  DP3 o6, c2, r9       0 + 0 + 0 * inf = 0 (the infinity only in z, which DP3 reads)
+//  13  END
+const uint32_t kCodeD[] = {f1(kMov, o(0), v(1), 0, 0),    call(15, 3),
+                           f1(kAdd, r(5), c(2), r(15), 0), f1(kMul, o(1), c(2), r(5), 0),
+                           f1(kMul, r(6), c(3), r(15), 0), f1(kMul, o(2), c(2), r(6), 0),
+                           f1(kDp3, r(7), c(4), r(15), 0), f1(kMul, o(3), c(2), r(7), 0),
+                           mad(r(8), v(1), c(2), r(15), 0), f1(kMul, o(4), c(2), r(8), 0),
+                           f1(kMul, o(5), c(2), r(15), 5), f1(kMul, o(5), c(2), r(10), 6),
+                           f1(kDp3, o(6), c(2), r(9), 0),  kEnd,
+                           kNop,                           f1(kRcp, r(15), c(2), 0, 0),
+                           f1(kRcp, r(9), c(2), 0, 4),     f1(kRsq, r(10), c(2), 0, 0)};
+
 bool is(const float* got, float x, float y, float z, float w) {
   const float want[4] = {x, y, z, w};
   for (int c = 0; c < 4; ++c) {
@@ -78,6 +108,16 @@ void setup(pica::Gpu& g, const uint32_t* code, uint32_t n) {
   uniform(g, 1, 0, kInf, 3, 0);
   uniform(g, 2, 0, 0, 0, 0);
   uniform(g, 3, 0, 2, 0, -1);
+  config(g, 0, 0, 7, kMap);
+}
+
+void setup_d(pica::Gpu& g) {
+  const uint32_t d[7] = {desc(kAll), desc(kAll, sel(1, 0, 3, 2)), desc(kX),    desc(kY),
+                         desc(kZ),   desc(kX | kY),                desc(kZ | kW)};
+  load(g, kCodeD, sizeof kCodeD / 4, d, 7);
+  uniform(g, 2, 0, 0, 0, 0);
+  uniform(g, 3, 0, 2, 0, -1);
+  uniform(g, 4, 0, 1, 0, 0);
   config(g, 0, 0, 7, kMap);
 }
 
@@ -131,6 +171,23 @@ int main() {
   CHECK(is(got[0][5], 0, 0, 0, 0));
   CHECK(is(got[0][6], 0, 0, 0, 0));
   CHECK(matches(b, cfg, -1, 0, 1, fin, got));
+
+  // Program D (falsifier of round 123): the interpreter and GL, finite inputs.
+  pica::Gpu dd;
+  setup_d(dd);
+  CHECK(pica::vsh_config(dd, &cfg) == pica::kNumRegs);
+  CHECK(pica::vsh_run(dd, cfg, fin[0], out) == pica::kNumRegs);
+  for (int k = 1; k <= 6; ++k) CHECK(is(out[k], 0, 0, 0, 0));
+  vshader::Cache cache_d;
+  const uint32_t rd = cache_d.get(dd, cfg, &shader, &inputs);
+  if (rd != pica::kNumRegs || inputs != 2) printf("program D stop 0x%x inputs %u\n", rd, inputs);
+  CHECK(rd == pica::kNumRegs && inputs == 2);
+  run_gl(shader, cfg, -1, 0, 1, fin, got);
+  for (int k = 1; k <= 6; ++k) {
+    if (!is(got[0][k], 0, 0, 0, 0)) printf("program D output o%d\n", k);
+    CHECK(is(got[0][k], 0, 0, 0, 0));
+  }
+  CHECK(matches(dd, cfg, -1, 0, 1, fin, got));
 
   // Program C: no wrapped product in its translation.
   pica::Gpu c;
