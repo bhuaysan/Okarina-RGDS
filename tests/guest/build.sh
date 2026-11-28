@@ -34,4 +34,7 @@ done
 # The synthetic RomFS file tests/run.sh passes with --romfs: 0x3000 bytes, byte p is
 # (p ^ (p >> 8)) & 0xFF. Our own pattern, generated here and never committed.
 python3 -c 'import sys; open(sys.argv[1], "wb").write(bytes((p ^ (p >> 8)) & 0xFF for p in range(0x3000)))' "$OUT/romfs.bin"
+# Round 113: a RomFS level-3 image with a directory tree (romfs_tree.py), for the programs whose
+# second line is "// romfs: tree"; romfs-tree.range holds its "<offset>:<size>".
+python3 romfs_tree.py "$OUT/romfs-tree.bin" "$OUT/romfs-tree.range"
 echo "GUEST FIXTURES: PASS $OUT"

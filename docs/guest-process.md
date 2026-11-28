@@ -134,7 +134,7 @@ Tests and the overnight gate read these lines. Do not change their wording witho
 | `guest: FAIL romfs: …` | the `--romfs <file>:<offset>:<size>` argument was refused (malformed, or the range is not inside the file) |
 | `guest: FAIL save-dir: …` | the `--save-dir <dir>` argument was refused (empty or too long); a second `--romfs` or `--save-dir`, or an unknown option, prints the usage line instead |
 | `guest: FAIL frames: not a whole number from 1 to 999999999` | the `--frames <n>` argument was refused; a second `--frames` prints the usage line instead |
-| `guest: FAIL input-script: …` | the `--input-script <file>` argument was refused: the file cannot be read or is 1048576 bytes (1 MiB) or more, a line is malformed, or no line is left (section 11); a second `--input-script` prints the usage line instead |
+| `guest: FAIL input-script: …` | the `--input-script <file>` argument was refused: the file cannot be read or is 1048576 bytes (1 MiB) or more, a line or an anchor is malformed, no line is left, or a RomFS anchor names no file (section 11); a second `--input-script` prints the usage line instead |
 | `guest: capture <dir>` | `--capture <dir>` was given: the recording is open, just before `enter`; the only line the option adds |
 | `guest: FAIL capture: …` | `--capture <dir>` was refused (an empty name, the directory cannot be made, the files cannot be created), or the recording could not be written (then the exit code is 2 whatever ended the run); a second `--capture` prints the usage line instead |
 | `dsp: <k> audio frames` | `--frames <n>` was given: the line before `guest: END`, the audio frames raised in the run (round 101, ledger A301); 0 when no DSP was started |
@@ -433,6 +433,34 @@ The buttons and the circle pad of a line are held from its frame until the next 
 before the first line nothing is held. A press is therefore two lines, e.g. `100 START` and
 `106 none`. A malformed line, `CPAD` part included, is refused with the message about
 `"<frame> <buttons>"`.
+
+**Anchors (round 113).** A frame counted from the start moves with every change of the run's
+timing before it (a longer load, another order of audio frames). An anchor line names something
+the game asks of our own handlers, and the lines after it count their frames from the frame at
+which that is seen:
+
+```
+@ open /<name>          the game's next OpenFile of the save file /<name> (ipc_fs.cpp)
+@ romfs /<dir>/<file>   the game's next FSFile Read of the RomFS that touches any byte of that
+                        file, found by name in the image's own directory and file tables
+                        (docs/reference/RomFS - 3dbrew.html, "Level 3 Format")
++<frames> <buttons>     a line after an anchor: held from the anchor's frame plus <frames>
+```
+
+- Lines before the first anchor are absolute, as above, so a script without anchors runs as it
+  always did; every line after an anchor is `+<frames>` (1 to 999999999, rising within the
+  anchor, `CPAD` as above). A `+` line before the first anchor, an absolute line after one, a
+  script that ends with an anchor, or a RomFS file that the image does not hold (or no
+  `--romfs`) is refused before the game starts.
+- An anchor is watched only once every line before it is held and the anchor before it was seen;
+  an event before that does not count, and one event sees one anchor. "The next" open or read is
+  therefore the first one after the press that leads to it.
+- The frame an anchor is seen at is the VBlank pairs raised when the game makes the request (the
+  counter `--frames` uses), so `+1` is the next frame. The guest prints `guest: input anchor <k>
+  open|romfs <name> at frame <n>` when it sees anchor `k`. An anchor never seen holds the last
+  line before it for the rest of the run.
+- The game reads a RomFS file whole when it loads it (round 113's run of `sword.input`), so the
+  last file of a load is the anchor that absorbs that load's length.
 
 What the guest does with it: at the idle of every VBlank pair, after the relay event, once the
 game has mapped HID's shared memory, it writes one PAD entry as the saved page describes — the
