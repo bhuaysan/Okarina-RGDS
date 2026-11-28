@@ -301,9 +301,22 @@ def model_aux():
     return frames
 
 
+def model_aux_master():
+    """t_dsp_mix_aux_master (falsify round 121): no input plays; bus 0 at volume 0.75, master
+    0.5. Frame 1 returns nothing (structure 8 starts zero); frame 2 returns the program's effect
+    output, channels 20000, -30000, 20000, 0, folded left = 0 + 2, right = 1 + 3, by the bus's
+    volume, and only then by the master volume."""
+    silent = [0.0] * (2 * FRAME)
+    ret = [0.0] * (2 * FRAME)
+    for j in range(FRAME):
+        ret[2 * j] = (20000 + 20000) * 0.75
+        ret[2 * j + 1] = (-30000 + 0) * 0.75
+    return [out_frame(silent, 0.5), out_frame(ret, 0.5)]
+
+
 def check(program, wav):
     frames = {"t_dsp_mix_pcm": model_pcm, "t_dsp_mix_adpcm": model_adpcm,
-              "t_dsp_mix_aux": model_aux}[program]()
+              "t_dsp_mix_aux": model_aux, "t_dsp_mix_aux_master": model_aux_master}[program]()
     d = open(wav, "rb").read()
     want_head = (b"RIFF" + struct.pack("<I", 36 + len(frames) * 640) + b"WAVEfmt " +
                  struct.pack("<IHHIIHH", 16, 1, 2, RATE, RATE * 4, 4, 16) + b"data" +
