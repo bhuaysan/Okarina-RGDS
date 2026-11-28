@@ -219,10 +219,12 @@ bool vsh_transfer(Gpu& g, uint32_t id, uint32_t param, uint32_t mask) {
   if (id <= 0x2D3) {
     if (g.written(0x2CB) == 0 || g.code_at_ >= kShaderCodeWords) return false;
     m.code[g.code_at_++] = param;
+    g.vsh_hashed_ = false;
     return true;
   }
   if (g.written(0x2D5) == 0 || g.opdesc_at_ >= kShaderOpdescs) return false;
   m.opdesc[g.opdesc_at_++] = param;
+  g.vsh_hashed_ = false;
   return true;
 }
 
@@ -374,6 +376,9 @@ uint32_t framebuffer(const Gpu& g, Framebuffer* fb) {
 }
 
 uint64_t Gpu::vsh_program_hash() const {
+  // Round 121: kept until a code word or a descriptor is written (vsh_transfer clears it). On the
+  // RG DS every draw asked for it (vshader::Cache::get), 2560 bytes hashed each time.
+  if (vsh_hashed_) return vsh_hash_;
   uint64_t h = 0xCBF29CE484222325u;
   auto add = [&h](const uint32_t* w, uint32_t n) {
     for (uint32_t i = 0; i < n; ++i)
@@ -381,6 +386,8 @@ uint64_t Gpu::vsh_program_hash() const {
   };
   add(vsh_.code, kShaderCodeWords);
   add(vsh_.opdesc, kShaderOpdescs);
+  vsh_hash_ = h;
+  vsh_hashed_ = true;
   return h;
 }
 

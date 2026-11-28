@@ -43,6 +43,13 @@ class Cache final : public targets::Watcher {
   Entry* entries_ = nullptr;
   uint32_t n_ = 0, cap_ = 0, decodes_ = 0;
   uint32_t samplers_[3] = {};
+  // Round 121: what each sampler was last sent (bind()); `set` false before the first.
+  struct Sampler {
+    int32_t min, mag, wrap_s, wrap_t;
+    float min_lod, max_lod;
+    bool set;
+  };
+  Sampler sampled_[3] = {};
 };
 
 // Sets the texture uniforms on `program` (current): pica_sampler<n> to texture unit n for each

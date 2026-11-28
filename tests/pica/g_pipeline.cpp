@@ -172,6 +172,23 @@ int main() {
     CHECK(dm == GL_FALSE && !cm[0] && !cm[1] && cm[2] && cm[3]);
   }
 
+  // Round 121: only the enables that change are sent (pipeline.cpp), so an array the draw before
+  // fed and this one does not is off. Attribute 0 now feeds v4 (VSH_ATTRIBUTES_PERMUTATION_LOW
+  // 0x2134): v0's array goes off, v4's comes on, v3 and v1 stay.
+  {
+    pica::Gpu h;
+    h.set_renderer(&p);
+    setup(h);
+    put(h, 0x2BB, 0x2134);
+    draw(h);
+    CHECK(line_is(h.status(), "pica: STOP VSH_ENTRYPOINT (0x2BA) frame 0"));
+    for (GLuint reg = 0; reg < 16; ++reg) {
+      glGetVertexAttribiv(reg, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &on);
+      CHECK((on != GL_FALSE) == (reg == 4 || reg == 3 || reg == 1));
+    }
+    CHECK(array_at(4, 3, GL_FLOAT, 12, p.vertex_offset(0), p.vertex_buffer(0)));
+  }
+
   // A vertex array read from the colour buffer, which a draw (a clear here) and a FLUSH left
   // unwritten: it is written back first, so the array holds the cleared bytes.
   {

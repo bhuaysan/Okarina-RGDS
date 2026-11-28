@@ -104,12 +104,21 @@ uint32_t Cache::bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src) {
   const GLint min = t.min_linear
                         ? (t.mip_linear ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR_MIPMAP_NEAREST)
                         : (t.mip_linear ? GL_NEAREST_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_NEAREST);
-  glSamplerParameteri(s, GL_TEXTURE_MIN_FILTER, min);
-  glSamplerParameteri(s, GL_TEXTURE_MAG_FILTER, t.mag_linear ? GL_LINEAR : GL_NEAREST);
-  glSamplerParameteri(s, GL_TEXTURE_WRAP_S, wrap(t.wrap_s));
-  glSamplerParameteri(s, GL_TEXTURE_WRAP_T, wrap(t.wrap_t));
-  glSamplerParameterf(s, GL_TEXTURE_MIN_LOD, float(t.min_level));
-  glSamplerParameterf(s, GL_TEXTURE_MAX_LOD, float(t.levels - 1));
+  // Round 121: the sampler's parameters are sent only when they differ from those it was sent
+  // last; the samplers are this cache's own objects, set nowhere else. On the RG DS these six
+  // calls per unit and draw were a tenth of a draw's texture-unit time.
+  const Sampler want = {min, t.mag_linear ? GL_LINEAR : GL_NEAREST, GLint(wrap(t.wrap_s)),
+                        GLint(wrap(t.wrap_t)), float(t.min_level), float(t.levels - 1), true};
+  Sampler& had = sampled_[n];
+  if (!had.set || had.min != want.min) glSamplerParameteri(s, GL_TEXTURE_MIN_FILTER, want.min);
+  if (!had.set || had.mag != want.mag) glSamplerParameteri(s, GL_TEXTURE_MAG_FILTER, want.mag);
+  if (!had.set || had.wrap_s != want.wrap_s) glSamplerParameteri(s, GL_TEXTURE_WRAP_S, want.wrap_s);
+  if (!had.set || had.wrap_t != want.wrap_t) glSamplerParameteri(s, GL_TEXTURE_WRAP_T, want.wrap_t);
+  if (!had.set || had.min_lod != want.min_lod)
+    glSamplerParameterf(s, GL_TEXTURE_MIN_LOD, want.min_lod);
+  if (!had.set || had.max_lod != want.max_lod)
+    glSamplerParameterf(s, GL_TEXTURE_MAX_LOD, want.max_lod);
+  had = want;
   glActiveTexture(GL_TEXTURE0 + n);
   glBindTexture(GL_TEXTURE_2D, texture);
   glBindSampler(n, s);

@@ -148,6 +148,7 @@ class Pipeline final : public pica::Renderer {
   // Round 118: the two streams (0 vertices, 1 indices), where the next bytes go in each, and
   // where the last draw's indices and vertex arrays are.
   uint32_t stream_[2] = {}, stream_end_[2] = {}, index_at_ = 0, vertex_at_[12] = {};
+  uint32_t enabled_ = 0;  // round 121: the attribute arrays enabled in vao_, by register
   // Makes room for `bytes` in stream w (bound to `target`), all in its present store or else
   // in a new one; false when they are more than kStreamBytes.
   bool reserve(int w, uint32_t target, uint64_t bytes);
