@@ -38,27 +38,51 @@ uint32_t Cache::get(const pica::Gpu& gpu, const pica::VshConfig& v, uint32_t* sh
   char* source;
   const uint32_t stop = pica::vsh_glsl(gpu, v, &source, inputs);
   if (stop != pica::kNumRegs) return stop;
+  uint64_t hash = 0xCBF29CE484222325u;
+  for (const char* p = source; *p != '\0'; ++p) hash = (hash ^ uint8_t(*p)) * 0x100000001B3u;
   const GLuint s = glCreateShader(GL_VERTEX_SHADER);
   glShaderSource(s, 1, &source, nullptr);
-  glCompileShader(s);
   free(source);
-  GLint ok = GL_FALSE;
-  glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
-  if (ok != GL_TRUE) {
-    char log[1024] = "";
-    glGetShaderInfoLog(s, sizeof log, nullptr, log);
-    fprintf(stderr, "pica-replay: the vertex shader translation does not compile: %s\n", log);
-    glDeleteShader(s);
-    return 0x111;
-  }
   if (n_ == cap_) {
     cap_ = cap_ ? 2 * cap_ : 8;
     entries_ = static_cast<Entry*>(realloc(entries_, cap_ * sizeof *entries_));
     if (entries_ == nullptr) abort();
   }
-  entries_[n_++] = {key, s, *inputs};
+  entries_[n_] = {key, s, *inputs, hash, false};
+  if (!lazy_ && !ensure_compiled(s)) {
+    glDeleteShader(s);
+    return 0x111;
+  }
+  ++n_;
   *shader = s;
   return pica::kNumRegs;
+}
+
+bool Cache::ensure_compiled(uint32_t shader) {
+  // The entry may be the one get() is adding (entries_[n_]), not yet counted.
+  for (uint32_t i = 0; i <= n_ && i < cap_; ++i) {
+    Entry& e = entries_[i];
+    if (e.shader != shader) continue;
+    if (e.compiled) return true;
+    glCompileShader(shader);   // in the caller's kShader scope (get(), fshader::Cache::get())
+    GLint ok = GL_FALSE;
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+    if (ok != GL_TRUE) {
+      char log[1024] = "";
+      glGetShaderInfoLog(shader, sizeof log, nullptr, log);
+      fprintf(stderr, "pica-replay: the vertex shader translation does not compile: %s\n", log);
+      return false;
+    }
+    e.compiled = true;
+    return true;
+  }
+  return false;
+}
+
+uint64_t Cache::source_hash(uint32_t shader) const {
+  for (uint32_t i = 0; i < n_; ++i)
+    if (entries_[i].shader == shader) return entries_[i].source_hash;
+  return 0;
 }
 
 void set_uniforms(uint32_t program, const pica::VshConfig& v, const pica::Draw& d) {

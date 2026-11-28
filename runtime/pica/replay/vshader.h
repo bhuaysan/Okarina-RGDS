@@ -27,12 +27,24 @@ class Cache {
                uint32_t* inputs);
   // How many programs were translated and compiled.
   uint32_t size() const { return n_; }
+  // Round 123 (the program-binary cache, fshader.h set_binary_dir): with `lazy` set, get() gives
+  // the shader object its source but does not compile it; ensure_compiled() does, once, when a
+  // program has to be linked from source (on the RG DS the game's vertex shader takes ~0.6 s to
+  // compile, which a program loaded from its binary never needs). False, the info log on stderr,
+  // when it does not compile. source_hash(): 64-bit FNV-1a of the shader's GLSL, 0 for a shader
+  // this cache did not make.
+  void set_lazy(bool lazy) { lazy_ = lazy; }
+  bool ensure_compiled(uint32_t shader);
+  uint64_t source_hash(uint32_t shader) const;
 
  private:
   struct Entry {
     uint64_t key;
     uint32_t shader, inputs;
+    uint64_t source_hash;
+    bool compiled;
   };
+  bool lazy_ = false;
   Entry* entries_ = nullptr;
   uint32_t n_ = 0, cap_ = 0;
 };
