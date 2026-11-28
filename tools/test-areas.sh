@@ -29,6 +29,7 @@ while IFS= read -r p || [ -n "$p" ]; do
     tests/romtool/*|tests/elf-symtab.py) add romtool ;;
     runtime/pica/*|tests/pica/*|tools/gen-pica-names.py) add pica guest app ;;
     runtime/guest/*|runtime/hle/*|tests/guest/*|tools/build-guest.sh|tools/run-guest.sh|\
+    tools/trace-diff.py|tools/azahar-svctrace.py|\
     tests/capture-*.py) add guest ;;
     runtime/shared/*) add boundary guest app pica ;;
     tests/boundary/*) add boundary guest ;;

@@ -378,6 +378,10 @@ KObject* thread_current() {
   return g_owner->object;
 }
 
+uint32_t thread_current_slot() {
+  return g_owner->slot;
+}
+
 bool thread_created_and_running(const KObject* thread) {
   const GuestThread* t = static_cast<const GuestThread*>(thread->p);   // null once it exited
   return t != nullptr && t->slot != 0;
