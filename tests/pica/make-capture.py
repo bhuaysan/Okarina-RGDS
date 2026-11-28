@@ -784,10 +784,16 @@ def transfer(mem, w):
     half = (w[5] >> 24 & 3) == 1
     ow = out_w // 2 if half else out_w
     src, dst = mem(w[1]), mem(w[2])
+    # Three bytes by their offsets: slicing from the pixel to the end of the memory first copied
+    # megabytes per pixel (45 s for the `screens` recording, 9 s for each drawn one).
+    def bgr(x, y):
+        o = src[1] + 4 * tiled_index(x, y, in_w)
+        return src[0][o + 1:o + 4]
+
     for y in range(in_h):
         for x in range(ow):
-            a = src[0][src[1] + 4 * tiled_index(2 * x if half else x, y, in_w):][1:4]
-            b = src[0][src[1] + 4 * tiled_index(2 * x + 1, y, in_w):][1:4] if half else a
+            a = bgr(2 * x if half else x, y)
+            b = bgr(2 * x + 1, y) if half else a
             o = dst[1] + 3 * (y * ow + x)
             dst[0][o:o + 3] = bytes((p + q) // 2 for p, q in zip(a, b))
 
