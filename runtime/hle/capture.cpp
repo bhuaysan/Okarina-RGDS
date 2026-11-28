@@ -42,6 +42,7 @@
 #include "../guest/guest.h"
 #include "../shared/boundary.h"
 #include "ipc.h"
+#include "svc_handlers.h"
 
 namespace {
 
@@ -169,6 +170,7 @@ void tracking_start() {
   sigemptyset(&sa.sa_mask);
   if (sigaction(SIGSEGV, &sa, &g_old_segv) != 0) {
     fprintf(stderr, "guest: FAIL capture: cannot install the write tracking\n");
+    svc_kept_flush();   // _exit runs no atexit handler: --boundary's kept svc lines now (svc.cpp)
     _exit(2);
   }
 }
@@ -176,6 +178,7 @@ void tracking_start() {
 [[noreturn]] void fail(const char* what) {
   // _exit: this also runs from the atexit handler, where exit() must not be called again.
   fprintf(stderr, "guest: FAIL capture: %s\n", what);
+  svc_kept_flush();   // as in tracking_start
   _exit(2);
 }
 

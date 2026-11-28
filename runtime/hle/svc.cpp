@@ -2,9 +2,12 @@
 // *cpu, whether it came through a rewritten site (entry.s) or the seccomp net (trap.cpp).
 // A handler reads its arguments from cpu->r[] and writes its results back into cpu->r[];
 // every register it does not write returns to the game unchanged.
+#include <errno.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 #include "ipc.h"
 #include "svc_handlers.h"
@@ -123,11 +126,95 @@ void svc_line(const SvcCall& c) {
           unsigned(c.r[3]), unsigned(c.r[4]), unsigned(c.lr), unsigned(c.site));
 }
 
+// Round 124: the ring is written with write(2) from a formatted stack buffer, no stdio and no
+// allocation, so that a fatal signal's handler can write it too (signal-safety(7): write, raise
+// and sigaction are async-signal-safe; fprintf is not). The bytes are those svc_line() prints.
+struct Out {
+  char b[160];
+  unsigned n = 0;
+  void str(const char* s) {
+    while (*s != 0 && n < sizeof b) b[n++] = *s++;
+  }
+  void hex(uint32_t v, unsigned width) {   // %0<width>x: at least width digits
+    char d[8];
+    unsigned k = 0;
+    do d[k++] = "0123456789abcdef"[v & 15u], v >>= 4;
+    while (v != 0);
+    while (k < width) d[k++] = '0';
+    while (k > 0 && n < sizeof b) b[n++] = d[--k];
+  }
+  void dec(uint64_t v) {   // %llu
+    char d[20];
+    unsigned k = 0;
+    do d[k++] = char('0' + v % 10), v /= 10;
+    while (v != 0);
+    while (k > 0 && n < sizeof b) b[n++] = d[--k];
+  }
+  void flush() {
+    for (unsigned at = 0; at < n;) {
+      const ssize_t w = write(2, b + at, n - at);
+      if (w < 0 && errno == EINTR) continue;
+      if (w <= 0) break;   // nothing more can reach the log
+      at += unsigned(w);
+    }
+    n = 0;
+  }
+};
+
+// Written once, by whichever end comes first: the atexit handler, an _exit path
+// (svc_kept_flush), or a fatal signal (on_fatal). A signal that arrives while it is being
+// written finds the flag set and does not write it again.
+volatile sig_atomic_t g_svc_kept_written = 0;
+
+void svc_kept_write_raw() {
+  if (!g_svc_in_memory || g_svc_kept_written) return;
+  g_svc_kept_written = 1;
+  const uint64_t calls = g_svc_calls;
+  const uint64_t n = calls < kSvcKept ? calls : kSvcKept;
+  Out o;
+  o.str("svc: the last "), o.dec(n), o.str(" of "), o.dec(calls);
+  o.str(" calls (kept in memory with --boundary):\n");
+  o.flush();
+  static const char* const kReg[5] = {" r0=", " r1=", " r2=", " r3=", " r4="};
+  for (uint64_t k = calls - n; k < calls; ++k) {
+    const SvcCall& c = g_svc_kept[k % kSvcKept];
+    const char* name = c.svc < 0x80 && kSvc[c.svc].name ? kSvc[c.svc].name : "unknown";
+    o.str("svc 0x"), o.hex(c.svc, 2), o.str(" "), o.str(name);
+    for (int i = 0; i < 5; ++i) o.str(kReg[i]), o.hex(c.r[i], 8);
+    o.str(" lr="), o.hex(c.lr, 8), o.str(" site="), o.hex(c.site, 8), o.str("\n");
+    o.flush();
+  }
+}
+
 void svc_kept_write() {
-  const uint64_t n = g_svc_calls < kSvcKept ? g_svc_calls : kSvcKept;
-  fprintf(stderr, "svc: the last %llu of %llu calls (kept in memory with --boundary):\n",
-          (unsigned long long)n, (unsigned long long)g_svc_calls);
-  for (uint64_t k = g_svc_calls - n; k < g_svc_calls; ++k) svc_line(g_svc_kept[k % kSvcKept]);
+  if (!g_svc_in_memory) return;   // without --boundary nothing here touches stderr
+  fflush(stderr);   // what stdio still holds goes first, as it did when the ring used fprintf
+  svc_kept_write_raw();
+}
+
+// Round 124: the fatal signals a run can end by and a handler can catch. The handler writes the
+// ring, puts back the action that was there before (the default: svc_trace_in_memory installs
+// only over a default) and lets the signal end the process as it would have: a fault (si_code
+// > 0, sent by the kernel) runs its instruction again when the handler returns and faults under
+// the old action; a sent signal (kill, raise, abort: si_code <= 0) is raised again, blocked until
+// the handler returns. The exit status stays the signal's (139 SIGSEGV, 134 SIGABRT, 143 SIGTERM).
+// SIGKILL (and SIGSTOP) cannot be caught, blocked or ignored (signal(7)): a time-limit kill
+// (tools/run-guest.sh, timeout -s KILL) or the app's kill after its grace time (app/jni/app.cpp
+// finish(): SIGKILL 1000 ms after the stop request) still writes nothing. What the app could do
+// instead, not done here: send SIGTERM first and SIGKILL only after a short second wait - this
+// handler then writes the ring - or keep the ring in memory it shares with the guest (the
+// boundary file, runtime/shared/boundary.h: a layout change) and read it after the kill.
+// SIGSYS is not here: it is the service-call net (trap.cpp), not an end.
+constexpr int kFatal[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP,
+                          SIGABRT, SIGTERM, SIGINT, SIGHUP, SIGQUIT};
+struct sigaction g_fatal_old[NSIG];
+
+void on_fatal(int sig, siginfo_t* info, void*) {
+  const int saved = errno;
+  svc_kept_write_raw();
+  sigaction(sig, &g_fatal_old[sig], nullptr);
+  if (info == nullptr || info->si_code <= 0) raise(sig);
+  errno = saved;
 }
 }  // namespace
 
@@ -135,7 +222,27 @@ void svc_trace_in_memory() {
   if (g_svc_in_memory) return;
   g_svc_in_memory = true;
   atexit(svc_kept_write);
+  struct sigaction sa{};
+  sa.sa_sigaction = on_fatal;
+  // SA_ONSTACK: on the thread's signal stack (trap.cpp for the main thread, threads.cpp for the
+  // others), never the guest's 16 KiB stack. The other fatal signals wait while it runs.
+  sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+  sigemptyset(&sa.sa_mask);
+  for (int sig : kFatal) sigaddset(&sa.sa_mask, sig);
+  for (int sig : kFatal) {
+    struct sigaction old{};
+    if (sigaction(sig, nullptr, &old) != 0) continue;
+    // Only a signal at its default action gets this handler: an ignored one stays ignored (the
+    // caller's choice), and a handler already there is not replaced. main.cpp calls this before
+    // the capture's write tracking is installed, which keeps this handler as its "action before
+    // ours" for SIGSEGV and goes to it for every fault that is not its own (capture.cpp).
+    if ((old.sa_flags & SA_SIGINFO) != 0 || old.sa_handler != SIG_DFL) continue;
+    g_fatal_old[sig] = old;
+    sigaction(sig, &sa, nullptr);
+  }
 }
+
+void svc_kept_flush() { svc_kept_write(); }
 
 extern "C" void svc_dispatch(GuestCpu* cpu) {
   const Entry& e = kSvc[cpu->svc & 0x7Fu];
