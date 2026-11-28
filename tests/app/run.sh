@@ -49,14 +49,14 @@ fi
 # stand-ins of tests/app/fake.h; the guest is build/app/fake_guest): one process per case.
 TA=$FIX/app-run; rm -rf "$TA"; mkdir -p "$TA"
 nta=0; bta=""
-for c in normal exit session-fails session-fault spawn-fails spawn-fault boundary-fails quiet slow restart activity-end pause pause-quiet pause-stop pause-early takeover takeover-paused no-surfaceless stop-in-startup timer-fails present-newest present-cap present-all; do
+for c in normal exit session-fails session-fault spawn-fails spawn-fault boundary-fails quiet slow restart activity-end pause pause-quiet pause-stop pause-early takeover takeover-paused no-surfaceless stop-in-startup timer-fails present-newest present-cap present-all skip-rules present-backlog present-cap1 present-refresh present-refresh-short; do
   set +e
   timeout -s KILL 60 "$BUILD/app/t_app" "$c" "$TA" "$BUILD/app/fake_guest" >"$TA/$c.txt" 2>&1; rta=$?
   set -e
   if [ "$rta" -eq 0 ] && [ "$(tail -n 1 "$TA/$c.txt")" = "PASS $c" ]; then nta=$((nta + 1)); else bta="$bta $c"; fi
 done
 if [ -z "$bta" ]; then
-  echo "ok:   the app's run on the host: a normal run, a guest that exits at once, five start-up failures that stop the sink, a guest gone quiet ended and killed, a slow one not, a second run, the activity's end, a pause and resume (also during the wait, the stop, the start), a newer activity's run taking over, no surfaceless EGL, no guest for a run ended in its start, a refused GPU timer query turned off, only the newest ready frame shown when behind (at least every 4th) and every frame when ahead ($nta cases, t_app)"
+  echo "ok:   the app's run on the host: a normal run, a guest that exits at once, five start-up failures that stop the sink, a guest gone quiet ended and killed, a slow one not, a second run, the activity's end, a pause and resume (also during the wait, the stop, the start), a newer activity's run taking over, no surfaceless EGL, no guest for a run ended in its start, a refused GPU timer query turned off, only the newest ready frame shown when behind (at least every 4th) and every frame when ahead, the skip rules case by case and each in a run (a backlog of 2, at most one in a row, within a refresh and past it) ($nta cases, t_app)"
 else
   echo "FAIL: t_app:$bta"; for c in $bta; do sed 's/^/      /' "$TA/$c.txt" | tail -n 8; done; fail=1
 fi

@@ -45,6 +45,7 @@
 #include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -75,6 +76,7 @@ struct Options {
   int frames, interval, warmup_s, measure_s, wait_ms, depthcheck, profile;
   int audio, audio_hw;  // round 104: 1 plays the audio ring; its high-water mark in frames
   int quiet_ms;  // round 105: a guest that publishes no frame for this long is ended (0: never)
+  int skip;      // round 115: which replayed frames go unshown (SkipRule, --ei skip)
   int display[2];  // the Android display id each screen is on (top, bottom), for the log
   char image[256], romfs[256], save[256];  // names in `files` (Main.java); image "" = synthetic
   char input[256];  // round 094: the guest's --input-script, a name in `files`; "" = none
@@ -478,10 +480,44 @@ struct Run {
   // Round 111: frames replayed and not shown because a newer one was ready, and how many in a row
   // up to now.
   uint32_t skipped = 0, skipped_in_row = 0;
+  uint64_t last_present_ns = 0;  // round 115: when the last present's swaps ended; 0 before it
 };
 
 // Round 111: frames in a row not shown at most (play(): the newest ready frame is shown).
 constexpr uint32_t kMaxSkipped = 3;
+
+// Round 115 (ROADMAP item 87, D24, D25; docs/reviews/202): when a frame just replayed is not
+// presented (--ei skip). Every rule leaves a frame unshown only while a newer one is published,
+// so the last frame of a stretch the app keeps up with is shown. Round 111's rule (0) skipped
+// whenever a newer frame was ready, 38 % of the title's frames on the RG DS where its costs
+// needed about 20 %, and gave the picture uneven steps of 2, 3 and 4 refreshes (review 200). The
+// other rules are less eager, each measured on the RG DS (docs/perf.md, round 115):
+//   0 newest   a newer frame is published; at most kMaxSkipped in a row (round 111)
+//   1 backlog  two or more newer frames are published; at most kMaxSkipped in a row
+//   2 cap1     a newer frame is published and the frame before was shown: at most 1 in a row
+//   3 refresh  a newer frame is published and less than one refresh (60 Hz) has passed since the
+//              last present ended; at most kMaxSkipped in a row
+enum SkipRule : int { kSkipNewest = 0, kSkipBacklog = 1, kSkipCap1 = 2, kSkipRefresh = 3 };
+constexpr int kSkipRules = 4;
+const char* const kSkipName[kSkipRules] = {"newest", "backlog", "cap1", "refresh"};
+constexpr uint64_t kRefreshNs = 16666667;  // the RG DS's displays: 60 Hz (docs/device-rgds.md)
+
+}  // namespace
+
+// Whether the frame just replayed goes unshown: `newer` frames after it are published,
+// `in_row` frames before it in a row went unshown, the last present ended `since_ns` ago
+// (UINT64_MAX before the first). Outside the anonymous namespace so that tests/app/t_app.cpp
+// checks every rule case by case (skip-rules).
+bool skip_present(int rule, uint32_t newer, uint32_t in_row, uint64_t since_ns) {
+  switch (rule) {
+    case kSkipBacklog: return newer >= 2 && in_row < kMaxSkipped;
+    case kSkipCap1: return newer >= 1 && in_row < 1;
+    case kSkipRefresh: return newer >= 1 && in_row < kMaxSkipped && since_ns < kRefreshNs;
+    default: return newer >= 1 && in_row < kMaxSkipped;
+  }
+}
+
+namespace {
 
 void end(Run& r, const char* why) {
   r.ok = false;
@@ -537,6 +573,10 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
         boundary::kAudioRingFrames);
     return end(r, "start-up: the audiohw extra is out of range");
   }
+  if (g_opt.skip < 0 || g_opt.skip >= kSkipRules) {
+    LOG("FAIL skip %d: the rules are 0-%d", g_opt.skip, kSkipRules - 1);
+    return end(r, "start-up: the skip extra is out of range");
+  }
   // Round 104: the stream first, so that the boundary says the app reads the ring only when a
   // stream exists to read it (audio_consumer; without it the guest neither writes nor waits).
   r.sink = g_opt.audio != 0 && audio::open();
@@ -554,6 +594,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     sound = false;
   }
   LOG("audio %s, high-water %d frames", sound ? "on" : "off", g_opt.audio_hw);
+  LOG("present: skip rule %d (%s)", g_opt.skip, kSkipName[g_opt.skip]);
   input_attach(m.control);  // round 082: the UI thread's input goes into the block from now on
   Session*& session = r.session;
   if (strcmp(g_opt.fault, "session") == 0) LOG("FAULT session: session_open() is not called");
@@ -730,7 +771,9 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     // display) costs about as much as a replay, so a frame not shown is about half a frame's work
     // saved. At most kMaxSkipped frames in a row go unshown, so a replay that stays slower than
     // real time still shows every (kMaxSkipped + 1)-th frame instead of freezing the picture.
-    if (boundary::load(c.frame_seq) != k && r.skipped_in_row < kMaxSkipped) {
+    // Round 115: which frames is the skip rule's choice (skip_present).
+    const uint64_t since = r.last_present_ns == 0 ? UINT64_MAX : now_ns() - r.last_present_ns;
+    if (skip_present(g_opt.skip, boundary::load(c.frame_seq) - k, r.skipped_in_row, since)) {
       ++r.skipped, ++r.skipped_in_row;
       continue;
     }
@@ -767,6 +810,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       break;
     }
     const uint64_t t = now_ns();
+    r.last_present_ns = t;
     if (first == 0) {
       first = t;
       measure_from = first + uint64_t(g_opt.warmup_s) * 1000000000ull;
@@ -1064,7 +1108,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
     jstring save,
     jstring input,
     jstring fault,
-    jint quiet_ms) {
+    jint quiet_ms, jint skip) {
   if (g_run_id != 0) {
     LOG("start: run %llu is still held by an activity that has not ended: it is ended first",
         (unsigned long long)g_run_id);
@@ -1097,6 +1141,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
   g_opt.profile = profile;
   g_opt.audio = audio, g_opt.audio_hw = audio_hw;
   g_opt.quiet_ms = quiet_ms;
+  g_opt.skip = skip;
   g_opt.display[0] = top_display, g_opt.display[1] = bottom_display;
   g_quit.store(false);
   g_quit_why.store("the activity ended");

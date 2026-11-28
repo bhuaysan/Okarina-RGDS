@@ -46,10 +46,21 @@
 //   present-cap   replays of 10 ms behind a guest that publishes at once (the queue never empties
 //                 until the end): every 4th frame is still shown, and the last
 //   present-all   the same guest one frame every 150 ms (the app ahead): every frame is shown
+// The skip rules (round 115, --ei skip; app.cpp skip_present):
+//   skip-rules    each rule's answer for the backlog, the frames unshown in a row and the time
+//                 since the last present, case by case
+//   present-backlog  rule 1, replays of 10 ms behind a guest that publishes at once: frames go
+//                 unshown, but the last two frames (one newer frame or none) are both shown
+//   present-cap1  rule 2, the same: never two frames in a row unshown, and one often
+//   present-refresh  rule 3, replays of 20 ms (longer than a refresh) behind the same guest:
+//                 every frame is shown, though a newer one is always ready
+//   present-refresh-short  rule 3, replays of 2 ms: frames within a refresh of the last present
+//                 go unshown, at most 3 in a row
 //   timer-fails   --ei profile 1 where the timer query's begin fails (the RG DS since round 107):
 //                 the timer is turned off by name and every frame replays, END ok
 // Every case: no EGL misuse (tests/app/fake.h, egl_misuse).
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -67,8 +78,9 @@ extern "C" jlong Java_dev_oot3dnative_app_Main_start(
     JNIEnv* env, jclass, jobject top, jobject bottom, jint top_display, jint bottom_display,
     jstring files, jstring libs, jint frames, jint interval, jint warmup_s, jint measure_s,
     jint wait_ms, jint depthcheck, jint profile, jint audio, jint audio_hw, jstring image,
-    jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms);
+    jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms, jint skip);
 extern "C" void Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass, jlong);
+bool skip_present(int rule, uint32_t newer, uint32_t in_row, uint64_t since_ns);  // app.cpp
 extern "C" jboolean Java_dev_oot3dnative_app_Main_running(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_oot3dnative_app_Main_pause(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_oot3dnative_app_Main_resume(JNIEnv*, jclass, jlong, jobject, jobject);
@@ -95,6 +107,7 @@ struct Args {
   int quiet = 5000;
   int depthcheck = 0;
   int warmup = 0, measure = 0, profile = 0;  // round 111
+  int skip = 0;                              // round 115
 };
 
 JNIEnv g_env;
@@ -106,7 +119,7 @@ jlong start(const Args& a) {
       &g_env, nullptr, reinterpret_cast<jobject>(&g_surface[0]),
       reinterpret_cast<jobject>(&g_surface[1]), 2, 0, js(g_files), js(g_libs), a.frames, 1, a.warmup, a.measure,
       100, a.depthcheck, a.profile, a.audio, 8, js(a.image), js(""), js("save"), js(""), js(a.fault),
-      a.quiet);
+      a.quiet, a.skip);
   return g_run;
 }
 
@@ -427,6 +440,71 @@ int main(int argc, char** argv) {
         check(fake::most_frames_per_present() == 4, "the cap of 3 frames unshown was not reached");
     } else {
       check(skipped == 0, "a frame was not shown though the app was ahead");
+    }
+  } else if (strcmp(g_case, "skip-rules") == 0) {
+    struct C { int rule; uint32_t newer, in_row; uint64_t since_ns; bool skip; };
+    const uint64_t kNone = UINT64_MAX, kShort = 16000000, kLong = 16700000;  // a refresh: 16.67 ms
+    const C cases[] = {
+        // 0 newest: any newer frame, at most 3 in a row
+        {0, 0, 0, kShort, false}, {0, 1, 0, kLong, true}, {0, 3, 2, kNone, true},
+        {0, 1, 3, kShort, false}, {0, 2, 3, kShort, false},
+        // 1 backlog: two or more newer frames, at most 3 in a row
+        {1, 0, 0, kShort, false}, {1, 1, 0, kShort, false}, {1, 2, 0, kLong, true},
+        {1, 3, 2, kShort, true}, {1, 2, 3, kShort, false},
+        // 2 cap1: any newer frame, never two in a row
+        {2, 0, 0, kShort, false}, {2, 1, 0, kLong, true}, {2, 3, 0, kNone, true},
+        {2, 1, 1, kShort, false}, {2, 3, 2, kShort, false},
+        // 3 refresh: any newer frame within a refresh of the last present, at most 3 in a row
+        {3, 0, 0, kShort, false}, {3, 1, 0, kShort, true}, {3, 3, 2, 0, true},
+        {3, 1, 0, kLong, false}, {3, 3, 0, kNone, false}, {3, 1, 3, kShort, false},
+    };
+    int n = 0;
+    for (const C& c : cases) {
+      ++n;
+      if (skip_present(c.rule, c.newer, c.in_row, c.since_ns) == c.skip) continue;
+      char what[160];
+      snprintf(what, sizeof what, "rule %d, %u newer, %u in a row, %llu ns since: %s", c.rule,
+               c.newer, c.in_row, (unsigned long long)c.since_ns, c.skip ? "shown" : "skipped");
+      check(false, what);
+    }
+    printf("skip-rules: %d cases\n", n);
+  } else if (strcmp(g_case, "present-backlog") == 0 || strcmp(g_case, "present-cap1") == 0 ||
+             strcmp(g_case, "present-refresh") == 0 || strcmp(g_case, "present-refresh-short") == 0) {
+    const bool refresh = strcmp(g_case, "present-refresh") == 0;
+    const bool short_replays = strcmp(g_case, "present-refresh-short") == 0;
+    fake::frame_ms(refresh ? 20 : short_replays ? 2 : 10);
+    Args a;
+    a.frames = 60;
+    a.skip = strcmp(g_case, "present-backlog") == 0 ? 1 : refresh || short_replays ? 3 : 2;
+    start(a);
+    const char* end = fake::log_wait("END ", 20000);
+    check(end != nullptr && strncmp(end, "END ok: frames read 60, published 60,", 37) == 0,
+          "the run did not end ok with every frame read");
+    char rule[64];
+    snprintf(rule, sizeof rule, "present: skip rule %d", a.skip);
+    check(fake::log_lines(rule) == 1, "the run does not name its skip rule");
+    check(fake::frames_replayed() == 60, "not every frame replayed");
+    check(fake::frames_at_last_swap() == 60, "the last frame was not the one shown last");
+    const int shown = fake::swaps() / 2, skipped = 60 - shown;
+    printf("%s: 60 frames, %d swaps, at most %d frames per present\n", g_case, fake::swaps(),
+           fake::most_frames_per_present());
+    char line[200];
+    snprintf(line, sizeof line, "not shown, a newer frame ready: %d;", skipped);
+    check(end != nullptr && strstr(end, line) != nullptr,
+          "the END line's count of frames not shown is not frames - presents");
+    if (a.skip == 1) {
+      check(skipped > 0, "no frame went unshown behind a full queue");
+      check(fake::most_frames_per_present() <= 4, "more than 3 frames in a row went unshown");
+      check(fake::frame_shown(59), "frame 59 (one newer frame published) was not shown");
+    } else if (a.skip == 2) {
+      check(fake::most_frames_per_present() == 2,
+            "not at most one frame in a row unshown, or never one");
+      check(skipped >= 20, "fewer than a third of the frames unshown behind a full queue");
+    } else if (refresh) {
+      check(skipped == 0, "a frame was not shown though a refresh had passed since the last");
+    } else {
+      check(skipped > 0, "no frame went unshown within a refresh of the last present");
+      check(fake::most_frames_per_present() <= 4, "more than 3 frames in a row went unshown");
     }
   } else if (strcmp(g_case, "timer-fails") == 0) {
     fake::timer(2);

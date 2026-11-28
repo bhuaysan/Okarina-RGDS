@@ -82,6 +82,8 @@ int swaps();  // eglSwapBuffers calls so far
 // next (1 when every frame is shown).
 int frames_at_last_swap();
 int most_frames_per_present();
+// Round 115: whether a swap followed the n-th session_frame() call (1 is the first frame).
+bool frame_shown(int n);
 // Each session_frame() takes `ms` milliseconds from now on (a replay slower than the guest).
 void frame_ms(int ms);
 
