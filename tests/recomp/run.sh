@@ -240,9 +240,19 @@ printf '%s\n' "$LAST_OUT" | grep -q "refused by name: block data transfer" &&
   echo "ok:   a form the decoder calls unsupported is refused, not executed" ||
   { echo "FAIL: no refused sequence - the harness may be running regardless"; fail=1; }
 # The CPU must stay pinned: an unpinned oracle accepts ARMv7 words the ARM11 traps on.
-strings "$DIFF" | grep -q -- "-cpu arm11mpcore" &&
-  echo "ok:   the oracle invocation is pinned to -cpu arm11mpcore" ||
-  { echo "FAIL: the oracle invocation is not pinned in build/diff_test"; fail=1; }
+# Seen from outside, not through `strings`: a Release build merges the literal's tail with
+# another string, so the text is not in the binary whole (review 197 N9). A qemu-arm in front
+# of PATH records the arguments the harness really passes, then runs the real one.
+QSPY=$FIX/qemu-spy; rm -rf "$QSPY"; mkdir -p "$QSPY"
+REALQ=$(command -v qemu-arm || true)
+printf '#!/bin/sh\necho "$1 $2" >>"%s/args"\nexec "%s" "$@"\n' "$QSPY" "$REALQ" >"$QSPY/qemu-arm"
+chmod +x "$QSPY/qemu-arm"
+PATH="$QSPY:$PATH" "$DIFF" >/dev/null 2>&1 || true
+if [ -s "$QSPY/args" ] && [ "$(sort -u "$QSPY/args")" = "-cpu arm11mpcore" ]; then
+  echo "ok:   the oracle invocation is pinned to -cpu arm11mpcore"
+else
+  echo "FAIL: the oracle was not always invoked with -cpu arm11mpcore: $(sort -u "$QSPY/args" 2>/dev/null | head -n 3)"; fail=1
+fi
 # Falsification: one bit of one expected value must surface as one mismatch.
 expect 1 "a corrupted expectation is reported" "$DIFF" --corrupt
 case "$LAST_OUT" in

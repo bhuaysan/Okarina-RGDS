@@ -15,10 +15,12 @@
 #                owner accepts it by looking (D14); an existing set is never rewritten.
 #   capture-dir  an existing --capture recording to reuse; without it the real program is
 #                recorded afresh (1001 frames, a few minutes) into a temporary directory
-# Needs: build/guest/guest (sh tools/build-guest.sh), build/pica-replay (cmake --build build),
-#        build/import/code.elf (all relative to this checkout, a worktree's own build/).
+# Needs: $BUILD/guest/guest (cmake --build builds it), $BUILD/pica-replay and
+#        $BUILD/import/code.elf. BUILD (default build, relative to this checkout) names the
+#        build directory, so a scratch build is checked with its own guest and ELF.
 #        Environment: ROM overrides the ROM argument, TOL the tolerance, PICA_REPLAY the replay
-#        tool.
+#        tool (default $BUILD/pica-replay). Temporary files (a 1001-frame capture is large) go
+#        under $BUILD/, not /tmp, which is a small tmpfs on the dev host (review 198).
 #
 # A set holds the pixels of one renderer (radeonsi and llvmpipe differ, review 179). The renderer
 # is the one the replay picks on this host; LIBGL_ALWAYS_SOFTWARE=1 selects llvmpipe. The check
@@ -37,6 +39,9 @@ cd "$(dirname "$0")/.."
 MAKE=0
 if [ "${1:-}" = "--make" ]; then MAKE=1; shift; fi
 err() { echo "golden: ERROR $*"; exit 2; }
+BUILD=${BUILD:-build}
+# Scratch space inside the build directory: /tmp may lack room for the capture.
+mkdir -p "$BUILD" 2>/dev/null || err "cannot create $BUILD"
 COMMON=$(git rev-parse --git-common-dir) || err "not a git checkout; pass the golden directory"
 MAIN=$(cd "$COMMON/.." && pwd)
 
@@ -51,7 +56,7 @@ if [ "${1:-}" = "--device" ]; then
   DEV=${2:-}
   [ -n "$DEV" ] && [ -d "$DEV" ] || err "--device needs the directory of the device's frames"
   SET=${3:-$MAIN/build/golden/title-device}
-  PR=${PICA_REPLAY:-build/pica-replay}
+  PR=${PICA_REPLAY:-$BUILD/pica-replay}
   [ -e "$PR" ] || err "missing $PR"
   [ -e "$SET/renderer.txt" ] || err "$SET/renderer.txt is missing: the set does not name the renderer that made it"
   if [ -e "$DEV/renderer.txt" ] && [ "$(head -n 1 "$DEV/renderer.txt")" != "$(head -n 1 "$SET/renderer.txt")" ]; then
@@ -59,7 +64,7 @@ if [ "${1:-}" = "--device" ]; then
   fi
   TOL=${TOL:-0}
   max=0
-  WORK=$(mktemp -d)
+  WORK=$(mktemp -d "$BUILD/golden-check.XXXXXX") || err "cannot make a temporary directory in $BUILD"
   trap 'rm -rf "$WORK"' EXIT
   for f in 120 250 600; do
     for s in top bottom; do
@@ -89,15 +94,17 @@ fi
 GOLD=${1:-$MAIN/build/golden/title-host}
 CAP=${2:-}
 TOL=${TOL:-0}
-PR=${PICA_REPLAY:-build/pica-replay}
+PR=${PICA_REPLAY:-$BUILD/pica-replay}
 FRAMES="120 250 600"
 ROM=${ROM:-"/home/ben/Projects/3DS Port OoT/Legend of Zelda, The - Ocarina of Time 3D (USA) (En,Fr,Es) (Rev 1).cci:0x2fd800:0x1c00c3f0"}
 
-for f in "$PR" build/guest/guest build/import/code.elf; do
+GUEST=$BUILD/guest/guest
+ELF=$BUILD/import/code.elf
+for f in "$PR" "$GUEST" "$ELF"; do
   [ -e "$f" ] || err "missing $f"
 done
 
-WORK=$(mktemp -d)
+WORK=$(mktemp -d "$BUILD/golden-check.XXXXXX") || err "cannot make a temporary directory in $BUILD"
 trap 'rm -rf "$WORK"' EXIT
 
 # The renderer this host's replay uses, from a 1x1 clear (cheap, before the guest run).
@@ -130,7 +137,7 @@ fi
 if [ -z "$CAP" ]; then
   CAP=$WORK/capture
   rc=0
-  sh tools/run-guest.sh build/import/code.elf 900 build/guest/guest --romfs "$ROM" \
+  sh tools/run-guest.sh "$ELF" 900 "$GUEST" --romfs "$ROM" \
     --save-dir "$WORK/save" --frames 1001 --capture "$CAP" >"$WORK/guest.log" 2>&1 || rc=$?
   [ "$rc" -eq 4 ] || { tail -n 3 "$WORK/guest.log"; err "the guest ended with exit $rc, not END after 1001 frames (4)"; }
 fi

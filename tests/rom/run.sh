@@ -84,7 +84,7 @@ fi
 # 2. The host goldens. A set that is missing or was made on another renderer cannot be compared:
 #    a named skip (golden-check says why), never a pass.
 rc=0
-PICA_REPLAY=$BUILD/pica-replay sh tools/golden-check.sh >"$W/golden-host.txt" 2>&1 || rc=$?
+BUILD=$BUILD PICA_REPLAY=$BUILD/pica-replay sh tools/golden-check.sh >"$W/golden-host.txt" 2>&1 || rc=$?
 last=$(tail -n 1 "$W/golden-host.txt")
 case "$rc:$last" in
   "0:golden: PASS "*) echo "ok:   host goldens: ${last#golden: }" ;;
@@ -97,7 +97,7 @@ esac
 if [ -n "${DEVICE_FRAMES:-}" ]; then
   rc=0
   # shellcheck disable=SC2086
-  PICA_REPLAY=$BUILD/pica-replay sh tools/golden-check.sh --device "$DEVICE_FRAMES" ${DEVICE_SET:-} \
+  BUILD=$BUILD PICA_REPLAY=$BUILD/pica-replay sh tools/golden-check.sh --device "$DEVICE_FRAMES" ${DEVICE_SET:-} \
     >"$W/golden-device.txt" 2>&1 || rc=$?
   last=$(tail -n 1 "$W/golden-device.txt")
   if [ "$rc" -eq 0 ]; then echo "ok:   device goldens: ${last#golden: }"; else echo "FAIL: device goldens (exit $rc): $last"; fail=1; fi
