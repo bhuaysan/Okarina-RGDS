@@ -3,13 +3,42 @@
 read_rgb(path) -> (width, height, rows): rows[y] is a bytes of width*3 (R, G, B per pixel).
 Reads non-interlaced, 8-bit RGB / RGBA / gray / gray+alpha, and 1-8 bit gray and palette images
 (the reference screenshots come as 1-bit, palette, gray and RGB files); alpha is ignored. The
-unfilter loop is the one of app/screen-check.py, which reads 8-bit RGB/RGBA only and keeps its own
-copy (round 107 owns app/). write_rgb(path, width, height, rows) writes 8-bit RGB (tests).
+unfilter loop is unfilter() below, shared with app/screen-check.py (which reads 8-bit RGB/RGBA
+only and imports it from here). write_rgb(path, width, height, rows) writes 8-bit RGB (tests).
 """
 import struct
 import zlib
 
 _SIG = b'\x89PNG\r\n\x1a\n'
+
+
+def unfilter(raw, h, stride, bpp, path='PNG'):
+    """Undo the PNG scanline filters (spec section 9): raw is the inflated IDAT data, h rows of one
+    filter byte and stride bytes; bpp is the bytes per pixel the filters step by (1 below 8 bits).
+    Returns the h rows as bytearrays of stride bytes. The one implementation of the loop; the
+    caller has checked len(raw) >= h * (stride + 1)."""
+    rows, prev = [], bytearray(stride)
+    for y in range(h):
+        f = raw[y * (stride + 1)]
+        line = bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for i in range(stride):
+            a = line[i - bpp] if i >= bpp else 0
+            b = prev[i]
+            c = prev[i - bpp] if i >= bpp else 0
+            if f == 1:
+                line[i] = (line[i] + a) & 0xFF
+            elif f == 2:
+                line[i] = (line[i] + b) & 0xFF
+            elif f == 3:
+                line[i] = (line[i] + (a + b) // 2) & 0xFF
+            elif f == 4:
+                pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 0xFF
+            elif f != 0:
+                raise ValueError(path + ': bad filter type')
+        rows.append(line)
+        prev = line
+    return rows
 
 
 def read_rgb(path):
@@ -42,26 +71,8 @@ def read_rgb(path):
     raw = zlib.decompress(b''.join(idat))
     if len(raw) < h * (stride + 1):
         raise ValueError(path + ': truncated image data')
-    out, prev = [], bytearray(stride)
-    for y in range(h):
-        f = raw[y * (stride + 1)]
-        line = bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
-        for i in range(stride):
-            a = line[i - bpp] if i >= bpp else 0
-            b = prev[i]
-            c = prev[i - bpp] if i >= bpp else 0
-            if f == 1:
-                line[i] = (line[i] + a) & 0xFF
-            elif f == 2:
-                line[i] = (line[i] + b) & 0xFF
-            elif f == 3:
-                line[i] = (line[i] + (a + b) // 2) & 0xFF
-            elif f == 4:
-                pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
-                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 0xFF
-            elif f != 0:
-                raise ValueError(path + ': bad filter type')
-        prev = line
+    out = []
+    for line in unfilter(raw, h, stride, bpp, path):
         row = bytearray(w * 3)
         for x in range(w):
             if depth == 8:

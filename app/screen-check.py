@@ -10,11 +10,16 @@ screenshot's pixel there, R, G and B (the screenshot's alpha is the display's). 
 the device's Mali may differ by <tolerance> per channel; up to <edge-pixels> pixels (default 0)
 may differ by more — the two rasterizers' rules for pixels a triangle edge cuts are not the same.
 Prints "SCREEN CHECK: PASS max <d>, <n> pixels past the tolerance" or "SCREEN CHECK: FAIL ...".
-Reads 8-bit RGB/RGBA PNGs, non-interlaced, with Python's zlib (no outside module).
+Reads 8-bit RGB/RGBA PNGs, non-interlaced, with Python's zlib (no outside module); the scanline
+unfilter is tools/pngread.py's.
 """
+import os
 import struct
 import sys
 import zlib
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tools'))
+import pngread  # noqa: E402  (the one PNG unfilter loop, tools/pngread.py)
 
 
 def read_png(path):
@@ -35,25 +40,9 @@ def read_png(path):
         p += 12 + n
     raw = zlib.decompress(idat)
     stride = w * bpp
-    rows, prev = [], bytearray(stride)
-    for y in range(h):
-        f = raw[y * (stride + 1)]
-        line = bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
-        for i in range(stride):
-            a = line[i - bpp] if i >= bpp else 0
-            b = prev[i]
-            c = prev[i - bpp] if i >= bpp else 0
-            if f == 1:
-                line[i] = (line[i] + a) & 0xFF
-            elif f == 2:
-                line[i] = (line[i] + b) & 0xFF
-            elif f == 3:
-                line[i] = (line[i] + (a + b) // 2) & 0xFF
-            elif f == 4:
-                pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
-                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 0xFF
-        rows.append(bytes(line))
-        prev = line
+    if len(raw) < h * (stride + 1):
+        raise ValueError(path + ': truncated image data')
+    rows = [bytes(r) for r in pngread.unfilter(raw, h, stride, bpp, path)]
     return w, h, bpp, rows
 
 

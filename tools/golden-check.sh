@@ -42,7 +42,7 @@ err() { echo "golden: ERROR $*"; exit 2; }
 BUILD=${BUILD:-build}
 # Scratch space inside the build directory: /tmp may lack room for the capture.
 mkdir -p "$BUILD" 2>/dev/null || err "cannot create $BUILD"
-COMMON=$(git rev-parse --git-common-dir) || err "not a git checkout; pass the golden directory"
+COMMON=$(git rev-parse --git-common-dir 2>/dev/null) || err "not a git checkout (the golden set is found through git's common directory)"
 MAIN=$(cd "$COMMON/.." && pwd)
 
 # --device <frames-dir> [set-dir]: the device-set mode (round 106). The RG DS's frames in
@@ -107,7 +107,9 @@ done
 WORK=$(mktemp -d "$BUILD/golden-check.XXXXXX") || err "cannot make a temporary directory in $BUILD"
 trap 'rm -rf "$WORK"' EXIT
 
-# The renderer this host's replay uses, from a 1x1 clear (cheap, before the guest run).
+# The renderer this host's replay uses, from a 1x1 clear (cheap, before the guest run). This is
+# its own process, so its GL context is its own: each replay below is a process of its own too,
+# and no context is shared between the probe and a replay (tests/tools/run.sh checks the pids).
 rc=0
 "$PR" clear "$WORK/probe.png" 1 1 000000FF 000000FF >"$WORK/probe.log" 2>&1 || rc=$?
 [ "$rc" -eq 0 ] || err "the renderer probe ended with exit $rc: $(tail -n 1 "$WORK/probe.log")"
