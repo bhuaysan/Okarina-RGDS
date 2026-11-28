@@ -77,6 +77,7 @@ std::atomic<int> g_live{0};  // reopen threads started and not yet ended (stop()
 // Counters: written by the callback (relaxed: each has one writer), read by the render thread.
 std::atomic<uint32_t> c_read{0}, c_underruns{0}, c_callbacks{0}, c_reopened{0};
 std::atomic<uint64_t> c_silent{0}, c_first{0}, c_last{0};
+std::atomic<int32_t> c_rate{0};  // round 111: the open stream's rate
 std::atomic<int32_t> c_min{0}, c_max{0};
 // The stream's own underruns: those of closed streams, and the open one's as its callback last
 // read them (AAudioStream_get*() is allowed in the callback; no other thread touches a stream
@@ -164,6 +165,7 @@ bool open_stream() {
     return false;
   }
   g_pos = g_count = 0;
+  c_rate.store(rate, std::memory_order_relaxed);
   g_stream = s;
   g_serial = serial;
   g_serial_seen.store(serial);
@@ -308,6 +310,7 @@ Counts counts() {
   c.reopened = c_reopened.load(std::memory_order_relaxed);
   c.bad = c_bad.load(std::memory_order_relaxed);
   c.xruns = c_xruns_closed.load() + c_xruns_open.load();
+  c.rate = c_rate.load(std::memory_order_relaxed);
   return c;
 }
 

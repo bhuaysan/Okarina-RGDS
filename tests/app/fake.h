@@ -71,5 +71,18 @@ int egl_misuse();
 void no_surfaceless(bool none);
 // Each part of the depth check (--ei depthcheck 1: 16 parts) takes `ms` milliseconds from now on.
 void depth_check_ms(int ms);
+// Round 111: GL_EXT_disjoint_timer_query from now on: 0 missing (the default), 1 present, 2
+// present and its begin fails with GL_INVALID_OPERATION (the RG DS on a surfaceless context).
+// session_frame() fails (2) when GL's error flag is set, as the replay does.
+void timer(int mode);
+// Each eglSwapBuffers takes `ms` milliseconds from now on (a swap that waits for a refresh).
+void swap_ms(int ms);
+int swaps();  // eglSwapBuffers calls so far
+// session_frame() calls before the last swap; the most frames replayed from one present to the
+// next (1 when every frame is shown).
+int frames_at_last_swap();
+int most_frames_per_present();
+// Each session_frame() takes `ms` milliseconds from now on (a replay slower than the guest).
+void frame_ms(int ms);
 
 }  // namespace fake

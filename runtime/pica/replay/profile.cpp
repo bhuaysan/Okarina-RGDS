@@ -14,6 +14,7 @@ uint64_t g_since = 0;  // when it last started running
 
 bool on = false, finish = false;
 uint64_t ns[kStages];
+uint64_t count[kStages];
 
 uint64_t now_ns() {
   struct timespec t;
@@ -21,7 +22,10 @@ uint64_t now_ns() {
   return uint64_t(t.tv_sec) * 1000000000ull + uint64_t(t.tv_nsec);
 }
 
-void reset() { memset(ns, 0, sizeof ns); }
+void reset() {
+  memset(ns, 0, sizeof ns);
+  memset(count, 0, sizeof count);
+}
 
 void gpu_wait() {
   if (!on || !finish) return;
@@ -39,6 +43,7 @@ Scope::Scope(Stage s) {
   if (g_current >= 0) ns[g_current] += t - g_since;
   previous_ = g_current;
   g_current = s;
+  ++count[s];
   g_since = t;
   active_ = true;
 }

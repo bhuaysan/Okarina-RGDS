@@ -24,7 +24,9 @@
 // also log the GPU time of each replayed frame's work from timer queries (GpuTimer), where the
 // GPU has GL_EXT_disjoint_timer_query. Since round 089 the MEASURE line also has the mean rate
 // (frames shown per second over the window), and with profile 1 or 2 the guest is started with
-// --measure 100: its own stages go to guest.log, every 100 frames ("guest: MEASURE ...").
+// --measure 100: its own stages go to guest.log, every 100 frames ("guest: MEASURE ..."). Since
+// round 111 they also split each interval between two frames shown by cause (Causes: "MEASURE
+// causes" lines) and give the sound over the window ("MEASURE audio": the rate and the silence).
 //
 // Sound (round 104, audio.h): unless --ei audio 0, an AAudio stream plays the guest's audio ring,
 // and the boundary is created with audio_consumer set, so the guest is paced by the stream (D24;
@@ -339,6 +341,17 @@ struct GpuTimer {
       return;
     }
     begin(kTimeElapsed, id[next]);
+    // Round 111: since round 107 the replay runs with the context current on no surface, and the
+    // RG DS's Mali refuses the begin there with GL_INVALID_OPERATION, which the replay's own error
+    // check then took as its own ("FAIL GL: bind 0x0502 ..." at the first measured frame: every
+    // --ei profile run ended FAIL). A refused begin is taken here, said once, and the timer is
+    // off for the run; the stage times do not need it.
+    if (const GLenum e = glGetError(); e != GL_NO_ERROR) {
+      usable = false;
+      LOG("GPU timer: the begin of a TIME_ELAPSED query failed (GL error 0x%x): no timer queries "
+          "from here on", e);
+      return;
+    }
     running = true;
   }
   void stop() {
@@ -347,6 +360,94 @@ struct GpuTimer {
     pending[next] = true;
     next = (next + 1) % kRing;
     running = false;
+  }
+};
+
+// Round 111 (ROADMAP item 75, D26 rule 5): with --ei profile 1 or 2, where the time between two
+// frames shown in the measure window goes. Each interval (from one frame's swaps done to the
+// next's) is split into the app's wait for the guest's frames, the replay's stages (profile.h:
+// shader builds and texture uploads, the cache misses; read-backs; DisplayTransfer; the rest of
+// the replay), the present (the screens' textures and the blit, without the swaps), the swaps,
+// and what is left (the loop itself). An interval over kSlowNs took more than one refresh; it is
+// counted under its largest part. The parts are CPU time on this thread (CLOCK_MONOTONIC): GPU
+// work shows where the CPU waits for it, mostly in the swaps.
+struct Causes {
+  enum : int { kWait, kShader, kTexture, kReadBack, kTransfer, kReplay, kPresent, kSwap, kOther, kN };
+  static constexpr uint64_t kRefreshNs = 16666667, kSlowNs = 20000000;  // 60 Hz; 1.2 refreshes
+  uint64_t snap[profile::kStages] = {}, snap_count[profile::kStages] = {};
+  uint64_t wait = 0, present = 0, swap = 0;  // since the last frame shown
+  uint64_t last = 0;                         // when the last frame was shown; 0 before the first
+  uint64_t intervals = 0, slow = 0, two = 0, more = 0;
+  uint64_t all_ns[kN] = {}, slow_ns[kN] = {}, by_count[kN] = {}, by_ns[kN] = {};
+  uint64_t builds = 0, uploads = 0, slow_builds = 0, slow_uploads = 0;
+  void take() {
+    memcpy(snap, profile::ns, sizeof snap);
+    memcpy(snap_count, profile::count, sizeof snap_count);
+    wait = present = swap = 0;
+  }
+  uint64_t d(int stage) const { return profile::ns[stage] - snap[stage]; }
+  void shown(uint64_t t) {
+    if (last == 0) {
+      last = t;
+      take();
+      return;
+    }
+    const uint64_t interval = t - last;
+    uint64_t part[kN];
+    part[kWait] = wait;
+    part[kShader] = d(profile::kShader);
+    part[kTexture] = d(profile::kTexUpload);
+    part[kReadBack] = d(profile::kGpuWait) + d(profile::kReadColour) + d(profile::kDetileColour) +
+                      d(profile::kDepthPass) + d(profile::kDetileDepth);
+    part[kTransfer] = d(profile::kTransfer);
+    part[kReplay] = d(profile::kParse) + d(profile::kDraw) + d(profile::kFlush) + d(profile::kLoad);
+    part[kPresent] = present;
+    part[kSwap] = swap;
+    uint64_t sum = 0;
+    for (int c = 0; c < kOther; ++c) sum += part[c];
+    part[kOther] = interval > sum ? interval - sum : 0;
+    const uint64_t b = profile::count[profile::kShader] - snap_count[profile::kShader];
+    const uint64_t u = profile::count[profile::kTexUpload] - snap_count[profile::kTexUpload];
+    ++intervals;
+    builds += b, uploads += u;
+    for (int c = 0; c < kN; ++c) all_ns[c] += part[c];
+    if (interval > kSlowNs) {
+      ++slow;
+      if (interval > 2 * kRefreshNs + kRefreshNs / 5) ++more;
+      else ++two;
+      int largest = 0;
+      for (int c = 1; c < kN; ++c)
+        if (part[c] > part[largest]) largest = c;
+      ++by_count[largest];
+      by_ns[largest] += part[largest];
+      for (int c = 0; c < kN; ++c) slow_ns[c] += part[c];
+      slow_builds += b, slow_uploads += u;
+    }
+    last = t;
+    take();
+  }
+  void log() const {
+    static const char* const kName[kN] = {"wait", "shader", "texture", "read-back", "transfer",
+                                          "replay", "present", "swap", "other"};
+    char by[600] = "", all[600] = "", in_slow[600] = "";
+    for (int c = 0; c < kN; ++c) {
+      size_t n = strlen(by);
+      snprintf(by + n, sizeof by - n, "%s%s %llu/%.1f", c ? ", " : "", kName[c],
+               (unsigned long long)by_count[c], double(by_ns[c]) / 1e6);
+      n = strlen(all);
+      snprintf(all + n, sizeof all - n, "%s%s %.1f", c ? ", " : "", kName[c], double(all_ns[c]) / 1e6);
+      n = strlen(in_slow);
+      snprintf(in_slow + n, sizeof in_slow - n, "%s%s %.1f", c ? ", " : "", kName[c],
+               double(slow_ns[c]) / 1e6);
+    }
+    LOG("MEASURE causes: %llu intervals between frames shown, %llu over %.1f ms (%llu of two "
+        "refreshes, %llu of more); by their largest part, count/ms of that part: %s",
+        (unsigned long long)intervals, (unsigned long long)slow, double(kSlowNs) / 1e6,
+        (unsigned long long)two, (unsigned long long)more, by);
+    LOG("MEASURE causes: ms in the slow intervals: %s; shader builds %llu, texture uploads %llu",
+        in_slow, (unsigned long long)slow_builds, (unsigned long long)slow_uploads);
+    LOG("MEASURE causes: ms in all intervals: %s; shader builds %llu, texture uploads %llu", all,
+        (unsigned long long)builds, (unsigned long long)uploads);
   }
 };
 
@@ -374,7 +475,13 @@ struct Run {
   uint32_t pauses = 0, pause_guest_timeouts = 0, pause_audio_timeouts = 0;
   uint64_t paused_ns = 0;
   char ended[160] = "";  // why the run ended, for the END line
+  // Round 111: frames replayed and not shown because a newer one was ready, and how many in a row
+  // up to now.
+  uint32_t skipped = 0, skipped_in_row = 0;
 };
+
+// Round 111: frames in a row not shown at most (play(): the newest ready frame is shown).
+constexpr uint32_t kMaxSkipped = 3;
 
 void end(Run& r, const char* why) {
   r.ok = false;
@@ -513,6 +620,9 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   // turn until round 081), the present before the swaps, the swaps; the replay's own are
   // profile::ns.
   uint64_t app_wait = 0, app_shown = 0, app_present = 0, app_swap = 0;
+  Causes causes;  // round 111: with profile 1 or 2
+  audio::Counts audio_at_window;  // round 111: the sink's counts at the window's first frame
+  uint64_t audio_window_from = 0;
   bool counting = false;
   uint64_t first = 0, measure_from = 0, measure_to = 0;
   bool stopping = false;
@@ -591,9 +701,12 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       gpu_timer.poll(true);
       gpu_timer.reset();
       app_wait = app_shown = app_present = app_swap = 0;
+      causes = Causes();
+      causes.take();
+      if (sound) audio_at_window = audio::counts(), audio_window_from = w0;
     }
     const bool counted = counting && !stopping;
-    if (counted) app_wait += w0 - wait0;
+    if (counted) app_wait += w0 - wait0, causes.wait += w0 - wait0;
     if (counted) gpu_timer.start();
     const int rc = session_frame(session, record, size, k, nullptr);
     gpu_timer.stop();
@@ -610,12 +723,25 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     // Until a DisplayTransfer has loaded both screens nothing is shown (the game's first frames).
     uint32_t rows[2];
     if (!session_screen_loaded(session, 0) || !session_screen_loaded(session, 1)) continue;
+    // Round 111 (D24 amended, ROADMAP item 75): the frame queue blocks the guest, because frame
+    // records are deltas and every one must be replayed; so when the app falls behind real time
+    // it catches up by not presenting a frame whose successor is already published - the newest
+    // ready frame is the one shown. A present (two swaps, each waiting for a buffer of its
+    // display) costs about as much as a replay, so a frame not shown is about half a frame's work
+    // saved. At most kMaxSkipped frames in a row go unshown, so a replay that stays slower than
+    // real time still shows every (kMaxSkipped + 1)-th frame instead of freezing the picture.
+    if (boundary::load(c.frame_seq) != k && r.skipped_in_row < kMaxSkipped) {
+      ++r.skipped, ++r.skipped_in_row;
+      continue;
+    }
+    r.skipped_in_row = 0;
     uint64_t swap = 0;
     bool shown = true;
     {
       // Round 107: the surfaces only under the lock, and current only inside it; paused (a
       // pause() between the loop's top and here), the frame is replayed but not shown.
       std::lock_guard<std::mutex> l(g_present_mu);
+      const uint64_t p_all = now_ns();
       for (int i = 0; i < 2 && shown && !g_paused; ++i) {
         const uint64_t p0 = now_ns();
         const GLuint image = session_screen_texture(session, i, &rows[i]);
@@ -632,8 +758,9 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
         if (counted) app_shown += p1 - p0, app_present += now_ns() - p1;
       }
       eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context);
+      if (counted) causes.present += now_ns() - p_all;
     }
-    if (counted) app_present -= swap, app_swap += swap;
+    if (counted) app_present -= swap, app_swap += swap, causes.present -= swap, causes.swap += swap;
     if (!shown) {
       end(r, "a screen could not be shown");
       boundary::request_stop(m);
@@ -648,6 +775,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     }
     if (!stopping && t >= measure_from && ntimes == 0) measured_from_k = k - 1;
     if (!stopping && t >= measure_from && ntimes < max_times) times[ntimes++] = t;
+    if (counted && g_opt.profile != 0) causes.shown(t);
     if (!stopping && g_opt.measure_s > 0 && t >= measure_to) {
       // The measurement: intervals between frames shown, sorted.
       const size_t n = ntimes - 1;
@@ -683,6 +811,18 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
             double(p[profile::kDepthPass]) / f, double(p[profile::kDetileDepth]) / f,
             double(p[profile::kTransfer]) / f, double(app_shown) / f, double(app_present) / f,
             double(app_swap) / f);
+      }
+      if (g_opt.profile != 0) causes.log();
+      if (sound && audio_window_from != 0) {
+        const audio::Counts a = audio::counts();
+        const double s = double(now_ns() - audio_window_from) / 1e9;
+        const double out = s * double(a.rate);
+        LOG("MEASURE audio over the window (%.1f s): read %u frames, %.2f a second (204.55 is real "
+            "time), underruns %u, silence %llu of %.0f output frames at %d Hz (%.2f %%), xruns %d",
+            s, a.read - audio_at_window.read, double(a.read - audio_at_window.read) / s,
+            a.underruns - audio_at_window.underruns,
+            (unsigned long long)(a.silent - audio_at_window.silent), out, a.rate,
+            out > 0 ? 100.0 * double(a.silent - audio_at_window.silent) / out : 0.0, a.xruns);
       }
       if (gpu_timer.usable) {
         gpu_timer.poll(true);
@@ -763,7 +903,7 @@ void finish(Run& r) {
       "underruns %u (%llu frames of silence), xruns %d, guest audio timeouts %u dropped %u, "
       "callbacks %u of %d-%d frames, reopened %u; waits for a frame: the first %llu ms, the "
       "longest after it %llu ms; paused %u times for %llu ms (guest timeouts in them: frame queue "
-      "%u, audio %u); ended: %s",
+      "%u, audio %u); not shown, a newer frame ready: %u; ended: %s",
       ok ? "ok" : "FAIL", k, c.frame_seq, c.frame_done, c.guest_timeouts, c.app_timeouts,
       c.run_state, c.exit_code, code, sound ? "on" : "off", a.read, c.audio_written, audio_rate,
       a.underruns, (unsigned long long)a.silent, a.xruns, c.audio_timeouts, c.audio_dropped,
@@ -771,7 +911,7 @@ void finish(Run& r) {
       (unsigned long long)(r.first_wait_ns / 1000000ull),
       (unsigned long long)(r.longest_wait_ns / 1000000ull), r.pauses,
       (unsigned long long)(r.paused_ns / 1000000ull), r.pause_guest_timeouts,
-      r.pause_audio_timeouts, r.ended[0] ? r.ended : "?");
+      r.pause_audio_timeouts, r.skipped, r.ended[0] ? r.ended : "?");
 }
 
 void* run(void*) {

@@ -5,6 +5,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "profile.h"
+
 namespace fshader {
 
 Cache::~Cache() {
@@ -37,6 +39,8 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
     *program = entries_[i].program;
     return pica::kNumRegs;
   }
+  // Round 111: a miss's translation, compile and link count as the shader stage (profile.h).
+  profile::Scope build(profile::kShader);
   char* source;
   const uint32_t stop = pica::combiner_glsl(c, v, textures, &source, alpha_func);
   if (stop != pica::kNumRegs) return stop;

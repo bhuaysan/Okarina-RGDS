@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "profile.h"
 #include "texture.h"
 
 namespace textures {
@@ -81,6 +82,7 @@ uint32_t Cache::bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src) {
   }
   if (texture == 0) {
     bool bad;
+    profile::Scope scope(profile::kTexUpload);  // round 111: a miss's decode and upload
     if (!upload(t, src, &texture, &bad)) return bad ? pica::texunit_reg(n, 4) : 0x111;
     ++decodes_;
     if (n_ == cap_) {

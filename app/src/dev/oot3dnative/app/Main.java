@@ -12,8 +12,9 @@
 //   wait     the boundary's wait timeout in ms (default 1000 since round 107, WAIT_MS; S11's 100)
 //   depthcheck 1: before the guest starts, check the renderer's depth/stencil read-back on all
 //            2^24 depths on this GPU and log the result (round 079, ledger A167; default 0)
-//   profile  1: log the measured frames' time per stage (round 081, app/jni/app.cpp); 2: the
-//            same with glFinish before each read-back and before the swaps (default 0)
+//   profile  1: log the measured frames' time per stage (round 081, app/jni/app.cpp), and since
+//            round 111 the intervals over one refresh by cause and the sound over the window;
+//            2: the same with glFinish before each read-back and before the swaps (default 0)
 //   audio    1: play the guest's audio through an AAudio stream, which then paces the guest
 //            (round 104, app/jni/audio.cpp); 0: no sound, the guest unpaced as before (default 1)
 //   audiohw  the audio ring's high-water mark in audio frames of 4.9 ms, 1-32 (default 8)

@@ -20,6 +20,7 @@ struct Counts {
   int32_t min_frames = 0, max_frames = 0;  // numFrames of the callbacks, smallest and largest
   int32_t xruns = 0;        // AAudioStream_getXRunCount: the stream's own underruns, all streams
   uint32_t reopened = 0;    // streams reopened after an error callback (a route change)
+  int32_t rate = 0;         // round 111: the rate of the stream opened last (output frames a second)
   bool bad = false;         // read_audio found a broken index: the callback stopped reading
 };
 
