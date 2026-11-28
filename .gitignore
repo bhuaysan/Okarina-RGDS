@@ -84,3 +84,7 @@ qemu_*.core
 # --- Claude Code local state (worktrees, locks); the project skill is versioned ---
 .claude/*
 !.claude/skills/
+
+# leftovers of the retired overnight loop (round 110); 012-differential-first holds uncommitted work
+.night/
+.night-worktrees/
