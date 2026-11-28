@@ -7,9 +7,9 @@
 #   build/pica-replay replay <dir> [<frame> <top.png> <bottom.png>]
 #
 # It ends "guest: END after 18900 frames" (about 30 s on the host). The run needs the owner's ROM,
-# so tests/run.sh only checks that the guest accepts this file. The replay of the recording stops
-# at frame 16568, in the crawlspace: "pica: STOP TEXENV1_SOURCE (0x0C8) frame 16568", a combiner
-# stage whose alpha reads the fragment-lighting colour (source 1) while lighting is disabled.
+# so tests/run.sh only checks that the guest accepts this file. The replay of the recording ends
+# "pica: END after 18901 frames" (round 113; up to item 78 it stopped at frame 16568 in the
+# crawlspace, "pica: STOP TEXENV1_SOURCE (0x0C8)").
 #
 # Written in closed loop and committed open loop: a throwaway guest (never in git) read Link's
 # position each frame and steered the circle pad towards waypoints, relative to the camera; its
@@ -31,259 +31,280 @@
 #   17783 A opens the chest; Link lifts the sword out ("You got the Kokiri Sword!", the save
 #               byte of A281 goes 0 -> 1 at frame 18260); A at 18500 and 18600 turns the text's
 #               pages; from about 18730 Link stands by the open chest under control.
-# The boulder is timed by frame: a change before 17356 that makes Link late or early meets it.
-# The script holds 254 of the 256 lines the guest takes.
+# The frames above are those of a run of this file on main 56aab9c's timing.
+#
+# Anchors (round 113, docs/guest-process.md section 11; ledger A353). Only the title's START is
+# absolute; every later line counts from the last anchor before it, a request the game makes of
+# our own handlers: the save files at the file select (frame 750 above), the save write (1332),
+# the file select again (1452), then the scene or room file read at each load - the opening's
+# link (1818), spot00 (3786), spot04 room 1 (5472) and room 0 (8494), Link's house (10428), the
+# forest on the way out (13576) and the maze's room 2 (16620). So a run whose timing changes
+# before a load keeps its later lines in step with the game: with START 100 frames later (750,
+# 756) every anchor and the sword come exactly 100 frames later (round 113, --frames 19000; the
+# absolute version of round 099 passes that case too, its presses after the title have slack).
+# Whether the boulder's phase starts with the maze's room load is not tested: a change between
+# 16620 and 17356 may still make Link meet it.
 650 START
 656 none
-900 A
-906 none
-1000 START
-1006 none
-1150 A
-1156 none
-1300 A
-1306 none
-1450 A
-1456 none
-1550 UP
-1556 none
-1600 A
-1606 none
-1750 A
-1756 none
-1900 A
-1906 none
-2050 A
-2056 none
-2200 A
-2206 none
-2350 A
-2356 none
-2500 A
-2506 none
-2650 A
-2656 none
-2800 A
-2806 none
-2950 A
-2956 none
-3100 A
-3106 none
-3250 A
-3256 none
-3400 A
-3406 none
-3550 A
-3556 none
-3700 A
-3706 none
-3850 A
-3856 none
-4000 A
-4006 none
-4150 A
-4156 none
-4300 A
-4306 none
-4450 A
-4456 none
-4600 A
-4606 none
-4750 A
-4756 none
-4900 A
-4906 none
-5050 A
-5056 none
-5200 A
-5206 none
-5350 A
-5356 none
-5500 A
-5506 none
-5650 A
-5656 none
-5800 A
-5806 none
-5950 A
-5956 none
-6100 A
-6106 none
-6250 A
-6256 none
-6400 A
-6406 none
-6550 A
-6556 none
-6700 A
-6706 none
-6850 A
-6856 none
-7000 A
-7006 none
-7150 A
-7156 none
-7300 A
-7306 none
-7450 A
-7456 none
-7600 A
-7606 none
-7750 A
-7756 none
-7900 A
-7906 none
-8050 A
-8056 none
-8200 A
-8206 none
-8350 A
-8356 none
-8500 A
-8506 none
-8650 A
-8656 none
-8800 A
-8806 none
-8950 A
-8956 none
-9100 A
-9106 none
-9250 A
-9256 none
-9400 A
-9406 none
-9550 A
-9556 none
-9700 A
-9706 none
-9850 A
-9856 none
-10000 A
-10006 none
-10150 A
-10156 none
-10300 A
-10306 none
-10450 A
-10456 none
-10600 A
-10606 none
-10750 A
-10756 none
-10900 A
-10906 none
-11050 A
-11056 none
-11200 A
-11206 none
-11350 A
-11356 none
-11500 A
-11506 none
-11650 A
-11656 none
-11800 A
-11806 none
-11950 A
-11956 none
-12100 A
-12106 none
-12250 A
-12256 none
-12400 A
-12406 none
-12550 A
-12556 none
-12700 A
-12706 none
-12850 A
-12856 none
-13000 A
-13006 none
-13150 A
-13156 none
-13300 A
-13306 none
-13400 none CPAD -156 0
-14300 none
-14400 A
-14406 none
-14550 A
-14556 none
-14700 A
-14706 none
-14800 none CPAD 0 -156
-15100 none CPAD 78 -135
-15191 none CPAD 128 -89
-15199 none CPAD 155 14
-15203 none CPAD 110 -110
-15213 none CPAD 147 -53
-15225 none CPAD 154 27
-15237 none CPAD 120 100
-15253 none CPAD 66 141
-15277 none CPAD 0 156
-15325 none CPAD -66 141
-15359 none CPAD 0 156
-15421 none CPAD 66 141
-15439 none CPAD 0 156
-15449 none CPAD -78 135
-15497 none CPAD -154 -27
-15583 none CPAD -147 53
-15595 none CPAD -110 110
-15615 none CPAD -53 147
-15643 none CPAD 27 154
-15663 none CPAD -53 147
-15711 none CPAD 27 154
-15855 none CPAD -66 141
-15937 none CPAD 0 156
-16101 none CPAD 156 0
-16127 none CPAD 147 53
-16133 none CPAD 120 100
-16139 none CPAD 89 128
-16143 none CPAD 128 89
-16157 none CPAD 100 120
-16171 none CPAD 53 147
-16175 none CPAD 0 156
-16177 none
-16197 none CPAD -154 -27
-16209 none CPAD -155 14
-16217 none CPAD -141 66
-16225 none CPAD -110 110
-16233 none CPAD -66 141
-16237 A
-16243 none CPAD -78 135
-16803 none CPAD -14 155
-16903 none CPAD -100 120
-16925 none CPAD 66 -141
-16965 none CPAD 120 -100
-16973 none CPAD 154 -27
-16981 none CPAD 151 40
-16987 none CPAD 120 100
-16993 none CPAD 66 141
-16997 none CPAD -40 151
-16999 none
-17356 none CPAD 27 154
-17381 none CPAD -40 151
-17401 none CPAD 156 0
-17427 none CPAD 141 66
-17437 none CPAD 100 120
-17457 none CPAD 40 151
-17493 none CPAD -27 154
-17521 none CPAD -154 27
-17537 none CPAD -135 78
-17549 none CPAD -100 120
-17567 none CPAD -40 151
-17603 none CPAD 27 154
-17641 none CPAD 141 66
-17661 none CPAD 100 120
-17681 none CPAD 40 151
-17709 none CPAD -27 154
-17741 none CPAD 40 151
-17763 none
-17783 A
-17789 none
-18500 A
-18506 none
-18600 A
-18606 none
+@ open /save00.bin
++150 A
++156 none
++250 START
++256 none
++400 A
++406 none
++550 A
++556 none
+@ open /save00.bin
++118 A
+@ open /save00.bin
++4 none
++98 UP
++104 none
++148 A
++154 none
++298 A
++304 none
+@ romfs /scene/link_0_info.zsi
++82 A
++88 none
++232 A
++238 none
++382 A
++388 none
++532 A
++538 none
++682 A
++688 none
++832 A
++838 none
++982 A
++988 none
++1132 A
++1138 none
++1282 A
++1288 none
++1432 A
++1438 none
++1582 A
++1588 none
++1732 A
++1738 none
++1882 A
++1888 none
+@ romfs /scene/spot00_0_info.zsi
++64 A
++70 none
++214 A
++220 none
++364 A
++370 none
++514 A
++520 none
++664 A
++670 none
++814 A
++820 none
++964 A
++970 none
++1114 A
++1120 none
++1264 A
++1270 none
++1414 A
++1420 none
++1564 A
++1570 none
+@ romfs /scene/spot04_1_info.zsi
++28 A
++34 none
++178 A
++184 none
++328 A
++334 none
++478 A
++484 none
++628 A
++634 none
++778 A
++784 none
++928 A
++934 none
++1078 A
++1084 none
++1228 A
++1234 none
++1378 A
++1384 none
++1528 A
++1534 none
++1678 A
++1684 none
++1828 A
++1834 none
++1978 A
++1984 none
++2128 A
++2134 none
++2278 A
++2284 none
++2428 A
++2434 none
++2578 A
++2584 none
++2728 A
++2734 none
++2878 A
++2884 none
+@ romfs /scene/spot04_0_info.zsi
++6 A
++12 none
++156 A
++162 none
++306 A
++312 none
++456 A
++462 none
++606 A
++612 none
++756 A
++762 none
++906 A
++912 none
++1056 A
++1062 none
++1206 A
++1212 none
++1356 A
++1362 none
++1506 A
++1512 none
++1656 A
++1662 none
++1806 A
++1812 none
+@ romfs /scene/link_0_info.zsi
++22 A
++28 none
++172 A
++178 none
++322 A
++328 none
++472 A
++478 none
++622 A
++628 none
++772 A
++778 none
++922 A
++928 none
++1072 A
++1078 none
++1222 A
++1228 none
++1372 A
++1378 none
++1522 A
++1528 none
++1672 A
++1678 none
++1822 A
++1828 none
++1972 A
++1978 none
++2122 A
++2128 none
++2272 A
++2278 none
++2422 A
++2428 none
++2572 A
++2578 none
++2722 A
++2728 none
++2872 A
++2878 none
++2972 none CPAD -156 0
+@ romfs /scene/spot04_info.zsi
++724 none
++824 A
++830 none
++974 A
++980 none
++1124 A
++1130 none
++1224 none CPAD 0 -156
++1524 none CPAD 78 -135
++1615 none CPAD 128 -89
++1623 none CPAD 155 14
++1627 none CPAD 110 -110
++1637 none CPAD 147 -53
++1649 none CPAD 154 27
++1661 none CPAD 120 100
++1677 none CPAD 66 141
++1701 none CPAD 0 156
++1749 none CPAD -66 141
++1783 none CPAD 0 156
++1845 none CPAD 66 141
++1863 none CPAD 0 156
++1873 none CPAD -78 135
++1921 none CPAD -154 -27
++2007 none CPAD -147 53
++2019 none CPAD -110 110
++2039 none CPAD -53 147
++2067 none CPAD 27 154
++2087 none CPAD -53 147
++2135 none CPAD 27 154
++2279 none CPAD -66 141
++2361 none CPAD 0 156
++2525 none CPAD 156 0
++2551 none CPAD 147 53
++2557 none CPAD 120 100
++2563 none CPAD 89 128
++2567 none CPAD 128 89
++2581 none CPAD 100 120
++2595 none CPAD 53 147
++2599 none CPAD 0 156
++2601 none
++2621 none CPAD -154 -27
++2633 none CPAD -155 14
++2641 none CPAD -141 66
++2649 none CPAD -110 110
++2657 none CPAD -66 141
++2661 A
++2667 none CPAD -78 135
+@ romfs /scene/spot04_2_info.zsi
++183 none CPAD -14 155
++283 none CPAD -100 120
++305 none CPAD 66 -141
++345 none CPAD 120 -100
++353 none CPAD 154 -27
++361 none CPAD 151 40
++367 none CPAD 120 100
++373 none CPAD 66 141
++377 none CPAD -40 151
++379 none
++736 none CPAD 27 154
++761 none CPAD -40 151
++781 none CPAD 156 0
++807 none CPAD 141 66
++817 none CPAD 100 120
++837 none CPAD 40 151
++873 none CPAD -27 154
++901 none CPAD -154 27
++917 none CPAD -135 78
++929 none CPAD -100 120
++947 none CPAD -40 151
++983 none CPAD 27 154
++1021 none CPAD 141 66
++1041 none CPAD 100 120
++1061 none CPAD 40 151
++1089 none CPAD -27 154
++1121 none CPAD 40 151
++1143 none
++1163 A
++1169 none
++1880 A
++1886 none
++1980 A
++1986 none

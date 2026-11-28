@@ -135,6 +135,8 @@ bool romfs_entry(uint32_t table, uint32_t length, uint32_t at, uint32_t* w, uint
 
 }  // namespace
 
+bool fs_romfs_given() { return g_romfs_fd >= 0; }
+
 bool fs_romfs_file(const char* path, uint64_t* offset, uint64_t* size, const char** why) {
   *why = "an \"@ romfs\" anchor needs --romfs";
   if (g_romfs_fd < 0) return false;

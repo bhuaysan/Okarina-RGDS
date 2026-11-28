@@ -129,7 +129,8 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     printf '3 A CPAD - 1\n' >"$FIX/in-cpadsign.txt"
     # Round 113, anchors: a relative line before any anchor, an absolute one after one, "+0", an
     # unknown kind, a name without '/', a '/' in an open name, "//" in a RomFS path, a script
-    # that ends with an anchor, and a RomFS anchor without --romfs or naming no file.
+    # that ends with an anchor, and a RomFS anchor naming no file of --romfs's image (without
+    # --romfs it is accepted: no RomFS read can come, as for every docs/input script below).
     printf '+3 A\n' >"$FIX/in-anrel.txt"; printf '@ open /a\n3 A\n' >"$FIX/in-anabs.txt"
     printf '@ open /a\n+0 A\n' >"$FIX/in-anzero.txt"; printf '@ file /a\n+1 A\n' >"$FIX/in-ankind.txt"
     printf '@ open a\n+1 A\n' >"$FIX/in-anslash.txt"; printf '@ open /a/b\n+1 A\n' >"$FIX/in-andir.txt"
@@ -140,13 +141,12 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     awk 'BEGIN { for (i = 1; i <= 3000; ++i) printf "%d %s\n", i, (i % 2 ? "A+B" : "none") }' >"$FIX/in-long.txt"
     head -c 1048576 /dev/zero | tr '\0' '#' >"$FIX/in-huge.txt"
     in_ok=1
-    for bad in missing norise zero button twice plus space empty cpadbig cpadone cpadword cpadspace cpadsign huge anrel anabs anzero ankind anslash andir antwo anend annone annone-tree; do
+    for bad in missing norise zero button twice plus space empty cpadbig cpadone cpadword cpadspace cpadsign huge anrel anabs anzero ankind anslash andir antwo anend annone-tree; do
       romfs_arg=""
       case $bad in
         missing|huge) want='cannot read the file, or it is not smaller than 1048576 bytes' ;;
         empty|anend) want='the script has no line, or ends with an anchor' ;;
         ankind|anslash|andir|antwo) want='an anchor is not "@ open /<name>" or "@ romfs /<path>"' ;;
-        annone) want='an "@ romfs" anchor needs --romfs' ;;
         annone-tree) want='the RomFS has no file /dir/four.bin with data'
           romfs_arg="$FIX/guest/romfs-tree.bin:$(cat "$FIX/guest/romfs-tree.range")" ;;
         *) want='a line is not "<frame> <buttons>" with rising frames, or "+<frames> <buttons>" after an anchor' ;;

@@ -454,8 +454,9 @@ which that is seen:
 - Lines before the first anchor are absolute, as above, so a script without anchors runs as it
   always did; every line after an anchor is `+<frames>` (1 to 999999999, rising within the
   anchor, `CPAD` as above). A `+` line before the first anchor, an absolute line after one, a
-  script that ends with an anchor, or a RomFS file that the image does not hold (or no
-  `--romfs`) is refused before the game starts.
+  script that ends with an anchor, or a RomFS file that `--romfs`'s image does not hold is
+  refused before the game starts (without `--romfs` no RomFS read can come, so the file is not
+  looked up).
 - An anchor is watched only once every line before it is held and the anchor before it was seen;
   an event before that does not count, and one event sees one anchor. "The next" open or read is
   therefore the first one after the press that leads to it.
@@ -463,8 +464,9 @@ which that is seen:
   counter `--frames` uses), so `+1` is the next frame. The guest prints `guest: input anchor <k>
   open|romfs <name> at frame <n>` when it sees anchor `k`. An anchor never seen holds the last
   line before it for the rest of the run.
-- The game reads a RomFS file whole when it loads it (round 113's run of `sword.input`), so the
-  last file of a load is the anchor that absorbs that load's length.
+- In the run of `docs/input/sword.input` the game reads every RomFS file whole, at offset 0, when
+  it loads it; a load reads several files over up to 18 frames, so an anchor on a file late in a
+  load absorbs more of that load's length than one early in it.
 
 What the guest does with it: at the idle of every VBlank pair, after the relay event, once the
 game has mapped HID's shared memory, it writes one PAD entry as the saved page describes — the

@@ -219,6 +219,9 @@ void hid_input_romfs_read_seen(uint64_t offset, uint64_t size) {
 }
 
 bool hid_input_script_resolve(const char** why) {
+  // Without --romfs the game cannot read the RomFS (OpenFileDirectly stops), so such an anchor
+  // can never be seen: nothing to look up. tests/run.sh runs every docs/input script that way.
+  if (!fs_romfs_given()) return true;
   for (uint32_t k = 0; k < g_anchor_count; ++k) {
     Anchor& a = g_anchors[k];
     if (a.kind != AnchorKind::romfs) continue;
