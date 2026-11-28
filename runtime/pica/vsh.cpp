@@ -219,7 +219,12 @@ void source(Text& t, const Ins& i, uint32_t s, uint32_t* inputs) {
 }
 
 // One arithmetic instruction as a GLSL statement: the value as a vec4, its masked components
-// written. Semantics per "Instructions": DP3/DP4 write the dot product to every component, RCP
+// written. Every product is the PICA's, not IEEE's: the page's "Floating-Point Behavior" table
+// gives "inf * 0" = "0", "Including inside MUL, MAD, DP4, etc.", and "NaN * 0" = "NaN"; so a
+// product of 0 and an infinity is 0 (pmul(), pdot3(), pdot4() in GLSL, pmul() in the
+// interpreter), any other is IEEE's. Round 123: the game's 2D path behind b4 multiplies 0 by
+// rcp(0) for every vertex of the bottom screen's item icons and button labels (z = 0), and IEEE's
+// NaN dropped them. Semantics per "Instructions": DP3/DP4 write the dot product to every component, RCP
 // and RSQ use SRC1's first component, MAX is "max violates IEEE but match GLSL spec" (the
 // page's results: max(0, NaN) = NaN, max(NaN, 0) = 0, i.e. SRC1 > SRC2 ? SRC1 : SRC2), MAD is
 // SRC1 * SRC2 + SRC3, MOVA "Casts the float value given by SRC1 to an integer (truncating the
@@ -253,14 +258,14 @@ void statement(Text& t, const Ins& i, uint32_t* inputs) {
   // The value: text, a source, text, a source, ... as each opcode puts them.
   const char* const* parts;
   static const char* const kAddParts[] = {"(", ") + (", ")"};
-  static const char* const kDp3Parts[] = {"vec4(dot((", ").xyz, (", ").xyz))"};
-  static const char* const kDp4Parts[] = {"vec4(dot(", ", ", "))"};
-  static const char* const kMulParts[] = {"(", ") * (", ")"};
+  static const char* const kDp3Parts[] = {"vec4(pdot3(", ", ", "))"};
+  static const char* const kDp4Parts[] = {"vec4(pdot4(", ", ", "))"};
+  static const char* const kMulParts[] = {"pmul(", ", ", ")"};
   static const char* const kMaxParts[] = {"vmax(", ", ", ")"};
   static const char* const kRcpParts[] = {"vec4(1.0 / (", ").x)"};
   static const char* const kRsqParts[] = {"vec4(inversesqrt((", ").x))"};
   static const char* const kMovParts[] = {"", ""};
-  static const char* const kMadParts[] = {"(", ") * (", ") + (", ")"};
+  static const char* const kMadParts[] = {"pmul(", ", ", ") + (", ")"};
   switch (i.op) {
     case kAdd: parts = kAddParts; break;
     case kDp3: parts = kDp3Parts; break;
@@ -338,6 +343,11 @@ void read(const State& st, const VshConfig& v, const float in[16][4], const Ins&
 
 // MOVA's float to integer, truncated; values beyond +-32768 (any offset there is out of byte
 // bounds anyway) are clamped, NaN is 0, as the GLSL mova() below (ledger A134).
+// The PICA's product (statement() above): 0 times an infinity is 0, the rest is IEEE's.
+float pmul(float a, float b) {
+  return (a == 0.0f && isinf(b)) || (b == 0.0f && isinf(a)) ? 0.0f : a * b;
+}
+
 int32_t mova(float f) {
   if (!(f == f)) return 0;
   const float t = truncf(f);
@@ -359,8 +369,8 @@ void execute(State& st, const VshConfig& v, const float in[16][4], const Ins& i)
       st.cmp[1] = compare(i.cmpy, a[1], b[1]);
       return;
     case kDp3: case kDp4: {
-      float d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-      if (i.op == kDp4) d += a[3] * b[3];
+      float d = pmul(a[0], b[0]) + pmul(a[1], b[1]) + pmul(a[2], b[2]);
+      if (i.op == kDp4) d += pmul(a[3], b[3]);
       for (float& x : r) x = d;
       break;
     }
@@ -370,9 +380,9 @@ void execute(State& st, const VshConfig& v, const float in[16][4], const Ins& i)
     default:
       for (uint32_t k = 0; k < 4; ++k)
         r[k] = i.op == kAdd   ? a[k] + b[k]
-               : i.op == kMul ? a[k] * b[k]
+               : i.op == kMul ? pmul(a[k], b[k])
                : i.op == kMax ? (a[k] > b[k] ? a[k] : b[k])
-               : i.op == kMad ? a[k] * b[k] + c[k]
+               : i.op == kMad ? pmul(a[k], b[k]) + c[k]
                               : a[k];
   }
   float* d = i.dst < 0x10 ? st.o[i.dst] : st.r[i.dst - 0x10];
@@ -562,7 +572,15 @@ uint32_t vsh_glsl(const Gpu& g, const VshConfig& v, char** source, uint32_t* inp
       "  return k > 95 ? vec4(1.0) : c[k];\n"
       "}\n"
       "vec4 vmax(vec4 a, vec4 b) { return mix(b, a, greaterThan(a, b)); }\n"
-      "int mova(float f) { return isnan(f) ? 0 : int(clamp(trunc(f), -32768.0, 32767.0)); }\n");
+      "int mova(float f) { return isnan(f) ? 0 : int(clamp(trunc(f), -32768.0, 32767.0)); }\n"
+      "vec4 pmul(vec4 a, vec4 b) {\n"
+      "  bvec4 za = equal(a, vec4(0.0)), zb = equal(b, vec4(0.0)), ia = isinf(a), ib = isinf(b);\n"
+      "  bvec4 z = bvec4(za.x && ib.x || zb.x && ia.x, za.y && ib.y || zb.y && ia.y,\n"
+      "                  za.z && ib.z || zb.z && ia.z, za.w && ib.w || zb.w && ia.w);\n"
+      "  return mix(a * b, vec4(0.0), z);\n"
+      "}\n"
+      "float pdot3(vec4 a, vec4 b) { vec4 m = pmul(a, b); return m.x + m.y + m.z; }\n"
+      "float pdot4(vec4 a, vec4 b) { vec4 m = pmul(a, b); return m.x + m.y + m.z + m.w; }\n");
   for (uint32_t k = 0; k < w->functions; ++k)
     put(t, "void f%u_%u();\n", w->fn_at[k], w->fn_num[k]);
   put(t, "void pica_end() {\n");
