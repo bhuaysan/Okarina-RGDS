@@ -326,12 +326,25 @@ fi
 # read one word past a list (which a plain build only notices at a page boundary) is a failure.
 # A host whose compiler has no sanitizer runtime says so; it does not pass silently.
 if echo 'int main() { return 0; }' | c++ -x c++ -fsanitize=address,undefined - -o "$FIX/asan-probe" >/dev/null 2>&1; then
-  mkdir -p "$FIX/asan"; nsan=0; bsan=""
+  # runtime/pica is compiled once (objects rebuilt on every run, no cross-run cache, so a stale
+  # object cannot make a test pass), then each test is compiled and linked against them; both
+  # steps run in parallel, the checks below stay sequential and in the old order.
+  rm -rf "$FIX/asan"; mkdir -p "$FIX/asan/obj"; nsan=0; bsan=""
+  SANFLAGS="-std=c++20 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-exceptions -fno-rtti -I runtime/pica -I tests/pica"
+  export SANFLAGS FIX
+  set +e
+  ls runtime/pica/*.cpp | xargs -P "$(nproc)" -I{} sh -c \
+    'o=$FIX/asan/obj/$(basename {} .cpp); c++ $SANFLAGS -c {} -o "$o.o" >"$o.txt" 2>&1'
+  ls tests/pica/t_*.cpp | xargs -P "$(nproc)" -I{} sh -c \
+    't=$(basename {} .cpp); c++ $SANFLAGS {} "$FIX"/asan/obj/*.o -o "$FIX/asan/$t" >"$FIX/asan/$t.txt" 2>&1'
+  set -e
+  for src in runtime/pica/*.cpp; do
+    o="$FIX/asan/obj/$(basename "$src" .cpp)"
+    [ -e "$o.o" ] || { echo "      $src did not compile:"; head -n 8 "$o.txt" | sed 's/^/      /'; }
+  done
   for src in tests/pica/t_*.cpp; do
-    tname=$(basename "$src" .cpp); rm -f "$FIX/asan/$tname"
+    tname=$(basename "$src" .cpp)
     set +e
-    c++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-exceptions -fno-rtti \
-      -I runtime/pica -I tests/pica runtime/pica/*.cpp "$src" -o "$FIX/asan/$tname" >"$FIX/asan/$tname.txt" 2>&1
     [ -x "$FIX/asan/$tname" ] && "$FIX/asan/$tname" >>"$FIX/asan/$tname.txt" 2>&1; sc=$?
     set -e
     if [ "$sc" -eq 0 ] && [ "$(tail -n 1 "$FIX/asan/$tname.txt")" = "PASS ${tname#t_}" ]; then
