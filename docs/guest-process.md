@@ -262,15 +262,17 @@ registers in a `GuestCpu`. The table of calls is `runtime/hle/svc_list.inc`.
 To implement call `0xNN`:
 
 1. In `runtime/hle/svc_list.inc`, change its line from `SVC_TODO(0xNN, Name)` to
-   `SVC(0xNN, Name, svc_name)`.
+   `SVC(0xNN, Name, svc_name)  // <stubbed|partial|done>: <limits>` — the status lives on that
+   line (ROADMAP D28; a new service gets `// HLE-STATUS [<name>] <status>: <limits>` in its
+   `ipc_*.cpp`).
 2. Write `void svc_name(GuestCpu* cpu)` in a `.cpp` file in `runtime/hle/`. If it is a new
    file, add it to the compiler line in `tools/build-guest.sh`. Declare the function in
    `runtime/hle/svc_handlers.h`, next to the other handlers.
 3. Read arguments from `cpu->r[0]` … `cpu->r[4]` exactly as `docs/hle-services.md` lists
    them for that call. Write results to `cpu->r[0]` (the result code, `0` = success) and
    `cpu->r[1]` (the output value, when the call has one). Touch nothing else.
-4. Write its test as a C file in `tests/guest/` (next paragraph) and update the call's row
-   in `docs/hle-services.md`.
+4. Write its test as a C file in `tests/guest/` (next paragraph). `docs/hle-services.md`
+   changes only when a register or call site is newly read off the game's code.
 
 **Tests are C programs that run inside the loader**, built on `tests/guest/guest_test.h`.
 Its header comment is the manual; the short version:

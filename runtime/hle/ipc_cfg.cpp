@@ -2,6 +2,7 @@
 // docs/reference/Config Services - 3dbrew.html; request and reply of each command: its own saved
 // page; the blocks: docs/reference/Config Savegame - 3dbrew.html. Only what the game's own run
 // has asked for is answered.
+// HLE-STATUS [cfg:u] partial: three config blocks and the region (A61)
 #include <string.h>
 
 #include "ipc.h"

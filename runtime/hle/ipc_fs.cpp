@@ -3,6 +3,7 @@
 // Command headers:
 // docs/reference/Filesystem services - 3dbrew.html; request and reply of each command: its own
 // saved page. Only the commands the game's own run has asked for are answered.
+// HLE-STATUS [fs:USER] partial: RomFS read in place; SaveData as a host directory (D11)
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>

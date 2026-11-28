@@ -4,7 +4,9 @@
   ledger-gate.py rows    every ledger row is at most 300 characters, except the rows listed in
                          tests/docs/ledger-long-rows.txt (rows no round has touched yet; the list
                          only shrinks: a listed row that is now short, or gone, must come off it)
-  ledger-gate.py count   IDs are unique; no row is lost (full rows + check rows never fall below
+  ledger-gate.py count   IDs are unique; no ID above LEDGER_MAX_ID (the ledger is closed to new rows,
+                         ROADMAP D28: a new relied-on fact is an `ASSUMPTION:` comment at the code
+                         or a check); no row is lost (full rows + check rows never fall below
                          LEDGER_FLOOR; check rows never below CHECK_FLOOR, so a check row cannot
                          silently turn back into a prose row); every `check` row points at a
                          script that exists in tests/rom/checks/
@@ -22,6 +24,7 @@ import sys
 LEDGER_FLOOR = 225   # rows (full + check) before round 112: rows + checks = rows before
 CHECK_FLOOR = 10     # rows turned into checks by round 112
 LEGACY_MAX = 17      # perf rows whose Setting is free text (before round 112)
+LEDGER_MAX_ID = 370  # D28 closes the ledger after round 119's range (A361-A370, briefed before D28)
 LIMIT = 300
 
 ledger = os.environ.get("LEDGER", "docs/assumptions.md")
@@ -62,6 +65,9 @@ def part_count():
     ids = [i for i, _, _, _ in rs]
     dup = sorted({i for i in ids if ids.count(i) > 1})
     assert not dup, f"duplicate IDs {dup}"
+    new = sorted((i for i in ids if int(i[1:]) > LEDGER_MAX_ID), key=lambda i: int(i[1:]))
+    assert not new, (f"{new} above A{LEDGER_MAX_ID}: the ledger takes no new rows (ROADMAP D28) - write "
+                     "`ASSUMPTION: <fact>; flips if <what>` at the code that relies on it, or a check")
     chk = [r for r in rs if r[2] == "check"]
     full = len(rs) - len(chk)
     bad = []
@@ -74,7 +80,7 @@ def part_count():
     assert not bad, "; ".join(bad)
     assert len(rs) >= LEDGER_FLOOR, f"{len(rs)} rows, floor {LEDGER_FLOOR}: a row was lost (rows are never deleted)"
     assert len(chk) >= CHECK_FLOOR, f"{len(chk)} check rows, floor {CHECK_FLOOR}"
-    print(f"{len(rs)} rows = {full} full + {len(chk)} check (floor {LEDGER_FLOOR}/{CHECK_FLOOR}), IDs unique")
+    print(f"{len(rs)} rows = {full} full + {len(chk)} check (floor {LEDGER_FLOOR}/{CHECK_FLOOR}), IDs unique, none above A{LEDGER_MAX_ID}")
 
 
 def part_perf():

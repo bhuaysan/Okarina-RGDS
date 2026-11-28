@@ -2,6 +2,7 @@
 // headers: docs/reference/NDM Services - 3dbrew.html; request and reply of each command: its own
 // saved page, NDMU_<command> - 3dbrew.html. No network and no daemon exist here, so there is
 // nothing to suspend (ledger A68). Only what the game's own run has asked for is answered.
+// HLE-STATUS [ndm:u] partial: SuspendScheduler, result 0, no effect (A68)
 #include "ipc.h"
 
 #include "svc_handlers.h"

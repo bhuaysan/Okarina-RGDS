@@ -3,6 +3,7 @@
 // own saved page, DSP_<command> - 3dbrew.html. The DSP's firmware is never run (PLAN.md §6.1,
 // risk R4): its work on the shared memory is done here, once per audio frame - the voice
 // protocol (round 097) and the mixer (round 098, spike S15 round C).
+// HLE-STATUS [dsp::DSP] partial: audio frame on the virtual clock (D23); mix 0 only (A276)
 #include <fcntl.h>
 #include <string.h>
 #include <sys/mman.h>

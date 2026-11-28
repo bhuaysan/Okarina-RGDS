@@ -1,6 +1,7 @@
 // The service manager "srv:" (docs/overnight/020-ports-and-srv.md). The three request
 // headers are listed in docs/reference/Services - 3dbrew.html; the reply headers are
 // [from memory] (docs/guest-process.md §10).
+// HLE-STATUS [srv:] partial: RegisterClient, EnableNotification, GetServiceHandle
 #include "handles.h"
 #include "ipc.h"
 

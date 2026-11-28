@@ -72,18 +72,43 @@ else
   echo "FAIL: docs/spikes/README.md missing verdict rule"; fail=1
 fi
 
-# Review process: the artifact template must keep its required fields, and the
-# reviewer profile must keep the falsification contract.
+# Review process (ROADMAP D28): the rules page must keep the claim and verdict forms, and a merge
+# of a risky round on this branch's first-parent history must carry the falsifier's verdict. The
+# form "(seams <hash>" in a merge subject started with D28, so older merges are not read. GIT_LOG
+# overrides the history (a file of `git log --format=%s%x1f%b%x1e` output), for the experiments.
 if python3 -c '
 txt = open("docs/reviews/README.md", encoding="utf-8").read()
-need = ["Round:", "Claims under review", "## Verified", "## Not verified",
-        "## Verdict", "## Plan impact", "accept-with-fixes"]
+need = ["Claims:", "Not verified:", "Falsified:", "Mutations:", "Blockers:", "Non-blockers:",
+        "(seams <hash>", "PASS | FAIL"]
 missing = [n for n in need if n not in txt]
 assert not missing, missing
 '; then
-  echo "ok:   review artifact template complete"
+  echo "ok:   review rules keep the claim and verdict forms"
 else
-  echo "FAIL: docs/reviews/README.md lost required fields"; fail=1
+  echo "FAIL: docs/reviews/README.md lost the claim or verdict form (ROADMAP D28)"; fail=1
+fi
+
+if log=$(if [ -n "${GIT_LOG:-}" ]; then cat "$GIT_LOG"; else
+          git log --merges --first-parent --format='%s%x1f%b%x1e' HEAD 2>/dev/null; fi) &&
+   printf '%s' "$log" | python3 -c '
+import re, sys
+recs = [r for r in sys.stdin.read().split("\x1e") if r.strip()]
+bad, n = [], 0
+for r in recs:
+    subj, _, body = r.strip("\n").partition("\x1f")
+    if not re.match(r"Merge round \d+.*\(seams [0-9a-f]{7}", subj):
+        continue
+    n += 1
+    lines = [l.strip() for l in body.splitlines()]
+    for key in ("Falsified:", "Mutations:"):
+        if not any(l.startswith(key) for l in lines):
+            bad.append(f"{subj[:60]}: no {key} line")
+assert not bad, "; ".join(bad[:4])
+print(n)
+' >/dev/null; then
+  echo "ok:   every merge of a risky round carries the falsifier verdict"
+else
+  echo "FAIL: a merge whose subject names seams lacks its Falsified:/Mutations: lines (docs/reviews/README.md)"; fail=1
 fi
 
 # Milestone retro gate: every phase ROADMAP.md marks done must have a retro,
@@ -168,6 +193,13 @@ for n, l in bullets:
         bad.append(f"line {n}: blocker wording (a blocker is a ROADMAP queue item)")
 stray = [n for n, l in enumerate(lines, 1) if l.startswith("- ") and not l.startswith("- [") and n > 17]
 bad += [f"line {n}: a bullet without a tag" for n in stray]
+rounds = {}
+for n, l in bullets:
+    m = re.search(r"\(round (\d+)\)$", l)
+    if m:
+        if m.group(1) in rounds:
+            bad.append(f"line {n}: round {m.group(1)} has a line already (line {rounds[m.group(1)]}): one line per round (D28)")
+        rounds.setdefault(m.group(1), n)
 if len(bullets) > 40:
     bad.append(f"{len(bullets)} finding lines (max 40)")
 assert not bad, "; ".join(bad)
@@ -176,6 +208,15 @@ print(len(bullets), "findings ok")
   echo "ok:   docs/findings.md is tagged lines of at most 200 characters, at most 40, no blocker"
 else
   echo "FAIL: docs/findings.md breaks its form (docs/findings.md header; ROADMAP item 78)"; fail=1
+fi
+
+# HLE status lives at the handler (ROADMAP D28): every SVC() line of runtime/hle/svc_list.inc ends
+# with its status, every service srv: hands out has one `// HLE-STATUS [<name>]` line, and every
+# kernel call of docs/hle-services.md is in svc_list.inc. tools/hle-status.py prints the table.
+if res=$(python3 tools/hle-status.py --check 2>&1); then
+  echo "ok:   HLE status lines at the handlers: $res"
+else
+  echo "FAIL: HLE status lines (tools/hle-status.py --check): $res"; fail=1
 fi
 
 area_done docs

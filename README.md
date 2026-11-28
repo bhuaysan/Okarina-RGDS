@@ -80,7 +80,7 @@ one that matters.
 | `docs/retros/` | one 20-line retro per closed phase — why the rules exist |
 | `docs/spikes/` | timeboxed questions awaiting a keep/kill verdict |
 | `docs/perf.md` | the measurement log — one row per run, no claim without one |
-| `docs/hle-services.md` | per-service implementation status |
+| `docs/hle-services.md` | what the game sends each kernel call and service; status: `python3 tools/hle-status.py` |
 
 ## Handover
 
