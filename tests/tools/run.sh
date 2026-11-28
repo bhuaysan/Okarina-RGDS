@@ -201,4 +201,34 @@ printf 'a 7 top missing.png 8\n' >"$RCD/cp-missing.txt"
 expect 2 "route-compare: a missing reference is an ERROR, not END" env CHECKPOINTS="$RCD/cp-missing.txt" REF="$RCD/ref" OURS="$RCD/ours" sh tools/route-compare.sh synth
 case "$LAST_OUT" in *"picture: ERROR checkpoint a"*) echo "ok:   route-compare names the failed checkpoint" ;; *) echo "FAIL: route-compare ERROR line: $LAST_OUT"; fail=1 ;; esac
 
+# --- round 116 (findings, reviews 198/196/180): golden-check uses the build directory it is given
+# (BUILD) for the guest and the ELF, and keeps its temporary files inside it, not in /tmp. No ROM,
+# no game: a stub replay tool names where it was asked to write its probe image.
+GCB=$FIX/gc-build
+rm -rf "$GCB"; mkdir -p "$GCB/guest" "$GCB/import"
+cat >"$GCB/pica-replay" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$2" >"$(dirname "$0")/probe-path"
+echo "pica-replay: GL_RENDERER stub"
+STUB
+chmod +x "$GCB/pica-replay"
+expect 2 "golden-check: a build directory without a guest is an ERROR naming that guest" env BUILD="$GCB" sh tools/golden-check.sh "$FIX/no-golden"
+case "$LAST_OUT" in
+  *"golden: ERROR missing $GCB/guest/guest") echo "ok:   golden-check looks for the guest in the given BUILD, not in build/" ;;
+  *) echo "FAIL: golden-check's guest lookup ignores BUILD: $LAST_OUT"; fail=1 ;;
+esac
+: >"$GCB/guest/guest"; : >"$GCB/import/code.elf"
+expect 2 "golden-check: with the guest and ELF present it gets to the goldens" env BUILD="$GCB" sh tools/golden-check.sh "$FIX/no-golden"
+case "$LAST_OUT" in
+  *"golden: ERROR missing golden $FIX/no-golden/top-120.png") echo "ok:   golden-check takes the guest and the ELF from the given BUILD" ;;
+  *) echo "FAIL: golden-check did not reach the goldens with BUILD=$GCB: $LAST_OUT"; fail=1 ;;
+esac
+case "$(cat "$GCB/probe-path" 2>/dev/null)" in
+  "$GCB"/golden-check.*/probe.png) echo "ok:   golden-check keeps its temporary files under BUILD, not in /tmp" ;;
+  *) echo "FAIL: golden-check's probe image is not under $GCB: $(cat "$GCB/probe-path" 2>/dev/null)"; fail=1 ;;
+esac
+[ -z "$(ls -d "$GCB"/golden-check.* 2>/dev/null)" ] &&
+  echo "ok:   golden-check removes its temporary directory" ||
+  { echo "FAIL: golden-check left a temporary directory in $GCB"; fail=1; }
+
 area_done tools
