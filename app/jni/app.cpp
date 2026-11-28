@@ -60,6 +60,7 @@
 #include "../../runtime/shared/boundary.h"
 #include "audio.h"
 #include "input.h"
+#include "fshader.h"
 #include "profile.h"
 #include "replay.h"
 #include "targets.h"
@@ -658,6 +659,14 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   snprintf(log, sizeof log, "%s/guest.log", g_opt.files);
   snprintf(input, sizeof input, "%s/%s", g_opt.files, g_opt.input);
   mkdir(save, 0700);
+  // Round 123: linked GL programs are kept as binaries in the app's private storage, so a run
+  // after the first loads them in ~1 ms instead of linking for seconds (fshader.h,
+  // set_binary_dir). A directory that cannot be made leaves the cache off.
+  char shaders[1200];
+  snprintf(shaders, sizeof shaders, "%s/shader-cache", g_opt.files);
+  const bool shader_cache = mkdir(shaders, 0700) == 0 || errno == EEXIST;
+  fshader::set_binary_dir(shader_cache ? shaders : nullptr);
+  LOG("shader cache: %s", shader_cache ? shaders : "off (the directory could not be made)");
   if (g_opt.audio_hw < 1 || g_opt.audio_hw > int(boundary::kAudioRingFrames)) {
     LOG("FAIL audiohw %d: the high-water mark is 1-%u audio frames", g_opt.audio_hw,
         boundary::kAudioRingFrames);

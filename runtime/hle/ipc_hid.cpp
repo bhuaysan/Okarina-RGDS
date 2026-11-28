@@ -52,8 +52,10 @@ constexpr int16_t kCalibrate[10] = {0, kUnitPoint, -kUnitPoint, 0, kUnitPoint, -
 // circle pad stands at g_script[i].cpad, until the next line's frame (ledger A81, A198).
 // g_script_count 0: no script, nothing is written. A line of anchor k (from 1, round 113) counts
 // its frame from the frame at which anchor k was seen; a line of anchor 0 counts from frame 0.
+// Round 123: touch_xy and touch_down are the touch screen's (" TOUCH <x> <y>"), 0 when the line
+// has none.
 struct ScriptLine {
-  uint32_t frame, pad, cpad, anchor;
+  uint32_t frame, pad, cpad, anchor, touch_xy, touch_down;
 };
 // An anchor (round 113, docs/guest-process.md section 11): "@ open /<name>", the next OpenFile of
 // that name in the save archive, or "@ romfs /<path>", the next RomFS read that touches that
@@ -76,6 +78,10 @@ uint32_t g_frame_now = 0;   // the VBlank pairs raised so far, as hid_input_fram
 constexpr size_t kScriptMax = 1 << 20;
 ScriptLine* g_script = nullptr;
 uint32_t g_script_count = 0, g_script_next = 0;
+// Round 123: a line of the script has " TOUCH": then the touch section is written every frame,
+// as for the app (hid_input_frame); a script without one writes none, as before.
+bool g_script_touch = false;
+uint32_t g_script_touch_xy = 0, g_script_touch_down = 0;   // the touch of the line held now
 uint32_t g_pad = 0;           // the buttons held now
 uint32_t g_cpad = 0;          // the circle pad now: X in bits 0-15, Y in 16-31 (s16 each)
 uint32_t g_entry_pad = 0;     // the PAD state of the entry written last, bits 28-31 included
@@ -109,11 +115,27 @@ bool script_coordinate(const char** p, const char* end, int32_t* v) {
   return true;
 }
 
+// One coordinate of " TOUCH <x> <y>" (round 123): 1 to 3 decimal digits, below `limit`. On
+// success *p is past it.
+bool script_pixel(const char** p, const char* end, uint32_t limit, uint32_t* v) {
+  const char* q = *p;
+  uint32_t n = 0, digits = 0;
+  for (; q < end && *q >= '0' && *q <= '9' && digits < 4; ++q, ++digits) n = n * 10 + uint32_t(*q - '0');
+  if (digits == 0 || digits > 3 || n >= limit) return false;
+  *v = n;
+  *p = q;
+  return true;
+}
+
 // One line of the script, [p, end): "<frame> <buttons>", the frame a decimal from 1 to
 // 999999999, the buttons "none" or names of kButtons joined by '+', each at most once; then,
 // optionally, " CPAD <x> <y>" (round 085): the circle pad's X and Y in the units of the PAD
 // entry's +0xC field, each from -kCpadMax to kCpadMax. A line without it centres the pad (0, 0).
-bool script_line(const char* p, const char* end, uint32_t* frame, uint32_t* pad, uint32_t* cpad) {
+// Then, optionally, " TOUCH <x> <y>" (round 123): the bottom screen touched at pixel (x, y), x
+// 0-319 and y 0-239 with (0, 0) at its top left, as the app writes a touch (A180); a line without
+// it leaves the screen untouched.
+bool script_line(const char* p, const char* end, uint32_t* frame, uint32_t* pad, uint32_t* cpad,
+                 uint32_t* touch_xy, uint32_t* touch_down) {
   uint32_t n = 0, digits = 0;
   for (; p < end && *p >= '0' && *p <= '9' && digits < 10; ++p, ++digits)
     n = n * 10 + uint32_t(*p - '0');
@@ -121,20 +143,29 @@ bool script_line(const char* p, const char* end, uint32_t* frame, uint32_t* pad,
   *frame = n;
   *pad = 0;
   *cpad = 0;
+  *touch_xy = *touch_down = 0;
   ++p;
-  // The buttons end at the line's end or at the space before "CPAD".
+  // The buttons end at the line's end or at the space before "CPAD" or "TOUCH".
   const char* buttons_end = static_cast<const char*>(memchr(p, ' ', size_t(end - p)));
   if (buttons_end == nullptr) buttons_end = end;
-  if (buttons_end != end) {
-    const char* c = buttons_end;
+  const char* c = buttons_end;
+  if (end - c >= 6 && memcmp(c, " CPAD ", 6) == 0) {
     int32_t x = 0, y = 0;
-    if (end - c < 6 || memcmp(c, " CPAD ", 6) != 0) return false;
     c += 6;
     if (!script_coordinate(&c, end, &x) || c == end || *c++ != ' ' ||
-        !script_coordinate(&c, end, &y) || c != end)
+        !script_coordinate(&c, end, &y))
       return false;
     *cpad = (uint32_t(x) & 0xFFFF) | uint32_t(y) << 16;
   }
+  if (end - c >= 7 && memcmp(c, " TOUCH ", 7) == 0) {
+    uint32_t x = 0, y = 0;
+    c += 7;
+    if (!script_pixel(&c, end, 320, &x) || c == end || *c++ != ' ' || !script_pixel(&c, end, 240, &y))
+      return false;
+    *touch_xy = x | y << 16;
+    *touch_down = 1;
+  }
+  if (c != end) return false;
   end = buttons_end;
   if (end - p == 4 && memcmp(p, "none", 4) == 0) return true;
   for (;;) {
@@ -280,14 +311,16 @@ bool hid_input_script_set(const char* path, const char** why) {
       *why = "a line is not \"<frame> <buttons>\" with rising frames, or \"+<frames> <buttons>\" "
              "after an anchor";
       const bool relative = *p == '+';
-      uint32_t frame = 0, pad = 0, cpad = 0;
-      if (relative != (g_anchor_count != 0) || !script_line(p + relative, end, &frame, &pad, &cpad))
+      uint32_t frame = 0, pad = 0, cpad = 0, touch_xy = 0, touch_down = 0;
+      if (relative != (g_anchor_count != 0) ||
+          !script_line(p + relative, end, &frame, &pad, &cpad, &touch_xy, &touch_down))
         return false;
+      g_script_touch = g_script_touch || touch_down != 0;
       // Rising within the anchor: the first line of an anchor may have any frame.
       const bool first = g_script_count == 0 ||
                          (g_anchor_count != 0 && g_anchors[g_anchor_count - 1].first_line == g_script_count);
       if (!first && frame <= g_script[g_script_count - 1].frame) return false;
-      g_script[g_script_count++] = {frame, pad, cpad, g_anchor_count};
+      g_script[g_script_count++] = {frame, pad, cpad, g_anchor_count, touch_xy, touch_down};
     }
     p = end + 1;
   }
@@ -315,7 +348,11 @@ uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events) {
       if (due > frame) break;
       g_pad = line.pad;
       g_cpad = line.cpad;
+      g_script_touch_xy = line.touch_xy;
+      g_script_touch_down = line.touch_down;
     }
+    // Round 123: a script with touches writes the touch section as the app's samples do (below).
+    touch_xy = g_script_touch_xy, touch_down = g_script_touch_down;
   } else {
     // pad: this frame's buttons, the latch applied (boundary::take_input, round 096): a
     // button pressed and released since the last frame is pressed in this one.
@@ -366,7 +403,7 @@ uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events) {
   memcpy(block + 0x28 + 0x10 * index, entry, sizeof entry);
   memcpy(block + 0x10, &index, 4);
   memcpy(block + 0x1C, &g_pad, 4);
-  if (app) {
+  if (app || g_script_touch) {
     // HID Shared Memory, offset 0xA8, the touch screen: +0 the tick of this update, +8 the one
     // before, +0x10 the index of the entry written last, +0x18 the raw entry (left 0: the page
     // does not give its format and the game's reader does not read it, A179), the entries of 8

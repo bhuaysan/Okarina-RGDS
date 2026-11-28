@@ -280,6 +280,11 @@ bool Targets::depth_check(uint32_t, uint32_t, uint32_t) {
 }
 }  // namespace targets
 
+// Round 123: the program-binary cache's switch (fshader.h); the fake replay links no program.
+namespace fshader {
+void set_binary_dir(const char*) {}
+}  // namespace fshader
+
 namespace profile {
 bool on = false, finish = false;
 uint64_t ns[kStages];
