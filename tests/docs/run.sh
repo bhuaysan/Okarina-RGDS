@@ -37,7 +37,7 @@ import re, sys
 txt = open("docs/assumptions.md", encoding="utf-8").read()
 rows = [l for l in txt.splitlines() if re.match(r"^\|\s*A\d+\s*\|", l)]
 assert rows, "no A-rows"
-allowed = {"verified", "open", "invalidated", "projection"}
+allowed = {"verified", "open", "invalidated", "projection", "check"}
 bad = []
 for r in rows:
     cells = [c.strip() for c in r.strip().strip("|").split("|")]
@@ -55,6 +55,16 @@ print(f"ledger: {len(rows)} rows ok")
 else
   echo "FAIL: docs/assumptions.md malformed"; fail=1
 fi
+
+# Checks before rows (ROADMAP item 79): the ledger's row length, no row lost, and docs/perf.md's
+# fixed columns and named profiles. The parts and their ratchets are in tests/docs/ledger-gate.py.
+for part in rows count perf; do
+  if res=$(python3 tests/docs/ledger-gate.py "$part" 2>&1); then
+    echo "ok:   ledger/perf format ($part): $res"
+  else
+    echo "FAIL: ledger/perf format ($part): $res"; fail=1
+  fi
+done
 
 if grep -q "keep / kill / needs-more" docs/spikes/README.md; then
   echo "ok:   spike rules present"
