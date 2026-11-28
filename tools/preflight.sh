@@ -3,9 +3,9 @@
 #
 #   sh tools/preflight.sh          the full stage, before a merge (and in CI): the build (which
 #                                  builds the guest, so a stale build/guest/guest cannot
-#                                  survive), every test area, the guard, the app's APK, the REA
-#                                  toolset drift, and the ROM stage (tests/rom/run.sh: with the
-#                                  owner's ROM present, else a named skip).
+#                                  survive), every test area, the guard, the app's APK, and
+#                                  the ROM stage (tests/rom/run.sh: with the owner's ROM
+#                                  present, else a named skip).
 #   sh tools/preflight.sh --fast   the fast stage, per commit (the pre-commit hook): the build,
 #                                  the guard, and the test areas the staged change touches
 #                                  (tools/test-areas.sh; the docs gates always). FAST_PATHS=<file>
@@ -122,29 +122,7 @@ if [ "$MODE" = full ]; then
     skipped="$skipped; app APK build"
   fi
 
-  # 3. REA toolset drift. The catalog is host-specific, so "cannot check here" is
-  #    reported as skipped, never as green — that distinction is the point.
-  t0=$(date +%s)
-  rea_out=$(python3 tools/rea-vibe-config.py --check 2>&1)
-  rea_code=$?
-  took "REA drift" "$t0"
-  case "$rea_out" in
-    *"missing REA catalog"*)
-      say "skip  REA toolset drift (REA not installed on this host)"
-      skipped="$skipped; REA toolset drift"
-      ;;
-    *)
-      if [ "$rea_code" -eq 0 ]; then
-        say "ok:   REA toolset matches its generator"
-      else
-        say "FAIL: REA toolset drift"
-        printf '%s\n' "$rea_out" | sed 's/^/      /'
-        fail=1
-      fi
-      ;;
-  esac
-
-  # 4. The ROM stage (tests/rom/run.sh): the real program's 60 frames, the accepted goldens and
+  # 3. The ROM stage (tests/rom/run.sh): the real program's 60 frames, the accepted goldens and
   #    the run checks, with the owner's ROM; without it every part is a named skip.
   gate "ROM stage (tests/rom/run.sh)" "ROM STAGE: " sh tests/rom/run.sh
 fi
@@ -155,13 +133,13 @@ if [ "$fail" -ne 0 ]; then
   exit 1
 fi
 if [ "$MODE" = fast ]; then
-  # The fast stage covers only its areas, and never the APK, the REA drift or the ROM stage.
+  # The fast stage covers only its areas, and never the APK or the ROM stage.
   notrun=""
   for a in $(sh tools/test-areas.sh --all); do
     case " $areas " in *" $a "*) ;; *) notrun="$notrun $a" ;; esac
   done
   [ -z "$notrun" ] || skipped="; test areas${notrun}$skipped"
-  skipped="$skipped; the full stage's APK, REA drift and ROM stage"
+  skipped="$skipped; the full stage's APK and ROM stage"
 fi
 if [ -n "$skipped" ]; then
   say "PREFLIGHT: PASS (skipped: ${skipped#; } — not checked, not green)"

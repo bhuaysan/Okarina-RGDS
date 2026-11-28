@@ -59,17 +59,14 @@ runtime/gen/
 captures/
 screenshots/
 
+# --- integrator progress log (the owner's, never history) ---
+runs/
+
 # --- signing ---
 *.jks
 *.keystore
 keystore.properties
 .env
-
-# --- overnight loop local state (evidence, never history) ---
-runs/
-.night-worktrees/
-.night/
-.vibe/STOP
 
 # --- editors / OS ---
 .idea/

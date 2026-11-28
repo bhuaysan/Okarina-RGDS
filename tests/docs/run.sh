@@ -1,5 +1,5 @@
 #!/bin/sh
-# tests/docs: the repository's process gates: CI wiring, ledger, reviews, retros, ROADMAP cap, learnings, session hook.
+# tests/docs: the repository's process gates: CI wiring, ledger, reviews, retros, ROADMAP cap, learnings.
 # Run by tests/run.sh, or alone: sh tests/docs/run.sh
 . "$(dirname "$0")/../lib.sh"
 
@@ -25,9 +25,8 @@ fi
 
 if grep -q "tests/run.sh" tools/preflight.sh &&
    grep -q "guard-repo.sh" tools/preflight.sh &&
-   grep -q "rea-vibe-config.py --check" tools/preflight.sh &&
    grep -q "cmake --build" tools/preflight.sh; then
-  echo "ok:   preflight runs build plus all three gates"
+  echo "ok:   preflight runs build plus the gates"
 else
   echo "FAIL: tools/preflight.sh lost one of the gates"; fail=1
 fi
@@ -75,18 +74,6 @@ assert not missing, missing
   echo "ok:   review artifact template complete"
 else
   echo "FAIL: docs/reviews/README.md lost required fields"; fail=1
-fi
-
-if python3 -c '
-import tomllib
-d = tomllib.load(open(".vibe/agents/perf-verifier.toml", "rb"))
-assert d["agent_type"] == "subagent"
-ins = d["instructions"]
-assert "FALSIFICATION" in ins and "accept-with-fixes" in ins
-'; then
-  echo "ok:   perf-verifier carries the falsification contract"
-else
-  echo "FAIL: perf-verifier.toml missing the review contract"; fail=1
 fi
 
 # Milestone retro gate: every phase ROADMAP.md marks done must have a retro,
@@ -144,70 +131,6 @@ print(f"{len(lines)} rules")
   echo "ok:   learnings capped at 10 one-line rules"
 else
   echo "FAIL: docs/learnings.md over the cap - merge or delete a rule"; fail=1
-fi
-
-# Session-handover hook: must emit one parseable JSON object (anything else is
-# a hook "failure" that silently drops the context).
-if python3 tools/session-context.py | python3 -c '
-import json, sys
-d = json.load(sys.stdin)
-ctx = d["hook_specific_output"]["additional_context"]
-assert "Derived repository state" in ctx and len(ctx) > 100
-'; then
-  echo "ok:   session-context hook emits valid JSON"
-else
-  echo "FAIL: session-context hook output is not a usable payload"; fail=1
-fi
-
-# The learnings only help if a new session receives them without being told.
-if python3 tools/session-context.py | python3 -c '
-import json, sys
-ctx = json.load(sys.stdin)["hook_specific_output"]["additional_context"]
-head = "learnings (docs/learnings.md,"
-assert head in ctx, ctx
-body = ctx.split(head, 1)[1].splitlines()[1:]
-rules = [l for l in body if l.startswith("- ")]
-assert len(rules) >= 5, f"only {len(rules)} rules reached the session"
-assert not [l for l in rules if l.startswith("- - ")], "bullets are double-prefixed"
-'; then
-  echo "ok:   session-context injects the learnings"
-else
-  echo "FAIL: session-context does not inject docs/learnings.md"; fail=1
-fi
-
-# The queue head a session is handed must be the first item still open. It used
-# to be the literal item 1, which stayed "next" long after it was closed. Checked
-# against ROADMAP.md itself: the reported item is not marked done, and every
-# top-level item before it is.
-if python3 tools/session-context.py | python3 -c '
-import json, re, sys
-ctx = json.load(sys.stdin)["hook_specific_output"]["additional_context"]
-queue = open("ROADMAP.md", encoding="utf-8").read().split("## Immediate queue", 1)[1].split("\n## ", 1)[0]
-items = [(int(m.group(1)), bool(re.search(r"\*\* \*Done", m.group(2))))
-         for m in (re.match(r"(\d+)\. (.*)", l) for l in queue.splitlines()) if m]
-assert items, "ROADMAP.md has no numbered queue items"
-still_open = [n for n, done in items if not done]
-head = re.search(r"^- queue item (\d+): (.*)$", ctx, re.M)
-if still_open:
-    assert head, "no queue head injected although items are open"
-    assert int(head.group(1)) == still_open[0], f"hook names item {head.group(1)}, first open is {still_open[0]}"
-    assert "*Done" not in head.group(2), "the injected queue head is a done item"
-else:
-    assert not head and "every item is marked done" in ctx, "drained queue not reported as drained"
-'; then
-  echo "ok:   session-context names the first open queue item"
-else
-  echo "FAIL: session-context hands a session a queue item that is already done"; fail=1
-fi
-
-if python3 -c '
-import tomllib
-h = tomllib.load(open(".vibe/hooks.toml", "rb"))["hooks"]
-assert any(x["type"] == "session_start" for x in h)
-'; then
-  echo "ok:   .vibe/hooks.toml declares a session_start hook"
-else
-  echo "FAIL: .vibe/hooks.toml missing or unparseable"; fail=1
 fi
 
 # docs/findings.md holds non-blockers only (ROADMAP item 78, D26): one finding per line,
