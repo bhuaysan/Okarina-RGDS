@@ -232,6 +232,9 @@ class Gpu {
   Status status_;
   Renderer* renderer_ = nullptr;
   ShaderMemory vsh_ = {};
+  // vsh_program_hash() as last computed, while no code word or descriptor was written since.
+  mutable uint64_t vsh_hash_ = 0;
+  mutable bool vsh_hashed_ = false;
   // The transfer cursors: the next code word, descriptor and float uniform written, the mode of
   // the uniform transfer, and the words of the uniform not yet complete.
   uint32_t code_at_ = 0, opdesc_at_ = 0, float_at_ = 0, pending_n_ = 0;

@@ -257,6 +257,12 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
       if (d.buffer[b].used) all += uint64_t(hi - lo + 1) * d.buffer[b].stride;
     if (!reserve(0, GL_ARRAY_BUFFER, all)) return false;
   }
+  // Round 121: the arrays are checked first, then mapped as one range and copied: on the RG DS
+  // a draw's map and unmap pairs were a fifth of its array time. Each array keeps the offset
+  // stream() gave it before (after the one before, at a multiple of 4).
+  const uint8_t* from[12] = {};
+  uint32_t bytes_of[12] = {}, first_at = 0, end_at = 0;
+  bool any = false;
   for (uint32_t b = 0; b < 12; ++b) {
     const pica::VertexBuffer& v = d.buffer[b];
     if (!v.used) continue;
@@ -268,26 +274,51 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     if (unknown_alpha(first, bytes)) return refuse(0x203 + 3 * b, kReads, stop);
     *stop = 0x111;
     if (!targets_.sync(uint32_t(first), uint32_t(bytes), false)) return false;
-    uint8_t* m = stream(0, GL_ARRAY_BUFFER, uint32_t(bytes), &vertex_at_[b]);
+    const uint32_t a = (stream_end_[0] + 3) & ~3u;  // reserve() made room for all of them
+    vertex_at_[b] = a;
+    stream_end_[0] = a + uint32_t(bytes);
+    from[b] = p, bytes_of[b] = uint32_t(bytes);
+    if (!any) first_at = a;
+    any = true;
+    end_at = stream_end_[0];
+  }
+  if (any && end_at > first_at) {
+    glBindBuffer(GL_ARRAY_BUFFER, stream_[0]);
+    uint8_t* m = static_cast<uint8_t*>(glMapBufferRange(
+        GL_ARRAY_BUFFER, GLintptr(first_at), GLsizeiptr(end_at - first_at),
+        GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_UNSYNCHRONIZED_BIT));
     if (m == nullptr) return false;
-    memcpy(m, p, size_t(bytes));
-    if (bytes != 0 && glUnmapBuffer(GL_ARRAY_BUFFER) != GL_TRUE) return false;
+    for (uint32_t b = 0; b < 12; ++b)
+      if (from[b] != nullptr) memcpy(m + (vertex_at_[b] - first_at), from[b], bytes_of[b]);
+    if (glUnmapBuffer(GL_ARRAY_BUFFER) != GL_TRUE) return false;
   }
   part.reset();
   part.emplace(profile::kDrawGl);
-  // The attributes, at the input register each feeds; the other registers get no array.
-  for (GLuint reg = 0; reg < 16; ++reg) glDisableVertexAttribArray(reg);
+  // The attributes, at the input register each feeds; the other registers get no array. Round
+  // 121: only the registers whose enable changed since the last draw are told. Binding vao_ makes
+  // "no change ... to the state of the vertex array object" (glBindVertexArray - Khronos (OpenGL
+  // ES 3).html), and nothing but this class binds vao_ (targets.cpp and the app bind their own).
+  // ASSUMPTION: an array's enable is state of the bound vertex array object (the ES 3 state
+  // tables, not saved); flips if a draw after another object's bind lacks an attribute, which
+  // the goldens and the route's replay hash would show.
+  uint32_t arrays = 0;
+  glBindBuffer(GL_ARRAY_BUFFER, stream_[0]);
   for (uint32_t c = 0; c < d.attributes; ++c) {
     const pica::Attribute& a = d.attr[c];
     if (a.fixed) {
       glVertexAttrib4fv(a.reg, a.value);
       continue;
     }
-    glBindBuffer(GL_ARRAY_BUFFER, stream_[0]);
     glVertexAttribPointer(a.reg, a.size, kTypes[a.type], GL_FALSE, GLsizei(d.buffer[a.buffer].stride),
                           reinterpret_cast<const void*>(uintptr_t(vertex_at_[a.buffer] + a.offset)));
-    glEnableVertexAttribArray(a.reg);
+    arrays |= 1u << a.reg;
   }
+  for (GLuint reg = 0; reg < 16; ++reg) {
+    if (((arrays ^ enabled_) >> reg & 1) == 0) continue;
+    if (arrays >> reg & 1) glEnableVertexAttribArray(reg);
+    else glDisableVertexAttribArray(reg);
+  }
+  enabled_ = arrays;
   // The colour and depth buffers, and the state of the draw (ledger A130). GL's window
   // coordinates are the buffer's own axes: x along FRAMEBUFFER_DIM's first, y its rows, window
   // row y held in memory row height - 1 - y (A121, A162; targets.cpp).
@@ -479,6 +510,11 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   glDisable(GL_POLYGON_OFFSET_FILL);
   glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
   const GLenum mode = d.primitive == pica::Primitive::kTriangles ? GL_TRIANGLES : GL_TRIANGLE_STRIP;
+  // Round 121: the indices were rebased to the smallest, so they lie in [0, hi - lo]; "start ...
+  // the minimum array index contained in indices", "end ... the maximum" (glDrawRangeElements -
+  // Khronos (OpenGL ES 3).html). Told so, GL need not find them itself: on the RG DS the draw
+  // call was most of a draw's time (docs/perf.md, round 121).
+  const GLuint last = d.count != 0 ? GLuint(hi - lo) : 0;
   // Round 118 (A360): the record of a listed buffer is attachment 1; any other buffer has none.
   targets_.tag(same != kUnknownBuffers ? unknown_[same].tag : 0);
   if (count) {
@@ -501,8 +537,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     glDepthMask(GL_FALSE);
     if (query_ == 0) glGenQueries(1, &query_);
     glBeginQuery(GL_ANY_SAMPLES_PASSED, query_);
-    glDrawElements(mode, GLsizei(d.count), GL_UNSIGNED_SHORT,
-                   reinterpret_cast<const void*>(uintptr_t(index_at_)));
+    glDrawRangeElements(mode, 0, last, GLsizei(d.count), GL_UNSIGNED_SHORT,
+                        reinterpret_cast<const void*>(uintptr_t(index_at_)));
     glEndQuery(GL_ANY_SAMPLES_PASSED);
     GLuint any = 0;
     glGetQueryObjectuiv(query_, GL_QUERY_RESULT, &any);
@@ -523,8 +559,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
                                     f.src[1] == 9 || f.dst[1] != 0);
   glColorMaski(1, d.colour_write[3] && (c.unknown_alpha || !from_dst), GL_FALSE, GL_FALSE,
                GL_FALSE);
-  glDrawElements(mode, GLsizei(d.count), GL_UNSIGNED_SHORT,
-                   reinterpret_cast<const void*>(uintptr_t(index_at_)));
+  glDrawRangeElements(mode, 0, last, GLsizei(d.count), GL_UNSIGNED_SHORT,
+                      reinterpret_cast<const void*>(uintptr_t(index_at_)));
   *stop = 0x111;
   return glGetError() == GL_NO_ERROR;
 }

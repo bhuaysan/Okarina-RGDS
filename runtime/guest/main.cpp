@@ -31,6 +31,7 @@
 #include <string.h>
 
 #include "../hle/ipc.h"
+#include "../hle/svc_handlers.h"
 #include "guest.h"
 
 __thread GuestCpu g_cpu __attribute__((tls_model("local-exec")));
@@ -135,6 +136,7 @@ int main(int argc, char** argv) {
       return 2;
     }
     fprintf(stderr, "guest: boundary %s\n", boundary);
+    svc_trace_in_memory();
   }
   g_cpu.guest_tls = kTlsBase;   // the main thread owns the first thread-local block
   fprintf(stderr, "guest: enter pc=0x%08x sp=0x%08x\n", unsigned(image.entry), unsigned(kStackTop));

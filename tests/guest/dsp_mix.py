@@ -2,7 +2,8 @@
 """Synthetic tones for the DSP mixer's programs (round 098) and an independent model of the mix.
 
   dsp_mix.py header <out.h>          write the tones as a C header (tests/guest/dsp_mix_tones.h)
-  dsp_mix.py check <program> <wav>   model what <program> (t_dsp_mix_pcm, t_dsp_mix_adpcm) makes
+  dsp_mix.py check <program> <wav>   model what <program> (t_dsp_mix_pcm, t_dsp_mix_adpcm,
+                                     t_dsp_mix_aux) makes
                                      and compare it with the guest's --audio-out file
 
 Every sample here is made by this script: a PCM16 sine, a PCM8 square and a tone encoded as DSP
@@ -250,8 +251,72 @@ def model_adpcm():
     return frames
 
 
+def trunc32(v):
+    """A double made an s32 as ipc_dsp.cpp's dsp_aux_frame does: saturated, else toward zero."""
+    return 2147483647 if v >= 2147483647.0 else -2147483648 if v <= -2147483648.0 else int(v)
+
+
+def model_aux():
+    """t_dsp_mix_aux (round 121): the sine at rate 1.0 with mix 0, 1 and 2 gains; both aux buses
+    enabled, volumes 0.5 and 1.0. Structure 8 of each area is modelled: each frame the samples
+    in the current area come back by the bus's volume (left channels 0 + 2, right 1 + 3) and
+    the frame's bus goes into the other area, planar; the program writes its effect output into
+    it after frame 1, and disables bus 0 before frame 4."""
+    sine = struct.pack("<64h", *sine16())
+    v = Voice(Buffer(1, sine, 64, True), 1.0, [1, 0, 0, 0])   # its samples: mix[2k] = s
+    g0 = [f32(g) for g in (0.5, 0.25, 0, 0)]
+    send = [[f32(g) for g in (1.0, 0.5, 0, 0.25)], [f32(g) for g in (0.25, 0, 0, 0)]]
+    vol = [0.5, 1.0]
+    on = [True, True]
+    area = {1: [[[0] * FRAME for _ in range(4)] for _ in range(2)],
+            0: [[[0] * FRAME for _ in range(4)] for _ in range(2)]}
+    cur = 1                       # the first frame's count is 5: area 1
+    frames = []
+    for fr in range(1, 5):
+        if fr == 4:
+            on[0] = False
+        dry = [0.0] * (2 * FRAME)
+        v.frame(dry)
+        s = [int(dry[2 * k]) for k in range(FRAME)]
+        mix = [0.0] * (2 * FRAME)
+        for k in range(FRAME):
+            mix[2 * k] += s[k] * (g0[0] + g0[2])
+            mix[2 * k + 1] += s[k] * (g0[1] + g0[3])
+        nxt = 1 - cur
+        for b in range(2):
+            if not on[b]:
+                continue
+            for c in range(4):
+                for j in range(FRAME):
+                    mix[2 * j + (c & 1)] += area[cur][b][c][j] * vol[b]
+                    area[nxt][b][c][j] = trunc32(float(s[j]) * send[b][c])
+        frames.append(out_frame(mix, 1.0))
+        if fr == 1:               # the program's effect output, into the area frame 2 reads
+            ret = [[1000, -4000, 2000, 0], [0, 600, 0, None]]
+            for b in range(2):
+                for c in range(4):
+                    for j in range(FRAME):
+                        area[nxt][b][c][j] = -j if ret[b][c] is None else ret[b][c]
+        cur = nxt
+    return frames
+
+
+def model_aux_master():
+    """t_dsp_mix_aux_master (falsify round 121): no input plays; bus 0 at volume 0.75, master
+    0.5. Frame 1 returns nothing (structure 8 starts zero); frame 2 returns the program's effect
+    output, channels 20000, -30000, 20000, 0, folded left = 0 + 2, right = 1 + 3, by the bus's
+    volume, and only then by the master volume."""
+    silent = [0.0] * (2 * FRAME)
+    ret = [0.0] * (2 * FRAME)
+    for j in range(FRAME):
+        ret[2 * j] = (20000 + 20000) * 0.75
+        ret[2 * j + 1] = (-30000 + 0) * 0.75
+    return [out_frame(silent, 0.5), out_frame(ret, 0.5)]
+
+
 def check(program, wav):
-    frames = {"t_dsp_mix_pcm": model_pcm, "t_dsp_mix_adpcm": model_adpcm}[program]()
+    frames = {"t_dsp_mix_pcm": model_pcm, "t_dsp_mix_adpcm": model_adpcm,
+              "t_dsp_mix_aux": model_aux, "t_dsp_mix_aux_master": model_aux_master}[program]()
     d = open(wav, "rb").read()
     want_head = (b"RIFF" + struct.pack("<I", 36 + len(frames) * 640) + b"WAVEfmt " +
                  struct.pack("<IHHIIHH", 16, 1, 2, RATE, RATE * 4, 4, 16) + b"data" +

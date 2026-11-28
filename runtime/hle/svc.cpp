@@ -100,14 +100,50 @@ const Entry kSvc[0x80] = {
 #undef SVC
 #undef SVC_TODO
 };
+
+// Round 121: on the RG DS the line written per call (line-buffered stderr: one write() each, to
+// the app's guest.log) took 1.6 ms of every guest frame and 25 ms of a scene load's 100 ms frame
+// (docs/perf.md); the guest's late frames are underruns. With --boundary the lines are kept in
+// a ring instead and written at exit, the last kSvcKept of them, in the same format: what a
+// stop's diagnosis reads. Host runs, which every test greps, print each line as before.
+// The ring needs no lock: exactly one guest thread runs, and makes service calls, at a time
+// (threads.cpp), and the exit that writes it is that thread's.
+constexpr uint32_t kSvcKept = 64;
+struct SvcCall {
+  uint32_t svc, r[5], lr, site;
+};
+SvcCall g_svc_kept[kSvcKept];
+uint64_t g_svc_calls = 0;
+bool g_svc_in_memory = false;
+
+void svc_line(const SvcCall& c) {
+  const char* name = c.svc < 0x80 && kSvc[c.svc].name ? kSvc[c.svc].name : "unknown";
+  fprintf(stderr, "svc 0x%02x %s r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x lr=%08x site=%08x\n",
+          unsigned(c.svc), name, unsigned(c.r[0]), unsigned(c.r[1]), unsigned(c.r[2]),
+          unsigned(c.r[3]), unsigned(c.r[4]), unsigned(c.lr), unsigned(c.site));
+}
+
+void svc_kept_write() {
+  const uint64_t n = g_svc_calls < kSvcKept ? g_svc_calls : kSvcKept;
+  fprintf(stderr, "svc: the last %llu of %llu calls (kept in memory with --boundary):\n",
+          (unsigned long long)n, (unsigned long long)g_svc_calls);
+  for (uint64_t k = g_svc_calls - n; k < g_svc_calls; ++k) svc_line(g_svc_kept[k % kSvcKept]);
+}
 }  // namespace
+
+void svc_trace_in_memory() {
+  if (g_svc_in_memory) return;
+  g_svc_in_memory = true;
+  atexit(svc_kept_write);
+}
 
 extern "C" void svc_dispatch(GuestCpu* cpu) {
   const Entry& e = kSvc[cpu->svc & 0x7Fu];
   const char* name = (cpu->svc < 0x80 && e.name) ? e.name : "unknown";
-  fprintf(stderr, "svc 0x%02x %s r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x lr=%08x site=%08x\n",
-          unsigned(cpu->svc), name, unsigned(cpu->r[0]), unsigned(cpu->r[1]), unsigned(cpu->r[2]),
-          unsigned(cpu->r[3]), unsigned(cpu->r[4]), unsigned(cpu->lr), unsigned(cpu->svc_site));
+  const SvcCall call = {cpu->svc, {cpu->r[0], cpu->r[1], cpu->r[2], cpu->r[3], cpu->r[4]},
+                        cpu->lr, cpu->svc_site};
+  if (g_svc_in_memory) g_svc_kept[g_svc_calls++ % kSvcKept] = call;
+  else svc_line(call);
   if (cpu->svc >= 0x80 || e.handler == nullptr) {
     // Stop instead of guessing a return value: a wrong answer here surfaces thousands of
     // instructions later as a crash nobody can trace back.
