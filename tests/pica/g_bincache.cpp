@@ -5,6 +5,8 @@
 // directory nothing is written. On the headless GLES context of tests/pica (Mesa); the cost it
 // saves is the RG DS's (fshader.h).
 #include <dirent.h>
+#include <signal.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -18,6 +20,10 @@ namespace {
 
 // MOV o0, v0; MOV o1, c0; END (descriptor 0 = .xyzw).
 const uint32_t kCode[] = {f1(kMov, o(0), v(0), 0, 0), f1(kMov, o(1), c(0), 0, 0), kEnd};
+
+// Falsifier of round 123: another vertex program with the same fragment source (two outputs,
+// the same map): MOV o0, v0; ADD o1, c0, v1; END. Its program reads input v1, the first does not.
+const uint32_t kCode2[] = {f1(kMov, o(0), v(0), 0, 0), f1(kAdd, o(1), c(0), v(1), 0), kEnd};
 
 uint32_t files(const char* dir) {
   uint32_t n = 0;
@@ -48,8 +54,8 @@ struct Got {
   bool vs_compiled;
 };
 Got lookup(const pica::Gpu& g, uint32_t alpha_func) {
-  static vshader::Cache* vc[16];
-  static fshader::Cache* fc[16];
+  static vshader::Cache* vc[32];
+  static fshader::Cache* fc[32];
   static int n = 0;
   vc[n] = new vshader::Cache;   // kept: their programs stay alive for the checks
   fc[n] = new fshader::Cache;
@@ -127,6 +133,70 @@ int main(int argc, char** argv) {
   CHECK(!fshader::binary_dir_set());
   Got z = lookup(g, 3);
   CHECK(linked(z.program) && z.vs_compiled && files(dir) == 2);
+  // Falsifier of round 123, in a fresh directory: (1) the key holds the vertex shader's source,
+  // so another vertex program with the same fragment source is another file and never loads the
+  // first's binary (whose program has no input v1); (2) an empty file is linked again and
+  // rewritten whole; (3) a write that fails (a full disk, here RLIMIT_FSIZE) leaves no file
+  // behind, neither .bin nor .part, and the program is still linked from source; (4) below.
+  char dir2[] = "/tmp/g_bincache-XXXXXX";
+  CHECK(mkdtemp(dir2) != nullptr);
+  fshader::set_binary_dir(dir2);
+  pica::Gpu g2;
+  load(g2, kCode2, sizeof kCode2 / 4, &d, 1);
+  uniform(g2, 0, 1, 0.5f, 0.25f, 1);
+  config(g2, 0, 0, 2, kMap);
+  Got p1 = lookup(g2, 1);
+  CHECK(p1.stop == pica::kNumRegs && linked(p1.program) && p1.vs_compiled && files(dir2) == 1);
+  CHECK(glGetAttribLocation(p1.program, "v1") >= 0);
+  char path2[512] = "";
+  DIR* d2 = opendir(dir2);
+  while (const dirent* f2 = readdir(d2))
+    if (strstr(f2->d_name, ".bin") != nullptr) snprintf(path2, sizeof path2, "%s/%s", dir2, f2->d_name);
+  closedir(d2);
+  CHECK(stat(path2, &st) == 0);
+  const off_t whole2 = st.st_size;
+  Got p0 = lookup(g, 1);   // the first program: same fragment source, another vertex source
+  CHECK(linked(p0.program) && p0.vs_compiled && files(dir2) == 2);
+  CHECK(glGetAttribLocation(p0.program, "v1") < 0);
+  Got p2 = lookup(g2, 1);
+  CHECK(linked(p2.program) && !p2.vs_compiled && glGetAttribLocation(p2.program, "v1") >= 0);
+  CHECK(truncate(path2, 0) == 0);
+  Got p3 = lookup(g2, 1);
+  CHECK(linked(p3.program) && p3.vs_compiled && glGetAttribLocation(p3.program, "v1") >= 0);
+  CHECK(stat(path2, &st) == 0 && st.st_size == whole2);
+  CHECK(unlink(path2) == 0 && files(dir2) == 1);
+  struct rlimit was;
+  CHECK(getrlimit(RLIMIT_FSIZE, &was) == 0);
+  signal(SIGXFSZ, SIG_IGN);
+  struct rlimit small = was;
+  small.rlim_cur = 64;   // the 16-byte head fits, the binary does not
+  CHECK(setrlimit(RLIMIT_FSIZE, &small) == 0);
+  Got p4 = lookup(g2, 1);
+  CHECK(setrlimit(RLIMIT_FSIZE, &was) == 0);
+  signal(SIGXFSZ, SIG_DFL);
+  CHECK(p4.stop == pica::kNumRegs && linked(p4.program) && p4.vs_compiled);
+  CHECK(files(dir2) == 1);   // only the first program's: nothing of the failed write
+  Got p5 = lookup(g2, 1);
+  CHECK(linked(p5.program) && p5.vs_compiled && files(dir2) == 2);
+  // (4) A file whose bytes are whole but whose head is not "PICABIN1" (one letter changed) is
+  // not given to the driver: linked from source and rewritten, then loaded.
+  FILE* mf = fopen(path2, "r+b");
+  CHECK(mf != nullptr && fputc('Q', mf) == 'Q');
+  fclose(mf);
+  Got p6 = lookup(g2, 1);
+  CHECK(linked(p6.program) && p6.vs_compiled);
+  Got p7 = lookup(g2, 1);
+  CHECK(linked(p7.program) && !p7.vs_compiled && files(dir2) == 2);
+  CHECK(glGetError() == GL_NO_ERROR);
+  fshader::set_binary_dir(nullptr);
+  d2 = opendir(dir2);
+  while (const dirent* x = readdir(d2)) {
+    if (x->d_name[0] == '.') continue;
+    snprintf(path, sizeof path, "%s/%s", dir2, x->d_name);
+    unlink(path);
+  }
+  closedir(d2);
+  rmdir(dir2);
   DIR* rd = opendir(dir);
   while (const dirent* x = readdir(rd)) {
     if (x->d_name[0] == '.') continue;
