@@ -29,6 +29,7 @@ W=$BUILD/rom-stage
 fail=0
 
 run_checks() {
+  rm -rf "$W/romtool-cache"   # tests/rom/lib.sh: romtool output shared by the checks of this stage
   n=0
   for c in "$CHECKS"/*.sh; do
     [ -e "$c" ] || continue
