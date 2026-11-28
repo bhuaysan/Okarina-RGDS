@@ -1,6 +1,7 @@
 // The applet manager "APT:U" (docs/overnight/023-apt-lock.md). Command headers:
 // docs/reference/NS and APT Services - 3dbrew.html; request and reply of each command: its
 // own saved page. Only the commands the game's own run has asked for are answered.
+// HLE-STATUS [APT:U] partial: start-up only (A43, A50, A51); no HOME, no sleep
 #include <string.h>
 
 #include "handles.h"

@@ -1,6 +1,7 @@
 // The graphics service "gsp::Gpu" (docs/overnight/035-gsp-acquire-relay.md). Command headers:
 // docs/reference/GSP Services - 3dbrew.html; request and reply of each command: its own saved
 // page. Only the commands the game's own run has asked for are answered.
+// HLE-STATUS [gsp::Gpu] partial: GX commands acknowledged (A55, A71); VBlank at idle (D9)
 #include <string.h>
 #include <sys/mman.h>
 

@@ -7,6 +7,7 @@
 // section is written at each frame (the owner's rule D12, ledger A81); with the boundary and no
 // script, the PAD and touch sections from the app's latest sample. Only what the game's own run
 // has asked for is answered.
+// HLE-STATUS [hid:USER] partial: pad and touch from the app or a script; gyro fixed (A66, A67)
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
