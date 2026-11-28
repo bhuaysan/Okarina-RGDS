@@ -113,6 +113,12 @@ int main() {
       pica::TexUnit t;
       CHECK(pica::texunit_config(g, 0, &t) == pica::kNumRegs);
       CHECK(t.format == formats[k] && t.bytes == bytes[k]);
+      // Review 204 N1: the game's other TYPE writers (0x002D11E4, 0x00482FB0) take bits 4-31
+      // from earlier state; any of them set still stops at the unit's TYPE, also on these formats.
+      put(g, 0x08E, 0x10u | formats[k]);
+      CHECK(pica::texunit_config(g, 0, &t) == 0x08E);
+      put(g, 0x08E, 0x80000000u | formats[k]);
+      CHECK(pica::texunit_config(g, 0, &t) == 0x08E);
     }
   }
 
