@@ -28,6 +28,11 @@ enum Stage : int {
   kShader,        // round 111: a vertex or fragment shader not in its cache: translated,
                   // compiled and linked (the cache's misses only)
   kTexUpload,     // round 111: a texture not in its cache: decoded and uploaded
+  // Round 119: parts of kDraw (Pipeline::draw), which is what is left of it.
+  kDrawArrays,    // the index scan and the index and vertex arrays' copies into the streams
+  kDrawConfig,    // the shader, combiner, texture unit and fragment registers decoded, the caches
+                  // looked up (a miss's build is kShader)
+  kDrawGl,        // the attributes, uniforms and state set, and glDrawElements
   kStages
 };
 
