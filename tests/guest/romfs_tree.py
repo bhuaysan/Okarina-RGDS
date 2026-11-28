@@ -10,6 +10,7 @@ the tree by its sibling and child links, never by hash. Our own bytes; never com
     /aaa/           (empty directory, the root's first child: the walk must pass it)
     /dir/two.bin    data [0x100, 0x180)
     /dir/three.bin  data [0x180, 0x200)
+    /dir/empty.bin  no data (size 0: an anchor on it is refused)
 
 The image starts at byte 0x200 of the written file (argv[1]); argv[2] receives the --romfs text's
 "<offset>:<size>" part.
@@ -42,11 +43,13 @@ dir_at = aaa_at + len(dir_entry(0, 0, 0, 0, "aaa"))
 one_at = 0
 two_at = one_at + len(file_entry(0, 0, 0, 0, "one.bin"))
 three_at = two_at + len(file_entry(0, 0, 0, 0, "two.bin"))
+empty_at = three_at + len(file_entry(0, 0, 0, 0, "three.bin"))
 dirs = (dir_entry(0, NONE, aaa_at, one_at, "") + dir_entry(0, dir_at, NONE, NONE, "aaa") +
         dir_entry(0, NONE, NONE, two_at, "dir"))
 files = (file_entry(0, NONE, 0x000, 0x100, "one.bin") +
          file_entry(dir_at, three_at, 0x100, 0x80, "two.bin") +
-         file_entry(dir_at, NONE, 0x180, 0x80, "three.bin"))
+         file_entry(dir_at, empty_at, 0x180, 0x80, "three.bin") +
+         file_entry(dir_at, NONE, 0x200, 0, "empty.bin"))
 hash_bucket = struct.pack("<I", NONE)
 dir_hash = 0x28
 dir_meta = dir_hash + 4

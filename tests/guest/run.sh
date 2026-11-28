@@ -136,17 +136,28 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     printf '@ open a\n+1 A\n' >"$FIX/in-anslash.txt"; printf '@ open /a/b\n+1 A\n' >"$FIX/in-andir.txt"
     printf '@ romfs /a//b\n+1 A\n' >"$FIX/in-antwo.txt"; printf '1 A\n@ open /a\n' >"$FIX/in-anend.txt"
     printf '@ romfs /dir/four.bin\n+1 A\n' >"$FIX/in-annone.txt"
+    # Round 117 (review 201): a zero-length file (/dir/empty.bin), a RomFS name that is a prefix of
+    # a file's (/dir/two of two.bin) and one that a file's name is a prefix of, and "+" lines that
+    # do not rise within an anchor.
+    printf '@ romfs /dir/empty.bin\n+1 A\n' >"$FIX/in-anempty.txt"
+    printf '@ romfs /dir/two\n+1 A\n' >"$FIX/in-anprefix.txt"
+    printf '@ romfs /dir/two.bin.x\n+1 A\n' >"$FIX/in-anlong.txt"
+    printf '@ open /a\n+5 A\n+3 none\n' >"$FIX/in-annorise.txt"
     # Round 113: the lines are as many as the file holds (no longer 256); a file of 1 MiB or more
     # is refused. in-long.txt has 3000 lines in 33 KB: past both old limits (256 lines, 16 KB).
     awk 'BEGIN { for (i = 1; i <= 3000; ++i) printf "%d %s\n", i, (i % 2 ? "A+B" : "none") }' >"$FIX/in-long.txt"
     head -c 1048576 /dev/zero | tr '\0' '#' >"$FIX/in-huge.txt"
     in_ok=1
-    for bad in missing norise zero button twice plus space empty cpadbig cpadone cpadword cpadspace cpadsign huge anrel anabs anzero ankind anslash andir antwo anend annone-tree; do
+    for bad in missing norise zero button twice plus space empty cpadbig cpadone cpadword cpadspace cpadsign huge anrel anabs anzero ankind anslash andir antwo anend annone-tree anempty-tree anprefix-tree anlong-tree annorise; do
       romfs_arg=""
       case $bad in
         missing|huge) want='cannot read the file, or it is not smaller than 1048576 bytes' ;;
         empty|anend) want='the script has no line, or ends with an anchor' ;;
         ankind|anslash|andir|antwo) want='an anchor is not "@ open /<name>" or "@ romfs /<path>"' ;;
+        anempty-tree|anprefix-tree|anlong-tree)
+          case $bad in anempty-tree) f=/dir/empty.bin ;; anprefix-tree) f=/dir/two ;; *) f=/dir/two.bin.x ;; esac
+          want="the RomFS has no file $f with data"
+          romfs_arg="$FIX/guest/romfs-tree.bin:$(cat "$FIX/guest/romfs-tree.range")" ;;
         annone-tree) want='the RomFS has no file /dir/four.bin with data'
           romfs_arg="$FIX/guest/romfs-tree.bin:$(cat "$FIX/guest/romfs-tree.range")" ;;
         *) want='a line is not "<frame> <buttons>" with rising frames, or "+<frames> <buttons>" after an anchor' ;;
@@ -346,10 +357,18 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
       fi
     done
     # Round 113: f_input_anchor sees its two anchors at the frames its own requests name, once each.
-    if [ "$(grep -a '^guest: input anchor' "$FIX/guest-f_input_anchor.txt" | tr '\n' '|')" = "guest: input anchor 1 open /anchor.bin at frame 6|guest: input anchor 2 romfs /dir/three.bin at frame 14|" ]; then
-      echo "ok:   guest program f_input_anchor names its two anchors at frames 6 and 14"
+    if [ "$(grep -a '^guest: input anchor' "$FIX/guest-f_input_anchor.txt" | tr '\n' '|')" = "guest: input anchor 1 open /anchor.bin at frame 6|guest: input anchor 2 romfs /dir/three.bin at frame 14|guest: input anchor 3 romfs /one.bin at frame 22|" ]; then
+      echo "ok:   guest program f_input_anchor names its three anchors at frames 6, 14 and 22"
     else
       echo "FAIL: f_input_anchor's anchor lines:"; grep -a '^guest: input anchor' "$FIX/guest-f_input_anchor.txt"; fail=1
+    fi
+    # Round 117: an anchor that never comes is named before END (and nothing else is: f_input_anchor
+    # above sees all its anchors and prints no such line).
+    if [ "$(grep -a '^guest: input anchor' "$FIX/guest-f_input_anchor_miss.txt")" = "guest: input anchor 1 open /never.bin never seen; 1 script lines not held" ] &&
+       ! grep -aq 'never seen' "$FIX/guest-f_input_anchor.txt"; then
+      echo "ok:   guest program f_input_anchor_miss names the anchor that never came"
+    else
+      echo "FAIL: f_input_anchor_miss's anchor line:"; grep -a '^guest: input anchor' "$FIX/guest-f_input_anchor_miss.txt"; fail=1
     fi
     # Round 101 (D23, ledger A299-A301): the audio frames on the virtual clock. The line before
     # END counts them: those due before the VBlank pair after the last frame (the formulas in
