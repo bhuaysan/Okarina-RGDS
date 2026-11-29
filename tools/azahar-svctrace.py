@@ -3,10 +3,11 @@
 #   flatpak run --user --socket=x11 --env=QT_QPA_PLATFORM=xcb org.azahar_emu.Azahar -g 24689 <rom.cci>
 # then: TRACE_SITES=<file of "addr imm" lines> TRACE_OUT=build/oracle/<name>.txt TRACE_LIMIT=<n> \
 #   gdb -batch -nx -x tools/azahar-svctrace.py
-# The sites are the game's own svc instructions in build/import/code.elf (imm < 0x80). Each entry
-# line has svc, gdb thread, r0-r4, lr, site; at SendSyncRequest also the command header at r4 (the
-# wrappers seen keep the TLS command buffer there, ASSUMPTION; flips if a wrapper uses another
-# register). A ret line after each SendSyncRequest has r0 and the reply header and result.
+# The sites are the game's own svc instructions: `python3 tools/trace-diff.py sites <our trace>`
+# lists those our guest's --svc-trace reached. The lines are those of the guest's --svc-trace
+# (runtime/hle/svc.cpp): svc, gdb thread, r0-r4, lr, site, and at SendSyncRequest the first four
+# words of the request at r4 (the wrappers seen keep the TLS command buffer there, ASSUMPTION;
+# flips if a wrapper uses another register); a ret line after each with r0 and the reply's words.
 # Output is game state: build/oracle/, never git.
 import gdb, time, os
 OUT = os.environ["TRACE_OUT"]; LIMIT = int(os.environ.get("TRACE_LIMIT", "1500"))
@@ -24,17 +25,21 @@ class Entry(gdb.Breakpoint):
         line = "svc 0x%02x th=%d r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x lr=%08x site=%08x" % (
             self.imm, th, *r, reg("lr"), reg("pc"))
         if self.imm == 0x32 and 0x1ff80000 <= r[4] < 0x1ffa0000:
-            line += " cmd=%08x" % word(r[4])
+            line += " cmd=" + ",".join("%08x" % word(r[4] + 4 * i) for i in range(4))
         f.write(line + "\n"); n[0] += 1
         return n[0] >= LIMIT
+# The reply is read two instructions after the svc, not one: a request Azahar answers later (fs
+# OpenFileDirectly in S16's run) reports site + 4 while gdb steps over the entry breakpoint, before
+# the reply is written. ASSUMPTION: the instruction after each SendSyncRequest neither branches nor
+# writes r0 or r4 (all 104 sites: `ands r1, r0, ...` or one `stm r5, {...}`); flips if a site's does.
 class Return(gdb.Breakpoint):
     def __init__(self, addr):
-        super().__init__("*0x%x" % (int(addr, 16) + 4), internal=True)
+        super().__init__("*0x%x" % (int(addr, 16) + 8), internal=True)
     def stop(self):
         r0, r4 = reg("r0"), reg("r4")
-        line = "ret pc=%08x r0=%08x" % (reg("pc") - 4, r0)
+        line = "ret th=%d site=%08x r0=%08x" % (gdb.selected_thread().num, reg("pc") - 8, r0)
         if 0x1ff80000 <= r4 < 0x1ffa0000:
-            line += " reply=%08x res=%08x" % (word(r4), word(r4 + 4))
+            line += " reply=" + ",".join("%08x" % word(r4 + 4 * i) for i in range(4))
         f.write(line + "\n")
         return False
 gdb.execute("set pagination off"); gdb.execute("set architecture arm")

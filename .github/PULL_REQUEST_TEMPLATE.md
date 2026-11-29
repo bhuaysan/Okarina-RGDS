@@ -18,7 +18,7 @@ Perf row added to `docs/perf.md`? yes / no / n-a
 - [ ] No game data, extracted assets, generated game code or shader dumps added
       (guard passes locally: `sh tools/guard-repo.sh`)
 - [ ] No other 3DS recompilation/decompilation project was used as a source
-      (AGENTS.md §0) — documentation references only: <!-- list them -->
+      (AGENTS.md §1) — documentation references only: <!-- list them -->
 - [ ] `docs/hle-services.md` updated for any service touched
 - [ ] Correctness verified by a test or an on-device run, described above
 - [ ] Touches `runtime/pica/**`? reviewed by `perf-verifier`

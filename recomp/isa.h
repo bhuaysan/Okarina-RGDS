@@ -1,5 +1,5 @@
 // ARM11 (ARMv6K) ARM-mode decoder, first slice. The only source for the encodings is the
-// ARM ARM (ARMv7-A/R, DDI 0406C); each rule in isa.cpp names its section (AGENTS.md §0),
+// ARM ARM (ARMv7-A/R, DDI 0406C); each rule in isa.cpp names its section (AGENTS.md §1),
 // and docs/recompiler.md carries the status table.
 //
 // A word this build does not implement is REFUSED BY NAME: `unsupported` is a real form we

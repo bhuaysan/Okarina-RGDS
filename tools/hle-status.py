@@ -11,7 +11,7 @@ A service's status is one line in the file that answers it (runtime/hle/ipc_*.cp
     // HLE-STATUS [fs:USER] partial: RomFS read in place; SaveData as a host directory
 
 Statuses: stubbed (a fixed answer), partial (the main path; the rest stops by name), done.
-What a handler does not do stops by name (AGENTS.md section 2), so the line names only the limits.
+What a handler does not do stops by name (AGENTS.md §1), so the line names only the limits.
 
   python3 tools/hle-status.py           print the table (Markdown)
   python3 tools/hle-status.py --check   fail if a tag is missing, doubled or malformed

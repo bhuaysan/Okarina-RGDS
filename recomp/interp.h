@@ -1,6 +1,6 @@
 // A straight-line ARM block, executed so it can be graded against something that is not us.
 // State: sixteen registers, NZCV, one flat window with unaligned access allowed (ARMv6,
-// AGENTS.md §2). No floating point. A branch, or any write to pc, is REFUSED BY NAME.
+// AGENTS.md §1). No floating point. A branch, or any write to pc, is REFUSED BY NAME.
 #ifndef RECOMP_INTERP_H
 #define RECOMP_INTERP_H
 

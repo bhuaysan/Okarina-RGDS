@@ -20,6 +20,10 @@ void svc_trace_in_memory();
 // Writes the kept lines now (once; nothing without --boundary): for a path that ends the
 // process with _exit, where the atexit handler does not run.
 void svc_kept_flush();
+// Item 91 (ROADMAP D29, spike S16): --svc-trace <file> writes every call to <file> in the format
+// of tools/azahar-svctrace.py, with the thread and, at SendSyncRequest, the first four words of
+// the request and of the reply, for tools/trace-diff.py. False if the file cannot be made.
+bool svc_trace_file_set(const char* path);
 
 void svc_exit_process(GuestCpu* cpu);          // 0x03, svc.cpp
 void svc_output_debug_string(GuestCpu* cpu);   // 0x3D, svc.cpp

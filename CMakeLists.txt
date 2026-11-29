@@ -38,7 +38,7 @@ target_compile_options(diff_test PRIVATE -Wall -Wextra -Werror)
 set_target_properties(diff_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 
 # runtime/pica: the PICA200 command processor (ROADMAP D13, D16). Host code, 64-bit here and
-# later Android arm64: no exceptions, no RTTI (AGENTS.md section 3), no GL in it yet.
+# later Android arm64: no exceptions, no RTTI (AGENTS.md §6), no GL in it yet.
 add_library(pica STATIC runtime/pica/pica.cpp runtime/pica/draw.cpp runtime/pica/transfer.cpp
             runtime/pica/vsh.cpp runtime/pica/combiner.cpp)
 target_sources(pica PRIVATE runtime/pica/texture.cpp)  # card 073, texture decoders
