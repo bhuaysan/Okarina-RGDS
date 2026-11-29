@@ -98,11 +98,18 @@ void stop_at_frame(int n);
 // the first refresh after its swap; its present time is EGL_TIMESTAMP_PENDING_ANDROID until then.
 // 2: the same, but frames 3 and 4, 7 and 8, ... of a surface are shown 16 refreshes later.
 void frame_timestamps(int mode);
+// (Falsify round 148: mode 3, every frame of even id shown 16 refreshes later.)
 // Round 148: with frame_timestamps, the display holds every frame swapped in the next `ms`
 // milliseconds (their present times pending) and shows the last one of each surface at the
 // first refresh after that; the others it never shows, and they stay pending - as the RG DS's
 // top display does after a power wake.
 void display_hold(int ms);
+// Falsify round 148: as display_hold, but only the windows made from the Java surface `surface`
+// (the object the test hands start() and resume()) hold their frames; the other screen's are shown.
+void display_hold_screen(const void* surface, int ms);
+// Falsify round 148: the nice value getpriority reads for a thread or process nobody set (0 by
+// default; the RG DS's render thread has -10).
+void nice_default(int value);
 // Round 148: the setpriority calls app.cpp made (fake_platform.cpp stands in for it): copies up
 // to `max` of them, in order, the thread or process and the nice value, and returns how many.
 int nice_calls(int* who, int* value, int max);

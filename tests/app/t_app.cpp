@@ -116,6 +116,16 @@
 //                 the sound's phases end earlier), the render thread and the guest's threads run
 //                 at nice -16, then at their old value again; nothing is changed before a pause
 //                 (setpriority stood in for by the fake)
+//   wake-held-screen  falsify round 148: a display that holds only the top screen's pictures,
+//                 then only the bottom's, stops the presents in a wake all the same, and they
+//                 come back after each hold
+//   wake-held-late  falsify round 148: in a wake, a display that shows every other frame 16
+//                 refreshes late (the newest pending, the one before it shown) does not stop the
+//                 presents (only both last two pending does)
+//   wake-nice-values  falsify round 148: the render thread starts at -10 and the guest has three
+//                 threads (fake guest "sound-threads"): all at -16 in the wake, all at -10 (not 0)
+//                 after the 3 s line, and the render thread at -10 again after a run that ends
+//                 inside a wake
 //   timer-fails   --ei profile 1 where the timer query's begin fails (the RG DS since round 107):
 //                 the timer is turned off by name and every frame replays, END ok
 // How a run ended, for the player (round 118; Main.java shows Main.ended()):
@@ -124,11 +134,13 @@
 //                 reaches its frames ends with "The run ended: " and why; an older run's
 //                 number gets null
 // Every case: no EGL misuse (tests/app/fake.h, egl_misuse).
+#include <dirent.h>
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <fcntl.h>
@@ -767,6 +779,144 @@ int main(int argc, char** argv) {
     const char* end = fake::log_wait("END ", 5000);
     check(end != nullptr && strncmp(end, "END ok: frames read ", 20) == 0, "the run did not end ok");
     check(reaped(guest_pid(0)), "the guest was not reaped");
+  } else if (strcmp(g_case, "wake-held-screen") == 0 || strcmp(g_case, "wake-held-late") == 0) {
+    // Falsify round 148 (85c9c87 C1, C2): wake-held-screen - a display that holds only one
+    // screen's pictures, first the top's, then the bottom's, stops the presents all the same;
+    // wake-held-late - a display that shows every other frame 16 refreshes late (its newest frame
+    // pending, the one before it shown) is not one that holds its pictures: the presents go on.
+    const bool late = strcmp(g_case, "wake-held-late") == 0;
+    fake::frame_timestamps(1);
+    Args a;
+    a.image = "sound";
+    a.frames = 1000;
+    a.quiet = 3000;
+    g_playing = true;
+    pthread_t t;
+    pthread_create(&t, nullptr, player, nullptr);
+    start(a);
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame");
+    usleep(300000);
+    int at = 0;
+    pause_run();
+    check(fake::log_wait("PAUSE after frame ", 1000, at, &at) != nullptr, "the run did not pause");
+    usleep(200000);
+    resume();
+    check(fake::log_wait("RESUME after ", 1000, at, &at) != nullptr, "the run did not resume");
+    char what[200];
+    if (late) {
+      usleep(200000);
+      fake::frame_timestamps(3);
+      usleep(100000);
+      const int h = fake::swaps();
+      usleep(400000);
+      snprintf(what, sizeof what, "%d swaps in 400 ms of a wake where only every other frame is "
+               "shown late", fake::swaps() - h);
+      check(fake::swaps() - h >= 16, what);  // about 40 here; 4 when the newest alone decides
+      fake::frame_timestamps(1);
+    } else {
+      for (int i = 0; i < 2; ++i) {
+        fake::display_hold_screen(&g_surface[i], 500);
+        usleep(150000);  // two frames swapped into the held screen
+        const int h = fake::swaps(), f = fake::frames_replayed();
+        usleep(250000);
+        snprintf(what, sizeof what, "%d swaps while only the %s screen's display held its pictures",
+                 fake::swaps() - h, i == 0 ? "top" : "bottom");
+        check(fake::swaps() == h, what);
+        check(fake::frames_replayed() - f >= 8, "the frames were not replayed while one screen held");
+        usleep(300000);  // the hold is over
+        check(fake::swaps() - h >= 8, "the presents did not come back after one screen's hold");
+      }
+    }
+    check(fake::log_lines("AUDIO after the pause: in the 3 s after the resume") == 0,
+          "the checks ran past the 3 s line");
+    g_playing = false;
+    pthread_join(t, nullptr);
+    stop();
+    const char* end = fake::log_wait("END ", 5000);
+    check(end != nullptr && strncmp(end, "END ok: frames read ", 20) == 0, "the run did not end ok");
+    check(reaped(guest_pid(0)), "the guest was not reaped");
+  } else if (strcmp(g_case, "wake-nice-values") == 0) {
+    // Falsify round 148 (eaec290 C1, C2; c50845a C2): the render thread starts at -10 (as on the
+    // RG DS) and the guest has three threads; at the resume all of them at -16, at the 3 s line
+    // all at -10 (the render thread's earlier value, not 0), and when the run ends inside a wake
+    // the render thread is back at -10.
+    fake::nice_default(-10);
+    Args a;
+    a.image = "sound-threads";
+    a.frames = 1000;
+    a.quiet = 3000;
+    g_playing = true;
+    pthread_t t;
+    pthread_create(&t, nullptr, player, nullptr);
+    start(a);
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame");
+    usleep(300000);
+    const int guest = guest_pid(0);
+    int tasks[16], ntasks = 0;
+    char dir[64];
+    snprintf(dir, sizeof dir, "/proc/%d/task", guest);
+    if (DIR* d = opendir(dir)) {
+      while (const dirent* e = readdir(d))
+        if (e->d_name[0] >= '0' && e->d_name[0] <= '9' && ntasks < 16) tasks[ntasks++] = atoi(e->d_name);
+      closedir(d);
+    }
+    check(ntasks == 3, "the fake guest has not three threads");
+    int at = 0;
+    pause_run();
+    check(fake::log_wait("PAUSE after frame ", 1000, at, &at) != nullptr, "the run did not pause");
+    usleep(200000);
+    resume();
+    check(fake::log_wait("RESUME after ", 1000, at, &at) != nullptr, "the run did not resume");
+    check(fake::log_wait("WAKE nice -16", 1000, at) != nullptr, "no WAKE nice -16 line");
+    static int who[256], value[256];
+    int n = fake::nice_calls(who, value, 256);
+    int render = -1;
+    for (int i = 0; i < n; ++i) {
+      char task[64];
+      snprintf(task, sizeof task, "/proc/self/task/%d", who[i]);
+      if (value[i] == -16 && access(task, F_OK) == 0) render = who[i];
+    }
+    check(render > 0 && getpriority(PRIO_PROCESS, id_t(render)) == -16,
+          "the render thread is not at -16 in the wake");
+    char what[200];
+    for (int i = 0; i < ntasks; ++i) {
+      snprintf(what, sizeof what, "guest thread %d of %d at %d in the wake, not -16", i + 1, ntasks,
+               getpriority(PRIO_PROCESS, id_t(tasks[i])));
+      check(getpriority(PRIO_PROCESS, id_t(tasks[i])) == -16, what);
+    }
+    check(fake::log_wait("AUDIO after the pause: in the 3 s after the resume", 3500, at, &at) !=
+              nullptr, "no 3 s line");
+    usleep(50000);
+    snprintf(what, sizeof what, "the render thread at %d after the wake, not its earlier -10",
+             render > 0 ? getpriority(PRIO_PROCESS, id_t(render)) : 0);
+    check(render > 0 && getpriority(PRIO_PROCESS, id_t(render)) == -10, what);
+    for (int i = 0; i < ntasks; ++i) {
+      snprintf(what, sizeof what, "guest thread %d of %d at %d after the wake, not -10", i + 1,
+               ntasks, getpriority(PRIO_PROCESS, id_t(tasks[i])));
+      check(getpriority(PRIO_PROCESS, id_t(tasks[i])) == -10, what);
+    }
+    check(fake::log_wait("WAKE nice -10", 0) != nullptr, "no WAKE nice -10 line after the wake");
+    // A run that ends inside a wake: the render thread outlives it and gets -10 back.
+    pause_run();
+    check(fake::log_wait("PAUSE after frame ", 1000, at, &at) != nullptr, "the run did not pause again");
+    usleep(200000);
+    resume();
+    check(fake::log_wait("RESUME after ", 1000, at, &at) != nullptr, "the run did not resume again");
+    check(fake::log_wait("WAKE nice -16", 1000, at) != nullptr, "no WAKE nice -16 line in the second wake");
+    check(render > 0 && getpriority(PRIO_PROCESS, id_t(render)) == -16,
+          "the render thread is not at -16 in the second wake");
+    usleep(300000);
+    g_playing = false;
+    pthread_join(t, nullptr);
+    stop();
+    const char* end = fake::log_wait("END ", 5000);
+    check(end != nullptr && strncmp(end, "END ok: frames read ", 20) == 0, "the run did not end ok");
+    check(fake::log_lines("AUDIO after the pause: in the 3 s after the resume") == 1,
+          "the run did not end inside its second wake");
+    snprintf(what, sizeof what, "the render thread at %d after a run that ended in a wake, not -10",
+             render > 0 ? getpriority(PRIO_PROCESS, id_t(render)) : 0);
+    check(render > 0 && getpriority(PRIO_PROCESS, id_t(render)) == -10, what);
+    check(reaped(guest), "the guest was not reaped");
   } else if (strcmp(g_case, "wake-audio") == 0) {
     enum { kOff, kFill, kDrain, kGuard };
     constexpr uint64_t ms = 1000000ull;

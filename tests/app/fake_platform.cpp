@@ -64,6 +64,13 @@ constexpr int64_t kRefresh = 16666667;
 std::atomic<int> g_frame_timestamps{0};
 // Round 148 (fake::display_hold): until this CLOCK_MONOTONIC time no swapped frame is shown.
 std::atomic<int64_t> g_hold_until{0};
+// Falsify round 148 (fake::display_hold_screen): the Java surface whose windows the hold is for;
+// null: every surface.
+std::atomic<const void*> g_hold_surface{nullptr};
+// Falsify round 148: the Java surface each window was made from (under g_egl_mu).
+std::map<const void*, const void*> g_window_surface;
+// Falsify round 148 (fake::nice_default): what getpriority reads for a thread nobody set.
+std::atomic<int> g_nice_default{0};
 struct FakeTimes {
   bool on = false;
   std::vector<int64_t> shown;  // [id - 1]
@@ -109,7 +116,15 @@ bool frame_shown(int n) { return n >= 0 && n < kShownFrames && g_shown[n].load()
 void screen_change_every(int n) { g_change_every.store(n); }
 void stop_at_frame(int n) { g_stop_at.store(n); }
 void frame_timestamps(int mode) { g_frame_timestamps.store(mode); }
-void display_hold(int ms) { g_hold_until.store(mono_ns() + int64_t(ms) * 1000000); }
+void display_hold(int ms) {
+  g_hold_surface.store(nullptr);
+  g_hold_until.store(mono_ns() + int64_t(ms) * 1000000);
+}
+void display_hold_screen(const void* surface, int ms) {
+  g_hold_surface.store(surface);
+  g_hold_until.store(mono_ns() + int64_t(ms) * 1000000);
+}
+void nice_default(int value) { g_nice_default.store(value); }
 void present_queue(int mode) { g_present_queue.store(mode); }
 int presentation_times(int64_t* out, int max) {
   std::lock_guard<std::mutex> l(g_egl_mu);
@@ -146,16 +161,17 @@ extern "C" int getpriority(__priority_which_t which, id_t who) {
     return -1;
   }
   const auto it = g_nice.find(int(who));
-  return it != g_nice.end() ? it->second : 0;
+  return it != g_nice.end() ? it->second : g_nice_default.load();
 }
 
 // --- the native window ----------------------------------------------------------------------
-ANativeWindow* ANativeWindow_fromSurface(JNIEnv*, jobject) {
+ANativeWindow* ANativeWindow_fromSurface(JNIEnv*, jobject surface) {
   ANativeWindow* w = new ANativeWindow;
   w->refs = 1;
   ++g_windows;
   std::lock_guard<std::mutex> l(g_egl_mu);
   g_live_windows.insert(w);
+  g_window_surface[w] = surface;  // falsify round 148
   return w;
 }
 void ANativeWindow_release(ANativeWindow* w) {
@@ -239,7 +255,9 @@ EGLBoolean eglSwapBuffers(EGLDisplay, EGLSurface s) {
   const int64_t now = mono_ns();
   FakeTimes& times = g_times[s];
   std::vector<int64_t>& shown = times.shown;
-  const bool late = g_frame_timestamps.load() == 2 && shown.size() / 2 % 2 == 1;  // id - 1
+  // Falsify round 148: with mode 3 every frame of even id is shown 16 refreshes later.
+  const bool late = (g_frame_timestamps.load() == 2 && shown.size() / 2 % 2 == 1) ||
+                    (g_frame_timestamps.load() == 3 && shown.size() % 2 == 1);  // id - 1
   if (g_present_queue.load() != 0) {
     int64_t v = ((now + kLatency) / kRefresh + 1) * kRefresh;
     const int mode = g_present_queue.load();  // falsify round 130: 2 ignores, 3 one refresh late
@@ -254,7 +272,9 @@ EGLBoolean eglSwapBuffers(EGLDisplay, EGLSurface s) {
   // Round 148: a display that holds its pictures shows the last one swapped in the hold at the
   // first refresh after it; a frame held and then replaced by a newer one is never shown, and
   // its present time stays pending (as the RG DS reports such a frame).
-  if (const int64_t hold = g_hold_until.load(); hold > now) {
+  const void* only = g_hold_surface.load();  // falsify round 148: one screen's surface only
+  if (const int64_t hold = g_hold_until.load();
+      hold > now && (only == nullptr || g_window_surface[s] == only)) {
     const int64_t at = (hold / kRefresh + 1) * kRefresh;
     if (shown.size() >= 2 && shown[shown.size() - 2] == at) shown[shown.size() - 2] = INT64_MAX;
     shown.back() = std::max(shown.back(), at);

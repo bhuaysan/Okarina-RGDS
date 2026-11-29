@@ -15,6 +15,9 @@
 //   exit    exits 2 at once without touching the boundary
 //   sound   falsify round 144: as frames, one every 10 ms, each after 4 audio frames through the
 //           audio ring (write_audio: the app's reading and its high-water mark pace it)
+//   sound-threads  falsify round 148: as sound, with two more threads that only sleep (the guest
+//           has threads besides its main one: app.cpp wake_nice walks them all)
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,6 +26,13 @@
 #include <unistd.h>
 
 #include "../../runtime/shared/boundary.h"
+
+namespace {
+void* sleeper(void*) {
+  for (;;) pause();
+  return nullptr;
+}
+}  // namespace
 
 int main(int argc, char** argv) {
   if (argc < 2) return 2;
@@ -46,7 +56,12 @@ int main(int argc, char** argv) {
   const bool stubborn = strcmp(mode, "stubborn") == 0;
   const bool quiet = strcmp(mode, "quiet") == 0 || stubborn, slow = strcmp(mode, "slow") == 0;
   const bool paced = strcmp(mode, "paced") == 0;
-  const bool sound = strcmp(mode, "sound") == 0;
+  const bool threads = strcmp(mode, "sound-threads") == 0;
+  const bool sound = strcmp(mode, "sound") == 0 || threads;
+  for (int i = 0; threads && i < 2; ++i) {
+    pthread_t t;
+    if (pthread_create(&t, nullptr, sleeper, nullptr) != 0) return 2;
+  }
   boundary::AudioWriter writer;
   static const int16_t silence[2 * boundary::kAudioFrameSamples] = {};
   struct timespec start;

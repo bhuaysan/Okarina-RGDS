@@ -66,7 +66,7 @@ fi
 # stand-ins of tests/app/fake.h; the guest is build/app/fake_guest): one process per case.
 TA=$FIX/app-run; rm -rf "$TA"; mkdir -p "$TA"
 nta=0; bta=""
-for c in normal exit session-fails session-fault spawn-fails spawn-fault boundary-fails quiet quiet-stubborn slow restart activity-end pause pause-quiet pause-stop pause-early takeover takeover-paused no-surfaceless stop-in-startup timer-fails present-newest present-cap present-all skip-rules present-changed present-changed-behind pause-changed wake-audio wake-ring wake-held wake-nice skip-low skip-high skip-1 skip-2 skip-3 measure-pictures measure-display present-queue present-queue-run present-queue-early present-queue-late present-queue-no-timing present-queue-interval0 end-text save-repair save-symlink shader-repair shader-symlink; do
+for c in normal exit session-fails session-fault spawn-fails spawn-fault boundary-fails quiet quiet-stubborn slow restart activity-end pause pause-quiet pause-stop pause-early takeover takeover-paused no-surfaceless stop-in-startup timer-fails present-newest present-cap present-all skip-rules present-changed present-changed-behind pause-changed wake-audio wake-ring wake-held wake-nice wake-held-screen wake-held-late wake-nice-values skip-low skip-high skip-1 skip-2 skip-3 measure-pictures measure-display present-queue present-queue-run present-queue-early present-queue-late present-queue-no-timing present-queue-interval0 end-text save-repair save-symlink shader-repair shader-symlink; do
   set +e
   timeout -s KILL 60 "$BUILD/app/t_app" "$c" "$TA" "$BUILD/app/fake_guest" >"$TA/$c.txt" 2>&1; rta=$?
   set -e
