@@ -542,7 +542,7 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
     "$PR" compare "$LV/out/bottom-2.png" "$LV/out/bottom-3.png" 0 >/dev/null 2>&1; d2=$?
     set -e
     if [ "$lrc" -eq 0 ] && grep -qx 'LIVE CHECK: PASS 7 frames' "$LV/check.txt" &&
-       grep -qx 'pica-live: 7 frames, timeouts guest 0 app 0, run_state 2 exit_code 4' "$LV/run.txt" &&
+       grep -qx 'pica-live: 7 frames, timeouts guest 0 app 0, audio timeouts 0 dropped 0, run_state 2 exit_code 4' "$LV/run.txt" &&
        grep -qx 'pica-live: command exit 4' "$LV/run.txt" &&
        [ "$(grep -a '^guest: ' "$LV/run.txt" | tail -n 1)" = "guest: END after 6 frames" ] &&
        [ "$nli" -eq 3 ] && [ "$d1" -eq 1 ] && [ "$d2" -eq 1 ]; then
@@ -724,7 +724,7 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
     "$PR" replay "$LV/stopcap" >"$LV/stopcap.txt" 2>&1
     set -e
     if [ "$src" -eq 0 ] && grep -aqx 'guest: END the app asked to stop after 5 frames' "$LV/stop.txt" &&
-       grep -qx 'pica-live: 2 frames, timeouts guest 0 app 0, run_state 2 exit_code 5' "$LV/stop.txt" &&
+       grep -qx 'pica-live: 2 frames, timeouts guest 0 app 0, audio timeouts 0 dropped 0, run_state 2 exit_code 5' "$LV/stop.txt" &&
        grep -qx 'pica-live: command exit 5' "$LV/stop.txt" &&
        [ "$(tail -n 1 "$LV/stopcap.txt")" = "pica: END after 6 frames" ]; then
       echo "ok:   the app's stop wakes the guest waiting on a full ring, which ends with exit 5"
