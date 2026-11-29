@@ -15,10 +15,16 @@
 //              more, never lost;
 //     stick    (round 096) the app's stick mapping (app/jni/input.h, stick_cpad): the dead zone,
 //              the scale, the sign of Y, the clamp.
-//   t_input live <file> <pad> <touch_xy> <touch_down> [cpad=<x>,<y>] [then=<pad>] -- <command...>
+//     event    (round 138) the app_event word: at 0x180 on a cache line of its own, 0 in a new
+//              file; each send_event gives a new word with the kind and the count, the same kind
+//              twice two different words; the count wraps within 24 bits and the word is never 0.
+//   t_input live <file> <pad> <touch_xy> <touch_down> [cpad=<x>,<y>] [then=<pad>]
+//                [event=home|sleep ...] [later=<k>:home|sleep] -- <command...>
 //     the app's side for a guest program: creates the boundary file, writes one input sample
 //     (with the circle pad <x>, <y>; then, with then=, a second sample with the buttons <pad>,
-//     both before the guest starts, through the latch as the app writes them), runs the command
+//     both before the guest starts, through the latch as the app writes them; round 138: each
+//     event= written into app_event before the guest starts, in order, and later= once frame <k>
+//     has been read), runs the command
 //     (the guest with --boundary <file>), reads and frees every frame it publishes until it ends,
 //     and prints "t_input: command exit <n>"; exits 0 when it could do that, 1 otherwise.
 #include "boundary.h"
@@ -131,6 +137,24 @@ void latch_tests(Control& c) {
   in.cpad = 0;
 }
 
+// event (round 138): the app_event word, written as the app does and read as the guest does.
+void event_tests(Control& c) {
+  CHECK(offsetof(Control, app_event) == 0x180 && offsetof(Control, app_event) % 64 == 0);
+  CHECK(offsetof(Control, input_ack) + 64 <= 0x180 && offsetof(Control, audio_written) == 0x200);
+  CHECK(load_event(c) == 0);                          // a new file: no event yet
+  send_event(c, kEventHome);
+  CHECK(load_event(c) == (1u << 8 | kEventHome));
+  const uint32_t first = load_event(c);
+  send_event(c, kEventHome);                          // the same kind again: a new word
+  CHECK(load_event(c) == (2u << 8 | kEventHome) && load_event(c) != first);
+  send_event(c, kEventSleep);
+  CHECK(load_event(c) == (3u << 8 | kEventSleep));
+  store(c.app_event, 0xFFFFFFu << 8 | kEventSleep);   // the count's last value: it wraps
+  send_event(c, kEventHome);
+  CHECK(load_event(c) == kEventHome && load_event(c) != 0);
+  store(c.app_event, 0);
+}
+
 void stick_tests() {
   CHECK(stick_cpad(0, 0) == 0);
   CHECK(stick_cpad(0.09f, 0) == 0 && stick_cpad(0.07f, -0.07f) == 0);   // inside the dead zone
@@ -150,8 +174,9 @@ int tests(const char* dir) {
   CHECK(offsetof(Control, input_cpad) == 0x110 && offsetof(Control, input_pressed) == 0x114);
   CHECK(offsetof(Control, input_ack) == 0x140 && offsetof(Control, input_ack) % 64 == 0);
   CHECK(offsetof(Control, input_seq) % 64 == 0 && offsetof(Control, input_seq) >= 0x084 + 60);
-  // Round 103 (layout 4) adds the audio ring after the frame slots: they do not move.
-  CHECK(kLayoutVersion == 4 && sizeof(Control) == 0x1000 &&
+  // Round 103 (layout 4) adds the audio ring after the frame slots: they do not move; round 138
+  // (layout 5) adds app_event in the control page, so nothing moves either.
+  CHECK(kLayoutVersion == 5 && sizeof(Control) == 0x1000 &&
         kFileBytes == 0x1000 + 3 * (8u << 20) + 0x5000);
   char path[4096];
   snprintf(path, sizeof path, "%s/input.bin", dir);
@@ -218,6 +243,7 @@ int tests(const char* dir) {
 
   latch_tests(*m.control);
   stick_tests();
+  event_tests(*m.control);
   unlink(path);
   if (g_fail) return 1;
   printf("PASS input\n");
@@ -229,11 +255,25 @@ int live(int argc, char** argv) {
   int dash = 6;
   int cx = 0, cy = 0;
   long then = -1;
+  uint32_t events[4], nevents = 0, later_kind = 0;
+  long later_at = -1;
+  auto kind = [](const char* s) -> uint32_t {
+    return strcmp(s, "home") == 0 ? kEventHome : strcmp(s, "sleep") == 0 ? kEventSleep : 0;
+  };
   for (; dash < argc && strcmp(argv[dash], "--") != 0; ++dash) {
     if (sscanf(argv[dash], "cpad=%d,%d", &cx, &cy) == 2) continue;
     if (strncmp(argv[dash], "then=", 5) == 0) {
       then = strtol(argv[dash] + 5, nullptr, 0);
       continue;
+    }
+    if (strncmp(argv[dash], "event=", 6) == 0 && nevents < 4 && kind(argv[dash] + 6) != 0) {
+      events[nevents++] = kind(argv[dash] + 6);
+      continue;
+    }
+    char* colon = nullptr;
+    if (strncmp(argv[dash], "later=", 6) == 0) {
+      later_at = strtol(argv[dash] + 6, &colon, 10);
+      if (colon != nullptr && *colon == ':' && (later_kind = kind(colon + 1)) != 0) continue;
     }
     dash = argc;
   }
@@ -259,6 +299,7 @@ int live(int argc, char** argv) {
     in.pad = uint32_t(then);
     write_sample(*m.control, latch, in);
   }
+  for (uint32_t i = 0; i < nevents; ++i) send_event(*m.control, events[i]);
   const pid_t child = fork();
   if (child == 0) {
     execvp(argv[dash + 1], argv + dash + 1);
@@ -272,6 +313,10 @@ int live(int argc, char** argv) {
     const Next r = next(m, k, &record, &size, &bad, &why);
     if (r == Next::kFrame) {
       done(m, k++);
+      if (later_kind != 0 && long(k) == later_at) {
+        send_event(*m.control, later_kind);
+        printf("t_input: event %u written after frame %u\n", later_kind, k);
+      }
       continue;
     }
     if (r == Next::kStopped) {
