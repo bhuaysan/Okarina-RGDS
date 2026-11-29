@@ -33,6 +33,8 @@ bool g_parameter = false;
 // NS and APT Services, "Notification"). One at a time: a second before the first is inquired
 // stops (apt_notify), since what NS does then is on no saved page.
 uint32_t g_notified = 0;
+// Round 132: a SLEEP_QUERY was notified and not yet answered with ReplySleepQuery.
+bool g_sleep_query = false;
 
 KObject* apt_event(uint32_t signalled) {
   KObject* e = object_new(ObjKind::event);
@@ -50,6 +52,7 @@ KObject* apt_notify(uint32_t notification) {
     hle_stop("notification %u while notification %u is not inquired yet", unsigned(notification),
              unsigned(g_notified));
   g_notified = notification;
+  if (notification == 3) g_sleep_query = true;   // NOTIFICATION_SLEEP_QUERY
   return g_notification;   // APT's own reference keeps it alive after the game closes its handle
 }
 
@@ -105,6 +108,41 @@ void apt_request(uint32_t* cmd) {
       cmd[1] = 0;               // result
       return;
     }
+    case 0x000B0040:  // InquireNotification (docs/reference/APT_InquireNotification - 3dbrew.html)
+      // Word 1 the AppID; the reply's word 2 the notification. The game sends 0x300 from its APT
+      // thread once the notification event woke it (0x0041C0A4, wrapper 0x00423B74) and reads
+      // the low byte of word 2. With none queued the game would take NOTIFICATION_NONE (0) as
+      // an error (its jump table at 0x0041C104 sends 0 where it sends values past 11), and what
+      // NS answers then is on no page: stopped.
+      if (cmd[1] != 0x300) hle_stop("InquireNotification AppID 0x%08x", unsigned(cmd[1]));
+      if (g_notified == 0) hle_stop("InquireNotification with no notification queued");
+      cmd[0] = ipc_header(0xB, 2, 0);
+      cmd[1] = 0;               // result
+      cmd[2] = g_notified;      // the notification (NS and APT Services, "Notification")
+      g_notified = 0;           // taken: the next one may be queued
+      return;
+    case 0x003E0080:  // ReplySleepQuery (docs/reference/APT_ReplySleepQuery - 3dbrew.html)
+      // Word 1 the AppID, word 2 the QueryReply (NS and APT Services, "QueryReply": 0
+      // REPLY_REJECT, 1 REPLY_ACCEPT, 2 REPLY_LATER); the reply is the result alone.
+      if (cmd[1] != 0x300 || cmd[2] > 2)
+        hle_stop("ReplySleepQuery AppID 0x%08x reply %u", unsigned(cmd[1]), unsigned(cmd[2]));
+      if (g_sleep_query && cmd[2] != 1)
+        hle_stop("ReplySleepQuery %u to a sleep query", unsigned(cmd[2]));
+      if (g_sleep_query) {
+        // REPLY_ACCEPT: the system goes to sleep and tells the application so. ASSUMPTION: NS
+        // answers an accepted sleep query with NOTIFICATION_SLEEP_ACCEPTED (5) at once; flips
+        // if the system is seen to send something else or nothing.
+        g_sleep_query = false;
+        if (g_notified != 0) hle_stop("ReplySleepQuery while notification %u is queued", unsigned(g_notified));
+        g_notified = 5;
+        threads_signal(g_notification);
+      }
+      // The game also sends REPLY_REJECT after a HOME notification, with no sleep query
+      // outstanding (main thread, 0x002FA198). ASSUMPTION: NS accepts a reply with no query
+      // outstanding and does nothing with it; flips if NS is seen to fail it.
+      cmd[0] = ipc_header(0x3E, 1, 0);
+      cmd[1] = 0;               // result
+      return;
     case 0x00430040:  // NotifyToWait (docs/reference/APT_NotifyToWait - 3dbrew.html)
       // Word 1 is an AppID (the game sends 0x300). "This function is a stub in the NS module.
       // It does nothing and always returns 0."
