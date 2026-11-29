@@ -1263,6 +1263,8 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
 // the app asked it to stop - before it kills it. A guest that is asked ends at its next publish
 // or audio wait, within a frame or two; one that has stopped only has its exit left.
 constexpr uint64_t kGuestGraceMs = 1000;
+// Round 133: how long finish() waits for a guest that was sent SIGTERM, before the SIGKILL.
+constexpr uint64_t kTermGraceMs = 500;
 
 void finish(Run& r) {
   bool& ok = r.ok;
@@ -1280,12 +1282,23 @@ void finish(Run& r) {
       nanosleep(&t, nullptr);
     }
     if (w == 0) {
-      kill(r.child, SIGKILL);
-      LOG("FAIL the guest did not end within %llu ms of the stop: killed",
-          (unsigned long long)kGuestGraceMs);
-      ok = false;
-      while ((w = waitpid(r.child, &status, 0)) < 0 && errno == EINTR) {
+      // Round 133: SIGTERM first - the guest's handler (round 131) writes its kept svc lines and
+      // ends with 143 - then, if it is still there after kTermGraceMs, SIGKILL.
+      kill(r.child, SIGTERM);
+      const uint64_t t1 = now_ns();
+      while ((w = waitpid(r.child, &status, WNOHANG)) == 0 &&
+             now_ns() - t1 < kTermGraceMs * 1000000ull) {
+        struct timespec t = {0, 5000000};
+        nanosleep(&t, nullptr);
       }
+      if (w == 0) kill(r.child, SIGKILL);
+      LOG("FAIL the guest did not end within %llu ms of the stop: %s",
+          (unsigned long long)kGuestGraceMs,
+          w == 0 ? "killed after SIGTERM did not end it" : "ended by SIGTERM");
+      ok = false;
+      if (w == 0)
+        while ((w = waitpid(r.child, &status, 0)) < 0 && errno == EINTR) {
+        }
     }
     r.exited = true;
     r.code = w == r.child ? (WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status)) : -1;

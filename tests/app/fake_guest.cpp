@@ -11,7 +11,9 @@
 //           by the audio sink's callbacks, not at the refresh)
 //   quiet   publishes 2 frames, then never publishes, reads nothing and never exits (a guest
 //           that has gone quiet: review 122's orphan)
+//   stubborn  as quiet, and it ignores SIGTERM: only the SIGKILL ends it (round 133)
 //   exit    exits 2 at once without touching the boundary
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,11 +41,13 @@ int main(int argc, char** argv) {
     return 2;
   }
   boundary::set_state(m, boundary::kRunning, 0);
-  const bool quiet = strcmp(mode, "quiet") == 0, slow = strcmp(mode, "slow") == 0;
+  const bool stubborn = strcmp(mode, "stubborn") == 0;
+  const bool quiet = strcmp(mode, "quiet") == 0 || stubborn, slow = strcmp(mode, "slow") == 0;
   const bool paced = strcmp(mode, "paced") == 0;
   struct timespec start;
   clock_gettime(CLOCK_MONOTONIC, &start);
   if (quiet) frames = 2;
+  if (stubborn) signal(SIGTERM, SIG_IGN);
   for (uint32_t k = 0; k < frames; ++k) {
     if (slow) usleep(150000);  // longer than the 100 ms wait: the app times out between frames
     if (paced) {
