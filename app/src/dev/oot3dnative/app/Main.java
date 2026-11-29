@@ -208,10 +208,14 @@ public final class Main extends Activity {
     // lifecycle - Android Developers.txt). ASSUMPTION: when the power key turns the screen off,
     // isInteractive() is already false in onPause; flips if the RG DS logs "event HOME" for a
     // screen-off (the log line below names which was sent). An activity that is finishing (BACK)
-    // ends the run instead, and sends nothing.
+    // ends the run instead, and sends nothing; so does recreate() or a configuration change
+    // (round 141, item 99): isChangingConfigurations() is true for an activity being torn down to
+    // be recreated (docs/reference/Activity.isChangingConfigurations - Android Developers.txt),
+    // and the run ends with it. ASSUMPTION: it is already true in onPause of a recreate() on the
+    // RG DS; flips if logcat shows "pause: event HOME" at a recreate.
     @Override
     protected void onPause() {
-        if (started && !isFinishing()) {
+        if (started && !isFinishing() && !isChangingConfigurations()) {
             final PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
             final boolean asleep = pm != null && !pm.isInteractive();
             Log.i(TAG, "pause: event " + (asleep ? "SLEEP" : "HOME") + " for the game");

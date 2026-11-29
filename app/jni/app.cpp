@@ -109,7 +109,8 @@ EGLConfig g_config = nullptr;         // the render thread's, before g_display i
 // that still goes on (the END line's `ended:`). Main.java passes the number back to running(),
 // pause(), resume() and stop(), so an activity that a newer one has replaced acts on nothing.
 uint64_t g_run_id = 0, g_runs = 0;  // the UI thread's
-std::atomic<const char*> g_quit_why{"the activity ended"};
+constexpr const char* kActivityEnded = "the activity ended";
+std::atomic<const char*> g_quit_why{kActivityEnded};
 // Round 105: one run per start(), and stop() (Main.java's onDestroy) ends it and releases what
 // it left: the render thread runs the run and ends with it (g_running false); the EGL surfaces
 // and the context stay with the last frame on both screens, and the boundary file stays mapped
@@ -787,6 +788,10 @@ struct Run {
   int code = -1;
   uint32_t k = 0;      // frames read
   bool ok = true;
+  // Round 141: the run ended because the activity did (BACK); the guest's frames still in the
+  // queue when it stopped were never read and are counted, not failed (finish()).
+  bool stopped_by_app = false;
+  uint32_t discarded = 0;
   // Round 105: the app's waits for a frame (from the moment it asks for the next frame until it
   // has it; its own work on a frame does not count), the first one and the longest after it.
   uint64_t first_wait_ns = 0, longest_wait_ns = 0;
@@ -1253,7 +1258,14 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       boundary::request_stop(m);  // the frames already in the ring are still read
     }
   }
-  if (g_quit) end(r, g_quit_why.load());
+  if (g_quit) {
+    // Round 141 (item 99): BACK (the activity ending) is a normal exit, not a failure; a run
+    // another activity took over keeps its FAIL. The frames the stop leaves unread are counted
+    // in finish() (Run::stopped_by_app), not judged as a mismatch.
+    const char* why = g_quit_why.load();
+    end(r, why);
+    if (strcmp(why, kActivityEnded) == 0) r.ok = true, r.stopped_by_app = true;
+  }
   free(times);
   free(work);
 }
@@ -1321,7 +1333,21 @@ void finish(Run& r) {
   const int code = r.code;
   const bool sound = r.sound;
   // A clean end has read every frame the guest published (review 178).
-  if (ok && k != boundary::load(c.frame_seq)) {
+  // Round 141: a run the activity stopped leaves frames unread - at most the queue's slots; more
+  // is a frame lost while running.
+  if (ok && r.stopped_by_app) {
+    const uint32_t published = boundary::load(c.frame_seq);
+    r.discarded = published - k;
+    if (r.discarded > boundary::kFrameSlots) {
+      LOG("FAIL frames read %u, published %u: more than the queue's %u slots unread", k, published,
+          unsigned(boundary::kFrameSlots));
+      ok = false;
+    } else if (r.discarded != 0) {
+      const size_t n = strlen(r.ended);
+      snprintf(r.ended + n, sizeof r.ended - n, " (the stop left %u published frames unread)",
+               r.discarded);
+    }
+  } else if (ok && k != boundary::load(c.frame_seq)) {
     LOG("FAIL frames read %u, published %u", k, boundary::load(c.frame_seq));
     ok = false;
   }

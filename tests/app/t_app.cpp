@@ -289,7 +289,7 @@ int main(int argc, char** argv) {
     clock_gettime(CLOCK_MONOTONIC, &t1);
     const double s = double(t1.tv_sec - t0.tv_sec) + double(t1.tv_nsec - t0.tv_nsec) / 1e9;
     const char* end = fake::log_wait("END ", 0);
-    check(end != nullptr && strncmp(end, "END FAIL", 8) == 0 &&
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0 &&
               strstr(end, "ended: the activity ended") != nullptr,
           "the run did not end by name when the activity ended");
     check(end != nullptr && strstr(end, "guest exit 5;") != nullptr,
@@ -372,10 +372,12 @@ int main(int argc, char** argv) {
     stop();
     check(seconds_since(t0) < 2.0, "stop() of a paused run took 2 s or more");
     const char* end = fake::log_wait("END ", 0);
-    check(end != nullptr && strncmp(end, "END FAIL", 8) == 0 &&
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0 &&
+              strstr(end, "unread)") != nullptr &&
               strstr(end, "ended: the activity ended") != nullptr &&
               strstr(end, "guest exit 5;") != nullptr,
-          "the paused run did not end by name with the guest's own end");
+          "the paused run did not end ok by name, with its unread frames counted");
+    check(fake::log_lines("FAIL") == 0, "a FAIL line at a normal exit after a pause");
     check(reaped(guest_pid(0)), "the guest was not reaped");
     check_released("after stop()");
   } else if (strcmp(g_case, "pause-early") == 0) {
