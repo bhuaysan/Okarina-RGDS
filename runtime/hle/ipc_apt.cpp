@@ -1,7 +1,7 @@
 // The applet manager "APT:U" (docs/overnight/023-apt-lock.md). Command headers:
 // docs/reference/NS and APT Services - 3dbrew.html; request and reply of each command: its
 // own saved page. Only the commands the game's own run has asked for are answered.
-// HLE-STATUS [APT:U] partial: start-up (A43, A50, A51); HOME and sleep notifications up to the DSP sleep (round 132); no JumpToHomeMenu, no wakeup
+// HLE-STATUS [APT:U] partial: start-up (A43, A50, A51); HOME and sleep notifications (round 132); JumpToHomeMenu with an at-once wake-up (round 135)
 #include <string.h>
 
 #include "handles.h"
@@ -222,6 +222,32 @@ void apt_request(uint32_t* cmd) {
       cmd[1] = 0;               // result
       return;
     }
+    case 0x002C0044:  // JumpToHomeMenu (docs/reference/APT_JumpToHomeMenu - 3dbrew.html)
+      // Words 1 the parameter size, 2 the descriptor 0x0, 3 a handle, 4 (size << 14) | 2, 5 the
+      // parameters; the reply is the result. "Applets returning to home-menu first use commands
+      // APT:PrepareToJumpToHomeMenu and APT:JumpToHomeMenu" (NS and APT Services). The game sends
+      // no parameters and no handle (size 0, buffer 0; wrapper 0x00485C48 from 0x002D3644), after
+      // PrepareToJumpToHomeMenu, with the DSP asleep and the GPU rights released, and then waits
+      // for its wake-up: sub_0030D69C receives parameters until one has command 1, 10-15 or 17
+      // (0x0030D7E0-0x0030D804) and maps each to its own resume path (0x0030D894-0x0030D908).
+      // The Home Menu shows and returns at once here (ROADMAP D30, item 74): its answer is the
+      // parameter the game waits for, with the resume event, as SendParameter's answer is.
+      // ASSUMPTION: a Home Menu that the user leaves at once wakes the application with
+      // COMMAND_WAKEUP_BY_PAUSE (11), sender 0x101, no data and no handle; flips if a Home Menu
+      // is seen to wake an application from HOME with another command (the game also takes 10,
+      // WAKEUP_BY_EXIT, and 12-15, 17).
+      if (!g_home_prepared) hle_stop("JumpToHomeMenu without PrepareToJumpToHomeMenu");
+      if (cmd[1] != 0 || cmd[2] != 0 || cmd[3] != 0 || cmd[4] != 2)
+        hle_stop("JumpToHomeMenu size 0x%x handle 0x%08x descriptor 0x%08x", unsigned(cmd[1]),
+                 unsigned(cmd[3]), unsigned(cmd[4]));
+      if (g_parameter) hle_stop("JumpToHomeMenu while the application's parameter is not received");
+      g_home_prepared = false;
+      g_parameter = true;
+      g_parameter_command = 11;   // COMMAND_WAKEUP_BY_PAUSE
+      threads_signal(g_resume);
+      cmd[0] = ipc_header(0x2C, 1, 0);
+      cmd[1] = 0;               // result
+      return;
     case 0x00400042:  // SendCaptureBufferInfo (docs/reference/APT_SendCaptureBufferInfo - 3dbrew.html)
       // Word 1 the size, 2 (size << 14) | 2, 3 the CaptureBufferInfo. "The input size is clamped
       // to 0x20-bytes by NS. The input buffer with the clamped size is then copied to a NS state
