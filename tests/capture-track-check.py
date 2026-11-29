@@ -29,12 +29,14 @@ def expected_heaps():
     h0[0:0x4000] = bytes((i * 7 + 1) & 0xFF for i in range(0x4000))
     h1 = bytearray(h0)
     h1[0x0123] = 0x5A
-    h1[0x1100:0x1140] = bytes((p ^ (p >> 8)) & 0xFF for p in range(ROMFS_AT + 0x200, ROMFS_AT + 0x240))
+    h1[0x0FE0:0x1020] = bytes((p ^ (p >> 8)) & 0xFF for p in range(ROMFS_AT + 0x200, ROMFS_AT + 0x240))
     h1[0x2201] = 1
     h1[0x4010] = 0x33
     h2 = bytearray(h1)
     h2[0x0124] = 0x6B
     h2[0x4FFF] = 0x44
+    h2[0x0FFF] = 0x77
+    h2[0x4000] = 0x88
     return [bytes(h0), bytes(h1), bytes(h2), bytes(h2)]
 
 
@@ -50,6 +52,16 @@ def check(directory):
                 a = r[1] - LINEAR
                 if a + len(r[2]) > HEAP_SIZE:
                     raise cc.Bad('frame %d record %d: heap record past the heap' % (frame, k))
+                # A record is a run of 32-byte blocks that differ from the heap the recording
+                # holds (capture.cpp record_changes): each block of it differs from the model,
+                # so a run that crosses pages not compared (round 145 upkeep, review 186 M5)
+                # shows as unchanged blocks inside a record.
+                if a % 32 != 0 or len(r[2]) % 32 != 0:
+                    raise cc.Bad('frame %d record %d: heap record at 0x%04x length %d is not whole blocks' % (frame, k, a, len(r[2])))
+                for b in range(0, len(r[2]), 32):
+                    if bytes(model[a + b:a + b + 32]) == r[2][b:b + 32]:
+                        raise cc.Bad('frame %d record %d: the block at 0x%04x equals the model: a record '
+                                     'reaches across blocks that did not change' % (frame, k, a + b))
                 model[a:a + len(r[2])] = r[2]
                 heap_bytes += len(r[2])
             elif r[0] == cc.GX and r[1][0] == 0x01000100:

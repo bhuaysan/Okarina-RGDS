@@ -10,12 +10,15 @@
 //   frame 0: four pages written, one RequestDMA: everything new, every page protected after;
 //   frame 1: each kind of writer once, each into a page protected at frame 0's compare:
 //     0x0123  the program's own store (the fault path);
-//     0x1100  0x40 bytes FSFile Read puts there (pread: the kernel writes, so the page must lose
-//             its protection before the call, or the read fails);
+//     0x0FE0  0x40 bytes FSFile Read puts there, across the border of pages 0 and 1, both protected (pread:
+//             the kernel writes, so both pages must lose their protection before the call, or the
+//             read fails; round 145 upkeep: it was 0x40 bytes inside one page);
 //     0x2201  the byte CFG's GetConfigInfoBlk2 copies there (a service's own store, memcpy);
 //     0x4010  a page committed after the tracking began (never compared, never protected);
 //   frame 2: a second store into page 0 (protected again by frame 1's compare) and the last
-//     byte of the page committed in frame 1 (protected by frame 1's compare);
+//     byte of the page committed in frame 1 (protected by frame 1's compare); the last byte of
+//     page 0 and the first byte of page 4 with pages 1-3 untouched between them, so a run of
+//     changed blocks must end at the page's end and not reach across the pages not compared;
 //   frame 3: a RequestDMA with nothing changed: no heap bytes are recorded again.
 // The program itself only has to run to its end; the checker is what can fail.
 #define HEAP ((volatile uint8_t*)DT_LINEAR)
@@ -62,7 +65,7 @@ void test_main(void) {
   HEAP[0x0123] = 0x5A;
   uint32_t* cmd = t_cmd();
   cmd[0] = 0x080200C2u; cmd[1] = 0x200; cmd[2] = 0; cmd[3] = 0x40; cmd[4] = (0x40 << 4) | 0xC;
-  cmd[5] = DT_LINEAR + 0x1100;
+  cmd[5] = DT_LINEAR + 0x0FE0;
   struct Regs f = {{file, 0, 0, 0, 0, 0}};
   svc_call(0x32, &f);
   CHECK(f.r[0] == 0 && cmd[1] == 0 && cmd[2] == 0x40);
@@ -75,6 +78,8 @@ void test_main(void) {
   dma_and_two_idles();                                // frame 1 ends
   HEAP[0x0124] = 0x6B;
   HEAP[0x4FFF] = 0x44;
+  HEAP[0x0FFF] = 0x77;
+  HEAP[0x4000] = 0x88;
   dma_and_two_idles();                                // frame 2 ends
   dma_and_two_idles();                                // frame 3 ends
   PASS("capture_track");
