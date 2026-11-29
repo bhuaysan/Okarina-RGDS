@@ -25,7 +25,7 @@ inline float rndf() { return (float(rnd(2001)) - 1000.0f) / 400.0f; }  // -2.5 .
 inline void run_gl(GLuint shader, const pica::VshConfig& v, float scale, float offset,
                    uint32_t n, const float (*in)[16][4], float (*got)[8][4]) {
   static const char* const kFrag =
-      "#version 300 es\nprecision highp float;\nout vec4 colour;\n"
+      "#version 310 es\nprecision highp float;\nout vec4 colour;\n"
       "void main() { colour = vec4(1.0); }\n";
   static const char* const kNames[8] = {"pica_o0", "pica_o1", "pica_o2", "pica_o3",
                                         "pica_o4", "pica_o5", "pica_o6", "gl_Position"};

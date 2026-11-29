@@ -1,5 +1,5 @@
 // The texture combiner of a draw (card 072-a; S12 card 10; ROADMAP D13, D16): its six stages
-// decoded from the registers, translated into a GLSL ES 3.00 fragment shader, and run on the CPU
+// decoded from the registers, translated into a GLSL ES 3.10 fragment shader, and run on the CPU
 // by a reference evaluator, which the tests compare the GLSL with. Also the fragment operations
 // a draw may pass with what is implemented. No GL here.
 //
@@ -66,9 +66,10 @@ constexpr uint32_t texenv_reg(uint32_t i) { return i < 4 ? 0x0C0 + 8 * i : 0x0F0
 // of the result depends on them; then unknown_alpha says whether the result's alpha does (A291).
 uint32_t combiner_config(const Gpu& gpu, Combiner* c);
 
-// The fragment shader of `c` as GLSL ES 3.00 source, into `*source` (malloc'd, the caller frees
-// it; nullptr on a stop): the primary colour from the outputs of `v` that carry the colour
-// semantics (`in vec4 pica_o<k>`, as vsh_glsl() writes them), the constants as `uniform vec4
+// The fragment shader of `c` as GLSL ES 3.10 source (round 126), into `*source` (malloc'd, the
+// caller frees it; nullptr on a stop): every output of `v` declared (`in vec4 pica_o<k>`, as
+// vsh_glsl() writes them, k < v.outputs), the primary colour from those that carry the colour
+// semantics, the constants as `uniform vec4
 // pica_const[6]`, the result to `out vec4 pica_colour`. A texture source N calls `vec4
 // pica_texture<N>()`, which `textures` must define (GLSL text put before main(); the texture
 // units' card supplies it); nullptr when `c` reads no texture. `alpha_func` is the alpha test's

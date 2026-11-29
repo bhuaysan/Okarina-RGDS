@@ -95,20 +95,17 @@ bool texunit_glsl(const Combiner& c, const VshConfig& v, uint32_t units, char* o
   if (size == 0) return false;
   out[0] = '\0';
   size_t at = 0;
-  // The outputs combiner_glsl() declares already: the colour's, when a stage reads it.
-  uint32_t declared = 0;
-  if (c.sources >> kSrcPrimary & 1)
-    for (uint32_t k = 0; k < 4; ++k) declared |= 1u << (v.colour[k] / 4);
+  // The outputs combiner_glsl() declares already: since round 126 every one of the vertex
+  // shader's (a separate program's interface, combiner_glsl()).
+  (void)c;
+  const uint32_t declared = (1u << v.outputs) - 1;
   if (!add(out, size, &at, "uniform float pica_bias[3];\n")) return false;
   for (uint32_t n = 0; n < 3; ++n) {
     uint8_t uv[2];
     if (!(units >> n & 1)) continue;
     if (!texunit_coords(v, n, uv)) return false;
-    for (uint32_t i = 0; i < 2; ++i) {
-      if (declared >> (uv[i] / 4) & 1) continue;
-      if (!add(out, size, &at, "in vec4 pica_o%u;\n", uv[i] / 4)) return false;
-      declared |= 1u << (uv[i] / 4);
-    }
+    for (uint32_t i = 0; i < 2; ++i)
+      if (!(declared >> (uv[i] / 4) & 1)) return false;
     if (!add(out, size, &at,
              "uniform sampler2D pica_sampler%u;\n"
              "vec4 pica_texture%u() {\n"

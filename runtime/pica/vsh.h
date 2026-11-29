@@ -1,5 +1,5 @@
 // The vertex shader of a draw (cards 070-b, 070-c; S12 card 7; ROADMAP D13, D16): its
-// configuration decoded, its program translated into GLSL ES 3.00 source, and the same program
+// configuration decoded, its program translated into GLSL ES 3.10 source, and the same program
 // run on the CPU by a reference interpreter, which the tests compare the GLSL with. Both take
 // only the instructions runtime/pica implements; any other stops by name. No GL here.
 //
@@ -47,7 +47,7 @@ constexpr uint32_t vsh_stop(uint32_t word, uint32_t opcode) {
 // The opcode's name on the 3dbrew page ("ADD", "MAD", ...), or nullptr for one it lists as "???".
 const char* vsh_opcode_name(uint32_t opcode);
 
-// The program from the entry point as GLSL ES 3.00 source, into `*source` (malloc'd, the caller
+// The program from the entry point as GLSL ES 3.10 source, into `*source` (malloc'd, the caller
 // frees it; nullptr on a stop): input register vN at attribute location N, output k written to
 // `out vec4 pica_o<k>`, the position to gl_Position with the depth map of `uniform vec2
 // pica_depth` (scale, offset), the float uniforms as `uniform vec4 c[96]`, the bool uniforms as

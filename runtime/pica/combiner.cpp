@@ -224,13 +224,14 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
   if (primary && (v.semantics >> 8 & 0xF) != 0xF) return 0x050;
   Text t;
   put(t,
-      "#version 300 es\n"
+      "#version 310 es\n"  // round 126: a separate program, as vsh_glsl()'s
       "// The PICA200 texture combiner, translated by runtime/pica/combiner.cpp.\n"
       "precision highp float;\n");
-  uint32_t ins = 0;
-  for (uint32_t k = 0; primary && k < 4; ++k) ins |= 1u << (v.colour[k] / 4);
-  for (uint32_t k = 0; k < kShaderOutputs; ++k)
-    if (ins >> k & 1) put(t, "in vec4 pica_o%u;\n", k);
+  // Round 126: every output of the vertex shader is an input here, read or not (texunit_glsl()
+  // declares none): the two are separate programs in one pipeline (replay/fshader.h), and Mesa
+  // did not validate a pipeline whose fragment program had fewer inputs than the vertex program
+  // had outputs (radeonsi, round 126).
+  for (uint32_t k = 0; k < v.outputs; ++k) put(t, "in vec4 pica_o%u;\n", k);
   put(t,
       "uniform vec4 pica_const[6];\n%slayout(location = 0) out vec4 pica_colour;\n"
       "layout(location = 1) out vec4 pica_tag;\nuniform float pica_tag_value;\n%s%s%s",

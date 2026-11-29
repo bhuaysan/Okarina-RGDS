@@ -198,7 +198,7 @@ int main() {
     CHECK(pica::vsh_config(g, &v) == pica::kNumRegs);
     CHECK(!pica::texunit_coords(v, 1, uv) && pica::texunit_coords(v, 0, uv));
 
-    // The GLSL: units 0 and 2 with the colour read (o1 already declared by the combiner).
+    // The GLSL: units 0 and 2 with the colour read (every output declared by the combiner).
     put(g, 0x053, 0x1F1F0F0E);
     put(g, 0x051, 0x0D0C0908);  // colour r, g in o1.xy; texcoord0 in o1.zw
     put(g, 0x052, 0x1F1F1F0A);
@@ -215,17 +215,17 @@ int main() {
         "vec4 pica_texture0() {\n"
         "  return texture(pica_sampler0, vec2(pica_o1.z, pica_o1.w), pica_bias[0]);\n"
         "}\n"
-        "in vec4 pica_o4;\n"
         "uniform sampler2D pica_sampler2;\n"
         "vec4 pica_texture2() {\n"
         "  return texture(pica_sampler2, vec2(pica_o4.x, pica_o4.y), pica_bias[2]);\n"
         "}\n";
     if (strcmp(text, want) != 0) printf("%s", text);
     CHECK(strcmp(text, want) == 0);
-    // Without the colour read, o1 is declared here; a unit without coordinates; too small.
+    // Without the colour read; a unit without coordinates; too small.
     c.sources = 1u << pica::kSrcTexture0;
     CHECK(pica::texunit_glsl(c, v, 1, text, sizeof text));
-    CHECK(strstr(text, "in vec4 pica_o1;\n") != nullptr);
+    // Round 126: combiner_glsl() declares every output, read or not; none is declared here.
+    CHECK(strstr(text, "in vec4") == nullptr);
     put(g, 0x052, 0x1F1F1F1F);
     put(g, 0x051, 0x1F1F0908);
     put(g, 0x055, 0x07060504);

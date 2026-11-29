@@ -250,21 +250,25 @@ int main() {
     char* src = nullptr;
     CHECK(pica::combiner_glsl(c, v, "", &src) == 0x050 && src == nullptr);
     v.semantics = 0xF0F;
+    v.outputs = 4;  // o0-o3
     CHECK(pica::combiner_glsl(c, v, "vec4 pica_texture0() { return vec4(1.0); }\n", &src) ==
           pica::kNumRegs);
     CHECK(src != nullptr);
-    CHECK(strstr(src, "in vec4 pica_o1;\nin vec4 pica_o2;\nin vec4 pica_o3;\n") != nullptr);
+    // Round 126: every output declared, read or not (a separate program's interface).
+    CHECK(strstr(src, "in vec4 pica_o0;\nin vec4 pica_o1;\nin vec4 pica_o2;\n"
+                      "in vec4 pica_o3;\n") != nullptr);
     CHECK(strstr(src, "pica_primary = clamp(vec4(pica_o1.z, pica_o1.w, pica_o2.x, pica_o3.y), "
                       "0.0, 1.0);") != nullptr);
     CHECK(strstr(src, "vec4 pica_tex0 = pica_texture0();") != nullptr);
-    CHECK(strstr(src, "pica_texture1") == nullptr && strstr(src, "in vec4 pica_o0;") == nullptr);
+    CHECK(strstr(src, "pica_texture1") == nullptr && strstr(src, "in vec4 pica_o4;") == nullptr);
     free(src);
-    // Without the primary colour, no output is read.
+    // Without the primary colour, no output is read, but each is declared (round 126).
     stage(g, 0, 0x0EEE0EEE, 0, 0, 0, 0);
     CHECK(pica::combiner_config(g, &c) == pica::kNumRegs);
     v.semantics = 0x00F;
     CHECK(pica::combiner_glsl(c, v, nullptr, &src) == pica::kNumRegs);
-    CHECK(strstr(src, "in vec4") == nullptr && strstr(src, "pica_const[0]") != nullptr);
+    CHECK(strstr(src, "in vec4 pica_o3;\n") != nullptr && strstr(src, "pica_primary") == nullptr &&
+          strstr(src, "pica_const[0]") != nullptr);
     free(src);
   }
 

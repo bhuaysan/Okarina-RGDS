@@ -124,13 +124,15 @@ class Pipeline final : public pica::Renderer {
     kUFogLut, kUAlphaRef, kUTagValue, kUTagMap, kUniforms
   };
   struct Sent {
+    uint32_t program;  // round 126: the separate program it records (glProgramUniform)
     int32_t loc[kUniforms];
     bool have[kUniforms];
     uint8_t* last;  // each uniform's bytes at its offset (pipeline.cpp, kUniformAt)
   };
   Sent& sent(uint32_t program);
-  // Sends uniform u (its size and type from the table) to the program in use, `s` its record,
-  // unless the program has that value already.
+  // Sends uniform u (its size and type from the table) to the record's program (round 126:
+  // glProgramUniform, in use or not), unless the program has that value already; nothing when
+  // the program has no such uniform.
   static void set(Sent& s, Uniform u, const void* value);
   Sent** sent_ = nullptr;  // by program name; nullptr until that program's first draw
   uint32_t sent_cap_ = 0;

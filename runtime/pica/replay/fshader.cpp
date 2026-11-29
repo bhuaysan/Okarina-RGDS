@@ -30,7 +30,9 @@ void binary_path(char* path, size_t size, uint64_t key) {
   snprintf(path, size, "%s/%016llx.bin", g_binary_dir, (unsigned long long)key);
 }
 
-// A program from the binary saved under `key`, or 0.
+// A separate program from the binary saved under `key`, or 0. Round 126: the program is made
+// separable before the binary is loaded, and one that does not come back separable is refused
+// (the pages do not say whether a binary keeps the flag).
 GLuint load_binary(uint64_t key) {
   char path[1200];
   binary_path(path, sizeof path, key);
@@ -46,10 +48,12 @@ GLuint load_binary(uint64_t key) {
     if (length > 0 && length <= (16u << 20) && (bytes = malloc(length)) != nullptr &&
         read(fd, bytes, length) == ssize_t(length)) {
       p = glCreateProgram();
+      glProgramParameteri(p, GL_PROGRAM_SEPARABLE, GL_TRUE);
       glProgramBinary(p, format, bytes, GLsizei(length));
-      GLint ok = GL_FALSE;
+      GLint ok = GL_FALSE, separable = GL_FALSE;
       glGetProgramiv(p, GL_LINK_STATUS, &ok);
-      if (ok != GL_TRUE) {
+      glGetProgramiv(p, GL_PROGRAM_SEPARABLE, &separable);
+      if (ok != GL_TRUE || separable != GL_TRUE) {
         glDeleteProgram(p);
         p = 0;
       }
@@ -88,6 +92,46 @@ void save_binary(GLuint p, uint64_t key) {
   free(bytes);
 }
 
+// The binary cache's key of a stage program: its stage's name, `hash` (the FNV-1a of its GLSL),
+// the driver's strings.
+uint64_t binary_key(const char* stage, uint64_t hash) {
+  uint64_t k = fnv(0xCBF29CE484222325u, stage, strlen(stage) + 1);
+  k = fnv(k, &hash, 8);
+  for (GLenum name : {GLenum(GL_RENDERER), GLenum(GL_VERSION)}) {
+    const char* t = reinterpret_cast<const char*>(glGetString(name));
+    if (t != nullptr) k = fnv(k, t, strlen(t) + 1);
+  }
+  return k;
+}
+
+// A separate program of `shader` (compiled), linked; 0 and the info log on stderr when it does
+// not link. The shader is detached again: the program keeps its executable (glUseProgram -
+// Khronos (OpenGL ES 3).html: detaching "will not affect the executables").
+GLuint link_separate(GLuint shader, bool retrievable, const char* what) {
+  const GLuint p = glCreateProgram();
+  glProgramParameteri(p, GL_PROGRAM_SEPARABLE, GL_TRUE);
+  if (retrievable) glProgramParameteri(p, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
+  glAttachShader(p, shader);
+  glLinkProgram(p);
+  glDetachShader(p, shader);
+  GLint ok = GL_FALSE;
+  glGetProgramiv(p, GL_LINK_STATUS, &ok);
+  if (ok == GL_TRUE) return p;
+  char log[1024] = "";
+  glGetProgramInfoLog(p, sizeof log, nullptr, log);
+  fprintf(stderr, "pica-replay: the %s shader does not link alone: %s\n", what, log);
+  glDeleteProgram(p);
+  return 0;
+}
+
+template <typename T>
+void grow(T** list, uint32_t n, uint32_t* cap) {
+  if (n < *cap) return;
+  *cap = *cap ? 2 * *cap : 8;
+  *list = static_cast<T*>(realloc(*list, *cap * sizeof **list));
+  if (*list == nullptr) abort();
+}
+
 }  // namespace
 
 void set_binary_dir(const char* dir) {
@@ -97,16 +141,18 @@ void set_binary_dir(const char* dir) {
 bool binary_dir_set() { return g_binary_dir[0] != '\0'; }
 
 Cache::~Cache() {
-  for (uint32_t i = 0; i < n_; ++i) {
-    glDeleteProgram(entries_[i].program);
-    glDeleteShader(entries_[i].fs);
-  }
+  for (uint32_t i = 0; i < n_; ++i) glDeleteProgramPipelines(1, &entries_[i].program.pipeline);
+  for (uint32_t i = 0; i < nv_; ++i) glDeleteProgram(vertex_[i].program);
+  for (uint32_t i = 0; i < nf_; ++i) glDeleteProgram(fragment_[i].program);
   free(entries_);
+  free(vertex_);
+  free(fragment_);
 }
 
 uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t vs,
-                    const char* textures, uint32_t* program, uint8_t alpha_func,
+                    const char* textures, Program* program, uint8_t alpha_func,
                     bool tag_check, vshader::Cache* vs_cache) {
+  *program = {};
   // The key: 64-bit FNV-1a over the vertex shader, the stages, the sources read, the colour's
   // outputs when a stage reads it, the alpha test's function (card 075) and the texture text;
   // the constants and the alpha test's reference are uniforms.
@@ -130,80 +176,93 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
   }
   // Round 111: a miss's translation, compile and link count as the shader stage (profile.h).
   profile::Scope build(profile::kShader);
+  if (vs_cache == nullptr) return 0x111;
   char* source;
   const uint32_t stop = pica::combiner_glsl(c, v, textures, &source, alpha_func, tag_check);
   if (stop != pica::kNumRegs) return stop;
-  // Round 123: the binary cache (set_binary_dir), when there is one and the vertex shader's
-  // source is known.
-  const uint64_t vs_hash = vs_cache != nullptr ? vs_cache->source_hash(vs) : 0;
-  const bool binary = g_binary_dir[0] != '\0' && vs_hash != 0;
-  uint64_t bkey = 0;
-  if (binary) {
-    bkey = fnv(0xCBF29CE484222325u, &vs_hash, 8);
-    bkey = fnv(bkey, source, strlen(source));
-    for (GLenum name : {GLenum(GL_RENDERER), GLenum(GL_VERSION)}) {
-      const char* t = reinterpret_cast<const char*>(glGetString(name));
-      if (t != nullptr) bkey = fnv(bkey, t, strlen(t) + 1);
+  const bool binary = g_binary_dir[0] != '\0';
+  // Round 125 (ROADMAP item 92): load_binary() consumes the errors its own calls raise, so one
+  // an earlier call of the draw left pending is reported here, as a GL failure (0x111), and not
+  // swallowed with them.
+  if (binary && glGetError() != GL_NO_ERROR) {
+    while (glGetError() != GL_NO_ERROR) {
     }
-    // Round 125 (ROADMAP item 92): load_binary() consumes the errors its own calls raise, so one
-    // an earlier call of the draw left pending is reported here, as a GL failure (0x111), and
-    // not swallowed with them.
-    if (glGetError() != GL_NO_ERROR) {
-      while (glGetError() != GL_NO_ERROR) {
-      }
-      free(source);
-      return 0x111;
-    }
-    if (const GLuint p = load_binary(bkey)) {
-      free(source);
-      if (n_ == cap_) {
-        cap_ = cap_ ? 2 * cap_ : 8;
-        entries_ = static_cast<Entry*>(realloc(entries_, cap_ * sizeof *entries_));
-        if (entries_ == nullptr) abort();
-      }
-      entries_[n_++] = {key, p, 0};
-      *program = p;
-      return pica::kNumRegs;
-    }
-  }
-  if (vs_cache != nullptr && !vs_cache->ensure_compiled(vs)) {
     free(source);
     return 0x111;
   }
-  const GLuint fs = glCreateShader(GL_FRAGMENT_SHADER);
-  glShaderSource(fs, 1, &source, nullptr);
-  glCompileShader(fs);
+  // The vertex program: one per vertex shader object.
+  GLuint vp = 0;
+  for (uint32_t i = 0; i < nv_ && vp == 0; ++i)
+    if (vertex_[i].key == vs) vp = vertex_[i].program;
+  if (vp == 0) {
+    const uint64_t hash = vs_cache->source_hash(vs);
+    const uint64_t bkey = binary_key("vertex", hash);
+    if (binary && hash != 0) vp = load_binary(bkey);
+    if (vp == 0) {
+      if (!vs_cache->ensure_compiled(vs) || (vp = link_separate(vs, binary, "vertex")) == 0) {
+        free(source);
+        return 0x111;
+      }
+      if (binary && hash != 0) save_binary(vp, bkey);
+    }
+    grow(&vertex_, nv_, &capv_);
+    vertex_[nv_++] = {vs, vp};
+  }
+  // The fragment program: one per fragment source.
+  const uint64_t fhash = fnv(0xCBF29CE484222325u, source, strlen(source));
+  GLuint fp = 0;
+  for (uint32_t i = 0; i < nf_ && fp == 0; ++i)
+    if (fragment_[i].key == fhash) fp = fragment_[i].program;
+  if (fp == 0) {
+    const uint64_t bkey = binary_key("fragment", fhash);
+    if (binary) fp = load_binary(bkey);
+    if (fp == 0) {
+      const GLuint fs = glCreateShader(GL_FRAGMENT_SHADER);
+      glShaderSource(fs, 1, &source, nullptr);
+      glCompileShader(fs);
+      GLint ok = GL_FALSE;
+      glGetShaderiv(fs, GL_COMPILE_STATUS, &ok);
+      if (ok != GL_TRUE) {
+        char log[1024] = "";
+        glGetShaderInfoLog(fs, sizeof log, nullptr, log);
+        fprintf(stderr, "pica-replay: the combiner translation does not compile: %s\n", log);
+      } else {
+        fp = link_separate(fs, binary, "fragment");
+      }
+      glDeleteShader(fs);   // flagged; the program keeps its executable
+      if (fp == 0) {
+        free(source);
+        return 0x111;
+      }
+      if (binary) save_binary(fp, bkey);
+    }
+    grow(&fragment_, nf_, &capf_);
+    fragment_[nf_++] = {fhash, fp};
+  }
   free(source);
-  GLint ok = GL_FALSE;
-  char log[1024] = "";
-  glGetShaderiv(fs, GL_COMPILE_STATUS, &ok);
-  if (ok != GL_TRUE) {
-    glGetShaderInfoLog(fs, sizeof log, nullptr, log);
-    fprintf(stderr, "pica-replay: the combiner translation does not compile: %s\n", log);
-    glDeleteShader(fs);
+  // The pipeline of the two, checked once: "glValidateProgramPipeline instructs the
+  // implementation to validate the shader executables contained in pipeline against the current
+  // GL state" (glValidateProgramPipeline - Khronos (OpenGL ES 3).html); an interface the stages
+  // do not share fails here by name instead of as an error of the draw.
+  GLuint pipe = 0;
+  glGenProgramPipelines(1, &pipe);
+  glUseProgramStages(pipe, GL_VERTEX_SHADER_BIT, vp);
+  glUseProgramStages(pipe, GL_FRAGMENT_SHADER_BIT, fp);
+  glBindProgramPipeline(pipe);
+  glValidateProgramPipeline(pipe);
+  GLint valid = GL_FALSE;
+  glGetProgramPipelineiv(pipe, GL_VALIDATE_STATUS, &valid);
+  if (valid != GL_TRUE || glGetError() != GL_NO_ERROR) {
+    char log[1024] = "";
+    glGetProgramPipelineInfoLog(pipe, sizeof log, nullptr, log);
+    fprintf(stderr, "pica-replay: the vertex and fragment programs do not make a pipeline: %s\n",
+            log);
+    glDeleteProgramPipelines(1, &pipe);
     return 0x111;
   }
-  const GLuint p = glCreateProgram();
-  glAttachShader(p, vs);
-  glAttachShader(p, fs);
-  if (binary) glProgramParameteri(p, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
-  glLinkProgram(p);
-  glGetProgramiv(p, GL_LINK_STATUS, &ok);
-  if (ok != GL_TRUE) {
-    glGetProgramInfoLog(p, sizeof log, nullptr, log);
-    fprintf(stderr, "pica-replay: the vertex and fragment shaders do not link: %s\n", log);
-    glDeleteProgram(p);
-    glDeleteShader(fs);
-    return 0x111;
-  }
-  if (n_ == cap_) {
-    cap_ = cap_ ? 2 * cap_ : 8;
-    entries_ = static_cast<Entry*>(realloc(entries_, cap_ * sizeof *entries_));
-    if (entries_ == nullptr) abort();
-  }
-  entries_[n_++] = {key, p, fs};
-  if (binary) save_binary(p, bkey);
-  *program = p;
+  grow(&entries_, n_, &cap_);
+  entries_[n_++] = {key, {pipe, vp, fp}};
+  *program = {pipe, vp, fp};
   return pica::kNumRegs;
 }
 

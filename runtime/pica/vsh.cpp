@@ -619,8 +619,10 @@ uint32_t vsh_glsl(const Gpu& g, const VshConfig& v, char** source, uint32_t* inp
     return stop;
   }
   Text t;
+  // Round 126: GLSL ES 3.10, linked as a separate program (replay/fshader.h); Mesa did not
+  // validate a pipeline of two separate 3.00 programs.
   put(t,
-      "#version 300 es\n"
+      "#version 310 es\n"
       "// The PICA200 vertex shader, translated by runtime/pica/vsh.cpp.\n"
       "precision highp float;\n"
       "precision highp int;\n"

@@ -16,7 +16,7 @@ namespace {
 
 // A vertex shader for the setups: one triangle over the target, colour and texels as uniforms.
 const char* const kVs =
-    "#version 300 es\n"
+    "#version 310 es\n"
     "uniform vec4 colour;\n"
     "out vec4 pica_o0;\n"
     "void main() {\n"
@@ -147,6 +147,7 @@ int main() {
     glDisable(GL_DITHER);
     pica::VshConfig v = {};
     v.semantics = 0xF0F;
+    v.outputs = 1;  // kVs's pica_o0
     for (uint8_t k = 0; k < 4; ++k) v.colour[k] = k;
     uint32_t kept_n = 0;
     for (uint32_t t = 0; t < 600; ++t) {

@@ -54,13 +54,13 @@ uint32_t texunit_config(const Gpu& gpu, uint32_t n, TexUnit* t);
 // mapped (the draw then stops at SH_OUTMAP_O0).
 bool texunit_coords(const VshConfig& v, uint32_t n, uint8_t uv[2]);
 
-// GLSL ES 3.00 text for combiner_glsl()'s `textures`, for the units in `units` (bit n: unit n,
+// GLSL ES text for combiner_glsl()'s `textures`, for the units in `units` (bit n: unit n,
 // whose coordinates texunit_coords() found): `uniform sampler2D pica_sampler<n>`, `uniform float
-// pica_bias[3]`, an `in vec4 pica_o<k>` for each output the coordinates read that the colour's
-// does not already declare, and `vec4 pica_texture<n>()`, which samples with the bias (GL then
-// applies the sampler's filters, wraps and levels, and t = 0 is the last row in memory, A151).
-// Writes at most `size` bytes to `out` (always terminated); false when a unit's coordinates are
-// not mapped or the text does not fit.
+// pica_bias[3]` and `vec4 pica_texture<n>()`, which samples with the bias (GL then applies the
+// sampler's filters, wraps and levels, and t = 0 is the last row in memory, A151); the outputs
+// it reads are declared by combiner_glsl(), every one of them (round 126). Writes at most `size`
+// bytes to `out` (always terminated); false when a unit's coordinates are not mapped, read an
+// output past v.outputs, or the text does not fit.
 bool texunit_glsl(const Combiner& c, const VshConfig& v, uint32_t units, char* out, size_t size);
 
 }  // namespace pica
