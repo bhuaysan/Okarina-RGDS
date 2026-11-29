@@ -1,7 +1,7 @@
 // The graphics service "gsp::Gpu" (docs/overnight/035-gsp-acquire-relay.md). Command headers:
 // docs/reference/GSP Services - 3dbrew.html; request and reply of each command: its own saved
 // page. Only the commands the game's own run has asked for are answered.
-// HLE-STATUS [gsp::Gpu] partial: GX commands acknowledged (A55, A71); VBlank at idle (D9); HOME: SaveVramSysArea, ImportDisplayCaptureInfo (round 132)
+// HLE-STATUS [gsp::Gpu] partial: GX commands acknowledged (A55, A71); VBlank at idle (D9); HOME: SaveVramSysArea, ImportDisplayCaptureInfo (round 132), ReleaseRight (round 135)
 #include <string.h>
 #include <sys/mman.h>
 
@@ -266,6 +266,18 @@ void gsp_request(uint32_t* cmd) {
       cmd[1] = 0;               // result; the game does not read it (0x004017A8)
       return;
     }
+    case 0x00170000:  // ReleaseRight (docs/reference/GSPGPU_ReleaseRight - 3dbrew.html)
+      // No request words; the reply is the result. "Releases rights to the GPU. Only one process
+      // can have rendering rights at a time." The game releases them after a HOME notification,
+      // once the DSP sleeps (from 0x002DC048, site 0x00489E9C), so that the Home Menu can take
+      // them; a GX command or SaveVramSysArea without them stops, as before AcquireRight, and
+      // AcquireRight may come again. VBlanks go on: "PDC interrupts are sent to all processes",
+      // with or without the rights (GSP Shared Memory - 3dbrew.html, Interrupt Queue). Round 135.
+      if (!g_right) hle_stop("ReleaseRight without the rendering rights");
+      g_right = false;
+      cmd[0] = ipc_header(0x17, 1, 0);
+      cmd[1] = 0;               // result
+      return;
     case 0x00190000:  // SaveVramSysArea (docs/reference/GSPGPU_SaveVramSysArea - 3dbrew.html)
       // No request words; the reply is the result. "This saves the contents of VRAM. This also
       // DMAs the current framebuffers' data into VRAM." The game sends it after a HOME
