@@ -20,10 +20,10 @@
 //   audiohw  the audio ring's high-water mark in audio frames of 4.9 ms, 1-32 (default 8)
 //   quiet    ms the app waits for the guest's next frame before it ends the run and the guest
 //            (round 105; 0 never; default 5000)
-//   skip     which replayed frames are not presented while a newer one is ready (round 115,
-//            app/jni/app.cpp skip_present): 0 newest (round 111), 1 backlog of 2, 2 at most one
-//            in a row, 3 within a refresh of the last present, 4 only a frame whose screens
-//            changed since the last present (else as 1) (default SKIP)
+//   skip     which replayed frames are not presented (round 115, app/jni/app.cpp skip_present):
+//            0 newest (round 111: not while a newer one is ready), 4 only a frame whose screens
+//            changed since the last present (and not while two newer ones are ready); round 130
+//            removed rules 1-3 (default SKIP)
 // and (am start ... --es <name> <value>; round 079), each a plain file or directory name in the
 // app's private files directory, never a path (AGENTS.md section 1, Device; app/push-game.sh puts
 // the files there):
