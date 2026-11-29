@@ -162,6 +162,7 @@ extern "C" jlong Java_dev_oot3dnative_app_Main_start(
     jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms, jint skip,
     jint upscale);
 extern "C" void Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass, jlong);
+extern "C" void Java_dev_oot3dnative_app_Input_touch(JNIEnv*, jclass, jboolean, jfloat, jfloat);
 bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed);  // app.cpp
 int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t latency,
                         int64_t period);  // app.cpp, round 130
@@ -1064,6 +1065,41 @@ int main(int argc, char** argv) {
       check(!fake::blit_sampler(&mn, &mg, &ws, &wt) && fake::blit_sampler_drawn() == 0,
             "sharp: a sampler was made or bound");
     }
+  } else if (strcmp(g_case, "touch-scaled") == 0) {
+    // Round 149: a tap on the lower panel during a run, as round 082 showed it on the device (the
+    // app's "input: touch" line): the bottom screen fills the 640x480 surface at 2.0x, so surface
+    // point (x, y) is bottom-screen pixel (x / 2, y / 2), the corners included, and a point at
+    // the surface's right edge (640) is no touch.
+    fake::frame_ms(50);
+    Args a;
+    a.frames = 40;
+    start(a);
+    check(fake::log_wait("input: bottom screen 320x240 drawn at x=0 y=0 size 640x480", 5000) != nullptr,
+          "the bottom screen was not placed");
+    struct Tap {
+      float x, y;
+      const char* line;
+    };
+    const Tap taps[] = {
+        {300.0f, 200.0f, "input: touch down at 300.0 200.0 -> 150 100"},
+        {640.0f, 200.0f, "input: touch up at 640.0 200.0 -> 0 0"},
+        {639.5f, 479.5f, "input: touch down at 639.5 479.5 -> 319 239"},
+        {-0.5f, 10.0f, "input: touch up at -0.5 10.0 -> 0 0"},
+        {0.0f, 0.0f, "input: touch down at 0.0 0.0 -> 0 0"},
+        {10.0f, 480.0f, "input: touch up at 10.0 480.0 -> 0 0"},
+        {1.0f, 3.0f, "input: touch down at 1.0 3.0 -> 0 1"},
+    };
+    for (const Tap& t : taps) {
+      const int from = fake::log_count();
+      Java_dev_oot3dnative_app_Input_touch(&g_env, nullptr, jboolean(1), t.x, t.y);
+      const char* l = fake::log_wait("input: touch", 0, from);
+      check(l != nullptr && strcmp(l, t.line) == 0, t.line);
+      if (l != nullptr && strcmp(l, t.line) != 0) printf("  got: %s\n", l);
+    }
+    Java_dev_oot3dnative_app_Input_touch(&g_env, nullptr, jboolean(0), 0, 0);
+    const char* end = fake::log_wait("END ", 10000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    fake::frame_ms(0);
   } else if (strcmp(g_case, "upscale-bad") == 0) {
     Args a;
     a.upscale = 2;

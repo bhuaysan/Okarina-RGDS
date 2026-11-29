@@ -144,6 +144,14 @@ target_compile_options(app_g_blit PRIVATE -Wall -Wextra -Werror -fno-exceptions 
 set_target_properties(app_g_blit PROPERTIES OUTPUT_NAME g_blit
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 
+# The touch mapping (app/jni/input.h touch_pixel, round 149), as build/app/t_touch.
+add_executable(app_t_touch tests/app/t_touch.cpp)
+target_include_directories(app_t_touch PRIVATE app/jni)
+target_compile_options(app_t_touch PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+target_link_libraries(app_t_touch PRIVATE m)
+set_target_properties(app_t_touch PROPERTIES OUTPUT_NAME t_touch
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
 # The app's run (app/jni/app.cpp with audio.cpp and input.cpp, round 105): compiled against the
 # stand-ins in tests/app/fake/ (EGL, JNI, the native window, AAudio, liblog; GLES is the host's
 # header with stub definitions), as build/app/t_app; the guest it starts is build/app/fake_guest.

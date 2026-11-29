@@ -25,6 +25,29 @@ inline uint32_t stick_cpad(float x, float y) {
   return boundary::cpad_word(int32_t(cx), int32_t(cy));
 }
 
+// Round 149: a touch at surface point (x, y) (MotionEvent's coordinates, from the surface's top
+// left) on the bottom screen drawn at `place` = {left, top, w, h, width} (input_place: an image
+// of width x 240 pixels at its top-left corner (left, top), w x h on the surface): bottom-screen
+// pixel (floor((x - left) * width / w), floor((y - top) * 240 / h)), (0, 0) the image's top left
+// (ledger A180), packed as boundary::Input::touch_xy (x | y << 16); true when that pixel is on
+// the screen. Computed in double, where (x - left) * width is exact for every float x, so the
+// floor is exact: a point on the line between two surface pixels that show image pixels n - 1
+// and n gives n, at 2.0x on the RG DS surface pixel 2n and 2n + 1 both give n. A point off the
+// image (left of it, above it, at or beyond its right or bottom edge), or not a number, is no
+// touch: the 3DS has no touch outside its screen, and nothing is clamped onto the edge. The
+// size is the one present() draws (blit.h, place), so the mapping follows its scale.
+inline bool touch_pixel(const int place[5], float x, float y, uint32_t* xy) {
+  const int left = place[0], top = place[1], w = place[2], h = place[3], width = place[4];
+  if (w <= 0 || h <= 0 || width <= 0) return false;
+  const double tx = floor((double(x) - left) * width / w);
+  const double ty = floor((double(y) - top) * double(boundary::kTouchHeight) / h);
+  if (!(tx >= 0 && ty >= 0 && tx < double(boundary::kTouchWidth) && tx < double(width) &&
+        ty < double(boundary::kTouchHeight)))
+    return false;  // also NaN
+  *xy = uint32_t(tx) | uint32_t(ty) << 16;
+  return true;
+}
+
 // The boundary's control page, once created and before the guest starts (the render thread).
 void input_attach(boundary::Control* control);
 // Where the bottom screen's image of `width` x 240 pixels is drawn on its surface: top-left
