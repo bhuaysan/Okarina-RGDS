@@ -91,8 +91,8 @@
 //   pause-changed  rule 4 and "pause", only the first frame changing the screens: the first frame
 //                 after the resume is shown all the same (new surfaces), and no other
 //   wake-audio    round 144 (app.cpp wake_audio, wake_skip_present): the sound after a resume,
-//                 step by step - the stream waits until the ring is full (or within the slack
-//                 of full with no frame to read, or 500 ms), the mark stays at the ring's size
+//                 step by step - the stream waits until 20 frames are in the ring (round 148;
+//                 or 500 ms), the mark stays at the ring's size
 //                 until the ring is below the app's mark, the guard ends after 30 steps in a row
 //                 with no underrun and the ring at least half its mark (an underrun or a low
 //                 ring starts the count again), every phase ends 3 s after the resume; presents
@@ -102,8 +102,8 @@
 //                 makes no sound: the 500 ms cap)
 //   wake-ring     falsify round 144: wake_audio in a run with a fake guest that makes sound
 //                 (fake guest "sound"; this test plays the stream every 5 ms): the mark is the
-//                 ring's size from the resume, the stream starts with the ring within the slack
-//                 of full, and the app's mark (8) comes back; a second pause during the fill
+//                 ring's size from the resume, the stream starts with 20 frames in the ring or
+//                 more, and the app's mark (8) comes back; a second pause during the fill
 //                 starts the fill again, the mark comes back again, and every frame is read
 //   wake-held     round 148 (app.cpp DisplayClock::backed_up): after a resume no present goes into
 //                 a display whose last two frames are both still waiting to be shown (fake
@@ -151,8 +151,8 @@ struct WakeStep {  // app.cpp, round 144
   uint32_t high_water;
   uint32_t streak;
 };
-WakeStep wake_audio(int phase, uint32_t unread, uint32_t ring, uint32_t mark, bool frame_ready,
-                    uint64_t since, uint32_t streak, bool underran);
+WakeStep wake_audio(int phase, uint32_t unread, uint32_t ring, uint32_t mark, uint64_t since,
+                    uint32_t streak, bool underran);
 bool wake_skip_present(int phase, uint32_t unread, uint32_t mark, uint32_t newer, bool must_show);
 extern "C" jboolean Java_dev_oot3dnative_app_Main_running(JNIEnv*, jclass, jlong);
 extern "C" jstring Java_dev_oot3dnative_app_Main_ended(JNIEnv*, jclass, jlong);
@@ -614,9 +614,9 @@ int main(int argc, char** argv) {
       const char* s = fake::log_wait("AUDIO after the pause: the stream starts", 2000, at, &at);
       const int starts = fake::log_lines("AUDIO after the pause: the stream starts");
       char what[300];
-      snprintf(what, sizeof what, "the stream did not start with the ring within 8 of full: %s",
+      snprintf(what, sizeof what, "the stream did not start with 20 frames in the ring: %s",
                s != nullptr ? s : "(no line)");
-      check(ring_at_start(s) >= 24, what);
+      check(ring_at_start(s) >= 20, what);
       if (pass == 2) g_fast = true, usleep(300000), g_fast = false;
       const char* n = fake::log_wait("AUDIO after the pause: back to normal", 3500, at, &at);
       check(n != nullptr, "the wake did not end within 3 s");
@@ -690,51 +690,48 @@ int main(int argc, char** argv) {
     struct C {
       int phase;
       uint32_t unread;
-      bool frame_ready;
       uint64_t since;
       uint32_t streak;
       WakeStep want;
       bool underran = false;
     };
     const C cases[] = {
-        // fill: waits below a full ring while a frame is there to read
-        {kFill, 8, true, 10 * ms, 0, {kFill, false, 32, 0}},
-        {kFill, 31, true, 10 * ms, 0, {kFill, false, 32, 0}},
-        {kFill, 32, true, 10 * ms, 0, {kDrain, true, 32, 0}},
-        // no frame to read: within the slack (8) of full it starts, below it waits for the guest
-        {kFill, 24, false, 10 * ms, 0, {kDrain, true, 32, 0}},
-        {kFill, 23, false, 10 * ms, 0, {kFill, false, 32, 0}},
+        // fill (round 148): the mark is the ring's size, the stream starts at 20 frames
+        {kFill, 8, 10 * ms, 0, {kFill, false, 32, 0}},
+        {kFill, 19, 10 * ms, 0, {kFill, false, 32, 0}},
+        {kFill, 20, 10 * ms, 0, {kDrain, true, 32, 0}},
+        {kFill, 32, 10 * ms, 0, {kDrain, true, 32, 0}},
         // a guest that makes no sound: the 500 ms cap
-        {kFill, 0, true, 499 * ms, 0, {kFill, false, 32, 0}},
-        {kFill, 0, true, 500 * ms, 0, {kDrain, true, 32, 0}},
-        {kFill, 0, true, 3000 * ms, 0, {kOff, true, 8, 0}},
+        {kFill, 0, 499 * ms, 0, {kFill, false, 32, 0}},
+        {kFill, 0, 500 * ms, 0, {kDrain, true, 32, 0}},
+        {kFill, 0, 3000 * ms, 0, {kOff, true, 8, 0}},
         // drain: the mark stays at the ring's size until the ring is below the app's
-        {kDrain, 8, true, 400 * ms, 0, {kDrain, false, 32, 0}},
-        {kDrain, 7, true, 400 * ms, 0, {kGuard, false, 8, 0}},
-        {kDrain, 32, true, 3000 * ms, 0, {kOff, false, 8, 0}},
+        {kDrain, 8, 400 * ms, 0, {kDrain, false, 32, 0}},
+        {kDrain, 7, 400 * ms, 0, {kGuard, false, 8, 0}},
+        {kDrain, 32, 3000 * ms, 0, {kOff, false, 8, 0}},
         // guard: recovered after 30 steps in a row with no underrun and the ring at least half its
         // mark; an underrun or a lower ring starts the count again
-        {kGuard, 4, true, 700 * ms, 0, {kGuard, false, 8, 1}},
-        {kGuard, 8, true, 700 * ms, 28, {kGuard, false, 8, 29}},
-        {kGuard, 4, true, 700 * ms, 29, {kOff, false, 8, 0}},
-        {kGuard, 3, true, 700 * ms, 29, {kGuard, false, 8, 0}},
-        {kGuard, 8, true, 700 * ms, 29, {kGuard, false, 8, 0}, true},
-        {kGuard, 0, true, 3000 * ms, 0, {kOff, false, 8, 0}},
+        {kGuard, 4, 700 * ms, 0, {kGuard, false, 8, 1}},
+        {kGuard, 8, 700 * ms, 28, {kGuard, false, 8, 29}},
+        {kGuard, 4, 700 * ms, 29, {kOff, false, 8, 0}},
+        {kGuard, 3, 700 * ms, 29, {kGuard, false, 8, 0}},
+        {kGuard, 8, 700 * ms, 29, {kGuard, false, 8, 0}, true},
+        {kGuard, 0, 3000 * ms, 0, {kOff, false, 8, 0}},
         // off stays off
-        {kOff, 0, true, 10 * ms, 0, {kOff, false, 8, 0}},
+        {kOff, 0, 10 * ms, 0, {kOff, false, 8, 0}},
     };
     int n = 0;
     for (const C& c : cases) {
       ++n;
       const WakeStep w =
-          wake_audio(c.phase, c.unread, 32, 8, c.frame_ready, c.since, c.streak, c.underran);
+          wake_audio(c.phase, c.unread, 32, 8, c.since, c.streak, c.underran);
       if (w.phase == c.want.phase && w.start == c.want.start &&
           w.high_water == c.want.high_water && w.streak == c.want.streak)
         continue;
       char what[200];
       snprintf(what, sizeof what,
-               "wake_audio(phase %d, unread %u, frame %d, %llu ms, streak %u) = %d %d %u %u, "
-               "want %d %d %u %u", c.phase, c.unread, int(c.frame_ready),
+               "wake_audio(phase %d, unread %u, %llu ms, streak %u) = %d %d %u %u, "
+               "want %d %d %u %u", c.phase, c.unread,
                (unsigned long long)(c.since / ms), c.streak, w.phase, int(w.start), w.high_water,
                w.streak, c.want.phase, int(c.want.start), c.want.high_water, c.want.streak);
       check(false, what);

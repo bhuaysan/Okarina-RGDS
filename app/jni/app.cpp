@@ -894,12 +894,13 @@ bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed) {
 // guest made audio at ~113 frames a second where 204 are played, and 0.4-0.6 s of sound was lost.
 // Two answers, both from the moment the run is back (park()):
 //   fill   the stream stays paused and the guest may fill the whole ring (audio_high_water =
-//          kAudioRingFrames, which the guest reads at every wait: boundary.h write_audio) before
-//          it starts: 156 ms of sound in hand instead of 4-8 frames. It starts when the ring is
-//          full, or when no frame is published and the ring is within kWakeFillSlack of full (a
-//          guest that waits at a full ring while the app waits for its frame would stall both
-//          until the boundary's timeout), or kWakeFillCapNs after the resume (a guest that makes
-//          no sound).
+//          kAudioRingFrames, which the guest reads at every wait: boundary.h write_audio). It
+//          starts once kWakeFillTarget frames are in the ring, or kWakeFillCapNs after the
+//          resume (a guest that makes no sound). Round 148: the target was the whole ring (156
+//          ms of sound in hand, round 144); with no present waiting for a held display after a
+//          wake (DisplayClock::backed_up) the guest keeps up after the start, and the fill's
+//          silence was the most of what was left (docs/perf.md, round 148). The guest never
+//          waits at the mark in the fill (target < ring), so no frame is needed to end it.
 //   drain  the stream plays; the mark stays at the ring's size, so the guest goes on making
 //          sound while the cushion is played, until the ring is below the app's mark
 //          (audiohw): then the mark is the app's again.
@@ -920,17 +921,19 @@ struct WakeStep {
   uint32_t high_water;  // the guest's mark from now on
   uint32_t streak;      // guard: steps in a row with the ring at its mark
 };
-constexpr uint32_t kWakeFillSlack = 8, kWakeRecovered = 30;
+// ASSUMPTION: 20 frames (98 ms; with the stream's own buffer of ~80 ms filled from them at the
+// start) carry the sound over the RG DS's slow phase once presents do not wait for a held display
+// (round 148: 0-8 underruns in N wakes); flips if underruns after the start come back.
+constexpr uint32_t kWakeFillTarget = 20, kWakeRecovered = 30;
 constexpr uint64_t kWakeFillCapNs = 500000000ull, kWakeCapNs = 3000000000ull;
 // `unread`: audio frames written and not read; `ring`: kAudioRingFrames; `mark`: the app's
-// high-water mark; `frame_ready`: a frame is published and not read; `since`: ns since the resume;
+// high-water mark; `since`: ns since the resume;
 // `streak`: the last step's; `underran`: the sink has had an underrun since the last step.
-WakeStep wake_audio(int phase, uint32_t unread, uint32_t ring, uint32_t mark, bool frame_ready,
-                    uint64_t since, uint32_t streak, bool underran) {
+WakeStep wake_audio(int phase, uint32_t unread, uint32_t ring, uint32_t mark, uint64_t since,
+                    uint32_t streak, bool underran) {
   switch (phase) {
     case kWakeFill:
-      if (unread >= ring || (!frame_ready && unread + kWakeFillSlack >= ring) ||
-          since >= kWakeFillCapNs)
+      if (unread >= kWakeFillTarget || since >= kWakeFillCapNs)
         return {since >= kWakeCapNs ? kWakeOff : kWakeDrain, true,
                 since >= kWakeCapNs ? mark : ring, 0};
       return {kWakeFill, false, ring, 0};
@@ -969,8 +972,8 @@ void wake_step(Run& r, boundary::Control& c) {
   const uint64_t since = now_ns() - r.resumed_ns;
   const audio::Counts a = audio::counts();
   const WakeStep w = wake_audio(r.wake, unread, boundary::kAudioRingFrames,
-                                uint32_t(g_opt.audio_hw), boundary::load(c.frame_seq) != r.k, since,
-                                r.wake_streak, a.underruns != r.wake_underruns);
+                                uint32_t(g_opt.audio_hw), since, r.wake_streak,
+                                a.underruns != r.wake_underruns);
   r.wake_streak = w.streak, r.wake_underruns = a.underruns;
   if (w.high_water != boundary::load(c.audio_high_water)) boundary::store(c.audio_high_water, w.high_water);
   if (w.start) {
