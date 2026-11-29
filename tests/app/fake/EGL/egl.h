@@ -51,6 +51,7 @@ EGLint eglGetError(void);
 EGLBoolean eglQuerySurface(EGLDisplay dpy, EGLSurface surface, EGLint attribute, EGLint* value);
 EGLBoolean eglSwapInterval(EGLDisplay dpy, EGLint interval);
 EGLBoolean eglSwapBuffers(EGLDisplay dpy, EGLSurface surface);
+EGLBoolean eglSurfaceAttrib(EGLDisplay dpy, EGLSurface surface, EGLint attribute, EGLint value);
 __eglMustCastToProperFunctionPointerType eglGetProcAddress(const char* procname);
 EGLBoolean eglDestroySurface(EGLDisplay dpy, EGLSurface surface);
 EGLBoolean eglDestroyContext(EGLDisplay dpy, EGLContext ctx);

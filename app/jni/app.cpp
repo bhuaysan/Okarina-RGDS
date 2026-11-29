@@ -220,13 +220,159 @@ void drop_surfaces() {
   }
 }
 
+// Round 130 (ROADMAP item 88): when each new picture reached the display, from the display's own
+// clock instead of the render thread's. EGL_ANDROID_get_frame_timestamps gives, per swapped frame
+// of a window surface, "EGL_DISPLAY_PRESENT_TIME_ANDROID - The time at which this frame started
+// to scan out to the physical display", or EGL_TIMESTAMP_PENDING_ANDROID while that may still
+// happen and EGL_TIMESTAMP_INVALID_ANDROID when it did not (the frame was never shown); collection
+// is enabled per surface with eglSurfaceAttrib(EGL_TIMESTAMPS_ANDROID, EGL_TRUE), a frame is named
+// by eglGetNextFrameIdANDROID before its swap, and the implementation "maintains a limited history"
+// (EGL_BAD_ACCESS for a frame past it). The tokens and the calls are the extension's (`docs/
+// reference/EGL_ANDROID_get_frame_timestamps - Khronos.txt`); the entry points come from
+// eglGetProcAddress like GpuTimer's. Round 115's MEASURE pictures line counts the intervals
+// between the ends of the presents' swaps on the render thread, which say when a swap returned,
+// not when its picture was shown; this counts the intervals between the present times of the new
+// pictures on each screen's display.
+// ASSUMPTION: the present times are CLOCK_MONOTONIC nanoseconds, the clock the page's sister
+// extension names for presentation times (EGL_ANDROID_presentation_time, issue 2); flips if the
+// MEASURE line's largest distance of an interval from whole refreshes (16.67 ms at 60 Hz) is not
+// small (round 130's first device run: see its commit).
+struct DisplayClock {
+  // The extension's tokens (the page's New Tokens).
+  static constexpr EGLint kTimestamps = 0x3430, kDisplayPresentTime = 0x343A;
+  static constexpr int64_t kPending = -2, kInvalid = -1;
+  static constexpr int64_t kRefresh = 16666667;  // the RG DS's displays: 60 Hz (docs/device-rgds.md)
+  static constexpr int kRing = 32;  // pictures of a screen whose present time is not known yet
+  using NextId = EGLBoolean (*)(EGLDisplay, EGLSurface, uint64_t*);
+  using FrameTimes = EGLBoolean (*)(EGLDisplay, EGLSurface, uint64_t, EGLint, const EGLint*,
+                                    int64_t*);
+  using Supported = EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint);
+  using SurfaceAttrib = EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint, EGLint);
+  NextId next_id = nullptr;
+  FrameTimes frame_times = nullptr;
+  Supported supported = nullptr;
+  bool usable = false;  // the extension and its entry points
+  struct Picture {
+    uint64_t id;
+  };
+  // Per screen: the pictures swapped and not yet resolved, oldest first; the present time of the
+  // last one resolved (0: none, or the chain was broken); the counts.
+  struct Screen {
+    Picture ring[kRing];
+    int head = 0, count = 0;
+    bool on = false;        // collection enabled on the current surface and present times supported
+    int64_t last = 0;
+    uint64_t pictures[5] = {};  // intervals in refreshes rounded: 1, 2, 3, 4 or more
+    uint64_t same = 0;          // a picture shown in the refresh of the one before (rounds to 0)
+    uint64_t not_shown = 0;     // EGL_TIMESTAMP_INVALID_ANDROID: never shown
+    uint64_t lost = 0;          // no answer (history gone, ring full, surface replaced)
+    int64_t off_grid = 0;       // the largest distance of an interval from whole refreshes
+  } screen[2];
+
+  void open(const char* egl_ext) {
+    usable = egl_ext != nullptr && strstr(egl_ext, "EGL_ANDROID_get_frame_timestamps") != nullptr;
+    if (usable) {
+      next_id = reinterpret_cast<NextId>(eglGetProcAddress("eglGetNextFrameIdANDROID"));
+      frame_times = reinterpret_cast<FrameTimes>(eglGetProcAddress("eglGetFrameTimestampsANDROID"));
+      supported = reinterpret_cast<Supported>(
+          eglGetProcAddress("eglGetFrameTimestampSupportedANDROID"));
+      usable = next_id != nullptr && frame_times != nullptr && supported != nullptr;
+    }
+    LOG("display clock: EGL_ANDROID_get_frame_timestamps %s", usable ? "yes" : "no");
+  }
+  // A new window surface for screen i (under g_present_mu, the render thread): collection on, and
+  // what the old surface left unresolved is lost (frame ids are the surface's).
+  void surface(int i, EGLDisplay display, EGLSurface s) {
+    Screen& c = screen[i];
+    c.lost += uint64_t(c.count);
+    c.count = 0, c.last = 0, c.on = false;
+    if (!usable) return;
+    c.on = eglSurfaceAttrib(display, s, kTimestamps, EGL_TRUE) == EGL_TRUE &&
+           supported(display, s, kDisplayPresentTime) == EGL_TRUE;
+    LOG("display clock: the %s screen's present times %s", i == 0 ? "top" : "bottom",
+        c.on ? "collected" : "not available");
+  }
+  void reset() {
+    for (Screen& c : screen) {
+      memset(c.pictures, 0, sizeof c.pictures);
+      c.same = c.not_shown = c.lost = 0;
+      c.off_grid = 0;
+    }
+  }
+  // Before the swap of a new picture on screen i: its frame id, kept until its present time is
+  // known.
+  void swapping(int i, EGLDisplay display, EGLSurface s) {
+    Screen& c = screen[i];
+    if (!c.on) return;
+    uint64_t id = 0;
+    if (next_id(display, s, &id) != EGL_TRUE) return;
+    if (c.count == kRing) {  // the oldest never resolved
+      c.head = (c.head + 1) % kRing, --c.count, ++c.lost;
+      c.last = 0;
+    }
+    c.ring[(c.head + c.count) % kRing] = Picture{id};
+    ++c.count;
+  }
+  // Resolves screen i's pictures whose present time is known, oldest first (under g_present_mu,
+  // the surface current or not: the page calls the query thread safe).
+  void poll(int i, EGLDisplay display, EGLSurface s) {
+    Screen& c = screen[i];
+    while (c.on && c.count > 0) {
+      const Picture& p = c.ring[c.head];
+      const EGLint name = kDisplayPresentTime;
+      int64_t t = 0;
+      if (frame_times(display, s, p.id, 1, &name, &t) != EGL_TRUE) {
+        ++c.lost, c.last = 0;
+      } else if (t == kPending) {
+        return;
+      } else if (t == kInvalid) {
+        ++c.not_shown;
+      } else {
+        if (c.last != 0) {
+          const int64_t r = (t - c.last + kRefresh / 2) / kRefresh;
+          if (r < 1) ++c.same;
+          else ++c.pictures[r > 4 ? 4 : r];
+          const int64_t off = t - c.last - r * kRefresh;
+          if ((off < 0 ? -off : off) > c.off_grid) c.off_grid = off < 0 ? -off : off;
+        }
+        c.last = t;
+      }
+      c.head = (c.head + 1) % kRing, --c.count;
+    }
+  }
+  void log() const {
+    if (!usable) {
+      LOG("MEASURE pictures on the display: no present times (EGL_ANDROID_get_frame_timestamps "
+          "missing)");
+      return;
+    }
+    for (int i = 0; i < 2; ++i) {
+      const Screen& c = screen[i];
+      const uint64_t* q = c.pictures;
+      LOG("MEASURE pictures on the display, %s: %llu intervals between new pictures shown; in "
+          "refreshes: 1: %llu, 2: %llu, 3: %llu, 4+: %llu; in the same refresh %llu, never shown "
+          "%llu, present time lost %llu; the largest distance of an interval from whole refreshes "
+          "%.2f ms",
+          i == 0 ? "top" : "bottom", (unsigned long long)(q[1] + q[2] + q[3] + q[4]),
+          (unsigned long long)q[1], (unsigned long long)q[2], (unsigned long long)q[3],
+          (unsigned long long)q[4], (unsigned long long)c.same, (unsigned long long)c.not_shown,
+          (unsigned long long)c.lost, double(c.off_grid) / 1e6);
+    }
+  }
+};
+
 // Shows screen i (its framebuffer's `width` rows as the GL texture `image`, 240 x width) turned
-// as an image of width x 240 pixels on its surface, and swaps. Under g_present_mu.
+// as an image of width x 240 pixels on its surface, and swaps. Under g_present_mu. Round 130:
+// `clock` collects the display's present times; `picture`: the present shows a new picture in
+// the measure window, whose present time is counted.
 bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, uint32_t width,
-             GLuint program, GLuint vao, int index, uint64_t* swap_ns) {
+             GLuint program, GLuint vao, int index, uint64_t* swap_ns, DisplayClock& clock,
+             bool picture) {
   const EGLSurface surface = g_surface[index];
   if (!eglMakeCurrent(display, surface, surface, context)) return false;
   if (s.made != g_surfaces_made) s.placed = false, s.made = g_surfaces_made;
+  if (!s.placed) clock.surface(index, display, surface);  // a new surface
+  clock.poll(index, display, surface);
   if (!s.placed) {
     eglQuerySurface(display, surface, EGL_WIDTH, &s.width);
     eglQuerySurface(display, surface, EGL_HEIGHT, &s.height);
@@ -263,6 +409,7 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   glBindVertexArray(vao);
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   if (g_opt.profile == 2) glFinish();
+  if (picture) clock.swapping(index, display, surface);
   const uint64_t t = now_ns();
   const bool ok = eglSwapBuffers(display, surface) == EGL_TRUE;
   *swap_ns += now_ns() - t;
@@ -646,7 +793,7 @@ bool park(Run& r, bool sound, const boundary::Control& c) {
 }
 
 void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint program,
-          GLuint vao, GpuTimer& gpu_timer) {
+          GLuint vao, GpuTimer& gpu_timer, DisplayClock& clock) {
   char path[1200], guest[1200], image[1300], frames[32], save[1300], log[1200], romfs[1300];
   char input[1300];
   snprintf(path, sizeof path, "%s/boundary.bin", g_opt.files);
@@ -842,6 +989,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       profile::reset();
       gpu_timer.poll(true);
       gpu_timer.reset();
+      clock.reset();
       app_wait = app_shown = app_present = app_swap = 0;
       causes = Causes();
       causes.take();
@@ -906,7 +1054,8 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
           shown = false;
           continue;
         }
-        if (!present(display, context, screen[i], image, rows[i], program, vao, i, &swap)) {
+        if (!present(display, context, screen[i], image, rows[i], program, vao, i, &swap, clock,
+                     counted && g_opt.profile != 0 && changed)) {
           LOG("FAIL present display %d: EGL error 0x%x", g_opt.display[i], eglGetError());
           ok = false;
         }
@@ -985,6 +1134,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
             "1: %llu, 2: %llu, 3: %llu, 4+: %llu",
             (unsigned long long)(q[1] + q[2] + q[3] + q[4]), (unsigned long long)q[1],
             (unsigned long long)q[2], (unsigned long long)q[3], (unsigned long long)q[4]);
+        clock.log();
       }
       if (sound && audio_window_from != 0) {
         const audio::Counts a = audio::counts();
@@ -1100,6 +1250,7 @@ void finish(Run& r) {
 
 void* run(void*) {
   GpuTimer gpu_timer;
+  DisplayClock clock;  // round 130
   // --- EGL: one context, a window surface per display --------------------------------------
   EGLDisplay display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
   eglInitialize(display, nullptr, nullptr);
@@ -1134,6 +1285,7 @@ void* run(void*) {
     return nullptr;
   }
   LOG("GL_RENDERER %s GL_VERSION %s", glGetString(GL_RENDERER), glGetString(GL_VERSION));
+  clock.open(egl_ext);
   {
     // Whether GPU timer queries exist here (round 081: the stage breakdown uses glFinish).
     const char* ext = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
@@ -1188,7 +1340,7 @@ void* run(void*) {
     return nullptr;
   }
   Run r;
-  play(r, display, context, screen, program, vao, gpu_timer);
+  play(r, display, context, screen, program, vao, gpu_timer, clock);
   finish(r);
   if (r.session != nullptr) session_close(r.session);  // its GL objects: the context is current
   g_boundary = r.m;  // stop() unmaps it (also one create() left half made)

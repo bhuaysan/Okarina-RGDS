@@ -91,5 +91,10 @@ void frame_ms(int ms);
 void screen_change_every(int n);
 // Round 118: session_frame() call n (from 0) stops (returns 3, a STOP); -1 never.
 void stop_at_frame(int n);
+// Round 130: EGL_ANDROID_get_frame_timestamps from now on: 0 missing (the default), 1 present. The
+// fake display refreshes every 16.67 ms of CLOCK_MONOTONIC from 0 and shows each swapped frame at
+// the first refresh after its swap; its present time is EGL_TIMESTAMP_PENDING_ANDROID until then.
+// 2: the same, but frames 3 and 4, 7 and 8, ... of a surface are shown 16 refreshes later.
+void frame_timestamps(int mode);
 
 }  // namespace fake

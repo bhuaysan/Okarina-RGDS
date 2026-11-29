@@ -66,6 +66,12 @@
 //                 shown), the screens changing on every second: the MEASURE pictures line counts
 //                 the intervals between new pictures only, about half the presents, all of 4+
 //                 refreshes (300 ms)
+//   measure-display  round 130: the same with EGL_ANDROID_get_frame_timestamps, whose fake
+//                 display shows frames 3-4, 7-8, ... of a surface 16 refreshes late: the MEASURE
+//                 pictures on the display lines (top, bottom) count the new pictures' intervals by
+//                 their present times - some of 2 or 3 refreshes (18 - 16), the rest 4+ - where the swap
+//                 ends' line has all of them 4+; without the extension (measure-pictures) the
+//                 line says there are no present times
 //   skip-low, skip-high  --ei skip -1 and 5: refused by name at the start, no guest, nothing left
 //   pause-changed  rule 4 and "pause", only the first frame changing the screens: the first frame
 //                 after the resume is shown all the same (new surfaces), and no other
@@ -634,7 +640,9 @@ int main(int argc, char** argv) {
               1,
           "the refused begin was not named once");
     check(fake::frames_replayed() == 40, "not 40 frames replayed");
-  } else if (strcmp(g_case, "measure-pictures") == 0) {
+  } else if (strcmp(g_case, "measure-pictures") == 0 || strcmp(g_case, "measure-display") == 0) {
+    const bool display = strcmp(g_case, "measure-display") == 0;
+    if (display) fake::frame_timestamps(2);
     fake::screen_change_every(2);
     Args a;
     a.image = "slow";
@@ -671,6 +679,39 @@ int main(int argc, char** argv) {
               sscanf(strstr(w, "draw ") + 5, "%*f (%u draws", &draws) == 1,
           "the WINDOW line has no draw parts");
     printf("%s: WINDOW 1 s guest frames %u-%u, %u draws\n", g_case, from, to, draws);
+    // Round 130: the display's present times.
+    if (!display) {
+      check(fake::log_lines("MEASURE pictures on the display: no present times") == 1,
+            "no line says the present times are missing");
+    } else {
+      check(fake::log_lines("display clock: EGL_ANDROID_get_frame_timestamps yes") == 1 &&
+                fake::log_lines("display clock: the top screen's present times collected") == 1,
+            "the run does not say it collects the present times");
+      static const char* const kScreens[] = {"top", "bottom"};
+      for (const char* screen : kScreens) {
+        char prefix[80];
+        snprintf(prefix, sizeof prefix, "MEASURE pictures on the display, %s: ", screen);
+        const char* d = fake::log_wait(prefix, 0);
+        unsigned n = 0, c[5] = {}, same = 9, never = 9, lost = 9;
+        double off = 9;
+        check(d != nullptr &&
+                  sscanf(d + strlen(prefix), "%u intervals between new pictures shown; in "
+                         "refreshes: 1: %u, 2: %u, 3: %u, 4+: %u; in the same refresh %u, never "
+                         "shown %u, present time lost %u; the largest distance of an interval "
+                         "from whole refreshes %lf ms", &n, &c[1], &c[2], &c[3], &c[4], &same,
+                         &never, &lost, &off) == 9,
+              "no MEASURE pictures on the display line");
+        printf("%s: %s %u intervals: 3: %u, 4+: %u\n", g_case, screen, n, c[3], c[4]);
+        check(n + 2 >= total && n <= total, "not about as many display intervals as new pictures");
+        // Pictures 300 ms (18 refreshes) apart, every second pair 16 refreshes late: the short
+        // intervals 2 (3 with a refresh of the guest's jitter), every other 4+.
+        check(c[1] == 0 && c[2] + c[3] >= 1 && c[2] + c[3] <= n / 2 + 1 && c[4] >= 1 &&
+                  c[1] + c[2] + c[3] + c[4] == n,
+              "the display's intervals are not some of 2-3 refreshes and the rest 4+");
+        check(same == 0 && never == 0 && lost == 0, "a picture counted as not shown or lost");
+        check(off < 0.01, "the fake display's present times are off its refresh grid");
+      }
+    }
   } else if (strcmp(g_case, "skip-low") == 0 || strcmp(g_case, "skip-high") == 0) {
     Args a;
     a.skip = strcmp(g_case, "skip-low") == 0 ? -1 : 5;  // one below and one above rules 0-4
