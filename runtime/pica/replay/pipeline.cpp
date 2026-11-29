@@ -48,7 +48,7 @@ constexpr UniformInfo kUniformInfo[] = {
     {"pica_sampler2", kInt, 1},              {"pica_bias", kFloats, 3},
     {"pica_fog_colour", kVec4, 1},           {"pica_fog_lut", kVec4, pica::kFogEntries / 2},
     {"pica_alpha_ref", kFloat, 1},           {"pica_tag_value", kFloat, 1},
-    {"pica_tag_map", kInt, 1}};
+    {"pica_tag_map", kInt, 1},               {"pica_buffer", kVec4, 1}};
 constexpr int kUniformCount = int(sizeof kUniformInfo / sizeof *kUniformInfo);
 constexpr uint32_t bytes_of(const UniformInfo& u) {
   return u.kind == kVec4 ? 16 * u.count : u.kind == kVec2 ? 8 : 4 * u.count;
@@ -479,6 +479,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     set(vs, kUDepth, depth);
     Sent& s = sent(p.fragment);
     set(s, kUConst, &c.constant[0][0]);
+    set(s, kUBuffer, c.buffer_colour);  // round 145: none where no stage reads the buffer
     for (uint32_t n = 0; n < 3; ++n) {
       const GLint unit = GLint(n);
       if (units >> n & 1) set(s, Uniform(kUSampler0 + n), &unit);

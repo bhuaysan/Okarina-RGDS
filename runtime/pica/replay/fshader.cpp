@@ -154,7 +154,8 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
                     bool tag_check, vshader::Cache* vs_cache) {
   *program = {};
   // The key: 64-bit FNV-1a over the vertex shader, the stages, the sources read, the colour's
-  // outputs when a stage reads it, the alpha test's function (card 075) and the texture text;
+  // outputs when a stage reads it, the buffer inputs when a stage reads the buffer, the alpha
+  // test's function (card 075) and the texture text;
   // the constants and the alpha test's reference are uniforms.
   uint64_t key = 0xCBF29CE484222325u;
   auto add = [&key](const void* p, size_t bytes) {
@@ -166,6 +167,8 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
   add(&c.sources, 4);
   add(&c.fog, 1);
   if (c.sources & 1u << pica::kSrcPrimary) add(v.colour, 4);
+  // Round 145: the buffer inputs when a stage reads the buffer (its colour is a uniform).
+  if (c.sources & 1u << pica::kSrcPreviousBuffer) add(c.buffer_input, 2);
   add(&alpha_func, 1);
   add(&tag_check, 1);
   for (const char* p = textures; p != nullptr && *p != '\0'; ++p) add(p, 1);
@@ -268,6 +271,8 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
 
 void set_uniforms(uint32_t program, const pica::Combiner& c) {
   glUniform4fv(glGetUniformLocation(program, "pica_const"), 6, &c.constant[0][0]);
+  // Round 145: only a program whose stages read the buffer declares it (-1 otherwise, ignored).
+  glUniform4fv(glGetUniformLocation(program, "pica_buffer"), 1, c.buffer_colour);
 }
 
 void set_fog_uniforms(uint32_t program, const pica::Fog& f) {

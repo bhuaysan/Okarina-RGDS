@@ -1,6 +1,6 @@
 // The combiner's GLSL ES translation (card 072-b; runtime/pica/combiner.h, replay/fshader.h) run
 // by GL in a headless GLES 3.2 context and compared with the reference evaluator combiner_run()
-// (whose results t_combiner pins by hand): 600 six-stage setups drawn from a fixed seed, each
+// (whose results t_combiner pins by hand): 800 six-stage setups drawn from a fixed seed, each
 // drawn into a 1x1 RGBA8 target with a random alpha test (card 075), whose result is computed
 // here apart from runtime/pica. Then draws through the pipeline into the colour buffer, the
 // program cache (a constant is a uniform, a combine another program), a blend and the alpha
@@ -31,16 +31,18 @@ const char* const kTextures =
     "vec4 pica_texture2() { return pica_t[2]; }\n";
 
 // A random setup: per stage and half, sources from those implemented (previous not in stage 0),
-// listed operands, the implemented combines, scales 1x-4x, a random constant.
-void random_setup(pica::Gpu& g) {
-  static const uint32_t kSrc[] = {0, 3, 4, 5, 14, 15};
+// listed operands, the implemented combines, scales 1x-4x, a random constant. With `buffer`
+// (round 145) the previous buffer (13) is a source too, outside stage 0, and the buffer inputs
+// (TEXENV_UPDATE_BUFFER bits 8-15) and the buffer colour are random.
+void random_setup(pica::Gpu& g, bool buffer = false) {
+  static const uint32_t kSrc[] = {0, 3, 4, 5, 14, 15, 13};
   static const uint32_t kRgbOp[] = {0, 1, 2, 3, 4, 5, 8, 9, 12, 13};
   static const uint32_t kComb[] = {0, 1, 2, 3, 4, 5, 8, 9};
   for (uint32_t i = 0; i < 6; ++i) {
     uint32_t src = 0, op = 0, comb = 0, scale = 0;
     for (uint32_t h = 0; h < 2; ++h) {
       for (uint32_t k = 0; k < 3; ++k) {
-        src |= kSrc[rnd(i == 0 ? 5 : 6)] << (16 * h + 4 * k);
+        src |= kSrc[rnd(i == 0 ? 5 : buffer ? 7 : 6)] << (16 * h + 4 * k);
         op |= h == 0 ? kRgbOp[rnd(10)] << (4 * k) : rnd(8) << (12 + 4 * k);
       }
       comb |= kComb[rnd(8)] << (16 * h);
@@ -52,6 +54,10 @@ void random_setup(pica::Gpu& g) {
     put(g, b + 2, comb);
     put(g, b + 3, rnd(256) | rnd(256) << 8 | rnd(256) << 16 | rnd(256) << 24);
     put(g, b + 4, scale);
+  }
+  if (buffer) {
+    put(g, 0x0E0, rnd(256) << 8);
+    put(g, 0x0FD, rnd(256) | rnd(256) << 8 | rnd(256) << 16 | rnd(256) << 24);
   }
 }
 
@@ -131,7 +137,8 @@ int main() {
   if (!opened) printf("no GLES 3.2 context: %s\n", why);
   CHECK(opened);
 
-  // 600 setups: the translation, compiled with kVs and kTextures, against combiner_run().
+  // 800 setups: the translation, compiled with kVs and kTextures, against combiner_run(); the
+  // last 200 with the combiner buffer (round 145).
   {
     const GLuint vs = compile(GL_VERTEX_SHADER, kVs);
     GLuint fbo, rb, vao;
@@ -149,10 +156,10 @@ int main() {
     v.semantics = 0xF0F;
     v.outputs = 1;  // kVs's pica_o0
     for (uint8_t k = 0; k < 4; ++k) v.colour[k] = k;
-    uint32_t kept_n = 0;
-    for (uint32_t t = 0; t < 600; ++t) {
+    uint32_t kept_n = 0, buffered = 0;
+    for (uint32_t t = 0; t < 800; ++t) {
       pica::Gpu g;
-      random_setup(g);
+      random_setup(g, t >= 600);  // round 145: 200 more with the buffer
       pica::Combiner c;
       CHECK(pica::combiner_config(g, &c) == pica::kNumRegs);
       const uint8_t func = uint8_t(rnd(8)), ref = uint8_t(rnd(256));
@@ -182,6 +189,7 @@ int main() {
       uint8_t px[4];
       glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
       pica::combiner_run(c, primary, texel, want);
+      buffered += c.sources >> pica::kSrcPreviousBuffer & 1;
       glDeleteProgram(prog);
       glDeleteShader(fs);
       // The alpha test on the 8-bit alpha (A156); an alpha within 0.01 of a rounding step is
@@ -201,8 +209,8 @@ int main() {
         }
     }
     // Both outcomes of the test were seen often.
-    printf("alpha test: %u of 600 kept\n", kept_n);
-    CHECK(kept_n > 150 && kept_n < 450);
+    printf("alpha test: %u of 800 kept; %u setups read the buffer\n", kept_n, buffered);
+    CHECK(kept_n > 200 && kept_n < 600 && buffered > 150);
     glDeleteShader(vs);
     glDeleteVertexArrays(1, &vao);
     glDeleteRenderbuffers(1, &rb);
@@ -243,11 +251,53 @@ int main() {
     put(g, 0x080, 0x00011001);
     go(g);
     CHECK(g.status().stop == pica::Stop::kNone && filled(whole) && p.programs().size() == 1);
+    // Falsifier, round 145 (C2): every buffer input set (TEXENV_UPDATE_BUFFER bits 8-15) where
+    // no stage reads the buffer: drawn as before, with the same program.
+    put(g, 0x0E0, 0xFF00);
+    go(g);
+    CHECK(g.status().stop == pica::Stop::kNone && filled(whole) && p.programs().size() == 1);
+    put(g, 0x0E0, 0);
     // Another combine on the same sources (Add, 2x: every channel past 1): another program.
     put(g, 0x0C2, 0x00020002);
     go(g);
     const float one[4] = {1, 1, 1, 1};
     CHECK(g.status().stop == pica::Stop::kNone && filled(one) && p.programs().size() == 2);
+  }
+
+  // Round 145: the combiner buffer through the pipeline. Stage 0 Replace of constant 0x80, stage
+  // 1 Replace of the buffer, the rest passing it on: with no buffer input the quad is the buffer
+  // colour (TEXENV_BUFFER_COLOR, a uniform: another colour, the same program); with TexEnv 1's
+  // RGB and alpha inputs (bits 8, 12) stage 0's result, another program. Then white again, as
+  // the next block expects of the quad.
+  {
+    pica::Gpu g;
+    draw(g, p);
+    put(g, 0x0C0, 0x0EEE0EEE);
+    put(g, 0x0C2, 0);
+    put(g, 0x0C3, 0x80808080);
+    put(g, 0x0C4, 0);
+    put(g, 0x0C8, 0x0EED0EED);
+    for (uint32_t i = 2; i < 6; ++i) put(g, pica::texenv_reg(i), 0x0FFF0FFF);
+    put(g, 0x0FD, 0x40C08020);
+    const uint32_t programs = p.programs().size();
+    go(g);
+    const float b0[4] = {0x20 / 255.0f, 0x80 / 255.0f, 0xC0 / 255.0f, 0x40 / 255.0f};
+    CHECK(g.status().stop == pica::Stop::kNone && filled(b0));
+    CHECK(p.programs().size() == programs + 1);
+    put(g, 0x0FD, 0xFF102030);
+    go(g);
+    const float b1[4] = {0x30 / 255.0f, 0x20 / 255.0f, 0x10 / 255.0f, 1};
+    CHECK(g.status().stop == pica::Stop::kNone && filled(b1));
+    CHECK(p.programs().size() == programs + 1);
+    put(g, 0x0E0, 0x1100);
+    go(g);
+    const float half[4] = {128 / 255.0f, 128 / 255.0f, 128 / 255.0f, 128 / 255.0f};
+    CHECK(g.status().stop == pica::Stop::kNone && filled(half));
+    CHECK(p.programs().size() == programs + 2);
+    put(g, 0x0C3, 0xFFFFFFFF);
+    go(g);
+    const float white[4] = {1, 1, 1, 1};
+    CHECK(g.status().stop == pica::Stop::kNone && filled(white));
   }
 
   // Round 118: the indices of each draw from its own place in the index stream. After the

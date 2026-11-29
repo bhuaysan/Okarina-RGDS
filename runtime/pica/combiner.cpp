@@ -119,9 +119,23 @@ const char* combine_glsl(uint8_t mode) {
 // RGB, 16-17 alpha, "0 1x, 1 2x, 2 4x" (3dbrew; gbatek: "3=?"). What stops (A141): a bit the page
 // does not list, a value it does not list, Dot3, scale 3; and, for a source the stage's combine
 // reads, the fragment colours of lighting (1, 2; but see round 100 below), texture 3 (6), the
-// previous buffer (13), and
+// previous buffer (13) in the first stage, and
 // previous in the first stage (3dbrew: "Using Previous (15) as a source in the first TEV stage
 // returns the value of source 3", which does not say which source that is).
+//
+// Round 145: the previous buffer (13) in stages 1-5. GPUREG_TEXENV_UPDATE_BUFFER (0x0E0) bits 8-11
+// "TexEnv 1 ... 4 RGB buffer input", 12-15 the same for alpha, each "0=Previous Buffer,
+// 1=Previous"; GPUREG_TEXENV_BUFFER_COLOR (0x0FD) "the texture combiner buffer color", R, G, B, A
+// in bits 0-7 ... 24-31 (GPU_Internal Registers - 3dbrew.html; 3DS GPU - gbatek.html, the same
+// table). Read as: the buffer stage i reads as source 13 is B(i); B(0) the buffer colour; for
+// i = 1-4, B(i) is stage i-1's result (Previous) where the bit of TexEnv i is set, else B(i-1)
+// (the previous buffer); B(5) = B(4), since no bit names TexEnv 5. Per half: the RGB bits move
+// R, G, B, the alpha bits A. ASSUMPTION: "TexEnv i buffer input" is the value stage i reads (so
+// the buffer lags the result by one stage), not the value written after stage i for stage i+1;
+// flips if a picture of the game shows the Saria farewell's draw of round 145 (stage 2 RGB Add of
+// Previous and the buffer, bit 8 set) otherwise, or a page says which. Stage 0 reading 13 stops:
+// 3dbrew also says "Previous buffer (13) always returns zero", which the buffer colour, B(0)
+// here, contradicts unless it means the first stage.
 //
 // Round 100 (ledger A291): sources 1 and 2 are the fragment lighting's output. With lighting off
 // ("GPUREG_LIGHTING_ENABLE0 ... 0 = disabled"; GPUREG_LIGHTING_ENABLE1 "set to 1 when fragment
@@ -136,7 +150,16 @@ uint32_t combiner_config(const Gpu& g, Combiner* c) {
   memset(c, 0, sizeof *c);
   const bool lighting_off = g.reg(0x08F) == 0 && g.reg(0x1C6) == 1;
   bool dep_rgb = false, dep_alpha = false;  // the previous stage's result depends on 1 or 2
+  bool buf_rgb = false, buf_alpha = false;  // and the buffer B(i)
+  const uint32_t update = g.reg(0x0E0), buffer = g.reg(0x0FD);
+  c->buffer_input[0] = uint8_t(update >> 8 & 0xF);
+  c->buffer_input[1] = uint8_t(update >> 12 & 0xF);
+  for (uint32_t k = 0; k < 4; ++k) c->buffer_colour[k] = float(buffer >> (8 * k) & 0xFF) / 255.0f;
   for (uint32_t i = 0; i < 6; ++i) {
+    if (i >= 1 && i <= 4) {
+      if (c->buffer_input[0] >> (i - 1) & 1) buf_rgb = dep_rgb;
+      if (c->buffer_input[1] >> (i - 1) & 1) buf_alpha = dep_alpha;
+    }
     const uint32_t b = texenv_reg(i);
     const uint32_t src = g.reg(b), op = g.reg(b + 1), comb = g.reg(b + 2), col = g.reg(b + 3);
     const uint32_t scale = g.reg(b + 4);
@@ -162,16 +185,18 @@ uint32_t combiner_config(const Gpu& g, Combiner* c) {
     for (uint32_t h = 0; h < 2; ++h)
       for (uint32_t k = 0; k < kArgs[s.combine[h]]; ++k) {
         const uint8_t v = s.src[h][k];
-        if (v == 6 || v == 13 || (v == kSrcPrevious && i == 0)) return b;
+        if (v == 6 || ((v == kSrcPreviousBuffer || v == kSrcPrevious) && i == 0)) return b;
         if (v == kSrcFragPrimary || v == kSrcFragSecondary) {
           if (!lighting_off) return b;
           if (c->unknown_reg == 0) c->unknown_reg = b;
           dep[h] = true;
-        } else if (v == kSrcPrevious) {
-          // The part of the previous result the operand takes (rgb_operand, alpha_operand).
+        } else if (v == kSrcPrevious || v == kSrcPreviousBuffer) {
+          // The part of the previous result (or of B(i)) the operand takes (rgb_operand,
+          // alpha_operand).
           const Operand o = h == 0 ? rgb_operand(s.op[h][k]) : alpha_operand(s.op[h][k]);
           const int comp = o.comp[0];
-          dep[h] |= comp == 3 ? dep_alpha : dep_rgb;
+          if (v == kSrcPrevious) dep[h] |= comp == 3 ? dep_alpha : dep_rgb;
+          else dep[h] |= comp == 3 ? buf_alpha : buf_rgb;
         }
         c->sources |= 1u << v;
       }
@@ -187,10 +212,14 @@ uint32_t combiner_config(const Gpu& g, Combiner* c) {
 void combiner_run(const Combiner& c, const float primary[4], const float texel[3][4],
                   float out[4]) {
   static const float kUnknown[4] = {kUnknownValue, kUnknownValue, kUnknownValue, kUnknownValue};
-  float prim[4], prev[4] = {0, 0, 0, 0};
-  for (uint32_t k = 0; k < 4; ++k) prim[k] = clamp01(primary[k]);
+  float prim[4], prev[4] = {0, 0, 0, 0}, buf[4];
+  for (uint32_t k = 0; k < 4; ++k) prim[k] = clamp01(primary[k]), buf[k] = c.buffer_colour[k];
   for (uint32_t i = 0; i < 6; ++i) {
     const TevStage& s = c.stage[i];
+    if (i >= 1 && i <= 4) {  // B(i) (combiner_config)
+      if (c.buffer_input[0] >> (i - 1) & 1) memcpy(buf, prev, 3 * sizeof(float));
+      if (c.buffer_input[1] >> (i - 1) & 1) buf[3] = prev[3];
+    }
     float next[4];
     for (uint32_t h = 0; h < 2; ++h) {
       float x[3][3] = {};
@@ -200,6 +229,7 @@ void combiner_run(const Combiner& c, const float primary[4], const float texel[3
                            : v == kSrcFragPrimary || v == kSrcFragSecondary ? kUnknown
                            : v == kSrcConstant ? c.constant[i]
                            : v == kSrcPrevious ? prev
+                           : v == kSrcPreviousBuffer ? buf
                                                : texel[v - kSrcTexture0];
         const Operand o = h == 0 ? rgb_operand(s.op[h][k]) : alpha_operand(s.op[h][k]);
         for (uint32_t n = 0; n < 3; ++n)
@@ -238,7 +268,12 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
       alpha_func != 1 ? "uniform float pica_alpha_ref;\n" : "",
       tag_check ? "uniform highp sampler2D pica_tag_map;\n" : "", textures ? textures : "",
       c.fog ? fog_glsl() : "");
+  // Round 145: the buffer only where a stage reads it, so that the GLSL of every other draw, and
+  // with it the program caches' keys, stays as it was.
+  const bool buffer = (c.sources >> kSrcPreviousBuffer & 1) != 0;
+  if (buffer) put(t, "uniform vec4 pica_buffer;\n");
   put(t, "void main() {\n  vec4 prev = vec4(0.0);\n");
+  if (buffer) put(t, "  vec4 buf = pica_buffer;\n");
   if (primary) {
     put(t, "  vec4 pica_primary = clamp(vec4(");
     for (uint32_t k = 0; k < 4; ++k)
@@ -251,6 +286,10 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
   for (uint32_t i = 0; i < 6; ++i) {
     const TevStage& s = c.stage[i];
     put(t, "  {\n");
+    if (buffer && i >= 1 && i <= 4) {  // B(i) (combiner_config)
+      if (c.buffer_input[0] >> (i - 1) & 1) put(t, "    buf.rgb = prev.rgb;\n");
+      if (c.buffer_input[1] >> (i - 1) & 1) put(t, "    buf.a = prev.a;\n");
+    }
     for (uint32_t h = 0; h < 2; ++h) {
       for (uint32_t k = 0; k < kArgs[s.combine[h]]; ++k) {
         const uint8_t src = s.src[h][k];
@@ -260,6 +299,7 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
           snprintf(name, sizeof name, "vec4(%.1f)", double(kUnknownValue));  // A291
         else if (src == kSrcConstant) snprintf(name, sizeof name, "pica_const[%u]", i);
         else if (src == kSrcPrevious) snprintf(name, sizeof name, "prev");
+        else if (src == kSrcPreviousBuffer) snprintf(name, sizeof name, "buf");
         else snprintf(name, sizeof name, "pica_tex%u", src - kSrcTexture0);
         const Operand o = h == 0 ? rgb_operand(s.op[h][k]) : alpha_operand(s.op[h][k]);
         const char* minus = o.minus ? "1.0 - " : "";
@@ -301,8 +341,8 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
 // stopped at its register unless it is off or its effect is none (ledger A142):
 //   0x0E0 TEXENV_UPDATE_BUFFER bits 0-2 the fog mode: off, or fog (mode 5) as fog_config()
 //         decodes it (card 076), which names the register to stop at for the rest (gas, S12 card
-//         12, among them); bits 8-15, the buffer inputs, act only through source 13, which stops
-//         (combiner_config);
+//         12, among them); bits 8-15, the buffer inputs, act only through source 13, which
+//         combiner_config() decodes (round 145);
 //   0x100 COLOR_OPERATION bits 0-1 "Fragment operation mode" 0 "Default", bit 8 "Blend mode" 1
 //         "Blend", bits 16-25 "0x0E4"; logic ops, gas and shadow modes stop;
 //   0x101 BLEND_FUNC, 0x103 BLEND_COLOR, 0x104 FRAGOP_ALPHA_TEST: what fragment_config()
