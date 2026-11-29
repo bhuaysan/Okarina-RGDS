@@ -70,6 +70,8 @@ bool dsp_audio_out_set(const char* path, const char** why);
 // Round 138: without the script, the app's HOME or SLEEP (the boundary's app_event,
 // capture_boundary_event) is queued the same way, at the first frame APT can take it
 // (apt_can_notify).
+// Round 146: once the game asked for EnableAccelerometer, with or without an input source, one
+// accelerometer update is written and its event comes last in events[], so up to four.
 uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events);
 // Round 132: the system's notification for the application (docs/reference/NS and APT Services -
 // 3dbrew.html, "Notification": 1 HOME_BUTTON_1, 3 SLEEP_QUERY) is queued for InquireNotification

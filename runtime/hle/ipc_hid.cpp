@@ -7,7 +7,7 @@
 // section is written at each frame (the owner's rule D12, ledger A81); with the boundary and no
 // script, the PAD and touch sections from the app's latest sample. Only what the game's own run
 // has asked for is answered.
-// HLE-STATUS [hid:USER] partial: pad and touch from the app or a script; gyro fixed (A66, A67)
+// HLE-STATUS [hid:USER] partial: pad, touch from app or script; accel zeros once enabled (A66, A67)
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -91,6 +91,10 @@ uint32_t g_pad_updates = 0;   // PAD entries written so far
 // log line that names every change; the circle pad's for its own line (round 096).
 uint32_t g_app_touch_xy = 0, g_app_touch_down = 0, g_app_cpad = 0;
 bool g_app_seen = false;
+// Round 146: EnableAccelerometer was asked for (no Disable is answered: it stops by name), and
+// the accelerometer updates written so far (accel_frame).
+bool g_accel_on = false;
+uint32_t g_accel_updates = 0;
 
 // HID Shared Memory, "PAD State": bits 0-11 are these buttons, in this order.
 constexpr const char* kButtons[12] = {"A",  "B",    "SELECT", "START", "RIGHT", "LEFT",
@@ -250,6 +254,41 @@ const Anchor* anchor_watched(AnchorKind kind) {
   return a.kind == kind && g_script_next >= a.first_line ? &a : nullptr;
 }
 
+// Round 146 (ROADMAP item 102): once the game has asked for EnableAccelerometer, HID updates
+// the accelerometer section at every frame's HID update and signals its event, the third of
+// GetIPCHandles' events, "signaled by HID-module, when the sharedmem accelerometer state was
+// updated" (docs/reference/HID_GetIPCHandles - 3dbrew.html, word 6). The game needs it: when the
+// ocarina is taken out, 0x004972A0 builds the accelerometer reader (0x002FE05C, which sends
+// EnableAccelerometer from 0x002FE094) and then waits, without a timeout, on that event
+// (WaitSynchronizationN at 0x00497308 on the word at 0x005AEC68: HID's object 0x005AEC58 +0x10,
+// filled from GetIPCHandles' word 6 at 0x0041B66C). HID Shared Memory, offset 0x108: +0 the tick
+// of this update, +8 the one before, +0x10 the index of the entry written last, +0x18 the raw
+// entry (6 bytes, left 0), the entries of 6 bytes at +0x20, index 0 to 7: s16 X, Y, Z.
+// ASSUMPTION: one accelerometer update per HID update, at the VBlank pair's idle (the PAD's
+// moment, ledger A81; D9: no host timer); the page gives no rate. Flips if the game's motion code
+// counts accelerometer samples against time.
+// ASSUMPTION: no sensor exists, so every entry is 0 on each axis, as the unwritten block reads
+// (ledger A66); the game's reader (0x00436D18) filters the three s16 and stores them. Flips if
+// the game divides by the vector's length or the owner's 3DS shows an effect of tilt.
+// Returns n + 1 with the event at events[n] when an update was written, else n.
+uint32_t accel_frame(uint64_t ticks, KObject** events, uint32_t n) {
+  if (!g_accel_on) return n;
+  // As for the PAD (hid_input_frame): the game maps the block read-only; it is writable only
+  // here, while no guest thread runs. The caller checked that it is mapped.
+  uint8_t* block = reinterpret_cast<uint8_t*>(g_shared->b);
+  uint8_t* accel = block + 0x108;
+  if (mprotect(block, kSharedSize, PROT_READ | PROT_WRITE) != 0)
+    hle_stop("HID accelerometer: mprotect");
+  const uint32_t index = g_accel_updates++ % 8;
+  memcpy(accel + 0x8, accel, 8);
+  memcpy(accel, &ticks, 8);
+  memset(accel + 0x20 + 6 * index, 0, 6);
+  memcpy(accel + 0x10, &index, 4);
+  if (mprotect(block, kSharedSize, PROT_READ) != 0) hle_stop("HID accelerometer: mprotect");
+  events[n] = g_events[2];
+  return n + 1;
+}
+
 }  // namespace
 
 void hid_input_open_seen(const char* name) {
@@ -377,7 +416,8 @@ uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events) {
     // pad: this frame's buttons, the latch applied (boundary::take_input, round 096): a
     // button pressed and released since the last frame is pressed in this one.
     uint32_t pad = 0, latched = 0, cpad = 0;
-    if (!capture_boundary_input(&pad, &latched, &touch_xy, &touch_down, &cpad)) return 0;
+    if (!capture_boundary_input(&pad, &latched, &touch_xy, &touch_down, &cpad))
+      return accel_frame(ticks, events, 0);   // no input source: the accelerometer's alone
     // The app writes only the twelve buttons and a pixel of the 320x240 bottom screen
     // (boundary.h, "Input"); anything else is a broken app, stopped by name, never passed on.
     const uint32_t x = touch_xy & 0xFFFF, y = touch_xy >> 16;
@@ -452,7 +492,7 @@ uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events) {
   // sharedmem +0(PAD/circle-pad)/+0xA8(touch-screen) region was updated".
   events[n] = g_events[0];
   events[n + 1] = g_events[1];
-  return n + 2;
+  return accel_frame(ticks, events, n + 2);
 }
 
 void hid_request(uint32_t* cmd) {
@@ -480,8 +520,10 @@ void hid_request(uint32_t* cmd) {
       return;
     }
     case 0x00110000: {  // EnableAccelerometer (docs/reference/HID_EnableAccelerometer - 3dbrew.html)
-      // No request words. Reply: header, result. The game sends it once (site 0x004370CC, from
-      // 0x002FE094) and ignores the result. No sensor exists here: nothing is written (A66).
+      // No request words. Reply: header, result. The game sends it at start-up and again when
+      // the ocarina is taken out (site 0x004370CC, from 0x002FE094) and ignores the result. No
+      // sensor exists here; from the next frame on HID updates the section (accel_frame).
+      g_accel_on = true;
       cmd[0] = ipc_header(0x11, 1, 0);
       cmd[1] = 0;                  // result
       return;

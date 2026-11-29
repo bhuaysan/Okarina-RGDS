@@ -211,7 +211,8 @@ void end_if_done() {
 // the first idle after the Nth pair, after the stops above have been checked. The audio frame
 // is no longer raised here but on its own grid (idle_audio, D23).
 // With --input-script or the app's input (--boundary), HID's sections are written last and its
-// two events are signalled (ledgers A81, A177).
+// two events are signalled (ledgers A81, A177); once the game enabled the accelerometer, its
+// section and event too, with or without input (round 146).
 // A VBlank pair moves the virtual clock on to its 1/60 s boundary (ledger A79), or leaves it
 // when service-call steps have passed that boundary (A303); GX completions alone do not move it
 // ("a transfer ends long before the next VBlank").
@@ -237,9 +238,10 @@ void idle_vblank(bool timeout = false) {
     ++g_frames;
     capture_frame(g_frames);   // --capture: the frame before it is complete
     // The script's or the app's input, then HID's events (A81, A177); a script's HOME or SLEEP
-    // line puts APT's notification event first (round 132): signalled here like HID's, under
-    // the scheduler's lock, so threads_signal (which takes that lock) is not used.
-    KObject* input[3];
+    // line puts APT's notification event first (round 132), the accelerometer's comes last
+    // (round 146): signalled here like HID's, under the scheduler's lock, so threads_signal
+    // (which takes that lock) is not used.
+    KObject* input[4];
     for (uint32_t i = 0, n = hid_input_frame(g_frames, g_ticks, input); i < n; ++i) {
       input[i]->b = 1;
       wake_waiters(input[i]);
