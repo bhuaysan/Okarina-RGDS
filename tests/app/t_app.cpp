@@ -90,6 +90,21 @@
 //   skip-1, skip-2, skip-3  round 130: the removed rules' numbers, refused the same way
 //   pause-changed  rule 4 and "pause", only the first frame changing the screens: the first frame
 //                 after the resume is shown all the same (new surfaces), and no other
+//   wake-audio    round 144 (app.cpp wake_audio, wake_skip_present): the sound after a resume,
+//                 step by step - the stream waits until the ring is full (or within the slack
+//                 of full with no frame to read, or 500 ms), the mark stays at the ring's size
+//                 until the ring is below the app's mark, the guard ends after 30 steps in a row
+//                 with no underrun and the ring at least half its mark (an underrun or a low
+//                 ring starts the count again), every phase ends 3 s after the resume; presents
+//                 are left out only below the mark, behind a newer frame, after a resume, and
+//                 never the first frame on new surfaces. The
+//                 "pause" case checks that the stream starts again after a resume (the fake guest
+//                 makes no sound: the 500 ms cap)
+//   wake-ring     falsify round 144: wake_audio in a run with a fake guest that makes sound
+//                 (fake guest "sound"; this test plays the stream every 5 ms): the mark is the
+//                 ring's size from the resume, the stream starts with the ring within the slack
+//                 of full, and the app's mark (8) comes back; a second pause during the fill
+//                 starts the fill again, the mark comes back again, and every frame is read
 //   timer-fails   --ei profile 1 where the timer query's begin fails (the RG DS since round 107):
 //                 the timer is turned off by name and every frame replays, END ok
 // How a run ended, for the player (round 118; Main.java shows Main.ended()):
@@ -105,6 +120,8 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <time.h>
 #include <unistd.h>
@@ -122,6 +139,15 @@ extern "C" void Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass, jlong);
 bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed);  // app.cpp
 int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t latency,
                         int64_t period);  // app.cpp, round 130
+struct WakeStep {  // app.cpp, round 144
+  int phase;
+  bool start;
+  uint32_t high_water;
+  uint32_t streak;
+};
+WakeStep wake_audio(int phase, uint32_t unread, uint32_t ring, uint32_t mark, bool frame_ready,
+                    uint64_t since, uint32_t streak, bool underran);
+bool wake_skip_present(int phase, uint32_t unread, uint32_t mark, uint32_t newer, bool must_show);
 extern "C" jboolean Java_dev_oot3dnative_app_Main_running(JNIEnv*, jclass, jlong);
 extern "C" jstring Java_dev_oot3dnative_app_Main_ended(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_oot3dnative_app_Main_pause(JNIEnv*, jclass, jlong);
@@ -207,6 +233,35 @@ void check_released(const char* when) {
 bool reaped(int pid) {
   int status;
   return pid > 0 && waitpid(pid, &status, WNOHANG) == -1 && errno == ECHILD;
+}
+
+// Falsify round 144: the guest's audio wait mark as the app last set it (boundary.h Control's
+// audio_high_water, offset 0x2cc of the boundary file); 0 when it cannot be read.
+uint32_t high_water() {
+  char path[1300];
+  snprintf(path, sizeof path, "%s/boundary.bin", g_files);
+  const int fd = open(path, O_RDONLY | O_CLOEXEC);
+  uint32_t v = 0;
+  if (fd >= 0) {
+    if (pread(fd, &v, sizeof v, 0x2cc) != ssize_t(sizeof v)) v = 0;
+    close(fd);
+  }
+  return v;
+}
+// The sink's player: pulls 5 ms of the stream every 5 ms while it is started (15 ms when fast).
+volatile bool g_playing = false, g_fast = false;  // fast: 15 ms every 5 ms
+void* player(void*) {
+  int16_t out[2 * 720];
+  while (g_playing) {
+    if (AAudioStream* s = fake::stream_last()) fake::pull(s, out, g_fast ? 720 : 240);
+    usleep(5000);
+  }
+  return nullptr;
+}
+// The "N" of the line "... with N of 32 frames in the ring ..." (-1 when there is none).
+int ring_at_start(const char* line) {
+  const char* p = line != nullptr ? strstr(line, " with ") : nullptr;
+  return p != nullptr ? atoi(p + 6) : -1;
 }
 
 }  // namespace
@@ -324,6 +379,11 @@ int main(int argc, char** argv) {
     check(fake::egl_surfaces_live() == 2 && fake::windows_live() == 2,
           "resume() did not make two windows and surfaces");
     check(fake::log_wait("RESUME after ", 1000) != nullptr, "the run did not resume");
+    // Round 144: the stream starts again once the ring is filled; the fake guest makes no sound,
+    // so after the fill's 500 ms cap.
+    check(fake::log_wait("AUDIO after the pause: the stream starts", 2000) != nullptr &&
+              fake::log_wait("AUDIO requestStart after the pause", 100) != nullptr,
+          "the stream did not start again after the resume");
     const char* end = fake::log_wait("END ", 10000);
     check(end != nullptr && strncmp(end, "END ok: frames read 20, published 20,", 37) == 0,
           "the run did not end ok with 20 frames read after the pause");
@@ -515,6 +575,140 @@ int main(int argc, char** argv) {
       check(false, what);
     }
     printf("skip-rules: %d cases\n", n);
+  } else if (strcmp(g_case, "wake-ring") == 0) {
+    Args a;
+    a.image = "sound";
+    a.frames = 1000;
+    a.quiet = 3000;
+    g_playing = true;
+    pthread_t t;
+    pthread_create(&t, nullptr, player, nullptr);
+    start(a);
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame");
+    usleep(300000);
+    check(high_water() == 8, "the mark is not the app's 8 before the pause");
+    int at = 0;
+    // 0: a second pause at once after the resume (in the fill or the drain); 1: the ring kept
+    // full until the 3 s cap; 2: the player drains the ring for 300 ms after the stream starts,
+    // so the guard ends on recovery
+    for (int pass = 0; pass < 3; ++pass) {
+      pause_run();
+      check(fake::log_wait("PAUSE after frame ", 1000, at, &at) != nullptr, "the run did not pause");
+      const int paused_at = at;
+      usleep(300000);
+      resume();
+      check(fake::log_wait("RESUME after ", 1000, at, &at) != nullptr, "the run did not resume");
+      check(high_water() == 32, "the mark is not the ring's size after the resume");
+      // the stream stays paused until the fill is done: no start from the pause to the resume
+      bool started_early = false;
+      for (int i = paused_at; i <= at; ++i)
+        started_early |= strncmp(fake::log_line(i), "AUDIO requestStart", 18) == 0;
+      check(!started_early, "the stream was started at the resume, before the ring was filled");
+      if (pass == 0) continue;
+      const char* s = fake::log_wait("AUDIO after the pause: the stream starts", 2000, at, &at);
+      const int starts = fake::log_lines("AUDIO after the pause: the stream starts");
+      char what[300];
+      snprintf(what, sizeof what, "the stream did not start with the ring within 8 of full: %s",
+               s != nullptr ? s : "(no line)");
+      check(ring_at_start(s) >= 24, what);
+      if (pass == 2) g_fast = true, usleep(300000), g_fast = false;
+      const char* n = fake::log_wait("AUDIO after the pause: back to normal", 3500, at, &at);
+      check(n != nullptr, "the wake did not end within 3 s");
+      if (pass == 2) {
+        check(n != nullptr && atoi(strstr(n, "normal ") + 7) < 2900,
+              "the guard did not end on recovery");
+        check(fake::log_lines("AUDIO after the pause: the cushion is gone") >= 1, "no guard phase");
+      }
+      usleep(50000);
+      check(high_water() == 8, "the app's mark did not come back after the wake");
+      check(fake::log_lines("AUDIO after the pause: the stream starts") == starts,
+            "the stream started twice for one fill");
+    }
+    g_playing = false;  // before stop(): the fake refuses a pull from a closed stream
+    pthread_join(t, nullptr);
+    stop();
+    const char* end = fake::log_wait("END ", 5000);
+    check(end != nullptr && strncmp(end, "END ok: frames read ", 20) == 0, "the run did not end ok");
+    if (end != nullptr) {
+      unsigned rd = 0, pub = 1;
+      sscanf(end, "END ok: frames read %u, published %u", &rd, &pub);
+      check(rd == pub, "frames read differ from frames published");
+    }
+    check(reaped(guest_pid(0)), "the guest was not reaped");
+  } else if (strcmp(g_case, "wake-audio") == 0) {
+    enum { kOff, kFill, kDrain, kGuard };
+    constexpr uint64_t ms = 1000000ull;
+    struct C {
+      int phase;
+      uint32_t unread;
+      bool frame_ready;
+      uint64_t since;
+      uint32_t streak;
+      WakeStep want;
+      bool underran = false;
+    };
+    const C cases[] = {
+        // fill: waits below a full ring while a frame is there to read
+        {kFill, 8, true, 10 * ms, 0, {kFill, false, 32, 0}},
+        {kFill, 31, true, 10 * ms, 0, {kFill, false, 32, 0}},
+        {kFill, 32, true, 10 * ms, 0, {kDrain, true, 32, 0}},
+        // no frame to read: within the slack (8) of full it starts, below it waits for the guest
+        {kFill, 24, false, 10 * ms, 0, {kDrain, true, 32, 0}},
+        {kFill, 23, false, 10 * ms, 0, {kFill, false, 32, 0}},
+        // a guest that makes no sound: the 500 ms cap
+        {kFill, 0, true, 499 * ms, 0, {kFill, false, 32, 0}},
+        {kFill, 0, true, 500 * ms, 0, {kDrain, true, 32, 0}},
+        {kFill, 0, true, 3000 * ms, 0, {kOff, true, 8, 0}},
+        // drain: the mark stays at the ring's size until the ring is below the app's
+        {kDrain, 8, true, 400 * ms, 0, {kDrain, false, 32, 0}},
+        {kDrain, 7, true, 400 * ms, 0, {kGuard, false, 8, 0}},
+        {kDrain, 32, true, 3000 * ms, 0, {kOff, false, 8, 0}},
+        // guard: recovered after 30 steps in a row with no underrun and the ring at least half its
+        // mark; an underrun or a lower ring starts the count again
+        {kGuard, 4, true, 700 * ms, 0, {kGuard, false, 8, 1}},
+        {kGuard, 8, true, 700 * ms, 28, {kGuard, false, 8, 29}},
+        {kGuard, 4, true, 700 * ms, 29, {kOff, false, 8, 0}},
+        {kGuard, 3, true, 700 * ms, 29, {kGuard, false, 8, 0}},
+        {kGuard, 8, true, 700 * ms, 29, {kGuard, false, 8, 0}, true},
+        {kGuard, 0, true, 3000 * ms, 0, {kOff, false, 8, 0}},
+        // off stays off
+        {kOff, 0, true, 10 * ms, 0, {kOff, false, 8, 0}},
+    };
+    int n = 0;
+    for (const C& c : cases) {
+      ++n;
+      const WakeStep w =
+          wake_audio(c.phase, c.unread, 32, 8, c.frame_ready, c.since, c.streak, c.underran);
+      if (w.phase == c.want.phase && w.start == c.want.start &&
+          w.high_water == c.want.high_water && w.streak == c.want.streak)
+        continue;
+      char what[200];
+      snprintf(what, sizeof what,
+               "wake_audio(phase %d, unread %u, frame %d, %llu ms, streak %u) = %d %d %u %u, "
+               "want %d %d %u %u", c.phase, c.unread, int(c.frame_ready),
+               (unsigned long long)(c.since / ms), c.streak, w.phase, int(w.start), w.high_water,
+               w.streak, c.want.phase, int(c.want.start), c.want.high_water, c.want.streak);
+      check(false, what);
+    }
+    struct P {
+      int phase;
+      uint32_t unread, newer;
+      bool must_show, skip;
+    };
+    const P presents[] = {
+        {kGuard, 3, 1, false, true},  {kDrain, 3, 1, false, true}, {kGuard, 3, 0, false, false},
+        {kGuard, 8, 2, false, false}, {kGuard, 3, 2, true, false}, {kFill, 3, 2, false, true},
+        {kOff, 0, 2, false, false},
+    };
+    for (const P& p : presents) {
+      ++n;
+      if (wake_skip_present(p.phase, p.unread, 8, p.newer, p.must_show) == p.skip) continue;
+      char what[160];
+      snprintf(what, sizeof what, "wake_skip_present(phase %d, unread %u, newer %u, must %d): want %d",
+               p.phase, p.unread, p.newer, int(p.must_show), int(p.skip));
+      check(false, what);
+    }
+    printf("wake-audio: %d cases\n", n);
   } else if (strcmp(g_case, "present-changed") == 0 ||
              strcmp(g_case, "present-changed-behind") == 0) {
     const bool behind = strcmp(g_case, "present-changed-behind") == 0;

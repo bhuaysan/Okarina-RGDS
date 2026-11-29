@@ -810,6 +810,14 @@ struct Run {
   // pause with new surfaces).
   uint32_t unchanged = 0, changes_shown = 0;
   bool must_show = true;
+  // Round 144: the sound after the last resume (wake_audio): its phase, when the resume was,
+  // and the presents in the 3 s after it - shown, and left out by the guard.
+  int wake = 0;  // WakePhase, kWakeOff
+  uint32_t wake_streak = 0, wake_underruns = 0;
+  audio::Counts wake_from;  // the sink's counts at the resume
+  uint64_t resumed_ns = 0;
+  uint32_t wake_shown = 0, wake_skipped = 0;
+  bool wake_counted = true;  // the 3 s count logged (true: no resume yet)
 };
 
 // Round 111: frames in a row not shown at most (play(): the newest ready frame is shown).
@@ -847,11 +855,106 @@ bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed) {
   return newer >= 1 && in_row < kMaxSkipped;
 }
 
+// Round 144 (ROADMAP item 100, docs/spikes/S18-wake-sound-gap.md): the sound after a pause.
+// Measured on the RG DS: for 0.5 to more than 1.5 s around a power off/on the system makes the
+// replay 1.3-2 times slower and keeps the render thread and the guest waiting to run, so the
+// guest made audio at ~113 frames a second where 204 are played, and 0.4-0.6 s of sound was lost.
+// Two answers, both from the moment the run is back (park()):
+//   fill   the stream stays paused and the guest may fill the whole ring (audio_high_water =
+//          kAudioRingFrames, which the guest reads at every wait: boundary.h write_audio) before
+//          it starts: 156 ms of sound in hand instead of 4-8 frames. It starts when the ring is
+//          full, or when no frame is published and the ring is within kWakeFillSlack of full (a
+//          guest that waits at a full ring while the app waits for its frame would stall both
+//          until the boundary's timeout), or kWakeFillCapNs after the resume (a guest that makes
+//          no sound).
+//   drain  the stream plays; the mark stays at the ring's size, so the guest goes on making
+//          sound while the cushion is played, until the ring is below the app's mark
+//          (audiohw): then the mark is the app's again.
+//   guard  the cushion is gone; it ends as soon as the sound has recovered: kWakeRecovered steps
+//          in a row (one step per frame read, ~0.6 s) with no underrun and the ring at least half
+//          its mark (a run that keeps up has 4-8 of 8 unread in round 144's device logs).
+// Audio first, in all three phases: while the ring is below its mark a frame is replayed (every
+// record must be, D24) but not presented when a newer frame is published, since a present costs
+// the render thread 6-12 ms in the slow phase, time the replay and the guest are short of.
+// Every phase ends kWakeCapNs after the resume at the latest, with the app's mark. A system that
+// is not slow keeps the ring full in the drain phase until then (156 ms more latency), and at the
+// cap the guest waits until the ring is down to the mark (the picture held about 120 ms).
+// Outside the anonymous namespace so that tests/app/t_app.cpp checks it case by case (wake-audio).
+enum WakePhase : int { kWakeOff = 0, kWakeFill, kWakeDrain, kWakeGuard };
+struct WakeStep {
+  int phase;
+  bool start;           // start the stream now
+  uint32_t high_water;  // the guest's mark from now on
+  uint32_t streak;      // guard: steps in a row with the ring at its mark
+};
+constexpr uint32_t kWakeFillSlack = 8, kWakeRecovered = 30;
+constexpr uint64_t kWakeFillCapNs = 500000000ull, kWakeCapNs = 3000000000ull;
+// `unread`: audio frames written and not read; `ring`: kAudioRingFrames; `mark`: the app's
+// high-water mark; `frame_ready`: a frame is published and not read; `since`: ns since the resume;
+// `streak`: the last step's; `underran`: the sink has had an underrun since the last step.
+WakeStep wake_audio(int phase, uint32_t unread, uint32_t ring, uint32_t mark, bool frame_ready,
+                    uint64_t since, uint32_t streak, bool underran) {
+  switch (phase) {
+    case kWakeFill:
+      if (unread >= ring || (!frame_ready && unread + kWakeFillSlack >= ring) ||
+          since >= kWakeFillCapNs)
+        return {since >= kWakeCapNs ? kWakeOff : kWakeDrain, true,
+                since >= kWakeCapNs ? mark : ring, 0};
+      return {kWakeFill, false, ring, 0};
+    case kWakeDrain:
+      if (since >= kWakeCapNs) return {kWakeOff, false, mark, 0};
+      if (unread < mark) return {kWakeGuard, false, mark, 0};
+      return {kWakeDrain, false, ring, 0};
+    case kWakeGuard: {
+      const uint32_t n = !underran && unread * 2 >= mark ? streak + 1 : 0;
+      if (since >= kWakeCapNs || n >= kWakeRecovered) return {kWakeOff, false, mark, 0};
+      return {kWakeGuard, false, mark, n};
+    }
+    default:
+      return {kWakeOff, false, mark, 0};
+  }
+}
+// Whether audio first leaves the frame just replayed unshown: after a resume (any phase but off),
+// the ring below its mark, a newer frame published, and the frame not one that must be shown (the
+// first on new surfaces).
+bool wake_skip_present(int phase, uint32_t unread, uint32_t mark, uint32_t newer, bool must_show) {
+  return phase != kWakeOff && unread < mark && newer >= 1 && !must_show;
+}
+
 namespace {
 
 void end(Run& r, const char* why) {
   r.ok = false;
   snprintf(r.ended, sizeof r.ended, "%s", why);
+}
+
+// Round 144: one step of the sound after a resume (wake_audio), at the top of the frame loop and
+// when a wait for a frame timed out: the mark set, the stream started, each change logged.
+void wake_step(Run& r, boundary::Control& c) {
+  if (r.wake == kWakeOff) return;
+  const uint32_t unread = boundary::load(c.audio_written) - boundary::load(c.audio_read);
+  const uint64_t since = now_ns() - r.resumed_ns;
+  const audio::Counts a = audio::counts();
+  const WakeStep w = wake_audio(r.wake, unread, boundary::kAudioRingFrames,
+                                uint32_t(g_opt.audio_hw), boundary::load(c.frame_seq) != r.k, since,
+                                r.wake_streak, a.underruns != r.wake_underruns);
+  r.wake_streak = w.streak, r.wake_underruns = a.underruns;
+  if (w.high_water != boundary::load(c.audio_high_water)) boundary::store(c.audio_high_water, w.high_water);
+  if (w.start) {
+    audio::resume();
+    LOG("AUDIO after the pause: the stream starts %.0f ms after the resume with %u of %u frames "
+        "in the ring, at frame %u", double(since) / 1e6, unread, boundary::kAudioRingFrames, r.k);
+  }
+  if (w.phase != r.wake && w.phase == kWakeGuard)
+    LOG("AUDIO after the pause: the cushion is gone (ring %u, mark %u) %.0f ms after the resume: "
+        "while the ring is below its mark a frame is left unshown when a newer one is published", unread, g_opt.audio_hw,
+        double(since) / 1e6);
+  if (w.phase == kWakeOff)
+    LOG("AUDIO after the pause: back to normal %.0f ms after the resume (ring %u, mark %d), at "
+        "frame %u; since the resume underruns %u (%llu frames of silence)", double(since) / 1e6,
+        unread, g_opt.audio_hw, r.k, a.underruns - r.wake_from.underruns,
+        (unsigned long long)(a.silent - r.wake_from.silent));
+  r.wake = w.phase;
 }
 
 // Round 107: at the top of the frame loop, while pause() has left the screen: the sink is paused
@@ -877,7 +980,7 @@ bool park(Run& r, bool sound, const boundary::Control& c) {
     LOG("PAUSE ended by the run's end after %llu ms", (unsigned long long)(ns / 1000000ull));
     return true;  // finish() stops the sink
   }
-  if (sound) audio::resume();
+  // Round 144: the stream starts in play() once the ring is filled (wake_audio).
   LOG("RESUME after %llu ms paused, at frame %u; the guest's waits that timed out in the pause: "
       "frame queue %u, audio %u", (unsigned long long)(ns / 1000000ull), r.k,
       boundary::load(c.guest_timeouts) - gt, boundary::load(c.audio_timeouts) - at);
@@ -1034,8 +1137,24 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     // quiet time is CLOCK_MONOTONIC, which also runs while the app is paused or frozen, so a wait
     // for a frame that began before the pause starts again after it.
     // Rule 4: back from a pause the surfaces are new, so the next frame is shown whatever it holds.
-    if (park(r, sound, c)) waiting_since = 0, r.must_show = true;
+    if (park(r, sound, c)) {
+      waiting_since = 0, r.must_show = true;
+      if (sound && !g_quit) {  // round 144: the ring is filled before the stream starts
+        r.wake = kWakeFill, r.resumed_ns = now_ns(), r.wake_streak = 0;
+        r.wake_from = audio::counts(), r.wake_underruns = r.wake_from.underruns;
+        r.wake_shown = r.wake_skipped = 0, r.wake_counted = false;
+        boundary::store(c.audio_high_water, boundary::kAudioRingFrames);
+      }
+    }
     if (g_quit) break;
+    wake_step(r, c);
+    if (!r.wake_counted && now_ns() - r.resumed_ns >= 3000000000ull) {
+      r.wake_counted = true;
+      const audio::Counts a = audio::counts();
+      LOG("AUDIO after the pause: in the 3 s after the resume %u pictures presented, %u left out "
+          "for the sound; underruns %u (%llu frames of silence)", r.wake_shown, r.wake_skipped,
+          a.underruns - r.wake_from.underruns, (unsigned long long)(a.silent - r.wake_from.silent));
+    }
     if (sound && now_ns() >= audio_next) {
       const audio::Counts a = audio::counts();
       LOG("AUDIO at %llu s: read %u (%.2f a second over the last 10 s), underruns %u (%llu frames "
@@ -1055,6 +1174,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     if (waiting_since == 0) waiting_since = wait0;
     const boundary::Next got = boundary::next(m, k, &record, &size, &bad, &why);
     if (got == boundary::Next::kTimeout) {
+      wake_step(r, c);
       int status;
       if (waitpid(child, &status, WNOHANG) == child) {
         exited = true;
@@ -1131,13 +1251,20 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     // Round 115: which frames is the skip rule's choice (skip_present).
     const uint32_t changes = session_screen_changes(session);
     const bool changed = r.must_show || changes != r.changes_shown;
-    if (skip_present(g_opt.skip, boundary::load(c.frame_seq) - k, r.skipped_in_row, changed)) {
+    const uint32_t newer = boundary::load(c.frame_seq) - k;
+    if (wake_skip_present(r.wake, boundary::load(c.audio_written) - boundary::load(c.audio_read),
+                          uint32_t(g_opt.audio_hw), newer, r.must_show)) {
+      ++r.wake_skipped;  // round 144: the guard, audio first
+      continue;
+    }
+    if (skip_present(g_opt.skip, newer, r.skipped_in_row, changed)) {
       if (g_opt.skip == kSkipChanged && !changed) ++r.unchanged;  // its picture is shown already
       else ++r.skipped, ++r.skipped_in_row;
       continue;
     }
     r.skipped_in_row = 0;
     r.changes_shown = changes, r.must_show = false;
+    if (!r.wake_counted) ++r.wake_shown;
     uint64_t swap = 0;
     bool shown = true;
     {
