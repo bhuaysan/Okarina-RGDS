@@ -16,6 +16,7 @@ enum ServiceId : uint32_t {
   kServiceCfg = 7,
   kServiceHid = 8,
   kServiceNdm = 9,
+  kServiceY2r = 10,
 };
 
 constexpr uint32_t ipc_header(uint32_t command, uint32_t normal, uint32_t translate) {
@@ -31,6 +32,7 @@ void dsp_request(uint32_t* cmd);           // the audio service dsp::DSP; ipc_ds
 void cfg_request(uint32_t* cmd);           // the configuration service cfg:u; ipc_cfg.cpp
 void hid_request(uint32_t* cmd);           // the input service hid:USER; ipc_hid.cpp
 void ndm_request(uint32_t* cmd);           // the network daemon manager ndm:u; ipc_ndm.cpp
+void y2r_request(uint32_t* cmd);           // the YUV-to-RGB converter y2r:u; ipc_y2r.cpp
 struct KObject;
 void fs_file_request(KObject* file, uint32_t* cmd);   // a file fs:USER opened; ipc_fs.cpp
 // When no guest thread can run: queue the pending completions of GX commands (ledger A72) or,
