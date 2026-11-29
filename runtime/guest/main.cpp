@@ -44,6 +44,7 @@ int main(int argc, char** argv) {
        audio_out = false;
   const char* capture = nullptr;
   const char* boundary = nullptr;
+  bool svc_trace = false;
   bool usage = argc < 2 || argc % 2 != 0;
   for (int i = 2; !usage && i < argc; i += 2) {
     if (strcmp(argv[i], "--romfs") == 0 && !romfs) {
@@ -84,6 +85,12 @@ int main(int argc, char** argv) {
       }
     } else if (strcmp(argv[i], "--capture") == 0 && capture == nullptr) {
       capture = argv[i + 1];   // opened just before the game starts, once nothing can refuse
+    } else if (strcmp(argv[i], "--svc-trace") == 0 && !svc_trace) {
+      svc_trace = true;
+      if (!svc_trace_file_set(argv[i + 1])) {
+        fprintf(stderr, "guest: FAIL svc-trace: cannot create the file\n");
+        return 2;
+      }
     } else if (strcmp(argv[i], "--boundary") == 0 && boundary == nullptr) {
       boundary = argv[i + 1];  // the same
     } else {
@@ -99,7 +106,7 @@ int main(int argc, char** argv) {
   if (usage) {
     fprintf(stderr, "usage: guest <code.elf> [--romfs <file>:<offset>:<size>] [--save-dir <dir>] "
                     "[--frames <n>] [--input-script <file>] [--capture <dir>] "
-                    "[--boundary <file>] [--measure <n>] [--audio-out <file.wav>]\n");
+                    "[--boundary <file>] [--measure <n>] [--audio-out <file.wav>] [--svc-trace <file>]\n");
     return 2;
   }
   Image image;
