@@ -1,7 +1,7 @@
 // The graphics service "gsp::Gpu" (docs/overnight/035-gsp-acquire-relay.md). Command headers:
 // docs/reference/GSP Services - 3dbrew.html; request and reply of each command: its own saved
 // page. Only the commands the game's own run has asked for are answered.
-// HLE-STATUS [gsp::Gpu] partial: GX commands acknowledged (A55, A71); VBlank at idle (D9)
+// HLE-STATUS [gsp::Gpu] partial: GX commands acknowledged (A55, A71); VBlank at idle (D9); HOME: SaveVramSysArea, ImportDisplayCaptureInfo (round 132)
 #include <string.h>
 #include <sys/mman.h>
 
@@ -264,6 +264,47 @@ void gsp_request(uint32_t* cmd) {
       g_right = true;
       cmd[0] = ipc_header(0x16, 1, 0);
       cmd[1] = 0;               // result; the game does not read it (0x004017A8)
+      return;
+    }
+    case 0x00190000:  // SaveVramSysArea (docs/reference/GSPGPU_SaveVramSysArea - 3dbrew.html)
+      // No request words; the reply is the result. "This saves the contents of VRAM. This also
+      // DMAs the current framebuffers' data into VRAM." The game sends it after a HOME
+      // notification, before JumpToHomeMenu (round 132). Only this process writes VRAM here
+      // (through GSP), and while the Home Menu would run nothing does, so there is nothing to
+      // save. ASSUMPTION: the framebuffers' copy into VRAM is for the Home Menu, which is
+      // absent, and the game does not read it; flips if the game is seen to read VRAM for it.
+      if (!g_right) hle_stop("SaveVramSysArea without the rendering rights");
+      cmd[0] = ipc_header(0x19, 1, 0);
+      cmd[1] = 0;               // result
+      return;
+    case 0x00180000: {  // ImportDisplayCaptureInfo
+                        // (docs/reference/GSPGPU_ImportDisplayCaptureInfo - 3dbrew.html)
+      // No request words. Reply header 0x00180240, the result, then the capture info of the top
+      // screen (words 2-5) and of the bottom screen (6-9): left framebuffer VA, right VA "(top
+      // screen only)", format, stride: "the new framebuffers (the ones that will be displayed
+      // next frame, after VBlank) for the process with GPU rights". GSP takes them from the
+      // framebuffer info the game writes (GSP Shared Memory, Framebuffer Info: the header's
+      // byte 0 the entry index, then entries of 7 words: active framebuffer, left VA, right
+      // VA, stride, format, ...); here that is the entry at the index, the one GSP loads after
+      // GX command 3 or 4. The game sends it after a HOME notification (0x00493DCC) and keeps
+      // the bottom screen's right VA only after overwriting it with its left VA (0x00493E28),
+      // so that word is 0 (not on the page).
+      if (!g_right) hle_stop("ImportDisplayCaptureInfo without the rendering rights");
+      const uint8_t* info = gsp_framebuffer_info();
+      if (info == nullptr) hle_stop("ImportDisplayCaptureInfo before the shared memory is mapped");
+      cmd[0] = 0x00180240;      // as on the page
+      cmd[1] = 0;               // result
+      for (uint32_t screen = 0; screen < 2; ++screen) {
+        const uint8_t* header = info + 0x40 * screen;
+        if (header[0] > 1) hle_stop("ImportDisplayCaptureInfo entry index %u", unsigned(header[0]));
+        uint32_t entry[7];
+        memcpy(entry, header + 4 + 0x1C * header[0], sizeof entry);
+        uint32_t* out = cmd + 2 + 4 * screen;
+        out[0] = entry[1];                         // left framebuffer VA
+        out[1] = screen == 0 ? entry[2] : 0;       // right framebuffer VA, top screen only
+        out[2] = entry[4];                         // format
+        out[3] = entry[3];                         // stride
+      }
       return;
     }
     case 0x00130042: {  // RegisterInterruptRelayQueue
