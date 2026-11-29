@@ -980,7 +980,9 @@ void end(Run& r, const char* why) {
 // (ps on the RG DS), so the callback that plays the sound keeps an equal share. An app may lower
 // its own threads' nice value on Android (RLIMIT_NICE 40 in /proc/<pid>/limits on the RG DS;
 // setpriority took it for the render thread and all 8 guest threads, errno 0). A failure is
-// logged and changes nothing else. Restored when the wake ends, and at the run's end.
+// logged and changes nothing else. Restored 3 s after the resume (the 3 s line: the sound's own
+// phases may end before the system's slow phase does - device, build/r148/final: underruns after
+// a "back to normal" at 575 ms), and at the run's end.
 constexpr int kWakeNice = -16;
 void wake_nice(Run& r, bool raise) {
   if (raise == r.nice_raised) return;
@@ -1029,7 +1031,6 @@ void wake_step(Run& r, boundary::Control& c) {
     LOG("AUDIO after the pause: the cushion is gone (ring %u, mark %u) %.0f ms after the resume: "
         "while the ring is below its mark a frame is left unshown when a newer one is published", unread, g_opt.audio_hw,
         double(since) / 1e6);
-  if (w.phase == kWakeOff) wake_nice(r, false);  // round 148
   if (w.phase == kWakeOff)
     LOG("AUDIO after the pause: back to normal %.0f ms after the resume (ring %u, mark %d), at "
         "frame %u; since the resume underruns %u (%llu frames of silence)", double(since) / 1e6,
@@ -1232,6 +1233,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     wake_step(r, c);
     if (!r.wake_counted && now_ns() - r.resumed_ns >= 3000000000ull) {
       r.wake_counted = true;
+      wake_nice(r, false);  // round 148
       const audio::Counts a = audio::counts();
       LOG("AUDIO after the pause: in the 3 s after the resume %u pictures presented, %u left out "
           "for the sound, %u while a display held its pictures; underruns %u (%llu frames of "
@@ -1345,10 +1347,12 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       else ++r.skipped, ++r.skipped_in_row;
       continue;
     }
-    // Round 148 (DisplayClock::backed_up): after a resume a present never waits for a display
-    // that holds its pictures back; the frame is replayed and not shown, and the next one tries
-    // again. Not the first frame on new surfaces (no frame of theirs is pending yet anyway).
-    if (r.wake != kWakeOff && !r.must_show) {
+    // Round 148 (DisplayClock::backed_up): in the 3 s after a resume (until the 3 s line, not
+    // only while the sound's phases run: they may end before the display takes pictures again)
+    // a present never waits for a display that holds its pictures back; the frame is replayed
+    // and not shown, and the next one tries again. Not the first frame on new surfaces (no frame
+    // of theirs is pending yet anyway).
+    if (!r.wake_counted && !r.must_show) {
       bool held = false;
       {
         std::lock_guard<std::mutex> l(g_present_mu);

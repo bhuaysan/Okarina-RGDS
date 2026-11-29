@@ -108,12 +108,14 @@
 //   wake-held     round 148 (app.cpp DisplayClock::backed_up): after a resume no present goes into
 //                 a display whose last two frames are both still waiting to be shown (fake
 //                 display_hold), the frames are replayed all the same, and the presents come
-//                 back once the newer of the two is shown (the older, replaced, stays pending);
-//                 outside a wake a held display does not stop the presents; the 3 s line
-//                 counts the presents left out
-//   wake-nice     round 148 (app.cpp wake_nice): from the resume until the wake ends, the render
-//                 thread and the guest's threads run at nice -16, then at their old value again;
-//                 nothing is changed before a pause (setpriority stood in for by the fake)
+//                 back once the newer of the two is shown (the older, replaced, stays pending),
+//                 also after the sound's phases have ended early, until the 3 s line; outside
+//                 a wake a held display does not stop the presents; the 3 s line counts the
+//                 presents left out
+//   wake-nice     round 148 (app.cpp wake_nice): from the resume until the 3 s line (also when
+//                 the sound's phases end earlier), the render thread and the guest's threads run
+//                 at nice -16, then at their old value again; nothing is changed before a pause
+//                 (setpriority stood in for by the fake)
 //   timer-fails   --ei profile 1 where the timer query's begin fails (the RG DS since round 107):
 //                 the timer is turned off by name and every frame replays, END ok
 // How a run ended, for the player (round 118; Main.java shows Main.ended()):
@@ -678,6 +680,20 @@ int main(int argc, char** argv) {
     check(fake::frames_replayed() - f0 >= 10, "the frames were not replayed while the display held");
     usleep(400000);  // the hold is over: the newer frame is shown, the older one never
     check(fake::swaps() - h0 >= 8, "the presents did not come back after the hold");
+    // The sound recovers early (the player drains fast, as wake-ring's pass 2): the rule stays
+    // until the 3 s line all the same.
+    g_fast = true, usleep(300000), g_fast = false;
+    const char* early = fake::log_wait("AUDIO after the pause: back to normal", 1500, at);
+    check(early != nullptr && atoi(strstr(early, "normal ") + 7) < 2500,
+          "the sound's phases did not end before 2.5 s");
+    fake::display_hold(400);
+    usleep(150000);
+    const int h1 = fake::swaps();
+    usleep(200000);
+    snprintf(what, sizeof what, "%d swaps into a held display after an early back to normal",
+             fake::swaps() - h1);
+    check(fake::log_lines("AUDIO after the pause: in the 3 s after the resume") == 0 &&
+              fake::swaps() == h1, what);
     const char* n = fake::log_wait("AUDIO after the pause: in the 3 s after the resume", 3500, at);
     const char* held = n != nullptr ? strstr(n, "left out for the sound, ") : nullptr;
     check(held != nullptr && atoi(held + 24) >= 1, "the 3 s line counts no present left out");
@@ -720,9 +736,20 @@ int main(int argc, char** argv) {
     }
     check(guest_raised, "the guest's main thread was not set to -16 at the resume");
     check(render_raised, "no thread of the app was set to -16 at the resume");
-    // the guard ends on recovery when the player catches up (wake-ring's pass 2), else at 3 s
-    const char* back = fake::log_wait("AUDIO after the pause: back to normal", 3500, at, &at);
-    check(back != nullptr, "the wake did not end within 3 s");
+    // The sound recovers early (the player drains fast, as wake-ring's pass 2): still -16 until
+    // the 3 s line, then the old values.
+    usleep(300000);
+    g_fast = true, usleep(300000), g_fast = false;
+    const char* back = fake::log_wait("AUDIO after the pause: back to normal", 1500, at, &at);
+    check(back != nullptr && atoi(strstr(back, "normal ") + 7) < 2500,
+          "the sound's phases did not end before 2.5 s");
+    usleep(100000);
+    bool restored_early = false;
+    n = fake::nice_calls(who, value, 256);
+    for (int i = 0; i < n; ++i) restored_early |= value[i] == 0;
+    check(!restored_early, "the nice values came back before the 3 s line");
+    check(fake::log_wait("AUDIO after the pause: in the 3 s after the resume", 3500, at, &at) !=
+              nullptr, "no 3 s line");
     usleep(50000);
     n = fake::nice_calls(who, value, 256);
     bool guest_back = false, render_back = false;
