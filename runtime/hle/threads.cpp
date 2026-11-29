@@ -298,8 +298,8 @@ void idle_audio(uint64_t at, bool alone) {
 // on while a thread waits with a timeout; otherwise the earlier of the timeout and the audio
 // frame comes first (the timeout on a tie, as a sleeper). With a sleeper, the sleeper's wake
 // time and the timeout are both wake times: the clock jumps to the earlier one, passing grid
-// points without a VBlank as before. The tie between a VBlank and a timeout goes to the VBlank:
-// a choice (no page orders them), as the VBlank's over an audio frame.
+// points without a VBlank as before. The ties go: VBlank before timeout, VBlank before audio
+// frame (as untimed), audio frame before timeout: choices, no page orders them (t_wait_order).
 void hand_over() {
   g_owner = best_ready();
   while (g_owner == nullptr) {
@@ -310,8 +310,13 @@ void hand_over() {
     const uint64_t timeout = first_timeout();
     if (first == nullptr && timeout != UINT64_MAX) {
       const bool vblank = gsp_idle_possible();
-      const uint64_t v = gsp_completions_pending() ? g_ticks : vblank_at(g_vblank_k);
-      if (vblank && v <= timeout && v <= audio) {
+      const bool completions = gsp_completions_pending();
+      const uint64_t v = completions ? g_ticks : vblank_at(g_vblank_k);
+      // D9's order, the untimed branch's too: pending GX completions go at once, before an
+      // audio frame even when that one is overdue (round 140); and on a tie in clock order
+      // the VBlank goes before the timeout, the VBlank before the audio frame, the audio
+      // frame before the timeout (t_wait_order).
+      if (vblank && v <= timeout && (completions || v <= audio)) {
         idle_vblank(true);
       } else if (audio < timeout) {
         idle_audio(audio, false);
