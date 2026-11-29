@@ -6,7 +6,9 @@
 // bottom, 320x240 -> 640x480), on an image of random pixels, so that any pixel taken from the
 // wrong place shows. The texture is laid out as session_screen_texture's (texel (p, r) pixel p
 // of the framebuffer's row r: image pixel (r, 239 - p)), with the sampler app.cpp binds.
-// Prints "PASS blit" at the end.
+// With a directory argument it also writes there, for app/screen-check.py's scaled compare
+// (tests/app/run.sh), host-<filter>-<rows>.png (the image, rows x 240) and
+// <filter>-<rows>.png (the 640x480 buffer drawn), filter sharp or smooth. Prints "PASS blit" at the end.
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,10 +20,12 @@
 
 #include "blit.h"
 #include "egl.h"
+#include "png.h"
 
 namespace {
 
 int failures = 0;
+const char* g_out = nullptr;  // where the PNGs go, or none
 void check(bool ok, const char* what) {
   if (ok) return;
   printf("FAIL %s\n", what);
@@ -55,6 +59,20 @@ bool same_place(const blit::Place& p, int x, int y, int w, int h) {
 
 // Draws an image of `rows` x 240 random pixels at blit::place on a 640x480 colour buffer with
 // filter `mode`, reads it back and compares every pixel. Returns the pixels that differ.
+void write_png(const char* name, int rows, int w, int h, const uint8_t* top_first) {
+  if (g_out == nullptr) return;
+  char path[1200];
+  snprintf(path, sizeof path, "%s/%s-%d.png", g_out, name, rows);
+  png::Image im;
+  im.width = uint32_t(w), im.height = uint32_t(h);
+  im.rgba = const_cast<uint8_t*>(top_first);
+  const char* why = nullptr;
+  if (!png::write(path, im, &why)) {
+    printf("FAIL cannot write %s: %s\n", path, why);
+    ++failures;
+  }
+}
+
 int run(int mode, int rows) {
   constexpr int kW = 640, kH = 480;
   std::vector<uint8_t> img(size_t(rows) * 240 * 4);  // image pixel (x, y) at (y * rows + x) * 4
@@ -116,6 +134,13 @@ int run(int mode, int rows) {
   glReadPixels(0, 0, kW, kH, GL_RGBA, GL_UNSIGNED_BYTE, got.data());
   check(glGetError() == GL_NO_ERROR, "GL failed");
 
+  if (g_out != nullptr) {
+    std::vector<uint8_t> flip(got.size());
+    for (int y = 0; y < kH; ++y)
+      memcpy(&flip[size_t(y) * kW * 4], &got[size_t(kH - 1 - y) * kW * 4], size_t(kW) * 4);
+    write_png(mode == blit::kSmooth ? "smooth" : "sharp", rows, kW, kH, flip.data());
+    write_png(mode == blit::kSmooth ? "host-smooth" : "host-sharp", rows, rows, 240, img.data());
+  }
   const int top = kH - p.y - p.h;  // the image's first row, counted from the top
   int bad = 0, smoothed = 0;
   for (int dy = 0; dy < kH; ++dy) {
@@ -175,7 +200,8 @@ int run(int mode, int rows) {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc > 1) g_out = argv[1];
   // blit::place: the RG DS's two screens, then other surfaces (height or width limiting, scale 1,
   // a scale below 1, a degenerate surface).
   check(same_place(blit::place(640, 480, 400), 0, 48, 640, 384), "top on 640x480 is not 640x384 at y 48");

@@ -73,6 +73,12 @@ else
   echo "FAIL: g_blit (exit $tgb):"; sed 's/^/      /' "$FIX/g_blit.txt" | tail -n 12; fail=1
 fi
 
+if sh tests/app/check-screen.sh "$BUILD/app/g_blit" "$FIX/app-screen" 2>&1 | tee "$FIX/app-screen.txt" | grep -qx 'SCREEN-CHECK CHECK: PASS'; then
+  echo "ok:   app/screen-check.py --size/--filter scales the host image as the blit does: sharp exact and smooth within 1 at 1.6x and 2.0x; the wrong filter, 1:1, a row off, a wrong or bad size refused"
+else
+  echo "FAIL: the screen-check check:"; sed 's/^/      /' "$FIX/app-screen.txt" | tail -n 12; fail=1
+fi
+
 # --- round 149: the touch mapping under the ship layout (tests/app/t_touch.cpp over app/jni/input.h)
 set +e
 timeout -s KILL 60 "$BUILD/app/t_touch" >"$FIX/t_touch.txt" 2>&1; ttc=$?
