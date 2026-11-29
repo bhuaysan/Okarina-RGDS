@@ -128,6 +128,13 @@ target_link_libraries(app_t_audio_sink PRIVATE pthread)
 set_target_properties(app_t_audio_sink PROPERTIES OUTPUT_NAME t_audio_sink
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 
+# The app's private-directory check (app/jni/private_dir.h, round 128).
+add_executable(app_t_private_dir tests/app/t_private_dir.cpp)
+target_include_directories(app_t_private_dir PRIVATE app/jni)
+target_compile_options(app_t_private_dir PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(app_t_private_dir PROPERTIES OUTPUT_NAME t_private_dir
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
 # The app's run (app/jni/app.cpp with audio.cpp and input.cpp, round 105): compiled against the
 # stand-ins in tests/app/fake/ (EGL, JNI, the native window, AAudio, liblog; GLES is the host's
 # header with stub definitions), as build/app/t_app; the guest it starts is build/app/fake_guest.
