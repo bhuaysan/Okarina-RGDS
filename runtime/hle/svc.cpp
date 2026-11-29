@@ -201,11 +201,14 @@ void svc_kept_write() {
 // one of the five fault signals with one of their own si_code values (docs/reference/sigaction(2):
 // ILL_*, FPE_*, SEGV_*, BUS_*, TRAP_* are all > 0, SI_KERNEL is the "sent by the kernel" code).
 // Round 131: the test was si_code <= 0 alone, so a signal the kernel sends with a positive code -
-// a tty's ^C or hangup (SI_KERNEL), an I/O signal (F_SETSIG, POLL_IN) - was taken for a fault: the
-// handler put the default back and returned, and the guest ran on. SIGINT, SIGHUP, SIGTERM, SIGQUIT
-// and SIGABRT have no fault codes, so they are now always raised again (their default action
-// ends the process, docs/reference/signal(7): "Term", "Core"). A fault signal the kernel sends
-// with a code that is also a fault's (F_SETSIG's POLL_IN = SEGV_MAPERR = 1) is still taken for one.
+// a tty's ^C or hangup (SI_KERNEL), an I/O signal (F_SETSIG: POLL_IN = 1 for SIGINT or SIGHUP) -
+// was taken for a fault: the handler put the default back and returned, and the guest ran on.
+// SIGINT, SIGHUP, SIGTERM, SIGQUIT and SIGABRT have no fault codes, so they are now always raised
+// again (their default action ends the process, docs/reference/signal(7): "Term", "Core").
+// F_SETSIG with a fault signal (SIGSEGV, SIGBUS, ...) arrives with SI_SIGIO (-5), not POLL_IN
+// (round 146, measured on the Linux 7.3 host; sigaction(2) still says SI_SIGIO ended with 2.2), so
+// it is not taken for a fault and is raised again. ASSUMPTION: the device kernel does the same;
+// flips if it sends POLL_IN (= SEGV_MAPERR = 1) there, which would be taken for a fault.
 // The exit status stays the signal's (139 SIGSEGV, 134 SIGABRT, 143 SIGTERM).
 // SIGKILL (and SIGSTOP) cannot be caught, blocked or ignored (signal(7)): a time-limit kill
 // (tools/run-guest.sh, timeout -s KILL) or the app's kill after its grace time (app/jni/app.cpp

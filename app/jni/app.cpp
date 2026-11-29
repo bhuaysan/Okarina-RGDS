@@ -1431,7 +1431,7 @@ void finish(Run& r) {
         nanosleep(&t, nullptr);
       }
       if (w == 0) kill(r.child, SIGKILL);
-      LOG("FAIL the guest did not end within %llu ms of the stop: %s",
+      LOG("FAIL the guest did not end within %llu ms of the stop request: %s",
           (unsigned long long)kGuestGraceMs,
           w == 0 ? "killed after SIGTERM did not end it" : "ended by SIGTERM");
       ok = false;
