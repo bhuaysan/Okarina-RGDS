@@ -17,9 +17,10 @@
 namespace pica {
 
 // The source values of GPUREG_TEXENVi_SOURCE that runtime/pica implements: primary colour,
-// textures 0-2, the stage's constant, the previous stage's result; and the fragment primary and
-// secondary colour (the lighting's output) only with lighting off and only where no colour
-// channel depends on them (Combiner::unknown_alpha, round 100).
+// textures 0-2, the stage's constant, the previous stage's result; the previous buffer in stages
+// 1-5 (round 145); and the fragment primary and secondary colour (the lighting's output) only
+// with lighting off and only where no colour channel depends on them (Combiner::unknown_alpha,
+// round 100).
 enum : uint8_t {
   kSrcPrimary = 0,
   kSrcFragPrimary = 1,
@@ -27,6 +28,7 @@ enum : uint8_t {
   kSrcTexture0 = 3,
   kSrcTexture1 = 4,
   kSrcTexture2 = 5,
+  kSrcPreviousBuffer = 13,
   kSrcConstant = 14,
   kSrcPrevious = 15,
 };
@@ -42,6 +44,11 @@ struct Combiner {
   TevStage stage[6];
   uint32_t sources;       // bit N: some stage's combine reads source value N
   float constant[6][4];   // GPUREG_TEXENVi_COLOR as R, G, B, A in 0..1
+  // Round 145: the combiner buffer (source 13). GPUREG_TEXENV_UPDATE_BUFFER bits 8-11 ([0]) and
+  // 12-15 ([1]) as bits 0-3: bit k set, stage k+1's RGB (alpha) buffer input is Previous, else
+  // the previous buffer; GPUREG_TEXENV_BUFFER_COLOR as R, G, B, A in 0..1 (combiner_config).
+  uint8_t buffer_input[2];
+  float buffer_colour[4];
   bool fog;               // the fog follows the stages (fog.h; false here, set by the caller)
   // Round 100 (ledger A291): with lighting off a stage may read sources 1 and 2, whose value no
   // page gives, as long as the result's colour channels do not depend on them. `unknown_alpha`:

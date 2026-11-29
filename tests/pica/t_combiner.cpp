@@ -96,7 +96,7 @@ int main() {
         {0, 0, 0x0EE00EE1, 0x0C0},  // the fragment primary colour read (lighting)
         {0, 0, 0x0EE20EE0, 0x0C0},  // the fragment secondary colour read
         {3, 0, 0x0FF60FFF, 0x0D8},  // texture 3 read
-        {1, 0, 0x0FFD0FFF, 0x0C8},  // the previous buffer read
+        {0, 0, 0x0EED0EE0, 0x0C0},  // the previous buffer read by the first stage (round 145)
         {0, 0, 0x0EEF0EE0, 0x0C0},  // previous read by the first stage
     };
     for (const Case& k : cases) {
@@ -223,6 +223,100 @@ int main() {
     CHECK(rgba_is(out, 1 - (0.45f + k), 1 - (0.175f + k), 1 - (0.5f + k), k));
   }
 
+  // Round 145: the combiner buffer (source 13) in stages 1-5. B(0) is TEXENV_BUFFER_COLOR
+  // (0x0FD); TEXENV_UPDATE_BUFFER (0x0E0) bit 8 + k (RGB) or 12 + k (alpha) makes B(k + 1) stage
+  // k's result, else B(k + 1) = B(k); B(5) = B(4). Stage i's constant is i + 1 sixteenths per
+  // channel (0x11 * (i + 1) / 255 = (i + 1) / 15), each stage Replace of its constant, so a
+  // stage's result names the stage; the stage under test reads the buffer.
+  {
+    // `reader` reads the buffer: RGB Replace of source 13, alpha Replace of source 13.
+    auto buffered = [](uint32_t reader, uint32_t update, float out[4]) {
+      pica::Gpu g;
+      for (uint32_t i = 0; i < 6; ++i)
+        stage(g, i, 0x0EEE0EEE, 0, 0, 0x11111111u * (i + 1), 0);
+      stage(g, reader, 0x0EED0EED, 0, 0, 0, 0);
+      pass_on(g, reader + 1);
+      set(g, 0x0E0, update);
+      set(g, 0x0FD, 0x40302010);  // R 0x10, G 0x20, B 0x30, A 0x40
+      pica::Combiner c;
+      const uint32_t got = pica::combiner_config(g, &c);
+      CHECK(got == pica::kNumRegs);
+      pica::combiner_run(c, kPrimary, kTexel, out);
+      return c;
+    };
+    const float b0[4] = {0x10 / 255.0f, 0x20 / 255.0f, 0x30 / 255.0f, 0x40 / 255.0f};
+    float out[4];
+    // No input bit: every stage reads B(0), the buffer colour.
+    pica::Combiner c = buffered(1, 0, out);
+    CHECK(rgba_is(out, b0[0], b0[1], b0[2], b0[3]));
+    CHECK(c.buffer_input[0] == 0 && c.buffer_input[1] == 0 && c.buffer_colour[2] == b0[2]);
+    CHECK(c.sources == (1u << pica::kSrcConstant | 1u << pica::kSrcPreviousBuffer |
+                        1u << pica::kSrcPrevious));
+    buffered(5, 0, out);
+    CHECK(rgba_is(out, b0[0], b0[1], b0[2], b0[3]));
+    // TexEnv 1's RGB input (bit 8): stage 1 reads stage 0's result (1/15) as RGB, B(0)'s alpha.
+    c = buffered(1, 0x100, out);
+    CHECK(c.buffer_input[0] == 1 && c.buffer_input[1] == 0);
+    CHECK(rgba_is(out, 1 / 15.0f, 1 / 15.0f, 1 / 15.0f, b0[3]));
+    // Alpha alone (bit 12).
+    c = buffered(1, 0x1000, out);
+    CHECK(c.buffer_input[0] == 0 && c.buffer_input[1] == 1);
+    CHECK(rgba_is(out, b0[0], b0[1], b0[2], 1 / 15.0f));
+    // The buffer lags by one stage: TexEnv 2's input (bits 9, 13) is stage 1's result (2/15),
+    // which stage 3 still reads with TexEnv 3's bit clear; with it set, stage 2's (3/15).
+    buffered(2, 0x2200, out);
+    CHECK(rgba_is(out, 2 / 15.0f, 2 / 15.0f, 2 / 15.0f, 2 / 15.0f));
+    buffered(3, 0x2200, out);
+    CHECK(rgba_is(out, 2 / 15.0f, 2 / 15.0f, 2 / 15.0f, 2 / 15.0f));
+    buffered(3, 0x6600, out);
+    CHECK(rgba_is(out, 3 / 15.0f, 3 / 15.0f, 3 / 15.0f, 3 / 15.0f));
+    // TexEnv 4's input (bits 11, 15): stage 3's result (4/15), read by stage 4 and by stage 5,
+    // which has no bit of its own.
+    buffered(4, 0x8800, out);
+    CHECK(rgba_is(out, 4 / 15.0f, 4 / 15.0f, 4 / 15.0f, 4 / 15.0f));
+    buffered(5, 0x8800, out);
+    CHECK(rgba_is(out, 4 / 15.0f, 4 / 15.0f, 4 / 15.0f, 4 / 15.0f));
+    // A later bit does not reach back: TexEnv 3's (bit 10) leaves stage 2 reading B(0).
+    buffered(2, 0x0400, out);
+    CHECK(rgba_is(out, b0[0], b0[1], b0[2], b0[3]));
+    // The game's draw of round 145 (the Saria farewell): stage 0 primary x texture 0, 2x RGB;
+    // stage 1 RGB texture 0's alpha x texture 1, alpha previous; stage 2 RGB previous + the
+    // buffer, alpha previous; TexEnv 1's RGB input set: previous + stage 0's result.
+    pica::Gpu g;
+    stage(g, 0, 0x0E300E30, 0, 0x00010001, 0, 0x00000001);
+    stage(g, 1, 0x0E1F0F43, 0x00000002, 0x00000001, 0, 0);
+    stage(g, 2, 0x0E1F0FDF, 0, 0x00000002, 0, 0);
+    pass_on(g, 3);
+    set(g, 0x0E0, 0x105);  // fog mode 5 as the game's; bits 0-2 are fog_config()'s
+    CHECK(pica::combiner_config(g, &c) == pica::kNumRegs);
+    pica::combiner_run(c, kPrimary, kTexel, out);
+    // Stage 0: RGB 2 x (0.5 x 0.1, 0.25 x 0.2, 1 x 0.3) = (0.1, 0.1, 0.6), alpha 0 x 0.4 = 0.
+    // Stage 1: RGB 0.4 x (0.9, 0.7, 0.5). Stage 2: their sum.
+    CHECK(rgba_is(out, 0.1f + 0.36f, 0.1f + 0.28f, 0.6f + 0.2f, 0));
+  }
+
+  // Round 145: with lighting off a buffer that holds a result depending on source 1 or 2 carries
+  // the dependency (A291): stage 1's alpha is source 1 and TexEnv 2's alpha input takes it; stage
+  // 2's RGB from the buffer's alpha depends (a stop at the first stage reading source 1), from
+  // its red does not.
+  {
+    auto lit = [](uint32_t update, uint32_t op2) {
+      pica::Gpu g;
+      set(g, 0x08F, 0);
+      set(g, 0x1C6, 1);
+      stage(g, 0, 0x0EEE0EEE, 0, 0, kConst, 0);
+      stage(g, 1, 0x0EE10EEF, 0, 0, 0, 0);
+      stage(g, 2, 0x0EEE0EED, op2, 0, 0, 0);
+      pass_on(g, 3);
+      set(g, 0x0E0, update);
+      pica::Combiner c;
+      return pica::combiner_config(g, &c);
+    };
+    CHECK(lit(0x2000, 0x2) == 0x0C8);           // B(2)'s alpha is stage 1's: depends
+    CHECK(lit(0x0000, 0x2) == pica::kNumRegs);  // B(2) is B(0)
+    CHECK(lit(0x2000, 0x0) == pica::kNumRegs);  // the buffer's RGB, stage 1's previous RGB
+  }
+
   // vsh_config() records where the colour is (semantics 0x08-0x0B): output 1's z and w, output
   // 2's x, output 3's y; and which semantics the outputs carry.
   {
@@ -269,6 +363,18 @@ int main() {
     CHECK(pica::combiner_glsl(c, v, nullptr, &src) == pica::kNumRegs);
     CHECK(strstr(src, "in vec4 pica_o3;\n") != nullptr && strstr(src, "pica_primary") == nullptr &&
           strstr(src, "pica_const[0]") != nullptr);
+    // Round 145: no buffer where no stage reads it, so that the GLSL stays as before.
+    CHECK(strstr(src, "buf") == nullptr);
+    free(src);
+    // A stage reading it: the uniform, B(0), and TexEnv 2's inputs before stage 2.
+    stage(g, 2, 0x0EED0EED, 0, 0, 0, 0);
+    set(g, 0x0E0, 0x2200);
+    CHECK(pica::combiner_config(g, &c) == pica::kNumRegs);
+    CHECK(pica::combiner_glsl(c, v, nullptr, &src) == pica::kNumRegs);
+    CHECK(strstr(src, "uniform vec4 pica_buffer;\n") != nullptr &&
+          strstr(src, "  vec4 buf = pica_buffer;\n") != nullptr &&
+          strstr(src, "    buf.rgb = prev.rgb;\n    buf.a = prev.a;\n    vec3 x0 = buf.rgb;") !=
+              nullptr);
     free(src);
   }
 

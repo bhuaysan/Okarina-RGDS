@@ -75,7 +75,7 @@ class Cache {
 };
 
 // Sets the combiner's uniforms on `program` (linked, current): pica_const[0-5], the six stages'
-// constant colours.
+// constant colours, and pica_buffer, the combiner buffer's colour (round 145).
 void set_uniforms(uint32_t program, const pica::Combiner& c);
 
 // Round 123: the program-binary cache, process-wide, off (nullptr) by default and so on the host.
