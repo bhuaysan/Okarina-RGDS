@@ -1,7 +1,7 @@
 // The applet manager "APT:U" (docs/overnight/023-apt-lock.md). Command headers:
 // docs/reference/NS and APT Services - 3dbrew.html; request and reply of each command: its
 // own saved page. Only the commands the game's own run has asked for are answered.
-// HLE-STATUS [APT:U] partial: start-up only (A43, A50, A51); no HOME, no sleep
+// HLE-STATUS [APT:U] partial: start-up (A43, A50, A51); HOME and sleep notifications up to the DSP sleep (round 132); no JumpToHomeMenu, no wakeup
 #include <string.h>
 
 #include "handles.h"
@@ -24,10 +24,23 @@ KObject* g_resume = nullptr;
 
 // Enable was answered (it is answered once). g_parameter: APT holds a parameter for the
 // application, "the current parameter data from NS state" that ReceiveParameter returns once
-// (docs/reference/APT_ReceiveParameter - 3dbrew.html). The only one is the start parameter
-// Initialize puts there: command 1 COMMAND_WAKEUP from the Home Menu, no data, no handle (A50).
+// (docs/reference/APT_ReceiveParameter - 3dbrew.html): g_parameter_command from the Home Menu,
+// no data, no handle. The first is the start parameter Initialize puts there: command 1
+// COMMAND_WAKEUP (A50); round 132 adds the Home Menu's answers on the way to it and back.
 bool g_enabled = false;
 bool g_parameter = false;
+uint32_t g_parameter_command = 0;
+
+// Round 132: the notification queued for InquireNotification, 0 while none is (NOTIFICATION_NONE,
+// NS and APT Services, "Notification"). One at a time: a second before the first is inquired
+// stops (apt_notify), since what NS does then is on no saved page.
+uint32_t g_notified = 0;
+// Round 132: a SLEEP_QUERY was notified and not yet answered with ReplySleepQuery.
+bool g_sleep_query = false;
+// Round 132: PrepareToJumpToHomeMenu was answered and JumpToHomeMenu has not come yet.
+bool g_home_prepared = false;
+
+constexpr uint32_t kHomeMenu = 0x101;   // the Home Menu's AppID (NS and APT Services, AppIDs)
 
 KObject* apt_event(uint32_t signalled) {
   KObject* e = object_new(ObjKind::event);
@@ -38,6 +51,16 @@ KObject* apt_event(uint32_t signalled) {
 }
 
 }  // namespace
+
+KObject* apt_notify(uint32_t notification) {
+  if (g_notification == nullptr) hle_stop("notification %u before APT Initialize", unsigned(notification));
+  if (g_notified != 0)
+    hle_stop("notification %u while notification %u is not inquired yet", unsigned(notification),
+             unsigned(g_notified));
+  g_notified = notification;
+  if (notification == 3) g_sleep_query = true;   // NOTIFICATION_SLEEP_QUERY
+  return g_notification;   // APT's own reference keeps it alive after the game closes its handle
+}
 
 void apt_request(uint32_t* cmd) {
   switch (cmd[0]) {
@@ -72,6 +95,7 @@ void apt_request(uint32_t* cmd) {
       // returns a signal type indicating why it was triggered" (its page): the start of
       // execution leaves a parameter waiting, the one this process gets (ledger A50).
       g_parameter = true;
+      g_parameter_command = 1;  // COMMAND_WAKEUP
       cmd[0] = ipc_header(2, 1, 3);
       cmd[1] = 0;               // result
       cmd[2] = 0x04000000;      // translate descriptor: two handles, copied (reference, IPC)
@@ -91,30 +115,158 @@ void apt_request(uint32_t* cmd) {
       cmd[1] = 0;               // result
       return;
     }
+    case 0x000B0040:  // InquireNotification (docs/reference/APT_InquireNotification - 3dbrew.html)
+      // Word 1 the AppID; the reply's word 2 the notification. The game sends 0x300 from its APT
+      // thread once the notification event woke it (0x0041C0A4, wrapper 0x00423B74) and reads
+      // the low byte of word 2. With none queued the game would take NOTIFICATION_NONE (0) as
+      // an error (its jump table at 0x0041C104 sends 0 where it sends values past 11), and what
+      // NS answers then is on no page: stopped.
+      if (cmd[1] != 0x300) hle_stop("InquireNotification AppID 0x%08x", unsigned(cmd[1]));
+      if (g_notified == 0) hle_stop("InquireNotification with no notification queued");
+      cmd[0] = ipc_header(0xB, 2, 0);
+      cmd[1] = 0;               // result
+      cmd[2] = g_notified;      // the notification (NS and APT Services, "Notification")
+      g_notified = 0;           // taken: the next one may be queued
+      return;
+    case 0x003E0080:  // ReplySleepQuery (docs/reference/APT_ReplySleepQuery - 3dbrew.html)
+      // Word 1 the AppID, word 2 the QueryReply (NS and APT Services, "QueryReply": 0
+      // REPLY_REJECT, 1 REPLY_ACCEPT, 2 REPLY_LATER); the reply is the result alone.
+      if (cmd[1] != 0x300 || cmd[2] > 2)
+        hle_stop("ReplySleepQuery AppID 0x%08x reply %u", unsigned(cmd[1]), unsigned(cmd[2]));
+      if (g_sleep_query && cmd[2] != 1)
+        hle_stop("ReplySleepQuery %u to a sleep query", unsigned(cmd[2]));
+      if (g_sleep_query) {
+        // REPLY_ACCEPT: the system goes to sleep and tells the application so. ASSUMPTION: NS
+        // answers an accepted sleep query with NOTIFICATION_SLEEP_ACCEPTED (5) at once; flips
+        // if the system is seen to send something else or nothing.
+        g_sleep_query = false;
+        if (g_notified != 0) hle_stop("ReplySleepQuery while notification %u is queued", unsigned(g_notified));
+        g_notified = 5;
+        threads_signal(g_notification);
+      }
+      // The game also sends REPLY_REJECT after a HOME notification, with no sleep query
+      // outstanding (main thread, 0x002FA198). ASSUMPTION: NS accepts a reply with no query
+      // outstanding and does nothing with it; flips if NS is seen to fail it.
+      cmd[0] = ipc_header(0x3E, 1, 0);
+      cmd[1] = 0;               // result
+      return;
+    case 0x00090040:  // IsRegistered (docs/reference/APT_IsRegistered - 3dbrew.html)
+      // Word 1 the AppID; reply word 2 "u8 output: 0 = not registered, 1 = registered". "An
+      // AppID is "registered" once the process associated with the AppID uses APT:Enable."
+      // After a HOME notification the game asks for 0x400 (0x002CE780, from 0x002CE304), then,
+      // before JumpToHomeMenu, for the Home Menu AppID of GetAppletManInfo, 0x101, every 10 ms
+      // until it is registered (0x002D3540-0x002D35D8). No library applet runs here: 0x400 is
+      // not registered. The Home Menu launched the application (ledger A50) and handles its
+      // return (NS and APT Services: "Applets returning to home-menu ..."). ASSUMPTION: the Home
+      // Menu counts as registered for the application's whole run; flips if a Home Menu is seen
+      // to be unregistered while an application runs. Only what the game sends is answered.
+      if (cmd[1] != 0x400 && cmd[1] != kHomeMenu)
+        hle_stop("IsRegistered AppID 0x%08x", unsigned(cmd[1]));
+      cmd[2] = cmd[1] == kHomeMenu ? 1 : 0;   // registered
+      cmd[0] = ipc_header(9, 2, 0);
+      cmd[1] = 0;               // result
+      return;
+    case 0x00050040:  // GetAppletManInfo (docs/reference/APT_GetAppletManInfo - 3dbrew.html)
+      // Word 1 an AppletPos; reply words 2-5: AppletPos, requested AppID, Home Menu AppID,
+      // current AppID. The game sends 0xFF, POS_NONE as a byte (NS and APT Services,
+      // "AppletPos": -1), from 0x002D34C8 between PrepareToJumpToHomeMenu and JumpToHomeMenu,
+      // and of the reply reads only the Home Menu AppID (0x002D3520), 0x101 on the same page's
+      // AppIDs. ASSUMPTION: the other words, which no page settles for POS_NONE and the game
+      // does not read there, are POS_APP and the application's own AppID 0x300 (the one applet
+      // that runs); flips if the game is seen to read them, or a page gives them.
+      if (cmd[1] != 0xFF) hle_stop("GetAppletManInfo AppletPos 0x%08x", unsigned(cmd[1]));
+      cmd[0] = ipc_header(5, 5, 0);
+      cmd[1] = 0;               // result
+      cmd[2] = 0;               // AppletPos: POS_APP
+      cmd[3] = 0x300;           // requested AppID
+      cmd[4] = kHomeMenu;       // Home Menu AppID
+      cmd[5] = 0x300;           // current AppID: Application
+      return;
+    case 0x002B0000:  // PrepareToJumpToHomeMenu (docs/reference/APT_PrepareToJumpToHomeMenu - 3dbrew.html)
+      // No request words; the reply is the result. "Applets returning to home-menu first use
+      // commands APT:PrepareToJumpToHomeMenu and APT:JumpToHomeMenu" (NS and APT Services).
+      if (g_home_prepared) hle_stop("PrepareToJumpToHomeMenu a second time");
+      g_home_prepared = true;
+      cmd[0] = ipc_header(0x2B, 1, 0);
+      cmd[1] = 0;               // result
+      return;
+    case 0x000C0104: {  // SendParameter (docs/reference/APT_SendParameter - 3dbrew.html)
+      // Words 1-4 source AppID, destination AppID, command, parameter size ("max is 0x1000");
+      // 5 the descriptor 0x0 and 6 a handle; 7 (size << 14) | 2 and 8 the parameter. "This
+      // sets the parameter data state" for the destination. After a HOME notification the game
+      // sends, before JumpToHomeMenu, 0x20 bytes from the application (0x300) to the Home Menu
+      // (0x101) with command 0x10, COMMAND_REQUEST_FOR_SYS_APPLET, and no handle (NS and APT
+      // Services, AppIDs and Command). No Home Menu runs here: the parameter is for it alone and
+      // nothing reads it. ASSUMPTION: a parameter for the Home Menu never comes back to the
+      // application; flips if the application is seen to receive it.
+      const uint32_t size = cmd[4];
+      if (cmd[1] != 0x300 || cmd[2] != kHomeMenu || cmd[3] != 0x10 || size > 0x1000 ||
+          cmd[5] != 0 || cmd[6] != 0 || cmd[7] != ((size << 14) | 2))
+        hle_stop("SendParameter from 0x%x to 0x%x command 0x%x size 0x%x handle 0x%08x",
+                 unsigned(cmd[1]), unsigned(cmd[2]), unsigned(cmd[3]), unsigned(size),
+                 unsigned(cmd[6]));
+      if (!guest_range_ok(cmd[8], size))
+        hle_stop("SendParameter parameter at 0x%08x: not guest memory", unsigned(cmd[8]));
+      // The game then waits for the Home Menu's parameter: sender 0x101 and command 3,
+      // COMMAND_RESPONSE; other parameters it takes and waits again (0x0048A0C4-0x0048A198,
+      // called from 0x002CE70C). A parameter comes with the resume event: ReceiveParameter "is
+      // called when the second APT:Initialize event is triggered" (its page). The Home Menu is
+      // played here, at once. ASSUMPTION: the Home Menu answers COMMAND_REQUEST_FOR_SYS_APPLET
+      // with COMMAND_RESPONSE, no data and no handle, before anything else; flips if a Home Menu
+      // is seen to answer otherwise or the game to read data from it.
+      if (g_parameter) hle_stop("SendParameter while the application's parameter is not received");
+      g_parameter = true;
+      g_parameter_command = 3;  // COMMAND_RESPONSE
+      threads_signal(g_resume);
+      cmd[0] = ipc_header(0xC, 1, 0);
+      cmd[1] = 0;               // result
+      return;
+    }
+    case 0x00400042:  // SendCaptureBufferInfo (docs/reference/APT_SendCaptureBufferInfo - 3dbrew.html)
+      // Word 1 the size, 2 (size << 14) | 2, 3 the CaptureBufferInfo. "The input size is clamped
+      // to 0x20-bytes by NS. The input buffer with the clamped size is then copied to a NS state
+      // buffer." The game sends 0x20 bytes after a HOME notification, before JumpToHomeMenu.
+      // Only ReceiveCaptureBufferInfo reads that buffer back, and only the Home Menu would send
+      // it, which is absent here: nothing is kept. Other sizes are not sent and stop.
+      if (cmd[1] != 0x20 || cmd[2] != ((0x20u << 14) | 2))
+        hle_stop("SendCaptureBufferInfo size 0x%x descriptor 0x%08x", unsigned(cmd[1]),
+                 unsigned(cmd[2]));
+      if (!guest_range_ok(cmd[3], 0x20))
+        hle_stop("SendCaptureBufferInfo buffer at 0x%08x: not guest memory", unsigned(cmd[3]));
+      cmd[0] = ipc_header(0x40, 1, 0);
+      cmd[1] = 0;               // result
+      return;
     case 0x00430040:  // NotifyToWait (docs/reference/APT_NotifyToWait - 3dbrew.html)
       // Word 1 is an AppID (the game sends 0x300). "This function is a stub in the NS module.
       // It does nothing and always returns 0."
       cmd[0] = ipc_header(0x43, 1, 0);
       cmd[1] = 0;               // result
       return;
-    case 0x000D0080: {  // ReceiveParameter (docs/reference/APT_ReceiveParameter - 3dbrew.html)
+    case 0x000D0080:    // ReceiveParameter (docs/reference/APT_ReceiveParameter - 3dbrew.html)
+    case 0x000E0080: {  // GlanceParameter (docs/reference/APT_GlanceParameter - 3dbrew.html)
       // Word 1 the AppID, word 2 the parameter size the caller takes ("max is 0x1000"), and at
       // +0x100 the static buffer descriptor (size << 14) | 2 and its address. The game sends
-      // 0x300, 0x1000 and an unaligned address (site 0x00493EDC).
+      // 0x300, 0x1000 and an unaligned address (ReceiveParameter: site 0x00493EDC; round 132,
+      // GlanceParameter from its APT thread after the Home Menu's answer: wrapper 0x0044B1B8).
+      // GlanceParameter "is exactly the same as APT:ReceiveParameter (except for the word value
+      // prior to the output handle), except this will not clear the flag (except when
+      // responseword[3] == 8 || responseword[3] == 9)".
+      const bool glance = cmd[0] == 0x000E0080;
+      const char* name = glance ? "GlanceParameter" : "ReceiveParameter";
       const uint32_t* buffer = cmd + 0x100 / 4;
-      if (cmd[1] != 0x300) hle_stop("ReceiveParameter AppID 0x%08x", unsigned(cmd[1]));
+      if (cmd[1] != 0x300) hle_stop("%s AppID 0x%08x", name, unsigned(cmd[1]));
       if (cmd[2] > 0x1000 || buffer[0] != ((cmd[2] << 14) | 2))
-        hle_stop("ReceiveParameter size 0x%08x descriptor 0x%08x", unsigned(cmd[2]),
-                 unsigned(buffer[0]));
+        hle_stop("%s size 0x%08x descriptor 0x%08x", name, unsigned(cmd[2]), unsigned(buffer[0]));
       // Without a parameter the command "will return an error"; which one, the page does not say.
-      if (!g_parameter) hle_stop("ReceiveParameter with no parameter");
-      g_parameter = false;      // "NS will clear a flag in the NS state"
-      cmd[0] = ipc_header(0xD, 4, 4);   // 0x000D0104, as on the page
+      if (!g_parameter) hle_stop("%s with no parameter", name);
+      // "NS will clear a flag in the NS state"; Glance does not (no command 8 or 9 here).
+      if (!glance) g_parameter = false;
+      cmd[0] = glance ? 0x000E0104 : 0x000D0104;   // as on the pages
       cmd[1] = 0;               // result
       cmd[2] = 0x101;           // sender AppID: Home Menu (NS and APT Services, AppIDs; A50)
-      cmd[3] = 1;               // command: COMMAND_WAKEUP (NS and APT Services, Command; A50)
+      cmd[3] = g_parameter_command;   // NS and APT Services, Command; A50, round 132
       cmd[4] = 0;               // actual parameter size: no data, so nothing is copied
-      cmd[5] = 0x10;            // move handle descriptor (the page)
+      cmd[5] = glance ? 0 : 0x10;   // the word before the handle: 0x0 (Glance), move (Receive)
       cmd[6] = 0;               // no handle: "value 0x0 is written" (IPC, Handle Translation)
       cmd[7] = (0 << 14) | 2;   // static buffer descriptor of 0 bytes
       cmd[8] = buffer[1];       // the caller's buffer, left untouched
@@ -127,18 +279,31 @@ void apt_request(uint32_t* cmd) {
       // UnlockTransition with the 4-byte transition 0x14, and utility 4 SleepIfShellClosed
       // with a 1-byte input 0; each with a 1-byte output (sites 0x002D3470, 0x002D3444).
       const uint32_t* out = cmd + 0x100 / 4;
+      // Round 132: utility 6 TryLockTransition with the 4-byte transition 1, after a HOME
+      // notification (0x00466568, wrapper 0x0047E118, which reads the output byte as a bool).
       const uint32_t utility = cmd[1], in_size = cmd[2], out_size = cmd[3];
       uint32_t value = 0;
-      if (!((utility == 7 && in_size == 4) || (utility == 4 && in_size == 1)) || out_size != 1 ||
+      if (!((utility == 7 && in_size == 4) || (utility == 6 && in_size == 4) ||
+            (utility == 4 && in_size == 1)) || out_size != 1 ||
           cmd[4] != ((in_size << 14) | 0x402) || out[0] != ((out_size << 14) | 2))
         hle_stop("AppletUtility %u input 0x%x output 0x%x", unsigned(utility), unsigned(in_size),
                  unsigned(out_size));
       if (!guest_range_ok(cmd[5], in_size))
         hle_stop("AppletUtility input at 0x%08x: not guest memory", unsigned(cmd[5]));
       memcpy(&value, reinterpret_cast<const void*>(cmd[5]), in_size);   // may be unaligned
-      if (value != (utility == 7 ? 0x14u : 0u))
+      if (value != (utility == 7 ? 0x14u : utility == 6 ? 1u : 0u))
         hle_stop("AppletUtility %u value 0x%08x", unsigned(utility), unsigned(value));
-      // Both are void on the page, so nothing is written to the output. The reply is the
+      if (utility == 6) {
+        // "bool TryLockTransition(u32 transition)": the bool is the one output byte. The page
+        // gives no model of transition locks; here no other applet exists to hold one.
+        // ASSUMPTION: TryLockTransition of transition 1 succeeds (true) for the application
+        // and nothing about the lock is kept; flips if the system is seen to answer false, or
+        // the game is seen to rely on the lock staying held.
+        if (!guest_range_ok(out[1], 1))
+          hle_stop("AppletUtility output at 0x%08x: not guest memory", unsigned(out[1]));
+        *reinterpret_cast<uint8_t*>(out[1]) = 1;
+      }
+      // 4 and 7 are void on the page, so nothing is written to their output. The reply is the
       // page's three words; result and Applet Result 0, as the game needs (ledger A51).
       cmd[0] = ipc_header(0x4B, 2, 0);
       cmd[1] = 0;               // result

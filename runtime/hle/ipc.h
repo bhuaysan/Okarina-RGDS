@@ -61,7 +61,16 @@ bool dsp_audio_out_set(const char* path, const char** why);
 // the script but with --boundary (round 082): the same, with the app's latest buttons, and one
 // touch-screen entry with its latest touch. Else return 0 and write nothing (ledgers A66, A81,
 // A177); ipc_hid.cpp.
+// Round 132: a script line "<frame> HOME" or "<frame> SLEEP" that is due (like every line, once
+// the shared memory is mapped): its notification is queued with APT (apt_notify) and APT's
+// notification event comes first in events[], so up to three events come back.
 uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events);
+// Round 132: the system's notification for the application (docs/reference/NS and APT Services -
+// 3dbrew.html, "Notification": 1 HOME_BUTTON_1, 3 SLEEP_QUERY) is queued for InquireNotification
+// and the notification event of Initialize is returned for the caller to signal (the caller
+// holds the scheduler's lock: hid_input_frame from idle_vblank). Stops by name before
+// Initialize or while a notification is still queued; ipc_apt.cpp.
+KObject* apt_notify(uint32_t notification);
 // VRAM, mapped read-only for the game and registered (ledger A76); called once by hle_init().
 void gsp_vram_map();
 

@@ -215,7 +215,10 @@ void idle_vblank() {
   if (pair) {
     ++g_frames;
     capture_frame(g_frames);   // --capture: the frame before it is complete
-    KObject* input[2];   // the script's or the app's input, then HID's events (A81, A177)
+    // The script's or the app's input, then HID's events (A81, A177); a script's HOME or SLEEP
+    // line puts APT's notification event first (round 132): signalled here like HID's, under
+    // the scheduler's lock, so threads_signal (which takes that lock) is not used.
+    KObject* input[3];
     for (uint32_t i = 0, n = hid_input_frame(g_frames, g_ticks, input); i < n; ++i) {
       input[i]->b = 1;
       wake_waiters(input[i]);

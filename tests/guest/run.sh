@@ -133,6 +133,10 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     printf '3 A TOUCH 10\n' >"$FIX/in-touchone.txt"; printf '3 A TOUCH 1 1 CPAD 1 1\n' >"$FIX/in-touchorder.txt"
     printf '3 A TOUCH -1 0\n' >"$FIX/in-touchneg.txt"; printf '3 A TOUCH 0001 0\n' >"$FIX/in-touchlong.txt"
     printf '3 A TOUCH 1 1 x\n' >"$FIX/in-touchtail.txt"
+    # Round 132, HOME and SLEEP: nothing may follow the word, it is not a button, and it is
+    # written in capitals.
+    printf '3 HOME A\n' >"$FIX/in-homebutton.txt"; printf '3 A+HOME\n' >"$FIX/in-homeplus.txt"
+    printf '3 SLEEP TOUCH 1 1\n' >"$FIX/in-sleeptouch.txt"; printf '3 home\n' >"$FIX/in-homecase.txt"
     # Round 113, anchors: a relative line before any anchor, an absolute one after one, "+0", an
     # unknown kind, a name without '/', a '/' in an open name, "//" in a RomFS path, a script
     # that ends with an anchor, and a RomFS anchor naming no file of --romfs's image (without
@@ -154,7 +158,7 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     awk 'BEGIN { for (i = 1; i <= 3000; ++i) printf "%d %s\n", i, (i % 2 ? "A+B" : "none") }' >"$FIX/in-long.txt"
     head -c 1048576 /dev/zero | tr '\0' '#' >"$FIX/in-huge.txt"
     in_ok=1
-    for bad in missing norise zero button twice plus space empty cpadbig cpadone cpadword cpadspace cpadsign touchx touchy touchone touchorder touchneg touchlong touchtail huge anrel anabs anzero ankind anslash andir antwo anend annone-tree anempty-tree anprefix-tree anlong-tree annorise; do
+    for bad in missing norise zero button twice plus space empty cpadbig cpadone cpadword cpadspace cpadsign touchx touchy touchone touchorder touchneg touchlong touchtail homebutton homeplus sleeptouch homecase huge anrel anabs anzero ankind anslash andir antwo anend annone-tree anempty-tree anprefix-tree anlong-tree annorise; do
       romfs_arg=""
       case $bad in
         missing|huge) want='cannot read the file, or it is not smaller than 1048576 bytes' ;;
@@ -270,6 +274,7 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
     fi
     # s_<name>.c: a program that must be STOPPED - it asks for something that has no
     # implementation, and the only correct answer is exit 3 with a STOP line, before any PASS.
+    # Round 132: tests/guest/s_<name>.input, if there is one, is passed as --input-script.
     for src in tests/guest/s_*.c; do
       [ -e "$src" ] || continue
       tname=$(basename "$src" .c)
@@ -280,7 +285,11 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
       fi
       save=$(save_dir "$tname" "$src")
       set +e
-      sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$save" >"$FIX/guest-$tname.txt" 2>&1; grc=$?
+      if [ -e "tests/guest/$tname.input" ]; then
+        sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$save" --input-script "tests/guest/$tname.input" >"$FIX/guest-$tname.txt" 2>&1; grc=$?
+      else
+        sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$save" >"$FIX/guest-$tname.txt" 2>&1; grc=$?
+      fi
       set -e
       stopline=$(grep -a '^guest: STOP ' "$FIX/guest-$tname.txt" | head -n 1)
       if [ "$grc" -eq 3 ] && printf '%s\n' "$stopline" | grep -aqF -- "$want" &&
@@ -939,7 +948,7 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/s_apt_no_commands.elf" ]; then
   sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --svc-trace "$TD/no-such-dir/t.txt" >"$TD/bad.txt" 2>&1; brc=$?
   set -e
   got=$(grep -a '^svc 0x32\|^ret' "$TD/t.txt" | sed 's/ r0=.* site=/ site=/' | sed 's/^\(ret th=1\) site=[0-9a-f]* /\1 /' | tr '\n' '|')
-  want='svc 0x32 th=1 site=*cmd=00050100,3a545041,00000055,00000005|ret th=1 r0=00000000 reply=00050042,00000000,*|svc 0x32 th=1 site=*cmd=000e0080,*|'
+  want='svc 0x32 th=1 site=*cmd=00050100,3a545041,00000055,00000005|ret th=1 r0=00000000 reply=00050042,00000000,*|svc 0x32 th=1 site=*cmd=002c0044,*|'
   # shellcheck disable=SC2254
   case "$got" in
     $want) shape=1 ;;

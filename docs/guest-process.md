@@ -444,6 +444,16 @@ starts with `#`, is skipped. Every other line is
   byte 1 while touched, all zero while not); a script without one writes no touch section, as
   before.
 
+**HOME and the shell (round 132).** A line can also be `<frame> HOME` or `<frame> SLEEP` (after
+an anchor `+<frames> HOME`, `+<frames> SLEEP`), nothing after the word. At that frame (like every
+line, once the game has mapped HID's shared memory) the system's notification for the
+application is queued with APT and the notification event of APT Initialize is signalled:
+`HOME` is NOTIFICATION_HOME_BUTTON_1 (a press of the HOME button), `SLEEP` is
+NOTIFICATION_SLEEP_QUERY (the shell closed); `docs/reference/NS and APT Services - 3dbrew.html`,
+"Notification". The buttons, the circle pad and the touch stay as the line before left them. A
+notification before the game's APT Initialize, or a second one before the game has asked for
+the first (InquireNotification), stops by name.
+
 The buttons and the circle pad of a line are held from its frame until the next line's frame;
 before the first line nothing is held. A press is therefore two lines, e.g. `100 START` and
 `106 none`. A malformed line, `CPAD` and `TOUCH` parts included, is refused with the message about
