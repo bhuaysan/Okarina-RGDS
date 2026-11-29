@@ -232,7 +232,7 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     else
       echo "FAIL: tests/guest/dsp_mix_tones.h differs from 'python3 tests/guest/dsp_mix.py header -'"; fail=1
     fi
-    for tname in t_dsp_mix_pcm t_dsp_mix_adpcm t_dsp_mix_aux t_dsp_mix_aux_master t_dsp_mix_filter; do
+    for tname in t_dsp_mix_pcm t_dsp_mix_adpcm t_dsp_mix_aux t_dsp_mix_aux_master t_dsp_mix_filter t_dsp_mix_filter_edge; do
       rm -f "$FIX/$tname.wav"
       set +e
       sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir "$tname" "tests/guest/$tname.c")" --audio-out "$FIX/$tname.wav" >"$FIX/guest-$tname-wav.txt" 2>&1; arc=$?
