@@ -61,6 +61,7 @@
 #include "audio.h"
 #include "input.h"
 #include "fshader.h"
+#include "private_dir.h"
 #include "profile.h"
 #include "replay.h"
 #include "targets.h"
@@ -805,15 +806,25 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   snprintf(save, sizeof save, "%s/%s", g_opt.files, g_opt.save);
   snprintf(log, sizeof log, "%s/guest.log", g_opt.files);
   snprintf(input, sizeof input, "%s/%s", g_opt.files, g_opt.input);
-  mkdir(save, 0700);
+  // Round 128: every directory the app owns is 0700 and the app's own (private_dir.h).
+  char why_dir[128];
+  const PrivateDir sd = private_dir(save, why_dir, sizeof why_dir);
+  if (sd == PrivateDir::kRefused) {
+    LOG("FAIL save directory %s refused: %s", save, why_dir);
+    return end(r, "start-up: the save directory is not the app's own private directory");
+  }
+  if (sd == PrivateDir::kRepaired) LOG("repaired %s: %s, now 700", save, why_dir);
   // Round 123: linked GL programs are kept as binaries in the app's private storage, so a run
   // after the first loads them in ~1 ms instead of linking for seconds (fshader.h,
-  // set_binary_dir). A directory that cannot be made leaves the cache off.
+  // set_binary_dir). A directory that is refused leaves the cache off.
   char shaders[1200];
   snprintf(shaders, sizeof shaders, "%s/shader-cache", g_opt.files);
-  const bool shader_cache = mkdir(shaders, 0700) == 0 || errno == EEXIST;
+  const PrivateDir cd = private_dir(shaders, why_dir, sizeof why_dir);
+  const bool shader_cache = cd != PrivateDir::kRefused;
+  if (cd == PrivateDir::kRepaired) LOG("repaired %s: %s, now 700", shaders, why_dir);
   fshader::set_binary_dir(shader_cache ? shaders : nullptr);
-  LOG("shader cache: %s", shader_cache ? shaders : "off (the directory could not be made)");
+  if (shader_cache) LOG("shader cache: %s", shaders);
+  else LOG("shader cache: off (%s refused: %s)", shaders, why_dir);
   if (g_opt.audio_hw < 1 || g_opt.audio_hw > int(boundary::kAudioRingFrames)) {
     LOG("FAIL audiohw %d: the high-water mark is 1-%u audio frames", g_opt.audio_hw,
         boundary::kAudioRingFrames);

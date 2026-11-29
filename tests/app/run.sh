@@ -45,11 +45,21 @@ if [ -z "$bas" ]; then
 else
   echo "FAIL: t_audio_sink:$bas"; for c in $bas; do sed 's/^/      /' "$AS/$c.txt" | tail -n 8; done; fail=1
 fi
+# --- round 128 (blocker 94): the app's own directories are 0700 and its own (private_dir.h) ------
+set +e
+timeout -s KILL 60 "$BUILD/app/t_private_dir" "$FIX" >"$FIX/t_private_dir.txt" 2>&1; tpd=$?
+set -e
+if [ "$tpd" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_private_dir.txt")" = "PASS private_dir" ]; then
+  echo "ok:   the app's private directories: made 0700, six wider modes repaired to 0700, a symlink / dangling link / file / foreign uid / missing parent refused (t_private_dir); in the app's run: a 0777 save dir or shader cache repaired with one log line, a symlinked save dir stops the start by name, a symlinked shader cache runs uncached"
+else
+  echo "FAIL: t_private_dir (exit $tpd):"; sed 's/^/      /' "$FIX/t_private_dir.txt"; fail=1
+fi
+
 # The app's run (tests/app/t_app.cpp over app/jni/app.cpp, audio.cpp and input.cpp with the
 # stand-ins of tests/app/fake.h; the guest is build/app/fake_guest): one process per case.
 TA=$FIX/app-run; rm -rf "$TA"; mkdir -p "$TA"
 nta=0; bta=""
-for c in normal exit session-fails session-fault spawn-fails spawn-fault boundary-fails quiet slow restart activity-end pause pause-quiet pause-stop pause-early takeover takeover-paused no-surfaceless stop-in-startup timer-fails present-newest present-cap present-all skip-rules present-backlog present-cap1 present-refresh present-refresh-short present-changed present-changed-behind pause-changed skip-low skip-high measure-pictures measure-display end-text; do
+for c in normal exit session-fails session-fault spawn-fails spawn-fault boundary-fails quiet slow restart activity-end pause pause-quiet pause-stop pause-early takeover takeover-paused no-surfaceless stop-in-startup timer-fails present-newest present-cap present-all skip-rules present-backlog present-cap1 present-refresh present-refresh-short present-changed present-changed-behind pause-changed skip-low skip-high measure-pictures measure-display end-text save-repair save-symlink shader-repair shader-symlink; do
   set +e
   timeout -s KILL 60 "$BUILD/app/t_app" "$c" "$TA" "$BUILD/app/fake_guest" >"$TA/$c.txt" 2>&1; rta=$?
   set -e

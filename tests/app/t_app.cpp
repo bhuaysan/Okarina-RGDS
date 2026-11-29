@@ -770,6 +770,50 @@ int main(int argc, char** argv) {
           "no line names the kill");
     check(reaped(guest_pid(0)), "the guest was not reaped");
     check(fake::streams_open() == 0, "a stream is left open");
+  } else if (strncmp(g_case, "save-", 5) == 0 || strncmp(g_case, "shader-", 7) == 0) {
+    // Round 128 (blocker 94): the save and shader-cache directories are the app's own and 0700.
+    const bool save = g_case[0] == 's' && g_case[1] == 'a';
+    const bool symlinked = strstr(g_case, "symlink") != nullptr;
+    char d[1300], target[1300];
+    snprintf(d, sizeof d, "%s/%s", g_files, save ? "save" : "shader-cache");
+    snprintf(target, sizeof target, "%s/elsewhere", g_files);
+    if (symlinked) {
+      mkdir(target, 0755);
+      chmod(target, 0755);
+      check(symlink(target, d) == 0, "cannot make the symlink");
+    } else {
+      mkdir(d, 0777);
+      chmod(d, 0777);
+    }
+    char want[1400];
+    snprintf(want, sizeof want, "repaired %s: was mode 777, now 700", d);
+    start(Args());
+    const char* end = fake::log_wait("END ", 5000);
+    struct stat st;
+    if (save && symlinked) {
+      check(end != nullptr && strncmp(end, "END FAIL", 8) == 0 &&
+                strstr(end, "start-up: the save directory is not the app's own") != nullptr,
+            "a symlinked save directory did not stop the start with a named error");
+      check(fake::log_lines("FAIL save directory ") == 1, "no line names the refused save directory");
+      check(fake::log_lines("guest started:") == 0, "a guest was started on a refused save directory");
+    } else {
+      check(end != nullptr && strncmp(end, "END ok:", 7) == 0, "the run did not end ok");
+      if (save) {
+        check(fake::log_lines("repaired ") == 1, "not exactly one repair line");
+        check(fake::log_wait(want, 0) != nullptr, "the repair line is missing");
+      } else if (symlinked) {
+        check(fake::log_wait("shader cache: off (", 0) != nullptr && fake::log_lines("repaired ") == 0,
+              "a symlinked shader cache was not refused (cache off) by name");
+      } else {
+        check(fake::log_lines("repaired ") == 1, "not exactly one repair line");
+        check(fake::log_wait(want, 0) != nullptr, "the repair line is missing");
+      }
+    }
+    if (!symlinked) {
+      check(lstat(d, &st) == 0 && (st.st_mode & 07777) == 0700, "the directory is not 0700 after the run");
+    } else if (stat(target, &st) == 0) {
+      check((st.st_mode & 07777) == 0755, "the symlink's target was changed");
+    }
   } else if (strncmp(g_case, "session-", 8) == 0 || strncmp(g_case, "spawn-", 6) == 0 ||
              strcmp(g_case, "boundary-fails") == 0) {
     Args a;
