@@ -16,6 +16,8 @@
 //   quiet   a guest that publishes 2 frames and then nothing, ignoring every request (reviews
 //           122, 178: an orphan until --frames): the run ends by name about quiet_ms (300) after
 //           the last frame, the guest is killed after the grace and reaped, no stream is left
+//   quiet-stubborn  the same with a guest that ignores SIGTERM (round 133): killed (137) 500 ms
+//           after the SIGTERM; in `quiet` the SIGTERM ends it (143)
 //   slow    20 frames 150 ms apart (3 s) with quiet_ms 400: the quiet time counts from the last
 //           frame, not from the start, so the run ends ok
 // The activity's end and a second start (round 105; Main.java's onDestroy and onNewIntent):
@@ -46,16 +48,9 @@
 //   present-cap   replays of 10 ms behind a guest that publishes at once (the queue never empties
 //                 until the end): every 4th frame is still shown, and the last
 //   present-all   the same guest one frame every 150 ms (the app ahead): every frame is shown
-// The skip rules (round 115, --ei skip; app.cpp skip_present):
-//   skip-rules    each rule's answer for the backlog, the frames unshown in a row and the time
-//                 since the last present, case by case
-//   present-backlog  rule 1, replays of 10 ms behind a guest that publishes at once: frames go
-//                 unshown, but the last two frames (one newer frame or none) are both shown
-//   present-cap1  rule 2, the same: never two frames in a row unshown, and one often
-//   present-refresh  rule 3, replays of 20 ms (longer than a refresh) behind the same guest:
-//                 every frame is shown, though a newer one is always ready
-//   present-refresh-short  rule 3, replays of 2 ms: frames within a refresh of the last present
-//                 go unshown, at most 3 in a row
+// The skip rules (round 115, --ei skip; app.cpp skip_present; round 130 removed rules 1-3):
+//   skip-rules    rules 0 and 4's answer for the backlog, the frames unshown in a row and whether
+//                 the screens changed, case by case
 //   present-changed  rule 4, the guest one frame every 150 ms (the app ahead), the screens
 //                 changing on every second frame: exactly the frames that change them are shown,
 //                 the END line counts the others as unchanged and none as behind a newer one
@@ -66,7 +61,33 @@
 //                 shown), the screens changing on every second: the MEASURE pictures line counts
 //                 the intervals between new pictures only, about half the presents, all of 4+
 //                 refreshes (300 ms)
+//   measure-display  round 130: the same with EGL_ANDROID_get_frame_timestamps, whose fake
+//                 display shows frames 3-4, 7-8, ... of a surface 16 refreshes late: the MEASURE
+//                 pictures on the display lines (top, bottom) count the new pictures' intervals by
+//                 their present times - some of 2 or 3 refreshes (18 - 16), the rest 4+ - where the swap
+//                 ends' line has all of them 4+; without the extension (measure-pictures) the
+//                 line says there are no present times
+// New pictures on the display's clock (round 130; app.cpp picture_refresh):
+//   present-queue  the refresh a new picture is queued for, case by case: the first one at the
+//                 first refresh it can reach, the next two refreshes after the last, a late one at
+//                 the first it can reach, an early one at most one picture ahead, a last off the
+//                 compositor's grid taken to its nearest refresh, no period no queueing
+//   present-queue-run  a guest paced at 60 Hz with -8..+8 ms of jitter, the screens changing on
+//                 every second frame, the fake display with presentation times: the run says it
+//                 queues, every presentation time is half a period before a refresh and at least
+//                 two after the one before on its screen, and over a 3 s window at least 95 % of
+//                 the new pictures on each display are 2 refreshes apart, none earlier than queued
+//   present-queue-early, present-queue-late  falsify round 130: the same run on a fake display
+//                 that ignores the presentation times, and one that shows each picture a refresh
+//                 after it: the MEASURE lines count pictures earlier (none later), and every
+//                 picture later (none at its refresh or earlier)
+//   present-queue-no-timing  falsify round 130: every compositor timing query fails: both screens
+//                 say their timing is not available, no presentation time is given, and every
+//                 frame is read and shown (END ok)
+//   present-queue-interval0  falsify round 130: --ei interval 0 with the extensions: the run says
+//                 it does not queue, gives no presentation time, and ends ok
 //   skip-low, skip-high  --ei skip -1 and 5: refused by name at the start, no guest, nothing left
+//   skip-1, skip-2, skip-3  round 130: the removed rules' numbers, refused the same way
 //   pause-changed  rule 4 and "pause", only the first frame changing the screens: the first frame
 //                 after the resume is shown all the same (new surfaces), and no other
 //   timer-fails   --ei profile 1 where the timer query's begin fails (the RG DS since round 107):
@@ -98,8 +119,9 @@ extern "C" jlong Java_dev_oot3dnative_app_Main_start(
     jint wait_ms, jint depthcheck, jint profile, jint audio, jint audio_hw, jstring image,
     jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms, jint skip);
 extern "C" void Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass, jlong);
-bool skip_present(int rule, uint32_t newer, uint32_t in_row, uint64_t since_ns,
-                  bool changed);  // app.cpp
+bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed);  // app.cpp
+int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t latency,
+                        int64_t period);  // app.cpp, round 130
 extern "C" jboolean Java_dev_oot3dnative_app_Main_running(JNIEnv*, jclass, jlong);
 extern "C" jstring Java_dev_oot3dnative_app_Main_ended(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_oot3dnative_app_Main_pause(JNIEnv*, jclass, jlong);
@@ -128,6 +150,7 @@ struct Args {
   int depthcheck = 0;
   int warmup = 0, measure = 0, profile = 0;  // round 111
   int skip = 0;                              // round 115
+  int interval = 1;                          // falsify round 130
 };
 
 JNIEnv g_env;
@@ -137,7 +160,7 @@ jlong g_run = 0;  // the run start() made last
 jlong start(const Args& a) {
   g_run = Java_dev_oot3dnative_app_Main_start(
       &g_env, nullptr, reinterpret_cast<jobject>(&g_surface[0]),
-      reinterpret_cast<jobject>(&g_surface[1]), 2, 0, js(g_files), js(g_libs), a.frames, 1, a.warmup, a.measure,
+      reinterpret_cast<jobject>(&g_surface[1]), 2, 0, js(g_files), js(g_libs), a.frames, a.interval, a.warmup, a.measure,
       100, a.depthcheck, a.profile, a.audio, 8, js(a.image), js(""), js("save"), js(""), js(a.fault),
       a.quiet, a.skip);
   return g_run;
@@ -469,78 +492,27 @@ int main(int argc, char** argv) {
       check(skipped == 0, "a frame was not shown though the app was ahead");
     }
   } else if (strcmp(g_case, "skip-rules") == 0) {
-    struct C { int rule; uint32_t newer, in_row; uint64_t since_ns; bool skip; bool changed = true; };
-    const uint64_t kNone = UINT64_MAX, kShort = 16000000, kLong = 16700000;  // a refresh: 16.67 ms
+    struct C { int rule; uint32_t newer, in_row; bool skip; bool changed = true; };
     const C cases[] = {
         // 0 newest: any newer frame, at most 3 in a row
-        {0, 0, 0, kShort, false}, {0, 1, 0, kLong, true}, {0, 3, 2, kNone, true},
-        {0, 1, 3, kShort, false}, {0, 2, 3, kShort, false},
-        // 1 backlog: two or more newer frames, at most 3 in a row
-        {1, 0, 0, kShort, false}, {1, 1, 0, kShort, false}, {1, 2, 0, kLong, true},
-        {1, 3, 2, kShort, true}, {1, 2, 3, kShort, false},
-        // 2 cap1: any newer frame, never two in a row
-        {2, 0, 0, kShort, false}, {2, 1, 0, kLong, true}, {2, 3, 0, kNone, true},
-        {2, 1, 1, kShort, false}, {2, 3, 2, kShort, false},
-        // 3 refresh: any newer frame within a refresh of the last present, at most 3 in a row
-        {3, 0, 0, kShort, false}, {3, 1, 0, kShort, true}, {3, 3, 2, 0, true},
-        {3, 1, 0, kLong, false}, {3, 3, 0, kNone, false}, {3, 1, 3, kShort, false},
-        // rules 0-3 do not look at whether the screens changed
-        {0, 0, 0, kShort, false, false}, {1, 1, 0, kShort, false, false},
-        {2, 0, 0, kNone, false, false}, {3, 1, 0, kLong, false, false},
-        // 4 changed: an unchanged frame never shown; a changed one as rule 1
-        {4, 0, 0, kNone, true, false}, {4, 0, 3, kShort, true, false}, {4, 1, 0, kLong, true, false},
-        {4, 0, 0, kShort, false}, {4, 1, 0, kShort, false}, {4, 2, 0, kLong, true},
-        {4, 3, 2, kShort, true}, {4, 2, 3, kShort, false},
+        {0, 0, 0, false}, {0, 1, 0, true}, {0, 3, 2, true}, {0, 1, 3, false}, {0, 2, 3, false},
+        // rule 0 does not look at whether the screens changed
+        {0, 0, 0, false, false}, {0, 1, 0, true, false},
+        // 4 changed: an unchanged frame never shown; a changed one only behind two or more newer
+        // frames, at most 3 in a row
+        {4, 0, 0, true, false}, {4, 0, 3, true, false}, {4, 1, 0, true, false},
+        {4, 0, 0, false}, {4, 1, 0, false}, {4, 2, 0, true}, {4, 3, 2, true}, {4, 2, 3, false},
     };
     int n = 0;
     for (const C& c : cases) {
       ++n;
-      if (skip_present(c.rule, c.newer, c.in_row, c.since_ns, c.changed) == c.skip) continue;
+      if (skip_present(c.rule, c.newer, c.in_row, c.changed) == c.skip) continue;
       char what[160];
-      snprintf(what, sizeof what, "rule %d, %u newer, %u in a row, %llu ns since, %s: %s", c.rule,
-               c.newer, c.in_row, (unsigned long long)c.since_ns,
-               c.changed ? "changed" : "unchanged", c.skip ? "shown" : "skipped");
+      snprintf(what, sizeof what, "rule %d, %u newer, %u in a row, %s: %s", c.rule, c.newer,
+               c.in_row, c.changed ? "changed" : "unchanged", c.skip ? "shown" : "skipped");
       check(false, what);
     }
     printf("skip-rules: %d cases\n", n);
-  } else if (strcmp(g_case, "present-backlog") == 0 || strcmp(g_case, "present-cap1") == 0 ||
-             strcmp(g_case, "present-refresh") == 0 || strcmp(g_case, "present-refresh-short") == 0) {
-    const bool refresh = strcmp(g_case, "present-refresh") == 0;
-    const bool short_replays = strcmp(g_case, "present-refresh-short") == 0;
-    fake::frame_ms(refresh ? 20 : short_replays ? 2 : 10);
-    Args a;
-    a.frames = 60;
-    a.skip = strcmp(g_case, "present-backlog") == 0 ? 1 : refresh || short_replays ? 3 : 2;
-    start(a);
-    const char* end = fake::log_wait("END ", 20000);
-    check(end != nullptr && strncmp(end, "END ok: frames read 60, published 60,", 37) == 0,
-          "the run did not end ok with every frame read");
-    char rule[64];
-    snprintf(rule, sizeof rule, "present: skip rule %d", a.skip);
-    check(fake::log_lines(rule) == 1, "the run does not name its skip rule");
-    check(fake::frames_replayed() == 60, "not every frame replayed");
-    check(fake::frames_at_last_swap() == 60, "the last frame was not the one shown last");
-    const int shown = fake::swaps() / 2, skipped = 60 - shown;
-    printf("%s: 60 frames, %d swaps, at most %d frames per present\n", g_case, fake::swaps(),
-           fake::most_frames_per_present());
-    char line[200];
-    snprintf(line, sizeof line, "not shown, a newer frame ready: %d;", skipped);
-    check(end != nullptr && strstr(end, line) != nullptr,
-          "the END line's count of frames not shown is not frames - presents");
-    if (a.skip == 1) {
-      check(skipped > 0, "no frame went unshown behind a full queue");
-      check(fake::most_frames_per_present() <= 4, "more than 3 frames in a row went unshown");
-      check(fake::frame_shown(59), "frame 59 (one newer frame published) was not shown");
-    } else if (a.skip == 2) {
-      check(fake::most_frames_per_present() == 2,
-            "not at most one frame in a row unshown, or never one");
-      check(skipped >= 20, "fewer than a third of the frames unshown behind a full queue");
-    } else if (refresh) {
-      check(skipped == 0, "a frame was not shown though a refresh had passed since the last");
-    } else {
-      check(skipped > 0, "no frame went unshown within a refresh of the last present");
-      check(fake::most_frames_per_present() <= 4, "more than 3 frames in a row went unshown");
-    }
   } else if (strcmp(g_case, "present-changed") == 0 ||
              strcmp(g_case, "present-changed-behind") == 0) {
     const bool behind = strcmp(g_case, "present-changed-behind") == 0;
@@ -634,7 +606,9 @@ int main(int argc, char** argv) {
               1,
           "the refused begin was not named once");
     check(fake::frames_replayed() == 40, "not 40 frames replayed");
-  } else if (strcmp(g_case, "measure-pictures") == 0) {
+  } else if (strcmp(g_case, "measure-pictures") == 0 || strcmp(g_case, "measure-display") == 0) {
+    const bool display = strcmp(g_case, "measure-display") == 0;
+    if (display) fake::frame_timestamps(2);
     fake::screen_change_every(2);
     Args a;
     a.image = "slow";
@@ -671,12 +645,217 @@ int main(int argc, char** argv) {
               sscanf(strstr(w, "draw ") + 5, "%*f (%u draws", &draws) == 1,
           "the WINDOW line has no draw parts");
     printf("%s: WINDOW 1 s guest frames %u-%u, %u draws\n", g_case, from, to, draws);
-  } else if (strcmp(g_case, "skip-low") == 0 || strcmp(g_case, "skip-high") == 0) {
+    // Round 130: the display's present times.
+    if (!display) {
+      check(fake::log_lines("MEASURE pictures on the display: no present times") == 1,
+            "no line says the present times are missing");
+    } else {
+      check(fake::log_lines("display clock: EGL_ANDROID_get_frame_timestamps yes") == 1 &&
+                fake::log_lines("display clock: the top screen's present times collected") == 1,
+            "the run does not say it collects the present times");
+      static const char* const kScreens[] = {"top", "bottom"};
+      for (const char* screen : kScreens) {
+        char prefix[80];
+        snprintf(prefix, sizeof prefix, "MEASURE pictures on the display, %s: ", screen);
+        const char* d = fake::log_wait(prefix, 0);
+        unsigned n = 0, c[5] = {}, same = 9, never = 9, lost = 9;
+        double off = 9;
+        check(d != nullptr &&
+                  sscanf(d + strlen(prefix), "%u intervals between new pictures shown; in "
+                         "refreshes: 1: %u, 2: %u, 3: %u, 4+: %u; in the same refresh %u, never "
+                         "shown %u, present time lost %u; the largest distance of an interval "
+                         "from whole refreshes %lf ms", &n, &c[1], &c[2], &c[3], &c[4], &same,
+                         &never, &lost, &off) == 9,
+              "no MEASURE pictures on the display line");
+        printf("%s: %s %u intervals: 3: %u, 4+: %u\n", g_case, screen, n, c[3], c[4]);
+        check(n + 2 >= total && n <= total, "not about as many display intervals as new pictures");
+        // Pictures 300 ms (18 refreshes) apart, every second pair 16 refreshes late: the short
+        // intervals 2 (3 with a refresh of the guest's jitter), every other 4+.
+        check(c[1] == 0 && c[2] + c[3] >= 1 && c[2] + c[3] <= n / 2 + 1 && c[4] >= 1 &&
+                  c[1] + c[2] + c[3] + c[4] == n,
+              "the display's intervals are not some of 2-3 refreshes and the rest 4+");
+        check(same == 0 && never == 0 && lost == 0, "a picture counted as not shown or lost");
+        check(off < 0.01, "the fake display's present times are off its refresh grid");
+      }
+    }
+  } else if (strcmp(g_case, "present-queue") == 0) {
+    // A refresh of 16.67 ms; the compositor's next composition 10 ms from now, 8 ms before its
+    // refresh E: E = now + 18 ms is the first refresh a picture swapped now can reach.
+    const int64_t P = 16666667, now = 1000 * P, D = now + 10000000, L = 8000000, E = D + L;
+    struct C { const char* what; int64_t last, now, deadline, latency, period, want; };
+    const C cases[] = {
+        {"the first picture: the first refresh it can reach", 0, now, D, L, P, E},
+        {"the composition 3 ms away (inside the 4 ms margin): the one after", 0, now,
+         now + 3000000, L, P, now + 3000000 + P + L},
+        {"the composition exactly 4 ms away: that one", 0, now, now + 4000000, L, P,
+         now + 4000000 + L},
+        {"a deadline 3 periods in the past: advanced to the next after the margin", 0, now,
+         now - 3 * P + 10000000, L, P, now + 10000000 + L},
+        {"the last queued 2 refreshes before E: E (the cadence)", E - 2 * P, now, D, L, P, E},
+        {"the last queued 1 refresh before E: E + 1", E - P, now, D, L, P, E + P},
+        {"the last queued for E: E + 2", E, now, D, L, P, E + 2 * P},
+        {"late, the last 3 refreshes before E: E, the cadence from there", E - 3 * P, now, D, L,
+         P, E},
+        {"late by many refreshes: E", E - 40 * P, now, D, L, P, E},
+        {"early, the last at E + 1: E + 2 (one refresh after it, at most one waits)", E + P, now,
+         D, L, P, E + 2 * P},
+        {"early, the last at E + 2: E + 3", E + 2 * P, now, D, L, P, E + 3 * P},
+        {"the last 3 ms off the grid after E - 2: E", E - 2 * P + 3000000, now, D, L, P, E},
+        {"the last 3 ms off the grid before E - 1: E + 1", E - P - 3000000, now, D, L, P, E + P},
+        {"the last 7 ms off the grid before E - 2: E", E - 2 * P - 7000000, now, D, L, P, E},
+        {"no period: not queued", E - 2 * P, now, D, L, 0, 0},
+    };
+    int n = 0;
+    for (const C& c : cases) {
+      ++n;
+      const int64_t got = picture_refresh(c.last, c.now, c.deadline, c.latency, c.period);
+      if (got == c.want) continue;
+      char what[240];
+      snprintf(what, sizeof what, "%s: refresh %+.3f ms from E, want %+.3f", c.what,
+               double(got - E) / 1e6, double(c.want - E) / 1e6);
+      check(false, what);
+    }
+    printf("present-queue: %d cases\n", n);
+  } else if (strcmp(g_case, "present-queue-run") == 0) {
+    fake::frame_timestamps(1);
+    fake::present_queue(1);
+    fake::screen_change_every(2);
     Args a;
-    a.skip = strcmp(g_case, "skip-low") == 0 ? -1 : 5;  // one below and one above rules 0-4
+    a.image = "paced";
+    a.frames = 400;
+    a.skip = 4;
+    a.profile = 1;
+    a.warmup = 1;
+    a.measure = 3;
+    start(a);
+    const char* end = fake::log_wait("END ", 20000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    check(fake::log_lines("present: new pictures queued two refreshes apart on the display's "
+                          "clock") == 1,
+          "the run does not say it queues new pictures");
+    check(fake::log_lines("display clock: the top screen's compositor timing used") == 1 &&
+              fake::log_lines("display clock: the bottom screen's compositor timing used") == 1,
+          "the run does not use both screens' compositor timing");
+    // Every presentation time half a period before a refresh of the fake display; per screen
+    // (the presents alternate top, bottom) each at least two refreshes after the one before.
+    static int64_t t[4096];
+    const int n = fake::presentation_times(t, 4096);
+    const int64_t P = 16666667;
+    int off = 0, close = 0;
+    for (int i = 0; i < n && i < 4096; ++i) {
+      if ((t[i] + P / 2) % P != 0) ++off;
+      if (i >= 2 && t[i] - t[i - 2] < 2 * P) ++close;
+    }
+    printf("%s: %d presentation times, %d off the refreshes, %d less than 2 apart\n", g_case, n,
+           off, close);
+    check(n >= 100, "fewer than 100 presentation times given");
+    check(off == 0, "a presentation time is not half a period before a refresh");
+    check(close == 0, "a screen's presentation time is less than two refreshes after its last");
+    static const char* const kScreens[] = {"top", "bottom"};
+    for (const char* screen : kScreens) {
+      char prefix[80];
+      snprintf(prefix, sizeof prefix, "MEASURE pictures on the display, %s: ", screen);
+      const char* d = fake::log_wait(prefix, 0);
+      unsigned m = 0, c[5] = {}, same = 9, never = 9, lost = 9, on = 0, later = 9, earlier = 9;
+      double og = 9;
+      check(d != nullptr &&
+                sscanf(d + strlen(prefix), "%u intervals between new pictures shown; in "
+                       "refreshes: 1: %u, 2: %u, 3: %u, 4+: %u; in the same refresh %u, never "
+                       "shown %u, present time lost %u; the largest distance of an interval "
+                       "from whole refreshes %lf ms; queued: at their refresh %u, later %u, "
+                       "earlier %u", &m, &c[1], &c[2], &c[3], &c[4], &same, &never, &lost, &og,
+                       &on, &later, &earlier) == 12,
+            "no MEASURE pictures on the display line with the queued counts");
+      printf("%s: %s %u intervals: 1: %u, 2: %u, 3: %u, 4+: %u; at their refresh %u, later %u, "
+             "earlier %u\n", g_case, screen, m, c[1], c[2], c[3], c[4], on, later, earlier);
+      check(m >= 60, "fewer than 60 new pictures' intervals in the 3 s window");
+      check(c[2] * 100 >= m * 95, "fewer than 95 % of the new pictures 2 refreshes apart");
+      check(earlier == 0, "a picture shown earlier than queued");
+      check(on + later == m + 1 || on + later == m, "not every picture's queued refresh counted");
+    }
+  } else if (strcmp(g_case, "present-queue-early") == 0 ||
+             strcmp(g_case, "present-queue-late") == 0) {
+    // Falsify round 130: the MEASURE line's queued counts are what the device's "later 0,
+    // earlier 0" rests on; a display that does not keep the queued refresh must show in them.
+    const bool early = strcmp(g_case, "present-queue-early") == 0;
+    fake::frame_timestamps(1);
+    fake::present_queue(early ? 2 : 3);
+    fake::screen_change_every(2);
+    Args a;
+    a.image = "paced";
+    a.frames = 300;
+    a.skip = 4;
+    a.profile = 1;
+    a.warmup = 1;
+    a.measure = 2;
+    start(a);
+    const char* end = fake::log_wait("END ", 20000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    static const char* const kScreens[] = {"top", "bottom"};
+    for (const char* screen : kScreens) {
+      char prefix[80];
+      snprintf(prefix, sizeof prefix, "MEASURE pictures on the display, %s: ", screen);
+      const char* d = fake::log_wait(prefix, 0);
+      const char* q = d != nullptr ? strstr(d, "; queued: ") : nullptr;
+      unsigned m = 0, on = 9, later = 9, earlier = 9;
+      check(d != nullptr && q != nullptr && sscanf(d + strlen(prefix), "%u", &m) == 1 &&
+                sscanf(q, "; queued: at their refresh %u, later %u, earlier %u", &on, &later,
+                       &earlier) == 3,
+            "no MEASURE pictures on the display line with the queued counts");
+      printf("%s: %s %u intervals; at their refresh %u, later %u, earlier %u\n", g_case, screen, m,
+             on, later, earlier);
+      check(m >= 40, "fewer than 40 new pictures' intervals in the 2 s window");
+      if (early) {
+        check(earlier * 10 >= m, "fewer than a tenth of the pictures counted earlier than queued "
+                                 "on a display that ignores the presentation times");
+        check(later == 0, "a picture counted later than queued on a display that shows it early");
+      } else {
+        check(later >= m, "not every picture counted later than queued on a display that shows "
+                          "each a refresh late");
+        check(on == 0 && earlier == 0, "a picture shown a refresh late counted at its refresh or "
+                                       "earlier");
+      }
+    }
+  } else if (strcmp(g_case, "present-queue-no-timing") == 0 ||
+             strcmp(g_case, "present-queue-interval0") == 0) {
+    // Falsify round 130: no compositor timing on the surfaces, or swap interval 0: nothing is
+    // queued, and every frame is still read and shown.
+    const bool interval0 = strcmp(g_case, "present-queue-interval0") == 0;
+    fake::frame_timestamps(1);
+    fake::present_queue(interval0 ? 1 : 4);
+    fake::screen_change_every(2);
+    Args a;
+    a.image = "paced";
+    a.frames = 60;
+    a.skip = 4;
+    a.interval = interval0 ? 0 : 1;
+    start(a);
+    const char* end = fake::log_wait("END ", 20000);
+    check(end != nullptr && strncmp(end, "END ok: frames read 60, published 60,", 37) == 0,
+          "the run did not end ok with 60 frames read");
+    check(fake::frame_shown(59), "the last frame was not shown");
+    int64_t t[4];
+    check(fake::presentation_times(t, 4) == 0, "a presentation time was given");
+    if (interval0) {
+      check(fake::log_lines("present: new pictures shown as soon as they are ready") == 1,
+            "the run with swap interval 0 does not say it shows pictures as soon as ready");
+    } else {
+      check(fake::log_lines("present: new pictures queued two refreshes apart") == 1,
+            "the run does not say it queues");
+      check(fake::log_lines("display clock: the top screen's compositor timing not available") ==
+                    1 &&
+                fake::log_lines(
+                    "display clock: the bottom screen's compositor timing not available") == 1,
+            "a screen whose compositor timing query fails is not said to have none");
+    }
+  } else if (strcmp(g_case, "skip-low") == 0 || strcmp(g_case, "skip-high") == 0 ||
+             strncmp(g_case, "skip-", 5) == 0) {
+    Args a;
+    // One below and one above the numbers 0-4, and (round 130) the removed rules 1-3.
+    a.skip = strcmp(g_case, "skip-low") == 0 ? -1 : strcmp(g_case, "skip-high") == 0 ? 5 : atoi(g_case + 5);
     start(a);
     char want[64];
-    snprintf(want, sizeof want, "FAIL skip %d: the rules are 0-4", a.skip);
+    snprintf(want, sizeof want, "FAIL skip %d: the rules are 0 and 4", a.skip);
     check(fake::log_wait(want, 5000) != nullptr, "no line refuses the skip extra by name");
     check(fake::log_wait("END FAIL: start-up: the skip extra is out of range", 5000) != nullptr,
           "the run did not end at its start");
@@ -721,12 +900,33 @@ int main(int argc, char** argv) {
     const double s = double(t1.tv_sec - t0.tv_sec) + double(t1.tv_nsec - t0.tv_nsec) / 1e9;
     check(end != nullptr && strncmp(end, "END FAIL: frames read 2, published 2,", 37) == 0,
           "the run did not end FAIL after the guest's 2 frames");
-    check(end != nullptr && strstr(end, "guest exit 137;") != nullptr, "the guest was not killed");
+    // Round 133: SIGTERM first (exit 143), not the SIGKILL (137) at once.
+    check(end != nullptr && strstr(end, "guest exit 143;") != nullptr,
+          "the guest was not ended by SIGTERM");
     check(end != nullptr && strstr(end, "ended: the guest went quiet") != nullptr,
           "the END line does not say the guest went quiet");
     check(s < 3.0, "the run took 3 s or more to end");
-    check(fake::log_lines("FAIL the guest did not end within 1000 ms of the stop: killed") == 1,
-          "no line names the kill");
+    check(fake::log_lines("FAIL the guest did not end within 1000 ms of the stop: ended by SIGTERM") == 1,
+          "no line names the SIGTERM");
+    check(reaped(guest_pid(0)), "the guest was not reaped");
+    check(fake::streams_open() == 0, "a stream is left open");
+  } else if (strcmp(g_case, "quiet-stubborn") == 0) {
+    // Round 133: a guest that ignores SIGTERM is killed after at most 500 ms more.
+    Args a;
+    a.image = "stubborn";
+    a.quiet = 300;
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    start(a);
+    const char* end = fake::log_wait("END ", 6000);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    const double s = double(t1.tv_sec - t0.tv_sec) + double(t1.tv_nsec - t0.tv_nsec) / 1e9;
+    check(end != nullptr && strstr(end, "guest exit 137;") != nullptr,
+          "the guest that ignores SIGTERM was not killed");
+    check(fake::log_lines("FAIL the guest did not end within 1000 ms of the stop: killed after SIGTERM did not end it") == 1,
+          "no line names the kill after SIGTERM");
+    // 300 ms quiet + 1000 ms grace + 500 ms SIGTERM wait, and not much more than that.
+    check(s >= 1.7 && s < 2.8, "the kill did not come 500 ms after the SIGTERM, and soon");
     check(reaped(guest_pid(0)), "the guest was not reaped");
     check(fake::streams_open() == 0, "a stream is left open");
   } else if (strncmp(g_case, "save-", 5) == 0 || strncmp(g_case, "shader-", 7) == 0) {

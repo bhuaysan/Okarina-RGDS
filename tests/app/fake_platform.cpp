@@ -13,6 +13,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <vector>
 
 #include "fake.h"
 #include "profile.h"
@@ -52,6 +53,30 @@ constexpr int kShownFrames = 4096;
 // Round 115: every how many frames the screens change (session_screen_changes), from the first.
 std::atomic<int> g_change_every{1};
 std::atomic<bool> g_shown[kShownFrames];
+// Round 130: a display for EGL_ANDROID_get_frame_timestamps (fake::frame_timestamps): it refreshes
+// every kRefresh ns of CLOCK_MONOTONIC from 0, and shows a swapped frame at the first refresh after
+// its swap. Per surface (under g_egl_mu): whether collection is on, and per frame id (from 1)
+// the refresh it is shown at.
+constexpr int64_t kRefresh = 16666667;
+std::atomic<int> g_frame_timestamps{0};
+struct FakeTimes {
+  bool on = false;
+  std::vector<int64_t> shown;  // [id - 1]
+  int64_t requested = 0;       // round 130: eglPresentationTimeANDROID for the next swap
+};
+// Round 130 (fake::present_queue): EGL_ANDROID_presentation_time and the compositor's timing. A
+// composition starts kLatency before each refresh; a swapped frame is shown at the first refresh
+// whose composition starts at or after the swap and that is at or after its presentation time.
+// Every presentation time given, in order (g_requested, under g_egl_mu).
+constexpr int64_t kLatency = 8000000;
+std::atomic<int> g_present_queue{0};
+std::vector<int64_t> g_requested;
+std::map<EGLSurface, FakeTimes> g_times;
+int64_t mono_ns() {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return int64_t(t.tv_sec) * 1000000000 + t.tv_nsec;
+}
 int g_display, g_config, g_context;
 }  // namespace
 
@@ -74,6 +99,14 @@ int most_frames_per_present() { return g_most_between.load(); }
 bool frame_shown(int n) { return n >= 0 && n < kShownFrames && g_shown[n].load(); }
 void screen_change_every(int n) { g_change_every.store(n); }
 void stop_at_frame(int n) { g_stop_at.store(n); }
+void frame_timestamps(int mode) { g_frame_timestamps.store(mode); }
+void present_queue(int mode) { g_present_queue.store(mode); }
+int presentation_times(int64_t* out, int max) {
+  std::lock_guard<std::mutex> l(g_egl_mu);
+  const int n = int(g_requested.size());
+  for (int i = 0; i < n && i < max; ++i) out[i] = g_requested[i];
+  return n;
+}
 }  // namespace fake
 
 // --- the native window ----------------------------------------------------------------------
@@ -116,6 +149,7 @@ EGLSurface eglCreateWindowSurface(EGLDisplay, EGLConfig, EGLNativeWindowType win
   }
   ++g_surfaces;
   g_live_surfaces.insert(win);
+  g_times[win] = FakeTimes();  // round 130: a new surface's frames start at 1
   return win;  // a distinct, non-null handle per window
 }
 EGLBoolean eglMakeCurrent(EGLDisplay, EGLSurface draw, EGLSurface, EGLContext ctx) {
@@ -132,6 +166,11 @@ EGLBoolean eglMakeCurrent(EGLDisplay, EGLSurface draw, EGLSurface, EGLContext ct
 }
 const char* eglQueryString(EGLDisplay, EGLint name) {
   if (name != EGL_EXTENSIONS) return nullptr;
+  if (g_frame_timestamps.load() != 0 && g_present_queue.load() != 0)  // round 130
+    return "EGL_KHR_fence_sync EGL_KHR_surfaceless_context EGL_ANDROID_get_frame_timestamps "
+           "EGL_ANDROID_presentation_time";
+  if (g_frame_timestamps.load() != 0)  // round 130
+    return "EGL_KHR_fence_sync EGL_KHR_surfaceless_context EGL_ANDROID_get_frame_timestamps";
   return g_no_surfaceless.load() ? "EGL_KHR_fence_sync" : "EGL_KHR_fence_sync EGL_KHR_surfaceless_context";
 }
 EGLint eglGetError(void) { return EGL_SUCCESS; }
@@ -155,8 +194,90 @@ EGLBoolean eglSwapBuffers(EGLDisplay, EGLSurface s) {
     ++g_misuse;
     return EGL_FALSE;
   }
+  // Round 130: shown at the first refresh after the swap; with fake::frame_timestamps(2) frames 3
+  // and 4, 7 and 8, ... (by id) 16 refreshes later.
+  const int64_t now = mono_ns();
+  FakeTimes& times = g_times[s];
+  std::vector<int64_t>& shown = times.shown;
+  const bool late = g_frame_timestamps.load() == 2 && shown.size() / 2 % 2 == 1;  // id - 1
+  if (g_present_queue.load() != 0) {
+    int64_t v = ((now + kLatency) / kRefresh + 1) * kRefresh;
+    const int mode = g_present_queue.load();  // falsify round 130: 2 ignores, 3 one refresh late
+    if (mode != 2 && times.requested > v)
+      v = ((times.requested + kRefresh - 1) / kRefresh) * kRefresh;
+    if (mode == 3) v += kRefresh;
+    times.requested = 0;
+    shown.push_back(v);
+  } else {
+    shown.push_back((now / kRefresh + 1 + (late ? 16 : 0)) * kRefresh);
+  }
   return EGL_TRUE;
 }
+EGLBoolean eglSurfaceAttrib(EGLDisplay, EGLSurface s, EGLint attribute, EGLint value) {
+  std::lock_guard<std::mutex> l(g_egl_mu);
+  if (g_live_surfaces.count(s) == 0) ++g_misuse;
+  if (attribute == 0x3430) g_times[s].on = value == EGL_TRUE;  // EGL_TIMESTAMPS_ANDROID
+  return EGL_TRUE;
+}
+// Round 130: EGL_ANDROID_get_frame_timestamps over the fake display (the page's calls; only
+// EGL_DISPLAY_PRESENT_TIME_ANDROID 0x343A is supported).
+namespace {
+EGLBoolean fake_next_frame_id(EGLDisplay, EGLSurface s, uint64_t* id) {
+  std::lock_guard<std::mutex> l(g_egl_mu);
+  if (g_live_surfaces.count(s) == 0) {
+    ++g_misuse;
+    return EGL_FALSE;
+  }
+  *id = g_times[s].shown.size() + 1;
+  return EGL_TRUE;
+}
+EGLBoolean fake_frame_timestamps(EGLDisplay, EGLSurface s, uint64_t id, EGLint n,
+                                 const EGLint* names, int64_t* values) {
+  std::lock_guard<std::mutex> l(g_egl_mu);
+  if (g_live_surfaces.count(s) == 0) {
+    ++g_misuse;
+    return EGL_FALSE;
+  }
+  const FakeTimes& t = g_times[s];
+  if (!t.on || id == 0 || id > t.shown.size()) return EGL_FALSE;
+  for (EGLint i = 0; i < n; ++i) {
+    if (names[i] != 0x343A) return EGL_FALSE;
+    values[i] = t.shown[id - 1] <= mono_ns() ? t.shown[id - 1] : -2;  // PENDING until shown
+  }
+  return EGL_TRUE;
+}
+EGLBoolean fake_timestamp_supported(EGLDisplay, EGLSurface, EGLint name) {
+  return name == 0x343A ? EGL_TRUE : EGL_FALSE;
+}
+// Round 130: deadline (0x3431), interval (0x3432), composite to present (0x3433).
+EGLBoolean fake_compositor_timing(EGLDisplay, EGLSurface s, EGLint n, const EGLint* names,
+                                  int64_t* values) {
+  std::lock_guard<std::mutex> l(g_egl_mu);
+  if (g_live_surfaces.count(s) == 0) {
+    ++g_misuse;
+    return EGL_FALSE;
+  }
+  if (g_present_queue.load() == 4) return EGL_FALSE;  // falsify round 130: the query fails
+  const int64_t now = mono_ns();
+  for (EGLint i = 0; i < n; ++i) {
+    if (names[i] == 0x3431) values[i] = ((now + kLatency) / kRefresh + 1) * kRefresh - kLatency;
+    else if (names[i] == 0x3432) values[i] = kRefresh;
+    else if (names[i] == 0x3433) values[i] = kLatency;
+    else return EGL_FALSE;
+  }
+  return EGL_TRUE;
+}
+EGLBoolean fake_presentation_time(EGLDisplay, EGLSurface s, int64_t t) {
+  std::lock_guard<std::mutex> l(g_egl_mu);
+  if (g_live_surfaces.count(s) == 0) {
+    ++g_misuse;
+    return EGL_FALSE;
+  }
+  g_times[s].requested = t;
+  g_requested.push_back(t);
+  return EGL_TRUE;
+}
+}  // namespace
 // Round 111: GL_EXT_disjoint_timer_query's entry points, with fake::timer(1) or (2): the queries
 // give no results (never available); with (2) the begin sets GL_INVALID_OPERATION, as the RG DS's
 // Mali does on a context current on no surface.
@@ -173,6 +294,17 @@ void GL_APIENTRY fake_query_u64v(GLuint, GLenum, uint64_t* v) { *v = 0; }
 }  // namespace
 __eglMustCastToProperFunctionPointerType eglGetProcAddress(const char* name) {
   using F = __eglMustCastToProperFunctionPointerType;
+  if (g_frame_timestamps.load() != 0) {  // round 130
+    if (strcmp(name, "eglGetNextFrameIdANDROID") == 0) return reinterpret_cast<F>(fake_next_frame_id);
+    if (strcmp(name, "eglGetFrameTimestampsANDROID") == 0)
+      return reinterpret_cast<F>(fake_frame_timestamps);
+    if (strcmp(name, "eglGetFrameTimestampSupportedANDROID") == 0)
+      return reinterpret_cast<F>(fake_timestamp_supported);
+    if (g_present_queue.load() != 0 && strcmp(name, "eglGetCompositorTimingANDROID") == 0)
+      return reinterpret_cast<F>(fake_compositor_timing);
+    if (g_present_queue.load() != 0 && strcmp(name, "eglPresentationTimeANDROID") == 0)
+      return reinterpret_cast<F>(fake_presentation_time);
+  }
   if (g_timer.load() == 0) return nullptr;
   if (strcmp(name, "glGenQueriesEXT") == 0) return reinterpret_cast<F>(fake_gen_queries);
   if (strcmp(name, "glBeginQueryEXT") == 0) return reinterpret_cast<F>(fake_begin_query);

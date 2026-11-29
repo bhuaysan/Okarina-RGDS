@@ -91,5 +91,20 @@ void frame_ms(int ms);
 void screen_change_every(int n);
 // Round 118: session_frame() call n (from 0) stops (returns 3, a STOP); -1 never.
 void stop_at_frame(int n);
+// Round 130: EGL_ANDROID_get_frame_timestamps from now on: 0 missing (the default), 1 present. The
+// fake display refreshes every 16.67 ms of CLOCK_MONOTONIC from 0 and shows each swapped frame at
+// the first refresh after its swap; its present time is EGL_TIMESTAMP_PENDING_ANDROID until then.
+// 2: the same, but frames 3 and 4, 7 and 8, ... of a surface are shown 16 refreshes later.
+void frame_timestamps(int mode);
+// Round 130: with frame_timestamps(1), EGL_ANDROID_presentation_time and the compositor's timing
+// (1) or not (0, the default): a composition starts 8 ms before each refresh, and a swapped frame
+// is shown at the first refresh whose composition starts after the swap and that is at or after
+// its presentation time. presentation_times() copies up to `max` of the times given so far, in
+// order, and returns how many were given.
+// Falsify round 130: (2) the same, but the display ignores the presentation times (each frame at
+// the first refresh it can reach); (3) each frame one refresh after the one (1) would show it at;
+// (4) as (1), but every compositor timing query fails (EGL_FALSE).
+void present_queue(int mode);
+int presentation_times(int64_t* out, int max);
 
 }  // namespace fake

@@ -53,6 +53,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
@@ -221,13 +222,261 @@ void drop_surfaces() {
   }
 }
 
+// Round 130 (ROADMAP item 88): when each new picture reached the display, from the display's own
+// clock instead of the render thread's. EGL_ANDROID_get_frame_timestamps gives, per swapped frame
+// of a window surface, "EGL_DISPLAY_PRESENT_TIME_ANDROID - The time at which this frame started
+// to scan out to the physical display", or EGL_TIMESTAMP_PENDING_ANDROID while that may still
+// happen and EGL_TIMESTAMP_INVALID_ANDROID when it did not (the frame was never shown); collection
+// is enabled per surface with eglSurfaceAttrib(EGL_TIMESTAMPS_ANDROID, EGL_TRUE), a frame is named
+// by eglGetNextFrameIdANDROID before its swap, and the implementation "maintains a limited history"
+// (EGL_BAD_ACCESS for a frame past it). The tokens and the calls are the extension's (`docs/
+// reference/EGL_ANDROID_get_frame_timestamps - Khronos.txt`); the entry points come from
+// eglGetProcAddress like GpuTimer's. Round 115's MEASURE pictures line counts the intervals
+// between the ends of the presents' swaps on the render thread, which say when a swap returned,
+// not when its picture was shown; this counts the intervals between the present times of the new
+// pictures on each screen's display.
+// ASSUMPTION: the present times are CLOCK_MONOTONIC nanoseconds, the clock the page's sister
+// extension names for presentation times (EGL_ANDROID_presentation_time, issue 2); flips if the
+// MEASURE line's largest distance of an interval from whole refreshes (16.67 ms at 60 Hz) is not
+// small (round 130's first device run: see its commit).
+}  // namespace
+
+// Round 130 (ROADMAP item 88, D24): the refresh a new picture is queued for, on the display's own
+// clock. Each new picture goes to the refresh two after the refresh the last one was queued for
+// (`last`; 0: none since the surface was made), so a game that draws every second guest frame
+// shows each picture for two refreshes whatever the audio callbacks that release the guest do to
+// the moment it is ready - one picture of latency. A picture not ready in time for that refresh
+// goes to the first refresh it can reach (late), and the cadence goes on from there. One that
+// comes so early that the last one would not be on the panel yet by the first refresh it can
+// reach goes two refreshes after that first one, or one after the last if that is later: at most
+// one picture waits. The first refresh it can reach: the compositor's next composition at least
+// kQueueMarginNs from `now` (EGL_COMPOSITE_DEADLINE_ANDROID, "effectively the deadline for when the
+// compositor must receive a newly queued frame", advanced by `period`,
+// EGL_COMPOSITE_INTERVAL_ANDROID, while it is nearer), plus `latency`,
+// EGL_COMPOSITE_TO_PRESENT_LATENCY_ANDROID (`docs/reference/EGL_ANDROID_get_frame_timestamps -
+// Khronos.txt`). The refreshes are whole periods from that one, so a `last` a little off the
+// compositor's grid is taken to its nearest refresh. All times CLOCK_MONOTONIC ns; returns 0 when
+// `period` is not positive (no queueing). Outside the anonymous namespace so that
+// tests/app/t_app.cpp checks it case by case (present-queue).
+// ASSUMPTION: a composition starting kQueueMarginNs after the swap still takes the picture (its GPU
+// work done); flips if the device run's "later than queued" count is not small.
+constexpr int64_t kQueueMarginNs = 4000000;
+int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t latency,
+                        int64_t period) {
+  if (period <= 0) return 0;
+  if (deadline < now + kQueueMarginNs)
+    deadline += ((now + kQueueMarginNs - deadline + period - 1) / period) * period;
+  const int64_t earliest = deadline + latency;
+  if (last == 0) return earliest;
+  // Refreshes from `earliest`, rounded to the nearest (floor of x + 1/2 also for negative x).
+  const auto refreshes = [&](int64_t t) {
+    const int64_t x = t - earliest + period / 2;
+    return x >= 0 ? x / period : -((-x + period - 1) / period);
+  };
+  int64_t k = refreshes(last + 2 * period);
+  if (k <= 0) return earliest;  // late, or just in time
+  if (k > 2) k = std::max<int64_t>(2, refreshes(last) + 1);
+  return earliest + k * period;
+}
+
+namespace {
+
+struct DisplayClock {
+  // The extension's tokens (the page's New Tokens).
+  static constexpr EGLint kTimestamps = 0x3430, kCompositeDeadline = 0x3431,
+                          kCompositeInterval = 0x3432, kCompositeToPresent = 0x3433,
+                          kDisplayPresentTime = 0x343A;
+  static constexpr int64_t kPending = -2, kInvalid = -1;
+  static constexpr int64_t kRefresh = 16666667;  // the RG DS's displays: 60 Hz (docs/device-rgds.md)
+  static constexpr int kRing = 32;  // pictures of a screen whose present time is not known yet
+  using NextId = EGLBoolean (*)(EGLDisplay, EGLSurface, uint64_t*);
+  using FrameTimes = EGLBoolean (*)(EGLDisplay, EGLSurface, uint64_t, EGLint, const EGLint*,
+                                    int64_t*);
+  using Supported = EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint);
+  using Compositor = EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint, const EGLint*, int64_t*);
+  using PresentationTime = EGLBoolean (*)(EGLDisplay, EGLSurface, int64_t);
+  NextId next_id = nullptr;
+  FrameTimes frame_times = nullptr;
+  Supported supported = nullptr;
+  Compositor compositor = nullptr;
+  PresentationTime presentation_time = nullptr;
+  bool usable = false;  // the extension and its entry points
+  // Round 130: new pictures are queued (picture_refresh) when the compositor's timing and
+  // EGL_ANDROID_presentation_time are there and the swap interval is 1. The time given to
+  // eglPresentationTimeANDROID is half a period before the refresh chosen: Android "uses
+  // presentation timestamps ... so that frames are not presented early" (`docs/reference/Frame
+  // pacing - Android Developers.txt`), so the picture is not shown at the refresh before, and is
+  // shown at the first one from that time on its buffer is ready for.
+  // ASSUMPTION: the compositor shows a buffer at the first refresh whose present time is at or
+  // after its presentation time; flips if the device run's "earlier than queued" count is not 0.
+  bool queue = false;
+  struct Picture {
+    uint64_t id;
+    int64_t target;  // the refresh it was queued for; 0: not queued
+  };
+  // Per screen: the pictures swapped and not yet resolved, oldest first; the present time of the
+  // last one resolved (0: none, or the chain was broken); the counts.
+  struct Screen {
+    Picture ring[kRing];
+    int head = 0, count = 0;
+    bool on = false;        // collection enabled on the current surface and present times supported
+    int64_t last = 0;
+    uint64_t pictures[5] = {};  // intervals in refreshes rounded: 1, 2, 3, 4 or more
+    uint64_t same = 0;          // a picture shown in the refresh of the one before (rounds to 0)
+    uint64_t not_shown = 0;     // EGL_TIMESTAMP_INVALID_ANDROID: never shown
+    uint64_t lost = 0;          // no answer (history gone, ring full, surface replaced)
+    int64_t off_grid = 0;       // the largest distance of an interval from whole refreshes
+    // Round 130: the refresh the last picture was queued for (0: none on this surface); pictures
+    // shown at their queued refresh (within half a period), later, earlier.
+    int64_t target = 0;
+    uint64_t on_time = 0, later = 0, earlier = 0;
+    bool timing = false;  // the compositor's timing on this surface
+  } screen[2];
+
+  void open(const char* egl_ext) {
+    usable = egl_ext != nullptr && strstr(egl_ext, "EGL_ANDROID_get_frame_timestamps") != nullptr;
+    if (usable) {
+      next_id = reinterpret_cast<NextId>(eglGetProcAddress("eglGetNextFrameIdANDROID"));
+      frame_times = reinterpret_cast<FrameTimes>(eglGetProcAddress("eglGetFrameTimestampsANDROID"));
+      supported = reinterpret_cast<Supported>(
+          eglGetProcAddress("eglGetFrameTimestampSupportedANDROID"));
+      compositor = reinterpret_cast<Compositor>(eglGetProcAddress("eglGetCompositorTimingANDROID"));
+      usable = next_id != nullptr && frame_times != nullptr && supported != nullptr;
+    }
+    LOG("display clock: EGL_ANDROID_get_frame_timestamps %s", usable ? "yes" : "no");
+    const bool pt = egl_ext != nullptr && strstr(egl_ext, "EGL_ANDROID_presentation_time") != nullptr;
+    if (pt)
+      presentation_time =
+          reinterpret_cast<PresentationTime>(eglGetProcAddress("eglPresentationTimeANDROID"));
+    queue = usable && compositor != nullptr && presentation_time != nullptr && g_opt.interval == 1;
+    LOG("present: new pictures %s", queue ? "queued two refreshes apart on the display's clock"
+        : "shown as soon as they are ready (no EGL_ANDROID_presentation_time, compositor timing "
+          "or swap interval 1)");
+  }
+  // Round 130: before the swap of a picture on screen i, when queueing: the refresh it goes to
+  // (picture_refresh), given to the swap as its presentation time. 0 when it is not queued.
+  int64_t queue_picture(int i, EGLDisplay display, EGLSurface s) {
+    Screen& c = screen[i];
+    if (!queue || !c.timing) return 0;
+    const EGLint names[3] = {kCompositeDeadline, kCompositeInterval, kCompositeToPresent};
+    int64_t v[3] = {};
+    if (compositor(display, s, 3, names, v) != EGL_TRUE) return 0;
+    const int64_t t = picture_refresh(c.target, int64_t(now_ns()), v[0], v[2], v[1]);
+    if (t == 0 || presentation_time(display, s, t - v[1] / 2) != EGL_TRUE) return 0;
+    c.target = t;
+    return t;
+  }
+  // A new window surface for screen i (under g_present_mu, the render thread): collection on, and
+  // what the old surface left unresolved is lost (frame ids are the surface's).
+  void surface(int i, EGLDisplay display, EGLSurface s) {
+    Screen& c = screen[i];
+    c.lost += uint64_t(c.count);
+    c.count = 0, c.last = 0, c.on = false;
+    c.target = 0, c.timing = false;  // round 130: the next picture goes to the first refresh
+    if (!usable) return;
+    c.on = eglSurfaceAttrib(display, s, kTimestamps, EGL_TRUE) == EGL_TRUE &&
+           supported(display, s, kDisplayPresentTime) == EGL_TRUE;
+    LOG("display clock: the %s screen's present times %s", i == 0 ? "top" : "bottom",
+        c.on ? "collected" : "not available");
+    if (!queue) return;
+    // eglGetCompositorTimingSupportedANDROID has no entry in our list; a name the surface does
+    // not support makes the query fail ("If any error is generated the function will return
+    // EGL_FALSE"), which leaves this screen's pictures unqueued.
+    const EGLint names[3] = {kCompositeDeadline, kCompositeInterval, kCompositeToPresent};
+    int64_t v[3] = {};
+    c.timing = compositor(display, s, 3, names, v) == EGL_TRUE && v[1] > 0;
+    LOG("display clock: the %s screen's compositor timing %s: interval %.3f ms, composite to "
+        "present %.3f ms", i == 0 ? "top" : "bottom", c.timing ? "used" : "not available",
+        double(v[1]) / 1e6, double(v[2]) / 1e6);
+  }
+  void reset() {
+    for (Screen& c : screen) {
+      memset(c.pictures, 0, sizeof c.pictures);
+      c.same = c.not_shown = c.lost = 0;
+      c.off_grid = 0;
+      c.on_time = c.later = c.earlier = 0;
+    }
+  }
+  // Before the swap of a new picture on screen i: its frame id, kept until its present time is
+  // known.
+  void swapping(int i, EGLDisplay display, EGLSurface s, int64_t target) {
+    Screen& c = screen[i];
+    if (!c.on) return;
+    uint64_t id = 0;
+    if (next_id(display, s, &id) != EGL_TRUE) return;
+    if (c.count == kRing) {  // the oldest never resolved
+      c.head = (c.head + 1) % kRing, --c.count, ++c.lost;
+      c.last = 0;
+    }
+    c.ring[(c.head + c.count) % kRing] = Picture{id, target};
+    ++c.count;
+  }
+  // Resolves screen i's pictures whose present time is known, oldest first (under g_present_mu,
+  // the surface current or not: the page calls the query thread safe).
+  void poll(int i, EGLDisplay display, EGLSurface s) {
+    Screen& c = screen[i];
+    while (c.on && c.count > 0) {
+      const Picture& p = c.ring[c.head];
+      const EGLint name = kDisplayPresentTime;
+      int64_t t = 0;
+      if (frame_times(display, s, p.id, 1, &name, &t) != EGL_TRUE) {
+        ++c.lost, c.last = 0;
+      } else if (t == kPending) {
+        return;
+      } else if (t == kInvalid) {
+        ++c.not_shown;
+      } else {
+        if (c.last != 0) {
+          const int64_t r = (t - c.last + kRefresh / 2) / kRefresh;
+          if (r < 1) ++c.same;
+          else ++c.pictures[r > 4 ? 4 : r];
+          const int64_t off = t - c.last - r * kRefresh;
+          if ((off < 0 ? -off : off) > c.off_grid) c.off_grid = off < 0 ? -off : off;
+        }
+        c.last = t;
+        if (p.target != 0) {
+          if (t < p.target - kRefresh / 2) ++c.earlier;
+          else if (t > p.target + kRefresh / 2) ++c.later;
+          else ++c.on_time;
+        }
+      }
+      c.head = (c.head + 1) % kRing, --c.count;
+    }
+  }
+  void log() const {
+    if (!usable) {
+      LOG("MEASURE pictures on the display: no present times (EGL_ANDROID_get_frame_timestamps "
+          "missing)");
+      return;
+    }
+    for (int i = 0; i < 2; ++i) {
+      const Screen& c = screen[i];
+      const uint64_t* q = c.pictures;
+      LOG("MEASURE pictures on the display, %s: %llu intervals between new pictures shown; in "
+          "refreshes: 1: %llu, 2: %llu, 3: %llu, 4+: %llu; in the same refresh %llu, never shown "
+          "%llu, present time lost %llu; the largest distance of an interval from whole refreshes "
+          "%.2f ms; queued: at their refresh %llu, later %llu, earlier %llu",
+          i == 0 ? "top" : "bottom", (unsigned long long)(q[1] + q[2] + q[3] + q[4]),
+          (unsigned long long)q[1], (unsigned long long)q[2], (unsigned long long)q[3],
+          (unsigned long long)q[4], (unsigned long long)c.same, (unsigned long long)c.not_shown,
+          (unsigned long long)c.lost, double(c.off_grid) / 1e6, (unsigned long long)c.on_time,
+          (unsigned long long)c.later, (unsigned long long)c.earlier);
+    }
+  }
+};
+
 // Shows screen i (its framebuffer's `width` rows as the GL texture `image`, 240 x width) turned
-// as an image of width x 240 pixels on its surface, and swaps. Under g_present_mu.
+// as an image of width x 240 pixels on its surface, and swaps. Under g_present_mu. Round 130:
+// `clock` collects the display's present times; `picture`: the present shows a new picture in
+// the measure window, whose present time is counted.
 bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, uint32_t width,
-             GLuint program, GLuint vao, int index, uint64_t* swap_ns) {
+             GLuint program, GLuint vao, int index, uint64_t* swap_ns, DisplayClock& clock,
+             bool picture) {
   const EGLSurface surface = g_surface[index];
   if (!eglMakeCurrent(display, surface, surface, context)) return false;
   if (s.made != g_surfaces_made) s.placed = false, s.made = g_surfaces_made;
+  if (!s.placed) clock.surface(index, display, surface);  // a new surface
+  clock.poll(index, display, surface);
   if (!s.placed) {
     eglQuerySurface(display, surface, EGL_WIDTH, &s.width);
     eglQuerySurface(display, surface, EGL_HEIGHT, &s.height);
@@ -264,6 +513,8 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   glBindVertexArray(vao);
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   if (g_opt.profile == 2) glFinish();
+  const int64_t target = clock.queue_picture(index, display, surface);  // round 130
+  if (picture) clock.swapping(index, display, surface, target);
   const uint64_t t = now_ns();
   const bool ok = eglSwapBuffers(display, surface) == EGL_TRUE;
   *swap_ns += now_ns() - t;
@@ -548,7 +799,6 @@ struct Run {
   // Round 111: frames replayed and not shown because a newer one was ready, and how many in a row
   // up to now.
   uint32_t skipped = 0, skipped_in_row = 0;
-  uint64_t last_present_ns = 0;  // round 115: when the last present's swaps ended; 0 before it
   // Round 115, rule 4: frames not shown because their screens were those already shown; the
   // replay's count of screen changes at the last present (session_screen_changes()), and whether
   // the next frame must be shown whatever it holds (none shown yet, or the app is back from a
@@ -561,52 +811,35 @@ struct Run {
 constexpr uint32_t kMaxSkipped = 3;
 
 // Round 115 (ROADMAP item 87, D24, D25; docs/reviews/202): when a frame just replayed is not
-// presented (--ei skip). Every rule leaves a frame unshown only while a newer one is published,
-// so the last frame of a stretch the app keeps up with is shown. Round 111's rule (0) skipped
-// whenever a newer frame was ready, 38 % of the title's frames on the RG DS where its costs
-// needed about 20 %, and gave the picture uneven steps of 2, 3 and 4 refreshes (review 200). The
-// other rules are less eager, each measured on the RG DS (docs/perf.md, round 115):
+// presented (--ei skip). Round 111's rule (0) skipped whenever a newer frame was ready, 38 % of
+// the title's frames on the RG DS where its costs needed about 20 %, and gave the picture uneven
+// steps of 2, 3 and 4 refreshes (review 200):
 //   0 newest   a newer frame is published; at most kMaxSkipped in a row (round 111)
-//   1 backlog  two or more newer frames are published; at most kMaxSkipped in a row
-//   2 cap1     a newer frame is published and the frame before was shown: at most 1 in a row
-//   3 refresh  a newer frame is published and less than one refresh (60 Hz) has passed since the
-//              last present ended; at most kMaxSkipped in a row
 //   4 changed  the frame's screens are the ones the last present showed (no DisplayTransfer or
 //              write into a screen since, replay.h session_screen_changes()): it is not shown,
 //              whatever is published, since a present would show the same picture again; a frame
-//              with a new picture is skipped as by rule 1. On the title the game sends a new
-//              picture every second frame (ledger A359), so the other rules spend a present (two
-//              swaps, about as much as a replay, review 200) on every unchanged frame and then
-//              skip frames at random, which shows a new picture a frame late or not at all.
-// Rules 0-3 leave a frame unshown only while a newer one is published, so the last frame of a
+//              with a new picture is skipped only while two or more newer frames are published,
+//              at most kMaxSkipped in a row. On the title the game sends a new picture every
+//              second frame (ledger A359).
+// Rule 0 leaves a frame unshown only while a newer one is published, so the last frame of a
 // stretch the app keeps up with is shown; rule 4 leaves out an unchanged last frame, whose
-// picture is on the screens already.
-enum SkipRule : int {
-  kSkipNewest = 0,
-  kSkipBacklog = 1,
-  kSkipCap1 = 2,
-  kSkipRefresh = 3,
-  kSkipChanged = 4
-};
-constexpr int kSkipRules = 5;
-const char* const kSkipName[kSkipRules] = {"newest", "backlog", "cap1", "refresh", "changed"};
-constexpr uint64_t kRefreshNs = 16666667;  // the RG DS's displays: 60 Hz (docs/device-rgds.md)
+// picture is on the screens already. Round 130 (ROADMAP item 88) removed round 115's rules 1
+// (backlog), 2 (cap1) and 3 (refresh), measured and not kept (docs/perf.md, round 115): new
+// pictures go to the display's refreshes by picture_refresh() now, not by which frames are
+// shown; their numbers are refused.
+enum SkipRule : int { kSkipNewest = 0, kSkipChanged = 4 };
+constexpr int kSkipRules = 5;  // the numbers 0-4, of which 1-3 are refused
+const char* const kSkipName[kSkipRules] = {"newest", "", "", "", "changed"};
 
 }  // namespace
 
 // Whether the frame just replayed goes unshown: `newer` frames after it are published,
-// `in_row` frames before it in a row went unshown (rule 4: of those with a new picture), the last
-// present ended `since_ns` ago (UINT64_MAX before the first), `changed`: its screens are not the
-// ones the last present showed (rule 4 only). Outside the anonymous namespace so that
-// tests/app/t_app.cpp checks every rule case by case (skip-rules).
-bool skip_present(int rule, uint32_t newer, uint32_t in_row, uint64_t since_ns, bool changed) {
-  switch (rule) {
-    case kSkipChanged: return !changed || (newer >= 2 && in_row < kMaxSkipped);
-    case kSkipBacklog: return newer >= 2 && in_row < kMaxSkipped;
-    case kSkipCap1: return newer >= 1 && in_row < 1;
-    case kSkipRefresh: return newer >= 1 && in_row < kMaxSkipped && since_ns < kRefreshNs;
-    default: return newer >= 1 && in_row < kMaxSkipped;
-  }
+// `in_row` frames before it in a row went unshown (rule 4: of those with a new picture),
+// `changed`: its screens are not the ones the last present showed (rule 4 only). Outside the
+// anonymous namespace so that tests/app/t_app.cpp checks both rules case by case (skip-rules).
+bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed) {
+  if (rule == kSkipChanged) return !changed || (newer >= 2 && in_row < kMaxSkipped);
+  return newer >= 1 && in_row < kMaxSkipped;
 }
 
 namespace {
@@ -647,7 +880,7 @@ bool park(Run& r, bool sound, const boundary::Control& c) {
 }
 
 void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint program,
-          GLuint vao, GpuTimer& gpu_timer) {
+          GLuint vao, GpuTimer& gpu_timer, DisplayClock& clock) {
   char path[1200], guest[1200], image[1300], frames[32], save[1300], log[1200], romfs[1300];
   char input[1300];
   snprintf(path, sizeof path, "%s/boundary.bin", g_opt.files);
@@ -683,8 +916,8 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
         boundary::kAudioRingFrames);
     return end(r, "start-up: the audiohw extra is out of range");
   }
-  if (g_opt.skip < 0 || g_opt.skip >= kSkipRules) {
-    LOG("FAIL skip %d: the rules are 0-%d", g_opt.skip, kSkipRules - 1);
+  if (g_opt.skip != kSkipNewest && g_opt.skip != kSkipChanged) {
+    LOG("FAIL skip %d: the rules are 0 and 4", g_opt.skip);
     return end(r, "start-up: the skip extra is out of range");
   }
   // Round 104: the stream first, so that the boundary says the app reads the ring only when a
@@ -853,6 +1086,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       profile::reset();
       gpu_timer.poll(true);
       gpu_timer.reset();
+      clock.reset();
       app_wait = app_shown = app_present = app_swap = 0;
       causes = Causes();
       causes.take();
@@ -890,11 +1124,9 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     // saved. At most kMaxSkipped frames in a row go unshown, so a replay that stays slower than
     // real time still shows every (kMaxSkipped + 1)-th frame instead of freezing the picture.
     // Round 115: which frames is the skip rule's choice (skip_present).
-    const uint64_t since = r.last_present_ns == 0 ? UINT64_MAX : now_ns() - r.last_present_ns;
     const uint32_t changes = session_screen_changes(session);
     const bool changed = r.must_show || changes != r.changes_shown;
-    if (skip_present(g_opt.skip, boundary::load(c.frame_seq) - k, r.skipped_in_row, since,
-                     changed)) {
+    if (skip_present(g_opt.skip, boundary::load(c.frame_seq) - k, r.skipped_in_row, changed)) {
       if (g_opt.skip == kSkipChanged && !changed) ++r.unchanged;  // its picture is shown already
       else ++r.skipped, ++r.skipped_in_row;
       continue;
@@ -917,7 +1149,8 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
           shown = false;
           continue;
         }
-        if (!present(display, context, screen[i], image, rows[i], program, vao, i, &swap)) {
+        if (!present(display, context, screen[i], image, rows[i], program, vao, i, &swap, clock,
+                     counted && g_opt.profile != 0 && changed)) {
           LOG("FAIL present display %d: EGL error 0x%x", g_opt.display[i], eglGetError());
           ok = false;
         }
@@ -934,7 +1167,6 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       break;
     }
     const uint64_t t = now_ns();
-    r.last_present_ns = t;
     if (first == 0) {
       first = t;
       measure_from = first + uint64_t(g_opt.warmup_s) * 1000000000ull;
@@ -996,6 +1228,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
             "1: %llu, 2: %llu, 3: %llu, 4+: %llu",
             (unsigned long long)(q[1] + q[2] + q[3] + q[4]), (unsigned long long)q[1],
             (unsigned long long)q[2], (unsigned long long)q[3], (unsigned long long)q[4]);
+        clock.log();
       }
       if (sound && audio_window_from != 0) {
         const audio::Counts a = audio::counts();
@@ -1030,6 +1263,8 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
 // the app asked it to stop - before it kills it. A guest that is asked ends at its next publish
 // or audio wait, within a frame or two; one that has stopped only has its exit left.
 constexpr uint64_t kGuestGraceMs = 1000;
+// Round 133: how long finish() waits for a guest that was sent SIGTERM, before the SIGKILL.
+constexpr uint64_t kTermGraceMs = 500;
 
 void finish(Run& r) {
   bool& ok = r.ok;
@@ -1047,12 +1282,23 @@ void finish(Run& r) {
       nanosleep(&t, nullptr);
     }
     if (w == 0) {
-      kill(r.child, SIGKILL);
-      LOG("FAIL the guest did not end within %llu ms of the stop: killed",
-          (unsigned long long)kGuestGraceMs);
-      ok = false;
-      while ((w = waitpid(r.child, &status, 0)) < 0 && errno == EINTR) {
+      // Round 133: SIGTERM first - the guest's handler (round 131) writes its kept svc lines and
+      // ends with 143 - then, if it is still there after kTermGraceMs, SIGKILL.
+      kill(r.child, SIGTERM);
+      const uint64_t t1 = now_ns();
+      while ((w = waitpid(r.child, &status, WNOHANG)) == 0 &&
+             now_ns() - t1 < kTermGraceMs * 1000000ull) {
+        struct timespec t = {0, 5000000};
+        nanosleep(&t, nullptr);
       }
+      if (w == 0) kill(r.child, SIGKILL);
+      LOG("FAIL the guest did not end within %llu ms of the stop: %s",
+          (unsigned long long)kGuestGraceMs,
+          w == 0 ? "killed after SIGTERM did not end it" : "ended by SIGTERM");
+      ok = false;
+      if (w == 0)
+        while ((w = waitpid(r.child, &status, 0)) < 0 && errno == EINTR) {
+        }
     }
     r.exited = true;
     r.code = w == r.child ? (WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status)) : -1;
@@ -1111,6 +1357,7 @@ void finish(Run& r) {
 
 void* run(void*) {
   GpuTimer gpu_timer;
+  DisplayClock clock;  // round 130
   // --- EGL: one context, a window surface per display --------------------------------------
   EGLDisplay display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
   eglInitialize(display, nullptr, nullptr);
@@ -1145,6 +1392,7 @@ void* run(void*) {
     return nullptr;
   }
   LOG("GL_RENDERER %s GL_VERSION %s", glGetString(GL_RENDERER), glGetString(GL_VERSION));
+  clock.open(egl_ext);
   {
     // Whether GPU timer queries exist here (round 081: the stage breakdown uses glFinish).
     const char* ext = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
@@ -1199,7 +1447,7 @@ void* run(void*) {
     return nullptr;
   }
   Run r;
-  play(r, display, context, screen, program, vao, gpu_timer);
+  play(r, display, context, screen, program, vao, gpu_timer, clock);
   finish(r);
   if (r.session != nullptr) session_close(r.session);  // its GL objects: the context is current
   g_boundary = r.m;  // stop() unmaps it (also one create() left half made)
