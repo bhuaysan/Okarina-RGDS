@@ -15,11 +15,13 @@ typedef int32_t aaudio_format_t;
 typedef int32_t aaudio_performance_mode_t;
 typedef int32_t aaudio_usage_t;
 typedef int32_t aaudio_data_callback_result_t;
+typedef int32_t aaudio_stream_state_t;
 
 enum {
   AAUDIO_OK = 0,
   AAUDIO_ERROR_DISCONNECTED = -1001,  // the fake's values
   AAUDIO_ERROR_INTERNAL = -1002,
+  AAUDIO_ERROR_INVALID_STATE = -1003,
 };
 enum { AAUDIO_DIRECTION_OUTPUT = 1 };
 enum { AAUDIO_SHARING_MODE_EXCLUSIVE = 1, AAUDIO_SHARING_MODE_SHARED = 2 };
@@ -27,6 +29,13 @@ enum { AAUDIO_FORMAT_PCM_I16 = 1 };
 enum { AAUDIO_PERFORMANCE_MODE_LOW_LATENCY = 1 };
 enum { AAUDIO_USAGE_GAME = 1 };
 enum { AAUDIO_CALLBACK_RESULT_CONTINUE = 0, AAUDIO_CALLBACK_RESULT_STOP = 1 };
+enum {  // round 148
+  AAUDIO_STREAM_STATE_UNINITIALIZED = 0,
+  AAUDIO_STREAM_STATE_STARTED = 1,
+  AAUDIO_STREAM_STATE_PAUSING = 2,
+  AAUDIO_STREAM_STATE_PAUSED = 3,
+  AAUDIO_STREAM_STATE_CLOSED = 4,
+};
 
 typedef struct AAudioStreamStruct AAudioStream;
 typedef struct AAudioStreamBuilderStruct AAudioStreamBuilder;
@@ -56,6 +65,10 @@ aaudio_result_t AAudioStreamBuilder_delete(AAudioStreamBuilder* b);
 aaudio_result_t AAudioStream_requestStart(AAudioStream* s);
 aaudio_result_t AAudioStream_requestStop(AAudioStream* s);
 aaudio_result_t AAudioStream_requestPause(AAudioStream* s);
+aaudio_result_t AAudioStream_requestFlush(AAudioStream* s);
+aaudio_result_t AAudioStream_waitForStateChange(AAudioStream* s, aaudio_stream_state_t inputState,
+                                                aaudio_stream_state_t* nextState,
+                                                int64_t timeoutNanoseconds);
 aaudio_result_t AAudioStream_close(AAudioStream* s);
 int32_t AAudioStream_getSampleRate(AAudioStream* s);
 aaudio_format_t AAudioStream_getFormat(AAudioStream* s);

@@ -46,6 +46,8 @@ void reuse_closed(bool reuse);
 void on_open(void (*hook)(int n));
 // requestPause calls so far (a paused stream counts as not running).
 int pauses();
+// Round 148: requestFlush calls that the fake took (on a paused stream) so far.
+int flushes();
 // Called inside AAudioStream_requestStart, after the stream counts as started.
 void on_start(void (*hook)(AAudioStream* s));
 // Calls the stream's data callback for `frames` output frames into `out` (2 x frames s16).

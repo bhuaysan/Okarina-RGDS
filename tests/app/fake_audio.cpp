@@ -31,7 +31,7 @@ constexpr int kMaxLines = 4096, kMaxStreams = 64;
 char* g_lines[kMaxLines];
 int g_nlines = 0;
 AAudioStream g_streams[kMaxStreams];
-int g_nstreams = 0, g_fail_opens = 0, g_after_close = 0, g_pauses = 0;
+int g_nstreams = 0, g_fail_opens = 0, g_after_close = 0, g_pauses = 0, g_flushes = 0;
 void (*g_start_hook)(AAudioStream*) = nullptr;
 void (*g_open_hook)(int) = nullptr;
 // Every open, in order: the stream and the error callback and userData it was opened with (a
@@ -166,6 +166,10 @@ int pauses() {
   std::lock_guard<std::recursive_mutex> l(g_lock);
   return g_pauses;
 }
+int flushes() {
+  std::lock_guard<std::recursive_mutex> l(g_lock);
+  return g_flushes;
+}
 int calls_after_close() {
   std::lock_guard<std::recursive_mutex> l(g_lock);
   return g_after_close;
@@ -249,6 +253,22 @@ aaudio_result_t AAudioStream_requestPause(AAudioStream* s) {
   if (s->closed) return AAUDIO_ERROR_INTERNAL;
   s->started = false;
   ++g_pauses;
+  return AAUDIO_OK;
+}
+// Round 148: a flush is refused unless the stream is paused (the reference: it "only works if
+// the stream is OPEN, PAUSED, STOPPED, or FLUSHED"); the fake's pause is at once, so a wait for
+// the state after PAUSING finds PAUSED.
+aaudio_result_t AAudioStream_requestFlush(AAudioStream* s) {
+  std::lock_guard<std::recursive_mutex> l(g_lock);
+  if (s->closed || s->started) return AAUDIO_ERROR_INVALID_STATE;
+  ++g_flushes;
+  return AAUDIO_OK;
+}
+aaudio_result_t AAudioStream_waitForStateChange(AAudioStream* s, aaudio_stream_state_t,
+                                                aaudio_stream_state_t* next, int64_t) {
+  std::lock_guard<std::recursive_mutex> l(g_lock);
+  *next = s->closed ? AAUDIO_STREAM_STATE_CLOSED
+          : s->started ? AAUDIO_STREAM_STATE_STARTED : AAUDIO_STREAM_STATE_PAUSED;
   return AAUDIO_OK;
 }
 aaudio_result_t AAudioStream_close(AAudioStream* s) {
