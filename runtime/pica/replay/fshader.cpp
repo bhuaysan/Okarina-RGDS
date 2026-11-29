@@ -145,6 +145,15 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
       const char* t = reinterpret_cast<const char*>(glGetString(name));
       if (t != nullptr) bkey = fnv(bkey, t, strlen(t) + 1);
     }
+    // Round 125 (ROADMAP item 92): load_binary() consumes the errors its own calls raise, so one
+    // an earlier call of the draw left pending is reported here, as a GL failure (0x111), and
+    // not swallowed with them.
+    if (glGetError() != GL_NO_ERROR) {
+      while (glGetError() != GL_NO_ERROR) {
+      }
+      free(source);
+      return 0x111;
+    }
     if (const GLuint p = load_binary(bkey)) {
       free(source);
       if (n_ == cap_) {

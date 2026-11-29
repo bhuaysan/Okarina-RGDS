@@ -53,7 +53,7 @@ struct Got {
   GLuint program;
   bool vs_compiled;
 };
-Got lookup(const pica::Gpu& g, uint32_t alpha_func) {
+Got lookup(const pica::Gpu& g, uint32_t alpha_func, bool plant = false) {
   static vshader::Cache* vc[32];
   static fshader::Cache* fc[32];
   static int n = 0;
@@ -67,6 +67,7 @@ Got lookup(const pica::Gpu& g, uint32_t alpha_func) {
   CHECK(vc[n]->get(g, v, &shader, &inputs) == pica::kNumRegs);
   Got r = {};
   uint32_t program = 0;
+  if (plant) glEnable(0xFFFF);   // round 125: an earlier GL call of the draw failed, left pending
   r.stop = fc[n]->get(c, v, shader, nullptr, &program, uint8_t(alpha_func), false, vc[n]);
   r.program = program;
   r.vs_compiled = compiled(shader);
@@ -187,6 +188,23 @@ int main(int argc, char** argv) {
   CHECK(linked(p6.program) && p6.vs_compiled);
   Got p7 = lookup(g2, 1);
   CHECK(linked(p7.program) && !p7.vs_compiled && files(dir2) == 2);
+  // Round 125 (ROADMAP item 92): an error a GL call raised earlier in the draw is not load_binary's
+  // to swallow. With the binary present, or its head wrong (no GL call of its own), the lookup
+  // reports it (0x111, the draw's GL-failure stop) and makes no program; a clean lookup after it
+  // still loads, and the refused binary's own error stays ours (checked above).
+  while (glGetError() != GL_NO_ERROR) {
+  }
+  Got e1 = lookup(g2, 1, true);
+  CHECK(e1.stop == 0x111 && e1.program == 0 && glGetError() == GL_NO_ERROR);
+  Got e2 = lookup(g2, 1);
+  CHECK(e2.stop == pica::kNumRegs && linked(e2.program) && !e2.vs_compiled);
+  mf = fopen(path2, "r+b");
+  CHECK(mf != nullptr && fputc('Q', mf) == 'Q');
+  fclose(mf);
+  Got e3 = lookup(g2, 1, true);
+  CHECK(e3.stop == 0x111 && e3.program == 0 && glGetError() == GL_NO_ERROR);
+  Got e4 = lookup(g2, 1);   // the bad head: linked from source, rewritten
+  CHECK(e4.stop == pica::kNumRegs && linked(e4.program) && e4.vs_compiled);
   CHECK(glGetError() == GL_NO_ERROR);
   fshader::set_binary_dir(nullptr);
   d2 = opendir(dir2);
