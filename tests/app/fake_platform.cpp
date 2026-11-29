@@ -5,7 +5,9 @@
 // <GLES3/gl32.h>, D13); EGL's are tests/app/fake/EGL/egl.h.
 #include <EGL/egl.h>
 #include <GLES3/gl32.h>
+#include <errno.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <time.h>
 #include <android/native_window_jni.h>
 
@@ -81,6 +83,10 @@ int64_t mono_ns() {
   return int64_t(t.tv_sec) * 1000000000 + t.tv_nsec;
 }
 int g_display, g_config, g_context;
+// Round 148 (fake setpriority, getpriority): nice values per thread or process, and every call.
+std::mutex g_nice_mu;
+std::map<int, int> g_nice;
+std::vector<std::pair<int, int>> g_nice_calls;
 }  // namespace
 
 namespace fake {
@@ -111,7 +117,37 @@ int presentation_times(int64_t* out, int max) {
   for (int i = 0; i < n && i < max; ++i) out[i] = g_requested[i];
   return n;
 }
+// Round 148: the nice values app.cpp set (fake setpriority below), in order.
+int nice_calls(int* who, int* value, int max) {
+  std::lock_guard<std::mutex> l(g_nice_mu);
+  const int n = int(g_nice_calls.size());
+  for (int i = 0; i < n && i < max; ++i) who[i] = g_nice_calls[i].first, value[i] = g_nice_calls[i].second;
+  return n;
+}
 }  // namespace fake
+
+// Round 148: the scheduling calls app.cpp makes (wake_nice), stood in for: the host user may not
+// lower a nice value (RLIMIT_NICE 0), and the test must not change its own. Each thread or process
+// starts at 0; a set one reads back as set.
+extern "C" int setpriority(__priority_which_t which, id_t who, int prio) {
+  std::lock_guard<std::mutex> l(g_nice_mu);
+  if (which != PRIO_PROCESS) {
+    errno = EINVAL;
+    return -1;
+  }
+  g_nice[int(who)] = prio;
+  g_nice_calls.emplace_back(int(who), prio);
+  return 0;
+}
+extern "C" int getpriority(__priority_which_t which, id_t who) {
+  std::lock_guard<std::mutex> l(g_nice_mu);
+  if (which != PRIO_PROCESS) {
+    errno = EINVAL;
+    return -1;
+  }
+  const auto it = g_nice.find(int(who));
+  return it != g_nice.end() ? it->second : 0;
+}
 
 // --- the native window ----------------------------------------------------------------------
 ANativeWindow* ANativeWindow_fromSurface(JNIEnv*, jobject) {

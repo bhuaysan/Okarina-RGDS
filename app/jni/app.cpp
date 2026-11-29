@@ -48,6 +48,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dirent.h>
+#include <errno.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -851,6 +854,10 @@ struct Run {
   uint32_t wake_shown = 0, wake_skipped = 0;
   uint32_t wake_held = 0;  // round 148: presents left out because a display held its pictures
   bool wake_counted = true;  // the 3 s count logged (true: no resume yet)
+  // Round 148: the render thread's nice value before the wake raised it (wake_nice), and
+  // whether it is raised now.
+  int nice_before = 0;
+  bool nice_raised = false;
 };
 
 // Round 111: frames in a row not shown at most (play(): the newest ready frame is shown).
@@ -964,6 +971,43 @@ void end(Run& r, const char* why) {
   snprintf(r.ended, sizeof r.ended, "%s", why);
 }
 
+// Round 148 (ROADMAP item 100, docs/perf.md round 148): while the sound after a wake is at risk,
+// the threads it depends on - this render thread, which replays every frame the guest waits on,
+// and every thread of the guest - run at nice kWakeNice instead of the -10 they inherit from the
+// activity's thread. Measured on the RG DS: in the 0.5-1.5 s slow phase after a power wake both
+// wait 2-56 ms in the run queue per frame (spike S18); at -16 the stream started 40-50 ms earlier
+// with fewer underruns (build/r148/knob B-D). -16 is the sink's own AudioTrack thread's value
+// (ps on the RG DS), so the callback that plays the sound keeps an equal share. An app may lower
+// its own threads' nice value on Android (RLIMIT_NICE 40 in /proc/<pid>/limits on the RG DS;
+// setpriority took it for the render thread and all 8 guest threads, errno 0). A failure is
+// logged and changes nothing else. Restored when the wake ends, and at the run's end.
+constexpr int kWakeNice = -16;
+void wake_nice(Run& r, bool raise) {
+  if (raise == r.nice_raised) return;
+  int value = r.nice_before;
+  if (raise) {
+    errno = 0;
+    const int now = getpriority(PRIO_PROCESS, id_t(gettid()));
+    if (errno != 0 || now <= kWakeNice) return;  // already as high (or unknown): left alone
+    r.nice_before = now, value = kWakeNice;
+  }
+  int failed = 0, threads = 0, err = 0;
+  if (setpriority(PRIO_PROCESS, id_t(gettid()), value) != 0) ++failed, err = errno;
+  char dir[64];
+  snprintf(dir, sizeof dir, "/proc/%d/task", int(r.child));
+  if (DIR* d = r.child > 0 ? opendir(dir) : nullptr) {
+    while (const dirent* e = readdir(d)) {
+      if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+      ++threads;
+      if (setpriority(PRIO_PROCESS, id_t(atoi(e->d_name)), value) != 0) ++failed, err = errno;
+    }
+    closedir(d);
+  }
+  r.nice_raised = raise;
+  LOG("WAKE nice %d for the render thread and %d guest threads%s%s", value, threads,
+      failed != 0 ? ", failed: " : "", failed != 0 ? strerror(err) : "");
+}
+
 // Round 144: one step of the sound after a resume (wake_audio), at the top of the frame loop and
 // when a wait for a frame timed out: the mark set, the stream started, each change logged.
 void wake_step(Run& r, boundary::Control& c) {
@@ -985,6 +1029,7 @@ void wake_step(Run& r, boundary::Control& c) {
     LOG("AUDIO after the pause: the cushion is gone (ring %u, mark %u) %.0f ms after the resume: "
         "while the ring is below its mark a frame is left unshown when a newer one is published", unread, g_opt.audio_hw,
         double(since) / 1e6);
+  if (w.phase == kWakeOff) wake_nice(r, false);  // round 148
   if (w.phase == kWakeOff)
     LOG("AUDIO after the pause: back to normal %.0f ms after the resume (ring %u, mark %d), at "
         "frame %u; since the resume underruns %u (%llu frames of silence)", double(since) / 1e6,
@@ -1180,6 +1225,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
         r.wake_from = audio::counts(), r.wake_underruns = r.wake_from.underruns;
         r.wake_shown = r.wake_skipped = r.wake_held = 0, r.wake_counted = false;
         boundary::store(c.audio_high_water, boundary::kAudioRingFrames);
+        wake_nice(r, true);  // round 148
       }
     }
     if (g_quit) break;
@@ -1457,6 +1503,7 @@ constexpr uint64_t kGuestGraceMs = 1000;
 constexpr uint64_t kTermGraceMs = 500;
 
 void finish(Run& r) {
+  wake_nice(r, false);  // round 148: the render thread outlives the run
   bool& ok = r.ok;
   if (r.child > 0 && !r.exited) {
     int status = 0;

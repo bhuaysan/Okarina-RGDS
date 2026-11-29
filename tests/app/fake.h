@@ -103,6 +103,9 @@ void frame_timestamps(int mode);
 // first refresh after that; the others it never shows, and they stay pending - as the RG DS's
 // top display does after a power wake.
 void display_hold(int ms);
+// Round 148: the setpriority calls app.cpp made (fake_platform.cpp stands in for it): copies up
+// to `max` of them, in order, the thread or process and the nice value, and returns how many.
+int nice_calls(int* who, int* value, int max);
 // Round 130: with frame_timestamps(1), EGL_ANDROID_presentation_time and the compositor's timing
 // (1) or not (0, the default): a composition starts 8 ms before each refresh, and a swapped frame
 // is shown at the first refresh whose composition starts after the swap and that is at or after

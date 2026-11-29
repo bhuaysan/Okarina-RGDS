@@ -111,6 +111,9 @@
 //                 back once the newer of the two is shown (the older, replaced, stays pending);
 //                 outside a wake a held display does not stop the presents; the 3 s line
 //                 counts the presents left out
+//   wake-nice     round 148 (app.cpp wake_nice): from the resume until the wake ends, the render
+//                 thread and the guest's threads run at nice -16, then at their old value again;
+//                 nothing is changed before a pause (setpriority stood in for by the fake)
 //   timer-fails   --ei profile 1 where the timer query's begin fails (the RG DS since round 107):
 //                 the timer is turned off by name and every frame replays, END ok
 // How a run ended, for the player (round 118; Main.java shows Main.ended()):
@@ -678,6 +681,59 @@ int main(int argc, char** argv) {
     const char* n = fake::log_wait("AUDIO after the pause: in the 3 s after the resume", 3500, at);
     const char* held = n != nullptr ? strstr(n, "left out for the sound, ") : nullptr;
     check(held != nullptr && atoi(held + 24) >= 1, "the 3 s line counts no present left out");
+    g_playing = false;
+    pthread_join(t, nullptr);
+    stop();
+    const char* end = fake::log_wait("END ", 5000);
+    check(end != nullptr && strncmp(end, "END ok: frames read ", 20) == 0, "the run did not end ok");
+    check(reaped(guest_pid(0)), "the guest was not reaped");
+  } else if (strcmp(g_case, "wake-nice") == 0) {
+    Args a;
+    a.image = "sound";
+    a.frames = 1000;
+    a.quiet = 3000;
+    g_playing = true;
+    pthread_t t;
+    pthread_create(&t, nullptr, player, nullptr);
+    start(a);
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame");
+    usleep(300000);
+    static int who[256], value[256];
+    check(fake::nice_calls(who, value, 256) == 0, "a nice value was set before any pause");
+    int at = 0;
+    pause_run();
+    check(fake::log_wait("PAUSE after frame ", 1000, at, &at) != nullptr, "the run did not pause");
+    usleep(200000);
+    resume();
+    check(fake::log_wait("RESUME after ", 1000, at, &at) != nullptr, "the run did not resume");
+    check(fake::log_wait("WAKE nice -16", 1000, at) != nullptr, "no WAKE nice -16 line");
+    const int guest = guest_pid(0);
+    int n = fake::nice_calls(who, value, 256);
+    bool guest_raised = false, render_raised = false;
+    int render = -1;
+    for (int i = 0; i < n; ++i) {
+      if (value[i] != -16) continue;
+      char task[64];
+      snprintf(task, sizeof task, "/proc/self/task/%d", who[i]);
+      if (who[i] == guest) guest_raised = true;
+      else if (access(task, F_OK) == 0) render_raised = true, render = who[i];
+    }
+    check(guest_raised, "the guest's main thread was not set to -16 at the resume");
+    check(render_raised, "no thread of the app was set to -16 at the resume");
+    // the guard ends on recovery when the player catches up (wake-ring's pass 2), else at 3 s
+    const char* back = fake::log_wait("AUDIO after the pause: back to normal", 3500, at, &at);
+    check(back != nullptr, "the wake did not end within 3 s");
+    usleep(50000);
+    n = fake::nice_calls(who, value, 256);
+    bool guest_back = false, render_back = false;
+    for (int i = 0; i < n; ++i) {
+      if (value[i] != 0) continue;
+      if (who[i] == guest) guest_back = true;
+      if (who[i] == render) render_back = true;
+    }
+    check(guest_back && render_back, "the nice values did not come back after the wake");
+    const char* w = fake::log_wait("WAKE nice 0", 0);
+    check(w != nullptr, "no WAKE nice 0 line after the wake");
     g_playing = false;
     pthread_join(t, nullptr);
     stop();
