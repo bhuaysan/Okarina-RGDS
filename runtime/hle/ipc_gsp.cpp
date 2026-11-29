@@ -1,7 +1,7 @@
 // The graphics service "gsp::Gpu" (docs/overnight/035-gsp-acquire-relay.md). Command headers:
 // docs/reference/GSP Services - 3dbrew.html; request and reply of each command: its own saved
 // page. Only the commands the game's own run has asked for are answered.
-// HLE-STATUS [gsp::Gpu] partial: GX commands acknowledged (A55, A71); VBlank at idle (D9); HOME: SaveVramSysArea, ImportDisplayCaptureInfo (round 132), ReleaseRight (round 135)
+// HLE-STATUS [gsp::Gpu] partial: GX commands acknowledged (A55, A71); VBlank at idle (D9); HOME: SaveVramSysArea, ImportDisplayCaptureInfo (round 132), ReleaseRight, RestoreVramSysArea (round 135)
 #include <string.h>
 #include <sys/mman.h>
 
@@ -258,7 +258,13 @@ void gsp_request(uint32_t* cmd) {
       // Word 1 the flag ("normally zero"; non-zero asks for more hardware initialization),
       // 2 the descriptor 0x0, 3 the process handle. The game sends 0 and the current process
       // (site 0x0030DDD0). Only one process exists here, so nobody else holds the rights.
-      if (g_right) hle_stop("AcquireRight twice");
+      // Round 135: on its wake-up from the Home Menu the game acquires the rights twice with no
+      // release between: sub_0030D69C calls 0x002DC008(1) at 0x0030D85C and again at 0x0030D9C0
+      // for the wake-up commands 10 and 11, and takes a failed AcquireRight as fatal (0x002DC024,
+      // 0x002DC060). So a holder's AcquireRight succeeds and changes nothing (one ReleaseRight
+      // frees the rights, as the game releases once, 0x002DC044). ASSUMPTION: GSP answers the
+      // holder's AcquireRight with success; flips if a 3DS is seen to fail it (then the game
+      // would not survive HOME there).
       if (cmd[1] != 0 || cmd[2] != 0 || cmd[3] != kHandleCurrentProcess)
         hle_stop("AcquireRight flag 0x%x process 0x%08x", unsigned(cmd[1]), unsigned(cmd[3]));
       g_right = true;
@@ -287,6 +293,17 @@ void gsp_request(uint32_t* cmd) {
       // absent, and the game does not read it; flips if the game is seen to read VRAM for it.
       if (!g_right) hle_stop("SaveVramSysArea without the rendering rights");
       cmd[0] = ipc_header(0x19, 1, 0);
+      cmd[1] = 0;               // result
+      return;
+    case 0x001A0000:  // RestoreVramSysArea (docs/reference/GSPGPU_RestoreVramSysArea - 3dbrew.html)
+      // No request words; the reply is the result. "This restores the contents of VRAM. This
+      // also restores the LCD hw registers values ... using the saved state from
+      // GSPGPU:SaveVramSysArea." The game sends it on its wake-up from the Home Menu, after
+      // AcquireRight (site 0x00493E48 from 0x0030D868). No Home Menu ran here, so neither VRAM
+      // nor the LCD registers were touched since SaveVramSysArea (which saved nothing): there is
+      // nothing to restore, and nothing is done. Round 135.
+      if (!g_right) hle_stop("RestoreVramSysArea without the rendering rights");
+      cmd[0] = ipc_header(0x1A, 1, 0);
       cmd[1] = 0;               // result
       return;
     case 0x00180000: {  // ImportDisplayCaptureInfo
