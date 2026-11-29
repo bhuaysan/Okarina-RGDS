@@ -197,8 +197,16 @@ void svc_kept_write() {
 // ring, puts back the action that was there before (the default: svc_trace_in_memory installs
 // only over a default) and lets the signal end the process as it would have: a fault (si_code
 // > 0, sent by the kernel) runs its instruction again when the handler returns and faults under
-// the old action; a sent signal (kill, raise, abort: si_code <= 0) is raised again, blocked until
-// the handler returns. The exit status stays the signal's (139 SIGSEGV, 134 SIGABRT, 143 SIGTERM).
+// the old action; every other one is raised again, blocked until the handler returns. A fault is
+// one of the five fault signals with one of their own si_code values (docs/reference/sigaction(2):
+// ILL_*, FPE_*, SEGV_*, BUS_*, TRAP_* are all > 0, SI_KERNEL is the "sent by the kernel" code).
+// Round 131: the test was si_code <= 0 alone, so a signal the kernel sends with a positive code -
+// a tty's ^C or hangup (SI_KERNEL), an I/O signal (F_SETSIG, POLL_IN) - was taken for a fault: the
+// handler put the default back and returned, and the guest ran on. SIGINT, SIGHUP, SIGTERM, SIGQUIT
+// and SIGABRT have no fault codes, so they are now always raised again (their default action
+// ends the process, docs/reference/signal(7): "Term", "Core"). A fault signal the kernel sends
+// with a code that is also a fault's (F_SETSIG's POLL_IN = SEGV_MAPERR = 1) is still taken for one.
+// The exit status stays the signal's (139 SIGSEGV, 134 SIGABRT, 143 SIGTERM).
 // SIGKILL (and SIGSTOP) cannot be caught, blocked or ignored (signal(7)): a time-limit kill
 // (tools/run-guest.sh, timeout -s KILL) or the app's kill after its grace time (app/jni/app.cpp
 // finish(): SIGKILL 1000 ms after the stop request) still writes nothing. What the app could do
@@ -214,7 +222,11 @@ void on_fatal(int sig, siginfo_t* info, void*) {
   const int saved = errno;
   svc_kept_write_raw();
   sigaction(sig, &g_fatal_old[sig], nullptr);
-  if (info == nullptr || info->si_code <= 0) raise(sig);
+  const bool fault_signal =
+      sig == SIGSEGV || sig == SIGBUS || sig == SIGILL || sig == SIGFPE || sig == SIGTRAP;
+  const bool fault =
+      fault_signal && info != nullptr && info->si_code > 0 && info->si_code != SI_KERNEL;
+  if (!fault) raise(sig);
   errno = saved;
 }
 }  // namespace
