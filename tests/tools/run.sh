@@ -203,6 +203,69 @@ printf 'a 7 top missing.png 8\n' >"$RCD/cp-missing.txt"
 expect 2 "route-compare: a missing reference is an ERROR, not END" env CHECKPOINTS="$RCD/cp-missing.txt" REF="$RCD/ref" OURS="$RCD/ours" sh tools/route-compare.sh synth
 case "$LAST_OUT" in *"picture: ERROR checkpoint a"*) echo "ok:   route-compare names the failed checkpoint" ;; *) echo "FAIL: route-compare ERROR line: $LAST_OUT"; fail=1 ;; esac
 
+# (6b) Round 149: a route started from a save (SAVE). No ROM and no game: a stand-in qemu-arm on
+# PATH (tools/run-guest.sh runs the guest through it) ends with END only when its --save-dir holds
+# the seed (a file and a link to it), then writes into that dir; a stand-in pica-replay writes the
+# reference image as our frame. Two runs from one seed must each get a fresh copy, and the seed
+# must stay byte- and time-identical. Without SAVE the same route must fail (no seed in the dir).
+RCS_ROOT=$PWD; RCS=$(cd "$FIX" && pwd)/route-save; rm -rf "$RCS"; RCS_RCD=$(cd "$RCD" && pwd)
+mkdir -p "$RCS/bin" "$RCS/b/guest" "$RCS/b/import" "$RCS/seed/savedata" "$RCS/other"
+: >"$RCS/b/guest/guest"; : >"$RCS/b/import/code.elf"
+printf 'seed 1\n' >"$RCS/seed/savedata/seed.bin"; ln -s seed.bin "$RCS/seed/savedata/link.bin"
+find "$RCS/seed" -exec touch -h -d '@1000000000' {} +  # old times: any write makes them newer
+: >"$RCS/marker"; cp -pR "$RCS/seed" "$RCS/pristine"
+cat >"$RCS/bin/qemu-arm" <<'STUB'
+#!/bin/sh
+shift 2
+while [ $# -gt 0 ]; do case $1 in --save-dir) d=$2; shift 2 ;; --capture) c=$2; shift 2 ;; *) shift ;; esac; done
+echo "$d" >>"$RCS_LOG"
+if [ "$(cat "$d/savedata/seed.bin" 2>/dev/null)" != "seed 1" ] || [ ! -L "$d/savedata/link.bin" ]; then
+  echo "guest: STOP no seed in $d"; exit 3
+fi
+echo changed >"$d/savedata/seed.bin"; : >"$d/written.bin"
+mkdir -p "$c"; echo "guest: END after 8 frames"; exit 4
+STUB
+cat >"$RCS/b/pica-replay" <<'STUB'
+#!/bin/sh
+[ "$1" = replay ] && [ -d "$2" ] && [ "$3" = 7 ] && cp "$RCS_SHOT" "$4" && cp "$RCS_SHOT" "$5"
+STUB
+chmod +x "$RCS/bin/qemu-arm" "$RCS/b/pica-replay"
+rcs() { # rcs <SAVE or empty> [extra env...]: the synthetic route from the stand-ins
+  s=$1; shift
+  env PATH="$RCS/bin:$PATH" RCS_LOG="$RCS/log" RCS_SHOT="$RCS_RCD/ref/shot.png" SAVE="$s" \
+    BUILD="$RCS/b" CHECKPOINTS="$RCS_RCD/cp.txt" REF="$RCS_RCD/ref" ROM=stub.bin:0:1 "$@" \
+    sh "$RCS_ROOT/tools/route-compare.sh" synth
+}
+if unshare -Urpf true 2>/dev/null; then
+  : >"$RCS/log"
+  expect 0 "route-compare SAVE: a route started from the seed is END" rcs "$RCS/seed"
+  r1=$LAST_OUT
+  # the second run, from another directory with a relative SAVE (made absolute before the cd)
+  set +e; r2=$(cd "$RCS" && rcs seed 2>&1); r2c=$?; set -e
+  d1=$(sed -n 1p "$RCS/log"); d2=$(sed -n 2p "$RCS/log")
+  if [ "$r2c" -eq 0 ] && [ "${r1##*
+}" = "picture: END" ] && [ "${r2##*
+}" = "picture: END" ] && [ "$(wc -l <"$RCS/log")" -eq 2 ] && [ -n "$d1" ] && [ "$d1" != "$d2" ] &&
+     [ ! -e "$d1" ] && [ ! -e "$d2" ] && diff -r "$RCS/pristine" "$RCS/seed" >/dev/null &&
+     [ -L "$RCS/seed/savedata/link.bin" ] && [ ! -e "$RCS/seed/written.bin" ] &&
+     [ -z "$(find "$RCS/seed" -newer "$RCS/marker" 2>/dev/null)" ]; then
+    echo "ok:   route-compare SAVE: two runs from one seed, each in a fresh copy (also a relative SAVE), the seed never written"
+  else
+    echo "FAIL: route-compare SAVE: [$r1] [$r2c $r2] dirs [$d1] [$d2]; seed: $(find "$RCS/seed" -newer "$RCS/marker" | tr '\n' ' ')"; fail=1
+  fi
+  expect 2 "route-compare without SAVE: the stand-in finds no seed" rcs ""
+  case "$LAST_OUT" in
+    *"guest: STOP no seed in "*"picture: ERROR the guest ended with exit 3, not END after 8 frames (4)") echo "ok:   without SAVE the run starts from an empty save dir" ;;
+    *) echo "FAIL: route-compare without SAVE: $LAST_OUT"; fail=1 ;;
+  esac
+else
+  echo "skip: route-compare SAVE runs (no pid namespace here)"
+fi
+expect 2 "route-compare SAVE: a missing directory is an ERROR" rcs "$RCS/nosuch"
+case "$LAST_OUT" in *"picture: ERROR SAVE $RCS/nosuch is not a directory") ;; *) echo "FAIL: route-compare SAVE missing: $LAST_OUT"; fail=1 ;; esac
+expect 2 "route-compare SAVE: with OURS nothing runs, so it is an ERROR" rcs "$RCS/seed" OURS="$RCS_RCD/ours"
+case "$LAST_OUT" in *"picture: ERROR SAVE needs a run of the real program, but OURS runs nothing") ;; *) echo "FAIL: route-compare SAVE with OURS: $LAST_OUT"; fail=1 ;; esac
+
 # --- round 116 (findings, reviews 198/196/180): golden-check uses the build directory it is given
 # (BUILD) for the guest and the ELF, and keeps its temporary files inside it, not in /tmp. No ROM,
 # no game: a stub replay tool names where it was asked to write its probe image.
