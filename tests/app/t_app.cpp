@@ -46,16 +46,9 @@
 //   present-cap   replays of 10 ms behind a guest that publishes at once (the queue never empties
 //                 until the end): every 4th frame is still shown, and the last
 //   present-all   the same guest one frame every 150 ms (the app ahead): every frame is shown
-// The skip rules (round 115, --ei skip; app.cpp skip_present):
-//   skip-rules    each rule's answer for the backlog, the frames unshown in a row and the time
-//                 since the last present, case by case
-//   present-backlog  rule 1, replays of 10 ms behind a guest that publishes at once: frames go
-//                 unshown, but the last two frames (one newer frame or none) are both shown
-//   present-cap1  rule 2, the same: never two frames in a row unshown, and one often
-//   present-refresh  rule 3, replays of 20 ms (longer than a refresh) behind the same guest:
-//                 every frame is shown, though a newer one is always ready
-//   present-refresh-short  rule 3, replays of 2 ms: frames within a refresh of the last present
-//                 go unshown, at most 3 in a row
+// The skip rules (round 115, --ei skip; app.cpp skip_present; round 130 removed rules 1-3):
+//   skip-rules    rules 0 and 4's answer for the backlog, the frames unshown in a row and whether
+//                 the screens changed, case by case
 //   present-changed  rule 4, the guest one frame every 150 ms (the app ahead), the screens
 //                 changing on every second frame: exactly the frames that change them are shown,
 //                 the END line counts the others as unchanged and none as behind a newer one
@@ -83,6 +76,7 @@
 //                 two after the one before on its screen, and over a 3 s window at least 95 % of
 //                 the new pictures on each display are 2 refreshes apart, none earlier than queued
 //   skip-low, skip-high  --ei skip -1 and 5: refused by name at the start, no guest, nothing left
+//   skip-1, skip-2, skip-3  round 130: the removed rules' numbers, refused the same way
 //   pause-changed  rule 4 and "pause", only the first frame changing the screens: the first frame
 //                 after the resume is shown all the same (new surfaces), and no other
 //   timer-fails   --ei profile 1 where the timer query's begin fails (the RG DS since round 107):
@@ -114,8 +108,7 @@ extern "C" jlong Java_dev_oot3dnative_app_Main_start(
     jint wait_ms, jint depthcheck, jint profile, jint audio, jint audio_hw, jstring image,
     jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms, jint skip);
 extern "C" void Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass, jlong);
-bool skip_present(int rule, uint32_t newer, uint32_t in_row, uint64_t since_ns,
-                  bool changed);  // app.cpp
+bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed);  // app.cpp
 int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t latency,
                         int64_t period);  // app.cpp, round 130
 extern "C" jboolean Java_dev_oot3dnative_app_Main_running(JNIEnv*, jclass, jlong);
@@ -487,78 +480,27 @@ int main(int argc, char** argv) {
       check(skipped == 0, "a frame was not shown though the app was ahead");
     }
   } else if (strcmp(g_case, "skip-rules") == 0) {
-    struct C { int rule; uint32_t newer, in_row; uint64_t since_ns; bool skip; bool changed = true; };
-    const uint64_t kNone = UINT64_MAX, kShort = 16000000, kLong = 16700000;  // a refresh: 16.67 ms
+    struct C { int rule; uint32_t newer, in_row; bool skip; bool changed = true; };
     const C cases[] = {
         // 0 newest: any newer frame, at most 3 in a row
-        {0, 0, 0, kShort, false}, {0, 1, 0, kLong, true}, {0, 3, 2, kNone, true},
-        {0, 1, 3, kShort, false}, {0, 2, 3, kShort, false},
-        // 1 backlog: two or more newer frames, at most 3 in a row
-        {1, 0, 0, kShort, false}, {1, 1, 0, kShort, false}, {1, 2, 0, kLong, true},
-        {1, 3, 2, kShort, true}, {1, 2, 3, kShort, false},
-        // 2 cap1: any newer frame, never two in a row
-        {2, 0, 0, kShort, false}, {2, 1, 0, kLong, true}, {2, 3, 0, kNone, true},
-        {2, 1, 1, kShort, false}, {2, 3, 2, kShort, false},
-        // 3 refresh: any newer frame within a refresh of the last present, at most 3 in a row
-        {3, 0, 0, kShort, false}, {3, 1, 0, kShort, true}, {3, 3, 2, 0, true},
-        {3, 1, 0, kLong, false}, {3, 3, 0, kNone, false}, {3, 1, 3, kShort, false},
-        // rules 0-3 do not look at whether the screens changed
-        {0, 0, 0, kShort, false, false}, {1, 1, 0, kShort, false, false},
-        {2, 0, 0, kNone, false, false}, {3, 1, 0, kLong, false, false},
-        // 4 changed: an unchanged frame never shown; a changed one as rule 1
-        {4, 0, 0, kNone, true, false}, {4, 0, 3, kShort, true, false}, {4, 1, 0, kLong, true, false},
-        {4, 0, 0, kShort, false}, {4, 1, 0, kShort, false}, {4, 2, 0, kLong, true},
-        {4, 3, 2, kShort, true}, {4, 2, 3, kShort, false},
+        {0, 0, 0, false}, {0, 1, 0, true}, {0, 3, 2, true}, {0, 1, 3, false}, {0, 2, 3, false},
+        // rule 0 does not look at whether the screens changed
+        {0, 0, 0, false, false}, {0, 1, 0, true, false},
+        // 4 changed: an unchanged frame never shown; a changed one only behind two or more newer
+        // frames, at most 3 in a row
+        {4, 0, 0, true, false}, {4, 0, 3, true, false}, {4, 1, 0, true, false},
+        {4, 0, 0, false}, {4, 1, 0, false}, {4, 2, 0, true}, {4, 3, 2, true}, {4, 2, 3, false},
     };
     int n = 0;
     for (const C& c : cases) {
       ++n;
-      if (skip_present(c.rule, c.newer, c.in_row, c.since_ns, c.changed) == c.skip) continue;
+      if (skip_present(c.rule, c.newer, c.in_row, c.changed) == c.skip) continue;
       char what[160];
-      snprintf(what, sizeof what, "rule %d, %u newer, %u in a row, %llu ns since, %s: %s", c.rule,
-               c.newer, c.in_row, (unsigned long long)c.since_ns,
-               c.changed ? "changed" : "unchanged", c.skip ? "shown" : "skipped");
+      snprintf(what, sizeof what, "rule %d, %u newer, %u in a row, %s: %s", c.rule, c.newer,
+               c.in_row, c.changed ? "changed" : "unchanged", c.skip ? "shown" : "skipped");
       check(false, what);
     }
     printf("skip-rules: %d cases\n", n);
-  } else if (strcmp(g_case, "present-backlog") == 0 || strcmp(g_case, "present-cap1") == 0 ||
-             strcmp(g_case, "present-refresh") == 0 || strcmp(g_case, "present-refresh-short") == 0) {
-    const bool refresh = strcmp(g_case, "present-refresh") == 0;
-    const bool short_replays = strcmp(g_case, "present-refresh-short") == 0;
-    fake::frame_ms(refresh ? 20 : short_replays ? 2 : 10);
-    Args a;
-    a.frames = 60;
-    a.skip = strcmp(g_case, "present-backlog") == 0 ? 1 : refresh || short_replays ? 3 : 2;
-    start(a);
-    const char* end = fake::log_wait("END ", 20000);
-    check(end != nullptr && strncmp(end, "END ok: frames read 60, published 60,", 37) == 0,
-          "the run did not end ok with every frame read");
-    char rule[64];
-    snprintf(rule, sizeof rule, "present: skip rule %d", a.skip);
-    check(fake::log_lines(rule) == 1, "the run does not name its skip rule");
-    check(fake::frames_replayed() == 60, "not every frame replayed");
-    check(fake::frames_at_last_swap() == 60, "the last frame was not the one shown last");
-    const int shown = fake::swaps() / 2, skipped = 60 - shown;
-    printf("%s: 60 frames, %d swaps, at most %d frames per present\n", g_case, fake::swaps(),
-           fake::most_frames_per_present());
-    char line[200];
-    snprintf(line, sizeof line, "not shown, a newer frame ready: %d;", skipped);
-    check(end != nullptr && strstr(end, line) != nullptr,
-          "the END line's count of frames not shown is not frames - presents");
-    if (a.skip == 1) {
-      check(skipped > 0, "no frame went unshown behind a full queue");
-      check(fake::most_frames_per_present() <= 4, "more than 3 frames in a row went unshown");
-      check(fake::frame_shown(59), "frame 59 (one newer frame published) was not shown");
-    } else if (a.skip == 2) {
-      check(fake::most_frames_per_present() == 2,
-            "not at most one frame in a row unshown, or never one");
-      check(skipped >= 20, "fewer than a third of the frames unshown behind a full queue");
-    } else if (refresh) {
-      check(skipped == 0, "a frame was not shown though a refresh had passed since the last");
-    } else {
-      check(skipped > 0, "no frame went unshown within a refresh of the last present");
-      check(fake::most_frames_per_present() <= 4, "more than 3 frames in a row went unshown");
-    }
   } else if (strcmp(g_case, "present-changed") == 0 ||
              strcmp(g_case, "present-changed-behind") == 0) {
     const bool behind = strcmp(g_case, "present-changed-behind") == 0;
@@ -819,12 +761,14 @@ int main(int argc, char** argv) {
       check(earlier == 0, "a picture shown earlier than queued");
       check(on + later == m + 1 || on + later == m, "not every picture's queued refresh counted");
     }
-  } else if (strcmp(g_case, "skip-low") == 0 || strcmp(g_case, "skip-high") == 0) {
+  } else if (strcmp(g_case, "skip-low") == 0 || strcmp(g_case, "skip-high") == 0 ||
+             strncmp(g_case, "skip-", 5) == 0) {
     Args a;
-    a.skip = strcmp(g_case, "skip-low") == 0 ? -1 : 5;  // one below and one above rules 0-4
+    // One below and one above the numbers 0-4, and (round 130) the removed rules 1-3.
+    a.skip = strcmp(g_case, "skip-low") == 0 ? -1 : strcmp(g_case, "skip-high") == 0 ? 5 : atoi(g_case + 5);
     start(a);
     char want[64];
-    snprintf(want, sizeof want, "FAIL skip %d: the rules are 0-4", a.skip);
+    snprintf(want, sizeof want, "FAIL skip %d: the rules are 0 and 4", a.skip);
     check(fake::log_wait(want, 5000) != nullptr, "no line refuses the skip extra by name");
     check(fake::log_wait("END FAIL: start-up: the skip extra is out of range", 5000) != nullptr,
           "the run did not end at its start");

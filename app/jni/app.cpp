@@ -799,7 +799,6 @@ struct Run {
   // Round 111: frames replayed and not shown because a newer one was ready, and how many in a row
   // up to now.
   uint32_t skipped = 0, skipped_in_row = 0;
-  uint64_t last_present_ns = 0;  // round 115: when the last present's swaps ended; 0 before it
   // Round 115, rule 4: frames not shown because their screens were those already shown; the
   // replay's count of screen changes at the last present (session_screen_changes()), and whether
   // the next frame must be shown whatever it holds (none shown yet, or the app is back from a
@@ -812,52 +811,35 @@ struct Run {
 constexpr uint32_t kMaxSkipped = 3;
 
 // Round 115 (ROADMAP item 87, D24, D25; docs/reviews/202): when a frame just replayed is not
-// presented (--ei skip). Every rule leaves a frame unshown only while a newer one is published,
-// so the last frame of a stretch the app keeps up with is shown. Round 111's rule (0) skipped
-// whenever a newer frame was ready, 38 % of the title's frames on the RG DS where its costs
-// needed about 20 %, and gave the picture uneven steps of 2, 3 and 4 refreshes (review 200). The
-// other rules are less eager, each measured on the RG DS (docs/perf.md, round 115):
+// presented (--ei skip). Round 111's rule (0) skipped whenever a newer frame was ready, 38 % of
+// the title's frames on the RG DS where its costs needed about 20 %, and gave the picture uneven
+// steps of 2, 3 and 4 refreshes (review 200):
 //   0 newest   a newer frame is published; at most kMaxSkipped in a row (round 111)
-//   1 backlog  two or more newer frames are published; at most kMaxSkipped in a row
-//   2 cap1     a newer frame is published and the frame before was shown: at most 1 in a row
-//   3 refresh  a newer frame is published and less than one refresh (60 Hz) has passed since the
-//              last present ended; at most kMaxSkipped in a row
 //   4 changed  the frame's screens are the ones the last present showed (no DisplayTransfer or
 //              write into a screen since, replay.h session_screen_changes()): it is not shown,
 //              whatever is published, since a present would show the same picture again; a frame
-//              with a new picture is skipped as by rule 1. On the title the game sends a new
-//              picture every second frame (ledger A359), so the other rules spend a present (two
-//              swaps, about as much as a replay, review 200) on every unchanged frame and then
-//              skip frames at random, which shows a new picture a frame late or not at all.
-// Rules 0-3 leave a frame unshown only while a newer one is published, so the last frame of a
+//              with a new picture is skipped only while two or more newer frames are published,
+//              at most kMaxSkipped in a row. On the title the game sends a new picture every
+//              second frame (ledger A359).
+// Rule 0 leaves a frame unshown only while a newer one is published, so the last frame of a
 // stretch the app keeps up with is shown; rule 4 leaves out an unchanged last frame, whose
-// picture is on the screens already.
-enum SkipRule : int {
-  kSkipNewest = 0,
-  kSkipBacklog = 1,
-  kSkipCap1 = 2,
-  kSkipRefresh = 3,
-  kSkipChanged = 4
-};
-constexpr int kSkipRules = 5;
-const char* const kSkipName[kSkipRules] = {"newest", "backlog", "cap1", "refresh", "changed"};
-constexpr uint64_t kRefreshNs = 16666667;  // the RG DS's displays: 60 Hz (docs/device-rgds.md)
+// picture is on the screens already. Round 130 (ROADMAP item 88) removed round 115's rules 1
+// (backlog), 2 (cap1) and 3 (refresh), measured and not kept (docs/perf.md, round 115): new
+// pictures go to the display's refreshes by picture_refresh() now, not by which frames are
+// shown; their numbers are refused.
+enum SkipRule : int { kSkipNewest = 0, kSkipChanged = 4 };
+constexpr int kSkipRules = 5;  // the numbers 0-4, of which 1-3 are refused
+const char* const kSkipName[kSkipRules] = {"newest", "", "", "", "changed"};
 
 }  // namespace
 
 // Whether the frame just replayed goes unshown: `newer` frames after it are published,
-// `in_row` frames before it in a row went unshown (rule 4: of those with a new picture), the last
-// present ended `since_ns` ago (UINT64_MAX before the first), `changed`: its screens are not the
-// ones the last present showed (rule 4 only). Outside the anonymous namespace so that
-// tests/app/t_app.cpp checks every rule case by case (skip-rules).
-bool skip_present(int rule, uint32_t newer, uint32_t in_row, uint64_t since_ns, bool changed) {
-  switch (rule) {
-    case kSkipChanged: return !changed || (newer >= 2 && in_row < kMaxSkipped);
-    case kSkipBacklog: return newer >= 2 && in_row < kMaxSkipped;
-    case kSkipCap1: return newer >= 1 && in_row < 1;
-    case kSkipRefresh: return newer >= 1 && in_row < kMaxSkipped && since_ns < kRefreshNs;
-    default: return newer >= 1 && in_row < kMaxSkipped;
-  }
+// `in_row` frames before it in a row went unshown (rule 4: of those with a new picture),
+// `changed`: its screens are not the ones the last present showed (rule 4 only). Outside the
+// anonymous namespace so that tests/app/t_app.cpp checks both rules case by case (skip-rules).
+bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed) {
+  if (rule == kSkipChanged) return !changed || (newer >= 2 && in_row < kMaxSkipped);
+  return newer >= 1 && in_row < kMaxSkipped;
 }
 
 namespace {
@@ -934,8 +916,8 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
         boundary::kAudioRingFrames);
     return end(r, "start-up: the audiohw extra is out of range");
   }
-  if (g_opt.skip < 0 || g_opt.skip >= kSkipRules) {
-    LOG("FAIL skip %d: the rules are 0-%d", g_opt.skip, kSkipRules - 1);
+  if (g_opt.skip != kSkipNewest && g_opt.skip != kSkipChanged) {
+    LOG("FAIL skip %d: the rules are 0 and 4", g_opt.skip);
     return end(r, "start-up: the skip extra is out of range");
   }
   // Round 104: the stream first, so that the boundary says the app reads the ring only when a
@@ -1142,11 +1124,9 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     // saved. At most kMaxSkipped frames in a row go unshown, so a replay that stays slower than
     // real time still shows every (kMaxSkipped + 1)-th frame instead of freezing the picture.
     // Round 115: which frames is the skip rule's choice (skip_present).
-    const uint64_t since = r.last_present_ns == 0 ? UINT64_MAX : now_ns() - r.last_present_ns;
     const uint32_t changes = session_screen_changes(session);
     const bool changed = r.must_show || changes != r.changes_shown;
-    if (skip_present(g_opt.skip, boundary::load(c.frame_seq) - k, r.skipped_in_row, since,
-                     changed)) {
+    if (skip_present(g_opt.skip, boundary::load(c.frame_seq) - k, r.skipped_in_row, changed)) {
       if (g_opt.skip == kSkipChanged && !changed) ++r.unchanged;  // its picture is shown already
       else ++r.skipped, ++r.skipped_in_row;
       continue;
@@ -1187,7 +1167,6 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       break;
     }
     const uint64_t t = now_ns();
-    r.last_present_ns = t;
     if (first == 0) {
       first = t;
       measure_from = first + uint64_t(g_opt.warmup_s) * 1000000000ull;
