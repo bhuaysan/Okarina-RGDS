@@ -1,7 +1,8 @@
 // The applet manager "APT:U" (docs/overnight/023-apt-lock.md). Command headers:
 // docs/reference/NS and APT Services - 3dbrew.html; request and reply of each command: its
 // own saved page. Only the commands the game's own run has asked for are answered.
-// HLE-STATUS [APT:U] partial: start-up (A43, A50, A51); HOME and sleep notifications (round 132); JumpToHomeMenu with an at-once wake-up (round 135)
+// HLE-STATUS [APT:U] partial: start-up (A43, A50, A51); HOME and sleep notifications (round 132); JumpToHomeMenu with an at-once wake-up (round 135); the app's HOME and SLEEP through the boundary (round 138)
+#include <stdio.h>
 #include <string.h>
 
 #include "handles.h"
@@ -42,6 +43,13 @@ bool g_sleep_query = false;
 bool g_sleep_accepted = false;
 // Round 132: PrepareToJumpToHomeMenu was answered and JumpToHomeMenu has not come yet.
 bool g_home_prepared = false;
+// Round 138: HOME_BUTTON_1 was notified and the Home Menu's wake-up (11) not yet received: the
+// game is on its way to the Home Menu or back (apt_can_notify), and the app's next event waits.
+// ASSUMPTION: the game answers every HOME_BUTTON_1 by going to the Home Menu (JumpToHomeMenu)
+// and receiving its wake-up, as in every traced run (rounds 132-138); flips if a run holds an app
+// event ("guest: app ... held") after a HOME the game did not follow - its later events would
+// then wait for ever.
+bool g_home_away = false;
 
 constexpr uint32_t kHomeMenu = 0x101;   // the Home Menu's AppID (NS and APT Services, AppIDs)
 
@@ -62,7 +70,15 @@ KObject* apt_notify(uint32_t notification) {
              unsigned(g_notified));
   g_notified = notification;
   if (notification == 3) g_sleep_query = true;   // NOTIFICATION_SLEEP_QUERY
+  if (notification == 1) g_home_away = true;     // NOTIFICATION_HOME_BUTTON_1
+  fprintf(stderr, "guest: APT notification %u (%s)\n", unsigned(notification),
+          notification == 1 ? "HOME_BUTTON_1" : notification == 3 ? "SLEEP_QUERY" : "?");
   return g_notification;   // APT's own reference keeps it alive after the game closes its handle
+}
+
+bool apt_can_notify() {
+  return g_notification != nullptr && !g_parameter && g_notified == 0 && !g_sleep_query &&
+         !g_sleep_accepted && !g_home_prepared && !g_home_away;
 }
 
 void apt_request(uint32_t* cmd) {
@@ -170,6 +186,7 @@ void apt_request(uint32_t* cmd) {
         hle_stop("ReplySleepNotificationComplete while notification %u is queued", unsigned(g_notified));
       g_sleep_accepted = false;
       g_notified = 6;           // NOTIFICATION_SLEEP_AWAKE
+      fprintf(stderr, "guest: APT the shell opens at once: notification 6 (SLEEP_AWAKE)\n");
       threads_signal(g_notification);
       cmd[0] = ipc_header(0x3F, 1, 0);
       cmd[1] = 0;               // result
@@ -268,6 +285,8 @@ void apt_request(uint32_t* cmd) {
       g_home_prepared = false;
       g_parameter = true;
       g_parameter_command = 11;   // COMMAND_WAKEUP_BY_PAUSE
+      fprintf(stderr, "guest: APT JumpToHomeMenu: the Home Menu wakes the application at once "
+                      "(WAKEUP_BY_PAUSE)\n");
       threads_signal(g_resume);
       cmd[0] = ipc_header(0x2C, 1, 0);
       cmd[1] = 0;               // result
@@ -311,6 +330,7 @@ void apt_request(uint32_t* cmd) {
       if (!g_parameter) hle_stop("%s with no parameter", name);
       // "NS will clear a flag in the NS state"; Glance does not (no command 8 or 9 here).
       if (!glance) g_parameter = false;
+      if (!glance && g_parameter_command == 11) g_home_away = false;   // back from the Home Menu
       cmd[0] = glance ? 0x000E0104 : 0x000D0104;   // as on the pages
       cmd[1] = 0;               // result
       cmd[2] = 0x101;           // sender AppID: Home Menu (NS and APT Services, AppIDs; A50)

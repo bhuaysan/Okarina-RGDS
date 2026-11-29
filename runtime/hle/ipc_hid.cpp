@@ -398,6 +398,10 @@ uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events) {
       fprintf(stderr, "guest: input frame %u cpad %d %d\n", unsigned(frame), int(cx), int(cy));
     g_pad = pad, g_app_touch_xy = touch_xy, g_app_touch_down = touch_down, g_app_seen = true;
     g_app_cpad = cpad;
+    // Round 138: the app's HOME or SLEEP goes where a script's HOME or SLEEP line goes (round
+    // 132, above): queued with APT, its event first in events[]; held while APT cannot take it.
+    if (const uint32_t event = capture_boundary_event(frame, apt_can_notify()); event != 0)
+      events[n++] = apt_notify(event);
     // The app's circle pad goes where the script's CPAD goes (round 096): one path below.
     g_cpad = cpad;
     app = true;

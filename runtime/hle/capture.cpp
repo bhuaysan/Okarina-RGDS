@@ -501,6 +501,28 @@ bool capture_boundary_input(uint32_t* pad, uint32_t* latched, uint32_t* touch_xy
   return true;
 }
 
+// --boundary's system event (round 138): the word the app wrote last, against the last one taken.
+uint32_t capture_boundary_event(uint32_t frame, bool can_take) {
+  if (g_boundary.control == nullptr) return 0;
+  static uint32_t taken = 0, held = 0;   // app_event starts 0 (create() empties the file)
+  const uint32_t word = boundary::load_event(*g_boundary.control);
+  if (word == taken) return 0;
+  const uint32_t kind = word & 0xFF;
+  if (kind != boundary::kEventHome && kind != boundary::kEventSleep)
+    hle_stop("boundary event: app_event 0x%08x is not an event the app writes", unsigned(word));
+  const char* name = kind == boundary::kEventHome ? "HOME" : "SLEEP";
+  if (!can_take) {
+    if (held != word)
+      fprintf(stderr, "guest: app %s at frame %u held: APT cannot take a notification yet\n", name,
+              unsigned(frame));
+    held = word;
+    return 0;
+  }
+  fprintf(stderr, "guest: app %s at frame %u queued with APT\n", name, unsigned(frame));
+  taken = word;
+  return kind == boundary::kEventHome ? 1 : 3;
+}
+
 void capture_gx(const uint32_t* entry) {
   if (!g_on) return;
   // Every command reads memory but FlushCacheRegions (5), which records its buffers itself.

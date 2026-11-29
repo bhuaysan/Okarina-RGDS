@@ -857,6 +857,47 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
     if [ "$in96_ok" -eq 1 ]; then
       echo "ok:   the app's circle pad reaches the PAD entries; a press released before a frame is seen in it; a pad past the range stops"
     fi
+    # --- round 138 (ROADMAP item 74): the app's HOME and SLEEP through the boundary's app_event ---
+    # tests/guest/b_apt_boundary.c under t_input live, which writes the events: (home) HOME before
+    # the start: held until APT is initialized and its start parameter received, then notified,
+    # and the game's way through the Home Menu ends with the wake-up 11; (sleep) SLEEP: 3, 5, 6;
+    # (both) HOME then SLEEP before the start: only the newer, SLEEP, is taken; (again) HOME, and
+    # HOME again once the app read frame 6, while the program is on its way to the Home Menu:
+    # the second is held until the first wake-up is received, then taken. The guest's app/APT
+    # lines are compared in order with their frame numbers taken out (a held event's frame
+    # depends on when the app wrote it).
+    in138_ok=1
+    for c in home sleep both again; do
+      case $c in
+        home) ev="event=home"; want_seq="1 11"
+              want_log="app HOME held|app HOME queued|APT notification 1|APT JumpToHomeMenu|" ;;
+        sleep) ev="event=sleep"; want_seq="3 5 6"
+               want_log="app SLEEP held|app SLEEP queued|APT notification 3|APT the shell opens|" ;;
+        both) ev="event=home event=sleep"; want_seq="3 5 6"
+              want_log="app SLEEP held|app SLEEP queued|APT notification 3|APT the shell opens|" ;;
+        again) ev="event=home later=6:home"; want_seq="1 11 1 11"
+               want_log="app HOME held|app HOME queued|APT notification 1|app HOME held|APT JumpToHomeMenu|app HOME queued|APT notification 1|APT JumpToHomeMenu|" ;;
+      esac
+      set +e
+      # shellcheck disable=SC2086
+      timeout -s KILL 120 "$BUILD/boundary/t_input" live "$LV/ev-$c.bin" 0 0 0 $ev -- sh tools/run-guest.sh "$FIX/guest/b_apt_boundary.elf" 30 "$FIX/guest/guest" --save-dir "$(save_dir b_apt_boundary tests/guest/b_apt_boundary.c)" --frames 30 --boundary "$LV/ev-$c.bin" >"$LV/ev-$c.txt" 2>&1; erc=$?
+      set -e
+      seq=$(sed -n 's/^debug: apt_boundary //p' "$LV/ev-$c.txt")
+      log=$(grep -a '^guest: app \|^guest: APT ' "$LV/ev-$c.txt" |
+            sed -e 's/^guest: \(app [A-Z]*\) at frame [0-9]* \(held\|queued\).*/\1 \2/' \
+                -e 's/^guest: \(APT notification [0-9]*\).*/\1/' -e 's/^guest: \(APT JumpToHomeMenu\).*/\1/' \
+                -e 's/^guest: \(APT the shell opens\).*/\1/' | tr '\n' '|')
+      if [ "$erc" -ne 0 ] || ! grep -aqx "t_input: command exit 4" "$LV/ev-$c.txt" ||
+         ! grep -aqx 'debug: PASS apt_boundary' "$LV/ev-$c.txt" || grep -aq 'FAIL\|STOP' "$LV/ev-$c.txt" ||
+         [ "$(grep -a '^guest: ' "$LV/ev-$c.txt" | tail -n 1)" != "guest: END after 30 frames" ] ||
+         [ "$seq" != "$want_seq" ] || [ "$log" != "$want_log" ]; then
+        echo "FAIL: b_apt_boundary case $c (exit $erc): notifications '$seq' (want '$want_seq'), log '$log' (want '$want_log')"
+        grep -a '^guest: STOP\|^debug: FAIL\|^t_input' "$LV/ev-$c.txt" | tail -n 3; in138_ok=0; fail=1
+      fi
+    done
+    if [ "$in138_ok" -eq 1 ]; then
+      echo "ok:   the app's HOME and SLEEP reach APT through app_event: held until APT can take them, the newest of several, a second HOME after the first wake-up"
+    fi
     # --- round 103 (docs/reviews/195): the guest's audio frames into the boundary's audio ring ---
     # Under tests/boundary/t_audio live (a consumer reading the ring on its own thread, and every
     # frame), the guest with --boundary and --audio-out: the ring carries exactly the bytes of the
