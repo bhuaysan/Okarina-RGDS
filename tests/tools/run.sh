@@ -378,6 +378,9 @@ printf '0x200:0x350\n' >"$DS/st/romfs-tree.range"; : >"$DS/st/t_bad.elf"
 : >"$DS/st/t_rc.elf"; : >"$DS/st/s_rc.elf"; : >"$DS/st/s_pass.elf"; : >"$DS/st/f_rc.elf"; : >"$DS/st/c_rc.elf"
 printf 's_rc|svc 0x99 unknown\ns_pass|svc 0x99 unknown\n' >>"$DS/st/expect.lst"
 printf 'f_rc|2|\n' >>"$DS/st/frames.lst"
+# s_in and t_in only succeed when handed their .input script (as hung s_apt_* did on the device).
+: >"$DS/st/s_in.elf"; : >"$DS/st/s_in.input"; : >"$DS/st/t_in.elf"; : >"$DS/st/t_in.input"
+printf 's_in|svc 0x99 unknown\n' >>"$DS/st/expect.lst"
 cat >"$DS/st/guest" <<'STUB'
 #!/bin/sh
 echo "guest: net seccomp=on"
@@ -390,6 +393,8 @@ case $1 in
   f_c.elf) echo "debug: PASS c"; echo "guest: END after 3 frames"; exit 4 ;;
   c_e.elf) echo "debug: VRAM read"; kill -SEGV $$ ;;
   t_rc.elf) echo "debug: PASS rc"; exit 1 ;;
+  s_in.elf) [ "$4" = "--save-dir" ] && [ "$6" = "--input-script" ] && [ "$7" = "s_in.input" ] && echo "guest: STOP svc 0x99 unknown"; exit 3 ;;
+  t_in.elf) [ "$4" = "--save-dir" ] && [ "$6" = "--input-script" ] && [ "$7" = "t_in.input" ] && echo "debug: PASS in"; exit 0 ;;
   s_rc.elf) echo "guest: STOP svc 0x99 unknown"; exit 4 ;;
   s_pass.elf) echo "guest: STOP svc 0x99 unknown"; echo "debug: PASS s"; exit 3 ;;
   f_rc.elf) echo "debug: PASS rc"; echo "guest: END after 2 frames"; exit 0 ;;
@@ -400,7 +405,7 @@ STUB
 chmod +x "$DS/st/guest"
 REPS=1 sh "$DS/st/runall.sh" >/dev/null 2>&1 || true
 ra_got=$(grep -E '^(T|S|F|C) |^DONE$' "$DS/st/rr.txt" 2>/dev/null | tr '\n' ';')
-ra_want="T t_bad pass=0/1 seccomp=1/1;T t_d pass=1/1 seccomp=1/1;T t_rc pass=0/1 seccomp=1/1;S s_a pass=1/1 seccomp=1/1;S s_rc pass=0/1 seccomp=1/1;S s_pass pass=0/1 seccomp=1/1;F f_b pass=1/1 seccomp=1/1;F f_c pass=1/1 seccomp=1/1;F f_rc pass=0/1 seccomp=1/1;C c_e killed=1/1 seccomp=1/1;C c_rc killed=0/1 seccomp=1/1;DONE;"
+ra_want="T t_bad pass=0/1 seccomp=1/1;T t_d pass=1/1 seccomp=1/1;T t_in pass=1/1 seccomp=1/1;T t_rc pass=0/1 seccomp=1/1;S s_a pass=1/1 seccomp=1/1;S s_rc pass=0/1 seccomp=1/1;S s_pass pass=0/1 seccomp=1/1;S s_in pass=1/1 seccomp=1/1;F f_b pass=1/1 seccomp=1/1;F f_c pass=1/1 seccomp=1/1;F f_rc pass=0/1 seccomp=1/1;C c_e killed=1/1 seccomp=1/1;C c_rc killed=0/1 seccomp=1/1;DONE;"
 if [ "$ra_got" = "$ra_want" ]; then
   echo "ok:   device-runall judges t/s/f/c like the host suite: fixtures, tree RomFS, input, FAIL beside PASS fails"
 else

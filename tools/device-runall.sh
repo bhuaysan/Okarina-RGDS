@@ -35,15 +35,17 @@ sec() { grep -aq '^guest: net seccomp=on' out.txt && s=$((s+1)); }
 fail() { echo "FAILRUN $n run$i rc=$rc $1" >>$R; grep -av '^svc ' out.txt | tail -6 >>$R; }
 
 for e in t_*.elf; do n=${e%.elf}; short=${n#t_}; ok=0; s=0; i=0
+  inp=; [ -e $n.input ] && inp="--input-script $n.input"
   while [ $i -lt $REPS ]; do i=$((i+1)); d=$(sd $n $i)
-    $T ./guest $e --romfs $ROMFS --save-dir $d >out.txt 2>&1; rc=$?; sec
+    $T ./guest $e --romfs $ROMFS --save-dir $d $inp >out.txt 2>&1; rc=$?; sec
     if [ $rc -eq 0 ] && grep -aq "^debug: PASS $short\$" out.txt && ! grep -aqE 'FAIL|STOP' out.txt
     then ok=$((ok+1)); else fail ""; fi
   done; echo "T $n pass=$ok/$REPS seccomp=$s/$REPS" >>$R; done
 
 while IFS='|' read -r n want; do ok=0; s=0; i=0
+  inp=; [ -e $n.input ] && inp="--input-script $n.input"
   while [ $i -lt $REPS ]; do i=$((i+1)); d=$(sd $n $i)
-    $T ./guest $n.elf --romfs $ROMFS --save-dir $d >out.txt 2>&1 </dev/null; rc=$?; sec
+    $T ./guest $n.elf --romfs $ROMFS --save-dir $d $inp >out.txt 2>&1 </dev/null; rc=$?; sec
     stop=$(grep -a '^guest: STOP ' out.txt | head -n 1)
     if [ $rc -eq 3 ] && echo "$stop" | grep -aqF -- "$want" && ! grep -aqE '^debug: PASS|^debug: FAIL' out.txt
     then ok=$((ok+1)); else fail "want=[$want] got=[$stop]"; fi
