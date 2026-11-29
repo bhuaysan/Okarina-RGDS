@@ -37,6 +37,9 @@ uint32_t g_parameter_command = 0;
 uint32_t g_notified = 0;
 // Round 132: a SLEEP_QUERY was notified and not yet answered with ReplySleepQuery.
 bool g_sleep_query = false;
+// Round 135: NOTIFICATION_SLEEP_ACCEPTED was queued and ReplySleepNotificationComplete has not
+// come yet.
+bool g_sleep_accepted = false;
 // Round 132: PrepareToJumpToHomeMenu was answered and JumpToHomeMenu has not come yet.
 bool g_home_prepared = false;
 
@@ -142,12 +145,33 @@ void apt_request(uint32_t* cmd) {
         g_sleep_query = false;
         if (g_notified != 0) hle_stop("ReplySleepQuery while notification %u is queued", unsigned(g_notified));
         g_notified = 5;
+        g_sleep_accepted = true;
         threads_signal(g_notification);
       }
       // The game also sends REPLY_REJECT after a HOME notification, with no sleep query
       // outstanding (main thread, 0x002FA198). ASSUMPTION: NS accepts a reply with no query
       // outstanding and does nothing with it; flips if NS is seen to fail it.
       cmd[0] = ipc_header(0x3E, 1, 0);
+      cmd[1] = 0;               // result
+      return;
+    case 0x003F0040:  // ReplySleepNotificationComplete
+                      // (docs/reference/APT_ReplySleepNotificationComplete - 3dbrew.html)
+      // Word 1 the AppID; the reply is the result. "Signals APT that the given AppID has prepared
+      // and is ready for the system to go into sleep mode." The game sends 0x300 after
+      // NOTIFICATION_SLEEP_ACCEPTED, once its DSP sleeps and the component is unloaded (site
+      // 0x00453F98). The shell opens again at once here (ROADMAP D30, item 74): the system
+      // sleeps and wakes, and tells the application so. ASSUMPTION: a system whose shell opens
+      // at once answers ReplySleepNotificationComplete with NOTIFICATION_SLEEP_AWAKE (6) at
+      // once and nothing else; flips if a 3DS is seen to send another notification or a
+      // parameter on waking.
+      if (cmd[1] != 0x300) hle_stop("ReplySleepNotificationComplete AppID 0x%08x", unsigned(cmd[1]));
+      if (!g_sleep_accepted) hle_stop("ReplySleepNotificationComplete with no sleep accepted");
+      if (g_notified != 0)
+        hle_stop("ReplySleepNotificationComplete while notification %u is queued", unsigned(g_notified));
+      g_sleep_accepted = false;
+      g_notified = 6;           // NOTIFICATION_SLEEP_AWAKE
+      threads_signal(g_notification);
+      cmd[0] = ipc_header(0x3F, 1, 0);
       cmd[1] = 0;               // result
       return;
     case 0x00090040:  // IsRegistered (docs/reference/APT_IsRegistered - 3dbrew.html)

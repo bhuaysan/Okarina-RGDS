@@ -8,7 +8,9 @@
 // clears it and asks InquireNotification, notes the value and main's count (woken in the idle
 // of pair k, before main has counted that pair, it notes k - 1), and answers as the game does:
 // after HOME_BUTTON_1 (1) ReplySleepQuery REPLY_REJECT with no query outstanding (0x002FA198),
-// after SLEEP_QUERY (3) REPLY_ACCEPT, which APT answers with SLEEP_ACCEPTED (5) at once.
+// after SLEEP_QUERY (3) REPLY_ACCEPT, which APT answers with SLEEP_ACCEPTED (5) at once; after
+// that (round 135) ReplySleepNotificationComplete, which the shell opening at once answers with
+// SLEEP_AWAKE (6), at once (ASSUMPTION in ipc_apt.cpp).
 static volatile uint32_t frame, n, value[4], at[4];
 static uint64_t stack[256];
 
@@ -36,6 +38,11 @@ static void notified(uint32_t arg) {
     n = n + 1;
     if (v == 1) reply_sleep_query(0);
     if (v == 3) reply_sleep_query(1);
+    if (v == 5) {
+      cmd[0] = 0x003F0040u; cmd[1] = 0x300;           // ReplySleepNotificationComplete
+      CHECK(ah_send() == 0);
+      CHECK(cmd[0] == 0x003F0040u && cmd[1] == 0);
+    }
   }
 }
 
@@ -48,10 +55,11 @@ void test_main(void) {
     vb_wait(vb_done);
     frame = frame + 1;
   }
-  CHECK(n == 3);
+  CHECK(n == 4);
   CHECK(value[0] == 1 && at[0] == 2);
   CHECK(value[1] == 3 && at[1] == 4);
   CHECK(value[2] == 5 && at[2] == 4);
+  CHECK(value[3] == 6 && at[3] == 4);
   PASS("apt_notify");
   for (;;) vb_wait(vb_done);
 }
