@@ -6,6 +6,13 @@
 # is deleted on the device, so a second run needs a fresh staged directory.
 cd "$(dirname "$0")" || exit 2
 REPS=${REPS:-10}
+# Android's toybox grep has no "\|" in a basic regex (it never matches there), so every
+# alternation below is grep -E; refuse to count anything if even that does not hold.
+printf 'debug: FAIL x\n' | grep -qE 'PASS|FAIL' || { echo "runall: ERROR grep -E has no alternation"; exit 2; }
+# A hung guest is killed after 30 s like run-guest.sh does on the host (exit 137, a failure);
+# the deliberate SIGSEGVs of c_* leave no core files.
+ulimit -c 0
+T="timeout -s KILL 30"
 R=rr.txt
 if [ -e save ]; then echo "runall: ERROR save/ exists; push a fresh staged directory" | tee $R; exit 2; fi
 : >$R; mkdir save
@@ -29,16 +36,16 @@ fail() { echo "FAILRUN $n run$i rc=$rc $1" >>$R; grep -av '^svc ' out.txt | tail
 
 for e in t_*.elf; do n=${e%.elf}; short=${n#t_}; ok=0; s=0; i=0
   while [ $i -lt $REPS ]; do i=$((i+1)); d=$(sd $n $i)
-    ./guest $e --romfs $ROMFS --save-dir $d >out.txt 2>&1; rc=$?; sec
-    if [ $rc -eq 0 ] && grep -aq "^debug: PASS $short\$" out.txt && ! grep -aq 'FAIL\|STOP' out.txt
+    $T ./guest $e --romfs $ROMFS --save-dir $d >out.txt 2>&1; rc=$?; sec
+    if [ $rc -eq 0 ] && grep -aq "^debug: PASS $short\$" out.txt && ! grep -aqE 'FAIL|STOP' out.txt
     then ok=$((ok+1)); else fail ""; fi
   done; echo "T $n pass=$ok/$REPS seccomp=$s/$REPS" >>$R; done
 
 while IFS='|' read -r n want; do ok=0; s=0; i=0
   while [ $i -lt $REPS ]; do i=$((i+1)); d=$(sd $n $i)
-    ./guest $n.elf --romfs $ROMFS --save-dir $d >out.txt 2>&1 </dev/null; rc=$?; sec
+    $T ./guest $n.elf --romfs $ROMFS --save-dir $d >out.txt 2>&1 </dev/null; rc=$?; sec
     stop=$(grep -a '^guest: STOP ' out.txt | head -n 1)
-    if [ $rc -eq 3 ] && echo "$stop" | grep -aqF -- "$want" && ! grep -aq '^debug: PASS\|^debug: FAIL' out.txt
+    if [ $rc -eq 3 ] && echo "$stop" | grep -aqF -- "$want" && ! grep -aqE '^debug: PASS|^debug: FAIL' out.txt
     then ok=$((ok+1)); else fail "want=[$want] got=[$stop]"; fi
   done; echo "S $n pass=$ok/$REPS seccomp=$s/$REPS" >>$R; done <expect.lst
 
@@ -46,18 +53,18 @@ while IFS='|' read -r n fr tree; do short=${n#f_}; ok=0; s=0; i=0
   rf=$ROMFS; [ "$tree" = tree ] && rf=$TREE
   inp=; [ -e $n.input ] && inp="--input-script $n.input"
   while [ $i -lt $REPS ]; do i=$((i+1)); d=$(sd $n $i)
-    ./guest $n.elf --romfs $rf --save-dir $d --frames $fr $inp >out.txt 2>&1 </dev/null; rc=$?; sec
+    $T ./guest $n.elf --romfs $rf --save-dir $d --frames $fr $inp >out.txt 2>&1 </dev/null; rc=$?; sec
     last=$(grep -a '^guest: ' out.txt | tail -n 1)
     if [ $rc -eq 4 ] && [ "$last" = "guest: END after $fr frames" ] && grep -aq "^debug: PASS $short\$" out.txt &&
-       ! grep -aq 'FAIL\|STOP' out.txt
+       ! grep -aqE 'FAIL|STOP' out.txt
     then ok=$((ok+1)); else fail "last=[$last]"; fi
   done; echo "F $n pass=$ok/$REPS seccomp=$s/$REPS" >>$R; done <frames.lst
 
 for e in c_*.elf; do n=${e%.elf}; ok=0; s=0; i=0
   inp=; [ -e $n.input ] && inp="--input-script $n.input"
   while [ $i -lt $REPS ]; do i=$((i+1))
-    ./guest $e $inp >out.txt 2>&1; rc=$?; sec
-    if [ $rc -eq 139 ] && grep -aq '^debug: VRAM read$' out.txt && ! grep -aq '^debug: PASS\|^debug: FAIL\|^guest: STOP' out.txt
+    $T ./guest $e $inp >out.txt 2>&1; rc=$?; sec
+    if [ $rc -eq 139 ] && grep -aq '^debug: VRAM read$' out.txt && ! grep -aqE '^debug: PASS|^debug: FAIL|^guest: STOP' out.txt
     then ok=$((ok+1)); else fail ""; fi
   done; echo "C $n killed=$ok/$REPS seccomp=$s/$REPS" >>$R; done
 echo DONE >>$R

@@ -15,6 +15,9 @@
 #        adb shell "cat /data/local/tmp/oot3ds/<run>/rr.txt"
 # Prints "device-suite: STAGED <dir> t <n> s <n> f <n> c <n>" or "device-suite: ERROR <what>".
 set -eu
+abs() { case $1 in /*) echo "$1" ;; *) echo "$PWD/$1" ;; esac; }  # before the cd below
+[ -n "${1:-}" ] && set -- "$(abs "$1")" "${2:+$(abs "$2")}"
+[ -n "${SRC:-}" ] && SRC=$(abs "$SRC")
 cd "$(dirname "$0")/.."
 err() { echo "device-suite: ERROR $*"; exit 2; }
 OUT=${1:-}
