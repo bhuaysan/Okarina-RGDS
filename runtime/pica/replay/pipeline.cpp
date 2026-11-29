@@ -78,6 +78,7 @@ Pipeline::Sent& Pipeline::sent(uint32_t program) {
     if (s == nullptr) abort();
     s->last = static_cast<uint8_t*>(malloc(kUniformAt.at[kUniforms]));
     if (s->last == nullptr) abort();
+    s->program = program;
     for (int u = 0; u < kUniforms; ++u)
       s->loc[u] = glGetUniformLocation(program, kUniformInfo[u].name);
     sent_[program] = s;
@@ -94,12 +95,13 @@ void Pipeline::set(Sent& s, Uniform u, const void* value) {
   memcpy(last, value, bytes);
   s.have[u] = true;
   const float* f = static_cast<const float*>(value);
+  const GLuint p = s.program;
   switch (i.kind) {
-    case kVec4: glUniform4fv(s.loc[u], GLsizei(i.count), f); break;
-    case kInt: glUniform1i(s.loc[u], *static_cast<const GLint*>(value)); break;
-    case kVec2: glUniform2f(s.loc[u], f[0], f[1]); break;
-    case kFloat: glUniform1f(s.loc[u], f[0]); break;
-    case kFloats: glUniform1fv(s.loc[u], GLsizei(i.count), f); break;
+    case kVec4: glProgramUniform4fv(p, s.loc[u], GLsizei(i.count), f); break;
+    case kInt: glProgramUniform1i(p, s.loc[u], *static_cast<const GLint*>(value)); break;
+    case kVec2: glProgramUniform2f(p, s.loc[u], f[0], f[1]); break;
+    case kFloat: glProgramUniform1f(p, s.loc[u], f[0]); break;
+    case kFloats: glProgramUniform1fv(p, s.loc[u], GLsizei(i.count), f); break;
   }
 }
 
@@ -455,21 +457,27 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     // The alpha is not written: what the buffer held stays, whatever the value (A291).
     mask[3] = GL_FALSE;
   }
-  uint32_t program;
+  fshader::Program program;
   const char* units_text = units != 0 ? text : nullptr;
   *stop = programs_.get(c, v, shader, units_text, &program, f.alpha_func, false, &shaders_);
   if (*stop != pica::kNumRegs) return false;
   // The uniforms of the draw's program, and of the count's: the values vshader::set_uniforms,
   // fshader::set_uniforms, textures::set_uniforms and fshader::set_fog_uniforms set, through
-  // the program's record of what it was sent last (round 118, sent()).
-  auto uniforms = [&](GLuint p) {
-    glUseProgram(p);
-    Sent& s = sent(p);
+  // the program's record of what it was sent last (round 118, sent()). Round 126: the program is
+  // a pipeline of two separate programs (fshader.h), each with its own record, the vertex one's
+  // shared by every pipeline of that vertex shader. glUseProgram(0): a program in use would
+  // override the pipeline (glBindProgramPipeline - Khronos (OpenGL ES 3).html), and targets.cpp's
+  // own passes leave theirs in use.
+  auto uniforms = [&](const fshader::Program& p) {
+    glUseProgram(0);
+    glBindProgramPipeline(p.pipeline);
+    Sent& vs = sent(p.vertex);
     const GLint bools = GLint(v.bools);
     const float depth[2] = {d.depth_scale, d.depth_offset};
-    set(s, kUC, &v.c[0][0]);
-    set(s, kUB, &bools);
-    set(s, kUDepth, depth);
+    set(vs, kUC, &v.c[0][0]);
+    set(vs, kUB, &bools);
+    set(vs, kUDepth, depth);
+    Sent& s = sent(p.fragment);
     set(s, kUConst, &c.constant[0][0]);
     for (uint32_t n = 0; n < 3; ++n) {
       const GLint unit = GLint(n);
@@ -524,7 +532,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     // sample a texture it draws into), nothing written, its depth test and alpha test as they
     // are, under an occlusion query. One such fragment stops the draw by name.
     const UnknownAlpha& u = unknown_[same];
-    uint32_t counter;
+    fshader::Program counter;
     *stop = programs_.get(c, v, shader, units_text, &counter, f.alpha_func, true, &shaders_);
     if (*stop != pica::kNumRegs) return false;
     glCopyImageSubData(u.tag, GL_TEXTURE_2D, 0, 0, 0, 0, u.copy, GL_TEXTURE_2D, 0, 0, 0, 0,
@@ -533,7 +541,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     glActiveTexture(GL_TEXTURE3);
     glBindTexture(GL_TEXTURE_2D, u.copy);
     const GLint tag_unit = 3;
-    set(sent(counter), kUTagMap, &tag_unit);
+    set(sent(counter.fragment), kUTagMap, &tag_unit);
     glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
     glDepthMask(GL_FALSE);
     if (query_ == 0) glGenQueries(1, &query_);
@@ -548,7 +556,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     *stop = 0x111;
     if (glGetError() != GL_NO_ERROR) return false;
     if (any != 0) return refuse(0x101, kReads, stop);
-    glUseProgram(program);
+    glBindProgramPipeline(program.pipeline);
   }
   glDepthMask(d.depth_write ? GL_TRUE : GL_FALSE);
   glColorMask(mask[0], mask[1], mask[2], mask[3]);

@@ -29,7 +29,7 @@ struct Fog {
 // set; FOG_LUT_DATA0 (0x0E8) when fog is on and some table entry was never written (ledger A161).
 uint32_t fog_config(const Gpu& gpu, Fog* f);
 
-// The GLSL ES 3.00 text of the fog, put before main() of the combiner's fragment shader when
+// The GLSL ES text of the fog, put before main() of the combiner's fragment shader when
 // Combiner::fog is set: `uniform vec4 pica_fog_colour` (R, G, B, and 1.0 for Z flip else 0.0),
 // `uniform vec4 pica_fog_lut[64]` (entries 2n and 2n+1 as x, y and z, w: value, difference) and
 // `vec4 pica_fog(vec4 colour)`, which reads gl_FragCoord.z (ledger A135: the PICA's depth).

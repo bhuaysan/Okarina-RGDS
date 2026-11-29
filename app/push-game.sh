@@ -1,10 +1,10 @@
 #!/bin/sh
 # Copy the owner's program image and container into the app's private storage (round 079,
-# AGENTS.md section 6), and the input scripts docs/input/*.input next to them (round 094). The
-# game's sources are the device copies the guest runs use, /data/local/tmp/oot3ds/code.elf and
-# /data/local/tmp/oot3ds/oot3d.cci; they are only read, never moved or changed. The copy runs as
-# the app's own user (run-as; the APK is debuggable), so the files belong to the app and nothing
-# else on the device can read them. The game's files never go through the host, the APK or git:
+# AGENTS.md section 1, Device), and the input scripts docs/input/*.input next to them (round
+# 094). The game's sources are the device copies the guest runs use,
+# /data/local/tmp/oot3ds/code.elf and /data/local/tmp/oot3ds/oot3d.cci; they are only read,
+# never moved or changed. The copy runs as the app's own user (run-as; the APK is debuggable),
+# so the files belong to the app and nothing else on the device can read them. The game's files never go through the host, the APK or git:
 # they are ROM-derived (AGENTS.md section 1). The input scripts are ours (presses and frame
 # numbers, in git): they go from the host to /data/local/tmp/oot3ds/input/ and from there into
 # the app's storage the same way.
