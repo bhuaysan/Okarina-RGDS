@@ -7,8 +7,10 @@
 //                reads 1-6 at a time with pauses; every frame arrives once, in order, whole
 //                (each made from its own number: a torn or stale frame fails), never more than
 //                the high-water mark unread, no wait timed out, none dropped;
+//                (also at high-water 32, the whole ring: a frame being read is never overwritten);
+//                a broken ring ends the case at once (first torn frame, 10 s at most), not at a kill;
 //     high-water the consumer reads nothing: the guest stops at 8 written and waits (alive, no
-//                timeout); one read lets it write the 9th at once;
+//                timeout); one read lets it write the 9th at once; the same at 32 and 33;
 //     stop       the app's stop request wakes the guest waiting at the high-water mark, at once;
 //     stall      the consumer stops reading for 500 ms (wait_ms 100): one wait times out, the
 //                guest then drops frames at once (counted) instead of waiting each one, and
@@ -16,12 +18,14 @@
 //                up, with one gap exactly as long as the drop count;
 //     gone       the consumer process dies: the guest's wait times out and it sees the app gone;
 //     bad        an audio_read ahead of audio_written is refused by both sides.
-//   t_audio live <file> <out.raw> -- <command...>
+//   t_audio live|live-noconsumer <file> <out.raw> -- <command...>
 //     the app's side for a guest program: creates the boundary file with a consumer, reads the
 //     audio ring on a thread of its own into <out.raw> and every frame on this one, runs the
 //     command (the guest with --boundary <file>) until it ends, drains the ring, prints
 //     "t_audio: <f> frames, <a> audio frames, timeouts guest <g> audio <t>, dropped <d>" and
-//     "t_audio: command exit <n>"; exits 0 when it could do that, 1 otherwise.
+//     "t_audio: audio_written <w>" and "t_audio: command exit <n>"; exits 0 when it could do that,
+//     1 otherwise. live-noconsumer creates the file without a consumer (audio_consumer 0): the
+//     guest must then write nothing to the ring (audio_written 0).
 #include "boundary.h"
 
 #include <pthread.h>
@@ -149,10 +153,10 @@ void layout() {
   unmap(n);
 }
 
-void wrap() {
-  constexpr uint32_t kFrames = 20000;
+void wrap(uint32_t hw, uint32_t kFrames) {
   Map m;
   if (!make_file(2000, &m)) return;
+  m.control->audio_high_water = hw;
   const pid_t p = fork();
   if (p == 0) guest(kFrames, 0);
   Control& c = *m.control;
@@ -160,7 +164,8 @@ void wrap() {
   uint32_t want = 0, torn = 0, over = 0, reads = 0;
   uint32_t x = 12345;
   const uint64_t t0 = now_us();
-  while (want < kFrames && now_us() - t0 < 60000000) {
+  // Ends at the first broken frame or index, or after 10 s (a healthy run takes well under 1 s).
+  while (want < kFrames && torn == 0 && over == 0 && now_us() - t0 < 10000000) {
     x ^= x << 13, x ^= x >> 17, x ^= x << 5;
     if (load(c.audio_written) - load(c.audio_read) > c.audio_high_water) ++over;
     bool bad;
@@ -174,21 +179,23 @@ void wrap() {
     }
     if (x % 8 == 0) sleep_us(x % 200);   // pauses: the guest meets the high-water mark often
   }
+  if (want < kFrames) request_stop(m);   // the guest ends at once instead of waiting at the mark
   const int code = child_exit(p);
-  printf("wrap: %u frames read in %u reads, %u not the next frame or not whole, %u reads saw more "
+  printf("wrap (high-water %u): %u frames read in %u reads, %u not the next frame or not whole, %u reads saw more "
          "than the high-water mark unread, timeouts %u, dropped %u\n",
-         want, reads, torn, over, c.audio_timeouts, c.audio_dropped);
+         hw, want, reads, torn, over, c.audio_timeouts, c.audio_dropped);
   CHECK(code == 0 && want == kFrames && torn == 0 && over == 0);
   CHECK(c.audio_written == kFrames && c.audio_read == kFrames);
   CHECK(c.audio_timeouts == 0 && c.audio_dropped == 0);
   unmap(m);
 }
 
-void high_water() {
+void high_water(uint32_t hw) {
   Map m;
   if (!make_file(2000, &m)) return;
+  m.control->audio_high_water = hw;
   const pid_t p = fork();
-  if (p == 0) guest(9, 0);
+  if (p == 0) guest(hw + 1, 0);
   Control& c = *m.control;
   sleep_us(300000);
   int status;
@@ -198,15 +205,15 @@ void high_water() {
   bool bad;
   const uint64_t t0 = now_us();
   const uint32_t n = read_audio(m, buf, 1, &bad);
-  while (load(c.audio_written) < 9 && now_us() - t0 < 5000000) {
+  while (load(c.audio_written) < hw + 1 && now_us() - t0 < 5000000) {
   }
   const uint64_t woke = now_us() - t0;
   const int code = child_exit(p);
-  printf("high-water: %u written while nothing was read (guest waiting: %d); after one read the "
-         "9th in %llu us; timeouts %u\n",
-         written, int(alive), (unsigned long long)woke, c.audio_timeouts);
-  CHECK(alive && written == 8 && n == 1 && number(buf) == 0);
-  CHECK(code == 0 && load(c.audio_written) == 9 && woke < 500000 && c.audio_timeouts == 0);
+  printf("high-water %u: %u written while nothing was read (guest waiting: %d); after one read "
+         "the next in %llu us; timeouts %u\n",
+         hw, written, int(alive), (unsigned long long)woke, c.audio_timeouts);
+  CHECK(alive && written == hw && n == 1 && number(buf) == 0);
+  CHECK(code == 0 && load(c.audio_written) == hw + 1 && woke < 500000 && c.audio_timeouts == 0);
   unmap(m);
 }
 
@@ -332,8 +339,10 @@ void bad() {
 int tests(const char* dir) {
   snprintf(g_path, sizeof g_path, "%s/audio.bin", dir);
   layout();
-  wrap();
-  high_water();
+  wrap(8, 20000);
+  wrap(32, 20000);
+  high_water(8);
+  high_water(32);
   stop();
   stall();
   gone();
@@ -366,13 +375,13 @@ void* audio_thread(void*) {
   }
 }
 
-int live(int argc, char** argv) {
+int live(int argc, char** argv, bool consumer) {
   if (argc < 6 || strcmp(argv[4], "--") != 0) {
     printf("usage: t_audio live <file> <out.raw> -- <command...>\n");
     return 1;
   }
   const char* why = "";
-  if (!create(argv[2], 2000, &g_live, &why, true)) {
+  if (!create(argv[2], 2000, &g_live, &why, consumer)) {
     printf("FAIL create: %s\n", why);
     return 1;
   }
@@ -416,6 +425,7 @@ int live(int argc, char** argv) {
   printf("t_audio: %u frames, %u audio frames, timeouts guest %u audio %u, dropped %u%s\n", k,
          g_audio_frames, c.guest_timeouts, c.audio_timeouts, c.audio_dropped,
          g_audio_bad ? ", FAIL audio ring" : "");
+  printf("t_audio: audio_written %u\n", c.audio_written);
   printf("t_audio: command exit %d\n", WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status));
   return g_audio_bad ? 1 : 0;
 }
@@ -424,9 +434,10 @@ int live(int argc, char** argv) {
 
 int main(int argc, char** argv) {
   setvbuf(stdout, nullptr, _IONBF, 0);
-  if (argc >= 2 && strcmp(argv[1], "live") == 0) return live(argc, argv);
+  if (argc >= 2 && strcmp(argv[1], "live") == 0) return live(argc, argv, true);
+  if (argc >= 2 && strcmp(argv[1], "live-noconsumer") == 0) return live(argc, argv, false);
   if (argc != 2) {
-    printf("usage: t_audio <dir> | t_audio live <file> <out.raw> -- <cmd...>\n");
+    printf("usage: t_audio <dir> | t_audio live|live-noconsumer <file> <out.raw> -- <cmd...>\n");
     return 1;
   }
   return tests(argv[1]);
