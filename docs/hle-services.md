@@ -41,7 +41,7 @@ page `docs/reference/SVC - 3dbrew.html`.
 | `0x21` | CreateAddressArbiter | 1 | none | `r0` result, `r1` arbiter handle | verified, site `0x0041A4A8` |
 | `0x22` | ArbitrateAddress | 48 | `r0` arbiter handle, `r1` address, `r2` type, `r3` value, `r4`/`r5` timeout ns low/high | `r0` result | `r0`, `r2`, `r3` verified, site `0x002135E0`; type 1 seen at site `0x002DF2E4`; `r1`, `r4`, `r5` from memory. Types (reference, Multi-threading): 0 signal, 1 wait-if-less-than, 2 decrement-and-wait, 3 and 4 the same with a timeout |
 | `0x23` | CloseHandle | 64 | `r0` handle | `r0` result | verified, site `0x002C136C` |
-| `0x25` | WaitSynchronizationN | 1 | `r0` timeout ns low, `r1` pointer to handle array, `r2` handle count, `r3` wait-all flag, `r4` timeout ns high | `r0` result, `r1` index of the handle that woke it | verified, site `0x0030DBE0` |
+| `0x25` | WaitSynchronizationN | 1 | `r0` timeout ns low, `r1` pointer to handle array, `r2` handle count, `r3` wait-all flag, `r4` timeout ns high | `r0` result, `r1` index of the handle that woke it (on a timeout `r0` = `0x09401BFE`, `r1` as passed; round 135) | verified, site `0x0030DBE0` |
 | `0x27` | DuplicateHandle | 1 | `r1` original handle | `r0` result, `r1` new handle | verified, site `0x00100068` |
 | `0x28` | GetSystemTick | 36 | none | `r0` ticks low, `r1` ticks high (no result code) | verified, site `0x002CE514` |
 | `0x2D` | ConnectToPort | 1 | `r1` pointer to the port name (a C string) | `r0` result, `r1` session handle | verified, site `0x002FA7BC` |

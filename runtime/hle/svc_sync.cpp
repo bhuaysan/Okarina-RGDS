@@ -11,6 +11,9 @@
 
 namespace {
 constexpr uint32_t kMaxWait = 64;   // our limit, not the kernel's: more stops
+// docs/reference/SVC - 3dbrew.html, Kernel error-codes: "Timeout occurred with
+// svcWaitSynchronization*, when timeout is not ~0".
+constexpr uint32_t kResultWaitTimeout = 0x09401BFE;
 // For STOP lines; in the order of enum class ObjKind (handles.h).
 const char* const kKindName[] = {"arbiter", "event", "mutex", "thread",
                                  "session", "memory block", "resource limit", "semaphore"};
@@ -66,15 +69,26 @@ void svc_clear_event(GuestCpu* cpu) {
 }
 
 // svc 0x25 WaitSynchronizationN. In: r0 timeout ns low, r1 pointer to the handles, r2 count,
-// r3 wait-all flag, r4 timeout ns high. Out: r0 result, r1 index of the handle that woke it.
-// Only "any of them" and "no timeout" (-1) are implemented; everything else stops.
+// r3 wait-all flag, r4 timeout ns high (the game's one wrapper, 0x0030DBD4-0x0030DBF4, loads
+// r0 and r4 from its stack arguments). Out: r0 result, r1 index of the handle that woke it.
+// Only "any of them" is implemented; wait-all stops.
 // Waitable: events, threads, semaphores and mutexes (docs/overnight/022-semaphore-wait.md,
 // 023-apt-lock.md). A thread that waits on a mutex it already holds locks it once more
 // (026-mutex-recursion.md, ledger A45).
+// The timeout (ROADMAP D30, round 135): -1 waits for ever; a positive one ends the wait when the
+// virtual clock reaches now + timeout (threads.cpp, hand_over), 0 at once when nothing is
+// signalled; either answers 0x09401BFE, "Timeout occurred with svcWaitSynchronization*, when
+// timeout is not ~0" (docs/reference/SVC - 3dbrew.html, Kernel error-codes). The game waits so
+// at 0x002C34BC (its audio thread, about 9.8 ms) and takes 0x09401BFE as a timeout: it checks
+// the level, then the description 0x3FE (0x002C34C0-0x002C34EC), and on a timeout skips the
+// ClearEvent. Any other negative timeout stops: no page gives its meaning.
+// ASSUMPTION: a timed-out wait leaves r1 as the caller passed it (no page gives r1 then; the
+// game's wrapper stores it, 0x0030DBE8, and 0x002C34C0 does not read it); flips if a page gives
+// r1 on a timeout or a game site reads the index after one.
 void svc_wait_synchronization_n(GuestCpu* cpu) {
-  const uint64_t timeout = (uint64_t(cpu->r[4]) << 32) | cpu->r[0];
+  const int64_t timeout = int64_t((uint64_t(cpu->r[4]) << 32) | cpu->r[0]);
   const uint32_t list = cpu->r[1], count = cpu->r[2], wait_all = cpu->r[3];
-  if (timeout != ~uint64_t(0)) hle_stop("WaitSynchronizationN with a timeout of %lld ns", (long long)timeout);
+  if (timeout < -1) hle_stop("WaitSynchronizationN with a timeout of %lld ns", (long long)timeout);
   if (wait_all != 0) hle_stop("WaitSynchronizationN for all of %u handles", unsigned(count));
   if (count == 0 || count > kMaxWait) hle_stop("WaitSynchronizationN on %u handles", unsigned(count));
   // docs/reference/SVC - 3dbrew.html lists 0xE0E01BF5 "an invalid address was used", but no
@@ -99,6 +113,11 @@ void svc_wait_synchronization_n(GuestCpu* cpu) {
         objects[i]->kind != ObjKind::semaphore && objects[i]->kind != ObjKind::mutex)
       hle_stop("WaitSynchronizationN on a %s", kKindName[unsigned(objects[i]->kind)]);
   }
-  cpu->r[1] = threads_wait_any(objects, count);
+  const uint32_t index = threads_wait_any(objects, count, timeout);
+  if (index == kWaitTimedOut) {
+    cpu->r[0] = kResultWaitTimeout;
+    return;
+  }
+  cpu->r[1] = index;
   cpu->r[0] = kResultSuccess;
 }
