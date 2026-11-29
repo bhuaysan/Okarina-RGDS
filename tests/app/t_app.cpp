@@ -1102,7 +1102,7 @@ int main(int argc, char** argv) {
     check(end != nullptr && strstr(end, "ended: the guest went quiet") != nullptr,
           "the END line does not say the guest went quiet");
     check(s < 3.0, "the run took 3 s or more to end");
-    check(fake::log_lines("FAIL the guest did not end within 1000 ms of the stop: ended by SIGTERM") == 1,
+    check(fake::log_lines("FAIL the guest did not end within 1000 ms of the stop request: ended by SIGTERM") == 1,
           "no line names the SIGTERM");
     check(reaped(guest_pid(0)), "the guest was not reaped");
     check(fake::streams_open() == 0, "a stream is left open");
@@ -1119,7 +1119,7 @@ int main(int argc, char** argv) {
     const double s = double(t1.tv_sec - t0.tv_sec) + double(t1.tv_nsec - t0.tv_nsec) / 1e9;
     check(end != nullptr && strstr(end, "guest exit 137;") != nullptr,
           "the guest that ignores SIGTERM was not killed");
-    check(fake::log_lines("FAIL the guest did not end within 1000 ms of the stop: killed after SIGTERM did not end it") == 1,
+    check(fake::log_lines("FAIL the guest did not end within 1000 ms of the stop request: killed after SIGTERM did not end it") == 1,
           "no line names the kill after SIGTERM");
     // 300 ms quiet + 1000 ms grace + 500 ms SIGTERM wait, and not much more than that.
     check(s >= 1.7 && s < 2.8, "the kill did not come 500 ms after the SIGTERM, and soon");
