@@ -47,8 +47,9 @@ bool gsp_idle_possible();
 // channel 2, once the start-up pipe write has started the DSP; nullptr before (ledger A78);
 // ipc_dsp.cpp.
 KObject* dsp_audio_frame();
-// True once the start-up pipe write has started the DSP: from then on the scheduler raises an
-// audio frame every 160/32728 s of the virtual clock (D23, ledger A299); ipc_dsp.cpp.
+// True once the start-up pipe write has started the DSP and while it is not asleep (round 135,
+// D30): then the scheduler raises an audio frame every 160/32728 s of the virtual clock (D23,
+// ledger A299); ipc_dsp.cpp.
 bool dsp_started();
 // The guest's --audio-out argument: a WAV file (32728 Hz, stereo, s16) that receives every
 // audio frame the DSP's mixer makes (round 098). Called by main() before the game starts; false,

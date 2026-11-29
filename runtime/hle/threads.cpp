@@ -130,8 +130,11 @@ bool g_audio_on = false;
 uint64_t g_audio_k = 0;
 uint32_t g_audio_frames = 0;
 
-// When the next audio frame is due, or UINT64_MAX while the DSP has not started (A78).
+// When the next audio frame is due, or UINT64_MAX while the DSP has not started (A78) or sleeps
+// (D30, round 135: no audio frames from its sleep request until it is woken; the first after the
+// wake-up is the first grid point after the clock then, as at start-up, A300).
 uint64_t audio_due() {
+  if (g_audio_on && !dsp_started()) g_audio_on = false;
   if (!g_audio_on) {
     if (!dsp_started()) return UINT64_MAX;
     g_audio_on = true;

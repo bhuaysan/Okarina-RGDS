@@ -3,7 +3,7 @@
 // own saved page, DSP_<command> - 3dbrew.html. The DSP's firmware is never run (PLAN.md §6.1,
 // risk R4): its work on the shared memory is done here, once per audio frame - the voice
 // protocol (round 097) and the mixer (round 098, spike S15 round C).
-// HLE-STATUS [dsp::DSP] partial: audio frame on the virtual clock (D23); mix 0 and, round 121, the aux buses 1, 2 through structure 8; no DSP effects, no front bypass, stereo only
+// HLE-STATUS [dsp::DSP] partial: audio frame on the virtual clock (D23); mix 0 and, round 121, the aux buses 1, 2 through structure 8; no DSP effects, no front bypass, stereo only; round 135: sleep (pipe state 3, RecvData 1) and wake-up (state 2)
 #include <fcntl.h>
 #include <stdint.h>
 #include <string.h>
@@ -45,6 +45,12 @@ constexpr uint16_t kPipeAnswer[16] = {15,     0x8000, 0x8002, 0x8902, 0x8992, 0x
 uint32_t g_pipe_left = 0;      // bytes of kPipeAnswer not read yet (its tail)
 bool g_pipe_written = false;   // WriteProcessPipe was answered (it is answered once)
 bool g_signal_due = false;     // the next SetSemaphore 0x4000 signals the pipe event (A59)
+// Round 135 (D30): the game put the DSP to sleep (pipe state 3) and has not woken it (state 2)
+// yet: no audio frame is raised meanwhile (dsp_started). g_reply: the DSP's reply register 0
+// holds a value not read yet (RecvDataIsReady, RecvData); the only one is the 1 that answers the
+// sleep request.
+bool g_asleep = false;
+bool g_reply = false;
 
 void dsp_memory_map() {
   if (!guest_range_free(kDspMemory, kDspMemorySize)) hle_stop("DSP memory is mapped already");
@@ -634,7 +640,7 @@ void dsp_audio_out_frame() {
 // round 098 the mixer too: one frame of 160 stereo samples, appended to the --audio-out file if
 // one is given; since round 103 also to the boundary's audio ring when the app reads it (the
 // guest may wait there, D24).
-bool dsp_started() { return g_pipe_written; }
+bool dsp_started() { return g_pipe_written && !g_asleep; }
 
 KObject* dsp_audio_frame() {
   if (!g_pipe_written) return nullptr;
@@ -681,7 +687,7 @@ void dsp_request(uint32_t* cmd) {
       // mapped buffer the DSP reads (IPC, Buffer Mapping Translation), 5 the component. The
       // game sends its component from its own data, site 0x002FA810 (caller 0x00422E54).
       const uint32_t size = cmd[1], desc = cmd[4], addr = cmd[5];
-      if (g_loaded) hle_stop("LoadComponent twice");
+      if (g_loaded || (g_pipe_written && !g_asleep)) hle_stop("LoadComponent twice");
       if ((cmd[2] & 0xFFFF) != 0xFF || (cmd[3] & 0xFFFF) != 0xFF || size == 0 ||
           size > 0x0FFFFFFF || desc != ((size << 4) | 0xA))
         hle_stop("LoadComponent size 0x%x masks 0x%x 0x%x descriptor 0x%08x", unsigned(size),
@@ -691,7 +697,7 @@ void dsp_request(uint32_t* cmd) {
       // The component is RSA-signed DSP firmware; it is not read or run here. "Loaded" = 1:
       // with 0 the game's next step fails and ends in its fatal path (0x002FA290, ledger A56).
       g_loaded = true;
-      dsp_memory_map();
+      if (!g_asleep) dsp_memory_map();   // round 135: a reload after the sleep's unload keeps it
       cmd[0] = ipc_header(0x11, 2, 2);
       cmd[1] = 0;               // result
       cmd[2] = 1;               // component loaded
@@ -699,12 +705,38 @@ void dsp_request(uint32_t* cmd) {
       cmd[4] = addr;
       return;
     }
+    case 0x00120000:  // UnloadComponent (docs/reference/DSP_UnloadComponent - 3dbrew.html)
+      // No words; reply word 1 the result. Round 135: the game unloads the component after it
+      // has put the DSP to sleep (sub_002CE818: its eight sleep callbacks, then UnloadComponent
+      // through 0x0030E3DC from 0x002CE864 while its own "loaded" byte is set) and marks the DSP
+      // asleep. Only that unload is answered: the component counts as not loaded, the DSP stays
+      // asleep (no audio frames) and its memory stays mapped with what it holds.
+      // ASSUMPTION: DSP memory stays mapped and keeps its bytes across UnloadComponent and the
+      // next LoadComponent; flips if a page or the game shows it unmapped or cleared (the game
+      // copies 0x1080 bytes of its area away before and back after, 0x0044AD24, 0x0044AA34,
+      // and so does not rely on it).
+      if (!g_loaded || !g_asleep) hle_stop("UnloadComponent while the DSP is not asleep");
+      g_loaded = false;
+      cmd[0] = ipc_header(0x12, 1, 0);
+      cmd[1] = 0;               // result
+      return;
     case 0x00150082: {  // RegisterInterruptEvents
                         // (docs/reference/DSP_RegisterInterruptEvents - 3dbrew.html)
       // Word 1 the interrupt, 2 the channel, 3 the descriptor 0x0, 4 the event (0 unregisters).
       // "Interrupts with interupt=2 are related to pipes", channel 2 is AUDIO (the page
       // DSP_WriteProcessPipe). The game sends 2, 2 and a STICKY event it has just made (site
-      // 0x002DCECC, caller 0x002FA308). Unregistering and every other interrupt or channel stop.
+      // 0x002DCECC, caller 0x002FA308). Every other interrupt or channel stops.
+      // Round 135: handle 0 is "unregister the event that was previous registered" (the page).
+      // The game unregisters after the DSP's sleep, once it holds the DSP lock (from 0x002E1DD4)
+      // and has closed its handle to the event (0x0044ADB8); waking, it registers a new one.
+      if (cmd[1] == 2 && cmd[2] == 2 && cmd[3] == 0 && cmd[4] == 0) {
+        if (g_pipe_event == nullptr) hle_stop("RegisterInterruptEvents: unregister with none registered");
+        object_release(g_pipe_event);
+        g_pipe_event = nullptr;
+        cmd[0] = ipc_header(0x15, 1, 0);
+        cmd[1] = 0;             // result
+        return;
+      }
       KObject* event = handle_get(cmd[4], ObjKind::event);
       if (cmd[1] != 2 || cmd[2] != 2 || cmd[3] != 0 || event == nullptr)
         hle_stop("RegisterInterruptEvents interrupt %u channel %u handle 0x%08x",
@@ -751,12 +783,41 @@ void dsp_request(uint32_t* cmd) {
       if (!guest_range_ok(addr, 4)) hle_stop("WriteProcessPipe buffer 0x%08x", unsigned(addr));
       uint16_t first;
       memcpy(&first, reinterpret_cast<const void*>(addr), 2);   // may be unaligned
-      if (first != 0) hle_stop("WriteProcessPipe first halfword 0x%x", unsigned(first));
-      if (!g_loaded) hle_stop("WriteProcessPipe before LoadComponent");
-      if (g_pipe_written) hle_stop("WriteProcessPipe twice");
-      g_pipe_written = true;
-      g_pipe_left = sizeof kPipeAnswer;
-      g_signal_due = true;
+      // Round 135: after a HOME or SLEEP notification the game writes 3 to put the started DSP
+      // to sleep (0x0044ACB4-0x0044ACCC: 1 when its argument is 0, 3 otherwise) and polls
+      // RecvDataIsReady and RecvData of register 0, sleeping 1 ms between tries, until the value
+      // is 1 (0x0044ACDC-0x0044AD54); then it takes the DSP lock (0x0044AD28-0x0044AD98) and
+      // copies 0x1080 bytes of its DSP area away (0x0044AD24). Its sound thread holds that lock
+      // while it waits for the pipe event (0x002E1BA0, from 0x00489B3C): only that event lets
+      // it go. Waking, the game writes 2 and waits for the pipe event and reads the structure
+      // addresses as at start-up (0x0044AA18-0x0044AA90). The page (DSP_WriteProcessPipe -
+      // 3dbrew.html) names the second halfword "Change DSP state" and gives no values: 3 and 2
+      // are the game's.
+      // The sleep (D30): the DSP raises its interrupt once, here, and no audio frame until it is
+      // woken. Its reply register 0 holds 1 at once: the game reads nothing after the sleep but
+      // that 1, and a DSP that never answered 1 would hold it in that loop for ever.
+      // ASSUMPTION: a DSP answers a sleep request with 1 in reply register 0, readable at once;
+      // flips if a DSP is seen to answer later or with another value.
+      // ASSUMPTION: a sleeping DSP answers its wake-up as it answers its start (the same
+      // structure addresses on pipe 2, the pipe event at the next SetSemaphore 0x4000) and keeps
+      // its memory; flips if a DSP is seen to answer a wake-up otherwise.
+      if (first == 3 && g_pipe_written && !g_asleep && !g_reply) {
+        if (g_pipe_event == nullptr) hle_stop("WriteProcessPipe sleep with no pipe event registered");
+        g_asleep = true;
+        g_reply = true;
+        threads_signal(g_pipe_event);
+      } else if (first == 2 && g_asleep && !g_reply) {
+        g_asleep = false;
+        g_pipe_left = sizeof kPipeAnswer;
+        g_signal_due = true;
+      } else {
+        if (first != 0) hle_stop("WriteProcessPipe first halfword 0x%x", unsigned(first));
+        if (!g_loaded) hle_stop("WriteProcessPipe before LoadComponent");
+        if (g_pipe_written) hle_stop("WriteProcessPipe twice");
+        g_pipe_written = true;
+        g_pipe_left = sizeof kPipeAnswer;
+        g_signal_due = true;
+      }
       cmd[0] = ipc_header(0xD, 1, 0);
       cmd[1] = 0;               // result
       return;
@@ -817,6 +878,26 @@ void dsp_request(uint32_t* cmd) {
       cmd[2] = (a << 1) + 0x1FF40000;
       return;
     }
+    case 0x00020040:  // RecvDataIsReady (docs/reference/DSP_RecvDataIsReady - 3dbrew.html)
+      // Word 1 the register number; reply word 2 "Reply Register Update Flag (0 = not ready, 1 =
+      // ready)". The game asks for register 0 after putting the DSP to sleep (wrapper
+      // 0x004537E4, from 0x0044ACE8) and reads the low byte (0x0044ACEC). Round 135.
+      if (cmd[1] != 0) hle_stop("RecvDataIsReady register %u", unsigned(cmd[1]));
+      if (!g_reply) hle_stop("RecvDataIsReady with no reply of the DSP to come");
+      cmd[0] = ipc_header(2, 2, 0);
+      cmd[1] = 0;               // result
+      cmd[2] = 1;               // ready
+      return;
+    case 0x00010040:  // RecvData (docs/reference/DSP_RecvData - 3dbrew.html)
+      // Word 1 the register number; reply word 2 "u16, Register value". The game reads register
+      // 0 once it is ready (wrapper 0x00453884, from 0x0044ACFC) and waits for 1 (see
+      // WriteProcessPipe). Round 135.
+      if (cmd[1] != 0 || !g_reply) hle_stop("RecvData register %u", unsigned(cmd[1]));
+      g_reply = false;
+      cmd[0] = ipc_header(1, 2, 0);
+      cmd[1] = 0;               // result
+      cmd[2] = 1;               // the sleep's answer
+      return;
     case 0x001F0000:  // GetHeadphoneStatus (docs/reference/DSP_GetHeadphoneStatus - 3dbrew.html)
       // Reply word 2, u8: 0 = not inserted. The game asks through 0x0044A200 (site 0x0044A21C)
       // at start-up, on wake-up and later (0x004234E0, 0x004372E4, 0x00489BBC). Headphones are
