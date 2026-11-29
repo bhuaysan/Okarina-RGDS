@@ -90,3 +90,26 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_stick(JNIEnv*, 
   g_sample.cpad = cpad;
   publish();
 }
+
+// Round 138 (ROADMAP item 74): Main.java's onPause, on the UI thread - the app_event word's one
+// writer, as for the input block: HOME (boundary::kEventHome) or SLEEP (kEventSleep) for the
+// game, taken by the guest at a later frame once APT can take a notification
+// (runtime/shared/boundary.h, "System events"). Before the boundary exists there is no game to
+// tell; after the run's end the word is written and nobody reads it.
+extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_system(JNIEnv*, jclass, jint event) {
+  const char* name = event == jint(boundary::kEventHome)    ? "HOME"
+                     : event == jint(boundary::kEventSleep) ? "SLEEP"
+                                                            : nullptr;
+  if (name == nullptr) {
+    LOG("FAIL system event %d: not HOME or SLEEP, not sent", int(event));
+    return;
+  }
+  boundary::Control* c = __atomic_load_n(&g_control, __ATOMIC_ACQUIRE);
+  if (c == nullptr) {
+    LOG("system event %s: no run to tell", name);
+    return;
+  }
+  boundary::send_event(*c, uint32_t(event));
+  LOG("system event %s written for the guest (app_event 0x%08x)", name,
+      unsigned(boundary::load(c->app_event)));
+}

@@ -67,6 +67,9 @@ bool dsp_audio_out_set(const char* path, const char** why);
 // Round 132: a script line "<frame> HOME" or "<frame> SLEEP" that is due (like every line, once
 // the shared memory is mapped): its notification is queued with APT (apt_notify) and APT's
 // notification event comes first in events[], so up to three events come back.
+// Round 138: without the script, the app's HOME or SLEEP (the boundary's app_event,
+// capture_boundary_event) is queued the same way, at the first frame APT can take it
+// (apt_can_notify).
 uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events);
 // Round 132: the system's notification for the application (docs/reference/NS and APT Services -
 // 3dbrew.html, "Notification": 1 HOME_BUTTON_1, 3 SLEEP_QUERY) is queued for InquireNotification
@@ -74,6 +77,11 @@ uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events);
 // holds the scheduler's lock: hid_input_frame from idle_vblank). Stops by name before
 // Initialize or while a notification is still queued; ipc_apt.cpp.
 KObject* apt_notify(uint32_t notification);
+// Round 138: whether APT can take a notification now (ipc_apt.cpp): Initialize was answered and
+// its start parameter received, none is queued, and neither a HOME (from its notification to the
+// Home Menu's wake-up being received) nor a sleep (from SLEEP_QUERY to SLEEP_AWAKE being asked
+// for) is on its way. The app's events wait while it is false; the script's lines do not.
+bool apt_can_notify();
 // VRAM, mapped read-only for the game and registered (ledger A76); called once by hle_init().
 void gsp_vram_map();
 
@@ -145,6 +153,12 @@ void capture_boundary_audio(const int16_t* frame);
 // circle pad (X s16 in bits 0-15, Y s16 in 16-31).
 bool capture_boundary_input(uint32_t* pad, uint32_t* latched, uint32_t* touch_xy,
                             uint32_t* touch_down, uint32_t* cpad);
+// --boundary (round 138): the app's system event (runtime/shared/boundary.h, "System events"),
+// as APT's notification: 1 (HOME_BUTTON_1) for HOME, 3 (SLEEP_QUERY) for SLEEP, the values of a
+// script's HOME and SLEEP lines; 0 when the app wrote none since the last one taken, without
+// --boundary, or when `can_take` is false - the event is then held (named once in the log) and
+// returned at a later call. A word that is not an event the app writes stops by name.
+uint32_t capture_boundary_event(uint32_t frame, bool can_take);
 // A GX command about to run: unless it is FlushCacheRegions, first the linear-heap bytes changed
 // since they were last recorded (ledger A111), then its 8 words.
 void capture_gx(const uint32_t* entry);

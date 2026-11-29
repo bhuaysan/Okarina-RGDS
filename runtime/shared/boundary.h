@@ -43,6 +43,9 @@
 // of its own after the frame slots, with its indices and constants on the control page at
 // 0x200-0x307. The app says at create() whether it reads the ring; only then does the guest
 // write it and wait on it (D24's back-pressure). See "Audio" below.
+// Round 138 (ROADMAP item 74, D21: the integrator's approval; layout version 5) adds one word the
+// app writes, app_event (0x180, a cache line of its own): the system's HOME and SLEEP for the
+// game, the app's own leaving the screen. See "System events" below.
 #ifndef RUNTIME_SHARED_BOUNDARY_H
 #define RUNTIME_SHARED_BOUNDARY_H
 
@@ -69,8 +72,9 @@
 namespace boundary {
 
 constexpr uint32_t kMagic = 0x4233544Fu;  // the bytes "OT3B" in file order (review 117's nit)
-// 2: the input block (round 082); 3: stick, latch (096); 4: the audio ring (round 103)
-constexpr uint32_t kLayoutVersion = 4;
+// 2: the input block (round 082); 3: stick, latch (096); 4: the audio ring (round 103);
+// 5: app_event (round 138)
+constexpr uint32_t kLayoutVersion = 5;
 constexpr uint32_t kPage = 0x1000;
 // The ring: one slot the guest writes, one the app renders, one ready (S11).
 constexpr uint32_t kFrameSlots = 3;
@@ -145,7 +149,11 @@ struct Control {              // offset 0, one page
                               //       sample the guest acknowledged last (the latch, round 096)
   uint8_t pad3[0x140 - 0x118];
   uint32_t input_ack;         // 0x140 guest: the input_seq of the last sample it read (round 096)
-  uint8_t pad4[0x200 - 0x144];
+  uint8_t pad4[0x180 - 0x144];
+  uint32_t app_event;         // 0x180 app: the newest system event in bits 0-7 (kEventHome,
+                              //       kEventSleep), the count of events written in bits 8-31;
+                              //       0 before the first ("System events" below, round 138)
+  uint8_t pad4a[0x200 - 0x184];
   // 0x200-0x307: the audio ring (round 103, "Audio" below); each counter on a cache line of its
   // own, the app's constants together.
   uint32_t audio_written;     // 0x200 guest: audio frames written in total (frame n is in entry
@@ -186,7 +194,7 @@ static_assert(offsetof(Control, input_seq) == 0x100 && offsetof(Control, input_p
 static_assert(offsetof(Control, input_touch_xy) == 0x108 &&
               offsetof(Control, input_touch_down) == 0x10c);
 static_assert(offsetof(Control, input_cpad) == 0x110 && offsetof(Control, input_pressed) == 0x114);
-static_assert(offsetof(Control, input_ack) == 0x140);
+static_assert(offsetof(Control, input_ack) == 0x140 && offsetof(Control, app_event) == 0x180);
 static_assert(offsetof(Control, audio_written) == 0x200 && offsetof(Control, audio_read) == 0x240);
 static_assert(offsetof(Control, audio_signal) == 0x280);
 static_assert(offsetof(Control, audio_ring_frames) == 0x2c0 &&
@@ -355,6 +363,34 @@ inline uint32_t take_input(Control& c, Reader& r) {
   r.taken = true;
   return buttons;
 }
+
+// --- system events (round 138, ROADMAP item 74) ----------------------------------------------
+// A 3DS tells an application when the user presses HOME or closes the shell, and the application
+// pauses and resumes itself (runtime/hle/ipc_apt.cpp). The app tells the game the same when it
+// leaves the screen (app/src/.../Main.java, onPause): HOME, or SLEEP when the screen went off. One
+// writer, the app's UI thread (send_event), one reader, the guest, once per frame (load_event),
+// which never waits for it and never writes it: it keeps the last word it took, and a word that
+// differs from it is a new event. A word holds the newest event and a count, so an event written
+// twice in a row is still new, and of several written between two takes the newest is the one
+// taken: the user's last step decides (several HOMEs while the app is away are one HOME). The
+// guest holds a new event, without taking it, for as long as APT cannot take a notification (the
+// game's own HOME or sleep still on its way, or APT not yet started), and takes it at a later
+// frame. A design decision of round 138: a queue would make the guest replay a pause the user
+// has long ended. The word wakes nobody: while the app is away the guest waits on the full frame
+// queue (S11's back-pressure), and the event is taken at the guest's next frame, before or after
+// the app is back.
+constexpr uint32_t kEventHome = 1, kEventSleep = 2;
+
+// The app: `kind` is kEventHome or kEventSleep. The count wraps within its 24 bits; the word is
+// never 0 again, since `kind` is not.
+inline void send_event(Control& c, uint32_t kind) {
+  const uint32_t last = __atomic_load_n(&c.app_event, __ATOMIC_RELAXED);   // the app's own word
+  const uint32_t count = ((last >> 8) + 1) & 0xFFFFFFu;
+  store(c.app_event, count << 8 | (kind & 0xFFu));
+}
+
+// The guest: the word as the app wrote it last.
+inline uint32_t load_event(const Control& c) { return load(c.app_event); }
 
 // --- the app ----------------------------------------------------------------------------------
 // Creates (or, once it holds the lock, empties) the file, maps it, writes the identity and the

@@ -525,3 +525,17 @@ wrote since the one the guest acknowledged last, and the guest takes `pad | pres
 it has not read before and `pad` from one it has (`boundary::take_input`), so such a press is held
 for exactly the next frame.
 
+**The app's HOME and sleep (round 138, ROADMAP item 74).** When the app leaves the screen
+(`Main.java` onPause) it writes a system event into the boundary's `app_event` word
+(`runtime/shared/boundary.h`, "System events"): `SLEEP` when the screen went off (the power key),
+else `HOME`. Without `--input-script` the guest reads the word at the same point of every frame
+and queues a new event with APT exactly as a script's `HOME` or `SLEEP` line (notification 1 or
+3, same code), printing `guest: app HOME|SLEEP at frame <n> queued with APT`. While APT cannot take
+a notification - before Initialize and the receipt of its start parameter, while one is queued,
+during a sleep, or during a HOME until the Home Menu's wake-up is received - the event waits,
+printed once as `guest: app ... at frame <n> held: APT cannot take a notification yet`, and is
+taken at a later frame; of several events written meanwhile only the newest is taken. APT prints
+`guest: APT notification <n> (...)`, `guest: APT JumpToHomeMenu: ...` and `guest: APT the shell
+opens at once: ...` for every HOME and sleep, the script's too. While the app is away the guest
+waits on the full frame queue as before; the Home Menu still returns at once in the guest.
+
