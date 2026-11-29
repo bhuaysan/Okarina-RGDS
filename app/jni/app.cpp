@@ -53,6 +53,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
@@ -238,9 +239,53 @@ void drop_surfaces() {
 // extension names for presentation times (EGL_ANDROID_presentation_time, issue 2); flips if the
 // MEASURE line's largest distance of an interval from whole refreshes (16.67 ms at 60 Hz) is not
 // small (round 130's first device run: see its commit).
+}  // namespace
+
+// Round 130 (ROADMAP item 88, D24): the refresh a new picture is queued for, on the display's own
+// clock. Each new picture goes to the refresh two after the refresh the last one was queued for
+// (`last`; 0: none since the surface was made), so a game that draws every second guest frame
+// shows each picture for two refreshes whatever the audio callbacks that release the guest do to
+// the moment it is ready - one picture of latency. A picture not ready in time for that refresh
+// goes to the first refresh it can reach (late), and the cadence goes on from there. One that
+// comes so early that the last one would not be on the panel yet by the first refresh it can
+// reach goes two refreshes after that first one, or one after the last if that is later: at most
+// one picture waits. The first refresh it can reach: the compositor's next composition at least
+// kQueueMarginNs from `now` (EGL_COMPOSITE_DEADLINE_ANDROID, "effectively the deadline for when the
+// compositor must receive a newly queued frame", advanced by `period`,
+// EGL_COMPOSITE_INTERVAL_ANDROID, while it is nearer), plus `latency`,
+// EGL_COMPOSITE_TO_PRESENT_LATENCY_ANDROID (`docs/reference/EGL_ANDROID_get_frame_timestamps -
+// Khronos.txt`). The refreshes are whole periods from that one, so a `last` a little off the
+// compositor's grid is taken to its nearest refresh. All times CLOCK_MONOTONIC ns; returns 0 when
+// `period` is not positive (no queueing). Outside the anonymous namespace so that
+// tests/app/t_app.cpp checks it case by case (present-queue).
+// ASSUMPTION: a composition starting kQueueMarginNs after the swap still takes the picture (its GPU
+// work done); flips if the device run's "later than queued" count is not small.
+constexpr int64_t kQueueMarginNs = 4000000;
+int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t latency,
+                        int64_t period) {
+  if (period <= 0) return 0;
+  if (deadline < now + kQueueMarginNs)
+    deadline += ((now + kQueueMarginNs - deadline + period - 1) / period) * period;
+  const int64_t earliest = deadline + latency;
+  if (last == 0) return earliest;
+  // Refreshes from `earliest`, rounded to the nearest (floor of x + 1/2 also for negative x).
+  const auto refreshes = [&](int64_t t) {
+    const int64_t x = t - earliest + period / 2;
+    return x >= 0 ? x / period : -((-x + period - 1) / period);
+  };
+  int64_t k = refreshes(last + 2 * period);
+  if (k <= 0) return earliest;  // late, or just in time
+  if (k > 2) k = std::max<int64_t>(2, refreshes(last) + 1);
+  return earliest + k * period;
+}
+
+namespace {
+
 struct DisplayClock {
   // The extension's tokens (the page's New Tokens).
-  static constexpr EGLint kTimestamps = 0x3430, kDisplayPresentTime = 0x343A;
+  static constexpr EGLint kTimestamps = 0x3430, kCompositeDeadline = 0x3431,
+                          kCompositeInterval = 0x3432, kCompositeToPresent = 0x3433,
+                          kDisplayPresentTime = 0x343A;
   static constexpr int64_t kPending = -2, kInvalid = -1;
   static constexpr int64_t kRefresh = 16666667;  // the RG DS's displays: 60 Hz (docs/device-rgds.md)
   static constexpr int kRing = 32;  // pictures of a screen whose present time is not known yet
@@ -248,13 +293,26 @@ struct DisplayClock {
   using FrameTimes = EGLBoolean (*)(EGLDisplay, EGLSurface, uint64_t, EGLint, const EGLint*,
                                     int64_t*);
   using Supported = EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint);
-  using SurfaceAttrib = EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint, EGLint);
+  using Compositor = EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint, const EGLint*, int64_t*);
+  using PresentationTime = EGLBoolean (*)(EGLDisplay, EGLSurface, int64_t);
   NextId next_id = nullptr;
   FrameTimes frame_times = nullptr;
   Supported supported = nullptr;
+  Compositor compositor = nullptr;
+  PresentationTime presentation_time = nullptr;
   bool usable = false;  // the extension and its entry points
+  // Round 130: new pictures are queued (picture_refresh) when the compositor's timing and
+  // EGL_ANDROID_presentation_time are there and the swap interval is 1. The time given to
+  // eglPresentationTimeANDROID is half a period before the refresh chosen: Android "uses
+  // presentation timestamps ... so that frames are not presented early" (`docs/reference/Frame
+  // pacing - Android Developers.txt`), so the picture is not shown at the refresh before, and is
+  // shown at the first one from that time on its buffer is ready for.
+  // ASSUMPTION: the compositor shows a buffer at the first refresh whose present time is at or
+  // after its presentation time; flips if the device run's "earlier than queued" count is not 0.
+  bool queue = false;
   struct Picture {
     uint64_t id;
+    int64_t target;  // the refresh it was queued for; 0: not queued
   };
   // Per screen: the pictures swapped and not yet resolved, oldest first; the present time of the
   // last one resolved (0: none, or the chain was broken); the counts.
@@ -268,6 +326,11 @@ struct DisplayClock {
     uint64_t not_shown = 0;     // EGL_TIMESTAMP_INVALID_ANDROID: never shown
     uint64_t lost = 0;          // no answer (history gone, ring full, surface replaced)
     int64_t off_grid = 0;       // the largest distance of an interval from whole refreshes
+    // Round 130: the refresh the last picture was queued for (0: none on this surface); pictures
+    // shown at their queued refresh (within half a period), later, earlier.
+    int64_t target = 0;
+    uint64_t on_time = 0, later = 0, earlier = 0;
+    bool timing = false;  // the compositor's timing on this surface
   } screen[2];
 
   void open(const char* egl_ext) {
@@ -277,9 +340,31 @@ struct DisplayClock {
       frame_times = reinterpret_cast<FrameTimes>(eglGetProcAddress("eglGetFrameTimestampsANDROID"));
       supported = reinterpret_cast<Supported>(
           eglGetProcAddress("eglGetFrameTimestampSupportedANDROID"));
+      compositor = reinterpret_cast<Compositor>(eglGetProcAddress("eglGetCompositorTimingANDROID"));
       usable = next_id != nullptr && frame_times != nullptr && supported != nullptr;
     }
     LOG("display clock: EGL_ANDROID_get_frame_timestamps %s", usable ? "yes" : "no");
+    const bool pt = egl_ext != nullptr && strstr(egl_ext, "EGL_ANDROID_presentation_time") != nullptr;
+    if (pt)
+      presentation_time =
+          reinterpret_cast<PresentationTime>(eglGetProcAddress("eglPresentationTimeANDROID"));
+    queue = usable && compositor != nullptr && presentation_time != nullptr && g_opt.interval == 1;
+    LOG("present: new pictures %s", queue ? "queued two refreshes apart on the display's clock"
+        : "shown as soon as they are ready (no EGL_ANDROID_presentation_time, compositor timing "
+          "or swap interval 1)");
+  }
+  // Round 130: before the swap of a picture on screen i, when queueing: the refresh it goes to
+  // (picture_refresh), given to the swap as its presentation time. 0 when it is not queued.
+  int64_t queue_picture(int i, EGLDisplay display, EGLSurface s) {
+    Screen& c = screen[i];
+    if (!queue || !c.timing) return 0;
+    const EGLint names[3] = {kCompositeDeadline, kCompositeInterval, kCompositeToPresent};
+    int64_t v[3] = {};
+    if (compositor(display, s, 3, names, v) != EGL_TRUE) return 0;
+    const int64_t t = picture_refresh(c.target, int64_t(now_ns()), v[0], v[2], v[1]);
+    if (t == 0 || presentation_time(display, s, t - v[1] / 2) != EGL_TRUE) return 0;
+    c.target = t;
+    return t;
   }
   // A new window surface for screen i (under g_present_mu, the render thread): collection on, and
   // what the old surface left unresolved is lost (frame ids are the surface's).
@@ -287,22 +372,34 @@ struct DisplayClock {
     Screen& c = screen[i];
     c.lost += uint64_t(c.count);
     c.count = 0, c.last = 0, c.on = false;
+    c.target = 0, c.timing = false;  // round 130: the next picture goes to the first refresh
     if (!usable) return;
     c.on = eglSurfaceAttrib(display, s, kTimestamps, EGL_TRUE) == EGL_TRUE &&
            supported(display, s, kDisplayPresentTime) == EGL_TRUE;
     LOG("display clock: the %s screen's present times %s", i == 0 ? "top" : "bottom",
         c.on ? "collected" : "not available");
+    if (!queue) return;
+    // eglGetCompositorTimingSupportedANDROID has no entry in our list; a name the surface does
+    // not support makes the query fail ("If any error is generated the function will return
+    // EGL_FALSE"), which leaves this screen's pictures unqueued.
+    const EGLint names[3] = {kCompositeDeadline, kCompositeInterval, kCompositeToPresent};
+    int64_t v[3] = {};
+    c.timing = compositor(display, s, 3, names, v) == EGL_TRUE && v[1] > 0;
+    LOG("display clock: the %s screen's compositor timing %s: interval %.3f ms, composite to "
+        "present %.3f ms", i == 0 ? "top" : "bottom", c.timing ? "used" : "not available",
+        double(v[1]) / 1e6, double(v[2]) / 1e6);
   }
   void reset() {
     for (Screen& c : screen) {
       memset(c.pictures, 0, sizeof c.pictures);
       c.same = c.not_shown = c.lost = 0;
       c.off_grid = 0;
+      c.on_time = c.later = c.earlier = 0;
     }
   }
   // Before the swap of a new picture on screen i: its frame id, kept until its present time is
   // known.
-  void swapping(int i, EGLDisplay display, EGLSurface s) {
+  void swapping(int i, EGLDisplay display, EGLSurface s, int64_t target) {
     Screen& c = screen[i];
     if (!c.on) return;
     uint64_t id = 0;
@@ -311,7 +408,7 @@ struct DisplayClock {
       c.head = (c.head + 1) % kRing, --c.count, ++c.lost;
       c.last = 0;
     }
-    c.ring[(c.head + c.count) % kRing] = Picture{id};
+    c.ring[(c.head + c.count) % kRing] = Picture{id, target};
     ++c.count;
   }
   // Resolves screen i's pictures whose present time is known, oldest first (under g_present_mu,
@@ -337,6 +434,11 @@ struct DisplayClock {
           if ((off < 0 ? -off : off) > c.off_grid) c.off_grid = off < 0 ? -off : off;
         }
         c.last = t;
+        if (p.target != 0) {
+          if (t < p.target - kRefresh / 2) ++c.earlier;
+          else if (t > p.target + kRefresh / 2) ++c.later;
+          else ++c.on_time;
+        }
       }
       c.head = (c.head + 1) % kRing, --c.count;
     }
@@ -353,11 +455,12 @@ struct DisplayClock {
       LOG("MEASURE pictures on the display, %s: %llu intervals between new pictures shown; in "
           "refreshes: 1: %llu, 2: %llu, 3: %llu, 4+: %llu; in the same refresh %llu, never shown "
           "%llu, present time lost %llu; the largest distance of an interval from whole refreshes "
-          "%.2f ms",
+          "%.2f ms; queued: at their refresh %llu, later %llu, earlier %llu",
           i == 0 ? "top" : "bottom", (unsigned long long)(q[1] + q[2] + q[3] + q[4]),
           (unsigned long long)q[1], (unsigned long long)q[2], (unsigned long long)q[3],
           (unsigned long long)q[4], (unsigned long long)c.same, (unsigned long long)c.not_shown,
-          (unsigned long long)c.lost, double(c.off_grid) / 1e6);
+          (unsigned long long)c.lost, double(c.off_grid) / 1e6, (unsigned long long)c.on_time,
+          (unsigned long long)c.later, (unsigned long long)c.earlier);
     }
   }
 };
@@ -410,7 +513,8 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   glBindVertexArray(vao);
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   if (g_opt.profile == 2) glFinish();
-  if (picture) clock.swapping(index, display, surface);
+  const int64_t target = clock.queue_picture(index, display, surface);  // round 130
+  if (picture) clock.swapping(index, display, surface, target);
   const uint64_t t = now_ns();
   const bool ok = eglSwapBuffers(display, surface) == EGL_TRUE;
   *swap_ns += now_ns() - t;

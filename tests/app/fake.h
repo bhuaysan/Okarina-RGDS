@@ -96,5 +96,12 @@ void stop_at_frame(int n);
 // the first refresh after its swap; its present time is EGL_TIMESTAMP_PENDING_ANDROID until then.
 // 2: the same, but frames 3 and 4, 7 and 8, ... of a surface are shown 16 refreshes later.
 void frame_timestamps(int mode);
+// Round 130: with frame_timestamps(1), EGL_ANDROID_presentation_time and the compositor's timing
+// (1) or not (0, the default): a composition starts 8 ms before each refresh, and a swapped frame
+// is shown at the first refresh whose composition starts after the swap and that is at or after
+// its presentation time. presentation_times() copies up to `max` of the times given so far, in
+// order, and returns how many were given.
+void present_queue(int mode);
+int presentation_times(int64_t* out, int max);
 
 }  // namespace fake

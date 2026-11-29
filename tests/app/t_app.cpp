@@ -72,6 +72,16 @@
 //                 their present times - some of 2 or 3 refreshes (18 - 16), the rest 4+ - where the swap
 //                 ends' line has all of them 4+; without the extension (measure-pictures) the
 //                 line says there are no present times
+// New pictures on the display's clock (round 130; app.cpp picture_refresh):
+//   present-queue  the refresh a new picture is queued for, case by case: the first one at the
+//                 first refresh it can reach, the next two refreshes after the last, a late one at
+//                 the first it can reach, an early one at most one picture ahead, a last off the
+//                 compositor's grid taken to its nearest refresh, no period no queueing
+//   present-queue-run  a guest paced at 60 Hz with -8..+8 ms of jitter, the screens changing on
+//                 every second frame, the fake display with presentation times: the run says it
+//                 queues, every presentation time is half a period before a refresh and at least
+//                 two after the one before on its screen, and over a 3 s window at least 95 % of
+//                 the new pictures on each display are 2 refreshes apart, none earlier than queued
 //   skip-low, skip-high  --ei skip -1 and 5: refused by name at the start, no guest, nothing left
 //   pause-changed  rule 4 and "pause", only the first frame changing the screens: the first frame
 //                 after the resume is shown all the same (new surfaces), and no other
@@ -106,6 +116,8 @@ extern "C" jlong Java_dev_oot3dnative_app_Main_start(
 extern "C" void Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass, jlong);
 bool skip_present(int rule, uint32_t newer, uint32_t in_row, uint64_t since_ns,
                   bool changed);  // app.cpp
+int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t latency,
+                        int64_t period);  // app.cpp, round 130
 extern "C" jboolean Java_dev_oot3dnative_app_Main_running(JNIEnv*, jclass, jlong);
 extern "C" jstring Java_dev_oot3dnative_app_Main_ended(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_oot3dnative_app_Main_pause(JNIEnv*, jclass, jlong);
@@ -711,6 +723,101 @@ int main(int argc, char** argv) {
         check(same == 0 && never == 0 && lost == 0, "a picture counted as not shown or lost");
         check(off < 0.01, "the fake display's present times are off its refresh grid");
       }
+    }
+  } else if (strcmp(g_case, "present-queue") == 0) {
+    // A refresh of 16.67 ms; the compositor's next composition 10 ms from now, 8 ms before its
+    // refresh E: E = now + 18 ms is the first refresh a picture swapped now can reach.
+    const int64_t P = 16666667, now = 1000 * P, D = now + 10000000, L = 8000000, E = D + L;
+    struct C { const char* what; int64_t last, now, deadline, latency, period, want; };
+    const C cases[] = {
+        {"the first picture: the first refresh it can reach", 0, now, D, L, P, E},
+        {"the composition 3 ms away (inside the 4 ms margin): the one after", 0, now,
+         now + 3000000, L, P, now + 3000000 + P + L},
+        {"the composition exactly 4 ms away: that one", 0, now, now + 4000000, L, P,
+         now + 4000000 + L},
+        {"a deadline 3 periods in the past: advanced to the next after the margin", 0, now,
+         now - 3 * P + 10000000, L, P, now + 10000000 + L},
+        {"the last queued 2 refreshes before E: E (the cadence)", E - 2 * P, now, D, L, P, E},
+        {"the last queued 1 refresh before E: E + 1", E - P, now, D, L, P, E + P},
+        {"the last queued for E: E + 2", E, now, D, L, P, E + 2 * P},
+        {"late, the last 3 refreshes before E: E, the cadence from there", E - 3 * P, now, D, L,
+         P, E},
+        {"late by many refreshes: E", E - 40 * P, now, D, L, P, E},
+        {"early, the last at E + 1: E + 2 (one refresh after it, at most one waits)", E + P, now,
+         D, L, P, E + 2 * P},
+        {"early, the last at E + 2: E + 3", E + 2 * P, now, D, L, P, E + 3 * P},
+        {"the last 3 ms off the grid after E - 2: E", E - 2 * P + 3000000, now, D, L, P, E},
+        {"the last 3 ms off the grid before E - 1: E + 1", E - P - 3000000, now, D, L, P, E + P},
+        {"the last 7 ms off the grid before E - 2: E", E - 2 * P - 7000000, now, D, L, P, E},
+        {"no period: not queued", E - 2 * P, now, D, L, 0, 0},
+    };
+    int n = 0;
+    for (const C& c : cases) {
+      ++n;
+      const int64_t got = picture_refresh(c.last, c.now, c.deadline, c.latency, c.period);
+      if (got == c.want) continue;
+      char what[240];
+      snprintf(what, sizeof what, "%s: refresh %+.3f ms from E, want %+.3f", c.what,
+               double(got - E) / 1e6, double(c.want - E) / 1e6);
+      check(false, what);
+    }
+    printf("present-queue: %d cases\n", n);
+  } else if (strcmp(g_case, "present-queue-run") == 0) {
+    fake::frame_timestamps(1);
+    fake::present_queue(1);
+    fake::screen_change_every(2);
+    Args a;
+    a.image = "paced";
+    a.frames = 400;
+    a.skip = 4;
+    a.profile = 1;
+    a.warmup = 1;
+    a.measure = 3;
+    start(a);
+    const char* end = fake::log_wait("END ", 20000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    check(fake::log_lines("present: new pictures queued two refreshes apart on the display's "
+                          "clock") == 1,
+          "the run does not say it queues new pictures");
+    check(fake::log_lines("display clock: the top screen's compositor timing used") == 1 &&
+              fake::log_lines("display clock: the bottom screen's compositor timing used") == 1,
+          "the run does not use both screens' compositor timing");
+    // Every presentation time half a period before a refresh of the fake display; per screen
+    // (the presents alternate top, bottom) each at least two refreshes after the one before.
+    static int64_t t[4096];
+    const int n = fake::presentation_times(t, 4096);
+    const int64_t P = 16666667;
+    int off = 0, close = 0;
+    for (int i = 0; i < n && i < 4096; ++i) {
+      if ((t[i] + P / 2) % P != 0) ++off;
+      if (i >= 2 && t[i] - t[i - 2] < 2 * P) ++close;
+    }
+    printf("%s: %d presentation times, %d off the refreshes, %d less than 2 apart\n", g_case, n,
+           off, close);
+    check(n >= 100, "fewer than 100 presentation times given");
+    check(off == 0, "a presentation time is not half a period before a refresh");
+    check(close == 0, "a screen's presentation time is less than two refreshes after its last");
+    static const char* const kScreens[] = {"top", "bottom"};
+    for (const char* screen : kScreens) {
+      char prefix[80];
+      snprintf(prefix, sizeof prefix, "MEASURE pictures on the display, %s: ", screen);
+      const char* d = fake::log_wait(prefix, 0);
+      unsigned m = 0, c[5] = {}, same = 9, never = 9, lost = 9, on = 0, later = 9, earlier = 9;
+      double og = 9;
+      check(d != nullptr &&
+                sscanf(d + strlen(prefix), "%u intervals between new pictures shown; in "
+                       "refreshes: 1: %u, 2: %u, 3: %u, 4+: %u; in the same refresh %u, never "
+                       "shown %u, present time lost %u; the largest distance of an interval "
+                       "from whole refreshes %lf ms; queued: at their refresh %u, later %u, "
+                       "earlier %u", &m, &c[1], &c[2], &c[3], &c[4], &same, &never, &lost, &og,
+                       &on, &later, &earlier) == 12,
+            "no MEASURE pictures on the display line with the queued counts");
+      printf("%s: %s %u intervals: 1: %u, 2: %u, 3: %u, 4+: %u; at their refresh %u, later %u, "
+             "earlier %u\n", g_case, screen, m, c[1], c[2], c[3], c[4], on, later, earlier);
+      check(m >= 60, "fewer than 60 new pictures' intervals in the 3 s window");
+      check(c[2] * 100 >= m * 95, "fewer than 95 % of the new pictures 2 refreshes apart");
+      check(earlier == 0, "a picture shown earlier than queued");
+      check(on + later == m + 1 || on + later == m, "not every picture's queued refresh counted");
     }
   } else if (strcmp(g_case, "skip-low") == 0 || strcmp(g_case, "skip-high") == 0) {
     Args a;

@@ -6,12 +6,16 @@
 //           kStopped and exit 4 after N frames, exit 5 when the app asks it to stop, 6 when the
 //           app is gone
 //   slow    as frames, one frame every 150 ms
+//   paced   as frames, frame k published at k refreshes of 60 Hz (CLOCK_MONOTONIC, from its start)
+//           plus a jitter of -8 to +8 ms that repeats every 5 frames (round 130: a guest released
+//           by the audio sink's callbacks, not at the refresh)
 //   quiet   publishes 2 frames, then never publishes, reads nothing and never exits (a guest
 //           that has gone quiet: review 122's orphan)
 //   exit    exits 2 at once without touching the boundary
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "../../runtime/shared/boundary.h"
@@ -36,9 +40,20 @@ int main(int argc, char** argv) {
   }
   boundary::set_state(m, boundary::kRunning, 0);
   const bool quiet = strcmp(mode, "quiet") == 0, slow = strcmp(mode, "slow") == 0;
+  const bool paced = strcmp(mode, "paced") == 0;
+  struct timespec start;
+  clock_gettime(CLOCK_MONOTONIC, &start);
   if (quiet) frames = 2;
   for (uint32_t k = 0; k < frames; ++k) {
     if (slow) usleep(150000);  // longer than the 100 ms wait: the app times out between frames
+    if (paced) {
+      const long long jitter_ns = (long long)(int(k * 7 % 5) - 2) * 4000000;
+      const long long at = (long long)start.tv_sec * 1000000000 + start.tv_nsec +
+                           (long long)k * 16666667 + jitter_ns + 50000000;
+      const struct timespec t = {time_t(at / 1000000000), long(at % 1000000000)};
+      while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, nullptr) != 0) {
+      }
+    }
     const uint32_t record[4] = {0x4D415246u, k, 16, 0};  // "FRAM", frame k, 16 bytes, 0 records
     switch (boundary::publish(m, k, record, sizeof record)) {
       case boundary::Publish::kOk:
