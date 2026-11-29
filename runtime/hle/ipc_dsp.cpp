@@ -199,7 +199,7 @@ int32_t dsp_decode_next(DspInput& in, uint32_t i) {
   if (codec == kCodecPcm8) return int32_t(int8_t(in.data[n])) * 256;   // ledger A272
   if (codec == kCodecPcm16) {
     int16_t v;
-    memcpy(&v, in.data + 2 * n, 2);   // little-endian like the CPU (AGENTS.md §2)
+    memcpy(&v, in.data + 2 * n, 2);   // little-endian like the CPU (AGENTS.md §1)
     return v;
   }
   // DSP ADPCM is the GameCube's (docs/reference/channel.h - libctru documentation.html: codec 2

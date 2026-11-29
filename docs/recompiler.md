@@ -123,7 +123,7 @@ Interworking is decided by bit 0 of a `BX`/`BLX` target: this decodes `BX`/`BLX`
 interworking *policy* — which state a block continues in is the CFG's.
 
 VFPv2 decoding is `recomp/vfp.{h,cpp}`: decode only, with no evaluation, no rounding mode and no
-FPSCR state — AGENTS.md §2 owns that. `recomp::decode` still refuses every coprocessor word, so
+FPSCR state — AGENTS.md §1 owns that. `recomp::decode` still refuses every coprocessor word, so
 nothing is wired yet: a `done` row says a form is decodable, not that a block uses it. A2.7.5's
 `VFPExpandImm` turns `VMOV`'s imm8 into the constant, and the register split (`s = field << 1 |
 high`, not `s = field`) was settled on two decoders — review 018 lists what that missed.

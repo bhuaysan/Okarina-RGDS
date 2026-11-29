@@ -1,6 +1,6 @@
 // Thumb-1 decoder in chapter A6.2's order. A6.1's prefix space is removed first: a 32-bit
 // first halfword read as two 16-bit instructions is the quiet failure this file exists to
-// prevent. DDI 0406C only (AGENTS.md §0).
+// prevent. DDI 0406C only (AGENTS.md §1).
 #include "thumb.h"
 
 namespace recomp {

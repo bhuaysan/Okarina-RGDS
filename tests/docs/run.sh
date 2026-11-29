@@ -219,4 +219,11 @@ else
   echo "FAIL: HLE status lines (tools/hle-status.py --check): $res"; fail=1
 fi
 
+# AGENTS.md references: a page that names an AGENTS.md section must name one that exists (round 127).
+if res=$(python3 tests/docs/agents-refs.py 2>&1); then
+  echo "ok:   $res"
+else
+  echo "FAIL: stale AGENTS.md reference (tests/docs/agents-refs.py):"; echo "$res"; fail=1
+fi
+
 area_done docs

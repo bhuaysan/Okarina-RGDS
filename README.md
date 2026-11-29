@@ -9,7 +9,7 @@ Our own stack, written from hardware documentation only: a loader that maps the
 game's program where the 3DS maps it, a hand-written HLE layer for the 3DS kernel
 and services, and a PICA200 command-stream translator targeting GLES 3.1. No 3DS
 recompilation, decompilation or emulator project is used as a source
-(`AGENTS.md` §0).
+(`AGENTS.md` §1).
 
 ---
 

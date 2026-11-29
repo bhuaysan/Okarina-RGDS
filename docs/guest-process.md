@@ -386,7 +386,7 @@ where it jumps to it.
 ## 10. Sources: what is confirmed, what is not
 
 The owner saved the documentation pages into `docs/reference/` on 2026-11-25. Read a page
-there before relying on a fact; do not look anything up elsewhere (`AGENTS.md` §0).
+there before relying on a fact; do not look anything up elsewhere (`AGENTS.md` §1).
 
 Checked against those pages and found correct: the user address map of section 4 (Memory
 layout), the thread-local block layout (Thread Local Storage), configuration memory

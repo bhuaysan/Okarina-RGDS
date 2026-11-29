@@ -1,7 +1,7 @@
 // ARM-mode decoder, first slice. One decision tree in the ARM ARM's own order: Table A5-1
 // splits on bits[31:25,4], then each space's table splits on the fields it names. Order is
 // load-bearing (the first row that matches a word is that word's instruction), so each
-// refusal names the space the word actually fell into. DDI 0406C only (AGENTS.md §0).
+// refusal names the space the word actually fell into. DDI 0406C only (AGENTS.md §1).
 #include "isa.h"
 namespace recomp {
 namespace {

@@ -1,5 +1,5 @@
 // ARM11 (ARMv6K) VFPv2 decoder. Decode only: nothing here evaluates a floating-point
-// operation, picks a rounding mode or reads FPSCR — AGENTS.md §2 owns that question. Only
+// operation, picks a rounding mode or reads FPSCR — AGENTS.md §1 owns that question. Only
 // source: ARM ARM (ARMv7-A/R, DDI 0406C.d) chapter A7 with the instruction pages A8.8, plus
 // VFPExpandImm from A2.7.5; each rule in vfp.cpp names its section, and docs/recompiler.md
 // carries the status table.

@@ -15,7 +15,7 @@ ROM-derived: it stays under `build/` and is never committed (`AGENTS.md` §1).
 
 ## Conventions
 
-- Every number is little-endian (guest and host are both little-endian, `AGENTS.md` §2).
+- Every number is little-endian (guest and host are both little-endian, `AGENTS.md` §1).
 - Sizes are in bytes. Every record starts on a 4-byte boundary and its size is a multiple of 4.
 - Addresses are guest virtual addresses as the game uses them: VRAM at `0x1F000000`
   (`0x600000` bytes), the linear heap from `0x14000000` (`docs/reference/Memory layout -

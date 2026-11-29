@@ -2,7 +2,7 @@
 // pages it points at in A8.8, with VFPExpandImm from A2.7.5; each rule names its section. A
 // word outside a row this build models is refused by name — a plausible misdecode propagates.
 // Decode only: nothing here evaluates a floating-point operation, picks a rounding mode or
-// reads FPSCR (AGENTS.md §2).
+// reads FPSCR (AGENTS.md §1).
 #include "vfp.h"
 namespace recomp {
 namespace vfp {
