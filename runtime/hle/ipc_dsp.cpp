@@ -751,10 +751,16 @@ void dsp_request(uint32_t* cmd) {
     case 0x00160000: {  // GetSemaphoreEventHandle
                         // (docs/reference/DSP_GetSemaphoreEventHandle - 3dbrew.html)
       // The game asks once (site 0x0045386C, caller 0x002FA340) and keeps the handle.
-      if (g_semaphore_event != nullptr) hle_stop("GetSemaphoreEventHandle twice");
-      g_semaphore_event = object_new(ObjKind::event);
-      g_semaphore_event->a = kResetOneshot;   // clear, ONESHOT: a choice, ledger A57
-      object_retain(g_semaphore_event);
+      // Round 135: on its wake-up from the Home Menu or sleep, after the reload, the game asks
+      // again (it closed its handle at the sleep, 0x0044ADD8). ASSUMPTION: the DSP keeps its
+      // semaphore event across the sleep's unload and reload and answers a new handle to it;
+      // flips if a DSP is seen to make a new one (the game cannot tell: it only signals it).
+      if (g_semaphore_event != nullptr && !g_asleep) hle_stop("GetSemaphoreEventHandle twice");
+      if (g_semaphore_event == nullptr) {
+        g_semaphore_event = object_new(ObjKind::event);
+        g_semaphore_event->a = kResetOneshot;   // clear, ONESHOT: a choice, ledger A57
+        object_retain(g_semaphore_event);
+      }
       cmd[0] = ipc_header(0x16, 1, 2);
       cmd[1] = 0;               // result
       cmd[2] = 0;               // "Zero": descriptor 0x0, one handle, copied (IPC)

@@ -48,6 +48,9 @@ void test_main(void) {
   uint32_t ev = 0;
   const uint32_t dsp = dsp_ready(&ev);
   snd_event = ev;
+  uint32_t* cmd = t_cmd();
+  cmd[0] = 0x00160000u;                               // GetSemaphoreEventHandle
+  CHECK(dsp_send(dsp) == 0 && cmd[1] == 0 && cmd[3] != 0);
   dsp_write_pipe(dsp, 2, 0);                          // starts the DSP
   struct Regs t = {{0x18, (uint32_t)snd_thread, 0, (uint32_t)(snd_stack + 256), 0xFFFFFFFEu, 0}};
   svc_call(0x08, &t);                                 // runs at once and waits
@@ -66,7 +69,6 @@ void test_main(void) {
   CHECK(snd_wakes == 4);                              // asleep: no audio frame in 20 ms
   // Unregister, unload, reload, register a new event (the old one is signalled by hand here so
   // that the sound thread moves over to the new one).
-  uint32_t* cmd = t_cmd();
   cmd[0] = 0x00150082u; cmd[1] = 2; cmd[2] = 2; cmd[3] = 0; cmd[4] = 0;
   CHECK(dsp_send(dsp) == 0 && cmd[0] == 0x00150040u && cmd[1] == 0);
   CHECK(request0(dsp, 0x00120000u) == 0);             // UnloadComponent
@@ -79,6 +81,11 @@ void test_main(void) {
   svc_call(0x17, &e);
   cmd[0] = 0x00150082u; cmd[1] = 2; cmd[2] = 2; cmd[3] = 0; cmd[4] = e.r[1];
   CHECK(dsp_send(dsp) == 0 && cmd[1] == 0);
+  cmd[0] = 0x00160000u;                               // GetSemaphoreEventHandle again (the
+  CHECK(dsp_send(dsp) == 0 && cmd[1] == 0 && cmd[2] == 0);   // game closed its handle)
+  struct Regs g = {{cmd[3], 0, 0, 0, 0, 0}};
+  svc_call(0x18, &g);                                 // a live event handle: SignalEvent works
+  CHECK(g.r[0] == 0);
   snd_event = e.r[1];
   struct Regs s = {{ev, 0, 0, 0, 0, 0}};
   svc_call(0x18, &s);                                 // SignalEvent: the sound thread moves over
