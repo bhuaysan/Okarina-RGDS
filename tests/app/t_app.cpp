@@ -16,6 +16,8 @@
 //   quiet   a guest that publishes 2 frames and then nothing, ignoring every request (reviews
 //           122, 178: an orphan until --frames): the run ends by name about quiet_ms (300) after
 //           the last frame, the guest is killed after the grace and reaped, no stream is left
+//   quiet-stubborn  the same with a guest that ignores SIGTERM (round 133): killed (137) 500 ms
+//           after the SIGTERM; in `quiet` the SIGTERM ends it (143)
 //   slow    20 frames 150 ms apart (3 s) with quiet_ms 400: the quiet time counts from the last
 //           frame, not from the start, so the run ends ok
 // The activity's end and a second start (round 105; Main.java's onDestroy and onNewIntent):
@@ -898,12 +900,33 @@ int main(int argc, char** argv) {
     const double s = double(t1.tv_sec - t0.tv_sec) + double(t1.tv_nsec - t0.tv_nsec) / 1e9;
     check(end != nullptr && strncmp(end, "END FAIL: frames read 2, published 2,", 37) == 0,
           "the run did not end FAIL after the guest's 2 frames");
-    check(end != nullptr && strstr(end, "guest exit 137;") != nullptr, "the guest was not killed");
+    // Round 133: SIGTERM first (exit 143), not the SIGKILL (137) at once.
+    check(end != nullptr && strstr(end, "guest exit 143;") != nullptr,
+          "the guest was not ended by SIGTERM");
     check(end != nullptr && strstr(end, "ended: the guest went quiet") != nullptr,
           "the END line does not say the guest went quiet");
     check(s < 3.0, "the run took 3 s or more to end");
-    check(fake::log_lines("FAIL the guest did not end within 1000 ms of the stop: killed") == 1,
-          "no line names the kill");
+    check(fake::log_lines("FAIL the guest did not end within 1000 ms of the stop: ended by SIGTERM") == 1,
+          "no line names the SIGTERM");
+    check(reaped(guest_pid(0)), "the guest was not reaped");
+    check(fake::streams_open() == 0, "a stream is left open");
+  } else if (strcmp(g_case, "quiet-stubborn") == 0) {
+    // Round 133: a guest that ignores SIGTERM is killed after at most 500 ms more.
+    Args a;
+    a.image = "stubborn";
+    a.quiet = 300;
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    start(a);
+    const char* end = fake::log_wait("END ", 6000);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    const double s = double(t1.tv_sec - t0.tv_sec) + double(t1.tv_nsec - t0.tv_nsec) / 1e9;
+    check(end != nullptr && strstr(end, "guest exit 137;") != nullptr,
+          "the guest that ignores SIGTERM was not killed");
+    check(fake::log_lines("FAIL the guest did not end within 1000 ms of the stop: killed after SIGTERM did not end it") == 1,
+          "no line names the kill after SIGTERM");
+    // 300 ms quiet + 1000 ms grace + 500 ms SIGTERM wait, and not much more than that.
+    check(s >= 1.7 && s < 2.8, "the kill did not come 500 ms after the SIGTERM, and soon");
     check(reaped(guest_pid(0)), "the guest was not reaped");
     check(fake::streams_open() == 0, "a stream is left open");
   } else if (strncmp(g_case, "save-", 5) == 0 || strncmp(g_case, "shader-", 7) == 0) {

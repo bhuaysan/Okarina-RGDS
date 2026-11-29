@@ -24,6 +24,7 @@ ta_case "docs" "docs/reviews/198-round-106-staged-gate.md" "ROADMAP.md"
 ta_case "docs" ""
 ta_case "docs guest" "runtime/hle/svc.cpp"
 ta_case "docs guest" "tools/build-guest.sh"
+ta_case "docs guest tools" "tools/run-guest.sh"
 ta_case "docs tools" "tools/device-suite.sh" "tools/device-runall.sh"
 ta_case "recomp docs" "recomp/isa.cpp"
 ta_case "romtool recomp docs" "romtool/src/romtool.cpp"
@@ -31,7 +32,7 @@ ta_case "pica docs app guest" "runtime/pica/draw.cpp"
 ta_case "pica docs app guest boundary" "runtime/shared/boundary.h"
 ta_case "pica docs" "docs/reference/GPU_Internal Registers - 3dbrew.html"
 if [ "$ta_ok" -eq 1 ]; then
-  echo "ok:   the fast stage's area selection: unknown paths and gate files run everything, recomp only for recomp/ (14 cases)"
+  echo "ok:   the fast stage's area selection: unknown paths and gate files run everything, recomp only for recomp/ (15 cases)"
 else
   echo "FAIL: tools/test-areas.sh selects the wrong areas"; fail=1
 fi
@@ -406,5 +407,36 @@ else
   echo "FAIL: device-runall verdicts: [$ra_got]"; fail=1
 fi
 rm -rf "$DS"
+
+# --- round 133: tools/run-guest.sh under a pty -------------------------------------------------
+# A terminal's ^C or hangup must end the guest, not only the tool beside it (timeout without
+# --foreground makes its own process group, which the terminal never signals); the time limit
+# must still end a hung guest. tests/tools/pty-intr.py, over tests/tools/hang.s (a guest that
+# loops without end), once per case.
+GUEST_NDK=${ANDROID_NDK:-/home/ben/Tools/android-sdk/ndk/27.2.12479018}
+PTY=$FIX/pty-intr; rm -rf "$PTY"; mkdir -p "$PTY"
+if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
+   command -v qemu-arm >/dev/null 2>&1 && unshare -Urpf true 2>/dev/null; then
+  PTY_GUEST=$PTY/guest
+  if sh tools/build-guest.sh "$PTY" >"$PTY/build.txt" 2>&1 &&
+     "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --target=armv6k-none-eabi -mfpu=vfp \
+       -mfloat-abi=softfp -marm -nostdlib -static -fuse-ld=lld -Wl,-Ttext=0x100000,-n,--build-id=none \
+       -Wl,-z,stack-size=0x4000 -o "$PTY/hang.elf" tests/tools/hang.s >>"$PTY/build.txt" 2>&1; then
+    for c in intr hangup limit; do
+      set +e
+      timeout -s KILL 60 python3 tests/tools/pty-intr.py "$PTY/hang.elf" "$PTY_GUEST" "$c" >"$PTY/$c.txt" 2>&1; rc=$?
+      set -e
+      if [ "$rc" -eq 0 ] && grep -q "^PASS $c " "$PTY/$c.txt"; then
+        echo "ok:   run-guest.sh under a pty, case $c: $(tail -n 1 "$PTY/$c.txt")"
+      else
+        echo "FAIL: run-guest.sh under a pty, case $c (exit $rc):"; sed 's/^/      /' "$PTY/$c.txt" | tail -n 5; fail=1
+      fi
+    done
+  else
+    echo "FAIL: the pty test's guest or hang program does not build:"; tail -n 5 "$PTY/build.txt"; fail=1
+  fi
+else
+  echo "skip: run-guest.sh under a pty (no NDK, qemu-arm or pid namespace here)"
+fi
 
 area_done tools

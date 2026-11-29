@@ -13,6 +13,12 @@
 #   timeout         as a child of the namespace's first process. As that first process
 #                   itself it fails with exit 125, and outside the namespace it cannot kill
 #                   the guest - a hanging guest would then hang the caller.
+#   --foreground   (round 133) timeout stays in the caller's process group instead of making its own.
+#                   A terminal's ^C or hangup is sent to the whole foreground group, so it reaches
+#                   qemu-arm too (it ended only pica-live before: the guest lived on). What it
+#                   changes for children: on the time limit timeout signals only its direct child
+#                   (qemu-arm, one process; its guest threads die with it) and not the group; the
+#                   namespace ends with its first process, which takes anything left with it.
 # A guest that crashes writes no core file: qemu's would be the game's memory, about 95 MB, in
 # the working directory (reviews 102, 105).
 set -eu
@@ -27,5 +33,5 @@ if [ -z "${3:-}" ] && [ -e "$GUEST" ] &&
 fi
 if [ $# -gt 3 ]; then shift 3; else shift $#; fi
 exec unshare -Urpf --mount-proc sh -c \
-  'g=$1 i=$2 s=$3; shift 3; timeout -s KILL "$s" qemu-arm "$g" "$i" "$@"; exit $?' \
+  'g=$1 i=$2 s=$3; shift 3; timeout --foreground -s KILL "$s" qemu-arm "$g" "$i" "$@"; exit $?' \
   run-guest "$GUEST" "$IMAGE" "$SECONDS_LIMIT" "$@"
