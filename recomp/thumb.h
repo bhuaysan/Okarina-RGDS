@@ -1,5 +1,5 @@
 // ARM11 (ARMv6K) Thumb-1 decoder. The only source for the encodings is the ARM ARM (ARMv7-A/R,
-// DDI 0406C) chapter A6.2; each rule in thumb.cpp names its section (AGENTS.md §0), and
+// DDI 0406C) chapter A6.2; each rule in thumb.cpp names its section (AGENTS.md §1), and
 // docs/recompiler.md carries the status table; fields follow A6.2's own names (`rd` is Rd or the
 // compared register for CMP/TST/CMN, `rn` is Rb else the first source, `rm` is Rs/Ro) and
 // `branch_offset` is from this halfword's address + 4 where isa.h's ARM field is from pc+8.

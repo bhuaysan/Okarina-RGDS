@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Fetch 3dbrew.org pages into docs/reference/.
 
-Implements the narrow exception to AGENTS.md bootstrap item 5: reference pages may be
+Implements the narrow exception to AGENTS.md §1 (Clean room): reference pages may be
 added to docs/reference/ only from 3dbrew.org, only through this script, and only on the
 owner's or integrator's request. Agents still read 3DS facts only from docs/reference/;
-every other source stays forbidden (AGENTS.md section 0).
+every other source stays forbidden (AGENTS.md §1).
 
 Usage: python3 tools/fetch-reference.py [--force] [--from-file LIST] [TITLE ...]
 Exit status is nonzero if any page is missing or fails.
