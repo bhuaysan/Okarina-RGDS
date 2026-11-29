@@ -1,0 +1,315 @@
+# The real program (OoT3D, USA Rev 1) from its title, with the owner's own save, into the water in
+# front of the Kokiri shop (round 142; format in docs/guest-process.md section 11, CPAD is the
+# circle pad). The owner's play on the RG DS on 2026-11-29 stopped there with `guest: STOP DSP
+# input 4: filter enable 0x1`; the lines up to 5641 are his, converted from the input lines and
+# SLEEP lines of that run's guest log, with one change: the file-select touch at 4340 is moved
+# from (63, 132) to (100, 70), the first file's row on the host (on the host his point hits the
+# second, empty file). It needs his save, which is not in git: copy it to <dir>/savedata/save00.bin
+# and run
+#
+#   sh tools/run-guest.sh build/import/code.elf 900 build/guest/guest --romfs <rom.cci>:0x2fd800:0x1c00c3f0 \
+#     --save-dir <dir> --frames 6800 --input-script docs/input/swim.input [--capture <dir2>]
+#
+# The way (replayed frames of round 142, approximate): his touches start the game (4174), pick
+# the file (4340) and confirm (4425); the circle pad walks Link through the village into the
+# stream; he is in the water from about 5640 (the STOP up to round 141). From 5700 the lines are
+# ours: forward, A to dive (5800, under water near 5830), forward and A again, then back, left and
+# forward, out of the water near 6300 and on along the bank between the houses (6650-6800).
+1 none
+402 SLEEP
+647 SLEEP
+806 SLEEP
+1011 SLEEP
+1193 SLEEP
+1329 SLEEP
+1693 SLEEP
+4174 none TOUCH 201 135
+4179 none
+4340 none TOUCH 100 70
+4348 none
+4425 none TOUCH 119 141
+4433 none
+4598 none CPAD 0 -64
+4599 none CPAD -4 -129
+4601 none CPAD -23 -156
+4602 none CPAD -44 -156
+4608 none CPAD -46 -156
+4621 none CPAD -48 -156
+4625 none CPAD -46 -156
+4629 none CPAD -48 -156
+4631 none CPAD -53 -156
+4632 none CPAD -56 -156
+4636 none CPAD -58 -156
+4641 none CPAD -78 -156
+4643 none CPAD -156 -156
+4644 none CPAD -156 -103
+4647 none CPAD -156 -10
+4648 none CPAD -156 14
+4649 none CPAD -156 51
+4650 none CPAD -156 74
+4652 none CPAD -156 106
+4654 none CPAD -156 113
+4655 none CPAD -156 127
+4657 none CPAD -156 129
+4662 none CPAD -156 136
+4664 none CPAD -156 143
+4666 none CPAD -156 146
+4669 none CPAD -156 124
+4671 none CPAD -156 109
+4672 none CPAD -156 92
+4673 none CPAD -156 73
+4675 none CPAD -156 72
+4683 none CPAD -156 68
+4685 none CPAD -156 60
+4686 none CPAD -156 47
+4689 none CPAD -156 21
+4690 none CPAD -156 10
+4691 none CPAD -156 0
+4708 none CPAD -156 -2
+4709 none CPAD -156 -3
+4714 none CPAD -156 -5
+4715 none CPAD -156 -16
+4716 none CPAD -156 -23
+4719 none CPAD -156 -20
+4720 none CPAD -156 -8
+4721 none CPAD -156 19
+4722 none CPAD -156 72
+4723 none CPAD -156 137
+4725 none CPAD -156 156
+4727 none CPAD -92 156
+4728 none CPAD -48 156
+4730 none CPAD -9 156
+4731 none CPAD 15 156
+4732 none CPAD 32 156
+4733 none CPAD 73 156
+4734 none CPAD 84 156
+4735 none CPAD 92 156
+4737 none CPAD 97 156
+4739 none CPAD 100 156
+4748 none CPAD 104 156
+4750 none CPAD 109 156
+4751 none CPAD 115 156
+4752 none CPAD 120 156
+4753 none CPAD 126 156
+4755 none CPAD 135 156
+4756 none CPAD 146 156
+4757 none CPAD 156 156
+4765 none CPAD 152 156
+4768 none CPAD 136 156
+4769 none CPAD 96 156
+4770 none CPAD 76 156
+4772 none CPAD 60 156
+4773 none CPAD 48 156
+4774 none CPAD 38 156
+4775 none CPAD 26 156
+4776 none CPAD 21 156
+4777 none CPAD 17 156
+4779 none CPAD 17 71
+4781 none
+4869 none CPAD -5 -55
+4870 none CPAD -5 -103
+4871 none CPAD -5 -156
+4876 none CPAD -4 -156
+4896 none CPAD -5 -156
+4899 none CPAD -10 -156
+4903 none CPAD -52 -156
+4904 none CPAD -82 -156
+4905 none CPAD -121 -156
+4906 none CPAD -156 -156
+4909 none CPAD -156 -144
+4910 none CPAD -156 -140
+4920 none CPAD -156 -142
+4924 none CPAD -156 -141
+4927 none CPAD -156 -76
+4928 none CPAD -156 -55
+4930 none CPAD -156 -48
+4939 none CPAD -156 -59
+4940 none CPAD -156 -70
+4941 none CPAD -156 -92
+4942 none CPAD -156 -119
+4943 none CPAD -156 -145
+4944 none CPAD -156 -156
+4970 none CPAD -152 -156
+4972 none CPAD -149 -156
+4974 none CPAD -142 -156
+4977 none CPAD -137 -156
+4981 none CPAD -138 -156
+4986 none CPAD -135 -156
+4988 A CPAD -135 -156
+4997 none CPAD -135 -156
+5011 none CPAD -133 -156
+5021 none CPAD -140 -156
+5023 none CPAD -156 -156
+5025 none CPAD -156 -153
+5026 none CPAD -156 -129
+5027 none CPAD -156 -116
+5031 none CPAD -156 -107
+5033 none CPAD -156 -80
+5035 none CPAD -108 -41
+5037 none
+5048 none CPAD -60 -43
+5049 none CPAD -122 -59
+5050 none CPAD -156 -67
+5051 none CPAD -156 -70
+5054 none CPAD -156 -69
+5055 none CPAD -156 -65
+5057 none CPAD -156 -56
+5059 none CPAD -156 -43
+5061 none CPAD -156 -19
+5062 none CPAD -156 -8
+5063 none CPAD -156 -1
+5083 none CPAD -156 16
+5085 none CPAD -156 33
+5086 none CPAD -156 62
+5088 none CPAD -156 156
+5093 none CPAD -139 156
+5094 none CPAD -118 156
+5096 none CPAD -94 156
+5097 none CPAD -72 156
+5098 none CPAD -35 156
+5100 none CPAD -25 156
+5101 none CPAD -16 156
+5102 none CPAD -8 156
+5105 none CPAD -6 156
+5108 none CPAD -4 156
+5112 none CPAD 1 156
+5113 none CPAD 7 156
+5114 none CPAD 15 156
+5115 none CPAD 23 156
+5116 none CPAD 30 156
+5117 none CPAD 34 156
+5118 none CPAD 39 156
+5121 none CPAD 41 156
+5124 none CPAD 37 156
+5126 none CPAD 16 156
+5127 none CPAD 0 156
+5129 none CPAD -57 156
+5130 none CPAD -100 156
+5131 none CPAD -144 156
+5132 none CPAD -156 140
+5134 none CPAD -156 116
+5135 none CPAD -156 86
+5137 none CPAD -156 79
+5142 none CPAD -156 85
+5143 none CPAD -156 103
+5146 none CPAD -156 147
+5147 none CPAD -156 156
+5153 none CPAD -146 156
+5155 none CPAD -114 156
+5158 none CPAD -89 156
+5159 none CPAD -32 156
+5161 none CPAD -23 156
+5163 none CPAD -16 156
+5164 none CPAD -10 156
+5165 none CPAD -6 156
+5168 none CPAD -1 156
+5171 none CPAD 4 156
+5173 none CPAD 12 156
+5175 none CPAD 16 156
+5214 none CPAD 17 156
+5215 none CPAD 21 156
+5218 none CPAD 26 156
+5219 none CPAD 30 156
+5220 none CPAD 43 156
+5221 none CPAD 57 156
+5223 none CPAD 74 156
+5224 none CPAD 126 156
+5225 none CPAD 156 156
+5262 none CPAD 122 156
+5263 none CPAD 104 156
+5265 none CPAD 81 156
+5266 none CPAD 59 156
+5267 none CPAD 23 156
+5269 none CPAD 14 156
+5271 none CPAD 9 156
+5274 none CPAD 7 156
+5275 none CPAD 5 156
+5279 none CPAD -1 156
+5283 none CPAD -3 156
+5291 none CPAD -5 156
+5303 none CPAD -5 138
+5304 none CPAD 0 47
+5305 none
+5324 none CPAD 7 82
+5325 none CPAD 7 156
+5328 none CPAD -3 156
+5356 none CPAD -1 156
+5367 none CPAD -4 156
+5375 none CPAD -2 156
+5381 none CPAD 1 156
+5385 none CPAD 0 156
+5387 none CPAD 6 156
+5391 none CPAD 11 156
+5393 none CPAD 15 156
+5417 none CPAD 23 156
+5418 none CPAD 29 156
+5419 none CPAD 35 156
+5423 none CPAD 40 156
+5434 none CPAD 37 156
+5435 none CPAD 32 156
+5436 none CPAD 29 156
+5439 none CPAD 27 156
+5441 none CPAD 25 156
+5443 none CPAD 20 156
+5446 none CPAD 10 156
+5447 none CPAD 4 156
+5449 none CPAD 0 156
+5458 none CPAD -2 156
+5459 none CPAD -4 156
+5465 none CPAD -22 156
+5467 none CPAD -32 156
+5468 none CPAD -43 156
+5470 none CPAD -48 156
+5478 none CPAD -46 156
+5485 none CPAD -48 156
+5489 none CPAD -50 156
+5494 none CPAD -52 156
+5495 none CPAD -60 156
+5498 none CPAD -64 156
+5507 none CPAD -62 156
+5512 none CPAD -64 156
+5529 none CPAD -57 156
+5531 none CPAD -50 156
+5533 none CPAD -39 156
+5535 none CPAD -14 156
+5536 none CPAD -4 156
+5543 none CPAD -2 156
+5544 none CPAD 3 156
+5550 none CPAD 6 156
+5551 none CPAD 10 156
+5554 none CPAD 15 156
+5565 none CPAD 11 156
+5566 none CPAD 3 156
+5571 none CPAD 1 156
+5572 none CPAD 0 156
+5577 none CPAD 73 156
+5578 none CPAD 120 156
+5579 none CPAD 156 156
+5613 none CPAD 117 156
+5614 none CPAD 67 156
+5615 none CPAD 55 156
+5616 none CPAD 46 156
+5619 none CPAD 42 156
+5620 none CPAD 40 156
+5625 none CPAD 39 156
+5631 none CPAD 30 156
+5632 none CPAD 21 156
+5633 none CPAD 11 156
+5634 none CPAD 4 156
+5635 none CPAD 1 156
+5637 none CPAD 0 156
+5638 none CPAD -3 156
+5641 none CPAD -5 156
+5700 none CPAD 0 156
+5780 none
+5800 A
+5806 none
+5900 none CPAD 0 156
+5960 A CPAD 0 156
+5966 none CPAD 0 156
+6040 none
+6060 none CPAD 156 0
+6100 none CPAD 0 -156
+6400 none CPAD -156 0
+6500 none CPAD 0 156
+6700 none

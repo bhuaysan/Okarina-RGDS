@@ -3,7 +3,7 @@
 // own saved page, DSP_<command> - 3dbrew.html. The DSP's firmware is never run (PLAN.md §6.1,
 // risk R4): its work on the shared memory is done here, once per audio frame - the voice
 // protocol (round 097) and the mixer (round 098, spike S15 round C).
-// HLE-STATUS [dsp::DSP] partial: audio frame on the virtual clock (D23); mix 0 and, round 121, the aux buses 1, 2 through structure 8; no DSP effects, no front bypass, stereo only; round 135: sleep (pipe state 3, RecvData 1) and wake-up (state 2)
+// HLE-STATUS [dsp::DSP] partial: audio frame on the virtual clock (D23); mix 0 and, round 121, the aux buses 1, 2 through structure 8; no DSP effects, no front bypass, stereo only; round 142: the simple and biquad filters; round 135: sleep (pipe state 3, RecvData 1) and wake-up (state 2)
 #include <fcntl.h>
 #include <stdint.h>
 #include <string.h>
@@ -127,6 +127,10 @@ struct DspInput {
   int32_t cur = 0, prev = 0;
   int32_t hist1 = 0, hist2 = 0;   // the ADPCM decoder's y[n-1], y[n-2]
   const uint8_t* data = nullptr;
+  // The filters' histories (round 142, dsp_filter): the simple filter's y[n-1]; the biquad's
+  // x[n-1], x[n-2], y[n-1], y[n-2].
+  int32_t simple_y1 = 0;
+  int32_t biquad_x1 = 0, biquad_x2 = 0, biquad_y1 = 0, biquad_y2 = 0;
 };
 DspInput g_inputs[kInputs];
 
@@ -247,6 +251,64 @@ void dsp_decode_to(DspInput& in, uint32_t i, uint32_t n) {
   }
 }
 
+// ---- The filters (round 142) ------------------------------------------------------------------
+// docs/reference/DSP Memory Region - 3dbrew.html: input configuration +58 "bit[0]: Simple Filter
+// enabled, bit[1]: Biquadratic Filter enabled"; +60 the Simple Filter, "One pole normalized
+// recursive linear filter", "a standard single-pole filter", two s1.15: +0 b0, +2 "a1
+// (negated)"; +64 the Biquad Filter, "Two poles two zeros normalized recursive linear filter",
+// five s2.14: +0 "a2 (negated)", +2 "a1 (negated)", +4 b2, +6 b1, +8 b0. Normalized means a0 = 1,
+// and the normalized biquad's difference equation is y[n] = b0 x[n] + b1 x[n-1] + b2 x[n-2]
+// - a1 y[n-1] - a2 y[n-2] (docs/reference/Digital biquad filter - Wikipedia.txt, "Direct form
+// 1"); the one pole is its first-order case y[n] = b0 x[n] - a1 y[n-1] (the RC low-pass of
+// docs/reference/Low-pass filter - Wikipedia.txt, y[i] = alpha x[i] + (1 - alpha) y[i-1], is
+// b0 = alpha, a1 = alpha - 1). The DSP holds -a1 and -a2, so it adds those terms. The game's own
+// values agree with that reading: in the water (owner's save, round 142, docs/input/swim.input)
+// it enables the simple filter alone with b0 near 0.15 and -a1 summing with it to 32767, so a
+// low-pass of gain b0 / (1 - (-a1)) = 1.0 at 0 Hz; read with the opposite sign the gain would be
+// below 0.1.
+// ASSUMPTION: the filters run on the input's resampled samples (the rate of the output, after
+// the interpolation, before the gains), in integer arithmetic: the products summed exactly,
+// shifted right arithmetically by the fraction bits (15, 14; rounds toward minus infinity) and
+// saturated to s16, which is also the history kept; flips if a recording of Azahar's sound at
+// the same moment (D29) differs by more than that rounding.
+// ASSUMPTION: with both enabled the simple filter runs first, then the biquad (the page's
+// order); flips if such a recording shows the other order (only rounding tells them apart).
+// ASSUMPTION: the histories are zero when a voice starts (a new embedded buffer, the stop
+// path's reset flag) and are kept otherwise, also while a filter is disabled or its
+// coefficients change; flips if such a recording shows a click or decay the rule does not make.
+void dsp_filter_clear(DspInput& in) {
+  in.simple_y1 = in.biquad_x1 = in.biquad_x2 = in.biquad_y1 = in.biquad_y2 = 0;
+}
+
+int32_t dsp_sat16(int64_t v) { return v < -32768 ? -32768 : v > 32767 ? 32767 : int32_t(v); }
+
+int32_t dsp_filter(DspInput& in, int32_t x) {
+  if (in.filter_enable & 1) {
+    int16_t b0, a1n;
+    memcpy(&b0, in.simple_filter, 2);
+    memcpy(&a1n, in.simple_filter + 2, 2);
+    x = dsp_sat16((int64_t(b0) * x + int64_t(a1n) * in.simple_y1) >> 15);
+    in.simple_y1 = x;
+  }
+  if (in.filter_enable & 2) {
+    int16_t a2n, a1n, b2, b1, b0;
+    memcpy(&a2n, in.biquad_filter, 2);
+    memcpy(&a1n, in.biquad_filter + 2, 2);
+    memcpy(&b2, in.biquad_filter + 4, 2);
+    memcpy(&b1, in.biquad_filter + 6, 2);
+    memcpy(&b0, in.biquad_filter + 8, 2);
+    const int32_t y = dsp_sat16((int64_t(b0) * x + int64_t(b1) * in.biquad_x1 +
+                                 int64_t(b2) * in.biquad_x2 + int64_t(a1n) * in.biquad_y1 +
+                                 int64_t(a2n) * in.biquad_y2) >> 14);
+    in.biquad_x2 = in.biquad_x1;
+    in.biquad_x1 = x;
+    in.biquad_y2 = in.biquad_y1;
+    in.biquad_y1 = y;
+    x = y;
+  }
+  return x;
+}
+
 // Apply the fields one input's dirty flags name, then clear the flags and the queue's dirty
 // bitmap: the game only ORs into both and never clears them (ledger A261; with them left set,
 // every start reappears two frames later, A250 invalidated).
@@ -270,6 +332,7 @@ void dsp_input_apply(uint32_t i, uint8_t* c, const uint8_t* coefficients) {
     in.has_buffer = false;
     in.position = 0;
     for (DspBuffer& q : in.queue) q.pending = false;
+    dsp_filter_clear(in);
   }
   if (dirty & kDirtyCoefficients) memcpy(in.coefficients, coefficients, kCoefficientSize);
   if (dirty & kDirtyEmbedded) {   // +164 position, +172 address, +176 count, +180-+190
@@ -291,6 +354,7 @@ void dsp_input_apply(uint32_t i, uint8_t* c, const uint8_t* coefficients) {
     in.has_buffer = true;
     in.position = 0;
     in.cur = in.prev = in.hist1 = in.hist2 = 0;   // a new list: no history (ledger A275)
+    dsp_filter_clear(in);                         // nor of its filters (round 142)
     dsp_buffer_begin(in);
     in.buffer_id = in.playing.id;   // the first buffer: no buffer-id flag (the page)
     for (DspBuffer& q : in.queue) q.pending = false;   // a new embedded buffer starts a new list
@@ -356,7 +420,8 @@ bool dsp_input_next(DspInput& in, uint32_t i, uint32_t* turns) {
 
 // What the mixer does not do stops by name when an enabled input asks for it (S15, ledgers
 // A248, A280): a stereo buffer, IMA or an unnamed codec, fade (bit 5), any format bit above 5,
-// a filter, an interpolation mode other than 0, a mix-0 gain that is not a finite number.
+// a filter-enable bit the page does not name (round 142: bits 0 and 1 are the filters), an
+// interpolation mode other than 0, a mix-0 gain that is not a finite number.
 // Format bit 4 is mixed as if it were clear: docs/reference/channel.h - libctru
 // documentation.html names it "Front bypass" (NDSP_FRONT_BYPASS = BIT(4)) without saying what
 // it does; the game sets it on voices from the new game on (ledger A279).
@@ -365,8 +430,8 @@ void dsp_input_check(const DspInput& in, uint32_t i) {
   if (channels == 2 || codec == 3 || (in.format & ~0x1Fu) != 0)
     hle_stop("DSP input %u: buffer format 0x%04x (only mono PCM8, PCM16 and ADPCM are mixed)",
              unsigned(i), unsigned(in.format));
-  if (in.filter_enable != 0)
-    hle_stop("DSP input %u: filter enable 0x%x (no filter is applied)", unsigned(i),
+  if ((in.filter_enable & ~3u) != 0)
+    hle_stop("DSP input %u: filter enable 0x%x (the page names bits 0 and 1 only)", unsigned(i),
              unsigned(in.filter_enable));
   // The page names the mode and the polyphase select without their filters; the game uses mode
   // 0 with polyphase 1 or 2 (A248). Both are mixed with linear interpolation (ledger A274).
@@ -421,7 +486,7 @@ void dsp_input_play(uint32_t i, double* mix, double (*aux)[kAuxChannels][kFrameS
     if (k == kFrameSamples) return;
     dsp_decode_to(in, i, uint32_t(in.position >> 16));
     const int64_t f = int64_t(in.position & 0xFFFF);
-    const int32_t s = in.prev + int32_t((int64_t(in.cur - in.prev) * f) >> 16);
+    const int32_t s = dsp_filter(in, in.prev + int32_t((int64_t(in.cur - in.prev) * f) >> 16));
     mix[2 * k] += double(s) * left;
     mix[2 * k + 1] += double(s) * right;
     for (uint32_t b = 0; b < 2; ++b)

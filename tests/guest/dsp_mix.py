@@ -3,7 +3,8 @@
 
   dsp_mix.py header <out.h>          write the tones as a C header (tests/guest/dsp_mix_tones.h)
   dsp_mix.py check <program> <wav>   model what <program> (t_dsp_mix_pcm, t_dsp_mix_adpcm,
-                                     t_dsp_mix_aux) makes
+                                     t_dsp_mix_aux, t_dsp_mix_filter,
+                                     t_dsp_mix_filter_edge) makes
                                      and compare it with the guest's --audio-out file
 
 Every sample here is made by this script: a PCM16 sine, a PCM8 square and a tone encoded as DSP
@@ -17,6 +18,13 @@ to the tone; it decodes with the same rule, so what it writes is exactly what a 
 The mixing rules (rate, interpolation, gains, master volume, saturation) are the ones
 runtime/hle/ipc_dsp.cpp states with its ledger rows A264, A271-A278; this is a second,
 separate implementation of them, so a change to either shows up here.
+
+Round 142, the voice filters: t_dsp_mix_filter is checked twice. Once against the model here
+(the rules ipc_dsp.cpp states: s1.15 and s2.14 coefficients, -a1 and -a2 added, integer sums
+shifted and saturated), and once against the filters' documented response, independent of any
+fixed-point choice: the difference equations of docs/reference/Digital biquad filter -
+Wikipedia.txt ("Direct form 1", normalized) with the real coefficients, the amplitude a sine
+keeps through them (|H(e^jw)|) and the impulse response.
 """
 import math
 import struct
@@ -43,6 +51,46 @@ def square8():                   # PCM8: 50 samples of +100, 50 of -100
 # Our own eight coefficient pairs (s5.11), made up for these tests.
 COEFS = [(0, 0), (2048, 0), (4096, -2048), (3584, -1536), (3072, -1024), (3900, -1950),
          (1024, 512), (-1024, 0)]
+
+
+def sine8():                    # PCM16: one period of 8 samples, amplitude 20000 (round 142)
+    return [int(round(20000 * math.sin(2 * math.pi * n / 8))) for n in range(8)]
+
+
+def impulse16():                 # PCM16: 64 samples, an impulse of 16000 at sample 0 (round 142)
+    return [16000] + [0] * 63
+
+
+# Round 142: our own filters, made up for t_dsp_mix_filter, as the page's fields hold them
+# (docs/reference/DSP Memory Region - 3dbrew.html). Simple filter, s1.15: b0, -a1; a one-pole
+# low-pass y[n] = 0.25 x[n] + 0.75 y[n-1]. Biquad, s2.14: -a2, -a1, b2, b1, b0; a notch at a
+# period of 8 samples (zeros on the unit circle at w0 = pi/4, poles at radius 0.9 on the same
+# angle), scaled to a gain of 1 at 0 Hz. |b1| and |a1| are above 1: they need the s2.14 format.
+SIMPLE = (8192, 24576)
+
+
+def biquad_real():
+    w0, r = math.pi / 4, 0.9
+    c = math.cos(w0)
+    g = (1 - 2 * r * c + r * r) / (2 - 2 * c)
+    return (g, -2 * c * g, g), (-2 * r * c, r * r)   # (b0, b1, b2), (a1, a2)
+
+
+def biquad_fixed():
+    (b0, b1, b2), (a1, a2) = biquad_real()
+    return tuple(int(round(v * 16384)) for v in (-a2, -a1, b2, b1, b0))
+
+
+# Falsify round 142 (t_dsp_mix_filter_edge): a biquad whose b0, b1, b2 all differ, so the page's
+# field order (-a2, -a1, b2, b1, b0) is pinned: b0 1.5, b1 0.75, b2 -0.5, a1 -0.5, a2 0.25 (poles
+# at radius 0.5); and a simple filter of gain 2 at 0 Hz (b0 32767, -a1 0.5) that saturates.
+BIQUAD_ORDER_REAL = ((1.5, 0.75, -0.5), (-0.5, 0.25))
+SIMPLE_HOT = (32767, 16384)
+
+
+def biquad_order_fixed():
+    (b0, b1, b2), (a1, a2) = BIQUAD_ORDER_REAL
+    return tuple(int(round(v * 16384)) for v in (-a2, -a1, b2, b1, b0))
 
 
 def tone():                      # the tone to encode: two sines, 1000 + 210 samples
@@ -123,6 +171,12 @@ def header_text():
     out.append(c_array("kSine16", "int16_t", sine16()))
     out.append(c_array("kSquare8", "int8_t", square8()))
     out.append(c_array("kCoefs", "int16_t", [c for p in COEFS for c in p], 16))
+    out.append(c_array("kSine8", "int16_t", sine8()))
+    out.append(c_array("kImpulse16", "int16_t", impulse16(), 16))
+    out.append(c_array("kSimpleFilter", "int16_t", list(SIMPLE)))
+    out.append(c_array("kBiquadFilter", "int16_t", list(biquad_fixed())))
+    out.append(c_array("kBiquadOrder", "int16_t", list(biquad_order_fixed())))
+    out.append(c_array("kSimpleHot", "int16_t", list(SIMPLE_HOT)))
     out.append(c_array("kAdpcm1", "uint8_t", list(first), 16))
     out.append(c_array("kAdpcm2", "uint8_t", list(second), 16))
     out.append("#define ADPCM1_SAMPLES 1000u\n#define ADPCM2_SAMPLES 210u")
@@ -148,6 +202,9 @@ class Voice:
     def __init__(self, buf, rate, gains, coefs=None, queue=()):
         self.buf, self.rate, self.gains, self.coefs = buf, f32(rate), [f32(g) for g in gains], coefs
         self.queue = list(queue)
+        self.filters = 0                 # round 142: +58, and the two filters' fields
+        self.simple, self.biquad = (0, 0), (0, 0, 0, 0, 0)
+        self.sy1 = self.bx1 = self.bx2 = self.by1 = self.by2 = 0
         self.pos = 0
         self.alive = True
         self.cur = self.prev = self.h1 = self.h2 = 0
@@ -195,6 +252,25 @@ class Voice:
             self.begin()
         return True
 
+    def filt(self, x):
+        if self.filters & 1:
+            b0, a1n = self.simple
+            x = clamp16((b0 * x + a1n * self.sy1) >> 15)
+            self.sy1 = x
+        if self.filters & 2:
+            a2n, a1n, b2, b1, b0 = self.biquad
+            y = clamp16((b0 * x + b1 * self.bx1 + b2 * self.bx2 + a1n * self.by1 +
+                         a2n * self.by2) >> 14)
+            self.bx2, self.bx1, self.by2, self.by1 = self.bx1, x, self.by1, y
+            x = y
+        return x
+
+    def restart(self, buf):              # a new embedded buffer: a new list, no history
+        self.buf, self.queue, self.pos, self.alive = buf, [], 0, True
+        self.cur = self.prev = self.h1 = self.h2 = 0
+        self.sy1 = self.bx1 = self.bx2 = self.by1 = self.by2 = 0
+        self.begin()
+
     def frame(self, mix):
         if not self.alive:
             return
@@ -210,7 +286,7 @@ class Voice:
                 return
             self.decode_to(self.pos >> 16)
             f = self.pos & 0xFFFF
-            s = self.prev + (((self.cur - self.prev) * f) >> 16)
+            s = self.filt(self.prev + (((self.cur - self.prev) * f) >> 16))
             mix[2 * k] += s * left
             mix[2 * k + 1] += s * right
 
@@ -314,9 +390,177 @@ def model_aux_master():
     return [out_frame(silent, 0.5), out_frame(ret, 0.5)]
 
 
+def pcm16(values):
+    return struct.pack("<%dh" % len(values), *values)
+
+
+def model_filter():
+    """t_dsp_mix_filter (round 142): input 0 on the left only, input 1 on the right only, both
+    at rate 1.0. Frames 1-6: input 0 the 64-sample sine through the simple filter, input 1 the
+    8-sample sine through the biquad. Frames 7-10: both restart on the impulse buffer (their
+    filters kept). Frames 11-14: both restart on their sines again, input 0 with both filters
+    (enable 3), input 1 with none (enable 0)."""
+    a = Voice(Buffer(1, pcm16(sine16()), 64, True), 1.0, [1, 0, 0, 0])
+    b = Voice(Buffer(1, pcm16(sine8()), 8, True), 1.0, [0, 1, 0, 0])
+    a.filters, a.simple = 1, SIMPLE
+    b.filters, b.biquad = 2, biquad_fixed()
+    frames = []
+    for fr in range(1, 15):
+        if fr == 7:
+            a.restart(Buffer(1, pcm16(impulse16()), 64, True))
+            b.restart(Buffer(1, pcm16(impulse16()), 64, True))
+        if fr == 11:
+            a.restart(Buffer(1, pcm16(sine16()), 64, True))
+            b.restart(Buffer(1, pcm16(sine8()), 8, True))
+            a.filters, a.biquad = 3, biquad_fixed()
+            b.filters = 0
+        mix = [0.0] * (2 * FRAME)
+        a.frame(mix)
+        b.frame(mix)
+        frames.append(out_frame(mix, 1.0))
+    return frames
+
+
+def filter_response(got):
+    """The documented response of t_dsp_mix_filter's filters, from the real coefficients
+    (not the model above): returns a list of failures, empty if every check holds."""
+    left = [got[2 * j] for j in range(len(got) // 2)]
+    right = [got[2 * j + 1] for j in range(len(got) // 2)]
+    (b0, b1, b2), (a1, a2) = biquad_real()
+
+    def h_simple(w):             # H(z) = 0.25 / (1 - 0.75 z^-1)
+        z = complex(math.cos(w), -math.sin(w))
+        return 0.25 / (1 - 0.75 * z)
+
+    def h_biquad(w):             # H(z) = (b0 + b1 z^-1 + b2 z^-2) / (1 + a1 z^-1 + a2 z^-2)
+        z = complex(math.cos(w), -math.sin(w))
+        return (b0 + b1 * z + b2 * z * z) / (1 + a1 * z + a2 * z * z)
+
+    def amplitude(x, period):    # least squares fit of a sine and cosine of that period
+        w = 2 * math.pi / period
+        s = sum(v * math.sin(w * n) for n, v in enumerate(x)) * 2 / len(x)
+        c = sum(v * math.cos(w * n) for n, v in enumerate(x)) * 2 / len(x)
+        return math.hypot(s, c)
+
+    def frames_of(ch, first, last):
+        return ch[(first - 1) * FRAME:last * FRAME]
+
+    fails = []
+
+    def want(name, value, expect, tolerance):
+        if abs(value - expect) > tolerance:
+            fails.append("%s: %.1f, want %.1f +- %.1f" % (name, value, expect, tolerance))
+
+    # Steady state (frames 4-6, 13-14: the transients have decayed below one sample).
+    w64, w8 = 2 * math.pi / 64, 2 * math.pi / 8
+    want("simple filter, sine of period 64, amplitude",
+         amplitude(frames_of(left, 4, 6), 64), 30000 * abs(h_simple(w64)), 30000 * 0.005)
+    want("biquad notch, sine of period 8, amplitude",
+         amplitude(frames_of(right, 4, 6), 8), 20000 * abs(h_biquad(w8)), 20000 * 0.005)
+    want("simple then biquad, sine of period 64, amplitude",
+         amplitude(frames_of(left, 13, 14), 64),
+         30000 * abs(h_simple(w64)) * abs(h_biquad(w64)), 30000 * 0.005)
+    want("both filters disabled, sine of period 8, amplitude",
+         amplitude(frames_of(right, 13, 14), 8), 20000, 20000 * 0.005)
+    # Impulse responses (frames 7-10): the impulse comes out one sample late (the interpolation
+    # at fraction 0 takes the sample before), then follows the difference equation.
+    hs, hb = [], []
+    y1 = bx1 = bx2 = by1 = by2 = 0.0
+    for n in range(4 * FRAME):
+        x = 16000.0 if n % 64 == 1 else 0.0
+        y1 = 0.25 * x + 0.75 * y1
+        hs.append(y1)
+        y = b0 * x + b1 * bx1 + b2 * bx2 - a1 * by1 - a2 * by2
+        bx2, bx1, by2, by1 = bx1, x, by1, y
+        hb.append(y)
+    es = max(abs(g - w) for g, w in zip(frames_of(left, 7, 10), hs))
+    eb = max(abs(g - w) for g, w in zip(frames_of(right, 7, 10), hb))
+    want("simple filter impulse response, largest difference", es, 0, 4)
+    want("biquad impulse response, largest difference", eb, 0, 16)
+    return fails
+
+
+def model_filter_edge():
+    """t_dsp_mix_filter_edge (falsify round 142): input 0 on the left at gain 1, the 64-sample
+    sine at rate 0.5 through the simple filter; frame 9 disabled, frame 10 enabled again (the
+    history kept). Input 1 on the right at gain 0.25: frames 1-4 the impulse through
+    biquad_order_fixed(), frames 5-10 a new embedded buffer, the sine through SIMPLE_HOT."""
+    a = Voice(Buffer(1, pcm16(sine16()), 64, True), 0.5, [1, 0, 0, 0])
+    b = Voice(Buffer(1, pcm16(impulse16()), 64, True), 1.0, [0, 0.25, 0, 0])
+    a.filters, a.simple = 1, SIMPLE
+    b.filters, b.biquad = 2, biquad_order_fixed()
+    frames = []
+    for fr in range(1, 11):
+        if fr == 5:
+            b.restart(Buffer(1, pcm16(sine16()), 64, True))
+            b.filters, b.simple = 1, SIMPLE_HOT
+        if fr == 9:
+            a.filters = 0
+        if fr == 10:
+            a.filters = 1
+        mix = [0.0] * (2 * FRAME)
+        a.frame(mix)
+        b.frame(mix)
+        frames.append(out_frame(mix, 1.0))
+    return frames
+
+
+def filter_edge_response(got):
+    """The documented response of t_dsp_mix_filter_edge's filters in floating point, from the
+    real coefficients and not the model above: returns a list of failures."""
+    left = [got[2 * j] for j in range(len(got) // 2)]
+    right = [got[2 * j + 1] for j in range(len(got) // 2)]
+    fails = []
+
+    def want(name, value, lo, hi):
+        if not lo <= value <= hi:
+            fails.append("%s: %.1f, want %.1f to %.1f" % (name, value, lo, hi))
+
+    def amplitude(x, period):
+        w = 2 * math.pi / period
+        s = sum(v * math.sin(w * n) for n, v in enumerate(x)) * 2 / len(x)
+        c = sum(v * math.cos(w * n) for n, v in enumerate(x)) * 2 / len(x)
+        return math.hypot(s, c)
+
+    # Input 0: the filter runs at the output's rate, on the interpolated samples. The sine at
+    # rate 0.5 has a period of 128 output samples; the low-pass passes |H(2 pi / 128)| of it
+    # (0.986), where filtered at the buffer's rate it would pass |H(2 pi / 64)| (0.947).
+    # Steady state: frames 3-6, 640 samples = 5 periods. Expected: the same interpolation and
+    # filter in floating point.
+    src = sine16()
+    ys, y1 = [], 0.0
+    for n in range(8 * FRAME):
+        pos = n * 0.5                 # output sample n at buffer position n / 2
+        i, f = int(pos), pos - int(pos)
+        x = src[(i - 1) % 64] + (src[i % 64] - src[(i - 1) % 64]) * f
+        y1 = 0.25 * x + 0.75 * y1
+        ys.append(y1)
+    a_got = amplitude(left[2 * FRAME:6 * FRAME], 128)
+    a_want = amplitude(ys[2 * FRAME:6 * FRAME], 128)
+    want("simple filter at rate 0.5, amplitude", a_got, a_want * 0.995, a_want * 1.005)
+    # Input 1, frames 1-4: the impulse (one sample late, as in t_dsp_mix_filter) through the
+    # biquad, then times 0.25.
+    (b0, b1, b2), (a1, a2) = BIQUAD_ORDER_REAL
+    hb, bx1, bx2, by1, by2 = [], 0.0, 0.0, 0.0, 0.0
+    for n in range(4 * FRAME):
+        x = 16000.0 if n % 64 == 1 else 0.0
+        y = b0 * x + b1 * bx1 + b2 * bx2 - a1 * by1 - a2 * by2
+        bx2, bx1, by2, by1 = bx1, x, by1, y
+        hb.append(0.25 * y)
+    eb = max(abs(g - w) for g, w in zip(right[:4 * FRAME], hb))
+    want("biquad with b0, b1, b2 apart, impulse response, largest difference", eb, 0, 3)
+    # Input 1, frames 6-8: the sine of 30000 through a gain near 2 would reach 0.25 x 59430;
+    # saturated to s16 before the gain it stops at 0.25 x 32767.
+    want("saturated simple filter, largest sample", max(abs(v) for v in right[5 * FRAME:8 * FRAME]),
+         8185, 8192)
+    return fails
+
+
 def check(program, wav):
     frames = {"t_dsp_mix_pcm": model_pcm, "t_dsp_mix_adpcm": model_adpcm,
-              "t_dsp_mix_aux": model_aux, "t_dsp_mix_aux_master": model_aux_master}[program]()
+              "t_dsp_mix_aux": model_aux, "t_dsp_mix_aux_master": model_aux_master,
+              "t_dsp_mix_filter": model_filter,
+              "t_dsp_mix_filter_edge": model_filter_edge}[program]()
     d = open(wav, "rb").read()
     want_head = (b"RIFF" + struct.pack("<I", 36 + len(frames) * 640) + b"WAVEfmt " +
                  struct.pack("<IHHIIHH", 16, 1, 2, RATE, RATE * 4, 4, 16) + b"data" +
@@ -328,6 +572,15 @@ def check(program, wav):
     want = [s for f in frames for s in f]
     if len(got) != len(want):
         print("FAIL: %s: %d samples, want %d" % (program, len(got), len(want)))
+        return 1
+    if program == "t_dsp_mix_filter":   # first the documented response, then the model
+        fails = filter_response(got)
+    elif program == "t_dsp_mix_filter_edge":
+        fails = filter_edge_response(got)
+    else:
+        fails = []
+    if fails:
+        print("FAIL: %s: %s" % (program, "; ".join(fails)))
         return 1
     for j, (g, w) in enumerate(zip(got, want)):
         if g != w:
