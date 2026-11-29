@@ -630,17 +630,18 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
     # endless_end <tag>: waits for its reader to end (t.done above). <tag>.rc is the guest's exit.
     endless() {
       rm -rf "$LV/$1" "$LV/$1.rc" "$LV/$1.txt" "$LV/$1.done"; mkdir -p "$LV/$1s"
+      # env --default-signal: SIGINT and SIGQUIT at their default, as in a run from a terminal (a
+      # background job of sh starts with them ignored, which svc.cpp keeps; (e)).
       (if [ -n "${2:-}" ]; then trap '' "$2"; fi
-       "$BUILD/pica-live" "$ALV/$1.bin" "$LV/$1" 2000 -- sh -c 'sh tools/run-guest.sh "$@"; echo $? >"$0"' "$LV/$1.rc" "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$LV/$1s" --frames 999999 --boundary "$ALV/$1.bin" >"$LV/$1.txt" 2>&1; echo end >"$LV/$1.done") &
+       env --default-signal=INT,QUIT "$BUILD/pica-live" "$ALV/$1.bin" "$LV/$1" 2000 -- sh -c 'sh tools/run-guest.sh "$@"; echo $? >"$0"' "$LV/$1.rc" "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$LV/$1s" --frames 999999 --boundary "$ALV/$1.bin" >"$LV/$1.txt" 2>&1; echo end >"$LV/$1.done") &
       i=0; while ! grep -aq '^guest: enter' "$LV/$1.txt" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
       sleep 1
       epid=$(pgrep -f "^qemu-arm .*--boundary $ALV/$1.bin" | head -n 1 || true)
     }
     endless_end() { i=0; while [ ! -s "$LV/$1.done" ] && [ "$i" -lt 200 ]; do sleep 0.2; i=$((i + 1)); done; }
     # (d) Each fatal signal the handler names that a run can be sent here ends the guest with its
-    # own status (128 + n), after the 64 kept lines. SIGINT and SIGQUIT are not here: a background
-    # job of sh starts with them ignored, which the handler keeps (e). SIGABRT is not here: the
-    # host's qemu-arm ends by a SIGABRT sent to it without passing it to the program.
+    # own status (128 + n), after the 64 kept lines. SIGINT is in (g); SIGQUIT is not here. SIGABRT
+    # is not here: the host's qemu-arm ends by a SIGABRT sent to it without passing it to the program.
     for sg in HUP:129 BUS:135 ILL:132 TRAP:133 FPE:136 SEGV:139; do
       s=${sg%:*} want=${sg#*:}
       endless "d$s"
@@ -683,6 +684,28 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
     else
       echo "FAIL: a SIGTERM to the guest's second thread ($fn threads, exit $(cat "$LV/fT.rc" 2>/dev/null)):"; grep -a '^guest\|^svc:\|^pica-live' "$LV/fT.txt" | tail -4; fail=1
     fi
+    # (g) Round 131: a signal the kernel sends with a positive si_code (a tty's ^C or hangup is
+    # SI_KERNEL; here F_SETSIG's POLL_IN, tests/guest/sigio-send.py, which checks the code on
+    # itself first) is no fault: SIGINT, SIGHUP and SIGTERM end the guest within 1 s with their own
+    # status (128 + n), after the 64 kept lines. Before, on_fatal took it for a fault and returned:
+    # the ring was written and the guest ran on.
+    for sg in INT:130 HUP:129 TERM:143; do
+      s=${sg%:*} want=${sg#*:}
+      endless "g$s"
+      galive=none gsent=no
+      if [ -n "$epid" ] && python3 -I tests/guest/sigio-send.py "$epid" "$s" >"$LV/g$s.send" 2>&1; then
+        gsent=yes; sleep 1
+        galive=no; kill -0 "$epid" 2>/dev/null && galive=yes
+      fi
+      [ "$galive" = yes ] && kill -s KILL "$epid" 2>/dev/null
+      endless_end "g$s"
+      if [ "$gsent" = yes ] && [ "$galive" = no ] && [ "$(cat "$LV/g$s.rc" 2>/dev/null)" = "$want" ] &&
+         [ "$(ring "$LV/g$s.txt" | wc -l)" -eq 64 ]; then
+        echo "ok:   a kernel-sent SIG$s (si_code > 0) with --boundary ends the guest within 1 s (exit $want, 64 kept svc lines)"
+      else
+        echo "FAIL: a kernel-sent SIG$s with --boundary (sent: $gsent, alive 1 s after: $galive, exit $(cat "$LV/g$s.rc" 2>/dev/null), want $want):"; cat "$LV/g$s.send"; grep -a '^guest\|^svc:\|^pica-live' "$LV/g$s.txt" | tail -4; fail=1
+      fi
+    done
     # (3) The app's stop request wakes the guest waiting on a full ring: after 2 frames the reader
     # waits until the guest has published 5 (the ring is full) and waits, then asks; the guest
     # ends with exit 5 and its line, and no wait on either side timed out. Its --capture of the
