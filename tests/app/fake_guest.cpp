@@ -13,6 +13,8 @@
 //           that has gone quiet: review 122's orphan)
 //   stubborn  as quiet, and it ignores SIGTERM: only the SIGKILL ends it (round 133)
 //   exit    exits 2 at once without touching the boundary
+//   sound   falsify round 144: as frames, one every 10 ms, each after 4 audio frames through the
+//           audio ring (write_audio: the app's reading and its high-water mark pace it)
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,6 +46,9 @@ int main(int argc, char** argv) {
   const bool stubborn = strcmp(mode, "stubborn") == 0;
   const bool quiet = strcmp(mode, "quiet") == 0 || stubborn, slow = strcmp(mode, "slow") == 0;
   const bool paced = strcmp(mode, "paced") == 0;
+  const bool sound = strcmp(mode, "sound") == 0;
+  boundary::AudioWriter writer;
+  static const int16_t silence[2 * boundary::kAudioFrameSamples] = {};
   struct timespec start;
   clock_gettime(CLOCK_MONOTONIC, &start);
   if (quiet) frames = 2;
@@ -56,6 +61,21 @@ int main(int argc, char** argv) {
                            (long long)k * 16666667 + jitter_ns + 50000000;
       const struct timespec t = {time_t(at / 1000000000), long(at % 1000000000)};
       while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, nullptr) != 0) {
+      }
+    }
+    if (sound) usleep(10000);
+    for (int i = 0; sound && m.control->audio_consumer != 0 && i < 4; ++i) {
+      switch (boundary::write_audio(m, writer, silence)) {
+        case boundary::Audio::kWritten:
+        case boundary::Audio::kDropped:
+          continue;
+        case boundary::Audio::kStop:
+          boundary::set_state(m, boundary::kStopped, 5);
+          return 5;
+        case boundary::Audio::kGone:
+          return 6;
+        case boundary::Audio::kBad:
+          return 3;
       }
     }
     const uint32_t record[4] = {0x4D415246u, k, 16, 0};  // "FRAM", frame k, 16 bytes, 0 records
