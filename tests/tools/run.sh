@@ -24,6 +24,7 @@ ta_case "docs" "docs/reviews/198-round-106-staged-gate.md" "ROADMAP.md"
 ta_case "docs" ""
 ta_case "docs guest" "runtime/hle/svc.cpp"
 ta_case "docs guest" "tools/build-guest.sh"
+ta_case "docs tools" "tools/device-suite.sh" "tools/device-runall.sh"
 ta_case "recomp docs" "recomp/isa.cpp"
 ta_case "romtool recomp docs" "romtool/src/romtool.cpp"
 ta_case "pica docs app guest" "runtime/pica/draw.cpp"
@@ -336,5 +337,64 @@ if ! grep -q 'line\[i\] = (line\[i\] + ' app/screen-check.py && grep -q 'pngread
 else
   echo "FAIL: app/screen-check.py carries its own unfilter loop"; fail=1
 fi
+
+# --- tools/device-suite.sh: the device run's lists come from the program sources -------------
+# Synthetic sources and stand-in build files; each list line must be what tests/guest/run.sh
+# would read from the same source, x_ is not staged, and a missing first line is refused.
+DS=$(mktemp -d); mkdir -p "$DS/src" "$DS/b"
+printf '// expect-stop: svc 0x99 unknown\n// save-fifo: fifo.bin\n' >"$DS/src/s_a.c"
+printf '// frames: 7\n// romfs: tree\n' >"$DS/src/f_b.c"; printf '1 A\n' >"$DS/src/f_b.input"
+printf '// frames: 3\n' >"$DS/src/f_c.c"
+printf '// save-file: hello 1\n// save-link: link.bin\n' >"$DS/src/t_d.c"
+printf '// vram\n' >"$DS/src/c_e.c"; printf '// fails\n' >"$DS/src/x_f.c"
+for f in guest romfs.bin romfs-tree.bin romfs-tree.range s_a.elf f_b.elf f_c.elf t_d.elf c_e.elf; do : >"$DS/b/$f"; done
+ds_out=$(SRC="$DS/src" sh tools/device-suite.sh "$DS/st" "$DS/b" 2>&1) || true
+if [ "$ds_out" = "device-suite: STAGED $DS/st t 1 s 1 f 2 c 1" ] &&
+   [ "$(cat "$DS/st/expect.lst")" = "s_a|svc 0x99 unknown" ] &&
+   [ "$(cat "$DS/st/frames.lst")" = "$(printf 'f_b|7|tree\nf_c|3|')" ] &&
+   [ "$(cat "$DS/st/save.lst")" = "$(printf 't_d|hello 1|link.bin|\ns_a|||fifo.bin')" ] &&
+   [ -e "$DS/st/f_b.input" ] && [ -e "$DS/st/runall.sh" ] && [ ! -e "$DS/st/x_f.elf" ] &&
+   sh -n tools/device-runall.sh && ! grep -q 'grep -aq.*\\|' tools/device-runall.sh; then
+  echo "ok:   device-suite stages expect-stop, frames, romfs tree, save fixtures and inputs from the sources; runall uses no BRE alternation (toybox)"
+else
+  echo "FAIL: device-suite staging: $ds_out"; fail=1
+fi
+printf '// no stop line\n' >"$DS/src/s_a.c"
+ds_rc=0; ds_out=$(SRC="$DS/src" sh tools/device-suite.sh "$DS/st2" "$DS/b" 2>&1) || ds_rc=$?
+ds_rc2=0; ds_out2=$(SRC="$DS/src" sh tools/device-suite.sh "$DS/st" "$DS/b" 2>&1) || ds_rc2=$?
+case "$ds_rc $ds_out|$ds_rc2 $ds_out2" in
+  "2 device-suite: ERROR $DS/src/s_a.c has no first-line '// expect-stop: <text>'|2 device-suite: ERROR $DS/st exists; stage into a new directory")
+    echo "ok:   device-suite refuses a program without its first line, and an existing stage directory" ;;
+  *) echo "FAIL: device-suite refusals: [$ds_rc $ds_out] [$ds_rc2 $ds_out2]"; fail=1 ;;
+esac
+# tools/device-runall.sh's judging, over the stage above with a stand-in "guest" (a shell script,
+# not the guest): each program's stand-in only succeeds when it got the arguments and save
+# fixtures tests/guest/run.sh would give it, and t_bad prints PASS and FAIL in one run, which must
+# count as a failed run (on the RG DS, toybox grep once let that pass).
+printf '0x200:0x350\n' >"$DS/st/romfs-tree.range"; : >"$DS/st/t_bad.elf"
+cat >"$DS/st/guest" <<'STUB'
+#!/bin/sh
+echo "guest: net seccomp=on"
+case $1 in
+  t_d.elf) [ "$(cat "$5/savedata/read.bin")" = "hello 1" ] && [ -L "$5/savedata/link.bin" ] && echo "debug: PASS d"; exit 0 ;;
+  t_bad.elf) echo "debug: PASS bad"; echo "debug: FAIL t_bad.c:1"; exit 0 ;;
+  s_a.elf) [ -p "$5/savedata/fifo.bin" ] && echo "guest: STOP svc 0x99 unknown"; exit 3 ;;
+  f_b.elf) [ "$*" = "f_b.elf --romfs romfs-tree.bin:0x200:0x350 --save-dir $5 --frames 7 --input-script f_b.input" ] &&
+           echo "debug: PASS b"; echo "guest: END after 7 frames"; exit 4 ;;
+  f_c.elf) echo "debug: PASS c"; echo "guest: END after 3 frames"; exit 4 ;;
+  c_e.elf) echo "debug: VRAM read"; kill -SEGV $$ ;;
+esac
+exit 1
+STUB
+chmod +x "$DS/st/guest"
+REPS=1 sh "$DS/st/runall.sh" >/dev/null 2>&1 || true
+ra_got=$(grep -E '^(T|S|F|C) |^DONE$' "$DS/st/rr.txt" 2>/dev/null | tr '\n' ';')
+ra_want="T t_bad pass=0/1 seccomp=1/1;T t_d pass=1/1 seccomp=1/1;S s_a pass=1/1 seccomp=1/1;F f_b pass=1/1 seccomp=1/1;F f_c pass=1/1 seccomp=1/1;C c_e killed=1/1 seccomp=1/1;DONE;"
+if [ "$ra_got" = "$ra_want" ]; then
+  echo "ok:   device-runall judges t/s/f/c like the host suite: fixtures, tree RomFS, input, FAIL beside PASS fails"
+else
+  echo "FAIL: device-runall verdicts: [$ra_got]"; fail=1
+fi
+rm -rf "$DS"
 
 area_done tools
