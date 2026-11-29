@@ -317,7 +317,12 @@ void apt_request(uint32_t* cmd) {
       if (!guest_range_ok(cmd[5], in_size))
         hle_stop("AppletUtility input at 0x%08x: not guest memory", unsigned(cmd[5]));
       memcpy(&value, reinterpret_cast<const void*>(cmd[5]), in_size);   // may be unaligned
-      if (value != (utility == 7 ? 0x14u : utility == 6 ? 1u : 0u))
+      // Round 135: on its wake-up from the Home Menu the game unlocks transition 1, the one it
+      // locked with TryLockTransition at HOME (UnlockTransition through 0x002D3470 from
+      // 0x0030D9E8), after the start-up's 0x14 again (from 0x0030D98C). As TryLockTransition
+      // keeps nothing about the lock, the unlock has nothing to undo.
+      const bool unlock_one = utility == 7 && value == 1;
+      if (value != (utility == 7 ? 0x14u : utility == 6 ? 1u : 0u) && !unlock_one)
         hle_stop("AppletUtility %u value 0x%08x", unsigned(utility), unsigned(value));
       if (utility == 6) {
         // "bool TryLockTransition(u32 transition)": the bool is the one output byte. The page

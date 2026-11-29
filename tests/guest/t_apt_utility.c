@@ -47,6 +47,7 @@ void test_main(void) {
   CHECK(in[1] == 0x14 && in[2] == 0);                 // the input is only read
 
   CHECK(utility(apt, 4, 1, 0) == 0);                  // SleepIfShellClosed
+  CHECK(utility(apt, 7, 4, 1) == 0);                  // UnlockTransition(1): after HOME (r135)
   CHECK(cmd[0] == 0x004B0080u && cmd[1] == 0 && cmd[2] == 0);
   CHECK(out[1] == 0xA5);
   PASS("apt_utility");
