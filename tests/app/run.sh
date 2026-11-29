@@ -16,6 +16,13 @@ else
   echo "FAIL: app/push-game.sh:"; sed 's/^/      /' "$FIX/app-push.txt"; fail=1
 fi
 
+# --- round 143: BACK during a run moves the task to the back (source check; Java is not run here)
+if sh tests/app/check-back.sh 2>&1 | tee "$FIX/app-back.txt" | grep -qx 'BACK CHECK: PASS'; then
+  echo "ok:   BACK during a run is HOME (moveTaskToBack), reached by the API 33 callback, the manifest opt-in and onBackPressed"
+else
+  echo "FAIL: the BACK check:"; sed 's/^/      /' "$FIX/app-back.txt"; fail=1
+fi
+
 # --- round 104 (docs/reviews/196): the app's audio resampler, 32728 -> 48000 Hz -------------------
 # (tests/app/t_resample.cpp over app/jni/resample.h, the header the app's AAudio callback runs):
 # refused rates, equal rates, every frame against linear interpolation at its exact position,
