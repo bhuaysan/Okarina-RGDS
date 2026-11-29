@@ -332,6 +332,9 @@ struct DisplayClock {
     int64_t target = 0;
     uint64_t on_time = 0, later = 0, earlier = 0;
     bool timing = false;  // the compositor's timing on this surface
+    // Round 148: the ids of the last two frames swapped on this surface, older first (backed_up).
+    uint64_t recent[2] = {};
+    int recents = 0;
   } screen[2];
 
   void open(const char* egl_ext) {
@@ -374,6 +377,7 @@ struct DisplayClock {
     c.lost += uint64_t(c.count);
     c.count = 0, c.last = 0, c.on = false;
     c.target = 0, c.timing = false;  // round 130: the next picture goes to the first refresh
+    c.recents = 0;                   // round 148
     if (!usable) return;
     c.on = eglSurfaceAttrib(display, s, kTimestamps, EGL_TRUE) == EGL_TRUE &&
            supported(display, s, kDisplayPresentTime) == EGL_TRUE;
@@ -411,6 +415,33 @@ struct DisplayClock {
     }
     c.ring[(c.head + c.count) % kRing] = Picture{id, target};
     ++c.count;
+  }
+  // Round 148: before every swap on screen i, the frame's id, the last two kept (backed_up).
+  void queued(int i, EGLDisplay display, EGLSurface s) {
+    Screen& c = screen[i];
+    uint64_t id = 0;
+    if (!c.on || next_id(display, s, &id) != EGL_TRUE) return;
+    c.recent[0] = c.recent[1], c.recent[1] = id;
+    if (c.recents < 2) ++c.recents;
+  }
+  // Round 148 (ROADMAP item 100): whether screen i's display holds back the pictures - neither of
+  // the last two frames swapped has been shown yet (both present times pending). Measured on the
+  // RG DS (docs/perf.md, round 148): 0.3-0.5 s after a power wake the top screen's display stops
+  // taking pictures for 80-350 ms, and the next present waits in its first draw for a free
+  // buffer that long (glClear: the buffer is dequeued there), with the replay and the guest
+  // stopped behind it. The newer frame is asked first: a frame the compositor replaced by a
+  // newer one before showing it stays pending on the RG DS for seconds (never latched), so a
+  // shown newer frame means the display takes pictures. ASSUMPTION: a surface whose two last
+  // frames both still wait for the display has no free buffer, so a present into it would wait;
+  // flips if a window surface on the RG DS has more than three buffers (the rule then leaves out
+  // a present that would not have waited). False when the present times are not collected.
+  bool backed_up(int i, EGLDisplay display, EGLSurface s) {
+    const Screen& c = screen[i];
+    if (!c.on || c.recents < 2) return false;
+    const EGLint name = kDisplayPresentTime;
+    int64_t newer = 0, older = 0;
+    return frame_times(display, s, c.recent[1], 1, &name, &newer) == EGL_TRUE && newer == kPending &&
+           frame_times(display, s, c.recent[0], 1, &name, &older) == EGL_TRUE && older == kPending;
   }
   // Resolves screen i's pictures whose present time is known, oldest first (under g_present_mu,
   // the surface current or not: the page calls the query thread safe).
@@ -516,6 +547,7 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   if (g_opt.profile == 2) glFinish();
   const int64_t target = clock.queue_picture(index, display, surface);  // round 130
   if (picture) clock.swapping(index, display, surface, target);
+  clock.queued(index, display, surface);  // round 148
   const uint64_t t = now_ns();
   const bool ok = eglSwapBuffers(display, surface) == EGL_TRUE;
   *swap_ns += now_ns() - t;
@@ -817,6 +849,7 @@ struct Run {
   audio::Counts wake_from;  // the sink's counts at the resume
   uint64_t resumed_ns = 0;
   uint32_t wake_shown = 0, wake_skipped = 0;
+  uint32_t wake_held = 0;  // round 148: presents left out because a display held its pictures
   bool wake_counted = true;  // the 3 s count logged (true: no resume yet)
 };
 
@@ -1142,7 +1175,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       if (sound && !g_quit) {  // round 144: the ring is filled before the stream starts
         r.wake = kWakeFill, r.resumed_ns = now_ns(), r.wake_streak = 0;
         r.wake_from = audio::counts(), r.wake_underruns = r.wake_from.underruns;
-        r.wake_shown = r.wake_skipped = 0, r.wake_counted = false;
+        r.wake_shown = r.wake_skipped = r.wake_held = 0, r.wake_counted = false;
         boundary::store(c.audio_high_water, boundary::kAudioRingFrames);
       }
     }
@@ -1152,7 +1185,8 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       r.wake_counted = true;
       const audio::Counts a = audio::counts();
       LOG("AUDIO after the pause: in the 3 s after the resume %u pictures presented, %u left out "
-          "for the sound; underruns %u (%llu frames of silence)", r.wake_shown, r.wake_skipped,
+          "for the sound, %u while a display held its pictures; underruns %u (%llu frames of "
+          "silence)", r.wake_shown, r.wake_skipped, r.wake_held,
           a.underruns - r.wake_from.underruns, (unsigned long long)(a.silent - r.wake_from.silent));
     }
     if (sound && now_ns() >= audio_next) {
@@ -1261,6 +1295,20 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       if (g_opt.skip == kSkipChanged && !changed) ++r.unchanged;  // its picture is shown already
       else ++r.skipped, ++r.skipped_in_row;
       continue;
+    }
+    // Round 148 (DisplayClock::backed_up): after a resume a present never waits for a display
+    // that holds its pictures back; the frame is replayed and not shown, and the next one tries
+    // again. Not the first frame on new surfaces (no frame of theirs is pending yet anyway).
+    if (r.wake != kWakeOff && !r.must_show) {
+      bool held = false;
+      {
+        std::lock_guard<std::mutex> l(g_present_mu);
+        for (int i = 0; i < 2 && !g_paused; ++i) held |= clock.backed_up(i, display, g_surface[i]);
+      }
+      if (held) {
+        ++r.wake_held;
+        continue;
+      }
     }
     r.skipped_in_row = 0;
     r.changes_shown = changes, r.must_show = false;

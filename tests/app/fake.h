@@ -98,6 +98,11 @@ void stop_at_frame(int n);
 // the first refresh after its swap; its present time is EGL_TIMESTAMP_PENDING_ANDROID until then.
 // 2: the same, but frames 3 and 4, 7 and 8, ... of a surface are shown 16 refreshes later.
 void frame_timestamps(int mode);
+// Round 148: with frame_timestamps, the display holds every frame swapped in the next `ms`
+// milliseconds (their present times pending) and shows the last one of each surface at the
+// first refresh after that; the others it never shows, and they stay pending - as the RG DS's
+// top display does after a power wake.
+void display_hold(int ms);
 // Round 130: with frame_timestamps(1), EGL_ANDROID_presentation_time and the compositor's timing
 // (1) or not (0, the default): a composition starts 8 ms before each refresh, and a swapped frame
 // is shown at the first refresh whose composition starts after the swap and that is at or after

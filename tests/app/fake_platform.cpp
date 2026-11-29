@@ -9,6 +9,7 @@
 #include <time.h>
 #include <android/native_window_jni.h>
 
+#include <algorithm>
 #include <atomic>
 #include <map>
 #include <mutex>
@@ -59,6 +60,8 @@ std::atomic<bool> g_shown[kShownFrames];
 // the refresh it is shown at.
 constexpr int64_t kRefresh = 16666667;
 std::atomic<int> g_frame_timestamps{0};
+// Round 148 (fake::display_hold): until this CLOCK_MONOTONIC time no swapped frame is shown.
+std::atomic<int64_t> g_hold_until{0};
 struct FakeTimes {
   bool on = false;
   std::vector<int64_t> shown;  // [id - 1]
@@ -100,6 +103,7 @@ bool frame_shown(int n) { return n >= 0 && n < kShownFrames && g_shown[n].load()
 void screen_change_every(int n) { g_change_every.store(n); }
 void stop_at_frame(int n) { g_stop_at.store(n); }
 void frame_timestamps(int mode) { g_frame_timestamps.store(mode); }
+void display_hold(int ms) { g_hold_until.store(mono_ns() + int64_t(ms) * 1000000); }
 void present_queue(int mode) { g_present_queue.store(mode); }
 int presentation_times(int64_t* out, int max) {
   std::lock_guard<std::mutex> l(g_egl_mu);
@@ -210,6 +214,14 @@ EGLBoolean eglSwapBuffers(EGLDisplay, EGLSurface s) {
     shown.push_back(v);
   } else {
     shown.push_back((now / kRefresh + 1 + (late ? 16 : 0)) * kRefresh);
+  }
+  // Round 148: a display that holds its pictures shows the last one swapped in the hold at the
+  // first refresh after it; a frame held and then replaced by a newer one is never shown, and
+  // its present time stays pending (as the RG DS reports such a frame).
+  if (const int64_t hold = g_hold_until.load(); hold > now) {
+    const int64_t at = (hold / kRefresh + 1) * kRefresh;
+    if (shown.size() >= 2 && shown[shown.size() - 2] == at) shown[shown.size() - 2] = INT64_MAX;
+    shown.back() = std::max(shown.back(), at);
   }
   return EGL_TRUE;
 }

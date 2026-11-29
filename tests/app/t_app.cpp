@@ -105,6 +105,12 @@
 //                 ring's size from the resume, the stream starts with the ring within the slack
 //                 of full, and the app's mark (8) comes back; a second pause during the fill
 //                 starts the fill again, the mark comes back again, and every frame is read
+//   wake-held     round 148 (app.cpp DisplayClock::backed_up): after a resume no present goes into
+//                 a display whose last two frames are both still waiting to be shown (fake
+//                 display_hold), the frames are replayed all the same, and the presents come
+//                 back once the newer of the two is shown (the older, replaced, stays pending);
+//                 outside a wake a held display does not stop the presents; the 3 s line
+//                 counts the presents left out
 //   timer-fails   --ei profile 1 where the timer query's begin fails (the RG DS since round 107):
 //                 the timer is turned off by name and every frame replays, END ok
 // How a run ended, for the player (round 118; Main.java shows Main.ended()):
@@ -634,6 +640,49 @@ int main(int argc, char** argv) {
       sscanf(end, "END ok: frames read %u, published %u", &rd, &pub);
       check(rd == pub, "frames read differ from frames published");
     }
+    check(reaped(guest_pid(0)), "the guest was not reaped");
+  } else if (strcmp(g_case, "wake-held") == 0) {
+    fake::frame_timestamps(1);
+    Args a;
+    a.image = "sound";
+    a.frames = 1000;
+    a.quiet = 3000;
+    g_playing = true;
+    pthread_t t;
+    pthread_create(&t, nullptr, player, nullptr);
+    start(a);
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame");
+    usleep(300000);
+    // No wake: the display holds its pictures, the presents go on (the rule is the wake's).
+    int s0 = fake::swaps();
+    fake::display_hold(300);
+    usleep(250000);
+    check(fake::swaps() - s0 >= 8, "outside a wake the presents stopped for a held display");
+    usleep(200000);
+    int at = 0;
+    pause_run();
+    check(fake::log_wait("PAUSE after frame ", 1000, at, &at) != nullptr, "the run did not pause");
+    usleep(200000);
+    resume();
+    check(fake::log_wait("RESUME after ", 1000, at, &at) != nullptr, "the run did not resume");
+    fake::display_hold(600);
+    usleep(150000);  // the first frame on the new surfaces, and one more on each at most
+    const int h0 = fake::swaps(), f0 = fake::frames_replayed();
+    usleep(350000);
+    char what[200];
+    snprintf(what, sizeof what, "%d swaps into a display holding two pictures", fake::swaps() - h0);
+    check(fake::swaps() == h0, what);
+    check(fake::frames_replayed() - f0 >= 10, "the frames were not replayed while the display held");
+    usleep(400000);  // the hold is over: the newer frame is shown, the older one never
+    check(fake::swaps() - h0 >= 8, "the presents did not come back after the hold");
+    const char* n = fake::log_wait("AUDIO after the pause: in the 3 s after the resume", 3500, at);
+    const char* held = n != nullptr ? strstr(n, "left out for the sound, ") : nullptr;
+    check(held != nullptr && atoi(held + 24) >= 1, "the 3 s line counts no present left out");
+    g_playing = false;
+    pthread_join(t, nullptr);
+    stop();
+    const char* end = fake::log_wait("END ", 5000);
+    check(end != nullptr && strncmp(end, "END ok: frames read ", 20) == 0, "the run did not end ok");
     check(reaped(guest_pid(0)), "the guest was not reaped");
   } else if (strcmp(g_case, "wake-audio") == 0) {
     enum { kOff, kFill, kDrain, kGuard };
