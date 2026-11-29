@@ -32,11 +32,10 @@ inline Place place(int surface_w, int surface_h, int width) {
   return p;
 }
 
-// The upscale filters (round 149, --ei upscale; the owner picks the default, ROADMAP H10, until
-// then sharp). Sharp: each surface pixel shows the image pixel its centre falls in (nearest) -
-// at 2.0 exact pixel doubling. Smooth: the bilinear mix of the four image pixels around its
-// centre (GL_LINEAR, edges clamped), PLAN.md section 5's "linear".
-enum Upscale { kSharp = 0, kSmooth = 1 };
+// The upscale is sharp (nearest) only: the owner's decision ROADMAP H10 (2026-11-30). Each surface
+// pixel shows the image pixel its centre falls in - surface pixel (dx, dy) of a w x h placement
+// shows image pixel (floor((dx + 0.5) * width / w), floor((dy + 0.5) * 240 / h)), at 2.0 exact
+// pixel doubling (pixel n on surface pixels 2n and 2n + 1).
 
 // One quad covering the viewport; uv (0, 0) the image's top left, (1, 1) its bottom right.
 constexpr const char* kVertex =
@@ -47,11 +46,11 @@ constexpr const char* kVertex =
     "  uv = vec2(p.x, 1.0 - p.y);\n"  // image row 0 at the top of the viewport
     "  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
     "}\n";
-// Sharp: each fragment is the image pixel (x, y) (y from the top, `rows` x 240) that
+// Each fragment is the image pixel (x, y) (y from the top, `rows` x 240) that
 // screen_shown() makes of the framebuffer's row x, pixel 239 - y, and fetches that texel of the
 // screen's texture (session_screen_texture: texel (p, r) pixel p of row r). The pixel is the one
 // GL_NEAREST picks from uv on a rows x 240 image (round 079's blit).
-constexpr const char* kFragmentSharp =
+constexpr const char* kFragment =
     "#version 300 es\n"
     "precision highp float;\n"
     "precision highp int;\n"
@@ -63,19 +62,6 @@ constexpr const char* kFragmentSharp =
     "  ivec2 i = clamp(ivec2(floor(uv * vec2(float(rows), 240.0))), ivec2(0), ivec2(rows - 1, 239));\n"
     "  colour = vec4(texelFetch(image, ivec2(239 - i.y, i.x), 0).rgb, 1.0);\n"
     "}\n";
-// Smooth: the same turn as a texture coordinate. Image pixel (x, y)'s centre (x + 0.5, y + 0.5)
-// is texel (239 - y, x)'s centre (240 - (y + 0.5), x + 0.5), so image point uv * (rows, 240) is
-// texture point (1 - uv.y, uv.x) in [0, 1]; the sampler (GL_LINEAR, CLAMP_TO_EDGE) mixes there.
-constexpr const char* kFragmentSmooth =
-    "#version 300 es\n"
-    "precision highp float;\n"
-    "uniform highp sampler2D image;\n"
-    "in vec2 uv;\n"
-    "out vec4 colour;\n"
-    "void main() {\n"
-    "  colour = vec4(texture(image, vec2(1.0 - uv.y, uv.x)).rgb, 1.0);\n"
-    "}\n";
-
 }  // namespace blit
 
 #endif  // APP_JNI_BLIT_H

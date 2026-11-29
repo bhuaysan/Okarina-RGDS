@@ -1,21 +1,23 @@
 // The app's blit on the host's GLES 3.2 (round 149, ROADMAP item 103; app/jni/blit.h, the text
 // app.cpp's present() compiles): blit::place on the RG DS's 640x480 surfaces and on others, and
-// each destination pixel of the drawn image against the source pixel it must show - sharp
-// exactly (the image pixel its centre falls in), smooth within 3 of the bilinear mix of the four
-// around its centre (edges clamped) - at 1.6x (the top screen, 400x240 -> 640x384) and 2.0x (the
-// bottom, 320x240 -> 640x480), on an image of random pixels, so that any pixel taken from the
-// wrong place shows. The texture is laid out as session_screen_texture's (texel (p, r) pixel p
-// of the framebuffer's row r: image pixel (r, 239 - p)), with the sampler app.cpp binds.
+// each destination pixel of the drawn image against the source pixel it must show, at 1.6x (the
+// top screen, 400x240 -> 640x384) and 2.0x (the bottom, 320x240 -> 640x480), on an image of
+// random pixels, so that any pixel taken from the wrong place shows. The rule tested is the
+// sharp (nearest) upscale the owner decided (ROADMAP H10, 2026-11-30): destination pixel (dx, dy)
+// of a w x h placement shows image pixel (floor((dx + 0.5) * rows / w), floor((dy + 0.5) * 240 /
+// h)), exactly; at 2.0x that is exact pixel doubling, pixel (dx / 2, dy / 2), checked as such too.
+// Outside the placement nothing is drawn. The texture is laid out as session_screen_texture's
+// (texel (p, r) pixel p of the framebuffer's row r: image pixel (r, 239 - p)), nearest, no sampler.
 // With a directory argument it also writes there, for app/screen-check.py's scaled compare
-// (tests/app/run.sh), host-<filter>-<rows>.png (the image, rows x 240) and
-// <filter>-<rows>.png (the 640x480 buffer drawn), filter sharp or smooth. Prints "PASS blit" at the end.
-#include <math.h>
+// (tests/app/check-screen.sh), host-<rows>.png (the image, rows x 240) and sharp-<rows>.png (the
+// 640x480 buffer drawn). Prints "PASS blit" at the end.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include <GLES3/gl32.h>
 
+#include <initializer_list>
 #include <vector>
 
 #include "blit.h"
@@ -57,8 +59,6 @@ bool same_place(const blit::Place& p, int x, int y, int w, int h) {
   return p.x == x && p.y == y && p.w == w && p.h == h;
 }
 
-// Draws an image of `rows` x 240 random pixels at blit::place on a 640x480 colour buffer with
-// filter `mode`, reads it back and compares every pixel. Returns the pixels that differ.
 void write_png(const char* name, int rows, int w, int h, const uint8_t* top_first) {
   if (g_out == nullptr) return;
   char path[1200];
@@ -73,7 +73,9 @@ void write_png(const char* name, int rows, int w, int h, const uint8_t* top_firs
   }
 }
 
-int run(int mode, int rows) {
+// Draws an image of `rows` x 240 random pixels at blit::place on a 640x480 colour buffer, reads it
+// back and compares every pixel. Returns the pixels that differ.
+int run(int rows) {
   constexpr int kW = 640, kH = 480;
   std::vector<uint8_t> img(size_t(rows) * 240 * 4);  // image pixel (x, y) at (y * rows + x) * 4
   for (uint8_t& b : img) b = rnd();
@@ -86,8 +88,7 @@ int run(int mode, int rows) {
   glGenTextures(1, &t);
   glBindTexture(GL_TEXTURE_2D, t);
   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 240, rows, 0, GL_RGBA, GL_UNSIGNED_BYTE, tex.data());
-  // As the replay leaves its screen textures (targets.cpp): nearest, wrap left at REPEAT, so
-  // that only the blit's own sampler can make smooth filter or clamp.
+  // As the replay leaves its screen textures (targets.cpp): nearest.
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
   GLuint rb, fb;
@@ -101,8 +102,7 @@ int run(int mode, int rows) {
 
   const GLuint program = glCreateProgram();
   glAttachShader(program, compile(GL_VERTEX_SHADER, blit::kVertex));
-  glAttachShader(program, compile(GL_FRAGMENT_SHADER, mode == blit::kSmooth ? blit::kFragmentSmooth
-                                                                            : blit::kFragmentSharp));
+  glAttachShader(program, compile(GL_FRAGMENT_SHADER, blit::kFragment));
   glLinkProgram(program);
   GLint linked = 0;
   glGetProgramiv(program, GL_LINK_STATUS, &linked);
@@ -110,14 +110,6 @@ int run(int mode, int rows) {
   glUseProgram(program);
   glUniform1i(glGetUniformLocation(program, "image"), 0);
   glUniform1i(glGetUniformLocation(program, "rows"), rows);
-  GLuint sampler = 0;  // app.cpp's: none for sharp
-  if (mode == blit::kSmooth) {
-    glGenSamplers(1, &sampler);
-    glSamplerParameteri(sampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glSamplerParameteri(sampler, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glSamplerParameteri(sampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glSamplerParameteri(sampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-  }
   GLuint vao;
   glGenVertexArrays(1, &vao);
   const blit::Place p = blit::place(kW, kH, rows);
@@ -126,7 +118,7 @@ int run(int mode, int rows) {
   glClear(GL_COLOR_BUFFER_BIT);
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, t);
-  glBindSampler(0, sampler);
+  glBindSampler(0, 0);  // as app.cpp
   glViewport(p.x, p.y, p.w, p.h);
   glBindVertexArray(vao);
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
@@ -138,58 +130,33 @@ int run(int mode, int rows) {
     std::vector<uint8_t> flip(got.size());
     for (int y = 0; y < kH; ++y)
       memcpy(&flip[size_t(y) * kW * 4], &got[size_t(kH - 1 - y) * kW * 4], size_t(kW) * 4);
-    write_png(mode == blit::kSmooth ? "smooth" : "sharp", rows, kW, kH, flip.data());
-    write_png(mode == blit::kSmooth ? "host-smooth" : "host-sharp", rows, rows, 240, img.data());
+    write_png("sharp", rows, kW, kH, flip.data());
+    write_png("host", rows, rows, 240, img.data());
   }
   const int top = kH - p.y - p.h;  // the image's first row, counted from the top
-  int bad = 0, smoothed = 0;
+  int bad = 0;
   for (int dy = 0; dy < kH; ++dy) {
     for (int dx = 0; dx < kW; ++dx) {
       const uint8_t* g = &got[(size_t(kH - 1 - dy) * kW + size_t(dx)) * 4];
-      float want[3];
-      const bool inside = dx >= p.x && dx < p.x + p.w && dy >= top && dy < top + p.h;
-      if (!inside) {
-        want[0] = 255, want[1] = 0, want[2] = 255;
-      } else {
-        const double u = (dx - p.x + 0.5) / p.w, v = (dy - top + 0.5) / p.h;  // the centre in the image
-        const int nx = int(floor(u * rows)), ny = int(floor(v * 240));
-        const uint8_t* n = &img[(size_t(ny) * rows + size_t(nx)) * 4];
-        if (mode == blit::kSharp) {
-          for (int c = 0; c < 3; ++c) want[c] = n[c];
-        } else {
-          const double fx = u * rows - 0.5, fy = v * 240 - 0.5;
-          const int x0 = int(floor(fx)), y0 = int(floor(fy));
-          const double ax = fx - x0, ay = fy - y0;
-          auto at = [&](int x, int y, int c) {
-            x = x < 0 ? 0 : x >= rows ? rows - 1 : x;
-            y = y < 0 ? 0 : y > 239 ? 239 : y;
-            return double(img[(size_t(y) * rows + size_t(x)) * 4 + size_t(c)]);
-          };
-          for (int c = 0; c < 3; ++c)
-            want[c] = float((1 - ay) * ((1 - ax) * at(x0, y0, c) + ax * at(x0 + 1, y0, c)) +
-                            ay * ((1 - ax) * at(x0, y0 + 1, c) + ax * at(x0 + 1, y0 + 1, c)));
-          for (int c = 0; c < 3; ++c)
-            if (fabsf(float(n[c]) - want[c]) > 3.0f) {
-              ++smoothed;
-              break;
-            }
+      uint8_t want[3] = {255, 0, 255};
+      if (dx >= p.x && dx < p.x + p.w && dy >= top && dy < top + p.h) {
+        // The rule, in integers: floor((d + 0.5) * n / size) = (2d + 1) * n / (2 size).
+        const int nx = (2 * (dx - p.x) + 1) * rows / (2 * p.w);
+        const int ny = (2 * (dy - top) + 1) * 240 / (2 * p.h);
+        memcpy(want, &img[(size_t(ny) * rows + size_t(nx)) * 4], 3);
+        if (p.w == 2 * rows && p.h == 480 && (nx != (dx - p.x) / 2 || ny != (dy - top) / 2)) {
+          check(false, "2.0x: the rule is not pixel doubling");
+          return -1;
         }
       }
-      const float tol = inside && mode == blit::kSmooth ? 3.0f : 0.0f;
-      bool ok = true;
-      for (int c = 0; c < 3; ++c) ok = ok && fabsf(float(g[c]) - want[c]) <= tol;
-      if (!ok) {
+      if (memcmp(g, want, 3) != 0) {
         if (bad < 4)
-          printf("  %s %dx240 pixel (%d, %d): got %u %u %u, want %.1f %.1f %.1f\n",
-                 mode == blit::kSmooth ? "smooth" : "sharp", rows, dx, dy, g[0], g[1], g[2],
-                 double(want[0]), double(want[1]), double(want[2]));
+          printf("  %dx240 pixel (%d, %d): got %u %u %u, want %u %u %u\n", rows, dx, dy, g[0], g[1],
+                 g[2], want[0], want[1], want[2]);
         ++bad;
       }
     }
   }
-  // Smooth must not be nearest in disguise: on random pixels most positions mix.
-  if (mode == blit::kSmooth) check(smoothed > p.w * p.h / 2, "smooth: the expected mix is mostly nearest");
-  if (sampler != 0) glDeleteSamplers(1, &sampler);
   glDeleteVertexArrays(1, &vao);
   glDeleteProgram(program);
   glDeleteFramebuffers(1, &fb);
@@ -217,19 +184,14 @@ int main(int argc, char** argv) {
     printf("FAIL no GL context: %s\n", why);
     return 1;
   }
-  const int modes[2] = {blit::kSharp, blit::kSmooth};
-  const int widths[2] = {400, 320};
-  for (int m : modes) {
-    for (int w : widths) {
-      const int bad = run(m, w);
-      if (bad != 0) {
-        printf("FAIL %s %dx240 at %s: %d pixels wrong\n", m == blit::kSmooth ? "smooth" : "sharp", w,
-               w == 400 ? "1.6x" : "2.0x", bad);
-        ++failures;
-      } else {
-        printf("ok %s %dx240 at %s: every pixel of 640x480\n", m == blit::kSmooth ? "smooth" : "sharp",
-               w, w == 400 ? "1.6x" : "2.0x");
-      }
+  for (int w : {400, 320}) {
+    const int bad = run(w);
+    if (bad != 0) {
+      printf("FAIL sharp %dx240 at %s: %d pixels wrong\n", w, w == 400 ? "1.6x" : "2.0x", bad);
+      ++failures;
+    } else {
+      printf("ok sharp %dx240 at %s: every pixel of 640x480%s\n", w, w == 400 ? "1.6x" : "2.0x",
+             w == 320 ? " (pixel doubling)" : "");
     }
   }
   if (failures != 0) return 1;

@@ -8,7 +8,7 @@
 // its slot, and shows the two screens turned as the library's screen_shown() turns them - the
 // same images pica-replay writes as PNGs since card 077 (400x240 top, 320x240 bottom, ledger
 // A164) - each centred at the largest size its surface holds (round 149, blit.h: on the RG DS top
-// 1.6x, bottom 2.0x), sharp or smooth (--ei upscale). Since round 081 the screens come
+// 1.6x, bottom 2.0x), sharp (nearest, ROADMAP H10). Since round 081 the screens come
 // from GL (session_screen_texture: the texture a DisplayTransfer in GL wrote), turned by the
 // blit's shader; nothing is read back for them. The guest runs the synthetic program of
 // round 078 or, named by the intent's extras (Main.java), a program and a container from the
@@ -85,7 +85,6 @@ struct Options {
   int audio, audio_hw;  // round 104: 1 plays the audio ring; its high-water mark in frames
   int quiet_ms;  // round 105: a guest that publishes no frame for this long is ended (0: never)
   int skip;      // round 115: which replayed frames go unshown (SkipRule, --ei skip)
-  int upscale;   // round 149: blit::kSharp or blit::kSmooth (--ei upscale)
   int display[2];  // the Android display id each screen is on (top, bottom), for the log
   char image[256], romfs[256], save[256];  // names in `files` (Main.java); image "" = synthetic
   char input[256];  // round 094: the guest's --input-script, a name in `files`; "" = none
@@ -110,10 +109,6 @@ std::mutex g_present_mu;
 std::condition_variable g_resume_cv;  // with g_present_mu: !g_paused, or g_quit
 bool g_paused = false;                // under g_present_mu
 uint32_t g_surfaces_made = 0;         // under g_present_mu: +1 each time the surfaces are made
-// Round 149: the sampler the blit binds to unit 0 - 0 for sharp (its texelFetch reads no
-// sampler), a GL_LINEAR / CLAMP_TO_EDGE one for smooth (blit.h). Made with the blit's program on
-// the render thread, used only there.
-GLuint g_blit_sampler = 0;
 EGLConfig g_config = nullptr;         // the render thread's, before g_display is set
 // Round 107 (review 197 N4): the run that start() made last, by its number, and what ends a run
 // that still goes on (the END line's `ended:`). Main.java passes the number back to running(),
@@ -520,7 +515,7 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   glClear(GL_COLOR_BUFFER_BIT);
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, image);
-  glBindSampler(0, g_blit_sampler);  // round 149: 0 (sharp, texelFetch) or the smooth sampler
+  glBindSampler(0, 0);
   glViewport(s.x, s.y, s.w, s.h);
   glUseProgram(program);
   glUniform1i(glGetUniformLocation(program, "rows"), GLint(width));
@@ -1089,10 +1084,6 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     LOG("FAIL skip %d: the rules are 0 and 4", g_opt.skip);
     return end(r, "start-up: the skip extra is out of range");
   }
-  if (g_opt.upscale != blit::kSharp && g_opt.upscale != blit::kSmooth) {
-    LOG("FAIL upscale %d: the filters are 0 (sharp) and 1 (smooth)", g_opt.upscale);
-    return end(r, "start-up: the upscale extra is out of range");
-  }
   // Round 104: the stream first, so that the boundary says the app reads the ring only when a
   // stream exists to read it (audio_consumer; without it the guest neither writes nor waits).
   r.sink = g_opt.audio != 0 && audio::open();
@@ -1653,23 +1644,12 @@ void* run(void*) {
     LOG("DEPTHCHECK conversion %d: %u of 16 parts exact (%.0f ms)", probe.depth_conversion(),
         parts_exact, double(now_ns() - t0) / 1e6);
   }
-  const bool smooth = g_opt.upscale == blit::kSmooth;
   const GLuint program = glCreateProgram();
   glAttachShader(program, compile(GL_VERTEX_SHADER, blit::kVertex));
-  glAttachShader(program,
-                 compile(GL_FRAGMENT_SHADER, smooth ? blit::kFragmentSmooth : blit::kFragmentSharp));
+  glAttachShader(program, compile(GL_FRAGMENT_SHADER, blit::kFragment));
   glLinkProgram(program);
   glUseProgram(program);
   glUniform1i(glGetUniformLocation(program, "image"), 0);
-  g_blit_sampler = 0;
-  if (smooth) {
-    glGenSamplers(1, &g_blit_sampler);
-    glSamplerParameteri(g_blit_sampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glSamplerParameteri(g_blit_sampler, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glSamplerParameteri(g_blit_sampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glSamplerParameteri(g_blit_sampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-  }
-  LOG("present: upscale %s", smooth ? "smooth (linear)" : "sharp (nearest)");
   GLuint vao;
   glGenVertexArrays(1, &vao);
 
@@ -1759,7 +1739,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
     jstring save,
     jstring input,
     jstring fault,
-    jint quiet_ms, jint skip, jint upscale) {
+    jint quiet_ms, jint skip) {
   if (g_run_id != 0) {
     LOG("start: run %llu is still held by an activity that has not ended: it is ended first",
         (unsigned long long)g_run_id);
@@ -1793,7 +1773,6 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
   g_opt.audio = audio, g_opt.audio_hw = audio_hw;
   g_opt.quiet_ms = quiet_ms;
   g_opt.skip = skip;
-  g_opt.upscale = upscale;
   g_opt.display[0] = top_display, g_opt.display[1] = bottom_display;
   g_quit.store(false);
   g_quit_why.store("the activity ended");
