@@ -149,15 +149,18 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <GLES3/gl32.h>
 #include <jni.h>
 
+#include "blit.h"
 #include "fake.h"
 
 extern "C" jlong Java_dev_oot3dnative_app_Main_start(
     JNIEnv* env, jclass, jobject top, jobject bottom, jint top_display, jint bottom_display,
     jstring files, jstring libs, jint frames, jint interval, jint warmup_s, jint measure_s,
     jint wait_ms, jint depthcheck, jint profile, jint audio, jint audio_hw, jstring image,
-    jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms, jint skip);
+    jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms, jint skip,
+    jint upscale);
 extern "C" void Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass, jlong);
 bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed);  // app.cpp
 int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t latency,
@@ -200,6 +203,7 @@ struct Args {
   int warmup = 0, measure = 0, profile = 0;  // round 111
   int skip = 0;                              // round 115
   int interval = 1;                          // falsify round 130
+  int upscale = 0;                           // round 149
 };
 
 JNIEnv g_env;
@@ -211,7 +215,7 @@ jlong start(const Args& a) {
       &g_env, nullptr, reinterpret_cast<jobject>(&g_surface[0]),
       reinterpret_cast<jobject>(&g_surface[1]), 2, 0, js(g_files), js(g_libs), a.frames, a.interval, a.warmup, a.measure,
       100, a.depthcheck, a.profile, a.audio, 8, js(a.image), js(""), js("save"), js(""), js(a.fault),
-      a.quiet, a.skip);
+      a.quiet, a.skip, a.upscale);
   return g_run;
 }
 
@@ -1025,6 +1029,52 @@ int main(int argc, char** argv) {
       for (int f = 1; f <= 12; ++f) exact = exact && fake::frame_shown(f) == (f % 2 == 1);
       check(exact, "not exactly the frames that changed the screens were shown");
     }
+  } else if (strcmp(g_case, "ship-layout") == 0 || strcmp(g_case, "upscale-smooth") == 0) {
+    // Round 149 (ROADMAP item 103): on the fake's 640x480 surfaces (as the RG DS's) the top screen
+    // at 1.6x, 640x384 with 48 px above and below, the bottom at 2.0x filling its surface; touch
+    // takes that placement; sharp by default, smooth with --ei upscale 1.
+    const bool smooth = strcmp(g_case, "upscale-smooth") == 0;
+    Args a;
+    a.upscale = smooth ? 1 : 0;
+    start(a);
+    const char* end = fake::log_wait("END ", 5000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    check(fake::log_lines("present top screen on display 2 surface 640x480 image 400x240 at x=0 "
+                          "y=48 size 640x384") == 1,
+          "the top screen is not at 640x384, 48 px from the top");
+    check(fake::log_lines("present bottom screen on display 0 surface 640x480 image 320x240 at "
+                          "x=0 y=0 size 640x480") == 1,
+          "the bottom screen does not fill its 640x480 surface");
+    check(fake::log_lines("input: bottom screen 320x240 drawn at x=0 y=0 size 640x480 takes the "
+                          "touches") == 1,
+          "touch is not given the bottom screen's 640x480 placement");
+    check(fake::log_lines(smooth ? "present: upscale smooth (linear)"
+                                 : "present: upscale sharp (nearest)") == 1,
+          "the upscale filter is not logged");
+    const char* frag = fake::blit_fragment();
+    check(frag != nullptr &&
+              strcmp(frag, smooth ? blit::kFragmentSmooth : blit::kFragmentSharp) == 0,
+          "the blit's fragment shader is not the filter's");
+    int mn = 0, mg = 0, ws = 0, wt = 0;
+    if (smooth) {
+      check(fake::blit_sampler(&mn, &mg, &ws, &wt), "smooth: the sampler was not bound at the draw");
+      check(mn == GL_LINEAR && mg == GL_LINEAR && ws == GL_CLAMP_TO_EDGE && wt == GL_CLAMP_TO_EDGE,
+            "smooth: the sampler is not GL_LINEAR with edges clamped");
+    } else {
+      check(!fake::blit_sampler(&mn, &mg, &ws, &wt) && fake::blit_sampler_drawn() == 0,
+            "sharp: a sampler was made or bound");
+    }
+  } else if (strcmp(g_case, "upscale-bad") == 0) {
+    Args a;
+    a.upscale = 2;
+    start(a);
+    check(fake::log_wait("FAIL upscale 2: the filters are 0 (sharp) and 1 (smooth)", 5000) != nullptr,
+          "upscale 2 is not refused by name");
+    const char* end = fake::log_wait("END ", 5000);
+    check(end != nullptr && strncmp(end, "END FAIL", 8) == 0 &&
+              strstr(end, "the upscale extra is out of range") != nullptr,
+          "the run did not end FAIL on the upscale extra");
+    check(fake::frames_replayed() == 0, "frames were replayed with a bad upscale extra");
   } else if (strcmp(g_case, "end-text") == 0) {
     fake::frame_ms(100);
     fake::stop_at_frame(3);

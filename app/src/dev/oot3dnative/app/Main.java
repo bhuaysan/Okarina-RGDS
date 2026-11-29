@@ -24,6 +24,9 @@
 //            0 newest (round 111: not while a newer one is ready), 4 only a frame whose screens
 //            changed since the last present (and not while two newer ones are ready); round 130
 //            removed rules 1-3 (default SKIP)
+//   upscale  how a screen is scaled up to its panel (round 149, app/jni/blit.h): 0 sharp (nearest;
+//            at the bottom screen's 2.0x exact pixel doubling), 1 smooth (linear); the owner picks
+//            the default (ROADMAP H10), until then 0 (default UPSCALE)
 // and (am start ... --es <name> <value>; round 079), each a plain file or directory name in the
 // app's private files directory, never a path (AGENTS.md section 1, Device; app/push-game.sh puts
 // the files there):
@@ -91,6 +94,10 @@ public final class Main extends Activity {
     // against 83 % (rule 1) and 67 % (rule 0, round 111's).
     private static final int SKIP = 4;
 
+    // Round 149: the upscale filter by default (the "upscale" extra): 0, sharp, until the owner
+    // decides between sharp and smooth (ROADMAP H10).
+    private static final int UPSCALE = 0;
+
     static {
         System.loadLibrary("oot3d");
     }
@@ -102,7 +109,7 @@ public final class Main extends Activity {
                                      int frames, int interval, int warmup, int measure, int wait,
                                      int depthcheck, int profile, int audio, int audioHw,
                                      String image, String romfs, String save, String input,
-                                     String fault, int quiet, int skip);
+                                     String fault, int quiet, int skip, int upscale);
     // Round 105: whether the run is still going on; and the activity's end, which ends a run
     // that still goes on and releases what the run left (app/jni/app.cpp). Round 107: pause()
     // when the activity leaves the screen (it returns once the render thread no longer touches
@@ -241,7 +248,8 @@ public final class Main extends Activity {
               i.getIntExtra("audio", 1), i.getIntExtra("audiohw", 8),
               text(i, "image", ""),
               text(i, "romfs", ""), text(i, "save", "save"), text(i, "input", ""),
-              text(i, "fault", ""), i.getIntExtra("quiet", 5000), i.getIntExtra("skip", SKIP));
+              text(i, "fault", ""), i.getIntExtra("quiet", 5000), i.getIntExtra("skip", SKIP),
+              i.getIntExtra("upscale", UPSCALE));
         poll.postDelayed(check, 1000);
     }
 

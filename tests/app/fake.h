@@ -124,4 +124,11 @@ int nice_calls(int* who, int* value, int max);
 void present_queue(int mode);
 int presentation_times(int64_t* out, int max);
 
+// Round 149: the blit - the text of the last fragment shader compiled (nullptr before), and the
+// sampler app.cpp made: its min and mag filters and wraps; true when it was made and was bound to
+// unit 0 at the last draw. blit_sampler_drawn(): the sampler bound at the last draw (0: none).
+const char* blit_fragment();
+bool blit_sampler(int* min, int* mag, int* wrap_s, int* wrap_t);
+unsigned blit_sampler_drawn();
+
 }  // namespace fake

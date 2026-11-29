@@ -94,6 +94,13 @@ int g_display, g_config, g_context;
 std::mutex g_nice_mu;
 std::map<int, int> g_nice;
 std::vector<std::pair<int, int>> g_nice_calls;
+// Round 149: the blit's fragment shader text, the sampler made and its filters, the sampler bound
+// to unit 0 at the last draw (render thread only; read by the test after the run).
+const char* g_fragment = nullptr;
+GLuint g_sampler_made = 0;
+GLint g_sampler_min = 0, g_sampler_mag = 0, g_sampler_wrap_s = 0, g_sampler_wrap_t = 0;
+GLuint g_sampler_bound = 0, g_sampler_drawn = 0;
+GLenum g_shader_kind[8];
 }  // namespace
 
 namespace fake {
@@ -133,6 +140,12 @@ int presentation_times(int64_t* out, int max) {
   return n;
 }
 // Round 148: the nice values app.cpp set (fake setpriority below), in order.
+const char* blit_fragment() { return g_fragment; }
+bool blit_sampler(int* min, int* mag, int* wrap_s, int* wrap_t) {
+  *min = g_sampler_min, *mag = g_sampler_mag, *wrap_s = g_sampler_wrap_s, *wrap_t = g_sampler_wrap_t;
+  return g_sampler_made != 0 && g_sampler_drawn == g_sampler_made;
+}
+unsigned blit_sampler_drawn() { return g_sampler_drawn; }
 int nice_calls(int* who, int* value, int max) {
   std::lock_guard<std::mutex> l(g_nice_mu);
   const int n = int(g_nice_calls.size());
@@ -395,8 +408,15 @@ EGLBoolean eglDestroyContext(EGLDisplay, EGLContext c) {
 EGLBoolean eglReleaseThread(void) { return EGL_TRUE; }
 
 // --- GLES: what app.cpp calls ------------------------------------------------------------------
-GLuint GL_APIENTRY glCreateShader(GLenum) { return 1; }
-void GL_APIENTRY glShaderSource(GLuint, GLsizei, const GLchar* const*, const GLint*) {}
+GLuint GL_APIENTRY glCreateShader(GLenum kind) {
+  static GLuint next = 0;
+  const GLuint s = 1 + next++ % 7;
+  g_shader_kind[s] = kind;
+  return s;
+}
+void GL_APIENTRY glShaderSource(GLuint s, GLsizei, const GLchar* const* text, const GLint*) {
+  if (s < 8 && g_shader_kind[s] == GL_FRAGMENT_SHADER) g_fragment = text[0];
+}
 void GL_APIENTRY glCompileShader(GLuint) {}
 void GL_APIENTRY glGetShaderiv(GLuint, GLenum, GLint* params) { *params = GL_TRUE; }
 void GL_APIENTRY glDeleteShader(GLuint) {}
@@ -413,12 +433,23 @@ void GL_APIENTRY glClearColor(GLfloat, GLfloat, GLfloat, GLfloat) {}
 void GL_APIENTRY glClear(GLbitfield) {}
 void GL_APIENTRY glActiveTexture(GLenum) {}
 void GL_APIENTRY glBindTexture(GLenum, GLuint) {}
-void GL_APIENTRY glBindSampler(GLuint, GLuint) {}
+void GL_APIENTRY glBindSampler(GLuint, GLuint sampler) { g_sampler_bound = sampler; }
+void GL_APIENTRY glGenSamplers(GLsizei n, GLuint* samplers) {
+  for (GLsizei i = 0; i < n; ++i) samplers[i] = 9;
+  g_sampler_made = 9;
+}
+void GL_APIENTRY glSamplerParameteri(GLuint sampler, GLenum name, GLint value) {
+  if (sampler != g_sampler_made) return;
+  if (name == GL_TEXTURE_MIN_FILTER) g_sampler_min = value;
+  if (name == GL_TEXTURE_MAG_FILTER) g_sampler_mag = value;
+  if (name == GL_TEXTURE_WRAP_S) g_sampler_wrap_s = value;
+  if (name == GL_TEXTURE_WRAP_T) g_sampler_wrap_t = value;
+}
 void GL_APIENTRY glUseProgram(GLuint) {}
 void GL_APIENTRY glUniform1i(GLint, GLint) {}
 GLint GL_APIENTRY glGetUniformLocation(GLuint, const GLchar*) { return 0; }
 void GL_APIENTRY glBindVertexArray(GLuint) {}
-void GL_APIENTRY glDrawArrays(GLenum, GLint, GLsizei) {}
+void GL_APIENTRY glDrawArrays(GLenum, GLint, GLsizei) { g_sampler_drawn = g_sampler_bound; }
 void GL_APIENTRY glFinish(void) {}
 GLenum GL_APIENTRY glGetError(void) { return g_error.exchange(GL_NO_ERROR); }
 void GL_APIENTRY glGetIntegerv(GLenum, GLint* data) { *data = 0; }

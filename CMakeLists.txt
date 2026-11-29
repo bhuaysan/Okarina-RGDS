@@ -135,6 +135,15 @@ target_compile_options(app_t_private_dir PRIVATE -Wall -Wextra -Werror -fno-exce
 set_target_properties(app_t_private_dir PROPERTIES OUTPUT_NAME t_private_dir
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 
+# The app's blit (app/jni/blit.h, round 149): its placement and its shaders run on the host's GLES
+# 3.2 and read back, as build/app/g_blit.
+add_executable(app_g_blit tests/app/g_blit.cpp)
+target_include_directories(app_g_blit PRIVATE app/jni)
+target_link_libraries(app_g_blit PRIVATE pica_gl)
+target_compile_options(app_g_blit PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(app_g_blit PROPERTIES OUTPUT_NAME g_blit
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
 # The app's run (app/jni/app.cpp with audio.cpp and input.cpp, round 105): compiled against the
 # stand-ins in tests/app/fake/ (EGL, JNI, the native window, AAudio, liblog; GLES is the host's
 # header with stub definitions), as build/app/t_app; the guest it starts is build/app/fake_guest.

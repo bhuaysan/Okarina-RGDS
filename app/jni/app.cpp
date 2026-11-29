@@ -7,7 +7,8 @@
 // guest publishes: replays it through runtime/pica (replay.h, Session, in this context), frees
 // its slot, and shows the two screens turned as the library's screen_shown() turns them - the
 // same images pica-replay writes as PNGs since card 077 (400x240 top, 320x240 bottom, ledger
-// A164) - each centred at its own size, or scaled down to fit. Since round 081 the screens come
+// A164) - each centred at the largest size its surface holds (round 149, blit.h: on the RG DS top
+// 1.6x, bottom 2.0x), sharp or smooth (--ei upscale). Since round 081 the screens come
 // from GL (session_screen_texture: the texture a DisplayTransfer in GL wrote), turned by the
 // blit's shader; nothing is read back for them. The guest runs the synthetic program of
 // round 078 or, named by the intent's extras (Main.java), a program and a container from the
@@ -63,6 +64,7 @@
 
 #include "../../runtime/shared/boundary.h"
 #include "audio.h"
+#include "blit.h"
 #include "input.h"
 #include "fshader.h"
 #include "private_dir.h"
@@ -83,6 +85,7 @@ struct Options {
   int audio, audio_hw;  // round 104: 1 plays the audio ring; its high-water mark in frames
   int quiet_ms;  // round 105: a guest that publishes no frame for this long is ended (0: never)
   int skip;      // round 115: which replayed frames go unshown (SkipRule, --ei skip)
+  int upscale;   // round 149: blit::kSharp or blit::kSmooth (--ei upscale)
   int display[2];  // the Android display id each screen is on (top, bottom), for the log
   char image[256], romfs[256], save[256];  // names in `files` (Main.java); image "" = synthetic
   char input[256];  // round 094: the guest's --input-script, a name in `files`; "" = none
@@ -107,6 +110,10 @@ std::mutex g_present_mu;
 std::condition_variable g_resume_cv;  // with g_present_mu: !g_paused, or g_quit
 bool g_paused = false;                // under g_present_mu
 uint32_t g_surfaces_made = 0;         // under g_present_mu: +1 each time the surfaces are made
+// Round 149: the sampler the blit binds to unit 0 - 0 for sharp (its texelFetch reads no
+// sampler), a GL_LINEAR / CLAMP_TO_EDGE one for smooth (blit.h). Made with the blit's program on
+// the render thread, used only there.
+GLuint g_blit_sampler = 0;
 EGLConfig g_config = nullptr;         // the render thread's, before g_display is set
 // Round 107 (review 197 N4): the run that start() made last, by its number, and what ends a run
 // that still goes on (the END line's `ended:`). Main.java passes the number back to running(),
@@ -155,31 +162,6 @@ bool plain_name(const char* s, size_t n) {
   return n > 0 && memchr(s, '/', n) == nullptr && !(n == 1 && s[0] == '.') &&
          !(n == 2 && s[0] == '.' && s[1] == '.');
 }
-
-// The blit: one quad covering the viewport; each fragment is the image pixel (x, y) (y from the
-// top, `rows` x 240) that screen_shown() makes of the framebuffer's row x, pixel 239 - y, and
-// fetches that texel of the screen's texture (session_screen_texture: texel (p, r) pixel p of row
-// r). The pixel is the one GL_NEAREST picks from uv on a rows x 240 image (round 079's blit).
-const char* const kVertex =
-    "#version 300 es\n"
-    "out vec2 uv;\n"
-    "void main() {\n"
-    "  vec2 p = vec2(gl_VertexID & 1, gl_VertexID >> 1);\n"
-    "  uv = vec2(p.x, 1.0 - p.y);\n"  // image row 0 at the top of the viewport
-    "  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
-    "}\n";
-const char* const kFragment =
-    "#version 300 es\n"
-    "precision highp float;\n"
-    "precision highp int;\n"
-    "uniform highp sampler2D image;\n"
-    "uniform int rows;\n"
-    "in vec2 uv;\n"
-    "out vec4 colour;\n"
-    "void main() {\n"
-    "  ivec2 i = clamp(ivec2(floor(uv * vec2(float(rows), 240.0))), ivec2(0), ivec2(rows - 1, 239));\n"
-    "  colour = vec4(texelFetch(image, ivec2(239 - i.y, i.x), 0).rgb, 1.0);\n"
-    "}\n";
 
 GLuint compile(GLenum kind, const char* text) {
   const GLuint s = glCreateShader(kind);
@@ -515,12 +497,9 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   if (!s.placed) {
     eglQuerySurface(display, surface, EGL_WIDTH, &s.width);
     eglQuerySurface(display, surface, EGL_HEIGHT, &s.height);
-    // Its own size when it fits, else scaled down keeping its shape.
-    float scale = 1.0f;
-    if (int(width) > s.width || 240 > s.height)
-      scale = fminf(float(s.width) / float(width), float(s.height) / 240.0f);
-    s.w = int(float(width) * scale), s.h = int(240 * scale);
-    s.x = (s.width - s.w) / 2, s.y = (s.height - s.h) / 2;
+    // Round 149: the largest size that fits keeping its shape, centred (blit.h, place).
+    const blit::Place p = blit::place(s.width, s.height, int(width));
+    s.x = p.x, s.y = p.y, s.w = p.w, s.h = p.h;
     s.placed = true;
     eglSwapInterval(display, g_opt.interval);
     // Surface y counts from the bottom; the log gives the top-left corner as screencap sees it.
@@ -541,7 +520,7 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   glClear(GL_COLOR_BUFFER_BIT);
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, image);
-  glBindSampler(0, 0);
+  glBindSampler(0, g_blit_sampler);  // round 149: 0 (sharp, texelFetch) or the smooth sampler
   glViewport(s.x, s.y, s.w, s.h);
   glUseProgram(program);
   glUniform1i(glGetUniformLocation(program, "rows"), GLint(width));
@@ -1110,6 +1089,10 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     LOG("FAIL skip %d: the rules are 0 and 4", g_opt.skip);
     return end(r, "start-up: the skip extra is out of range");
   }
+  if (g_opt.upscale != blit::kSharp && g_opt.upscale != blit::kSmooth) {
+    LOG("FAIL upscale %d: the filters are 0 (sharp) and 1 (smooth)", g_opt.upscale);
+    return end(r, "start-up: the upscale extra is out of range");
+  }
   // Round 104: the stream first, so that the boundary says the app reads the ring only when a
   // stream exists to read it (audio_consumer; without it the guest neither writes nor waits).
   r.sink = g_opt.audio != 0 && audio::open();
@@ -1670,12 +1653,23 @@ void* run(void*) {
     LOG("DEPTHCHECK conversion %d: %u of 16 parts exact (%.0f ms)", probe.depth_conversion(),
         parts_exact, double(now_ns() - t0) / 1e6);
   }
+  const bool smooth = g_opt.upscale == blit::kSmooth;
   const GLuint program = glCreateProgram();
-  glAttachShader(program, compile(GL_VERTEX_SHADER, kVertex));
-  glAttachShader(program, compile(GL_FRAGMENT_SHADER, kFragment));
+  glAttachShader(program, compile(GL_VERTEX_SHADER, blit::kVertex));
+  glAttachShader(program,
+                 compile(GL_FRAGMENT_SHADER, smooth ? blit::kFragmentSmooth : blit::kFragmentSharp));
   glLinkProgram(program);
   glUseProgram(program);
   glUniform1i(glGetUniformLocation(program, "image"), 0);
+  g_blit_sampler = 0;
+  if (smooth) {
+    glGenSamplers(1, &g_blit_sampler);
+    glSamplerParameteri(g_blit_sampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glSamplerParameteri(g_blit_sampler, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glSamplerParameteri(g_blit_sampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glSamplerParameteri(g_blit_sampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  }
+  LOG("present: upscale %s", smooth ? "smooth (linear)" : "sharp (nearest)");
   GLuint vao;
   glGenVertexArrays(1, &vao);
 
@@ -1765,7 +1759,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
     jstring save,
     jstring input,
     jstring fault,
-    jint quiet_ms, jint skip) {
+    jint quiet_ms, jint skip, jint upscale) {
   if (g_run_id != 0) {
     LOG("start: run %llu is still held by an activity that has not ended: it is ended first",
         (unsigned long long)g_run_id);
@@ -1799,6 +1793,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
   g_opt.audio = audio, g_opt.audio_hw = audio_hw;
   g_opt.quiet_ms = quiet_ms;
   g_opt.skip = skip;
+  g_opt.upscale = upscale;
   g_opt.display[0] = top_display, g_opt.display[1] = bottom_display;
   g_quit.store(false);
   g_quit_why.store("the activity ended");
