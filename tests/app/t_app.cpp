@@ -75,6 +75,15 @@
 //                 queues, every presentation time is half a period before a refresh and at least
 //                 two after the one before on its screen, and over a 3 s window at least 95 % of
 //                 the new pictures on each display are 2 refreshes apart, none earlier than queued
+//   present-queue-early, present-queue-late  falsify round 130: the same run on a fake display
+//                 that ignores the presentation times, and one that shows each picture a refresh
+//                 after it: the MEASURE lines count pictures earlier (none later), and every
+//                 picture later (none at its refresh or earlier)
+//   present-queue-no-timing  falsify round 130: every compositor timing query fails: both screens
+//                 say their timing is not available, no presentation time is given, and every
+//                 frame is read and shown (END ok)
+//   present-queue-interval0  falsify round 130: --ei interval 0 with the extensions: the run says
+//                 it does not queue, gives no presentation time, and ends ok
 //   skip-low, skip-high  --ei skip -1 and 5: refused by name at the start, no guest, nothing left
 //   skip-1, skip-2, skip-3  round 130: the removed rules' numbers, refused the same way
 //   pause-changed  rule 4 and "pause", only the first frame changing the screens: the first frame
@@ -139,6 +148,7 @@ struct Args {
   int depthcheck = 0;
   int warmup = 0, measure = 0, profile = 0;  // round 111
   int skip = 0;                              // round 115
+  int interval = 1;                          // falsify round 130
 };
 
 JNIEnv g_env;
@@ -148,7 +158,7 @@ jlong g_run = 0;  // the run start() made last
 jlong start(const Args& a) {
   g_run = Java_dev_oot3dnative_app_Main_start(
       &g_env, nullptr, reinterpret_cast<jobject>(&g_surface[0]),
-      reinterpret_cast<jobject>(&g_surface[1]), 2, 0, js(g_files), js(g_libs), a.frames, 1, a.warmup, a.measure,
+      reinterpret_cast<jobject>(&g_surface[1]), 2, 0, js(g_files), js(g_libs), a.frames, a.interval, a.warmup, a.measure,
       100, a.depthcheck, a.profile, a.audio, 8, js(a.image), js(""), js("save"), js(""), js(a.fault),
       a.quiet, a.skip);
   return g_run;
@@ -760,6 +770,81 @@ int main(int argc, char** argv) {
       check(c[2] * 100 >= m * 95, "fewer than 95 % of the new pictures 2 refreshes apart");
       check(earlier == 0, "a picture shown earlier than queued");
       check(on + later == m + 1 || on + later == m, "not every picture's queued refresh counted");
+    }
+  } else if (strcmp(g_case, "present-queue-early") == 0 ||
+             strcmp(g_case, "present-queue-late") == 0) {
+    // Falsify round 130: the MEASURE line's queued counts are what the device's "later 0,
+    // earlier 0" rests on; a display that does not keep the queued refresh must show in them.
+    const bool early = strcmp(g_case, "present-queue-early") == 0;
+    fake::frame_timestamps(1);
+    fake::present_queue(early ? 2 : 3);
+    fake::screen_change_every(2);
+    Args a;
+    a.image = "paced";
+    a.frames = 300;
+    a.skip = 4;
+    a.profile = 1;
+    a.warmup = 1;
+    a.measure = 2;
+    start(a);
+    const char* end = fake::log_wait("END ", 20000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    static const char* const kScreens[] = {"top", "bottom"};
+    for (const char* screen : kScreens) {
+      char prefix[80];
+      snprintf(prefix, sizeof prefix, "MEASURE pictures on the display, %s: ", screen);
+      const char* d = fake::log_wait(prefix, 0);
+      const char* q = d != nullptr ? strstr(d, "; queued: ") : nullptr;
+      unsigned m = 0, on = 9, later = 9, earlier = 9;
+      check(d != nullptr && q != nullptr && sscanf(d + strlen(prefix), "%u", &m) == 1 &&
+                sscanf(q, "; queued: at their refresh %u, later %u, earlier %u", &on, &later,
+                       &earlier) == 3,
+            "no MEASURE pictures on the display line with the queued counts");
+      printf("%s: %s %u intervals; at their refresh %u, later %u, earlier %u\n", g_case, screen, m,
+             on, later, earlier);
+      check(m >= 40, "fewer than 40 new pictures' intervals in the 2 s window");
+      if (early) {
+        check(earlier * 10 >= m, "fewer than a tenth of the pictures counted earlier than queued "
+                                 "on a display that ignores the presentation times");
+        check(later == 0, "a picture counted later than queued on a display that shows it early");
+      } else {
+        check(later >= m, "not every picture counted later than queued on a display that shows "
+                          "each a refresh late");
+        check(on == 0 && earlier == 0, "a picture shown a refresh late counted at its refresh or "
+                                       "earlier");
+      }
+    }
+  } else if (strcmp(g_case, "present-queue-no-timing") == 0 ||
+             strcmp(g_case, "present-queue-interval0") == 0) {
+    // Falsify round 130: no compositor timing on the surfaces, or swap interval 0: nothing is
+    // queued, and every frame is still read and shown.
+    const bool interval0 = strcmp(g_case, "present-queue-interval0") == 0;
+    fake::frame_timestamps(1);
+    fake::present_queue(interval0 ? 1 : 4);
+    fake::screen_change_every(2);
+    Args a;
+    a.image = "paced";
+    a.frames = 60;
+    a.skip = 4;
+    a.interval = interval0 ? 0 : 1;
+    start(a);
+    const char* end = fake::log_wait("END ", 20000);
+    check(end != nullptr && strncmp(end, "END ok: frames read 60, published 60,", 37) == 0,
+          "the run did not end ok with 60 frames read");
+    check(fake::frame_shown(59), "the last frame was not shown");
+    int64_t t[4];
+    check(fake::presentation_times(t, 4) == 0, "a presentation time was given");
+    if (interval0) {
+      check(fake::log_lines("present: new pictures shown as soon as they are ready") == 1,
+            "the run with swap interval 0 does not say it shows pictures as soon as ready");
+    } else {
+      check(fake::log_lines("present: new pictures queued two refreshes apart") == 1,
+            "the run does not say it queues");
+      check(fake::log_lines("display clock: the top screen's compositor timing not available") ==
+                    1 &&
+                fake::log_lines(
+                    "display clock: the bottom screen's compositor timing not available") == 1,
+            "a screen whose compositor timing query fails is not said to have none");
     }
   } else if (strcmp(g_case, "skip-low") == 0 || strcmp(g_case, "skip-high") == 0 ||
              strncmp(g_case, "skip-", 5) == 0) {

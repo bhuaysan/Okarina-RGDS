@@ -202,7 +202,10 @@ EGLBoolean eglSwapBuffers(EGLDisplay, EGLSurface s) {
   const bool late = g_frame_timestamps.load() == 2 && shown.size() / 2 % 2 == 1;  // id - 1
   if (g_present_queue.load() != 0) {
     int64_t v = ((now + kLatency) / kRefresh + 1) * kRefresh;
-    if (times.requested > v) v = ((times.requested + kRefresh - 1) / kRefresh) * kRefresh;
+    const int mode = g_present_queue.load();  // falsify round 130: 2 ignores, 3 one refresh late
+    if (mode != 2 && times.requested > v)
+      v = ((times.requested + kRefresh - 1) / kRefresh) * kRefresh;
+    if (mode == 3) v += kRefresh;
     times.requested = 0;
     shown.push_back(v);
   } else {
@@ -254,6 +257,7 @@ EGLBoolean fake_compositor_timing(EGLDisplay, EGLSurface s, EGLint n, const EGLi
     ++g_misuse;
     return EGL_FALSE;
   }
+  if (g_present_queue.load() == 4) return EGL_FALSE;  // falsify round 130: the query fails
   const int64_t now = mono_ns();
   for (EGLint i = 0; i < n; ++i) {
     if (names[i] == 0x3431) values[i] = ((now + kLatency) / kRefresh + 1) * kRefresh - kLatency;

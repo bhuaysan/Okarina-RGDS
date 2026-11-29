@@ -101,6 +101,9 @@ void frame_timestamps(int mode);
 // is shown at the first refresh whose composition starts after the swap and that is at or after
 // its presentation time. presentation_times() copies up to `max` of the times given so far, in
 // order, and returns how many were given.
+// Falsify round 130: (2) the same, but the display ignores the presentation times (each frame at
+// the first refresh it can reach); (3) each frame one refresh after the one (1) would show it at;
+// (4) as (1), but every compositor timing query fails (EGL_FALSE).
 void present_queue(int mode);
 int presentation_times(int64_t* out, int max);
 
