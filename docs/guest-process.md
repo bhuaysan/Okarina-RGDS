@@ -452,7 +452,11 @@ application is queued with APT and the notification event of APT Initialize is s
 NOTIFICATION_SLEEP_QUERY (the shell closed); `docs/reference/NS and APT Services - 3dbrew.html`,
 "Notification". The buttons, the circle pad and the touch stay as the line before left them. A
 notification before the game's APT Initialize, or a second one before the game has asked for
-the first (InquireNotification), stops by name.
+the first (InquireNotification), stops by name. Since round 135 the Home Menu and the shell
+answer at once: after HOME the game's JumpToHomeMenu is answered by the Home Menu's wake-up
+(COMMAND_WAKEUP_BY_PAUSE), after SLEEP its ReplySleepNotificationComplete by
+NOTIFICATION_SLEEP_AWAKE; the DSP sleeps and wakes with it, and the game runs on
+(`tests/rom/checks/home-pause-resume.sh`, `sleep-pause-resume.sh`).
 
 The buttons and the circle pad of a line are held from its frame until the next line's frame;
 before the first line nothing is held. A press is therefore two lines, e.g. `100 START` and
