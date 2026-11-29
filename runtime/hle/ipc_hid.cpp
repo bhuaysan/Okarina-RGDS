@@ -53,9 +53,10 @@ constexpr int16_t kCalibrate[10] = {0, kUnitPoint, -kUnitPoint, 0, kUnitPoint, -
 // g_script_count 0: no script, nothing is written. A line of anchor k (from 1, round 113) counts
 // its frame from the frame at which anchor k was seen; a line of anchor 0 counts from frame 0.
 // Round 123: touch_xy and touch_down are the touch screen's (" TOUCH <x> <y>"), 0 when the line
-// has none.
+// has none. Round 132: event is the APT notification of a "HOME" or "SLEEP" line (script_line),
+// 0 for a line of buttons; such a line leaves the buttons, circle pad and touch as they are.
 struct ScriptLine {
-  uint32_t frame, pad, cpad, anchor, touch_xy, touch_down;
+  uint32_t frame, pad, cpad, anchor, touch_xy, touch_down, event;
 };
 // An anchor (round 113, docs/guest-process.md section 11): "@ open /<name>", the next OpenFile of
 // that name in the save archive, or "@ romfs /<path>", the next RomFS read that touches that
@@ -134,8 +135,17 @@ bool script_pixel(const char** p, const char* end, uint32_t limit, uint32_t* v) 
 // Then, optionally, " TOUCH <x> <y>" (round 123): the bottom screen touched at pixel (x, y), x
 // 0-319 and y 0-239 with (0, 0) at its top left, as the app writes a touch (A180); a line without
 // it leaves the screen untouched.
+// Round 132: or "<frame> HOME" or "<frame> SLEEP", nothing after it: the system's notification
+// for the application in *event (docs/reference/NS and APT Services - 3dbrew.html,
+// "Notification"), queued with APT at that frame (apt_notify). HOME is NOTIFICATION_HOME_BUTTON_1
+// (1): the game's APT thread turns 1 into 6 and 2 into 7 (0x0041C16C-0x0041C17C), the values of
+// COMMAND_HOME_BUTTON_SINGLE and _DOUBLE on the same page. ASSUMPTION: a single press of HOME is
+// notified as HOME_BUTTON_1; flips if the system is seen to send 2 for it. SLEEP, the shell
+// closed, is NOTIFICATION_SLEEP_QUERY (3): the system asks first, the application answers with
+// ReplySleepQuery. ASSUMPTION: closing the shell starts with SLEEP_QUERY; flips if the system
+// is seen to send another notification first.
 bool script_line(const char* p, const char* end, uint32_t* frame, uint32_t* pad, uint32_t* cpad,
-                 uint32_t* touch_xy, uint32_t* touch_down) {
+                 uint32_t* touch_xy, uint32_t* touch_down, uint32_t* event) {
   uint32_t n = 0, digits = 0;
   for (; p < end && *p >= '0' && *p <= '9' && digits < 10; ++p, ++digits)
     n = n * 10 + uint32_t(*p - '0');
@@ -144,7 +154,10 @@ bool script_line(const char* p, const char* end, uint32_t* frame, uint32_t* pad,
   *pad = 0;
   *cpad = 0;
   *touch_xy = *touch_down = 0;
+  *event = 0;
   ++p;
+  if (end - p == 4 && memcmp(p, "HOME", 4) == 0) return *event = 1, true;
+  if (end - p == 5 && memcmp(p, "SLEEP", 5) == 0) return *event = 3, true;
   // The buttons end at the line's end or at the space before "CPAD" or "TOUCH".
   const char* buttons_end = static_cast<const char*>(memchr(p, ' ', size_t(end - p)));
   if (buttons_end == nullptr) buttons_end = end;
@@ -311,16 +324,16 @@ bool hid_input_script_set(const char* path, const char** why) {
       *why = "a line is not \"<frame> <buttons>\" with rising frames, or \"+<frames> <buttons>\" "
              "after an anchor";
       const bool relative = *p == '+';
-      uint32_t frame = 0, pad = 0, cpad = 0, touch_xy = 0, touch_down = 0;
+      uint32_t frame = 0, pad = 0, cpad = 0, touch_xy = 0, touch_down = 0, event = 0;
       if (relative != (g_anchor_count != 0) ||
-          !script_line(p + relative, end, &frame, &pad, &cpad, &touch_xy, &touch_down))
+          !script_line(p + relative, end, &frame, &pad, &cpad, &touch_xy, &touch_down, &event))
         return false;
       g_script_touch = g_script_touch || touch_down != 0;
       // Rising within the anchor: the first line of an anchor may have any frame.
       const bool first = g_script_count == 0 ||
                          (g_anchor_count != 0 && g_anchors[g_anchor_count - 1].first_line == g_script_count);
       if (!first && frame <= g_script[g_script_count - 1].frame) return false;
-      g_script[g_script_count++] = {frame, pad, cpad, g_anchor_count, touch_xy, touch_down};
+      g_script[g_script_count++] = {frame, pad, cpad, g_anchor_count, touch_xy, touch_down, event};
     }
     p = end + 1;
   }
@@ -336,7 +349,7 @@ uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events) {
   // The source of this frame's input: the script when there is one (D12: it stays the test
   // tool, and a run with both reads nothing from the app), else the app's latest sample through
   // the boundary (round 082, ledger A177), else none: nothing is written (A66).
-  uint32_t touch_xy = 0, touch_down = 0;
+  uint32_t touch_xy = 0, touch_down = 0, n = 0;
   bool app = false;
   if (g_script_count != 0) {
     // A line is due at its frame; an anchor's line at the anchor's frame plus its own, once the
@@ -346,6 +359,13 @@ uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events) {
       if (line.anchor != 0 && line.anchor > g_anchor_next) break;   // not seen yet
       const uint32_t due = line.frame + (line.anchor != 0 ? g_anchors[line.anchor - 1].frame : 0);
       if (due > frame) break;
+      // Round 132: a HOME or SLEEP line queues its notification with APT, whose event comes
+      // first in events[]; the buttons stay as they are. A second one in the same frame stops
+      // in apt_notify (one notification at a time), so events[] holds at most three.
+      if (line.event != 0) {
+        events[n++] = apt_notify(line.event);
+        continue;
+      }
       g_pad = line.pad;
       g_cpad = line.cpad;
       g_script_touch_xy = line.touch_xy;
@@ -426,9 +446,9 @@ uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events) {
   if (mprotect(block, kSharedSize, PROT_READ) != 0) hle_stop("HID input: mprotect");
   // HID_GetIPCHandles: the first two events are each "signaled by HID-module, when the
   // sharedmem +0(PAD/circle-pad)/+0xA8(touch-screen) region was updated".
-  events[0] = g_events[0];
-  events[1] = g_events[1];
-  return 2;
+  events[n] = g_events[0];
+  events[n + 1] = g_events[1];
+  return n + 2;
 }
 
 void hid_request(uint32_t* cmd) {

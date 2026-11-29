@@ -29,6 +29,11 @@ KObject* g_resume = nullptr;
 bool g_enabled = false;
 bool g_parameter = false;
 
+// Round 132: the notification queued for InquireNotification, 0 while none is (NOTIFICATION_NONE,
+// NS and APT Services, "Notification"). One at a time: a second before the first is inquired
+// stops (apt_notify), since what NS does then is on no saved page.
+uint32_t g_notified = 0;
+
 KObject* apt_event(uint32_t signalled) {
   KObject* e = object_new(ObjKind::event);
   e->a = kResetSticky;
@@ -38,6 +43,15 @@ KObject* apt_event(uint32_t signalled) {
 }
 
 }  // namespace
+
+KObject* apt_notify(uint32_t notification) {
+  if (g_notification == nullptr) hle_stop("notification %u before APT Initialize", unsigned(notification));
+  if (g_notified != 0)
+    hle_stop("notification %u while notification %u is not inquired yet", unsigned(notification),
+             unsigned(g_notified));
+  g_notified = notification;
+  return g_notification;   // APT's own reference keeps it alive after the game closes its handle
+}
 
 void apt_request(uint32_t* cmd) {
   switch (cmd[0]) {
