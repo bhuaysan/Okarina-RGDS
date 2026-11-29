@@ -542,7 +542,7 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
     "$PR" compare "$LV/out/bottom-2.png" "$LV/out/bottom-3.png" 0 >/dev/null 2>&1; d2=$?
     set -e
     if [ "$lrc" -eq 0 ] && grep -qx 'LIVE CHECK: PASS 7 frames' "$LV/check.txt" &&
-       grep -qx 'pica-live: 7 frames, timeouts guest 0 app 0, run_state 2 exit_code 4' "$LV/run.txt" &&
+       grep -qx 'pica-live: 7 frames, timeouts guest 0 app 0, audio timeouts 0 dropped 0, run_state 2 exit_code 4' "$LV/run.txt" &&
        grep -qx 'pica-live: command exit 4' "$LV/run.txt" &&
        [ "$(grep -a '^guest: ' "$LV/run.txt" | tail -n 1)" = "guest: END after 6 frames" ] &&
        [ "$nli" -eq 3 ] && [ "$d1" -eq 1 ] && [ "$d2" -eq 1 ]; then
@@ -724,7 +724,7 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
     "$PR" replay "$LV/stopcap" >"$LV/stopcap.txt" 2>&1
     set -e
     if [ "$src" -eq 0 ] && grep -aqx 'guest: END the app asked to stop after 5 frames' "$LV/stop.txt" &&
-       grep -qx 'pica-live: 2 frames, timeouts guest 0 app 0, run_state 2 exit_code 5' "$LV/stop.txt" &&
+       grep -qx 'pica-live: 2 frames, timeouts guest 0 app 0, audio timeouts 0 dropped 0, run_state 2 exit_code 5' "$LV/stop.txt" &&
        grep -qx 'pica-live: command exit 5' "$LV/stop.txt" &&
        [ "$(tail -n 1 "$LV/stopcap.txt")" = "pica: END after 6 frames" ]; then
       echo "ok:   the app's stop wakes the guest waiting on a full ring, which ends with exit 5"
@@ -879,6 +879,19 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
     done
     if [ "$au_ok" -eq 1 ]; then
       echo "ok:   the guest's audio frames cross the boundary's audio ring as --audio-out writes them (4094 and 8 frames)"
+    fi
+    # Review 195's falsifier: without a consumer (audio_consumer 0) the same program, which makes
+    # 4094 audio frames, writes nothing into the ring: audio_written 0, nothing read, no timeout.
+    set +e
+    timeout -s KILL 120 "$BUILD/boundary/t_audio" live-noconsumer "$LV/au-nc.bin" "$LV/au-nc.raw" -- sh tools/run-guest.sh "$FIX/guest/f_dsp_frame_count.elf" 60 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir f_dsp_frame_count tests/guest/f_dsp_frame_count.c)" --frames 1200 --boundary "$LV/au-nc.bin" --audio-out "$LV/au-nc.wav" >"$LV/au-nc.txt" 2>&1; ncrc=$?
+    set -e
+    if [ "$ncrc" -eq 0 ] && grep -aqx 't_audio: audio_written 0' "$LV/au-nc.txt" &&
+       grep -aqx 't_audio: command exit 4' "$LV/au-nc.txt" &&
+       grep -aq '^t_audio: [0-9]* frames, 0 audio frames, timeouts guest 0 audio 0, dropped 0$' "$LV/au-nc.txt" &&
+       [ "$(grep -a '^dsp: ' "$LV/au-nc.txt")" = "dsp: 4094 audio frames" ]; then
+      echo "ok:   with no consumer the guest's 4094 audio frames never touch the audio ring (audio_written 0)"
+    else
+      echo "FAIL: the audio ring without a consumer (exit $ncrc):"; grep -a '^t_audio\|^guest: \|^dsp:' "$LV/au-nc.txt" | tail -n 5; fail=1
     fi
     # --- end of round 078 guest checks -------------------------------------------------------
   else
