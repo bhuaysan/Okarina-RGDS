@@ -354,7 +354,7 @@ if [ "$ds_out" = "device-suite: STAGED $DS/st t 1 s 1 f 2 c 1" ] &&
    [ "$(cat "$DS/st/frames.lst")" = "$(printf 'f_b|7|tree\nf_c|3|')" ] &&
    [ "$(cat "$DS/st/save.lst")" = "$(printf 't_d|hello 1|link.bin|\ns_a|||fifo.bin')" ] &&
    [ -e "$DS/st/f_b.input" ] && [ -e "$DS/st/runall.sh" ] && [ ! -e "$DS/st/x_f.elf" ] &&
-   sh -n tools/device-runall.sh && ! grep -q 'grep -aq.*\\|' tools/device-runall.sh; then
+   sh -n tools/device-runall.sh && ! grep -Eq 'grep +-[a-zA-Z]+ .*\\\|' tools/device-runall.sh; then
   echo "ok:   device-suite stages expect-stop, frames, romfs tree, save fixtures and inputs from the sources; runall uses no BRE alternation (toybox)"
 else
   echo "FAIL: device-suite staging: $ds_out"; fail=1
@@ -372,6 +372,11 @@ esac
 # fixtures tests/guest/run.sh would give it, and t_bad prints PASS and FAIL in one run, which must
 # count as a failed run (on the RG DS, toybox grep once let that pass).
 printf '0x200:0x350\n' >"$DS/st/romfs-tree.range"; : >"$DS/st/t_bad.elf"
+# One wrong-exit-code program per group, and an s_ program that prints PASS: each is otherwise
+# right, so only the exit-code check (0/3/4/139) or the s_ "no PASS/FAIL" check can fail it.
+: >"$DS/st/t_rc.elf"; : >"$DS/st/s_rc.elf"; : >"$DS/st/s_pass.elf"; : >"$DS/st/f_rc.elf"; : >"$DS/st/c_rc.elf"
+printf 's_rc|svc 0x99 unknown\ns_pass|svc 0x99 unknown\n' >>"$DS/st/expect.lst"
+printf 'f_rc|2|\n' >>"$DS/st/frames.lst"
 cat >"$DS/st/guest" <<'STUB'
 #!/bin/sh
 echo "guest: net seccomp=on"
@@ -383,13 +388,18 @@ case $1 in
            echo "debug: PASS b"; echo "guest: END after 7 frames"; exit 4 ;;
   f_c.elf) echo "debug: PASS c"; echo "guest: END after 3 frames"; exit 4 ;;
   c_e.elf) echo "debug: VRAM read"; kill -SEGV $$ ;;
+  t_rc.elf) echo "debug: PASS rc"; exit 1 ;;
+  s_rc.elf) echo "guest: STOP svc 0x99 unknown"; exit 4 ;;
+  s_pass.elf) echo "guest: STOP svc 0x99 unknown"; echo "debug: PASS s"; exit 3 ;;
+  f_rc.elf) echo "debug: PASS rc"; echo "guest: END after 2 frames"; exit 0 ;;
+  c_rc.elf) echo "debug: VRAM read"; exit 1 ;;
 esac
 exit 1
 STUB
 chmod +x "$DS/st/guest"
 REPS=1 sh "$DS/st/runall.sh" >/dev/null 2>&1 || true
 ra_got=$(grep -E '^(T|S|F|C) |^DONE$' "$DS/st/rr.txt" 2>/dev/null | tr '\n' ';')
-ra_want="T t_bad pass=0/1 seccomp=1/1;T t_d pass=1/1 seccomp=1/1;S s_a pass=1/1 seccomp=1/1;F f_b pass=1/1 seccomp=1/1;F f_c pass=1/1 seccomp=1/1;C c_e killed=1/1 seccomp=1/1;DONE;"
+ra_want="T t_bad pass=0/1 seccomp=1/1;T t_d pass=1/1 seccomp=1/1;T t_rc pass=0/1 seccomp=1/1;S s_a pass=1/1 seccomp=1/1;S s_rc pass=0/1 seccomp=1/1;S s_pass pass=0/1 seccomp=1/1;F f_b pass=1/1 seccomp=1/1;F f_c pass=1/1 seccomp=1/1;F f_rc pass=0/1 seccomp=1/1;C c_e killed=1/1 seccomp=1/1;C c_rc killed=0/1 seccomp=1/1;DONE;"
 if [ "$ra_got" = "$ra_want" ]; then
   echo "ok:   device-runall judges t/s/f/c like the host suite: fixtures, tree RomFS, input, FAIL beside PASS fails"
 else
