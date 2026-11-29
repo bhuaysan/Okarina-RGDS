@@ -12,7 +12,8 @@
 //   --stop-after n  after n frames, once the guest has filled the ring and waits, the reader asks
 //                   it to stop and prints "pica-live: stop answered after <us> us"
 //   --die-after n   after n frames the reader exits at once (status 0), leaving the guest behind
-// Last lines: "pica-live: <k> frames, timeouts guest <g> app <a>, run_state <s> exit_code <c>"
+// Last lines: "pica-live: <k> frames, timeouts guest <g> app <a>, audio timeouts <t> dropped <d>,
+// run_state <s> exit_code <c>" (audio: the guest's audio_timeouts/audio_dropped, as the app's END)
 // and "pica-live: command exit <code>". Exit 0 when the replay of every frame ended without a
 // STOP or FAIL and the protocol held; 1 otherwise ("pica-live: FAIL ..." or the STOP line);
 // 2 for a usage error.
@@ -173,8 +174,10 @@ int main(int argc, char** argv) {
     printf("pica-live: FAIL frames read %u, published %u\n", k, boundary::load(c.frame_seq));
     ok = false;
   }
-  printf("pica-live: %u frames, timeouts guest %u app %u, run_state %u exit_code %d\n", k,
-         c.guest_timeouts, c.app_timeouts, c.run_state, c.exit_code);
+  printf("pica-live: %u frames, timeouts guest %u app %u, audio timeouts %u dropped %u, run_state %u "
+         "exit_code %d\n",
+         k, c.guest_timeouts, c.app_timeouts, boundary::load(c.audio_timeouts),
+         boundary::load(c.audio_dropped), c.run_state, c.exit_code);
   printf("pica-live: command exit %d\n", code);
   session_close(session);
   return ok ? 0 : 1;
