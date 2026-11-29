@@ -47,6 +47,7 @@ import android.graphics.Color;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.util.Log;
 import android.view.Display;
 import android.view.KeyEvent;
@@ -109,6 +110,11 @@ public final class Main extends Activity {
     private static native void stop(long run);
     // Round 118: how the run ended, a line for the player; null while it goes on.
     private static native String ended(long run);
+    // Round 138 (ROADMAP item 74): a system event for the game, written into the boundary's
+    // app_event word (runtime/shared/boundary.h, "System events"; app/jni/input.cpp): HOME (1) or
+    // SLEEP (2), boundary::kEventHome and kEventSleep.
+    private static native void system(int event);
+    private static final int EVENT_HOME = 1, EVENT_SLEEP = 2;
 
     private static String text(Intent i, String name, String otherwise) {
         final String v = i.getStringExtra(name);
@@ -191,8 +197,26 @@ public final class Main extends Activity {
         update();
     }
 
+    // Round 138 (ROADMAP item 74): leaving the app is also told to the game, as the 3DS tells an
+    // application: the screen going off (the power key, the shell closed) as SLEEP, everything
+    // else (HOME, the recents list, another app on top) as HOME; the guest queues it with APT at
+    // its next frame (runtime/hle/ipc_hid.cpp) and the game pauses and resumes itself as it does
+    // on a 3DS. PowerManager.isInteractive(): "When this method returns false, the device is
+    // dozing or asleep ... The main screen is usually turned off while in this state"
+    // (docs/reference/PowerManager - Android Developers.txt); the activity lifecycle page names
+    // "the device screen turning off" among what pauses an activity (docs/reference/The activity
+    // lifecycle - Android Developers.txt). ASSUMPTION: when the power key turns the screen off,
+    // isInteractive() is already false in onPause; flips if the RG DS logs "event HOME" for a
+    // screen-off (the log line below names which was sent). An activity that is finishing (BACK)
+    // ends the run instead, and sends nothing.
     @Override
     protected void onPause() {
+        if (started && !isFinishing()) {
+            final PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            final boolean asleep = pm != null && !pm.isInteractive();
+            Log.i(TAG, "pause: event " + (asleep ? "SLEEP" : "HOME") + " for the game");
+            system(asleep ? EVENT_SLEEP : EVENT_HOME);
+        }
         resumed = false;
         update();
         super.onPause();
