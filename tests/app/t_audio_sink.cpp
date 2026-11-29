@@ -27,10 +27,19 @@
 //              stream then changes nothing (only the stream's serial tells them apart)
 //   pause-next-run a run that ends paused; the next run's reopen after an error starts its stream
 //   reopen-fails   the reopen's openStream fails: no stream, and stop() closes nothing twice
+// Round 148 (ROADMAP item 100, the owner's click on power off and on):
+//   fade       a guest that writes a constant level: the sound never steps by more than one 5 ms
+//              ramp's step - at the start, at pause() (a fade-out that reads at most the ramp's
+//              sound from the ring, then silence, and pause() pauses and flushes only after a
+//              buffer of it), at resume(), at an underrun and after it; a pause() whose stream
+//              nobody calls returns at the wait's cap, and one of a paused stream at once
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
 #include <time.h>
+
+#include <atomic>
 
 #include "audio.h"
 #include "fake.h"
@@ -57,6 +66,29 @@ bool guest_writes(boundary::Map& m, int16_t v) {
   int16_t frame[boundary::kAudioFrameSamples * 2];
   for (int16_t& s : frame) s = v;
   return boundary::write_audio(m, w, frame) == boundary::Audio::kWritten;
+}
+
+// Round 148: the output so far (left channel) and its largest step from one frame to the next,
+// with silence before the first frame.
+int g_last = 0, g_step = 0;
+long g_frames = 0;
+void track(const int16_t* out, int frames) {
+  for (int i = 0; i < frames; ++i) {
+    const int v = out[2 * i], d = v > g_last ? v - g_last : g_last - v;
+    if (d > g_step) g_step = d;
+    g_last = v;
+    ++g_frames;
+  }
+}
+bool pull_tracked(AAudioStream* s, int16_t* out, int frames) {
+  if (!fake::pull(s, out, frames)) return false;
+  track(out, frames);
+  return true;
+}
+void* pause_thread(void* done) {
+  audio::pause();
+  static_cast<std::atomic<bool>*>(done)->store(true);
+  return nullptr;
 }
 
 }  // namespace
@@ -247,6 +279,65 @@ int main(int argc, char** argv) {
     check(fake::streams_open() == 0, "a stream is open after the failed reopen");
     audio::pause();
     audio::resume();
+    audio::stop();
+    check(fake::streams_open() == 0, "stop() left a stream open");
+  } else if (strcmp(g_case, "fade") == 0) {
+    // 1000 at 32728 Hz, resampled to 48000: 240 output frames of ramp step 1000/240 (5 at most).
+    const int kStep = 1000 / 240 + 2;
+    check(audio::open() && audio::start(&m), "open() or start() refused");
+    AAudioStream* s = fake::stream_last();
+    for (int i = 0; i < 8; ++i) check(guest_writes(m, 1000), "the guest could not write a frame");
+    check(pull_tracked(s, out, 960), "the stream refused a callback");
+    check(out[0] == 0 && out[2 * 300] == 1000 && out[2 * 959] == 1000,
+          "the start did not ramp up from 0 to the level within 5 ms");
+    while (guest_writes(m, 1000)) {
+    }
+    const uint32_t read0 = audio::counts().read;
+    std::atomic<bool> paused{false};
+    pthread_t t;
+    pthread_create(&t, nullptr, pause_thread, &paused);
+    sleep_ms(30);  // pause() has asked for the fade-out
+    check(pull_tracked(s, out, 960), "the stream refused a callback in the fade-out");
+    check(out[2 * 239] < kStep && out[2 * 240] == 0 && out[2 * 959] == 0,
+          "the fade-out did not reach silence in 5 ms");
+    check(audio::counts().read - read0 <= 2, "the fade-out read more of the ring than its ramp");
+    sleep_ms(30);
+    check(!paused.load() && fake::pauses() == 0, "the stream was paused before a buffer of silence");
+    for (int i = 0; i < 10 && !paused.load(); ++i) {
+      pull_tracked(s, out, 960);
+      sleep_ms(20);
+    }
+    pthread_join(t, nullptr);
+    check(paused.load() && fake::pauses() == 1 && fake::flushes() == 1,
+          "pause() did not pause and flush the stream after the fade-out");
+    check(fake::log_lines("AUDIO the sound faded out in") == 1, "no line for the fade-out");
+    check(audio::counts().read - read0 <= 2 && audio::counts().underruns == 0,
+          "the fade-out's silence read the ring or counted as an underrun");
+    check(!fake::pull(s, out, 960), "a paused stream was called");
+    audio::resume();
+    check(pull_tracked(s, out, 960), "the stream refused a callback after resume()");
+    check(out[0] == 0 && out[2 * 300] == 1000, "resume() did not ramp up from 0");
+    // An underrun: the ring runs dry, the end of the sound ramps down; the next sound ramps up.
+    for (int i = 0; i < 4; ++i) pull_tracked(s, out, 960);
+    check(g_last == 0, "the ring did not run dry");  // (no guest runs: no underrun is counted)
+    for (int i = 0; i < 8; ++i) guest_writes(m, 1000);
+    check(pull_tracked(s, out, 960) && out[2 * 959] == 1000, "no sound after the underrun");
+    char what[200];
+    snprintf(what, sizeof what, "the sound stepped by %d (more than a ramp's %d) in %ld frames",
+             g_step, kStep, g_frames);
+    check(g_step <= kStep, what);
+    // A started stream nobody calls: pause() waits the cap; a paused one is not waited for.
+    timespec a, b;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    audio::pause();
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    const double waited = double(b.tv_sec - a.tv_sec) + double(b.tv_nsec - a.tv_nsec) / 1e9;
+    check(waited >= 0.2 && waited < 1.0, "pause() of a stream nobody calls did not end at the cap");
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    audio::pause();
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    check(double(b.tv_sec - a.tv_sec) + double(b.tv_nsec - a.tv_nsec) / 1e9 < 0.05,
+          "pause() of a paused stream waited");
     audio::stop();
     check(fake::streams_open() == 0, "stop() left a stream open");
   } else {

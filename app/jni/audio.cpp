@@ -30,6 +30,7 @@
 #include <string.h>
 #include <time.h>
 
+#include <algorithm>
 #include <atomic>
 #include <initializer_list>
 #include <mutex>
@@ -85,6 +86,42 @@ std::atomic<int32_t> c_min{0}, c_max{0};
 std::atomic<int32_t> c_xruns_closed{0}, c_xruns_open{0};
 std::atomic<bool> c_bad{false};
 
+// Round 148 (ROADMAP item 100: the owner hears a click on power off and on): the sink never
+// starts or stops the sound at full level. A hard stop or start mid-waveform is a step, which is
+// heard as a click; a short linear ramp is not. ASSUMPTION: 5 ms is long enough that a ramp to or
+// from silence is not heard as a click, and short enough that the sound lost in it is not
+// missed; flips if the owner still hears one on power off or on with the fades in place (then
+// the click is the system's, e.g. the codec's power, and not the sink's). Where:
+//   fade-out  pause() asks for it (g_fade_out): the callback ramps the next kFadeMs of sound
+//             down to 0, then writes silence and reads no more of the ring; once the ramp and a
+//             whole buffer of silence behind it (getBufferSizeInFrames) are written, the ramp
+//             has left the stream's buffer (g_faded) and pause() pauses the stream, then flushes
+//             the silence so that it is not played after the resume.
+//   fade-in   every start (start(), resume(), a reopen's start: g_fade_in) and the first sound
+//             after a callback that ran short ramp up from 0 over kFadeMs.
+//   short     a callback that runs out of sound (an underrun) ramps the end of the sound it has
+//             down to 0 (at most kFadeMs of it).
+// The ramp's state is the callback's own (g_ramp_*), reset by the callback when it takes a
+// request; the requests are atomics, so the callback still takes no lock.
+constexpr uint32_t kFadeMs = 5;
+constexpr int kFadeWaitMs = 250;  // pause() waits at most this long for the fade-out
+std::atomic<bool> g_fade_out{false}, g_faded{false}, g_fade_in{true};
+uint32_t g_ramp_frames = 240;  // kFadeMs at the stream's rate (open_stream)
+uint32_t g_ramp_in = 0;        // callback: frames of the fade-in written (g_ramp_frames: none)
+uint32_t g_ramp_out = 0;       // callback: frames of the fade-out written
+uint64_t g_ramp_tail = 0;      // callback: frames of silence written after the fade-out
+bool g_started = false;        // under g_mu: the stream has been started and not paused since
+
+// Scales frames [from, to) of `out` by gain(i) / n, i the frame's index (integer, exact at 0, n).
+template <typename Gain>
+void ramp(int16_t* out, size_t from, size_t to, uint32_t n, Gain gain) {
+  for (size_t i = from; i < to; ++i) {
+    const int32_t g = int32_t(gain(i));
+    out[i * 2] = int16_t(int32_t(out[i * 2]) * g / int32_t(n));
+    out[i * 2 + 1] = int16_t(int32_t(out[i * 2 + 1]) * g / int32_t(n));
+  }
+}
+
 aaudio_data_callback_result_t on_data(AAudioStream* stream, void*, void* data, int32_t frames) {
   c_xruns_open.store(AAudioStream_getXRunCount(stream), std::memory_order_relaxed);
   int16_t* out = static_cast<int16_t*>(data);
@@ -95,7 +132,12 @@ aaudio_data_callback_result_t on_data(AAudioStream* stream, void*, void* data, i
   if (calls == 0 || frames < c_min.load(std::memory_order_relaxed))
     c_min.store(frames, std::memory_order_relaxed);
   if (frames > c_max.load(std::memory_order_relaxed)) c_max.store(frames, std::memory_order_relaxed);
-  while (done < want && m != nullptr && !c_bad.load(std::memory_order_relaxed)) {
+  if (g_fade_in.exchange(false, std::memory_order_acq_rel)) g_ramp_in = 0, g_ramp_out = 0, g_ramp_tail = 0;
+  const bool fading = g_fade_out.load(std::memory_order_acquire);
+  const uint32_t n = g_ramp_frames;
+  // Fading out, only the rest of the ramp is read from the ring.
+  const size_t limit = !fading ? want : g_ramp_out >= n ? 0 : std::min<size_t>(want, n - g_ramp_out);
+  while (done < limit && m != nullptr && !c_bad.load(std::memory_order_relaxed)) {
     if (g_pos == g_count) {  // the resampler took every frame it was given: the next ring frame
       bool bad = false;
       if (boundary::read_audio(*m, g_pending, 1, &bad) != 1) {
@@ -109,10 +151,31 @@ aaudio_data_callback_result_t on_data(AAudioStream* stream, void*, void* data, i
     }
     size_t used = 0;
     done += resample::run(&g_rs, g_pending + g_pos * 2, g_count - g_pos, out + done * 2,
-                          want - done, &used);
+                          limit - done, &used);
     g_pos += uint32_t(used);
   }
+  if (g_ramp_in < n) {  // the fade-in, over this callback's first frames
+    const size_t to = std::min<size_t>(done, n - g_ramp_in);
+    const uint32_t at = g_ramp_in;
+    ramp(out, 0, to, n, [at](size_t i) { return at + i; });
+    g_ramp_in += uint32_t(to);
+  }
+  if (fading) {
+    const uint32_t at = g_ramp_out;
+    ramp(out, 0, done, n, [at, n](size_t i) { return n - (at + i); });
+    // A ring that runs dry in the ramp ends it: the rest of it is silence anyway.
+    g_ramp_out = done < limit ? n : g_ramp_out + uint32_t(done);
+    memset(out + done * 2, 0, (want - done) * 2 * sizeof(int16_t));
+    if (g_ramp_out >= n) g_ramp_tail += want - done;
+    const int32_t buffer = AAudioStream_getBufferSizeInFrames(stream);
+    if (g_ramp_out >= n && g_ramp_tail >= uint64_t(buffer > 0 ? buffer : 0))
+      g_faded.store(true, std::memory_order_release);
+    return AAUDIO_CALLBACK_RESULT_CONTINUE;  // the fade's silence is no underrun
+  }
   if (done < want) {
+    const size_t k = std::min<size_t>(done, n);  // the end of the sound this callback has
+    ramp(out, done - k, done, uint32_t(k), [done](size_t i) { return done - i - 1; });
+    g_ramp_in = 0;  // the next sound fades in
     memset(out + done * 2, 0, (want - done) * 2 * sizeof(int16_t));
     // An underrun counts while the guest makes audio: from the first frame read until the
     // guest stops or the app has asked it to (the end of a run is not an underrun).
@@ -165,6 +228,9 @@ bool open_stream() {
     return false;
   }
   g_pos = g_count = 0;
+  g_ramp_frames = uint32_t(rate) * kFadeMs / 1000;
+  g_fade_in.store(true), g_fade_out.store(false), g_faded.store(false);
+  g_started = false;
   c_rate.store(rate, std::memory_order_relaxed);
   g_stream = s;
   g_serial = serial;
@@ -207,6 +273,7 @@ void* reopen(void* arg) {
           LOG("AUDIO reopened after an error, paused: it starts on resume");
         } else {
           const aaudio_result_t r = AAudioStream_requestStart(g_stream);
+          g_started = r == AAUDIO_OK;
           LOG("AUDIO reopened after an error: requestStart %s", AAudio_convertResultToText(r));
         }
       } else {
@@ -249,7 +316,9 @@ bool start(boundary::Map* m) {
   std::lock_guard<std::mutex> l(g_mu);
   if (g_stream == nullptr) return false;
   g_map.store(m, std::memory_order_release);
+  g_fade_in.store(true);
   const aaudio_result_t r = AAudioStream_requestStart(g_stream);
+  g_started = r == AAUDIO_OK;
   LOG("AUDIO requestStart: %s", AAudio_convertResultToText(r));
   return r == AAUDIO_OK;
 }
@@ -258,12 +327,39 @@ bool start(boundary::Map* m) {
 // but not flush any buffers. Use AAudioStream_requestStart() to resume playback after a pause."
 // No callback reads the ring while paused, so the guest fills it and then waits (D24's
 // back-pressure). A stream reopened during the pause stays unstarted until resume().
+// Round 148: a started stream fades out first (on_data, "fade-out"); the wait holds g_mu, which
+// only the render thread and the reopen threads take (never a callback). Once paused, the silence
+// left in the stream's buffer is flushed - the reference: requestFlush "will discard any pending
+// data" and "only works if the stream is OPEN, PAUSED, STOPPED, or FLUSHED", so it waits for
+// PAUSED (AAudioStream_waitForStateChange) - and the next start fades in with an empty buffer.
 void pause() {
   std::lock_guard<std::mutex> l(g_mu);
   g_paused = true;
   if (g_stream != nullptr) {
+    const bool fade = g_started;
+    if (fade) {
+      g_faded.store(false);
+      g_fade_out.store(true, std::memory_order_release);
+      const uint64_t t0 = now_ns();
+      while (!g_faded.load(std::memory_order_acquire) &&
+             now_ns() - t0 < uint64_t(kFadeWaitMs) * 1000000ull) {
+        struct timespec t = {0, 1000000};
+        nanosleep(&t, nullptr);
+      }
+      LOG("AUDIO the sound faded out in %.0f ms%s", double(now_ns() - t0) / 1e6,
+          g_faded.load() ? "" : " (the wait's cap: the stream was not called)");
+    }
     const aaudio_result_t r = AAudioStream_requestPause(g_stream);
     LOG("AUDIO requestPause: %s", AAudio_convertResultToText(r));
+    g_started = false;
+    if (fade && r == AAUDIO_OK) {
+      aaudio_stream_state_t next = AAUDIO_STREAM_STATE_UNINITIALIZED;
+      AAudioStream_waitForStateChange(g_stream, AAUDIO_STREAM_STATE_PAUSING, &next,
+                                      100 * 1000000ll);
+      const aaudio_result_t f = AAudioStream_requestFlush(g_stream);
+      LOG("AUDIO requestFlush: %s", AAudio_convertResultToText(f));
+    }
+    // g_fade_out stays set until resume(): a callback that still comes writes silence.
   }
 }
 
@@ -271,7 +367,10 @@ void resume() {
   std::lock_guard<std::mutex> l(g_mu);
   g_paused = false;
   if (g_stream != nullptr) {
+    g_fade_in.store(true);
+    g_fade_out.store(false, std::memory_order_release);
     const aaudio_result_t r = AAudioStream_requestStart(g_stream);
+    g_started = r == AAUDIO_OK;
     LOG("AUDIO requestStart after the pause: %s", AAudio_convertResultToText(r));
   }
 }

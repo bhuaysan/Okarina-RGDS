@@ -5,10 +5,13 @@
 // <GLES3/gl32.h>, D13); EGL's are tests/app/fake/EGL/egl.h.
 #include <EGL/egl.h>
 #include <GLES3/gl32.h>
+#include <errno.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <time.h>
 #include <android/native_window_jni.h>
 
+#include <algorithm>
 #include <atomic>
 #include <map>
 #include <mutex>
@@ -59,6 +62,15 @@ std::atomic<bool> g_shown[kShownFrames];
 // the refresh it is shown at.
 constexpr int64_t kRefresh = 16666667;
 std::atomic<int> g_frame_timestamps{0};
+// Round 148 (fake::display_hold): until this CLOCK_MONOTONIC time no swapped frame is shown.
+std::atomic<int64_t> g_hold_until{0};
+// Falsify round 148 (fake::display_hold_screen): the Java surface whose windows the hold is for;
+// null: every surface.
+std::atomic<const void*> g_hold_surface{nullptr};
+// Falsify round 148: the Java surface each window was made from (under g_egl_mu).
+std::map<const void*, const void*> g_window_surface;
+// Falsify round 148 (fake::nice_default): what getpriority reads for a thread nobody set.
+std::atomic<int> g_nice_default{0};
 struct FakeTimes {
   bool on = false;
   std::vector<int64_t> shown;  // [id - 1]
@@ -78,6 +90,10 @@ int64_t mono_ns() {
   return int64_t(t.tv_sec) * 1000000000 + t.tv_nsec;
 }
 int g_display, g_config, g_context;
+// Round 148 (fake setpriority, getpriority): nice values per thread or process, and every call.
+std::mutex g_nice_mu;
+std::map<int, int> g_nice;
+std::vector<std::pair<int, int>> g_nice_calls;
 }  // namespace
 
 namespace fake {
@@ -100,6 +116,15 @@ bool frame_shown(int n) { return n >= 0 && n < kShownFrames && g_shown[n].load()
 void screen_change_every(int n) { g_change_every.store(n); }
 void stop_at_frame(int n) { g_stop_at.store(n); }
 void frame_timestamps(int mode) { g_frame_timestamps.store(mode); }
+void display_hold(int ms) {
+  g_hold_surface.store(nullptr);
+  g_hold_until.store(mono_ns() + int64_t(ms) * 1000000);
+}
+void display_hold_screen(const void* surface, int ms) {
+  g_hold_surface.store(surface);
+  g_hold_until.store(mono_ns() + int64_t(ms) * 1000000);
+}
+void nice_default(int value) { g_nice_default.store(value); }
 void present_queue(int mode) { g_present_queue.store(mode); }
 int presentation_times(int64_t* out, int max) {
   std::lock_guard<std::mutex> l(g_egl_mu);
@@ -107,15 +132,46 @@ int presentation_times(int64_t* out, int max) {
   for (int i = 0; i < n && i < max; ++i) out[i] = g_requested[i];
   return n;
 }
+// Round 148: the nice values app.cpp set (fake setpriority below), in order.
+int nice_calls(int* who, int* value, int max) {
+  std::lock_guard<std::mutex> l(g_nice_mu);
+  const int n = int(g_nice_calls.size());
+  for (int i = 0; i < n && i < max; ++i) who[i] = g_nice_calls[i].first, value[i] = g_nice_calls[i].second;
+  return n;
+}
 }  // namespace fake
 
+// Round 148: the scheduling calls app.cpp makes (wake_nice), stood in for: the host user may not
+// lower a nice value (RLIMIT_NICE 0), and the test must not change its own. Each thread or process
+// starts at 0; a set one reads back as set.
+extern "C" int setpriority(__priority_which_t which, id_t who, int prio) {
+  std::lock_guard<std::mutex> l(g_nice_mu);
+  if (which != PRIO_PROCESS) {
+    errno = EINVAL;
+    return -1;
+  }
+  g_nice[int(who)] = prio;
+  g_nice_calls.emplace_back(int(who), prio);
+  return 0;
+}
+extern "C" int getpriority(__priority_which_t which, id_t who) {
+  std::lock_guard<std::mutex> l(g_nice_mu);
+  if (which != PRIO_PROCESS) {
+    errno = EINVAL;
+    return -1;
+  }
+  const auto it = g_nice.find(int(who));
+  return it != g_nice.end() ? it->second : g_nice_default.load();
+}
+
 // --- the native window ----------------------------------------------------------------------
-ANativeWindow* ANativeWindow_fromSurface(JNIEnv*, jobject) {
+ANativeWindow* ANativeWindow_fromSurface(JNIEnv*, jobject surface) {
   ANativeWindow* w = new ANativeWindow;
   w->refs = 1;
   ++g_windows;
   std::lock_guard<std::mutex> l(g_egl_mu);
   g_live_windows.insert(w);
+  g_window_surface[w] = surface;  // falsify round 148
   return w;
 }
 void ANativeWindow_release(ANativeWindow* w) {
@@ -199,7 +255,9 @@ EGLBoolean eglSwapBuffers(EGLDisplay, EGLSurface s) {
   const int64_t now = mono_ns();
   FakeTimes& times = g_times[s];
   std::vector<int64_t>& shown = times.shown;
-  const bool late = g_frame_timestamps.load() == 2 && shown.size() / 2 % 2 == 1;  // id - 1
+  // Falsify round 148: with mode 3 every frame of even id is shown 16 refreshes later.
+  const bool late = (g_frame_timestamps.load() == 2 && shown.size() / 2 % 2 == 1) ||
+                    (g_frame_timestamps.load() == 3 && shown.size() % 2 == 1);  // id - 1
   if (g_present_queue.load() != 0) {
     int64_t v = ((now + kLatency) / kRefresh + 1) * kRefresh;
     const int mode = g_present_queue.load();  // falsify round 130: 2 ignores, 3 one refresh late
@@ -210,6 +268,16 @@ EGLBoolean eglSwapBuffers(EGLDisplay, EGLSurface s) {
     shown.push_back(v);
   } else {
     shown.push_back((now / kRefresh + 1 + (late ? 16 : 0)) * kRefresh);
+  }
+  // Round 148: a display that holds its pictures shows the last one swapped in the hold at the
+  // first refresh after it; a frame held and then replaced by a newer one is never shown, and
+  // its present time stays pending (as the RG DS reports such a frame).
+  const void* only = g_hold_surface.load();  // falsify round 148: one screen's surface only
+  if (const int64_t hold = g_hold_until.load();
+      hold > now && (only == nullptr || g_window_surface[s] == only)) {
+    const int64_t at = (hold / kRefresh + 1) * kRefresh;
+    if (shown.size() >= 2 && shown[shown.size() - 2] == at) shown[shown.size() - 2] = INT64_MAX;
+    shown.back() = std::max(shown.back(), at);
   }
   return EGL_TRUE;
 }

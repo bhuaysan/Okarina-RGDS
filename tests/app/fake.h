@@ -46,6 +46,8 @@ void reuse_closed(bool reuse);
 void on_open(void (*hook)(int n));
 // requestPause calls so far (a paused stream counts as not running).
 int pauses();
+// Round 148: requestFlush calls that the fake took (on a paused stream) so far.
+int flushes();
 // Called inside AAudioStream_requestStart, after the stream counts as started.
 void on_start(void (*hook)(AAudioStream* s));
 // Calls the stream's data callback for `frames` output frames into `out` (2 x frames s16).
@@ -96,6 +98,21 @@ void stop_at_frame(int n);
 // the first refresh after its swap; its present time is EGL_TIMESTAMP_PENDING_ANDROID until then.
 // 2: the same, but frames 3 and 4, 7 and 8, ... of a surface are shown 16 refreshes later.
 void frame_timestamps(int mode);
+// (Falsify round 148: mode 3, every frame of even id shown 16 refreshes later.)
+// Round 148: with frame_timestamps, the display holds every frame swapped in the next `ms`
+// milliseconds (their present times pending) and shows the last one of each surface at the
+// first refresh after that; the others it never shows, and they stay pending - as the RG DS's
+// top display does after a power wake.
+void display_hold(int ms);
+// Falsify round 148: as display_hold, but only the windows made from the Java surface `surface`
+// (the object the test hands start() and resume()) hold their frames; the other screen's are shown.
+void display_hold_screen(const void* surface, int ms);
+// Falsify round 148: the nice value getpriority reads for a thread or process nobody set (0 by
+// default; the RG DS's render thread has -10).
+void nice_default(int value);
+// Round 148: the setpriority calls app.cpp made (fake_platform.cpp stands in for it): copies up
+// to `max` of them, in order, the thread or process and the nice value, and returns how many.
+int nice_calls(int* who, int* value, int max);
 // Round 130: with frame_timestamps(1), EGL_ANDROID_presentation_time and the compositor's timing
 // (1) or not (0, the default): a composition starts 8 ms before each refresh, and a swapped frame
 // is shown at the first refresh whose composition starts after the swap and that is at or after

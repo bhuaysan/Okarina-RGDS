@@ -48,6 +48,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dirent.h>
+#include <errno.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -332,6 +335,9 @@ struct DisplayClock {
     int64_t target = 0;
     uint64_t on_time = 0, later = 0, earlier = 0;
     bool timing = false;  // the compositor's timing on this surface
+    // Round 148: the ids of the last two frames swapped on this surface, older first (backed_up).
+    uint64_t recent[2] = {};
+    int recents = 0;
   } screen[2];
 
   void open(const char* egl_ext) {
@@ -374,6 +380,7 @@ struct DisplayClock {
     c.lost += uint64_t(c.count);
     c.count = 0, c.last = 0, c.on = false;
     c.target = 0, c.timing = false;  // round 130: the next picture goes to the first refresh
+    c.recents = 0;                   // round 148
     if (!usable) return;
     c.on = eglSurfaceAttrib(display, s, kTimestamps, EGL_TRUE) == EGL_TRUE &&
            supported(display, s, kDisplayPresentTime) == EGL_TRUE;
@@ -411,6 +418,33 @@ struct DisplayClock {
     }
     c.ring[(c.head + c.count) % kRing] = Picture{id, target};
     ++c.count;
+  }
+  // Round 148: before every swap on screen i, the frame's id, the last two kept (backed_up).
+  void queued(int i, EGLDisplay display, EGLSurface s) {
+    Screen& c = screen[i];
+    uint64_t id = 0;
+    if (!c.on || next_id(display, s, &id) != EGL_TRUE) return;
+    c.recent[0] = c.recent[1], c.recent[1] = id;
+    if (c.recents < 2) ++c.recents;
+  }
+  // Round 148 (ROADMAP item 100): whether screen i's display holds back the pictures - neither of
+  // the last two frames swapped has been shown yet (both present times pending). Measured on the
+  // RG DS (docs/perf.md, round 148): 0.3-0.5 s after a power wake the top screen's display stops
+  // taking pictures for 80-350 ms, and the next present waits in its first draw for a free
+  // buffer that long (glClear: the buffer is dequeued there), with the replay and the guest
+  // stopped behind it. The newer frame is asked first: a frame the compositor replaced by a
+  // newer one before showing it stays pending on the RG DS for seconds (never latched), so a
+  // shown newer frame means the display takes pictures. ASSUMPTION: a surface whose two last
+  // frames both still wait for the display has no free buffer, so a present into it would wait;
+  // flips if a window surface on the RG DS has more than three buffers (the rule then leaves out
+  // a present that would not have waited). False when the present times are not collected.
+  bool backed_up(int i, EGLDisplay display, EGLSurface s) {
+    const Screen& c = screen[i];
+    if (!c.on || c.recents < 2) return false;
+    const EGLint name = kDisplayPresentTime;
+    int64_t newer = 0, older = 0;
+    return frame_times(display, s, c.recent[1], 1, &name, &newer) == EGL_TRUE && newer == kPending &&
+           frame_times(display, s, c.recent[0], 1, &name, &older) == EGL_TRUE && older == kPending;
   }
   // Resolves screen i's pictures whose present time is known, oldest first (under g_present_mu,
   // the surface current or not: the page calls the query thread safe).
@@ -516,6 +550,7 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   if (g_opt.profile == 2) glFinish();
   const int64_t target = clock.queue_picture(index, display, surface);  // round 130
   if (picture) clock.swapping(index, display, surface, target);
+  clock.queued(index, display, surface);  // round 148
   const uint64_t t = now_ns();
   const bool ok = eglSwapBuffers(display, surface) == EGL_TRUE;
   *swap_ns += now_ns() - t;
@@ -817,7 +852,12 @@ struct Run {
   audio::Counts wake_from;  // the sink's counts at the resume
   uint64_t resumed_ns = 0;
   uint32_t wake_shown = 0, wake_skipped = 0;
+  uint32_t wake_held = 0;  // round 148: presents left out because a display held its pictures
   bool wake_counted = true;  // the 3 s count logged (true: no resume yet)
+  // Round 148: the render thread's nice value before the wake raised it (wake_nice), and
+  // whether it is raised now.
+  int nice_before = 0;
+  bool nice_raised = false;
 };
 
 // Round 111: frames in a row not shown at most (play(): the newest ready frame is shown).
@@ -861,12 +901,13 @@ bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed) {
 // guest made audio at ~113 frames a second where 204 are played, and 0.4-0.6 s of sound was lost.
 // Two answers, both from the moment the run is back (park()):
 //   fill   the stream stays paused and the guest may fill the whole ring (audio_high_water =
-//          kAudioRingFrames, which the guest reads at every wait: boundary.h write_audio) before
-//          it starts: 156 ms of sound in hand instead of 4-8 frames. It starts when the ring is
-//          full, or when no frame is published and the ring is within kWakeFillSlack of full (a
-//          guest that waits at a full ring while the app waits for its frame would stall both
-//          until the boundary's timeout), or kWakeFillCapNs after the resume (a guest that makes
-//          no sound).
+//          kAudioRingFrames, which the guest reads at every wait: boundary.h write_audio). It
+//          starts once kWakeFillTarget frames are in the ring, or kWakeFillCapNs after the
+//          resume (a guest that makes no sound). Round 148: the target was the whole ring (156
+//          ms of sound in hand, round 144); with no present waiting for a held display after a
+//          wake (DisplayClock::backed_up) the guest keeps up after the start, and the fill's
+//          silence was the most of what was left (docs/perf.md, round 148). The guest never
+//          waits at the mark in the fill (target < ring), so no frame is needed to end it.
 //   drain  the stream plays; the mark stays at the ring's size, so the guest goes on making
 //          sound while the cushion is played, until the ring is below the app's mark
 //          (audiohw): then the mark is the app's again.
@@ -887,17 +928,19 @@ struct WakeStep {
   uint32_t high_water;  // the guest's mark from now on
   uint32_t streak;      // guard: steps in a row with the ring at its mark
 };
-constexpr uint32_t kWakeFillSlack = 8, kWakeRecovered = 30;
+// ASSUMPTION: 20 frames (98 ms; with the stream's own buffer of ~80 ms filled from them at the
+// start) carry the sound over the RG DS's slow phase once presents do not wait for a held display
+// (round 148: 0-8 underruns in N wakes); flips if underruns after the start come back.
+constexpr uint32_t kWakeFillTarget = 20, kWakeRecovered = 30;
 constexpr uint64_t kWakeFillCapNs = 500000000ull, kWakeCapNs = 3000000000ull;
 // `unread`: audio frames written and not read; `ring`: kAudioRingFrames; `mark`: the app's
-// high-water mark; `frame_ready`: a frame is published and not read; `since`: ns since the resume;
+// high-water mark; `since`: ns since the resume;
 // `streak`: the last step's; `underran`: the sink has had an underrun since the last step.
-WakeStep wake_audio(int phase, uint32_t unread, uint32_t ring, uint32_t mark, bool frame_ready,
-                    uint64_t since, uint32_t streak, bool underran) {
+WakeStep wake_audio(int phase, uint32_t unread, uint32_t ring, uint32_t mark, uint64_t since,
+                    uint32_t streak, bool underran) {
   switch (phase) {
     case kWakeFill:
-      if (unread >= ring || (!frame_ready && unread + kWakeFillSlack >= ring) ||
-          since >= kWakeFillCapNs)
+      if (unread >= kWakeFillTarget || since >= kWakeFillCapNs)
         return {since >= kWakeCapNs ? kWakeOff : kWakeDrain, true,
                 since >= kWakeCapNs ? mark : ring, 0};
       return {kWakeFill, false, ring, 0};
@@ -928,6 +971,45 @@ void end(Run& r, const char* why) {
   snprintf(r.ended, sizeof r.ended, "%s", why);
 }
 
+// Round 148 (ROADMAP item 100, docs/perf.md round 148): while the sound after a wake is at risk,
+// the threads it depends on - this render thread, which replays every frame the guest waits on,
+// and every thread of the guest - run at nice kWakeNice instead of the -10 they inherit from the
+// activity's thread. Measured on the RG DS: in the 0.5-1.5 s slow phase after a power wake both
+// wait 2-56 ms in the run queue per frame (spike S18); at -16 the stream started 40-50 ms earlier
+// with fewer underruns (build/r148/knob B-D). -16 is the sink's own AudioTrack thread's value
+// (ps on the RG DS), so the callback that plays the sound keeps an equal share. An app may lower
+// its own threads' nice value on Android (RLIMIT_NICE 40 in /proc/<pid>/limits on the RG DS;
+// setpriority took it for the render thread and all 8 guest threads, errno 0). A failure is
+// logged and changes nothing else. Restored 3 s after the resume (the 3 s line: the sound's own
+// phases may end before the system's slow phase does - device, build/r148/final: underruns after
+// a "back to normal" at 575 ms), and at the run's end.
+constexpr int kWakeNice = -16;
+void wake_nice(Run& r, bool raise) {
+  if (raise == r.nice_raised) return;
+  int value = r.nice_before;
+  if (raise) {
+    errno = 0;
+    const int now = getpriority(PRIO_PROCESS, id_t(gettid()));
+    if (errno != 0 || now <= kWakeNice) return;  // already as high (or unknown): left alone
+    r.nice_before = now, value = kWakeNice;
+  }
+  int failed = 0, threads = 0, err = 0;
+  if (setpriority(PRIO_PROCESS, id_t(gettid()), value) != 0) ++failed, err = errno;
+  char dir[64];
+  snprintf(dir, sizeof dir, "/proc/%d/task", int(r.child));
+  if (DIR* d = r.child > 0 ? opendir(dir) : nullptr) {
+    while (const dirent* e = readdir(d)) {
+      if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+      ++threads;
+      if (setpriority(PRIO_PROCESS, id_t(atoi(e->d_name)), value) != 0) ++failed, err = errno;
+    }
+    closedir(d);
+  }
+  r.nice_raised = raise;
+  LOG("WAKE nice %d for the render thread and %d guest threads%s%s", value, threads,
+      failed != 0 ? ", failed: " : "", failed != 0 ? strerror(err) : "");
+}
+
 // Round 144: one step of the sound after a resume (wake_audio), at the top of the frame loop and
 // when a wait for a frame timed out: the mark set, the stream started, each change logged.
 void wake_step(Run& r, boundary::Control& c) {
@@ -936,8 +1018,8 @@ void wake_step(Run& r, boundary::Control& c) {
   const uint64_t since = now_ns() - r.resumed_ns;
   const audio::Counts a = audio::counts();
   const WakeStep w = wake_audio(r.wake, unread, boundary::kAudioRingFrames,
-                                uint32_t(g_opt.audio_hw), boundary::load(c.frame_seq) != r.k, since,
-                                r.wake_streak, a.underruns != r.wake_underruns);
+                                uint32_t(g_opt.audio_hw), since, r.wake_streak,
+                                a.underruns != r.wake_underruns);
   r.wake_streak = w.streak, r.wake_underruns = a.underruns;
   if (w.high_water != boundary::load(c.audio_high_water)) boundary::store(c.audio_high_water, w.high_water);
   if (w.start) {
@@ -1142,17 +1224,20 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       if (sound && !g_quit) {  // round 144: the ring is filled before the stream starts
         r.wake = kWakeFill, r.resumed_ns = now_ns(), r.wake_streak = 0;
         r.wake_from = audio::counts(), r.wake_underruns = r.wake_from.underruns;
-        r.wake_shown = r.wake_skipped = 0, r.wake_counted = false;
+        r.wake_shown = r.wake_skipped = r.wake_held = 0, r.wake_counted = false;
         boundary::store(c.audio_high_water, boundary::kAudioRingFrames);
+        wake_nice(r, true);  // round 148
       }
     }
     if (g_quit) break;
     wake_step(r, c);
     if (!r.wake_counted && now_ns() - r.resumed_ns >= 3000000000ull) {
       r.wake_counted = true;
+      wake_nice(r, false);  // round 148
       const audio::Counts a = audio::counts();
       LOG("AUDIO after the pause: in the 3 s after the resume %u pictures presented, %u left out "
-          "for the sound; underruns %u (%llu frames of silence)", r.wake_shown, r.wake_skipped,
+          "for the sound, %u while a display held its pictures; underruns %u (%llu frames of "
+          "silence)", r.wake_shown, r.wake_skipped, r.wake_held,
           a.underruns - r.wake_from.underruns, (unsigned long long)(a.silent - r.wake_from.silent));
     }
     if (sound && now_ns() >= audio_next) {
@@ -1261,6 +1346,22 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       if (g_opt.skip == kSkipChanged && !changed) ++r.unchanged;  // its picture is shown already
       else ++r.skipped, ++r.skipped_in_row;
       continue;
+    }
+    // Round 148 (DisplayClock::backed_up): in the 3 s after a resume (until the 3 s line, not
+    // only while the sound's phases run: they may end before the display takes pictures again)
+    // a present never waits for a display that holds its pictures back; the frame is replayed
+    // and not shown, and the next one tries again. Not the first frame on new surfaces (no frame
+    // of theirs is pending yet anyway).
+    if (!r.wake_counted && !r.must_show) {
+      bool held = false;
+      {
+        std::lock_guard<std::mutex> l(g_present_mu);
+        for (int i = 0; i < 2 && !g_paused; ++i) held |= clock.backed_up(i, display, g_surface[i]);
+      }
+      if (held) {
+        ++r.wake_held;
+        continue;
+      }
     }
     r.skipped_in_row = 0;
     r.changes_shown = changes, r.must_show = false;
@@ -1406,6 +1507,7 @@ constexpr uint64_t kGuestGraceMs = 1000;
 constexpr uint64_t kTermGraceMs = 500;
 
 void finish(Run& r) {
+  wake_nice(r, false);  // round 148: the render thread outlives the run
   bool& ok = r.ok;
   if (r.child > 0 && !r.exited) {
     int status = 0;

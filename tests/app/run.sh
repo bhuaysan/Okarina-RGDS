@@ -41,14 +41,14 @@ fi
 # one process per case, each with its own boundary file.
 AS=$FIX/audio-sink; rm -rf "$AS"; mkdir -p "$AS"
 nas=0; bas=""
-for c in play open-fails reopen error-in-reopen second-run late-error late-error-reused stop-in-reopen pause reopen-reused pause-next-run reopen-fails; do
+for c in play open-fails reopen error-in-reopen second-run late-error late-error-reused stop-in-reopen pause reopen-reused pause-next-run reopen-fails fade; do
   set +e
   timeout -s KILL 30 "$BUILD/app/t_audio_sink" "$c" "$AS" >"$AS/$c.txt" 2>&1; ras=$?
   set -e
   if [ "$ras" -eq 0 ] && [ "$(tail -n 1 "$AS/$c.txt")" = "PASS $c" ]; then nas=$((nas + 1)); else bas="$bas $c"; fi
 done
 if [ -z "$bas" ]; then
-  echo "ok:   the app's audio sink: play, a failed open, a reopen after an error, an error during the reopen, a second run, a late error of the last run (also at a reused address), stop() during a reopen, a pause, a reopen at the old address, a pause left by the last run, a failed reopen ($nas cases, t_audio_sink)"
+  echo "ok:   the app's audio sink: play, a failed open, a reopen after an error, an error during the reopen, a second run, a late error of the last run (also at a reused address), stop() during a reopen, a pause, a reopen at the old address, a pause left by the last run, a failed reopen, fades at every start, pause and underrun ($nas cases, t_audio_sink)"
 else
   echo "FAIL: t_audio_sink:$bas"; for c in $bas; do sed 's/^/      /' "$AS/$c.txt" | tail -n 8; done; fail=1
 fi
@@ -66,14 +66,14 @@ fi
 # stand-ins of tests/app/fake.h; the guest is build/app/fake_guest): one process per case.
 TA=$FIX/app-run; rm -rf "$TA"; mkdir -p "$TA"
 nta=0; bta=""
-for c in normal exit session-fails session-fault spawn-fails spawn-fault boundary-fails quiet quiet-stubborn slow restart activity-end pause pause-quiet pause-stop pause-early takeover takeover-paused no-surfaceless stop-in-startup timer-fails present-newest present-cap present-all skip-rules present-changed present-changed-behind pause-changed wake-audio wake-ring skip-low skip-high skip-1 skip-2 skip-3 measure-pictures measure-display present-queue present-queue-run present-queue-early present-queue-late present-queue-no-timing present-queue-interval0 end-text save-repair save-symlink shader-repair shader-symlink; do
+for c in normal exit session-fails session-fault spawn-fails spawn-fault boundary-fails quiet quiet-stubborn slow restart activity-end pause pause-quiet pause-stop pause-early takeover takeover-paused no-surfaceless stop-in-startup timer-fails present-newest present-cap present-all skip-rules present-changed present-changed-behind pause-changed wake-audio wake-ring wake-held wake-nice wake-held-screen wake-held-late wake-nice-values skip-low skip-high skip-1 skip-2 skip-3 measure-pictures measure-display present-queue present-queue-run present-queue-early present-queue-late present-queue-no-timing present-queue-interval0 end-text save-repair save-symlink shader-repair shader-symlink; do
   set +e
   timeout -s KILL 60 "$BUILD/app/t_app" "$c" "$TA" "$BUILD/app/fake_guest" >"$TA/$c.txt" 2>&1; rta=$?
   set -e
   if [ "$rta" -eq 0 ] && [ "$(tail -n 1 "$TA/$c.txt")" = "PASS $c" ]; then nta=$((nta + 1)); else bta="$bta $c"; fi
 done
 if [ -z "$bta" ]; then
-  echo "ok:   the app's run on the host: a normal run, a guest that exits at once, five start-up failures that stop the sink, a guest gone quiet ended by SIGTERM (SIGKILL 500 ms later when it ignores that), a slow one not, a second run, the activity's end, a pause and resume (also during the wait, the stop, the start), a newer activity's run taking over, no surfaceless EGL, no guest for a run ended in its start, a refused GPU timer query turned off, only the newest ready frame shown when behind (at least every 4th) and every frame when ahead, the skip rules 0 and 4 case by case and rule 4 in a run (only a changed picture, also behind and after a pause; a rule out of range or removed refused; the intervals between new pictures counted, also by the display's present times; the sound after a resume step by step and in a run with a sounding guest (the mark back, a second pause in the fill); new pictures queued two refreshes apart on the display's clock, case by case and in a run, early and late pictures counted, nothing queued without compositor timing or with swap interval 0), how a run ended told to the player ($nta cases, t_app)"
+  echo "ok:   the app's run on the host: a normal run, a guest that exits at once, five start-up failures that stop the sink, a guest gone quiet ended by SIGTERM (SIGKILL 500 ms later when it ignores that), a slow one not, a second run, the activity's end, a pause and resume (also during the wait, the stop, the start), a newer activity's run taking over, no surfaceless EGL, no guest for a run ended in its start, a refused GPU timer query turned off, only the newest ready frame shown when behind (at least every 4th) and every frame when ahead, the skip rules 0 and 4 case by case and rule 4 in a run (only a changed picture, also behind and after a pause; a rule out of range or removed refused; the intervals between new pictures counted, also by the display's present times; the sound after a resume step by step and in a run with a sounding guest (the mark back, a second pause in the fill); after a resume no present into a display holding its last two pictures, and the render thread and the guest at nice -16 until the wake ends; new pictures queued two refreshes apart on the display's clock, case by case and in a run, early and late pictures counted, nothing queued without compositor timing or with swap interval 0), how a run ended told to the player ($nta cases, t_app)"
 else
   echo "FAIL: t_app:$bta"; for c in $bta; do sed 's/^/      /' "$TA/$c.txt" | tail -n 8; done; fail=1
 fi
