@@ -251,6 +251,12 @@ int main() {
     put(g, 0x080, 0x00011001);
     go(g);
     CHECK(g.status().stop == pica::Stop::kNone && filled(whole) && p.programs().size() == 1);
+    // Falsifier, round 145 (C2): every buffer input set (TEXENV_UPDATE_BUFFER bits 8-15) where
+    // no stage reads the buffer: drawn as before, with the same program.
+    put(g, 0x0E0, 0xFF00);
+    go(g);
+    CHECK(g.status().stop == pica::Stop::kNone && filled(whole) && p.programs().size() == 1);
+    put(g, 0x0E0, 0);
     // Another combine on the same sources (Add, 2x: every channel past 1): another program.
     put(g, 0x0C2, 0x00020002);
     go(g);
