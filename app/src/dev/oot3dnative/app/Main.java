@@ -44,6 +44,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.hardware.display.DisplayManager;
 import android.graphics.Color;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -60,6 +61,8 @@ import android.view.Window;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.view.WindowManager;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 
 public final class Main extends Activity {
     private static final String TAG = "OOT3D";
@@ -273,6 +276,11 @@ public final class Main extends Activity {
                 FrameLayout.LayoutParams.WRAP_CONTENT, android.view.Gravity.BOTTOM));
         setContentView(layout);
         own.setOnTouchListener(Input.TOUCH);  // round 082: the bottom screen's touches
+        if (Build.VERSION.SDK_INT >= 33) {
+            final OnBackInvokedCallback cb = this::back;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb);
+        }
         displayId[onActivity] = getWindowManager().getDefaultDisplay().getDisplayId();  // API 26
         DisplayManager dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
         Display[] ds = dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION);
@@ -292,9 +300,40 @@ public final class Main extends Activity {
                    + displayId[0] + ", bottom screen on display " + displayId[1]);
     }
 
+    // Round 143 (owner, 2026-11-29): the RG DS's one Back/Home key ended the run (Android took it
+    // as BACK and finished the activity, so the game could not be resumed). Decision: BACK during
+    // a run is HOME - the task moves to the back (moveTaskToBack), onPause sends HOME to the game
+    // as for any other leaving, and the app comes back through the recents list or am start into
+    // the paused run. The run ends by the recents list's swipe (onDestroy: stop(), END ok) or when
+    // it has ended already (BACK then finishes as usual). API 33+ delivers BACK to an
+    // OnBackInvokedCallback registered on the activity's dispatcher, and only when the manifest
+    // opts in (android:enableOnBackInvokedCallback="true"; false makes the system ignore it,
+    // docs/reference/Predictive back - Android Developers.txt); before 33 onBackPressed gets it.
+    private void back() {
+        if (started && running(run)) {
+            Log.i(TAG, "back: the run goes on, the task moves to the back (as HOME)");
+            moveTaskToBack(true);
+        } else {
+            Log.i(TAG, "back: no run, the activity finishes");
+            finish();
+        }
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        back();
+    }
+
     // Round 082: the RG DS's buttons and d-pad go to the guest (Input.java); others to Android.
+    // Round 143: every other key is logged once (which code does the RG DS's Back/Home key send?).
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
+        if (Input.bit(e.getKeyCode()) == 0 && e.getAction() == KeyEvent.ACTION_DOWN
+                && e.getRepeatCount() == 0) {
+            Log.i(TAG, "key: " + KeyEvent.keyCodeToString(e.getKeyCode()) + " down, device "
+                       + e.getDeviceId());
+        }
         return Input.key(e) || super.dispatchKeyEvent(e);
     }
 
