@@ -276,8 +276,8 @@ void statement(Text& t, const Ins& i, uint32_t* inputs, uint64_t taint) {
   static const char* const kDp4Parts[] = {"vec4(pdot4(", ", ", "))"};
   static const char* const kMulParts[] = {"pmul(", ", ", ")"};
   static const char* const kMaxParts[] = {"vmax(", ", ", ")"};
-  static const char* const kRcpParts[] = {"vec4(1.0 / (", ").x)"};
-  static const char* const kRsqParts[] = {"vec4(inversesqrt((", ").x))"};
+  static const char* const kRcpParts[] = {"vec4(prcp((", ").x))"};
+  static const char* const kRsqParts[] = {"vec4(prsq((", ").x))"};
   static const char* const kMovParts[] = {"", ""};
   static const char* const kMadParts[] = {"pmul(", ", ", ") + (", ")"};
   static const char* const kDp3Ieee[] = {"vec4(dot((", ").xyz, (", ").xyz))"};
@@ -398,7 +398,9 @@ void execute(State& st, const VshConfig& v, const float in[16][4], const Ins& i)
       break;
     }
     case kRcp: case kRsq:
-      for (float& x : r) x = i.op == kRcp ? 1.0f / a[0] : 1.0f / sqrtf(a[0]);
+      // Of 0 and -0 both +inf (prcp()/prsq() in the GLSL, which see).
+      for (float& x : r)
+        x = a[0] == 0.0f ? INFINITY : i.op == kRcp ? 1.0f / a[0] : 1.0f / sqrtf(a[0]);
       break;
     default:
       for (uint32_t k = 0; k < 4; ++k)
@@ -649,7 +651,15 @@ uint32_t vsh_glsl(const Gpu& g, const VshConfig& v, char** source, uint32_t* inp
       "  return mix(a * b, vec4(0.0), greaterThan(z, vec4(0.0)));\n"
       "}\n"
       "float pdot3(vec4 a, vec4 b) { vec4 m = pmul(a, b); return m.x + m.y + m.z; }\n"
-      "float pdot4(vec4 a, vec4 b) { vec4 m = pmul(a, b); return m.x + m.y + m.z + m.w; }\n");
+      "float pdot4(vec4 a, vec4 b) { vec4 m = pmul(a, b); return m.x + m.y + m.z + m.w; }\n"
+      // RCP and RSQ of 0 and of -0 are +inf: GPU_Shader Instruction Set - 3dbrew.html,
+      // "Floating-Point Behavior": "rcp(-0)" "+inf" "no -0 so differs from IEEE where rcp(-0) =
+      // -inf", "rcp(0)" "+inf", "rsq(-0)" "+inf" (the same note). IEEE's 1 / x gives -inf for -0,
+      // and GLSL leaves inversesqrt(x) undefined for x <= 0, so 0 (== -0) is answered here.
+      // ASSUMPTION: rsq(+0) is +inf (IEEE's; the page lists rsq(-0) only); flips if the hardware
+      // gives anything else for it.
+      "float prcp(float x) { return x == 0.0 ? uintBitsToFloat(0x7F800000u) : 1.0 / x; }\n"
+      "float prsq(float x) { return x == 0.0 ? uintBitsToFloat(0x7F800000u) : inversesqrt(x); }\n");
   for (uint32_t k = 0; k < w->functions; ++k)
     put(t, "void f%u_%u();\n", w->fn_at[k], w->fn_num[k]);
   put(t, "void pica_end() {\n");
