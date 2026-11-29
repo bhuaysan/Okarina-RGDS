@@ -91,8 +91,8 @@ uint32_t g_pad_updates = 0;   // PAD entries written so far
 // log line that names every change; the circle pad's for its own line (round 096).
 uint32_t g_app_touch_xy = 0, g_app_touch_down = 0, g_app_cpad = 0;
 bool g_app_seen = false;
-// Round 146: EnableAccelerometer was asked for (no Disable is answered: it stops by name), and
-// the accelerometer updates written so far (accel_frame).
+// Round 146: EnableAccelerometer was asked for and no DisableAccelerometer since, and the
+// accelerometer updates written so far (accel_frame).
 bool g_accel_on = false;
 uint32_t g_accel_updates = 0;
 
@@ -525,6 +525,16 @@ void hid_request(uint32_t* cmd) {
       // sensor exists here; from the next frame on HID updates the section (accel_frame).
       g_accel_on = true;
       cmd[0] = ipc_header(0x11, 1, 0);
+      cmd[1] = 0;                  // result
+      return;
+    }
+    case 0x00120000: {  // DisableAccelerometer (docs/reference/HID_DisableAccelerometer - 3dbrew.html)
+      // No request words. Reply: header, result. The game sends it when the ocarina is put away
+      // (site 0x0044A514, from 0x0030E318) and ignores the result. From the next frame on HID
+      // no longer updates the accelerometer section nor signals its event (accel_frame), until
+      // the next EnableAccelerometer; what was written stays.
+      g_accel_on = false;
+      cmd[0] = ipc_header(0x12, 1, 0);
       cmd[1] = 0;                  // result
       return;
     }

@@ -1,4 +1,4 @@
-// frames: 8
+// frames: 10
 #include "hid_test.h"
 #include "vblank_test.h"
 
@@ -8,8 +8,10 @@
 // raw entry left 0, the entries of three s16, here 0: no sensor) and signals the third event of
 // GetIPCHandles, "signaled by HID-module, when the sharedmem accelerometer state was updated"
 // (HID_GetIPCHandles, word 6). The game's ocarina waits on that event without a timeout
-// (0x00497308). Before EnableAccelerometer nothing is written and the event stays clear. No
-// --input-script: the accelerometer's update needs no input source, and the PAD section stays 0.
+// (0x00497308). Before EnableAccelerometer nothing is written and the event stays clear; after
+// DisableAccelerometer (when the ocarina is put away, 0x0044A514) neither, and what was written
+// stays. No --input-script: the accelerometer's update needs no input source, and the PAD
+// section stays 0.
 static uint32_t accel_event, accel_done;
 static uint64_t accel_stack[256];
 
@@ -61,6 +63,20 @@ void test_main(void) {
     for (int i = 0x158 / 4; i < 0x400; ++i) CHECK(shared[i] == 0);     // gyroscope and after
     before = now;
   }
+  t_cmd()[0] = 0x00120000u;                           // DisableAccelerometer
+  CHECK(hid_send(hid) == 0);
+  CHECK(t_cmd()[0] == 0x00120040u && t_cmd()[1] == 0);
+  struct Regs c = {{vb_done, 0, 0, 0, 0, 0}};
+  svc_call(0x19, &c);                                 // ClearEvent: frame 7's signal is old
+  for (uint32_t k = 0; k < 2; ++k) {                  // frames 8 and 9: no update, no signal
+    CHECK(vb_wait(vb_done) == 0);
+    CHECK(accel[0] == (uint32_t)before && accel[1] == (uint32_t)(before >> 32));
+    CHECK(accel[0x10 / 4] == 4);
+    uint32_t h = accel_done;
+    struct Regs w = {{0, (uint32_t)&h, 1, 0, 0, 0}};  // WaitSynchronizationN, timeout 0
+    svc_call(0x25, &w);
+    CHECK(w.r[0] == 0x09401BFEu);                     // the waiter was not woken
+  }
   PASS("hid_accel");
-  for (;;) vb_wait(accel_done);                       // frame 8, then END
+  for (;;) vb_wait(vb_done);                          // frame 10, then END
 }
