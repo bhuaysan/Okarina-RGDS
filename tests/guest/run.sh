@@ -961,7 +961,7 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/s_apt_no_commands.elf" ]; then
   sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --svc-trace "$TD/no-such-dir/t.txt" >"$TD/bad.txt" 2>&1; brc=$?
   set -e
   got=$(grep -a '^svc 0x32\|^ret' "$TD/t.txt" | sed 's/ r0=.* site=/ site=/' | sed 's/^\(ret th=1\) site=[0-9a-f]* /\1 /' | tr '\n' '|')
-  want='svc 0x32 th=1 site=*cmd=00050100,3a545041,00000055,00000005|ret th=1 r0=00000000 reply=00050042,00000000,*|svc 0x32 th=1 site=*cmd=002c0044,*|'
+  want='svc 0x32 th=1 site=*cmd=00050100,3a545041,00000055,00000005|ret th=1 r0=00000000 reply=00050042,00000000,*|svc 0x32 th=1 site=*cmd=002d0000,*|'
   # shellcheck disable=SC2254
   case "$got" in
     $want) shape=1 ;;

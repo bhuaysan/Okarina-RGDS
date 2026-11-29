@@ -29,11 +29,14 @@ uint64_t threads_system_tick();
 void threads_preempt();
 
 // Block the calling thread until one of objects[0..count) is signalled; returns its index.
-// An object that is already signalled returns at once. Kinds: event, thread, semaphore
+// An object that is already signalled returns at once. timeout_ns < 0: no timeout; otherwise
+// the wait ends with kWaitTimedOut when the virtual clock reaches now + timeout_ns (ROADMAP
+// D30; 0: at once, when nothing is signalled). Kinds: event, thread, semaphore
 // (KObject::b of a semaphore is its count; a wait that returns for it consumes one), mutex
 // (KObject::b is how many times its owner has locked it, 0 while it is free, KObject::p the
 // owner's thread object; a wait that returns for it locks it once more for the waiter).
-uint32_t threads_wait_any(KObject* const* objects, uint32_t count);
+constexpr uint32_t kWaitTimedOut = 0xFFFFFFFFu;
+uint32_t threads_wait_any(KObject* const* objects, uint32_t count, int64_t timeout_ns);
 
 // Unlock a mutex the calling thread holds once; the last unlock frees it and hands it to the
 // highest-priority thread that waits for it. False, and nothing changes, if the caller does

@@ -16,6 +16,7 @@ enum ServiceId : uint32_t {
   kServiceCfg = 7,
   kServiceHid = 8,
   kServiceNdm = 9,
+  kServiceY2r = 10,
 };
 
 constexpr uint32_t ipc_header(uint32_t command, uint32_t normal, uint32_t translate) {
@@ -31,6 +32,7 @@ void dsp_request(uint32_t* cmd);           // the audio service dsp::DSP; ipc_ds
 void cfg_request(uint32_t* cmd);           // the configuration service cfg:u; ipc_cfg.cpp
 void hid_request(uint32_t* cmd);           // the input service hid:USER; ipc_hid.cpp
 void ndm_request(uint32_t* cmd);           // the network daemon manager ndm:u; ipc_ndm.cpp
+void y2r_request(uint32_t* cmd);           // the YUV-to-RGB converter y2r:u; ipc_y2r.cpp
 struct KObject;
 void fs_file_request(KObject* file, uint32_t* cmd);   // a file fs:USER opened; ipc_fs.cpp
 // When no guest thread can run: queue the pending completions of GX commands (ledger A72) or,
@@ -47,8 +49,9 @@ bool gsp_idle_possible();
 // channel 2, once the start-up pipe write has started the DSP; nullptr before (ledger A78);
 // ipc_dsp.cpp.
 KObject* dsp_audio_frame();
-// True once the start-up pipe write has started the DSP: from then on the scheduler raises an
-// audio frame every 160/32728 s of the virtual clock (D23, ledger A299); ipc_dsp.cpp.
+// True once the start-up pipe write has started the DSP and while it is not asleep (round 135,
+// D30): then the scheduler raises an audio frame every 160/32728 s of the virtual clock (D23,
+// ledger A299); ipc_dsp.cpp.
 bool dsp_started();
 // The guest's --audio-out argument: a WAV file (32728 Hz, stereo, s16) that receives every
 // audio frame the DSP's mixer makes (round 098). Called by main() before the game starts; false,

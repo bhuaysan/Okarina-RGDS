@@ -1,4 +1,4 @@
-// expect-stop: service APT:U command 0x002c0044
+// expect-stop: service APT:U command 0x002d0000
 #include "guest_test.h"
 void test_main(void) {
   static const char port[] = "srv:";
@@ -9,7 +9,7 @@ void test_main(void) {
   struct Regs r = {{c.r[1], 0, 0, 0, 0, 0}};
   svc_call(0x32, &r);
   const uint32_t apt = cmd[3];                         // read the reply before reusing cmd[]
-  cmd[0] = 0x002C0044u;                                // JumpToHomeMenu: not answered (round 132)
+  cmd[0] = 0x002D0000u;                                // PrepareToLeaveHomeMenu: not answered (round 135)
   struct Regs q = {{apt, 0, 0, 0, 0, 0}};
   svc_call(0x32, &q);
   PASS("s_apt_no_commands");     // reaching this line is the failure

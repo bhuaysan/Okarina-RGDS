@@ -25,6 +25,7 @@ constexpr ServiceEntry kServices[] = {
     {"cfg:u", 5, kServiceCfg},
     {"hid:USER", 8, kServiceHid},
     {"ndm:u", 5, kServiceNdm},
+    {"y2r:u", 5, kServiceY2r},   // round 135: on the wake-up from the Home Menu
 };
 
 }  // namespace
@@ -47,6 +48,8 @@ const char* service_name(uint32_t id) {
       return "hid:USER";
     case kServiceNdm:
       return "ndm:u";
+    case kServiceY2r:
+      return "y2r:u";
     default:
       return "?";
   }

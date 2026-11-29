@@ -1,7 +1,7 @@
 // The applet manager "APT:U" (docs/overnight/023-apt-lock.md). Command headers:
 // docs/reference/NS and APT Services - 3dbrew.html; request and reply of each command: its
 // own saved page. Only the commands the game's own run has asked for are answered.
-// HLE-STATUS [APT:U] partial: start-up (A43, A50, A51); HOME and sleep notifications up to the DSP sleep (round 132); no JumpToHomeMenu, no wakeup
+// HLE-STATUS [APT:U] partial: start-up (A43, A50, A51); HOME and sleep notifications (round 132); JumpToHomeMenu with an at-once wake-up (round 135)
 #include <string.h>
 
 #include "handles.h"
@@ -37,6 +37,9 @@ uint32_t g_parameter_command = 0;
 uint32_t g_notified = 0;
 // Round 132: a SLEEP_QUERY was notified and not yet answered with ReplySleepQuery.
 bool g_sleep_query = false;
+// Round 135: NOTIFICATION_SLEEP_ACCEPTED was queued and ReplySleepNotificationComplete has not
+// come yet.
+bool g_sleep_accepted = false;
 // Round 132: PrepareToJumpToHomeMenu was answered and JumpToHomeMenu has not come yet.
 bool g_home_prepared = false;
 
@@ -142,12 +145,33 @@ void apt_request(uint32_t* cmd) {
         g_sleep_query = false;
         if (g_notified != 0) hle_stop("ReplySleepQuery while notification %u is queued", unsigned(g_notified));
         g_notified = 5;
+        g_sleep_accepted = true;
         threads_signal(g_notification);
       }
       // The game also sends REPLY_REJECT after a HOME notification, with no sleep query
       // outstanding (main thread, 0x002FA198). ASSUMPTION: NS accepts a reply with no query
       // outstanding and does nothing with it; flips if NS is seen to fail it.
       cmd[0] = ipc_header(0x3E, 1, 0);
+      cmd[1] = 0;               // result
+      return;
+    case 0x003F0040:  // ReplySleepNotificationComplete
+                      // (docs/reference/APT_ReplySleepNotificationComplete - 3dbrew.html)
+      // Word 1 the AppID; the reply is the result. "Signals APT that the given AppID has prepared
+      // and is ready for the system to go into sleep mode." The game sends 0x300 after
+      // NOTIFICATION_SLEEP_ACCEPTED, once its DSP sleeps and the component is unloaded (site
+      // 0x00453F98). The shell opens again at once here (ROADMAP D30, item 74): the system
+      // sleeps and wakes, and tells the application so. ASSUMPTION: a system whose shell opens
+      // at once answers ReplySleepNotificationComplete with NOTIFICATION_SLEEP_AWAKE (6) at
+      // once and nothing else; flips if a 3DS is seen to send another notification or a
+      // parameter on waking.
+      if (cmd[1] != 0x300) hle_stop("ReplySleepNotificationComplete AppID 0x%08x", unsigned(cmd[1]));
+      if (!g_sleep_accepted) hle_stop("ReplySleepNotificationComplete with no sleep accepted");
+      if (g_notified != 0)
+        hle_stop("ReplySleepNotificationComplete while notification %u is queued", unsigned(g_notified));
+      g_sleep_accepted = false;
+      g_notified = 6;           // NOTIFICATION_SLEEP_AWAKE
+      threads_signal(g_notification);
+      cmd[0] = ipc_header(0x3F, 1, 0);
       cmd[1] = 0;               // result
       return;
     case 0x00090040:  // IsRegistered (docs/reference/APT_IsRegistered - 3dbrew.html)
@@ -222,6 +246,32 @@ void apt_request(uint32_t* cmd) {
       cmd[1] = 0;               // result
       return;
     }
+    case 0x002C0044:  // JumpToHomeMenu (docs/reference/APT_JumpToHomeMenu - 3dbrew.html)
+      // Words 1 the parameter size, 2 the descriptor 0x0, 3 a handle, 4 (size << 14) | 2, 5 the
+      // parameters; the reply is the result. "Applets returning to home-menu first use commands
+      // APT:PrepareToJumpToHomeMenu and APT:JumpToHomeMenu" (NS and APT Services). The game sends
+      // no parameters and no handle (size 0, buffer 0; wrapper 0x00485C48 from 0x002D3644), after
+      // PrepareToJumpToHomeMenu, with the DSP asleep and the GPU rights released, and then waits
+      // for its wake-up: sub_0030D69C receives parameters until one has command 1, 10-15 or 17
+      // (0x0030D7E0-0x0030D804) and maps each to its own resume path (0x0030D894-0x0030D908).
+      // The Home Menu shows and returns at once here (ROADMAP D30, item 74): its answer is the
+      // parameter the game waits for, with the resume event, as SendParameter's answer is.
+      // ASSUMPTION: a Home Menu that the user leaves at once wakes the application with
+      // COMMAND_WAKEUP_BY_PAUSE (11), sender 0x101, no data and no handle; flips if a Home Menu
+      // is seen to wake an application from HOME with another command (the game also takes 10,
+      // WAKEUP_BY_EXIT, and 12-15, 17).
+      if (!g_home_prepared) hle_stop("JumpToHomeMenu without PrepareToJumpToHomeMenu");
+      if (cmd[1] != 0 || cmd[2] != 0 || cmd[3] != 0 || cmd[4] != 2)
+        hle_stop("JumpToHomeMenu size 0x%x handle 0x%08x descriptor 0x%08x", unsigned(cmd[1]),
+                 unsigned(cmd[3]), unsigned(cmd[4]));
+      if (g_parameter) hle_stop("JumpToHomeMenu while the application's parameter is not received");
+      g_home_prepared = false;
+      g_parameter = true;
+      g_parameter_command = 11;   // COMMAND_WAKEUP_BY_PAUSE
+      threads_signal(g_resume);
+      cmd[0] = ipc_header(0x2C, 1, 0);
+      cmd[1] = 0;               // result
+      return;
     case 0x00400042:  // SendCaptureBufferInfo (docs/reference/APT_SendCaptureBufferInfo - 3dbrew.html)
       // Word 1 the size, 2 (size << 14) | 2, 3 the CaptureBufferInfo. "The input size is clamped
       // to 0x20-bytes by NS. The input buffer with the clamped size is then copied to a NS state
@@ -291,7 +341,12 @@ void apt_request(uint32_t* cmd) {
       if (!guest_range_ok(cmd[5], in_size))
         hle_stop("AppletUtility input at 0x%08x: not guest memory", unsigned(cmd[5]));
       memcpy(&value, reinterpret_cast<const void*>(cmd[5]), in_size);   // may be unaligned
-      if (value != (utility == 7 ? 0x14u : utility == 6 ? 1u : 0u))
+      // Round 135: on its wake-up from the Home Menu the game unlocks transition 1, the one it
+      // locked with TryLockTransition at HOME (UnlockTransition through 0x002D3470 from
+      // 0x0030D9E8), after the start-up's 0x14 again (from 0x0030D98C). As TryLockTransition
+      // keeps nothing about the lock, the unlock has nothing to undo.
+      const bool unlock_one = utility == 7 && value == 1;
+      if (value != (utility == 7 ? 0x14u : utility == 6 ? 1u : 0u) && !unlock_one)
         hle_stop("AppletUtility %u value 0x%08x", unsigned(utility), unsigned(value));
       if (utility == 6) {
         // "bool TryLockTransition(u32 transition)": the bool is the one output byte. The page

@@ -69,5 +69,22 @@ void test_main(void) {
 
   cmd[0] = 0x00400042u; cmd[1] = 0x20; cmd[2] = (0x20u << 14) | 2; cmd[3] = (uint32_t)info;
   CHECK(send() == 0 && cmd[0] == 0x00400040u && cmd[1] == 0);   // SendCaptureBufferInfo
+
+  // Round 135: JumpToHomeMenu, no parameters. The Home Menu shows and returns at once: its
+  // wake-up, COMMAND_WAKEUP_BY_PAUSE (11) from 0x101, comes with the resume event (ASSUMPTION in
+  // ipc_apt.cpp).
+  struct Regs c2 = {{resume, 0, 0, 0, 0, 0}};
+  svc_call(0x19, &c2);                                // ClearEvent: the resume event
+  CHECK(c2.r[0] == 0);
+  cmd[0] = 0x002C0044u; cmd[1] = 0; cmd[2] = 0; cmd[3] = 0; cmd[4] = 2; cmd[5] = 0;
+  CHECK(send() == 0 && cmd[0] == 0x002C0040u && cmd[1] == 0);
+  struct Regs s2 = {{z.r[1], 0, 0, 0, 0, 0}};
+  svc_call(0x18, &s2);                                // the side event again
+  CHECK(s2.r[0] == 0);
+  w.r[0] = 0xFFFFFFFFu; w.r[1] = (uint32_t)h; w.r[2] = 2; w.r[3] = 0; w.r[4] = 0xFFFFFFFFu;
+  svc_call(0x25, &w);
+  CHECK(w.r[0] == 0 && w.r[1] == 0);                  // the resume event was signalled
+  parameter(0x000D0080u);
+  CHECK(cmd[0] == 0x000D0104u && cmd[2] == 0x101 && cmd[3] == 11 && cmd[4] == 0);
   PASS("apt_home");
 }

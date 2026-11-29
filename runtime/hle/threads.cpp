@@ -38,7 +38,9 @@ struct GuestThread {
   uint64_t seq;          // when it last became ready or began to wait: first come, first served
   bool ready;            // wants the lock and is not blocked
   bool sleeping;         // in SleepThread: wakes when the clock reaches wake_at
-  uint64_t wake_at;      // while sleeping: the tick count at which it wakes
+  bool timed;            // in a wait with a timeout: it times out when the clock reaches wake_at
+  bool timed_out;        // the last timed wait ended by its timeout (set by wake_sleepers)
+  uint64_t wake_at;      // while sleeping or timed: the tick count at which it wakes
   KObject* const* wait;  // non-null while blocked in threads_wait_any
   uint32_t wait_count;
   uint32_t woken_by;     // index into wait, set by the thread that woke it
@@ -128,8 +130,11 @@ bool g_audio_on = false;
 uint64_t g_audio_k = 0;
 uint32_t g_audio_frames = 0;
 
-// When the next audio frame is due, or UINT64_MAX while the DSP has not started (A78).
+// When the next audio frame is due, or UINT64_MAX while the DSP has not started (A78) or sleeps
+// (D30, round 135: no audio frames from its sleep request until it is woken; the first after the
+// wake-up is the first grid point after the clock then, as at start-up, A300).
 uint64_t audio_due() {
+  if (g_audio_on && !dsp_started()) g_audio_on = false;
   if (!g_audio_on) {
     if (!dsp_started()) return UINT64_MAX;
     g_audio_on = true;
@@ -153,20 +158,34 @@ GuestThread* best_ready() {
 void wake_waiters(KObject* o);
 void make_ready(GuestThread* t);
 
-// Every sleeper whose wake time the clock has reached becomes ready: the earliest wake time
-// first, and among equal ones the thread that went to sleep first.
+// Every sleeper, and every timed waiter (ROADMAP D30), whose wake time the clock has reached
+// becomes ready: the earliest wake time first, and among equal ones the thread that began to
+// sleep or wait first. A timed waiter leaves its wait with timed_out set.
 void wake_sleepers() {
   for (;;) {
     GuestThread* due = nullptr;
     for (GuestThread* t : g_threads)
-      if (t != nullptr && t->sleeping && t->wake_at <= g_ticks &&
+      if (t != nullptr && (t->sleeping || t->timed) && t->wake_at <= g_ticks &&
           (due == nullptr || t->wake_at < due->wake_at ||
            (t->wake_at == due->wake_at && t->seq < due->seq)))
         due = t;
     if (due == nullptr) return;
+    if (due->timed) {
+      due->timed = false;
+      due->timed_out = true;
+      due->wait = nullptr;
+    }
     due->sleeping = false;
     make_ready(due);
   }
+}
+
+// The earliest timeout of a timed wait (D30), or UINT64_MAX when no thread waits with one.
+uint64_t first_timeout() {
+  uint64_t at = UINT64_MAX;
+  for (const GuestThread* t : g_threads)
+    if (t != nullptr && t->timed && t->wake_at < at) at = t->wake_at;
+  return at;
 }
 
 // With --frames N the run ends at the first idle after the Nth VBlank pair that would queue GX
@@ -196,9 +215,11 @@ void end_if_done() {
 // A VBlank pair moves the virtual clock on to its 1/60 s boundary (ledger A79), or leaves it
 // when service-call steps have passed that boundary (A303); GX completions alone do not move it
 // ("a transfer ends long before the next VBlank").
-void idle_vblank() {
+// timeout: a timed wait is pending (D30). Its timeout will wake a thread whatever this VBlank
+// does, so neither stuck stop applies: the VBlanks go on, each on its grid point, until then.
+void idle_vblank(bool timeout = false) {
   constexpr const char* kStuck = "no guest thread can run: every one is waiting or has ended";
-  if (g_vblank_woken != 0)
+  if (g_vblank_woken != 0 && !timeout)
     hle_stop("no guest thread can run: every one is waiting, and the last VBlank ran only the "
              "threads it woke");
   end_if_done();
@@ -227,7 +248,7 @@ void idle_vblank() {
   g_idle = false;
   for (GuestThread* t : g_threads)   // none was ready before: every ready one was woken now
     if (t != nullptr && t->ready) g_vblank_woken |= 1u << t->slot;
-  if (g_vblank_woken == 0) hle_stop("%s", kStuck);
+  if (g_vblank_woken == 0 && !timeout) hle_stop("%s", kStuck);
   g_owner = best_ready();
 }
 
@@ -269,6 +290,16 @@ void idle_audio(uint64_t at, bool alone) {
 // completions (at once, before any audio frame) and the VBlank (idle_vblank). On a tie the
 // sleeper or the VBlank goes first. With none sleeping and no VBlank possible, a started DSP's
 // audio frames are the only events left (A302).
+//
+// Timed waits (ROADMAP D30): a timeout is one more event in clock order. Unlike a sleeper
+// (A79: a VBlank is raised only when none sleeps), a timed waiter does not hold VBlanks back:
+// with none sleeping, the VBlank pair is raised on its grid point when that comes no later than
+// the earliest timeout and the next audio frame (pending GX completions at once), so frames go
+// on while a thread waits with a timeout; otherwise the earlier of the timeout and the audio
+// frame comes first (the timeout on a tie, as a sleeper). With a sleeper, the sleeper's wake
+// time and the timeout are both wake times: the clock jumps to the earlier one, passing grid
+// points without a VBlank as before. The tie between a VBlank and a timeout goes to the VBlank:
+// a choice (no page orders them), as the VBlank's over an audio frame.
 void hand_over() {
   g_owner = best_ready();
   while (g_owner == nullptr) {
@@ -276,16 +307,37 @@ void hand_over() {
     for (const GuestThread* t : g_threads)
       if (t != nullptr && t->sleeping && (first == nullptr || t->wake_at < first->wake_at)) first = t;
     const uint64_t audio = audio_due();
-    if (first == nullptr) {
+    const uint64_t timeout = first_timeout();
+    if (first == nullptr && timeout != UINT64_MAX) {
+      const bool vblank = gsp_idle_possible();
+      const uint64_t v = gsp_completions_pending() ? g_ticks : vblank_at(g_vblank_k);
+      if (vblank && v <= timeout && v <= audio) {
+        idle_vblank(true);
+      } else if (audio < timeout) {
+        idle_audio(audio, false);
+      } else {
+        const uint64_t from = g_ticks;
+        if (timeout > g_ticks) g_ticks = timeout;
+        // No VBlank could be raised before it (none possible, or later): the grid points the
+        // jump passes go without one, as a sleeper's do; one passed before by steps stays due.
+        if (vblank_at(g_vblank_k) > from && vblank_at(g_vblank_k) <= g_ticks)
+          g_vblank_k = next_vblank_index(g_ticks);
+        g_idle = true;
+        wake_sleepers();
+        g_idle = false;
+        g_owner = best_ready();
+      }
+    } else if (first == nullptr) {
       const bool vblank = gsp_idle_possible();
       if (audio != UINT64_MAX && !vblank) idle_audio(audio, true);
       else if (!gsp_completions_pending() && audio < vblank_at(g_vblank_k)) idle_audio(audio, false);
       else idle_vblank();
-    } else if (audio < first->wake_at) {
+    } else if (audio < first->wake_at && audio < timeout) {
       idle_audio(audio, false);
     } else {
       const uint64_t from = g_ticks;
-      if (first->wake_at > g_ticks) g_ticks = first->wake_at;
+      const uint64_t wake = first->wake_at < timeout ? first->wake_at : timeout;
+      if (wake > g_ticks) g_ticks = wake;
       // The grid points the jump passes go without a VBlank (A79); one passed before it by
       // steps stays due (A303).
       if (vblank_at(g_vblank_k) > from && vblank_at(g_vblank_k) <= g_ticks)
@@ -355,6 +407,7 @@ void wake_waiters(KObject* o) {
     }
     if (best == nullptr || !try_acquire(o, best)) return;
     best->wait = nullptr;
+    best->timed = false;   // signalled before its timeout (D30)
     best->woken_by = index;
     make_ready(best);
   }
@@ -442,7 +495,7 @@ void threads_preempt() {
   pthread_mutex_unlock(&g_lock);
 }
 
-uint32_t threads_wait_any(KObject* const* objects, uint32_t count) {
+uint32_t threads_wait_any(KObject* const* objects, uint32_t count, int64_t timeout_ns) {
   pthread_mutex_lock(&g_lock);
   for (uint32_t i = 0; i < count; ++i) {
     if (try_acquire(objects[i], g_owner)) {
@@ -450,14 +503,24 @@ uint32_t threads_wait_any(KObject* const* objects, uint32_t count) {
       return i;
     }
   }
+  if (timeout_ns == 0) {   // nothing signalled and no time to wait: the timeout at once (D30)
+    pthread_mutex_unlock(&g_lock);
+    return kWaitTimedOut;
+  }
   GuestThread* me = g_owner;
   for (uint32_t i = 0; i < count; ++i) object_retain(objects[i]);   // alive until the wait ends
   me->wait = objects;
   me->wait_count = count;
   me->seq = ++g_seq;
+  me->timed_out = false;
+  if (timeout_ns > 0) {   // on the virtual clock, from now (after this call's step), as a sleep
+    me->timed = true;
+    me->wake_at = g_ticks + ticks_from_ns(uint64_t(timeout_ns));
+  }
   hand_over();
   wait_for_turn(me);
-  const uint32_t index = me->woken_by;
+  const uint32_t index = me->timed_out ? kWaitTimedOut : me->woken_by;
+  me->timed_out = false;
   for (uint32_t i = 0; i < count; ++i) object_release(objects[i]);
   pthread_mutex_unlock(&g_lock);
   return index;
