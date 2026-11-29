@@ -143,8 +143,8 @@ long rss_kb(pid_t pid) {
   return kb;
 }
 
-// A name the extras give must name a file in the app's own files directory (AGENTS.md section 6):
-// not empty, no '/', not "." or "..".
+// A name the extras give must name a file in the app's own files directory (AGENTS.md section 1,
+// Device): not empty, no '/', not "." or "..".
 bool plain_name(const char* s, size_t n) {
   return n > 0 && memchr(s, '/', n) == nullptr && !(n == 1 && s[0] == '.') &&
          !(n == 2 && s[0] == '.' && s[1] == '.');

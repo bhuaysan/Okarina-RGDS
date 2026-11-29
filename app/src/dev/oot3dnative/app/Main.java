@@ -25,8 +25,8 @@
 //            in a row, 3 within a refresh of the last present, 4 only a frame whose screens
 //            changed since the last present (else as 1) (default SKIP)
 // and (am start ... --es <name> <value>; round 079), each a plain file or directory name in the
-// app's private files directory, never a path (AGENTS.md section 6; app/push-game.sh puts the
-// files there):
+// app's private files directory, never a path (AGENTS.md section 1, Device; app/push-game.sh puts
+// the files there):
 //   image    the program the guest runs, e.g. code.elf (default: the synthetic program
 //            f_boundary_draw from the native-library directory, round 078's run)
 //   romfs    the guest's --romfs, <name>:<offset>:<size>, e.g. oot3d.cci:0x2fd800:0x1c00c3f0
