@@ -317,6 +317,32 @@ int main() {
     CHECK(lit(0x2000, 0x0) == pica::kNumRegs);  // the buffer's RGB, stage 1's previous RGB
   }
 
+  // Falsifier, round 145: the RGB half of the buffer carries the dependency too, and a clear
+  // input bit keeps B(i-1)'s. Stage 0 RGB is source 1 (alpha its constant), stage 1 and the
+  // stages up to the reader Replace their constants, so only the buffer can hold stage 0's
+  // result; the reader takes the buffer's RGB (or its alpha) with stage 0's alpha source 1.
+  {
+    auto chain = [](uint32_t reader, uint32_t update, uint32_t src0, pica::Combiner* c) {
+      pica::Gpu g;
+      set(g, 0x08F, 0);
+      set(g, 0x1C6, 1);
+      stage(g, 0, src0, 0, 0, kConst, 0);
+      for (uint32_t i = 1; i < reader; ++i) stage(g, i, 0x0EEE0EEE, 0, 0, kConst, 0);
+      stage(g, reader, 0x0EED0EED, 0, 0, 0, 0);
+      pass_on(g, reader + 1);
+      set(g, 0x0E0, update);
+      return pica::combiner_config(g, c);
+    };
+    pica::Combiner c;
+    CHECK(chain(2, 0x0100, 0x0EEE0EE1, &c) == 0x0C0);           // B(2).rgb = B(1).rgb: stage 0's
+    CHECK(chain(3, 0x0100, 0x0EEE0EE1, &c) == 0x0C0);           // bits 9, 10 clear: still B(1)'s
+    CHECK(chain(2, 0x0000, 0x0EEE0EE1, &c) == pica::kNumRegs);  // B(0): no dependency
+    CHECK(!c.unknown_alpha);
+    CHECK(chain(3, 0x1000, 0x0EE10EEE, &c) == pica::kNumRegs);  // the alpha half: B(1).a only
+    CHECK(c.unknown_alpha);
+    CHECK(chain(3, 0x0000, 0x0EE10EEE, &c) == pica::kNumRegs && !c.unknown_alpha);
+  }
+
   // vsh_config() records where the colour is (semantics 0x08-0x0B): output 1's z and w, output
   // 2's x, output 3's y; and which semantics the outputs carry.
   {
