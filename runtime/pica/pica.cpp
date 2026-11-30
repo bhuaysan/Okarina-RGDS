@@ -2,6 +2,7 @@
 #include "pica.h"
 
 #include <stdio.h>
+#include <string.h>
 
 #include "vsh.h"
 
@@ -201,12 +202,24 @@ bool vsh_transfer(Gpu& g, uint32_t id, uint32_t param, uint32_t mask) {
     g.pending_[g.pending_n_++] = param;
     if (g.pending_n_ < (g.float32_ ? 4u : 3u)) return true;
     const uint32_t* p = g.pending_;
+    float* decoded = g.vsh_floats_[g.float_at_];
     FloatUniform& f = m.f[g.float_at_++];
     if (g.float32_) {
       f = {p[3], p[2], p[1], p[0], true};
     } else {
       f = {p[2] & 0xFFFFFF, (p[1] & 0xFFFF) << 8 | p[2] >> 24, (p[0] & 0xFF) << 16 | p[1] >> 16,
            p[0] >> 8, false};
+    }
+    // Round 152: decoded here, once per write (Gpu::vsh_floats()), not on every draw: on the
+    // host replay of the sword route's heavy stretch (frames 13900-14299) decoding all 384
+    // components per draw in vsh_config() was an eighth of the draws' CPU (perf), and the game
+    // writes a few uniforms between draws.
+    const uint32_t w[4] = {f.x, f.y, f.z, f.w};
+    for (uint32_t c = 0; c < 4; ++c) {
+      if (f.f32)
+        memcpy(&decoded[c], &w[c], 4);
+      else
+        decoded[c] = f24(w[c]);
     }
     g.pending_n_ = 0;
     return true;
