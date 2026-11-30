@@ -536,6 +536,8 @@ int main() {
         {0x227, 0x80010000, "pica: STOP INDEXBUFFER_CONFIG (0x227) frame 0"},  // at kColour
         {0x11C, kColour >> 3, "pica: STOP DEPTHBUFFER_LOC (0x11C) frame 0"},
         {0x11D, (kColour + 0x200) >> 3, "pica: STOP COLORBUFFER_LOC (0x11D) frame 0"},
+        // round 150 upkeep (review 193): the vertex array at kColour (base 0x18010000)
+        {0x203, kColour - 0x18010000, "pica: STOP ATTRIBBUFFER0_OFFSET (0x203) frame 0"},
     };
     for (const auto& rd : readers) {
       pica::Gpu h;
@@ -774,6 +776,25 @@ int main() {
       go(h);
       if (!refused(h, kStage1, shown[n].why)) printf("stage 1 case %u\n", n);
       CHECK(refused(h, kStage1, shown[n].why));
+    }
+    // Round 150 upkeep (review 193, falsifier M9): four buffers fit the list. kColour is listed
+    // (the lit draw above); lit draws into three more colour buffers (each change of buffer
+    // between two FRAMEBUFFER_FLUSHes, as E3 does) list them, drawn; a fifth
+    // stops by name at COLORBUFFER_LOC before anything is drawn (Pipeline::draw's guard keeps
+    // unknown_[4] in bounds).
+    for (uint32_t k = 0; k < 4; ++k) {
+      pica::Gpu u;
+      setup(u, true);
+      put(u, 0x111, 1);
+      put(u, 0x11D, (0x18080000 + k * 0x1000) >> 3);
+      go(u);
+      put(u, 0x111, 1);
+      if (k < 3) {
+        CHECK(u.status().stop == pica::Stop::kNone && p.stop_case() == nullptr);
+      } else {
+        CHECK(refused(u, "pica: STOP COLORBUFFER_LOC (0x11D) frame 0",
+                      "is a fifth colour buffer left with an unknown alpha"));
+      }
     }
   }
   CHECK(glGetError() == GL_NO_ERROR);

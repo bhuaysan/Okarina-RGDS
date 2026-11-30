@@ -21,7 +21,7 @@ import os
 import re
 import sys
 
-LEDGER_FLOOR = 225   # rows (full + check) before round 112: rows + checks = rows before
+LEDGER_FLOOR = 230   # rows (full + check) at the ledger's close (D28; raised from 225 in round 150 upkeep)
 CHECK_FLOOR = 10     # rows turned into checks by round 112
 LEGACY_MAX = 17      # perf rows whose Setting is free text (before round 112)
 LEDGER_MAX_ID = 370  # D28 closes the ledger after round 119's range (A361-A370, briefed before D28)
