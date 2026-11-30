@@ -462,6 +462,10 @@ struct DisplayClock {
     uint64_t on_time = 0, later = 0, earlier = 0;
     bool timing = false;  // the compositor's timing on this surface
     int64_t latency = 0;  // round 153: its composite-to-present latency (0: unknown)
+    // Round 153 (ROADMAP item 113 (e)): the display's refresh period, measured: the time between
+    // new pictures shown and the refreshes it spans (rounded), summed (WINDOW lines).
+    int64_t period_ns = 0;
+    uint64_t period_n = 0;
     // Round 151 (D31 part 1, ontime.h): the frame of the last picture shown (with `last`), and
     // the new pictures' intervals against their distance in guest VBlanks.
     uint32_t last_frame = 0;
@@ -604,6 +608,7 @@ struct DisplayClock {
           const int64_t r = (t - c.last + kRefresh / 2) / kRefresh;
           if (r < 1) ++c.same;
           else ++c.pictures[r > 4 ? 4 : r];
+          if (r >= 1) c.period_ns += t - c.last, c.period_n += uint64_t(r);  // round 153
           const int64_t off = t - c.last - r * kRefresh;
           if ((off < 0 ? -off : off) > c.off_grid) c.off_grid = off < 0 ? -off : off;
           const int64_t rr = r < 0 ? 0 : r, vb = int64_t(p.frame - c.last_frame);
@@ -982,6 +987,15 @@ struct Window {
   uint64_t wait = 0, present = 0, swap = 0;  // app stages since the window began
   audio::Counts a0;
   ontime::Counts v0[2];  // round 151: the screens' counts at the window's start
+  // Round 153 (ROADMAP item 113 (e)): the displays' measured refresh periods at the window's start
+  // (DisplayClock), and the guest's VBlanks: the newest frame received and its publish time
+  // (got()), at the window's start and now. A frame is a VBlank pair (ontime.h), so the guest's
+  // VBlanks a real second are 2 x frames over the publish times' span.
+  int64_t period0_ns[2] = {};
+  uint64_t period0_n[2] = {};
+  uint32_t got_k = 0, k0 = 0;
+  uint64_t got_pub = 0, pub0 = 0;
+  void got(uint32_t k, uint64_t pub) { got_k = k, got_pub = pub; }
   // Round 151 (cbtime.h): the sink's callback times at this second's start and at the measure
   // window's (all0, set by start_all()), and the largest of the seconds logged since then.
   uint32_t cb0[cbtime::kBuckets] = {}, all0[cbtime::kBuckets] = {}, cb_now[cbtime::kBuckets] = {};
@@ -996,6 +1010,9 @@ struct Window {
     memcpy(snap_count, profile::count, sizeof snap_count);
     if (sound) a0 = audio::counts(), audio::callback_times(cb0);
     for (int i = 0; i < 2; ++i) v0[i] = clock.screen[i].vblank;
+    for (int i = 0; i < 2; ++i)
+      period0_ns[i] = clock.screen[i].period_ns, period0_n[i] = clock.screen[i].period_n;
+    k0 = got_k, pub0 = got_pub;
   }
   void shown(uint64_t t) {
     if (last_shown != 0 && t - last_shown > longest) longest = t - last_shown;
@@ -1015,13 +1032,23 @@ struct Window {
     }
     const ontime::Counts v[2] = {clock.screen[0].vblank.since(v0[0]),
                                  clock.screen[1].vblank.since(v0[1])};
+    double period[2];  // round 153: ms, 0 when no interval was measured
+    uint64_t refreshes[2];
+    for (int i = 0; i < 2; ++i) {
+      refreshes[i] = clock.screen[i].period_n - period0_n[i];
+      period[i] = refreshes[i] == 0 ? 0.0
+                  : double(clock.screen[i].period_ns - period0_ns[i]) / 1e6 / double(refreshes[i]);
+    }
+    const uint32_t vblanks = 2 * (got_k - k0);
+    const double span = double(got_pub - pub0) / 1e9;
     LOG("WINDOW %.0f s: guest frames %u-%u; audio read %u, underruns %u, silence %llu; ms wait "
         "%.1f parse %.1f draw %.1f (%llu draws: arrays %.1f config %.1f gl %.1f rest %.1f) flush "
         "%.1f load %.1f read-back %.1f transfer %.1f shader %.1f "
         "(%llu) texture %.1f (%llu) present %.1f swap %.1f; longest interval %.1f ms; on the "
         "display top: on time %llu, late %llu (2+ %llu), early %llu, load pauses %llu; bottom: on "
         "time %llu, late %llu (2+ %llu), early %llu, load pauses %llu; audio callback us p50 %u p95 "
-        "%u max %u (%u callbacks)",
+        "%u max %u (%u callbacks); display refresh top %.5f ms (%llu), bottom %.5f ms (%llu); "
+        "guest VBlanks %.4f a second (%u)",
         double(t - since) / 1e9, from_k, k, a.read - a0.read, a.underruns - a0.underruns,
         (unsigned long long)(a.silent - a0.silent), double(wait) / 1e6, ms(profile::kParse),
         ms(profile::kDraw) + ms(profile::kDrawArrays) + ms(profile::kDrawConfig) +
@@ -1041,7 +1068,8 @@ struct Window {
         (unsigned long long)v[0].pauses, (unsigned long long)v[1].on_time,
         (unsigned long long)v[1].late, (unsigned long long)v[1].late2,
         (unsigned long long)v[1].early, (unsigned long long)v[1].pauses, cb.p50, cb.p95, cb_max,
-        cb.count);
+        cb.count, period[0], (unsigned long long)refreshes[0], period[1],
+        (unsigned long long)refreshes[1], span > 0 ? double(vblanks) / span : 0.0, vblanks);
   }
   // Round 151: the callback over the measure window, for the MEASURE audio line (after the last
   // part's log()).
@@ -1686,6 +1714,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       break;
     }
     const uint64_t w0 = now_ns();
+    window.got(k, boundary::published_ns(m, k));  // round 153
     if (k == 0) r.first_wait_ns = w0 - waiting_since;
     else if (w0 - waiting_since > r.longest_wait_ns) r.longest_wait_ns = w0 - waiting_since;
     waiting_since = 0;

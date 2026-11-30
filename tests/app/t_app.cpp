@@ -99,6 +99,11 @@
 //                 was due by at least its refreshes late, the count-path queries of the fake
 //                 replay (0.1 ms each) summed over its interval, the run-queue waits read (when the
 //                 host has schedstat files) with the guest's thread counted
+//   measure-refresh  round 153 (ROADMAP item 113 (e)): a measured run on the fake 60 Hz display
+//                 (present times on whole periods of 16.666667 ms) with a guest that publishes a
+//                 frame every refresh: each whole second's WINDOW line gives both displays'
+//                 refresh periods measured (16.666-16.668 ms, 30 or more refreshes) and the
+//                 guest's VBlanks a real second (2 per frame: 110-130)
 //   late-unmeasured  round 153: R3's counter on in a run without --ei profile, every 20th picture
 //                 two refreshes late (their present times are collected for the counter): no LATE
 //                 line
@@ -1610,6 +1615,44 @@ int main(int argc, char** argv) {
       check(lines == late, "not one LATE line per late picture");
       check(bad == 0, "a LATE line without its fields or with values off");
     }
+  } else if (strcmp(g_case, "measure-refresh") == 0) {
+    fake::frame_timestamps(1);
+    fake::present_queue(1);
+    fake::screen_change_every(2);
+    Args a;
+    a.image = "paced";
+    a.frames = 400;
+    a.skip = 4;
+    a.profile = 1;
+    a.warmup = 1;
+    a.measure = 3;
+    start(a);
+    const char* end = fake::log_wait("END ", 20000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    int whole = 0, good = 0;
+    for (int i = 0; fake::log_line(i) != nullptr; ++i) {
+      const char* w = fake::log_line(i);
+      unsigned label = 0;
+      if (strncmp(w, "WINDOW ", 7) != 0 || sscanf(w, "WINDOW %u s:", &label) != 1) continue;
+      const char* r = strstr(w, "; display refresh top ");
+      double top = 0, bottom = 0, vb = 0;
+      unsigned long long nt = 0, nb = 0;
+      unsigned nv = 0;
+      const bool read = r != nullptr && sscanf(r, "; display refresh top %lf ms (%llu), bottom %lf "
+                                                  "ms (%llu); guest VBlanks %lf a second (%u)",
+                                               &top, &nt, &bottom, &nb, &vb, &nv) == 6;
+      check(read, "a WINDOW line without the refresh periods and the guest's VBlanks");
+      printf("%s: WINDOW %u s: top %.5f ms (%llu), bottom %.5f ms (%llu), VBlanks %.2f (%u)\n",
+             g_case, label, top, nt, bottom, nb, vb, nv);
+      if (strstr(w, "WINDOW 1 s:") == w || strstr(w, "WINDOW 2 s:") == w) {
+        ++whole;
+        if (read && fabs(top - 16.66667) < 0.001 && fabs(bottom - 16.66667) < 0.001 && nt >= 30 &&
+            nb >= 30 && vb > 110 && vb < 130 && nv >= 100)
+          ++good;
+      }
+    }
+    check(whole == 2, "not two whole seconds' WINDOW lines");
+    check(good == whole, "a whole second's refresh period or VBlank rate is off");
   } else if (strcmp(g_case, "late-unmeasured") == 0) {
     fake::frame_timestamps(1);
     fake::present_queue(5);
