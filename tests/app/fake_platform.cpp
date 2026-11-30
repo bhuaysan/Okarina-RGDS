@@ -57,6 +57,7 @@ std::atomic<int> g_surface_w{640}, g_surface_h{480};
 constexpr int kShownFrames = 4096;
 // Round 115: every how many frames the screens change (session_screen_changes), from the first.
 std::atomic<int> g_change_every{1};
+std::atomic<int> g_pause_from{0}, g_pause_len{0};  // round 151 (fake::screen_pause)
 std::atomic<bool> g_shown[kShownFrames];
 // Round 130: a display for EGL_ANDROID_get_frame_timestamps (fake::frame_timestamps): it refreshes
 // every kRefresh ns of CLOCK_MONOTONIC from 0, and shows a swapped frame at the first refresh after
@@ -120,6 +121,7 @@ void surface_size(int w, int h) { g_surface_w.store(w), g_surface_h.store(h); }
 int most_frames_per_present() { return g_most_between.load(); }
 bool frame_shown(int n) { return n >= 0 && n < kShownFrames && g_shown[n].load(); }
 void screen_change_every(int n) { g_change_every.store(n); }
+void screen_pause(int from, int len) { g_pause_from.store(from), g_pause_len.store(len); }
 void stop_at_frame(int n) { g_stop_at.store(n); }
 void frame_timestamps(int mode) { g_frame_timestamps.store(mode); }
 void display_hold(int ms) {
@@ -271,6 +273,7 @@ EGLBoolean eglSwapBuffers(EGLDisplay, EGLSurface s) {
     if (mode != 2 && times.requested > v)
       v = ((times.requested + kRefresh - 1) / kRefresh) * kRefresh;
     if (mode == 3) v += kRefresh;
+    if (mode == 5 && (shown.size() + 1) % 20 == 0) v += 2 * kRefresh;  // round 151
     times.requested = 0;
     shown.push_back(v);
   } else {
@@ -485,7 +488,10 @@ bool session_screen_loaded(const Session*, int) { return true; }
 // Round 115: frames 1, 1 + n, 1 + 2n, ... (session_frame() calls) change the screens.
 uint32_t session_screen_changes(const Session* s) {
   const int n = g_change_every.load();
-  return uint32_t((s->frames + n - 1) / n);
+  int f = s->frames;
+  if (const int from = g_pause_from.load(), len = g_pause_len.load(); len > 0 && f >= from)
+    f = f < from + len ? from - 1 : f - len;  // round 151: nothing changes in the pause
+  return uint32_t((f + n - 1) / n);
 }
 void session_close(Session* s) {
   if (s == nullptr) return;

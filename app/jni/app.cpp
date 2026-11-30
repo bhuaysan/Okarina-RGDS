@@ -70,6 +70,7 @@
 #include "private_dir.h"
 #include "record.h"
 #include "counter.h"
+#include "ontime.h"
 #include "profile.h"
 #include "replay.h"
 #include "targets.h"
@@ -302,7 +303,12 @@ struct DisplayClock {
   struct Picture {
     uint64_t id;
     int64_t target;  // the refresh it was queued for; 0: not queued
+    uint32_t frame;  // round 151: its frame (guest VBlank pairs before it)
+    uint32_t gap;    // round 151: guest VBlanks since the game's own new picture before it
   };
+  // Round 151 (ontime.h): the frame of the picture about to be swapped and its gap, set by play()
+  // before the present.
+  uint32_t frame = 0, gap = 0;
   counter::Rate rate;  // round 150: the top screen's new pictures a second, for R3's counter
   // Per screen: the pictures swapped and not yet resolved, oldest first; the present time of the
   // last one resolved (0: none, or the chain was broken); the counts.
@@ -321,6 +327,10 @@ struct DisplayClock {
     int64_t target = 0;
     uint64_t on_time = 0, later = 0, earlier = 0;
     bool timing = false;  // the compositor's timing on this surface
+    // Round 151 (D31 part 1, ontime.h): the frame of the last picture shown (with `last`), and
+    // the new pictures' intervals against their distance in guest VBlanks.
+    uint32_t last_frame = 0;
+    ontime::Counts vblank;
     // Round 148: the ids of the last two frames swapped on this surface, older first (backed_up).
     uint64_t recent[2] = {};
     int recents = 0;
@@ -389,6 +399,7 @@ struct DisplayClock {
       c.same = c.not_shown = c.lost = 0;
       c.off_grid = 0;
       c.on_time = c.later = c.earlier = 0;
+      c.vblank = ontime::Counts();
     }
   }
   // Before the swap of a new picture on screen i: its frame id, kept until its present time is
@@ -402,7 +413,7 @@ struct DisplayClock {
       c.head = (c.head + 1) % kRing, --c.count, ++c.lost;
       c.last = 0;
     }
-    c.ring[(c.head + c.count) % kRing] = Picture{id, target};
+    c.ring[(c.head + c.count) % kRing] = Picture{id, target, frame, gap};
     ++c.count;
   }
   // Round 148: before every swap on screen i, the frame's id, the last two kept (backed_up).
@@ -454,8 +465,9 @@ struct DisplayClock {
           else ++c.pictures[r > 4 ? 4 : r];
           const int64_t off = t - c.last - r * kRefresh;
           if ((off < 0 ? -off : off) > c.off_grid) c.off_grid = off < 0 ? -off : off;
+          c.vblank.add(r < 0 ? 0 : r, int64_t(p.frame - c.last_frame), int64_t(p.gap));  // round 151
         }
-        c.last = t;
+        c.last = t, c.last_frame = p.frame;
         if (p.target != 0) {
           if (t < p.target - kRefresh / 2) ++c.earlier;
           else if (t > p.target + kRefresh / 2) ++c.later;
@@ -477,12 +489,17 @@ struct DisplayClock {
       LOG("MEASURE pictures on the display, %s: %llu intervals between new pictures shown; in "
           "refreshes: 1: %llu, 2: %llu, 3: %llu, 4+: %llu; in the same refresh %llu, never shown "
           "%llu, present time lost %llu; the largest distance of an interval from whole refreshes "
-          "%.2f ms; queued: at their refresh %llu, later %llu, earlier %llu",
+          "%.2f ms; queued: at their refresh %llu, later %llu, earlier %llu; against the guest's "
+          "VBlanks: on time %llu, late %llu (by 2 or more refreshes %llu), early %llu, load "
+          "pauses %llu (left out); on time %.2f %%",
           i == 0 ? "top" : "bottom", (unsigned long long)(q[1] + q[2] + q[3] + q[4]),
           (unsigned long long)q[1], (unsigned long long)q[2], (unsigned long long)q[3],
           (unsigned long long)q[4], (unsigned long long)c.same, (unsigned long long)c.not_shown,
           (unsigned long long)c.lost, double(c.off_grid) / 1e6, (unsigned long long)c.on_time,
-          (unsigned long long)c.later, (unsigned long long)c.earlier);
+          (unsigned long long)c.later, (unsigned long long)c.earlier,
+          (unsigned long long)c.vblank.on_time, (unsigned long long)c.vblank.late,
+          (unsigned long long)c.vblank.late2, (unsigned long long)c.vblank.early,
+          (unsigned long long)c.vblank.pauses, c.vblank.share());
     }
   }
 };
@@ -767,7 +784,12 @@ struct Causes {
 // burst of underruns can be placed (the guest frames read in that second) and attributed (where
 // the app's time went in it: the replay's stages, the wait for the guest's frames, the present
 // and the swaps; the longest interval between two frames shown). The sums over all windows are
-// the MEASURE lines' own.
+// the MEASURE lines' own. Round 151 (D31 part 1): each screen's new pictures on the display
+// against the guest's VBlanks (ontime.h) - on time, late (and of them by 2 or more refreshes),
+// early, load pauses - counted when their present time became known, which is 2-3 refreshes
+// after their swap: a picture swapped at the end of a second may count in the next. Since round
+// 151 the window's last part (from the last whole second to the window's end, or to the run's
+// end when that comes first) has its WINDOW line too.
 struct Window {
   static constexpr uint64_t kNs = 1000000000ull;
   uint64_t next = 0, longest = 0, last_shown = 0;
@@ -775,24 +797,30 @@ struct Window {
   uint64_t snap[profile::kStages] = {}, snap_count[profile::kStages] = {};
   uint64_t wait = 0, present = 0, swap = 0;  // app stages since the window began
   audio::Counts a0;
-  void begin(uint64_t t, uint32_t k, bool sound) {
+  ontime::Counts v0[2];  // round 151: the screens' counts at the window's start
+  void begin(uint64_t t, uint32_t k, bool sound, const DisplayClock& clock) {
     next = t + kNs, longest = 0, from_k = k, wait = present = swap = 0;
     memcpy(snap, profile::ns, sizeof snap);
     memcpy(snap_count, profile::count, sizeof snap_count);
     if (sound) a0 = audio::counts();
+    for (int i = 0; i < 2; ++i) v0[i] = clock.screen[i].vblank;
   }
   void shown(uint64_t t) {
     if (last_shown != 0 && t - last_shown > longest) longest = t - last_shown;
     last_shown = t;
   }
   double ms(int stage) const { return double(profile::ns[stage] - snap[stage]) / 1e6; }
-  void log(uint64_t t, uint64_t since, uint32_t k, bool sound) const {
+  void log(uint64_t t, uint64_t since, uint32_t k, bool sound, const DisplayClock& clock) const {
     audio::Counts a;
     if (sound) a = audio::counts();
+    const ontime::Counts v[2] = {clock.screen[0].vblank.since(v0[0]),
+                                 clock.screen[1].vblank.since(v0[1])};
     LOG("WINDOW %.0f s: guest frames %u-%u; audio read %u, underruns %u, silence %llu; ms wait "
         "%.1f parse %.1f draw %.1f (%llu draws: arrays %.1f config %.1f gl %.1f rest %.1f) flush "
         "%.1f load %.1f read-back %.1f transfer %.1f shader %.1f "
-        "(%llu) texture %.1f (%llu) present %.1f swap %.1f; longest interval %.1f ms",
+        "(%llu) texture %.1f (%llu) present %.1f swap %.1f; longest interval %.1f ms; on the "
+        "display top: on time %llu, late %llu (2+ %llu), early %llu, load pauses %llu; bottom: on "
+        "time %llu, late %llu (2+ %llu), early %llu, load pauses %llu",
         double(t - since) / 1e9, from_k, k, a.read - a0.read, a.underruns - a0.underruns,
         (unsigned long long)(a.silent - a0.silent), double(wait) / 1e6, ms(profile::kParse),
         ms(profile::kDraw) + ms(profile::kDrawArrays) + ms(profile::kDrawConfig) +
@@ -806,7 +834,12 @@ struct Window {
         (unsigned long long)(profile::count[profile::kShader] - snap_count[profile::kShader]),
         ms(profile::kTexUpload),
         (unsigned long long)(profile::count[profile::kTexUpload] - snap_count[profile::kTexUpload]),
-        double(present) / 1e6, double(swap) / 1e6, double(longest) / 1e6);
+        double(present) / 1e6, double(swap) / 1e6, double(longest) / 1e6,
+        (unsigned long long)v[0].on_time, (unsigned long long)v[0].late,
+        (unsigned long long)v[0].late2, (unsigned long long)v[0].early,
+        (unsigned long long)v[0].pauses, (unsigned long long)v[1].on_time,
+        (unsigned long long)v[1].late, (unsigned long long)v[1].late2,
+        (unsigned long long)v[1].early, (unsigned long long)v[1].pauses);
   }
 };
 
@@ -848,6 +881,9 @@ struct Run {
   // pause with new surfaces).
   uint32_t unchanged = 0, changes_shown = 0;
   bool must_show = true;
+  // Round 151 (ontime.h): the game's own new pictures - the replay's count of screen changes at
+  // the last frame that changed them, and that frame.
+  uint32_t changes_seen = 0, game_frame = 0;
   // Round 144: the sound after the last resume (wake_audio): its phase, when the resume was,
   // and the presents in the 3 s after it - shown, and left out by the guard.
   int wake = 0;  // WakePhase, kWakeOff
@@ -1277,6 +1313,88 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   const uint64_t audio_from = now_ns();
   uint64_t audio_next = audio_from + 10000000000ull;
   uint32_t audio_read_before = 0;
+  // The measurement's lines, at the window's end - or, since round 151 (the finding of round
+  // 126), at the run's end when that comes first (`partial`): the route ended inside the window,
+  // and the part of it measured is reported all the same, said so by a line before.
+  auto report = [&](bool partial) {
+    if (g_opt.profile != 0) window.log(now_ns(), measure_from, k, sound, clock);  // its last part
+    const double part_s = double(now_ns() - measure_from) / 1e9;
+    if (partial)
+      LOG("MEASURE window ended early: the run ended %.1f s into the %d s window; the MEASURE "
+          "lines cover that part", part_s, g_opt.measure_s);
+    if (ntimes < 2 || nwork == 0) {
+      LOG("MEASURE window: fewer than two frames shown in it, no numbers");
+      return;
+    }
+    const int seconds = partial ? int(part_s) : g_opt.measure_s;
+    // The measurement: intervals between frames shown, sorted.
+    const size_t n = ntimes - 1;
+    // The mean rate (round 089): frames shown per second from the first measured frame to the
+    // last, since the intervals' p50 falls on either of two modes (review 185).
+    const double mean_fps = double(n) * 1e9 / double(times[n] - times[0]);
+    for (size_t i = 0; i < n; ++i) times[i] = times[i + 1] - times[i];
+    qsort(times, n, sizeof(uint64_t), compare_u64);
+    const double p50 = double(times[n / 2]) / 1e6, p95 = double(times[n * 95 / 100]) / 1e6;
+    LOG("MEASURE interval %d: %zu frames in %d s after %d s warm-up; frame time p50 %.3f ms "
+        "p95 %.3f ms max %.3f ms; fps p50 %.2f p95 %.2f mean %.2f; RSS app %ld kB guest %ld kB",
+        g_opt.interval, n, seconds, g_opt.warmup_s, p50, p95,
+        double(times[n - 1]) / 1e6, 1000.0 / p50, 1000.0 / p95, mean_fps, rss_kb(getpid()),
+        rss_kb(child));
+    LOG("MEASURE guest frames %u-%u read in the window (guest.log: guest: MEASURE lines)",
+        measured_from_k, k - 1);
+    qsort(work, nwork, sizeof(uint64_t), compare_u64);
+    LOG("MEASURE frame work without the display (%zu frames): p50 %.3f ms p95 %.3f ms max %.3f ms",
+        nwork, double(work[nwork / 2]) / 1e6, double(work[nwork * 95 / 100]) / 1e6,
+        double(work[nwork - 1]) / 1e6);
+    if (g_opt.profile != 0 && nwork > 0) {
+      // Mean per measured frame, ms, over the frames from the first measured one to this one.
+      const double f = 1e6 * double(nwork);
+      const uint64_t* p = profile::ns;
+      LOG("MEASURE stages, profile %d, mean ms per frame over %zu frames: wait %.3f | replay: "
+          "parse %.3f draw %.3f (arrays %.3f config %.3f gl %.3f rest %.3f, %.1f draws) flush "
+          "%.3f load %.3f gpu-wait %.3f read-colour %.3f "
+          "detile-colour %.3f depth-pass %.3f detile-depth %.3f transfer %.3f | screens %.3f "
+          "present %.3f swap %.3f",
+          g_opt.profile, nwork, double(app_wait) / f, double(p[profile::kParse]) / f,
+          double(p[profile::kDraw] + p[profile::kDrawArrays] + p[profile::kDrawConfig] +
+                 p[profile::kDrawGl]) / f,
+          double(p[profile::kDrawArrays]) / f, double(p[profile::kDrawConfig]) / f,
+          double(p[profile::kDrawGl]) / f, double(p[profile::kDraw]) / f,
+          double(profile::count[profile::kDraw]) * 1e6 / f, double(p[profile::kFlush]) / f,
+          double(p[profile::kLoad]) / f, double(p[profile::kGpuWait]) / f,
+          double(p[profile::kReadColour]) / f, double(p[profile::kDetileColour]) / f,
+          double(p[profile::kDepthPass]) / f, double(p[profile::kDetileDepth]) / f,
+          double(p[profile::kTransfer]) / f, double(app_shown) / f, double(app_present) / f,
+          double(app_swap) / f);
+    }
+    if (g_opt.profile != 0) {
+      causes.log();
+      const uint64_t* q = causes.pictures;
+      LOG("MEASURE pictures: %llu intervals between presents of a new picture; in refreshes: "
+          "1: %llu, 2: %llu, 3: %llu, 4+: %llu",
+          (unsigned long long)(q[1] + q[2] + q[3] + q[4]), (unsigned long long)q[1],
+          (unsigned long long)q[2], (unsigned long long)q[3], (unsigned long long)q[4]);
+      clock.log();
+    }
+    if (sound && audio_window_from != 0) {
+      const audio::Counts a = audio::counts();
+      const double s = double(now_ns() - audio_window_from) / 1e9;
+      const double out = s * double(a.rate);
+      LOG("MEASURE audio over the window (%.1f s): read %u frames, %.2f a second (204.55 is real "
+          "time), underruns %u, silence %llu of %.0f output frames at %d Hz (%.2f %%), xruns %d",
+          s, a.read - audio_at_window.read, double(a.read - audio_at_window.read) / s,
+          a.underruns - audio_at_window.underruns,
+          (unsigned long long)(a.silent - audio_at_window.silent), out, a.rate,
+          out > 0 ? 100.0 * double(a.silent - audio_at_window.silent) / out : 0.0, a.xruns);
+    }
+    if (gpu_timer.usable) {
+      gpu_timer.poll(true);
+      LOG("MEASURE gpu (timer queries) replay per queried frame: mean %.3f ms over %u frames, "
+          "%u dropped as disjoint, %u not queried (ring full)",
+          gpu_timer.frames > 0 ? double(gpu_timer.sum_ns) / 1e6 / gpu_timer.frames : 0.0,
+          gpu_timer.frames, gpu_timer.disjoint, gpu_timer.skipped);
+    }
+  };
   while (!g_quit) {
     // Round 107: paused (the app has left the screen) the thread waits here; review 197 N6: the
     // quiet time is CLOCK_MONOTONIC, which also runs while the app is paused or frozen, so a wait
@@ -1364,12 +1482,12 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       causes = Causes();
       causes.take();
       if (sound) audio_at_window = audio::counts(), audio_window_from = w0;
-      window.begin(w0, k, sound);
+      window.begin(w0, k, sound, clock);
     }
     const bool counted = counting && !stopping;
     if (counted && g_opt.profile != 0 && w0 >= window.next) {
-      window.log(w0, measure_from, k, sound);
-      window.begin(w0, k, sound);
+      window.log(w0, measure_from, k, sound, clock);
+      window.begin(w0, k, sound, clock);
     }
     if (counted) app_wait += w0 - wait0, causes.wait += w0 - wait0, window.wait += w0 - wait0;
     if (counted) gpu_timer.start();
@@ -1399,6 +1517,11 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     // Round 115: which frames is the skip rule's choice (skip_present).
     const uint32_t changes = session_screen_changes(session);
     const bool changed = r.must_show || changes != r.changes_shown;
+    // Round 151 (ontime.h): frame k - 1 (the one just replayed) holds a new picture of the
+    // game's when the screens changed in it, shown or not; its gap counts from the one before.
+    // A frame shown without a change of its own (the first on new surfaces) counts from the last.
+    clock.frame = k - 1, clock.gap = (k - 1) - r.game_frame;
+    if (changes != r.changes_seen) r.game_frame = k - 1, r.changes_seen = changes;
     const uint32_t newer = boundary::load(c.frame_seq) - k;
     if (wake_skip_present(r.wake, boundary::load(c.audio_written) - boundary::load(c.audio_read),
                           uint32_t(g_opt.audio_hw), newer, r.must_show)) {
@@ -1480,78 +1603,13 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       if (changed) causes.picture(t);
     }
     if (!stopping && g_opt.measure_s > 0 && t >= measure_to) {
-      // The measurement: intervals between frames shown, sorted.
-      const size_t n = ntimes - 1;
-      // The mean rate (round 089): frames shown per second from the first measured frame to the
-      // last, since the intervals' p50 falls on either of two modes (review 185).
-      const double mean_fps = double(n) * 1e9 / double(times[n] - times[0]);
-      for (size_t i = 0; i < n; ++i) times[i] = times[i + 1] - times[i];
-      qsort(times, n, sizeof(uint64_t), compare_u64);
-      const double p50 = double(times[n / 2]) / 1e6, p95 = double(times[n * 95 / 100]) / 1e6;
-      LOG("MEASURE interval %d: %zu frames in %d s after %d s warm-up; frame time p50 %.3f ms "
-          "p95 %.3f ms max %.3f ms; fps p50 %.2f p95 %.2f mean %.2f; RSS app %ld kB guest %ld kB",
-          g_opt.interval, n, g_opt.measure_s, g_opt.warmup_s, p50, p95,
-          double(times[n - 1]) / 1e6, 1000.0 / p50, 1000.0 / p95, mean_fps, rss_kb(getpid()),
-          rss_kb(child));
-      LOG("MEASURE guest frames %u-%u read in the window (guest.log: guest: MEASURE lines)",
-          measured_from_k, k - 1);
-      qsort(work, nwork, sizeof(uint64_t), compare_u64);
-      LOG("MEASURE frame work without the display (%zu frames): p50 %.3f ms p95 %.3f ms max %.3f ms",
-          nwork, double(work[nwork / 2]) / 1e6, double(work[nwork * 95 / 100]) / 1e6,
-          double(work[nwork - 1]) / 1e6);
-      if (g_opt.profile != 0 && nwork > 0) {
-        // Mean per measured frame, ms, over the frames from the first measured one to this one.
-        const double f = 1e6 * double(nwork);
-        const uint64_t* p = profile::ns;
-        LOG("MEASURE stages, profile %d, mean ms per frame over %zu frames: wait %.3f | replay: "
-            "parse %.3f draw %.3f (arrays %.3f config %.3f gl %.3f rest %.3f, %.1f draws) flush "
-            "%.3f load %.3f gpu-wait %.3f read-colour %.3f "
-            "detile-colour %.3f depth-pass %.3f detile-depth %.3f transfer %.3f | screens %.3f "
-            "present %.3f swap %.3f",
-            g_opt.profile, nwork, double(app_wait) / f, double(p[profile::kParse]) / f,
-            double(p[profile::kDraw] + p[profile::kDrawArrays] + p[profile::kDrawConfig] +
-                   p[profile::kDrawGl]) / f,
-            double(p[profile::kDrawArrays]) / f, double(p[profile::kDrawConfig]) / f,
-            double(p[profile::kDrawGl]) / f, double(p[profile::kDraw]) / f,
-            double(profile::count[profile::kDraw]) * 1e6 / f, double(p[profile::kFlush]) / f,
-            double(p[profile::kLoad]) / f, double(p[profile::kGpuWait]) / f,
-            double(p[profile::kReadColour]) / f, double(p[profile::kDetileColour]) / f,
-            double(p[profile::kDepthPass]) / f, double(p[profile::kDetileDepth]) / f,
-            double(p[profile::kTransfer]) / f, double(app_shown) / f, double(app_present) / f,
-            double(app_swap) / f);
-      }
-      if (g_opt.profile != 0) {
-        causes.log();
-        const uint64_t* q = causes.pictures;
-        LOG("MEASURE pictures: %llu intervals between presents of a new picture; in refreshes: "
-            "1: %llu, 2: %llu, 3: %llu, 4+: %llu",
-            (unsigned long long)(q[1] + q[2] + q[3] + q[4]), (unsigned long long)q[1],
-            (unsigned long long)q[2], (unsigned long long)q[3], (unsigned long long)q[4]);
-        clock.log();
-      }
-      if (sound && audio_window_from != 0) {
-        const audio::Counts a = audio::counts();
-        const double s = double(now_ns() - audio_window_from) / 1e9;
-        const double out = s * double(a.rate);
-        LOG("MEASURE audio over the window (%.1f s): read %u frames, %.2f a second (204.55 is real "
-            "time), underruns %u, silence %llu of %.0f output frames at %d Hz (%.2f %%), xruns %d",
-            s, a.read - audio_at_window.read, double(a.read - audio_at_window.read) / s,
-            a.underruns - audio_at_window.underruns,
-            (unsigned long long)(a.silent - audio_at_window.silent), out, a.rate,
-            out > 0 ? 100.0 * double(a.silent - audio_at_window.silent) / out : 0.0, a.xruns);
-      }
-      if (gpu_timer.usable) {
-        gpu_timer.poll(true);
-        LOG("MEASURE gpu (timer queries) replay per queried frame: mean %.3f ms over %u frames, "
-            "%u dropped as disjoint, %u not queried (ring full)",
-            gpu_timer.frames > 0 ? double(gpu_timer.sum_ns) / 1e6 / gpu_timer.frames : 0.0,
-            gpu_timer.frames, gpu_timer.disjoint, gpu_timer.skipped);
-      }
+      report(false);
       stopping = true;
       snprintf(r.ended, sizeof r.ended, "the measurement ended: the app asked the guest to stop");
       boundary::request_stop(m);  // the frames already in the ring are still read
     }
   }
+  if (counting && !stopping && g_opt.measure_s > 0) report(true);  // round 151
   if (g_quit) {
     // Round 141 (item 99): BACK (the activity ending) is a normal exit, not a failure; a run
     // another activity took over keeps its FAIL. The frames the stop leaves unread are counted
