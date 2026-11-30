@@ -66,7 +66,9 @@ case ${1:-} in
     adb() { if [ -n "${SERIAL:-}" ]; then "$ADB" -s "$SERIAL" "$@"; else "$ADB" "$@"; fi; }
     NAME=${2:-}
     if [ -z "$NAME" ]; then
-      NAME=$(adb exec-out run-as "$APP" ls files/recordings 2>/dev/null |
+      # The RG DS's ls prints the names on one line when its output is no terminal (the device
+      # run of round 150): any whitespace separates them.
+      NAME=$(adb exec-out run-as "$APP" ls files/recordings 2>/dev/null | tr -s ' \t\r' '\n\n\n' |
              grep -E '^[0-9]{8}-[0-9]{6}(-[2-9])?$' | sort | tail -n 1 || true)
       [ -n "$NAME" ] || err "the app has no recording (files/recordings is empty or missing)"
     fi

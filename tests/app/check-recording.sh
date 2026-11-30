@@ -1,7 +1,8 @@
 #!/bin/sh
 # Host test of tools/recording.sh (round 150, ROADMAP item 104) without the device: a fake adb (a
 # shell script over a directory, "the app's data directory" with files/recordings/) answers the
-# commands pull uses. Cases: the newest of two recordings by default, one by name, the log
+# commands pull uses. Cases: the newest of two recordings by default (also when ls prints them on
+# one line, as the RG DS's does), one by name, the log
 # filtered (only the lines a replay compares arrive), a bad name, a destination that exists, no
 # recording, no adb; the filter alone (lines); a replay of a record with no frame to replay to.
 # Usage: sh tests/app/check-recording.sh <scratch dir>   Prints "RECORDING CHECK: PASS".
@@ -26,6 +27,8 @@ if [ "$#" -eq 1 ]; then
 fi
 [ "$1" = run-as ] || exit 1
 shift 2
+# FAKE_LS_ONE_LINE=1: ls prints the names on one line, space-separated, as the RG DS's does.
+if [ "$1" = ls ] && [ "${FAKE_LS_ONE_LINE:-}" = 1 ]; then ls "$2" | tr '\n' ' '; echo; exit 0; fi
 exec "$@"
 FAKE
 chmod +x "$OUT/adb"
@@ -54,6 +57,11 @@ if [ "$rc" -eq 0 ] && [ "$(tail -n 1 "$OUT/log.txt")" = "RECORDING: PULLED $H (1
    [ "$(cat "$H/save/savedata/save00.bin")" = "save of 20261130-110000-2" ] &&
    [ "$(tr '\n' '|' <"$H/guest.lines")" = "$want_lines" ] && [ ! -e "$H.part" ]; then :; else
   fail "pull of the newest (exit $rc)"; cat "$OUT/log.txt"; fi
+# 1b. the same with the device's one-line ls (round 150's device run): the newest still found
+rm -rf "$OUT/host"
+FAKE_LS_ONE_LINE=1 DEV="$OUT/dev" ADB="$OUT/adb" RECORDINGS="$OUT/host" sh tools/recording.sh pull >"$OUT/log.txt" 2>&1; rc=$?
+[ "$rc" -eq 0 ] && [ "$(tail -n 1 "$OUT/log.txt")" = "RECORDING: PULLED $H (1 input lines, 1 marks, 3 log lines, end frame 700)" ] ||
+  { fail "pull of the newest with a one-line ls (exit $rc)"; cat "$OUT/log.txt"; }
 # 2. by name; 3. again: the destination exists
 pull 20261130-100000
 [ "$rc" -eq 0 ] && [ "$(cat "$OUT/host/20261130-100000/save/savedata/save00.bin")" = "save of 20261130-100000" ] || fail "pull by name (exit $rc)"
