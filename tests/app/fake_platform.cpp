@@ -475,6 +475,9 @@ int session_frame(Session* s, const uint8_t*, uint32_t, uint32_t, const Shot*) {
     nanosleep(&t, nullptr);
   }
   if (int(s->frames) == g_stop_at.load()) return 3;  // round 118: a STOP, the frame not replayed
+  // Round 153: a measured frame makes one count-path query of 0.1 ms (profile.h), so the app's
+  // LATE lines have queries to sum.
+  if (profile::on) ++profile::query_count, profile::query_ns += 100000;
   ++s->frames;
   ++g_frames;
   return glGetError() == GL_NO_ERROR ? 0 : 2;
@@ -523,8 +526,10 @@ namespace profile {
 bool on = false, finish = false;
 uint64_t ns[kStages];
 uint64_t count[kStages];
+uint64_t query_ns = 0, query_count = 0;  // round 153
 void reset() {
   for (uint64_t& v : ns) v = 0;
   for (uint64_t& v : count) v = 0;
+  query_ns = query_count = 0;
 }
 }  // namespace profile

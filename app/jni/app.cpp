@@ -161,6 +161,121 @@ long rss_kb(pid_t pid) {
   return kb;
 }
 
+// Round 153 (ROADMAP item 113 (d)): how long threads were runnable but waited for a CPU - the
+// second field of a thread's schedstat file, "time spent waiting on a runqueue (in nanoseconds)"
+// (`docs/reference/Scheduler Statistics - Linux kernel.txt`, /proc/<pid>/schedstat; a thread's own
+// is /proc/<pid>/task/<tid>/schedstat). Read in a measured run only (--ei profile), once per frame
+// shown: the render thread's and the guest's threads' (its main thread, tid = pid, apart). The
+// files stay open and are read again from offset 0 (pread). Each thread's growth since it was
+// first seen is summed, so a thread that ends keeps what it had; the guest's task directory is
+// scanned again once a second (play(), with each WINDOW line) for threads started since.
+// ASSUMPTION: the RG DS's kernel has the files (CONFIG_SCHED_INFO); flips if the LATE lines give
+// -1 for the waits (then nothing is summed and the start line says so).
+struct Sched {
+  static constexpr int kThreads = 32;
+  struct Thread {
+    int tid = 0, fd = -1;
+    uint64_t last = 0;
+  };
+  Thread render, guest[kThreads];
+  int n = 0;
+  pid_t pid = -1;
+  bool usable = false;
+  uint64_t render_ns = 0, main_ns = 0, all_ns = 0;  // growth since each was first seen, summed
+  static bool read(int fd, uint64_t* wait) {
+    char b[96];
+    const ssize_t got = pread(fd, b, sizeof b - 1, 0);
+    if (got <= 0) return false;
+    b[got] = '\0';
+    char* e = nullptr;
+    strtoull(b, &e, 10);
+    if (e == b || *e != ' ') return false;
+    *wait = strtoull(e + 1, nullptr, 10);
+    return true;
+  }
+  static bool open_thread(Thread* t, int owner, int tid) {
+    char path[80];
+    snprintf(path, sizeof path, "/proc/%d/task/%d/schedstat", owner, tid);
+    t->tid = tid;
+    t->fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (t->fd >= 0 && read(t->fd, &t->last)) return true;
+    if (t->fd >= 0) close(t->fd);
+    t->fd = -1;
+    return false;
+  }
+  static uint64_t grow(Thread* t) {
+    uint64_t w = 0;
+    if (t->fd < 0) return 0;
+    if (!read(t->fd, &w)) {  // the thread has ended
+      close(t->fd);
+      t->fd = -1;
+      return 0;
+    }
+    const uint64_t d = w > t->last ? w - t->last : 0;
+    t->last = w;
+    return d;
+  }
+  void start(pid_t guest_pid) {
+    stop();
+    pid = guest_pid;
+    render_ns = main_ns = all_ns = 0;
+    usable = open_thread(&render, int(getpid()), int(gettid()));
+    scan();
+    LOG("LATE: run-queue waits %s (render thread, %d guest threads)",
+        usable ? "read from schedstat" : "not readable: printed as -1", n);
+  }
+  void scan() {
+    if (!usable || pid <= 0) return;
+    char dir[64];
+    snprintf(dir, sizeof dir, "/proc/%d/task", int(pid));
+    DIR* d = opendir(dir);
+    if (d == nullptr) return;
+    while (const dirent* e = readdir(d)) {
+      if (e->d_name[0] < '0' || e->d_name[0] > '9' || n >= kThreads) continue;
+      const int tid = atoi(e->d_name);
+      bool known = false;
+      for (int i = 0; i < n && !known; ++i) known = guest[i].tid == tid;
+      if (!known && open_thread(&guest[n], int(pid), tid)) ++n;
+    }
+    closedir(d);
+  }
+  void sample() {
+    if (!usable) return;
+    render_ns += grow(&render);
+    for (int i = 0; i < n; ++i) {
+      const uint64_t d = grow(&guest[i]);
+      all_ns += d;
+      if (guest[i].tid == int(pid)) main_ns += d;
+    }
+  }
+  void stop() {
+    if (render.fd >= 0) close(render.fd);
+    render.fd = -1;
+    for (int i = 0; i < n; ++i)
+      if (guest[i].fd >= 0) close(guest[i].fd), guest[i].fd = -1;
+    n = 0;
+    usable = false;
+  }
+};
+
+// Round 153 (ROADMAP item 113 (d)): the render thread's work and the run-queue waits, summed from
+// the measure window's start (play(), measured runs only). A late picture's interval is the
+// difference between the sums at its own present and at the one before it on its screen.
+struct LateAcc {
+  uint64_t parse = 0, draw = 0, rest = 0;  // the replay: parse, the draws, its other stages
+  uint64_t present = 0, swap = 0, buffer = 0;  // the presents, without the swaps and buffer waits
+  uint64_t queries = 0, query_ns = 0;          // the count path's glGetQueryObjectuiv (profile.h)
+  uint64_t render = 0, main = 0, all = 0;      // run-queue waits (Sched)
+  LateAcc minus(const LateAcc& b) const {
+    LateAcc d;
+    d.parse = parse - b.parse, d.draw = draw - b.draw, d.rest = rest - b.rest;
+    d.present = present - b.present, d.swap = swap - b.swap, d.buffer = buffer - b.buffer;
+    d.queries = queries - b.queries, d.query_ns = query_ns - b.query_ns;
+    d.render = render - b.render, d.main = main - b.main, d.all = all - b.all;
+    return d;
+  }
+};
+
 // A name the extras give must name a file in the app's own files directory (AGENTS.md section 1,
 // Device): not empty, no '/', not "." or "..".
 bool plain_name(const char* s, size_t n) {
@@ -306,10 +421,28 @@ struct DisplayClock {
     int64_t target;  // the refresh it was queued for; 0: not queued
     uint32_t frame;  // round 151: its frame (guest VBlank pairs before it)
     uint32_t gap;    // round 151: guest VBlanks since the game's own new picture before it
+    // Round 153: its frame's receive by the app and publish by the guest (CLOCK_MONOTONIC ns),
+    // the screen's composite-to-present latency at its swap, and its interval (fill()).
+    uint64_t recv, pub;
+    int64_t latency;
+    LateAcc d;
   };
   // Round 151 (ontime.h): the frame of the picture about to be swapped and its gap, set by play()
   // before the present.
   uint32_t frame = 0, gap = 0;
+  uint64_t recv = 0, pub = 0;  // round 153: that frame's receive and publish
+  // Round 153 (ROADMAP item 113 (d)): one LATE line per late picture (ontime.h) while `late_on`
+  // (a measured run's window: play()), at most kLateCap a run; `origin` is the window's start,
+  // `at` the sums at each screen's last new picture, `added` the ring slot of the picture this
+  // present added (-1: none), `sched_ok` whether the run-queue waits are read, `threads` how many
+  // of the guest's.
+  static constexpr uint32_t kLateCap = 2000;
+  bool late_on = false, sched_ok = false;
+  uint32_t late_lines = 0;
+  int threads = 0;
+  uint64_t origin = 0;
+  LateAcc at[2];
+  int added[2] = {-1, -1};
   counter::Rate rate;  // round 150: the top screen's new pictures a second, for R3's counter
   // Per screen: the pictures swapped and not yet resolved, oldest first; the present time of the
   // last one resolved (0: none, or the chain was broken); the counts.
@@ -328,6 +461,11 @@ struct DisplayClock {
     int64_t target = 0;
     uint64_t on_time = 0, later = 0, earlier = 0;
     bool timing = false;  // the compositor's timing on this surface
+    int64_t latency = 0;  // round 153: its composite-to-present latency (0: unknown)
+    // Round 153 (ROADMAP item 113 (e)): the display's refresh period, measured: the time between
+    // new pictures shown and the refreshes it spans (rounded), summed (WINDOW lines).
+    int64_t period_ns = 0;
+    uint64_t period_n = 0;
     // Round 151 (D31 part 1, ontime.h): the frame of the last picture shown (with `last`), and
     // the new pictures' intervals against their distance in guest VBlanks.
     uint32_t last_frame = 0;
@@ -365,6 +503,7 @@ struct DisplayClock {
     const EGLint names[3] = {kCompositeDeadline, kCompositeInterval, kCompositeToPresent};
     int64_t v[3] = {};
     if (compositor(display, s, 3, names, v) != EGL_TRUE) return 0;
+    c.latency = v[2];  // round 153
     const int64_t t = picture_refresh(c.target, int64_t(now_ns()), v[0], v[2], v[1]);
     if (t == 0 || presentation_time(display, s, t - v[1] / 2) != EGL_TRUE) return 0;
     c.target = t;
@@ -390,6 +529,7 @@ struct DisplayClock {
     const EGLint names[3] = {kCompositeDeadline, kCompositeInterval, kCompositeToPresent};
     int64_t v[3] = {};
     c.timing = compositor(display, s, 3, names, v) == EGL_TRUE && v[1] > 0;
+    c.latency = c.timing ? v[2] : 0;  // round 153
     LOG("display clock: the %s screen's compositor timing %s: interval %.3f ms, composite to "
         "present %.3f ms", i == 0 ? "top" : "bottom", c.timing ? "used" : "not available",
         double(v[1]) / 1e6, double(v[2]) / 1e6);
@@ -402,6 +542,9 @@ struct DisplayClock {
       c.on_time = c.later = c.earlier = 0;
       c.vblank = ontime::Counts();
     }
+    late_lines = 0;  // round 153
+    at[0] = at[1] = LateAcc();
+    added[0] = added[1] = -1;
   }
   // Before the swap of a new picture on screen i: its frame id, kept until its present time is
   // known.
@@ -414,7 +557,8 @@ struct DisplayClock {
       c.head = (c.head + 1) % kRing, --c.count, ++c.lost;
       c.last = 0;
     }
-    c.ring[(c.head + c.count) % kRing] = Picture{id, target, frame, gap};
+    added[i] = (c.head + c.count) % kRing;  // round 153
+    c.ring[added[i]] = Picture{id, target, frame, gap, recv, pub, c.latency, LateAcc()};
     ++c.count;
   }
   // Round 148: before every swap on screen i, the frame's id, the last two kept (backed_up).
@@ -464,9 +608,13 @@ struct DisplayClock {
           const int64_t r = (t - c.last + kRefresh / 2) / kRefresh;
           if (r < 1) ++c.same;
           else ++c.pictures[r > 4 ? 4 : r];
+          if (r >= 1) c.period_ns += t - c.last, c.period_n += uint64_t(r);  // round 153
           const int64_t off = t - c.last - r * kRefresh;
           if ((off < 0 ? -off : off) > c.off_grid) c.off_grid = off < 0 ? -off : off;
-          c.vblank.add(r < 0 ? 0 : r, int64_t(p.frame - c.last_frame), int64_t(p.gap));  // round 151
+          const int64_t rr = r < 0 ? 0 : r, vb = int64_t(p.frame - c.last_frame);
+          c.vblank.add(rr, vb, int64_t(p.gap));  // round 151
+          if (ontime::classify(rr, vb, int64_t(p.gap)) == ontime::kLate)
+            late_line(i, p, t, c.last + vb * kRefresh, rr - vb);  // round 153
         }
         c.last = t, c.last_frame = p.frame;
         if (p.target != 0) {
@@ -477,6 +625,38 @@ struct DisplayClock {
       }
       c.head = (c.head + 1) % kRing, --c.count;
     }
+  }
+  // Round 153: after a present that showed a new picture on screen i, its interval: the sums now
+  // less the sums at the screen's last new picture.
+  void fill(int i, const LateAcc& now) {
+    if (added[i] >= 0) screen[i].ring[added[i]].d = now.minus(at[i]);
+    at[i] = now, added[i] = -1;
+  }
+  // Round 153 (ROADMAP item 113 (d)): the LATE line of a late picture p of screen i, shown at
+  // `shown`, due at `due` (the picture before it on the display plus the guest VBlanks between
+  // their frames, in refreshes: when it would have been on time), `by` refreshes late. Times
+  // relative to the app's receive of its frame; the interval from the screen's new picture before.
+  void late_line(int i, const Picture& p, int64_t shown, int64_t due, int64_t by) {
+    if (!late_on) return;
+    if (late_lines >= kLateCap) {
+      if (late_lines++ == kLateCap)
+        LOG("LATE: %u lines printed, the cap: later late pictures are counted, not printed",
+            kLateCap);
+      return;
+    }
+    ++late_lines;
+    const auto rel = [&](int64_t t) { return double(t - int64_t(p.recv)) / 1e6; };
+    const auto ms = [](uint64_t v) { return double(v) / 1e6; };
+    const LateAcc& d = p.d;
+    LOG("LATE %s frame %u at %.3f s: %lld refreshes late; ms from the app's receive: publish %.3f, "
+        "due %.3f, composite-to-present %.3f, shown %.3f; in the interval: parse %.3f draw %.3f "
+        "replay rest %.3f present %.3f swap %.3f buffer wait %.3f ms; count-path queries %llu wait "
+        "%.3f ms; runnable-waiting render %.3f guest main %.3f guest all %.3f ms (%d threads)",
+        i == 0 ? "top" : "bottom", p.frame, double(shown - int64_t(origin)) / 1e9, (long long)by,
+        rel(int64_t(p.pub)), rel(due), double(p.latency) / 1e6, rel(shown), ms(d.parse),
+        ms(d.draw), ms(d.rest), ms(d.present), ms(d.swap), ms(d.buffer),
+        (unsigned long long)d.queries, ms(d.query_ns), sched_ok ? ms(d.render) : -1.0,
+        sched_ok ? ms(d.main) : -1.0, sched_ok ? ms(d.all) : -1.0, threads);
   }
   void log() const {
     if (!usable) {
@@ -509,14 +689,19 @@ struct DisplayClock {
 // as an image of width x 240 pixels on its surface, and swaps. Under g_present_mu. Round 130:
 // `clock` collects the display's present times; `picture`: the present shows a new picture in
 // the measure window, whose present time is counted.
+// Round 153: `buffer_ns` gets the time of the make-current and the first clear, where the RG DS's
+// driver waits for a free buffer of the surface (round 148: the present "waits in its first draw
+// for a free buffer ... (glClear: the buffer is dequeued there)").
 bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, uint32_t width,
              GLuint program, GLuint vao, int index, uint64_t* swap_ns, DisplayClock& clock,
-             bool picture) {
+             bool picture, uint64_t* buffer_ns) {
   const EGLSurface surface = g_surface[index];
+  uint64_t b0 = now_ns();
   if (!eglMakeCurrent(display, surface, surface, context)) return false;
+  uint64_t buffer = now_ns() - b0;
   if (s.made != g_surfaces_made) s.placed = false, s.made = g_surfaces_made;
   if (!s.placed) clock.surface(index, display, surface);  // a new surface
-  clock.poll(index, display, surface);
+  clock.poll(index, display, surface);  // round 153: a LATE line is printed here (not timed)
   if (!s.placed) {
     eglQuerySurface(display, surface, EGL_WIDTH, &s.width);
     eglQuerySurface(display, surface, EGL_HEIGHT, &s.height);
@@ -540,7 +725,10 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
   glViewport(0, 0, s.width, s.height);
   glClearColor(0, 0, 0, 1);
+  b0 = now_ns();
   glClear(GL_COLOR_BUFFER_BIT);
+  buffer += now_ns() - b0;
+  *buffer_ns += buffer;
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, image);
   glBindSampler(0, 0);
@@ -799,6 +987,18 @@ struct Window {
   uint64_t wait = 0, present = 0, swap = 0;  // app stages since the window began
   audio::Counts a0;
   ontime::Counts v0[2];  // round 151: the screens' counts at the window's start
+  // Round 153 (ROADMAP item 113 (e)): the displays' measured refresh periods at the window's start
+  // (DisplayClock), and the guest's VBlanks: the newest frame received and its publish time
+  // (got()), at the window's start and now. A frame is a VBlank pair: the top and the bottom
+  // screen's VBlank, raised together at one 1/60 s grid point (runtime/hle/threads.cpp
+  // idle_vblank, ++g_frames once per pair). The rate counts one screen's VBlanks, the rate the
+  // display's refresh is compared with: frames over the publish times' span. Round 153's device
+  // run (fca5101) counted both screens' (2 x frames): ~119 a second against a 60.05 Hz panel.
+  int64_t period0_ns[2] = {};
+  uint64_t period0_n[2] = {};
+  uint32_t got_k = 0, k0 = 0;
+  uint64_t got_pub = 0, pub0 = 0;
+  void got(uint32_t k, uint64_t pub) { got_k = k, got_pub = pub; }
   // Round 151 (cbtime.h): the sink's callback times at this second's start and at the measure
   // window's (all0, set by start_all()), and the largest of the seconds logged since then.
   uint32_t cb0[cbtime::kBuckets] = {}, all0[cbtime::kBuckets] = {}, cb_now[cbtime::kBuckets] = {};
@@ -813,6 +1013,9 @@ struct Window {
     memcpy(snap_count, profile::count, sizeof snap_count);
     if (sound) a0 = audio::counts(), audio::callback_times(cb0);
     for (int i = 0; i < 2; ++i) v0[i] = clock.screen[i].vblank;
+    for (int i = 0; i < 2; ++i)
+      period0_ns[i] = clock.screen[i].period_ns, period0_n[i] = clock.screen[i].period_n;
+    k0 = got_k, pub0 = got_pub;
   }
   void shown(uint64_t t) {
     if (last_shown != 0 && t - last_shown > longest) longest = t - last_shown;
@@ -832,13 +1035,23 @@ struct Window {
     }
     const ontime::Counts v[2] = {clock.screen[0].vblank.since(v0[0]),
                                  clock.screen[1].vblank.since(v0[1])};
+    double period[2];  // round 153: ms, 0 when no interval was measured
+    uint64_t refreshes[2];
+    for (int i = 0; i < 2; ++i) {
+      refreshes[i] = clock.screen[i].period_n - period0_n[i];
+      period[i] = refreshes[i] == 0 ? 0.0
+                  : double(clock.screen[i].period_ns - period0_ns[i]) / 1e6 / double(refreshes[i]);
+    }
+    const uint32_t vblanks = got_k - k0;  // one screen's VBlanks: one per frame (above)
+    const double span = double(got_pub - pub0) / 1e9;
     LOG("WINDOW %.0f s: guest frames %u-%u; audio read %u, underruns %u, silence %llu; ms wait "
         "%.1f parse %.1f draw %.1f (%llu draws: arrays %.1f config %.1f gl %.1f rest %.1f) flush "
         "%.1f load %.1f read-back %.1f transfer %.1f shader %.1f "
         "(%llu) texture %.1f (%llu) present %.1f swap %.1f; longest interval %.1f ms; on the "
         "display top: on time %llu, late %llu (2+ %llu), early %llu, load pauses %llu; bottom: on "
         "time %llu, late %llu (2+ %llu), early %llu, load pauses %llu; audio callback us p50 %u p95 "
-        "%u max %u (%u callbacks)",
+        "%u max %u (%u callbacks); display refresh top %.5f ms (%llu), bottom %.5f ms (%llu); "
+        "guest VBlanks %.4f a second (%u)",
         double(t - since) / 1e9, from_k, k, a.read - a0.read, a.underruns - a0.underruns,
         (unsigned long long)(a.silent - a0.silent), double(wait) / 1e6, ms(profile::kParse),
         ms(profile::kDraw) + ms(profile::kDrawArrays) + ms(profile::kDrawConfig) +
@@ -858,7 +1071,8 @@ struct Window {
         (unsigned long long)v[0].pauses, (unsigned long long)v[1].on_time,
         (unsigned long long)v[1].late, (unsigned long long)v[1].late2,
         (unsigned long long)v[1].early, (unsigned long long)v[1].pauses, cb.p50, cb.p95, cb_max,
-        cb.count);
+        cb.count, period[0], (unsigned long long)refreshes[0], period[1],
+        (unsigned long long)refreshes[1], span > 0 ? double(vblanks) / span : 0.0, vblanks);
   }
   // Round 151: the callback over the measure window, for the MEASURE audio line (after the last
   // part's log()).
@@ -1323,6 +1537,8 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   uint64_t app_wait = 0, app_shown = 0, app_present = 0, app_swap = 0;
   Causes causes;  // round 111: with profile 1 or 2
   Window window;  // round 119: with profile 1 or 2
+  Sched sched;    // round 153: with profile 1 or 2
+  LateAcc acc;    // round 153: the sums for the LATE lines (measured runs)
   audio::Counts audio_at_window;  // round 111: the sink's counts at the window's first frame
   uint64_t audio_window_from = 0;
   bool counting = false;
@@ -1345,6 +1561,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   // 126), at the run's end when that comes first (`partial`): the route ended inside the window,
   // and the part of it measured is reported all the same, said so by a line before.
   auto report = [&](bool partial) {
+    clock.late_on = false;  // round 153: the LATE lines are the window's, as the counts below
     if (g_opt.profile != 0) window.log(now_ns(), measure_from, k, sound, clock);  // its last part
     const double part_s = double(now_ns() - measure_from) / 1e9;
     if (partial)
@@ -1500,6 +1717,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       break;
     }
     const uint64_t w0 = now_ns();
+    window.got(k, boundary::published_ns(m, k));  // round 153
     if (k == 0) r.first_wait_ns = w0 - waiting_since;
     else if (w0 - waiting_since > r.longest_wait_ns) r.longest_wait_ns = w0 - waiting_since;
     waiting_since = 0;
@@ -1515,16 +1733,39 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       if (sound) audio_at_window = audio::counts(), audio_window_from = w0;
       window.start_all(sound);
       window.begin(w0, k, sound, clock);
+      if (g_opt.profile != 0) {  // round 153: the LATE lines from here, measured runs only
+        acc = LateAcc();
+        sched.start(child);
+        clock.sched_ok = sched.usable, clock.threads = sched.n;
+        clock.origin = w0, clock.late_on = true;
+      }
     }
     const bool counted = counting && !stopping;
     if (counted && g_opt.profile != 0 && w0 >= window.next) {
       window.log(w0, measure_from, k, sound, clock);
       window.begin(w0, k, sound, clock);
+      sched.scan(), clock.threads = sched.n;  // round 153: threads the guest started since
     }
     if (counted) app_wait += w0 - wait0, causes.wait += w0 - wait0, window.wait += w0 - wait0;
     if (counted) gpu_timer.start();
+    // Round 153: this frame's publish time (boundary.h), and the replay's stages for the LATE lines.
+    const uint64_t pub = boundary::published_ns(m, k);
+    const bool late_on = counted && g_opt.profile != 0;
+    uint64_t st[profile::kStages] = {};
+    const uint64_t q0 = profile::query_count, qns0 = profile::query_ns;
+    if (late_on) memcpy(st, profile::ns, sizeof st);
     const int rc = session_frame(session, record, size, k, nullptr);
     gpu_timer.stop();
+    if (late_on) {
+      uint64_t d[profile::kStages];
+      for (int i = 0; i < profile::kStages; ++i) d[i] = profile::ns[i] - st[i];
+      const uint64_t draw = d[profile::kDraw] + d[profile::kDrawArrays] +
+                            d[profile::kDrawConfig] + d[profile::kDrawGl];
+      uint64_t all = 0;
+      for (int i = 0; i < profile::kStages; ++i) all += d[i];
+      acc.parse += d[profile::kParse], acc.draw += draw, acc.rest += all - draw - d[profile::kParse];
+      acc.queries += profile::query_count - q0, acc.query_ns += profile::query_ns - qns0;
+    }
     boundary::done(m, k);
     if (!stopping && measure_from != 0 && w0 >= measure_from && nwork < max_times)
       work[nwork++] = now_ns() - w0;
@@ -1553,6 +1794,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     // game's when the screens changed in it, shown or not; its gap counts from the one before.
     // A frame shown without a change of its own (the first on new surfaces) counts from the last.
     clock.frame = k - 1, clock.gap = (k - 1) - r.game_frame;
+    clock.recv = w0, clock.pub = pub;  // round 153
     if (changes != r.changes_seen) r.game_frame = k - 1, r.changes_seen = changes;
     const uint32_t newer = boundary::load(c.frame_seq) - k;
     if (wake_skip_present(r.wake, boundary::load(c.audio_written) - boundary::load(c.audio_read),
@@ -1584,8 +1826,11 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     r.skipped_in_row = 0;
     r.changes_shown = changes, r.must_show = false;
     if (!r.wake_counted) ++r.wake_shown;
-    uint64_t swap = 0;
+    uint64_t swap = 0, buffer = 0;
     bool shown = true;
+    // Round 153: the presents that add a picture to the display's count (and so may be late).
+    const bool picture =
+        ((counted && g_opt.profile != 0) || g_counter.load(std::memory_order_relaxed)) && changed;
     {
       // Round 107: the surfaces only under the lock, and current only inside it; paused (a
       // pause() between the loop's top and here), the frame is replayed but not shown.
@@ -1603,8 +1848,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
         // Round 150: with R3's counter on, every new picture's present time is collected too
         // (never in a measurement run: the counter is off there).
         if (!present(display, context, screen[i], image, rows[i], program, vao, i, &swap, clock,
-                     ((counted && g_opt.profile != 0) || g_counter.load(std::memory_order_relaxed)) &&
-                         changed)) {
+                     picture, &buffer)) {
           LOG("FAIL present display %d: EGL error 0x%x", g_opt.display[i], eglGetError());
           ok = false;
         }
@@ -1612,6 +1856,16 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       }
       eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context);
       if (counted) causes.present += now_ns() - p_all, window.present += now_ns() - p_all;
+      if (late_on) {  // round 153: present without its swaps and buffer waits
+        const uint64_t all = now_ns() - p_all;
+        acc.present += all > swap + buffer ? all - swap - buffer : 0;
+        acc.swap += swap, acc.buffer += buffer;
+      }
+    }
+    if (late_on && picture) {  // round 153: the interval of each screen's new picture
+      sched.sample();
+      acc.render = sched.render_ns, acc.main = sched.main_ns, acc.all = sched.all_ns;
+      for (int i = 0; i < 2; ++i) clock.fill(i, acc);
     }
     if (counted) app_present -= swap, app_swap += swap, causes.present -= swap, causes.swap += swap;
     if (counted) window.present -= swap, window.swap += swap;
@@ -1650,6 +1904,8 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     end(r, why);
     if (strcmp(why, kActivityEnded) == 0) r.ok = true, r.stopped_by_app = true;
   }
+  sched.stop();  // round 153
+  clock.late_on = false;
   free(times);
   free(work);
 }

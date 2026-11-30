@@ -13,6 +13,10 @@
 //              app gone (its lock released) — the guest's defined behaviour, then it ends;
 //   refuse     a file of another layout is refused at attach, a frame larger than a slot is
 //              refused by publish.
+// Round 153: in "frames" every frame's publish time (published_ns) is the guest's, after the
+// app's start and no later than the app's receive, in order. Falsify round 153: "waited", a
+// frame's publish time is taken after publish()'s wait for a free slot; "refuse" also refuses a
+// file of layout version 6.
 // Every wait here uses 2000 ms, so a lost wake-up is a counted timeout, not a slow pass.
 #include "boundary.h"
 
@@ -91,10 +95,12 @@ void frames() {
   Map m;
   const char* why;
   CHECK(create(g_path, 2000, &m, &why));
+  const uint64_t t_start = now_us() * 1000;
   const pid_t guest = fork();
   if (guest == 0) guest_frames(kFrames);
   static uint8_t want[0x10000];
-  uint32_t k = 0, bad_payload = 0;
+  uint32_t k = 0, bad_payload = 0, bad_time = 0;
+  uint64_t last_pub = t_start;
   bool bad = false;
   for (;;) {
     const uint8_t* record;
@@ -105,6 +111,9 @@ void frames() {
       if (bad) request_stop(m);  // the guest ends instead of waiting on a ring nobody reads
       break;
     }
+    const uint64_t pub = published_ns(m, k), got = now_us() * 1000 + 1000;  // now_us() truncates
+    if (pub < last_pub || pub < t_start || pub > got) ++bad_time;
+    last_pub = pub;
     const uint32_t n = make_frame(k, want);
     if (size != n || memcmp(record, want, n) != 0) ++bad_payload;
     if (k >= kFrames / 2) sleep_us(200);  // the guest fills the ring and waits for these
@@ -114,8 +123,9 @@ void frames() {
   int status = 0;
   waitpid(guest, &status, 0);
   const Control& c = *m.control;
-  printf("frames: %u read, %u bad payloads, timeouts guest %u app %u, exit %d\n", k, bad_payload,
-         c.guest_timeouts, c.app_timeouts, c.exit_code);
+  printf("frames: %u read, %u bad payloads, %u bad publish times, timeouts guest %u app %u, exit "
+         "%d\n", k, bad_payload, bad_time, c.guest_timeouts, c.app_timeouts, c.exit_code);
+  CHECK(bad_time == 0);
   if (bad) printf("FAIL frames: %s\n", why);
   CHECK(!bad && k == kFrames && bad_payload == 0);
   CHECK(c.guest_timeouts == 0 && c.app_timeouts == 0);
@@ -151,6 +161,50 @@ void stop() {
   waitpid(guest, &status, 0);
   CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
   CHECK(m.control->guest_timeouts == 0);
+  munmap(m.base, kFileBytes);
+  close(m.fd);
+}
+
+// "waited" (falsify round 153, C1): the guest fills the ring (3 frames, the app reads none) and
+// waits in publish for frame 3; 50 ms later the app frees frame 0's slot. Frame 3's publish time
+// is after that (publish_ns is taken after the wait for a free slot), frame 2's before it.
+void waited() {
+  Map m;
+  const char* why;
+  CHECK(create(g_path, 2000, &m, &why));
+  const pid_t guest = fork();
+  if (guest == 0) {
+    Map g;
+    if (!attach(g_path, &g, &why)) _exit(1);
+    static uint8_t frame[0x10000];
+    for (uint32_t k = 0; k < 4; ++k)
+      if (publish(g, k, frame, make_frame(k, frame)) != Publish::kOk) _exit(2);
+    set_state(g, kStopped, 4);
+    _exit(0);
+  }
+  while (load(m.control->frame_seq) < 3) sleep_us(1000);
+  sleep_us(50000);  // the guest is asleep in its wait for frame 3's slot by now
+  uint64_t pub[4] = {};
+  uint64_t freed = 0;
+  bool bad = false;
+  for (uint32_t k = 0; k < 4; ++k) {
+    const uint8_t* record;
+    uint32_t size;
+    Next r;
+    do r = next(m, k, &record, &size, &bad, &why);
+    while (r == Next::kTimeout);
+    CHECK(r == Next::kFrame);
+    if (r != Next::kFrame) break;
+    pub[k] = published_ns(m, k);
+    if (k == 0) freed = now_us() * 1000;  // truncated down: before done() frees the slot
+    done(m, k);
+  }
+  int status = 0;
+  waitpid(guest, &status, 0);
+  printf("waited: frame 2 published %lld us before the slot was freed, frame 3 %lld us after\n",
+         (long long)(freed - pub[2]) / 1000, (long long)(pub[3] - freed) / 1000);
+  CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  CHECK(pub[2] != 0 && pub[2] < freed && pub[3] >= freed);
   munmap(m.base, kFileBytes);
   close(m.fd);
 }
@@ -245,6 +299,12 @@ void refuse() {
   CHECK(!attach(g_path, &g, &why) && strcmp(why, "the boundary file's identity or sizes are "
                                                 "not this build's") == 0);
   store(m.control->magic, kMagic);
+  // Falsify round 153 (C3): a file of layout version 6 (no publish_ns) is refused by name.
+  m.control->layout_version = 6;
+  Map v6;
+  CHECK(!attach(g_path, &v6, &why) && strcmp(why, "the boundary file's identity or sizes are "
+                                                  "not this build's") == 0);
+  m.control->layout_version = kLayoutVersion;
   m.control->frame_slot_bytes = kFrameSlotBytes / 2;
   Map h;
   CHECK(!attach(g_path, &h, &why));
@@ -270,6 +330,7 @@ int main(int argc, char** argv) {
   setvbuf(stdout, nullptr, _IONBF, 0);
   frames();
   stop();
+  waited();
   state();
   gone();
   refuse();

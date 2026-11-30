@@ -47,7 +47,10 @@
 // app writes, app_event (0x180, a cache line of its own): the system's HOME and SLEEP for the
 // game, the app's own leaving the screen. See "System events" below. Round 150 (ROADMAP item
 // 104, the integrator's approval under D21): app_mark (0x1c0, a cache line of its own), the
-// player's marks ("it stutters here"). See "Marks" below.
+// player's marks ("it stutters here"). See "Marks" below. Round 153 (ROADMAP item 113 (d), the
+// integrator's approval under D21; layout version 7): each slot header carries the guest's
+// publish time (publish_ns, 0x08), so the app can tell a frame published after the display
+// needed it from one the app was late with.
 #ifndef RUNTIME_SHARED_BOUNDARY_H
 #define RUNTIME_SHARED_BOUNDARY_H
 
@@ -75,8 +78,8 @@ namespace boundary {
 
 constexpr uint32_t kMagic = 0x4233544Fu;  // the bytes "OT3B" in file order (review 117's nit)
 // 2: the input block (round 082); 3: stick, latch (096); 4: the audio ring (round 103);
-// 5: app_event (round 138); 6: app_mark (round 150)
-constexpr uint32_t kLayoutVersion = 6;
+// 5: app_event (round 138); 6: app_mark (round 150); 7: a slot's publish_ns (round 153)
+constexpr uint32_t kLayoutVersion = 7;
 constexpr uint32_t kPage = 0x1000;
 // The ring: one slot the guest writes, one the app renders, one ready (S11).
 constexpr uint32_t kFrameSlots = 3;
@@ -184,7 +187,9 @@ struct Control {              // offset 0, one page
 struct SlotHeader {           // at the start of each slot
   uint32_t seq;               // 0x00 guest: the frame this slot holds (frame k: k)
   uint32_t bytes_used;        // 0x04 guest: the frame record's size, at kSlotHeaderBytes
-  uint8_t pad[kSlotHeaderBytes - 0x08];
+  uint64_t publish_ns;        // 0x08 guest: CLOCK_MONOTONIC ns when publish() made the frame
+                              //       readable (round 153; one clock for both processes)
+  uint8_t pad[kSlotHeaderBytes - 0x10];
 };
 
 static_assert(offsetof(Control, magic) == 0x000 && offsetof(Control, layout_version) == 0x004);
@@ -213,6 +218,7 @@ static_assert(kAudioRingOffset % kPage == 0 && kAudioRingBytes % kPage == 0 && k
 static_assert(kAudioHighWater >= 1 && kAudioHighWater <= kAudioRingFrames);
 static_assert(sizeof(Control) == kPage);
 static_assert(offsetof(SlotHeader, seq) == 0 && offsetof(SlotHeader, bytes_used) == 4);
+static_assert(offsetof(SlotHeader, publish_ns) == 8);
 static_assert(sizeof(SlotHeader) == kSlotHeaderBytes);
 static_assert(kFrameSlotBytes % kPage == 0 && kFileBytes % kPage == 0);
 // The words are accessed with the compilers' __atomic builtins (GCC and Clang, all three
@@ -505,6 +511,14 @@ inline Next next(Map& m, uint32_t k, const uint8_t** record, uint32_t* size, boo
   }
 }
 
+// Round 153: when the guest published frame `k` (CLOCK_MONOTONIC ns, SlotHeader::publish_ns), read
+// between next()'s kFrame for k and done(m, k), while the slot is the app's.
+inline uint64_t published_ns(const Map& m, uint32_t k) {
+  uint64_t t;
+  memcpy(&t, slot(m, k) + offsetof(SlotHeader, publish_ns), sizeof t);
+  return t;
+}
+
 // The app has finished reading frame `k`: its slot is free again.
 inline void done(Map& m, uint32_t k) {
   store(m.control->frame_done, k + 1);
@@ -577,6 +591,10 @@ inline Publish publish(Map& m, uint32_t k, const void* record, uint32_t size) {
   memcpy(s + kSlotHeaderBytes, record, size);
   h->seq = k;
   h->bytes_used = size;
+  // Round 153: the time it becomes readable, after the copy and any wait for a free slot.
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  h->publish_ns = uint64_t(now.tv_sec) * 1000000000ull + uint64_t(now.tv_nsec);
   store(c.frame_seq, k + 1);  // release: the slot's bytes are visible before the count
   signal(c.guest_signal);
   return Publish::kOk;

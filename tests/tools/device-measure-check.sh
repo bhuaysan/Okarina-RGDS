@@ -1,5 +1,7 @@
 #!/bin/sh
-# Round 152 (ROADMAP item 112): tools/device-measure.sh against a fake adb.
+# Round 152 (ROADMAP item 112): tools/device-measure.sh against a fake adb. Round 153: --commit
+# (the APK's commit in .meta, else unknown) and a copy of the script in a path with a space, its
+# two default verdict tools stubbed beside it (case 12).
 # Usage: sh tests/tools/device-measure-check.sh <scratch dir>   (last line: DEVICE MEASURE CHECK: PASS <n> cases)
 # The fake adb (DM_ADB) answers from canned files in $FAKE and appends every call to $FAKE/calls.txt:
 #   devices.txt  the `adb devices -l` text         thermal.txt  one gpu-thermal value per call (the last repeats)
@@ -52,9 +54,9 @@ ONE="SER1   device usb:1 product:rk3568_u model:RG_DS transport_id:1"
 TWO="SER2   device usb:2 product:rk3568_u model:RG_DS transport_id:2"
 run() { # run <outfile> <args...>; env: DM_* below
   o=$1; shift
-  DM_ADB="$W/adb" DM_POLL=${DM_POLL:-0} DM_TIMEOUT=${DM_TIMEOUT:-3} DM_COMMIT=abc1234 \
+  DM_ADB="$W/adb" DM_POLL=${DM_POLL:-0} DM_TIMEOUT=${DM_TIMEOUT:-3} \
     DM_ATTR='echo perf: END stub' DM_CHECK='echo perf: CHECK stub same' \
-    sh "$SCRIPT" "$@" >"$o" 2>&1
+    sh "$SCRIPT" "$@" --commit abc1234 >"$o" 2>&1
 }
 ck() { # ck <label> <condition exit code>
   n=$((n + 1))
@@ -124,7 +126,7 @@ ck "apk: install -r, discarded run, then 1 of 1" $([ $rc -eq 0 ] && grep -q "ins
 
 # 8. Ctrl-C / kill while the run waits: the previous setting is restored by the trap.
 setup "$ONE" 61000
-DM_POLL=1 DM_THERMAL_GIVEUP=100 DM_ADB="$W/adb" DM_COMMIT=x DM_ATTR=true DM_CHECK=true \
+DM_POLL=1 DM_THERMAL_GIVEUP=100 DM_ADB="$W/adb" DM_ATTR=true DM_CHECK=true \
   sh "$SCRIPT" sword-route-audio 1 --out "$W/out10" >"$W/o10" 2>&1 &
 pid=$!
 t=0; while [ $t -lt 50 ] && ! grep -q 'waiting' "$W/o10" 2>/dev/null; do sleep 0.2; t=$((t + 1)); done
@@ -153,5 +155,29 @@ ck "village --cold: COLD printed, cache moved aside and a 700 directory made" $(
 
 # 11. usage
 sh "$SCRIPT" nonsense 1 >"$W/o11" 2>&1; ck "unknown profile: exit 2" $([ $? -eq 2 ]; echo $?)
+
+# 12. round 153: the commit is the APK's (--commit), never the checkout's; and a checkout whose path
+# holds a space: the script's own default verdict tools (stubs beside its copy) run, quoted.
+setup "$ONE" 40000
+DM_ADB="$W/adb" DM_POLL=0 DM_TIMEOUT=3 DM_ATTR='echo perf: END stub' DM_CHECK='echo perf: CHECK stub same' \
+  sh "$SCRIPT" sword-route-audio 1 --out "$W/out16" >"$W/o16" 2>&1; rc=$?
+ck "no --commit: commit=unknown in .meta" $([ $rc -eq 0 ] && grep -qx 'commit=unknown' "$W/out16/sword-route-audio-1.meta"; echo $?)
+setup "$ONE" 40000
+DM_ADB="$W/adb" DM_POLL=0 DM_TIMEOUT=3 DM_ATTR='echo perf: END stub' DM_CHECK='echo perf: CHECK stub same' \
+  sh "$SCRIPT" sword-route-audio 1 --commit 148971d --out "$W/out17" >"$W/o17" 2>&1; rc=$?
+ck "--commit 148971d: in .meta" $([ $rc -eq 0 ] && grep -qx 'commit=148971d' "$W/out17/sword-route-audio-1.meta"; echo $?)
+# (the fake adb here too: a script that took the hash would run against it, never a device)
+setup "$ONE" 40000
+DM_ADB="$W/adb" DM_POLL=0 DM_TIMEOUT=3 DM_ATTR=true DM_CHECK=true sh "$SCRIPT" sword-route-audio 1 \
+  --commit 'x;y' >"$W/o18" 2>&1; ck "--commit not hex: exit 2, nothing run" $([ $? -eq 2 ] && ! grep -q 'am start' "$FAKE/calls.txt"; echo $?)
+SP="$W/a checkout with space/tools"
+mkdir -p "$SP"
+cp "$SCRIPT" "$SP/device-measure.sh"
+printf 'import sys\nprint("perf: END space-stub " + sys.argv[1] + " " + str(len(sys.argv) - 1))\n' >"$SP/perf-attribute.py"
+printf 'echo "perf: CHECK space-stub $1 $#"\n' >"$SP/perf-check.sh"
+setup "$ONE" 40000
+DM_ADB="$W/adb" DM_POLL=0 DM_TIMEOUT=3 sh "$SP/device-measure.sh" sword-route-audio 1 --commit abc1234 \
+  --out "$W/out space" >"$W/o19" 2>&1; rc=$?
+ck "a path with a space: both default tools ran with their 3 and 2 arguments" $([ $rc -eq 0 ] && has "$W/o19" 'perf: END space-stub sword-route-audio 3' && has "$W/o19" 'perf: CHECK space-stub sword-route-audio 2' && [ -s "$W/out space/sword-route-audio-1.log" ]; echo $?)
 
 if [ $bad -eq 0 ]; then echo "DEVICE MEASURE CHECK: PASS $n cases"; else echo "DEVICE MEASURE CHECK: FAIL $bad of $n"; exit 1; fi

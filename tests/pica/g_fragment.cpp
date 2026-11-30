@@ -9,6 +9,7 @@
 #include "egl.h"
 #include "glsl_test.h"
 #include "pipeline.h"
+#include "profile.h"
 
 using namespace vt;
 
@@ -545,6 +546,27 @@ int main() {
       put(h, rd.reg, rd.value);
       go(h);
       CHECK(refused(h, rd.line, kReads));
+    }
+    // Round 153 (profile.h): while profile::on, the count path's glGetQueryObjectuiv is counted
+    // with its time (the first reader's draw goes through it); while off, nothing is.
+    {
+      profile::reset();
+      pica::Gpu h;
+      setup(h, false);
+      put(h, 0x101, blend_dst_alpha);
+      profile::on = true;
+      go(h);
+      profile::on = false;
+      CHECK(refused(h, readers[0].line, kReads));
+      printf("count path: %llu queries, %llu ns\n", (unsigned long long)profile::query_count,
+             (unsigned long long)profile::query_ns);
+      const uint64_t counted = profile::query_count;
+      CHECK(counted >= 1 && profile::query_ns > 0);
+      pica::Gpu o;
+      setup(o, false);
+      put(o, 0x101, blend_dst_alpha);
+      go(o);
+      CHECK(refused(o, readers[0].line, kReads) && profile::query_count == counted);
     }
     // Round 118 (A360): for the blend the record is per pixel. A plain draw over the left half
     // writes its alpha there: a blend of the destination alpha over the left half is drawn

@@ -622,7 +622,10 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
                         reinterpret_cast<const void*>(uintptr_t(index_at_)));
     glEndQuery(GL_ANY_SAMPLES_PASSED);
     GLuint any = 0;
+    // Round 153 (profile.h): the wait for the result (the GPU runs the draw first) is counted.
+    const uint64_t q0 = profile::on ? profile::now_ns() : 0;
     glGetQueryObjectuiv(query_, GL_QUERY_RESULT, &any);
+    if (profile::on) profile::query_ns += profile::now_ns() - q0, ++profile::query_count;
     glBindTexture(GL_TEXTURE_2D, 0);
     glActiveTexture(GL_TEXTURE0);
     *stop = 0x111;

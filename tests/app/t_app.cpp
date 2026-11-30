@@ -93,6 +93,22 @@
 //                 intervals + same refresh), one load pause, at least 3 pictures 2+ refreshes
 //                 late and 3 early (the ones after), at least 80 % on time, the share on time /
 //                 (on time + late + early); the WINDOW lines' counts add up to the MEASURE line's
+//   measure-late  round 153 (ROADMAP item 113 (d)): the run of measure-ontime; one LATE line per
+//                 late picture of each screen (as many as its MEASURE line's late count), each
+//                 with every field: its frame published before the app's receive (falsify round
+//                 153: at least one strictly), shown after it was due by at least its refreshes
+//                 late, the count-path queries of the fake
+//                 replay (0.1 ms each) summed over its interval, the run-queue waits read (when the
+//                 host has schedstat files) with the guest's thread counted
+//   measure-refresh  round 153 (ROADMAP item 113 (e)): a measured run on the fake 60 Hz display
+//                 (present times on whole periods of 16.666667 ms) with a guest that publishes a
+//                 frame every refresh: each whole second's WINDOW line gives both displays'
+//                 refresh periods measured (16.666-16.668 ms, 30 or more refreshes) and the
+//                 guest's VBlanks a real second, one screen's: one per frame, the fake guest's
+//                 one per refresh (55-65; the old count of both screens' gave ~120)
+//   late-unmeasured  round 153: R3's counter on in a run without --ei profile, every 20th picture
+//                 two refreshes late (their present times are collected for the counter): no LATE
+//                 line
 //   measure-partial  a route that ends 2.5 s into a 20 s window: a line says so, and the MEASURE
 //                 lines (interval, causes, pictures on the display with the on-time counts) and
 //                 a WINDOW line for each second and the last part are printed for that part
@@ -1537,6 +1553,128 @@ int main(int argc, char** argv) {
       for (int f = 0; f < 5; ++f)
         check(sum[s][f] == v[f], "the WINDOW lines' counts do not add up to the MEASURE line's");
     }
+  } else if (strcmp(g_case, "measure-late") == 0) {
+    fake::frame_timestamps(1);
+    fake::present_queue(5);
+    fake::screen_change_every(2);
+    fake::screen_pause(150, 20);
+    Args a;
+    a.image = "paced";
+    a.frames = 400;
+    a.skip = 4;
+    a.profile = 1;
+    a.warmup = 1;
+    a.measure = 3;
+    start(a);
+    const char* end = fake::log_wait("END ", 20000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    const bool schedstat = access("/proc/self/schedstat", R_OK) == 0;
+    check(fake::log_wait(schedstat ? "LATE: run-queue waits read from schedstat"
+                                   : "LATE: run-queue waits not readable", 0) != nullptr,
+          "no line saying whether the run-queue waits are read");
+    static const char* const kScreens[] = {"top", "bottom"};
+    for (int sc = 0; sc < 2; ++sc) {
+      char prefix[80];
+      snprintf(prefix, sizeof prefix, "MEASURE pictures on the display, %s: ", kScreens[sc]);
+      const char* d = fake::log_wait(prefix, 0);
+      const char* v = d != nullptr ? strstr(d, "against the guest's VBlanks: on time ") : nullptr;
+      unsigned on = 0, late = 0;
+      check(v != nullptr && sscanf(v, "against the guest's VBlanks: on time %u, late %u", &on,
+                                   &late) == 2,
+            "no MEASURE line with the late count");
+      snprintf(prefix, sizeof prefix, "LATE %s frame ", kScreens[sc]);
+      unsigned lines = 0, bad = 0, before = 0;
+      for (int i = 0; fake::log_line(i) != nullptr; ++i) {
+        const char* l = fake::log_line(i);
+        if (strncmp(l, prefix, strlen(prefix)) != 0) continue;
+        ++lines;
+        unsigned frame = 0, threads = 0;
+        long long by = 0;
+        unsigned long long queries = 0;
+        double at, pub, due, lat, shown, parse, draw, rest, present, swap, buffer, qwait, render,
+            main, all;
+        const int n = sscanf(
+            l + strlen(prefix),
+            "%u at %lf s: %lld refreshes late; ms from the app's receive: publish %lf, due %lf, "
+            "composite-to-present %lf, shown %lf; in the interval: parse %lf draw %lf replay rest "
+            "%lf present %lf swap %lf buffer wait %lf ms; count-path queries %llu wait %lf ms; "
+            "runnable-waiting render %lf guest main %lf guest all %lf ms (%u threads)",
+            &frame, &at, &by, &pub, &due, &lat, &shown, &parse, &draw, &rest, &present, &swap,
+            &buffer, &queries, &qwait, &render, &main, &all, &threads);
+        bool ok = n == 19 && at >= 0 && at < 5 && by >= 1 && pub <= 0 && pub > -1000 &&
+                  shown - due >= double(by) * 16.6 && queries >= 1 &&
+                  fabs(qwait - 0.1 * double(queries)) < 0.01 && present >= 0 && swap >= 0 &&
+                  buffer >= 0;
+        if (n == 19 && pub < 0) ++before;  // falsify round 153: the guest's time, not the receive
+        if (schedstat) ok = ok && render >= 0 && main >= 0 && all >= main && threads >= 1;
+        else ok = ok && render == -1 && main == -1 && all == -1;
+        if (!ok) {
+          ++bad;
+          printf("%s: a LATE line off (%d fields): %s\n", g_case, n, l);
+        }
+      }
+      printf("%s: %s %u late, %u LATE lines\n", g_case, kScreens[sc], late, lines);
+      check(late >= 3, "fewer than 3 late pictures on a screen");
+      check(lines == late, "not one LATE line per late picture");
+      check(bad == 0, "a LATE line without its fields or with values off");
+      // Falsify round 153: a publish 0.000 ms from the receive on every line is the receive's own
+      // time (a frame is published before the app's wait for it returns, most by far more than 1 us).
+      check(before >= 1, "no LATE line's publish before the app's receive");
+    }
+  } else if (strcmp(g_case, "measure-refresh") == 0) {
+    fake::frame_timestamps(1);
+    fake::present_queue(1);
+    fake::screen_change_every(2);
+    Args a;
+    a.image = "paced";
+    a.frames = 400;
+    a.skip = 4;
+    a.profile = 1;
+    a.warmup = 1;
+    a.measure = 3;
+    start(a);
+    const char* end = fake::log_wait("END ", 20000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    int whole = 0, good = 0;
+    for (int i = 0; fake::log_line(i) != nullptr; ++i) {
+      const char* w = fake::log_line(i);
+      unsigned label = 0;
+      if (strncmp(w, "WINDOW ", 7) != 0 || sscanf(w, "WINDOW %u s:", &label) != 1) continue;
+      const char* r = strstr(w, "; display refresh top ");
+      double top = 0, bottom = 0, vb = 0;
+      unsigned long long nt = 0, nb = 0;
+      unsigned nv = 0;
+      const bool read = r != nullptr && sscanf(r, "; display refresh top %lf ms (%llu), bottom %lf "
+                                                  "ms (%llu); guest VBlanks %lf a second (%u)",
+                                               &top, &nt, &bottom, &nb, &vb, &nv) == 6;
+      check(read, "a WINDOW line without the refresh periods and the guest's VBlanks");
+      printf("%s: WINDOW %u s: top %.5f ms (%llu), bottom %.5f ms (%llu), VBlanks %.2f (%u)\n",
+             g_case, label, top, nt, bottom, nb, vb, nv);
+      if (strstr(w, "WINDOW 1 s:") == w || strstr(w, "WINDOW 2 s:") == w) {
+        ++whole;
+        if (read && fabs(top - 16.66667) < 0.001 && fabs(bottom - 16.66667) < 0.001 && nt >= 30 &&
+            nb >= 30 && vb > 55 && vb < 65 && nv >= 50)
+          ++good;
+      }
+    }
+    check(whole == 2, "not two whole seconds' WINDOW lines");
+    check(good == whole, "a whole second's refresh period or VBlank rate is off");
+  } else if (strcmp(g_case, "late-unmeasured") == 0) {
+    fake::frame_timestamps(1);
+    fake::present_queue(5);
+    fake::screen_change_every(2);
+    Args a;
+    a.image = "paced";
+    a.frames = 240;
+    a.skip = 4;
+    start(a);
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no frame shown");
+    Java_dev_oot3dnative_app_Input_counter(&g_env, nullptr);
+    check(fake::log_wait("counter: shown", 2000) != nullptr, "R3 did not show the counter");
+    const char* end = fake::log_wait("END ", 20000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    check(fake::scissor_clears() > 0, "the counter drew nothing: no present time was collected");
+    check(fake::log_lines("LATE") == 0, "a LATE line in a run without --ei profile");
   } else if (strcmp(g_case, "measure-partial") == 0) {
     // Round 151 (the finding of round 126): a route that ends inside the measure window still
     // prints the window's numbers, for the part measured.
