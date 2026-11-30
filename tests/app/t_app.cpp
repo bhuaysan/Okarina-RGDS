@@ -104,7 +104,8 @@
 //                 (present times on whole periods of 16.666667 ms) with a guest that publishes a
 //                 frame every refresh: each whole second's WINDOW line gives both displays'
 //                 refresh periods measured (16.666-16.668 ms, 30 or more refreshes) and the
-//                 guest's VBlanks a real second (2 per frame: 110-130)
+//                 guest's VBlanks a real second, one screen's: one per frame, the fake guest's
+//                 one per refresh (55-65; the old count of both screens' gave ~120)
 //   late-unmeasured  round 153: R3's counter on in a run without --ei profile, every 20th picture
 //                 two refreshes late (their present times are collected for the counter): no LATE
 //                 line
@@ -1652,7 +1653,7 @@ int main(int argc, char** argv) {
       if (strstr(w, "WINDOW 1 s:") == w || strstr(w, "WINDOW 2 s:") == w) {
         ++whole;
         if (read && fabs(top - 16.66667) < 0.001 && fabs(bottom - 16.66667) < 0.001 && nt >= 30 &&
-            nb >= 30 && vb > 110 && vb < 130 && nv >= 100)
+            nb >= 30 && vb > 55 && vb < 65 && nv >= 50)
           ++good;
       }
     }

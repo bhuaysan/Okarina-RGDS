@@ -85,7 +85,10 @@ displays' refresh periods measured over its second and the guest's VBlanks a rea
 "attribute: drift <ppm>, slip every <s> s, <n> slips predicted in the window" is the guest's
 VBlank rate against the top display's refresh rate over the run, (guest / display - 1) x 1e6; one
 clock slips one refresh past the other every 1 / |guest - display| seconds, and the window (the
-guest's publish-time spans summed) holds <n> of them, from the WINDOW lines only.
+guest's publish-time spans summed) holds <n> of them, from the WINDOW lines only. A guest VBlank
+rate or a top display refresh rate outside RATE_HZ (55-65 Hz) is no clock this measures: then
+"attribute: drift not measurable (<why>)" and no number (round 153's device run read 119 VBlanks a
+second, both screens' counted, and printed +980000 ppm).
 "attribute: unknown <u> late pictures against <n> predicted slips" puts the two counts side by
 side for a reader; no late picture is matched to a slip.
 """
@@ -114,6 +117,10 @@ APP_MS = 33.3
 # its refresh.
 SCHED_MS = 4.0
 QUERY_MS = 4.0
+# Round 153: the rates a drift is computed from. The RG DS's panels refresh at about 60 Hz
+# (docs/device-rgds.md) and the 3DS's VBlank is about 60 Hz; a rate outside this range is a
+# miscount (both screens' VBlanks, a broken period), not a clock.
+RATE_HZ = (55.0, 65.0)
 
 NUM = r"([0-9]+(?:\.[0-9]+)?)"
 
@@ -296,8 +303,8 @@ def parse_guest(path):
 
 def drift(secs):
     """The guest's VBlank rate against the top display's over the run (round 153): (ppm, guest Hz,
-    top Hz, bottom Hz, seconds between slips or None, slips predicted in the window), or None when
-    the WINDOW lines lack it."""
+    top Hz, bottom Hz, seconds between slips or None, slips predicted in the window); None when
+    the WINDOW lines lack it; a string (why) when a rate is outside RATE_HZ."""
     if not secs or any(s.refresh is None for s in secs):
         return None
     hz = {}
@@ -311,6 +318,11 @@ def drift(secs):
     if hz["top"] is None or span <= 0:
         return None
     guest = vb / span
+    lo, hi = RATE_HZ
+    for name, r in (("the guest's VBlanks %.4f a second", guest),
+                    ("the top display's refresh %.4f Hz", hz["top"])):
+        if not lo <= r <= hi:
+            return (name + ", outside %g-%g Hz") % (r, lo, hi)
     ppm = (guest / hz["top"] - 1.0) * 1e6
     slip = 1.0 / abs(guest - hz["top"]) if guest != hz["top"] else None
     slips = int(span / slip) if slip else 0
@@ -342,6 +354,9 @@ def late_lines(run, new):
     if dr is None:
         out.append("attribute: drift missing (WINDOW lines without the refresh periods: a log of "
                    "before round 153)")
+    elif isinstance(dr, str):
+        out.append("attribute: drift not measurable (%s)" % dr)
+        dr = None
     else:
         ppm, guest, top, bottom, slip, slips = dr
         out.append("attribute: drift %+.0f ppm, %s, %d slips predicted in the window (guest %.4f "

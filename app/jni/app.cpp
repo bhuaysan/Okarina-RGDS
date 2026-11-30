@@ -989,8 +989,11 @@ struct Window {
   ontime::Counts v0[2];  // round 151: the screens' counts at the window's start
   // Round 153 (ROADMAP item 113 (e)): the displays' measured refresh periods at the window's start
   // (DisplayClock), and the guest's VBlanks: the newest frame received and its publish time
-  // (got()), at the window's start and now. A frame is a VBlank pair (ontime.h), so the guest's
-  // VBlanks a real second are 2 x frames over the publish times' span.
+  // (got()), at the window's start and now. A frame is a VBlank pair: the top and the bottom
+  // screen's VBlank, raised together at one 1/60 s grid point (runtime/hle/threads.cpp
+  // idle_vblank, ++g_frames once per pair). The rate counts one screen's VBlanks, the rate the
+  // display's refresh is compared with: frames over the publish times' span. Round 153's device
+  // run (fca5101) counted both screens' (2 x frames): ~119 a second against a 60.05 Hz panel.
   int64_t period0_ns[2] = {};
   uint64_t period0_n[2] = {};
   uint32_t got_k = 0, k0 = 0;
@@ -1039,7 +1042,7 @@ struct Window {
       period[i] = refreshes[i] == 0 ? 0.0
                   : double(clock.screen[i].period_ns - period0_ns[i]) / 1e6 / double(refreshes[i]);
     }
-    const uint32_t vblanks = 2 * (got_k - k0);
+    const uint32_t vblanks = got_k - k0;  // one screen's VBlanks: one per frame (above)
     const double span = double(got_pub - pub0) / 1e9;
     LOG("WINDOW %.0f s: guest frames %u-%u; audio read %u, underruns %u, silence %llu; ms wait "
         "%.1f parse %.1f draw %.1f (%llu draws: arrays %.1f config %.1f gl %.1f rest %.1f) flush "

@@ -97,6 +97,9 @@ classed as drift):
                  100 s window: unknown 100 %, "unknown 4 late pictures against 6 predicted slips"
                  (fca5101's tool: drift 75 %)
   late-random    30 unexplained late pictures at seeded random times in 120 s: unknown 100 %
+  drift-implausible  the guest at 119.4 VBlanks a second (both screens' counted, the device run of
+                 fca5101): "drift not measurable", no slips against the unknowns
+  drift-display  the top display at 8.33333 ms: not measurable either
 """
 import os
 import subprocess
@@ -517,15 +520,30 @@ def main():
                  .replace("ms (60); guest", "ms (%d); guest" % nb)
                  .replace("a second (60)", "a second (%d)" % nv))
 
-    # guest: 120 VBlanks over 2 s and 40 over 1 s: 160 / 3 = 53.3333 (not the rates' mean, 50, nor
-    # their count-weighted mean, 55); top: 100 refreshes of 16 ms and 50 of 20 ms: 150 / 2.6 s =
-    # 57.6923 Hz; bottom 40 Hz (not the drift's reference).
+    # guest: 120 VBlanks over 2 s and 57 over 1 s: 177 / 3 = 59.0000 (not the rates' mean, 58.5,
+    # nor their count-weighted mean, 59.0339); top: 100 refreshes of 16 ms and 50 of 17.5 ms: 150 /
+    # 2.475 s = 60.6061 Hz; bottom 40 Hz (not the drift's reference). The fix round moved the
+    # falsifier's rates (53.3 and 57.7 Hz) into RATE_HZ, keeping what each weighting tells apart.
     a = app("drift-weights", [rwin(0, 16.0, 100, 25.0, 40, 60.0, 120),
-                              rwin(1, 20.0, 50, 25.0, 40, 40.0, 40)] +
+                              rwin(1, 17.5, 50, 25.0, 40, 57.0, 57)] +
             tail(good_top, good_bottom, 0.05, 0))
     expect_lines("drift-weights", [P, a, g], [
-        "attribute: drift -75556 ppm, slip every 0.2 s, 13 slips predicted in the window (guest "
-        "53.3333 VBlanks a second, top display 57.6923 Hz, bottom 40.0000 Hz)"])
+        "attribute: drift -26500 ppm, slip every 0.6 s, 4 slips predicted in the window (guest "
+        "59.0000 VBlanks a second, top display 60.6061 Hz, bottom 40.0000 Hz)"])
+
+    # The fix round: the device run's both-screen count (~119 VBlanks a second) and a broken
+    # period are no clock: not measurable, no number, no slips set against the unknowns.
+    a = app("drift-implausible", refreshed(10, 119.4) + [late("top", 3.0)] +
+            tail(screen("top", 2980, 1, 0, 19, 0), good_bottom, 0.05, 0))
+    expect_lines("drift-implausible", [P, a, g], [
+        "attribute: drift not measurable (the guest's VBlanks 119.4000 a second, outside 55-65 Hz)",
+        "attribute: unknown 1 late pictures against no predicted slips"])
+    a = app("drift-display", seconds(10, {i: {"refresh": (8.33333, 16.66667, 59.94)}
+                                          for i in range(10)}) +
+            tail(good_top, good_bottom, 0.05, 0))
+    expect_lines("drift-display", [P, a, g], [
+        "attribute: drift not measurable (the top display's refresh 120.0000 Hz, outside 55-65 "
+        "Hz)"])
 
     a = app("late-window", refreshed(60, 59.94) +
             [late("top", 2.0), late("top", 18.67), late("top", 37.84), late("top", 50.0, main=5.0)] +
