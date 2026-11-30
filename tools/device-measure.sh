@@ -1,11 +1,12 @@
 #!/bin/sh
 # Round 152 (ROADMAP item 112): one measured device run, done the same way every time.
 #
-# Usage: sh tools/device-measure.sh <profile> <n> [--apk <apk>] [--out <dir>] [--extra '<am extras>']
+# Usage: sh tools/device-measure.sh <profile> <n> [--apk <apk>] [--out <dir>] [--cold] [--extra '<am extras>']
 #   <profile>  one of the docs/perf.md "Profiles" (the mapping to the app's extras is PROFILE_EXTRAS below)
 #   <n>        the number of measured runs
 #   --apk      adb install -r it first, then one discarded run of the profile (logged as discarded)
 #   --out      where the logs go (default build/measure/<profile>-<date>)
+#   --cold     village-cold-shaders only: empty files/shader-cache first (default: warm, printed)
 #   --extra    more `am start` extras, appended after the profile's (the last one of a name wins)
 #
 # Per run: force-stop our app and H11's two (never uninstall, never pm clear), wake, dismiss the
@@ -33,14 +34,15 @@ here=$(cd "$(dirname "$0")" && pwd)
 ATTR=${DM_ATTR:-python3 $here/perf-attribute.py}
 CHECK=${DM_CHECK:-sh $here/perf-check.sh}
 
-usage() { echo "usage: sh tools/device-measure.sh <profile> <n> [--apk <apk>] [--out <dir>] [--extra '<am extras>']" >&2; exit 2; }
+usage() { echo "usage: sh tools/device-measure.sh <profile> <n> [--apk <apk>] [--out <dir>] [--cold] [--extra '<am extras>']" >&2; exit 2; }
 [ $# -ge 2 ] || usage
 PROFILE=$1; N=$2; shift 2
-APK=; OUT=; EXTRA=
+APK=; OUT=; EXTRA=; COLD=0
 while [ $# -gt 0 ]; do
   case $1 in
     --apk) [ $# -ge 2 ] || usage; APK=$2; shift 2 ;;
     --out) [ $# -ge 2 ] || usage; OUT=$2; shift 2 ;;
+    --cold) COLD=1; shift ;;
     --extra) [ $# -ge 2 ] || usage; EXTRA=$2; shift 2 ;;
     *) usage ;;
   esac
@@ -48,14 +50,22 @@ done
 case $N in ''|*[!0-9]*) usage ;; esac
 [ "$N" -ge 1 ] || usage
 
+# Every run starts the real program: the image and the RomFS range (app/push-game.sh; the same range
+# as .claude/skills/oot-orchestrate/briefs/common.md). Without them the app runs the test triangle.
+GAME="--es image code.elf --es romfs oot3d.cci:0x2fd800:0x1c00c3f0"
 # The profiles' extras (docs/perf.md "Profiles") and the run's length in seconds.
 case $PROFILE in
   title-10min-audio)    PROFILE_EXTRAS="--ei interval 1 --ei profile 1 --ei frames 40000 --ei warmup 300 --ei measure 300"; LEN=700 ;;
   sword-route-audio)    PROFILE_EXTRAS="--es input sword.input --ei frames 21500 --ei interval 1 --ei profile 1 --ei warmup 0 --ei measure 352"; LEN=380 ;;
-  village-cold-shaders) PROFILE_EXTRAS="--es input village.input --ei frames 16200 --ei profile 1 --ei warmup 0 --ei measure 400"; LEN=300 ;;
+  village-cold-shaders) PROFILE_EXTRAS="--es input village.input --ei frames 16200 --ei interval 1 --ei profile 1 --ei warmup 0 --ei measure 265"; LEN=300 ;;
   title-power-wake)     PROFILE_EXTRAS="--ei frames 18000"; LEN=330 ;; # the power-key presses of the profile are not scripted here
   *) echo "device-measure: unknown profile '$PROFILE' (title-10min-audio, sword-route-audio, village-cold-shaders, title-power-wake)" >&2; exit 2 ;;
 esac
+if [ "$PROFILE" = village-cold-shaders ]; then
+  [ "$COLD" -eq 1 ] && echo "device-measure: village-cold-shaders: COLD (files/shader-cache emptied before each run)" || echo "device-measure: village-cold-shaders: WARM (shader cache kept; --cold empties it)"
+elif [ "$COLD" -eq 1 ]; then
+  echo "device-measure: --cold only applies to village-cold-shaders" >&2; exit 2
+fi
 WAIT=${DM_TIMEOUT:-$((LEN + 120))}
 [ -n "$OUT" ] || OUT=build/measure/$PROFILE-$(date +%Y%m%d-%H%M%S)
 mkdir -p "$OUT" || { echo "device-measure: cannot make $OUT" >&2; exit 2; }
@@ -123,13 +133,13 @@ one_run() {
   done
   g=$(A shell 'ps -A | grep -c libguest' 2>/dev/null | tr -d '\r' | head -n 1) || return 2
   [ "${g:-x}" = 0 ] || { echo "device-measure: a libguest.so still runs (count '$g')" >&2; return 2; }
-  if [ "$PROFILE" = village-cold-shaders ]; then
-    A shell run-as $APP sh -c 'mv files/shader-cache files/shader-cache.old.$$ 2>/dev/null; mkdir -p files/shader-cache' >/dev/null 2>&1 || return 2
+  if [ "$PROFILE" = village-cold-shaders ] && [ "$COLD" -eq 1 ]; then
+    A shell run-as $APP sh -c 'mv files/shader-cache files/shader-cache.old.$$ 2>/dev/null; mkdir files/shader-cache && chmod 700 files/shader-cache' >/dev/null 2>&1 || return 2
   fi
   A logcat -c >/dev/null 2>&1 || return 2
   save=m$(date +%s)$i
   start=$(date +%s)
-  A shell am start -n $APP/.Main $PROFILE_EXTRAS --es save "$save" $EXTRA >/dev/null 2>&1 || { echo "device-measure: am start failed" >&2; return 2; }
+  A shell am start -n $APP/.Main $GAME $PROFILE_EXTRAS --es save "$save" $EXTRA >/dev/null 2>&1 || { echo "device-measure: am start failed" >&2; return 2; }
   state=timeout; el=0
   while [ "$el" -lt "$WAIT" ]; do
     sleep "$POLL"; el=$((el + POLL))
@@ -139,6 +149,14 @@ one_run() {
   done
   A logcat -d -s OOT3D >"$base.log" 2>/dev/null || return 2
   A shell run-as $APP cat files/guest.log >"$base.guest.log" 2>/dev/null || : >"$base.guest.log"
+  # the real program must have loaded: the guest's image line names a size of 1 MiB or more (the
+  # test triangle's is 0x278) and no FAIL line
+  if [ "$state" = ok ]; then
+    sz=$(sed -n 's/^guest: image exec 0x[0-9a-f]*+\(0x[0-9a-f]*\) .*/\1/p' "$base.guest.log" | head -n 1)
+    if [ -z "$sz" ] || [ "$((sz))" -lt 1048576 ] || grep -q '^guest: FAIL' "$base.guest.log"; then
+      state="failed: not the game"
+    fi
+  fi
   T1=$(gpu_temp || echo unknown)
   {
     echo "profile=$PROFILE"; echo "tag=$tag"; echo "commit=$COMMIT"; echo "apk=${APK:-none}"

@@ -44,7 +44,7 @@ setup() { # setup <devices text> <thermal values...>
   printf '%s\n' "List of devices attached" "$1" >"$FAKE/devices.txt"; shift
   printf '%s\n' "$@" >"$FAKE/thermal.txt"
   printf 'PERF window\nEND ok\n' >"$FAKE/logcat.txt"
-  printf 'guest: end\n' >"$FAKE/guest.txt"
+  printf 'guest: image exec 0x00100000+0x3c99a8 end 0x005c8000 entry 0x00100000 stack 0x4000\nguest: end\n' >"$FAKE/guest.txt"
   echo 2 >"$FAKE/stay.txt"
   : >"$FAKE/calls.txt"
 }
@@ -74,7 +74,7 @@ ck "END ok: log pulled" $(grep -q 'END ok' "$W/out1/sword-route-audio-1.log"; ec
 ck "END ok: guest.log pulled" $(grep -q 'guest: end' "$W/out1/sword-route-audio-1.guest.log"; echo $?)
 ck "END ok: meta has commit and start temperature" $(grep -q 'commit=abc1234' "$W/out1/sword-route-audio-1.meta" && grep -q 'gpu_thermal_start=40.0' "$W/out1/sword-route-audio-1.meta"; echo $?)
 ck "verdicts printed" $(has "$W/o1" 'perf: END stub' && has "$W/o1" 'perf: CHECK stub same'; echo $?)
-ck "the profile's extras and a fresh save name reach am start" $(grep -q 'am start -n dev.oot3dnative.app/.Main --es input sword.input .*--es save m' "$FAKE/calls.txt"; echo $?)
+ck "the profile's extras and a fresh save name reach am start" $(grep -q 'am start -n dev.oot3dnative.app/.Main --es image code.elf .*--es input sword.input .*--es save m' "$FAKE/calls.txt"; echo $?)
 
 # 2. calls in order: three force-stops (ours, H11's two), wake, unlock, stayon; the restore last.
 C=$FAKE/calls.txt
@@ -132,7 +132,26 @@ kill -TERM $pid; wait $pid; rc=$?
 ck "TERM: exit 130" $([ $rc -eq 130 ]; echo $?)
 ck "TERM: stayon restored at the end" $(tail -n 1 $C | grep -q 'settings put global stay_on_while_plugged_in 2'; echo $?)
 
-# 9. usage
+# 9. the game, not the triangle: image/romfs extras on every profile; a small image makes the run failed.
+ck "every profile's am start carries the game image and romfs" $(for pr in title-10min-audio sword-route-audio village-cold-shaders title-power-wake; do setup "$ONE" 40000; run "$W/og" $pr 1 --out "$W/outg" ; grep -q 'am start .*--es image code.elf --es romfs oot3d.cci:0x2fd800:0x1c00c3f0' $C || echo 1; done | grep -q 1; echo $((1 - $?)))
+setup "$ONE" 40000
+printf 'guest: image exec 0x00100000+0x278 end 0x00101000 entry 0x00100000 stack 0x4000\nguest: end\n' >"$FAKE/guest.txt"
+run "$W/o12" sword-route-audio 1 --out "$W/out12"; rc=$?
+ck "triangle run: failed: not the game" $([ $rc -eq 1 ] && has "$W/out12/sword-route-audio-1.meta" 'state=failed: not the game' && tail -n 1 "$W/o12" | grep -q '^MEASURE-RUN: 0 of 1 '; echo $?)
+setup "$ONE" 40000
+: >"$FAKE/guest.txt"
+run "$W/o13" sword-route-audio 1 --out "$W/out13"; rc=$?
+ck "empty guest.log: failed: not the game" $([ $rc -eq 1 ]; echo $?)
+
+# 10. village: measure 265, interval 1, warm by default (printed), --cold empties the cache first.
+setup "$ONE" 40000
+run "$W/o14" village-cold-shaders 1 --out "$W/out14"
+ck "village warm: extras, WARM printed, no mv" $(grep -q -- '--ei interval 1 --ei profile 1 --ei warmup 0 --ei measure 265' $C && has "$W/o14" 'WARM' && ! grep -q 'shader-cache' $C; echo $?)
+setup "$ONE" 40000
+run "$W/o15" village-cold-shaders 1 --cold --out "$W/out15"
+ck "village --cold: COLD printed, cache moved aside and a 700 directory made" $(has "$W/o15" 'COLD' && grep -q 'shader-cache' $C && grep -q 'chmod 700' $C; echo $?)
+
+# 11. usage
 sh "$SCRIPT" nonsense 1 >"$W/o11" 2>&1; ck "unknown profile: exit 2" $([ $? -eq 2 ]; echo $?)
 
 if [ $bad -eq 0 ]; then echo "DEVICE MEASURE CHECK: PASS $n cases"; else echo "DEVICE MEASURE CHECK: FAIL $bad of $n"; exit 1; fi
