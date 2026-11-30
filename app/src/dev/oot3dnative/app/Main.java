@@ -98,8 +98,10 @@ public final class Main extends Activity {
     // silence) and shows 89 % of the new pictures exactly two refreshes after the one before,
     // against 83 % (rule 1) and 67 % (rule 0, round 111's).
     private static final int SKIP = 4;
-    // Round 155: the threads' placement unless --ei place says otherwise (app.cpp Place).
-    private static final int PLACE = 0;
+    // Round 155: the threads' placement unless --ei place says otherwise (app.cpp Place): both
+    // levers. Measured on the RG DS (docs/perf.md round 155): late pictures -48 % over the sword
+    // route and the village walk; either lever alone did not meet the round's keep rule.
+    private static final int PLACE = 3;
 
     static {
         System.loadLibrary("oot3d");
