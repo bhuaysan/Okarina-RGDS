@@ -26,7 +26,7 @@ screen with no picture as 100 % on time).
 
 D31 (ROADMAP.md): a run meets it when on each screen's display at least 99 % of the new pictures
 are on time and none is 2 or more refreshes late (the load pauses left out), the silence is at
-most 0.1 %, and every second with an underrun holds a load pause. The worse of the two screens
+most 0.15 % (D34 (owner 2026-11-30); D31 said 0.1 %), and every second with an underrun holds a load pause. The worse of the two screens
 counts (the integrator's decision for round 151). The numbers come from the app's lines (app.cpp,
 ontime.h): "MEASURE pictures on the display, top|bottom: ... against the guest's VBlanks: on time
 N, late N (by 2 or more refreshes N), early N, load pauses N", "MEASURE audio over the window
@@ -96,7 +96,9 @@ import re
 import sys
 
 KEEP = 99.0          # D31: at least 99 % on time
-# D31: at most 0.1 % silence - silent * 1000 <= output frames, from the audio line's counts
+# D31 as changed by D34 (owner 2026-11-30): at most 0.15 % silence (was 0.1 %) -
+# silent * 10000 <= output frames * 15, from the audio line's counts
+SILENCE_PER_10000 = 15
 REFRESH_MS = 1000.0 / 60.0
 # The stand-in's load second: fewer guest frames read in it than this. Round 151's review: the
 # round-150 baseline (build/perf/round-150, 10 runs, 3551 seconds) reads 59-62 frames in all but
@@ -477,7 +479,7 @@ def verdict(profile, app_log, guest_log):
     silent, frames = run["silent"], run["output_frames"]
     silence = 100.0 * silent / frames
     outside = [i for i in range(n) if secs[i].underruns > 0 and not holds[i]]
-    sound_ok = silent * 1000 <= frames and not outside  # D31: at most 0.1 %, from the counts
+    sound_ok = silent * 10000 <= frames * SILENCE_PER_10000 and not outside  # D34: 0.15 %
     out.append("attribute: silence %.3f %% (%d of %d output frames), underruns %s, seconds with "
                "underruns outside load pauses %d" % (silence, silent, frames, run["underruns"],
                                                      len(outside)))

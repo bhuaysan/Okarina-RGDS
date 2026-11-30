@@ -31,11 +31,13 @@ exit code; every perf: verdict must be the last line on stdout. The cases:
   old-slow       a round-150 log at 98.7 %: SLOW, the worst second by the longest interval among
                  the seconds that hold no load stand-in
   partial        a log whose window ended early: its line is repeated, the verdict still given
-  at-line        exactly 99.00 % on time and exactly 0.10 % silence: END (round 151's falsifier)
+  at-line        exactly 99.00 % on time and exactly 0.15 % silence: END (round 151's falsifier;
+                 D34, owner 2026-11-30: the silence limit 0.15 %, was 0.1 %)
   standin-frames a round-150 log whose underruns are all in a second with 40 guest frames read:
                  END, that second is the stand-in's load second (round 151's falsifier)
-  silence-counts the review of round 151: "silence 17700 of 16897455 ... (0.10 %)", which is
-                 0.1047 %: SLOW, the silence taken from the counts, not the rounded figure
+  silence-counts the review of round 151: "silence 26200 of 16897455 ... (0.15 %)", which is
+                 0.155 %: SLOW, the silence taken from the counts, not the rounded figure
+  silence-d34    D34 (owner 2026-11-30): 0.12 % silence: END; 0.16 %: SLOW
   no-late-pause  the review of round 151: the pictures fail on the whole, but no second has a late
                  one; a load-pause second's 400 ms interval is the longest: never chosen, the
                  longest of the others (frames 420-480) is
@@ -335,14 +337,14 @@ def main():
     expect("partial", [P, a, g], 0, "perf: END sword-route-audio", contains=("ended early",))
 
     # Round 151's falsifier: D31's two bounds are inclusive. at-line: exactly 99.00 % on time on
-    # the top screen (2970 of 3000) and exactly 0.10 % silence (16900 of 16900000 output frames):
+    # the top screen (2970 of 3000) and exactly 0.15 % silence (25350 of 16900000 output frames):
     # END. standin-frames: a round-150 log whose only underruns fall in a second with 40 guest
     # frames read (the stand-in's load second, < 50) and a 45 ms longest interval: END.
     a = app("at-line", seconds(10) +
             tail(screen("top", 2970, 20, 0, 10, 0), good_bottom, 0.05, 0)[:-1] +
             ["MEASURE audio over the window (352.0 s): read 71885 frames, 204.20 a second (204.55 "
-             "is real time), underruns 0, silence 16900 of 16900000 output frames at 48000 Hz "
-             "(0.10 %), xruns 0"])
+             "is real time), underruns 0, silence 25350 of 16900000 output frames at 48000 Hz "
+             "(0.15 %), xruns 0"])
     expect("at-line", [P, a, g], 0, "perf: END sword-route-audio")
     old = [window(i + 1, i * 60, i * 60 + 60, new=False) for i in range(10)]
     old[4] = window(5, 240, 280, new=False, underruns=3, longest=45.0)
@@ -354,10 +356,14 @@ def main():
 
     a = app("silence-counts", seconds(10) + tail(good_top, good_bottom, 0.05, 0)[:-1] +
             ["MEASURE audio over the window (352.0 s): read 71885 frames, 204.20 a second (204.55 "
-             "is real time), underruns 0, silence 17700 of 16897455 output frames at 48000 Hz "
-             "(0.10 %), xruns 0"])
-    expect("silence-counts", [P, a, g], 0, "perf: SLOW sword-route-audio frames 60-120 audio:silence 368.8",
-           contains=("silence 0.105 %",))
+             "is real time), underruns 0, silence 26200 of 16897455 output frames at 48000 Hz "
+             "(0.15 %), xruns 0"])
+    expect("silence-counts", [P, a, g], 0, "perf: SLOW sword-route-audio frames 60-120 audio:silence 545.8",
+           contains=("silence 0.155 %",))
+    for name, pct, verdict in (("silence-d34-012", 0.12, "perf: END sword-route-audio"),
+                               ("silence-d34-016", 0.16, "perf: SLOW sword-route-audio frames 60-120 audio:silence 563.2")):
+        a = app(name, seconds(10) + tail(good_top, good_bottom, pct, 0))
+        expect(name, [P, a, g], 0, verdict)
     over = {3: {"top": (25, 0, 0, 0, 1), "longest": 400.0}, 7: {"longest": 52.0, "draw": 640.0}}
     a = app("no-late-pause", seconds(10, over) +
             tail(screen("top", 2960, 0, 0, 40, 1), good_bottom, 0.05, 0))
