@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The verdict of one measured device run (ROADMAP item 106, D31): perf: SLOW or perf: END.
+"""The verdict of one measured device run (ROADMAP item 106, D31): perf: SLOW, END or ERROR.
 
 Usage: python3 tools/perf-attribute.py <profile> <log> [<guest.log>]
        python3 tools/perf-attribute.py --check <profile> <log> --row <perf.md> [--tol NAME=VALUE ...]
@@ -14,9 +14,15 @@ The last line on stdout is the verdict, and nothing follows it:
   perf: END <scene>                                   the run meets D31
   perf: SLOW <scene> frames <a>-<b> <side>:<stage> <ms>   it does not, and its worst second is
                                                       guest frames a-b, where <stage> took <ms>
-The lines before it give the numbers the verdict rests on. Exit 0 for either verdict; 2 when the
-log cannot give one (no WINDOW lines, no MEASURE pictures on the display lines, an unknown
-profile): then there is no perf: line, and stderr says why.
+  perf: ERROR <scene> missing <what>                  the log lacks a number the verdict needs:
+                                                      no WINDOW lines, a screen's MEASURE pictures
+                                                      on the display line or the MEASURE audio
+                                                      line's silence (a run without sound), or
+                                                      no picture counted on a screen
+The lines before it give the numbers the verdict rests on. Exit 0 for END and SLOW, 2 for ERROR;
+an unknown profile exits 2 with no perf: line (no scene to name), stderr says why. A missing
+number is never read as a good one (round 151's review: no audio line read as 0 % silence, a
+screen with no picture as 100 % on time).
 
 D31 (ROADMAP.md): a run meets it when on each screen's display at least 99 % of the new pictures
 are on time and none is 2 or more refreshes late (the load pauses left out), the silence is at
@@ -200,15 +206,23 @@ def known_profiles(perf_md):
 
 
 def verdict(profile, app_log, guest_log):
+    """The lines to print, the last one the perf: line, and the exit code."""
+    scene = profile
     run = parse_app(app_log)
     blocks = parse_guest(guest_log) if guest_log else []
     secs = run["seconds"]
-    if not secs:
-        raise SystemExit("perf-attribute: no WINDOW lines in %s (a run with --ei profile 1?)" % app_log)
-    if "top" not in run["screens"] or "bottom" not in run["screens"]:
-        raise SystemExit("perf-attribute: no MEASURE pictures on the display lines for both screens "
-                         "in %s" % app_log)
     out = []
+
+    def error(what):
+        return out + ["perf: ERROR %s missing %s" % (scene, what)], 2
+
+    if not secs:
+        return error("the WINDOW lines (a run with --ei profile 1?)")
+    for k in ("top", "bottom"):
+        if k not in run["screens"]:
+            return error("the MEASURE pictures on the display line of the %s screen" % k)
+    if run["silence"] is None:
+        return error("the MEASURE audio line's silence (a run without sound?)")
     missing = []
     if any(s.display is None for s in secs):
         missing.append("the WINDOW lines' on-time counts")
@@ -228,13 +242,17 @@ def verdict(profile, app_log, guest_log):
         if new:
             v = sc["vblank"]
             counted = v["on"] + v["late"] + v["early"]
-            share = 100.0 * v["on"] / counted if counted else 100.0
+            if counted == 0:
+                return error("pictures on the %s screen's display (none counted)" % k)
+            share = 100.0 * v["on"] / counted
             late2 = v["late2"]
             out.append("attribute: %s on time %.2f %% (%d of %d; late %d, by 2+ %d, early %d; load "
                        "pauses %d left out)" % (k, share, v["on"], counted, v["late"], late2,
                                                 v["early"], v["pauses"]))
         else:
-            share = 100.0 * sc["two"] / sc["intervals"] if sc["intervals"] else 100.0
+            if sc["intervals"] == 0:
+                return error("pictures on the %s screen's display (none counted)" % k)
+            share = 100.0 * sc["two"] / sc["intervals"]
             late2 = sc["later"] if sc["later"] is not None else 0
             out.append("attribute: %s stand-in: 2-refresh share %.2f %% (%d of %d), late (queued "
                        "later) %d" % (k, share, sc["two"], sc["intervals"], late2))
@@ -251,9 +269,6 @@ def verdict(profile, app_log, guest_log):
             own.append(s.b - s.a < STANDIN_FRAMES or s.longest >= 4 * REFRESH_MS)
     holds = [own[i] or (i + 1 < n and own[i + 1]) for i in range(n)]
     silence = run["silence"]
-    if silence is None:
-        missing.append("the MEASURE audio line")
-        silence = 0.0
     outside = [i for i in range(n) if secs[i].underruns > 0 and not holds[i]]
     sound_ok = silence <= SILENCE and not outside
     out.append("attribute: silence %.2f %%, underruns %s, seconds with underruns outside load pauses "
@@ -261,10 +276,9 @@ def verdict(profile, app_log, guest_log):
     if missing:
         out.append("attribute: missing (a log of before round 151): " + "; ".join(missing) +
                    ("; D31's stand-in used" if not new else "; the guest's stages without them"))
-    scene = profile
     if pictures_ok and sound_ok:
         out.append("perf: END %s" % scene)
-        return out
+        return out, 0
     if not pictures_ok:
         if new:
             key = lambda i: (max(d["late"] for d in secs[i].display), secs[i].longest)
@@ -285,7 +299,7 @@ def verdict(profile, app_log, guest_log):
                % (s.label, s.a, s.b, s.longest,
                   ", audio callback p50 %d p95 %d max %d us" % s.callback if s.callback else ""))
     out.append("perf: SLOW %s frames %d-%d %s:%s %.1f" % (scene, s.a, s.b, side, name, ms))
-    return out
+    return out, 0
 
 
 # --- tools/perf-check.sh: a run against the profile's last docs/perf.md row -------------------
@@ -413,12 +427,12 @@ def main(argv):
                          (argv[0], ", ".join(names)))
         return 2
     try:
-        out = verdict(argv[0], argv[1], argv[2] if len(argv) == 3 else None)
+        out, code = verdict(argv[0], argv[1], argv[2] if len(argv) == 3 else None)
     except (SystemExit, OSError) as e:
         sys.stderr.write("%s\n" % e)
         return 2
     print("\n".join(out))
-    return 0
+    return code
 
 
 if __name__ == "__main__":

@@ -33,7 +33,10 @@ exit code; every perf: verdict must be the last line on stdout. The cases:
   standin-frames a round-150 log whose underruns are all in a second with 40 guest frames read:
                  END, that second is the stand-in's load second (round 151's falsifier)
   bad-profile    a profile docs/perf.md does not have: exit 2, no perf: line
-  no-window      a log with no WINDOW line: exit 2, no perf: line
+  no-window      a log with no WINDOW line: perf: ERROR ... missing the WINDOW lines, exit 2
+  no-audio       the review of round 151: no MEASURE audio line (a run without sound), the pictures
+                 good: perf: ERROR ... missing the MEASURE audio line's silence, exit 2, never END
+  no-pictures    a screen with no picture counted: perf: ERROR, never 100 % on time
   check-same     perf-check.sh with a run equal to the profile's last row within the tolerances:
                  perf: CHECK <profile> same, exit 0
   check-worse    the run's silence 0.10 points above the row (tolerance 0.04): worse, exit 1
@@ -277,7 +280,14 @@ def main():
 
     expect("bad-profile", ["no-such-profile", a, g], 2, None)
     a = app("no-window", tail(good_top, good_bottom, 0.05, 0))
-    expect("no-window", [P, a, g], 2, None)
+    expect("no-window", [P, a, g], 2,
+           "perf: ERROR sword-route-audio missing the WINDOW lines (a run with --ei profile 1?)")
+    a = app("no-audio", seconds(10) + tail(good_top, good_bottom, 0.05, 0)[:-1])
+    expect("no-audio", [P, a, g], 2, "perf: ERROR sword-route-audio missing the MEASURE audio "
+           "line's silence (a run without sound?)")
+    a = app("no-pictures", seconds(10) + tail(good_top, screen("bottom", 0, 0, 0, 0, 0), 0.05, 0))
+    expect("no-pictures", [P, a, g], 2, "perf: ERROR sword-route-audio missing pictures on the "
+           "bottom screen's display (none counted)")
 
     # perf-check.sh against a synthetic docs/perf.md.
     md = os.path.join(d, "perf.md")
