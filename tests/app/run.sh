@@ -16,6 +16,13 @@ else
   echo "FAIL: app/push-game.sh:"; sed 's/^/      /' "$FIX/app-push.txt"; fail=1
 fi
 
+# --- round 150 (ROADMAP item 104): tools/recording.sh pull against a fake adb, its filter, a replay with no frame
+if sh tests/app/check-recording.sh "$FIX/app-recording" 2>&1 | tee "$FIX/app-recording.txt" | grep -qx 'RECORDING CHECK: PASS'; then
+  echo "ok:   tools/recording.sh pulls the newest recording or one by name (record, save, the compared log lines only), refuses bad names, an existing destination, no recording, no adb; a replay needs a frame"
+else
+  echo "FAIL: the recording check:"; sed 's/^/      /' "$FIX/app-recording.txt"; fail=1
+fi
+
 # --- round 143: BACK during a run moves the task to the back (source check; Java is not run here)
 if sh tests/app/check-back.sh 2>&1 | tee "$FIX/app-back.txt" | grep -qx 'BACK CHECK: PASS'; then
   echo "ok:   BACK during a run is HOME (moveTaskToBack), reached by the API 33 callback, the manifest opt-in and onBackPressed"
