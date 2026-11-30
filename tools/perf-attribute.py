@@ -40,11 +40,11 @@ display stands in"): the share of intervals of 2 refreshes, "queued: ... later N
 count, and as a load pause a second with fewer than 50 guest frames read (the guest held up by a
 load) or a 4+-refresh longest interval, and the second before it.
 
-The worst second (the SLOW line): when the pictures fail, the second with the most late pictures
-(the worse screen's count; in the stand-in, with no count per second, the longest interval among
-the seconds that hold no load pause), ties by the longest interval; when only the sound fails,
-the one with the most underruns outside load pauses, then the most underruns, then the longest
-interval. Its stage is the largest of the app's draw, present, swap, shader, texture and wait
+The worst second (the SLOW line) is never one that holds a load pause; among the others, when
+the pictures fail, the one with the most late pictures (the worse screen's count), then the most
+2+ late, then the longest interval (the stand-in has no count per second: the longest interval);
+when only the sound fails, the most underruns, then as before. When every second holds a load
+pause: perf: ERROR ... missing a second without a load pause. Its stage is the largest of the app's draw, present, swap, shader, texture and wait
 (queue-wait: the app waiting for the guest's next frame) in its WINDOW line, and the guest's
 game, fault, dsp, compare and copy over the same guest frames from guest.log's "guest: MEASURE"
 blocks (each block's mean per frame times the frames it shares with the second; game without
@@ -286,17 +286,18 @@ def verdict(profile, app_log, guest_log):
     if pictures_ok and sound_ok:
         out.append("perf: END %s" % scene)
         return out, 0
+    # The worst second is never one that holds a load pause (D31 leaves them out; round 151's
+    # review: a pause's long interval won the tie).
+    pool = [i for i in range(n) if not holds[i]]
+    if not pool:
+        return error("a second without a load pause (every second holds one)")
+
+    def late(i, field):
+        return max(d[field] for d in secs[i].display) if new else 0
     if not pictures_ok:
-        if new:
-            key = lambda i: (max(d["late"] for d in secs[i].display), secs[i].longest)
-            pool = range(n)
-        else:
-            key = lambda i: (0, secs[i].longest)
-            pool = [i for i in range(n) if not holds[i]] or list(range(n))
+        key = lambda i: (late(i, "late"), late(i, "late2"), secs[i].longest)
     else:
-        key = lambda i: (secs[i].underruns if not holds[i] else 0, secs[i].underruns,
-                         secs[i].longest)
-        pool = range(n)
+        key = lambda i: (secs[i].underruns, late(i, "late"), late(i, "late2"), secs[i].longest)
     worst = max(pool, key=lambda i: (key(i), -i))
     s = secs[worst]
     stages = [("app", name, ms) for name, ms in s.app.items()]

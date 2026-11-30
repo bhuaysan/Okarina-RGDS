@@ -20,7 +20,8 @@ exit code; every perf: verdict must be the last line on stdout. The cases:
   sound          pictures pass, 0.3 % silence with underruns in a second with no load pause: SLOW
                  at that second
   pause-sound    pictures pass, 0.3 % silence, every underrun in a load-pause second: SLOW all the
-                 same (the silence), at the second with the most underruns
+                 same (the silence), never at a load-pause second: the first of the others
+                 (round 151's review; before, the pause second with the most underruns)
   pause-ok       0.08 % silence, underruns only in a second with a load pause and in one with no
                  new picture at all: END
   outside        0.08 % silence, but one underrun in a second with no load pause near it: SLOW
@@ -34,6 +35,12 @@ exit code; every perf: verdict must be the last line on stdout. The cases:
                  END, that second is the stand-in's load second (round 151's falsifier)
   silence-counts the review of round 151: "silence 17700 of 16897455 ... (0.10 %)", which is
                  0.1047 %: SLOW, the silence taken from the counts, not the rounded figure
+  no-late-pause  the review of round 151: the pictures fail on the whole, but no second has a late
+                 one; a load-pause second's 400 ms interval is the longest: never chosen, the
+                 longest of the others (frames 420-480) is
+  tie-pause      two seconds with 2 late, one of them holding a load pause: the other
+  tie-late2      two seconds with 2 late and the same interval: the one with 2+ late
+  all-pause      every second holds a load pause: perf: ERROR ... missing a second without one
   bad-profile    a profile docs/perf.md does not have: exit 2, no perf: line
   no-window      a log with no WINDOW line: perf: ERROR ... missing the WINDOW lines, exit 2
   no-audio       the review of round 151: no MEASURE audio line (a run without sound), the pictures
@@ -228,7 +235,7 @@ def main():
     over = {2: {"underruns": 9, "top": (20, 0, 0, 0, 1)}, 6: {"underruns": 12, "shader": 950.0},
             7: {"top": (25, 0, 0, 0, 1)}}
     a = app("pause-sound", seconds(10, over) + tail(good_top, good_bottom, 0.30, 21))
-    expect("pause-sound", [P, a, g], 0, "perf: SLOW sword-route-audio frames 360-420 app:shader 950.0")
+    expect("pause-sound", [P, a, g], 0, "perf: SLOW sword-route-audio frames 0-60 app:wait 500.0")
 
     over = {2: {"underruns": 3, "top": (20, 0, 0, 0, 1)},
             5: {"underruns": 2, "top": (0, 0, 0, 0, 0), "bottom": (0, 0, 0, 0, 0)}}
@@ -286,6 +293,22 @@ def main():
              "(0.10 %), xruns 0"])
     expect("silence-counts", [P, a, g], 0, "perf: SLOW sword-route-audio frames 0-60 app:wait 500.0",
            contains=("silence 0.105 %",))
+    over = {3: {"top": (25, 0, 0, 0, 1), "longest": 400.0}, 7: {"longest": 52.0, "draw": 640.0}}
+    a = app("no-late-pause", seconds(10, over) +
+            tail(screen("top", 2960, 0, 0, 40, 1), good_bottom, 0.05, 0))
+    expect("no-late-pause", [P, a, g], 0, "perf: SLOW sword-route-audio frames 420-480 app:draw 640.0")
+    over = {2: {"top": (25, 2, 0, 0, 1), "longest": 300.0},
+            6: {"top": (28, 2, 0, 0, 0), "longest": 45.0, "present": 610.0}}
+    a = app("tie-pause", seconds(10, over) + tail(screen("top", 2960, 40, 0, 0, 1), good_bottom, 0.05, 0))
+    expect("tie-pause", [P, a, g], 0, "perf: SLOW sword-route-audio frames 360-420 app:present 610.0")
+    over = {2: {"top": (28, 2, 0, 0, 0), "longest": 45.0},
+            6: {"top": (28, 2, 1, 0, 0), "longest": 45.0, "swap": 620.0}}
+    a = app("tie-late2", seconds(10, over) + tail(screen("top", 2960, 40, 1, 0, 0), good_bottom, 0.05, 0))
+    expect("tie-late2", [P, a, g], 0, "perf: SLOW sword-route-audio frames 360-420 app:swap 620.0")
+    over = {i: {"top": (25, 1, 0, 0, 1)} for i in range(10)}
+    a = app("all-pause", seconds(10, over) + tail(screen("top", 2960, 40, 0, 0, 10), good_bottom, 0.05, 0))
+    expect("all-pause", [P, a, g], 2, "perf: ERROR sword-route-audio missing a second without a load "
+           "pause (every second holds one)")
     expect("bad-profile", ["no-such-profile", a, g], 2, None)
     a = app("no-window", tail(good_top, good_bottom, 0.05, 0))
     expect("no-window", [P, a, g], 2,
