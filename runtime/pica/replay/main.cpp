@@ -9,6 +9,16 @@
 //       opens the headless GLES 3.2 context (D15), clears an image to the first colour and its
 //       top row to the second, and writes it as a PNG: the smoke test of the GL path. Prints
 //       "pica-replay: GL_RENDERER <name>" and "pica-replay: wrote <out.png> <w>x<h>".
+//   pica-replay frames <capture-dir> <from> <to> [digest]
+//       round 152 (ROADMAP item 107): replays the recording as the app does (replay.h, Session)
+//       and times frames from..to with the replay's stage profile (profile.h), the way the app's
+//       --ei profile 1 does: "pica-replay: frames <from>-<to>: ms parse .. draw .. (<n> draws:
+//       arrays .. config .. gl .. rest ..) ...; us per draw <x>", and the CLOCK_MONOTONIC ns at the
+//       first and after the last timed frame ("monotonic <a> <b>", for `perf report --time` of a
+//       `perf record -k CLOCK_MONOTONIC`). With `digest`, each frame from..to whose two screens
+//       are loaded prints "frame <k> top <crc32> bottom <crc32>": the crc32 of each screen's RGBA
+//       pixels as replay's PNG of that frame holds them (screen_shown; each a read-back, so time
+//       runs without `digest`), so two builds' pictures are compared at every frame. Its last line is the replay's (END, STOP).
 //   pica-replay compare <a.png> <b.png> <tolerance>
 //       compares two PNGs of our own kind (png.h) pixel by pixel: a channel may differ by at
 //       most <tolerance> (D15: a host golden is compared with a tolerance stated per test).
@@ -24,6 +34,7 @@
 
 #include "egl.h"
 #include "png.h"
+#include "profile.h"
 #include "replay.h"
 
 namespace {
@@ -32,6 +43,7 @@ int usage() {
   fprintf(stderr,
           "usage: pica-replay replay <capture-dir> [<frame> <top.png> <bottom.png>]\n"
           "       pica-replay clear <out.png> <width> <height> <RRGGBBAA> <RRGGBBAA>\n"
+          "       pica-replay frames <capture-dir> <from> <to> [digest]\n"
           "       pica-replay compare <a.png> <b.png> <tolerance>\n");
   return 2;
 }
@@ -121,9 +133,98 @@ int compare(char** argv) {
   return code;
 }
 
+// pica-replay frames (round 152): the recording through a Session, frames from..to timed.
+int frames(char** argv, int argc) {
+  uint32_t from, to;
+  if (!number(argv[3], 0, 0xFFFFFFFF, &from) || !number(argv[4], 0, 0xFFFFFFFF, &to) || to < from)
+    return usage();
+  const bool digest = argc == 6;
+  if (digest && strcmp(argv[5], "digest") != 0) return usage();
+  char path[4096];
+  snprintf(path, sizeof path, "%s/capture.bin", argv[2]);
+  FILE* data = fopen(path, "rb");
+  snprintf(path, sizeof path, "%s/index.bin", argv[2]);
+  FILE* index = fopen(path, "rb");
+  if (data == nullptr || index == nullptr) {
+    if (data != nullptr) fclose(data);
+    if (index != nullptr) fclose(index);
+    return fail(argv[2], "cannot open capture.bin and index.bin");
+  }
+  const char* why;
+  if (!headless::open(&why)) return fail("EGL", why);
+  Session* session = session_open();
+  if (session == nullptr) return fail("session", "out of memory");
+  uint8_t entry[16];
+  uint8_t* frame = nullptr;
+  static uint8_t shown[400 * 240 * 4];  // a screen as its PNG holds it (screen_shown)
+  uint32_t k = 0;
+  int code = 0;
+  uint64_t t0 = 0, t1 = 0;
+  // The records' own checks are session_frame()'s; the index is read in order (replay() checks
+  // the offsets, and this mode is for recordings replay() has read).
+  if (fread(entry, 1, 16, index) != 16) code = fail(argv[2], "index.bin has no header");
+  for (; code == 0 && fread(entry, 1, 16, index) == 16; ++k) {
+    const uint32_t size = uint32_t(entry[4] | entry[5] << 8 | entry[6] << 16) | uint32_t(entry[7]) << 24;
+    uint64_t at = 0;
+    for (int i = 15; i >= 8; --i) at = at << 8 | entry[i];
+    uint8_t* grown = static_cast<uint8_t*>(realloc(frame, size));
+    if (grown == nullptr || fseek(data, long(at), SEEK_SET) != 0 || fread(grown, 1, size, data) != size) {
+      frame = grown != nullptr ? grown : frame;
+      code = fail(argv[2], "cannot read a frame record");
+      break;
+    }
+    frame = grown;
+    if (k == from) profile::reset(), t0 = profile::now_ns();
+    profile::on = k >= from && k <= to;
+    const int r = session_frame(session, frame, size, k, nullptr);
+    profile::on = false;
+    if (k == to) t1 = profile::now_ns();
+    if (r != 0) {
+      printf("%s\n", session_line(session));
+      code = r == 3 ? 3 : 2;
+      break;
+    }
+    if (digest && k >= from && k <= to && session_screen_loaded(session, 0) &&
+        session_screen_loaded(session, 1)) {
+      uint32_t crc[2], rows;
+      for (int i = 0; i < 2; ++i) {
+        const uint8_t* p = session_screen(session, i, &rows);
+        crc[i] = 0;
+        if (p == nullptr) continue;
+        screen_shown(p, rows, shown);
+        crc[i] = png::crc32(shown, size_t(rows) * 240 * 4);
+      }
+      printf("frame %u top %08X bottom %08X\n", k, crc[0], crc[1]);
+    }
+  }
+  free(frame);
+  fclose(data);
+  fclose(index);
+  if (code == 0) {
+    using namespace profile;
+    const double ms_draw = double(ns[kDraw] + ns[kDrawArrays] + ns[kDrawConfig] + ns[kDrawGl]) / 1e6;
+    const uint64_t draws = count[kDraw];
+    printf("pica-replay: frames %u-%u: ms parse %.1f draw %.1f (%llu draws: arrays %.1f config %.1f "
+           "gl %.1f rest %.1f) flush %.1f load %.1f transfer %.1f shader %.1f (%llu) texture %.1f "
+           "(%llu); us per draw %.3f; monotonic %llu %llu\n",
+           from, to, double(ns[kParse]) / 1e6, ms_draw, (unsigned long long)draws,
+           double(ns[kDrawArrays]) / 1e6, double(ns[kDrawConfig]) / 1e6, double(ns[kDrawGl]) / 1e6,
+           double(ns[kDraw]) / 1e6, double(ns[kFlush]) / 1e6, double(ns[kLoad]) / 1e6,
+           double(ns[kTransfer]) / 1e6, double(ns[kShader]) / 1e6, (unsigned long long)count[kShader],
+           double(ns[kTexUpload]) / 1e6, (unsigned long long)count[kTexUpload],
+           draws ? 1000.0 * ms_draw / double(draws) : 0.0, (unsigned long long)t0,
+           (unsigned long long)t1);
+    if (k <= to) printf("pica-replay: FAIL the recording has %u frames\n", k), code = 2;
+    else printf("pica: END after %u frames\n", k);
+  }
+  session_close(session);
+  return code;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+  if ((argc == 5 || argc == 6) && strcmp(argv[1], "frames") == 0) return frames(argv, argc);
   if (argc == 3 && strcmp(argv[1], "replay") == 0) return replay(argv[2], nullptr);
   Shot shot = {0, {argc == 6 ? argv[4] : nullptr, argc == 6 ? argv[5] : nullptr}};
   if (argc == 6 && strcmp(argv[1], "replay") == 0)
