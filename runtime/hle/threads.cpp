@@ -305,6 +305,10 @@ void idle_audio(uint64_t at, bool alone) {
 // time and before an audio frame, a wake time before an audio frame. Grid points the clock passes
 // while no VBlank can be raised (no relay event, or "skip PDC" set) go without a pair and are not
 // owed later (t_wait_timeout_skip).
+// ASSUMPTION: at equal ticks the order is GX completions, VBlank, wake time or timeout, audio
+// frame (the code's "audio < wake" is strict; t_wait_order (2) pins timeout before audio frame);
+// flips if a trace of the game's own sleeps and the DSP shows a wake time and an audio frame due
+// at one tick running the other way round.
 void hand_over() {
   g_owner = best_ready();
   while (g_owner == nullptr) {

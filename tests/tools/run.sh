@@ -303,6 +303,21 @@ esac
   echo "ok:   golden-check removes its temporary directory" ||
   { echo "FAIL: golden-check left a temporary directory in $GCB"; fail=1; }
 
+# --- round 155: --device refuses a device set taken before D33 (frames 120/250/600, now +16).
+GCD=$FIX/gc-device; rm -rf "$GCD"; mkdir -p "$GCD/set" "$GCD/dev"
+echo stub >"$GCD/set/renderer.txt"
+expect 2 "golden-check --device: a set without frames.txt is refused" sh tools/golden-check.sh --device "$GCD/dev" "$GCD/set"
+case "$LAST_OUT" in
+  "golden: ERROR the device set "*"pre-D33 frames 120/250/600"*) echo "ok:   --device names the stale frames in one ERROR line" ;;
+  *) echo "FAIL: --device with a stale set: $LAST_OUT"; fail=1 ;;
+esac
+echo "shift 16" >"$GCD/set/frames.txt"
+expect 2 "golden-check: --device with a current set goes on to its next check" env BUILD="$GCB" sh tools/golden-check.sh --device "$GCD/dev" "$GCD/set"
+case "$LAST_OUT" in
+  *"pre-D33"*) echo "FAIL: --device refuses a set marked shift 16: $LAST_OUT"; fail=1 ;;
+  *) echo "ok:   a set marked shift 16 is not refused as stale" ;;
+esac
+
 # --- round 122 (findings, round 116's reviews 180-198) ----------------------------------------
 # (a) Outside a git checkout golden-check prints its own error first: no git "fatal:" line before
 # it. The script is copied into a tree git cannot see (the ceiling stops git's upward search).

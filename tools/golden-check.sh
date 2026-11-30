@@ -53,12 +53,18 @@ MAIN=$(cd "$COMMON/.." && pwd)
 # device's screenshots as a device round writes them) against a device set (default the
 # accepted <main>/build/golden/title-device/), per channel at TOL. No guest run and no renderer
 # probe: both sides are the device's pixels. When frames-dir holds a renderer.txt it must equal
-# the set's. Same last lines and exits as above.
+# the set's. Since D33 the set must say it was taken at the shifted frames (frames.txt, "shift 16");
+# an older set is refused with one ERROR line. Same last lines and exits as above.
 if [ "${1:-}" = "--device" ]; then
   [ "$MAKE" -eq 0 ] || err "--make and --device do not go together"
   DEV=${2:-}
   [ -n "$DEV" ] && [ -d "$DEV" ] || err "--device needs the directory of the device's frames"
   SET=${3:-$MAIN/build/golden/title-device}
+  # The device set was taken at frames 120/250/600 before D33 (round 154); since then the same
+  # moments of the boot are 136/266/616. Until the set is re-taken on the device, comparing is
+  # comparing wrong frames: refuse (a set whose frames.txt says 'shift 16' is current).
+  [ "$(sed -n 's/^shift //p' "$SET/frames.txt" 2>/dev/null | head -n 1)" = "16" ] ||
+    err "the device set $SET holds the pre-D33 frames 120/250/600 (now 136/266/616): re-take it on the device and write 'shift 16' to $SET/frames.txt; not compared"
   PR=${PICA_REPLAY:-$BUILD/pica-replay}
   [ -e "$PR" ] || err "missing $PR"
   [ -e "$SET/renderer.txt" ] || err "$SET/renderer.txt is missing: the set does not name the renderer that made it"
