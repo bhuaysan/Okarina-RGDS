@@ -29,6 +29,9 @@ exit code; every perf: verdict must be the last line on stdout. The cases:
   old-slow       a round-150 log at 98.7 %: SLOW, the worst second by the longest interval among
                  the seconds that hold no load stand-in
   partial        a log whose window ended early: its line is repeated, the verdict still given
+  at-line        exactly 99.00 % on time and exactly 0.10 % silence: END (round 151's falsifier)
+  standin-frames a round-150 log whose underruns are all in a second with 40 guest frames read:
+                 END, that second is the stand-in's load second (round 151's falsifier)
   bad-profile    a profile docs/perf.md does not have: exit 2, no perf: line
   no-window      a log with no WINDOW line: exit 2, no perf: line
   check-same     perf-check.sh with a run equal to the profile's last row within the tolerances:
@@ -253,6 +256,24 @@ def main():
                                      "window; the MEASURE lines cover that part"] +
             tail(good_top, good_bottom, 0.05, 0))
     expect("partial", [P, a, g], 0, "perf: END sword-route-audio", contains=("ended early",))
+
+    # Round 151's falsifier: D31's two bounds are inclusive. at-line: exactly 99.00 % on time on
+    # the top screen (2970 of 3000) and exactly 0.10 % silence (16900 of 16900000 output frames):
+    # END. standin-frames: a round-150 log whose only underruns fall in a second with 40 guest
+    # frames read (the stand-in's load second, < 50) and a 45 ms longest interval: END.
+    a = app("at-line", seconds(10) +
+            tail(screen("top", 2970, 20, 0, 10, 0), good_bottom, 0.05, 0)[:-1] +
+            ["MEASURE audio over the window (352.0 s): read 71885 frames, 204.20 a second (204.55 "
+             "is real time), underruns 0, silence 16900 of 16900000 output frames at 48000 Hz "
+             "(0.10 %), xruns 0"])
+    expect("at-line", [P, a, g], 0, "perf: END sword-route-audio")
+    old = [window(i + 1, i * 60, i * 60 + 60, new=False) for i in range(10)]
+    old[4] = window(5, 240, 280, new=False, underruns=3, longest=45.0)
+    old[5:] = [window(i + 1, i * 60 - 20, i * 60 + 40, new=False) for i in range(5, 10)]
+    a = app("standin-frames", old + tail(
+        screen("top", 0, 0, 0, 0, 0, two=5342, intervals=5375, new=False),
+        screen("bottom", 0, 0, 0, 0, 0, two=5342, intervals=5375, new=False), 0.07, 3))
+    expect("standin-frames", [P, a, g], 0, "perf: END sword-route-audio")
 
     expect("bad-profile", ["no-such-profile", a, g], 2, None)
     a = app("no-window", tail(good_top, good_bottom, 0.05, 0))
