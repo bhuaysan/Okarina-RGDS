@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Round 151 (ROADMAP item 106): tools/perf-attribute.py on synthetic logs.
+"""Round 151 (ROADMAP item 106): tools/perf-attribute.py and tools/perf-check.sh on synthetic logs.
 
 Usage: python3 tests/tools/perf-tools-check.py <scratch dir>
 Prints "PERF TOOLS CHECK: PASS <n> cases" last, or FAIL lines and exits 1.
@@ -31,6 +31,11 @@ exit code; every perf: verdict must be the last line on stdout. The cases:
   partial        a log whose window ended early: its line is repeated, the verdict still given
   bad-profile    a profile docs/perf.md does not have: exit 2, no perf: line
   no-window      a log with no WINDOW line: exit 2, no perf: line
+  check-same     perf-check.sh with a run equal to the profile's last row within the tolerances:
+                 perf: CHECK <profile> same, exit 0
+  check-worse    the run's silence 0.10 points above the row (tolerance 0.04): worse, exit 1
+  check-better   the run's draw 1 ms below the row: better, exit 0
+  check-last     two rows of the profile: the last one is compared
 """
 import os
 import subprocess
@@ -38,6 +43,7 @@ import sys
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 TOOL = os.path.join(ROOT, "tools", "perf-attribute.py")
+CHECK = os.path.join(ROOT, "tools", "perf-check.sh")
 PREFIX = "11-30 02:19:34.319 12019 12052 I OOT3D   : "
 
 fails = []
@@ -251,6 +257,44 @@ def main():
     expect("bad-profile", ["no-such-profile", a, g], 2, None)
     a = app("no-window", tail(good_top, good_bottom, 0.05, 0))
     expect("no-window", [P, a, g], 2, None)
+
+    # perf-check.sh against a synthetic docs/perf.md.
+    md = os.path.join(d, "perf.md")
+    row = ("| 2026-11-30 | `abc1234` (a run) | M5 | the sword route; 204.20 audio frames/s, 50 "
+           "underruns, 0.09 %% silence; on the display top 99.20 %% (3 late), bottom 99.30 %% (0); "
+           "present 1.20, swap 1.56, draw %s ms per guest frame, wait 8.31 | `sword-route-audio` "
+           "with `--ei profile 1` | 29.77 presents/s; mean 29.77 | 22.81 | 43.8 ms | app 1 kB | 50 "
+           "| no |\n")
+    with open(md, "w") as f:
+        f.write("## Log\n\n| Date | Commit | Milestone | Scene | Setting | fps p50 | fps p95 | "
+                "frame p95 | RSS | GPU | Throttled |\n")
+        f.write(row % "9.99")
+        f.write(row % "4.08")
+
+    def check_run(name, silence, draw, code, last_word):
+        global cases
+        cases += 1
+        a = app(name, seconds(3) + tail(screen("top", 9920, 50, 0, 30, 3, two=9920, intervals=10000),
+                                        screen("bottom", 9930, 40, 0, 30, 3, two=9930,
+                                               intervals=10000),
+                                        silence, 52, stages=(8.31, draw, 1.20, 1.56), fps=29.77))
+        env = dict(os.environ, PERF_MD=md)
+        p = subprocess.run(["sh", CHECK, "sword-route-audio", a], capture_output=True, text=True,
+                           env=env)
+        out = p.stdout.splitlines()
+        lastl = out[-1] if out else ""
+        if p.returncode != code or not lastl.startswith("perf: CHECK sword-route-audio " + last_word):
+            fails.append("FAIL %s: exit %d (want %d), last [%s], want [perf: CHECK ... %s]; %s"
+                         % (name, p.returncode, code, lastl, last_word, p.stderr.strip()[:200]))
+        return out
+
+    check_run("check-same", 0.09, 4.08, 0, "same")
+    check_run("check-worse", 0.19, 4.08, 1, "worse: silence")
+    check_run("check-better", 0.09, 3.08, 0, "better: draw")
+    out = check_run("check-last", 0.09, 4.08, 0, "same")
+    if not any("draw same" in l or "same draw" in l for l in out):
+        fails.append("FAIL check-last: the draw was not compared with the last row's 4.08: %s"
+                     % " / ".join(out)[:400])
 
     for f in fails:
         print(f)

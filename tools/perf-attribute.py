@@ -2,6 +2,8 @@
 """The verdict of one measured device run (ROADMAP item 106, D31): perf: SLOW or perf: END.
 
 Usage: python3 tools/perf-attribute.py <profile> <log> [<guest.log>]
+       python3 tools/perf-attribute.py --check <profile> <log> --row <perf.md> [--tol NAME=VALUE ...]
+         (the second form is tools/perf-check.sh's; see there)
 
 <log> is the app's logcat of the run (`adb logcat -d -s OOT3D`, or the bare lines), <guest.log>
 the guest's log of the same run (`run-as dev.oot3dnative.app cat files/guest.log`), both of a run
@@ -286,7 +288,120 @@ def verdict(profile, app_log, guest_log):
     return out
 
 
+# --- tools/perf-check.sh: a run against the profile's last docs/perf.md row -------------------
+def last_row(perf_md, profile):
+    row = None
+    with open(perf_md) as f:
+        for line in f:
+            cells = [c.strip() for c in line.split("|")]
+            if len(cells) > 6 and cells[5].startswith("`%s`" % profile):
+                row = cells
+    return row
+
+
+def row_numbers(cells):
+    scene, fps = cells[4], cells[6]
+    r = {}
+    r["rate"] = num(NUM + r" audio frames/s", scene)
+    r["underruns"] = num(r"([0-9]+) underruns", scene, int)
+    r["silence"] = num(NUM + r" % silence", scene)
+    for k in ("top", "bottom"):
+        m = re.search(r"\b" + k + r"\b[^%]*?" + NUM + r" %", scene)
+        r[k] = float(m.group(1)) if m else None
+    for k in ("present", "swap", "draw", "wait"):
+        r[k] = num(r"\b" + k + r" " + NUM, scene)
+    r["mean_fps"] = num(r"mean " + NUM, fps)
+    return r
+
+
+def run_numbers(app_log, row_on_time):
+    run = parse_app(app_log)
+    r = {"rate": run["rate"], "underruns": run["underruns"], "silence": run["silence"],
+         "mean_fps": run["mean_fps"]}
+    for k in ("top", "bottom"):
+        sc = run["screens"].get(k)
+        r[k] = None
+        if sc is None:
+            continue
+        v = sc["vblank"]
+        if row_on_time and v is not None:
+            counted = v["on"] + v["late"] + v["early"]
+            r[k] = 100.0 * v["on"] / counted if counted else 100.0
+        elif sc["intervals"]:
+            r[k] = 100.0 * sc["two"] / sc["intervals"]
+    for k in ("present", "swap", "draw", "wait"):
+        r[k] = run["stages"].get(k)
+    return r
+
+
+# Which way is worse: +1 higher is worse, -1 lower is worse, 0 neither (only a change).
+DIRECTION = {"rate": -1, "underruns": +1, "silence": +1, "top": -1, "bottom": -1,
+             "present": +1, "swap": +1, "draw": +1, "wait": 0, "mean_fps": -1}
+
+
+def check(profile, app_log, perf_md, tolerances):
+    cells = last_row(perf_md, profile)
+    if cells is None:
+        raise SystemExit("perf-check: no row of profile %s in %s" % (profile, perf_md))
+    row = row_numbers(cells)
+    on_time = "on time" in cells[4]
+    run = run_numbers(app_log, on_time)
+    out = ["check: against the row of %s (%s)" % (cells[1], cells[2][:60])]
+    worse, better, changed = [], [], []
+    for k in ("rate", "underruns", "silence", "top", "bottom", "present", "swap", "draw", "wait",
+              "mean_fps"):
+        a, b = run.get(k), row.get(k)
+        tol = tolerances.get(k)
+        if a is None or b is None or tol is None:
+            out.append("check: %s not compared (run %s, row %s)" % (k, a, b))
+            continue
+        d = a - b
+        word = "same"
+        if abs(d) > tol:
+            sign = DIRECTION[k]
+            word = "changed" if sign == 0 else ("worse" if d * sign > 0 else "better")
+        item = "%s %g (row %g, tolerance %g)" % (k, a, b, tol)
+        {"worse": worse, "better": better, "changed": changed}.get(word, []).append(item)
+        out.append("check: %s %s" % (word, item))
+    if worse:
+        out.append("perf: CHECK %s worse: %s" % (profile, "; ".join(worse)))
+        return out, 1
+    if better:
+        out.append("perf: CHECK %s better: %s" % (profile, "; ".join(better)))
+        return out, 0
+    out.append("perf: CHECK %s same" % profile)
+    return out, 0
+
+
 def main(argv):
+    perf_md = None
+    if argv and argv[0] == "--check":
+        args = argv[1:]
+        tolerances = {}
+        rest = []
+        i = 0
+        while i < len(args):
+            if args[i] == "--row" and i + 1 < len(args):
+                perf_md = args[i + 1]
+                i += 2
+            elif args[i] == "--tol" and i + 1 < len(args) and "=" in args[i + 1]:
+                k, v = args[i + 1].split("=", 1)
+                tolerances[k] = float(v)
+                i += 2
+            else:
+                rest.append(args[i])
+                i += 1
+        if len(rest) != 2 or perf_md is None:
+            sys.stderr.write("usage: perf-attribute.py --check <profile> <log> --row <perf.md> "
+                             "[--tol NAME=VALUE ...]\n")
+            return 2
+        try:
+            out, code = check(rest[0], rest[1], perf_md, tolerances)
+        except (SystemExit, OSError) as e:
+            sys.stderr.write("%s\n" % e)
+            return 2
+        print("\n".join(out))
+        return code
     if len(argv) not in (2, 3):
         sys.stderr.write(__doc__.split("\n\n")[1] + "\n")
         return 2

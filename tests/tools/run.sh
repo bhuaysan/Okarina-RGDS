@@ -542,10 +542,11 @@ fi
 # (tests/tools/perf-tools-check.py): END and SLOW by D31 - the worse screen, late by 2+, the
 # silence, underruns only in load-pause seconds - the worst second and its largest stage of the
 # app's and the guest's, a round-150 log by D31's stand-in, a window ended early, a bad profile
-# and a log with no WINDOW line refused with no perf: line.
+# and a log with no WINDOW line refused with no perf: line; perf-check.sh against a synthetic
+# perf.md: same, worse, better, and the last row of the profile the one compared.
 if python3 tests/tools/perf-tools-check.py "$FIX/perf-tools" >"$FIX/perf-tools.txt" 2>&1 &&
    tail -n 1 "$FIX/perf-tools.txt" | grep -q '^PERF TOOLS CHECK: PASS [0-9]* cases$'; then
-  echo "ok:   tools/perf-attribute.py on synthetic logs: $(tail -n 1 "$FIX/perf-tools.txt" | sed 's/.*PASS //')"
+  echo "ok:   tools/perf-attribute.py and tools/perf-check.sh on synthetic logs: $(tail -n 1 "$FIX/perf-tools.txt" | sed 's/.*PASS //')"
 else
   echo "FAIL: the perf tools' check:"; sed 's/^/      /' "$FIX/perf-tools.txt" | tail -n 12; fail=1
 fi
