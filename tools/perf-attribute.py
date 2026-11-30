@@ -30,7 +30,7 @@ most 0.1 %, and every second with an underrun holds a load pause. The worse of t
 counts (the integrator's decision for round 151). The numbers come from the app's lines (app.cpp,
 ontime.h): "MEASURE pictures on the display, top|bottom: ... against the guest's VBlanks: on time
 N, late N (by 2 or more refreshes N), early N, load pauses N", "MEASURE audio over the window
-... (x %)", and each second's WINDOW line ("on the display top: on time N, late N (2+ N), early N,
+silence N of M output frames ..." (N / M, not the rounded "(x %)"), and each second's WINDOW line ("on the display top: on time N, late N (2+ N), early N,
 load pauses N; bottom: ..."). A second holds a load pause when it or the second after it counts
 one (the pause is counted at the picture that ends it), or when it has no new picture at all.
 
@@ -54,7 +54,7 @@ import re
 import sys
 
 KEEP = 99.0          # D31: at least 99 % on time
-SILENCE = 0.1        # D31: at most 0.1 % silence
+# D31: at most 0.1 % silence - silent * 1000 <= output frames, from the audio line's counts
 REFRESH_MS = 1000.0 / 60.0
 STANDIN_FRAMES = 50  # the stand-in's load second: fewer guest frames read than this
 
@@ -131,7 +131,8 @@ def parse_screen(text):
 
 
 def parse_app(path):
-    run = {"seconds": [], "screens": {}, "silence": None, "underruns": None, "partial": None,
+    run = {"seconds": [], "screens": {}, "silence": None, "silent": None, "output_frames": None,
+           "underruns": None, "partial": None,
            "rate": None, "mean_fps": None, "stages": {}}
     for t in lines_of(path):
         if t.startswith("WINDOW "):
@@ -145,6 +146,10 @@ def parse_app(path):
                 run["screens"][s["screen"]] = s
         elif t.startswith("MEASURE audio over the window"):
             run["silence"] = num(r"\(" + NUM + r" %\)", t)
+            # Round 151's review: the verdict takes the counts, not the rounded "(x.xx %)".
+            c = re.search(r"silence ([0-9]+) of ([0-9]+) output frames", t)
+            if c:
+                run["silent"], run["output_frames"] = int(c.group(1)), int(c.group(2))
             run["underruns"] = num(r"underruns ([0-9]+)", t, int)
             run["rate"] = num(r", " + NUM + r" a second", t)
         elif t.startswith("MEASURE window ended early"):
@@ -221,7 +226,7 @@ def verdict(profile, app_log, guest_log):
     for k in ("top", "bottom"):
         if k not in run["screens"]:
             return error("the MEASURE pictures on the display line of the %s screen" % k)
-    if run["silence"] is None:
+    if run["silent"] is None or not run["output_frames"]:
         return error("the MEASURE audio line's silence (a run without sound?)")
     missing = []
     if any(s.display is None for s in secs):
@@ -268,11 +273,13 @@ def verdict(profile, app_log, guest_log):
         else:
             own.append(s.b - s.a < STANDIN_FRAMES or s.longest >= 4 * REFRESH_MS)
     holds = [own[i] or (i + 1 < n and own[i + 1]) for i in range(n)]
-    silence = run["silence"]
+    silent, frames = run["silent"], run["output_frames"]
+    silence = 100.0 * silent / frames
     outside = [i for i in range(n) if secs[i].underruns > 0 and not holds[i]]
-    sound_ok = silence <= SILENCE and not outside
-    out.append("attribute: silence %.2f %%, underruns %s, seconds with underruns outside load pauses "
-               "%d" % (silence, run["underruns"], len(outside)))
+    sound_ok = silent * 1000 <= frames and not outside  # D31: at most 0.1 %, from the counts
+    out.append("attribute: silence %.3f %% (%d of %d output frames), underruns %s, seconds with "
+               "underruns outside load pauses %d" % (silence, silent, frames, run["underruns"],
+                                                     len(outside)))
     if missing:
         out.append("attribute: missing (a log of before round 151): " + "; ".join(missing) +
                    ("; D31's stand-in used" if not new else "; the guest's stages without them"))
@@ -330,7 +337,9 @@ def row_numbers(cells):
 
 def run_numbers(app_log, row_on_time):
     run = parse_app(app_log)
-    r = {"rate": run["rate"], "underruns": run["underruns"], "silence": run["silence"],
+    exact = 100.0 * run["silent"] / run["output_frames"] if run["output_frames"] else None
+    r = {"rate": run["rate"], "underruns": run["underruns"],
+         "silence": exact if exact is not None else run["silence"],
          "mean_fps": run["mean_fps"]}
     for k in ("top", "bottom"):
         sc = run["screens"].get(k)

@@ -32,6 +32,8 @@ exit code; every perf: verdict must be the last line on stdout. The cases:
   at-line        exactly 99.00 % on time and exactly 0.10 % silence: END (round 151's falsifier)
   standin-frames a round-150 log whose underruns are all in a second with 40 guest frames read:
                  END, that second is the stand-in's load second (round 151's falsifier)
+  silence-counts the review of round 151: "silence 17700 of 16897455 ... (0.10 %)", which is
+                 0.1047 %: SLOW, the silence taken from the counts, not the rounded figure
   bad-profile    a profile docs/perf.md does not have: exit 2, no perf: line
   no-window      a log with no WINDOW line: perf: ERROR ... missing the WINDOW lines, exit 2
   no-audio       the review of round 151: no MEASURE audio line (a run without sound), the pictures
@@ -89,8 +91,8 @@ def screen(name, on, late, late2, early, pauses, two=None, intervals=None, later
 
 def audio(silence, underruns):
     return ("MEASURE audio over the window (352.0 s): read 71885 frames, 204.20 a second (204.55 "
-            "is real time), underruns %d, silence 29283 of 16897455 output frames at 48000 Hz "
-            "(%.2f %%), xruns 0" % (underruns, silence))
+            "is real time), underruns %d, silence %d of 16897455 output frames at 48000 Hz "
+            "(%.2f %%), xruns 0" % (underruns, int(silence * 168974.55), silence))
 
 
 def tail(top, bottom, silence, underruns, stages=(8.0, 4.27, 1.23, 1.59), fps=29.73):
@@ -278,6 +280,12 @@ def main():
         screen("bottom", 0, 0, 0, 0, 0, two=5342, intervals=5375, new=False), 0.07, 3))
     expect("standin-frames", [P, a, g], 0, "perf: END sword-route-audio")
 
+    a = app("silence-counts", seconds(10) + tail(good_top, good_bottom, 0.05, 0)[:-1] +
+            ["MEASURE audio over the window (352.0 s): read 71885 frames, 204.20 a second (204.55 "
+             "is real time), underruns 0, silence 17700 of 16897455 output frames at 48000 Hz "
+             "(0.10 %), xruns 0"])
+    expect("silence-counts", [P, a, g], 0, "perf: SLOW sword-route-audio frames 0-60 app:wait 500.0",
+           contains=("silence 0.105 %",))
     expect("bad-profile", ["no-such-profile", a, g], 2, None)
     a = app("no-window", tail(good_top, good_bottom, 0.05, 0))
     expect("no-window", [P, a, g], 2,
