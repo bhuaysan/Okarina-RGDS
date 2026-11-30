@@ -74,15 +74,20 @@ that fits:
   guest    published after the display needed it: publish > due - composite-to-present
   sched    the render thread or the guest's main thread waited for a CPU > SCHED_MS
   query    the count path's queries waited > QUERY_MS
-  drift    within DRIFT_S of a predicted slip (below)
   unknown  none of these
-"attribute: late pictures ..." gives each class's share. The drift: each WINDOW line gives the
+"attribute: late pictures ..." gives each class's share. A guest whose clock runs slow against the
+display publishes its frames later and later: such a picture shows up as guest, not as a class of
+its own.
+
+The drift is not a class (the integrator's decision after round 153's review: a slip phase fitted
+to the late pictures it then classed took pictures nothing explained). Each WINDOW line gives the
 displays' refresh periods measured over its second and the guest's VBlanks a real second;
-"attribute: drift <ppm>" is the guest's VBlank rate against the top display's refresh rate over
-the run, (guest / display - 1) x 1e6, and one clock slips one refresh past the other every
-1 / |guest - display| seconds. The slips' times need a phase no line gives: it is the one that
-puts the most of the late pictures left after the first four classes within DRIFT_S of a slip,
-and it counts only when those fall at two slips or more and the slips are MIN_SLIP_S or more apart.
+"attribute: drift <ppm>, slip every <s> s, <n> slips predicted in the window" is the guest's
+VBlank rate against the top display's refresh rate over the run, (guest / display - 1) x 1e6; one
+clock slips one refresh past the other every 1 / |guest - display| seconds, and the window (the
+guest's publish-time spans summed) holds <n> of them, from the WINDOW lines only.
+"attribute: unknown <u> late pictures against <n> predicted slips" puts the two counts side by
+side for a reader; no late picture is matched to a slip.
 """
 import re
 import sys
@@ -109,11 +114,6 @@ APP_MS = 33.3
 # its refresh.
 SCHED_MS = 4.0
 QUERY_MS = 4.0
-# The brief's window around a predicted slip (round 153).
-DRIFT_S = 1.0
-# Slips closer than twice that window (2 x DRIFT_S wide) leave every late picture near one: the
-# class would say nothing.
-MIN_SLIP_S = 4.0 * DRIFT_S
 
 NUM = r"([0-9]+(?:\.[0-9]+)?)"
 
@@ -296,7 +296,8 @@ def parse_guest(path):
 
 def drift(secs):
     """The guest's VBlank rate against the top display's over the run (round 153): (ppm, guest Hz,
-    top Hz, bottom Hz, seconds between slips or None), or None when the WINDOW lines lack it."""
+    top Hz, bottom Hz, seconds between slips or None, slips predicted in the window), or None when
+    the WINDOW lines lack it."""
     if not secs or any(s.refresh is None for s in secs):
         return None
     hz = {}
@@ -312,11 +313,12 @@ def drift(secs):
     guest = vb / span
     ppm = (guest / hz["top"] - 1.0) * 1e6
     slip = 1.0 / abs(guest - hz["top"]) if guest != hz["top"] else None
-    return ppm, guest, hz["top"], hz["bottom"], slip
+    slips = int(span / slip) if slip else 0
+    return ppm, guest, hz["top"], hz["bottom"], slip, slips
 
 
-def classify_late(lates, slip):
-    """Each late picture's class (round 153; the module's doc), and a line on the slips' phase."""
+def classify_late(lates):
+    """Each late picture's class, the first that fits (round 153; the module's doc)."""
     classes = []
     for d in lates:
         if d["parse"] + d["draw"] + d["present"] + d["swap"] > APP_MS:
@@ -328,31 +330,9 @@ def classify_late(lates, slip):
         elif d["query"] > QUERY_MS:
             c = "query"
         else:
-            c = None
+            c = "unknown"
         classes.append(c)
-    rest = [i for i, c in enumerate(classes) if c is None]
-    note = None
-    if slip is not None and slip >= MIN_SLIP_S and rest:
-        best, best_t0 = set(), 0.0
-        steps = int(slip / 0.05)
-        for j in range(steps):
-            t0 = j * 0.05
-            hit, slips = set(), set()
-            for i in rest:
-                x = lates[i]["at"] - t0
-                n = round(x / slip)
-                if abs(x - n * slip) <= DRIFT_S:
-                    hit.add(i)
-                    slips.add(n)
-            if len(slips) >= 2 and len(hit) > len(best):
-                best, best_t0 = hit, t0
-        for i in best:
-            classes[i] = "drift"
-        note = ("attribute: predicted slips every %.1f s from %.2f s (the phase that holds the most "
-                "late pictures left): %d within %.0f s of one" % (slip, best_t0, len(best), DRIFT_S)
-                if best else "attribute: predicted slips every %.1f s: no phase holds late pictures "
-                "at two slips" % slip)
-    return [c or "unknown" for c in classes], note
+    return classes
 
 
 def late_lines(run, new):
@@ -362,13 +342,12 @@ def late_lines(run, new):
     if dr is None:
         out.append("attribute: drift missing (WINDOW lines without the refresh periods: a log of "
                    "before round 153)")
-        slip = None
     else:
-        ppm, guest, top, bottom, slip = dr
-        out.append("attribute: drift %+.0f ppm (guest %.4f VBlanks a second, top display %.4f Hz, "
-                   "bottom %s); %s" % (ppm, guest, top,
-                                       "%.4f Hz" % bottom if bottom else "no period",
-                                       "a slip every %.1f s" % slip if slip else "no slip"))
+        ppm, guest, top, bottom, slip, slips = dr
+        out.append("attribute: drift %+.0f ppm, %s, %d slips predicted in the window (guest %.4f "
+                   "VBlanks a second, top display %.4f Hz, bottom %s)" % (
+                       ppm, "slip every %.1f s" % slip if slip else "no slip", slips, guest, top,
+                       "%.4f Hz" % bottom if bottom else "no period"))
     late = sum(run["screens"][k]["vblank"]["late"] for k in ("top", "bottom")
                if k in run["screens"] and run["screens"][k]["vblank"]) if new else 0
     lates = run["late"]
@@ -377,15 +356,15 @@ def late_lines(run, new):
             out.append("attribute: late pictures %d not attributed: no LATE lines (a log of before "
                        "round 153)" % late)
         return out
-    classes, note = classify_late(lates, slip)
-    if note:
-        out.append(note)
-    order = ("app", "guest", "sched", "query", "drift", "unknown")
+    classes = classify_late(lates)
+    order = ("app", "guest", "sched", "query", "unknown")
     n = len(lates)
     out.append("attribute: late pictures %d (LATE lines %d%s): %s" % (
         late, n, ", the cap reached" if run["late_cap"] else "",
         ", ".join("%s %.1f %% (%d)" % (c, 100.0 * classes.count(c) / n, classes.count(c))
                   for c in order)))
+    out.append("attribute: unknown %d late pictures against %s predicted slips" % (
+        classes.count("unknown"), dr[5] if dr is not None else "no"))
     return out
 
 

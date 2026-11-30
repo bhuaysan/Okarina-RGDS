@@ -152,7 +152,8 @@ python3 tools/perf-attribute.py sword-route-audio "$TA/measure-ontime.log" >"$TA
 set -e
 if [ "$rpa" -eq 0 ] && tail -n 1 "$TA/perf-attribute.txt" | grep -q '^perf: SLOW sword-route-audio frames [0-9]*-[0-9]* app:[a-z]* [0-9.]*$' &&
    ! grep -q 'missing' "$TA/perf-attribute.txt" &&
-   grep -q '^attribute: drift [+-][0-9]* ppm (guest [0-9.]* VBlanks a second, top display [0-9.]* Hz' "$TA/perf-attribute.txt" &&
+   grep -q '^attribute: drift [+-][0-9]* ppm, \(slip every [0-9.]* s\|no slip\), [0-9]* slips predicted in the window (guest [0-9.]* VBlanks a second, top display [0-9.]* Hz' "$TA/perf-attribute.txt" &&
+   grep -q '^attribute: unknown [0-9]* late pictures against [0-9]* predicted slips$' "$TA/perf-attribute.txt" &&
    grep -q '^attribute: late pictures \([0-9]*\) (LATE lines \1): app ' "$TA/perf-attribute.txt"; then
   echo "ok:   tools/perf-attribute.py reads the app's own WINDOW, MEASURE and LATE lines (a run with late pictures: perf: SLOW, no field missing, the drift, every late picture classed; round 153)"
 else

@@ -73,22 +73,30 @@ exit code; every perf: verdict must be the last line on stdout. The cases:
   check-last     two rows of the profile: the last one is compared
 Round 153 (ROADMAP item 113 (d), (e)):
   drift          WINDOW lines with the top display at 16.66667 ms and the guest at 59.94 VBlanks a
-                 second: "attribute: drift -1000 ppm", a slip every 16.7 s; the verdict unchanged
+                 second: "attribute: drift -1000 ppm", a slip every 16.7 s, 0 in a 10 s window; the
+                 verdict unchanged
   late-classes   eight LATE lines: one over APP_MS, one over APP_MS that was also published late
                  (app: first match wins), one published after it was due less the latency, one
                  with the render thread's run-queue wait over SCHED_MS, one with the query wait
                  over QUERY_MS, two at 2.0 s and 18.67 s (one slip apart) and one at 9.0 s with
-                 unread waits (-1): app 25 %, guest, sched, query 12.5 % each, drift 25 %, unknown
-                 12.5 %; printed before the perf: line; the cap's line named
-  late-noslip    the guest at 59.7 VBlanks a second (a slip every 3.3 s, under MIN_SLIP_S): no
-                 late picture is drift
+                 unread waits (-1): app 25 %, guest, sched, query 12.5 % each, unknown 37.5 % (no
+                 drift class: the fix round), 3 unknown against 1 predicted slip; printed before
+                 the perf: line; the cap's line named
+  late-noslip    the guest at 59.7 VBlanks a second: a slip every 3.3 s, 3 in the window; the two
+                 late pictures unknown
   late-old       late pictures and no LATE line: said, not attributed
 Falsify round 153:
   drift-weights  two WINDOW lines of different counts: the guest's VBlanks over the summed spans,
                  the top display's refreshes over their summed time, the bottom's not the reference
-  late-window    late pictures one slip apart and one 2.5 s off the third slip: 2 drift, 1 unknown;
-                 the guest's main thread's run-queue wait alone: sched
-  late-one       one late picture left: no phase, unknown
+  late-window    late pictures one slip apart and one 2.5 s off the third slip: 3 unknown (the fix
+                 round); the guest's main thread's run-queue wait alone: sched
+  late-one       one late picture left: unknown
+Round 153's fix round (the falsifier's blocker: the slip phase was fitted to the pictures it then
+classed as drift):
+  late-unexplained  unexplained late pictures at 10, 26, 60 and 95 s, slips every 16.7 s over a
+                 100 s window: unknown 100 %, "unknown 4 late pictures against 6 predicted slips"
+                 (fca5101's tool: drift 75 %)
+  late-random    30 unexplained late pictures at seeded random times in 120 s: unknown 100 %
 """
 import os
 import subprocess
@@ -470,9 +478,9 @@ def main():
                            for i in range(n)})
 
     a = app("drift", refreshed(10, 59.94) + tail(good_top, good_bottom, 0.05, 0))
-    expect_lines("drift", [P, a, g], ["attribute: drift -1000 ppm (guest 59.9400 VBlanks a second, "
-                                      "top display 60.0000 Hz, bottom 60.0000 Hz); a slip every "
-                                      "16.7 s"])
+    expect_lines("drift", [P, a, g], ["attribute: drift -1000 ppm, slip every 16.7 s, 0 slips "
+                                      "predicted in the window (guest 59.9400 VBlanks a second, "
+                                      "top display 60.0000 Hz, bottom 60.0000 Hz)"])
     expect("drift-verdict", [P, a, g], 0, "perf: END sword-route-audio")
 
     lates = [late("top", 3.0, parse=20.0, draw=14.0),                    # app
@@ -480,22 +488,21 @@ def main():
              late("top", 5.0, publish=30.0),                             # guest (30 > 40 - 16.7)
              late("top", 6.0, render=5.0),                               # sched
              late("top", 7.0, query=5.0),                                # query
-             late("bottom", 2.0), late("bottom", 18.667),                # drift: one slip apart
+             late("bottom", 2.0), late("bottom", 18.667),                # unknown: one slip apart
              late("bottom", 9.0, render=-1.0, main=-1.0)]                # unknown
     a = app("late-classes", refreshed(25, 59.94) + lates +
             ["LATE: 2000 lines printed, the cap: later late pictures are counted, not printed"] +
             tail(screen("top", 2980, 5, 0, 15, 0), screen("bottom", 2990, 3, 0, 7, 0), 0.05, 0))
     expect_lines("late-classes", [P, a, g], [
-        "attribute: predicted slips every 16.7 s from ",
         "attribute: late pictures 8 (LATE lines 8, the cap reached): app 25.0 % (2), guest 12.5 % "
-        "(1), sched 12.5 % (1), query 12.5 % (1), drift 25.0 % (2), unknown 12.5 % (1)"])
+        "(1), sched 12.5 % (1), query 12.5 % (1), unknown 37.5 % (3)",
+        "attribute: unknown 3 late pictures against 1 predicted slips"])
 
     a = app("late-noslip", refreshed(10, 59.7) + [late("top", 2.0), late("top", 5.333)] +
             tail(screen("top", 2980, 2, 0, 18, 0), good_bottom, 0.05, 0))
     expect_lines("late-noslip", [P, a, g], [
-        "a slip every 3.3 s",
-        "attribute: late pictures 7 (LATE lines 2): app 0.0 % (0), guest 0.0 % (0), sched 0.0 % "
-        "(0), query 0.0 % (0), drift 0.0 % (0), unknown 100.0 % (2)"])
+        "slip every 3.3 s, 3 slips predicted in the window",
+        "attribute: late pictures 7 (LATE lines 2): " + "%sunknown 100.0 %% (2)" % "app 0.0 % (0), guest 0.0 % (0), sched 0.0 % (0), query 0.0 % (0), "])
 
     a = app("late-old", seconds(10) + tail(screen("top", 2980, 2, 0, 18, 0), good_bottom, 0.05, 0))
     expect_lines("late-old", [P, a, g], [
@@ -517,23 +524,39 @@ def main():
                               rwin(1, 20.0, 50, 25.0, 40, 40.0, 40)] +
             tail(good_top, good_bottom, 0.05, 0))
     expect_lines("drift-weights", [P, a, g], [
-        "attribute: drift -75556 ppm (guest 53.3333 VBlanks a second, top display 57.6923 Hz, "
-        "bottom 40.0000 Hz); a slip every 0.2 s"])
+        "attribute: drift -75556 ppm, slip every 0.2 s, 13 slips predicted in the window (guest "
+        "53.3333 VBlanks a second, top display 57.6923 Hz, bottom 40.0000 Hz)"])
 
     a = app("late-window", refreshed(60, 59.94) +
             [late("top", 2.0), late("top", 18.67), late("top", 37.84), late("top", 50.0, main=5.0)] +
             tail(screen("top", 2980, 4, 0, 16, 0), good_bottom, 0.05, 0))
     expect_lines("late-window", [P, a, g], [
-        "attribute: predicted slips every 16.7 s from ",
         "attribute: late pictures 9 (LATE lines 4): app 0.0 % (0), guest 0.0 % (0), sched 25.0 % "
-        "(1), query 0.0 % (0), drift 50.0 % (2), unknown 25.0 % (1)"])
+        "(1), query 0.0 % (0), unknown 75.0 % (3)"])
 
     a = app("late-one", refreshed(60, 59.94) + [late("top", 20.0)] +
             tail(screen("top", 2980, 1, 0, 19, 0), good_bottom, 0.05, 0))
     expect_lines("late-one", [P, a, g], [
-        "attribute: predicted slips every 16.7 s: no phase holds late pictures at two slips",
         "attribute: late pictures 6 (LATE lines 1): app 0.0 % (0), guest 0.0 % (0), sched 0.0 % "
-        "(0), query 0.0 % (0), drift 0.0 % (0), unknown 100.0 % (1)"])
+        "(0), query 0.0 % (0), unknown 100.0 % (1)"])
+
+    # The fix round: the falsifier's repro. Late pictures nothing explains stay unknown, whatever
+    # the slips; their count is set beside the slips predicted from the WINDOW lines alone.
+    a = app("late-unexplained", refreshed(100, 59.94) +
+            [late("top", t) for t in (10.0, 26.0, 60.0, 95.0)] +
+            tail(screen("top", 2980, 4, 0, 16, 0), good_bottom, 0.05, 0))
+    expect_lines("late-unexplained", [P, a, g], [
+        "attribute: drift -1000 ppm, slip every 16.7 s, 6 slips predicted in the window",
+        "attribute: late pictures 9 (LATE lines 4): " + "%sunknown 100.0 %% (4)" % "app 0.0 % (0), guest 0.0 % (0), sched 0.0 % (0), query 0.0 % (0), ",
+        "attribute: unknown 4 late pictures against 6 predicted slips"])
+    import random
+    rnd = random.Random(153)
+    a = app("late-random", refreshed(120, 59.94) +
+            [late("top", rnd.uniform(1.0, 119.0)) for _ in range(30)] +
+            tail(screen("top", 2950, 30, 0, 20, 0), good_bottom, 0.05, 0))
+    expect_lines("late-random", [P, a, g], [
+        "attribute: late pictures 35 (LATE lines 30): " + "%sunknown 100.0 %% (30)" % "app 0.0 % (0), guest 0.0 % (0), sched 0.0 % (0), query 0.0 % (0), ",
+        "attribute: unknown 30 late pictures against 7 predicted slips"])
 
     # perf-check.sh against a synthetic docs/perf.md.
     md = os.path.join(d, "perf.md")
