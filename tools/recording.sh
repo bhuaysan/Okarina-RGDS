@@ -32,9 +32,9 @@
 # "# frame <n> gx <lists> <hash>" (every 600 frames: the command lists the game had handed to the
 # GPU by then, counted and hashed; docs/guest-process.md section 11) must be the replay's
 # "guest: gx frame <n> lists <lists> hash <hash>", for every such frame up to the replay's last.
-# The app's lines must be the replay's first lines, all of them in order: the app stopped the
-# guest within its last frame, the replay runs that frame to its end, so a few more lines may
-# follow in the replay. A record without "# end at frame <n>" (the guest was killed) is replayed
+# The app's lines must be the replay's first lines, all of them in order: the replay runs MARGIN
+# (default 300) frames past the record's end frame, since the app's guest may still print the
+# game's answer to its last input after it (a HOME as the app ends), so more lines may follow. A record without "# end at frame <n>" (the guest was killed) is replayed
 # to its last "# frame <n> ..." (every 600 frames), and then the replay's lines must be the app's
 # first lines: the app's run went on past that frame.
 #
@@ -47,7 +47,8 @@
 #   RECORDING: ERROR <what>                 it could not pull or replay (exit 2)
 # Environment: ADB (the adb binary), SERIAL (adb -s), RECORDINGS (where pull puts them; default
 #   build/recordings), ROM (as tools/golden-check.sh), BUILD
-#   (default build: guest/guest and import/code.elf), TIMEOUT (seconds for the replay; default
+#   (default build: guest/guest and import/code.elf), MARGIN (frames replayed past the end frame;
+#   default 300), TIMEOUT (seconds for the replay; default
 #   60 + frames / 20).
 set -eu
 cd "$(dirname "$0")/.."
@@ -105,18 +106,27 @@ case ${1:-} in
     WORK=$(mktemp -d)
     trap 'rm -rf "$WORK"' EXIT
     cp -R "$DIR/save" "$WORK/save"
+    # Round 150 (the device run): the app's last lines can be the game's answer to its last input,
+    # printed a few frames after the record's end frame (a HOME right before the app ends: the
+    # game's JumpToHomeMenu follows) - the app's guest ran on while the app ended. So a whole
+    # record is replayed MARGIN frames (default 300) past its end frame; the comparison stays "the
+    # app's lines are the replay's first lines", the fingerprints only up to the end frame. A
+    # killed run's record is replayed to its last mark exactly (the app's lines go on past it).
+    RUN=$N
+    [ "$KILLED" -eq 1 ] || RUN=$((N + ${MARGIN:-300}))
     set +e
-    sh tools/run-guest.sh "$IMAGE" "${TIMEOUT:-$((60 + N / 20))}" "$BUILD/guest/guest" --romfs "$ROM" \
-      --save-dir "$WORK/save" --frames "$N" --input-script "$DIR/play.input" --gx-hash 600 >"$WORK/log" 2>&1
+    sh tools/run-guest.sh "$IMAGE" "${TIMEOUT:-$((60 + RUN / 20))}" "$BUILD/guest/guest" --romfs "$ROM" \
+      --save-dir "$WORK/save" --frames "$RUN" --input-script "$DIR/play.input" --gx-hash 600 >"$WORK/log" 2>&1
     rc=$?
     set -e
     lines <"$WORK/log" >"$DIR/replay.lines"
-    [ "$rc" -eq 4 ] && [ "$(grep -a '^guest: END' "$WORK/log")" = "guest: END after $N frames" ] ||
-      { tail -n 3 "$WORK/log"; echo "REPLAY: DIFF the replay did not end after $N frames (exit $rc)"; exit 1; }
+    [ "$rc" -eq 4 ] && [ "$(grep -a '^guest: END' "$WORK/log")" = "guest: END after $RUN frames" ] ||
+      { tail -n 3 "$WORK/log"; echo "REPLAY: DIFF the replay did not end after $RUN frames (exit $rc)"; exit 1; }
     # The GX fingerprints: the record's, up to frame N, against the replay's.
     sed -n 's/^# frame \([0-9]*\) gx \([0-9]*\) \([0-9a-f]*\)$/\1 \2 \3/p' "$DIR/play.input" |
       awk -v n="$N" '$1 <= n' >"$WORK/gx-app"
-    sed -n 's/^guest: gx frame \([0-9]*\) lists \([0-9]*\) hash \([0-9a-f]*\)$/\1 \2 \3/p' "$WORK/log" >"$WORK/gx-replay"
+    sed -n 's/^guest: gx frame \([0-9]*\) lists \([0-9]*\) hash \([0-9a-f]*\)$/\1 \2 \3/p' "$WORK/log" |
+      awk -v n="$N" '$1 <= n' >"$WORK/gx-replay"
     J=$(wc -l <"$WORK/gx-app")
     if ! cmp -s "$WORK/gx-app" "$WORK/gx-replay"; then
       echo "app:    $(diff "$WORK/gx-app" "$WORK/gx-replay" | sed -n 's/^< //p' | head -n 1) (frame, lists, hash)"
