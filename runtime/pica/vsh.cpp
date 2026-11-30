@@ -590,16 +590,7 @@ uint32_t vsh_config(const Gpu& g, VshConfig* v) {
   }
   if ((seen & 0xF) != 0xF) return 0x050;
   v->semantics = seen;
-  for (uint32_t i = 0; i < kFloatUniforms; ++i) {
-    const FloatUniform& f = g.vsh().f[i];
-    const uint32_t w[4] = {f.x, f.y, f.z, f.w};
-    for (uint32_t c = 0; c < 4; ++c) {
-      if (f.f32)
-        memcpy(&v->c[i][c], &w[c], 4);
-      else
-        v->c[i][c] = f24(w[c]);
-    }
-  }
+  memcpy(v->c, g.vsh_floats(), sizeof v->c);  // round 152: decoded once per uniform write
   return kNumRegs;
 }
 

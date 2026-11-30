@@ -49,11 +49,19 @@ that holds a load pause is ranked by its own late pictures, underruns and silenc
 longest interval (the pause's), and one whose only fault is the pause is never chosen; when no
 other is left: perf: ERROR ... missing a second without a load pause. When only the silence fails
 and no second has an underrun or silence of its own, the stage is audio:silence, its ms the
-window's silence. Its stage is the largest of the app's draw, present, swap, shader and texture in its
-WINDOW line (not its wait: the app idle until the guest's next frame is no stage), and the guest's
-game, fault, dsp, compare and copy over the same guest frames from guest.log's "guest: MEASURE"
-blocks (each block's mean per frame times the frames it shares with the second; game without
-the dsp and fault parts the block names inside it). <side> is app or guest.
+window's silence. The run's first WINDOW second is never chosen (startup: the shader binaries and
+the first textures load in it); its pictures and sound still count toward the run's totals.
+
+Its side and stage (round 152): the side is the busier one in that second - the app's stages of
+its WINDOW line summed (parse, draw, flush, load, read-back, transfer, shader, texture, present,
+swap; not its wait: the app idle until the guest's next frame is no work) against the guest's
+game, compare, copy and slot copy summed over the same guest frames from guest.log's "guest:
+MEASURE" blocks (each block's mean per frame times the frames it shares with the second; the dsp
+and write-fault times lie inside game and are not added again). Then the largest stage of that
+side: one of the app's above, or the guest's game (without the dsp and fault parts the block
+names inside it), fault, dsp, compare, copy and slot. Round 151's rule took the largest single
+stage of either side, and named the guest's game in seconds where the app was busy the whole
+second. <side> is app or guest.
 """
 import re
 import sys
@@ -104,8 +112,11 @@ def parse_window(text):
     s.a, s.b = int(m.group(2)), int(m.group(3))
     s.underruns = int(m.group(5))
     s.silent = int(m.group(6))  # output frames of silence in this second
-    s.app = {"wait": float(m.group(7)), "draw": float(m.group(9))}
-    for name, pat in (("shader", r" shader " + NUM + r" \("), ("texture", r" texture " + NUM + r" \("),
+    s.app = {"wait": float(m.group(7)), "parse": float(m.group(8)), "draw": float(m.group(9))}
+    for name, pat in (("flush", r"\) flush " + NUM + r" load"), ("load", r" load " + NUM + r" read-back"),
+                      ("read-back", r" read-back " + NUM + r" transfer"),
+                      ("transfer", r" transfer " + NUM + r" shader"),
+                      ("shader", r" shader " + NUM + r" \("), ("texture", r" texture " + NUM + r" \("),
                       ("present", r" present " + NUM + r" swap"), ("swap", r" swap " + NUM + r";")):
         v = num(pat, text)
         if v is None:
@@ -194,7 +205,10 @@ def parse_guest(path):
         if not m:
             continue
         b = {"x": int(m.group(1)), "y": int(m.group(2)), "game": float(m.group(4)),
-             "compare": float(m.group(5)), "copy": float(m.group(6)), "dsp": None, "fault": None}
+             "compare": float(m.group(5)), "copy": float(m.group(6)), "dsp": None, "fault": None,
+             "slot": num(r" slot " + NUM + r" \|", t)}
+        # Round 152: the guest's busy time, dsp and fault inside game (counted once).
+        b["busy"] = b["game"] + b["compare"] + b["copy"] + (b["slot"] or 0.0)
         d = re.search(r"\| in the game: dsp " + NUM + r" ms per frame, the write-fault handler "
                       r"over the block: ([0-9]+) faults, " + NUM + r" us", t)
         if d:
@@ -213,7 +227,7 @@ def guest_stages(blocks, a, b):
         lo, hi = max(a, blk["x"]), min(b, blk["y"] + 1)
         if hi <= lo:
             continue
-        for name in ("game", "compare", "copy", "dsp", "fault"):
+        for name in ("game", "compare", "copy", "dsp", "fault", "slot", "busy"):
             if blk[name] is not None:
                 out[name] = out.get(name, 0.0) + blk[name] * (hi - lo)
     return out
@@ -321,7 +335,13 @@ def verdict(profile, app_log, guest_log):
 
     def longest(i):
         return 0.0 if holds[i] else secs[i].longest
-    pool = [i for i in range(n) if not holds[i] or own_fault(i)]
+    # ASSUMPTION: a run's first WINDOW second is the app's startup (shader binaries, the first
+    # texture uploads; round 151: frames 4-47, 13 shaders and 51 textures in sword-1b), never the
+    # scene's own cost, so it is left out of the ranking (its pictures and sound still count in
+    # the totals above); flips if the owner's scenes start mid-play (a save state, no cold start).
+    if n < 2:
+        return error("a second after the run's first (the first is startup)")
+    pool = [i for i in range(1, n) if not holds[i] or own_fault(i)]
     if not pool:
         return error("a second without a load pause (every second holds one)")
     if not pictures_ok:
@@ -335,16 +355,22 @@ def verdict(profile, app_log, guest_log):
     # The silence fails, and no second has an underrun or silence of its own: no second can be
     # named for it; the stage says so, its ms the silence over the window.
     no_place = pictures_ok and all(t.underruns == 0 and t.silent == 0 for t in secs)
-    # The app's wait (idle for the guest's next frame) is no stage (round 151's review: it won 222
-    # of sword-1's 348 seconds); when the app mostly waited, the guest's largest stage is named.
-    stages = [("app", name, ms) for name, ms in s.app.items() if name != "wait"]
-    stages += [("guest", name, ms) for name, ms in guest_stages(blocks, s.a, s.b).items()]
-    side, name, ms = max(stages, key=lambda x: x[2])
+    # Round 152: the busier side first, then its largest stage. The app's wait (idle for the
+    # guest's next frame) is no work (round 151's review: it won 222 of sword-1's 348 seconds).
+    # Round 151's rule (the largest single stage of either side) named guest:game in the heavy
+    # sword stretch (frames 14047-14107), where the app waited 14.8 ms of the second.
+    app = [(name, ms) for name, ms in s.app.items() if name != "wait"]
+    g = guest_stages(blocks, s.a, s.b)
+    guest = [(name, ms) for name, ms in g.items() if name != "busy"]
+    app_busy, guest_busy = sum(ms for _, ms in app), g.get("busy", 0.0)
+    side, pick = ("guest", guest) if guest and guest_busy > app_busy else ("app", app)
+    name, ms = max(pick, key=lambda x: x[1])
     if no_place:
         side, name, ms = "audio", "silence", 1000.0 * silent / (run.get("hz") or 48000)
     out.append("attribute: worst second: WINDOW %d s, guest frames %d-%d, longest interval %.1f ms, "
                "the app waiting %.1f ms%s" % (s.label, s.a, s.b, s.longest, s.app["wait"],
                   ", audio callback p50 %d p95 %d max %d us" % s.callback if s.callback else ""))
+    out.append("attribute: busy in that second: app %.1f ms, guest %.1f ms" % (app_busy, guest_busy))
     out.append("perf: SLOW %s frames %d-%d %s:%s %.1f" % (scene, s.a, s.b, side, name, ms))
     return out, 0
 

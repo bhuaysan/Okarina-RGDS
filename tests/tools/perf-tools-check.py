@@ -19,7 +19,7 @@ exit code; every perf: verdict must be the last line on stdout. The cases:
                  time: guest:fault, its ms the block's per-frame mean times the shared frames
   game-rest      a block whose game holds a large dsp part: guest:dsp, and game counted without it
   sound          pictures pass, 0.3 % silence with underruns in a second with no load pause: SLOW
-                 at that second
+                 at that second, the app the busier side (its texture uploads)
   pause-sound    pictures pass, 0.3 % silence, every underrun in a load-pause second: SLOW all the
                  same (the silence), at the second with the most underruns (round 151's
                  re-review: a load-pause second is ranked by its own underruns)
@@ -54,6 +54,13 @@ exit code; every perf: verdict must be the last line on stdout. The cases:
                  60 ms interval and none late: the pause second, by its late pictures
   sound-at-load  0.3 % silence, every underrun in a second before a load pause: that second
   silence-nowhere 0.3 % silence, no second with an underrun or silence: the stage audio:silence
+  busy-app       round 152: no app stage beats the guest's game, but the app's stages summed do:
+                 app:draw (round 151's rule named guest:game)
+  busy-guest     the app's draw beats every guest stage, the guest's sum is larger: guest:game
+  busy-dsp-once  game holds a 5 ms dsp part: counted once, the app is busier: app:draw
+  busy-slot      the guest's slot copy counts as its work and tips the sides: guest
+  first-second   the run's first second (startup) has the most late pictures: never chosen
+  one-second     a run of one second: perf: ERROR ... missing a second after the run's first
   bad-profile    a profile docs/perf.md does not have: exit 2, no perf: line
   no-window      a log with no WINDOW line: perf: ERROR ... missing the WINDOW lines, exit 2
   no-audio       the review of round 151: no MEASURE audio line (a run without sound), the pictures
@@ -127,10 +134,11 @@ def tail(top, bottom, silence, underruns, stages=(8.0, 4.27, 1.23, 1.59), fps=29
         top, bottom, audio(silence, underruns)]
 
 
-def guest_block(x, y, game=7.0, compare=0.9, copy=0.2, dsp=None, fault=None):
+def guest_block(x, y, game=7.0, compare=0.9, copy=0.2, dsp=None, fault=None, slot=0.1):
     t = ("guest: MEASURE frames %d-%d, mean ms per frame: frame 16.6 | game %.3f | compare %.3f "
-         "copy %.3f file 0.000 | wait 8.000 slot 0.100 | per frame: 6.4 GX commands, 49 heap "
-         "pages compared, 48.7 write faults, 165242 record bytes" % (x, y, game, compare, copy))
+         "copy %.3f file 0.000 | wait 8.000 slot %.3f | per frame: 6.4 GX commands, 49 heap "
+         "pages compared, 48.7 write faults, 165242 record bytes" % (x, y, game, compare, copy,
+                                                                     slot))
     if dsp is not None:
         t += (" | in the game: dsp %.3f ms per frame, the write-fault handler over the block: %d faults, %.0f us"
               % (dsp, 4870, fault))
@@ -243,7 +251,8 @@ def main():
 
     over = {2: {"underruns": 9, "texture": 300.0}, 6: {"underruns": 4}}
     a = app("sound", seconds(10, over) + tail(good_top, good_bottom, 0.30, 13))
-    expect("sound", [P, a, g], 0, "perf: SLOW sword-route-audio frames 120-180 guest:game 420.0")
+    # Round 152: that second's texture 300 makes the app the busier side (730.8 > 492 ms).
+    expect("sound", [P, a, g], 0, "perf: SLOW sword-route-audio frames 120-180 app:texture 300.0")
 
     over = {2: {"underruns": 9, "top": (20, 0, 0, 0, 1)}, 6: {"underruns": 12, "shader": 950.0},
             7: {"top": (25, 0, 0, 0, 1)}}
@@ -304,7 +313,7 @@ def main():
             ["MEASURE audio over the window (352.0 s): read 71885 frames, 204.20 a second (204.55 "
              "is real time), underruns 0, silence 17700 of 16897455 output frames at 48000 Hz "
              "(0.10 %), xruns 0"])
-    expect("silence-counts", [P, a, g], 0, "perf: SLOW sword-route-audio frames 0-60 audio:silence 368.8",
+    expect("silence-counts", [P, a, g], 0, "perf: SLOW sword-route-audio frames 60-120 audio:silence 368.8",
            contains=("silence 0.105 %",))
     over = {3: {"top": (25, 0, 0, 0, 1), "longest": 400.0}, 7: {"longest": 52.0, "draw": 640.0}}
     a = app("no-late-pause", seconds(10, over) +
@@ -353,7 +362,50 @@ def main():
            "perf: SLOW sword-route-audio frames 120-180 app:texture 630.0")
     a = app("silence-nowhere", seconds(10) + tail(good_top, good_bottom, 0.30, 0))
     expect("silence-nowhere", [P, a, g], 0,
-           "perf: SLOW sword-route-audio frames 0-60 audio:silence 1056.1")
+           "perf: SLOW sword-route-audio frames 60-120 audio:silence 1056.1")
+    # Round 152: the busier side, then its largest stage; the run's first second never chosen.
+    # A default second: app busy 40 parse + 200 draw + 0.8 flush + 40 transfer + 60 present + 90
+    # swap = 430.8 ms; guest (7 game + 0.9 compare + 0.2 copy + 0.1 slot) x 60 = 492 ms.
+    late3 = screen("top", 2960, 40, 0, 0, 0)
+    # busy-app: no app stage beats the guest's game (420), but the app is busier (1030.8 > 492).
+    over = {5: {"top": (27, 3, 0, 0, 0), "draw": 350.0, "present": 300.0, "swap": 300.0}}
+    a = app("busy-app", seconds(10, over) + tail(late3, good_bottom, 0.05, 0))
+    expect("busy-app", [P, a, g], 0, "perf: SLOW sword-route-audio frames 300-360 app:draw 350.0",
+           contains=("busy in that second: app 1030.8 ms, guest 492.0 ms",))
+    # busy-guest: the app's draw (500) beats each guest stage (game 480), but the guest is busier
+    # ((14 + 3 + 1 + 0.1) x 60 = 1086 > 730.8).
+    gg = os.path.join(d, "guest-busy.log")
+    write(gg, blocks(10, {i: {"game": 14.0, "dsp": 6.0, "fault": 0.0, "compare": 3.0, "copy": 1.0}
+                          for i in range(10)}), prefix="")
+    over = {5: {"top": (27, 3, 0, 0, 0), "draw": 500.0}}
+    a = app("busy-guest", seconds(10, over) + tail(late3, good_bottom, 0.05, 0))
+    expect("busy-guest", [P, a, gg], 0, "perf: SLOW sword-route-audio frames 300-360 guest:game 480.0")
+    # busy-dsp-once: game 12 holds dsp 5: guest busy (12 + 0.9 + 0.2 + 0.1) x 60 = 792 < app
+    # 400 + 200 + 200 + 80.8 = 880.8: app (the dsp added again would make the guest 1092).
+    g5 = os.path.join(d, "guest-dsp5.log")
+    write(g5, blocks(10, {i: {"game": 12.0, "dsp": 5.0, "fault": 0.0} for i in range(10)}),
+          prefix="")
+    over = {5: {"top": (27, 3, 0, 0, 0), "draw": 400.0, "present": 200.0, "swap": 200.0}}
+    a = app("busy-dsp-once", seconds(10, over) + tail(late3, good_bottom, 0.05, 0))
+    expect("busy-dsp-once", [P, a, g5], 0,
+           "perf: SLOW sword-route-audio frames 300-360 app:draw 400.0")
+    # busy-slot: the guest's slot copy is work: (7 + 0.9 + 0.2 + 5) x 60 = 786 > 780.8; without
+    # it the app would be busier.
+    gs = os.path.join(d, "guest-slot.log")
+    write(gs, blocks(10, {i: {"slot": 5.0} for i in range(10)}), prefix="")
+    over = {5: {"top": (27, 3, 0, 0, 0), "draw": 400.0, "present": 200.0, "swap": 100.0}}
+    a = app("busy-slot", seconds(10, over) + tail(late3, good_bottom, 0.05, 0))
+    expect("busy-slot", [P, a, gs], 0, "perf: SLOW sword-route-audio frames 300-360 guest:game 420.0")
+    # first-second: the most late pictures in the run's first second (startup) and its draw the
+    # largest: never chosen; the second with the next most late is.
+    over = {0: {"top": (20, 9, 3, 0, 0), "draw": 900.0}, 4: {"top": (28, 2, 0, 0, 0), "draw": 610.0}}
+    a = app("first-second", seconds(10, over) + tail(screen("top", 2960, 11, 3, 29, 0), good_bottom,
+                                                      0.05, 0))
+    expect("first-second", [P, a, g], 0, "perf: SLOW sword-route-audio frames 240-300 app:draw 610.0")
+    a = app("one-second", seconds(1, {0: {"top": (20, 9, 3, 0, 0)}}) +
+            tail(screen("top", 20, 9, 3, 0, 0), good_bottom, 0.05, 0))
+    expect("one-second", [P, a, g], 2, "perf: ERROR sword-route-audio missing a second after the "
+           "run's first (the first is startup)")
     expect("bad-profile", ["no-such-profile", a, g], 2, None)
     a = app("no-window", tail(good_top, good_bottom, 0.05, 0))
     expect("no-window", [P, a, g], 2,

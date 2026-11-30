@@ -139,6 +139,11 @@ class Targets final : public pica::Renderer {
   // `watcher` (not owned, or nullptr) is told of every write to memory, after it is done.
   void watch(Watcher* watcher) { watcher_ = watcher; }
 
+  // Round 152: how many of this class's own passes (the depth/stencil read-back, the transfer)
+  // have run. Each puts back the state it saved, but glEnable(GL_BLEND) enables the blend of
+  // every draw buffer, so a caller that keeps GL state of its own (the pipeline) sets it again.
+  uint32_t state_restores() const { return restores_; }
+
   // Round 118 (ledger A360): attaches `texture`, an R8 texture the size of the colour buffer
   // bind() bound last, or 0 for none, to that pair's framebuffer object at colour attachment 1,
   // with the draw buffers attachments 0 and 1, or 0 alone. It is the pipeline's record of where
@@ -212,6 +217,7 @@ class Targets final : public pica::Renderer {
   uint64_t binds_ = 0, transfers_ = 0;
   Output output_[kOutputs];
   Watcher* watcher_ = nullptr;
+  uint32_t restores_ = 0;  // state_restores()
 };
 
 }  // namespace targets

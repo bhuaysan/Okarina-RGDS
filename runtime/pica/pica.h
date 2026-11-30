@@ -204,6 +204,10 @@ class Gpu {
   // FNV-1a over the bytes of `code`, then of `opdesc`, as they stand (little-endian words).
   const ShaderMemory& vsh() const { return vsh_; }
   uint64_t vsh_program_hash() const;
+  // Round 152: the float uniforms c0-c95 as the shader reads them (vsh.h, VshConfig::c: a
+  // float32 uniform's bits, a float24 one through f24()), each decoded when vsh_transfer
+  // completes it (0.0 before any write, as f24(0)); vsh_config() copies them on every draw.
+  const float (*vsh_floats() const)[4] { return vsh_floats_; }
 
   // Fixed attribute `i` (0-11) as last written through FIXEDATTRIB_DATA: its float24 X, Y, Z, W;
   // false when it was never written.
@@ -235,6 +239,8 @@ class Gpu {
   // vsh_program_hash() as last computed, while no code word or descriptor was written since.
   mutable uint64_t vsh_hash_ = 0;
   mutable bool vsh_hashed_ = false;
+  // vsh_floats(): vsh_.f decoded, kept in step by vsh_transfer.
+  float vsh_floats_[kFloatUniforms][4] = {};
   // The transfer cursors: the next code word, descriptor and float uniform written, the mode of
   // the uniform transfer, and the words of the uniform not yet complete.
   uint32_t code_at_ = 0, opdesc_at_ = 0, float_at_ = 0, pending_n_ = 0;

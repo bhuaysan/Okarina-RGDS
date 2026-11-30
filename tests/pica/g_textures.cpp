@@ -239,6 +239,33 @@ int main() {
         const uint8_t* q = px + 4 * (16 * y + x);
         CHECK(q[0] == 16 * (x / 2) + (7 - y / 2) && q[1] == 32 * (7 - y / 2) && q[2] == 7);
       }
+    // Round 152: the texture units' GLSL is made again only when what it is made from changes,
+    // and the program cache holds the last text's hash. A draw whose texcoord0 comes from o2.yx
+    // instead of o2.xy (the same units, the same vertex shader) has its own text and program:
+    // pixel (x, y) samples texel (y / 2, 7 - x / 2), the texture turned.
+    {
+      pica::Gpu h;
+      const uint32_t made = p.programs().size();
+      draw(h, p);
+      CHECK(h.status().stop == pica::Stop::kNone && p.programs().size() == made);
+      put(h, 0x052, 0x1F100C0D);  // o2: x texcoord0 v, y texcoord0 u
+      put(h, 0x25F, 1);
+      put(h, 0x22F, 1);
+      CHECK(h.status().stop == pica::Stop::kNone && p.programs().size() == made + 1);
+      glReadPixels(0, 0, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, px);
+      for (uint32_t y = 0; y < 16; ++y)
+        for (uint32_t x = 0; x < 16; ++x) {
+          const uint8_t* q = px + 4 * (16 * y + x);
+          CHECK(q[0] == 16 * (y / 2) + (7 - x / 2) && q[1] == 32 * (7 - x / 2) && q[2] == 7);
+        }
+      // And back: the first program again, no new one.
+      put(h, 0x052, kMap[2]);
+      put(h, 0x25F, 1);
+      put(h, 0x22F, 1);
+      CHECK(h.status().stop == pica::Stop::kNone && p.programs().size() == made + 1);
+      glReadPixels(0, 0, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, px);
+      CHECK(px[4 * (16 * 3 + 12)] == 16 * 6 + 6 && px[4 * (16 * 3 + 12) + 1] == 32 * 6);
+    }
     // A MEMORY-like write through the pipeline drops it; the next draw decodes again.
     p.written(0x18040000 + 100, 4);
     CHECK(p.textures().size() == 0);

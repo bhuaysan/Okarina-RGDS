@@ -165,6 +165,70 @@ bool Pipeline::make_tag(UnknownAlpha* u) {
   return glGetError() == GL_NO_ERROR;
 }
 
+// Round 152: the draw's fixed-function state but the blend's, each item sent only when it
+// differs from what this class sent last or is not known (pipeline.h, State); nothing is known
+// after a Targets pass.
+void Pipeline::draw_state(const pica::Draw& d) {
+  if (targets_.state_restores() != restores_seen_) {
+    restores_seen_ = targets_.state_restores();
+    have_ = 0;
+  }
+  {
+    const int32_t vp[4] = {d.viewport_x, d.viewport_y, int32_t(d.viewport_w), int32_t(d.viewport_h)};
+    if (!(have_ & kHaveViewport) || memcmp(vp, state_.viewport, sizeof vp) != 0) {
+      glViewport(vp[0], vp[1], GLsizei(vp[2]), GLsizei(vp[3]));
+      memcpy(state_.viewport, vp, sizeof vp);
+    }
+  }
+  if (!(have_ & kHaveCull) || state_.cull != d.cull_back) {
+    if (d.cull_back) {
+      glEnable(GL_CULL_FACE);
+      glFrontFace(GL_CCW);
+      glCullFace(GL_BACK);
+    } else {
+      glDisable(GL_CULL_FACE);
+    }
+    state_.cull = d.cull_back;
+  }
+  if (!(have_ & kHaveFixed)) {
+    // "Setting the 'Depth test enabled' bit to 0 will not also disable depth writes. It will
+    // instead behave as if the depth function were set to 'Always'" (3dbrew): GL's test stays on.
+    glEnable(GL_DEPTH_TEST);
+    glBlendEquation(GL_FUNC_ADD);  // the blend's equation (card 075, A154), whenever it is on
+    // GL's own steps after the fragment shader that the PICA's registers do not ask for are off:
+    // fragment_ops() passed no scissor test, no stencil test.
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_DITHER);
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+  }
+  const uint32_t depth_func = d.depth_test ? kDepthFuncs[d.depth_func] : GL_ALWAYS;
+  if (!(have_ & kHaveDepthFunc) || state_.depth_func != depth_func) {
+    glDepthFunc(depth_func);
+    state_.depth_func = depth_func;
+  }
+  depth_mask(d.depth_write);
+  const bool mask[4] = {d.colour_write[0], d.colour_write[1], d.colour_write[2], d.colour_write[3]};
+  colour_mask(mask);
+  have_ |= kHaveViewport | kHaveCull | kHaveFixed | kHaveDepthFunc;
+}
+
+void Pipeline::depth_mask(bool on) {
+  if ((have_ & kHaveDepthMask) && state_.depth_mask == on) return;
+  glDepthMask(on ? GL_TRUE : GL_FALSE);
+  state_.depth_mask = on;
+  have_ |= kHaveDepthMask;
+}
+
+void Pipeline::colour_mask(const bool mask[4]) {
+  if ((have_ & kHaveMask) && memcmp(mask, state_.mask, sizeof state_.mask) == 0) return;
+  glColorMask(mask[0], mask[1], mask[2], mask[3]);
+  memcpy(state_.mask, mask, sizeof state_.mask);
+  // glColorMask sets the mask of every draw buffer: attachment 1's is set again (draw()).
+  have_ = (have_ | kHaveMask) & ~kHaveMask1;
+}
+
 bool Pipeline::refuse(uint32_t reg, const char* what, uint32_t* stop) {
   // The register's name as pica::format_stop() gives it ("pica: STOP NAME (0xID) frame 0").
   char name[96];
@@ -347,22 +411,9 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   part.emplace(profile::kDrawGl);
   *stop = targets_.bind(gpu);
   if (*stop != pica::kNumRegs) return false;
-  glViewport(d.viewport_x, d.viewport_y, GLsizei(d.viewport_w), GLsizei(d.viewport_h));
-  if (d.cull_back) {
-    glEnable(GL_CULL_FACE);
-    glFrontFace(GL_CCW);
-    glCullFace(GL_BACK);
-  } else {
-    glDisable(GL_CULL_FACE);
-  }
-  // "Setting the 'Depth test enabled' bit to 0 will not also disable depth writes. It will
-  // instead behave as if the depth function were set to 'Always'" (3dbrew): GL's test stays on.
-  glEnable(GL_DEPTH_TEST);
-  glDepthFunc(d.depth_test ? kDepthFuncs[d.depth_func] : GL_ALWAYS);
-  glDepthMask(d.depth_write ? GL_TRUE : GL_FALSE);
-  glColorMask(d.colour_write[0], d.colour_write[1], d.colour_write[2], d.colour_write[3]);
-  // Set again just before the draw (round 118: the blend's count writes nothing).
-  GLboolean mask[4] = {d.colour_write[0], d.colour_write[1], d.colour_write[2], d.colour_write[3]};
+  draw_state(d);
+  // The colour mask, set again just before the draw (round 118: the blend's count writes nothing).
+  bool mask[4] = {d.colour_write[0], d.colour_write[1], d.colour_write[2], d.colour_write[3]};
   // The vertex shader (card 070-b): from the cache, or translated and compiled. Every input
   // register it reads must be fed by an attribute of the draw: another would read GL's current
   // value, which is not the PICA's (no page gives one).
@@ -400,7 +451,6 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   pica::TexUnit t[3];
   const uint8_t* texels[3] = {};
   float bias[3] = {0, 0, 0};
-  char text[1024];
   for (uint32_t n = 0; n < 3; ++n) {
     if (!(units >> n & 1)) continue;
     uint8_t uv[2];
@@ -423,7 +473,16 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     if (*stop != pica::kNumRegs) return false;
   }
   *stop = 0x111;  // the text not fitting is ours
-  if (units != 0 && !pica::texunit_glsl(c, v, units, text, sizeof text)) return false;
+  if (units != 0) {
+    TextFrom from = {units, v.outputs, v.semantics, {}, {}};
+    memcpy(from.texcoord, v.texcoord, sizeof from.texcoord);
+    if (!text_made_ || memcmp(&from, &text_from_, sizeof from) != 0) {
+      text_made_ = false;
+      if (!pica::texunit_glsl(c, v, units, text_, sizeof text_)) return false;
+      text_from_ = from;
+      text_made_ = true;
+    }
+  }
   *stop = pica::fragment_ops(gpu);
   if (*stop != pica::kNumRegs) return false;
   pica::Fragment f;
@@ -455,10 +514,10 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
       if (!make_tag(&u)) return false;
     }
     // The alpha is not written: what the buffer held stays, whatever the value (A291).
-    mask[3] = GL_FALSE;
+    mask[3] = false;
   }
   fshader::Program program;
-  const char* units_text = units != 0 ? text : nullptr;
+  const char* units_text = units != 0 ? text_ : nullptr;
   *stop = programs_.get(c, v, shader, units_text, &program, f.alpha_func, false, &shaders_);
   if (*stop != pica::kNumRegs) return false;
   // The uniforms of the draw's program, and of the count's: the values vshader::set_uniforms,
@@ -500,25 +559,36 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   part.reset();
   part.emplace(profile::kDrawGl);
   uniforms(program);
+  // Round 152: a Targets pass since draw_state() (a sync of this draw's textures) put back what
+  // it saved, but not attachment 1's blend: then all of it is sent again. From here to the draw
+  // call nothing runs a pass (every sync of the draw came before), so what is known stays so.
+  if (targets_.state_restores() != restores_seen_) draw_state(d);
   // The blend (card 075, A154): equation Add, the function values as GL's factors of the same
-  // names, BLEND_COLOR as GL's constant; never on the record (attachment 1).
+  // names, BLEND_COLOR as GL's constant; never on the record (attachment 1). glEnable(GL_BLEND)
+  // turns it on for every draw buffer, so attachment 1's goes off again each time.
   if (f.blend) {
-    glEnable(GL_BLEND);
-    glDisablei(GL_BLEND, 1);
-    glBlendEquation(GL_FUNC_ADD);
-    glBlendFuncSeparate(kBlendFactors[f.src[0]], kBlendFactors[f.dst[0]], kBlendFactors[f.src[1]],
-                        kBlendFactors[f.dst[1]]);
-    glBlendColor(f.colour[0], f.colour[1], f.colour[2], f.colour[3]);
-  } else {
+    if (!(have_ & kHaveBlend) || !state_.blend) {
+      glEnable(GL_BLEND);
+      glDisablei(GL_BLEND, 1);
+    }
+    const uint32_t func[4] = {kBlendFactors[f.src[0]], kBlendFactors[f.dst[0]],
+                              kBlendFactors[f.src[1]], kBlendFactors[f.dst[1]]};
+    if (!(have_ & kHaveBlendFunc) || memcmp(func, state_.blend_func, sizeof func) != 0) {
+      glBlendFuncSeparate(func[0], func[1], func[2], func[3]);
+      memcpy(state_.blend_func, func, sizeof func);
+      have_ |= kHaveBlendFunc;
+    }
+    if (!(have_ & kHaveBlendColour) ||
+        memcmp(f.colour, state_.blend_colour, sizeof state_.blend_colour) != 0) {
+      glBlendColor(f.colour[0], f.colour[1], f.colour[2], f.colour[3]);
+      memcpy(state_.blend_colour, f.colour, sizeof state_.blend_colour);
+      have_ |= kHaveBlendColour;
+    }
+  } else if (!(have_ & kHaveBlend) || state_.blend) {
     glDisable(GL_BLEND);
   }
-  // GL's own steps after the fragment shader that the PICA's registers do not ask for are off:
-  // fragment_ops() passed no scissor test, no stencil test.
-  glDisable(GL_SCISSOR_TEST);
-  glDisable(GL_STENCIL_TEST);
-  glDisable(GL_DITHER);
-  glDisable(GL_POLYGON_OFFSET_FILL);
-  glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+  state_.blend = f.blend;
+  have_ |= kHaveBlend;
   const GLenum mode = d.primitive == pica::Primitive::kTriangles ? GL_TRIANGLES : GL_TRIANGLE_STRIP;
   // Round 121: the indices were rebased to the smallest, so they lie in [0, hi - lo]; "start ...
   // the minimum array index contained in indices", "end ... the maximum" (glDrawRangeElements -
@@ -543,8 +613,9 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     glBindTexture(GL_TEXTURE_2D, u.copy);
     const GLint tag_unit = 3;
     set(sent(counter.fragment), kUTagMap, &tag_unit);
-    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-    glDepthMask(GL_FALSE);
+    const bool none[4] = {false, false, false, false};
+    colour_mask(none);
+    depth_mask(false);
     if (query_ == 0) glGenQueries(1, &query_);
     glBeginQuery(GL_ANY_SAMPLES_PASSED, query_);
     glDrawRangeElements(mode, 0, last, GLsizei(d.count), GL_UNSIGNED_SHORT,
@@ -559,16 +630,20 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     if (any != 0) return refuse(0x101, kReads, stop);
     glBindProgramPipeline(program.pipeline);
   }
-  glDepthMask(d.depth_write ? GL_TRUE : GL_FALSE);
-  glColorMask(mask[0], mask[1], mask[2], mask[3]);
+  depth_mask(d.depth_write);
+  colour_mask(mask);
   // The record: written where the draw writes its alpha, unless the alpha half's blend makes the
   // new alpha from the one there (factors 4, 5, 8, 9, or a destination factor but Zero), which
   // leaves what the pixel had, known or not; an alpha left unknown is recorded where the draw's
   // alpha would have been written.
   const bool from_dst = f.blend && (f.src[1] == 4 || f.src[1] == 5 || f.src[1] == 8 ||
                                     f.src[1] == 9 || f.dst[1] != 0);
-  glColorMaski(1, d.colour_write[3] && (c.unknown_alpha || !from_dst), GL_FALSE, GL_FALSE,
-               GL_FALSE);
+  const bool mask1 = d.colour_write[3] && (c.unknown_alpha || !from_dst);
+  if (!(have_ & kHaveMask1) || state_.mask1 != mask1) {
+    glColorMaski(1, mask1, GL_FALSE, GL_FALSE, GL_FALSE);
+    state_.mask1 = mask1;
+    have_ |= kHaveMask1;
+  }
   glDrawRangeElements(mode, 0, last, GLsizei(d.count), GL_UNSIGNED_SHORT,
                       reinterpret_cast<const void*>(uintptr_t(index_at_)));
   *stop = 0x111;

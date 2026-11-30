@@ -102,7 +102,35 @@ class Pipeline final : public pica::Renderer {
   // is none. The other readers still stop on the whole buffer.
   const char* stop_case() const { return stop_case_; }
 
+  // Round 152: the next draw sends all of its fixed-function state again (state_ below). Call it
+  // when GL state was changed by anyone but this class and Targets' passes: the replay does at
+  // the start of each frame record, after the app's present.
+  void forget_gl_state() { have_ = 0; }
+
  private:
+  // Round 152: the fixed-function state a draw sets, as last sent, and which items of it are
+  // known (have_, bit per item); a draw sends an item only when it differs or is not known. GL
+  // keeps such state until it is set again ("glEnable ... glBlendFunc ...", the ES 3.2 state
+  // tables), and in a frame only this class and Targets' passes set it: those put back what they
+  // saved, but enable the blend of every draw buffer, so after one (Targets::state_restores)
+  // nothing is known. On the host replay of the sword route's heavy stretch, the driver's work
+  // for these calls was 8.6 % of the draws' CPU, every draw sending each of them.
+  enum : uint32_t {
+    kHaveViewport = 1, kHaveCull = 2, kHaveFixed = 4, kHaveDepthFunc = 8, kHaveDepthMask = 16,
+    kHaveMask = 32, kHaveBlend = 64, kHaveBlendFunc = 128, kHaveBlendColour = 256, kHaveMask1 = 512
+  };
+  struct State {
+    int32_t viewport[4];
+    bool cull, blend;
+    uint32_t depth_func, blend_func[4];
+    bool depth_mask, mask[4], mask1;
+    float blend_colour[4];
+  };
+  State state_ = {};
+  uint32_t have_ = 0, restores_seen_ = 0;
+  void draw_state(const pica::Draw& d);  // all but the blend's (pipeline.cpp)
+  void depth_mask(bool on);
+  void colour_mask(const bool mask[4]);
   static constexpr uint32_t kUnknownBuffers = 4;
   struct UnknownAlpha {
     uint32_t addr, width, height;  // a colour buffer: physical address, FRAMEBUFFER_DIM's sizes
@@ -151,6 +179,19 @@ class Pipeline final : public pica::Renderer {
   // where the last draw's indices and vertex arrays are.
   uint32_t stream_[2] = {}, stream_end_[2] = {}, index_at_ = 0, vertex_at_[12] = {};
   uint32_t enabled_ = 0;  // round 121: the attribute arrays enabled in vao_, by register
+  // Round 152: the texture units' GLSL (pica::texunit_glsl) of the last draw that read a unit,
+  // and what it was made from - the units read and the vertex shader's outputs, their
+  // semantics and the texture coordinates' places, which is all texunit_glsl() reads. A draw
+  // with the same is given the same text, not a new one (vsnprintf on every draw).
+  struct TextFrom {
+    uint32_t units, outputs, semantics;
+    uint8_t texcoord[3][2];
+    uint8_t zero[2];  // no padding: compared with memcmp
+  };
+  static_assert(sizeof(TextFrom) == 20);
+  TextFrom text_from_ = {};
+  bool text_made_ = false;
+  char text_[1024] = {};
   // Makes room for `bytes` in stream w (bound to `target`), all in its present store or else
   // in a new one; false when they are more than kStreamBytes.
   bool reserve(int w, uint32_t target, uint64_t bytes);

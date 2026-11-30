@@ -299,6 +299,7 @@ bool Targets::read_depth_stencil(uint32_t texture, uint32_t w, uint32_t h, uint3
   }
   ok = gl_ok() && ok;
   restore(saved);
+  ++restores_;  // round 152 (state_restores())
   if (!ok) gl_failure_ = "the depth/stencil read-back's pass failed in GL";
   return ok;
 }
@@ -702,6 +703,7 @@ bool Targets::transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes,
   if (ok) glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   ok = gl_ok() && ok;
   restore(saved);
+  ++restores_;  // round 152 (state_restores())
   if (!ok) {
     gl_failure_ = "the transfer's pass failed in GL";
     return false;

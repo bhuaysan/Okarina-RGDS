@@ -148,6 +148,21 @@ else
   echo "FAIL: pica-replay screens (exit $rc, compares $ct $cb):"
   cat "$FIX/rec-screens.got" "$FIX/rec-top.txt" "$FIX/rec-bottom.txt" | sed 's/^/      /'; fail=1
 fi
+# Round 152: `pica-replay frames <dir> <from> <to> digest`, the per-frame picture check of a
+# speed change: the same recording through a Session prints, for frame 1, the crc32 of each
+# screen's pixels that tests/pica/png-crc.py reads on its own from the golden PNGs above, the
+# timed frames' stage line and the replay's END.
+set +e
+"$PR" frames "$FIX/rec-screens" 1 3 digest >"$FIX/rec-frames.got" 2>&1; rc=$?
+set -e
+want="frame 1 top $(python3 tests/pica/png-crc.py "$FIX/rec-screens/want-top.png") bottom $(python3 tests/pica/png-crc.py "$FIX/rec-screens/want-bottom.png")"
+if [ "$rc" -eq 0 ] && grep -qx "$want" "$FIX/rec-frames.got" &&
+   grep -q '^pica-replay: frames 1-3: ms parse .* us per draw ' "$FIX/rec-frames.got" &&
+   [ "$(tail -n 1 "$FIX/rec-frames.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   pica-replay frames prints each frame's screen crc32s as the PNGs hold them"
+else
+  echo "FAIL: pica-replay frames (exit $rc), want [$want]:"; sed 's/^/      /' "$FIX/rec-frames.got"; fail=1
+fi
 # The triangles (card 072-b, D14): two draws into the bottom screen's buffer, one in its vertices'
 # colours and one in a combiner constant, transferred and presented; the bottom screen at the end
 # of frame 3 equals, within 2 per channel, the one tests/pica/make-capture.py computes on its own

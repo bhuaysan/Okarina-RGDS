@@ -108,6 +108,21 @@ int main() {
   CHECK(v.position[0] == 0 && v.position[1] == 1 && v.position[2] == 2 && v.position[3] == 3);
   CHECK(v.c[1][0] == 0.5f && v.c[1][1] == -1 && v.c[1][3] == 8 && v.c[4][0] == 2.7f);
   CHECK(v.c[7][0] == 0 && v.c[7][1] == 1 && v.c[7][2] == 2 && v.c[7][3] == 3);  // float24
+  // Round 152: the uniforms are decoded when written (Gpu::vsh_floats), so each write after a
+  // draw's vsh_config() shows in the next one: c1 again as float32, c4 (a float32 one) now as
+  // float24, the others as they were.
+  {
+    pica::Gpu u;
+    program_a(u);
+    CHECK(pica::vsh_config(u, &v) == pica::kNumRegs && v.c[1][0] == 0.5f && v.c[4][0] == 2.7f);
+    uniform(u, 1, 3, 4, 5, 6);
+    const uint32_t c4[] = {4, hdr(0x2C0, 0xF, 3, true), 0x40800040, 0x00003F00, 0x00000000, 0};
+    CHECK(u.submit(c4, 6).stop == pica::Stop::kNone);
+    CHECK(pica::vsh_config(u, &v) == pica::kNumRegs);
+  }
+  CHECK(v.c[1][0] == 3 && v.c[1][1] == 4 && v.c[1][2] == 5 && v.c[1][3] == 6);
+  CHECK(v.c[4][0] == 0 && v.c[4][1] == 1 && v.c[4][2] == 2 && v.c[4][3] == 3);
+  CHECK(v.c[2][3] == 40 && v.c[5][0] == 200 && v.c[60][1] == 7 && v.c[90][2] == 9);
   // Output k is the k-th enabled register; the position anywhere in the map.
   pica::Gpu m;
   const uint32_t map[3] = {0x0B0A0908, 0x1F1F1F1F, 0x02030001};
