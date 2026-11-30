@@ -49,7 +49,10 @@ if [ -n "$SAVE" ]; then
 fi
 ROM=${ROM:-"/home/ben/Projects/3DS Port OoT/Legend of Zelda, The - Ocarina of Time 3D (USA) (En,Fr,Es) (Rev 1).cci:0x2fd800:0x1c00c3f0"}
 
-WORK=$(mktemp -d)
+# the work dir (capture, frames, save copy) lives under $BUILD, not /tmp: a long route's capture
+# could fill the shared /tmp quota (findings, round 149 upkeep)
+mkdir -p "$BUILD" || err "could not create $BUILD"
+WORK=$(mktemp -d "$BUILD/route-compare.XXXXXX") || err "could not create a work dir in $BUILD"
 trap 'rm -rf "$WORK"' EXIT
 
 if [ -n "${OURS:-}" ]; then

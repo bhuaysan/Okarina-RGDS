@@ -49,7 +49,7 @@ Expected output, exactly **[measured]**:
 
 ```
 guest: image exec 0x00100000+0x278 end 0x00101000 entry 0x00100000 stack 0x4000
-guest: patch svc=7 tls=3 barrier=2 cond_svc_like=1 stub_bytes=204
+guest: patch svc=7 tls=3 barrier=2 cond_svc_like=1 stub_bytes=212
 guest: net seccomp=off
 guest: enter pc=0x00100000 sp=0x10000000
 svc 0x3d OutputDebugString r0=00100210 r1=0000000a r2=22222222 r3=33333333 r4=44444444 lr=eeeeeee0 site=001000dc
@@ -91,11 +91,13 @@ else in the run. Since round 101 the audio frame runs on the virtual clock (D23)
 frames per second of the clock. The clock passes VBlank boundaries while a thread sleeps without
 raising them (ledger A79, A303), so 60 frames from boot are 1.33 s of sound (272 audio frames), not 1 s.
 
-Output on 2026-11-25 (the first rounds) **[measured]**, identical on the host and on the device:
+Output on 2026-11-25 (the first rounds) **[measured]**, identical on the host and on the device;
+`stub_bytes` re-measured on 2026-11-30 (round 150 upkeep, host): the 8-byte trap stub of round 113
+adds 8:
 
 ```
 guest: image exec 0x00100000+0x3c99a8 end 0x005c8000 entry 0x00100000 stack 0x4000
-guest: patch svc=326 tls=221 barrier=61 cond_svc_like=1261 stub_bytes=10476
+guest: patch svc=326 tls=221 barrier=61 cond_svc_like=1261 stub_bytes=10484
 guest: net seccomp=off                    (seccomp=on on the device)
 guest: enter pc=0x00100000 sp=0x10000000
 svc 0x21 CreateAddressArbiter r0=0fffffe8 r1=00000000 r2=00000000 r3=00000000 r4=0054ab54 lr=00417cc0 site=0041a4a8
@@ -491,9 +493,13 @@ which that is seen:
   an event before that does not count, and one event sees one anchor. "The next" open or read is
   therefore the first one after the press that leads to it.
 - The frame an anchor is seen at is the VBlank pairs raised when the game makes the request (the
-  counter `--frames` uses), so `+1` is the next frame. The guest prints `guest: input anchor <k>
+  counter `--frames` uses), so `+1` is the next frame. A thread's sleep passes VBlank boundaries
+  without raising a pair (ledger A79), so a sleep inside a load does not move the next anchor's
+  frame and cannot tell an anchored script from an absolute one (review 201). The guest prints `guest: input anchor <k>
   open|romfs <name> at frame <n>` when it sees anchor `k`. An anchor never seen holds the last
-  line before it for the rest of the run.
+  line before it for the rest of the run, and at the end the guest prints `guest: input anchor
+  <k> open|romfs <name> never seen; <n> script lines not held` (`ipc_hid.cpp`
+  hid_input_report_unseen).
 - In the run of `docs/input/sword.input` the game reads every RomFS file whole, at offset 0, when
   it loads it; a load reads several files over up to 18 frames, so an anchor on a file late in a
   load absorbs more of that load's length than one early in it.
