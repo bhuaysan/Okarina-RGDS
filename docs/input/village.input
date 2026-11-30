@@ -13,6 +13,9 @@
 # through the village to the foot of the ramp, (-525, 0, 45), near 15550, and on by his own
 # momentum onto its first rise, where he stands from about 15650 to the end, at (-544, 62, 42).
 # The frames are approximate (read at audio frames), of a run of this file on round 121's timing.
+# Round 154 (ROADMAP D33): retimed as docs/input/sword.input's lines (anchors 4, 5, 6 and 8 +6,
+# anchor 9 +7); the game reaches each point 37 frames later than named above, and Link stands at
+# (-544, 62, 42) at frame 16200 as before.
 650 START
 656 none
 @ open /save00.bin
@@ -35,56 +38,124 @@
 +298 A
 +304 none
 @ romfs /scene/link_0_info.zsi
-+82 A
-+88 none
-+232 A
-+238 none
-+382 A
-+388 none
-+532 A
-+538 none
-+682 A
-+688 none
-+832 A
-+838 none
-+982 A
-+988 none
-+1132 A
-+1138 none
-+1282 A
-+1288 none
-+1432 A
-+1438 none
-+1582 A
-+1588 none
-+1732 A
-+1738 none
-+1882 A
-+1888 none
++88 A
++94 none
++238 A
++244 none
++388 A
++394 none
++538 A
++544 none
++688 A
++694 none
++838 A
++844 none
++988 A
++994 none
++1138 A
++1144 none
++1288 A
++1294 none
++1438 A
++1444 none
++1588 A
++1594 none
++1738 A
++1744 none
++1888 A
++1894 none
 @ romfs /scene/spot00_0_info.zsi
-+64 A
-+70 none
-+214 A
-+220 none
-+364 A
-+370 none
-+514 A
-+520 none
-+664 A
-+670 none
-+814 A
-+820 none
-+964 A
-+970 none
-+1114 A
-+1120 none
-+1264 A
-+1270 none
-+1414 A
-+1420 none
-+1564 A
-+1570 none
++70 A
++76 none
++220 A
++226 none
++370 A
++376 none
++520 A
++526 none
++670 A
++676 none
++820 A
++826 none
++970 A
++976 none
++1120 A
++1126 none
++1270 A
++1276 none
++1420 A
++1426 none
++1570 A
++1576 none
 @ romfs /scene/spot04_1_info.zsi
++34 A
++40 none
++184 A
++190 none
++334 A
++340 none
++484 A
++490 none
++634 A
++640 none
++784 A
++790 none
++934 A
++940 none
++1084 A
++1090 none
++1234 A
++1240 none
++1384 A
++1390 none
++1534 A
++1540 none
++1684 A
++1690 none
++1834 A
++1840 none
++1984 A
++1990 none
++2134 A
++2140 none
++2284 A
++2290 none
++2434 A
++2440 none
++2584 A
++2590 none
++2734 A
++2740 none
++2884 A
++2890 none
+@ romfs /scene/spot04_0_info.zsi
++6 A
++12 none
++156 A
++162 none
++306 A
++312 none
++456 A
++462 none
++606 A
++612 none
++756 A
++762 none
++906 A
++912 none
++1056 A
++1062 none
++1206 A
++1212 none
++1356 A
++1362 none
++1506 A
++1512 none
++1656 A
++1662 none
++1806 A
++1812 none
+@ romfs /scene/link_0_info.zsi
 +28 A
 +34 none
 +178 A
@@ -125,97 +196,29 @@
 +2734 none
 +2878 A
 +2884 none
-@ romfs /scene/spot04_0_info.zsi
-+6 A
-+12 none
-+156 A
-+162 none
-+306 A
-+312 none
-+456 A
-+462 none
-+606 A
-+612 none
-+756 A
-+762 none
-+906 A
-+912 none
-+1056 A
-+1062 none
-+1206 A
-+1212 none
-+1356 A
-+1362 none
-+1506 A
-+1512 none
-+1656 A
-+1662 none
-+1806 A
-+1812 none
-@ romfs /scene/link_0_info.zsi
-+22 A
-+28 none
-+172 A
-+178 none
-+322 A
-+328 none
-+472 A
-+478 none
-+622 A
-+628 none
-+772 A
-+778 none
-+922 A
-+928 none
-+1072 A
-+1078 none
-+1222 A
-+1228 none
-+1372 A
-+1378 none
-+1522 A
-+1528 none
-+1672 A
-+1678 none
-+1822 A
-+1828 none
-+1972 A
-+1978 none
-+2122 A
-+2128 none
-+2272 A
-+2278 none
-+2422 A
-+2428 none
-+2572 A
-+2578 none
-+2722 A
-+2728 none
-+2872 A
-+2878 none
-+2972 none CPAD -156 0
++2978 none CPAD -156 0
 @ romfs /scene/spot04_info.zsi
-+724 none
-+824 A
-+830 none
-+974 A
-+980 none
-+1124 A
-+1130 none
-+1224 none CPAD 0 -156
-+1524 none CPAD 78 -135
-+1615 none CPAD 128 -89
-+1623 none CPAD 155 14
-+1627 none CPAD 110 -110
-+1637 none CPAD 147 -53
-+1649 none CPAD 154 27
-+1661 none CPAD 120 100
-+1677 none CPAD 66 141
-+1701 none CPAD 0 156
-+1749 none CPAD -66 141
-+1783 none CPAD 0 156
-+1845 none CPAD 66 141
-+1863 none CPAD 0 156
-+1873 none CPAD -78 135
-+1921 none CPAD -154 -27
-+1955 none
++731 none
++831 A
++837 none
++981 A
++987 none
++1131 A
++1137 none
++1231 none CPAD 0 -156
++1531 none CPAD 78 -135
++1622 none CPAD 128 -89
++1630 none CPAD 155 14
++1634 none CPAD 110 -110
++1644 none CPAD 147 -53
++1656 none CPAD 154 27
++1668 none CPAD 120 100
++1684 none CPAD 66 141
++1708 none CPAD 0 156
++1756 none CPAD -66 141
++1790 none CPAD 0 156
++1852 none CPAD 66 141
++1870 none CPAD 0 156
++1880 none CPAD -78 135
++1928 none CPAD -154 -27
++1962 none

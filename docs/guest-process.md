@@ -81,15 +81,21 @@ at the first idle after the `n`th VBlank pair that would queue GX completions or
 with `dsp: <k> audio frames` and `guest: END after <n> frames` and exit 4;
 without it, only the runner's time limit ends the run (exit 137, no named line). **Every
 real-program command in a card or a doc passes `--frames`.** With `--frames 60` the run ends
-after about 9,400 lines (about 1 MB of log). `--input-script <file>` presses buttons at given
+after about 10,500 lines (about 1 MB of log). `--input-script <file>` presses buttons at given
 frames (section 11); without it no button is ever pressed and the game stays on its title loop.
 `--capture <dir>` records, frame by frame, what the game hands to the GPU into `<dir>/capture.bin`
 and `<dir>/index.bin` (`docs/pica-capture.md`); put it under `build/` (1000 frames are 130 MB).
 `--audio-out <file.wav>` (round 098) writes every audio frame the DSP's mixer makes as a WAV
 file, 32728 Hz, stereo, 16 bits (640 bytes per frame); it prints nothing and changes nothing
 else in the run. Since round 101 the audio frame runs on the virtual clock (D23): 204.55 audio
-frames per second of the clock. The clock passes VBlank boundaries while a thread sleeps without
-raising them (ledger A79, A303), so 60 frames from boot are 1.33 s of sound (272 audio frames), not 1 s.
+frames per second of the clock. Since round 154 (D33) the clock never passes a VBlank grid point
+without raising its pair: when no thread can run, it moves to the earliest of the next grid point,
+the next audio frame and the earliest sleeper's or timed wait's wake time, raises what is due there
+and looks again, so a sleep across k grid points raises k pairs, each on its own grid point, and the
+sleeper still wakes at its own time. 60 frames from boot are 1 s of sound (204 audio frames; until
+round 154 the sleeps passed grid points without a pair, ledger A79 and A303, and 60 frames were
+1.33 s, 272 audio frames). Grid points the clock passes while no VBlank can be raised (no relay
+event yet, or "skip PDC" set) go without one and are not owed later.
 
 Output on 2026-11-25 (the first rounds) **[measured]**, identical on the host and on the device;
 `stub_bytes` re-measured on 2026-11-30 (round 150 upkeep, host): the 8-byte trap stub of round 113
@@ -368,7 +374,8 @@ where it jumps to it.
   running at a time, the lock handed over only inside a service call
   (`runtime/hle/threads.cpp`). Not modelled: a higher-priority thread woken from outside the
   game's own calls (risk R13). The wakes from outside are the VBlank and the audio frame:
-  when no thread is ready and none sleeps, GSP queues interrupts 2 and 3 and signals the
+  when no thread is ready and the next grid point comes first (since round 154 also while
+  a thread sleeps, D33), GSP queues interrupts 2 and 3 and signals the
   game's relay event (ledgers A69, A70); when no thread is ready and the DSP's next audio
   frame is due before every other event (a sleeper's wake time, the next VBlank), the DSP runs
   that frame and its registered event is signalled (round 101, D23, ledgers A299-A302); with

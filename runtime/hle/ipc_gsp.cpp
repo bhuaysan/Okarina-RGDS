@@ -204,7 +204,7 @@ void gsp_vram_map() {
   guest_range_add(kVram, kVramSize, false);   // RequestDMA makes it writable around its copy
 }
 
-// The scheduler calls this when no guest thread can run and none sleeps (threads.cpp
+// The scheduler calls this when no guest thread can run and the VBlank is the next event (threads.cpp
 // idle_vblank; the owner's decision of 2026-11-25, ledger A69). If the game has registered its
 // relay event and mapped the shared memory, PDC0 and then PDC1 (the VBlank of the top and the
 // bottom screen) go after the unread entries of client 0's interrupt queue, as P3D does in

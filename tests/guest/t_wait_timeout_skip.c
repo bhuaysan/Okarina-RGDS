@@ -2,7 +2,8 @@
 
 // Falsify round 135 (ROADMAP D30, ledger A79): when no VBlank can be raised (flags bit 0 "skip
 // PDC" set), the clock jumps to a timed wait's deadline and the grid points it passes go
-// without a VBlank, as a sleeper's do; they are not owed later. 50 ms (13405593 ticks) passes
+// without a VBlank (round 154, D33: the one case left where the clock passes a grid point without
+// its pair); they are not owed later. 50 ms (13405593 ticks) passes
 // grid points 1-3; after "skip PDC" is cleared, a 1 ms wait ends before grid point 4 (17874124),
 // so the reader sees no VBlank at all.
 #define TIMEOUT 0x09401BFEu

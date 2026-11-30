@@ -5,8 +5,9 @@
 // are raised, each at its grid point, and the reader takes them; then the clock reaches the
 // deadline and the wait times out. 50 ms is 13405592.8 ticks, 13405593 rounded up; grid point k
 // is at ceil(k * 268111856 / 60): 4468531, 8937062, 13405593 (all before the deadline, which is
-// 13405593 after the wait's own count), 17874124 (after it). With a sleeper as well, the
-// deadline is a wake time like the sleeper's: the clock jumps to the earlier one, no VBlank.
+// 13405593 after the wait's own count), 17874124 (after it). With a sleeper as well, the pairs go
+// on just the same (round 154, ROADMAP D33; until then a sleeper held them back, ledger A79):
+// grid points 4, 5 and 6 (17874124, 22342655, 26811186) come before the second deadline.
 #define TIMEOUT 0x09401BFEu
 static uint64_t stack_sleeper[256];
 
@@ -39,13 +40,13 @@ void test_main(void) {
   CHECK(vb_count == 6);                               // three pairs, ids 0x2 and 0x3 each
   CHECK(vb_seen[0] == 2 && vb_seen[1] == 3 && vb_seen[4] == 2 && vb_seen[5] == 3);
   CHECK(tick() == a + 268u + 13405593u + 268u);       // woken at the deadline, by the clock
-  // A sleeper holds the VBlanks back (A79): the next 50 ms pass without a pair.
+  // A sleeper does not hold the VBlanks back (D33): the next 50 ms raise three pairs too.
   struct Regs c = {{0x31, (uint32_t)sleeper, 0, (uint32_t)(stack_sleeper + 256), 0xFFFFFFFEu, 0}};
   svc_call(0x08, &c);
   CHECK(c.r[0] == 0);
   a = tick();
   CHECK(wait_50ms(e) == TIMEOUT);                     // the sleeper runs first, then sleeps
-  CHECK(vb_count == 6);
+  CHECK(vb_count == 12);
   CHECK(tick() == a + 268u + 13405593u + 268u);
   PASS("wait_timeout_vblank");
 }

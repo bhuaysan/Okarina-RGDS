@@ -16,10 +16,12 @@
 # 37.7 (112,0, the hearts) -> 45. Before round 123's 2b17f8c the bottom screens had no item icons
 # and no button labels: the same recording replayed before it gives house-bottom 204.3,
 # gear-bottom 191.3, items-bottom 142.4, porch-bottom 204.3, each over its tolerance.
-house-top     1250 top    azahar-menu/top/003_t056.0s_house.png     100
-house-bottom  1250 bottom azahar-menu/bottom/003_t056.0s_house.png  85
-gear-top      1450 top    azahar-menu/top/005_t071.0s_gear2.png     115
-gear-bottom   1450 bottom azahar-menu/bottom/005_t071.0s_gear2.png  50
-items-top     1650 top    azahar-menu/top/007_t081.9s_items2.png    45
-items-bottom  1650 bottom azahar-menu/bottom/007_t081.9s_items2.png 8
-porch-bottom  2399 bottom azahar-menu/bottom/010_t128.1s_porch.png  45
+# Round 154 (ROADMAP D33): the loads last longer; our frames moved with the game: house, gear and
+# items 8 frames later, the porch 15 (the lines of docs/input/menu.input moved the same).
+house-top     1258 top    azahar-menu/top/003_t056.0s_house.png     100
+house-bottom  1258 bottom azahar-menu/bottom/003_t056.0s_house.png  85
+gear-top      1458 top    azahar-menu/top/005_t071.0s_gear2.png     115
+gear-bottom   1458 bottom azahar-menu/bottom/005_t071.0s_gear2.png  50
+items-top     1658 top    azahar-menu/top/007_t081.9s_items2.png    45
+items-bottom  1658 bottom azahar-menu/bottom/007_t081.9s_items2.png 8
+porch-bottom  2414 bottom azahar-menu/bottom/010_t128.1s_porch.png  45
