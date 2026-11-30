@@ -134,7 +134,8 @@ Tests and the overnight gate read these lines. Do not change their wording witho
 | `guest: FAIL romfs: …` | the `--romfs <file>:<offset>:<size>` argument was refused (malformed, or the range is not inside the file) |
 | `guest: FAIL save-dir: …` | the `--save-dir <dir>` argument was refused (empty or too long); a second `--romfs` or `--save-dir`, or an unknown option, prints the usage line instead |
 | `guest: FAIL frames: not a whole number from 1 to 999999999` | the `--frames <n>` argument was refused; a second `--frames` prints the usage line instead |
-| `guest: FAIL input-script: …` | the `--input-script <file>` argument was refused: the file cannot be read or is 1048576 bytes (1 MiB) or more, a line or an anchor is malformed, no line is left, or a RomFS anchor names no file (section 11); a second `--input-script` prints the usage line instead |
+| `guest: FAIL input-script: …` | the `--input-script <file>` argument was refused: the file cannot be read or is 16777216 bytes (16 MiB; 1 MiB before round 150) or more, a line or an anchor is malformed, no line is left, or a RomFS anchor names no file (section 11); a second `--input-script` prints the usage line instead |
+| `guest: record-input <file>` | `--record-input <file>` was given (round 150): the file is made anew and receives the input HID takes from the app (section 11, "Recording"); `guest: FAIL record-input: …` when it cannot be made or `--input-script` is given too |
 | `guest: capture <dir>` | `--capture <dir>` was given: the recording is open, just before `enter`; the only line the option adds |
 | `guest: FAIL capture: …` | `--capture <dir>` was refused (an empty name, the directory cannot be made, the files cannot be created), or the recording could not be written (then the exit code is 2 whatever ended the run); a second `--capture` prints the usage line instead |
 | `dsp: <k> audio frames` | `--frames <n>` was given: the line before `guest: END`, the audio frames raised in the run (round 101, ledger A301); 0 when no DSP was started |
@@ -416,8 +417,8 @@ llvm-objdump -d --triple=armv6k --mattr=+vfp2 --no-show-raw-insn \
 ## 11. The input script (`--input-script`)
 
 Input in P2 is a scripted, deterministic button sequence (`ROADMAP.md` D12, ledger A81). The
-file is plain text, smaller than 1 MiB, with as many lines as it holds (round 113; up to then
-256 lines and 16383 bytes); lines end with a line break. An empty line, or one that
+file is plain text, smaller than 16 MiB (round 150; 1 MiB before), with as many lines as it holds
+(round 113; up to then 256 lines and 16383 bytes); lines end with a line break. An empty line, or one that
 starts with `#`, is skipped. Every other line is
 
 ```
@@ -442,7 +443,8 @@ starts with `#`, is skipped. Every other line is
   it leaves the screen untouched. A script with at least one `TOUCH` writes the touch section at
   every frame exactly as the app's samples do (the same code, below: the entry with X, Y and the
   byte 1 while touched, all zero while not); a script without one writes no touch section, as
-  before.
+  before. `TOUCH up` (round 150): untouched, as a line without `TOUCH`, but the script then
+  writes the touch section, as a recording needs ("Recording" below).
 
 **HOME and the shell (round 132).** A line can also be `<frame> HOME` or `<frame> SLEEP` (after
 an anchor `+<frames> HOME`, `+<frames> SLEEP`), nothing after the word. At that frame (like every
@@ -452,7 +454,9 @@ application is queued with APT and the notification event of APT Initialize is s
 NOTIFICATION_SLEEP_QUERY (the shell closed); `docs/reference/NS and APT Services - 3dbrew.html`,
 "Notification". The buttons, the circle pad and the touch stay as the line before left them. A
 notification before the game's APT Initialize, or a second one before the game has asked for
-the first (InquireNotification), stops by name. Since round 135 the Home Menu and the shell
+the first (InquireNotification), stops by name. Round 150: a `HOME` or `SLEEP` line may have the
+frame of the line of buttons before it (not of another event); it is then taken after that line.
+Since round 135 the Home Menu and the shell
 answer at once: after HOME the game's JumpToHomeMenu is answered by the Home Menu's wake-up
 (COMMAND_WAKEUP_BY_PAUSE), after SLEEP its ReplySleepNotificationComplete by
 NOTIFICATION_SLEEP_AWAKE; the DSP sleeps and wakes with it, and the game runs on
@@ -492,6 +496,19 @@ which that is seen:
 - In the run of `docs/input/sword.input` the game reads every RomFS file whole, at offset 0, when
   it loads it; a load reads several files over up to 18 frames, so an anchor on a file late in a
   load absorbs more of that load's length than one early in it.
+
+**Recording (round 150, ROADMAP item 104).** `--record-input <file>` (with `--boundary`, never
+with `--input-script`) writes the input HID takes from the app's samples as a script of this
+section that replays it: a line at the first frame HID writes and at every frame whose buttons
+(the latch applied), circle pad or touch differ from the line before, the first with `TOUCH`
+(`TOUCH up` when untouched: the app's samples write the touch section from the first frame on);
+the app's `HOME` or `SLEEP` at the frame APT took it, after that frame's line; every OpenFile of
+the save archive as an anchor `@ open /<name>`, written once a line follows it, the lines after
+it counted from it; and the run's last frame as `# end at frame <n>`, the replay's `--frames`
+(missing when the guest was killed). The file is line-buffered. Replayed with `--input-script`
+and the save as it was before the run, the program sees the same HID bytes at every frame
+(`tests/guest/b_hid_record.c`). The anchors keep a replay on another build in step across loads
+of the save; RomFS reads are not anchored.
 
 What the guest does with it: at the idle of every VBlank pair, after the relay event, once the
 game has mapped HID's shared memory, it writes one PAD entry as the saved page describes — the

@@ -99,6 +99,11 @@ bool fs_save_dir_set(const char* dir, const char** why);
 // rule D12, docs/guest-process.md §11). Called by main() before the game starts; false, with
 // *why the reason, if the file cannot be read or a line is malformed; ipc_hid.cpp.
 bool hid_input_script_set(const char* path, const char** why);
+// Round 150 (ROADMAP item 104): the guest's --record-input argument: a file, made anew (0600),
+// that receives the input HID takes from the app's samples (--boundary without --input-script),
+// as an --input-script that replays it (ipc_hid.cpp, record_sample). False, with *why the
+// reason, if the file cannot be made.
+bool hid_input_record_set(const char* path, const char** why);
 // Round 113: after every argument is read, look up the RomFS file of each "@ romfs" anchor of the
 // script (fs_romfs_file) when --romfs was given; false, with *why the reason, if one is not a
 // file there.

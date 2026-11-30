@@ -137,6 +137,13 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     # written in capitals.
     printf '3 HOME A\n' >"$FIX/in-homebutton.txt"; printf '3 A+HOME\n' >"$FIX/in-homeplus.txt"
     printf '3 SLEEP TOUCH 1 1\n' >"$FIX/in-sleeptouch.txt"; printf '3 home\n' >"$FIX/in-homecase.txt"
+    # Round 150 (--record-input's lines): " TOUCH up" alone, nothing after it or glued to it; a
+    # HOME or SLEEP may share the frame of the line of buttons before it, but not of another
+    # event, a line of buttons may not follow an event in its frame, and an event may not go back.
+    printf '3 A TOUCH upx\n' >"$FIX/in-touchup.txt"; printf '3 A TOUCH up 1\n' >"$FIX/in-touchup2.txt"
+    printf '3 A\n3 HOME\n3 SLEEP\n' >"$FIX/in-hometwo.txt"; printf '3 HOME\n3 A\n' >"$FIX/in-homeafter.txt"
+    printf '3 A\n2 HOME\n' >"$FIX/in-homeback.txt"
+    printf '1 A TOUCH up\n4 B TOUCH 1 2\n4 HOME\n6 none\n@ open /a\n+1 A\n+1 SLEEP\n+2 none\n' >"$FIX/in-rec.txt"
     # Round 113, anchors: a relative line before any anchor, an absolute one after one, "+0", an
     # unknown kind, a name without '/', a '/' in an open name, "//" in a RomFS path, a script
     # that ends with an anchor, and a RomFS anchor naming no file of --romfs's image (without
@@ -153,15 +160,16 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     printf '@ romfs /dir/two\n+1 A\n' >"$FIX/in-anprefix.txt"
     printf '@ romfs /dir/two.bin.x\n+1 A\n' >"$FIX/in-anlong.txt"
     printf '@ open /a\n+5 A\n+3 none\n' >"$FIX/in-annorise.txt"
-    # Round 113: the lines are as many as the file holds (no longer 256); a file of 1 MiB or more
-    # is refused. in-long.txt has 3000 lines in 33 KB: past both old limits (256 lines, 16 KB).
-    awk 'BEGIN { for (i = 1; i <= 3000; ++i) printf "%d %s\n", i, (i % 2 ? "A+B" : "none") }' >"$FIX/in-long.txt"
-    head -c 1048576 /dev/zero | tr '\0' '#' >"$FIX/in-huge.txt"
+    # Round 113: the lines are as many as the file holds (no longer 256); round 150: a file of
+    # 16 MiB or more is refused (1 MiB before). in-long.txt has 60000 lines in 1.3 MB: past every
+    # old limit (256 lines, 16 KB, 1 MiB), as a recording of an owner's play with the stick moving.
+    awk 'BEGIN { for (i = 1; i <= 60000; ++i) printf "%d %s CPAD %d -1\n", i, (i % 2 ? "A+B" : "none"), i % 150 }' >"$FIX/in-long.txt"
+    head -c 16777216 /dev/zero | tr '\0' '#' >"$FIX/in-huge.txt"
     in_ok=1
-    for bad in missing norise zero button twice plus space empty cpadbig cpadone cpadword cpadspace cpadsign touchx touchy touchone touchorder touchneg touchlong touchtail homebutton homeplus sleeptouch homecase huge anrel anabs anzero ankind anslash andir antwo anend annone-tree anempty-tree anprefix-tree anlong-tree annorise; do
+    for bad in missing norise zero button twice plus space empty cpadbig cpadone cpadword cpadspace cpadsign touchx touchy touchone touchorder touchneg touchlong touchtail homebutton homeplus sleeptouch homecase touchup touchup2 hometwo homeafter homeback huge anrel anabs anzero ankind anslash andir antwo anend annone-tree anempty-tree anprefix-tree anlong-tree annorise; do
       romfs_arg=""
       case $bad in
-        missing|huge) want='cannot read the file, or it is not smaller than 1048576 bytes' ;;
+        missing|huge) want='cannot read the file, or it is not smaller than 16777216 bytes' ;;
         empty|anend) want='the script has no line, or ends with an anchor' ;;
         ankind|anslash|andir|antwo) want='an anchor is not "@ open /<name>" or "@ romfs /<path>"' ;;
         anempty-tree|anprefix-tree|anlong-tree)
@@ -188,13 +196,15 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --input-script "$FIX/in-ok.txt" --input-script "$FIX/in-ok.txt" >"$FIX/guest-twoinput.txt" 2>&1; g12=$?
     sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --input-script "$FIX/in-ok.txt" >"$FIX/guest-input-smoke.txt" 2>&1; g13=$?
     sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --input-script "$FIX/in-long.txt" >"$FIX/guest-input-long.txt" 2>&1; g13l=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --input-script "$FIX/in-rec.txt" >"$FIX/guest-input-rec.txt" 2>&1; g13r=$?
     set -e
     if [ "$in_ok" -eq 1 ] && [ "$g12" -eq 2 ] && grep -q '^usage: guest <code.elf> \[--romfs' "$FIX/guest-twoinput.txt" &&
        [ "$g13" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-input-smoke.txt" &&
-       [ "$g13l" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-input-long.txt"; then
-      echo "ok:   guest refuses a bad or second --input-script and runs with a good one, 3000 lines long"
+       [ "$g13l" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-input-long.txt" &&
+       [ "$g13r" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-input-rec.txt"; then
+      echo "ok:   guest refuses a bad or second --input-script and runs with a good one, 60000 lines (1.3 MB) long, and one with a record's TOUCH up and events in a line's frame"
     else
-      echo "FAIL: guest --input-script option (exit $g12, $g13, $g13l)"; tail -n 2 "$FIX/guest-twoinput.txt" "$FIX/guest-input-smoke.txt" "$FIX/guest-input-long.txt"; fail=1
+      echo "FAIL: guest --input-script option (exit $g12, $g13, $g13l, $g13r)"; tail -n 2 "$FIX/guest-twoinput.txt" "$FIX/guest-input-smoke.txt" "$FIX/guest-input-long.txt" "$FIX/guest-input-rec.txt"; fail=1
     fi
     # The committed scripts (docs/input/*.input, e.g. new-game.input of round 084): the real
     # program needs the owner's ROM, so here the guest only has to accept each one and run.
@@ -897,6 +907,61 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
     done
     if [ "$in138_ok" -eq 1 ]; then
       echo "ok:   the app's HOME and SLEEP reach APT through app_event: held until APT can take them, the newest of several, a second HOME after the first wake-up"
+    fi
+    # --- round 150 (ROADMAP item 104): --record-input, the app's input as an --input-script -------
+    # Under t_input live, which writes samples while the guest runs (at=: once the app has read
+    # frame k), the guest records what HID took; the record, given back as --input-script without
+    # the boundary, must make the program print the same lines. (touch) tests/guest/b_hid_record.c
+    # with a touch, the circle pad and buttons, the touch and the pad each also moved alone (the
+    # samples 5 app frames apart, so that the guest, at most a few frames ahead, takes each): its per-frame hashes of HID's PAD and touch
+    # sections equal, the record's form as ipc_hid.cpp writes it (a first line with TOUCH, the two
+    # OpenFiles of frame 6 as anchors, the third at 30 left out with no line after it, "+" lines,
+    # the end comment) and the replay sees both anchors at frame 6; (plain) no touch at all: the
+    # first line's " TOUCH up" (without it the touch section is not written and the hashes differ);
+    # (home) b_apt_boundary with the app's HOME: the record has the HOME line, the replay gives the
+    # same notifications and APT lines. --record-input with --input-script is refused.
+    rec_ok=1
+    RC=$LV/rec; rm -rf "$RC"; mkdir -p "$RC"
+    for c in touch plain home; do
+      case $c in
+        touch) prog=b_hid_record; n=40; smp="0x001 0 0 at=2:0x003:0x00640032:1:0,0 at=7:0x003:0x00780032:1:0,0 at=12:0x002:0:0:-100,120 at=17:0x002:0:0:50,-60 at=22:0:0:0:0,0" ;;
+        plain) prog=b_hid_record; n=40; smp="0x001 0 0 at=5:0x002:0:0:-100,120 at=11:0x002:0:0:156,-156 at=16:0:0:0:0,0" ;;
+        home) prog=b_apt_boundary; n=30; smp="0 0 0 event=home" ;;
+      esac
+      src=tests/guest/$prog.c
+      set +e
+      # shellcheck disable=SC2086
+      timeout -s KILL 120 "$BUILD/boundary/t_input" live "$RC/$c.bin" $smp -- sh tools/run-guest.sh "$FIX/guest/$prog.elf" 30 "$FIX/guest/guest" --save-dir "$(save_dir "$prog" "$src")" --frames "$n" --boundary "$RC/$c.bin" --record-input "$RC/$c.input" >"$RC/$c-app.txt" 2>&1; arc=$?
+      sh tools/run-guest.sh "$FIX/guest/$prog.elf" 30 "$FIX/guest/guest" --save-dir "$(save_dir "$prog" "$src")" --frames "$n" --input-script "$RC/$c.input" >"$RC/$c-rep.txt" 2>&1; rrc=$?
+      set -e
+      dbg_a=$(grep -a '^debug: ' "$RC/$c-app.txt" | tr '\n' '|'); dbg_r=$(grep -a '^debug: ' "$RC/$c-rep.txt" | tr '\n' '|')
+      apt_a=$(grep -a '^guest: APT ' "$RC/$c-app.txt" | tr '\n' '|'); apt_r=$(grep -a '^guest: APT ' "$RC/$c-rep.txt" | tr '\n' '|')
+      form=1
+      case $c in
+        touch) [ "$(sed -n 2p "$RC/$c.input")" = "1 A TOUCH up" ] || form=0
+               [ "$(grep -c '^@ open /rec.bin$' "$RC/$c.input")" -eq 2 ] && grep -q '^+[0-9]* none$' "$RC/$c.input" &&
+               grep -q ' A+B TOUCH 50 100$' "$RC/$c.input" && grep -q ' A+B TOUCH 50 120$' "$RC/$c.input" &&
+               grep -q ' B CPAD -100 120$' "$RC/$c.input" && grep -q ' B CPAD 50 -60$' "$RC/$c.input" &&
+               [ "$(grep -a '^guest: input anchor' "$RC/$c-rep.txt" | tr '\n' '|')" = "guest: input anchor 1 open /rec.bin at frame 6|guest: input anchor 2 open /rec.bin at frame 6|" ] || form=0 ;;
+        plain) [ "$(sed -n 2p "$RC/$c.input")" = "1 A TOUCH up" ] && ! grep -q ' TOUCH [0-9]' "$RC/$c.input" || form=0 ;;
+        home) grep -q '^[0-9]* HOME$' "$RC/$c.input" && [ "$dbg_a" = "debug: apt_boundary 1 11|debug: PASS apt_boundary|" ] || form=0 ;;
+      esac
+      if [ "$arc" -ne 0 ] || ! grep -aqx "t_input: command exit 4" "$RC/$c-app.txt" || [ "$rrc" -ne 4 ] ||
+         [ "$(tail -n 1 "$RC/$c.input")" != "# end at frame $n" ] || [ "$form" -ne 1 ] ||
+         [ -z "$dbg_a" ] || [ "$dbg_a" != "$dbg_r" ] || [ "$apt_a" != "$apt_r" ] ||
+         grep -aq 'FAIL\|STOP' "$RC/$c-app.txt" "$RC/$c-rep.txt"; then
+        echo "FAIL: --record-input case $c (exit $arc, replay $rrc, form $form):"; sed 's/^/      /' "$RC/$c.input" | head -n 12
+        diff "$RC/$c-app.txt" "$RC/$c-rep.txt" | grep -a '^[<>] \(debug\|guest: APT\)' | head -n 4; rec_ok=0; fail=1
+      fi
+    done
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --input-script "$FIX/in-ok.txt" --record-input "$RC/both.input" >"$RC/both.txt" 2>&1; brc=$?
+    set -e
+    if [ "$brc" -ne 2 ] || [ "$(grep -a '^guest: FAIL' "$RC/both.txt")" != "guest: FAIL record-input: with --input-script the script is the record" ]; then
+      echo "FAIL: --record-input with --input-script was not refused (exit $brc)"; rec_ok=0; fail=1
+    fi
+    if [ "$rec_ok" -eq 1 ]; then
+      echo "ok:   --record-input writes what HID took from the app (buttons, circle pad, touch, HOME, save opens as anchors) and replays to the same HID bytes and APT notifications; refused with --input-script"
     fi
     # --- falsification of round 138: an app event during a sleep, and the script's D12 ---------
     # tests/guest/b_apt_boundary_sleep.c stays 8 pairs in each stretch of a sleep; the app writes

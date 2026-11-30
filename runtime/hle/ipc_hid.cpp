@@ -75,12 +75,16 @@ Anchor* g_anchors = nullptr;
 uint32_t g_anchor_count = 0, g_anchor_next = 0;   // g_anchor_next: the one watched, or count
 uint32_t g_frame_now = 0;   // the VBlank pairs raised so far, as hid_input_frame was last told
 // The lines are as many as the file holds (round 113: the 256 of round 056 were only an array's
-// size); the file itself is refused from kScriptMax bytes on.
-constexpr size_t kScriptMax = 1 << 20;
+// size); the file itself is refused from kScriptMax bytes on. Round 150: 16 MiB, so that a
+// recording of the owner's play (--record-input) replays: a stick in motion changes the circle
+// pad at nearly every frame, a line of about 30 bytes each, 6.5 MB an hour (1 MiB before).
+constexpr size_t kScriptMax = 16u << 20;
 ScriptLine* g_script = nullptr;
 uint32_t g_script_count = 0, g_script_next = 0;
 // Round 123: a line of the script has " TOUCH": then the touch section is written every frame,
 // as for the app (hid_input_frame); a script without one writes none, as before.
+// Round 150: also " TOUCH up", a line untouched that still asks for the touch section, as a
+// recording's first line does (the app's samples write it from the first frame on).
 bool g_script_touch = false;
 uint32_t g_script_touch_xy = 0, g_script_touch_down = 0;   // the touch of the line held now
 uint32_t g_pad = 0;           // the buttons held now
@@ -138,7 +142,9 @@ bool script_pixel(const char** p, const char* end, uint32_t limit, uint32_t* v) 
 // entry's +0xC field, each from -kCpadMax to kCpadMax. A line without it centres the pad (0, 0).
 // Then, optionally, " TOUCH <x> <y>" (round 123): the bottom screen touched at pixel (x, y), x
 // 0-319 and y 0-239 with (0, 0) at its top left, as the app writes a touch (A180); a line without
-// it leaves the screen untouched.
+// it leaves the screen untouched. Round 150: or " TOUCH up": untouched, as a line without it, but
+// the script then writes the touch section (*touch_part), as a recording made from the app's
+// samples needs (record_sample).
 // Round 132: or "<frame> HOME" or "<frame> SLEEP", nothing after it: the system's notification
 // for the application in *event (docs/reference/NS and APT Services - 3dbrew.html,
 // "Notification"), queued with APT at that frame (apt_notify). HOME is NOTIFICATION_HOME_BUTTON_1
@@ -149,7 +155,7 @@ bool script_pixel(const char** p, const char* end, uint32_t limit, uint32_t* v) 
 // ReplySleepQuery. ASSUMPTION: closing the shell starts with SLEEP_QUERY; flips if the system
 // is seen to send another notification first.
 bool script_line(const char* p, const char* end, uint32_t* frame, uint32_t* pad, uint32_t* cpad,
-                 uint32_t* touch_xy, uint32_t* touch_down, uint32_t* event) {
+                 uint32_t* touch_xy, uint32_t* touch_down, uint32_t* event, bool* touch_part) {
   uint32_t n = 0, digits = 0;
   for (; p < end && *p >= '0' && *p <= '9' && digits < 10; ++p, ++digits)
     n = n * 10 + uint32_t(*p - '0');
@@ -159,6 +165,7 @@ bool script_line(const char* p, const char* end, uint32_t* frame, uint32_t* pad,
   *cpad = 0;
   *touch_xy = *touch_down = 0;
   *event = 0;
+  *touch_part = false;
   ++p;
   if (end - p == 4 && memcmp(p, "HOME", 4) == 0) return *event = 1, true;
   if (end - p == 5 && memcmp(p, "SLEEP", 5) == 0) return *event = 3, true;
@@ -174,9 +181,13 @@ bool script_line(const char* p, const char* end, uint32_t* frame, uint32_t* pad,
       return false;
     *cpad = (uint32_t(x) & 0xFFFF) | uint32_t(y) << 16;
   }
-  if (end - c >= 7 && memcmp(c, " TOUCH ", 7) == 0) {
+  if (end - c == 9 && memcmp(c, " TOUCH up", 9) == 0) {
+    c = end;
+    *touch_part = true;
+  } else if (end - c >= 7 && memcmp(c, " TOUCH ", 7) == 0) {
     uint32_t x = 0, y = 0;
     c += 7;
+    *touch_part = true;
     if (!script_pixel(&c, end, 320, &x) || c == end || *c++ != ' ' || !script_pixel(&c, end, 240, &y))
       return false;
     *touch_xy = x | y << 16;
@@ -254,6 +265,107 @@ const Anchor* anchor_watched(AnchorKind kind) {
   return a.kind == kind && g_script_next >= a.first_line ? &a : nullptr;
 }
 
+// --- Round 150 (ROADMAP item 104): --record-input <file> --------------------------------------
+// The input as HID took it at each frame from the app's samples (hid_input_frame, --boundary
+// without --input-script), written as an --input-script that replays it: a line at the first
+// frame and at every frame whose buttons (the latch applied), circle pad or touch differ from the
+// line before, in the form script_line reads, its first line with " TOUCH" (" TOUCH up" when
+// untouched: the app's samples write the touch section from the first frame on); the app's HOME
+// or SLEEP at the frame APT took it, after that frame's line; each OpenFile of the save archive
+// as an anchor "@ open /<name>" (round 113), the lines after it counted from its frame, so that
+// a replay on a build whose loads take another number of frames still presses at the same place.
+// An anchor is written only when a line follows it (a script does not end with one); the end of
+// the run is the comment "# end at frame <n>" (the VBlank pairs raised, the replay's --frames).
+// The file is line-buffered: a run killed by the app keeps every line but the end comment.
+FILE* g_rec = nullptr;
+bool g_rec_any = false;          // the first line is written
+uint32_t g_rec_pad = 0, g_rec_cpad = 0, g_rec_xy = 0, g_rec_down = 0;   // the last line's
+bool g_rec_anchored = false;     // an anchor was written: lines are "+<frames>" from g_rec_base
+uint32_t g_rec_base = 0;
+struct RecAnchor {
+  char name[256];
+  uint32_t frame;
+};
+RecAnchor* g_rec_pending = nullptr;   // seen, not yet written (no line after them yet)
+uint32_t g_rec_pending_n = 0, g_rec_pending_cap = 0;
+
+void record_close() {
+  if (g_rec == nullptr) return;
+  fprintf(g_rec, "# end at frame %u\n", unsigned(g_frame_now));
+  fclose(g_rec);
+  g_rec = nullptr;
+}
+
+// One line at `frame`: the anchors seen since the line before, then the frame (absolute before
+// the first anchor, else counted from the last one: at least 1, since an anchor seen at frame F
+// is seen while the guest runs after hid_input_frame(F), and the next line comes at F + 1 or
+// later) and the body.
+void record_put(uint32_t frame, const char* body) {
+  for (uint32_t i = 0; i < g_rec_pending_n; ++i) {
+    fprintf(g_rec, "@ open %s\n", g_rec_pending[i].name);
+    g_rec_anchored = true;
+    g_rec_base = g_rec_pending[i].frame;
+  }
+  g_rec_pending_n = 0;
+  if (g_rec_anchored && frame <= g_rec_base)
+    hle_stop("record-input: a line at frame %u is not after its anchor's frame %u",
+             unsigned(frame), unsigned(g_rec_base));
+  if (g_rec_anchored) fprintf(g_rec, "+%u %s\n", unsigned(frame - g_rec_base), body);
+  else fprintf(g_rec, "%u %s\n", unsigned(frame), body);
+}
+
+// The sample HID writes at `frame` (hid_input_frame's app source): a line when it differs from
+// the last one written, and at the first frame.
+void record_sample(uint32_t frame, uint32_t pad, uint32_t cpad, uint32_t touch_xy,
+                   uint32_t touch_down) {
+  if (g_rec == nullptr) return;
+  if (g_rec_any && pad == g_rec_pad && cpad == g_rec_cpad && touch_xy == g_rec_xy &&
+      touch_down == g_rec_down)
+    return;
+  char body[128];
+  size_t n = 0;
+  for (uint32_t bit = 0; bit < 12; ++bit)
+    if (pad >> bit & 1)
+      n += size_t(snprintf(body + n, sizeof body - n, "%s%s", n != 0 ? "+" : "", kButtons[bit]));
+  if (n == 0) n = size_t(snprintf(body, sizeof body, "none"));
+  if (cpad != 0)
+    n += size_t(snprintf(body + n, sizeof body - n, " CPAD %d %d", int(int16_t(cpad & 0xFFFF)),
+                         int(int16_t(cpad >> 16))));
+  if (touch_down != 0)
+    snprintf(body + n, sizeof body - n, " TOUCH %u %u", unsigned(touch_xy & 0xFFFF),
+             unsigned(touch_xy >> 16));
+  else if (!g_rec_any)
+    snprintf(body + n, sizeof body - n, " TOUCH up");
+  record_put(frame, body);
+  g_rec_any = true;
+  g_rec_pad = pad, g_rec_cpad = cpad, g_rec_xy = touch_xy, g_rec_down = touch_down;
+}
+
+// The app's HOME (notification 1) or SLEEP (3) that APT took at `frame`, after that frame's line.
+void record_event(uint32_t frame, uint32_t notification) {
+  if (g_rec == nullptr) return;
+  record_put(frame, notification == 1 ? "HOME" : "SLEEP");
+}
+
+// An OpenFile of `name` ("/" and its name) at the frame now: an anchor, written before the next
+// line. A name the script could not take (script_anchor) is left out.
+void record_open(const char* name) {
+  if (g_rec == nullptr) return;
+  char text[300];
+  snprintf(text, sizeof text, "@ open %s", name);
+  Anchor check;
+  if (!script_anchor(text, text + strlen(text), &check)) return;
+  if (g_rec_pending_n == g_rec_pending_cap) {
+    const uint32_t cap = g_rec_pending_cap == 0 ? 8 : g_rec_pending_cap * 2;
+    void* p = realloc(g_rec_pending, cap * sizeof(RecAnchor));
+    if (p == nullptr) hle_stop("record-input: out of memory for %u anchors", unsigned(cap));
+    g_rec_pending = static_cast<RecAnchor*>(p), g_rec_pending_cap = cap;
+  }
+  RecAnchor& a = g_rec_pending[g_rec_pending_n++];
+  snprintf(a.name, sizeof a.name, "%s", name);
+  a.frame = g_frame_now;
+}
+
 // Round 146 (ROADMAP item 102): once the game has asked for EnableAccelerometer, HID updates
 // the accelerometer section at every frame's HID update and signals its event, the third of
 // GetIPCHandles' events, "signaled by HID-module, when the sharedmem accelerometer state was
@@ -292,6 +404,7 @@ uint32_t accel_frame(uint64_t ticks, KObject** events, uint32_t n) {
 }  // namespace
 
 void hid_input_open_seen(const char* name) {
+  record_open(name);
   const Anchor* a = anchor_watched(AnchorKind::open);
   if (a != nullptr && strcmp(a->name, name) == 0) anchor_seen("open");
 }
@@ -324,8 +437,24 @@ bool hid_input_script_resolve(const char** why) {
   return true;
 }
 
+bool hid_input_record_set(const char* path, const char** why) {
+  *why = "cannot create the file";
+  const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
+  if (fd < 0) return false;
+  g_rec = fdopen(fd, "w");
+  if (g_rec == nullptr) {
+    close(fd);
+    return false;
+  }
+  setvbuf(g_rec, nullptr, _IOLBF, 0);
+  fprintf(g_rec, "# --record-input (round 150): the input HID took from the app, per VBlank pair "
+                 "(docs/guest-process.md section 11)\n");
+  atexit(record_close);
+  return true;
+}
+
 bool hid_input_script_set(const char* path, const char** why) {
-  *why = "cannot read the file, or it is not smaller than 1048576 bytes";
+  *why = "cannot read the file, or it is not smaller than 16777216 bytes";
   char* text = static_cast<char*>(malloc(kScriptMax));
   if (text == nullptr) return false;
   const int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
@@ -364,14 +493,22 @@ bool hid_input_script_set(const char* path, const char** why) {
              "after an anchor";
       const bool relative = *p == '+';
       uint32_t frame = 0, pad = 0, cpad = 0, touch_xy = 0, touch_down = 0, event = 0;
+      bool touch_part = false;
       if (relative != (g_anchor_count != 0) ||
-          !script_line(p + relative, end, &frame, &pad, &cpad, &touch_xy, &touch_down, &event))
+          !script_line(p + relative, end, &frame, &pad, &cpad, &touch_xy, &touch_down, &event,
+                       &touch_part))
         return false;
-      g_script_touch = g_script_touch || touch_down != 0;
-      // Rising within the anchor: the first line of an anchor may have any frame.
+      g_script_touch = g_script_touch || touch_part;
+      // Rising within the anchor: the first line of an anchor may have any frame. Round 150: a
+      // HOME or SLEEP line may share the frame of the line of buttons before it (the app's sample
+      // and its event taken at one frame, record_event); it is then held after that line.
       const bool first = g_script_count == 0 ||
                          (g_anchor_count != 0 && g_anchors[g_anchor_count - 1].first_line == g_script_count);
-      if (!first && frame <= g_script[g_script_count - 1].frame) return false;
+      if (!first) {
+        const ScriptLine& before = g_script[g_script_count - 1];
+        if (frame < before.frame || (frame == before.frame && (event == 0 || before.event != 0)))
+          return false;
+      }
       g_script[g_script_count++] = {frame, pad, cpad, g_anchor_count, touch_xy, touch_down, event};
     }
     p = end + 1;
@@ -440,8 +577,12 @@ uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events) {
     g_app_cpad = cpad;
     // Round 138: the app's HOME or SLEEP goes where a script's HOME or SLEEP line goes (round
     // 132, above): queued with APT, its event first in events[]; held while APT cannot take it.
-    if (const uint32_t event = capture_boundary_event(frame, apt_can_notify()); event != 0)
+    // Round 150: the record holds the sample as taken here, then the event taken with it.
+    record_sample(frame, pad, cpad, touch_xy, touch_down);
+    if (const uint32_t event = capture_boundary_event(frame, apt_can_notify()); event != 0) {
+      record_event(frame, event);
       events[n++] = apt_notify(event);
+    }
     // The app's circle pad goes where the script's CPAD goes (round 096): one path below.
     g_cpad = cpad;
     app = true;
