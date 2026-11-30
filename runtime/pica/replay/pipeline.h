@@ -151,6 +151,19 @@ class Pipeline final : public pica::Renderer {
   // where the last draw's indices and vertex arrays are.
   uint32_t stream_[2] = {}, stream_end_[2] = {}, index_at_ = 0, vertex_at_[12] = {};
   uint32_t enabled_ = 0;  // round 121: the attribute arrays enabled in vao_, by register
+  // Round 152: the texture units' GLSL (pica::texunit_glsl) of the last draw that read a unit,
+  // and what it was made from - the units read and the vertex shader's outputs, their
+  // semantics and the texture coordinates' places, which is all texunit_glsl() reads. A draw
+  // with the same is given the same text, not a new one (vsnprintf on every draw).
+  struct TextFrom {
+    uint32_t units, outputs, semantics;
+    uint8_t texcoord[3][2];
+    uint8_t zero[2];  // no padding: compared with memcmp
+  };
+  static_assert(sizeof(TextFrom) == 20);
+  TextFrom text_from_ = {};
+  bool text_made_ = false;
+  char text_[1024] = {};
   // Makes room for `bytes` in stream w (bound to `target`), all in its present store or else
   // in a new one; false when they are more than kStreamBytes.
   bool reserve(int w, uint32_t target, uint64_t bytes);

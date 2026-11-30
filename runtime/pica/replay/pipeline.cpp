@@ -400,7 +400,6 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   pica::TexUnit t[3];
   const uint8_t* texels[3] = {};
   float bias[3] = {0, 0, 0};
-  char text[1024];
   for (uint32_t n = 0; n < 3; ++n) {
     if (!(units >> n & 1)) continue;
     uint8_t uv[2];
@@ -423,7 +422,16 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     if (*stop != pica::kNumRegs) return false;
   }
   *stop = 0x111;  // the text not fitting is ours
-  if (units != 0 && !pica::texunit_glsl(c, v, units, text, sizeof text)) return false;
+  if (units != 0) {
+    TextFrom from = {units, v.outputs, v.semantics, {}, {}};
+    memcpy(from.texcoord, v.texcoord, sizeof from.texcoord);
+    if (!text_made_ || memcmp(&from, &text_from_, sizeof from) != 0) {
+      text_made_ = false;
+      if (!pica::texunit_glsl(c, v, units, text_, sizeof text_)) return false;
+      text_from_ = from;
+      text_made_ = true;
+    }
+  }
   *stop = pica::fragment_ops(gpu);
   if (*stop != pica::kNumRegs) return false;
   pica::Fragment f;
@@ -458,7 +466,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     mask[3] = GL_FALSE;
   }
   fshader::Program program;
-  const char* units_text = units != 0 ? text : nullptr;
+  const char* units_text = units != 0 ? text_ : nullptr;
   *stop = programs_.get(c, v, shader, units_text, &program, f.alpha_func, false, &shaders_);
   if (*stop != pica::kNumRegs) return false;
   // The uniforms of the draw's program, and of the count's: the values vshader::set_uniforms,

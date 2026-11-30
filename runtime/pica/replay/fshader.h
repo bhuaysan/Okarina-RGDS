@@ -68,6 +68,11 @@ class Cache {
   };
   Entry* entries_ = nullptr;
   uint32_t n_ = 0, cap_ = 0;
+  // Round 152: the texture text of the last get() and its FNV-1a, so that a draw with the same
+  // text (most draws) compares it instead of hashing it byte by byte.
+  char text_[1024] = {};
+  uint64_t text_hash_ = 0;
+  bool text_held_ = false;
   Stage* vertex_ = nullptr;
   uint32_t nv_ = 0, capv_ = 0;
   Stage* fragment_ = nullptr;

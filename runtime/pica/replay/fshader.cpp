@@ -171,7 +171,20 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
   if (c.sources & 1u << pica::kSrcPreviousBuffer) add(c.buffer_input, 2);
   add(&alpha_func, 1);
   add(&tag_check, 1);
-  for (const char* p = textures; p != nullptr && *p != '\0'; ++p) add(p, 1);
+  // Round 152: the texture text's own FNV-1a (0 for none), held for the text of the last call:
+  // on the host replay of the sword route's heavy stretch hashing it byte by byte on every draw
+  // was most of this function's time. The key is this cache's own, kept in memory only.
+  uint64_t text_hash = 0;
+  if (textures != nullptr && *textures != '\0') {
+    if (text_held_ && strcmp(textures, text_) == 0) {
+      text_hash = text_hash_;
+    } else {
+      text_hash = fnv(0xCBF29CE484222325u, textures, strlen(textures));
+      text_held_ = strlen(textures) < sizeof text_;
+      if (text_held_) memcpy(text_, textures, strlen(textures) + 1), text_hash_ = text_hash;
+    }
+  }
+  add(&text_hash, 8);
   for (uint32_t i = 0; i < n_; ++i) {
     if (entries_[i].key != key) continue;
     *program = entries_[i].program;
