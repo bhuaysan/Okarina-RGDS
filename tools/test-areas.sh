@@ -36,6 +36,8 @@ while IFS= read -r p || [ -n "$p" ]; do
     tests/boundary/*) add boundary guest ;;
     app/*|tests/app/*) add app ;;
     tests/tools/*|tools/device-suite.sh|tools/device-runall.sh) add tools ;;
+    tools/perf-attribute.py) add app tools ;;  # round 151: tests/app reads the app's lines with it
+    tools/perf-check.sh) add tools ;;
     docs/input/*) add guest app ;;
     docs/reference/*) add pica ;;
     docs/*|tests/docs/*|.claude/*|ROADMAP.md|AGENTS.md|PLAN.md|README.md) ;;

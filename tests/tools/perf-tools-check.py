@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""Round 151 (ROADMAP item 106): tools/perf-attribute.py on synthetic logs.
+
+Usage: python3 tests/tools/perf-tools-check.py <scratch dir>
+Prints "PERF TOOLS CHECK: PASS <n> cases" last, or FAIL lines and exits 1.
+
+Each case writes an app log (logcat lines, tag OOT3D, the app's WINDOW and MEASURE lines of
+round 151 or of round 150) and a guest log, runs the tool and checks its last line and its
+exit code; every perf: verdict must be the last line on stdout. The cases:
+  end            both screens >= 99 % on time, none 2+ late, 0.05 % silence, the only underruns in
+                 a second whose next second counts a load pause: perf: END
+  late-second    a second with 3 late pictures on the top screen among seconds with 1: SLOW at
+                 that second's guest frames, its largest stage the app's draw
+  tie            two seconds with 2 late each: the one with the longer interval
+  worse-screen   the bottom screen alone below 99 %: SLOW (the worse of the two counts)
+  late2          99.9 % on time but one picture 2 refreshes late: SLOW
+  guest-stage    the worst second's guest frames inside a guest block with a large write-fault
+                 time: guest:fault, its ms the block's per-frame mean times the shared frames
+  game-rest      a block whose game holds a large dsp part: guest:dsp, and game counted without it
+  sound          pictures pass, 0.3 % silence with underruns in a second with no load pause: SLOW
+                 at that second
+  pause-sound    pictures pass, 0.3 % silence, every underrun in a load-pause second: SLOW all the
+                 same (the silence), at the second with the most underruns
+  pause-ok       0.08 % silence, underruns only in a second with a load pause and in one with no
+                 new picture at all: END
+  outside        0.08 % silence, but one underrun in a second with no load pause near it: SLOW
+  old-end        a round-150 log (no on-time fields): the fields named as missing, the 2-refresh
+                 share stands in: 99.4 % and no queued-later picture: END
+  old-slow       a round-150 log at 98.7 %: SLOW, the worst second by the longest interval among
+                 the seconds that hold no load stand-in
+  partial        a log whose window ended early: its line is repeated, the verdict still given
+  bad-profile    a profile docs/perf.md does not have: exit 2, no perf: line
+  no-window      a log with no WINDOW line: exit 2, no perf: line
+"""
+import os
+import subprocess
+import sys
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+TOOL = os.path.join(ROOT, "tools", "perf-attribute.py")
+PREFIX = "11-30 02:19:34.319 12019 12052 I OOT3D   : "
+
+fails = []
+cases = 0
+
+
+def window(label, a, b, underruns=0, wait=500.0, draw=200.0, shader=0.0, texture=0.0,
+           present=60.0, swap=90.0, longest=40.0, top=(30, 0, 0, 0, 0), bottom=(30, 0, 0, 0, 0),
+           new=True):
+    t = ("WINDOW %d s: guest frames %d-%d; audio read 205, underruns %d, silence %d; ms wait %.1f "
+         "parse 40.0 draw %.1f (2000 draws: arrays 30.0 config 40.0 gl 130.0 rest 2.0) flush 0.8 "
+         "load 0.0 read-back 0.0 transfer 40.0 shader %.1f (0) texture %.1f (0) present %.1f swap "
+         "%.1f; longest interval %.1f ms" % (label, a, b, underruns, underruns * 300, wait, draw,
+                                             shader, texture, present, swap, longest))
+    if new:
+        t += ("; on the display top: on time %d, late %d (2+ %d), early %d, load pauses %d; "
+              "bottom: on time %d, late %d (2+ %d), early %d, load pauses %d" % (top + bottom))
+    return t
+
+
+def screen(name, on, late, late2, early, pauses, two=None, intervals=None, later=0, new=True):
+    intervals = intervals if intervals is not None else on + late + early + pauses
+    two = two if two is not None else on
+    t = ("MEASURE pictures on the display, %s: %d intervals between new pictures shown; in "
+         "refreshes: 1: %d, 2: %d, 3: %d, 4+: %d; in the same refresh 0, never shown 0, present "
+         "time lost 0; the largest distance of an interval from whole refreshes 0.87 ms; queued: "
+         "at their refresh %d, later %d, earlier 0" %
+         (name, intervals, early, two, late, max(0, intervals - two - late - early), intervals,
+          later))
+    if new:
+        t += ("; against the guest's VBlanks: on time %d, late %d (by 2 or more refreshes %d), "
+              "early %d, load pauses %d (left out); on time %.2f %%" %
+              (on, late, late2, early, pauses,
+               100.0 * on / max(1, on + late + early)))
+    return t
+
+
+def audio(silence, underruns):
+    return ("MEASURE audio over the window (352.0 s): read 71885 frames, 204.20 a second (204.55 "
+            "is real time), underruns %d, silence 29283 of 16897455 output frames at 48000 Hz "
+            "(%.2f %%), xruns 0" % (underruns, silence))
+
+
+def tail(top, bottom, silence, underruns, stages=(8.0, 4.27, 1.23, 1.59), fps=29.73):
+    return [
+        "MEASURE interval 1: 10464 frames in 352 s after 0 s warm-up; frame time p50 34.569 ms "
+        "p95 44.398 ms max 1006.687 ms; fps p50 28.93 p95 22.52 mean %.2f; RSS app 240424 kB "
+        "guest 91596 kB" % fps,
+        "MEASURE stages, profile 1, mean ms per frame over 20953 frames: wait %.3f | replay: parse "
+        "0.765 draw %.3f (arrays 0.507 config 0.781 gl 2.935 rest 0.048, 38.0 draws) flush 0.018 "
+        "load 0.000 gpu-wait 0.000 read-colour 0.000 detile-colour 0.000 depth-pass 0.000 "
+        "detile-depth 0.000 transfer 0.821 | screens 0.003 present %.3f swap %.3f" % stages,
+        top, bottom, audio(silence, underruns)]
+
+
+def guest_block(x, y, game=7.0, compare=0.9, copy=0.2, dsp=None, fault=None):
+    t = ("guest: MEASURE frames %d-%d, mean ms per frame: frame 16.6 | game %.3f | compare %.3f "
+         "copy %.3f file 0.000 | wait 8.000 slot 0.100 | per frame: 6.4 GX commands, 49 heap "
+         "pages compared, 48.7 write faults, 165242 record bytes" % (x, y, game, compare, copy))
+    if dsp is not None:
+        t += (" | in the game: dsp %.3f ms per frame, the write-fault handler %d faults in %.0f us"
+              % (dsp, 4870, fault))
+    return t
+
+
+def write(path, lines, prefix=PREFIX):
+    with open(path, "w") as f:
+        for ln in lines:
+            f.write(prefix + ln + "\n")
+
+
+def seconds(n, over=None):
+    """n ordinary seconds of 60 guest frames each, from frame 0; over: {index: kwargs}."""
+    out = []
+    for i in range(n):
+        kw = (over or {}).get(i, {})
+        out.append(window(i + 1, i * 60, i * 60 + 60, **kw))
+    return out
+
+
+def blocks(n, over=None):
+    out = []
+    for i in range(n):
+        kw = (over or {}).get(i, {})
+        out.append(guest_block(i * 100 + 1, i * 100 + 100, **kw))
+    return out
+
+
+def run(args):
+    p = subprocess.run(["python3", TOOL] + args, capture_output=True, text=True)
+    return p.returncode, p.stdout.splitlines(), p.stderr
+
+
+def expect(name, args, code, last, contains=()):
+    global cases
+    cases += 1
+    rc, out, err = run(args)
+    got = out[-1] if out else ""
+    ok = rc == code and (got == last if last is not None else not any(l.startswith("perf:") for l in out))
+    perf_lines = [i for i, l in enumerate(out) if l.startswith("perf:")]
+    if last is not None and perf_lines != [len(out) - 1]:
+        ok = False
+    for c in contains:
+        if not any(c in l for l in out):
+            ok = False
+    if not ok:
+        fails.append("FAIL %s: exit %d (want %d), last line [%s], want [%s]; stderr: %s; stdout: %s"
+                     % (name, rc, code, got, last, err.strip()[:200], " / ".join(out)[:600]))
+
+
+def main():
+    d = sys.argv[1]
+    os.makedirs(d, exist_ok=True)
+    P = "sword-route-audio"
+    g = os.path.join(d, "guest.log")
+    write(g, blocks(10), prefix="")
+
+    def app(name, lines):
+        path = os.path.join(d, name + ".log")
+        write(path, ["presentation on display 2"] + lines + ["END ok: frames read 600"])
+        return path
+
+    good_top = screen("top", 2985, 10, 0, 5, 3)
+    good_bottom = screen("bottom", 2990, 5, 0, 5, 3)
+    # end: the underrun in second 4 (index 3) is held by the pause the next second counts.
+    a = app("end", seconds(10, {3: {"underruns": 2}, 4: {"top": (28, 0, 0, 0, 1)}}) +
+            tail(good_top, good_bottom, 0.05, 2))
+    expect("end", [P, a, g], 0, "perf: END sword-route-audio")
+
+    over = {i: {"top": (29, 1, 0, 0, 0)} for i in range(10)}
+    over[6] = {"top": (27, 3, 0, 0, 0), "draw": 700.0, "longest": 50.0}
+    a = app("late-second", seconds(10, over) +
+            tail(screen("top", 2960, 40, 0, 0, 0), good_bottom, 0.05, 0))
+    expect("late-second", [P, a, g], 0, "perf: SLOW sword-route-audio frames 360-420 app:draw 700.0")
+
+    over = {i: {"top": (29, 1, 0, 0, 0)} for i in range(10)}
+    over[2] = {"top": (28, 2, 0, 0, 0), "longest": 51.0}
+    over[7] = {"top": (28, 2, 0, 0, 0), "longest": 55.0, "wait": 800.0}
+    a = app("tie", seconds(10, over) + tail(screen("top", 2960, 40, 0, 0, 0), good_bottom, 0.05, 0))
+    expect("tie", [P, a, g], 0, "perf: SLOW sword-route-audio frames 420-480 app:wait 800.0")
+
+    over = {5: {"bottom": (25, 5, 0, 0, 0), "present": 650.0}}
+    a = app("worse-screen", seconds(10, over) +
+            tail(good_top, screen("bottom", 2940, 50, 0, 10, 0), 0.05, 0))
+    expect("worse-screen", [P, a, g], 0,
+           "perf: SLOW sword-route-audio frames 300-360 app:present 650.0")
+
+    over = {8: {"top": (29, 1, 1, 0, 0), "swap": 900.0}}
+    a = app("late2", seconds(10, over) + tail(screen("top", 2997, 1, 1, 2, 0), good_bottom, 0.05, 0))
+    expect("late2", [P, a, g], 0, "perf: SLOW sword-route-audio frames 480-540 app:swap 900.0")
+
+    # guest-stage: second index 6 = frames 360-420; block 4 is frames 301-400 (41 shared frames:
+    # 360-400, 15 ms each), block 5 401-500 (19 shared, 0.001 ms each).
+    over = {6: {"top": (27, 3, 0, 0, 0)}}
+    gb = os.path.join(d, "guest-fault.log")
+    write(gb, blocks(10, {3: {"dsp": 0.5, "fault": 1500000.0, "game": 20.0},
+                            4: {"dsp": 0.5, "fault": 100.0}}), prefix="")
+    a = app("guest-stage", seconds(10, over) +
+            tail(screen("top", 2960, 40, 0, 0, 0), good_bottom, 0.05, 0))
+    expect("guest-stage", [P, a, gb], 0, "perf: SLOW sword-route-audio frames 360-420 guest:fault 615.0")
+
+    gd = os.path.join(d, "guest-dsp.log")
+    write(gd, blocks(10, {3: {"dsp": 14.0, "fault": 1000.0, "game": 20.0},
+                            4: {"dsp": 14.0, "fault": 1000.0, "game": 20.0}}), prefix="")
+    # dsp 14 ms x 60 frames = 840 ms; game 20 - 14 - 0.01 = 5.99 ms x 60 = 359.4 ms
+    a = app("game-rest", seconds(10, over) +
+            tail(screen("top", 2960, 40, 0, 0, 0), good_bottom, 0.05, 0))
+    expect("game-rest", [P, a, gd], 0, "perf: SLOW sword-route-audio frames 360-420 guest:dsp 840.0")
+
+    over = {2: {"underruns": 9, "texture": 300.0}, 6: {"underruns": 4}}
+    a = app("sound", seconds(10, over) + tail(good_top, good_bottom, 0.30, 13))
+    expect("sound", [P, a, g], 0, "perf: SLOW sword-route-audio frames 120-180 app:wait 500.0")
+
+    over = {2: {"underruns": 9, "top": (20, 0, 0, 0, 1)}, 6: {"underruns": 12, "shader": 950.0},
+            7: {"top": (25, 0, 0, 0, 1)}}
+    a = app("pause-sound", seconds(10, over) + tail(good_top, good_bottom, 0.30, 21))
+    expect("pause-sound", [P, a, g], 0, "perf: SLOW sword-route-audio frames 360-420 app:shader 950.0")
+
+    over = {2: {"underruns": 3, "top": (20, 0, 0, 0, 1)},
+            5: {"underruns": 2, "top": (0, 0, 0, 0, 0), "bottom": (0, 0, 0, 0, 0)}}
+    a = app("pause-ok", seconds(10, over) + tail(good_top, good_bottom, 0.08, 5))
+    expect("pause-ok", [P, a, g], 0, "perf: END sword-route-audio")
+
+    over = {2: {"underruns": 3, "top": (20, 0, 0, 0, 1)}, 7: {"underruns": 1}}
+    a = app("outside", seconds(10, over) + tail(good_top, good_bottom, 0.08, 4))
+    expect("outside", [P, a, g], 0, "perf: SLOW sword-route-audio frames 420-480 app:wait 500.0")
+
+    # Round-150 logs: no on-time fields.
+    old = [window(i + 1, i * 60, i * 60 + 60, new=False) for i in range(10)]
+    a = app("old-end", old + tail(screen("top", 0, 0, 0, 0, 0, two=5342, intervals=5375, new=False),
+                                  screen("bottom", 0, 0, 0, 0, 0, two=5342, intervals=5375, new=False),
+                                  0.07, 0))
+    expect("old-end", [P, a, g], 0, "perf: END sword-route-audio",
+           contains=("missing (a log of before round 151)", "2-refresh share 99.39 %"))
+    old = [window(i + 1, i * 60, i * 60 + 60, new=False, longest=40.0 + i) for i in range(10)]
+    old[4] = window(5, 240, 257, new=False, longest=30.0)              # a load: 17 frames
+    old[5] = window(6, 257, 317, new=False, longest=1006.0)            # the interval across it
+    old[8] = window(9, 480, 540, new=False, longest=60.0, draw=720.0)  # 3.6 refreshes: no stand-in
+    a = app("old-slow", old + tail(screen("top", 0, 0, 0, 0, 0, two=10322, intervals=10461, later=6,
+                                          new=False),
+                                   screen("bottom", 0, 0, 0, 0, 0, two=10348, intervals=10461,
+                                          new=False), 0.17, 0))
+    expect("old-slow", [P, a, g], 0, "perf: SLOW sword-route-audio frames 480-540 app:draw 720.0",
+           contains=("stand-in",))
+
+    a = app("partial", seconds(3) + ["MEASURE window ended early: the run ended 2.5 s into the 20 s "
+                                     "window; the MEASURE lines cover that part"] +
+            tail(good_top, good_bottom, 0.05, 0))
+    expect("partial", [P, a, g], 0, "perf: END sword-route-audio", contains=("ended early",))
+
+    expect("bad-profile", ["no-such-profile", a, g], 2, None)
+    a = app("no-window", tail(good_top, good_bottom, 0.05, 0))
+    expect("no-window", [P, a, g], 2, None)
+
+    for f in fails:
+        print(f)
+    if fails:
+        return 1
+    print("PERF TOOLS CHECK: PASS %d cases" % cases)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

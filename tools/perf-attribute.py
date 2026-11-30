@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+"""The verdict of one measured device run (ROADMAP item 106, D31): perf: SLOW or perf: END.
+
+Usage: python3 tools/perf-attribute.py <profile> <log> [<guest.log>]
+
+<log> is the app's logcat of the run (`adb logcat -d -s OOT3D`, or the bare lines), <guest.log>
+the guest's log of the same run (`run-as dev.oot3dnative.app cat files/guest.log`), both of a run
+with `--ei profile 1` (the WINDOW and MEASURE lines). <profile> is a profile of docs/perf.md's
+Profiles table; it names the scene.
+
+The last line on stdout is the verdict, and nothing follows it:
+  perf: END <scene>                                   the run meets D31
+  perf: SLOW <scene> frames <a>-<b> <side>:<stage> <ms>   it does not, and its worst second is
+                                                      guest frames a-b, where <stage> took <ms>
+The lines before it give the numbers the verdict rests on. Exit 0 for either verdict; 2 when the
+log cannot give one (no WINDOW lines, no MEASURE pictures on the display lines, an unknown
+profile): then there is no perf: line, and stderr says why.
+
+D31 (ROADMAP.md): a run meets it when on each screen's display at least 99 % of the new pictures
+are on time and none is 2 or more refreshes late (the load pauses left out), the silence is at
+most 0.1 %, and every second with an underrun holds a load pause. The worse of the two screens
+counts (the integrator's decision for round 151). The numbers come from the app's lines (app.cpp,
+ontime.h): "MEASURE pictures on the display, top|bottom: ... against the guest's VBlanks: on time
+N, late N (by 2 or more refreshes N), early N, load pauses N", "MEASURE audio over the window
+... (x %)", and each second's WINDOW line ("on the display top: on time N, late N (2+ N), early N,
+load pauses N; bottom: ..."). A second holds a load pause when it or the second after it counts
+one (the pause is counted at the picture that ends it), or when it has no new picture at all.
+
+A log of before round 151 (the round-150 baseline) lacks those fields. Then this says which are
+missing and takes D31's stand-in (D31: "until then the share of 2-refresh intervals on the
+display stands in"): the share of intervals of 2 refreshes, "queued: ... later N" as the late
+count, and as a load pause a second with fewer than 50 guest frames read (the guest held up by a
+load) or a 4+-refresh longest interval, and the second before it.
+
+The worst second (the SLOW line): when the pictures fail, the second with the most late pictures
+(the worse screen's count; in the stand-in, with no count per second, the longest interval among
+the seconds that hold no load pause), ties by the longest interval; when only the sound fails,
+the one with the most underruns outside load pauses, then the most underruns, then the longest
+interval. Its stage is the largest of the app's draw, present, swap, shader, texture and wait
+(queue-wait: the app waiting for the guest's next frame) in its WINDOW line, and the guest's
+game, fault, dsp, compare and copy over the same guest frames from guest.log's "guest: MEASURE"
+blocks (each block's mean per frame times the frames it shares with the second; game without
+the dsp and fault parts the block names inside it). <side> is app or guest.
+"""
+import re
+import sys
+
+KEEP = 99.0          # D31: at least 99 % on time
+SILENCE = 0.1        # D31: at most 0.1 % silence
+REFRESH_MS = 1000.0 / 60.0
+STANDIN_FRAMES = 50  # the stand-in's load second: fewer guest frames read than this
+
+NUM = r"([0-9]+(?:\.[0-9]+)?)"
+
+
+def lines_of(path):
+    out = []
+    with open(path, "r", errors="replace") as f:
+        for raw in f:
+            raw = raw.rstrip("\n")
+            m = re.search(r"OOT3D\s*: (.*)$", raw)
+            out.append(m.group(1) if m else raw)
+    return out
+
+
+def num(pattern, text, cast=float):
+    m = re.search(pattern, text)
+    return cast(m.group(1)) if m else None
+
+
+class Second:
+    pass
+
+
+def parse_window(text):
+    m = re.match(r"WINDOW ([0-9]+) s: guest frames ([0-9]+)-([0-9]+); audio read ([0-9]+), "
+                 r"underruns ([0-9]+), silence ([0-9]+); ms wait " + NUM + r" parse " + NUM +
+                 r" draw " + NUM + r" \(([0-9]+) draws", text)
+    if not m:
+        return None
+    s = Second()
+    s.label = int(m.group(1))
+    s.a, s.b = int(m.group(2)), int(m.group(3))
+    s.underruns = int(m.group(5))
+    s.app = {"wait": float(m.group(7)), "draw": float(m.group(9))}
+    for name, pat in (("shader", r" shader " + NUM + r" \("), ("texture", r" texture " + NUM + r" \("),
+                      ("present", r" present " + NUM + r" swap"), ("swap", r" swap " + NUM + r";")):
+        v = num(pat, text)
+        if v is None:
+            return None
+        s.app[name] = v
+    s.longest = num(r"longest interval " + NUM + r" ms", text)
+    if s.longest is None:
+        return None
+    d = re.search(r"; on the display top: on time ([0-9]+), late ([0-9]+) \(2\+ ([0-9]+)\), early "
+                  r"([0-9]+), load pauses ([0-9]+); bottom: on time ([0-9]+), late ([0-9]+) \(2\+ "
+                  r"([0-9]+)\), early ([0-9]+), load pauses ([0-9]+)", text)
+    s.display = None
+    if d:
+        v = [int(x) for x in d.groups()]
+        s.display = [dict(zip(("on", "late", "late2", "early", "pauses"), v[0:5])),
+                     dict(zip(("on", "late", "late2", "early", "pauses"), v[5:10]))]
+    c = re.search(r"; audio callback us p50 ([0-9]+) p95 ([0-9]+) max ([0-9]+)", text)
+    s.callback = tuple(int(x) for x in c.groups()) if c else None
+    return s
+
+
+def parse_screen(text):
+    m = re.match(r"MEASURE pictures on the display, (top|bottom): ([0-9]+) intervals between new "
+                 r"pictures shown; in refreshes: 1: ([0-9]+), 2: ([0-9]+), 3: ([0-9]+), 4\+: "
+                 r"([0-9]+)", text)
+    if not m:
+        return None
+    s = {"screen": m.group(1), "intervals": int(m.group(2)), "two": int(m.group(4)),
+         "four": int(m.group(6))}
+    s["later"] = num(r"queued: at their refresh [0-9]+, later ([0-9]+)", text, int)
+    s["never"] = num(r"never shown ([0-9]+)", text, int)
+    v = re.search(r"against the guest's VBlanks: on time ([0-9]+), late ([0-9]+) \(by 2 or more "
+                  r"refreshes ([0-9]+)\), early ([0-9]+), load pauses ([0-9]+)", text)
+    s["vblank"] = dict(zip(("on", "late", "late2", "early", "pauses"),
+                           (int(x) for x in v.groups()))) if v else None
+    return s
+
+
+def parse_app(path):
+    run = {"seconds": [], "screens": {}, "silence": None, "underruns": None, "partial": None,
+           "rate": None, "mean_fps": None, "stages": {}}
+    for t in lines_of(path):
+        if t.startswith("WINDOW "):
+            s = parse_window(t)
+            if s is None:
+                raise SystemExit("perf-attribute: a WINDOW line it cannot read: " + t[:120])
+            run["seconds"].append(s)
+        elif t.startswith("MEASURE pictures on the display, "):
+            s = parse_screen(t)
+            if s is not None:
+                run["screens"][s["screen"]] = s
+        elif t.startswith("MEASURE audio over the window"):
+            run["silence"] = num(r"\(" + NUM + r" %\)", t)
+            run["underruns"] = num(r"underruns ([0-9]+)", t, int)
+            run["rate"] = num(r", " + NUM + r" a second", t)
+        elif t.startswith("MEASURE window ended early"):
+            run["partial"] = t
+        elif t.startswith("MEASURE interval "):
+            run["mean_fps"] = num(r" mean " + NUM + r";", t)
+        elif t.startswith("MEASURE stages, "):
+            for name in ("wait", "draw", "present", "swap"):
+                v = num(r"\b" + name + r" " + NUM, t)
+                if v is not None:
+                    run["stages"][name] = v
+    return run
+
+
+def parse_guest(path):
+    blocks = []
+    for t in lines_of(path):
+        m = re.match(r"guest: MEASURE frames ([0-9]+)-([0-9]+), mean ms per frame: frame " + NUM +
+                     r" \| game " + NUM + r" \| compare " + NUM + r" copy " + NUM, t)
+        if not m:
+            continue
+        b = {"x": int(m.group(1)), "y": int(m.group(2)), "game": float(m.group(4)),
+             "compare": float(m.group(5)), "copy": float(m.group(6)), "dsp": None, "fault": None}
+        d = re.search(r"\| in the game: dsp " + NUM + r" ms per frame, the write-fault handler "
+                      r"([0-9]+) faults in " + NUM + r" us", t)
+        if d:
+            n = b["y"] - b["x"] + 1
+            b["dsp"] = float(d.group(1))
+            b["fault"] = float(d.group(3)) / 1000.0 / n
+            b["game"] = max(0.0, b["game"] - b["dsp"] - b["fault"])
+        blocks.append(b)
+    return blocks
+
+
+def guest_stages(blocks, a, b):
+    """ms of each guest stage over frames [a, b)."""
+    out = {}
+    for blk in blocks:
+        lo, hi = max(a, blk["x"]), min(b, blk["y"] + 1)
+        if hi <= lo:
+            continue
+        for name in ("game", "compare", "copy", "dsp", "fault"):
+            if blk[name] is not None:
+                out[name] = out.get(name, 0.0) + blk[name] * (hi - lo)
+    return out
+
+
+def known_profiles(perf_md):
+    names = []
+    try:
+        with open(perf_md) as f:
+            text = f.read()
+    except OSError:
+        return None
+    part = text.split("## Profiles", 1)[-1].split("## Log", 1)[0]
+    for m in re.finditer(r"^\| `([^`]+)` \|", part, re.M):
+        names.append(m.group(1))
+    return names
+
+
+def verdict(profile, app_log, guest_log):
+    run = parse_app(app_log)
+    blocks = parse_guest(guest_log) if guest_log else []
+    secs = run["seconds"]
+    if not secs:
+        raise SystemExit("perf-attribute: no WINDOW lines in %s (a run with --ei profile 1?)" % app_log)
+    if "top" not in run["screens"] or "bottom" not in run["screens"]:
+        raise SystemExit("perf-attribute: no MEASURE pictures on the display lines for both screens "
+                         "in %s" % app_log)
+    out = []
+    missing = []
+    if any(s.display is None for s in secs):
+        missing.append("the WINDOW lines' on-time counts")
+    if any(run["screens"][k]["vblank"] is None for k in ("top", "bottom")):
+        missing.append("the MEASURE pictures on the display lines' on-time counts")
+    if guest_log and blocks and any(b["dsp"] is None for b in blocks):
+        missing.append("guest.log's dsp and write-fault handler times")
+    if guest_log and not blocks:
+        missing.append("guest.log's MEASURE blocks")
+    new = not missing or missing == ["guest.log's dsp and write-fault handler times"]
+    if run["partial"]:
+        out.append("attribute: " + run["partial"])
+    # The pictures, per screen.
+    pictures_ok = True
+    for k in ("top", "bottom"):
+        sc = run["screens"][k]
+        if new:
+            v = sc["vblank"]
+            counted = v["on"] + v["late"] + v["early"]
+            share = 100.0 * v["on"] / counted if counted else 100.0
+            late2 = v["late2"]
+            out.append("attribute: %s on time %.2f %% (%d of %d; late %d, by 2+ %d, early %d; load "
+                       "pauses %d left out)" % (k, share, v["on"], counted, v["late"], late2,
+                                                v["early"], v["pauses"]))
+        else:
+            share = 100.0 * sc["two"] / sc["intervals"] if sc["intervals"] else 100.0
+            late2 = sc["later"] if sc["later"] is not None else 0
+            out.append("attribute: %s stand-in: 2-refresh share %.2f %% (%d of %d), late (queued "
+                       "later) %d" % (k, share, sc["two"], sc["intervals"], late2))
+        if share < KEEP or late2 > 0:
+            pictures_ok = False
+    # Load pauses per second.
+    n = len(secs)
+    own = []
+    for s in secs:
+        if new:
+            own.append(any(d["pauses"] > 0 for d in s.display) or
+                       all(d["on"] + d["late"] + d["early"] + d["pauses"] == 0 for d in s.display))
+        else:
+            own.append(s.b - s.a < STANDIN_FRAMES or s.longest >= 4 * REFRESH_MS)
+    holds = [own[i] or (i + 1 < n and own[i + 1]) for i in range(n)]
+    silence = run["silence"]
+    if silence is None:
+        missing.append("the MEASURE audio line")
+        silence = 0.0
+    outside = [i for i in range(n) if secs[i].underruns > 0 and not holds[i]]
+    sound_ok = silence <= SILENCE and not outside
+    out.append("attribute: silence %.2f %%, underruns %s, seconds with underruns outside load pauses "
+               "%d" % (silence, run["underruns"], len(outside)))
+    if missing:
+        out.append("attribute: missing (a log of before round 151): " + "; ".join(missing) +
+                   ("; D31's stand-in used" if not new else "; the guest's stages without them"))
+    scene = profile
+    if pictures_ok and sound_ok:
+        out.append("perf: END %s" % scene)
+        return out
+    if not pictures_ok:
+        if new:
+            key = lambda i: (max(d["late"] for d in secs[i].display), secs[i].longest)
+            pool = range(n)
+        else:
+            key = lambda i: (0, secs[i].longest)
+            pool = [i for i in range(n) if not holds[i]] or list(range(n))
+    else:
+        key = lambda i: (secs[i].underruns if not holds[i] else 0, secs[i].underruns,
+                         secs[i].longest)
+        pool = range(n)
+    worst = max(pool, key=lambda i: (key(i), -i))
+    s = secs[worst]
+    stages = [("app", name, ms) for name, ms in s.app.items()]
+    stages += [("guest", name, ms) for name, ms in guest_stages(blocks, s.a, s.b).items()]
+    side, name, ms = max(stages, key=lambda x: x[2])
+    out.append("attribute: worst second: WINDOW %d s, guest frames %d-%d, longest interval %.1f ms%s"
+               % (s.label, s.a, s.b, s.longest,
+                  ", audio callback p50 %d p95 %d max %d us" % s.callback if s.callback else ""))
+    out.append("perf: SLOW %s frames %d-%d %s:%s %.1f" % (scene, s.a, s.b, side, name, ms))
+    return out
+
+
+def main(argv):
+    if len(argv) not in (2, 3):
+        sys.stderr.write(__doc__.split("\n\n")[1] + "\n")
+        return 2
+    import os
+    perf_md = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs", "perf.md")
+    names = known_profiles(perf_md)
+    if names is not None and argv[0] not in names:
+        sys.stderr.write("perf-attribute: %s is not a profile of docs/perf.md (%s)\n" %
+                         (argv[0], ", ".join(names)))
+        return 2
+    try:
+        out = verdict(argv[0], argv[1], argv[2] if len(argv) == 3 else None)
+    except (SystemExit, OSError) as e:
+        sys.stderr.write("%s\n" % e)
+        return 2
+    print("\n".join(out))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
