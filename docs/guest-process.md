@@ -259,7 +259,8 @@ output buffer, like FSFile Read's `pread64`) must call `capture_will_write()` fi
 does not fault on a read-only page, it fails with EFAULT (ledger A217).
 With `--measure` (round 151) the handler times itself: the faults it let through and their
 time per block, at the `guest: MEASURE` line's end ("in the game: dsp ... ms per frame, the
-write-fault handler N faults in U us"), with the DSP's audio frames' time; without `--measure`
+write-fault handler over the block: N faults, U us"; the per-frame "write faults" figure
+before it is their mean), with the DSP's audio frames' time; without `--measure`
 it reads no clock.
 
 ## 7. Writing a service-call handler

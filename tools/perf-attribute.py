@@ -163,7 +163,7 @@ def parse_guest(path):
         b = {"x": int(m.group(1)), "y": int(m.group(2)), "game": float(m.group(4)),
              "compare": float(m.group(5)), "copy": float(m.group(6)), "dsp": None, "fault": None}
         d = re.search(r"\| in the game: dsp " + NUM + r" ms per frame, the write-fault handler "
-                      r"([0-9]+) faults in " + NUM + r" us", t)
+                      r"over the block: ([0-9]+) faults, " + NUM + r" us", t)
         if d:
             n = b["y"] - b["x"] + 1
             b["dsp"] = float(d.group(1))

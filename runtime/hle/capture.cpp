@@ -75,8 +75,8 @@ uint32_t g_used = 0, g_size = 0, g_records = 0;
 // Round 151 (ROADMAP item 106): two parts of that rest are named on the line's end, "in the game":
 // the DSP's audio frames (ipc_dsp.cpp dsp_audio_frame: the voices, the mixer, --audio-out; without
 // the audio ring's wait inside it, which is the wait stage's), as ms per frame, and the write
-// tracking's fault handler (on_sigsegv), as the faults it let through and their time in us over
-// the window. Both stay inside the game's figure: it is the frame's time less the stages above.
+// tracking's fault handler (on_sigsegv), as the faults it let through and their time in us, both
+// summed over the block ("over the block": the per-frame "write faults" before is their mean). Both stay inside the game's figure: it is the frame's time less the stages above.
 uint32_t g_measure = 0;       // N, 0 while off
 uint64_t g_measure_at = 0;    // when the window began (0: at the next frame boundary)
 uint32_t g_measure_from = 0;  // its first frame
@@ -338,7 +338,7 @@ void measure_frame(uint32_t frame) {
           "guest: MEASURE frames %u-%u, mean ms per frame: frame %.3f | game %.3f | compare %.3f "
           "copy %.3f file %.3f | wait %.3f slot %.3f | per frame: %.1f GX commands, %.0f heap "
           "pages compared, %.1f write faults, %.0f record bytes | in the game: dsp %.3f ms per "
-          "frame, the write-fault handler %u faults in %.0f us\n",
+          "frame, the write-fault handler over the block: %u faults, %.0f us\n",
           g_measure_from, frame - 1, double(all) / f, double(all - parts) / f,
           double(g_stage[kCompare]) / f, double(g_stage[kCopy]) / f, double(g_stage[kFile]) / f,
           double(g_stage[kWait]) / f, double(g_stage[kSlot]) / f, double(g_commands) / n,

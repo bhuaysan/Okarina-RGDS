@@ -1214,13 +1214,15 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/f_measure_fault.elf" ] && [ -e 
   rm -rf "$FIX/cap-mf" "$FIX/cap-md"
   set +e
   sh tools/run-guest.sh "$FIX/guest/f_measure_fault.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-mf" --measure 1 >"$FIX/guest-measure-fault.txt" 2>&1; mfr=$?
+  rm -rf "$FIX/cap-mf2"
+  sh tools/run-guest.sh "$FIX/guest/f_measure_fault.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-mf2" --measure 2 >"$FIX/guest-measure-fault2.txt" 2>&1; mfr2=$?
   sh tools/run-guest.sh "$FIX/guest/f_dsp_frame_count.elf" 60 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 400 --capture "$FIX/cap-md" --measure 100 >"$FIX/guest-measure-dsp.txt" 2>&1; mdr=$?
   set -e
   # f_measure_fault: three lines (frames 1, 2, 3), the first with one fault and its time.
   mf_ok=$(python3 - "$FIX/guest-measure-fault.txt" <<'PY'
 import re, sys
 lines = [l for l in open(sys.argv[1], errors="replace") if l.startswith("guest: MEASURE ")]
-pat = re.compile(r"([0-9.]+) write faults, .* \| in the game: dsp ([0-9.]+) ms per frame, the write-fault handler ([0-9]+) faults in ([0-9]+) us$")
+pat = re.compile(r"([0-9.]+) write faults, .* \| in the game: dsp ([0-9.]+) ms per frame, the write-fault handler over the block: ([0-9]+) faults, ([0-9]+) us$")
 got = [pat.search(l.rstrip("\n")) for l in lines]
 ok = len(lines) == 3 and all(got)
 if ok:
@@ -1234,16 +1236,20 @@ PY
   md_ok=$(python3 - "$FIX/guest-measure-dsp.txt" <<'PY'
 import re, sys
 lines = [l for l in open(sys.argv[1], errors="replace") if l.startswith("guest: MEASURE ")]
-pat = re.compile(r"\| game ([0-9.]+) \|.* \| in the game: dsp ([0-9.]+) ms per frame, the write-fault handler ([0-9]+) faults in ([0-9]+) us$")
+pat = re.compile(r"\| game ([0-9.]+) \|.* \| in the game: dsp ([0-9.]+) ms per frame, the write-fault handler over the block: ([0-9]+) faults, ([0-9]+) us$")
 got = [pat.search(l.rstrip("\n")) for l in lines]
 print(1 if len(lines) == 3 and all(got) and all(0 < float(m.group(2)) <= float(m.group(1)) for m in got) else 0)
 PY
 )
-  if [ "$mfr" -eq 4 ] && grep -aqx 'debug: PASS measure_fault' "$FIX/guest-measure-fault.txt" && [ "$mf_ok" = 1 ] &&
+  # The review of round 151: with --measure 2 the block's fault count (1) is the per-frame mean (0.5)
+  # times its 2 frames - the two figures are labelled apart and agree.
+  mf2_ok=0
+  if [ "$mfr2" -eq 4 ] && grep -aq '^guest: MEASURE frames 1-2, .* 0\.5 write faults, .* the write-fault handler over the block: 1 faults, [1-9][0-9]* us$' "$FIX/guest-measure-fault2.txt"; then mf2_ok=1; fi
+  if [ "$mfr" -eq 4 ] && grep -aqx 'debug: PASS measure_fault' "$FIX/guest-measure-fault.txt" && [ "$mf_ok" = 1 ] && [ "$mf2_ok" = 1 ] &&
      [ "$mdr" -eq 4 ] && [ "$md_ok" = 1 ]; then
     echo "ok:   --measure names the write-fault handler's faults and time (FPSCR and d0-d15 kept across the fault) and the DSP's time inside the game's"
   else
-    echo "FAIL: --measure's dsp and fault times (exit $mfr, $mdr):"; grep -a '^guest: MEASURE\|^debug:' "$FIX/guest-measure-fault.txt" "$FIX/guest-measure-dsp.txt" | tail -n 8; fail=1
+    echo "FAIL: --measure's dsp and fault times (exit $mfr, $mfr2, $mdr):"; grep -a '^guest: MEASURE\|^debug:' "$FIX/guest-measure-fault.txt" "$FIX/guest-measure-fault2.txt" "$FIX/guest-measure-dsp.txt" | tail -n 8; fail=1
   fi
 fi
 

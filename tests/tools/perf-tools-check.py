@@ -107,7 +107,7 @@ def guest_block(x, y, game=7.0, compare=0.9, copy=0.2, dsp=None, fault=None):
          "copy %.3f file 0.000 | wait 8.000 slot 0.100 | per frame: 6.4 GX commands, 49 heap "
          "pages compared, 48.7 write faults, 165242 record bytes" % (x, y, game, compare, copy))
     if dsp is not None:
-        t += (" | in the game: dsp %.3f ms per frame, the write-fault handler %d faults in %.0f us"
+        t += (" | in the game: dsp %.3f ms per frame, the write-fault handler over the block: %d faults, %.0f us"
               % (dsp, 4870, fault))
     return t
 
