@@ -10,9 +10,12 @@
 # tools/route-compare.py. Measured block max (x,y of the block) -> tolerance: 120 top 45.1 (328,24) -> 50;
 # 250 top 28.0 (336,40) -> 35; 600 top 118.1 (128,160) -> 125; 120 bottom 47.0 (88,112) -> 55;
 # 250 bottom 0.1 -> 8; 600 bottom 0.7 -> 8 (the two bottom screens that match are held tight).
-120-top    120 top    azahar-title/top/052_t108.2s.png    50
-250-top    250 top    azahar-title/top/053_t110.3s.png    35
-600-top    600 top    azahar-title/top/006_t012.5s.png    125
-120-bottom 120 bottom azahar-title/bottom/042_t087.4s.png 55
-250-bottom 250 bottom azahar-title/bottom/022_t045.8s.png 8
-600-bottom 600 bottom azahar-title/bottom/036_t075.0s.png 8
+# Round 154 (ROADMAP D33): the boot's loads last 16 frames more, so our frames are 136, 266 and 616
+# (the names keep the old frames); 136 and 266 are the same pictures as the old 120 and 250 (max
+# difference 0), 616's top differs from the old 600's in 5168 pixels by at most 7.
+120-top    136 top    azahar-title/top/052_t108.2s.png    50
+250-top    266 top    azahar-title/top/053_t110.3s.png    35
+600-top    616 top    azahar-title/top/006_t012.5s.png    125
+120-bottom 136 bottom azahar-title/bottom/042_t087.4s.png 55
+250-bottom 266 bottom azahar-title/bottom/022_t045.8s.png 8
+600-bottom 616 bottom azahar-title/bottom/036_t075.0s.png 8

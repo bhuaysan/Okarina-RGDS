@@ -28,6 +28,9 @@
 #
 # Frames 120, 250, 600 of the replay, both screens, against the goldens, per channel at TOL
 # (default 0: a fresh replay on the same renderer matched them exactly, max difference 0).
+# Since round 154 (ROADMAP D33: the clock raises every VBlank it passes) the boot's loads last 16
+# frames more: golden <n> is compared with our frame <n> + SHIFT (default 16; the set's names keep
+# the frames they were made at). 136 and 266 equal the old 120 and 250 (max difference 0).
 # Prints one last line:
 #   golden: PASS <n> images, max difference <d> (tolerance <t>)
 #   golden: FAIL frame <f> <top|bottom>: <p> pixels over tolerance <t>, max difference <d>
@@ -96,6 +99,7 @@ CAP=${2:-}
 TOL=${TOL:-0}
 PR=${PICA_REPLAY:-$BUILD/pica-replay}
 FRAMES="120 250 600"
+SHIFT=${SHIFT:-16}
 ROM=${ROM:-"/home/ben/Projects/3DS Port OoT/Legend of Zelda, The - Ocarina of Time 3D (USA) (En,Fr,Es) (Rev 1).cci:0x2fd800:0x1c00c3f0"}
 
 GUEST=$BUILD/guest/guest
@@ -147,8 +151,8 @@ fi
 max=0
 for f in $FRAMES; do
   rc=0
-  "$PR" replay "$CAP" "$f" "$WORK/top-$f.png" "$WORK/bottom-$f.png" >"$WORK/replay-$f.log" 2>&1 || rc=$?
-  [ "$rc" -eq 0 ] || { tail -n 2 "$WORK/replay-$f.log"; err "the replay for frame $f ended with exit $rc"; }
+  "$PR" replay "$CAP" "$((f + SHIFT))" "$WORK/top-$f.png" "$WORK/bottom-$f.png" >"$WORK/replay-$f.log" 2>&1 || rc=$?
+  [ "$rc" -eq 0 ] || { tail -n 2 "$WORK/replay-$f.log"; err "the replay for frame $((f + SHIFT)) ended with exit $rc"; }
   if [ "$MAKE" -eq 1 ]; then
     mkdir -p "$GOLD"
     cp "$WORK/top-$f.png" "$GOLD/top-$f.png"
@@ -164,7 +168,7 @@ for f in $FRAMES; do
     elif [ "$rc" -eq 1 ]; then
       n=$(sed -n 's/^pica-replay: DIFFER pixels \([0-9]*\) max difference \([0-9]*\) .*/\1 \2/p' "$WORK/cmp.log")
       if [ -n "$n" ]; then
-        echo "golden: FAIL frame $f $s: ${n% *} pixels over tolerance $TOL, max difference ${n#* }"
+        echo "golden: FAIL frame $f (ours $((f + SHIFT))) $s: ${n% *} pixels over tolerance $TOL, max difference ${n#* }"
       else
         echo "golden: FAIL frame $f $s: $(sed -n 's/^pica-replay: DIFFER //p' "$WORK/cmp.log" | head -n 1)"
       fi

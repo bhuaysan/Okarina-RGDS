@@ -4,26 +4,29 @@
 # (build/owner-save-20261128/, never in git; a fresh save dir has no file 1 and goes elsewhere):
 #
 #   sh tools/run-guest.sh build/import/code.elf 600 build/guest/guest --romfs <rom.cci>:0x2fd800:0x1c00c3f0 \
-#     --save-dir <copy of the owner's save dir> --frames 2400 --input-script docs/input/menu.input --capture <dir>
+#     --save-dir <copy of the owner's save dir> --frames 2420 --input-script docs/input/menu.input --capture <dir>
 #
 # The way: START at the title, A on file 1, A on Start; Link stands in his house from about
 # frame 1100. 1300 touches GEAR (bottom screen (96, 221)), 1500 ITEMS (227, 223), 1700 B closes
 # the menu; from 1800 the circle pad held down walks Link out of the door into Kokiri Forest.
 # Checkpoints: docs/input/menu.checkpoints.
+# Round 154 (ROADMAP D33): the lines from 800 are 1 frame later, from 1300 8 (the save's
+# load lasts longer), from 2060 15 (the forest's load too); --frames 2420 reaches the porch
+# (docs/input/menu.checkpoints moved by the same frames). The frames above are the old ones.
 650 START
 656 none
-800 A
-806 none
-900 A
-906 none
-1000 A
-1006 none
-1300 none TOUCH 96 221
-1306 none
-1500 none TOUCH 227 223
-1506 none
-1700 B
-1706 none
-1800 none CPAD -156 0
-1950 none CPAD 0 156
-2060 none
+801 A
+807 none
+901 A
+907 none
+1001 A
+1007 none
+1308 none TOUCH 96 221
+1314 none
+1508 none TOUCH 227 223
+1514 none
+1708 B
+1714 none
+1808 none CPAD -156 0
+1958 none CPAD 0 156
+2075 none
