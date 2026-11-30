@@ -21,8 +21,8 @@ exit code; every perf: verdict must be the last line on stdout. The cases:
   sound          pictures pass, 0.3 % silence with underruns in a second with no load pause: SLOW
                  at that second
   pause-sound    pictures pass, 0.3 % silence, every underrun in a load-pause second: SLOW all the
-                 same (the silence), never at a load-pause second: the first of the others
-                 (round 151's review; before, the pause second with the most underruns)
+                 same (the silence), at the second with the most underruns (round 151's
+                 re-review: a load-pause second is ranked by its own underruns)
   pause-ok       0.08 % silence, underruns only in a second with a load pause and in one with no
                  new picture at all: END
   outside        0.08 % silence, but one underrun in a second with no load pause near it: SLOW
@@ -48,6 +48,12 @@ exit code; every perf: verdict must be the last line on stdout. The cases:
   standin-anchor a round-150 log with a load in guest.log (an input anchor at frame 250) and 60
                  frames in every second: underruns in its second and a 1006 ms interval in the
                  next are held: END
+  late-before-pause  round 151's re-review: 5 late (2+ 2) in a second just before a load pause,
+                 the rest clean: SLOW at that second (dc720ce's version named a clean one)
+  late-in-pause  3 late in the pause's own second (its 400 ms interval), another second with a
+                 60 ms interval and none late: the pause second, by its late pictures
+  sound-at-load  0.3 % silence, every underrun in a second before a load pause: that second
+  silence-nowhere 0.3 % silence, no second with an underrun or silence: the stage audio:silence
   bad-profile    a profile docs/perf.md does not have: exit 2, no perf: line
   no-window      a log with no WINDOW line: perf: ERROR ... missing the WINDOW lines, exit 2
   no-audio       the review of round 151: no MEASURE audio line (a run without sound), the pictures
@@ -242,7 +248,7 @@ def main():
     over = {2: {"underruns": 9, "top": (20, 0, 0, 0, 1)}, 6: {"underruns": 12, "shader": 950.0},
             7: {"top": (25, 0, 0, 0, 1)}}
     a = app("pause-sound", seconds(10, over) + tail(good_top, good_bottom, 0.30, 21))
-    expect("pause-sound", [P, a, g], 0, "perf: SLOW sword-route-audio frames 0-60 guest:game 413.0")
+    expect("pause-sound", [P, a, g], 0, "perf: SLOW sword-route-audio frames 360-420 app:shader 950.0")
 
     over = {2: {"underruns": 3, "top": (20, 0, 0, 0, 1)},
             5: {"underruns": 2, "top": (0, 0, 0, 0, 0), "bottom": (0, 0, 0, 0, 0)}}
@@ -298,7 +304,7 @@ def main():
             ["MEASURE audio over the window (352.0 s): read 71885 frames, 204.20 a second (204.55 "
              "is real time), underruns 0, silence 17700 of 16897455 output frames at 48000 Hz "
              "(0.10 %), xruns 0"])
-    expect("silence-counts", [P, a, g], 0, "perf: SLOW sword-route-audio frames 0-60 guest:game 413.0",
+    expect("silence-counts", [P, a, g], 0, "perf: SLOW sword-route-audio frames 0-60 audio:silence 368.8",
            contains=("silence 0.105 %",))
     over = {3: {"top": (25, 0, 0, 0, 1), "longest": 400.0}, 7: {"longest": 52.0, "draw": 640.0}}
     a = app("no-late-pause", seconds(10, over) +
@@ -312,7 +318,7 @@ def main():
             6: {"top": (28, 2, 1, 0, 0), "longest": 45.0, "swap": 620.0}}
     a = app("tie-late2", seconds(10, over) + tail(screen("top", 2960, 40, 1, 0, 0), good_bottom, 0.05, 0))
     expect("tie-late2", [P, a, g], 0, "perf: SLOW sword-route-audio frames 360-420 app:swap 620.0")
-    over = {i: {"top": (25, 1, 0, 0, 1)} for i in range(10)}
+    over = {i: {"top": (25, 0, 0, 0, 1)} for i in range(10)}
     a = app("all-pause", seconds(10, over) + tail(screen("top", 2960, 40, 0, 0, 10), good_bottom, 0.05, 0))
     expect("all-pause", [P, a, g], 2, "perf: ERROR sword-route-audio missing a second without a load "
            "pause (every second holds one)")
@@ -330,6 +336,24 @@ def main():
     write(ga, ["guest: input anchor 4 romfs /scene/a_info.zsi at frame 250"] + blocks(10), prefix="")
     a = app("standin-anchor", old + tail(two[0], two[1], 0.05, 4))
     expect("standin-anchor", [P, a, ga], 0, "perf: END sword-route-audio")
+    over = {3: {"top": (25, 5, 2, 0, 0), "draw": 610.0}, 4: {"top": (25, 0, 0, 0, 1)}}
+    a = app("late-before-pause", seconds(10, over) +
+            tail(screen("top", 2960, 5, 2, 35, 1), good_bottom, 0.05, 0))
+    expect("late-before-pause", [P, a, g], 0,
+           "perf: SLOW sword-route-audio frames 180-240 app:draw 610.0")
+    over = {4: {"top": (22, 3, 0, 0, 1), "longest": 400.0, "present": 620.0},
+            7: {"longest": 60.0}}
+    a = app("late-in-pause", seconds(10, over) +
+            tail(screen("top", 2960, 3, 0, 37, 1), good_bottom, 0.05, 0))
+    expect("late-in-pause", [P, a, g], 0,
+           "perf: SLOW sword-route-audio frames 240-300 app:present 620.0")
+    over = {2: {"underruns": 9, "texture": 630.0}, 3: {"top": (20, 0, 0, 0, 1)}}
+    a = app("sound-at-load", seconds(10, over) + tail(good_top, good_bottom, 0.30, 9))
+    expect("sound-at-load", [P, a, g], 0,
+           "perf: SLOW sword-route-audio frames 120-180 app:texture 630.0")
+    a = app("silence-nowhere", seconds(10) + tail(good_top, good_bottom, 0.30, 0))
+    expect("silence-nowhere", [P, a, g], 0,
+           "perf: SLOW sword-route-audio frames 0-60 audio:silence 1056.1")
     expect("bad-profile", ["no-such-profile", a, g], 2, None)
     a = app("no-window", tail(good_top, good_bottom, 0.05, 0))
     expect("no-window", [P, a, g], 2,

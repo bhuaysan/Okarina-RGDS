@@ -41,11 +41,15 @@ count, and as a load pause a second with fewer than 45 guest frames read (STANDI
 or one where guest.log shows a load (an input script's anchor: the game opening a file), and the
 seconds before and after it; a long interval elsewhere counts against the run.
 
-The worst second (the SLOW line) is never one that holds a load pause; among the others, when
-the pictures fail, the one with the most late pictures (the worse screen's count), then the most
-2+ late, then the longest interval (the stand-in has no count per second: the longest interval);
-when only the sound fails, the most underruns, then as before. When every second holds a load
-pause: perf: ERROR ... missing a second without a load pause. Its stage is the largest of the app's draw, present, swap, shader and texture in its
+The worst second (the SLOW line): when the pictures fail, the one with the most late pictures (the
+worse screen's count), then the most 2+ late, then the most underruns, then its silence, then the
+longest interval (the stand-in has no count per second: from its underruns on); when only the
+sound fails, the most underruns outside load pauses, then underruns, then silence, then late, 2+ late, the longest interval. A second
+that holds a load pause is ranked by its own late pictures, underruns and silence, never by its
+longest interval (the pause's), and one whose only fault is the pause is never chosen; when no
+other is left: perf: ERROR ... missing a second without a load pause. When only the silence fails
+and no second has an underrun or silence of its own, the stage is audio:silence, its ms the
+window's silence. Its stage is the largest of the app's draw, present, swap, shader and texture in its
 WINDOW line (not its wait: the app idle until the guest's next frame is no stage), and the guest's
 game, fault, dsp, compare and copy over the same guest frames from guest.log's "guest: MEASURE"
 blocks (each block's mean per frame times the frames it shares with the second; game without
@@ -99,6 +103,7 @@ def parse_window(text):
     s.label = int(m.group(1))
     s.a, s.b = int(m.group(2)), int(m.group(3))
     s.underruns = int(m.group(5))
+    s.silent = int(m.group(6))  # output frames of silence in this second
     s.app = {"wait": float(m.group(7)), "draw": float(m.group(9))}
     for name, pat in (("shader", r" shader " + NUM + r" \("), ("texture", r" texture " + NUM + r" \("),
                       ("present", r" present " + NUM + r" swap"), ("swap", r" swap " + NUM + r";")):
@@ -161,6 +166,7 @@ def parse_app(path):
                 run["silent"], run["output_frames"] = int(c.group(1)), int(c.group(2))
             run["underruns"] = num(r"underruns ([0-9]+)", t, int)
             run["rate"] = num(r", " + NUM + r" a second", t)
+            run["hz"] = num(r" output frames at ([0-9]+) Hz", t, int)
         elif t.startswith("MEASURE window ended early"):
             run["partial"] = t
         elif t.startswith("MEASURE interval "):
@@ -304,25 +310,38 @@ def verdict(profile, app_log, guest_log):
     if pictures_ok and sound_ok:
         out.append("perf: END %s" % scene)
         return out, 0
-    # The worst second is never one that holds a load pause (D31 leaves them out; round 151's
-    # review: a pause's long interval won the tie).
-    pool = [i for i in range(n) if not holds[i]]
-    if not pool:
-        return error("a second without a load pause (every second holds one)")
-
+    # The worst second (round 151's re-review). A second that holds a load pause stays in the
+    # ranking by its late pictures and underruns - a fault of its own - but its longest interval
+    # (the pause's) never decides, and one whose only fault is the pause is never chosen.
     def late(i, field):
         return max(d[field] for d in secs[i].display) if new else 0
+
+    def own_fault(i):
+        return late(i, "late") > 0 or secs[i].underruns > 0 or secs[i].silent > 0
+
+    def longest(i):
+        return 0.0 if holds[i] else secs[i].longest
+    pool = [i for i in range(n) if not holds[i] or own_fault(i)]
+    if not pool:
+        return error("a second without a load pause (every second holds one)")
     if not pictures_ok:
-        key = lambda i: (late(i, "late"), late(i, "late2"), secs[i].longest)
+        key = lambda i: (late(i, "late"), late(i, "late2"), secs[i].underruns, secs[i].silent,
+                         longest(i))
     else:
-        key = lambda i: (secs[i].underruns, late(i, "late"), late(i, "late2"), secs[i].longest)
+        key = lambda i: (0 if holds[i] else secs[i].underruns, secs[i].underruns, secs[i].silent,
+                         late(i, "late"), late(i, "late2"), longest(i))
     worst = max(pool, key=lambda i: (key(i), -i))
     s = secs[worst]
+    # The silence fails, and no second has an underrun or silence of its own: no second can be
+    # named for it; the stage says so, its ms the silence over the window.
+    no_place = pictures_ok and all(t.underruns == 0 and t.silent == 0 for t in secs)
     # The app's wait (idle for the guest's next frame) is no stage (round 151's review: it won 222
     # of sword-1's 348 seconds); when the app mostly waited, the guest's largest stage is named.
     stages = [("app", name, ms) for name, ms in s.app.items() if name != "wait"]
     stages += [("guest", name, ms) for name, ms in guest_stages(blocks, s.a, s.b).items()]
     side, name, ms = max(stages, key=lambda x: x[2])
+    if no_place:
+        side, name, ms = "audio", "silence", 1000.0 * silent / (run.get("hz") or 48000)
     out.append("attribute: worst second: WINDOW %d s, guest frames %d-%d, longest interval %.1f ms, "
                "the app waiting %.1f ms%s" % (s.label, s.a, s.b, s.longest, s.app["wait"],
                   ", audio callback p50 %d p95 %d max %d us" % s.callback if s.callback else ""))
