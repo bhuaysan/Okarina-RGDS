@@ -1738,6 +1738,10 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
         sched.start(child);
         clock.sched_ok = sched.usable, clock.threads = sched.n;
         clock.origin = w0, clock.late_on = true;
+        // Round 155: the LATE lines' "at <s>" are seconds from this time; logged as CLOCK_MONOTONIC
+        // nanoseconds (now_ns) so that a system-wide trace on the same clock (ftrace trace_clock
+        // "mono", tools/device-measure.sh --trace) can be lined up with each late picture.
+        LOG("LATE: window origin %llu ns CLOCK_MONOTONIC", (unsigned long long)w0);
       }
     }
     const bool counted = counting && !stopping;

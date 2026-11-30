@@ -1572,7 +1572,14 @@ int main(int argc, char** argv) {
     check(fake::log_wait(schedstat ? "LATE: run-queue waits read from schedstat"
                                    : "LATE: run-queue waits not readable", 0) != nullptr,
           "no line saying whether the run-queue waits are read");
-    static const char* const kScreens[] = {"top", "bottom"};
+    {  // round 155: the window's origin on CLOCK_MONOTONIC, for lining up a system trace
+      const char* o = fake::log_wait("LATE: window origin ", 0);
+      unsigned long long ns = 0;
+      check(o != nullptr && sscanf(o, "LATE: window origin %llu ns CLOCK_MONOTONIC", &ns) == 1 &&
+                ns > 0,
+            "no LATE line with the window's origin on CLOCK_MONOTONIC");
+    }
+    static const char* const kScreens[]= {"top", "bottom"};
     for (int sc = 0; sc < 2; ++sc) {
       char prefix[80];
       snprintf(prefix, sizeof prefix, "MEASURE pictures on the display, %s: ", kScreens[sc]);
