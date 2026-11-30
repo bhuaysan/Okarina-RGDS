@@ -35,6 +35,7 @@
 #include <initializer_list>
 #include <mutex>
 
+#include "cbtime.h"
 #include "resample.h"
 
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "OOT3D", __VA_ARGS__)
@@ -122,7 +123,7 @@ void ramp(int16_t* out, size_t from, size_t to, uint32_t n, Gain gain) {
   }
 }
 
-aaudio_data_callback_result_t on_data(AAudioStream* stream, void*, void* data, int32_t frames) {
+aaudio_data_callback_result_t fill(AAudioStream* stream, void* data, int32_t frames) {
   c_xruns_open.store(AAudioStream_getXRunCount(stream), std::memory_order_relaxed);
   int16_t* out = static_cast<int16_t*>(data);
   const size_t want = frames > 0 ? size_t(frames) : 0;
@@ -187,6 +188,16 @@ aaudio_data_callback_result_t on_data(AAudioStream* stream, void*, void* data, i
     }
   }
   return AAUDIO_CALLBACK_RESULT_CONTINUE;
+}
+
+// Round 151 (cbtime.h): every callback's time, from its start to its return, in the histogram the
+// render thread reads per WINDOW line (callback_times()).
+cbtime::Histogram g_times;
+aaudio_data_callback_result_t on_data(AAudioStream* stream, void*, void* data, int32_t frames) {
+  const uint64_t t0 = now_ns();
+  const aaudio_data_callback_result_t r = fill(stream, data, frames);
+  g_times.add(now_ns() - t0);
+  return r;
 }
 
 void on_error(AAudioStream*, void*, aaudio_result_t error);
@@ -395,6 +406,9 @@ void stop() {
   }
   g_map.store(nullptr, std::memory_order_release);
 }
+
+void callback_times(uint32_t* out) { g_times.copy(out); }
+uint32_t callback_max_take() { return g_times.take_max(); }
 
 Counts counts() {
   Counts c;

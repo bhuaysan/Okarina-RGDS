@@ -71,6 +71,7 @@
 #include "record.h"
 #include "counter.h"
 #include "ontime.h"
+#include "cbtime.h"
 #include "profile.h"
 #include "replay.h"
 #include "targets.h"
@@ -798,11 +799,19 @@ struct Window {
   uint64_t wait = 0, present = 0, swap = 0;  // app stages since the window began
   audio::Counts a0;
   ontime::Counts v0[2];  // round 151: the screens' counts at the window's start
+  // Round 151 (cbtime.h): the sink's callback times at this second's start and at the measure
+  // window's (all0, set by start_all()), and the largest of the seconds logged since then.
+  uint32_t cb0[cbtime::kBuckets] = {}, all0[cbtime::kBuckets] = {}, cb_now[cbtime::kBuckets] = {};
+  uint32_t cb_max_all = 0;
+  void start_all(bool sound) {
+    cb_max_all = 0;
+    if (sound) audio::callback_times(all0), audio::callback_max_take();
+  }
   void begin(uint64_t t, uint32_t k, bool sound, const DisplayClock& clock) {
     next = t + kNs, longest = 0, from_k = k, wait = present = swap = 0;
     memcpy(snap, profile::ns, sizeof snap);
     memcpy(snap_count, profile::count, sizeof snap_count);
-    if (sound) a0 = audio::counts();
+    if (sound) a0 = audio::counts(), audio::callback_times(cb0);
     for (int i = 0; i < 2; ++i) v0[i] = clock.screen[i].vblank;
   }
   void shown(uint64_t t) {
@@ -810,9 +819,17 @@ struct Window {
     last_shown = t;
   }
   double ms(int stage) const { return double(profile::ns[stage] - snap[stage]) / 1e6; }
-  void log(uint64_t t, uint64_t since, uint32_t k, bool sound, const DisplayClock& clock) const {
+  void log(uint64_t t, uint64_t since, uint32_t k, bool sound, const DisplayClock& clock) {
     audio::Counts a;
-    if (sound) a = audio::counts();
+    cbtime::Stats cb;
+    uint32_t cb_max = 0;
+    if (sound) {
+      a = audio::counts();
+      audio::callback_times(cb_now);
+      cb = cbtime::stats(cb_now, cb0);
+      cb_max = audio::callback_max_take();
+      if (cb_max > cb_max_all) cb_max_all = cb_max;
+    }
     const ontime::Counts v[2] = {clock.screen[0].vblank.since(v0[0]),
                                  clock.screen[1].vblank.since(v0[1])};
     LOG("WINDOW %.0f s: guest frames %u-%u; audio read %u, underruns %u, silence %llu; ms wait "
@@ -820,7 +837,8 @@ struct Window {
         "%.1f load %.1f read-back %.1f transfer %.1f shader %.1f "
         "(%llu) texture %.1f (%llu) present %.1f swap %.1f; longest interval %.1f ms; on the "
         "display top: on time %llu, late %llu (2+ %llu), early %llu, load pauses %llu; bottom: on "
-        "time %llu, late %llu (2+ %llu), early %llu, load pauses %llu",
+        "time %llu, late %llu (2+ %llu), early %llu, load pauses %llu; audio callback us p50 %u p95 "
+        "%u max %u (%u callbacks)",
         double(t - since) / 1e9, from_k, k, a.read - a0.read, a.underruns - a0.underruns,
         (unsigned long long)(a.silent - a0.silent), double(wait) / 1e6, ms(profile::kParse),
         ms(profile::kDraw) + ms(profile::kDrawArrays) + ms(profile::kDrawConfig) +
@@ -839,7 +857,17 @@ struct Window {
         (unsigned long long)v[0].late2, (unsigned long long)v[0].early,
         (unsigned long long)v[0].pauses, (unsigned long long)v[1].on_time,
         (unsigned long long)v[1].late, (unsigned long long)v[1].late2,
-        (unsigned long long)v[1].early, (unsigned long long)v[1].pauses);
+        (unsigned long long)v[1].early, (unsigned long long)v[1].pauses, cb.p50, cb.p95, cb_max,
+        cb.count);
+  }
+  // Round 151: the callback over the measure window, for the MEASURE audio line (after the last
+  // part's log()).
+  cbtime::Stats all(bool sound) {
+    if (!sound) return cbtime::Stats();
+    const uint32_t m = audio::callback_max_take();  // since the last second's line, if any
+    if (m > cb_max_all) cb_max_all = m;
+    audio::callback_times(cb_now);
+    return cbtime::stats(cb_now, all0);
   }
 };
 
@@ -1380,12 +1408,15 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       const audio::Counts a = audio::counts();
       const double s = double(now_ns() - audio_window_from) / 1e9;
       const double out = s * double(a.rate);
+      const cbtime::Stats cb = window.all(sound);  // round 151
       LOG("MEASURE audio over the window (%.1f s): read %u frames, %.2f a second (204.55 is real "
-          "time), underruns %u, silence %llu of %.0f output frames at %d Hz (%.2f %%), xruns %d",
+          "time), underruns %u, silence %llu of %.0f output frames at %d Hz (%.2f %%), xruns %d; "
+          "the data callback: p50 %u us, p95 %u us, max %u us over %u callbacks",
           s, a.read - audio_at_window.read, double(a.read - audio_at_window.read) / s,
           a.underruns - audio_at_window.underruns,
           (unsigned long long)(a.silent - audio_at_window.silent), out, a.rate,
-          out > 0 ? 100.0 * double(a.silent - audio_at_window.silent) / out : 0.0, a.xruns);
+          out > 0 ? 100.0 * double(a.silent - audio_at_window.silent) / out : 0.0, a.xruns, cb.p50,
+          cb.p95, window.cb_max_all, cb.count);
     }
     if (gpu_timer.usable) {
       gpu_timer.poll(true);
@@ -1482,6 +1513,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       causes = Causes();
       causes.take();
       if (sound) audio_at_window = audio::counts(), audio_window_from = w0;
+      window.start_all(sound);
       window.begin(w0, k, sound, clock);
     }
     const bool counted = counting && !stopping;

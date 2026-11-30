@@ -30,6 +30,8 @@ AAudioStream* stream_last();
 // The n-th stream opened (0-based), nullptr when there is none.
 AAudioStream* stream_at(int n);
 bool stream_closed(AAudioStream* s);
+// Round 151: every data callback from now on takes at least `us` microseconds (0: none).
+void callback_delay_us(int us);
 // The next `n` openStream calls fail.
 void fail_opens(int n);
 // Calls the stream's error callback on this thread (as AAudio does on a thread of its own after a

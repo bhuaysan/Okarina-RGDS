@@ -1490,6 +1490,16 @@ int main(int argc, char** argv) {
         for (int f = 0; f < 5; ++f) sum[s][f] += v[s][f];
     }
     printf("%s: %d WINDOW lines\n", g_case, windows);
+    // Round 151 (cbtime.h): the sink's callback times on every WINDOW line and over the window.
+    int with_cb = 0;
+    for (int i = 0; fake::log_line(i) != nullptr; ++i)
+      if (strncmp(fake::log_line(i), "WINDOW ", 7) == 0 &&
+          strstr(fake::log_line(i), "; audio callback us p50 ") != nullptr)
+        ++with_cb;
+    const char* au = fake::log_wait("MEASURE audio over the window", 0);
+    check(with_cb == windows && au != nullptr &&
+              strstr(au, "; the data callback: p50 ") != nullptr,
+          "the audio callback's times missing from a WINDOW or the MEASURE audio line");
     // Two whole seconds at least, then the last part (the window's end may come before the third
     // second's line: then the last part is that second).
     check(windows >= 3, "fewer than 3 WINDOW lines for a 3 s window (the seconds and the last part)");

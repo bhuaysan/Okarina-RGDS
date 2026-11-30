@@ -3,6 +3,7 @@
 // the fake makes, so a callback never runs while the stream is being closed (AAudio's own rule:
 // no callback after AAudioStream_close returns) - the error callback may start a thread that
 // closes the stream, which then waits for the callback to return.
+#include <atomic>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -289,4 +290,16 @@ aaudio_performance_mode_t AAudioStream_getPerformanceMode(AAudioStream*) {
 int32_t AAudioStream_getFramesPerBurst(AAudioStream*) { return 960; }
 int32_t AAudioStream_getBufferSizeInFrames(AAudioStream*) { return 1920; }
 int32_t AAudioStream_getBufferCapacityInFrames(AAudioStream*) { return 3840; }
-int32_t AAudioStream_getXRunCount(AAudioStream*) { return 0; }
+// Round 151 (fake::callback_delay_us): the data callback calls this first, so a delay here is
+// the callback's time.
+std::atomic<int> g_callback_delay_us{0};
+int32_t AAudioStream_getXRunCount(AAudioStream*) {
+  if (const int us = g_callback_delay_us.load(); us > 0) {
+    struct timespec t = {0, long(us) * 1000L};
+    nanosleep(&t, nullptr);
+  }
+  return 0;
+}
+namespace fake {
+void callback_delay_us(int us) { g_callback_delay_us.store(us); }
+}  // namespace fake
