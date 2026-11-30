@@ -152,6 +152,12 @@
 //                 threads (fake guest "sound-threads"): all at -16 in the wake, all at -10 (not 0)
 //                 after the 3 s line, and the render thread at -10 again after a run that ends
 //                 inside a wake
+//   place-nice    round 155 (app.cpp run_nice, --ei place 1): the render thread starts at -10; it
+//                 is set to -16 before the guest is spawned, the guest's main thread right after
+//                 (the fake does not inherit nice values: the device's ps shows that), both stay
+//                 at -16 through a wake and after its 3 s line, and the render thread has -10
+//                 back when the run has ended; --ei place 0 (wake-nice) sets nothing before a
+//                 pause
 //   timer-fails   --ei profile 1 where the timer query's begin fails (the RG DS since round 107):
 //                 the timer is turned off by name and every frame replays, END ok
 // How a run ended, for the player (round 118; Main.java shows Main.ended()):
@@ -186,7 +192,7 @@ extern "C" jlong Java_dev_oot3dnative_app_Main_start(
     jstring files, jstring libs, jint frames, jint interval, jint warmup_s, jint measure_s,
     jint wait_ms, jint depthcheck, jint profile, jint audio, jint audio_hw, jstring image,
     jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms, jint skip,
-    jint counter);
+    jint counter, jint place);
 extern "C" void Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_oot3dnative_app_Input_touch(JNIEnv*, jclass, jboolean, jfloat, jfloat);
 extern "C" void Java_dev_oot3dnative_app_Input_mark(JNIEnv*, jclass);
@@ -234,6 +240,7 @@ struct Args {
   int interval = 1;                          // falsify round 130
   const char* input = "";                    // round 150: the input script's name; "" = none
   int counter = 0;                           // round 150: --ei counter
+  int place = 0;                             // round 155: --ei place
 };
 
 JNIEnv g_env;
@@ -245,7 +252,7 @@ jlong start(const Args& a) {
       &g_env, nullptr, reinterpret_cast<jobject>(&g_surface[0]),
       reinterpret_cast<jobject>(&g_surface[1]), 2, 0, js(g_files), js(g_libs), a.frames, a.interval, a.warmup, a.measure,
       100, a.depthcheck, a.profile, a.audio, 8, js(a.image), js(""), js("save"), js(a.input), js(a.fault),
-      a.quiet, a.skip, a.counter);
+      a.quiet, a.skip, a.counter, a.place);
   return g_run;
 }
 
@@ -989,6 +996,65 @@ int main(int argc, char** argv) {
     check(fake::log_lines("AUDIO after the pause: in the 3 s after the resume") == 1,
           "the run did not end inside its second wake");
     snprintf(what, sizeof what, "the render thread at %d after a run that ended in a wake, not -10",
+             render > 0 ? getpriority(PRIO_PROCESS, id_t(render)) : 0);
+    check(render > 0 && getpriority(PRIO_PROCESS, id_t(render)) == -10, what);
+    check(reaped(guest), "the guest was not reaped");
+  } else if (strcmp(g_case, "place-nice") == 0) {
+    fake::nice_default(-10);
+    Args a;
+    a.image = "sound-threads";
+    a.frames = 1000;
+    a.quiet = 3000;
+    a.place = 1;
+    g_playing = true;
+    pthread_t t;
+    pthread_create(&t, nullptr, player, nullptr);
+    start(a);
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame");
+    const int guest = guest_pid(0);
+    static int who[256], value[256];
+    int n = fake::nice_calls(who, value, 256);
+    char task[64], what[200];
+    snprintf(task, sizeof task, "/proc/self/task/%d", n >= 1 ? who[0] : 0);
+    const int render = n >= 1 && value[0] == -16 && access(task, F_OK) == 0 ? who[0] : -1;
+    check(render > 0, "the first nice value set is not -16 for a thread of the app");
+    check(n >= 2 && who[1] == guest && value[1] == -16,
+          "the guest's main thread was not set to -16 right after the render thread");
+    check(fake::log_wait("PLACE nice -16 for the render thread (was -10) and the guest's main thread",
+                         0) != nullptr, "no PLACE line");
+    const char* placed = fake::log_wait("PLACE nice -16", 0);
+    const char* started = fake::log_wait("guest started: ", 0);
+    int ip = -1, is = -1;
+    for (int i = 0; fake::log_line(i) != nullptr; ++i) {
+      if (fake::log_line(i) == placed) ip = i;
+      if (fake::log_line(i) == started) is = i;
+    }
+    check(ip >= 0 && is > ip, "the PLACE line does not come before the guest's start line");
+    snprintf(what, sizeof what, "the render thread at %d in the run, not -16",
+             render > 0 ? getpriority(PRIO_PROCESS, id_t(render)) : 0);
+    check(render > 0 && getpriority(PRIO_PROCESS, id_t(render)) == -16, what);
+    check(getpriority(PRIO_PROCESS, id_t(guest)) == -16, "the guest's main thread not at -16");
+    // A wake finds both at -16 already: nothing is raised, and nothing lowered after its 3 s line.
+    int at = 0;
+    pause_run();
+    check(fake::log_wait("PAUSE after frame ", 1000, at, &at) != nullptr, "the run did not pause");
+    usleep(200000);
+    resume();
+    check(fake::log_wait("RESUME after ", 1000, at, &at) != nullptr, "the run did not resume");
+    check(fake::log_wait("AUDIO after the pause: in the 3 s after the resume", 3500, at, &at) !=
+              nullptr, "no 3 s line");
+    usleep(50000);
+    check(fake::log_lines("WAKE nice") == 0, "a wake changed the nice values of a placed run");
+    snprintf(what, sizeof what, "the render thread at %d after a wake, not -16",
+             render > 0 ? getpriority(PRIO_PROCESS, id_t(render)) : 0);
+    check(render > 0 && getpriority(PRIO_PROCESS, id_t(render)) == -16, what);
+    check(getpriority(PRIO_PROCESS, id_t(guest)) == -16, "the guest's main thread not at -16 after a wake");
+    g_playing = false;
+    pthread_join(t, nullptr);
+    stop();
+    const char* end = fake::log_wait("END ", 5000);
+    check(end != nullptr && strncmp(end, "END ok: frames read ", 20) == 0, "the run did not end ok");
+    snprintf(what, sizeof what, "the render thread at %d after the run, not its earlier -10",
              render > 0 ? getpriority(PRIO_PROCESS, id_t(render)) : 0);
     check(render > 0 && getpriority(PRIO_PROCESS, id_t(render)) == -10, what);
     check(reaped(guest), "the guest was not reaped");

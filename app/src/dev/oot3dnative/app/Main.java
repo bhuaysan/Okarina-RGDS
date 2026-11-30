@@ -28,6 +28,9 @@
 //            0 newest (round 111: not while a newer one is ready), 4 only a frame whose screens
 //            changed since the last present (and not while two newer ones are ready); round 130
 //            removed rules 1-3 (default SKIP)
+//   place    round 155: where the render thread and the guest run for the whole run (app.cpp
+//            run_nice): 0 the nice value they inherit (-10; a wake raises it for 3 s), 1 nice -16,
+//            the sink's AudioTrack thread's value (default PLACE)
 // and (am start ... --es <name> <value>; round 079), each a plain file or directory name in the
 // app's private files directory, never a path (AGENTS.md section 1, Device; app/push-game.sh puts
 // the files there):
@@ -94,6 +97,8 @@ public final class Main extends Activity {
     // silence) and shows 89 % of the new pictures exactly two refreshes after the one before,
     // against 83 % (rule 1) and 67 % (rule 0, round 111's).
     private static final int SKIP = 4;
+    // Round 155: the threads' placement unless --ei place says otherwise (app.cpp Place).
+    private static final int PLACE = 0;
 
     static {
         System.loadLibrary("oot3d");
@@ -106,7 +111,8 @@ public final class Main extends Activity {
                                      int frames, int interval, int warmup, int measure, int wait,
                                      int depthcheck, int profile, int audio, int audioHw,
                                      String image, String romfs, String save, String input,
-                                     String fault, int quiet, int skip, int counter);
+                                     String fault, int quiet, int skip, int counter,
+                                     int place);
     // Round 105: whether the run is still going on; and the activity's end, which ends a run
     // that still goes on and releases what the run left (app/jni/app.cpp). Round 107: pause()
     // when the activity leaves the screen (it returns once the render thread no longer touches
@@ -246,7 +252,7 @@ public final class Main extends Activity {
               text(i, "image", ""),
               text(i, "romfs", ""), text(i, "save", "save"), text(i, "input", ""),
               text(i, "fault", ""), i.getIntExtra("quiet", 5000), i.getIntExtra("skip", SKIP),
-              i.getIntExtra("counter", 0));
+              i.getIntExtra("counter", 0), i.getIntExtra("place", PLACE));
         poll.postDelayed(check, 1000);
     }
 

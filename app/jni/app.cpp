@@ -93,6 +93,7 @@ struct Options {
   char image[256], romfs[256], save[256];  // names in `files` (Main.java); image "" = synthetic
   char input[256];  // round 094: the guest's --input-script, a name in `files`; "" = none
   char fault[32];   // round 105: a start-up failure to force (run()), "" = none
+  int place;        // round 155: the threads' placement for the whole run (--ei place, Place)
 };
 
 ANativeWindow* g_window[2];  // under g_present_mu once the render thread runs
@@ -1139,6 +1140,10 @@ struct Run {
   // whether it is raised now.
   int nice_before = 0;
   bool nice_raised = false;
+  // Round 155: the render thread's nice value before the run lowered it (run_nice), and
+  // whether it is lowered now.
+  int run_nice_before = 0;
+  bool run_nice_set = false;
 };
 
 // Round 111: frames in a row not shown at most (play(): the newest ready frame is shown).
@@ -1289,6 +1294,43 @@ void wake_nice(Run& r, bool raise) {
   r.nice_raised = raise;
   LOG("WAKE nice %d for the render thread and %d guest threads%s%s", value, threads,
       failed != 0 ? ", failed: " : "", failed != 0 ? strerror(err) : "");
+}
+
+// Round 155 (ROADMAP item 113 (a), docs/perf.md round 155): the threads' placement for the whole
+// run (--ei place). kPlaceInherit: the render thread and the guest keep the nice value they
+// inherit from the activity's thread (-10 on the RG DS) and only a wake raises them (wake_nice).
+// kPlaceNice: the render thread runs the whole run at kRunNice; the guest gets it from it - it
+// inherits the nice value of the thread that called posix_spawn, and each thread it starts that
+// of the thread that started it - and its main thread is also set to it explicitly right after
+// the spawn. kRunNice is kWakeNice, the sink's AudioTrack thread's own value, never stronger
+// (round 148: the callback that plays the sound keeps an equal share). A failure is logged and
+// changes nothing else; the render thread gets its value back at the run's end (it outlives the
+// run). With it, wake_nice finds the threads already at kWakeNice and leaves them alone.
+// Measured on the RG DS (round 155's commit body and docs/perf.md rows): who held the CPU while
+// the render thread and the guest's main thread waited in the run queue.
+enum Place { kPlaceInherit = 0, kPlaceNice = 1 };
+constexpr int kRunNice = kWakeNice;
+void run_nice(Run& r, bool on) {
+  if (!on) {
+    if (!r.run_nice_set) return;
+    if (setpriority(PRIO_PROCESS, id_t(gettid()), r.run_nice_before) != 0)
+      LOG("PLACE nice: the render thread's %d could not be restored: %s", r.run_nice_before,
+          strerror(errno));
+    r.run_nice_set = false;
+    return;
+  }
+  if (g_opt.place != kPlaceNice || r.run_nice_set) return;
+  errno = 0;
+  const int now = getpriority(PRIO_PROCESS, id_t(gettid()));
+  if (errno != 0 || now <= kRunNice) {
+    LOG("PLACE nice: the render thread's nice is %d already (errno %d): left alone", now, errno);
+    return;
+  }
+  if (setpriority(PRIO_PROCESS, id_t(gettid()), kRunNice) != 0) {
+    LOG("PLACE nice %d for the render thread failed: %s", kRunNice, strerror(errno));
+    return;
+  }
+  r.run_nice_before = now, r.run_nice_set = true;
 }
 
 // Round 144: one step of the sound after a resume (wake_audio), at the top of the frame loop and
@@ -1507,12 +1549,18 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     return end(r, g_quit_why.load());
   }
   pid_t& child = r.child;
+  run_nice(r, true);  // round 155: before the spawn, so that the guest inherits it
   int sp = EAGAIN;
   if (strcmp(g_opt.fault, "spawn") == 0)
     LOG("FAULT spawn: posix_spawn() is not called, it fails as EAGAIN");
   else
     sp = posix_spawn(&child, guest, &actions, nullptr, argv, environ);
   posix_spawn_file_actions_destroy(&actions);
+  if (sp == 0 && r.run_nice_set) {  // round 155: the guest's main thread, explicitly
+    const int g = setpriority(PRIO_PROCESS, id_t(child), kRunNice) == 0 ? 0 : errno;
+    LOG("PLACE nice %d for the render thread (was %d) and the guest's main thread%s%s", kRunNice,
+        r.run_nice_before, g != 0 ? ", failed for the guest: " : "", g != 0 ? strerror(g) : "");
+  }
   LOG("guest started: %s pid %d (spawn %d), image %s, romfs %s, save %s, frames %s, wait %d ms, "
       "swap interval %d, input %s, record %s", guest, int(child), sp, image,
       g_opt.romfs[0] ? romfs : "none", save, frames, g_opt.wait_ms, g_opt.interval,
@@ -1924,6 +1972,7 @@ constexpr uint64_t kTermGraceMs = 500;
 
 void finish(Run& r) {
   wake_nice(r, false);  // round 148: the render thread outlives the run
+  run_nice(r, false);   // round 155: the same
   bool& ok = r.ok;
   if (r.child > 0 && !r.exited) {
     int status = 0;
@@ -2181,7 +2230,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
     jstring save,
     jstring input,
     jstring fault,
-    jint quiet_ms, jint skip, jint counter_on) {
+    jint quiet_ms, jint skip, jint counter_on, jint place) {
   if (g_run_id != 0) {
     LOG("start: run %llu is still held by an activity that has not ended: it is ended first",
         (unsigned long long)g_run_id);
@@ -2215,6 +2264,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
   g_opt.audio = audio, g_opt.audio_hw = audio_hw;
   g_opt.quiet_ms = quiet_ms;
   g_opt.skip = skip;
+  g_opt.place = place;  // round 155: kPlaceInherit, kPlaceNice; any other value: kPlaceInherit
   g_opt.display[0] = top_display, g_opt.display[1] = bottom_display;
   // Round 150: R3's counter, hidden at the start, and never shown in a measurement run - unless
   // --ei counter 1 asks for it (the device run's fix brief: item 110's cost row is measured with
