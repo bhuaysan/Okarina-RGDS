@@ -1,0 +1,157 @@
+#!/bin/sh
+# Round 152 (ROADMAP item 112): tools/device-measure.sh against a fake adb.
+# Usage: sh tests/tools/device-measure-check.sh <scratch dir>   (last line: DEVICE MEASURE CHECK: PASS <n> cases)
+# The fake adb (DM_ADB) answers from canned files in $FAKE and appends every call to $FAKE/calls.txt:
+#   devices.txt  the `adb devices -l` text         thermal.txt  one gpu-thermal value per call (the last repeats)
+#   logcat.txt   what `logcat -d -s OOT3D` shows   guest.txt    files/guest.log
+#   fail-start   present: the first `am start` exits 1 (consumed)
+#   stay.txt     the "previous" stay_on_while_plugged_in
+set -u
+W=$1
+here=$(cd "$(dirname "$0")/../.." && pwd)
+SCRIPT=${DM_SCRIPT:-$here/tools/device-measure.sh}
+n=0; bad=0
+rm -rf "$W"; mkdir -p "$W"
+FAKE=$W/fake; export FAKE
+
+cat >"$W/adb" <<'EOF'
+#!/bin/sh
+# fake adb: [-s SER] <cmd> ...
+[ "$1" = -s ] && shift 2
+echo "$*" >>"$FAKE/calls.txt"
+case $1 in
+  devices) cat "$FAKE/devices.txt" ;;
+  install) exit 0 ;;
+  logcat) [ "$2" = -c ] && exit 0; cat "$FAKE/logcat.txt" ;;
+  shell)
+    shift
+    case $* in
+      *gpu-thermal*) head -n 1 "$FAKE/thermal.txt"; [ "$(wc -l <"$FAKE/thermal.txt")" -gt 1 ] && sed -i 1d "$FAKE/thermal.txt" ;;
+      *"settings get"*) cat "$FAKE/stay.txt" ;;
+      *libguest*) echo 0 ;;
+      *"am start"*) if [ -e "$FAKE/fail-start" ]; then rm "$FAKE/fail-start"; exit 1; fi ;;
+      *"run-as"*"guest.log"*) cat "$FAKE/guest.txt" ;;
+      *thermalservice*) echo "Thermal Status: 0" ;;
+    esac ;;
+esac
+exit 0
+EOF
+chmod +x "$W/adb"
+C=$FAKE/calls.txt
+
+setup() { # setup <devices text> <thermal values...>
+  rm -rf "$FAKE"; mkdir -p "$FAKE"
+  printf '%s\n' "List of devices attached" "$1" >"$FAKE/devices.txt"; shift
+  printf '%s\n' "$@" >"$FAKE/thermal.txt"
+  printf 'PERF window\nEND ok\n' >"$FAKE/logcat.txt"
+  printf 'guest: image exec 0x00100000+0x3c99a8 end 0x005c8000 entry 0x00100000 stack 0x4000\nguest: end\n' >"$FAKE/guest.txt"
+  echo 2 >"$FAKE/stay.txt"
+  : >"$FAKE/calls.txt"
+}
+ONE="SER1   device usb:1 product:rk3568_u model:RG_DS transport_id:1"
+TWO="SER2   device usb:2 product:rk3568_u model:RG_DS transport_id:2"
+run() { # run <outfile> <args...>; env: DM_* below
+  o=$1; shift
+  DM_ADB="$W/adb" DM_POLL=${DM_POLL:-0} DM_TIMEOUT=${DM_TIMEOUT:-3} DM_COMMIT=abc1234 \
+    DM_ATTR='echo perf: END stub' DM_CHECK='echo perf: CHECK stub same' \
+    sh "$SCRIPT" "$@" >"$o" 2>&1
+}
+ck() { # ck <label> <condition exit code>
+  n=$((n + 1))
+  [ "$2" -eq 0 ] || { bad=$((bad + 1)); echo "FAIL: $1"; }
+}
+has() { grep -q -- "$2" "$1"; }
+lineno() { grep -n -- "$2" "$1" | head -n 1 | cut -d: -f1; }
+
+unset ANDROID_SERIAL
+
+# 1. one device: a run ends END ok, pulls both files, prints both verdicts and the last line.
+setup "$ONE" 40000
+run "$W/o1" sword-route-audio 1 --out "$W/out1"; rc=$?
+ck "one device: exit 0" $rc
+ck "one device: last line" $(tail -n 1 "$W/o1" | grep -q '^MEASURE-RUN: 1 of 1 sword-route-audio ' ; echo $?)
+ck "END ok: log pulled" $(grep -q 'END ok' "$W/out1/sword-route-audio-1.log"; echo $?)
+ck "END ok: guest.log pulled" $(grep -q 'guest: end' "$W/out1/sword-route-audio-1.guest.log"; echo $?)
+ck "END ok: meta has commit and start temperature" $(grep -q 'commit=abc1234' "$W/out1/sword-route-audio-1.meta" && grep -q 'gpu_thermal_start=40.0' "$W/out1/sword-route-audio-1.meta"; echo $?)
+ck "verdicts printed" $(has "$W/o1" 'perf: END stub' && has "$W/o1" 'perf: CHECK stub same'; echo $?)
+ck "the profile's extras and a fresh save name reach am start" $(grep -q 'am start -n dev.oot3dnative.app/.Main --es image code.elf .*--es input sword.input .*--es save m' "$FAKE/calls.txt"; echo $?)
+
+# 2. calls in order: three force-stops (ours, H11's two), wake, unlock, stayon; the restore last.
+C=$FAKE/calls.txt
+a=$(lineno $C 'force-stop dev.oot3dnative.app'); b=$(lineno $C 'force-stop com.cghs.stresstest'); c=$(lineno $C 'force-stop com.rockchip.devicetest')
+d=$(lineno $C 'KEYCODE_WAKEUP'); e=$(lineno $C 'dismiss-keyguard'); f=$(lineno $C 'svc power stayon usb'); g=$(lineno $C 'am start')
+ck "order: force-stop x3, wake, unlock, stayon, start" $([ "$a" -lt "$b" ] && [ "$b" -lt "$c" ] && [ "$c" -lt "$d" ] && [ "$d" -lt "$e" ] && [ "$e" -lt "$f" ] && [ "$f" -lt "$g" ]; echo $?)
+ck "stayon restored last, to the previous value" $(tail -n 1 $C | grep -q 'settings put global stay_on_while_plugged_in 2'; echo $?)
+ck "never pm clear or uninstall" $(! grep -qE 'pm clear|uninstall' $C; echo $?)
+
+# 3. device selection: none, two, ANDROID_SERIAL picks one of two.
+setup "" 40000
+run "$W/o3" title-10min-audio 1 --out "$W/out3"; rc=$?
+ck "no device: exit 2, no run" $([ $rc -eq 2 ] && has "$W/o3" 'no rk3568_u' && ! grep -q 'force-stop' $C; echo $?)
+setup "$ONE
+$TWO" 40000
+run "$W/o4" title-10min-audio 1 --out "$W/out4"; rc=$?
+ck "two devices: refused, nothing run" $([ $rc -eq 2 ] && has "$W/o4" '2 rk3568_u devices' && ! grep -q 'force-stop' $C; echo $?)
+ANDROID_SERIAL=SER2 run "$W/o4b" sword-route-audio 1 --out "$W/out4b"; rc=$?
+ck "ANDROID_SERIAL picks one of two" $([ $rc -eq 0 ]; echo $?)
+
+# 4. thermal wait: passes after hot readings, and gives up.
+setup "$ONE" 61000 58000 49000
+run "$W/o5" sword-route-audio 1 --out "$W/out5"; rc=$?
+ck "thermal wait passes" $([ $rc -eq 0 ] && [ "$(grep -c 'waiting' "$W/o5")" -eq 2 ] && grep -q 'gpu_thermal_start=49.0' "$W/out5/sword-route-audio-1.meta"; echo $?)
+setup "$ONE" 61000
+DM_THERMAL_GIVEUP=2 DM_POLL=1 run "$W/o6" sword-route-audio 1 --out "$W/out6"; rc=$?
+ck "thermal give-up: error line, run failed, no am start" $([ $rc -eq 1 ] && has "$W/o6" 'ERROR gpu-thermal still' && ! grep -q 'am start' $C && tail -n 1 "$W/o6" | grep -q '^MEASURE-RUN: 0 of 1 '; echo $?)
+ck "give-up: stayon still restored" $(tail -n 1 $C | grep -q 'settings put global stay_on_while_plugged_in 2'; echo $?)
+
+# 5. FAIL marks the run failed; logs are still pulled; stayon restored; the next run goes on.
+setup "$ONE" 40000
+printf 'FAIL no presentation display\n' >"$FAKE/logcat.txt"
+run "$W/o7" sword-route-audio 2 --out "$W/out7"; rc=$?
+ck "FAIL: both runs failed, exit 1" $([ $rc -eq 1 ] && tail -n 1 "$W/o7" | grep -q '^MEASURE-RUN: 0 of 2 ' && has "$W/out7/sword-route-audio-2.meta" 'state=fail'; echo $?)
+ck "FAIL: log pulled, stayon restored" $(grep -q FAIL "$W/out7/sword-route-audio-1.log" && tail -n 1 $C | grep -q 'stay_on_while_plugged_in 2'; echo $?)
+
+# 6. the retry: one adb failure at am start is retried once and the run counts.
+setup "$ONE" 40000
+: >"$FAKE/fail-start"
+run "$W/o8" sword-route-audio 1 --out "$W/out8"; rc=$?
+ck "retry: ok after one failed start" $([ $rc -eq 0 ] && tail -n 1 "$W/o8" | grep -q '^MEASURE-RUN: 1 of 1 ' && [ "$(grep -c 'am start' $C)" -eq 2 ] && has "$W/o8" 'retrying once'; echo $?)
+
+# 7. --apk: install, then one discarded run that does not count.
+setup "$ONE" 40000
+run "$W/o9" sword-route-audio 1 --apk "$W/x.apk" --out "$W/out9"; rc=$?
+ck "apk: install -r, discarded run, then 1 of 1" $([ $rc -eq 0 ] && grep -q "install -r $W/x.apk" $C && has "$W/o9" 'discarded run' && [ -e "$W/out9/sword-route-audio-discard.log" ] && [ "$(grep -c 'am start' $C)" -eq 2 ] && tail -n 1 "$W/o9" | grep -q '^MEASURE-RUN: 1 of 1 '; echo $?)
+
+# 8. Ctrl-C / kill while the run waits: the previous setting is restored by the trap.
+setup "$ONE" 61000
+DM_POLL=1 DM_THERMAL_GIVEUP=100 DM_ADB="$W/adb" DM_COMMIT=x DM_ATTR=true DM_CHECK=true \
+  sh "$SCRIPT" sword-route-audio 1 --out "$W/out10" >"$W/o10" 2>&1 &
+pid=$!
+t=0; while [ $t -lt 50 ] && ! grep -q 'waiting' "$W/o10" 2>/dev/null; do sleep 0.2; t=$((t + 1)); done
+kill -TERM $pid; wait $pid; rc=$?
+ck "TERM: exit 130" $([ $rc -eq 130 ]; echo $?)
+ck "TERM: stayon restored at the end" $(tail -n 1 $C | grep -q 'settings put global stay_on_while_plugged_in 2'; echo $?)
+
+# 9. the game, not the triangle: image/romfs extras on every profile; a small image makes the run failed.
+ck "every profile's am start carries the game image and romfs" $(for pr in title-10min-audio sword-route-audio village-cold-shaders title-power-wake; do setup "$ONE" 40000; run "$W/og" $pr 1 --out "$W/outg" ; grep -q 'am start .*--es image code.elf --es romfs oot3d.cci:0x2fd800:0x1c00c3f0' $C || echo 1; done | grep -q 1; echo $((1 - $?)))
+setup "$ONE" 40000
+printf 'guest: image exec 0x00100000+0x278 end 0x00101000 entry 0x00100000 stack 0x4000\nguest: end\n' >"$FAKE/guest.txt"
+run "$W/o12" sword-route-audio 1 --out "$W/out12"; rc=$?
+ck "triangle run: failed: not the game" $([ $rc -eq 1 ] && has "$W/out12/sword-route-audio-1.meta" 'state=failed: not the game' && tail -n 1 "$W/o12" | grep -q '^MEASURE-RUN: 0 of 1 '; echo $?)
+setup "$ONE" 40000
+: >"$FAKE/guest.txt"
+run "$W/o13" sword-route-audio 1 --out "$W/out13"; rc=$?
+ck "empty guest.log: failed: not the game" $([ $rc -eq 1 ]; echo $?)
+
+# 10. village: measure 265, interval 1, warm by default (printed), --cold empties the cache first.
+setup "$ONE" 40000
+run "$W/o14" village-cold-shaders 1 --out "$W/out14"
+ck "village warm: extras, WARM printed, no mv" $(grep -q -- '--ei interval 1 --ei profile 1 --ei warmup 0 --ei measure 265' $C && has "$W/o14" 'WARM' && ! grep -q 'shader-cache' $C; echo $?)
+setup "$ONE" 40000
+run "$W/o15" village-cold-shaders 1 --cold --out "$W/out15"
+ck "village --cold: COLD printed, cache moved aside and a 700 directory made" $(has "$W/o15" 'COLD' && grep -q 'shader-cache' $C && grep -q 'chmod 700' $C; echo $?)
+
+# 11. usage
+sh "$SCRIPT" nonsense 1 >"$W/o11" 2>&1; ck "unknown profile: exit 2" $([ $? -eq 2 ]; echo $?)
+
+if [ $bad -eq 0 ]; then echo "DEVICE MEASURE CHECK: PASS $n cases"; else echo "DEVICE MEASURE CHECK: FAIL $bad of $n"; exit 1; fi

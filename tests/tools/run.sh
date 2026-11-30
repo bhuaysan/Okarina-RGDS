@@ -551,4 +551,15 @@ else
   echo "FAIL: the perf tools' check:"; sed 's/^/      /' "$FIX/perf-tools.txt" | tail -n 12; fail=1
 fi
 
+# --- round 152 (ROADMAP item 112): tools/device-measure.sh against a fake adb ---------------------
+# (tests/tools/device-measure-check.sh): one device found / none / two, force-stop, wake, unlock and
+# stayon in order and the stayon restored at exit (also after a failed run and on TERM), the thermal
+# wait passing and giving up, END ok pulling both files, FAIL marking the run failed, the retry, --apk.
+if sh tests/tools/device-measure-check.sh "$FIX/device-measure" >"$FIX/device-measure.txt" 2>&1 &&
+   tail -n 1 "$FIX/device-measure.txt" | grep -q '^DEVICE MEASURE CHECK: PASS [0-9]* cases$'; then
+  echo "ok:   tools/device-measure.sh against a fake adb: $(tail -n 1 "$FIX/device-measure.txt" | sed 's/.*PASS //')"
+else
+  echo "FAIL: the device-measure check:"; sed 's/^/      /' "$FIX/device-measure.txt" | tail -n 12; fail=1
+fi
+
 area_done tools
