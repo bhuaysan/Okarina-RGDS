@@ -253,6 +253,11 @@ if unshare -Urpf true 2>/dev/null; then
   else
     echo "FAIL: route-compare SAVE: [$r1] [$r2c $r2] dirs [$d1] [$d2]; seed: $(find "$RCS/seed" -newer "$RCS/marker" | tr '\n' ' ')"; fail=1
   fi
+  # round 150 upkeep: the work dir (and so the save copy) is under BUILD, never in TMPDIR
+  case "$d1" in
+    "$RCS/b/route-compare."*/save) echo "ok:   route-compare keeps its work dir under BUILD, not /tmp" ;;
+    *) echo "FAIL: route-compare work dir [$d1] is not under BUILD $RCS/b"; fail=1 ;;
+  esac
   expect 2 "route-compare without SAVE: the stand-in finds no seed" rcs ""
   case "$LAST_OUT" in
     *"guest: STOP no seed in "*"picture: ERROR the guest ended with exit 3, not END after 8 frames (4)") echo "ok:   without SAVE the run starts from an empty save dir" ;;
