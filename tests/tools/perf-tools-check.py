@@ -71,6 +71,18 @@ exit code; every perf: verdict must be the last line on stdout. The cases:
   check-worse    the run's silence 0.10 points above the row (tolerance 0.04): worse, exit 1
   check-better   the run's draw 1 ms below the row: better, exit 0
   check-last     two rows of the profile: the last one is compared
+Round 153 (ROADMAP item 113 (d), (e)):
+  drift          WINDOW lines with the top display at 16.66667 ms and the guest at 59.94 VBlanks a
+                 second: "attribute: drift -1000 ppm", a slip every 16.7 s; the verdict unchanged
+  late-classes   eight LATE lines: one over APP_MS, one over APP_MS that was also published late
+                 (app: first match wins), one published after it was due less the latency, one
+                 with the render thread's run-queue wait over SCHED_MS, one with the query wait
+                 over QUERY_MS, two at 2.0 s and 18.67 s (one slip apart) and one at 9.0 s with
+                 unread waits (-1): app 25 %, guest, sched, query 12.5 % each, drift 25 %, unknown
+                 12.5 %; printed before the perf: line; the cap's line named
+  late-noslip    the guest at 59.7 VBlanks a second (a slip every 3.3 s, under MIN_SLIP_S): no
+                 late picture is drift
+  late-old       late pictures and no LATE line: said, not attributed
 """
 import os
 import subprocess
@@ -87,7 +99,7 @@ cases = 0
 
 def window(label, a, b, underruns=0, wait=500.0, draw=200.0, shader=0.0, texture=0.0,
            present=60.0, swap=90.0, longest=40.0, top=(30, 0, 0, 0, 0), bottom=(30, 0, 0, 0, 0),
-           new=True):
+           new=True, refresh=None):
     t = ("WINDOW %d s: guest frames %d-%d; audio read 205, underruns %d, silence %d; ms wait %.1f "
          "parse 40.0 draw %.1f (2000 draws: arrays 30.0 config 40.0 gl 130.0 rest 2.0) flush 0.8 "
          "load 0.0 read-back 0.0 transfer 40.0 shader %.1f (0) texture %.1f (0) present %.1f swap "
@@ -96,7 +108,21 @@ def window(label, a, b, underruns=0, wait=500.0, draw=200.0, shader=0.0, texture
     if new:
         t += ("; on the display top: on time %d, late %d (2+ %d), early %d, load pauses %d; "
               "bottom: on time %d, late %d (2+ %d), early %d, load pauses %d" % (top + bottom))
+    if refresh is not None:  # round 153: (top ms, bottom ms, guest VBlanks a second)
+        t += ("; audio callback us p50 900 p95 1500 max 2100 (205 callbacks); display refresh top "
+              "%.5f ms (60), bottom %.5f ms (60); guest VBlanks %.4f a second (60)" % refresh)
     return t
+
+
+def late(screen, at, parse=3.0, draw=9.0, present=1.0, swap=1.5, publish=-2.0, due=40.0,
+         latency=16.7, render=0.5, main=0.5, query=0.2):
+    """A LATE line of the app (round 153)."""
+    return ("LATE %s frame 900 at %.3f s: 1 refreshes late; ms from the app's receive: publish "
+            "%.3f, due %.3f, composite-to-present %.3f, shown 57.000; in the interval: parse %.3f "
+            "draw %.3f replay rest 0.900 present %.3f swap %.3f buffer wait 0.100 ms; count-path "
+            "queries 2 wait %.3f ms; runnable-waiting render %.3f guest main %.3f guest all %.3f "
+            "ms (9 threads)" % (screen, at, publish, due, latency, parse, draw, present, swap,
+                                query, render, main, main if main < 0 else main + 1.0))
 
 
 def screen(name, on, late, late2, early, pauses, two=None, intervals=None, later=0, new=True):
@@ -416,6 +442,58 @@ def main():
     a = app("no-pictures", seconds(10) + tail(good_top, screen("bottom", 0, 0, 0, 0, 0), 0.05, 0))
     expect("no-pictures", [P, a, g], 2, "perf: ERROR sword-route-audio missing pictures on the "
            "bottom screen's display (none counted)")
+
+    # Round 153: the drift and the late pictures' classes.
+    def expect_lines(name, args, want, before_perf=True):
+        global cases
+        cases += 1
+        rc, out, err = run(args)
+        perf = [i for i, l in enumerate(out) if l.startswith("perf:")]
+        ok = rc == 0 and perf == [len(out) - 1]
+        for w in want:
+            at = [i for i, l in enumerate(out) if w in l]
+            if not at or (before_perf and perf and at[0] > perf[0]):
+                ok = False
+        if not ok:
+            fails.append("FAIL %s: exit %d; want %s; stderr: %s; stdout: %s"
+                         % (name, rc, want, err.strip()[:200], " / ".join(out)[:900]))
+
+    def refreshed(n, guest, over=None):
+        over = dict(over or {})
+        return seconds(n, {i: dict(over.get(i, {}), refresh=(16.66667, 16.66667, guest))
+                           for i in range(n)})
+
+    a = app("drift", refreshed(10, 59.94) + tail(good_top, good_bottom, 0.05, 0))
+    expect_lines("drift", [P, a, g], ["attribute: drift -1000 ppm (guest 59.9400 VBlanks a second, "
+                                      "top display 60.0000 Hz, bottom 60.0000 Hz); a slip every "
+                                      "16.7 s"])
+    expect("drift-verdict", [P, a, g], 0, "perf: END sword-route-audio")
+
+    lates = [late("top", 3.0, parse=20.0, draw=14.0),                    # app
+             late("top", 4.0, parse=20.0, draw=14.0, publish=30.0),      # app before guest
+             late("top", 5.0, publish=30.0),                             # guest (30 > 40 - 16.7)
+             late("top", 6.0, render=5.0),                               # sched
+             late("top", 7.0, query=5.0),                                # query
+             late("bottom", 2.0), late("bottom", 18.667),                # drift: one slip apart
+             late("bottom", 9.0, render=-1.0, main=-1.0)]                # unknown
+    a = app("late-classes", refreshed(25, 59.94) + lates +
+            ["LATE: 2000 lines printed, the cap: later late pictures are counted, not printed"] +
+            tail(screen("top", 2980, 5, 0, 15, 0), screen("bottom", 2990, 3, 0, 7, 0), 0.05, 0))
+    expect_lines("late-classes", [P, a, g], [
+        "attribute: predicted slips every 16.7 s from ",
+        "attribute: late pictures 8 (LATE lines 8, the cap reached): app 25.0 % (2), guest 12.5 % "
+        "(1), sched 12.5 % (1), query 12.5 % (1), drift 25.0 % (2), unknown 12.5 % (1)"])
+
+    a = app("late-noslip", refreshed(10, 59.7) + [late("top", 2.0), late("top", 5.333)] +
+            tail(screen("top", 2980, 2, 0, 18, 0), good_bottom, 0.05, 0))
+    expect_lines("late-noslip", [P, a, g], [
+        "a slip every 3.3 s",
+        "attribute: late pictures 7 (LATE lines 2): app 0.0 % (0), guest 0.0 % (0), sched 0.0 % "
+        "(0), query 0.0 % (0), drift 0.0 % (0), unknown 100.0 % (2)"])
+
+    a = app("late-old", seconds(10) + tail(screen("top", 2980, 2, 0, 18, 0), good_bottom, 0.05, 0))
+    expect_lines("late-old", [P, a, g], [
+        "attribute: drift missing", "attribute: late pictures 7 not attributed: no LATE lines"])
 
     # perf-check.sh against a synthetic docs/perf.md.
     md = os.path.join(d, "perf.md")

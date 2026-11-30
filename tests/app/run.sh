@@ -142,7 +142,8 @@ else
   echo "FAIL: t_app:$bta"; for c in $bta; do sed 's/^/      /' "$TA/$c.txt" | tail -n 8; done; fail=1
 fi
 
-# --- round 151 (ROADMAP item 106): tools/perf-attribute.py reads the app's own lines: the
+# --- round 151 (ROADMAP item 106): tools/perf-attribute.py reads the app's own lines (round 153:
+# the WINDOW lines' refresh periods and the LATE lines too): the
 # measure-ontime run's log above (every 20th picture two refreshes late) gives a SLOW verdict with
 # no field named as missing, so the tool and app.cpp's line formats cannot drift apart.
 sed -n 's/^log: //p' "$TA/measure-ontime.txt" >"$TA/measure-ontime.log"
@@ -150,8 +151,10 @@ set +e
 python3 tools/perf-attribute.py sword-route-audio "$TA/measure-ontime.log" >"$TA/perf-attribute.txt" 2>&1; rpa=$?
 set -e
 if [ "$rpa" -eq 0 ] && tail -n 1 "$TA/perf-attribute.txt" | grep -q '^perf: SLOW sword-route-audio frames [0-9]*-[0-9]* app:[a-z]* [0-9.]*$' &&
-   ! grep -q 'missing' "$TA/perf-attribute.txt"; then
-  echo "ok:   tools/perf-attribute.py reads the app's own WINDOW and MEASURE lines (a run with late pictures: perf: SLOW, no field missing)"
+   ! grep -q 'missing' "$TA/perf-attribute.txt" &&
+   grep -q '^attribute: drift [+-][0-9]* ppm (guest [0-9.]* VBlanks a second, top display [0-9.]* Hz' "$TA/perf-attribute.txt" &&
+   grep -q '^attribute: late pictures \([0-9]*\) (LATE lines \1): app ' "$TA/perf-attribute.txt"; then
+  echo "ok:   tools/perf-attribute.py reads the app's own WINDOW, MEASURE and LATE lines (a run with late pictures: perf: SLOW, no field missing, the drift, every late picture classed; round 153)"
 else
   echo "FAIL: tools/perf-attribute.py on the app's lines (exit $rpa):"; sed 's/^/      /' "$TA/perf-attribute.txt"; fail=1
 fi

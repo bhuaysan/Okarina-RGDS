@@ -62,6 +62,27 @@ side: one of the app's above, or the guest's game (without the dsp and fault par
 names inside it), fault, dsp, compare, copy and slot. Round 151's rule took the largest single
 stage of either side, and named the guest's game in seconds where the app was busy the whole
 second. <side> is app or guest.
+
+Each late picture by its cause (round 153, ROADMAP item 113 (d) and (e)), printed before the perf:
+line, which these lines do not change. The app prints one LATE line per late picture of a measured
+run (app.cpp: the times from its frame's receive - the guest's publish, when it was due, the
+display's composite-to-present latency - and, over the interval since the screen's picture before,
+the app's parse, draw, present, swap and buffer wait, the count path's queries and their wait, and
+the run-queue waits of the render thread and the guest's threads). Each is put in the first class
+that fits:
+  app      parse + draw + present + swap over the interval > APP_MS
+  guest    published after the display needed it: publish > due - composite-to-present
+  sched    the render thread or the guest's main thread waited for a CPU > SCHED_MS
+  query    the count path's queries waited > QUERY_MS
+  drift    within DRIFT_S of a predicted slip (below)
+  unknown  none of these
+"attribute: late pictures ..." gives each class's share. The drift: each WINDOW line gives the
+displays' refresh periods measured over its second and the guest's VBlanks a real second;
+"attribute: drift <ppm>" is the guest's VBlank rate against the top display's refresh rate over
+the run, (guest / display - 1) x 1e6, and one clock slips one refresh past the other every
+1 / |guest - display| seconds. The slips' times need a phase no line gives: it is the one that
+puts the most of the late pictures left after the first four classes within DRIFT_S of a slip,
+and it counts only when those fall at two slips or more and the slips are MIN_SLIP_S or more apart.
 """
 import re
 import sys
@@ -78,6 +99,21 @@ REFRESH_MS = 1000.0 / 60.0
 # three quarters of 60 and the lowest count of a slow second seen. A long interval alone is no
 # longer a load (it excused 2-refresh-late pictures).
 STANDIN_FRAMES = 45
+
+# Round 153: the late pictures' classes.
+# Two refreshes at 60 Hz: the time one picture of a game that draws every second VBlank has. An
+# interval in which the render thread's own work is longer cannot keep the two-refresh cadence.
+APP_MS = 33.3
+# app.cpp's kQueueMarginNs: the margin a picture is given between its swap and the composition that
+# takes it. A wait for a CPU (or for a query's result) that long can by itself move a picture past
+# its refresh.
+SCHED_MS = 4.0
+QUERY_MS = 4.0
+# The brief's window around a predicted slip (round 153).
+DRIFT_S = 1.0
+# Slips closer than twice that window (2 x DRIFT_S wide) leave every late picture near one: the
+# class would say nothing.
+MIN_SLIP_S = 4.0 * DRIFT_S
 
 NUM = r"([0-9]+(?:\.[0-9]+)?)"
 
@@ -135,7 +171,38 @@ def parse_window(text):
                      dict(zip(("on", "late", "late2", "early", "pauses"), v[5:10]))]
     c = re.search(r"; audio callback us p50 ([0-9]+) p95 ([0-9]+) max ([0-9]+)", text)
     s.callback = tuple(int(x) for x in c.groups()) if c else None
+    # Round 153: the displays' measured refresh periods and the guest's VBlanks a real second.
+    r = re.search(r"; display refresh top " + NUM + r" ms \(([0-9]+)\), bottom " + NUM +
+                  r" ms \(([0-9]+)\); guest VBlanks " + NUM + r" a second \(([0-9]+)\)", text)
+    s.refresh = None
+    if r:
+        s.refresh = {"top": (float(r.group(1)), int(r.group(2))),
+                     "bottom": (float(r.group(3)), int(r.group(4))),
+                     "vblanks": (float(r.group(5)), int(r.group(6)))}
     return s
+
+
+LATE_RE = re.compile(
+    r"LATE (top|bottom) frame ([0-9]+) at " + NUM + r" s: ([0-9]+) refreshes late; ms from the "
+    r"app's receive: publish (-?[0-9.]+), due (-?[0-9.]+), composite-to-present (-?[0-9.]+), "
+    r"shown (-?[0-9.]+); in the interval: parse " + NUM + r" draw " + NUM + r" replay rest " + NUM +
+    r" present " + NUM + r" swap " + NUM + r" buffer wait " + NUM + r" ms; count-path queries "
+    r"([0-9]+) wait " + NUM + r" ms; runnable-waiting render (-?[0-9.]+) guest main (-?[0-9.]+) "
+    r"guest all (-?[0-9.]+) ms \(([0-9]+) threads\)")
+
+
+def parse_late(text):
+    m = LATE_RE.match(text)
+    if not m:
+        return None
+    g = m.groups()
+    names = ("screen", "frame", "at", "by", "publish", "due", "latency", "shown", "parse", "draw",
+             "rest", "present", "swap", "buffer", "queries", "query", "render", "main", "all",
+             "threads")
+    d = dict(zip(names, g))
+    for k in names[1:]:
+        d[k] = float(d[k])
+    return d
 
 
 def parse_screen(text):
@@ -158,13 +225,20 @@ def parse_screen(text):
 def parse_app(path):
     run = {"seconds": [], "screens": {}, "silence": None, "silent": None, "output_frames": None,
            "underruns": None, "partial": None,
-           "rate": None, "mean_fps": None, "stages": {}}
+           "rate": None, "mean_fps": None, "stages": {}, "late": [], "late_cap": False}
     for t in lines_of(path):
         if t.startswith("WINDOW "):
             s = parse_window(t)
             if s is None:
                 raise SystemExit("perf-attribute: a WINDOW line it cannot read: " + t[:120])
             run["seconds"].append(s)
+        elif t.startswith("LATE: ") and "the cap" in t:
+            run["late_cap"] = True
+        elif t.startswith("LATE "):
+            d = parse_late(t)
+            if d is None:
+                raise SystemExit("perf-attribute: a LATE line it cannot read: " + t[:120])
+            run["late"].append(d)
         elif t.startswith("MEASURE pictures on the display, "):
             s = parse_screen(t)
             if s is not None:
@@ -218,6 +292,101 @@ def parse_guest(path):
             b["game"] = max(0.0, b["game"] - b["dsp"] - b["fault"])
         blocks.append(b)
     return blocks, loads
+
+
+def drift(secs):
+    """The guest's VBlank rate against the top display's over the run (round 153): (ppm, guest Hz,
+    top Hz, bottom Hz, seconds between slips or None), or None when the WINDOW lines lack it."""
+    if not secs or any(s.refresh is None for s in secs):
+        return None
+    hz = {}
+    for k in ("top", "bottom"):
+        n = sum(s.refresh[k][1] for s in secs)
+        ms = sum(s.refresh[k][0] * s.refresh[k][1] for s in secs)
+        hz[k] = 1000.0 * n / ms if ms > 0 else None
+    vb = sum(s.refresh["vblanks"][1] for s in secs if s.refresh["vblanks"][0] > 0)
+    span = sum(s.refresh["vblanks"][1] / s.refresh["vblanks"][0] for s in secs
+               if s.refresh["vblanks"][0] > 0)
+    if hz["top"] is None or span <= 0:
+        return None
+    guest = vb / span
+    ppm = (guest / hz["top"] - 1.0) * 1e6
+    slip = 1.0 / abs(guest - hz["top"]) if guest != hz["top"] else None
+    return ppm, guest, hz["top"], hz["bottom"], slip
+
+
+def classify_late(lates, slip):
+    """Each late picture's class (round 153; the module's doc), and a line on the slips' phase."""
+    classes = []
+    for d in lates:
+        if d["parse"] + d["draw"] + d["present"] + d["swap"] > APP_MS:
+            c = "app"
+        elif d["publish"] > d["due"] - d["latency"]:
+            c = "guest"
+        elif d["render"] > SCHED_MS or d["main"] > SCHED_MS:
+            c = "sched"
+        elif d["query"] > QUERY_MS:
+            c = "query"
+        else:
+            c = None
+        classes.append(c)
+    rest = [i for i, c in enumerate(classes) if c is None]
+    note = None
+    if slip is not None and slip >= MIN_SLIP_S and rest:
+        best, best_t0 = set(), 0.0
+        steps = int(slip / 0.05)
+        for j in range(steps):
+            t0 = j * 0.05
+            hit, slips = set(), set()
+            for i in rest:
+                x = lates[i]["at"] - t0
+                n = round(x / slip)
+                if abs(x - n * slip) <= DRIFT_S:
+                    hit.add(i)
+                    slips.add(n)
+            if len(slips) >= 2 and len(hit) > len(best):
+                best, best_t0 = hit, t0
+        for i in best:
+            classes[i] = "drift"
+        note = ("attribute: predicted slips every %.1f s from %.2f s (the phase that holds the most "
+                "late pictures left): %d within %.0f s of one" % (slip, best_t0, len(best), DRIFT_S)
+                if best else "attribute: predicted slips every %.1f s: no phase holds late pictures "
+                "at two slips" % slip)
+    return [c or "unknown" for c in classes], note
+
+
+def late_lines(run, new):
+    """The drift line and the late pictures' classes (round 153), for before the perf: line."""
+    out = []
+    dr = drift(run["seconds"])
+    if dr is None:
+        out.append("attribute: drift missing (WINDOW lines without the refresh periods: a log of "
+                   "before round 153)")
+        slip = None
+    else:
+        ppm, guest, top, bottom, slip = dr
+        out.append("attribute: drift %+.0f ppm (guest %.4f VBlanks a second, top display %.4f Hz, "
+                   "bottom %s); %s" % (ppm, guest, top,
+                                       "%.4f Hz" % bottom if bottom else "no period",
+                                       "a slip every %.1f s" % slip if slip else "no slip"))
+    late = sum(run["screens"][k]["vblank"]["late"] for k in ("top", "bottom")
+               if k in run["screens"] and run["screens"][k]["vblank"]) if new else 0
+    lates = run["late"]
+    if not lates:
+        if late:
+            out.append("attribute: late pictures %d not attributed: no LATE lines (a log of before "
+                       "round 153)" % late)
+        return out
+    classes, note = classify_late(lates, slip)
+    if note:
+        out.append(note)
+    order = ("app", "guest", "sched", "query", "drift", "unknown")
+    n = len(lates)
+    out.append("attribute: late pictures %d (LATE lines %d%s): %s" % (
+        late, n, ", the cap reached" if run["late_cap"] else "",
+        ", ".join("%s %.1f %% (%d)" % (c, 100.0 * classes.count(c) / n, classes.count(c))
+                  for c in order)))
+    return out
 
 
 def guest_stages(blocks, a, b):
@@ -318,6 +487,7 @@ def verdict(profile, app_log, guest_log):
     out.append("attribute: silence %.3f %% (%d of %d output frames), underruns %s, seconds with "
                "underruns outside load pauses %d" % (silence, silent, frames, run["underruns"],
                                                      len(outside)))
+    out.extend(late_lines(run, new))  # round 153
     if missing:
         out.append("attribute: missing (a log of before round 151): " + "; ".join(missing) +
                    ("; D31's stand-in used" if not new else "; the guest's stages without them"))
