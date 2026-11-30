@@ -370,6 +370,9 @@ bool one_frame(State& s, const uint8_t* frame, uint32_t size, uint32_t k, const 
                bool* stop) {
   bool ok = check_frame(frame, size, k);
   s.gpu.begin_frame(k);
+  // Round 152: between two frames the app draws its own (the present); the pipeline's record of
+  // the GL state it set is not to be trusted after that.
+  s.pipeline->forget_gl_state();
   for (uint32_t p = 16, n = 0; ok && p < size; p += u32(frame + p + 4), ++n)
     ok = act(s, frame + p, k, n, stop);
   if (ok && s.expect_next < s.expect_end)

@@ -156,6 +156,60 @@ int main() {
   CHECK(dm == GL_TRUE && cm[0] && cm[1] && cm[2] && cm[3]);
   CHECK(glGetError() == GL_NO_ERROR);
 
+  // Round 152: the state is sent only when it differs from what the pipeline sent last or is not
+  // known. Changed behind its back, the same draw again leaves it so; after forget_gl_state(),
+  // or after a pass of the targets (here the depth buffer's read-back), the draw sends it all.
+  {
+    auto spoil = [] {
+      glViewport(0, 0, 1, 1);
+      glDisable(GL_CULL_FACE);
+      glDepthFunc(GL_NEVER);
+      glDepthMask(GL_FALSE);
+      glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    };
+    auto again = [&p] {
+      pica::Gpu h;
+      h.set_renderer(&p);
+      setup(h);
+      draw(h);
+      return line_is(h.status(), "pica: STOP VSH_ENTRYPOINT (0x2BA) frame 0");
+    };
+    auto drawn = [&] {
+      glGetIntegerv(GL_VIEWPORT, vp);
+      glGetBooleanv(GL_DEPTH_WRITEMASK, &dm);
+      glGetBooleanv(GL_COLOR_WRITEMASK, cm);
+      return vp[0] == -2 && vp[1] == 3 && vp[2] == 16 && vp[3] == 16 && glIsEnabled(GL_CULL_FACE) &&
+             get(GL_DEPTH_FUNC) == GL_LESS && dm == GL_TRUE && cm[0] && cm[3];
+    };
+    spoil();
+    CHECK(again());
+    glGetIntegerv(GL_VIEWPORT, vp);
+    CHECK(vp[2] == 1 && !glIsEnabled(GL_CULL_FACE) && get(GL_DEPTH_FUNC) == GL_NEVER);
+    p.forget_gl_state();
+    CHECK(again() && drawn());
+    spoil();
+    const uint32_t restores = t.state_restores();
+    {
+      pica::Gpu h;
+      setup(h);
+      uint32_t stop = 0;
+      CHECK(t.flush(h, &stop));  // owes the buffers to VRAM; the sync reads them back
+    }
+    CHECK(t.sync(0x18030000, 16 * 16 * 4, false) && t.state_restores() > restores);
+    CHECK(again() && drawn());
+    // A known item that differs is sent: the viewport moved to (1, 7), the rest as it was.
+    {
+      pica::Gpu h;
+      h.set_renderer(&p);
+      setup(h);
+      put(h, 0x068, 7 << 16 | 1);
+      draw(h);
+      glGetIntegerv(GL_VIEWPORT, vp);
+      CHECK(vp[0] == 1 && vp[1] == 7 && vp[2] == 16 && glIsEnabled(GL_CULL_FACE));
+    }
+    CHECK(glGetError() == GL_NO_ERROR);
+  }
+
   // No culling; the depth test off with function Less: GL's test still on, but Always; no depth
   // write; B and A only.
   {
