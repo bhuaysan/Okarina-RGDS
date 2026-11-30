@@ -129,5 +129,7 @@ int presentation_times(int64_t* out, int max);
 
 // Round 149: the text of the last fragment shader compiled (nullptr before): the blit's.
 const char* blit_fragment();
+// Round 150: glClear calls made with the scissor test on (R3's counter draws its digits so).
+int scissor_clears();
 
 }  // namespace fake

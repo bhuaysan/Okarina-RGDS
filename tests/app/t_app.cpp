@@ -162,6 +162,7 @@ extern "C" jlong Java_dev_oot3dnative_app_Main_start(
 extern "C" void Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_oot3dnative_app_Input_touch(JNIEnv*, jclass, jboolean, jfloat, jfloat);
 extern "C" void Java_dev_oot3dnative_app_Input_mark(JNIEnv*, jclass);
+extern "C" void Java_dev_oot3dnative_app_Input_counter(JNIEnv*, jclass);
 bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed);  // app.cpp
 int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t latency,
                         int64_t period);  // app.cpp, round 130
@@ -1643,6 +1644,76 @@ int main(int argc, char** argv) {
       const char* g = fake::log_wait("guest started:", 0);
       snprintf(want, sizeof want, ", record %s/%s/play.input", d, name);
       check(g != nullptr && strstr(g, want) != nullptr, "the start line does not name the record");
+    }
+  } else if (strcmp(g_case, "counter") == 0 || strcmp(g_case, "counter-measure") == 0 ||
+             strcmp(g_case, "counter-scripted") == 0) {
+    // Round 150 (ROADMAP item 110). counter: a guest paced at 60 Hz whose screens change on every
+    // second frame, the fake display with present times and queueing: hidden at the start (no
+    // digit drawn), R3 shows it - digits drawn (scissored clears) - and R3 hides it again, the
+    // hide's line naming 28-32 new pictures a second (30: every second refresh), and no digit is
+    // drawn after. counter-measure (--ei profile 1) and counter-scripted (--es input): R3 is
+    // refused by name and nothing is drawn.
+    const bool on = strcmp(g_case, "counter") == 0;
+    fake::frame_timestamps(1);
+    fake::present_queue(1);
+    fake::screen_change_every(2);
+    Args a;
+    a.image = "paced";
+    a.frames = 300;
+    a.skip = 4;
+    if (strcmp(g_case, "counter-measure") == 0) a.profile = 1;
+    if (strcmp(g_case, "counter-scripted") == 0) a.input = "walk.input";
+    start(a);
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no frame shown");
+    usleep(500000);
+    check(fake::scissor_clears() == 0, "digits drawn before R3");
+    Java_dev_oot3dnative_app_Input_counter(&g_env, nullptr);
+    usleep(2500000);
+    const int drawn = fake::scissor_clears();
+    if (on) {
+      check(fake::log_wait("counter: shown", 0) != nullptr, "R3 did not show the counter");
+      check(drawn > 0, "no digit drawn while shown");
+      Java_dev_oot3dnative_app_Input_counter(&g_env, nullptr);
+      const char* h = fake::log_wait("counter: hidden; it showed ", 1000);
+      int rate = -1;
+      check(h != nullptr && sscanf(h, "counter: hidden; it showed %d", &rate) == 1, "no hide line");
+      printf("counter: %d new pictures a second shown, %d scissored clears\n", rate, drawn);
+      check(rate >= 28 && rate <= 32, "the counter did not show about 30 new pictures a second");
+      usleep(300000);
+      const int after = fake::scissor_clears();
+      usleep(500000);
+      check(fake::scissor_clears() == after, "digits drawn after R3 hid the counter");
+    } else {
+      check(fake::log_wait("counter: not in a measurement run", 0) != nullptr,
+            "R3 was not refused by name in a measurement run");
+      check(fake::log_lines("counter: shown") == 0 && drawn == 0, "the counter showed in a measurement run");
+    }
+    const char* end = fake::log_wait("END ", 20000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+  } else if (strcmp(g_case, "counter-restart") == 0) {
+    // Round 150: the counter shown in one run is hidden at the next run's start (am start after
+    // a run, onNewIntent: a second start() in the same process).
+    fake::frame_timestamps(1);
+    fake::screen_change_every(2);
+    for (int run = 0; run < 2; ++run) {
+      Args a;
+      a.image = "paced";
+      a.frames = 200;
+      const int from = fake::log_count();
+      start(a);
+      check(fake::log_wait("first frame shown", 5000, from) != nullptr, "no first frame");
+      if (run == 0) {
+        Java_dev_oot3dnative_app_Input_counter(&g_env, nullptr);
+        usleep(2000000);
+        check(fake::scissor_clears() > 0, "the first run drew no digit");
+      } else {
+        const int before = fake::scissor_clears();
+        usleep(2000000);
+        check(fake::scissor_clears() == before, "the second run drew digits without R3");
+      }
+      check(fake::log_wait("END ", 10000, from) != nullptr, "the run did not end");
+      for (int i = 0; i < 100 && running(); ++i) usleep(10000);
+      stop();
     }
   } else if (strcmp(g_case, "mark") == 0) {
     // Round 150: L3 (Input.java's mark()) before the run marks nothing; during the run each press

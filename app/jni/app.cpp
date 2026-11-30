@@ -69,6 +69,7 @@
 #include "fshader.h"
 #include "private_dir.h"
 #include "record.h"
+#include "counter.h"
 #include "profile.h"
 #include "replay.h"
 #include "targets.h"
@@ -128,6 +129,12 @@ std::atomic<bool> g_quit{false}, g_running{false};
 // once running() is false; the owner took a renderer's stop, whose screens stay frozen, for a
 // hang). Written by the render thread before g_running goes false, read by the UI thread after.
 char g_end_text[400] = "";
+// Round 150 (ROADMAP item 110, counter.h): R3's counter of new pictures a second. g_counter is
+// the UI thread's toggle (Input.java, counter()), read by the render thread at each present;
+// g_counter_allowed is false in a measurement run (--ei measure, --ei profile, --es input), where
+// R3 changes nothing. Both are set off by start(): the counter is hidden at every run's start.
+std::atomic<bool> g_counter{false}, g_counter_allowed{false};
+std::atomic<int> g_counter_drawn{-1};   // the value drawn last (-1: none), for the hide's line
 bool g_thread_live = false;  // the UI thread's: g_thread is to be joined
 EGLDisplay g_display = EGL_NO_DISPLAY;
 EGLContext g_context = EGL_NO_CONTEXT;
@@ -296,6 +303,7 @@ struct DisplayClock {
     uint64_t id;
     int64_t target;  // the refresh it was queued for; 0: not queued
   };
+  counter::Rate rate;  // round 150: the top screen's new pictures a second, for R3's counter
   // Per screen: the pictures swapped and not yet resolved, oldest first; the present time of the
   // last one resolved (0: none, or the chain was broken); the counts.
   struct Screen {
@@ -439,6 +447,7 @@ struct DisplayClock {
       } else if (t == kInvalid) {
         ++c.not_shown;
       } else {
+        if (i == 0) rate.picture(t);  // round 150: a new picture shown on the top screen
         if (c.last != 0) {
           const int64_t r = (t - c.last + kRefresh / 2) / kRefresh;
           if (r < 1) ++c.same;
@@ -522,6 +531,25 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   glUniform1i(glGetUniformLocation(program, "rows"), GLint(width));
   glBindVertexArray(vao);
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  // Round 150 (ROADMAP item 110): R3's counter, the top screen's new pictures in the last whole
+  // second of the display's clock (counter.h), as digits in the bar above the image; nothing
+  // before the first second is complete. A present time comes a few refreshes after its swap:
+  // seconds are closed 200 ms behind now, so that a second's last pictures are in it.
+  if (index == 0 && g_counter.load(std::memory_order_relaxed)) {
+    clock.rate.advance(int64_t(now_ns()) - 200000000);
+    if (clock.rate.last >= 0) {
+      int r[21][4];
+      const int n = counter::rects(uint32_t(clock.rate.last), 12, 11, s.height, r);
+      g_counter_drawn.store(clock.rate.last, std::memory_order_relaxed);
+      glEnable(GL_SCISSOR_TEST);
+      glClearColor(1.0f, 0.85f, 0.2f, 1.0f);
+      for (int k = 0; k < n; ++k) {
+        glScissor(r[k][0], r[k][1], r[k][2], r[k][3]);
+        glClear(GL_COLOR_BUFFER_BIT);
+      }
+      glDisable(GL_SCISSOR_TEST);
+    }
+  }
   if (g_opt.profile == 2) glFinish();
   const int64_t target = clock.queue_picture(index, display, surface);  // round 130
   if (picture) clock.swapping(index, display, surface, target);
@@ -1417,8 +1445,11 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
           shown = false;
           continue;
         }
+        // Round 150: with R3's counter on, every new picture's present time is collected too
+        // (never in a measurement run: the counter is off there).
         if (!present(display, context, screen[i], image, rows[i], program, vao, i, &swap, clock,
-                     counted && g_opt.profile != 0 && changed)) {
+                     ((counted && g_opt.profile != 0) || g_counter.load(std::memory_order_relaxed)) &&
+                         changed)) {
           LOG("FAIL present display %d: EGL error 0x%x", g_opt.display[i], eglGetError());
           ok = false;
         }
@@ -1835,6 +1866,10 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
   g_opt.quiet_ms = quiet_ms;
   g_opt.skip = skip;
   g_opt.display[0] = top_display, g_opt.display[1] = bottom_display;
+  // Round 150: R3's counter, hidden at the start, and never shown in a measurement run.
+  g_counter.store(false);
+  g_counter_drawn.store(-1);
+  g_counter_allowed.store(measure_s <= 0 && profile == 0 && g_opt.input[0] == '\0');
   g_quit.store(false);
   g_quit_why.store("the activity ended");
   g_end_text[0] = '\0';
@@ -1851,6 +1886,19 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
 }
 
 // Whether run `id` is going on (Main.java: a new intent while it is is ignored).
+// Round 150 (ROADMAP item 110): Input.java's R3, on the UI thread: shows or hides the counter of
+// new pictures a second; in a measurement run it stays hidden.
+extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_counter(JNIEnv*, jclass) {
+  if (!g_counter_allowed.load()) {
+    LOG("counter: not in a measurement run (--ei measure, --ei profile or --es input)");
+    return;
+  }
+  const bool on = !g_counter.load();
+  g_counter.store(on);
+  if (on) LOG("counter: shown");
+  else LOG("counter: hidden; it showed %d new pictures a second last", g_counter_drawn.load());
+}
+
 extern "C" JNIEXPORT jboolean JNICALL Java_dev_oot3dnative_app_Main_running(JNIEnv*, jclass,
                                                                           jlong id) {
   return uint64_t(id) == g_run_id && g_running.load() ? 1 : 0;

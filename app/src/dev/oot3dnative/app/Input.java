@@ -27,6 +27,7 @@ final class Input {
     static native void touch(boolean down, float x, float y);
     static native void stick(float x, float y);
     static native void mark();
+    static native void counter();
 
     // The RG DS's controller ("retrogame_joypad") through its key layout
     // (/system/usr/keylayout/Vendor_484b_Product_1101.kl on the device: 304 BUTTON_A, 305
@@ -41,6 +42,9 @@ final class Input {
     // reads one). Round 150 (ROADMAP item 104, the integrator's choice): L3, the left stick's
     // click (KEYCODE_BUTTON_THUMBL, unmapped until then, A181), is the mark key - "it stutters
     // here" goes into the guest's log and the run's recording (key()); it never reaches the game.
+    // Round 150 (ROADMAP item 110, the owner's H12): R3, the right stick's click
+    // (KEYCODE_BUTTON_THUMBR, unmapped, A181), shows or hides the counter of new pictures a
+    // second (app/jni/counter.h); it never reaches the game either.
     static int bit(int keyCode) {
         switch (keyCode) {
             case KeyEvent.KEYCODE_BUTTON_A: return A;
@@ -63,6 +67,10 @@ final class Input {
     static boolean key(KeyEvent e) {
         if (e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_THUMBL) {  // round 150: the mark key
             if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) mark();
+            return true;
+        }
+        if (e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_THUMBR) {  // round 150: the counter's key
+            if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) counter();
             return true;
         }
         final int b = bit(e.getKeyCode());

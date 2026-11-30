@@ -420,11 +420,25 @@ const GLubyte* GL_APIENTRY glGetString(GLenum name) {
   return reinterpret_cast<const GLubyte*>("fake");
 }
 void GL_APIENTRY glBindFramebuffer(GLenum, GLuint) {}
-void GL_APIENTRY glDisable(GLenum) {}
+// Round 150: the scissor test, for R3's counter: clears made while it is on are counted.
+std::atomic<bool> g_scissor{false};
+std::atomic<int> g_scissor_clears{0};
+void GL_APIENTRY glEnable(GLenum cap) {
+  if (cap == GL_SCISSOR_TEST) g_scissor.store(true);
+}
+void GL_APIENTRY glDisable(GLenum cap) {
+  if (cap == GL_SCISSOR_TEST) g_scissor.store(false);
+}
+void GL_APIENTRY glScissor(GLint, GLint, GLsizei, GLsizei) {}
 void GL_APIENTRY glColorMask(GLboolean, GLboolean, GLboolean, GLboolean) {}
 void GL_APIENTRY glViewport(GLint, GLint, GLsizei, GLsizei) {}
 void GL_APIENTRY glClearColor(GLfloat, GLfloat, GLfloat, GLfloat) {}
-void GL_APIENTRY glClear(GLbitfield) {}
+void GL_APIENTRY glClear(GLbitfield) {
+  if (g_scissor.load()) ++g_scissor_clears;
+}
+namespace fake {
+int scissor_clears() { return g_scissor_clears.load(); }
+}  // namespace fake
 void GL_APIENTRY glActiveTexture(GLenum) {}
 void GL_APIENTRY glBindTexture(GLenum, GLuint) {}
 void GL_APIENTRY glBindSampler(GLuint, GLuint) {}
