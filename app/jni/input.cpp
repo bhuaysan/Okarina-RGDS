@@ -3,11 +3,11 @@
 // thread only - the block's one writer. The guest copies the latest sample into HID's shared
 // memory once per frame (runtime/hle/ipc_hid.cpp).
 //
-// A touch is mapped to the 3DS bottom screen as the app draws it (app.cpp, present(): the image,
-// centred on its surface, scaled down only when it does not fit): pixel ((x - left) * width / w,
-// (y - top) * 240 / h), rounded down, (0, 0) at the image's top left (ledger A180). A finger off
-// the image, or before the first frame placed it, is no touch: the 3DS has no touch outside its
-// screen, and nothing is clamped onto the edge.
+// A touch is mapped to the 3DS bottom screen as the app draws it (app.cpp, present(): since
+// round 149 the image at the largest size its surface holds, centred, blit.h; on the RG DS 2.0x,
+// the whole lower panel): input.h, touch_pixel. A finger off the image, or before the first
+// frame placed it, is no touch: the 3DS has no touch outside its screen, and nothing is clamped
+// onto the edge.
 //
 // Round 096: the left stick is the circle pad (input.h, stick_cpad), and every sample goes
 // through boundary::write_sample, whose latch keeps a press shorter than one guest frame for the
@@ -63,13 +63,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_touch(JNIEnv*, 
   if (down && __atomic_load_n(&g_placed, __ATOMIC_ACQUIRE) != 0) {
     int p[5];
     for (int i = 0; i < 5; ++i) p[i] = __atomic_load_n(&g_place[i], __ATOMIC_RELAXED);
-    const float tx = floorf((x - float(p[0])) * float(p[4]) / float(p[2]));
-    const float ty = floorf((y - float(p[1])) * float(boundary::kTouchHeight) / float(p[3]));
-    if (tx >= 0 && ty >= 0 && tx < float(boundary::kTouchWidth) && tx < float(p[4]) &&
-        ty < float(boundary::kTouchHeight)) {
-      xy = uint32_t(tx) | uint32_t(ty) << 16;
-      touched = 1;
-    }
+    touched = touch_pixel(p, x, y, &xy) ? 1 : 0;
   }
   if (xy == g_sample.touch_xy && touched == g_sample.touch_down) return;
   if (touched != g_sample.touch_down)

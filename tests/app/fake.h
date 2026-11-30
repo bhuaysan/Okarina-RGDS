@@ -88,6 +88,9 @@ int most_frames_per_present();
 bool frame_shown(int n);
 // Each session_frame() takes `ms` milliseconds from now on (a replay slower than the guest).
 void frame_ms(int ms);
+// Falsify round 149: every window surface is `w` x `h` from now on (eglQuerySurface; default
+// 640x480, the RG DS's panels).
+void surface_size(int w, int h);
 // Round 115: from now on frames 1, 1 + n, 1 + 2n, ... change the screens (session_screen_changes;
 // default 1, every frame), the others leave them as they were.
 void screen_change_every(int n);
@@ -123,5 +126,8 @@ int nice_calls(int* who, int* value, int max);
 // (4) as (1), but every compositor timing query fails (EGL_FALSE).
 void present_queue(int mode);
 int presentation_times(int64_t* out, int max);
+
+// Round 149: the text of the last fragment shader compiled (nullptr before): the blit's.
+const char* blit_fragment();
 
 }  // namespace fake

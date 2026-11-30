@@ -7,7 +7,8 @@
 // guest publishes: replays it through runtime/pica (replay.h, Session, in this context), frees
 // its slot, and shows the two screens turned as the library's screen_shown() turns them - the
 // same images pica-replay writes as PNGs since card 077 (400x240 top, 320x240 bottom, ledger
-// A164) - each centred at its own size, or scaled down to fit. Since round 081 the screens come
+// A164) - each centred at the largest size its surface holds (round 149, blit.h: on the RG DS top
+// 1.6x, bottom 2.0x), sharp (nearest, ROADMAP H10). Since round 081 the screens come
 // from GL (session_screen_texture: the texture a DisplayTransfer in GL wrote), turned by the
 // blit's shader; nothing is read back for them. The guest runs the synthetic program of
 // round 078 or, named by the intent's extras (Main.java), a program and a container from the
@@ -63,6 +64,7 @@
 
 #include "../../runtime/shared/boundary.h"
 #include "audio.h"
+#include "blit.h"
 #include "input.h"
 #include "fshader.h"
 #include "private_dir.h"
@@ -155,31 +157,6 @@ bool plain_name(const char* s, size_t n) {
   return n > 0 && memchr(s, '/', n) == nullptr && !(n == 1 && s[0] == '.') &&
          !(n == 2 && s[0] == '.' && s[1] == '.');
 }
-
-// The blit: one quad covering the viewport; each fragment is the image pixel (x, y) (y from the
-// top, `rows` x 240) that screen_shown() makes of the framebuffer's row x, pixel 239 - y, and
-// fetches that texel of the screen's texture (session_screen_texture: texel (p, r) pixel p of row
-// r). The pixel is the one GL_NEAREST picks from uv on a rows x 240 image (round 079's blit).
-const char* const kVertex =
-    "#version 300 es\n"
-    "out vec2 uv;\n"
-    "void main() {\n"
-    "  vec2 p = vec2(gl_VertexID & 1, gl_VertexID >> 1);\n"
-    "  uv = vec2(p.x, 1.0 - p.y);\n"  // image row 0 at the top of the viewport
-    "  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
-    "}\n";
-const char* const kFragment =
-    "#version 300 es\n"
-    "precision highp float;\n"
-    "precision highp int;\n"
-    "uniform highp sampler2D image;\n"
-    "uniform int rows;\n"
-    "in vec2 uv;\n"
-    "out vec4 colour;\n"
-    "void main() {\n"
-    "  ivec2 i = clamp(ivec2(floor(uv * vec2(float(rows), 240.0))), ivec2(0), ivec2(rows - 1, 239));\n"
-    "  colour = vec4(texelFetch(image, ivec2(239 - i.y, i.x), 0).rgb, 1.0);\n"
-    "}\n";
 
 GLuint compile(GLenum kind, const char* text) {
   const GLuint s = glCreateShader(kind);
@@ -515,12 +492,9 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   if (!s.placed) {
     eglQuerySurface(display, surface, EGL_WIDTH, &s.width);
     eglQuerySurface(display, surface, EGL_HEIGHT, &s.height);
-    // Its own size when it fits, else scaled down keeping its shape.
-    float scale = 1.0f;
-    if (int(width) > s.width || 240 > s.height)
-      scale = fminf(float(s.width) / float(width), float(s.height) / 240.0f);
-    s.w = int(float(width) * scale), s.h = int(240 * scale);
-    s.x = (s.width - s.w) / 2, s.y = (s.height - s.h) / 2;
+    // Round 149: the largest size that fits keeping its shape, centred (blit.h, place).
+    const blit::Place p = blit::place(s.width, s.height, int(width));
+    s.x = p.x, s.y = p.y, s.w = p.w, s.h = p.h;
     s.placed = true;
     eglSwapInterval(display, g_opt.interval);
     // Surface y counts from the bottom; the log gives the top-left corner as screencap sees it.
@@ -1671,8 +1645,8 @@ void* run(void*) {
         parts_exact, double(now_ns() - t0) / 1e6);
   }
   const GLuint program = glCreateProgram();
-  glAttachShader(program, compile(GL_VERTEX_SHADER, kVertex));
-  glAttachShader(program, compile(GL_FRAGMENT_SHADER, kFragment));
+  glAttachShader(program, compile(GL_VERTEX_SHADER, blit::kVertex));
+  glAttachShader(program, compile(GL_FRAGMENT_SHADER, blit::kFragment));
   glLinkProgram(program);
   glUseProgram(program);
   glUniform1i(glGetUniformLocation(program, "image"), 0);

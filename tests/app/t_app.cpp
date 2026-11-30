@@ -151,6 +151,7 @@
 
 #include <jni.h>
 
+#include "blit.h"
 #include "fake.h"
 
 extern "C" jlong Java_dev_oot3dnative_app_Main_start(
@@ -159,6 +160,7 @@ extern "C" jlong Java_dev_oot3dnative_app_Main_start(
     jint wait_ms, jint depthcheck, jint profile, jint audio, jint audio_hw, jstring image,
     jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms, jint skip);
 extern "C" void Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass, jlong);
+extern "C" void Java_dev_oot3dnative_app_Input_touch(JNIEnv*, jclass, jboolean, jfloat, jfloat);
 bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed);  // app.cpp
 int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t latency,
                         int64_t period);  // app.cpp, round 130
@@ -1025,6 +1027,108 @@ int main(int argc, char** argv) {
       for (int f = 1; f <= 12; ++f) exact = exact && fake::frame_shown(f) == (f % 2 == 1);
       check(exact, "not exactly the frames that changed the screens were shown");
     }
+  } else if (strcmp(g_case, "ship-layout") == 0) {
+    // Round 149 (ROADMAP item 103): on the fake's 640x480 surfaces (as the RG DS's) the top screen
+    // at 1.6x, 640x384 with 48 px above and below, the bottom at 2.0x filling its surface; touch
+    // takes that placement; the blit is blit.h's sharp shader (ROADMAP H10).
+    start(Args());
+    const char* end = fake::log_wait("END ", 5000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    check(fake::log_lines("present top screen on display 2 surface 640x480 image 400x240 at x=0 "
+                          "y=48 size 640x384") == 1,
+          "the top screen is not at 640x384, 48 px from the top");
+    check(fake::log_lines("present bottom screen on display 0 surface 640x480 image 320x240 at "
+                          "x=0 y=0 size 640x480") == 1,
+          "the bottom screen does not fill its 640x480 surface");
+    check(fake::log_lines("input: bottom screen 320x240 drawn at x=0 y=0 size 640x480 takes the "
+                          "touches") == 1,
+          "touch is not given the bottom screen's 640x480 placement");
+    const char* frag = fake::blit_fragment();
+    check(frag != nullptr && strcmp(frag, blit::kFragment) == 0, "the blit's fragment shader is not blit.h's");
+  } else if (strcmp(g_case, "touch-lift") == 0 || strcmp(g_case, "touch-placed") == 0) {
+    // Falsify round 149. touch-lift: on the RG DS's 640x480 panel, lifting the finger (Input.java
+    // hands touch(false, 0, 0)) is no touch, though (0, 0) is a pixel of the image. touch-placed:
+    // on a 700x600 surface the bottom screen is drawn 700x525 with 37 rows below it and 38 above
+    // (blit::place; GL counts y from the bottom), so a tap maps by present()'s placement - its
+    // size, not the surface's, and its top-left corner y = 600 - 37 - 525 = 38, not 37:
+    // floor(x * 320 / 700), floor((y - 38) * 240 / 525).
+    const bool placed = strcmp(g_case, "touch-placed") == 0;
+    if (placed) fake::surface_size(700, 600);
+    fake::frame_ms(50);
+    Args a;
+    a.frames = 40;
+    start(a);
+    check(fake::log_wait(placed ? "input: bottom screen 320x240 drawn at x=0 y=38 size 700x525"
+                                : "input: bottom screen 320x240 drawn at x=0 y=0 size 640x480",
+                         5000) != nullptr,
+          "the bottom screen was not placed");
+    struct Tap {
+      bool down;
+      float x, y;
+      const char* line;
+    };
+    const Tap lift[] = {
+        {true, 2.0f, 6.0f, "input: touch down at 2.0 6.0 -> 1 3"},
+        {false, 0.0f, 0.0f, "input: touch up at 0.0 0.0 -> 0 0"},
+        {true, 0.0f, 0.0f, "input: touch down at 0.0 0.0 -> 0 0"},
+        {false, 0.0f, 0.0f, "input: touch up at 0.0 0.0 -> 0 0"},
+    };
+    const Tap moved[] = {
+        {true, 350.0f, 300.0f, "input: touch down at 350.0 300.0 -> 160 119"},
+        {true, 10.0f, 37.5f, "input: touch up at 10.0 37.5 -> 0 0"},
+        {true, 699.9f, 562.9f, "input: touch down at 699.9 562.9 -> 319 239"},
+        {true, 10.0f, 563.0f, "input: touch up at 10.0 563.0 -> 0 0"},
+        {true, 10.0f, 38.0f, "input: touch down at 10.0 38.0 -> 4 0"},
+        {false, 0.0f, 0.0f, "input: touch up at 0.0 0.0 -> 0 0"},
+    };
+    const Tap* taps = placed ? moved : lift;
+    const size_t n = placed ? sizeof moved / sizeof moved[0] : sizeof lift / sizeof lift[0];
+    for (size_t i = 0; i < n; ++i) {
+      const Tap& t = taps[i];
+      const int from = fake::log_count();
+      Java_dev_oot3dnative_app_Input_touch(&g_env, nullptr, jboolean(t.down), t.x, t.y);
+      const char* l = fake::log_wait("input: touch", 0, from);
+      check(l != nullptr && strcmp(l, t.line) == 0, t.line);
+      if (l != nullptr && strcmp(l, t.line) != 0) printf("  got: %s\n", l);
+    }
+    const char* end = fake::log_wait("END ", 10000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    fake::frame_ms(0);
+  } else if (strcmp(g_case, "touch-scaled") == 0) {
+    // Round 149: a tap on the lower panel during a run, as round 082 showed it on the device (the
+    // app's "input: touch" line): the bottom screen fills the 640x480 surface at 2.0x, so surface
+    // point (x, y) is bottom-screen pixel (x / 2, y / 2), the corners included, and a point at
+    // the surface's right edge (640) is no touch.
+    fake::frame_ms(50);
+    Args a;
+    a.frames = 40;
+    start(a);
+    check(fake::log_wait("input: bottom screen 320x240 drawn at x=0 y=0 size 640x480", 5000) != nullptr,
+          "the bottom screen was not placed");
+    struct Tap {
+      float x, y;
+      const char* line;
+    };
+    const Tap taps[] = {
+        {300.0f, 200.0f, "input: touch down at 300.0 200.0 -> 150 100"},
+        {640.0f, 200.0f, "input: touch up at 640.0 200.0 -> 0 0"},
+        {639.5f, 479.5f, "input: touch down at 639.5 479.5 -> 319 239"},
+        {-0.5f, 10.0f, "input: touch up at -0.5 10.0 -> 0 0"},
+        {0.0f, 0.0f, "input: touch down at 0.0 0.0 -> 0 0"},
+        {10.0f, 480.0f, "input: touch up at 10.0 480.0 -> 0 0"},
+        {1.0f, 3.0f, "input: touch down at 1.0 3.0 -> 0 1"},
+    };
+    for (const Tap& t : taps) {
+      const int from = fake::log_count();
+      Java_dev_oot3dnative_app_Input_touch(&g_env, nullptr, jboolean(1), t.x, t.y);
+      const char* l = fake::log_wait("input: touch", 0, from);
+      check(l != nullptr && strcmp(l, t.line) == 0, t.line);
+      if (l != nullptr && strcmp(l, t.line) != 0) printf("  got: %s\n", l);
+    }
+    Java_dev_oot3dnative_app_Input_touch(&g_env, nullptr, jboolean(0), 0, 0);
+    const char* end = fake::log_wait("END ", 10000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    fake::frame_ms(0);
   } else if (strcmp(g_case, "end-text") == 0) {
     fake::frame_ms(100);
     fake::stop_at_frame(3);
