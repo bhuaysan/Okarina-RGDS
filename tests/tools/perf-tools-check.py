@@ -83,6 +83,12 @@ Round 153 (ROADMAP item 113 (d), (e)):
   late-noslip    the guest at 59.7 VBlanks a second (a slip every 3.3 s, under MIN_SLIP_S): no
                  late picture is drift
   late-old       late pictures and no LATE line: said, not attributed
+Falsify round 153:
+  drift-weights  two WINDOW lines of different counts: the guest's VBlanks over the summed spans,
+                 the top display's refreshes over their summed time, the bottom's not the reference
+  late-window    late pictures one slip apart and one 2.5 s off the third slip: 2 drift, 1 unknown;
+                 the guest's main thread's run-queue wait alone: sched
+  late-one       one late picture left: no phase, unknown
 """
 import os
 import subprocess
@@ -494,6 +500,40 @@ def main():
     a = app("late-old", seconds(10) + tail(screen("top", 2980, 2, 0, 18, 0), good_bottom, 0.05, 0))
     expect_lines("late-old", [P, a, g], [
         "attribute: drift missing", "attribute: late pictures 7 not attributed: no LATE lines"])
+
+    # Falsify round 153: the drift's rates weighted by their counts, against the top display; a
+    # late picture 1.5 s off the slips holding two others stays unknown; the guest's main thread's
+    # run-queue wait alone is sched; one late picture left is no drift (two slips needed).
+    def rwin(i, top, nt, bottom, nb, guest, nv):
+        t = window(i + 1, i * 60, i * 60 + 60, refresh=(top, bottom, guest))
+        return (t.replace("ms (60), bottom", "ms (%d), bottom" % nt)
+                 .replace("ms (60); guest", "ms (%d); guest" % nb)
+                 .replace("a second (60)", "a second (%d)" % nv))
+
+    # guest: 120 VBlanks over 2 s and 40 over 1 s: 160 / 3 = 53.3333 (not the rates' mean, 50, nor
+    # their count-weighted mean, 55); top: 100 refreshes of 16 ms and 50 of 20 ms: 150 / 2.6 s =
+    # 57.6923 Hz; bottom 40 Hz (not the drift's reference).
+    a = app("drift-weights", [rwin(0, 16.0, 100, 25.0, 40, 60.0, 120),
+                              rwin(1, 20.0, 50, 25.0, 40, 40.0, 40)] +
+            tail(good_top, good_bottom, 0.05, 0))
+    expect_lines("drift-weights", [P, a, g], [
+        "attribute: drift -75556 ppm (guest 53.3333 VBlanks a second, top display 57.6923 Hz, "
+        "bottom 40.0000 Hz); a slip every 0.2 s"])
+
+    a = app("late-window", refreshed(60, 59.94) +
+            [late("top", 2.0), late("top", 18.67), late("top", 37.84), late("top", 50.0, main=5.0)] +
+            tail(screen("top", 2980, 4, 0, 16, 0), good_bottom, 0.05, 0))
+    expect_lines("late-window", [P, a, g], [
+        "attribute: predicted slips every 16.7 s from ",
+        "attribute: late pictures 9 (LATE lines 4): app 0.0 % (0), guest 0.0 % (0), sched 25.0 % "
+        "(1), query 0.0 % (0), drift 50.0 % (2), unknown 25.0 % (1)"])
+
+    a = app("late-one", refreshed(60, 59.94) + [late("top", 20.0)] +
+            tail(screen("top", 2980, 1, 0, 19, 0), good_bottom, 0.05, 0))
+    expect_lines("late-one", [P, a, g], [
+        "attribute: predicted slips every 16.7 s: no phase holds late pictures at two slips",
+        "attribute: late pictures 6 (LATE lines 1): app 0.0 % (0), guest 0.0 % (0), sched 0.0 % "
+        "(0), query 0.0 % (0), drift 0.0 % (0), unknown 100.0 % (1)"])
 
     # perf-check.sh against a synthetic docs/perf.md.
     md = os.path.join(d, "perf.md")
