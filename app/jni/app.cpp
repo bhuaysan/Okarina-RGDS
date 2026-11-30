@@ -1831,7 +1831,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
     jstring save,
     jstring input,
     jstring fault,
-    jint quiet_ms, jint skip) {
+    jint quiet_ms, jint skip, jint counter_on) {
   if (g_run_id != 0) {
     LOG("start: run %llu is still held by an activity that has not ended: it is ended first",
         (unsigned long long)g_run_id);
@@ -1866,10 +1866,14 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
   g_opt.quiet_ms = quiet_ms;
   g_opt.skip = skip;
   g_opt.display[0] = top_display, g_opt.display[1] = bottom_display;
-  // Round 150: R3's counter, hidden at the start, and never shown in a measurement run.
-  g_counter.store(false);
+  // Round 150: R3's counter, hidden at the start, and never shown in a measurement run - unless
+  // --ei counter 1 asks for it (the device run's fix brief: item 110's cost row is measured with
+  // it on), which shows it from the start, in any run, and lets R3 toggle it there.
+  g_counter.store(counter_on == 1);
   g_counter_drawn.store(-1);
-  g_counter_allowed.store(measure_s <= 0 && profile == 0 && g_opt.input[0] == '\0');
+  g_counter_allowed.store(counter_on == 1 ||
+                          (measure_s <= 0 && profile == 0 && g_opt.input[0] == '\0'));
+  if (counter_on == 1) LOG("counter: shown from the start (--ei counter 1)");
   g_quit.store(false);
   g_quit_why.store("the activity ended");
   g_end_text[0] = '\0';

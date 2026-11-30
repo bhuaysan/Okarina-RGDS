@@ -20,6 +20,10 @@
 //   audiohw  the audio ring's high-water mark in audio frames of 4.9 ms, 1-32 (default 8)
 //   quiet    ms the app waits for the guest's next frame before it ends the run and the guest
 //            (round 105; 0 never; default 5000)
+//   counter  1: R3's counter of new pictures a second (round 150, app/jni/counter.h) is shown from
+//            the start, also in a measured run (--ei measure, --ei profile, --es input), where R3
+//            otherwise cannot show it - for the counter's own cost row in docs/perf.md; any other
+//            value: hidden at the start, as always (the owner's H12; default 0)
 //   skip     which replayed frames are not presented (round 115, app/jni/app.cpp skip_present):
 //            0 newest (round 111: not while a newer one is ready), 4 only a frame whose screens
 //            changed since the last present (and not while two newer ones are ready); round 130
@@ -102,7 +106,7 @@ public final class Main extends Activity {
                                      int frames, int interval, int warmup, int measure, int wait,
                                      int depthcheck, int profile, int audio, int audioHw,
                                      String image, String romfs, String save, String input,
-                                     String fault, int quiet, int skip);
+                                     String fault, int quiet, int skip, int counter);
     // Round 105: whether the run is still going on; and the activity's end, which ends a run
     // that still goes on and releases what the run left (app/jni/app.cpp). Round 107: pause()
     // when the activity leaves the screen (it returns once the render thread no longer touches
@@ -241,7 +245,8 @@ public final class Main extends Activity {
               i.getIntExtra("audio", 1), i.getIntExtra("audiohw", 8),
               text(i, "image", ""),
               text(i, "romfs", ""), text(i, "save", "save"), text(i, "input", ""),
-              text(i, "fault", ""), i.getIntExtra("quiet", 5000), i.getIntExtra("skip", SKIP));
+              text(i, "fault", ""), i.getIntExtra("quiet", 5000), i.getIntExtra("skip", SKIP),
+              i.getIntExtra("counter", 0));
         poll.postDelayed(check, 1000);
     }
 

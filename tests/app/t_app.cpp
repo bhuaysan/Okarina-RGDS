@@ -158,7 +158,8 @@ extern "C" jlong Java_dev_oot3dnative_app_Main_start(
     JNIEnv* env, jclass, jobject top, jobject bottom, jint top_display, jint bottom_display,
     jstring files, jstring libs, jint frames, jint interval, jint warmup_s, jint measure_s,
     jint wait_ms, jint depthcheck, jint profile, jint audio, jint audio_hw, jstring image,
-    jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms, jint skip);
+    jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms, jint skip,
+    jint counter);
 extern "C" void Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_oot3dnative_app_Input_touch(JNIEnv*, jclass, jboolean, jfloat, jfloat);
 extern "C" void Java_dev_oot3dnative_app_Input_mark(JNIEnv*, jclass);
@@ -205,6 +206,7 @@ struct Args {
   int skip = 0;                              // round 115
   int interval = 1;                          // falsify round 130
   const char* input = "";                    // round 150: the input script's name; "" = none
+  int counter = 0;                           // round 150: --ei counter
 };
 
 JNIEnv g_env;
@@ -216,7 +218,7 @@ jlong start(const Args& a) {
       &g_env, nullptr, reinterpret_cast<jobject>(&g_surface[0]),
       reinterpret_cast<jobject>(&g_surface[1]), 2, 0, js(g_files), js(g_libs), a.frames, a.interval, a.warmup, a.measure,
       100, a.depthcheck, a.profile, a.audio, 8, js(a.image), js(""), js("save"), js(a.input), js(a.fault),
-      a.quiet, a.skip);
+      a.quiet, a.skip, a.counter);
   return g_run;
 }
 
@@ -1690,6 +1692,28 @@ int main(int argc, char** argv) {
     }
     const char* end = fake::log_wait("END ", 20000);
     check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+  } else if (strcmp(g_case, "counter-forced") == 0) {
+    // Round 150 (the device run's fix brief): --ei counter 1 shows the counter from the start in a
+    // measured run (--ei profile 1, a 2 s window), without R3; the same run without the extra
+    // draws nothing (counter-measure).
+    fake::frame_timestamps(1);
+    fake::present_queue(1);
+    fake::screen_change_every(2);
+    Args a;
+    a.image = "paced";
+    a.frames = 300;
+    a.skip = 4;
+    a.profile = 1;
+    a.measure = 2;
+    a.counter = 1;
+    start(a);
+    check(fake::log_wait("counter: shown from the start (--ei counter 1)", 5000) != nullptr,
+          "the extra did not show the counter");
+    const char* end = fake::log_wait("END ", 20000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    check(fake::scissor_clears() > 0, "no digit drawn with --ei counter 1");
+    check(fake::log_wait("MEASURE pictures on the display, top: ", 0) != nullptr,
+          "the measured run has no display line");
   } else if (strcmp(g_case, "counter-restart") == 0) {
     // Round 150: the counter shown in one run is hidden at the next run's start (am start after
     // a run, onNewIntent: a second start() in the same process).
