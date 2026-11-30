@@ -95,8 +95,9 @@
 //                 (on time + late + early); the WINDOW lines' counts add up to the MEASURE line's
 //   measure-late  round 153 (ROADMAP item 113 (d)): the run of measure-ontime; one LATE line per
 //                 late picture of each screen (as many as its MEASURE line's late count), each
-//                 with every field: its frame published before the app's receive, shown after it
-//                 was due by at least its refreshes late, the count-path queries of the fake
+//                 with every field: its frame published before the app's receive (falsify round
+//                 153: at least one strictly), shown after it was due by at least its refreshes
+//                 late, the count-path queries of the fake
 //                 replay (0.1 ms each) summed over its interval, the run-queue waits read (when the
 //                 host has schedstat files) with the guest's thread counted
 //   measure-refresh  round 153 (ROADMAP item 113 (e)): a measured run on the fake 60 Hz display
@@ -1581,7 +1582,7 @@ int main(int argc, char** argv) {
                                    &late) == 2,
             "no MEASURE line with the late count");
       snprintf(prefix, sizeof prefix, "LATE %s frame ", kScreens[sc]);
-      unsigned lines = 0, bad = 0;
+      unsigned lines = 0, bad = 0, before = 0;
       for (int i = 0; fake::log_line(i) != nullptr; ++i) {
         const char* l = fake::log_line(i);
         if (strncmp(l, prefix, strlen(prefix)) != 0) continue;
@@ -1603,6 +1604,7 @@ int main(int argc, char** argv) {
                   shown - due >= double(by) * 16.6 && queries >= 1 &&
                   fabs(qwait - 0.1 * double(queries)) < 0.01 && present >= 0 && swap >= 0 &&
                   buffer >= 0;
+        if (n == 19 && pub < 0) ++before;  // falsify round 153: the guest's time, not the receive
         if (schedstat) ok = ok && render >= 0 && main >= 0 && all >= main && threads >= 1;
         else ok = ok && render == -1 && main == -1 && all == -1;
         if (!ok) {
@@ -1614,6 +1616,9 @@ int main(int argc, char** argv) {
       check(late >= 3, "fewer than 3 late pictures on a screen");
       check(lines == late, "not one LATE line per late picture");
       check(bad == 0, "a LATE line without its fields or with values off");
+      // Falsify round 153: a publish 0.000 ms from the receive on every line is the receive's own
+      // time (a frame is published before the app's wait for it returns, most by far more than 1 us).
+      check(before >= 1, "no LATE line's publish before the app's receive");
     }
   } else if (strcmp(g_case, "measure-refresh") == 0) {
     fake::frame_timestamps(1);
