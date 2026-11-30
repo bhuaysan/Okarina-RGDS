@@ -29,8 +29,9 @@
 //            changed since the last present (and not while two newer ones are ready); round 130
 //            removed rules 1-3 (default SKIP)
 //   place    round 155: where the render thread and the guest run for the whole run (app.cpp
-//            run_nice): 0 the nice value they inherit (-10; a wake raises it for 3 s), 1 nice -16,
-//            the sink's AudioTrack thread's value (default PLACE)
+//            run_nice, run_cores), bits: 0 the nice value they inherit (-10; a wake raises it
+//            for 3 s) and any core; 1 nice -16, the sink's AudioTrack thread's value; 2 the render
+//            thread alone on core 3, the guest on cores 0-2; 3 both (default PLACE)
 // and (am start ... --es <name> <value>; round 079), each a plain file or directory name in the
 // app's private files directory, never a path (AGENTS.md section 1, Device; app/push-game.sh puts
 // the files there):

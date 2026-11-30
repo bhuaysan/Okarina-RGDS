@@ -43,6 +43,7 @@
 #include <jni.h>
 #include <math.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
@@ -1144,6 +1145,9 @@ struct Run {
   // whether it is lowered now.
   int run_nice_before = 0;
   bool run_nice_set = false;
+  // Round 155, lever (ii): the render thread's mask before run_cores pinned it, and whether it is.
+  cpu_set_t run_cores_before;
+  bool run_cores_set = false;
 };
 
 // Round 111: frames in a row not shown at most (play(): the newest ready frame is shown).
@@ -1308,7 +1312,8 @@ void wake_nice(Run& r, bool raise) {
 // run). With it, wake_nice finds the threads already at kWakeNice and leaves them alone.
 // Measured on the RG DS (round 155's commit body and docs/perf.md rows): who held the CPU while
 // the render thread and the guest's main thread waited in the run queue.
-enum Place { kPlaceInherit = 0, kPlaceNice = 1 };
+// The values are bits: kPlaceNice | kPlaceCores (3) is both levers.
+enum Place { kPlaceInherit = 0, kPlaceNice = 1, kPlaceCores = 2 };
 constexpr int kRunNice = kWakeNice;
 void run_nice(Run& r, bool on) {
   if (!on) {
@@ -1319,7 +1324,7 @@ void run_nice(Run& r, bool on) {
     r.run_nice_set = false;
     return;
   }
-  if (g_opt.place != kPlaceNice || r.run_nice_set) return;
+  if ((g_opt.place & kPlaceNice) == 0 || r.run_nice_set) return;
   errno = 0;
   const int now = getpriority(PRIO_PROCESS, id_t(gettid()));
   if (errno != 0 || now <= kRunNice) {
@@ -1331,6 +1336,59 @@ void run_nice(Run& r, bool on) {
     return;
   }
   r.run_nice_before = now, r.run_nice_set = true;
+}
+
+// Round 155, lever (ii) (kPlaceCores): the render thread alone on core kRenderCore, the guest -
+// its main thread, and every thread it starts, which inherits its creator's mask - on the others.
+// Measured on the RG DS (build/r155, the --trace runs): surfaceflinger, its RenderEngine and the
+// composer's threads, which held the CPU in most of the render thread's and the guest main
+// thread's run-queue waits, are in the cpuset system-background (/dev/cpuset/system-background:
+// cpus 0-2; /proc/252/status Cpus_allowed_list 0-2), so core 3 is the one they never run on; our
+// app's cpuset top-app has 0-3. An app may set the affinity of its own threads and of the child
+// it spawned (sched_setaffinity(2), same user). A failure is logged and changes nothing else;
+// the render thread gets its earlier mask back at the run's end.
+// ASSUMPTION: the device has 4 cores (RK3568) and the system's display threads stay off core 3;
+// flips if the render thread's own mask is not cores 0-3 (then nothing is pinned, the PLACE line
+// says so) or a --trace run shows surfaceflinger on core 3.
+constexpr int kCores = 4, kRenderCore = 3;
+void run_cores(Run& r, bool on) {
+  if (!on) {
+    if (!r.run_cores_set) return;
+    if (sched_setaffinity(0, sizeof r.run_cores_before, &r.run_cores_before) != 0)
+      LOG("PLACE cores: the render thread's mask could not be restored: %s", strerror(errno));
+    r.run_cores_set = false;
+    return;
+  }
+  if ((g_opt.place & kPlaceCores) == 0 || r.run_cores_set) return;
+  cpu_set_t mine;
+  CPU_ZERO(&r.run_cores_before);
+  if (sched_getaffinity(0, sizeof r.run_cores_before, &r.run_cores_before) != 0) {
+    LOG("PLACE cores: the render thread's mask unreadable: %s", strerror(errno));
+    return;
+  }
+  if (CPU_COUNT(&r.run_cores_before) != kCores || !CPU_ISSET(kRenderCore, &r.run_cores_before)) {
+    LOG("PLACE cores: the render thread may run on %d cores, not cores 0-%d: nothing pinned",
+        CPU_COUNT(&r.run_cores_before), kCores - 1);
+    return;
+  }
+  CPU_ZERO(&mine);
+  CPU_SET(kRenderCore, &mine);
+  if (sched_setaffinity(0, sizeof mine, &mine) != 0) {
+    LOG("PLACE cores: the render thread on core %d failed: %s", kRenderCore, strerror(errno));
+    return;
+  }
+  r.run_cores_set = true;
+}
+// The guest's mask, right after the spawn: every core but kRenderCore.
+void guest_cores(Run& r) {
+  if (!r.run_cores_set) return;
+  cpu_set_t g;
+  CPU_ZERO(&g);
+  for (int c = 0; c < kCores; ++c)
+    if (c != kRenderCore) CPU_SET(c, &g);
+  const int e = sched_setaffinity(r.child, sizeof g, &g) == 0 ? 0 : errno;
+  LOG("PLACE cores: the render thread on core %d, the guest on cores 0-%d%s%s", kRenderCore,
+      kCores - 2, e != 0 ? ", failed for the guest: " : "", e != 0 ? strerror(e) : "");
 }
 
 // Round 144: one step of the sound after a resume (wake_audio), at the top of the frame loop and
@@ -1550,12 +1608,14 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   }
   pid_t& child = r.child;
   run_nice(r, true);  // round 155: before the spawn, so that the guest inherits it
+  run_cores(r, true);  // round 155, lever (ii)
   int sp = EAGAIN;
   if (strcmp(g_opt.fault, "spawn") == 0)
     LOG("FAULT spawn: posix_spawn() is not called, it fails as EAGAIN");
   else
     sp = posix_spawn(&child, guest, &actions, nullptr, argv, environ);
   posix_spawn_file_actions_destroy(&actions);
+  if (sp == 0) guest_cores(r);  // round 155, lever (ii)
   if (sp == 0 && r.run_nice_set) {  // round 155: the guest's main thread, explicitly
     const int g = setpriority(PRIO_PROCESS, id_t(child), kRunNice) == 0 ? 0 : errno;
     LOG("PLACE nice %d for the render thread (was %d) and the guest's main thread%s%s", kRunNice,
@@ -1973,6 +2033,7 @@ constexpr uint64_t kTermGraceMs = 500;
 void finish(Run& r) {
   wake_nice(r, false);  // round 148: the render thread outlives the run
   run_nice(r, false);   // round 155: the same
+  run_cores(r, false);  // round 155, lever (ii): the same
   bool& ok = r.ok;
   if (r.child > 0 && !r.exited) {
     int status = 0;
@@ -2264,7 +2325,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
   g_opt.audio = audio, g_opt.audio_hw = audio_hw;
   g_opt.quiet_ms = quiet_ms;
   g_opt.skip = skip;
-  g_opt.place = place;  // round 155: kPlaceInherit, kPlaceNice; any other value: kPlaceInherit
+  g_opt.place = place & (kPlaceNice | kPlaceCores);  // round 155: Place bits, others ignored
   g_opt.display[0] = top_display, g_opt.display[1] = bottom_display;
   // Round 150: R3's counter, hidden at the start, and never shown in a measurement run - unless
   // --ei counter 1 asks for it (the device run's fix brief: item 110's cost row is measured with

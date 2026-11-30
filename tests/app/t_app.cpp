@@ -158,6 +158,11 @@
 //                 at -16 through a wake and after its 3 s line, and the render thread has -10
 //                 back when the run has ended; --ei place 0 (wake-nice) sets nothing before a
 //                 pause
+//   place-cores, place-both  round 155 (app.cpp run_cores, --ei place 2, 3): the render thread is pinned
+//                 to core 3 before the guest is spawned, the guest to cores 0-2 right after (its
+//                 threads inherit that on the device), no nice value is set with 2 alone, with 3
+//                 the nice values too; the render thread has cores 0-3 back after the run;
+//                 place-nice sets no mask
 //   timer-fails   --ei profile 1 where the timer query's begin fails (the RG DS since round 107):
 //                 the timer is turned off by name and every frame replays, END ok
 // How a run ended, for the player (round 118; Main.java shows Main.ended()):
@@ -1045,6 +1050,11 @@ int main(int argc, char** argv) {
               nullptr, "no 3 s line");
     usleep(50000);
     check(fake::log_lines("WAKE nice") == 0, "a wake changed the nice values of a placed run");
+    {
+      static int aw[16];
+      static unsigned ab[16];
+      check(fake::affinity_calls(aw, ab, 16) == 0, "--ei place 1 set a core mask");
+    }
     snprintf(what, sizeof what, "the render thread at %d after a wake, not -16",
              render > 0 ? getpriority(PRIO_PROCESS, id_t(render)) : 0);
     check(render > 0 && getpriority(PRIO_PROCESS, id_t(render)) == -16, what);
@@ -1058,6 +1068,51 @@ int main(int argc, char** argv) {
              render > 0 ? getpriority(PRIO_PROCESS, id_t(render)) : 0);
     check(render > 0 && getpriority(PRIO_PROCESS, id_t(render)) == -10, what);
     check(reaped(guest), "the guest was not reaped");
+  } else if (strcmp(g_case, "place-cores") == 0 || strcmp(g_case, "place-both") == 0) {
+    for (int place = strcmp(g_case, "place-cores") == 0 ? 2 : 3, once = 1; once; once = 0) {
+      fake::nice_default(-10);
+      Args a;
+      a.image = "sound-threads";
+      a.frames = 1000;
+      a.quiet = 3000;
+      a.place = place;
+      g_playing = true;
+      pthread_t t;
+      pthread_create(&t, nullptr, player, nullptr);
+      const int lines0 = fake::log_lines("PLACE cores: the render thread on core 3, the guest on cores 0-2");
+      int from = 0;
+      while (fake::log_line(from) != nullptr) ++from;  // this run's lines start here
+      static int who[64], nw[256], nv[256];
+      static unsigned bits[64];
+      const int calls0 = fake::affinity_calls(who, bits, 64);
+      const int nice0 = fake::nice_calls(nw, nv, 256);
+      start(a);
+      check(fake::log_wait("first frame shown", 5000, from) != nullptr, "no first frame");
+      const int guest = guest_pid(from);
+      char task[64], what[200];
+      const int n = fake::affinity_calls(who, bits, 64);
+      snprintf(task, sizeof task, "/proc/self/task/%d", n > calls0 ? who[calls0] : 0);
+      const int render = n > calls0 && bits[calls0] == 0x8u && access(task, F_OK) == 0 ? who[calls0] : -1;
+      snprintf(what, sizeof what, "place %d: the first mask set is not core 3 alone for a thread of the app", place);
+      check(render > 0, what);
+      snprintf(what, sizeof what, "place %d: the guest was not set to cores 0-2 right after", place);
+      check(n > calls0 + 1 && who[calls0 + 1] == guest && bits[calls0 + 1] == 0x7u, what);
+      check(fake::log_lines("PLACE cores: the render thread on core 3, the guest on cores 0-2") ==
+                lines0 + 1, "no PLACE cores line");
+      check(render > 0 && fake::affinity_of(render) == 0x8u, "the render thread not on core 3 in the run");
+      const int nn = fake::nice_calls(nw, nv, 256);
+      snprintf(what, sizeof what, "place %d: %d nice values set at the start, not %d", place,
+               nn - nice0, place == 3 ? 2 : 0);
+      check(nn - nice0 == (place == 3 ? 2 : 0), what);
+      g_playing = false;
+      pthread_join(t, nullptr);
+      stop();
+      check(fake::log_wait("END ok: frames read ", 5000, from) != nullptr, "the run did not end ok");
+      snprintf(what, sizeof what, "place %d: the render thread on mask %#x after the run, not 0xf",
+               place, render > 0 ? fake::affinity_of(render) : 0u);
+      check(render > 0 && fake::affinity_of(render) == 0xfu, what);
+      check(reaped(guest), "the guest was not reaped");
+    }
   } else if (strcmp(g_case, "wake-audio") == 0) {
     enum { kOff, kFill, kDrain, kGuard };
     constexpr uint64_t ms = 1000000ull;
