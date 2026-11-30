@@ -44,8 +44,8 @@ The worst second (the SLOW line) is never one that holds a load pause; among the
 the pictures fail, the one with the most late pictures (the worse screen's count), then the most
 2+ late, then the longest interval (the stand-in has no count per second: the longest interval);
 when only the sound fails, the most underruns, then as before. When every second holds a load
-pause: perf: ERROR ... missing a second without a load pause. Its stage is the largest of the app's draw, present, swap, shader, texture and wait
-(queue-wait: the app waiting for the guest's next frame) in its WINDOW line, and the guest's
+pause: perf: ERROR ... missing a second without a load pause. Its stage is the largest of the app's draw, present, swap, shader and texture in its
+WINDOW line (not its wait: the app idle until the guest's next frame is no stage), and the guest's
 game, fault, dsp, compare and copy over the same guest frames from guest.log's "guest: MEASURE"
 blocks (each block's mean per frame times the frames it shares with the second; game without
 the dsp and fault parts the block names inside it). <side> is app or guest.
@@ -300,11 +300,13 @@ def verdict(profile, app_log, guest_log):
         key = lambda i: (secs[i].underruns, late(i, "late"), late(i, "late2"), secs[i].longest)
     worst = max(pool, key=lambda i: (key(i), -i))
     s = secs[worst]
-    stages = [("app", name, ms) for name, ms in s.app.items()]
+    # The app's wait (idle for the guest's next frame) is no stage (round 151's review: it won 222
+    # of sword-1's 348 seconds); when the app mostly waited, the guest's largest stage is named.
+    stages = [("app", name, ms) for name, ms in s.app.items() if name != "wait"]
     stages += [("guest", name, ms) for name, ms in guest_stages(blocks, s.a, s.b).items()]
     side, name, ms = max(stages, key=lambda x: x[2])
-    out.append("attribute: worst second: WINDOW %d s, guest frames %d-%d, longest interval %.1f ms%s"
-               % (s.label, s.a, s.b, s.longest,
+    out.append("attribute: worst second: WINDOW %d s, guest frames %d-%d, longest interval %.1f ms, "
+               "the app waiting %.1f ms%s" % (s.label, s.a, s.b, s.longest, s.app["wait"],
                   ", audio callback p50 %d p95 %d max %d us" % s.callback if s.callback else ""))
     out.append("perf: SLOW %s frames %d-%d %s:%s %.1f" % (scene, s.a, s.b, side, name, ms))
     return out, 0

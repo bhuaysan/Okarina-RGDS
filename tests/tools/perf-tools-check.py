@@ -11,7 +11,8 @@ exit code; every perf: verdict must be the last line on stdout. The cases:
                  a second whose next second counts a load pause: perf: END
   late-second    a second with 3 late pictures on the top screen among seconds with 1: SLOW at
                  that second's guest frames, its largest stage the app's draw
-  tie            two seconds with 2 late each: the one with the longer interval
+  tie            two seconds with 2 late each: the one with the longer interval; its app wait of
+                 800 ms is no stage (round 151's review): the guest's game (7 ms x 60 frames) is
   worse-screen   the bottom screen alone below 99 %: SLOW (the worse of the two counts)
   late2          99.9 % on time but one picture 2 refreshes late: SLOW
   guest-stage    the worst second's guest frames inside a guest block with a large write-fault
@@ -198,7 +199,7 @@ def main():
     over[2] = {"top": (28, 2, 0, 0, 0), "longest": 51.0}
     over[7] = {"top": (28, 2, 0, 0, 0), "longest": 55.0, "wait": 800.0}
     a = app("tie", seconds(10, over) + tail(screen("top", 2960, 40, 0, 0, 0), good_bottom, 0.05, 0))
-    expect("tie", [P, a, g], 0, "perf: SLOW sword-route-audio frames 420-480 app:wait 800.0")
+    expect("tie", [P, a, g], 0, "perf: SLOW sword-route-audio frames 420-480 guest:game 420.0")
 
     over = {5: {"bottom": (25, 5, 0, 0, 0), "present": 650.0}}
     a = app("worse-screen", seconds(10, over) +
@@ -230,12 +231,12 @@ def main():
 
     over = {2: {"underruns": 9, "texture": 300.0}, 6: {"underruns": 4}}
     a = app("sound", seconds(10, over) + tail(good_top, good_bottom, 0.30, 13))
-    expect("sound", [P, a, g], 0, "perf: SLOW sword-route-audio frames 120-180 app:wait 500.0")
+    expect("sound", [P, a, g], 0, "perf: SLOW sword-route-audio frames 120-180 guest:game 420.0")
 
     over = {2: {"underruns": 9, "top": (20, 0, 0, 0, 1)}, 6: {"underruns": 12, "shader": 950.0},
             7: {"top": (25, 0, 0, 0, 1)}}
     a = app("pause-sound", seconds(10, over) + tail(good_top, good_bottom, 0.30, 21))
-    expect("pause-sound", [P, a, g], 0, "perf: SLOW sword-route-audio frames 0-60 app:wait 500.0")
+    expect("pause-sound", [P, a, g], 0, "perf: SLOW sword-route-audio frames 0-60 guest:game 413.0")
 
     over = {2: {"underruns": 3, "top": (20, 0, 0, 0, 1)},
             5: {"underruns": 2, "top": (0, 0, 0, 0, 0), "bottom": (0, 0, 0, 0, 0)}}
@@ -244,7 +245,7 @@ def main():
 
     over = {2: {"underruns": 3, "top": (20, 0, 0, 0, 1)}, 7: {"underruns": 1}}
     a = app("outside", seconds(10, over) + tail(good_top, good_bottom, 0.08, 4))
-    expect("outside", [P, a, g], 0, "perf: SLOW sword-route-audio frames 420-480 app:wait 500.0")
+    expect("outside", [P, a, g], 0, "perf: SLOW sword-route-audio frames 420-480 guest:game 420.0")
 
     # Round-150 logs: no on-time fields.
     old = [window(i + 1, i * 60, i * 60 + 60, new=False) for i in range(10)]
@@ -291,7 +292,7 @@ def main():
             ["MEASURE audio over the window (352.0 s): read 71885 frames, 204.20 a second (204.55 "
              "is real time), underruns 0, silence 17700 of 16897455 output frames at 48000 Hz "
              "(0.10 %), xruns 0"])
-    expect("silence-counts", [P, a, g], 0, "perf: SLOW sword-route-audio frames 0-60 app:wait 500.0",
+    expect("silence-counts", [P, a, g], 0, "perf: SLOW sword-route-audio frames 0-60 guest:game 413.0",
            contains=("silence 0.105 %",))
     over = {3: {"top": (25, 0, 0, 0, 1), "longest": 400.0}, 7: {"longest": 52.0, "draw": 640.0}}
     a = app("no-late-pause", seconds(10, over) +
