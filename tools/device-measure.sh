@@ -1,10 +1,13 @@
 #!/bin/sh
 # Round 152 (ROADMAP item 112): one measured device run, done the same way every time.
 #
-# Usage: sh tools/device-measure.sh <profile> <n> [--apk <apk>] [--out <dir>] [--cold] [--extra '<am extras>']
+# Usage: sh tools/device-measure.sh <profile> <n> [--apk <apk>] [--commit <hash>] [--out <dir>] [--cold] [--extra '<am extras>']
 #   <profile>  one of the docs/perf.md "Profiles" (the mapping to the app's extras is PROFILE_EXTRAS below)
 #   <n>        the number of measured runs
 #   --apk      adb install -r it first, then one discarded run of the profile (logged as discarded)
+#   --commit   the commit the installed APK was built from, written into each run's .meta (round 153:
+#              the checkout's HEAD named the wrong build when the APK came from another commit);
+#              without it .meta says commit=unknown
 #   --out      where the logs go (default build/measure/<profile>-<date>)
 #   --cold     village-cold-shaders only: empty files/shader-cache first (default: warm, printed)
 #   --extra    more `am start` extras, appended after the profile's (the last one of a name wins)
@@ -22,7 +25,9 @@
 #
 # Environment (the tests' own, defaults for the device): DM_ADB (adb), DM_POLL (poll seconds, 10),
 # DM_THERMAL_GIVEUP (seconds, 900), DM_THERMAL_MAX (50.0), DM_TIMEOUT (a run's wait in seconds,
-# else the profile's length + 120), DM_ATTR / DM_CHECK (the two verdict commands), DM_COMMIT.
+# else the profile's length + 120), DM_ATTR / DM_CHECK (the two verdict commands, split into words:
+# the tests' stubs; by default the two tools beside this script, their paths quoted - round 153: a
+# checkout path with a space broke the unquoted defaults).
 # ASSUMPTION: the app logs `END ok` or `FAIL ...` under the tag OOT3D when a run ends (app Main.java);
 # flips if a run hangs to this script's timeout with a finished app.
 ADB=${DM_ADB:-/home/ben/Tools/android-sdk/platform-tools/adb}
@@ -31,16 +36,18 @@ POLL=${DM_POLL:-10}
 GIVEUP=${DM_THERMAL_GIVEUP:-900}
 TMAX=${DM_THERMAL_MAX:-50.0}
 here=$(cd "$(dirname "$0")" && pwd)
-ATTR=${DM_ATTR:-python3 $here/perf-attribute.py}
-CHECK=${DM_CHECK:-sh $here/perf-check.sh}
+# The two verdict commands: DM_ATTR / DM_CHECK as words, else the tools beside this script.
+attr() { if [ -n "${DM_ATTR:-}" ]; then $DM_ATTR "$@"; else python3 "$here/perf-attribute.py" "$@"; fi; }
+check() { if [ -n "${DM_CHECK:-}" ]; then $DM_CHECK "$@"; else sh "$here/perf-check.sh" "$@"; fi; }
 
-usage() { echo "usage: sh tools/device-measure.sh <profile> <n> [--apk <apk>] [--out <dir>] [--cold] [--extra '<am extras>']" >&2; exit 2; }
+usage() { echo "usage: sh tools/device-measure.sh <profile> <n> [--apk <apk>] [--commit <hash>] [--out <dir>] [--cold] [--extra '<am extras>']" >&2; exit 2; }
 [ $# -ge 2 ] || usage
 PROFILE=$1; N=$2; shift 2
-APK=; OUT=; EXTRA=; COLD=0
+APK=; OUT=; EXTRA=; COLD=0; COMMIT=unknown
 while [ $# -gt 0 ]; do
   case $1 in
     --apk) [ $# -ge 2 ] || usage; APK=$2; shift 2 ;;
+    --commit) [ $# -ge 2 ] || usage; COMMIT=$2; shift 2 ;;
     --out) [ $# -ge 2 ] || usage; OUT=$2; shift 2 ;;
     --cold) COLD=1; shift ;;
     --extra) [ $# -ge 2 ] || usage; EXTRA=$2; shift 2 ;;
@@ -48,6 +55,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 case $N in ''|*[!0-9]*) usage ;; esac
+case $COMMIT in unknown) ;; ''|*[!0-9a-f]*) echo "device-measure: --commit takes a hex commit hash" >&2; usage ;; esac
 [ "$N" -ge 1 ] || usage
 
 # Every run starts the real program: the image and the RomFS range (app/push-game.sh; the same range
@@ -95,8 +103,6 @@ restore() {
 }
 trap restore EXIT
 trap 'echo "device-measure: interrupted" >&2; exit 130' INT TERM
-
-COMMIT=${DM_COMMIT:-$(git -C "$here/.." rev-parse --short HEAD 2>/dev/null || echo unknown)}
 
 gpu_temp() { # prints degrees C, fails when unreadable
   t=$(A shell 'for z in /sys/class/thermal/thermal_zone*; do [ "$(cat $z/type)" = gpu-thermal ] && cat $z/temp; done' 2>/dev/null | tr -d '\r' | head -n 1)
@@ -190,8 +196,8 @@ while [ "$i" -le "$N" ]; do
   tag=$PROFILE-$i
   attempt "$tag" "$i"; r=$?
   if [ -s "$OUT/$tag.log" ]; then
-    $ATTR "$PROFILE" "$OUT/$tag.log" "$OUT/$tag.guest.log" 2>&1 | tail -n 1
-    $CHECK "$PROFILE" "$OUT/$tag.log" 2>&1 | tail -n 1
+    attr "$PROFILE" "$OUT/$tag.log" "$OUT/$tag.guest.log" 2>&1 | tail -n 1
+    check "$PROFILE" "$OUT/$tag.log" 2>&1 | tail -n 1
   fi
   if [ "$r" -eq 0 ]; then ok=$((ok + 1)); else echo "device-measure: run $i of $N FAILED ($tag)"; fi
   i=$((i + 1))
