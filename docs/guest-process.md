@@ -504,7 +504,9 @@ section that replays it: a line at the first frame HID writes and at every frame
 (`TOUCH up` when untouched: the app's samples write the touch section from the first frame on);
 the app's `HOME` or `SLEEP` at the frame APT took it, after that frame's line; every OpenFile of
 the save archive as an anchor `@ open /<name>`, written once a line follows it, the lines after
-it counted from it; and the run's last frame as `# end at frame <n>`, the replay's `--frames`
+it counted from it; a mark of the player (the app's L3, the boundary's `app_mark`) as the comment
+`# mark <k> at frame <n>`, which the log also prints as `guest: input mark <k> at frame <n>`; and
+the run's last frame as `# end at frame <n>`, the replay's `--frames`
 (missing when the guest was killed). The file is line-buffered. Replayed with `--input-script`
 and the save as it was before the run, the program sees the same HID bytes at every frame
 (`tests/guest/b_hid_record.c`). The anchors keep a replay on another build in step across loads

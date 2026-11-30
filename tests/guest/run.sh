@@ -918,6 +918,8 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
     # OpenFiles of frame 6 as anchors, the third at 30 left out with no line after it, "+" lines,
     # the end comment) and the replay sees both anchors at frame 6; (plain) no touch at all: the
     # first line's " TOUCH up" (without it the touch section is not written and the hashes differ);
+    # with two marks (mark=, the app's L3): "guest: input mark <k> at frame <n>" in the log and
+    # "# mark <k> at frame <n>" in the record, at the same frames, none in the replay;
     # (home) b_apt_boundary with the app's HOME: the record has the HOME line, the replay gives the
     # same notifications and APT lines. --record-input with --input-script is refused.
     rec_ok=1
@@ -925,7 +927,7 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
     for c in touch plain home; do
       case $c in
         touch) prog=b_hid_record; n=40; smp="0x001 0 0 at=2:0x003:0x00640032:1:0,0 at=7:0x003:0x00780032:1:0,0 at=12:0x002:0:0:-100,120 at=17:0x002:0:0:50,-60 at=22:0:0:0:0,0" ;;
-        plain) prog=b_hid_record; n=40; smp="0x001 0 0 at=5:0x002:0:0:-100,120 at=11:0x002:0:0:156,-156 at=16:0:0:0:0,0" ;;
+        plain) prog=b_hid_record; n=40; smp="0x001 0 0 at=5:0x002:0:0:-100,120 at=11:0x002:0:0:156,-156 at=16:0:0:0:0,0 mark=8 mark=14" ;;
         home) prog=b_apt_boundary; n=30; smp="0 0 0 event=home" ;;
       esac
       src=tests/guest/$prog.c
@@ -943,7 +945,12 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
                grep -q ' A+B TOUCH 50 100$' "$RC/$c.input" && grep -q ' A+B TOUCH 50 120$' "$RC/$c.input" &&
                grep -q ' B CPAD -100 120$' "$RC/$c.input" && grep -q ' B CPAD 50 -60$' "$RC/$c.input" &&
                [ "$(grep -a '^guest: input anchor' "$RC/$c-rep.txt" | tr '\n' '|')" = "guest: input anchor 1 open /rec.bin at frame 6|guest: input anchor 2 open /rec.bin at frame 6|" ] || form=0 ;;
-        plain) [ "$(sed -n 2p "$RC/$c.input")" = "1 A TOUCH up" ] && ! grep -q ' TOUCH [0-9]' "$RC/$c.input" || form=0 ;;
+        plain) [ "$(sed -n 2p "$RC/$c.input")" = "1 A TOUCH up" ] && ! grep -q ' TOUCH [0-9]' "$RC/$c.input" || form=0
+               # round 150: the two marks (L3), in the log and in the record at the same frames
+               marks_log=$(sed -n 's/^guest: input mark \([0-9]*\) at frame \([0-9]*\)$/\1 \2/p' "$RC/$c-app.txt" | tr '\n' '|')
+               marks_rec=$(sed -n 's/^# mark \([0-9]*\) at frame \([0-9]*\)$/\1 \2/p' "$RC/$c.input" | tr '\n' '|')
+               case $marks_log in "1 "*"|2 "*"|") ;; *) form=0 ;; esac
+               [ "$marks_log" = "$marks_rec" ] && ! grep -aq '^guest: input mark' "$RC/$c-rep.txt" || form=0 ;;
         home) grep -q '^[0-9]* HOME$' "$RC/$c.input" && [ "$dbg_a" = "debug: apt_boundary 1 11|debug: PASS apt_boundary|" ] || form=0 ;;
       esac
       if [ "$arc" -ne 0 ] || ! grep -aqx "t_input: command exit 4" "$RC/$c-app.txt" || [ "$rrc" -ne 4 ] ||
@@ -961,7 +968,7 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
       echo "FAIL: --record-input with --input-script was not refused (exit $brc)"; rec_ok=0; fail=1
     fi
     if [ "$rec_ok" -eq 1 ]; then
-      echo "ok:   --record-input writes what HID took from the app (buttons, circle pad, touch, HOME, save opens as anchors) and replays to the same HID bytes and APT notifications; refused with --input-script"
+      echo "ok:   --record-input writes what HID took from the app (buttons, circle pad, touch, HOME, save opens as anchors, marks as comments) and replays to the same HID bytes and APT notifications; refused with --input-script"
     fi
     # --- falsification of round 138: an app event during a sleep, and the script's D12 ---------
     # tests/guest/b_apt_boundary_sleep.c stays 8 pairs in each stretch of a sleep; the app writes

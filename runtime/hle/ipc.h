@@ -166,6 +166,9 @@ bool capture_boundary_input(uint32_t* pad, uint32_t* latched, uint32_t* touch_xy
 // --boundary, or when `can_take` is false - the event is then held (named once in the log) and
 // returned at a later call. A word that is not an event the app writes stops by name.
 uint32_t capture_boundary_event(uint32_t frame, bool can_take);
+// Round 150: --boundary's app_mark, the count of the player's marks the app wrote last
+// (boundary.h, "Marks"); 0 without the boundary. capture.cpp.
+uint32_t capture_boundary_mark();
 // A GX command about to run: unless it is FlushCacheRegions, first the linear-heap bytes changed
 // since they were last recorded (ledger A111), then its 8 words.
 void capture_gx(const uint32_t* entry);

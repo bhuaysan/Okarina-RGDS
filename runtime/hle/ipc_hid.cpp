@@ -95,6 +95,7 @@ uint32_t g_pad_updates = 0;   // PAD entries written so far
 // log line that names every change; the circle pad's for its own line (round 096).
 uint32_t g_app_touch_xy = 0, g_app_touch_down = 0, g_app_cpad = 0;
 bool g_app_seen = false;
+uint32_t g_app_mark = 0;   // round 150: the mark count taken last (app_mark starts 0)
 // Round 146: EnableAccelerometer was asked for and no DisableAccelerometer since, and the
 // accelerometer updates written so far (accel_frame).
 bool g_accel_on = false;
@@ -347,6 +348,13 @@ void record_event(uint32_t frame, uint32_t notification) {
   record_put(frame, notification == 1 ? "HOME" : "SLEEP");
 }
 
+// A mark of the player (the app's L3), the count `mark`, at `frame`: a comment, which a replay
+// skips, so the record's frames stay as they are.
+void record_mark(uint32_t frame, uint32_t mark) {
+  if (g_rec == nullptr) return;
+  fprintf(g_rec, "# mark %u at frame %u\n", unsigned(mark), unsigned(frame));
+}
+
 // An OpenFile of `name` ("/" and its name) at the frame now: an anchor, written before the next
 // line. A name the script could not take (script_anchor) is left out.
 void record_open(const char* name) {
@@ -577,8 +585,14 @@ uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events) {
     g_app_cpad = cpad;
     // Round 138: the app's HOME or SLEEP goes where a script's HOME or SLEEP line goes (round
     // 132, above): queued with APT, its event first in events[]; held while APT cannot take it.
-    // Round 150: the record holds the sample as taken here, then the event taken with it.
+    // Round 150: the record holds the sample as taken here, then the event taken with it. A new
+    // mark count (the app's L3, boundary.h "Marks") goes into the log and the record.
     record_sample(frame, pad, cpad, touch_xy, touch_down);
+    if (const uint32_t mark = capture_boundary_mark(); mark != g_app_mark) {
+      g_app_mark = mark;
+      fprintf(stderr, "guest: input mark %u at frame %u\n", unsigned(mark), unsigned(frame));
+      record_mark(frame, mark);
+    }
     if (const uint32_t event = capture_boundary_event(frame, apt_can_notify()); event != 0) {
       record_event(frame, event);
       events[n++] = apt_notify(event);

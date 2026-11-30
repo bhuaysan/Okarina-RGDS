@@ -45,7 +45,9 @@
 // write it and wait on it (D24's back-pressure). See "Audio" below.
 // Round 138 (ROADMAP item 74, D21: the integrator's approval; layout version 5) adds one word the
 // app writes, app_event (0x180, a cache line of its own): the system's HOME and SLEEP for the
-// game, the app's own leaving the screen. See "System events" below.
+// game, the app's own leaving the screen. See "System events" below. Round 150 (ROADMAP item
+// 104, the integrator's approval under D21): app_mark (0x1c0, a cache line of its own), the
+// player's marks ("it stutters here"). See "Marks" below.
 #ifndef RUNTIME_SHARED_BOUNDARY_H
 #define RUNTIME_SHARED_BOUNDARY_H
 
@@ -73,8 +75,8 @@ namespace boundary {
 
 constexpr uint32_t kMagic = 0x4233544Fu;  // the bytes "OT3B" in file order (review 117's nit)
 // 2: the input block (round 082); 3: stick, latch (096); 4: the audio ring (round 103);
-// 5: app_event (round 138)
-constexpr uint32_t kLayoutVersion = 5;
+// 5: app_event (round 138); 6: app_mark (round 150)
+constexpr uint32_t kLayoutVersion = 6;
 constexpr uint32_t kPage = 0x1000;
 // The ring: one slot the guest writes, one the app renders, one ready (S11).
 constexpr uint32_t kFrameSlots = 3;
@@ -153,7 +155,10 @@ struct Control {              // offset 0, one page
   uint32_t app_event;         // 0x180 app: the newest system event in bits 0-7 (kEventHome,
                               //       kEventSleep), the count of events written in bits 8-31;
                               //       0 before the first ("System events" below, round 138)
-  uint8_t pad4a[0x200 - 0x184];
+  uint8_t pad4a[0x1c0 - 0x184];
+  uint32_t app_mark;          // 0x1c0 app: the marks the player has made, in total (round 150,
+                              //       "Marks" below); 0 before the first
+  uint8_t pad4b[0x200 - 0x1c4];
   // 0x200-0x307: the audio ring (round 103, "Audio" below); each counter on a cache line of its
   // own, the app's constants together.
   uint32_t audio_written;     // 0x200 guest: audio frames written in total (frame n is in entry
@@ -195,6 +200,7 @@ static_assert(offsetof(Control, input_touch_xy) == 0x108 &&
               offsetof(Control, input_touch_down) == 0x10c);
 static_assert(offsetof(Control, input_cpad) == 0x110 && offsetof(Control, input_pressed) == 0x114);
 static_assert(offsetof(Control, input_ack) == 0x140 && offsetof(Control, app_event) == 0x180);
+static_assert(offsetof(Control, app_mark) == 0x1c0);
 static_assert(offsetof(Control, audio_written) == 0x200 && offsetof(Control, audio_read) == 0x240);
 static_assert(offsetof(Control, audio_signal) == 0x280);
 static_assert(offsetof(Control, audio_ring_frames) == 0x2c0 &&
@@ -391,6 +397,18 @@ inline void send_event(Control& c, uint32_t kind) {
 
 // The guest: the word as the app wrote it last.
 inline uint32_t load_event(const Control& c) { return load(c.app_event); }
+
+// --- marks (round 150, ROADMAP item 104) -------------------------------------------------------
+// The player presses the mark key (the app's L3) where the game stutters; the guest writes the
+// mark into its log and its input record at the frame it reads it, so the place can be found in
+// the replay. One writer, the app's UI thread (send_mark), one reader, the guest, once per frame
+// where it reads the input sample (load_mark), never waiting for it: the word counts the marks,
+// and a count that differs from the one the guest took last is a new mark (several between two
+// frames are one, named by the newest count). It wraps at 2^32 and wakes nobody.
+inline void send_mark(Control& c) { store(c.app_mark, __atomic_load_n(&c.app_mark, __ATOMIC_RELAXED) + 1); }
+
+// The guest: the count as the app wrote it last.
+inline uint32_t load_mark(const Control& c) { return load(c.app_mark); }
 
 // --- the app ----------------------------------------------------------------------------------
 // Creates (or, once it holds the lock, empties) the file, maps it, writes the identity and the
