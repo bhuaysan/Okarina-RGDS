@@ -67,6 +67,24 @@ adb shell perfetto -o /data/misc/perfetto-traces/t.pftrace -t 10s sched freq idl
 adb pull /data/misc/perfetto-traces/t.pftrace
 ```
 
+## Thermal limits and frequency tables (round 150, item 105)
+
+- Zones: soc-thermal (zone0, power_allocator, sustainable_power 905, k_po 92, k_pu 185):
+  trip 0 75.0 °C passive, trip 1 85.0 °C passive, trip 2 115.0 °C critical (hyst 2 °C);
+  bound cooling devices cpufreq-cpu0 and devfreq-fde60000.gpu on trip 1, weight 1024 each.
+  gpu-thermal (zone1): trip 0 115.0 °C critical only. battery (zone2): no trip points.
+- CPU: one policy (cpus 0-3), 408/600/816/1104/1416/1608/1800/1992 MHz, governor performance:
+  cur = max = 1992 MHz at rest and under the game.
+- GPU (devfreq fde60000.gpu, Mali-G52): 200/300/400/600/700/800 MHz, governor performance, 800 MHz.
+- Cooling devices: cooling_device0 cpufreq-cpu0 (max state 7), cooling_device1 devfreq-rkvdec
+  (max 0), cooling_device2 devfreq-gpu (max 5).
+- "Throttled" reads on this unit as any of: cpufreq policy0 scaling_max_freq < 1992000,
+  devfreq gpu max_freq < 800000000, cooling_device0 or 2 cur_state > 0, Thermal Status > 0.
+  The soc-thermal passive trip at 75 °C is the first that can act.
+- Measured: the game (title, 25 min, ship layout) peaks at 66.3 °C GPU / 67.5 °C SoC, ~8 °C under
+  the first trip; scene runs from 50 °C end at 57-59 °C. Read GPU temperature from sysfs gpu-thermal.
+- com.cghs.stresstest is a system app that stays resident after `am force-stop`.
+
 ## Constraints to design around
 
 * 2.9 GiB RAM with a 3 GB Android image: cap our RSS and enforce it in CI-perf.
