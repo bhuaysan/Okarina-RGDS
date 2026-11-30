@@ -141,6 +141,7 @@ void gx_process_command_list(const uint32_t* entry) {
   if (entry[3] != 0 || entry[7] > 1)   // a flush has nothing to flush, as in ledger A54
     hle_stop("ProcessCommandList gas 0x%x flush 0x%x", unsigned(entry[3]), unsigned(entry[7]));
   capture_list(addr, size);
+  hid_input_gx_list(reinterpret_cast<const void*>(uintptr_t(addr)), size);   // round 150
   gsp_raise_interrupt(kInterruptP3D);
 }
 

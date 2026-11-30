@@ -17,6 +17,8 @@
 //           audio ring (write_audio: the app's reading and its high-water mark pace it)
 //   sound-threads  falsify round 148: as sound, with two more threads that only sleep (the guest
 //           has threads besides its main one: app.cpp wake_nice walks them all)
+// Round 150: with --record-input <file> (the app's recording of an owner's play) it writes the
+// line "# fake guest record" into that file, as the guest makes it, and names it in its log.
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -41,6 +43,11 @@ int main(int argc, char** argv) {
   const char* path = nullptr;
   uint32_t frames = 0;
   for (int i = 2; i + 1 < argc; ++i) {
+    if (strcmp(argv[i], "--record-input") == 0) {
+      FILE* f = fopen(argv[i + 1], "w");
+      if (f == nullptr || fputs("# fake guest record\n", f) < 0 || fclose(f) != 0) return 2;
+      fprintf(stderr, "fake guest: record %s\n", argv[i + 1]);
+    }
     if (strcmp(argv[i], "--boundary") == 0) path = argv[i + 1];
     if (strcmp(argv[i], "--frames") == 0) frames = uint32_t(strtoul(argv[i + 1], nullptr, 10));
   }

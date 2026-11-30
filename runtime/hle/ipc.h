@@ -99,6 +99,18 @@ bool fs_save_dir_set(const char* dir, const char** why);
 // rule D12, docs/guest-process.md §11). Called by main() before the game starts; false, with
 // *why the reason, if the file cannot be read or a line is malformed; ipc_hid.cpp.
 bool hid_input_script_set(const char* path, const char** why);
+// Round 150 (ROADMAP item 104): the guest's --record-input argument: a file, made anew (0600),
+// that receives the input HID takes from the app's samples (--boundary without --input-script),
+// as an --input-script that replays it (ipc_hid.cpp, record_sample). False, with *why the
+// reason, if the file cannot be made.
+bool hid_input_record_set(const char* path, const char** why);
+// Round 150: --gx-hash <n>: keep the GX fingerprint (the command lists handed to the GPU, counted
+// and hashed) and print it every n frames as "guest: gx frame <f> lists <c> hash <h>", as
+// --record-input writes it into the record every 600 frames. False, with *why, for a bad n.
+bool hid_input_gx_hash_set(const char* every, const char** why);
+// Round 150: one ProcessCommandList of `size` bytes at `list` (ipc_gsp.cpp) into the fingerprint,
+// when one is kept.
+void hid_input_gx_list(const void* list, uint32_t size);
 // Round 113: after every argument is read, look up the RomFS file of each "@ romfs" anchor of the
 // script (fs_romfs_file) when --romfs was given; false, with *why the reason, if one is not a
 // file there.
@@ -161,6 +173,9 @@ bool capture_boundary_input(uint32_t* pad, uint32_t* latched, uint32_t* touch_xy
 // --boundary, or when `can_take` is false - the event is then held (named once in the log) and
 // returned at a later call. A word that is not an event the app writes stops by name.
 uint32_t capture_boundary_event(uint32_t frame, bool can_take);
+// Round 150: --boundary's app_mark, the count of the player's marks the app wrote last
+// (boundary.h, "Marks"); 0 without the boundary. capture.cpp.
+uint32_t capture_boundary_mark();
 // A GX command about to run: unless it is FlushCacheRegions, first the linear-heap bytes changed
 // since they were last recorded (ledger A111), then its 8 words.
 void capture_gx(const uint32_t* entry);

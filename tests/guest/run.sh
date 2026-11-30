@@ -137,6 +137,13 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     # written in capitals.
     printf '3 HOME A\n' >"$FIX/in-homebutton.txt"; printf '3 A+HOME\n' >"$FIX/in-homeplus.txt"
     printf '3 SLEEP TOUCH 1 1\n' >"$FIX/in-sleeptouch.txt"; printf '3 home\n' >"$FIX/in-homecase.txt"
+    # Round 150 (--record-input's lines): " TOUCH up" alone, nothing after it or glued to it; a
+    # HOME or SLEEP may share the frame of the line of buttons before it, but not of another
+    # event, a line of buttons may not follow an event in its frame, and an event may not go back.
+    printf '3 A TOUCH upx\n' >"$FIX/in-touchup.txt"; printf '3 A TOUCH up 1\n' >"$FIX/in-touchup2.txt"
+    printf '3 A\n3 HOME\n3 SLEEP\n' >"$FIX/in-hometwo.txt"; printf '3 HOME\n3 A\n' >"$FIX/in-homeafter.txt"
+    printf '3 A\n2 HOME\n' >"$FIX/in-homeback.txt"
+    printf '1 A TOUCH up\n4 B TOUCH 1 2\n4 HOME\n6 none\n@ open /a\n+1 A\n+1 SLEEP\n+2 none\n' >"$FIX/in-rec.txt"
     # Round 113, anchors: a relative line before any anchor, an absolute one after one, "+0", an
     # unknown kind, a name without '/', a '/' in an open name, "//" in a RomFS path, a script
     # that ends with an anchor, and a RomFS anchor naming no file of --romfs's image (without
@@ -153,15 +160,16 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     printf '@ romfs /dir/two\n+1 A\n' >"$FIX/in-anprefix.txt"
     printf '@ romfs /dir/two.bin.x\n+1 A\n' >"$FIX/in-anlong.txt"
     printf '@ open /a\n+5 A\n+3 none\n' >"$FIX/in-annorise.txt"
-    # Round 113: the lines are as many as the file holds (no longer 256); a file of 1 MiB or more
-    # is refused. in-long.txt has 3000 lines in 33 KB: past both old limits (256 lines, 16 KB).
-    awk 'BEGIN { for (i = 1; i <= 3000; ++i) printf "%d %s\n", i, (i % 2 ? "A+B" : "none") }' >"$FIX/in-long.txt"
-    head -c 1048576 /dev/zero | tr '\0' '#' >"$FIX/in-huge.txt"
+    # Round 113: the lines are as many as the file holds (no longer 256); round 150: a file of
+    # 16 MiB or more is refused (1 MiB before). in-long.txt has 60000 lines in 1.3 MB: past every
+    # old limit (256 lines, 16 KB, 1 MiB), as a recording of an owner's play with the stick moving.
+    awk 'BEGIN { for (i = 1; i <= 60000; ++i) printf "%d %s CPAD %d -1\n", i, (i % 2 ? "A+B" : "none"), i % 150 }' >"$FIX/in-long.txt"
+    head -c 16777216 /dev/zero | tr '\0' '#' >"$FIX/in-huge.txt"
     in_ok=1
-    for bad in missing norise zero button twice plus space empty cpadbig cpadone cpadword cpadspace cpadsign touchx touchy touchone touchorder touchneg touchlong touchtail homebutton homeplus sleeptouch homecase huge anrel anabs anzero ankind anslash andir antwo anend annone-tree anempty-tree anprefix-tree anlong-tree annorise; do
+    for bad in missing norise zero button twice plus space empty cpadbig cpadone cpadword cpadspace cpadsign touchx touchy touchone touchorder touchneg touchlong touchtail homebutton homeplus sleeptouch homecase touchup touchup2 hometwo homeafter homeback huge anrel anabs anzero ankind anslash andir antwo anend annone-tree anempty-tree anprefix-tree anlong-tree annorise; do
       romfs_arg=""
       case $bad in
-        missing|huge) want='cannot read the file, or it is not smaller than 1048576 bytes' ;;
+        missing|huge) want='cannot read the file, or it is not smaller than 16777216 bytes' ;;
         empty|anend) want='the script has no line, or ends with an anchor' ;;
         ankind|anslash|andir|antwo) want='an anchor is not "@ open /<name>" or "@ romfs /<path>"' ;;
         anempty-tree|anprefix-tree|anlong-tree)
@@ -188,13 +196,15 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --input-script "$FIX/in-ok.txt" --input-script "$FIX/in-ok.txt" >"$FIX/guest-twoinput.txt" 2>&1; g12=$?
     sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --input-script "$FIX/in-ok.txt" >"$FIX/guest-input-smoke.txt" 2>&1; g13=$?
     sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --input-script "$FIX/in-long.txt" >"$FIX/guest-input-long.txt" 2>&1; g13l=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --input-script "$FIX/in-rec.txt" >"$FIX/guest-input-rec.txt" 2>&1; g13r=$?
     set -e
     if [ "$in_ok" -eq 1 ] && [ "$g12" -eq 2 ] && grep -q '^usage: guest <code.elf> \[--romfs' "$FIX/guest-twoinput.txt" &&
        [ "$g13" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-input-smoke.txt" &&
-       [ "$g13l" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-input-long.txt"; then
-      echo "ok:   guest refuses a bad or second --input-script and runs with a good one, 3000 lines long"
+       [ "$g13l" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-input-long.txt" &&
+       [ "$g13r" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-input-rec.txt"; then
+      echo "ok:   guest refuses a bad or second --input-script and runs with a good one, 60000 lines (1.3 MB) long, and one with a record's TOUCH up and events in a line's frame"
     else
-      echo "FAIL: guest --input-script option (exit $g12, $g13, $g13l)"; tail -n 2 "$FIX/guest-twoinput.txt" "$FIX/guest-input-smoke.txt" "$FIX/guest-input-long.txt"; fail=1
+      echo "FAIL: guest --input-script option (exit $g12, $g13, $g13l, $g13r)"; tail -n 2 "$FIX/guest-twoinput.txt" "$FIX/guest-input-smoke.txt" "$FIX/guest-input-long.txt" "$FIX/guest-input-rec.txt"; fail=1
     fi
     # The committed scripts (docs/input/*.input, e.g. new-game.input of round 084): the real
     # program needs the owner's ROM, so here the guest only has to accept each one and run.
@@ -897,6 +907,184 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
     done
     if [ "$in138_ok" -eq 1 ]; then
       echo "ok:   the app's HOME and SLEEP reach APT through app_event: held until APT can take them, the newest of several, a second HOME after the first wake-up"
+    fi
+    # --- round 150 (ROADMAP item 104): --record-input, the app's input as an --input-script -------
+    # Under t_input live, which writes samples while the guest runs (at=: once the app has read
+    # frame k), the guest records what HID took; the record, given back as --input-script without
+    # the boundary, must make the program print the same lines. (touch) tests/guest/b_hid_record.c
+    # with a touch, the circle pad and buttons, the touch and the pad each also moved alone (the
+    # samples 5 app frames apart, so that the guest, at most a few frames ahead, takes each): its per-frame hashes of HID's PAD and touch
+    # sections equal, the record's form as ipc_hid.cpp writes it (a first line with TOUCH, the two
+    # OpenFiles of frame 6 as anchors, the third at 30 left out with no line after it, "+" lines,
+    # the end comment) and the replay sees both anchors at frame 6; (plain) no touch at all: the
+    # first line's " TOUCH up" (without it the touch section is not written and the hashes differ);
+    # with two marks (mark=, the app's L3): "guest: input mark <k> at frame <n>" in the log and
+    # "# mark <k> at frame <n>" in the record, at the same frames, none in the replay;
+    # (home) b_apt_boundary with the app's HOME: the record has the HOME line, the replay gives the
+    # same notifications and APT lines. --record-input with --input-script is refused.
+    rec_ok=1
+    RC=$LV/rec; rm -rf "$RC"; mkdir -p "$RC"
+    for c in touch plain home; do
+      case $c in
+        touch) prog=b_hid_record; n=40; smp="0x001 0 0 at=2:0x003:0x00640032:1:0,0 at=7:0x003:0x00780032:1:0,0 at=12:0x002:0:0:-100,120 at=17:0x002:0:0:50,-60 at=22:0:0:0:0,0" ;;
+        plain) prog=b_hid_record; n=40; smp="0x001 0 0 at=5:0x002:0:0:-100,120 at=11:0x002:0:0:156,-156 at=16:0:0:0:0,0 mark=8 mark=14" ;;
+        home) prog=b_apt_boundary; n=30; smp="0 0 0 event=home" ;;
+      esac
+      src=tests/guest/$prog.c
+      set +e
+      # shellcheck disable=SC2086
+      timeout -s KILL 120 "$BUILD/boundary/t_input" live "$RC/$c.bin" $smp -- sh tools/run-guest.sh "$FIX/guest/$prog.elf" 30 "$FIX/guest/guest" --save-dir "$(save_dir "$prog" "$src")" --frames "$n" --boundary "$RC/$c.bin" --record-input "$RC/$c.input" >"$RC/$c-app.txt" 2>&1; arc=$?
+      sh tools/run-guest.sh "$FIX/guest/$prog.elf" 30 "$FIX/guest/guest" --save-dir "$(save_dir "$prog" "$src")" --frames "$n" --input-script "$RC/$c.input" >"$RC/$c-rep.txt" 2>&1; rrc=$?
+      set -e
+      dbg_a=$(grep -a '^debug: ' "$RC/$c-app.txt" | tr '\n' '|'); dbg_r=$(grep -a '^debug: ' "$RC/$c-rep.txt" | tr '\n' '|')
+      apt_a=$(grep -a '^guest: APT ' "$RC/$c-app.txt" | tr '\n' '|'); apt_r=$(grep -a '^guest: APT ' "$RC/$c-rep.txt" | tr '\n' '|')
+      form=1
+      case $c in
+        touch) [ "$(sed -n 2p "$RC/$c.input")" = "1 A TOUCH up" ] || form=0
+               [ "$(grep -c '^@ open /rec.bin$' "$RC/$c.input")" -eq 2 ] && grep -q '^+[0-9]* none$' "$RC/$c.input" &&
+               grep -q ' A+B TOUCH 50 100$' "$RC/$c.input" && grep -q ' A+B TOUCH 50 120$' "$RC/$c.input" &&
+               grep -q ' B CPAD -100 120$' "$RC/$c.input" && grep -q ' B CPAD 50 -60$' "$RC/$c.input" &&
+               [ "$(grep -a '^guest: input anchor' "$RC/$c-rep.txt" | tr '\n' '|')" = "guest: input anchor 1 open /rec.bin at frame 6|guest: input anchor 2 open /rec.bin at frame 6|" ] || form=0 ;;
+        plain) [ "$(sed -n 2p "$RC/$c.input")" = "1 A TOUCH up" ] && ! grep -q ' TOUCH [0-9]' "$RC/$c.input" || form=0
+               # round 150: the two marks (L3), in the log and in the record at the same frames
+               marks_log=$(sed -n 's/^guest: input mark \([0-9]*\) at frame \([0-9]*\)$/\1 \2/p' "$RC/$c-app.txt" | tr '\n' '|')
+               marks_rec=$(sed -n 's/^# mark \([0-9]*\) at frame \([0-9]*\)$/\1 \2/p' "$RC/$c.input" | tr '\n' '|')
+               case $marks_log in "1 "*"|2 "*"|") ;; *) form=0 ;; esac
+               [ "$marks_log" = "$marks_rec" ] && ! grep -aq '^guest: input mark' "$RC/$c-rep.txt" || form=0 ;;
+        home) grep -q '^[0-9]* HOME$' "$RC/$c.input" && [ "$dbg_a" = "debug: apt_boundary 1 11|debug: PASS apt_boundary|" ] || form=0 ;;
+      esac
+      if [ "$arc" -ne 0 ] || ! grep -aqx "t_input: command exit 4" "$RC/$c-app.txt" || [ "$rrc" -ne 4 ] ||
+         [ "$(tail -n 1 "$RC/$c.input")" != "# end at frame $n" ] || [ "$form" -ne 1 ] ||
+         [ -z "$dbg_a" ] || [ "$dbg_a" != "$dbg_r" ] || [ "$apt_a" != "$apt_r" ] ||
+         grep -aq 'FAIL\|STOP' "$RC/$c-app.txt" "$RC/$c-rep.txt"; then
+        echo "FAIL: --record-input case $c (exit $arc, replay $rrc, form $form):"; sed 's/^/      /' "$RC/$c.input" | head -n 12
+        diff "$RC/$c-app.txt" "$RC/$c-rep.txt" | grep -a '^[<>] \(debug\|guest: APT\)' | head -n 4; rec_ok=0; fail=1
+      fi
+    done
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --input-script "$FIX/in-ok.txt" --record-input "$RC/both.input" >"$RC/both.txt" 2>&1; brc=$?
+    set -e
+    if [ "$brc" -ne 2 ] || [ "$(grep -a '^guest: FAIL' "$RC/both.txt")" != "guest: FAIL record-input: with --input-script the script is the record" ]; then
+      echo "FAIL: --record-input with --input-script was not refused (exit $brc)"; rec_ok=0; fail=1
+    fi
+    # Round 150: --gx-hash, the GX fingerprint: f_boundary_draw hands one command list a frame to
+    # the GPU, so with --gx-hash 2 over 6 frames it prints frames 2, 4, 6 with 2, 4, 6 lists, three
+    # different hashes, and the same three lines in a second run; a bad interval is refused.
+    gx1=$(sh tools/run-guest.sh "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir f_boundary_draw tests/guest/f_boundary_draw.c)" --frames 6 --gx-hash 2 2>&1 | grep -a '^guest: gx ' | tr '\n' '|' || true)
+    gx2=$(sh tools/run-guest.sh "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir f_boundary_draw tests/guest/f_boundary_draw.c)" --frames 6 --gx-hash 2 2>&1 | grep -a '^guest: gx ' | tr '\n' '|' || true)
+    gxform=$(echo "$gx1" | sed 's/ hash [0-9a-f]\{16\}|/|/g')
+    gxdist=$(echo "$gx1" | tr '|' '\n' | sed -n 's/.* hash //p' | sort -u | wc -l)
+    if [ "$gxform" != "guest: gx frame 2 lists 2|guest: gx frame 4 lists 4|guest: gx frame 6 lists 6|" ] || [ "$gxdist" -ne 3 ] || [ "$gx1" != "$gx2" ]; then
+      echo "FAIL: --gx-hash: '$gx1' then '$gx2'"; rec_ok=0; fail=1
+    fi
+    for v in 0 1000001 -1 x 2x; do
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --gx-hash "$v" >"$RC/gx-bad.txt" 2>&1; grc=$?
+      set -e
+      [ "$grc" -eq 2 ] && [ "$(grep -a '^guest: FAIL' "$RC/gx-bad.txt")" = "guest: FAIL gx-hash: not a number of frames from 1 to 1000000" ] ||
+        { echo "FAIL: --gx-hash $v was not refused (exit $grc)"; rec_ok=0; fail=1; }
+    done
+    if [ "$rec_ok" -eq 1 ]; then
+      echo "ok:   --record-input writes what HID took from the app (buttons, circle pad, touch, HOME, save opens as anchors, marks as comments) and replays to the same HID bytes and APT notifications; refused with --input-script; --gx-hash prints the command lists' fingerprint, the same in two runs"
+    fi
+    # --- falsification of round 150: the record where the shipped cases give no evidence --------
+    # (gap) b_hid_record with the stick along Y alone (CPAD 0 80) from the start and one sample
+    # only once the app read frame 30, the touch of pixel (0, 0) alone (only touch_down changes):
+    # the three OpenFiles of frames 6, 6 and 30 are all pending when that line comes, so it must
+    # count from the last (30); a record file that existed,
+    # longer than the record, is made anew. (sleep) b_apt_boundary_sleep with SLEEP and a HOME
+    # held through the sleep, (again) b_apt_boundary with a second HOME held until the first
+    # wake-up: the record has the SLEEP and the HOMEs, the replay the same notifications and APT
+    # lines. (marks) the plain case above: exactly one log and one record line per mark.
+    # (link) a --record-input path that is a symbolic link is refused, its target untouched.
+    # (gx) f_boundary_draw with --capture and --gx-hash 3: the fingerprint equals FNV-1a 64 over
+    # every 32-bit word of every LIST record of the capture (docs/pica-capture.md) before the
+    # frame, in order, and the count equals theirs.
+    r150f_ok=1
+    RF=$LV/rec150f; rm -rf "$RF"; mkdir -p "$RF"
+    for c in gap sleep again; do
+      case $c in
+        gap) prog=b_hid_record; n=40; smp="0x001 0 0 cpad=0,80 at=30:0x001:0:1:0,80"
+             awk 'BEGIN { for (i = 1; i <= 2000; ++i) print "9 none" }' >"$RF/$c.input" ;;
+        sleep) prog=b_apt_boundary_sleep; n=50; smp="0 0 0 event=sleep later=15:home" ;;
+        again) prog=b_apt_boundary; n=30; smp="0 0 0 event=home later=6:home" ;;
+      esac
+      src=tests/guest/$prog.c
+      set +e
+      # shellcheck disable=SC2086
+      timeout -s KILL 120 "$BUILD/boundary/t_input" live "$RF/$c.bin" $smp -- sh tools/run-guest.sh "$FIX/guest/$prog.elf" 30 "$FIX/guest/guest" --save-dir "$(save_dir "$prog" "$src")" --frames "$n" --boundary "$RF/$c.bin" --record-input "$RF/$c.input" >"$RF/$c-app.txt" 2>&1; arc=$?
+      sh tools/run-guest.sh "$FIX/guest/$prog.elf" 30 "$FIX/guest/guest" --save-dir "$(save_dir "$prog" "$src")" --frames "$n" --input-script "$RF/$c.input" >"$RF/$c-rep.txt" 2>&1; rrc=$?
+      set -e
+      dbg_a=$(grep -a '^debug: ' "$RF/$c-app.txt" | tr '\n' '|'); dbg_r=$(grep -a '^debug: ' "$RF/$c-rep.txt" | tr '\n' '|')
+      apt_a=$(grep -a '^guest: APT ' "$RF/$c-app.txt" | tr '\n' '|'); apt_r=$(grep -a '^guest: APT ' "$RF/$c-rep.txt" | tr '\n' '|')
+      form=1
+      case $c in
+        gap) [ "$(sed -n 2p "$RF/$c.input")" = "1 A CPAD 0 80 TOUCH up" ] && ! grep -q '^9 none$' "$RF/$c.input" &&
+             [ "$(grep -c '^# --record-input' "$RF/$c.input")" -eq 1 ] &&
+             [ "$(sed -n '3,5p' "$RF/$c.input" | tr '\n' '|')" = "@ open /rec.bin|@ open /rec.bin|@ open /rec.bin|" ] &&
+             [ "$(sed -n 6p "$RF/$c.input" | sed 's/^+[0-9]* //')" = "A CPAD 0 80 TOUCH 0 0" ] &&
+             [ "$(grep -a '^guest: input anchor' "$RF/$c-rep.txt" | sed 's/^guest: input anchor \([0-9]\) open \/rec.bin at frame /\1 /' | tr '\n' '|')" = "1 6|2 6|3 30|" ] || form=0 ;;
+        sleep) [ "$(grep -c '^[0-9]* SLEEP$' "$RF/$c.input")" -eq 1 ] && [ "$(grep -c '^[0-9]* HOME$' "$RF/$c.input")" -eq 1 ] &&
+               [ "$dbg_a" = "debug: apt_boundary 3 5 6 1 11|debug: PASS apt_boundary|" ] || form=0 ;;
+        again) [ "$(grep -c '^[0-9]* HOME$' "$RF/$c.input")" -eq 2 ] &&
+               [ "$dbg_a" = "debug: apt_boundary 1 11 1 11|debug: PASS apt_boundary|" ] || form=0 ;;
+      esac
+      if [ "$arc" -ne 0 ] || ! grep -aqx "t_input: command exit 4" "$RF/$c-app.txt" || [ "$rrc" -ne 4 ] ||
+         [ "$(tail -n 1 "$RF/$c.input")" != "# end at frame $n" ] || [ "$form" -ne 1 ] ||
+         [ -z "$dbg_a" ] || [ "$dbg_a" != "$dbg_r" ] || [ "$apt_a" != "$apt_r" ] ||
+         grep -aq 'FAIL\|STOP' "$RF/$c-app.txt" "$RF/$c-rep.txt"; then
+        echo "FAIL: falsification 150, --record-input case $c (exit $arc, replay $rrc, form $form):"; sed 's/^/      /' "$RF/$c.input" | head -n 8
+        diff "$RF/$c-app.txt" "$RF/$c-rep.txt" | grep -a '^[<>] \(debug\|guest: APT\)' | head -n 4; r150f_ok=0; fail=1
+      fi
+    done
+    if [ "$(grep -ac '^guest: input mark ' "$RC/plain-app.txt")" -ne 2 ] || [ "$(grep -c '^# mark ' "$RC/plain.input")" -ne 2 ]; then
+      echo "FAIL: falsification 150, marks: $(grep -ac '^guest: input mark ' "$RC/plain-app.txt") log lines, $(grep -c '^# mark ' "$RC/plain.input") record lines (want 2 and 2)"; r150f_ok=0; fail=1
+    fi
+    printf 'keep\n' >"$RF/target.txt"; ln -s target.txt "$RF/link.input"
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --record-input "$RF/link.input" >"$RF/link.txt" 2>&1; lrc=$?
+    set -e
+    if [ "$lrc" -ne 2 ] || [ "$(grep -a '^guest: FAIL' "$RF/link.txt")" != "guest: FAIL record-input: cannot create the file" ] ||
+       [ "$(cat "$RF/target.txt")" != "keep" ]; then
+      echo "FAIL: falsification 150, --record-input through a symbolic link was not refused (exit $lrc)"; r150f_ok=0; fail=1
+    fi
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir f_boundary_draw tests/guest/f_boundary_draw.c)" --frames 6 --gx-hash 3 --capture "$RF/gxcap" >"$RF/gx.txt" 2>&1
+    set -e
+    gx_log=$(sed -n 's/^guest: gx frame \([0-9]*\) lists \([0-9]*\) hash \([0-9a-f]*\)$/\1 \2 \3/p' "$RF/gx.txt" | tr '\n' '|')
+    gx_cap=$(python3 - "$RF/gxcap/capture.bin" 3 6 <<'EOF'
+import struct, sys
+data = open(sys.argv[1], "rb").read()
+at, lists, h, out = 16, 0, 14695981039346656037, {}
+want = [int(a) for a in sys.argv[2:]]
+while at + 16 <= len(data):
+    magic, frame, size, count = struct.unpack_from("<4I", data, at)
+    if magic != 0x4D415246 or size < 16:
+        break
+    for f in want:
+        if f == frame:
+            out[f] = (lists, h)
+    p = at + 16
+    for _ in range(count):
+        kind, rsize = struct.unpack_from("<2I", data, p)
+        if kind == 2:  # LIST: address, size, the list's bytes
+            n = struct.unpack_from("<I", data, p + 12)[0]
+            for (w,) in struct.iter_unpack("<I", data[p + 16:p + 16 + n]):
+                h = ((h ^ w) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+            lists += 1
+        p += rsize
+    at += size
+for f in want:
+    if f not in out:
+        out[f] = (lists, h)
+print("".join("%d %d %016x|" % (f, out[f][0], out[f][1]) for f in want))
+EOF
+)
+    if [ -z "$gx_log" ] || [ "$gx_log" != "$gx_cap" ]; then
+      echo "FAIL: falsification 150, --gx-hash '$gx_log', the capture's lists '$gx_cap'"; r150f_ok=0; fail=1
+    fi
+    if [ "$r150f_ok" -eq 1 ]; then
+      echo "ok:   falsification 150: a line after several pending anchors counts from the last; a Y-only stick; a stale record file made anew; SLEEP and held HOMEs replay; one line per mark; no record through a link; the GX fingerprint is every list's words"
     fi
     # --- falsification of round 138: an app event during a sleep, and the script's D12 ---------
     # tests/guest/b_apt_boundary_sleep.c stays 8 pairs in each stretch of a sleep; the app writes

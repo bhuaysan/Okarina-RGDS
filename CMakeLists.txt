@@ -135,6 +135,20 @@ target_compile_options(app_t_private_dir PRIVATE -Wall -Wextra -Werror -fno-exce
 set_target_properties(app_t_private_dir PROPERTIES OUTPUT_NAME t_private_dir
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 
+# The recording of an owner's play (app/jni/record.h, round 150), as build/app/t_record.
+add_executable(app_t_record tests/app/t_record.cpp)
+target_include_directories(app_t_record PRIVATE app/jni)
+target_compile_options(app_t_record PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(app_t_record PROPERTIES OUTPUT_NAME t_record
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
+# R3's counter (app/jni/counter.h, round 150), as build/app/t_counter.
+add_executable(app_t_counter tests/app/t_counter.cpp)
+target_include_directories(app_t_counter PRIVATE app/jni)
+target_compile_options(app_t_counter PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(app_t_counter PROPERTIES OUTPUT_NAME t_counter
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
 # The app's blit (app/jni/blit.h, round 149): its placement and its shaders run on the host's GLES
 # 3.2 and read back, as build/app/g_blit.
 add_executable(app_g_blit tests/app/g_blit.cpp)

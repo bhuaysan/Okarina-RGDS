@@ -68,6 +68,8 @@
 #include "input.h"
 #include "fshader.h"
 #include "private_dir.h"
+#include "record.h"
+#include "counter.h"
 #include "profile.h"
 #include "replay.h"
 #include "targets.h"
@@ -127,6 +129,12 @@ std::atomic<bool> g_quit{false}, g_running{false};
 // once running() is false; the owner took a renderer's stop, whose screens stay frozen, for a
 // hang). Written by the render thread before g_running goes false, read by the UI thread after.
 char g_end_text[400] = "";
+// Round 150 (ROADMAP item 110, counter.h): R3's counter of new pictures a second. g_counter is
+// the UI thread's toggle (Input.java, counter()), read by the render thread at each present;
+// g_counter_allowed is false in a measurement run (--ei measure, --ei profile, --es input), where
+// R3 changes nothing. Both are set off by start(): the counter is hidden at every run's start.
+std::atomic<bool> g_counter{false}, g_counter_allowed{false};
+std::atomic<int> g_counter_drawn{-1};   // the value drawn last (-1: none), for the hide's line
 bool g_thread_live = false;  // the UI thread's: g_thread is to be joined
 EGLDisplay g_display = EGL_NO_DISPLAY;
 EGLContext g_context = EGL_NO_CONTEXT;
@@ -295,6 +303,7 @@ struct DisplayClock {
     uint64_t id;
     int64_t target;  // the refresh it was queued for; 0: not queued
   };
+  counter::Rate rate;  // round 150: the top screen's new pictures a second, for R3's counter
   // Per screen: the pictures swapped and not yet resolved, oldest first; the present time of the
   // last one resolved (0: none, or the chain was broken); the counts.
   struct Screen {
@@ -438,6 +447,7 @@ struct DisplayClock {
       } else if (t == kInvalid) {
         ++c.not_shown;
       } else {
+        if (i == 0) rate.picture(t);  // round 150: a new picture shown on the top screen
         if (c.last != 0) {
           const int64_t r = (t - c.last + kRefresh / 2) / kRefresh;
           if (r < 1) ++c.same;
@@ -521,6 +531,25 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   glUniform1i(glGetUniformLocation(program, "rows"), GLint(width));
   glBindVertexArray(vao);
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  // Round 150 (ROADMAP item 110): R3's counter, the top screen's new pictures in the last whole
+  // second of the display's clock (counter.h), as digits in the bar above the image; nothing
+  // before the first second is complete. A present time comes a few refreshes after its swap:
+  // seconds are closed 200 ms behind now, so that a second's last pictures are in it.
+  if (index == 0 && g_counter.load(std::memory_order_relaxed)) {
+    clock.rate.advance(int64_t(now_ns()) - 200000000);
+    if (clock.rate.last >= 0) {
+      int r[21][4];
+      const int n = counter::rects(uint32_t(clock.rate.last), 12, 11, s.height, r);
+      g_counter_drawn.store(clock.rate.last, std::memory_order_relaxed);
+      glEnable(GL_SCISSOR_TEST);
+      glClearColor(1.0f, 0.85f, 0.2f, 1.0f);
+      for (int k = 0; k < n; ++k) {
+        glScissor(r[k][0], r[k][1], r[k][2], r[k][3]);
+        glClear(GL_COLOR_BUFFER_BIT);
+      }
+      glDisable(GL_SCISSOR_TEST);
+    }
+  }
   if (g_opt.profile == 2) glFinish();
   const int64_t target = clock.queue_picture(index, display, surface);  // round 130
   if (picture) clock.swapping(index, display, surface, target);
@@ -1043,6 +1072,46 @@ bool park(Run& r, bool sound, const boundary::Control& c) {
   return true;
 }
 
+// Round 150 (ROADMAP item 104, record.h): a run without an input script (the owner's play) is
+// recorded. Makes <files>/recordings (0700), deletes the oldest recordings but kRecordKeep - 1,
+// makes the new one named by the start time and copies the save directory `save` into it as it
+// is before the guest starts. *dir is the new recording's directory; false (and a FAIL line)
+// when there is none: the run then goes on unrecorded, the play is not stopped for its record.
+bool record_begin(const char* save, char* dir, size_t dir_size) {
+  char top[1200], why[128], name[32], base[24];
+  snprintf(top, sizeof top, "%s/recordings", g_opt.files);
+  if (private_dir(top, why, sizeof why) == PrivateDir::kRefused) {
+    LOG("FAIL record: %s refused: %s; the run is not recorded", top, why);
+    return false;
+  }
+  int deleted = 0;
+  if (!record_prune(top, kRecordKeep - 1, &deleted))
+    LOG("FAIL record: the old recordings in %s could not all be deleted (%d were)", top, deleted);
+  record_name(time(nullptr), base, sizeof base);
+  for (int i = 1;; ++i) {
+    if (i == 1) snprintf(name, sizeof name, "%s", base);
+    else snprintf(name, sizeof name, "%s-%d", base, i);
+    snprintf(dir, dir_size, "%s/%s", top, name);
+    if (mkdir(dir, 0700) == 0) break;
+    if (errno != EEXIST || i == 9) {
+      LOG("FAIL record: cannot make %s: %s; the run is not recorded", dir, strerror(errno));
+      return false;
+    }
+  }
+  char copy[1400];
+  snprintf(copy, sizeof copy, "%s/save", dir);
+  uint32_t files = 0;
+  uint64_t bytes = 0;
+  if (!record_copy_tree(save, copy, &files, &bytes)) {
+    LOG("FAIL record: the save %s was not copied whole (%u files); the run is not recorded", save,
+        files);
+    return false;
+  }
+  LOG("record: %s, the save before the run copied (%u files, %llu bytes), %d older deleted", dir,
+      files, (unsigned long long)bytes, deleted);
+  return true;
+}
+
 void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint program,
           GLuint vao, GpuTimer& gpu_timer, DisplayClock& clock) {
   char path[1200], guest[1200], image[1300], frames[32], save[1300], log[1200], romfs[1300];
@@ -1110,13 +1179,28 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     LOG("FAIL out of memory");
     return end(r, "start-up: no replay session");
   }
+  // Round 150: an owner's play (no input script) is recorded (record_begin). Its log is the
+  // recording's guest.log, and <files>/guest.log a symlink to it; any other run writes
+  // <files>/guest.log itself, made anew (a symlink of an earlier run is removed, never followed).
+  char rec[1300], rec_input[1400], rec_log[1400];
+  const bool recorded = g_opt.input[0] == '\0' && record_begin(save, rec, sizeof rec);
+  unlink(log);
+  if (recorded) {
+    snprintf(rec_input, sizeof rec_input, "%s/play.input", rec);
+    snprintf(rec_log, sizeof rec_log, "%s/guest.log", rec);
+    char target[1400];
+    snprintf(target, sizeof target, "%s", rec + strlen(g_opt.files) + 1);   // recordings/<name>
+    strncat(target, "/guest.log", sizeof target - strlen(target) - 1);
+    if (symlink(target, log) != 0) LOG("FAIL record: %s -> %s: %s", log, target, strerror(errno));
+  }
   posix_spawn_file_actions_t actions;
   posix_spawn_file_actions_init(&actions);
-  posix_spawn_file_actions_addopen(&actions, 1, log, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  posix_spawn_file_actions_addopen(&actions, 1, recorded ? rec_log : log,
+                                   O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
   posix_spawn_file_actions_adddup2(&actions, 1, 2);
   char* argv[] = {guest, image, const_cast<char*>("--frames"), frames,
                   const_cast<char*>("--save-dir"), save, const_cast<char*>("--boundary"), path,
-                  nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+                  nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
   int argc = 8;
   if (g_opt.profile != 0) {  // round 089: the guest's stages, every 100 frames, into guest.log
     argv[argc++] = const_cast<char*>("--measure");
@@ -1133,6 +1217,10 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     argv[argc++] = const_cast<char*>("--input-script");
     argv[argc++] = input;
   }
+  if (recorded) {  // round 150: what HID takes from this app, as a script (guest-process.md 11)
+    argv[argc++] = const_cast<char*>("--record-input");
+    argv[argc++] = rec_input;
+  }
   // Review 197 N8: a run ended during its start (stop() or a takeover during the depth check)
   // starts no guest only to ask it to stop and kill it.
   if (g_quit) {
@@ -1148,8 +1236,9 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     sp = posix_spawn(&child, guest, &actions, nullptr, argv, environ);
   posix_spawn_file_actions_destroy(&actions);
   LOG("guest started: %s pid %d (spawn %d), image %s, romfs %s, save %s, frames %s, wait %d ms, "
-      "swap interval %d, input %s", guest, int(child), sp, image, g_opt.romfs[0] ? romfs : "none",
-      save, frames, g_opt.wait_ms, g_opt.interval, g_opt.input[0] ? input : "none");
+      "swap interval %d, input %s, record %s", guest, int(child), sp, image,
+      g_opt.romfs[0] ? romfs : "none", save, frames, g_opt.wait_ms, g_opt.interval,
+      g_opt.input[0] ? input : "none", recorded ? rec_input : "none");
   if (sp != 0) {
     child = -1;
     LOG("FAIL the guest could not be started: posix_spawn %d (%s)", sp, strerror(sp));
@@ -1356,8 +1445,11 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
           shown = false;
           continue;
         }
+        // Round 150: with R3's counter on, every new picture's present time is collected too
+        // (never in a measurement run: the counter is off there).
         if (!present(display, context, screen[i], image, rows[i], program, vao, i, &swap, clock,
-                     counted && g_opt.profile != 0 && changed)) {
+                     ((counted && g_opt.profile != 0) || g_counter.load(std::memory_order_relaxed)) &&
+                         changed)) {
           LOG("FAIL present display %d: EGL error 0x%x", g_opt.display[i], eglGetError());
           ok = false;
         }
@@ -1739,7 +1831,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
     jstring save,
     jstring input,
     jstring fault,
-    jint quiet_ms, jint skip) {
+    jint quiet_ms, jint skip, jint counter_on) {
   if (g_run_id != 0) {
     LOG("start: run %llu is still held by an activity that has not ended: it is ended first",
         (unsigned long long)g_run_id);
@@ -1774,6 +1866,14 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
   g_opt.quiet_ms = quiet_ms;
   g_opt.skip = skip;
   g_opt.display[0] = top_display, g_opt.display[1] = bottom_display;
+  // Round 150: R3's counter, hidden at the start, and never shown in a measurement run - unless
+  // --ei counter 1 asks for it (the device run's fix brief: item 110's cost row is measured with
+  // it on), which shows it from the start, in any run, and lets R3 toggle it there.
+  g_counter.store(counter_on == 1);
+  g_counter_drawn.store(-1);
+  g_counter_allowed.store(counter_on == 1 ||
+                          (measure_s <= 0 && profile == 0 && g_opt.input[0] == '\0'));
+  if (counter_on == 1) LOG("counter: shown from the start (--ei counter 1)");
   g_quit.store(false);
   g_quit_why.store("the activity ended");
   g_end_text[0] = '\0';
@@ -1790,6 +1890,19 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
 }
 
 // Whether run `id` is going on (Main.java: a new intent while it is is ignored).
+// Round 150 (ROADMAP item 110): Input.java's R3, on the UI thread: shows or hides the counter of
+// new pictures a second; in a measurement run it stays hidden.
+extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_counter(JNIEnv*, jclass) {
+  if (!g_counter_allowed.load()) {
+    LOG("counter: not in a measurement run (--ei measure, --ei profile or --es input)");
+    return;
+  }
+  const bool on = !g_counter.load();
+  g_counter.store(on);
+  if (on) LOG("counter: shown");
+  else LOG("counter: hidden; it showed %d new pictures a second last", g_counter_drawn.load());
+}
+
 extern "C" JNIEXPORT jboolean JNICALL Java_dev_oot3dnative_app_Main_running(JNIEnv*, jclass,
                                                                           jlong id) {
   return uint64_t(id) == g_run_id && g_running.load() ? 1 : 0;

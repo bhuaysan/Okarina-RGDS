@@ -158,9 +158,12 @@ extern "C" jlong Java_dev_oot3dnative_app_Main_start(
     JNIEnv* env, jclass, jobject top, jobject bottom, jint top_display, jint bottom_display,
     jstring files, jstring libs, jint frames, jint interval, jint warmup_s, jint measure_s,
     jint wait_ms, jint depthcheck, jint profile, jint audio, jint audio_hw, jstring image,
-    jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms, jint skip);
+    jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms, jint skip,
+    jint counter);
 extern "C" void Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_oot3dnative_app_Input_touch(JNIEnv*, jclass, jboolean, jfloat, jfloat);
+extern "C" void Java_dev_oot3dnative_app_Input_mark(JNIEnv*, jclass);
+extern "C" void Java_dev_oot3dnative_app_Input_counter(JNIEnv*, jclass);
 bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed);  // app.cpp
 int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t latency,
                         int64_t period);  // app.cpp, round 130
@@ -202,6 +205,8 @@ struct Args {
   int warmup = 0, measure = 0, profile = 0;  // round 111
   int skip = 0;                              // round 115
   int interval = 1;                          // falsify round 130
+  const char* input = "";                    // round 150: the input script's name; "" = none
+  int counter = 0;                           // round 150: --ei counter
 };
 
 JNIEnv g_env;
@@ -212,8 +217,8 @@ jlong start(const Args& a) {
   g_run = Java_dev_oot3dnative_app_Main_start(
       &g_env, nullptr, reinterpret_cast<jobject>(&g_surface[0]),
       reinterpret_cast<jobject>(&g_surface[1]), 2, 0, js(g_files), js(g_libs), a.frames, a.interval, a.warmup, a.measure,
-      100, a.depthcheck, a.profile, a.audio, 8, js(a.image), js(""), js("save"), js(""), js(a.fault),
-      a.quiet, a.skip);
+      100, a.depthcheck, a.profile, a.audio, 8, js(a.image), js(""), js("save"), js(a.input), js(a.fault),
+      a.quiet, a.skip, a.counter);
   return g_run;
 }
 
@@ -258,6 +263,47 @@ void check_released(const char* when) {
 bool reaped(int pid) {
   int status;
   return pid > 0 && waitpid(pid, &status, WNOHANG) == -1 && errno == ECHILD;
+}
+
+// Round 150: the whole content of a file (at most 4095 bytes), "" when it cannot be read.
+const char* slurp(const char* path) {
+  static char buf[4096];
+  buf[0] = 0;
+  const int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return buf;
+  const ssize_t n = read(fd, buf, sizeof buf - 1);
+  buf[n > 0 ? n : 0] = 0;
+  close(fd);
+  return buf;
+}
+// Round 150: the names of the recordings in <files>/recordings, sorted, joined by '|'.
+const char* recordings() {
+  static char out[2048];
+  static char names[32][256];
+  char dir[1300];
+  snprintf(dir, sizeof dir, "%s/recordings", g_files);
+  int n = 0;
+  if (DIR* d = opendir(dir)) {
+    while (struct dirent* e = readdir(d))
+      if (e->d_name[0] != '.' && n < 32) snprintf(names[n++], sizeof names[0], "%s", e->d_name);
+    closedir(d);
+  }
+  qsort(names, size_t(n), sizeof names[0],
+        [](const void* x, const void* y) { return strcmp((const char*)x, (const char*)y); });
+  out[0] = 0;
+  for (int i = 0; i < n; ++i) {
+    strncat(out, names[i], sizeof out - strlen(out) - 1);
+    strncat(out, "|", sizeof out - strlen(out) - 1);
+  }
+  return out;
+}
+void put_file(const char* path, const char* text) {
+  const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  if (fd >= 0) {
+    if (write(fd, text, strlen(text)) < 0) {
+    }
+    close(fd);
+  }
 }
 
 // Falsify round 144: the guest's audio wait mark as the app last set it (boundary.h Control's
@@ -1508,6 +1554,216 @@ int main(int argc, char** argv) {
     check(s >= 1.7 && s < 2.8, "the kill did not come 500 ms after the SIGTERM, and soon");
     check(reaped(guest_pid(0)), "the guest was not reaped");
     check(fake::streams_open() == 0, "a stream is left open");
+  } else if (strcmp(g_case, "record") == 0 || strcmp(g_case, "record-prune") == 0 ||
+             strcmp(g_case, "record-scripted") == 0) {
+    // Round 150 (ROADMAP item 104, app/jni/record.h). record: a run without an input script is
+    // recorded into recordings/<start time>/: the save as it was before the run (a nested file
+    // too), the guest's --record-input file (the fake guest writes it) and its log, which
+    // <files>/guest.log links to. record-prune: of 6 older recordings the 2 oldest are deleted
+    // (5 are left with the new one); a directory and a file whose names are not of the recording
+    // form stay. record-scripted: a run with an input script records nothing, and its guest.log
+    // is a file again, made anew where an earlier run's link (here dangling) was.
+    char d[1400], f[1500];
+    snprintf(d, sizeof d, "%s/save", g_files);
+    mkdir(d, 0700);
+    snprintf(d, sizeof d, "%s/save/savedata", g_files);
+    mkdir(d, 0700);
+    snprintf(f, sizeof f, "%s/save00.bin", d);
+    put_file(f, "the save before");
+    snprintf(f, sizeof f, "%s/save/top.bin", g_files);
+    put_file(f, "top");
+    snprintf(d, sizeof d, "%s/recordings", g_files);
+    const bool prune = strcmp(g_case, "record-prune") == 0;
+    const bool scripted = strcmp(g_case, "record-scripted") == 0;
+    if (prune) {
+      mkdir(d, 0700);
+      for (int i = 1; i <= 6; ++i) {
+        snprintf(f, sizeof f, "%s/20200101-00000%d", d, i);
+        mkdir(f, 0700);
+        snprintf(f, sizeof f, "%s/20200101-00000%d/play.input", d, i);
+        put_file(f, "old");
+      }
+      snprintf(f, sizeof f, "%s/notes", d);
+      mkdir(f, 0700);
+      snprintf(f, sizeof f, "%s/20200101-000000-x", d);
+      put_file(f, "not a recording's name");
+    }
+    char log[1400];
+    snprintf(log, sizeof log, "%s/guest.log", g_files);
+    if (scripted) check(symlink("recordings/gone/guest.log", log) == 0, "cannot plant the link");
+    Args a;
+    if (scripted) a.input = "walk.input";
+    start(a);
+    const char* end = fake::log_wait("END ", 5000);
+    check(end != nullptr && strncmp(end, "END ok:", 7) == 0, "the run did not end ok");
+    const char* names = recordings();
+    struct stat st;
+    if (scripted) {
+      check(names[0] == 0, "a scripted run made a recording");
+      check(fake::log_lines("record: ") == 0, "a scripted run logged a recording");
+      check(lstat(log, &st) == 0 && S_ISREG(st.st_mode), "guest.log is not a file");
+      check(strstr(slurp(log), "fake guest: frames") != nullptr, "guest.log is not this run's");
+      check(strstr(slurp(log), "fake guest: record") == nullptr, "the guest was given --record-input");
+      const char* g = fake::log_wait("guest started:", 0);
+      check(g != nullptr && strstr(g, ", record none") != nullptr, "the start line names a record");
+    } else {
+      // The new recording: the entry of 15 characters that is not one planted (2020...).
+      char name[64] = "";
+      for (const char* e = names; *e != 0;) {
+        const char* bar = strchr(e, '|');
+        if (bar - e == 15 && strncmp(e, "20200101", 8) != 0) snprintf(name, sizeof name, "%.15s", e);
+        e = bar + 1;
+      }
+      char want[2048];
+      if (prune) {
+        snprintf(want, sizeof want, "20200101-000000-x|20200101-000003|20200101-000004|"
+                 "20200101-000005|20200101-000006|%s|notes|", name);
+        check(strcmp(names, want) == 0, "the oldest two were not the ones deleted");
+        check(fake::log_wait("record: ", 0) != nullptr &&
+                  strstr(fake::log_wait("record: ", 0), ", 2 older deleted") != nullptr,
+              "the record line does not count 2 deleted");
+      } else {
+        snprintf(want, sizeof want, "%s|", name);
+        check(strcmp(names, want) == 0, "not exactly one recording");
+      }
+      check(strlen(name) == 15 && name[8] == '-', "the recording is not named by its start time");
+      snprintf(f, sizeof f, "%s/%s/save/savedata/save00.bin", d, name);
+      check(strcmp(slurp(f), "the save before") == 0, "the nested save file was not copied");
+      check(lstat(f, &st) == 0 && (st.st_mode & 0777) == 0600, "the copy is not 0600");
+      snprintf(f, sizeof f, "%s/%s/save/top.bin", d, name);
+      check(strcmp(slurp(f), "top") == 0, "the save's top file was not copied");
+      snprintf(f, sizeof f, "%s/%s", d, name);
+      check(lstat(f, &st) == 0 && (st.st_mode & 0777) == 0700, "the recording is not 0700");
+      snprintf(f, sizeof f, "%s/%s/play.input", d, name);
+      check(strcmp(slurp(f), "# fake guest record\n") == 0, "the guest's record is not there");
+      snprintf(f, sizeof f, "%s/%s/guest.log", d, name);
+      check(strstr(slurp(f), "fake guest: frames") != nullptr, "the recording has not the guest's log");
+      char target[256] = "";
+      const ssize_t tn = readlink(log, target, sizeof target - 1);
+      target[tn > 0 ? tn : 0] = 0;
+      snprintf(want, sizeof want, "recordings/%s/guest.log", name);
+      check(strcmp(target, want) == 0, "guest.log does not link to the recording's log");
+      const char* g = fake::log_wait("guest started:", 0);
+      snprintf(want, sizeof want, ", record %s/%s/play.input", d, name);
+      check(g != nullptr && strstr(g, want) != nullptr, "the start line does not name the record");
+    }
+  } else if (strcmp(g_case, "counter") == 0 || strcmp(g_case, "counter-measure") == 0 ||
+             strcmp(g_case, "counter-scripted") == 0) {
+    // Round 150 (ROADMAP item 110). counter: a guest paced at 60 Hz whose screens change on every
+    // second frame, the fake display with present times and queueing: hidden at the start (no
+    // digit drawn), R3 shows it - digits drawn (scissored clears) - and R3 hides it again, the
+    // hide's line naming 28-32 new pictures a second (30: every second refresh), and no digit is
+    // drawn after. counter-measure (--ei profile 1) and counter-scripted (--es input): R3 is
+    // refused by name and nothing is drawn.
+    const bool on = strcmp(g_case, "counter") == 0;
+    fake::frame_timestamps(1);
+    fake::present_queue(1);
+    fake::screen_change_every(2);
+    Args a;
+    a.image = "paced";
+    a.frames = 300;
+    a.skip = 4;
+    if (strcmp(g_case, "counter-measure") == 0) a.profile = 1;
+    if (strcmp(g_case, "counter-scripted") == 0) a.input = "walk.input";
+    start(a);
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no frame shown");
+    usleep(500000);
+    check(fake::scissor_clears() == 0, "digits drawn before R3");
+    Java_dev_oot3dnative_app_Input_counter(&g_env, nullptr);
+    usleep(2500000);
+    const int drawn = fake::scissor_clears();
+    if (on) {
+      check(fake::log_wait("counter: shown", 0) != nullptr, "R3 did not show the counter");
+      check(drawn > 0, "no digit drawn while shown");
+      Java_dev_oot3dnative_app_Input_counter(&g_env, nullptr);
+      const char* h = fake::log_wait("counter: hidden; it showed ", 1000);
+      int rate = -1;
+      check(h != nullptr && sscanf(h, "counter: hidden; it showed %d", &rate) == 1, "no hide line");
+      printf("counter: %d new pictures a second shown, %d scissored clears\n", rate, drawn);
+      check(rate >= 28 && rate <= 32, "the counter did not show about 30 new pictures a second");
+      usleep(300000);
+      const int after = fake::scissor_clears();
+      usleep(500000);
+      check(fake::scissor_clears() == after, "digits drawn after R3 hid the counter");
+    } else {
+      check(fake::log_wait("counter: not in a measurement run", 0) != nullptr,
+            "R3 was not refused by name in a measurement run");
+      check(fake::log_lines("counter: shown") == 0 && drawn == 0, "the counter showed in a measurement run");
+    }
+    const char* end = fake::log_wait("END ", 20000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+  } else if (strcmp(g_case, "counter-forced") == 0) {
+    // Round 150 (the device run's fix brief): --ei counter 1 shows the counter from the start in a
+    // measured run (--ei profile 1, a 2 s window), without R3; the same run without the extra
+    // draws nothing (counter-measure).
+    fake::frame_timestamps(1);
+    fake::present_queue(1);
+    fake::screen_change_every(2);
+    Args a;
+    a.image = "paced";
+    a.frames = 300;
+    a.skip = 4;
+    a.profile = 1;
+    a.measure = 2;
+    a.counter = 1;
+    start(a);
+    check(fake::log_wait("counter: shown from the start (--ei counter 1)", 5000) != nullptr,
+          "the extra did not show the counter");
+    const char* end = fake::log_wait("END ", 20000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    check(fake::scissor_clears() > 0, "no digit drawn with --ei counter 1");
+    check(fake::log_wait("MEASURE pictures on the display, top: ", 0) != nullptr,
+          "the measured run has no display line");
+  } else if (strcmp(g_case, "counter-restart") == 0) {
+    // Round 150: the counter shown in one run is hidden at the next run's start (am start after
+    // a run, onNewIntent: a second start() in the same process).
+    fake::frame_timestamps(1);
+    fake::screen_change_every(2);
+    for (int run = 0; run < 2; ++run) {
+      Args a;
+      a.image = "paced";
+      a.frames = 200;
+      const int from = fake::log_count();
+      start(a);
+      check(fake::log_wait("first frame shown", 5000, from) != nullptr, "no first frame");
+      if (run == 0) {
+        Java_dev_oot3dnative_app_Input_counter(&g_env, nullptr);
+        usleep(2000000);
+        check(fake::scissor_clears() > 0, "the first run drew no digit");
+      } else {
+        const int before = fake::scissor_clears();
+        usleep(2000000);
+        check(fake::scissor_clears() == before, "the second run drew digits without R3");
+      }
+      check(fake::log_wait("END ", 10000, from) != nullptr, "the run did not end");
+      for (int i = 0; i < 100 && running(); ++i) usleep(10000);
+      stop();
+    }
+  } else if (strcmp(g_case, "mark") == 0) {
+    // Round 150: L3 (Input.java's mark()) before the run marks nothing; during the run each press
+    // is one more in the boundary's app_mark (0x1c0), logged with its count.
+    Java_dev_oot3dnative_app_Input_mark(&g_env, nullptr);
+    check(fake::log_wait("input: mark: no run to mark", 0) != nullptr, "a mark before the run");
+    fake::frame_ms(50);
+    Args a;
+    a.frames = 40;
+    start(a);
+    check(fake::log_wait("guest started:", 5000) != nullptr, "no guest");
+    usleep(300000);
+    Java_dev_oot3dnative_app_Input_mark(&g_env, nullptr);
+    Java_dev_oot3dnative_app_Input_mark(&g_env, nullptr);
+    check(fake::log_wait("input: mark 1 written for the guest", 0) != nullptr &&
+              fake::log_wait("input: mark 2 written for the guest", 0) != nullptr,
+          "the marks were not logged with their counts");
+    char path[1300];
+    snprintf(path, sizeof path, "%s/boundary.bin", g_files);
+    uint32_t v = 0;
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    check(fd >= 0 && pread(fd, &v, sizeof v, 0x1c0) == ssize_t(sizeof v) && v == 2,
+          "app_mark is not 2");
+    if (fd >= 0) close(fd);
+    const char* end = fake::log_wait("END ", 8000);
+    check(end != nullptr && strncmp(end, "END ok:", 7) == 0, "the run did not end ok");
   } else if (strncmp(g_case, "save-", 5) == 0 || strncmp(g_case, "shader-", 7) == 0) {
     // Round 128 (blocker 94): the save and shader-cache directories are the app's own and 0700.
     const bool save = g_case[0] == 's' && g_case[1] == 'a';
