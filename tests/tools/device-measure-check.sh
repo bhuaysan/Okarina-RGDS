@@ -8,6 +8,7 @@
 #   logcat.txt   what `logcat -d -s OOT3D` shows   guest.txt    files/guest.log
 #   fail-start   present: the first `am start` exits 1 (consumed)
 #   stay.txt     the "previous" stay_on_while_plugged_in
+#   uid.txt      what `id -u` prints (round 155, --trace; absent: 0)
 set -u
 W=$1
 here=$(cd "$(dirname "$0")/../.." && pwd)
@@ -24,6 +25,7 @@ echo "$*" >>"$FAKE/calls.txt"
 case $1 in
   devices) cat "$FAKE/devices.txt" ;;
   install) exit 0 ;;
+  pull) echo "trace of $2" >"$3" ;;
   logcat) [ "$2" = -c ] && exit 0; cat "$FAKE/logcat.txt" ;;
   shell)
     shift
@@ -34,6 +36,7 @@ case $1 in
       *"am start"*) if [ -e "$FAKE/fail-start" ]; then rm "$FAKE/fail-start"; exit 1; fi ;;
       *"run-as"*"guest.log"*) cat "$FAKE/guest.txt" ;;
       *thermalservice*) echo "Thermal Status: 0" ;;
+      "id -u") if [ -e "$FAKE/uid.txt" ]; then cat "$FAKE/uid.txt"; else echo 0; fi ;;
     esac ;;
 esac
 exit 0
@@ -179,5 +182,34 @@ setup "$ONE" 40000
 DM_ADB="$W/adb" DM_POLL=0 DM_TIMEOUT=3 sh "$SP/device-measure.sh" sword-route-audio 1 --commit abc1234 \
   --out "$W/out space" >"$W/o19" 2>&1; rc=$?
 ck "a path with a space: both default tools ran with their 3 and 2 arguments" $([ $rc -eq 0 ] && has "$W/o19" 'perf: END space-stub sword-route-audio 3' && has "$W/o19" 'perf: CHECK space-stub sword-route-audio 2' && [ -s "$W/out space/sword-route-audio-1.log" ]; echo $?)
+
+# 13. round 155: --trace <s>. Our own ftrace instance on the mono clock, its ring in RAM, is started
+# before am start with a timer that stops it <s> s later; after the run's end (before the logs) the
+# ring is copied out, pulled beside the log and deleted on the device; without a root shell the
+# option is refused before anything runs; an interrupted run still removes the instance.
+setup "$ONE" 40000
+run "$W/o20" sword-route-audio 1 --trace 150 --out "$W/out20"; rc=$?
+s1=$(lineno $C 'echo mono >'); a1=$(lineno $C 'am start'); c1=$(lineno $C 'cat /sys/kernel/tracing/instances/oot3d-measure/trace >'); o1=$(lineno $C 'rmdir /sys/kernel/tracing/instances/oot3d-measure'); l1=$(grep -n 'logcat -d' $C | tail -n 1 | cut -d: -f1)
+ck "--trace: started (mono clock, both events, a 150 s timer) before am start, copied out and removed after it, before the logs" $([ $rc -eq 0 ] && grep -q 'echo mono > /sys/kernel/tracing/instances/oot3d-measure/trace_clock' $C && grep -q 'sched_wakeup/enable && echo 1' $C && grep -q "sleep 150; echo 0 > /sys/kernel/tracing/instances/oot3d-measure/tracing_on" $C && [ "$s1" -lt "$a1" ] && [ "$a1" -lt "$c1" ] && [ "$c1" -lt "$o1" ] && [ "$o1" -lt "$l1" ]; echo $?)
+ck "--trace: pulled to <out>/<tag>.trace and deleted on the device" $(grep -q 'trace of /data/local/tmp/oot3ds/measure-trace/sword-route-audio-1.trace' "$W/out20/sword-route-audio-1.trace" && grep -q 'rm -f /data/local/tmp/oot3ds/measure-trace/sword-route-audio-1.trace' $C; echo $?)
+ck "--trace: the global trace is never touched" $(! grep -qE '/sys/kernel/tracing/(tracing_on|trace_clock|events|trace )' $C; echo $?)
+setup "$ONE" 40000
+echo 2000 >"$FAKE/uid.txt"
+run "$W/o21" sword-route-audio 1 --trace 150 --out "$W/out21"; rc=$?
+ck "--trace without root: exit 2, nothing run" $([ $rc -eq 2 ] && has "$W/o21" 'needs a root adb shell' && ! grep -qE 'am start|force-stop' $C; echo $?)
+setup "$ONE" 40000
+run "$W/o22" sword-route-audio 1 --out "$W/out22"
+ck "no --trace: no tracing call" $(! grep -q 'tracing' $C && ! grep -q 'id -u' $C; echo $?)
+setup "$ONE" 40000
+run "$W/o23" sword-route-audio 1 --trace x --out "$W/out23"; rc=$?
+ck "--trace without whole seconds: exit 2, nothing run" $([ $rc -eq 2 ] && ! grep -q 'am start' $C; echo $?)
+setup "$ONE" 40000
+printf 'nothing yet\n' >"$FAKE/logcat.txt"
+DM_POLL=1 DM_TIMEOUT=100 DM_ADB="$W/adb" DM_ATTR=true DM_CHECK=true \
+  sh "$SCRIPT" sword-route-audio 1 --trace 150 --out "$W/out24" >"$W/o24" 2>&1 &
+pid=$!
+t=0; while [ $t -lt 50 ] && ! grep -q 'am start' $C 2>/dev/null; do sleep 0.2; t=$((t + 1)); done
+kill -TERM $pid; wait $pid; rc=$?
+ck "--trace, TERM during the run: exit 130, the instance removed" $([ $rc -eq 130 ] && grep -q 'rmdir /sys/kernel/tracing/instances/oot3d-measure' $C; echo $?)
 
 if [ $bad -eq 0 ]; then echo "DEVICE MEASURE CHECK: PASS $n cases"; else echo "DEVICE MEASURE CHECK: FAIL $bad of $n"; exit 1; fi

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Round 152 (ROADMAP item 112): one measured device run, done the same way every time.
 #
-# Usage: sh tools/device-measure.sh <profile> <n> [--apk <apk>] [--commit <hash>] [--out <dir>] [--cold] [--extra '<am extras>']
+# Usage: sh tools/device-measure.sh <profile> <n> [--apk <apk>] [--commit <hash>] [--out <dir>] [--cold] [--extra '<am extras>'] [--trace <s>]
 #   <profile>  one of the docs/perf.md "Profiles" (the mapping to the app's extras is PROFILE_EXTRAS below)
 #   <n>        the number of measured runs
 #   --apk      adb install -r it first, then one discarded run of the profile (logged as discarded)
@@ -11,6 +11,17 @@
 #   --out      where the logs go (default build/measure/<profile>-<date>)
 #   --cold     village-cold-shaders only: empty files/shader-cache first (default: warm, printed)
 #   --extra    more `am start` extras, appended after the profile's (the last one of a name wins)
+#   --trace <s>  round 155: also record the scheduler system-wide (needs a root adb shell, as the
+#              RG DS's userdebug build gives): an ftrace instance `oot3d-measure` of its own (the
+#              global trace, which Android's tracing uses, is not touched) with the events
+#              sched_switch and sched_wakeup on trace_clock "mono" (CLOCK_MONOTONIC, the clock of the
+#              app's "LATE: window origin" line), from just before `am start` until <s> seconds after
+#              it, into the instance's ring buffer in RAM (DM_TRACE_KB per core, default 65536;
+#              overwritten when full, so it holds the last stretch before <s> - streaming it out
+#              during the run was tried first: 8 MB/s of text, its writer itself a competitor).
+#              After the run the ring is copied to /data/local/tmp/oot3ds/measure-trace/<tag>.trace,
+#              pulled to <out>/<tag>.trace and deleted on the device; `ps -A -T` 60 s into the run
+#              goes to <out>/<tag>.ps (thread names, nice, core).
 #
 # Per run: force-stop our app and H11's two (never uninstall, never pm clear), wake, dismiss the
 # keyguard, keep the screen on (the previous stay_on_while_plugged_in is restored by the EXIT trap,
@@ -40,21 +51,24 @@ here=$(cd "$(dirname "$0")" && pwd)
 attr() { if [ -n "${DM_ATTR:-}" ]; then $DM_ATTR "$@"; else python3 "$here/perf-attribute.py" "$@"; fi; }
 check() { if [ -n "${DM_CHECK:-}" ]; then $DM_CHECK "$@"; else sh "$here/perf-check.sh" "$@"; fi; }
 
-usage() { echo "usage: sh tools/device-measure.sh <profile> <n> [--apk <apk>] [--commit <hash>] [--out <dir>] [--cold] [--extra '<am extras>']" >&2; exit 2; }
+usage() { echo "usage: sh tools/device-measure.sh <profile> <n> [--apk <apk>] [--commit <hash>] [--out <dir>] [--cold] [--extra '<am extras>'] [--trace <s>]" >&2; exit 2; }
 [ $# -ge 2 ] || usage
 PROFILE=$1; N=$2; shift 2
-APK=; OUT=; EXTRA=; COLD=0; COMMIT=unknown
+APK=; OUT=; EXTRA=; COLD=0; COMMIT=unknown; TRACE=0; TRACE_S=0
 while [ $# -gt 0 ]; do
   case $1 in
     --apk) [ $# -ge 2 ] || usage; APK=$2; shift 2 ;;
     --commit) [ $# -ge 2 ] || usage; COMMIT=$2; shift 2 ;;
     --out) [ $# -ge 2 ] || usage; OUT=$2; shift 2 ;;
     --cold) COLD=1; shift ;;
+    --trace) [ $# -ge 2 ] || usage; TRACE=1; TRACE_S=$2; shift 2 ;;
     --extra) [ $# -ge 2 ] || usage; EXTRA=$2; shift 2 ;;
     *) usage ;;
   esac
 done
 case $N in ''|*[!0-9]*) usage ;; esac
+case $TRACE_S in ''|*[!0-9]*) echo "device-measure: --trace takes whole seconds" >&2; usage ;; esac
+TRACE_KB=${DM_TRACE_KB:-65536}
 case $COMMIT in unknown) ;; ''|*[!0-9a-f]*) echo "device-measure: --commit takes a hex commit hash" >&2; usage ;; esac
 [ "$N" -ge 1 ] || usage
 
@@ -92,10 +106,31 @@ else
   SER=$(printf '%s\n' "$cand" | awk '{print $1}')
 fi
 A() { "$ADB" -s "$SER" "$@"; }
+if [ "$TRACE" -eq 1 ]; then
+  u=$(A shell id -u 2>/dev/null | tr -d '\r' | head -n 1)
+  [ "$u" = 0 ] || { echo "device-measure: --trace needs a root adb shell (id -u gave '$u')" >&2; exit 2; }
+fi
+
+# --- round 155: the scheduler trace of --trace (an ftrace instance of our own) -----------------------
+TI=/sys/kernel/tracing/instances/oot3d-measure
+TD=/data/local/tmp/oot3ds/measure-trace
+trace_start() { # trace_start <tag>: the ring on, and off again TRACE_S seconds later (on the device)
+  A shell "mkdir -p $TD && { [ -d $TI ] || mkdir $TI; } && echo 0 > $TI/tracing_on && echo mono > $TI/trace_clock && echo $TRACE_KB > $TI/buffer_size_kb && echo 1 > $TI/options/overwrite && echo > $TI/trace && echo 1 > $TI/events/sched/sched_switch/enable && echo 1 > $TI/events/sched/sched_wakeup/enable && echo 1 > $TI/tracing_on && { nohup sh -c 'sleep $TRACE_S; echo 0 > $TI/tracing_on' >/dev/null 2>&1 </dev/null & echo \$! > $TD/$1.pid; }" >/dev/null 2>&1
+}
+trace_off() { # the ring stopped, the timer ended, the instance removed (also from the EXIT trap)
+  A shell "[ -d $TI ] || exit 0; echo 0 > $TI/tracing_on; for p in $TD/*.pid; do [ -f \$p ] && kill \$(cat \$p) 2>/dev/null; rm -f \$p; done; echo 0 > $TI/events/sched/sched_switch/enable; echo 0 > $TI/events/sched/sched_wakeup/enable; rmdir $TI" >/dev/null 2>&1
+}
+trace_stop() { # trace_stop <tag> <base>: stop, copy the ring out, pull, delete on the device
+  A shell "echo 0 > $TI/tracing_on; cat $TI/trace > $TD/$1.trace" >/dev/null 2>&1
+  trace_off
+  A pull "$TD/$1.trace" "$2.trace" >/dev/null 2>&1 || echo "device-measure: the trace of $1 could not be pulled" >&2
+  A shell "rm -f $TD/$1.trace $TD/$1.pid" >/dev/null 2>&1
+}
 
 # --- the screen: kept on for the runs, the previous setting restored on every way out -------------
 PREV=
 restore() {
+  [ "$TRACE" -eq 1 ] && [ -n "${SER:-}" ] && trace_off
   if [ -n "$PREV" ]; then
     [ "$PREV" = null ] && PREV=0
     A shell settings put global stay_on_while_plugged_in "$PREV" >/dev/null 2>&1
@@ -145,14 +180,19 @@ one_run() {
   A logcat -c >/dev/null 2>&1 || return 2
   save=m$(date +%s)$i
   start=$(date +%s)
-  A shell am start -n $APP/.Main $GAME $PROFILE_EXTRAS --es save "$save" $EXTRA >/dev/null 2>&1 || { echo "device-measure: am start failed" >&2; return 2; }
-  state=timeout; el=0
+  if [ "$TRACE" -eq 1 ]; then trace_start "$tag" || { echo "device-measure: the trace could not start" >&2; return 2; }; fi
+  A shell am start -n $APP/.Main $GAME $PROFILE_EXTRAS --es save "$save" $EXTRA >/dev/null 2>&1 || { echo "device-measure: am start failed" >&2; [ "$TRACE" -eq 1 ] && trace_stop "$tag" "$base"; return 2; }
+  state=timeout; el=0; psd=0
   while [ "$el" -lt "$WAIT" ]; do
     sleep "$POLL"; el=$((el + POLL))
+    if [ "$TRACE" -eq 1 ] && [ "$psd" -eq 0 ] && [ "$el" -ge 60 ]; then
+      A shell ps -A -T -o PID,TID,NI,PRI,PSR,CMD,NAME >"$base.ps" 2>/dev/null; psd=1
+    fi
     lc=$(A logcat -d -s OOT3D 2>/dev/null) || { echo "device-measure: logcat failed" >&2; return 2; }
     if printf '%s\n' "$lc" | grep -q 'FAIL'; then state=fail; break; fi
     if printf '%s\n' "$lc" | grep -q 'END ok'; then state=ok; break; fi
   done
+  [ "$TRACE" -eq 1 ] && trace_stop "$tag" "$base"
   A logcat -d -s OOT3D >"$base.log" 2>/dev/null || return 2
   A shell run-as $APP cat files/guest.log >"$base.guest.log" 2>/dev/null || : >"$base.guest.log"
   # the real program must have loaded: the guest's image line names a size of 1 MiB or more (the
