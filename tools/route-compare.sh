@@ -14,13 +14,21 @@
 # Environment: ROM (as tools/golden-check.sh), REF (the reference root; default <main
 #   checkout>/build/reference), CHECKPOINTS (another list), OURS (a directory already holding
 #   <top|bottom>-<frame>.png: nothing is run or replayed; tests use it with synthetic images),
-#   PICA_REPLAY.
+#   BUILD (the build directory holding guest/guest, import/code.elf and pica-replay; default
+#   build), PICA_REPLAY (default $BUILD/pica-replay),
+#   SAVE (round 149: a save directory to start the route from, e.g. one the game wrote when a
+#   scene's save was made). Its contents are copied into the run's fresh save dir, which the
+#   guest gets as --save-dir; the copy is made anew for every run and SAVE itself is only read,
+#   never written. SAVE needs a run of the real program: with OURS or a capture-dir it is an
+#   ERROR, as is a SAVE that is not a directory.
 # Prints one line per checkpoint and, last, exactly one of:
 #   picture: END                                          every checkpoint within its tolerance
 #   picture: DIFF <route> <checkpoint> max <n> at <x,y>   the one furthest over its tolerance
 #   picture: ERROR <what>                                 it could not compare (exit 2)
 # Exit 0 END, 1 DIFF, 2 ERROR. That last line is picture mode's work source (the skill, §1).
 set -eu
+# SAVE may be relative to the caller's directory: made absolute before the cd below
+case ${SAVE:-} in ''|/*) ;; *) SAVE=$PWD/$SAVE ;; esac
 cd "$(dirname "$0")/.."
 err() { echo "picture: ERROR $*"; exit 2; }
 ROUTE=${1:-}
@@ -31,7 +39,14 @@ CPS=${CHECKPOINTS:-docs/input/$ROUTE.checkpoints}
 COMMON=$(git rev-parse --git-common-dir) || err "not a git checkout"
 MAIN=$(cd "$COMMON/.." && pwd)
 REF=${REF:-$MAIN/build/reference}
-PR=${PICA_REPLAY:-build/pica-replay}
+BUILD=${BUILD:-build}
+PR=${PICA_REPLAY:-$BUILD/pica-replay}
+SAVE=${SAVE:-}
+if [ -n "$SAVE" ]; then
+  [ -d "$SAVE" ] || err "SAVE $SAVE is not a directory"
+  [ -z "${OURS:-}" ] || err "SAVE needs a run of the real program, but OURS runs nothing"
+  [ -z "$CAP" ] || err "SAVE needs a run of the real program, but a capture-dir is reused"
+fi
 ROM=${ROM:-"/home/ben/Projects/3DS Port OoT/Legend of Zelda, The - Ocarina of Time 3D (USA) (En,Fr,Es) (Rev 1).cci:0x2fd800:0x1c00c3f0"}
 
 WORK=$(mktemp -d)
@@ -46,14 +61,17 @@ else
   FRAMES=$(sed 's/#.*//' "$CPS" | awk 'NF { print $2 }' | sort -n -u)
   [ -n "$FRAMES" ] || err "$CPS lists no checkpoint"
   LAST=$(echo "$FRAMES" | tail -n 1)
-  for f in "$PR" build/guest/guest build/import/code.elf; do [ -e "$f" ] || err "missing $f"; done
+  for f in "$PR" "$BUILD/guest/guest" "$BUILD/import/code.elf"; do [ -e "$f" ] || err "missing $f"; done
   if [ -z "$CAP" ]; then
     CAP=$WORK/capture
     INPUT=
     [ ! -e "docs/input/$ROUTE.input" ] || INPUT="--input-script docs/input/$ROUTE.input"
+    mkdir "$WORK/save"
+    # the seed is copied (modes, times and links kept), so the run never writes SAVE itself
+    [ -z "$SAVE" ] || cp -pR "$SAVE/." "$WORK/save/" || err "could not copy SAVE $SAVE"
     rc=0
     # shellcheck disable=SC2086
-    sh tools/run-guest.sh build/import/code.elf 3000 build/guest/guest --romfs "$ROM" \
+    sh tools/run-guest.sh "$BUILD/import/code.elf" 3000 "$BUILD/guest/guest" --romfs "$ROM" \
       --save-dir "$WORK/save" --frames $((LAST + 1)) $INPUT --capture "$CAP" >"$WORK/guest.log" 2>&1 || rc=$?
     [ "$rc" -eq 4 ] || { tail -n 3 "$WORK/guest.log"; err "the guest ended with exit $rc, not END after $((LAST + 1)) frames (4)"; }
   fi

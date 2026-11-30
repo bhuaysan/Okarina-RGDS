@@ -203,6 +203,69 @@ printf 'a 7 top missing.png 8\n' >"$RCD/cp-missing.txt"
 expect 2 "route-compare: a missing reference is an ERROR, not END" env CHECKPOINTS="$RCD/cp-missing.txt" REF="$RCD/ref" OURS="$RCD/ours" sh tools/route-compare.sh synth
 case "$LAST_OUT" in *"picture: ERROR checkpoint a"*) echo "ok:   route-compare names the failed checkpoint" ;; *) echo "FAIL: route-compare ERROR line: $LAST_OUT"; fail=1 ;; esac
 
+# (6b) Round 149: a route started from a save (SAVE). No ROM and no game: a stand-in qemu-arm on
+# PATH (tools/run-guest.sh runs the guest through it) ends with END only when its --save-dir holds
+# the seed (a file and a link to it), then writes into that dir; a stand-in pica-replay writes the
+# reference image as our frame. Two runs from one seed must each get a fresh copy, and the seed
+# must stay byte- and time-identical. Without SAVE the same route must fail (no seed in the dir).
+RCS_ROOT=$PWD; RCS=$(cd "$FIX" && pwd)/route-save; rm -rf "$RCS"; RCS_RCD=$(cd "$RCD" && pwd)
+mkdir -p "$RCS/bin" "$RCS/b/guest" "$RCS/b/import" "$RCS/seed/savedata" "$RCS/other"
+: >"$RCS/b/guest/guest"; : >"$RCS/b/import/code.elf"
+printf 'seed 1\n' >"$RCS/seed/savedata/seed.bin"; ln -s seed.bin "$RCS/seed/savedata/link.bin"
+find "$RCS/seed" -exec touch -h -d '@1000000000' {} +  # old times: any write makes them newer
+: >"$RCS/marker"; cp -pR "$RCS/seed" "$RCS/pristine"
+cat >"$RCS/bin/qemu-arm" <<'STUB'
+#!/bin/sh
+shift 2
+while [ $# -gt 0 ]; do case $1 in --save-dir) d=$2; shift 2 ;; --capture) c=$2; shift 2 ;; *) shift ;; esac; done
+echo "$d" >>"$RCS_LOG"
+if [ "$(cat "$d/savedata/seed.bin" 2>/dev/null)" != "seed 1" ] || [ ! -L "$d/savedata/link.bin" ]; then
+  echo "guest: STOP no seed in $d"; exit 3
+fi
+echo changed >"$d/savedata/seed.bin"; : >"$d/written.bin"
+mkdir -p "$c"; echo "guest: END after 8 frames"; exit 4
+STUB
+cat >"$RCS/b/pica-replay" <<'STUB'
+#!/bin/sh
+[ "$1" = replay ] && [ -d "$2" ] && [ "$3" = 7 ] && cp "$RCS_SHOT" "$4" && cp "$RCS_SHOT" "$5"
+STUB
+chmod +x "$RCS/bin/qemu-arm" "$RCS/b/pica-replay"
+rcs() { # rcs <SAVE or empty> [extra env...]: the synthetic route from the stand-ins
+  s=$1; shift
+  env PATH="$RCS/bin:$PATH" RCS_LOG="$RCS/log" RCS_SHOT="$RCS_RCD/ref/shot.png" SAVE="$s" \
+    BUILD="$RCS/b" CHECKPOINTS="$RCS_RCD/cp.txt" REF="$RCS_RCD/ref" ROM=stub.bin:0:1 "$@" \
+    sh "$RCS_ROOT/tools/route-compare.sh" synth
+}
+if unshare -Urpf true 2>/dev/null; then
+  : >"$RCS/log"
+  expect 0 "route-compare SAVE: a route started from the seed is END" rcs "$RCS/seed"
+  r1=$LAST_OUT
+  # the second run, from another directory with a relative SAVE (made absolute before the cd)
+  set +e; r2=$(cd "$RCS" && rcs seed 2>&1); r2c=$?; set -e
+  d1=$(sed -n 1p "$RCS/log"); d2=$(sed -n 2p "$RCS/log")
+  if [ "$r2c" -eq 0 ] && [ "${r1##*
+}" = "picture: END" ] && [ "${r2##*
+}" = "picture: END" ] && [ "$(wc -l <"$RCS/log")" -eq 2 ] && [ -n "$d1" ] && [ "$d1" != "$d2" ] &&
+     [ ! -e "$d1" ] && [ ! -e "$d2" ] && diff -r "$RCS/pristine" "$RCS/seed" >/dev/null &&
+     [ -L "$RCS/seed/savedata/link.bin" ] && [ ! -e "$RCS/seed/written.bin" ] &&
+     [ -z "$(find "$RCS/seed" -newer "$RCS/marker" 2>/dev/null)" ]; then
+    echo "ok:   route-compare SAVE: two runs from one seed, each in a fresh copy (also a relative SAVE), the seed never written"
+  else
+    echo "FAIL: route-compare SAVE: [$r1] [$r2c $r2] dirs [$d1] [$d2]; seed: $(find "$RCS/seed" -newer "$RCS/marker" | tr '\n' ' ')"; fail=1
+  fi
+  expect 2 "route-compare without SAVE: the stand-in finds no seed" rcs ""
+  case "$LAST_OUT" in
+    *"guest: STOP no seed in "*"picture: ERROR the guest ended with exit 3, not END after 8 frames (4)") echo "ok:   without SAVE the run starts from an empty save dir" ;;
+    *) echo "FAIL: route-compare without SAVE: $LAST_OUT"; fail=1 ;;
+  esac
+else
+  echo "skip: route-compare SAVE runs (no pid namespace here)"
+fi
+expect 2 "route-compare SAVE: a missing directory is an ERROR" rcs "$RCS/nosuch"
+case "$LAST_OUT" in *"picture: ERROR SAVE $RCS/nosuch is not a directory") ;; *) echo "FAIL: route-compare SAVE missing: $LAST_OUT"; fail=1 ;; esac
+expect 2 "route-compare SAVE: with OURS nothing runs, so it is an ERROR" rcs "$RCS/seed" OURS="$RCS_RCD/ours"
+case "$LAST_OUT" in *"picture: ERROR SAVE needs a run of the real program, but OURS runs nothing") ;; *) echo "FAIL: route-compare SAVE with OURS: $LAST_OUT"; fail=1 ;; esac
+
 # --- round 116 (findings, reviews 198/196/180): golden-check uses the build directory it is given
 # (BUILD) for the guest and the ELF, and keeps its temporary files inside it, not in /tmp. No ROM,
 # no game: a stub replay tool names where it was asked to write its probe image.
@@ -378,13 +441,24 @@ printf '0x200:0x350\n' >"$DS/st/romfs-tree.range"; : >"$DS/st/t_bad.elf"
 : >"$DS/st/t_rc.elf"; : >"$DS/st/s_rc.elf"; : >"$DS/st/s_pass.elf"; : >"$DS/st/f_rc.elf"; : >"$DS/st/c_rc.elf"
 printf 's_rc|svc 0x99 unknown\ns_pass|svc 0x99 unknown\n' >>"$DS/st/expect.lst"
 printf 'f_rc|2|\n' >>"$DS/st/frames.lst"
+# Round 149: one program per group that is right except that it never prints the seccomp line
+# (each must fail and count seccomp=0/1), and t_tail, whose failing run's FAILRUN line must carry
+# its last 6 lines without the "svc " trace lines.
+for f in t_nosec s_nosec f_nosec c_nosec t_tail; do : >"$DS/st/$f.elf"; done
+printf 's_nosec|svc 0x99 unknown\n' >>"$DS/st/expect.lst"
+printf 'f_nosec|2|\n' >>"$DS/st/frames.lst"
 # s_in and t_in only succeed when handed their .input script (as hung s_apt_* did on the device).
 : >"$DS/st/s_in.elf"; : >"$DS/st/s_in.input"; : >"$DS/st/t_in.elf"; : >"$DS/st/t_in.input"
 printf 's_in|svc 0x99 unknown\n' >>"$DS/st/expect.lst"
 cat >"$DS/st/guest" <<'STUB'
 #!/bin/sh
-echo "guest: net seccomp=on"
+case $1 in *_nosec.elf) ;; *) echo "guest: net seccomp=on" ;; esac
 case $1 in
+  t_nosec.elf) echo "debug: PASS nosec"; exit 0 ;;
+  s_nosec.elf) echo "guest: STOP svc 0x99 unknown"; exit 3 ;;
+  f_nosec.elf) echo "debug: PASS nosec"; echo "guest: END after 2 frames"; exit 4 ;;
+  c_nosec.elf) echo "debug: VRAM read"; kill -SEGV $$ ;;
+  t_tail.elf) for k in 1 2 3 4 5 6 7 8; do echo "line $k"; echo "svc 0x0$k trace"; done; exit 5 ;;
   t_d.elf) [ "$(cat "$5/savedata/read.bin")" = "hello 1" ] && [ -L "$5/savedata/link.bin" ] && echo "debug: PASS d"; exit 0 ;;
   t_bad.elf) echo "debug: PASS bad"; echo "debug: FAIL t_bad.c:1"; exit 0 ;;
   s_a.elf) [ -p "$5/savedata/fifo.bin" ] && echo "guest: STOP svc 0x99 unknown"; exit 3 ;;
@@ -405,11 +479,24 @@ STUB
 chmod +x "$DS/st/guest"
 REPS=1 sh "$DS/st/runall.sh" >/dev/null 2>&1 || true
 ra_got=$(grep -E '^(T|S|F|C) |^DONE$' "$DS/st/rr.txt" 2>/dev/null | tr '\n' ';')
-ra_want="T t_bad pass=0/1 seccomp=1/1;T t_d pass=1/1 seccomp=1/1;T t_in pass=1/1 seccomp=1/1;T t_rc pass=0/1 seccomp=1/1;S s_a pass=1/1 seccomp=1/1;S s_rc pass=0/1 seccomp=1/1;S s_pass pass=0/1 seccomp=1/1;S s_in pass=1/1 seccomp=1/1;F f_b pass=1/1 seccomp=1/1;F f_c pass=1/1 seccomp=1/1;F f_rc pass=0/1 seccomp=1/1;C c_e killed=1/1 seccomp=1/1;C c_rc killed=0/1 seccomp=1/1;DONE;"
+ra_want="T t_bad pass=0/1 seccomp=1/1;T t_d pass=1/1 seccomp=1/1;T t_in pass=1/1 seccomp=1/1;T t_nosec pass=0/1 seccomp=0/1;T t_rc pass=0/1 seccomp=1/1;T t_tail pass=0/1 seccomp=1/1;S s_a pass=1/1 seccomp=1/1;S s_rc pass=0/1 seccomp=1/1;S s_pass pass=0/1 seccomp=1/1;S s_nosec pass=0/1 seccomp=0/1;S s_in pass=1/1 seccomp=1/1;F f_b pass=1/1 seccomp=1/1;F f_c pass=1/1 seccomp=1/1;F f_rc pass=0/1 seccomp=1/1;F f_nosec pass=0/1 seccomp=0/1;C c_e killed=1/1 seccomp=1/1;C c_nosec killed=0/1 seccomp=0/1;C c_rc killed=0/1 seccomp=1/1;DONE;"
 if [ "$ra_got" = "$ra_want" ]; then
-  echo "ok:   device-runall judges t/s/f/c like the host suite: fixtures, tree RomFS, input, FAIL beside PASS fails"
+  echo "ok:   device-runall judges t/s/f/c like the host suite: fixtures, tree RomFS, input, FAIL beside PASS fails, no seccomp line fails"
 else
   echo "FAIL: device-runall verdicts: [$ra_got]"; fail=1
+fi
+# Round 149: the FAILRUN lines. Exactly the failing runs have one (seccomp=off on the four
+# without the line), and t_tail's is followed by its last 6 output lines, no svc trace lines.
+ra_fr=$(grep '^FAILRUN ' "$DS/st/rr.txt" 2>/dev/null | cut -d' ' -f2-4 | sort | tr '\n' ';')
+ra_frw="c_nosec run1 rc=139;c_rc run1 rc=1;f_nosec run1 rc=4;f_rc run1 rc=0;s_nosec run1 rc=3;s_pass run1 rc=3;s_rc run1 rc=4;t_bad run1 rc=0;t_nosec run1 rc=0;t_rc run1 rc=1;t_tail run1 rc=5;"
+ra_off=$(grep -c '^FAILRUN [a-z]_nosec run1 rc=[0-9]* seccomp=off' "$DS/st/rr.txt" 2>/dev/null || true)
+ra_tail=$(sed -n '/^FAILRUN t_tail run1 rc=5 $/,/^T t_tail /p' "$DS/st/rr.txt" 2>/dev/null | tr '\n' ';')
+if [ "$ra_fr" = "$ra_frw" ] && [ "$ra_off" -eq 4 ] &&
+   [ "$(grep -c ' seccomp=off' "$DS/st/rr.txt")" -eq 4 ] &&
+   [ "$ra_tail" = "FAILRUN t_tail run1 rc=5 ;line 3;line 4;line 5;line 6;line 7;line 8;T t_tail pass=0/1 seccomp=1/1;" ]; then
+  echo "ok:   device-runall writes a FAILRUN line per failing run (seccomp=off without the line) with the run's last 6 lines, no svc trace"
+else
+  echo "FAIL: device-runall FAILRUN lines: [$ra_fr] seccomp=off $ra_off, t_tail [$ra_tail]"; fail=1
 fi
 rm -rf "$DS"
 

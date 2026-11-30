@@ -1,8 +1,10 @@
 # Runs on the RG DS (Android's sh), from a directory tools/device-suite.sh staged: every t_, s_,
 # f_ and c_ program REPS times (default 10), judged the way tests/guest/run.sh judges it, plus the
-# check that each counted run printed "guest: net seccomp=on". Results go to rr.txt in the run
-# directory, one line per program ("T|S|F|C <name> pass=<k>/<REPS> seccomp=<k>/<REPS>"), the tail
-# of every failing run, and "DONE" last. Each run gets a fresh save directory under save/; nothing
+# check that each run printed "guest: net seccomp=on": a run without it is a failed run, whatever
+# else it printed. Results go to rr.txt in the run directory, one line per program
+# ("T|S|F|C <name> pass=<k>/<REPS> seccomp=<k>/<REPS>", "killed=" for c_), before it a "FAILRUN"
+# line per failing run (its exit code, "seccomp=off" when the line was missing) followed by the
+# last 6 lines of that run's output without its "svc " trace lines, and "DONE" last. Each run gets a fresh save directory under save/; nothing
 # is deleted on the device, so a second run needs a fresh staged directory.
 cd "$(dirname "$0")" || exit 2
 REPS=${REPS:-10}
@@ -31,14 +33,18 @@ sd() {
   fi
   echo $d
 }
-sec() { grep -aq '^guest: net seccomp=on' out.txt && s=$((s+1)); }
-fail() { echo "FAILRUN $n run$i rc=$rc $1" >>$R; grep -av '^svc ' out.txt | tail -6 >>$R; }
+# sec: count the run's seccomp line; sc=1 when it was there. Every verdict below requires sc=1.
+sec() { if grep -aq '^guest: net seccomp=on' out.txt; then s=$((s+1)); sc=1; else sc=0; fi; }
+fail() {
+  m=; [ $sc -eq 1 ] || m=" seccomp=off"
+  echo "FAILRUN $n run$i rc=$rc$m $1" >>$R; grep -av '^svc ' out.txt | tail -6 >>$R
+}
 
 for e in t_*.elf; do n=${e%.elf}; short=${n#t_}; ok=0; s=0; i=0
   inp=; [ -e $n.input ] && inp="--input-script $n.input"
   while [ $i -lt $REPS ]; do i=$((i+1)); d=$(sd $n $i)
     $T ./guest $e --romfs $ROMFS --save-dir $d $inp >out.txt 2>&1; rc=$?; sec
-    if [ $rc -eq 0 ] && grep -aq "^debug: PASS $short\$" out.txt && ! grep -aqE 'FAIL|STOP' out.txt
+    if [ $sc -eq 1 ] && [ $rc -eq 0 ] && grep -aq "^debug: PASS $short\$" out.txt && ! grep -aqE 'FAIL|STOP' out.txt
     then ok=$((ok+1)); else fail ""; fi
   done; echo "T $n pass=$ok/$REPS seccomp=$s/$REPS" >>$R; done
 
@@ -47,7 +53,7 @@ while IFS='|' read -r n want; do ok=0; s=0; i=0
   while [ $i -lt $REPS ]; do i=$((i+1)); d=$(sd $n $i)
     $T ./guest $n.elf --romfs $ROMFS --save-dir $d $inp >out.txt 2>&1 </dev/null; rc=$?; sec
     stop=$(grep -a '^guest: STOP ' out.txt | head -n 1)
-    if [ $rc -eq 3 ] && echo "$stop" | grep -aqF -- "$want" && ! grep -aqE '^debug: PASS|^debug: FAIL' out.txt
+    if [ $sc -eq 1 ] && [ $rc -eq 3 ] && echo "$stop" | grep -aqF -- "$want" && ! grep -aqE '^debug: PASS|^debug: FAIL' out.txt
     then ok=$((ok+1)); else fail "want=[$want] got=[$stop]"; fi
   done; echo "S $n pass=$ok/$REPS seccomp=$s/$REPS" >>$R; done <expect.lst
 
@@ -57,7 +63,7 @@ while IFS='|' read -r n fr tree; do short=${n#f_}; ok=0; s=0; i=0
   while [ $i -lt $REPS ]; do i=$((i+1)); d=$(sd $n $i)
     $T ./guest $n.elf --romfs $rf --save-dir $d --frames $fr $inp >out.txt 2>&1 </dev/null; rc=$?; sec
     last=$(grep -a '^guest: ' out.txt | tail -n 1)
-    if [ $rc -eq 4 ] && [ "$last" = "guest: END after $fr frames" ] && grep -aq "^debug: PASS $short\$" out.txt &&
+    if [ $sc -eq 1 ] && [ $rc -eq 4 ] && [ "$last" = "guest: END after $fr frames" ] && grep -aq "^debug: PASS $short\$" out.txt &&
        ! grep -aqE 'FAIL|STOP' out.txt
     then ok=$((ok+1)); else fail "last=[$last]"; fi
   done; echo "F $n pass=$ok/$REPS seccomp=$s/$REPS" >>$R; done <frames.lst
@@ -66,7 +72,7 @@ for e in c_*.elf; do n=${e%.elf}; ok=0; s=0; i=0
   inp=; [ -e $n.input ] && inp="--input-script $n.input"
   while [ $i -lt $REPS ]; do i=$((i+1))
     $T ./guest $e $inp >out.txt 2>&1; rc=$?; sec
-    if [ $rc -eq 139 ] && grep -aq '^debug: VRAM read$' out.txt && ! grep -aqE '^debug: PASS|^debug: FAIL|^guest: STOP' out.txt
+    if [ $sc -eq 1 ] && [ $rc -eq 139 ] && grep -aq '^debug: VRAM read$' out.txt && ! grep -aqE '^debug: PASS|^debug: FAIL|^guest: STOP' out.txt
     then ok=$((ok+1)); else fail ""; fi
   done; echo "C $n killed=$ok/$REPS seccomp=$s/$REPS" >>$R; done
 echo DONE >>$R
