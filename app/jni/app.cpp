@@ -68,6 +68,7 @@
 #include "input.h"
 #include "fshader.h"
 #include "private_dir.h"
+#include "record.h"
 #include "profile.h"
 #include "replay.h"
 #include "targets.h"
@@ -1043,6 +1044,46 @@ bool park(Run& r, bool sound, const boundary::Control& c) {
   return true;
 }
 
+// Round 150 (ROADMAP item 104, record.h): a run without an input script (the owner's play) is
+// recorded. Makes <files>/recordings (0700), deletes the oldest recordings but kRecordKeep - 1,
+// makes the new one named by the start time and copies the save directory `save` into it as it
+// is before the guest starts. *dir is the new recording's directory; false (and a FAIL line)
+// when there is none: the run then goes on unrecorded, the play is not stopped for its record.
+bool record_begin(const char* save, char* dir, size_t dir_size) {
+  char top[1200], why[128], name[32], base[24];
+  snprintf(top, sizeof top, "%s/recordings", g_opt.files);
+  if (private_dir(top, why, sizeof why) == PrivateDir::kRefused) {
+    LOG("FAIL record: %s refused: %s; the run is not recorded", top, why);
+    return false;
+  }
+  int deleted = 0;
+  if (!record_prune(top, kRecordKeep - 1, &deleted))
+    LOG("FAIL record: the old recordings in %s could not all be deleted (%d were)", top, deleted);
+  record_name(time(nullptr), base, sizeof base);
+  for (int i = 1;; ++i) {
+    if (i == 1) snprintf(name, sizeof name, "%s", base);
+    else snprintf(name, sizeof name, "%s-%d", base, i);
+    snprintf(dir, dir_size, "%s/%s", top, name);
+    if (mkdir(dir, 0700) == 0) break;
+    if (errno != EEXIST || i == 9) {
+      LOG("FAIL record: cannot make %s: %s; the run is not recorded", dir, strerror(errno));
+      return false;
+    }
+  }
+  char copy[1400];
+  snprintf(copy, sizeof copy, "%s/save", dir);
+  uint32_t files = 0;
+  uint64_t bytes = 0;
+  if (!record_copy_tree(save, copy, &files, &bytes)) {
+    LOG("FAIL record: the save %s was not copied whole (%u files); the run is not recorded", save,
+        files);
+    return false;
+  }
+  LOG("record: %s, the save before the run copied (%u files, %llu bytes), %d older deleted", dir,
+      files, (unsigned long long)bytes, deleted);
+  return true;
+}
+
 void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint program,
           GLuint vao, GpuTimer& gpu_timer, DisplayClock& clock) {
   char path[1200], guest[1200], image[1300], frames[32], save[1300], log[1200], romfs[1300];
@@ -1110,13 +1151,28 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     LOG("FAIL out of memory");
     return end(r, "start-up: no replay session");
   }
+  // Round 150: an owner's play (no input script) is recorded (record_begin). Its log is the
+  // recording's guest.log, and <files>/guest.log a symlink to it; any other run writes
+  // <files>/guest.log itself, made anew (a symlink of an earlier run is removed, never followed).
+  char rec[1300], rec_input[1400], rec_log[1400];
+  const bool recorded = g_opt.input[0] == '\0' && record_begin(save, rec, sizeof rec);
+  unlink(log);
+  if (recorded) {
+    snprintf(rec_input, sizeof rec_input, "%s/play.input", rec);
+    snprintf(rec_log, sizeof rec_log, "%s/guest.log", rec);
+    char target[1400];
+    snprintf(target, sizeof target, "%s", rec + strlen(g_opt.files) + 1);   // recordings/<name>
+    strncat(target, "/guest.log", sizeof target - strlen(target) - 1);
+    if (symlink(target, log) != 0) LOG("FAIL record: %s -> %s: %s", log, target, strerror(errno));
+  }
   posix_spawn_file_actions_t actions;
   posix_spawn_file_actions_init(&actions);
-  posix_spawn_file_actions_addopen(&actions, 1, log, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  posix_spawn_file_actions_addopen(&actions, 1, recorded ? rec_log : log,
+                                   O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
   posix_spawn_file_actions_adddup2(&actions, 1, 2);
   char* argv[] = {guest, image, const_cast<char*>("--frames"), frames,
                   const_cast<char*>("--save-dir"), save, const_cast<char*>("--boundary"), path,
-                  nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+                  nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
   int argc = 8;
   if (g_opt.profile != 0) {  // round 089: the guest's stages, every 100 frames, into guest.log
     argv[argc++] = const_cast<char*>("--measure");
@@ -1133,6 +1189,10 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     argv[argc++] = const_cast<char*>("--input-script");
     argv[argc++] = input;
   }
+  if (recorded) {  // round 150: what HID takes from this app, as a script (guest-process.md 11)
+    argv[argc++] = const_cast<char*>("--record-input");
+    argv[argc++] = rec_input;
+  }
   // Review 197 N8: a run ended during its start (stop() or a takeover during the depth check)
   // starts no guest only to ask it to stop and kill it.
   if (g_quit) {
@@ -1148,8 +1208,9 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     sp = posix_spawn(&child, guest, &actions, nullptr, argv, environ);
   posix_spawn_file_actions_destroy(&actions);
   LOG("guest started: %s pid %d (spawn %d), image %s, romfs %s, save %s, frames %s, wait %d ms, "
-      "swap interval %d, input %s", guest, int(child), sp, image, g_opt.romfs[0] ? romfs : "none",
-      save, frames, g_opt.wait_ms, g_opt.interval, g_opt.input[0] ? input : "none");
+      "swap interval %d, input %s, record %s", guest, int(child), sp, image,
+      g_opt.romfs[0] ? romfs : "none", save, frames, g_opt.wait_ms, g_opt.interval,
+      g_opt.input[0] ? input : "none", recorded ? rec_input : "none");
   if (sp != 0) {
     child = -1;
     LOG("FAIL the guest could not be started: posix_spawn %d (%s)", sp, strerror(sp));

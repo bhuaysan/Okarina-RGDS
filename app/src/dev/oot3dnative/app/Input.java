@@ -26,6 +26,7 @@ final class Input {
     static native void pad(int bits);
     static native void touch(boolean down, float x, float y);
     static native void stick(float x, float y);
+    static native void mark();
 
     // The RG DS's controller ("retrogame_joypad") through its key layout
     // (/system/usr/keylayout/Vendor_484b_Product_1101.kl on the device: 304 BUTTON_A, 305
@@ -37,7 +38,9 @@ final class Input {
     // Z and MODE have no button among the 3DS's twelve and are left to Android. Round 096: the
     // left analog stick (AXIS_X/AXIS_Y) is the circle pad (app/jni/input.h, stick_cpad); the
     // right stick is not mapped (the old 3DS has no second stick; no saved page says the game
-    // reads one).
+    // reads one). Round 150 (ROADMAP item 104, the integrator's choice): L3, the left stick's
+    // click (KEYCODE_BUTTON_THUMBL, unmapped until then, A181), is the mark key - "it stutters
+    // here" goes into the guest's log and the run's recording (key()); it never reaches the game.
     static int bit(int keyCode) {
         switch (keyCode) {
             case KeyEvent.KEYCODE_BUTTON_A: return A;
@@ -58,6 +61,10 @@ final class Input {
 
     // A key event: true when it was one of the 3DS's buttons (and is consumed).
     static boolean key(KeyEvent e) {
+        if (e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_THUMBL) {  // round 150: the mark key
+            if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) mark();
+            return true;
+        }
         final int b = bit(e.getKeyCode());
         if (b == 0) return false;
         if (e.getAction() == KeyEvent.ACTION_DOWN) keys |= b;

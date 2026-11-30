@@ -85,6 +85,20 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_stick(JNIEnv*, 
   publish();
 }
 
+// Round 150 (ROADMAP item 104): Input.java's L3, on the UI thread - the app_mark word's one
+// writer: one mark more for the guest, which logs it and writes it into the run's recording at
+// the frame it reads it (runtime/shared/boundary.h, "Marks"). Before the boundary exists there is
+// no run to mark.
+extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_mark(JNIEnv*, jclass) {
+  boundary::Control* c = __atomic_load_n(&g_control, __ATOMIC_ACQUIRE);
+  if (c == nullptr) {
+    LOG("input: mark: no run to mark");
+    return;
+  }
+  boundary::send_mark(*c);
+  LOG("input: mark %u written for the guest", unsigned(boundary::load(c->app_mark)));
+}
+
 // Round 138 (ROADMAP item 74): Main.java's onPause, on the UI thread - the app_event word's one
 // writer, as for the input block: HOME (boundary::kEventHome) or SLEEP (kEventSleep) for the
 // game, taken by the guest at a later frame once APT can take a notification
