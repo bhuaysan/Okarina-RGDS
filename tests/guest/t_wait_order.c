@@ -35,6 +35,8 @@ static void rd(uint32_t arg) {
   (void)arg;
   for (;;) {
     vb_wait(vb_relay);
+    VB_QUEUE[0] = (uint8_t)((VB_QUEUE[0] + VB_QUEUE[1]) % 0x34);   // takes every queued id
+    VB_QUEUE[1] = 0;
     if (r_order == 0) r_order = ++seq;
     if (r_armed != 0 && r_at_armed == 0) r_at_armed = ++seq;
     const uint64_t now = tick();                       // the VBlank at 20 s (4)
@@ -96,9 +98,9 @@ void test_main(void) {
   CHECK(wait_ns(never, 6886104u) == TIMEOUT);               // ends at tick 4468531 exactly
   CHECK(r_at_armed != 0);                              // the VBlank came first
   CHECK(tick() > 4468531u && tick() < 4468531u + 2000u);
-  // (4) a sleep to 19.97 s raises the audio frames due on the way (the VBlanks it passes are
-  // caught up, one at a time, at the next idle); then frame 4091 and VBlank 1200 are both due at
-  // 20 s exactly.
+  // (4) a sleep to 19.97 s raises the audio frames and the VBlank pairs due on the way, each on
+  // its grid point (round 154, ROADMAP D33); then frame 4091 and VBlank 1200 are both due at 20 s
+  // exactly.
   struct Regs sl2 = {{2790130816u, 4u, 0, 0, 0, 0}};
   svc_call(0x0A, &sl2);
   CHECK(tick() < T20 - 268112u && s_n > 4000u && s_n < 4090u);

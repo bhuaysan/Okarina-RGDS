@@ -80,9 +80,9 @@ uint32_t g_frames = 0, g_frames_max = 0;
 // The virtual clock that GetSystemTick reads (ledger A79): ARM11 ticks, 268,111,856 per second
 // (docs/reference/Hardware - 3dbrew.html), counted from 0 at the start of the process (A46).
 // It moves with the guest's progress only, never with host time, so that runs are the same:
-// each service call adds kTicksPerCall (A80), before its handler runs; a sleeper's wake time is
-// reached by those steps or, when no thread is ready, by a jump to it; an idle VBlank pair
-// moves it on to the next 1/60 s boundary.
+// each service call adds kTicksPerCall (A80), before its handler runs; when no thread is ready,
+// it moves on to the earliest event (hand_over, D33): a VBlank pair's 1/60 s grid point, an
+// audio frame's grid point, or a sleeper's or a timed wait's wake time.
 constexpr uint64_t kTicksPerSecond = 268111856;
 constexpr uint64_t kTicksPerCall = 268;   // about 1 us per service call (A80)
 uint64_t g_ticks = 0;
@@ -102,11 +102,12 @@ uint64_t next_vblank_index(uint64_t now) {
   const uint64_t k = now / kTicksPerSecond * 60 + now % kTicksPerSecond * 60 / kTicksPerSecond;
   return vblank_at(k) > now ? k : k + 1;
 }
-// g_vblank_k: the grid index of the next VBlank pair (A303). It moves on past a raised pair, and
-// past the grid points a sleeper's wake-up jump passes (a sleep passes boundaries without a
-// VBlank, A79). A grid point the clock passes by service-call steps, which since round 101 also
-// happens while the sound thread runs just after an audio frame due shortly before a VBlank, is
-// not lost: that pair is raised at the next idle with none sleeping, at once.
+// g_vblank_k: the grid index of the next VBlank pair. It moves on past a raised pair, and past
+// the grid points the clock passes while no VBlank can be raised (no relay event, "skip PDC").
+// A grid point the clock passes by service-call steps, which since round 101 also happens while
+// the sound thread runs just after an audio frame due shortly before a VBlank, is not lost: that
+// pair is raised at the next idle, at once (A303's half that still holds). Since round 154 (D33)
+// no wake-up jump passes a grid point while a VBlank can be raised (hand_over).
 uint64_t g_vblank_k = 1;
 
 // The DSP's audio frames on the virtual clock (the owner's decision D23, ledger A299): frame k
@@ -201,8 +202,9 @@ void end_if_done() {
   }
 }
 
-// No thread is ready and none sleeps: the display's VBlank is the one thing left that could
-// wake one (the owner's decision of 2026-11-25, ledger A69). GSP queues the top and bottom
+// No thread is ready and the VBlank pair is the next event (hand_over): with none sleeping and no
+// timed wait, the one thing left that could wake one (the owner's decision of 2026-11-25, ledger
+// A69). GSP queues the top and bottom
 // screen's VBlank (gsp_vblank) and its relay event is signalled here; the threads that wait for
 // it become ready. Without a relay event, with "skip PDC" set, or with nobody waiting for the
 // event, nothing can wake a thread, and the run stops as before. It stops as well when the
@@ -213,11 +215,12 @@ void end_if_done() {
 // With --input-script or the app's input (--boundary), HID's sections are written last and its
 // two events are signalled (ledgers A81, A177); once the game enabled the accelerometer, its
 // section and event too, with or without input (round 146).
-// A VBlank pair moves the virtual clock on to its 1/60 s boundary (ledger A79), or leaves it
-// when service-call steps have passed that boundary (A303); GX completions alone do not move it
+// A VBlank pair moves the virtual clock on to its 1/60 s boundary (ledger A79's (2)), or leaves
+// it when service-call steps have passed that boundary; GX completions alone do not move it
 // ("a transfer ends long before the next VBlank").
-// timeout: a timed wait is pending (D30). Its timeout will wake a thread whatever this VBlank
-// does, so neither stuck stop applies: the VBlanks go on, each on its grid point, until then.
+// timeout: a sleeper or a timed wait is pending (D30, D33). Its wake time will wake a thread
+// whatever this VBlank does, so neither stuck stop applies: the VBlanks go on, each on its grid
+// point, until then.
 void idle_vblank(bool timeout = false) {
   constexpr const char* kStuck = "no guest thread can run: every one is waiting or has ended";
   if (g_vblank_woken != 0 && !timeout)
@@ -227,7 +230,7 @@ void idle_vblank(bool timeout = false) {
   bool pair = false;
   KObject* event = gsp_vblank(&pair);
   if (event == nullptr) hle_stop("%s", kStuck);
-  if (pair) {   // on its grid point, or at once when overdue (A303); the next one after both
+  if (pair) {   // on its grid point, or at once when overdue; the next one after both
     if (vblank_at(g_vblank_k) > g_ticks) g_ticks = vblank_at(g_vblank_k);
     g_vblank_k = next_vblank_index(g_ticks);
   }
@@ -286,67 +289,54 @@ void idle_audio(uint64_t at, bool alone) {
   g_owner = best_ready();
 }
 
-// The owner gives the lock away: to the best ready thread. When none is ready, the earliest
-// event in clock order (A301): a sleeper's wake time (the clock jumps to it and the sleepers due
-// then wake, ledger A79), the next audio frame (idle_audio), or, when none sleeps, pending GX
-// completions (at once, before any audio frame) and the VBlank (idle_vblank). On a tie the
-// sleeper or the VBlank goes first. With none sleeping and no VBlank possible, a started DSP's
-// audio frames are the only events left (A302).
-//
-// Timed waits (ROADMAP D30): a timeout is one more event in clock order. Unlike a sleeper
-// (A79: a VBlank is raised only when none sleeps), a timed waiter does not hold VBlanks back:
-// with none sleeping, the VBlank pair is raised on its grid point when that comes no later than
-// the earliest timeout and the next audio frame (pending GX completions at once), so frames go
-// on while a thread waits with a timeout; otherwise the earlier of the timeout and the audio
-// frame comes first (the timeout on a tie, as a sleeper). With a sleeper, the sleeper's wake
-// time and the timeout are both wake times: the clock jumps to the earlier one, passing grid
-// points without a VBlank as before. The ties go: VBlank before timeout, VBlank before audio
-// frame (as untimed), audio frame before timeout: choices, no page orders them (t_wait_order).
+// The owner gives the lock away: to the best ready thread. When none is ready, the clock moves on
+// to the earliest event in clock order (A301, ROADMAP D33): the next VBlank pair on its grid
+// point (idle_vblank; pending GX completions at once), the next audio frame (idle_audio), or the
+// earliest wake time of a sleeper or of a timed wait (D30): the clock jumps to it and the threads
+// due then wake. What is due there is raised, and the loop looks again: a sleep across k grid
+// points raises k pairs, each on its own grid point, and the threads a pair wakes run before the
+// clock moves on; a sleeper still wakes at its own time, never earlier. Until round 154 a sleeper
+// held the VBlanks back and the grid points its wake-up jump passed went without a pair (A79,
+// A303: invalidated): the game saw fewer VBlanks per audio frame than 60 / 204.55.
+// With none sleeping and no timed wait, the untimed rules apply: GX completions, then the VBlank
+// or an earlier audio frame; with no VBlank possible, a started DSP's audio frames are the only
+// events left (A302), and the stuck stops of idle_vblank and idle_audio apply.
+// The ties, choices no page orders (t_wait_order, t_clock_sleep_grid): the VBlank before a wake
+// time and before an audio frame, a wake time before an audio frame. Grid points the clock passes
+// while no VBlank can be raised (no relay event, or "skip PDC" set) go without a pair and are not
+// owed later (t_wait_timeout_skip).
 void hand_over() {
   g_owner = best_ready();
   while (g_owner == nullptr) {
-    const GuestThread* first = nullptr;
+    uint64_t sleep = UINT64_MAX;
     for (const GuestThread* t : g_threads)
-      if (t != nullptr && t->sleeping && (first == nullptr || t->wake_at < first->wake_at)) first = t;
+      if (t != nullptr && t->sleeping && t->wake_at < sleep) sleep = t->wake_at;
     const uint64_t audio = audio_due();
     const uint64_t timeout = first_timeout();
-    if (first == nullptr && timeout != UINT64_MAX) {
-      const bool vblank = gsp_idle_possible();
-      const bool completions = gsp_completions_pending();
-      const uint64_t v = completions ? g_ticks : vblank_at(g_vblank_k);
-      // D9's order, the untimed branch's too: pending GX completions go at once, before an
-      // audio frame even when that one is overdue (round 140); and on a tie in clock order
-      // the VBlank goes before the timeout, the VBlank before the audio frame, the audio
-      // frame before the timeout (t_wait_order).
-      if (vblank && v <= timeout && (completions || v <= audio)) {
-        idle_vblank(true);
-      } else if (audio < timeout) {
-        idle_audio(audio, false);
-      } else {
-        const uint64_t from = g_ticks;
-        if (timeout > g_ticks) g_ticks = timeout;
-        // No VBlank could be raised before it (none possible, or later): the grid points the
-        // jump passes go without one, as a sleeper's do; one passed before by steps stays due.
-        if (vblank_at(g_vblank_k) > from && vblank_at(g_vblank_k) <= g_ticks)
-          g_vblank_k = next_vblank_index(g_ticks);
-        g_idle = true;
-        wake_sleepers();
-        g_idle = false;
-        g_owner = best_ready();
-      }
-    } else if (first == nullptr) {
+    const uint64_t wake = sleep < timeout ? sleep : timeout;
+    if (wake == UINT64_MAX) {
       const bool vblank = gsp_idle_possible();
       if (audio != UINT64_MAX && !vblank) idle_audio(audio, true);
       else if (!gsp_completions_pending() && audio < vblank_at(g_vblank_k)) idle_audio(audio, false);
       else idle_vblank();
-    } else if (audio < first->wake_at && audio < timeout) {
+      continue;
+    }
+    // A wake time is pending: it will wake a thread whatever a VBlank or an audio frame does, so
+    // neither one's stuck stops apply (idle_vblank(true), idle_audio(.., false)).
+    const bool vblank = gsp_idle_possible();
+    const bool completions = gsp_completions_pending();
+    const uint64_t v = completions ? g_ticks : vblank_at(g_vblank_k);
+    // D9's order: pending GX completions go at once, before an audio frame even when that one
+    // is overdue (round 140); a pair whose grid point steps have passed goes at once (A303).
+    if (vblank && v <= wake && (completions || v <= audio)) {
+      idle_vblank(true);
+    } else if (audio < wake) {
       idle_audio(audio, false);
     } else {
       const uint64_t from = g_ticks;
-      const uint64_t wake = first->wake_at < timeout ? first->wake_at : timeout;
       if (wake > g_ticks) g_ticks = wake;
-      // The grid points the jump passes go without a VBlank (A79); one passed before it by
-      // steps stays due (A303).
+      // Only when no VBlank can be raised can the jump pass a grid point: it goes without a
+      // pair; one passed before by steps stays due.
       if (vblank_at(g_vblank_k) > from && vblank_at(g_vblank_k) <= g_ticks)
         g_vblank_k = next_vblank_index(g_ticks);
       g_idle = true;   // make_ready() leaves the choice to the line below

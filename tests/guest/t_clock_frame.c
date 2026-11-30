@@ -5,7 +5,9 @@
 // 17874124. Every service call adds 268 ticks (A80; review 110), but calls inside a frame do
 // not add to the frame: the next pair goes to the next boundary. After a pair the reader
 // (0x2F) makes two calls (SignalEvent, WaitSynchronizationN) before main's GetSystemTick.
-// A sleep that passes a boundary makes the next pair go to the boundary after it.
+// A sleep that passes a boundary raises that boundary's pair while main sleeps (round 154,
+// ROADMAP D33; until then the pair was lost, ledger A79); the next pair goes to the boundary
+// after it.
 static uint64_t tick(void) {                           // svc 0x28 GetSystemTick
   struct Regs t = {{0, 0, 0, 0, 0, 0}};
   svc_call(0x28, &t);
@@ -25,9 +27,11 @@ void test_main(void) {
   CHECK(tick() == 8937062u + 3u * 268u);              // boundary 2: the calls did not add
   struct Regs s = {{20000000, 0, 0, 0, 0, 0}};
   svc_call(0x0A, &s);                                 // its step, 20 ms = 5362238: past 3
-  CHECK(tick() == 8937062u + 5u * 268u + 5362238u);
-  CHECK(vb_wait(vb_done) == 0);                       // the third pair
-  CHECK(vb_count == 6);
-  CHECK(tick() == 17874124u + 3u * 268u);             // boundary 4: 3 had passed in the sleep
+  CHECK(tick() == 8937062u + 5u * 268u + 5362238u);   // woken at its own time
+  CHECK(vb_count == 6);                               // the third pair came in the sleep
+  CHECK(vb_wait(vb_done) == 0);                       // its signal, at once (ONESHOT, unread)
+  CHECK(vb_wait(vb_done) == 0);                       // the fourth pair
+  CHECK(vb_count == 8);
+  CHECK(tick() == 17874124u + 3u * 268u);             // boundary 4
   PASS("clock_frame");
 }
