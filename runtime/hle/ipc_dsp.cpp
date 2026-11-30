@@ -709,9 +709,11 @@ bool dsp_started() { return g_pipe_written && !g_asleep; }
 
 KObject* dsp_audio_frame() {
   if (!g_pipe_written) return nullptr;
+  capture_dsp_begin();                   // round 151: --measure's dsp time
   dsp_voices_frame();
   dsp_audio_out_frame();
   capture_boundary_audio(g_frame_out);   // round 103: the same frame into the boundary's ring
+  capture_dsp_end();
   return g_pipe_event;
 }
 

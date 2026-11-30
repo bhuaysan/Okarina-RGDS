@@ -30,6 +30,8 @@ AAudioStream* stream_last();
 // The n-th stream opened (0-based), nullptr when there is none.
 AAudioStream* stream_at(int n);
 bool stream_closed(AAudioStream* s);
+// Round 151: every data callback from now on takes at least `us` microseconds (0: none).
+void callback_delay_us(int us);
 // The next `n` openStream calls fail.
 void fail_opens(int n);
 // Calls the stream's error callback on this thread (as AAudio does on a thread of its own after a
@@ -94,6 +96,9 @@ void surface_size(int w, int h);
 // Round 115: from now on frames 1, 1 + n, 1 + 2n, ... change the screens (session_screen_changes;
 // default 1, every frame), the others leave them as they were.
 void screen_change_every(int n);
+// Round 151: frames `from` to `from + len - 1` (session_frame() calls, from 1) change nothing - a
+// load pause of the game's - and the frames after them change the screens as before, `len` later.
+void screen_pause(int from, int len);
 // Round 118: session_frame() call n (from 0) stops (returns 3, a STOP); -1 never.
 void stop_at_frame(int n);
 // Round 130: EGL_ANDROID_get_frame_timestamps from now on: 0 missing (the default), 1 present. The
@@ -124,6 +129,7 @@ int nice_calls(int* who, int* value, int max);
 // Falsify round 130: (2) the same, but the display ignores the presentation times (each frame at
 // the first refresh it can reach); (3) each frame one refresh after the one (1) would show it at;
 // (4) as (1), but every compositor timing query fails (EGL_FALSE).
+// Round 151: (5) as (1), but every 20th frame of a surface (ids 20, 40, ...) two refreshes later.
 void present_queue(int mode);
 int presentation_times(int64_t* out, int max);
 

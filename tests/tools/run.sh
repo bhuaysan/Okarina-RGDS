@@ -26,13 +26,15 @@ ta_case "docs guest" "runtime/hle/svc.cpp"
 ta_case "docs guest" "tools/build-guest.sh"
 ta_case "docs guest tools" "tools/run-guest.sh"
 ta_case "docs tools" "tools/device-suite.sh" "tools/device-runall.sh"
+ta_case "docs app tools" "tools/perf-attribute.py"
+ta_case "docs tools" "tools/perf-check.sh"
 ta_case "recomp docs" "recomp/isa.cpp"
 ta_case "romtool recomp docs" "romtool/src/romtool.cpp"
 ta_case "pica docs app guest" "runtime/pica/draw.cpp"
 ta_case "pica docs app guest boundary" "runtime/shared/boundary.h"
 ta_case "pica docs" "docs/reference/GPU_Internal Registers - 3dbrew.html"
 if [ "$ta_ok" -eq 1 ]; then
-  echo "ok:   the fast stage's area selection: unknown paths and gate files run everything, recomp only for recomp/ (15 cases)"
+  echo "ok:   the fast stage's area selection: unknown paths and gate files run everything, recomp only for recomp/ (17 cases)"
 else
   echo "FAIL: tools/test-areas.sh selects the wrong areas"; fail=1
 fi
@@ -534,6 +536,19 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
   fi
 else
   echo "skip: run-guest.sh under a pty (no NDK, qemu-arm or pid namespace here)"
+fi
+
+# --- round 151 (ROADMAP item 106): tools/perf-attribute.py on synthetic logs --------------------
+# (tests/tools/perf-tools-check.py): END and SLOW by D31 - the worse screen, late by 2+, the
+# silence, underruns only in load-pause seconds - the worst second and its largest stage of the
+# app's and the guest's, a round-150 log by D31's stand-in, a window ended early, a bad profile
+# and a log with no WINDOW line refused with no perf: line; perf-check.sh against a synthetic
+# perf.md: same, worse, better, and the last row of the profile the one compared.
+if python3 tests/tools/perf-tools-check.py "$FIX/perf-tools" >"$FIX/perf-tools.txt" 2>&1 &&
+   tail -n 1 "$FIX/perf-tools.txt" | grep -q '^PERF TOOLS CHECK: PASS [0-9]* cases$'; then
+  echo "ok:   tools/perf-attribute.py and tools/perf-check.sh on synthetic logs: $(tail -n 1 "$FIX/perf-tools.txt" | sed 's/.*PASS //')"
+else
+  echo "FAIL: the perf tools' check:"; sed 's/^/      /' "$FIX/perf-tools.txt" | tail -n 12; fail=1
 fi
 
 area_done tools

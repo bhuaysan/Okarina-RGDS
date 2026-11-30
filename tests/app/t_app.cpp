@@ -86,6 +86,16 @@
 //                 frame is read and shown (END ok)
 //   present-queue-interval0  falsify round 130: --ei interval 0 with the extensions: the run says
 //                 it does not queue, gives no presentation time, and ends ok
+// The on-time count (round 151, D31 part 1; app/jni/ontime.h):
+//   measure-ontime  the queued display of present-queue-run with every 20th picture of a surface
+//                 two refreshes late and the game drawing nothing for 20 frames: per screen the
+//                 MEASURE line counts every interval once (on time + late + early + pauses =
+//                 intervals + same refresh), one load pause, at least 3 pictures 2+ refreshes
+//                 late and 3 early (the ones after), at least 80 % on time, the share on time /
+//                 (on time + late + early); the WINDOW lines' counts add up to the MEASURE line's
+//   measure-partial  a route that ends 2.5 s into a 20 s window: a line says so, and the MEASURE
+//                 lines (interval, causes, pictures on the display with the on-time counts) and
+//                 a WINDOW line for each second and the last part are printed for that part
 //   skip-low, skip-high  --ei skip -1 and 5: refused by name at the start, no guest, nothing left
 //   skip-1, skip-2, skip-3  round 130: the removed rules' numbers, refused the same way
 //   pause-changed  rule 4 and "pause", only the first frame changing the screens: the first frame
@@ -144,6 +154,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <fcntl.h>
+#include <math.h>
 #include <pthread.h>
 #include <signal.h>
 #include <time.h>
@@ -1441,6 +1452,134 @@ int main(int argc, char** argv) {
                                        "earlier");
       }
     }
+  } else if (strcmp(g_case, "measure-ontime") == 0) {
+    // Round 151 (D31 part 1, ontime.h): the queued display of present-queue-run, but every 20th
+    // picture of a surface two refreshes late, and the game drawing nothing for 20 frames (a load
+    // pause) in the window.
+    fake::frame_timestamps(1);
+    fake::present_queue(5);
+    fake::screen_change_every(2);
+    fake::screen_pause(150, 20);
+    Args a;
+    a.image = "paced";
+    a.frames = 400;
+    a.skip = 4;
+    a.profile = 1;
+    a.warmup = 1;
+    a.measure = 3;
+    start(a);
+    const char* end = fake::log_wait("END ", 20000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    // The WINDOW lines' counts, summed per screen: on time, late, 2+, early, pauses.
+    unsigned long long sum[2][5] = {};
+    int windows = 0;
+    for (int i = 0;; ++i) {
+      const char* w = fake::log_line(i);
+      if (w == nullptr) break;
+      if (strncmp(w, "WINDOW ", 7) != 0) continue;
+      ++windows;
+      const char* d = strstr(w, "; on the display top: ");
+      unsigned long long v[2][5] = {};
+      check(d != nullptr &&
+                sscanf(d, "; on the display top: on time %llu, late %llu (2+ %llu), early %llu, "
+                          "load pauses %llu; bottom: on time %llu, late %llu (2+ %llu), early "
+                          "%llu, load pauses %llu", &v[0][0], &v[0][1], &v[0][2], &v[0][3],
+                       &v[0][4], &v[1][0], &v[1][1], &v[1][2], &v[1][3], &v[1][4]) == 10,
+            "a WINDOW line without the display's on-time counts");
+      for (int s = 0; s < 2; ++s)
+        for (int f = 0; f < 5; ++f) sum[s][f] += v[s][f];
+    }
+    printf("%s: %d WINDOW lines\n", g_case, windows);
+    // Round 151 (cbtime.h): the sink's callback times on every WINDOW line and over the window.
+    int with_cb = 0;
+    for (int i = 0; fake::log_line(i) != nullptr; ++i)
+      if (strncmp(fake::log_line(i), "WINDOW ", 7) == 0 &&
+          strstr(fake::log_line(i), "; audio callback us p50 ") != nullptr)
+        ++with_cb;
+    const char* au = fake::log_wait("MEASURE audio over the window", 0);
+    check(with_cb == windows && au != nullptr &&
+              strstr(au, "; the data callback: p50 ") != nullptr,
+          "the audio callback's times missing from a WINDOW or the MEASURE audio line");
+    // Two whole seconds at least, then the last part (the window's end may come before the third
+    // second's line: then the last part is that second).
+    check(windows >= 3, "fewer than 3 WINDOW lines for a 3 s window (the seconds and the last part)");
+    static const char* const kScreens[] = {"top", "bottom"};
+    for (int s = 0; s < 2; ++s) {
+      char prefix[80];
+      snprintf(prefix, sizeof prefix, "MEASURE pictures on the display, %s: ", kScreens[s]);
+      const char* d = fake::log_wait(prefix, 0);
+      unsigned long long m = 0, c[5] = {}, same = 9, never = 9, lost = 9, on = 0, later = 0,
+                         earlier = 0, v[5] = {};
+      double og = 9, share = 0;
+      check(d != nullptr &&
+                sscanf(d + strlen(prefix), "%llu intervals between new pictures shown; in "
+                       "refreshes: 1: %llu, 2: %llu, 3: %llu, 4+: %llu; in the same refresh %llu, "
+                       "never shown %llu, present time lost %llu; the largest distance of an "
+                       "interval from whole refreshes %lf ms; queued: at their refresh %llu, "
+                       "later %llu, earlier %llu; against the guest's VBlanks: on time %llu, late "
+                       "%llu (by 2 or more refreshes %llu), early %llu, load pauses %llu (left "
+                       "out); on time %lf %%", &m, &c[1], &c[2], &c[3], &c[4], &same, &never,
+                       &lost, &og, &on, &later, &earlier, &v[0], &v[1], &v[2], &v[3], &v[4],
+                       &share) == 18,
+            "no MEASURE pictures on the display line with the on-time counts");
+      printf("%s: %s %llu intervals (same refresh %llu): on time %llu, late %llu (2+ %llu), early "
+             "%llu, pauses %llu, %.2f %%\n", g_case, kScreens[s], m, same, v[0], v[1], v[2], v[3],
+             v[4], share);
+      check(v[0] + v[1] + v[3] + v[4] == m + same,
+            "the on-time counts do not add up to the intervals between new pictures");
+      check(v[4] == 1, "not one load pause for the 20 frames the game drew nothing");
+      check(v[2] >= 3 && v[2] <= v[1], "fewer than 3 pictures 2+ refreshes late (one in 20)");
+      check(v[3] >= 3, "the pictures after the late ones not counted early");
+      check(v[0] * 100 >= (v[0] + v[1] + v[3]) * 80, "fewer than 80 % on time");
+      check(share > 80.0 && share < 100.0 &&
+                fabs(share - 100.0 * double(v[0]) / double(v[0] + v[1] + v[3])) < 0.01,
+            "the on-time share is not on time / (on time + late + early)");
+      for (int f = 0; f < 5; ++f)
+        check(sum[s][f] == v[f], "the WINDOW lines' counts do not add up to the MEASURE line's");
+    }
+  } else if (strcmp(g_case, "measure-partial") == 0) {
+    // Round 151 (the finding of round 126): a route that ends inside the measure window still
+    // prints the window's numbers, for the part measured.
+    fake::frame_timestamps(1);
+    fake::present_queue(1);
+    fake::screen_change_every(2);
+    Args a;
+    a.image = "paced";
+    a.frames = 150;
+    a.skip = 4;
+    a.profile = 1;
+    a.warmup = 0;
+    a.measure = 20;
+    start(a);
+    const char* end = fake::log_wait("END ", 20000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    const char* early = fake::log_wait("MEASURE window ended early: the run ended ", 0);
+    double part = 0;
+    int window = 0;
+    check(early != nullptr &&
+              sscanf(early, "MEASURE window ended early: the run ended %lf s into the %d s window",
+                     &part, &window) == 2 && window == 20 && part > 1.5 && part < 4.0,
+          "no line says the window ended early, after the 2.5 s of the route");
+    const char* m = fake::log_wait("MEASURE interval 1: ", 0);
+    unsigned n = 0;
+    int secs = -1;
+    check(m != nullptr && sscanf(m, "MEASURE interval 1: %u frames in %d s", &n, &secs) == 2 &&
+              n >= 30 && secs == int(part),
+          "no MEASURE interval line for the part measured");
+    check(fake::log_wait("MEASURE pictures on the display, top: ", 0) != nullptr &&
+              fake::log_wait("MEASURE pictures on the display, bottom: ", 0) != nullptr &&
+              fake::log_wait("MEASURE causes: ", 0) != nullptr,
+          "no MEASURE pictures on the display or causes lines for the part measured");
+    const char* d = fake::log_wait("MEASURE pictures on the display, top: ", 0);
+    unsigned long long on = 0;
+    check(d != nullptr && strstr(d, "against the guest's VBlanks: on time ") != nullptr &&
+              sscanf(strstr(d, "against the guest's VBlanks: on time "),
+                     "against the guest's VBlanks: on time %llu", &on) == 1 && on >= 30,
+          "the part measured has not its pictures on time");
+    int windows = 0;
+    for (int i = 0; fake::log_line(i) != nullptr; ++i)
+      if (strncmp(fake::log_line(i), "WINDOW ", 7) == 0) ++windows;
+    check(windows >= 3, "not a WINDOW line for each second and the last part");
   } else if (strcmp(g_case, "present-queue-no-timing") == 0 ||
              strcmp(g_case, "present-queue-interval0") == 0) {
     // Falsify round 130: no compositor timing on the surfaces, or swap interval 0: nothing is

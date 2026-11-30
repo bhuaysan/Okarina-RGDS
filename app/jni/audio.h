@@ -37,5 +37,10 @@ void resume();
 // that an error callback may still start acts on a stream (audio.cpp, reopen()).
 void stop();
 Counts counts();
+// Round 151 (cbtime.h): the data callback's times so far, one counter per microsecond
+// (cbtime::kBuckets of them, into `out`), and the largest since the last call of
+// callback_max_take() (us), which resets it. Over every stream of the process.
+void callback_times(uint32_t* out);
+uint32_t callback_max_take();
 
 }  // namespace audio

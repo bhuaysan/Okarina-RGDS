@@ -72,12 +72,20 @@ uint32_t g_used = 0, g_size = 0, g_records = 0;
 // info), the writes of capture.bin, the wait for a free slot of the ring (since round 103 with
 // the audio ring's wait and copy: the audio frames' time inside the frame) and the copy into it.
 // The rest of the frame's wall time is the game's code and every other service call.
+// Round 151 (ROADMAP item 106): two parts of that rest are named on the line's end, "in the game":
+// the DSP's audio frames (ipc_dsp.cpp dsp_audio_frame: the voices, the mixer, --audio-out; without
+// the audio ring's wait inside it, which is the wait stage's), as ms per frame, and the write
+// tracking's fault handler (on_sigsegv), as the faults it let through and their time in us, both
+// summed over the block ("over the block": the per-frame "write faults" before is their mean). Both stay inside the game's figure: it is the frame's time less the stages above.
 uint32_t g_measure = 0;       // N, 0 while off
 uint64_t g_measure_at = 0;    // when the window began (0: at the next frame boundary)
 uint32_t g_measure_from = 0;  // its first frame
 enum Stage { kCompare, kCopy, kFile, kWait, kSlot, kStages };
 uint64_t g_stage[kStages] = {};
 uint64_t g_pages = 0, g_commands = 0, g_bytes = 0, g_faults = 0;   // summed over the window (faults: at its start)
+uint64_t g_dsp_ns = 0;                 // round 151: the audio frames' time in the window
+uint64_t g_dsp_t0 = 0, g_dsp_wait0 = 0;  // the audio frame running: its start, the wait stage then
+uint64_t g_fault_ns_from = 0;          // round 151: g_fault_ns at the window's start
 
 uint64_t now_ns() {
   timespec t;
@@ -127,6 +135,10 @@ uint32_t g_guarded[kPages / 32];   // bit i: page i is read-only here and equals
 uint32_t g_seen_end = kLinear;     // the pages below were handed to the tracking, dirty at first
 struct sigaction g_old_segv;       // the action before ours, for a fault that is not ours
 volatile uint32_t g_fault_count = 0;   // tracked writes let through (--measure)
+// Round 151: the handler's time for those writes, with --measure (ns). Written by the handler
+// only, read by measure_frame(); one guest thread runs at a time and the handler runs on it, so
+// the two never overlap (a 64-bit store is two on this CPU).
+volatile uint64_t g_fault_ns = 0;
 
 bool bit(const uint32_t* set, uint32_t i) { return ((set[i >> 5] >> (i & 31)) & 1u) != 0; }
 void bit_set(uint32_t* set, uint32_t i) { set[i >> 5] |= 1u << (i & 31); }
@@ -148,13 +160,21 @@ bool unguard(uint32_t i) {
 // --capture (exit 139). A page the game freed is no longer writable guest memory: its stale
 // guard bit does not let a write through. Runs on the thread's signal stack (SA_ONSTACK; each
 // guest thread has one, trap.cpp, threads.cpp); only one guest thread runs at a time.
+// Round 151: with --measure the handler times itself, from its start to the page let through.
+// clock_gettime is async-signal-safe (`docs/reference/signal-safety(7) - Linux man-pages
+// 6.13.txt`, the list), and errno is saved and restored around it as that page asks. Without
+// --measure the cost is one load of g_measure and a branch, twice per fault; no clock is read.
+// The FPSCR and d0-d15 the store faulted with come back from the signal frame at sigreturn
+// (tests/guest/f_measure_fault.c checks them around a fault with --measure on).
 void on_sigsegv(int, siginfo_t* info, void*) {
   const int saved = errno;
+  const uint64_t t0 = g_measure != 0 ? now_ns() : 0;
   const uint32_t addr = uint32_t(reinterpret_cast<uintptr_t>(info->si_addr));
   if (addr >= kLinear && addr < kLinearEnd) {
     const uint32_t i = (addr - kLinear) / kPage;
     if (bit(g_guarded, i) && guest_range_writable(kLinear + i * kPage, kPage) && unguard(i)) {
       g_fault_count = g_fault_count + 1;
+      if (t0 != 0) g_fault_ns = g_fault_ns + (now_ns() - t0);
       errno = saved;
       return;
     }
@@ -302,6 +322,7 @@ void measure_reset(uint64_t at, uint32_t frame) {
   for (uint64_t& v : g_stage) v = 0;
   g_pages = g_commands = g_bytes = 0;
   g_faults = g_fault_count;
+  g_dsp_ns = 0, g_fault_ns_from = g_fault_ns;   // round 151
 }
 void measure_frame(uint32_t frame) {
   if (g_measure == 0) return;
@@ -316,11 +337,14 @@ void measure_frame(uint32_t frame) {
   fprintf(stderr,
           "guest: MEASURE frames %u-%u, mean ms per frame: frame %.3f | game %.3f | compare %.3f "
           "copy %.3f file %.3f | wait %.3f slot %.3f | per frame: %.1f GX commands, %.0f heap "
-          "pages compared, %.1f write faults, %.0f record bytes\n",
+          "pages compared, %.1f write faults, %.0f record bytes | in the game: dsp %.3f ms per "
+          "frame, the write-fault handler over the block: %u faults, %.0f us\n",
           g_measure_from, frame - 1, double(all) / f, double(all - parts) / f,
           double(g_stage[kCompare]) / f, double(g_stage[kCopy]) / f, double(g_stage[kFile]) / f,
           double(g_stage[kWait]) / f, double(g_stage[kSlot]) / f, double(g_commands) / n,
-          double(g_pages) / n, double(g_fault_count - g_faults) / n, double(g_bytes) / n);
+          double(g_pages) / n, double(g_fault_count - g_faults) / n, double(g_bytes) / n,
+          double(g_dsp_ns) / f, unsigned(g_fault_count - g_faults),
+          double(g_fault_ns - g_fault_ns_from) / 1e3);
   measure_reset(t, frame);
 }
 
@@ -462,6 +486,19 @@ bool capture_boundary_set(const char* path, const char** why) {
 void capture_exit_code(int code) { g_exit_code = code; }
 
 // --boundary's audio ring (round 103): one audio frame of the mixer, at the idle that raised it.
+// Round 151 (--measure): an audio frame of the DSP begins and ends (dsp_audio_frame): its time
+// without the audio ring's wait inside it goes to the line's dsp. Nothing while --measure is off.
+void capture_dsp_begin() {
+  if (g_measure == 0) return;
+  g_dsp_wait0 = g_stage[kWait];
+  g_dsp_t0 = now_ns();
+}
+void capture_dsp_end() {
+  if (g_measure == 0 || g_dsp_t0 == 0) return;
+  g_dsp_ns += (now_ns() - g_dsp_t0) - (g_stage[kWait] - g_dsp_wait0);
+  g_dsp_t0 = 0;
+}
+
 void capture_boundary_audio(const int16_t* frame) {
   if (g_boundary.control == nullptr || g_boundary.control->audio_consumer == 0) return;
   static boundary::AudioWriter writer;

@@ -159,6 +159,10 @@ void capture_exit_code(int code);
 // app's stop request, the app gone, a broken ring). Returns at once without --boundary or
 // without a consumer; capture.cpp.
 void capture_boundary_audio(const int16_t* frame);
+// Round 151 (--measure): around each audio frame of the DSP (ipc_dsp.cpp, dsp_audio_frame), so
+// that the MEASURE line names its time inside the game's; capture.cpp. Nothing without --measure.
+void capture_dsp_begin();
+void capture_dsp_end();
 // --boundary (round 082): the input sample the app wrote last into the boundary's input block
 // (runtime/shared/boundary.h, "Input"), read without waiting for the app; false, and nothing
 // set, without --boundary. *pad is this frame's buttons with the latch applied (round 096,

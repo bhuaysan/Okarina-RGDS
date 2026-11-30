@@ -149,6 +149,13 @@ target_compile_options(app_t_counter PRIVATE -Wall -Wextra -Werror -fno-exceptio
 set_target_properties(app_t_counter PROPERTIES OUTPUT_NAME t_counter
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 
+# The on-time count (app/jni/ontime.h, round 151), as build/app/t_ontime.
+add_executable(app_t_ontime tests/app/t_ontime.cpp)
+target_include_directories(app_t_ontime PRIVATE app/jni)
+target_compile_options(app_t_ontime PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(app_t_ontime PROPERTIES OUTPUT_NAME t_ontime
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
 # The app's blit (app/jni/blit.h, round 149): its placement and its shaders run on the host's GLES
 # 3.2 and read back, as build/app/g_blit.
 add_executable(app_g_blit tests/app/g_blit.cpp)

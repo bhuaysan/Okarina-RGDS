@@ -33,6 +33,10 @@
 //              sound from the ring, then silence, and pause() pauses and flushes only after a
 //              buffer of it), at resume(), at an underrun and after it; a pause() whose stream
 //              nobody calls returns at the wait's cap, and one of a paused stream at once
+// Round 151 (ROADMAP item 106, cbtime.h):
+//   callback-times  the histogram's p50 / p95 on synthetic times, a time past its last bucket, the
+//              exact max and its reset, the difference of two copies; the sink's 30 callbacks,
+//              the last 5 slowed to 2 ms: each counted once, p95 and max at least 2 ms, p50 not
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,6 +46,7 @@
 #include <atomic>
 
 #include "audio.h"
+#include "cbtime.h"
 #include "fake.h"
 
 namespace {
@@ -125,6 +130,43 @@ int main(int argc, char** argv) {
     check(audio::counts().read == 3, "the callback did not read the three frames");
     audio::stop();
     check(fake::stream_closed(s) && fake::streams_open() == 0, "stop() left a stream open");
+  } else if (strcmp(g_case, "callback-times") == 0) {
+    // Round 151 (cbtime.h): the histogram and its quantiles on synthetic times, then the sink's
+    // own callbacks: each one counted once, a slow one's time among them and in the max.
+    static cbtime::Histogram h;
+    for (int i = 0; i < 90; ++i) h.add(5400);    // 5 us
+    for (int i = 0; i < 6; ++i) h.add(80000);    // 80 us
+    for (int i = 0; i < 4; ++i) h.add(999);      // 0 us
+    h.add(20000000);                             // 20 ms: the last bucket, the exact max
+    static uint32_t a[cbtime::kBuckets], b[cbtime::kBuckets];
+    h.copy(a);
+    const cbtime::Stats s = cbtime::stats(a, nullptr);
+    check(s.count == 101 && s.p50 == 5 && s.p95 == 80, "p50 / p95 of 101 synthetic times");
+    check(a[cbtime::kBuckets - 1] == 1 && h.take_max() == 20000 && h.take_max() == 0,
+          "a time past the last bucket not counted there, or the max not exact and reset");
+    for (int i = 0; i < 10; ++i) h.add(300000);  // 300 us, after the copy
+    h.copy(b);
+    const cbtime::Stats d = cbtime::stats(b, a);
+    check(d.count == 10 && d.p50 == 300 && d.p95 == 300, "the difference of two copies");
+    check(cbtime::stats(a, a).count == 0, "no callback between equal copies");
+    // The sink: 30 callbacks, the last 5 of them 2 ms each.
+    check(audio::open() && audio::start(&m), "open() or start() refused");
+    AAudioStream* st = fake::stream_last();
+    audio::callback_times(a);
+    audio::callback_max_take();
+    for (int i = 0; i < 25; ++i) check(fake::pull(st, out, 96), "the stream refused a callback");
+    fake::callback_delay_us(2000);
+    for (int i = 0; i < 5; ++i) check(fake::pull(st, out, 96), "the stream refused a callback");
+    fake::callback_delay_us(0);
+    audio::callback_times(b);
+    const cbtime::Stats c = cbtime::stats(b, a);
+    const uint32_t mx = audio::callback_max_take();
+    printf("%s: %u callbacks, p50 %u us, p95 %u us, max %u us\n", g_case, c.count, c.p50, c.p95,
+           mx);
+    check(c.count == 30, "not every callback counted once");
+    check(c.p95 >= 2000 && mx >= 2000 && mx < 1000000, "the slow callbacks' time not counted");
+    check(c.p50 < 2000, "the fast callbacks counted as slow");
+    audio::stop();
   } else if (strcmp(g_case, "open-fails") == 0) {
     fake::fail_opens(1);
     check(!audio::open(), "open() accepted a stream that did not open");
