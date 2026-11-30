@@ -15,6 +15,7 @@ uint64_t g_since = 0;  // when it last started running
 bool on = false, finish = false;
 uint64_t ns[kStages];
 uint64_t count[kStages];
+uint64_t query_ns = 0, query_count = 0;
 
 uint64_t now_ns() {
   struct timespec t;
@@ -25,6 +26,7 @@ uint64_t now_ns() {
 void reset() {
   memset(ns, 0, sizeof ns);
   memset(count, 0, sizeof count);
+  query_ns = query_count = 0;
 }
 
 void gpu_wait() {

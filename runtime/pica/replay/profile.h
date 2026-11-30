@@ -40,6 +40,10 @@ extern bool on;      // accumulate (default false)
 extern bool finish;  // glFinish in gpu_wait() (default false)
 extern uint64_t ns[kStages];
 extern uint64_t count[kStages];  // round 111: how often each stage was entered (a Scope's start)
+// Round 153 (ROADMAP item 113 (d)): the count path's glGetQueryObjectuiv (Pipeline::draw, a draw
+// over a buffer with unknown alpha): calls and their time while `on`. A part of kDrawGl, not a
+// stage of its own, so the stages' sums stay what they were; reset() clears them.
+extern uint64_t query_ns, query_count;
 uint64_t now_ns();
 // Clears every stage's sum and count.
 void reset();
