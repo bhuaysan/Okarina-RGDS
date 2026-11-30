@@ -51,6 +51,8 @@ std::atomic<int> g_timer{0}, g_swap_ms{0}, g_swaps{0};
 // Round 111: frames replayed at the last swap, and the most replayed between two swaps that
 // followed different frames (the frames one present stands for).
 std::atomic<int> g_frames_at_swap{0}, g_most_between{0}, g_frame_ms{0}, g_stop_at{-1};
+// Falsify round 149: the size eglQuerySurface gives every window surface (fake::surface_size).
+std::atomic<int> g_surface_w{640}, g_surface_h{480};
 // Round 115: which replayed frames a swap followed (by session_frame() calls at the swap).
 constexpr int kShownFrames = 4096;
 // Round 115: every how many frames the screens change (session_screen_changes), from the first.
@@ -114,6 +116,7 @@ void swap_ms(int ms) { g_swap_ms.store(ms); }
 int swaps() { return g_swaps.load(); }
 int frames_at_last_swap() { return g_frames_at_swap.load(); }
 void frame_ms(int ms) { g_frame_ms.store(ms); }
+void surface_size(int w, int h) { g_surface_w.store(w), g_surface_h.store(h); }
 int most_frames_per_present() { return g_most_between.load(); }
 bool frame_shown(int n) { return n >= 0 && n < kShownFrames && g_shown[n].load(); }
 void screen_change_every(int n) { g_change_every.store(n); }
@@ -235,7 +238,7 @@ const char* eglQueryString(EGLDisplay, EGLint name) {
 }
 EGLint eglGetError(void) { return EGL_SUCCESS; }
 EGLBoolean eglQuerySurface(EGLDisplay, EGLSurface, EGLint attribute, EGLint* value) {
-  *value = attribute == EGL_WIDTH ? 640 : 480;
+  *value = attribute == EGL_WIDTH ? g_surface_w.load() : g_surface_h.load();
   return EGL_TRUE;
 }
 EGLBoolean eglSwapInterval(EGLDisplay, EGLint) { return EGL_TRUE; }
