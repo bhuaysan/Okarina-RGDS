@@ -488,7 +488,9 @@ which that is seen:
   an event before that does not count, and one event sees one anchor. "The next" open or read is
   therefore the first one after the press that leads to it.
 - The frame an anchor is seen at is the VBlank pairs raised when the game makes the request (the
-  counter `--frames` uses), so `+1` is the next frame. The guest prints `guest: input anchor <k>
+  counter `--frames` uses), so `+1` is the next frame. A thread's sleep passes VBlank boundaries
+  without raising a pair (ledger A79), so a sleep inside a load does not move the next anchor's
+  frame and cannot tell an anchored script from an absolute one (review 201). The guest prints `guest: input anchor <k>
   open|romfs <name> at frame <n>` when it sees anchor `k`. An anchor never seen holds the last
   line before it for the rest of the run, and at the end the guest prints `guest: input anchor
   <k> open|romfs <name> never seen; <n> script lines not held` (`ipc_hid.cpp`
