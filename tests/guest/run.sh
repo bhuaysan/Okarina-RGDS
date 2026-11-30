@@ -1175,6 +1175,48 @@ else
   echo "FAIL: guest loader checks need the NDK, qemu-arm and unshare (docs/toolchain.md)"; fail=1
 fi
 
+# --- round 151 (ROADMAP item 106): --measure names the DSP's and the write-fault handler's time ---
+# inside the game's: f_measure_fault under --capture --measure 1 faults once in frame 1, with
+# FPSCR and d0-d15 the same after it (the program checks them); that frame's line counts the
+# fault and its time, the other lines none. f_dsp_frame_count under --capture --measure 100 makes
+# audio frames from its start: every line's dsp time is above 0, the frame's figures unchanged.
+if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/f_measure_fault.elf" ] && [ -e "$FIX/guest/f_dsp_frame_count.elf" ]; then
+  rm -rf "$FIX/cap-mf" "$FIX/cap-md"
+  set +e
+  sh tools/run-guest.sh "$FIX/guest/f_measure_fault.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-mf" --measure 1 >"$FIX/guest-measure-fault.txt" 2>&1; mfr=$?
+  sh tools/run-guest.sh "$FIX/guest/f_dsp_frame_count.elf" 60 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 400 --capture "$FIX/cap-md" --measure 100 >"$FIX/guest-measure-dsp.txt" 2>&1; mdr=$?
+  set -e
+  # f_measure_fault: three lines (frames 1, 2, 3), the first with one fault and its time.
+  mf_ok=$(python3 - "$FIX/guest-measure-fault.txt" <<'PY'
+import re, sys
+lines = [l for l in open(sys.argv[1], errors="replace") if l.startswith("guest: MEASURE ")]
+pat = re.compile(r"([0-9.]+) write faults, .* \| in the game: dsp ([0-9.]+) ms per frame, the write-fault handler ([0-9]+) faults in ([0-9]+) us$")
+got = [pat.search(l.rstrip("\n")) for l in lines]
+ok = len(lines) == 3 and all(got)
+if ok:
+    faults = [int(m.group(3)) for m in got]
+    us = [int(m.group(4)) for m in got]
+    ok = faults == [1, 0, 0] and us[0] >= 1 and us[1] == 0 and us[2] == 0 and \
+         all(float(m.group(1)) == f for m, f in zip(got, faults))
+print(1 if ok else 0)
+PY
+)
+  md_ok=$(python3 - "$FIX/guest-measure-dsp.txt" <<'PY'
+import re, sys
+lines = [l for l in open(sys.argv[1], errors="replace") if l.startswith("guest: MEASURE ")]
+pat = re.compile(r"\| game ([0-9.]+) \|.* \| in the game: dsp ([0-9.]+) ms per frame, the write-fault handler ([0-9]+) faults in ([0-9]+) us$")
+got = [pat.search(l.rstrip("\n")) for l in lines]
+print(1 if len(lines) == 3 and all(got) and all(0 < float(m.group(2)) <= float(m.group(1)) for m in got) else 0)
+PY
+)
+  if [ "$mfr" -eq 4 ] && grep -aqx 'debug: PASS measure_fault' "$FIX/guest-measure-fault.txt" && [ "$mf_ok" = 1 ] &&
+     [ "$mdr" -eq 4 ] && [ "$md_ok" = 1 ]; then
+    echo "ok:   --measure names the write-fault handler's faults and time (FPSCR and d0-d15 kept across the fault) and the DSP's time inside the game's"
+  else
+    echo "FAIL: --measure's dsp and fault times (exit $mfr, $mdr):"; grep -a '^guest: MEASURE\|^debug:' "$FIX/guest-measure-fault.txt" "$FIX/guest-measure-dsp.txt" | tail -n 8; fail=1
+  fi
+fi
+
 # (4) Review 136, capture: the first and last byte of a page and of a 32-byte block of the linear
 # heap (tests/guest/f_capture_heap_edge.c, tests/capture-heap-edge-check.py).
 if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/f_capture_heap_edge.elf" ]; then
