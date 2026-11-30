@@ -37,8 +37,9 @@ one (the pause is counted at the picture that ends it), or when it has no new pi
 A log of before round 151 (the round-150 baseline) lacks those fields. Then this says which are
 missing and takes D31's stand-in (D31: "until then the share of 2-refresh intervals on the
 display stands in"): the share of intervals of 2 refreshes, "queued: ... later N" as the late
-count, and as a load pause a second with fewer than 50 guest frames read (the guest held up by a
-load) or a 4+-refresh longest interval, and the second before it.
+count, and as a load pause a second with fewer than 45 guest frames read (STANDIN_FRAMES: why 45)
+or one where guest.log shows a load (an input script's anchor: the game opening a file), and the
+seconds before and after it; a long interval elsewhere counts against the run.
 
 The worst second (the SLOW line) is never one that holds a load pause; among the others, when
 the pictures fail, the one with the most late pictures (the worse screen's count), then the most
@@ -56,7 +57,15 @@ import sys
 KEEP = 99.0          # D31: at least 99 % on time
 # D31: at most 0.1 % silence - silent * 1000 <= output frames, from the audio line's counts
 REFRESH_MS = 1000.0 / 60.0
-STANDIN_FRAMES = 50  # the stand-in's load second: fewer guest frames read than this
+# The stand-in's load second: fewer guest frames read in it than this. Round 151's review: the
+# round-150 baseline (build/perf/round-150, 10 runs, 3551 seconds) reads 59-62 frames in all but
+# 138 seconds; 45-58 in 123 seconds where the guest ran slow with no load (sword-1 seconds 160 and
+# 238: 57 and 56 frames, 17 and 15 underruns, 80.7 and 78.8 ms intervals - a cost to count); and
+# 12-20 or 41-43 in the other 15: the save load before guest frame 1332 (12-20, one per scripted
+# run) and each run's first second (41-43, its start). No second lies between 21 and 40; 45 is
+# three quarters of 60 and the lowest count of a slow second seen. A long interval alone is no
+# longer a load (it excused 2-refresh-late pictures).
+STANDIN_FRAMES = 45
 
 NUM = r"([0-9]+(?:\.[0-9]+)?)"
 
@@ -165,8 +174,15 @@ def parse_app(path):
 
 
 def parse_guest(path):
-    blocks = []
+    """guest.log's MEASURE blocks, and the frames of its loads: an input script's anchors
+    ("guest: input anchor N romfs|open <file> at frame F", ipc_hid.cpp), each the game opening a
+    file - a scene or the save."""
+    blocks, loads = [], []
     for t in lines_of(path):
+        a = re.match(r"guest: input anchor [0-9]+ \S+ \S+ at frame ([0-9]+)$", t)
+        if a:
+            loads.append(int(a.group(1)))
+            continue
         m = re.match(r"guest: MEASURE frames ([0-9]+)-([0-9]+), mean ms per frame: frame " + NUM +
                      r" \| game " + NUM + r" \| compare " + NUM + r" copy " + NUM, t)
         if not m:
@@ -181,7 +197,7 @@ def parse_guest(path):
             b["fault"] = float(d.group(3)) / 1000.0 / n
             b["game"] = max(0.0, b["game"] - b["dsp"] - b["fault"])
         blocks.append(b)
-    return blocks
+    return blocks, loads
 
 
 def guest_stages(blocks, a, b):
@@ -214,7 +230,7 @@ def verdict(profile, app_log, guest_log):
     """The lines to print, the last one the perf: line, and the exit code."""
     scene = profile
     run = parse_app(app_log)
-    blocks = parse_guest(guest_log) if guest_log else []
+    blocks, loads = parse_guest(guest_log) if guest_log else ([], [])
     secs = run["seconds"]
     out = []
 
@@ -265,14 +281,16 @@ def verdict(profile, app_log, guest_log):
             pictures_ok = False
     # Load pauses per second.
     n = len(secs)
-    own = []
-    for s in secs:
-        if new:
-            own.append(any(d["pauses"] > 0 for d in s.display) or
-                       all(d["on"] + d["late"] + d["early"] + d["pauses"] == 0 for d in s.display))
-        else:
-            own.append(s.b - s.a < STANDIN_FRAMES or s.longest >= 4 * REFRESH_MS)
-    holds = [own[i] or (i + 1 < n and own[i + 1]) for i in range(n)]
+    if new:
+        own = [any(d["pauses"] > 0 for d in s.display) or
+               all(d["on"] + d["late"] + d["early"] + d["pauses"] == 0 for d in s.display)
+               for s in secs]
+        holds = [own[i] or (i + 1 < n and own[i + 1]) for i in range(n)]
+    else:
+        # The stand-in: a load second by its guest frames or by a load in guest.log; the second
+        # after it holds the pause's long interval, the one before it an underrun the load began.
+        own = [s.b - s.a < STANDIN_FRAMES or any(s.a <= f < s.b for f in loads) for s in secs]
+        holds = [own[i] or (i > 0 and own[i - 1]) or (i + 1 < n and own[i + 1]) for i in range(n)]
     silent, frames = run["silent"], run["output_frames"]
     silence = 100.0 * silent / frames
     outside = [i for i in range(n) if secs[i].underruns > 0 and not holds[i]]

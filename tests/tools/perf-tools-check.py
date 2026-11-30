@@ -42,6 +42,12 @@ exit code; every perf: verdict must be the last line on stdout. The cases:
   tie-pause      two seconds with 2 late, one of them holding a load pause: the other
   tie-late2      two seconds with 2 late and the same interval: the one with 2+ late
   all-pause      every second holds a load pause: perf: ERROR ... missing a second without one
+  standin-late   the review of round 151 (sword-1's second 160): a round-150 log whose underruns
+                 (17) fall in a second of 57 guest frames with an 80.7 ms interval and no load in
+                 guest.log: the interval no longer excuses them: SLOW at that second
+  standin-anchor a round-150 log with a load in guest.log (an input anchor at frame 250) and 60
+                 frames in every second: underruns in its second and a 1006 ms interval in the
+                 next are held: END
   bad-profile    a profile docs/perf.md does not have: exit 2, no perf: line
   no-window      a log with no WINDOW line: perf: ERROR ... missing the WINDOW lines, exit 2
   no-audio       the review of round 151: no MEASURE audio line (a run without sound), the pictures
@@ -310,6 +316,20 @@ def main():
     a = app("all-pause", seconds(10, over) + tail(screen("top", 2960, 40, 0, 0, 10), good_bottom, 0.05, 0))
     expect("all-pause", [P, a, g], 2, "perf: ERROR sword-route-audio missing a second without a load "
            "pause (every second holds one)")
+    old = [window(i + 1, i * 60, i * 60 + 60, new=False) for i in range(10)]
+    old[6] = window(7, 360, 417, new=False, underruns=17, longest=80.7, draw=530.0)
+    old[7] = window(8, 417, 480, new=False)
+    two = (screen("top", 0, 0, 0, 0, 0, two=5342, intervals=5375, new=False),
+           screen("bottom", 0, 0, 0, 0, 0, two=5342, intervals=5375, new=False))
+    a = app("standin-late", old + tail(two[0], two[1], 0.05, 17))
+    expect("standin-late", [P, a, g], 0, "perf: SLOW sword-route-audio frames 360-417 app:draw 530.0")
+    old = [window(i + 1, i * 60, i * 60 + 60, new=False) for i in range(10)]
+    old[4] = window(5, 240, 300, new=False, underruns=4)
+    old[5] = window(6, 300, 360, new=False, longest=1006.0)
+    ga = os.path.join(d, "guest-anchor.log")
+    write(ga, ["guest: input anchor 4 romfs /scene/a_info.zsi at frame 250"] + blocks(10), prefix="")
+    a = app("standin-anchor", old + tail(two[0], two[1], 0.05, 4))
+    expect("standin-anchor", [P, a, ga], 0, "perf: END sword-route-audio")
     expect("bad-profile", ["no-such-profile", a, g], 2, None)
     a = app("no-window", tail(good_top, good_bottom, 0.05, 0))
     expect("no-window", [P, a, g], 2,
