@@ -277,7 +277,21 @@ const Anchor* anchor_watched(AnchorKind kind) {
 // a replay on a build whose loads take another number of frames still presses at the same place.
 // An anchor is written only when a line follows it (a script does not end with one); the end of
 // the run is the comment "# end at frame <n>" (the VBlank pairs raised, the replay's --frames).
-// The file is line-buffered: a run killed by the app keeps every line but the end comment.
+// The file is line-buffered: a run killed (SIGKILL: the app's kill of a guest gone quiet, or
+// Android ending the app's process group) keeps every line but the end comment, and the comment
+// "# frame <n> gx <lists> <hash>" every kRecordEvery frames says how far it got at least.
+// That comment also carries the GX fingerprint (gx_list): the command lists the game had handed
+// to the GPU by then, counted and hashed, which a replay with --gx-hash prints at the same frames
+// (tools/recording.sh compares them): the guest's log alone shows little of what the game did
+// (the real program's, svc and input lines aside, is 3 lines at the title).
+constexpr uint32_t kRecordEvery = 600;   // 10 s of the game's 60 VBlank pairs a second
+// Round 150: the GX fingerprint, kept with --record-input or --gx-hash: every ProcessCommandList's
+// bytes (ipc_gsp.cpp) hashed in order, FNV-1a over 64 bits, one 32-bit word at a time (a list's
+// size is a multiple of 8), and the lists counted.
+bool g_gx_on = false;
+uint32_t g_gx_every = 0;   // --gx-hash <n>: print the fingerprint every n frames; 0: never
+uint64_t g_gx_hash = 14695981039346656037ull;
+uint32_t g_gx_lists = 0;
 FILE* g_rec = nullptr;
 bool g_rec_any = false;          // the first line is written
 uint32_t g_rec_pad = 0, g_rec_cpad = 0, g_rec_xy = 0, g_rec_down = 0;   // the last line's
@@ -340,6 +354,18 @@ void record_sample(uint32_t frame, uint32_t pad, uint32_t cpad, uint32_t touch_x
   record_put(frame, body);
   g_rec_any = true;
   g_rec_pad = pad, g_rec_cpad = cpad, g_rec_xy = touch_xy, g_rec_down = touch_down;
+}
+
+// At the idle of VBlank pair `frame`: every kRecordEvery frames "# frame <n> gx <lists> <hash>"
+// into the record (a comment: a replay skips it), and every --gx-hash frames "guest: gx frame
+// <n> lists <lists> hash <hash>" into the log.
+void gx_checkpoint(uint32_t frame) {
+  if (g_rec != nullptr && frame % kRecordEvery == 0)
+    fprintf(g_rec, "# frame %u gx %u %016llx\n", unsigned(frame), unsigned(g_gx_lists),
+            (unsigned long long)g_gx_hash);
+  if (g_gx_every != 0 && frame % g_gx_every == 0)
+    fprintf(stderr, "guest: gx frame %u lists %u hash %016llx\n", unsigned(frame),
+            unsigned(g_gx_lists), (unsigned long long)g_gx_hash);
 }
 
 // The app's HOME (notification 1) or SLEEP (3) that APT took at `frame`, after that frame's line.
@@ -455,6 +481,7 @@ bool hid_input_record_set(const char* path, const char** why) {
     return false;
   }
   setvbuf(g_rec, nullptr, _IOLBF, 0);
+  g_gx_on = true;
   fprintf(g_rec, "# --record-input (round 150): the input HID took from the app, per VBlank pair "
                  "(docs/guest-process.md section 11)\n");
   atexit(record_close);
@@ -527,8 +554,33 @@ bool hid_input_script_set(const char* path, const char** why) {
          (g_anchor_count == 0 || g_anchors[g_anchor_count - 1].first_line != g_script_count);
 }
 
+void hid_input_gx_list(const void* list, uint32_t size) {
+  if (!g_gx_on) return;
+  const uint8_t* p = static_cast<const uint8_t*>(list);
+  uint64_t h = g_gx_hash;
+  for (uint32_t i = 0; i + 4 <= size; i += 4) {
+    uint32_t w;
+    memcpy(&w, p + i, 4);
+    h = (h ^ w) * 1099511628211ull;
+  }
+  g_gx_hash = h;
+  ++g_gx_lists;
+}
+
+bool hid_input_gx_hash_set(const char* every, const char** why) {
+  *why = "not a number of frames from 1 to 1000000";
+  char* end = nullptr;
+  const unsigned long n = strtoul(every, &end, 10);
+  if (end == every || *end != 0 || n == 0 || n > 1000000 || every[0] == '-' || every[0] == '+')
+    return false;
+  g_gx_every = uint32_t(n);
+  g_gx_on = true;
+  return true;
+}
+
 uint32_t hid_input_frame(uint32_t frame, uint64_t ticks, KObject** events) {
   g_frame_now = frame;
+  gx_checkpoint(frame);
   if (g_shared == nullptr || g_shared->b == 0) return 0;
   // The source of this frame's input: the script when there is one (D12: it stays the test
   // tool, and a run with both reads nothing from the app), else the app's latest sample through

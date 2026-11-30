@@ -104,6 +104,13 @@ bool hid_input_script_set(const char* path, const char** why);
 // as an --input-script that replays it (ipc_hid.cpp, record_sample). False, with *why the
 // reason, if the file cannot be made.
 bool hid_input_record_set(const char* path, const char** why);
+// Round 150: --gx-hash <n>: keep the GX fingerprint (the command lists handed to the GPU, counted
+// and hashed) and print it every n frames as "guest: gx frame <f> lists <c> hash <h>", as
+// --record-input writes it into the record every 600 frames. False, with *why, for a bad n.
+bool hid_input_gx_hash_set(const char* every, const char** why);
+// Round 150: one ProcessCommandList of `size` bytes at `list` (ipc_gsp.cpp) into the fingerprint,
+// when one is kept.
+void hid_input_gx_list(const void* list, uint32_t size);
 // Round 113: after every argument is read, look up the RomFS file of each "@ romfs" anchor of the
 // script (fs_romfs_file) when --romfs was given; false, with *why the reason, if one is not a
 // file there.

@@ -136,6 +136,7 @@ Tests and the overnight gate read these lines. Do not change their wording witho
 | `guest: FAIL frames: not a whole number from 1 to 999999999` | the `--frames <n>` argument was refused; a second `--frames` prints the usage line instead |
 | `guest: FAIL input-script: …` | the `--input-script <file>` argument was refused: the file cannot be read or is 16777216 bytes (16 MiB; 1 MiB before round 150) or more, a line or an anchor is malformed, no line is left, or a RomFS anchor names no file (section 11); a second `--input-script` prints the usage line instead |
 | `guest: record-input <file>` | `--record-input <file>` was given (round 150): the file is made anew and receives the input HID takes from the app (section 11, "Recording"); `guest: FAIL record-input: …` when it cannot be made or `--input-script` is given too |
+| `guest: gx frame <n> lists <c> hash <h>` | `--gx-hash <k>` was given (round 150): every `k` frames, the GX fingerprint, the `c` command lists the game had handed to the GPU by frame `n` (ProcessCommandList) and the FNV-1a hash of their bytes in order; `--record-input` writes the same as `# frame <n> gx <c> <h>` every 600 frames, and `tools/recording.sh replay` compares the two. `guest: FAIL gx-hash: …` refuses a `k` that is not 1 to 1000000 |
 | `guest: capture <dir>` | `--capture <dir>` was given: the recording is open, just before `enter`; the only line the option adds |
 | `guest: FAIL capture: …` | `--capture <dir>` was refused (an empty name, the directory cannot be made, the files cannot be created), or the recording could not be written (then the exit code is 2 whatever ended the run); a second `--capture` prints the usage line instead |
 | `dsp: <k> audio frames` | `--frames <n>` was given: the line before `guest: END`, the audio frames raised in the run (round 101, ledger A301); 0 when no DSP was started |
@@ -507,7 +508,8 @@ the save archive as an anchor `@ open /<name>`, written once a line follows it, 
 it counted from it; a mark of the player (the app's L3, the boundary's `app_mark`) as the comment
 `# mark <k> at frame <n>`, which the log also prints as `guest: input mark <k> at frame <n>`; and
 the run's last frame as `# end at frame <n>`, the replay's `--frames`
-(missing when the guest was killed). The file is line-buffered. Replayed with `--input-script`
+(missing when the guest was killed: then `# frame <n> gx <c> <h>`, written every 600 frames, says
+how far it got at least, with the GX fingerprint at that frame, `--gx-hash` above). The file is line-buffered. Replayed with `--input-script`
 and the save as it was before the run, the program sees the same HID bytes at every frame
 (`tests/guest/b_hid_record.c`). The anchors keep a replay on another build in step across loads
 of the save; RomFS reads are not anchored.

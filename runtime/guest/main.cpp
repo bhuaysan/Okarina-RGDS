@@ -1,6 +1,6 @@
 // guest <code.elf> [--romfs <file>:<offset>:<size>] [--save-dir <dir>] [--frames <n>]
 //       [--input-script <file>] [--capture <dir>] [--boundary <file>] [--measure <n>]
-//       [--record-input <file>]
+//       [--record-input <file>] [--gx-hash <n>]
 //
 // Loads the decoded 3DS program and runs it natively. --romfs names the RomFS level-3 image in
 // the user's own file, as `romtool romfs-range` prints it; without it, opening the RomFS stops.
@@ -16,6 +16,8 @@
 // while its three slots are full (round 078).
 // --measure, with --capture or --boundary, prints the guest's frame time split into stages as a
 // mean per frame over every n frames: "guest: MEASURE frames a-b ..." (round 089).
+// --gx-hash <n> (round 150) prints the GX fingerprint (the command lists handed to the GPU,
+// counted and hashed) every n frames: "guest: gx frame <f> lists <c> hash <h>".
 // --record-input (round 150) names a file that receives the input the game was given from the
 // app (--boundary) as an --input-script that replays it; refused with --input-script.
 // --audio-out names a WAV file (32728 Hz, stereo, s16) that receives every audio frame the
@@ -44,7 +46,7 @@ int main(int argc, char** argv) {
   // Options after the image, each with its value, each at most once, in any order.
   const char* why = "";
   bool romfs = false, save_dir = false, frames = false, input = false, measure = false,
-       audio_out = false, record = false;
+       audio_out = false, record = false, gx_hash = false;
   const char* capture = nullptr;
   const char* boundary = nullptr;
   bool svc_trace = false;
@@ -81,6 +83,12 @@ int main(int argc, char** argv) {
         return 2;
       }
       fprintf(stderr, "guest: record-input %s\n", argv[i + 1]);
+    } else if (strcmp(argv[i], "--gx-hash") == 0 && !gx_hash) {
+      gx_hash = true;   // nothing printed here: the replay's log is compared with the app's
+      if (!hid_input_gx_hash_set(argv[i + 1], &why)) {
+        fprintf(stderr, "guest: FAIL gx-hash: %s\n", why);
+        return 2;
+      }
     } else if (strcmp(argv[i], "--measure") == 0 && !measure) {
       measure = true;
       if (!capture_measure_set(argv[i + 1], &why)) {
@@ -121,7 +129,7 @@ int main(int argc, char** argv) {
     fprintf(stderr, "usage: guest <code.elf> [--romfs <file>:<offset>:<size>] [--save-dir <dir>] "
                     "[--frames <n>] [--input-script <file>] [--capture <dir>] "
                     "[--boundary <file>] [--measure <n>] [--audio-out <file.wav>] [--svc-trace <file>] "
-                    "[--record-input <file>]\n");
+                    "[--record-input <file>] [--gx-hash <n>]\n");
     return 2;
   }
   Image image;

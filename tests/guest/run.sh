@@ -967,8 +967,25 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
     if [ "$brc" -ne 2 ] || [ "$(grep -a '^guest: FAIL' "$RC/both.txt")" != "guest: FAIL record-input: with --input-script the script is the record" ]; then
       echo "FAIL: --record-input with --input-script was not refused (exit $brc)"; rec_ok=0; fail=1
     fi
+    # Round 150: --gx-hash, the GX fingerprint: f_boundary_draw hands one command list a frame to
+    # the GPU, so with --gx-hash 2 over 6 frames it prints frames 2, 4, 6 with 2, 4, 6 lists, three
+    # different hashes, and the same three lines in a second run; a bad interval is refused.
+    gx1=$(sh tools/run-guest.sh "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir f_boundary_draw tests/guest/f_boundary_draw.c)" --frames 6 --gx-hash 2 2>&1 | grep -a '^guest: gx ' | tr '\n' '|' || true)
+    gx2=$(sh tools/run-guest.sh "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir f_boundary_draw tests/guest/f_boundary_draw.c)" --frames 6 --gx-hash 2 2>&1 | grep -a '^guest: gx ' | tr '\n' '|' || true)
+    gxform=$(echo "$gx1" | sed 's/ hash [0-9a-f]\{16\}|/|/g')
+    gxdist=$(echo "$gx1" | tr '|' '\n' | sed -n 's/.* hash //p' | sort -u | wc -l)
+    if [ "$gxform" != "guest: gx frame 2 lists 2|guest: gx frame 4 lists 4|guest: gx frame 6 lists 6|" ] || [ "$gxdist" -ne 3 ] || [ "$gx1" != "$gx2" ]; then
+      echo "FAIL: --gx-hash: '$gx1' then '$gx2'"; rec_ok=0; fail=1
+    fi
+    for v in 0 1000001 -1 x 2x; do
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --gx-hash "$v" >"$RC/gx-bad.txt" 2>&1; grc=$?
+      set -e
+      [ "$grc" -eq 2 ] && [ "$(grep -a '^guest: FAIL' "$RC/gx-bad.txt")" = "guest: FAIL gx-hash: not a number of frames from 1 to 1000000" ] ||
+        { echo "FAIL: --gx-hash $v was not refused (exit $grc)"; rec_ok=0; fail=1; }
+    done
     if [ "$rec_ok" -eq 1 ]; then
-      echo "ok:   --record-input writes what HID took from the app (buttons, circle pad, touch, HOME, save opens as anchors, marks as comments) and replays to the same HID bytes and APT notifications; refused with --input-script"
+      echo "ok:   --record-input writes what HID took from the app (buttons, circle pad, touch, HOME, save opens as anchors, marks as comments) and replays to the same HID bytes and APT notifications; refused with --input-script; --gx-hash prints the command lists' fingerprint, the same in two runs"
     fi
     # --- falsification of round 138: an app event during a sleep, and the script's D12 ---------
     # tests/guest/b_apt_boundary_sleep.c stays 8 pairs in each stretch of a sleep; the app writes
