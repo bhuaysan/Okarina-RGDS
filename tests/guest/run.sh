@@ -987,6 +987,105 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
     if [ "$rec_ok" -eq 1 ]; then
       echo "ok:   --record-input writes what HID took from the app (buttons, circle pad, touch, HOME, save opens as anchors, marks as comments) and replays to the same HID bytes and APT notifications; refused with --input-script; --gx-hash prints the command lists' fingerprint, the same in two runs"
     fi
+    # --- falsification of round 150: the record where the shipped cases give no evidence --------
+    # (gap) b_hid_record with the stick along Y alone (CPAD 0 80) from the start and one sample
+    # only once the app read frame 30, the touch of pixel (0, 0) alone (only touch_down changes):
+    # the three OpenFiles of frames 6, 6 and 30 are all pending when that line comes, so it must
+    # count from the last (30); a record file that existed,
+    # longer than the record, is made anew. (sleep) b_apt_boundary_sleep with SLEEP and a HOME
+    # held through the sleep, (again) b_apt_boundary with a second HOME held until the first
+    # wake-up: the record has the SLEEP and the HOMEs, the replay the same notifications and APT
+    # lines. (marks) the plain case above: exactly one log and one record line per mark.
+    # (link) a --record-input path that is a symbolic link is refused, its target untouched.
+    # (gx) f_boundary_draw with --capture and --gx-hash 3: the fingerprint equals FNV-1a 64 over
+    # every 32-bit word of every LIST record of the capture (docs/pica-capture.md) before the
+    # frame, in order, and the count equals theirs.
+    r150f_ok=1
+    RF=$LV/rec150f; rm -rf "$RF"; mkdir -p "$RF"
+    for c in gap sleep again; do
+      case $c in
+        gap) prog=b_hid_record; n=40; smp="0x001 0 0 cpad=0,80 at=30:0x001:0:1:0,80"
+             awk 'BEGIN { for (i = 1; i <= 2000; ++i) print "9 none" }' >"$RF/$c.input" ;;
+        sleep) prog=b_apt_boundary_sleep; n=50; smp="0 0 0 event=sleep later=15:home" ;;
+        again) prog=b_apt_boundary; n=30; smp="0 0 0 event=home later=6:home" ;;
+      esac
+      src=tests/guest/$prog.c
+      set +e
+      # shellcheck disable=SC2086
+      timeout -s KILL 120 "$BUILD/boundary/t_input" live "$RF/$c.bin" $smp -- sh tools/run-guest.sh "$FIX/guest/$prog.elf" 30 "$FIX/guest/guest" --save-dir "$(save_dir "$prog" "$src")" --frames "$n" --boundary "$RF/$c.bin" --record-input "$RF/$c.input" >"$RF/$c-app.txt" 2>&1; arc=$?
+      sh tools/run-guest.sh "$FIX/guest/$prog.elf" 30 "$FIX/guest/guest" --save-dir "$(save_dir "$prog" "$src")" --frames "$n" --input-script "$RF/$c.input" >"$RF/$c-rep.txt" 2>&1; rrc=$?
+      set -e
+      dbg_a=$(grep -a '^debug: ' "$RF/$c-app.txt" | tr '\n' '|'); dbg_r=$(grep -a '^debug: ' "$RF/$c-rep.txt" | tr '\n' '|')
+      apt_a=$(grep -a '^guest: APT ' "$RF/$c-app.txt" | tr '\n' '|'); apt_r=$(grep -a '^guest: APT ' "$RF/$c-rep.txt" | tr '\n' '|')
+      form=1
+      case $c in
+        gap) [ "$(sed -n 2p "$RF/$c.input")" = "1 A CPAD 0 80 TOUCH up" ] && ! grep -q '^9 none$' "$RF/$c.input" &&
+             [ "$(grep -c '^# --record-input' "$RF/$c.input")" -eq 1 ] &&
+             [ "$(sed -n '3,5p' "$RF/$c.input" | tr '\n' '|')" = "@ open /rec.bin|@ open /rec.bin|@ open /rec.bin|" ] &&
+             [ "$(sed -n 6p "$RF/$c.input" | sed 's/^+[0-9]* //')" = "A CPAD 0 80 TOUCH 0 0" ] &&
+             [ "$(grep -a '^guest: input anchor' "$RF/$c-rep.txt" | sed 's/^guest: input anchor \([0-9]\) open \/rec.bin at frame /\1 /' | tr '\n' '|')" = "1 6|2 6|3 30|" ] || form=0 ;;
+        sleep) [ "$(grep -c '^[0-9]* SLEEP$' "$RF/$c.input")" -eq 1 ] && [ "$(grep -c '^[0-9]* HOME$' "$RF/$c.input")" -eq 1 ] &&
+               [ "$dbg_a" = "debug: apt_boundary 3 5 6 1 11|debug: PASS apt_boundary|" ] || form=0 ;;
+        again) [ "$(grep -c '^[0-9]* HOME$' "$RF/$c.input")" -eq 2 ] &&
+               [ "$dbg_a" = "debug: apt_boundary 1 11 1 11|debug: PASS apt_boundary|" ] || form=0 ;;
+      esac
+      if [ "$arc" -ne 0 ] || ! grep -aqx "t_input: command exit 4" "$RF/$c-app.txt" || [ "$rrc" -ne 4 ] ||
+         [ "$(tail -n 1 "$RF/$c.input")" != "# end at frame $n" ] || [ "$form" -ne 1 ] ||
+         [ -z "$dbg_a" ] || [ "$dbg_a" != "$dbg_r" ] || [ "$apt_a" != "$apt_r" ] ||
+         grep -aq 'FAIL\|STOP' "$RF/$c-app.txt" "$RF/$c-rep.txt"; then
+        echo "FAIL: falsification 150, --record-input case $c (exit $arc, replay $rrc, form $form):"; sed 's/^/      /' "$RF/$c.input" | head -n 8
+        diff "$RF/$c-app.txt" "$RF/$c-rep.txt" | grep -a '^[<>] \(debug\|guest: APT\)' | head -n 4; r150f_ok=0; fail=1
+      fi
+    done
+    if [ "$(grep -ac '^guest: input mark ' "$RC/plain-app.txt")" -ne 2 ] || [ "$(grep -c '^# mark ' "$RC/plain.input")" -ne 2 ]; then
+      echo "FAIL: falsification 150, marks: $(grep -ac '^guest: input mark ' "$RC/plain-app.txt") log lines, $(grep -c '^# mark ' "$RC/plain.input") record lines (want 2 and 2)"; r150f_ok=0; fail=1
+    fi
+    printf 'keep\n' >"$RF/target.txt"; ln -s target.txt "$RF/link.input"
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --record-input "$RF/link.input" >"$RF/link.txt" 2>&1; lrc=$?
+    set -e
+    if [ "$lrc" -ne 2 ] || [ "$(grep -a '^guest: FAIL' "$RF/link.txt")" != "guest: FAIL record-input: cannot create the file" ] ||
+       [ "$(cat "$RF/target.txt")" != "keep" ]; then
+      echo "FAIL: falsification 150, --record-input through a symbolic link was not refused (exit $lrc)"; r150f_ok=0; fail=1
+    fi
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir f_boundary_draw tests/guest/f_boundary_draw.c)" --frames 6 --gx-hash 3 --capture "$RF/gxcap" >"$RF/gx.txt" 2>&1
+    set -e
+    gx_log=$(sed -n 's/^guest: gx frame \([0-9]*\) lists \([0-9]*\) hash \([0-9a-f]*\)$/\1 \2 \3/p' "$RF/gx.txt" | tr '\n' '|')
+    gx_cap=$(python3 - "$RF/gxcap/capture.bin" 3 6 <<'EOF'
+import struct, sys
+data = open(sys.argv[1], "rb").read()
+at, lists, h, out = 16, 0, 14695981039346656037, {}
+want = [int(a) for a in sys.argv[2:]]
+while at + 16 <= len(data):
+    magic, frame, size, count = struct.unpack_from("<4I", data, at)
+    if magic != 0x4D415246 or size < 16:
+        break
+    for f in want:
+        if f == frame:
+            out[f] = (lists, h)
+    p = at + 16
+    for _ in range(count):
+        kind, rsize = struct.unpack_from("<2I", data, p)
+        if kind == 2:  # LIST: address, size, the list's bytes
+            n = struct.unpack_from("<I", data, p + 12)[0]
+            for (w,) in struct.iter_unpack("<I", data[p + 16:p + 16 + n]):
+                h = ((h ^ w) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+            lists += 1
+        p += rsize
+    at += size
+for f in want:
+    if f not in out:
+        out[f] = (lists, h)
+print("".join("%d %d %016x|" % (f, out[f][0], out[f][1]) for f in want))
+EOF
+)
+    if [ -z "$gx_log" ] || [ "$gx_log" != "$gx_cap" ]; then
+      echo "FAIL: falsification 150, --gx-hash '$gx_log', the capture's lists '$gx_cap'"; r150f_ok=0; fail=1
+    fi
+    if [ "$r150f_ok" -eq 1 ]; then
+      echo "ok:   falsification 150: a line after several pending anchors counts from the last; a Y-only stick; a stale record file made anew; SLEEP and held HOMEs replay; one line per mark; no record through a link; the GX fingerprint is every list's words"
+    fi
     # --- falsification of round 138: an app event during a sleep, and the script's D12 ---------
     # tests/guest/b_apt_boundary_sleep.c stays 8 pairs in each stretch of a sleep; the app writes
     # SLEEP before the start and HOME once it read frame 7 (query: SLEEP_QUERY taken, no reply
