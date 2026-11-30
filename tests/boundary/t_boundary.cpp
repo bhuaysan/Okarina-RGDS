@@ -13,6 +13,8 @@
 //              app gone (its lock released) — the guest's defined behaviour, then it ends;
 //   refuse     a file of another layout is refused at attach, a frame larger than a slot is
 //              refused by publish.
+// Round 153: in "frames" every frame's publish time (published_ns) is the guest's, after the
+// app's start and no later than the app's receive, in order.
 // Every wait here uses 2000 ms, so a lost wake-up is a counted timeout, not a slow pass.
 #include "boundary.h"
 
@@ -91,10 +93,12 @@ void frames() {
   Map m;
   const char* why;
   CHECK(create(g_path, 2000, &m, &why));
+  const uint64_t t_start = now_us() * 1000;
   const pid_t guest = fork();
   if (guest == 0) guest_frames(kFrames);
   static uint8_t want[0x10000];
-  uint32_t k = 0, bad_payload = 0;
+  uint32_t k = 0, bad_payload = 0, bad_time = 0;
+  uint64_t last_pub = t_start;
   bool bad = false;
   for (;;) {
     const uint8_t* record;
@@ -105,6 +109,9 @@ void frames() {
       if (bad) request_stop(m);  // the guest ends instead of waiting on a ring nobody reads
       break;
     }
+    const uint64_t pub = published_ns(m, k), got = now_us() * 1000 + 1000;  // now_us() truncates
+    if (pub < last_pub || pub < t_start || pub > got) ++bad_time;
+    last_pub = pub;
     const uint32_t n = make_frame(k, want);
     if (size != n || memcmp(record, want, n) != 0) ++bad_payload;
     if (k >= kFrames / 2) sleep_us(200);  // the guest fills the ring and waits for these
@@ -114,8 +121,9 @@ void frames() {
   int status = 0;
   waitpid(guest, &status, 0);
   const Control& c = *m.control;
-  printf("frames: %u read, %u bad payloads, timeouts guest %u app %u, exit %d\n", k, bad_payload,
-         c.guest_timeouts, c.app_timeouts, c.exit_code);
+  printf("frames: %u read, %u bad payloads, %u bad publish times, timeouts guest %u app %u, exit "
+         "%d\n", k, bad_payload, bad_time, c.guest_timeouts, c.app_timeouts, c.exit_code);
+  CHECK(bad_time == 0);
   if (bad) printf("FAIL frames: %s\n", why);
   CHECK(!bad && k == kFrames && bad_payload == 0);
   CHECK(c.guest_timeouts == 0 && c.app_timeouts == 0);
