@@ -1309,6 +1309,39 @@ PY
   done
 fi
 
+# --lever bit 1's bounds (falsify round 165): the bridge spans 8 guarded pages, not 9, and the 8th
+# page unguarded ahead of a fault is dirty (its write without a fault is recorded).
+# f_lever_bridge_limit under --capture --measure 1 with --lever 0 and 2, counts as its header says.
+if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/f_lever_bridge_limit.elf" ]; then
+  rm -rf "$FIX/cap-lbl0" "$FIX/cap-lbl2"
+  set +e
+  for lv in 0 2; do
+    sh tools/run-guest.sh "$FIX/guest/f_lever_bridge_limit.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-lbl$lv" --measure 1 --lever "$lv" >"$FIX/guest-lbl-$lv.txt" 2>&1; echo "$?" >"$FIX/guest-lbl-$lv.rc"
+  done
+  set -e
+  lbl_ok=$(python3 - "$FIX/guest-lbl-0.txt" "$FIX/guest-lbl-2.txt" <<'PY'
+import re, sys
+pat = re.compile(r"per frame: ([0-9.]+) faults, .* re-guard per frame: ([0-9.]+) mprotect calls, ([0-9.]+) pages,")
+want = {  # per frame 1..3: faults, guard calls, guard pages
+    0: [(4, 4, 4), (3, 3, 3), (0, 0, 0)],
+    1: [(2, 1, 26), (2, 2, 18), (0, 0, 0)]}
+ok = True
+for k, path in enumerate(sys.argv[1:3]):
+    got = [pat.search(l) for l in open(path, errors="replace") if l.startswith("guest: MEASURE faults ")]
+    ok = ok and len(got) == 3 and all(got) and \
+        [tuple(float(m.group(j)) for j in (1, 2, 3)) for m in got] == [tuple(float(x) for x in w) for w in want[k]]
+print(1 if ok else 0)
+PY
+)
+  if [ "$(cat "$FIX/guest-lbl-0.rc")" -eq 4 ] && [ "$(cat "$FIX/guest-lbl-2.rc")" -eq 4 ] &&
+     grep -aqx 'debug: PASS lever_bridge_limit' "$FIX/guest-lbl-0.txt" && grep -aqx 'debug: PASS lever_bridge_limit' "$FIX/guest-lbl-2.txt" &&
+     [ "$lbl_ok" = 1 ] && cmp -s "$FIX/cap-lbl0/capture.bin" "$FIX/cap-lbl2/capture.bin" && cmp -s "$FIX/cap-lbl0/index.bin" "$FIX/cap-lbl2/index.bin"; then
+    echo "ok:   --lever 2 bridges a gap of 8 guarded pages, not of 9; the 8th page ahead of a fault is recorded; the same recording"
+  else
+    echo "FAIL: --lever 2's bridge limit (exit $(cat "$FIX/guest-lbl-0.rc") $(cat "$FIX/guest-lbl-2.rc"), counts $lbl_ok):"; grep -a '^guest: MEASURE faults\|^debug:' "$FIX/guest-lbl-0.txt" "$FIX/guest-lbl-2.txt" | cut -c1-160 | tail -n 8; fail=1
+  fi
+fi
+
 # (4) Review 136, capture: the first and last byte of a page and of a 32-byte block of the linear
 # heap (tests/guest/f_capture_heap_edge.c, tests/capture-heap-edge-check.py).
 if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/f_capture_heap_edge.elf" ]; then
