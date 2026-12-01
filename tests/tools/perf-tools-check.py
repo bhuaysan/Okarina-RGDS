@@ -20,9 +20,8 @@ exit code; every perf: verdict must be the last line on stdout. The cases:
   game-rest      a block whose game holds a large dsp part: guest:dsp, and game counted without it
   sound          pictures pass, 0.3 % silence with underruns in a second with no load pause: SLOW
                  at that second, the app the busier side (its texture uploads)
-  pause-sound    pictures pass, 0.3 % silence, every underrun in a load-pause second: SLOW all the
-                 same (the silence), at the second with the most underruns (round 151's
-                 re-review: a load-pause second is ranked by its own underruns)
+  pause-sound    pictures pass, 0.3 % silence, every underrun and all silence in load-pause
+                 seconds: END (D35; round 151 said SLOW at the second with the most underruns)
   pause-ok       0.08 % silence, underruns only in a second with a load pause and in one with no
                  new picture at all: END
   outside        0.08 % silence, but one underrun in a second with no load pause near it: SLOW
@@ -54,8 +53,13 @@ exit code; every perf: verdict must be the last line on stdout. The cases:
                  the rest clean: SLOW at that second (dc720ce's version named a clean one)
   late-in-pause  3 late in the pause's own second (its 400 ms interval), another second with a
                  60 ms interval and none late: the pause second, by its late pictures
-  sound-at-load  0.3 % silence, every underrun in a second before a load pause: that second
-  silence-nowhere 0.3 % silence, no second with an underrun or silence: the stage audio:silence
+  sound-at-load  0.3 % silence, every underrun in a second before a load pause: END (D35)
+  silence-nowhere 0.3 % silence, all of it in the run's first second: the stage audio:silence
+  d35-pause      D35 (owner 2026-12-01): 0.3 % silence, all of it in load-pause seconds (and the
+                 second before one), no underrun outside: END, both silences printed
+  d35-outside    the same silence in a second without a load pause: SLOW at that second
+  d35-missing    WINDOW lines without their per-second silence counts: perf: ERROR ... missing,
+                 never END
   busy-app       round 152: no app stage beats the guest's game, but the app's stages summed do:
                  app:draw (round 151's rule named guest:game)
   busy-guest     the app's draw beats every guest stage, the guest's sum is larger: guest:game
@@ -118,12 +122,15 @@ cases = 0
 
 def window(label, a, b, underruns=0, wait=500.0, draw=200.0, shader=0.0, texture=0.0,
            present=60.0, swap=90.0, longest=40.0, top=(30, 0, 0, 0, 0), bottom=(30, 0, 0, 0, 0),
-           new=True, refresh=None):
+           new=True, refresh=None, silent=None, nosilence=False):
     t = ("WINDOW %d s: guest frames %d-%d; audio read 205, underruns %d, silence %d; ms wait %.1f "
          "parse 40.0 draw %.1f (2000 draws: arrays 30.0 config 40.0 gl 130.0 rest 2.0) flush 0.8 "
          "load 0.0 read-back 0.0 transfer 40.0 shader %.1f (0) texture %.1f (0) present %.1f swap "
-         "%.1f; longest interval %.1f ms" % (label, a, b, underruns, underruns * 300, wait, draw,
-                                             shader, texture, present, swap, longest))
+         "%.1f; longest interval %.1f ms" % (label, a, b, underruns,
+                                             underruns * 300 if silent is None else silent, wait,
+                                             draw, shader, texture, present, swap, longest))
+    if nosilence:  # D35: a line without its "silence N" count
+        t = t.replace(", silence %d" % (underruns * 300 if silent is None else silent), "")
     if new:
         t += ("; on the display top: on time %d, late %d (2+ %d), early %d, load pauses %d; "
               "bottom: on time %d, late %d (2+ %d), early %d, load pauses %d" % (top + bottom))
@@ -295,15 +302,16 @@ def main():
             tail(screen("top", 2960, 40, 0, 0, 0), good_bottom, 0.05, 0))
     expect("game-rest", [P, a, gd], 0, "perf: SLOW sword-route-audio frames 360-420 guest:dsp 840.0")
 
-    over = {2: {"underruns": 9, "texture": 300.0}, 6: {"underruns": 4}}
+    over = {2: {"underruns": 9, "texture": 300.0, "silent": 30000},
+            6: {"underruns": 4, "silent": 20000}}
     a = app("sound", seconds(10, over) + tail(good_top, good_bottom, 0.30, 13))
     # Round 152: that second's texture 300 makes the app the busier side (730.8 > 492 ms).
     expect("sound", [P, a, g], 0, "perf: SLOW sword-route-audio frames 120-180 app:texture 300.0")
 
-    over = {2: {"underruns": 9, "top": (20, 0, 0, 0, 1)}, 6: {"underruns": 12, "shader": 950.0},
-            7: {"top": (25, 0, 0, 0, 1)}}
+    over = {2: {"underruns": 9, "top": (20, 0, 0, 0, 1), "silent": 30000},
+            6: {"underruns": 12, "shader": 950.0, "silent": 20000}, 7: {"top": (25, 0, 0, 0, 1)}}
     a = app("pause-sound", seconds(10, over) + tail(good_top, good_bottom, 0.30, 21))
-    expect("pause-sound", [P, a, g], 0, "perf: SLOW sword-route-audio frames 360-420 app:shader 950.0")
+    expect("pause-sound", [P, a, g], 0, "perf: END sword-route-audio")
 
     over = {2: {"underruns": 3, "top": (20, 0, 0, 0, 1)},
             5: {"underruns": 2, "top": (0, 0, 0, 0, 0), "bottom": (0, 0, 0, 0, 0)}}
@@ -313,6 +321,23 @@ def main():
     over = {2: {"underruns": 3, "top": (20, 0, 0, 0, 1)}, 7: {"underruns": 1}}
     a = app("outside", seconds(10, over) + tail(good_top, good_bottom, 0.08, 4))
     expect("outside", [P, a, g], 0, "perf: SLOW sword-route-audio frames 420-480 guest:game 420.0")
+
+    # D35: the silence of load-pause seconds is not counted. Seconds 2 and 3 hold a pause
+    # (second 3 counts it, second 2 is the one before); 0.3 % silence in them, none elsewhere.
+    over = {2: {"silent": 25000, "underruns": 3}, 3: {"silent": 25692, "top": (20, 0, 0, 0, 1)}}
+    a = app("d35-pause", seconds(10, over) + tail(good_top, good_bottom, 0.30, 3))
+    expect("d35-pause", [P, a, g], 0, "perf: END sword-route-audio",
+           contains=("silence 0.300 % whole run",
+                     "counted (D35, seconds without a load pause) 0.000 %"))
+    over = {2: {"silent": 25000, "underruns": 3}, 3: {"top": (20, 0, 0, 0, 1)},
+            6: {"silent": 25692, "draw": 640.0}}
+    a = app("d35-outside", seconds(10, over) + tail(good_top, good_bottom, 0.30, 3))
+    expect("d35-outside", [P, a, g], 0, "perf: SLOW sword-route-audio frames 360-420 app:draw 640.0",
+           contains=("counted (D35, seconds without a load pause) 0.152 %",))
+    a = app("d35-missing", [window(i + 1, i * 60, i * 60 + 60, nosilence=True) for i in range(10)] +
+            tail(good_top, good_bottom, 0.05, 0))
+    expect("d35-missing", [P, a, g], 2, "perf: ERROR sword-route-audio missing the WINDOW lines' "
+           "per-second silence counts (D35)")
 
     # Round-150 logs: no on-time fields.
     old = [window(i + 1, i * 60, i * 60 + 60, new=False) for i in range(10)]
@@ -341,7 +366,7 @@ def main():
     # the top screen (2970 of 3000) and exactly 0.15 % silence (25350 of 16900000 output frames):
     # END. standin-frames: a round-150 log whose only underruns fall in a second with 40 guest
     # frames read (the stand-in's load second, < 50) and a 45 ms longest interval: END.
-    a = app("at-line", seconds(10) +
+    a = app("at-line", seconds(10, {2: {"silent": 25350}}) +
             tail(screen("top", 2970, 20, 0, 10, 0), good_bottom, 0.05, 0)[:-1] +
             ["MEASURE audio over the window (352.0 s): read 71885 frames, 204.20 a second (204.55 "
              "is real time), underruns 0, silence 25350 of 16900000 output frames at 48000 Hz "
@@ -355,15 +380,16 @@ def main():
         screen("bottom", 0, 0, 0, 0, 0, two=5342, intervals=5375, new=False), 0.07, 3))
     expect("standin-frames", [P, a, g], 0, "perf: END sword-route-audio")
 
-    a = app("silence-counts", seconds(10) + tail(good_top, good_bottom, 0.05, 0)[:-1] +
+    a = app("silence-counts", seconds(10, {1: {"silent": 26200}}) + tail(good_top, good_bottom, 0.05, 0)[:-1] +
             ["MEASURE audio over the window (352.0 s): read 71885 frames, 204.20 a second (204.55 "
              "is real time), underruns 0, silence 26200 of 16897455 output frames at 48000 Hz "
              "(0.15 %), xruns 0"])
-    expect("silence-counts", [P, a, g], 0, "perf: SLOW sword-route-audio frames 60-120 audio:silence 545.8",
+    expect("silence-counts", [P, a, g], 0, "perf: SLOW sword-route-audio frames 60-120 guest:game 420.0",
            contains=("silence 0.155 %",))
     for name, pct, verdict in (("silence-d34-012", 0.12, "perf: END sword-route-audio"),
-                               ("silence-d34-016", 0.16, "perf: SLOW sword-route-audio frames 60-120 audio:silence 563.2")):
-        a = app(name, seconds(10) + tail(good_top, good_bottom, pct, 0))
+                               ("silence-d34-016", 0.16, "perf: SLOW sword-route-audio frames 60-120 guest:game 420.0")):
+        a = app(name, seconds(10, {1: {"silent": int(pct * 168974.55)}}) +
+                tail(good_top, good_bottom, pct, 0))
         expect(name, [P, a, g], 0, verdict)
     over = {3: {"top": (25, 0, 0, 0, 1), "longest": 400.0}, 7: {"longest": 52.0, "draw": 640.0}}
     a = app("no-late-pause", seconds(10, over) +
@@ -406,11 +432,11 @@ def main():
             tail(screen("top", 2960, 3, 0, 37, 1), good_bottom, 0.05, 0))
     expect("late-in-pause", [P, a, g], 0,
            "perf: SLOW sword-route-audio frames 240-300 app:present 620.0")
-    over = {2: {"underruns": 9, "texture": 630.0}, 3: {"top": (20, 0, 0, 0, 1)}}
+    over = {2: {"underruns": 9, "texture": 630.0, "silent": 50000}, 3: {"top": (20, 0, 0, 0, 1)}}
     a = app("sound-at-load", seconds(10, over) + tail(good_top, good_bottom, 0.30, 9))
-    expect("sound-at-load", [P, a, g], 0,
-           "perf: SLOW sword-route-audio frames 120-180 app:texture 630.0")
-    a = app("silence-nowhere", seconds(10) + tail(good_top, good_bottom, 0.30, 0))
+    expect("sound-at-load", [P, a, g], 0, "perf: END sword-route-audio")
+    a = app("silence-nowhere", seconds(10, {0: {"silent": 50692}}) +
+            tail(good_top, good_bottom, 0.30, 0))
     expect("silence-nowhere", [P, a, g], 0,
            "perf: SLOW sword-route-audio frames 60-120 audio:silence 1056.1")
     # Round 152: the busier side, then its largest stage; the run's first second never chosen.
