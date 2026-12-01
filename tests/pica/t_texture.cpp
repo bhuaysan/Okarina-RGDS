@@ -91,6 +91,51 @@ bool same(const uint8_t* p, int r, int g, int b, int a) { return p[0] == r && p[
 const int s1[4][3] = {{233, 35, 26}, {239, 41, 32}, {229, 31, 22}, {223, 25, 16}};
 const int s2[4][3] = {{207, 58, 33}, {227, 78, 53}, {189, 40, 15}, {169, 20, 0}};
 
+
+// Round 157: the ETC1 decode written the plain way, pixel by pixel from the Khronos text
+// (Tables 3.17.1-3.17.3) and gbatek's tile order, as runtime/pica/texture.cpp decoded until round
+// 157. `blk` is the block's 8 bytes as stored (byte-reversed), `alpha` the ETC1A4 word's 8 bytes
+// or null; writes the 4x4 pixels of block k of a w-wide image to img. False for a differential
+// colour outside 0..31.
+bool etc1_reference(const uint8_t* blk, const uint8_t* alpha, uint32_t k, uint32_t w, uint8_t* img) {
+  static const int kMods[8][2] = {{2, 8}, {5, 17}, {9, 29}, {13, 42}, {18, 60}, {24, 80},
+                                  {33, 106}, {47, 183}};
+  uint64_t b = 0, a = 0;
+  for (int i = 7; i >= 0; --i) b = b << 8 | blk[i];
+  if (alpha)
+    for (int i = 7; i >= 0; --i) a = a << 8 | alpha[i];
+  const bool flip = b >> 32 & 1, diff = b >> 33 & 1;
+  const int table[2] = {int(b >> 37 & 7), int(b >> 34 & 7)};
+  int base[2][3];
+  for (int c = 0; c < 3; ++c) {
+    const int shift = 56 - 8 * c;
+    if (!diff) {
+      base[0][c] = int(b >> (shift + 4) & 15) * 17;
+      base[1][c] = int(b >> shift & 15) * 17;
+    } else {
+      const int c1 = int(b >> (shift + 3) & 31);
+      int d = int(b >> shift & 7);
+      if (d >= 4) d -= 8;
+      if (c1 + d < 0 || c1 + d > 31) return false;
+      base[0][c] = c1 << 3 | c1 >> 2;
+      base[1][c] = (c1 + d) << 3 | (c1 + d) >> 2;
+    }
+  }
+  const uint32_t tile = k / 4, in = k % 4;
+  const uint32_t bx = (tile % (w / 8)) * 2 + (in & 1), by = (tile / (w / 8)) * 2 + (in >> 1);
+  for (int i = 0; i < 16; ++i) {
+    const int x = i >> 2, y = i & 3, sub = (flip ? y : x) >= 2;
+    const int m = (b >> (16 + i) & 1 ? -1 : 1) * kMods[table[sub]][b >> i & 1];
+    uint8_t* d = img + 4 * ((by * 4 + uint32_t(y)) * w + bx * 4 + uint32_t(x));
+    for (int c = 0; c < 3; ++c) {
+      const int v = base[sub][c] + m;
+      d[c] = uint8_t(v < 0 ? 0 : v > 255 ? 255 : v);
+    }
+    d[3] = alpha ? uint8_t((a >> (4 * i) & 15) * 17) : 255;
+  }
+  return true;
+}
+
 }  // namespace
 
 int main() {
@@ -357,6 +402,41 @@ int main() {
     memset(out, 0x5A, sizeof out);
     CHECK(pica::texture_decode(pica::kTexETC1, 16, 8, etc, sizeof etc, out) == TexResult::kBadBlock);
     CHECK(out[0] == 0x5A && out[16 * 8 * 4 - 1] == 0x5A);
+  }
+  // Round 157: random ETC1 and ETC1A4 images, 32 x 24 (twelve tiles) and 8 x 8, decoded as the
+  // plain pixel-by-pixel reference does, every byte compared. Blocks whose differential colour
+  // leaves 0..31 are made individual (the diff bit cleared) so that the image is accepted; both
+  // modes, both flips, all tables and indices occur. Then one block is made bad again: refused,
+  // nothing written.
+  {
+    static uint8_t src[32 * 24], got[32 * 24 * 4], want[32 * 24 * 4];
+    uint32_t seed = 157;
+    auto next = [&seed]() { return seed = seed * 1664525u + 1013904223u; };
+    const uint32_t sizes[2][2] = {{32, 24}, {8, 8}};
+    for (int round = 0; round < 200; ++round)
+      for (const auto& wh : sizes)
+        for (int with_alpha = 0; with_alpha < 2; ++with_alpha) {
+          const uint32_t w = wh[0], h = wh[1], blocks = w * h / 16, step = with_alpha ? 16 : 8;
+          for (uint32_t i = 0; i < blocks * step; ++i) src[i] = uint8_t(next() >> 24);
+          memset(want, 0x5A, sizeof want);
+          for (uint32_t k = 0; k < blocks; ++k) {
+            uint8_t* blk = src + k * step + (with_alpha ? 8 : 0);
+            if (!etc1_reference(blk, with_alpha ? src + k * step : nullptr, k, w, want)) {
+              blk[4] &= uint8_t(~2u);  // byte 4 holds bits 39-32: the diff bit off
+              CHECK(etc1_reference(blk, with_alpha ? src + k * step : nullptr, k, w, want));
+            }
+          }
+          memset(got, 0x5A, sizeof got);
+          const uint32_t format = with_alpha ? pica::kTexETC1A4 : pica::kTexETC1;
+          CHECK(pica::texture_decode(format, w, h, src, blocks * step, got) == TexResult::kOk);
+          CHECK(memcmp(got, want, size_t(w) * h * 4) == 0);
+          // R1' = 31 with dR2 = +1 in the last block: the whole image refused, `got` untouched.
+          uint8_t* last = src + (blocks - 1) * step + (with_alpha ? 8 : 0);
+          last[7] = uint8_t(31 << 3 | 1), last[4] |= 2;
+          memset(got, 0x5A, sizeof got);
+          CHECK(pica::texture_decode(format, w, h, src, blocks * step, got) == TexResult::kBadBlock);
+          CHECK(got[0] == 0x5A && got[size_t(w) * h * 4 - 1] == 0x5A);
+        }
   }
   return pass("texture");
 }
