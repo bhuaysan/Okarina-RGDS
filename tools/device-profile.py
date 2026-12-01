@@ -3,13 +3,37 @@
 
   device-profile.py syms <code.elf> <out.txt>       code.elf's function symbols, "0x%08x <name>" sorted
   device-profile.py extract <perf.data> <out.tsv>   one line a sample: pid tid ip(hex) in-kernel dso symbol
-                                                    (the NDK's simpleperf report library; DP_SIMPLEPERF_DIR)
+                                                    chain (the NDK's simpleperf report library;
+                                                    DP_SIMPLEPERF_DIR); chain: the sample's callers,
+                                                    innermost first, frames split by \\x1e, each
+                                                    ip(hex) \\x1f in-kernel \\x1f dso \\x1f symbol
+                                                    (empty without --call-graph)
+  device-profile.py gsyms <guest> <out.txt>         the guest binary's functions (llvm-nm -l -S -C of
+                                                    the NDK, or DP_NM): "0x%08x 0x%x\\t<file>\\t<name>"
+                                                    sorted; <file> from `runtime/` on for our sources,
+                                                    empty for the rest (libc, libc++)
   device-profile.py summary <profile> <dir>         the summary; its last line is
       profile: <profile> game <pct>% hle <pct>% kernel <pct>% other <pct>% samples <n>
   or  profile: ERROR <what>     (exit 1) when an input is missing or unreadable - never a partial summary.
 
 summary reads from <dir>: samples.tsv, code-syms.txt, stat.txt (simpleperf stat -o), watch.txt (the
 watcher's `pid <n>` line), <profile>-1.log (the app's logcat) and <profile>-1.guest.log (files/guest.log).
+samples.tsv lines have 6 fields (no chain column) or 7.
+
+The split by part (item 116, slice 2), printed when <dir> holds guest-funcs.txt (gsyms; written by
+device-profile.sh --call-graph): every guest sample goes to one part, by walking its frames from the
+PC outwards (for a kernel sample: from the first user frame, the user function that entered the
+kernel by a system call, a fault or a signal's return) to the first frame that is
+  game code      a PC in the guest image
+  patch stubs    a PC in the stubs
+  <file>         a function of our runtime (guest-funcs.txt names it runtime/...), the part is its
+                 source file; capture.cpp's write-fault handler (on_sigsegv, unguard) is its own
+                 part `capture.cpp write faults`
+Frames of libc, libc++, [vdso] and the like are passed over, so their time goes to their caller. A
+sample whose walk ends without such a frame goes to `no runtime caller: <its first user frame's
+dso or libguest.so (libc)>`, a kernel sample with no user frame at all to `kernel, no user frame`
+(the unattributed share). ms a VBlank = the part's share of the samples x simpleperf stat's
+task-clock (the threads' CPU time) / the window's VBlanks.
 
 Buckets (fixed rules of item 116; shares are of the samples on the guest process's threads only,
 samples of any other pid are left out and counted):
@@ -33,6 +57,9 @@ import sys
 STUB_BASE = 0x01000000  # runtime/guest/guest.h kStubBase (patch.cpp: static_assert == 0x01000000)
 STAT_EVENTS = ("emulation-faults", "context-switches", "page-faults")
 TOP = 15
+NDK_NM = "/home/ben/Tools/android-sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+FRAME_SEP, FIELD_SEP = "\x1e", "\x1f"
+FAULT_FUNCS = ("on_sigsegv(", "unguard(")  # capture.cpp: the write tracking's SIGSEGV handler
 
 
 class Missing(Exception):
@@ -81,13 +108,49 @@ def extract(data_path, out_path):
             if s is None:
                 break
             sym = lib.GetSymbolOfCurrentSample()
-            clean = lambda t: t.replace("\t", " ").replace("\n", " ")  # noqa: E731
+            clean = lambda t: re.sub(r"[\t\n\x1e\x1f]", " ", t)  # noqa: E731
+            cc = lib.GetCallChainOfCurrentSample()
+            chain = []
+            for i in range(cc.nr):
+                e = cc.entries[i]
+                dso = clean(e.symbol.dso_name)
+                kern = 1 if dso.startswith("[kernel") or dso.endswith(".ko") else 0
+                chain.append(FIELD_SEP.join((f"{e.ip:x}", str(kern), dso, clean(e.symbol.symbol_name))))
             f.write(f"{s.pid}\t{s.tid}\t{s.ip:x}\t{1 if s.in_kernel else 0}\t"
-                    f"{clean(sym.dso_name)}\t{clean(sym.symbol_name)}\n")
+                    f"{clean(sym.dso_name)}\t{clean(sym.symbol_name)}\t{FRAME_SEP.join(chain)}\n")
             n += 1
     lib.Close()
     if n == 0:
         raise Missing(f"{data_path} holds no samples")
+
+
+def gsyms(exe_path, out_path):
+    """The guest's functions with size and source file (llvm-nm -l: the file of the debug info)."""
+    import subprocess
+    nm = os.environ.get("DP_NM", NDK_NM)
+    p = subprocess.run([nm, "-l", "-S", "-C", "--defined-only", exe_path], capture_output=True,
+                       text=True, errors="replace")
+    if p.returncode != 0:
+        raise Missing(f"{nm} failed on {exe_path}: {p.stderr.strip()[:200]}")
+    out = {}
+    for line in p.stdout.split("\n"):
+        head, _, loc = line.partition("\t")
+        f = head.split(" ", 3)
+        if len(f) != 4 or f[2] not in ("t", "T", "w", "W"):
+            continue
+        a, size = int(f[0], 16) & ~1, int(f[1], 16)
+        if size == 0:
+            continue
+        path = loc.rsplit(":", 1)[0] if loc else ""
+        i = path.rfind("/runtime/")
+        src = path[i + 1:] if i >= 0 else (path if path.startswith("runtime/") else "")
+        out[a] = (size, src, f[3])
+    if not out:
+        raise Missing(f"{exe_path} has no sized function symbols")
+    with open(out_path, "w") as fo:
+        for a in sorted(out):
+            size, src, name = out[a]
+            fo.write(f"0x{a:08x} 0x{size:x}\t{src}\t{name}\n")
 
 
 def read(path, what):
@@ -145,11 +208,12 @@ def summary(profile, d):
     funcs = {}
     unmapped = foreign = 0
     tids = set()
+    mine = []  # (tid, the frames from the PC outwards: (ip, in kernel, dso, symbol)) for the split
     for line in read(os.path.join(d, "samples.tsv"), "samples.tsv").split("\n"):
         if not line:
             continue
         f = line.split("\t")
-        if len(f) != 6:
+        if len(f) not in (6, 7):
             raise Missing(f"samples.tsv has a malformed line: {line[:80]}")
         if int(f[0]) != pid:
             foreign += 1
@@ -174,6 +238,13 @@ def summary(profile, d):
             unmapped += 1
         buckets[b] += 1
         funcs[(b, name)] = funcs.get((b, name), 0) + 1
+        frames = [(ip, b == "kernel", dso, sym)]
+        for fr in (f[6].split(FRAME_SEP) if len(f) == 7 and f[6] else []):
+            x = fr.split(FIELD_SEP)
+            if len(x) != 4:
+                raise Missing(f"samples.tsv has a malformed chain frame: {fr[:80]!r}")
+            frames.append((int(x[0], 16), x[1] == "1", x[2], "" if x[3] == "unknown" else x[3]))
+        mine.append((f[1], frames))
     total = sum(buckets.values())
     if total == 0:
         raise Missing(f"no sample of the guest's pid {pid} in samples.tsv")
@@ -194,13 +265,107 @@ def summary(profile, d):
                f"from the app's WINDOW lines)")
     for ev in STAT_EVENTS:
         out.append(f"profile: {ev} {counts[ev]} ({counts[ev] / vbs:.2f} a VBlank)")
+    if os.path.exists(os.path.join(d, "guest-funcs.txt")):
+        m = re.search(r"^\s*([0-9,.]+)\(ms\)\s+task-clock\b", stat, re.M)
+        if not m:
+            raise Missing("stat.txt has no task-clock (the split's ms)")
+        task_ms = float(m.group(1).replace(",", ""))
+        out.extend(split(mine, os.path.join(d, "guest-funcs.txt"), (img_lo, img_hi), stub_hi,
+                         task_ms / vbs))
     out.append(f"profile: {profile} " + " ".join(f"{b} {pct(buckets[b]):.1f}%" for b in buckets)
                + f" samples {total}")
     return out
 
 
+def split(mine, funcs_path, img, stub_hi, cpu_ms):
+    """The split by part (the module's doc); cpu_ms: the guest threads' CPU time a VBlank."""
+    fa, fe, fsrc, fname = [], [], [], []
+    for line in read(funcs_path, "guest-funcs.txt").split("\n"):
+        if line:
+            head, src, name = line.split("\t", 2)
+            a, size = head.split(" ")
+            fa.append(int(a, 16))
+            fe.append(int(a, 16) + int(size, 16))
+            fsrc.append(src)
+            fname.append(name)
+    if not fa:
+        raise Missing("guest-funcs.txt is empty")
+
+    def part_of(frames):
+        for ip, _, dso, _ in frames:
+            if img[0] <= ip < img[1]:
+                return "game code"
+            if STUB_BASE <= ip < stub_hi:
+                return "patch stubs"
+            if os.path.basename(dso) == "libguest.so":
+                i = bisect.bisect_right(fa, ip) - 1
+                if i >= 0 and ip < fe[i] and fsrc[i]:
+                    base = os.path.basename(fsrc[i])
+                    if base == "capture.cpp" and any(k in fname[i] for k in FAULT_FUNCS):
+                        return "capture.cpp write faults"
+                    return base
+        dso = os.path.basename(frames[0][2])
+        return "no runtime caller: " + ("libguest.so (libc)" if dso == "libguest.so" else dso or "unknown")
+
+    parts, by_tid, leaves, paths = {}, {}, {}, {}
+    no_user = kern_all = 0
+    for tid, frames in mine:
+        k = 0
+        if frames[0][1]:
+            kern_all += 1
+            k = 1
+            u = next((i for i, fr in enumerate(frames) if not fr[1]), None)
+            if u is None:
+                p = "kernel, no user frame"
+                no_user += 1
+            else:
+                p = part_of(frames[u:])
+                # the kernel's own path: its outermost two frames below the arm64 entry code
+                # (el0*, do_el0*, el0_svc_common, invoke_syscall): the system call or the fault
+                kf = [fr[3] or "?" for fr in reversed(frames[:u])]
+                i = 0
+                while i < len(kf) - 1 and (kf[i].startswith(("el0", "do_el0"))
+                                           or kf[i] == "invoke_syscall"):
+                    i += 1
+                kk = " > ".join(kf[i:i + 2])
+                paths[(p, kk)] = paths.get((p, kk), 0) + 1
+        else:
+            p = part_of(frames)
+        c = parts.setdefault(p, [0, 0])
+        c[k] += 1
+        t = by_tid.setdefault(tid, {})
+        t[p] = t.get(p, 0) + 1
+        leaf = (p, frames[0][3] or os.path.basename(frames[0][2]) or f"0x{frames[0][0]:x}")
+        leaves[leaf] = leaves.get(leaf, 0) + 1
+    n = len(mine)
+    ms = lambda k: cpu_ms * k / n  # noqa: E731
+    pc = lambda k: 100.0 * k / n  # noqa: E731
+    out = [f"profile: split by part (call chains): {n} samples, the threads' CPU time {cpu_ms:.2f} ms "
+           f"a VBlank (task-clock)"]
+    order = sorted(parts.items(), key=lambda kv: (-sum(kv[1]), kv[0]))
+    for p, (u, k) in order:
+        out.append(f"profile: part {pc(u + k):5.1f}% {ms(u + k):6.2f} ms  user {u:7d} kernel {k:7d}  {p}")
+        top = sorted(((lf, c) for (pp, lf), c in leaves.items() if pp == p),
+                     key=lambda x: (-x[1], x[0]))[:3]
+        out.append("profile:      leaves: " + "; ".join(f"{lf} {pc(c):.1f}%" for lf, c in top))
+        kp = sorted(((kk, c) for (pp, kk), c in paths.items() if pp == p), key=lambda x: (-x[1], x[0]))[:4]
+        if kp:
+            out.append("profile:      kernel paths: " + "; ".join(f"{kk} {pc(c):.1f}%" for kk, c in kp))
+    out.append(f"profile: kernel samples with no user frame (unattributed): {no_user} of {kern_all} "
+               f"kernel samples, {pc(no_user):.1f}% of all")
+    for tid, t in sorted(by_tid.items(), key=lambda kv: (-sum(kv[1].values()), kv[0])):
+        k = sum(t.values())
+        top = sorted(t.items(), key=lambda x: (-x[1], x[0]))[:3]
+        out.append(f"profile: thread {tid} {pc(k):5.1f}% {ms(k):6.2f} ms: "
+                   + "; ".join(f"{p} {pc(c):.1f}%" for p, c in top))
+    top3 = [p for p, _ in order if p != "kernel, no user frame"][:3]
+    out.append("profile: split top 3: " + "; ".join(
+        f"{p} {ms(sum(parts[p])):.2f} ms {pc(sum(parts[p])):.1f}%" for p in top3))
+    return out
+
+
 def main(argv):
-    if len(argv) != 4 or argv[1] not in ("syms", "extract", "summary"):
+    if len(argv) != 4 or argv[1] not in ("syms", "extract", "gsyms", "summary"):
         print(__doc__.strip().split("\n\n")[1], file=sys.stderr)
         return 2
     try:
@@ -208,6 +373,8 @@ def main(argv):
             syms(argv[2], argv[3])
         elif argv[1] == "extract":
             extract(argv[2], argv[3])
+        elif argv[1] == "gsyms":
+            gsyms(argv[2], argv[3])
         else:
             print("\n".join(summary(argv[2], argv[3])))
     except (Missing, ValueError) as e:
