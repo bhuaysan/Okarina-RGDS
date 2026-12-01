@@ -1148,7 +1148,7 @@ EOF
     set -e
     fm_ok=$(python3 - "$LV/fm.txt" <<'PY'
 import re, sys
-lines = [l.rstrip("\n") for l in open(sys.argv[1], errors="replace") if l.startswith("guest: MEASURE ")]
+lines = [l.rstrip("\n") for l in open(sys.argv[1], errors="replace") if l.startswith("guest: MEASURE frames ")]
 pat = re.compile(r"\| game ([0-9.]+) \|.* \| wait ([0-9.]+) .* \| in the game: dsp ([0-9.]+) ms per frame")
 got = [pat.search(l) for l in lines]
 ok = len(lines) == 15 and all(got)
@@ -1194,7 +1194,7 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/f_measure_fault.elf" ] && [ -e 
   # f_measure_fault: three lines (frames 1, 2, 3), the first with one fault and its time.
   mf_ok=$(python3 - "$FIX/guest-measure-fault.txt" <<'PY'
 import re, sys
-lines = [l for l in open(sys.argv[1], errors="replace") if l.startswith("guest: MEASURE ")]
+lines = [l for l in open(sys.argv[1], errors="replace") if l.startswith("guest: MEASURE frames ")]
 pat = re.compile(r"([0-9.]+) write faults, .* \| in the game: dsp ([0-9.]+) ms per frame, the write-fault handler over the block: ([0-9]+) faults, ([0-9]+) us$")
 got = [pat.search(l.rstrip("\n")) for l in lines]
 ok = len(lines) == 3 and all(got)
@@ -1208,7 +1208,7 @@ PY
 )
   md_ok=$(python3 - "$FIX/guest-measure-dsp.txt" <<'PY'
 import re, sys
-lines = [l for l in open(sys.argv[1], errors="replace") if l.startswith("guest: MEASURE ")]
+lines = [l for l in open(sys.argv[1], errors="replace") if l.startswith("guest: MEASURE frames ")]
 pat = re.compile(r"\| game ([0-9.]+) \|.* \| in the game: dsp ([0-9.]+) ms per frame, the write-fault handler over the block: ([0-9]+) faults, ([0-9]+) us$")
 got = [pat.search(l.rstrip("\n")) for l in lines]
 print(1 if len(lines) == 3 and all(got) and all(0 < float(m.group(2)) <= float(m.group(1)) for m in got) else 0)
@@ -1223,6 +1223,44 @@ PY
     echo "ok:   --measure names the write-fault handler's faults and time (FPSCR and d0-d15 kept across the fault) and the DSP's time inside the game's"
   else
     echo "FAIL: --measure's dsp and fault times (exit $mfr, $mfr2, $mdr):"; grep -a '^guest: MEASURE\|^debug:' "$FIX/guest-measure-fault.txt" "$FIX/guest-measure-fault2.txt" "$FIX/guest-measure-dsp.txt" | tail -n 8; fail=1
+  fi
+fi
+
+# --- round 164 (ROADMAP item 107, lever 2): --measure's second line counts the faults' shape and the
+# re-guard. f_measure_shape writes a known pattern (its header comment); under --capture --measure 1
+# the frames 1-3 have the counts below, and without --measure no "MEASURE" line is printed at all.
+if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/f_measure_shape.elf" ]; then
+  rm -rf "$FIX/cap-ms" "$FIX/cap-ms0"
+  set +e
+  sh tools/run-guest.sh "$FIX/guest/f_measure_shape.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-ms" --measure 1 >"$FIX/guest-measure-shape.txt" 2>&1; msr=$?
+  sh tools/run-guest.sh "$FIX/guest/f_measure_shape.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-ms0" >"$FIX/guest-measure-shape0.txt" 2>&1; ms0r=$?
+  set -e
+  ms_ok=$(python3 - "$FIX/guest-measure-shape.txt" <<'PY'
+import re, sys
+lines = [l.rstrip("\n") for l in open(sys.argv[1], errors="replace") if l.startswith("guest: MEASURE faults ")]
+pat = re.compile(r"frames (\d+)-(\d+), per frame: ([0-9.]+) faults, ([0-9.]+) distinct pages, ([0-9.]+) re-faults, "
+                 r"([0-9.]+) adjacent to an earlier page \| hot pages ([0-9.]+) of those ([0-9.]+) \(([0-9.]+)%\) \| "
+                 r"re-guard per frame: ([0-9.]+) mprotect calls, ([0-9.]+) pages, ([0-9.]+) multi-page, "
+                 r"([0-9.]+) bridgeable, ([0-9.]+) ms \(([0-9.]+) us a call\)$")
+got = [pat.search(l) for l in lines]
+want = [  # faults distinct refaults adjacent hot calls pages multi bridge
+    (4, 3, 1, 1, 0, 1, 2, 1, 0),
+    (3, 3, 0, 0, 2, 5, 5, 0, 3),
+    (0, 0, 0, 0, 0, 0, 0, 0, 0)]
+ok = len(lines) == 3 and all(got)
+if ok:
+    for m, w in zip(got, want):
+        g = tuple(float(m.group(k)) for k in (3, 4, 5, 6, 7, 10, 11, 12, 13))
+        ok = ok and g == tuple(float(x) for x in w)
+    ok = ok and float(got[1].group(9)) > 66 and float(got[1].group(9)) < 67 and float(got[1].group(14)) > 0
+print(1 if ok else 0)
+PY
+)
+  if [ "$msr" -eq 4 ] && grep -aqx 'debug: PASS measure_shape' "$FIX/guest-measure-shape.txt" && [ "$ms_ok" = 1 ] &&
+     [ "$ms0r" -eq 4 ] && ! grep -aq 'MEASURE' "$FIX/guest-measure-shape0.txt"; then
+    echo "ok:   --measure counts the faults' shape (re-faults, distinct, adjacent, hot pages) and the re-guard's mprotect calls; nothing without --measure"
+  else
+    echo "FAIL: --measure's fault shape (exit $msr, $ms0r, counts $ms_ok):"; grep -a '^guest: MEASURE faults\|^debug:' "$FIX/guest-measure-shape.txt" | tail -n 5; fail=1
   fi
 fi
 
