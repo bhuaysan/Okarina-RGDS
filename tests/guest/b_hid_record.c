@@ -12,7 +12,9 @@
 // the touch section (+0xA8 to +0x160); both runs must print the same lines. Main opens the save
 // file /rec.bin (which does not exist) twice at frame 6 and once at frame 30, three OpenFiles the
 // record keeps as anchors ("@ open /rec.bin"), two of them in one frame; run.sh writes its last
-// sample early enough that no line follows the third, which the record therefore leaves out.
+// sample once the app read frame 31, so that the line comes after the third (frame 30's idle
+// publishes frame 30 and takes its input; a sample written on reading frame 30 could still be taken
+// before main's open of frame 30, and the record would then leave that anchor out).
 static uint32_t pad_event[2], pad_done;
 static uint64_t pad_stack[256];
 
