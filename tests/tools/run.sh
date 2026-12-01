@@ -632,4 +632,16 @@ else
   echo "FAIL: the device-measure check:"; sed 's/^/      /' "$FIX/device-measure.txt" | tail -n 12; fail=1
 fi
 
+# --- round 160 (ROADMAP item 116): tools/device-profile.sh and .py without a device -------------
+# (tests/tools/device-profile-check.py): code.elf's symbols from an ELF32, the summary's buckets,
+# shares, top list and counters per VBlank on synthetic samples, every missing input an ERROR line,
+# the device watcher (fake logcat and simpleperf) attaching to the measured run's pid only, and the
+# whole script against a fake adb.
+if python3 tests/tools/device-profile-check.py "$FIX/device-profile" >"$FIX/device-profile.txt" 2>&1 &&
+   tail -n 1 "$FIX/device-profile.txt" | grep -q '^DEVICE PROFILE CHECK: PASS [0-9]* cases$'; then
+  echo "ok:   tools/device-profile.sh and .py on synthetic inputs: $(tail -n 1 "$FIX/device-profile.txt" | sed 's/.*PASS //')"
+else
+  echo "FAIL: the device-profile check:"; sed 's/^/      /' "$FIX/device-profile.txt" | tail -n 12; fail=1
+fi
+
 area_done tools
