@@ -2,7 +2,7 @@
 # Round 152 (ROADMAP item 112): one measured device run, done the same way every time.
 #
 # Usage: sh tools/device-measure.sh <profile> <n> [--apk <apk>] [--commit <hash>] [--out <dir>] [--cold] [--extra '<am extras>'] [--trace <s>]
-#   <profile>  one of the docs/perf.md "Profiles" (the mapping to the app's extras is PROFILE_EXTRAS below)
+#   <profile>  one of the docs/perf.md "Profiles" (p5-scene1..3: the owner's scenes, round 156 below; the mapping to the app's extras is PROFILE_EXTRAS below)
 #   <n>        the number of measured runs
 #   --apk      adb install -r it first, then one discarded run of the profile (logged as discarded)
 #   --commit   the commit the installed APK was built from, written into each run's .meta (round 153:
@@ -23,6 +23,18 @@
 #              pulled to <out>/<tag>.trace and deleted on the device; `ps -A -T` 60 s into the run
 #              goes to <out>/<tag>.ps (thread names, nice, core).
 #
+# Round 156 (ROADMAP items 107/108, D31 part 3): p5-scene1, p5-scene2, p5-scene3 are the owner's three
+# recorded plays of 2026-12-01 (build/scenes/README.md). Each is measured from the moment the player
+# has control after the save loaded to the recording's end frame. Their material is the owner's and
+# stays out of git: <scenes>/<profile>/play.input (starts at boot: title, file select, load) and
+# <scenes>/<profile>/save/ (the save as it was before the run). <scenes> is DM_SCENES, else
+# build/scenes of this checkout, else of the main checkout (a worktree has none of its own); a missing
+# directory, play.input or save/ is exit 2 with one line. Before every run of such a profile the
+# script puts the scene's play.input into the app's files as <profile>.input and a fresh copy of
+# save/ as files/<fresh save name>/ (run-as, mkdir -m 700, files 600, md5 compared with the host's;
+# staged through /data/local/tmp/oot3ds/scene-stage/, whose files are removed again), so every run
+# starts from the save as it was, never from the one the previous run changed.
+#
 # Per run: force-stop our app and H11's two (never uninstall, never pm clear), wake, dismiss the
 # keyguard, keep the screen on (the previous stay_on_while_plugged_in is restored by the EXIT trap,
 # also on an error or Ctrl-C), wait until gpu-thermal <= 50.0 C (poll 10 s, give up after 15 min),
@@ -35,7 +47,7 @@
 # 2 when no run could start: usage, no or several devices, install failed).
 #
 # Environment (the tests' own, defaults for the device): DM_ADB (adb), DM_POLL (poll seconds, 10),
-# DM_THERMAL_GIVEUP (seconds, 900), DM_THERMAL_MAX (50.0), DM_TIMEOUT (a run's wait in seconds,
+# DM_SCENES (the scenes' directory, see above), DM_THERMAL_GIVEUP (seconds, 900), DM_THERMAL_MAX (50.0), DM_TIMEOUT (a run's wait in seconds,
 # else the profile's length + 120), DM_ATTR / DM_CHECK (the two verdict commands, split into words:
 # the tests' stubs; by default the two tools beside this script, their paths quoted - round 153: a
 # checkout path with a space broke the unquoted defaults).
@@ -81,8 +93,40 @@ case $PROFILE in
   sword-route-audio)    PROFILE_EXTRAS="--es input sword.input --ei frames 21500 --ei interval 1 --ei profile 1 --ei warmup 0 --ei measure 352"; LEN=380 ;;
   village-cold-shaders) PROFILE_EXTRAS="--es input village.input --ei frames 16200 --ei interval 1 --ei profile 1 --ei warmup 0 --ei measure 265"; LEN=300 ;;
   title-power-wake)     PROFILE_EXTRAS="--ei frames 18000"; LEN=330 ;; # the power-key presses of the profile are not scripted here
-  *) echo "device-measure: unknown profile '$PROFILE' (title-10min-audio, sword-route-audio, village-cold-shaders, title-power-wake)" >&2; exit 2 ;;
+  # The P5 scenes. SCENE_END = the recording's "# end at frame <n>" (checked against play.input, so a
+  # different recording in the directory is refused). The window: warmup = the first whole second
+  # after LOAD, measure = the whole seconds from there to the end frame; the frames run at 60 a second
+  # (a VBlank pair each: build/owner-run17/logcat.txt, scene 1: first frame shown 00:25:38.85, the
+  # first circle-pad movement 00:25:51.66 = 12.8 s = frame 774 of the script below). LOAD is the first
+  # frame at which the player has control after the save loaded: the frame at which the host replay of
+  # play.input (sh tools/run-guest.sh ... --input-script play.input, the line `guest: input anchor 4
+  # open /save02.bin at frame <A>`) sees the anchor of the third save file, plus the offset of the
+  # first `CPAD` line after that anchor (the two taps before it pick and confirm the file):
+  # scene 1: 445 + 329 = 774, scene 2: 257 + 378 = 635, scene 3: 973 + 486 = 1459. The boot and the
+  # file select before it are not measured. LEN = end frame / 60 rounded up + 30 s of boot margin.
+  p5-scene1) SCENE_END=3100; PROFILE_EXTRAS="--es input p5-scene1.input --ei frames 3100 --ei interval 1 --ei profile 1 --ei warmup 13 --ei measure 38"; LEN=82 ;;
+  p5-scene2) SCENE_END=6731; PROFILE_EXTRAS="--es input p5-scene2.input --ei frames 6731 --ei interval 1 --ei profile 1 --ei warmup 11 --ei measure 101"; LEN=143 ;;
+  p5-scene3) SCENE_END=6298; PROFILE_EXTRAS="--es input p5-scene3.input --ei frames 6298 --ei interval 1 --ei profile 1 --ei warmup 25 --ei measure 79"; LEN=135 ;;
+  *) echo "device-measure: unknown profile '$PROFILE' (title-10min-audio, sword-route-audio, village-cold-shaders, title-power-wake, p5-scene1, p5-scene2, p5-scene3)" >&2; exit 2 ;;
 esac
+# A scene's material: found and checked before anything else happens.
+SCENE_DIR=
+if [ -n "${SCENE_END:-}" ]; then
+  if [ -n "${DM_SCENES:-}" ]; then SCENE_DIR=$DM_SCENES/$PROFILE
+  elif [ -d "$here/../build/scenes/$PROFILE" ]; then SCENE_DIR=$here/../build/scenes/$PROFILE
+  else
+    common=$(git -C "$here" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
+    if [ -n "$common" ]; then SCENE_DIR=$(dirname "$common")/build/scenes/$PROFILE; else SCENE_DIR=$here/../build/scenes/$PROFILE; fi
+  fi
+  { [ -f "$SCENE_DIR/play.input" ] && [ -d "$SCENE_DIR/save" ]; } || { echo "device-measure: $PROFILE needs $SCENE_DIR/play.input and $SCENE_DIR/save/ (the owner's recording, not in git; set DM_SCENES)" >&2; exit 2; }
+  got=$(sed -n 's/^# end at frame \([0-9]*\)$/\1/p' "$SCENE_DIR/play.input")
+  [ "$got" = "$SCENE_END" ] || { echo "device-measure: $SCENE_DIR/play.input ends at frame '${got:-none}', $PROFILE is the recording that ends at $SCENE_END" >&2; exit 2; }
+  # the names are put into device shell commands: plain characters only, files and directories only
+  bad=$(cd "$SCENE_DIR/save" && find . -mindepth 1 | grep -v '^[A-Za-z0-9._/-]*$' | head -n 1 || true)
+  [ -z "$bad" ] || { echo "device-measure: $SCENE_DIR/save holds a name with a character outside A-Za-z0-9._-: refused" >&2; exit 2; }
+  odd=$(cd "$SCENE_DIR/save" && find . -mindepth 1 ! -type d ! -type f | head -n 1)
+  [ -z "$odd" ] || { echo "device-measure: $SCENE_DIR/save holds something that is no file or directory: refused" >&2; exit 2; }
+fi
 if [ "$PROFILE" = village-cold-shaders ]; then
   [ "$COLD" -eq 1 ] && echo "device-measure: village-cold-shaders: COLD (files/shader-cache emptied before each run)" || echo "device-measure: village-cold-shaders: WARM (shader cache kept; --cold empties it)"
 elif [ "$COLD" -eq 1 ]; then
@@ -146,6 +190,34 @@ gpu_temp() { # prints degrees C, fails when unreadable
 }
 thermal_status() { A shell dumpsys thermalservice 2>/dev/null | tr -d '\r' | grep -m1 'Thermal Status' | sed 's/^ *//'; }
 
+# scene_push <save name>: the scene's play.input as files/<profile>.input and a fresh copy of its save/
+# as files/<save name>/ in the app's private storage (round 156). Nothing existing is removed: the
+# save name is new, the input is replaced by mv. 0 ok, 2 adb failure or md5 mismatch.
+SS=/data/local/tmp/oot3ds/scene-stage
+scene_push() {
+  sv=$1
+  A shell "mkdir -p $SS" >/dev/null 2>&1 || return 2
+  A push "$SCENE_DIR/play.input" "$SS/$PROFILE.input" >/dev/null 2>&1 || return 2
+  cmd="cp $SS/$PROFILE.input files/$PROFILE.input.part && mv files/$PROFILE.input.part files/$PROFILE.input && chmod 600 files/$PROFILE.input && mkdir -m 700 files/$sv"
+  for d in $(cd "$SCENE_DIR/save" && find . -mindepth 1 -type d | sort); do
+    cmd="$cmd && mkdir -m 700 files/$sv/${d#./}"
+  done
+  k=0; sums=
+  for f in $(cd "$SCENE_DIR/save" && find . -type f | sort); do
+    k=$((k + 1)); rel=${f#./}
+    A push "$SCENE_DIR/save/$rel" "$SS/$sv.$k" >/dev/null 2>&1 || return 2
+    cmd="$cmd && cp $SS/$sv.$k files/$sv/$rel && chmod 600 files/$sv/$rel"
+    sums="$sums $(md5sum <"$SCENE_DIR/save/$rel" | cut -d' ' -f1):files/$sv/$rel"
+  done
+  A shell "run-as $APP sh -c '$cmd'" >/dev/null 2>&1 || return 2
+  A shell "rm -f $SS/$PROFILE.input $SS/$sv.*" >/dev/null 2>&1
+  for e in "$(md5sum <"$SCENE_DIR/play.input" | cut -d' ' -f1):files/$PROFILE.input" $sums; do
+    want=${e%%:*}; path=${e#*:}
+    have=$(A shell "run-as $APP md5sum $path" 2>/dev/null | tr -d '\r' | cut -d' ' -f1)
+    [ "$want" = "$have" ] || { echo "device-measure: $path md5 '$have' in the app, '$want' on the host" >&2; return 2; }
+  done
+}
+
 # one_run <tag> <i>: 0 ok, 1 the run itself failed (FAIL, timeout), 2 adb or screen failure (retried), 3 too hot
 one_run() {
   tag=$1; i=$2
@@ -179,6 +251,7 @@ one_run() {
   fi
   A logcat -c >/dev/null 2>&1 || return 2
   save=m$(date +%s)$i
+  if [ -n "$SCENE_DIR" ]; then scene_push "$save" || { echo "device-measure: the scene's input and save could not be put into the app" >&2; return 2; }; fi
   start=$(date +%s)
   if [ "$TRACE" -eq 1 ]; then trace_start "$tag" || { echo "device-measure: the trace could not start" >&2; return 2; }; fi
   A shell am start -n $APP/.Main $GAME $PROFILE_EXTRAS --es save "$save" $EXTRA >/dev/null 2>&1 || { echo "device-measure: am start failed" >&2; [ "$TRACE" -eq 1 ] && trace_stop "$tag" "$base"; return 2; }

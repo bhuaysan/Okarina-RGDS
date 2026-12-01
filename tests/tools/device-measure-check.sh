@@ -9,6 +9,9 @@
 #   fail-start   present: the first `am start` exits 1 (consumed)
 #   stay.txt     the "previous" stay_on_while_plugged_in
 #   uid.txt      what `id -u` prints (round 155, --trace; absent: 0)
+#   stage/       round 156: `push <src> <dest>` keeps the md5 of src under stage/<dest's name>; a run-as
+#                `cp <stage file> <app file>` moves it to apps/<app file>; `run-as md5sum <app file>` reads it
+#   no-cp        present: the run-as copy does nothing (the md5 check must then fail)
 set -u
 W=$1
 here=$(cd "$(dirname "$0")/../.." && pwd)
@@ -26,6 +29,7 @@ case $1 in
   devices) cat "$FAKE/devices.txt" ;;
   install) exit 0 ;;
   pull) echo "trace of $2" >"$3" ;;
+  push) mkdir -p "$FAKE/stage"; md5sum <"$2" | cut -d' ' -f1 >"$FAKE/stage/$(basename "$3")" ;;
   logcat) [ "$2" = -c ] && exit 0; cat "$FAKE/logcat.txt" ;;
   shell)
     shift
@@ -33,6 +37,17 @@ case $1 in
       *gpu-thermal*) head -n 1 "$FAKE/thermal.txt"; [ "$(wc -l <"$FAKE/thermal.txt")" -gt 1 ] && sed -i 1d "$FAKE/thermal.txt" ;;
       *"settings get"*) cat "$FAKE/stay.txt" ;;
       *libguest*) echo 0 ;;
+      *"run-as"*"sh -c"*)
+        mkdir -p "$FAKE/apps"
+        [ -e "$FAKE/no-cp" ] || for pair in $(printf '%s\n' "$*" | grep -o 'cp [^ ]* [^ ]*' | tr ' ' ','); do
+          src=$(echo "$pair" | cut -d, -f2); dst=$(echo "$pair" | cut -d, -f3)
+          [ -f "$FAKE/stage/$(basename "$src")" ] && cp "$FAKE/stage/$(basename "$src")" "$FAKE/apps/$(echo "$dst" | tr / _)"
+        done
+        for pair in $(printf '%s\n' "$*" | grep -o 'mv [^ ]* [^ ]*' | tr ' ' ','); do
+          a=$FAKE/apps/$(echo "$pair" | cut -d, -f2 | tr / _); b=$FAKE/apps/$(echo "$pair" | cut -d, -f3 | tr / _)
+          [ -f "$a" ] && mv "$a" "$b"
+        done ;;
+      *"run-as"*md5sum*) f=$FAKE/apps/$(echo "${*##* }" | tr / _); [ -f "$f" ] && echo "$(cat "$f")  x" ;;
       *"am start"*) if [ -e "$FAKE/fail-start" ]; then rm "$FAKE/fail-start"; exit 1; fi ;;
       *"run-as"*"guest.log"*) cat "$FAKE/guest.txt" ;;
       *thermalservice*) echo "Thermal Status: 0" ;;
@@ -211,5 +226,49 @@ pid=$!
 t=0; while [ $t -lt 50 ] && ! grep -q 'am start' $C 2>/dev/null; do sleep 0.2; t=$((t + 1)); done
 kill -TERM $pid; wait $pid; rc=$?
 ck "--trace, TERM during the run: exit 130, the instance removed" $([ $rc -eq 130 ] && grep -q 'rmdir /sys/kernel/tracing/instances/oot3d-measure' $C; echo $?)
+
+# 14. round 156: p5-scene1..3. The owner's material (here: synthetic files) comes from DM_SCENES; a
+# missing directory is exit 2 with one line; before each run the scene's play.input and a fresh copy
+# of its save/ are put into the app's files (md5 compared); the extras carry the scene's input, end
+# frame and window; the save name differs per run; nothing is removed on the device but staged files.
+SC=$W/scenes
+mkdir -p "$SC"
+for k in 1 2 3; do
+  case $k in 1) e=3100 ;; 2) e=6731 ;; 3) e=6298 ;; esac
+  mkdir -p "$SC/p5-scene$k/save/savedata"
+  printf '# synthetic\n1 none\n# end at frame %s\n' $e >"$SC/p5-scene$k/play.input"
+  printf 'synthetic save %s a\n' $k >"$SC/p5-scene$k/save/savedata/save00.bin"
+  printf 'synthetic save %s b\n' $k >"$SC/p5-scene$k/save/savedata/save01.bin"
+done
+setup "$ONE" 40000
+DM_SCENES="$SC" run "$W/o30" p5-scene1 2 --out "$W/out30"; rc=$?
+ck "p5-scene1: 2 of 2 ok" $([ $rc -eq 0 ] && tail -n 1 "$W/o30" | grep -q '^MEASURE-RUN: 2 of 2 p5-scene1 '; echo $?)
+ck "p5-scene1: the extras: its input, end frame 3100 and window" $(grep -q 'am start .*--es input p5-scene1.input --ei frames 3100 --ei interval 1 --ei profile 1 --ei warmup 13 --ei measure 38 --es save m' $C; echo $?)
+ck "p5-scene1: input copied into files/ by name, mode 600, then the save directory made 700" $(grep -q 'files/p5-scene1.input.part' $C && grep -q 'chmod 600 files/p5-scene1.input' $C && grep -q 'mkdir -m 700 files/m[0-9]* && mkdir -m 700 files/m[0-9]*/savedata' $C; echo $?)
+ck "p5-scene1: both save files copied into the save directory (md5 equal, else the run is retried and fails)" $([ "$(grep -o 'cp /data/local/tmp/oot3ds/scene-stage/m[0-9]*\.[12] files/m[0-9]*/savedata/save0[01].bin' $C | wc -l)" -eq 4 ]; echo $?)
+ck "p5-scene1: pushed before am start, once per run" $([ "$(grep -c '^push .*play.input' $C)" -eq 2 ] && [ "$(lineno $C 'push .*play.input')" -lt "$(lineno $C 'am start')" ]; echo $?)
+ck "p5-scene1: two runs, two different save names" $([ "$(grep -o 'es save m[0-9]*' $C | sort -u | wc -l)" -eq 2 ]; echo $?)
+ck "p5-scene1: the staged files are removed, nothing else (no rm -r, no pm clear)" $(grep -q 'rm -f /data/local/tmp/oot3ds/scene-stage/p5-scene1.input' $C && ! grep -qE 'rm -[a-z]*r|pm clear|uninstall' $C; echo $?)
+ck "p5-scene1: the owner's bytes never reach the output" $(! grep -q 'synthetic save' "$W/o30"; echo $?)
+setup "$ONE" 40000
+DM_SCENES="$SC" run "$W/o31" p5-scene2 1 --out "$W/out31"
+ck "p5-scene2: extras" $(grep -q -- '--es input p5-scene2.input --ei frames 6731 --ei interval 1 --ei profile 1 --ei warmup 11 --ei measure 101' $C; echo $?)
+setup "$ONE" 40000
+DM_SCENES="$SC" run "$W/o32" p5-scene3 1 --out "$W/out32"
+ck "p5-scene3: extras" $(grep -q -- '--es input p5-scene3.input --ei frames 6298 --ei interval 1 --ei profile 1 --ei warmup 25 --ei measure 79' $C; echo $?)
+setup "$ONE" 40000
+DM_SCENES="$W/nowhere" run "$W/o33" p5-scene1 1 --out "$W/out33"; rc=$?
+ck "missing scene directory: exit 2, one line naming it, nothing run" $([ $rc -eq 2 ] && [ "$(wc -l <"$W/o33")" -eq 1 ] && has "$W/o33" 'p5-scene1 needs .*nowhere/p5-scene1/play.input' && ! grep -q 'am start' $C; echo $?)
+cp -R "$SC" "$W/scenes2"; sed -i 's/end at frame 3100/end at frame 3000/' "$W/scenes2/p5-scene1/play.input"
+setup "$ONE" 40000
+DM_SCENES="$W/scenes2" run "$W/o34" p5-scene1 1 --out "$W/out34"; rc=$?
+ck "another recording's end frame: exit 2, nothing run" $([ $rc -eq 2 ] && has "$W/o34" "ends at frame '3000'" && ! grep -q 'am start' $C; echo $?)
+setup "$ONE" 40000
+touch "$FAKE/no-cp"
+DM_SCENES="$SC" run "$W/o35" p5-scene1 1 --out "$W/out35"; rc=$?
+ck "a copy that did not arrive (md5 differs): the run is retried, then failed, no am start" $([ $rc -eq 1 ] && has "$W/o35" 'md5' && ! grep -q 'am start' $C; echo $?)
+setup "$ONE" 40000
+run "$W/o36" sword-route-audio 1 --out "$W/out36"
+ck "other profiles push nothing" $(! grep -q '^push ' $C && ! grep -q scene-stage $C; echo $?)
 
 if [ $bad -eq 0 ]; then echo "DEVICE MEASURE CHECK: PASS $n cases"; else echo "DEVICE MEASURE CHECK: FAIL $bad of $n"; exit 1; fi
