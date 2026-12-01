@@ -97,6 +97,27 @@ elif [ "$fail" -eq 0 ] && [ ! -x "$BUILD/guest/guest" ]; then
   fail=1
 fi
 
+# 2a. The device path: the app's APK (app/build.sh) is part of the full gate when the SDK and NDK it
+#     needs are here, so a source missing from its build shows on the host, not on the device
+#     (review 178). Without them it is named as skipped in the verdict, never silently green.
+#     It only compiles and writes build/app/{apk,guest,...}, files no test reads, so it runs
+#     beside the fixture tests (round 164, ROADMAP item 120); its verdict is read after them.
+apk_run=0
+if [ "$MODE" = full ]; then
+  APP_SDK=${ANDROID_SDK:-/home/ben/Tools/android-sdk}
+  if [ -x "$APP_SDK/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang++" ] &&
+     [ -x "$APP_SDK/build-tools/35.0.0/aapt2" ] && [ -f "$APP_SDK/platforms/android-34/android.jar" ]; then
+    apk_run=1
+    apk_t0=$(date +%s)
+    apk_out=$(mktemp)
+    trap 'rm -f "$log" "$apk_out" "$apk_out.rc"' EXIT
+    { sh app/build.sh "$BUILD/app" >"$apk_out" 2>&1; echo "$?" >"$apk_out.rc"; } &
+  else
+    say "skip  app APK build: no NDK/SDK under $APP_SDK (the device path was not built)"
+    skipped="$skipped; app APK build"
+  fi
+fi
+
 # 2. The gates. The fast stage runs the areas its change touches; the full stage all of them.
 if [ "$MODE" = fast ]; then
   if [ -n "${FAST_PATHS:-}" ]; then
@@ -112,16 +133,21 @@ fi
 gate "repository guard" "GUARD: ok" sh tools/guard-repo.sh
 
 if [ "$MODE" = full ]; then
-  # 2b. The device path: the app's APK (app/build.sh) is part of the gate when the SDK and NDK it
-  #     needs are here, so a source missing from its build shows on the host, not on the device
-  #     (review 178). Without them it is named as skipped in the verdict, never silently green.
-  APP_SDK=${ANDROID_SDK:-/home/ben/Tools/android-sdk}
-  if [ -x "$APP_SDK/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang++" ] &&
-     [ -x "$APP_SDK/build-tools/35.0.0/aapt2" ] && [ -f "$APP_SDK/platforms/android-34/android.jar" ]; then
-    gate "app APK builds (app/build.sh)" "APP BUILD: PASS" sh app/build.sh "$BUILD/app"
-  else
-    say "skip  app APK build: no NDK/SDK under $APP_SDK (the device path was not built)"
-    skipped="$skipped; app APK build"
+  # 2b. The APK build's verdict (started before the fixture tests).
+  if [ "$apk_run" -eq 1 ]; then
+    while [ ! -e "$apk_out.rc" ]; do sleep 0.2; done
+    took "app APK builds (app/build.sh)" "$apk_t0"
+    apk_code=$(cat "$apk_out.rc")
+    if [ "$apk_code" -ne 0 ]; then
+      say "FAIL: app APK builds (app/build.sh) (exit $apk_code)"
+      sed 's/^/      /' "$apk_out"
+      fail=1
+    elif ! grep -qF -- "APP BUILD: PASS" "$apk_out"; then
+      say "FAIL: app APK builds (app/build.sh) ran but never printed \"APP BUILD: PASS\""
+      fail=1
+    else
+      say "ok:   app APK builds (app/build.sh)"
+    fi
   fi
 
   # 3. The ROM stage (tests/rom/run.sh): the real program's 60 frames, the accepted goldens and
