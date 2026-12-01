@@ -11,6 +11,17 @@
 #   --out      where the logs go (default build/measure/<profile>-<date>)
 #   --cold     village-cold-shaders only: empty files/shader-cache first (default: warm, printed)
 #   --extra    more `am start` extras, appended after the profile's (the last one of a name wins)
+#   --ab '<extras A>' '<extras B>'   round 163 (ROADMAP item 118, D39): a screening of two settings of one APK in one
+#              call. With --apk: one install, one discarded run (with A's extras). Then the runs of both
+#              sides interleaved A,B,B,A,A,B,B,A,... (pair 1 is A B, pair 2 is B A, ...), <n> runs per
+#              side (<n> is the positional one; --runs <k> overrides it; D39 says 2), one scene, tags
+#              <profile>-A-<k> and <profile>-B-<k>. The extras are given to `am start` as they are,
+#              after the profile's and after --extra's (e.g. '--ei place 0'). At the end one table puts
+#              A and B side by side: per run, on time % per screen, 2+ late pictures per screen, the
+#              counted silence %, and the `perf: LOAD` guest and app ms (tools/perf-attribute.py), saved
+#              per run as <out>/<tag>.attr; then the MEASURE-RUN line, whose <n> counts both sides.
+#   --plan     print the order of the calls (PLAN: lines) and exit 0 before the device is touched
+#              (the tests' own: the interleave and the discarded run are checked from it).
 #   --trace <s>  round 155: also record the scheduler system-wide (needs a root adb shell, as the
 #              RG DS's userdebug build gives): an ftrace instance `oot3d-measure` of its own (the
 #              global trace, which Android's tracing uses, is not touched) with the events
@@ -63,10 +74,10 @@ here=$(cd "$(dirname "$0")" && pwd)
 attr() { if [ -n "${DM_ATTR:-}" ]; then $DM_ATTR "$@"; else python3 "$here/perf-attribute.py" "$@"; fi; }
 check() { if [ -n "${DM_CHECK:-}" ]; then $DM_CHECK "$@"; else sh "$here/perf-check.sh" "$@"; fi; }
 
-usage() { echo "usage: sh tools/device-measure.sh <profile> <n> [--apk <apk>] [--commit <hash>] [--out <dir>] [--cold] [--extra '<am extras>'] [--trace <s>]" >&2; exit 2; }
+usage() { echo "usage: sh tools/device-measure.sh <profile> <n> [--apk <apk>] [--commit <hash>] [--out <dir>] [--cold] [--extra '<am extras>'] [--trace <s>] [--ab '<extras A>' '<extras B>'] [--runs <k>] [--plan]" >&2; exit 2; }
 [ $# -ge 2 ] || usage
 PROFILE=$1; N=$2; shift 2
-APK=; OUT=; EXTRA=; COLD=0; COMMIT=unknown; TRACE=0; TRACE_S=0
+APK=; OUT=; EXTRA=; AB=0; EXA=; EXB=; RUNS=; PLAN=0; COLD=0; COMMIT=unknown; TRACE=0; TRACE_S=0
 while [ $# -gt 0 ]; do
   case $1 in
     --apk) [ $# -ge 2 ] || usage; APK=$2; shift 2 ;;
@@ -75,6 +86,9 @@ while [ $# -gt 0 ]; do
     --cold) COLD=1; shift ;;
     --trace) [ $# -ge 2 ] || usage; TRACE=1; TRACE_S=$2; shift 2 ;;
     --extra) [ $# -ge 2 ] || usage; EXTRA=$2; shift 2 ;;
+    --ab) [ $# -ge 3 ] || usage; AB=1; EXA=$2; EXB=$3; shift 3 ;;
+    --runs) [ $# -ge 2 ] || usage; RUNS=$2; shift 2 ;;
+    --plan) PLAN=1; shift ;;
     *) usage ;;
   esac
 done
@@ -83,6 +97,26 @@ case $TRACE_S in ''|*[!0-9]*) echo "device-measure: --trace takes whole seconds"
 TRACE_KB=${DM_TRACE_KB:-65536}
 case $COMMIT in unknown) ;; ''|*[!0-9a-f]*) echo "device-measure: --commit takes a hex commit hash" >&2; usage ;; esac
 [ "$N" -ge 1 ] || usage
+if [ -n "$RUNS" ]; then
+  [ "$AB" -eq 1 ] || { echo "device-measure: --runs only applies to --ab" >&2; usage; }
+  case $RUNS in ''|*[!0-9]*) usage ;; esac
+  [ "$RUNS" -ge 1 ] || usage
+  N=$RUNS
+fi
+BASE_EXTRA=$EXTRA
+# The order of the runs: one "<side><k>" word each. Plain: 1 2 3 ... With --ab, <n> pairs, pair 1 = A B,
+# pair 2 = B A, pair 3 = A B ...: A1 B1 B2 A2 A3 B3 B4 A4 ... (each side's slow drift and the thermal
+# state fall on both sides alike, D39).
+SEQ=; ia=0; ib=0; pr=1
+if [ "$AB" -eq 1 ]; then
+  while [ "$pr" -le "$N" ]; do
+    ia=$((ia + 1)); ib=$((ib + 1))
+    if [ $((pr % 2)) -eq 1 ]; then SEQ="$SEQ A$ia B$ib"; else SEQ="$SEQ B$ib A$ia"; fi
+    pr=$((pr + 1))
+  done
+else
+  while [ "$pr" -le "$N" ]; do SEQ="$SEQ $pr"; pr=$((pr + 1)); done
+fi
 
 # Every run starts the real program: the image and the RomFS range (app/push-game.sh; the same range
 # as .claude/skills/oot-orchestrate/briefs/common.md). Without them the app runs the test triangle.
@@ -109,6 +143,21 @@ case $PROFILE in
   p5-scene3) SCENE_END=6298; PROFILE_EXTRAS="--es input p5-scene3.input --ei frames 6298 --ei interval 1 --ei profile 1 --ei warmup 25 --ei measure 79"; LEN=135 ;;
   *) echo "device-measure: unknown profile '$PROFILE' (title-10min-audio, sword-route-audio, village-cold-shaders, title-power-wake, p5-scene1, p5-scene2, p5-scene3)" >&2; exit 2 ;;
 esac
+if [ "$PLAN" -eq 1 ]; then
+  if [ -n "$APK" ]; then
+    echo "PLAN: install $APK"
+    if [ "$AB" -eq 1 ]; then echo "PLAN: discard $PROFILE-discard (extras A)"; else echo "PLAN: discard $PROFILE-discard"; fi
+  fi
+  for w in $SEQ; do
+    if [ "$AB" -eq 1 ]; then
+      case $w in A*) ex=$EXA ;; *) ex=$EXB ;; esac
+      echo "PLAN: run $PROFILE-${w%%[0-9]*}-${w#?} extras: $PROFILE_EXTRAS $BASE_EXTRA $ex"
+    else
+      echo "PLAN: run $PROFILE-$w extras: $PROFILE_EXTRAS $BASE_EXTRA"
+    fi
+  done
+  exit 0
+fi
 # A scene's material: found and checked before anything else happens.
 SCENE_DIR=
 if [ -n "${SCENE_END:-}" ]; then
@@ -298,22 +347,79 @@ attempt() {
   return $r
 }
 
+TOTAL=$N; [ "$AB" -eq 1 ] && TOTAL=$((2 * N))
 if [ -n "$APK" ]; then
-  A install -r "$APK" || { echo "device-measure: adb install -r failed" >&2; echo "MEASURE-RUN: 0 of $N $PROFILE $OUT"; exit 2; }
+  A install -r "$APK" || { echo "device-measure: adb install -r failed" >&2; echo "MEASURE-RUN: 0 of $TOTAL $PROFILE $OUT"; exit 2; }
   echo "device-measure: $PROFILE discarded run after the install (not counted)"
+  [ "$AB" -eq 1 ] && EXTRA="$BASE_EXTRA $EXA"
   attempt "$PROFILE-discard" 0 || echo "device-measure: the discarded run did not end ok (not counted)"
 fi
 
-ok=0; i=1
-while [ "$i" -le "$N" ]; do
-  tag=$PROFILE-$i
-  attempt "$tag" "$i"; r=$?
+# ab_row <tag>: "<top> <bottom> <2+ top> <2+ bottom> <silence> <LOAD guest> <LOAD app>" from <out>/<tag>.attr, "-" for what is missing
+ab_row() {
+  f=$OUT/$1.attr
+  [ -s "$f" ] || { echo "- - - - - - -"; return; }
+  t=$(sed -n 's/^attribute: top on time \([0-9.]*\) %.*/\1/p' "$f" | head -n 1)
+  b=$(sed -n 's/^attribute: bottom on time \([0-9.]*\) %.*/\1/p' "$f" | head -n 1)
+  lt=$(sed -n 's/^attribute: top on time .*by 2+ \([0-9]*\),.*/\1/p' "$f" | head -n 1)
+  lb=$(sed -n 's/^attribute: bottom on time .*by 2+ \([0-9]*\),.*/\1/p' "$f" | head -n 1)
+  sl=$(sed -n 's/^attribute: silence .*counted (D35[^)]*) \([0-9.]*\) %.*/\1/p' "$f" | head -n 1)
+  lg=$(sed -n 's/^perf: LOAD [^ ]* guest \([0-9.]*\) app .*/\1/p' "$f" | head -n 1)
+  la=$(sed -n 's/^perf: LOAD [^ ]* guest [0-9.]* app \([0-9.]*\).*/\1/p' "$f" | head -n 1)
+  echo "${t:--} ${b:--} ${lt:--} ${lb:--} ${sl:--} ${lg:--} ${la:--}"
+}
+# ab_cell <side> <field 1-7>: that field of each of the side's runs, in run order
+ab_cell() {
+  out=
+  for w in $SEQ; do
+    case $w in "$1"*) ;; *) continue ;; esac
+    v=$(ab_row "$PROFILE-$1-${w#?}" | cut -d' ' -f"$2")
+    out="${out:+$out }$v"
+  done
+  echo "$out"
+}
+ab_late() { # ab_late <side>: the 2+ late pictures "top/bottom" of each run
+  out=
+  for w in $SEQ; do
+    case $w in "$1"*) ;; *) continue ;; esac
+    r=$(ab_row "$PROFILE-$1-${w#?}")
+    out="${out:+$out }$(echo "$r" | cut -d' ' -f3)/$(echo "$r" | cut -d' ' -f4)"
+  done
+  echo "$out"
+}
+ab_summary() {
+  echo "AB $PROFILE, $N runs a side, run order $(echo $SEQ | tr ' ' ','); A: '$EXA'  B: '$EXB'"
+  printf '%-22s | %-26s | %s\n' "metric (runs in order)" A B
+  for spec in "1 on time % top" "2 on time % bottom" "5 silence % (counted)" "6 LOAD guest ms" "7 LOAD app ms"; do
+    fld=${spec%% *}; name=${spec#* }
+    printf '%-22s | %-26s | %s\n' "$name" "$(ab_cell A "$fld")" "$(ab_cell B "$fld")"
+  done
+  printf '%-22s | %-26s | %s\n' "late 2+ top/bottom" "$(ab_late A)" "$(ab_late B)"
+  printf '%-22s | %-26s | %s\n' "runs ok" "$okA of $N" "$okB of $N"
+}
+
+ok=0; okA=0; okB=0
+for w in $SEQ; do
+  if [ "$AB" -eq 1 ]; then
+    side=${w%%[0-9]*}; k=${w#?}
+    tag=$PROFILE-$side-$k
+    case $side in A) EXTRA="$BASE_EXTRA $EXA" ;; *) EXTRA="$BASE_EXTRA $EXB" ;; esac
+  else
+    k=$w; tag=$PROFILE-$w
+  fi
+  attempt "$tag" "$k"; r=$?
   if [ -s "$OUT/$tag.log" ]; then
-    attr "$PROFILE" "$OUT/$tag.log" "$OUT/$tag.guest.log" 2>&1 | tail -n 1
+    attr "$PROFILE" "$OUT/$tag.log" "$OUT/$tag.guest.log" >"$OUT/$tag.attr" 2>&1
+    tail -n 1 "$OUT/$tag.attr"
     check "$PROFILE" "$OUT/$tag.log" 2>&1 | tail -n 1
   fi
-  if [ "$r" -eq 0 ]; then ok=$((ok + 1)); else echo "device-measure: run $i of $N FAILED ($tag)"; fi
-  i=$((i + 1))
+  if [ "$r" -eq 0 ]; then
+    ok=$((ok + 1))
+    if [ "$AB" -eq 1 ]; then if [ "$side" = A ]; then okA=$((okA + 1)); else okB=$((okB + 1)); fi; fi
+  else
+    echo "device-measure: run $k of $N FAILED ($tag)"
+  fi
 done
-echo "MEASURE-RUN: $ok of $N $PROFILE $OUT"
-[ "$ok" -eq "$N" ]
+[ "$AB" -eq 1 ] && ab_summary
+echo "MEASURE-RUN: $ok of $TOTAL $PROFILE $OUT"
+[ "$ok" -eq "$TOTAL" ]

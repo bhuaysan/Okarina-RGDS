@@ -1,5 +1,5 @@
 #!/bin/sh
-# Round 152 (ROADMAP item 112): tools/device-measure.sh against a fake adb. Round 153: --commit
+# Round 163: --ab and --plan (case 15). Round 152 (ROADMAP item 112): tools/device-measure.sh against a fake adb. Round 153: --commit
 # (the APK's commit in .meta, else unknown) and a copy of the script in a path with a space, its
 # two default verdict tools stubbed beside it (case 12).
 # Usage: sh tests/tools/device-measure-check.sh <scratch dir>   (last line: DEVICE MEASURE CHECK: PASS <n> cases)
@@ -270,5 +270,41 @@ ck "a copy that did not arrive (md5 differs): the run is retried, then failed, n
 setup "$ONE" 40000
 run "$W/o36" sword-route-audio 1 --out "$W/out36"
 ck "other profiles push nothing" $(! grep -q '^push ' $C && ! grep -q scene-stage $C; echo $?)
+
+# 15. round 163 (ROADMAP item 118): --ab. The plan (--plan, no device touched) is the order of the calls:
+# install, one discarded run, then A B B A (2 runs a side), A B B A A B B A with --runs 4; the extras
+# of a side are appended after the profile's and --extra's. A run then prints the side-by-side table.
+setup "$ONE" 40000
+sh "$SCRIPT" sword-route-audio 2 --apk x.apk --ab '--ei place 0' '--ei place 3' --extra '--ei k 1' --plan >"$W/o40" 2>&1; rc=$?
+ck "--ab --plan: exit 0, nothing run on the device" $([ $rc -eq 0 ] && [ ! -s "$C" ]; echo $?)
+ck "--ab --plan: install, then the discarded run, then A1 B1 B2 A2, nothing else" $([ "$(sed 's/ extras:.*//' "$W/o40" | tr '\n' ,)" = "PLAN: install x.apk,PLAN: discard sword-route-audio-discard (extras A),PLAN: run sword-route-audio-A-1,PLAN: run sword-route-audio-B-1,PLAN: run sword-route-audio-B-2,PLAN: run sword-route-audio-A-2," ]; echo $?)
+ck "--ab --plan: A's extras on the A runs, B's on the B runs, after --extra" $(grep -q 'A-1 extras: .*--ei k 1 --ei place 0$' "$W/o40" && grep -q 'B-2 extras: .*--ei k 1 --ei place 3$' "$W/o40" && ! grep -q 'A-.*place 3' "$W/o40"; echo $?)
+sh "$SCRIPT" sword-route-audio 1 --ab 'a' 'b' --runs 4 --plan >"$W/o41" 2>&1
+ck "--ab --runs 4: the order A B B A A B B A, no install, no discard" $([ "$(sed -n 's/^PLAN: run sword-route-audio-\([AB]\)-\([0-9]\) .*/\1\2/p' "$W/o41" | tr '\n' ,)" = "A1,B1,B2,A2,A3,B3,B4,A4," ] && ! grep -qE 'install|discard' "$W/o41"; echo $?)
+sh "$SCRIPT" sword-route-audio 3 --plan >"$W/o42" 2>&1
+ck "no --ab: runs 1 2 3, unchanged" $([ "$(sed -n 's/^PLAN: run sword-route-audio-\([0-9]\) .*/\1/p' "$W/o42" | tr '\n' ,)" = "1,2,3," ]; echo $?)
+sh "$SCRIPT" sword-route-audio 2 --ab 'a' >"$W/o43" 2>&1; ck "--ab with one extras string: exit 2" $([ $? -eq 2 ]; echo $?)
+sh "$SCRIPT" sword-route-audio 2 --runs 3 --plan >"$W/o44" 2>&1; ck "--runs without --ab: exit 2" $([ $? -eq 2 ]; echo $?)
+cat >"$W/attr.sh" <<'EOS'
+#!/bin/sh
+# stub of perf-attribute.py: A's log has 98.4 / 98.5 % on time, B's 98.8 / 98.9 %
+case $2 in
+  *-A-*) t=98.40; b=98.50; l=3 ;;
+  *) t=98.80; b=98.90; l=0 ;;
+esac
+echo "attribute: top on time $t % (2900 of 2966; late 33, by 2+ $l, early 10; load pauses 22 left out)"
+echo "attribute: bottom on time $b % (2930 of 2966; late 27, by 2+ $l, early 9; load pauses 22 left out)"
+echo "attribute: silence 0.036 % whole run (1753 of 4849341 output frames; for the record), counted (D35, seconds without a load pause) 0.012 % (3), underruns 7, seconds with underruns outside load pauses 0"
+case $2 in *-A-*) echo "perf: LOAD $1 guest 9.5 app 17.6" ;; *) echo "perf: LOAD $1 guest 9.1 app 17.2" ;; esac
+echo "perf: END $1"
+EOS
+setup "$ONE" 40000
+DM_ADB="$W/adb" DM_POLL=0 DM_TIMEOUT=3 DM_ATTR="sh $W/attr.sh" DM_CHECK='echo perf: CHECK stub same' \
+  sh "$SCRIPT" sword-route-audio 2 --apk "$W/x.apk" --ab '--ei place 0' '--ei place 3' --out "$W/out45" >"$W/o45" 2>&1; rc=$?
+ck "--ab run: exit 0, MEASURE-RUN counts both sides (4 of 4)" $([ $rc -eq 0 ] && tail -n 1 "$W/o45" | grep -q '^MEASURE-RUN: 4 of 4 sword-route-audio '; echo $?)
+ck "--ab run: am start order discard(A) A1 B1 B2 A2 with each side's extras" $([ "$(grep 'am start' $C | grep -o 'place [03]' | tr '\n' ,)" = "place 0,place 0,place 3,place 3,place 0," ]; echo $?)
+ck "--ab run: one install, before the first am start" $([ "$(grep -c '^install' $C)" -eq 1 ] && [ "$(lineno $C '^install')" -lt "$(lineno $C 'am start')" ]; echo $?)
+ck "--ab run: the summary is at most 10 lines, before the MEASURE-RUN line, both sides side by side" $([ "$(sed -n '/^AB /,/^MEASURE-RUN/p' "$W/o45" | grep -vc '^MEASURE-RUN')" -le 10 ] && grep -q '^on time % top  *| 98.40 98.40  *| 98.80 98.80$' "$W/o45" && grep -q '^LOAD guest ms  *| 9.5 9.5  *| 9.1 9.1$' "$W/o45" && grep -q '^late 2+ top/bottom  *| 3/3 3/3  *| 0/0 0/0$' "$W/o45" && grep -q '^silence % (counted)  *| 0.012 0.012  *| 0.012 0.012$' "$W/o45" && grep -q '^runs ok  *| 2 of 2  *| 2 of 2$' "$W/o45"; echo $?)
+ck "--ab run: per-run logs under the side's tag" $([ -e "$W/out45/sword-route-audio-A-2.attr" ] && [ -e "$W/out45/sword-route-audio-B-1.log" ] && [ -e "$W/out45/sword-route-audio-discard.log" ]; echo $?)
 
 if [ $bad -eq 0 ]; then echo "DEVICE MEASURE CHECK: PASS $n cases"; else echo "DEVICE MEASURE CHECK: FAIL $bad of $n"; exit 1; fi
