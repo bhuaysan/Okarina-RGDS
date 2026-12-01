@@ -317,6 +317,39 @@ case "$LAST_OUT" in
   *"pre-D33"*) echo "FAIL: --device refuses a set marked shift 16: $LAST_OUT"; fail=1 ;;
   *) echo "ok:   a set marked shift 16 is not refused as stale" ;;
 esac
+# round 156: a shifted set holds its files under the frames they were taken at (136 266 616), and
+# so does the frames-dir; synthetic 4x4 PNGs (never game frames).
+gc_png() { # gc_png <file> <grey>: a 4x4 RGB image of one grey value
+  python3 -c '
+import struct, sys, zlib
+g = int(sys.argv[2])
+raw = b"".join(b"\0" + bytes([g, g, g]) * 4 for _ in range(4))
+def ck(t, d): return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+open(sys.argv[1], "wb").write(b"\x89PNG\r\n\x1a\n" + ck(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, 2, 0, 0, 0)) + ck(b"IDAT", zlib.compress(raw)) + ck(b"IEND", b""))
+' "$1" "$2"
+}
+GCS=$FIX/gc-shifted; rm -rf "$GCS"; mkdir -p "$GCS/set" "$GCS/dev" "$GCS/old"
+echo "shift 16" >"$GCS/set/frames.txt"; echo stub >"$GCS/set/renderer.txt"
+for f in 136 266 616; do for s in top bottom; do
+  gc_png "$GCS/set/$f-$s-device.png" 90; gc_png "$GCS/dev/$f-$s-device.png" 90
+done; done
+for f in 120 250 600; do for s in top bottom; do gc_png "$GCS/old/$f-$s-device.png" 90; done; done
+expect 0 "golden-check --device: a shifted set and frames named 136/266/616 compare" env BUILD="$GCB" PICA_REPLAY="$GCB/pica-replay" sh tools/golden-check.sh --device "$GCS/dev" "$GCS/set"
+case "$LAST_OUT" in
+  "golden: PASS 6 device images, max difference 0 "*) echo "ok:   --device compares the files named by the frames they were taken at" ;;
+  *) echo "FAIL: --device with a shifted set: $LAST_OUT"; fail=1 ;;
+esac
+expect 2 "golden-check --device: frames named 120/250/600 are not the shifted frames" env BUILD="$GCB" PICA_REPLAY="$GCB/pica-replay" sh tools/golden-check.sh --device "$GCS/old" "$GCS/set"
+case "$LAST_OUT" in
+  "golden: ERROR missing "*"/136-top-device.png") echo "ok:   --device names the missing 136 frame" ;;
+  *) echo "FAIL: --device with unshifted frame names: $LAST_OUT"; fail=1 ;;
+esac
+gc_png "$GCS/dev/266-bottom-device.png" 200
+expect 1 "golden-check --device: a differing frame 266 is a FAIL" env BUILD="$GCB" PICA_REPLAY="$GCB/pica-replay" sh tools/golden-check.sh --device "$GCS/dev" "$GCS/set"
+case "$LAST_OUT" in
+  "golden: FAIL frame 266 bottom (device)"*) echo "ok:   --device names the differing frame by its taken-at number" ;;
+  *) echo "FAIL: --device with a differing frame: $LAST_OUT"; fail=1 ;;
+esac
 
 # --- round 122 (findings, round 116's reviews 180-198) ----------------------------------------
 # (a) Outside a git checkout golden-check prints its own error first: no git "fatal:" line before

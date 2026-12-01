@@ -49,12 +49,13 @@ COMMON=$(git rev-parse --git-common-dir 2>/dev/null) || err "not a git checkout 
 MAIN=$(cd "$COMMON/.." && pwd)
 
 # --device <frames-dir> [set-dir]: the device-set mode (round 106). The RG DS's frames in
-# frames-dir (<f>-top-device.png, <f>-bottom-device.png for f in 120 250 600, cropped from the
-# device's screenshots as a device round writes them) against a device set (default the
+# frames-dir (<f>-top-device.png, <f>-bottom-device.png, cropped from the device's screenshots as a
+# device round writes them; f = 136 266 616, the frames they were TAKEN at, since D33, round 156;
+# a set from before D33 held 120 250 600 and is refused, below) against a device set (default the
 # accepted <main>/build/golden/title-device/), per channel at TOL. No guest run and no renderer
 # probe: both sides are the device's pixels. When frames-dir holds a renderer.txt it must equal
-# the set's. Since D33 the set must say it was taken at the shifted frames (frames.txt, "shift 16");
-# an older set is refused with one ERROR line. Same last lines and exits as above.
+# the set's. Since D33 the set must say it was taken at the shifted frames (frames.txt, "shift 16"),
+# and its files and the frames-dir's are named by those frames (136, 266, 616); an older set is refused with one ERROR line. Same last lines and exits as above.
 if [ "${1:-}" = "--device" ]; then
   [ "$MAKE" -eq 0 ] || err "--make and --device do not go together"
   DEV=${2:-}
@@ -75,7 +76,7 @@ if [ "${1:-}" = "--device" ]; then
   max=0
   WORK=$(mktemp -d "$BUILD/golden-check.XXXXXX") || err "cannot make a temporary directory in $BUILD"
   trap 'rm -rf "$WORK"' EXIT
-  for f in 120 250 600; do
+  for f in 136 266 616; do
     for s in top bottom; do
       a=$DEV/$f-$s-device.png; b=$SET/$f-$s-device.png
       for g in "$a" "$b"; do [ -e "$g" ] || err "missing $g"; done
