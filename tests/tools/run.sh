@@ -295,6 +295,28 @@ case "$LAST_OUT" in
   *"golden: ERROR missing golden $FIX/no-golden/top-120.png") echo "ok:   golden-check takes the guest and the ELF from the given BUILD" ;;
   *) echo "FAIL: golden-check did not reach the goldens with BUILD=$GCB: $LAST_OUT"; fail=1 ;;
 esac
+# --- round 157: a kernel release alone in GL_RENDERER is not another renderer; another GPU is
+GCR=$FIX/gc-renderer; rm -rf "$GCR"; mkdir -p "$GCR/build/guest" "$GCR/build/import" "$GCR/set"
+: >"$GCR/build/guest/guest"; : >"$GCR/build/import/code.elf"
+cat >"$GCR/build/pica-replay" <<'STUB'
+#!/bin/sh
+echo "pica-replay: GL_RENDERER AMD X (radeonsi, navi32, ACO, DRM 3.64, 7.3.6-200.fc44.x86_64)"
+STUB
+chmod +x "$GCR/build/pica-replay"
+for f in 120 250 600; do : >"$GCR/set/top-$f.png"; : >"$GCR/set/bottom-$f.png"; done
+echo "AMD X (radeonsi, navi32, ACO, DRM 3.64, 7.3.3-200.fc44.x86_64)" >"$GCR/set/renderer.txt"
+expect 2 "golden-check: a set from another kernel release goes on past the renderer check" env BUILD="$GCR/build" ROM=/nonexistent sh tools/golden-check.sh "$GCR/set"
+case "$LAST_OUT" in
+  *"refusing to compare across renderers"*) echo "FAIL: golden-check refuses a set that differs only in the kernel release: $LAST_OUT"; fail=1 ;;
+  *) echo "ok:   golden-check compares a set from another kernel release" ;;
+esac
+echo "AMD Y (radeonsi, navi31, ACO, DRM 3.64, 7.3.6-200.fc44.x86_64)" >"$GCR/set/renderer.txt"
+expect 2 "golden-check: a set from another GPU is refused" env BUILD="$GCR/build" ROM=/nonexistent sh tools/golden-check.sh "$GCR/set"
+case "$LAST_OUT" in
+  *"refusing to compare across renderers"*) echo "ok:   golden-check still refuses another GPU" ;;
+  *) echo "FAIL: golden-check compared across GPUs: $LAST_OUT"; fail=1 ;;
+esac
+rm -rf "$GCR"
 case "$(cat "$GCB/probe-path" 2>/dev/null)" in
   "$GCB"/golden-check.*/probe.png) echo "ok:   golden-check keeps its temporary files under BUILD, not in /tmp" ;;
   *) echo "FAIL: golden-check's probe image is not under $GCB: $(cat "$GCB/probe-path" 2>/dev/null)"; fail=1 ;;

@@ -140,7 +140,13 @@ else
   done
   [ -e "$GOLD/renderer.txt" ] || err "$GOLD/renderer.txt is missing: the set does not name the renderer that made it (write its GL_RENDERER string there, one line)"
   SETR=$(head -n 1 "$GOLD/renderer.txt")
-  if [ "$SETR" != "$HOSTR" ]; then
+  # Mesa's GL_RENDERER ends with the kernel release ("..., DRM 3.64, 7.3.3-200.fc44.x86_64)"); a
+  # kernel update alone is not another renderer (round 157: 7.3.3 -> 7.3.6, the set still matched at
+  # max 0), so the release is left out of the comparison. The pixels still decide, at TOL.
+  # ASSUMPTION: Mesa's own version does not show in GL_RENDERER; a Mesa update keeps the string, so
+  # only the pixel comparison catches it; flips if a Mesa update changes a golden without a FAIL.
+  norm_r() { printf '%s\n' "$1" | sed 's/, [0-9][0-9]*\.[0-9][0-9]*\.[0-9][^,)]*)$/)/'; }
+  if [ "$(norm_r "$SETR")" != "$(norm_r "$HOSTR")" ]; then
     echo "golden: renderer mismatch: the set $GOLD was made on \"$SETR\", this host renders on \"$HOSTR\"; a set holds one renderer's pixels"
     echo "golden: to make a set for this renderer: sh tools/golden-check.sh --make <new-dir>, let the owner accept it (D14), then pass <new-dir>. LIBGL_ALWAYS_SOFTWARE=1 selects llvmpipe"
     err "refusing to compare across renderers"
