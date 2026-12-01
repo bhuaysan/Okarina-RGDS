@@ -37,6 +37,22 @@ The call graph (item 116, slice 2):
   flow-cg       device-profile.sh --call-graph dwarf,8192: not passed to the measure, passed to the
                 watcher, guest.exe pulled, gsyms run, the split printed; flow-cg-no-exe: ERROR;
   usage-*       --call-graph with a bad or no value: exit 2 before anything runs
+The app's render thread (round 166, ROADMAP item 107; --target app):
+  app-gsyms     gsyms on the app's library: sources from `runtime/` and `app/jni/` on
+  app-extract   extract --addr: the 8th column and the 5th chain field are the function's address
+                (a fake report library); without --addr the format is the old one
+  app-summary   samples of the render thread (another thread's left out) in every part - ours by
+                source file and function, the driver, libc and kernel by the function of ours that
+                called them, kernel by the user function that entered it, no user frame, other -
+                with exact shares, ms a frame and us a draw, and the last line
+  app-missing-* each input of the app summary broken: ERROR last, exit 1, no profile line
+  app-watch-*   the watcher with target app: the tid of the measured run's `render tid <n>` (skip 1:
+                the second run's), `record -t <tid>` and `stat -t <tid>`, never -p, no guest.exe;
+                a `guest started` line with no render tid: `end the app's log has no render tid`,
+                no simpleperf
+  app-flow-*    device-profile.sh --target app: the watcher gets `app`, the app's library comes from
+                beside --apk, extract gets --addr, no code.elf is needed, --target is not passed to
+                the measure; no library, no tid, no --apk: ERROR; --target with another value: usage
 """
 import os
 import shutil
@@ -440,7 +456,7 @@ def flow_case(name, want_ok, tweak=None, cg=None):
         ok = rc == 0 and last == want_last \
             and os.path.exists(os.path.join(out, "profile.txt")) and "p5-scene2 1 --extra" in margs \
             and f"--out {out}" in margs and "--call-graph" not in margs \
-            and (f"watch.sh 0 3600 {cg}" if cg else "watch.sh 0 3600\n") in acalls \
+            and (f"watch.sh 0 3600 {cg} guest\n" if cg else "watch.sh 0 3600 - guest\n") in acalls \
             and (("profile: split top 3: " in o) == bool(cg))
     else:
         ok = rc == 1 and last.startswith("profile: ERROR ") and want_last[-40:] not in o
@@ -467,6 +483,279 @@ def case_flow():
         check(f"usage-{name}", rc == 2 and "usage:" in e and o == "", f"rc {rc}: {o!r} {e!r}")
 
 
+# --- the app's render thread (round 166) ------------------------------------------------------------
+LIBA = "/data/app/x/lib/arm64/liboot3d.so"
+MALI = "/vendor/lib64/egl/libGLES_mali.so"
+LIBCS = "/apex/com.android.runtime/lib64/bionic/libc.so"
+K = "[kernel.kallsyms]"
+FAKE_NM_APP = r'''#!/bin/sh
+[ "$1 $2 $3 $4" = "-l -S -C --defined-only" ] && [ -f "$5" ] || exit 1
+printf '0000000000010000 0000000000000200 T replay_draw(int)\t/w/x y/runtime/pica/draw.cpp:50\n'
+printf '0000000000010400 0000000000000100 T upload_uniforms()\t/w/runtime/pica/uniforms.cpp:9\n'
+printf '0000000000010800 0000000000000100 T std::something()\n'
+printf '0000000000011000 0000000000000100 T run(void*)\t/w/app/jni/app.cpp:77\n'
+'''
+APP_FUNCS = ("0x00010000 0x200\truntime/pica/draw.cpp\treplay_draw(int)\n"
+             "0x00010400 0x100\truntime/pica/uniforms.cpp\tupload_uniforms()\n"
+             "0x00010800 0x100\t\tstd::something()\n"
+             "0x00011000 0x100\tapp/jni/app.cpp\trun(void*)\n")
+
+
+def fr(a, kern, dso, sym, addr=0):
+    return "\x1f".join((f"{a:x}", str(kern), dso, sym, f"{addr:x}"))
+
+
+def make_app_dir(d, profile="p5-scene1"):
+    if os.path.exists(d):
+        shutil.rmtree(d)
+    os.makedirs(d)
+    write(os.path.join(d, "watch.txt"), "tid 5000 1.0\nstarted 2.0\nstopped window 12.0\nend ok 12.0\n")
+    write(os.path.join(d, f"{profile}-1.log"),
+          "I OOT3D   : MEASURE interval 1: 100 frames in 4 s after 1 s warm-up; ...\n"
+          "I OOT3D   : MEASURE stages, profile 1, mean ms per frame over 100 frames: wait 1.000 | "
+          "replay: parse 1.000 draw 4.000 (arrays 0.500 config 0.500 gl 2.000 rest 1.000, 50.0 draws) "
+          "flush 0.100 load 0.000\n")
+    write(os.path.join(d, "stat.txt"), "Performance counter statistics:\n\n"
+          "  2,000.000000(ms)  task-clock   # 0.5 cpus used\n\nTotal test time: 4.000000 seconds.\n")
+    write(os.path.join(d, "app-funcs.txt"), APP_FUNCS)
+    rows = []
+
+    def add(n, tid, ip, kern, dso, sym, symaddr, chain=()):
+        c = "\x1e".join(chain)
+        rows.extend([f"4999\t{tid}\t{ip:x}\t{kern}\t{dso}\t{sym}\t{c}\t{symaddr:x}"] * n)
+    add(20, 5000, 0x7000010010, 0, LIBA, "replay_draw(int)", 0x10000)
+    add(10, 5000, 0x7000010410, 0, LIBA, "upload_uniforms()", 0x10400)
+    add(5, 5000, 0x7000010810, 0, LIBA, "std::something()", 0x10800)
+    add(25, 5000, 0x7100001000, 0, MALI, "glDrawElements_impl", 0x1000,
+        [fr(0x7000010020, 0, LIBA, "replay_draw(int)", 0x10000)])
+    add(10, 5000, 0x7100002000, 0, MALI, "glUniform4fv_impl", 0x2000,
+        [fr(0x7000010420, 0, LIBA, "upload_uniforms()", 0x10400),
+         fr(0x7000011010, 0, LIBA, "run(void*)", 0x11000)])
+    add(8, 5000, 0x7200000100, 0, LIBCS, "memcpy", 0x100,
+        [fr(0x7000010030, 0, LIBA, "replay_draw(int)", 0x10000)])
+    add(7, 5000, 0xffffffc008010000, 1, K, "futex_wait", 0,
+        [fr(0xffffffc008011000, 1, K, "el0_svc", 0), fr(0x7100003000, 0, MALI, "ioctl_wrap", 0x3000),
+         fr(0x7000010040, 0, LIBA, "replay_draw(int)", 0x10000)])
+    add(5, 5000, 0xffffffc008020000, 1, K, "do_idle", 0)
+    add(5, 5000, 0x7300000000, 0, "[vdso]", "unknown", 0)
+    add(5, 5001, 0x7000010010, 0, LIBA, "replay_draw(int)", 0x10000)  # another thread: left out
+    write(os.path.join(d, "samples.tsv"), "\n".join(rows) + "\n")
+
+
+APP_LAST = 'profile: p5-scene1 app ours 36.8% driver 36.8% libc 8.4% kernel 12.6% other 5.3% samples 95'
+APP_WANT = (
+    'profile: 95 samples on the render thread (tid 5000), 5 of other threads left out, 50 with a call chain',
+    "profile: task-clock 2000 ms over a 4 s window, 100 frames shown: 20.00 ms CPU a frame; draws a frame 50.0 (the app's stages: draw 4.000 ms, of it gl 2.000 ms a frame)",
+    'profile: ours    36.8%       35 samples   7.368 ms a frame   147.4 us a draw',
+    'profile: driver  36.8%       35 samples   7.368 ms a frame   147.4 us a draw',
+    'profile: libc     8.4%        8 samples   1.684 ms a frame    33.7 us a draw',
+    'profile: kernel  12.6%       12 samples   2.526 ms a frame    50.5 us a draw',
+    'profile: other    5.3%        5 samples   1.053 ms a frame    21.1 us a draw',
+    'profile: top 10 leaf functions (share of all samples, ms a frame, us a draw)',
+    'profile:    26.3%   5.263 ms   105.3 us  driver libGLES_mali.so:glDrawElements_impl',
+    'profile:    21.1%   4.211 ms    84.2 us  ours   liboot3d.so:replay_draw(int)',
+    'profile:    10.5%   2.105 ms    42.1 us  driver libGLES_mali.so:glUniform4fv_impl',
+    'profile:    10.5%   2.105 ms    42.1 us  ours   liboot3d.so:upload_uniforms()',
+    'profile:     8.4%   1.684 ms    33.7 us  libc   libc.so:memcpy',
+    'profile:     7.4%   1.474 ms    29.5 us  kernel [kernel.kallsyms]:futex_wait',
+    'profile:     5.3%   1.053 ms    21.1 us  kernel [kernel.kallsyms]:do_idle',
+    'profile:     5.3%   1.053 ms    21.1 us  other  [vdso]:0x7300000000',
+    'profile:     5.3%   1.053 ms    21.1 us  ours   liboot3d.so:std::something()',
+    'profile: ours by source file',
+    'profile:    21.1%   4.211 ms  draw.cpp',
+    'profile:    10.5%   2.105 ms  uniforms.cpp',
+    'profile:     5.3%   1.053 ms  (no source: static libc++ or generated)',
+    'profile: ours, top 10 functions (self)',
+    'profile:    21.1%   4.211 ms  draw.cpp: replay_draw(int)',
+    'profile:    10.5%   2.105 ms  uniforms.cpp: upload_uniforms()',
+    'profile:     5.3%   1.053 ms  (no source: static libc++ or generated): std::something()',
+    'profile: driver, libc, kernel and other time by the function of ours that called it (top 10; share of all samples)',
+    'profile:    42.1%   8.421 ms  draw.cpp: replay_draw(int)  [driver 26.3 libc 8.4 kernel 7.4 other 0.0]',
+    'profile:    10.5%   2.105 ms  (no frame of ours on the chain)  [driver 0.0 libc 0.0 kernel 5.3 other 5.3]',
+    'profile:    10.5%   2.105 ms  uniforms.cpp: upload_uniforms()  [driver 10.5 libc 0.0 kernel 0.0 other 0.0]',
+    'profile: driver, top 10 leaf functions',
+    'profile:    26.3%  glDrawElements_impl',
+    'profile:    10.5%  glUniform4fv_impl',
+    'profile: kernel samples by the user function that entered the kernel (5 with no user frame)',
+    'profile:     7.4%  driver: libGLES_mali.so:ioctl_wrap',
+    'profile:     5.3%  (no user frame)',
+    'profile: p5-scene1 app ours 36.8% driver 36.8% libc 8.4% kernel 12.6% other 5.3% samples 95',
+)
+
+
+def app_summary(d, profile="p5-scene1"):
+    return run([sys.executable, TOOL_PY, "summary", profile, d])
+
+
+def case_app_summary():
+    d = os.path.join(W, "appsum")
+    make_app_dir(d)
+    rc, o, e = app_summary(d)
+    lines = o.strip().split("\n")
+    want = list(APP_WANT)
+    check("app-summary", rc == 0 and lines == want, f"rc {rc} {e}\n" + "\n".join(lines))
+    breaks = {
+        "watch": lambda d: os.remove(os.path.join(d, "watch.txt")),
+        "app log": lambda d: write(os.path.join(d, "p5-scene1-1.log"), "nothing\n"),
+        "stat": lambda d: write(os.path.join(d, "stat.txt"), "Total test time: 1.0 seconds.\n"),
+        "funcs": lambda d: os.remove(os.path.join(d, "app-funcs.txt")),
+        "funcs empty": lambda d: write(os.path.join(d, "app-funcs.txt"), ""),
+        "samples": lambda d: os.remove(os.path.join(d, "samples.tsv")),
+        "no addr": lambda d: write(os.path.join(d, "samples.tsv"), "4999\t5000\t100\t0\tunknown\tunknown\t\n"),
+        "bad frame": lambda d: write(os.path.join(d, "samples.tsv"),
+                                     "4999\t5000\t100\t0\tunknown\tunknown\t100\x1f0\t0\n"),
+        "no sample of the tid": lambda d: write(os.path.join(d, "samples.tsv"),
+                                                "4999\t1\t100\t0\tunknown\tunknown\t\t0\n"),
+    }
+    for name, brk in breaks.items():
+        make_app_dir(d)
+        brk(d)
+        rc, o, e = app_summary(d)
+        lines = o.strip().split("\n")
+        check(f"app-missing-{name}", rc == 1 and lines[-1].startswith("profile: ERROR ")
+              and not any(x.startswith("profile: p5-scene1 app") for x in lines), f"rc {rc}: {o!r} {e!r}")
+
+
+FAKE_LIB = '''
+class S:
+    def __init__(self, **k): self.__dict__.update(k)
+class ReportLib:
+    def __init__(self): self.i = 0
+    def SetLogSeverity(self, x): pass
+    def SetRecordFile(self, x): pass
+    def GetNextSample(self):
+        self.i += 1
+        return S(pid=7, tid=8, ip=0x100 + self.i, in_kernel=False) if self.i <= 2 else None
+    def GetSymbolOfCurrentSample(self):
+        return S(dso_name="/x/liboot3d.so", symbol_name="f", symbol_addr=0xf0)
+    def GetCallChainOfCurrentSample(self):
+        return S(nr=1, entries=[S(ip=0x200, symbol=S(dso_name="/x/libc.so", symbol_name="g", symbol_addr=0x1f0))])
+    def Close(self): pass
+'''
+
+
+def case_app_extract():
+    d = os.path.join(W, "appext")
+    os.makedirs(os.path.join(d, "lib"))
+    write(os.path.join(d, "lib", "simpleperf_report_lib.py"), FAKE_LIB)
+    env = dict(os.environ, DP_SIMPLEPERF_DIR=os.path.join(d, "lib"))
+    write(os.path.join(d, "perf.data"), "x")
+    o1, o2 = os.path.join(d, "a.tsv"), os.path.join(d, "b.tsv")
+    rc1, _, e1 = run([sys.executable, TOOL_PY, "extract", os.path.join(d, "perf.data"), o1, "--addr"], env=env)
+    rc2, _, e2 = run([sys.executable, TOOL_PY, "extract", os.path.join(d, "perf.data"), o2], env=env)
+    a = open(o1).read() if rc1 == 0 else e1
+    b = open(o2).read() if rc2 == 0 else e2
+    check("app-extract --addr", a == "7\t8\t101\t0\t/x/liboot3d.so\tf\t200\x1f0\x1f/x/libc.so\x1fg\x1f1f0\tf0\n"
+          "7\t8\t102\t0\t/x/liboot3d.so\tf\t200\x1f0\x1f/x/libc.so\x1fg\x1f1f0\tf0\n", repr(a))
+    check("app-extract without --addr is the old format",
+          b == "7\t8\t101\t0\t/x/liboot3d.so\tf\t200\x1f0\x1f/x/libc.so\x1fg\n"
+          "7\t8\t102\t0\t/x/liboot3d.so\tf\t200\x1f0\x1f/x/libc.so\x1fg\n", repr(b))
+
+
+def app_watch_case(name, skip, lines, want_rc, want_tid, want_end):
+    d = os.path.join(W, name)
+    if os.path.exists(d):
+        shutil.rmtree(d)
+    os.makedirs(os.path.join(d, "bin"))
+    write(os.path.join(d, "watch.sh"), watcher_text())
+    write(os.path.join(d, "bin", "simpleperf"), FAKE_SP, 0o755)
+    body = "".join(f"echo '{l}'; sleep 0.6\n" for l in lines)
+    write(os.path.join(d, "bin", "logcat"), "#!/bin/sh\n" + body + "exec sleep 30\n", 0o755)
+    env = dict(os.environ, PATH=os.path.join(d, "bin") + ":" + os.environ["PATH"], FAKE=d)
+    rc, o, e = run(["sh", os.path.join(d, "watch.sh"), str(skip), "30", "-", "app"], env=env)
+    watch = open(os.path.join(d, "watch.txt")).read() if os.path.exists(os.path.join(d, "watch.txt")) else ""
+    calls = open(os.path.join(d, "sp-calls.txt")).read() if os.path.exists(os.path.join(d, "sp-calls.txt")) else ""
+    ok = rc == want_rc and f"end {want_end}" in watch
+    if want_tid:
+        ok = ok and f"tid {want_tid} " in watch and "pid " not in watch \
+            and f"record -t {want_tid} -f 1000 -o perf.data\n" in calls \
+            and f"stat -t {want_tid} -e emulation-faults,context-switches,page-faults,task-clock -o stat.txt" in calls \
+            and "-p " not in calls and "INT record" in calls and "INT stat" in calls \
+            and not os.path.exists(os.path.join(d, "guest.exe"))
+    else:
+        ok = ok and calls == ""
+    check(name, ok, f"rc {rc}, watch [{watch}], simpleperf calls [{calls}]")
+
+
+def case_app_watch():
+    r1 = [RUN1[0] + ", lever 0, render tid 1111"] + RUN1[1:]
+    r2 = [RUN2[0] + ", lever 0, render tid 2222"] + RUN2[1:]
+    app_watch_case("app-watch-first", 0, r1, 0, 1111, "ok")
+    app_watch_case("app-watch-skip", 1, r1 + r2, 0, 2222, "ok")
+    app_watch_case("app-watch-no-tid", 0, RUN1, 1, None, "the app's log has no render tid")
+
+
+def app_flow_case(name, want_ok, tweak=None, extra=None):
+    d = os.path.join(W, name)
+    if os.path.exists(d):
+        shutil.rmtree(d)
+    os.makedirs(os.path.join(d, "dev"))
+    os.makedirs(os.path.join(d, "build"))
+    make_app_dir(os.path.join(d, "src"), "p5-scene1")
+    shutil.copy(os.path.join(d, "src", "watch.txt"), os.path.join(d, "dev", "watch.txt"))
+    shutil.copy(os.path.join(d, "src", "stat.txt"), os.path.join(d, "dev", "stat.txt"))
+    write(os.path.join(d, "dev", "perf.data"), "PERFILE2\n")
+    write(os.path.join(d, "build", "liboot3d.unstripped.so"), "x")
+    write(os.path.join(d, "build", "oot3d.apk"), "x")
+    write(os.path.join(d, "nm"), FAKE_NM_APP, 0o755)
+    write(os.path.join(d, "uid"), "0\n")
+    write(os.path.join(d, "measure-last"), "MEASURE-RUN: 1 of 1 p5-scene1 x\n")
+    write(os.path.join(d, "adb"), FAKE_ADB, 0o755)
+    write(os.path.join(d, "measure"), FAKE_MEASURE, 0o755)
+    write(os.path.join(d, "extract"),
+          '#!/bin/sh\necho "$*" >"$FAKE/extract-args.txt"\ncp "$FAKE/src/samples.tsv" "$2"\n', 0o755)
+    # the stub measure copies <profile>-1.guest.log too
+    write(os.path.join(d, "src", "p5-scene1-1.guest.log"), "x\n")
+    if tweak:
+        tweak(d)
+    out = os.path.join(d, "out dir")
+    env = dict(os.environ, FAKE=d, DM_ADB=os.path.join(d, "adb"), DP_MEASURE=os.path.join(d, "measure"),
+               DP_EXTRACT=os.path.join(d, "extract"), DP_ELF=os.path.join(d, "no-such-code.elf"),
+               DP_POLL="1", DP_SETTLE="2", DP_NM=os.path.join(d, "nm"))
+    env.pop("ANDROID_SERIAL", None)
+    env.pop("DP_APP_SO", None)
+    args = extra if extra is not None else \
+        ["--target", "app", "--apk", os.path.join(d, "build", "oot3d.apk"), "--out", out]
+    rc, o, e = run(["sh", TOOL_SH, "p5-scene1"] + args, env=env)
+    last = o.strip().split("\n")[-1] if o.strip() else ""
+    if want_ok:
+        margs = open(os.path.join(d, "measure-args.txt")).read()
+        acalls = open(os.path.join(d, "adb-calls.txt")).read()
+        eargs = open(os.path.join(d, "extract-args.txt")).read() if os.path.exists(os.path.join(d, "extract-args.txt")) else ""
+        ok = rc == 0 and last == APP_LAST and "--target" not in margs and "p5-scene1 1 --apk" in margs \
+            and "watch.sh 1 3600 - app\n" in acalls and eargs.strip().endswith("samples.tsv --addr") \
+            and open(os.path.join(out, "app-funcs.txt")).read() == APP_FUNCS \
+            and not os.path.exists(os.path.join(out, "code-syms.txt"))
+    else:
+        ok = rc == 1 and last.startswith("profile: ERROR ") and "profile: p5-scene1 app" not in o
+    check(name, ok, f"rc {rc}, last [{last}], stderr [{e.strip()[-300:]}]")
+
+
+def case_app_flow():
+    app_flow_case("app-flow", True)
+    app_flow_case("app-flow-no-so", False, lambda d: os.remove(os.path.join(d, "build", "liboot3d.unstripped.so")))
+    app_flow_case("app-flow-no-tid", False,
+                  lambda d: write(os.path.join(d, "dev", "watch.txt"), "end the app's log has no render tid 9\n"))
+    app_flow_case("app-flow-no-apk", False, extra=["--target", "app", "--out", os.path.join(W, "app-flow-no-apk", "o")])
+    d = os.path.join(W, "usage-target")
+    os.makedirs(d)
+    rc, o, e = run(["sh", TOOL_SH, "p5-scene1", "--target", "gpu", "--out", d],
+                   env=dict(os.environ, DM_ADB="/nonexistent", FAKE=d))
+    check("usage-target", rc == 2 and "usage:" in e and o == "", f"rc {rc}: {o!r} {e!r}")
+
+
+def case_app_gsyms():
+    d = os.path.join(W, "appgsyms")
+    os.makedirs(d)
+    write(os.path.join(d, "nm"), FAKE_NM_APP, 0o755)
+    write(os.path.join(d, "so"), "x")
+    out = os.path.join(d, "funcs.txt")
+    rc, o, e = run([sys.executable, TOOL_PY, "gsyms", os.path.join(d, "so"), out],
+                   env=dict(os.environ, DP_NM=os.path.join(d, "nm")))
+    got = open(out).read() if rc == 0 else e
+    check("app-gsyms", got == APP_FUNCS, f"rc {rc}: {got!r}")
+
+
 def main():
     if os.path.exists(W):
         shutil.rmtree(W)
@@ -478,6 +767,11 @@ def main():
     case_split()
     case_watch()
     case_flow()
+    case_app_gsyms()
+    case_app_extract()
+    case_app_summary()
+    case_app_watch()
+    case_app_flow()
     for f in fails:
         print(f)
     if fails:

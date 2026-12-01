@@ -14,6 +14,17 @@
 #              each kernel sample by the user function that entered the kernel (device-profile.py).
 #              The wait for the watcher after the run is then DP_SETTLE or 300 s (simpleperf's own
 #              post-processing of the chains)
+#   --target guest|app  (round 166, item 107) guest (default): the guest process, as above. app: the app's
+#              render thread alone, `simpleperf record -t <tid> -f 1000` (and stat -t) for the window; the
+#              tid is the app's `guest started: ... render tid <n>` log line (written by the render thread
+#              itself, app/jni/app.cpp). The samples' symbols come from the app's unstripped library
+#              (app/build.sh writes liboot3d.unstripped.so beside the APK: --apk <that apk>, or
+#              DP_APP_SO), by source file. The summary (device-profile.py summary_app) splits the samples
+#              by leaf part - ours (runtime/pica ... by source file and function), the GL driver, libc,
+#              kernel, other - and, with --call-graph, gives the driver's, libc's and the kernel's time
+#              to the function of ours that called it and each kernel sample to the user function that
+#              entered it; ms a frame and us a draw from the app's MEASURE lines. Last line:
+#              `profile: <scene> app ours <pct> driver <pct> libc <pct> kernel <pct> other <pct> samples <n>`
 #   options    passed to device-measure.sh as they are (--apk, --commit, --extra, ...); --out <dir> also
 #              names this tool's directory (default build/measure/profile-<profile>-<date>)
 #
@@ -53,30 +64,41 @@ measure() { if [ -n "${DP_MEASURE:-}" ]; then "$DP_MEASURE" "$@"; else sh "$here
 extract() { if [ -n "${DP_EXTRACT:-}" ]; then "$DP_EXTRACT" "$@"; else python3 "$here/device-profile.py" extract "$@"; fi; }
 err() { echo "profile: ERROR $*"; exit 1; }
 
-usage() { echo "usage: sh tools/device-profile.sh <profile> [--call-graph fp|dwarf[,<bytes>]] [device-measure options]" >&2; exit 2; }
+usage() { echo "usage: sh tools/device-profile.sh <profile> [--target guest|app] [--call-graph fp|dwarf[,<bytes>]] [device-measure options]" >&2; exit 2; }
 [ $# -ge 1 ] || usage
 PROFILE=$1; shift
 case $PROFILE in ''|*[!A-Za-z0-9._-]*) echo "device-profile: bad profile name '$PROFILE'" >&2; exit 2 ;; esac
 # --call-graph is this tool's own: taken out here, the rest goes to device-measure.sh as it is
-CG=; take=0; n=$#
+CG=; TARGET=guest; take=0; n=$#
 for a in "$@"; do
   if [ "$take" = 1 ]; then CG=$a; take=0
+  elif [ "$take" = 2 ]; then TARGET=$a; take=0
   elif [ "$a" = --call-graph ]; then take=1; CG=-
+  elif [ "$a" = --target ]; then take=2
   else set -- "$@" "$a"; fi
 done
 shift "$n"
 [ "$take" = 0 ] || usage
+case $TARGET in guest|app) ;; *) usage ;; esac
 case $CG in ''|fp|dwarf) ;; dwarf,|dwarf,*[!0-9]*) usage ;; dwarf,*) ;; *) usage ;; esac
 [ -n "$CG" ] && SETTLE=${DP_SETTLE:-300}
-OUT=; SKIP=0; prev=
+OUT=; SKIP=0; prev=; APK=
 for a in "$@"; do
-  case $prev in --out) OUT=$a ;; esac
+  case $prev in --out) OUT=$a ;; --apk) APK=$a ;; esac
   case $a in --apk) SKIP=1 ;; esac
   prev=$a
 done
 if [ -z "$OUT" ]; then OUT=build/measure/profile-$PROFILE-$(date +%Y%m%d-%H%M%S); set -- "$@" --out "$OUT"; fi
 mkdir -p "$OUT" || { echo "device-profile: cannot make $OUT" >&2; exit 2; }
-[ -f "$ELF" ] || err "no code.elf at $ELF (the game's symbols)"
+[ "$TARGET" = app ] || [ -f "$ELF" ] || err "no code.elf at $ELF (the game's symbols)"
+if [ "$TARGET" = app ]; then
+  # ASSUMPTION: app/build.sh leaves the app's library with its line tables beside the APK
+  # (liboot3d.unstripped.so); the APK's own copy has none; flips if app/build.sh stops writing it.
+  APPSO=${DP_APP_SO:-}
+  [ -n "$APPSO" ] || { [ -n "$APK" ] && APPSO=$(dirname "$APK")/liboot3d.unstripped.so; }
+  [ -n "$APPSO" ] || err "--target app needs the app's unstripped library: --apk <build>/oot3d.apk (liboot3d.unstripped.so beside it) or DP_APP_SO"
+  [ -f "$APPSO" ] || err "no unstripped app library at $APPSO"
+fi
 [ -x "$ADB" ] || err "no adb at $ADB"
 # the device: as device-measure.sh finds it (ANDROID_SERIAL, else the one rk3568_u); exported so
 # that device-measure.sh uses the same one
@@ -98,7 +120,8 @@ u=$(A shell id -u 2>/dev/null | tr -d '\r' | head -n 1)
 # graph also guest.exe (the guest's binary as it runs).
 cat >"$OUT/watch.sh" <<'EOF'
 cd "$(dirname "$0")" || exit 2
-SKIP=$1; MAX=$2; CG=${3:-}
+SKIP=$1; MAX=$2; CG=${3:-}; TARGET=${4:-guest}
+[ "$CG" = - ] && CG=
 since=$(date +'%m-%d %H:%M:%S.000')
 logcat -v brief -s OOT3D:I -T "$since" >lc.txt 2>/dev/null &
 LC=$!; REC=; ST=
@@ -110,18 +133,26 @@ stop() {
 }
 trap 'stop interrupted; note "end interrupted"; exit 1' INT TERM HUP
 n() { grep -c -e "$1" ${2:+-e "$2"} lc.txt; }  # -e twice, not \|: toybox's regex has no BRE alternation
-pid=; t=0
+pid=; tid=; t=0
 while [ "$t" -lt "$((MAX * 5))" ]; do
   sleep 0.2; t=$((t + 1))
   if [ -z "$pid" ] && [ "$(n 'guest started:')" -gt "$SKIP" ]; then
-    pid=$(grep 'guest started:' lc.txt | sed -n "$((SKIP + 1))p" | sed 's/.* pid \([0-9][0-9]*\) .*/\1/')
-    note "pid $pid"
+    line=$(grep 'guest started:' lc.txt | sed -n "$((SKIP + 1))p")
+    pid=$(printf '%s\n' "$line" | sed 's/.* pid \([0-9][0-9]*\) .*/\1/')
+    if [ "$TARGET" = app ]; then
+      tid=$(printf '%s\n' "$line" | sed -n 's/.*, render tid \([0-9][0-9]*\)$/\1/p')
+      [ -n "$tid" ] || { stop nolog; note "end the app's log has no render tid"; exit 1; }
+      note "tid $tid"
+    else
+      note "pid $pid"
+    fi
   fi
   if [ -n "$pid" ] && [ -z "$REC" ] && [ "$(n 'LATE: window origin')" -gt "$SKIP" ]; then
-    [ -n "$CG" ] && cp "/proc/$pid/exe" guest.exe 2>/dev/null
-    simpleperf record -p "$pid" -f 1000 -o perf.data ${CG:+--call-graph "$CG"} >record.txt 2>&1 &
+    [ -n "$CG" ] && [ "$TARGET" = guest ] && cp "/proc/$pid/exe" guest.exe 2>/dev/null
+    if [ "$TARGET" = app ]; then SEL="-t $tid"; else SEL="-p $pid"; fi
+    simpleperf record $SEL -f 1000 -o perf.data ${CG:+--call-graph "$CG"} >record.txt 2>&1 &
     REC=$!
-    simpleperf stat -p "$pid" -e emulation-faults,context-switches,page-faults,task-clock -o stat.txt >/dev/null 2>&1 &
+    simpleperf stat $SEL -e emulation-faults,context-switches,page-faults,task-clock -o stat.txt >/dev/null 2>&1 &
     ST=$!
     note "started"
   fi
@@ -133,7 +164,7 @@ EOF
 
 A shell "mkdir -p $PD && cd $PD && rm -f watch.sh watch.txt lc.txt perf.data stat.txt record.txt guest.exe" >/dev/null 2>&1 || err "cannot prepare $PD on the device"
 A push "$OUT/watch.sh" "$PD/watch.sh" >/dev/null 2>&1 || err "cannot push the watcher"
-A shell "sh $PD/watch.sh $SKIP 3600${CG:+ $CG}" >"$OUT/watch.out" 2>&1 &
+A shell "sh $PD/watch.sh $SKIP 3600 ${CG:--} $TARGET" >"$OUT/watch.out" 2>&1 &
 WP=$!
 cleanup() {
   kill "$WP" 2>/dev/null
@@ -155,13 +186,18 @@ grep -q '^end ok' "$OUT/watch.txt" 2>/dev/null || err "the watcher did not see t
 tail -n 1 "$OUT/measure.txt" | grep -q '^MEASURE-RUN: 1 of 1 ' || err "the measure run did not end ok: $(tail -n 1 "$OUT/measure.txt")"
 [ -s "$OUT/perf.data" ] || err "no perf.data pulled"
 [ -s "$OUT/stat.txt" ] || err "no stat.txt pulled"
-python3 "$here/device-profile.py" syms "$ELF" "$OUT/code-syms.txt" || err "cannot export code.elf's symbols"
-rm -f "$OUT/guest-funcs.txt"   # the summary splits by part only when this run made it
-if [ -n "$CG" ]; then
+rm -f "$OUT/guest-funcs.txt" "$OUT/app-funcs.txt" "$OUT/code-syms.txt"   # the summary reads only what this run made
+if [ "$TARGET" = app ]; then
+  python3 "$here/device-profile.py" gsyms "$APPSO" "$OUT/app-funcs.txt" || err "cannot export the app library's function symbols"
+else
+  python3 "$here/device-profile.py" syms "$ELF" "$OUT/code-syms.txt" || err "cannot export code.elf's symbols"
+fi
+if [ "$TARGET" = guest ] && [ -n "$CG" ]; then
   [ -s "$OUT/guest.exe" ] || err "no guest.exe pulled (the call graph's split needs the guest's symbols)"
   python3 "$here/device-profile.py" gsyms "$OUT/guest.exe" "$OUT/guest-funcs.txt" || err "cannot export the guest's function symbols"
 fi
-extract "$OUT/perf.data" "$OUT/samples.tsv" || err "cannot extract the samples from perf.data"
+EXARG=; [ "$TARGET" = app ] && EXARG=--addr
+extract "$OUT/perf.data" "$OUT/samples.tsv" $EXARG || err "cannot extract the samples from perf.data"
 python3 "$here/device-profile.py" summary "$PROFILE" "$OUT" | tee "$OUT/profile.txt"
 tail -n 1 "$OUT/profile.txt" | grep -q '^profile: ERROR' && exit 1
 exit 0

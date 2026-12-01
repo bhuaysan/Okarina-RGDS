@@ -12,9 +12,17 @@
                                                     the NDK, or DP_NM): "0x%08x 0x%x\\t<file>\\t<name>"
                                                     sorted; <file> from `runtime/` on for our sources,
                                                     empty for the rest (libc, libc++)
+                                                    The app's library (--target app) goes through it
+                                                    too: sources from `runtime/` or `app/jni/` on
+  device-profile.py extract <perf.data> <out.tsv> --addr   the same with the start address of each
+                                                    sample's and chain frame's function (an 8th
+                                                    column for the sample, a 5th field a frame)
   device-profile.py summary <profile> <dir>         the summary; its last line is
       profile: <profile> game <pct>% hle <pct>% kernel <pct>% other <pct>% samples <n>
   or  profile: ERROR <what>     (exit 1) when an input is missing or unreadable - never a partial summary.
+  For a profile of the app's render thread (watch.txt has a `tid <n>` line, not a `pid` line; --target
+  app of device-profile.sh) the summary is summary_app()'s; its last line is
+      profile: <profile> app ours <pct>% driver <pct>% libc <pct>% kernel <pct>% other <pct>% samples <n>
 
 summary reads from <dir>: samples.tsv, code-syms.txt, stat.txt (simpleperf stat -o), watch.txt (the
 watcher's `pid <n>` line), <profile>-1.log (the app's logcat) and <profile>-1.guest.log (files/guest.log).
@@ -93,7 +101,7 @@ def syms(elf_path, out_path):
             f.write(f"0x{a:08x} {out[a]}\n")
 
 
-def extract(data_path, out_path):
+def extract(data_path, out_path, addr=False):
     lib_dir = os.environ.get(
         "DP_SIMPLEPERF_DIR", "/home/ben/Tools/android-sdk/ndk/27.2.12479018/simpleperf")
     sys.path.insert(0, lib_dir)
@@ -115,9 +123,13 @@ def extract(data_path, out_path):
                 e = cc.entries[i]
                 dso = clean(e.symbol.dso_name)
                 kern = 1 if dso.startswith("[kernel") or dso.endswith(".ko") else 0
-                chain.append(FIELD_SEP.join((f"{e.ip:x}", str(kern), dso, clean(e.symbol.symbol_name))))
+                fr = [f"{e.ip:x}", str(kern), dso, clean(e.symbol.symbol_name)]
+                if addr:
+                    fr.append(f"{e.symbol.symbol_addr:x}")
+                chain.append(FIELD_SEP.join(fr))
             f.write(f"{s.pid}\t{s.tid}\t{s.ip:x}\t{1 if s.in_kernel else 0}\t"
-                    f"{clean(sym.dso_name)}\t{clean(sym.symbol_name)}\t{FRAME_SEP.join(chain)}\n")
+                    f"{clean(sym.dso_name)}\t{clean(sym.symbol_name)}\t{FRAME_SEP.join(chain)}"
+                    + (f"\t{sym.symbol_addr:x}" if addr else "") + "\n")
             n += 1
     lib.Close()
     if n == 0:
@@ -142,8 +154,8 @@ def gsyms(exe_path, out_path):
         if size == 0:
             continue
         path = loc.rsplit(":", 1)[0] if loc else ""
-        i = path.rfind("/runtime/")
-        src = path[i + 1:] if i >= 0 else (path if path.startswith("runtime/") else "")
+        i = max(path.rfind("/runtime/"), path.rfind("/app/jni/"))
+        src = path[i + 1:] if i >= 0 else (path if path.startswith(("runtime/", "app/jni/")) else "")
         out[a] = (size, src, f[3])
     if not out:
         raise Missing(f"{exe_path} has no sized function symbols")
@@ -163,6 +175,8 @@ def read(path, what):
 def summary(profile, d):
     out = []
     watch = read(os.path.join(d, "watch.txt"), "watch.txt")
+    if re.search(r"^tid \d+", watch, re.M):
+        return summary_app(profile, d, watch)
     m = re.search(r"^pid (\d+)", watch, re.M)
     if not m:
         raise Missing("watch.txt names no guest pid")
@@ -277,6 +291,164 @@ def summary(profile, d):
     return out
 
 
+# Round 166 (ROADMAP item 107, D37): the app's render thread. Parts by the dso of the leaf frame.
+APP_DSO = "liboot3d.so"
+DRIVER_RE = re.compile(r"mali|GLES|EGL|libgsl|vulkan|libhardware|gralloc|libui|libnativewindow", re.I)
+LIBC_RE = re.compile(r"^(libc|libm|libdl|ld-android|liblog|libbase)\b|^libc\+\+")
+APP_PARTS = ("ours", "driver", "libc", "kernel", "other")
+TOPN = 10
+
+
+def dso_part(dso):
+    b = os.path.basename(dso)
+    if b == APP_DSO:
+        return "ours"
+    if DRIVER_RE.search(b):
+        return "driver"
+    if LIBC_RE.search(b):
+        return "libc"
+    return "other"
+
+
+def summary_app(profile, d, watch):
+    """The profile of the app's render thread (simpleperf record -t <tid>), from <dir>: watch.txt
+    (`tid <n>`), samples.tsv (device-profile.py extract --addr), app-funcs.txt (gsyms of the
+    unstripped liboot3d.so), stat.txt (task-clock of the thread), <profile>-1.log (the app's log:
+    `MEASURE interval 1: <n> frames`, `MEASURE stages ... (<d> draws`).
+    Every sample is one leaf part: ours (liboot3d.so: runtime/pica ... by source file and function),
+    driver (libGLES_mali, libmali, the EGL/GLES loader), libc, kernel, other. A sample of the
+    driver, libc or kernel is also given to the nearest frame of liboot3d.so in its chain (empty
+    without a call graph): the function of ours that called it, so the driver's time is read by
+    its caller. A kernel sample with no user frame is counted apart. ms a frame = the part's share
+    x the thread's task-clock / the frames of `MEASURE interval 1`; us a draw = that / the draws a
+    frame of the app's stages line (a mean over its measured frames)."""
+    m = re.search(r"^tid (\d+)", watch, re.M)
+    tid = m.group(1)
+    alog = read(os.path.join(d, f"{profile}-1.log"), "the app's log")
+    m = re.search(r"MEASURE interval 1: (\d+) frames in (\d+) s after", alog)
+    if not m or int(m.group(1)) <= 0:
+        raise Missing("the app's log has no `MEASURE interval 1` line")
+    frames, win_s = int(m.group(1)), int(m.group(2))
+    m = re.search(r"MEASURE stages, profile \d+, mean ms per frame over \d+ frames: .*?"
+                  r" draw ([0-9.]+) \(arrays [0-9.]+ config [0-9.]+ gl ([0-9.]+) rest [0-9.]+, "
+                  r"([0-9.]+) draws\)", alog)
+    draws = float(m.group(3)) if m else 0.0
+    draw_ms, gl_ms = (float(m.group(1)), float(m.group(2))) if m else (0.0, 0.0)
+    stat = read(os.path.join(d, "stat.txt"), "stat.txt")
+    m = re.search(r"^\s*([0-9,.]+)\(ms\)\s+task-clock\b", stat, re.M)
+    if not m:
+        raise Missing("stat.txt has no task-clock")
+    task_ms = float(m.group(1).replace(",", ""))
+    fa, fe, fsrc = [], [], []
+    for line in read(os.path.join(d, "app-funcs.txt"), "app-funcs.txt").split("\n"):
+        if line:
+            head, src, _ = line.split("\t", 2)
+            a, size = head.split(" ")
+            fa.append(int(a, 16))
+            fe.append(int(a, 16) + int(size, 16))
+            fsrc.append(os.path.basename(src) if src else "")
+    if not fa:
+        raise Missing("app-funcs.txt is empty")
+
+    def source(addr):
+        i = bisect.bisect_right(fa, addr) - 1
+        if i >= 0 and addr < fe[i]:
+            return fsrc[i] or "(no source: static libc++ or generated)"
+        return "(no symbol)"
+
+    samples, foreign, chains = [], 0, 0
+    for line in read(os.path.join(d, "samples.tsv"), "samples.tsv").split("\n"):
+        if not line:
+            continue
+        f = line.split("\t")
+        if len(f) != 8:
+            raise Missing(f"samples.tsv has a line without the function addresses (extract --addr): "
+                          f"{line[:80]}")
+        if f[1] != tid:
+            foreign += 1
+            continue
+        fr = [(int(f[2], 16), f[3] == "1", f[4], "" if f[5] == "unknown" else f[5], int(f[7], 16))]
+        for x in (f[6].split(FRAME_SEP) if f[6] else []):
+            y = x.split(FIELD_SEP)
+            if len(y) != 5:
+                raise Missing(f"samples.tsv has a malformed chain frame: {x[:80]!r}")
+            fr.append((int(y[0], 16), y[1] == "1", y[2], "" if y[3] == "unknown" else y[3], int(y[4], 16)))
+        chains += 1 if len(fr) > 1 else 0
+        samples.append(fr)
+    n = len(samples)
+    if n == 0:
+        raise Missing(f"no sample of the render thread (tid {tid}) in samples.tsv")
+
+    def label(fr):
+        return fr[3] or f"0x{fr[0]:x}"
+
+    parts = dict.fromkeys(APP_PARTS, 0)
+    leaves, ours_src, ours_fn, callers, kern_by, no_user, driver_leaf = {}, {}, {}, {}, {}, 0, {}
+    for fr in samples:
+        top = fr[0]
+        p = "kernel" if top[1] else dso_part(top[2])
+        parts[p] += 1
+        lf = (p, f"{os.path.basename(top[2]) or '?'}:{label(top)}")
+        leaves[lf] = leaves.get(lf, 0) + 1
+        if p == "ours":
+            sf = source(top[4])
+            ours_src[sf] = ours_src.get(sf, 0) + 1
+            ours_fn[(sf, label(top))] = ours_fn.get((sf, label(top)), 0) + 1
+        if p == "driver":
+            driver_leaf[label(top)] = driver_leaf.get(label(top), 0) + 1
+        # the nearest function of ours on the chain; for a kernel sample also its first user frame
+        own = next((x for x in fr if not x[1] and os.path.basename(x[2]) == APP_DSO), None)
+        if p == "kernel":
+            u = next((x for x in fr if not x[1]), None)
+            if u is None:
+                no_user += 1
+                k = "(no user frame)"
+            else:
+                k = f"{dso_part(u[2])}: {os.path.basename(u[2])}:{label(u)}"
+            kern_by[k] = kern_by.get(k, 0) + 1
+        if p != "ours":
+            key = (source(own[4]) + ": " + label(own)) if own else "(no frame of ours on the chain)"
+            c = callers.setdefault(key, dict.fromkeys(APP_PARTS, 0))
+            c[p] += 1
+    pc = lambda k: 100.0 * k / n  # noqa: E731
+    per_frame = task_ms / frames  # ms of the thread's CPU a shown frame
+    ms = lambda k: per_frame * k / n  # noqa: E731
+    us_draw = lambda k: (1000.0 * ms(k) / draws) if draws > 0 else float("nan")  # noqa: E731
+    out = [f"profile: {n} samples on the render thread (tid {tid}), {foreign} of other threads left out, "
+           f"{chains} with a call chain"]
+    out.append(f"profile: task-clock {task_ms:.0f} ms over a {win_s} s window, {frames} frames shown: "
+               f"{per_frame:.2f} ms CPU a frame; draws a frame {draws:.1f} (the app's stages: draw "
+               f"{draw_ms:.3f} ms, of it gl {gl_ms:.3f} ms a frame)")
+    for p in APP_PARTS:
+        out.append(f"profile: {p:6s} {pc(parts[p]):5.1f}%  {parts[p]:7d} samples  {ms(parts[p]):6.3f} ms a frame"
+                   f"  {us_draw(parts[p]):6.1f} us a draw")
+    out.append(f"profile: top {TOPN} leaf functions (share of all samples, ms a frame, us a draw)")
+    for (p, name), k in sorted(leaves.items(), key=lambda kv: (-kv[1], kv[0]))[:TOPN]:
+        out.append(f"profile:   {pc(k):5.1f}%  {ms(k):6.3f} ms  {us_draw(k):6.1f} us  {p:6s} {name}")
+    out.append("profile: ours by source file")
+    for sf, k in sorted(ours_src.items(), key=lambda kv: (-kv[1], kv[0]))[:TOPN]:
+        out.append(f"profile:   {pc(k):5.1f}%  {ms(k):6.3f} ms  {sf}")
+    out.append(f"profile: ours, top {TOPN} functions (self)")
+    for (sf, name), k in sorted(ours_fn.items(), key=lambda kv: (-kv[1], kv[0]))[:TOPN]:
+        out.append(f"profile:   {pc(k):5.1f}%  {ms(k):6.3f} ms  {sf}: {name}")
+    out.append(f"profile: driver, libc, kernel and other time by the function of ours that called it "
+               f"(top {TOPN}; share of all samples)")
+    for key, c in sorted(callers.items(), key=lambda kv: (-sum(kv[1].values()), kv[0]))[:TOPN]:
+        tot = sum(c.values())
+        out.append(f"profile:   {pc(tot):5.1f}%  {ms(tot):6.3f} ms  {key}  [driver {pc(c['driver']):.1f} "
+                   f"libc {pc(c['libc']):.1f} kernel {pc(c['kernel']):.1f} other {pc(c['other']):.1f}]")
+    out.append(f"profile: driver, top {TOPN} leaf functions")
+    for name, k in sorted(driver_leaf.items(), key=lambda kv: (-kv[1], kv[0]))[:TOPN]:
+        out.append(f"profile:   {pc(k):5.1f}%  {name}")
+    out.append(f"profile: kernel samples by the user function that entered the kernel "
+               f"({no_user} with no user frame)")
+    for key, k in sorted(kern_by.items(), key=lambda kv: (-kv[1], kv[0]))[:TOPN]:
+        out.append(f"profile:   {pc(k):5.1f}%  {key}")
+    out.append(f"profile: {profile} app " + " ".join(f"{p} {pc(parts[p]):.1f}%" for p in APP_PARTS)
+               + f" samples {n}")
+    return out
+
+
 def split(mine, funcs_path, img, stub_hi, cpu_ms):
     """The split by part (the module's doc); cpu_ms: the guest threads' CPU time a VBlank."""
     fa, fe, fsrc, fname = [], [], [], []
@@ -365,6 +537,9 @@ def split(mine, funcs_path, img, stub_hi, cpu_ms):
 
 
 def main(argv):
+    addr = len(argv) == 5 and argv[1] == "extract" and argv[4] == "--addr"
+    if addr:
+        argv = argv[:4]
     if len(argv) != 4 or argv[1] not in ("syms", "extract", "gsyms", "summary"):
         print(__doc__.strip().split("\n\n")[1], file=sys.stderr)
         return 2
@@ -372,7 +547,7 @@ def main(argv):
         if argv[1] == "syms":
             syms(argv[2], argv[3])
         elif argv[1] == "extract":
-            extract(argv[2], argv[3])
+            extract(argv[2], argv[3], addr)
         elif argv[1] == "gsyms":
             gsyms(argv[2], argv[3])
         else:
