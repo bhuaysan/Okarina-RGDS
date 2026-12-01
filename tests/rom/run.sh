@@ -25,7 +25,7 @@ BUILD=${BUILD:-build}
 ROM=${ROM:-"/home/ben/Projects/3DS Port OoT/Legend of Zelda, The - Ocarina of Time 3D (USA) (En,Fr,Es) (Rev 1).cci:0x2fd800:0x1c00c3f0"}
 ROMFILE=${ROM%:*:*}
 CHECKS=${ROM_CHECKS:-tests/rom/checks}
-W=$BUILD/rom-stage
+W=${ROM_STAGE_DIR:-$BUILD/rom-stage}   # the full gate's own dir (tools/preflight.sh); see there
 fail=0
 
 run_checks() {
