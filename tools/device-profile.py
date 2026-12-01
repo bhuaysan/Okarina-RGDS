@@ -16,7 +16,8 @@
                                                     too: sources from `runtime/` or `app/jni/` on
   device-profile.py extract <perf.data> <out.tsv> --addr   the same with the start address of each
                                                     sample's and chain frame's function (an 8th
-                                                    column for the sample, a 5th field a frame)
+                                                    column for the sample; a frame's 5th field, and
+                                                    its 6th: the instruction's address in the file)
   device-profile.py summary <profile> <dir>         the summary; its last line is
       profile: <profile> game <pct>% hle <pct>% kernel <pct>% other <pct>% samples <n>
   or  profile: ERROR <what>     (exit 1) when an input is missing or unreadable - never a partial summary.
@@ -66,6 +67,7 @@ STUB_BASE = 0x01000000  # runtime/guest/guest.h kStubBase (patch.cpp: static_ass
 STAT_EVENTS = ("emulation-faults", "context-switches", "page-faults")
 TOP = 15
 NDK_NM = "/home/ben/Tools/android-sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+NDK_SYMBOLIZER = NDK_NM[:-len("llvm-nm")] + "llvm-symbolizer"
 FRAME_SEP, FIELD_SEP = "\x1e", "\x1f"
 FAULT_FUNCS = ("on_sigsegv(", "unguard(")  # capture.cpp: the write tracking's SIGSEGV handler
 
@@ -125,7 +127,7 @@ def extract(data_path, out_path, addr=False):
                 kern = 1 if dso.startswith("[kernel") or dso.endswith(".ko") else 0
                 fr = [f"{e.ip:x}", str(kern), dso, clean(e.symbol.symbol_name)]
                 if addr:
-                    fr.append(f"{e.symbol.symbol_addr:x}")
+                    fr.extend((f"{e.symbol.symbol_addr:x}", f"{e.symbol.vaddr_in_file:x}"))
                 chain.append(FIELD_SEP.join(fr))
             f.write(f"{s.pid}\t{s.tid}\t{s.ip:x}\t{1 if s.in_kernel else 0}\t"
                     f"{clean(sym.dso_name)}\t{clean(sym.symbol_name)}\t{FRAME_SEP.join(chain)}"
@@ -310,6 +312,26 @@ def dso_part(dso):
     return "other"
 
 
+def call_sites(lib, vaddrs):
+    """`file:line` of the call each address (the return address in the file, hex int) belongs to,
+    by the NDK's llvm-symbolizer (DP_SYMBOLIZER) on the unstripped library: the line of address-1,
+    the innermost inlined frame."""
+    import subprocess
+    tool = os.environ.get("DP_SYMBOLIZER", NDK_SYMBOLIZER)
+    p = subprocess.run([tool, f"--obj={lib}", "--functions=none", "--basenames"]
+                       + [f"0x{max(v - 1, 0):x}" for v in vaddrs], capture_output=True, text=True,
+                       errors="replace")
+    blocks = p.stdout.split("\n\n")
+    if p.returncode != 0 or len(blocks) < len(vaddrs):
+        raise Missing(f"{tool} failed on {lib}: {p.stderr.strip()[:200] or 'too few answers'}")
+    out = {}
+    for v, b in zip(vaddrs, blocks):
+        first = b.strip().split("\n")[0] if b.strip() else ""
+        m = re.match(r"(.*):(\d+):\d+$", first)
+        out[v] = f"{m.group(1)}:{m.group(2)}" if m and m.group(1) != "??" else "(no line)"
+    return out
+
+
 def summary_app(profile, d, watch):
     """The profile of the app's render thread (simpleperf record -t <tid>), from <dir>: watch.txt
     (`tid <n>`), samples.tsv (device-profile.py extract --addr), app-funcs.txt (gsyms of the
@@ -367,12 +389,13 @@ def summary_app(profile, d, watch):
         if f[1] != tid:
             foreign += 1
             continue
-        fr = [(int(f[2], 16), f[3] == "1", f[4], "" if f[5] == "unknown" else f[5], int(f[7], 16))]
+        fr = [(int(f[2], 16), f[3] == "1", f[4], "" if f[5] == "unknown" else f[5], int(f[7], 16), 0)]
         for x in (f[6].split(FRAME_SEP) if f[6] else []):
             y = x.split(FIELD_SEP)
-            if len(y) != 5:
+            if len(y) != 6:
                 raise Missing(f"samples.tsv has a malformed chain frame: {x[:80]!r}")
-            fr.append((int(y[0], 16), y[1] == "1", y[2], "" if y[3] == "unknown" else y[3], int(y[4], 16)))
+            fr.append((int(y[0], 16), y[1] == "1", y[2], "" if y[3] == "unknown" else y[3], int(y[4], 16),
+                       int(y[5], 16)))
         chains += 1 if len(fr) > 1 else 0
         samples.append(fr)
     n = len(samples)
@@ -384,6 +407,7 @@ def summary_app(profile, d, watch):
 
     parts = dict.fromkeys(APP_PARTS, 0)
     leaves, ours_src, ours_fn, callers, kern_by, no_user, driver_leaf = {}, {}, {}, {}, {}, 0, {}
+    entries, site_hits = {}, {}
     for fr in samples:
         top = fr[0]
         p = "kernel" if top[1] else dso_part(top[2])
@@ -406,6 +430,12 @@ def summary_app(profile, d, watch):
             else:
                 k = f"{dso_part(u[2])}: {os.path.basename(u[2])}:{label(u)}"
             kern_by[k] = kern_by.get(k, 0) + 1
+        if p != "ours" and own is not None:
+            site_hits.setdefault(own[5], dict.fromkeys(APP_PARTS, 0))[p] += 1
+        if p != "ours" and own is not None and fr.index(own) > 0:
+            callee = fr[fr.index(own) - 1]  # what our function called: the entry into the other part
+            ek = f"{os.path.basename(callee[2]) or '?'}:{label(callee)}"
+            entries[ek] = entries.get(ek, 0) + 1
         if p != "ours":
             key = (source(own[4]) + ": " + label(own)) if own else "(no frame of ours on the chain)"
             c = callers.setdefault(key, dict.fromkeys(APP_PARTS, 0))
@@ -437,6 +467,25 @@ def summary_app(profile, d, watch):
         tot = sum(c.values())
         out.append(f"profile:   {pc(tot):5.1f}%  {ms(tot):6.3f} ms  {key}  [driver {pc(c['driver']):.1f} "
                    f"libc {pc(c['libc']):.1f} kernel {pc(c['kernel']):.1f} other {pc(c['other']):.1f}]")
+    lib = os.path.join(d, "app-lib.txt")
+    if os.path.exists(lib) and site_hits:
+        sites = call_sites(read(lib, "app-lib.txt").strip(), sorted(site_hits))
+        by_site = {}
+        for va, c in site_hits.items():
+            sc = by_site.setdefault(sites[va], dict.fromkeys(APP_PARTS, 0))
+            for q in APP_PARTS:
+                sc[q] += c[q]
+        out.append(f"profile: time below each call site in liboot3d.so (inclusive: what the call "
+                   f"ran in the driver, libc, the kernel and elsewhere; top {2 * TOPN})")
+        for key, c in sorted(by_site.items(), key=lambda kv: (-sum(kv[1].values()), kv[0]))[:2 * TOPN]:
+            tot = sum(c.values())
+            out.append(f"profile:   {pc(tot):5.1f}%  {ms(tot):6.3f} ms  {us_draw(tot):6.1f} us  {key}  "
+                       f"[driver {pc(c['driver']):.1f} libc {pc(c['libc']):.1f} "
+                       f"kernel {pc(c['kernel']):.1f} other {pc(c['other']):.1f}]")
+    out.append(f"profile: time below each call out of liboot3d.so (inclusive; the callee our function "
+               f"called, top {TOPN})")
+    for key, k in sorted(entries.items(), key=lambda kv: (-kv[1], kv[0]))[:TOPN]:
+        out.append(f"profile:   {pc(k):5.1f}%  {ms(k):6.3f} ms  {us_draw(k):6.1f} us  {key}")
     out.append(f"profile: driver, top {TOPN} leaf functions")
     for name, k in sorted(driver_leaf.items(), key=lambda kv: (-kv[1], kv[0]))[:TOPN]:
         out.append(f"profile:   {pc(k):5.1f}%  {name}")

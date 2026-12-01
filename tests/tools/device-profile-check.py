@@ -502,7 +502,16 @@ APP_FUNCS = ("0x00010000 0x200\truntime/pica/draw.cpp\treplay_draw(int)\n"
 
 
 def fr(a, kern, dso, sym, addr=0):
-    return "\x1f".join((f"{a:x}", str(kern), dso, sym, f"{addr:x}"))
+    return "\x1f".join((f"{a:x}", str(kern), dso, sym, f"{addr:x}", f"{a & 0xfffff:x}"))
+
+
+# fake llvm-symbolizer: --obj=<lib> --functions=none --basenames <addresses>; one `site_<addr>.cpp:7:1`
+# block (and a blank line) for each address
+FAKE_SYMBOLIZER = r'''#!/bin/sh
+[ "$2 $3" = "--functions=none --basenames" ] && case $1 in --obj=*.so) ;; *) exit 1 ;; esac || exit 1
+shift 3
+for a in "$@"; do printf 'site_%s.cpp:7:1\n\n' "${a#0x}"; done
+'''
 
 
 def make_app_dir(d, profile="p5-scene1"):
@@ -518,6 +527,8 @@ def make_app_dir(d, profile="p5-scene1"):
     write(os.path.join(d, "stat.txt"), "Performance counter statistics:\n\n"
           "  2,000.000000(ms)  task-clock   # 0.5 cpus used\n\nTotal test time: 4.000000 seconds.\n")
     write(os.path.join(d, "app-funcs.txt"), APP_FUNCS)
+    write(os.path.join(d, "app-lib.txt"), os.path.join(d, "lib.so") + "\n")
+    write(os.path.join(d, "symbolizer"), FAKE_SYMBOLIZER, 0o755)
     rows = []
 
     def add(n, tid, ip, kern, dso, sym, symaddr, chain=()):
@@ -573,6 +584,16 @@ APP_WANT = (
     'profile:    42.1%   8.421 ms  draw.cpp: replay_draw(int)  [driver 26.3 libc 8.4 kernel 7.4 other 0.0]',
     'profile:    10.5%   2.105 ms  (no frame of ours on the chain)  [driver 0.0 libc 0.0 kernel 5.3 other 5.3]',
     'profile:    10.5%   2.105 ms  uniforms.cpp: upload_uniforms()  [driver 10.5 libc 0.0 kernel 0.0 other 0.0]',
+    'profile: time below each call site in liboot3d.so (inclusive: what the call ran in the driver, libc, the kernel and elsewhere; top 20)',
+    'profile:    26.3%   5.263 ms   105.3 us  site_1001f.cpp:7  [driver 26.3 libc 0.0 kernel 0.0 other 0.0]',
+    'profile:    10.5%   2.105 ms    42.1 us  site_1041f.cpp:7  [driver 10.5 libc 0.0 kernel 0.0 other 0.0]',
+    'profile:     8.4%   1.684 ms    33.7 us  site_1002f.cpp:7  [driver 0.0 libc 8.4 kernel 0.0 other 0.0]',
+    'profile:     7.4%   1.474 ms    29.5 us  site_1003f.cpp:7  [driver 0.0 libc 0.0 kernel 7.4 other 0.0]',
+    'profile: time below each call out of liboot3d.so (inclusive; the callee our function called, top 10)',
+    'profile:    26.3%   5.263 ms   105.3 us  libGLES_mali.so:glDrawElements_impl',
+    'profile:    10.5%   2.105 ms    42.1 us  libGLES_mali.so:glUniform4fv_impl',
+    'profile:     8.4%   1.684 ms    33.7 us  libc.so:memcpy',
+    'profile:     7.4%   1.474 ms    29.5 us  libGLES_mali.so:ioctl_wrap',
     'profile: driver, top 10 leaf functions',
     'profile:    26.3%  glDrawElements_impl',
     'profile:    10.5%  glUniform4fv_impl',
@@ -584,7 +605,8 @@ APP_WANT = (
 
 
 def app_summary(d, profile="p5-scene1"):
-    return run([sys.executable, TOOL_PY, "summary", profile, d])
+    return run([sys.executable, TOOL_PY, "summary", profile, d],
+               env=dict(os.environ, DP_SYMBOLIZER=os.path.join(d, "symbolizer")))
 
 
 def case_app_summary():
@@ -629,7 +651,7 @@ class ReportLib:
     def GetSymbolOfCurrentSample(self):
         return S(dso_name="/x/liboot3d.so", symbol_name="f", symbol_addr=0xf0)
     def GetCallChainOfCurrentSample(self):
-        return S(nr=1, entries=[S(ip=0x200, symbol=S(dso_name="/x/libc.so", symbol_name="g", symbol_addr=0x1f0))])
+        return S(nr=1, entries=[S(ip=0x200, symbol=S(dso_name="/x/libc.so", symbol_name="g", symbol_addr=0x1f0, vaddr_in_file=0x2f0))])
     def Close(self): pass
 '''
 
@@ -645,8 +667,8 @@ def case_app_extract():
     rc2, _, e2 = run([sys.executable, TOOL_PY, "extract", os.path.join(d, "perf.data"), o2], env=env)
     a = open(o1).read() if rc1 == 0 else e1
     b = open(o2).read() if rc2 == 0 else e2
-    check("app-extract --addr", a == "7\t8\t101\t0\t/x/liboot3d.so\tf\t200\x1f0\x1f/x/libc.so\x1fg\x1f1f0\tf0\n"
-          "7\t8\t102\t0\t/x/liboot3d.so\tf\t200\x1f0\x1f/x/libc.so\x1fg\x1f1f0\tf0\n", repr(a))
+    check("app-extract --addr", a == "7\t8\t101\t0\t/x/liboot3d.so\tf\t200\x1f0\x1f/x/libc.so\x1fg\x1f1f0\x1f2f0\tf0\n"
+          "7\t8\t102\t0\t/x/liboot3d.so\tf\t200\x1f0\x1f/x/libc.so\x1fg\x1f1f0\x1f2f0\tf0\n", repr(a))
     check("app-extract without --addr is the old format",
           b == "7\t8\t101\t0\t/x/liboot3d.so\tf\t200\x1f0\x1f/x/libc.so\x1fg\n"
           "7\t8\t102\t0\t/x/liboot3d.so\tf\t200\x1f0\x1f/x/libc.so\x1fg\n", repr(b))
@@ -711,7 +733,8 @@ def app_flow_case(name, want_ok, tweak=None, extra=None):
     out = os.path.join(d, "out dir")
     env = dict(os.environ, FAKE=d, DM_ADB=os.path.join(d, "adb"), DP_MEASURE=os.path.join(d, "measure"),
                DP_EXTRACT=os.path.join(d, "extract"), DP_ELF=os.path.join(d, "no-such-code.elf"),
-               DP_POLL="1", DP_SETTLE="2", DP_NM=os.path.join(d, "nm"))
+               DP_POLL="1", DP_SETTLE="2", DP_NM=os.path.join(d, "nm"),
+               DP_SYMBOLIZER=os.path.join(d, "src", "symbolizer"))
     env.pop("ANDROID_SERIAL", None)
     env.pop("DP_APP_SO", None)
     args = extra if extra is not None else \
@@ -725,6 +748,7 @@ def app_flow_case(name, want_ok, tweak=None, extra=None):
         ok = rc == 0 and last == APP_LAST and "--target" not in margs and "p5-scene1 1 --apk" in margs \
             and "watch.sh 1 3600 - app\n" in acalls and eargs.strip().endswith("samples.tsv --addr") \
             and open(os.path.join(out, "app-funcs.txt")).read() == APP_FUNCS \
+            and open(os.path.join(out, "app-lib.txt")).read() == os.path.join(d, "build", "liboot3d.unstripped.so") + "\n" \
             and not os.path.exists(os.path.join(out, "code-syms.txt"))
     else:
         ok = rc == 1 and last.startswith("profile: ERROR ") and "profile: p5-scene1 app" not in o

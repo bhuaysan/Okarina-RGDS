@@ -186,9 +186,10 @@ grep -q '^end ok' "$OUT/watch.txt" 2>/dev/null || err "the watcher did not see t
 tail -n 1 "$OUT/measure.txt" | grep -q '^MEASURE-RUN: 1 of 1 ' || err "the measure run did not end ok: $(tail -n 1 "$OUT/measure.txt")"
 [ -s "$OUT/perf.data" ] || err "no perf.data pulled"
 [ -s "$OUT/stat.txt" ] || err "no stat.txt pulled"
-rm -f "$OUT/guest-funcs.txt" "$OUT/app-funcs.txt" "$OUT/code-syms.txt"   # the summary reads only what this run made
+rm -f "$OUT/guest-funcs.txt" "$OUT/app-funcs.txt" "$OUT/app-lib.txt" "$OUT/code-syms.txt"   # the summary reads only what this run made
 if [ "$TARGET" = app ]; then
   python3 "$here/device-profile.py" gsyms "$APPSO" "$OUT/app-funcs.txt" || err "cannot export the app library's function symbols"
+  printf '%s\n' "$APPSO" >"$OUT/app-lib.txt"   # the summary maps call sites to source lines with it
 else
   python3 "$here/device-profile.py" syms "$ELF" "$OUT/code-syms.txt" || err "cannot export code.elf's symbols"
 fi
