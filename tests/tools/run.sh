@@ -636,6 +636,27 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     else
       echo "FAIL: the guest's --lever (exit $r1 $r2 $r3 $r4):"; tail -n 2 "$LV/twice.txt" "$LV/env.txt" "$LV/zero.txt" | sed 's/^/      /'; fail=1
     fi
+    # A hand-over wakes only the new owner (runtime/hle/threads.cpp): tests/guest/t_threads_handover.c,
+    # built as tests/guest/build.sh builds a t_ program, passes and prints no "guest: hand-over:"
+    # line (a woken non-owner; a lone spurious wake-up is harmless to the run, so the guest does
+    # not call it FAIL, and the guest suite alone would not see it).
+    if (cd tests/guest && "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --target=armv6k-none-eabi \
+          -mfpu=vfp -mfloat-abi=softfp -marm -nostdlib -static -fuse-ld=lld -Wl,-Ttext=0x100000,-n,--build-id=none \
+          -Wl,-N -Wl,-z,stack-size=0x4000 -O1 -ffreestanding -fno-builtin -Wall -Wextra -Werror \
+          -o "$OLDPWD/$LV/t_threads_handover.elf" rt.s t_threads_handover.c rt_mem.c) >>"$LV/build.txt" 2>&1; then
+      mkdir -p "$LV/save-ho"
+      set +e
+      sh tools/run-guest.sh "$LV/t_threads_handover.elf" 30 "$PTY_GUEST" --save-dir "$LV/save-ho" >"$LV/handover.txt" 2>&1; rc=$?
+      set -e
+      if [ "$rc" -eq 0 ] && grep -q '^debug: PASS threads_handover$' "$LV/handover.txt" &&
+         ! grep -q 'FAIL\|STOP\|^guest: hand-over:' "$LV/handover.txt"; then
+        echo "ok:   t_threads_handover: a hand-over wakes only the new owner (no guest: hand-over line)"
+      else
+        echo "FAIL: t_threads_handover (exit $rc):"; grep -a 'FAIL\|STOP\|PASS\|hand-over' "$LV/handover.txt" | sed 's/^/      /' | head -n 4; fail=1
+      fi
+    else
+      echo "FAIL: t_threads_handover does not build:"; tail -n 5 "$LV/build.txt"; fail=1
+    fi
   else
     echo "FAIL: the --lever test's smoke program does not build:"; tail -n 5 "$LV/build.txt"; fail=1
   fi
