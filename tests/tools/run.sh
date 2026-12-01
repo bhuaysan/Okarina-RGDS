@@ -607,7 +607,8 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
   fi
   # --- the guest's --lever <mask> (ROADMAP D39) and run-guest.sh's GUEST_LEVER ------------------
   # (tests/guest/run.sh was another round's): a mask is a decimal number of known lever bits
-  # (runtime/hle/ipc.h kLeversKnown; bit 0 is retired, so 1 is refused), given once; GUEST_LEVER
+  # (runtime/hle/ipc.h kLeversKnown: bit 1 only; bit 0 is retired, so 1 and 3 are refused, and so is
+  # 4, a bit no lever has), given once; GUEST_LEVER
   # appends it to every run; a lever changes no line of the log (smoke.s with and without
   # --lever 0).
   LV=$PTY/lever; mkdir -p "$LV"
@@ -615,7 +616,7 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
        -mfloat-abi=softfp -marm -nostdlib -static -fuse-ld=lld -Wl,-Ttext=0x100000,-n,--build-id=none \
        -Wl,-z,stack-size=0x4000 -o "$LV/smoke.elf" tests/guest/smoke.s >"$LV/build.txt" 2>&1; then
     lv_ok=1
-    for bad in x "" 1000000000 -1 1 2 4294967295; do
+    for bad in x "" 1000000000 -1 1 3 4 4294967295; do
       set +e
       sh tools/run-guest.sh "$LV/smoke.elf" 30 "$PTY_GUEST" --lever "$bad" >"$LV/bad.txt" 2>&1; rc=$?
       set -e
