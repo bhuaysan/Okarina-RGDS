@@ -34,6 +34,12 @@ silence N of M output frames ..." (N / M, not the rounded "(x %)"), and each sec
 load pauses N; bottom: ..."). A second holds a load pause when it or the second after it counts
 one (the pause is counted at the picture that ends it), or when it has no new picture at all.
 
+D35 (owner 2026-12-01): the silence judged against 0.15 % is the output frames of silence in the
+seconds WITHOUT a load pause (each WINDOW line's "silence N", the seconds that hold a pause as
+below), over the run's output frames (the MEASURE audio line). The whole run's silence is printed
+too, next to the counted one, for the record. A WINDOW line without its "underruns N, silence N"
+counts is perf: ERROR ... missing the WINDOW lines' per-second silence counts, never a pass.
+
 A log of before round 151 (the round-150 baseline) lacks those fields. Then this says which are
 missing and takes D31's stand-in (D31: "until then the share of 2-refresh intervals on the
 display stands in"): the share of intervals of 2 refreshes, "queued: ... later N" as the late
@@ -148,7 +154,7 @@ class Second:
 
 def parse_window(text):
     m = re.match(r"WINDOW ([0-9]+) s: guest frames ([0-9]+)-([0-9]+); audio read ([0-9]+), "
-                 r"underruns ([0-9]+), silence ([0-9]+); ms wait " + NUM + r" parse " + NUM +
+                 r"underruns ([0-9]+)(?:, silence ([0-9]+))?; ms wait " + NUM + r" parse " + NUM +
                  r" draw " + NUM + r" \(([0-9]+) draws", text)
     if not m:
         return None
@@ -156,7 +162,8 @@ def parse_window(text):
     s.label = int(m.group(1))
     s.a, s.b = int(m.group(2)), int(m.group(3))
     s.underruns = int(m.group(5))
-    s.silent = int(m.group(6))  # output frames of silence in this second
+    # Output frames of silence in this second; None when the line lacks the count (D35: ERROR).
+    s.silent = int(m.group(6)) if m.group(6) is not None else None
     s.app = {"wait": float(m.group(7)), "parse": float(m.group(8)), "draw": float(m.group(9))}
     for name, pat in (("flush", r"\) flush " + NUM + r" load"), ("load", r" load " + NUM + r" read-back"),
                       ("read-back", r" read-back " + NUM + r" transfer"),
@@ -429,6 +436,8 @@ def verdict(profile, app_log, guest_log):
             return error("the MEASURE pictures on the display line of the %s screen" % k)
     if run["silent"] is None or not run["output_frames"]:
         return error("the MEASURE audio line's silence (a run without sound?)")
+    if any(s.silent is None for s in secs):
+        return error("the WINDOW lines' per-second silence counts (D35)")
     missing = []
     if any(s.display is None for s in secs):
         missing.append("the WINDOW lines' on-time counts")
@@ -478,11 +487,15 @@ def verdict(profile, app_log, guest_log):
         holds = [own[i] or (i > 0 and own[i - 1]) or (i + 1 < n and own[i + 1]) for i in range(n)]
     silent, frames = run["silent"], run["output_frames"]
     silence = 100.0 * silent / frames
+    # D35: only the silence of the seconds without a load pause counts.
+    counted = sum(secs[i].silent for i in range(n) if not holds[i])
     outside = [i for i in range(n) if secs[i].underruns > 0 and not holds[i]]
-    sound_ok = silent * 10000 <= frames * SILENCE_PER_10000 and not outside  # D34: 0.15 %
-    out.append("attribute: silence %.3f %% (%d of %d output frames), underruns %s, seconds with "
-               "underruns outside load pauses %d" % (silence, silent, frames, run["underruns"],
-                                                     len(outside)))
+    sound_ok = counted * 10000 <= frames * SILENCE_PER_10000 and not outside  # D34: 0.15 %
+    out.append("attribute: silence %.3f %% whole run (%d of %d output frames; for the record), "
+               "counted (D35, seconds without a load pause) %.3f %% (%d), underruns %s, seconds "
+               "with underruns outside load pauses %d" % (silence, silent, frames,
+                                                          100.0 * counted / frames, counted,
+                                                          run["underruns"], len(outside)))
     out.extend(late_lines(run, new))  # round 153
     if missing:
         out.append("attribute: missing (a log of before round 151): " + "; ".join(missing) +
@@ -514,13 +527,14 @@ def verdict(profile, app_log, guest_log):
         key = lambda i: (late(i, "late"), late(i, "late2"), secs[i].underruns, secs[i].silent,
                          longest(i))
     else:
-        key = lambda i: (0 if holds[i] else secs[i].underruns, secs[i].underruns, secs[i].silent,
-                         late(i, "late"), late(i, "late2"), longest(i))
+        key = lambda i: (0 if holds[i] else secs[i].underruns, 0 if holds[i] else secs[i].silent,
+                         secs[i].underruns, secs[i].silent, late(i, "late"), late(i, "late2"),
+                         longest(i))
     worst = max(pool, key=lambda i: (key(i), -i))
     s = secs[worst]
     # The silence fails, and no second has an underrun or silence of its own: no second can be
     # named for it; the stage says so, its ms the silence over the window.
-    no_place = pictures_ok and all(t.underruns == 0 and t.silent == 0 for t in secs)
+    no_place = pictures_ok and all(secs[i].underruns == 0 and secs[i].silent == 0 for i in pool)
     # Round 152: the busier side first, then its largest stage. The app's wait (idle for the
     # guest's next frame) is no work (round 151's review: it won 222 of sword-1's 348 seconds).
     # Round 151's rule (the largest single stage of either side) named guest:game in the heavy
@@ -532,7 +546,7 @@ def verdict(profile, app_log, guest_log):
     side, pick = ("guest", guest) if guest and guest_busy > app_busy else ("app", app)
     name, ms = max(pick, key=lambda x: x[1])
     if no_place:
-        side, name, ms = "audio", "silence", 1000.0 * silent / (run.get("hz") or 48000)
+        side, name, ms = "audio", "silence", 1000.0 * counted / (run.get("hz") or 48000)
     out.append("attribute: worst second: WINDOW %d s, guest frames %d-%d, longest interval %.1f ms, "
                "the app waiting %.1f ms%s" % (s.label, s.a, s.b, s.longest, s.app["wait"],
                   ", audio callback p50 %d p95 %d max %d us" % s.callback if s.callback else ""))
