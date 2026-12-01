@@ -49,7 +49,7 @@ struct GuestThread {
   uint32_t mutexes;      // how many mutexes it holds
   uint32_t entry, stack_top, arg;
   pthread_t host;        // not for the main thread (slot 0), which is not ours to join
-  pthread_cond_t turn;   // with kLeverOneWake: signalled when it becomes g_owner, waited on alone
+  pthread_cond_t turn;   // signalled when it becomes g_owner; only this thread waits on it
   void* sigstack;        // its signal stack (malloc); freed only after the host thread is joined
 };
 
@@ -64,11 +64,10 @@ Exited g_exited[kMaxThreads];
 uint32_t g_exited_count = 0;
 
 pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;   // protects everything below
-// Without kLeverOneWake every waiting thread waits on g_turn and each hand-over wakes them all;
-// each one that is not g_owner goes back to sleep (wait_for_turn). With it each thread waits on
-// its own GuestThread::turn and a hand-over signals only the new owner's: the choice of g_owner
-// is the same either way, so the run is the same, with fewer wake-ups.
-pthread_cond_t g_turn = PTHREAD_COND_INITIALIZER;
+// Each thread waits for its turn on its own GuestThread::turn, and a hand-over signals only the
+// new owner's: no thread wakes only to find it is not the owner and sleep again, which cost about
+// a third of the guest's CPU while one shared condition variable was broadcast (docs/perf.md,
+// p5-scene2 by part). Who becomes g_owner does not depend on how the wake-up is delivered.
 GuestThread* g_threads[kMaxThreads];
 GuestThread* g_owner = nullptr;
 uint64_t g_seq = 0;
@@ -84,8 +83,8 @@ uint32_t g_audio_woken = 0;
 uint32_t g_frames = 0, g_frames_max = 0;
 // --lever's mask (ipc.h kLever*, ROADMAP D39): set by main() before the game starts, read only.
 uint32_t g_lever = 0;
-// With kLeverOneWake: whether a wake-up of a thread that is not g_owner was reported (once).
-bool g_lever_woke_other = false;
+// Whether a wake-up of a thread that is not g_owner was reported (once, wait_for_turn).
+bool g_woke_other = false;
 // The virtual clock that GetSystemTick reads (ledger A79): ARM11 ticks, 268,111,856 per second
 // (docs/reference/Hardware - 3dbrew.html), counted from 0 at the start of the process (A46).
 // It moves with the guest's progress only, never with host time, so that runs are the same:
@@ -366,8 +365,7 @@ void hand_over() {
   // g_owner is not null here: the loop above ends only with an owner (or the run's end). Only
   // a thread that holds g_lock as the owner changes g_owner, and the new owner holds it until it
   // gives the lock away again, so the owner signalled here is still the owner when it wakes.
-  if ((g_lever & kLeverOneWake) != 0) pthread_cond_signal(&g_owner->turn);
-  else pthread_cond_broadcast(&g_turn);
+  pthread_cond_signal(&g_owner->turn);
 }
 
 void make_ready(GuestThread* t) {
@@ -377,18 +375,14 @@ void make_ready(GuestThread* t) {
 }
 
 void wait_for_turn(GuestThread* t) {
-  if ((g_lever & kLeverOneWake) == 0) {
-    while (g_owner != t) pthread_cond_wait(&g_turn, &g_lock);
-    return;
-  }
   while (g_owner != t) {
     pthread_cond_wait(&t->turn, &g_lock);
     // Only the new owner is signalled (hand_over), so this is a host spurious wake-up or a
     // hand-over that signalled the wrong thread: harmless (the loop waits again) but reported
-    // once, so a test sees it (tests/guest/t_lever_handover.c).
-    if (g_owner != t && !g_lever_woke_other) {
-      g_lever_woke_other = true;
-      fprintf(stderr, "guest: FAIL lever 1: slot %u woke while slot %u owns the lock\n",
+    // once, so a test sees it (tests/guest/t_threads_handover.c).
+    if (g_owner != t && !g_woke_other) {
+      g_woke_other = true;
+      fprintf(stderr, "guest: FAIL hand-over: slot %u woke while slot %u owns the lock\n",
               unsigned(t->slot), unsigned(g_owner->slot));
     }
   }

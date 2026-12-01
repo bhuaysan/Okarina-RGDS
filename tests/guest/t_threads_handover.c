@@ -1,14 +1,13 @@
 #include "guest_test.h"
 
-// Hand-overs among several blocked guest threads (ROADMAP item 107, D39 lever bit 0): three
-// workers of one priority pass a token round a ring of ONESHOT events and back to the main
-// thread, a sleeper wakes on the virtual clock between them, and two higher-priority threads
-// wait the whole time on an event nobody signals until the end. Every hand-over has blocked
-// threads that are not the next owner. The order is the scheduler's (PLAN.md section 4.3,
-// docs/reference/Multi-threading - 3dbrew.html: the highest-priority ready thread runs, one at a
-// time): with --lever 1 a hand-over wakes only the new owner (runtime/hle/threads.cpp), and the
-// run must print exactly what it prints without it; a thread woken that is not the owner prints
-// "guest: FAIL lever 1: ..." there, which fails this test (tests/tools/run.sh runs it both ways).
+// Hand-overs among several blocked guest threads: three workers of one priority pass a token
+// round a ring of ONESHOT events and back to the main thread, a sleeper wakes on the virtual
+// clock between them, and two higher-priority threads wait the whole time on an event nobody
+// signals until the end. Every hand-over has blocked threads that are not the next owner. The
+// order is the scheduler's (PLAN.md section 4.3, docs/reference/Multi-threading - 3dbrew.html:
+// the highest-priority ready thread runs, one at a time). A hand-over wakes only the new owner
+// (runtime/hle/threads.cpp hand_over); a thread woken that is not the owner prints
+// "guest: FAIL hand-over: ..." there, which fails this test.
 #define ROUNDS 20
 #define WORKERS 3
 #define SLEEPS 4
@@ -113,5 +112,5 @@ void test_main(void) {
   CHECK(signal_event(sh.idle) == 0);
   CHECK(sh.idle_woken == 0x11);
   for (uint32_t i = 0; i < WORKERS + 3; ++i) CHECK(wait_one(h[i]) == 0);   // every one ended
-  PASS("lever_handover");
+  PASS("threads_handover");
 }

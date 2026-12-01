@@ -605,15 +605,16 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     echo "FAIL: the pty test's guest or hang program does not build:"; tail -n 5 "$PTY/build.txt"; fail=1
   fi
   # --- the guest's --lever <mask> (ROADMAP D39) and run-guest.sh's GUEST_LEVER ------------------
-  # (tests/guest/run.sh is another round's this round): a mask is a decimal number of known lever
-  # bits (runtime/hle/ipc.h kLeversKnown), given once; GUEST_LEVER appends it to every run; a
-  # lever changes no line of the log (tests/guest/smoke.s with and without --lever 0).
+  # (tests/guest/run.sh was another round's): a mask is a decimal number of known lever bits
+  # (runtime/hle/ipc.h kLeversKnown; bit 0 is retired, so 1 is refused), given once; GUEST_LEVER
+  # appends it to every run; a lever changes no line of the log (smoke.s with and without
+  # --lever 0).
   LV=$PTY/lever; mkdir -p "$LV"
   if "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --target=armv6k-none-eabi -mfpu=vfp \
        -mfloat-abi=softfp -marm -nostdlib -static -fuse-ld=lld -Wl,-Ttext=0x100000,-n,--build-id=none \
        -Wl,-z,stack-size=0x4000 -o "$LV/smoke.elf" tests/guest/smoke.s >"$LV/build.txt" 2>&1; then
     lv_ok=1
-    for bad in x "" 1000000000 -1 2 4294967295; do
+    for bad in x "" 1000000000 -1 1 2 4294967295; do
       set +e
       sh tools/run-guest.sh "$LV/smoke.elf" 30 "$PTY_GUEST" --lever "$bad" >"$LV/bad.txt" 2>&1; rc=$?
       set -e
@@ -634,29 +635,6 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
       echo "ok:   the guest's --lever: a bad or second mask refused, GUEST_LEVER passed on by run-guest.sh, --lever 0 changes no line of the log"
     else
       echo "FAIL: the guest's --lever (exit $r1 $r2 $r3 $r4):"; tail -n 2 "$LV/twice.txt" "$LV/env.txt" "$LV/zero.txt" | sed 's/^/      /'; fail=1
-    fi
-    # Lever bit 0 (kLeverOneWake): tests/guest/t_lever_handover.c, built as tests/guest/build.sh
-    # builds a t_ program, must pass with --lever 0 and 1 and print the same bytes both ways; a
-    # wake-up of a thread that is not the new owner prints "guest: FAIL lever 1: ..." (threads.cpp).
-    if (cd tests/guest && "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --target=armv6k-none-eabi \
-          -mfpu=vfp -mfloat-abi=softfp -marm -nostdlib -static -fuse-ld=lld -Wl,-Ttext=0x100000,-n,--build-id=none \
-          -Wl,-N -Wl,-z,stack-size=0x4000 -O1 -ffreestanding -fno-builtin -Wall -Wextra -Werror \
-          -o "$OLDPWD/$LV/t_lever_handover.elf" rt.s t_lever_handover.c rt_mem.c) >>"$LV/build.txt" 2>&1; then
-      for l in 0 1; do
-        mkdir -p "$LV/save$l"
-        set +e
-        sh tools/run-guest.sh "$LV/t_lever_handover.elf" 30 "$PTY_GUEST" --save-dir "$LV/save$l" --lever "$l" >"$LV/handover$l.txt" 2>&1; echo "$?" >"$LV/handover$l.rc"
-        set -e
-      done
-      if [ "$(cat "$LV/handover0.rc")" -eq 0 ] && [ "$(cat "$LV/handover1.rc")" -eq 0 ] &&
-         grep -q '^debug: PASS lever_handover$' "$LV/handover1.txt" && ! grep -q 'FAIL\|STOP' "$LV/handover0.txt" "$LV/handover1.txt" &&
-         cmp -s "$LV/handover0.txt" "$LV/handover1.txt"; then
-        echo "ok:   lever bit 0: t_lever_handover passes with --lever 0 and 1, the same bytes both ways, no thread woken that is not the owner"
-      else
-        echo "FAIL: lever bit 0, t_lever_handover (exit $(cat "$LV/handover0.rc") $(cat "$LV/handover1.rc")):"; grep -a 'FAIL\|STOP\|PASS' "$LV/handover0.txt" "$LV/handover1.txt" | sed 's/^/      /' | head -n 6; fail=1
-      fi
-    else
-      echo "FAIL: t_lever_handover does not build:"; tail -n 5 "$LV/build.txt"; fail=1
     fi
   else
     echo "FAIL: the --lever test's smoke program does not build:"; tail -n 5 "$LV/build.txt"; fail=1
