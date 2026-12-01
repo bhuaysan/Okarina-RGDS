@@ -19,6 +19,19 @@ The last line on stdout is the verdict, and nothing follows it:
                                                       on the display line or the MEASURE audio
                                                       line's silence (a run without sound), or
                                                       no picture counted on a screen
+Before the verdict (END or SLOW) comes, since round 160 (ROADMAP item 117, D37):
+  perf: LOAD <scene> guest <ms a VBlank> app <ms a picture>   each side's steady cost: the median
+                                                      over the seconds with no load pause and a new
+                                                      picture; guest = the MEASURE blocks' busy
+                                                      time (game + compare + copy + slot) a guest
+                                                      frame, app = the WINDOW stages but the wait
+                                                      over the worse screen's new pictures. A log
+                                                      lacking either source (before round 151, no
+                                                      guest.log) is perf: ERROR ... missing, never
+                                                      a LOAD line.
+D36 (owner 2026-12-01): a picture 2+ refreshes late in a transition second (one that counts a load
+pause or shows no new picture, or the second right before or after one) does not fail the scene;
+it still counts in the 99 % share, and that second is never named for a 2+ late picture.
 The lines before it give the numbers the verdict rests on. Exit 0 for END and SLOW, 2 for ERROR;
 an unknown profile exits 2 with no perf: line (no scene to name), stderr says why. A missing
 number is never read as a good one (round 151's review: no audio line read as 0 % silence, a
@@ -405,6 +418,36 @@ def guest_stages(blocks, a, b):
     return out
 
 
+def median(xs):
+    xs = sorted(xs)
+    n = len(xs)
+    return xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2.0
+
+
+def base_load(secs, own, blocks):
+    """ROADMAP item 117, D37: (guest ms a VBlank, app ms a picture, why-missing). Each is the
+    median over the run's seconds that count no load pause and show a new picture (`own`: D31's
+    load pause; D36's "no new picture"). Guest: the block field "busy" (game + compare + copy +
+    slot, the dsp and write-fault times inside game) of the guest frames the second shares with
+    the MEASURE blocks, over those frames. App: the WINDOW line's stages summed (all but wait: the
+    app idle until the guest's next frame is no work) over the second's new pictures, the worse
+    screen's count (on time + late + early). A source with no such second is None, never a value."""
+    guest, app = [], []
+    for i, s in enumerate(secs):
+        if own[i]:
+            continue
+        busy = guest_stages(blocks, s.a, s.b).get("busy")
+        frames = sum(min(s.b, b["y"] + 1) - max(s.a, b["x"]) for b in blocks
+                     if min(s.b, b["y"] + 1) > max(s.a, b["x"]))
+        if busy is not None and frames > 0:
+            guest.append(busy / frames)
+        if s.display is not None:
+            pictures = max(d["on"] + d["late"] + d["early"] for d in s.display)
+            if pictures > 0:
+                app.append(sum(ms for k, ms in s.app.items() if k != "wait") / pictures)
+    return (median(guest) if guest else None, median(app) if app else None)
+
+
 def known_profiles(perf_md):
     names = []
     try:
@@ -450,6 +493,22 @@ def verdict(profile, app_log, guest_log):
     new = not missing or missing == ["guest.log's dsp and write-fault handler times"]
     if run["partial"]:
         out.append("attribute: " + run["partial"])
+    # Load pauses per second.
+    n = len(secs)
+    if new:
+        own = [any(d["pauses"] > 0 for d in s.display) or
+               all(d["on"] + d["late"] + d["early"] + d["pauses"] == 0 for d in s.display)
+               for s in secs]
+        holds = [own[i] or (i + 1 < n and own[i + 1]) for i in range(n)]
+        # D36: a transition second counts a load pause or shows no new picture (`own`), or is
+        # the second right before or after one.
+        trans = [own[i] or (i > 0 and own[i - 1]) or (i + 1 < n and own[i + 1]) for i in range(n)]
+    else:
+        # The stand-in: a load second by its guest frames or by a load in guest.log; the second
+        # after it holds the pause's long interval, the one before it an underrun the load began.
+        own = [s.b - s.a < STANDIN_FRAMES or any(s.a <= f < s.b for f in loads) for s in secs]
+        holds = [own[i] or (i > 0 and own[i - 1]) or (i + 1 < n and own[i + 1]) for i in range(n)]
+        trans = holds
     # The pictures, per screen.
     pictures_ok = True
     for k in ("top", "bottom"):
@@ -460,10 +519,15 @@ def verdict(profile, app_log, guest_log):
             if counted == 0:
                 return error("pictures on the %s screen's display (none counted)" % k)
             share = 100.0 * v["on"] / counted
-            late2 = v["late2"]
+            # D36: a picture 2+ late in a transition second does not fail the scene (it counts
+            # in the share above); `late2` is the 2+ late pictures outside the transition seconds.
+            ix = 0 if k == "top" else 1
+            late2 = sum(s.display[ix]["late2"] for i, s in enumerate(secs) if not trans[i])
+            late2_in = sum(s.display[ix]["late2"] for i, s in enumerate(secs) if trans[i])
             out.append("attribute: %s on time %.2f %% (%d of %d; late %d, by 2+ %d, early %d; load "
-                       "pauses %d left out)" % (k, share, v["on"], counted, v["late"], late2,
-                                                v["early"], v["pauses"]))
+                       "pauses %d left out); 2+ late outside transition seconds %d, inside them "
+                       "%d (D36)" % (k, share, v["on"], counted, v["late"], v["late2"],
+                                     v["early"], v["pauses"], late2, late2_in))
         else:
             if sc["intervals"] == 0:
                 return error("pictures on the %s screen's display (none counted)" % k)
@@ -473,18 +537,6 @@ def verdict(profile, app_log, guest_log):
                        "later) %d" % (k, share, sc["two"], sc["intervals"], late2))
         if share < KEEP or late2 > 0:
             pictures_ok = False
-    # Load pauses per second.
-    n = len(secs)
-    if new:
-        own = [any(d["pauses"] > 0 for d in s.display) or
-               all(d["on"] + d["late"] + d["early"] + d["pauses"] == 0 for d in s.display)
-               for s in secs]
-        holds = [own[i] or (i + 1 < n and own[i + 1]) for i in range(n)]
-    else:
-        # The stand-in: a load second by its guest frames or by a load in guest.log; the second
-        # after it holds the pause's long interval, the one before it an underrun the load began.
-        own = [s.b - s.a < STANDIN_FRAMES or any(s.a <= f < s.b for f in loads) for s in secs]
-        holds = [own[i] or (i > 0 and own[i - 1]) or (i + 1 < n and own[i + 1]) for i in range(n)]
     silent, frames = run["silent"], run["output_frames"]
     silence = 100.0 * silent / frames
     # D35: only the silence of the seconds without a load pause counts.
@@ -500,7 +552,26 @@ def verdict(profile, app_log, guest_log):
     if missing:
         out.append("attribute: missing (a log of before round 151): " + "; ".join(missing) +
                    ("; D31's stand-in used" if not new else "; the guest's stages without them"))
+    # ROADMAP item 117, D37: each side's steady cost, ahead of the verdict (a missing source is an
+    # ERROR, never a made-up value; the stand-in's logs of before round 151 have no per-second
+    # picture counts and so no app load).
+    def load_line():
+        if not new:
+            return None, ("the base load's sources (the WINDOW and MEASURE lines' on-time counts, "
+                          "guest.log's MEASURE blocks with their dsp and fault times; a log of "
+                          "before round 151; item 117)")
+        g_ms, a_ms = base_load(secs, own, blocks)
+        if g_ms is None or a_ms is None:
+            return None, "the base load's %s (item 117)" % (
+                "guest.log's MEASURE blocks" if g_ms is None else
+                "WINDOW lines' on-time counts with a second of a new picture and no load pause")
+        return "perf: LOAD %s guest %.1f app %.1f" % (scene, g_ms, a_ms), None
+
     if pictures_ok and sound_ok:
+        line, why = load_line()
+        if line is None:
+            return error(why)
+        out.append(line)
         out.append("perf: END %s" % scene)
         return out, 0
     # The worst second (round 151's re-review). A second that holds a load pause stays in the
@@ -511,6 +582,10 @@ def verdict(profile, app_log, guest_log):
 
     def own_fault(i):
         return late(i, "late") > 0 or secs[i].underruns > 0 or secs[i].silent > 0
+
+    def late2_out(i):
+        # D36: a 2+ late picture in a transition second is no work source for one.
+        return 0 if trans[i] else late(i, "late2")
 
     def longest(i):
         return 0.0 if holds[i] else secs[i].longest
@@ -523,12 +598,21 @@ def verdict(profile, app_log, guest_log):
     pool = [i for i in range(1, n) if not holds[i] or own_fault(i)]
     if not pool:
         return error("a second without a load pause (every second holds one)")
+    line, why = load_line()
+    if line is None:
+        return error(why)
+    out.append(line)
     if not pictures_ok:
-        key = lambda i: (late(i, "late"), late(i, "late2"), secs[i].underruns, secs[i].silent,
+        # When 2+ late pictures outside the transition seconds fail the run, the second named is
+        # one of them (D36); otherwise the share fails and the most late pictures lead.
+        fail2 = [i for i in pool if late2_out(i) > 0]
+        if new and fail2:
+            pool = fail2
+        key = lambda i: (late(i, "late"), late2_out(i), secs[i].underruns, secs[i].silent,
                          longest(i))
     else:
         key = lambda i: (0 if holds[i] else secs[i].underruns, 0 if holds[i] else secs[i].silent,
-                         secs[i].underruns, secs[i].silent, late(i, "late"), late(i, "late2"),
+                         secs[i].underruns, secs[i].silent, late(i, "late"), late2_out(i),
                          longest(i))
     worst = max(pool, key=lambda i: (key(i), -i))
     s = secs[worst]

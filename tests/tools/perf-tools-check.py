@@ -114,6 +114,10 @@ import sys
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 TOOL = os.path.join(ROOT, "tools", "perf-attribute.py")
 CHECK = os.path.join(ROOT, "tools", "perf-check.sh")
+# Item 117: a round-150 log has no per-second picture counts, so no LOAD line (the stand-in's
+# lines before it are still printed, and checked where a case names them).
+OLD_LOAD = ("the base load's sources (the WINDOW and MEASURE lines' on-time counts, guest.log's "
+            "MEASURE blocks with their dsp and fault times; a log of before round 151; item 117)")
 PREFIX = "11-30 02:19:34.319 12019 12052 I OOT3D   : "
 
 fails = []
@@ -231,7 +235,7 @@ def expect(name, args, code, last, contains=()):
     rc, out, err = run(args)
     got = out[-1] if out else ""
     ok = rc == code and (got == last if last is not None else not any(l.startswith("perf:") for l in out))
-    perf_lines = [i for i, l in enumerate(out) if l.startswith("perf:")]
+    perf_lines = [i for i, l in enumerate(out) if l.startswith("perf:") and not l.startswith("perf: LOAD ")]
     if last is not None and perf_lines != [len(out) - 1]:
         ok = False
     for c in contains:
@@ -344,7 +348,7 @@ def main():
     a = app("old-end", old + tail(screen("top", 0, 0, 0, 0, 0, two=5342, intervals=5375, new=False),
                                   screen("bottom", 0, 0, 0, 0, 0, two=5342, intervals=5375, new=False),
                                   0.07, 0))
-    expect("old-end", [P, a, g], 0, "perf: END sword-route-audio",
+    expect("old-end", [P, a, g], 2, "perf: ERROR sword-route-audio missing " + OLD_LOAD,
            contains=("missing (a log of before round 151)", "2-refresh share 99.39 %"))
     old = [window(i + 1, i * 60, i * 60 + 60, new=False, longest=40.0 + i) for i in range(10)]
     old[4] = window(5, 240, 257, new=False, longest=30.0)              # a load: 17 frames
@@ -354,7 +358,7 @@ def main():
                                           new=False),
                                    screen("bottom", 0, 0, 0, 0, 0, two=10348, intervals=10461,
                                           new=False), 0.17, 0))
-    expect("old-slow", [P, a, g], 0, "perf: SLOW sword-route-audio frames 480-540 app:draw 720.0",
+    expect("old-slow", [P, a, g], 2, "perf: ERROR sword-route-audio missing " + OLD_LOAD,
            contains=("stand-in",))
 
     a = app("partial", seconds(3) + ["MEASURE window ended early: the run ended 2.5 s into the 20 s "
@@ -378,7 +382,7 @@ def main():
     a = app("standin-frames", old + tail(
         screen("top", 0, 0, 0, 0, 0, two=5342, intervals=5375, new=False),
         screen("bottom", 0, 0, 0, 0, 0, two=5342, intervals=5375, new=False), 0.07, 3))
-    expect("standin-frames", [P, a, g], 0, "perf: END sword-route-audio")
+    expect("standin-frames", [P, a, g], 2, "perf: ERROR sword-route-audio missing " + OLD_LOAD)
 
     a = app("silence-counts", seconds(10, {1: {"silent": 26200}}) + tail(good_top, good_bottom, 0.05, 0)[:-1] +
             ["MEASURE audio over the window (352.0 s): read 71885 frames, 204.20 a second (204.55 "
@@ -413,14 +417,14 @@ def main():
     two = (screen("top", 0, 0, 0, 0, 0, two=5342, intervals=5375, new=False),
            screen("bottom", 0, 0, 0, 0, 0, two=5342, intervals=5375, new=False))
     a = app("standin-late", old + tail(two[0], two[1], 0.05, 17))
-    expect("standin-late", [P, a, g], 0, "perf: SLOW sword-route-audio frames 360-417 app:draw 530.0")
+    expect("standin-late", [P, a, g], 2, "perf: ERROR sword-route-audio missing " + OLD_LOAD)
     old = [window(i + 1, i * 60, i * 60 + 60, new=False) for i in range(10)]
     old[4] = window(5, 240, 300, new=False, underruns=4)
     old[5] = window(6, 300, 360, new=False, longest=1006.0)
     ga = os.path.join(d, "guest-anchor.log")
     write(ga, ["guest: input anchor 4 romfs /scene/a_info.zsi at frame 250"] + blocks(10), prefix="")
     a = app("standin-anchor", old + tail(two[0], two[1], 0.05, 4))
-    expect("standin-anchor", [P, a, ga], 0, "perf: END sword-route-audio")
+    expect("standin-anchor", [P, a, ga], 2, "perf: ERROR sword-route-audio missing " + OLD_LOAD)
     over = {3: {"top": (25, 5, 2, 0, 0), "draw": 610.0}, 4: {"top": (25, 0, 0, 0, 1)}}
     a = app("late-before-pause", seconds(10, over) +
             tail(screen("top", 2960, 5, 2, 35, 1), good_bottom, 0.05, 0))
@@ -498,7 +502,7 @@ def main():
         global cases
         cases += 1
         rc, out, err = run(args)
-        perf = [i for i, l in enumerate(out) if l.startswith("perf:")]
+        perf = [i for i, l in enumerate(out) if l.startswith("perf:") and not l.startswith("perf: LOAD ")]
         ok = rc == 0 and perf == [len(out) - 1]
         for w in want:
             at = [i for i, l in enumerate(out) if w in l]
@@ -670,6 +674,70 @@ def main():
         if p.returncode != 0 or not lastl.startswith("perf: CHECK " + sc + " same"):
             fails.append("FAIL check-%s: exit %d, last [%s]; %s" % (sc, p.returncode, lastl, p.stderr.strip()[:200]))
     expect("scene4-refused", ["p5-scene4", a, g], 2, None)
+
+    # Round 160 (ROADMAP item 117, D36, D37): the LOAD line and D36's transition seconds.
+    # load-line: guest = the blocks' busy ms a VBlank (game 7 + compare 0.9 + copy 0.2 + slot 0.1),
+    # app = the WINDOW's stages but the wait (parse 40 + draw 200 + flush 0.8 + transfer 40 +
+    # present 60 + swap 90 = 430.8 ms) over 30 pictures. Odd seconds hold a pause (counted at the
+    # picture that ends it) and carry a much higher cost in both sources: left out, the median is
+    # the ordinary seconds'; taken in, it would be the mean of both groups'.
+    pause = {"top": (20, 0, 0, 0, 1), "draw": 2000.0}
+    over = {i: dict(pause) for i in (1, 3, 5, 7, 9)}
+    odd = os.path.join(d, "load-guest.log")
+    write(odd, [guest_block(60 * i, 60 * i + 59, game=40.0 if i % 2 else 7.0) for i in range(10)],
+          prefix="")
+    a = app("load-line", seconds(10, over) + tail(good_top, good_bottom, 0.05, 0))
+    expect("load-line", [P, a, odd], 0, "perf: END sword-route-audio",
+           contains=("perf: LOAD sword-route-audio guest 8.2 app 14.4",))
+    # load-slow: the LOAD line also precedes SLOW, and the cost follows the guest log.
+    gh = os.path.join(d, "load-guest-heavy.log")
+    write(gh, blocks(10, {i: {"game": 11.0} for i in range(10)}), prefix="")
+    a = app("load-slow", seconds(10, {6: {"top": (27, 3, 0, 0, 0)}}) +
+            tail(screen("top", 2960, 40, 0, 0, 0), good_bottom, 0.05, 0))
+    expect("load-slow", [P, a, gh], 0, "perf: SLOW sword-route-audio frames 360-420 guest:game 660.0",
+           contains=("perf: LOAD sword-route-audio guest 12.2 app 14.4",))
+    # load-missing: no guest log; blocks that cover no ordinary second: ERROR, no LOAD line.
+    for name, gl in (("load-no-guest", None), ("load-no-overlap", os.path.join(d, "far.log"))):
+        if gl:
+            write(gl, [guest_block(9001, 9100)], prefix="")
+        a = app(name, seconds(10) + tail(good_top, good_bottom, 0.05, 0))
+        expect(name, [P, a] + ([gl] if gl else []), 2,
+               "perf: ERROR sword-route-audio missing the base load's guest.log's MEASURE blocks "
+               "(item 117)")
+    # The worse screen's pictures give the app's count: top shows none, bottom 30 a second.
+    a = app("load-bottom-pictures", seconds(10, {i: {"top": (0, 0, 0, 0, 0)} for i in range(1, 9)})
+            + tail(good_top, good_bottom, 0.05, 0))
+    rc, out, err = run([P, a, g])
+    cases += 1
+    if "perf: LOAD sword-route-audio guest 8.2 app 14.4" not in out:
+        fails.append("FAIL load-bottom-pictures: %s" % " / ".join(out)[:400])
+
+    # D36: a 2+ late picture in a transition second (one that counts a load pause or shows no new
+    # picture, the second before it, the second after it) does not fail the scene.
+    t2 = tail(screen("top", 2975, 10, 2, 5, 3), good_bottom, 0.05, 0)
+    late2 = {"top": (28, 2, 2, 0, 0)}
+    for name, extra in (("d36-before-pause", {3: late2, 4: {"top": (28, 0, 0, 0, 1)}}),
+                        ("d36-after-pause", {5: late2, 4: {"top": (28, 0, 0, 0, 1)}}),
+                        ("d36-in-pause", {4: {"top": (26, 2, 2, 0, 1)}}),
+                        ("d36-no-picture", {3: late2, 4: {"top": (0, 0, 0, 0, 0),
+                                                           "bottom": (0, 0, 0, 0, 0)}})):
+        a = app(name, seconds(10, extra) + t2)
+        expect(name, [P, a, g], 0, "perf: END sword-route-audio",
+               contains=("2+ late outside transition seconds 0, inside them 2 (D36)",))
+    # One second further out it fails, and names that second.
+    a = app("d36-two-out", seconds(10, {2: late2, 4: {"top": (28, 0, 0, 0, 1)}}) + t2)
+    expect("d36-two-out", [P, a, g], 0, "perf: SLOW sword-route-audio frames 120-180 guest:game 420.0",
+           contains=("2+ late outside transition seconds 2, inside them 0",))
+    a = app("d36-two-out-after", seconds(10, {6: late2, 4: {"top": (28, 0, 0, 0, 1)}}) + t2)
+    expect("d36-two-out-after", [P, a, g], 0,
+           "perf: SLOW sword-route-audio frames 360-420 guest:game 420.0")
+    # The second named is never a transition second: second 3 (before a pause) has the most late
+    # pictures, the 2+ late picture outside lies in second 8 with fewer.
+    over = {3: {"top": (26, 4, 4, 0, 0), "draw": 900.0}, 4: {"top": (28, 0, 0, 0, 1)},
+            8: {"top": (29, 1, 1, 0, 0), "draw": 300.0}}
+    a = app("d36-not-named", seconds(10, over) +
+            tail(screen("top", 2975, 10, 5, 5, 3), good_bottom, 0.05, 0))
+    expect("d36-not-named", [P, a, g], 0, "perf: SLOW sword-route-audio frames 480-540 app:draw 300.0")
 
     for f in fails:
         print(f)
