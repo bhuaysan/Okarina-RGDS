@@ -5,10 +5,14 @@
 // <GLES3/gl32.h>, D13); EGL's are tests/app/fake/EGL/egl.h.
 #include <EGL/egl.h>
 #include <GLES3/gl32.h>
+#include <dlfcn.h>
 #include <errno.h>
+#include <sched.h>
+#include <spawn.h>
 #include <string.h>
 #include <sys/resource.h>
 #include <time.h>
+#include <unistd.h>
 #include <android/native_window_jni.h>
 
 #include <algorithm>
@@ -163,6 +167,76 @@ extern "C" int setpriority(__priority_which_t which, id_t who, int prio) {
   g_nice_calls.emplace_back(int(who), prio);
   return 0;
 }
+// Round 155: the affinity calls app.cpp makes (run_cores), stood in for like the nice values:
+// the host's cores are not the RG DS's 4. Each thread or process may run on cores 0-3 until set;
+// pid 0 is the calling thread. affinity_calls() returns them as (thread or process, mask bits).
+std::mutex g_aff_mu;
+std::map<int, unsigned> g_aff;
+std::vector<std::pair<int, unsigned>> g_aff_calls;
+// Falsify round 155 (fake::affinity_default): the mask a thread or process nobody set has.
+std::atomic<unsigned> g_aff_default{0xfu};
+extern "C" int sched_setaffinity(pid_t pid, size_t size, const cpu_set_t* set) {
+  std::lock_guard<std::mutex> l(g_aff_mu);
+  unsigned bits = 0;
+  for (int c = 0; c < 32; ++c)
+    if (CPU_ISSET_S(c, size, set)) bits |= 1u << c;
+  if (bits == 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  const int who = pid == 0 ? int(gettid()) : int(pid);
+  g_aff[who] = bits;
+  g_aff_calls.emplace_back(who, bits);
+  return 0;
+}
+extern "C" int sched_getaffinity(pid_t pid, size_t size, cpu_set_t* set) {
+  std::lock_guard<std::mutex> l(g_aff_mu);
+  const auto it = g_aff.find(pid == 0 ? int(gettid()) : int(pid));
+  const unsigned bits = it != g_aff.end() ? it->second : g_aff_default.load();
+  CPU_ZERO_S(size, set);
+  for (int c = 0; c < 32; ++c)
+    if (bits & (1u << c)) CPU_SET_S(c, size, set);
+  return 0;
+}
+namespace fake {
+int affinity_calls(int* who, unsigned* bits, int max) {
+  std::lock_guard<std::mutex> l(g_aff_mu);
+  const int n = int(g_aff_calls.size());
+  for (int i = 0; i < n && i < max; ++i) who[i] = g_aff_calls[i].first, bits[i] = g_aff_calls[i].second;
+  return n;
+}
+unsigned affinity_of(int who) {
+  std::lock_guard<std::mutex> l(g_aff_mu);
+  const auto it = g_aff.find(who);
+  return it != g_aff.end() ? it->second : g_aff_default.load();
+}
+void affinity_default(unsigned bits) { g_aff_default.store(bits); }
+}  // namespace fake
+// Falsify round 155: posix_spawn passes through to the C library's, and records how many nice
+// values and masks app.cpp had set when it was called (fake::at_spawn), so that a test sees
+// whether the render thread's were set before the guest was spawned.
+std::atomic<int> g_spawn_nice{-1}, g_spawn_aff{-1};
+extern "C" int posix_spawn(pid_t* pid, const char* path, const posix_spawn_file_actions_t* actions,
+                           const posix_spawnattr_t* attr, char* const argv[], char* const envp[]) {
+  {
+    std::lock_guard<std::mutex> l(g_nice_mu);
+    g_spawn_nice.store(int(g_nice_calls.size()));
+  }
+  {
+    std::lock_guard<std::mutex> l(g_aff_mu);
+    g_spawn_aff.store(int(g_aff_calls.size()));
+  }
+  using Spawn = int (*)(pid_t*, const char*, const posix_spawn_file_actions_t*,
+                        const posix_spawnattr_t*, char* const[], char* const[]);
+  static const Spawn real = reinterpret_cast<Spawn>(dlsym(RTLD_NEXT, "posix_spawn"));
+  if (real == nullptr) return ENOSYS;
+  return real(pid, path, actions, attr, argv, envp);
+}
+namespace fake {
+void at_spawn(int* nice_calls, int* affinity_calls) {
+  *nice_calls = g_spawn_nice.load(), *affinity_calls = g_spawn_aff.load();
+}
+}  // namespace fake
 extern "C" int getpriority(__priority_which_t which, id_t who) {
   std::lock_guard<std::mutex> l(g_nice_mu);
   if (which != PRIO_PROCESS) {
