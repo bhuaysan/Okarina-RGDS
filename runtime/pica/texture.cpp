@@ -1,5 +1,7 @@
 #include "texture.h"
 
+#include <string.h>
+
 #include "pica.h"
 
 namespace pica {
@@ -17,22 +19,42 @@ uint8_t ext4(uint32_t v) { return uint8_t(v * 0x11); }
 uint8_t ext5(uint32_t v) { return uint8_t(v << 3 | v >> 2); }
 uint8_t ext6(uint32_t v) { return uint8_t(v << 2 | v >> 4); }
 
+// ETC1 (round 157): a block is decoded once, straight into the image. Its two subblocks' four
+// colours each are made first (the base colour plus each of the table's four modifiers, clamped),
+// then every pixel takes one of them by its two index bits. On the RG DS the decode was ~60 % of
+// a texture burst's time in scene 1 (docs/perf.md, round 157), every block decoded twice and
+// every channel of every pixel clamped on its own; the pixels are the same (t_texture's
+// etc1_reference compares them on random blocks).
+
+// The 64 bits as a little-endian word (gbatek "ETC1" numbers its bits, the Khronos text the same
+// bits of its big-endian word).
 uint64_t le64(const uint8_t* p) {
-  uint64_t v = 0;
-  for (int i = 7; i >= 0; --i) v = v << 8 | p[i];
+  uint64_t v;
+  memcpy(&v, p, 8);  // both sides little endian (AGENTS.md section 1)
   return v;
 }
 
-// One ETC1 block (the 64 bits as a little-endian word; gbatek "ETC1" numbers its bits, the
-// Khronos text the same bits of its big-endian word) to the 16 pixels of a 4x4 area, pixel
-// i = x * 4 + y, as RGBA at out[4 * i]; alpha[i] (4 bits, 0-15) is the pixel's alpha, or FF when
-// `alpha` is null. False for a differential colour outside 0..31 (undefined on the page).
-bool etc1_block(uint64_t b, const uint8_t* alpha, uint8_t* out) {
-  const bool flip = b >> 32 & 1, diff = b >> 33 & 1;
-  const uint32_t table[2] = {uint32_t(b >> 37 & 7), uint32_t(b >> 34 & 7)};
-  uint8_t base[2][3];  // R, G, B of the two subblocks
+// False for a differential colour outside 0..31 (undefined on the page): a block decode refuses.
+bool etc1_ok(uint64_t b) {
+  if (!(b >> 33 & 1)) return true;
   for (int c = 0; c < 3; ++c) {
     const int shift = 56 - 8 * c;  // red 56-63, green 48-55, blue 40-47
+    const int c1 = int(b >> (shift + 3) & 31);
+    int d = int(b >> shift & 7);
+    if (d >= 4) d -= 8;
+    if (c1 + d < 0 || c1 + d > 31) return false;
+  }
+  return true;
+}
+
+// The block's colours: palette[sub][neg * 2 + large] as RGBA words (R in the low byte), alpha 0.
+// etc1_ok(b) holds.
+void etc1_palette(uint64_t b, uint32_t palette[2][4]) {
+  const bool diff = b >> 33 & 1;
+  const uint32_t table[2] = {uint32_t(b >> 37 & 7), uint32_t(b >> 34 & 7)};
+  int base[2][3];  // R, G, B of the two subblocks
+  for (int c = 0; c < 3; ++c) {
+    const int shift = 56 - 8 * c;
     if (!diff) {
       base[0][c] = ext4(uint32_t(b >> (shift + 4) & 15));
       base[1][c] = ext4(uint32_t(b >> shift & 15));
@@ -40,32 +62,38 @@ bool etc1_block(uint64_t b, const uint8_t* alpha, uint8_t* out) {
       const int c1 = int(b >> (shift + 3) & 31);
       int d = int(b >> shift & 7);
       if (d >= 4) d -= 8;
-      if (c1 + d < 0 || c1 + d > 31) return false;
       base[0][c] = ext5(uint32_t(c1));
       base[1][c] = ext5(uint32_t(c1 + d));
     }
   }
-  for (int i = 0; i < 16; ++i) {
-    const int x = i >> 2, y = i & 3;
-    const int sub = (flip ? y : x) >= 2 ? 1 : 0;
-    const bool large = b >> i & 1, neg = b >> (16 + i) & 1;
-    const int m = (neg ? -1 : 1) * kMod[table[sub]][large ? 1 : 0];
-    for (int c = 0; c < 3; ++c) out[4 * i + c] = clamp8(base[sub][c] + m);
-    out[4 * i + 3] = alpha ? ext4(alpha[i]) : 255;
-  }
-  return true;
+  for (int sub = 0; sub < 2; ++sub)
+    for (int k = 0; k < 4; ++k) {  // k = neg * 2 + large
+      const int m = (k & 2 ? -1 : 1) * kMod[table[sub]][k & 1];
+      palette[sub][k] = uint32_t(clamp8(base[sub][0] + m)) |
+                        uint32_t(clamp8(base[sub][1] + m)) << 8 |
+                        uint32_t(clamp8(base[sub][2] + m)) << 16;
+    }
 }
 
-// Block k of an ETC1 (8 bytes) or ETC1A4 (16 bytes, the alpha word first) texture.
-bool load_block(bool with_alpha, const uint8_t* src, size_t k, uint8_t* out) {
-  const uint8_t* s = src + k * (with_alpha ? 16 : 8);
-  uint8_t alpha[16];
-  if (with_alpha) {
-    const uint64_t a = le64(s);
-    for (int i = 0; i < 16; ++i) alpha[i] = uint8_t(a >> (4 * i) & 15);
-    s += 8;
+// Decodes block b to the 4x4 pixels at `dst` (rows `stride` bytes apart). Pixel i = x * 4 + y
+// of the block takes index bits i (large) and 16 + i (negative); its subblock is the second
+// when x (y with the flip bit) is 2 or 3. `alpha`: the ETC1A4 word, pixel i's alpha in bits
+// 4i..4i+3, or 0 with `opaque` for ETC1 (alpha FF).
+void etc1_put(uint64_t b, uint64_t alpha, bool opaque, uint8_t* dst, size_t stride) {
+  uint32_t palette[2][4];
+  etc1_palette(b, palette);
+  const bool flip = b >> 32 & 1;
+  for (int y = 0; y < 4; ++y) {
+    uint32_t row[4];
+    for (int x = 0; x < 4; ++x) {
+      const int i = x * 4 + y;
+      const int sub = (flip ? y : x) >= 2 ? 1 : 0;
+      const uint32_t k = uint32_t(b >> (16 + i) & 1) << 1 | uint32_t(b >> i & 1);
+      const uint32_t a = opaque ? 255 : ext4(uint32_t(alpha >> (4 * i) & 15));
+      row[x] = palette[sub][k] | a << 24;
+    }
+    memcpy(dst + size_t(y) * stride, row, sizeof row);  // R, G, B, A in memory (little endian)
   }
-  return etc1_block(le64(s), with_alpha ? alpha : nullptr, out);
 }
 
 }  // namespace
@@ -92,19 +120,18 @@ TexResult texture_decode(uint32_t format, uint32_t w, uint32_t h, const uint8_t*
 
   if (format == kTexETC1 || format == kTexETC1A4) {
     const bool with_alpha = format == kTexETC1A4;
-    const size_t blocks = size_t(w / 4) * (h / 4);
-    uint8_t tmp[64];
+    const size_t blocks = size_t(w / 4) * (h / 4), step = with_alpha ? 16 : 8;
     for (size_t k = 0; k < blocks; ++k)  // a bad block anywhere: nothing is written
-      if (!load_block(with_alpha, src, k, tmp)) return TexResult::kBadBlock;
+      if (!etc1_ok(le64(src + k * step + (with_alpha ? 8 : 0)))) return TexResult::kBadBlock;
     for (size_t k = 0; k < blocks; ++k) {
-      // Four blocks to a tile in the order of a tile's pixels, tiles in rows (gbatek).
+      // Four blocks to a tile in the order of a tile's pixels, tiles in rows (gbatek); an
+      // ETC1A4 block is its alpha word, then the colour block.
       const uint32_t tile = uint32_t(k / 4), in = uint32_t(k % 4);
       const uint32_t bx = (tile % (w / 8)) * 2 + (in & 1), by = (tile / (w / 8)) * 2 + (in >> 1);
-      load_block(with_alpha, src, k, tmp);
-      for (int i = 0; i < 16; ++i) {
-        uint8_t* d = dst + 4 * (size_t(by * 4 + (i & 3)) * w + bx * 4 + (i >> 2));
-        for (int c = 0; c < 4; ++c) d[c] = tmp[4 * i + c];
-      }
+      const uint8_t* s = src + k * step;
+      const uint64_t alpha = with_alpha ? le64(s) : 0;
+      etc1_put(le64(s + (with_alpha ? 8 : 0)), alpha, !with_alpha,
+               dst + 4 * (size_t(by) * 4 * w + bx * 4), size_t(w) * 4);
     }
     return TexResult::kOk;
   }
