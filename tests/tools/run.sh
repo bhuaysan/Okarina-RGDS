@@ -658,6 +658,35 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     else
       echo "FAIL: t_lever_handover does not build:"; tail -n 5 "$LV/build.txt"; fail=1
     fi
+    # Falsification 162: t_lever_handover's hand-overs come from events and the virtual clock's
+    # wake times only. An owner chosen by an idle VBlank pair (idle_vblank) or an audio frame
+    # (idle_audio), D33, takes the same single signal in hand_over(); these programs reach both
+    # with guest threads blocked on them (t_clock_sleep_grid, t_wait_timeout_audio: timed waits
+    # across both, D30), and must pass with --lever 0 and 1 and print the same bytes both ways.
+    lv_ok=1
+    for p in t_clock_sleep_grid t_gsp_vblank t_dsp_sleep_wake t_wait_timeout_audio t_wait_timeout_vblank t_threads; do
+      if ! (cd tests/guest && "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --target=armv6k-none-eabi \
+            -mfpu=vfp -mfloat-abi=softfp -marm -nostdlib -static -fuse-ld=lld -Wl,-Ttext=0x100000,-n,--build-id=none \
+            -Wl,-N -Wl,-z,stack-size=0x4000 -O1 -ffreestanding -fno-builtin -Wall -Wextra -Werror \
+            -o "$OLDPWD/$LV/$p.elf" rt.s "$p.c" rt_mem.c) >>"$LV/build.txt" 2>&1; then
+        echo "      $p does not build: $(tail -n 1 "$LV/build.txt")"; lv_ok=0; continue
+      fi
+      for l in 0 1; do
+        rm -rf "$LV/save-$p-$l"; mkdir -p "$LV/save-$p-$l"
+        set +e
+        sh tools/run-guest.sh "$LV/$p.elf" 30 "$PTY_GUEST" --save-dir "$LV/save-$p-$l" --lever "$l" >"$LV/$p-$l.txt" 2>&1; echo "$?" >"$LV/$p-$l.rc"
+        set -e
+      done
+      if [ "$(cat "$LV/$p-0.rc")" -ne 0 ] || [ "$(cat "$LV/$p-1.rc")" -ne 0 ] || ! grep -aq '^debug: PASS ' "$LV/$p-1.txt" ||
+         grep -aq 'FAIL\|STOP' "$LV/$p-0.txt" "$LV/$p-1.txt" || ! cmp -s "$LV/$p-0.txt" "$LV/$p-1.txt"; then
+        echo "      $p (exit $(cat "$LV/$p-0.rc") $(cat "$LV/$p-1.rc")): $(grep -a 'FAIL\|STOP' "$LV/$p-1.txt" | head -n 1)"; lv_ok=0
+      fi
+    done
+    if [ "$lv_ok" -eq 1 ]; then
+      echo "ok:   lever bit 0: owners chosen by a VBlank pair, an audio frame or a timeout are woken - six programs pass with --lever 0 and 1, the same bytes"
+    else
+      echo "FAIL: lever bit 0 with VBlank, audio-frame and timeout hand-overs (falsification 162)"; fail=1
+    fi
   else
     echo "FAIL: the --lever test's smoke program does not build:"; tail -n 5 "$LV/build.txt"; fail=1
   fi
