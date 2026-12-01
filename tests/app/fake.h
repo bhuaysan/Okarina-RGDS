@@ -126,6 +126,12 @@ int nice_calls(int* who, int* value, int max);
 // never set).
 int affinity_calls(int* who, unsigned* bits, int max);
 unsigned affinity_of(int who);
+// Falsify round 155: the mask sched_getaffinity reads for a thread or process nobody set (cores
+// 0-3, 0xf, by default; another device's render thread may have more or other cores).
+void affinity_default(unsigned bits);
+// Falsify round 155: how many setpriority and sched_setaffinity calls app.cpp had made when it
+// last called posix_spawn (-1 each before the first spawn).
+void at_spawn(int* nice_calls, int* affinity_calls);
 // Round 130: with frame_timestamps(1), EGL_ANDROID_presentation_time and the compositor's timing
 // (1) or not (0, the default): a composition starts 8 ms before each refresh, and a swapped frame
 // is shown at the first refresh whose composition starts after the swap and that is at or after

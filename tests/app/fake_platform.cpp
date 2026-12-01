@@ -5,8 +5,10 @@
 // <GLES3/gl32.h>, D13); EGL's are tests/app/fake/EGL/egl.h.
 #include <EGL/egl.h>
 #include <GLES3/gl32.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <sched.h>
+#include <spawn.h>
 #include <string.h>
 #include <sys/resource.h>
 #include <time.h>
@@ -171,6 +173,8 @@ extern "C" int setpriority(__priority_which_t which, id_t who, int prio) {
 std::mutex g_aff_mu;
 std::map<int, unsigned> g_aff;
 std::vector<std::pair<int, unsigned>> g_aff_calls;
+// Falsify round 155 (fake::affinity_default): the mask a thread or process nobody set has.
+std::atomic<unsigned> g_aff_default{0xfu};
 extern "C" int sched_setaffinity(pid_t pid, size_t size, const cpu_set_t* set) {
   std::lock_guard<std::mutex> l(g_aff_mu);
   unsigned bits = 0;
@@ -188,7 +192,7 @@ extern "C" int sched_setaffinity(pid_t pid, size_t size, const cpu_set_t* set) {
 extern "C" int sched_getaffinity(pid_t pid, size_t size, cpu_set_t* set) {
   std::lock_guard<std::mutex> l(g_aff_mu);
   const auto it = g_aff.find(pid == 0 ? int(gettid()) : int(pid));
-  const unsigned bits = it != g_aff.end() ? it->second : 0xfu;
+  const unsigned bits = it != g_aff.end() ? it->second : g_aff_default.load();
   CPU_ZERO_S(size, set);
   for (int c = 0; c < 32; ++c)
     if (bits & (1u << c)) CPU_SET_S(c, size, set);
@@ -204,7 +208,33 @@ int affinity_calls(int* who, unsigned* bits, int max) {
 unsigned affinity_of(int who) {
   std::lock_guard<std::mutex> l(g_aff_mu);
   const auto it = g_aff.find(who);
-  return it != g_aff.end() ? it->second : 0xfu;
+  return it != g_aff.end() ? it->second : g_aff_default.load();
+}
+void affinity_default(unsigned bits) { g_aff_default.store(bits); }
+}  // namespace fake
+// Falsify round 155: posix_spawn passes through to the C library's, and records how many nice
+// values and masks app.cpp had set when it was called (fake::at_spawn), so that a test sees
+// whether the render thread's were set before the guest was spawned.
+std::atomic<int> g_spawn_nice{-1}, g_spawn_aff{-1};
+extern "C" int posix_spawn(pid_t* pid, const char* path, const posix_spawn_file_actions_t* actions,
+                           const posix_spawnattr_t* attr, char* const argv[], char* const envp[]) {
+  {
+    std::lock_guard<std::mutex> l(g_nice_mu);
+    g_spawn_nice.store(int(g_nice_calls.size()));
+  }
+  {
+    std::lock_guard<std::mutex> l(g_aff_mu);
+    g_spawn_aff.store(int(g_aff_calls.size()));
+  }
+  using Spawn = int (*)(pid_t*, const char*, const posix_spawn_file_actions_t*,
+                        const posix_spawnattr_t*, char* const[], char* const[]);
+  static const Spawn real = reinterpret_cast<Spawn>(dlsym(RTLD_NEXT, "posix_spawn"));
+  if (real == nullptr) return ENOSYS;
+  return real(pid, path, actions, attr, argv, envp);
+}
+namespace fake {
+void at_spawn(int* nice_calls, int* affinity_calls) {
+  *nice_calls = g_spawn_nice.load(), *affinity_calls = g_spawn_aff.load();
 }
 }  // namespace fake
 extern "C" int getpriority(__priority_which_t which, id_t who) {
