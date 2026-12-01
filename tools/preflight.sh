@@ -59,6 +59,8 @@ gate() { # gate <label> <expected verdict substring> <command...>
     # coverage the run did not have (the hosted runner skips the guest checks: no NDK).
     # The verdict line names each one (up to the first colon), so it cannot read as coverage.
     printf '%s\n' "$out" | grep '^skip ' | sed 's/^/      /' || true
+    # The fixture tests' time per area (tests/run.sh), so the slowest is visible here.
+    printf '%s\n' "$out" | grep '^time  area ' | sed 's/^/      /' || true
     skipnames=$(printf '%s\n' "$out" | grep '^skip ' | sed -e 's/^skip  *//' -e 's/:.*//' | sed ':a;N;$!ba;s/\n/; /g')
     [ -z "$skipnames" ] || skipped="$skipped; $skipnames"
   fi

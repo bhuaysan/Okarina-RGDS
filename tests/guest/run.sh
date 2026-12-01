@@ -69,18 +69,7 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     # --save-dir (docs/overnight/052-save-archive-read.md): every C program below gets a fresh,
     # not yet existing save directory under $FIX/save. A line "// save-file: <text>" in its
     # source puts <text> and a line break there as savedata/read.bin first.
-    save_dir() {  # <program name> <source>: prints the directory
-      mkdir -p "$FIX/save" && rm -rf "$FIX/save/$1"
-      sf=$(sed -n 's|^// save-file: ||p' "$2" | head -n 1)
-      if [ -n "$sf" ]; then mkdir -p "$FIX/save/$1/savedata" && printf '%s\n' "$sf" >"$FIX/save/$1/savedata/read.bin"; fi
-      # "// save-link: <name>" plants a symlink savedata/<name> -> read.bin, "// save-fifo: <name>"
-      # a FIFO: things only the host can make, which the guest must not follow or wait on.
-      sl=$(sed -n 's|^// save-link: ||p' "$2" | head -n 1)
-      if [ -n "$sl" ]; then mkdir -p "$FIX/save/$1/savedata" && ln -s read.bin "$FIX/save/$1/savedata/$sl"; fi
-      sp=$(sed -n 's|^// save-fifo: ||p' "$2" | head -n 1)
-      if [ -n "$sp" ]; then mkdir -p "$FIX/save/$1/savedata" && mkfifo "$FIX/save/$1/savedata/$sp"; fi
-      echo "$FIX/save/$1"
-    }
+    . tests/guest/save_dir.sh  # save_dir <program name> <source> (also used by run-one.sh)
     set +e
     sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --save-dir "" >"$FIX/guest-badsave.txt" 2>&1; g6=$?
     sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --save-dir "$FIX/save/x" --save-dir "$FIX/save/y" >"$FIX/guest-twosave.txt" 2>&1; g7=$?
@@ -218,14 +207,21 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
         echo "FAIL: guest refused the input script $script (exit $g14)"; tail -n 2 "$FIX/guest-docinput.txt"; fail=1
       fi
     done
+    # The programs below (t_, s_, x_, c_, f_) are all run here, at once: GUEST_JOBS at a time
+    # (default: nproc; GUEST_JOBS=1 is serial). run-one.sh gives each its own log, exit code and
+    # save directory; the loops below judge them in the old order, so the output is unchanged.
+    # A program that did not run has no .rc file, and its loop says FAIL.
+    rm -f "$FIX"/guest-[tsxcf]_*.rc
+    ls tests/guest/[tsxcf]_*.c 2>/dev/null | sed 's|.*/||; s|\.c$||' >"$FIX/guest-jobs.txt"
+    export FIX ROMFS
+    xargs -P "${GUEST_JOBS:-$(nproc)}" -n 1 sh tests/guest/run-one.sh <"$FIX/guest-jobs.txt" ||
+      { echo "FAIL: tests/guest/run-one.sh failed for a program"; fail=1; }
     # The C tests (tests/guest/guest_test.h). Adding tests/guest/t_<name>.c is all it takes:
     # it must end with PASS("<name>"), print no FAIL and reach no STOP.
     for src in tests/guest/t_*.c; do
       [ -e "$src" ] || continue
-      tname=$(basename "$src" .c); short=${tname#t_}; save=$(save_dir "$tname" "$src")
-      set +e
-      sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$save" >"$FIX/guest-$tname.txt" 2>&1; grc=$?
-      set -e
+      tname=$(basename "$src" .c); short=${tname#t_}
+      grc=$(cat "$FIX/guest-$tname.rc" 2>/dev/null || echo missing)
       if [ "$grc" -eq 0 ] && grep -q "^debug: PASS $short\$" "$FIX/guest-$tname.txt" &&
          ! grep -q 'FAIL\|STOP' "$FIX/guest-$tname.txt"; then
         echo "ok:   guest test $short"
@@ -293,14 +289,7 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
       if [ -z "$want" ]; then
         echo "FAIL: $src has no first-line '// expect-stop: <text>' comment"; fail=1; continue
       fi
-      save=$(save_dir "$tname" "$src")
-      set +e
-      if [ -e "tests/guest/$tname.input" ]; then
-        sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$save" --input-script "tests/guest/$tname.input" >"$FIX/guest-$tname.txt" 2>&1; grc=$?
-      else
-        sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$save" >"$FIX/guest-$tname.txt" 2>&1; grc=$?
-      fi
-      set -e
+      grc=$(cat "$FIX/guest-$tname.rc" 2>/dev/null || echo missing)
       stopline=$(grep -a '^guest: STOP ' "$FIX/guest-$tname.txt" | head -n 1)
       if [ "$grc" -eq 3 ] && printf '%s\n' "$stopline" | grep -aqF -- "$want" &&
          ! grep -q '^debug: PASS\|^debug: FAIL' "$FIX/guest-$tname.txt"; then
@@ -316,10 +305,7 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
     for src in tests/guest/x_*.c; do
       [ -e "$src" ] || continue
       tname=$(basename "$src" .c)
-      set +e
-      sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" >"$FIX/guest-$tname.txt" 2>&1
-      set -e
-      if grep -q "^debug: FAIL $tname.c:" "$FIX/guest-$tname.txt" &&
+      if [ -e "$FIX/guest-$tname.rc" ] && grep -q "^debug: FAIL $tname.c:" "$FIX/guest-$tname.txt" &&
          ! grep -q '^debug: PASS' "$FIX/guest-$tname.txt"; then
         echo "ok:   guest program $tname fails as it must"
       else
@@ -333,13 +319,7 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
     for src in tests/guest/c_*.c; do
       [ -e "$src" ] || continue
       tname=$(basename "$src" .c)
-      set +e
-      if [ -e "tests/guest/$tname.input" ]; then
-        (ulimit -c 0; sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --input-script "tests/guest/$tname.input" >"$FIX/guest-$tname.txt" 2>&1); grc=$?
-      else
-        (ulimit -c 0; sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" >"$FIX/guest-$tname.txt" 2>&1); grc=$?
-      fi
-      set -e
+      grc=$(cat "$FIX/guest-$tname.rc" 2>/dev/null || echo missing)
       if [ "$grc" -eq 139 ] && grep -aq '^debug: VRAM read$' "$FIX/guest-$tname.txt" &&
          ! grep -aq '^debug: PASS\|^debug: FAIL\|^guest: STOP' "$FIX/guest-$tname.txt"; then
         echo "ok:   guest program $tname is killed as it must be"
@@ -358,20 +338,9 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
       if [ -z "$n" ]; then
         echo "FAIL: $src has no first-line '// frames: <n>' comment"; fail=1; continue
       fi
-      save=$(save_dir "$tname" "$src")
-      # Round 113: a second line "// romfs: tree" gives the program tests/guest/romfs_tree.py's
-      # image, a RomFS with a directory tree, instead of the pattern of romfs.bin.
-      romfs=$ROMFS
-      if [ "$(sed -n '2p' "$src")" = "// romfs: tree" ]; then
-        romfs="$FIX/guest/romfs-tree.bin:$(cat "$FIX/guest/romfs-tree.range")"
-      fi
-      set +e
-      if [ -e "tests/guest/$tname.input" ]; then
-        sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --romfs "$romfs" --save-dir "$save" --frames "$n" --input-script "tests/guest/$tname.input" >"$FIX/guest-$tname.txt" 2>&1; grc=$?
-      else
-        sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --romfs "$romfs" --save-dir "$save" --frames "$n" >"$FIX/guest-$tname.txt" 2>&1; grc=$?
-      fi
-      set -e
+      # (Round 113: a second line "// romfs: tree" gives the program a RomFS with a directory
+      # tree: run-one.sh passes it tests/guest/romfs_tree.py's image.)
+      grc=$(cat "$FIX/guest-$tname.rc" 2>/dev/null || echo missing)
       last=$(grep -a '^guest: ' "$FIX/guest-$tname.txt" | tail -n 1)
       if [ "$grc" -eq 4 ] && [ "$last" = "guest: END after $n frames" ] &&
          grep -aq "^debug: PASS $short\$" "$FIX/guest-$tname.txt" &&
