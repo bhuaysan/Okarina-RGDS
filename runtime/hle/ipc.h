@@ -139,7 +139,8 @@ bool threads_frames_set(const char* text, const char** why);
 // decimal number; the app passes its --ei lever extra here. Without it every bit is 0. Called by
 // main() before the game starts; false, with *why the reason, if it is not a decimal number or
 // names a bit no lever has. threads.cpp.
-constexpr uint32_t kLeversKnown = 0;
+constexpr uint32_t kLeverOneWake = 1u << 0;   // a hand-over wakes only the new owner (threads.cpp)
+constexpr uint32_t kLeversKnown = kLeverOneWake;
 bool lever_set(const char* text, const char** why);
 
 // The guest's --capture argument: a directory (made if missing) that receives capture.bin and
