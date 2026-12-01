@@ -52,7 +52,7 @@ MAIN=$(cd "$COMMON/.." && pwd)
 # frames-dir (<f>-top-device.png, <f>-bottom-device.png, cropped from the device's screenshots as a
 # device round writes them; f = 136 266 616, the frames they were TAKEN at, since D33, round 156;
 # a set from before D33 held 120 250 600 and is refused, below) against a device set (default the
-# accepted <main>/build/golden/title-device/), per channel at TOL. No guest run and no renderer
+# accepted <main>/build/golden/title-device-d33/, ROADMAP D35; the pre-D33 title-device/ is kept), per channel at TOL. No guest run and no renderer
 # probe: both sides are the device's pixels. When frames-dir holds a renderer.txt it must equal
 # the set's. Since D33 the set must say it was taken at the shifted frames (frames.txt, "shift 16"),
 # and its files and the frames-dir's are named by those frames (136, 266, 616); an older set is refused with one ERROR line. Same last lines and exits as above.
@@ -60,7 +60,7 @@ if [ "${1:-}" = "--device" ]; then
   [ "$MAKE" -eq 0 ] || err "--make and --device do not go together"
   DEV=${2:-}
   [ -n "$DEV" ] && [ -d "$DEV" ] || err "--device needs the directory of the device's frames"
-  SET=${3:-$MAIN/build/golden/title-device}
+  SET=${3:-$MAIN/build/golden/title-device-d33}
   # The device set was taken at frames 120/250/600 before D33 (round 154); since then the same
   # moments of the boot are 136/266/616. Until the set is re-taken on the device, comparing is
   # comparing wrong frames: refuse (a set whose frames.txt says 'shift 16' is current).

@@ -6,7 +6,7 @@
 #   1. the real program, 60 frames: exit 4 and `guest: END after 60 frames`
 #   2. tools/golden-check.sh against the accepted host set (build/golden/title-host/)
 #   3. tools/golden-check.sh --device: the RG DS's frames in $DEVICE_FRAMES against the device set
-#      ($DEVICE_SET, default the accepted build/golden/title-device/); without DEVICE_FRAMES a skip
+#      ($DEVICE_SET, default the accepted build/golden/title-device-d33/, D35); without DEVICE_FRAMES a skip
 #   4. the run checks (ROADMAP item 79): every tests/rom/checks/<name>.sh. A check gets the paths
 #      in its environment (ELF, GUEST, ROM, OUT: its own empty directory) and prints, last, the
 #      line its first `# expect: <line>` comment names; anything else is a FAIL. A check that
