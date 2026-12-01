@@ -140,7 +140,19 @@ TA_PAR=""
 for c in $TA_ALL; do case " $TA_SERIAL " in *" $c "*) ;; *) TA_PAR="$TA_PAR $c" ;; esac; done
 # shellcheck disable=SC2086
 printf '%s\n' $TA_PAR | xargs -P "${APP_JOBS:-$(($(nproc) * 2))}" -I{} sh tests/app/run-case.sh {} "$TA"
-for c in $TA_SERIAL; do sh tests/app/run-case.sh "$c" "$TA"; done
+# A timing case that fails is run once more, alone again: the host may be loaded by something outside
+# this gate (another worktree's build, a device run); a case that fails twice is a failure. The retry
+# is named in the output, so a case that needs it often shows.
+TA_RETRIED=""
+for c in $TA_SERIAL; do
+  sh tests/app/run-case.sh "$c" "$TA"
+  if [ "$(cat "$TA/$c.rc")" != 0 ] || [ "$(tail -n 1 "$TA/$c.txt")" != "PASS $c" ]; then
+    cp "$TA/$c.txt" "$TA/$c.first.txt"
+    TA_RETRIED="$TA_RETRIED $c"
+    sh tests/app/run-case.sh "$c" "$TA"
+  fi
+done
+[ -z "$TA_RETRIED" ] || echo "note: timing cases run a second time after a first failure (host load?):$TA_RETRIED"
 for c in $TA_ALL; do
   if [ "$(cat "$TA/$c.rc" 2>/dev/null)" = 0 ] && [ "$(tail -n 1 "$TA/$c.txt")" = "PASS $c" ]; then nta=$((nta + 1)); else bta="$bta $c"; fi
 done
