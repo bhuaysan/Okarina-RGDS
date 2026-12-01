@@ -29,6 +29,8 @@
 enum { kPage = 4096 };
 static volatile uint8_t* g_base;
 static volatile uint32_t g_faults;
+// A static bionic executable on ARM wants a TLS segment aligned to 32; this makes it one.
+static __thread char g_tls_pad[1] __attribute__((aligned(32), used));
 
 static uint64_t now_ns(void) {
   struct timespec t;
@@ -94,6 +96,7 @@ static double compares(const uint8_t* a, const uint8_t* b, uint32_t pages, uint3
 }
 
 int main(int argc, char** argv) {
+  g_tls_pad[0] = 1;
   const uint32_t pages = argc > 1 ? (uint32_t)atoi(argv[1]) : 2048;
   const int reps = argc > 2 ? atoi(argv[2]) : 7;
   if (pages < 128 || reps < 1 || reps > 64) { fprintf(stderr, "usage: faultbench [pages>=128] [repeats 1..64]\n"); return 2; }

@@ -2,7 +2,7 @@
 # Round 164 (ROADMAP item 107, lever 2): the write fault's round-trip cost on the RG DS.
 #
 # Usage: sh tools/faultbench.sh [--host] [pages] [repeats]
-# Builds tools/faultbench.c as an armv7 Android executable (the NDK's armv7a-linux-androideabi24
+# Builds tools/faultbench.c as an armv7 Android executable (the NDK's armv7a-linux-androideabi29
 # clang: the guest's own ABI), pushes it to /data/local/tmp/oot3ds/ (the only place this repository
 # writes on the device), runs it, prints its lines and removes it. With --host it builds and runs
 # it with the host's cc instead (a smoke test; the numbers are the host's). The device serial is
@@ -22,9 +22,9 @@ if [ "$host" = 1 ]; then
   exec "$out/faultbench-host" "$pages" "$reps"
 fi
 NDK=${ANDROID_NDK:-/home/ben/Tools/android-sdk/ndk/27.2.12479018}
-CC=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi24-clang
+CC=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi29-clang
 ADB=${DM_ADB:-/home/ben/Tools/android-sdk/platform-tools/adb}
-"$CC" -O2 -Wall -Wextra -Werror -o "$out/faultbench-arm" "$here/faultbench.c"
+"$CC" -O2 -static -Wall -Wextra -Werror -o "$out/faultbench-arm" "$here/faultbench.c"
 dir=/data/local/tmp/oot3ds
 "$ADB" shell "mkdir -p $dir"
 "$ADB" push "$out/faultbench-arm" "$dir/faultbench" >/dev/null
