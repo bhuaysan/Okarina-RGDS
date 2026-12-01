@@ -958,7 +958,11 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
     fi
     # --- falsification of round 150: the record where the shipped cases give no evidence --------
     # (gap) b_hid_record with the stick along Y alone (CPAD 0 80) from the start and one sample
-    # only once the app read frame 30, the touch of pixel (0, 0) alone (only touch_down changes):
+    # only once the app read frame 31 (never 30: the guest publishes pair 30's frame and then, in
+    # the same idle, takes pair 30's input, so a sample the app writes on reading frame 30 is taken
+    # at pair 30 or 31 as the two threads happen to run, and at pair 30 it comes before the
+    # program's OpenFile of frame 30, which the record then never writes; a sample written on
+    # reading frame 31 is taken at pair 31 or 32, after that open in every interleaving), the touch of pixel (0, 0) alone (only touch_down changes):
     # the three OpenFiles of frames 6, 6 and 30 are all pending when that line comes, so it must
     # count from the last (30); a record file that existed,
     # longer than the record, is made anew. (sleep) b_apt_boundary_sleep with SLEEP and a HOME
@@ -973,7 +977,7 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
     RF=$LV/rec150f; rm -rf "$RF"; mkdir -p "$RF"
     for c in gap sleep again; do
       case $c in
-        gap) prog=b_hid_record; n=40; smp="0x001 0 0 cpad=0,80 at=30:0x001:0:1:0,80"
+        gap) prog=b_hid_record; n=40; smp="0x001 0 0 cpad=0,80 at=31:0x001:0:1:0,80"
              awk 'BEGIN { for (i = 1; i <= 2000; ++i) print "9 none" }' >"$RF/$c.input" ;;
         sleep) prog=b_apt_boundary_sleep; n=50; smp="0 0 0 event=sleep later=15:home" ;;
         again) prog=b_apt_boundary; n=30; smp="0 0 0 event=home later=6:home" ;;
