@@ -268,6 +268,14 @@ time per block, at the `guest: MEASURE` line's end ("in the game: dsp ... ms per
 write-fault handler over the block: N faults, U us"; the per-frame "write faults" figure
 before it is their mean), with the DSP's audio frames' time; without `--measure`
 it reads no clock.
+Round 164 adds a second line per block, `guest: MEASURE faults frames <a>-<b>, per frame: …`
+(`--measure` only; the first line is unchanged): faults, distinct pages faulted, re-faults (a page
+that faulted earlier in the same frame, after a re-guard between GX commands), distinct pages
+adjacent to an earlier faulted page of the frame, the hot pages (distinct pages that also
+faulted in the previous frame, with their share), and the re-guard's `mprotect` calls, pages,
+multi-page calls, bridgeable calls (the call starts at most 8 pages after the compare's previous
+one, over pages that are all guarded: one call could have covered both) and time (the compare
+stage's total keeps that time). A frame is the span between two `capture_frame` calls.
 
 ## 7. Writing a service-call handler
 

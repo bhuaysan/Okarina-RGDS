@@ -28,6 +28,7 @@ ta_case "docs guest tools" "tools/run-guest.sh"
 ta_case "docs tools" "tools/device-suite.sh" "tools/device-runall.sh"
 ta_case "docs app tools" "tools/perf-attribute.py"
 ta_case "docs tools" "tools/perf-check.sh"
+ta_case "docs tools" "tools/faultbench.c" "tools/faultbench.sh"
 ta_case "recomp docs" "recomp/isa.cpp"
 ta_case "romtool recomp docs" "romtool/src/romtool.cpp"
 ta_case "pica docs app guest" "runtime/pica/draw.cpp"
@@ -704,6 +705,17 @@ if python3 tests/tools/perf-tools-check.py "$FIX/perf-tools" >"$FIX/perf-tools.t
   echo "ok:   tools/perf-attribute.py and tools/perf-check.sh on synthetic logs: $(tail -n 1 "$FIX/perf-tools.txt" | sed 's/.*PASS //')"
 else
   echo "FAIL: the perf tools' check:"; sed 's/^/      /' "$FIX/perf-tools.txt" | tail -n 12; fail=1
+fi
+
+# --- round 164 (ROADMAP item 107): tools/faultbench.c, the write fault's cost, on the host --------
+# --host builds and runs it with the host's cc: the eight lines, each a positive number, and the
+# faults it counted equal the pages it wrote (the program exits 2 otherwise).
+if FB_OUT="$FIX/faultbench" sh tools/faultbench.sh --host 256 1 >"$FIX/faultbench.txt" 2>&1 &&
+   [ "$(grep -c '^faultbench: ' "$FIX/faultbench.txt")" = 9 ] &&
+   awk '/^faultbench: (fault_|guard_|memcmp_)/ { if (!($3 > 0)) bad = 1; n++ } END { exit (bad || n != 8) }' "$FIX/faultbench.txt"; then
+  echo "ok:   tools/faultbench.sh --host: eight positive timings, the faults counted as written"
+else
+  echo "FAIL: tools/faultbench.sh --host:"; sed 's/^/      /' "$FIX/faultbench.txt" | tail -n 12; fail=1
 fi
 
 # --- round 152 (ROADMAP item 112): tools/device-measure.sh against a fake adb ---------------------

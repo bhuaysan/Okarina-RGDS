@@ -1,0 +1,51 @@
+// frames: 4
+#include "cfg_test.h"
+#include "dma_test.h"
+
+// Round 164 (ROADMAP item 107, lever 2): --measure's second line, "guest: MEASURE faults ...",
+// counts the write faults' shape and the re-guard (capture.cpp, FaultShape). Under --capture
+// --measure 1 (tests/guest/run.sh) each frame has a line, and this program writes a known pattern
+// of heap pages P0..P7 (0x1000 bytes each, 0x14000000 + 0x1000 * n). A RequestDMA compares the
+// dirty pages and guards them again, so a page written after it faults once more.
+//   frame 0: the first compare guards P0..P7 (not in a window).
+//   frame 1: write P0, P1; DMA (compare: P0+P1 guarded in one call of two pages); write P0 again
+//            (a re-fault) and P4. Faults 4, distinct 3 (P0 P1 P4), re-faults 1, adjacent 1 (P1),
+//            hot 0. Guard calls 1, pages 2, multi-page 1, bridgeable 0.
+//   frame 2: DMA first (compare: P0 and P4 guarded again, two calls, the second bridgeable over
+//            the guarded P1..P3), write P4, P0, P2, DMA (compare: three single-page calls, P2 and
+//            P4 each bridgeable over one guarded page). Faults 3, distinct 3, re-faults 0,
+//            adjacent 0, hot 2 (P0, P4).
+//   frame 3: nothing written: no faults, and a DMA that compares no page.
+#define HEAP ((volatile uint8_t*)DT_LINEAR)
+#define PAGE(n) (HEAP + 0x1000 * (n))
+
+static void dma_wait(void) {
+  dma_entry(GSP_QUEUE[0], DT_LINEAR, DT_VRAM + 0x100, 0x40, 0);
+  GSP_QUEUE[1] = 1;
+  CHECK(gsp_trigger(dt_gsp) == 0);
+  CHECK(vb_wait(vb_done) == 0);                       // the idle that delivers the DMA's end
+}
+static void idle(void) { CHECK(vb_wait(vb_done) == 0); }   // the idle that raises the VBlank pair
+
+void test_main(void) {
+  dt_setup(1);
+  struct Regs more = {{0x10003, 0, 0, 0x6000, 3, 0}};   // P2..P7
+  svc_call(0x01, &more);
+  vb_done = gsp_new_event();
+  CHECK(vb_start_reader() == 0);
+  for (uint32_t n = 0; n < 8; ++n) PAGE(n)[0] = (uint8_t)(n + 1);
+  dma_wait();                                         // frame 0: P0..P7 compared and guarded
+  idle();
+  PAGE(0)[1] = 1; PAGE(1)[1] = 1;                     // frame 1
+  dma_wait();
+  PAGE(0)[2] = 2; PAGE(4)[2] = 2;
+  idle();
+  dma_wait();                                         // frame 2
+  PAGE(4)[3] = 3; PAGE(0)[3] = 3; PAGE(2)[3] = 3;
+  dma_wait();
+  idle();
+  dma_wait();                                         // frame 3
+  idle();
+  PASS("measure_shape");
+  for (;;) vb_wait(vb_done);                          // the next idle is the END
+}

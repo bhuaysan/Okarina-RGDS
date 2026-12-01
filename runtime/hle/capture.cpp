@@ -140,6 +140,27 @@ volatile uint32_t g_fault_count = 0;   // tracked writes let through (--measure)
 // the two never overlap (a 64-bit store is two on this CPU).
 volatile uint64_t g_fault_ns = 0;
 
+// Round 164 (ROADMAP item 107, lever 2): with --measure the shape of the faults and of the
+// re-guard, summed over the run; all of it is touched only while g_measure != 0 (no clock for it
+// in the handler, one load and a branch otherwise). A "frame" is the span between two
+// capture_frame calls. g_seen_now bit i: page i faulted in this frame; g_seen_prev: in the last.
+struct FaultShape {
+  uint64_t distinct = 0;     // first fault of a page in a frame
+  uint64_t refault = 0;      // a fault on a page that already faulted in the same frame
+  uint64_t hot = 0;          // distinct pages that had also faulted in the previous frame
+  uint64_t adjacent = 0;     // distinct pages whose neighbour page had faulted in the frame
+  uint64_t guards = 0;       // re-guard mprotect calls (guard())
+  uint64_t guard_pages = 0;  // the pages they covered
+  uint64_t guard_multi = 0;  // calls that covered a run of more than one page
+  uint64_t guard_bridge = 0; // calls starting within kBridge pages after the compare's previous call
+                             // over pages that are all guarded: one call could have covered both
+  uint64_t guard_ns = 0;     // their time (the mprotect only)
+};
+FaultShape g_shape, g_shape_from;   // g_shape_from: at the window's start
+uint32_t g_seen_now[kPages / 32], g_seen_prev[kPages / 32];
+uint32_t g_guard_last_to = 0;   // the page after the previous guard() call of this compare, 0: none
+constexpr uint32_t kBridge = 8;
+
 bool bit(const uint32_t* set, uint32_t i) { return ((set[i >> 5] >> (i & 31)) & 1u) != 0; }
 void bit_set(uint32_t* set, uint32_t i) { set[i >> 5] |= 1u << (i & 31); }
 void bit_clear(uint32_t* set, uint32_t i) { set[i >> 5] &= ~(1u << (i & 31)); }
@@ -174,7 +195,18 @@ void on_sigsegv(int, siginfo_t* info, void*) {
     const uint32_t i = (addr - kLinear) / kPage;
     if (bit(g_guarded, i) && guest_range_writable(kLinear + i * kPage, kPage) && unguard(i)) {
       g_fault_count = g_fault_count + 1;
-      if (t0 != 0) g_fault_ns = g_fault_ns + (now_ns() - t0);
+      if (t0 != 0) {
+        if (bit(g_seen_now, i)) {
+          ++g_shape.refault;
+        } else {
+          bit_set(g_seen_now, i);
+          ++g_shape.distinct;
+          if (bit(g_seen_prev, i)) ++g_shape.hot;
+          if ((i > 0 && bit(g_seen_now, i - 1)) || (i + 1 < kPages && bit(g_seen_now, i + 1)))
+            ++g_shape.adjacent;
+        }
+        g_fault_ns = g_fault_ns + (now_ns() - t0);
+      }
       errno = saved;
       return;
     }
@@ -323,9 +355,12 @@ void measure_reset(uint64_t at, uint32_t frame) {
   g_pages = g_commands = g_bytes = 0;
   g_faults = g_fault_count;
   g_dsp_ns = 0, g_fault_ns_from = g_fault_ns;   // round 151
+  g_shape_from = g_shape;
 }
 void measure_frame(uint32_t frame) {
   if (g_measure == 0) return;
+  memcpy(g_seen_prev, g_seen_now, sizeof g_seen_now);   // the frame that ends here is the previous one
+  memset(g_seen_now, 0, sizeof g_seen_now);
   const uint64_t t = now_ns();
   if (g_measure_at == 0) return measure_reset(t, frame);   // the first window starts here
   const uint32_t n = frame - g_measure_from;
@@ -345,6 +380,22 @@ void measure_frame(uint32_t frame) {
           double(g_pages) / n, double(g_fault_count - g_faults) / n, double(g_bytes) / n,
           double(g_dsp_ns) / f, unsigned(g_fault_count - g_faults),
           double(g_fault_ns - g_fault_ns_from) / 1e3);
+  const FaultShape& s1 = g_shape;
+  const FaultShape& s0 = g_shape_from;
+  const double distinct = double(s1.distinct - s0.distinct);
+  const double guards = double(s1.guards - s0.guards);
+  fprintf(stderr,
+          "guest: MEASURE faults frames %u-%u, per frame: %.1f faults, %.1f distinct pages, %.1f "
+          "re-faults, %.1f adjacent to an earlier page | hot pages %.1f of those %.1f (%.1f%%) | "
+          "re-guard per frame: %.1f mprotect calls, %.1f pages, %.1f multi-page, %.1f bridgeable, "
+          "%.3f ms (%.1f us a call)\n",
+          g_measure_from, frame - 1, double(g_fault_count - g_faults) / n, distinct / n,
+          double(s1.refault - s0.refault) / n, double(s1.adjacent - s0.adjacent) / n,
+          double(s1.hot - s0.hot) / n, distinct / n,
+          distinct > 0 ? 100.0 * double(s1.hot - s0.hot) / distinct : 0.0, guards / n,
+          double(s1.guard_pages - s0.guard_pages) / n, double(s1.guard_multi - s0.guard_multi) / n,
+          double(s1.guard_bridge - s0.guard_bridge) / n, double(s1.guard_ns - s0.guard_ns) / f,
+          guards > 0 ? double(s1.guard_ns - s0.guard_ns) / 1e3 / guards : 0.0);
   measure_reset(t, frame);
 }
 
@@ -395,8 +446,19 @@ void shadow_grow(uint32_t end) {
 // Write-protects pages [from, to) (indices) that a compare left equal to the shadow.
 void guard(uint32_t from, uint32_t to) {
   if (from == to) return;
+  const uint64_t t0 = stage_start();
   if (mprotect(reinterpret_cast<void*>(kLinear + from * kPage), (to - from) * kPage, PROT_READ) != 0)
     fail("cannot write-protect the linear heap");
+  if (g_measure != 0) {
+    g_shape.guard_ns += now_ns() - t0;
+    ++g_shape.guards;
+    g_shape.guard_pages += to - from;
+    if (to - from > 1) ++g_shape.guard_multi;
+    bool bridge = g_guard_last_to != 0 && from > g_guard_last_to && from - g_guard_last_to <= kBridge;
+    for (uint32_t k = g_guard_last_to; bridge && k < from; ++k) bridge = bit(g_guarded, k);
+    if (bridge) ++g_shape.guard_bridge;
+    g_guard_last_to = to;
+  }
   for (uint32_t i = from; i < to; ++i) bit_set(g_guarded, i);
 }
 
@@ -421,6 +483,7 @@ void record_changes() {
   const uint32_t pages = (end - kLinear) / kPage;
   uint32_t next = 0;                  // the page after the last one compared
   uint32_t guard_from = 0, guard_to = 0;   // the pages to guard, a run of indices
+  g_guard_last_to = 0;
   for (uint32_t w = 0; w < (pages + 31) / 32; ++w) {
     for (uint32_t bits = g_dirty[w]; bits != 0; bits &= bits - 1) {
       const uint32_t i = w * 32 + uint32_t(__builtin_ctz(bits));
