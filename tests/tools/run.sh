@@ -644,4 +644,16 @@ else
   echo "FAIL: the device-profile check:"; sed 's/^/      /' "$FIX/device-profile.txt" | tail -n 12; fail=1
 fi
 
+# --- round 161 (ROADMAP item 119, D38): tools/replay-same.sh on synthetic recordings --------------
+# (tests/tools/replay-same-check.py): the same build is SAME; a pica-replay changed on purpose (a
+# wrapper rewriting one frame's bottom screen) is EQUIVALENT for one channel by 3, DIFFERENT for one
+# by 40 and for an 8x8 block by 8, and a missing capture or binary, an unknown ref, frames only one
+# build shows and a stopped replay are ERROR (exit 3), never SAME.
+if python3 tests/tools/replay-same-check.py "$FIX/replay-same" >"$FIX/replay-same.txt" 2>&1 &&
+   tail -n 1 "$FIX/replay-same.txt" | grep -q '^REPLAY SAME CHECK: PASS [0-9]* cases$'; then
+  echo "ok:   tools/replay-same.sh: SAME, EQUIVALENT, DIFFERENT, ERROR on synthetic recordings: $(tail -n 1 "$FIX/replay-same.txt" | sed 's/.*PASS //')"
+else
+  echo "FAIL: the replay-same check:"; sed 's/^/      /' "$FIX/replay-same.txt" | tail -n 12; fail=1
+fi
+
 area_done tools
