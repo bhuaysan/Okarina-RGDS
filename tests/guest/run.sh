@@ -1226,7 +1226,7 @@ PY
   fi
 fi
 
-# --- round 164 (ROADMAP item 107, lever 2): --measure's second line counts the faults' shape and the
+# --- --measure's second line counts the faults' shape and the
 # re-guard. f_measure_shape writes a known pattern (its header comment); under --capture --measure 1
 # the frames 1-3 have the counts below, and without --measure no "MEASURE" line is printed at all.
 if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/f_measure_shape.elf" ]; then
@@ -1244,15 +1244,15 @@ pat = re.compile(r"frames (\d+)-(\d+), per frame: ([0-9.]+) faults, ([0-9.]+) di
                  r"([0-9.]+) bridgeable, ([0-9.]+) ms \(([0-9.]+) us a call\)$")
 got = [pat.search(l) for l in lines]
 want = [  # faults distinct refaults adjacent hot calls pages multi bridge
-    (4, 3, 1, 1, 0, 1, 2, 1, 0),
-    (3, 3, 0, 0, 2, 5, 5, 0, 3),
+    (2, 1, 1, 0, 0, 1, 8, 1, 0),
+    (2, 2, 0, 0, 1, 2, 16, 2, 0),
     (0, 0, 0, 0, 0, 0, 0, 0, 0)]
 ok = len(lines) == 3 and all(got)
 if ok:
     for m, w in zip(got, want):
         g = tuple(float(m.group(k)) for k in (3, 4, 5, 6, 7, 10, 11, 12, 13))
         ok = ok and g == tuple(float(x) for x in w)
-    ok = ok and float(got[1].group(9)) > 66 and float(got[1].group(9)) < 67 and float(got[1].group(14)) > 0
+    ok = ok and float(got[1].group(9)) == 50.0 and float(got[1].group(14)) > 0
 print(1 if ok else 0)
 PY
 )
@@ -1262,6 +1262,52 @@ PY
   else
     echo "FAIL: --measure's fault shape (exit $msr, $ms0r, counts $ms_ok):"; grep -a '^guest: MEASURE faults\|^debug:' "$FIX/guest-measure-shape.txt" | tail -n 5; fail=1
   fi
+fi
+
+# --- capture.cpp's write tracking: fault ahead and the bridged re-guard. f_fault_ahead under
+# --capture --measure 1: each frame's faults and re-guard calls and pages as its header comment
+# says; f_bridge_limit likewise (the bridge spans 8 guarded pages, not 9; the 8th page ahead of a
+# fault is dirty, its write without a fault is recorded); the two c_ programs, killed under
+# --capture as without it (their header comments).
+if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/f_fault_ahead.elf" ] && [ -e "$FIX/guest/f_bridge_limit.elf" ] &&
+   [ -e "$FIX/guest/c_ahead_freed.elf" ] && [ -e "$FIX/guest/c_bridge_freed.elf" ]; then
+  rm -rf "$FIX/cap-fa" "$FIX/cap-fbl" "$FIX/cap-fca" "$FIX/cap-fcb"
+  set +e
+  sh tools/run-guest.sh "$FIX/guest/f_fault_ahead.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 5 --capture "$FIX/cap-fa" --measure 1 >"$FIX/guest-fa.txt" 2>&1; echo "$?" >"$FIX/guest-fa.rc"
+  sh tools/run-guest.sh "$FIX/guest/f_bridge_limit.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-fbl" --measure 1 >"$FIX/guest-fbl.txt" 2>&1; echo "$?" >"$FIX/guest-fbl.rc"
+  (ulimit -c 0; sh tools/run-guest.sh "$FIX/guest/c_ahead_freed.elf" 30 "$FIX/guest/guest" --capture "$FIX/cap-fca" >"$FIX/guest-fa-a.txt" 2>&1); far=$?
+  (ulimit -c 0; sh tools/run-guest.sh "$FIX/guest/c_bridge_freed.elf" 30 "$FIX/guest/guest" --capture "$FIX/cap-fcb" >"$FIX/guest-fa-b.txt" 2>&1); fbr=$?
+  set -e
+  fa_ok=$(python3 - "$FIX/guest-fa.txt" "$FIX/guest-fbl.txt" <<'PY'
+import re, sys
+pat = re.compile(r"per frame: ([0-9.]+) faults, .* re-guard per frame: ([0-9.]+) mprotect calls, ([0-9.]+) pages,")
+want = {  # per frame 1..: faults, guard calls, guard pages
+    0: [(2, 1, 18), (3, 3, 3), (2, 1, 19), (0, 0, 0)],
+    1: [(2, 1, 26), (2, 2, 18), (0, 0, 0)]}
+ok = True
+for k, path in enumerate(sys.argv[1:3]):
+    got = [pat.search(l) for l in open(path, errors="replace") if l.startswith("guest: MEASURE faults ")]
+    ok = ok and len(got) == len(want[k]) and all(got) and \
+        [tuple(float(m.group(j)) for j in (1, 2, 3)) for m in got] == [tuple(float(x) for x in w) for w in want[k]]
+print(1 if ok else 0)
+PY
+)
+  if [ "$(cat "$FIX/guest-fa.rc")" -eq 4 ] && [ "$(cat "$FIX/guest-fbl.rc")" -eq 4 ] &&
+     grep -aqx 'debug: PASS fault_ahead' "$FIX/guest-fa.txt" && grep -aqx 'debug: PASS bridge_limit' "$FIX/guest-fbl.txt" &&
+     [ "$fa_ok" = 1 ]; then
+    echo "ok:   a write fault unguards up to 8 pages ahead and the re-guard bridges up to 8 guarded pages (fewer faults and mprotect calls), stops at a freed or read-only page, not 9 pages"
+  else
+    echo "FAIL: the fault ahead and the bridged re-guard (exit $(cat "$FIX/guest-fa.rc") $(cat "$FIX/guest-fbl.rc"), counts $fa_ok):"; grep -a '^guest: MEASURE faults\|^debug:' "$FIX/guest-fa.txt" "$FIX/guest-fbl.txt" | cut -c1-160 | tail -n 10; fail=1
+  fi
+  for c in a b; do
+    eval "rc=\$f${c}r"
+    if [ "$rc" -eq 139 ] && grep -aq '^debug: VRAM read$' "$FIX/guest-fa-$c.txt" &&
+       ! grep -aq '^debug: PASS\|^debug: FAIL\|^guest: STOP' "$FIX/guest-fa-$c.txt"; then
+      echo "ok:   under --capture the access to a freed linear page still kills the process ($c)"
+    else
+      echo "FAIL: c_ahead_freed / c_bridge_freed ($c) under --capture was not killed (exit $rc):"; tail -n 3 "$FIX/guest-fa-$c.txt"; fail=1
+    fi
+  done
 fi
 
 # (4) Review 136, capture: the first and last byte of a page and of a 32-byte block of the linear
