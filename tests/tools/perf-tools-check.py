@@ -236,6 +236,7 @@ def expect(name, args, code, last, contains=()):
 
 
 def main():
+    global cases
     d = sys.argv[1]
     os.makedirs(d, exist_ok=True)
     P = "sword-route-audio"
@@ -619,6 +620,30 @@ def main():
     if not any("draw same" in l or "same draw" in l for l in out):
         fails.append("FAIL check-last: the draw was not compared with the last row's 4.08: %s"
                      % " / ".join(out)[:400])
+
+    # Round 156: the owner's scenes are profiles of docs/perf.md like the others: attribution accepts
+    # them (the tool reads the names from that file's Profiles table), perf-check compares against
+    # the last Log row whose Setting starts with the scene's name, and a fourth scene is refused.
+    for sc in ("p5-scene1", "p5-scene2", "p5-scene3"):
+        a = app("end-" + sc, seconds(10, {3: {"underruns": 2}, 4: {"top": (28, 0, 0, 0, 1)}}) +
+                tail(good_top, good_bottom, 0.05, 2))
+        expect("end-" + sc, [sc, a, g], 0, "perf: END " + sc)
+        md_sc = os.path.join(d, "perf-" + sc + ".md")
+        with open(md_sc, "w") as f:
+            f.write("## Log\n\n| Date | Commit | Milestone | Scene | Setting | fps p50 | fps p95 | "
+                    "frame p95 | RSS | GPU | Throttled |\n")
+            f.write((row % "4.08").replace("`sword-route-audio`", "`" + sc + "`"))
+        cases += 1
+        a = app("check-" + sc, seconds(3) + tail(screen("top", 9920, 50, 0, 30, 3, two=9920, intervals=10000),
+                                                  screen("bottom", 9930, 40, 0, 30, 3, two=9930,
+                                                         intervals=10000),
+                                                  0.09, 52, stages=(8.31, 4.08, 1.20, 1.56), fps=29.77))
+        p = subprocess.run(["sh", CHECK, sc, a], capture_output=True, text=True,
+                           env=dict(os.environ, PERF_MD=md_sc))
+        lastl = p.stdout.splitlines()[-1] if p.stdout else ""
+        if p.returncode != 0 or not lastl.startswith("perf: CHECK " + sc + " same"):
+            fails.append("FAIL check-%s: exit %d, last [%s]; %s" % (sc, p.returncode, lastl, p.stderr.strip()[:200]))
+    expect("scene4-refused", ["p5-scene4", a, g], 2, None)
 
     for f in fails:
         print(f)
