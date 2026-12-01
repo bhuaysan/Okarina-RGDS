@@ -49,6 +49,7 @@ struct GuestThread {
   uint32_t mutexes;      // how many mutexes it holds
   uint32_t entry, stack_top, arg;
   pthread_t host;        // not for the main thread (slot 0), which is not ours to join
+  pthread_cond_t turn;   // signalled when it becomes g_owner; only this thread waits on it
   void* sigstack;        // its signal stack (malloc); freed only after the host thread is joined
 };
 
@@ -63,7 +64,10 @@ Exited g_exited[kMaxThreads];
 uint32_t g_exited_count = 0;
 
 pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;   // protects everything below
-pthread_cond_t g_turn = PTHREAD_COND_INITIALIZER;
+// Each thread waits for its turn on its own GuestThread::turn, and a hand-over signals only the
+// new owner's: no thread wakes only to find it is not the owner and sleep again, which cost about
+// a third of the guest's CPU while one shared condition variable was broadcast (docs/perf.md,
+// p5-scene2 by part). Who becomes g_owner does not depend on how the wake-up is delivered.
 GuestThread* g_threads[kMaxThreads];
 GuestThread* g_owner = nullptr;
 uint64_t g_seq = 0;
@@ -77,6 +81,10 @@ uint32_t g_vblank_woken = 0;
 uint32_t g_audio_woken = 0;
 // The VBlank pairs raised so far, and --frames (0: no limit).
 uint32_t g_frames = 0, g_frames_max = 0;
+// --lever's mask (ipc.h kLever*, ROADMAP D39): set by main() before the game starts, read only.
+uint32_t g_lever = 0;
+// Whether a wake-up of a thread that is not g_owner was reported (once, wait_for_turn).
+bool g_woke_other = false;
 // The virtual clock that GetSystemTick reads (ledger A79): ARM11 ticks, 268,111,856 per second
 // (docs/reference/Hardware - 3dbrew.html), counted from 0 at the start of the process (A46).
 // It moves with the guest's progress only, never with host time, so that runs are the same:
@@ -354,7 +362,10 @@ void hand_over() {
     if ((g_vblank_woken >> g_owner->slot & 1) == 0) g_vblank_woken = 0;
     if ((g_audio_woken >> g_owner->slot & 1) == 0) g_audio_woken = 0;
   }
-  pthread_cond_broadcast(&g_turn);
+  // g_owner is not null here: the loop above ends only with an owner (or the run's end). Only
+  // a thread that holds g_lock as the owner changes g_owner, and the new owner holds it until it
+  // gives the lock away again, so the owner signalled here is still the owner when it wakes.
+  pthread_cond_signal(&g_owner->turn);
 }
 
 void make_ready(GuestThread* t) {
@@ -364,7 +375,19 @@ void make_ready(GuestThread* t) {
 }
 
 void wait_for_turn(GuestThread* t) {
-  while (g_owner != t) pthread_cond_wait(&g_turn, &g_lock);
+  while (g_owner != t) {
+    pthread_cond_wait(&t->turn, &g_lock);
+    // Only the new owner is signalled (hand_over), so this is a spurious wake-up (on bionic a
+    // signal that interrupts the futex wait returns 0) or a hand-over that signalled the wrong
+    // thread. Either way the loop waits again and the run is unchanged, so it is no failure: it
+    // is noted once, without FAIL, and tests/tools runs tests/guest/t_threads_handover.c and
+    // wants no such line, which a wrong signal on every hand-over cannot avoid.
+    if (g_owner != t && !g_woke_other) {
+      g_woke_other = true;
+      fprintf(stderr, "guest: hand-over: slot %u woke while slot %u owns the lock; it waits again\n",
+              unsigned(t->slot), unsigned(g_owner->slot));
+    }
+  }
 }
 
 bool try_acquire(KObject* o, GuestThread* by) {   // a signalled object satisfies one waiter
@@ -446,6 +469,7 @@ bool thread_created_and_running(const KObject* thread) {
 
 void threads_init() {
   GuestThread* t = new GuestThread{};
+  pthread_cond_init(&t->turn, nullptr);
   t->object = object_new(ObjKind::thread);
   t->object->p = t;
   t->priority = kMainPriority;
@@ -465,6 +489,22 @@ bool threads_frames_set(const char* text, const char** why) {
     return false;
   }
   g_frames_max = n;
+  return true;
+}
+
+bool lever_set(const char* text, const char** why) {
+  uint32_t n = 0, digits = 0;
+  for (; text[digits] >= '0' && text[digits] <= '9' && digits < 10; ++digits)
+    n = n * 10 + uint32_t(text[digits] - '0');
+  if (digits == 0 || digits > 9 || text[digits] != '\0') {
+    *why = "not a whole number from 0 to 999999999";
+    return false;
+  }
+  if ((n & ~kLeversKnown) != 0) {
+    *why = "a bit no lever has";
+    return false;
+  }
+  g_lever = n;
   return true;
 }
 
@@ -617,6 +657,7 @@ void svc_create_thread(GuestCpu* cpu) {
   memset(reinterpret_cast<void*>(kTlsBase + slot * kTlsSize), 0, kTlsSize);
 
   GuestThread* t = new GuestThread{};
+  pthread_cond_init(&t->turn, nullptr);   // before its host thread can wait on it
   t->object = object_new(ObjKind::thread);
   t->object->p = t;
   t->slot = slot;
@@ -659,6 +700,7 @@ void svc_exit_thread(GuestCpu*) {
   if (me->slot != 0) g_exited[g_exited_count++] = Exited{me->host, me->sigstack};
   hand_over();
   pthread_mutex_unlock(&g_lock);
+  pthread_cond_destroy(&me->turn);   // nobody waits on it: only its own thread ever does
   delete me;
   pthread_exit(nullptr);
 }

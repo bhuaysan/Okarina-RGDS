@@ -604,8 +604,93 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
   else
     echo "FAIL: the pty test's guest or hang program does not build:"; tail -n 5 "$PTY/build.txt"; fail=1
   fi
+  # --- the guest's --lever <mask> (ROADMAP D39) and run-guest.sh's GUEST_LEVER ------------------
+  # (tests/guest/run.sh was another round's): a mask is a decimal number of known lever bits
+  # (runtime/hle/ipc.h kLeversKnown; bit 0 is retired, so 1 is refused), given once; GUEST_LEVER
+  # appends it to every run; a lever changes no line of the log (smoke.s with and without
+  # --lever 0).
+  LV=$PTY/lever; mkdir -p "$LV"
+  if "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --target=armv6k-none-eabi -mfpu=vfp \
+       -mfloat-abi=softfp -marm -nostdlib -static -fuse-ld=lld -Wl,-Ttext=0x100000,-n,--build-id=none \
+       -Wl,-z,stack-size=0x4000 -o "$LV/smoke.elf" tests/guest/smoke.s >"$LV/build.txt" 2>&1; then
+    lv_ok=1
+    for bad in x "" 1000000000 -1 1 2 4294967295; do
+      set +e
+      sh tools/run-guest.sh "$LV/smoke.elf" 30 "$PTY_GUEST" --lever "$bad" >"$LV/bad.txt" 2>&1; rc=$?
+      set -e
+      if [ "$rc" -ne 2 ] || ! grep -q '^guest: FAIL lever: ' "$LV/bad.txt" || grep -q '^guest: enter' "$LV/bad.txt"; then
+        echo "      --lever '$bad': exit $rc, $(tail -n 1 "$LV/bad.txt")"; lv_ok=0
+      fi
+    done
+    set +e
+    sh tools/run-guest.sh "$LV/smoke.elf" 30 "$PTY_GUEST" --lever 0 --lever 0 >"$LV/twice.txt" 2>&1; r1=$?
+    GUEST_LEVER=x sh tools/run-guest.sh "$LV/smoke.elf" 30 "$PTY_GUEST" >"$LV/env.txt" 2>&1; r2=$?
+    sh tools/run-guest.sh "$LV/smoke.elf" 30 "$PTY_GUEST" >"$LV/off.txt" 2>&1; r3=$?
+    GUEST_LEVER=0 sh tools/run-guest.sh "$LV/smoke.elf" 30 "$PTY_GUEST" >"$LV/zero.txt" 2>&1; r4=$?
+    set -e
+    if [ "$lv_ok" -eq 1 ] && [ "$r1" -eq 2 ] && grep -q '^usage: guest <code.elf> .*\[--lever <mask>\]' "$LV/twice.txt" &&
+       [ "$r2" -eq 2 ] && grep -q '^guest: FAIL lever: not a whole number from 0 to 999999999$' "$LV/env.txt" &&
+       [ "$r3" -eq 0 ] && [ "$r4" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$LV/off.txt" &&
+       cmp -s "$LV/off.txt" "$LV/zero.txt"; then
+      echo "ok:   the guest's --lever: a bad or second mask refused, GUEST_LEVER passed on by run-guest.sh, --lever 0 changes no line of the log"
+    else
+      echo "FAIL: the guest's --lever (exit $r1 $r2 $r3 $r4):"; tail -n 2 "$LV/twice.txt" "$LV/env.txt" "$LV/zero.txt" | sed 's/^/      /'; fail=1
+    fi
+    # A hand-over wakes only the new owner (runtime/hle/threads.cpp): tests/guest/t_threads_handover.c,
+    # built as tests/guest/build.sh builds a t_ program, passes and prints no "guest: hand-over:"
+    # line (a woken non-owner; a lone spurious wake-up is harmless to the run, so the guest does
+    # not call it FAIL, and the guest suite alone would not see it).
+    if (cd tests/guest && "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --target=armv6k-none-eabi \
+          -mfpu=vfp -mfloat-abi=softfp -marm -nostdlib -static -fuse-ld=lld -Wl,-Ttext=0x100000,-n,--build-id=none \
+          -Wl,-N -Wl,-z,stack-size=0x4000 -O1 -ffreestanding -fno-builtin -Wall -Wextra -Werror \
+          -o "$OLDPWD/$LV/t_threads_handover.elf" rt.s t_threads_handover.c rt_mem.c) >>"$LV/build.txt" 2>&1; then
+      mkdir -p "$LV/save-ho"
+      set +e
+      sh tools/run-guest.sh "$LV/t_threads_handover.elf" 30 "$PTY_GUEST" --save-dir "$LV/save-ho" >"$LV/handover.txt" 2>&1; rc=$?
+      set -e
+      if [ "$rc" -eq 0 ] && grep -q '^debug: PASS threads_handover$' "$LV/handover.txt" &&
+         ! grep -q 'FAIL\|STOP\|^guest: hand-over:' "$LV/handover.txt"; then
+        echo "ok:   t_threads_handover: a hand-over wakes only the new owner (no guest: hand-over line)"
+      else
+        echo "FAIL: t_threads_handover (exit $rc):"; grep -a 'FAIL\|STOP\|PASS\|hand-over' "$LV/handover.txt" | sed 's/^/      /' | head -n 4; fail=1
+      fi
+    else
+      echo "FAIL: t_threads_handover does not build:"; tail -n 5 "$LV/build.txt"; fail=1
+    fi
+    # Falsification 162: t_lever_handover's hand-overs come from events and the virtual clock's
+    # wake times only. An owner chosen by an idle VBlank pair (idle_vblank) or an audio frame
+    # (idle_audio), D33, takes the same single signal in hand_over(); these programs reach both
+    # with guest threads blocked on them (t_clock_sleep_grid, t_wait_timeout_audio: timed waits
+    # across both, D30), and must pass; since 5052d82 the one-owner wake is always on (--lever 1 is refused), so one run each.
+    lv_ok=1
+    for p in t_clock_sleep_grid t_gsp_vblank t_dsp_sleep_wake t_wait_timeout_audio t_wait_timeout_vblank t_threads; do
+      if ! (cd tests/guest && "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --target=armv6k-none-eabi \
+            -mfpu=vfp -mfloat-abi=softfp -marm -nostdlib -static -fuse-ld=lld -Wl,-Ttext=0x100000,-n,--build-id=none \
+            -Wl,-N -Wl,-z,stack-size=0x4000 -O1 -ffreestanding -fno-builtin -Wall -Wextra -Werror \
+            -o "$OLDPWD/$LV/$p.elf" rt.s "$p.c" rt_mem.c) >>"$LV/build.txt" 2>&1; then
+        echo "      $p does not build: $(tail -n 1 "$LV/build.txt")"; lv_ok=0; continue
+      fi
+      for l in 0; do
+        rm -rf "$LV/save-$p-$l"; mkdir -p "$LV/save-$p-$l"
+        set +e
+        sh tools/run-guest.sh "$LV/$p.elf" 30 "$PTY_GUEST" --save-dir "$LV/save-$p-$l" --lever "$l" >"$LV/$p-$l.txt" 2>&1; echo "$?" >"$LV/$p-$l.rc"
+        set -e
+      done
+      if [ "$(cat "$LV/$p-0.rc")" -ne 0 ] || ! grep -aq '^debug: PASS ' "$LV/$p-0.txt" ||
+         grep -aq 'FAIL\|STOP' "$LV/$p-0.txt"; then
+        echo "      $p (exit $(cat "$LV/$p-0.rc")): $(grep -a 'FAIL\|STOP' "$LV/$p-0.txt" | head -n 1)"; lv_ok=0
+      fi
+    done
+    if [ "$lv_ok" -eq 1 ]; then
+      echo "ok:   lever bit 0: owners chosen by a VBlank pair, an audio frame or a timeout are woken - six programs pass with the one-owner wake"
+    else
+      echo "FAIL: lever bit 0 with VBlank, audio-frame and timeout hand-overs (falsification 162)"; fail=1
+    fi
+  else
+    echo "FAIL: the --lever test's smoke program does not build:"; tail -n 5 "$LV/build.txt"; fail=1
+  fi
 else
-  echo "skip: run-guest.sh under a pty (no NDK, qemu-arm or pid namespace here)"
+  echo "skip: run-guest.sh under a pty and the guest's --lever (no NDK, qemu-arm or pid namespace here)"
 fi
 
 # --- round 151 (ROADMAP item 106): tools/perf-attribute.py on synthetic logs --------------------
