@@ -126,8 +126,8 @@ uint32_t g_shadow_size = 0;
 // svc_memory.cpp hands linear memory out upwards). Writes that do not fault: the kernel's own,
 // into a system call's buffer (EFAULT, docs/reference/read(2) - Linux man-pages 6.13.txt); the
 // one such call into guest memory is FSFile Read's pread, which calls
-// capture_will_write first (ledger A217). --lever bit 1 (below) keeps this invariant: a page
-// unguarded ahead of a fault is dirty, a freed or not-writable page is never unguarded, and a
+// capture_will_write first (ledger A217). The fault-ahead and the bridged re-guard (below) keep
+// this invariant: a page unguarded ahead of a fault is dirty, a freed or not-writable page is never unguarded, and a
 // bridged re-guard never makes a dirty or a freed page read-only. Soft-dirty bits and
 // userfaultfd's write protection were the other candidates; neither works on the RG DS's kernel
 // (review 186). That the store runs again after the handler returns is ledger A216.
@@ -167,9 +167,8 @@ bool bit(const uint32_t* set, uint32_t i) { return ((set[i >> 5] >> (i & 31)) & 
 void bit_set(uint32_t* set, uint32_t i) { set[i >> 5] |= 1u << (i & 31); }
 void bit_clear(uint32_t* set, uint32_t i) { set[i >> 5] &= ~(1u << (i & 31)); }
 
-// --lever bit 1 (ipc.h kLeverFaultAhead, ROADMAP item 107 lever 2): the fault path made cheaper,
-// the records unchanged. Round 164 measured p5-scene2 on the RG DS (docs/perf.md): 64.6 faults a
-// VBlank, 37.2 of the pages next to one faulted before in the frame; a fault's round trip costs
+// The fault path made cheaper, the records unchanged. Measured on p5-scene2 on the RG DS
+// (docs/perf.md, the write-fault path row): 64.6 faults a VBlank, 37.2 of the pages next to one faulted before in the frame; a fault's round trip costs
 // 17.4-30.6 us, a 4 KiB compare 1.75-3.9 us, and an mprotect about the same for 1 page or 8.
 // (a) Fault ahead: the handler unguards the faulting page and up to kAhead pages after it in the
 //     same mprotect call, each guarded and writable guest memory (the run stops at the first that
@@ -181,17 +180,16 @@ void bit_clear(uint32_t* set, uint32_t i) { set[i >> 5] &= ~(1u << (i & 31)); }
 //     one call replaces two. A freed page (PROT_NONE, svc_memory.cpp) keeps a stale guard bit,
 //     hence the writable check: a bridge never makes a freed or a dirty page read-only.
 // Both keep the invariant of the write tracking (below): every page below g_seen_end is guarded,
-// dirty or freed. Read once per compare (record_changes), before any guard and so any fault.
-bool g_ahead = false;
+// dirty or freed.
 // ASSUMPTION: the game fills linear-heap buffers upwards, so the pages after a faulting one are
-// written soon after; flips if the faults a VBlank do not fall with the lever. A host run of
+// written soon after; flips if the faults a VBlank do not fall with the fault-ahead. A host run of
 // p5-scene2's input (6731 frames, --capture): of the pages whose neighbour faulted earlier in the
 // frame, 216803 had the one below, 36453 the one above (upwards, hence no downward run); faults a
-// VBlank 64.6 without the lever, with K = 2/4/8/16: 33.2/25.8/19.4/14.7, pages compared 92/113/
+// VBlank 64.6 without it, with K = 2/4/8/16: 33.2/25.8/19.4/14.7, pages compared 92/113/
 // 147/208 (65 without). At the RG DS's costs (a fault 17.4-30.6 us, a compare 1.75-3.9 us) K = 8
 // saves the most: 45 faults less for 82 compares more; K = 16 saves 5 faults more for 61 compares.
 constexpr uint32_t kAhead = 8;
-constexpr uint32_t kBridgeMax = kBridge;   // round 164: mprotect of 8 pages costs as much as of 1
+constexpr uint32_t kBridgeMax = kBridge;   // mprotect of 8 pages costs as much as of 1 (same row)
 
 // Pages [i, i + n) (all guarded) become writable and dirty in one call; false if mprotect refused.
 bool unguard_run(uint32_t i, uint32_t n) {
@@ -210,7 +208,6 @@ bool unguard(uint32_t i) { return unguard_run(i, 1); }
 // guarded and writable guest memory, at most kAhead of them.
 uint32_t ahead_run(uint32_t i) {
   uint32_t n = 1;
-  if (!g_ahead) return n;
   while (n <= kAhead && i + n < kPages && bit(g_guarded, i + n) &&
          guest_range_writable(kLinear + (i + n) * kPage, kPage))
     ++n;
@@ -539,7 +536,6 @@ void record_changes() {
   uint32_t next = 0;                  // the page after the last one compared
   uint32_t guard_from = 0, guard_to = 0;   // the pages to guard, a run of indices
   g_guard_last_to = 0;
-  g_ahead = lever_on(kLeverFaultAhead);
   for (uint32_t w = 0; w < (pages + 31) / 32; ++w) {
     for (uint32_t bits = g_dirty[w]; bits != 0; bits &= bits - 1) {
       const uint32_t i = w * 32 + uint32_t(__builtin_ctz(bits));
@@ -566,7 +562,7 @@ void record_changes() {
       }
       if (!guest_range_writable(page, kPage)) continue;
       bit_clear(g_dirty, i);
-      if (i != guard_to && !(g_ahead && bridgeable(guard_from, guard_to, i)))
+      if (i != guard_to && !bridgeable(guard_from, guard_to, i))
         guard(guard_from, guard_to), guard_from = i;
       guard_to = i + 1;
     }

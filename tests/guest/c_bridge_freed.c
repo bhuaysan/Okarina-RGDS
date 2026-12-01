@@ -1,12 +1,12 @@
 #include "dma_test.h"
 
-// --lever bit 1 (runtime/hle/ipc.h kLeverFaultAhead, capture.cpp (b)): the re-guard may bridge a
+// capture.cpp's write tracking (b): the re-guard may bridge a
 // gap of guarded pages with one mprotect(PROT_READ), never a freed page. P2 and P3 are committed
 // on their own; a compare guards P0..P3, then P2 is freed (PROT_NONE, svc_memory.cpp; its guard
 // bit stays). Writes to P1 and P3 fault, and the next compare guards P1 and P3 again: the gap P2
 // is freed, so a bridge over it would make it readable. The read of P2 must still kill the
 // process. tests/run.sh runs this program as every c_ program (without --capture), and
-// tests/guest/run.sh once more with --capture --lever 2: each run must end in SIGSEGV (exit 139)
+// tests/guest/run.sh once more with --capture: each run must end in SIGSEGV (exit 139)
 // after "debug: VRAM read", before any PASS.
 void test_main(void) {
   dt_setup(1);                                        // P0, P1
@@ -38,5 +38,5 @@ void test_main(void) {
   CHECK(vb_wait(vb_done) == 0);
   t_print("VRAM read");
   if (p2[0] == 0x12345678u) t_print("unreachable");   // the host kills the process here
-  PASS("c_lever_bridge_freed");   // reaching this line is the failure
+  PASS("c_bridge_freed");   // reaching this line is the failure
 }

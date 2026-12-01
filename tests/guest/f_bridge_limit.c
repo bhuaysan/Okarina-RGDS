@@ -2,19 +2,17 @@
 #include "cfg_test.h"
 #include "dma_test.h"
 
-// --lever bit 1 (runtime/hle/ipc.h kLeverFaultAhead, capture.cpp): the bridged re-guard (b) spans
+// capture.cpp's write tracking: the bridged re-guard (b) spans
 // a gap of at most kBridgeMax = 8 guarded pages, and a page unguarded ahead (a) up to the 8th
 // after the fault is dirty, so a write to it that does not fault is still recorded.
-// tests/guest/run.sh runs this program under --capture --measure 1 with --lever 0 and --lever 2,
-// reads each frame's "guest: MEASURE faults" line (faults, re-guard mprotect calls, pages) and
-// wants the two capture.bin byte-identical. Heap pages P0..P29 (0x1000 bytes each, 0x14000000 +
-// 0x1000 * n), all read-write.
+// tests/guest/run.sh runs this program under --capture --measure 1 and reads each frame's
+// "guest: MEASURE faults" line (faults, re-guard mprotect calls, pages). Heap pages P0..P29
+// (0x1000 bytes each, 0x14000000 + 0x1000 * n), all read-write.
 //   frame 0: every page written; the compare guards them (not in a window).
-//   frame 1: P0, P8, P17, P25 written. Lever 0: 4 faults, 4 guard calls of a page each. Lever 2:
-//            the fault on P0 unguards P0..P8, the one on P17 P17..P25 (P8 and P25, the 8th page
-//            ahead, are written without a fault): 2 faults; the gap P9..P16 is 8 guarded pages,
+//   frame 1: P0, P8, P17, P25 written. The fault on P0 unguards P0..P8, the one on P17
+//            P17..P25 (P8 and P25, the 8th page ahead, are written without a fault): 2 faults; the gap P9..P16 is 8 guarded pages,
 //            bridged: one guard call of 26 pages.
-//   frame 2: P0, P18, P26 written. Lever 0: 3 faults, 3 calls of a page each. Lever 2: 2 faults
+//   frame 2: P0, P18, P26 written: 2 faults
 //            (P0..P8, P18..P26); the gap P9..P17 is 9 pages, not bridged: 2 calls of 18 pages.
 //   frame 3: nothing written: no fault, no guard call.
 #define PAGE(n) ((volatile uint8_t*)(DT_LINEAR + 0x1000u * (n)))
@@ -46,6 +44,6 @@ void test_main(void) {
   dma_wait();                                         // frame 3
   idle();
   CHECK(PAGE(8)[1] == 8 && PAGE(25)[1] == 25 && PAGE(26)[2] == 26 && PAGE(29)[0] == 30);
-  PASS("lever_bridge_limit");
+  PASS("bridge_limit");
   for (;;) vb_wait(vb_done);                          // the next idle is the END
 }

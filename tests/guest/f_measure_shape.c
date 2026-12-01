@@ -2,19 +2,20 @@
 #include "cfg_test.h"
 #include "dma_test.h"
 
-// Round 164 (ROADMAP item 107, lever 2): --measure's second line, "guest: MEASURE faults ...",
+// --measure's second line, "guest: MEASURE faults ...",
 // counts the write faults' shape and the re-guard (capture.cpp, FaultShape). Under --capture
 // --measure 1 (tests/guest/run.sh) each frame has a line, and this program writes a known pattern
 // of heap pages P0..P7 (0x1000 bytes each, 0x14000000 + 0x1000 * n). A RequestDMA compares the
 // dirty pages and guards them again, so a page written after it faults once more.
 //   frame 0: the first compare guards P0..P7 (not in a window).
-//   frame 1: write P0, P1; DMA (compare: P0+P1 guarded in one call of two pages); write P0 again
-//            (a re-fault) and P4. Faults 4, distinct 3 (P0 P1 P4), re-faults 1, adjacent 1 (P1),
-//            hot 0. Guard calls 1, pages 2, multi-page 1, bridgeable 0.
-//   frame 2: DMA first (compare: P0 and P4 guarded again, two calls, the second bridgeable over
-//            the guarded P1..P3), write P4, P0, P2, DMA (compare: three single-page calls, P2 and
-//            P4 each bridgeable over one guarded page). Faults 3, distinct 3, re-faults 0,
-//            adjacent 0, hot 2 (P0, P4).
+//   frame 1: write P0, P1: the fault on P0 unguards P0..P7 (the fault ahead stops at the end of
+//            the heap), so P1 does not fault; DMA (compare: P0..P7 guarded in one call of eight
+//            pages); write P0 again (a re-fault, again P0..P7) and P4. Faults 2, distinct 1,
+//            re-faults 1, adjacent 0, hot 0. Guard calls 1, pages 8, multi-page 1, bridgeable 0.
+//   frame 2: DMA first (compare: P0..P7 guarded again, one call of 8 pages); write P4 (the fault
+//            unguards P4..P7), P0 (P0..P3, the run stops at the unguarded P4), P2 (no fault); DMA
+//            (compare: P0..P7 dirty, guarded in one call of 8 pages). Faults 2, distinct 2,
+//            re-faults 0, adjacent 0, hot 1 (P0, as in frame 1). Guard calls 2, pages 16.
 //   frame 3: nothing written: no faults, and a DMA that compares no page.
 #define HEAP ((volatile uint8_t*)DT_LINEAR)
 #define PAGE(n) (HEAP + 0x1000 * (n))

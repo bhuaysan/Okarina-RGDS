@@ -140,13 +140,10 @@ bool threads_frames_set(const char* text, const char** why);
 // main() before the game starts; false, with *why the reason, if it is not a decimal number or
 // names a bit no lever has. threads.cpp.
 // Retired bits, refused like any unknown one: 0 (a hand-over wakes only the new owner; always so
-// since its slice closed, threads.cpp hand_over).
-// Bit 1: the write tracking's fault-ahead and bridged re-guard (capture.cpp, ROADMAP item 107).
-constexpr uint32_t kLeverFaultAhead = 1u << 1;
-constexpr uint32_t kLeversKnown = kLeverFaultAhead;
+// since its slice closed, threads.cpp hand_over), 1 (the write tracking's fault-ahead and bridged
+// re-guard; always so, capture.cpp).
+constexpr uint32_t kLeversKnown = 0;
 bool lever_set(const char* text, const char** why);
-// Whether --lever set all bits of `bits` (0 before lever_set ran); threads.cpp.
-bool lever_on(uint32_t bits);
 
 // The guest's --capture argument: a directory (made if missing) that receives capture.bin and
 // index.bin, what the game hands to the GPU frame by frame (docs/pica-capture.md). Called by

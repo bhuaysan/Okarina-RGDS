@@ -1,11 +1,11 @@
 #include "dma_test.h"
 
-// --lever bit 1 (runtime/hle/ipc.h kLeverFaultAhead, capture.cpp (a)): a write fault on a guarded
+// capture.cpp's write tracking (a): a write fault on a guarded
 // page unguards the guarded, writable pages after it, never a freed one. P2 is committed on its
 // own, written, guarded by a compare and then freed (svc_memory.cpp maps it PROT_NONE; its guard
 // bit stays). A write to P1 faults; its run must stop at P2, so the write to P2 still kills the
 // process. tests/run.sh runs this program as every c_ program (without --capture), and
-// tests/guest/run.sh once more with --capture --lever 2: each run must end in SIGSEGV (exit 139)
+// tests/guest/run.sh once more with --capture: each run must end in SIGSEGV (exit 139)
 // after "debug: VRAM read", before any PASS.
 void test_main(void) {
   dt_setup(1);                                        // P0, P1
@@ -27,5 +27,5 @@ void test_main(void) {
   p1[1] = 1;                                          // faults; its run must not reach P2
   t_print("VRAM read");
   p2[1] = 1;                                          // the host kills the process here
-  PASS("c_lever_ahead_freed");   // reaching this line is the failure
+  PASS("c_ahead_freed");   // reaching this line is the failure
 }
