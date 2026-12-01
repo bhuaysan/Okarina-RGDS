@@ -95,6 +95,7 @@ struct Options {
   char input[256];  // round 094: the guest's --input-script, a name in `files`; "" = none
   char fault[32];   // round 105: a start-up failure to force (run()), "" = none
   int place;        // round 155: the threads' placement for the whole run (--ei place, Place)
+  int lever;        // the guest's --lever mask (--ei lever, ROADMAP D39); 0: not passed
 };
 
 ANativeWindow* g_window[2];  // under g_present_mu once the render thread runs
@@ -1578,8 +1579,15 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   posix_spawn_file_actions_adddup2(&actions, 1, 2);
   char* argv[] = {guest, image, const_cast<char*>("--frames"), frames,
                   const_cast<char*>("--save-dir"), save, const_cast<char*>("--boundary"), path,
-                  nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+                  nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                  nullptr, nullptr};
   int argc = 8;
+  char lever[16];
+  if (g_opt.lever != 0) {  // the guest refuses a bit no lever has (exit 2, its log says why)
+    snprintf(lever, sizeof lever, "%u", unsigned(g_opt.lever));
+    argv[argc++] = const_cast<char*>("--lever");
+    argv[argc++] = lever;
+  }
   if (g_opt.profile != 0) {  // round 089: the guest's stages, every 100 frames, into guest.log
     argv[argc++] = const_cast<char*>("--measure");
     argv[argc++] = const_cast<char*>("100");
@@ -1622,9 +1630,9 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
         r.run_nice_before, g != 0 ? ", failed for the guest: " : "", g != 0 ? strerror(g) : "");
   }
   LOG("guest started: %s pid %d (spawn %d), image %s, romfs %s, save %s, frames %s, wait %d ms, "
-      "swap interval %d, input %s, record %s", guest, int(child), sp, image,
+      "swap interval %d, input %s, record %s, lever %d", guest, int(child), sp, image,
       g_opt.romfs[0] ? romfs : "none", save, frames, g_opt.wait_ms, g_opt.interval,
-      g_opt.input[0] ? input : "none", recorded ? rec_input : "none");
+      g_opt.input[0] ? input : "none", recorded ? rec_input : "none", g_opt.lever);
   if (sp != 0) {
     child = -1;
     LOG("FAIL the guest could not be started: posix_spawn %d (%s)", sp, strerror(sp));
@@ -2291,7 +2299,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
     jstring save,
     jstring input,
     jstring fault,
-    jint quiet_ms, jint skip, jint counter_on, jint place) {
+    jint quiet_ms, jint skip, jint counter_on, jint place, jint lever) {
   if (g_run_id != 0) {
     LOG("start: run %llu is still held by an activity that has not ended: it is ended first",
         (unsigned long long)g_run_id);
@@ -2326,6 +2334,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
   g_opt.quiet_ms = quiet_ms;
   g_opt.skip = skip;
   g_opt.place = place & (kPlaceNice | kPlaceCores);  // round 155: Place bits, others ignored
+  g_opt.lever = lever;
   g_opt.display[0] = top_display, g_opt.display[1] = bottom_display;
   // Round 150: R3's counter, hidden at the start, and never shown in a measurement run - unless
   // --ei counter 1 asks for it (the device run's fix brief: item 110's cost row is measured with

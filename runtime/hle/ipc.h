@@ -135,6 +135,12 @@ bool fs_romfs_given();
 // Called by main() before the game starts; false, with *why the reason, if it is not such a
 // number. Without it the run never ends this way; threads.cpp.
 bool threads_frames_set(const char* text, const char** why);
+// The guest's --lever argument (ROADMAP D39): a mask of experimental levers, one bit each, as a
+// decimal number; the app passes its --ei lever extra here. Without it every bit is 0. Called by
+// main() before the game starts; false, with *why the reason, if it is not a decimal number or
+// names a bit no lever has. threads.cpp.
+constexpr uint32_t kLeversKnown = 0;
+bool lever_set(const char* text, const char** why);
 
 // The guest's --capture argument: a directory (made if missing) that receives capture.bin and
 // index.bin, what the game hands to the GPU frame by frame (docs/pica-capture.md). Called by

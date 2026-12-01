@@ -4,6 +4,8 @@
 #        defaults: 30 seconds, build/guest/guest; options (e.g. --romfs <file>:<offset>:<size>)
 #        go to the guest after the image, so seconds and guest-binary must be given first.
 #        The real program runs its main loop without end: give it --frames <n> (exit 4).
+#        GUEST_LEVER=<mask> in the environment appends --lever <mask> to the guest's options
+#        (ROADMAP D39, the app's --ei lever): a whole suite runs with a lever on by setting it once.
 # Exit code: the guest's own (docs/guest-process.md §3: 0 EXIT, 2 refused, 3 STOP, 4 END
 # after --frames), or 137 when the time limit killed it.
 #
@@ -32,6 +34,7 @@ if [ -z "${3:-}" ] && [ -e "$GUEST" ] &&
   echo "run-guest: warning: $GUEST is older than runtime/ sources — run sh tools/build-guest.sh" >&2
 fi
 if [ $# -gt 3 ]; then shift 3; else shift $#; fi
+if [ -n "${GUEST_LEVER:-}" ]; then set -- "$@" --lever "$GUEST_LEVER"; fi
 exec unshare -Urpf --mount-proc sh -c \
   'g=$1 i=$2 s=$3; shift 3; timeout --foreground -s KILL "$s" qemu-arm "$g" "$i" "$@"; exit $?' \
   run-guest "$GUEST" "$IMAGE" "$SECONDS_LIMIT" "$@"

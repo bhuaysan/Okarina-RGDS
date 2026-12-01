@@ -1,6 +1,6 @@
 // guest <code.elf> [--romfs <file>:<offset>:<size>] [--save-dir <dir>] [--frames <n>]
 //       [--input-script <file>] [--capture <dir>] [--boundary <file>] [--measure <n>]
-//       [--record-input <file>] [--gx-hash <n>]
+//       [--record-input <file>] [--gx-hash <n>] [--lever <mask>]
 //
 // Loads the decoded 3DS program and runs it natively. --romfs names the RomFS level-3 image in
 // the user's own file, as `romtool romfs-range` prints it; without it, opening the RomFS stops.
@@ -22,6 +22,9 @@
 // app (--boundary) as an --input-script that replays it; refused with --input-script.
 // --audio-out names a WAV file (32728 Hz, stereo, s16) that receives every audio frame the
 // DSP's mixer makes (round 098); without it nothing is written, and the run is the same.
+// --lever <mask> (ROADMAP D39) turns experimental levers on, one bit each (ipc.h kLever*); a lever
+// changes how fast the guest runs, never what it does, so nothing is printed and the log is the
+// same with and without it.
 // Every line this process prints about itself starts with "guest: "; the exit code says how
 // the run ended:
 //   0  the program called ExitProcess
@@ -46,7 +49,7 @@ int main(int argc, char** argv) {
   // Options after the image, each with its value, each at most once, in any order.
   const char* why = "";
   bool romfs = false, save_dir = false, frames = false, input = false, measure = false,
-       audio_out = false, record = false, gx_hash = false;
+       audio_out = false, record = false, gx_hash = false, lever = false;
   const char* capture = nullptr;
   const char* boundary = nullptr;
   bool svc_trace = false;
@@ -101,6 +104,12 @@ int main(int argc, char** argv) {
         fprintf(stderr, "guest: FAIL audio-out: %s\n", why);
         return 2;
       }
+    } else if (strcmp(argv[i], "--lever") == 0 && !lever) {
+      lever = true;   // nothing printed: the log is the same with and without a lever
+      if (!lever_set(argv[i + 1], &why)) {
+        fprintf(stderr, "guest: FAIL lever: %s\n", why);
+        return 2;
+      }
     } else if (strcmp(argv[i], "--capture") == 0 && capture == nullptr) {
       capture = argv[i + 1];   // opened just before the game starts, once nothing can refuse
     } else if (strcmp(argv[i], "--svc-trace") == 0 && !svc_trace) {
@@ -129,7 +138,7 @@ int main(int argc, char** argv) {
     fprintf(stderr, "usage: guest <code.elf> [--romfs <file>:<offset>:<size>] [--save-dir <dir>] "
                     "[--frames <n>] [--input-script <file>] [--capture <dir>] "
                     "[--boundary <file>] [--measure <n>] [--audio-out <file.wav>] [--svc-trace <file>] "
-                    "[--record-input <file>] [--gx-hash <n>]\n");
+                    "[--record-input <file>] [--gx-hash <n>] [--lever <mask>]\n");
     return 2;
   }
   Image image;

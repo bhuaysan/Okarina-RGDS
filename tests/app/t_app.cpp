@@ -170,6 +170,8 @@
 //                 that may run on 8 cores, or on 4 without core 3, is pinned nowhere (the PLACE
 //                 cores line says so) and its guest gets no mask, the nice values are still set;
 //                 a third run on cores 0-3 pins both and gives the render thread 0-3 back
+//   lever         --ei lever 5 reaches the guest as --lever 5, --ei lever 0 passes no --lever
+//                 (ROADMAP D39); the guest started line names the mask
 //   timer-fails   --ei profile 1 where the timer query's begin fails (the RG DS since round 107):
 //                 the timer is turned off by name and every frame replays, END ok
 // How a run ended, for the player (round 118; Main.java shows Main.ended()):
@@ -204,7 +206,7 @@ extern "C" jlong Java_dev_oot3dnative_app_Main_start(
     jstring files, jstring libs, jint frames, jint interval, jint warmup_s, jint measure_s,
     jint wait_ms, jint depthcheck, jint profile, jint audio, jint audio_hw, jstring image,
     jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms, jint skip,
-    jint counter, jint place);
+    jint counter, jint place, jint lever);
 extern "C" void Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_oot3dnative_app_Input_touch(JNIEnv*, jclass, jboolean, jfloat, jfloat);
 extern "C" void Java_dev_oot3dnative_app_Input_mark(JNIEnv*, jclass);
@@ -253,6 +255,7 @@ struct Args {
   const char* input = "";                    // round 150: the input script's name; "" = none
   int counter = 0;                           // round 150: --ei counter
   int place = 0;                             // round 155: --ei place
+  int lever = 0;                             // --ei lever (ROADMAP D39)
 };
 
 JNIEnv g_env;
@@ -264,7 +267,7 @@ jlong start(const Args& a) {
       &g_env, nullptr, reinterpret_cast<jobject>(&g_surface[0]),
       reinterpret_cast<jobject>(&g_surface[1]), 2, 0, js(g_files), js(g_libs), a.frames, a.interval, a.warmup, a.measure,
       100, a.depthcheck, a.profile, a.audio, 8, js(a.image), js(""), js("save"), js(a.input), js(a.fault),
-      a.quiet, a.skip, a.counter, a.place);
+      a.quiet, a.skip, a.counter, a.place, a.lever);
   return g_run;
 }
 
@@ -414,6 +417,31 @@ int main(int argc, char** argv) {
     check(fake::frames_replayed() == 5, "not 5 frames replayed");
     check(reaped(guest_pid(0)), "the guest was not reaped");
     check(fake::streams_open() == 0, "a stream is left open");
+  } else if (strcmp(g_case, "lever") == 0) {
+    // --ei lever <mask> (ROADMAP D39): passed on as the guest's --lever <mask>, and 0 not at all,
+    // so a run with it off has main's command line; the app's line names the mask.
+    char log[1300];
+    snprintf(log, sizeof log, "%s/guest.log", g_files);
+    const int masks[2] = {0, 5};
+    for (int i = 0; i < 2; ++i) {
+      int from = 0;
+      while (fake::log_line(from) != nullptr) ++from;
+      Args a;
+      a.lever = masks[i];
+      start(a);
+      char want[64];
+      snprintf(want, sizeof want, ", lever %d", masks[i]);
+      const char* g = fake::log_wait("guest started:", 5000, from);
+      check(g != nullptr && strstr(g, want) != nullptr, "the guest started line does not name the mask");
+      check(fake::log_wait("END ok: frames read 5,", 5000, from) != nullptr, "the run did not end ok");
+      stop();
+      check(reaped(guest_pid(from)), "the guest was not reaped");
+      const char* text = slurp(log);
+      if (masks[i] == 0)
+        check(strstr(text, "fake guest: lever") == nullptr, "--ei lever 0 passed --lever on");
+      else
+        check(strstr(text, "fake guest: lever 5\n") != nullptr, "--ei lever 5 is not the guest's --lever 5");
+    }
   } else if (strcmp(g_case, "exit") == 0) {
     Args a;
     a.image = "exit";

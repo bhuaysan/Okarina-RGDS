@@ -604,8 +604,42 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
   else
     echo "FAIL: the pty test's guest or hang program does not build:"; tail -n 5 "$PTY/build.txt"; fail=1
   fi
+  # --- the guest's --lever <mask> (ROADMAP D39) and run-guest.sh's GUEST_LEVER ------------------
+  # (tests/guest/run.sh is another round's this round): a mask is a decimal number of known lever
+  # bits (runtime/hle/ipc.h kLeversKnown), given once; GUEST_LEVER appends it to every run; a
+  # lever changes no line of the log (tests/guest/smoke.s with and without --lever 0).
+  LV=$PTY/lever; mkdir -p "$LV"
+  if "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --target=armv6k-none-eabi -mfpu=vfp \
+       -mfloat-abi=softfp -marm -nostdlib -static -fuse-ld=lld -Wl,-Ttext=0x100000,-n,--build-id=none \
+       -Wl,-z,stack-size=0x4000 -o "$LV/smoke.elf" tests/guest/smoke.s >"$LV/build.txt" 2>&1; then
+    lv_ok=1
+    for bad in x "" 1000000000 -1 2 4294967295; do
+      set +e
+      sh tools/run-guest.sh "$LV/smoke.elf" 30 "$PTY_GUEST" --lever "$bad" >"$LV/bad.txt" 2>&1; rc=$?
+      set -e
+      if [ "$rc" -ne 2 ] || ! grep -q '^guest: FAIL lever: ' "$LV/bad.txt" || grep -q '^guest: enter' "$LV/bad.txt"; then
+        echo "      --lever '$bad': exit $rc, $(tail -n 1 "$LV/bad.txt")"; lv_ok=0
+      fi
+    done
+    set +e
+    sh tools/run-guest.sh "$LV/smoke.elf" 30 "$PTY_GUEST" --lever 0 --lever 0 >"$LV/twice.txt" 2>&1; r1=$?
+    GUEST_LEVER=x sh tools/run-guest.sh "$LV/smoke.elf" 30 "$PTY_GUEST" >"$LV/env.txt" 2>&1; r2=$?
+    sh tools/run-guest.sh "$LV/smoke.elf" 30 "$PTY_GUEST" >"$LV/off.txt" 2>&1; r3=$?
+    GUEST_LEVER=0 sh tools/run-guest.sh "$LV/smoke.elf" 30 "$PTY_GUEST" >"$LV/zero.txt" 2>&1; r4=$?
+    set -e
+    if [ "$lv_ok" -eq 1 ] && [ "$r1" -eq 2 ] && grep -q '^usage: guest <code.elf> .*\[--lever <mask>\]' "$LV/twice.txt" &&
+       [ "$r2" -eq 2 ] && grep -q '^guest: FAIL lever: not a whole number from 0 to 999999999$' "$LV/env.txt" &&
+       [ "$r3" -eq 0 ] && [ "$r4" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$LV/off.txt" &&
+       cmp -s "$LV/off.txt" "$LV/zero.txt"; then
+      echo "ok:   the guest's --lever: a bad or second mask refused, GUEST_LEVER passed on by run-guest.sh, --lever 0 changes no line of the log"
+    else
+      echo "FAIL: the guest's --lever (exit $r1 $r2 $r3 $r4):"; tail -n 2 "$LV/twice.txt" "$LV/env.txt" "$LV/zero.txt" | sed 's/^/      /'; fail=1
+    fi
+  else
+    echo "FAIL: the --lever test's smoke program does not build:"; tail -n 5 "$LV/build.txt"; fail=1
+  fi
 else
-  echo "skip: run-guest.sh under a pty (no NDK, qemu-arm or pid namespace here)"
+  echo "skip: run-guest.sh under a pty and the guest's --lever (no NDK, qemu-arm or pid namespace here)"
 fi
 
 # --- round 151 (ROADMAP item 106): tools/perf-attribute.py on synthetic logs --------------------

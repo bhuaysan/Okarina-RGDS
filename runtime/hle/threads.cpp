@@ -77,6 +77,8 @@ uint32_t g_vblank_woken = 0;
 uint32_t g_audio_woken = 0;
 // The VBlank pairs raised so far, and --frames (0: no limit).
 uint32_t g_frames = 0, g_frames_max = 0;
+// --lever's mask (ipc.h kLever*, ROADMAP D39): set by main() before the game starts, read only.
+uint32_t g_lever = 0;
 // The virtual clock that GetSystemTick reads (ledger A79): ARM11 ticks, 268,111,856 per second
 // (docs/reference/Hardware - 3dbrew.html), counted from 0 at the start of the process (A46).
 // It moves with the guest's progress only, never with host time, so that runs are the same:
@@ -465,6 +467,22 @@ bool threads_frames_set(const char* text, const char** why) {
     return false;
   }
   g_frames_max = n;
+  return true;
+}
+
+bool lever_set(const char* text, const char** why) {
+  uint32_t n = 0, digits = 0;
+  for (; text[digits] >= '0' && text[digits] <= '9' && digits < 10; ++digits)
+    n = n * 10 + uint32_t(text[digits] - '0');
+  if (digits == 0 || digits > 9 || text[digits] != '\0') {
+    *why = "not a whole number from 0 to 999999999";
+    return false;
+  }
+  if ((n & ~kLeversKnown) != 0) {
+    *why = "a bit no lever has";
+    return false;
+  }
+  g_lever = n;
   return true;
 }
 
