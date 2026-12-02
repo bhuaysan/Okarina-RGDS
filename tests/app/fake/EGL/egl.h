@@ -28,6 +28,8 @@ typedef void (*__eglMustCastToProperFunctionPointerType)(void);
 #define EGL_RED_SIZE 0x3024
 #define EGL_GREEN_SIZE 0x3023
 #define EGL_BLUE_SIZE 0x3022
+#define EGL_ALPHA_SIZE 0x3021
+#define EGL_NATIVE_VISUAL_ID 0x302E
 #define EGL_SURFACE_TYPE 0x3033
 #define EGL_NONE 0x3038
 #define EGL_RENDERABLE_TYPE 0x3040
@@ -47,6 +49,7 @@ EGLContext eglCreateContext(EGLDisplay dpy, EGLConfig config, EGLContext share_c
 EGLSurface eglCreateWindowSurface(EGLDisplay dpy, EGLConfig config, EGLNativeWindowType win,
                                   const EGLint* attrib_list);
 EGLBoolean eglMakeCurrent(EGLDisplay dpy, EGLSurface draw, EGLSurface read, EGLContext ctx);
+EGLBoolean eglGetConfigAttrib(EGLDisplay dpy, EGLConfig config, EGLint attribute, EGLint* value);
 EGLint eglGetError(void);
 EGLBoolean eglQuerySurface(EGLDisplay dpy, EGLSurface surface, EGLint attribute, EGLint* value);
 EGLBoolean eglSwapInterval(EGLDisplay dpy, EGLint interval);
