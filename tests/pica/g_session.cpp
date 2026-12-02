@@ -4,7 +4,9 @@
 // in a headless GLES 3.2 context: a frame with only its last FBINFO changes nothing; a
 // DisplayTransfer and the FBINFO it causes is one change; a MEMORY record into a loaded screen's
 // framebuffer is one, up to its last byte; a MEMORY record beside it, or before any screen is
-// loaded, is none.
+// loaded, is none. Per screen (session_screen_changes_of, the app's count of presents that show
+// a screen's last picture again): a screen counts its first load, a load from another framebuffer,
+// and a DisplayTransfer or MEMORY record into the framebuffer it shows - never the other screen's.
 #include <stdio.h>
 #include <string.h>
 
@@ -19,7 +21,7 @@ namespace {
 constexpr uint32_t kGx = 1, kMemory = 3, kFbInfo = 4;
 constexpr uint32_t kVram = 0x1F000000, kLinear = 0x14000000;
 constexpr uint32_t kBottomIn = kVram + 0x100000, kTopOut = kLinear + 0x100000,
-                   kBottomOut = kLinear + 0x300000;
+                   kBottomOut = kLinear + 0x300000, kTopOut2 = kLinear + 0x400000;
 constexpr uint32_t kTopBytes = 0x2D0 * 400, kBottomBytes = 0x2D0 * 320;
 
 struct Frame {
@@ -43,9 +45,9 @@ struct Frame {
   // Framebuffer info for both screens: entry 0 of each, the top screen's right framebuffer the
   // left (AB), RGB8, stride 0x2D0 (the layout make-capture.py's screens_frame writes); all zero
   // when `loaded` is false (GSP's shared memory not yet mapped).
-  void fbinfo(bool loaded) {
+  void fbinfo(bool loaded, uint32_t top_out = kTopOut) {
     head(kFbInfo, 8 + 0x80);
-    const uint32_t top[16] = {0x100, 0, kTopOut, kTopOut, 0x2D0, 0x121};
+    const uint32_t top[16] = {0x100, 0, top_out, top_out, 0x2D0, 0x121};
     const uint32_t bottom[16] = {0x100, 0, kBottomOut, 0, 0x2D0, 0x101};
     for (uint32_t v : top) word(loaded ? v : 0);
     for (uint32_t v : bottom) word(loaded ? v : 0);
@@ -84,43 +86,51 @@ int main() {
     ++k;
     return rc;
   };
+  // Per screen: (top, bottom) both as expected.
+  auto of = [&](uint32_t top, uint32_t bottom) {
+    const bool ok = session_screen_changes_of(s, 0) == top && session_screen_changes_of(s, 1) == bottom;
+    if (!ok)
+      printf("frame %u: per screen %u, %u, expected %u, %u\n", k - 1, session_screen_changes_of(s, 0),
+             session_screen_changes_of(s, 1), top, bottom);
+    return ok;
+  };
   CHECK(session_screen_changes(s) == 0);
   {  // frame 0: a MEMORY record where the bottom screen will be, before any screen is loaded
     Frame f;
     f.memory(kBottomOut, 16);
     f.fbinfo(false);
-    CHECK(play(f) == 0 && session_screen_changes(s) == 0);
+    CHECK(play(f) == 0 && session_screen_changes(s) == 0 && of(0, 0));
   }
   {  // frame 1: the bottom screen's DisplayTransfer (the game's plain kind) and its FBINFO
     Frame f;
     f.gx({0x01000103, kBottomIn, kBottomOut, 320 << 16 | 240, 320 << 16 | 240, 0x1000});
     f.fbinfo(true);
     f.fbinfo(true);
-    CHECK(play(f) == 0 && session_screen_changes(s) == 1);
+    CHECK(play(f) == 0 && session_screen_changes(s) == 1 && of(1, 1));  // both loaded first
     CHECK(session_screen_loaded(s, 0) && session_screen_loaded(s, 1));
   }
   {  // frame 2: only the frame's last FBINFO
     Frame f;
     f.fbinfo(true);
-    CHECK(play(f) == 0 && session_screen_changes(s) == 1);
+    CHECK(play(f) == 0 && session_screen_changes(s) == 1 && of(1, 1));
   }
   {  // frame 3: MEMORY records just before the bottom screen and just after the top screen
     Frame f;
     f.memory(kBottomOut - 16, 16);
     f.memory(kTopOut + kTopBytes, 16);
     f.fbinfo(true);
-    CHECK(play(f) == 0 && session_screen_changes(s) == 1);
+    CHECK(play(f) == 0 && session_screen_changes(s) == 1 && of(1, 1));
   }
   {  // frame 4: one MEMORY record into the bottom screen's first bytes, one into the top's last
     Frame f;
     f.memory(kBottomOut, 16);
     f.fbinfo(true);
-    CHECK(play(f) == 0 && session_screen_changes(s) == 2);
+    CHECK(play(f) == 0 && session_screen_changes(s) == 2 && of(1, 2));
     Frame g;
     g.memory(kTopOut + kTopBytes - 4, 4);
     g.memory(kBottomOut + kBottomBytes - 4, 4);
     g.fbinfo(true);
-    CHECK(play(g) == 0 && session_screen_changes(s) == 4);
+    CHECK(play(g) == 0 && session_screen_changes(s) == 4 && of(2, 3));
   }
   {  // frame 6: two DisplayTransfers in one frame are two changes
     Frame f;
@@ -129,7 +139,22 @@ int main() {
     f.gx({0x01000103, kBottomIn, kBottomOut, 320 << 16 | 240, 320 << 16 | 240, 0x1000});
     f.fbinfo(true);
     f.fbinfo(true);
-    CHECK(play(f) == 0 && session_screen_changes(s) == 6);
+    // Into the bottom screen's framebuffer, each; the FBINFOs load both screens where they were.
+    CHECK(play(f) == 0 && session_screen_changes(s) == 6 && of(2, 5));
+  }
+  {  // frame 7: the top screen's DisplayTransfer into its other framebuffer, then shown from there
+    Frame f;
+    f.gx({0x01000103, kBottomIn, kTopOut2, 400 << 16 | 240, 400 << 16 | 240, 0x1000});
+    f.fbinfo(true, kTopOut2);
+    f.fbinfo(true, kTopOut2);
+    CHECK(play(f) == 0 && session_screen_changes(s) == 7 && of(3, 5));
+  }
+  {  // frame 8: back to the first framebuffer, nothing written into it: still another picture
+    Frame f;
+    f.gx({0x01000103, kBottomIn, kTopOut2 + 0x100000, 400 << 16 | 240, 400 << 16 | 240, 0x1000});
+    f.fbinfo(true);
+    f.fbinfo(true);
+    CHECK(play(f) == 0 && session_screen_changes(s) == 8 && of(4, 5));
   }
   session_close(s);
   return pass("session");

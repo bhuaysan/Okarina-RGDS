@@ -2185,6 +2185,47 @@ int main(int argc, char** argv) {
       snprintf(want, sizeof want, ", record %s/%s/play.input", d, name);
       check(g != nullptr && strstr(g, want) != nullptr, "the start line does not name the record");
     }
+  } else if (strcmp(g_case, "measure-present") == 0) {
+    // The MEASURE present line (app.cpp PresentCount): a guest whose screens change every second
+    // frame, the bottom screen at every third of those changes (fake::bottom_change_every). Each
+    // present shows both screens; the top's never repeat its last picture, the bottom's do at
+    // two presents of three. Every part's mean is a number, and a frame is one present a screen.
+    fake::frame_timestamps(1);
+    fake::present_queue(1);
+    fake::screen_change_every(2);
+    fake::bottom_change_every(3);
+    Args a;
+    a.image = "paced";
+    a.frames = 300;
+    a.skip = 4;
+    a.profile = 1;
+    a.warmup = 1;
+    a.measure = 2;
+    start(a);
+    const char* end = fake::log_wait("END ", 20000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    const char* m = fake::log_wait("MEASURE present: ", 0);
+    unsigned long long frames = 0, n[2] = {}, same[2] = {};
+    double v[2][8] = {}, rel[2] = {};
+    check(m != nullptr &&
+              sscanf(m, "MEASURE present: frames %llu; top presents %llu same %llu, ms a present "
+                        "wall/cpu: dequeue %lf/%lf blit %lf/%lf swap %lf/%lf other %lf/%lf; bottom "
+                        "presents %llu same %llu, ms a present wall/cpu: dequeue %lf/%lf blit "
+                        "%lf/%lf swap %lf/%lf other %lf/%lf; release a frame wall/cpu %lf/%lf ms",
+                     &frames, &n[0], &same[0], &v[0][0], &v[0][1], &v[0][2], &v[0][3], &v[0][4],
+                     &v[0][5], &v[0][6], &v[0][7], &n[1], &same[1], &v[1][0], &v[1][1], &v[1][2],
+                     &v[1][3], &v[1][4], &v[1][5], &v[1][6], &v[1][7], &rel[0], &rel[1]) == 23,
+          "no MEASURE present line with every field");
+    printf("%s: frames %llu, presents %llu / %llu, same %llu / %llu\n", g_case, frames, n[0], n[1],
+           same[0], same[1]);
+    check(frames >= 40 && n[0] == frames && n[1] == frames, "not one present a screen a frame");
+    check(same[0] == 0, "a top present counted as its last picture again");
+    check(same[1] * 3 + 3 >= n[1] * 2 && same[1] * 3 <= n[1] * 2 + 3,
+          "not two of three bottom presents counted as its last picture again");
+    bool sane = rel[0] >= 0 && rel[1] >= 0;
+    for (int i = 0; i < 2; ++i)
+      for (int k = 0; k < 8; ++k) sane = sane && v[i][k] >= 0 && v[i][k] < 1000;
+    check(sane, "a part's mean is negative or absurd");
   } else if (strcmp(g_case, "counter") == 0 || strcmp(g_case, "counter-measure") == 0 ||
              strcmp(g_case, "counter-scripted") == 0) {
     // Round 150 (ROADMAP item 110). counter: a guest paced at 60 Hz whose screens change on every

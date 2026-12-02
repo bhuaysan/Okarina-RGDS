@@ -93,6 +93,9 @@ struct State {
   uint32_t screen_addr[2] = {0, 0};
   // Round 115: the events that can change what the screens show (session_screen_changes()).
   uint32_t screen_changes = 0;
+  // Per screen (top, bottom): the events that can change what that screen shows
+  // (session_screen_changes_of()).
+  uint32_t screen_changes_of[2] = {0, 0};
 };
 
 // The screens' framebuffers: rows of 240 RGB8 pixels (the framebuffer info's stride, 0x2D0
@@ -162,6 +165,15 @@ bool sync(State& s, uint32_t addr, uint32_t size, bool write) {
   return s.targets->sync(physical(addr), size, write);
 }
 
+// Bytes [addr, addr + size) written (a MEMORY record, a DisplayTransfer's output): each loaded
+// screen whose framebuffer they overlap may show another picture (session_screen_changes_of).
+void screen_written(State& s, uint32_t addr, uint32_t size) {
+  for (int i = 0; i < 2; ++i)
+    if (s.screen[i] != nullptr && addr < s.screen_addr[i] + kRowPixels * 3 * kRows[i] &&
+        s.screen_addr[i] < addr + size)
+      ++s.screen_changes_of[i];
+}
+
 // The FBINFO a DisplayTransfer causes: GSP "loads this framebuffer info entry data into GSP state
 // once the GPU finishes processing GX commands 3 or 4" when the header's flag (byte 1 bit 0) is
 // set. The entry is the one header byte 0 names ("it sets index to (index+1) & 1. Then it writes
@@ -185,6 +197,8 @@ bool load_screens(State& s, const uint8_t* info, uint32_t k) {
       return bad("pica: STOP FBINFO %s format 0x%08X frame %u", kScreen[i], format, k);
     if (stride != kRowPixels * 3)
       return bad("pica: STOP FBINFO %s stride 0x%X frame %u", kScreen[i], stride, k);
+    // A screen shown from another framebuffer (or for the first time) may show another picture.
+    if (s.screen[i] == nullptr || s.screen_addr[i] != left) ++s.screen_changes_of[i];
     s.screen[i] = place(s, left, stride * kRows[i]);
     s.screen_addr[i] = left;
     if (s.screen[i] == nullptr)
@@ -253,6 +267,7 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
         pica::display_transfer(t, from, to);
       }
       s.pipeline->written(physical(w[2]), out_bytes);
+      screen_written(s, w[2], out_bytes);  // its output into a framebuffer a screen shows
       s.expected[s.expect_end++] = {kFbInfo, 0, 0};
     } else if (s.gx < 6) {
       // MemoryFill, TextureCopy. A TextureCopy copies bytes as they are, alpha included: an
@@ -318,6 +333,7 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
     if (s.screen[i] != nullptr && addr < s.screen_addr[i] + kRowPixels * 3 * kRows[i] &&
         s.screen_addr[i] < addr + size)
       ++s.screen_changes;
+  screen_written(s, addr, size);
   return true;
 }
 
@@ -561,6 +577,9 @@ const uint8_t* session_screen(Session* session, int screen, uint32_t* rows) {
 }
 
 uint32_t session_screen_changes(const Session* session) { return session->s.screen_changes; }
+uint32_t session_screen_changes_of(const Session* session, int screen) {
+  return screen >= 0 && screen <= 1 ? session->s.screen_changes_of[screen] : 0;
+}
 
 bool session_screen_loaded(const Session* session, int screen) {
   return screen >= 0 && screen <= 1 && session->s.screen[screen] != nullptr;

@@ -153,6 +153,31 @@ uint64_t now_ns() {
   return uint64_t(t.tv_sec) * 1000000000ull + uint64_t(t.tv_nsec);
 }
 
+// The calling thread's CPU time in ns (CLOCK_THREAD_CPUTIME_ID, clock_gettime(2)).
+uint64_t cpu_ns() {
+  struct timespec t;
+  clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+  return uint64_t(t.tv_sec) * 1000000000ull + uint64_t(t.tv_nsec);
+}
+
+// The present's parts per screen, in a measured run (--ei profile 1 or 2, the measure window;
+// the MEASURE present line): wall time (CLOCK_MONOTONIC) and the render thread's CPU time of
+// (a) the make-current and the first clear, where the RG DS's driver dequeues the surface's
+// buffer (round 148: the present "waits in its first draw for a free buffer"), (b) the blit (and
+// R3's counter), (c) eglSwapBuffers, and the rest of present() (the display clock's queries, a
+// new surface's placement); the presents, and of them those that show the picture the screen's
+// last present showed (the replay's count of that screen's changes, replay.h
+// session_screen_changes_of, equal at both, on the same surface); per frame the make-current
+// without a surface after both screens.
+struct PresentCount {
+  enum : int { kDequeue, kBlit, kSwap, kOther, kParts };
+  struct Screen {
+    uint64_t presents = 0, same = 0;
+    uint64_t wall[kParts] = {}, cpu[kParts] = {};
+  } screen[2];
+  uint64_t frames = 0, release_wall = 0, release_cpu = 0;
+};
+
 // VmRSS of a process in kB, from /proc/<pid>/status; -1 when unreadable.
 long rss_kb(pid_t pid) {
   char path[64], line[256];
@@ -696,13 +721,16 @@ struct DisplayClock {
 // Round 153: `buffer_ns` gets the time of the make-current and the first clear, where the RG DS's
 // driver waits for a free buffer of the surface (round 148: the present "waits in its first draw
 // for a free buffer ... (glClear: the buffer is dequeued there)").
+// `count`: the present's parts are added to it (PresentCount), nullptr outside a measured run.
 bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, uint32_t width,
              GLuint program, GLuint vao, int index, uint64_t* swap_ns, DisplayClock& clock,
-             bool picture, uint64_t* buffer_ns) {
+             bool picture, uint64_t* buffer_ns, PresentCount::Screen* count) {
   const EGLSurface surface = g_surface[index];
   uint64_t b0 = now_ns();
+  const uint64_t w0 = b0, c0 = count != nullptr ? cpu_ns() : 0;
   if (!eglMakeCurrent(display, surface, surface, context)) return false;
   uint64_t buffer = now_ns() - b0;
+  const uint64_t c1 = count != nullptr ? cpu_ns() : 0;  // the make-current's CPU ends here
   if (s.made != g_surfaces_made) s.placed = false, s.made = g_surfaces_made;
   if (!s.placed) clock.surface(index, display, surface);  // a new surface
   clock.poll(index, display, surface);  // round 153: a LATE line is printed here (not timed)
@@ -729,9 +757,11 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
   glViewport(0, 0, s.width, s.height);
   glClearColor(0, 0, 0, 1);
+  const uint64_t c2 = count != nullptr ? cpu_ns() : 0;
   b0 = now_ns();
   glClear(GL_COLOR_BUFFER_BIT);
-  buffer += now_ns() - b0;
+  const uint64_t blit_w = now_ns(), blit_c = count != nullptr ? cpu_ns() : 0;
+  buffer += blit_w - b0;
   *buffer_ns += buffer;
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, image);
@@ -761,12 +791,27 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
     }
   }
   if (g_opt.profile == 2) glFinish();
+  const uint64_t blit_end_w = now_ns(), blit_end_c = count != nullptr ? cpu_ns() : 0;
   const int64_t target = clock.queue_picture(index, display, surface);  // round 130
   if (picture) clock.swapping(index, display, surface, target);
   clock.queued(index, display, surface);  // round 148
-  const uint64_t t = now_ns();
+  const uint64_t t = now_ns(), tc = count != nullptr ? cpu_ns() : 0;
   const bool ok = eglSwapBuffers(display, surface) == EGL_TRUE;
-  *swap_ns += now_ns() - t;
+  const uint64_t t1 = now_ns();
+  *swap_ns += t1 - t;
+  if (count != nullptr) {
+    const uint64_t t1c = cpu_ns();
+    ++count->presents;
+    const uint64_t w[PresentCount::kParts - 1] = {buffer, blit_end_w - blit_w, t1 - t};
+    const uint64_t c[PresentCount::kParts - 1] = {(c1 - c0) + (blit_c - c2), blit_end_c - blit_c,
+                                                  t1c - tc};
+    uint64_t ws = 0, cs = 0;
+    for (int p = 0; p < PresentCount::kParts - 1; ++p)
+      count->wall[p] += w[p], count->cpu[p] += c[p], ws += w[p], cs += c[p];
+    const uint64_t wall = t1 - w0, cpu = t1c - c0;
+    count->wall[PresentCount::kOther] += wall > ws ? wall - ws : 0;
+    count->cpu[PresentCount::kOther] += cpu > cs ? cpu - cs : 0;
+  }
   return ok;
 }
 
@@ -1127,6 +1172,8 @@ struct Run {
   // pause with new surfaces).
   uint32_t unchanged = 0, changes_shown = 0;
   bool must_show = true;
+  // Each screen's own count of changes (session_screen_changes_of) at its last present.
+  uint32_t shown_of[2] = {0, 0};
   // Round 151 (ontime.h): the game's own new pictures - the replay's count of screen changes at
   // the last frame that changed them, and that frame.
   uint32_t changes_seen = 0, game_frame = 0;
@@ -1659,6 +1706,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   Window window;  // round 119: with profile 1 or 2
   Sched sched;    // round 153: with profile 1 or 2
   LateAcc acc;    // round 153: the sums for the LATE lines (measured runs)
+  PresentCount pcount;  // the present's parts (measured runs)
   audio::Counts audio_at_window;  // round 111: the sink's counts at the window's first frame
   uint64_t audio_window_from = 0;
   bool counting = false;
@@ -1737,6 +1785,22 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       profile::format_changes(changed, sizeof changed);
       LOG("MEASURE draws: %s", changed);
       causes.log();
+      // The present's parts (PresentCount): ms a present, wall/CPU, per screen; one line.
+      char parts[2][300];
+      for (int i = 0; i < 2; ++i) {
+        const PresentCount::Screen& c = pcount.screen[i];
+        const double n = c.presents > 0 ? 1e6 * double(c.presents) : 1.0;
+        snprintf(parts[i], sizeof parts[i], "%s presents %llu same %llu, ms a present wall/cpu: "
+                 "dequeue %.3f/%.3f blit %.3f/%.3f swap %.3f/%.3f other %.3f/%.3f",
+                 i == 0 ? "top" : "bottom", (unsigned long long)c.presents,
+                 (unsigned long long)c.same, double(c.wall[0]) / n, double(c.cpu[0]) / n,
+                 double(c.wall[1]) / n, double(c.cpu[1]) / n, double(c.wall[2]) / n,
+                 double(c.cpu[2]) / n, double(c.wall[3]) / n, double(c.cpu[3]) / n);
+      }
+      const double fr = pcount.frames > 0 ? 1e6 * double(pcount.frames) : 1.0;
+      LOG("MEASURE present: frames %llu; %s; %s; release a frame wall/cpu %.3f/%.3f ms",
+          (unsigned long long)pcount.frames, parts[0], parts[1], double(pcount.release_wall) / fr,
+          double(pcount.release_cpu) / fr);
       const uint64_t* q = causes.pictures;
       LOG("MEASURE pictures: %llu intervals between presents of a new picture; in refreshes: "
           "1: %llu, 2: %llu, 3: %llu, 4+: %llu",
@@ -1851,6 +1915,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       gpu_timer.reset();
       clock.reset();
       app_wait = app_shown = app_present = app_swap = 0;
+      pcount = PresentCount();
       causes = Causes();
       causes.take();
       if (sound) audio_at_window = audio::counts(), audio_window_from = w0;
@@ -1951,6 +2016,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       }
     }
     r.skipped_in_row = 0;
+    const bool fresh = r.must_show;  // the first present on new surfaces
     r.changes_shown = changes, r.must_show = false;
     if (!r.wake_counted) ++r.wake_shown;
     uint64_t swap = 0, buffer = 0;
@@ -1963,7 +2029,13 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       // pause() between the loop's top and here), the frame is replayed but not shown.
       std::lock_guard<std::mutex> l(g_present_mu);
       const uint64_t p_all = now_ns();
+      bool presented = false;
       for (int i = 0; i < 2 && shown && !g_paused; ++i) {
+        // The screen shows the picture its last present on this surface showed.
+        const uint32_t of = session_screen_changes_of(session, i);
+        const bool same = !fresh && of == r.shown_of[i] && screen[i].made == g_surfaces_made;
+        PresentCount::Screen* pc = late_on ? &pcount.screen[i] : nullptr;
+        if (pc != nullptr && same) ++pc->same;
         const uint64_t p0 = now_ns();
         const GLuint image = session_screen_texture(session, i, &rows[i]);
         const uint64_t p1 = now_ns();
@@ -1975,13 +2047,17 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
         // Round 150: with R3's counter on, every new picture's present time is collected too
         // (never in a measurement run: the counter is off there).
         if (!present(display, context, screen[i], image, rows[i], program, vao, i, &swap, clock,
-                     picture, &buffer)) {
+                     picture, &buffer, pc)) {
           LOG("FAIL present display %d: EGL error 0x%x", g_opt.display[i], eglGetError());
           ok = false;
         }
+        r.shown_of[i] = of, presented = true;
         if (counted) app_shown += p1 - p0, app_present += now_ns() - p1;
       }
+      const uint64_t rw = now_ns(), rc0 = late_on ? cpu_ns() : 0;
       eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context);
+      if (late_on && presented)
+        ++pcount.frames, pcount.release_wall += now_ns() - rw, pcount.release_cpu += cpu_ns() - rc0;
       if (counted) causes.present += now_ns() - p_all, window.present += now_ns() - p_all;
       if (late_on) {  // round 153: present without its swaps and buffer waits
         const uint64_t all = now_ns() - p_all;
