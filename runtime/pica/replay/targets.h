@@ -33,6 +33,37 @@ namespace targets {
 // The replay's linear heap: kFcramBytes from physical kFcramPhysical (the start of FCRAM).
 constexpr uint32_t kFcramPhysical = 0x20000000, kFcramBytes = 0x08000000;
 
+// Native resolution (ROADMAP item 109; the app's --ei native 1, pica-replay's
+// PICA_REPLAY_NATIVE=1): render the screens at the RG DS panels' own pixel size. Off (the
+// default), every pair of buffers is held at 1x. On, a pair whose memory size is a screen's, or
+// twice a screen's along the 240 axis, is held in GL at that panel's size, turned (the top panel's
+// 640x384 as 384x640, the bottom's 640x480 as 480x640; app/jni/blit.h, place): 240x400 at 8/5,
+// 480x400 at 4/5 along x and 8/5 along y, 240x320 at 2/1, 480x320 at 1/1 along x and 2/1 along y
+// (Targets::scale_of). A pair twice a screen's width is the game's own 2x supersampling along the
+// 240 axis, halved by its DisplayTransfer (the top screen's 480x400 colour buffer at 0x182447C0 in
+// the walk capture, docs/spikes/S19-native-resolution.md): held at the panel's size,
+// that supersampling is dropped and the transfer copies the GL pixels 1:1 (Targets::transfer()).
+// Every other pair stays 1x. Set before the first bind and not changed while a Targets is in use.
+extern bool native_screens;
+
+// The size of a render target's GL buffers over its size in memory: GL pixels = memory pixels x
+// xn / xd along x (memory's width, the screens' 240 axis) and x yn / yd along y (its rows). Guest
+// memory always holds the 1x bytes in the 1x layout; only GL holds more pixels. 1/1 is the 1x
+// renderer.
+struct Scale {
+  uint32_t xn = 1, xd = 1, yn = 1, yd = 1;
+  bool one() const { return xn == xd && yn == yd; }
+  static Scale k(uint32_t num, uint32_t den) { return {num, den, num, den}; }
+};
+// round(v x num / den), halves away from zero: a viewport's corner at the scale (ROADMAP item
+// 109's rule: x0 = round(k x), x1 = round(k (x + w))), so adjacent viewports meet without a gap.
+inline int32_t scaled(int32_t v, uint32_t num, uint32_t den) {
+  const int64_t a = 2 * int64_t(v) * num, b = 2 * int64_t(den);
+  return int32_t(a >= 0 ? (a + den) / b : -((-a + den) / b));
+}
+inline int32_t scaled_x(int32_t v, Scale s) { return scaled(v, s.xn, s.xd); }
+inline int32_t scaled_y(int32_t v, Scale s) { return scaled(v, s.yn, s.yd); }
+
 // Told of each range of memory the targets write (card 074-b): what was made from those bytes,
 // the texture cache's decoded textures, is no longer what memory holds.
 class Watcher {
@@ -85,7 +116,8 @@ class Targets final : public pica::Renderer {
   bool sync(uint32_t addr, uint32_t size, bool write);
 
   // A DisplayTransfer (pica::display_transfer's, transfer.h) of `in_bytes` from physical `src`
-  // to `out_bytes` at `dst`, which do not overlap. When its source is exactly the colour buffer
+  // to `out_bytes` at `dst`, which do not overlap. A source held at a scale runs from memory
+  // (after the caller's sync() has reduced it to 1x). When its source is exactly the colour buffer
   // of a held pair, flushed, not drawn into since and not yet in VRAM, and nothing else held in
   // GL shares a byte with the source or a held buffer with the destination, it runs in GL: from
   // that buffer into a texture that holds the output until sync() or finish() writes it to
@@ -145,9 +177,14 @@ class Targets final : public pica::Renderer {
   uint32_t state_restores() const { return restores_; }
   // The framebuffer object bind() bound last, 0 none (profile.h, DrawChanges).
   uint32_t bound_fbo() const { return current_ >= 0 ? set_[current_].fbo : 0; }
+  // The scale and the GL size of the buffers bind() bound last (1/1 and 0 x 0 for none): a
+  // draw's viewport and the pipeline's record of unknown alpha (tag()) are at that size.
+  Scale bound_scale() const { return current_ >= 0 ? set_[current_].scale : Scale(); }
+  uint32_t bound_gl_width() const { return current_ >= 0 ? set_[current_].gw : 0; }
+  uint32_t bound_gl_height() const { return current_ >= 0 ? set_[current_].gh : 0; }
 
-  // Round 118 (ledger A360): attaches `texture`, an R8 texture the size of the colour buffer
-  // bind() bound last, or 0 for none, to that pair's framebuffer object at colour attachment 1,
+  // Round 118 (ledger A360): attaches `texture`, an R8 texture the GL size of the colour buffer
+  // bind() bound last (bound_gl_width() x bound_gl_height()), or 0 for none, to that pair's framebuffer object at colour attachment 1,
   // with the draw buffers attachments 0 and 1, or 0 alone. It is the pipeline's record of where
   // that buffer's alpha was left unknown; nothing here reads or writes it. Call after bind().
   void tag(uint32_t texture);
@@ -161,8 +198,10 @@ class Targets final : public pica::Renderer {
     // Held; each buffer changed by a draw since the last flush; flushed, and those bytes not yet
     // written to VRAM.
     bool held = false, changed[2] = {}, unwritten[2] = {};
-    // The buffers draws go to (fbo, colour, depth).
-    uint32_t fbo = 0, colour = 0, depth = 0, width = 0, height = 0;
+    // The buffers draws go to (fbo, colour, depth); width x height their size in memory
+    // (FRAMEBUFFER_DIM), gw x gh their size in GL, `scale` the one between.
+    uint32_t fbo = 0, colour = 0, depth = 0, width = 0, height = 0, gw = 0, gh = 0;
+    Scale scale;
     uint32_t tag = 0;    // the texture at colour attachment 1 (tag()), 0 none
     uint64_t bound = 0;  // when it was bound last (bind()'s count)
   };
@@ -174,12 +213,21 @@ class Targets final : public pica::Renderer {
     uint64_t made = 0;
   };
   uint8_t* memory(uint32_t addr, uint32_t size) const;
+  // The scale of a colour/depth pair of w x h pixels in memory.
+  static Scale scale_of(uint32_t w, uint32_t h);
   uint32_t moved(const Set& s, const pica::Framebuffer& fb) const;
   bool write_back(Set& s);
   // A buffer of `s` owes VRAM a flush's bytes and was drawn into since (round 086).
   static bool after_flush(const Set& s);
   bool write_output(Output& o);
-  bool read_depth_stencil(uint32_t texture, uint32_t w, uint32_t h, uint32_t* linear);
+  // `texture` holds w x h memory pixels at `scale`; `linear` gets w x h words, each the texel
+  // that holds the 1x pixel's centre (targets.cpp, kPackFragment).
+  bool read_depth_stencil(uint32_t texture, uint32_t w, uint32_t h, Scale scale, uint32_t* linear);
+  // The same for the RGBA8 `texture`: its w x h pixels at 1x reduced on the GPU (kDownFragment),
+  // then read, RGBA bytes per pixel, GL's rows from its first.
+  bool read_colour(uint32_t texture, uint32_t w, uint32_t h, Scale scale, uint32_t* linear);
+  // One of the kPacks RGBA8 targets at w x h, (re)allocated when none is; under save().
+  int pack_target(uint32_t w, uint32_t h);
   // gl_ok(): glGetError() == GL_NO_ERROR, keeping the first error's value for gl_line().
   bool gl_ok();
   // The outermost of bind(), invalidate() and sync() running, for gl_line()'s site.
@@ -209,6 +257,7 @@ class Targets final : public pica::Renderer {
   // 179); a new size takes them in turn (pack_next_).
   static constexpr int kPacks = 3;
   uint32_t pack_program_[2] = {}, pack_vao_ = 0, pack_texture_[kPacks] = {}, pack_fbo_[kPacks] = {};
+  uint32_t down_program_ = 0;  // the reduction of a scaled colour buffer to 1x (read_colour)
   uint32_t pack_width_[kPacks] = {}, pack_height_[kPacks] = {}, pack_next_ = 0;
   // The transfer's program (round 081) and the screens' own textures (screen_texture()).
   uint32_t transfer_program_ = 0, screen_[2] = {};

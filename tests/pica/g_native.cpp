@@ -1,0 +1,241 @@
+// Render targets at a scale over their memory size (runtime/pica/replay/targets.h, Scale and
+// native_screens): the viewport's rounding per axis; off, the GL size is the memory size; on, the
+// screens' pairs at the panels' sizes, guest memory keeping the 1x bytes (the load up nearest, the
+// reduction to 1x on the GPU), and the DisplayTransfer in GL at the source's scale.
+#include <GLES3/gl32.h>
+
+#include "egl.h"
+#include "pica_test.h"
+#include "targets.h"
+#include "transfer.h"
+
+namespace {
+
+uint8_t vram[pica::kVramBytes];
+constexpr uint32_t kScreens[2] = {400, 320};  // the screens' rows (240 pixels each)
+
+void put(pica::Gpu& g, uint32_t id, uint32_t value, uint32_t mask = 0xF) {
+  const uint32_t w[] = {value, hdr(id, mask, 0, false)};
+  g.submit(w, 2);
+}
+
+// A w x h RGBA8 colour buffer and a D24S8 depth buffer, both written by draws.
+void setup_at(pica::Gpu& g, uint32_t w, uint32_t h, uint32_t colour, uint32_t depth) {
+  const uint32_t dim = 1u << 24 | (h - 1) << 12 | w;
+  const uint32_t regs[][2] = {{0x117, 0x2},        {0x116, 0x3},          {0x11B, 0},
+                              {0x11E, dim},        {0x06E, dim},          {0x11D, colour >> 3},
+                              {0x11C, depth >> 3}, {0x112, 0xF}, {0x113, 0xF}, {0x114, 3}, {0x115, 3}};
+  for (const auto& r : regs) put(g, r[0], r[1]);
+}
+
+}  // namespace
+
+int main() {
+  // The viewport's corners (the rule: x0 = round(k x), x1 = round(k (x + w))): the screens' whole
+  // sizes, k = 1.6 (8/5) and 2 (2/1), exactly; 1/1 is the identity, also below 0.
+  const auto top = [](int32_t v) { return targets::scaled(v, 8, 5); };
+  CHECK(top(240) == 384 && top(400) == 640);
+  CHECK(targets::scaled(240, 2, 1) == 480 && targets::scaled(320, 2, 1) == 640);
+  for (int32_t v = -500; v <= 500; ++v) CHECK(targets::scaled(v, 1, 1) == v);
+  // Rounded to nearest, halves away from zero: 1.6 x 1 = 1.6 -> 2, 1.6 x 3 = 4.8 -> 5, 1.6 x 2 =
+  // 3.2 -> 3; 2.5 x 1 -> 3, 2.5 x -1 -> -3; 1.6 x -1 -> -2.
+  CHECK(top(1) == 2 && top(3) == 5 && top(2) == 3);
+  CHECK(targets::scaled(1, 5, 2) == 3 && targets::scaled(-1, 5, 2) == -3);
+  CHECK(top(-1) == -2 && top(-3) == -5);
+  // Two viewports that meet at 1x (x + w of one is x of the other) meet at the scale: both edges
+  // are scaled(x + w), and each width is the difference, never negative.
+  for (int32_t x = 0; x <= 400; ++x)
+    for (int32_t w = 0; w <= 16; ++w) {
+      const int32_t x0 = top(x), x1 = top(x + w);
+      CHECK(x1 - x0 >= 0 && (w == 0 || x1 - x0 >= w));
+    }
+
+  const char* why = "";
+  const bool opened = headless::open(&why);
+  if (!opened) printf("no GLES 3.2 context: %s\n", why);
+  CHECK(opened);
+  printf("GL_RENDERER %s\n", headless::renderer());
+  // At 1/1 the buffers are held at their memory size, the screens' sizes included.
+  {
+    pica::Gpu g;
+    targets::Targets t(vram);
+    CHECK(t.bound_scale().one() && t.bound_gl_width() == 0);
+    setup_at(g, 240, 400, 0x18000000, 0x18100000);
+    CHECK(t.bind(g) == pica::kNumRegs);
+    CHECK(t.bound_scale().one() && t.bound_gl_width() == 240 && t.bound_gl_height() == 400);
+  }
+
+  // native_screens on: a pair of a screen's size, or twice it along the 240 axis, is held at the
+  // panel's size (384x640 top, 480x640 bottom), at the scale per axis given; every other size
+  // stays 1x.
+  targets::native_screens = true;
+  {
+    const uint32_t sizes[][8] = {
+        {240, 400, 384, 640, 8, 5, 8, 5}, {480, 400, 384, 640, 4, 5, 8, 5},
+        {240, 320, 480, 640, 2, 1, 2, 1}, {480, 320, 480, 640, 1, 1, 2, 1},
+        {16, 16, 16, 16, 1, 1, 1, 1},     {240, 240, 240, 240, 1, 1, 1, 1},
+        {400, 240, 400, 240, 1, 1, 1, 1}, {480, 240, 480, 240, 1, 1, 1, 1},
+        {240, 480, 240, 480, 1, 1, 1, 1}, {320, 400, 320, 400, 1, 1, 1, 1}};
+    for (const auto& z : sizes) {
+      pica::Gpu g;
+      targets::Targets t(vram);
+      setup_at(g, z[0], z[1], 0x18000000, 0x18100000);
+      CHECK(t.bind(g) == pica::kNumRegs);
+      CHECK(t.bound_gl_width() == z[2] && t.bound_gl_height() == z[3]);
+      const targets::Scale k = t.bound_scale();
+      CHECK(uint64_t(k.xn) * z[5] == uint64_t(z[4]) * k.xd && uint64_t(k.yn) * z[7] == uint64_t(z[6]) * k.yd);
+    }
+    // The viewport's corners along each axis at its own scale: the game's 480x400 viewport fills
+    // the 384x640 buffer.
+    const targets::Scale b = {4, 5, 8, 5};
+    CHECK(targets::scaled_x(480, b) == 384 && targets::scaled_y(400, b) == 640);
+    CHECK(targets::scaled_x(1, b) == 1 && targets::scaled_x(2, b) == 2 && targets::scaled_x(3, b) == 2);
+    CHECK(targets::scaled_y(1, b) == 2 && targets::scaled_y(3, b) == 5);
+  }
+  // A screen-sized pair (both panels) loaded from VRAM and written back without a draw gives
+  // VRAM's bytes back exactly, colour, depth and stencil (the load's nearest choice and the
+  // read-back's are each other's inverse); GL holds each 1x pixel on the scaled pixels whose
+  // centres fall in it.
+  for (const uint32_t h : kScreens) {
+    const uint32_t colour = 0x18000000, depth = 0x18100000, bytes = 240 * h * 4;
+    uint8_t* before = static_cast<uint8_t*>(malloc(2 * size_t(bytes)));
+    CHECK(before != nullptr);
+    for (uint32_t i = 0; i < bytes; ++i) {
+      vram[colour - pica::kVramPhysical + i] = uint8_t(i * 7 + (i >> 9));
+      vram[depth - pica::kVramPhysical + i] = uint8_t(i * 13 + (i >> 11));
+    }
+    memcpy(before, vram + (colour - pica::kVramPhysical), bytes);
+    memcpy(before + bytes, vram + (depth - pica::kVramPhysical), bytes);
+    pica::Gpu g;
+    targets::Targets t(vram);
+    g.set_renderer(&t);
+    setup_at(g, 240, h, colour, depth);
+    CHECK(t.bind(g) == pica::kNumRegs);
+    const targets::Scale k = t.bound_scale();
+    const uint32_t gw = t.bound_gl_width(), gh = t.bound_gl_height();
+    // GL pixel (X, Y) is 1x pixel (floor((X + 0.5) / k), ...), memory row h - 1 - y.
+    uint32_t* gl = static_cast<uint32_t*>(malloc(size_t(gw) * gh * 4));
+    CHECK(gl != nullptr);
+    glReadPixels(0, 0, GLsizei(gw), GLsizei(gh), GL_RGBA, GL_UNSIGNED_BYTE, gl);
+    CHECK(glGetError() == GL_NO_ERROR);
+    for (uint32_t y = 0; y < gh; y += 7)
+      for (uint32_t x = 0; x < gw; x += 3) {
+        const uint32_t px = uint32_t((x + 0.5) * k.xd / k.xn), py = uint32_t((y + 0.5) * k.yd / k.yn);
+        uint32_t v;
+        memcpy(&v, vram + (colour - pica::kVramPhysical) + 4 * size_t(pica::tiled_index(px, h - 1 - py, 240)), 4);
+        CHECK(gl[size_t(y) * gw + x] == __builtin_bswap32(v));
+      }
+    free(gl);
+    // A draw that changes nothing, flushed, then read: the write-back runs.
+    put(g, 0x111, 1);
+    memset(vram + (colour - pica::kVramPhysical), 0, bytes);
+    memset(vram + (depth - pica::kVramPhysical), 0, bytes);
+    CHECK(t.sync(colour, bytes, false) && t.sync(depth, bytes, false));
+    CHECK(memcmp(before, vram + (colour - pica::kVramPhysical), bytes) == 0);
+    CHECK(memcmp(before + bytes, vram + (depth - pica::kVramPhysical), bytes) == 0);
+    free(before);
+  }
+  // The reduction takes the scaled pixel that holds the 1x pixel's centre: at 8/5, 1x column x is
+  // GL column floor(1.6 x + 0.8). Column 1 holds no 1x centre (1.6 x + 0.8 in [1, 2) has no
+  // integer x), column 2 holds x = 1's (2.4): painting each alone shows only the second in memory.
+  {
+    const uint32_t colour = 0x18000000, depth = 0x18100000, bytes = 240 * 400 * 4;
+    memset(vram + (colour - pica::kVramPhysical), 0, bytes);
+    pica::Gpu g;
+    targets::Targets t(vram);
+    g.set_renderer(&t);
+    setup_at(g, 240, 400, colour, depth);
+    CHECK(t.bind(g) == pica::kNumRegs);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(1, 0, 1, 640);
+    glClearColor(1, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glScissor(2, 0, 1, 640);
+    glClearColor(0, 0, 1, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
+    put(g, 0x111, 1);
+    CHECK(t.sync(colour, bytes, false));
+    uint32_t red = 0, blue = 0;
+    for (uint32_t y = 0; y < 400; ++y)
+      for (uint32_t x = 0; x < 240; ++x) {
+        uint32_t v;
+        memcpy(&v, vram + (colour - pica::kVramPhysical) + 4 * size_t(pica::tiled_index(x, y, 240)), 4);
+        // VRAM bytes A, B, G, R as a little-endian word: red 0xFF0000FF, blue 0x0000FFFF.
+        if (v == 0xFF0000FFu) ++red;
+        if (v == 0x0000FFFFu && x == 1) ++blue;
+      }
+    CHECK(red == 0 && blue == 400);
+  }
+  // A DisplayTransfer from a scaled buffer is not run in GL: the caller syncs (the reduction to
+  // 1x) and runs it from memory.
+  {
+    const pica::Transfer tr = {480, 400, 480, 400, 0x01001000};
+    const uint32_t src = 0x18000000, src_depth = 0x18100000, dst = 0x18200000;
+    uint32_t in_bytes = 0, out_bytes = 0;
+    CHECK(pica::transfer_sizes(tr, &in_bytes, &out_bytes));
+    pica::Gpu g;
+    targets::Targets t(vram);
+    g.set_renderer(&t);
+    setup_at(g, 480, 400, src, src_depth);
+    CHECK(t.bind(g) == pica::kNumRegs);
+    put(g, 0x111, 1);
+    bool done = true;
+    CHECK(t.transfer(tr, src, in_bytes, dst, out_bytes, &done) && !done);
+  }
+  // Loaded from VRAM: GL pixel (X, Y) is 1x pixel (floor((X + 0.5) 5 / 4), floor((Y + 0.5) 5 / 8));
+  // written back without a draw: memory pixel (x, y) is the GL pixel holding its centre,
+  // floor((x + 0.5) 4 / 5) along x - so the 1x pixel m(x) = floor((g + 0.5) 5 / 4) of that GL
+  // column g; along y (8/5) the load and the read-back are inverse. Colour, depth and stencil.
+  {
+    const uint32_t colour = 0x18000000, depth = 0x18100000, w = 480, h = 400, bytes = w * h * 4;
+    uint8_t* before = static_cast<uint8_t*>(malloc(2 * size_t(bytes)));
+    CHECK(before != nullptr);
+    for (uint32_t i = 0; i < bytes; ++i) {
+      vram[colour - pica::kVramPhysical + i] = uint8_t(i * 7 + (i >> 9));
+      vram[depth - pica::kVramPhysical + i] = uint8_t(i * 13 + (i >> 11));
+    }
+    memcpy(before, vram + (colour - pica::kVramPhysical), bytes);
+    memcpy(before + bytes, vram + (depth - pica::kVramPhysical), bytes);
+    pica::Gpu g;
+    targets::Targets t(vram);
+    g.set_renderer(&t);
+    setup_at(g, w, h, colour, depth);
+    CHECK(t.bind(g) == pica::kNumRegs);
+    const uint32_t gw = t.bound_gl_width(), gh = t.bound_gl_height();
+    CHECK(gw == 384 && gh == 640);
+    uint32_t* gl = static_cast<uint32_t*>(malloc(size_t(gw) * gh * 4));
+    CHECK(gl != nullptr);
+    glReadPixels(0, 0, GLsizei(gw), GLsizei(gh), GL_RGBA, GL_UNSIGNED_BYTE, gl);
+    CHECK(glGetError() == GL_NO_ERROR);
+    uint32_t wrong = 0;
+    for (uint32_t y = 0; y < gh; ++y)
+      for (uint32_t x = 0; x < gw; ++x) {
+        const uint32_t px = (2 * x + 1) * 5 / 8, py = (2 * y + 1) * 5 / 16;
+        uint32_t v;
+        memcpy(&v, vram + (colour - pica::kVramPhysical) + 4 * size_t(pica::tiled_index(px, h - 1 - py, w)), 4);
+        if (gl[size_t(y) * gw + x] != __builtin_bswap32(v)) ++wrong;
+      }
+    CHECK(wrong == 0);
+    free(gl);
+    put(g, 0x111, 1);
+    memset(vram + (colour - pica::kVramPhysical), 0, bytes);
+    memset(vram + (depth - pica::kVramPhysical), 0, bytes);
+    CHECK(t.sync(colour, bytes, false) && t.sync(depth, bytes, false));
+    for (int b = 0; b < 2; ++b) {
+      const uint8_t* now = vram + ((b == 0 ? colour : depth) - pica::kVramPhysical);
+      const uint8_t* was = before + size_t(b) * bytes;
+      for (uint32_t y = 0; y < h; ++y)
+        for (uint32_t x = 0; x < w; ++x) {
+          const uint32_t gx = (2 * x + 1) * 4 / 10, m = (2 * gx + 1) * 5 / 8;
+          if (memcmp(now + 4 * size_t(pica::tiled_index(x, y, w)),
+                     was + 4 * size_t(pica::tiled_index(m, y, w)), 4) != 0)
+            ++wrong;
+        }
+    }
+    CHECK(wrong == 0);
+    free(before);
+  }
+  targets::native_screens = false;
+  return pass("native");
+}
