@@ -1630,9 +1630,10 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
         r.run_nice_before, g != 0 ? ", failed for the guest: " : "", g != 0 ? strerror(g) : "");
   }
   LOG("guest started: %s pid %d (spawn %d), image %s, romfs %s, save %s, frames %s, wait %d ms, "
-      "swap interval %d, input %s, record %s, lever %d", guest, int(child), sp, image,
-      g_opt.romfs[0] ? romfs : "none", save, frames, g_opt.wait_ms, g_opt.interval,
-      g_opt.input[0] ? input : "none", recorded ? rec_input : "none", g_opt.lever);
+      "swap interval %d, input %s, record %s, lever %d, render tid %d", guest, int(child), sp,
+      image, g_opt.romfs[0] ? romfs : "none", save, frames, g_opt.wait_ms, g_opt.interval,
+      g_opt.input[0] ? input : "none", recorded ? rec_input : "none", g_opt.lever,
+      int(gettid()));
   if (sp != 0) {
     child = -1;
     LOG("FAIL the guest could not be started: posix_spawn %d (%s)", sp, strerror(sp));
