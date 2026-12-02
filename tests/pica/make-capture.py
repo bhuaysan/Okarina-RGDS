@@ -22,6 +22,8 @@ linear heap after applying every MEMORY record in order, then the last line.
              (each pixel centre inside or outside, the colours interpolated), for `pica-replay
              replay DIR 3 DIR/top.png DIR/bottom.png`. The memory line is not computed: GL's
              interpolation is compared through the PNG, with a tolerance
+  mask       the same as fragment with three draws of one triangle in one constant colour that
+             differ only in the colour write mask (all written, red off, green off)
   textured   the same as end, and frames 2 and 3 draw textured quads into the bottom screen's
              buffer (card 074-b): RGBA4, RGB565, ETC1, ETC1A4, IA8 (its alpha shown) and I8
              textures in VRAM and the linear heap, unit 0 and unit 2, nearest filters, clamp to
@@ -561,13 +563,26 @@ FRAG_DRAWS = [
     (((4.125, 4.125), (90.125, 12.125), (20.125, 90.125)), -0.5, (0x80, 0x40, 0xC0, 0xFF),
      0x0F00, 0x16C20000, 0x40FFFFFF, 0),
 ]
-FRAG_SETUP = [(r, 2 if r in (0x114, 0x115) else v) for r, v in TRI_SETUP[:TRI_SETUP.index((0x2BD, 3)) + 6]] + \
-             [(0x0C0, 0x0EEE0EEE)] + \
-             [w for t, (_, _, c, mask, blend, colour, alpha) in enumerate(FRAG_DRAWS)
-              for w in ((0x0C3, c[3] << 24 | c[2] << 16 | c[1] << 8 | c[0]), (0x107, mask),
-                        (0x101, blend), (0x103, colour), (0x104, alpha),
-                        (0x227, 0x88000500 + 6 * t), (0x25F, 1), (0x22F, 1), (0x231, 1))] + \
-             [(0x111, 1)]
+def frag_setup(draws):
+    return [(r, 2 if r in (0x114, 0x115) else v) for r, v in TRI_SETUP[:TRI_SETUP.index((0x2BD, 3)) + 6]] + \
+           [(0x0C0, 0x0EEE0EEE)] + \
+           [w for t, (_, _, c, mask, blend, colour, alpha) in enumerate(draws)
+            for w in ((0x0C3, c[3] << 24 | c[2] << 16 | c[1] << 8 | c[0]), (0x107, mask),
+                      (0x101, blend), (0x103, colour), (0x104, alpha),
+                      (0x227, 0x88000500 + 6 * t), (0x25F, 1), (0x22F, 1), (0x231, 1))] + \
+           [(0x111, 1)]
+
+
+FRAG_SETUP = frag_setup(FRAG_DRAWS)
+
+# The draws of 'mask': the same triangle shape three times in one constant colour, no depth test,
+# no blend, the colour write mask 0xF00, 0xE00 (red off), 0xD00 (green off) in DEPTH_COLOR_MASK.
+# Alpha stays written, so only glColorMask changes between the draws (the alpha buffer's own mask
+# is a separate item of the renderer's state).
+MASK_DRAWS = [
+    (((16.125, 24.125), (200.125, 40.125), (60.125, 280.125)), -0.5, (0x80, 0x40, 0xC0, 0xFF),
+     mask, 0x01010000, 0, 0) for mask in (0x0F00, 0x0E00, 0x0D00)
+]
 
 
 def blend_factor(fn, src, dst, const):
@@ -893,13 +908,16 @@ def expected(fr, kind, directory):
 
 
 def main(argv):
-    kinds = ('end', 'draw', 'triangle', 'textured', 'fragment', 'fog', 'orient', 'transfer', 'screens',
+    kinds = ('end', 'draw', 'triangle', 'textured', 'fragment', 'mask', 'fog', 'orient', 'transfer', 'screens',
              'fbinfo', 'outside', 'after-invalidate', 'after-read', 'bad-header',
              'bad-offset', 'bad-type', 'cut', 'bad-list', 'missing')
     if len(argv) != 3 or argv[2] not in kinds:
         print('usage: make-capture.py DIR {%s}' % ','.join(kinds), file=sys.stderr)
         return 2
     kind = argv[2]
+    global FRAG_DRAWS, FRAG_SETUP
+    if kind == 'mask':  # the fragment recording with other draws
+        FRAG_DRAWS, FRAG_SETUP, kind = MASK_DRAWS, frag_setup(MASK_DRAWS), 'fragment'
     fr = frames(kind)
     if kind == 'bad-list':  # the LIST of frame 2 at another address than its GX names
         t, p = fr[2][4]
