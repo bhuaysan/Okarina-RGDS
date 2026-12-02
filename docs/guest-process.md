@@ -24,8 +24,10 @@ addresses the 3DS uses and the CPU executes it directly.
         +---- per frame ------------------------ the game's own code, executing natively
 ```
 
-Only the 32-bit process exists today. The 64-bit side and the shared memory are `PLAN.md`
-§4.4–§4.6 and later phases.
+Both processes exist. On the device the 64-bit app (`app/jni/app.cpp`, `play()`) creates the
+boundary file (`runtime/shared/boundary.h`) and starts the guest with `posix_spawn`. On the host
+`tools/run-guest.sh` runs the guest alone, and `pica-live` (`runtime/pica/replay/live.cpp`) plays
+the app's part: it creates the boundary file and starts the guest as its child.
 
 ## 2. Build it, run it
 
@@ -175,12 +177,13 @@ linked at `0x60000000` so that nothing of ours sits below `0x40000000`.
 | Range | What | Who maps it | State |
 | --- | --- | --- | --- |
 | `0x00100000`–`0x005C8000` | the program: `.text` R+X, `.rodata` R, `.data`+bss RW | `loader.cpp`, from the ELF's `PT_LOAD`s | **[measured]** |
-| `0x01000000`–`0x01100000` | our stubs (section 5), R+X | `patch.cpp` | **[measured]** |
-| `0x08000000`–`0x10000000` | heap, allocated by the game through `ControlMemory` | HLE, not yet | **[reference]** Memory layout |
+| `0x01000000`–`0x01100000` | our stubs (section 5), 1 MiB (`kStubSize`), R+X (mapped RW while patching, then `mprotect`ed) | `patch.cpp` (`patch_image`) | **[measured]**; not in the range table (`loader.cpp`, `guest_range_add`), so `guest_range_ok` never accepts a guest pointer into it |
+| `0x08000000`–`0x10000000` | heap, committed by the game through `ControlMemory` (commit, fixed page-aligned address inside the range); read-only or read-write as the game asks (permission 1 or 3) | `svc_memory.cpp`, `svc_control_memory` (`kHeapBase`, `kHeapEnd`) | **[reference]** Memory layout |
 | `0x0FFFC000`–`0x10000000` | main-thread stack, 0x4000 bytes, ends at `0x10000000` | `loader.cpp`; size from the ELF's `PT_GNU_STACK` | size **[measured]**; address **[reference]** Memory layout ("0x10000000-StackSize") |
-| `0x10000000`–`0x14000000` | shared memory blocks | HLE, not yet | **[reference]** Memory layout |
-| `0x14000000`–`0x1C000000` | linear heap | HLE, not yet | **[reference]** Memory layout |
-| `0x1F000000`–`0x1F600000` | VRAM, read-only for the game, zero-filled; only GSP writes it (RequestDMA), ledger A76 | `ipc_gsp.cpp` (`gsp_vram_map`, from `hle_init()`) | **[reference]** Memory layout; read-only: the game's exheader |
+| `0x10000000`–`0x14000000` | shared memory blocks: GSP's at `0x10000000` (0x1000 bytes, read-write), HID's (0x1000 bytes, read-only for the game) at the address the game gives; each block is mapped once, anywhere in the range | `svc_memory.cpp`, `svc_map_memory_block` (MapMemoryBlock); the blocks come from `ipc_gsp.cpp` (RegisterInterruptRelayQueue) and `ipc_hid.cpp` (GetIPCHandles); the owners write HID's page with `mprotect` around the write | **[reference]** Memory layout |
+| `0x14000000`–`0x1C000000` | linear heap, committed through `ControlMemory` with the linear flag (address 0 only); read-only or read-write as the game asks; handed out upwards from `0x14000000`, never reused after a free | `svc_memory.cpp`, `svc_control_memory` (`kLinearBase`, `kLinearEnd`, `g_linear_next`) | **[reference]** Memory layout |
+| `0x1F000000`–`0x1F600000` | VRAM (0x600000 bytes), read-only for the game, zero-filled; only GSP writes it (RequestDMA), ledger A76 | `ipc_gsp.cpp` (`gsp_vram_map`, from `hle_init()`) | **[reference]** Memory layout; read-only: the game's exheader |
+| `0x1FF00000`–`0x1FF80000` | DSP memory, 0x80000 bytes, read-write, zero-filled; mapped when LoadComponent is answered (not at start) | `ipc_dsp.cpp` (`dsp_memory_map`, called from the LoadComponent handler) | **[reference]** Memory layout |
 | `0x1FF80000` | configuration memory, one page, read-only | `loader.cpp`, zero-filled until `hle_init()` writes fields | **[reference]** Memory layout, Configuration Memory |
 | `0x1FF81000` | shared page, one page, read-only | `loader.cpp`, zero-filled; `hle_init` writes DATETIME_0 (`+0x20`) | **[reference]** Memory layout |
 | `0x1FF82000` | thread-local blocks, 0x200 bytes per thread (eight per page), `kMaxThreads` (16) of them; the main thread has the first. In each block the service-request buffer is at `+0x80`, 0x100 bytes | `loader.cpp`, `kTlsArea` (two pages) | **[reference]** Memory layout, Thread Local Storage ("Number of threads * 0x1000 / 8") |
