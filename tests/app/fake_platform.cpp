@@ -97,7 +97,15 @@ int64_t mono_ns() {
   clock_gettime(CLOCK_MONOTONIC, &t);
   return int64_t(t.tv_sec) * 1000000000 + t.tv_nsec;
 }
-int g_display, g_config, g_context;
+int g_display, g_context;
+// fake::configs: the configs eglChooseConfig returns, in its order, as R, G, B,
+// A and the native visual (an Android buffer format): the RG DS's order, the 10-bit one first.
+struct FakeConfig {
+  EGLint r, g, b, a, visual;
+};
+FakeConfig g_configs[3] = {{10, 10, 10, 2, 43}, {8, 8, 8, 8, 1}, {8, 8, 8, 0, 2}};
+std::atomic<int> g_config_count{3};
+std::atomic<const void*> g_window_config{nullptr};
 // Round 148 (fake setpriority, getpriority): nice values per thread or process, and every call.
 std::mutex g_nice_mu;
 std::map<int, int> g_nice;
@@ -108,6 +116,13 @@ GLenum g_shader_kind[8];
 }  // namespace
 
 namespace fake {
+void configs(int n) { g_config_count.store(n); }
+int window_config() {
+  const void* c = g_window_config.load();
+  for (int i = 0; i < 3; ++i)
+    if (c == &g_configs[i]) return i;
+  return -1;
+}
 int windows_live() { return g_windows.load(); }
 int egl_surfaces_live() { return g_surfaces.load(); }
 int egl_contexts_live() { return g_contexts.load(); }
@@ -272,17 +287,30 @@ void ANativeWindow_release(ANativeWindow* w) {
 // --- EGL ------------------------------------------------------------------------------------
 EGLDisplay eglGetDisplay(EGLNativeDisplayType) { return &g_display; }
 EGLBoolean eglInitialize(EGLDisplay, EGLint*, EGLint*) { return EGL_TRUE; }
-EGLBoolean eglChooseConfig(EGLDisplay, const EGLint*, EGLConfig* configs, EGLint, EGLint* n) {
-  *configs = &g_config;
-  *n = 1;
+EGLBoolean eglChooseConfig(EGLDisplay, const EGLint*, EGLConfig* configs, EGLint max, EGLint* n) {
+  *n = 0;
+  for (int i = 0; i < g_config_count.load() && *n < max; ++i) configs[(*n)++] = &g_configs[i];
   return EGL_TRUE;
+}
+EGLBoolean eglGetConfigAttrib(EGLDisplay, EGLConfig config, EGLint attribute, EGLint* value) {
+  const FakeConfig* c = static_cast<const FakeConfig*>(config);
+  switch (attribute) {
+    case EGL_RED_SIZE: *value = c->r; return EGL_TRUE;
+    case EGL_GREEN_SIZE: *value = c->g; return EGL_TRUE;
+    case EGL_BLUE_SIZE: *value = c->b; return EGL_TRUE;
+    case EGL_ALPHA_SIZE: *value = c->a; return EGL_TRUE;
+    case EGL_NATIVE_VISUAL_ID: *value = c->visual; return EGL_TRUE;
+    default: return EGL_FALSE;
+  }
 }
 EGLContext eglCreateContext(EGLDisplay, EGLConfig, EGLContext, const EGLint*) {
   ++g_contexts;
   return &g_context;
 }
-EGLSurface eglCreateWindowSurface(EGLDisplay, EGLConfig, EGLNativeWindowType win, const EGLint*) {
+EGLSurface eglCreateWindowSurface(EGLDisplay, EGLConfig config, EGLNativeWindowType win,
+                                  const EGLint*) {
   if (win == nullptr) return EGL_NO_SURFACE;
+  g_window_config.store(config);
   std::lock_guard<std::mutex> l(g_egl_mu);
   if (g_live_windows.count(win) == 0) {
     ++g_misuse;

@@ -38,6 +38,13 @@
 //   takeover-paused  the same while the first run is paused (BACK pauses the run before the new
 //                 activity starts): the second run starts unpaused and shows its frames
 //   no-surfaceless  without EGL_KHR_surfaceless_context the run ends at its start, by name
+// The window surfaces' EGL config (app.cpp pick_window_config; the fake offers 10/10/10/2,
+// 8/8/8/8, 8/8/8/0 in that order, as the RG DS sorts them):
+//   window-config-pick  pick_window_config case by case: the first 8/8/8/0, else the first
+//                       8/8/8/8, never a deeper or shallower one, -1 when there is none
+//   window-config-run   a run's window surfaces are made with 8/8/8/0, and its line names it
+//   window-config-rgba  without an 8/8/8/0 config, 8/8/8/8
+//   window-config-none  only 10/10/10/2: the run ends at its start, no surface, no guest
 //   stop-in-startup stop() during the run's start (its depth check): no guest is started
 //                 (review 197 N8), the run ends by name, nothing is left
 // Measuring (round 111):
@@ -196,6 +203,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <EGL/egl.h>
 #include <jni.h>
 
 #include "blit.h"
@@ -215,6 +223,7 @@ extern "C" void Java_dev_oot3dnative_app_Input_counter(JNIEnv*, jclass);
 bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed);  // app.cpp
 int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t latency,
                         int64_t period);  // app.cpp, round 130
+int pick_window_config(const EGLint (*rgba)[4], int n);  // app.cpp
 struct WakeStep {  // app.cpp, round 144
   int phase;
   bool start;
@@ -2024,6 +2033,43 @@ int main(int argc, char** argv) {
           "the run did not end at its start");
     check(fake::log_lines("present: skip rule") == 0, "a rule was named for a refused value");
     check(fake::log_lines("guest started:") == 0, "a guest was started");
+    stop();
+    check_released("after stop()");
+  } else if (strcmp(g_case, "window-config-pick") == 0) {
+    const EGLint dev[3][4] = {{10, 10, 10, 2}, {8, 8, 8, 8}, {8, 8, 8, 0}};
+    check(pick_window_config(dev, 3) == 2, "the RG DS's order: not the 8/8/8/0 config");
+    check(pick_window_config(dev, 2) == 1, "without 8/8/8/0: not the 8/8/8/8 config");
+    check(pick_window_config(dev, 1) == -1, "only 10/10/10/2: a config was picked");
+    check(pick_window_config(dev, 0) == -1, "no config: a config was picked");
+    const EGLint mixed[4][4] = {{8, 8, 8, 8}, {5, 6, 5, 0}, {8, 8, 8, 0}, {8, 8, 8, 0}};
+    check(pick_window_config(mixed, 4) == 2, "8/8/8/0 after 8/8/8/8: not the first 8/8/8/0");
+    const EGLint near[3][4] = {{8, 8, 10, 0}, {8, 10, 8, 8}, {10, 8, 8, 0}};
+    check(pick_window_config(near, 3) == -1, "a config with one 10-bit channel was picked");
+  } else if (strcmp(g_case, "window-config-run") == 0 ||
+             strcmp(g_case, "window-config-rgba") == 0 ||
+             strcmp(g_case, "window-config-none") == 0) {
+    const bool none = strcmp(g_case, "window-config-none") == 0;
+    const bool rgba = strcmp(g_case, "window-config-rgba") == 0;
+    fake::configs(none ? 1 : rgba ? 2 : 3);
+    start(Args());
+    const char* end = fake::log_wait("END ", 5000);
+    if (none) {
+      check(end != nullptr && strncmp(end, "END FAIL: start-up", 18) == 0,
+            "no 8-bit config: the run did not end at its start");
+      check(fake::log_lines("egl: window config -1 of 1 matching") == 1,
+            "no 8-bit config: no line saying so");
+      check(fake::window_config() == -1, "no 8-bit config: a window surface was made");
+      check(fake::log_lines("guest started:") == 0, "no 8-bit config: a guest was started");
+    } else {
+      check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+      check(fake::window_config() == (rgba ? 1 : 2), "the window surfaces have another config");
+      check(fake::log_lines(rgba ? "egl: window config 1 of 2 matching"
+                                 : "egl: window config 2 of 3 matching") == 1,
+            "the pick line does not name the config picked");
+      check(fake::log_lines(rgba ? "egl: config R8 G8 B8 A8 native visual 1"
+                                 : "egl: config R8 G8 B8 A0 native visual 2") == 1,
+            "the config line does not name the config used");
+    }
     stop();
     check_released("after stop()");
   } else if (strcmp(g_case, "no-surfaceless") == 0) {

@@ -414,6 +414,26 @@ int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t lat
   return earliest + k * period;
 }
 
+// Which of `n` EGL configs, given as their R, G, B and A sizes in eglChooseConfig's order, the
+// window surfaces use: the first with 8-bit R, G and B and no alpha, else the first with 8-bit R,
+// G, B and A; -1 when there is none (the run then ends at its start, "FAIL EGL").
+// eglChooseConfig sorts "by larger total number of color bits" and prefers "the largest ...
+// component of at least the specified size" (`docs/reference/eglChooseConfig - Khronos (EGL
+// 1.5).html`), so taking its first config for at least 8 bits a channel gave the Mali's 10/10/10/2
+// one. The RG DS's `dumpsys SurfaceFlinger` during a run: one opaque layer per display, no
+// blending, scaling or transform; with 10/10/10/2 its buffer is format 43 (fourcc AB30) and the
+// layer hwc-type Client (composed on the GPU), with 8/8/8/0 (native visual 3) its buffer is XB24
+// and the layer hwc-type Device (composed by the display). Nothing reads the window's alpha:
+// present() blits with blending off, writing alpha 1 (blit.h), and clears to alpha 1.
+// ASSUMPTION: the display planes take our 8-bit buffers but not 10-bit ones; flips if a later
+// `dumpsys SurfaceFlinger` shows our 8/8/8/0 layers as Client again (or a 10/10/10/2 one as Device).
+int pick_window_config(const EGLint (*rgba)[4], int n) {
+  for (const EGLint alpha : {0, 8})
+    for (int i = 0; i < n; ++i)
+      if (rgba[i][0] == 8 && rgba[i][1] == 8 && rgba[i][2] == 8 && rgba[i][3] == alpha) return i;
+  return -1;
+}
+
 namespace {
 
 struct DisplayClock {
@@ -2237,9 +2257,30 @@ void* run(void*) {
                                    EGL_WINDOW_BIT,      EGL_RED_SIZE,        8,
                                    EGL_GREEN_SIZE,      8,                   EGL_BLUE_SIZE,
                                    8,                   EGL_NONE};
-  EGLConfig config;
+  // The window surfaces' config: pick_window_config's 8-bit pick of all that match.
+  EGLConfig config = nullptr;
   EGLint count = 0;
-  eglChooseConfig(display, config_attribs, &config, 1, &count);
+  {
+    constexpr int kMax = 64;
+    EGLConfig all[kMax];
+    EGLint n = 0, rgba[kMax][4] = {};
+    if (!eglChooseConfig(display, config_attribs, all, kMax, &n)) n = 0;
+    const EGLint names[4] = {EGL_RED_SIZE, EGL_GREEN_SIZE, EGL_BLUE_SIZE, EGL_ALPHA_SIZE};
+    for (int i = 0; i < n; ++i)
+      for (int c = 0; c < 4; ++c) eglGetConfigAttrib(display, all[i], names[c], &rgba[i][c]);
+    const int k = pick_window_config(rgba, n);
+    if (k >= 0) config = all[k], count = 1;
+    LOG("egl: window config %d of %d matching", k, int(n));
+  }
+  if (count == 1) {
+    EGLint r = 0, g = 0, b = 0, a = 0, visual = 0;
+    eglGetConfigAttrib(display, config, EGL_RED_SIZE, &r);
+    eglGetConfigAttrib(display, config, EGL_GREEN_SIZE, &g);
+    eglGetConfigAttrib(display, config, EGL_BLUE_SIZE, &b);
+    eglGetConfigAttrib(display, config, EGL_ALPHA_SIZE, &a);
+    eglGetConfigAttrib(display, config, EGL_NATIVE_VISUAL_ID, &visual);
+    LOG("egl: config R%d G%d B%d A%d native visual %d", r, g, b, a, visual);
+  }
   const EGLint context_attribs[] = {EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 2,
                                     EGL_NONE};
   EGLContext context = eglCreateContext(display, config, EGL_NO_CONTEXT, context_attribs);
