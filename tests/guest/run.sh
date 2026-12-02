@@ -1435,7 +1435,15 @@ if [ -x "$GCXX" ] && command -v cmake >/dev/null 2>&1; then
   hdr=$(ls runtime/hle/*.h | head -n 1)
   mt_before=$(stat -c %Y runtime/hle/svc.cpp "$hdr" CMakeLists.txt)
   set +e
-  tar --exclude=./build --exclude=./.git -cf - . | tar -xf - -C "$GSRC" || gr_ok=0
+  # Only the files git tracks or would track (the ROM image, core files, .claude/worktrees and
+  # runs/ of a main checkout are ignored or are not source: copying them cost ~15 s there); a
+  # tree without git copies all but build/ and .git.
+  if git ls-files -co --exclude-standard -z >"$FIX/guest-rebuild-files" 2>/dev/null &&
+     [ -s "$FIX/guest-rebuild-files" ]; then
+    tar --null --ignore-failed-read -T "$FIX/guest-rebuild-files" -cf - 2>/dev/null | tar -xf - -C "$GSRC" || gr_ok=0
+  else
+    tar --exclude=./build --exclude=./.git -cf - . | tar -xf - -C "$GSRC" || gr_ok=0
+  fi
   cmake -S "$GSRC" -B "$GBLD" >"$FIX/guest-target-cfg.txt" 2>&1 || gr_ok=0
   GB=$GBLD/guest/guest
   cmake --build "$GBLD" --target guest >"$FIX/guest-target-0.txt" 2>&1 || gr_ok=0

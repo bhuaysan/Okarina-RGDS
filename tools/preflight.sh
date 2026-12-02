@@ -46,6 +46,14 @@ gate() { # gate <label> <expected verdict substring> <command...>
   out=$("$@" 2>&1)
   code=$?
   took "$label" "$t0"
+  gate_eval "$label" "$want" "$code" "$out"
+}
+
+gate_eval() { # gate_eval <label> <expected verdict substring> <exit code> <output>
+  label=$1
+  want=$2
+  code=$3
+  out=$4
   if [ "$code" -ne 0 ]; then
     say "FAIL: $label (exit $code)"
     printf '%s\n' "$out" | sed 's/^/      /'
@@ -118,6 +126,19 @@ if [ "$MODE" = full ]; then
   fi
 fi
 
+# 2a'. The ROM stage (full stage only) runs beside the fixture tests too (round 166, item 120).
+#     It writes its own stage directory ($BUILD/rom-stage-full via ROM_STAGE_DIR: the default
+#     $BUILD/rom-stage is the one tests/tools' stub runs of tests/rom/run.sh use and clear) and
+#     the unique $BUILD/golden-check.XXXXXX. It only reads $BUILD/guest/guest, pica-replay,
+#     romtool, import, build/golden and build/reference, which the fixture areas never write
+#     (they write under build/fixtures; the guest rebuild check builds on a copy there).
+if [ "$MODE" = full ]; then
+  rom_t0=$(date +%s)
+  rom_out=$(mktemp)
+  trap 'rm -f "$log" "${apk_out:-}" "${apk_out:-}.rc" "$rom_out" "$rom_out.rc"' EXIT
+  { ROM_STAGE_DIR="$BUILD/rom-stage-full" sh tests/rom/run.sh >"$rom_out" 2>&1; echo "$?" >"$rom_out.rc"; } &
+fi
+
 # 2. The gates. The fast stage runs the areas its change touches; the full stage all of them.
 if [ "$MODE" = fast ]; then
   if [ -n "${FAST_PATHS:-}" ]; then
@@ -152,7 +173,10 @@ if [ "$MODE" = full ]; then
 
   # 3. The ROM stage (tests/rom/run.sh): the real program's 60 frames, the accepted goldens and
   #    the run checks, with the owner's ROM; without it every part is a named skip.
-  gate "ROM stage (tests/rom/run.sh)" "ROM STAGE: " sh tests/rom/run.sh
+  #    Started before the fixture tests (2a'); its verdict is read here.
+  while [ ! -e "$rom_out.rc" ]; do sleep 0.2; done
+  took "ROM stage (tests/rom/run.sh)" "$rom_t0"
+  gate_eval "ROM stage (tests/rom/run.sh)" "ROM STAGE: " "$(cat "$rom_out.rc")" "$(cat "$rom_out")"
 fi
 
 say "time  $MODE stage: $(( $(date +%s) - t_stage )) s (${times#, })"
