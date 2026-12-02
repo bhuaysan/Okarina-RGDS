@@ -29,6 +29,7 @@ while IFS= read -r p || [ -n "$p" ]; do
     tests/romtool/*|tests/elf-symtab.py) add romtool ;;
     runtime/pica/*|tests/pica/*|tools/gen-pica-names.py) add pica guest app ;;
     tools/run-guest.sh) add guest tools ;;  # round 133: tests/tools runs it under a pty
+    tests/guest/t_threads_handover.c) add guest tools ;;  # tests/tools builds and runs it
     runtime/guest/*|runtime/hle/*|tests/guest/*|tools/build-guest.sh|\
     tools/trace-diff.py|tools/azahar-svctrace.py|\
     tests/capture-*.py) add guest ;;

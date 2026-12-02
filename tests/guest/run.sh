@@ -104,6 +104,29 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     else
       echo "FAIL: guest --frames option (exit $g9, $g10)"; tail -n 2 "$FIX/guest-twoframes.txt" "$FIX/guest-frames-smoke.txt"; fail=1
     fi
+    # --lever <mask> (runtime/hle/threads.cpp lever_set): decimal digits only, at most 9, once,
+    # and only bits that name a lever (bit 29 names none).
+    lv_ok=1
+    for bad in 12x "" 1000000000 -1 536870912 4294967296; do
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --lever "$bad" >"$FIX/guest-badlever.txt" 2>&1; g8=$?
+      set -e
+      case "$bad" in 536870912) want='a bit no lever has' ;; *) want='not a whole number from 0 to 999999999' ;; esac
+      if [ "$g8" -ne 2 ] || [ "$(grep -a '^guest: FAIL' "$FIX/guest-badlever.txt")" != "guest: FAIL lever: $want" ] ||
+         grep -q '^guest: enter' "$FIX/guest-badlever.txt"; then
+        echo "FAIL: guest accepted --lever '$bad' (exit $g8)"; tail -2 "$FIX/guest-badlever.txt"; lv_ok=0; fail=1
+      fi
+    done
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --lever 0 --lever 0 >"$FIX/guest-twolever.txt" 2>&1; g9=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --lever 0 >"$FIX/guest-lever-smoke.txt" 2>&1; g10=$?
+    set -e
+    if [ "$lv_ok" -eq 1 ] && [ "$g9" -eq 2 ] && grep -q '^usage: guest <code.elf> \[--romfs' "$FIX/guest-twolever.txt" &&
+       [ "$g10" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-lever-smoke.txt"; then
+      echo "ok:   guest refuses a malformed, unnamed-bit or second --lever, and accepts 0"
+    else
+      echo "FAIL: guest --lever option (exit $g9, $g10)"; tail -n 2 "$FIX/guest-twolever.txt" "$FIX/guest-lever-smoke.txt"; fail=1
+    fi
     # --input-script (ledger A81): a file that cannot be read, a malformed line (frame 0, a
     # frame that does not rise, an unknown, repeated or missing button, no space) and a script
     # without a line are refused before the game starts; a second one prints the usage line.
