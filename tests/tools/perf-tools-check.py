@@ -678,11 +678,12 @@ def main():
     # Round 160 (ROADMAP item 117, D36, D37): the LOAD line and D36's transition seconds.
     # load-line: guest = the blocks' busy ms a VBlank (game 7 + compare 0.9 + copy 0.2 + slot 0.1),
     # app = the WINDOW's stages but the wait (parse 40 + draw 200 + flush 0.8 + transfer 40 +
-    # present 60 + swap 90 = 430.8 ms) over 30 pictures. Odd seconds hold a pause (counted at the
-    # picture that ends it) and carry a much higher cost in both sources: left out, the median is
-    # the ordinary seconds'; taken in, it would be the mean of both groups'.
+    # present 60 + swap 90 = 430.8 ms) over 30 pictures. Seconds 1, 3 and 5 hold a pause (counted
+    # at the picture that ends it) and carry a much higher cost in both sources: left out, the
+    # median is the ordinary seconds'; taken in, it would be the mean of both groups'. Seconds 7-9
+    # lie outside the transition seconds, so D40's share has pictures to judge.
     pause = {"top": (20, 0, 0, 0, 1), "draw": 2000.0}
-    over = {i: dict(pause) for i in (1, 3, 5, 7, 9)}
+    over = {i: dict(pause) for i in (1, 3, 5)}
     odd = os.path.join(d, "load-guest.log")
     write(odd, [guest_block(60 * i, 60 * i + 59, game=40.0 if i % 2 else 7.0) for i in range(10)],
           prefix="")
@@ -738,6 +739,33 @@ def main():
     a = app("d36-not-named", seconds(10, over) +
             tail(screen("top", 2975, 10, 5, 5, 3), good_bottom, 0.05, 0))
     expect("d36-not-named", [P, a, g], 0, "perf: SLOW sword-route-audio frames 480-540 app:draw 300.0")
+
+    # D40: the 99 % share is judged outside the transition seconds. The run's totals (top 2950 on
+    # time, 30 late, 10 early: 98.66 %) fail D31's whole-run share; every late or early picture
+    # lies in seconds 3-5 around the pause in second 4, so outside them the share is 100 %.
+    t40 = tail(screen("top", 2950, 30, 0, 10, 3), good_bottom, 0.05, 0)
+    a = app("d40-share-in-transitions",
+            seconds(10, {3: {"top": (15, 10, 0, 5, 0)}, 4: {"top": (10, 10, 0, 5, 1)},
+                         5: {"top": (20, 10, 0, 0, 0)}}) + t40)
+    expect("d40-share-in-transitions", [P, a, g], 0, "perf: END sword-route-audio",
+           contains=("attribute: top on time 98.66 %",
+                     "attribute: top on time outside transition seconds 100.00 % (2905 of 2905; "
+                     "late or early 0; transition seconds 3 of 10, their late or early 40) (D40)"))
+    # The same totals with 30 of the 40 outside: 2872 of 2902 (98.97 %) fails, and the second
+    # named is one outside the transition seconds (second 3 ties on late pictures and comes first).
+    a = app("d40-share-outside",
+            seconds(10, {3: {"top": (20, 10, 0, 0, 0)}, 4: {"top": (28, 0, 0, 0, 1)},
+                         7: {"top": (20, 10, 0, 0, 0)}, 8: {"top": (20, 10, 0, 10, 0)}}) + t40)
+    expect("d40-share-outside", [P, a, g], 0,
+           "perf: SLOW sword-route-audio frames 420-480 guest:game 420.0",
+           contains=("outside transition seconds 98.97 % (2872 of 2902; late or early 30;",))
+    # Every second a transition second (pauses in seconds 1, 4, 7 and 9; seconds 2 and 5 hold
+    # none and so stay rankable): no share to judge, never a pass, never a SLOW.
+    pz = {"top": (28, 0, 0, 0, 1)}
+    a = app("d40-none-outside", seconds(10, {1: pz, 4: pz, 7: pz, 9: pz}) +
+            tail(good_top, good_bottom, 0.05, 0))
+    expect("d40-none-outside", [P, a, g], 2, "perf: ERROR sword-route-audio missing pictures on "
+           "the top screen's display outside transition seconds (D40)")
 
     for f in fails:
         print(f)

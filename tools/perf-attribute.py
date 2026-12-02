@@ -32,6 +32,12 @@ Before the verdict (END or SLOW) comes, since round 160 (ROADMAP item 117, D37):
 D36 (owner 2026-12-01): a picture 2+ refreshes late in a transition second (one that counts a load
 pause or shows no new picture, or the second right before or after one) does not fail the scene;
 it still counts in the 99 % share, and that second is never named for a 2+ late picture.
+D40 (owner 2026-12-02): the 99 % share is judged outside the transition seconds - each screen's
+MEASURE totals less the counts of its transition seconds' WINDOW lines ("attribute: <screen> on
+time outside transition seconds ..."); the whole run's share is printed before it for the record.
+When that share fails, the second named is one outside them with a late or early picture. A run
+with no picture outside them is perf: ERROR ... missing. The stand-in (logs of before round 151)
+has no per-second counts and keeps the whole run's share.
 The lines before it give the numbers the verdict rests on. Exit 0 for END and SLOW, 2 for ERROR;
 an unknown profile exits 2 with no perf: line (no scene to name), stderr says why. A missing
 number is never read as a good one (round 151's review: no audio line read as 0 % silence, a
@@ -511,6 +517,7 @@ def verdict(profile, app_log, guest_log):
         trans = holds
     # The pictures, per screen.
     pictures_ok = True
+    no_outside = None  # D40: the first screen with no picture outside the transition seconds
     for k in ("top", "bottom"):
         sc = run["screens"][k]
         if new:
@@ -528,6 +535,25 @@ def verdict(profile, app_log, guest_log):
                        "pauses %d left out); 2+ late outside transition seconds %d, inside them "
                        "%d (D36)" % (k, share, v["on"], counted, v["late"], v["late2"],
                                      v["early"], v["pauses"], late2, late2_in))
+            # D40: the share the gate judges is the run's totals less the transition seconds'
+            # own counts (their WINDOW lines), so a second's counts move between the two shares
+            # and the totals stay the MEASURE line's.
+            t_on = sum(s.display[ix]["on"] for i, s in enumerate(secs) if trans[i])
+            t_bad = sum(s.display[ix]["late"] + s.display[ix]["early"]
+                        for i, s in enumerate(secs) if trans[i])
+            o_on = max(0, v["on"] - t_on)
+            o_bad = max(0, v["late"] + v["early"] - t_bad)
+            if all(trans) or o_on + o_bad == 0:
+                # Never a pass; the ERROR comes after the checks below, so theirs keep their words.
+                out.append("attribute: %s on time outside transition seconds: no picture outside "
+                           "them (transition seconds %d of %d) (D40)" % (k, sum(trans), n))
+                no_outside = no_outside or k
+                pictures_ok = False
+                continue
+            share = 100.0 * o_on / (o_on + o_bad)
+            out.append("attribute: %s on time outside transition seconds %.2f %% (%d of %d; late "
+                       "or early %d; transition seconds %d of %d, their late or early %d) (D40)"
+                       % (k, share, o_on, o_on + o_bad, o_bad, sum(trans), n, t_bad))
         else:
             if sc["intervals"] == 0:
                 return error("pictures on the %s screen's display (none counted)" % k)
@@ -601,13 +627,22 @@ def verdict(profile, app_log, guest_log):
     line, why = load_line()
     if line is None:
         return error(why)
+    if no_outside:
+        return error("pictures on the %s screen's display outside transition seconds (D40)"
+                     % no_outside)
     out.append(line)
     if not pictures_ok:
         # When 2+ late pictures outside the transition seconds fail the run, the second named is
         # one of them (D36); otherwise the share fails and the most late pictures lead.
         fail2 = [i for i in pool if late2_out(i) > 0]
+        # D40: the share is judged outside the transition seconds, so a second named for it is
+        # one of those with a late or early picture.
+        off_trans = [i for i in pool if not trans[i] and
+                   any(d["late"] + d["early"] > 0 for d in secs[i].display)] if new else []
         if new and fail2:
             pool = fail2
+        elif off_trans:
+            pool = off_trans
         key = lambda i: (late(i, "late"), late2_out(i), secs[i].underruns, secs[i].silent,
                          longest(i))
     else:
