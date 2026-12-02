@@ -200,6 +200,7 @@
 
 #include "blit.h"
 #include "fake.h"
+#include "pipeline.h"  // pipeline::levers, set by the app (fake_platform.cpp holds it)
 
 extern "C" jlong Java_dev_oot3dnative_app_Main_start(
     JNIEnv* env, jclass, jobject top, jobject bottom, jint top_display, jint bottom_display,
@@ -418,12 +419,13 @@ int main(int argc, char** argv) {
     check(reaped(guest_pid(0)), "the guest was not reaped");
     check(fake::streams_open() == 0, "a stream is left open");
   } else if (strcmp(g_case, "lever") == 0) {
-    // --ei lever <mask> (ROADMAP D39): passed on as the guest's --lever <mask>, and 0 not at all,
-    // so a run with it off has main's command line; the app's line names the mask.
+    // --ei lever <mask> (ROADMAP D39): bit 0 is the renderer's (pipeline::levers), kept from the
+    // guest; the other bits are passed on as the guest's --lever, and none not at all, so a run
+    // with them off has main's command line; the app's line names the whole mask.
     char log[1300];
     snprintf(log, sizeof log, "%s/guest.log", g_files);
-    const int masks[2] = {0, 5};
-    for (int i = 0; i < 2; ++i) {
+    const int masks[3] = {0, 5, 1};
+    for (int i = 0; i < 3; ++i) {
       int from = 0;
       while (fake::log_line(from) != nullptr) ++from;
       Args a;
@@ -437,10 +439,11 @@ int main(int argc, char** argv) {
       stop();
       check(reaped(guest_pid(from)), "the guest was not reaped");
       const char* text = slurp(log);
-      if (masks[i] == 0)
-        check(strstr(text, "fake guest: lever") == nullptr, "--ei lever 0 passed --lever on");
+      if (masks[i] != 5)
+        check(strstr(text, "fake guest: lever") == nullptr, "--ei lever 0 or 1 passed --lever on");
       else
-        check(strstr(text, "fake guest: lever 5\n") != nullptr, "--ei lever 5 is not the guest's --lever 5");
+        check(strstr(text, "fake guest: lever 4\n") != nullptr, "--ei lever 5 is not the guest's --lever 4");
+      check(pipeline::levers == uint32_t(masks[i] & 1), "the renderer's lever is not bit 0 of the mask");
     }
   } else if (strcmp(g_case, "exit") == 0) {
     Args a;

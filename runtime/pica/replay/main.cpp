@@ -18,7 +18,9 @@
 //       `perf record -k CLOCK_MONOTONIC`). With `digest`, each frame from..to whose two screens
 //       are loaded prints "frame <k> top <crc32> bottom <crc32>": the crc32 of each screen's RGBA
 //       pixels as replay's PNG of that frame holds them (screen_shown; each a read-back, so time
-//       runs without `digest`), so two builds' pictures are compared at every frame. Its last line is the replay's (END, STOP).
+//       runs without `digest`), so two builds' pictures are compared at every frame. Then
+//       "pica-replay: frames <from>-<to>: draws ..." (profile.h, format_changes): per draw what
+//       changed since the draw before. Its last line is the replay's (END, STOP).
 //   pica-replay compare <a.png> <b.png> <tolerance>
 //       compares two PNGs of our own kind (png.h) pixel by pixel: a channel may differ by at
 //       most <tolerance> (D15: a host golden is compared with a tolerance stated per test).
@@ -33,6 +35,7 @@
 #include <string.h>
 
 #include "egl.h"
+#include "pipeline.h"
 #include "png.h"
 #include "profile.h"
 #include "replay.h"
@@ -214,6 +217,9 @@ int frames(char** argv, int argc) {
            double(ns[kTexUpload]) / 1e6, (unsigned long long)count[kTexUpload],
            draws ? 1000.0 * ms_draw / double(draws) : 0.0, (unsigned long long)t0,
            (unsigned long long)t1);
+    char changed[1024];
+    format_changes(changed, sizeof changed);
+    printf("pica-replay: frames %u-%u: draws %s\n", from, to, changed);
     if (k <= to) printf("pica-replay: FAIL the recording has %u frames\n", k), code = 2;
     else printf("pica: END after %u frames\n", k);
   }
@@ -224,6 +230,9 @@ int frames(char** argv, int argc) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  // ROADMAP D39: the renderer's lever (pipeline.h), as the app's --ei lever 1.
+  if (const char* lever = getenv("PICA_REPLAY_LEVER"); lever != nullptr && strcmp(lever, "1") == 0)
+    pipeline::levers = pipeline::kLeverDraw;
   if ((argc == 5 || argc == 6) && strcmp(argv[1], "frames") == 0) return frames(argv, argc);
   if (argc == 3 && strcmp(argv[1], "replay") == 0) return replay(argv[2], nullptr);
   Shot shot = {0, {argc == 6 ? argv[4] : nullptr, argc == 6 ? argv[5] : nullptr}};

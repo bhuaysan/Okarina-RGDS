@@ -44,8 +44,45 @@ extern uint64_t count[kStages];  // round 111: how often each stage was entered 
 // over a buffer with unknown alpha): calls and their time while `on`. A part of kDrawGl, not a
 // stage of its own, so the stages' sums stay what they were; reset() clears them.
 extern uint64_t query_ns, query_count;
+// What changed between one drawn draw and the draw before it (Pipeline::draw, while `on`), for
+// ROADMAP item 107: a GLES driver checks the state changed since the last draw inside the draw
+// call, so the draw call's time follows what changed before it. A draw counts in each item that
+// changed for it (and in no item when only its vertex range and indices are new).
+enum Change : int {
+  kChPass,     // a Targets pass (read-back, transfer) ran since the draw before: all state is sent
+  kChTarget,   // another framebuffer object or record attachment, or a buffer loaded from VRAM
+  kChProgram,  // another program pipeline
+  kChTexture,  // another set of units read, or another texture or sampler parameters on one
+  kChFormat,   // another attribute layout: register, type, size, stride, offset in its array,
+               // a fixed value
+  kChUniform,  // a uniform value sent (glProgramUniform)
+  kChState,    // fixed-function state sent (viewport, culling, depth, masks, blend)
+  kChanges
+};
+struct DrawChanges {
+  uint64_t draws;              // draws counted (the first of a run counts as all changed)
+  uint64_t changed[kChanges];  // draws with that item changed
+  uint64_t call_ns[kChanges];  // those draws' draw call (glDrawRangeElements) time
+  uint64_t none, none_ns;      // draws with no item changed, and their call time
+  // Of `none`: the draw before was of the same primitive, triangles (so the two could be one
+  // draw call), and of those, the same vertex arrays (the same addresses).
+  uint64_t mergeable, same_arrays;
+  uint64_t all_ns;             // every counted draw's call time
+  uint64_t masks[1u << kChanges], mask_ns[1u << kChanges];  // draws by the set of items changed,
+                                                            // and their call time
+  // Uniform values sent, by uniform in Pipeline::Uniform's order (kUniformSlots of them), while
+  // `on`; for the float uniforms c (vertex shader): the vec4s that differed from those last sent
+  // to that program, and the span from the first such vec4 to the last, summed over the sends.
+  static constexpr int kUniformSlots = 14;
+  uint64_t sends[kUniformSlots], c_vec4, c_span;
+};
+extern DrawChanges changes;
+// One line: "<n> draws, changed: pass <a> (<us> us) target ... state ...; none <k> (<us> us),
+// mergeable <m>, same arrays <s>; call us <mean>; masks <top 6 as hex:count/us>; sends c <n> (vec4
+// <v> span <s>) b <n> ... buffer <n>".
+void format_changes(char* buf, unsigned long size);
 uint64_t now_ns();
-// Clears every stage's sum and count.
+// Clears every stage's sum and count, and the changes.
 void reset();
 // With `finish`: glFinish(), its time in kGpuWait.
 void gpu_wait();

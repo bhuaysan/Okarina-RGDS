@@ -20,6 +20,12 @@
 
 namespace pipeline {
 
+// ROADMAP D39: the renderer's experimental lever, bit 0 of the app's `--ei lever` (app.cpp, which
+// keeps that bit from the guest's --lever) or PICA_REPLAY_LEVER=1 for pica-replay. Read by every
+// Pipeline::draw; set before the first draw. Default off: main's path.
+constexpr uint32_t kLeverDraw = 1;
+extern uint32_t levers;
+
 class Pipeline final : public pica::Renderer {
  public:
   // `vram`: pica::kVramBytes bytes from physical pica::kVramPhysical; `fcram`: kFcramBytes from
@@ -202,6 +208,21 @@ class Pipeline final : public pica::Renderer {
   vshader::Cache shaders_;
   fshader::Cache programs_;
   textures::Cache textures_;
+  // What the last drawn draw had, for profile::changes (profile.h): compared with the next one
+  // while profile::on. `attr` holds per attribute its register, type, size and whether fixed,
+  // then its stride and offset in its array (arrays) or its value (fixed), zero elsewhere.
+  struct Seen {
+    bool valid;
+    pica::Primitive primitive;
+    uint32_t restores, loads, fbo, tag, pipeline, units, texture[3], sampler_calls;
+    uint32_t uniform_sends, state_sends, attributes, addr[12];
+    uint32_t attr[12][7];
+  };
+  Seen seen_ = {};
+  uint32_t uniform_sends_ = 0, state_sends_ = 0;  // GL calls of each kind sent so far
+  // Counts draw `d` (drawn next, with `pipeline`, `units` and record attachment `tag`) in
+  // profile::changes and makes it the one seen last; the draw call's time is added after it.
+  uint32_t count_changes(const pica::Draw& d, uint32_t pipeline, uint32_t units, uint32_t tag);
 };
 
 }  // namespace pipeline

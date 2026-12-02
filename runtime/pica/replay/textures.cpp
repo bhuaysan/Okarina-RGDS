@@ -118,7 +118,11 @@ uint32_t Cache::bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src) {
     glSamplerParameterf(s, GL_TEXTURE_MIN_LOD, want.min_lod);
   if (!had.set || had.max_lod != want.max_lod)
     glSamplerParameterf(s, GL_TEXTURE_MAX_LOD, want.max_lod);
+  if (!had.set || had.min != want.min || had.mag != want.mag || had.wrap_s != want.wrap_s ||
+      had.wrap_t != want.wrap_t || had.min_lod != want.min_lod || had.max_lod != want.max_lod)
+    ++sampler_calls_;
   had = want;
+  bound_[n] = texture;
   glActiveTexture(GL_TEXTURE0 + n);
   glBindTexture(GL_TEXTURE_2D, texture);
   glBindSampler(n, s);
