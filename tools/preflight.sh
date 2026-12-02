@@ -18,6 +18,9 @@
 # empty output is its own failure class — this repository shipped a CI job that "passed" while
 # testing two files that never existed. Each stage prints its time and the time of every gate.
 #
+# Run it from a terminal or CI, not under nohup: an ignored SIGHUP is inherited by the guest and the
+# 9 SIGHUP timing cases (tests/guest, tests/tools) then fail.
+#
 # Exit: 0 green · 1 a gate failed · 2 a prerequisite is missing or a wrong argument.
 set -u
 cd "$(dirname "$0")/.."
