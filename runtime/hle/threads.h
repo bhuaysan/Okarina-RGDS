@@ -28,15 +28,24 @@ uint64_t threads_system_tick();
 // caller has become ready, the caller hands it the guest lock and waits for its turn.
 void threads_preempt();
 
-// Block the calling thread until one of objects[0..count) is signalled; returns its index.
-// An object that is already signalled returns at once. timeout_ns < 0: no timeout; otherwise
-// the wait ends with kWaitTimedOut when the virtual clock reaches now + timeout_ns (ROADMAP
-// D30; 0: at once, when nothing is signalled). Kinds: event, thread, semaphore
+// Block the calling thread until one of objects[0..count) is signalled, and answer
+// WaitSynchronizationN in its GuestCpu: r0 kResultSuccess and r1 the object's index, or r0
+// kResultWaitTimeout (r1 left as the caller passed it). An object that is already signalled
+// answers at once. timeout_ns < 0: no timeout; otherwise the wait ends with the timeout when the
+// virtual clock reaches now + timeout_ns (ROADMAP D30; 0: at once, when nothing is signalled).
+// When the thread blocks, the answer is written by whoever ends the wait (the waker or the
+// timeout), together with the release of the references the wait holds; the blocked thread
+// itself has nothing left to do but return (its continuation is data: GuestThread in
+// threads.cpp). Kinds: event, thread, semaphore
 // (KObject::b of a semaphore is its count; a wait that returns for it consumes one), mutex
 // (KObject::b is how many times its owner has locked it, 0 while it is free, KObject::p the
 // owner's thread object; a wait that returns for it locks it once more for the waiter).
-constexpr uint32_t kWaitTimedOut = 0xFFFFFFFFu;
-uint32_t threads_wait_any(KObject* const* objects, uint32_t count, int64_t timeout_ns);
+// count is 1 to kMaxWaitObjects; the list is copied, the caller's array may go.
+constexpr uint32_t kMaxWaitObjects = 64;   // our limit, not the kernel's: svc_sync.cpp stops above it
+// docs/reference/SVC - 3dbrew.html, Kernel error-codes: "Timeout occurred with
+// svcWaitSynchronization*, when timeout is not ~0".
+constexpr uint32_t kResultWaitTimeout = 0x09401BFE;
+void threads_wait_any(KObject* const* objects, uint32_t count, int64_t timeout_ns);
 
 // Unlock a mutex the calling thread holds once; the last unlock frees it and hands it to the
 // highest-priority thread that waits for it. False, and nothing changes, if the caller does
@@ -48,7 +57,8 @@ bool threads_release_mutex(KObject* mutex);
 void threads_signal(KObject* event);
 
 // Block the calling thread on an address of an address arbiter until
-// threads_arbitrate_signal() names the same arbiter and address (svc_handles.cpp).
+// threads_arbitrate_signal() names the same arbiter and address (svc_handles.cpp). That call
+// writes ArbitrateAddress's answer (r0 kResultSuccess) into the woken thread's GuestCpu.
 void threads_arbitrate_wait(KObject* arbiter, uint32_t address);
 
 // Wake up to count of the threads that wait on that arbiter and address, the highest priority

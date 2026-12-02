@@ -8,6 +8,14 @@
 // Choice: the lowest priority number among the ready threads; within one priority, the one
 // that became ready first (docs/reference/Multi-threading - 3dbrew.html: the scheduler always
 // runs the highest-priority runnable thread and never time-slices).
+//
+// A thread that gives the lock away inside a service call leaves its continuation as data, never
+// on its host stack: its GuestCpu (GuestThread::cpu) holds the registers the game gets back, and
+// whoever ends the block - the waker, the timeout, the arbiter's SIGNAL - writes the call's result
+// registers there and drops the references the block held. Once the thread has its turn again,
+// all that is left on its host stack is the return through svc_common's restore tail
+// (runtime/guest/entry.s): svc_dispatch's threads_preempt() then finds no ready thread that
+// outranks it, since hand_over() chose it as the best, and nothing else runs between.
 #include "threads.h"
 
 #include <pthread.h>
@@ -30,8 +38,20 @@ constexpr uint32_t kSignalStack = 64 * 1024;         // as trap.cpp's for the ma
 // CreateThread with a priority above 0x3F (docs/reference/Multi-threading - 3dbrew.html).
 constexpr uint32_t kResultBadPriority = 0xE0E01BFD;
 
+// The open continuation of a thread that does not hold the lock (GuestThread::cont).
+enum class Cont : uint8_t {
+  running,     // holds the lock, or is between svc_common and its handler
+  start,       // made by CreateThread, never run: it starts at entry (guest_enter)
+  wait,        // in WaitSynchronizationN: the waker or the timeout writes r0 (and r1)
+  arbiter,     // in ArbitrateAddress: the SIGNAL writes r0
+  sleep,       // in SleepThread with time left: no result registers
+  preempted,   // ready, gave the lock to a better thread (or yielded): its results are in place
+};
+
 struct GuestThread {
   KObject* object;
+  GuestCpu* cpu;         // its host thread's g_cpu: where its registers wait while it is blocked
+  Cont cont;             // what is left of its service call while another thread has the lock
   uint32_t slot;         // index of its thread-local block, and into g_threads
   uint32_t priority;     // lower number = higher priority
   int32_t processor;     // CreateThread's processor id (-2, 0 or 1); 0 for the main thread
@@ -39,11 +59,9 @@ struct GuestThread {
   bool ready;            // wants the lock and is not blocked
   bool sleeping;         // in SleepThread: wakes when the clock reaches wake_at
   bool timed;            // in a wait with a timeout: it times out when the clock reaches wake_at
-  bool timed_out;        // the last timed wait ended by its timeout (set by wake_sleepers)
   uint64_t wake_at;      // while sleeping or timed: the tick count at which it wakes
-  KObject* const* wait;  // non-null while blocked in threads_wait_any
-  uint32_t wait_count;
-  uint32_t woken_by;     // index into wait, set by the thread that woke it
+  KObject* wait[kMaxWaitObjects];   // while blocked in threads_wait_any: its own copy of the list,
+  uint32_t wait_count;              //   one reference each; wait_count is 0 while not waiting
   KObject* arbiter;      // non-null while blocked in threads_arbitrate_wait
   uint32_t address;      // the address it waits on there
   uint32_t mutexes;      // how many mutexes it holds
@@ -167,9 +185,24 @@ GuestThread* best_ready() {
 void wake_waiters(KObject* o);
 void make_ready(GuestThread* t);
 
+// The end of a blocked WaitSynchronizationN, written by whoever ends it into the waiting thread's
+// GuestCpu (threads.h): the result, the index on success, and the release of the wait's references.
+// index < 0: the timeout, r1 stays as the caller passed it (svc_sync.cpp's ASSUMPTION).
+void finish_wait(GuestThread* t, int32_t index) {
+  if (index < 0) {
+    t->cpu->r[0] = kResultWaitTimeout;
+  } else {
+    t->cpu->r[1] = uint32_t(index);
+    t->cpu->r[0] = kResultSuccess;
+  }
+  const uint32_t count = t->wait_count;
+  t->wait_count = 0;
+  for (uint32_t i = 0; i < count; ++i) object_release(t->wait[i]);
+}
+
 // Every sleeper, and every timed waiter (ROADMAP D30), whose wake time the clock has reached
 // becomes ready: the earliest wake time first, and among equal ones the thread that began to
-// sleep or wait first. A timed waiter leaves its wait with timed_out set.
+// sleep or wait first. A timed waiter leaves its wait with the timeout written (finish_wait).
 void wake_sleepers() {
   for (;;) {
     GuestThread* due = nullptr;
@@ -181,8 +214,7 @@ void wake_sleepers() {
     if (due == nullptr) return;
     if (due->timed) {
       due->timed = false;
-      due->timed_out = true;
-      due->wait = nullptr;
+      finish_wait(due, -1);
     }
     due->sleeping = false;
     make_ready(due);
@@ -421,7 +453,7 @@ void wake_waiters(KObject* o) {
     GuestThread* best = nullptr;
     uint32_t index = 0;
     for (GuestThread* t : g_threads) {
-      if (t == nullptr || t->wait == nullptr || !before(t, best)) continue;
+      if (t == nullptr || t->wait_count == 0 || !before(t, best)) continue;
       for (uint32_t i = 0; i < t->wait_count; ++i) {
         if (t->wait[i] != o) continue;
         best = t;
@@ -430,9 +462,10 @@ void wake_waiters(KObject* o) {
       }
     }
     if (best == nullptr || !try_acquire(o, best)) return;
-    best->wait = nullptr;
     best->timed = false;   // signalled before its timeout (D30)
-    best->woken_by = index;
+    // The references go now, not when it runs: o itself stays alive here, by the reference of
+    // whoever signals it (a handle, GSP's, DSP's or HID's own, a thread's own until it exits).
+    finish_wait(best, int32_t(index));
     make_ready(best);
   }
 }
@@ -447,7 +480,9 @@ void* thread_start(void* raw) {
   t->sigstack = ss.ss_sp;
   g_cpu.guest_tls = kTlsBase + t->slot * kTlsSize;
   pthread_mutex_lock(&g_lock);
+  t->cpu = &g_cpu;   // under the lock: a waker reads it (it cannot block before it has run)
   wait_for_turn(t);
+  t->cont = Cont::running;
   pthread_mutex_unlock(&g_lock);
   guest_enter(t->entry, t->stack_top, t->arg);
 }
@@ -473,6 +508,8 @@ void threads_init() {
   t->object = object_new(ObjKind::thread);
   t->object->p = t;
   t->priority = kMainPriority;
+  t->cpu = &g_cpu;   // hle_init() runs on the main thread
+  t->cont = Cont::running;
   // A running thread holds one reference to its own object, dropped by ExitThread: the
   // object lives while the thread runs or a handle to it is open (review 037 N5/N6).
   object_retain(t->object);
@@ -529,42 +566,46 @@ void threads_preempt() {
   GuestThread* me = g_owner;
   const GuestThread* best = best_ready();
   if (best != nullptr && best->priority < me->priority) {
+    me->cont = Cont::preempted;
     make_ready(me);
     hand_over();
     wait_for_turn(me);
+    me->cont = Cont::running;
   }
   pthread_mutex_unlock(&g_lock);
 }
 
-uint32_t threads_wait_any(KObject* const* objects, uint32_t count, int64_t timeout_ns) {
+void threads_wait_any(KObject* const* objects, uint32_t count, int64_t timeout_ns) {
   pthread_mutex_lock(&g_lock);
+  GuestThread* me = g_owner;
   for (uint32_t i = 0; i < count; ++i) {
-    if (try_acquire(objects[i], g_owner)) {
+    if (try_acquire(objects[i], me)) {
+      me->cpu->r[1] = i;
+      me->cpu->r[0] = kResultSuccess;
       pthread_mutex_unlock(&g_lock);
-      return i;
+      return;
     }
   }
   if (timeout_ns == 0) {   // nothing signalled and no time to wait: the timeout at once (D30)
+    me->cpu->r[0] = kResultWaitTimeout;
     pthread_mutex_unlock(&g_lock);
-    return kWaitTimedOut;
+    return;
   }
-  GuestThread* me = g_owner;
-  for (uint32_t i = 0; i < count; ++i) object_retain(objects[i]);   // alive until the wait ends
-  me->wait = objects;
+  for (uint32_t i = 0; i < count; ++i) {   // alive until the wait ends (finish_wait)
+    object_retain(objects[i]);
+    me->wait[i] = objects[i];
+  }
   me->wait_count = count;
   me->seq = ++g_seq;
-  me->timed_out = false;
   if (timeout_ns > 0) {   // on the virtual clock, from now (after this call's step), as a sleep
     me->timed = true;
     me->wake_at = g_ticks + ticks_from_ns(uint64_t(timeout_ns));
   }
+  me->cont = Cont::wait;
   hand_over();
-  wait_for_turn(me);
-  const uint32_t index = me->timed_out ? kWaitTimedOut : me->woken_by;
-  me->timed_out = false;
-  for (uint32_t i = 0; i < count; ++i) object_release(objects[i]);
+  wait_for_turn(me);   // the waker or the timeout has written r0, r1 and released the list
+  me->cont = Cont::running;
   pthread_mutex_unlock(&g_lock);
-  return index;
 }
 
 bool threads_release_mutex(KObject* mutex) {
@@ -594,9 +635,10 @@ void threads_arbitrate_wait(KObject* arbiter, uint32_t address) {
   me->arbiter = arbiter;
   me->address = address;
   me->seq = ++g_seq;
+  me->cont = Cont::arbiter;
   hand_over();
-  wait_for_turn(me);
-  object_release(arbiter);
+  wait_for_turn(me);   // the SIGNAL has written r0 and released the arbiter
+  me->cont = Cont::running;
   pthread_mutex_unlock(&g_lock);
 }
 
@@ -608,6 +650,8 @@ void threads_arbitrate_signal(KObject* arbiter, uint32_t address, int32_t count)
       if (t != nullptr && t->arbiter == arbiter && t->address == address && before(t, best)) best = t;
     if (best == nullptr) break;
     best->arbiter = nullptr;
+    best->cpu->r[0] = kResultSuccess;   // ArbitrateAddress's answer to the waiter (ledger A49)
+    object_release(arbiter);   // the waiter's; the caller's handle keeps the arbiter alive
     make_ready(best);   // threads_preempt() lets it run first if it outranks the caller
   }
   pthread_mutex_unlock(&g_lock);
@@ -666,6 +710,7 @@ void svc_create_thread(GuestCpu* cpu) {
   t->entry = entry;
   t->stack_top = stack_top;
   t->arg = arg;
+  t->cont = Cont::start;
   object_retain(t->object);   // the running thread's own reference, as for the main thread
   pthread_mutex_lock(&g_lock);
   g_threads[slot] = t;
@@ -718,11 +763,14 @@ void svc_sleep_thread(GuestCpu* cpu) {
     me->wake_at = g_ticks + ticks_from_ns(uint64_t(ns));
     me->sleeping = true;
     me->seq = ++g_seq;
+    me->cont = Cont::sleep;
     hand_over();
   } else {
+    me->cont = Cont::preempted;   // a yield: ready at once, nothing left to write
     make_ready(me);
     hand_over();
   }
   wait_for_turn(me);
+  me->cont = Cont::running;
   pthread_mutex_unlock(&g_lock);
 }
