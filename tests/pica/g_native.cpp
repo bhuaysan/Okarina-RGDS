@@ -355,6 +355,53 @@ int main() {
       }
     CHECK(wrong == 0);
   }
+  // A cropped transfer (flags bit 2: the first out_w of each in_w pixels, never with the 2x1
+  // downscale, transfer.h) from a pair twice a screen's width, into a screen-sized output: the
+  // output is held at the source's scale (480x400: 4/5 x 8/5, 480x320: 1/1 x 2/1), so once read
+  // memory pixel (x, y) is the 1x source pixel (m(x), y) that its GL column holds - for 480x320
+  // exactly pica::display_transfer()'s bytes - and the destination's bytes past the output are
+  // untouched.
+  for (const uint32_t rows : kScreens) {
+    const pica::Transfer tr = {480, rows, 240, rows, 0x1004};
+    const uint32_t src = 0x18000000, src_depth = 0x18100000, dst = 0x18200000;
+    uint32_t in_bytes = 0, out_bytes = 0;
+    CHECK(pica::transfer_sizes(tr, &in_bytes, &out_bytes));
+    CHECK(out_bytes == 240 * rows * 3);
+    uint8_t* in = vram + (src - pica::kVramPhysical);
+    uint32_t seed = 31337 + rows;
+    for (uint32_t i = 0; i < in_bytes; ++i) in[i] = uint8_t((seed = seed * 1103515245u + 12345u) >> 16);
+    static uint8_t ref[240 * 400 * 3];
+    pica::display_transfer(tr, in, ref);
+    uint8_t* out = vram + (dst - pica::kVramPhysical);
+    memset(out, 0xA5, out_bytes + 64);
+    pica::Gpu g;
+    targets::Targets t(vram);
+    g.set_renderer(&t);
+    setup_at(g, 480, rows, src, src_depth);
+    CHECK(t.bind(g) == pica::kNumRegs);
+    const targets::Scale k = t.bound_scale();
+    put(g, 0x111, 1);
+    bool done = false;
+    CHECK(t.transfer(tr, src, in_bytes, dst, out_bytes, &done) && done);
+    CHECK(out[0] == 0xA5);  // held in GL
+    uint32_t gw = 0, gh = 0;
+    CHECK(t.screen_texture(dst, rows, rows == 400 ? 0 : 1, &gw, &gh) != 0);
+    printf("cropped 480x%u -> 240x%u: output held at %ux%u\n", rows, rows, gw, gh);
+    CHECK(t.sync(dst, 1, false));
+    uint32_t wrong = 0;
+    for (uint32_t y = 0; y < rows; ++y)
+      for (uint32_t x = 0; x < 240; ++x) {
+        const uint32_t gx = (2 * x + 1) * k.xn / (2 * k.xd), m = (2 * gx + 1) * k.xd / (2 * k.xn);
+        const uint8_t* got = out + 3 * (size_t(y) * 240 + x);
+        const uint8_t* want = ref + 3 * (size_t(y) * 240 + m);
+        if (memcmp(got, want, 3) != 0 && wrong++ == 0)
+          printf("cropped 480x%u pixel %u,%u (m %u): %02X%02X%02X, want %02X%02X%02X\n", rows, x, y,
+                 m, got[0], got[1], got[2], want[0], want[1], want[2]);
+      }
+    CHECK(wrong == 0);
+    if (rows == 320) CHECK(memcmp(out, ref, out_bytes) == 0);
+    for (uint32_t i = 0; i < 64; ++i) CHECK(out[out_bytes + i] == 0xA5);
+  }
   targets::native_screens = false;
   return pass("native");
 }
