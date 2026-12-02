@@ -122,6 +122,10 @@ const char* const kPackFragment[2] = {
 // q / 255 into a UNORM8 channel, which stores q (the pack pass's premise above). GL's R, G, B are
 // the input's bytes R, G, B (to_gl()), so the output texel's r, g, b are the output's bytes 2, 1,
 // 0 (B, G, R in memory). Output row y is the output texture's GL row y.
+// A source held at a scale (targets.h, Scale) runs the same text on its GL pixels
+// (transfer_rows the source's GL rows). A halved source twice a screen's width is held at the
+// panel's size (targets.h, native_screens): its output is at that size too, transfer_half 0, each
+// output texel the source texel of its place (Targets::transfer()).
 const char* const kTransferFragment =
     "#version 310 es\n"
     "precision highp float;\n"
@@ -748,7 +752,19 @@ bool Targets::transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes,
   if (i == kSets || to == nullptr || uint64_t(t.in_w) * t.in_h * 4 != in_bytes ||
       uint64_t(out_w) * t.out_h * 3 != out_bytes)
     return true;
-  if (!set_[i].scale.one()) return true;  // held at a scale: from memory, reduced to 1x first
+  // The output is held at the source's scale. With the 2x1 downscale from a source held at
+  // another scale along x than along y (a pair twice a screen's width, e.g. the top's 480x400 at
+  // 4/5 x 8/5), the output is held at twice the source's x scale instead (8/5 x 8/5), each output
+  // texel the source texel of its place: GL pixel o of the output holds 1x output pixel
+  // (o + 0.5) 5 / 8, which is 1x source column (o + 0.5) 5 / 4, the one source GL pixel o holds -
+  // also for a cropped output.
+  Scale scale = set_[i].scale;
+  bool gl_half = half;
+  if (half && uint64_t(scale.xn) * scale.yd != uint64_t(scale.yn) * scale.xd) {
+    scale.xn *= 2;
+    gl_half = false;
+  }
+  const uint32_t gw = uint32_t(scaled_x(int32_t(out_w), scale)), gh = uint32_t(scaled_y(int32_t(t.out_h), scale));
   // Nothing else held in GL shares a byte with the source, and no held buffer with the
   // destination: then the source's bytes are the flushed ones, and the destination is memory
   // or an output (sync() below) alone. Otherwise the caller syncs and runs it from memory.
@@ -770,7 +786,8 @@ bool Targets::transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes,
   // longest ago, written to memory first.
   int k = 0;
   while (k < kOutputs && !(output_[k].texture != 0 && output_[k].addr == dst &&
-                           output_[k].width == out_w && output_[k].rows == t.out_h))
+                           output_[k].width == out_w && output_[k].rows == t.out_h &&
+                           output_[k].gw == gw && output_[k].gh == gh))
     ++k;
   if (k == kOutputs) {
     k = 0;
@@ -790,21 +807,23 @@ bool Targets::transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes,
     glGenTextures(1, &o.texture);
     glGenFramebuffers(1, &o.fbo);
   }
-  if (o.addr != dst || o.width != out_w || o.rows != t.out_h) {
-    colour_target(o.texture, o.fbo, out_w, t.out_h);
+  if (o.addr != dst || o.width != out_w || o.rows != t.out_h || o.gw != gw || o.gh != gh) {
+    colour_target(o.texture, o.fbo, gw, gh);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    o.addr = dst, o.width = out_w, o.rows = t.out_h, o.bytes = out_bytes;
+    o.addr = dst, o.width = out_w, o.rows = t.out_h, o.bytes = out_bytes, o.gw = gw, o.gh = gh;
   }
+  o.scale = scale;
   glBindFramebuffer(GL_FRAMEBUFFER, o.fbo);
   bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-  glViewport(0, 0, GLsizei(out_w), GLsizei(t.out_h));
+  glViewport(0, 0, GLsizei(gw), GLsizei(gh));
   pass_state(pack_vao_, set_[i].colour);
   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
   glUseProgram(transfer_program_);
   glUniform1i(glGetUniformLocation(transfer_program_, "transfer_in"), GLint(kPackUnit));
-  glUniform1i(glGetUniformLocation(transfer_program_, "transfer_half"), half ? 1 : 0);
-  glUniform1i(glGetUniformLocation(transfer_program_, "transfer_rows"), GLint(t.in_h));
+  glUniform1i(glGetUniformLocation(transfer_program_, "transfer_half"), gl_half ? 1 : 0);
+  glUniform1i(glGetUniformLocation(transfer_program_, "transfer_rows"), GLint(set_[i].gh));
+
   if (ok) glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   ok = gl_ok() && ok;
   restore(saved);
@@ -829,16 +848,22 @@ bool Targets::write_output(Output& o) {
     return false;
   }
   profile::gpu_wait();
-  GLint read = 0;
-  glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
-  glBindFramebuffer(GL_READ_FRAMEBUFFER, o.fbo);
-  glPixelStorei(GL_PACK_ALIGNMENT, 4);
-  {
+  bool ok;
+  if (o.scale.one()) {
+    GLint read = 0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, o.fbo);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    {
+      profile::Scope scope(profile::kReadColour);
+      glReadPixels(0, 0, GLsizei(o.width), GLsizei(o.rows), GL_RGBA, GL_UNSIGNED_BYTE, linear);
+    }
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(read));
+    ok = gl_ok();
+  } else {  // held at a scale: reduced to 1x on the GPU first
     profile::Scope scope(profile::kReadColour);
-    glReadPixels(0, 0, GLsizei(o.width), GLsizei(o.rows), GL_RGBA, GL_UNSIGNED_BYTE, linear);
+    ok = read_colour(o.texture, o.width, o.rows, o.scale, linear);
   }
-  glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(read));
-  const bool ok = gl_ok();
   if (ok) {
     const uint8_t* p = reinterpret_cast<const uint8_t*>(linear);
     for (size_t n = 0; n < size_t(o.width) * o.rows; ++n, p += 4)
@@ -854,33 +879,49 @@ bool Targets::write_output(Output& o) {
   return true;
 }
 
-uint32_t Targets::screen_texture(uint32_t addr, uint32_t rows, int screen) {
+uint32_t Targets::screen_texture(uint32_t addr, uint32_t rows, int screen, uint32_t* gl_w,
+                                 uint32_t* gl_h) {
   gl_failure_ = stop_case_ = nullptr;
   const uint32_t bytes = rows * 240 * 3;
   for (const Output& o : output_)
-    if (o.owed && o.addr == addr && o.bytes == bytes && o.width == 240 && o.rows == rows)
+    if (o.owed && o.addr == addr && o.bytes == bytes && o.width == 240 && o.rows == rows) {
+      if (gl_w != nullptr) *gl_w = o.gw;
+      if (gl_h != nullptr) *gl_h = o.gh;
       return o.texture;
+    }
   const uint8_t* from = memory(addr, bytes);
   if (screen < 0 || screen > 1 || from == nullptr) return 0;
   if (!sync(addr, bytes, false)) return 0;
-  uint8_t* rgba = static_cast<uint8_t*>(malloc(size_t(bytes) / 3 * 4));
-  if (rgba == nullptr) {
+  // Loaded from memory: at the scale of a pair of the screen's size (scale_of()), up nearest
+  // (upscale()), so that a screen is always presented at one size.
+  const Scale scale = scale_of(240, rows);
+  const uint32_t gw = 240 * scale.xn / scale.xd, gh = rows * scale.yn / scale.yd;
+  uint32_t* rgba = static_cast<uint32_t*>(malloc(size_t(bytes) / 3 * 4));
+  uint32_t* big = scale.one() ? rgba : static_cast<uint32_t*>(malloc(size_t(gw) * gh * 4));
+  if (rgba == nullptr || big == nullptr) {
+    free(rgba);
+    if (big != rgba) free(big);
     gl_failure_ = "out of memory for a screen";
     return 0;
   }
+  uint8_t* p = reinterpret_cast<uint8_t*>(rgba);
   for (size_t n = 0; n < size_t(bytes) / 3; ++n)
-    rgba[4 * n] = from[3 * n + 2], rgba[4 * n + 1] = from[3 * n + 1], rgba[4 * n + 2] = from[3 * n],
-              rgba[4 * n + 3] = 255;
+    p[4 * n] = from[3 * n + 2], p[4 * n + 1] = from[3 * n + 1], p[4 * n + 2] = from[3 * n],
+          p[4 * n + 3] = 255;
+  if (big != rgba) upscale(rgba, 240, big, gw, gh, scale);
   if (screen_[0] == 0) glGenTextures(2, screen_);
   GLint before = 0;
   glGetIntegerv(GL_TEXTURE_BINDING_2D, &before);
   glBindTexture(GL_TEXTURE_2D, screen_[screen]);
   glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 240, GLsizei(rows), 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, GLsizei(gw), GLsizei(gh), 0, GL_RGBA, GL_UNSIGNED_BYTE, big);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
   glBindTexture(GL_TEXTURE_2D, GLuint(before));
+  if (big != rgba) free(big);
   free(rgba);
+  if (gl_w != nullptr) *gl_w = gw;
+  if (gl_h != nullptr) *gl_h = gh;
   if (gl_ok()) return screen_[screen];
   gl_failure_ = "loading a screen into GL failed";
   return 0;

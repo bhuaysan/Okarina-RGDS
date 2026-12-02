@@ -591,8 +591,11 @@ int session_frame(Session* s, const uint8_t*, uint32_t, uint32_t, const Shot*) {
   return glGetError() == GL_NO_ERROR ? 0 : 2;
 }
 const char* session_line(const Session*) { return "pica: fake session"; }
-uint32_t session_screen_texture(Session*, int screen, uint32_t* rows) {
+uint32_t session_screen_texture(Session*, int screen, uint32_t* rows, uint32_t* gl_w,
+                                uint32_t* gl_h) {
   *rows = screen == 0 ? 400 : 320;
+  if (gl_w != nullptr) *gl_w = 240;  // 1x: the fake holds no scaled screen
+  if (gl_h != nullptr) *gl_h = *rows;
   return 7;
 }
 bool session_screen_loaded(const Session*, int) { return true; }

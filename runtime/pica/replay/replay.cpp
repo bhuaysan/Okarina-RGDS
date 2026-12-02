@@ -27,6 +27,7 @@
 //           frame's end, are what the game wrote and change nothing.
 #include "replay.h"
 
+#include <GLES3/gl32.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -353,13 +354,67 @@ void screen_shown(const uint8_t* framebuffer, uint32_t rows, uint8_t* rgba) {
 
 namespace {
 
+// ROADMAP item 109 (targets::native_screens): screen i as the app presents it, from its GL texture
+// (Targets::screen_texture) at the panel's size, turned as screen_shown() turns a framebuffer:
+// image pixel (x, y) is texel (gw - 1 - y, x); gh x gw pixels (640x384, 640x480).
+bool native_screen(State& s, int i, png::Image* image) {
+  uint32_t gw = 0, gh = 0;
+  const uint32_t texture =
+      s.targets->screen_texture(physical(s.screen_addr[i]), kRows[i], i, &gw, &gh);
+  if (texture == 0) return false;
+  uint8_t* texels = static_cast<uint8_t*>(malloc(size_t(gw) * gh * 4));
+  image->rgba = static_cast<uint8_t*>(malloc(size_t(gw) * gh * 4));
+  if (texels == nullptr || image->rgba == nullptr) {
+    free(texels);
+    return false;
+  }
+  GLuint fbo = 0;
+  GLint read = 0;
+  glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+  glGenFramebuffers(1, &fbo);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+  glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+  glPixelStorei(GL_PACK_ALIGNMENT, 4);
+  glReadPixels(0, 0, GLsizei(gw), GLsizei(gh), GL_RGBA, GL_UNSIGNED_BYTE, texels);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(read));
+  glDeleteFramebuffers(1, &fbo);
+  const bool ok = glGetError() == GL_NO_ERROR;
+  image->width = gh, image->height = gw;
+  for (uint32_t y = 0; ok && y < gw; ++y)
+    for (uint32_t x = 0; x < gh; ++x) {
+      const uint8_t* q = texels + 4 * (size_t(x) * gw + (gw - 1 - y));
+      uint8_t* o = image->rgba + 4 * (size_t(y) * gh + x);
+      o[0] = q[0], o[1] = q[1], o[2] = q[2], o[3] = 255;
+    }
+  free(texels);
+  return ok;
+}
+
 // The two screens at the end of frame k (replay.h, Shot), turned by screen_shown(): rows x 240
 // pixels (400x240 top, 320x240 bottom), from memory after a sync (a transfer's output held in GL
-// is written there first). The app presents the same images from GL (round 081).
+// is written there first). The app presents the same images from GL (round 081). With
+// targets::native_screens on, the GL textures at the panels' size instead (native_screen()).
 bool write_screens(State& s, const Shot& shot, uint32_t k) {
   for (int i = 0; i < 2; ++i) {
     if (s.screen[i] == nullptr)
       return bad("frame %u: no DisplayTransfer has loaded the %s screen", k, kScreen[i]);
+    if (targets::native_screens) {
+      png::Image image;
+      if (!native_screen(s, i, &image)) {
+        png::release(&image);
+        if (s.targets->stop_case() != nullptr)
+          return bad("pica: STOP %s screen %s frame %u", kScreen[i], s.targets->stop_case(), k);
+        return bad("GL: frame %u %s screen at native size: %s", k, kScreen[i],
+                   s.targets->gl_failure() != nullptr ? s.targets->gl_failure() : "?");
+      }
+      const char* why;
+      const uint32_t w = image.width, h = image.height;
+      const bool ok = png::write(shot.path[i], image, &why);
+      png::release(&image);
+      if (!ok) return bad("%s: %s", shot.path[i], why);
+      printf("pica-replay: wrote %s %ux%u\n", shot.path[i], w, h);
+      continue;
+    }
     const bool synced = sync(s, s.screen_addr[i], kRowPixels * 3 * kRows[i], false);
     if (!synced && s.targets->stop_case() != nullptr)  // round 086
       return bad("pica: STOP %s screen %s frame %u", kScreen[i], s.targets->stop_case(), k);
@@ -585,13 +640,14 @@ bool session_screen_loaded(const Session* session, int screen) {
   return screen >= 0 && screen <= 1 && session->s.screen[screen] != nullptr;
 }
 
-uint32_t session_screen_texture(Session* session, int screen, uint32_t* rows) {
+uint32_t session_screen_texture(Session* session, int screen, uint32_t* rows, uint32_t* gl_w,
+                                uint32_t* gl_h) {
   if (screen < 0 || screen > 1) return 0;
   State& s = session->s;
   *rows = kRows[screen];
   if (s.screen[screen] == nullptr) return 0;
   const uint32_t texture =
-      s.targets->screen_texture(physical(s.screen_addr[screen]), kRows[screen], screen);
+      s.targets->screen_texture(physical(s.screen_addr[screen]), kRows[screen], screen, gl_w, gl_h);
   if (texture == 0 && s.targets->stop_case() != nullptr)  // round 086
     bad("pica: STOP %s screen %s", kScreen[screen], s.targets->stop_case());
   else if (texture == 0)

@@ -167,21 +167,84 @@ int main() {
       }
     CHECK(red == 0 && blue == 400);
   }
-  // A DisplayTransfer from a scaled buffer is not run in GL: the caller syncs (the reduction to
-  // 1x) and runs it from memory.
+  // A DisplayTransfer from a scaled buffer runs in GL at its scale, its output held at k.
+  // Plain, from a 240x400 buffer (384x640 out): nothing drawn, so once read, reduced to 1x, the
+  // output is pica::display_transfer()'s of the buffer's 1x bytes (the load's and the reduction's
+  // choices are inverse). screen_texture() gives the output's texture and its size; one loaded
+  // from memory is at the screen's scale too, up nearest.
   {
-    const pica::Transfer tr = {480, 400, 480, 400, 0x01001000};
+    const pica::Transfer kinds[1] = {{240, 400, 240, 400, 0x1000}};
     const uint32_t src = 0x18000000, src_depth = 0x18100000, dst = 0x18200000;
-    uint32_t in_bytes = 0, out_bytes = 0;
-    CHECK(pica::transfer_sizes(tr, &in_bytes, &out_bytes));
-    pica::Gpu g;
-    targets::Targets t(vram);
-    g.set_renderer(&t);
-    setup_at(g, 480, 400, src, src_depth);
-    CHECK(t.bind(g) == pica::kNumRegs);
-    put(g, 0x111, 1);
-    bool done = true;
-    CHECK(t.transfer(tr, src, in_bytes, dst, out_bytes, &done) && !done);
+    uint32_t seed = 4242;
+    for (int kind = 0; kind < 1; ++kind) {
+      const pica::Transfer& tr = kinds[kind];
+      uint32_t in_bytes = 0, out_bytes = 0;
+      CHECK(pica::transfer_sizes(tr, &in_bytes, &out_bytes));
+      CHECK(out_bytes == 240 * 400 * 3);
+      uint8_t* in = vram + (src - pica::kVramPhysical);
+      for (uint32_t i = 0; i < in_bytes; ++i) in[i] = uint8_t((seed = seed * 1103515245u + 12345u) >> 16);
+      static uint8_t ref[240 * 400 * 3];
+      pica::display_transfer(tr, in, ref);
+      uint8_t* out = vram + (dst - pica::kVramPhysical);
+      memset(out, 0xA5, out_bytes);
+      pica::Gpu g;
+      targets::Targets t(vram);
+      g.set_renderer(&t);
+      setup_at(g, tr.in_w, 400, src, src_depth);
+      CHECK(t.bind(g) == pica::kNumRegs);
+      const uint32_t sw = t.bound_gl_width(), sh = t.bound_gl_height();
+      CHECK(sw == tr.in_w * 8 / 5 && sh == 640);
+      put(g, 0x111, 1);
+      bool done = false;
+      CHECK(t.transfer(tr, src, in_bytes, dst, out_bytes, &done) && done);
+      CHECK(out[0] == 0xA5 && out[out_bytes - 1] == 0xA5);  // held in GL
+      uint32_t gw = 0, gh = 0;
+      const GLuint texture = t.screen_texture(dst, 400, 0, &gw, &gh);
+      CHECK(texture != 0 && gw == 384 && gh == 640);
+      CHECK(out[0] == 0xA5);  // presented without a read-back
+      static uint8_t output[384 * 640 * 4];
+      {
+        GLuint fbo = 0;
+        glGenFramebuffers(1, &fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+        glReadPixels(0, 0, 384, 640, GL_RGBA, GL_UNSIGNED_BYTE, output);
+        CHECK(glGetError() == GL_NO_ERROR);
+        glDeleteFramebuffers(1, &fbo);
+      }
+      uint32_t wrong = 0;
+      CHECK(t.sync(dst, 1, false));
+      for (uint32_t y = 0; y < 400; ++y)
+        for (uint32_t x = 0; x < 240; ++x) {
+          const uint8_t* m = out + 3 * (size_t(y) * 240 + x);
+          const uint8_t* want = ref + 3 * (size_t(y) * 240 + x);
+          if (memcmp(m, want, 3) != 0 && wrong++ == 0)
+            printf("transfer kind %d pixel %u,%u: %02X%02X%02X, want %02X%02X%02X\n", kind, x, y,
+                   m[0], m[1], m[2], want[0], want[1], want[2]);
+        }
+      CHECK(wrong == 0);
+      {  // now in memory only: loaded from there at the top screen's scale
+        const GLuint loaded = t.screen_texture(dst, 400, 0, &gw, &gh);
+        CHECK(loaded != 0 && gw == 384 && gh == 640);
+        GLuint fbo = 0;
+        glGenFramebuffers(1, &fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, loaded, 0);
+        static uint8_t rgba[384 * 640 * 4];
+        glReadPixels(0, 0, 384, 640, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        CHECK(glGetError() == GL_NO_ERROR);
+        glDeleteFramebuffers(1, &fbo);
+        // Texel (P, R): pixel floor((P + 0.5) / 1.6) of row floor((R + 0.5) / 1.6), R, G, B.
+        for (uint32_t r = 0; r < 640; ++r)
+          for (uint32_t p = 0; p < 384; ++p) {
+            const uint32_t x = (2 * p + 1) * 5 / 16, y = (2 * r + 1) * 5 / 16;
+            const uint8_t* m = out + 3 * (size_t(y) * 240 + x);
+            const uint8_t* q = rgba + 4 * (size_t(r) * 384 + p);
+            if (q[0] != m[2] || q[1] != m[1] || q[2] != m[0]) ++wrong;
+          }
+        CHECK(wrong == 0);
+      }
+    }
   }
   // Loaded from VRAM: GL pixel (X, Y) is 1x pixel (floor((X + 0.5) 5 / 4), floor((Y + 0.5) 5 / 8));
   // written back without a draw: memory pixel (x, y) is the GL pixel holding its centre,
@@ -235,6 +298,62 @@ int main() {
     }
     CHECK(wrong == 0);
     free(before);
+  }
+  // The game's top transfer (480x400, 2x1 downscale into 240x400) from the 384x640 source, and
+  // the same for a bottom-sized 480x320 (480x640): the output is held at the panel's size (8/5,
+  // 2/1) and each output texel is the source texel of its place (no mean: the GL widths are
+  // equal); memory pixel (x, y) once read is the output texel holding its 1x centre.
+  for (const uint32_t rows : kScreens) {
+    const uint32_t pw = rows == 400 ? 384 : 480, num = rows == 400 ? 8 : 2, den = rows == 400 ? 5 : 1;
+    const pica::Transfer tr = {480, rows, 480, rows, 0x01001000};
+    const uint32_t src = 0x18000000, src_depth = 0x18100000, dst = 0x18200000;
+    uint32_t in_bytes = 0, out_bytes = 0;
+    CHECK(pica::transfer_sizes(tr, &in_bytes, &out_bytes));
+    CHECK(out_bytes == 240 * rows * 3);
+    uint8_t* in = vram + (src - pica::kVramPhysical);
+    uint32_t seed = 777 + rows;
+    for (uint32_t i = 0; i < in_bytes; ++i) in[i] = uint8_t((seed = seed * 1103515245u + 12345u) >> 16);
+    uint8_t* out = vram + (dst - pica::kVramPhysical);
+    memset(out, 0xA5, out_bytes);
+    pica::Gpu g;
+    targets::Targets t(vram);
+    g.set_renderer(&t);
+    setup_at(g, 480, rows, src, src_depth);
+    CHECK(t.bind(g) == pica::kNumRegs);
+    CHECK(t.bound_gl_width() == pw && t.bound_gl_height() == 640);
+    static uint8_t source[480 * 640 * 4];
+    glReadPixels(0, 0, GLsizei(pw), 640, GL_RGBA, GL_UNSIGNED_BYTE, source);
+    CHECK(glGetError() == GL_NO_ERROR);
+    put(g, 0x111, 1);
+    bool done = false;
+    CHECK(t.transfer(tr, src, in_bytes, dst, out_bytes, &done) && done);
+    CHECK(out[0] == 0xA5 && out[out_bytes - 1] == 0xA5);  // held in GL
+    uint32_t gw = 0, gh = 0;
+    const GLuint texture = t.screen_texture(dst, rows, rows == 400 ? 0 : 1, &gw, &gh);
+    CHECK(texture != 0 && gw == pw && gh == 640);
+    static uint8_t output[480 * 640 * 4];
+    GLuint fbo = 0;
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    glReadPixels(0, 0, GLsizei(pw), 640, GL_RGBA, GL_UNSIGNED_BYTE, output);
+    CHECK(glGetError() == GL_NO_ERROR);
+    glDeleteFramebuffers(1, &fbo);
+    uint32_t wrong = 0;
+    for (uint32_t r = 0; r < 640; ++r)
+      for (uint32_t o = 0; o < pw; ++o)
+        for (int c = 0; c < 3; ++c)
+          if (output[4 * (size_t(r) * pw + o) + c] != source[4 * (size_t(639 - r) * pw + o) + c]) ++wrong;
+    CHECK(wrong == 0);
+    CHECK(t.sync(dst, 1, false));
+    for (uint32_t y = 0; y < rows; ++y)
+      for (uint32_t x = 0; x < 240; ++x) {
+        const uint8_t* m = out + 3 * (size_t(y) * 240 + x);
+        const uint8_t* q =
+            output + 4 * (size_t((2 * y + 1) * num / (2 * den)) * pw + (2 * x + 1) * num / (2 * den));
+        if (m[0] != q[2] || m[1] != q[1] || m[2] != q[0]) ++wrong;
+      }
+    CHECK(wrong == 0);
   }
   targets::native_screens = false;
   return pass("native");

@@ -52,8 +52,10 @@ const uint8_t* session_screen(Session* session, int screen, uint32_t* rows);
 // 240 x *rows texels, texel (p, r) pixel p of row r, its R, G, B in r, g, b; the texture a
 // DisplayTransfer in GL wrote, so that it is presented without a read-back, else one loaded from
 // memory. 0 while no DisplayTransfer has loaded it, or when GL fails (session_line()). Valid
-// until the next call here.
-uint32_t session_screen_texture(Session* session, int screen, uint32_t* rows);
+// until the next call here. The texture's own size goes to *gl_w x *gl_h (each may be nullptr):
+// 240 x *rows at 1x, the panel's scale with targets::native_screens on (Targets::screen_texture).
+uint32_t session_screen_texture(Session* session, int screen, uint32_t* rows,
+                                uint32_t* gl_w = nullptr, uint32_t* gl_h = nullptr);
 // Whether a DisplayTransfer has loaded screen 0 or 1 (nothing is synced or read).
 bool session_screen_loaded(const Session* session, int screen);
 // Round 115: how many times, since the session opened, what the screens show may have changed:

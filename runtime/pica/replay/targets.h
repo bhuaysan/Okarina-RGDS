@@ -116,9 +116,9 @@ class Targets final : public pica::Renderer {
   bool sync(uint32_t addr, uint32_t size, bool write);
 
   // A DisplayTransfer (pica::display_transfer's, transfer.h) of `in_bytes` from physical `src`
-  // to `out_bytes` at `dst`, which do not overlap. A source held at a scale runs from memory
-  // (after the caller's sync() has reduced it to 1x). When its source is exactly the colour buffer
-  // of a held pair, flushed, not drawn into since and not yet in VRAM, and nothing else held in
+  // to `out_bytes` at `dst`, which do not overlap. A source held at a scale gives an output held
+  // at that scale (targets.cpp, kTransferFragment; a halved source twice a screen's width: at the
+  // panel's size, transfer()). When its source is exactly the colour buffer of a held pair, flushed, not drawn into since and not yet in VRAM, and nothing else held in
   // GL shares a byte with the source or a held buffer with the destination, it runs in GL: from
   // that buffer into a texture that holds the output until sync() or finish() writes it to
   // memory; *done is set. Otherwise nothing is done and *done is cleared: the caller syncs and
@@ -131,8 +131,12 @@ class Targets final : public pica::Renderer {
   // R, G, B in r, g, b. The texture of a transfer output held in GL that is exactly that
   // framebuffer, else one of `screen`'s own (0 or 1) loaded from memory after a sync. 0 when the
   // framebuffer is not in the memory the targets were given, or GL fails (gl_failure()). Valid
-  // until the next call of anything here.
-  uint32_t screen_texture(uint32_t addr, uint32_t rows, int screen);
+  // until the next call of anything here. Its GL size goes to *gl_w x *gl_h (each may be
+  // nullptr): 240 x `rows` at 1x; with native_screens on, the screen's at its panel's scale
+  // (scale_of(240, rows)), a texture from memory loaded up nearest, texel (P, R) then the 1x pixel
+  // (floor((P + 0.5) / k), floor((R + 0.5) / k)).
+  uint32_t screen_texture(uint32_t addr, uint32_t rows, int screen, uint32_t* gl_w = nullptr,
+                          uint32_t* gl_h = nullptr);
 
   // The end of a replay: writes back everything a flush left and every transfer output held in
   // GL. False when GL fails, and false with stop_case() set when a buffer that owes a flush's
@@ -205,10 +209,11 @@ class Targets final : public pica::Renderer {
     uint32_t tag = 0;    // the texture at colour attachment 1 (tag()), 0 none
     uint64_t bound = 0;  // when it was bound last (bind()'s count)
   };
-  // A transfer's output in GL: `bytes` at physical `addr`, `width` pixels by `rows`, owed to
-  // memory while `owed`.
+  // A transfer's output in GL: `bytes` at physical `addr`, `width` pixels by `rows` in memory,
+  // gw x gh in GL (its source's `scale`), owed to memory while `owed`.
   struct Output {
-    uint32_t addr = 0, bytes = 0, width = 0, rows = 0, texture = 0, fbo = 0;
+    uint32_t addr = 0, bytes = 0, width = 0, rows = 0, texture = 0, fbo = 0, gw = 0, gh = 0;
+    Scale scale;
     bool owed = false;
     uint64_t made = 0;
   };
