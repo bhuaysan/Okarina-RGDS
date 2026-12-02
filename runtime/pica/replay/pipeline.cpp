@@ -62,10 +62,14 @@ struct Offsets {
 };
 constexpr Offsets kUniformAt;
 
+// Uniform values sent so far (Pipeline::set is static), for profile::changes.
+uint32_t g_uniform_sends = 0;
+
 }  // namespace
 
 Pipeline::Sent& Pipeline::sent(uint32_t program) {
   static_assert(kUniformCount == kUniforms);
+  static_assert(kUniformCount == profile::DrawChanges::kUniformSlots);
   if (program >= sent_cap_) {
     const uint32_t cap = program + 64;
     sent_ = static_cast<Sent**>(realloc(sent_, cap * sizeof *sent_));
@@ -92,6 +96,23 @@ void Pipeline::set(Sent& s, Uniform u, const void* value) {
   uint8_t* last = s.last + kUniformAt.at[u];
   const uint32_t bytes = bytes_of(i);
   if (s.have[u] && memcmp(last, value, bytes) == 0) return;
+  ++g_uniform_sends;
+  if (profile::on) {
+    profile::DrawChanges& pc = profile::changes;
+    ++pc.sends[u];
+    if (u == kUC && s.have[u]) {
+      uint32_t first = i.count, end = 0;
+      for (uint32_t k = 0; k < i.count; ++k)
+        if (memcmp(last + 16 * k, static_cast<const uint8_t*>(value) + 16 * k, 16) != 0) {
+          if (first == i.count) first = k;
+          end = k + 1;
+          ++pc.c_vec4;
+        }
+      pc.c_span += end - first;
+    } else if (u == kUC) {
+      pc.c_vec4 += i.count, pc.c_span += i.count;
+    }
+  }
   memcpy(last, value, bytes);
   s.have[u] = true;
   const float* f = static_cast<const float*>(value);
@@ -177,6 +198,7 @@ void Pipeline::draw_state(const pica::Draw& d) {
     const int32_t vp[4] = {d.viewport_x, d.viewport_y, int32_t(d.viewport_w), int32_t(d.viewport_h)};
     if (!(have_ & kHaveViewport) || memcmp(vp, state_.viewport, sizeof vp) != 0) {
       glViewport(vp[0], vp[1], GLsizei(vp[2]), GLsizei(vp[3]));
+      ++state_sends_;
       memcpy(state_.viewport, vp, sizeof vp);
     }
   }
@@ -189,6 +211,7 @@ void Pipeline::draw_state(const pica::Draw& d) {
       glDisable(GL_CULL_FACE);
     }
     state_.cull = d.cull_back;
+    ++state_sends_;
   }
   if (!(have_ & kHaveFixed)) {
     // "Setting the 'Depth test enabled' bit to 0 will not also disable depth writes. It will
@@ -202,11 +225,13 @@ void Pipeline::draw_state(const pica::Draw& d) {
     glDisable(GL_DITHER);
     glDisable(GL_POLYGON_OFFSET_FILL);
     glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+    ++state_sends_;
   }
   const uint32_t depth_func = d.depth_test ? kDepthFuncs[d.depth_func] : GL_ALWAYS;
   if (!(have_ & kHaveDepthFunc) || state_.depth_func != depth_func) {
     glDepthFunc(depth_func);
     state_.depth_func = depth_func;
+    ++state_sends_;
   }
   depth_mask(d.depth_write);
   const bool mask[4] = {d.colour_write[0], d.colour_write[1], d.colour_write[2], d.colour_write[3]};
@@ -217,6 +242,7 @@ void Pipeline::draw_state(const pica::Draw& d) {
 void Pipeline::depth_mask(bool on) {
   if ((have_ & kHaveDepthMask) && state_.depth_mask == on) return;
   glDepthMask(on ? GL_TRUE : GL_FALSE);
+  ++state_sends_;
   state_.depth_mask = on;
   have_ |= kHaveDepthMask;
 }
@@ -224,6 +250,7 @@ void Pipeline::depth_mask(bool on) {
 void Pipeline::colour_mask(const bool mask[4]) {
   if ((have_ & kHaveMask) && memcmp(mask, state_.mask, sizeof state_.mask) == 0) return;
   glColorMask(mask[0], mask[1], mask[2], mask[3]);
+  ++state_sends_;
   memcpy(state_.mask, mask, sizeof state_.mask);
   // glColorMask sets the mask of every draw buffer: attachment 1's is set again (draw()).
   have_ = (have_ | kHaveMask) & ~kHaveMask1;
@@ -570,22 +597,26 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     if (!(have_ & kHaveBlend) || !state_.blend) {
       glEnable(GL_BLEND);
       glDisablei(GL_BLEND, 1);
+      ++state_sends_;
     }
     const uint32_t func[4] = {kBlendFactors[f.src[0]], kBlendFactors[f.dst[0]],
                               kBlendFactors[f.src[1]], kBlendFactors[f.dst[1]]};
     if (!(have_ & kHaveBlendFunc) || memcmp(func, state_.blend_func, sizeof func) != 0) {
       glBlendFuncSeparate(func[0], func[1], func[2], func[3]);
+      ++state_sends_;
       memcpy(state_.blend_func, func, sizeof func);
       have_ |= kHaveBlendFunc;
     }
     if (!(have_ & kHaveBlendColour) ||
         memcmp(f.colour, state_.blend_colour, sizeof state_.blend_colour) != 0) {
       glBlendColor(f.colour[0], f.colour[1], f.colour[2], f.colour[3]);
+      ++state_sends_;
       memcpy(state_.blend_colour, f.colour, sizeof state_.blend_colour);
       have_ |= kHaveBlendColour;
     }
   } else if (!(have_ & kHaveBlend) || state_.blend) {
     glDisable(GL_BLEND);
+    ++state_sends_;
   }
   state_.blend = f.blend;
   have_ |= kHaveBlend;
@@ -596,7 +627,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   // call was most of a draw's time (docs/perf.md, round 121).
   const GLuint last = d.count != 0 ? GLuint(hi - lo) : 0;
   // Round 118 (A360): the record of a listed buffer is attachment 1; any other buffer has none.
-  targets_.tag(same != kUnknownBuffers ? unknown_[same].tag : 0);
+  const uint32_t tag = same != kUnknownBuffers ? unknown_[same].tag : 0;
+  targets_.tag(tag);
   if (count) {
     // The fragments of this draw that would blend over a pixel recorded 1: the same draw with the
     // count's program (pica::combiner_glsl's tag_check, reading a copy of the record: GL may not
@@ -644,13 +676,86 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   const bool mask1 = d.colour_write[3] && (c.unknown_alpha || !from_dst);
   if (!(have_ & kHaveMask1) || state_.mask1 != mask1) {
     glColorMaski(1, mask1, GL_FALSE, GL_FALSE, GL_FALSE);
+    ++state_sends_;
     state_.mask1 = mask1;
     have_ |= kHaveMask1;
   }
+  const uint32_t changed = profile::on ? count_changes(d, program.pipeline, units, tag) : 0;
+  const uint64_t t0 = profile::on ? profile::now_ns() : 0;
   glDrawRangeElements(mode, 0, last, GLsizei(d.count), GL_UNSIGNED_SHORT,
                       reinterpret_cast<const void*>(uintptr_t(index_at_)));
+  if (profile::on) {
+    const uint64_t ns = profile::now_ns() - t0;
+    profile::DrawChanges& pc = profile::changes;
+    pc.all_ns += ns;
+    pc.mask_ns[changed] += ns;
+    if (changed == 0) pc.none_ns += ns;
+    for (int i = 0; i < profile::kChanges; ++i)
+      if (changed >> i & 1) pc.call_ns[i] += ns;
+  }
   *stop = 0x111;
   return glGetError() == GL_NO_ERROR;
+}
+
+uint32_t Pipeline::count_changes(const pica::Draw& d, uint32_t pipeline, uint32_t units,
+                                 uint32_t tag) {
+  Seen now = {};
+  now.valid = true;
+  now.primitive = d.primitive;
+  now.restores = targets_.state_restores();
+  now.loads = uint32_t(profile::count[profile::kLoad]);
+  now.fbo = targets_.bound_fbo();
+  now.tag = tag;
+  now.pipeline = pipeline;
+  now.units = units;
+  for (uint32_t n = 0; n < 3; ++n)
+    if (units >> n & 1) now.texture[n] = textures_.bound(n);
+  now.sampler_calls = textures_.sampler_calls();
+  now.uniform_sends = g_uniform_sends;
+  now.state_sends = state_sends_;
+  now.attributes = d.attributes;
+  for (uint32_t c = 0; c < d.attributes && c < 12; ++c) {
+    const pica::Attribute& a = d.attr[c];
+    uint32_t* k = now.attr[c];
+    k[0] = uint32_t(a.reg) | uint32_t(a.type) << 8 | uint32_t(a.size) << 16 | uint32_t(a.fixed) << 24;
+    if (a.fixed) {
+      memcpy(&k[1], a.value, sizeof a.value);
+    } else {
+      k[1] = d.buffer[a.buffer].stride;
+      k[2] = a.offset;
+    }
+  }
+  for (uint32_t b = 0; b < 12; ++b) now.addr[b] = d.buffer[b].used ? d.buffer[b].addr : 0;
+  uint32_t changed = (1u << profile::kChanges) - 1;
+  const Seen& was = seen_;
+  if (was.valid) {
+    changed = 0;
+    if (now.restores != was.restores) changed |= 1u << profile::kChPass;
+    if (now.loads != was.loads || now.fbo != was.fbo || now.tag != was.tag)
+      changed |= 1u << profile::kChTarget;
+    if (now.pipeline != was.pipeline) changed |= 1u << profile::kChProgram;
+    if (now.units != was.units || memcmp(now.texture, was.texture, sizeof now.texture) != 0 ||
+        now.sampler_calls != was.sampler_calls)
+      changed |= 1u << profile::kChTexture;
+    if (now.attributes != was.attributes || memcmp(now.attr, was.attr, sizeof now.attr) != 0)
+      changed |= 1u << profile::kChFormat;
+    if (now.uniform_sends != was.uniform_sends) changed |= 1u << profile::kChUniform;
+    if (now.state_sends != was.state_sends) changed |= 1u << profile::kChState;
+  }
+  profile::DrawChanges& pc = profile::changes;
+  ++pc.draws;
+  ++pc.masks[changed];
+  for (int i = 0; i < profile::kChanges; ++i)
+    if (changed >> i & 1) ++pc.changed[i];
+  if (changed == 0) {
+    ++pc.none;
+    if (d.primitive == pica::Primitive::kTriangles && was.primitive == pica::Primitive::kTriangles) {
+      ++pc.mergeable;
+      if (memcmp(now.addr, was.addr, sizeof now.addr) == 0) ++pc.same_arrays;
+    }
+  }
+  seen_ = now;
+  return changed;
 }
 
 }  // namespace pipeline

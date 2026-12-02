@@ -266,6 +266,28 @@ else
   echo "FAIL: pica-replay orient (exit $rc, compares $cb $ct):"
   cat "$FIX/rec-orient.got" "$FIX/rec-ori-b.txt" "$FIX/rec-ori-t.txt" | sed 's/^/      /'; fail=1
 fi
+# ROADMAP item 107 (profile.h, DrawChanges): `pica-replay frames` counts per draw what changed
+# since the draw before. The fragment recording's seven draws: the first counts as all changed
+# (7F); each sends a uniform (its combiner constant), three change program and uniforms (60), two
+# also the fixed state (64: blend, masks), one only uniforms (20); the orientation recording's
+# three: the first all changed, the next two the same in everything but their vertex range (00),
+# triangles after triangles from the same arrays; the textured recording's thirteen each read
+# another texture (08). Times are the host's and left out.
+for case in "rec-fragment|7 draws, changed: pass 1 target 1 program 3 texture 1 format 1 uniform 7 state 6; none 0, mergeable 0, same arrays 0; masks 60:3 64:2 20:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 7 sampler0 0 sampler1 0 sampler2 0 bias 0 fog-colour 0 fog-lut 0 alpha-ref 2 tag-value 2 tag-map 0 buffer 0" \
+            "rec-textured|13 draws, changed: pass 1 target 1 program 4 texture 13 format 1 uniform 3 state 2; none 0, mergeable 0, same arrays 0; masks 08:8 2C:2 0C:1 48:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 0 sampler0 2 sampler1 0 sampler2 1 bias 3 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 3 tag-map 0 buffer 0" \
+            "rec-orient|3 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 1 state 1; none 2, mergeable 2, same arrays 2; masks 00:2 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 0 sampler0 1 sampler1 0 sampler2 0 bias 1 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0"; do
+  rec=${case%%|*}; want="pica-replay: frames 0-3: draws ${case#*|}"
+  set +e
+  LIBGL_ALWAYS_SOFTWARE=1 "$PR" frames "$FIX/$rec" 0 3 >"$FIX/$rec.changes" 2>&1; rc=$?
+  set -e
+  got=$(grep '^pica-replay: frames 0-3: draws ' "$FIX/$rec.changes" |
+        sed -E 's/ \([0-9.]+ us\)//g; s/(:[0-9]+)\/[0-9.]+/\1/g; s/; call us [0-9.]+//')
+  if [ "$rc" -eq 0 ] && [ "$got" = "$want" ]; then
+    echo "ok:   pica-replay frames counts what changed between draws ($rec)"
+  else
+    echo "FAIL: pica-replay frames' draw changes on $rec (exit $rc), want [$want]:"; echo "      got [$got]"; fail=1
+  fi
+done
 if python3 tests/capture-check.py "$FIX/rec-end" | grep -qx 'CAPTURE CHECK: PASS 4 frames, 19 records'; then
   echo "ok:   the synthetic recording passes the capture's first reader"
 else

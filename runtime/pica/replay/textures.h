@@ -35,6 +35,10 @@ class Cache final : public targets::Watcher {
 
   uint32_t size() const { return n_; }           // textures held
   uint32_t decodes() const { return decodes_; }  // textures decoded so far
+  // The GL texture bind() bound last on unit n (0 none yet), and how many sampler parameters it
+  // has sent so far (profile.h, DrawChanges).
+  uint32_t bound(uint32_t n) const { return bound_[n]; }
+  uint32_t sampler_calls() const { return sampler_calls_; }
 
  private:
   struct Entry {
@@ -42,7 +46,7 @@ class Cache final : public targets::Watcher {
   };
   Entry* entries_ = nullptr;
   uint32_t n_ = 0, cap_ = 0, decodes_ = 0;
-  uint32_t samplers_[3] = {};
+  uint32_t samplers_[3] = {}, bound_[3] = {}, sampler_calls_ = 0;
   // Round 121: what each sampler was last sent (bind()); `set` false before the first.
   struct Sampler {
     int32_t min, mag, wrap_s, wrap_t;

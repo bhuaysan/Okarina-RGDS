@@ -1730,6 +1730,9 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
           double(app_swap) / f);
     }
     if (g_opt.profile != 0) {
+      char changed[1024];  // per draw what changed since the draw before (profile.h)
+      profile::format_changes(changed, sizeof changed);
+      LOG("MEASURE draws: %s", changed);
       causes.log();
       const uint64_t* q = causes.pictures;
       LOG("MEASURE pictures: %llu intervals between presents of a new picture; in refreshes: "

@@ -143,6 +143,8 @@ class Targets final : public pica::Renderer {
   // have run. Each puts back the state it saved, but glEnable(GL_BLEND) enables the blend of
   // every draw buffer, so a caller that keeps GL state of its own (the pipeline) sets it again.
   uint32_t state_restores() const { return restores_; }
+  // The framebuffer object bind() bound last, 0 none (profile.h, DrawChanges).
+  uint32_t bound_fbo() const { return current_ >= 0 ? set_[current_].fbo : 0; }
 
   // Round 118 (ledger A360): attaches `texture`, an R8 texture the size of the colour buffer
   // bind() bound last, or 0 for none, to that pair's framebuffer object at colour attachment 1,

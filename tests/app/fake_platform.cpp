@@ -606,4 +606,8 @@ void reset() {
   for (uint64_t& v : count) v = 0;
   query_ns = query_count = 0;
 }
+DrawChanges changes;  // no pipeline here: nothing counts draws
+void format_changes(char* buf, unsigned long size) {
+  if (size > 7) memcpy(buf, "0 draws", 8);
+}
 }  // namespace profile

@@ -3,6 +3,7 @@
 #include "profile.h"
 
 #include <GLES3/gl32.h>
+#include <stdio.h>
 #include <string.h>
 #include <time.h>
 
@@ -16,6 +17,7 @@ bool on = false, finish = false;
 uint64_t ns[kStages];
 uint64_t count[kStages];
 uint64_t query_ns = 0, query_count = 0;
+DrawChanges changes;
 
 uint64_t now_ns() {
   struct timespec t;
@@ -27,6 +29,47 @@ void reset() {
   memset(ns, 0, sizeof ns);
   memset(count, 0, sizeof count);
   query_ns = query_count = 0;
+  memset(&changes, 0, sizeof changes);
+}
+
+void format_changes(char* buf, unsigned long size) {
+  static const char* const kName[kChanges] = {"pass",    "target",  "program", "texture",
+                                              "format",  "uniform", "state"};
+  const DrawChanges& c = changes;
+  auto us = [](uint64_t ns, uint64_t n) { return n != 0 ? double(ns) / 1e3 / double(n) : 0.0; };
+  int at = snprintf(buf, size, "%llu draws, changed:", (unsigned long long)c.draws);
+  for (int i = 0; i < kChanges && at > 0 && size_t(at) < size; ++i)
+    at += snprintf(buf + at, size - size_t(at), " %s %llu (%.1f us)", kName[i],
+                   (unsigned long long)c.changed[i], us(c.call_ns[i], c.changed[i]));
+  if (at > 0 && size_t(at) < size)
+    at += snprintf(buf + at, size - size_t(at),
+                   "; none %llu (%.1f us), mergeable %llu, same arrays %llu; call us %.1f; masks",
+                   (unsigned long long)c.none, us(c.none_ns, c.none),
+                   (unsigned long long)c.mergeable, (unsigned long long)c.same_arrays,
+                   us(c.all_ns, c.draws));
+  // The six most frequent sets of items changed (bit i = Change i).
+  bool shown[1u << kChanges] = {};
+  for (int top = 0; top < 6 && at > 0 && size_t(at) < size; ++top) {
+    uint32_t best = 0;
+    bool any = false;
+    for (uint32_t m = 0; m < (1u << kChanges); ++m)
+      if (!shown[m] && c.masks[m] != 0 && (!any || c.masks[m] > c.masks[best])) best = m, any = true;
+    if (!any) break;
+    shown[best] = true;
+    at += snprintf(buf + at, size - size_t(at), " %02X:%llu/%.1f", best,
+                   (unsigned long long)c.masks[best], us(c.mask_ns[best], c.masks[best]));
+  }
+  // Pipeline::Uniform's order (pipeline.h).
+  static const char* const kUniform[DrawChanges::kUniformSlots] = {
+      "c",    "b",     "depth", "const",     "sampler0", "sampler1",  "sampler2",
+      "bias", "fog-colour", "fog-lut", "alpha-ref", "tag-value", "tag-map", "buffer"};
+  if (at > 0 && size_t(at) < size)
+    at += snprintf(buf + at, size - size_t(at), "; sends c %llu (vec4 %llu span %llu)",
+                   (unsigned long long)c.sends[0], (unsigned long long)c.c_vec4,
+                   (unsigned long long)c.c_span);
+  for (int u = 1; u < DrawChanges::kUniformSlots && at > 0 && size_t(at) < size; ++u)
+    at += snprintf(buf + at, size - size_t(at), " %s %llu", kUniform[u],
+                   (unsigned long long)c.sends[u]);
 }
 
 void gpu_wait() {
