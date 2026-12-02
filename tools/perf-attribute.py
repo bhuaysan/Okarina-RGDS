@@ -58,6 +58,11 @@ seconds WITHOUT a load pause (each WINDOW line's "silence N", the seconds that h
 below), over the run's output frames (the MEASURE audio line). The whole run's silence is printed
 too, next to the counted one, for the record. A WINDOW line without its "underruns N, silence N"
 counts is perf: ERROR ... missing the WINDOW lines' per-second silence counts, never a pass.
+D41 (owner 2026-12-02): the seconds left out of the silence and of the underrun rule are D36's
+transition seconds (a load pause's second, the one before and the one after it), not D35's
+(the pause's second and the one before); the underrun the game's restart after a load leaves in
+the second after it no longer fails the run. When only the sound fails, the second named is one
+outside them.
 
 A log of before round 151 (the round-150 baseline) lacks those fields. Then this says which are
 missing and takes D31's stand-in (D31: "until then the share of 2-refresh intervals on the
@@ -565,13 +570,15 @@ def verdict(profile, app_log, guest_log):
             pictures_ok = False
     silent, frames = run["silent"], run["output_frames"]
     silence = 100.0 * silent / frames
-    # D35: only the silence of the seconds without a load pause counts.
-    counted = sum(secs[i].silent for i in range(n) if not holds[i])
-    outside = [i for i in range(n) if secs[i].underruns > 0 and not holds[i]]
+    # D35 as D41 (owner 2026-12-02) widens it: only the silence and the underruns of the seconds
+    # outside the transition seconds count - D36's window (the pause's second, the one before and
+    # the one after), where D35 left out only the pause's second and the one before.
+    counted = sum(secs[i].silent for i in range(n) if not trans[i])
+    outside = [i for i in range(n) if secs[i].underruns > 0 and not trans[i]]
     sound_ok = counted * 10000 <= frames * SILENCE_PER_10000 and not outside  # D34: 0.15 %
     out.append("attribute: silence %.3f %% whole run (%d of %d output frames; for the record), "
-               "counted (D35, seconds without a load pause) %.3f %% (%d), underruns %s, seconds "
-               "with underruns outside load pauses %d" % (silence, silent, frames,
+               "counted (D35, D41: seconds outside transition seconds) %.3f %% (%d), underruns "
+               "%s, seconds with underruns outside transition seconds %d" % (silence, silent, frames,
                                                           100.0 * counted / frames, counted,
                                                           run["underruns"], len(outside)))
     out.extend(late_lines(run, new))  # round 153
@@ -646,7 +653,7 @@ def verdict(profile, app_log, guest_log):
         key = lambda i: (late(i, "late"), late2_out(i), secs[i].underruns, secs[i].silent,
                          longest(i))
     else:
-        key = lambda i: (0 if holds[i] else secs[i].underruns, 0 if holds[i] else secs[i].silent,
+        key = lambda i: (0 if trans[i] else secs[i].underruns, 0 if trans[i] else secs[i].silent,
                          secs[i].underruns, secs[i].silent, late(i, "late"), late2_out(i),
                          longest(i))
     worst = max(pool, key=lambda i: (key(i), -i))

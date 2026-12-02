@@ -332,12 +332,12 @@ def main():
     a = app("d35-pause", seconds(10, over) + tail(good_top, good_bottom, 0.30, 3))
     expect("d35-pause", [P, a, g], 0, "perf: END sword-route-audio",
            contains=("silence 0.300 % whole run",
-                     "counted (D35, seconds without a load pause) 0.000 %"))
+                     "counted (D35, D41: seconds outside transition seconds) 0.000 %"))
     over = {2: {"silent": 25000, "underruns": 3}, 3: {"top": (20, 0, 0, 0, 1)},
             6: {"silent": 25692, "draw": 640.0}}
     a = app("d35-outside", seconds(10, over) + tail(good_top, good_bottom, 0.30, 3))
     expect("d35-outside", [P, a, g], 0, "perf: SLOW sword-route-audio frames 360-420 app:draw 640.0",
-           contains=("counted (D35, seconds without a load pause) 0.152 %",))
+           contains=("counted (D35, D41: seconds outside transition seconds) 0.152 %",))
     a = app("d35-missing", [window(i + 1, i * 60, i * 60 + 60, nosilence=True) for i in range(10)] +
             tail(good_top, good_bottom, 0.05, 0))
     expect("d35-missing", [P, a, g], 2, "perf: ERROR sword-route-audio missing the WINDOW lines' "
@@ -759,6 +759,18 @@ def main():
     expect("d40-share-outside", [P, a, g], 0,
            "perf: SLOW sword-route-audio frames 420-480 guest:game 420.0",
            contains=("outside transition seconds 98.97 % (2872 of 2902; late or early 30;",))
+    # D41: an underrun in the second right after a load pause (D36's transition second, outside
+    # D35's window) no longer fails the run; one a second further out still does, and is named.
+    pz4 = {"top": (28, 0, 0, 0, 1)}
+    a = app("d41-underrun-after-pause", seconds(10, {4: pz4, 5: {"underruns": 1}}) +
+            tail(good_top, good_bottom, 0.05, 1))
+    expect("d41-underrun-after-pause", [P, a, g], 0, "perf: END sword-route-audio",
+           contains=("seconds with underruns outside transition seconds 0",))
+    a = app("d41-underrun-two-after", seconds(10, {4: pz4, 6: {"underruns": 1}}) +
+            tail(good_top, good_bottom, 0.05, 1))
+    expect("d41-underrun-two-after", [P, a, g], 0,
+           "perf: SLOW sword-route-audio frames 360-420 guest:game 420.0",
+           contains=("seconds with underruns outside transition seconds 1",))
     # Every second a transition second (pauses in seconds 1, 4, 7 and 9; seconds 2 and 5 hold
     # none and so stay rankable): no share to judge, never a pass, never a SLOW.
     pz = {"top": (28, 0, 0, 0, 1)}
