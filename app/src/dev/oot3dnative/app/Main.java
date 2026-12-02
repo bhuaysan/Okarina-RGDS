@@ -34,6 +34,8 @@
 //            thread alone on core 3, the guest on cores 0-2; 3 both (default PLACE)
 //   lever    the guest's experimental levers (ROADMAP D39, item 118), one bit each, passed on as
 //            the guest's --lever <mask> (runtime/hle/ipc.h kLever*); 0 passes nothing (default 0)
+//   native   1: the screens rendered at the panels' own size, 640x384 and 640x480, and presented
+//            1:1 (ROADMAP item 109, runtime/pica/replay/targets.h); any other value: 1x (default 0)
 // and (am start ... --es <name> <value>; round 079), each a plain file or directory name in the
 // app's private files directory, never a path (AGENTS.md section 1, Device; app/push-game.sh puts
 // the files there):
@@ -117,7 +119,7 @@ public final class Main extends Activity {
                                      int depthcheck, int profile, int audio, int audioHw,
                                      String image, String romfs, String save, String input,
                                      String fault, int quiet, int skip, int counter,
-                                     int place, int lever);
+                                     int place, int lever, int nativeRes);
     // Round 105: whether the run is still going on; and the activity's end, which ends a run
     // that still goes on and releases what the run left (app/jni/app.cpp). Round 107: pause()
     // when the activity leaves the screen (it returns once the render thread no longer touches
@@ -258,7 +260,7 @@ public final class Main extends Activity {
               text(i, "romfs", ""), text(i, "save", "save"), text(i, "input", ""),
               text(i, "fault", ""), i.getIntExtra("quiet", 5000), i.getIntExtra("skip", SKIP),
               i.getIntExtra("counter", 0), i.getIntExtra("place", PLACE),
-              i.getIntExtra("lever", 0));
+              i.getIntExtra("lever", 0), i.getIntExtra("native", 0));
         poll.postDelayed(check, 1000);
     }
 

@@ -97,6 +97,7 @@ struct Options {
   char fault[32];   // round 105: a start-up failure to force (run()), "" = none
   int place;        // round 155: the threads' placement for the whole run (--ei place, Place)
   int lever;        // the guest's --lever mask (--ei lever, ROADMAP D39); 0: not passed
+  int native;       // --ei native: 1 the screens rendered at the panels' size (targets.h)
 };
 
 ANativeWindow* g_window[2];  // under g_present_mu once the render thread runs
@@ -734,8 +735,9 @@ struct DisplayClock {
   }
 };
 
-// Shows screen i (its framebuffer's `width` rows as the GL texture `image`, 240 x width) turned
-// as an image of width x 240 pixels on its surface, and swaps. Under g_present_mu. Round 130:
+// Shows screen i (its framebuffer's `width` rows as the GL texture `image`, tex_w x tex_h texels:
+// 240 x width at 1x, the panel's size with --ei native 1) turned as an image of tex_h x tex_w
+// pixels on its surface, and swaps. Under g_present_mu. Round 130:
 // `clock` collects the display's present times; `picture`: the present shows a new picture in
 // the measure window, whose present time is counted.
 // Round 153: `buffer_ns` gets the time of the make-current and the first clear, where the RG DS's
@@ -743,8 +745,9 @@ struct DisplayClock {
 // for a free buffer ... (glClear: the buffer is dequeued there)").
 // `count`: the present's parts are added to it (PresentCount), nullptr outside a measured run.
 bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, uint32_t width,
-             GLuint program, GLuint vao, int index, uint64_t* swap_ns, DisplayClock& clock,
-             bool picture, uint64_t* buffer_ns, PresentCount::Screen* count) {
+             uint32_t tex_w, uint32_t tex_h, GLuint program, GLuint vao, int index,
+             uint64_t* swap_ns, DisplayClock& clock, bool picture, uint64_t* buffer_ns,
+             PresentCount::Screen* count) {
   const EGLSurface surface = g_surface[index];
   uint64_t b0 = now_ns();
   const uint64_t w0 = b0, c0 = count != nullptr ? cpu_ns() : 0;
@@ -757,15 +760,16 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   if (!s.placed) {
     eglQuerySurface(display, surface, EGL_WIDTH, &s.width);
     eglQuerySurface(display, surface, EGL_HEIGHT, &s.height);
-    // Round 149: the largest size that fits keeping its shape, centred (blit.h, place).
-    const blit::Place p = blit::place(s.width, s.height, int(width));
+    // Round 149: the largest size that fits keeping its shape, centred (blit.h, place); an image
+    // at the panel's own size (--ei native 1) at scale 1 in the same place.
+    const blit::Place p = blit::place(s.width, s.height, int(tex_h), int(tex_w));
     s.x = p.x, s.y = p.y, s.w = p.w, s.h = p.h;
     s.placed = true;
     eglSwapInterval(display, g_opt.interval);
     // Surface y counts from the bottom; the log gives the top-left corner as screencap sees it.
-    LOG("present %s screen on display %d surface %dx%d image %ux240 at x=%d y=%d size %dx%d",
+    LOG("present %s screen on display %d surface %dx%d image %ux%u at x=%d y=%d size %dx%d",
         index == 0 ? "top" : "bottom", g_opt.display[index],
-        s.width, s.height, width, s.x, s.height - s.y - s.h, s.w, s.h);
+        s.width, s.height, tex_h, tex_w, s.x, s.height - s.y - s.h, s.w, s.h);
     if (index == 1) input_place(s.x, s.height - s.y - s.h, s.w, s.h, int(width));  // round 082
   }
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -788,7 +792,7 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   glBindSampler(0, 0);
   glViewport(s.x, s.y, s.w, s.h);
   glUseProgram(program);
-  glUniform1i(glGetUniformLocation(program, "rows"), GLint(width));
+  glUniform2i(glGetUniformLocation(program, "size"), GLint(tex_w), GLint(tex_h));
   glBindVertexArray(vao);
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   // Round 150 (ROADMAP item 110): R3's counter, the top screen's new pictures in the last whole
@@ -2057,7 +2061,8 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
         PresentCount::Screen* pc = late_on ? &pcount.screen[i] : nullptr;
         if (pc != nullptr && same) ++pc->same;
         const uint64_t p0 = now_ns();
-        const GLuint image = session_screen_texture(session, i, &rows[i]);
+        uint32_t tex_w = 0, tex_h = 0;
+        const GLuint image = session_screen_texture(session, i, &rows[i], &tex_w, &tex_h);
         const uint64_t p1 = now_ns();
         if (image == 0) {
           LOG("FAIL %s", session_line(session));
@@ -2066,8 +2071,8 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
         }
         // Round 150: with R3's counter on, every new picture's present time is collected too
         // (never in a measurement run: the counter is off there).
-        if (!present(display, context, screen[i], image, rows[i], program, vao, i, &swap, clock,
-                     picture, &buffer, pc)) {
+        if (!present(display, context, screen[i], image, rows[i], tex_w, tex_h, program, vao, i,
+                     &swap, clock, picture, &buffer, pc)) {
           LOG("FAIL present display %d: EGL error 0x%x", g_opt.display[i], eglGetError());
           ok = false;
         }
@@ -2316,6 +2321,9 @@ void* run(void*) {
   profile::on = g_opt.profile != 0;
   profile::finish = g_opt.profile == 2;
   pipeline::levers = uint32_t(g_opt.lever) & pipeline::kLeverDraw;
+  // Before the session's first bind (targets.h: not changed while a Targets is in use).
+  targets::native_screens = g_opt.native == 1;
+  if (g_opt.native == 1) LOG("native: the screens rendered at the panels' size (--ei native 1)");
   if (g_opt.depthcheck != 0) {
     // The read-back of runtime/pica's depth/stencil buffers on this GPU (targets.h): all 2^24
     // depths, 16 textures of 1024x1024; logs the conversion chosen and every part that differs.
@@ -2424,7 +2432,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
     jstring save,
     jstring input,
     jstring fault,
-    jint quiet_ms, jint skip, jint counter_on, jint place, jint lever) {
+    jint quiet_ms, jint skip, jint counter_on, jint place, jint lever, jint native_res) {
   if (g_run_id != 0) {
     LOG("start: run %llu is still held by an activity that has not ended: it is ended first",
         (unsigned long long)g_run_id);
@@ -2460,6 +2468,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
   g_opt.skip = skip;
   g_opt.place = place & (kPlaceNice | kPlaceCores);  // round 155: Place bits, others ignored
   g_opt.lever = lever;
+  g_opt.native = native_res;
   g_opt.display[0] = top_display, g_opt.display[1] = bottom_display;
   // Round 150: R3's counter, hidden at the start, and never shown in a measurement run - unless
   // --ei counter 1 asks for it (the device run's fix brief: item 110's cost row is measured with
