@@ -141,6 +141,7 @@ class Pipeline final : public pica::Renderer {
   struct UnknownAlpha {
     uint32_t addr, width, height;  // a colour buffer: physical address, FRAMEBUFFER_DIM's sizes
     uint32_t tag, copy;            // its record (R8, 1 = alpha left unknown) and a copy of it
+    uint32_t gw, gh;               // the record's size: the buffer's in GL (targets.h, Scale)
   };
   const uint8_t* at(uint32_t addr, uint64_t size) const;
   // True when physical [addr, addr + size) shares a byte with a colour buffer of unknown_.

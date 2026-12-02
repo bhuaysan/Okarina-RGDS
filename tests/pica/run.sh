@@ -148,6 +148,26 @@ else
   echo "FAIL: pica-replay screens (exit $rc, compares $ct $cb):"
   cat "$FIX/rec-screens.got" "$FIX/rec-top.txt" "$FIX/rec-bottom.txt" | sed 's/^/      /'; fail=1
 fi
+# Native resolution (runtime/pica/replay/targets.h, native_screens; PICA_REPLAY_NATIVE=1): the same
+# recording's screens, from memory (no buffer is drawn), as presented: 640x384 and 640x480, each
+# the 1x golden taken up nearest (tests/pica/png-upscale.py checks every pixel on its own).
+set +e
+PICA_REPLAY_NATIVE=1 "$PR" replay "$FIX/rec-screens" 1 "$FIX/rec-screens/native-top.png" \
+  "$FIX/rec-screens/native-bottom.png" >"$FIX/rec-native.got" 2>&1; rc=$?
+python3 tests/pica/png-upscale.py "$FIX/rec-screens/want-top.png" "$FIX/rec-screens/native-top.png" \
+  >"$FIX/rec-native-top.txt" 2>&1; ct=$?
+python3 tests/pica/png-upscale.py "$FIX/rec-screens/want-bottom.png" "$FIX/rec-screens/native-bottom.png" \
+  >"$FIX/rec-native-bottom.txt" 2>&1; cb=$?
+set -e
+if [ "$rc" -eq 0 ] && [ "$ct" -eq 0 ] && [ "$cb" -eq 0 ] &&
+   grep -qx "png-upscale: SAME 640x384 from 400x240" "$FIX/rec-native-top.txt" &&
+   grep -qx "png-upscale: SAME 640x480 from 320x240" "$FIX/rec-native-bottom.txt" &&
+   [ "$(tail -n 1 "$FIX/rec-native.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   PICA_REPLAY_NATIVE=1: both screens at the panels' size (640x384, 640x480), each the 1x picture up nearest"
+else
+  echo "FAIL: pica-replay native screens (exit $rc, checks $ct $cb):"
+  cat "$FIX/rec-native.got" "$FIX/rec-native-top.txt" "$FIX/rec-native-bottom.txt" | sed 's/^/      /'; fail=1
+fi
 # Round 152: `pica-replay frames <dir> <from> <to> digest`, the per-frame picture check of a
 # speed change: the same recording through a Session prints, for frame 1, the crc32 of each
 # screen's pixels that tests/pica/png-crc.py reads on its own from the golden PNGs above, the
@@ -265,6 +285,29 @@ if [ "$rc" -eq 0 ] && cmp -s "$FIX/rec-orient.want" "$FIX/rec-orient.got" && [ "
 else
   echo "FAIL: pica-replay orient (exit $rc, compares $cb $ct):"
   cat "$FIX/rec-orient.got" "$FIX/rec-ori-b.txt" "$FIX/rec-ori-t.txt" | sed 's/^/      /'; fail=1
+fi
+# Native resolution with draws (targets.h, native_screens): the orientation recording's L and
+# texture lie on whole 1x pixels, so drawn at the bottom panel's 2/1 (480x640, the viewport at
+# the scale) the presented bottom screen is the 1x golden up nearest, and the memory line - the
+# render target reduced to 1x on the GPU and written back - is the 1x rasterizer's, byte for
+# byte; only the "wrote" lines (the PNGs' paths and sizes) differ.
+set +e
+PICA_REPLAY_NATIVE=1 "$PR" replay "$FIX/rec-orient" 3 "$FIX/rec-orient/native-top.png" \
+  "$FIX/rec-orient/native-bottom.png" >"$FIX/rec-ori-native.got" 2>&1; rc=$?
+python3 tests/pica/png-upscale.py "$FIX/rec-orient/want-bottom.png" "$FIX/rec-orient/native-bottom.png" \
+  >"$FIX/rec-ori-native-b.txt" 2>&1; cb=$?
+python3 tests/pica/png-upscale.py "$FIX/rec-orient/want-top.png" "$FIX/rec-orient/native-top.png" \
+  >"$FIX/rec-ori-native-t.txt" 2>&1; ct=$?
+grep -v '^pica-replay: wrote ' "$FIX/rec-orient.want" >"$FIX/rec-ori-native.want"
+grep -v '^pica-replay: wrote ' "$FIX/rec-ori-native.got" | cmp -s "$FIX/rec-ori-native.want" -; cl=$?
+set -e
+if [ "$rc" -eq 0 ] && [ "$cb" -eq 0 ] && [ "$ct" -eq 0 ] && [ "$cl" -eq 0 ] &&
+   grep -qx "png-upscale: SAME 640x480 from 320x240" "$FIX/rec-ori-native-b.txt" &&
+   grep -qx "png-upscale: SAME 640x384 from 400x240" "$FIX/rec-ori-native-t.txt"; then
+  echo "ok:   PICA_REPLAY_NATIVE=1: the orientation's draws at 2/1 are the 1x golden up nearest, memory the 1x bytes"
+else
+  echo "FAIL: pica-replay native orient (exit $rc, checks $cb $ct, log $cl):"
+  cat "$FIX/rec-ori-native.got" "$FIX/rec-ori-native-b.txt" "$FIX/rec-ori-native-t.txt" | sed 's/^/      /'; fail=1
 fi
 # ROADMAP item 107 (profile.h, DrawChanges): `pica-replay frames` counts per draw what changed
 # since the draw before. The fragment recording's seven draws: the first counts as all changed

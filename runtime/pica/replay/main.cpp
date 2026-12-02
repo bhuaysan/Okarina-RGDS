@@ -21,6 +21,9 @@
 //       runs without `digest`), so two builds' pictures are compared at every frame. Then
 //       "pica-replay: frames <from>-<to>: draws ..." (profile.h, format_changes): per draw what
 //       changed since the draw before. Its last line is the replay's (END, STOP).
+//   Env: PICA_REPLAY_LEVER=1 the renderer's lever (pipeline.h); PICA_REPLAY_NATIVE=1 the screens
+//   rendered at the panels' size (targets.h, ROADMAP item 109): replay's PNGs are then 640x384
+//   and 640x480, the GL textures as presented; `frames ... digest` stays on memory (1x).
 //   pica-replay compare <a.png> <b.png> <tolerance>
 //       compares two PNGs of our own kind (png.h) pixel by pixel: a channel may differ by at
 //       most <tolerance> (D15: a host golden is compared with a tolerance stated per test).
@@ -39,6 +42,7 @@
 #include "png.h"
 #include "profile.h"
 #include "replay.h"
+#include "targets.h"
 
 namespace {
 
@@ -233,6 +237,10 @@ int main(int argc, char** argv) {
   // ROADMAP D39: the renderer's lever (pipeline.h), as the app's --ei lever 1.
   if (const char* lever = getenv("PICA_REPLAY_LEVER"); lever != nullptr && strcmp(lever, "1") == 0)
     pipeline::levers = pipeline::kLeverDraw;
+  // As the app's --ei native 1: the screens rendered at the panels' size (targets.h); replay's
+  // PNGs are then the screens as presented, 640x384 and 640x480.
+  if (const char* native = getenv("PICA_REPLAY_NATIVE"); native != nullptr && strcmp(native, "1") == 0)
+    targets::native_screens = true;
   if ((argc == 5 || argc == 6) && strcmp(argv[1], "frames") == 0) return frames(argv, argc);
   if (argc == 3 && strcmp(argv[1], "replay") == 0) return replay(argv[2], nullptr);
   Shot shot = {0, {argc == 6 ? argv[4] : nullptr, argc == 6 ? argv[5] : nullptr}};

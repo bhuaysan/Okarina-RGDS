@@ -322,5 +322,32 @@ int main() {
     draw(h);
     CHECK(line_is(h.status(), "pica: STOP COLORBUFFER_LOC (0x11D) frame 0"));
   }
+
+  // Native resolution (targets.h, native_screens): a draw into the top screen's 480x400 pair,
+  // held at 4/5 along x and 8/5 along y, gets its 16x16 viewport at (3, 7) at that scale, each
+  // edge rounded per axis: x 2.4 -> 2 to 15.2 -> 15, y 11.2 -> 11 to 36.8 -> 37.
+  {
+    targets::native_screens = true;
+    targets::Targets tn(vram);
+    pipeline::Pipeline pn(tn, vram, fcram);
+    pica::Gpu h;
+    h.set_renderer(&pn);
+    setup(h);
+    const uint32_t dim = 1u << 24 | 399u << 12 | 480;
+    put(h, 0x11E, dim);
+    put(h, 0x06E, dim);
+    put(h, 0x11D, 0x18100000 >> 3);
+    put(h, 0x11C, 0x18200000 >> 3);
+    put(h, 0x068, 7 << 16 | 3);
+    draw(h);
+    CHECK(line_is(h.status(), "pica: STOP VSH_ENTRYPOINT (0x2BA) frame 0"));
+    CHECK(tn.bound_gl_width() == 384 && tn.bound_gl_height() == 640);
+    GLint vp[4] = {};
+    glGetIntegerv(GL_VIEWPORT, vp);
+    if (!(vp[0] == 2 && vp[1] == 11 && vp[2] == 13 && vp[3] == 26))
+      printf("native viewport %d %d %d %d\n", vp[0], vp[1], vp[2], vp[3]);
+    CHECK(vp[0] == 2 && vp[1] == 11 && vp[2] == 13 && vp[3] == 26);
+    targets::native_screens = false;
+  }
   return pass("pipeline");
 }

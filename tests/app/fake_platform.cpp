@@ -555,6 +555,7 @@ void GL_APIENTRY glBindTexture(GLenum, GLuint) {}
 void GL_APIENTRY glBindSampler(GLuint, GLuint) {}
 void GL_APIENTRY glUseProgram(GLuint) {}
 void GL_APIENTRY glUniform1i(GLint, GLint) {}
+void GL_APIENTRY glUniform2i(GLint, GLint, GLint) {}
 GLint GL_APIENTRY glGetUniformLocation(GLuint, const GLchar*) { return 0; }
 void GL_APIENTRY glBindVertexArray(GLuint) {}
 void GL_APIENTRY glDrawArrays(GLenum, GLint, GLsizei) {}
@@ -591,8 +592,13 @@ int session_frame(Session* s, const uint8_t*, uint32_t, uint32_t, const Shot*) {
   return glGetError() == GL_NO_ERROR ? 0 : 2;
 }
 const char* session_line(const Session*) { return "pica: fake session"; }
-uint32_t session_screen_texture(Session*, int screen, uint32_t* rows) {
+uint32_t session_screen_texture(Session*, int screen, uint32_t* rows, uint32_t* gl_w,
+                                uint32_t* gl_h) {
   *rows = screen == 0 ? 400 : 320;
+  // At the panels' size with targets::native_screens (Targets::screen_texture), else 1x.
+  const bool native = targets::native_screens;
+  if (gl_w != nullptr) *gl_w = native ? (screen == 0 ? 384 : 480) : 240;
+  if (gl_h != nullptr) *gl_h = native ? 640 : *rows;
   return 7;
 }
 bool session_screen_loaded(const Session*, int) { return true; }
@@ -640,6 +646,10 @@ void set_binary_dir(const char*) {}
 namespace pipeline {
 uint32_t levers = 0;  // the renderer's lever (pipeline.h); no pipeline here
 }  // namespace pipeline
+
+namespace targets {
+bool native_screens = false;  // targets.h's switch; the app sets it
+}  // namespace targets
 
 namespace profile {
 bool on = false, finish = false;

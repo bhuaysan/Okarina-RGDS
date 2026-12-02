@@ -210,13 +210,14 @@
 #include "blit.h"
 #include "fake.h"
 #include "pipeline.h"  // pipeline::levers, set by the app (fake_platform.cpp holds it)
+#include "targets.h"   // targets::native_screens, the same
 
 extern "C" jlong Java_dev_oot3dnative_app_Main_start(
     JNIEnv* env, jclass, jobject top, jobject bottom, jint top_display, jint bottom_display,
     jstring files, jstring libs, jint frames, jint interval, jint warmup_s, jint measure_s,
     jint wait_ms, jint depthcheck, jint profile, jint audio, jint audio_hw, jstring image,
     jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms, jint skip,
-    jint counter, jint place, jint lever);
+    jint counter, jint place, jint lever, jint native_res);
 extern "C" void Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_oot3dnative_app_Input_touch(JNIEnv*, jclass, jboolean, jfloat, jfloat);
 extern "C" void Java_dev_oot3dnative_app_Input_mark(JNIEnv*, jclass);
@@ -267,6 +268,7 @@ struct Args {
   int counter = 0;                           // round 150: --ei counter
   int place = 0;                             // round 155: --ei place
   int lever = 0;                             // --ei lever (ROADMAP D39)
+  int native = 0;                            // --ei native (ROADMAP item 109)
 };
 
 JNIEnv g_env;
@@ -278,7 +280,7 @@ jlong start(const Args& a) {
       &g_env, nullptr, reinterpret_cast<jobject>(&g_surface[0]),
       reinterpret_cast<jobject>(&g_surface[1]), 2, 0, js(g_files), js(g_libs), a.frames, a.interval, a.warmup, a.measure,
       100, a.depthcheck, a.profile, a.audio, 8, js(a.image), js(""), js("save"), js(a.input), js(a.fault),
-      a.quiet, a.skip, a.counter, a.place, a.lever);
+      a.quiet, a.skip, a.counter, a.place, a.lever, a.native);
   return g_run;
 }
 
@@ -1382,6 +1384,47 @@ int main(int argc, char** argv) {
           "touch is not given the bottom screen's 640x480 placement");
     const char* frag = fake::blit_fragment();
     check(frag != nullptr && strcmp(frag, blit::kFragment) == 0, "the blit's fragment shader is not blit.h's");
+    check(!targets::native_screens && fake::log_lines("native:") == 0, "native is on without the extra");
+  } else if (strcmp(g_case, "native-layout") == 0) {
+    // --ei native 1 sets the renderer's switch (targets.h) and the screens, now at the panels'
+    // size (the fake's textures 384x640 and 480x640), are drawn 1:1 at the ship layout's places;
+    // touch keeps the 320x240 mapping over the same placement.
+    Args a;
+    a.native = 1;
+    start(a);
+    const char* end = fake::log_wait("END ", 5000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    check(targets::native_screens, "--ei native 1 did not set targets::native_screens");
+    check(fake::log_lines("native: the screens rendered at the panels' size") == 1, "no native line");
+    check(fake::log_lines("present top screen on display 2 surface 640x480 image 640x384 at x=0 "
+                          "y=48 size 640x384") == 1,
+          "the top screen's 640x384 image is not drawn 1:1, 48 px from the top");
+    check(fake::log_lines("present bottom screen on display 0 surface 640x480 image 640x480 at "
+                          "x=0 y=0 size 640x480") == 1,
+          "the bottom screen's 640x480 image does not fill its surface 1:1");
+    check(fake::log_lines("input: bottom screen 320x240 drawn at x=0 y=0 size 640x480 takes the "
+                          "touches") == 1,
+          "touch is not given the bottom screen's 640x480 placement");
+    targets::native_screens = false;
+  } else if (strcmp(g_case, "native-off") == 0) {
+    // Any --ei native but 1 leaves the switch off, as no extra does: 2 (the value an older APK's
+    // device scripts passed for the same setting) and 3, one run each.
+    static const int kOff[] = {2, 3};
+    for (const int value : kOff) {
+      Args a;
+      a.native = value;
+      const int from = fake::log_count();
+      start(a);
+      const char* end = fake::log_wait("END ", 5000, from);
+      check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+      check(!targets::native_screens && fake::log_lines("native:") == 0,
+            "--ei native other than 1 turned the switch on");
+      check(fake::log_wait("present top screen on display 2 surface 640x480 image 400x240 at x=0 "
+                           "y=48 size 640x384", 0, from) != nullptr,
+            "the top screen is not the 1x image with --ei native other than 1");
+      for (int i = 0; i < 100 && running(); ++i) usleep(10000);
+      stop();
+    }
   } else if (strcmp(g_case, "touch-lift") == 0 || strcmp(g_case, "touch-placed") == 0) {
     // Falsify round 149. touch-lift: on the RG DS's 640x480 panel, lifting the finger (Input.java
     // hands touch(false, 0, 0)) is no touch, though (0, 0) is a pixel of the image. touch-placed:

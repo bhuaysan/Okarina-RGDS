@@ -169,17 +169,17 @@ bool Pipeline::make_tag(UnknownAlpha* u) {
   GLuint t[2];
   glGenTextures(2, t);
   u->tag = t[0], u->copy = t[1];
-  uint8_t* zero = static_cast<uint8_t*>(calloc(size_t(u->width) * u->height, 1));
+  uint8_t* zero = static_cast<uint8_t*>(calloc(size_t(u->gw) * u->gh, 1));
   if (zero == nullptr) return false;
   // Unit 3: units 0-2 are the texture units' (textures.h), bound for the draw being set up.
   glActiveTexture(GL_TEXTURE3);
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
   for (GLuint texture : t) {
     glBindTexture(GL_TEXTURE_2D, texture);
-    glTexStorage2D(GL_TEXTURE_2D, 1, GL_R8, GLsizei(u->width), GLsizei(u->height));
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_R8, GLsizei(u->gw), GLsizei(u->gh));
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLsizei(u->width), GLsizei(u->height), GL_RED,
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLsizei(u->gw), GLsizei(u->gh), GL_RED,
                     GL_UNSIGNED_BYTE, zero);
   }
   glBindTexture(GL_TEXTURE_2D, 0);
@@ -198,7 +198,13 @@ void Pipeline::draw_state(const pica::Draw& d) {
     have_ = 0;
   }
   {
-    const int32_t vp[4] = {d.viewport_x, d.viewport_y, int32_t(d.viewport_w), int32_t(d.viewport_h)};
+    // At the bound buffers' scale (targets.h): each edge rounded, x0 = round(k x) and x1 =
+    // round(k (x + w)), so that viewports that meet at 1x meet at the scale.
+    const targets::Scale k = targets_.bound_scale();
+    const int32_t x0 = targets::scaled_x(d.viewport_x, k), y0 = targets::scaled_y(d.viewport_y, k);
+    const int32_t x1 = targets::scaled_x(d.viewport_x + int32_t(d.viewport_w), k);
+    const int32_t y1 = targets::scaled_y(d.viewport_y + int32_t(d.viewport_h), k);
+    const int32_t vp[4] = {x0, y0, x1 - x0, y1 - y0};
     if (!(have_ & kHaveViewport) || memcmp(vp, state_.viewport, sizeof vp) != 0) {
       glViewport(vp[0], vp[1], GLsizei(vp[2]), GLsizei(vp[3]));
       ++state_sends_;
@@ -538,7 +544,9 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
       if (unknowns_ == kUnknownBuffers)
         return refuse(0x11D, "is a fifth colour buffer left with an unknown alpha", stop);
       UnknownAlpha& u = unknown_[unknowns_];
-      u = {fb.colour_addr, fb.width, fb.height, 0, 0};
+      // The record is at the buffer's GL size (targets.h, tag()): bind() ran above.
+      u = {fb.colour_addr, fb.width, fb.height, 0, 0, targets_.bound_gl_width(),
+           targets_.bound_gl_height()};
       same = unknowns_++;
       *stop = 0x111;  // GL's failure, not the game's
       if (!make_tag(&u)) return false;
@@ -642,7 +650,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     *stop = programs_.get(c, v, shader, units_text, &counter, f.alpha_func, true, &shaders_);
     if (*stop != pica::kNumRegs) return false;
     glCopyImageSubData(u.tag, GL_TEXTURE_2D, 0, 0, 0, 0, u.copy, GL_TEXTURE_2D, 0, 0, 0, 0,
-                       GLsizei(u.width), GLsizei(u.height), 1);
+                       GLsizei(u.gw), GLsizei(u.gh), 1);
     uniforms(counter);
     glActiveTexture(GL_TEXTURE3);
     glBindTexture(GL_TEXTURE_2D, u.copy);

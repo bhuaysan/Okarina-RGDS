@@ -73,21 +73,24 @@ void write_png(const char* name, int rows, int w, int h, const uint8_t* top_firs
   }
 }
 
-// Draws an image of `rows` x 240 random pixels at blit::place on a 640x480 colour buffer, reads it
-// back and compares every pixel. Returns the pixels that differ.
-int run(int rows) {
+// Draws an image of `rows` x `cols` random pixels (a screen: rows x 240 at 1x; at native
+// resolution, ROADMAP item 109, the panel's 640x384 or 640x480) at blit::place on a 640x480 colour
+// buffer, reads it back and compares every pixel. Returns the pixels that differ.
+int run(int rows, int cols = 240) {
   constexpr int kW = 640, kH = 480;
-  std::vector<uint8_t> img(size_t(rows) * 240 * 4);  // image pixel (x, y) at (y * rows + x) * 4
+  std::vector<uint8_t> img(size_t(rows) * cols * 4);  // image pixel (x, y) at (y * rows + x) * 4
   for (uint8_t& b : img) b = rnd();
   for (int i = 3; i < int(img.size()); i += 4) img[size_t(i)] = 255;
-  std::vector<uint8_t> tex(img.size());  // texel (p, r) at (r * 240 + p) * 4 = image (r, 239 - p)
+  // texel (p, r) at (r * cols + p) * 4 = image (r, cols - 1 - p)
+  std::vector<uint8_t> tex(img.size());
   for (int r = 0; r < rows; ++r)
-    for (int p = 0; p < 240; ++p)
-      memcpy(&tex[(size_t(r) * 240 + size_t(p)) * 4], &img[(size_t(239 - p) * rows + size_t(r)) * 4], 4);
+    for (int p = 0; p < cols; ++p)
+      memcpy(&tex[(size_t(r) * cols + size_t(p)) * 4],
+             &img[(size_t(cols - 1 - p) * rows + size_t(r)) * 4], 4);
   GLuint t;
   glGenTextures(1, &t);
   glBindTexture(GL_TEXTURE_2D, t);
-  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 240, rows, 0, GL_RGBA, GL_UNSIGNED_BYTE, tex.data());
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, cols, rows, 0, GL_RGBA, GL_UNSIGNED_BYTE, tex.data());
   // As the replay leaves its screen textures (targets.cpp): nearest.
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
@@ -109,10 +112,10 @@ int run(int rows) {
   check(linked == GL_TRUE, "the blit program does not link");
   glUseProgram(program);
   glUniform1i(glGetUniformLocation(program, "image"), 0);
-  glUniform1i(glGetUniformLocation(program, "rows"), rows);
+  glUniform2i(glGetUniformLocation(program, "size"), cols, rows);  // the texture's (app.cpp)
   GLuint vao;
   glGenVertexArrays(1, &vao);
-  const blit::Place p = blit::place(kW, kH, rows);
+  const blit::Place p = blit::place(kW, kH, rows, cols);
   glViewport(0, 0, kW, kH);
   glClearColor(1, 0, 1, 1);  // a colour no blit pixel has (alpha 255, the image's random)
   glClear(GL_COLOR_BUFFER_BIT);
@@ -126,7 +129,7 @@ int run(int rows) {
   glReadPixels(0, 0, kW, kH, GL_RGBA, GL_UNSIGNED_BYTE, got.data());
   check(glGetError() == GL_NO_ERROR, "GL failed");
 
-  if (g_out != nullptr) {
+  if (g_out != nullptr && cols == 240) {
     std::vector<uint8_t> flip(got.size());
     for (int y = 0; y < kH; ++y)
       memcpy(&flip[size_t(y) * kW * 4], &got[size_t(kH - 1 - y) * kW * 4], size_t(kW) * 4);
@@ -142,17 +145,22 @@ int run(int rows) {
       if (dx >= p.x && dx < p.x + p.w && dy >= top && dy < top + p.h) {
         // The rule, in integers: floor((d + 0.5) * n / size) = (2d + 1) * n / (2 size).
         const int nx = (2 * (dx - p.x) + 1) * rows / (2 * p.w);
-        const int ny = (2 * (dy - top) + 1) * 240 / (2 * p.h);
+        const int ny = (2 * (dy - top) + 1) * cols / (2 * p.h);
         memcpy(want, &img[(size_t(ny) * rows + size_t(nx)) * 4], 3);
-        if (p.w == 2 * rows && p.h == 480 && (nx != (dx - p.x) / 2 || ny != (dy - top) / 2)) {
+        if (rows == p.w && cols == p.h && (nx != dx - p.x || ny != dy - top)) {
+          check(false, "1:1: the rule is not the image's own pixel");
+          return -1;
+        }
+        if (cols == 240 && p.w == 2 * rows && p.h == 480 &&
+            (nx != (dx - p.x) / 2 || ny != (dy - top) / 2)) {
           check(false, "2.0x: the rule is not pixel doubling");
           return -1;
         }
       }
       if (memcmp(g, want, 3) != 0) {
         if (bad < 4)
-          printf("  %dx240 pixel (%d, %d): got %u %u %u, want %u %u %u\n", rows, dx, dy, g[0], g[1],
-                 g[2], want[0], want[1], want[2]);
+          printf("  %dx%d pixel (%d, %d): got %u %u %u, want %u %u %u\n", rows, cols, dx, dy, g[0],
+                 g[1], g[2], want[0], want[1], want[2]);
         ++bad;
       }
     }
@@ -178,6 +186,11 @@ int main(int argc, char** argv) {
   check(same_place(blit::place(640, 1000, 320), 0, 260, 640, 480), "bottom on 640x1000 is not 2x");
   check(same_place(blit::place(200, 240, 400), 0, 60, 200, 120), "top on 200x240 is not 0.5x");
   check(same_place(blit::place(0, 480, 400), 0, 0, 0, 0), "a surface of width 0 gets an image");
+  // ROADMAP item 109: images at the panels' own size get the ship layout's places at scale 1.
+  check(same_place(blit::place(640, 480, 640, 384), 0, 48, 640, 384), "native top is not 1:1 at y 48");
+  check(same_place(blit::place(640, 480, 640, 480), 0, 0, 640, 480), "native bottom is not 1:1");
+  check(same_place(blit::place(640, 480, 400, 240), 0, 48, 640, 384), "the height's default is not 240");
+  check(same_place(blit::place(640, 480, 400, 0), 0, 0, 0, 0), "an image of height 0 gets a place");
 
   const char* why = nullptr;
   if (!headless::open(&why)) {
@@ -192,6 +205,16 @@ int main(int argc, char** argv) {
     } else {
       printf("ok sharp %dx240 at %s: every pixel of 640x480%s\n", w, w == 400 ? "1.6x" : "2.0x",
              w == 320 ? " (pixel doubling)" : "");
+    }
+  }
+  // ROADMAP item 109: the screens rendered at the panels' size, drawn 1:1, every pixel its own.
+  for (int c : {384, 480}) {
+    const int bad = run(640, c);
+    if (bad != 0) {
+      printf("FAIL native 640x%d: %d pixels wrong\n", c, bad);
+      ++failures;
+    } else {
+      printf("ok native 640x%d at 1:1: every pixel of 640x480\n", c);
     }
   }
   if (failures != 0) return 1;
