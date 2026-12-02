@@ -146,10 +146,10 @@ void at_spawn(int* nice_calls, int* affinity_calls);
 // Round 151: (5) as (1), but every 20th frame of a surface (ids 20, 40, ...) two refreshes later.
 void present_queue(int mode);
 int presentation_times(int64_t* out, int max);
-// eglChooseConfig returns the first `n` (1-3, default 3) of the configs
+// eglChooseConfig returns the configs `first` to `n` - 1 (n 1-3, default 3; first default 0) of
 // 10/10/10/2, 8/8/8/8, 8/8/8/0 (R/G/B/A) in that order; window_config() is the index of the one
 // the last window surface was made with (-1: none yet).
-void configs(int n);
+void configs(int n, int first = 0);
 int window_config();
 
 // Round 149: the text of the last fragment shader compiled (nullptr before): the blit's.

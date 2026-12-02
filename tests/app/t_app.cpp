@@ -45,6 +45,7 @@
 //   window-config-run   a run's window surfaces are made with 8/8/8/0, and its line names it
 //   window-config-rgba  without an 8/8/8/0 config, 8/8/8/8
 //   window-config-none  only 10/10/10/2: the run ends at its start, no surface, no guest
+//   window-config-first only 8/8/8/0, the list's first config (index 0): the run uses it
 //   stop-in-startup stop() during the run's start (its depth check): no guest is started
 //                 (review 197 N8), the run ends by name, nothing is left
 // Measuring (round 111):
@@ -2045,6 +2046,19 @@ int main(int argc, char** argv) {
     check(pick_window_config(mixed, 4) == 2, "8/8/8/0 after 8/8/8/8: not the first 8/8/8/0");
     const EGLint near[3][4] = {{8, 8, 10, 0}, {8, 10, 8, 8}, {10, 8, 8, 0}};
     check(pick_window_config(near, 3) == -1, "a config with one 10-bit channel was picked");
+    const EGLint odd[2][4] = {{8, 8, 8, 2}, {8, 8, 8, 8}};
+    check(pick_window_config(odd, 2) == 1, "8/8/8/2 taken for 8/8/8/8");
+    check(pick_window_config(dev + 2, 1) == 0, "an 8/8/8/0 config first: not picked");
+  } else if (strcmp(g_case, "window-config-first") == 0) {
+    fake::configs(3, 2);  // only 8/8/8/0: the config picked is the list's first (index 0)
+    start(Args());
+    const char* end = fake::log_wait("END ", 5000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "8/8/8/0 first: the run did not end ok");
+    check(fake::window_config() == 2, "8/8/8/0 first: the window surfaces have another config");
+    check(fake::log_lines("egl: window config 0 of 1 matching") == 1,
+          "8/8/8/0 first: the pick line does not name config 0");
+    stop();
+    check_released("after stop()");
   } else if (strcmp(g_case, "window-config-run") == 0 ||
              strcmp(g_case, "window-config-rgba") == 0 ||
              strcmp(g_case, "window-config-none") == 0) {

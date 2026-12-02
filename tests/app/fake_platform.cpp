@@ -104,7 +104,7 @@ struct FakeConfig {
   EGLint r, g, b, a, visual;
 };
 FakeConfig g_configs[3] = {{10, 10, 10, 2, 43}, {8, 8, 8, 8, 1}, {8, 8, 8, 0, 2}};
-std::atomic<int> g_config_count{3};
+std::atomic<int> g_config_count{3}, g_config_first{0};
 std::atomic<const void*> g_window_config{nullptr};
 // Round 148 (fake setpriority, getpriority): nice values per thread or process, and every call.
 std::mutex g_nice_mu;
@@ -116,7 +116,10 @@ GLenum g_shader_kind[8];
 }  // namespace
 
 namespace fake {
-void configs(int n) { g_config_count.store(n); }
+void configs(int n, int first) {
+  g_config_first.store(first);
+  g_config_count.store(n);
+}
 int window_config() {
   const void* c = g_window_config.load();
   for (int i = 0; i < 3; ++i)
@@ -289,7 +292,8 @@ EGLDisplay eglGetDisplay(EGLNativeDisplayType) { return &g_display; }
 EGLBoolean eglInitialize(EGLDisplay, EGLint*, EGLint*) { return EGL_TRUE; }
 EGLBoolean eglChooseConfig(EGLDisplay, const EGLint*, EGLConfig* configs, EGLint max, EGLint* n) {
   *n = 0;
-  for (int i = 0; i < g_config_count.load() && *n < max; ++i) configs[(*n)++] = &g_configs[i];
+  for (int i = g_config_first.load(); i < g_config_count.load() && *n < max; ++i)
+    configs[(*n)++] = &g_configs[i];
   return EGL_TRUE;
 }
 EGLBoolean eglGetConfigAttrib(EGLDisplay, EGLConfig config, EGLint attribute, EGLint* value) {
