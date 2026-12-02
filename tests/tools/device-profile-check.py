@@ -742,13 +742,13 @@ def app_flow_case(name, want_ok, tweak=None, extra=None):
     rc, o, e = run(["sh", TOOL_SH, "p5-scene1"] + args, env=env)
     last = o.strip().split("\n")[-1] if o.strip() else ""
     if want_ok:
-        margs = open(os.path.join(d, "measure-args.txt")).read()
-        acalls = open(os.path.join(d, "adb-calls.txt")).read()
-        eargs = open(os.path.join(d, "extract-args.txt")).read() if os.path.exists(os.path.join(d, "extract-args.txt")) else ""
+        rd = lambda n: open(os.path.join(d, n)).read() if os.path.exists(os.path.join(d, n)) else ""  # noqa: E731
+        margs, acalls, eargs = rd("measure-args.txt"), rd("adb-calls.txt"), rd("extract-args.txt")
+        rdo = lambda n: open(os.path.join(out, n)).read() if os.path.exists(os.path.join(out, n)) else ""  # noqa: E731
         ok = rc == 0 and last == APP_LAST and "--target" not in margs and "p5-scene1 1 --apk" in margs \
             and "watch.sh 1 3600 - app\n" in acalls and eargs.strip().endswith("samples.tsv --addr") \
-            and open(os.path.join(out, "app-funcs.txt")).read() == APP_FUNCS \
-            and open(os.path.join(out, "app-lib.txt")).read() == os.path.join(d, "build", "liboot3d.unstripped.so") + "\n" \
+            and rdo("app-funcs.txt") == APP_FUNCS \
+            and rdo("app-lib.txt") == os.path.join(d, "build", "liboot3d.unstripped.so") + "\n" \
             and not os.path.exists(os.path.join(out, "code-syms.txt"))
     else:
         ok = rc == 1 and last.startswith("profile: ERROR ") and "profile: p5-scene1 app" not in o
