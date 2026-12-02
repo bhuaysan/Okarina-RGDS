@@ -35,6 +35,7 @@
 #include <string.h>
 
 #include "egl.h"
+#include "pipeline.h"
 #include "png.h"
 #include "profile.h"
 #include "replay.h"
@@ -229,6 +230,9 @@ int frames(char** argv, int argc) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  // ROADMAP D39: the renderer's lever (pipeline.h), as the app's --ei lever 1.
+  if (const char* lever = getenv("PICA_REPLAY_LEVER"); lever != nullptr && strcmp(lever, "1") == 0)
+    pipeline::levers = pipeline::kLeverDraw;
   if ((argc == 5 || argc == 6) && strcmp(argv[1], "frames") == 0) return frames(argv, argc);
   if (argc == 3 && strcmp(argv[1], "replay") == 0) return replay(argv[2], nullptr);
   Shot shot = {0, {argc == 6 ? argv[4] : nullptr, argc == 6 ? argv[5] : nullptr}};

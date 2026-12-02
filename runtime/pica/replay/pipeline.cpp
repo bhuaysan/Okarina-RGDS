@@ -11,6 +11,9 @@
 #include "profile.h"
 
 namespace pipeline {
+
+uint32_t levers = 0;
+
 namespace {
 
 // The vertex attribute types ("0 = Byte, 1 = Unsigned byte, 2 = Short, 3 = Float", 3dbrew

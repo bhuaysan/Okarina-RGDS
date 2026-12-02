@@ -596,6 +596,10 @@ namespace fshader {
 void set_binary_dir(const char*) {}
 }  // namespace fshader
 
+namespace pipeline {
+uint32_t levers = 0;  // the renderer's lever (pipeline.h); no pipeline here
+}  // namespace pipeline
+
 namespace profile {
 bool on = false, finish = false;
 uint64_t ns[kStages];

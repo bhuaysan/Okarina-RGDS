@@ -20,6 +20,12 @@
 
 namespace pipeline {
 
+// ROADMAP D39: the renderer's experimental lever, bit 0 of the app's `--ei lever` (app.cpp, which
+// keeps that bit from the guest's --lever) or PICA_REPLAY_LEVER=1 for pica-replay. Read by every
+// Pipeline::draw; set before the first draw. Default off: main's path.
+constexpr uint32_t kLeverDraw = 1;
+extern uint32_t levers;
+
 class Pipeline final : public pica::Renderer {
  public:
   // `vram`: pica::kVramBytes bytes from physical pica::kVramPhysical; `fcram`: kFcramBytes from

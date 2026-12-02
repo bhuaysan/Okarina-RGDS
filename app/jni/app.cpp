@@ -73,6 +73,7 @@
 #include "counter.h"
 #include "ontime.h"
 #include "cbtime.h"
+#include "pipeline.h"
 #include "profile.h"
 #include "replay.h"
 #include "targets.h"
@@ -1583,8 +1584,10 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
                   nullptr, nullptr};
   int argc = 8;
   char lever[16];
-  if (g_opt.lever != 0) {  // the guest refuses a bit no lever has (exit 2, its log says why)
-    snprintf(lever, sizeof lever, "%u", unsigned(g_opt.lever));
+  // Bit 0 (pipeline::kLeverDraw) is the renderer's lever, kept here; the other bits are the
+  // guest's, which refuses a bit no lever has (exit 2, its log says why).
+  if (const unsigned guest_levers = unsigned(g_opt.lever) & ~pipeline::kLeverDraw; guest_levers != 0) {
+    snprintf(lever, sizeof lever, "%u", guest_levers);
     argv[argc++] = const_cast<char*>("--lever");
     argv[argc++] = lever;
   }
@@ -2195,6 +2198,7 @@ void* run(void*) {
   }
   profile::on = g_opt.profile != 0;
   profile::finish = g_opt.profile == 2;
+  pipeline::levers = uint32_t(g_opt.lever) & pipeline::kLeverDraw;
   if (g_opt.depthcheck != 0) {
     // The read-back of runtime/pica's depth/stencil buffers on this GPU (targets.h): all 2^24
     // depths, 16 textures of 1024x1024; logs the conversion chosen and every part that differs.
