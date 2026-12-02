@@ -18,9 +18,8 @@ namespace pica {
 
 // The source values of GPUREG_TEXENVi_SOURCE that runtime/pica implements: primary colour,
 // textures 0-2, the stage's constant, the previous stage's result; the previous buffer in stages
-// 1-5 (round 145); and the fragment primary and secondary colour (the lighting's output) only
-// with lighting off and only where no colour channel depends on them (Combiner::unknown_alpha,
-// round 100).
+// 1-5; and the fragment primary and secondary colour (the lighting's output) only with lighting
+// off, where a draw shows no pixel that depends on them (Combiner::unknown_alpha, unknown_rgb).
 enum : uint8_t {
   kSrcPrimary = 0,
   kSrcFragPrimary = 1,
@@ -50,17 +49,18 @@ struct Combiner {
   uint8_t buffer_input[2];
   float buffer_colour[4];
   bool fog;               // the fog follows the stages (fog.h; false here, set by the caller)
-  // Round 100 (ledger A291): with lighting off a stage may read sources 1 and 2, whose value no
-  // page gives, as long as the result's colour channels do not depend on them. `unknown_alpha`:
-  // the result's alpha does; `unknown_reg`: the SOURCE register of the first stage that reads
-  // source 1 or 2 (0 when none does), where a draw that could show that alpha stops
-  // (pipeline::Pipeline::draw).
-  bool unknown_alpha;
+  // With lighting off a stage may read sources 1 and 2, whose value no page gives (ledger A291).
+  // `unknown_alpha`: the result's alpha depends on them; `unknown_rgb`: its colour channels do;
+  // `unknown_reg`: the SOURCE register of the first stage that reads source 1 or 2 (0 when none
+  // does), where a draw that could show such a value stops (pipeline::Pipeline::draw).
+  bool unknown_alpha, unknown_rgb;
   uint32_t unknown_reg;
 };
 
 // What sources 1 and 2 are in the GLSL and in combiner_run() where combiner_config() let them
-// through: a stand-in that reaches no colour channel and whose alpha no draw writes (A291).
+// through: a stand-in that reaches no buffer. A result whose alpha depends on it is not written
+// (A291); a draw whose colour channels depend on it is drawn only when no fragment of it passes
+// the depth and alpha tests, that is, when it writes nothing (pipeline::Pipeline::draw).
 constexpr float kUnknownValue = 0.0f;
 
 // The first register of stage i's five (SOURCE, OPERAND, COMBINER, COLOR, SCALE follow it).
@@ -69,8 +69,8 @@ constexpr uint32_t texenv_reg(uint32_t i) { return i < 4 ? 0x0C0 + 8 * i : 0x0F0
 // Decodes the six stages into `c`. Returns kNumRegs when they select what runtime/pica
 // implements, else the register of the first stage that selects anything else (ledger A141).
 // A read of source 1 or 2 (the lighting's output) stops at the first stage that reads either,
-// unless lighting is off (LIGHTING_ENABLE0 = 0 and LIGHTING_ENABLE1 = 1) and no colour channel
-// of the result depends on them; then unknown_alpha says whether the result's alpha does (A291).
+// unless lighting is off (LIGHTING_ENABLE0 = 0 and LIGHTING_ENABLE1 = 1); then unknown_alpha and
+// unknown_rgb say whether the result's alpha and its colour channels depend on them (A291).
 uint32_t combiner_config(const Gpu& gpu, Combiner* c);
 
 // The fragment shader of `c` as GLSL ES 3.10 source (round 126), into `*source` (malloc'd, the
