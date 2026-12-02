@@ -62,6 +62,12 @@ bool session_screen_loaded(const Session* session, int screen);
 // it. A draw into a screen's framebuffer does not count (ledger A359: the game does not draw
 // there; it draws into colour buffers that a DisplayTransfer copies to the screens).
 uint32_t session_screen_changes(const Session* session);
+// The same for screen 0 (top) or 1 (bottom) alone: how many times what it shows may have changed
+// - a framebuffer info loaded it from another framebuffer than before (or the first time), or a
+// DisplayTransfer's output or a MEMORY record wrote into the framebuffer it shows. Equal at two
+// presents: the screen shows the same picture at both (the app counts such presents and, with
+// its lever, leaves the bottom screen's out). Draws do not count, as above (ledger A359).
+uint32_t session_screen_changes_of(const Session* session, int screen);
 void session_close(Session* session);
 
 // Turns a screen's framebuffer as session_screen() returns it (`rows` rows of 240 pixels B, G, R)

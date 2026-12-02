@@ -96,6 +96,9 @@ void surface_size(int w, int h);
 // Round 115: from now on frames 1, 1 + n, 1 + 2n, ... change the screens (session_screen_changes;
 // default 1, every frame), the others leave them as they were.
 void screen_change_every(int n);
+// From now on the bottom screen changes only at the 1st, (1 + m)th, (1 + 2m)th, ... change of the
+// screens (session_screen_changes_of; default 1, at every one); the top screen at every one.
+void bottom_change_every(int m);
 // Round 151: frames `from` to `from + len - 1` (session_frame() calls, from 1) change nothing - a
 // load pause of the game's - and the frames after them change the screens as before, `len` later.
 void screen_pause(int from, int len);
