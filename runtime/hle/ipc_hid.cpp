@@ -7,7 +7,7 @@
 // section is written at each frame (the owner's rule D12, ledger A81); with the boundary and no
 // script, the PAD and touch sections from the app's latest sample. Only what the game's own run
 // has asked for is answered.
-// HLE-STATUS [hid:USER] partial: pad, touch from app or script; accel zeros once enabled (A66, A67)
+// HLE-STATUS [hid:USER] partial: pad, touch from app or script; accel zeros once enabled (A66, A67); savestate: refused once opened (only --gx-hash stored)
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,6 +18,7 @@
 #include "../shared/boundary.h"
 #include "handles.h"
 #include "ipc.h"
+#include "state.h"
 
 #include "svc_handlers.h"
 #include "threads.h"
@@ -565,6 +566,20 @@ void hid_input_gx_list(const void* list, uint32_t size) {
   }
   g_gx_hash = h;
   ++g_gx_lists;
+}
+
+// --- savestates (state.h): the GX fingerprint is stored; the recorder is not yet -----------
+bool hid_record_on() { return g_rec != nullptr; }
+
+void hid_gx_state_save(StateGx* s) {
+  *s = StateGx{};
+  s->hash = g_gx_hash;
+  s->lists = g_gx_lists;
+}
+
+void hid_gx_state_load(const StateGx& s) {
+  g_gx_hash = s.hash;
+  g_gx_lists = s.lists;
 }
 
 bool hid_input_gx_hash_set(const char* every, const char** why) {

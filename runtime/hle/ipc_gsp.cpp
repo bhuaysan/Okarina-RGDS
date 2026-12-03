@@ -1,12 +1,13 @@
 // The graphics service "gsp::Gpu" (docs/overnight/035-gsp-acquire-relay.md). Command headers:
 // docs/reference/GSP Services - 3dbrew.html; request and reply of each command: its own saved
 // page. Only the commands the game's own run has asked for are answered.
-// HLE-STATUS [gsp::Gpu] partial: GX commands acknowledged (A55, A71); VBlank at idle (D9); HOME: SaveVramSysArea, ImportDisplayCaptureInfo (round 132), ReleaseRight, RestoreVramSysArea (round 135)
+// HLE-STATUS [gsp::Gpu] partial: GX commands acknowledged (A55, A71); VBlank at idle (D9); HOME: SaveVramSysArea, ImportDisplayCaptureInfo (round 132), ReleaseRight, RestoreVramSysArea (round 135); savestate: stored, but not VRAM written by RequestDMA (refused)
 #include <string.h>
 #include <sys/mman.h>
 
 #include "handles.h"
 #include "ipc.h"
+#include "state.h"
 
 #include "svc_handlers.h"
 #include "threads.h"
@@ -84,6 +85,9 @@ constexpr uint8_t kInterruptDMA = 6;   // RequestDMA (ledger A77)
 // run (gsp_vblank), before any VBlank (ledger A72). Command 1's P3D still goes at once (A55).
 uint8_t g_done[kInterruptEntries];
 uint32_t g_done_count = 0;
+// A RequestDMA has written VRAM: its contents are no longer the zeros a new process starts with,
+// and a savestate does not store them yet (state.cpp, round 183).
+bool g_vram_written = false;
 void gsp_complete(uint8_t id) {
   if (g_done_count == kInterruptEntries) hle_stop("GSP: 0x34 completion interrupts pending");
   g_done[g_done_count++] = id;
@@ -121,6 +125,7 @@ void gx_request_dma(const uint32_t* entry) {
   void* vram = reinterpret_cast<void*>(kVram);
   if (mprotect(vram, kVramSize, PROT_READ | PROT_WRITE) != 0) hle_stop("RequestDMA: mprotect");
   memmove(reinterpret_cast<void*>(dst), reinterpret_cast<const void*>(src), size);
+  g_vram_written = true;
   if (mprotect(vram, kVramSize, PROT_READ) != 0) hle_stop("RequestDMA: mprotect");
   capture_memory(dst, size);   // VRAM's new bytes: the copy, read where it landed
   gsp_complete(kInterruptDMA);
@@ -247,6 +252,47 @@ KObject* gsp_vblank(bool* pair) {
 }
 
 bool gsp_completions_pending() { return g_done_count != 0; }
+
+// --- savestates (state.h, docs/savestate.md) ------------------------------------------------
+bool gsp_vram_written() { return g_vram_written; }
+
+void gsp_state_account() {   // GSP's own references (RegisterInterruptRelayQueue)
+  object_account(g_interrupt_event);
+  object_account(g_shared);
+}
+
+// GX completions pending at a VBlank pair cannot be: gsp_vblank queues them first and raises no
+// pair while any is pending. So they are not stored, and a save that finds one is refused.
+const char* gsp_state_refusal() {
+  return g_done_count != 0 ? "gsp::Gpu: GX completions pending at a VBlank pair" : nullptr;
+}
+
+void gsp_state_save(StateGsp* s) {
+  *s = StateGsp{};
+  s->right = g_right;
+  s->interrupt_event = state_index(g_interrupt_event);
+  s->shared = state_index(g_shared);
+}
+
+const char* gsp_state_check(const StateGsp& s, const StateObject* objects, uint32_t n) {
+  if (s.right > 1 ||
+      !state_index_ok(s.interrupt_event, objects, n, ObjKind::event) ||
+      !state_index_ok(s.shared, objects, n, ObjKind::memory_block) ||
+      (s.interrupt_event == kStateNone) != (s.shared == kStateNone))
+    return "the gsp::Gpu record is malformed";
+  // gsp_vblank and the command queue write the block with no mprotect of their own, so it must
+  // be read-write: RegisterInterruptRelayQueue makes it with c 3 and nothing changes that. Mapped,
+  // its stored range is then writable (memory_state_made_check: writable == (c == 3)).
+  if (s.shared != kStateNone && objects[s.shared].c != 3)
+    return "the gsp::Gpu shared block is not read-write (its permission is not 3)";
+  return nullptr;
+}
+
+void gsp_state_load(const StateGsp& s, KObject* const* objects) {
+  g_right = s.right != 0;
+  g_interrupt_event = state_object(s.interrupt_event, objects);
+  g_shared = state_object(s.shared, objects);
+}
 
 bool gsp_idle_possible() {   // gsp_vblank would return the event: the same conditions, no writes
   if (g_interrupt_event == nullptr || g_shared->b == 0) return false;

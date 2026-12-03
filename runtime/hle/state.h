@@ -1,0 +1,129 @@
+// Savestates (ROADMAP item 131, D43; docs/savestate.md): the guest written at a frame boundary
+// into a directory, and a new process started from it. state.cpp owns the file format and the
+// table of modules; each module that stores something gives its part as one of the records
+// below, with kernel objects as indices into the save's object list (handles.h: KObject::index).
+#ifndef RUNTIME_HLE_STATE_H
+#define RUNTIME_HLE_STATE_H
+
+#include <stdint.h>
+
+#include "../guest/guest.h"
+#include "handles.h"
+
+constexpr uint32_t kStateNone = 0xFFFFFFFFu;   // no object, in a record's object field
+
+// --- the records (every field a little-endian word; padding is written as zero) -------------
+struct StateRange {   // one of loader.cpp's ranges; contents: its pages are stored
+  uint32_t addr, len, writable, contents;
+};
+struct StateObject {   // a KObject; owner: a mutex's owner (KObject::p) as an index
+  uint32_t kind, refs, a, b, c, owner;
+};
+struct StateHandle {
+  uint32_t slot, handle, object;
+};
+struct StateMemory {   // the commit total (loader.cpp), the linear heap's end (svc_memory.cpp)
+  uint32_t commit, linear_next;
+};
+struct StateSched {   // threads.cpp's counters and clock; timeout: idle_vblank_rest's argument
+  uint64_t ticks, seq, vblank_k, audio_k;
+  uint32_t vblank_woken, audio_woken, frames, audio_frames, audio_on, woke_other, timeout, pad;
+};
+struct StateThread {   // one slot's GuestThread and its final GuestCpu
+  uint32_t slot, object, priority;
+  int32_t processor;
+  uint64_t seq, wake_at;
+  uint32_t ready, sleeping, timed, cont;
+  uint32_t wait_count, wait[64], arbiter, address, mutexes;
+  uint32_t entry, stack_top, arg, pad;
+  GuestCpu cpu;
+};
+struct StateGsp {   // ipc_gsp.cpp: rights, the relay event, the shared block
+  uint32_t right, interrupt_event, shared;
+};
+struct StateApt {   // ipc_apt.cpp: its lock
+  uint32_t lock;
+};
+struct StateGx {   // ipc_hid.cpp: the --gx-hash fingerprint
+  uint64_t hash;
+  uint32_t lists, pad;
+};
+
+// --- helpers for the modules ---------------------------------------------------------------
+inline uint32_t state_index(const KObject* o) { return o != nullptr ? o->index : kStateNone; }
+inline KObject* state_object(uint32_t index, KObject* const* objects) {
+  return index == kStateNone ? nullptr : objects[index];
+}
+// kStateNone, or an index of the record's object list that names an object of that kind.
+inline bool state_index_ok(uint32_t index, const StateObject* objects, uint32_t n, ObjKind kind) {
+  return index == kStateNone || (index < n && objects[index].kind == uint32_t(kind));
+}
+// Whether [addr, addr + len) lies inside one of a state's ranges (writable: one stored
+// writable): guest_range_ok and guest_range_writable against the ranges of the state a load
+// checks, before they are this process's.
+inline bool state_range_ok(const StateRange* r, uint32_t n, uint32_t addr, uint32_t len, bool writable) {
+  for (uint32_t i = 0; i < n; ++i)
+    if ((r[i].writable != 0 || !writable) && addr >= r[i].addr && len <= r[i].len &&
+        addr - r[i].addr <= r[i].len - len)
+      return true;
+  return false;
+}
+// The image's executable segment (guest.h Image::exec_addr, exec_size), as a load checks against.
+struct StateExec {
+  uint32_t addr, size;
+};
+
+// --- main.cpp --------------------------------------------------------------------------------
+// --state-save-at <frame> <dir>: write the state into dir at that VBlank pair, and run on.
+bool state_save_set(const char* frame, const char* dir, const char** why);
+bool state_save_wanted();
+// After protect_image(), before the game starts, when either switch is given: the image's hash.
+void state_image_set(const Image& image);
+// --state-load <dir>: replace the process by the state. false: why (nothing of the guest ran).
+bool state_load(const char* dir, const char** why);
+[[noreturn]] void state_run_loaded();   // then: every thread goes on where the state left it
+
+// --- threads.cpp -----------------------------------------------------------------------------
+// The save point: idle_vblank, under the scheduler's lock, right after a VBlank pair counted
+// frame `frame` (capture_frame), before the frame's input. Writes the state or refuses by name.
+void state_at_frame(uint32_t frame, bool timeout);
+const char* threads_state_refusal();   // a thread the state cannot hold, or nullptr
+void threads_state_account();          // object_account for every reference the scheduler holds
+uint32_t threads_state_save(StateSched* sched, StateThread* threads, bool timeout);   // slots in use
+const char* threads_state_check(const StateThread* threads, uint32_t n, const StateObject* objects,
+                                uint32_t objects_n, const StateRange* ranges, uint32_t ranges_n,
+                                StateExec exec);
+void threads_state_load(const StateSched& sched, const StateThread* threads, uint32_t n,
+                        KObject* const* objects);
+[[noreturn]] void threads_state_resume(uint32_t main_entry);
+
+// --- the modules -----------------------------------------------------------------------------
+uint32_t memory_state_ranges(StateRange* out);                      // state_memory.cpp
+const char* memory_state_check(const StateRange* r, uint32_t n);
+const char* memory_state_map(const StateRange* r, uint32_t n);
+const char* memory_state_seal(const StateRange* r, uint32_t n, uint32_t commit);
+void linear_heap_end_set(uint32_t end);                             // svc_memory.cpp
+// The linear heap's end, every memory block's size and mapping, and every range this process
+// lacks, against what ControlMemory and MapMemoryBlock could have made.
+const char* memory_state_made_check(const StateRange* r, uint32_t n, const StateObject* objects,
+                                    uint32_t objects_n, uint32_t linear_next);
+bool srv_service_opened(uint32_t id);                               // ipc_srv.cpp
+bool gsp_vram_written();                                            // ipc_gsp.cpp
+void gsp_state_account();
+const char* gsp_state_refusal();   // completions pending: never at a pair
+void gsp_state_save(StateGsp* s);
+const char* gsp_state_check(const StateGsp& s, const StateObject* objects, uint32_t n);
+void gsp_state_load(const StateGsp& s, KObject* const* objects);
+bool apt_state_beyond_lock();                                       // ipc_apt.cpp
+void apt_state_account();
+void apt_state_save(StateApt* s);
+const char* apt_state_check(const StateApt& s, const StateObject* objects, uint32_t n);
+void apt_state_load(const StateApt& s, KObject* const* objects);
+bool hid_record_on();                                               // ipc_hid.cpp
+void hid_gx_state_save(StateGx* s);
+void hid_gx_state_load(const StateGx& s);
+bool capture_active();                                              // capture.cpp
+uint32_t svc_net_sites_seen();                                      // runtime/guest/trap.cpp
+extern "C" [[noreturn]] void guest_resume(uint32_t entry);          // runtime/guest/entry.s
+
+#endif  // RUNTIME_HLE_STATE_H
