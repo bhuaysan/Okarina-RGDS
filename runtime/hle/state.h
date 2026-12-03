@@ -41,8 +41,9 @@ struct StateThread {   // one slot's GuestThread and its final GuestCpu
 struct StateGsp {   // ipc_gsp.cpp: rights, the relay event, the shared block
   uint32_t right, interrupt_event, shared;
 };
-struct StateApt {   // ipc_apt.cpp: its lock
-  uint32_t lock;
+struct StateApt {   // ipc_apt.cpp: its lock, Initialize's events, its flags and values
+  uint32_t lock, notification, resume, enabled, parameter, parameter_command, notified,
+      sleep_query, sleep_accepted, home_prepared, home_away;
 };
 struct StateGx {   // ipc_hid.cpp: the --gx-hash fingerprint
   uint64_t hash;
@@ -113,8 +114,7 @@ const char* gsp_state_refusal();   // completions pending: never at a pair
 void gsp_state_save(StateGsp* s);
 const char* gsp_state_check(const StateGsp& s, const StateObject* objects, uint32_t n);
 void gsp_state_load(const StateGsp& s, KObject* const* objects);
-bool apt_state_beyond_lock();                                       // ipc_apt.cpp
-void apt_state_account();
+void apt_state_account();                                           // ipc_apt.cpp
 void apt_state_save(StateApt* s);
 const char* apt_state_check(const StateApt& s, const StateObject* objects, uint32_t n);
 void apt_state_load(const StateApt& s, KObject* const* objects);

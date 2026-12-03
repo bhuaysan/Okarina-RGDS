@@ -110,10 +110,18 @@ if [ -f "$st/guest.bin" ]; then
   size=$(wc -c <"$st/guest.bin")
   refused other "$FX/t_state_memory.elf" "$st" "saved from another image"
   mkdir -p "$T/cut" "$T/version" "$T/size"
-  head -c $((size - 100)) "$st/guest.bin" >"$T/cut/guest.bin"
-  # 100 bytes short: the cut lands inside the last THREAD record (560 bytes, then GSP 20, APT 12,
-  # GX 24, END 8).
-  refused cut "$FX/t_state_kinds.elf" "$T/cut" "the file ends early (record type 8 at byte $((size - 624)))"
+  # Cut 100 bytes into the last THREAD record (560 bytes with its head): the records after it
+  # (the services', END) are gone with it.
+  last=$(python3 -c "
+import struct,sys
+d=open(sys.argv[1],'rb').read(); at=24; last=0
+while at < len(d):
+    t,n=struct.unpack_from('<II',d,at)
+    if t == 8: last=at
+    at+=8+n
+print(last)" "$st/guest.bin")
+  head -c $((last + 100)) "$st/guest.bin" >"$T/cut/guest.bin"
+  refused cut "$FX/t_state_kinds.elf" "$T/cut" "the file ends early (record type 8 at byte $last)"
   # The format version is the word at byte 8 (a state of round 182 is version 1); the first
   # record (a range, 16 bytes) is at 24.
   python3 -c "import sys; d=bytearray(open(sys.argv[1],'rb').read()); d[8]=1; open(sys.argv[2],'wb').write(d)" "$st/guest.bin" "$T/version/guest.bin"

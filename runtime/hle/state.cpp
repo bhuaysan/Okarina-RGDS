@@ -90,9 +90,7 @@ constexpr Module kModules[] = {
      nullptr},
     {"gsp::Gpu: VRAM's contents (a read-only range GSP writes: its pages, state_memory.cpp)",
      Keep::saved, "", nullptr},
-    {"APT:U: its lock (ipc_apt.cpp)", Keep::saved, "", nullptr},
-    {"APT:U beyond its lock: events, parameter, notifications", Keep::not_yet, "round 183",
-     apt_state_beyond_lock},
+    {"APT:U: its lock, events, parameter and notifications (ipc_apt.cpp)", Keep::saved, "", nullptr},
     {"hid:USER: its block, events, pad and script state (ipc_hid.cpp)", Keep::not_yet, "round 183", srv_hid},
     {"hid --gx-hash fingerprint (ipc_hid.cpp)", Keep::saved, "", nullptr},
     {"hid --record-input recorder", Keep::not_yet, "round 183", hid_record_on},
@@ -467,7 +465,8 @@ const char* check_records() {
     for (uint32_t i = 0; i < t.wait_count; ++i) ++counted[t.wait[i]];
     if (t.arbiter != kStateNone) ++counted[t.arbiter];
   }
-  const uint32_t module_refs[] = {g_gsp.interrupt_event, g_gsp.shared, g_apt.lock};
+  const uint32_t module_refs[] = {g_gsp.interrupt_event, g_gsp.shared, g_apt.lock,
+                                  g_apt.notification, g_apt.resume};
   for (uint32_t r : module_refs)
     if (r != kStateNone) ++counted[r];
   for (uint32_t i = 0; i < g_object_count; ++i)
