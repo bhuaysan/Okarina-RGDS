@@ -24,7 +24,7 @@ uint8_t* mem(uint32_t pa) { return vram + (pa - pica::kVramPhysical); }
 
 // The textures: every texel R, G, B, A; `odd` 1 puts R = 1 into texel (5, 2) alone.
 constexpr uint32_t kRamp = 0x18040000, kBlack = 0x18041000, kSpeck = 0x18042000,
-                   kWhite = 0x18043000;
+                   kWhite = 0x18043000, kSpeckBlue = 0x18044000;
 void fill(uint32_t pa, uint8_t r, uint8_t g, uint8_t b, uint8_t a, bool odd) {
   for (uint32_t y = 0; y < 8; ++y)
     for (uint32_t x = 0; x < 8; ++x) {
@@ -98,6 +98,8 @@ int main() {
   fill(kBlack, 0, 0, 0, 0x80, false);
   fill(kSpeck, 0, 0, 0, 0x80, true);
   fill(kWhite, 0xFF, 0xFF, 0xFF, 0x90, false);
+  fill(kSpeckBlue, 0, 0, 0, 0x80, false);
+  mem(kSpeckBlue)[4 * pica::tiled_index(5, 2, 8) + 1] = 1;  // B = 1 in texel (5, 2) alone
   targets::Targets tg(vram);
   pipeline::Pipeline p(tg, vram, fcram);
   const char kStage0[] = "pica: STOP TEXENV0_SOURCE (0x0C0) frame 0";
@@ -186,6 +188,108 @@ int main() {
     go(g);
     const bool ok = stopped(g);
     if (!ok) printf("case: %s\n", k.what);
+    CHECK(ok);
+  }
+
+  // Falsifier, round 192: where zero_factor()'s other checks are, and where its count looks.
+  // A later stage whose RGB is Replace of source 1 itself (not of Previous): the colour is the
+  // lighting's value, so a texture of RGB 0 under stage 0 must not let it through.
+  plain();
+  {
+    pica::Gpu g;
+    setup(g, p, kBlack, true);
+    put(g, 0x0C8, 0x0FFF0FF1);  // stage 1 RGB Replace(source 1)
+    go(g);
+    const bool ok = stopped(g);
+    if (!ok) printf("case: stage 1 RGB Replace(source 1)\n");
+    CHECK(ok);
+  }
+  // Stage 0 RGB Replace(source 1), stage 1 RGB Modulate(source 1, previous): the first stage
+  // that reads source 1 is no Modulate, and the product is value x value.
+  plain();
+  {
+    pica::Gpu g;
+    setup(g, p, kBlack, true);
+    put(g, 0x0C0, 0x0EE30EE1);
+    put(g, 0x0C2, 0);
+    put(g, 0x0C8, 0x0FFF0FF1);
+    put(g, 0x0CA, 1);
+    go(g);
+    const bool ok = stopped(g);
+    if (!ok) printf("case: stage 0 Replace(source 1), stage 1 Modulate(source 1, previous)\n");
+    CHECK(ok);
+  }
+  // One texel with B = 1 (R and G 0): counted, so it stops.
+  plain();
+  {
+    pica::Gpu g;
+    setup(g, p, kSpeckBlue, true);
+    go(g);
+    const bool ok = stopped(g);
+    if (!ok) printf("case: one texel with B = 1\n");
+    CHECK(ok);
+  }
+  // The Modulate in stage 1 (stage 0 reads no source 1 or 2): its own other argument is tested,
+  // not stage 0's. Stage 0 RGB Modulate(texture 0, constant 0) has an argument of 0; stage 1
+  // RGB Modulate(source 1, texture 0) over the ramp has not: it stops, at stage 1.
+  plain();
+  {
+    pica::Gpu g;
+    setup(g, p, kRamp, true);
+    put(g, 0x0C0, 0x0EE30EE3);
+    put(g, 0x0C2, 1);
+    put(g, 0x0C3, 0);
+    put(g, 0x0C8, 0x0FFF0F31);
+    put(g, 0x0CA, 1);
+    go(g);
+    const bool ok = line_is(g.status(), "pica: STOP TEXENV1_SOURCE (0x0C8) frame 0") &&
+                    p.stop_case() != nullptr &&
+                    strcmp(p.stop_case(),
+                           "TEXENV1_SOURCE (0x0C8) with lighting off reaches a colour") == 0 &&
+                    all(0x40, 0x50, 0x60, 0x70);
+    if (!ok) printf("case: stage 1 Modulate(source 1, ramp) after a zero stage 0\n");
+    CHECK(ok);
+  }
+  // And drawn when stage 1's own other argument is 0: stage 0 Replace(texture 0) of black,
+  // stage 1 RGB Modulate(source 1, previous).
+  plain();
+  {
+    pica::Gpu g;
+    setup(g, p, kBlack, true);
+    put(g, 0x0C0, 0x0EE30EE3);
+    put(g, 0x0C2, 0);
+    put(g, 0x0C8, 0x0FFF0FF1);
+    put(g, 0x0CA, 1);
+    go(g);
+    const bool ok = g.status().stop == pica::Stop::kNone && p.stop_case() == nullptr;
+    if (!ok) printf("case: stage 1 Modulate(source 1, previous of black)\n");
+    CHECK(ok && all(0, 0, 0, 0x80));
+  }
+  // Both counts in one draw: a zero_factor draw whose blend reads the destination alpha over a
+  // buffer whose alpha a lit draw left unknown. The zero count passes (texture RGB 0); the count
+  // of round 118 must still run its own program (the record) and stop the draw.
+  plain();
+  {
+    pica::Gpu u;  // the alpha from source 1, the colour the ramp's: the buffer listed, recorded
+    setup(u, p, kRamp, false);
+    put(u, 0x08F, 0);
+    put(u, 0x1C6, 1);
+    put(u, 0x0C0, 0x0EE10EE3);
+    put(u, 0x0C2, 0);
+    go(u);
+    CHECK(u.status().stop == pica::Stop::kNone && p.stop_case() == nullptr);
+    CHECK(all(0x40, 0x50, 0x60, 0x70));
+    pica::Gpu g;
+    setup(g, p, kBlack, true);
+    put(g, 0x101, 0x01860000);  // RGB: source alpha, destination alpha
+    go(g);
+    const bool ok = line_is(g.status(), "pica: STOP BLEND_FUNC (0x101) frame 0") &&
+                    p.stop_case() != nullptr &&
+                    strcmp(p.stop_case(),
+                           "BLEND_FUNC (0x101) reads a colour buffer's alpha left unknown by "
+                           "lighting off") == 0 &&
+                    all(0x40, 0x50, 0x60, 0x70);
+    if (!ok) printf("case: zero_factor draw blending the destination alpha over the record\n");
     CHECK(ok);
   }
   CHECK(glGetError() == GL_NO_ERROR);
