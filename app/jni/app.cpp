@@ -468,10 +468,14 @@ struct DisplayClock {
   // The extension's tokens (the page's New Tokens).
   static constexpr EGLint kTimestamps = 0x3430, kCompositeDeadline = 0x3431,
                           kCompositeInterval = 0x3432, kCompositeToPresent = 0x3433,
-                          kDisplayPresentTime = 0x343A;
+                          kDisplayPresentTime = 0x343A, kRenderingComplete = 0x3435;
   static constexpr int64_t kPending = -2, kInvalid = -1;
   static constexpr int64_t kRefresh = 16666667;  // the RG DS's displays: 60 Hz (docs/device-rgds.md)
   static constexpr int kRing = 32;  // pictures of a screen whose present time is not known yet
+  // The GPU's completion after the swap (Screen::done_hist): 0.1 ms steps up to 100 ms, the last
+  // step holding everything beyond.
+  static constexpr int kDoneBins = 1000;
+  static constexpr int64_t kDoneBin = 100000;
   using NextId = EGLBoolean (*)(EGLDisplay, EGLSurface, uint64_t*);
   using FrameTimes = EGLBoolean (*)(EGLDisplay, EGLSurface, uint64_t, EGLint, const EGLint*,
                                     int64_t*);
@@ -503,6 +507,7 @@ struct DisplayClock {
     uint64_t recv, pub;
     int64_t latency;
     LateAcc d;
+    int64_t swap;  // when its swap was called (CLOCK_MONOTONIC ns; the GPU's completion's origin)
   };
   // Round 151 (ontime.h): the frame of the picture about to be swapped and its gap, set by play()
   // before the present.
@@ -550,6 +555,17 @@ struct DisplayClock {
     // Round 148: the ids of the last two frames swapped on this surface, older first (backed_up).
     uint64_t recent[2] = {};
     int recents = 0;
+    // ROADMAP item 109 (spike S19): in a measured run (--ei profile), each new picture's
+    // EGL_RENDERING_COMPLETE_TIME_ANDROID, "the time when all of the application's rendering to
+    // the surface was completed" (`docs/reference/EGL_ANDROID_get_frame_timestamps - Khronos.txt`),
+    // read with its present time (poll(): some refreshes after the swap, so nothing waits for
+    // it), less its swap: a histogram in kDoneBin steps, the largest, and how many of the queued
+    // pictures completed after the composition they were queued for (their refresh less the
+    // composite-to-present latency at their swap: queue_picture).
+    bool done_on = false;  // the surface reports completion times, in a measured run
+    uint32_t done_hist[kDoneBins] = {};
+    int64_t done_max = 0;
+    uint64_t done_n = 0, done_queued = 0, done_late = 0, done_unknown = 0;
   } screen[2];
 
   void open(const char* egl_ext) {
@@ -603,6 +619,10 @@ struct DisplayClock {
            supported(display, s, kDisplayPresentTime) == EGL_TRUE;
     LOG("display clock: the %s screen's present times %s", i == 0 ? "top" : "bottom",
         c.on ? "collected" : "not available");
+    c.done_on = c.on && g_opt.profile != 0 && supported(display, s, kRenderingComplete) == EGL_TRUE;
+    if (g_opt.profile != 0)
+      LOG("display clock: the %s screen's GPU completion times %s", i == 0 ? "top" : "bottom",
+          c.done_on ? "collected" : "not available");
     if (!queue) return;
     // eglGetCompositorTimingSupportedANDROID has no entry in our list; a name the surface does
     // not support makes the query fail ("If any error is generated the function will return
@@ -622,6 +642,9 @@ struct DisplayClock {
       c.off_grid = 0;
       c.on_time = c.later = c.earlier = 0;
       c.vblank = ontime::Counts();
+      memset(c.done_hist, 0, sizeof c.done_hist);
+      c.done_max = 0;
+      c.done_n = c.done_queued = c.done_late = c.done_unknown = 0;
     }
     late_lines = 0;  // round 153
     at[0] = at[1] = LateAcc();
@@ -639,7 +662,8 @@ struct DisplayClock {
       c.last = 0;
     }
     added[i] = (c.head + c.count) % kRing;  // round 153
-    c.ring[added[i]] = Picture{id, target, frame, gap, recv, pub, c.latency, LateAcc()};
+    c.ring[added[i]] =
+        Picture{id, target, frame, gap, recv, pub, c.latency, LateAcc(), int64_t(now_ns())};
     ++c.count;
   }
   // Round 148: before every swap on screen i, the frame's id, the last two kept (backed_up).
@@ -683,7 +707,9 @@ struct DisplayClock {
         return;
       } else if (t == kInvalid) {
         ++c.not_shown;
+        done(c, display, s, p);
       } else {
+        done(c, display, s, p);
         if (i == 0) rate.picture(t);  // round 150: a new picture shown on the top screen
         if (c.last != 0) {
           const int64_t r = (t - c.last + kRefresh / 2) / kRefresh;
@@ -706,6 +732,35 @@ struct DisplayClock {
       }
       c.head = (c.head + 1) % kRing, --c.count;
     }
+  }
+  // ROADMAP item 109: picture p's GPU completion, once its present time is known (poll()).
+  void done(Screen& c, EGLDisplay display, EGLSurface s, const Picture& p) {
+    if (!c.done_on) return;
+    const EGLint name = kRenderingComplete;
+    int64_t t = 0;
+    if (frame_times(display, s, p.id, 1, &name, &t) != EGL_TRUE || t < 0) {
+      ++c.done_unknown;
+      return;
+    }
+    const int64_t d = t - p.swap;
+    const int64_t b = d < 0 ? 0 : d / kDoneBin;
+    ++c.done_hist[b >= kDoneBins ? kDoneBins - 1 : b];
+    if (c.done_n == 0 || d > c.done_max) c.done_max = d;
+    ++c.done_n;
+    if (p.target != 0) {
+      ++c.done_queued;
+      if (t > p.target - p.latency) ++c.done_late;
+    }
+  }
+  // The upper edge of the step that holds the share q of the completions (ms).
+  static double done_at(const Screen& c, double q) {
+    const uint64_t want = uint64_t(q * double(c.done_n) + 0.999999);
+    uint64_t sum = 0;
+    for (int b = 0; b < kDoneBins; ++b) {
+      sum += c.done_hist[b];
+      if (sum >= want && sum > 0) return double((b + 1) * kDoneBin) / 1e6;
+    }
+    return 0;
   }
   // Round 153: after a present that showed a new picture on screen i, its interval: the sums now
   // less the sums at the screen's last new picture.
@@ -762,6 +817,21 @@ struct DisplayClock {
           (unsigned long long)c.vblank.on_time, (unsigned long long)c.vblank.late,
           (unsigned long long)c.vblank.late2, (unsigned long long)c.vblank.early,
           (unsigned long long)c.vblank.pauses, c.vblank.share());
+    }
+    if (g_opt.profile == 0) return;
+    for (int i = 0; i < 2; ++i) {
+      const Screen& c = screen[i];
+      if (!c.done_on) {
+        LOG("MEASURE gpu done, %s: no completion times (EGL_RENDERING_COMPLETE_TIME_ANDROID not "
+            "supported)", i == 0 ? "top" : "bottom");
+        continue;
+      }
+      LOG("MEASURE gpu done, %s: %llu new pictures; ms from the swap to the GPU's completion: p50 "
+          "%.1f p95 %.1f max %.3f; completed after the composition queued for %llu of %llu "
+          "queued; completion not known %llu",
+          i == 0 ? "top" : "bottom", (unsigned long long)c.done_n, done_at(c, 0.50),
+          done_at(c, 0.95), double(c.done_max) / 1e6, (unsigned long long)c.done_late,
+          (unsigned long long)c.done_queued, (unsigned long long)c.done_unknown);
     }
   }
 };

@@ -155,6 +155,11 @@ int presentation_times(int64_t* out, int max);
 // the last window surface was made with (-1: none yet).
 void configs(int n, int first = 0);
 int window_config();
+// ROADMAP item 109: with frame_timestamps, EGL_RENDERING_COMPLETE_TIME_ANDROID is supported and
+// each frame's rendering completes `ms` after its swap (pending until then), and the frame is
+// shown no earlier than that (as if swapped then); -1 (the default):
+// not supported.
+void render_done(int ms);
 
 // Round 149: the text of the last fragment shader compiled (nullptr before): the blit's.
 const char* blit_fragment();

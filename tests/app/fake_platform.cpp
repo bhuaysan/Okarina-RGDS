@@ -89,6 +89,7 @@ std::atomic<int> g_nice_default{0};
 struct FakeTimes {
   bool on = false;
   std::vector<int64_t> shown;  // [id - 1]
+  std::vector<int64_t> done;   // ROADMAP item 109 (fake::render_done): completion, [id - 1]
   int64_t requested = 0;       // round 130: eglPresentationTimeANDROID for the next swap
 };
 // Round 130 (fake::present_queue): EGL_ANDROID_presentation_time and the compositor's timing. A
@@ -98,6 +99,9 @@ struct FakeTimes {
 constexpr int64_t kLatency = 8000000;
 std::atomic<int> g_present_queue{0};
 std::vector<int64_t> g_requested;
+// ROADMAP item 109 (fake::render_done): each frame's rendering completes this many ms after its
+// swap; -1: EGL_RENDERING_COMPLETE_TIME_ANDROID not supported.
+std::atomic<int> g_render_done{-1};
 std::map<EGLSurface, FakeTimes> g_times;
 int64_t mono_ns() {
   struct timespec t;
@@ -167,6 +171,7 @@ void display_hold_screen(const void* surface, int ms) {
 }
 void nice_default(int value) { g_nice_default.store(value); }
 void present_queue(int mode) { g_present_queue.store(mode); }
+void render_done(int ms) { g_render_done.store(ms); }
 int presentation_times(int64_t* out, int max) {
   std::lock_guard<std::mutex> l(g_egl_mu);
   const int n = int(g_requested.size());
@@ -381,11 +386,15 @@ EGLBoolean eglSwapBuffers(EGLDisplay, EGLSurface s) {
   const int64_t now = mono_ns();
   FakeTimes& times = g_times[s];
   std::vector<int64_t>& shown = times.shown;
+  // ROADMAP item 109: with fake::render_done, a frame is shown no earlier than its rendering
+  // completes: the refreshes below count from its completion instead of its swap.
+  const int64_t ready = now + std::max(0, g_render_done.load()) * int64_t(1000000);
+  times.done.push_back(ready);
   // Falsify round 148: with mode 3 every frame of even id is shown 16 refreshes later.
   const bool late = (g_frame_timestamps.load() == 2 && shown.size() / 2 % 2 == 1) ||
                     (g_frame_timestamps.load() == 3 && shown.size() % 2 == 1);  // id - 1
   if (g_present_queue.load() != 0) {
-    int64_t v = ((now + kLatency) / kRefresh + 1) * kRefresh;
+    int64_t v = ((ready + kLatency) / kRefresh + 1) * kRefresh;
     const int mode = g_present_queue.load();  // falsify round 130: 2 ignores, 3 one refresh late
     if (mode != 2 && times.requested > v)
       v = ((times.requested + kRefresh - 1) / kRefresh) * kRefresh;
@@ -394,7 +403,7 @@ EGLBoolean eglSwapBuffers(EGLDisplay, EGLSurface s) {
     times.requested = 0;
     shown.push_back(v);
   } else {
-    shown.push_back((now / kRefresh + 1 + (late ? 16 : 0)) * kRefresh);
+    shown.push_back((ready / kRefresh + 1 + (late ? 16 : 0)) * kRefresh);
   }
   // Round 148: a display that holds its pictures shows the last one swapped in the hold at the
   // first refresh after it; a frame held and then replaced by a newer one is never shown, and
@@ -415,7 +424,8 @@ EGLBoolean eglSurfaceAttrib(EGLDisplay, EGLSurface s, EGLint attribute, EGLint v
   return EGL_TRUE;
 }
 // Round 130: EGL_ANDROID_get_frame_timestamps over the fake display (the page's calls; only
-// EGL_DISPLAY_PRESENT_TIME_ANDROID 0x343A is supported).
+// EGL_DISPLAY_PRESENT_TIME_ANDROID 0x343A is supported, and EGL_RENDERING_COMPLETE_TIME_ANDROID
+// 0x3435 with fake::render_done).
 namespace {
 EGLBoolean fake_next_frame_id(EGLDisplay, EGLSurface s, uint64_t* id) {
   std::lock_guard<std::mutex> l(g_egl_mu);
@@ -436,13 +446,17 @@ EGLBoolean fake_frame_timestamps(EGLDisplay, EGLSurface s, uint64_t id, EGLint n
   const FakeTimes& t = g_times[s];
   if (!t.on || id == 0 || id > t.shown.size()) return EGL_FALSE;
   for (EGLint i = 0; i < n; ++i) {
+    if (names[i] == 0x3435 && g_render_done.load() >= 0) {  // ROADMAP item 109
+      values[i] = t.done[id - 1] <= mono_ns() ? t.done[id - 1] : -2;
+      continue;
+    }
     if (names[i] != 0x343A) return EGL_FALSE;
     values[i] = t.shown[id - 1] <= mono_ns() ? t.shown[id - 1] : -2;  // PENDING until shown
   }
   return EGL_TRUE;
 }
 EGLBoolean fake_timestamp_supported(EGLDisplay, EGLSurface, EGLint name) {
-  return name == 0x343A ? EGL_TRUE : EGL_FALSE;
+  return name == 0x343A || (name == 0x3435 && g_render_done.load() >= 0) ? EGL_TRUE : EGL_FALSE;
 }
 // Round 130: deadline (0x3431), interval (0x3432), composite to present (0x3433).
 EGLBoolean fake_compositor_timing(EGLDisplay, EGLSurface s, EGLint n, const EGLint* names,

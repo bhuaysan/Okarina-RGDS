@@ -94,6 +94,15 @@
 //                 frame is read and shown (END ok)
 //   present-queue-interval0  falsify round 130: --ei interval 0 with the extensions: the run says
 //                 it does not queue, gives no presentation time, and ends ok
+// The GPU's completion after the swap (ROADMAP item 109, spike S19; app.cpp DisplayClock::done):
+//   measure-gpu-done  the run of present-queue-run on a fake display whose frames complete 30 ms
+//                 after their swap: per screen the MEASURE gpu done line counts every new picture
+//                 shown, p50 and p95 in the 30.0-30.1 ms step, the largest at least 30 ms, and
+//                 more than half of the queued ones completed after the composition queued for
+//                 (it starts 4-21 ms after the swap), as many as the display line's "later" (the
+//                 fake shows a frame at the first composition after its completion);
+//                 present-queue-run's display, which reports no completion times, gives the line
+//                 "no completion times"
 // The on-time count (round 151, D31 part 1; app/jni/ontime.h):
 //   measure-ontime  the queued display of present-queue-run with every 20th picture of a surface
 //                 two refreshes late and the game drawing nothing for 20 frames: per screen the
@@ -1879,6 +1888,64 @@ int main(int argc, char** argv) {
       check(c[2] * 100 >= m * 95, "fewer than 95 % of the new pictures 2 refreshes apart");
       check(earlier == 0, "a picture shown earlier than queued");
       check(on + later == m + 1 || on + later == m, "not every picture's queued refresh counted");
+    }
+    check(fake::log_lines("MEASURE gpu done, top: no completion times") == 1 &&
+              fake::log_lines("MEASURE gpu done, bottom: no completion times") == 1,
+          "a display without completion times does not say so on the gpu done lines");
+  } else if (strcmp(g_case, "measure-gpu-done") == 0) {
+    fake::frame_timestamps(1);
+    fake::present_queue(1);
+    fake::render_done(30);
+    fake::screen_change_every(2);
+    Args a;
+    a.image = "paced";
+    a.frames = 400;
+    a.skip = 4;
+    a.profile = 1;
+    a.warmup = 1;
+    a.measure = 3;
+    start(a);
+    const char* end = fake::log_wait("END ", 20000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    static const char* const kScreens[] = {"top", "bottom"};
+    for (const char* screen : kScreens) {
+      char prefix[80];
+      snprintf(prefix, sizeof prefix, "MEASURE pictures on the display, %s: ", screen);
+      const char* d = fake::log_wait(prefix, 0);
+      unsigned m = 0, c[5] = {}, same = 9, never = 9, lost = 9, on = 0, later = 9, earlier = 9;
+      double og = 9;
+      check(d != nullptr &&
+                sscanf(d + strlen(prefix), "%u intervals between new pictures shown; in "
+                       "refreshes: 1: %u, 2: %u, 3: %u, 4+: %u; in the same refresh %u, never "
+                       "shown %u, present time lost %u; the largest distance of an interval "
+                       "from whole refreshes %lf ms; queued: at their refresh %u, later %u, "
+                       "earlier %u", &m, &c[1], &c[2], &c[3], &c[4], &same, &never, &lost, &og,
+                       &on, &later, &earlier) == 12,
+            "no MEASURE pictures on the display line with the queued counts");
+      snprintf(prefix, sizeof prefix, "MEASURE gpu done, %s: ", screen);
+      const char* g = fake::log_wait(prefix, 0);
+      unsigned n = 0, late = 9999, queued = 0, unknown = 9;
+      double p50 = 0, p95 = 0, max = 0;
+      check(g != nullptr &&
+                sscanf(g + strlen(prefix), "%u new pictures; ms from the swap to the GPU's "
+                       "completion: p50 %lf p95 %lf max %lf; completed after the composition "
+                       "queued for %u of %u queued; completion not known %u", &n, &p50, &p95,
+                       &max, &late, &queued, &unknown) == 7,
+            "no MEASURE gpu done line with its fields");
+      printf("%s: %s %u pictures (%u intervals shown), p50 %.1f p95 %.1f max %.3f, late %u of "
+             "%u queued, not known %u; shown later than queued %u\n", g_case, screen, n, m, p50,
+             p95, max, late, queued, unknown, later);
+      check(n == m || n == m + 1, "not every new picture shown has its completion counted");
+      check(unknown == 0, "a completion not known");
+      check(p50 > 30.05 && p50 < 30.15 && p95 > 30.05 && p95 < 30.15,
+            "p50 or p95 not in the 30.0-30.1 ms step");
+      check(max >= 30.0 && max < 40.0, "the largest completion not 30 ms after its swap");
+      check(queued == n, "not every picture counted as queued");
+      check(late * 2 > queued, "not more than half the pictures completed after their composition");
+      // The fake shows a frame at the first composition after its completion: those completed
+      // after the composition they were queued for are those shown later than queued.
+      check(late == later || late == later + 1,
+            "the pictures completed after their composition are not those shown late");
     }
   } else if (strcmp(g_case, "present-queue-early") == 0 ||
              strcmp(g_case, "present-queue-late") == 0) {
