@@ -12,8 +12,10 @@ struct Entry {
   KObject* object;
 };
 
-Entry kTable[1024];
+Entry kTable[kHandleSlots];
 uint32_t kNext = 0x00010000u;
+KObject* g_live_first = nullptr;   // the list of live objects (KObject::live_prev, live_next)
+KObject* g_live_last = nullptr;
 
 Entry* find(uint32_t handle) {
   for (Entry& e : kTable)
@@ -24,8 +26,20 @@ Entry* find(uint32_t handle) {
 }  // namespace
 
 KObject* object_new(ObjKind kind) {
-  return new KObject{kind, 0, 0, 0, nullptr};
+  KObject* o = new KObject{kind, 0, 0, 0, nullptr};
+  o->live_prev = g_live_last;
+  (g_live_last != nullptr ? g_live_last->live_next : g_live_first) = o;
+  g_live_last = o;
+  return o;
 }
+
+namespace {
+void object_delete(KObject* o) {
+  (o->live_prev != nullptr ? o->live_prev->live_next : g_live_first) = o->live_next;
+  (o->live_next != nullptr ? o->live_next->live_prev : g_live_last) = o->live_prev;
+  delete o;
+}
+}  // namespace
 
 uint32_t handle_open(KObject* object) {
   for (Entry& e : kTable) {
@@ -57,7 +71,7 @@ void object_retain(KObject* object) {
 
 // The one place an object is deleted: when its last reference (handle or wait) goes.
 void object_release(KObject* object) {
-  if (--object->refs == 0) delete object;
+  if (--object->refs == 0) object_delete(object);
 }
 
 bool handle_close(uint32_t handle) {
@@ -76,3 +90,50 @@ uint32_t handle_count(const KObject* object) {
   for (const Entry& e : kTable) n += e.handle != 0 && e.object == object;
   return n;
 }
+
+KObject* objects_first() { return g_live_first; }
+
+uint32_t objects_number() {
+  uint32_t n = 0;
+  for (KObject* o = g_live_first; o != nullptr; o = o->live_next) {
+    o->index = n++;
+    o->counted = 0;
+  }
+  for (const Entry& e : kTable)
+    if (e.handle != 0) ++e.object->counted;
+  return n;
+}
+
+void object_account(KObject* object) {
+  if (object != nullptr) ++object->counted;
+}
+
+const KObject* objects_unaccounted() {
+  for (const KObject* o = g_live_first; o != nullptr; o = o->live_next)
+    if (o->refs != o->counted) return o;
+  return nullptr;
+}
+
+const char* object_kind_name(ObjKind kind) {
+  static const char* const kNames[] = {"arbiter", "event",          "mutex", "thread", "session",
+                                       "memory block", "resource limit", "semaphore"};
+  return unsigned(kind) < sizeof kNames / sizeof kNames[0] ? kNames[unsigned(kind)] : "unknown";
+}
+
+void handle_slot_get(uint32_t slot, uint32_t* handle, KObject** object) {
+  *handle = kTable[slot].handle;
+  *object = kTable[slot].object;
+}
+
+uint32_t handle_next_get() { return kNext; }
+
+void objects_clear() {
+  while (g_live_first != nullptr) object_delete(g_live_first);
+  for (Entry& e : kTable) e = Entry{0, nullptr};
+}
+
+void handle_slot_set(uint32_t slot, uint32_t handle, KObject* object) {
+  kTable[slot] = Entry{handle, object};
+}
+
+void handle_next_set(uint32_t next) { kNext = next; }
