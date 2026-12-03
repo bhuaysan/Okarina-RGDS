@@ -218,6 +218,21 @@ class Gpu {
   const uint32_t* fog_table() const { return fog_lut_; }
   bool fog_table_complete() const { return fog_written_ == kFogEntries; }
 
+  // The renderer's part of a savestate (ROADMAP D43, docs/savestate.md "The renderer's part"):
+  // everything above - the register file, the shader memory, the transfer cursors, the fixed
+  // attributes, the fog table, the stop - as this build lays the object out, state_bytes() of
+  // them, with the renderer pointer zeroed. A design decision: the object's own bytes, so that a
+  // member added later is in the state without a second list to keep; a state is read by the
+  // build that wrote it (the size is checked; renderer.bin's version names the layout).
+  static size_t state_bytes();
+  void save_state(uint8_t* out) const;
+  // Replaces this processor's state by one save_state() wrote, keeping the renderer. False, and
+  // nothing changed, when `size` is not state_bytes() or the bytes hold what no processing of
+  // lists leaves: a stop, more partial words of a uniform or a fixed attribute than they have (the
+  // other cursors are checked before each use, pica.cpp), a written mask above 0xF, a fog count
+  // other than its entries written.
+  bool load_state(const uint8_t* in, size_t size);
+
  private:
   friend bool vsh_transfer(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
   friend bool framebuffer_cache(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);

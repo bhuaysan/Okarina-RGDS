@@ -143,6 +143,12 @@ class Targets final : public pica::Renderer {
   // bytes was drawn into since (round 086): that buffer is not written, everything else is.
   bool finish();
 
+  // The renderer's part of a savestate (docs/savestate.md): after finish(), VRAM and the linear
+  // heap hold everything GL holds, but for draws not flushed yet - a buffer drawn into since the
+  // last FRAMEBUFFER_FLUSH, whose pixels are in GL alone. Their name, or nullptr when there are
+  // none and finish() makes memory the whole picture (a load then binds buffers from memory).
+  const char* save_refusal() const;
+
   // After sync(), bind(), flush(), invalidate(), transfer(), screen_texture() or finish()
   // failed: what GL could not do (a name, e.g. "the depth/stencil read-back's shader does not
   // compile"), or nullptr when the failure was not GL's (sync()'s write over draws not

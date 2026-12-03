@@ -32,6 +32,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "egl.h"
 #include "pica.h"
@@ -655,6 +656,154 @@ uint32_t session_screen_texture(Session* session, int screen, uint32_t* rows, ui
         s.targets->gl_failure() != nullptr ? s.targets->gl_failure() : "not in memory");
   return texture;
 }
+
+// --- the renderer's part of a savestate (docs/savestate.md, "The renderer's part") -------------
+namespace {
+
+// renderer.bin: the header, then records (u32 type, u32 payload size, the payload), all
+// little-endian, the last one END.
+constexpr char kStateMagic[8] = {'O', 'O', 'T', '3', 'D', 'S', 'R', 'N'};
+constexpr uint32_t kStateVersion = 1;
+constexpr uint32_t kStateEnd = 0, kStateGpu = 1, kStateScreens = 2, kStateVram = 3, kStateLinear = 4;
+constexpr uint32_t kStatePage = 0x1000;
+
+bool page_zero(const uint8_t* p) {
+  for (uint32_t i = 0; i < kStatePage; ++i)
+    if (p[i] != 0) return false;
+  return true;
+}
+
+// The runs of pages of `mem` (`size` bytes) that are not all zero, each a record of `type`:
+// u32 offset, then the pages.
+bool put_pages(FILE* f, uint32_t type, const uint8_t* mem, uint32_t size) {
+  for (uint32_t at = 0; at < size;) {
+    if (page_zero(mem + at)) {
+      at += kStatePage;
+      continue;
+    }
+    uint32_t end = at + kStatePage;
+    while (end < size && !page_zero(mem + end)) end += kStatePage;
+    const uint32_t head[3] = {type, 4 + (end - at), at};
+    if (fwrite(head, 4, 3, f) != 3 || fwrite(mem + at, 1, end - at, f) != end - at) return false;
+    at = end;
+  }
+  return true;
+}
+
+}  // namespace
+
+bool session_save(Session* session, const char* path) {
+  if (session->over) return bad("renderer state: the replay has ended");
+  State& s = session->s;
+  if (s.gpu.status().stop != pica::Stop::kNone) return bad("renderer state: the processor stopped");
+  if (s.expect_next < s.expect_end) return bad("renderer state: a GX command's records are pending");
+  if (session->pipeline.unknown_buffers() != 0)
+    return bad("renderer state: %u colour buffers with their alpha left unknown (pipeline.h) are not stored",
+               session->pipeline.unknown_buffers());
+  if (const char* why = session->targets.save_refusal())
+    return bad("renderer state: %s is not stored", why);
+  // What GL holds of memory goes there: memory is then the whole picture.
+  if (!session->targets.finish()) {
+    if (session->targets.stop_case() != nullptr) return bad("renderer state: %s", session->targets.stop_case());
+    return bad("renderer state: GL: %s",
+               session->targets.gl_failure() != nullptr ? session->targets.gl_failure() : "?");
+  }
+  char tmp[4200];
+  if (snprintf(tmp, sizeof tmp, "%s.tmp", path) >= int(sizeof tmp)) return bad("renderer state: the path is too long");
+  FILE* f = fopen(tmp, "wb");
+  if (f == nullptr) return bad("renderer state: cannot create %s", tmp);
+  const uint32_t gpu_bytes = uint32_t(pica::Gpu::state_bytes());
+  uint8_t* gpu = static_cast<uint8_t*>(calloc(gpu_bytes, 1));
+  bool ok = gpu != nullptr;
+  if (ok) s.gpu.save_state(gpu);
+  const uint32_t head[2] = {kStateVersion, session->next};
+  const uint32_t screens[4] = {s.screen[0] != nullptr ? 1u : 0u, s.screen_addr[0],
+                               s.screen[1] != nullptr ? 1u : 0u, s.screen_addr[1]};
+  const uint32_t gpu_head[2] = {kStateGpu, gpu_bytes}, screens_head[2] = {kStateScreens, 16},
+                 end[2] = {kStateEnd, 0};
+  ok = ok && fwrite(kStateMagic, 1, 8, f) == 8 && fwrite(head, 4, 2, f) == 2 &&
+       fwrite(gpu_head, 4, 2, f) == 2 && fwrite(gpu, 1, gpu_bytes, f) == gpu_bytes &&
+       fwrite(screens_head, 4, 2, f) == 2 && fwrite(screens, 4, 4, f) == 4 &&
+       put_pages(f, kStateVram, s.vram, kVramSize) && put_pages(f, kStateLinear, s.linear, kLinearSize) &&
+       fwrite(end, 4, 2, f) == 2;
+  free(gpu);
+  ok = fflush(f) == 0 && fsync(fileno(f)) == 0 && ok;
+  ok = fclose(f) == 0 && ok;
+  if (!ok || rename(tmp, path) != 0) {
+    remove(tmp);
+    return bad("renderer state: cannot write %s", path);
+  }
+  return true;
+}
+
+Session* session_open_state(const char* path, uint32_t* frame) {
+  FILE* f = fopen(path, "rb");
+  if (f == nullptr) {
+    bad("renderer state: cannot open %s", path);
+    return nullptr;
+  }
+  Session* session = session_open();
+  uint8_t* gpu = static_cast<uint8_t*>(malloc(pica::Gpu::state_bytes()));
+  const char* why = session == nullptr || gpu == nullptr ? "out of memory" : nullptr;
+  char magic[8];
+  uint32_t head[2] = {};
+  if (why == nullptr && (fread(magic, 1, 8, f) != 8 || fread(head, 4, 2, f) != 2 ||
+                         memcmp(magic, kStateMagic, 8) != 0 || head[0] != kStateVersion))
+    why = "not a renderer state of this version";
+  uint32_t seen_gpu = 0, seen_screens = 0;
+  uint32_t screens[4] = {};
+  for (bool end = false; why == nullptr && !end;) {
+    uint32_t rec[2];
+    if (fread(rec, 4, 2, f) != 2) {
+      why = "the file ends early";
+      break;
+    }
+    const uint32_t type = rec[0], n = rec[1];
+    if (type == kStateEnd) {
+      end = n == 0;
+      if (!end) why = "an END record with a payload";
+    } else if (type == kStateGpu) {
+      if (n != pica::Gpu::state_bytes() || seen_gpu++ != 0 || fread(gpu, 1, n, f) != n ||
+          !session->s.gpu.load_state(gpu, n))
+        why = "the GPU record is not this build's or holds what no list leaves";
+    } else if (type == kStateScreens) {
+      if (n != 16 || seen_screens++ != 0 || fread(screens, 4, 4, f) != 4 || screens[0] > 1 || screens[2] > 1)
+        why = "the SCREENS record is malformed";
+    } else if (type == kStateVram || type == kStateLinear) {
+      const uint32_t size = type == kStateVram ? kVramSize : kLinearSize;
+      uint8_t* mem = type == kStateVram ? session->s.vram : session->s.linear;
+      uint32_t at = 0;
+      if (n < 4 + kStatePage || (n - 4) % kStatePage != 0 || fread(&at, 4, 1, f) != 1 ||
+          at % kStatePage != 0 || n - 4 > size || at > size - (n - 4) || fread(mem + at, 1, n - 4, f) != n - 4)
+        why = "a memory record is malformed or lies outside its memory";
+    } else {
+      why = "a record of unknown type";
+    }
+  }
+  if (why == nullptr && (seen_gpu != 1 || seen_screens != 1)) why = "the GPU or SCREENS record is missing";
+  if (why == nullptr && fgetc(f) != EOF) why = "bytes after the END record";
+  fclose(f);
+  free(gpu);
+  // Each screen loaded at the save is shown again from the same framebuffer, as load_screens()
+  // placed it (its whole framebuffer inside VRAM or the linear heap).
+  for (int i = 0; why == nullptr && i < 2; ++i) {
+    if (screens[2 * i] == 0) continue;
+    State& s = session->s;
+    s.screen_addr[i] = screens[2 * i + 1];
+    s.screen[i] = place(s, s.screen_addr[i], kRowPixels * 3 * kRows[i]);
+    if (s.screen[i] == nullptr) why = "a screen's framebuffer lies outside VRAM and the linear heap";
+  }
+  if (why != nullptr) {
+    bad("renderer state: %s: %s", path, why);
+    if (session != nullptr) session_close(session);
+    return nullptr;
+  }
+  session->next = head[1];
+  *frame = head[1];
+  return session;
+}
+
+uint32_t session_next(const Session* session) { return session->next; }
 
 void session_close(Session* session) {
   uint8_t* vram = session->s.vram;

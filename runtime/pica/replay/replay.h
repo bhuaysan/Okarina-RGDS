@@ -72,6 +72,21 @@ uint32_t session_screen_changes(const Session* session);
 uint32_t session_screen_changes_of(const Session* session, int screen);
 void session_close(Session* session);
 
+// The renderer's part of a savestate (ROADMAP D43, docs/savestate.md "The renderer's part"),
+// at the end of the frame session_frame() replayed last: the processor's state (pica::Gpu), which
+// screens are shown from where, and VRAM and the linear heap as the replay has them, after
+// everything GL holds of them was written back (Targets::finish). Written to `path` (made anew
+// through `path`.tmp and a rename). False, the reason in session_line() and nothing written, when
+// GL holds what memory does not (draws not flushed, alpha left unknown), or the file cannot be
+// written; the session goes on either way.
+bool session_save(Session* session, const char* path);
+// A session from a file session_save() wrote: the next frame it takes is the one after those
+// replayed before the save, in *frame. nullptr, the reason in session_line(), when the file is
+// not one this build wrote or is malformed.
+Session* session_open_state(const char* path, uint32_t* frame);
+// The frame record session_frame() takes next.
+uint32_t session_next(const Session* session);
+
 // Turns a screen's framebuffer as session_screen() returns it (`rows` rows of 240 pixels B, G, R)
 // into the image the 3DS held normally shows (card 077, ledger A164): `rows` x 240 pixels, rows
 // top first, 4 bytes R, G, B, A per pixel, written to `rgba` (rows * 240 * 4 bytes). The PNGs of

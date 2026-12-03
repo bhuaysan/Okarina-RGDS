@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <type_traits>
+
 #include "vsh.h"
 
 namespace pica {
@@ -314,6 +316,36 @@ bool fixedattrib_data(Gpu& g, uint32_t, uint32_t param, uint32_t mask) {
 bool Gpu::fixed_attribute(uint32_t i, uint32_t xyzw[4]) const {
   if (i >= 12 || !(fixed_set_ >> i & 1)) return false;
   for (int c = 0; c < 4; ++c) xyzw[c] = fixed_[i][c];
+  return true;
+}
+
+// The object's bytes are its state: every member is a value (the renderer pointer aside), so a
+// copy of them is the processor as it stood (pica.h, save_state).
+static_assert(std::is_trivially_copyable_v<Gpu>);
+size_t Gpu::state_bytes() { return sizeof(Gpu); }
+
+void Gpu::save_state(uint8_t* out) const {
+  Gpu copy = *this;
+  copy.renderer_ = nullptr;
+  memcpy(out, &copy, sizeof copy);
+}
+
+bool Gpu::load_state(const uint8_t* in, size_t size) {
+  if (size != sizeof(Gpu)) return false;
+  Gpu g;
+  memcpy(&g, in, sizeof g);
+  // Partial words: a uniform holds at most 3 words before it completes (4 in float32 mode), a
+  // fixed attribute 2 (3: complete); pica.cpp indexes pending_ and fixed_words_ with them.
+  bool ok = g.status_.stop == Stop::kNone && g.pending_n_ < 4 && g.fixed_n_ <= 3 &&
+            g.fixed_set_ < (1u << 12) && g.fog_written_ <= kFogEntries;
+  uint32_t fog = 0;
+  for (uint32_t i = 0; i < kFogEntries; ++i) fog += g.fog_set_[i] ? 1 : 0;
+  ok = ok && fog == g.fog_written_;
+  for (uint32_t i = 0; ok && i < kNumRegs; ++i) ok = g.written_[i] <= 0xF;
+  if (!ok) return false;
+  Renderer* r = renderer_;
+  *this = g;
+  renderer_ = r;
   return true;
 }
 
