@@ -261,6 +261,19 @@ int main(int argc, char** argv) {
       printf("ok twice 800x480 reduced to 640x384: every pixel the box filter's mean within 1\n");
     }
   }
+  // The reduce path's bound (blit.h: up to 4 image pixels per axis, r <= 3): at 2.75 a place
+  // pixel starting 3/4 into an image pixel covers 4 of them along each axis (0.25 + 1 + 1 + 0.5);
+  // at the 2x top's 1.25 it is never more than 2, so that case does not reach the 4th.
+  check(same_place(blit::place(640, 480, 1760, 1056), 0, 48, 640, 384), "1760x1056 is not at the top's place");
+  {
+    const int bad = run(1760, 1056);
+    if (bad != 0) {
+      printf("FAIL 1760x1056 reduced to 640x384 (2.75): %d pixels wrong\n", bad);
+      ++failures;
+    } else {
+      printf("ok 1760x1056 reduced to 640x384 (2.75): every pixel the box filter's mean within 1\n");
+    }
+  }
   if (failures != 0) return 1;
   printf("PASS blit\n");
   return 0;
