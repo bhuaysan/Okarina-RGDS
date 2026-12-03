@@ -7,6 +7,7 @@
 #include <GLES3/gl32.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <stdio.h>
 #include <sched.h>
 #include <spawn.h>
 #include <string.h>
@@ -32,6 +33,7 @@ struct ANativeWindow {
 };
 struct Session {
   uint32_t frames = 0;
+  uint32_t first = 0;  // item 131: the frame a session from a state started at
 };
 
 namespace {
@@ -48,6 +50,11 @@ std::atomic<bool> g_no_surfaceless{false};
 std::atomic<int> g_depth_check_ms{0};
 std::atomic<int> g_windows{0}, g_surfaces{0}, g_contexts{0}, g_sessions{0}, g_frames{0};
 std::atomic<bool> g_session_fails{false};
+// Item 131: session_save() fails (fake::renderer_save_fails), and the files it wrote; the line
+// session_line() gives after a failed save or open.
+std::atomic<bool> g_save_fails{false};
+std::atomic<int> g_renderer_saves{0};
+const char* g_session_why = "pica: fake session";
 // Round 111: GL's error flag (one context), GL_EXT_disjoint_timer_query's mode (fake::timer) and
 // how long each eglSwapBuffers takes (fake::swap_ms).
 std::atomic<GLenum> g_error{GL_NO_ERROR};
@@ -132,6 +139,8 @@ int egl_contexts_live() { return g_contexts.load(); }
 int sessions_live() { return g_sessions.load(); }
 int frames_replayed() { return g_frames.load(); }
 void session_fails(bool fails) { g_session_fails.store(fails); }
+void renderer_save_fails(bool fails) { g_save_fails.store(fails); }
+int renderer_saves() { return g_renderer_saves.load(); }
 int egl_misuse() { return g_misuse.load(); }
 void no_surfaceless(bool none) { g_no_surfaceless.store(none); }
 void depth_check_ms(int ms) { g_depth_check_ms.store(ms); }
@@ -591,7 +600,43 @@ int session_frame(Session* s, const uint8_t*, uint32_t, uint32_t, const Shot*) {
   ++g_frames;
   return glGetError() == GL_NO_ERROR ? 0 : 2;
 }
-const char* session_line(const Session*) { return "pica: fake session"; }
+const char* session_line(const Session*) { return g_session_why; }
+// Item 131: the renderer's part as one line "fake renderer <frame>", the frame the session takes
+// next (as session_save writes it: through <path>.tmp and a rename).
+bool session_save(Session* s, const char* path) {
+  if (g_save_fails.load()) {
+    g_session_why = "renderer state: a buffer was drawn into since the last FLUSH (fake)";
+    return false;
+  }
+  char tmp[4200];
+  snprintf(tmp, sizeof tmp, "%s.tmp", path);
+  FILE* f = fopen(tmp, "w");
+  if (f == nullptr) {
+    g_session_why = "renderer state: cannot create the file (fake)";
+    return false;
+  }
+  fprintf(f, "fake renderer %u\n", s->first + s->frames);
+  if (fclose(f) != 0 || rename(tmp, path) != 0) {
+    g_session_why = "renderer state: cannot write the file (fake)";
+    return false;
+  }
+  ++g_renderer_saves;
+  return true;
+}
+Session* session_open_state(const char* path, uint32_t* frame) {
+  FILE* f = fopen(path, "r");
+  unsigned n = 0;
+  const bool ok = f != nullptr && fscanf(f, "fake renderer %u", &n) == 1;
+  if (f != nullptr) fclose(f);
+  if (!ok) {
+    g_session_why = "renderer state: not a renderer state of this version (fake)";
+    return nullptr;
+  }
+  ++g_sessions;
+  Session* s = new Session;
+  s->first = *frame = n;
+  return s;
+}
 uint32_t session_screen_texture(Session*, int screen, uint32_t* rows, uint32_t* gl_w,
                                 uint32_t* gl_h) {
   *rows = screen == 0 ? 400 : 320;

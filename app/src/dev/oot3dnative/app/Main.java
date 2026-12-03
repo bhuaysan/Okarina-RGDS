@@ -48,6 +48,9 @@
 //            are the player's). With a script the guest takes no input from the app.
 //   fault    a start-up failure to force on the device (round 105): session (no replay
 //            session) or spawn (posix_spawn fails); the run ends by name (default: none)
+//   state    ROADMAP item 131 (D43): the run starts from the savestate states/<state> (L3+R3
+//            saves into states/quick; docs/savestate.md, "In the app"), with the save as it is
+//            in `save` (default: none, the run starts from the beginning)
 package dev.oot3dnative.app;
 
 import android.app.Activity;
@@ -119,7 +122,7 @@ public final class Main extends Activity {
                                      int depthcheck, int profile, int audio, int audioHw,
                                      String image, String romfs, String save, String input,
                                      String fault, int quiet, int skip, int counter,
-                                     int place, int lever, int nativeRes);
+                                     int place, int lever, int nativeRes, String state);
     // Round 105: whether the run is still going on; and the activity's end, which ends a run
     // that still goes on and releases what the run left (app/jni/app.cpp). Round 107: pause()
     // when the activity leaves the screen (it returns once the render thread no longer touches
@@ -130,6 +133,10 @@ public final class Main extends Activity {
     private static native void stop(long run);
     // Round 118: how the run ended, a line for the player; null while it goes on.
     private static native String ended(long run);
+    // Item 131: the newest line about a savestate ("saved: ...", "load refused: ..."), once;
+    // null when there is no new one. Shown over the lower panel for NOTE_MS.
+    private static native String note(long run);
+    private static final int NOTE_MS = 3000;
     // Round 138 (ROADMAP item 74): a system event for the game, written into the boundary's
     // app_event word (runtime/shared/boundary.h, "System events"; app/jni/input.cpp): HOME (1) or
     // SLEEP (2), boundary::kEventHome and kEventSleep.
@@ -152,13 +159,22 @@ public final class Main extends Activity {
     // second the activity asks whether the run has ended; when it has, the line ended() gives is
     // shown over the lower panel (and logged), and the screens keep their last frame below it.
     private TextView endText;
+    private TextView noteText;  // item 131: a savestate's line, for NOTE_MS
+    private final Runnable hideNote = () -> noteText.setVisibility(View.GONE);
     private final Handler poll = new Handler(Looper.getMainLooper());
     private final Runnable check = new Runnable() {
         @Override public void run() {
             if (!started) return;
             final String why = running(run) ? null : ended(run);
             if (why == null) {
-                poll.postDelayed(this, 1000);
+                final String n = note(run);
+                if (n != null) {
+                    noteText.setText(n);
+                    noteText.setVisibility(View.VISIBLE);
+                    poll.removeCallbacks(hideNote);
+                    poll.postDelayed(hideNote, NOTE_MS);
+                }
+                poll.postDelayed(this, 250);
                 return;
             }
             Log.i(TAG, "shown: " + why);
@@ -260,7 +276,7 @@ public final class Main extends Activity {
               text(i, "romfs", ""), text(i, "save", "save"), text(i, "input", ""),
               text(i, "fault", ""), i.getIntExtra("quiet", 5000), i.getIntExtra("skip", SKIP),
               i.getIntExtra("counter", 0), i.getIntExtra("place", PLACE),
-              i.getIntExtra("lever", 0), i.getIntExtra("native", 0));
+              i.getIntExtra("lever", 0), i.getIntExtra("native", 0), text(i, "state", ""));
         poll.postDelayed(check, 1000);
     }
 
@@ -289,8 +305,16 @@ public final class Main extends Activity {
         endText.setTextSize(16);
         endText.setPadding(16, 16, 16, 16);
         endText.setVisibility(View.GONE);
+        noteText = new TextView(this);
+        noteText.setTextColor(Color.WHITE);
+        noteText.setBackgroundColor(0xC0000000);
+        noteText.setTextSize(16);
+        noteText.setPadding(16, 16, 16, 16);
+        noteText.setVisibility(View.GONE);
         FrameLayout layout = new FrameLayout(this);
         layout.addView(own);
+        layout.addView(noteText, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT, android.view.Gravity.TOP));
         layout.addView(endText, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT, android.view.Gravity.BOTTOM));
         setContentView(layout);
@@ -384,6 +408,7 @@ public final class Main extends Activity {
     @Override
     protected void onDestroy() {
         poll.removeCallbacks(check);
+        poll.removeCallbacks(hideNote);
         if (started) stop(run);
         if (presentation != null) presentation.dismiss();
         super.onDestroy();

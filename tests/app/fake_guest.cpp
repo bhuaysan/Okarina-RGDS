@@ -17,8 +17,23 @@
 //           audio ring (write_audio: the app's reading and its high-water mark pace it)
 //   sound-threads  falsify round 148: as sound, with two more threads that only sleep (the guest
 //           has threads besides its main one: app.cpp wake_nice walks them all)
+//   states  item 131: as frames, one every 20 ms, and the guest's half of the savestates
+//           (boundary.h, "Savestates") at each frame before it is published: the app's save
+//           request writes <dir>.tmp/fake.txt ("fake state <k>"), asks the app for renderer.bin
+//           there and puts <dir> in place (answer kStateSaved, "guest: STATE saved at frame <k>
+//           to <dir>"), or refuses ("guest: STATE refused at frame <k>: <why>", kStateRefused);
+//           a load request of a directory with fake.txt and renderer.bin is answered kStateLoading
+//           and the guest ends (exit 7), else refused by a "guest: STATE load refused" line.
+//           With --state-load <dir> it starts at fake.txt's frame (attach's first frame).
+//   states-refuse  as states, but every save is refused as the guest refuses a module in use
 // Round 150: with --record-input <file> (the app's recording of an owner's play) it writes the
 // line "# fake guest record" into that file, as the guest makes it, and names it in its log.
+// Item 131: --state-load and --state-saves are named in its log ("fake guest: state-load <dir>",
+// "fake guest: state-saves <mode>"), and --record-input with --state-load exits 2 as the guest does.
+#include <dirent.h>
+#include <limits.h>
+
+#include <initializer_list>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -34,6 +49,79 @@ void* sleeper(void*) {
   for (;;) pause();
   return nullptr;
 }
+
+bool is_file(const char* dir, const char* name) {
+  char p[1200];
+  snprintf(p, sizeof p, "%s/%s", dir, name);
+  return access(p, R_OK) == 0;
+}
+void remove_state(const char* dir) {
+  char p[1200];
+  for (const char* n : {"fake.txt", "renderer.bin", "renderer.bin.tmp"}) {
+    snprintf(p, sizeof p, "%s/%s", dir, n);
+    unlink(p);
+  }
+  rmdir(dir);
+}
+
+// The app's request at frame k, answered as the guest answers it; the exit code when the guest
+// ends here (7 for a load, 5 or 6 when the app stops or is gone during the ask), else 0.
+int state_request(boundary::Map& m, uint32_t k, uint32_t* answered, bool refuse) {
+  char dir[boundary::kStatePathBytes];
+  const uint32_t w = boundary::load_state_request(*m.control, dir);
+  if (w == 0 || (w >> 8) == *answered) return 0;
+  *answered = w >> 8;
+  if ((w & 0xFF) == boundary::kStateSave) {
+    if (refuse) {
+      fprintf(stderr, "guest: STATE refused at frame %u: --measure (fake): in use, not stored yet\n", k);
+      boundary::answer_state(m, w, boundary::kStateRefused);
+      return 0;
+    }
+    char tmp[600], abs[PATH_MAX], txt[700];
+    snprintf(tmp, sizeof tmp, "%s.tmp", dir);
+    remove_state(tmp);
+    snprintf(txt, sizeof txt, "%s/fake.txt", tmp);
+    FILE* f = mkdir(tmp, 0700) == 0 ? fopen(txt, "w") : nullptr;
+    if (f == nullptr || fprintf(f, "fake state %u\n", k) < 0 || fclose(f) != 0 || realpath(tmp, abs) == nullptr) {
+      fprintf(stderr, "guest: STATE refused at frame %u: cannot make %s\n", k, tmp);
+      boundary::answer_state(m, w, boundary::kStateRefused);
+      return 0;
+    }
+    switch (boundary::ask_renderer(m, k, abs)) {
+      case boundary::Ask::kWritten:
+        break;
+      case boundary::Ask::kNotWritten:
+        remove_state(tmp);
+        fprintf(stderr, "guest: STATE refused at frame %u: the app did not write the renderer's part (renderer.bin)\n", k);
+        boundary::answer_state(m, w, boundary::kStateRefused);
+        return 0;
+      case boundary::Ask::kStop:
+        boundary::set_state(m, boundary::kStopped, 5);
+        return 5;
+      case boundary::Ask::kGone:
+        return 6;
+    }
+    remove_state(dir);
+    if (!is_file(tmp, "renderer.bin") || rename(tmp, dir) != 0) {
+      fprintf(stderr, "guest: STATE refused at frame %u: no renderer.bin, or %s not put in place\n", k, dir);
+      boundary::answer_state(m, w, boundary::kStateRefused);
+      return 0;
+    }
+    fprintf(stderr, "guest: STATE saved at frame %u to %s: fake\n", k, dir);
+    boundary::answer_state(m, w, boundary::kStateSaved);
+    return 0;
+  }
+  if (!is_file(dir, "fake.txt") || !is_file(dir, "renderer.bin")) {
+    fprintf(stderr, "guest: STATE load refused at frame %u: %s: its guest.bin is missing or not a state of this image and format\n", k, dir);
+    boundary::answer_state(m, w, boundary::kStateRefused);
+    return 0;
+  }
+  fprintf(stderr, "guest: STATE load of %s at frame %u: the app starts the guest from it\n", dir, k);
+  boundary::answer_state(m, w, boundary::kStateLoading);
+  boundary::set_state(m, boundary::kStopped, 7);
+  fprintf(stderr, "guest: END the app asked for a load of %s after %u frames\n", dir, k);
+  return 7;
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -41,8 +129,21 @@ int main(int argc, char** argv) {
   const char* mode = strrchr(argv[1], '/');
   mode = mode != nullptr ? mode + 1 : argv[1];
   const char* path = nullptr;
+  const char* load = nullptr;
+  bool record = false;
   uint32_t frames = 0;
   for (int i = 2; i + 1 < argc; ++i) {
+    if (strcmp(argv[i], "--state-load") == 0) load = argv[i + 1];
+    if (strcmp(argv[i], "--record-input") == 0) record = true;
+  }
+  if (load != nullptr && record) {
+    fprintf(stderr, "guest: FAIL record-input: a run loaded from a state is not recorded\n");
+    return 2;
+  }
+  for (int i = 2; i + 1 < argc; ++i) {
+    if (strcmp(argv[i], "--state-load") == 0) fprintf(stderr, "fake guest: state-load %s\n", argv[i + 1]);
+    if (strcmp(argv[i], "--state-saves") == 0) fprintf(stderr, "fake guest: state-saves %s\n", argv[i + 1]);
+    if (strcmp(argv[i], "--save-dir") == 0) fprintf(stderr, "fake guest: save-dir %s\n", argv[i + 1]);
     if (strcmp(argv[i], "--record-input") == 0) {
       FILE* f = fopen(argv[i + 1], "w");
       if (f == nullptr || fputs("# fake guest record\n", f) < 0 || fclose(f) != 0) return 2;
@@ -54,9 +155,24 @@ int main(int argc, char** argv) {
   }
   fprintf(stderr, "fake guest: %s, %u frames\n", mode, frames);
   if (strcmp(mode, "exit") == 0) return 2;
+  uint32_t first = 0;
+  if (load != nullptr) {
+    char txt[1200];
+    snprintf(txt, sizeof txt, "%s/fake.txt", load);
+    FILE* f = fopen(txt, "r");
+    unsigned n = 0;
+    const bool ok = f != nullptr && fscanf(f, "fake state %u", &n) == 1;
+    if (f != nullptr) fclose(f);
+    if (!ok) {
+      fprintf(stderr, "guest: FAIL state-load: cannot open <dir>/guest.bin\n");
+      return 2;
+    }
+    first = n;
+    fprintf(stderr, "guest: STATE loaded from %s: frame %u, fake\n", load, first);
+  }
   boundary::Map m;
   const char* why = "";
-  if (path == nullptr || !boundary::attach(path, &m, &why)) {
+  if (path == nullptr || !boundary::attach(path, &m, &why, first)) {
     fprintf(stderr, "fake guest: FAIL boundary: %s\n", why);
     return 2;
   }
@@ -66,6 +182,9 @@ int main(int argc, char** argv) {
   const bool paced = strcmp(mode, "paced") == 0;
   const bool threads = strcmp(mode, "sound-threads") == 0;
   const bool sound = strcmp(mode, "sound") == 0 || threads;
+  const bool refuse = strcmp(mode, "states-refuse") == 0;
+  const bool states = strcmp(mode, "states") == 0 || refuse;
+  uint32_t answered = 0;
   for (int i = 0; threads && i < 2; ++i) {
     pthread_t t;
     if (pthread_create(&t, nullptr, sleeper, nullptr) != 0) return 2;
@@ -76,7 +195,11 @@ int main(int argc, char** argv) {
   clock_gettime(CLOCK_MONOTONIC, &start);
   if (quiet) frames = 2;
   if (stubborn) signal(SIGTERM, SIG_IGN);
-  for (uint32_t k = 0; k < frames; ++k) {
+  for (uint32_t k = first; k < frames; ++k) {
+    if (states) {
+      usleep(20000);
+      if (const int code = state_request(m, k, &answered, refuse); code != 0) return code;
+    }
     if (slow) usleep(150000);  // longer than the 100 ms wait: the app times out between frames
     if (paced) {
       const long long jitter_ns = (long long)(int(k * 7 % 5) - 2) * 4000000;

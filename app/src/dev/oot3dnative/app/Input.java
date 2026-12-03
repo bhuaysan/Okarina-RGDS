@@ -26,8 +26,7 @@ final class Input {
     static native void pad(int bits);
     static native void touch(boolean down, float x, float y);
     static native void stick(float x, float y);
-    static native void mark();
-    static native void counter();
+    static native void thumb(int which, boolean down);
 
     // The RG DS's controller ("retrogame_joypad") through its key layout
     // (/system/usr/keylayout/Vendor_484b_Product_1101.kl on the device: 304 BUTTON_A, 305
@@ -45,6 +44,10 @@ final class Input {
     // Round 150 (ROADMAP item 110, the owner's H12): R3, the right stick's click
     // (KEYCODE_BUTTON_THUMBR, unmapped, A181), shows or hides the counter of new pictures a
     // second (app/jni/counter.h); it never reaches the game either.
+    // ROADMAP item 131 (D43): L3+R3 together saves a savestate, SELECT+L3+R3 loads the last one
+    // (app/jni/chord.h, which decides it natively: thumb()). L3 alone is still the mark and R3
+    // alone the counter, acting now at their release, since a held click may still become a
+    // chord; a chord fires once at the press that completes it and never repeats while held.
     static int bit(int keyCode) {
         switch (keyCode) {
             case KeyEvent.KEYCODE_BUTTON_A: return A;
@@ -65,12 +68,12 @@ final class Input {
 
     // A key event: true when it was one of the 3DS's buttons (and is consumed).
     static boolean key(KeyEvent e) {
-        if (e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_THUMBL) {  // round 150: the mark key
-            if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) mark();
-            return true;
-        }
-        if (e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_THUMBR) {  // round 150: the counter's key
-            if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) counter();
+        // Round 150: L3 the mark key, R3 the counter's key; item 131: together the savestates.
+        if (e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_THUMBL
+                || e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_THUMBR) {
+            final int which = e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_THUMBL ? 0 : 1;
+            if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) thumb(which, true);
+            else if (e.getAction() == KeyEvent.ACTION_UP) thumb(which, false);
             return true;
         }
         final int b = bit(e.getKeyCode());

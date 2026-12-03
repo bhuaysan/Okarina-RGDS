@@ -12,32 +12,57 @@
 // Round 096: the left stick is the circle pad (input.h, stick_cpad), and every sample goes
 // through boundary::write_sample, whose latch keeps a press shorter than one guest frame for the
 // next frame the guest reads.
+//
+// The control page is used only under g_mu: input_attach (the render thread) swaps it under the
+// lock, so once input_attach(nullptr) has returned no UI-thread write into the old page is in
+// flight, and the render thread may unmap it - as it does between the runs of a savestate's load
+// (app.cpp, run()) while the UI thread goes on taking events.
 #include "input.h"
 
 #include <android/log.h>
 #include <jni.h>
 #include <math.h>
 
+#include <mutex>
+
+#include "chord.h"
+
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "OOT3D", __VA_ARGS__)
+
+extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_counter(JNIEnv*, jclass);  // app.cpp
+extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_mark(JNIEnv*, jclass);  // below
 
 namespace {
 
-boundary::Control* g_control = nullptr;  // set by the render thread, read by the UI thread
+std::mutex g_mu;                         // g_control, and every write through it
+boundary::Control* g_control = nullptr;  // under g_mu: set by the render thread, used by the UI thread
 int g_place[5];                          // x, y, w, h, width; valid once g_placed is 1
 uint32_t g_placed = 0;
 boundary::Input g_sample;                // the UI thread's latest sample
 boundary::Latch g_latch;                 // the buttons latched for the guest (UI thread only)
+Chord g_chord;                           // the stick clicks (UI thread only, chord.h)
+uint32_t g_pad_held = 0;                 // the pad as Input.java gave it last, SELECT included
 
 void publish() {
-  boundary::Control* c = __atomic_load_n(&g_control, __ATOMIC_ACQUIRE);
-  if (c != nullptr) boundary::write_sample(*c, g_latch, g_sample);
+  std::lock_guard<std::mutex> l(g_mu);
+  if (g_control != nullptr) boundary::write_sample(*g_control, g_latch, g_sample);
   // Before the boundary exists the sample is only kept: it is written with the next event.
+}
+
+// The game's pad from the held one: SELECT left out while a load's chord holds it (chord.h).
+void set_pad(uint32_t held) {
+  const uint32_t pad = g_chord.pad(held, kPadSelect);
+  if (pad == g_sample.pad) return;
+  g_sample.pad = pad;
+  LOG("input: pad 0x%03x", unsigned(pad));
+  publish();
 }
 
 }  // namespace
 
 void input_attach(boundary::Control* control) {
-  __atomic_store_n(&g_control, control, __ATOMIC_RELEASE);
+  std::lock_guard<std::mutex> l(g_mu);
+  g_control = control;
 }
 
 void input_place(int x, int y, int w, int h, int width) {
@@ -49,11 +74,35 @@ void input_place(int x, int y, int w, int h, int width) {
 }
 
 extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_pad(JNIEnv*, jclass, jint bits) {
-  const uint32_t pad = uint32_t(bits) & boundary::kPadMask;
-  if (pad == g_sample.pad) return;
-  g_sample.pad = pad;
-  LOG("input: pad 0x%03x", unsigned(pad));
-  publish();
+  g_pad_held = uint32_t(bits) & boundary::kPadMask;
+  set_pad(g_pad_held);
+}
+
+// ROADMAP item 131 (chord.h): Input.java's L3 (0) and R3 (1), pressed or released, on the UI
+// thread: a mark, R3's counter, or a savestate's save or load for the render thread
+// (app.cpp, state_want), which asks the guest at its next frame.
+extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_thumb(JNIEnv* env, jclass cls,
+                                                                       jint which, jboolean down) {
+  const bool select = (g_pad_held & kPadSelect) != 0;
+  switch (g_chord.click(int(which), down != 0, select)) {
+    case ChordAction::kNone:
+      break;
+    case ChordAction::kMark:
+      Java_dev_oot3dnative_app_Input_mark(env, cls);
+      break;
+    case ChordAction::kCounter:
+      Java_dev_oot3dnative_app_Input_counter(env, cls);
+      break;
+    case ChordAction::kSave:
+      LOG("input: L3+R3: save the state");
+      state_want(boundary::kStateSave);
+      break;
+    case ChordAction::kLoad:
+      LOG("input: SELECT+L3+R3: load the state; SELECT is kept from the game until it is released");
+      set_pad(g_pad_held);  // SELECT taken back from the game
+      state_want(boundary::kStateLoad);
+      break;
+  }
 }
 
 extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_touch(JNIEnv*, jclass,
@@ -90,7 +139,8 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_stick(JNIEnv*, 
 // the frame it reads it (runtime/shared/boundary.h, "Marks"). Before the boundary exists there is
 // no run to mark.
 extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_mark(JNIEnv*, jclass) {
-  boundary::Control* c = __atomic_load_n(&g_control, __ATOMIC_ACQUIRE);
+  std::lock_guard<std::mutex> l(g_mu);
+  boundary::Control* c = g_control;
   if (c == nullptr) {
     LOG("input: mark: no run to mark");
     return;
@@ -112,7 +162,8 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_system(JNIEnv*, 
     LOG("FAIL system event %d: not HOME or SLEEP, not sent", int(event));
     return;
   }
-  boundary::Control* c = __atomic_load_n(&g_control, __ATOMIC_ACQUIRE);
+  std::lock_guard<std::mutex> l(g_mu);
+  boundary::Control* c = g_control;
   if (c == nullptr) {
     LOG("system event %s: no run to tell", name);
     return;
