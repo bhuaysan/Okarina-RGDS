@@ -14,7 +14,7 @@ The fake claude acts per task id (read from the prompt, or on --resume from the 
   107 a gate that prints PREFLIGHT: PASS and exits 1 once: red, merged on the second attempt.
 Then: the main checkout on another branch stops the loop with nothing merged; the loop run from a
 directory outside the repository merges (the merge lock is the repository's, not the cwd's); a loop
-interrupted during the gate leaves the main checkout without a half-done merge.
+interrupted during the gate (SIGINT, SIGTERM, SIGHUP) leaves the main checkout without a half-done merge.
 """
 import json
 import os
@@ -88,7 +88,7 @@ if tid in ("105", "106"):
 if tid == "107":
     commit("src/liar.txt", "honest\n" if retry else "liar\n", "feat: 107")
     emit("done")
-if tid in ("201", "301", "401"):
+if tid in ("201", "301", "401", "501", "601"):
     commit("src/ok-%s.txt" % tid, "ok\n", "feat: %s" % tid)
     emit("done")
 sys.exit(1)
@@ -204,21 +204,23 @@ def main(work, loop):
           f"the loop run from outside the repository merges: exit {r.returncode}, "
           f"{state(pkg2).get('201', {}).get('status')}: {r.stderr.strip().splitlines()[-1:] if r.stderr else ''}")
 
-    # Interrupted (Ctrl-C in its tmux pane) while the gate runs on the merged tree.
-    mark = work / "gate-started"
-    pkg4 = package(work, "pkg4", {"401-ok": ("ok task", "plain", "true", "src/*")})
-    p = subprocess.Popen([sys.executable, loop, "run", str(pkg4)], cwd=repo,
-                         env=dict(env, GATE_MARK=str(mark)), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    t0 = time.time()
-    while not mark.exists() and p.poll() is None and time.time() - t0 < 30:
-        time.sleep(0.05)
-    p.send_signal(signal.SIGINT)
-    p.wait(timeout=30)
-    time.sleep(6)  # the gate (its own session) ends
-    merging = (Path(git(repo, "rev-parse", "--absolute-git-dir").strip()) / "MERGE_HEAD").exists()
-    check(mark.exists() and not merging and git(repo, "status", "--porcelain", "--untracked-files=no").strip() == "",
-          f"an interrupted gate leaves no half-done merge in the main checkout: MERGE_HEAD {merging}")
-    git(repo, "merge", "--abort", check=False)
+    # Interrupted while the gate runs on the merged tree: Ctrl-C in its tmux pane (SIGINT), the
+    # pane or session killed (SIGHUP), a kill or shutdown (SIGTERM).
+    for sig, tid in ((signal.SIGINT, "401"), (signal.SIGTERM, "501"), (signal.SIGHUP, "601")):
+        mark = work / f"gate-started-{tid}"
+        pkgi = package(work, f"pkg{tid}", {f"{tid}-ok": ("ok task", "plain", "true", "src/*")})
+        p = subprocess.Popen([sys.executable, loop, "run", str(pkgi)], cwd=repo,
+                             env=dict(env, GATE_MARK=str(mark)), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        t0 = time.time()
+        while not mark.exists() and p.poll() is None and time.time() - t0 < 30:
+            time.sleep(0.05)
+        p.send_signal(sig)
+        p.wait(timeout=30)
+        time.sleep(6)  # the gate (its own session) ends
+        merging = (Path(git(repo, "rev-parse", "--absolute-git-dir").strip()) / "MERGE_HEAD").exists()
+        check(mark.exists() and not merging and git(repo, "status", "--porcelain", "--untracked-files=no").strip() == "",
+              f"{sig.name} during the gate leaves no half-done merge in the main checkout: MERGE_HEAD {merging}")
+        git(repo, "merge", "--abort", check=False)
 
     if fails:
         print(f"LOOP FALSIFY: FAIL {len(fails)} of {cases}")
