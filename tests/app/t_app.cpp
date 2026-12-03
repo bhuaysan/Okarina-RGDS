@@ -441,6 +441,14 @@ int ring_at_start(const char* line) {
   return p != nullptr ? atoi(p + 6) : -1;
 }
 
+// The blit's uniforms as present() sets them (fake::blit_draws, blit.h): every draw is the top's
+// (texture tx x ty on its 640x384 place, reduce rt) or the bottom's (bx x by on its 640x480,
+// reduce 0), each screen drawn at least once. Item 111's claim: reduce is 1 only for the 2x top.
+bool blits_are(int tx, int ty, int rt, int bx, int by) {
+  const int top = fake::blit_draws(tx, ty, 640, 384, rt), bottom = fake::blit_draws(bx, by, 640, 480, 0);
+  return top > 0 && bottom > 0 && top + bottom == fake::blit_draws(-1, -1, -1, -1, -1);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1429,6 +1437,7 @@ int main(int argc, char** argv) {
     const char* frag = fake::blit_fragment();
     check(frag != nullptr && strcmp(frag, blit::kFragment) == 0, "the blit's fragment shader is not blit.h's");
     check(!targets::native_screens && fake::log_lines("native:") == 0, "native is on without the extra");
+    check(blits_are(240, 400, 0, 240, 320), "the 1x screens are not blitted with reduce 0 at their places");
   } else if (strcmp(g_case, "native-layout") == 0) {
     // --ei native 1 sets the renderer's switch (targets.h) and the screens, now at the panels'
     // size (the fake's textures 384x640 and 480x640), are drawn 1:1 at the ship layout's places;
@@ -1449,6 +1458,7 @@ int main(int argc, char** argv) {
     check(fake::log_lines("input: bottom screen 320x240 drawn at x=0 y=0 size 640x480 takes the "
                           "touches") == 1,
           "touch is not given the bottom screen's 640x480 placement");
+    check(blits_are(384, 640, 0, 480, 640), "the panels' images are not blitted with reduce 0 at their places");
     targets::native_screens = false;
   } else if (strcmp(g_case, "native-twice") == 0) {
     // ROADMAP item 111 (D45): --ei native 2 sets both renderer switches (targets.h); the top's
@@ -1470,6 +1480,8 @@ int main(int argc, char** argv) {
     check(fake::log_lines("input: bottom screen 320x240 drawn at x=0 y=0 size 640x480 takes the "
                           "touches") == 1,
           "touch is not given the bottom screen's 640x480 placement");
+    check(blits_are(480, 800, 1, 480, 640),
+          "the 2x top is not blitted reduced onto 640x384, or the bottom's 640x480 not with reduce 0");
     targets::native_screens = targets::twice_screens = false;
   } else if (strcmp(g_case, "native-off") == 0) {
     // Any --ei native but 1 and 2 leaves the switches off, as no extra does: 3 and -1, one run each.
@@ -1486,6 +1498,7 @@ int main(int argc, char** argv) {
       check(fake::log_wait("present top screen on display 2 surface 640x480 image 400x240 at x=0 "
                            "y=48 size 640x384", 0, from) != nullptr,
             "the top screen is not the 1x image with --ei native other than 1");
+      check(fake::blit_draws(-1, -1, -1, -1, 1) == 0, "a blit was reduced with --ei native other than 1 and 2");
       for (int i = 0; i < 100 && running(); ++i) usleep(10000);
       stop();
     }

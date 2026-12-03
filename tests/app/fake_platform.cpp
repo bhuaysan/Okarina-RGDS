@@ -563,11 +563,43 @@ void GL_APIENTRY glActiveTexture(GLenum) {}
 void GL_APIENTRY glBindTexture(GLenum, GLuint) {}
 void GL_APIENTRY glBindSampler(GLuint, GLuint) {}
 void GL_APIENTRY glUseProgram(GLuint) {}
-void GL_APIENTRY glUniform1i(GLint, GLint) {}
-void GL_APIENTRY glUniform2i(GLint, GLint, GLint) {}
-GLint GL_APIENTRY glGetUniformLocation(GLuint, const GLchar*) { return 0; }
+// The blit's uniforms (blit.h: size, place, reduce) at locations 1, 2, 3, the rest at 0; each
+// glDrawArrays records the values set (fake::blit_draws).
+std::mutex g_uniform_mutex;
+int g_uniform[4][2];
+std::vector<std::vector<int>> g_draws;
+void GL_APIENTRY glUniform1i(GLint at, GLint v) {
+  std::lock_guard<std::mutex> lock(g_uniform_mutex);
+  if (at > 0 && at < 4) g_uniform[at][0] = v;
+}
+void GL_APIENTRY glUniform2i(GLint at, GLint v0, GLint v1) {
+  std::lock_guard<std::mutex> lock(g_uniform_mutex);
+  if (at > 0 && at < 4) g_uniform[at][0] = v0, g_uniform[at][1] = v1;
+}
+GLint GL_APIENTRY glGetUniformLocation(GLuint, const GLchar* name) {
+  if (strcmp(name, "size") == 0) return 1;
+  if (strcmp(name, "place") == 0) return 2;
+  if (strcmp(name, "reduce") == 0) return 3;
+  return 0;
+}
 void GL_APIENTRY glBindVertexArray(GLuint) {}
-void GL_APIENTRY glDrawArrays(GLenum, GLint, GLsizei) {}
+void GL_APIENTRY glDrawArrays(GLenum, GLint, GLsizei) {
+  std::lock_guard<std::mutex> lock(g_uniform_mutex);
+  g_draws.push_back({g_uniform[1][0], g_uniform[1][1], g_uniform[2][0], g_uniform[2][1], g_uniform[3][0]});
+}
+namespace fake {
+int blit_draws(int sx, int sy, int pw, int ph, int reduce) {
+  std::lock_guard<std::mutex> lock(g_uniform_mutex);
+  const int want[5] = {sx, sy, pw, ph, reduce};
+  int n = 0;
+  for (const std::vector<int>& d : g_draws) {
+    bool match = true;
+    for (int i = 0; i < 5; ++i) match = match && (want[i] == -1 || want[i] == d[size_t(i)]);
+    n += match;
+  }
+  return n;
+}
+}  // namespace fake
 void GL_APIENTRY glFinish(void) {}
 GLenum GL_APIENTRY glGetError(void) { return g_error.exchange(GL_NO_ERROR); }
 void GL_APIENTRY glGetIntegerv(GLenum, GLint* data) { *data = 0; }
