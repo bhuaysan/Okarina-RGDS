@@ -148,13 +148,31 @@ void at_spawn(int* nice_calls, int* affinity_calls);
 // the first refresh it can reach); (3) each frame one refresh after the one (1) would show it at;
 // (4) as (1), but every compositor timing query fails (EGL_FALSE).
 // Round 151: (5) as (1), but every 20th frame of a surface (ids 20, 40, ...) two refreshes later.
+// ROADMAP item 111 (a): (6) as (1), but of a surface's frames given a presentation time the 9th,
+// 10th and 11th of every 10 (counting from 1: 9, 10, 11, 19, 20, 21, ...) are shown a refresh
+// earlier, later and earlier than (1) would: an early picture, a late one, an early one.
 void present_queue(int mode);
 int presentation_times(int64_t* out, int max);
+// ROADMAP item 111 (a): how many times app.cpp asked the frame timestamps (eglGetFrameTimestamps
+// or its supported query) for a name other than the display present time (0x343A).
+int timestamp_names_asked();
 // eglChooseConfig returns the configs `first` to `n` - 1 (n 1-3, default 3; first default 0) of
 // 10/10/10/2, 8/8/8/8, 8/8/8/0 (R/G/B/A) in that order; window_config() is the index of the one
 // the last window surface was made with (-1: none yet).
 void configs(int n, int first = 0);
 int window_config();
+// ROADMAP item 109: with frame_timestamps, EGL_RENDERING_COMPLETE_TIME_ANDROID is supported and
+// each frame's rendering completes `ms` after its swap (pending until then), and the frame is
+// shown no earlier than that (as if swapped then); -1 (the default):
+// not supported.
+void render_done(int ms);
+// ROADMAP item 109: with frame_timestamps, the compositor's times (latch, first and last
+// composition start, first composition GPU finished; 0x3436-0x3439) are supported: a frame is
+// latched and composed kLatency before the refresh present_queue would show it at; (1) the display
+// composes it (GPU finished 0); (2) the GPU does, finishing 2 ms after the start; (3) the GPU does,
+// finishing 5 ms after that refresh, and the frame is shown a refresh later. 0 (the default): not
+// supported.
+void compositor(int mode);
 
 // Round 149: the text of the last fragment shader compiled (nullptr before): the blit's.
 const char* blit_fragment();
