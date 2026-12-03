@@ -175,7 +175,9 @@ def main(work):
     check(git(repo, "status", "--porcelain").strip() == "", "the main checkout is clean after the run")
 
     wts = git(repo, "worktree", "list", "--porcelain")
-    kept = sorted(re.findall(r"worktree .*/(loop-(?:round|review)-\d+)", wts))
+    # Anchored at the line's end: run inside a loop worktree, the throwaway repository's own path
+    # holds ".../worktrees/loop-round-NNN/..." too.
+    kept = sorted(re.findall(r"^worktree .*/(loop-(?:round|review)-\d+)$", wts, re.M))
     check(kept == ["loop-review-48", "loop-round-44", "loop-round-48"],
           f"only the blocked tasks' worktrees are kept: {kept}")
     branches = git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/").split()
