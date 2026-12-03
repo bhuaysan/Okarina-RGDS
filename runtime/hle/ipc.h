@@ -19,6 +19,9 @@ enum ServiceId : uint32_t {
   kServiceY2r = 10,
 };
 
+// VRAM, mapped read-only for the game; only GSP writes it (ipc_gsp.cpp gsp_vram_map, RequestDMA).
+constexpr uint32_t kVram = 0x1F000000, kVramSize = 0x600000;
+
 constexpr uint32_t ipc_header(uint32_t command, uint32_t normal, uint32_t translate) {
   return (command << 16) | (normal << 6) | translate;
 }

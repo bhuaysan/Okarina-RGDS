@@ -20,6 +20,8 @@ T=${STATE_DIR:-build/state-hostile}
 rm -rf "$T"
 mkdir -p "$T"
 img=$FX/t_state_memory.elf
+SRC=$T/src/guest.bin   # the state hostile() changes
+ARGS=                  # the options a load of it needs besides --state-load
 fail=0
 checks=0
 sh tools/run-guest.sh "$img" 30 "$G" --gx-hash 1 --state-save-at 2 "$T/src" >"$T/src.log" 2>&1
@@ -42,12 +44,15 @@ while at < len(d):
         for off,v in zip(offs,vals): struct.pack_into('<I',d,at+8+off,v)
         break
     i += tt == t; at+=8+n
-open(sys.argv[2]+'/guest.bin','wb').write(d)" "$T/src/guest.bin" "$T/$1" "$2" "$3" "$4" "$5"
+open(sys.argv[2]+'/guest.bin','wb').write(d)" "$SRC" "$T/$1" "$2" "$3" "$4" "$5"
   judge "$1" "$6" "${7:-}"
 }
 # judge <name> <what> <reason>: load $T/<name>; it must end by name, its FAIL line with <reason>.
 judge() {
-  (ulimit -c 0; sh tools/run-guest.sh "$img" 30 "$G" --gx-hash 1 --state-load "$T/$1" >"$T/$1.log" 2>&1)
+  # Its own empty save directory: a load copies the state's save files there.
+  mkdir -p "$T/$1.sd"
+  # shellcheck disable=SC2086
+  (ulimit -c 0; sh tools/run-guest.sh "$img" 30 "$G" --gx-hash 1 $ARGS --save-dir "$T/$1.sd" --state-load "$T/$1" >"$T/$1.log" 2>&1)
   rc=$?
   if [ "$rc" -eq 2 ] && grep -a '^guest: FAIL state-load: ' "$T/$1.log" | grep -aqF -- "$3" &&
      ! grep -aq '^debug: \|^guest: STATE loaded' "$T/$1.log"; then
@@ -64,6 +69,9 @@ hostile sp 8 0 $((336 + 0x34)) 0x50000000 "a thread's sp outside guest memory" "
 # OBJECT #5 is t_state_memory's GSP block (kind 5, memory block); b is the word at offset 12.
 hostile shared 4 5 12 0x50000000 "the GSP block mapped outside guest memory" "memory block 5 is mapped at 0x50000000"
 # MEMORY: commit total, then the linear heap's end.
+# HANDLES: the next handle value at the first one handed out, which a stored handle has (round
+# 182's non-blocker: the counter would hand it out again).
+hostile handle_next 6 0 0 0x10000 "a handle counter at or below a stored handle" "handle record 0 is malformed"
 hostile linear 3 0 4 0x50000000 "the linear heap's end outside guest memory" "the linear heap's end 0x50000000"
 
 # The further address-valued fields (the fix's commit body lists every field and its check).
@@ -87,7 +95,8 @@ hostile stack_top 8 1 324 0x50000000 "a thread's stack top outside guest memory"
 # (whose c would be a host descriptor).
 hostile block_size 4 5 8 0x50000000 "a memory block larger than the shared-block area" "memory block 5 has the size 0x50000000"
 hostile block_at 4 5 12 0x10001000 "a memory block mapped where no range is" "memory block 5 is mapped at 0x10001000"
-hostile session 4 2 8 4 "an fs file session" "object 2 is a session of service 4"
+hostile session 4 2 8 4 "an fs file session no OpenFile made" "object 2 is an fs:USER file no OpenFile could have left"
+hostile service 4 2 8 11 "a session of a service srv: does not hand out" "object 2 is a session of service 11"
 # MEMORY: the linear heap's end below the stored linear range 0x14000000+0x3000, and unaligned.
 hostile linear_low 3 0 4 0x14001000 "the linear heap's end below a stored linear range" "range 0x14000000+0x3000 is not one a run could have mapped"
 hostile linear_odd 3 0 4 0x14003800 "the linear heap's end not page-aligned" "the linear heap's end 0x14003800"
@@ -102,8 +111,9 @@ hostile pages 2 0 0 0x50000000 "pages outside every range" "pages at 0x50000000"
 # RANGE #2, the thread-local area (command buffers): stored read-only without contents.
 hostile tls_ro 1 2 8,12 0,0 "the thread-local area stored read-only" "range 0x1ff82000+0x2000 is mapped here but not in the state"
 # The GSP block (round 182's re-review): OBJECT c 1 (MapMemoryBlock's read-only right), its
-# RANGE stored read-only without contents and its PAGES dropped, so that every other check
-# holds; gsp::Gpu's VBlank queue write would fault in host code (exit 139).
+# RANGE stored read-only (with its contents: a read-only block of the shared-block area is
+# HID's kind, whose bytes are stored), so that every other check holds; gsp::Gpu's VBlank
+# queue write would fault in host code (exit 139).
 mkdir -p "$T/gsp_ro"
 python3 -c "
 import struct,sys
@@ -119,9 +129,146 @@ assert addr != 0
 struct.pack_into('<I',d,o+8+16,1)                      # c: read-only
 for at,t,n in recs:
     if t == 1 and struct.unpack_from('<II',d,at+8) == (addr,size):
-        struct.pack_into('<II',d,at+8+8,0,0)           # writable 0, contents 0
-for at,n in reversed([(at,n) for at,t,n in recs if t == 2 and struct.unpack_from('<I',d,at+8)[0] == addr]):
-    del d[at:at+8+n]
+        struct.pack_into('<II',d,at+8+8,0,1)           # writable 0, contents 1
 open(sys.argv[2],'wb').write(d)" "$T/src/guest.bin" "$T/gsp_ro/guest.bin"
 judge gsp_ro "the GSP block stored read-only" "the gsp::Gpu shared block is not read-write"
+
+# The services' records (round 184). source <name> <program> <frame> [options]: its state at that
+# frame becomes the one hostile() changes, loaded with the same options.
+source_state() {
+  n=$1; img=$FX/$2.elf; f=$3; shift 3
+  ARGS="--romfs $FX/romfs.bin:0x1000:0x1800 $*"
+  mkdir -p "$T/$n.save"
+  # shellcheck disable=SC2086
+  sh tools/run-guest.sh "$img" 30 "$G" --gx-hash 1 $ARGS --save-dir "$T/$n.save" --state-save-at "$f" "$T/$n" >"$T/$n.log" 2>&1
+  SRC=$T/$n/guest.bin
+  [ -f "$SRC" ] || { echo "FAIL: no state of $2 at frame $f"; grep -a '^guest: STATE' "$T/$n.log"; fail=1; }
+}
+# hid:USER (record 12, StateHid): f_hid_input with its input script, at frame 5. Words: 0 the
+# block, 4-20 the events, 24 pad, 28 circle pad, 40 accelerometer on, 48 script lines, 52 the
+# next line, 56 anchors, 64 the frame of the last input, 68/72 touch, 80 the script's hash.
+source_state hid f_hid_input 5 --frames 10 --input-script tests/guest/f_hid_input.input
+hostile hid_block 12 0 0 0x7FFF "the HID block an object that is not there" "the hid:USER record is malformed"
+hostile hid_event 12 0 4 0xFFFFFFFF "a HID block without its events" "the hid:USER record is malformed"
+hostile hid_pad 12 0 24 0x1000 "a pad bit no button has" "the hid:USER record is malformed"
+hostile hid_cpad 12 0 28 0x9D "a circle pad out of range" "the hid:USER record is malformed"
+hostile hid_accel 12 0 40 2 "the accelerometer flag 2" "the hid:USER record is malformed"
+hostile hid_next 12 0 52 0x7FFFFFFF "the script's next line past its end" "the hid:USER record is malformed"
+hostile hid_now 12 0 64 0x7FFFFFFF "the last input's frame after the state's" "the hid:USER record is malformed"
+hostile hid_touch 12 0 68,72 320,1 "a touch off the screen" "the hid:USER record is malformed"
+hostile hid_script 12 0 80 0 "another input script" "saved with another --input-script"
+hostile hid_lines 12 0 48 100 "another number of script lines" "saved with another --input-script"
+hostile hid_anchors 12 0 56 1 "an anchor count without its HIDANCHOR records" "the hid:USER record's anchors are not its HIDANCHOR records"
+hostile hid_touch_y 12 0 68,72 0x00F00000,1 "a touch below the screen (y 240)" "the hid:USER record is malformed"
+# APT:U (record 10, StateApt): f_apt_notify at frame 3. Words: 0 the lock, 4/8 the events, 12
+# Enable, 20 the parameter's command, 24 the notification, 28-40 the sleep and HOME flags.
+source_state apt f_apt_notify 3 --frames 7 --input-script tests/guest/f_apt_notify.input
+hostile apt_event 10 0 4 0xFFFFFFFF "one of Initialize's two events" "the APT:U record is malformed"
+hostile apt_lock 10 0 0 0x7FFF "a lock that is not there" "the APT:U record is malformed"
+hostile apt_flag 10 0 12 2 "the Enable flag 2" "the APT:U record is malformed"
+hostile apt_command 10 0 20 2 "a parameter command APT never sets" "the APT:U record is malformed"
+hostile apt_notified 10 0 24 2 "a notification APT never queues" "the APT:U record is malformed"
+# objreset <name> <record type> <offset> <reset>: the event whose object index is the word at that
+# offset of the service's record gets that reset type (OBJECT a; threads.h: 0 ONESHOT, 1 STICKY).
+objreset() {
+  mkdir -p "$T/$1"
+  python3 -c "
+import struct,sys
+d=bytearray(open(sys.argv[1],'rb').read()); at=24; recs=[]
+while at < len(d):
+    t,n=struct.unpack_from('<II',d,at); recs.append((at,t,n)); at+=8+n
+    if t == 0: break
+svc=[at for at,t,n in recs if t == int(sys.argv[3])][0]
+idx=struct.unpack_from('<I',d,svc+8+int(sys.argv[4]))[0]
+o=[at for at,t,n in recs if t == 4][idx]
+struct.pack_into('<I',d,o+8+8,int(sys.argv[5]))
+open(sys.argv[2]+'/guest.bin','wb').write(d)" "$SRC" "$T/$1" "$2" "$3" "$4"
+}
+objreset apt_oneshot 10 4 0
+judge apt_oneshot "Initialize's notification event ONESHOT (apt_event makes it STICKY)" "the APT:U record is malformed"
+# dsp::DSP (record 14, StateDsp; 15, StateDspInput, 24 of them): t_dsp_mix_adpcm at frame 1.
+# StateDsp words: 4 memory mapped, 12 the semaphore event, 16 the pipe's tail, 36 the master
+# volume (f32). StateDspInput: 208 the playing buffer (address, samples, ...), 228 has_buffer,
+# 244 the buffer-id flag, 248 decoded (s64).
+source_state dsp t_dsp_mix_adpcm 1
+hostile dsp_memory 14 0 4 0 "DSP memory stored though the DSP says it is not mapped" "range 0x1ff00000+0x80000 is not one a run could have mapped"
+hostile dsp_event 14 0 12 0x7FFF "a semaphore event that is not there" "the dsp::DSP record is malformed"
+hostile dsp_pipe 14 0 16 33 "more of the pipe left than it holds" "the dsp::DSP record is malformed"
+hostile dsp_volume 14 0 36 0x7FC00000 "a master volume that is not a number" "the dsp::DSP record is malformed"
+hostile dsp_samples 15 0 228,212 1,0 "an input playing a buffer of 0 samples" "the dsp::DSP input 0 is malformed"
+hostile dsp_decoded 15 0 228,212,248,252 1,10,10,0 "an input decoded past its buffer's end" "the dsp::DSP input 0 is malformed"
+hostile dsp_flag 15 3 244 2 "a buffer-id flag 2" "the dsp::DSP input 3 is malformed"
+mkdir -p "$T/dsp_count"
+python3 -c "
+import struct,sys
+d=bytearray(open(sys.argv[1],'rb').read()); at=24
+while at < len(d):
+    t,n=struct.unpack_from('<II',d,at)
+    if t == 15: del d[at:at+8+n]; break
+    at+=8+n
+open(sys.argv[2],'wb').write(d)" "$SRC" "$T/dsp_count/guest.bin"
+judge dsp_count "23 DSPINPUT records" "fewer DSPINPUT records than the DSP has inputs"
+# duprec <name> <type> <copies>: the first record of that type followed by that many copies of
+# itself (a count past what the load's tables hold must end by name, not write past them).
+duprec() {
+  mkdir -p "$T/$1"
+  python3 -c "
+import struct,sys
+d=bytearray(open(sys.argv[1],'rb').read()); at=24
+while at < len(d):
+    t,n=struct.unpack_from('<II',d,at)
+    if t == int(sys.argv[3]): d[at:at]=d[at:at+8+n]*int(sys.argv[4]); break
+    at+=8+n
+open(sys.argv[2]+'/guest.bin','wb').write(d)" "$SRC" "$T/$1" "$2" "$3"
+}
+duprec dsp_more 15 1
+judge dsp_more "25 DSPINPUT records" "more DSPINPUT records than the DSP has inputs"
+hostile dsp_decoded_low 15 0 228,212,248,252 1,10,0xFFFFFFFE,0xFFFFFFFF "an input decoded to sample -2" "the dsp::DSP input 0 is malformed"
+# fs:USER (record 16, StateFs: 16 u64 archive handles, then the next one at 128; 17, StateFsFile:
+# the session's object index, then at 8 its name) and y2r:u (18): t_state_services at frame 3,
+# with /st.bin open for writing (object 7) and the RomFS open (object 8). A case that changes
+# the state's directory copies it whole first (hostile() writes only guest.bin).
+source_state fs t_state_services 3
+cp "$T/fs/savedata/st.bin" "$T/st.bin.keep"
+withsave() { mkdir -p "$T/$1/savedata" && cp "$T/st.bin.keep" "$T/$1/savedata/st.bin"; }
+hostile fs_archive 16 0 0 7 "an archive handle OpenArchive has not handed out yet" "the fs:USER record is malformed"
+hostile fs_next 16 0 128 0 "the next archive handle 0" "the fs:USER record is malformed"
+withsave fsfile_name; hostile fsfile_name 17 0 8 0x2f2e2e2f "a save file named /../" "an FSFILE record is malformed"
+withsave fsfile_object; hostile fsfile_object 17 0 0 8 "the RomFS session named as a save file" "an FSFILE record is malformed"
+withsave fs_flags; hostile fs_flags 4 8 8,12,16 4,12,0 "the RomFS opened for writing" "object 8 is an fs:USER file no OpenFile could have left"
+hostile y2r_flag 18 0 0 2 "the y2r:u driver flag 2" "the y2r:u record is malformed"
+withsave fs_twice; hostile fs_twice 16 0 0,8,128 1,1,2 "one archive handle open twice" "the fs:USER record is malformed"
+# A name without its leading "/": the reopen path "<save-dir>/savedata" + name would be a file
+# beside savedata/ ("savedataXst.bin"), which the state's directory also holds here.
+withsave fsfile_noslash; cp "$T/st.bin.keep" "$T/fsfile_noslash/savedataXst.bin"
+hostile fsfile_noslash 17 0 8 0x2E747358 "a save file name without its slash" "an FSFILE record is malformed"
+if [ -e "$T/fsfile_noslash.sd/savedataXst.bin" ]; then echo "FAIL: fsfile_noslash: a file was made beside savedata/"; fail=1; fi
+withsave fsfile_many; duprec fsfile_many 17 1100
+judge fsfile_many "1101 FSFILE records (the table holds 1024)" "too many FSFILE records"
+# The open save file's FSFILE record dropped: its session would write to a stored descriptor.
+mkdir -p "$T/fs_unnamed/savedata" && cp "$T/st.bin.keep" "$T/fs_unnamed/savedata/st.bin"
+python3 -c "
+import struct,sys
+d=bytearray(open(sys.argv[1],'rb').read()); at=24
+while at < len(d):
+    t,n=struct.unpack_from('<II',d,at)
+    if t == 17: del d[at:at+8+n]; break
+    at+=8+n
+open(sys.argv[2],'wb').write(d)" "$SRC" "$T/fs_unnamed/guest.bin"
+judge fs_unnamed "an open save file without its name" "object 7 is an fs:USER file no OpenFile could have left"
+# The state's save files: the open one missing; a name OpenFile could not have made.
+mkdir -p "$T/fs_missing" && cp "$SRC" "$T/fs_missing/guest.bin" && mkdir -p "$T/fs_missing/savedata"
+judge fs_missing "an open save file not among its save files" "an open save file (FSFILE) is not in the state's savedata/"
+mkdir -p "$T/fs_badname" && cp -R "$T/fs/." "$T/fs_badname/" && : >"$T/fs_badname/savedata/a b"
+judge fs_badname "a save file named 'a b'" "the state's savedata/ holds something OpenFile could not have made"
+# A --save-dir that already holds a save file: the load would mix the two; nothing is copied.
+mkdir -p "$T/fs_full.sd/savedata" && echo keep >"$T/fs_full.sd/savedata/other.bin" && cp -R "$T/fs/." "$T/fs_full/"
+judge fs_full "a --save-dir holding a save file" "--save-dir's savedata/ holds files"
+if [ "$(cat "$T/fs_full.sd/savedata/other.bin")" != keep ] || [ -e "$T/fs_full.sd/savedata/st.bin" ]; then
+  echo "FAIL: fs_full: the refused load changed the --save-dir"; fail=1
+fi
+# The RomFS open and no --romfs given to the load.
+cp -R "$T/fs/." "$T/fs_romfs/"
+ARGS=
+judge fs_romfs "the RomFS open and no --romfs" "the state has the RomFS open: give --romfs"
 if [ "$fail" -eq 0 ]; then echo "STATE-HOSTILE: PASS $checks checks"; else echo "STATE-HOSTILE: FAIL"; exit 1; fi

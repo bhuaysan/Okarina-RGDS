@@ -3,7 +3,8 @@
 // Command headers:
 // docs/reference/Filesystem services - 3dbrew.html; request and reply of each command: its own
 // saved page. Only the commands the game's own run has asked for are answered.
-// HLE-STATUS [fs:USER] partial: RomFS read in place; SaveData as a host directory (D11)
+// HLE-STATUS [fs:USER] partial: RomFS read in place; SaveData as a host directory (D11); savestate: stored, the save files copied, an open one reopened by its name
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -14,6 +15,7 @@
 
 #include "handles.h"
 #include "ipc.h"
+#include "state.h"
 
 #include "svc_handlers.h"
 
@@ -334,10 +336,15 @@ void fs_request(uint32_t* cmd) {
         close(fd);
         hle_stop("OpenFile: %s is not a file", path);
       }
+      // Its name, "/" and the name, for a savestate: a load reopens the file by it (KObject::p,
+      // freed by Close).
+      char* kept = strdup(name);
+      if (kept == nullptr) hle_stop("OpenFile: out of memory");
       KObject* file = object_new(ObjKind::session);
       file->a = kServiceFsFile;
       file->b = flags << 1;         // its open flags; bit 0 is set by Close
       file->c = uint32_t(fd) + 1;   // a save file; 0 is the RomFS image
+      file->p = kept;
       // Reply (the page, Response): header, result, the moved-handle descriptor, the handle.
       cmd[0] = ipc_header(0x802, 1, 2);
       cmd[1] = 0;   // result
@@ -460,10 +467,126 @@ void fs_file_request(KObject* file, uint32_t* cmd) {
     case 0x08080000:  // Close (docs/reference/FSFile_Close - 3dbrew.html): header and result
       file->b |= 1;
       if (file->c != 0) close(int(file->c - 1));   // a save file's host descriptor
+      free(file->p);
+      file->p = nullptr;
       cmd[0] = ipc_header(0x808, 1, 0);
       cmd[1] = 0;   // result
       return;
     default:
       hle_stop("service fs:USER file command 0x%08x", unsigned(cmd[0]));
   }
+}
+
+// --- savestates (state.h, docs/savestate.md) -------------------------------------------------
+// Stored: the open archives and the next archive handle; each open save file's name (its session
+// is an OBJECT record: flags in b; its host descriptor is not stored). The save files themselves
+// are copied into the state (<dir>/savedata/, state.cpp), and a load copies them into its own
+// --save-dir, which must not hold any yet, and reopens every open save file by its name with its
+// flags. The RomFS image is the loading run's own --romfs.
+namespace {
+// A name OpenFile admits (its loop above): "/" and 1 to 254 letters, digits, '_', '-' and '.'
+// (not first).
+bool name_ok(const char* name, size_t max) {
+  const size_t n = strnlen(name, max);
+  if (n < 2 || n >= max || n > 255 || name[0] != '/') return false;
+  for (size_t i = 1; i < n; ++i) {
+    const char c = name[i];
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ||
+          c == '-' || (c == '.' && i > 1)))
+      return false;
+  }
+  return true;
+}
+char g_fs_why[512];
+}  // namespace
+
+const char* fs_save_dir() { return g_save_dir; }
+
+const char* fs_savedata_dir() {
+  static char dir[4200];
+  snprintf(dir, sizeof dir, "%s/savedata", g_save_dir);
+  return dir;
+}
+
+bool fs_save_name_ok(const char* name) { return name_ok(name, 257); }
+
+void fs_state_save(StateFs* s) {
+  *s = StateFs{};
+  for (uint32_t i = 0; i < 16; ++i) s->archives[i] = g_archives[i];
+  s->archive_next = g_archive_next;
+}
+
+uint32_t fs_state_files(StateFsFile* out, uint32_t max) {
+  uint32_t n = 0;
+  for (const KObject* o = objects_first(); o != nullptr && n < max; o = o->live_next) {
+    if (o->kind != ObjKind::session || o->a != kServiceFsFile || o->c == 0 || (o->b & 1) != 0) continue;
+    StateFsFile& f = out[n++];
+    f = StateFsFile{};
+    f.object = o->index;
+    snprintf(f.name, sizeof f.name, "%s", static_cast<const char*>(o->p));
+  }
+  return n;
+}
+
+const char* fs_state_check(const StateFs& s, const StateFsFile* files, uint32_t files_n,
+                           const StateObject* objects, uint32_t n) {
+  // Archive handles: OpenArchive hands out g_archive_next and counts up from 1, so every open
+  // one is below the next, and none twice.
+  bool ok = s.archive_next >= 1;
+  for (uint32_t i = 0; ok && i < 16; ++i) {
+    ok = s.archives[i] < s.archive_next;
+    for (uint32_t j = 0; ok && j < i; ++j) ok = s.archives[i] == 0 || s.archives[i] != s.archives[j];
+  }
+  if (!ok) return "the fs:USER record is malformed";
+  for (uint32_t k = 0; k < files_n; ++k) {
+    const StateFsFile& f = files[k];
+    const StateObject* o = f.object < n ? &objects[f.object] : nullptr;
+    if (o == nullptr || o->kind != uint32_t(ObjKind::session) || o->a != kServiceFsFile || o->c == 0 ||
+        (o->b & 1) != 0 || f.pad != 0 || !name_ok(f.name, sizeof f.name))
+      return "an FSFILE record is malformed";
+    for (uint32_t j = 0; j < k; ++j)
+      if (files[j].object == f.object) return "an FSFILE record is malformed";
+  }
+  // Every file session as OpenFileDirectly (RomFS: c 0, Read) or OpenFile (c the descriptor + 1,
+  // Read or Write|Create) makes it, bit 0 set by Close; an open save file has its FSFILE record.
+  for (uint32_t i = 0; i < n; ++i) {
+    const StateObject& o = objects[i];
+    if (o.kind != uint32_t(ObjKind::session) || o.a != kServiceFsFile) continue;
+    const uint32_t flags = o.b >> 1;
+    bool named = false;
+    for (uint32_t k = 0; k < files_n; ++k) named |= files[k].object == i;
+    snprintf(g_fs_why, sizeof g_fs_why, "object %u is an fs:USER file no OpenFile could have left", unsigned(i));
+    if ((flags != 1 && flags != 6) || (o.c == 0 && flags != 1) || (o.c != 0 && (o.b & 1) == 0 && !named))
+      return g_fs_why;
+    if (o.c == 0 && (o.b & 1) == 0 && !fs_romfs_given()) return "the state has the RomFS open: give --romfs";
+  }
+  return nullptr;
+}
+
+const char* fs_state_load(const StateFs& s, const StateFsFile* files, uint32_t files_n,
+                          KObject* const* objects, uint32_t n) {
+  for (uint32_t i = 0; i < 16; ++i) g_archives[i] = s.archives[i];
+  g_archive_next = s.archive_next;
+  // A closed save file keeps a c that is not 0 (it was a save file) and no descriptor.
+  for (uint32_t i = 0; i < n; ++i) {
+    KObject* o = objects[i];
+    if (o->kind == ObjKind::session && o->a == kServiceFsFile && o->c != 0) o->c = 0xFFFFFFFFu;
+  }
+  for (uint32_t k = 0; k < files_n; ++k) {
+    KObject* o = objects[files[k].object];
+    char path[4400];
+    snprintf(path, sizeof path, "%s/savedata%s", g_save_dir, files[k].name);
+    const int mode = (o->b >> 1) == 1 ? O_RDONLY : O_WRONLY | O_CREAT;
+    const int fd = open(path, mode | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0644);
+    struct stat64 st;
+    if (fd < 0 || fstat64(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+      if (fd >= 0) close(fd);
+      snprintf(g_fs_why, sizeof g_fs_why, "cannot reopen the save file %s", path);
+      return g_fs_why;
+    }
+    o->c = uint32_t(fd) + 1;
+    o->p = strdup(files[k].name);
+    if (o->p == nullptr) return "out of memory";
+  }
+  return nullptr;
 }

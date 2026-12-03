@@ -41,8 +41,38 @@ struct StateThread {   // one slot's GuestThread and its final GuestCpu
 struct StateGsp {   // ipc_gsp.cpp: rights, the relay event, the shared block
   uint32_t right, interrupt_event, shared;
 };
-struct StateApt {   // ipc_apt.cpp: its lock
-  uint32_t lock;
+struct StateApt {   // ipc_apt.cpp: its lock, Initialize's events, its flags and values
+  uint32_t lock, notification, resume, enabled, parameter, parameter_command, notified,
+      sleep_query, sleep_accepted, home_prepared, home_away;
+};
+struct StateHid {   // ipc_hid.cpp: block, events, pad, counters, the script's cursors
+  uint32_t shared, events[5], pad, cpad, entry_pad, pad_updates, accel_on, accel_updates;
+  uint32_t script_lines, script_next, anchors, anchor_next, frame_now, touch_xy, touch_down, pad2;
+  uint64_t script_hash;   // of the --input-script (ipc_hid.cpp script_hash); one HIDANCHOR each
+};
+struct StateDsp {   // ipc_dsp.cpp: flags, the pipe's tail, its events, the volumes
+  uint32_t loaded, memory, pipe_event, semaphore_event, pipe_left, pipe_written, signal_due, asleep;
+  uint32_t reply, master_volume, master_volume_set, aux_volume[2], aux_on[2], pad;   // volumes: f32 bits
+};
+struct StateDspInput {   // one of the DSP's 24 inputs (ipc_dsp.cpp DspInput); 24, in order
+  uint32_t active, sync, rate, interpolation, polyphase, filter_enable, format, embedded_flags;
+  uint8_t simple_filter[4], biquad_filter[12], coefficients[32];
+  uint32_t gains[12];       // f32 bits
+  uint32_t buffers[5][5];   // queue 0-3, then the one playing: address, samples, ADPCM data and
+                            // its two flags (8 bytes), id | pending << 16
+  uint32_t has_buffer, position_lo, position_hi, buffer_id, buffer_id_dirty, decoded_lo, decoded_hi;
+  int32_t history[9];       // cur, prev, hist1, hist2, simple_y1, biquad x1, x2, y1, y2
+  uint32_t pad[3];
+};
+struct StateFs {   // ipc_fs.cpp: the open archives' handles (0: none), the next handle
+  uint64_t archives[16], archive_next;
+};
+struct StateFsFile {   // ipc_fs.cpp: an open save file's session (an object index) and its name
+  uint32_t object, pad;
+  char name[256];      // "/" and the name, NUL-terminated
+};
+struct StateY2r {   // ipc_y2r.cpp: DriverInitialize answered, DriverFinalize not yet
+  uint32_t driver;
 };
 struct StateGx {   // ipc_hid.cpp: the --gx-hash fingerprint
   uint64_t hash;
@@ -105,23 +135,46 @@ const char* memory_state_seal(const StateRange* r, uint32_t n, uint32_t commit);
 void linear_heap_end_set(uint32_t end);                             // svc_memory.cpp
 // The linear heap's end, every memory block's size and mapping, and every range this process
 // lacks, against what ControlMemory and MapMemoryBlock could have made.
+// service: a range a service maps itself (DSP memory) that the state may hold, or len 0.
 const char* memory_state_made_check(const StateRange* r, uint32_t n, const StateObject* objects,
-                                    uint32_t objects_n, uint32_t linear_next);
-bool srv_service_opened(uint32_t id);                               // ipc_srv.cpp
-bool gsp_vram_written();                                            // ipc_gsp.cpp
-void gsp_state_account();
+                                    uint32_t objects_n, uint32_t linear_next, StateRange service);
+void gsp_state_account();                                           // ipc_gsp.cpp
 const char* gsp_state_refusal();   // completions pending: never at a pair
 void gsp_state_save(StateGsp* s);
 const char* gsp_state_check(const StateGsp& s, const StateObject* objects, uint32_t n);
 void gsp_state_load(const StateGsp& s, KObject* const* objects);
-bool apt_state_beyond_lock();                                       // ipc_apt.cpp
-void apt_state_account();
+void apt_state_account();                                           // ipc_apt.cpp
 void apt_state_save(StateApt* s);
 const char* apt_state_check(const StateApt& s, const StateObject* objects, uint32_t n);
 void apt_state_load(const StateApt& s, KObject* const* objects);
 bool hid_record_on();                                               // ipc_hid.cpp
+void hid_state_account();
+uint32_t hid_state_anchors();   // this run's --input-script anchors (a state's HIDANCHOR count)
+uint32_t hid_state_save(StateHid* s, uint32_t* anchor_frames);   // the anchors' frames: n
+const char* hid_state_check(const StateHid& s, const uint32_t* anchor_frames, const StateObject* objects,
+                            uint32_t n, uint32_t frames);
+void hid_state_load(const StateHid& s, const uint32_t* anchor_frames, KObject* const* objects);
 void hid_gx_state_save(StateGx* s);
 void hid_gx_state_load(const StateGx& s);
+void dsp_state_account();                                           // ipc_dsp.cpp
+void dsp_state_save(StateDsp* s, StateDspInput* inputs);
+const char* dsp_state_check(const StateDsp& s, const StateDspInput* inputs, const StateObject* objects,
+                            uint32_t n);
+void dsp_state_load(const StateDsp& s, const StateDspInput* inputs, KObject* const* objects);
+bool dsp_state_memory(const StateDsp& s, uint32_t* addr, uint32_t* len);   // mapped: DSP memory
+const char* fs_save_dir();                                          // ipc_fs.cpp: --save-dir
+const char* fs_savedata_dir();
+bool fs_save_name_ok(const char* name);   // "/" and a name OpenFile admits
+void fs_state_save(StateFs* s);
+uint32_t fs_state_files(StateFsFile* out, uint32_t max);   // the open save files (indices numbered)
+const char* fs_state_check(const StateFs& s, const StateFsFile* files, uint32_t files_n,
+                           const StateObject* objects, uint32_t n);
+// After the save files are in --save-dir: every open one reopened with its flags.
+const char* fs_state_load(const StateFs& s, const StateFsFile* files, uint32_t files_n,
+                          KObject* const* objects, uint32_t n);
+void y2r_state_save(StateY2r* s);                                   // ipc_y2r.cpp
+const char* y2r_state_check(const StateY2r& s);
+void y2r_state_load(const StateY2r& s);
 bool capture_active();                                              // capture.cpp
 uint32_t svc_net_sites_seen();                                      // runtime/guest/trap.cpp
 extern "C" [[noreturn]] void guest_resume(uint32_t entry);          // runtime/guest/entry.s

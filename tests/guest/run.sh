@@ -1465,7 +1465,7 @@ fi
 # tests/guest/state.sh: t_state_kinds and t_state_memory saved at every frame and loaded in a new
 # process print the uninterrupted run's lines, byte for byte (and one chained save and load); a
 # state from another image, cut short, of another version or with a record of the wrong size is
-# refused by name; a save while hid:USER is in use is refused and changes nothing else.
+# refused by name; a save while --record-input records is refused and changes nothing else.
 if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$FIX/guest/t_state_memory.elf" ]; then
   set +e
   STATE_DIR="$FIX/state-test" sh tests/guest/state.sh "$FIX/guest/guest" 1 "$FIX/guest" >"$FIX/state.txt" 2>&1
@@ -1484,6 +1484,17 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$
     echo "ok:   savestates: a stored address no run could have stored is refused by name, $(sed -n 's/^STATE-HOSTILE: PASS //p' "$FIX/state-hostile.txt") (tests/guest/state_hostile.sh)"
   else
     echo "FAIL: savestates (tests/guest/state_hostile.sh):"; cat "$FIX/state-hostile.txt"; fail=1
+  fi
+  # tests/guest/state_services.sh: programs using the services saved at their frames and loaded
+  # in a new process (with an empty --save-dir: the state brings the save files) print the
+  # uninterrupted run's lines.
+  set +e
+  STATE_DIR="$FIX/state-services" sh tests/guest/state_services.sh "$FIX/guest/guest" "$FIX/guest" >"$FIX/state-services.txt" 2>&1
+  set -e
+  if grep -q '^STATE-SERVICES: PASS' "$FIX/state-services.txt"; then
+    echo "ok:   savestates of the services: $(sed -n 's/^STATE-SERVICES: PASS //p' "$FIX/state-services.txt") (tests/guest/state_services.sh)"
+  else
+    echo "FAIL: savestates of the services (tests/guest/state_services.sh):"; cat "$FIX/state-services.txt"; fail=1
   fi
 fi
 

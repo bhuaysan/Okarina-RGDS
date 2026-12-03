@@ -1,7 +1,7 @@
 // The applet manager "APT:U" (docs/overnight/023-apt-lock.md). Command headers:
 // docs/reference/NS and APT Services - 3dbrew.html; request and reply of each command: its
 // own saved page. Only the commands the game's own run has asked for are answered.
-// HLE-STATUS [APT:U] partial: start-up (A43, A50, A51); HOME and sleep notifications (round 132); JumpToHomeMenu with an at-once wake-up (round 135); the app's HOME and SLEEP through the boundary (round 138); savestate: only its lock stored, refused once Initialize ran
+// HLE-STATUS [APT:U] partial: start-up (A43, A50, A51); HOME and sleep notifications (round 132); JumpToHomeMenu with an at-once wake-up (round 135); the app's HOME and SLEEP through the boundary (round 138); savestate: stored
 #include <stdio.h>
 #include <string.h>
 
@@ -64,24 +64,60 @@ KObject* apt_event(uint32_t signalled) {
 
 }  // namespace
 
-// --- savestates (state.h, docs/savestate.md): APT's lock is stored, the rest not yet -------
-bool apt_state_beyond_lock() {
-  return g_notification != nullptr || g_resume != nullptr || g_enabled || g_parameter ||
-         g_notified != 0 || g_sleep_query || g_sleep_accepted || g_home_prepared || g_home_away;
+// --- savestates (state.h, docs/savestate.md): every global above, the objects as indices ------
+void apt_state_account() {   // APT's own references: its lock and Initialize's two events
+  object_account(g_apt_lock);
+  object_account(g_notification);
+  object_account(g_resume);
 }
-
-void apt_state_account() { object_account(g_apt_lock); }   // APT's own reference to its lock
 
 void apt_state_save(StateApt* s) {
   *s = StateApt{};
   s->lock = state_index(g_apt_lock);
+  s->notification = state_index(g_notification);
+  s->resume = state_index(g_resume);
+  s->enabled = g_enabled;
+  s->parameter = g_parameter;
+  s->parameter_command = g_parameter_command;
+  s->notified = g_notified;
+  s->sleep_query = g_sleep_query;
+  s->sleep_accepted = g_sleep_accepted;
+  s->home_prepared = g_home_prepared;
+  s->home_away = g_home_away;
 }
 
 const char* apt_state_check(const StateApt& s, const StateObject* objects, uint32_t n) {
-  return state_index_ok(s.lock, objects, n, ObjKind::mutex) ? nullptr : "the APT:U record is malformed";
+  // Initialize makes both events at once (apt_event: sticky), so both are there or neither;
+  // every flag is a bool; the parameter's command and the notification are values this file
+  // sets (0, 1, 3, 11; 0, 1, 3, 5, 6).
+  const bool events = s.notification != kStateNone && s.resume != kStateNone;
+  if (!state_index_ok(s.lock, objects, n, ObjKind::mutex) ||
+      !state_index_ok(s.notification, objects, n, ObjKind::event) ||
+      !state_index_ok(s.resume, objects, n, ObjKind::event) ||
+      (s.notification == kStateNone) != (s.resume == kStateNone) ||
+      (events && (objects[s.notification].a != kResetSticky || objects[s.resume].a != kResetSticky)) ||
+      s.enabled > 1 || s.parameter > 1 || s.sleep_query > 1 || s.sleep_accepted > 1 ||
+      s.home_prepared > 1 || s.home_away > 1 ||
+      (s.parameter_command != 0 && s.parameter_command != 1 && s.parameter_command != 3 &&
+       s.parameter_command != 11) ||
+      (s.notified != 0 && s.notified != 1 && s.notified != 3 && s.notified != 5 && s.notified != 6))
+    return "the APT:U record is malformed";
+  return nullptr;
 }
 
-void apt_state_load(const StateApt& s, KObject* const* objects) { g_apt_lock = state_object(s.lock, objects); }
+void apt_state_load(const StateApt& s, KObject* const* objects) {
+  g_apt_lock = state_object(s.lock, objects);
+  g_notification = state_object(s.notification, objects);
+  g_resume = state_object(s.resume, objects);
+  g_enabled = s.enabled != 0;
+  g_parameter = s.parameter != 0;
+  g_parameter_command = s.parameter_command;
+  g_notified = s.notified;
+  g_sleep_query = s.sleep_query != 0;
+  g_sleep_accepted = s.sleep_accepted != 0;
+  g_home_prepared = s.home_prepared != 0;
+  g_home_away = s.home_away != 0;
+}
 
 KObject* apt_notify(uint32_t notification) {
   if (g_notification == nullptr) hle_stop("notification %u before APT Initialize", unsigned(notification));

@@ -7,7 +7,7 @@
 // section is written at each frame (the owner's rule D12, ledger A81); with the boundary and no
 // script, the PAD and touch sections from the app's latest sample. Only what the game's own run
 // has asked for is answered.
-// HLE-STATUS [hid:USER] partial: pad, touch from app or script; accel zeros once enabled (A66, A67); savestate: refused once opened (only --gx-hash stored)
+// HLE-STATUS [hid:USER] partial: pad, touch from app or script; accel zeros once enabled (A66, A67); savestate: stored, but not the --record-input recorder (refused)
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -568,7 +568,13 @@ void hid_input_gx_list(const void* list, uint32_t size) {
   ++g_gx_lists;
 }
 
-// --- savestates (state.h): the GX fingerprint is stored; the recorder is not yet -----------
+// --- savestates (state.h, docs/savestate.md) -------------------------------------------------
+// Stored: the GX fingerprint; the block and the five events (HID's own references) as indices;
+// the pad, circle pad and entry state, the update counters, the accelerometer; the script's
+// cursors (the next line, the next anchor, each anchor's frame, the touch held) with the
+// script's hash, since the script itself is the loading run's own --input-script. Not stored:
+// the recorder (--record-input), which takes the app's samples through --boundary (refused),
+// and the app's last sample (g_app_*), which only --boundary writes.
 bool hid_record_on() { return g_rec != nullptr; }
 
 void hid_gx_state_save(StateGx* s) {
@@ -580,6 +586,104 @@ void hid_gx_state_save(StateGx* s) {
 void hid_gx_state_load(const StateGx& s) {
   g_gx_hash = s.hash;
   g_gx_lists = s.lists;
+}
+
+namespace {
+// FNV-1a 64 of the script as hid_input_script_set parsed it: every line's words, then every
+// anchor's kind, name, first line and RomFS range. A load needs the same script.
+uint64_t script_hash() {
+  uint64_t h = 14695981039346656037ull;
+  auto add = [&h](const void* p, size_t n) {
+    for (size_t i = 0; i < n; ++i) h = (h ^ static_cast<const uint8_t*>(p)[i]) * 1099511628211ull;
+  };
+  add(&g_script_count, 4);
+  add(&g_anchor_count, 4);
+  for (uint32_t i = 0; i < g_script_count; ++i) {
+    const ScriptLine& l = g_script[i];
+    const uint32_t w[7] = {l.frame, l.pad, l.cpad, l.anchor, l.touch_xy, l.touch_down, l.event};
+    add(w, sizeof w);
+  }
+  for (uint32_t i = 0; i < g_anchor_count; ++i) {
+    const Anchor& a = g_anchors[i];
+    const uint8_t kind = uint8_t(a.kind);
+    add(&kind, 1);
+    add(a.name, strlen(a.name) + 1);
+    add(&a.first_line, 4);
+    add(&a.begin, 8);
+    add(&a.end, 8);
+  }
+  return h;
+}
+}  // namespace
+
+void hid_state_account() {
+  object_account(g_shared);
+  for (KObject* e : g_events) object_account(e);
+}
+
+uint32_t hid_state_save(StateHid* s, uint32_t* anchor_frames) {
+  *s = StateHid{};
+  s->shared = state_index(g_shared);
+  for (uint32_t i = 0; i < 5; ++i) s->events[i] = state_index(g_events[i]);
+  s->pad = g_pad;
+  s->cpad = g_cpad;
+  s->entry_pad = g_entry_pad;
+  s->pad_updates = g_pad_updates;
+  s->accel_on = g_accel_on;
+  s->accel_updates = g_accel_updates;
+  s->script_lines = g_script_count;
+  s->script_next = g_script_next;
+  s->anchors = g_anchor_count;
+  s->anchor_next = g_anchor_next;
+  s->frame_now = g_frame_now;
+  s->touch_xy = g_script_touch_xy;
+  s->touch_down = g_script_touch_down;
+  s->script_hash = script_hash();
+  for (uint32_t i = 0; i < g_anchor_count; ++i) anchor_frames[i] = g_anchors[i].frame;
+  return g_anchor_count;
+}
+
+uint32_t hid_state_anchors() { return g_anchor_count; }
+
+const char* hid_state_check(const StateHid& s, const uint32_t* anchor_frames, const StateObject* objects,
+                            uint32_t n, uint32_t frames) {
+  // The block and its events are made together by GetIPCHandles: all or none, the block of
+  // kSharedSize mapped read-only (c 1, MapMemoryBlock), the events ONESHOT.
+  bool ok = state_index_ok(s.shared, objects, n, ObjKind::memory_block) &&
+            (s.shared == kStateNone || (objects[s.shared].a == kSharedSize && objects[s.shared].c == 1));
+  for (uint32_t e : s.events)
+    ok = ok && state_index_ok(e, objects, n, ObjKind::event) && (e == kStateNone) == (s.shared == kStateNone) &&
+         (e == kStateNone || objects[e].a == kResetOneshot);
+  // What hid_input_frame writes: the twelve buttons, a circle pad in range, a touch on the
+  // bottom screen; the counters and flags; the frames no later than the state's.
+  const int32_t cx = int16_t(s.cpad & 0xFFFF), cy = int16_t(s.cpad >> 16);
+  ok = ok && (s.pad & ~0xFFFu) == 0 && cx >= -kCpadMax && cx <= kCpadMax && cy >= -kCpadMax &&
+       cy <= kCpadMax && s.accel_on <= 1 && s.touch_down <= 1 &&
+       (s.touch_down == 1 || s.touch_xy == 0) && (s.touch_xy & 0xFFFF) < 320 && (s.touch_xy >> 16) < 240 &&
+       s.frame_now <= frames && s.script_next <= s.script_lines && s.anchor_next <= s.anchors;
+  for (uint32_t i = 0; ok && i < s.anchors; ++i)
+    ok = i < s.anchor_next ? anchor_frames[i] <= frames : anchor_frames[i] == 0;
+  if (!ok) return "the hid:USER record is malformed";
+  if (s.script_lines != g_script_count || s.anchors != g_anchor_count || s.script_hash != script_hash())
+    return "the hid:USER record was saved with another --input-script";
+  return nullptr;
+}
+
+void hid_state_load(const StateHid& s, const uint32_t* anchor_frames, KObject* const* objects) {
+  g_shared = state_object(s.shared, objects);
+  for (uint32_t i = 0; i < 5; ++i) g_events[i] = state_object(s.events[i], objects);
+  g_pad = s.pad;
+  g_cpad = s.cpad;
+  g_entry_pad = s.entry_pad;
+  g_pad_updates = s.pad_updates;
+  g_accel_on = s.accel_on != 0;
+  g_accel_updates = s.accel_updates;
+  g_script_next = s.script_next;
+  g_anchor_next = s.anchor_next;
+  g_frame_now = s.frame_now;
+  g_script_touch_xy = s.touch_xy;
+  g_script_touch_down = s.touch_down;
+  for (uint32_t i = 0; i < g_anchor_count; ++i) g_anchors[i].frame = anchor_frames[i];
 }
 
 bool hid_input_gx_hash_set(const char* every, const char** why) {

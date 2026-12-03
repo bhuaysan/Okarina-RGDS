@@ -37,7 +37,7 @@ const char* state_why(const char* format, uint32_t a, uint32_t b) {
 // that every range this process has is in the state and that no range overlaps another or the
 // stub area.
 const char* memory_state_made_check(const StateRange* r, uint32_t n, const StateObject* objects,
-                                    uint32_t objects_n, uint32_t linear_next) {
+                                    uint32_t objects_n, uint32_t linear_next, StateRange service) {
   // The linear heap's end: ControlMemory maps the next linear commit there (MAP_FIXED) and only
   // ever moves it up by whole pages from kLinearBase.
   if (linear_next < kLinearBase || linear_next > kLinearEnd || linear_next % kPage != 0)
@@ -69,7 +69,9 @@ const char* memory_state_made_check(const StateRange* r, uint32_t n, const State
       here |= addr == r[j].addr && len == r[j].len && writable == (r[j].writable != 0);
     }
     if (here || inside(r[j].addr, r[j].len, kHeapBase, kHeapEnd) ||
-        inside(r[j].addr, r[j].len, kLinearBase, linear_next))
+        inside(r[j].addr, r[j].len, kLinearBase, linear_next) ||
+        (service.len != 0 && r[j].addr == service.addr && r[j].len == service.len &&
+         r[j].writable == service.writable))
       continue;
     bool block = false;
     for (uint32_t i = 0; i < objects_n; ++i)
@@ -78,6 +80,11 @@ const char* memory_state_made_check(const StateRange* r, uint32_t n, const State
     if (!block)
       return state_why("range 0x%08x+0x%x is not one a run could have mapped", r[j].addr, r[j].len);
   }
+  // A range a service says it mapped is in the state as it maps it: the service writes it.
+  bool stored = service.len == 0;
+  for (uint32_t j = 0; j < n; ++j)
+    stored |= r[j].addr == service.addr && r[j].len == service.len && r[j].writable == service.writable;
+  if (!stored) return state_why("range 0x%08x+0x%x, which a service mapped, is not in the state", service.addr, service.len);
   return nullptr;
 }
 

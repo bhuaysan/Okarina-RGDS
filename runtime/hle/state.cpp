@@ -11,8 +11,10 @@
 // code that stored it could have stored - before it touches guest memory.
 #include "state.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,7 +28,7 @@
 namespace {
 
 constexpr char kMagic[8] = {'O', 'O', 'T', '3', 'D', 'S', 'S', 'T'};
-constexpr uint32_t kVersion = 1;
+constexpr uint32_t kVersion = 2;   // 1: round 182, no service state but GSP's and APT's lock
 constexpr uint32_t kMaxObjects = 4096;
 
 enum Record : uint32_t {
@@ -42,6 +44,13 @@ enum Record : uint32_t {
   kRecGsp = 9,       // StateGsp
   kRecApt = 10,      // StateApt
   kRecGx = 11,       // StateGx
+  kRecHid = 12,      // StateHid
+  kRecHidAnchor = 13,   // u32: an --input-script anchor's frame, one per anchor in order
+  kRecDsp = 14,      // StateDsp
+  kRecDspInput = 15,   // StateDspInput, kDspInputs of them, in order
+  kRecFs = 16,       // StateFs
+  kRecFsFile = 17,   // StateFsFile, one per open save file
+  kRecY2r = 18,      // StateY2r
   kRecCount
 };
 // The payload size of each type; kRecPages: 4 + a positive multiple of the page size.
@@ -56,9 +65,19 @@ constexpr uint32_t kRecSize[kRecCount] = {0,
                                           sizeof(StateThread),
                                           sizeof(StateGsp),
                                           sizeof(StateApt),
-                                          sizeof(StateGx)};
+                                          sizeof(StateGx),
+                                          sizeof(StateHid),
+                                          4,
+                                          sizeof(StateDsp),
+                                          sizeof(StateDspInput),
+                                          sizeof(StateFs),
+                                          sizeof(StateFsFile),
+                                          sizeof(StateY2r)};
 static_assert(sizeof(StateRange) % 4 == 0 && sizeof(StateObject) % 4 == 0 &&
-              sizeof(StateGsp) % 4 == 0 && sizeof(StateGx) % 4 == 0);
+              sizeof(StateGsp) % 4 == 0 && sizeof(StateGx) % 4 == 0 && sizeof(StateHid) % 4 == 0 &&
+              sizeof(StateDsp) % 4 == 0 && sizeof(StateDspInput) % 4 == 0 &&
+              sizeof(StateFs) % 4 == 0 && sizeof(StateFsFile) % 4 == 0);
+constexpr uint32_t kDspInputs = 24;   // ipc_dsp.cpp kInputs
 
 // --- the modules ------------------------------------------------------------------------------
 // Every HLE module with mutable file-level state (docs/hle-services.md, the services' status lines),
@@ -70,34 +89,30 @@ struct Module {
   const char* why;     // nothing: why there is nothing to save; not_yet: when it will be
   bool (*in_use)();    // not_yet: true refuses the save
 };
-bool srv_hid() { return srv_service_opened(kServiceHid); }
-bool srv_dsp() { return srv_service_opened(kServiceDsp); }
-bool srv_fs() { return srv_service_opened(kServiceFsUser); }
-bool srv_y2r() { return srv_service_opened(kServiceY2r); }
 bool net_used() { return svc_net_sites_seen() != 0; }
 constexpr Module kModules[] = {
     {"kernel objects and the handle table (handles.cpp)", Keep::saved, "", nullptr},
     {"threads, the scheduler and the virtual clock (threads.cpp)", Keep::saved, "", nullptr},
     {"guest memory: the ranges, the commit total, the linear heap's end (loader.cpp, svc_memory.cpp)",
      Keep::saved, "", nullptr},
-    {"srv: (ipc_srv.cpp)", Keep::nothing,
-     "its sessions are kernel objects; the services it opened only decide refusals here, and at a "
-     "save they are all services whose state is stored or has none",
-     nullptr},
+    {"srv: (ipc_srv.cpp)", Keep::nothing, "its sessions and semaphore are kernel objects", nullptr},
     {"cfg:u (ipc_cfg.cpp)", Keep::nothing, "answers from constants", nullptr},
     {"ndm:u (ipc_ndm.cpp)", Keep::nothing, "no state", nullptr},
     {"gsp::Gpu: rights, relay event, shared block (ipc_gsp.cpp)", Keep::saved, "",
      nullptr},
-    {"gsp::Gpu: VRAM's contents", Keep::not_yet, "round 183", gsp_vram_written},
-    {"APT:U: its lock (ipc_apt.cpp)", Keep::saved, "", nullptr},
-    {"APT:U beyond its lock: events, parameter, notifications", Keep::not_yet, "round 183",
-     apt_state_beyond_lock},
-    {"hid:USER: its block, events, pad and script state (ipc_hid.cpp)", Keep::not_yet, "round 183", srv_hid},
+    {"gsp::Gpu: VRAM's contents (a read-only range GSP writes: its pages, state_memory.cpp)",
+     Keep::saved, "", nullptr},
+    {"APT:U: its lock, events, parameter and notifications (ipc_apt.cpp)", Keep::saved, "", nullptr},
+    {"hid:USER: its block, events, pad and script cursors (ipc_hid.cpp)", Keep::saved, "", nullptr},
     {"hid --gx-hash fingerprint (ipc_hid.cpp)", Keep::saved, "", nullptr},
-    {"hid --record-input recorder", Keep::not_yet, "round 183", hid_record_on},
-    {"dsp::DSP (ipc_dsp.cpp)", Keep::not_yet, "round 183", srv_dsp},
-    {"fs:USER and its files (ipc_fs.cpp)", Keep::not_yet, "round 183", srv_fs},
-    {"y2r:u (ipc_y2r.cpp)", Keep::not_yet, "round 183", srv_y2r},
+    {"hid --record-input recorder", Keep::not_yet,
+     "it records the app's samples, which come through --boundary; a state does not hold the boundary",
+     hid_record_on},
+    {"dsp::DSP: its flags, events, volumes and 24 inputs (ipc_dsp.cpp); DSP memory with the memory",
+     Keep::saved, "", nullptr},
+    {"fs:USER: its archives and open save files by name (ipc_fs.cpp); the save files copied",
+     Keep::saved, "", nullptr},
+    {"y2r:u: the driver's flag (ipc_y2r.cpp)", Keep::saved, "", nullptr},
     {"--capture, --boundary, --measure (capture.cpp)", Keep::not_yet, "round 183", capture_active},
     {"svc.cpp's diagnostics (--svc-trace, the kept ring)", Keep::nothing,
      "diagnostics: a loaded run's trace starts at the load; the ring is --boundary's", nullptr},
@@ -134,11 +149,31 @@ uint32_t g_thread_count = 0;
 StateGsp g_gsp;
 StateApt g_apt;
 StateGx g_gx;
+StateHid g_hid;
+uint32_t* g_hid_anchors = nullptr;   // the anchors' frames (HIDANCHOR)
+uint32_t g_hid_anchor_count = 0, g_hid_anchor_cap = 0;
+StateDsp g_dsp;
+StateDspInput g_dsp_inputs[kDspInputs];
+uint32_t g_dsp_input_count = 0;
+StateFs g_fs;
+StateFsFile* g_fs_files = nullptr;   // kHandleSlots, allocated on first use
+uint32_t g_fs_file_count = 0;
+StateY2r g_y2r;
 
 bool tables() {
   if (g_objects == nullptr) g_objects = static_cast<StateObject*>(malloc(kMaxObjects * sizeof(StateObject)));
   if (g_made == nullptr) g_made = static_cast<KObject**>(malloc(kMaxObjects * sizeof(KObject*)));
-  return g_objects != nullptr && g_made != nullptr;
+  if (g_fs_files == nullptr) g_fs_files = static_cast<StateFsFile*>(malloc(kHandleSlots * sizeof(StateFsFile)));
+  return g_objects != nullptr && g_made != nullptr && g_fs_files != nullptr;
+}
+
+bool anchors_room(uint32_t n) {   // g_hid_anchors holds at least n
+  if (n <= g_hid_anchor_cap) return true;
+  void* p = realloc(g_hid_anchors, size_t(n) * 4);
+  if (p == nullptr) return false;
+  g_hid_anchors = static_cast<uint32_t*>(p);
+  g_hid_anchor_cap = n;
+  return true;
 }
 
 const char* article(const char* word) { return strchr("aeiou", word[0]) != nullptr ? "an" : "a"; }
@@ -160,6 +195,8 @@ const char* refusal(char* why, size_t size) {
   threads_state_account();
   gsp_state_account();
   apt_state_account();
+  hid_state_account();
+  dsp_state_account();
   if (const KObject* o = objects_unaccounted()) {
     const char* kind = object_kind_name(o->kind);
     snprintf(why, size, "%s %s object has %u references, %u accounted for", article(kind), kind,
@@ -174,7 +211,8 @@ const char* refusal(char* why, size_t size) {
     // index); any other kind has none here, and one that had a host pointer could not be stored.
     if (o->kind == ObjKind::mutex) {
       s.owner = state_index(static_cast<const KObject*>(o->p));
-    } else if (o->kind != ObjKind::thread && o->p != nullptr) {
+    } else if (o->kind != ObjKind::thread && o->p != nullptr &&
+               !(o->kind == ObjKind::session && o->a == kServiceFsFile)) {   // its name: FSFILE
       const char* kind = object_kind_name(o->kind);
       snprintf(why, size, "%s %s object holds a host pointer", article(kind), kind);
       return why;
@@ -193,6 +231,13 @@ const char* refusal(char* why, size_t size) {
   gsp_state_save(&g_gsp);
   apt_state_save(&g_apt);
   hid_gx_state_save(&g_gx);
+  if (!anchors_room(hid_state_anchors())) return "out of memory";
+  g_hid_anchor_count = hid_state_save(&g_hid, g_hid_anchors);
+  dsp_state_save(&g_dsp, g_dsp_inputs);
+  fs_state_save(&g_fs);
+  // An open save file has at most one session per handle slot: kHandleSlots bound them.
+  g_fs_file_count = fs_state_files(g_fs_files, kHandleSlots);
+  y2r_state_save(&g_y2r);
   return nullptr;
 }
 
@@ -263,6 +308,13 @@ bool write_files(const char* dir, uint32_t frame, uint64_t* stored, char* why, s
   o.rec(kRecGsp, &g_gsp, sizeof g_gsp);
   o.rec(kRecApt, &g_apt, sizeof g_apt);
   o.rec(kRecGx, &g_gx, sizeof g_gx);
+  o.rec(kRecHid, &g_hid, sizeof g_hid);
+  for (uint32_t i = 0; i < g_hid_anchor_count; ++i) o.rec(kRecHidAnchor, &g_hid_anchors[i], 4);
+  o.rec(kRecDsp, &g_dsp, sizeof g_dsp);
+  for (uint32_t i = 0; i < kDspInputs; ++i) o.rec(kRecDspInput, &g_dsp_inputs[i], sizeof(StateDspInput));
+  o.rec(kRecFs, &g_fs, sizeof g_fs);
+  for (uint32_t i = 0; i < g_fs_file_count; ++i) o.rec(kRecFsFile, &g_fs_files[i], sizeof(StateFsFile));
+  o.rec(kRecY2r, &g_y2r, sizeof g_y2r);
   o.rec(kRecEnd, nullptr, 0);
   o.ok = o.ok && fflush(o.f) == 0 && fsync(fileno(o.f)) == 0;
   o.ok = fclose(o.f) == 0 && o.ok;
@@ -287,13 +339,172 @@ bool write_files(const char* dir, uint32_t frame, uint64_t* stored, char* why, s
   return true;
 }
 
+// Every entry of a directory that holds only files (a state's savedata/), then the directory.
+void remove_files(const char* dir) {
+  if (DIR* d = opendir(dir)) {
+    while (const dirent* e = readdir(d)) {
+      if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+      char path[4500];
+      snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+      unlink(path);
+    }
+    closedir(d);
+  }
+  rmdir(dir);
+}
+
+// A save writes this empty file first into <dir>.tmp, so every directory it made has it. A
+// directory is removed (a killed save's <dir>.tmp, the old state swapped out by the rename) only
+// when it holds the marker: anything else at those names is not the save's to delete.
+constexpr char kMarker[] = "OOT3DSST";
+bool has_marker(const char* dir) {
+  char path[4200];
+  snprintf(path, sizeof path, "%s/%s", dir, kMarker);
+  struct stat st;
+  return lstat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
 void remove_dir(const char* dir) {   // what a save puts into a directory, then the directory
   char path[4200];
+  if (!has_marker(dir)) return;
   snprintf(path, sizeof path, "%s/guest.bin", dir);
   unlink(path);
   snprintf(path, sizeof path, "%s/meta.txt", dir);
   unlink(path);
+  snprintf(path, sizeof path, "%s/savedata", dir);
+  remove_files(path);
+  snprintf(path, sizeof path, "%s/%s", dir, kMarker);
+  unlink(path);
   rmdir(dir);
+}
+
+// The absolute path of p with its links resolved: realpath of p, or of its parent and then its
+// last name when p does not exist yet. false when neither resolves.
+bool canonical(const char* p, char* out) {   // out: PATH_MAX
+  if (realpath(p, out) != nullptr) return true;
+  char parent[4200];
+  snprintf(parent, sizeof parent, "%s", p);
+  char* slash = strrchr(parent, '/');
+  const char* name = p;
+  if (slash == nullptr) {
+    snprintf(parent, sizeof parent, ".");
+  } else {
+    name = p + (slash - parent) + 1;
+    if (slash == parent) slash[1] = '\0';
+    else *slash = '\0';
+  }
+  char base[PATH_MAX];
+  if (realpath(parent, base) == nullptr || strlen(base) + strlen(name) + 2 > PATH_MAX) return false;
+  snprintf(out, PATH_MAX, "%s%s%s", base, strcmp(base, "/") == 0 ? "" : "/", name);
+  return true;
+}
+bool within(const char* a, const char* b) {   // a is b or lies inside it (both canonical)
+  const size_t n = strlen(b);
+  return strncmp(a, b, n) == 0 && (a[n] == '\0' || a[n] == '/' || strcmp(b, "/") == 0);
+}
+
+// Why the state's directory cannot be written where it was asked: it (or its <dir>.tmp) is,
+// holds or lies inside the run's --save-dir, whose save files the game still writes (a save
+// swaps and removes directories there); or something that is not a state is in the way.
+const char* place_refusal(char* why, size_t size) {
+  char dir[PATH_MAX], tmp[PATH_MAX], save[PATH_MAX], tmp_name[4200];
+  snprintf(tmp_name, sizeof tmp_name, "%s.tmp", g_save_dir);
+  if (canonical(fs_save_dir(), save) && canonical(g_save_dir, dir) && canonical(tmp_name, tmp) &&
+      (within(dir, save) || within(save, dir) || within(tmp, save) || within(save, tmp))) {
+    snprintf(why, size, "the state directory %s and --save-dir %s lie inside one another", g_save_dir,
+             fs_save_dir());
+    return why;
+  }
+  struct stat st;
+  if (lstat(g_save_dir, &st) == 0 && !has_marker(g_save_dir)) {
+    snprintf(why, size, "%s exists and is not a state (no %s marker): not replaced", g_save_dir, kMarker);
+    return why;
+  }
+  if (lstat(tmp_name, &st) == 0 && !has_marker(tmp_name)) {
+    snprintf(why, size, "%s exists and is not a state (no %s marker): not replaced", tmp_name, kMarker);
+    return why;
+  }
+  return nullptr;
+}
+
+// One file's bytes from `from` to `to` (made anew, 0644), written through. false: errno says why.
+bool copy_file(const char* from, const char* to) {
+  const int in = open(from, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+  if (in < 0) return false;
+  const int out = open(to, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0644);
+  bool ok = out >= 0;
+  char buf[65536];
+  while (ok) {
+    const ssize_t n = read(in, buf, sizeof buf);
+    if (n <= 0) {
+      ok = n == 0;
+      break;
+    }
+    for (ssize_t done = 0; ok && done < n;) {
+      const ssize_t w = write(out, buf + done, size_t(n - done));
+      ok = w > 0;
+      done += w > 0 ? w : 0;
+    }
+  }
+  ok = ok && fsync(out) == 0;
+  const int saved = errno;
+  close(in);
+  if (out >= 0) close(out);
+  errno = saved;
+  return ok;
+}
+
+// The save files of the archive (D11: one host file per guest file in <save-dir>/savedata/),
+// copied into <dir>/savedata/ when the archive's directory exists (OpenArchive made it). Only
+// regular files with names OpenFile admits are there in a run of the game; anything else is
+// the host's and refuses the save by name.
+bool copy_save_out(const char* dir, char* why, size_t size) {
+  const char* from = fs_savedata_dir();
+  DIR* d = opendir(from);
+  if (d == nullptr) {
+    if (errno == ENOENT) return true;
+    snprintf(why, size, "fs:USER: cannot read %s: %s", from, strerror(errno));
+    return false;
+  }
+  char to[4300];
+  snprintf(to, sizeof to, "%s/savedata", dir);
+  bool ok = mkdir(to, 0755) == 0;
+  if (!ok) snprintf(why, size, "cannot make %s: %s", to, strerror(errno));
+  while (ok) {
+    errno = 0;
+    const dirent* e = readdir(d);
+    if (e == nullptr) {
+      if (errno != 0) {
+        snprintf(why, size, "fs:USER: cannot read %s: %s", from, strerror(errno));
+        ok = false;
+      }
+      break;
+    }
+    if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+    char name[260], a[4600], b[4600];
+    snprintf(name, sizeof name, "/%s", e->d_name);
+    snprintf(a, sizeof a, "%s/%s", from, e->d_name);
+    snprintf(b, sizeof b, "%s/%s", to, e->d_name);
+    struct stat st;
+    if (strlen(e->d_name) > 254 || !fs_save_name_ok(name) || lstat(a, &st) != 0 || !S_ISREG(st.st_mode)) {
+      snprintf(why, size, "fs:USER: %s is not a save file OpenFile could have made", a);
+      ok = false;
+    } else if (!copy_file(a, b)) {
+      snprintf(why, size, "cannot copy %s to %s: %s", a, b, strerror(errno));
+      ok = false;
+    }
+  }
+  closedir(d);
+  return ok;
+}
+
+// fsync of a directory, so that the entries made or renamed in it are on disk too.
+bool sync_dir(const char* dir) {
+  const int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (fd < 0) return false;
+  const bool ok = fsync(fd) == 0;
+  close(fd);
+  return ok;
 }
 
 // Written into <dir>.tmp, then put in place by one rename: a kill during a save leaves the old
@@ -303,11 +514,25 @@ bool write_state(uint32_t frame, uint64_t* stored, char* why, size_t size) {
   char tmp[4200];
   snprintf(tmp, sizeof tmp, "%s.tmp", g_save_dir);
   remove_dir(tmp);   // left by a save that was killed
+  char marker[4300];
+  snprintf(marker, sizeof marker, "%s/%s", tmp, kMarker);
   if (mkdir(tmp, 0755) != 0) {
     snprintf(why, size, "cannot make %s: %s", tmp, strerror(errno));
     return false;
   }
-  if (!write_files(tmp, frame, stored, why, size)) {
+  const int mfd = open(marker, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+  if (mfd < 0 || fsync(mfd) != 0) {
+    snprintf(why, size, "cannot write %s: %s", marker, strerror(errno));
+    if (mfd >= 0) close(mfd);
+    rmdir(tmp);
+    return false;
+  }
+  close(mfd);
+  char sd[4300];
+  snprintf(sd, sizeof sd, "%s/savedata", tmp);
+  if (!write_files(tmp, frame, stored, why, size) || !copy_save_out(tmp, why, size) ||
+      (access(sd, F_OK) == 0 && !sync_dir(sd)) || !sync_dir(tmp)) {
+    if (why[0] == '\0') snprintf(why, size, "cannot write %s: %s", tmp, strerror(errno));
     remove_dir(tmp);
     return false;
   }
@@ -321,6 +546,17 @@ bool write_state(uint32_t frame, uint64_t* stored, char* why, size_t size) {
     return false;
   }
   if (old) remove_dir(tmp);   // the old state, now under the temporary name
+  // The rename itself on disk: the parent directory's entry.
+  char parent[4200];
+  snprintf(parent, sizeof parent, "%s", g_save_dir);
+  char* slash = strrchr(parent, '/');
+  if (slash == parent) slash[1] = '\0';
+  else if (slash != nullptr) *slash = '\0';
+  else snprintf(parent, sizeof parent, ".");
+  if (!sync_dir(parent)) {
+    snprintf(why, size, "cannot sync %s: %s", parent, strerror(errno));
+    return false;
+  }
   return true;
 }
 
@@ -352,6 +588,7 @@ const char* read_records(FILE* f, long size) {
   uint32_t seen[kRecCount] = {};
   bool end = false;
   g_range_count = g_object_count = g_handle_count = g_thread_count = g_page_count = 0;
+  g_hid_anchor_count = g_dsp_input_count = g_fs_file_count = 0;
   while (!end) {
     uint32_t rec[2];
     const long at = ftell(f);
@@ -401,14 +638,34 @@ const char* read_records(FILE* f, long size) {
       case kRecGsp: into = &g_gsp; break;
       case kRecApt: into = &g_apt; break;
       case kRecGx: into = &g_gx; break;
+      case kRecHid: into = &g_hid; break;
+      case kRecDsp: into = &g_dsp; break;
+      case kRecFs: into = &g_fs; break;
+      case kRecFsFile:
+        if (g_fs_file_count == kHandleSlots) return "too many FSFILE records";
+        into = &g_fs_files[g_fs_file_count++];
+        break;
+      case kRecY2r: into = &g_y2r; break;
+      case kRecDspInput:
+        if (g_dsp_input_count == kDspInputs) return "more DSPINPUT records than the DSP has inputs";
+        into = &g_dsp_inputs[g_dsp_input_count++];
+        break;
+      case kRecHidAnchor:
+        // As many as this run's script has; more is refused by hid_state_check's count.
+        if (g_hid_anchor_count == hid_state_anchors()) return "more HIDANCHOR records than this run's --input-script has anchors";
+        if (!anchors_room(g_hid_anchor_count + 1)) return "out of memory";
+        into = &g_hid_anchors[g_hid_anchor_count++];
+        break;
     }
     if (into != nullptr && fread(into, 1, n, f) != n) return "the file ends early";
   }
   if (ftell(f) != size) return "bytes after the end record";
-  const uint32_t once[] = {kRecMemory, kRecHandles, kRecSched, kRecGsp, kRecApt, kRecGx};
+  const uint32_t once[] = {kRecMemory, kRecHandles, kRecSched, kRecGsp, kRecApt, kRecGx, kRecHid, kRecDsp,
+                           kRecFs, kRecY2r};
   for (uint32_t t : once)
     if (seen[t] != 1) return fail("record type %u appears %u times, not once", t, seen[t]);
   if (g_sched.frames != head[1]) return "the header's frame is not the scheduler's";
+  if (g_dsp_input_count != kDspInputs) return "fewer DSPINPUT records than the DSP has inputs";
   return nullptr;
 }
 
@@ -434,21 +691,25 @@ const char* check_records() {
         (o.owner != kStateNone && (o.kind != uint32_t(ObjKind::mutex) ||
                                    !state_index_ok(o.owner, g_objects, g_object_count, ObjKind::thread))))
       return fail("object %u is malformed", i);
-    // A session's service: a save refuses while fs:USER, hid:USER, dsp::DSP or y2r:u is open
-    // (kModules), so only these can be stored. Any other would reach state that was not loaded,
-    // and an fs file session's c is a host descriptor (ipc_fs.cpp: fd = c - 1).
-    if (o.kind == uint32_t(ObjKind::session) && o.a != kServiceSrv && o.a != kServiceAptU &&
-        o.a != kServiceGsp && o.a != kServiceCfg && o.a != kServiceNdm)
+    // A session's service: one srv: hands out (ipc.h ServiceId), or a file of fs:USER, whose
+    // fields fs_state_check checks (its c is not a descriptor here: a load opens its own).
+    if (o.kind == uint32_t(ObjKind::session) && (o.a < kServiceSrv || o.a > kServiceY2r))
       return fail("object %u is a session of service %u, which a state cannot hold", i, o.a);
   }
+  StateRange service = {0, 0, 1, 1};   // DSP memory, when the DSP record says it is mapped
+  if (!dsp_state_memory(g_dsp, &service.addr, &service.len)) service.len = 0;
   if (const char* why = memory_state_made_check(g_ranges, g_range_count, g_objects, g_object_count,
-                                                g_memory.linear_next))
+                                                g_memory.linear_next, service))
     return why;
+  // The counter stays below the pseudo-handles (handles.h kHandleCurrentThread).
+  if (g_handle_next < 0x10000u || g_handle_next >= kHandleCurrentThread) return "the next handle value is malformed";
   uint32_t slots_seen[kHandleSlots / 32] = {};
   for (uint32_t i = 0; i < g_handle_count; ++i) {
     const StateHandle& h = g_handles[i];
-    if (h.slot >= kHandleSlots || h.handle == 0 || h.object >= g_object_count ||
-        (slots_seen[h.slot / 32] >> (h.slot % 32) & 1) != 0)
+    // handles.cpp hands out a rising counter from 0x10000, so every open handle lies below the
+    // next one: a counter at or below one would hand out a stored handle again.
+    if (h.slot >= kHandleSlots || h.handle < 0x10000u || h.handle >= g_handle_next ||
+        h.object >= g_object_count || (slots_seen[h.slot / 32] >> (h.slot % 32) & 1) != 0)
       return fail("handle record %u is malformed", i);
     slots_seen[h.slot / 32] |= 1u << (h.slot % 32);
     for (uint32_t j = 0; j < i; ++j)
@@ -460,19 +721,95 @@ const char* check_records() {
     return why;
   if (const char* why = gsp_state_check(g_gsp, g_objects, g_object_count)) return why;
   if (const char* why = apt_state_check(g_apt, g_objects, g_object_count)) return why;
+  if (g_hid.anchors != g_hid_anchor_count) return "the hid:USER record's anchors are not its HIDANCHOR records";
+  if (const char* why = hid_state_check(g_hid, g_hid_anchors, g_objects, g_object_count, g_sched.frames))
+    return why;
+  if (const char* why = dsp_state_check(g_dsp, g_dsp_inputs, g_objects, g_object_count)) return why;
+  if (const char* why = fs_state_check(g_fs, g_fs_files, g_fs_file_count, g_objects, g_object_count))
+    return why;
+  if (const char* why = y2r_state_check(g_y2r)) return why;
   for (uint32_t k = 0; k < g_thread_count; ++k) {
     const StateThread& t = g_threads[k];
     ++counted[t.object];
     for (uint32_t i = 0; i < t.wait_count; ++i) ++counted[t.wait[i]];
     if (t.arbiter != kStateNone) ++counted[t.arbiter];
   }
-  const uint32_t module_refs[] = {g_gsp.interrupt_event, g_gsp.shared, g_apt.lock};
+  const uint32_t module_refs[] = {g_gsp.interrupt_event, g_gsp.shared, g_apt.lock,
+                                  g_apt.notification, g_apt.resume, g_hid.shared,
+                                  g_hid.events[0], g_hid.events[1], g_hid.events[2],
+                                  g_hid.events[3], g_hid.events[4], g_dsp.pipe_event,
+                                  g_dsp.semaphore_event};
   for (uint32_t r : module_refs)
     if (r != kStateNone) ++counted[r];
   for (uint32_t i = 0; i < g_object_count; ++i)
     if (counted[i] != g_objects[i].refs)
       return fail("object %u has %u references, the records give it another number", i, g_objects[i].refs);
   return nullptr;
+}
+
+// A load's save files: <state>/savedata/ holds only files OpenFile could have made, every open
+// save file (FSFILE) among them; this run's <save-dir>/savedata/ is missing or empty, so that the
+// game finds exactly the files it had (a load never mixes them with others, nor overwrites one).
+const char* save_in_check(const char* dir) {
+  char from[4300];
+  snprintf(from, sizeof from, "%s/savedata", dir);
+  DIR* d = opendir(from);
+  bool any_state = d != nullptr;
+  bool ok = true;
+  while (d != nullptr) {
+    const dirent* e = readdir(d);
+    if (e == nullptr) break;
+    if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+    char name[260], a[4600];
+    snprintf(name, sizeof name, "/%s", e->d_name);
+    snprintf(a, sizeof a, "%s/%s", from, e->d_name);
+    struct stat st;
+    ok = ok && strlen(e->d_name) <= 254 && fs_save_name_ok(name) && lstat(a, &st) == 0 && S_ISREG(st.st_mode);
+  }
+  if (d != nullptr) closedir(d);
+  if (!ok) return "the state's savedata/ holds something OpenFile could not have made";
+  for (uint32_t k = 0; k < g_fs_file_count; ++k) {
+    char a[4600];
+    struct stat st;
+    snprintf(a, sizeof a, "%s%.*s", from, int(sizeof g_fs_files[k].name), g_fs_files[k].name);
+    if (!any_state || lstat(a, &st) != 0 || !S_ISREG(st.st_mode))
+      return "an open save file (FSFILE) is not in the state's savedata/";
+  }
+  if (DIR* t = opendir(fs_savedata_dir())) {
+    bool empty = true;
+    while (const dirent* e = readdir(t))
+      empty = empty && (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0);
+    closedir(t);
+    if (!empty) return "--save-dir's savedata/ holds files: a load brings the state's own (give an empty --save-dir)";
+  }
+  return nullptr;
+}
+
+// After every check: <state>/savedata/ copied into this run's <save-dir>/savedata/ (made, as
+// OpenArchive makes it), when the state has one.
+const char* save_in_copy(const char* dir) {
+  char from[4300];
+  snprintf(from, sizeof from, "%s/savedata", dir);
+  DIR* d = opendir(from);
+  if (d == nullptr) return nullptr;   // no archive was opened
+  const char* to = fs_savedata_dir();
+  char parent[4200];
+  snprintf(parent, sizeof parent, "%s", to);
+  *strrchr(parent, '/') = '\0';
+  const char* bad = nullptr;
+  if ((mkdir(parent, 0755) != 0 && errno != EEXIST) || (mkdir(to, 0755) != 0 && errno != EEXIST))
+    bad = "cannot make --save-dir's savedata/";
+  while (bad == nullptr) {
+    const dirent* e = readdir(d);
+    if (e == nullptr) break;
+    if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+    char a[4600], b[4600];
+    snprintf(a, sizeof a, "%s/%s", from, e->d_name);
+    snprintf(b, sizeof b, "%s/%s", to, e->d_name);
+    if (!copy_file(a, b)) bad = fail("cannot copy a save file into --save-dir (%u)", uint32_t(errno));
+  }
+  closedir(d);
+  return bad;
 }
 
 }  // namespace
@@ -516,14 +853,14 @@ void state_image_set(const Image& image) {
 void state_at_frame(uint32_t frame, bool timeout) {
   if (g_save_frame == 0 || frame != g_save_frame) return;
   g_save_frame = 0;
-  char why[512];
+  char why[512] = "";
   if (refusal(why, sizeof why) != nullptr) {
     fprintf(stderr, "guest: STATE refused at frame %u: %s\n", unsigned(frame), why);
     return;
   }
   g_thread_count = threads_state_save(&g_sched, g_threads, timeout);
   uint64_t stored = 0;
-  if (!write_state(frame, &stored, why, sizeof why)) {
+  if (place_refusal(why, sizeof why) != nullptr || !write_state(frame, &stored, why, sizeof why)) {
     fprintf(stderr, "guest: STATE refused at frame %u: %s\n", unsigned(frame), why);
     return;
   }
@@ -549,6 +886,8 @@ bool state_load(const char* dir, const char** why) {
   // Nothing of this process changes until every record has been read and checked.
   const char* bad = read_records(f, long(st.st_size));
   if (bad == nullptr) bad = check_records();
+  if (bad == nullptr) bad = save_in_check(dir);
+  if (bad == nullptr) bad = save_in_copy(dir);   // the host's files, not guest memory
   if (bad != nullptr) {
     fclose(f);
     *why = bad;
@@ -587,6 +926,13 @@ bool state_load(const char* dir, const char** why) {
   gsp_state_load(g_gsp, g_made);
   apt_state_load(g_apt, g_made);
   hid_gx_state_load(g_gx);
+  hid_state_load(g_hid, g_hid_anchors, g_made);
+  dsp_state_load(g_dsp, g_dsp_inputs, g_made);
+  y2r_state_load(g_y2r);
+  if (const char* why2 = fs_state_load(g_fs, g_fs_files, g_fs_file_count, g_made, g_object_count)) {
+    *why = why2;
+    return false;
+  }
   threads_state_load(g_sched, g_threads, g_thread_count, g_made);
   fprintf(stderr, "guest: STATE loaded from %s: frame %u, %u ranges, %u objects, %u threads\n", dir,
           unsigned(g_sched.frames), unsigned(g_range_count), unsigned(g_object_count),

@@ -110,13 +110,22 @@ if [ -f "$st/guest.bin" ]; then
   size=$(wc -c <"$st/guest.bin")
   refused other "$FX/t_state_memory.elf" "$st" "saved from another image"
   mkdir -p "$T/cut" "$T/version" "$T/size"
-  head -c $((size - 100)) "$st/guest.bin" >"$T/cut/guest.bin"
-  # 100 bytes short: the cut lands inside the last THREAD record (560 bytes, then GSP 20, APT 12,
-  # GX 24, END 8).
-  refused cut "$FX/t_state_kinds.elf" "$T/cut" "the file ends early (record type 8 at byte $((size - 624)))"
-  # The format version is the word at byte 8; the first record (a range, 16 bytes) is at 24.
-  python3 -c "import sys; d=bytearray(open(sys.argv[1],'rb').read()); d[8]=2; open(sys.argv[2],'wb').write(d)" "$st/guest.bin" "$T/version/guest.bin"
-  refused version "$FX/t_state_kinds.elf" "$T/version" "format version 2, this guest reads 1"
+  # Cut 100 bytes into the last THREAD record (560 bytes with its head): the records after it
+  # (the services', END) are gone with it.
+  last=$(python3 -c "
+import struct,sys
+d=open(sys.argv[1],'rb').read(); at=24; last=0
+while at < len(d):
+    t,n=struct.unpack_from('<II',d,at)
+    if t == 8: last=at
+    at+=8+n
+print(last)" "$st/guest.bin")
+  head -c $((last + 100)) "$st/guest.bin" >"$T/cut/guest.bin"
+  refused cut "$FX/t_state_kinds.elf" "$T/cut" "the file ends early (record type 8 at byte $last)"
+  # The format version is the word at byte 8 (a state of round 182 is version 1); the first
+  # record (a range, 16 bytes) is at 24.
+  python3 -c "import sys; d=bytearray(open(sys.argv[1],'rb').read()); d[8]=1; open(sys.argv[2],'wb').write(d)" "$st/guest.bin" "$T/version/guest.bin"
+  refused version "$FX/t_state_kinds.elf" "$T/version" "format version 1, this guest reads 2"
   python3 -c "import sys; d=bytearray(open(sys.argv[1],'rb').read()); d[28]=20; open(sys.argv[2],'wb').write(d)" "$st/guest.bin" "$T/size/guest.bin"
   refused size "$FX/t_state_kinds.elf" "$T/size" "a record of type 1 has the wrong size 20"
   refused none "$FX/t_state_kinds.elf" "$T/nothing-here" "cannot open <dir>/guest.bin"
@@ -142,16 +151,17 @@ while at < len(d):
 else
   echo "FAIL: no state was written"; fail=1
 fi
-# A module whose state is not stored yet: the save is refused at its frame by name, nothing is
-# written, and the run is the uninterrupted one but for that line.
-run "$T/hid.full" "$FX/f_hid_no_input.elf" 30 "$G" --frames 3
-run "$T/hid.save" "$FX/f_hid_no_input.elf" 30 "$G" --frames 3 --state-save-at 2 "$T/hid.state"
+# A module whose state is not stored: the save is refused at its frame by name, nothing is
+# written, and the run is the uninterrupted one but for that line. The --record-input recorder
+# (its records are of no use without --boundary, which a state does not hold).
+run "$T/hid.full" "$FX/f_hid_no_input.elf" 30 "$G" --frames 3 --record-input "$T/hid.rec.full"
+run "$T/hid.save" "$FX/f_hid_no_input.elf" 30 "$G" --frames 3 --record-input "$T/hid.rec" --state-save-at 2 "$T/hid.state"
 if [ "$rc" -eq 4 ] && [ ! -e "$T/hid.state" ] && [ ! -e "$T/hid.state.tmp" ] &&
-   [ "$(grep -a '^guest: STATE' "$T/hid.save")" = "guest: STATE refused at frame 2: hid:USER: its block, events, pad and script state (ipc_hid.cpp): in use, not stored yet (round 183)" ] &&
-   grep -av '^guest: STATE refused' "$T/hid.save" | cmp -s "$T/hid.full" -; then
+   [ "$(grep -a '^guest: STATE' "$T/hid.save")" = "guest: STATE refused at frame 2: hid --record-input recorder: in use, not stored yet (it records the app's samples, which come through --boundary; a state does not hold the boundary)" ] &&
+   grep -av '^guest: STATE refused' "$T/hid.save" | sed "s|$T/hid.rec|$T/hid.rec.full|" | cmp -s "$T/hid.full" -; then
   checks=$((checks + 1))
 else
-  echo "FAIL: a save while hid:USER is in use (exit $rc):"; grep -a '^guest: STATE\|^guest: STOP' "$T/hid.save"; fail=1
+  echo "FAIL: a save while --record-input records (exit $rc):"; grep -a '^guest: STATE\|^guest: STOP' "$T/hid.save"; fail=1
 fi
 
 # Round 182's falsification: the bounds of a load's checks, the save's directory, and what a load
@@ -221,8 +231,8 @@ if [ "$rc" -eq 0 ] && grep -aq '^guest: STATE saved at frame 3 ' "$T/dir.2" && [
 else
   echo "FAIL: a save over an older state (exit $rc):"; grep -a '^guest: STATE' "$T/dir.2"; ls -d "$D.tmp" 2>/dev/null; fail=1
 fi
-run "$T/dir.3" "$FX/f_hid_no_input.elf" 30 "$G" --frames 3 --state-save-at 2 "$D"
-if [ "$rc" -eq 4 ] && grep -aq '^guest: STATE refused at frame 2: hid:USER' "$T/dir.3" && [ ! -e "$D.tmp" ] &&
+run "$T/dir.3" "$FX/f_hid_no_input.elf" 30 "$G" --frames 3 --record-input "$T/dir.rec" --state-save-at 2 "$D"
+if [ "$rc" -eq 4 ] && grep -aq '^guest: STATE refused at frame 2: hid --record-input' "$T/dir.3" && [ ! -e "$D.tmp" ] &&
    cmp -s "$D/guest.bin" "$T/t_state_kinds.3.state/guest.bin" && grep -qx 'frame 3' "$D/meta.txt"; then
   checks=$((checks + 1))
 else
@@ -236,6 +246,33 @@ if [ "$rc" -eq 0 ] && [ ! -e "$T/no-such-parent" ] &&
 else
   echo "FAIL: a save whose directory cannot be made (exit $rc):"; grep -a '^guest: STATE' "$T/dir.4"; fail=1
 fi
+# Round 184's re-review: a state directory that is the run's --save-dir (or lies inside it, or
+# holds it) would be swapped and its old contents removed while the game still writes its save
+# files there: t_state_services keeps /st.bin open and reads it back at the end. Each such save is
+# refused by name, the run is the uninterrupted one but for that line (its read-back passes) and
+# the save directory holds what the uninterrupted run's holds. So is a save onto a directory that
+# is not a state, which is left as it was.
+sv=$FX/t_state_services.elf
+place() {  # place <name> <save-dir> <state-dir> <expected refusal>
+  rm -rf "$T/pl.$1"; mkdir -p "$T/pl.$1" "$(dirname "$2")"
+  run "$T/pl.$1.full" "$sv" 30 "$G" --romfs "$FX/romfs.bin:0x1000:0x1800" --save-dir "$T/pl.$1/full"
+  run "$T/pl.$1.log" "$sv" 30 "$G" --romfs "$FX/romfs.bin:0x1000:0x1800" --save-dir "$2" --state-save-at 3 "$3"
+  if [ "$rc" -eq 0 ] && grep -aq '^debug: PASS state_services' "$T/pl.$1.log" &&
+     [ "$(grep -a '^guest: STATE' "$T/pl.$1.log")" = "guest: STATE refused at frame 3: $4" ] &&
+     grep -av '^guest: STATE refused' "$T/pl.$1.log" | sed "s|$2|$T/pl.$1/full|g" | cmp -s "$T/pl.$1.full" - &&
+     cmp -s "$T/pl.$1/full/savedata/st.bin" "$2/savedata/st.bin"; then
+    checks=$((checks + 1))
+  else
+    echo "FAIL: a save onto its own --save-dir ($1, exit $rc):"; grep -a '^guest: STATE\|^debug: FAIL\|^guest: STOP' "$T/pl.$1.log"; fail=1
+  fi
+}
+place same "$T/pl.same/x" "$T/pl.same/x" "the state directory $T/pl.same/x and --save-dir $T/pl.same/x lie inside one another"
+place inside "$T/pl.inside/x" "$T/pl.inside/x/st" "the state directory $T/pl.inside/x/st and --save-dir $T/pl.inside/x lie inside one another"
+place holds "$T/pl.holds/st/x" "$T/pl.holds/st" "the state directory $T/pl.holds/st and --save-dir $T/pl.holds/st/x lie inside one another"
+mkdir -p "$T/pl.other.keep" && echo mine >"$T/pl.other.keep/notes.txt"
+place other "$T/pl.other/x" "$T/pl.other.keep" "$T/pl.other.keep exists and is not a state (no OOT3DSST marker): not replaced"
+[ "$(cat "$T/pl.other.keep/notes.txt" 2>/dev/null)" = mine ] && [ ! -e "$T/pl.other.keep.tmp" ] ||
+  { echo "FAIL: a save onto a directory that is not a state changed it"; fail=1; }
 # The same state loaded twice: the same lines.
 run "$T/dir.l1" "$ki" 30 "$G" $OPTS --state-load "$D"
 r1=$rc
