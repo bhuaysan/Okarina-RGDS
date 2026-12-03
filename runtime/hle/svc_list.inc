@@ -33,7 +33,7 @@ SVC_TODO(0x13, CreateMutex)
 SVC(0x14, ReleaseMutex, svc_release_mutex)  // partial: one lock of the caller's; the last wakes a waiter (A45); a mutex not held stops
 SVC_TODO(0x15, CreateSemaphore)
 SVC_TODO(0x16, ReleaseSemaphore)
-SVC(0x17, CreateEvent, svc_create_event)  // partial: ONESHOT and STICKY; PULSE stops
+SVC(0x17, CreateEvent, svc_create_event)  // partial: ONESHOT and STICKY; PULSE stops (unknown for events per 3dbrew; the game never asks)
 SVC(0x18, SignalEvent, svc_signal_event)  // done
 SVC(0x19, ClearEvent, svc_clear_event)  // done
 SVC_TODO(0x1A, CreateTimer)

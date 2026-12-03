@@ -31,6 +31,13 @@ void svc_release_mutex(GuestCpu* cpu) {
 }
 
 // svc 0x17 CreateEvent. In: r1 reset type. Out: r0 result, r1 event handle.
+// ONESHOT (0) and STICKY (1) only. PULSE (2) stops: the saved page leaves it open ("It's unknown
+// whether PULSE is a valid reset type for events", docs/reference/SVC - 3dbrew.html, enum
+// ResetType; KTimer - 3dbrew.html names pulse for timers, KEvent - 3dbrew.html only a reset-type
+// byte), and the game never asks for it: its one CreateEvent site, 0x0030DD68, is reached by
+// seven direct calls that each load r1 with an immediate just before the call, 1 at 0x002FA2C4
+// and 0 at 0x004019CC, 0x004182C8, 0x0041832C, 0x00418388, 0x00497464, 0x004974A4
+// (llvm-objdump of build/import/code.elf; no literal pool holds the wrapper's address).
 void svc_create_event(GuestCpu* cpu) {
   const uint32_t type = cpu->r[1];
   if (type != kResetOneshot && type != kResetSticky) hle_stop("CreateEvent reset type %u", unsigned(type));

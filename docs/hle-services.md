@@ -33,7 +33,7 @@ page `docs/reference/SVC - 3dbrew.html`.
 | `0x09` | ExitThread | 1 | none | does not return | verified, site `0x00447F84` |
 | `0x0A` | SleepThread | 14 | `r0` nanoseconds low, `r1` nanoseconds high | none | two registers verified, site `0x00208CF4` (both zero there, so which is low and which is high is from memory) |
 | `0x14` | ReleaseMutex | 21 | `r0` mutex handle | `r0` result | verified, site `0x002C32BC` |
-| `0x17` | CreateEvent | 1 | `r1` reset type | `r0` result, `r1` event handle | verified, site `0x0030DD68` |
+| `0x17` | CreateEvent | 1 | `r1` reset type | `r0` result, `r1` event handle | verified, site `0x0030DD68`; its seven callers pass reset type 1 (`0x002FA2C4`) or 0 (`0x004019CC`, `0x004182C8`, `0x0041832C`, `0x00418388`, `0x00497464`, `0x004974A4`), never 2 (PULSE) |
 | `0x18` | SignalEvent | 11 | `r0` event handle | `r0` result | verified, site `0x002135E8` |
 | `0x19` | ClearEvent | 8 | `r0` event handle | `r0` result | verified, site `0x002C34FC` |
 | `0x1F` | MapMemoryBlock | 1 | `r0` block handle, `r1` address, `r2` my permissions, `r3` other permissions | `r0` result | verified, site `0x0030DD34` |
