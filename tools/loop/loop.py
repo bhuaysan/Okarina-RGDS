@@ -319,22 +319,34 @@ def falsifier_prompt(task, pkg, st, seams):
         "jede Zeile beginnt mit ihrem Feldnamen."])
 
 
+def path_problem(base, head, cwd, allowed):
+    """'' or why base..head changes a never-touched path or one outside allowed. --no-renames: a
+    rename lists its old path too, so moving a never-touched file away is seen as touching it."""
+    changed = [p for p in git("diff", "--no-renames", "--name-only", f"{base}..{head}", cwd=cwd).stdout.split("\n")
+               if p]
+    never = [p for p in changed if any(fnmatch.fnmatch(p, g) for g in NEVER)]
+    if never:
+        return f"verbotene Pfade geändert: {' '.join(never)}"
+    outside = [p for p in changed if not any(fnmatch.fnmatch(p, g) for g in allowed)]
+    if outside:
+        return f"Pfade außerhalb von files: ({' '.join(allowed)}): {' '.join(outside)}"
+    return ""
+
+
 def check_branch(task, st, wt, log):
     """The loop's own checks after the writer. Returns '' or the failure text."""
     base = st["base"]
     n = int(git("rev-list", "--count", f"{base}..HEAD", cwd=wt).stdout.strip() or 0)
     if n == 0:
         return "keine Commits auf dem Branch"
-    dirty = git("status", "--porcelain", "--untracked-files=no", cwd=wt).stdout.strip()
+    # Untracked files count: done-when runs on this tree, and a file it needs that was never
+    # committed would pass here and be missing on main.
+    dirty = git("status", "--porcelain", cwd=wt).stdout.strip()
     if dirty:
-        return f"nicht committete Änderungen:\n{dirty}"
-    changed = [p for p in git("diff", "--name-only", f"{base}..HEAD", cwd=wt).stdout.split("\n") if p]
-    never = [p for p in changed if any(fnmatch.fnmatch(p, g) for g in NEVER)]
-    if never:
-        return f"verbotene Pfade geändert: {' '.join(never)}"
-    outside = [p for p in changed if not any(fnmatch.fnmatch(p, g) for g in task["files"])]
-    if outside:
-        return f"Pfade außerhalb von files: ({' '.join(task['files'])}): {' '.join(outside)}"
+        return f"nicht committete oder nicht getrackte Dateien:\n{dirty}"
+    bad = path_problem(base, "HEAD", wt, task["files"])
+    if bad:
+        return bad
     Path(log).write_text("")
     rc = run_cmd(task["done_when"], wt, log, DONE_TIMEOUT)
     if rc != 0:
@@ -345,13 +357,16 @@ def check_branch(task, st, wt, log):
 def merge(task, st, src, body, log):
     """Merges src into main in the main checkout under the lock, the full gate on the merged tree.
     Returns '' or the failure text."""
-    lock = open(Path(git("rev-parse", "--git-common-dir").stdout.strip()).resolve() / "oot-loop-merge.lock", "w")
+    # --git-common-dir may be relative (".git"): relative to REPO, never to the process's cwd.
+    lock = open((REPO / git("rev-parse", "--git-common-dir").stdout.strip()).resolve() / "oot-loop-merge.lock", "w")
     fcntl.flock(lock, fcntl.LOCK_EX)
+    started = committed = False
     try:
         head = git("symbolic-ref", "--short", "HEAD", check=False).stdout.strip()
         if head != "main":
             raise SystemExit(f"loop: the main checkout {REPO} is on '{head}', not main — stopping")
         r = git("merge", "--no-ff", "--no-commit", src, check=False)
+        started = True
         if r.returncode != 0:
             git("merge", "--abort", check=False)
             return f"Merge von {src} in main scheitert (main ist weitergelaufen?): {r.stdout.strip()} {r.stderr.strip()}\n" \
@@ -368,8 +383,12 @@ def merge(task, st, src, body, log):
         if r.returncode != 0:
             git("merge", "--abort", check=False)
             return f"der Merge-Commit scheitert: {r.stdout.strip()} {r.stderr.strip()}"
+        committed = True
         return ""
     finally:
+        # An interrupt (Ctrl-C, the tmux pane closed) during the gate leaves no half-done merge.
+        if started and not committed:
+            git("merge", "--abort", check=False)
         fcntl.flock(lock, fcntl.LOCK_UN)
         lock.close()
 
@@ -442,6 +461,9 @@ def do_task(task, pkg, state):
                               f"kein Urteil des Falsifiers: {verdict[-300:]}")
             if not re.match(r"none\b", blockers or "", re.I):
                 return finish(task, pkg, state, st, "blocked", t0, f"Falsifier-Blocker: {blockers}")
+            bad = path_problem(st["base"], st["review_branch"], wt, task["files"] + ["tests/*"])
+            if bad:
+                return finish(task, pkg, state, st, "blocked", t0, f"der Falsifier-Branch: {bad}")
             src = st["review_branch"]
             verdict = "\n".join(l.strip().lstrip("-* ").strip("`") for l in verdict.splitlines()
                                 if l.strip().lstrip("-* ").strip("`").startswith(VERDICT_KEYS))
@@ -520,6 +542,9 @@ def cmd_run(pkg):
             print(f"ERROR: {e}")
         return 2
     state = State(pkg)
+    # SIGTERM / SIGHUP (tmux pane or session killed) unwind like Ctrl-C, so merge() can abort.
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda n, f: sys.exit(128 + n))
     note(pkg, f"start: {len(tasks)} tasks, repo {REPO}")
     for t in tasks:
         if (pkg / "STOP").exists():
