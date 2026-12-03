@@ -2,20 +2,84 @@
 // regions and permissions: docs/reference/Memory Management - 3dbrew.html; the two regions:
 // docs/reference/Memory layout - 3dbrew.html. The game's own two start-up calls are quoted
 // in that card; every other shape of request stops the process rather than being guessed.
+#include <stdio.h>
 #include <sys/mman.h>
 
+#include "../guest/ranges.h"
 #include "handles.h"
 #include "ipc.h"
+#include "state.h"
 #include "svc_handlers.h"
 
 constexpr uint32_t kHeapBase = 0x08000000, kHeapEnd = 0x10000000;       // 3dbrew "Memory layout"
 constexpr uint32_t kLinearBase = 0x14000000, kLinearEnd = 0x1C000000;
+constexpr uint32_t kSharedBase = 0x10000000, kSharedEnd = 0x14000000;   // MapMemoryBlock's area
 static uint32_t g_linear_next = kLinearBase;   // linear allocations are handed out upwards
 
 // Every linear allocation lies below this address (ipc.h; read by capture.cpp).
 uint32_t linear_heap_end() { return g_linear_next; }
 // A savestate's load (state.cpp): where the next linear allocation goes, as the save found it.
 void linear_heap_end_set(uint32_t end) { g_linear_next = end; }
+
+namespace {
+bool inside(uint32_t addr, uint32_t len, uint32_t base, uint32_t end) {   // never addr + len
+  return base <= end && addr >= base && len <= end - base && addr - base <= end - base - len;
+}
+char g_state_why[128];
+const char* state_why(const char* format, uint32_t a, uint32_t b) {
+  snprintf(g_state_why, sizeof g_state_why, format, unsigned(a), unsigned(b));
+  return g_state_why;
+}
+}  // namespace
+
+// A savestate's load: what only the two calls below make is checked against what they could
+// have made, before guest memory is touched. memory_state_check (state_memory.cpp) has shown
+// that every range this process has is in the state and that no range overlaps another or the
+// stub area.
+const char* memory_state_made_check(const StateRange* r, uint32_t n, const StateObject* objects,
+                                    uint32_t objects_n, uint32_t linear_next) {
+  // The linear heap's end: ControlMemory maps the next linear commit there (MAP_FIXED) and only
+  // ever moves it up by whole pages from kLinearBase.
+  if (linear_next < kLinearBase || linear_next > kLinearEnd || linear_next % kPage != 0)
+    return state_why("the linear heap's end 0x%08x is not a page boundary of 0x%08x-0x1c000000",
+                     linear_next, kLinearBase);
+  // Every memory block: its size bounds MapMemoryBlock's mapping, so it fits the area; mapped, the
+  // block lies there and is the stored range MapMemoryBlock added (address, size, rights).
+  for (uint32_t i = 0; i < objects_n; ++i) {
+    const StateObject& o = objects[i];
+    if (o.kind != uint32_t(ObjKind::memory_block)) continue;
+    if (o.a == 0 || o.a % kPage != 0 || o.a > kSharedEnd - kSharedBase)
+      return state_why("memory block %u has the size 0x%x", i, o.a);
+    if (o.b == 0) continue;
+    bool stored = false;
+    for (uint32_t j = 0; j < n; ++j)
+      stored |= r[j].addr == o.b && r[j].len == o.a && r[j].writable == uint32_t(o.c == 3);
+    if (o.b % kPage != 0 || !inside(o.b, o.a, kSharedBase, kSharedEnd) || !stored)
+      return state_why("memory block %u is mapped at 0x%08x, not at a stored range of the shared-block area",
+                       i, o.b);
+  }
+  // A range this process lacks was made by a ControlMemory commit (the heap, or the linear heap
+  // below its end) or by MapMemoryBlock (a mapped block's range).
+  for (uint32_t j = 0; j < n; ++j) {
+    bool here = false;
+    for (uint32_t i = 0; i < guest_range_count(); ++i) {
+      uint32_t addr = 0, len = 0;
+      bool writable = false;
+      guest_range_get(i, &addr, &len, &writable);
+      here |= addr == r[j].addr && len == r[j].len && writable == (r[j].writable != 0);
+    }
+    if (here || inside(r[j].addr, r[j].len, kHeapBase, kHeapEnd) ||
+        inside(r[j].addr, r[j].len, kLinearBase, linear_next))
+      continue;
+    bool block = false;
+    for (uint32_t i = 0; i < objects_n; ++i)
+      block |= objects[i].kind == uint32_t(ObjKind::memory_block) && objects[i].b == r[j].addr &&
+               objects[i].a == r[j].len;
+    if (!block)
+      return state_why("range 0x%08x+0x%x is not one a run could have mapped", r[j].addr, r[j].len);
+  }
+  return nullptr;
+}
 
 // svc 0x01 ControlMemory. In: r0 operation, r1 addr0, r2 addr1, r3 size, r4 permissions.
 // Out: r0 result, r1 address.
@@ -102,7 +166,6 @@ void svc_control_memory(GuestCpu* cpu) {
 // and is mapped at the game's address; the block keeps that address so that its owner reaches
 // the same memory. Every other shape of request stops.
 void svc_map_memory_block(GuestCpu* cpu) {
-  constexpr uint32_t kSharedBase = 0x10000000, kSharedEnd = 0x14000000;   // Memory layout
   constexpr uint32_t kDontCare = 0x10000000;   // Memory Management, enum MemoryPermission
   KObject* block = handle_get(cpu->r[0], ObjKind::memory_block);
   const uint32_t addr = cpu->r[1];

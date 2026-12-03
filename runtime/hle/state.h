@@ -58,6 +58,20 @@ inline KObject* state_object(uint32_t index, KObject* const* objects) {
 inline bool state_index_ok(uint32_t index, const StateObject* objects, uint32_t n, ObjKind kind) {
   return index == kStateNone || (index < n && objects[index].kind == uint32_t(kind));
 }
+// Whether [addr, addr + len) lies inside one of a state's ranges (writable: one stored
+// writable): guest_range_ok and guest_range_writable against the ranges of the state a load
+// checks, before they are this process's.
+inline bool state_range_ok(const StateRange* r, uint32_t n, uint32_t addr, uint32_t len, bool writable) {
+  for (uint32_t i = 0; i < n; ++i)
+    if ((r[i].writable != 0 || !writable) && addr >= r[i].addr && len <= r[i].len &&
+        addr - r[i].addr <= r[i].len - len)
+      return true;
+  return false;
+}
+// The image's executable segment (guest.h Image::exec_addr, exec_size), as a load checks against.
+struct StateExec {
+  uint32_t addr, size;
+};
 
 // --- main.cpp --------------------------------------------------------------------------------
 // --state-save-at <frame> <dir>: write the state into dir at that VBlank pair, and run on.
@@ -77,7 +91,8 @@ const char* threads_state_refusal();   // a thread the state cannot hold, or nul
 void threads_state_account();          // object_account for every reference the scheduler holds
 uint32_t threads_state_save(StateSched* sched, StateThread* threads, bool timeout);   // slots in use
 const char* threads_state_check(const StateThread* threads, uint32_t n, const StateObject* objects,
-                                uint32_t objects_n);
+                                uint32_t objects_n, const StateRange* ranges, uint32_t ranges_n,
+                                StateExec exec);
 void threads_state_load(const StateSched& sched, const StateThread* threads, uint32_t n,
                         KObject* const* objects);
 [[noreturn]] void threads_state_resume(uint32_t main_entry);
@@ -88,6 +103,10 @@ const char* memory_state_check(const StateRange* r, uint32_t n);
 const char* memory_state_map(const StateRange* r, uint32_t n);
 const char* memory_state_seal(const StateRange* r, uint32_t n, uint32_t commit);
 void linear_heap_end_set(uint32_t end);                             // svc_memory.cpp
+// The linear heap's end, every memory block's size and mapping, and every range this process
+// lacks, against what ControlMemory and MapMemoryBlock could have made.
+const char* memory_state_made_check(const StateRange* r, uint32_t n, const StateObject* objects,
+                                    uint32_t objects_n, uint32_t linear_next);
 bool srv_service_opened(uint32_t id);                               // ipc_srv.cpp
 bool gsp_vram_written();                                            // ipc_gsp.cpp
 void gsp_state_account();

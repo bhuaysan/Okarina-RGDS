@@ -1457,6 +1457,16 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$
   else
     echo "FAIL: savestates (tests/guest/state.sh):"; cat "$FIX/state.txt"; fail=1
   fi
+  # tests/guest/state_hostile.sh: a state whose records are well formed but one of whose stored
+  # addresses no run could have stored ends by name before guest memory is touched.
+  set +e
+  STATE_DIR="$FIX/state-hostile" sh tests/guest/state_hostile.sh "$FIX/guest/guest" "$FIX/guest" >"$FIX/state-hostile.txt" 2>&1
+  set -e
+  if grep -q '^STATE-HOSTILE: PASS' "$FIX/state-hostile.txt"; then
+    echo "ok:   savestates: a stored address no run could have stored is refused by name, $(sed -n 's/^STATE-HOSTILE: PASS //p' "$FIX/state-hostile.txt") (tests/guest/state_hostile.sh)"
+  else
+    echo "FAIL: savestates (tests/guest/state_hostile.sh):"; cat "$FIX/state-hostile.txt"; fail=1
+  fi
 fi
 
 # --- round 106 (docs/reviews/198): the build builds the guest -----------------------------------

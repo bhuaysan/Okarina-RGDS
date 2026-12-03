@@ -7,7 +7,8 @@
 // into the OBJECT records' order; nothing of the host (pointers, stacks, descriptors) is stored,
 // nor what a new process makes again the same way (.text, .rodata, the stub area: the hash says
 // they are the same). A load reads and checks the whole file - magic, version, hash, every
-// record's size, every index, every reference count - before it touches guest memory.
+// record's size, every index, every reference count, and every stored address against what the
+// code that stored it could have stored - before it touches guest memory.
 #include "state.h"
 
 #include <errno.h>
@@ -114,6 +115,7 @@ uint64_t fnv(uint64_t h, const void* data, size_t n) {
 
 uint64_t g_image_hash = 0;
 uint32_t g_main_entry = 0;
+StateExec g_exec = {0, 0};   // the image's executable segment
 uint32_t g_save_frame = 0;   // --state-save-at's frame; 0 once done or never asked
 char g_save_dir[4096];
 
@@ -432,7 +434,16 @@ const char* check_records() {
         (o.owner != kStateNone && (o.kind != uint32_t(ObjKind::mutex) ||
                                    !state_index_ok(o.owner, g_objects, g_object_count, ObjKind::thread))))
       return fail("object %u is malformed", i);
+    // A session's service: a save refuses while fs:USER, hid:USER, dsp::DSP or y2r:u is open
+    // (kModules), so only these can be stored. Any other would reach state that was not loaded,
+    // and an fs file session's c is a host descriptor (ipc_fs.cpp: fd = c - 1).
+    if (o.kind == uint32_t(ObjKind::session) && o.a != kServiceSrv && o.a != kServiceAptU &&
+        o.a != kServiceGsp && o.a != kServiceCfg && o.a != kServiceNdm)
+      return fail("object %u is a session of service %u, which a state cannot hold", i, o.a);
   }
+  if (const char* why = memory_state_made_check(g_ranges, g_range_count, g_objects, g_object_count,
+                                                g_memory.linear_next))
+    return why;
   uint32_t slots_seen[kHandleSlots / 32] = {};
   for (uint32_t i = 0; i < g_handle_count; ++i) {
     const StateHandle& h = g_handles[i];
@@ -444,7 +455,8 @@ const char* check_records() {
       if (g_handles[j].handle == h.handle) return fail("handle 0x%08x is open twice", h.handle);
     ++counted[h.object];
   }
-  if (const char* why = threads_state_check(g_threads, g_thread_count, g_objects, g_object_count))
+  if (const char* why = threads_state_check(g_threads, g_thread_count, g_objects, g_object_count,
+                                            g_ranges, g_range_count, g_exec))
     return why;
   if (const char* why = gsp_state_check(g_gsp, g_objects, g_object_count)) return why;
   if (const char* why = apt_state_check(g_apt, g_objects, g_object_count)) return why;
@@ -498,6 +510,7 @@ void state_image_set(const Image& image) {
   }
   g_image_hash = h;
   g_main_entry = image.entry;
+  g_exec = StateExec{image.exec_addr, image.exec_size};
 }
 
 void state_at_frame(uint32_t frame, bool timeout) {

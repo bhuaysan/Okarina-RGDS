@@ -906,7 +906,9 @@ uint32_t threads_state_save(StateSched* sched, StateThread* out, bool timeout) {
 }
 
 const char* threads_state_check(const StateThread* threads, uint32_t n, const StateObject* objects,
-                                uint32_t objects_n) {
+                                uint32_t objects_n, const StateRange* ranges, uint32_t ranges_n,
+                                StateExec exec) {
+  static char why[128];
   uint32_t slots = 0;
   for (uint32_t k = 0; k < n; ++k) {
     const StateThread& s = threads[k];
@@ -919,6 +921,44 @@ const char* threads_state_check(const StateThread* threads, uint32_t n, const St
       if (threads[j].object == s.object) return "two thread records name one thread object";
     for (uint32_t i = 0; i < s.wait_count; ++i)
       if (s.wait[i] >= objects_n) return "a thread record is malformed";
+    // The addresses, against what the code that stored them could have stored (the ranges are
+    // the state's, already checked). guest_resume (entry.s) pushes pc onto the guest stack at
+    // sp - 4, then pops it into the host's pc: unchecked, either runs or writes outside guest
+    // memory. A saved thread is parked in an svc (cont_saved), so svc_common stored pc as the
+    // word after that svc - in the image's executable segment - and svc_site as pc - 4.
+    const GuestCpu& c = s.cpu;
+    const char* field = nullptr;
+    uint32_t value = 0;
+    if (c.pc % 4 != 0 || c.pc <= exec.addr || c.pc - exec.addr >= exec.size || c.svc_site != c.pc - 4) {
+      field = "pc";
+      value = c.pc;
+    } else if (c.sp % 4 != 0 || c.sp < 4 || !state_range_ok(ranges, ranges_n, c.sp - 4, 4, true)) {
+      field = "sp";
+      value = c.sp;
+    } else if (c.guest_tls != kTlsBase + s.slot * kTlsSize) {
+      // threads_state_resume and thread_resume_start set these two anew; the save wrote what
+      // they set (threads_state_save).
+      field = "thread-local block";
+      value = c.guest_tls;
+    } else if (c.host_sp != 0) {
+      field = "host stack";
+      value = c.host_sp;
+    } else if (s.slot == 0 ? s.entry != 0 || s.stack_top != 0 || s.arg != 0
+                           : !state_range_ok(ranges, ranges_n, s.entry, 4, false)) {
+      // CreateThread's checks (entry readable; stack top 8-aligned with 8 writable bytes below);
+      // the main thread has none of the three (threads_init).
+      field = "entry";
+      value = s.entry;
+    } else if (s.slot != 0 && (s.stack_top % 8 != 0 || s.stack_top < 8 ||
+                               !state_range_ok(ranges, ranges_n, s.stack_top - 8, 8, true))) {
+      field = "stack top";
+      value = s.stack_top;
+    }
+    if (field != nullptr) {
+      snprintf(why, sizeof why, "thread slot %u: its %s 0x%08x is not one the run could have stored",
+               unsigned(s.slot), field, unsigned(value));
+      return why;
+    }
     slots |= 1u << s.slot;
   }
   if ((slots & 1) == 0) return "the state has no main thread";

@@ -71,7 +71,14 @@ Then records: u32 type, u32 payload size, the payload. The structs are in `runti
 A load reads and checks everything before it touches guest memory: the magic, the version, the
 image's hash, every record's type and size, the file's end, every index and kind, that every
 range of the new process is in the state, and that every object's reference count is what the
-records give it. Any mismatch is named.
+records give it. Every stored address is checked against what the code that stored it could
+have stored: a thread's pc after an svc in the image's code (and its svc site before it), its sp
+below writable stored memory, its thread-local block its slot's, its entry and stack top as
+CreateThread checks them; a memory block's size and mapping inside the shared-block area and
+equal to a stored range; the linear heap's end a page boundary of the linear heap above every
+stored linear range; every range the new process lacks inside the heap, the linear heap or a
+mapped block; a session only of a service a save can hold. Any mismatch is named
+(`tests/guest/state_hostile.sh` has one hostile state per field).
 
 ## What is stored, and what is not
 
