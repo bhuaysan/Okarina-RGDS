@@ -113,6 +113,9 @@ struct StateExec {
 // --state-save-at <frame> <dir>: write the state into dir at that VBlank pair, and run on.
 bool state_save_set(const char* frame, const char* dir, const char** why);
 bool state_save_wanted();
+// --state-saves live|copy (with --state-load): live leaves --save-dir's save files as they are
+// (the app's load on the device, D43); copy (the default) brings the state's into an empty one.
+bool state_saves_set(const char* mode, const char** why);
 // After protect_image(), before the game starts, when either switch is given: the image's hash.
 void state_image_set(const Image& image);
 // --state-load <dir>: replace the process by the state. false: why (nothing of the guest ran).

@@ -1509,6 +1509,16 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$
       echo "FAIL: savestates with frame records (tests/guest/state_frames.sh):"; cat "$FIX/state-frames.txt"; fail=1
     fi
   fi
+  # tests/guest/state_live.sh: --state-saves live (the app's load on the device, D43) leaves the
+  # player's save files byte for byte; copy (the host's, the default) refuses a --save-dir with any.
+  set +e
+  STATE_DIR="$FIX/state-live" sh tests/guest/state_live.sh "$FIX/guest/guest" "$FIX/guest" >"$FIX/state-live.txt" 2>&1
+  set -e
+  if grep -q '^STATE-LIVE: PASS' "$FIX/state-live.txt"; then
+    echo "ok:   savestates and the player's saves: a live load leaves --save-dir's files byte for byte and brings none of the state's, a copy load refuses a --save-dir with files, $(sed -n 's/^STATE-LIVE: PASS //p' "$FIX/state-live.txt") (tests/guest/state_live.sh)"
+  else
+    echo "FAIL: savestates and the player's saves (tests/guest/state_live.sh):"; cat "$FIX/state-live.txt"; fail=1
+  fi
 fi
 
 # --- round 106 (docs/reviews/198): the build builds the guest -----------------------------------

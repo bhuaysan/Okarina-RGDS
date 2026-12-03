@@ -1,7 +1,7 @@
 // guest <code.elf> [--romfs <file>:<offset>:<size>] [--save-dir <dir>] [--frames <n>]
 //       [--input-script <file>] [--capture <dir>] [--boundary <file>] [--measure <n>]
 //       [--record-input <file>] [--gx-hash <n>] [--lever <mask>]
-//       [--state-save-at <frame> <dir>] [--state-load <dir>]
+//       [--state-save-at <frame> <dir>] [--state-load <dir>] [--state-saves live|copy]
 //
 // Loads the decoded 3DS program and runs it natively. --romfs names the RomFS level-3 image in
 // the user's own file, as `romtool romfs-range` prints it; without it, opening the RomFS stops.
@@ -33,7 +33,10 @@
 // that does not fit is refused (exit 2) before the guest runs. With --capture or --boundary the
 // frame records go on from the state's frame (docs/savestate.md, "Frame records"); with
 // --boundary a save asks the app for the renderer's part, and the app may ask for a save or a
-// load at any VBlank pair (runtime/shared/boundary.h, "Savestates").
+// load at any VBlank pair (runtime/shared/boundary.h, "Savestates"). --state-saves (with
+// --state-load; ROADMAP D43) says what the load does with --save-dir: "copy" (the default, the
+// host's) brings the state's save files into an empty one; "live" (the app's on the device)
+// leaves the player's save files in it as they are.
 // Every line this process prints about itself starts with "guest: "; the exit code says how
 // the run ended:
 //   0  the program called ExitProcess
@@ -65,6 +68,7 @@ int main(int argc, char** argv) {
   const char* boundary = nullptr;
   bool svc_trace = false;
   const char* state_load_dir = nullptr;
+  bool state_saves = false;
   // Options after the image, each with its value (--state-save-at: two), at most once each.
   bool usage = argc < 2;
   for (int i = 2, step = 2; !usage && i < argc; i += step) {
@@ -78,6 +82,12 @@ int main(int argc, char** argv) {
       }
     } else if (strcmp(argv[i], "--state-load") == 0 && state_load_dir == nullptr) {
       state_load_dir = argv[i + 1];
+    } else if (strcmp(argv[i], "--state-saves") == 0 && !state_saves) {
+      state_saves = true;
+      if (!state_saves_set(argv[i + 1], &why)) {
+        fprintf(stderr, "guest: FAIL state-saves: %s\n", why);
+        return 2;
+      }
     } else if (strcmp(argv[i], "--romfs") == 0 && !romfs) {
       romfs = true;
       if (!fs_romfs_set(argv[i + 1], &why)) {
@@ -153,6 +163,10 @@ int main(int argc, char** argv) {
     fprintf(stderr, "guest: FAIL record-input: with --input-script the script is the record\n");
     return 2;
   }
+  if (!usage && state_saves && state_load_dir == nullptr) {
+    fprintf(stderr, "guest: FAIL state-saves: only with --state-load\n");
+    return 2;
+  }
   if (!usage && input && !hid_input_script_resolve(&why)) {
     fprintf(stderr, "guest: FAIL input-script: %s\n", why);
     return 2;
@@ -162,7 +176,7 @@ int main(int argc, char** argv) {
                     "[--frames <n>] [--input-script <file>] [--capture <dir>] "
                     "[--boundary <file>] [--measure <n>] [--audio-out <file.wav>] [--svc-trace <file>] "
                     "[--record-input <file>] [--gx-hash <n>] [--lever <mask>] "
-                    "[--state-save-at <frame> <dir>] [--state-load <dir>]\n");
+                    "[--state-save-at <frame> <dir>] [--state-load <dir>] [--state-saves live|copy]\n");
     return 2;
   }
   Image image;
