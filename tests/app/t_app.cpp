@@ -236,6 +236,7 @@ bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed);  // 
 int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t latency,
                         int64_t period, int64_t spacing);  // app.cpp, round 130
 int64_t picture_spacing(unsigned lever);                  // app.cpp, ROADMAP item 111
+bool top_fills_panel(unsigned lever);                     // app.cpp, ROADMAP item 111 (b)
 int pick_window_config(const EGLint (*rgba)[4], int n);  // app.cpp
 struct WakeStep {  // app.cpp, round 144
   int phase;
@@ -1438,6 +1439,32 @@ int main(int argc, char** argv) {
     check(frag != nullptr && strcmp(frag, blit::kFragment) == 0, "the blit's fragment shader is not blit.h's");
     check(!targets::native_screens && fake::log_lines("native:") == 0, "native is on without the extra");
     check(blits_are(240, 400, 0, 240, 320), "the 1x screens are not blitted with reduce 0 at their places");
+  } else if (strcmp(g_case, "panel-layout") == 0) {
+    // ROADMAP item 111 (b), docs/spikes/S23-full-panel-top.md: --ei lever 8 is the guest's panel
+    // lever (passed on as --lever 8) and the top screen then fills its 640x480 surface (blit.h
+    // fill); the bottom screen and touch keep the ship layout. Bit 3 alone decides it.
+    check(top_fills_panel(8) && top_fills_panel(12) && top_fills_panel(9) && !top_fills_panel(0) &&
+              !top_fills_panel(4) && !top_fills_panel(1),
+          "the top's fill does not follow the guest's panel lever (bit 3) alone");
+    char log[1300];
+    snprintf(log, sizeof log, "%s/guest.log", g_files);
+    Args a;
+    a.lever = 8;
+    start(a);
+    const char* end = fake::log_wait("END ", 5000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    check(fake::log_lines("present top screen on display 2 surface 640x480 image 400x240 at x=0 "
+                          "y=0 size 640x480") == 1,
+          "the top screen does not fill its 640x480 surface");
+    check(fake::log_lines("present bottom screen on display 0 surface 640x480 image 320x240 at "
+                          "x=0 y=0 size 640x480") == 1,
+          "the bottom screen does not fill its 640x480 surface");
+    check(fake::log_lines("input: bottom screen 320x240 drawn at x=0 y=0 size 640x480 takes the "
+                          "touches") == 1,
+          "touch is not given the bottom screen's 640x480 placement");
+    stop();
+    const char* text = slurp(log);
+    check(strstr(text, "fake guest: lever 8\n") != nullptr, "--ei lever 8 is not the guest's --lever 8");
   } else if (strcmp(g_case, "native-layout") == 0) {
     // --ei native 1 sets the renderer's switch (targets.h) and the screens, now at the panels'
     // size (the fake's textures 384x640 and 480x640), are drawn 1:1 at the ship layout's places;
@@ -1515,23 +1542,32 @@ int main(int argc, char** argv) {
       for (int i = 0; i < 100 && running(); ++i) usleep(10000);
       stop();
     }
-  } else if (strcmp(g_case, "touch-lift") == 0 || strcmp(g_case, "touch-placed") == 0) {
+  } else if (strcmp(g_case, "touch-lift") == 0 || strcmp(g_case, "touch-placed") == 0 ||
+             strcmp(g_case, "touch-placed-panel") == 0) {
     // Falsify round 149. touch-lift: on the RG DS's 640x480 panel, lifting the finger (Input.java
     // hands touch(false, 0, 0)) is no touch, though (0, 0) is a pixel of the image. touch-placed:
     // on a 700x600 surface the bottom screen is drawn 700x525 with 37 rows below it and 38 above
     // (blit::place; GL counts y from the bottom), so a tap maps by present()'s placement - its
     // size, not the surface's, and its top-left corner y = 600 - 37 - 525 = 38, not 37:
     // floor(x * 320 / 700), floor((y - 38) * 240 / 525).
-    const bool placed = strcmp(g_case, "touch-placed") == 0;
+    // touch-placed-panel (falsify item 111 panel): the same with --ei lever 8; the top fills its
+    // 700x600 surface (blit::fill), the bottom and its taps are placed exactly as without it.
+    const bool panel = strcmp(g_case, "touch-placed-panel") == 0;
+    const bool placed = panel || strcmp(g_case, "touch-placed") == 0;
     if (placed) fake::surface_size(700, 600);
     fake::frame_ms(50);
     Args a;
     a.frames = 40;
+    if (panel) a.lever = 8;
     start(a);
     check(fake::log_wait(placed ? "input: bottom screen 320x240 drawn at x=0 y=38 size 700x525"
                                 : "input: bottom screen 320x240 drawn at x=0 y=0 size 640x480",
                          5000) != nullptr,
           "the bottom screen was not placed");
+    if (panel)
+      check(fake::log_wait("present top screen on display 2 surface 700x600 image 400x240 at x=0 y=0 size 700x600",
+                           5000) != nullptr,
+            "with the panel lever the top does not fill its 700x600 surface");
     struct Tap {
       bool down;
       float x, y;

@@ -139,6 +139,34 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     else
       echo "FAIL: guest --lever 4 on smoke.elf (exit $g11)"; tail -n 2 "$FIX/guest-divider-smoke.txt"; fail=1
     fi
+    # kLeverPanel (bit 3, runtime/guest/main.cpp panel_patch): three words of USA Rev 1's code.elf
+    # only, checked first; any other image is refused by name before it runs. The real program's
+    # side is tests/rom/checks/panel-lever.sh and panel-lever-words.sh.
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --lever 8 >"$FIX/guest-panel-smoke.txt" 2>&1; g12=$?
+    set -e
+    if [ "$g12" -eq 2 ] && ! grep -q '^guest: enter' "$FIX/guest-panel-smoke.txt" &&
+       [ "$(grep -a '^guest: FAIL' "$FIX/guest-panel-smoke.txt")" = "guest: FAIL lever: panel: the camera's words are not this image's (USA Rev 1's code.elf only)" ]; then
+      echo "ok:   guest refuses --lever 8 (panel) on an image that is not USA Rev 1's code.elf"
+    else
+      echo "FAIL: guest --lever 8 on smoke.elf (exit $g12)"; tail -n 2 "$FIX/guest-panel-smoke.txt"; fail=1
+    fi
+    # The stub panel_patch's three sites call (falsify item 111 panel): panel.s carries the sites'
+    # instruction at their addresses and checks around each that r0-r12, sp, s0-s31, the CPSR and
+    # the FPSCR come back intact; it reports what each site stored (5.0 without the lever, 4.0 =
+    # 0.8 * 5.0 with it) and that the words beside the store are untouched.
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/panel.elf" 30 "$FIX/guest/guest" >"$FIX/guest-panel-plain.txt" 2>&1; g13=$?
+    sh tools/run-guest.sh "$FIX/guest/panel.elf" 30 "$FIX/guest/guest" --lever 8 >"$FIX/guest-panel-lever.txt" 2>&1; g14=$?
+    set -e
+    if [ "$g13" -eq 0 ] && [ "$g14" -eq 0 ] &&
+       [ "$(grep -a '^debug: panel' "$FIX/guest-panel-plain.txt" | tr '\n' ' ')" = "debug: panel: site 0 y debug: panel: site 1 y debug: panel: site 2 y " ] &&
+       [ "$(grep -a '^debug: panel' "$FIX/guest-panel-lever.txt" | tr '\n' ' ')" = "debug: panel: site 0 0.8y debug: panel: site 1 0.8y debug: panel: site 2 0.8y " ] &&
+       ! grep -q '^guest: lever panel$' "$FIX/guest-panel-plain.txt" && grep -q '^guest: lever panel$' "$FIX/guest-panel-lever.txt"; then
+      echo "ok:   --lever 8 turns each of its three sites into 0.8 * y at r5 + 20 and keeps r0-r12, sp, s0-s31, the flags and the FPSCR (panel.elf)"
+    else
+      echo "FAIL: panel.elf (exit $g13, $g14)"; grep -a -h -e '^debug' -e '^guest: FAIL' "$FIX/guest-panel-plain.txt" "$FIX/guest-panel-lever.txt"; fail=1
+    fi
     # --input-script (ledger A81): a file that cannot be read, a malformed line (frame 0, a
     # frame that does not rise, an unknown, repeated or missing button, no space) and a script
     # without a line are refused before the game starts; a second one prints the usage line.
