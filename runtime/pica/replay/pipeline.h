@@ -13,6 +13,7 @@
 #include <stdint.h>
 
 #include "fshader.h"
+#include "hud.h"
 #include "pica.h"
 #include "targets.h"
 #include "textures.h"
@@ -24,6 +25,19 @@ namespace pipeline {
 // keeps that bit from the guest's --lever) or PICA_REPLAY_LEVER=1 for pica-replay. Read by every
 // Pipeline::draw; set before the first draw. Default off: main's path.
 constexpr uint32_t kLeverDraw = 1;
+// Bit 4: the top's 2D draws squashed back to 1:1 at their edge (hud.h, docs/spikes/
+// S24-hud-aspect.md). Only right while the top is stretched onto the panel by the guest's bit 3
+// (runtime/hle/ipc.h kLeverPanel), so the app keeps this bit only together with that one
+// (renderer_levers); pica-replay sets it with PICA_REPLAY_HUD=1, for recordings made with
+// --lever 8. Default off: the owner decides the default after his look on the RG DS.
+constexpr uint32_t kLeverHud = 1u << 4;
+// The bits of the app's --ei lever mask that are the renderer's, not the guest's.
+constexpr uint32_t kRendererLevers = kLeverDraw | kLeverHud;
+// The renderer's levers of the app's mask `lever`: bit 0 as given, bit 4 only with the guest's
+// panel bit 3 (ipc.h kLeverPanel; the app's top_fills_panel).
+constexpr uint32_t renderer_levers(uint32_t lever) {
+  return (lever & kLeverDraw) | ((lever & 8u) != 0 ? lever & kLeverHud : 0u);
+}
 extern uint32_t levers;
 
 class Pipeline final : public pica::Renderer {
@@ -167,7 +181,7 @@ class Pipeline final : public pica::Renderer {
   // part of a draw's CPU time but the draw call (round 118, docs/reviews/203).
   enum Uniform : int {
     kUC, kUB, kUDepth, kUConst, kUSampler0, kUSampler1, kUSampler2, kUBias, kUFogColour,
-    kUFogLut, kUAlphaRef, kUTagValue, kUTagMap, kUBuffer, kUniforms
+    kUFogLut, kUAlphaRef, kUTagValue, kUTagMap, kUBuffer, kUSquash, kUniforms
   };
   struct Sent {
     uint32_t program;  // round 126: the separate program it records (glProgramUniform)
@@ -220,6 +234,7 @@ class Pipeline final : public pica::Renderer {
   vshader::Cache shaders_;
   fshader::Cache programs_;
   textures::Cache textures_;
+  hud::Classifier hud_;  // the 2D draws' squash under kLeverHud
   // What the last drawn draw had, for profile::changes (profile.h): compared with the next one
   // while profile::on. `attr` holds per attribute its register, type, size and whether fixed,
   // then its stride and offset in its array (arrays) or its value (fixed), zero elsewhere.

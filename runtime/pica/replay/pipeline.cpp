@@ -51,7 +51,8 @@ constexpr UniformInfo kUniformInfo[] = {
     {"pica_sampler2", kInt, 1},              {"pica_bias", kFloats, 3},
     {"pica_fog_colour", kVec4, 1},           {"pica_fog_lut", kVec4, pica::kFogEntries / 2},
     {"pica_alpha_ref", kFloat, 1},           {"pica_tag_value", kFloat, 1},
-    {"pica_tag_map", kInt, 1},               {"pica_buffer", kVec4, 1}};
+    {"pica_tag_map", kInt, 1},               {"pica_buffer", kVec4, 1},
+    {"pica_squash", kVec2, 1}};
 constexpr int kUniformCount = int(sizeof kUniformInfo / sizeof *kUniformInfo);
 constexpr uint32_t bytes_of(const UniformInfo& u) {
   return u.kind == kVec4 ? 16 * u.count : u.kind == kVec2 ? 8 : 4 * u.count;
@@ -558,6 +559,17 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     // The alpha is not written: what the buffer held stays, whatever the value (A291).
     mask[3] = false;
   }
+  // The top's 2D draws under the panel lever (kLeverHud, hud.h; docs/spikes/S24-hud-aspect.md):
+  // the squash of the draw's class, from its vertices as fetched above (synced with the
+  // targets). Without the lever pica_squash is never sent and stays (0, 0) in every program, the
+  // value that changes nothing (pica::vsh_glsl): the pictures are those of before.
+  const bool hud_on = (levers & kLeverHud) != 0;
+  float squash[2] = {0.0f, 0.0f};
+  if (hud_on && d.count != 0 && hud::top_2d(fb.width, fb.height, v)) {
+    hud::Vertices m = {list, d.count, lo, hi, {}, {}};
+    for (uint32_t b = 0; b < 12; ++b) m.array[b] = from[b], m.bytes[b] = bytes_of[b];
+    hud::squash_of(hud_.classify(gpu, v, d, m), squash);
+  }
   fshader::Program program;
   const char* units_text = units != 0 ? text_ : nullptr;
   *stop = programs_.get(c, v, shader, units_text, &program, f.alpha_func, pica::kCountNone,
@@ -579,6 +591,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     set(vs, kUC, &v.c[0][0]);
     set(vs, kUB, &bools);
     set(vs, kUDepth, depth);
+    if (hud_on) set(vs, kUSquash, squash);
     Sent& s = sent(p.fragment);
     set(s, kUConst, &c.constant[0][0]);
     set(s, kUBuffer, c.buffer_colour);  // round 145: none where no stage reads the buffer
