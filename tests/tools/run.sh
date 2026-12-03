@@ -768,5 +768,15 @@ if python3 tests/tools/loop-check.py "$FIX/loop" >"$FIX/loop.txt" 2>&1 &&
 else
   echo "FAIL: the loop check:"; sed 's/^/      /' "$FIX/loop.txt" | tail -n 12; fail=1
 fi
+# (tests/tools/loop-falsify.py): the guards the loop check leaves open - a rename out of a
+# never-touched path, an untracked or uncommitted file done-when needs, runtime/shared/ named in
+# files:, a falsifier commit outside files:, a verdict without its lines, a gate that prints PASS and
+# exits 1, the main checkout on another branch, a run from outside the repository, an interrupted gate.
+if python3 tests/tools/loop-falsify.py "$FIX/loop-falsify" >"$FIX/loop-falsify.txt" 2>&1 &&
+   tail -n 1 "$FIX/loop-falsify.txt" | grep -q '^LOOP FALSIFY: PASS [0-9]* cases$'; then
+  echo "ok:   tools/loop/loop.py's guards on a fake claude: $(tail -n 1 "$FIX/loop-falsify.txt" | sed 's/.*PASS //')"
+else
+  echo "FAIL: the loop's guards:"; sed 's/^/      /' "$FIX/loop-falsify.txt" | tail -n 12; fail=1
+fi
 
 area_done tools
