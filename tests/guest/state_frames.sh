@@ -154,6 +154,30 @@ grep -aq "^guest: STATE load refused at frame [0-9]*: $T/nothing: its guest.bin 
   grep -qx 'pica-live: state request answered 2' "$T/rc.txt" && grep -qx 'pica-live: command exit 4' "$T/rc.txt" && ok ||
   bad "request: a load of no state was not refused by name: $(grep -a '^pica-live\|STATE' "$T/rc.txt" | tail -n 3 | tr '\n' ' ')"
 
+# Round 185's falsification: a load of a directory whose guest.bin is this image's but that has no
+# renderer.bin is refused at the pair (the app could not start a session from it), and the run
+# goes on; without that check the guest ended (exit 7) for a load the app cannot make.
+rm -rf "$T/norend"
+cp -R "$T/q3" "$T/norend" 2>/dev/null && rm -f "$T/norend/renderer.bin"
+live rn --request 1 load "$T/norend" -- --frames 12
+grep -aq "^guest: STATE load refused at frame [0-9]*: $T/norend: it has no renderer.bin" "$T/rn.txt" &&
+  grep -qx 'pica-live: state request answered 2' "$T/rn.txt" && grep -qx 'pica-live: command exit 4' "$T/rn.txt" && ok ||
+  bad "request: a load of a state without renderer.bin was not refused by name: $(grep -a '^pica-live\|STATE' "$T/rn.txt" | tail -n 3 | tr '\n' ' ')"
+# A request word whose kind the app never writes (7) stops the guest by name at the pair that
+# takes it (state.cpp state_at_frame), not ignored unanswered: the word is written into the
+# boundary file after pica-live made it and before the guest starts (the command does it first).
+mkdir -p "$T/rk.sd"
+timeout -s KILL 120 "$B/pica-live" "$T/rk.bin" "$T/rk" 2000 --digest -- sh -c '
+  python3 -c "
+import mmap, struct, sys
+f = open(sys.argv[1], \"r+b\"); m = mmap.mmap(f.fileno(), 0x1000)
+struct.pack_into(\"<I\", m, 0x380, 1 << 8 | 7); m.flush()" "$1" && shift && exec "$@"' poke "$T/rk.bin" \
+  sh tools/run-guest.sh "$IMG" 30 "$G" --romfs "$ROMFS" --save-dir "$T/rk.sd" --boundary "$T/rk.bin" --frames 12 \
+  >"$T/rk.txt" 2>&1
+grep -aq "^guest: STOP boundary state request: app_state's kind 7 is not one the app writes" "$T/rk.txt" &&
+  grep -qx 'pica-live: command exit 3' "$T/rk.txt" && ok ||
+  bad "request: a request of kind 7 did not stop the guest by name: $(grep -a '^pica-live\|^guest: \(STOP\|END\)' "$T/rk.txt" | tail -n 2 | tr '\n' ' ')"
+
 # --- a damaged renderer.bin ------------------------------------------------------------------
 # renderer <name> <reason> <python on d, a bytearray of renderer.bin>: refused naming <reason>.
 R=$T/r3.bin
@@ -186,5 +210,9 @@ renderer unknown "a record of unknown type" "struct.pack_into('<I', d, recs[-1][
 renderer tail "bytes after the END record" "d += b'\0' * 4"
 renderer cut "the file ends early" "del d[recs[-1][0]:]"
 renderer gpu_twice "the GPU record is not this build's" "a, t, n = $gpu; d[recs[-1][0]:recs[-1][0]] = d[a:a + 8 + n]"
+# Round 185's falsification: without its GPU or its SCREENS record a renderer.bin started a session
+# from a fresh processor or no screens, unrefused (the check of both was dropped, the tests passed).
+renderer gpu_missing "the GPU or SCREENS record is missing" "a, t, n = $gpu; del d[a:a + 8 + n]"
+renderer screens_missing "the GPU or SCREENS record is missing" "a, t, n = [x for x in recs if x[1] == 2][0]; del d[a:a + 8 + n]"
 
 if [ "$fail" -eq 0 ]; then echo "STATE-FRAMES: PASS $checks checks"; else echo "STATE-FRAMES: FAIL"; exit 1; fi
