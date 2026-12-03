@@ -110,5 +110,48 @@ int main() {
   t3[at] = 4;   // four pending words: pending_[pending_n_++] would write past the array
   CHECK(!c.load_state(t3.data(), t3.size()));
   CHECK(bytes(c) == before);
+
+  // The other checks of load_state (pica.h): each byte found as the one byte that differs from
+  // `from` to `to` in the way named, then set to what no list leaves; each is refused, nothing
+  // changed. (Round 185's falsification: dropping any one of these checks left t_state passing.)
+  const auto one = [](const std::vector<uint8_t>& from, const std::vector<uint8_t>& to, uint8_t was,
+                      uint8_t now) {
+    size_t where = 0, n = 0;
+    for (size_t i = 0; i < from.size(); ++i)
+      if (from[i] == was && to[i] == now) where = i, ++n;
+    CHECK(n == 1);
+    return where;
+  };
+  const auto refused = [&](std::vector<uint8_t> b, size_t where, uint8_t value) {
+    b[where] = value;
+    CHECK(!c.load_state(b.data(), b.size()));
+    CHECK(bytes(c) == before);
+  };
+  // A fixed attribute's word count (fixed_n_): 0 after FIXEDATTRIB_INDEX, 1 after a zero word
+  // (the word's bytes stay 0; its register's written mask goes to 0xF, not 1). At most 3.
+  pica::Gpu f0, f1;
+  for (pica::Gpu* g : {&f0, &f1}) set(*g, 0x232, 2);
+  set(f1, 0x233, 0);
+  const std::vector<uint8_t> fb1 = bytes(f1);
+  refused(fb1, one(bytes(f0), fb1, 0, 1), 7);
+  // A register's written mask (written_): 0 before, 0xF after a write of value 0. At most 0xF.
+  pica::Gpu w0, w1;
+  set(w1, 0x0C0, 0);
+  const std::vector<uint8_t> wb1 = bytes(w1);
+  refused(wb1, one(bytes(w0), wb1, 0, 0xF), 0x1F);
+  // The fog entries written (fog_set_) against their count (fog_written_): with two entries, the
+  // flag of entry 2 (0 with two, 1 with three) set alone makes three flags for a count of two.
+  pica::Gpu e2, e3;
+  for (pica::Gpu* g : {&e2, &e3}) {
+    set(*g, 0x0E6, 0);
+    set(*g, 0x0E8, 0x100);
+    set(*g, 0x0E8, 0x101);
+  }
+  set(e3, 0x0E8, 0x204);   // bytes 04 02: no other 0 -> 1
+  const std::vector<uint8_t> eb2 = bytes(e2);
+  CHECK(c.load_state(eb2.data(), eb2.size()));   // the unchanged bytes are taken
+  c.load_state(before.data(), before.size());
+  CHECK(bytes(c) == before);
+  refused(eb2, one(eb2, bytes(e3), 0, 1), 1);
   return pass("state");
 }
