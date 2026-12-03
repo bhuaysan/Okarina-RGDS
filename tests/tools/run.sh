@@ -790,6 +790,17 @@ else
   echo "FAIL: the stop inventory check:"; sed 's/^/      /' "$FIX/stop-inventory.txt" | tail -n 12; fail=1
 fi
 
+# --- tools/stop-sweep.py static (tests/tools/stop-sweep-check.py) ------------------------------
+# Synthetic objdump text against a synthetic inventory: an svc gap, an svc above 0xFF dropped, an
+# unused todo, ipc headers via movw/movt, a literal and TLS+0x80, a store at another offset ignored,
+# a known header; the real ELF's summary when build/import/code.elf exists.
+if python3 tests/tools/stop-sweep-check.py "$FIX/stop-sweep" >"$FIX/stop-sweep.txt" 2>&1 &&
+   tail -n 1 "$FIX/stop-sweep.txt" | grep -q '^STOP SWEEP CHECK: PASS [0-9]* cases$'; then
+  echo "ok:   tools/stop-sweep.py static: $(tail -n 1 "$FIX/stop-sweep.txt" | sed 's/.*PASS //')"
+else
+  echo "FAIL: the stop sweep check:"; sed 's/^/      /' "$FIX/stop-sweep.txt" | tail -n 12; fail=1
+fi
+
 # tools/loop/start.sh against a fake tmux: a package dir with a space and a dot starts one session
 # named oot-loop-<name with both turned into ->, running loop.py on that package (the first version's
 # `tr` range '_-\n' was invalid and ended the script before tmux).
