@@ -1483,6 +1483,19 @@ int main(int argc, char** argv) {
     check(blits_are(480, 800, 1, 480, 640),
           "the 2x top is not blitted reduced onto 640x384, or the bottom's 640x480 not with reduce 0");
     targets::native_screens = targets::twice_screens = false;
+  } else if (strcmp(g_case, "native-small") == 0) {
+    // Falsify 2d2b498's first claim: at 1x on a surface smaller than the image (400x240 on a
+    // 320x240 surface, placed 320x192) the blit keeps its nearest pick, reduce 0; only --ei
+    // native 2 reduces.
+    fake::surface_size(320, 240);
+    Args a;
+    start(a);
+    const char* end = fake::log_wait("END ", 5000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    check(fake::log_lines("present top screen on display 2 surface 320x240 image 400x240 at x=0 "
+                          "y=24 size 320x192") == 1,
+          "the top screen is not placed 320x192 on a 320x240 surface");
+    check(fake::blit_draws(-1, -1, -1, -1, 1) == 0, "a 1x blit onto a smaller place was reduced");
   } else if (strcmp(g_case, "native-off") == 0) {
     // Any --ei native but 1 and 2 leaves the switches off, as no extra does: 3 and -1, one run each.
     static const int kOff[] = {3, -1};

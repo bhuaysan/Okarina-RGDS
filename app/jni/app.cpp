@@ -821,7 +821,10 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   glUniform2i(glGetUniformLocation(program, "size"), GLint(tex_w), GLint(tex_h));
   // --ei native 2 (ROADMAP item 111): the top's 800x480 on its 640x384 place, box-filtered (blit.h).
   glUniform2i(glGetUniformLocation(program, "place"), s.w, s.h);
-  glUniform1i(glGetUniformLocation(program, "reduce"), blit::reduces({s.x, s.y, s.w, s.h}, int(tex_h), int(tex_w)) ? 1 : 0);
+  // Only with --ei native 2: at 1x and native 1 an image larger than a small surface keeps the
+  // nearest pick it always had.
+  glUniform1i(glGetUniformLocation(program, "reduce"),
+              g_opt.native == 2 && blit::reduces({s.x, s.y, s.w, s.h}, int(tex_h), int(tex_w)) ? 1 : 0);
   glBindVertexArray(vao);
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   // Round 150 (ROADMAP item 110): R3's counter, the top screen's new pictures in the last whole
