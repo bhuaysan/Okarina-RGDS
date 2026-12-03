@@ -1,6 +1,7 @@
 // guest <code.elf> [--romfs <file>:<offset>:<size>] [--save-dir <dir>] [--frames <n>]
 //       [--input-script <file>] [--capture <dir>] [--boundary <file>] [--measure <n>]
 //       [--record-input <file>] [--gx-hash <n>] [--lever <mask>]
+//       [--state-save-at <frame> <dir>] [--state-load <dir>]
 //
 // Loads the decoded 3DS program and runs it natively. --romfs names the RomFS level-3 image in
 // the user's own file, as `romtool romfs-range` prints it; without it, opening the RomFS stops.
@@ -25,6 +26,12 @@
 // --lever <mask> (ROADMAP D39) turns experimental levers on, one bit each (ipc.h kLever*); a lever
 // changes how fast the guest runs, never what it does, so nothing is printed and the log is the
 // same with and without it.
+// --state-save-at <frame> <dir> (ROADMAP D43, docs/savestate.md) writes a savestate into <dir>
+// at that VBlank pair and the run goes on ("guest: STATE saved ..."); a moment that cannot be
+// saved is refused by name ("guest: STATE refused at frame <n>: ...") and the run goes on as
+// well. --state-load <dir> starts the process from such a state, with the same image; a state
+// that does not fit is refused (exit 2) before the guest runs. Neither goes with --capture or
+// --boundary, which a state does not store yet.
 // Every line this process prints about itself starts with "guest: "; the exit code says how
 // the run ended:
 //   0  the program called ExitProcess
@@ -39,6 +46,7 @@
 #include <string.h>
 
 #include "../hle/ipc.h"
+#include "../hle/state.h"
 #include "../hle/svc_handlers.h"
 #include "guest.h"
 
@@ -53,9 +61,21 @@ int main(int argc, char** argv) {
   const char* capture = nullptr;
   const char* boundary = nullptr;
   bool svc_trace = false;
-  bool usage = argc < 2 || argc % 2 != 0;
-  for (int i = 2; !usage && i < argc; i += 2) {
-    if (strcmp(argv[i], "--romfs") == 0 && !romfs) {
+  const char* state_load_dir = nullptr;
+  // Options after the image, each with its value (--state-save-at: two), at most once each.
+  bool usage = argc < 2;
+  for (int i = 2, step = 2; !usage && i < argc; i += step) {
+    step = strcmp(argv[i], "--state-save-at") == 0 ? 3 : 2;
+    if (i + step > argc) {
+      usage = true;
+    } else if (strcmp(argv[i], "--state-save-at") == 0 && !state_save_wanted()) {
+      if (!state_save_set(argv[i + 1], argv[i + 2], &why)) {
+        fprintf(stderr, "guest: FAIL state-save-at: %s\n", why);
+        return 2;
+      }
+    } else if (strcmp(argv[i], "--state-load") == 0 && state_load_dir == nullptr) {
+      state_load_dir = argv[i + 1];
+    } else if (strcmp(argv[i], "--romfs") == 0 && !romfs) {
       romfs = true;
       if (!fs_romfs_set(argv[i + 1], &why)) {
         fprintf(stderr, "guest: FAIL romfs: %s\n", why);
@@ -138,7 +158,12 @@ int main(int argc, char** argv) {
     fprintf(stderr, "usage: guest <code.elf> [--romfs <file>:<offset>:<size>] [--save-dir <dir>] "
                     "[--frames <n>] [--input-script <file>] [--capture <dir>] "
                     "[--boundary <file>] [--measure <n>] [--audio-out <file.wav>] [--svc-trace <file>] "
-                    "[--record-input <file>] [--gx-hash <n>] [--lever <mask>]\n");
+                    "[--record-input <file>] [--gx-hash <n>] [--lever <mask>] "
+                    "[--state-save-at <frame> <dir>] [--state-load <dir>]\n");
+    return 2;
+  }
+  if (state_load_dir != nullptr && (capture != nullptr || boundary != nullptr)) {
+    fprintf(stderr, "guest: FAIL state-load: not with --capture or --boundary (not stored yet)\n");
     return 2;
   }
   Image image;
@@ -162,6 +187,14 @@ int main(int argc, char** argv) {
   fprintf(stderr, "guest: patch svc=%u tls=%u barrier=%u cond_svc_like=%u stub_bytes=%u\n", st.svc,
           st.tls, st.barrier, st.cond_svc_like, st.stub_bytes);
   fprintf(stderr, "guest: net seccomp=%s\n", install_svc_net() ? "on" : "off");
+  if (state_save_wanted() || state_load_dir != nullptr) state_image_set(image);
+  if (state_load_dir != nullptr) {
+    if (!state_load(state_load_dir, &why)) {
+      fprintf(stderr, "guest: FAIL state-load: %s\n", why);
+      return 2;
+    }
+    state_run_loaded();   // does not return: every guest thread goes on where the state left it
+  }
   // Before capture_set/capture_boundary_set: their SIGSEGV write tracking keeps the action it
   // finds and goes to it for a fault not its own, which is then the kept ring's writer (svc.cpp).
   if (boundary != nullptr) svc_trace_in_memory();

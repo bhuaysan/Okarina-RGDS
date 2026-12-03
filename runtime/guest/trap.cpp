@@ -54,6 +54,11 @@ void on_sigsys(int, siginfo_t*, void* raw) {
 }
 }  // namespace
 
+// A savestate refuses once the net has answered a call (runtime/hle/state.cpp): a thread parked
+// inside one has its FPSCR and d0-d15 in the signal frame, not in g_cpu, and the sites seen are
+// not stored, so a loaded run would report them again.
+uint32_t svc_net_sites_seen() { return g_seen_count; }
+
 bool install_svc_net() {
   stack_t ss{};
   ss.ss_sp = g_alt_stack;

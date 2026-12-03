@@ -1,12 +1,13 @@
 // The applet manager "APT:U" (docs/overnight/023-apt-lock.md). Command headers:
 // docs/reference/NS and APT Services - 3dbrew.html; request and reply of each command: its
 // own saved page. Only the commands the game's own run has asked for are answered.
-// HLE-STATUS [APT:U] partial: start-up (A43, A50, A51); HOME and sleep notifications (round 132); JumpToHomeMenu with an at-once wake-up (round 135); the app's HOME and SLEEP through the boundary (round 138)
+// HLE-STATUS [APT:U] partial: start-up (A43, A50, A51); HOME and sleep notifications (round 132); JumpToHomeMenu with an at-once wake-up (round 135); the app's HOME and SLEEP through the boundary (round 138); savestate: only its lock stored, refused once Initialize ran
 #include <stdio.h>
 #include <string.h>
 
 #include "handles.h"
 #include "ipc.h"
+#include "state.h"
 
 #include "svc_handlers.h"
 #include "threads.h"
@@ -62,6 +63,25 @@ KObject* apt_event(uint32_t signalled) {
 }
 
 }  // namespace
+
+// --- savestates (state.h, docs/savestate.md): APT's lock is stored, the rest not yet -------
+bool apt_state_beyond_lock() {
+  return g_notification != nullptr || g_resume != nullptr || g_enabled || g_parameter ||
+         g_notified != 0 || g_sleep_query || g_sleep_accepted || g_home_prepared || g_home_away;
+}
+
+void apt_state_account() { object_account(g_apt_lock); }   // APT's own reference to its lock
+
+void apt_state_save(StateApt* s) {
+  *s = StateApt{};
+  s->lock = state_index(g_apt_lock);
+}
+
+const char* apt_state_check(const StateApt& s, const StateObject* objects, uint32_t n) {
+  return state_index_ok(s.lock, objects, n, ObjKind::mutex) ? nullptr : "the APT:U record is malformed";
+}
+
+void apt_state_load(const StateApt& s, KObject* const* objects) { g_apt_lock = state_object(s.lock, objects); }
 
 KObject* apt_notify(uint32_t notification) {
   if (g_notification == nullptr) hle_stop("notification %u before APT Initialize", unsigned(notification));

@@ -26,6 +26,7 @@
 #include <string.h>
 
 #include "ipc.h"
+#include "state.h"
 #include "svc_handlers.h"
 
 namespace {
@@ -305,6 +306,9 @@ void idle_vblank(bool timeout = false) {
   if (pair) {
     ++g_frames;
     capture_frame(g_frames);   // --capture: the frame before it is complete
+    // The save point (docs/savestate.md): every guest thread is parked in a service call with
+    // its results written, the clock is on the pair's grid point, and the frame's input is next.
+    state_at_frame(g_frames, timeout);
   }
   idle_vblank_rest(pair, timeout);
 }
@@ -791,4 +795,206 @@ void svc_sleep_thread(GuestCpu* cpu) {
   wait_for_turn(me);
   me->cont = Cont::running;
   pthread_mutex_unlock(&g_lock);
+}
+
+// --- savestates (state.h, docs/savestate.md) ------------------------------------------------
+// At the save point no thread holds the lock (g_owner is null), every one is parked in one of
+// the three calls that block - WaitSynchronizationN, ArbitrateAddress, SleepThread with time
+// left - or has been made ready by this VBlank with its results written (finish_wait), and its
+// GuestCpu is final: that is all a new host thread needs to continue it (guest_resume). A
+// thread that never ran (start) or gave the lock to a better one (preempted) is ready, and a
+// ready thread gets the lock before the clock may move, so neither is ever parked at a VBlank
+// pair; they are refused by name all the same.
+static_assert(sizeof(StateThread::wait) / sizeof(uint32_t) == kMaxWaitObjects);
+static_assert(sizeof(StateThread) % 8 == 0 && sizeof(StateSched) % 8 == 0);
+
+namespace {
+const char* cont_name(Cont c) {
+  static const char* const kNames[] = {"running", "start", "wait", "arbiter", "sleep", "preempted"};
+  return unsigned(c) < 6 ? kNames[unsigned(c)] : "unknown";
+}
+bool cont_saved(uint32_t c) {
+  return c == uint32_t(Cont::wait) || c == uint32_t(Cont::arbiter) || c == uint32_t(Cont::sleep);
+}
+
+pthread_cond_t g_resumed = PTHREAD_COND_INITIALIZER;   // a loaded thread's host thread is ready
+uint32_t g_resume_pending = 0;
+GuestCpu g_resume_cpu[kMaxThreads];   // a loaded thread's registers until its host thread has them
+bool g_resume_timeout = false;        // idle_vblank_rest's timeout at the save point
+
+// A loaded thread's host thread, as thread_start, but it continues inside its service call.
+void* thread_resume_start(void* raw) {
+  GuestThread* t = static_cast<GuestThread*>(raw);
+  stack_t ss{};
+  ss.ss_sp = malloc(kSignalStack);
+  ss.ss_size = kSignalStack;
+  if (ss.ss_sp == nullptr || sigaltstack(&ss, nullptr) != 0) hle_stop("state: no signal stack");
+  t->sigstack = ss.ss_sp;
+  g_cpu = g_resume_cpu[t->slot];
+  g_cpu.guest_tls = kTlsBase + t->slot * kTlsSize;
+  pthread_mutex_lock(&g_lock);
+  t->cpu = &g_cpu;   // a waker writes here from now on
+  if (--g_resume_pending == 0) pthread_cond_signal(&g_resumed);
+  wait_for_turn(t);
+  t->cont = Cont::running;
+  pthread_mutex_unlock(&g_lock);
+  guest_resume(t->entry);
+}
+}  // namespace
+
+const char* threads_state_refusal() {
+  static char why[96];
+  if (g_threads[0] == nullptr) return "the main thread has exited";
+  for (const GuestThread* t : g_threads) {
+    if (t == nullptr || cont_saved(uint32_t(t->cont))) continue;
+    snprintf(why, sizeof why, "thread slot %u is in continuation %s, which a state cannot hold",
+             unsigned(t->slot), cont_name(t->cont));
+    return why;
+  }
+  return nullptr;
+}
+
+void threads_state_account() {
+  for (GuestThread* t : g_threads) {
+    if (t == nullptr) continue;
+    object_account(t->object);   // its own reference while it runs (threads_init, CreateThread)
+    for (uint32_t i = 0; i < t->wait_count; ++i) object_account(t->wait[i]);
+    object_account(t->arbiter);
+  }
+}
+
+uint32_t threads_state_save(StateSched* sched, StateThread* out, bool timeout) {
+  *sched = StateSched{};
+  sched->ticks = g_ticks;
+  sched->seq = g_seq;
+  sched->vblank_k = g_vblank_k;
+  sched->audio_k = g_audio_k;
+  sched->vblank_woken = g_vblank_woken;
+  sched->audio_woken = g_audio_woken;
+  sched->frames = g_frames;
+  sched->audio_frames = g_audio_frames;
+  sched->audio_on = g_audio_on;
+  sched->woke_other = g_woke_other;
+  sched->timeout = timeout;
+  uint32_t n = 0;
+  for (const GuestThread* t : g_threads) {
+    if (t == nullptr) continue;
+    StateThread& s = out[n++];
+    memset(&s, 0, sizeof s);
+    s.slot = t->slot;
+    s.object = state_index(t->object);
+    s.priority = t->priority;
+    s.processor = t->processor;
+    s.seq = t->seq;
+    s.wake_at = t->wake_at;
+    s.ready = t->ready;
+    s.sleeping = t->sleeping;
+    s.timed = t->timed;
+    s.cont = uint32_t(t->cont);
+    s.wait_count = t->wait_count;
+    for (uint32_t i = 0; i < t->wait_count; ++i) s.wait[i] = state_index(t->wait[i]);
+    s.arbiter = state_index(t->arbiter);
+    s.address = t->address;
+    s.mutexes = t->mutexes;
+    s.entry = t->entry;
+    s.stack_top = t->stack_top;
+    s.arg = t->arg;
+    s.cpu = *t->cpu;     // final: whoever ends the block writes the results here (finish_wait)
+    s.cpu.host_sp = 0;   // the new host thread's, set by guest_resume
+  }
+  return n;
+}
+
+const char* threads_state_check(const StateThread* threads, uint32_t n, const StateObject* objects,
+                                uint32_t objects_n) {
+  uint32_t slots = 0;
+  for (uint32_t k = 0; k < n; ++k) {
+    const StateThread& s = threads[k];
+    if (s.slot >= kMaxThreads || (slots >> s.slot & 1) != 0 || !cont_saved(s.cont) ||
+        s.object == kStateNone || !state_index_ok(s.object, objects, objects_n, ObjKind::thread) ||
+        s.wait_count > kMaxWaitObjects || s.ready > 1 || s.sleeping > 1 || s.timed > 1 ||
+        !state_index_ok(s.arbiter, objects, objects_n, ObjKind::arbiter))
+      return "a thread record is malformed";
+    for (uint32_t j = 0; j < k; ++j)
+      if (threads[j].object == s.object) return "two thread records name one thread object";
+    for (uint32_t i = 0; i < s.wait_count; ++i)
+      if (s.wait[i] >= objects_n) return "a thread record is malformed";
+    slots |= 1u << s.slot;
+  }
+  if ((slots & 1) == 0) return "the state has no main thread";
+  return nullptr;
+}
+
+void threads_state_load(const StateSched& sched, const StateThread* threads, uint32_t n,
+                        KObject* const* objects) {
+  pthread_mutex_lock(&g_lock);
+  g_ticks = sched.ticks;
+  g_seq = sched.seq;
+  g_vblank_k = sched.vblank_k;
+  g_audio_k = sched.audio_k;
+  g_vblank_woken = sched.vblank_woken;
+  g_audio_woken = sched.audio_woken;
+  g_frames = sched.frames;
+  g_audio_frames = sched.audio_frames;
+  g_audio_on = sched.audio_on != 0;
+  g_woke_other = sched.woke_other != 0;
+  g_resume_timeout = sched.timeout != 0;
+  // The main thread hle_init made goes (its object went with objects_clear): slot 0 is the
+  // saved one.
+  GuestThread* first = g_threads[0];
+  pthread_cond_destroy(&first->turn);
+  delete first;
+  for (GuestThread*& t : g_threads) t = nullptr;
+  for (uint32_t k = 0; k < n; ++k) {
+    const StateThread& s = threads[k];
+    GuestThread* t = new GuestThread{};
+    pthread_cond_init(&t->turn, nullptr);
+    t->object = objects[s.object];
+    t->object->p = t;
+    t->slot = s.slot;
+    t->priority = s.priority;
+    t->processor = s.processor;
+    t->seq = s.seq;
+    t->wake_at = s.wake_at;
+    t->ready = s.ready != 0;
+    t->sleeping = s.sleeping != 0;
+    t->timed = s.timed != 0;
+    t->cont = Cont(s.cont);
+    t->wait_count = s.wait_count;
+    for (uint32_t i = 0; i < s.wait_count; ++i) t->wait[i] = objects[s.wait[i]];
+    t->arbiter = state_object(s.arbiter, objects);
+    t->address = s.address;
+    t->mutexes = s.mutexes;
+    t->entry = s.entry;
+    t->stack_top = s.stack_top;
+    t->arg = s.arg;
+    g_resume_cpu[s.slot] = s.cpu;
+    g_threads[s.slot] = t;
+  }
+  g_owner = nullptr;
+  pthread_mutex_unlock(&g_lock);
+}
+
+// The main host thread continues slot 0; every other slot gets a host thread of its own. Once
+// each of them points its GuestThread::cpu at its g_cpu (a waker may write there), the save
+// point goes on exactly where the saving run went on: idle_vblank_rest, then hand_over's loop.
+void threads_state_resume(uint32_t main_entry) {
+  pthread_mutex_lock(&g_lock);
+  GuestThread* main_thread = g_threads[0];
+  g_cpu = g_resume_cpu[0];
+  g_cpu.guest_tls = kTlsBase;
+  main_thread->cpu = &g_cpu;
+  for (GuestThread* t : g_threads) {
+    if (t == nullptr || t == main_thread) continue;
+    ++g_resume_pending;
+    if (pthread_create(&t->host, nullptr, thread_resume_start, t) != 0) hle_stop("state: no host thread");
+  }
+  while (g_resume_pending != 0) pthread_cond_wait(&g_resumed, &g_lock);
+  g_idle = true;   // as idle_vblank leaves it at the save point
+  idle_vblank_rest(true, g_resume_timeout);
+  hand_over_rest();
+  wait_for_turn(main_thread);
+  main_thread->cont = Cont::running;
+  pthread_mutex_unlock(&g_lock);
+  guest_resume(main_entry);
 }

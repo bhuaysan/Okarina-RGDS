@@ -601,6 +601,10 @@ bool capture_boundary_set(const char* path, const char** why) {
 
 void capture_exit_code(int code) { g_exit_code = code; }
 
+// A savestate refuses while a recording, the boundary or --measure is on (state.cpp): the
+// shadow, the write tracking and the open files are not stored (round 183).
+bool capture_active() { return g_on || g_measure != 0; }
+
 // --boundary's audio ring (round 103): one audio frame of the mixer, at the idle that raised it.
 // Round 151 (--measure): an audio frame of the DSP begins and ends (dsp_audio_frame): its time
 // without the audio ring's wait inside it goes to the line's dsp. Nothing while --measure is off.

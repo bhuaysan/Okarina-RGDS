@@ -14,6 +14,8 @@ static uint32_t g_linear_next = kLinearBase;   // linear allocations are handed 
 
 // Every linear allocation lies below this address (ipc.h; read by capture.cpp).
 uint32_t linear_heap_end() { return g_linear_next; }
+// A savestate's load (state.cpp): where the next linear allocation goes, as the save found it.
+void linear_heap_end_set(uint32_t end) { g_linear_next = end; }
 
 // svc 0x01 ControlMemory. In: r0 operation, r1 addr0, r2 addr1, r3 size, r4 permissions.
 // Out: r0 result, r1 address.
