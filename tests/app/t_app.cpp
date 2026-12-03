@@ -1496,23 +1496,32 @@ int main(int argc, char** argv) {
       for (int i = 0; i < 100 && running(); ++i) usleep(10000);
       stop();
     }
-  } else if (strcmp(g_case, "touch-lift") == 0 || strcmp(g_case, "touch-placed") == 0) {
+  } else if (strcmp(g_case, "touch-lift") == 0 || strcmp(g_case, "touch-placed") == 0 ||
+             strcmp(g_case, "touch-placed-panel") == 0) {
     // Falsify round 149. touch-lift: on the RG DS's 640x480 panel, lifting the finger (Input.java
     // hands touch(false, 0, 0)) is no touch, though (0, 0) is a pixel of the image. touch-placed:
     // on a 700x600 surface the bottom screen is drawn 700x525 with 37 rows below it and 38 above
     // (blit::place; GL counts y from the bottom), so a tap maps by present()'s placement - its
     // size, not the surface's, and its top-left corner y = 600 - 37 - 525 = 38, not 37:
     // floor(x * 320 / 700), floor((y - 38) * 240 / 525).
-    const bool placed = strcmp(g_case, "touch-placed") == 0;
+    // touch-placed-panel (falsify item 111 panel): the same with --ei lever 8; the top fills its
+    // 700x600 surface (blit::fill), the bottom and its taps are placed exactly as without it.
+    const bool panel = strcmp(g_case, "touch-placed-panel") == 0;
+    const bool placed = panel || strcmp(g_case, "touch-placed") == 0;
     if (placed) fake::surface_size(700, 600);
     fake::frame_ms(50);
     Args a;
     a.frames = 40;
+    if (panel) a.lever = 8;
     start(a);
     check(fake::log_wait(placed ? "input: bottom screen 320x240 drawn at x=0 y=38 size 700x525"
                                 : "input: bottom screen 320x240 drawn at x=0 y=0 size 640x480",
                          5000) != nullptr,
           "the bottom screen was not placed");
+    if (panel)
+      check(fake::log_wait("present top screen on display 2 surface 700x600 image 400x240 at x=0 y=0 size 700x600",
+                           5000) != nullptr,
+            "with the panel lever the top does not fill its 700x600 surface");
     struct Tap {
       bool down;
       float x, y;
