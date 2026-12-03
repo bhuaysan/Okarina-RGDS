@@ -624,9 +624,16 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
     # Falsify round 124: the boundary file by its absolute path, which pkill below matches, so
     # that the SIGTERM reaches only this tree's guest, never a concurrent run's in another worktree.
     ALV=$(pwd)/$LV
+    # live_ready <tag>: waits until pica-live has drawn frame 9 of <tag>'s run (or the run has
+    # ended), at most 30 s. f_boundary_draw makes 76 service calls by the end of its frame 5 (host
+    # run, --frames 6), so by frame 9 the ring holds 64 whatever the load. A fixed second after
+    # "guest: enter" did not: under a loaded host the run could be sent its signal too early.
+    live_ready() {
+      i=0; while [ ! -e "$LV/$1/bottom-9.png" ] && [ ! -s "$LV/$1.done" ] && [ "$i" -lt 300 ]; do
+        sleep 0.1; i=$((i + 1)); done
+    }
     ("$BUILD/pica-live" "$ALV/t.bin" "$LV/t" 2000 -- sh -c 'sh tools/run-guest.sh "$@"; echo $? >"$0"' "$LV/t.rc" "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$LV/ts" --frames 999999 --boundary "$ALV/t.bin" >"$LV/t.txt" 2>&1; echo end >"$LV/t.done") &
-    i=0; while ! grep -aq '^guest: enter' "$LV/t.txt" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
-    sleep 1
+    live_ready t
     pkill -TERM -f "^qemu-arm .*--boundary $ALV/t.bin" || true
     i=0; while [ ! -s "$LV/t.done" ] && [ "$i" -lt 200 ]; do sleep 0.2; i=$((i + 1)); done
     if [ "$(cat "$LV/t.rc" 2>/dev/null)" = 143 ] &&
@@ -637,7 +644,7 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
       echo "FAIL: a SIGTERM with --boundary (exit $(cat "$LV/t.rc" 2>/dev/null)):"; grep -a '^guest\|^svc:\|^pica-live' "$LV/t.txt" | tail -4; fail=1
     fi
     # Falsify round 124. endless <tag> [signal to start ignored]: f_boundary_draw under --boundary
-    # without end, as in (c); sets epid to its qemu-arm process once it has entered the guest.
+    # without end, as in (c); sets epid to its qemu-arm process once its ring is full (live_ready).
     # endless_end <tag>: waits for its reader to end (t.done above). <tag>.rc is the guest's exit.
     endless() {
       rm -rf "$LV/$1" "$LV/$1.rc" "$LV/$1.txt" "$LV/$1.done"; mkdir -p "$LV/$1s"
@@ -645,18 +652,29 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
       # background job of sh starts with them ignored, which svc.cpp keeps; (e)).
       (if [ -n "${2:-}" ]; then trap '' "$2"; fi
        env --default-signal=INT,QUIT "$BUILD/pica-live" "$ALV/$1.bin" "$LV/$1" 2000 -- sh -c 'sh tools/run-guest.sh "$@"; echo $? >"$0"' "$LV/$1.rc" "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$LV/$1s" --frames 999999 --boundary "$ALV/$1.bin" >"$LV/$1.txt" 2>&1; echo end >"$LV/$1.done") &
-      i=0; while ! grep -aq '^guest: enter' "$LV/$1.txt" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
-      sleep 1
+      live_ready "$1"
       epid=$(pgrep -f "^qemu-arm .*--boundary $ALV/$1.bin" | head -n 1 || true)
     }
     endless_end() { i=0; while [ ! -s "$LV/$1.done" ] && [ "$i" -lt 200 ]; do sleep 0.2; i=$((i + 1)); done; }
     # (d) Each fatal signal the handler names that a run can be sent here ends the guest with its
     # own status (128 + n), after the 64 kept lines. SIGINT is in (g); SIGQUIT is not here. SIGABRT
     # is not here: the host's qemu-arm ends by a SIGABRT sent to it without passing it to the program.
+    # SIGILL, SIGFPE and SIGSEGV go to the guest's main thread (tgkill; its tid is epid), the others
+    # to the process (kill). qemu-arm's own helper thread (call_rcu_thread, not the guest's) leaves
+    # exactly those three unblocked (SigBlk in /proc/<pid>/task/<tid>/status, qemu 10.2.2), and one
+    # the kernel hands to it crashes qemu-arm in its host signal handler: exit 139, no ring written
+    # (qemu-arm's core, backtrace host_signal_handler <- call_rcu_thread). The device has no such
+    # thread; the guest's handler treats SI_TKILL as it treats SI_USER (si_code <= 0: raised again).
     for sg in HUP:129 BUS:135 ILL:132 TRAP:133 FPE:136 SEGV:139; do
       s=${sg%:*} want=${sg#*:}
       endless "d$s"
-      [ -n "$epid" ] && kill -s "$s" "$epid" 2>/dev/null
+      case $s in
+        ILL|FPE|SEGV)
+          [ -n "$epid" ] && python3 -I -c 'import ctypes, os, signal, sys
+nr = {"x86_64": 234, "aarch64": 131}[os.uname().machine]
+sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys.argv[1]), signal.Signals["SIG" + sys.argv[2]].value) != 0)' "$epid" "$s" || true ;;
+        *) [ -n "$epid" ] && kill -s "$s" "$epid" 2>/dev/null || true ;;
+      esac
       endless_end "d$s"
       if [ "$(cat "$LV/d$s.rc" 2>/dev/null)" = "$want" ] &&
          grep -aqx 'svc: the last 64 of [0-9]* calls (kept in memory with --boundary):' "$LV/d$s.txt" &&
