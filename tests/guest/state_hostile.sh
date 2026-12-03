@@ -159,6 +159,7 @@ hostile hid_touch 12 0 68,72 320,1 "a touch off the screen" "the hid:USER record
 hostile hid_script 12 0 80 0 "another input script" "saved with another --input-script"
 hostile hid_lines 12 0 48 100 "another number of script lines" "saved with another --input-script"
 hostile hid_anchors 12 0 56 1 "an anchor count without its HIDANCHOR records" "the hid:USER record's anchors are not its HIDANCHOR records"
+hostile hid_touch_y 12 0 68,72 0x00F00000,1 "a touch below the screen (y 240)" "the hid:USER record is malformed"
 # APT:U (record 10, StateApt): f_apt_notify at frame 3. Words: 0 the lock, 4/8 the events, 12
 # Enable, 20 the parameter's command, 24 the notification, 28-40 the sleep and HOME flags.
 source_state apt f_apt_notify 3 --frames 7 --input-script tests/guest/f_apt_notify.input
@@ -167,6 +168,24 @@ hostile apt_lock 10 0 0 0x7FFF "a lock that is not there" "the APT:U record is m
 hostile apt_flag 10 0 12 2 "the Enable flag 2" "the APT:U record is malformed"
 hostile apt_command 10 0 20 2 "a parameter command APT never sets" "the APT:U record is malformed"
 hostile apt_notified 10 0 24 2 "a notification APT never queues" "the APT:U record is malformed"
+# objreset <name> <record type> <offset> <reset>: the event whose object index is the word at that
+# offset of the service's record gets that reset type (OBJECT a; threads.h: 0 ONESHOT, 1 STICKY).
+objreset() {
+  mkdir -p "$T/$1"
+  python3 -c "
+import struct,sys
+d=bytearray(open(sys.argv[1],'rb').read()); at=24; recs=[]
+while at < len(d):
+    t,n=struct.unpack_from('<II',d,at); recs.append((at,t,n)); at+=8+n
+    if t == 0: break
+svc=[at for at,t,n in recs if t == int(sys.argv[3])][0]
+idx=struct.unpack_from('<I',d,svc+8+int(sys.argv[4]))[0]
+o=[at for at,t,n in recs if t == 4][idx]
+struct.pack_into('<I',d,o+8+8,int(sys.argv[5]))
+open(sys.argv[2]+'/guest.bin','wb').write(d)" "$SRC" "$T/$1" "$2" "$3" "$4"
+}
+objreset apt_oneshot 10 4 0
+judge apt_oneshot "Initialize's notification event ONESHOT (apt_event makes it STICKY)" "the APT:U record is malformed"
 # dsp::DSP (record 14, StateDsp; 15, StateDspInput, 24 of them): t_dsp_mix_adpcm at frame 1.
 # StateDsp words: 4 memory mapped, 12 the semaphore event, 16 the pipe's tail, 36 the master
 # volume (f32). StateDspInput: 208 the playing buffer (address, samples, ...), 228 has_buffer,
@@ -189,6 +208,22 @@ while at < len(d):
     at+=8+n
 open(sys.argv[2],'wb').write(d)" "$SRC" "$T/dsp_count/guest.bin"
 judge dsp_count "23 DSPINPUT records" "fewer DSPINPUT records than the DSP has inputs"
+# duprec <name> <type> <copies>: the first record of that type followed by that many copies of
+# itself (a count past what the load's tables hold must end by name, not write past them).
+duprec() {
+  mkdir -p "$T/$1"
+  python3 -c "
+import struct,sys
+d=bytearray(open(sys.argv[1],'rb').read()); at=24
+while at < len(d):
+    t,n=struct.unpack_from('<II',d,at)
+    if t == int(sys.argv[3]): d[at:at]=d[at:at+8+n]*int(sys.argv[4]); break
+    at+=8+n
+open(sys.argv[2]+'/guest.bin','wb').write(d)" "$SRC" "$T/$1" "$2" "$3"
+}
+duprec dsp_more 15 1
+judge dsp_more "25 DSPINPUT records" "more DSPINPUT records than the DSP has inputs"
+hostile dsp_decoded_low 15 0 228,212,248,252 1,10,0xFFFFFFFE,0xFFFFFFFF "an input decoded to sample -2" "the dsp::DSP input 0 is malformed"
 # fs:USER (record 16, StateFs: 16 u64 archive handles, then the next one at 128; 17, StateFsFile:
 # the session's object index, then at 8 its name) and y2r:u (18): t_state_services at frame 3,
 # with /st.bin open for writing (object 7) and the RomFS open (object 8). A case that changes
@@ -202,6 +237,14 @@ withsave fsfile_name; hostile fsfile_name 17 0 8 0x2f2e2e2f "a save file named /
 withsave fsfile_object; hostile fsfile_object 17 0 0 8 "the RomFS session named as a save file" "an FSFILE record is malformed"
 withsave fs_flags; hostile fs_flags 4 8 8,12,16 4,12,0 "the RomFS opened for writing" "object 8 is an fs:USER file no OpenFile could have left"
 hostile y2r_flag 18 0 0 2 "the y2r:u driver flag 2" "the y2r:u record is malformed"
+withsave fs_twice; hostile fs_twice 16 0 0,8,128 1,1,2 "one archive handle open twice" "the fs:USER record is malformed"
+# A name without its leading "/": the reopen path "<save-dir>/savedata" + name would be a file
+# beside savedata/ ("savedataXst.bin"), which the state's directory also holds here.
+withsave fsfile_noslash; cp "$T/st.bin.keep" "$T/fsfile_noslash/savedataXst.bin"
+hostile fsfile_noslash 17 0 8 0x2E747358 "a save file name without its slash" "an FSFILE record is malformed"
+if [ -e "$T/fsfile_noslash.sd/savedataXst.bin" ]; then echo "FAIL: fsfile_noslash: a file was made beside savedata/"; fail=1; fi
+withsave fsfile_many; duprec fsfile_many 17 1100
+judge fsfile_many "1101 FSFILE records (the table holds 1024)" "too many FSFILE records"
 # The open save file's FSFILE record dropped: its session would write to a stored descriptor.
 mkdir -p "$T/fs_unnamed/savedata" && cp "$T/st.bin.keep" "$T/fs_unnamed/savedata/st.bin"
 python3 -c "
