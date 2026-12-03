@@ -45,6 +45,11 @@ struct StateApt {   // ipc_apt.cpp: its lock, Initialize's events, its flags and
   uint32_t lock, notification, resume, enabled, parameter, parameter_command, notified,
       sleep_query, sleep_accepted, home_prepared, home_away;
 };
+struct StateHid {   // ipc_hid.cpp: block, events, pad, counters, the script's cursors
+  uint32_t shared, events[5], pad, cpad, entry_pad, pad_updates, accel_on, accel_updates;
+  uint32_t script_lines, script_next, anchors, anchor_next, frame_now, touch_xy, touch_down, pad2;
+  uint64_t script_hash;   // of the --input-script (ipc_hid.cpp script_hash); one HIDANCHOR each
+};
 struct StateGx {   // ipc_hid.cpp: the --gx-hash fingerprint
   uint64_t hash;
   uint32_t lists, pad;
@@ -119,6 +124,12 @@ void apt_state_save(StateApt* s);
 const char* apt_state_check(const StateApt& s, const StateObject* objects, uint32_t n);
 void apt_state_load(const StateApt& s, KObject* const* objects);
 bool hid_record_on();                                               // ipc_hid.cpp
+void hid_state_account();
+uint32_t hid_state_anchors();   // this run's --input-script anchors (a state's HIDANCHOR count)
+uint32_t hid_state_save(StateHid* s, uint32_t* anchor_frames);   // the anchors' frames: n
+const char* hid_state_check(const StateHid& s, const uint32_t* anchor_frames, const StateObject* objects,
+                            uint32_t n, uint32_t frames);
+void hid_state_load(const StateHid& s, const uint32_t* anchor_frames, KObject* const* objects);
 void hid_gx_state_save(StateGx* s);
 void hid_gx_state_load(const StateGx& s);
 bool capture_active();                                              // capture.cpp

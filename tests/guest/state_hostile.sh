@@ -20,6 +20,8 @@ T=${STATE_DIR:-build/state-hostile}
 rm -rf "$T"
 mkdir -p "$T"
 img=$FX/t_state_memory.elf
+SRC=$T/src/guest.bin   # the state hostile() changes
+ARGS=                  # the options a load of it needs besides --state-load
 fail=0
 checks=0
 sh tools/run-guest.sh "$img" 30 "$G" --gx-hash 1 --state-save-at 2 "$T/src" >"$T/src.log" 2>&1
@@ -42,12 +44,13 @@ while at < len(d):
         for off,v in zip(offs,vals): struct.pack_into('<I',d,at+8+off,v)
         break
     i += tt == t; at+=8+n
-open(sys.argv[2]+'/guest.bin','wb').write(d)" "$T/src/guest.bin" "$T/$1" "$2" "$3" "$4" "$5"
+open(sys.argv[2]+'/guest.bin','wb').write(d)" "$SRC" "$T/$1" "$2" "$3" "$4" "$5"
   judge "$1" "$6" "${7:-}"
 }
 # judge <name> <what> <reason>: load $T/<name>; it must end by name, its FAIL line with <reason>.
 judge() {
-  (ulimit -c 0; sh tools/run-guest.sh "$img" 30 "$G" --gx-hash 1 --state-load "$T/$1" >"$T/$1.log" 2>&1)
+  # shellcheck disable=SC2086
+  (ulimit -c 0; sh tools/run-guest.sh "$img" 30 "$G" --gx-hash 1 $ARGS --state-load "$T/$1" >"$T/$1.log" 2>&1)
   rc=$?
   if [ "$rc" -eq 2 ] && grep -a '^guest: FAIL state-load: ' "$T/$1.log" | grep -aqF -- "$3" &&
      ! grep -aq '^debug: \|^guest: STATE loaded' "$T/$1.log"; then
@@ -102,8 +105,9 @@ hostile pages 2 0 0 0x50000000 "pages outside every range" "pages at 0x50000000"
 # RANGE #2, the thread-local area (command buffers): stored read-only without contents.
 hostile tls_ro 1 2 8,12 0,0 "the thread-local area stored read-only" "range 0x1ff82000+0x2000 is mapped here but not in the state"
 # The GSP block (round 182's re-review): OBJECT c 1 (MapMemoryBlock's read-only right), its
-# RANGE stored read-only without contents and its PAGES dropped, so that every other check
-# holds; gsp::Gpu's VBlank queue write would fault in host code (exit 139).
+# RANGE stored read-only (with its contents: a read-only block of the shared-block area is
+# HID's kind, whose bytes are stored), so that every other check holds; gsp::Gpu's VBlank
+# queue write would fault in host code (exit 139).
 mkdir -p "$T/gsp_ro"
 python3 -c "
 import struct,sys
@@ -119,9 +123,42 @@ assert addr != 0
 struct.pack_into('<I',d,o+8+16,1)                      # c: read-only
 for at,t,n in recs:
     if t == 1 and struct.unpack_from('<II',d,at+8) == (addr,size):
-        struct.pack_into('<II',d,at+8+8,0,0)           # writable 0, contents 0
-for at,n in reversed([(at,n) for at,t,n in recs if t == 2 and struct.unpack_from('<I',d,at+8)[0] == addr]):
-    del d[at:at+8+n]
+        struct.pack_into('<II',d,at+8+8,0,1)           # writable 0, contents 1
 open(sys.argv[2],'wb').write(d)" "$T/src/guest.bin" "$T/gsp_ro/guest.bin"
 judge gsp_ro "the GSP block stored read-only" "the gsp::Gpu shared block is not read-write"
+
+# The services' records (round 184). source <name> <program> <frame> [options]: its state at that
+# frame becomes the one hostile() changes, loaded with the same options.
+source_state() {
+  n=$1; img=$FX/$2.elf; f=$3; shift 3
+  ARGS="--romfs $FX/romfs.bin:0x1000:0x1800 $*"
+  mkdir -p "$T/$n.save"
+  # shellcheck disable=SC2086
+  sh tools/run-guest.sh "$img" 30 "$G" --gx-hash 1 $ARGS --save-dir "$T/$n.save" --state-save-at "$f" "$T/$n" >"$T/$n.log" 2>&1
+  SRC=$T/$n/guest.bin
+  [ -f "$SRC" ] || { echo "FAIL: no state of $2 at frame $f"; grep -a '^guest: STATE' "$T/$n.log"; fail=1; }
+}
+# hid:USER (record 12, StateHid): f_hid_input with its input script, at frame 5. Words: 0 the
+# block, 4-20 the events, 24 pad, 28 circle pad, 40 accelerometer on, 48 script lines, 52 the
+# next line, 56 anchors, 64 the frame of the last input, 68/72 touch, 80 the script's hash.
+source_state hid f_hid_input 5 --frames 10 --input-script tests/guest/f_hid_input.input
+hostile hid_block 12 0 0 0x7FFF "the HID block an object that is not there" "the hid:USER record is malformed"
+hostile hid_event 12 0 4 0xFFFFFFFF "a HID block without its events" "the hid:USER record is malformed"
+hostile hid_pad 12 0 24 0x1000 "a pad bit no button has" "the hid:USER record is malformed"
+hostile hid_cpad 12 0 28 0x9D "a circle pad out of range" "the hid:USER record is malformed"
+hostile hid_accel 12 0 40 2 "the accelerometer flag 2" "the hid:USER record is malformed"
+hostile hid_next 12 0 52 0x7FFFFFFF "the script's next line past its end" "the hid:USER record is malformed"
+hostile hid_now 12 0 64 0x7FFFFFFF "the last input's frame after the state's" "the hid:USER record is malformed"
+hostile hid_touch 12 0 68,72 320,1 "a touch off the screen" "the hid:USER record is malformed"
+hostile hid_script 12 0 80 0 "another input script" "saved with another --input-script"
+hostile hid_lines 12 0 48 100 "another number of script lines" "saved with another --input-script"
+hostile hid_anchors 12 0 56 1 "an anchor count without its HIDANCHOR records" "the hid:USER record's anchors are not its HIDANCHOR records"
+# APT:U (record 10, StateApt): f_apt_notify at frame 3. Words: 0 the lock, 4/8 the events, 12
+# Enable, 20 the parameter's command, 24 the notification, 28-40 the sleep and HOME flags.
+source_state apt f_apt_notify 3 --frames 7 --input-script tests/guest/f_apt_notify.input
+hostile apt_event 10 0 4 0xFFFFFFFF "one of Initialize's two events" "the APT:U record is malformed"
+hostile apt_lock 10 0 0 0x7FFF "a lock that is not there" "the APT:U record is malformed"
+hostile apt_flag 10 0 12 2 "the Enable flag 2" "the APT:U record is malformed"
+hostile apt_command 10 0 20 2 "a parameter command APT never sets" "the APT:U record is malformed"
+hostile apt_notified 10 0 24 2 "a notification APT never queues" "the APT:U record is malformed"
 if [ "$fail" -eq 0 ]; then echo "STATE-HOSTILE: PASS $checks checks"; else echo "STATE-HOSTILE: FAIL"; exit 1; fi

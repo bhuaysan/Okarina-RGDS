@@ -42,6 +42,8 @@ enum Record : uint32_t {
   kRecGsp = 9,       // StateGsp
   kRecApt = 10,      // StateApt
   kRecGx = 11,       // StateGx
+  kRecHid = 12,      // StateHid
+  kRecHidAnchor = 13,   // u32: an --input-script anchor's frame, one per anchor in order
   kRecCount
 };
 // The payload size of each type; kRecPages: 4 + a positive multiple of the page size.
@@ -56,9 +58,11 @@ constexpr uint32_t kRecSize[kRecCount] = {0,
                                           sizeof(StateThread),
                                           sizeof(StateGsp),
                                           sizeof(StateApt),
-                                          sizeof(StateGx)};
+                                          sizeof(StateGx),
+                                          sizeof(StateHid),
+                                          4};
 static_assert(sizeof(StateRange) % 4 == 0 && sizeof(StateObject) % 4 == 0 &&
-              sizeof(StateGsp) % 4 == 0 && sizeof(StateGx) % 4 == 0);
+              sizeof(StateGsp) % 4 == 0 && sizeof(StateGx) % 4 == 0 && sizeof(StateHid) % 4 == 0);
 
 // --- the modules ------------------------------------------------------------------------------
 // Every HLE module with mutable file-level state (docs/hle-services.md, the services' status lines),
@@ -70,7 +74,6 @@ struct Module {
   const char* why;     // nothing: why there is nothing to save; not_yet: when it will be
   bool (*in_use)();    // not_yet: true refuses the save
 };
-bool srv_hid() { return srv_service_opened(kServiceHid); }
 bool srv_dsp() { return srv_service_opened(kServiceDsp); }
 bool srv_fs() { return srv_service_opened(kServiceFsUser); }
 bool srv_y2r() { return srv_service_opened(kServiceY2r); }
@@ -91,9 +94,11 @@ constexpr Module kModules[] = {
     {"gsp::Gpu: VRAM's contents (a read-only range GSP writes: its pages, state_memory.cpp)",
      Keep::saved, "", nullptr},
     {"APT:U: its lock, events, parameter and notifications (ipc_apt.cpp)", Keep::saved, "", nullptr},
-    {"hid:USER: its block, events, pad and script state (ipc_hid.cpp)", Keep::not_yet, "round 183", srv_hid},
+    {"hid:USER: its block, events, pad and script cursors (ipc_hid.cpp)", Keep::saved, "", nullptr},
     {"hid --gx-hash fingerprint (ipc_hid.cpp)", Keep::saved, "", nullptr},
-    {"hid --record-input recorder", Keep::not_yet, "round 183", hid_record_on},
+    {"hid --record-input recorder", Keep::not_yet,
+     "it records the app's samples, which come through --boundary; a state does not hold the boundary",
+     hid_record_on},
     {"dsp::DSP (ipc_dsp.cpp)", Keep::not_yet, "round 183", srv_dsp},
     {"fs:USER and its files (ipc_fs.cpp)", Keep::not_yet, "round 183", srv_fs},
     {"y2r:u (ipc_y2r.cpp)", Keep::not_yet, "round 183", srv_y2r},
@@ -133,11 +138,23 @@ uint32_t g_thread_count = 0;
 StateGsp g_gsp;
 StateApt g_apt;
 StateGx g_gx;
+StateHid g_hid;
+uint32_t* g_hid_anchors = nullptr;   // the anchors' frames (HIDANCHOR)
+uint32_t g_hid_anchor_count = 0, g_hid_anchor_cap = 0;
 
 bool tables() {
   if (g_objects == nullptr) g_objects = static_cast<StateObject*>(malloc(kMaxObjects * sizeof(StateObject)));
   if (g_made == nullptr) g_made = static_cast<KObject**>(malloc(kMaxObjects * sizeof(KObject*)));
   return g_objects != nullptr && g_made != nullptr;
+}
+
+bool anchors_room(uint32_t n) {   // g_hid_anchors holds at least n
+  if (n <= g_hid_anchor_cap) return true;
+  void* p = realloc(g_hid_anchors, size_t(n) * 4);
+  if (p == nullptr) return false;
+  g_hid_anchors = static_cast<uint32_t*>(p);
+  g_hid_anchor_cap = n;
+  return true;
 }
 
 const char* article(const char* word) { return strchr("aeiou", word[0]) != nullptr ? "an" : "a"; }
@@ -159,6 +176,7 @@ const char* refusal(char* why, size_t size) {
   threads_state_account();
   gsp_state_account();
   apt_state_account();
+  hid_state_account();
   if (const KObject* o = objects_unaccounted()) {
     const char* kind = object_kind_name(o->kind);
     snprintf(why, size, "%s %s object has %u references, %u accounted for", article(kind), kind,
@@ -192,6 +210,8 @@ const char* refusal(char* why, size_t size) {
   gsp_state_save(&g_gsp);
   apt_state_save(&g_apt);
   hid_gx_state_save(&g_gx);
+  if (!anchors_room(hid_state_anchors())) return "out of memory";
+  g_hid_anchor_count = hid_state_save(&g_hid, g_hid_anchors);
   return nullptr;
 }
 
@@ -262,6 +282,8 @@ bool write_files(const char* dir, uint32_t frame, uint64_t* stored, char* why, s
   o.rec(kRecGsp, &g_gsp, sizeof g_gsp);
   o.rec(kRecApt, &g_apt, sizeof g_apt);
   o.rec(kRecGx, &g_gx, sizeof g_gx);
+  o.rec(kRecHid, &g_hid, sizeof g_hid);
+  for (uint32_t i = 0; i < g_hid_anchor_count; ++i) o.rec(kRecHidAnchor, &g_hid_anchors[i], 4);
   o.rec(kRecEnd, nullptr, 0);
   o.ok = o.ok && fflush(o.f) == 0 && fsync(fileno(o.f)) == 0;
   o.ok = fclose(o.f) == 0 && o.ok;
@@ -351,6 +373,7 @@ const char* read_records(FILE* f, long size) {
   uint32_t seen[kRecCount] = {};
   bool end = false;
   g_range_count = g_object_count = g_handle_count = g_thread_count = g_page_count = 0;
+  g_hid_anchor_count = 0;
   while (!end) {
     uint32_t rec[2];
     const long at = ftell(f);
@@ -400,11 +423,18 @@ const char* read_records(FILE* f, long size) {
       case kRecGsp: into = &g_gsp; break;
       case kRecApt: into = &g_apt; break;
       case kRecGx: into = &g_gx; break;
+      case kRecHid: into = &g_hid; break;
+      case kRecHidAnchor:
+        // As many as this run's script has; more is refused by hid_state_check's count.
+        if (g_hid_anchor_count == hid_state_anchors()) return "more HIDANCHOR records than this run's --input-script has anchors";
+        if (!anchors_room(g_hid_anchor_count + 1)) return "out of memory";
+        into = &g_hid_anchors[g_hid_anchor_count++];
+        break;
     }
     if (into != nullptr && fread(into, 1, n, f) != n) return "the file ends early";
   }
   if (ftell(f) != size) return "bytes after the end record";
-  const uint32_t once[] = {kRecMemory, kRecHandles, kRecSched, kRecGsp, kRecApt, kRecGx};
+  const uint32_t once[] = {kRecMemory, kRecHandles, kRecSched, kRecGsp, kRecApt, kRecGx, kRecHid};
   for (uint32_t t : once)
     if (seen[t] != 1) return fail("record type %u appears %u times, not once", t, seen[t]);
   if (g_sched.frames != head[1]) return "the header's frame is not the scheduler's";
@@ -437,7 +467,7 @@ const char* check_records() {
     // (kModules), so only these can be stored. Any other would reach state that was not loaded,
     // and an fs file session's c is a host descriptor (ipc_fs.cpp: fd = c - 1).
     if (o.kind == uint32_t(ObjKind::session) && o.a != kServiceSrv && o.a != kServiceAptU &&
-        o.a != kServiceGsp && o.a != kServiceCfg && o.a != kServiceNdm)
+        o.a != kServiceGsp && o.a != kServiceCfg && o.a != kServiceNdm && o.a != kServiceHid)
       return fail("object %u is a session of service %u, which a state cannot hold", i, o.a);
   }
   if (const char* why = memory_state_made_check(g_ranges, g_range_count, g_objects, g_object_count,
@@ -459,6 +489,9 @@ const char* check_records() {
     return why;
   if (const char* why = gsp_state_check(g_gsp, g_objects, g_object_count)) return why;
   if (const char* why = apt_state_check(g_apt, g_objects, g_object_count)) return why;
+  if (g_hid.anchors != g_hid_anchor_count) return "the hid:USER record's anchors are not its HIDANCHOR records";
+  if (const char* why = hid_state_check(g_hid, g_hid_anchors, g_objects, g_object_count, g_sched.frames))
+    return why;
   for (uint32_t k = 0; k < g_thread_count; ++k) {
     const StateThread& t = g_threads[k];
     ++counted[t.object];
@@ -466,7 +499,9 @@ const char* check_records() {
     if (t.arbiter != kStateNone) ++counted[t.arbiter];
   }
   const uint32_t module_refs[] = {g_gsp.interrupt_event, g_gsp.shared, g_apt.lock,
-                                  g_apt.notification, g_apt.resume};
+                                  g_apt.notification, g_apt.resume, g_hid.shared,
+                                  g_hid.events[0], g_hid.events[1], g_hid.events[2],
+                                  g_hid.events[3], g_hid.events[4]};
   for (uint32_t r : module_refs)
     if (r != kStateNone) ++counted[r];
   for (uint32_t i = 0; i < g_object_count; ++i)
@@ -587,6 +622,7 @@ bool state_load(const char* dir, const char** why) {
   gsp_state_load(g_gsp, g_made);
   apt_state_load(g_apt, g_made);
   hid_gx_state_load(g_gx);
+  hid_state_load(g_hid, g_hid_anchors, g_made);
   threads_state_load(g_sched, g_threads, g_thread_count, g_made);
   fprintf(stderr, "guest: STATE loaded from %s: frame %u, %u ranges, %u objects, %u threads\n", dir,
           unsigned(g_sched.frames), unsigned(g_range_count), unsigned(g_object_count),

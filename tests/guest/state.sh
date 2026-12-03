@@ -151,16 +151,17 @@ while at < len(d):
 else
   echo "FAIL: no state was written"; fail=1
 fi
-# A module whose state is not stored yet: the save is refused at its frame by name, nothing is
-# written, and the run is the uninterrupted one but for that line.
-run "$T/hid.full" "$FX/f_hid_no_input.elf" 30 "$G" --frames 3
-run "$T/hid.save" "$FX/f_hid_no_input.elf" 30 "$G" --frames 3 --state-save-at 2 "$T/hid.state"
+# A module whose state is not stored: the save is refused at its frame by name, nothing is
+# written, and the run is the uninterrupted one but for that line. The --record-input recorder
+# (its records are of no use without --boundary, which a state does not hold).
+run "$T/hid.full" "$FX/f_hid_no_input.elf" 30 "$G" --frames 3 --record-input "$T/hid.rec.full"
+run "$T/hid.save" "$FX/f_hid_no_input.elf" 30 "$G" --frames 3 --record-input "$T/hid.rec" --state-save-at 2 "$T/hid.state"
 if [ "$rc" -eq 4 ] && [ ! -e "$T/hid.state" ] && [ ! -e "$T/hid.state.tmp" ] &&
-   [ "$(grep -a '^guest: STATE' "$T/hid.save")" = "guest: STATE refused at frame 2: hid:USER: its block, events, pad and script state (ipc_hid.cpp): in use, not stored yet (round 183)" ] &&
-   grep -av '^guest: STATE refused' "$T/hid.save" | cmp -s "$T/hid.full" -; then
+   [ "$(grep -a '^guest: STATE' "$T/hid.save")" = "guest: STATE refused at frame 2: hid --record-input recorder: in use, not stored yet (it records the app's samples, which come through --boundary; a state does not hold the boundary)" ] &&
+   grep -av '^guest: STATE refused' "$T/hid.save" | sed "s|$T/hid.rec|$T/hid.rec.full|" | cmp -s "$T/hid.full" -; then
   checks=$((checks + 1))
 else
-  echo "FAIL: a save while hid:USER is in use (exit $rc):"; grep -a '^guest: STATE\|^guest: STOP' "$T/hid.save"; fail=1
+  echo "FAIL: a save while --record-input records (exit $rc):"; grep -a '^guest: STATE\|^guest: STOP' "$T/hid.save"; fail=1
 fi
 
 # Round 182's falsification: the bounds of a load's checks, the save's directory, and what a load
@@ -230,8 +231,8 @@ if [ "$rc" -eq 0 ] && grep -aq '^guest: STATE saved at frame 3 ' "$T/dir.2" && [
 else
   echo "FAIL: a save over an older state (exit $rc):"; grep -a '^guest: STATE' "$T/dir.2"; ls -d "$D.tmp" 2>/dev/null; fail=1
 fi
-run "$T/dir.3" "$FX/f_hid_no_input.elf" 30 "$G" --frames 3 --state-save-at 2 "$D"
-if [ "$rc" -eq 4 ] && grep -aq '^guest: STATE refused at frame 2: hid:USER' "$T/dir.3" && [ ! -e "$D.tmp" ] &&
+run "$T/dir.3" "$FX/f_hid_no_input.elf" 30 "$G" --frames 3 --record-input "$T/dir.rec" --state-save-at 2 "$D"
+if [ "$rc" -eq 4 ] && grep -aq '^guest: STATE refused at frame 2: hid --record-input' "$T/dir.3" && [ ! -e "$D.tmp" ] &&
    cmp -s "$D/guest.bin" "$T/t_state_kinds.3.state/guest.bin" && grep -qx 'frame 3' "$D/meta.txt"; then
   checks=$((checks + 1))
 else
