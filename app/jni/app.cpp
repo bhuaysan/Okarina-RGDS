@@ -73,6 +73,7 @@
 #include "record.h"
 #include "counter.h"
 #include "ontime.h"
+#include "queue_phase.h"
 #include "cbtime.h"
 #include "pipeline.h"
 #include "profile.h"
@@ -558,6 +559,7 @@ struct DisplayClock {
     int64_t latency;
     LateAcc d;
     int64_t swap;  // when its swap was called (CLOCK_MONOTONIC ns; the GPU's completion's origin)
+    int64_t given;  // ROADMAP item 111 (a): the presentation time given to its swap (0: none)
   };
   // Round 151 (ontime.h): the frame of the picture about to be swapped and its gap, set by play()
   // before the present.
@@ -627,6 +629,11 @@ struct DisplayClock {
     uint64_t cause[7] = {};
     uint32_t cause_hist[6][kCauseBins] = {};
     uint64_t gpu_comp = 0, device_comp = 0, comp_unknown = 0, again = 0, comp_failed = 0;
+    // ROADMAP item 111 (a), in a measured run: where the queued pictures land (QueuePhase); `given`
+    // the presentation time queue_picture gave the picture about to be swapped (0: none).
+    bool phase_on = false;
+    QueuePhase qp;
+    int64_t given = 0;
   } screen[2];
 
   void open(const char* egl_ext) {
@@ -656,6 +663,7 @@ struct DisplayClock {
   // (picture_refresh), given to the swap as its presentation time. 0 when it is not queued.
   int64_t queue_picture(int i, EGLDisplay display, EGLSurface s) {
     Screen& c = screen[i];
+    c.given = 0;
     if (!queue || !c.timing) return 0;
     const EGLint names[3] = {kCompositeDeadline, kCompositeInterval, kCompositeToPresent};
     int64_t v[3] = {};
@@ -664,7 +672,7 @@ struct DisplayClock {
     const int64_t t = picture_refresh(c.target, int64_t(now_ns()), v[0], v[2], v[1],
                                       picture_spacing(unsigned(g_opt.lever)));
     if (t == 0 || presentation_time(display, s, t - v[1] / 2) != EGL_TRUE) return 0;
-    c.target = t;
+    c.target = t, c.given = t - v[1] / 2;
     return t;
   }
   // A new window surface for screen i (under g_present_mu, the render thread): collection on, and
@@ -675,6 +683,7 @@ struct DisplayClock {
     c.count = 0, c.last = 0, c.on = false;
     c.target = 0, c.timing = false;  // round 130: the next picture goes to the first refresh
     c.recents = 0;                   // round 148
+    c.qp.forget(), c.phase_on = false;  // ROADMAP item 111 (a)
     if (!usable) return;
     c.on = eglSurfaceAttrib(display, s, kTimestamps, EGL_TRUE) == EGL_TRUE &&
            supported(display, s, kDisplayPresentTime) == EGL_TRUE;
@@ -685,6 +694,7 @@ struct DisplayClock {
       LOG("display clock: the %s screen's GPU completion times %s", i == 0 ? "top" : "bottom",
           c.done_on ? "collected" : "not available");
     c.comp_on = c.on && g_opt.profile != 0;
+    c.phase_on = c.on && g_opt.profile != 0;  // ROADMAP item 111 (a)
     for (int k = 0; k < 6; ++k)
       c.comp_sup[k] = c.comp_on && supported(display, s, kComposeNames[k]) == EGL_TRUE;
     if (c.comp_on)
@@ -720,6 +730,7 @@ struct DisplayClock {
       memset(c.cause, 0, sizeof c.cause);
       memset(c.cause_hist, 0, sizeof c.cause_hist);
       c.gpu_comp = c.device_comp = c.comp_unknown = c.again = c.comp_failed = 0;
+      c.qp.clear();  // ROADMAP item 111 (a)
     }
     late_lines = 0;  // round 153
     at[0] = at[1] = LateAcc();
@@ -735,10 +746,11 @@ struct DisplayClock {
     if (c.count == kRing) {  // the oldest never resolved
       c.head = (c.head + 1) % kRing, --c.count, ++c.lost;
       c.last = 0;
+      c.qp.broken();  // ROADMAP item 111 (a): the next one resolved does not follow the last
     }
     added[i] = (c.head + c.count) % kRing;  // round 153
-    c.ring[added[i]] =
-        Picture{id, target, frame, gap, recv, pub, c.latency, LateAcc(), int64_t(now_ns())};
+    c.ring[added[i]] = Picture{id, target, frame, gap, recv, pub, c.latency, LateAcc(),
+                               int64_t(now_ns()), target != 0 ? c.given : 0};
     ++c.count;
   }
   // Round 148: before every swap on screen i, the frame's id, the last two kept (backed_up).
@@ -778,11 +790,13 @@ struct DisplayClock {
       int64_t t = 0;
       if (frame_times(display, s, p.id, 1, &name, &t) != EGL_TRUE) {
         ++c.lost, c.last = 0;
+        c.qp.broken();  // ROADMAP item 111 (a)
       } else if (t == kPending) {
         return;
       } else if (t == kInvalid) {
         ++c.not_shown;
         done(c, display, s, p);
+        c.qp.broken();  // ROADMAP item 111 (a)
       } else {
         done(c, display, s, p);
         compose(c, display, s, p);
@@ -804,6 +818,12 @@ struct DisplayClock {
           if (t < p.target - kRefresh / 2) ++c.earlier;
           else if (t > p.target + kRefresh / 2) ++c.later;
           else ++c.on_time;
+        }
+        // ROADMAP item 111 (a): where it landed against its queued refresh (QueuePhase).
+        if (c.phase_on && p.target != 0) {
+          c.qp.add(p.target, p.given, t, kRefresh);
+        } else if (c.phase_on) {
+          c.qp.broken(), c.qp.presented(t);
         }
       }
       c.head = (c.head + 1) % kRing, --c.count;
@@ -986,6 +1006,39 @@ struct DisplayClock {
           (unsigned long long)c.comp_unknown, (unsigned long long)c.again,
           (unsigned long long)c.comp_failed, (unsigned long long)later, causes,
           (unsigned long long)c.cause[6], missing[0] ? missing : "none");
+    }
+    // ROADMAP item 111 (a): MEASURE phase, per screen (QueuePhase).
+    for (int i = 0; i < 2; ++i) {
+      const Screen& c = screen[i];
+      const QueuePhase& q = c.qp;
+      if (!c.phase_on) {
+        LOG("MEASURE phase, %s: not measured (present times not collected)",
+            i == 0 ? "top" : "bottom");
+        continue;
+      }
+      uint64_t n = q.below + q.above;
+      char offsets[1200] = "";
+      for (int k = 0; k < QueuePhase::kOffsetMax - QueuePhase::kOffsetMin; ++k) {
+        if (q.offset[k] == 0) continue;
+        n += q.offset[k];
+        snprintf(offsets + strlen(offsets), sizeof offsets - strlen(offsets), "%s%+.1f: %llu",
+                 offsets[0] ? ", " : "", double(k + QueuePhase::kOffsetMin) / 10.0,
+                 (unsigned long long)q.offset[k]);
+      }
+      char phases[300] = "";
+      for (int k = 0; k < 10; ++k)
+        snprintf(phases + strlen(phases), sizeof phases - strlen(phases), "%s0.%d: %llu",
+                 k ? ", " : "", k, (unsigned long long)q.phase[k]);
+      LOG("MEASURE phase, %s: %llu queued pictures shown; present - queued refresh in tenths of a "
+          "period [k/10, (k+1)/10): %s (below -3.0: %llu, from +4.0: %llu); presentation time "
+          "given - the last present at or before it, in tenths of a period: %s, undecided %llu; "
+          "earlier than queued: after a late picture %llu, after one not late %llu, undecided "
+          "%llu; pairs: late then early %llu, early then late %llu",
+          i == 0 ? "top" : "bottom", (unsigned long long)n, offsets[0] ? offsets : "none",
+          (unsigned long long)q.below, (unsigned long long)q.above, phases,
+          (unsigned long long)q.phase_undecided, (unsigned long long)q.early_after_late,
+          (unsigned long long)q.early_after_not_late, (unsigned long long)q.early_undecided,
+          (unsigned long long)q.late_then_early, (unsigned long long)q.early_then_late);
     }
   }
 };

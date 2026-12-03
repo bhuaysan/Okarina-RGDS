@@ -117,6 +117,22 @@
 //   measure-compositor-display  composed in time on the GPU, the display a refresh late: every
 //                 late one (d), 16.6-16.7 ms
 //   measure-compositor-off  the run without --ei profile: no compositor times read or printed
+// Where queued pictures land against their refresh (ROADMAP item 111 (a); app/jni/queue_phase.h):
+//   queue-phase   case by case: the offset's tenths (floor, also below 0, clamped at -3.0 and
+//                 +4.0), late and early at the on-time counters' half period, the presentation
+//                 time's tenth after the latest present at or before it (a later one passed
+//                 over, none or one too far back undecided), an early picture after a late one,
+//                 after one not late, after a broken chain; late-early pairs both ways; clear()
+//                 keeps the presents, forget() does not
+//   measure-phase the queued run on a display that shows the 9th, 10th and 11th of every 10
+//                 queued frames a refresh early, late and early: per screen the MEASURE phase
+//                 line counts every queued picture shown once, its tenths from +0.5 on are the
+//                 display line's "later", those below -0.5 its "earlier", the rest "at their
+//                 refresh"; every decided presentation time half a period after a present; the
+//                 early ones split after a late one / after one not late, the pairs both ways
+//   measure-phase-off  the same run without --ei profile: no MEASURE phase line, no frame
+//                 timestamp other than the present time asked, the presentation times still half
+//                 a period before a refresh
 // The on-time count (round 151, D31 part 1; app/jni/ontime.h):
 //   measure-ontime  the queued display of present-queue-run with every 20th picture of a surface
 //                 two refreshes late and the game drawing nothing for 20 frames: per screen the
@@ -238,6 +254,7 @@
 
 #include "blit.h"
 #include "fake.h"
+#include "queue_phase.h"  // ROADMAP item 111 (a)
 #include "pipeline.h"  // pipeline::levers, set by the app (fake_platform.cpp holds it)
 #include "targets.h"   // targets::native_screens, the same
 
@@ -431,6 +448,60 @@ bool compositor_line(const char* screen, Compositor* c) {
   }
   return sscanf(r, "undecided (a time not known) %u; times not supported: %199[^\n]",
                 &c->undecided, c->missing) == 2;
+}
+// ROADMAP item 111 (a): screen's MEASURE phase line: the pictures counted, the offset's tenths
+// (offset[k + 30] for k in -30..39), below and above, the presentation time's tenths and undecided,
+// the early ones after a late / not late / undecided, the pairs. False without the line.
+struct Phase {
+  unsigned n = 0, offset[70] = {}, below = 0, above = 0, phase[10] = {}, undecided = 0,
+           after_late = 0, after_not_late = 0, early_undecided = 0, late_early = 0,
+           early_late = 0;
+};
+bool phase_line(const char* screen, Phase* f) {
+  char prefix[80];
+  snprintf(prefix, sizeof prefix, "MEASURE phase, %s: ", screen);
+  const char* l = fake::log_wait(prefix, 0);
+  if (l == nullptr) return false;
+  const char* r = l + strlen(prefix);
+  int at = 0;
+  if (sscanf(r, "%u queued pictures shown; present - queued refresh in tenths of a period "
+             "[k/10, (k+1)/10): %n", &f->n, &at) != 1 || at == 0)
+    return false;
+  r += at;
+  if (strncmp(r, "none", 4) == 0) {
+    r += 4;
+  } else {
+    for (;;) {
+      double k = 0;
+      unsigned v = 0;
+      int used = 0;
+      if (sscanf(r, "%lf: %u%n", &k, &v, &used) != 2 || used == 0) return false;
+      const int b = int(lround(k * 10)) + 30;
+      if (b < 0 || b >= 70) return false;
+      f->offset[b] = v;
+      r += used;
+      if (strncmp(r, ", ", 2) != 0) break;
+      r += 2;
+    }
+  }
+  at = 0;
+  if (sscanf(r, " (below -3.0: %u, from +4.0: %u); presentation time given - the last present at "
+             "or before it, in tenths of a period: %n", &f->below, &f->above, &at) != 2 || at == 0)
+    return false;
+  r += at;
+  for (int k = 0; k < 10; ++k) {
+    int d = -1, used = 0;
+    if (sscanf(r, "0.%d: %u%n", &d, &f->phase[k], &used) != 2 || d != k || used == 0) return false;
+    r += used;
+    if (k < 9) {
+      if (strncmp(r, ", ", 2) != 0) return false;
+      r += 2;
+    }
+  }
+  return sscanf(r, ", undecided %u; earlier than queued: after a late picture %u, after one not "
+                "late %u, undecided %u; pairs: late then early %u, early then late %u",
+                &f->undecided, &f->after_late, &f->after_not_late, &f->early_undecided,
+                &f->late_early, &f->early_late) == 6;
 }
 const char* slurp(const char* path) {
   static char buf[4096];
@@ -2005,6 +2076,178 @@ int main(int argc, char** argv) {
             "the compositor times the fake does not support are not named");
       check(k.cause[1] == later && k.undecided == 0 && k.unknown == k.shown,
             "without the compositor's times the late pictures are not all (a)");
+    }
+  } else if (strcmp(g_case, "queue-phase") == 0) {
+    // ROADMAP item 111 (a): QueuePhase case by case. P a period, T a refresh queued for, G = T -
+    // P / 2 the presentation time given with it (P odd: G is 8333334 ns after the refresh before T).
+    const int64_t P = 16666667, T = 1000 * P, G = T - P / 2;
+    constexpr int Z = -QueuePhase::kOffsetMin;  // offset[] index of the +0.0 tenth
+    int cases = 0;
+    const auto want = [&](bool ok, const char* what) {
+      ++cases;
+      check(ok, what);
+    };
+    {
+      QueuePhase q;  // no present known yet: the phase undecided
+      q.add(T, G, T, P);
+      want(q.offset[Z] == 1, "on time: not in the +0.0 tenth");
+      want(q.phase_undecided == 1, "no present known: phase not undecided");
+      q.add(T + 2 * P, G + 2 * P, T + 2 * P, P);  // T is now a present 1.5 periods before
+      want(q.phase[5] == 1, "1.5 periods after a present: not in the 0.5 tenth");
+      want(q.presents_n == 2 && q.presents[1] == T + 2 * P, "presents not kept newest last");
+    }
+    {
+      QueuePhase q;
+      q.presented(T - 3 * P);
+      q.add(T, G, T - 1, P);  // 1 ns before its refresh: the -0.1 tenth (floor), on time
+      want(q.offset[Z - 1] == 1, "1 ns early: not in the -0.1 tenth");
+      want(q.phase[5] == 1, "2.5 periods after a present: not in the 0.5 tenth");
+      q.add(T, G, T + P / 2, P);  // half a period after: on time (the counters' own rule)
+      q.add(T, G, T - P / 2, P);  // half a period before: on time
+      want(q.early_after_late + q.early_after_not_late + q.early_undecided == 0 &&
+               q.late_then_early + q.early_then_late == 0,
+           "half a period off judged late or early");
+      want(q.offset[Z + 4] == 1 && q.offset[Z - 5] == 1,
+           "half a period off not in the +0.4 / -0.5 tenths");
+    }
+    {
+      QueuePhase q;  // a present after the given time is passed over
+      q.presented(T - P);
+      q.presented(T);
+      q.add(T, G, T + 2 * P, P);  // its predecessor's T is after G: T - P counts (0.5)
+      want(q.phase[5] == 1, "a present after the given time not passed over");
+      QueuePhase far;  // one too far back
+      far.presented(G - 4 * P - 1);
+      far.add(T, G, T, P);
+      want(far.phase_undecided == 1, "a present more than 4 periods back used");
+      QueuePhase reach;
+      reach.presented(G - 4 * P);
+      reach.add(T, G, T, P);
+      want(reach.phase[0] == 1, "a present exactly 4 periods back not used");
+      QueuePhase at;
+      at.presented(G);
+      at.add(T, G, T, P);
+      want(at.phase[0] == 1, "a present at the given time not used (0.0)");
+      QueuePhase last;
+      last.presented(G - P + 1);
+      last.add(T, G, T, P);
+      want(last.phase[9] == 1, "a period less 1 ns after a present: not in the 0.9 tenth");
+    }
+    {
+      QueuePhase q;  // clamps
+      q.add(T, G, T - 3 * P - 1, P);
+      q.add(T, G, T - 3 * P, P);
+      q.add(T, G, T + 4 * P - 1, P);
+      q.add(T, G, T + 4 * P, P);
+      want(q.below == 1 && q.offset[0] == 1 && q.offset[69] == 1 && q.above == 1,
+           "the offset's clamps at -3.0 and +4.0 wrong");
+    }
+    {
+      // on time; early (after one not late); late (early then late); early (late then early);
+      // early (after an early one: not late); broken; early (undecided); late (early then late);
+      // broken; late (no pair)
+      QueuePhase q;
+      q.add(T, G, T, P);
+      q.add(T, G, T - P, P);
+      want(q.early_after_not_late == 1, "early after one on time not counted so");
+      q.add(T, G, T + P, P);
+      want(q.early_then_late == 1, "early then late not a pair");
+      q.add(T, G, T - P, P);
+      want(q.early_after_late == 1 && q.late_then_early == 1, "late then early not a pair");
+      q.add(T, G, T - P, P);
+      want(q.early_after_not_late == 2, "early after an early one not 'after one not late'");
+      q.broken();
+      q.add(T, G, T - P, P);
+      want(q.early_undecided == 1, "early after a broken chain not undecided");
+      q.add(T, G, T + P, P);
+      want(q.early_then_late == 2, "early then late (after a broken chain) not a pair");
+      q.broken();
+      q.add(T, G, T + P, P);
+      want(q.early_then_late == 2 && q.late_then_early == 1, "late after a broken chain a pair");
+      want(q.offset[Z + 10] == 3 && q.offset[Z - 10] == 4,
+           "late / early not in the +1.0 / -1.0 tenths");
+      q.clear();
+      want(q.presents_n == QueuePhase::kHistory && q.prev == QueuePhase::kUnknown &&
+               q.offset[Z + 10] == 0 && q.early_undecided == 0,
+           "clear() did not keep the presents and drop the counts and the picture before");
+      q.forget();
+      want(q.presents_n == 0, "forget() kept the presents");
+    }
+    printf("queue-phase: %d checks\n", cases);
+  } else if (strcmp(g_case, "measure-phase") == 0 || strcmp(g_case, "measure-phase-off") == 0) {
+    // ROADMAP item 111 (a): the queued run on fake::present_queue(6) (of every 10 queued frames of
+    // a surface the 9th early, the 10th late, the 11th early by a refresh).
+    const bool off = strcmp(g_case, "measure-phase-off") == 0;
+    fake::frame_timestamps(1);
+    fake::present_queue(6);
+    fake::screen_change_every(2);
+    Args a;
+    a.image = "paced";
+    a.frames = 400;
+    a.skip = 4;
+    a.profile = off ? 0 : 1;
+    a.warmup = 1;
+    a.measure = 3;
+    start(a);
+    const char* end = fake::log_wait("END ", 20000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    // Each presentation time half a period before a refresh, with or without --ei profile.
+    static int64_t pt[4096];
+    const int npt = fake::presentation_times(pt, 4096);
+    int off_grid = 0;
+    for (int k = 0; k < npt && k < 4096; ++k)
+      if ((pt[k] + 16666667 / 2) % 16666667 != 0) ++off_grid;
+    printf("%s: %d presentation times, %d off the half refreshes\n", g_case, npt, off_grid);
+    check(npt > 100 && off_grid == 0, "presentation times not half a period before a refresh");
+    if (off) {
+      check(fake::log_lines("MEASURE phase") == 0, "a MEASURE phase line without --ei profile");
+      check(fake::timestamp_names_asked() == 0,
+            "a frame timestamp other than the present time asked without --ei profile");
+    }
+    static const char* const kScreens[] = {"top", "bottom"};
+    for (const char* screen : kScreens) {
+      if (off) break;
+      char prefix[80];
+      snprintf(prefix, sizeof prefix, "MEASURE pictures on the display, %s: ", screen);
+      const char* d = fake::log_wait(prefix, 0);
+      unsigned m = 0, c[5] = {}, same = 9, never = 9, lost = 9, on = 0, later = 9, earlier = 9;
+      double og = 9;
+      check(d != nullptr &&
+                sscanf(d + strlen(prefix), "%u intervals between new pictures shown; in "
+                       "refreshes: 1: %u, 2: %u, 3: %u, 4+: %u; in the same refresh %u, never "
+                       "shown %u, present time lost %u; the largest distance of an interval "
+                       "from whole refreshes %lf ms; queued: at their refresh %u, later %u, "
+                       "earlier %u", &m, &c[1], &c[2], &c[3], &c[4], &same, &never, &lost, &og,
+                       &on, &later, &earlier) == 12,
+            "no MEASURE pictures on the display line with the queued counts");
+      Phase f;
+      check(phase_line(screen, &f), "no MEASURE phase line with its fields");
+      unsigned hi = f.above, lo = f.below, mid = 0, decided = 0;
+      for (int k = 0; k < 70; ++k) {
+        if (k - 30 >= 5) hi += f.offset[k];
+        else if (k - 30 < -5) lo += f.offset[k];
+        else mid += f.offset[k];
+      }
+      for (unsigned v : f.phase) decided += v;
+      printf("%s: %s %u shown (display: at %u later %u earlier %u); tenths -1.0 %u +0.0 %u +1.0 "
+             "%u, from +0.5 %u, below -0.5 %u; phase 0.5 %u of %u decided, undecided %u; early "
+             "after late %u, after not late %u, undecided %u; pairs late-early %u early-late "
+             "%u\n", g_case, screen, f.n, on, later, earlier, f.offset[20], f.offset[30],
+             f.offset[40], hi, lo, f.phase[5], decided, f.undecided, f.after_late,
+             f.after_not_late, f.early_undecided, f.late_early, f.early_late);
+      check(f.n == on + later + earlier, "the phase line does not count every queued picture once");
+      check(hi == later && lo == earlier && mid == on,
+            "the offset's tenths do not split as the display line's at / later / earlier");
+      check(f.n >= 80 && earlier * 10 >= f.n && later * 20 >= f.n,
+            "fewer than 80 pictures or the fake's early / late ones missing");
+      check(decided + f.undecided == f.n && f.phase[5] == decided && f.undecided * 20 <= f.n,
+            "presentation times not half a period after a present, or many undecided");
+      check(f.after_late + f.after_not_late + f.early_undecided == earlier,
+            "the early pictures not each sorted once");
+      check(f.after_late * 3 >= earlier && f.after_not_late * 3 >= earlier,
+            "the fake's early pictures after a late one / after one on time not both counted");
+      check(f.late_early == f.after_late && f.early_late * 3 >= later * 2,
+            "the late-early pairs not counted");
     }
   } else if (strcmp(g_case, "late-cause") == 0) {
     // A picture queued for refresh T, its composition q = T - L (L the composite-to-present

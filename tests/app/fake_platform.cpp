@@ -92,6 +92,7 @@ struct FakeTimes {
   std::vector<int64_t> done;   // ROADMAP item 109 (fake::render_done): completion, [id - 1]
   std::vector<int64_t> composed;  // ROADMAP item 109 (fake::compositor): latch, [id - 1]
   int64_t requested = 0;       // round 130: eglPresentationTimeANDROID for the next swap
+  int given = 0;               // ROADMAP item 111 (a): the frames swapped with a presentation time
 };
 // Round 130 (fake::present_queue): EGL_ANDROID_presentation_time and the compositor's timing. A
 // composition starts kLatency before each refresh; a swapped frame is shown at the first refresh
@@ -99,6 +100,7 @@ struct FakeTimes {
 // Every presentation time given, in order (g_requested, under g_egl_mu).
 constexpr int64_t kLatency = 8000000;
 std::atomic<int> g_present_queue{0};
+std::atomic<int> g_names_asked{0};  // ROADMAP item 111 (a): fake::timestamp_names_asked
 std::vector<int64_t> g_requested;
 // ROADMAP item 109 (fake::render_done): each frame's rendering completes this many ms after its
 // swap; -1: EGL_RENDERING_COMPLETE_TIME_ANDROID not supported.
@@ -174,6 +176,7 @@ void display_hold_screen(const void* surface, int ms) {
 }
 void nice_default(int value) { g_nice_default.store(value); }
 void present_queue(int mode) { g_present_queue.store(mode); }
+int timestamp_names_asked() { return g_names_asked.load(); }
 void render_done(int ms) { g_render_done.store(ms); }
 void compositor(int mode) { g_compositor.store(mode); }
 int presentation_times(int64_t* out, int max) {
@@ -405,6 +408,11 @@ EGLBoolean eglSwapBuffers(EGLDisplay, EGLSurface s) {
     times.composed.push_back(v - kLatency);  // ROADMAP item 109: latched and composed then
     if (mode == 3) v += kRefresh;
     if (mode == 5 && (shown.size() + 1) % 20 == 0) v += 2 * kRefresh;  // round 151
+    if (times.requested != 0 && mode == 6) {  // ROADMAP item 111 (a): early, late, early
+      const int k = ++times.given % 10;
+      if (k == 9 || k == 1) v -= kRefresh;
+      else if (k == 0) v += kRefresh;
+    }
     if (g_compositor.load() == 3) v += kRefresh;  // its GPU composition misses the refresh
     times.requested = 0;
     shown.push_back(v);
@@ -453,6 +461,7 @@ EGLBoolean fake_frame_timestamps(EGLDisplay, EGLSurface s, uint64_t id, EGLint n
   const FakeTimes& t = g_times[s];
   if (!t.on || id == 0 || id > t.shown.size()) return EGL_FALSE;
   for (EGLint i = 0; i < n; ++i) {
+    if (names[i] != 0x343A) ++g_names_asked;  // ROADMAP item 111 (a)
     if (names[i] == 0x3435 && g_render_done.load() >= 0) {  // ROADMAP item 109
       values[i] = t.done[id - 1] <= mono_ns() ? t.done[id - 1] : -2;
       continue;
@@ -471,6 +480,7 @@ EGLBoolean fake_frame_timestamps(EGLDisplay, EGLSurface s, uint64_t id, EGLint n
   return EGL_TRUE;
 }
 EGLBoolean fake_timestamp_supported(EGLDisplay, EGLSurface, EGLint name) {
+  if (name != 0x343A) ++g_names_asked;  // ROADMAP item 111 (a)
   return name == 0x343A || (name == 0x3435 && g_render_done.load() >= 0) ||
                  (name >= 0x3436 && name <= 0x3439 && g_compositor.load() != 0)
              ? EGL_TRUE
