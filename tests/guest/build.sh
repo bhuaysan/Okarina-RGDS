@@ -23,6 +23,7 @@ asm() {  # <source.s> <out-name> <stack-size>
 asm smoke.s smoke 0x4000
 asm stop.s stop 0x4000
 asm smoke.s smoke-nostack 0     # the same program without a stack size: the loader must refuse it
+asm panel.s panel 0x4000        # --lever 8's three sites (runtime/guest/main.cpp panel_patch)
 for src in t_*.c s_*.c x_*.c c_*.c f_*.c b_*.c; do
   [ -e "$src" ] || continue
   # rt.s first: its _start must be the first bytes of .text, at the entry address.
