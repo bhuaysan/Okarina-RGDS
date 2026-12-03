@@ -95,8 +95,9 @@
 //   present-queue-interval0  falsify round 130: --ei interval 0 with the extensions: the run says
 //                 it does not queue, gives no presentation time, and ends ok
 // The GPU's completion after the swap (ROADMAP item 109, spike S19; app.cpp DisplayClock::done):
-//   measure-gpu-margin  measure-gpu-done with --ei margin 34: the run says so, no picture
-//                 completes after the composition it was queued for, none is shown later than queued
+//   measure-gpu-margin, measure-gpu-margin-1x  frames completing 26 ms after their swap: at the
+//                 4 ms queue margin (1x) some pictures complete after the composition queued for,
+//                 at --ei native 2 (11 ms) none
 //   measure-gpu-done  the run of present-queue-run on a fake display whose frames complete 30 ms
 //                 after their swap: per screen the MEASURE gpu done line counts every new picture
 //                 shown, p50 and p95 in the 30.0-30.1 ms step, the largest at least 30 ms, and
@@ -265,7 +266,7 @@ extern "C" jlong Java_dev_oot3dnative_app_Main_start(
     jstring files, jstring libs, jint frames, jint interval, jint warmup_s, jint measure_s,
     jint wait_ms, jint depthcheck, jint profile, jint audio, jint audio_hw, jstring image,
     jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms, jint skip,
-    jint counter, jint place, jint lever, jint native_res, jint margin_ms, jstring state);
+    jint counter, jint place, jint lever, jint native_res, jstring state);
 extern "C" void Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_oot3dnative_app_Input_thumb(JNIEnv*, jclass, jint, jboolean);  // item 131
 extern "C" void Java_dev_oot3dnative_app_Input_pad(JNIEnv*, jclass, jint);
@@ -277,6 +278,7 @@ extern "C" void Java_dev_oot3dnative_app_Input_counter(JNIEnv*, jclass);
 bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed);  // app.cpp
 int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t latency,
                         int64_t period, int64_t spacing, int64_t margin);  // app.cpp, round 130
+int64_t queue_margin(int native);                         // app.cpp
 int64_t picture_spacing(unsigned lever);                  // app.cpp, ROADMAP item 111
 bool top_fills_panel(unsigned lever);                     // app.cpp, ROADMAP item 111 (b)
 int pick_window_config(const EGLint (*rgba)[4], int n);  // app.cpp
@@ -325,7 +327,6 @@ struct Args {
   int place = 0;                             // round 155: --ei place
   int lever = 0;                             // --ei lever (ROADMAP D39)
   int native = 0;                            // --ei native (ROADMAP item 109)
-  int margin = -1;                           // --ei margin; -1 not passed
   const char* state = "";                    // --es state (ROADMAP item 131)
 };
 
@@ -339,7 +340,7 @@ jlong start(const Args& a) {
       &g_env, nullptr, reinterpret_cast<jobject>(&g_surface[0]),
       reinterpret_cast<jobject>(&g_surface[1]), 2, 0, js(g_files), js(g_libs), a.frames, a.interval, a.warmup, a.measure,
       100, a.depthcheck, a.profile, a.audio, 8, js(a.image), js(""), js("save"), js(a.input), js(a.fault),
-      a.quiet, a.skip, a.counter, a.place, a.lever, a.native, a.margin, js(a.state));
+      a.quiet, a.skip, a.counter, a.place, a.lever, a.native, js(a.state));
   return g_run;
 }
 
@@ -1901,7 +1902,7 @@ int main(int argc, char** argv) {
     // refresh E: E = now + 18 ms is the first refresh a picture swapped now can reach.
     const int64_t P = 16666667, now = 1000 * P, D = now + 10000000, L = 8000000, E = D + L;
     // The margin: 4 ms (app.cpp kQueueMarginNs, the default) unless a case gives another
-    // (--ei margin).
+    // (the margin of --ei native 2 is queue_margin's).
     struct C {
       const char* what;
       int64_t last, now, deadline, latency, period, want, margin = 4000000;
@@ -1937,6 +1938,9 @@ int main(int argc, char** argv) {
          now + 3000000, L, P, now + 3000000 + 2 * P + L, 20000000},
         {"margin 0, the composition now: that one", 0, now, now, L, P, now + L, 0},
     };
+    check(queue_margin(0) == 4000000 && queue_margin(1) == 4000000 && queue_margin(3) == 4000000 &&
+              queue_margin(2) == 11000000,
+          "the queue margin is not 4 ms except 11 ms at --ei native 2");
     int n = 0;
     for (const C& c : cases) {
       ++n;
@@ -2030,15 +2034,20 @@ int main(int argc, char** argv) {
     check(fake::log_lines("MEASURE gpu done, top: no completion times") == 1 &&
               fake::log_lines("MEASURE gpu done, bottom: no completion times") == 1,
           "a display without completion times does not say so on the gpu done lines");
-  } else if (strcmp(g_case, "measure-gpu-done") == 0 ||
-             strcmp(g_case, "measure-gpu-margin") == 0) {
-    const bool margin = strcmp(g_case, "measure-gpu-margin") == 0;
+  } else if (strcmp(g_case, "measure-gpu-margin") == 0 ||
+             strcmp(g_case, "measure-gpu-margin-1x") == 0) {
+    // A presentation time is the composition's start, at least the margin after the swap, plus
+    // kLatency 8 ms, less half a refresh: 2.67 ms at the 4 ms margin, 9.67 ms at native 2's 11 ms
+    // (less 1 ms for the swap's delay after the query). Frames complete 26 ms after their swap, so
+    // at the 4 ms margin some are queued for a composition that starts before (late, the earliest
+    // one it can reach: its lead is under 9.67 ms in some of them).
+    const bool twice = strcmp(g_case, "measure-gpu-margin") == 0;
     fake::frame_timestamps(1);
     fake::present_queue(1);
-    fake::render_done(30);
+    fake::render_done(26);
     fake::screen_change_every(2);
     Args a;
-    if (margin) a.margin = 34;
+    a.native = twice ? 2 : 0;
     a.image = "paced";
     a.frames = 400;
     a.skip = 4;
@@ -2048,8 +2057,42 @@ int main(int argc, char** argv) {
     start(a);
     const char* end = fake::log_wait("END ", 20000);
     check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
-    check(fake::log_lines("present: queue margin 34 ms (--ei margin; default 4)") == (margin ? 1 : 0),
-          "the margin line is not there exactly when --ei margin is passed");
+    static const char* const kScreens[] = {"top", "bottom"};
+    for (const char* screen : kScreens) {
+      char prefix[80];
+      snprintf(prefix, sizeof prefix, "MEASURE gpu done, %s: ", screen);
+      const char* g = fake::log_wait(prefix, 0);
+      unsigned n = 0, late = 9999, queued = 0, unknown = 9;
+      double p50 = 0, p95 = 0, max = 0;
+      check(g != nullptr &&
+                sscanf(g + strlen(prefix), "%u new pictures; ms from the swap to the GPU's "
+                       "completion: p50 %lf p95 %lf max %lf; completed after the composition "
+                       "queued for %u of %u queued; completion not known %u", &n, &p50, &p95,
+                       &max, &late, &queued, &unknown) == 7,
+            "no MEASURE gpu done line with its fields");
+      printf("%s: %s %u pictures, late %u of %u queued\n", g_case, screen, n, late, queued);
+      check(queued > 0, "no picture queued");
+    }
+    const int under_4 = fake::queue_leads_below(2670000), under_11 = fake::queue_leads_below(9670000);
+    printf("%s: leads under 2.67 ms %d, under 9.67 ms %d\n", g_case, under_4, under_11);
+    check(under_4 == 0, "a picture queued for a composition less than the 4 ms margin away");
+    if (twice)
+      check(under_11 == 0, "a picture queued for a composition less than 11 ms away at native 2");
+  } else if (strcmp(g_case, "measure-gpu-done") == 0) {
+    fake::frame_timestamps(1);
+    fake::present_queue(1);
+    fake::render_done(30);
+    fake::screen_change_every(2);
+    Args a;
+    a.image = "paced";
+    a.frames = 400;
+    a.skip = 4;
+    a.profile = 1;
+    a.warmup = 1;
+    a.measure = 3;
+    start(a);
+    const char* end = fake::log_wait("END ", 20000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
     static const char* const kScreens[] = {"top", "bottom"};
     for (const char* screen : kScreens) {
       char prefix[80];
@@ -2084,13 +2127,7 @@ int main(int argc, char** argv) {
             "p50 or p95 not in the 30.0-30.1 ms step");
       check(max >= 30.0 && max < 40.0, "the largest completion not 30 ms after its swap");
       check(queued == n, "not every picture counted as queued");
-      if (margin) {
-        // A margin beyond the completion: every picture's composition comes after it.
-        check(late == 0, "a picture completed after its composition with --ei margin 34");
-        check(later == 0, "a picture shown later than queued with --ei margin 34");
-      } else {
-        check(late * 2 > queued, "not more than half the pictures completed after their composition");
-      }
+      check(late * 2 > queued, "not more than half the pictures completed after their composition");
       // The fake shows a frame at the first composition after its completion: those completed
       // after the composition they were queued for are those shown later than queued.
       check(late == later || late == later + 1,

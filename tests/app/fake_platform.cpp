@@ -102,6 +102,7 @@ constexpr int64_t kLatency = 8000000;
 std::atomic<int> g_present_queue{0};
 std::atomic<int> g_names_asked{0};  // ROADMAP item 111 (a): fake::timestamp_names_asked
 std::vector<int64_t> g_requested;
+std::vector<int64_t> g_leads;  // each swap's presentation time less the swap's time (under g_egl_mu)
 // ROADMAP item 109 (fake::render_done): each frame's rendering completes this many ms after its
 // swap; -1: EGL_RENDERING_COMPLETE_TIME_ANDROID not supported.
 std::atomic<int> g_render_done{-1};
@@ -183,6 +184,12 @@ int presentation_times(int64_t* out, int max) {
   std::lock_guard<std::mutex> l(g_egl_mu);
   const int n = int(g_requested.size());
   for (int i = 0; i < n && i < max; ++i) out[i] = g_requested[i];
+  return n;
+}
+int queue_leads_below(int64_t ns) {
+  std::lock_guard<std::mutex> l(g_egl_mu);
+  int n = 0;
+  for (const int64_t lead : g_leads) n += lead < ns;
   return n;
 }
 // Round 148: the nice values app.cpp set (fake setpriority below), in order.
@@ -414,6 +421,7 @@ EGLBoolean eglSwapBuffers(EGLDisplay, EGLSurface s) {
       else if (k == 0) v += kRefresh;
     }
     if (g_compositor.load() == 3) v += kRefresh;  // its GPU composition misses the refresh
+    if (times.requested != 0) g_leads.push_back(times.requested - now);
     times.requested = 0;
     shown.push_back(v);
   } else {

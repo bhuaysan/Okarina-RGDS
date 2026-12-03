@@ -100,7 +100,6 @@ struct Options {
   int place;        // round 155: the threads' placement for the whole run (--ei place, Place)
   int lever;        // the guest's --lever mask (--ei lever, ROADMAP D39); 0: not passed
   int native;       // --ei native: 1 the screens rendered at the panels' size, 2 at twice theirs (targets.h)
-  int margin_ms;    // --ei margin: the queue margin in ms (picture_refresh); < 0: kQueueMarginNs
   char state[64];   // --es state: the run starts from <files>/states/<state>; "" = from the start
 };
 
@@ -414,13 +413,20 @@ void drop_surfaces() {
 // compositor's grid is taken to its nearest refresh. All times CLOCK_MONOTONIC ns; returns 0 when
 // `period` is not positive (no queueing). Outside the anonymous namespace so that
 // tests/app/t_app.cpp checks it case by case (present-queue).
-// The margin is kQueueMarginNs unless the app's --ei margin <ms> gives another (a screening lever,
-// ROADMAP D39).
-// ASSUMPTION: a composition starting kQueueMarginNs after the swap still takes the picture (its GPU
-// work done); flips if the device run's "later than queued" count is not small. Flipped: the device
-// runs at --ei native 1 (85-117 pictures a run later than queued) and at --ei native 2 (the top's
-// GPU work ends 5.4-6.9 ms (p95) after that composition); MEASURE gpu done measures the completion.
+// ASSUMPTION: a composition starting kQueueMarginNs (4 ms) after the swap still takes the picture
+// (its GPU work done) at the 1x rendering and at --ei native 1; flips if a run there shows pictures
+// later than queued. Native 1 keeps 4 ms: a 14 ms margin lowered the on-time share there (device
+// screening, ROADMAP item 109).
 constexpr int64_t kQueueMarginNs = 4000000;
+// ASSUMPTION: at --ei native 2 the top's GPU work ends 5.4-6.9 ms (p95) after a composition that
+// starts 4 ms after the swap, and a composition 11 ms after it takes the picture: on scene 3 the
+// top was on time 99.90-99.95 % outside transition seconds with 0 pictures later than queued
+// against 94.7-97.0 % at 4 ms (docs/perf.md, the row of 59b58d8); flips if a run at native 2 shows
+// pictures later than queued again, or on another GPU or driver.
+constexpr int64_t kQueueMarginTwiceNs = 11000000;
+// The margin for the rendering mode `native` (--ei native). Outside the anonymous namespace so that
+// tests/app/t_app.cpp checks it (present-queue).
+int64_t queue_margin(int native) { return native == 2 ? kQueueMarginTwiceNs : kQueueMarginNs; }
 int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t latency,
                         int64_t period, int64_t spacing, int64_t margin) {
   if (period <= 0) return 0;
@@ -674,10 +680,8 @@ struct DisplayClock {
     int64_t v[3] = {};
     if (compositor(display, s, 3, names, v) != EGL_TRUE) return 0;
     c.latency = v[2];  // round 153
-    const int64_t margin =
-        g_opt.margin_ms < 0 ? kQueueMarginNs : int64_t(g_opt.margin_ms) * 1000000;
     const int64_t t = picture_refresh(c.target, int64_t(now_ns()), v[0], v[2], v[1],
-                                      picture_spacing(unsigned(g_opt.lever)), margin);
+                                      picture_spacing(unsigned(g_opt.lever)), queue_margin(g_opt.native));
     if (t == 0 || presentation_time(display, s, t - v[1] / 2) != EGL_TRUE) return 0;
     c.target = t, c.given = t - v[1] / 2;
     return t;
@@ -2840,9 +2844,6 @@ void* run(void*) {
   targets::twice_screens = g_opt.native == 2;
   if (g_opt.native == 1) LOG("native: the screens rendered at the panels' size (--ei native 1)");
   if (g_opt.native == 2) LOG("native: each screen rendered at twice its size, the top reduced to its place (--ei native 2)");
-  if (g_opt.margin_ms >= 0)
-    LOG("present: queue margin %d ms (--ei margin; default %d)", g_opt.margin_ms,
-        int(kQueueMarginNs / 1000000));
   if (g_opt.depthcheck != 0) {
     // The read-back of runtime/pica's depth/stencil buffers on this GPU (targets.h): all 2^24
     // depths, 16 textures of 1024x1024; logs the conversion chosen and every part that differs.
@@ -2982,7 +2983,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
     jstring input,
     jstring fault,
     jint quiet_ms, jint skip, jint counter_on, jint place, jint lever, jint native_res,
-    jint margin_ms, jstring state) {
+    jstring state) {
   if (g_run_id != 0) {
     LOG("start: run %llu is still held by an activity that has not ended: it is ended first",
         (unsigned long long)g_run_id);
@@ -3019,7 +3020,6 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
   g_opt.place = place & (kPlaceNice | kPlaceCores);  // round 155: Place bits, others ignored
   g_opt.lever = lever;
   g_opt.native = native_res;
-  g_opt.margin_ms = margin_ms < 0 ? -1 : margin_ms;
   g_opt.display[0] = top_display, g_opt.display[1] = bottom_display;
   // Round 150: R3's counter, hidden at the start, and never shown in a measurement run - unless
   // --ei counter 1 asks for it (the device run's fix brief: item 110's cost row is measured with
