@@ -59,7 +59,13 @@ Notes that follow from the table:
   handle in the reply to `APT:U` GetLockHandle, which the game waits on next (round 023).
   Do not add `CreateMutex` because it "must be needed".
 - The game never calls `WaitSynchronization1` (`0x24`); every wait goes through
-  `WaitSynchronizationN`, which has a single site (a shared wrapper).
+  `WaitSynchronizationN`, which has a single site (a shared wrapper). Checked again for
+  ROADMAP item 123: no word of `code.elf` (any offset) is an ARM `svc 0x24`, and the image
+  has no Thumb code — of the three `0xDF24` halfwords, the one in `.text` is the low half of
+  the ARM `bl` at `0x004810DC`, the other two are in `.data` and the symbol table. The saved
+  SVC page gives only its C signature, `Result WaitSynchronization1(Handle handle, s64
+  timeout_nanoseconds)`, not its registers. So it stays a stop by name
+  (`tests/guest/s_wait_sync1.c`); a game site or a page with its registers would settle it.
 - Two handle values are not real handles but aliases the kernel understands:
   `0xFFFF8001` = the current process, `0xFFFF8000` = the current thread (reference, SVC).
   The game passes exactly these values: `GetResourceLimit` gets `0xFFFF8001`,
