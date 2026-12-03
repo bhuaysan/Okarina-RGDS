@@ -236,6 +236,7 @@ bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed);  // 
 int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t latency,
                         int64_t period, int64_t spacing);  // app.cpp, round 130
 int64_t picture_spacing(unsigned lever);                  // app.cpp, ROADMAP item 111
+bool top_fills_panel(unsigned lever);                     // app.cpp, ROADMAP item 111 (b)
 int pick_window_config(const EGLint (*rgba)[4], int n);  // app.cpp
 struct WakeStep {  // app.cpp, round 144
   int phase;
@@ -1429,6 +1430,32 @@ int main(int argc, char** argv) {
     const char* frag = fake::blit_fragment();
     check(frag != nullptr && strcmp(frag, blit::kFragment) == 0, "the blit's fragment shader is not blit.h's");
     check(!targets::native_screens && fake::log_lines("native:") == 0, "native is on without the extra");
+  } else if (strcmp(g_case, "panel-layout") == 0) {
+    // ROADMAP item 111 (b), docs/spikes/S23-full-panel-top.md: --ei lever 8 is the guest's panel
+    // lever (passed on as --lever 8) and the top screen then fills its 640x480 surface (blit.h
+    // fill); the bottom screen and touch keep the ship layout. Bit 3 alone decides it.
+    check(top_fills_panel(8) && top_fills_panel(12) && top_fills_panel(9) && !top_fills_panel(0) &&
+              !top_fills_panel(4) && !top_fills_panel(1),
+          "the top's fill does not follow the guest's panel lever (bit 3) alone");
+    char log[1300];
+    snprintf(log, sizeof log, "%s/guest.log", g_files);
+    Args a;
+    a.lever = 8;
+    start(a);
+    const char* end = fake::log_wait("END ", 5000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    check(fake::log_lines("present top screen on display 2 surface 640x480 image 400x240 at x=0 "
+                          "y=0 size 640x480") == 1,
+          "the top screen does not fill its 640x480 surface");
+    check(fake::log_lines("present bottom screen on display 0 surface 640x480 image 320x240 at "
+                          "x=0 y=0 size 640x480") == 1,
+          "the bottom screen does not fill its 640x480 surface");
+    check(fake::log_lines("input: bottom screen 320x240 drawn at x=0 y=0 size 640x480 takes the "
+                          "touches") == 1,
+          "touch is not given the bottom screen's 640x480 placement");
+    stop();
+    const char* text = slurp(log);
+    check(strstr(text, "fake guest: lever 8\n") != nullptr, "--ei lever 8 is not the guest's --lever 8");
   } else if (strcmp(g_case, "native-layout") == 0) {
     // --ei native 1 sets the renderer's switch (targets.h) and the screens, now at the panels'
     // size (the fake's textures 384x640 and 480x640), are drawn 1:1 at the ship layout's places;

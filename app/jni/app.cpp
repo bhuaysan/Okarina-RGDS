@@ -436,6 +436,11 @@ int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t lat
 // kLeverDivider1) makes the game draw every VBlank; its pictures are then queued one refresh apart.
 constexpr unsigned kGuestLeverDivider1 = 1u << 2;
 int64_t picture_spacing(unsigned lever) { return (lever & kGuestLeverDivider1) != 0 ? 1 : 2; }
+// ROADMAP item 111 (b) (docs/spikes/S23-full-panel-top.md): the guest's lever bit 3 (runtime/hle/
+// ipc.h kLeverPanel) widens the game's view to 4:3 squashed into the top's 5:3; the top is then
+// drawn on its whole surface (blit.h fill). One switch for both halves, so neither comes alone.
+constexpr unsigned kGuestLeverPanel = 1u << 3;
+bool top_fills_panel(unsigned lever) { return (lever & kGuestLeverPanel) != 0; }
 
 // Which of `n` EGL configs, given as their R, G, B and A sizes in eglChooseConfig's order, the
 // window surfaces use: the first with 8-bit R, G and B and no alpha, else the first with 8-bit R,
@@ -787,8 +792,11 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
     eglQuerySurface(display, surface, EGL_WIDTH, &s.width);
     eglQuerySurface(display, surface, EGL_HEIGHT, &s.height);
     // Round 149: the largest size that fits keeping its shape, centred (blit.h, place); an image
-    // at the panel's own size (--ei native 1) at scale 1 in the same place.
-    const blit::Place p = blit::place(s.width, s.height, int(tex_h), int(tex_w));
+    // at the panel's own size (--ei native 1) at scale 1 in the same place. With the guest's panel
+    // lever the top fills its surface (blit.h fill).
+    const blit::Place p = index == 0 && top_fills_panel(unsigned(g_opt.lever))
+                              ? blit::fill(s.width, s.height)
+                              : blit::place(s.width, s.height, int(tex_h), int(tex_w));
     s.x = p.x, s.y = p.y, s.w = p.w, s.h = p.h;
     s.placed = true;
     eglSwapInterval(display, g_opt.interval);

@@ -76,7 +76,7 @@ void write_png(const char* name, int rows, int w, int h, const uint8_t* top_firs
 // Draws an image of `rows` x `cols` random pixels (a screen: rows x 240 at 1x; at native
 // resolution, ROADMAP item 109, the panel's 640x384 or 640x480) at blit::place on a 640x480 colour
 // buffer, reads it back and compares every pixel. Returns the pixels that differ.
-int run(int rows, int cols = 240) {
+int run(int rows, int cols = 240, bool fill = false) {
   constexpr int kW = 640, kH = 480;
   std::vector<uint8_t> img(size_t(rows) * cols * 4);  // image pixel (x, y) at (y * rows + x) * 4
   for (uint8_t& b : img) b = rnd();
@@ -115,7 +115,7 @@ int run(int rows, int cols = 240) {
   glUniform2i(glGetUniformLocation(program, "size"), cols, rows);  // the texture's (app.cpp)
   GLuint vao;
   glGenVertexArrays(1, &vao);
-  const blit::Place p = blit::place(kW, kH, rows, cols);
+  const blit::Place p = fill ? blit::fill(kW, kH) : blit::place(kW, kH, rows, cols);
   glViewport(0, 0, kW, kH);
   glClearColor(1, 0, 1, 1);  // a colour no blit pixel has (alpha 255, the image's random)
   glClear(GL_COLOR_BUFFER_BIT);
@@ -129,7 +129,7 @@ int run(int rows, int cols = 240) {
   glReadPixels(0, 0, kW, kH, GL_RGBA, GL_UNSIGNED_BYTE, got.data());
   check(glGetError() == GL_NO_ERROR, "GL failed");
 
-  if (g_out != nullptr && cols == 240) {
+  if (g_out != nullptr && cols == 240 && !fill) {  // the ship layout's pictures only
     std::vector<uint8_t> flip(got.size());
     for (int y = 0; y < kH; ++y)
       memcpy(&flip[size_t(y) * kW * 4], &got[size_t(kH - 1 - y) * kW * 4], size_t(kW) * 4);
@@ -141,12 +141,18 @@ int run(int rows, int cols = 240) {
   for (int dy = 0; dy < kH; ++dy) {
     for (int dx = 0; dx < kW; ++dx) {
       const uint8_t* g = &got[(size_t(kH - 1 - dy) * kW + size_t(dx)) * 4];
-      uint8_t want[3] = {255, 0, 255};
+      uint8_t want[3] = {255, 0, 255}, alt[3] = {255, 0, 255};
       if (dx >= p.x && dx < p.x + p.w && dy >= top && dy < top + p.h) {
         // The rule, in integers: floor((d + 0.5) * n / size) = (2d + 1) * n / (2 size).
         const int nx = (2 * (dx - p.x) + 1) * rows / (2 * p.w);
         const int ny = (2 * (dy - top) + 1) * cols / (2 * p.h);
         memcpy(want, &img[(size_t(ny) * rows + size_t(nx)) * 4], 3);
+        memcpy(alt, want, 3);
+        // A fill whose factor is not a whole number or 1.6 (the native 640x384 at y 1.25) puts some
+        // surface pixels' centres exactly on an edge between two image rows; GL may take either
+        // (its interpolation rounds), so there the row before is accepted too.
+        if (fill && (2 * (dy - top) + 1) * cols % (2 * p.h) == 0 && ny > 0)
+          memcpy(alt, &img[(size_t(ny - 1) * rows + size_t(nx)) * 4], 3);
         if (rows == p.w && cols == p.h && (nx != dx - p.x || ny != dy - top)) {
           check(false, "1:1: the rule is not the image's own pixel");
           return -1;
@@ -156,8 +162,12 @@ int run(int rows, int cols = 240) {
           check(false, "2.0x: the rule is not pixel doubling");
           return -1;
         }
+        if (fill && cols == 240 && p.h == 2 * cols && ny != (dy - top) / 2) {
+          check(false, "fill: the rule is not row doubling along the 240 axis");
+          return -1;
+        }
       }
-      if (memcmp(g, want, 3) != 0) {
+      if (memcmp(g, want, 3) != 0 && memcmp(g, alt, 3) != 0) {
         if (bad < 4)
           printf("  %dx%d pixel (%d, %d): got %u %u %u, want %u %u %u\n", rows, cols, dx, dy, g[0],
                  g[1], g[2], want[0], want[1], want[2]);
@@ -191,6 +201,9 @@ int main(int argc, char** argv) {
   check(same_place(blit::place(640, 480, 640, 480), 0, 0, 640, 480), "native bottom is not 1:1");
   check(same_place(blit::place(640, 480, 400, 240), 0, 48, 640, 384), "the height's default is not 240");
   check(same_place(blit::place(640, 480, 400, 0), 0, 0, 0, 0), "an image of height 0 gets a place");
+  check(same_place(blit::fill(640, 480), 0, 0, 640, 480), "fill on 640x480 is not the whole surface");
+  check(same_place(blit::fill(800, 600), 0, 0, 800, 600), "fill on 800x600 is not the whole surface");
+  check(same_place(blit::fill(0, 480), 0, 0, 0, 0), "fill on a surface of width 0 gets a place");
 
   const char* why = nullptr;
   if (!headless::open(&why)) {
@@ -215,6 +228,19 @@ int main(int argc, char** argv) {
       ++failures;
     } else {
       printf("ok native 640x%d at 1:1: every pixel of 640x480\n", c);
+    }
+  }
+  // ROADMAP item 111 (b), docs/spikes/S23-full-panel-top.md: with the guest's panel lever the top
+  // fills its surface, each axis stretched on its own (400x240 at x 1.6, y 2.0; the native 640x384
+  // at y 1.25), every pixel by the same nearest rule.
+  for (int c : {240, 384}) {
+    const int r = c == 240 ? 400 : 640;
+    const int bad = run(r, c, true);
+    if (bad != 0) {
+      printf("FAIL fill %dx%d: %d pixels wrong\n", r, c, bad);
+      ++failures;
+    } else {
+      printf("ok fill %dx%d onto 640x480: every pixel%s\n", r, c, c == 240 ? " (rows doubled)" : "");
     }
   }
   if (failures != 0) return 1;

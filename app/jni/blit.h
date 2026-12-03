@@ -35,6 +35,16 @@ inline Place place(int surface_w, int surface_h, int width, int height = 240) {
   return p;
 }
 
+// ROADMAP item 111 (b), docs/spikes/S23-full-panel-top.md: with the guest's panel lever (bit 3 of
+// --ei lever) the game draws the top screen with a view 1.25 times taller, squashed into its
+// 400x240; the top is then drawn on the whole surface, stretched by each axis on its own (x 1.6,
+// y 2.0 on the RG DS's 640x480 at 1x), which gives the scene back its shape and leaves no bars.
+// The pixel rule below holds for each axis on its own. A surface of no size gets no place.
+inline Place fill(int surface_w, int surface_h) {
+  if (surface_w <= 0 || surface_h <= 0) return {0, 0, 0, 0};
+  return {0, 0, surface_w, surface_h};
+}
+
 // The upscale is sharp (nearest) only: the owner's decision ROADMAP H10 (2026-11-30). Each surface
 // pixel shows the image pixel its centre falls in - surface pixel (dx, dy) of a w x h placement
 // shows image pixel (floor((dx + 0.5) * width / w), floor((dy + 0.5) * 240 / h)), at 2.0 exact
