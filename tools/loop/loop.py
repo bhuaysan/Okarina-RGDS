@@ -114,6 +114,14 @@ def run_cmd(cmd, cwd, log, timeout, stdin_text=None):
             p.wait()
             out.write(f"\nloop: killed after {timeout} s\n")
             return 124
+        except BaseException:
+            # The child runs in its own session, so the loop's end (Ctrl-C, SIGTERM, the tmux pane
+            # closed) would leave it working on unattended: take its whole group down too.
+            try:
+                os.killpg(p.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            raise
 
 
 def tail(path, n=60):
@@ -272,7 +280,8 @@ def field(text, key):
 def next_round(state):
     """One past every round named in history, in a branch name or already given out by this package
     (a blocked task keeps its round and branch, and its commits need not name it)."""
-    out = git("log", "--all", "--format=%s%n%b").stdout
+    # Subjects only, as reference.md §B counts: a body may mention a round as an example ("round 999").
+    out = git("log", "--all", "--format=%s").stdout + "\n"
     out += git("for-each-ref", "--format=%(refname:short)", "refs/heads/").stdout
     nums = [int(n) for n in re.findall(r"round[ -](\d+)", out)]
     nums += [s["round"] for s in state.d.values() if s.get("round")]
