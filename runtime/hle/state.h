@@ -108,8 +108,7 @@ void linear_heap_end_set(uint32_t end);                             // svc_memor
 const char* memory_state_made_check(const StateRange* r, uint32_t n, const StateObject* objects,
                                     uint32_t objects_n, uint32_t linear_next);
 bool srv_service_opened(uint32_t id);                               // ipc_srv.cpp
-bool gsp_vram_written();                                            // ipc_gsp.cpp
-void gsp_state_account();
+void gsp_state_account();                                           // ipc_gsp.cpp
 const char* gsp_state_refusal();   // completions pending: never at a pair
 void gsp_state_save(StateGsp* s);
 const char* gsp_state_check(const StateGsp& s, const StateObject* objects, uint32_t n);

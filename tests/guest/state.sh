@@ -114,9 +114,10 @@ if [ -f "$st/guest.bin" ]; then
   # 100 bytes short: the cut lands inside the last THREAD record (560 bytes, then GSP 20, APT 12,
   # GX 24, END 8).
   refused cut "$FX/t_state_kinds.elf" "$T/cut" "the file ends early (record type 8 at byte $((size - 624)))"
-  # The format version is the word at byte 8; the first record (a range, 16 bytes) is at 24.
-  python3 -c "import sys; d=bytearray(open(sys.argv[1],'rb').read()); d[8]=2; open(sys.argv[2],'wb').write(d)" "$st/guest.bin" "$T/version/guest.bin"
-  refused version "$FX/t_state_kinds.elf" "$T/version" "format version 2, this guest reads 1"
+  # The format version is the word at byte 8 (a state of round 182 is version 1); the first
+  # record (a range, 16 bytes) is at 24.
+  python3 -c "import sys; d=bytearray(open(sys.argv[1],'rb').read()); d[8]=1; open(sys.argv[2],'wb').write(d)" "$st/guest.bin" "$T/version/guest.bin"
+  refused version "$FX/t_state_kinds.elf" "$T/version" "format version 1, this guest reads 2"
   python3 -c "import sys; d=bytearray(open(sys.argv[1],'rb').read()); d[28]=20; open(sys.argv[2],'wb').write(d)" "$st/guest.bin" "$T/size/guest.bin"
   refused size "$FX/t_state_kinds.elf" "$T/size" "a record of type 1 has the wrong size 20"
   refused none "$FX/t_state_kinds.elf" "$T/nothing-here" "cannot open <dir>/guest.bin"

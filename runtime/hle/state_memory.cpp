@@ -5,13 +5,17 @@
 #include <string.h>
 
 #include "../guest/ranges.h"
+#include "ipc.h"
 #include "state.h"
 
 namespace {
 
-// The configuration page and the shared page: read-only to the game, written by the HLE
-// (hle_init; guest.h kConfigPage, kSharedPage). Their bytes are stored like a writable range's.
-bool hle_written(uint32_t addr, uint32_t len) { return addr == kConfigPage && len == 2 * kPage; }
+// The ranges read-only to the game whose bytes the HLE writes; they are stored like a writable
+// range's: the configuration page and the shared page (hle_init; guest.h kConfigPage,
+// kSharedPage), VRAM (ipc.h; GSP's RequestDMA copies into it).
+bool hle_written(uint32_t addr, uint32_t len) {
+  return (addr == kConfigPage && len == 2 * kPage) || (addr == kVram && len == kVramSize);
+}
 
 bool overlaps(uint32_t a, uint32_t alen, uint32_t b, uint32_t blen) {
   return uint64_t(a) < uint64_t(b) + blen && uint64_t(b) < uint64_t(a) + alen;

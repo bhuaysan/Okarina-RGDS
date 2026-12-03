@@ -1,7 +1,7 @@
 // The graphics service "gsp::Gpu" (docs/overnight/035-gsp-acquire-relay.md). Command headers:
 // docs/reference/GSP Services - 3dbrew.html; request and reply of each command: its own saved
 // page. Only the commands the game's own run has asked for are answered.
-// HLE-STATUS [gsp::Gpu] partial: GX commands acknowledged (A55, A71); VBlank at idle (D9); HOME: SaveVramSysArea, ImportDisplayCaptureInfo (round 132), ReleaseRight, RestoreVramSysArea (round 135); savestate: stored, but not VRAM written by RequestDMA (refused)
+// HLE-STATUS [gsp::Gpu] partial: GX commands acknowledged (A55, A71); VBlank at idle (D9); HOME: SaveVramSysArea, ImportDisplayCaptureInfo (round 132), ReleaseRight, RestoreVramSysArea (round 135); savestate: stored, VRAM's bytes with the memory (state_memory.cpp)
 #include <string.h>
 #include <sys/mman.h>
 
@@ -32,7 +32,7 @@ KObject* g_shared = nullptr;
 // destination address is within VRAM, GSP places itself as the destination process", GSP
 // Shared Memory). Mapped at start, zero-filled ("These VRAM framebuffers are cleared when
 // launching regular applications", Memory layout). Nothing is rendered into it (D10), ledger A76.
-constexpr uint32_t kVram = 0x1F000000, kVramSize = 0x600000, kVramEnd = kVram + kVramSize;
+constexpr uint32_t kVramEnd = kVram + kVramSize;   // kVram, kVramSize: ipc.h
 
 // The block holds the areas of up to four clients; the last command queue ends at
 // 0x800 + 4 * 0x200 (docs/reference/GSP Shared Memory - 3dbrew.html, GSP Services: "a maximum
@@ -85,9 +85,6 @@ constexpr uint8_t kInterruptDMA = 6;   // RequestDMA (ledger A77)
 // run (gsp_vblank), before any VBlank (ledger A72). Command 1's P3D still goes at once (A55).
 uint8_t g_done[kInterruptEntries];
 uint32_t g_done_count = 0;
-// A RequestDMA has written VRAM: its contents are no longer the zeros a new process starts with,
-// and a savestate does not store them yet (state.cpp, round 183).
-bool g_vram_written = false;
 void gsp_complete(uint8_t id) {
   if (g_done_count == kInterruptEntries) hle_stop("GSP: 0x34 completion interrupts pending");
   g_done[g_done_count++] = id;
@@ -125,7 +122,6 @@ void gx_request_dma(const uint32_t* entry) {
   void* vram = reinterpret_cast<void*>(kVram);
   if (mprotect(vram, kVramSize, PROT_READ | PROT_WRITE) != 0) hle_stop("RequestDMA: mprotect");
   memmove(reinterpret_cast<void*>(dst), reinterpret_cast<const void*>(src), size);
-  g_vram_written = true;
   if (mprotect(vram, kVramSize, PROT_READ) != 0) hle_stop("RequestDMA: mprotect");
   capture_memory(dst, size);   // VRAM's new bytes: the copy, read where it landed
   gsp_complete(kInterruptDMA);
@@ -254,8 +250,6 @@ KObject* gsp_vblank(bool* pair) {
 bool gsp_completions_pending() { return g_done_count != 0; }
 
 // --- savestates (state.h, docs/savestate.md) ------------------------------------------------
-bool gsp_vram_written() { return g_vram_written; }
-
 void gsp_state_account() {   // GSP's own references (RegisterInterruptRelayQueue)
   object_account(g_interrupt_event);
   object_account(g_shared);

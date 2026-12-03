@@ -26,7 +26,7 @@
 namespace {
 
 constexpr char kMagic[8] = {'O', 'O', 'T', '3', 'D', 'S', 'S', 'T'};
-constexpr uint32_t kVersion = 1;
+constexpr uint32_t kVersion = 2;   // 1: round 182, no service state but GSP's and APT's lock
 constexpr uint32_t kMaxObjects = 4096;
 
 enum Record : uint32_t {
@@ -88,7 +88,8 @@ constexpr Module kModules[] = {
     {"ndm:u (ipc_ndm.cpp)", Keep::nothing, "no state", nullptr},
     {"gsp::Gpu: rights, relay event, shared block (ipc_gsp.cpp)", Keep::saved, "",
      nullptr},
-    {"gsp::Gpu: VRAM's contents", Keep::not_yet, "round 183", gsp_vram_written},
+    {"gsp::Gpu: VRAM's contents (a read-only range GSP writes: its pages, state_memory.cpp)",
+     Keep::saved, "", nullptr},
     {"APT:U: its lock (ipc_apt.cpp)", Keep::saved, "", nullptr},
     {"APT:U beyond its lock: events, parameter, notifications", Keep::not_yet, "round 183",
      apt_state_beyond_lock},
