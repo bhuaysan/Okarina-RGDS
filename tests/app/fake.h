@@ -160,6 +160,13 @@ int window_config();
 // shown no earlier than that (as if swapped then); -1 (the default):
 // not supported.
 void render_done(int ms);
+// ROADMAP item 109: with frame_timestamps, the compositor's times (latch, first and last
+// composition start, first composition GPU finished; 0x3436-0x3439) are supported: a frame is
+// latched and composed kLatency before the refresh present_queue would show it at; (1) the display
+// composes it (GPU finished 0); (2) the GPU does, finishing 2 ms after the start; (3) the GPU does,
+// finishing 5 ms after that refresh, and the frame is shown a refresh later. 0 (the default): not
+// supported.
+void compositor(int mode);
 
 // Round 149: the text of the last fragment shader compiled (nullptr before): the blit's.
 const char* blit_fragment();

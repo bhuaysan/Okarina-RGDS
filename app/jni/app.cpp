@@ -462,13 +462,63 @@ int pick_window_config(const EGLint (*rgba)[4], int n) {
   return -1;
 }
 
+// ROADMAP item 109 (spike S19): why a queued picture reached the display later than its queued
+// refresh `target`, sorted into the first of these that holds, checked in this order:
+//   1 (a) our rendering completed after the composition it was queued for (q = target - latency,
+//         the composite deadline picture_refresh started from: "the deadline for when the
+//         compositor must receive a newly queued frame");
+//   2 (b) rendered before q, but latched ("selected this frame as the one to use for the next
+//         composition") more than half a period after q: the compositor did not take it at q;
+//   3 (c) latched in time, composed on the GPU ("the compositor's rendering work for this frame
+//         finished" valid and not zero) and that work finished after `target`;
+//   4 (d) its first composition started in time (by q + period / 2) and its GPU work, if any, in
+//         time, but the display showed it later (HWC / the panel);
+//   5 (e) none of these: latched in time but first composed late;
+//   6 undecided: a time a check needs is not known (not supported, pending or not read).
+// 0: not late (shown by target + period / 2), not queued (target 0) or not shown.
+// `t`: [0] EGL_RENDERING_COMPLETE_TIME_ANDROID, [1] EGL_COMPOSITION_LATCH_TIME_ANDROID,
+// [2] EGL_FIRST_COMPOSITION_START_TIME_ANDROID, [3] EGL_FIRST_COMPOSITION_GPU_FINISHED_TIME_ANDROID,
+// [4] EGL_DISPLAY_PRESENT_TIME_ANDROID; each a CLOCK_MONOTONIC time, or -1 (did not occur), -2
+// (pending) or -3 (not supported). The definitions quoted are the page's
+// (`docs/reference/EGL_ANDROID_get_frame_timestamps - Khronos.txt`); its GPU-finished time "will
+// be zero if composition was handled by the display", so 0 and -1 both mean no GPU composition.
+// `*delay` gets the decisive delay: (a) completion - q, (b) latch - q, (c) GPU finished - target,
+// (d) and (e) present - target.
+// ASSUMPTION: a composition's GPU work must finish by the refresh it was started for (`target`)
+// to be shown there; flips if the device's (c) pictures finish close before `target` and (d) is
+// large (the display needs its buffer earlier than the refresh).
+int late_cause(int64_t target, int64_t latency, int64_t period, const int64_t t[5],
+               int64_t* delay) {
+  *delay = 0;
+  if (target == 0 || t[4] < 0 || t[4] <= target + period / 2) return 0;
+  const int64_t q = target - latency;
+  if (t[0] < 0) return 6;
+  if (t[0] > q) return *delay = t[0] - q, 1;
+  if (t[1] < 0) return 6;
+  if (t[1] > q + period / 2) return *delay = t[1] - q, 2;
+  if (t[3] < -1) return 6;
+  if (t[3] > 0 && t[3] > target) return *delay = t[3] - target, 3;
+  if (t[2] < 0) return 6;
+  *delay = t[4] - target;
+  return t[2] <= q + period / 2 ? 4 : 5;
+}
+
 namespace {
 
 struct DisplayClock {
   // The extension's tokens (the page's New Tokens).
   static constexpr EGLint kTimestamps = 0x3430, kCompositeDeadline = 0x3431,
                           kCompositeInterval = 0x3432, kCompositeToPresent = 0x3433,
-                          kDisplayPresentTime = 0x343A, kRenderingComplete = 0x3435;
+                          kDisplayPresentTime = 0x343A, kRenderingComplete = 0x3435,
+                          kLatch = 0x3436, kFirstCompositionStart = 0x3437,
+                          kLastCompositionStart = 0x3438, kCompositionGpuFinished = 0x3439;
+  static constexpr int64_t kUnsupported = -3;  // late_cause's "not supported"
+  // ROADMAP item 109: the compositor's times read per picture (compose()), in late_cause's order
+  // with the last composition start after it.
+  static constexpr EGLint kComposeNames[6] = {kRenderingComplete,  kLatch,
+                                              kFirstCompositionStart, kCompositionGpuFinished,
+                                              kDisplayPresentTime, kLastCompositionStart};
+  static constexpr int kCauseBins = 500;  // late_cause's delays: 0.1 ms steps up to 50 ms
   static constexpr int64_t kPending = -2, kInvalid = -1;
   static constexpr int64_t kRefresh = 16666667;  // the RG DS's displays: 60 Hz (docs/device-rgds.md)
   static constexpr int kRing = 32;  // pictures of a screen whose present time is not known yet
@@ -566,6 +616,17 @@ struct DisplayClock {
     uint32_t done_hist[kDoneBins] = {};
     int64_t done_max = 0;
     uint64_t done_n = 0, done_queued = 0, done_late = 0, done_unknown = 0;
+    // ROADMAP item 109 (spike S19), in a measured run: which of kComposeNames the surface
+    // supports (eglGetFrameTimestampSupportedANDROID; one not supported is never asked, the
+    // page: "Timestamp queries that are not supported will generate an EGL_BAD_PARAMETER error");
+    // per late_cause result (1-6) the pictures and (1-5) their decisive delays in kDoneBin steps;
+    // the new pictures shown composed on the GPU, by the display, or neither known; those
+    // composed more than once (last composition start after the first); reads that failed.
+    bool comp_on = false;
+    bool comp_sup[6] = {};
+    uint64_t cause[7] = {};
+    uint32_t cause_hist[6][kCauseBins] = {};
+    uint64_t gpu_comp = 0, device_comp = 0, comp_unknown = 0, again = 0, comp_failed = 0;
   } screen[2];
 
   void open(const char* egl_ext) {
@@ -623,6 +684,17 @@ struct DisplayClock {
     if (g_opt.profile != 0)
       LOG("display clock: the %s screen's GPU completion times %s", i == 0 ? "top" : "bottom",
           c.done_on ? "collected" : "not available");
+    c.comp_on = c.on && g_opt.profile != 0;
+    for (int k = 0; k < 6; ++k)
+      c.comp_sup[k] = c.comp_on && supported(display, s, kComposeNames[k]) == EGL_TRUE;
+    if (c.comp_on)
+      LOG("display clock: the %s screen's compositor times: rendering complete %s, latch %s, "
+          "first composition start %s, its GPU finished %s, last composition start %s",
+          i == 0 ? "top" : "bottom", c.comp_sup[0] ? "supported" : "not supported",
+          c.comp_sup[1] ? "supported" : "not supported",
+          c.comp_sup[2] ? "supported" : "not supported",
+          c.comp_sup[3] ? "supported" : "not supported",
+          c.comp_sup[5] ? "supported" : "not supported");
     if (!queue) return;
     // eglGetCompositorTimingSupportedANDROID has no entry in our list; a name the surface does
     // not support makes the query fail ("If any error is generated the function will return
@@ -645,6 +717,9 @@ struct DisplayClock {
       memset(c.done_hist, 0, sizeof c.done_hist);
       c.done_max = 0;
       c.done_n = c.done_queued = c.done_late = c.done_unknown = 0;
+      memset(c.cause, 0, sizeof c.cause);
+      memset(c.cause_hist, 0, sizeof c.cause_hist);
+      c.gpu_comp = c.device_comp = c.comp_unknown = c.again = c.comp_failed = 0;
     }
     late_lines = 0;  // round 153
     at[0] = at[1] = LateAcc();
@@ -710,6 +785,7 @@ struct DisplayClock {
         done(c, display, s, p);
       } else {
         done(c, display, s, p);
+        compose(c, display, s, p);
         if (i == 0) rate.picture(t);  // round 150: a new picture shown on the top screen
         if (c.last != 0) {
           const int64_t r = (t - c.last + kRefresh / 2) / kRefresh;
@@ -751,6 +827,46 @@ struct DisplayClock {
       ++c.done_queued;
       if (t > p.target - p.latency) ++c.done_late;
     }
+  }
+  // ROADMAP item 109 (spike S19): picture p's compositor times, once its present time is known
+  // (poll(); the latch and composition come before the present): GPU or display composition, and
+  // a picture shown later than queued sorted by late_cause.
+  void compose(Screen& c, EGLDisplay display, EGLSurface s, const Picture& p) {
+    if (!c.comp_on) return;
+    EGLint names[6];
+    int at[6], n = 0;
+    for (int k = 0; k < 6; ++k)
+      if (c.comp_sup[k]) at[k] = n, names[n++] = kComposeNames[k];
+      else at[k] = -1;
+    int64_t got[6] = {};
+    if (n > 0 && frame_times(display, s, p.id, n, names, got) != EGL_TRUE) {
+      ++c.comp_failed;
+      return;
+    }
+    int64_t v[6];
+    for (int k = 0; k < 6; ++k) v[k] = at[k] < 0 ? kUnsupported : got[at[k]];
+    if (v[3] == 0 || v[3] == kInvalid) ++c.device_comp;
+    else if (v[3] > 0) ++c.gpu_comp;
+    else ++c.comp_unknown;
+    if (v[2] > 0 && v[5] > v[2]) ++c.again;
+    int64_t delay = 0;
+    const int r = late_cause(p.target, p.latency, kRefresh, v, &delay);
+    if (r == 0) return;
+    ++c.cause[r];
+    if (r <= 5) {
+      const int64_t b = delay < 0 ? 0 : delay / kDoneBin;
+      ++c.cause_hist[r][b >= kCauseBins ? kCauseBins - 1 : b];
+    }
+  }
+  // The upper edge of the step that holds the share q of a late_cause delay histogram (ms).
+  static double cause_at(const uint32_t* hist, uint64_t n, double q) {
+    const uint64_t want = uint64_t(q * double(n) + 0.999999);
+    uint64_t sum = 0;
+    for (int b = 0; b < kCauseBins; ++b) {
+      sum += hist[b];
+      if (sum >= want && sum > 0) return double((b + 1) * kDoneBin) / 1e6;
+    }
+    return 0;
   }
   // The upper edge of the step that holds the share q of the completions (ms).
   static double done_at(const Screen& c, double q) {
@@ -832,6 +948,44 @@ struct DisplayClock {
           i == 0 ? "top" : "bottom", (unsigned long long)c.done_n, done_at(c, 0.50),
           done_at(c, 0.95), double(c.done_max) / 1e6, (unsigned long long)c.done_late,
           (unsigned long long)c.done_queued, (unsigned long long)c.done_unknown);
+    }
+    // ROADMAP item 109 (spike S19): MEASURE compositor, per screen.
+    static const char* const kTimeNames[6] = {"rendering complete", "latch",
+                                              "first composition start", "its GPU finished",
+                                              "display present", "last composition start"};
+    static const char* const kCauseNames[6] = {
+        "", "(a) rendering complete after the queued composition", "(b) latched late",
+        "(c) composition GPU finished after the refresh", "(d) composed in time, shown later",
+        "(e) none of these"};
+    for (int i = 0; i < 2; ++i) {
+      const Screen& c = screen[i];
+      if (!c.comp_on) {
+        LOG("MEASURE compositor, %s: no compositor times (present times not collected)",
+            i == 0 ? "top" : "bottom");
+        continue;
+      }
+      char missing[160] = "";
+      for (int k = 0; k < 6; ++k)
+        if (!c.comp_sup[k])
+          snprintf(missing + strlen(missing), sizeof missing - strlen(missing), "%s%s",
+                   missing[0] ? ", " : "", kTimeNames[k]);
+      char causes[640] = "";
+      uint64_t later = 0;
+      for (int r = 1; r <= 6; ++r) later += c.cause[r];
+      for (int r = 1; r <= 5; ++r)
+        snprintf(causes + strlen(causes), sizeof causes - strlen(causes),
+                 "%s %llu (ms p50 %.1f p95 %.1f); ", kCauseNames[r],
+                 (unsigned long long)c.cause[r], cause_at(c.cause_hist[r], c.cause[r], 0.50),
+                 cause_at(c.cause_hist[r], c.cause[r], 0.95));
+      LOG("MEASURE compositor, %s: %llu new pictures shown: composed on the GPU %llu, by the "
+          "display %llu, not known %llu, composed more than once %llu, times not read %llu; "
+          "later than queued %llu: %sundecided (a time not known) %llu; times not supported: %s",
+          i == 0 ? "top" : "bottom",
+          (unsigned long long)(c.gpu_comp + c.device_comp + c.comp_unknown),
+          (unsigned long long)c.gpu_comp, (unsigned long long)c.device_comp,
+          (unsigned long long)c.comp_unknown, (unsigned long long)c.again,
+          (unsigned long long)c.comp_failed, (unsigned long long)later, causes,
+          (unsigned long long)c.cause[6], missing[0] ? missing : "none");
     }
   }
 };

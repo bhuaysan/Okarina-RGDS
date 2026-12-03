@@ -103,6 +103,20 @@
 //                 fake shows a frame at the first composition after its completion);
 //                 present-queue-run's display, which reports no completion times, gives the line
 //                 "no completion times"
+//                 The MEASURE compositor line names the four compositor times the fake does
+//                 not support, and counts every picture later than queued as (a)
+// Why a picture is shown later than queued (ROADMAP item 109; app.cpp late_cause, compose):
+//   late-cause    case by case: not late, not queued, never shown; (a) before (b) before (c)
+//                 before (d), (e), and undecided whenever a time a check needs is not supported
+//                 or pending, with the decisive delay of each
+//   measure-compositor  the queued run, completion 30 ms after the swap, composed by the
+//                 display: per screen the MEASURE compositor line reads every picture shown, all
+//                 composed by the display, and every one later than queued is (a)
+//   measure-compositor-gpu  the GPU composition ends 5 ms after its refresh and the fake shows
+//                 the picture a refresh later: all GPU-composed, every late one (c), 5.0-5.1 ms
+//   measure-compositor-display  composed in time on the GPU, the display a refresh late: every
+//                 late one (d), 16.6-16.7 ms
+//   measure-compositor-off  the run without --ei profile: no compositor times read or printed
 // The on-time count (round 151, D31 part 1; app/jni/ontime.h):
 //   measure-ontime  the queued display of present-queue-run with every 20th picture of a surface
 //                 two refreshes late and the game drawing nothing for 20 frames: per screen the
@@ -247,6 +261,8 @@ int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t lat
 int64_t picture_spacing(unsigned lever);                  // app.cpp, ROADMAP item 111
 bool top_fills_panel(unsigned lever);                     // app.cpp, ROADMAP item 111 (b)
 int pick_window_config(const EGLint (*rgba)[4], int n);  // app.cpp
+int late_cause(int64_t target, int64_t latency, int64_t period, const int64_t t[5],
+               int64_t* delay);  // app.cpp, ROADMAP item 109
 struct WakeStep {  // app.cpp, round 144
   int phase;
   bool start;
@@ -382,6 +398,40 @@ bool reaped(int pid) {
 }
 
 // Round 150: the whole content of a file (at most 4095 bytes), "" when it cannot be read.
+// ROADMAP item 109: screen's MEASURE compositor line: the pictures shown, composed on the GPU,
+// by the display, not known, more than once, not read; later than queued; per cause (a)-(e) the
+// count and p50 / p95; undecided; `missing` the times not supported. False without the line.
+struct Compositor {
+  unsigned shown = 0, gpu = 0, device = 0, unknown = 0, again = 0, failed = 0, later = 0,
+           cause[6] = {}, undecided = 0;
+  double p50[6] = {}, p95[6] = {};
+  char missing[200] = "";
+};
+bool compositor_line(const char* screen, Compositor* c) {
+  char prefix[80];
+  snprintf(prefix, sizeof prefix, "MEASURE compositor, %s: ", screen);
+  const char* l = fake::log_wait(prefix, 0);
+  if (l == nullptr) return false;
+  int at = 0;
+  if (sscanf(l + strlen(prefix), "%u new pictures shown: composed on the GPU %u, by the display "
+             "%u, not known %u, composed more than once %u, times not read %u; later than queued "
+             "%u: %n", &c->shown, &c->gpu, &c->device, &c->unknown, &c->again, &c->failed,
+             &c->later, &at) != 7 || at == 0)
+    return false;
+  const char* r = l + strlen(prefix) + at;
+  for (int k = 1; k <= 5; ++k) {
+    const char* n = strstr(r, " (ms p50 ");
+    if (n == nullptr) return false;
+    while (n > r && n[-1] != ' ') --n;  // the count before " (ms"
+    int used = 0;
+    if (sscanf(n, "%u (ms p50 %lf p95 %lf); %n", &c->cause[k], &c->p50[k], &c->p95[k], &used) !=
+            3 || used == 0)
+      return false;
+    r = n + used;
+  }
+  return sscanf(r, "undecided (a time not known) %u; times not supported: %199[^\n]",
+                &c->undecided, c->missing) == 2;
+}
 const char* slurp(const char* path) {
   static char buf[4096];
   buf[0] = 0;
@@ -1946,6 +1996,150 @@ int main(int argc, char** argv) {
       // after the composition they were queued for are those shown later than queued.
       check(late == later || late == later + 1,
             "the pictures completed after their composition are not those shown late");
+      // ROADMAP item 109: without the compositor's times, those not supported are named, and
+      // every picture later than queued is still (a): its check needs the completion only.
+      Compositor k;
+      check(compositor_line(screen, &k), "no MEASURE compositor line with its fields");
+      check(strcmp(k.missing, "latch, first composition start, its GPU finished, last "
+                   "composition start") == 0,
+            "the compositor times the fake does not support are not named");
+      check(k.cause[1] == later && k.undecided == 0 && k.unknown == k.shown,
+            "without the compositor's times the late pictures are not all (a)");
+    }
+  } else if (strcmp(g_case, "late-cause") == 0) {
+    // A picture queued for refresh T, its composition q = T - L (L the composite-to-present
+    // latency); times in late_cause's order: completion, latch, first composition start, its GPU
+    // finished, present; -1 did not occur, -2 pending, -3 not supported.
+    const int64_t P = 16666667, L = 8000000, T = 1000 * P, q = T - L, ms = 1000000;
+    struct C {
+      const char* what;
+      int64_t target, t[5];
+      int want;
+      int64_t delay;
+    };
+    const C cases[] = {
+        {"shown at its refresh: not late", T, {q - ms, q, q, 0, T}, 0, 0},
+        {"shown half a period after: not late", T, {q - ms, q, q, 0, T + P / 2}, 0, 0},
+        {"not queued", 0, {q - ms, q, q, 0, T + P}, 0, 0},
+        {"never shown", T, {q - ms, q, q, 0, -1}, 0, 0},
+        {"(a) completed 1 ms after q", T, {q + ms, q + P, q + P, 0, T + P}, 1, ms},
+        {"(a) before (b): completed and latched late", T, {q + 3 * ms, q + P, q + P, 0, T + P},
+         1, 3 * ms},
+        {"(b) completed at q, latched a period later", T, {q, q + P, q + P, 0, T + P}, 2, P},
+        {"(b) before (c): latched late, its GPU composition late", T,
+         {q - ms, q + P, q + P, T + P + ms, T + 2 * P}, 2, P},
+        {"latched half a period after q: in time, (d)", T,
+         {q - ms, q + P / 2, q + P / 2, 0, T + P}, 4, P},
+        {"(c) latched in time, GPU finished 2 ms after T", T, {q - ms, q, q, T + 2 * ms, T + P},
+         3, 2 * ms},
+        {"GPU finished at T: in time, (d)", T, {q - ms, q, q, T, T + P}, 4, P},
+        {"(d) composed by the display (0), shown a refresh late", T, {q - ms, q, q, 0, T + P}, 4,
+         P},
+        {"(d) composed by the display (-1)", T, {q - ms, q, q, -1, T + 2 * P}, 4, 2 * P},
+        {"(e) latched in time, first composed a period later", T,
+         {q - ms, q, q + P, 0, T + P}, 5, P},
+        {"undecided: completion not supported", T, {-3, q, q, 0, T + P}, 6, 0},
+        {"undecided: completion pending", T, {-2, q, q, 0, T + P}, 6, 0},
+        {"undecided: latch not supported", T, {q - ms, -3, q, 0, T + P}, 6, 0},
+        {"undecided: GPU finished pending", T, {q - ms, q, q, -2, T + P}, 6, 0},
+        {"undecided: GPU finished not supported", T, {q - ms, q, q, -3, T + P}, 6, 0},
+        {"undecided: composition start not supported", T, {q - ms, q, -3, 0, T + P}, 6, 0},
+        {"(a) needs nothing but the completion", T, {q + ms, -3, -3, -3, T + P}, 1, ms},
+    };
+    int n = 0;
+    for (const C& c : cases) {
+      ++n;
+      int64_t delay = -7;
+      const int got = late_cause(c.target, L, P, c.t, &delay);
+      if (got == c.want && delay == c.delay) continue;
+      char what[240];
+      snprintf(what, sizeof what, "%s: cause %d delay %.3f ms, want %d %.3f", c.what, got,
+               double(delay) / 1e6, c.want, double(c.delay) / 1e6);
+      check(false, what);
+    }
+    printf("late-cause: %d cases\n", n);
+  } else if (strcmp(g_case, "measure-compositor") == 0 ||
+             strcmp(g_case, "measure-compositor-gpu") == 0 ||
+             strcmp(g_case, "measure-compositor-display") == 0 ||
+             strcmp(g_case, "measure-compositor-off") == 0) {
+    // ROADMAP item 109: the queued run of measure-gpu-done on a fake display with the
+    // compositor's times. compositor: completion 30 ms after the swap, composed by the display:
+    // every picture later than queued is (a); -gpu: completion at the swap, a GPU composition
+    // that ends 5 ms after its refresh and the picture a refresh later: every one (c), 5.0-5.1 ms;
+    // -display: GPU composition in time (2 ms), the display shows each a refresh later: every one
+    // (d), 16.6-16.7 ms; -off: the same run without --ei profile: no compositor line.
+    const bool gpu = strcmp(g_case, "measure-compositor-gpu") == 0,
+               display = strcmp(g_case, "measure-compositor-display") == 0,
+               off = strcmp(g_case, "measure-compositor-off") == 0;
+    fake::frame_timestamps(1);
+    fake::present_queue(display ? 3 : 1);
+    fake::render_done(gpu || display ? 0 : 30);
+    fake::compositor(gpu ? 3 : display ? 2 : 1);
+    fake::screen_change_every(2);
+    Args a;
+    a.image = "paced";
+    a.frames = 400;
+    a.skip = 4;
+    a.profile = off ? 0 : 1;
+    a.warmup = 1;
+    a.measure = 3;
+    start(a);
+    const char* end = fake::log_wait("END ", 20000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    if (off) {
+      check(fake::log_lines("MEASURE compositor") == 0 &&
+                fake::log_lines("display clock: the top screen's compositor times") == 0,
+            "compositor times read without --ei profile");
+    } else {
+      check(fake::log_lines("display clock: the top screen's compositor times: rendering "
+                            "complete supported, latch supported, first composition start "
+                            "supported, its GPU finished supported, last composition start "
+                            "supported") == 1,
+            "the top screen's compositor times not all said to be supported");
+    }
+    static const char* const kScreens[] = {"top", "bottom"};
+    for (const char* screen : kScreens) {
+      if (off) break;
+      char prefix[80];
+      snprintf(prefix, sizeof prefix, "MEASURE pictures on the display, %s: ", screen);
+      const char* d = fake::log_wait(prefix, 0);
+      unsigned m = 0, c[5] = {}, same = 9, never = 9, lost = 9, on = 0, later = 9, earlier = 9;
+      double og = 9;
+      check(d != nullptr &&
+                sscanf(d + strlen(prefix), "%u intervals between new pictures shown; in "
+                       "refreshes: 1: %u, 2: %u, 3: %u, 4+: %u; in the same refresh %u, never "
+                       "shown %u, present time lost %u; the largest distance of an interval "
+                       "from whole refreshes %lf ms; queued: at their refresh %u, later %u, "
+                       "earlier %u", &m, &c[1], &c[2], &c[3], &c[4], &same, &never, &lost, &og,
+                       &on, &later, &earlier) == 12,
+            "no MEASURE pictures on the display line with the queued counts");
+      Compositor k;
+      check(compositor_line(screen, &k), "no MEASURE compositor line with its fields");
+      printf("%s: %s shown %u (gpu %u display %u unknown %u again %u failed %u), later %u (line "
+             "%u): a %u %.1f/%.1f b %u c %u %.1f/%.1f d %u %.1f/%.1f e %u undecided %u; "
+             "missing %s\n", g_case, screen, k.shown, k.gpu, k.device, k.unknown, k.again,
+             k.failed, later, k.later, k.cause[1], k.p50[1], k.p95[1], k.cause[2], k.cause[3],
+             k.p50[3], k.p95[3], k.cause[4], k.p50[4], k.p95[4], k.cause[5], k.undecided,
+             k.missing);
+      check(strcmp(k.missing, "none") == 0, "a compositor time said to be not supported");
+      check(k.shown == m || k.shown == m + 1, "not every new picture shown read");
+      check(k.failed == 0 && k.unknown == 0 && k.again == 0, "a read failed or a time unknown");
+      check(k.later == later, "the causes do not add up to the pictures later than queued");
+      check(k.undecided == 0 && k.cause[5] == 0, "a late picture undecided or (e)");
+      check(later * 2 > m, "not more than half the pictures later than queued");
+      if (gpu || display) {
+        check(k.gpu == k.shown && k.device == 0, "not every picture composed on the GPU");
+      } else {
+        check(k.device == k.shown && k.gpu == 0, "not every picture composed by the display");
+      }
+      const int want = gpu ? 3 : display ? 4 : 1;
+      check(k.cause[want] == later, "the late pictures are not all of the expected cause");
+      if (gpu)
+        check(k.p50[3] > 5.05 && k.p50[3] < 5.15 && k.p95[3] > 5.05 && k.p95[3] < 5.15,
+              "(c)'s delay not in the 5.0-5.1 ms step");
+      if (display)
+        check(k.p50[4] > 16.65 && k.p50[4] < 16.75 && k.p95[4] > 16.65 && k.p95[4] < 16.75,
+              "(d)'s delay not in the 16.6-16.7 ms step");
     }
   } else if (strcmp(g_case, "present-queue-early") == 0 ||
              strcmp(g_case, "present-queue-late") == 0) {
