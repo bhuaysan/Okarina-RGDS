@@ -38,6 +38,8 @@
 //            1:1 (ROADMAP item 109, runtime/pica/replay/targets.h); 2: each at twice its 3DS size,
 //            800x480 and 640x480, the top box-filtered to its 640x384 place (item 111, D45,
 //            app/jni/blit.h); any other value: 1x (default 0)
+//   margin   ms between a new picture's swap and the first composition it may be queued for
+//            (app.cpp picture_refresh); default: not passed, the app's 4 ms
 // and (am start ... --es <name> <value>; round 079), each a plain file or directory name in the
 // app's private files directory, never a path (AGENTS.md section 1, Device; app/push-game.sh puts
 // the files there):
@@ -124,7 +126,7 @@ public final class Main extends Activity {
                                      int depthcheck, int profile, int audio, int audioHw,
                                      String image, String romfs, String save, String input,
                                      String fault, int quiet, int skip, int counter,
-                                     int place, int lever, int nativeRes, String state);
+                                     int place, int lever, int nativeRes, int margin, String state);
     // Round 105: whether the run is still going on; and the activity's end, which ends a run
     // that still goes on and releases what the run left (app/jni/app.cpp). Round 107: pause()
     // when the activity leaves the screen (it returns once the render thread no longer touches
@@ -287,7 +289,8 @@ public final class Main extends Activity {
               text(i, "romfs", ""), text(i, "save", "save"), text(i, "input", ""),
               text(i, "fault", ""), i.getIntExtra("quiet", 5000), i.getIntExtra("skip", SKIP),
               i.getIntExtra("counter", 0), i.getIntExtra("place", PLACE),
-              i.getIntExtra("lever", 0), i.getIntExtra("native", 0), text(i, "state", ""));
+              i.getIntExtra("lever", 0), i.getIntExtra("native", 0), i.getIntExtra("margin", -1),
+              text(i, "state", ""));
         poll.postDelayed(check, 1000);
     }
 

@@ -95,6 +95,8 @@
 //   present-queue-interval0  falsify round 130: --ei interval 0 with the extensions: the run says
 //                 it does not queue, gives no presentation time, and ends ok
 // The GPU's completion after the swap (ROADMAP item 109, spike S19; app.cpp DisplayClock::done):
+//   measure-gpu-margin  measure-gpu-done with --ei margin 34: the run says so, no picture
+//                 completes after the composition it was queued for, none is shown later than queued
 //   measure-gpu-done  the run of present-queue-run on a fake display whose frames complete 30 ms
 //                 after their swap: per screen the MEASURE gpu done line counts every new picture
 //                 shown, p50 and p95 in the 30.0-30.1 ms step, the largest at least 30 ms, and
@@ -263,7 +265,7 @@ extern "C" jlong Java_dev_oot3dnative_app_Main_start(
     jstring files, jstring libs, jint frames, jint interval, jint warmup_s, jint measure_s,
     jint wait_ms, jint depthcheck, jint profile, jint audio, jint audio_hw, jstring image,
     jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms, jint skip,
-    jint counter, jint place, jint lever, jint native_res, jstring state);
+    jint counter, jint place, jint lever, jint native_res, jint margin_ms, jstring state);
 extern "C" void Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_oot3dnative_app_Input_thumb(JNIEnv*, jclass, jint, jboolean);  // item 131
 extern "C" void Java_dev_oot3dnative_app_Input_pad(JNIEnv*, jclass, jint);
@@ -274,7 +276,7 @@ extern "C" void Java_dev_oot3dnative_app_Input_mark(JNIEnv*, jclass);
 extern "C" void Java_dev_oot3dnative_app_Input_counter(JNIEnv*, jclass);
 bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed);  // app.cpp
 int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t latency,
-                        int64_t period, int64_t spacing);  // app.cpp, round 130
+                        int64_t period, int64_t spacing, int64_t margin);  // app.cpp, round 130
 int64_t picture_spacing(unsigned lever);                  // app.cpp, ROADMAP item 111
 bool top_fills_panel(unsigned lever);                     // app.cpp, ROADMAP item 111 (b)
 int pick_window_config(const EGLint (*rgba)[4], int n);  // app.cpp
@@ -323,6 +325,7 @@ struct Args {
   int place = 0;                             // round 155: --ei place
   int lever = 0;                             // --ei lever (ROADMAP D39)
   int native = 0;                            // --ei native (ROADMAP item 109)
+  int margin = -1;                           // --ei margin; -1 not passed
   const char* state = "";                    // --es state (ROADMAP item 131)
 };
 
@@ -336,7 +339,7 @@ jlong start(const Args& a) {
       &g_env, nullptr, reinterpret_cast<jobject>(&g_surface[0]),
       reinterpret_cast<jobject>(&g_surface[1]), 2, 0, js(g_files), js(g_libs), a.frames, a.interval, a.warmup, a.measure,
       100, a.depthcheck, a.profile, a.audio, 8, js(a.image), js(""), js("save"), js(a.input), js(a.fault),
-      a.quiet, a.skip, a.counter, a.place, a.lever, a.native, js(a.state));
+      a.quiet, a.skip, a.counter, a.place, a.lever, a.native, a.margin, js(a.state));
   return g_run;
 }
 
@@ -1897,7 +1900,12 @@ int main(int argc, char** argv) {
     // A refresh of 16.67 ms; the compositor's next composition 10 ms from now, 8 ms before its
     // refresh E: E = now + 18 ms is the first refresh a picture swapped now can reach.
     const int64_t P = 16666667, now = 1000 * P, D = now + 10000000, L = 8000000, E = D + L;
-    struct C { const char* what; int64_t last, now, deadline, latency, period, want; };
+    // The margin: 4 ms (app.cpp kQueueMarginNs, the default) unless a case gives another
+    // (--ei margin).
+    struct C {
+      const char* what;
+      int64_t last, now, deadline, latency, period, want, margin = 4000000;
+    };
     const C cases[] = {
         {"the first picture: the first refresh it can reach", 0, now, D, L, P, E},
         {"the composition 3 ms away (inside the 4 ms margin): the one after", 0, now,
@@ -1919,11 +1927,20 @@ int main(int argc, char** argv) {
         {"the last 3 ms off the grid before E - 1: E + 1", E - P - 3000000, now, D, L, P, E + P},
         {"the last 7 ms off the grid before E - 2: E", E - 2 * P - 7000000, now, D, L, P, E},
         {"no period: not queued", E - 2 * P, now, D, L, 0, 0},
+        {"margin 14 ms, the composition 10 ms away: the one after", 0, now, D, L, P, E + P,
+         14000000},
+        {"margin 14 ms, the composition exactly 14 ms away: that one", 0, now, now + 14000000, L,
+         P, now + 14000000 + L, 14000000},
+        {"margin 14 ms, the last queued 2 refreshes before E + 1: E + 1 (the cadence)",
+         E - P, now, D, L, P, E + P, 14000000},
+        {"margin 20 ms (beyond a period), the composition 3 ms away: two after", 0, now,
+         now + 3000000, L, P, now + 3000000 + 2 * P + L, 20000000},
+        {"margin 0, the composition now: that one", 0, now, now, L, P, now + L, 0},
     };
     int n = 0;
     for (const C& c : cases) {
       ++n;
-      const int64_t got = picture_refresh(c.last, c.now, c.deadline, c.latency, c.period, 2);
+      const int64_t got = picture_refresh(c.last, c.now, c.deadline, c.latency, c.period, 2, c.margin);
       if (got == c.want) continue;
       char what[240];
       snprintf(what, sizeof what, "%s: refresh %+.3f ms from E, want %+.3f", c.what,
@@ -1942,7 +1959,7 @@ int main(int argc, char** argv) {
     };
     for (const C& c : one) {
       ++n;
-      const int64_t got = picture_refresh(c.last, c.now, c.deadline, c.latency, c.period, 1);
+      const int64_t got = picture_refresh(c.last, c.now, c.deadline, c.latency, c.period, 1, c.margin);
       if (got == c.want) continue;
       char what[240];
       snprintf(what, sizeof what, "%s: refresh %+.3f ms from E, want %+.3f", c.what,
@@ -2013,12 +2030,15 @@ int main(int argc, char** argv) {
     check(fake::log_lines("MEASURE gpu done, top: no completion times") == 1 &&
               fake::log_lines("MEASURE gpu done, bottom: no completion times") == 1,
           "a display without completion times does not say so on the gpu done lines");
-  } else if (strcmp(g_case, "measure-gpu-done") == 0) {
+  } else if (strcmp(g_case, "measure-gpu-done") == 0 ||
+             strcmp(g_case, "measure-gpu-margin") == 0) {
+    const bool margin = strcmp(g_case, "measure-gpu-margin") == 0;
     fake::frame_timestamps(1);
     fake::present_queue(1);
     fake::render_done(30);
     fake::screen_change_every(2);
     Args a;
+    if (margin) a.margin = 34;
     a.image = "paced";
     a.frames = 400;
     a.skip = 4;
@@ -2028,6 +2048,8 @@ int main(int argc, char** argv) {
     start(a);
     const char* end = fake::log_wait("END ", 20000);
     check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    check(fake::log_lines("present: queue margin 34 ms (--ei margin; default 4)") == (margin ? 1 : 0),
+          "the margin line is not there exactly when --ei margin is passed");
     static const char* const kScreens[] = {"top", "bottom"};
     for (const char* screen : kScreens) {
       char prefix[80];
@@ -2062,7 +2084,13 @@ int main(int argc, char** argv) {
             "p50 or p95 not in the 30.0-30.1 ms step");
       check(max >= 30.0 && max < 40.0, "the largest completion not 30 ms after its swap");
       check(queued == n, "not every picture counted as queued");
-      check(late * 2 > queued, "not more than half the pictures completed after their composition");
+      if (margin) {
+        // A margin beyond the completion: every picture's composition comes after it.
+        check(late == 0, "a picture completed after its composition with --ei margin 34");
+        check(later == 0, "a picture shown later than queued with --ei margin 34");
+      } else {
+        check(late * 2 > queued, "not more than half the pictures completed after their composition");
+      }
       // The fake shows a frame at the first composition after its completion: those completed
       // after the composition they were queued for are those shown later than queued.
       check(late == later || late == later + 1,
