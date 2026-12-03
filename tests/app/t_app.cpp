@@ -1450,10 +1450,30 @@ int main(int argc, char** argv) {
                           "touches") == 1,
           "touch is not given the bottom screen's 640x480 placement");
     targets::native_screens = false;
+  } else if (strcmp(g_case, "native-twice") == 0) {
+    // ROADMAP item 111 (D45): --ei native 2 sets both renderer switches (targets.h); the top's
+    // 800x480 goes to the top's 640x384 place (reduced there, blit.h), the bottom's 640x480 1:1;
+    // touch keeps its mapping.
+    Args a;
+    a.native = 2;
+    start(a);
+    const char* end = fake::log_wait("END ", 5000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    check(targets::native_screens && targets::twice_screens, "--ei native 2 did not set both switches");
+    check(fake::log_lines("native: each screen rendered at twice its size") == 1, "no twice line");
+    check(fake::log_lines("present top screen on display 2 surface 640x480 image 800x480 at x=0 "
+                          "y=48 size 640x384") == 1,
+          "the top screen's 800x480 image is not placed at 640x384, 48 px from the top");
+    check(fake::log_lines("present bottom screen on display 0 surface 640x480 image 640x480 at "
+                          "x=0 y=0 size 640x480") == 1,
+          "the bottom screen's 640x480 image does not fill its surface 1:1");
+    check(fake::log_lines("input: bottom screen 320x240 drawn at x=0 y=0 size 640x480 takes the "
+                          "touches") == 1,
+          "touch is not given the bottom screen's 640x480 placement");
+    targets::native_screens = targets::twice_screens = false;
   } else if (strcmp(g_case, "native-off") == 0) {
-    // Any --ei native but 1 leaves the switch off, as no extra does: 2 (the value an older APK's
-    // device scripts passed for the same setting) and 3, one run each.
-    static const int kOff[] = {2, 3};
+    // Any --ei native but 1 and 2 leaves the switches off, as no extra does: 3 and -1, one run each.
+    static const int kOff[] = {3, -1};
     for (const int value : kOff) {
       Args a;
       a.native = value;
@@ -1461,8 +1481,8 @@ int main(int argc, char** argv) {
       start(a);
       const char* end = fake::log_wait("END ", 5000, from);
       check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
-      check(!targets::native_screens && fake::log_lines("native:") == 0,
-            "--ei native other than 1 turned the switch on");
+      check(!targets::native_screens && !targets::twice_screens && fake::log_lines("native:") == 0,
+            "--ei native other than 1 and 2 turned a switch on");
       check(fake::log_wait("present top screen on display 2 surface 640x480 image 400x240 at x=0 "
                            "y=48 size 640x384", 0, from) != nullptr,
             "the top screen is not the 1x image with --ei native other than 1");

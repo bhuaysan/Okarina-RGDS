@@ -11,6 +11,7 @@
 namespace targets {
 
 bool native_screens = false;
+bool twice_screens = false;
 
 namespace {
 
@@ -487,6 +488,9 @@ Targets::~Targets() {
 Scale Targets::scale_of(uint32_t w, uint32_t h) {
   if (!native_screens || (w != 240 && w != 480)) return Scale();
   const bool twice = w == 480;
+  // twice_screens (targets.h): twice the screen's size along both axes, 480 GL pixels along the
+  // 240 axis whatever the pair's width.
+  if (twice_screens && (h == 400 || h == 320)) return twice ? Scale{1, 1, 2, 1} : Scale::k(2, 1);
   if (h == 400) return twice ? Scale{4, 5, 8, 5} : Scale::k(8, 5);
   if (h == 320) return twice ? Scale{1, 1, 2, 1} : Scale::k(2, 1);
   return Scale();

@@ -17,6 +17,8 @@
 
 #include <GLES3/gl32.h>
 
+#include <algorithm>
+#include <cmath>
 #include <initializer_list>
 #include <vector>
 
@@ -116,6 +118,10 @@ int run(int rows, int cols = 240) {
   GLuint vao;
   glGenVertexArrays(1, &vao);
   const blit::Place p = blit::place(kW, kH, rows, cols);
+  // As app.cpp's present(): reduced when larger than the place (ROADMAP item 111).
+  const bool reduce = blit::reduces(p, rows, cols);
+  glUniform2i(glGetUniformLocation(program, "place"), p.w, p.h);
+  glUniform1i(glGetUniformLocation(program, "reduce"), reduce ? 1 : 0);
   glViewport(0, 0, kW, kH);
   glClearColor(1, 0, 1, 1);  // a colour no blit pixel has (alpha 255, the image's random)
   glClear(GL_COLOR_BUFFER_BIT);
@@ -142,6 +148,28 @@ int run(int rows, int cols = 240) {
     for (int dx = 0; dx < kW; ++dx) {
       const uint8_t* g = &got[(size_t(kH - 1 - dy) * kW + size_t(dx)) * 4];
       uint8_t want[3] = {255, 0, 255};
+      if (reduce && dx >= p.x && dx < p.x + p.w && dy >= top && dy < top + p.h) {
+        // The box filter (blit.h): place pixel (ox, oy) covers image [ox, ox + 1) rx by
+        // [oy, oy + 1) ry; each image pixel weighted by the area of it covered, within 1 level.
+        const double rx = double(rows) / p.w, ry = double(cols) / p.h;
+        const int ox = dx - p.x, oy = dy - top;
+        double sum[3] = {0, 0, 0};
+        for (int y = int(oy * ry); y < cols && y < (oy + 1) * ry; ++y)
+          for (int x = int(ox * rx); x < rows && x < (ox + 1) * rx; ++x) {
+            const double wx = std::min((ox + 1) * rx, x + 1.0) - std::max(ox * rx, double(x));
+            const double wy = std::min((oy + 1) * ry, y + 1.0) - std::max(oy * ry, double(y));
+            for (int c = 0; c < 3; ++c) sum[c] += wx * wy * img[(size_t(y) * rows + size_t(x)) * 4 + size_t(c)];
+          }
+        bool near = true;
+        for (int c = 0; c < 3; ++c) near &= std::abs(sum[c] / (rx * ry) - g[c]) <= 1.0;
+        if (!near) {
+          if (bad < 4)
+            printf("  %dx%d reduced pixel (%d, %d): got %u %u %u, want %.1f %.1f %.1f\n", rows, cols,
+                   dx, dy, g[0], g[1], g[2], sum[0] / (rx * ry), sum[1] / (rx * ry), sum[2] / (rx * ry));
+          ++bad;
+        }
+        continue;
+      }
       if (dx >= p.x && dx < p.x + p.w && dy >= top && dy < top + p.h) {
         // The rule, in integers: floor((d + 0.5) * n / size) = (2d + 1) * n / (2 size).
         const int nx = (2 * (dx - p.x) + 1) * rows / (2 * p.w);
@@ -215,6 +243,22 @@ int main(int argc, char** argv) {
       ++failures;
     } else {
       printf("ok native 640x%d at 1:1: every pixel of 640x480\n", c);
+    }
+  }
+  // ROADMAP item 111 (D45, --ei native 2): the top at twice its size, 800x480, box-filtered onto
+  // its 640x384 place (blit.h, reduce); the bottom's 640x480 stays 1:1 (above). The place is the
+  // ship layout's; a nearest pick (reduce 0) fails the mean on random pixels.
+  check(same_place(blit::place(640, 480, 800, 480), 0, 48, 640, 384), "2x top is not at the top's place");
+  check(blit::reduces(blit::place(640, 480, 800, 480), 800, 480), "2x top is not reduced");
+  check(!blit::reduces(blit::place(640, 480, 640, 480), 640, 480), "1:1 is reduced");
+  check(!blit::reduces(blit::place(640, 480, 400), 400, 240), "an upscale is reduced");
+  {
+    const int bad = run(800, 480);
+    if (bad != 0) {
+      printf("FAIL twice 800x480 reduced to 640x384: %d pixels wrong\n", bad);
+      ++failures;
+    } else {
+      printf("ok twice 800x480 reduced to 640x384: every pixel the box filter's mean within 1\n");
     }
   }
   if (failures != 0) return 1;
