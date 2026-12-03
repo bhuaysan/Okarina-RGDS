@@ -22,14 +22,20 @@
 #include <unistd.h>
 
 #include "../guest/ranges.h"
+#include "../shared/boundary.h"
 #include "ipc.h"
 #include "svc_handlers.h"
 
 namespace {
 
 constexpr char kMagic[8] = {'O', 'O', 'T', '3', 'D', 'S', 'S', 'T'};
-constexpr uint32_t kVersion = 2;   // 1: round 182, no service state but GSP's and APT's lock
+// 1: round 182, no service state but GSP's and APT's lock; 2: round 184, the services;
+// 3: CAPTURE and SHADOW, the frame records' part.
+constexpr uint32_t kVersion = 3;
 constexpr uint32_t kMaxObjects = 4096;
+// The linear heap (docs/reference/Memory layout - 3dbrew.html; svc_memory.cpp), where the
+// capture's shadow lies.
+constexpr uint32_t kLinearBase = 0x14000000;
 
 enum Record : uint32_t {
   kRecEnd = 0,       // size 0, the last record
@@ -51,6 +57,9 @@ enum Record : uint32_t {
   kRecFs = 16,       // StateFs
   kRecFsFile = 17,   // StateFsFile, one per open save file
   kRecY2r = 18,      // StateY2r
+  kRecCapture = 19,  // StateCapture, once while frame records were built (--capture, --boundary)
+  kRecShadow = 20,   // u32 address, then whole pages of the capture's shadow that differ from the heap
+  kRecNet = 21,      // StateNet, once
   kRecCount
 };
 // The payload size of each type; kRecPages: 4 + a positive multiple of the page size.
@@ -72,7 +81,10 @@ constexpr uint32_t kRecSize[kRecCount] = {0,
                                           sizeof(StateDspInput),
                                           sizeof(StateFs),
                                           sizeof(StateFsFile),
-                                          sizeof(StateY2r)};
+                                          sizeof(StateY2r),
+                                          sizeof(StateCapture),
+                                          0,
+                                          sizeof(StateNet)};
 static_assert(sizeof(StateRange) % 4 == 0 && sizeof(StateObject) % 4 == 0 &&
               sizeof(StateGsp) % 4 == 0 && sizeof(StateGx) % 4 == 0 && sizeof(StateHid) % 4 == 0 &&
               sizeof(StateDsp) % 4 == 0 && sizeof(StateDspInput) % 4 == 0 &&
@@ -89,7 +101,7 @@ struct Module {
   const char* why;     // nothing: why there is nothing to save; not_yet: when it will be
   bool (*in_use)();    // not_yet: true refuses the save
 };
-bool net_used() { return svc_net_sites_seen() != 0; }
+bool net_used() { return svc_net_inside() != 0; }
 constexpr Module kModules[] = {
     {"kernel objects and the handle table (handles.cpp)", Keep::saved, "", nullptr},
     {"threads, the scheduler and the virtual clock (threads.cpp)", Keep::saved, "", nullptr},
@@ -113,13 +125,16 @@ constexpr Module kModules[] = {
     {"fs:USER: its archives and open save files by name (ipc_fs.cpp); the save files copied",
      Keep::saved, "", nullptr},
     {"y2r:u: the driver's flag (ipc_y2r.cpp)", Keep::saved, "", nullptr},
-    {"--capture, --boundary, --measure (capture.cpp)", Keep::not_yet, "round 183", capture_active},
+    {"--capture, --boundary: the frame being recorded and the shadow (capture.cpp)", Keep::saved,
+     "", nullptr},
+    {"--measure (capture.cpp)", Keep::not_yet,
+     "its window and stage times are wall-clock; a loaded run's MEASURE lines would start mid-window",
+     capture_measure_on},
     {"svc.cpp's diagnostics (--svc-trace, the kept ring)", Keep::nothing,
      "diagnostics: a loaded run's trace starts at the load; the ring is --boundary's", nullptr},
-    {"the seccomp net (runtime/guest/trap.cpp)", Keep::not_yet,
-     "round 183: a call it answered leaves its sites seen, a thread parked in it has its VFP "
-     "state in the signal frame",
-     net_used},
+    {"the seccomp net (runtime/guest/trap.cpp): the sites it reported", Keep::saved, "", nullptr},
+    {"the seccomp net: a thread inside a call it answers", Keep::not_yet,
+     "that thread's FPSCR and d0-d15 are in its signal frame, not in its GuestCpu", net_used},
 };
 
 uint64_t fnv(uint64_t h, const void* data, size_t n) {
@@ -159,6 +174,10 @@ StateFs g_fs;
 StateFsFile* g_fs_files = nullptr;   // kHandleSlots, allocated on first use
 uint32_t g_fs_file_count = 0;
 StateY2r g_y2r;
+StateCapture g_capture;
+StateNet g_net;
+uint32_t g_capture_count = 0;   // CAPTURE records: 1 while frame records were built, else 0
+char g_loaded_line[4400];        // "guest: STATE loaded ...", printed by state_run_loaded
 
 bool tables() {
   if (g_objects == nullptr) g_objects = static_cast<StateObject*>(malloc(kMaxObjects * sizeof(StateObject)));
@@ -189,6 +208,7 @@ const char* refusal(char* why, size_t size) {
   }
   if (const char* t = threads_state_refusal()) return t;
   if (const char* g = gsp_state_refusal()) return g;
+  if (const char* c = capture_state_refusal()) return c;
   if (!tables()) return "out of memory";
   g_object_count = objects_number();
   if (g_object_count > kMaxObjects) return "more kernel objects than a state holds";
@@ -238,6 +258,10 @@ const char* refusal(char* why, size_t size) {
   // An open save file has at most one session per handle slot: kHandleSlots bound them.
   g_fs_file_count = fs_state_files(g_fs_files, kHandleSlots);
   y2r_state_save(&g_y2r);
+  g_capture_count = capture_state_on() ? 1 : 0;
+  g_capture = StateCapture{capture_state_frame(), capture_shadow_size()};
+  g_net = StateNet{};
+  g_net.count = svc_net_sites(g_net.sites);
   return nullptr;
 }
 
@@ -315,6 +339,25 @@ bool write_files(const char* dir, uint32_t frame, uint64_t* stored, char* why, s
   o.rec(kRecFs, &g_fs, sizeof g_fs);
   for (uint32_t i = 0; i < g_fs_file_count; ++i) o.rec(kRecFsFile, &g_fs_files[i], sizeof(StateFsFile));
   o.rec(kRecY2r, &g_y2r, sizeof g_y2r);
+  o.rec(kRecNet, &g_net, sizeof g_net);
+  if (g_capture_count != 0) {
+    o.rec(kRecCapture, &g_capture, sizeof g_capture);
+    // The shadow's pages that differ from the heap, in runs of consecutive pages.
+    for (uint32_t at = 0; at < g_capture.shadow_size;) {
+      const uint8_t* p = capture_shadow_page(at);
+      if (p == nullptr) {
+        at += kPage;
+        continue;
+      }
+      uint32_t end = at + kPage;
+      while (end < g_capture.shadow_size && capture_shadow_page(end) != nullptr) end += kPage;
+      const uint32_t head3[3] = {kRecShadow, 4 + (end - at), kLinearBase + at};
+      o.put(head3, 12);
+      o.put(p, end - at);   // the shadow is one buffer: its pages at..end follow p
+      *stored += end - at;
+      at = end;
+    }
+  }
   o.rec(kRecEnd, nullptr, 0);
   o.ok = o.ok && fflush(o.f) == 0 && fsync(fileno(o.f)) == 0;
   o.ok = fclose(o.f) == 0 && o.ok;
@@ -371,11 +414,39 @@ void remove_dir(const char* dir) {   // what a save puts into a directory, then 
   unlink(path);
   snprintf(path, sizeof path, "%s/meta.txt", dir);
   unlink(path);
+  // The renderer's part (--boundary: the app writes it, through its .tmp and a rename).
+  snprintf(path, sizeof path, "%s/renderer.bin", dir);
+  unlink(path);
+  snprintf(path, sizeof path, "%s/renderer.bin.tmp", dir);
+  unlink(path);
   snprintf(path, sizeof path, "%s/savedata", dir);
   remove_files(path);
   snprintf(path, sizeof path, "%s/%s", dir, kMarker);
   unlink(path);
   rmdir(dir);
+}
+
+// --boundary: the app writes the renderer's part into the temporary directory (boundary.h,
+// "Savestates"), named to it by its absolute path, before the guest puts it in place.
+bool ask_renderer(const char* tmp, uint32_t frame, char* why, size_t size) {
+  char abs[PATH_MAX];
+  if (realpath(tmp, abs) == nullptr || strlen(abs) >= boundary::kStatePathBytes) {
+    snprintf(why, size, "the app's renderer: %s has no absolute path shorter than %u bytes", tmp,
+             unsigned(boundary::kStatePathBytes));
+    return false;
+  }
+  if (!capture_boundary_ask_renderer(frame, abs)) {
+    snprintf(why, size, "the app did not write the renderer's part (renderer.bin)");
+    return false;
+  }
+  char path[4200];
+  snprintf(path, sizeof path, "%s/renderer.bin", tmp);
+  struct stat st;
+  if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
+    snprintf(why, size, "the app answered, but %s is not a file", path);
+    return false;
+  }
+  return true;
 }
 
 // The absolute path of p with its links resolved: realpath of p, or of its parent and then its
@@ -406,18 +477,18 @@ bool within(const char* a, const char* b) {   // a is b or lies inside it (both 
 // Why the state's directory cannot be written where it was asked: it (or its <dir>.tmp) is,
 // holds or lies inside the run's --save-dir, whose save files the game still writes (a save
 // swaps and removes directories there); or something that is not a state is in the way.
-const char* place_refusal(char* why, size_t size) {
-  char dir[PATH_MAX], tmp[PATH_MAX], save[PATH_MAX], tmp_name[4200];
-  snprintf(tmp_name, sizeof tmp_name, "%s.tmp", g_save_dir);
-  if (canonical(fs_save_dir(), save) && canonical(g_save_dir, dir) && canonical(tmp_name, tmp) &&
-      (within(dir, save) || within(save, dir) || within(tmp, save) || within(save, tmp))) {
-    snprintf(why, size, "the state directory %s and --save-dir %s lie inside one another", g_save_dir,
+const char* place_refusal(const char* dir, char* why, size_t size) {
+  char cdir[PATH_MAX], tmp[PATH_MAX], save[PATH_MAX], tmp_name[4200];
+  snprintf(tmp_name, sizeof tmp_name, "%s.tmp", dir);
+  if (canonical(fs_save_dir(), save) && canonical(dir, cdir) && canonical(tmp_name, tmp) &&
+      (within(cdir, save) || within(save, cdir) || within(tmp, save) || within(save, tmp))) {
+    snprintf(why, size, "the state directory %s and --save-dir %s lie inside one another", dir,
              fs_save_dir());
     return why;
   }
   struct stat st;
-  if (lstat(g_save_dir, &st) == 0 && !has_marker(g_save_dir)) {
-    snprintf(why, size, "%s exists and is not a state (no %s marker): not replaced", g_save_dir, kMarker);
+  if (lstat(dir, &st) == 0 && !has_marker(dir)) {
+    snprintf(why, size, "%s exists and is not a state (no %s marker): not replaced", dir, kMarker);
     return why;
   }
   if (lstat(tmp_name, &st) == 0 && !has_marker(tmp_name)) {
@@ -510,9 +581,9 @@ bool sync_dir(const char* dir) {
 // Written into <dir>.tmp, then put in place by one rename: a kill during a save leaves the old
 // state (or none) at <dir>, never a partial one. An old <dir> is swapped with the new one
 // (renameat2 RENAME_EXCHANGE, docs/reference/rename(2)) and then removed.
-bool write_state(uint32_t frame, uint64_t* stored, char* why, size_t size) {
+bool write_state(const char* dir, uint32_t frame, uint64_t* stored, char* why, size_t size) {
   char tmp[4200];
-  snprintf(tmp, sizeof tmp, "%s.tmp", g_save_dir);
+  snprintf(tmp, sizeof tmp, "%s.tmp", dir);
   remove_dir(tmp);   // left by a save that was killed
   char marker[4300];
   snprintf(marker, sizeof marker, "%s/%s", tmp, kMarker);
@@ -536,19 +607,25 @@ bool write_state(uint32_t frame, uint64_t* stored, char* why, size_t size) {
     remove_dir(tmp);
     return false;
   }
+  // With --boundary the state is whole only with the renderer's part (docs/savestate.md).
+  if (capture_boundary_on() && (!ask_renderer(tmp, frame, why, size) || !sync_dir(tmp))) {
+    if (why[0] == '\0') snprintf(why, size, "cannot sync %s: %s", tmp, strerror(errno));
+    remove_dir(tmp);
+    return false;
+  }
   struct stat st;
-  const bool old = stat(g_save_dir, &st) == 0;
-  const int r = old ? renameat2(AT_FDCWD, tmp, AT_FDCWD, g_save_dir, RENAME_EXCHANGE)
-                    : rename(tmp, g_save_dir);
+  const bool old = stat(dir, &st) == 0;
+  const int r = old ? renameat2(AT_FDCWD, tmp, AT_FDCWD, dir, RENAME_EXCHANGE)
+                    : rename(tmp, dir);
   if (r != 0) {
-    snprintf(why, size, "cannot put %s in place: %s", g_save_dir, strerror(errno));
+    snprintf(why, size, "cannot put %s in place: %s", dir, strerror(errno));
     remove_dir(tmp);
     return false;
   }
   if (old) remove_dir(tmp);   // the old state, now under the temporary name
   // The rename itself on disk: the parent directory's entry.
   char parent[4200];
-  snprintf(parent, sizeof parent, "%s", g_save_dir);
+  snprintf(parent, sizeof parent, "%s", dir);
   char* slash = strrchr(parent, '/');
   if (slash == parent) slash[1] = '\0';
   else if (slash != nullptr) *slash = '\0';
@@ -564,7 +641,8 @@ bool write_state(uint32_t frame, uint64_t* stored, char* why, size_t size) {
 
 struct Pages {
   uint32_t addr, len;
-  long at;   // the payload's offset in the file
+  long at;       // the payload's offset in the file
+  bool shadow;   // SHADOW (the capture's), else PAGES (guest memory)
 };
 Pages* g_pages = nullptr;
 uint32_t g_page_count = 0, g_page_cap = 0;
@@ -588,7 +666,7 @@ const char* read_records(FILE* f, long size) {
   uint32_t seen[kRecCount] = {};
   bool end = false;
   g_range_count = g_object_count = g_handle_count = g_thread_count = g_page_count = 0;
-  g_hid_anchor_count = g_dsp_input_count = g_fs_file_count = 0;
+  g_hid_anchor_count = g_dsp_input_count = g_fs_file_count = g_capture_count = 0;
   while (!end) {
     uint32_t rec[2];
     const long at = ftell(f);
@@ -596,7 +674,8 @@ const char* read_records(FILE* f, long size) {
     const uint32_t type = rec[0], n = rec[1];
     if (type >= kRecCount) return fail("a record of unknown type %u at byte %u", type, uint32_t(at));
     if (uint64_t(n) > uint64_t(size - at - 8)) return fail("the file ends early (record type %u at byte %u)", type, uint32_t(at));
-    if (type == kRecPages ? (n < 4 + kPage || (n - 4) % kPage != 0) : n != kRecSize[type])
+    const bool pages = type == kRecPages || type == kRecShadow;
+    if (pages ? (n < 4 + kPage || (n - 4) % kPage != 0) : n != kRecSize[type])
       return fail("a record of type %u has the wrong size %u", type, n);
     ++seen[type];
     void* into = nullptr;
@@ -608,6 +687,11 @@ const char* read_records(FILE* f, long size) {
         if (g_range_count == kMaxRanges) return "too many ranges";
         into = &g_ranges[g_range_count++];
         break;
+      case kRecCapture:
+        into = &g_capture;
+        ++g_capture_count;
+        break;
+      case kRecShadow:
       case kRecPages: {
         if (g_page_count == g_page_cap) {
           g_page_cap = g_page_cap * 2 + 64;
@@ -616,7 +700,7 @@ const char* read_records(FILE* f, long size) {
         }
         uint32_t addr = 0;
         if (fread(&addr, 4, 1, f) != 1) return "the file ends early";
-        g_pages[g_page_count++] = Pages{addr, n - 4, ftell(f)};
+        g_pages[g_page_count++] = Pages{addr, n - 4, ftell(f), type == kRecShadow};
         if (fseek(f, long(n - 4), SEEK_CUR) != 0) return "the file ends early";
         break;
       }
@@ -646,6 +730,7 @@ const char* read_records(FILE* f, long size) {
         into = &g_fs_files[g_fs_file_count++];
         break;
       case kRecY2r: into = &g_y2r; break;
+      case kRecNet: into = &g_net; break;
       case kRecDspInput:
         if (g_dsp_input_count == kDspInputs) return "more DSPINPUT records than the DSP has inputs";
         into = &g_dsp_inputs[g_dsp_input_count++];
@@ -661,11 +746,18 @@ const char* read_records(FILE* f, long size) {
   }
   if (ftell(f) != size) return "bytes after the end record";
   const uint32_t once[] = {kRecMemory, kRecHandles, kRecSched, kRecGsp, kRecApt, kRecGx, kRecHid, kRecDsp,
-                           kRecFs, kRecY2r};
+                           kRecFs, kRecY2r, kRecNet};
   for (uint32_t t : once)
     if (seen[t] != 1) return fail("record type %u appears %u times, not once", t, seen[t]);
   if (g_sched.frames != head[1]) return "the header's frame is not the scheduler's";
   if (g_dsp_input_count != kDspInputs) return "fewer DSPINPUT records than the DSP has inputs";
+  if (g_capture_count > 1) return "more than one CAPTURE record";
+  if (g_capture_count == 0 && seen[kRecShadow] != 0) return "SHADOW records without a CAPTURE record";
+  // Each reported site is an svc of the image's code, as on_sigsys found it (trap.cpp).
+  if (g_net.count > 64) return "the NET record reports more sites than the net keeps";
+  for (uint32_t i = 0; i < g_net.count; ++i)
+    if (g_net.sites[i] < g_exec.addr || g_net.sites[i] - g_exec.addr >= g_exec.size)
+      return fail("the NET record's site 0x%08x is not in the image's code", g_net.sites[i]);
   return nullptr;
 }
 
@@ -673,8 +765,22 @@ const char* read_records(FILE* f, long size) {
 // records give it (as a save's census counts them).
 const char* check_records() {
   if (const char* why = memory_state_check(g_ranges, g_range_count)) return why;
+  // The capture's part: the frame being recorded is the state's (capture_frame begins it at the
+  // pair), the shadow covers part of the linear heap handed out (shadow_grow's whole pages up to
+  // linear_heap_end), and every SHADOW run lies in it, in whole pages.
+  if (g_capture_count != 0 &&
+      (g_capture.frame != g_sched.frames || g_capture.shadow_size % kPage != 0 ||
+       g_memory.linear_next < kLinearBase || g_capture.shadow_size > g_memory.linear_next - kLinearBase))
+    return fail("the CAPTURE record (frame %u, shadow 0x%x bytes) is malformed", g_capture.frame,
+                g_capture.shadow_size);
   for (uint32_t i = 0; i < g_page_count; ++i) {
     const Pages& p = g_pages[i];
+    if (p.shadow) {
+      if (p.addr < kLinearBase || p.addr % kPage != 0 || p.len > g_capture.shadow_size ||
+          p.addr - kLinearBase > g_capture.shadow_size - p.len)
+        return fail("shadow pages at 0x%08x+0x%x lie outside the shadow", p.addr, p.len);
+      continue;
+    }
     bool inside = false;
     for (uint32_t j = 0; j < g_range_count; ++j) {
       const StateRange& r = g_ranges[j];
@@ -850,26 +956,76 @@ void state_image_set(const Image& image) {
   g_exec = StateExec{image.exec_addr, image.exec_size};
 }
 
-void state_at_frame(uint32_t frame, bool timeout) {
-  if (g_save_frame == 0 || frame != g_save_frame) return;
-  g_save_frame = 0;
+namespace {
+
+// The save at this pair into `dir`, its STATE line printed; true when it was saved.
+bool save_now(uint32_t frame, bool timeout, const char* dir) {
   char why[512] = "";
   if (refusal(why, sizeof why) != nullptr) {
     fprintf(stderr, "guest: STATE refused at frame %u: %s\n", unsigned(frame), why);
-    return;
+    return false;
   }
   g_thread_count = threads_state_save(&g_sched, g_threads, timeout);
   uint64_t stored = 0;
-  if (place_refusal(why, sizeof why) != nullptr || !write_state(frame, &stored, why, sizeof why)) {
+  if (place_refusal(dir, why, sizeof why) != nullptr || !write_state(dir, frame, &stored, why, sizeof why)) {
     fprintf(stderr, "guest: STATE refused at frame %u: %s\n", unsigned(frame), why);
-    return;
+    return false;
   }
   fprintf(stderr, "guest: STATE saved at frame %u to %s: %u ranges, %llu bytes stored, %u objects, %u threads\n",
-          unsigned(frame), g_save_dir, unsigned(g_range_count), (unsigned long long)stored,
+          unsigned(frame), dir, unsigned(g_range_count), (unsigned long long)stored,
           unsigned(g_object_count), unsigned(g_thread_count));
+  return true;
 }
 
-bool state_load(const char* dir, const char** why) {
+// Why the app's load of `dir` cannot be started (its guest.bin is not one of this image and
+// format, or it has no renderer.bin), or nullptr. The new guest checks everything else and fails
+// by name (exit 2) before it runs.
+const char* load_refusal(const char* dir) {
+  char path[4200];
+  snprintf(path, sizeof path, "%s/guest.bin", dir);
+  FILE* f = fopen(path, "rb");
+  char magic[8];
+  uint32_t head[2];
+  uint64_t hash = 0;
+  const bool ok = f != nullptr && fread(magic, 1, 8, f) == 8 && fread(head, 4, 2, f) == 2 &&
+                  fread(&hash, 8, 1, f) == 1 && memcmp(magic, kMagic, 8) == 0 &&
+                  head[0] == kVersion && hash == g_image_hash;
+  if (f != nullptr) fclose(f);
+  if (!ok) return "its guest.bin is missing or not a state of this image and format";
+  snprintf(path, sizeof path, "%s/renderer.bin", dir);
+  struct stat st;
+  if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode)) return "it has no renderer.bin";
+  return nullptr;
+}
+
+}  // namespace
+
+void state_at_frame(uint32_t frame, bool timeout) {
+  // --boundary: the app's request (boundary.h, "Savestates"), answered at this pair.
+  char dir[boundary::kStatePathBytes];
+  const uint32_t kind = capture_boundary_state_request(dir);
+  if (kind == boundary::kStateSave) {
+    capture_boundary_state_answer(save_now(frame, timeout, dir) ? boundary::kStateSaved
+                                                                : boundary::kStateRefused);
+  } else if (kind == boundary::kStateLoad) {
+    if (const char* why = load_refusal(dir)) {
+      fprintf(stderr, "guest: STATE load refused at frame %u: %s: %s\n", unsigned(frame), dir, why);
+      capture_boundary_state_answer(boundary::kStateRefused);
+    } else {
+      fprintf(stderr, "guest: STATE load of %s at frame %u: the app starts the guest from it\n", dir,
+              unsigned(frame));
+      capture_boundary_state_answer(boundary::kStateLoading);
+      capture_boundary_load_end(dir);
+    }
+  } else if (kind != 0) {
+    hle_stop("boundary state request: app_state's kind %u is not one the app writes", unsigned(kind));
+  }
+  if (g_save_frame == 0 || frame != g_save_frame) return;
+  g_save_frame = 0;
+  save_now(frame, timeout, g_save_dir);
+}
+
+bool state_load(const char* dir, bool frames, const char** why) {
   char path[4200];
   snprintf(path, sizeof path, "%s/guest.bin", dir);
   if (!tables()) {
@@ -886,6 +1042,10 @@ bool state_load(const char* dir, const char** why) {
   // Nothing of this process changes until every record has been read and checked.
   const char* bad = read_records(f, long(st.st_size));
   if (bad == nullptr) bad = check_records();
+  // A recording or the app starting from this state needs the frame records' part: without it
+  // the first compare would record bytes the run that was never stopped did not.
+  if (bad == nullptr && frames && g_capture_count == 0)
+    bad = "--capture or --boundary: the state was saved without frame records (no CAPTURE record)";
   if (bad == nullptr) bad = save_in_check(dir);
   if (bad == nullptr) bad = save_in_copy(dir);   // the host's files, not guest memory
   if (bad != nullptr) {
@@ -896,12 +1056,22 @@ bool state_load(const char* dir, const char** why) {
   // Memory: replaced ranges as zero pages, the stored pages into them, then their protection.
   bad = memory_state_map(g_ranges, g_range_count);
   for (uint32_t i = 0; bad == nullptr && i < g_page_count; ++i) {
+    if (g_pages[i].shadow) continue;
     if (fseek(f, g_pages[i].at, SEEK_SET) != 0 ||
         fread(reinterpret_cast<void*>(g_pages[i].addr), 1, g_pages[i].len, f) != g_pages[i].len)
       bad = "cannot read the pages";
   }
-  fclose(f);
   if (bad == nullptr) bad = memory_state_seal(g_ranges, g_range_count, g_memory.commit);
+  // The capture's shadow: the loaded heap, then the stored pages that differed from it.
+  if (bad == nullptr && frames && !capture_state_load(g_capture.frame, g_capture.shadow_size))
+    bad = "out of memory for the capture's shadow";
+  for (uint32_t i = 0; bad == nullptr && frames && i < g_page_count; ++i) {
+    if (!g_pages[i].shadow) continue;
+    if (fseek(f, g_pages[i].at, SEEK_SET) != 0 ||
+        fread(capture_shadow_at(g_pages[i].addr - kLinearBase), 1, g_pages[i].len, f) != g_pages[i].len)
+      bad = "cannot read the shadow's pages";
+  }
+  fclose(f);
   if (bad != nullptr) {   // guest memory was touched: the process cannot go on (exit 2)
     *why = bad;
     return false;
@@ -929,15 +1099,21 @@ bool state_load(const char* dir, const char** why) {
   hid_state_load(g_hid, g_hid_anchors, g_made);
   dsp_state_load(g_dsp, g_dsp_inputs, g_made);
   y2r_state_load(g_y2r);
+  svc_net_sites_set(g_net.sites, g_net.count);
   if (const char* why2 = fs_state_load(g_fs, g_fs_files, g_fs_file_count, g_made, g_object_count)) {
     *why = why2;
     return false;
   }
   threads_state_load(g_sched, g_threads, g_thread_count, g_made);
-  fprintf(stderr, "guest: STATE loaded from %s: frame %u, %u ranges, %u objects, %u threads\n", dir,
-          unsigned(g_sched.frames), unsigned(g_range_count), unsigned(g_object_count),
-          unsigned(g_thread_count));
+  snprintf(g_loaded_line, sizeof g_loaded_line,
+           "guest: STATE loaded from %s: frame %u, %u ranges, %u objects, %u threads", dir,
+           unsigned(g_sched.frames), unsigned(g_range_count), unsigned(g_object_count),
+           unsigned(g_thread_count));
   return true;
 }
 
-void state_run_loaded() { threads_state_resume(g_main_entry); }
+// The line comes after main()'s own (--capture, --boundary): what follows it is the run's own.
+void state_run_loaded() {
+  fprintf(stderr, "%s\n", g_loaded_line);
+  threads_state_resume(g_main_entry);
+}

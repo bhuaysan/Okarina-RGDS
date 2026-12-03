@@ -949,6 +949,14 @@ bool Targets::finish() {
   return !after;
 }
 
+const char* Targets::save_refusal() const {
+  for (const Set& s : set_)
+    if (s.held && (s.changed[0] || s.changed[1]))
+      return s.changed[0] ? "a colour buffer drawn into since the last FRAMEBUFFER_FLUSH"
+                          : "a depth buffer drawn into since the last FRAMEBUFFER_FLUSH";
+  return nullptr;
+}
+
 bool Targets::after_flush(const Set& s) {
   return (s.unwritten[0] && s.changed[0]) || (s.unwritten[1] && s.changed[1]);
 }

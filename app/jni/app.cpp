@@ -1917,6 +1917,16 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       }
       continue;
     }
+    if (got == boundary::Next::kAsk) {
+      // The guest asks for the renderer's part of a savestate (boundary.h, "Savestates"); the app
+      // writes none yet (ROADMAP item 131, the app's half), so the guest refuses that save by name.
+      uint32_t frame = 0;
+      char dir[boundary::kStatePathBytes];
+      const uint32_t count = boundary::renderer_asked(c, &frame, dir);
+      LOG("state: the renderer's part for frame %u is not written: the app keeps none yet", frame);
+      boundary::renderer_answer(m, count, false);
+      continue;
+    }
     if (got == boundary::Next::kStopped) {
       if (bad) {
         LOG("FAIL frame %u: %s", k, why);

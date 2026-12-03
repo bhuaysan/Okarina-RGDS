@@ -21,6 +21,14 @@
 //       runs without `digest`), so two builds' pictures are compared at every frame. Then
 //       "pica-replay: frames <from>-<to>: draws ..." (profile.h, format_changes): per draw what
 //       changed since the draw before. Its last line is the replay's (END, STOP).
+//   pica-replay digest <capture-dir> [--save <frame> <renderer.bin>] [--load <renderer.bin>]
+//       the renderer's part of a savestate (docs/savestate.md): replays the recording as the app
+//       does and prints "frame <k> top <crc32> bottom <crc32>" (as `frames ... digest`) for every
+//       frame whose two screens are loaded. --save writes the session's state before frame
+//       <frame> ("pica-replay: state saved before frame <frame> to <file>"; after the last frame
+//       when <frame> is the one after it); --load starts from such a state, and the recording
+//       must then start at its frame (one made by a guest loaded from the same savestate). Its
+//       last line is "pica: END after <n> frames", n the frame after the last, or the STOP line.
 //   Env: PICA_REPLAY_LEVER=1 the renderer's lever (pipeline.h); PICA_REPLAY_NATIVE=1 the screens
 //   rendered at the panels' size (targets.h, ROADMAP item 109): replay's PNGs are then 640x384
 //   and 640x480, the GL textures as presented; `frames ... digest` stays on memory (1x).
@@ -51,6 +59,7 @@ int usage() {
           "usage: pica-replay replay <capture-dir> [<frame> <top.png> <bottom.png>]\n"
           "       pica-replay clear <out.png> <width> <height> <RRGGBBAA> <RRGGBBAA>\n"
           "       pica-replay frames <capture-dir> <from> <to> [digest]\n"
+          "       pica-replay digest <capture-dir> [--save <frame> <renderer.bin>] [--load <renderer.bin>]\n"
           "       pica-replay compare <a.png> <b.png> <tolerance>\n");
   return 2;
 }
@@ -231,6 +240,113 @@ int frames(char** argv, int argc) {
   return code;
 }
 
+// pica-replay digest (savestates, docs/savestate.md): the recording through a Session, each
+// frame's screens as a digest, the renderer's state saved before frame `save_at` and/or the
+// session started from one (the recording then starts at that state's frame).
+int digest(int argc, char** argv) {
+  const char* dir = argv[2];
+  const char* save = nullptr;
+  const char* load = nullptr;
+  uint32_t save_at = 0;
+  for (int i = 3; i < argc; i += 2) {
+    if (strcmp(argv[i], "--load") == 0 && i + 1 < argc && load == nullptr) {
+      load = argv[i + 1];
+    } else if (strcmp(argv[i], "--save") == 0 && i + 2 < argc && save == nullptr &&
+               number(argv[i + 1], 1, 0xFFFFFFFE, &save_at)) {
+      save = argv[i + 2];
+      ++i;
+    } else {
+      return usage();
+    }
+  }
+  char path[4096];
+  snprintf(path, sizeof path, "%s/capture.bin", dir);
+  FILE* data = fopen(path, "rb");
+  snprintf(path, sizeof path, "%s/index.bin", dir);
+  FILE* index = fopen(path, "rb");
+  if (data == nullptr || index == nullptr) {
+    if (data != nullptr) fclose(data);
+    if (index != nullptr) fclose(index);
+    return fail(dir, "cannot open capture.bin and index.bin");
+  }
+  const char* why;
+  if (!headless::open(&why)) return fail("EGL", why);
+  uint32_t first = 0;
+  Session* session = load != nullptr ? session_open_state(load, &first) : session_open();
+  if (session == nullptr) return fail("session", load != nullptr ? session_line(nullptr) : "out of memory");
+  if (load != nullptr) printf("pica-replay: state loaded from %s: frame %u\n", load, first);
+  uint8_t entry[16];
+  uint8_t* frame = nullptr;
+  static uint8_t shown[400 * 240 * 4];
+  int code = 0;
+  if (fread(entry, 1, 16, index) != 16) code = fail(dir, "index.bin has no header");
+  for (bool any = false; code == 0 && fread(entry, 1, 16, index) == 16; any = true) {
+    uint32_t k, size;
+    memcpy(&k, entry, 4);
+    memcpy(&size, entry + 4, 4);
+    uint64_t at = 0;
+    memcpy(&at, entry + 8, 8);
+    // A recording made after a load starts at the state's frame (docs/pica-capture.md).
+    if (!any && k != session_next(session)) {
+      printf("pica-replay: FAIL the recording starts at frame %u, the session takes frame %u\n", k,
+             session_next(session));
+      code = 2;
+      break;
+    }
+    if (save != nullptr && k == save_at) {
+      if (!session_save(session, save)) {
+        printf("pica-replay: FAIL %s\n", session_line(session));
+        code = 2;
+        break;
+      }
+      printf("pica-replay: state saved before frame %u to %s\n", k, save);
+      save = nullptr;
+    }
+    uint8_t* grown = static_cast<uint8_t*>(realloc(frame, size));
+    if (grown == nullptr || fseek(data, long(at), SEEK_SET) != 0 || fread(grown, 1, size, data) != size) {
+      frame = grown != nullptr ? grown : frame;
+      code = fail(dir, "cannot read a frame record");
+      break;
+    }
+    frame = grown;
+    const int r = session_frame(session, frame, size, k, nullptr);
+    if (r != 0) {
+      printf("%s\n", session_line(session));
+      code = r == 3 ? 3 : 2;
+      break;
+    }
+    if (session_screen_loaded(session, 0) && session_screen_loaded(session, 1)) {
+      uint32_t crc[2], rows;
+      for (int i = 0; i < 2; ++i) {
+        const uint8_t* p = session_screen(session, i, &rows);
+        crc[i] = 0;
+        if (p == nullptr) continue;
+        screen_shown(p, rows, shown);
+        crc[i] = png::crc32(shown, size_t(rows) * 240 * 4);
+      }
+      printf("frame %u top %08X bottom %08X\n", k, crc[0], crc[1]);
+    }
+  }
+  free(frame);
+  fclose(data);
+  fclose(index);
+  if (code == 0 && save != nullptr) {
+    // Saving after the recording's last frame: the session holds every frame of it.
+    if (save_at != session_next(session)) {
+      printf("pica-replay: FAIL the recording has no frame %u to save before\n", save_at);
+      code = 2;
+    } else if (!session_save(session, save)) {
+      printf("pica-replay: FAIL %s\n", session_line(session));
+      code = 2;
+    } else {
+      printf("pica-replay: state saved before frame %u to %s\n", save_at, save);
+    }
+  }
+  if (code == 0) printf("pica: END after %u frames\n", session_next(session));
+  session_close(session);
+  return code;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -242,6 +358,7 @@ int main(int argc, char** argv) {
   if (const char* native = getenv("PICA_REPLAY_NATIVE"); native != nullptr && strcmp(native, "1") == 0)
     targets::native_screens = true;
   if ((argc == 5 || argc == 6) && strcmp(argv[1], "frames") == 0) return frames(argv, argc);
+  if (argc >= 3 && strcmp(argv[1], "digest") == 0) return digest(argc, argv);
   if (argc == 3 && strcmp(argv[1], "replay") == 0) return replay(argv[2], nullptr);
   Shot shot = {0, {argc == 6 ? argv[4] : nullptr, argc == 6 ? argv[5] : nullptr}};
   if (argc == 6 && strcmp(argv[1], "replay") == 0)

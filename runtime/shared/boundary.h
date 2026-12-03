@@ -50,7 +50,10 @@
 // player's marks ("it stutters here"). See "Marks" below. Round 153 (ROADMAP item 113 (d), the
 // integrator's approval under D21; layout version 7): each slot header carries the guest's
 // publish time (publish_ns, 0x08), so the app can tell a frame published after the display
-// needed it from one the app was late with.
+// needed it from one the app was late with. Round 185 (ROADMAP item 131, D43, the integrator's
+// approval under D21; layout version 8): savestates - the frame a run starts at (first_frame,
+// a loaded state's), the app's save and load requests and the guest's answers, and the guest's
+// ask for the renderer's part of a state. See "Savestates" below.
 #ifndef RUNTIME_SHARED_BOUNDARY_H
 #define RUNTIME_SHARED_BOUNDARY_H
 
@@ -78,8 +81,9 @@ namespace boundary {
 
 constexpr uint32_t kMagic = 0x4233544Fu;  // the bytes "OT3B" in file order (review 117's nit)
 // 2: the input block (round 082); 3: stick, latch (096); 4: the audio ring (round 103);
-// 5: app_event (round 138); 6: app_mark (round 150); 7: a slot's publish_ns (round 153)
-constexpr uint32_t kLayoutVersion = 7;
+// 5: app_event (round 138); 6: app_mark (round 150); 7: a slot's publish_ns (round 153);
+// 8: savestates, first_frame and the state words (round 185)
+constexpr uint32_t kLayoutVersion = 8;
 constexpr uint32_t kPage = 0x1000;
 // The ring: one slot the guest writes, one the app renders, one ready (S11).
 constexpr uint32_t kFrameSlots = 3;
@@ -181,7 +185,26 @@ struct Control {              // offset 0, one page
   uint8_t pad8[0x300 - 0x2d4];
   uint32_t audio_timeouts;    // 0x300 guest: audio waits that ended by their timeout
   uint32_t audio_dropped;     // 0x304 guest: audio frames not written because the app was stalled
-  uint8_t pad9[0x1000 - 0x308];
+  // Savestates (round 185, ROADMAP item 131, D43; layout version 8; "Savestates" below).
+  uint8_t pad9[0x340 - 0x308];
+  uint32_t first_frame;       // 0x340 app, at create(): the frame the guest publishes first (0, or
+                              //       a loaded state's); frame_seq and frame_done start there
+  uint8_t pad10[0x380 - 0x344];
+  uint32_t app_state;         // 0x380 app: the newest request, count << 8 | kStateSave or
+                              //       kStateLoad; app_state_path its directory
+  uint8_t pad11[0x3c0 - 0x384];
+  uint32_t renderer_done;     // 0x3c0 app: the renderer_ask it answered, count << 8 | kRendererWritten
+                              //       or kRendererNotWritten
+  uint8_t pad12[0x400 - 0x3c4];
+  uint32_t guest_state;       // 0x400 guest: its answer to app_state, count << 8 | kStateSaved,
+                              //       kStateRefused or kStateLoading
+  uint8_t pad13[0x440 - 0x404];
+  uint32_t renderer_ask;      // 0x440 guest: count << 8 | 1, the renderer's part of a state wanted
+  uint32_t renderer_frame;    // 0x444 guest: that state's frame (the app has finished every one before)
+  uint8_t pad14[0x500 - 0x448];
+  char app_state_path[512];   // 0x500 app: the directory of app_state, NUL-terminated
+  char renderer_path[512];    // 0x700 guest: the directory renderer.bin goes into, NUL-terminated
+  uint8_t pad15[0x1000 - 0x900];
 };
 
 struct SlotHeader {           // at the start of each slot
@@ -213,6 +236,10 @@ static_assert(offsetof(Control, audio_ring_frames) == 0x2c0 &&
 static_assert(offsetof(Control, audio_rate) == 0x2c8 && offsetof(Control, audio_high_water) == 0x2cc);
 static_assert(offsetof(Control, audio_consumer) == 0x2d0);
 static_assert(offsetof(Control, audio_timeouts) == 0x300 && offsetof(Control, audio_dropped) == 0x304);
+static_assert(offsetof(Control, first_frame) == 0x340 && offsetof(Control, app_state) == 0x380);
+static_assert(offsetof(Control, renderer_done) == 0x3c0 && offsetof(Control, guest_state) == 0x400);
+static_assert(offsetof(Control, renderer_ask) == 0x440 && offsetof(Control, renderer_frame) == 0x444);
+static_assert(offsetof(Control, app_state_path) == 0x500 && offsetof(Control, renderer_path) == 0x700);
 static_assert(kAudioFrameBytes == 640 && kAudioRingOffset == 0x1801000 && kAudioRingBytes == 0x5000);
 static_assert(kAudioRingOffset % kPage == 0 && kAudioRingBytes % kPage == 0 && kFileBytes == 0x1806000);
 static_assert(kAudioHighWater >= 1 && kAudioHighWater <= kAudioRingFrames);
@@ -416,14 +443,121 @@ inline void send_mark(Control& c) { store(c.app_mark, __atomic_load_n(&c.app_mar
 // The guest: the count as the app wrote it last.
 inline uint32_t load_mark(const Control& c) { return load(c.app_mark); }
 
+// --- savestates (round 185, ROADMAP item 131, D43; docs/savestate.md) -----------------------
+// A state has two parts: the guest's (guest.bin and the save files) and the renderer's
+// (renderer.bin, what the app's replay session holds that the next frame depends on: the PICA's
+// register file and shader memory, VRAM and the linear heap as it has them, the screens). The
+// guest writes its part at a VBlank pair (the save point) and asks the app for the renderer's
+// before it puts the directory in place; the app writes it once it has finished every frame
+// before the state's - the guest published the last of them just before the ask and publishes
+// nothing more until it has the answer, so the app's session is then exactly at the state.
+// Words of one writer each, as above:
+//  - app_state (app): a request, count << 8 | kind, its directory in app_state_path, written
+//    before the word (release store); the guest takes it at its next VBlank pair (it never waits
+//    for one), and the newest of several between two pairs. One at a time: the app writes the
+//    next only after guest_state answered this one, so app_state_path is not rewritten while the
+//    guest may read it.
+//  - guest_state (guest): the answer, the request's count << 8 | kStateSaved, kStateRefused or
+//    kStateLoading, and the STATE line in the guest's log. A save is made at that pair with the
+//    two parts; a load is not made by this guest: it ends (kStateLoading, exit 7, "guest: END the
+//    app asked for a load ...") and the app starts a new guest with --state-load <dir>, a new
+//    boundary file (create() with first_frame the state's frame) and its session from the
+//    state's renderer.bin. The guest answers kStateLoading only for a directory holding a
+//    guest.bin of its image and format and a renderer.bin.
+//  - renderer_ask (guest): count << 8 | 1, renderer_path (the directory, absolute) and
+//    renderer_frame (the state's frame) written first; then guest_signal is bumped. next()
+//    returns kAsk while it is open and no frame is waiting; the app writes
+//    <renderer_path>/renderer.bin and answers with renderer_done (renderer_answer()), which bumps
+//    app_signal. The guest waits for it as publish() waits for a slot: the stop request and the
+//    app found gone end the wait (and the run, as at a publish).
+// A design decision of round 185: the app restarts the guest for a load, because a guest's
+// threads cannot be replaced inside a running process (docs/savestate.md, the load is at start).
+constexpr uint32_t kStateSave = 1, kStateLoad = 2;
+constexpr uint32_t kStateSaved = 1, kStateRefused = 2, kStateLoading = 3;
+constexpr uint32_t kRendererWritten = 1, kRendererNotWritten = 2;
+constexpr uint32_t kStatePathBytes = 512;
+
+// The app: asks for a save or a load (kStateSave, kStateLoad) of directory `dir`; false when the
+// path does not fit (nothing is written).
+inline bool request_state(Control& c, uint32_t kind, const char* dir) {
+  const size_t n = strlen(dir);
+  if (n == 0 || n >= kStatePathBytes) return false;
+  memcpy(c.app_state_path, dir, n + 1);
+  const uint32_t last = __atomic_load_n(&c.app_state, __ATOMIC_RELAXED);   // the app's own word
+  store(c.app_state, (((last >> 8) + 1) & 0xFFFFFFu) << 8 | (kind & 0xFFu));
+  return true;
+}
+
+// The guest: the request word as the app wrote it last, its directory copied into `dir`
+// (kStatePathBytes) with a NUL at the end whatever the app wrote.
+inline uint32_t load_state_request(const Control& c, char* dir) {
+  const uint32_t word = load(c.app_state);
+  memcpy(dir, c.app_state_path, kStatePathBytes);
+  dir[kStatePathBytes - 1] = '\0';
+  return word;
+}
+
+// The guest: its answer to request word `word` (its count): kStateSaved, kStateRefused or
+// kStateLoading.
+inline void answer_state(Map& m, uint32_t word, uint32_t result) {
+  store(m.control->guest_state, (word & ~0xFFu) | (result & 0xFFu));
+  signal(m.control->guest_signal);
+}
+
+enum class Ask { kWritten, kNotWritten, kStop, kGone };
+inline bool app_gone(const Map& m);   // the guest's, below
+
+// The guest: asks the app for the renderer's part of the state of frame `frame` in directory
+// `dir` (absolute, shorter than kStatePathBytes) and waits for the answer (above).
+inline Ask ask_renderer(Map& m, uint32_t frame, const char* dir) {
+  Control& c = *m.control;
+  const size_t n = strlen(dir);
+  if (n >= kStatePathBytes) return Ask::kNotWritten;
+  memcpy(c.renderer_path, dir, n + 1);
+  store(c.renderer_frame, frame);
+  const uint32_t count = ((__atomic_load_n(&c.renderer_ask, __ATOMIC_RELAXED) >> 8) + 1) & 0xFFFFFFu;
+  store(c.renderer_ask, count << 8 | 1);
+  signal(c.guest_signal);
+  for (;;) {
+    const uint32_t seen = load(c.app_signal);
+    const uint32_t done = load(c.renderer_done);
+    if ((done >> 8) == count)
+      return (done & 0xFF) == kRendererWritten ? Ask::kWritten : Ask::kNotWritten;
+    if (load(c.app_request) == kStop) return Ask::kStop;
+    if (!wait(c.app_signal, seen, c.wait_ms)) {
+      store(c.guest_timeouts, c.guest_timeouts + 1);
+      if (app_gone(m)) return Ask::kGone;
+    }
+  }
+}
+
+// The app, after next() returned kAsk: the open ask's frame and directory (into `dir`,
+// kStatePathBytes, NUL-terminated whatever the guest wrote) and its count.
+inline uint32_t renderer_asked(const Control& c, uint32_t* frame, char* dir) {
+  const uint32_t word = load(c.renderer_ask);
+  *frame = load(c.renderer_frame);
+  memcpy(dir, c.renderer_path, kStatePathBytes);
+  dir[kStatePathBytes - 1] = '\0';
+  return word >> 8;
+}
+
+// The app: answers ask `count`: renderer.bin was written into its directory, or not.
+inline void renderer_answer(Map& m, uint32_t count, bool written) {
+  store(m.control->renderer_done, count << 8 | (written ? kRendererWritten : kRendererNotWritten));
+  signal(m.control->app_signal);
+}
+
 // --- the app ----------------------------------------------------------------------------------
 // Creates (or, once it holds the lock, empties) the file, maps it, writes the identity and the
 // sizes, and takes the exclusive lock that tells the guest the app is alive. Before the guest is
 // started.
 // audio_consumer (round 103): the app reads the audio ring (read_audio) and so paces the guest
 // (D24); high_water: the guest's wait mark, 1 to kAudioRingFrames.
+// first_frame (round 185): the frame the guest publishes first, a loaded state's (0 for a run
+// from the start); the frames before it count as published and read.
 inline bool create(const char* path, uint32_t wait_ms, Map* m, const char** why,
-                   bool audio_consumer = false, uint32_t high_water = kAudioHighWater) {
+                   bool audio_consumer = false, uint32_t high_water = kAudioHighWater,
+                   uint32_t first_frame = 0) {
   // Round 107 (ROADMAP item 85): the file is opened without O_TRUNC and emptied only once the
   // lock is held. Truncated at open(2), a second create on a path that an earlier run still holds
   // (the app's next activity before the last one's run is released, review 197 N4) shrank the
@@ -452,12 +586,20 @@ inline bool create(const char* path, uint32_t wait_ms, Map* m, const char** why,
   c.audio_rate = kAudioRate;
   c.audio_high_water = high_water;
   c.audio_consumer = audio_consumer ? 1 : 0;
+  c.first_frame = first_frame;
+  c.frame_seq = first_frame;
+  c.frame_done = first_frame;
   store(c.magic, kMagic);
   return true;
 }
 
-// What the app's wait for the next frame found.
-enum class Next { kFrame, kStopped, kTimeout };
+// What the app's wait for the next frame found. kAsk (round 185): no frame k yet, and the guest
+// asks for the renderer's part of a state (renderer_asked(), "Savestates" below).
+enum class Next { kFrame, kStopped, kTimeout, kAsk };
+
+inline bool renderer_ask_open(const Control& c) {
+  return (load(c.renderer_ask) >> 8) != (__atomic_load_n(&c.renderer_done, __ATOMIC_RELAXED) >> 8);
+}
 
 // Waits for frame `k` (the next the app has not read): kFrame with the slot's record in
 // *record and its size in *size, checked against k (the slot's seq and the record's own frame
@@ -503,6 +645,9 @@ inline Next next(Map& m, uint32_t k, const uint8_t** record, uint32_t* size, boo
       *why = "frame_seq is behind the frames read or more than the ring ahead of them";
       return Next::kStopped;
     }
+    // The guest publishes nothing more until its ask is answered (ask_renderer below); once the
+    // app asked it to stop, the stop ends the ask and the app waits for the end instead.
+    if (!stopped && renderer_ask_open(c) && load(c.app_request) != kStop) return Next::kAsk;
     if (stopped) return Next::kStopped;
     if (!wait(c.guest_signal, seen, c.wait_ms)) {
       store(c.app_timeouts, c.app_timeouts + 1);
@@ -535,8 +680,9 @@ inline void request_stop(Map& m) {
 
 // --- the guest --------------------------------------------------------------------------------
 // Opens and maps the file the app created, refusing one whose identity or sizes are not this
-// header's (two builds from different headers stop at start instead of corrupting frames).
-inline bool attach(const char* path, Map* m, const char** why) {
+// header's (two builds from different headers stop at start instead of corrupting frames), or
+// whose first frame is not `first_frame`, the guest's own (round 185: 0, or a loaded state's).
+inline bool attach(const char* path, Map* m, const char** why, uint32_t first_frame = 0) {
   *why = "cannot open the boundary file";
   m->fd = open(path, O_RDWR | O_CLOEXEC);
   if (m->fd < 0) return false;
@@ -550,12 +696,15 @@ inline bool attach(const char* path, Map* m, const char** why) {
   m->control = reinterpret_cast<Control*>(p);
   const Control& c = *m->control;
   *why = "the boundary file's identity or sizes are not this build's";
-  return load(c.magic) == kMagic && c.layout_version == kLayoutVersion &&
-         c.file_bytes == kFileBytes && c.frame_slots == kFrameSlots &&
-         c.frame_slot_bytes == kFrameSlotBytes && c.wait_ms != 0 &&
-         c.audio_ring_frames == kAudioRingFrames && c.audio_frame_samples == kAudioFrameSamples &&
-         c.audio_rate == kAudioRate && c.audio_high_water >= 1 &&
-         c.audio_high_water <= kAudioRingFrames && c.audio_consumer <= 1;
+  if (!(load(c.magic) == kMagic && c.layout_version == kLayoutVersion &&
+        c.file_bytes == kFileBytes && c.frame_slots == kFrameSlots &&
+        c.frame_slot_bytes == kFrameSlotBytes && c.wait_ms != 0 &&
+        c.audio_ring_frames == kAudioRingFrames && c.audio_frame_samples == kAudioFrameSamples &&
+        c.audio_rate == kAudioRate && c.audio_high_water >= 1 &&
+        c.audio_high_water <= kAudioRingFrames && c.audio_consumer <= 1))
+    return false;
+  *why = "the app expects another first frame than this guest's (a loaded state's, or 0)";
+  return c.first_frame == first_frame && load(c.frame_seq) == first_frame;
 }
 
 // True once the app's exclusive lock is gone: the app has died (above, "Liveness").

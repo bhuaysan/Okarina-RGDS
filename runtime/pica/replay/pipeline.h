@@ -113,6 +113,10 @@ class Pipeline final : public pica::Renderer {
   // reaches a colour") when there is one, and is done, nothing written, when there is none.
   const char* stop_case() const { return stop_case_; }
 
+  // The colour buffers whose alpha was left unknown (round 100, 118): a record of GL alone,
+  // which a savestate does not hold (docs/savestate.md), so a save is refused while there is one.
+  uint32_t unknown_buffers() const { return unknowns_; }
+
   // Round 152: the next draw sends all of its fixed-function state again (state_ below). Call it
   // when GL state was changed by anyone but this class and Targets' passes: the replay does at
   // the start of each frame record, after the app's present.

@@ -3,10 +3,18 @@
 # frame N and loaded in a new process must go on to frame M exactly as the run that was never
 # interrupted.
 #
-# Usage: sh tools/state-same.sh <route> <N> <M>        (1 <= N < M)
+# Usage: sh tools/state-same.sh <route> <N> <M> [capture | boundary]        (1 <= N < M)
 #   route   title (no input), or a name with docs/input/<route>.input as its --input-script
 #           (menu, sword, ...). The menu route needs the owner's save (docs/input/menu.input):
 #           SAVE, default <main checkout>/build/owner-save-20261128/tree, holding savedata/.
+#   capture  (round 185) A, B and L also record (--capture): L's recording, which starts at
+#           frame N, must hold A's frame records N..M byte for byte, and its pictures replayed
+#           (pica-replay digest --load, from the renderer's part pica-replay digest --save wrote
+#           from B's recording before frame N) must be A's from frame N on.
+#   boundary (round 185) A, B and L run under pica-live as the app runs the guest (--boundary,
+#           the frames rendered as they come): B's save asks pica-live for the renderer's part,
+#           L starts pica-live from it (--state), and L's pictures (the screens' digests, one per
+#           frame) must be A's from frame N on.
 #   A  the real program to frame M with --gx-hash 1                 (a fresh copy of SAVE)
 #   B  the same to frame N with --state-save-at N <state>            (a fresh copy of SAVE)
 #   L  --state-load <state> to frame M, with an empty --save-dir: the state brings the save files
@@ -23,7 +31,8 @@
 #   build), SAVE (above), WORK (a directory for the runs, kept; default a fresh one under BUILD,
 #   removed at the end), TIMEOUT (seconds per run; default 60 + M / 20).
 # Prints exactly one last line:
-#   STATE: SAME <route> saved at N, loaded to M: <g> GX fingerprints, <k> lines      (exit 0)
+#   STATE: SAME <route> saved at N, loaded to M: <g> GX fingerprints, <k> lines ...  (exit 0)
+#     (with a mode: "STATE: SAME <route> <mode> ...", naming the pictures compared)
 #   STATE: DIFF <route> <what>: the first difference                                  (exit 1)
 #   STATE: ERROR <what>                                                               (exit 2)
 set -eu
@@ -32,13 +41,17 @@ err() { echo "STATE: ERROR $*"; exit 2; }
 ROUTE=${1:-}
 N=${2:-}
 M=${3:-}
-[ -n "$ROUTE" ] && [ -n "$N" ] && [ -n "$M" ] || err "usage: sh tools/state-same.sh <route> <N> <M>"
+MODE=${4:-}
+[ -n "$ROUTE" ] && [ -n "$N" ] && [ -n "$M" ] || err "usage: sh tools/state-same.sh <route> <N> <M> [capture | boundary]"
+case $MODE in ''|capture|boundary) ;; *) err "the mode is capture or boundary, not $MODE" ;; esac
 case $N$M in *[!0-9]*) err "N and M must be whole numbers" ;; esac
 [ "$N" -ge 1 ] && [ "$N" -lt "$M" ] || err "want 1 <= N < M"
 BUILD=${BUILD:-build}
 ROM=${ROM:-"/home/ben/Projects/3DS Port OoT/Legend of Zelda, The - Ocarina of Time 3D (USA) (En,Fr,Es) (Rev 1).cci:0x2fd800:0x1c00c3f0"}
 [ -f "${ROM%:*:*}" ] || err "no ROM at ${ROM%:*:*}"
 for f in "$BUILD/guest/guest" "$BUILD/import/code.elf"; do [ -e "$f" ] || err "missing $f"; done
+[ "$MODE" != capture ] || [ -x "$BUILD/pica-replay" ] || err "missing $BUILD/pica-replay"
+[ "$MODE" != boundary ] || [ -x "$BUILD/pica-live" ] || err "missing $BUILD/pica-live"
 INPUT=
 if [ "$ROUTE" != title ]; then
   INPUT=docs/input/$ROUTE.input
@@ -62,18 +75,37 @@ rm -rf "$WORK/a.save" "$WORK/b.save" "$WORK/l.save" "$WORK/state" "$WORK/state.t
 for d in a b l; do mkdir -p "$WORK/$d.save"; done
 for d in a b; do [ -z "$SAVE" ] || cp -pR "$SAVE/." "$WORK/$d.save/" || err "cannot copy SAVE $SAVE"; done
 
+rm -rf "$WORK/a.cap" "$WORK/b.cap" "$WORK/l.cap" "$WORK/a.live" "$WORK/b.live" "$WORK/l.live"
 run() {  # run <tag> <frames> [options]: the log in $WORK/<tag>.log, which must end at END
   tag=$1 frames=$2
   shift 2
   rc=0
-  # shellcheck disable=SC2086
-  sh tools/run-guest.sh "$BUILD/import/code.elf" "$TIMEOUT" "$BUILD/guest/guest" --romfs "$ROM" \
-    --save-dir "$WORK/$tag.save" --frames "$frames" --gx-hash 1 ${INPUT:+--input-script "$INPUT"} "$@" \
-    >"$WORK/$tag.log" 2>&1 || rc=$?
+  if [ "$MODE" = boundary ]; then
+    # As the app runs it: pica-live makes the boundary file, renders each frame as it comes and
+    # writes the renderer's part when a save asks for it; L's session starts from the state's.
+    # shellcheck disable=SC2086
+    timeout -s KILL "$((TIMEOUT + 60))" "$BUILD/pica-live" "$WORK/$tag.bin" "$WORK/$tag.live" 10000 --digest \
+      ${LIVE_STATE:+--state "$LIVE_STATE"} -- \
+      sh tools/run-guest.sh "$BUILD/import/code.elf" "$TIMEOUT" "$BUILD/guest/guest" --romfs "$ROM" \
+      --save-dir "$WORK/$tag.save" --frames "$frames" --gx-hash 1 ${INPUT:+--input-script "$INPUT"} \
+      --boundary "$WORK/$tag.bin" "$@" >"$WORK/$tag.log" 2>&1 || rc=$?
+    grep -aqx 'pica-live: command exit 4' "$WORK/$tag.log" ||
+      err "run $tag under pica-live (exit $rc): $(grep -a '^pica-live\|^guest: \(END\|STOP\|FAIL\)' "$WORK/$tag.log" | tail -n 2 | tr '\n' ' ')"
+    [ "$rc" -eq 0 ] || err "pica-live of run $tag ended with exit $rc: $(grep -a '^pica' "$WORK/$tag.log" | tail -n 3 | tr '\n' ' ')"
+    rc=4
+  else
+    # shellcheck disable=SC2086
+    sh tools/run-guest.sh "$BUILD/import/code.elf" "$TIMEOUT" "$BUILD/guest/guest" --romfs "$ROM" \
+      --save-dir "$WORK/$tag.save" --frames "$frames" --gx-hash 1 ${INPUT:+--input-script "$INPUT"} \
+      ${CAPTURE:+--capture "$WORK/$tag.cap"} "$@" >"$WORK/$tag.log" 2>&1 || rc=$?
+  fi
   last=$(grep -a '^guest: ' "$WORK/$tag.log" | tail -n 1)
   [ "$rc" -eq 4 ] && [ "$last" = "guest: END after $frames frames" ] ||
     err "run $tag ended with exit $rc: $last"
 }
+CAPTURE=
+[ "$MODE" = capture ] && CAPTURE=1
+LIVE_STATE=
 rm -rf "$WORK/a.state" "$WORK/l.state" "$WORK/a.wav" "$WORK/l.wav"
 run a "$M" --state-save-at "$M" "$WORK/a.state" --audio-out "$WORK/a.wav"
 run b "$N" --state-save-at "$N" "$WORK/state"
@@ -81,14 +113,16 @@ for t in a:$M b:$N; do
   grep -aq "^guest: STATE saved at frame ${t#*:} " "$WORK/${t%:*}.log" ||
     err "run ${t%:*} saved no state: $(grep -a '^guest: STATE' "$WORK/${t%:*}.log" || echo 'no STATE line')"
 done
+[ "$MODE" = boundary ] && LIVE_STATE=$WORK/state
 run l "$M" --state-load "$WORK/state" --state-save-at "$M" "$WORK/l.state" --audio-out "$WORK/l.wav"
 grep -aq "^guest: STATE saved at frame $M " "$WORK/l.log" || err "run l saved no state at frame $M"
 
 after() { sed -n "/$2/,\$p" "$1" | tail -n +2; }   # the lines after the first that matches
 upto() { sed -n "/$1/q;p"; }                       # the lines before the first that matches
-after "$WORK/a.log" '^guest: enter ' | grep -av '^guest: STATE saved at frame ' >"$WORK/a.body"
-{ after "$WORK/b.log" '^guest: enter ' | upto '^guest: STATE saved'
-  after "$WORK/l.log" '^guest: STATE loaded' | grep -av '^guest: STATE saved at frame '; } >"$WORK/split.body"
+# pica-live's own lines (boundary) come from another process: they are not the guest's log.
+after "$WORK/a.log" '^guest: enter ' | grep -av '^guest: STATE saved at frame \|^pica-live: ' >"$WORK/a.body"
+{ after "$WORK/b.log" '^guest: enter ' | grep -av '^pica-live: ' | upto '^guest: STATE saved'
+  after "$WORK/l.log" '^guest: STATE loaded' | grep -av '^guest: STATE saved at frame \|^pica-live: '; } >"$WORK/split.body"
 grep -a '^guest: gx ' "$WORK/a.body" >"$WORK/a.gx" || true
 grep -a '^guest: gx ' "$WORK/split.body" >"$WORK/split.gx" || true
 sh tools/recording.sh lines <"$WORK/a.body" >"$WORK/a.lines"
@@ -146,4 +180,51 @@ import sys
 a=open(sys.argv[1],'rb').read()[44:]; b=open(sys.argv[2],'rb').read()[44:]
 sys.exit(0 if len(b) <= len(a) and a[len(a)-len(b):] == b else 1)" "$WORK/a.wav" "$WORK/l.wav" ||
   { echo "STATE: DIFF $ROUTE the sound after the load is not the end of the uninterrupted run's"; exit 1; }
-echo "STATE: SAME $ROUTE saved at $N, loaded to $M: $g GX fingerprints, $(wc -l <"$WORK/a.lines") lines, the states at $M equal ($(cat "$WORK/states.txt")), $(($(wc -c <"$WORK/l.wav") - 44)) bytes of sound"
+# The pictures (round 185): what the renderer shows from frame N on, the loaded run's against
+# the uninterrupted run's, one digest of both screens per frame.
+pictures=
+if [ "$MODE" = capture ]; then
+  # L's recording starts at frame N and must be A's from there, record for record.
+  python3 - "$WORK/a.cap" "$WORK/l.cap" "$N" >"$WORK/records.txt" <<'EOF' || { echo "STATE: DIFF $ROUTE capture: $(cat "$WORK/records.txt")"; exit 1; }
+import struct, sys
+def frames(d):
+    idx = open(d + '/index.bin', 'rb').read()
+    data = open(d + '/capture.bin', 'rb').read()
+    out = []
+    for k in range((len(idx) - 16) // 16):
+        f, size, off = struct.unpack_from('<IIQ', idx, 16 + 16 * k)
+        out.append((f, data[off:off + size]))
+    return out
+a, l, n = frames(sys.argv[1]), frames(sys.argv[2]), int(sys.argv[3])
+want = [x for x in a if x[0] >= n]
+if not l or l[0][0] != n:
+    print("the loaded run's recording does not start at frame %d" % n); sys.exit(1)
+for x, y in zip(want, l):
+    if x != y:
+        print('frame record %d differs' % y[0]); sys.exit(1)
+if len(want) != len(l):
+    print('%d frame records against %d' % (len(want), len(l))); sys.exit(1)
+print('%d frame records' % len(l))
+EOF
+  "$BUILD/pica-replay" digest "$WORK/a.cap" >"$WORK/a.dig" 2>&1 || err "pica-replay of A: $(tail -n 1 "$WORK/a.dig")"
+  "$BUILD/pica-replay" digest "$WORK/b.cap" --save "$N" "$WORK/renderer.bin" >"$WORK/b.dig" 2>&1 ||
+    err "pica-replay of B: $(tail -n 1 "$WORK/b.dig")"
+  "$BUILD/pica-replay" digest "$WORK/l.cap" --load "$WORK/renderer.bin" >"$WORK/l.dig" 2>&1 ||
+    err "pica-replay of L: $(tail -n 1 "$WORK/l.dig")"
+  grep -a '^frame ' "$WORK/a.dig" | awk -v n="$N" '$2 >= n' >"$WORK/a.pic" || true
+  grep -a '^frame ' "$WORK/l.dig" >"$WORK/l.pic" || true
+  pictures=", $(cat "$WORK/records.txt") equal"
+elif [ "$MODE" = boundary ]; then
+  [ -f "$WORK/state/renderer.bin" ] || err "B's state has no renderer.bin"
+  awk -v n="$N" '$2 >= n' "$WORK/a.live/digests.txt" >"$WORK/a.pic"
+  cp "$WORK/l.live/digests.txt" "$WORK/l.pic"
+fi
+if [ -n "$MODE" ]; then
+  p=$(wc -l <"$WORK/a.pic")
+  [ "$p" -gt 0 ] || err "no picture from frame $N on"
+  if d=$(first "$WORK/a.pic" "$WORK/l.pic"); then
+    echo "STATE: DIFF $ROUTE $MODE pictures: $d"; exit 1
+  fi
+  pictures="$pictures, $p pictures from frame $N equal"
+fi
+echo "STATE: SAME $ROUTE${MODE:+ $MODE} saved at $N, loaded to $M: $g GX fingerprints, $(wc -l <"$WORK/a.lines") lines, the states at $M equal ($(cat "$WORK/states.txt")), $(($(wc -c <"$WORK/l.wav") - 44)) bytes of sound$pictures"

@@ -78,6 +78,12 @@ struct StateGx {   // ipc_hid.cpp: the --gx-hash fingerprint
   uint64_t hash;
   uint32_t lists, pad;
 };
+struct StateCapture {   // capture.cpp, while frame records were built: the frame, the shadow's size
+  uint32_t frame, shadow_size;
+};
+struct StateNet {   // runtime/guest/trap.cpp: the unpatched svc sites the seccomp net reported
+  uint32_t count, sites[64];
+};
 
 // --- helpers for the modules ---------------------------------------------------------------
 inline uint32_t state_index(const KObject* o) { return o != nullptr ? o->index : kStateNone; }
@@ -110,7 +116,9 @@ bool state_save_wanted();
 // After protect_image(), before the game starts, when either switch is given: the image's hash.
 void state_image_set(const Image& image);
 // --state-load <dir>: replace the process by the state. false: why (nothing of the guest ran).
-bool state_load(const char* dir, const char** why);
+// frames: --capture or --boundary is given, so the state must hold the frame records' part
+// (CAPTURE, SHADOW), which then becomes capture.cpp's before capture_set/capture_boundary_set.
+bool state_load(const char* dir, bool frames, const char** why);
 [[noreturn]] void state_run_loaded();   // then: every thread goes on where the state left it
 
 // --- threads.cpp -----------------------------------------------------------------------------
@@ -175,8 +183,27 @@ const char* fs_state_load(const StateFs& s, const StateFsFile* files, uint32_t f
 void y2r_state_save(StateY2r* s);                                   // ipc_y2r.cpp
 const char* y2r_state_check(const StateY2r& s);
 void y2r_state_load(const StateY2r& s);
-bool capture_active();                                              // capture.cpp
-uint32_t svc_net_sites_seen();                                      // runtime/guest/trap.cpp
+bool capture_measure_on();                                          // capture.cpp
+bool capture_state_on();
+uint32_t capture_state_frame();
+uint32_t capture_shadow_size();
+const char* capture_state_refusal();
+const uint8_t* capture_shadow_page(uint32_t offset);
+bool capture_state_load(uint32_t frame, uint32_t size);
+uint8_t* capture_shadow_at(uint32_t offset);
+// --boundary's savestate words (runtime/shared/boundary.h, "Savestates"): whether the boundary is
+// on; the app's newest request not taken yet (its kind, 0 none; its directory into `dir`,
+// boundary::kStatePathBytes); the answer to it; the ask for the renderer's part of the state of
+// `frame` in `dir` (true: the app wrote renderer.bin; the app's stop or its death end the run);
+// the end of this guest for a load of `dir` (exit 7).
+bool capture_boundary_on();
+uint32_t capture_boundary_state_request(char* dir);
+void capture_boundary_state_answer(uint32_t result);
+bool capture_boundary_ask_renderer(uint32_t frame, const char* dir);
+[[noreturn]] void capture_boundary_load_end(const char* dir);
+uint32_t svc_net_inside();                                          // runtime/guest/trap.cpp
+uint32_t svc_net_sites(uint32_t* out);   // the sites reported (out: 64), their count
+void svc_net_sites_set(const uint32_t* sites, uint32_t n);
 extern "C" [[noreturn]] void guest_resume(uint32_t entry);          // runtime/guest/entry.s
 
 #endif  // RUNTIME_HLE_STATE_H

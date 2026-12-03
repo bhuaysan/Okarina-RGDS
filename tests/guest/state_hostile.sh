@@ -133,6 +133,60 @@ for at,t,n in recs:
 open(sys.argv[2],'wb').write(d)" "$T/src/guest.bin" "$T/gsp_ro/guest.bin"
 judge gsp_ro "the GSP block stored read-only" "the gsp::Gpu shared block is not read-write"
 
+# Round 185: the seccomp net's sites (NET, record 21: count, then 64 sites) and the frame
+# records' part (CAPTURE 19: frame, shadow size; SHADOW 20: address, then pages).
+# insert <name> <type> <payload as hex> <what> <reason>: a record put before END.
+insert() {
+  mkdir -p "$T/$1"
+  python3 -c "
+import struct,sys
+d=bytearray(open(sys.argv[1],'rb').read()); at=24
+while at < len(d):
+    t,n=struct.unpack_from('<II',d,at)
+    if t == 0: break
+    at+=8+n
+p=bytes.fromhex(sys.argv[4]); d[at:at]=struct.pack('<II',int(sys.argv[3]),len(p))+p
+open(sys.argv[2]+'/guest.bin','wb').write(d)" "$SRC" "$T/$1" "$2" "$3"
+  judge "$1" "$4" "$5"
+}
+hostile net_count 21 0 0 65 "more net sites than the net keeps" "the NET record reports more sites than the net keeps"
+hostile net_site 21 0 0,4 1,0x50000000 "a net site outside the image's code" "the NET record's site 0x50000000 is not in the image's code"
+insert shadow_alone 20 "00000014$(printf '%08192d' 0)" "SHADOW records without CAPTURE" "SHADOW records without a CAPTURE record"
+mkdir -p "$T/net_missing"
+python3 -c "
+import struct,sys
+d=bytearray(open(sys.argv[1],'rb').read()); at=24
+while at < len(d):
+    t,n=struct.unpack_from('<II',d,at)
+    if t == 21: del d[at:at+8+n]; break
+    at+=8+n
+open(sys.argv[2],'wb').write(d)" "$SRC" "$T/net_missing/guest.bin"
+judge net_missing "no NET record" "record type 21 appears 0 times"
+# A state saved without frame records, loaded with --capture: its first compare would record
+# what the run that was never stopped did not.
+cp -R "$T/src/." "$T/cap_none/"
+ARGS="--capture $T/cap_none.cap"
+judge cap_none "no CAPTURE record and --capture" "the state was saved without frame records"
+ARGS=
+# f_boundary_draw recorded (--capture) to frame 3: its CAPTURE record and its shadow.
+SRC_KEEP=$SRC
+img=$FX/f_boundary_draw.elf
+ARGS="--romfs $FX/romfs.bin:0x1000:0x1800 --frames 6 --capture $T/cap.cap"
+mkdir -p "$T/cap.save"
+# shellcheck disable=SC2086
+sh tools/run-guest.sh "$img" 30 "$G" --gx-hash 1 $ARGS --save-dir "$T/cap.save" --state-save-at 3 "$T/cap" >"$T/cap.log" 2>&1
+SRC=$T/cap/guest.bin
+[ -f "$SRC" ] || { echo "FAIL: no state of f_boundary_draw at frame 3"; fail=1; }
+hostile cap_frame 19 0 0 2 "a CAPTURE frame not the state's" "the CAPTURE record (frame 2"
+hostile cap_odd 19 0 4 0x1800 "a shadow of part of a page" "shadow 0x1800 bytes) is malformed"
+hostile cap_big 19 0 4 0x08000000 "a shadow past the linear heap handed out" "shadow 0x8000000 bytes) is malformed"
+insert cap_twice 19 "0300000000000000" "a second CAPTURE record" "more than one CAPTURE record"
+insert shadow_out 20 "00000050$(printf '%08192d' 0)" "shadow pages outside the shadow" "shadow pages at 0x50000000+0x1000 lie outside the shadow"
+insert shadow_odd 20 "00080014$(printf '%08192d' 0)" "shadow pages not page-aligned" "shadow pages at 0x14000800+0x1000 lie outside the shadow"
+SRC=$SRC_KEEP
+img=$FX/t_state_memory.elf
+ARGS=
+
 # The services' records (round 184). source <name> <program> <frame> [options]: its state at that
 # frame becomes the one hostile() changes, loaded with the same options.
 source_state() {

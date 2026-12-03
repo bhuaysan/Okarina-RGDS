@@ -30,8 +30,10 @@
 // at that VBlank pair and the run goes on ("guest: STATE saved ..."); a moment that cannot be
 // saved is refused by name ("guest: STATE refused at frame <n>: ...") and the run goes on as
 // well. --state-load <dir> starts the process from such a state, with the same image; a state
-// that does not fit is refused (exit 2) before the guest runs. Neither goes with --capture or
-// --boundary, which a state does not store yet.
+// that does not fit is refused (exit 2) before the guest runs. With --capture or --boundary the
+// frame records go on from the state's frame (docs/savestate.md, "Frame records"); with
+// --boundary a save asks the app for the renderer's part, and the app may ask for a save or a
+// load at any VBlank pair (runtime/shared/boundary.h, "Savestates").
 // Every line this process prints about itself starts with "guest: "; the exit code says how
 // the run ended:
 //   0  the program called ExitProcess
@@ -41,6 +43,7 @@
 //   4  --frames: the game ran the frames it was given (printed as END)
 //   5  --boundary: the app asked the guest to stop (printed as END)
 //   6  --boundary: the app is gone, found at a wait's timeout (printed as END)
+//   7  --boundary: the app asked for a load; it starts a new guest from the state (printed as END)
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -162,10 +165,6 @@ int main(int argc, char** argv) {
                     "[--state-save-at <frame> <dir>] [--state-load <dir>]\n");
     return 2;
   }
-  if (state_load_dir != nullptr && (capture != nullptr || boundary != nullptr)) {
-    fprintf(stderr, "guest: FAIL state-load: not with --capture or --boundary (not stored yet)\n");
-    return 2;
-  }
   Image image;
   if (!load_image(argv[1], &image, &why)) {
     fprintf(stderr, "guest: FAIL load: %s\n", why);
@@ -187,13 +186,14 @@ int main(int argc, char** argv) {
   fprintf(stderr, "guest: patch svc=%u tls=%u barrier=%u cond_svc_like=%u stub_bytes=%u\n", st.svc,
           st.tls, st.barrier, st.cond_svc_like, st.stub_bytes);
   fprintf(stderr, "guest: net seccomp=%s\n", install_svc_net() ? "on" : "off");
-  if (state_save_wanted() || state_load_dir != nullptr) state_image_set(image);
-  if (state_load_dir != nullptr) {
-    if (!state_load(state_load_dir, &why)) {
-      fprintf(stderr, "guest: FAIL state-load: %s\n", why);
-      return 2;
-    }
-    state_run_loaded();   // does not return: every guest thread goes on where the state left it
+  // With --boundary the app may ask for a save or a load at any pair (boundary.h, "Savestates").
+  if (state_save_wanted() || state_load_dir != nullptr || boundary != nullptr) state_image_set(image);
+  // A load comes before the frame records start: it gives them the state's frame and shadow
+  // (capture.cpp), and the boundary's first frame is the state's.
+  if (state_load_dir != nullptr &&
+      !state_load(state_load_dir, capture != nullptr || boundary != nullptr, &why)) {
+    fprintf(stderr, "guest: FAIL state-load: %s\n", why);
+    return 2;
   }
   // Before capture_set/capture_boundary_set: their SIGSEGV write tracking keeps the action it
   // finds and goes to it for a fault not its own, which is then the kept ring's writer (svc.cpp).
@@ -212,6 +212,8 @@ int main(int argc, char** argv) {
     }
     fprintf(stderr, "guest: boundary %s\n", boundary);
   }
+  // does not return: every guest thread goes on where the state left it
+  if (state_load_dir != nullptr) state_run_loaded();
   g_cpu.guest_tls = kTlsBase;   // the main thread owns the first thread-local block
   fprintf(stderr, "guest: enter pc=0x%08x sp=0x%08x\n", unsigned(image.entry), unsigned(kStackTop));
   guest_enter(image.entry, kStackTop, 0);

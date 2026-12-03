@@ -1496,6 +1496,19 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$
   else
     echo "FAIL: savestates of the services (tests/guest/state_services.sh):"; cat "$FIX/state-services.txt"; fail=1
   fi
+  # tests/guest/state_frames.sh (round 185): f_boundary_draw saved and loaded with --capture and
+  # with --boundary under pica-live, and through the app's requests, shows the pictures of the
+  # run that was never stopped; a damaged renderer.bin is refused by name.
+  if [ -x "$BUILD/pica-live" ] && [ -x "$BUILD/pica-replay" ] && [ -e "$FIX/guest/f_boundary_draw.elf" ]; then
+    set +e
+    STATE_DIR="$FIX/state-frames" sh tests/guest/state_frames.sh "$FIX/guest/guest" "$FIX/guest" "$BUILD" >"$FIX/state-frames.txt" 2>&1
+    set -e
+    if grep -q '^STATE-FRAMES: PASS' "$FIX/state-frames.txt"; then
+      echo "ok:   savestates with frame records (--capture, --boundary, the app's requests): $(sed -n 's/^STATE-FRAMES: PASS //p' "$FIX/state-frames.txt") (tests/guest/state_frames.sh)"
+    else
+      echo "FAIL: savestates with frame records (tests/guest/state_frames.sh):"; cat "$FIX/state-frames.txt"; fail=1
+    fi
+  fi
 fi
 
 # --- round 106 (docs/reviews/198): the build builds the guest -----------------------------------

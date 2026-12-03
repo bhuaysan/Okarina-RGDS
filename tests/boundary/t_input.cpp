@@ -193,7 +193,7 @@ int tests(const char* dir) {
   CHECK(offsetof(Control, input_seq) % 64 == 0 && offsetof(Control, input_seq) >= 0x084 + 60);
   // Round 103 (layout 4) adds the audio ring after the frame slots: they do not move; round 138
   // (layout 5) adds app_event in the control page, so nothing moves either.
-  CHECK(kLayoutVersion == 7 && sizeof(Control) == 0x1000 &&
+  CHECK(kLayoutVersion == 8 && sizeof(Control) == 0x1000 &&
         kFileBytes == 0x1000 + 3 * (8u << 20) + 0x5000);
   char path[4096];
   snprintf(path, sizeof path, "%s/input.bin", dir);

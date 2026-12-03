@@ -102,6 +102,21 @@ if [ "$nrep" -eq 13 ]; then
 else
   echo "FAIL: pica-replay replay:$brep"; fail=1
 fi
+# Round 185's falsification: the renderer's part of a savestate is refused by its own reason while
+# a colour buffer was drawn into since the last FRAMEBUFFER_FLUSH (Targets::save_refusal), before
+# frame 3 of after-read (frame 2 draws after its FLUSH and ends with neither FLUSH nor
+# INVALIDATE). Without that check the save was still refused, but by finish()'s stop case, and
+# no test told the two apart; nothing is written either way.
+rm -f "$FIX/rec-after-read.state" "$FIX/rec-after-read.state.tmp"
+set +e
+"$PR" digest "$FIX/rec-after-read" --save 3 "$FIX/rec-after-read.state" >"$FIX/rec-after-read.save" 2>&1; src=$?
+set -e
+if [ "$src" -eq 2 ] && [ ! -e "$FIX/rec-after-read.state" ] && [ ! -e "$FIX/rec-after-read.state.tmp" ] &&
+   grep -qx 'pica-replay: FAIL renderer state: a colour buffer drawn into since the last FRAMEBUFFER_FLUSH is not stored' "$FIX/rec-after-read.save"; then
+  echo "ok:   the renderer's part of a savestate is refused while a colour buffer is drawn into after a FLUSH"
+else
+  echo "FAIL: pica-replay digest --save over an unflushed draw (exit $src):"; sed 's/^/      /' "$FIX/rec-after-read.save"; fail=1
+fi
 # Round 090 (ROADMAP item 69, review 179 m13): a GL failure in a draw's bind() is a whole FAIL
 # line naming the call and GL's error (exit 2), not "STOP FRAMEBUFFER_FLUSH (0x111)". The failure
 # comes from tests/pica/glfail-shim.c, an LD_PRELOAD that leaves GL_INVALID_ENUM pending after
