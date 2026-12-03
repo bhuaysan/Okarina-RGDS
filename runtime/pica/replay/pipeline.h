@@ -111,6 +111,8 @@ class Pipeline final : public pica::Renderer {
   // (pica::Combiner::unknown_rgb) first counts, with an occlusion query, its fragments that pass
   // its depth test and alpha test, writing nothing; it stops by name ("... with lighting off
   // reaches a colour") when there is one, and is done, nothing written, when there is none.
+  // Under pica::zero_factor only fragments whose other factor of the Modulate is not exactly 0
+  // are counted, and with none the draw is drawn as any other (its colour then 0 x value = 0).
   const char* stop_case() const { return stop_case_; }
 
   // The colour buffers whose alpha was left unknown (round 100, 118): a record of GL alone,

@@ -151,7 +151,7 @@ Cache::~Cache() {
 
 uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t vs,
                     const char* textures, Program* program, uint8_t alpha_func,
-                    bool tag_check, vshader::Cache* vs_cache) {
+                    uint8_t count, vshader::Cache* vs_cache) {
   *program = {};
   // The key: 64-bit FNV-1a over the vertex shader, the stages, the sources read, the colour's
   // outputs when a stage reads it, the buffer inputs when a stage reads the buffer, the alpha
@@ -170,7 +170,7 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
   // Round 145: the buffer inputs when a stage reads the buffer (its colour is a uniform).
   if (c.sources & 1u << pica::kSrcPreviousBuffer) add(c.buffer_input, 2);
   add(&alpha_func, 1);
-  add(&tag_check, 1);
+  add(&count, 1);  // kCountNone and kCountTagged the bytes of the bool this was (0, 1)
   // Round 152: the texture text's own FNV-1a (0 for none), held for the text of the last call:
   // on the host replay of the sword route's heavy stretch hashing it byte by byte on every draw
   // was most of this function's time. The key is this cache's own, kept in memory only.
@@ -194,7 +194,7 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
   profile::Scope build(profile::kShader);
   if (vs_cache == nullptr) return 0x111;
   char* source;
-  const uint32_t stop = pica::combiner_glsl(c, v, textures, &source, alpha_func, tag_check);
+  const uint32_t stop = pica::combiner_glsl(c, v, textures, &source, alpha_func, count);
   if (stop != pica::kNumRegs) return stop;
   const bool binary = g_binary_dir[0] != '\0';
   // Round 125 (ROADMAP item 92): load_binary() consumes the errors its own calls raise, so one

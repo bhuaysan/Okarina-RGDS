@@ -60,7 +60,8 @@ struct Combiner {
 // What sources 1 and 2 are in the GLSL and in combiner_run() where combiner_config() let them
 // through: a stand-in that reaches no buffer. A result whose alpha depends on it is not written
 // (A291); a draw whose colour channels depend on it is drawn only when no fragment of it passes
-// the depth and alpha tests, that is, when it writes nothing (pipeline::Pipeline::draw).
+// the depth and alpha tests, that is, when it writes nothing, or, under zero_factor(), when every
+// fragment that passes multiplies it by an exact 0 (pipeline::Pipeline::draw).
 constexpr float kUnknownValue = 0.0f;
 
 // The first register of stage i's five (SOURCE, OPERAND, COMBINER, COLOR, SCALE follow it).
@@ -85,13 +86,26 @@ uint32_t combiner_config(const Gpu& gpu, Combiner* c);
 // `c.fog` the result goes through fog_glsl()'s pica_fog() (card 076).
 // Round 118: the colour is output 0, and output 1 is `out vec4 pica_tag`, every channel `uniform
 // float pica_tag_value` (pipeline::Pipeline's per-pixel record of an alpha left unknown, A360).
-// With `tag_check` a fragment at a pixel whose texel of `uniform highp sampler2D pica_tag_map`
-// is below 0.5 is discarded after the alpha test: the pass that counts the fragments of a draw
-// that would read such an alpha.
+// `count` other than kCountNone makes a program that only counts fragments
+// (pipeline::Pipeline::draw); after the alpha test it discards, with kCountTagged, a fragment at
+// a pixel whose texel of `uniform highp sampler2D pica_tag_map` is below 0.5 (the fragments of a
+// draw that would read an alpha left unknown); with kCountFactorNonZero, when zero_factor(c)
+// holds, a fragment whose other argument of that Modulate is exactly 0.0 in R, G and B (the
+// fragments whose colour could depend on sources 1 and 2; when it does not hold, none).
 // Returns kNumRegs, or SH_OUTMAP_O0 (0x050) when a stage reads the primary colour and `v` does
 // not map all four of its components.
+enum : uint8_t { kCountNone = 0, kCountTagged = 1, kCountFactorNonZero = 2 };
 uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textures,
-                       char** source, uint8_t alpha_func = 1, bool tag_check = false);
+                       char** source, uint8_t alpha_func = 1, uint8_t count = kCountNone);
+
+// Whether the result's colour channels depend on sources 1 and 2 (c.unknown_rgb, its alpha not:
+// !c.unknown_alpha) only as one factor of a product: stage s, the first stage that reads source
+// 1 or 2 in either half, combines its RGB by Modulate of two arguments, exactly one of them
+// source 1 or 2 (any operand); every later stage's RGB is Replace of Previous with the operand
+// Source color at scale 1x. Then a fragment whose other argument, after its operand, is 0 in R,
+// G and B has the colour 0 whatever sources 1 and 2 are. `*stage` is s and `*other` the other
+// argument's index (0 or 1); both may be nullptr.
+bool zero_factor(const Combiner& c, uint32_t* stage, uint32_t* other);
 
 // The same stages on one fragment: `primary` the colour as the vertices give it (clamped here
 // like the GLSL), `texel[N]` texture N's colour, all in 0..1; the result in `out`.
