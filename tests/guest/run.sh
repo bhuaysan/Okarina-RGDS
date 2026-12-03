@@ -1443,6 +1443,22 @@ else
   echo "FAIL: trace-diff (exits $d1 $d2 $d3 $d4)"; cat "$TS/same.out" "$TS/result.out" "$TS/poll.out" | head -20; fail=1
 fi
 
+# --- savestates (ROADMAP item 131, D43; docs/savestate.md) -------------------------------------
+# tests/guest/state.sh: t_state_kinds and t_state_memory saved at every frame and loaded in a new
+# process print the uninterrupted run's lines, byte for byte (and one chained save and load); a
+# state from another image, cut short, of another version or with a record of the wrong size is
+# refused by name; a save while hid:USER is in use is refused and changes nothing else.
+if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$FIX/guest/t_state_memory.elf" ]; then
+  set +e
+  STATE_DIR="$FIX/state-test" sh tests/guest/state.sh "$FIX/guest/guest" 1 "$FIX/guest" >"$FIX/state.txt" 2>&1
+  set -e
+  if grep -q '^STATE: PASS' "$FIX/state.txt"; then
+    echo "ok:   savestates: $(sed -n 's/^STATE: PASS //p' "$FIX/state.txt") (tests/guest/state.sh)"
+  else
+    echo "FAIL: savestates (tests/guest/state.sh):"; cat "$FIX/state.txt"; fail=1
+  fi
+fi
+
 # --- round 106 (docs/reviews/198): the build builds the guest -----------------------------------
 # build/guest/guest is a target of the build (CMakeLists.txt, target guest), so a guest source
 # newer than the binary rebuilds it and a stale guest cannot survive `cmake --build`. Up to date,
