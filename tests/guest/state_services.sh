@@ -12,6 +12,7 @@
 #   --state-load <dir> with a fresh, empty --save-dir: the state brings the save files
 # The saving run without its STATE line must be the uninterrupted log, and its lines before the
 # STATE line followed by the loaded run's lines after "guest: STATE loaded" must be the body.
+# A mixer program's --audio-out after the load must be the end of the uninterrupted run's.
 # Every program must give at least one split, and the save directory the loaded run leaves must
 # hold the files the uninterrupted run's holds, byte for byte.
 # Usage: sh tests/guest/state_services.sh [guest-binary] [fixture-dir] [programs...]
@@ -28,7 +29,7 @@ rm -rf "$T"
 mkdir -p "$T"
 FIX=$T
 . tests/guest/save_dir.sh
-PROGRAMS=${*:-f_apt_notify f_apt_home_held f_apt_notify_closed f_hid_input f_hid_accel_script f_hid_cpad f_hid_touch f_hid_four_events}
+PROGRAMS=${*:-f_apt_notify f_apt_home_held f_apt_notify_closed f_hid_input f_hid_accel_script f_hid_cpad f_hid_touch f_hid_four_events f_dsp_frame t_dsp_mix_pcm t_dsp_mix_adpcm t_dsp_mix_aux t_dsp_mix_filter t_dsp_mix_filter_edge t_dsp_voice_queue t_dsp_voice_state}
 fail=0
 splits=0
 after() { sed -n "/$2/,\$p" "$1" | tail -n +2; }
@@ -43,7 +44,10 @@ for p in $PROGRAMS; do
   [ -n "$n" ] && set -- "$@" --frames "$n"
   [ -e "tests/guest/$p.input" ] && set -- "$@" --input-script "tests/guest/$p.input"
   want=0; [ -n "$n" ] && want=4
-  sh tools/run-guest.sh "$img" 30 "$G" "$@" --save-dir "$(save_dir "$p.full" "$src")" >"$T/$p.full" 2>&1
+  # A mixer program also writes its sound (--audio-out, which changes no line): the loaded run's
+  # samples must be the last samples of the uninterrupted run's, as many as it made.
+  wav=; case $p in t_dsp_mix_*) wav=1 ;; esac
+  sh tools/run-guest.sh "$img" 30 "$G" "$@" --save-dir "$(save_dir "$p.full" "$src")" ${wav:+--audio-out "$T/$p.full.wav"} >"$T/$p.full" 2>&1
   rc=$?
   if [ "$rc" -ne "$want" ] || ! grep -aq '^debug: PASS' "$T/$p.full"; then
     echo "FAIL: $p uninterrupted (exit $rc)"; grep -av '^svc ' "$T/$p.full" | tail -n 3; fail=1; continue
@@ -66,13 +70,23 @@ for p in $PROGRAMS; do
       fail=1; break
     fi
     mkdir -p "$T/$p.$k.l"
-    sh tools/run-guest.sh "$img" 30 "$G" "$@" --save-dir "$T/$p.$k.l" --state-load "$st" >"$T/$p.$k.load" 2>&1
+    sh tools/run-guest.sh "$img" 30 "$G" "$@" --save-dir "$T/$p.$k.l" ${wav:+--audio-out "$T/$p.$k.wav"} --state-load "$st" >"$T/$p.$k.load" 2>&1
     rc=$?
+    sound=ok
+    if [ -n "$wav" ] && ! python3 -c "
+import sys
+a=open(sys.argv[1],'rb').read()[44:]; b=open(sys.argv[2],'rb').read()[44:]
+sys.exit(0 if 0 < len(b) <= len(a) and a[len(a)-len(b):] == b else 1)" "$T/$p.full.wav" "$T/$p.$k.wav" 2>/dev/null; then
+      sound=differs
+    fi
     { after "$T/$p.$k.save" '^guest: enter ' | upto - '^guest: STATE saved'; after "$T/$p.$k.load" '^guest: STATE loaded'; } >"$T/$p.$k.split"
     if [ "$rc" -ne "$want" ] || ! cmp -s "$T/$p.body" "$T/$p.$k.split"; then
       echo "FAIL: $p split at frame $k (load exit $rc):"
       diff "$T/$p.body" "$T/$p.$k.split" | head -n 10
       grep -a '^guest: STOP\|^guest: FAIL' "$T/$p.$k.load"
+      fail=1
+    elif [ "$sound" != ok ]; then
+      echo "FAIL: $p split at frame $k: the loaded run's sound is not the end of the uninterrupted run's"
       fail=1
     elif ! diff -r "$T/save/$p.full" "$T/$p.$k.l" >/dev/null 2>&1 &&
          ! { [ ! -d "$T/save/$p.full/savedata" ] && [ -z "$(ls -A "$T/$p.$k.l")" ]; }; then

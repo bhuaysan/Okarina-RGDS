@@ -161,4 +161,26 @@ hostile apt_lock 10 0 0 0x7FFF "a lock that is not there" "the APT:U record is m
 hostile apt_flag 10 0 12 2 "the Enable flag 2" "the APT:U record is malformed"
 hostile apt_command 10 0 20 2 "a parameter command APT never sets" "the APT:U record is malformed"
 hostile apt_notified 10 0 24 2 "a notification APT never queues" "the APT:U record is malformed"
+# dsp::DSP (record 14, StateDsp; 15, StateDspInput, 24 of them): t_dsp_mix_adpcm at frame 1.
+# StateDsp words: 4 memory mapped, 12 the semaphore event, 16 the pipe's tail, 36 the master
+# volume (f32). StateDspInput: 208 the playing buffer (address, samples, ...), 228 has_buffer,
+# 244 the buffer-id flag, 248 decoded (s64).
+source_state dsp t_dsp_mix_adpcm 1
+hostile dsp_memory 14 0 4 0 "DSP memory stored though the DSP says it is not mapped" "range 0x1ff00000+0x80000 is not one a run could have mapped"
+hostile dsp_event 14 0 12 0x7FFF "a semaphore event that is not there" "the dsp::DSP record is malformed"
+hostile dsp_pipe 14 0 16 33 "more of the pipe left than it holds" "the dsp::DSP record is malformed"
+hostile dsp_volume 14 0 36 0x7FC00000 "a master volume that is not a number" "the dsp::DSP record is malformed"
+hostile dsp_samples 15 0 228,212 1,0 "an input playing a buffer of 0 samples" "the dsp::DSP input 0 is malformed"
+hostile dsp_decoded 15 0 228,212,248,252 1,10,10,0 "an input decoded past its buffer's end" "the dsp::DSP input 0 is malformed"
+hostile dsp_flag 15 3 244 2 "a buffer-id flag 2" "the dsp::DSP input 3 is malformed"
+mkdir -p "$T/dsp_count"
+python3 -c "
+import struct,sys
+d=bytearray(open(sys.argv[1],'rb').read()); at=24
+while at < len(d):
+    t,n=struct.unpack_from('<II',d,at)
+    if t == 15: del d[at:at+8+n]; break
+    at+=8+n
+open(sys.argv[2],'wb').write(d)" "$SRC" "$T/dsp_count/guest.bin"
+judge dsp_count "23 DSPINPUT records" "fewer DSPINPUT records than the DSP has inputs"
 if [ "$fail" -eq 0 ]; then echo "STATE-HOSTILE: PASS $checks checks"; else echo "STATE-HOSTILE: FAIL"; exit 1; fi
