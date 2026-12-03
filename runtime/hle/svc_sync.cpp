@@ -10,10 +10,7 @@
 #include "threads.h"
 
 namespace {
-constexpr uint32_t kMaxWait = 64;   // our limit, not the kernel's: more stops
-// docs/reference/SVC - 3dbrew.html, Kernel error-codes: "Timeout occurred with
-// svcWaitSynchronization*, when timeout is not ~0".
-constexpr uint32_t kResultWaitTimeout = 0x09401BFE;
+constexpr uint32_t kMaxWait = kMaxWaitObjects;   // threads.h: our limit, not the kernel's; more stops
 // For STOP lines; in the order of enum class ObjKind (handles.h).
 const char* const kKindName[] = {"arbiter", "event", "mutex", "thread",
                                  "session", "memory block", "resource limit", "semaphore"};
@@ -78,7 +75,7 @@ void svc_clear_event(GuestCpu* cpu) {
 // The timeout (ROADMAP D30, round 135): -1 waits for ever; a positive one ends the wait when the
 // virtual clock reaches now + timeout (threads.cpp, hand_over), 0 at once when nothing is
 // signalled; either answers 0x09401BFE, "Timeout occurred with svcWaitSynchronization*, when
-// timeout is not ~0" (docs/reference/SVC - 3dbrew.html, Kernel error-codes). The game waits so
+// timeout is not ~0" (docs/reference/SVC - 3dbrew.html, Kernel error-codes; threads.h). The game waits so
 // at 0x002C34BC (its audio thread, about 9.8 ms) and takes 0x09401BFE as a timeout: it checks
 // the level, then the description 0x3FE (0x002C34C0-0x002C34EC), and on a timeout skips the
 // ClearEvent. Any other negative timeout stops: no page gives its meaning.
@@ -113,11 +110,7 @@ void svc_wait_synchronization_n(GuestCpu* cpu) {
         objects[i]->kind != ObjKind::semaphore && objects[i]->kind != ObjKind::mutex)
       hle_stop("WaitSynchronizationN on a %s", kKindName[unsigned(objects[i]->kind)]);
   }
-  const uint32_t index = threads_wait_any(objects, count, timeout);
-  if (index == kWaitTimedOut) {
-    cpu->r[0] = kResultWaitTimeout;
-    return;
-  }
-  cpu->r[1] = index;
-  cpu->r[0] = kResultSuccess;
+  // Writes r0 and r1 itself: at once, or, when the thread blocks, by the waker (threads.h).
+  // Nothing may follow: a blocked thread's continuation is only the return to the game.
+  threads_wait_any(objects, count, timeout);
 }

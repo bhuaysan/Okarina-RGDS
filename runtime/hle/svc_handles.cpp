@@ -43,7 +43,11 @@ void svc_arbitrate_address(GuestCpu* cpu) {
       --word;
       memcpy(reinterpret_cast<void*>(address), &word, 4);
     }
-    if (int32_t(word) < value) threads_arbitrate_wait(arbiter, address);
+    if (int32_t(word) < value) {
+      // r0 is written by the SIGNAL that wakes it (threads_arbitrate_signal): nothing may follow.
+      threads_arbitrate_wait(arbiter, address);
+      return;
+    }
   }
   cpu->r[0] = kResultSuccess;
 }
