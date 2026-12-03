@@ -33,7 +33,7 @@ page `docs/reference/SVC - 3dbrew.html`.
 | `0x09` | ExitThread | 1 | none | does not return | verified, site `0x00447F84` |
 | `0x0A` | SleepThread | 14 | `r0` nanoseconds low, `r1` nanoseconds high | none | two registers verified, site `0x00208CF4` (both zero there, so which is low and which is high is from memory) |
 | `0x14` | ReleaseMutex | 21 | `r0` mutex handle | `r0` result | verified, site `0x002C32BC` |
-| `0x17` | CreateEvent | 1 | `r1` reset type | `r0` result, `r1` event handle | verified, site `0x0030DD68` |
+| `0x17` | CreateEvent | 1 | `r1` reset type | `r0` result, `r1` event handle | verified, site `0x0030DD68`; its seven callers pass reset type 1 (`0x002FA2C4`) or 0 (`0x004019CC`, `0x004182C8`, `0x0041832C`, `0x00418388`, `0x00497464`, `0x004974A4`), never 2 (PULSE) |
 | `0x18` | SignalEvent | 11 | `r0` event handle | `r0` result | verified, site `0x002135E8` |
 | `0x19` | ClearEvent | 8 | `r0` event handle | `r0` result | verified, site `0x002C34FC` |
 | `0x1F` | MapMemoryBlock | 1 | `r0` block handle, `r1` address, `r2` my permissions, `r3` other permissions | `r0` result | verified, site `0x0030DD34` |
@@ -59,7 +59,13 @@ Notes that follow from the table:
   handle in the reply to `APT:U` GetLockHandle, which the game waits on next (round 023).
   Do not add `CreateMutex` because it "must be needed".
 - The game never calls `WaitSynchronization1` (`0x24`); every wait goes through
-  `WaitSynchronizationN`, which has a single site (a shared wrapper).
+  `WaitSynchronizationN`, which has a single site (a shared wrapper). Checked again for
+  ROADMAP item 123: no word of `code.elf` (any offset) is an ARM `svc 0x24`, and the image
+  has no Thumb code — of the three `0xDF24` halfwords, the one in `.text` is the low half of
+  the ARM `bl` at `0x004810DC`, the other two are in `.data` and the symbol table. The saved
+  SVC page gives only its C signature, `Result WaitSynchronization1(Handle handle, s64
+  timeout_nanoseconds)`, not its registers. So it stays a stop by name
+  (`tests/guest/s_wait_sync1.c`); a game site or a page with its registers would settle it.
 - Two handle values are not real handles but aliases the kernel understands:
   `0xFFFF8001` = the current process, `0xFFFF8000` = the current thread (reference, SVC).
   The game passes exactly these values: `GetResourceLimit` gets `0xFFFF8001`,

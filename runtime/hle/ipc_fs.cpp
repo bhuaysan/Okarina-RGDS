@@ -500,6 +500,8 @@ bool name_ok(const char* name, size_t max) {
 char g_fs_why[512];
 }  // namespace
 
+const char* fs_save_dir() { return g_save_dir; }
+
 const char* fs_savedata_dir() {
   static char dir[4200];
   snprintf(dir, sizeof dir, "%s/savedata", g_save_dir);

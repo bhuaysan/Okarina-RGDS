@@ -170,7 +170,8 @@ const char* dsp_state_check(const StateDsp& s, const StateDspInput* inputs, cons
                             uint32_t n);
 void dsp_state_load(const StateDsp& s, const StateDspInput* inputs, KObject* const* objects);
 bool dsp_state_memory(const StateDsp& s, uint32_t* addr, uint32_t* len);   // mapped: DSP memory
-const char* fs_savedata_dir();                                      // ipc_fs.cpp
+const char* fs_save_dir();                                          // ipc_fs.cpp: --save-dir
+const char* fs_savedata_dir();
 bool fs_save_name_ok(const char* name);   // "/" and a name OpenFile admits
 void fs_state_save(StateFs* s);
 uint32_t fs_state_files(StateFsFile* out, uint32_t max);   // the open save files (indices numbered)
