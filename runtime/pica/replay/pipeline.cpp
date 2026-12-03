@@ -560,7 +560,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   }
   fshader::Program program;
   const char* units_text = units != 0 ? text_ : nullptr;
-  *stop = programs_.get(c, v, shader, units_text, &program, f.alpha_func, false, &shaders_);
+  *stop = programs_.get(c, v, shader, units_text, &program, f.alpha_func, pica::kCountNone,
+                        &shaders_);
   if (*stop != pica::kNumRegs) return false;
   // The uniforms of the draw's program, and of the count's: the values vshader::set_uniforms,
   // fshader::set_uniforms, textures::set_uniforms and fshader::set_fog_uniforms set, through
@@ -620,7 +621,29 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   // A156; one that fails the depth test none either, GL's depth test standing for the PICA's as
   // in every draw), and nothing more is done. The game's draw at the Lost Woods' entrance from
   // Goron City (recording 20261202-222625, frame 83151) passes no fragment.
+  //
+  // Narrower where the colour does not depend on the value (pica::zero_factor): the value is one
+  // factor of a Modulate whose result later stages pass on unchanged. Then only fragments whose
+  // other factor is not exactly 0 in all three channels are counted (pica::kCountFactorNonZero);
+  // when none is, every fragment that passes has the colour 0 x value = 0, whatever the value,
+  // and the draw is done as any other draw (below): the fog and the blend take that colour and
+  // read no source 1 or 2 (fragment_ops(), A159, A154), and the alpha is known
+  // (!c.unknown_alpha). The game's draws in the tunnel to the Lost Woods (recording
+  // 20261203-115422, frames 3184-3401: stage 0 RGB Modulate(source 1, texture 0), stages 1-5
+  // Previous) are of this kind; texture 0's RGB is 0 wherever a fragment of theirs passes.
+  // ASSUMPTION: a factor that is exactly 0.0 here is 0 on the PICA too (a texel, colour or
+  // constant of 8 bits is 0 here only where its bits are; a factor the PICA would round to 0
+  // but that is above 0.0 here is counted, which only stops); flips if a factor 0.0 here is
+  // found above 0 on a 3DS.
   if (c.unknown_rgb) {
+    const bool zero = pica::zero_factor(c, nullptr, nullptr);
+    if (zero) {
+      fshader::Program counter;
+      *stop = programs_.get(c, v, shader, units_text, &counter, f.alpha_func,
+                            pica::kCountFactorNonZero, &shaders_);
+      if (*stop != pica::kNumRegs) return false;
+      uniforms(counter);
+    }
     const bool none[4] = {false, false, false, false};
     colour_mask(none);
     depth_mask(false);
@@ -637,7 +660,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     if (glGetError() != GL_NO_ERROR) return false;
     if (any != 0) return refuse(c.unknown_reg, "with lighting off reaches a colour", stop);
     *stop = pica::kNumRegs;
-    return true;
+    if (!zero) return true;
+    glBindProgramPipeline(program.pipeline);
   }
   // The blend (card 075, A154): equation Add, the function values as GL's factors of the same
   // names, BLEND_COLOR as GL's constant; never on the record (attachment 1). glEnable(GL_BLEND)
@@ -674,12 +698,13 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   targets_.tag(tag);
   if (count) {
     // The fragments of this draw that would blend over a pixel recorded 1: the same draw with the
-    // count's program (pica::combiner_glsl's tag_check, reading a copy of the record: GL may not
+    // count's program (pica::kCountTagged, reading a copy of the record: GL may not
     // sample a texture it draws into), nothing written, its depth test and alpha test as they
     // are, under an occlusion query. One such fragment stops the draw by name.
     const UnknownAlpha& u = unknown_[same];
     fshader::Program counter;
-    *stop = programs_.get(c, v, shader, units_text, &counter, f.alpha_func, true, &shaders_);
+    *stop = programs_.get(c, v, shader, units_text, &counter, f.alpha_func, pica::kCountTagged,
+                          &shaders_);
     if (*stop != pica::kNumRegs) return false;
     glCopyImageSubData(u.tag, GL_TEXTURE_2D, 0, 0, 0, 0, u.copy, GL_TEXTURE_2D, 0, 0, 0, 0,
                        GLsizei(u.gw), GLsizei(u.gh), 1);

@@ -209,6 +209,34 @@ uint32_t combiner_config(const Gpu& g, Combiner* c) {
   return kNumRegs;
 }
 
+// The conditions are combiner.h's. GL_MODULATE is "Arg0 x Arg1" and GL_REPLACE "Arg0"
+// (glTexEnv - Khronos (OpenGL ES 1.1).html, A140); RGB operand 0 is "Source color" and scale 0
+// "1x" (GPUREG_TEXENVi_OPERAND, _SCALE, GPU_Internal Registers - 3dbrew.html).
+// ASSUMPTION: the PICA's Modulate of an 8-bit 0 with any value is 0; flips if a 3DS frame shows
+// such a product above 0. ASSUMPTION: Replace of Previous with Source color at 1x passes the
+// previous RGB on unchanged; flips if a 3DS frame shows it changing.
+bool zero_factor(const Combiner& c, uint32_t* stage, uint32_t* other) {
+  if (!c.unknown_rgb || c.unknown_alpha) return false;
+  auto lit = [](uint8_t v) { return v == kSrcFragPrimary || v == kSrcFragSecondary; };
+  uint32_t s = 6;
+  for (uint32_t i = 0; i < 6 && s == 6; ++i)
+    for (uint32_t h = 0; h < 2; ++h)
+      for (uint32_t k = 0; k < kArgs[c.stage[i].combine[h]]; ++k)
+        if (lit(c.stage[i].src[h][k])) s = i;
+  if (s == 6) return false;
+  const TevStage& t = c.stage[s];
+  if (t.combine[0] != kModulate || lit(t.src[0][0]) == lit(t.src[0][1])) return false;
+  for (uint32_t i = s + 1; i < 6; ++i) {
+    const TevStage& u = c.stage[i];
+    if (u.combine[0] != kReplace || u.src[0][0] != kSrcPrevious || u.op[0][0] != 0 ||
+        u.scale[0] != 1)
+      return false;
+  }
+  if (stage != nullptr) *stage = s;
+  if (other != nullptr) *other = lit(t.src[0][0]) ? 1 : 0;
+  return true;
+}
+
 void combiner_run(const Combiner& c, const float primary[4], const float texel[3][4],
                   float out[4]) {
   static const float kUnknown[4] = {kUnknownValue, kUnknownValue, kUnknownValue, kUnknownValue};
@@ -247,7 +275,7 @@ void combiner_run(const Combiner& c, const float primary[4], const float texel[3
 // with their operands, the combine, then the scale and clamp into `prev`, which the next stage
 // reads as "previous" (ledger A140, A141).
 uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textures,
-                       char** source, uint8_t alpha_func, bool tag_check) {
+                       char** source, uint8_t alpha_func, uint8_t count) {
   static const char kComp[] = "rgba";
   *source = nullptr;
   const bool primary = (c.sources >> kSrcPrimary & 1) != 0;
@@ -266,13 +294,19 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
       "uniform vec4 pica_const[6];\n%slayout(location = 0) out vec4 pica_colour;\n"
       "layout(location = 1) out vec4 pica_tag;\nuniform float pica_tag_value;\n%s%s%s",
       alpha_func != 1 ? "uniform float pica_alpha_ref;\n" : "",
-      tag_check ? "uniform highp sampler2D pica_tag_map;\n" : "", textures ? textures : "",
+      count == kCountTagged ? "uniform highp sampler2D pica_tag_map;\n" : "",
+      textures ? textures : "",
       c.fog ? fog_glsl() : "");
   // Round 145: the buffer only where a stage reads it, so that the GLSL of every other draw, and
   // with it the program caches' keys, stays as it was.
   const bool buffer = (c.sources >> kSrcPreviousBuffer & 1) != 0;
   if (buffer) put(t, "uniform vec4 pica_buffer;\n");
   put(t, "void main() {\n  vec4 prev = vec4(0.0);\n");
+  uint32_t zero_stage = 6, zero_arg = 0;
+  if (count == kCountFactorNonZero && zero_factor(c, &zero_stage, &zero_arg))
+    put(t, "  bool pica_zero = false;\n");
+  else
+    zero_stage = 6;
   if (buffer) put(t, "  vec4 buf = pica_buffer;\n");
   if (primary) {
     put(t, "  vec4 pica_primary = clamp(vec4(");
@@ -310,6 +344,8 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
           put(t, "    float y%u = %s%s.%c;\n", k, minus, name, kComp[o.comp[0]]);
       }
     }
+    // The count's test: the other argument of zero_factor()'s Modulate, operand applied.
+    if (i == zero_stage) put(t, "    pica_zero = all(equal(x%u, vec3(0.0)));\n", zero_arg);
     // The alpha half's arguments are y0-y2: its combine is written over them.
     char alpha[64];
     snprintf(alpha, sizeof alpha, "%s", combine_glsl(s.combine[1]));
@@ -328,8 +364,9 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
   else if (alpha_func != 1)
     put(t, "  if (!(floor(prev.a * 255.0 + 0.5) %s pica_alpha_ref)) discard;\n",
         kAlphaOps[alpha_func & 7]);
-  if (tag_check)
+  if (count == kCountTagged)
     put(t, "  if (texelFetch(pica_tag_map, ivec2(gl_FragCoord.xy), 0).r < 0.5) discard;\n");
+  if (zero_stage < 6) put(t, "  if (pica_zero) discard;\n");
   put(t, "  pica_colour = %s;\n  pica_tag = vec4(pica_tag_value);\n}\n",
       c.fog ? "pica_fog(prev)" : "prev");
   *source = t.p;

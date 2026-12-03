@@ -42,14 +42,14 @@ class Cache {
   // when GL does not compile or link a stage or the pipeline does not validate (a failure of
   // ours, not the game's: the info log goes to stderr). Needs a current GLES 3.1 context.
   // `alpha_func` as pica::combiner_glsl() takes it, part of the key (card 075), and so is
-  // `tag_check` (round 118: the program that counts the fragments that would read an alpha left
-  // unknown, pica::combiner_glsl()). Round 126: a stage program is made once per cache, the
+  // `count` (pica::kCountNone, or a program that only counts fragments, pica::combiner_glsl()).
+  // Round 126: a stage program is made once per cache, the
   // vertex one per vertex shader, the fragment one per fragment source, however many pipelines
   // share it. With a binary directory set (set_binary_dir) a stage program is loaded from its
   // saved binary when there is one, and `vs` is compiled only when its program has to be linked
   // from source.
   uint32_t get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t vs,
-               const char* textures, Program* program, uint8_t alpha_func, bool tag_check,
+               const char* textures, Program* program, uint8_t alpha_func, uint8_t count,
                vshader::Cache* vs_cache);
   // How many pipelines were made.
   uint32_t size() const { return n_; }
