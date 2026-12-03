@@ -102,3 +102,23 @@ A save is refused by name, at that frame, while anything the state does not hold
 
 A refusal never ends the run and never leaves a directory. The real program is refused today
 (VRAM, APT, HID, DSP, FS are all in use by frame 300); round 183 stores the services.
+
+## Checking on the RG DS
+
+The host runs under qemu-user, which refuses the seccomp filter; on the RG DS the net is on.
+With the guest from `tools/build-guest.sh` and the programs from `tests/guest/build.sh`, in a
+directory under `/data/local/tmp/oot3ds/` (adb as in `AGENTS.md` §1):
+
+```
+for p in t_state_kinds t_state_memory; do
+  ./guest $p.elf --gx-hash 1 >$p.full 2>&1; echo "$p $?"                              # 0
+  for k in 1 2 3 4 5; do
+    rm -rf $p.$k; ./guest $p.elf --gx-hash 1 --state-save-at $k $p.$k >$p.$k.save 2>&1
+    ./guest $p.elf --gx-hash 1 --state-load $p.$k >$p.$k.load 2>&1; echo "$p $k $?"   # 0
+  done
+done
+```
+
+Then on the host, per program and k, the comparison of `tests/guest/state.sh`: the lines of
+`.full` after `guest: enter` must equal the lines of `.k.save` after `guest: enter` up to
+`guest: STATE saved`, followed by the lines of `.k.load` after `guest: STATE loaded`.
