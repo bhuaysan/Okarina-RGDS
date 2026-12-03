@@ -281,6 +281,8 @@ int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t lat
 int64_t queue_margin(int native);                         // app.cpp
 int64_t picture_spacing(unsigned lever);                  // app.cpp, ROADMAP item 111
 bool top_fills_panel(unsigned lever);                     // app.cpp, ROADMAP item 111 (b)
+int resolve_lever(int given);                             // app.cpp, ROADMAP D46
+int resolve_native(int given);                            // app.cpp, ROADMAP D46
 int pick_window_config(const EGLint (*rgba)[4], int n);  // app.cpp
 int late_cause(int64_t target, int64_t latency, int64_t period, const int64_t t[5],
                int64_t* delay);  // app.cpp, ROADMAP item 109
@@ -325,8 +327,8 @@ struct Args {
   const char* input = "";                    // round 150: the input script's name; "" = none
   int counter = 0;                           // round 150: --ei counter
   int place = 0;                             // round 155: --ei place
-  int lever = 0;                             // --ei lever (ROADMAP D39)
-  int native = 0;                            // --ei native (ROADMAP item 109)
+  int lever = 0;                             // --ei lever (ROADMAP D39); -1: not given (Main.java)
+  int native = 0;                            // --ei native (ROADMAP item 109); -1: not given
   const char* state = "";                    // --es state (ROADMAP item 131)
 };
 
@@ -1599,6 +1601,43 @@ int main(int argc, char** argv) {
     stop();
     const char* text = slurp(log);
     check(strstr(text, "fake guest: lever 8\n") != nullptr, "--ei lever 8 is not the guest's --lever 8");
+  } else if (strcmp(g_case, "defaults") == 0) {
+    // ROADMAP D46: without --ei native and --ei lever (Main.java passes -1) the app runs 2x with
+    // the top on the whole panel; a value given replaces its default whole.
+    check(resolve_native(-1) == 2 && resolve_lever(-1) == 8, "the defaults are not native 2 and lever 8");
+    check(resolve_native(0) == 0 && resolve_native(1) == 1 && resolve_native(2) == 2 &&
+              resolve_lever(0) == 0 && resolve_lever(4) == 4 && resolve_lever(1) == 1,
+          "a value given is not kept as it is");
+    char log[1300];
+    snprintf(log, sizeof log, "%s/guest.log", g_files);
+    Args a;
+    a.lever = -1;
+    a.native = -1;
+    start(a);
+    const char* end = fake::log_wait("END ", 5000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    check(targets::native_screens && targets::twice_screens, "no extras: not 2x");
+    check(fake::log_lines("present top screen on display 2 surface 640x480 image 800x480 at x=0 "
+                          "y=0 size 640x480") == 1,
+          "no extras: the 2x top does not fill its 640x480 surface");
+    stop();
+    check(strstr(slurp(log), "fake guest: lever 8\n") != nullptr, "no extras: not the guest's --lever 8");
+    targets::native_screens = targets::twice_screens = false;
+    // An explicit lever 0 gives the letterboxed top at 2x.
+    const int from = fake::log_count();
+    Args b;
+    b.lever = 0;
+    b.native = -1;
+    start(b);
+    end = fake::log_wait("END ", 5000, from);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the lever 0 run did not end ok");
+    check(targets::twice_screens, "--ei lever 0 alone turned 2x off");
+    check(fake::log_wait("present top screen on display 2 surface 640x480 image 800x480 at x=0 "
+                         "y=48 size 640x384", 0, from) != nullptr,
+          "--ei lever 0 did not give the letterboxed 2x top");
+    for (int i = 0; i < 100 && running(); ++i) usleep(10000);
+    stop();
+    targets::native_screens = targets::twice_screens = false;
   } else if (strcmp(g_case, "native-layout") == 0) {
     // --ei native 1 sets the renderer's switch (targets.h) and the screens, now at the panels'
     // size (the fake's textures 384x640 and 480x640), are drawn 1:1 at the ship layout's places;
@@ -1683,8 +1722,9 @@ int main(int argc, char** argv) {
           "the top screen is not placed 320x192 on a 320x240 surface");
     check(fake::blit_draws(-1, -1, -1, -1, 1) == 0, "a 1x blit onto a smaller place was reduced");
   } else if (strcmp(g_case, "native-off") == 0) {
-    // Any --ei native but 1 and 2 leaves the switches off, as no extra does: 3 and -1, one run each.
-    static const int kOff[] = {3, -1};
+    // Any --ei native but 1 and 2 leaves the switches off: 3 and 0, one run each (-1 is "not given",
+    // the default of D46, case "defaults").
+    static const int kOff[] = {3, 0};
     for (const int value : kOff) {
       Args a;
       a.native = value;

@@ -33,11 +33,14 @@
 //            for 3 s) and any core; 1 nice -16, the sink's AudioTrack thread's value; 2 the render
 //            thread alone on core 3, the guest on cores 0-2; 3 both (default PLACE)
 //   lever    the guest's experimental levers (ROADMAP D39, item 118), one bit each, passed on as
-//            the guest's --lever <mask> (runtime/hle/ipc.h kLever*); 0 passes nothing (default 0)
+//            the guest's --lever <mask> (runtime/hle/ipc.h kLever*); 0 passes nothing. A mask given
+//            is the whole mask and replaces the default (ROADMAP D46): the default is 8, the top on
+//            the whole panel (item 111 (b)); --ei lever 0 gives the letterboxed top (default 8)
 //   native   1: the screens rendered at the panels' own size, 640x384 and 640x480, and presented
 //            1:1 (ROADMAP item 109, runtime/pica/replay/targets.h); 2: each at twice its 3DS size,
 //            800x480 and 640x480, the top box-filtered to its 640x384 place (item 111, D45,
-//            app/jni/blit.h); any other value: 1x (default 0)
+//            app/jni/blit.h); any other value, 0 included: 1x (default 2, ROADMAP D46: 2x with the
+//            top on the whole panel; --ei native 0 --ei lever 0 is the picture before it)
 // and (am start ... --es <name> <value>; round 079), each a plain file or directory name in the
 // app's private files directory, never a path (AGENTS.md section 1, Device; app/push-game.sh puts
 // the files there):
@@ -287,7 +290,7 @@ public final class Main extends Activity {
               text(i, "romfs", ""), text(i, "save", "save"), text(i, "input", ""),
               text(i, "fault", ""), i.getIntExtra("quiet", 5000), i.getIntExtra("skip", SKIP),
               i.getIntExtra("counter", 0), i.getIntExtra("place", PLACE),
-              i.getIntExtra("lever", 0), i.getIntExtra("native", 0), text(i, "state", ""));
+              i.getIntExtra("lever", -1), i.getIntExtra("native", -1), text(i, "state", ""));
         poll.postDelayed(check, 1000);
     }
 
