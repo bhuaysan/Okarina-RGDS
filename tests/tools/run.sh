@@ -779,4 +779,18 @@ else
   echo "FAIL: the loop's guards:"; sed 's/^/      /' "$FIX/loop-falsify.txt" | tail -n 12; fail=1
 fi
 
+# tools/loop/start.sh against a fake tmux: a package dir with a space and a dot starts one session
+# named oot-loop-<name with both turned into ->, running loop.py on that package (the first version's
+# `tr` range '_-\n' was invalid and ended the script before tmux).
+LS="$FIX/loop-start"; rm -rf "$LS"; mkdir -p "$LS/bin" "$LS/my pkg.2/tasks"
+printf -- '---\ntitle: t\nkind: plain\ndone-when: true\nfiles: src/*\n---\nDo it.\n' >"$LS/my pkg.2/tasks/001-t.md"
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" >>"%s/tmux.args"\n[ "$1" = has-session ] && exit 1\nexit 0\n' "$PWD/$LS" >"$LS/bin/tmux"
+chmod +x "$LS/bin/tmux"
+if PATH="$PWD/$LS/bin:$PATH" sh tools/loop/start.sh "$LS/my pkg.2" >"$LS/out.txt" 2>&1 &&
+   grep -qx 'oot-loop-my-pkg-2' "$LS/tmux.args" && grep -q "loop.py run '.*/my pkg.2'" "$LS/tmux.args"; then
+  echo "ok:   tools/loop/start.sh names the tmux session from the package and runs loop.py on it (fake tmux)"
+else
+  echo "FAIL: tools/loop/start.sh with a fake tmux:"; sed 's/^/      /' "$LS/out.txt" "$LS/tmux.args" 2>/dev/null | tail -n 12; fail=1
+fi
+
 area_done tools
