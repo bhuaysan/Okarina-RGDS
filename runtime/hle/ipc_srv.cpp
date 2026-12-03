@@ -28,13 +28,7 @@ constexpr ServiceEntry kServices[] = {
     {"y2r:u", 5, kServiceY2r},   // round 135: on the wake-up from the Home Menu
 };
 
-// The services GetServiceHandle has handed a session of, one bit per ServiceId: a savestate
-// refuses while one whose state it does not store yet was opened (state.cpp). Never cleared.
-uint32_t g_opened = 0;
-
 }  // namespace
-
-bool srv_service_opened(uint32_t id) { return (g_opened >> id & 1) != 0; }
 
 const char* service_name(uint32_t id) {
   switch (id) {
@@ -93,7 +87,6 @@ void srv_request(uint32_t* cmd) {
         if (e.length != length || __builtin_memcmp(e.name, name, length) != 0) continue;
         KObject* s = object_new(ObjKind::session);
         s->a = e.id;
-        g_opened |= 1u << e.id;
         cmd[0] = ipc_header(5, 1, 2);
         cmd[1] = 0;
         cmd[2] = 0;

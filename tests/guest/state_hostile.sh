@@ -49,8 +49,10 @@ open(sys.argv[2]+'/guest.bin','wb').write(d)" "$SRC" "$T/$1" "$2" "$3" "$4" "$5"
 }
 # judge <name> <what> <reason>: load $T/<name>; it must end by name, its FAIL line with <reason>.
 judge() {
+  # Its own empty save directory: a load copies the state's save files there.
+  mkdir -p "$T/$1.sd"
   # shellcheck disable=SC2086
-  (ulimit -c 0; sh tools/run-guest.sh "$img" 30 "$G" --gx-hash 1 $ARGS --state-load "$T/$1" >"$T/$1.log" 2>&1)
+  (ulimit -c 0; sh tools/run-guest.sh "$img" 30 "$G" --gx-hash 1 $ARGS --save-dir "$T/$1.sd" --state-load "$T/$1" >"$T/$1.log" 2>&1)
   rc=$?
   if [ "$rc" -eq 2 ] && grep -a '^guest: FAIL state-load: ' "$T/$1.log" | grep -aqF -- "$3" &&
      ! grep -aq '^debug: \|^guest: STATE loaded' "$T/$1.log"; then
@@ -90,7 +92,8 @@ hostile stack_top 8 1 324 0x50000000 "a thread's stack top outside guest memory"
 # (whose c would be a host descriptor).
 hostile block_size 4 5 8 0x50000000 "a memory block larger than the shared-block area" "memory block 5 has the size 0x50000000"
 hostile block_at 4 5 12 0x10001000 "a memory block mapped where no range is" "memory block 5 is mapped at 0x10001000"
-hostile session 4 2 8 4 "an fs file session" "object 2 is a session of service 4"
+hostile session 4 2 8 4 "an fs file session no OpenFile made" "object 2 is an fs:USER file no OpenFile could have left"
+hostile service 4 2 8 11 "a session of a service srv: does not hand out" "object 2 is a session of service 11"
 # MEMORY: the linear heap's end below the stored linear range 0x14000000+0x3000, and unaligned.
 hostile linear_low 3 0 4 0x14001000 "the linear heap's end below a stored linear range" "range 0x14000000+0x3000 is not one a run could have mapped"
 hostile linear_odd 3 0 4 0x14003800 "the linear heap's end not page-aligned" "the linear heap's end 0x14003800"
@@ -183,4 +186,43 @@ while at < len(d):
     at+=8+n
 open(sys.argv[2],'wb').write(d)" "$SRC" "$T/dsp_count/guest.bin"
 judge dsp_count "23 DSPINPUT records" "fewer DSPINPUT records than the DSP has inputs"
+# fs:USER (record 16, StateFs: 16 u64 archive handles, then the next one at 128; 17, StateFsFile:
+# the session's object index, then at 8 its name) and y2r:u (18): t_state_services at frame 3,
+# with /st.bin open for writing (object 7) and the RomFS open (object 8). A case that changes
+# the state's directory copies it whole first (hostile() writes only guest.bin).
+source_state fs t_state_services 3
+cp "$T/fs/savedata/st.bin" "$T/st.bin.keep"
+withsave() { mkdir -p "$T/$1/savedata" && cp "$T/st.bin.keep" "$T/$1/savedata/st.bin"; }
+hostile fs_archive 16 0 0 7 "an archive handle OpenArchive has not handed out yet" "the fs:USER record is malformed"
+hostile fs_next 16 0 128 0 "the next archive handle 0" "the fs:USER record is malformed"
+withsave fsfile_name; hostile fsfile_name 17 0 8 0x2f2e2e2f "a save file named /../" "an FSFILE record is malformed"
+withsave fsfile_object; hostile fsfile_object 17 0 0 8 "the RomFS session named as a save file" "an FSFILE record is malformed"
+withsave fs_flags; hostile fs_flags 4 8 8,12,16 4,12,0 "the RomFS opened for writing" "object 8 is an fs:USER file no OpenFile could have left"
+hostile y2r_flag 18 0 0 2 "the y2r:u driver flag 2" "the y2r:u record is malformed"
+# The open save file's FSFILE record dropped: its session would write to a stored descriptor.
+mkdir -p "$T/fs_unnamed/savedata" && cp "$T/st.bin.keep" "$T/fs_unnamed/savedata/st.bin"
+python3 -c "
+import struct,sys
+d=bytearray(open(sys.argv[1],'rb').read()); at=24
+while at < len(d):
+    t,n=struct.unpack_from('<II',d,at)
+    if t == 17: del d[at:at+8+n]; break
+    at+=8+n
+open(sys.argv[2],'wb').write(d)" "$SRC" "$T/fs_unnamed/guest.bin"
+judge fs_unnamed "an open save file without its name" "object 7 is an fs:USER file no OpenFile could have left"
+# The state's save files: the open one missing; a name OpenFile could not have made.
+mkdir -p "$T/fs_missing" && cp "$SRC" "$T/fs_missing/guest.bin" && mkdir -p "$T/fs_missing/savedata"
+judge fs_missing "an open save file not among its save files" "an open save file (FSFILE) is not in the state's savedata/"
+mkdir -p "$T/fs_badname" && cp -R "$T/fs/." "$T/fs_badname/" && : >"$T/fs_badname/savedata/a b"
+judge fs_badname "a save file named 'a b'" "the state's savedata/ holds something OpenFile could not have made"
+# A --save-dir that already holds a save file: the load would mix the two; nothing is copied.
+mkdir -p "$T/fs_full.sd/savedata" && echo keep >"$T/fs_full.sd/savedata/other.bin" && cp -R "$T/fs/." "$T/fs_full/"
+judge fs_full "a --save-dir holding a save file" "--save-dir's savedata/ holds files"
+if [ "$(cat "$T/fs_full.sd/savedata/other.bin")" != keep ] || [ -e "$T/fs_full.sd/savedata/st.bin" ]; then
+  echo "FAIL: fs_full: the refused load changed the --save-dir"; fail=1
+fi
+# The RomFS open and no --romfs given to the load.
+cp -R "$T/fs/." "$T/fs_romfs/"
+ARGS=
+judge fs_romfs "the RomFS open and no --romfs" "the state has the RomFS open: give --romfs"
 if [ "$fail" -eq 0 ]; then echo "STATE-HOSTILE: PASS $checks checks"; else echo "STATE-HOSTILE: FAIL"; exit 1; fi

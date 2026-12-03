@@ -4,8 +4,9 @@
 // main loop's HOME handler sub_0031BEBC, through 0x002DB3B8, unless it is open already) and
 // closes it at the next HOME (0x002DB500); it converts nothing in the frames seen. Only what
 // the game's own run has asked for is answered.
-// HLE-STATUS [y2r:u] partial: PingProcess, DriverInitialize, DriverFinalize; no conversion
+// HLE-STATUS [y2r:u] partial: PingProcess, DriverInitialize, DriverFinalize; no conversion; savestate: stored
 #include "ipc.h"
+#include "state.h"
 
 #include "svc_handlers.h"
 
@@ -46,3 +47,8 @@ void y2r_request(uint32_t* cmd) {
       hle_stop("service y2r:u command 0x%08x", unsigned(cmd[0]));
   }
 }
+
+// --- savestates (state.h, docs/savestate.md): the driver's flag is all y2r:u keeps -----------
+void y2r_state_save(StateY2r* s) { s->driver = g_driver; }
+const char* y2r_state_check(const StateY2r& s) { return s.driver <= 1 ? nullptr : "the y2r:u record is malformed"; }
+void y2r_state_load(const StateY2r& s) { g_driver = s.driver != 0; }

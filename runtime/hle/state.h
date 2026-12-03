@@ -64,6 +64,16 @@ struct StateDspInput {   // one of the DSP's 24 inputs (ipc_dsp.cpp DspInput); 2
   int32_t history[9];       // cur, prev, hist1, hist2, simple_y1, biquad x1, x2, y1, y2
   uint32_t pad[3];
 };
+struct StateFs {   // ipc_fs.cpp: the open archives' handles (0: none), the next handle
+  uint64_t archives[16], archive_next;
+};
+struct StateFsFile {   // ipc_fs.cpp: an open save file's session (an object index) and its name
+  uint32_t object, pad;
+  char name[256];      // "/" and the name, NUL-terminated
+};
+struct StateY2r {   // ipc_y2r.cpp: DriverInitialize answered, DriverFinalize not yet
+  uint32_t driver;
+};
 struct StateGx {   // ipc_hid.cpp: the --gx-hash fingerprint
   uint64_t hash;
   uint32_t lists, pad;
@@ -128,7 +138,6 @@ void linear_heap_end_set(uint32_t end);                             // svc_memor
 // service: a range a service maps itself (DSP memory) that the state may hold, or len 0.
 const char* memory_state_made_check(const StateRange* r, uint32_t n, const StateObject* objects,
                                     uint32_t objects_n, uint32_t linear_next, StateRange service);
-bool srv_service_opened(uint32_t id);                               // ipc_srv.cpp
 void gsp_state_account();                                           // ipc_gsp.cpp
 const char* gsp_state_refusal();   // completions pending: never at a pair
 void gsp_state_save(StateGsp* s);
@@ -153,6 +162,18 @@ const char* dsp_state_check(const StateDsp& s, const StateDspInput* inputs, cons
                             uint32_t n);
 void dsp_state_load(const StateDsp& s, const StateDspInput* inputs, KObject* const* objects);
 bool dsp_state_memory(const StateDsp& s, uint32_t* addr, uint32_t* len);   // mapped: DSP memory
+const char* fs_savedata_dir();                                      // ipc_fs.cpp
+bool fs_save_name_ok(const char* name);   // "/" and a name OpenFile admits
+void fs_state_save(StateFs* s);
+uint32_t fs_state_files(StateFsFile* out, uint32_t max);   // the open save files (indices numbered)
+const char* fs_state_check(const StateFs& s, const StateFsFile* files, uint32_t files_n,
+                           const StateObject* objects, uint32_t n);
+// After the save files are in --save-dir: every open one reopened with its flags.
+const char* fs_state_load(const StateFs& s, const StateFsFile* files, uint32_t files_n,
+                          KObject* const* objects, uint32_t n);
+void y2r_state_save(StateY2r* s);                                   // ipc_y2r.cpp
+const char* y2r_state_check(const StateY2r& s);
+void y2r_state_load(const StateY2r& s);
 bool capture_active();                                              // capture.cpp
 uint32_t svc_net_sites_seen();                                      // runtime/guest/trap.cpp
 extern "C" [[noreturn]] void guest_resume(uint32_t entry);          // runtime/guest/entry.s
