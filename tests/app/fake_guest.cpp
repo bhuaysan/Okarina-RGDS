@@ -26,6 +26,10 @@
 //           and the guest ends (exit 7), else refused by a "guest: STATE load refused" line.
 //           With --state-load <dir> it starts at fake.txt's frame (attach's first frame).
 //   states-refuse  as states, but every save is refused as the guest refuses a module in use
+//   states-slow  falsify round 186: as states, but a load request is answered only 1.5 s after it
+//           is taken, publishing nothing meanwhile (the app's turns go on by their timeouts)
+//   states-load-exit3  falsify round 186: as states, but after answering a load kStateLoading the
+//           guest ends with exit 3 (a STOP), not 7: the app must not start a run from the state
 // Round 150: with --record-input <file> (the app's recording of an owner's play) it writes the
 // line "# fake guest record" into that file, as the guest makes it, and names it in its log.
 // Item 131: --state-load and --state-saves are named in its log ("fake guest: state-load <dir>",
@@ -66,7 +70,8 @@ void remove_state(const char* dir) {
 
 // The app's request at frame k, answered as the guest answers it; the exit code when the guest
 // ends here (7 for a load, 5 or 6 when the app stops or is gone during the ask), else 0.
-int state_request(boundary::Map& m, uint32_t k, uint32_t* answered, bool refuse) {
+int state_request(boundary::Map& m, uint32_t k, uint32_t* answered, bool refuse, bool slow_load = false,
+                  bool load_exit3 = false) {
   char dir[boundary::kStatePathBytes];
   const uint32_t w = boundary::load_state_request(*m.control, dir);
   if (w == 0 || (w >> 8) == *answered) return 0;
@@ -116,8 +121,14 @@ int state_request(boundary::Map& m, uint32_t k, uint32_t* answered, bool refuse)
     boundary::answer_state(m, w, boundary::kStateRefused);
     return 0;
   }
+  if (slow_load) usleep(1500000);
   fprintf(stderr, "guest: STATE load of %s at frame %u: the app starts the guest from it\n", dir, k);
   boundary::answer_state(m, w, boundary::kStateLoading);
+  if (load_exit3) {
+    fprintf(stderr, "guest: STOP fake: ended after taking the load\n");
+    boundary::set_state(m, boundary::kStopped, 3);
+    return 3;
+  }
   boundary::set_state(m, boundary::kStopped, 7);
   fprintf(stderr, "guest: END the app asked for a load of %s after %u frames\n", dir, k);
   return 7;
@@ -183,7 +194,9 @@ int main(int argc, char** argv) {
   const bool threads = strcmp(mode, "sound-threads") == 0;
   const bool sound = strcmp(mode, "sound") == 0 || threads;
   const bool refuse = strcmp(mode, "states-refuse") == 0;
-  const bool states = strcmp(mode, "states") == 0 || refuse;
+  const bool slow_load = strcmp(mode, "states-slow") == 0;
+  const bool load_exit3 = strcmp(mode, "states-load-exit3") == 0;
+  const bool states = strcmp(mode, "states") == 0 || refuse || slow_load || load_exit3;
   uint32_t answered = 0;
   for (int i = 0; threads && i < 2; ++i) {
     pthread_t t;
@@ -198,7 +211,7 @@ int main(int argc, char** argv) {
   for (uint32_t k = first; k < frames; ++k) {
     if (states) {
       usleep(20000);
-      if (const int code = state_request(m, k, &answered, refuse); code != 0) return code;
+      if (const int code = state_request(m, k, &answered, refuse, slow_load, load_exit3); code != 0) return code;
     }
     if (slow) usleep(150000);  // longer than the 100 ms wait: the app times out between frames
     if (paced) {

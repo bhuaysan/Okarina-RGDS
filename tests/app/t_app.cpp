@@ -204,6 +204,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <atomic>
+
 #include <EGL/egl.h>
 #include <jni.h>
 
@@ -221,6 +223,7 @@ extern "C" jlong Java_dev_oot3dnative_app_Main_start(
 extern "C" void Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_oot3dnative_app_Input_thumb(JNIEnv*, jclass, jint, jboolean);  // item 131
 extern "C" void Java_dev_oot3dnative_app_Input_pad(JNIEnv*, jclass, jint);
+extern "C" void Java_dev_oot3dnative_app_Input_stick(JNIEnv*, jclass, jfloat, jfloat);  // falsify round 186
 extern "C" jstring Java_dev_oot3dnative_app_Main_note(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_oot3dnative_app_Input_touch(JNIEnv*, jclass, jboolean, jfloat, jfloat);
 extern "C" void Java_dev_oot3dnative_app_Input_mark(JNIEnv*, jclass);
@@ -2665,6 +2668,161 @@ int main(int argc, char** argv) {
     check(bad != nullptr, "a state name with a path was not refused");
     for (int i = 0; i < 100 && running(); ++i) usleep(10000);
     stop();
+  } else if (strcmp(g_case, "state-load-busy") == 0) {
+    // Falsify round 186: a save and a second load asked while the guest has not answered a load
+    // yet (the guest takes 1.5 s, publishing nothing) are both refused by name; the first load
+    // still restarts exactly once, and the refused save did not replace the state.
+    Args a;
+    a.image = "states-slow";
+    a.frames = 200;
+    start(a);
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame");
+    chord();
+    const char* saved = fake::log_wait("state: saved: ", 5000);
+    char want[1400];
+    snprintf(want, sizeof want, "state: saved: %s/states/quick at frame ", g_files);
+    check(saved != nullptr && strncmp(saved, want, strlen(want)) == 0, "no first save");
+    const unsigned at = saved != nullptr ? unsigned(atoi(saved + strlen(want))) : 0;
+    int from = fake::log_count();
+    pad(4);
+    chord();
+    pad(0);
+    check(fake::log_wait("state: load of ", 3000, from) != nullptr, "the load was not asked");
+    from = fake::log_count();
+    chord();  // a save during the load
+    check(fake::log_wait("state: save refused: the last request is not answered yet", 1000, from) != nullptr,
+          "a save during an open load was not refused by name");
+    from = fake::log_count();
+    pad(4);
+    chord();  // a second load
+    pad(0);
+    check(fake::log_wait("state: load refused: the last request is not answered yet", 1000, from) != nullptr,
+          "a second load during an open load was not refused by name");
+    check(fake::log_wait("state: loading ", 5000) != nullptr, "the first load did not restart the run");
+    const char* end2 = nullptr;
+    int at1 = 0, at2 = 0;
+    check(fake::log_wait("END ", 0, 0, &at1) != nullptr &&
+              (end2 = fake::log_wait("END ", 8000, at1 + 1, &at2)) != nullptr && strncmp(end2, "END ok:", 7) == 0,
+          "the run from the state did not end ok");
+    check(fake::log_lines("guest started:") == 2 && fake::log_lines("state: loading ") == 1,
+          "not exactly one restart for the load");
+    char f[1400], text[64];
+    snprintf(f, sizeof f, "%s/states/quick/fake.txt", g_files);
+    snprintf(text, sizeof text, "fake state %u\n", at);
+    check(strcmp(slurp(f), text) == 0, "the refused save replaced the state");
+  } else if (strcmp(g_case, "state-load-input") == 0) {
+    // Falsify round 186: the UI thread goes on writing input while a load replaces the boundary
+    // (the old one unmapped, the new one made): no write into the unmapped page, the run from the
+    // state ends ok.
+    Args a;
+    a.image = "states";
+    a.frames = 60;
+    start(a);
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame");
+    chord();
+    check(fake::log_wait("state: saved: ", 5000) != nullptr, "no save");
+    const int from = fake::log_count();
+    // The load's chord pressed and released at once (chord() holds it 100 ms, by when the load
+    // has already restarted the run), so that the writes below span the restart.
+    pad(4);
+    thumb(0, true);
+    thumb(1, true);
+    thumb(1, false);
+    thumb(0, false);
+    pad(0);
+    // From here only the spinning thread calls into input.cpp (the UI thread's role).
+    static std::atomic<bool> spin{true};
+    pthread_t t;
+    pthread_create(&t, nullptr, [](void*) -> void* {
+      for (int i = 0; spin.load(); ++i)
+        Java_dev_oot3dnative_app_Input_stick(nullptr, nullptr, i & 1 ? 0.5f : 0.7f, 0.5f);
+      return nullptr;
+    }, nullptr);
+    int at_line = 0;
+    int at_loading = 0, at_stick = 0;
+    check(fake::log_wait("state: loading ", 5000, from, &at_loading) != nullptr, "no load");
+    check(fake::log_wait("input: stick ", 0, from, &at_stick) != nullptr && at_stick < at_loading,
+          "the input writes did not begin before the restart");
+    check(fake::log_wait("guest started:", 5000, from, &at_line) != nullptr &&
+              fake::log_wait("first frame shown", 5000, at_line) != nullptr,
+          "the run from the state showed no frame");
+    usleep(100000);
+    spin.store(false);
+    pthread_join(t, nullptr);
+    const char* end = fake::log_wait("END ", 8000, at_line);
+    check(end != nullptr && strncmp(end, "END ok:", 7) == 0, "the run from the state did not end ok");
+  } else if (strcmp(g_case, "state-stale-chord") == 0) {
+    // Falsify round 186: a chord after a run's end (the activity still shows its last frame) is
+    // not taken by the next run: that run neither saves over states/quick nor loads it.
+    Args a;
+    a.image = "states";
+    a.frames = 5;
+    start(a);
+    check(fake::log_wait("END ", 5000) != nullptr, "the first run did not end");
+    for (int i = 0; i < 100 && running(); ++i) usleep(10000);
+    chord();  // L3+R3 after the end
+    stop();
+    const int from = fake::log_count();
+    a.frames = 30;
+    start(a);
+    const char* end = fake::log_wait("END ", 8000, from);
+    check(end != nullptr && strncmp(end, "END ok:", 7) == 0, "the second run did not end ok");
+    check(fake::log_wait("state: save of ", 0, from) == nullptr && fake::log_wait("state: saved", 0, from) == nullptr,
+          "a chord of the earlier run saved in the next run");
+    char d[1300];
+    snprintf(d, sizeof d, "%s/states/quick", g_files);
+    struct stat st;
+    check(stat(d, &st) != 0, "a state was written though no chord was pressed in this run");
+  } else if (strcmp(g_case, "state-load-exit3") == 0) {
+    // Falsify round 186: a guest that took the load (kStateLoading) but ended by another code
+    // than 7 starts no run from the state.
+    Args a;
+    a.image = "states-load-exit3";
+    a.frames = 60;
+    start(a);
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame");
+    chord();
+    check(fake::log_wait("state: saved: ", 5000) != nullptr, "no save");
+    pad(4);
+    chord();
+    pad(0);
+    const char* end = fake::log_wait("END ", 8000);
+    check(end != nullptr && strstr(end, "guest exit 3") != nullptr, "the guest's exit 3 is not on the END line");
+    for (int i = 0; i < 100 && running(); ++i) usleep(10000);
+    check(!running(), "the run goes on");
+    check(fake::log_lines("guest started:") == 1 && fake::log_lines("state: loading ") == 0,
+          "a run was started from the state after a guest that did not end with 7");
+  } else if (strcmp(g_case, "state-load-bad-renderer") == 0) {
+    // Falsify round 186: the guest takes a load whose renderer.bin the session cannot read (it
+    // checks only that the file is there): the run from the state ends at its start by name, with
+    // a note for the player; no guest is started for it.
+    Args a;
+    a.image = "states";
+    a.frames = 60;
+    start(a);
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame");
+    chord();
+    check(fake::log_wait("state: saved: ", 5000) != nullptr, "no save");
+    note();
+    char f[1400];
+    snprintf(f, sizeof f, "%s/states/quick/renderer.bin", g_files);
+    put_file(f, "not a renderer state at all\n");
+    const int from = fake::log_count();
+    pad(4);
+    chord();
+    pad(0);
+    int at1 = 0;
+    check(fake::log_wait("END ", 5000, from, &at1) != nullptr, "the first run did not end");
+    const char* end = fake::log_wait("END ", 5000, at1 + 1);
+    check(end != nullptr && strstr(end, "END FAIL") != nullptr &&
+              strstr(end, "start-up: the state's renderer part could not be loaded") != nullptr,
+          "an unreadable renderer.bin did not end the run from the state by name");
+    check(fake::log_lines("guest started:") == 1, "a guest was started without the renderer's part");
+    const char* n = note();
+    check(n != nullptr && strncmp(n, "load refused: ", 14) == 0 && strstr(n, "/states/quick") != nullptr,
+          "no note names the refused load");
+    for (int i = 0; i < 100 && running(); ++i) usleep(10000);
+    check(!running(), "the run did not end");
   } else if (strncmp(g_case, "save-", 5) == 0 || strncmp(g_case, "shader-", 7) == 0) {
     // Round 128 (blocker 94): the save and shader-cache directories are the app's own and 0700.
     const bool save = g_case[0] == 's' && g_case[1] == 'a';
