@@ -187,6 +187,10 @@
 //                 on, and once it has ended names the stop and the replay's line; a run that
 //                 reaches its frames ends with "The run ended: " and why; an older run's
 //                 number gets null
+//   state-load-after-stop  a player's run stopped by the renderer waits: running() false, ended()
+//                 with the hint, a save refused by note, SELECT+L3+R3 starts a run from the state
+//   state-load-after-end-none  the same wait without a state: the load refused by note; a
+//                 measured run does not wait
 // Every case: no EGL misuse (tests/app/fake.h, egl_misuse).
 #include <dirent.h>
 #include <errno.h>
@@ -2823,6 +2827,80 @@ int main(int argc, char** argv) {
           "no note names the refused load");
     for (int i = 0; i < 100 && running(); ++i) usleep(10000);
     check(!running(), "the run did not end");
+  } else if (strcmp(g_case, "state-load-after-stop") == 0) {
+    // Device log 2026-12-03: after a renderer's stop SELECT+L3+R3 did nothing, the screens stayed
+    // frozen. Now the ended run waits for the load chord: running() is false and ended() names the
+    // stop with the hint; a save chord is refused by note; the load starts a guest from the state
+    // and the run goes on again (running() true, ended() null).
+    fake::stop_at_frame(60);
+    Args a;
+    a.image = "states";
+    a.frames = 2000;
+    start(a);
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame");
+    chord();
+    const char* saved = fake::log_wait("state: saved: ", 5000);
+    char want[1400];
+    snprintf(want, sizeof want, "state: saved: %s/states/quick at frame ", g_files);
+    const unsigned at = saved != nullptr ? unsigned(atoi(saved + strlen(want))) : 999;
+    check(at < 60, "the save came after the stop's frame");
+    const char* end = fake::log_wait("END ", 8000);
+    check(end != nullptr && strncmp(end, "END FAIL", 8) == 0, "the run did not end at the stop");
+    for (int i = 0; i < 200 && running(); ++i) usleep(10000);
+    check(!running(), "running() is true after the stop");
+    const char* why = ended();
+    check(why != nullptr && strstr(why, "The game stopped") == why &&
+              strstr(why, "SELECT+L3+R3 loads the last state") != nullptr,
+          "ended() does not name the stop with the load's hint");
+    fake::stop_at_frame(-1);
+    note();
+    chord();  // L3+R3: a save, with no game left
+    const char* n = nullptr;
+    for (int i = 0; i < 200 && (n = note()) == nullptr; ++i) usleep(10000);
+    check(n != nullptr && strncmp(n, "save refused: the run has ended", 31) == 0,
+          "a save after the end was not refused by note");
+    const int from = fake::log_count();
+    pad(4);
+    chord();
+    pad(0);
+    check(fake::log_wait("state: loading ", 5000, from) != nullptr, "the load chord after the stop started no run");
+    int at_line = 0;
+    const char* second = fake::log_wait("guest started:", 5000, from, &at_line);
+    char st[1400];
+    snprintf(st, sizeof st, "state %s/states/quick", g_files);
+    check(second != nullptr && strstr(second, st) != nullptr, "no guest started from the state");
+    check(fake::log_wait("first frame shown", 5000, at_line) != nullptr, "the loaded run showed no frame");
+    check(running(), "running() is false in the run from the state");
+    check(ended() == nullptr, "ended() still gives the old line in the run from the state");
+    stop();
+  } else if (strcmp(g_case, "state-load-after-end-none") == 0) {
+    // The same wait with no state saved: the load is refused by note and the run stays ended
+    // until the activity ends it (stop() returns). A measured run does not wait at all.
+    Args a;
+    a.image = "states";
+    a.frames = 5;
+    start(a);
+    check(fake::log_wait("END ", 5000) != nullptr, "the run did not end");
+    check(fake::log_wait("state: the run has ended; SELECT+L3+R3 loads ", 2000) != nullptr,
+          "the player's run does not wait for a load");
+    for (int i = 0; i < 200 && running(); ++i) usleep(10000);
+    note();
+    pad(4);
+    chord();
+    pad(0);
+    const char* n = nullptr;
+    for (int i = 0; i < 200 && (n = note()) == nullptr; ++i) usleep(10000);
+    check(n != nullptr && strncmp(n, "load refused: no state saved in ", 32) == 0,
+          "a load with no state was not refused by note");
+    check(!running() && fake::log_lines("guest started:") == 1, "a run was started with no state");
+    stop();
+    const int from = fake::log_count();
+    a.measure = 1;
+    a.frames = 5;
+    start(a);
+    check(fake::log_wait("END ", 5000, from) != nullptr, "the measured run did not end");
+    usleep(200000);
+    check(fake::log_wait("state: the run has ended", 0, from) == nullptr, "a measured run waits for a load");
   } else if (strncmp(g_case, "save-", 5) == 0 || strncmp(g_case, "shader-", 7) == 0) {
     // Round 128 (blocker 94): the save and shader-cache directories are the app's own and 0700.
     const bool save = g_case[0] == 's' && g_case[1] == 'a';

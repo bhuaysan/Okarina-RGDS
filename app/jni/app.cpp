@@ -137,7 +137,12 @@ std::atomic<bool> g_quit{false}, g_running{false};
 // Round 118: how the run ended, in a line for the player (Main.java shows it on the lower panel
 // once running() is false; the owner took a renderer's stop, whose screens stay frozen, for a
 // hang). Written by the render thread before g_running goes false, read by the UI thread after.
+// While g_ended is true it is also read: then both change only under g_note_mu.
 char g_end_text[400] = "";
+// The run has ended and its render thread waits for the player's SELECT+L3+R3 to start a run
+// from the last state (wait_for_load()): running() is false meanwhile, and ended() gives
+// g_end_text. Written under g_note_mu.
+std::atomic<bool> g_ended{false};
 // Round 150 (ROADMAP item 110, counter.h): R3's counter of new pictures a second. g_counter is
 // the UI thread's toggle (Input.java, counter()), read by the render thread at each present;
 // g_counter_allowed is false in a measurement run (--ei measure, --ei profile, --es input), where
@@ -2423,6 +2428,37 @@ void finish(Run& r) {
              r.ended[0] ? r.ended : "?");
 }
 
+// A player's run has ended (a renderer's or the guest's stop, a fault, its frames): the owner
+// took the frozen screens for a hang when SELECT+L3+R3 did nothing after a stop (device log
+// 2026-12-03, pica: STOP at frame 3796). The end line stays shown with a hint, and the render
+// thread waits here - its context, the last frame and the run's boundary file kept - for a load
+// chord: true when one asks for <files>/states/quick and that directory is there (the new run's
+// start checks its parts, and a start that fails ends back here); false when the activity ends
+// (g_quit). A save chord is refused with a note: no guest is left to save.
+bool wait_for_load() {
+  char dir[1300];
+  snprintf(dir, sizeof dir, "%s/states/%s", g_opt.files, kQuickState);
+  {
+    std::lock_guard<std::mutex> l(g_note_mu);
+    const size_t n = strlen(g_end_text);
+    snprintf(g_end_text + n, sizeof g_end_text - n, " (SELECT+L3+R3 loads the last state)");
+    g_ended.store(true);
+  }
+  LOG("state: the run has ended; SELECT+L3+R3 loads %s", dir);
+  while (!g_quit) {
+    const uint32_t want = g_state_want.exchange(0);
+    if (want == boundary::kStateSave) note("save refused: the run has ended, no game to save");
+    if (want == boundary::kStateLoad) {
+      struct stat st;
+      if (stat(dir, &st) == 0 && S_ISDIR(st.st_mode)) return true;
+      note("load refused: no state saved in %s", dir);
+    }
+    struct timespec t = {0, 20000000};
+    nanosleep(&t, nullptr);
+  }
+  return false;
+}
+
 void* run(void*) {
   GpuTimer gpu_timer;
   DisplayClock clock;  // round 130
@@ -2540,6 +2576,9 @@ void* run(void*) {
     LOG("END FAIL: start-up: an unknown fault");
     return nullptr;
   }
+  // A run the player plays (not measured, not profiled, no input script): after its end, a load
+  // chord starts a run from the last state (wait_for_load()).
+  const bool player = g_opt.measure_s <= 0 && g_opt.profile == 0 && g_opt.input[0] == '\0';
   // Item 131: --es state <name> starts the run from <files>/states/<name>; a load the guest took
   // (play(), the player's SELECT+L3+R3) ends this run and starts the next from that state - a
   // new guest (it cannot replace its threads in place, boundary.h "Savestates"), boundary file
@@ -2552,7 +2591,8 @@ void* run(void*) {
     play(r, display, context, screen, program, vao, gpu_timer, clock);
     finish(r);
     if (r.session != nullptr) session_close(r.session);  // its GL objects: the context is current
-    if (r.load_next[0] == '\0' || !r.ok || r.code != 7 || g_quit) {
+    const bool taken = r.load_next[0] != '\0' && r.ok && r.code == 7 && !g_quit;
+    if (!taken && (!player || g_quit || !wait_for_load())) {
       g_boundary = r.m;  // stop() unmaps it (also one create() left half made)
       break;
     }
@@ -2561,8 +2601,13 @@ void* run(void*) {
     input_attach(nullptr);
     if (r.m.base != nullptr) munmap(r.m.base, boundary::kFileBytes);
     if (r.m.fd >= 0) close(r.m.fd);
-    snprintf(from, sizeof from, "%s", r.load_next);
-    g_end_text[0] = '\0';
+    if (taken) snprintf(from, sizeof from, "%s", r.load_next);
+    else snprintf(from, sizeof from, "%s/states/%s", g_opt.files, kQuickState);
+    {
+      std::lock_guard<std::mutex> l(g_note_mu);
+      g_end_text[0] = '\0';
+      g_ended.store(false);
+    }
     note("loading %s: a new guest and renderer start from it", from);
   }
   // The last frame stays on both screens until the activity ends.
@@ -2674,6 +2719,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
   g_quit.store(false);
   g_quit_why.store("the activity ended");
   g_end_text[0] = '\0';
+  g_ended.store(false);
   g_state_want.store(0);  // a chord of an earlier run is not this run's
   {
     std::lock_guard<std::mutex> l(g_note_mu);
@@ -2723,14 +2769,16 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_oot3dnative_app_Main_note(JNIEnv* 
 
 extern "C" JNIEXPORT jboolean JNICALL Java_dev_oot3dnative_app_Main_running(JNIEnv*, jclass,
                                                                           jlong id) {
-  return uint64_t(id) == g_run_id && g_running.load() ? 1 : 0;
+  return uint64_t(id) == g_run_id && g_running.load() && !g_ended.load() ? 1 : 0;
 }
 
 // Round 118: how run `id` ended, a line for the player (g_end_text); null while it goes on, or
 // for a run that is not the current one.
 extern "C" JNIEXPORT jstring JNICALL Java_dev_oot3dnative_app_Main_ended(JNIEnv* env, jclass,
                                                                         jlong id) {
-  if (uint64_t(id) != g_run_id || g_running.load()) return nullptr;
+  if (uint64_t(id) != g_run_id) return nullptr;
+  std::lock_guard<std::mutex> l(g_note_mu);
+  if (g_running.load() && !g_ended.load()) return nullptr;
   return env->NewStringUTF(g_end_text);
 }
 

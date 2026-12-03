@@ -166,22 +166,31 @@ public final class Main extends Activity {
         @Override public void run() {
             if (!started) return;
             final String why = running(run) ? null : ended(run);
-            if (why == null) {
-                final String n = note(run);
-                if (n != null) {
-                    noteText.setText(n);
-                    noteText.setVisibility(View.VISIBLE);
-                    poll.removeCallbacks(hideNote);
-                    poll.postDelayed(hideNote, NOTE_MS);
-                }
-                poll.postDelayed(this, 250);
-                return;
+            final String n = note(run);
+            if (n != null) {
+                noteText.setText(n);
+                noteText.setVisibility(View.VISIBLE);
+                poll.removeCallbacks(hideNote);
+                poll.postDelayed(hideNote, NOTE_MS);
             }
-            Log.i(TAG, "shown: " + why);
-            endText.setText(why);
-            endText.setVisibility(View.VISIBLE);
+            // After its end the run may start again from a state (SELECT+L3+R3, app.cpp
+            // wait_for_load()): the end line goes, and the polling never stops.
+            if (why == null) {
+                if (shownEnd != null) {
+                    Log.i(TAG, "shown: the end line is gone, a run from the state goes on");
+                    endText.setVisibility(View.GONE);
+                    shownEnd = null;
+                }
+            } else if (!why.equals(shownEnd)) {
+                Log.i(TAG, "shown: " + why);
+                endText.setText(why);
+                endText.setVisibility(View.VISIBLE);
+                shownEnd = why;
+            }
+            poll.postDelayed(this, 250);
         }
     };
+    private String shownEnd;  // the end line shown (null: none)
 
     private final class Holder implements SurfaceHolder.Callback {
         private final int screen;
