@@ -126,7 +126,7 @@ def main(work):
     (repo / ".gitignore").write_text(".claude/\nbuild/\n")
     (repo / "README").write_text("x\n")
     git(repo, "add", ".")
-    git(repo, "commit", "-q", "-m", "Merge round 41: seed (plain)")
+    git(repo, "commit", "-q", "-m", "Merge round 41: seed (plain)\n\nA body may name round 999 as an example.")
     fake, gate, calls = work / "fake-claude", work / "gate.sh", work / "calls.jsonl"
     fake.write_text(FAKE)
     fake.chmod(0o755)
