@@ -346,6 +346,7 @@ struct Screen {
   int x = 0, y = 0, w = 0, h = 0;  // where the image goes
   bool placed = false;
   uint32_t made = 0;  // the g_surfaces_made it was placed on (a new surface is placed again)
+  uint32_t tex_w = 0, tex_h = 0;  // the image size it was placed for (another size is placed again)
 };
 
 // Under g_present_mu: makes the window surfaces that are missing from the windows there are
@@ -1076,6 +1077,11 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   if (s.made != g_surfaces_made) s.placed = false, s.made = g_surfaces_made;
   if (!s.placed) clock.surface(index, display, surface);  // a new surface
   clock.poll(index, display, surface);  // round 153: a LATE line is printed here (not timed)
+  // Invariant: the placement fits the image shown. The screen's texture size is the game's
+  // transfer's (targets.h screen_texture): a screen's first image can come at another size than
+  // the later ones (a cropped transfer at --ei native 2: 240 instead of 480 texels across), and a
+  // placement made for it would squeeze every later image (a device run, 800x240 at 640x192).
+  if (s.placed && (s.tex_w != tex_w || s.tex_h != tex_h)) s.placed = false;
   if (!s.placed) {
     eglQuerySurface(display, surface, EGL_WIDTH, &s.width);
     eglQuerySurface(display, surface, EGL_HEIGHT, &s.height);
@@ -1086,7 +1092,7 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
                               ? blit::fill(s.width, s.height)
                               : blit::place(s.width, s.height, int(tex_h), int(tex_w));
     s.x = p.x, s.y = p.y, s.w = p.w, s.h = p.h;
-    s.placed = true;
+    s.placed = true, s.tex_w = tex_w, s.tex_h = tex_h;
     eglSwapInterval(display, g_opt.interval);
     // Surface y counts from the bottom; the log gives the top-left corner as screencap sees it.
     LOG("present %s screen on display %d surface %dx%d image %ux%u at x=%d y=%d size %dx%d",

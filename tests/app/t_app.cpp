@@ -1644,6 +1644,31 @@ int main(int argc, char** argv) {
     check(blits_are(480, 800, 1, 480, 640),
           "the 2x top is not blitted reduced onto 640x384, or the bottom's 640x480 not with reduce 0");
     targets::native_screens = targets::twice_screens = false;
+  } else if (strcmp(g_case, "native-first-small") == 0) {
+    // A screen's first image at another size than the later ones (a cropped first transfer, 240
+    // texels across instead of 480): each size is placed on its own, so that the run ends placed
+    // for the later size.
+    fake::first_top_width(240);
+    Args a;
+    a.native = 2;
+    start(a);
+    const char* end = fake::log_wait("END ", 5000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    const char* const first = "present top screen on display 2 surface 640x480 image 800x240 at "
+                              "x=0 y=144 size 640x192";
+    const char* const later = "present top screen on display 2 surface 640x480 image 800x480 at "
+                              "x=0 y=48 size 640x384";
+    check(fake::log_lines(first) == 1, "the first image's placement is not logged once");
+    check(fake::log_lines(later) == 1, "the later image's size is not placed again");
+    int at = -1;
+    check(fake::log_wait(first, 0, 0, &at) != nullptr && fake::log_wait(later, 0, at + 1) != nullptr,
+          "the later placement does not come after the first");
+    check(fake::log_lines("present bottom screen on display 0") == 1,
+          "the bottom screen's placement is logged more than once");
+    check(fake::blit_draws(480, 800, 640, 384, 1) > 0,
+          "no top blit of the 800x480 image reduced onto 640x384");
+    fake::first_top_width(0);
+    targets::native_screens = targets::twice_screens = false;
   } else if (strcmp(g_case, "native-small") == 0) {
     // Falsify 2d2b498's first claim: at 1x on a surface smaller than the image (400x240 on a
     // 320x240 surface, placed 320x192) the blit keeps its nearest pick, reduce 0; only --ei
