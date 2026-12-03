@@ -897,6 +897,50 @@ int main() {
     put(a, 0x104, 0x0061);
     go(a);
     CHECK(stopped(a, kStage0, "with lighting off reaches the alpha test or the blend's colour"));
+    // The alpha source 1 too, no alpha test, the blend reading the source alpha (RGB Source
+    // alpha, One minus source alpha): the colour's query decides, not A291's alpha-only block.
+    // Behind the plain quad (Less), nothing passes: no stop, the buffer unchanged.
+    {
+      pica::Gpu g;
+      setup(g, false, 0x1F11);
+      go(g);
+      CHECK(g.status().stop == pica::Stop::kNone && filled(plain));
+      pica::Gpu b;
+      setup(b, true, 0x0F41);
+      put(b, 0x0C0, 0x0EE10EE1);
+      put(b, 0x101, 0x01760000);
+      go(b);
+      CHECK(b.status().stop == pica::Stop::kNone && pw.stop_case() == nullptr);
+      CHECK(filled(plain));
+    }
+    // A draw that stops by name writes no depth either. The plain quad at depth 0.5 (depth map
+    // scale 0, offset 0.5); the woods draw at 0.25 with the depth test Always and depth writes on
+    // stops; then a quad of another colour at 0.5 with the depth test Equal passes only where
+    // the depth is still 0.5, that is everywhere.
+    {
+      const float other[4] = {0x10 / 255.0f, 0x20 / 255.0f, 0x30 / 255.0f, 0x40 / 255.0f};
+      auto at = [](pica::Gpu& g, uint32_t offset) {
+        put(g, 0x04C, 1);
+        put(g, 0x04D, 0);
+        put(g, 0x04E, offset);
+      };
+      pica::Gpu g;
+      setup(g, false, 0x1F11);
+      at(g, 0x3E0000);  // 0.5
+      go(g);
+      CHECK(g.status().stop == pica::Stop::kNone && filled(plain));
+      pica::Gpu w;
+      setup(w, true, 0x1F11);
+      at(w, 0x3D0000);  // 0.25
+      go(w);
+      CHECK(stopped(w, kStage0, kColour));
+      pica::Gpu e;
+      setup(e, false, 0x0F21);  // Equal, no depth write
+      put(e, 0x0C3, 0x40302010);
+      at(e, 0x3E0000);
+      go(e);
+      CHECK(e.status().stop == pica::Stop::kNone && filled(other));
+    }
   }
   CHECK(glGetError() == GL_NO_ERROR);
   return pass("fragment");
