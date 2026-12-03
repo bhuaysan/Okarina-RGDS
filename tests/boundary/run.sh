@@ -67,5 +67,19 @@ else
   echo "FAIL: t_create (exit $tcr):"; sed 's/^/      /' "$FIX/boundary/t_create.txt"; fail=1
 fi
 
+# --- round 185: the savestate words (layout version 8) -----------------------------------------
+# (tests/boundary/t_state.cpp): a file made for a loaded state's frame takes only a guest that
+# starts there, frames go on from it; the guest's ask for the renderer's part reaches the app as
+# kAsk once it has read every frame before the state's, and the answer (written, not written)
+# reaches the guest; the app's request and the guest's answer keep their count; the stop ends an
+# open ask.
+set +e
+timeout -s KILL 60 "$BUILD/boundary/t_state" "$FIX/boundary" >"$FIX/boundary/t_state.txt" 2>&1; tst=$?
+set -e
+if [ "$tst" -eq 0 ] && [ "$(tail -n 1 "$FIX/boundary/t_state.txt")" = "PASS state" ]; then
+  echo "ok:   the boundary's savestate words: first frame, the renderer ask and answer, the request, the stop (t_state)"
+else
+  echo "FAIL: t_state (exit $tst):"; sed 's/^/      /' "$FIX/boundary/t_state.txt"; fail=1
+fi
 
 area_done boundary
