@@ -35,7 +35,9 @@
 //   lever    the guest's experimental levers (ROADMAP D39, item 118), one bit each, passed on as
 //            the guest's --lever <mask> (runtime/hle/ipc.h kLever*); 0 passes nothing (default 0)
 //   native   1: the screens rendered at the panels' own size, 640x384 and 640x480, and presented
-//            1:1 (ROADMAP item 109, runtime/pica/replay/targets.h); any other value: 1x (default 0)
+//            1:1 (ROADMAP item 109, runtime/pica/replay/targets.h); 2: each at twice its 3DS size,
+//            800x480 and 640x480, the top box-filtered to its 640x384 place (item 111, D45,
+//            app/jni/blit.h); any other value: 1x (default 0)
 // and (am start ... --es <name> <value>; round 079), each a plain file or directory name in the
 // app's private files directory, never a path (AGENTS.md section 1, Device; app/push-game.sh puts
 // the files there):

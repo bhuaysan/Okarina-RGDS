@@ -98,7 +98,7 @@ struct Options {
   char fault[32];   // round 105: a start-up failure to force (run()), "" = none
   int place;        // round 155: the threads' placement for the whole run (--ei place, Place)
   int lever;        // the guest's --lever mask (--ei lever, ROADMAP D39); 0: not passed
-  int native;       // --ei native: 1 the screens rendered at the panels' size (targets.h)
+  int native;       // --ei native: 1 the screens rendered at the panels' size, 2 at twice theirs (targets.h)
   char state[64];   // --es state: the run starts from <files>/states/<state>; "" = from the start
 };
 
@@ -819,6 +819,12 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   glViewport(s.x, s.y, s.w, s.h);
   glUseProgram(program);
   glUniform2i(glGetUniformLocation(program, "size"), GLint(tex_w), GLint(tex_h));
+  // --ei native 2 (ROADMAP item 111): the top's 800x480 on its 640x384 place, box-filtered (blit.h).
+  glUniform2i(glGetUniformLocation(program, "place"), s.w, s.h);
+  // Only with --ei native 2: at 1x and native 1 an image larger than a small surface keeps the
+  // nearest pick it always had.
+  glUniform1i(glGetUniformLocation(program, "reduce"),
+              g_opt.native == 2 && blit::reduces({s.x, s.y, s.w, s.h}, int(tex_h), int(tex_w)) ? 1 : 0);
   glBindVertexArray(vao);
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   // Round 150 (ROADMAP item 110): R3's counter, the top screen's new pictures in the last whole
@@ -2538,8 +2544,10 @@ void* run(void*) {
   profile::finish = g_opt.profile == 2;
   pipeline::levers = uint32_t(g_opt.lever) & pipeline::kLeverDraw;
   // Before the session's first bind (targets.h: not changed while a Targets is in use).
-  targets::native_screens = g_opt.native == 1;
+  targets::native_screens = g_opt.native == 1 || g_opt.native == 2;
+  targets::twice_screens = g_opt.native == 2;
   if (g_opt.native == 1) LOG("native: the screens rendered at the panels' size (--ei native 1)");
+  if (g_opt.native == 2) LOG("native: each screen rendered at twice its size, the top reduced to its place (--ei native 2)");
   if (g_opt.depthcheck != 0) {
     // The read-back of runtime/pica's depth/stencil buffers on this GPU (targets.h): all 2^24
     // depths, 16 textures of 1024x1024; logs the conversion chosen and every part that differs.

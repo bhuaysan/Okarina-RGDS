@@ -54,19 +54,52 @@ constexpr const char* kVertex =
 // texture (session_screen_texture: texel (p, r) pixel p of row r; `size` its size, 240 x rows at
 // 1x). The pixel is the one GL_NEAREST picks from uv on a size.y x size.x image (round 079's
 // blit); drawn at the image's own size (native resolution) that is the image's own pixel.
+//
+// `reduce` 1 (ROADMAP item 111, D45: the 2x top's 800x480 on its 640x384 place): the image is
+// larger than its place (`place`, the viewport's w x h). Each place pixel (ox, oy) covers the image
+// area [ox, ox + 1) x rx by [oy, oy + 1) x ry, r = image size / place size, and shows the mean of
+// the image pixels under it weighted by the area each covers (a box filter: at 1.25 each covers
+// one or two pixels per axis, by quarters). Up to 4 pixels per axis, so r <= 3. With `reduce` 0
+// (the uniform's default) the text above runs unchanged.
 constexpr const char* kFragment =
     "#version 300 es\n"
     "precision highp float;\n"
     "precision highp int;\n"
     "uniform highp sampler2D image;\n"
     "uniform ivec2 size;\n"
+    "uniform ivec2 place;\n"
+    "uniform int reduce;\n"
     "in vec2 uv;\n"
     "out vec4 colour;\n"
     "void main() {\n"
+    "  if (reduce == 1) {\n"
+    "    vec2 r = vec2(float(size.y), float(size.x)) / vec2(place);\n"
+    "    vec2 o = floor(uv * vec2(place));\n"
+    "    vec2 a = o * r, b = (o + 1.0) * r;\n"
+    "    vec3 sum = vec3(0.0);\n"
+    "    for (int j = 0; j < 4; ++j) {\n"
+    "      float y0 = floor(a.y) + float(j);\n"
+    "      float wy = min(b.y, y0 + 1.0) - max(a.y, y0);\n"
+    "      if (wy <= 0.0) continue;\n"
+    "      for (int i = 0; i < 4; ++i) {\n"
+    "        float x0 = floor(a.x) + float(i);\n"
+    "        float wx = min(b.x, x0 + 1.0) - max(a.x, x0);\n"
+    "        if (wx <= 0.0) continue;\n"
+    "        ivec2 q = clamp(ivec2(int(x0), int(y0)), ivec2(0), ivec2(size.y - 1, size.x - 1));\n"
+    "        sum += wx * wy * texelFetch(image, ivec2(size.x - 1 - q.y, q.x), 0).rgb;\n"
+    "      }\n"
+    "    }\n"
+    "    colour = vec4(sum / (r.x * r.y), 1.0);\n"
+    "    return;\n"
+    "  }\n"
     "  ivec2 i = clamp(ivec2(floor(uv * vec2(float(size.y), float(size.x)))), ivec2(0),\n"
     "                  ivec2(size.y - 1, size.x - 1));\n"
     "  colour = vec4(texelFetch(image, ivec2(size.x - 1 - i.y, i.x), 0).rgb, 1.0);\n"
     "}\n";
+
+// Whether an image of `width` x `height` drawn at `p` is reduced (kFragment's `reduce`): larger
+// than its place along either axis.
+inline bool reduces(const Place& p, int width, int height) { return width > p.w || height > p.h; }
 }  // namespace blit
 
 #endif  // APP_JNI_BLIT_H

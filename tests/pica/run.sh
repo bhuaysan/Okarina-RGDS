@@ -183,6 +183,25 @@ else
   echo "FAIL: pica-replay native screens (exit $rc, checks $ct $cb):"
   cat "$FIX/rec-native.got" "$FIX/rec-native-top.txt" "$FIX/rec-native-bottom.txt" | sed 's/^/      /'; fail=1
 fi
+# Falsify item 111 (--ei native 2, targets.h twice_screens): PICA_REPLAY_NATIVE=2 holds the same
+# recording's screens at twice their size, 800x480 and 640x480, each the 1x golden up nearest.
+set +e
+PICA_REPLAY_NATIVE=2 "$PR" replay "$FIX/rec-screens" 1 "$FIX/rec-screens/twice-top.png" \
+  "$FIX/rec-screens/twice-bottom.png" >"$FIX/rec-twice.got" 2>&1; rc=$?
+python3 tests/pica/png-upscale.py "$FIX/rec-screens/want-top.png" "$FIX/rec-screens/twice-top.png" \
+  >"$FIX/rec-twice-top.txt" 2>&1; ct=$?
+python3 tests/pica/png-upscale.py "$FIX/rec-screens/want-bottom.png" "$FIX/rec-screens/twice-bottom.png" \
+  >"$FIX/rec-twice-bottom.txt" 2>&1; cb=$?
+set -e
+if [ "$rc" -eq 0 ] && [ "$ct" -eq 0 ] && [ "$cb" -eq 0 ] &&
+   grep -qx "png-upscale: SAME 800x480 from 400x240" "$FIX/rec-twice-top.txt" &&
+   grep -qx "png-upscale: SAME 640x480 from 320x240" "$FIX/rec-twice-bottom.txt" &&
+   [ "$(tail -n 1 "$FIX/rec-twice.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   PICA_REPLAY_NATIVE=2: both screens at twice their size (800x480, 640x480), each the 1x picture up nearest"
+else
+  echo "FAIL: pica-replay twice screens (exit $rc, checks $ct $cb):"
+  cat "$FIX/rec-twice.got" "$FIX/rec-twice-top.txt" "$FIX/rec-twice-bottom.txt" | sed 's/^/      /'; fail=1
+fi
 # Round 152: `pica-replay frames <dir> <from> <to> digest`, the per-frame picture check of a
 # speed change: the same recording through a Session prints, for frame 1, the crc32 of each
 # screen's pixels that tests/pica/png-crc.py reads on its own from the golden PNGs above, the
@@ -323,6 +342,25 @@ if [ "$rc" -eq 0 ] && [ "$cb" -eq 0 ] && [ "$ct" -eq 0 ] && [ "$cl" -eq 0 ] &&
 else
   echo "FAIL: pica-replay native orient (exit $rc, checks $cb $ct, log $cl):"
   cat "$FIX/rec-ori-native.got" "$FIX/rec-ori-native-b.txt" "$FIX/rec-ori-native-t.txt" | sed 's/^/      /'; fail=1
+fi
+# Falsify item 111: the same draws with PICA_REPLAY_NATIVE=2 (the bottom at 2/1 as at native 1,
+# the top at twice its size, 800x480): both the 1x goldens up nearest, memory the 1x bytes.
+set +e
+PICA_REPLAY_NATIVE=2 "$PR" replay "$FIX/rec-orient" 3 "$FIX/rec-orient/twice-top.png" \
+  "$FIX/rec-orient/twice-bottom.png" >"$FIX/rec-ori-twice.got" 2>&1; rc=$?
+python3 tests/pica/png-upscale.py "$FIX/rec-orient/want-bottom.png" "$FIX/rec-orient/twice-bottom.png" \
+  >"$FIX/rec-ori-twice-b.txt" 2>&1; cb=$?
+python3 tests/pica/png-upscale.py "$FIX/rec-orient/want-top.png" "$FIX/rec-orient/twice-top.png" \
+  >"$FIX/rec-ori-twice-t.txt" 2>&1; ct=$?
+grep -v '^pica-replay: wrote ' "$FIX/rec-ori-twice.got" | cmp -s "$FIX/rec-ori-native.want" -; cl=$?
+set -e
+if [ "$rc" -eq 0 ] && [ "$cb" -eq 0 ] && [ "$ct" -eq 0 ] && [ "$cl" -eq 0 ] &&
+   grep -qx "png-upscale: SAME 640x480 from 320x240" "$FIX/rec-ori-twice-b.txt" &&
+   grep -qx "png-upscale: SAME 800x480 from 400x240" "$FIX/rec-ori-twice-t.txt"; then
+  echo "ok:   PICA_REPLAY_NATIVE=2: the orientation's draws at twice the size are the 1x golden up nearest, memory the 1x bytes"
+else
+  echo "FAIL: pica-replay twice orient (exit $rc, checks $cb $ct, log $cl):"
+  cat "$FIX/rec-ori-twice.got" "$FIX/rec-ori-twice-b.txt" "$FIX/rec-ori-twice-t.txt" | sed 's/^/      /'; fail=1
 fi
 # ROADMAP item 107 (profile.h, DrawChanges): `pica-replay frames` counts per draw what changed
 # since the draw before. The fragment recording's seven draws: the first counts as all changed

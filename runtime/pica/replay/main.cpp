@@ -31,7 +31,8 @@
 //       last line is "pica: END after <n> frames", n the frame after the last, or the STOP line.
 //   Env: PICA_REPLAY_LEVER=1 the renderer's lever (pipeline.h); PICA_REPLAY_NATIVE=1 the screens
 //   rendered at the panels' size (targets.h, ROADMAP item 109): replay's PNGs are then 640x384
-//   and 640x480, the GL textures as presented; `frames ... digest` stays on memory (1x).
+//   and 640x480, the GL textures as presented; PICA_REPLAY_NATIVE=2 each screen at twice its size
+//   (800x480, 640x480; ROADMAP item 111); `frames ... digest` stays on memory (1x).
 //   pica-replay compare <a.png> <b.png> <tolerance>
 //       compares two PNGs of our own kind (png.h) pixel by pixel: a channel may differ by at
 //       most <tolerance> (D15: a host golden is compared with a tolerance stated per test).
@@ -355,8 +356,12 @@ int main(int argc, char** argv) {
     pipeline::levers = pipeline::kLeverDraw;
   // As the app's --ei native 1: the screens rendered at the panels' size (targets.h); replay's
   // PNGs are then the screens as presented, 640x384 and 640x480.
-  if (const char* native = getenv("PICA_REPLAY_NATIVE"); native != nullptr && strcmp(native, "1") == 0)
-    targets::native_screens = true;
+  // PICA_REPLAY_NATIVE=2 as --ei native 2 (ROADMAP item 111): each screen at twice its size, the
+  // PNGs 800x480 and 640x480 as held in GL (the app reduces the top to its place, blit.h).
+  if (const char* native = getenv("PICA_REPLAY_NATIVE"); native != nullptr) {
+    targets::native_screens = strcmp(native, "1") == 0 || strcmp(native, "2") == 0;
+    targets::twice_screens = strcmp(native, "2") == 0;
+  }
   if ((argc == 5 || argc == 6) && strcmp(argv[1], "frames") == 0) return frames(argv, argc);
   if (argc >= 3 && strcmp(argv[1], "digest") == 0) return digest(argc, argv);
   if (argc == 3 && strcmp(argv[1], "replay") == 0) return replay(argv[2], nullptr);

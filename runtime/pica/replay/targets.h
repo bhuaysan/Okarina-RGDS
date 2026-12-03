@@ -45,6 +45,14 @@ constexpr uint32_t kFcramPhysical = 0x20000000, kFcramBytes = 0x08000000;
 // that supersampling is dropped and the transfer copies the GL pixels 1:1 (Targets::transfer()).
 // Every other pair stays 1x. Set before the first bind and not changed while a Targets is in use.
 extern bool native_screens;
+// 2x (ROADMAP item 111, D45; the app's --ei native 2, pica-replay's PICA_REPLAY_NATIVE=2): with
+// native_screens on and twice_screens on, the same pairs are held at twice each screen's size along
+// both axes instead of the panel's: 240x400 and 240x320 at 2/1 (480x800, 480x640), 480x400 and
+// 480x320 at 1/1 along x and 2/1 along y (the game's supersampling dropped, as at the panel's
+// size). The top's 800x480 is then larger than its 640x384 place; the app reduces it when it
+// draws it there (app/jni/blit.h). Off by default; meaningless with native_screens off. Set as
+// native_screens is.
+extern bool twice_screens;
 
 // The size of a render target's GL buffers over its size in memory: GL pixels = memory pixels x
 // xn / xd along x (memory's width, the screens' 240 axis) and x yn / yd along y (its rows). Guest

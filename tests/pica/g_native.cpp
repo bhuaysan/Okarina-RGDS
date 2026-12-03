@@ -402,6 +402,83 @@ int main() {
     if (rows == 320) CHECK(memcmp(out, ref, out_bytes) == 0);
     for (uint32_t i = 0; i < 64; ++i) CHECK(out[out_bytes + i] == 0xA5);
   }
+  // twice_screens (ROADMAP item 111, D45; --ei native 2): the screens' pairs at twice the screen's
+  // size along both axes (480x800 top, 480x640 bottom), the 480-wide pairs at 1/1 x 2/1 (the
+  // game's supersampling dropped); every other size stays 1x. Off again, the panels' sizes.
+  targets::twice_screens = true;
+  {
+    const uint32_t sizes[][8] = {
+        {240, 400, 480, 800, 2, 1, 2, 1}, {480, 400, 480, 800, 1, 1, 2, 1},
+        {240, 320, 480, 640, 2, 1, 2, 1}, {480, 320, 480, 640, 1, 1, 2, 1},
+        {16, 16, 16, 16, 1, 1, 1, 1},     {400, 240, 400, 240, 1, 1, 1, 1},
+        {240, 480, 240, 480, 1, 1, 1, 1}, {320, 400, 320, 400, 1, 1, 1, 1}};
+    for (const auto& z : sizes) {
+      pica::Gpu g;
+      targets::Targets t(vram);
+      setup_at(g, z[0], z[1], 0x18000000, 0x18100000);
+      CHECK(t.bind(g) == pica::kNumRegs);
+      CHECK(t.bound_gl_width() == z[2] && t.bound_gl_height() == z[3]);
+      const targets::Scale k = t.bound_scale();
+      CHECK(uint64_t(k.xn) * z[5] == uint64_t(z[4]) * k.xd && uint64_t(k.yn) * z[7] == uint64_t(z[6]) * k.yd);
+    }
+  }
+  // The game's top transfer (480x400, 2x1 downscale into 240x400) at 2x: the output is held at
+  // 480x800 (2/1 x 2/1), each output texel the source texel of its place; a 240x400 screen loaded
+  // from memory is at 480x800 too, so the top is presented at one size. Memory once read keeps the
+  // 1x layout: pixel (x, y) is the output texel holding its centre, (2x + 1, 2y + 1).
+  {
+    const pica::Transfer tr = {480, 400, 480, 400, 0x01001000};
+    const uint32_t src = 0x18000000, src_depth = 0x18100000, dst = 0x18200000;
+    uint32_t in_bytes = 0, out_bytes = 0;
+    CHECK(pica::transfer_sizes(tr, &in_bytes, &out_bytes));
+    uint8_t* in = vram + (src - pica::kVramPhysical);
+    uint32_t seed = 4545;
+    for (uint32_t i = 0; i < in_bytes; ++i) in[i] = uint8_t((seed = seed * 1103515245u + 12345u) >> 16);
+    uint8_t* out = vram + (dst - pica::kVramPhysical);
+    memset(out, 0xA5, out_bytes);
+    pica::Gpu g;
+    targets::Targets t(vram);
+    g.set_renderer(&t);
+    setup_at(g, 480, 400, src, src_depth);
+    CHECK(t.bind(g) == pica::kNumRegs);
+    CHECK(t.bound_gl_width() == 480 && t.bound_gl_height() == 800);
+    static uint8_t source[480 * 800 * 4], output[480 * 800 * 4];
+    glReadPixels(0, 0, 480, 800, GL_RGBA, GL_UNSIGNED_BYTE, source);
+    CHECK(glGetError() == GL_NO_ERROR);
+    put(g, 0x111, 1);
+    bool done = false;
+    CHECK(t.transfer(tr, src, in_bytes, dst, out_bytes, &done) && done);
+    CHECK(out[0] == 0xA5 && out[out_bytes - 1] == 0xA5);  // held in GL
+    uint32_t gw = 0, gh = 0;
+    const GLuint texture = t.screen_texture(dst, 400, 0, &gw, &gh);
+    CHECK(texture != 0 && gw == 480 && gh == 800);
+    GLuint fbo = 0;
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    glReadPixels(0, 0, 480, 800, GL_RGBA, GL_UNSIGNED_BYTE, output);
+    CHECK(glGetError() == GL_NO_ERROR);
+    glDeleteFramebuffers(1, &fbo);
+    uint32_t wrong = 0;
+    for (uint32_t r = 0; r < 800; ++r)
+      for (uint32_t o = 0; o < 480; ++o)
+        for (int c = 0; c < 3; ++c)
+          if (output[4 * (size_t(r) * 480 + o) + c] != source[4 * (size_t(799 - r) * 480 + o) + c]) ++wrong;
+    CHECK(wrong == 0);
+    CHECK(t.sync(dst, 1, false));
+    for (uint32_t y = 0; y < 400; ++y)
+      for (uint32_t x = 0; x < 240; ++x) {
+        const uint8_t* m = out + 3 * (size_t(y) * 240 + x);
+        const uint8_t* q = output + 4 * (size_t(2 * y + 1) * 480 + 2 * x + 1);
+        if (m[0] != q[2] || m[1] != q[1] || m[2] != q[0]) ++wrong;
+      }
+    CHECK(wrong == 0);
+    // A top screen loaded from memory (no output held for it): 480x800, up nearest.
+    uint8_t* other = vram + (0x18300000 - pica::kVramPhysical);
+    memset(other, 0x3C, 240 * 400 * 3);
+    CHECK(t.screen_texture(0x18300000, 400, 0, &gw, &gh) != 0 && gw == 480 && gh == 800);
+  }
+  targets::twice_screens = false;
   targets::native_screens = false;
   return pass("native");
 }
