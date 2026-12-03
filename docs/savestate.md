@@ -141,8 +141,7 @@ reservation.
 
 A save is refused by name, at that frame, while anything the state does not hold is in use:
 
-- a module the table in `state.cpp` marks "not yet": the `--record-input` recorder (it records
-  the app's samples, which come through `--boundary`), `--measure` (wall-clock windows), and a
+- a module the table in `state.cpp` marks "not yet": `--measure` (wall-clock windows), and a
   thread inside a call the seccomp net answers (its FPSCR and d0-d15 are in its signal frame,
   not in its `GuestCpu`; `runtime/guest/trap.cpp` counts the threads inside);
 - `--capture` or `--boundary` with records already in the frame being built (never at a pair:

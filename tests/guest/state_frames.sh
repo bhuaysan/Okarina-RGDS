@@ -13,6 +13,8 @@
 #   request   the app's save request (pica-live --request), then in a second run the app's load
 #             request: the guest answers, ends (exit 7), pica-live starts it again from the state,
 #             and the pictures from the state's frame are those of the run that saved it.
+#   record    a save while --record-input records (the owner's play) is made and the recording
+#             goes on to the run's end; a load with --record-input is refused
 #   renderer  a damaged renderer.bin is refused by name (pica-replay digest --load): no session
 #             starts from it.
 # Usage: sh tests/guest/state_frames.sh [guest-binary] [fixture-dir] [build-dir]
@@ -153,6 +155,18 @@ live rc --request 1 load "$T/nothing" -- --frames 12
 grep -aq "^guest: STATE load refused at frame [0-9]*: $T/nothing: its guest.bin is missing" "$T/rc.txt" &&
   grep -qx 'pica-live: state request answered 2' "$T/rc.txt" && grep -qx 'pica-live: command exit 4' "$T/rc.txt" && ok ||
   bad "request: a load of no state was not refused by name: $(grep -a '^pica-live\|STATE' "$T/rc.txt" | tail -n 3 | tr '\n' ' ')"
+
+# The owner's play is recorded (--record-input): a save goes on recording, and the recording
+# still ends at the run's end; a load with --record-input is refused (it would not replay from the
+# start).
+live rd --request 1 save "$T/rds" -- --frames 12 --record-input "$T/rd.input"
+grep -aq "^guest: STATE saved at frame [0-9]* to $T/rds: " "$T/rd.txt" && grep -qx 'pica-live: state request answered 1' "$T/rd.txt" &&
+  grep -qx 'pica-live: command exit 4' "$T/rd.txt" && tail -n 1 "$T/rd.input" | grep -qx '# end at frame 12' && ok ||
+  bad "record: a save while recording was not made, or the recording did not go on: $(grep -a '^pica-live\|STATE' "$T/rd.txt" | tail -n 3 | tr '\n' ' ')"
+guest re 12 --state-load "$T/rds" --record-input "$T/re.input" >"$T/re.log" 2>&1
+rc=$?
+[ "$rc" -eq 2 ] && grep -aqx 'guest: FAIL record-input: a run loaded from a state is not recorded (its recording would not replay from the start)' "$T/re.log" &&
+  [ ! -e "$T/re.input" ] && ok || bad "record: a load with --record-input was not refused (exit $rc): $(tail -n 1 "$T/re.log")"
 
 # --- a damaged renderer.bin ------------------------------------------------------------------
 # renderer <name> <reason> <python on d, a bytearray of renderer.bin>: refused naming <reason>.

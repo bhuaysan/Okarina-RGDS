@@ -117,9 +117,10 @@ constexpr Module kModules[] = {
     {"APT:U: its lock, events, parameter and notifications (ipc_apt.cpp)", Keep::saved, "", nullptr},
     {"hid:USER: its block, events, pad and script cursors (ipc_hid.cpp)", Keep::saved, "", nullptr},
     {"hid --gx-hash fingerprint (ipc_hid.cpp)", Keep::saved, "", nullptr},
-    {"hid --record-input recorder", Keep::not_yet,
-     "it records the app's samples, which come through --boundary; a state does not hold the boundary",
-     hid_record_on},
+    {"hid --record-input recorder", Keep::nothing,
+     "a file of the app's play that the game never reads; it goes on past a save, and a loaded run "
+     "is not recorded (main.cpp refuses --record-input with --state-load)",
+     nullptr},
     {"dsp::DSP: its flags, events, volumes and 24 inputs (ipc_dsp.cpp); DSP memory with the memory",
      Keep::saved, "", nullptr},
     {"fs:USER: its archives and open save files by name (ipc_fs.cpp); the save files copied",

@@ -20,7 +20,8 @@
 // --gx-hash <n> (round 150) prints the GX fingerprint (the command lists handed to the GPU,
 // counted and hashed) every n frames: "guest: gx frame <f> lists <c> hash <h>".
 // --record-input (round 150) names a file that receives the input the game was given from the
-// app (--boundary) as an --input-script that replays it; refused with --input-script.
+// app (--boundary) as an --input-script that replays it; refused with --input-script and with
+// --state-load (a save goes on recording; a loaded run's recording would not replay from the start).
 // --audio-out names a WAV file (32728 Hz, stereo, s16) that receives every audio frame the
 // DSP's mixer makes (round 098); without it nothing is written, and the run is the same.
 // --lever <mask> (ROADMAP D39) turns experimental levers on, one bit each (ipc.h kLever*); a lever
@@ -69,6 +70,7 @@ int main(int argc, char** argv) {
   bool svc_trace = false;
   const char* state_load_dir = nullptr;
   bool state_saves = false;
+  const char* record_path = nullptr;
   // Options after the image, each with its value (--state-save-at: two), at most once each.
   bool usage = argc < 2;
   for (int i = 2, step = 2; !usage && i < argc; i += step) {
@@ -113,12 +115,8 @@ int main(int argc, char** argv) {
         return 2;
       }
     } else if (strcmp(argv[i], "--record-input") == 0 && !record) {
-      record = true;
-      if (!hid_input_record_set(argv[i + 1], &why)) {
-        fprintf(stderr, "guest: FAIL record-input: %s\n", why);
-        return 2;
-      }
-      fprintf(stderr, "guest: record-input %s\n", argv[i + 1]);
+      record = true;   // the file is made below, once no other option refuses it
+      record_path = argv[i + 1];
     } else if (strcmp(argv[i], "--gx-hash") == 0 && !gx_hash) {
       gx_hash = true;   // nothing printed here: the replay's log is compared with the app's
       if (!hid_input_gx_hash_set(argv[i + 1], &why)) {
@@ -163,9 +161,21 @@ int main(int argc, char** argv) {
     fprintf(stderr, "guest: FAIL record-input: with --input-script the script is the record\n");
     return 2;
   }
+  // A recording replays from the start (tools/recording.sh); one made after a load would not.
+  if (!usage && record && state_load_dir != nullptr) {
+    fprintf(stderr, "guest: FAIL record-input: a run loaded from a state is not recorded (its recording would not replay from the start)\n");
+    return 2;
+  }
   if (!usage && state_saves && state_load_dir == nullptr) {
     fprintf(stderr, "guest: FAIL state-saves: only with --state-load\n");
     return 2;
+  }
+  if (!usage && record) {
+    if (!hid_input_record_set(record_path, &why)) {
+      fprintf(stderr, "guest: FAIL record-input: %s\n", why);
+      return 2;
+    }
+    fprintf(stderr, "guest: record-input %s\n", record_path);
   }
   if (!usage && input && !hid_input_script_resolve(&why)) {
     fprintf(stderr, "guest: FAIL input-script: %s\n", why);

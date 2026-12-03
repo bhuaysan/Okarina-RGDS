@@ -158,7 +158,6 @@ void apt_state_account();                                           // ipc_apt.c
 void apt_state_save(StateApt* s);
 const char* apt_state_check(const StateApt& s, const StateObject* objects, uint32_t n);
 void apt_state_load(const StateApt& s, KObject* const* objects);
-bool hid_record_on();                                               // ipc_hid.cpp
 void hid_state_account();
 uint32_t hid_state_anchors();   // this run's --input-script anchors (a state's HIDANCHOR count)
 uint32_t hid_state_save(StateHid* s, uint32_t* anchor_frames);   // the anchors' frames: n

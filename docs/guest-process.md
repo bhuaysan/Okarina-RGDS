@@ -145,7 +145,7 @@ Tests and the overnight gate read these lines. Do not change their wording witho
 | `guest: FAIL save-dir: …` | the `--save-dir <dir>` argument was refused (empty or too long); a second `--romfs` or `--save-dir`, or an unknown option, prints the usage line instead |
 | `guest: FAIL frames: not a whole number from 1 to 999999999` | the `--frames <n>` argument was refused; a second `--frames` prints the usage line instead |
 | `guest: FAIL input-script: …` | the `--input-script <file>` argument was refused: the file cannot be read or is 16777216 bytes (16 MiB; 1 MiB before round 150) or more, a line or an anchor is malformed, no line is left, or a RomFS anchor names no file (section 11); a second `--input-script` prints the usage line instead |
-| `guest: record-input <file>` | `--record-input <file>` was given (round 150): the file is made anew and receives the input HID takes from the app (section 11, "Recording"); `guest: FAIL record-input: …` when it cannot be made or `--input-script` is given too |
+| `guest: record-input <file>` | `--record-input <file>` was given (round 150): the file is made anew and receives the input HID takes from the app (section 11, "Recording"); `guest: FAIL record-input: …` when it cannot be made or `--input-script` or `--state-load` is given too (then it is not made) |
 | `guest: gx frame <n> lists <c> hash <h>` | `--gx-hash <k>` was given (round 150): every `k` frames, the GX fingerprint, the `c` command lists the game had handed to the GPU by frame `n` (ProcessCommandList) and the FNV-1a hash of their bytes in order; `--record-input` writes the same as `# frame <n> gx <c> <h>` every 600 frames, and `tools/recording.sh replay` compares the two. `guest: FAIL gx-hash: …` refuses a `k` that is not 1 to 1000000 |
 | `guest: capture <dir>` | `--capture <dir>` was given: the recording is open, just before `enter`; the only line the option adds |
 | `guest: FAIL capture: …` | `--capture <dir>` was refused (an empty name, the directory cannot be made, the files cannot be created), or the recording could not be written (then the exit code is 2 whatever ended the run); a second `--capture` prints the usage line instead |
@@ -530,7 +530,8 @@ which that is seen:
   load absorbs more of that load's length than one early in it.
 
 **Recording (round 150, ROADMAP item 104).** `--record-input <file>` (with `--boundary`, never
-with `--input-script`) writes the input HID takes from the app's samples as a script of this
+with `--input-script` or `--state-load`: a recording replays from the start; a savestate saved
+while it records goes on recording, docs/savestate.md) writes the input HID takes from the app's samples as a script of this
 section that replays it: a line at the first frame HID writes and at every frame whose buttons
 (the latch applied), circle pad or touch differ from the line before, the first with `TOUCH`
 (`TOUCH up` when untouched: the app's samples write the touch section from the first frame on);
