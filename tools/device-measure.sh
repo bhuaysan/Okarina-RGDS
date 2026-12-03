@@ -121,12 +121,15 @@ fi
 # Every run starts the real program: the image and the RomFS range (app/push-game.sh; the same range
 # as .claude/skills/oot-orchestrate/briefs/common.md). Without them the app runs the test triangle.
 GAME="--es image code.elf --es romfs oot3d.cci:0x2fd800:0x1c00c3f0"
-# The profiles' extras (docs/perf.md "Profiles") and the run's length in seconds.
+# The profiles' extras (docs/perf.md "Profiles") and the run's length in seconds. The app's default is
+# 2x with the top on the whole panel (ROADMAP D46); the profiles whose rows in docs/perf.md are 1x
+# name that picture, so a new row stays comparable. The p5 scenes follow the app's default.
+PICTURE_1X="--ei native 0 --ei lever 0"
 case $PROFILE in
-  title-10min-audio)    PROFILE_EXTRAS="--ei interval 1 --ei profile 1 --ei frames 40000 --ei warmup 300 --ei measure 300"; LEN=700 ;;
-  sword-route-audio)    PROFILE_EXTRAS="--es input sword.input --ei frames 21500 --ei interval 1 --ei profile 1 --ei warmup 0 --ei measure 352"; LEN=380 ;;
-  village-cold-shaders) PROFILE_EXTRAS="--es input village.input --ei frames 16200 --ei interval 1 --ei profile 1 --ei warmup 0 --ei measure 265"; LEN=300 ;;
-  title-power-wake)     PROFILE_EXTRAS="--ei frames 18000"; LEN=330 ;; # the power-key presses of the profile are not scripted here
+  title-10min-audio)    PROFILE_EXTRAS="--ei interval 1 --ei profile 1 --ei frames 40000 --ei warmup 300 --ei measure 300 $PICTURE_1X"; LEN=700 ;;
+  sword-route-audio)    PROFILE_EXTRAS="--es input sword.input --ei frames 21500 --ei interval 1 --ei profile 1 --ei warmup 0 --ei measure 352 $PICTURE_1X"; LEN=380 ;;
+  village-cold-shaders) PROFILE_EXTRAS="--es input village.input --ei frames 16200 --ei interval 1 --ei profile 1 --ei warmup 0 --ei measure 265 $PICTURE_1X"; LEN=300 ;;
+  title-power-wake)     PROFILE_EXTRAS="--ei frames 18000 $PICTURE_1X"; LEN=330 ;; # the power-key presses of the profile are not scripted here
   # The P5 scenes. SCENE_END = the recording's "# end at frame <n>" (checked against play.input, so a
   # different recording in the directory is refused). The window: warmup = the first whole second
   # after LOAD, measure = the whole seconds from there to the end frame; the frames run at 60 a second
