@@ -160,5 +160,8 @@ int window_config();
 const char* blit_fragment();
 // Round 150: glClear calls made with the scissor test on (R3's counter draws its digits so).
 int scissor_clears();
+// The blit's draws (app.cpp present(): one glDrawArrays each) with the uniforms set before them:
+// `size` (sx, sy), `place` (pw, ph) and `reduce`; -1 matches any value.
+int blit_draws(int sx, int sy, int pw, int ph, int reduce);
 
 }  // namespace fake
