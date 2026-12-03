@@ -153,4 +153,120 @@ if [ "$rc" -eq 4 ] && [ ! -e "$T/hid.state" ] && [ ! -e "$T/hid.state.tmp" ] &&
 else
   echo "FAIL: a save while hid:USER is in use (exit $rc):"; grep -a '^guest: STATE\|^guest: STOP' "$T/hid.save"; fail=1
 fi
+
+# Round 182's falsification: the bounds of a load's checks, the save's directory, and what a load
+# gives back that no line shows (each pinned by a mutation the checks above let through).
+# patch <src> <dst-dir> <type> <nth> <offset> <u32>: the nth record of that type with the word at
+# that payload offset replaced (offset -4: the record's size); type 0 offset -1: 8 bytes after END.
+patch() {
+  mkdir -p "$2"
+  python3 -c "
+import struct,sys
+d=bytearray(open(sys.argv[1],'rb').read()); t,k,off,v=(int(x,0) for x in sys.argv[3:7]); at=24; i=0
+while at < len(d):
+    tt,n=struct.unpack_from('<II',d,at)
+    if tt == t and i == k:
+        if off == -1: d += bytes(8)
+        else: struct.pack_into('<I',d,at+8+off,v)
+        break
+    i += tt == t; at+=8+n
+open(sys.argv[2]+'/guest.bin','wb').write(d)" "$1" "$2" "$3" "$4" "$5" "$6"
+}
+add_range() {  # add_range <src> <dst-dir> <addr> <len> <writable>: one RANGE record more, before END
+  mkdir -p "$2"
+  python3 -c "
+import struct,sys
+d=bytearray(open(sys.argv[1],'rb').read()); a,n,w=(int(x,0) for x in sys.argv[3:6])
+d[-8:-8]=struct.pack('<IIIIII',1,16,a,n,w,w); open(sys.argv[2]+'/guest.bin','wb').write(d)" "$1" "$2" "$3" "$4" "$5"
+}
+sm=$T/t_state_memory.2.state/guest.bin
+if [ -f "$sm" ]; then
+  mi=$FX/t_state_memory.elf
+  # PAGES #1 (the image's data page) moved to 0x50000000: outside every range.
+  patch "$sm" "$T/b_pages" 2 1 0 0x50000000
+  refused b_pages "$mi" "$T/b_pages" "pages at 0x50000000+0x1000 lie outside every stored range"
+  # A range over the stub area (0x01000000): mapped anew, it would wipe the stubs.
+  add_range "$sm" "$T/b_stub" 0x01000000 0x1000 1
+  refused b_stub "$mi" "$T/b_stub" "range 0x01000000+0x1000 is malformed"
+  # RANGE #4, VRAM (read-only here), saved as writable: this process's VRAM is not in the state.
+  patch "$sm" "$T/b_vram" 1 4 8 1
+  python3 -c "
+import struct,sys
+d=bytearray(open(sys.argv[1],'rb').read()); struct.pack_into('<I',d,24+4*24+8+12,1); open(sys.argv[1],'wb').write(d)" "$T/b_vram/guest.bin"
+  refused b_vram "$mi" "$T/b_vram" "range 0x1f000000+0x600000 is mapped here but not in the state"
+  # THREAD #1 in slot 16: one past the table (kMaxThreads).
+  patch "$sm" "$T/b_slot" 8 1 0 16
+  refused b_slot "$mi" "$T/b_slot" "a thread record is malformed"
+  # HANDLE #0 naming object 99 of 8.
+  patch "$sm" "$T/b_handle" 5 0 8 99
+  refused b_handle "$mi" "$T/b_handle" "handle record 0 is malformed"
+  # Eight bytes after the END record.
+  patch "$sm" "$T/b_tail" 0 0 -1 0
+  refused b_tail "$mi" "$T/b_tail" "bytes after the end record"
+else
+  echo "FAIL: no state of t_state_memory at frame 2"; fail=1
+fi
+
+# A save into a directory that holds a state replaces it whole and leaves no <dir>.tmp; a refused
+# save into it, or one whose directory cannot be made, writes nothing and changes no other line.
+D=$T/dir.state
+ki=$FX/t_state_kinds.elf
+run "$T/dir.1" "$ki" 30 "$G" $OPTS --state-save-at 2 "$D"
+cp "$D/guest.bin" "$T/dir.first" 2>/dev/null
+run "$T/dir.2" "$ki" 30 "$G" $OPTS --state-save-at 3 "$D"
+if [ "$rc" -eq 0 ] && grep -aq '^guest: STATE saved at frame 3 ' "$T/dir.2" && [ ! -e "$D.tmp" ] &&
+   grep -qx 'frame 3' "$D/meta.txt" && cmp -s "$D/guest.bin" "$T/t_state_kinds.3.state/guest.bin" &&
+   ! cmp -s "$D/guest.bin" "$T/dir.first"; then
+  checks=$((checks + 1))
+else
+  echo "FAIL: a save over an older state (exit $rc):"; grep -a '^guest: STATE' "$T/dir.2"; ls -d "$D.tmp" 2>/dev/null; fail=1
+fi
+run "$T/dir.3" "$FX/f_hid_no_input.elf" 30 "$G" --frames 3 --state-save-at 2 "$D"
+if [ "$rc" -eq 4 ] && grep -aq '^guest: STATE refused at frame 2: hid:USER' "$T/dir.3" && [ ! -e "$D.tmp" ] &&
+   cmp -s "$D/guest.bin" "$T/t_state_kinds.3.state/guest.bin" && grep -qx 'frame 3' "$D/meta.txt"; then
+  checks=$((checks + 1))
+else
+  echo "FAIL: a refused save changed the older state in its directory (exit $rc)"; fail=1
+fi
+run "$T/dir.4" "$ki" 30 "$G" $OPTS --state-save-at 2 "$T/no-such-parent/x"
+if [ "$rc" -eq 0 ] && [ ! -e "$T/no-such-parent" ] &&
+   [ "$(grep -a '^guest: STATE' "$T/dir.4")" = "guest: STATE refused at frame 2: cannot make $T/no-such-parent/x.tmp: No such file or directory" ] &&
+   grep -av '^guest: STATE refused' "$T/dir.4" | cmp -s "$T/t_state_kinds.full" -; then
+  checks=$((checks + 1))
+else
+  echo "FAIL: a save whose directory cannot be made (exit $rc):"; grep -a '^guest: STATE' "$T/dir.4"; fail=1
+fi
+# The same state loaded twice: the same lines.
+run "$T/dir.l1" "$ki" 30 "$G" $OPTS --state-load "$D"
+r1=$rc
+run "$T/dir.l2" "$ki" 30 "$G" $OPTS --state-load "$D"
+if [ "$r1" -eq 0 ] && [ "$rc" -eq 0 ] && cmp -s "$T/dir.l1" "$T/dir.l2"; then
+  checks=$((checks + 1))
+else
+  echo "FAIL: one state loaded twice printed two logs (exits $r1 $rc)"; diff "$T/dir.l1" "$T/dir.l2" | head -n 5; fail=1
+fi
+
+# c_state_ro_heap: a read-only heap page, mapped anew by the load, stays read-only (V's write at
+# frame 4 kills the loaded run as it kills the uninterrupted one); a thread that exits after the
+# load, and a CreateThread after it, give the uninterrupted run's lines. No core file.
+p=c_state_ro_heap
+img=$FX/$p.elf
+(ulimit -c 0; sh tools/run-guest.sh "$img" 30 "$G" $OPTS >"$T/$p.full" 2>&1); rc=$?
+if [ "$rc" -ne 139 ] || ! grep -aq '^debug: VRAM read$' "$T/$p.full"; then
+  echo "FAIL: $p uninterrupted (exit $rc)"; fail=1
+else
+  after "$T/$p.full" '^guest: enter ' >"$T/$p.body"
+  for k in 1 2 3 4; do
+    st=$T/$p.$k.state
+    (ulimit -c 0; sh tools/run-guest.sh "$img" 30 "$G" $OPTS --state-save-at "$k" "$st" >"$T/$p.$k.save" 2>&1); rs=$?
+    (ulimit -c 0; sh tools/run-guest.sh "$img" 30 "$G" $OPTS --state-load "$st" >"$T/$p.$k.load" 2>&1); rc=$?
+    { after "$T/$p.$k.save" '^guest: enter ' | upto - '^guest: STATE saved'; after "$T/$p.$k.load" '^guest: STATE loaded'; } >"$T/$p.$k.split"
+    if [ "$rs" -eq 139 ] && [ "$rc" -eq 139 ] && grep -aq "^guest: STATE saved at frame $k " "$T/$p.$k.save" &&
+       ! grep -aq '^debug: PASS' "$T/$p.$k.load" && cmp -s "$T/$p.body" "$T/$p.$k.split"; then
+      splits=$((splits + 1))
+    else
+      echo "FAIL: $p split at frame $k (save exit $rs, load exit $rc):"; diff "$T/$p.body" "$T/$p.$k.split" | head -n 6; fail=1
+    fi
+  done
+fi
 if [ "$fail" -eq 0 ]; then echo "STATE: PASS $splits splits, $checks checks"; else echo "STATE: FAIL"; exit 1; fi
