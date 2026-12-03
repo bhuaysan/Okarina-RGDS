@@ -30,6 +30,7 @@ ta_case "docs guest" "tests/guest/t_threads_other.c"
 ta_case "docs tools" "tools/device-suite.sh" "tools/device-runall.sh"
 ta_case "docs app tools" "tools/perf-attribute.py"
 ta_case "docs tools" "tools/perf-check.sh"
+ta_case "docs tools" "tools/loop/loop.py" "tools/loop/start.sh"
 ta_case "docs tools" "tools/faultbench.c" "tools/faultbench.sh"
 ta_case "recomp docs" "recomp/isa.cpp"
 ta_case "romtool recomp docs" "romtool/src/romtool.cpp"
@@ -37,7 +38,7 @@ ta_case "pica docs app guest" "runtime/pica/draw.cpp"
 ta_case "pica docs app guest boundary" "runtime/shared/boundary.h"
 ta_case "pica docs" "docs/reference/GPU_Internal Registers - 3dbrew.html"
 if [ "$ta_ok" -eq 1 ]; then
-  echo "ok:   the fast stage's area selection: unknown paths and gate files run everything, recomp only for recomp/ (17 cases)"
+  echo "ok:   the fast stage's area selection: unknown paths and gate files run everything, recomp only for recomp/ (18 cases)"
 else
   echo "FAIL: tools/test-areas.sh selects the wrong areas"; fail=1
 fi
@@ -753,6 +754,29 @@ if python3 tests/tools/replay-same-check.py "$FIX/replay-same" >"$FIX/replay-sam
   echo "ok:   tools/replay-same.sh: SAME, EQUIVALENT, DIFFERENT, ERROR on synthetic recordings: $(tail -n 1 "$FIX/replay-same.txt" | sed 's/.*PASS //')"
 else
   echo "FAIL: the replay-same check:"; sed 's/^/      /' "$FIX/replay-same.txt" | tail -n 12; fail=1
+fi
+
+# --- the task loop (tools/loop/loop.py) against a fake claude and a fake gate ------------------
+# (tests/tools/loop-check.py): a task merged at once, one after a missed done-when, one blocked for a
+# path outside files:, a seam merged with its falsifier's verdict and test, a usage limit resumed in
+# the same session, a red gate and a gate without its verdict line aborting the merge, a falsifier
+# blocker blocking; a finished package starts nothing, a STOP file ends the run, check refuses a
+# broken package.
+if python3 tests/tools/loop-check.py "$FIX/loop" >"$FIX/loop.txt" 2>&1 &&
+   tail -n 1 "$FIX/loop.txt" | grep -q '^LOOP CHECK: PASS [0-9]* cases$'; then
+  echo "ok:   tools/loop/loop.py: merge, retry, blocked, seam verdict, resume, red gate on a fake claude: $(tail -n 1 "$FIX/loop.txt" | sed 's/.*PASS //')"
+else
+  echo "FAIL: the loop check:"; sed 's/^/      /' "$FIX/loop.txt" | tail -n 12; fail=1
+fi
+# (tests/tools/loop-falsify.py): the guards the loop check leaves open - a rename out of a
+# never-touched path, an untracked or uncommitted file done-when needs, runtime/shared/ named in
+# files:, a falsifier commit outside files:, a verdict without its lines, a gate that prints PASS and
+# exits 1, the main checkout on another branch, a run from outside the repository, an interrupted gate.
+if python3 tests/tools/loop-falsify.py "$FIX/loop-falsify" >"$FIX/loop-falsify.txt" 2>&1 &&
+   tail -n 1 "$FIX/loop-falsify.txt" | grep -q '^LOOP FALSIFY: PASS [0-9]* cases$'; then
+  echo "ok:   tools/loop/loop.py's guards on a fake claude: $(tail -n 1 "$FIX/loop-falsify.txt" | sed 's/.*PASS //')"
+else
+  echo "FAIL: the loop's guards:"; sed 's/^/      /' "$FIX/loop-falsify.txt" | tail -n 12; fail=1
 fi
 
 area_done tools
