@@ -95,6 +95,9 @@
 //   present-queue-interval0  falsify round 130: --ei interval 0 with the extensions: the run says
 //                 it does not queue, gives no presentation time, and ends ok
 // The GPU's completion after the swap (ROADMAP item 109, spike S19; app.cpp DisplayClock::done):
+//   measure-gpu-margin, measure-gpu-margin-1x  frames completing 26 ms after their swap: at the
+//                 4 ms queue margin (1x) some pictures complete after the composition queued for,
+//                 at --ei native 2 (11 ms) none
 //   measure-gpu-done  the run of present-queue-run on a fake display whose frames complete 30 ms
 //                 after their swap: per screen the MEASURE gpu done line counts every new picture
 //                 shown, p50 and p95 in the 30.0-30.1 ms step, the largest at least 30 ms, and
@@ -274,7 +277,8 @@ extern "C" void Java_dev_oot3dnative_app_Input_mark(JNIEnv*, jclass);
 extern "C" void Java_dev_oot3dnative_app_Input_counter(JNIEnv*, jclass);
 bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed);  // app.cpp
 int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t latency,
-                        int64_t period, int64_t spacing);  // app.cpp, round 130
+                        int64_t period, int64_t spacing, int64_t margin);  // app.cpp, round 130
+int64_t queue_margin(int native);                         // app.cpp
 int64_t picture_spacing(unsigned lever);                  // app.cpp, ROADMAP item 111
 bool top_fills_panel(unsigned lever);                     // app.cpp, ROADMAP item 111 (b)
 int pick_window_config(const EGLint (*rgba)[4], int n);  // app.cpp
@@ -1640,6 +1644,31 @@ int main(int argc, char** argv) {
     check(blits_are(480, 800, 1, 480, 640),
           "the 2x top is not blitted reduced onto 640x384, or the bottom's 640x480 not with reduce 0");
     targets::native_screens = targets::twice_screens = false;
+  } else if (strcmp(g_case, "native-first-small") == 0) {
+    // A screen's first image at another size than the later ones (a cropped first transfer, 240
+    // texels across instead of 480): each size is placed on its own, so that the run ends placed
+    // for the later size.
+    fake::first_top_width(240);
+    Args a;
+    a.native = 2;
+    start(a);
+    const char* end = fake::log_wait("END ", 5000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    const char* const first = "present top screen on display 2 surface 640x480 image 800x240 at "
+                              "x=0 y=144 size 640x192";
+    const char* const later = "present top screen on display 2 surface 640x480 image 800x480 at "
+                              "x=0 y=48 size 640x384";
+    check(fake::log_lines(first) == 1, "the first image's placement is not logged once");
+    check(fake::log_lines(later) == 1, "the later image's size is not placed again");
+    int at = -1;
+    check(fake::log_wait(first, 0, 0, &at) != nullptr && fake::log_wait(later, 0, at + 1) != nullptr,
+          "the later placement does not come after the first");
+    check(fake::log_lines("present bottom screen on display 0") == 1,
+          "the bottom screen's placement is logged more than once");
+    check(fake::blit_draws(480, 800, 640, 384, 1) > 0,
+          "no top blit of the 800x480 image reduced onto 640x384");
+    fake::first_top_width(0);
+    targets::native_screens = targets::twice_screens = false;
   } else if (strcmp(g_case, "native-small") == 0) {
     // Falsify 2d2b498's first claim: at 1x on a surface smaller than the image (400x240 on a
     // 320x240 surface, placed 320x192) the blit keeps its nearest pick, reduce 0; only --ei
@@ -1897,7 +1926,12 @@ int main(int argc, char** argv) {
     // A refresh of 16.67 ms; the compositor's next composition 10 ms from now, 8 ms before its
     // refresh E: E = now + 18 ms is the first refresh a picture swapped now can reach.
     const int64_t P = 16666667, now = 1000 * P, D = now + 10000000, L = 8000000, E = D + L;
-    struct C { const char* what; int64_t last, now, deadline, latency, period, want; };
+    // The margin: 4 ms (app.cpp kQueueMarginNs, the default) unless a case gives another
+    // (the margin of --ei native 2 is queue_margin's).
+    struct C {
+      const char* what;
+      int64_t last, now, deadline, latency, period, want, margin = 4000000;
+    };
     const C cases[] = {
         {"the first picture: the first refresh it can reach", 0, now, D, L, P, E},
         {"the composition 3 ms away (inside the 4 ms margin): the one after", 0, now,
@@ -1919,11 +1953,23 @@ int main(int argc, char** argv) {
         {"the last 3 ms off the grid before E - 1: E + 1", E - P - 3000000, now, D, L, P, E + P},
         {"the last 7 ms off the grid before E - 2: E", E - 2 * P - 7000000, now, D, L, P, E},
         {"no period: not queued", E - 2 * P, now, D, L, 0, 0},
+        {"margin 14 ms, the composition 10 ms away: the one after", 0, now, D, L, P, E + P,
+         14000000},
+        {"margin 14 ms, the composition exactly 14 ms away: that one", 0, now, now + 14000000, L,
+         P, now + 14000000 + L, 14000000},
+        {"margin 14 ms, the last queued 2 refreshes before E + 1: E + 1 (the cadence)",
+         E - P, now, D, L, P, E + P, 14000000},
+        {"margin 20 ms (beyond a period), the composition 3 ms away: two after", 0, now,
+         now + 3000000, L, P, now + 3000000 + 2 * P + L, 20000000},
+        {"margin 0, the composition now: that one", 0, now, now, L, P, now + L, 0},
     };
+    check(queue_margin(0) == 4000000 && queue_margin(1) == 4000000 && queue_margin(3) == 4000000 &&
+              queue_margin(2) == 11000000,
+          "the queue margin is not 4 ms except 11 ms at --ei native 2");
     int n = 0;
     for (const C& c : cases) {
       ++n;
-      const int64_t got = picture_refresh(c.last, c.now, c.deadline, c.latency, c.period, 2);
+      const int64_t got = picture_refresh(c.last, c.now, c.deadline, c.latency, c.period, 2, c.margin);
       if (got == c.want) continue;
       char what[240];
       snprintf(what, sizeof what, "%s: refresh %+.3f ms from E, want %+.3f", c.what,
@@ -1942,7 +1988,7 @@ int main(int argc, char** argv) {
     };
     for (const C& c : one) {
       ++n;
-      const int64_t got = picture_refresh(c.last, c.now, c.deadline, c.latency, c.period, 1);
+      const int64_t got = picture_refresh(c.last, c.now, c.deadline, c.latency, c.period, 1, c.margin);
       if (got == c.want) continue;
       char what[240];
       snprintf(what, sizeof what, "%s: refresh %+.3f ms from E, want %+.3f", c.what,
@@ -2013,6 +2059,50 @@ int main(int argc, char** argv) {
     check(fake::log_lines("MEASURE gpu done, top: no completion times") == 1 &&
               fake::log_lines("MEASURE gpu done, bottom: no completion times") == 1,
           "a display without completion times does not say so on the gpu done lines");
+  } else if (strcmp(g_case, "measure-gpu-margin") == 0 ||
+             strcmp(g_case, "measure-gpu-margin-1x") == 0) {
+    // A presentation time is the composition's start, at least the margin after the swap, plus
+    // kLatency 8 ms, less half a refresh: 2.67 ms at the 4 ms margin, 9.67 ms at native 2's 11 ms
+    // (less 1 ms for the swap's delay after the query). Frames complete 26 ms after their swap, so
+    // at the 4 ms margin some are queued for a composition that starts before (late, the earliest
+    // one it can reach: its lead is under 9.67 ms in some of them).
+    const bool twice = strcmp(g_case, "measure-gpu-margin") == 0;
+    fake::frame_timestamps(1);
+    fake::present_queue(1);
+    fake::render_done(26);
+    fake::screen_change_every(2);
+    Args a;
+    a.native = twice ? 2 : 0;
+    a.image = "paced";
+    a.frames = 400;
+    a.skip = 4;
+    a.profile = 1;
+    a.warmup = 1;
+    a.measure = 3;
+    start(a);
+    const char* end = fake::log_wait("END ", 20000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    static const char* const kScreens[] = {"top", "bottom"};
+    for (const char* screen : kScreens) {
+      char prefix[80];
+      snprintf(prefix, sizeof prefix, "MEASURE gpu done, %s: ", screen);
+      const char* g = fake::log_wait(prefix, 0);
+      unsigned n = 0, late = 9999, queued = 0, unknown = 9;
+      double p50 = 0, p95 = 0, max = 0;
+      check(g != nullptr &&
+                sscanf(g + strlen(prefix), "%u new pictures; ms from the swap to the GPU's "
+                       "completion: p50 %lf p95 %lf max %lf; completed after the composition "
+                       "queued for %u of %u queued; completion not known %u", &n, &p50, &p95,
+                       &max, &late, &queued, &unknown) == 7,
+            "no MEASURE gpu done line with its fields");
+      printf("%s: %s %u pictures, late %u of %u queued\n", g_case, screen, n, late, queued);
+      check(queued > 0, "no picture queued");
+    }
+    const int under_4 = fake::queue_leads_below(2670000), under_11 = fake::queue_leads_below(9670000);
+    printf("%s: leads under 2.67 ms %d, under 9.67 ms %d\n", g_case, under_4, under_11);
+    check(under_4 == 0, "a picture queued for a composition less than the 4 ms margin away");
+    if (twice)
+      check(under_11 == 0, "a picture queued for a composition less than 11 ms away at native 2");
   } else if (strcmp(g_case, "measure-gpu-done") == 0) {
     fake::frame_timestamps(1);
     fake::present_queue(1);

@@ -153,6 +153,8 @@ void at_spawn(int* nice_calls, int* affinity_calls);
 // earlier, later and earlier than (1) would: an early picture, a late one, an early one.
 void present_queue(int mode);
 int presentation_times(int64_t* out, int max);
+// How many swaps so far were given a presentation time less than `ns` after the swap itself.
+int queue_leads_below(int64_t ns);
 // ROADMAP item 111 (a): how many times app.cpp asked the frame timestamps (eglGetFrameTimestamps
 // or its supported query) for a name other than the display present time (0x343A).
 int timestamp_names_asked();
@@ -166,6 +168,9 @@ int window_config();
 // shown no earlier than that (as if swapped then); -1 (the default):
 // not supported.
 void render_done(int ms);
+// The top screen's first texture is `w` texels across (twice its rows tall), the later ones the
+// size the renderer would give; 0 (the default): all the usual size.
+void first_top_width(int w);
 // ROADMAP item 109: with frame_timestamps, the compositor's times (latch, first and last
 // composition start, first composition GPU finished; 0x3436-0x3439) are supported: a frame is
 // latched and composed kLatency before the refresh present_queue would show it at; (1) the display

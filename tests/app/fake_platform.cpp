@@ -102,9 +102,11 @@ constexpr int64_t kLatency = 8000000;
 std::atomic<int> g_present_queue{0};
 std::atomic<int> g_names_asked{0};  // ROADMAP item 111 (a): fake::timestamp_names_asked
 std::vector<int64_t> g_requested;
+std::vector<int64_t> g_leads;  // each swap's presentation time less the swap's time (under g_egl_mu)
 // ROADMAP item 109 (fake::render_done): each frame's rendering completes this many ms after its
 // swap; -1: EGL_RENDERING_COMPLETE_TIME_ANDROID not supported.
 std::atomic<int> g_render_done{-1};
+std::atomic<int> g_first_top_w{0}, g_top_textures{0};  // fake::first_top_width
 // ROADMAP item 109 (fake::compositor): the compositor's times; 0: not supported.
 std::atomic<int> g_compositor{0};
 std::map<EGLSurface, FakeTimes> g_times;
@@ -178,11 +180,18 @@ void nice_default(int value) { g_nice_default.store(value); }
 void present_queue(int mode) { g_present_queue.store(mode); }
 int timestamp_names_asked() { return g_names_asked.load(); }
 void render_done(int ms) { g_render_done.store(ms); }
+void first_top_width(int w) { g_first_top_w.store(w), g_top_textures.store(0); }
 void compositor(int mode) { g_compositor.store(mode); }
 int presentation_times(int64_t* out, int max) {
   std::lock_guard<std::mutex> l(g_egl_mu);
   const int n = int(g_requested.size());
   for (int i = 0; i < n && i < max; ++i) out[i] = g_requested[i];
+  return n;
+}
+int queue_leads_below(int64_t ns) {
+  std::lock_guard<std::mutex> l(g_egl_mu);
+  int n = 0;
+  for (const int64_t lead : g_leads) n += lead < ns;
   return n;
 }
 // Round 148: the nice values app.cpp set (fake setpriority below), in order.
@@ -414,6 +423,7 @@ EGLBoolean eglSwapBuffers(EGLDisplay, EGLSurface s) {
       else if (k == 0) v += kRefresh;
     }
     if (g_compositor.load() == 3) v += kRefresh;  // its GPU composition misses the refresh
+    if (times.requested != 0) g_leads.push_back(times.requested - now);
     times.requested = 0;
     shown.push_back(v);
   } else {
@@ -714,6 +724,11 @@ Session* session_open_state(const char* path, uint32_t* frame) {
 uint32_t session_screen_texture(Session*, int screen, uint32_t* rows, uint32_t* gl_w,
                                 uint32_t* gl_h) {
   *rows = screen == 0 ? 400 : 320;
+  if (screen == 0 && g_first_top_w.load() != 0 && g_top_textures++ == 0) {  // fake::first_top_width
+    if (gl_w != nullptr) *gl_w = uint32_t(g_first_top_w.load());
+    if (gl_h != nullptr) *gl_h = 2 * *rows;
+    return 7;
+  }
   // At the panels' size with targets::native_screens (Targets::screen_texture), else 1x.
   // With targets::twice_screens, at twice the screens' sizes (480x800, 480x640).
   const bool native = targets::native_screens, twice = native && targets::twice_screens;

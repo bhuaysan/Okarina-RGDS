@@ -346,6 +346,7 @@ struct Screen {
   int x = 0, y = 0, w = 0, h = 0;  // where the image goes
   bool placed = false;
   uint32_t made = 0;  // the g_surfaces_made it was placed on (a new surface is placed again)
+  uint32_t tex_w = 0, tex_h = 0;  // the image size it was placed for (another size is placed again)
 };
 
 // Under g_present_mu: makes the window surfaces that are missing from the windows there are
@@ -405,7 +406,7 @@ void drop_surfaces() {
 // comes so early that the last one would not be on the panel yet by the first refresh it can
 // reach goes two refreshes after that first one, or one after the last if that is later: at most
 // one picture waits. The first refresh it can reach: the compositor's next composition at least
-// kQueueMarginNs from `now` (EGL_COMPOSITE_DEADLINE_ANDROID, "effectively the deadline for when the
+// `margin` from `now` (EGL_COMPOSITE_DEADLINE_ANDROID, "effectively the deadline for when the
 // compositor must receive a newly queued frame", advanced by `period`,
 // EGL_COMPOSITE_INTERVAL_ANDROID, while it is nearer), plus `latency`,
 // EGL_COMPOSITE_TO_PRESENT_LATENCY_ANDROID (`docs/reference/EGL_ANDROID_get_frame_timestamps -
@@ -413,14 +414,25 @@ void drop_surfaces() {
 // compositor's grid is taken to its nearest refresh. All times CLOCK_MONOTONIC ns; returns 0 when
 // `period` is not positive (no queueing). Outside the anonymous namespace so that
 // tests/app/t_app.cpp checks it case by case (present-queue).
-// ASSUMPTION: a composition starting kQueueMarginNs after the swap still takes the picture (its GPU
-// work done); flips if the device run's "later than queued" count is not small.
+// ASSUMPTION: a composition starting kQueueMarginNs (4 ms) after the swap still takes the picture
+// (its GPU work done) at the 1x rendering and at --ei native 1; flips if a run there shows pictures
+// later than queued. Native 1 keeps 4 ms: a 14 ms margin lowered the on-time share there (device
+// screening, ROADMAP item 109).
 constexpr int64_t kQueueMarginNs = 4000000;
+// ASSUMPTION: at --ei native 2 the top's GPU work ends 5.4-6.9 ms (p95) after a composition that
+// starts 4 ms after the swap, and a composition 11 ms after it takes the picture: on scene 3 the
+// top was on time 99.90-99.95 % outside transition seconds with 0 pictures later than queued
+// against 94.7-97.0 % at 4 ms (docs/perf.md, the row of 59b58d8); flips if a run at native 2 shows
+// pictures later than queued again, or on another GPU or driver.
+constexpr int64_t kQueueMarginTwiceNs = 11000000;
+// The margin for the rendering mode `native` (--ei native). Outside the anonymous namespace so that
+// tests/app/t_app.cpp checks it (present-queue).
+int64_t queue_margin(int native) { return native == 2 ? kQueueMarginTwiceNs : kQueueMarginNs; }
 int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t latency,
-                        int64_t period, int64_t spacing) {
+                        int64_t period, int64_t spacing, int64_t margin) {
   if (period <= 0) return 0;
-  if (deadline < now + kQueueMarginNs)
-    deadline += ((now + kQueueMarginNs - deadline + period - 1) / period) * period;
+  if (deadline < now + margin)
+    deadline += ((now + margin - deadline + period - 1) / period) * period;
   const int64_t earliest = deadline + latency;
   if (last == 0) return earliest;
   // Refreshes from `earliest`, rounded to the nearest (floor of x + 1/2 also for negative x).
@@ -670,7 +682,7 @@ struct DisplayClock {
     if (compositor(display, s, 3, names, v) != EGL_TRUE) return 0;
     c.latency = v[2];  // round 153
     const int64_t t = picture_refresh(c.target, int64_t(now_ns()), v[0], v[2], v[1],
-                                      picture_spacing(unsigned(g_opt.lever)));
+                                      picture_spacing(unsigned(g_opt.lever)), queue_margin(g_opt.native));
     if (t == 0 || presentation_time(display, s, t - v[1] / 2) != EGL_TRUE) return 0;
     c.target = t, c.given = t - v[1] / 2;
     return t;
@@ -1065,6 +1077,11 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   if (s.made != g_surfaces_made) s.placed = false, s.made = g_surfaces_made;
   if (!s.placed) clock.surface(index, display, surface);  // a new surface
   clock.poll(index, display, surface);  // round 153: a LATE line is printed here (not timed)
+  // Invariant: the placement fits the image shown. The screen's texture size is the game's
+  // transfer's (targets.h screen_texture): a screen's first image can come at another size than
+  // the later ones (a cropped transfer at --ei native 2: 240 instead of 480 texels across), and a
+  // placement made for it would squeeze every later image (a device run, 800x240 at 640x192).
+  if (s.placed && (s.tex_w != tex_w || s.tex_h != tex_h)) s.placed = false;
   if (!s.placed) {
     eglQuerySurface(display, surface, EGL_WIDTH, &s.width);
     eglQuerySurface(display, surface, EGL_HEIGHT, &s.height);
@@ -1075,7 +1092,7 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
                               ? blit::fill(s.width, s.height)
                               : blit::place(s.width, s.height, int(tex_h), int(tex_w));
     s.x = p.x, s.y = p.y, s.w = p.w, s.h = p.h;
-    s.placed = true;
+    s.placed = true, s.tex_w = tex_w, s.tex_h = tex_h;
     eglSwapInterval(display, g_opt.interval);
     // Surface y counts from the bottom; the log gives the top-left corner as screencap sees it.
     LOG("present %s screen on display %d surface %dx%d image %ux%u at x=%d y=%d size %dx%d",
