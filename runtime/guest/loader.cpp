@@ -9,10 +9,11 @@
 #include <unistd.h>
 
 #include "guest.h"
+#include "ranges.h"
 
 namespace {
 struct Range { uint32_t addr, len; bool writable; };
-Range g_ranges[256];
+Range g_ranges[kMaxRanges];
 unsigned g_range_count = 0;
 uint32_t g_commit_total = 0;
 
@@ -63,6 +64,25 @@ bool guest_range_remove(uint32_t addr, uint32_t len) {
 
 uint32_t guest_commit_total() { return g_commit_total; }
 void guest_commit_add(int32_t delta) { g_commit_total += uint32_t(delta); }
+
+uint32_t guest_range_count() { return g_range_count; }
+
+void guest_range_get(uint32_t i, uint32_t* addr, uint32_t* len, bool* writable) {
+  *addr = g_ranges[i].addr;
+  *len = g_ranges[i].len;
+  *writable = g_ranges[i].writable;
+}
+
+bool guest_range_fresh(uint32_t addr, uint32_t len) {
+  return map_fixed(addr, len, PROT_READ | PROT_WRITE);
+}
+
+bool guest_range_seal(uint32_t addr, uint32_t len, bool writable) {
+  return mprotect(reinterpret_cast<void*>(addr), len, writable ? PROT_READ | PROT_WRITE : PROT_READ) == 0;
+}
+
+void guest_range_clear() { g_range_count = 0; }
+void guest_commit_set(uint32_t total) { g_commit_total = total; }
 
 bool guest_range_ok(uint32_t addr, uint32_t len) {
   for (unsigned i = 0; i < g_range_count; ++i) {

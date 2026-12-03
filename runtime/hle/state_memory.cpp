@@ -1,0 +1,109 @@
+// The guest memory of a savestate (docs/savestate.md): which ranges are stored, and how a load
+// replaces this process's mappings by the saved ones over the reservation that load_image made.
+// The file format around it is state.cpp's.
+#include <stdio.h>
+#include <string.h>
+
+#include "../guest/ranges.h"
+#include "state.h"
+
+namespace {
+
+// The configuration page and the shared page: read-only to the game, written by the HLE
+// (hle_init; guest.h kConfigPage, kSharedPage). Their bytes are stored like a writable range's.
+bool hle_written(uint32_t addr, uint32_t len) { return addr == kConfigPage && len == 2 * kPage; }
+
+bool overlaps(uint32_t a, uint32_t alen, uint32_t b, uint32_t blen) {
+  return uint64_t(a) < uint64_t(b) + blen && uint64_t(b) < uint64_t(a) + alen;
+}
+
+char g_why[160];
+
+// Whether this process has the range (read before guest_range_clear, while the table is still
+// this process's). One it lacks - a heap the game committed, a block it mapped - is mapped anew;
+// one it has keeps its mapping and its protection (the image's segments may be executable, which
+// the range table does not record), and only its bytes are replaced.
+bool here(const StateRange& r) {
+  for (uint32_t i = 0; i < guest_range_count(); ++i) {
+    uint32_t addr = 0, len = 0;
+    bool writable = false;
+    guest_range_get(i, &addr, &len, &writable);
+    if (addr == r.addr) return true;
+  }
+  return false;
+}
+
+}  // namespace
+
+uint32_t memory_state_ranges(StateRange* out) {
+  const uint32_t n = guest_range_count();
+  for (uint32_t i = 0; i < n; ++i) {
+    bool writable = false;
+    guest_range_get(i, &out[i].addr, &out[i].len, &writable);
+    out[i].writable = writable;
+    out[i].contents = writable || hle_written(out[i].addr, out[i].len);
+  }
+  return n;
+}
+
+const char* memory_state_check(const StateRange* r, uint32_t n) {
+  if (n > kMaxRanges) return "more ranges than the table holds";
+  for (uint32_t i = 0; i < n; ++i) {
+    const StateRange& a = r[i];
+    snprintf(g_why, sizeof g_why, "range 0x%08x+0x%x is malformed", unsigned(a.addr), unsigned(a.len));
+    if (a.len == 0 || a.addr % kPage != 0 || a.len % kPage != 0 || a.addr < kGuestBase ||
+        uint64_t(a.addr) + a.len > kGuestEnd || overlaps(a.addr, a.len, kStubBase, kStubSize) ||
+        a.writable > 1 || a.contents != uint32_t(a.writable || hle_written(a.addr, a.len)))
+      return g_why;
+    for (uint32_t j = 0; j < i; ++j)
+      if (overlaps(a.addr, a.len, r[j].addr, r[j].len)) return g_why;
+  }
+  // Every range this process has (the image, the stack, the thread-local blocks, the system
+  // pages, VRAM) is in the state as it is here: nothing a run maps is ever removed but what
+  // ControlMemory committed (svc_memory.cpp), and the image's own are compared by the hash.
+  for (uint32_t i = 0; i < guest_range_count(); ++i) {
+    uint32_t addr = 0, len = 0;
+    bool writable = false;
+    guest_range_get(i, &addr, &len, &writable);
+    bool found = false;
+    for (uint32_t j = 0; j < n; ++j)
+      found |= r[j].addr == addr && r[j].len == len && (r[j].writable != 0) == writable;
+    if (!found) {
+      snprintf(g_why, sizeof g_why, "range 0x%08x+0x%x is mapped here but not in the state",
+               unsigned(addr), unsigned(len));
+      return g_why;
+    }
+  }
+  return nullptr;
+}
+
+const char* memory_state_map(const StateRange* r, uint32_t n) {
+  // Afterwards every range with contents is zero and writable; the caller copies the stored
+  // pages in, then memory_state_seal gives each its protection.
+  for (uint32_t j = 0; j < n; ++j) {
+    const bool have = here(r[j]);
+    bool ok = true;
+    if (!have) ok = guest_range_fresh(r[j].addr, r[j].len);
+    else if (r[j].contents && !r[j].writable) ok = guest_range_seal(r[j].addr, r[j].len, true);
+    if (!ok) {
+      snprintf(g_why, sizeof g_why, "cannot map 0x%08x+0x%x", unsigned(r[j].addr), unsigned(r[j].len));
+      return g_why;
+    }
+    if (have && r[j].contents) memset(reinterpret_cast<void*>(r[j].addr), 0, r[j].len);
+  }
+  return nullptr;
+}
+
+const char* memory_state_seal(const StateRange* r, uint32_t n, uint32_t commit) {
+  for (uint32_t j = 0; j < n; ++j) {
+    const bool sealed = !here(r[j]) || (r[j].contents && !r[j].writable);
+    if (sealed && !guest_range_seal(r[j].addr, r[j].len, r[j].writable != 0)) {
+      snprintf(g_why, sizeof g_why, "cannot protect 0x%08x+0x%x", unsigned(r[j].addr), unsigned(r[j].len));
+      return g_why;
+    }
+  }
+  guest_range_clear();
+  for (uint32_t j = 0; j < n; ++j) guest_range_add(r[j].addr, r[j].len, r[j].writable != 0);
+  guest_commit_set(commit);
+  return nullptr;
+}
