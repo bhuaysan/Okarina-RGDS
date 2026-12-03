@@ -77,7 +77,9 @@ below writable stored memory, its thread-local block its slot's, its entry and s
 CreateThread checks them; a memory block's size and mapping inside the shared-block area and
 equal to a stored range; the linear heap's end a page boundary of the linear heap above every
 stored linear range; every range the new process lacks inside the heap, the linear heap or a
-mapped block; a session only of a service a save can hold. Any mismatch is named
+mapped block; a session only of a service a save can hold; GSP's shared block read-write (the HLE
+writes it with no mprotect of its own, as it writes the thread-local area, which every process
+has and the state must store identically). Any mismatch is named
 (`tests/guest/state_hostile.sh` has one hostile state per field).
 
 ## What is stored, and what is not

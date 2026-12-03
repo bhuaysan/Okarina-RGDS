@@ -43,14 +43,18 @@ while at < len(d):
         break
     i += tt == t; at+=8+n
 open(sys.argv[2]+'/guest.bin','wb').write(d)" "$T/src/guest.bin" "$T/$1" "$2" "$3" "$4" "$5"
+  judge "$1" "$6" "${7:-}"
+}
+# judge <name> <what> <reason>: load $T/<name>; it must end by name, its FAIL line with <reason>.
+judge() {
   (ulimit -c 0; sh tools/run-guest.sh "$img" 30 "$G" --gx-hash 1 --state-load "$T/$1" >"$T/$1.log" 2>&1)
   rc=$?
-  if [ "$rc" -eq 2 ] && grep -a '^guest: FAIL state-load: ' "$T/$1.log" | grep -aqF -- "${7:-}" &&
+  if [ "$rc" -eq 2 ] && grep -a '^guest: FAIL state-load: ' "$T/$1.log" | grep -aqF -- "$3" &&
      ! grep -aq '^debug: \|^guest: STATE loaded' "$T/$1.log"; then
     checks=$((checks + 1))
   else
-    echo "FAIL: $1: a state with $6 was not refused by name (exit $rc):"
-    grep -a '^guest: \(STATE\|FAIL\|STOP\)\|^debug: \(PASS\|V frame 3 made\)' "$T/$1.log" | head -n 3
+    echo "FAIL: $1: a state with $2 was not refused by name (exit $rc):"
+    grep -a '^guest: \(STATE\|FAIL\|STOP\)\|^debug: \(PASS\|V frame 3 made\)\|^qemu' "$T/$1.log" | head -n 3
     fail=1
   fi
 }
@@ -93,4 +97,31 @@ hostile range_where 1 6 0 0x02000000 "a range no call could have mapped" "range 
 hostile range_out 1 6 0 0x50000000 "a range outside guest memory" "range 0x50000000+0x1000 is malformed"
 hostile range_image 1 6 0 0x00100000 "a range over the image" "range 0x00100000+0x1000 is malformed"
 hostile pages 2 0 0 0x50000000 "pages outside every range" "pages at 0x50000000"
+
+# Memory the HLE writes after a load with no mprotect of its own must be stored writable.
+# RANGE #2, the thread-local area (command buffers): stored read-only without contents.
+hostile tls_ro 1 2 8,12 0,0 "the thread-local area stored read-only" "range 0x1ff82000+0x2000 is mapped here but not in the state"
+# The GSP block (round 182's re-review): OBJECT c 1 (MapMemoryBlock's read-only right), its
+# RANGE stored read-only without contents and its PAGES dropped, so that every other check
+# holds; gsp::Gpu's VBlank queue write would fault in host code (exit 139).
+mkdir -p "$T/gsp_ro"
+python3 -c "
+import struct,sys
+d=bytearray(open(sys.argv[1],'rb').read()); at=24; recs=[]
+while at < len(d):
+    t,n=struct.unpack_from('<II',d,at); recs.append((at,t,n)); at+=8+n
+    if t == 0: break
+gsp=[at for at,t,n in recs if t == 9][0]
+block=struct.unpack_from('<I',d,gsp+8+8)[0]            # StateGsp.shared: the block's index
+o=[at for at,t,n in recs if t == 4][block]
+addr=struct.unpack_from('<I',d,o+8+12)[0]; size=struct.unpack_from('<I',d,o+8+8)[0]
+assert addr != 0
+struct.pack_into('<I',d,o+8+16,1)                      # c: read-only
+for at,t,n in recs:
+    if t == 1 and struct.unpack_from('<II',d,at+8) == (addr,size):
+        struct.pack_into('<II',d,at+8+8,0,0)           # writable 0, contents 0
+for at,n in reversed([(at,n) for at,t,n in recs if t == 2 and struct.unpack_from('<I',d,at+8)[0] == addr]):
+    del d[at:at+8+n]
+open(sys.argv[2],'wb').write(d)" "$T/src/guest.bin" "$T/gsp_ro/guest.bin"
+judge gsp_ro "the GSP block stored read-only" "the gsp::Gpu shared block is not read-write"
 if [ "$fail" -eq 0 ]; then echo "STATE-HOSTILE: PASS $checks checks"; else echo "STATE-HOSTILE: FAIL"; exit 1; fi

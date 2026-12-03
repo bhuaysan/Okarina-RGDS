@@ -280,6 +280,11 @@ const char* gsp_state_check(const StateGsp& s, const StateObject* objects, uint3
       !state_index_ok(s.shared, objects, n, ObjKind::memory_block) ||
       (s.interrupt_event == kStateNone) != (s.shared == kStateNone))
     return "the gsp::Gpu record is malformed";
+  // gsp_vblank and the command queue write the block with no mprotect of their own, so it must
+  // be read-write: RegisterInterruptRelayQueue makes it with c 3 and nothing changes that. Mapped,
+  // its stored range is then writable (memory_state_made_check: writable == (c == 3)).
+  if (s.shared != kStateNone && objects[s.shared].c != 3)
+    return "the gsp::Gpu shared block is not read-write (its permission is not 3)";
   return nullptr;
 }
 
