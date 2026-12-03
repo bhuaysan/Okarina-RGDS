@@ -106,6 +106,11 @@ class Pipeline final : public pica::Renderer {
   // occlusion query, the fragments of the same draw (its depth test and alpha test included)
   // that land on a pixel recorded 1; it stops by name when there is one and is drawn when there
   // is none. The other readers still stop on the whole buffer.
+  //
+  // A draw whose colour channels depend on the lighting's output with lighting off
+  // (pica::Combiner::unknown_rgb) first counts, with an occlusion query, its fragments that pass
+  // its depth test and alpha test, writing nothing; it stops by name ("... with lighting off
+  // reaches a colour") when there is one, and is done, nothing written, when there is none.
   const char* stop_case() const { return stop_case_; }
 
   // Round 152: the next draw sends all of its fixed-function state again (state_ below). Call it

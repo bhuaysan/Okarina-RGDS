@@ -118,7 +118,7 @@ const char* combine_glsl(uint8_t mode) {
 // _COMBINER bits 0-3 RGB, 16-19 alpha; _COLOR R, G, B, A in bits 0-7 ... 24-31; _SCALE bits 0-1
 // RGB, 16-17 alpha, "0 1x, 1 2x, 2 4x" (3dbrew; gbatek: "3=?"). What stops (A141): a bit the page
 // does not list, a value it does not list, Dot3, scale 3; and, for a source the stage's combine
-// reads, the fragment colours of lighting (1, 2; but see round 100 below), texture 3 (6), the
+// reads, the fragment colours of lighting (1, 2; but see A291 below), texture 3 (6), the
 // previous buffer (13) in the first stage, and
 // previous in the first stage (3dbrew: "Using Previous (15) as a source in the first TEV stage
 // returns the value of source 3", which does not say which source that is).
@@ -137,15 +137,15 @@ const char* combine_glsl(uint8_t mode) {
 // 3dbrew also says "Previous buffer (13) always returns zero", which the buffer colour, B(0)
 // here, contradicts unless it means the first stage.
 //
-// Round 100 (ledger A291): sources 1 and 2 are the fragment lighting's output. With lighting off
+// Ledger A291: sources 1 and 2 are the fragment lighting's output. With lighting off
 // ("GPUREG_LIGHTING_ENABLE0 ... 0 = disabled"; GPUREG_LIGHTING_ENABLE1 "set to 1 when fragment
 // lighting is disabled", 3dbrew) no page gives their value. Which parts of each stage's result
 // depend on them is followed through the stages: an argument depends on them when it is source
 // 1 or 2, or Previous through an operand that takes a part of the previous result (its colour
 // channels, as one, or its alpha) that does; a half depends when an argument its combine reads
-// does. A result whose colour channels depend stops at the first stage that reads source 1 or 2,
-// as does any read with lighting on or the two registers saying otherwise; a result whose alpha
-// alone depends is unknown_alpha.
+// does. Any read with lighting on or the two registers saying otherwise stops at the first stage
+// that reads source 1 or 2; else the result's colour channels depending is unknown_rgb, its
+// alpha depending unknown_alpha, both left to the draw (pipeline::Pipeline::draw).
 uint32_t combiner_config(const Gpu& g, Combiner* c) {
   memset(c, 0, sizeof *c);
   const bool lighting_off = g.reg(0x08F) == 0 && g.reg(0x1C6) == 1;
@@ -204,7 +204,7 @@ uint32_t combiner_config(const Gpu& g, Combiner* c) {
     dep_alpha = dep[1];
     for (uint32_t k = 0; k < 4; ++k) c->constant[i][k] = float(col >> (8 * k) & 0xFF) / 255.0f;
   }
-  if (dep_rgb) return c->unknown_reg;
+  c->unknown_rgb = dep_rgb;
   c->unknown_alpha = dep_alpha;
   return kNumRegs;
 }
