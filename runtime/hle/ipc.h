@@ -145,7 +145,13 @@ bool threads_frames_set(const char* text, const char** why);
 // Retired bits, refused like any unknown one: 0 (a hand-over wakes only the new owner; always so
 // since its slice closed, threads.cpp hand_over), 1 (the write tracking's fault-ahead and bridged
 // re-guard; always so, capture.cpp).
-constexpr uint32_t kLeversKnown = 0;
+// Bit 2, kLeverDivider1 (ROADMAP item 111, docs/spikes/S22-frame-divider.md): the game draws every
+// VBlank instead of every second one; its logic steps once per drawn picture, so it also runs twice
+// as fast (case A of the spike). A measuring switch, never a way to play; runtime/guest/main.cpp.
+constexpr uint32_t kLeverDivider1 = 1u << 2;
+constexpr uint32_t kLeversKnown = kLeverDivider1;
+// The mask --lever gave (threads.cpp), for main() to apply what is not the scheduler's.
+uint32_t lever_mask();
 bool lever_set(const char* text, const char** why);
 
 // The guest's --capture argument: a directory (made if missing) that receives capture.bin and

@@ -234,7 +234,8 @@ extern "C" void Java_dev_oot3dnative_app_Input_mark(JNIEnv*, jclass);
 extern "C" void Java_dev_oot3dnative_app_Input_counter(JNIEnv*, jclass);
 bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed);  // app.cpp
 int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t latency,
-                        int64_t period);  // app.cpp, round 130
+                        int64_t period, int64_t spacing);  // app.cpp, round 130
+int64_t picture_spacing(unsigned lever);                  // app.cpp, ROADMAP item 111
 int pick_window_config(const EGLint (*rgba)[4], int n);  // app.cpp
 struct WakeStep {  // app.cpp, round 144
   int phase;
@@ -1710,13 +1711,35 @@ int main(int argc, char** argv) {
     int n = 0;
     for (const C& c : cases) {
       ++n;
-      const int64_t got = picture_refresh(c.last, c.now, c.deadline, c.latency, c.period);
+      const int64_t got = picture_refresh(c.last, c.now, c.deadline, c.latency, c.period, 2);
       if (got == c.want) continue;
       char what[240];
       snprintf(what, sizeof what, "%s: refresh %+.3f ms from E, want %+.3f", c.what,
                double(got - E) / 1e6, double(c.want - E) / 1e6);
       check(false, what);
     }
+    // ROADMAP item 111: with the guest's divider lever (bit 2) every VBlank is a picture, queued
+    // one refresh after the last; without it (any other bit, none) two.
+    const C one[] = {
+        {"spacing 1, the first picture: E", 0, now, D, L, P, E},
+        {"spacing 1, the last queued 1 refresh before E: E (the cadence)", E - P, now, D, L, P, E},
+        {"spacing 1, the last queued for E: E + 1", E, now, D, L, P, E + P},
+        {"spacing 1, late, the last 3 refreshes before E: E", E - 3 * P, now, D, L, P, E},
+        {"spacing 1, early, the last at E + 2: E + 3 (at most one waits)", E + 2 * P, now, D, L, P,
+         E + 3 * P},
+    };
+    for (const C& c : one) {
+      ++n;
+      const int64_t got = picture_refresh(c.last, c.now, c.deadline, c.latency, c.period, 1);
+      if (got == c.want) continue;
+      char what[240];
+      snprintf(what, sizeof what, "%s: refresh %+.3f ms from E, want %+.3f", c.what,
+               double(got - E) / 1e6, double(c.want - E) / 1e6);
+      check(false, what);
+    }
+    check(picture_spacing(0) == 2 && picture_spacing(1) == 2 && picture_spacing(4) == 1 &&
+              picture_spacing(5) == 1 && picture_spacing(8) == 2,
+          "the picture spacing does not follow the guest's divider lever (bit 2) alone");
     printf("present-queue: %d cases\n", n);
   } else if (strcmp(g_case, "present-queue-run") == 0) {
     fake::frame_timestamps(1);

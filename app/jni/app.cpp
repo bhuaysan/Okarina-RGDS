@@ -395,7 +395,8 @@ void drop_surfaces() {
 }  // namespace
 
 // Round 130 (ROADMAP item 88, D24): the refresh a new picture is queued for, on the display's own
-// clock. Each new picture goes to the refresh two after the refresh the last one was queued for
+// clock. Each new picture goes to the refresh `spacing` (2; 1 with the guest's divider lever,
+// kPictureSpacingDivider1) after the refresh the last one was queued for
 // (`last`; 0: none since the surface was made), so a game that draws every second guest frame
 // shows each picture for two refreshes whatever the audio callbacks that release the guest do to
 // the moment it is ready - one picture of latency. A picture not ready in time for that refresh
@@ -415,7 +416,7 @@ void drop_surfaces() {
 // work done); flips if the device run's "later than queued" count is not small.
 constexpr int64_t kQueueMarginNs = 4000000;
 int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t latency,
-                        int64_t period) {
+                        int64_t period, int64_t spacing) {
   if (period <= 0) return 0;
   if (deadline < now + kQueueMarginNs)
     deadline += ((now + kQueueMarginNs - deadline + period - 1) / period) * period;
@@ -426,11 +427,15 @@ int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t lat
     const int64_t x = t - earliest + period / 2;
     return x >= 0 ? x / period : -((-x + period - 1) / period);
   };
-  int64_t k = refreshes(last + 2 * period);
+  int64_t k = refreshes(last + spacing * period);
   if (k <= 0) return earliest;  // late, or just in time
-  if (k > 2) k = std::max<int64_t>(2, refreshes(last) + 1);
+  if (k > spacing) k = std::max<int64_t>(spacing, refreshes(last) + 1);
   return earliest + k * period;
 }
+// ROADMAP item 111 (docs/spikes/S22-frame-divider.md): the guest's lever bit 2 (runtime/hle/ipc.h
+// kLeverDivider1) makes the game draw every VBlank; its pictures are then queued one refresh apart.
+constexpr unsigned kGuestLeverDivider1 = 1u << 2;
+int64_t picture_spacing(unsigned lever) { return (lever & kGuestLeverDivider1) != 0 ? 1 : 2; }
 
 // Which of `n` EGL configs, given as their R, G, B and A sizes in eglChooseConfig's order, the
 // window surfaces use: the first with 8-bit R, G and B and no alpha, else the first with 8-bit R,
@@ -558,9 +563,12 @@ struct DisplayClock {
       presentation_time =
           reinterpret_cast<PresentationTime>(eglGetProcAddress("eglPresentationTimeANDROID"));
     queue = usable && compositor != nullptr && presentation_time != nullptr && g_opt.interval == 1;
-    LOG("present: new pictures %s", queue ? "queued two refreshes apart on the display's clock"
-        : "shown as soon as they are ready (no EGL_ANDROID_presentation_time, compositor timing "
-          "or swap interval 1)");
+    LOG("present: new pictures %s",
+        !queue ? "shown as soon as they are ready (no EGL_ANDROID_presentation_time, compositor "
+                 "timing or swap interval 1)"
+        : picture_spacing(unsigned(g_opt.lever)) == 1
+            ? "queued one refresh apart on the display's clock (guest lever divider 1)"
+            : "queued two refreshes apart on the display's clock");
   }
   // Round 130: before the swap of a picture on screen i, when queueing: the refresh it goes to
   // (picture_refresh), given to the swap as its presentation time. 0 when it is not queued.
@@ -571,7 +579,8 @@ struct DisplayClock {
     int64_t v[3] = {};
     if (compositor(display, s, 3, names, v) != EGL_TRUE) return 0;
     c.latency = v[2];  // round 153
-    const int64_t t = picture_refresh(c.target, int64_t(now_ns()), v[0], v[2], v[1]);
+    const int64_t t = picture_refresh(c.target, int64_t(now_ns()), v[0], v[2], v[1],
+                                      picture_spacing(unsigned(g_opt.lever)));
     if (t == 0 || presentation_time(display, s, t - v[1] / 2) != EGL_TRUE) return 0;
     c.target = t;
     return t;

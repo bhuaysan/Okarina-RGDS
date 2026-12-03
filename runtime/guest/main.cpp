@@ -26,7 +26,8 @@
 // DSP's mixer makes (round 098); without it nothing is written, and the run is the same.
 // --lever <mask> (ROADMAP D39) turns experimental levers on, one bit each (ipc.h kLever*); a lever
 // changes how fast the guest runs, never what it does, so nothing is printed and the log is the
-// same with and without it.
+// same with and without it - except kLeverDivider1, which makes the game draw every VBlank and so
+// run twice as fast (ROADMAP item 111): it prints "guest: lever divider 1".
 // --state-save-at <frame> <dir> (ROADMAP D43, docs/savestate.md) writes a savestate into <dir>
 // at that VBlank pair and the run goes on ("guest: STATE saved ..."); a moment that cannot be
 // saved is refused by name ("guest: STATE refused at frame <n>: ...") and the run goes on as
@@ -51,6 +52,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 
 #include "../hle/ipc.h"
 #include "../hle/state.h"
@@ -58,6 +60,48 @@
 #include "guest.h"
 
 __thread GuestCpu g_cpu __attribute__((tls_model("local-exec")));
+
+namespace {
+// --lever's kLeverDivider1 (ROADMAP item 111, docs/spikes/S22-frame-divider.md): the game's frame
+// start (0x0041AF08, called from 0x00419928) sets its present's earliest VBlank to the top-VBlank
+// count + 2 (`add r0, r0, #2` at 0x0041AF74), and the present (0x003FD27C) waits in 0x003101DC
+// until the count reaches it, then adds count - earliest + 2 to a saturating field (`add r1, r1,
+// #2` at 0x003FD3C4). Both immediates become 1: the game draws every VBlank. Only these two words
+// of USA Rev 1's code.elf, checked before they are changed; another image is refused by name.
+// After state_image_set: the state's image hash is the unpatched image's, so a state saved with the
+// lever loads without it and the other way round (the game's data is the same either way).
+// A8.8.5 ADD (immediate) A1: cond 0010 100S Rn Rd imm12; Rd = Rn = r0 and r1, S = 0, imm12 = 2 -> 1.
+struct DividerWord {
+  uint32_t addr, from, to;
+};
+constexpr DividerWord kDividerWords[] = {{0x0041AF74u, 0xE2800002u, 0xE2800001u},
+                                         {0x003FD3C4u, 0xE2811002u, 0xE2811001u}};
+
+bool divider_patch(const Image& image, const char** why) {
+  for (const DividerWord& w : kDividerWords) {
+    if (w.addr < image.exec_addr || w.addr + 4 > image.exec_addr + image.exec_size ||
+        *reinterpret_cast<const uint32_t*>(w.addr) != w.from) {
+      *why = "divider 1: the divider's words are not this image's (USA Rev 1's code.elf only)";
+      return false;
+    }
+  }
+  for (const DividerWord& w : kDividerWords) {
+    // The executable segment is R+X after protect_image(); one page is opened for the write.
+    void* page = reinterpret_cast<void*>(w.addr & ~(kPage - 1));
+    if (mprotect(page, kPage, PROT_READ | PROT_WRITE) != 0) {
+      *why = "divider 1: cannot open the page for writing";
+      return false;
+    }
+    *reinterpret_cast<uint32_t*>(w.addr) = w.to;
+    if (mprotect(page, kPage, PROT_READ | PROT_EXEC) != 0) {
+      *why = "divider 1: cannot give the page back its protection";
+      return false;
+    }
+    __builtin___clear_cache(reinterpret_cast<char*>(w.addr), reinterpret_cast<char*>(w.addr + 4));
+  }
+  return true;
+}
+}  // namespace
 
 int main(int argc, char** argv) {
   setvbuf(stderr, nullptr, _IOLBF, 0);
@@ -212,6 +256,13 @@ int main(int argc, char** argv) {
   fprintf(stderr, "guest: net seccomp=%s\n", install_svc_net() ? "on" : "off");
   // With --boundary the app may ask for a save or a load at any pair (boundary.h, "Savestates").
   if (state_save_wanted() || state_load_dir != nullptr || boundary != nullptr) state_image_set(image);
+  if ((lever_mask() & kLeverDivider1) != 0) {
+    if (!divider_patch(image, &why)) {
+      fprintf(stderr, "guest: FAIL lever: %s\n", why);
+      return 2;
+    }
+    fprintf(stderr, "guest: lever divider 1\n");
+  }
   // A load comes before the frame records start: it gives them the state's frame and shadow
   // (capture.cpp), and the boundary's first frame is the state's.
   if (state_load_dir != nullptr &&

@@ -127,6 +127,18 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     else
       echo "FAIL: guest --lever option (exit $g9, $g10)"; tail -n 2 "$FIX/guest-twolever.txt" "$FIX/guest-lever-smoke.txt"; fail=1
     fi
+    # kLeverDivider1 (bit 2, runtime/guest/main.cpp divider_patch): it changes two words of USA
+    # Rev 1's code.elf only, checked first; any other image is refused by name before it runs.
+    # The real program's side is tests/rom/checks/divider-lever.sh.
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --lever 4 >"$FIX/guest-divider-smoke.txt" 2>&1; g11=$?
+    set -e
+    if [ "$g11" -eq 2 ] && ! grep -q '^guest: enter' "$FIX/guest-divider-smoke.txt" &&
+       [ "$(grep -a '^guest: FAIL' "$FIX/guest-divider-smoke.txt")" = "guest: FAIL lever: divider 1: the divider's words are not this image's (USA Rev 1's code.elf only)" ]; then
+      echo "ok:   guest refuses --lever 4 (divider 1) on an image that is not USA Rev 1's code.elf"
+    else
+      echo "FAIL: guest --lever 4 on smoke.elf (exit $g11)"; tail -n 2 "$FIX/guest-divider-smoke.txt"; fail=1
+    fi
     # --input-script (ledger A81): a file that cannot be read, a malformed line (frame 0, a
     # frame that does not rise, an unknown, repeated or missing button, no space) and a script
     # without a line are refused before the game starts; a second one prints the usage line.
