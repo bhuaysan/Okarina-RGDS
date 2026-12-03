@@ -156,6 +156,7 @@ Tests and the overnight gate read these lines. Do not change their wording witho
 | `guest: FAIL boundary: …` | `--boundary <file>` was refused: the file cannot be opened, is not the size this build expects, cannot be mapped, or its identity or sizes are not this build's; a second `--boundary` prints the usage line instead |
 | `guest: END the app asked to stop after <n> frames` | `--boundary`: the app set `app_request` to stop, seen at a publish or (round 103) at the audio ring's wait; `n` frames were published; the process exits |
 | `guest: END the app is gone after <n> frames` | `--boundary`: a wait on the full ring, or (round 103) on the audio ring, timed out and the app's lock on the file was released (the app died); the process exits |
+| `guest: END the app asked for a load of <dir> after <n> frames` | `--boundary` (round 185): the app asked for a load of a savestate; the guest answered it and ends so that the app starts a new guest with `--state-load <dir>` (`docs/savestate.md`, "Over the boundary") |
 | `guest: STOP boundary: frame <k> is <n> bytes, a slot holds <m>` | `--boundary`: a frame record does not fit a slot; nothing of it is published |
 | `guest: STOP boundary: audio_read <r> is not within the ring behind audio_written <w>` | `--boundary` (round 103): the app's audio index is ahead of the guest's or more than the ring behind it; nothing more is written |
 
@@ -167,6 +168,7 @@ Tests and the overnight gate read these lines. Do not change their wording witho
 | 4 | `END`: `--frames` ended the run |
 | 5 | `END`: `--boundary`, the app asked the guest to stop |
 | 6 | `END`: `--boundary`, the app is gone |
+| 7 | `END`: `--boundary`, the app asked for a load (round 185) |
 | 137 | `tools/run-guest.sh`'s time limit killed the guest (no named line) |
 
 ## 4. Address space
