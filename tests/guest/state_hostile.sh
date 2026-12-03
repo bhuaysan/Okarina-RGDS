@@ -69,6 +69,9 @@ hostile sp 8 0 $((336 + 0x34)) 0x50000000 "a thread's sp outside guest memory" "
 # OBJECT #5 is t_state_memory's GSP block (kind 5, memory block); b is the word at offset 12.
 hostile shared 4 5 12 0x50000000 "the GSP block mapped outside guest memory" "memory block 5 is mapped at 0x50000000"
 # MEMORY: commit total, then the linear heap's end.
+# HANDLES: the next handle value at the first one handed out, which a stored handle has (round
+# 182's non-blocker: the counter would hand it out again).
+hostile handle_next 6 0 0 0x10000 "a handle counter at or below a stored handle" "handle record 0 is malformed"
 hostile linear 3 0 4 0x50000000 "the linear heap's end outside guest memory" "the linear heap's end 0x50000000"
 
 # The further address-valued fields (the fix's commit body lists every field and its check).

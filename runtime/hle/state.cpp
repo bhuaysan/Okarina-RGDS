@@ -627,11 +627,15 @@ const char* check_records() {
   if (const char* why = memory_state_made_check(g_ranges, g_range_count, g_objects, g_object_count,
                                                 g_memory.linear_next, service))
     return why;
+  // The counter stays below the pseudo-handles (handles.h kHandleCurrentThread).
+  if (g_handle_next < 0x10000u || g_handle_next >= kHandleCurrentThread) return "the next handle value is malformed";
   uint32_t slots_seen[kHandleSlots / 32] = {};
   for (uint32_t i = 0; i < g_handle_count; ++i) {
     const StateHandle& h = g_handles[i];
-    if (h.slot >= kHandleSlots || h.handle == 0 || h.object >= g_object_count ||
-        (slots_seen[h.slot / 32] >> (h.slot % 32) & 1) != 0)
+    // handles.cpp hands out a rising counter from 0x10000, so every open handle lies below the
+    // next one: a counter at or below one would hand out a stored handle again.
+    if (h.slot >= kHandleSlots || h.handle < 0x10000u || h.handle >= g_handle_next ||
+        h.object >= g_object_count || (slots_seen[h.slot / 32] >> (h.slot % 32) & 1) != 0)
       return fail("handle record %u is malformed", i);
     slots_seen[h.slot / 32] |= 1u << (h.slot % 32);
     for (uint32_t j = 0; j < i; ++j)
