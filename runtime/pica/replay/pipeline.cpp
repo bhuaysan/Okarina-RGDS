@@ -537,8 +537,12 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   // Round 118 (A360): over a listed buffer the destination alpha's blend is counted first, per
   // pixel, below.
   const bool count = same != kUnknownBuffers && colour_reads(8, 9);
-  if (c.unknown_alpha) {
-    static const char kShown[] = "with lighting off reaches the alpha test or the blend's colour";
+  static const char kShown[] = "with lighting off reaches the alpha test or the blend's colour";
+  // A draw whose colour channels depend on the lighting's output (below): an alpha test on an
+  // alpha that depends on it too would pass or fail by the stand-in.
+  if (c.unknown_rgb && c.unknown_alpha && f.alpha_func != 1)
+    return refuse(c.unknown_reg, kShown, stop);
+  if (c.unknown_alpha && !c.unknown_rgb) {
     if (f.alpha_func != 1 || colour_reads(6, 7)) return refuse(c.unknown_reg, kShown, stop);
     if (d.colour_write[3] && same == kUnknownBuffers) {
       if (unknowns_ == kUnknownBuffers)
@@ -601,6 +605,40 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   // it saved, but not attachment 1's blend: then all of it is sent again. From here to the draw
   // call nothing runs a pass (every sync of the draw came before), so what is known stays so.
   if (targets_.state_restores() != restores_seen_) draw_state(d);
+  const GLenum mode = d.primitive == pica::Primitive::kTriangles ? GL_TRIANGLES : GL_TRIANGLE_STRIP;
+  // Round 121: the indices were rebased to the smallest, so they lie in [0, hi - lo]; "start ...
+  // the minimum array index contained in indices", "end ... the maximum" (glDrawRangeElements -
+  // Khronos (OpenGL ES 3).html). Told so, GL need not find them itself: on the RG DS the draw
+  // call was most of a draw's time (docs/perf.md, round 121).
+  const GLuint last = d.count != 0 ? GLuint(hi - lo) : 0;
+  // A draw whose colour channels depend on the lighting's output with lighting off
+  // (pica::Combiner::unknown_rgb; ledger A291: no page gives that value). It is run with nothing
+  // written under an occlusion query, its depth test and alpha test as they are (the alpha's
+  // own value known, above). A fragment that passes both would write a colour made of the
+  // value: the draw stops by name. When none passes, the draw writes no colour, depth or stencil
+  // whatever the value (a fragment that fails the alpha test "writes neither colour nor depth",
+  // A156; one that fails the depth test none either, GL's depth test standing for the PICA's as
+  // in every draw), and nothing more is done. The game's draw at the Lost Woods' entrance from
+  // Goron City (recording 20261202-222625, frame 83151) passes no fragment.
+  if (c.unknown_rgb) {
+    const bool none[4] = {false, false, false, false};
+    colour_mask(none);
+    depth_mask(false);
+    if (query_ == 0) glGenQueries(1, &query_);
+    glBeginQuery(GL_ANY_SAMPLES_PASSED, query_);
+    glDrawRangeElements(mode, 0, last, GLsizei(d.count), GL_UNSIGNED_SHORT,
+                        reinterpret_cast<const void*>(uintptr_t(index_at_)));
+    glEndQuery(GL_ANY_SAMPLES_PASSED);
+    GLuint any = 0;
+    const uint64_t q0 = profile::on ? profile::now_ns() : 0;
+    glGetQueryObjectuiv(query_, GL_QUERY_RESULT, &any);
+    if (profile::on) profile::query_ns += profile::now_ns() - q0, ++profile::query_count;
+    *stop = 0x111;
+    if (glGetError() != GL_NO_ERROR) return false;
+    if (any != 0) return refuse(c.unknown_reg, "with lighting off reaches a colour", stop);
+    *stop = pica::kNumRegs;
+    return true;
+  }
   // The blend (card 075, A154): equation Add, the function values as GL's factors of the same
   // names, BLEND_COLOR as GL's constant; never on the record (attachment 1). glEnable(GL_BLEND)
   // turns it on for every draw buffer, so attachment 1's goes off again each time.
@@ -631,12 +669,6 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   }
   state_.blend = f.blend;
   have_ |= kHaveBlend;
-  const GLenum mode = d.primitive == pica::Primitive::kTriangles ? GL_TRIANGLES : GL_TRIANGLE_STRIP;
-  // Round 121: the indices were rebased to the smallest, so they lie in [0, hi - lo]; "start ...
-  // the minimum array index contained in indices", "end ... the maximum" (glDrawRangeElements -
-  // Khronos (OpenGL ES 3).html). Told so, GL need not find them itself: on the RG DS the draw
-  // call was most of a draw's time (docs/perf.md, round 121).
-  const GLuint last = d.count != 0 ? GLuint(hi - lo) : 0;
   // Round 118 (A360): the record of a listed buffer is attachment 1; any other buffer has none.
   const uint32_t tag = same != kUnknownBuffers ? unknown_[same].tag : 0;
   targets_.tag(tag);

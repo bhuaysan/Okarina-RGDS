@@ -118,10 +118,11 @@ int main() {
     CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && c.sources == (1u | 1u << 15));
   }
 
-  // Round 100 (A291): with lighting off (LIGHTING_ENABLE0 0, LIGHTING_ENABLE1 1) sources 1 and 2
-  // are let through where only the result's alpha depends on them, followed through the stages
-  // by the part of the previous result each operand takes. Stage 0 the constant kConst; stage 1
-  // RGB Replace of previous, alpha Modulate(previous, source 1) (the game's crawlspace draw).
+  // Ledger A291: with lighting off (LIGHTING_ENABLE0 0, LIGHTING_ENABLE1 1) sources 1 and 2 are
+  // let through, followed through the stages by the part of the previous result each operand
+  // takes: unknown_alpha where the result's alpha depends on them, unknown_rgb where its colour
+  // channels do. Stage 0 the constant kConst; stage 1 RGB Replace of previous, alpha
+  // Modulate(previous, source 1) (the game's crawlspace draw).
   {
     auto lit = [](pica::Gpu& g) {
       set(g, 0x08F, 0);
@@ -132,17 +133,17 @@ int main() {
     };
     const struct {
       uint32_t stage, reg, value, want;
-      bool unknown_alpha;
+      bool unknown_alpha, unknown_rgb;
       uint32_t unknown_reg;
     } cases[] = {
-        {2, 0, 0x0FFF0FFF, pica::kNumRegs, true, 0x0C8},   // passed on: the alpha unknown
-        {2, 0, 0x0FFE0FFF, pica::kNumRegs, false, 0x0C8},  // stage 2 alpha Replace of constant
-        {2, 1, 0x00002000, pica::kNumRegs, false, 0x0C8},  // stage 2 alpha from previous red
-        {2, 1, 0x00000002, 0x0C8, false, 0x0C8},           // stage 2 RGB from previous alpha
-        {2, 1, 0x00000004, pica::kNumRegs, true, 0x0C8},   // stage 2 RGB from previous red
-        {1, 2, 0x00010001, 0x0C8, false, 0x0C8},           // stage 1 RGB Modulate(prev, src 1)
-        {1, 0, 0x0E1F0E12, 0x0C8, false, 0x0C8},           // RGB Replace of source 2
-        {1, 0, 0x0EEF0E1F, pica::kNumRegs, false, 0},      // source 1 not read: no unknown
+        {2, 0, 0x0FFF0FFF, pica::kNumRegs, true, false, 0x0C8},   // passed on: the alpha unknown
+        {2, 0, 0x0FFE0FFF, pica::kNumRegs, false, false, 0x0C8},  // stage 2 alpha Replace of const
+        {2, 1, 0x00002000, pica::kNumRegs, false, false, 0x0C8},  // stage 2 alpha from prev red
+        {2, 1, 0x00000002, pica::kNumRegs, true, true, 0x0C8},    // stage 2 RGB from prev alpha
+        {2, 1, 0x00000004, pica::kNumRegs, true, false, 0x0C8},   // stage 2 RGB from prev red
+        {1, 2, 0x00010001, pica::kNumRegs, true, true, 0x0C8},    // stage 1 RGB Modulate(prev, 1)
+        {1, 0, 0x0E1F0E12, pica::kNumRegs, true, true, 0x0C8},    // RGB Replace of source 2
+        {1, 0, 0x0EEF0E1F, pica::kNumRegs, false, false, 0},      // source 1 not read: no unknown
     };
     for (const auto& k : cases) {
       pica::Gpu g;
@@ -152,9 +153,11 @@ int main() {
       const uint32_t got = pica::combiner_config(g, &c);
       const bool ok = got == k.want && (got != pica::kNumRegs ||
                                         (c.unknown_alpha == k.unknown_alpha &&
+                                         c.unknown_rgb == k.unknown_rgb &&
                                          c.unknown_reg == k.unknown_reg));
-      if (!ok) printf("stage %u +%u = 0x%08X: 0x%03X %u 0x%03X\n", k.stage, k.reg, k.value, got,
-                      c.unknown_alpha, c.unknown_reg);
+      if (!ok)
+        printf("stage %u +%u = 0x%08X: 0x%03X %u %u 0x%03X\n", k.stage, k.reg, k.value, got,
+               c.unknown_alpha, c.unknown_rgb, c.unknown_reg);
       CHECK(ok);
     }
     // Source 2 in stage 3's alpha: the first stage that reads it is named.
@@ -178,6 +181,30 @@ int main() {
       lit(h);
       set(h, n == 0 ? 0x08F : 0x1C6, n == 0 ? 1 : n == 1 ? 0 : 3);
       CHECK(pica::combiner_config(h, &c) == 0x0C8);
+    }
+    // The game's draw at the Lost Woods' entrance from Goron City (recording 20261202-222625,
+    // frame 83151): stage 0 RGB Modulate(source 1, texture 0), alpha Modulate(primary, texture
+    // 0), stages 1-5 passing it on. Lighting off: the colour channels unknown, the alpha known,
+    // stage 0 named; the evaluator's RGB is the stand-in times the texel. Lighting on, or the two
+    // registers disagreeing: it stops at stage 0.
+    auto woods = [](pica::Gpu& g, uint32_t en0, uint32_t en1) {
+      set(g, 0x08F, en0);
+      set(g, 0x1C6, en1);
+      stage(g, 0, 0x0E300E31, 0, 0x00010001, 0xFF000000, 0);
+      pass_on(g, 1);
+    };
+    pica::Gpu w;
+    woods(w, 0, 1);
+    CHECK(pica::combiner_config(w, &c) == pica::kNumRegs && c.unknown_rgb && !c.unknown_alpha &&
+          c.unknown_reg == 0x0C0 && (c.sources >> pica::kSrcFragPrimary & 1));
+    pica::combiner_run(c, kPrimary, kTexel, out);
+    CHECK(rgba_is(out, 0.1f * pica::kUnknownValue, 0.2f * pica::kUnknownValue,
+                  0.3f * pica::kUnknownValue, 0));
+    const uint32_t on[][2] = {{1, 0}, {1, 1}, {0, 0}, {0, 3}};
+    for (const auto& e : on) {
+      pica::Gpu h;
+      woods(h, e[0], e[1]);
+      CHECK(pica::combiner_config(h, &c) == 0x0C0);
     }
   }
 
@@ -297,10 +324,10 @@ int main() {
 
   // Round 145: with lighting off a buffer that holds a result depending on source 1 or 2 carries
   // the dependency (A291): stage 1's alpha is source 1 and TexEnv 2's alpha input takes it; stage
-  // 2's RGB from the buffer's alpha depends (a stop at the first stage reading source 1), from
-  // its red does not.
+  // 2's RGB from the buffer's alpha depends (unknown_rgb, stage 1 named), from its red does
+  // not.
   {
-    auto lit = [](uint32_t update, uint32_t op2) {
+    auto lit = [](uint32_t update, uint32_t op2, bool rgb = false) {
       pica::Gpu g;
       set(g, 0x08F, 0);
       set(g, 0x1C6, 1);
@@ -310,9 +337,10 @@ int main() {
       pass_on(g, 3);
       set(g, 0x0E0, update);
       pica::Combiner c;
-      return pica::combiner_config(g, &c);
+      const uint32_t got = pica::combiner_config(g, &c);
+      return got == pica::kNumRegs && c.unknown_rgb == rgb ? got : 0;
     };
-    CHECK(lit(0x2000, 0x2) == 0x0C8);           // B(2)'s alpha is stage 1's: depends
+    CHECK(lit(0x2000, 0x2, true) == pica::kNumRegs);  // B(2)'s alpha is stage 1's: depends
     CHECK(lit(0x0000, 0x2) == pica::kNumRegs);  // B(2) is B(0)
     CHECK(lit(0x2000, 0x0) == pica::kNumRegs);  // the buffer's RGB, stage 1's previous RGB
   }
@@ -334,10 +362,12 @@ int main() {
       return pica::combiner_config(g, c);
     };
     pica::Combiner c;
-    CHECK(chain(2, 0x0100, 0x0EEE0EE1, &c) == 0x0C0);           // B(2).rgb = B(1).rgb: stage 0's
-    CHECK(chain(3, 0x0100, 0x0EEE0EE1, &c) == 0x0C0);           // bits 9, 10 clear: still B(1)'s
+    CHECK(chain(2, 0x0100, 0x0EEE0EE1, &c) == pica::kNumRegs);  // B(2).rgb = B(1).rgb: stage 0's
+    CHECK(c.unknown_rgb && c.unknown_reg == 0x0C0);
+    CHECK(chain(3, 0x0100, 0x0EEE0EE1, &c) == pica::kNumRegs);  // bits 9, 10 clear: still B(1)'s
+    CHECK(c.unknown_rgb && c.unknown_reg == 0x0C0);
     CHECK(chain(2, 0x0000, 0x0EEE0EE1, &c) == pica::kNumRegs);  // B(0): no dependency
-    CHECK(!c.unknown_alpha);
+    CHECK(!c.unknown_alpha && !c.unknown_rgb);
     CHECK(chain(3, 0x1000, 0x0EE10EEE, &c) == pica::kNumRegs);  // the alpha half: B(1).a only
     CHECK(c.unknown_alpha);
     CHECK(chain(3, 0x0000, 0x0EE10EEE, &c) == pica::kNumRegs && !c.unknown_alpha);

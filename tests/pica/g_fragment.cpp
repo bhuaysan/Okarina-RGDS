@@ -465,7 +465,7 @@ int main() {
   // bytes as indices, as depth or as a colour buffer laid another way; one that reads it on the
   // alpha half only is drawn. What still stops at stage 1: the alpha test or a blend of the
   // source alpha on that draw, lighting on, the two registers disagreeing, a colour channel that
-  // depends on source 1.
+  // depends on source 1 and reaches a pixel (the next block).
   {
     const char kReads[] = "reads a colour buffer's alpha left unknown by lighting off";
     const float plain[4] = {0xC0 / 255.0f, 0xB0 / 255.0f, 0xA0 / 255.0f, 0x30 / 255.0f};
@@ -779,6 +779,7 @@ int main() {
     }
     // What still stops at stage 1 on the lit draw.
     const char kShown[] = "with lighting off reaches the alpha test or the blend's colour";
+    const char kColourOf[] = "with lighting off reaches a colour";
     const char kStage1[] = "pica: STOP TEXENV1_SOURCE (0x0C8) frame 0";
     const struct {
       uint32_t reg, value;
@@ -788,8 +789,8 @@ int main() {
         {0x101, 0x01760000, kShown},         // RGB source alpha, one minus source alpha
         {0x08F, 1, nullptr},                 // lighting on
         {0x1C6, 0, nullptr},                 // LIGHTING_ENABLE1 says on
-        {0x0CA, 0x00010001, nullptr},        // RGB Modulate(previous, source 1)
-        {0x0D1, 0x00000002, nullptr},        // stage 2 RGB Replace of previous's alpha
+        {0x0CA, 0x00010001, kColourOf},      // RGB Modulate(previous, source 1), on every pixel
+        {0x0D1, 0x00000002, kColourOf},      // stage 2 RGB Replace of previous's alpha
     };
     for (uint32_t n = 0; n < sizeof shown / sizeof *shown; ++n) {
       pica::Gpu h;
@@ -817,6 +818,128 @@ int main() {
         CHECK(refused(u, "pica: STOP COLORBUFFER_LOC (0x11D) frame 0",
                       "is a fifth colour buffer left with an unknown alpha"));
       }
+    }
+  }
+
+  // A291's colour channels: the game's draw at the Lost Woods' entrance from Goron City
+  // (recording 20261202-222625, frame 83151), lighting off, stage 0 RGB Modulate(source 1,
+  // constant), alpha Replace of the constant, stages 1-5 passing it on, the depth test Less
+  // without depth writes (DEPTH_COLOR_MASK 0x0F41, as the game's). Over the plain quad drawn
+  // first at the same depth with depth writes on (Always), no fragment passes: no stop, the
+  // buffer as the plain quad left it. The depth test Always, or Greater or equal: every
+  // fragment passes, and the draw stops at stage 0, the buffer still unchanged. Its alpha
+  // known, the alpha test that keeps none (Greater than 0xFF) leaves no fragment either; one
+  // that keeps all stops. An alpha that depends on source 1 too, with the alpha test on: stops
+  // as A291's alpha does. Lighting on: stops plainly.
+  {
+    const float plain[4] = {0xC0 / 255.0f, 0xB0 / 255.0f, 0xA0 / 255.0f, 0x30 / 255.0f};
+    const char kStage0[] = "pica: STOP TEXENV0_SOURCE (0x0C0) frame 0";
+    // Its own targets and pipeline: the block above ended in a fifth colour buffer, refused.
+    targets::Targets tw(vram);
+    pipeline::Pipeline pw(tw, vram, fcram);
+    auto setup = [&pw](pica::Gpu& g, bool lit, uint32_t depth) {
+      draw(g, pw);
+      put(g, 0x0C0, lit ? 0x0EEE0EE1u : 0x0EEE0EEEu);
+      put(g, 0x0C2, lit ? 0x00000001u : 0u);
+      put(g, 0x0C3, lit ? 0x80FFFFFFu : 0x30A0B0C0u);
+      for (uint32_t i = 1; i < 6; ++i) put(g, pica::texenv_reg(i), 0x0FFF0FFF);
+      put(g, 0x08F, 0);
+      put(g, 0x1C6, lit ? 1 : 0);
+      put(g, 0x107, depth);
+    };
+    auto stopped = [&pw](pica::Gpu& g, const char* line, const char* why) {
+      if (!line_is(g.status(), line) || pw.stop_case() == nullptr) return false;
+      char want[192];
+      snprintf(want, sizeof want, "%s", line + strlen("pica: STOP "));
+      *strstr(want, " frame 0") = 0;
+      const size_t n = strlen(want);
+      snprintf(want + n, sizeof want - n, " %s", why);
+      if (strcmp(pw.stop_case(), want) != 0) printf("stop case: %s\n", pw.stop_case());
+      return strcmp(pw.stop_case(), want) == 0;
+    };
+    const char kColour[] = "with lighting off reaches a colour";
+    const struct {
+      uint32_t depth, reg, value;  // DEPTH_COLOR_MASK, and one more register (0: none)
+      const char* why;             // nullptr: no stop
+    } cases[] = {
+        {0x0F41, 0, 0, nullptr},                // Less, behind the plain quad: nothing passes
+        {0x0F11, 0, 0, kColour},                // Always
+        {0x0F71, 0, 0, kColour},                // Greater or equal: equal depth passes
+        {0x0F00, 0, 0, kColour},                // no depth test
+        {0x0F11, 0x104, 0xFF61, nullptr},       // the alpha test Greater than 0xFF keeps none
+        {0x0F11, 0x104, 0x0071, kColour},       // Greater or equal 0: keeps all
+        {0x0F11, 0x0C0, 0x0EE10EE1, nullptr},   // alpha source 1 too, no alpha test: stops
+        {0x0F11, 0x08F, 1, nullptr},            // lighting on
+    };
+    for (uint32_t n = 0; n < sizeof cases / sizeof *cases; ++n) {
+      pica::Gpu g;
+      setup(g, false, 0x1F11);  // depth test Always, depth writes on
+      go(g);
+      CHECK(g.status().stop == pica::Stop::kNone && filled(plain));
+      pica::Gpu h;
+      setup(h, true, cases[n].depth);
+      if (cases[n].reg != 0) put(h, cases[n].reg, cases[n].value);
+      go(h);
+      bool ok;
+      if (n == 6) ok = stopped(h, kStage0, kColour);
+      else if (n == 7) ok = line_is(h.status(), kStage0) && pw.stop_case() == nullptr;
+      else if (cases[n].why == nullptr) ok = h.status().stop == pica::Stop::kNone;
+      else ok = stopped(h, kStage0, cases[n].why);
+      if (!ok) printf("woods case %u\n", n);
+      CHECK(ok);
+      CHECK(filled(plain));
+    }
+    // The alpha source 1 too with the alpha test on: the alpha test would decide by the
+    // stand-in, so it stops before anything is drawn, whatever the depth test.
+    pica::Gpu a;
+    setup(a, true, 0x0F41);
+    put(a, 0x0C0, 0x0EE10EE1);
+    put(a, 0x104, 0x0061);
+    go(a);
+    CHECK(stopped(a, kStage0, "with lighting off reaches the alpha test or the blend's colour"));
+    // The alpha source 1 too, no alpha test, the blend reading the source alpha (RGB Source
+    // alpha, One minus source alpha): the colour's query decides, not A291's alpha-only block.
+    // Behind the plain quad (Less), nothing passes: no stop, the buffer unchanged.
+    {
+      pica::Gpu g;
+      setup(g, false, 0x1F11);
+      go(g);
+      CHECK(g.status().stop == pica::Stop::kNone && filled(plain));
+      pica::Gpu b;
+      setup(b, true, 0x0F41);
+      put(b, 0x0C0, 0x0EE10EE1);
+      put(b, 0x101, 0x01760000);
+      go(b);
+      CHECK(b.status().stop == pica::Stop::kNone && pw.stop_case() == nullptr);
+      CHECK(filled(plain));
+    }
+    // A draw that stops by name writes no depth either. The plain quad at depth 0.5 (depth map
+    // scale 0, offset 0.5); the woods draw at 0.25 with the depth test Always and depth writes on
+    // stops; then a quad of another colour at 0.5 with the depth test Equal passes only where
+    // the depth is still 0.5, that is everywhere.
+    {
+      const float other[4] = {0x10 / 255.0f, 0x20 / 255.0f, 0x30 / 255.0f, 0x40 / 255.0f};
+      auto at = [](pica::Gpu& g, uint32_t offset) {
+        put(g, 0x04C, 1);
+        put(g, 0x04D, 0);
+        put(g, 0x04E, offset);
+      };
+      pica::Gpu g;
+      setup(g, false, 0x1F11);
+      at(g, 0x3E0000);  // 0.5
+      go(g);
+      CHECK(g.status().stop == pica::Stop::kNone && filled(plain));
+      pica::Gpu w;
+      setup(w, true, 0x1F11);
+      at(w, 0x3D0000);  // 0.25
+      go(w);
+      CHECK(stopped(w, kStage0, kColour));
+      pica::Gpu e;
+      setup(e, false, 0x0F21);  // Equal, no depth write
+      put(e, 0x0C3, 0x40302010);
+      at(e, 0x3E0000);
+      go(e);
+      CHECK(e.status().stop == pica::Stop::kNone && filled(other));
     }
   }
   CHECK(glGetError() == GL_NO_ERROR);
