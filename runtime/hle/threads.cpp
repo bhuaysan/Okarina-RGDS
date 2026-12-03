@@ -567,6 +567,8 @@ bool lever_set(const char* text, const char** why) {
   return true;
 }
 
+uint32_t lever_mask() { return g_lever; }
+
 void threads_clock_step() {
   pthread_mutex_lock(&g_lock);
   g_ticks += kTicksPerCall;
