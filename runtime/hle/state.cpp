@@ -14,6 +14,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -352,15 +353,78 @@ void remove_files(const char* dir) {
   rmdir(dir);
 }
 
+// A save writes this empty file first into <dir>.tmp, so every directory it made has it. A
+// directory is removed (a killed save's <dir>.tmp, the old state swapped out by the rename) only
+// when it holds the marker: anything else at those names is not the save's to delete.
+constexpr char kMarker[] = "OOT3DSST";
+bool has_marker(const char* dir) {
+  char path[4200];
+  snprintf(path, sizeof path, "%s/%s", dir, kMarker);
+  struct stat st;
+  return lstat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
 void remove_dir(const char* dir) {   // what a save puts into a directory, then the directory
   char path[4200];
+  if (!has_marker(dir)) return;
   snprintf(path, sizeof path, "%s/guest.bin", dir);
   unlink(path);
   snprintf(path, sizeof path, "%s/meta.txt", dir);
   unlink(path);
   snprintf(path, sizeof path, "%s/savedata", dir);
   remove_files(path);
+  snprintf(path, sizeof path, "%s/%s", dir, kMarker);
+  unlink(path);
   rmdir(dir);
+}
+
+// The absolute path of p with its links resolved: realpath of p, or of its parent and then its
+// last name when p does not exist yet. false when neither resolves.
+bool canonical(const char* p, char* out) {   // out: PATH_MAX
+  if (realpath(p, out) != nullptr) return true;
+  char parent[4200];
+  snprintf(parent, sizeof parent, "%s", p);
+  char* slash = strrchr(parent, '/');
+  const char* name = p;
+  if (slash == nullptr) {
+    snprintf(parent, sizeof parent, ".");
+  } else {
+    name = p + (slash - parent) + 1;
+    if (slash == parent) slash[1] = '\0';
+    else *slash = '\0';
+  }
+  char base[PATH_MAX];
+  if (realpath(parent, base) == nullptr || strlen(base) + strlen(name) + 2 > PATH_MAX) return false;
+  snprintf(out, PATH_MAX, "%s%s%s", base, strcmp(base, "/") == 0 ? "" : "/", name);
+  return true;
+}
+bool within(const char* a, const char* b) {   // a is b or lies inside it (both canonical)
+  const size_t n = strlen(b);
+  return strncmp(a, b, n) == 0 && (a[n] == '\0' || a[n] == '/' || strcmp(b, "/") == 0);
+}
+
+// Why the state's directory cannot be written where it was asked: it (or its <dir>.tmp) is,
+// holds or lies inside the run's --save-dir, whose save files the game still writes (a save
+// swaps and removes directories there); or something that is not a state is in the way.
+const char* place_refusal(char* why, size_t size) {
+  char dir[PATH_MAX], tmp[PATH_MAX], save[PATH_MAX], tmp_name[4200];
+  snprintf(tmp_name, sizeof tmp_name, "%s.tmp", g_save_dir);
+  if (canonical(fs_save_dir(), save) && canonical(g_save_dir, dir) && canonical(tmp_name, tmp) &&
+      (within(dir, save) || within(save, dir) || within(tmp, save) || within(save, tmp))) {
+    snprintf(why, size, "the state directory %s and --save-dir %s lie inside one another", g_save_dir,
+             fs_save_dir());
+    return why;
+  }
+  struct stat st;
+  if (lstat(g_save_dir, &st) == 0 && !has_marker(g_save_dir)) {
+    snprintf(why, size, "%s exists and is not a state (no %s marker): not replaced", g_save_dir, kMarker);
+    return why;
+  }
+  if (lstat(tmp_name, &st) == 0 && !has_marker(tmp_name)) {
+    snprintf(why, size, "%s exists and is not a state (no %s marker): not replaced", tmp_name, kMarker);
+    return why;
+  }
+  return nullptr;
 }
 
 // One file's bytes from `from` to `to` (made anew, 0644), written through. false: errno says why.
@@ -450,10 +514,20 @@ bool write_state(uint32_t frame, uint64_t* stored, char* why, size_t size) {
   char tmp[4200];
   snprintf(tmp, sizeof tmp, "%s.tmp", g_save_dir);
   remove_dir(tmp);   // left by a save that was killed
+  char marker[4300];
+  snprintf(marker, sizeof marker, "%s/%s", tmp, kMarker);
   if (mkdir(tmp, 0755) != 0) {
     snprintf(why, size, "cannot make %s: %s", tmp, strerror(errno));
     return false;
   }
+  const int mfd = open(marker, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+  if (mfd < 0 || fsync(mfd) != 0) {
+    snprintf(why, size, "cannot write %s: %s", marker, strerror(errno));
+    if (mfd >= 0) close(mfd);
+    rmdir(tmp);
+    return false;
+  }
+  close(mfd);
   char sd[4300];
   snprintf(sd, sizeof sd, "%s/savedata", tmp);
   if (!write_files(tmp, frame, stored, why, size) || !copy_save_out(tmp, why, size) ||
@@ -786,7 +860,7 @@ void state_at_frame(uint32_t frame, bool timeout) {
   }
   g_thread_count = threads_state_save(&g_sched, g_threads, timeout);
   uint64_t stored = 0;
-  if (!write_state(frame, &stored, why, sizeof why)) {
+  if (place_refusal(why, sizeof why) != nullptr || !write_state(frame, &stored, why, sizeof why)) {
     fprintf(stderr, "guest: STATE refused at frame %u: %s\n", unsigned(frame), why);
     return;
   }

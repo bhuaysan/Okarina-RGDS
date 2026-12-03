@@ -246,6 +246,33 @@ if [ "$rc" -eq 0 ] && [ ! -e "$T/no-such-parent" ] &&
 else
   echo "FAIL: a save whose directory cannot be made (exit $rc):"; grep -a '^guest: STATE' "$T/dir.4"; fail=1
 fi
+# Round 184's re-review: a state directory that is the run's --save-dir (or lies inside it, or
+# holds it) would be swapped and its old contents removed while the game still writes its save
+# files there: t_state_services keeps /st.bin open and reads it back at the end. Each such save is
+# refused by name, the run is the uninterrupted one but for that line (its read-back passes) and
+# the save directory holds what the uninterrupted run's holds. So is a save onto a directory that
+# is not a state, which is left as it was.
+sv=$FX/t_state_services.elf
+place() {  # place <name> <save-dir> <state-dir> <expected refusal>
+  rm -rf "$T/pl.$1"; mkdir -p "$T/pl.$1" "$(dirname "$2")"
+  run "$T/pl.$1.full" "$sv" 30 "$G" --romfs "$FX/romfs.bin:0x1000:0x1800" --save-dir "$T/pl.$1/full"
+  run "$T/pl.$1.log" "$sv" 30 "$G" --romfs "$FX/romfs.bin:0x1000:0x1800" --save-dir "$2" --state-save-at 3 "$3"
+  if [ "$rc" -eq 0 ] && grep -aq '^debug: PASS state_services' "$T/pl.$1.log" &&
+     [ "$(grep -a '^guest: STATE' "$T/pl.$1.log")" = "guest: STATE refused at frame 3: $4" ] &&
+     grep -av '^guest: STATE refused' "$T/pl.$1.log" | sed "s|$2|$T/pl.$1/full|g" | cmp -s "$T/pl.$1.full" - &&
+     cmp -s "$T/pl.$1/full/savedata/st.bin" "$2/savedata/st.bin"; then
+    checks=$((checks + 1))
+  else
+    echo "FAIL: a save onto its own --save-dir ($1, exit $rc):"; grep -a '^guest: STATE\|^debug: FAIL\|^guest: STOP' "$T/pl.$1.log"; fail=1
+  fi
+}
+place same "$T/pl.same/x" "$T/pl.same/x" "the state directory $T/pl.same/x and --save-dir $T/pl.same/x lie inside one another"
+place inside "$T/pl.inside/x" "$T/pl.inside/x/st" "the state directory $T/pl.inside/x/st and --save-dir $T/pl.inside/x lie inside one another"
+place holds "$T/pl.holds/st/x" "$T/pl.holds/st" "the state directory $T/pl.holds/st and --save-dir $T/pl.holds/st/x lie inside one another"
+mkdir -p "$T/pl.other.keep" && echo mine >"$T/pl.other.keep/notes.txt"
+place other "$T/pl.other/x" "$T/pl.other.keep" "$T/pl.other.keep exists and is not a state (no OOT3DSST marker): not replaced"
+[ "$(cat "$T/pl.other.keep/notes.txt" 2>/dev/null)" = mine ] && [ ! -e "$T/pl.other.keep.tmp" ] ||
+  { echo "FAIL: a save onto a directory that is not a state changed it"; fail=1; }
 # The same state loaded twice: the same lines.
 run "$T/dir.l1" "$ki" 30 "$G" $OPTS --state-load "$D"
 r1=$rc
