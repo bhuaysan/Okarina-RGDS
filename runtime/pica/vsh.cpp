@@ -621,7 +621,8 @@ uint32_t vsh_glsl(const Gpu& g, const VshConfig& v, char** source, uint32_t* inp
       "precision highp int;\n"
       "uniform vec4 c[96];\n"
       "uniform int pica_b;\n"
-      "uniform vec2 pica_depth;\n");
+      "uniform vec2 pica_depth;\n"
+      "uniform vec2 pica_squash;\n");
   for (uint32_t n = 0; n < 16; ++n)
     if (*inputs >> n & 1) put(t, "layout(location = %u) in vec4 v%u;\n", n, n);
   for (uint32_t k = 0; k < v.outputs; ++k) put(t, "out vec4 pica_o%u;\n", k);
@@ -662,8 +663,14 @@ uint32_t vsh_glsl(const Gpu& g, const VshConfig& v, char** source, uint32_t* inp
   put(t, "  vec4 p = vec4(");
   for (uint32_t c = 0; c < 4; ++c)
     put(t, "%spica_o%u.%c", c ? ", " : "", v.position[c] / 4, kXyzw[v.position[c] % 4]);
+  // The 2D squash along clip x (replay/hud.h, docs/spikes/S24-hud-aspect.md): x' = a x + b w with
+  // pica_squash = (a - 1, b), set per draw by the replay. The zero vector, also the value of a
+  // uniform never set, changes nothing, and the branch keeps it so even for a w of inf or NaN
+  // (0 * w is NaN there): a draw the squash does not touch gets the position it got before.
   put(t,
       ");\n"
+      "  if (pica_squash != vec2(0.0))\n"
+      "    p.x = (1.0 + pica_squash.x) * p.x + pica_squash.y * p.w;\n"
       "  gl_Position = vec4(p.xy, 2.0 * pica_depth.x * p.z + (2.0 * pica_depth.y - 1.0) * p.w,"
       " p.w);\n"
       "}\n"

@@ -50,7 +50,11 @@ class Cache {
 };
 
 // Sets the draw's uniforms on `program` (linked from a Cache shader, current): c0-c95 as
-// `v.c`, pica_b = b0-b15 (bit N for bN), and pica_depth = (depth scale, depth offset) of `d`.
-void set_uniforms(uint32_t program, const pica::VshConfig& v, const pica::Draw& d);
+// `v.c`, pica_b = b0-b15 (bit N for bN), pica_depth = (depth scale, depth offset) of `d`, and
+// pica_squash = `squash`, (a - 1, b) of x' = a x + b w (pica::vsh_glsl; kNoSquash leaves the
+// position as the program gives it).
+constexpr float kNoSquash[2] = {0.0f, 0.0f};
+void set_uniforms(uint32_t program, const pica::VshConfig& v, const pica::Draw& d,
+                  const float squash[2] = kNoSquash);
 
 }  // namespace vshader

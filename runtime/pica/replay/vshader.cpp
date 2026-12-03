@@ -85,10 +85,12 @@ uint64_t Cache::source_hash(uint32_t shader) const {
   return 0;
 }
 
-void set_uniforms(uint32_t program, const pica::VshConfig& v, const pica::Draw& d) {
+void set_uniforms(uint32_t program, const pica::VshConfig& v, const pica::Draw& d,
+                  const float squash[2]) {
   glUniform4fv(glGetUniformLocation(program, "c"), pica::kFloatUniforms, &v.c[0][0]);
   glUniform1i(glGetUniformLocation(program, "pica_b"), GLint(v.bools));
   glUniform2f(glGetUniformLocation(program, "pica_depth"), d.depth_scale, d.depth_offset);
+  glUniform2f(glGetUniformLocation(program, "pica_squash"), squash[0], squash[1]);
 }
 
 }  // namespace vshader

@@ -50,9 +50,11 @@ const char* vsh_opcode_name(uint32_t opcode);
 // The program from the entry point as GLSL ES 3.10 source, into `*source` (malloc'd, the caller
 // frees it; nullptr on a stop): input register vN at attribute location N, output k written to
 // `out vec4 pica_o<k>`, the position to gl_Position with the depth map of `uniform vec2
-// pica_depth` (scale, offset), the float uniforms as `uniform vec4 c[96]`, the bool uniforms as
-// `uniform int pica_b` (bit N for bN). `*inputs` gets the input registers the program reads
-// (bit N for vN). Returns kNumRegs, or a vsh_stop() id.
+// pica_depth` (scale, offset) and the 2D squash of `uniform vec2 pica_squash` (a - 1, b):
+// position x becomes a x + b w unless it is (0, 0), as it is when never set (replay/hud.h); the
+// float uniforms as `uniform vec4 c[96]`, the bool uniforms as `uniform int pica_b` (bit N for
+// bN). `*inputs` gets the input registers the program reads (bit N for vN). Returns kNumRegs, or
+// a vsh_stop() id.
 uint32_t vsh_glsl(const Gpu& gpu, const VshConfig& v, char** source, uint32_t* inputs);
 
 // The same program run on one vertex, the page's control flow followed as written: `in` holds
