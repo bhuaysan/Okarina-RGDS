@@ -60,6 +60,13 @@ Entry `k` (at `16 + 16 * k`): u32 frame number (`k`), u32 size of the frame reco
 of the frame record in `capture.bin`. A reader seeks to frame `k` through entry `k`; the frames
 are contiguous, so the offset of entry `k + 1` is entry `k`'s offset plus its size.
 
+A recording made by a guest loaded from a savestate (round 185, `docs/savestate.md`) starts at
+the state's frame `N`: entry `k` names frame `N + k`, and its frame records are those of the run
+that was never stopped from frame `N` on, byte for byte. Nothing before frame `N` is in it, so a
+replay must start from the renderer's part of that state (`pica-replay digest <dir> --load
+<renderer.bin>`); `pica-replay replay` and `tests/capture-check.py` read recordings from frame 0
+only and refuse one that starts later (entry 0 names another frame).
+
 ## Frame record
 
 | Offset | Type | Value |
