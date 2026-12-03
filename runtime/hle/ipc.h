@@ -149,7 +149,11 @@ bool threads_frames_set(const char* text, const char** why);
 // VBlank instead of every second one; its logic steps once per drawn picture, so it also runs twice
 // as fast (case A of the spike). A measuring switch, never a way to play; runtime/guest/main.cpp.
 constexpr uint32_t kLeverDivider1 = 1u << 2;
-constexpr uint32_t kLeversKnown = kLeverDivider1;
+// Bit 3, kLeverPanel (ROADMAP item 111 (b), docs/spikes/S23-full-panel-top.md): the game's
+// perspective covers 1.25 times more along the top screen's vertical axis, for the app to stretch
+// the 5:3 top onto a 4:3 panel; runtime/guest/main.cpp.
+constexpr uint32_t kLeverPanel = 1u << 3;
+constexpr uint32_t kLeversKnown = kLeverDivider1 | kLeverPanel;
 // The mask --lever gave (threads.cpp), for main() to apply what is not the scheduler's.
 uint32_t lever_mask();
 bool lever_set(const char* text, const char** why);

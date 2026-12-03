@@ -101,6 +101,76 @@ bool divider_patch(const Image& image, const char** why) {
   }
   return true;
 }
+
+// --lever's kLeverPanel (ROADMAP item 111 (b), docs/spikes/S23-full-panel-top.md): the game's
+// camera update 0x00478DEC builds the camera's three perspective matrices (at camera+84, +148,
+// +212) from a vertical angle: y = cos/sin of half of it (sincos 0x0036C258, quotient at 0x00478EDC,
+// 0x00479000-0x0047900C), x = y / aspect (aspect = viewport width / height, 400/240, at camera+36),
+// and stores y with `vstr s0, [r5, #20]` at 0x00478F30, 0x00478FD8 and 0x0047905C. Each of the
+// three becomes `bl` to one stub that stores 0.8 * y instead: the view covers 1.25 times more along
+// the screen's vertical axis and the same horizontally (4:3 instead of 5:3), the picture is drawn
+// squashed into the same 400x240 and the app stretches the top by 1.25 vertically. Everything the
+// game derives from these matrices (the stereo pair, built by 0x00300C58 from the matrix's frustum,
+// and what the rest reads) sees the widened view. Only these three words of USA Rev 1's code.elf,
+// checked before they are changed; another image is refused by name. After state_image_set, as
+// the divider: a state loads with and without the lever.
+// The stub sits in the last page of the stub area (guest.h kStubBase/kStubSize), above what
+// apply_patches used (its stub_bytes), and keeps every register but lr: s15 is saved on the stack
+// (entry.s's rule: handlers leave d0-d15 as they found them; this is the game's own code path).
+// Encodings (ARM ARM A8.8.336 VLDR, A8.8.351 VMUL, A8.8.414 VSTR, A8.8.367/368 VPUSH/VPOP single,
+// A8.8.27 BX), checked against llvm-mc's: the sites' original `vstr s0, [r5, #20]` is 0xED850A05.
+constexpr uint32_t kPanelSites[] = {0x00478F30u, 0x00478FD8u, 0x0047905Cu};
+constexpr uint32_t kPanelSiteWord = 0xED850A05u;
+constexpr uint32_t kPanelStub = kStubBase + kStubSize - kPage;
+constexpr uint32_t kPanelStubCode[] = {
+    0xED6D7A01u,  // vpush {s15}
+    0xEDDF7A03u,  // vldr s15, [pc, #12]  -> the word after bx lr
+    0xEE607A27u,  // vmul.f32 s15, s0, s15
+    0xEDC57A05u,  // vstr s15, [r5, #20]
+    0xECFD7A01u,  // vpop {s15}
+    0xE12FFF1Eu,  // bx lr
+    0x3F4CCCCDu,  // 0.8f: 240 / 300, the 5:3 screen's height over a 4:3 one of the same width
+};
+
+bool panel_patch(const Image& image, unsigned stub_bytes, const char** why) {
+  for (uint32_t at : kPanelSites) {
+    if (at < image.exec_addr || at + 4 > image.exec_addr + image.exec_size ||
+        *reinterpret_cast<const uint32_t*>(at) != kPanelSiteWord) {
+      *why = "panel: the camera's words are not this image's (USA Rev 1's code.elf only)";
+      return false;
+    }
+  }
+  if (stub_bytes > kStubSize - kPage) {
+    *why = "panel: the stub area's last page is in use";
+    return false;
+  }
+  void* stub = reinterpret_cast<void*>(kPanelStub);
+  if (mprotect(stub, kPage, PROT_READ | PROT_WRITE) != 0) {
+    *why = "panel: cannot open the stub page for writing";
+    return false;
+  }
+  memcpy(stub, kPanelStubCode, sizeof kPanelStubCode);
+  if (mprotect(stub, kPage, PROT_READ | PROT_EXEC) != 0) {
+    *why = "panel: cannot give the stub page back its protection";
+    return false;
+  }
+  __builtin___clear_cache(static_cast<char*>(stub), static_cast<char*>(stub) + sizeof kPanelStubCode);
+  for (uint32_t at : kPanelSites) {
+    void* page = reinterpret_cast<void*>(at & ~(kPage - 1));
+    if (mprotect(page, kPage, PROT_READ | PROT_WRITE) != 0) {
+      *why = "panel: cannot open the page for writing";
+      return false;
+    }
+    // A8.8.25 BL (immediate) A1: cond 1011 imm24, target = at + 8 + imm24 * 4.
+    *reinterpret_cast<uint32_t*>(at) = 0xEB000000u | (((kPanelStub - (at + 8)) >> 2) & 0x00FFFFFFu);
+    if (mprotect(page, kPage, PROT_READ | PROT_EXEC) != 0) {
+      *why = "panel: cannot give the page back its protection";
+      return false;
+    }
+    __builtin___clear_cache(reinterpret_cast<char*>(at), reinterpret_cast<char*>(at + 4));
+  }
+  return true;
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -262,6 +332,13 @@ int main(int argc, char** argv) {
       return 2;
     }
     fprintf(stderr, "guest: lever divider 1\n");
+  }
+  if ((lever_mask() & kLeverPanel) != 0) {
+    if (!panel_patch(image, st.stub_bytes, &why)) {
+      fprintf(stderr, "guest: FAIL lever: %s\n", why);
+      return 2;
+    }
+    fprintf(stderr, "guest: lever panel\n");
   }
   // A load comes before the frame records start: it gives them the state's frame and shadow
   // (capture.cpp), and the boundary's first frame is the state's.
