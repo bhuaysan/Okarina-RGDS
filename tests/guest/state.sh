@@ -152,16 +152,27 @@ else
   echo "FAIL: no state was written"; fail=1
 fi
 # A module whose state is not stored: the save is refused at its frame by name, nothing is
-# written, and the run is the uninterrupted one but for that line. The --record-input recorder
-# (its records are of no use without --boundary, which a state does not hold).
-run "$T/hid.full" "$FX/f_hid_no_input.elf" 30 "$G" --frames 3 --record-input "$T/hid.rec.full"
-run "$T/hid.save" "$FX/f_hid_no_input.elf" 30 "$G" --frames 3 --record-input "$T/hid.rec" --state-save-at 2 "$T/hid.state"
+# written, and the run is the uninterrupted one but for that line. --measure (with --capture: its
+# windows are wall-clock; at 3 frames it prints no MEASURE line).
+run "$T/hid.full" "$FX/f_hid_no_input.elf" 30 "$G" --frames 3 --capture "$T/hid.cap.full" --measure 100
+run "$T/hid.save" "$FX/f_hid_no_input.elf" 30 "$G" --frames 3 --capture "$T/hid.cap" --measure 100 --state-save-at 2 "$T/hid.state"
 if [ "$rc" -eq 4 ] && [ ! -e "$T/hid.state" ] && [ ! -e "$T/hid.state.tmp" ] &&
-   [ "$(grep -a '^guest: STATE' "$T/hid.save")" = "guest: STATE refused at frame 2: hid --record-input recorder: in use, not stored yet (it records the app's samples, which come through --boundary; a state does not hold the boundary)" ] &&
-   grep -av '^guest: STATE refused' "$T/hid.save" | sed "s|$T/hid.rec|$T/hid.rec.full|" | cmp -s "$T/hid.full" -; then
+   [ "$(grep -a '^guest: STATE' "$T/hid.save")" = "guest: STATE refused at frame 2: --measure (capture.cpp): in use, not stored yet (its window and stage times are wall-clock; a loaded run's MEASURE lines would start mid-window)" ] &&
+   grep -av '^guest: STATE refused' "$T/hid.save" | sed "s|$T/hid.cap|$T/hid.cap.full|" | cmp -s "$T/hid.full" -; then
   checks=$((checks + 1))
 else
-  echo "FAIL: a save while --record-input records (exit $rc):"; grep -a '^guest: STATE\|^guest: STOP' "$T/hid.save"; fail=1
+  echo "FAIL: a save while --measure measures (exit $rc):"; grep -a '^guest: STATE\|^guest: STOP' "$T/hid.save"; fail=1
+fi
+# The --record-input recorder is a file the game never reads: a save while it records is made,
+# and the run and its recording are the uninterrupted ones but for the STATE line.
+run "$T/rec.full" "$FX/f_hid_no_input.elf" 30 "$G" --frames 3 --record-input "$T/rec.rec.full"
+run "$T/rec.save" "$FX/f_hid_no_input.elf" 30 "$G" --frames 3 --record-input "$T/rec.rec" --state-save-at 2 "$T/rec.state"
+if [ "$rc" -eq 4 ] && [ -f "$T/rec.state/guest.bin" ] && grep -aq '^guest: STATE saved at frame 2 ' "$T/rec.save" &&
+   grep -av '^guest: STATE saved' "$T/rec.save" | sed "s|$T/rec.rec|$T/rec.rec.full|" | cmp -s "$T/rec.full" - &&
+   cmp -s "$T/rec.rec" "$T/rec.rec.full"; then
+  checks=$((checks + 1))
+else
+  echo "FAIL: a save while --record-input records (exit $rc):"; grep -a '^guest: STATE\|^guest: STOP' "$T/rec.save"; fail=1
 fi
 
 # Round 182's falsification: the bounds of a load's checks, the save's directory, and what a load
@@ -231,8 +242,8 @@ if [ "$rc" -eq 0 ] && grep -aq '^guest: STATE saved at frame 3 ' "$T/dir.2" && [
 else
   echo "FAIL: a save over an older state (exit $rc):"; grep -a '^guest: STATE' "$T/dir.2"; ls -d "$D.tmp" 2>/dev/null; fail=1
 fi
-run "$T/dir.3" "$FX/f_hid_no_input.elf" 30 "$G" --frames 3 --record-input "$T/dir.rec" --state-save-at 2 "$D"
-if [ "$rc" -eq 4 ] && grep -aq '^guest: STATE refused at frame 2: hid --record-input' "$T/dir.3" && [ ! -e "$D.tmp" ] &&
+run "$T/dir.3" "$FX/f_hid_no_input.elf" 30 "$G" --frames 3 --capture "$T/dir.cap" --measure 100 --state-save-at 2 "$D"
+if [ "$rc" -eq 4 ] && grep -aq '^guest: STATE refused at frame 2: --measure' "$T/dir.3" && [ ! -e "$D.tmp" ] &&
    cmp -s "$D/guest.bin" "$T/t_state_kinds.3.state/guest.bin" && grep -qx 'frame 3' "$D/meta.txt"; then
   checks=$((checks + 1))
 else

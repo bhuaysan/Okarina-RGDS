@@ -1,7 +1,7 @@
 // guest <code.elf> [--romfs <file>:<offset>:<size>] [--save-dir <dir>] [--frames <n>]
 //       [--input-script <file>] [--capture <dir>] [--boundary <file>] [--measure <n>]
 //       [--record-input <file>] [--gx-hash <n>] [--lever <mask>]
-//       [--state-save-at <frame> <dir>] [--state-load <dir>]
+//       [--state-save-at <frame> <dir>] [--state-load <dir>] [--state-saves live|copy]
 //
 // Loads the decoded 3DS program and runs it natively. --romfs names the RomFS level-3 image in
 // the user's own file, as `romtool romfs-range` prints it; without it, opening the RomFS stops.
@@ -20,7 +20,8 @@
 // --gx-hash <n> (round 150) prints the GX fingerprint (the command lists handed to the GPU,
 // counted and hashed) every n frames: "guest: gx frame <f> lists <c> hash <h>".
 // --record-input (round 150) names a file that receives the input the game was given from the
-// app (--boundary) as an --input-script that replays it; refused with --input-script.
+// app (--boundary) as an --input-script that replays it; refused with --input-script and with
+// --state-load (a save goes on recording; a loaded run's recording would not replay from the start).
 // --audio-out names a WAV file (32728 Hz, stereo, s16) that receives every audio frame the
 // DSP's mixer makes (round 098); without it nothing is written, and the run is the same.
 // --lever <mask> (ROADMAP D39) turns experimental levers on, one bit each (ipc.h kLever*); a lever
@@ -33,7 +34,10 @@
 // that does not fit is refused (exit 2) before the guest runs. With --capture or --boundary the
 // frame records go on from the state's frame (docs/savestate.md, "Frame records"); with
 // --boundary a save asks the app for the renderer's part, and the app may ask for a save or a
-// load at any VBlank pair (runtime/shared/boundary.h, "Savestates").
+// load at any VBlank pair (runtime/shared/boundary.h, "Savestates"). --state-saves (with
+// --state-load; ROADMAP D43) says what the load does with --save-dir: "copy" (the default, the
+// host's) brings the state's save files into an empty one; "live" (the app's on the device)
+// leaves the player's save files in it as they are.
 // Every line this process prints about itself starts with "guest: "; the exit code says how
 // the run ended:
 //   0  the program called ExitProcess
@@ -65,6 +69,8 @@ int main(int argc, char** argv) {
   const char* boundary = nullptr;
   bool svc_trace = false;
   const char* state_load_dir = nullptr;
+  bool state_saves = false;
+  const char* record_path = nullptr;
   // Options after the image, each with its value (--state-save-at: two), at most once each.
   bool usage = argc < 2;
   for (int i = 2, step = 2; !usage && i < argc; i += step) {
@@ -78,6 +84,12 @@ int main(int argc, char** argv) {
       }
     } else if (strcmp(argv[i], "--state-load") == 0 && state_load_dir == nullptr) {
       state_load_dir = argv[i + 1];
+    } else if (strcmp(argv[i], "--state-saves") == 0 && !state_saves) {
+      state_saves = true;
+      if (!state_saves_set(argv[i + 1], &why)) {
+        fprintf(stderr, "guest: FAIL state-saves: %s\n", why);
+        return 2;
+      }
     } else if (strcmp(argv[i], "--romfs") == 0 && !romfs) {
       romfs = true;
       if (!fs_romfs_set(argv[i + 1], &why)) {
@@ -103,12 +115,8 @@ int main(int argc, char** argv) {
         return 2;
       }
     } else if (strcmp(argv[i], "--record-input") == 0 && !record) {
-      record = true;
-      if (!hid_input_record_set(argv[i + 1], &why)) {
-        fprintf(stderr, "guest: FAIL record-input: %s\n", why);
-        return 2;
-      }
-      fprintf(stderr, "guest: record-input %s\n", argv[i + 1]);
+      record = true;   // the file is made below, once no other option refuses it
+      record_path = argv[i + 1];
     } else if (strcmp(argv[i], "--gx-hash") == 0 && !gx_hash) {
       gx_hash = true;   // nothing printed here: the replay's log is compared with the app's
       if (!hid_input_gx_hash_set(argv[i + 1], &why)) {
@@ -153,6 +161,22 @@ int main(int argc, char** argv) {
     fprintf(stderr, "guest: FAIL record-input: with --input-script the script is the record\n");
     return 2;
   }
+  // A recording replays from the start (tools/recording.sh); one made after a load would not.
+  if (!usage && record && state_load_dir != nullptr) {
+    fprintf(stderr, "guest: FAIL record-input: a run loaded from a state is not recorded (its recording would not replay from the start)\n");
+    return 2;
+  }
+  if (!usage && state_saves && state_load_dir == nullptr) {
+    fprintf(stderr, "guest: FAIL state-saves: only with --state-load\n");
+    return 2;
+  }
+  if (!usage && record) {
+    if (!hid_input_record_set(record_path, &why)) {
+      fprintf(stderr, "guest: FAIL record-input: %s\n", why);
+      return 2;
+    }
+    fprintf(stderr, "guest: record-input %s\n", record_path);
+  }
   if (!usage && input && !hid_input_script_resolve(&why)) {
     fprintf(stderr, "guest: FAIL input-script: %s\n", why);
     return 2;
@@ -162,7 +186,7 @@ int main(int argc, char** argv) {
                     "[--frames <n>] [--input-script <file>] [--capture <dir>] "
                     "[--boundary <file>] [--measure <n>] [--audio-out <file.wav>] [--svc-trace <file>] "
                     "[--record-input <file>] [--gx-hash <n>] [--lever <mask>] "
-                    "[--state-save-at <frame> <dir>] [--state-load <dir>]\n");
+                    "[--state-save-at <frame> <dir>] [--state-load <dir>] [--state-saves live|copy]\n");
     return 2;
   }
   Image image;

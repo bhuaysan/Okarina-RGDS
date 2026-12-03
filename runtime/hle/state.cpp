@@ -117,9 +117,10 @@ constexpr Module kModules[] = {
     {"APT:U: its lock, events, parameter and notifications (ipc_apt.cpp)", Keep::saved, "", nullptr},
     {"hid:USER: its block, events, pad and script cursors (ipc_hid.cpp)", Keep::saved, "", nullptr},
     {"hid --gx-hash fingerprint (ipc_hid.cpp)", Keep::saved, "", nullptr},
-    {"hid --record-input recorder", Keep::not_yet,
-     "it records the app's samples, which come through --boundary; a state does not hold the boundary",
-     hid_record_on},
+    {"hid --record-input recorder", Keep::nothing,
+     "a file of the app's play that the game never reads; it goes on past a save, and a loaded run "
+     "is not recorded (main.cpp refuses --record-input with --state-load)",
+     nullptr},
     {"dsp::DSP: its flags, events, volumes and 24 inputs (ipc_dsp.cpp); DSP memory with the memory",
      Keep::saved, "", nullptr},
     {"fs:USER: its archives and open save files by name (ipc_fs.cpp); the save files copied",
@@ -853,9 +854,17 @@ const char* check_records() {
   return nullptr;
 }
 
+// --state-saves (D43): a load on the host ("copy", the default) brings the state's save files
+// into an empty --save-dir; a load on the device ("live", the app's) leaves --save-dir as it is,
+// the player's own saves: nothing in it is emptied, overwritten or copied over.
+bool g_live_saves = false;
+
 // A load's save files: <state>/savedata/ holds only files OpenFile could have made, every open
 // save file (FSFILE) among them; this run's <save-dir>/savedata/ is missing or empty, so that the
 // game finds exactly the files it had (a load never mixes them with others, nor overwrites one).
+// Live (--state-saves live): --save-dir's files stay; every open save file is reopened there by
+// name (fs_state_load), so one opened for reading must be there, and none may be anything but a
+// regular file.
 const char* save_in_check(const char* dir) {
   char from[4300];
   snprintf(from, sizeof from, "%s/savedata", dir);
@@ -881,6 +890,20 @@ const char* save_in_check(const char* dir) {
     if (!any_state || lstat(a, &st) != 0 || !S_ISREG(st.st_mode))
       return "an open save file (FSFILE) is not in the state's savedata/";
   }
+  if (g_live_saves) {
+    for (uint32_t k = 0; k < g_fs_file_count; ++k) {
+      char a[4600];
+      struct stat st;
+      snprintf(a, sizeof a, "%s%.*s", fs_savedata_dir(), int(sizeof g_fs_files[k].name), g_fs_files[k].name);
+      const bool there = lstat(a, &st) == 0;
+      if (there && !S_ISREG(st.st_mode))
+        return "--state-saves live: an open save file's name in --save-dir's savedata/ is not a regular file";
+      // The object's b is the session's flags << 1 (ipc_fs.cpp): 1 Read, 6 Write|Create.
+      if (!there && (g_objects[g_fs_files[k].object].b >> 1) == 1)
+        return "--state-saves live: a save file the state has open for reading is not in --save-dir's savedata/";
+    }
+    return nullptr;
+  }
   if (DIR* t = opendir(fs_savedata_dir())) {
     bool empty = true;
     while (const dirent* e = readdir(t))
@@ -893,6 +916,8 @@ const char* save_in_check(const char* dir) {
 
 // After every check: <state>/savedata/ copied into this run's <save-dir>/savedata/ (made, as
 // OpenArchive makes it), when the state has one.
+// Live: only the directory is made when it is missing (OpenArchive had made it in the saving
+// run), no file is copied.
 const char* save_in_copy(const char* dir) {
   char from[4300];
   snprintf(from, sizeof from, "%s/savedata", dir);
@@ -905,6 +930,10 @@ const char* save_in_copy(const char* dir) {
   const char* bad = nullptr;
   if ((mkdir(parent, 0755) != 0 && errno != EEXIST) || (mkdir(to, 0755) != 0 && errno != EEXIST))
     bad = "cannot make --save-dir's savedata/";
+  if (g_live_saves) {
+    closedir(d);
+    return bad;
+  }
   while (bad == nullptr) {
     const dirent* e = readdir(d);
     if (e == nullptr) break;
@@ -938,6 +967,13 @@ bool state_save_set(const char* frame, const char* dir, const char** why) {
 }
 
 bool state_save_wanted() { return g_save_frame != 0; }
+
+bool state_saves_set(const char* mode, const char** why) {
+  *why = "the mode is not \"live\" or \"copy\"";
+  if (strcmp(mode, "live") != 0 && strcmp(mode, "copy") != 0) return false;
+  g_live_saves = strcmp(mode, "live") == 0;
+  return true;
+}
 
 void state_image_set(const Image& image) {
   // The image as loaded and patched: every range below the stub area is one of its segments.

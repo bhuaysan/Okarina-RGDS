@@ -7,7 +7,7 @@
 // section is written at each frame (the owner's rule D12, ledger A81); with the boundary and no
 // script, the PAD and touch sections from the app's latest sample. Only what the game's own run
 // has asked for is answered.
-// HLE-STATUS [hid:USER] partial: pad, touch from app or script; accel zeros once enabled (A66, A67); savestate: stored, but not the --record-input recorder (refused)
+// HLE-STATUS [hid:USER] partial: pad, touch from app or script; accel zeros once enabled (A66, A67); savestate: stored; the --record-input recorder not (a save goes on recording, a load is not recorded)
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -573,9 +573,9 @@ void hid_input_gx_list(const void* list, uint32_t size) {
 // the pad, circle pad and entry state, the update counters, the accelerometer; the script's
 // cursors (the next line, the next anchor, each anchor's frame, the touch held) with the
 // script's hash, since the script itself is the loading run's own --input-script. Not stored:
-// the recorder (--record-input), which takes the app's samples through --boundary (refused),
-// and the app's last sample (g_app_*), which only --boundary writes.
-bool hid_record_on() { return g_rec != nullptr; }
+// the recorder (--record-input), a file of the app's play the game never reads - a save goes on
+// recording it, and a loaded run is not recorded, since its recording would not replay from the
+// start (main.cpp) - and the app's last sample (g_app_*), which only --boundary writes.
 
 void hid_gx_state_save(StateGx* s) {
   *s = StateGx{};

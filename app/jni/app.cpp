@@ -46,6 +46,7 @@
 #include <sched.h>
 #include <signal.h>
 #include <spawn.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -98,6 +99,7 @@ struct Options {
   int place;        // round 155: the threads' placement for the whole run (--ei place, Place)
   int lever;        // the guest's --lever mask (--ei lever, ROADMAP D39); 0: not passed
   int native;       // --ei native: 1 the screens rendered at the panels' size (targets.h)
+  char state[64];   // --es state: the run starts from <files>/states/<state>; "" = from the start
 };
 
 ANativeWindow* g_window[2];  // under g_present_mu once the render thread runs
@@ -142,6 +144,16 @@ char g_end_text[400] = "";
 // R3 changes nothing. Both are set off by start(): the counter is hidden at every run's start.
 std::atomic<bool> g_counter{false}, g_counter_allowed{false};
 std::atomic<int> g_counter_drawn{-1};   // the value drawn last (-1: none), for the hide's line
+// ROADMAP item 131 (D43): savestates in the app. The player's chord (chord.h, input.cpp) leaves
+// its save or load here for the render thread (boundary::kStateSave, kStateLoad; 0 none), which
+// asks the guest for it at its next frame (state_step). A save goes to kQuickState; a load starts
+// a new guest and session from it (run()). The last line about it for the player is g_note,
+// numbered by g_note_seq (Main.java shows a new one for a few seconds), under g_note_mu.
+std::atomic<uint32_t> g_state_want{0};
+constexpr char kQuickState[] = "quick";
+std::mutex g_note_mu;
+char g_note[300] = "";
+uint32_t g_note_seq = 0, g_note_shown = 0;  // g_note_shown: the UI thread's
 bool g_thread_live = false;  // the UI thread's: g_thread is to be joined
 EGLDisplay g_display = EGL_NO_DISPLAY;
 EGLContext g_context = EGL_NO_CONTEXT;
@@ -1221,6 +1233,20 @@ struct Run {
   // Round 155, lever (ii): the render thread's mask before run_cores pinned it, and whether it is.
   cpu_set_t run_cores_before;
   bool run_cores_set = false;
+  // Item 131 (D43), savestates: the state this run starts from ("" none) and its frame (the
+  // first the guest publishes); <files>/states ("" when private_dir refused it); the guest's log;
+  // the player's request still open (count << 8 | kind as app_state holds it, 0 none) and its
+  // directory; the last renderer ask's frame and, when the app did not write its part, why; the
+  // state a load the guest took starts the next run from (run()).
+  char from[1300] = "";
+  uint32_t first = 0;
+  char states[1200] = "";
+  char guest_log[1400] = "";
+  uint32_t state_req = 0;
+  char state_dir[1300] = "";
+  uint32_t ask_frame = 0;
+  char ask_why[300] = "";
+  char load_next[1300] = "";
 };
 
 // Round 111: frames in a row not shown at most (play(): the newest ready frame is shown).
@@ -1257,6 +1283,9 @@ bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed) {
   if (rule == kSkipChanged) return !changed || (newer >= 2 && in_row < kMaxSkipped);
   return newer >= 1 && in_row < kMaxSkipped;
 }
+
+// input.h: the player's savestate chord (the UI thread); the render thread takes it (state_step).
+void state_want(uint32_t kind) { g_state_want.store(kind); }
 
 // Round 144 (ROADMAP item 100, docs/spikes/S18-wake-sound-gap.md): the sound after a pause.
 // Measured on the RG DS: for 0.5 to more than 1.5 s around a power off/on the system makes the
@@ -1332,6 +1361,79 @@ namespace {
 void end(Run& r, const char* why) {
   r.ok = false;
   snprintf(r.ended, sizeof r.ended, "%s", why);
+}
+
+// --- savestates (ROADMAP item 131, D43; docs/savestate.md "In the app") ----------------------
+// A line for the player about a state: logged ("state: ...") and kept for Main.java (g_note).
+__attribute__((format(printf, 1, 2))) void note(const char* fmt, ...) {
+  char line[sizeof g_note];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(line, sizeof line, fmt, ap);
+  va_end(ap);
+  LOG("state: %s", line);
+  std::lock_guard<std::mutex> l(g_note_mu);
+  snprintf(g_note, sizeof g_note, "%s", line);
+  ++g_note_seq;
+}
+
+// The guest's last "guest: STATE " line in its log (the end of `path`, at most 64 KiB read),
+// without the prefix, into out; "" when there is none. The guest writes it (line-buffered)
+// before it answers a request (runtime/hle/state.cpp), so it is there when the answer is.
+void last_state_line(const char* path, char* out, size_t size) {
+  out[0] = '\0';
+  const int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return;
+  static char buf[65536 + 1];
+  struct stat st;
+  off_t at = fstat(fd, &st) == 0 && st.st_size > 65536 ? st.st_size - 65536 : 0;
+  const ssize_t n = pread(fd, buf, sizeof buf - 1, at);
+  close(fd);
+  if (n <= 0) return;
+  buf[n] = '\0';
+  const char* last = nullptr;
+  for (const char* p = buf; (p = strstr(p, "guest: STATE ")) != nullptr; p += 13)
+    if (p == buf || p[-1] == '\n') last = p;
+  if (last == nullptr) return;
+  last += 13;
+  const char* e = strchr(last, '\n');
+  const size_t len = e != nullptr ? size_t(e - last) : strlen(last);
+  snprintf(out, size, "%.*s", int(len < size ? len : size - 1), last);
+}
+
+// At each turn of the frame loop: the guest's answer to the open request, then the player's new
+// one. One request at a time (boundary.h, "Savestates"): a new one while one is open is refused
+// here. A refusal never ends the run (D43); a load the guest took ends this guest (exit 7), and
+// the frame loop's end takes it (play(), kStopped).
+void state_step(Run& r, boundary::Control& c) {
+  if (r.state_req != 0) {
+    const uint32_t a = boundary::load(c.guest_state);
+    if ((a >> 8) == (r.state_req >> 8) && (a & 0xFF) != boundary::kStateLoading) {
+      const bool save = (r.state_req & 0xFF) == boundary::kStateSave;
+      if ((a & 0xFF) == boundary::kStateSaved) {
+        note("saved: %s at frame %u", r.state_dir, r.ask_frame);
+      } else {
+        char why[300];
+        if (save && r.ask_why[0] != '\0') snprintf(why, sizeof why, "%s", r.ask_why);
+        else last_state_line(r.guest_log, why, sizeof why);
+        note("%s refused: %s", save ? "save" : "load", why[0] != '\0' ? why : "(guest.log has no STATE line)");
+      }
+      r.state_req = 0;
+    }
+  }
+  const uint32_t want = g_state_want.exchange(0);
+  // Only a save or a load is ever written: a kind-0 request would be taken and never answered.
+  if (want != boundary::kStateSave && want != boundary::kStateLoad) return;
+  const char* what = want == boundary::kStateSave ? "save" : "load";
+  if (r.state_req != 0) return note("%s refused: the last request is not answered yet", what);
+  if (r.states[0] == '\0') return note("%s refused: the states directory was refused at the start", what);
+  snprintf(r.state_dir, sizeof r.state_dir, "%s/%s", r.states, kQuickState);
+  r.ask_why[0] = '\0';
+  if (!boundary::request_state(c, want, r.state_dir))
+    return note("%s refused: %s is longer than the boundary's %u bytes", what, r.state_dir,
+                boundary::kStatePathBytes - 1);
+  r.state_req = __atomic_load_n(&c.app_state, __ATOMIC_RELAXED);  // the app's own word
+  LOG("state: %s of %s asked after frame %u", what, r.state_dir, r.k);
 }
 
 // Round 148 (ROADMAP item 100, docs/perf.md round 148): while the sound after a wake is at risk,
@@ -1595,6 +1697,29 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   fshader::set_binary_dir(shader_cache ? shaders : nullptr);
   if (shader_cache) LOG("shader cache: %s", shaders);
   else LOG("shader cache: off (%s refused: %s)", shaders, why_dir);
+  // Item 131: the savestates live in <files>/states/<name>/ (docs/savestate.md, "In the app"); a
+  // directory that is refused leaves every save and load refused by name, the run goes on.
+  snprintf(r.states, sizeof r.states, "%s/states", g_opt.files);
+  const PrivateDir sts = private_dir(r.states, why_dir, sizeof why_dir);
+  if (sts == PrivateDir::kRepaired) LOG("repaired %s: %s, now 700", r.states, why_dir);
+  if (sts == PrivateDir::kRefused) {
+    LOG("FAIL states directory %s refused: %s; every save and load is refused", r.states, why_dir);
+    r.states[0] = '\0';
+  }
+  // A run from a state (--es state, or a load the guest took: run()) has its session from the
+  // state's renderer.bin first: its frame is the boundary's first (create's first_frame).
+  Session*& session = r.session;
+  if (r.from[0] != '\0') {
+    char bin[1400];
+    snprintf(bin, sizeof bin, "%s/renderer.bin", r.from);
+    session = session_open_state(bin, &r.first);
+    if (session == nullptr) {
+      note("load refused: %s: %s", r.from, session_line(nullptr));
+      return end(r, "start-up: the state's renderer part could not be loaded");
+    }
+    r.k = r.first;
+    LOG("state: the session starts from %s at frame %u", bin, r.first);
+  }
   if (g_opt.audio_hw < 1 || g_opt.audio_hw > int(boundary::kAudioRingFrames)) {
     LOG("FAIL audiohw %d: the high-water mark is 1-%u audio frames", g_opt.audio_hw,
         boundary::kAudioRingFrames);
@@ -1611,7 +1736,8 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   sound = r.sink;
   boundary::Map& m = r.m;
   const char* why;
-  if (!boundary::create(path, uint32_t(g_opt.wait_ms), &m, &why, sound, uint32_t(g_opt.audio_hw))) {
+  if (!boundary::create(path, uint32_t(g_opt.wait_ms), &m, &why, sound, uint32_t(g_opt.audio_hw),
+                        r.first)) {
     LOG("FAIL boundary: %s", why);
     m.control = nullptr;  // create() may fail after the mapping: the run has no control page
     return end(r, "start-up: the boundary file could not be made");
@@ -1623,9 +1749,10 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   LOG("audio %s, high-water %d frames", sound ? "on" : "off", g_opt.audio_hw);
   LOG("present: skip rule %d (%s)", g_opt.skip, kSkipName[g_opt.skip]);
   input_attach(m.control);  // round 082: the UI thread's input goes into the block from now on
-  Session*& session = r.session;
-  if (strcmp(g_opt.fault, "session") == 0) LOG("FAULT session: session_open() is not called");
-  else session = session_open();
+  if (r.from[0] == '\0') {  // (a run from a state has its session already)
+    if (strcmp(g_opt.fault, "session") == 0) LOG("FAULT session: session_open() is not called");
+    else session = session_open();
+  }
   if (session == nullptr) {
     LOG("FAIL out of memory");
     return end(r, "start-up: no replay session");
@@ -1634,8 +1761,12 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   // recording's guest.log, and <files>/guest.log a symlink to it; any other run writes
   // <files>/guest.log itself, made anew (a symlink of an earlier run is removed, never followed).
   char rec[1300], rec_input[1400], rec_log[1400];
-  const bool recorded = g_opt.input[0] == '\0' && record_begin(save, rec, sizeof rec);
+  // Item 131: a run from a state is not recorded (the guest refuses it: a recording replays from
+  // the start).
+  if (g_opt.input[0] == '\0' && r.from[0] != '\0') LOG("record: none, a run from a state is not recorded");
+  const bool recorded = g_opt.input[0] == '\0' && r.from[0] == '\0' && record_begin(save, rec, sizeof rec);
   unlink(log);
+  snprintf(r.guest_log, sizeof r.guest_log, "%s", log);  // the recording's through the symlink
   if (recorded) {
     snprintf(rec_input, sizeof rec_input, "%s/play.input", rec);
     snprintf(rec_log, sizeof rec_log, "%s/guest.log", rec);
@@ -1652,7 +1783,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   char* argv[] = {guest, image, const_cast<char*>("--frames"), frames,
                   const_cast<char*>("--save-dir"), save, const_cast<char*>("--boundary"), path,
                   nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-                  nullptr, nullptr};
+                  nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
   int argc = 8;
   char lever[16];
   // Bit 0 (pipeline::kLeverDraw) is the renderer's lever, kept here; the other bits are the
@@ -1681,6 +1812,14 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     argv[argc++] = const_cast<char*>("--record-input");
     argv[argc++] = rec_input;
   }
+  // Item 131, D43: a load on the device leaves the player's own saves alone - the guest loads with
+  // this run's --save-dir as it is (--state-saves live), never the state's copy of them.
+  if (r.from[0] != '\0') {
+    argv[argc++] = const_cast<char*>("--state-load");
+    argv[argc++] = r.from;
+    argv[argc++] = const_cast<char*>("--state-saves");
+    argv[argc++] = const_cast<char*>("live");
+  }
   // Review 197 N8: a run ended during its start (stop() or a takeover during the depth check)
   // starts no guest only to ask it to stop and kill it.
   if (g_quit) {
@@ -1704,10 +1843,10 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
         r.run_nice_before, g != 0 ? ", failed for the guest: " : "", g != 0 ? strerror(g) : "");
   }
   LOG("guest started: %s pid %d (spawn %d), image %s, romfs %s, save %s, frames %s, wait %d ms, "
-      "swap interval %d, input %s, record %s, lever %d, render tid %d", guest, int(child), sp,
-      image, g_opt.romfs[0] ? romfs : "none", save, frames, g_opt.wait_ms, g_opt.interval,
+      "swap interval %d, input %s, record %s, lever %d, render tid %d, state %s", guest, int(child),
+      sp, image, g_opt.romfs[0] ? romfs : "none", save, frames, g_opt.wait_ms, g_opt.interval,
       g_opt.input[0] ? input : "none", recorded ? rec_input : "none", g_opt.lever,
-      int(gettid()));
+      int(gettid()), r.from[0] ? r.from : "none");
   if (sp != 0) {
     child = -1;
     LOG("FAIL the guest could not be started: posix_spawn %d (%s)", sp, strerror(sp));
@@ -1871,6 +2010,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     }
     if (g_quit) break;
     wake_step(r, c);
+    state_step(r, c);  // item 131: the player's savestate requests and their answers
     if (!r.wake_counted && now_ns() - r.resumed_ns >= 3000000000ull) {
       r.wake_counted = true;
       wake_nice(r, false);  // round 148
@@ -1918,13 +2058,28 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       continue;
     }
     if (got == boundary::Next::kAsk) {
-      // The guest asks for the renderer's part of a savestate (boundary.h, "Savestates"); the app
-      // writes none yet (ROADMAP item 131, the app's half), so the guest refuses that save by name.
+      // The guest asks for the renderer's part of a savestate (boundary.h, "Savestates"): it has
+      // published every frame before the state's and waits; the session has replayed them all
+      // (next() asks only when no frame waits), so it is exactly at the state's frame - unless a
+      // frame was lost, which the frame check refuses. renderer.bin goes into the guest's
+      // <dir>.tmp, which the guest then puts in place (replay.h, session_save).
       uint32_t frame = 0;
-      char dir[boundary::kStatePathBytes];
+      char dir[boundary::kStatePathBytes], bin[boundary::kStatePathBytes + 16];
       const uint32_t count = boundary::renderer_asked(c, &frame, dir);
-      LOG("state: the renderer's part for frame %u is not written: the app keeps none yet", frame);
-      boundary::renderer_answer(m, count, false);
+      // next() reads renderer_ask after frame_seq, so an ask may show before the last frame
+      // published ahead of it (review of round 185): a state ahead of the session is not
+      // answered yet - the next turn reads the frames before it, then sees the ask again.
+      if (frame > k) continue;
+      snprintf(bin, sizeof bin, "%s/renderer.bin", dir);
+      r.ask_frame = frame;
+      r.ask_why[0] = '\0';
+      if (frame != k)
+        snprintf(r.ask_why, sizeof r.ask_why, "the renderer is at frame %u, not the state's %u", k, frame);
+      else if (!session_save(session, bin))
+        snprintf(r.ask_why, sizeof r.ask_why, "the renderer's part: %s", session_line(session));
+      LOG("state: the renderer's part for frame %u %s%s", frame, r.ask_why[0] ? "not written: " : "written",
+          r.ask_why);
+      boundary::renderer_answer(m, count, r.ask_why[0] == '\0');
       continue;
     }
     if (got == boundary::Next::kStopped) {
@@ -1932,6 +2087,12 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
         LOG("FAIL frame %u: %s", k, why);
         boundary::request_stop(m);  // the guest must not wait for ever on a ring nobody reads
         end(r, "a frame broke the frame queue's protocol");
+      } else if (r.state_req != 0 && (r.state_req & 0xFF) == boundary::kStateLoad &&
+                 boundary::load(c.guest_state) == ((r.state_req & ~0xFFu) | boundary::kStateLoading)) {
+        // The guest took the player's load and ended (exit 7, "guest: END the app asked for a
+        // load"): run() starts the next run from the state, a new guest, boundary and session.
+        snprintf(r.load_next, sizeof r.load_next, "%s", r.state_dir);
+        snprintf(r.ended, sizeof r.ended, "the player loaded the state %.64s", strrchr(r.state_dir, '/') + 1);
       } else if (r.ended[0] == '\0') {
         snprintf(r.ended, sizeof r.ended, "the guest ended");
       }
@@ -1939,7 +2100,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     }
     const uint64_t w0 = now_ns();
     window.got(k, boundary::published_ns(m, k));  // round 153
-    if (k == 0) r.first_wait_ns = w0 - waiting_since;
+    if (k == r.first) r.first_wait_ns = w0 - waiting_since;
     else if (w0 - waiting_since > r.longest_wait_ns) r.longest_wait_ns = w0 - waiting_since;
     waiting_since = 0;
     if (!stopping && measure_from != 0 && w0 >= measure_from && !counting) {
@@ -2364,9 +2525,10 @@ void* run(void*) {
   if ((g_opt.image[0] != '\0' && !plain_name(g_opt.image, strlen(g_opt.image))) ||
       (g_opt.romfs[0] != '\0' && (colon == nullptr || !plain_name(g_opt.romfs, size_t(colon - g_opt.romfs)))) ||
       !plain_name(g_opt.save, strlen(g_opt.save)) ||
-      (g_opt.input[0] != '\0' && !plain_name(g_opt.input, strlen(g_opt.input)))) {
-    LOG("FAIL image \"%s\", romfs \"%s\", save \"%s\", input \"%s\": each must name a file in %s",
-        g_opt.image, g_opt.romfs, g_opt.save, g_opt.input, g_opt.files);
+      (g_opt.input[0] != '\0' && !plain_name(g_opt.input, strlen(g_opt.input))) ||
+      (g_opt.state[0] != '\0' && !plain_name(g_opt.state, strlen(g_opt.state)))) {
+    LOG("FAIL image \"%s\", romfs \"%s\", save \"%s\", input \"%s\", state \"%s\": each must name a "
+        "file in %s", g_opt.image, g_opt.romfs, g_opt.save, g_opt.input, g_opt.state, g_opt.files);
     LOG("END FAIL: start-up: an extra names no plain file");
     return nullptr;
   }
@@ -2378,11 +2540,31 @@ void* run(void*) {
     LOG("END FAIL: start-up: an unknown fault");
     return nullptr;
   }
-  Run r;
-  play(r, display, context, screen, program, vao, gpu_timer, clock);
-  finish(r);
-  if (r.session != nullptr) session_close(r.session);  // its GL objects: the context is current
-  g_boundary = r.m;  // stop() unmaps it (also one create() left half made)
+  // Item 131: --es state <name> starts the run from <files>/states/<name>; a load the guest took
+  // (play(), the player's SELECT+L3+R3) ends this run and starts the next from that state - a
+  // new guest (it cannot replace its threads in place, boundary.h "Savestates"), boundary file
+  // and session, as pica-live's restart does. Each run has its own END line.
+  char from[1300] = "";
+  if (g_opt.state[0] != '\0') snprintf(from, sizeof from, "%s/states/%s", g_opt.files, g_opt.state);
+  for (;;) {
+    Run r;
+    snprintf(r.from, sizeof r.from, "%s", from);
+    play(r, display, context, screen, program, vao, gpu_timer, clock);
+    finish(r);
+    if (r.session != nullptr) session_close(r.session);  // its GL objects: the context is current
+    if (r.load_next[0] == '\0' || !r.ok || r.code != 7 || g_quit) {
+      g_boundary = r.m;  // stop() unmaps it (also one create() left half made)
+      break;
+    }
+    // The next run's boundary file is made at the same path: this one is unmapped first, once
+    // no UI-thread write into it is in flight (input_attach).
+    input_attach(nullptr);
+    if (r.m.base != nullptr) munmap(r.m.base, boundary::kFileBytes);
+    if (r.m.fd >= 0) close(r.m.fd);
+    snprintf(from, sizeof from, "%s", r.load_next);
+    g_end_text[0] = '\0';
+    note("loading %s: a new guest and renderer start from it", from);
+  }
   // The last frame stays on both screens until the activity ends.
   return nullptr;
 }
@@ -2442,7 +2624,8 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
     jstring save,
     jstring input,
     jstring fault,
-    jint quiet_ms, jint skip, jint counter_on, jint place, jint lever, jint native_res) {
+    jint quiet_ms, jint skip, jint counter_on, jint place, jint lever, jint native_res,
+    jstring state) {
   if (g_run_id != 0) {
     LOG("start: run %llu is still held by an activity that has not ended: it is ended first",
         (unsigned long long)g_run_id);
@@ -2454,13 +2637,13 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
   g_window[0] = ANativeWindow_fromSurface(env, top);
   g_window[1] = ANativeWindow_fromSurface(env, bottom);
   // A string longer than its buffer is refused, not cut (a cut name could name another file).
-  const jstring from[] = {files, libs, image, romfs, save, input, fault};
+  const jstring from[] = {files, libs, image, romfs, save, input, fault, state};
   char* const to[] = {g_opt.files, g_opt.libs, g_opt.image, g_opt.romfs, g_opt.save, g_opt.input,
-                      g_opt.fault};
+                      g_opt.fault, g_opt.state};
   const size_t size[] = {sizeof g_opt.files, sizeof g_opt.libs, sizeof g_opt.image,
                          sizeof g_opt.romfs, sizeof g_opt.save, sizeof g_opt.input,
-                         sizeof g_opt.fault};
-  for (int i = 0; i < 7; ++i) {
+                         sizeof g_opt.fault, sizeof g_opt.state};
+  for (int i = 0; i < 8; ++i) {
     const char* s = env->GetStringUTFChars(from[i], nullptr);
     if (size_t(snprintf(to[i], size[i], "%s", s)) >= size[i]) {
       LOG("FAIL an extra or a directory name is longer than %zu bytes: %s", size[i] - 1, s);
@@ -2491,6 +2674,12 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
   g_quit.store(false);
   g_quit_why.store("the activity ended");
   g_end_text[0] = '\0';
+  g_state_want.store(0);  // a chord of an earlier run is not this run's
+  {
+    std::lock_guard<std::mutex> l(g_note_mu);
+    g_note[0] = '\0';
+    g_note_shown = g_note_seq;
+  }
   g_running.store(true);
   g_thread_live = pthread_create(&g_thread, nullptr, run_thread, nullptr) == 0;
   if (!g_thread_live) {
@@ -2515,6 +2704,21 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_counter(JNIEnv*
   g_counter.store(on);
   if (on) LOG("counter: shown");
   else LOG("counter: hidden; it showed %d new pictures a second last", g_counter_drawn.load());
+}
+
+// Item 131: the newest line about a savestate (g_note) once, for Main.java to show a few seconds;
+// null when there is none since the last call, or for a run that is not the current one.
+extern "C" JNIEXPORT jstring JNICALL Java_dev_oot3dnative_app_Main_note(JNIEnv* env, jclass,
+                                                                       jlong id) {
+  if (uint64_t(id) != g_run_id) return nullptr;
+  static char line[sizeof g_note];  // the UI thread's only (tests/app/fake/jni.h keeps the pointer)
+  {
+    std::lock_guard<std::mutex> l(g_note_mu);
+    if (g_note_seq == g_note_shown) return nullptr;
+    g_note_shown = g_note_seq;
+    snprintf(line, sizeof line, "%s", g_note);
+  }
+  return env->NewStringUTF(line);
 }
 
 extern "C" JNIEXPORT jboolean JNICALL Java_dev_oot3dnative_app_Main_running(JNIEnv*, jclass,

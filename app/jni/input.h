@@ -48,8 +48,15 @@ inline bool touch_pixel(const int place[5], float x, float y, uint32_t* xy) {
   return true;
 }
 
-// The boundary's control page, once created and before the guest starts (the render thread).
+// SELECT's bit of "PAD State" (docs/reference/HID Shared Memory - 3dbrew.html, bit 2; Input.java).
+constexpr uint32_t kPadSelect = 1u << 2;
+
+// The boundary's control page, once created and before the guest starts, or nullptr (the render
+// thread). Once it has returned, no write of the UI thread into the page it replaced is in flight.
 void input_attach(boundary::Control* control);
+// app.cpp: a savestate's save (boundary::kStateSave) or load (kStateLoad) the player asked for
+// (the UI thread, chord.h); the render thread asks the guest for it at its next frame.
+void state_want(uint32_t kind);
 // Where the bottom screen's image of `width` x 240 pixels is drawn on its surface: top-left
 // corner (x, y), counted from the surface's top left as touches are, and size w x h (the render
 // thread, at the first frame).

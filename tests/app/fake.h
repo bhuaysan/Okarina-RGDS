@@ -68,6 +68,10 @@ int sessions_live();
 int frames_replayed();  // session_frame() calls
 // session_open() returns nullptr from now on (the app's "out of memory").
 void session_fails(bool fails);
+// Item 131: session_save() (the renderer's part of a savestate, one line "fake renderer <frame>")
+// fails from now on; the files it wrote so far. session_open_state() reads that line.
+void renderer_save_fails(bool fails);
+int renderer_saves();
 // Round 107: EGL misuses so far - a window surface made on a released window, a swap or a
 // makeCurrent on a destroyed surface, a surface destroyed while a thread has it current.
 int egl_misuse();

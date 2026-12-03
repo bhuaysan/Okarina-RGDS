@@ -19,7 +19,13 @@ renderer's part" and "Over the boundary" below.
   where it was. Give the same image and the same other switches (`--frames`, `--gx-hash`,
   `--input-script`, `--romfs`, ...): they are not in the state (a different input script is
   refused by name). Give an empty `--save-dir` (or one without `savedata/`): the load copies the
-  state's save files there and refuses one that already holds any. A state that does not fit ends the process
+  state's save files there and refuses one that already holds any - the host's load (D43).
+  `--state-saves live` (the app's load on the device, D43) leaves `--save-dir` as it is instead:
+  the player's save files are not emptied, overwritten or joined by the state's copy (only a
+  missing `savedata/` directory is made); every save file the state has open is reopened there by
+  name, one open for reading must be there, a name that is not a regular file is refused.
+  `--state-saves copy` is the default. `--record-input` is refused with `--state-load` (a
+  recording replays from the start); a save while it records goes on recording. A state that does not fit ends the process
   with `guest: FAIL state-load: <reason>` (exit 2) before any guest instruction runs.
 - Both go with `--capture` and `--boundary` (round 185, "Frame records" below): a loaded run's
   recording and its frames published to the app start at the state's frame. With `--boundary` a
@@ -141,8 +147,7 @@ reservation.
 
 A save is refused by name, at that frame, while anything the state does not hold is in use:
 
-- a module the table in `state.cpp` marks "not yet": the `--record-input` recorder (it records
-  the app's samples, which come through `--boundary`), `--measure` (wall-clock windows), and a
+- a module the table in `state.cpp` marks "not yet": `--measure` (wall-clock windows), and a
   thread inside a call the seccomp net answers (its FPSCR and d0-d15 are in its signal frame,
   not in its `GuestCpu`; `runtime/guest/trap.cpp` counts the threads inside);
 - `--capture` or `--boundary` with records already in the frame being built (never at a pair:
@@ -217,7 +222,59 @@ a recording, `--load <file>` replays a recording made after a load from it.
   <dir>` does all of this on the host, `--state <dir>` starts from a state.
 - The guest takes a request at its next pair, which is up to the ring's three frames ahead of
   what the app shows: the state holds the frame its STATE line names.
-- A load still needs an empty `--save-dir` (above): the app must give the new guest one.
+- The app's load gives the new guest its own `--save-dir` with `--state-saves live` (above).
+
+## In the app (round 186; `app/jni/app.cpp`, `app/jni/chord.h`)
+
+- **Keys** (the RG DS's stick clicks): L3+R3 saves the current moment into
+  `<files>/states/quick`; SELECT+L3+R3 (SELECT held first) loads it. A chord fires once, at the
+  press that completes it; a held chord does not repeat. SELECT is kept from the game while a
+  load's chord holds it. L3 alone (the mark) and R3 alone (the counter) act at their release.
+- **Lines**: logcat (tag `OOT3D`) `state: saved: <dir> at frame <n>`, `state: save refused:
+  <why>`, `state: load refused: <why>` (the guest's own STATE line, or the renderer's reason) and
+  `state: loading <dir>: ...`; the same text shows for 3 s over the lower panel. A refusal never
+  ends the run.
+- **Save**: the app asks the guest (`app_state`); the guest writes its part into `<dir>.tmp`, asks
+  for the renderer's (the app's session writes `renderer.bin` there), and puts `<dir>` in place.
+  The owner's play is recorded (`--record-input`) and can be saved; `--ei profile` runs
+  (`--measure`) cannot.
+- **Load**: the guest ends (exit 7, its END line `ended: the player loaded the state quick`);
+  the app starts a new guest with `--state-load <dir> --state-saves live` and the same `--es save`
+  directory, a new boundary file from the state's frame and its session from `renderer.bin`.
+  A run from a state is not recorded.
+- **`--es state <name>`** starts the run from `<files>/states/<name>`; `--es image`, `--es romfs`,
+  `--es save` and `--ei frames` (an absolute frame number, counted from the boot) are still
+  given. A state that is missing or not of this build ends the start by name.
+- A state survives the app's end: it is a directory of files in the app's private storage.
+
+Commands (adb as in `AGENTS.md` section 1; `$APP` = `dev.oot3dnative.app`):
+
+```
+# play from the owner's save; L3+R3 in the village saves states/quick
+adb shell am start -n $APP/.Main --es image code.elf --es romfs oot3d.cci:0x2fd800:0x1c00c3f0 \
+  --es save owner --ei frames 2000000
+adb logcat -s OOT3D | grep 'state: '
+# end the app, then start it from the state
+adb shell am force-stop $APP
+adb shell am start -n $APP/.Main --es image code.elf --es romfs oot3d.cci:0x2fd800:0x1c00c3f0 \
+  --es save owner --ei frames 2000000 --es state quick
+# pull the state to the host
+mkdir -p build/states && adb exec-out run-as $APP tar -cf - -C files/states quick | tar -xf - -C build/states
+```
+
+On the host, the pulled state loads with a fresh `--save-dir` (the state brings its save files):
+
+```
+sh tools/run-guest.sh build/import/code.elf 600 build/guest/guest --romfs "<rom.cci>:0x2fd800:0x1c00c3f0" \
+  --save-dir "$(mktemp -d)" --state-load build/states/quick --frames <state's frame + 600>
+```
+
+(`meta.txt`'s `frame` is the state's frame; expected: `guest: STATE loaded ...` and `guest: END
+after <frames> frames`, exit 4). With the pictures: `build/pica-live <file> <out> 5000 --digest
+--state build/states/quick -- sh tools/run-guest.sh ... --boundary <file> --state-load
+build/states/quick`. `renderer.bin` holds the processor's bytes as the APK's build lays them out
+(`pica.h` `save_state`): the host build reads it only when its layout is the same (it refuses
+another size by name); the guest's part does not depend on it.
 
 ## Checking it
 
@@ -225,8 +282,10 @@ a recording, `--load <file>` replays a recording made after a load from it.
 service, split at their frames, with the save directory and a mixer's sound compared) and
 `tests/guest/state_hostile.sh` (one hostile state per field) and `tests/guest/state_frames.sh`
 (round 185: a drawing program split with `--capture` and with `--boundary` under `pica-live`, the
-app's save and load requests, a damaged `renderer.bin`) run in `tests/guest/run.sh`;
-`tests/pica/t_state` checks the processor's part. The
+app's save and load requests, a damaged `renderer.bin`) and `tests/guest/state_live.sh` (round
+186: `--state-saves live` leaves the player's save files byte for byte) run in
+`tests/guest/run.sh`; `tests/pica/t_state` checks the processor's part; the app's half is
+`tests/app/t_app`'s `state-*` cases and `t_chord` (`tests/app/run.sh`). The
 real program: `sh tools/state-same.sh <route> <N> <M>` saves a run at frame N, loads it and runs
 on to M, and compares the GX fingerprints and the filtered log with the uninterrupted run's
 (`STATE: SAME`); with `capture` or `boundary` as a fourth argument also the pictures from frame
