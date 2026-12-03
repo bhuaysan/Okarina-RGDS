@@ -12,7 +12,7 @@ command -v tmux >/dev/null || { echo "start: tmux is not installed"; exit 2; }
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 pkg=$(cd "$1" && pwd)
 python3 "$repo/tools/loop/loop.py" check "$pkg" || exit 2
-name="oot-loop-$(basename "$pkg" | tr -c 'A-Za-z0-9_-\n' '-')"
+name="oot-loop-$(basename "$pkg" | tr -c 'A-Za-z0-9_\n-' '-')"
 if tmux has-session -t "=$name" 2>/dev/null; then
   echo "start: tmux session $name is already running (tmux attach -t $name)"; exit 1
 fi

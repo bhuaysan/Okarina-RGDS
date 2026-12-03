@@ -126,7 +126,7 @@ def main(work):
     (repo / ".gitignore").write_text(".claude/\nbuild/\n")
     (repo / "README").write_text("x\n")
     git(repo, "add", ".")
-    git(repo, "commit", "-q", "-m", "Merge round 41: seed (plain)")
+    git(repo, "commit", "-q", "-m", "Merge round 41: seed (plain)\n\nA body may name round 999 as an example.")
     fake, gate, calls = work / "fake-claude", work / "gate.sh", work / "calls.jsonl"
     fake.write_text(FAKE)
     fake.chmod(0o755)
@@ -175,7 +175,7 @@ def main(work):
     check(git(repo, "status", "--porcelain").strip() == "", "the main checkout is clean after the run")
 
     wts = git(repo, "worktree", "list", "--porcelain")
-    kept = sorted(re.findall(r"worktree .*/(loop-(?:round|review)-\d+)", wts))
+    kept = sorted(re.findall(r"^worktree .*/(loop-(?:round|review)-\d+)$", wts, re.M))
     check(kept == ["loop-review-48", "loop-round-44", "loop-round-48"],
           f"only the blocked tasks' worktrees are kept: {kept}")
     branches = git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/").split()
