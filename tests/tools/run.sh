@@ -779,6 +779,17 @@ else
   echo "FAIL: the loop's guards:"; sed 's/^/      /' "$FIX/loop-falsify.txt" | tail -n 12; fail=1
 fi
 
+# --- tools/stop-inventory.py implemented (tests/tools/stop-inventory-check.py) -----------------
+# The SVC, IPC command, service, PICA handler and expect-stop lines of a synthetic tree, line for
+# line; an unknown make_table() statement or a missing file refused; every kind non-empty on the
+# real tree.
+if python3 tests/tools/stop-inventory-check.py "$FIX/stop-inventory" >"$FIX/stop-inventory.txt" 2>&1 &&
+   tail -n 1 "$FIX/stop-inventory.txt" | grep -q '^STOP INVENTORY CHECK: PASS [0-9]* cases$'; then
+  echo "ok:   tools/stop-inventory.py implemented: $(tail -n 1 "$FIX/stop-inventory.txt" | sed 's/.*PASS //')"
+else
+  echo "FAIL: the stop inventory check:"; sed 's/^/      /' "$FIX/stop-inventory.txt" | tail -n 12; fail=1
+fi
+
 # tools/loop/start.sh against a fake tmux: a package dir with a space and a dot starts one session
 # named oot-loop-<name with both turned into ->, running loop.py on that package (the first version's
 # `tr` range '_-\n' was invalid and ended the script before tmux).
