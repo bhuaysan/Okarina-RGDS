@@ -135,6 +135,28 @@ int main(int argc, char** argv) {
   munmap(app.base, boundary::kFileBytes);
   close(app.fd);
   unlink(path);
+
+  // Round 185's falsification: once the app asked the guest to stop, next() no longer returns an
+  // open ask (the stop ends it on the guest's side): it waits for the end as for any frame, here
+  // its timeout. Without the stop it returns kAsk. (Next::kAsk returned after the stop as well
+  // left the test above passing: its loop skips an ask it has seen.) The guest's word is written
+  // by this process, standing in for the guest.
+  boundary::Map a2;
+  check(boundary::create(path, 50, &a2, &why), "create for the stop case failed");
+  if (failures != 0) return 1;
+  boundary::Control& c2 = *a2.control;
+  boundary::store(c2.renderer_ask, 1u << 8 | 1);
+  const uint8_t* rec2;
+  uint32_t size2;
+  bool bad2 = false;
+  check(boundary::next(a2, 0, &rec2, &size2, &bad2, &why) == boundary::Next::kAsk,
+        "an open ask was not returned before the stop");
+  boundary::request_stop(a2);
+  check(boundary::next(a2, 0, &rec2, &size2, &bad2, &why) == boundary::Next::kTimeout && !bad2,
+        "an open ask was returned after the app's stop request");
+  munmap(a2.base, boundary::kFileBytes);
+  close(a2.fd);
+  unlink(path);
   if (failures != 0) return 1;
   printf("PASS state\n");
   return 0;
