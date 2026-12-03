@@ -261,25 +261,15 @@ void end_if_done() {
 // timeout: a sleeper or a timed wait is pending (D30, D33). Its wake time will wake a thread
 // whatever this VBlank does, so neither stuck stop applies: the VBlanks go on, each on its grid
 // point, until then.
-void idle_vblank(bool timeout = false) {
-  constexpr const char* kStuck = "no guest thread can run: every one is waiting or has ended";
-  if (g_vblank_woken != 0 && !timeout)
-    hle_stop("no guest thread can run: every one is waiting, and the last VBlank ran only the "
-             "threads it woke");
-  end_if_done();
-  bool pair = false;
-  KObject* event = gsp_vblank(&pair);
-  if (event == nullptr) hle_stop("%s", kStuck);
-  if (pair) {   // on its grid point, or at once when overdue; the next one after both
-    if (vblank_at(g_vblank_k) > g_ticks) g_ticks = vblank_at(g_vblank_k);
-    g_vblank_k = next_vblank_index(g_ticks);
-  }
-  g_idle = true;
-  event->b = 1;
-  wake_waiters(event);
+constexpr const char* kStuck = "no guest thread can run: every one is waiting or has ended";
+
+// The rest of idle_vblank from the frame boundary on: the input of the frame a pair has just
+// counted, then the choice of the next owner. A process that loads a savestate enters here
+// (threads_state_resume), so the loaded run takes that frame's input itself; everything it
+// reads is in the state but pair and timeout, which the state stores (docs/savestate.md).
+// g_idle is true on entry.
+void idle_vblank_rest(bool pair, bool timeout) {
   if (pair) {
-    ++g_frames;
-    capture_frame(g_frames);   // --capture: the frame before it is complete
     // The script's or the app's input, then HID's events (A81, A177); a script's HOME or SLEEP
     // line puts APT's notification event first (round 132), the accelerometer's comes last
     // (round 146): signalled here like HID's, under the scheduler's lock, so threads_signal
@@ -297,6 +287,28 @@ void idle_vblank(bool timeout = false) {
   g_owner = best_ready();
 }
 
+void idle_vblank(bool timeout = false) {
+  if (g_vblank_woken != 0 && !timeout)
+    hle_stop("no guest thread can run: every one is waiting, and the last VBlank ran only the "
+             "threads it woke");
+  end_if_done();
+  bool pair = false;
+  KObject* event = gsp_vblank(&pair);
+  if (event == nullptr) hle_stop("%s", kStuck);
+  if (pair) {   // on its grid point, or at once when overdue; the next one after both
+    if (vblank_at(g_vblank_k) > g_ticks) g_ticks = vblank_at(g_vblank_k);
+    g_vblank_k = next_vblank_index(g_ticks);
+  }
+  g_idle = true;
+  event->b = 1;
+  wake_waiters(event);
+  if (pair) {
+    ++g_frames;
+    capture_frame(g_frames);   // --capture: the frame before it is complete
+  }
+  idle_vblank_rest(pair, timeout);
+}
+
 // No thread is ready, and the next audio frame is due before every other event (D23, A301):
 // the clock moves on to it (an overdue one is raised at once), the DSP runs the frame
 // (dsp_audio_frame: the voices, the mixer, --audio-out) and the event the game registered for
@@ -306,7 +318,6 @@ void idle_vblank(bool timeout = false) {
 // wake a thread (A302): the run stops, as it did before audio frames had a clock, when this
 // one wakes none, or when the last one ran only the threads it woke.
 void idle_audio(uint64_t at, bool alone) {
-  constexpr const char* kStuck = "no guest thread can run: every one is waiting or has ended";
   if (alone && g_audio_woken != 0)
     hle_stop("no guest thread can run: every one is waiting, and the last audio frame ran only "
              "the threads it woke");
@@ -349,8 +360,15 @@ void idle_audio(uint64_t at, bool alone) {
 // frame (the code's "audio < wake" is strict; t_wait_order (2) pins timeout before audio frame);
 // flips if a trace of the game's own sleeps and the DSP shows a wake time and an audio frame due
 // at one tick running the other way round.
+void hand_over_rest();
 void hand_over() {
   g_owner = best_ready();
+  hand_over_rest();
+}
+
+// hand_over from its loop on: also where a loaded savestate goes on after idle_vblank_rest
+// (threads_state_resume), as the loop does after idle_vblank returns.
+void hand_over_rest() {
   while (g_owner == nullptr) {
     uint64_t sleep = UINT64_MAX;
     for (const GuestThread* t : g_threads)
