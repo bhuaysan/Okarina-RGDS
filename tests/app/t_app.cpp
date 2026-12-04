@@ -1780,6 +1780,9 @@ int main(int argc, char** argv) {
       check(fake::sensor_wait_enabled(ASENSOR_TYPE_GYROSCOPE, true, 2000) &&
                 fake::sensor_wait_enabled(ASENSOR_TYPE_ACCELEROMETER, true, 2000),
             "the sensors were not turned on at the start");
+      // The looper takes the wake fd and the queue without callbacks only when prepared with
+      // ALOOPER_PREPARE_ALLOW_NON_CALLBACKS (fake_sensor.cpp, the Looper page): no call failed.
+      check(fake::log_lines("motion: FAIL") == 0, "a sensor-thread call failed at the start");
       check(fake::sensor_rate_us(ASENSOR_TYPE_GYROSCOPE) == 5000 &&
                 fake::sensor_rate_us(ASENSOR_TYPE_ACCELEROMETER) == 10000,
             "the sensors' rates are not their minimum delays");

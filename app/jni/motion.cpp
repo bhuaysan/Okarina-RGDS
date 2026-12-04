@@ -82,20 +82,40 @@ int64_t now_ns() {
 }
 
 void* motion_thread(void*) {
-  ALooper* looper = ALooper_prepare(0);
-  ASensorManager* sm = ASensorManager_getInstanceForPackage(kPackage);
-  Sensors s = {nullptr, nullptr, nullptr};
-  if (sm != nullptr) {
-    s.gyro = ASensorManager_getDefaultSensor(sm, ASENSOR_TYPE_GYROSCOPE);
-    s.accel = ASensorManager_getDefaultSensor(sm, ASENSOR_TYPE_ACCELEROMETER);
+  // ALOOPER_PREPARE_ALLOW_NON_CALLBACKS: the wake fd and the sensor queue are added without a
+  // callback (their ident comes back from ALooper_pollOnce), which a looper accepts only when
+  // prepared with this option (`docs/reference/Looper (NDK) - Android Developers.txt`,
+  // ALOOPER_PREPARE_ALLOW_NON_CALLBACKS). Prepared with 0, the RG DS's (Android 14) addFd of the
+  // wake fd returned -1 and its Looper logged the NULL callback as not allowed.
+  ALooper* looper = ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS);
+  if (looper == nullptr) {
+    LOG("motion: FAIL ALooper_prepare gave no looper: aiming by motion is off, the angles stay 0");
+    return nullptr;
   }
-  if (looper == nullptr || s.gyro == nullptr ||
-      ALooper_addFd(looper, g_wake, kIdWake, ALOOPER_EVENT_INPUT, nullptr, nullptr) != 1 ||
-      (s.queue = ASensorManager_createEventQueue(sm, looper, kIdSensors, nullptr, nullptr)) ==
-          nullptr) {
-    LOG("motion: no gyroscope (%s): aiming by motion is off, the angles stay 0",
-        looper == nullptr ? "no looper" : s.gyro == nullptr ? "no sensor" : "no event queue");
-    if (looper != nullptr) ALooper_removeFd(looper, g_wake);
+  ASensorManager* sm = ASensorManager_getInstanceForPackage(kPackage);
+  if (sm == nullptr) {
+    LOG("motion: FAIL ASensorManager_getInstanceForPackage gave no sensor manager: aiming by "
+        "motion is off, the angles stay 0");
+    return nullptr;
+  }
+  Sensors s = {nullptr, ASensorManager_getDefaultSensor(sm, ASENSOR_TYPE_GYROSCOPE),
+               ASensorManager_getDefaultSensor(sm, ASENSOR_TYPE_ACCELEROMETER)};
+  if (s.gyro == nullptr) {
+    LOG("motion: no gyroscope (no sensor): aiming by motion is off, the angles stay 0");
+    return nullptr;
+  }
+  if (const int r = ALooper_addFd(looper, g_wake, kIdWake, ALOOPER_EVENT_INPUT, nullptr, nullptr);
+      r != 1) {
+    LOG("motion: FAIL ALooper_addFd of the wake eventfd returned %d: aiming by motion is off, "
+        "the angles stay 0",
+        r);
+    return nullptr;
+  }
+  s.queue = ASensorManager_createEventQueue(sm, looper, kIdSensors, nullptr, nullptr);
+  if (s.queue == nullptr) {
+    LOG("motion: FAIL ASensorManager_createEventQueue gave no queue: aiming by motion is off, the "
+        "angles stay 0");
+    ALooper_removeFd(looper, g_wake);
     return nullptr;
   }
   if (s.accel == nullptr) LOG("motion: no accelerometer: stillness from the gyroscope alone");
