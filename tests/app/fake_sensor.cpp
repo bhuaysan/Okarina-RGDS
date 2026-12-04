@@ -31,6 +31,7 @@ struct ASensorEventQueue {
 struct ALooper {
   int n = 0;
   int fd[8], ident[8];
+  bool non_callbacks = false;  // prepared with ALOOPER_PREPARE_ALLOW_NON_CALLBACKS
 };
 
 namespace {
@@ -50,13 +51,19 @@ thread_local bool t_prepared = false;
 int slot(const ASensor* s) { return s == &g_gyro ? 0 : s == &g_accel ? 1 : -1; }
 }  // namespace
 
-ALooper* ALooper_prepare(int) {
+// The page: a thread's existing looper is returned as it is; a new one takes the options.
+ALooper* ALooper_prepare(int opts) {
+  if (!t_prepared) t_looper.non_callbacks = (opts & ALOOPER_PREPARE_ALLOW_NON_CALLBACKS) != 0;
   t_prepared = true;
   return &t_looper;
 }
 
+// The page: 1 when added, -1 on an error; a NULL callback only on a looper prepared with
+// ALOOPER_PREPARE_ALLOW_NON_CALLBACKS (the RG DS's Android 14 Looper refuses it otherwise and
+// logs the NULL callback as not allowed). The fake takes no callbacks at all.
 int ALooper_addFd(ALooper* l, int fd, int ident, int, ALooper_callbackFunc cb, void*) {
-  if (l == nullptr || fd < 0 || ident < 0 || cb != nullptr || l->n == 8) return 0;
+  if (l == nullptr || fd < 0 || ident < 0 || cb != nullptr || !l->non_callbacks || l->n == 8)
+    return -1;
   l->fd[l->n] = fd, l->ident[l->n] = ident, ++l->n;
   return 1;
 }
@@ -99,7 +106,13 @@ ASensorEventQueue* ASensorManager_createEventQueue(ASensorManager*, ALooper* loo
   if (g_queue != nullptr) ++g_misuse;  // the fake has one queue at a time
   ASensorEventQueue* q = new ASensorEventQueue;
   q->efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-  if (ALooper_addFd(looper, q->efd, ident, ALOOPER_EVENT_INPUT, cb, data) != 1) ++g_misuse;
+  // ASSUMPTION: a queue its looper does not take (a NULL callback on a looper without
+  // ALOOPER_PREPARE_ALLOW_NON_CALLBACKS) is no queue; flips if the NDK returns one that never wakes.
+  if (ALooper_addFd(looper, q->efd, ident, ALOOPER_EVENT_INPUT, cb, data) != 1) {
+    close(q->efd);
+    delete q;
+    return nullptr;
+  }
   g_queue = q;
   ++g_queues;
   return q;
