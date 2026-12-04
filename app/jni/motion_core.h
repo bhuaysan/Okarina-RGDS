@@ -19,10 +19,18 @@
 // rad/s on one axis). The events are cut into still windows of kStillNs: a window ends early
 // (and a new one starts at the event that ended it) when any gyro axis spreads by more than
 // kStillGyroSpread or any accelerometer axis by more than kStillAccelSpread within it. A window
-// that lasts kStillNs gives its mean rate: the first one whose mean is below kFirstBiasMax on every
-// axis is the bias; after it, a window whose mean is within kTrackMax of the bias on every axis
-// moves the bias towards it as a running mean of the last kTrackWindows windows (a slow moving
-// average). Before the first window ends the bias is 0.
+// that lasts kStillNs gives its mean rate. Only a mean below kBiasMax on every axis can be a bias
+// (a faster one is a turn). The first such window is the bias; after it, a window whose mean is
+// within kTrackMax of the bias on every axis moves the bias towards it as a running mean of the
+// last kTrackWindows windows (a slow moving average), and counts as the bias's support. Before the
+// first window ends the bias is 0.
+// Re-estimating: a bias can be wrong (a slow steady turn during the first window, a step of the
+// sensor's offset), and then every still window is refused by kTrackMax. Refused windows that could
+// be a bias and agree with each other within kTrackMax are a candidate; once the candidate has
+// more windows than twice the bias's support (at least kReacquireMin, at most kReacquireMax) it
+// becomes the bias. So a bias with little support (the bad first window) is replaced within a few
+// seconds of rest, a well-supported one only after long agreement (a slow steady yaw is not eaten
+// at once), and none is kept for the whole run.
 #pragma once
 
 #include <stddef.h>
@@ -47,9 +55,13 @@ constexpr int64_t kStillNs = 500'000'000;  // a still window's length
 // device lying still (then these are too tight).
 constexpr double kStillGyroSpread = 0.03;   // rad/s, max - min of one axis within a window
 constexpr double kStillAccelSpread = 0.5;   // m/s^2, the same for the accelerometer
-constexpr double kFirstBiasMax = 0.1;       // rad/s: a first window's mean above it is a turn
+// ASSUMPTION: the RG DS gyro's offset at rest is below 0.03 rad/s on every axis (its log showed
+// about 0.01 on one); flips if the "motion:" line at rest never says "estimated" (then raise it).
+constexpr double kBiasMax = 0.03;           // rad/s: a window's mean above it is a turn, never bias
 constexpr double kTrackMax = 0.01;          // rad/s: a later window's mean further off is a turn
 constexpr int kTrackWindows = 20;           // the running mean's length (10 s of stillness)
+constexpr int kReacquireMin = 4;            // windows (2 s) a candidate needs at the least
+constexpr int kReacquireMax = 120;          // and at the most (60 s)
 
 struct Config {
   bool enable = true;   // false: the angles stay 0
@@ -77,6 +89,7 @@ class Core {
   uint64_t gyro_events() const { return events_; }
   uint64_t gaps() const { return gaps_; }  // gyro events that only re-anchored (the first too)
   bool still() const { return still_; }    // the last window ended still
+  uint64_t reacquired() const { return reacquired_; }
 
   // The "motion:" log line's text after its prefix, given the gyro events a second.
   int describe(char* out, size_t n, double rate_hz) const;
@@ -93,8 +106,11 @@ class Core {
   double frac_[3] = {0, 0, 0};    // the carried fraction, [0, 1) units
   int64_t whole_[3] = {0, 0, 0};  // the whole units
   double bias_[3] = {0, 0, 0};
-  int windows_ = 0;  // still windows taken into the bias
+  int windows_ = 0;  // still windows taken into the bias since it was set: its support
   bool still_ = false;
+  double cand_[3] = {0, 0, 0};  // the candidate bias: the mean of cand_n_ agreeing refused windows
+  int cand_n_ = 0;
+  uint64_t reacquired_ = 0;  // times a candidate replaced the bias
   float grav_[3] = {0, 0, 0};
   uint64_t events_ = 0, gaps_ = 0;
   // The still window under way.
