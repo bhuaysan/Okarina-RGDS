@@ -1821,6 +1821,12 @@ int main(int argc, char** argv) {
                0.5 * kUnitsPerRad, int32_t(in.gyro_pitch), int32_t(in.gyro_roll), unsigned(in.pad));
         check(in.gyro_pitch == 0 && in.gyro_roll == 0, "a turn about Y moved pitch or roll");
         check(in.pad == 0x001, "the sample with the angles lost the pad");
+        // The once-a-second line (motion_core describe) after the turn: its angles and gravity.
+        const int line_from = fake::log_count();
+        const char* line = fake::log_wait("motion: gyro ", 2500, line_from);
+        check(line != nullptr && strstr(line, "gravity +0.00 +0.00 +9.81 m/s^2, angles yaw +28.648 "
+                                              "pitch +0.000 roll +0.000 deg") != nullptr,
+              "no once-a-second motion line with the angles and gravity after the turn");
         pause_run();
         check(fake::sensor_wait_enabled(ASENSOR_TYPE_GYROSCOPE, false, 2000) &&
                   fake::sensor_wait_enabled(ASENSOR_TYPE_ACCELEROMETER, false, 2000),

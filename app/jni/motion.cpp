@@ -25,6 +25,7 @@
 #include <pthread.h>
 #include <stdint.h>
 #include <sys/eventfd.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -74,6 +75,12 @@ void sensors_off(const Sensors& s) {
   if (s.accel != nullptr) ASensorEventQueue_disableSensor(s.queue, s.accel);
 }
 
+int64_t now_ns() {
+  timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return int64_t(t.tv_sec) * 1'000'000'000 + t.tv_nsec;
+}
+
 void* motion_thread(void*) {
   ALooper* looper = ALooper_prepare(0);
   ASensorManager* sm = ASensorManager_getInstanceForPackage(kPackage);
@@ -94,6 +101,10 @@ void* motion_thread(void*) {
   if (s.accel == nullptr) LOG("motion: no accelerometer: stillness from the gyroscope alone");
   motion::Core core(g_cfg);
   bool on = false;
+  // The "motion:" line once a second while the sensors are on (Core::describe): the gyro events a
+  // second, the bias, stillness, gravity and the angles, for the device run and the pose check.
+  int64_t line_ns = 0;
+  uint64_t line_events = 0;
   for (;;) {
     const int want = g_want.load();
     if (want == kQuit) break;
@@ -101,12 +112,26 @@ void* motion_thread(void*) {
       sensors_on(s);
       core.reanchor();
       on = true;
+      line_ns = now_ns();
+      line_events = core.gyro_events();
     } else if (want == kPause && on) {
       sensors_off(s);
       on = false;
       LOG("motion: sensors off (paused)");
     }
-    const int id = ALooper_pollOnce(-1, nullptr, nullptr, nullptr);
+    if (on) {
+      const int64_t t = now_ns();
+      if (t - line_ns >= 1'000'000'000) {
+        char text[320];
+        core.describe(text, sizeof text,
+                      double(core.gyro_events() - line_events) * 1e9 / double(t - line_ns));
+        LOG("motion: %s", text);
+        line_ns = t;
+        line_events = core.gyro_events();
+      }
+    }
+    // While on, at most a second's sleep, so the line comes also when no event does.
+    const int id = ALooper_pollOnce(on ? 1000 : -1, nullptr, nullptr, nullptr);
     if (id == kIdWake) {
       uint64_t v;
       while (read(g_wake, &v, sizeof v) < 0 && errno == EINTR) {
