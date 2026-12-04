@@ -5,7 +5,7 @@
 // and index bytes at an index range not starting at 0, a position in an output register other
 // than its output's number (an OUTMAP_MASK with a gap), a fit whose position moves with two
 // attributes (each term read from its own attribute), a vertex whose x is NaN or inf (left
-// unchanged), the per-vertex path by index range and
+// unchanged), a non-affine fit only the middle check refuses, the per-vertex path by index range and
 // one run per distinct vertex (C6). Then through the pipeline: one Pipeline drawing an upper
 // quad into the top, then the same program into a bottom buffer and a perspective draw into the
 // top: neither keeps the first draw's squash.
@@ -206,6 +206,35 @@ void cpu() {
     m.bytes[0] = sizeof vertex;
     const Both b = both(g, vc, d, m);
     CHECK(b.exact == hud::Class::kNone && b.fit == hud::Class::kNone);
+  }
+
+  // A fit that only its middle check refuses: x = v0.x * v0.x, 12 vertices, v0.x 1 at index 0, 0
+  // at index 11 (both where x * x = x), 0.5 at the middle index 6 (0.25, not the fit's 0.5) and
+  // -0.9 at vertex 3. The fit would give a box from -0.9 (across); the per-vertex box is 0 .. 1.
+  {
+    const uint32_t square[] = {f1(kMov, o(0), v(0), 0, 0), f1(kMul, o(0), v(0), v(0), 1), kEnd};
+    pica::Gpu q;
+    pica::VshConfig qc;
+    const float none[4] = {0, 0, 0, 0};
+    program(q, square, 3, none, 1, 1, &qc);
+    float vertex[12][4];
+    uint16_t index[12];
+    for (uint32_t i = 0; i < 12; ++i) {
+      vertex[i][0] = i == 0 ? 1.0f : i == 6 ? 0.5f : i == 3 ? -0.9f : i == 11 ? 0.0f : 0.1f;
+      vertex[i][1] = 0, vertex[i][2] = 0, vertex[i][3] = 1, index[i] = uint16_t(i);
+    }
+    pica::Draw d = {};
+    d.count = 12, d.attributes = 1;
+    d.attr[0] = {false, 0, 3, 4, 0, 0, {0, 0, 0, 0}};
+    d.buffer[0] = {true, 0x18010000, 16};
+    hud::Vertices m = {reinterpret_cast<const uint8_t*>(index), 12, 0, 11, {}, {}};
+    m.array[0] = reinterpret_cast<const uint8_t*>(vertex);
+    m.bytes[0] = sizeof vertex;
+    const hud::Stats s = hud::stats;
+    const Both b = both(q, qc, d, m);
+    CHECK(hud::stats.fit_failed == s.fit_failed + 1 && hud::stats.fits_made == s.fits_made);
+    CHECK(b.exact == hud::Class::kHigh && b.fit == hud::Class::kHigh);
+    CHECK(near(b.f0, 0.0f) && near(b.f1, 1.0f) && near(b.e0, 0.0f) && near(b.e1, 1.0f));
   }
 
   // C6: by index range, not by index count: 30 indices over 4 vertices are run per vertex, one
