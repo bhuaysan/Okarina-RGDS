@@ -20,7 +20,7 @@ fi
 OUT=${1:?usage: app/build.sh [--template] <out-dir>}
 # The template's format (assets/template.json "template": what the builder may expect inside) and
 # its version code; the builder refuses a template whose number it does not know.
-TEMPLATE_FORMAT=1
+TEMPLATE_FORMAT=2
 TEMPLATE_VERSION_CODE=1
 TEMPLATE_PACKAGE=dev.oot3dnative.game
 cd "$(dirname "$0")/.."
@@ -65,12 +65,31 @@ if [ "$TEMPLATE" -eq 1 ]; then
   sed -e "s|package=\"dev.oot3dnative.app\" android:versionCode=\"1\"|package=\"$TEMPLATE_PACKAGE\" android:versionCode=\"$TEMPLATE_VERSION_CODE\"|" \
       -e 's| android:debuggable="true"||' \
       -e 's|android:name="\.Main"|android:name="dev.oot3dnative.app.Main"|' \
+      -e 's|<application |<application android:icon="@mipmap/ic_launcher" |' \
+      -e 's|android:theme="@android:style/Theme.NoTitleBar.Fullscreen" />|android:theme="@android:style/Theme.NoTitleBar.Fullscreen">\
+            <intent-filter>\
+                <action android:name="android.intent.action.MAIN" />\
+                <category android:name="android.intent.category.LAUNCHER" />\
+            </intent-filter>\
+        </activity>|' \
       app/AndroidManifest.xml >"$MANIFEST"
   grep -q "package=\"$TEMPLATE_PACKAGE\"" "$MANIFEST" && ! grep -q debuggable "$MANIFEST" &&
-    grep -q 'android:name="dev.oot3dnative.app.Main"' "$MANIFEST" ||
+    grep -q 'android:name="dev.oot3dnative.app.Main"' "$MANIFEST" &&
+    grep -q 'android.intent.category.LAUNCHER' "$MANIFEST" && grep -q '@mipmap/ic_launcher' "$MANIFEST" ||
     { echo "APP TEMPLATE: FAIL the release manifest was not made from app/AndroidManifest.xml"; exit 1; }
 fi
-"$BT/aapt2" link -o "$OUT/base.apk" --manifest "$MANIFEST" -I "$JAR"
+if [ "$TEMPLATE" -eq 1 ]; then
+  # The launcher icon: a placeholder of our own (builder/oot3d_builder/icon.py), which the builder
+  # replaces with the dump's own icon; the template names its path in assets/template.json.
+  rm -rf "$OUT/res" "$OUT/res.flat.zip"
+  mkdir -p "$OUT/res/mipmap-mdpi"
+  PYTHONPATH=builder python3 -m oot3d_builder.icon "$OUT/res/mipmap-mdpi/ic_launcher.png"
+  # --no-crunch: the PNG goes in as written (the builder swaps its bytes, not a resource).
+  "$BT/aapt2" compile --no-crunch --dir "$OUT/res" -o "$OUT/res.flat.zip"
+  "$BT/aapt2" link -o "$OUT/base.apk" --manifest "$MANIFEST" -I "$JAR" -R "$OUT/res.flat.zip"
+else
+  "$BT/aapt2" link -o "$OUT/base.apk" --manifest "$MANIFEST" -I "$JAR"
+fi
 javac --release 11 -Xlint:-options -cp "$JAR" -d "$OUT/classes" \
   app/src/dev/oot3dnative/app/Main.java app/src/dev/oot3dnative/app/Input.java \
   app/src/dev/oot3dnative/app/Settings.java
@@ -81,8 +100,10 @@ cp "$OUT/dex/classes.dex" "$OUT/apk/"
 cp "$OUT/base.apk" "$OUT/unsigned.apk"
 if [ "$TEMPLATE" -eq 1 ]; then
   mkdir -p "$OUT/apk/assets"
-  printf '{"template": %s, "package": "%s", "versionCode": %s}\n' "$TEMPLATE_FORMAT" \
-    "$TEMPLATE_PACKAGE" "$TEMPLATE_VERSION_CODE" >"$OUT/apk/assets/template.json"
+  ICON=$(unzip -Z1 "$OUT/base.apk" | grep -x 'res/mipmap-mdpi[^/]*/ic_launcher.png') ||
+    { echo "APP TEMPLATE: FAIL no launcher icon in the linked resources"; exit 1; }
+  printf '{"template": %s, "package": "%s", "versionCode": %s, "icon": "%s"}\n' "$TEMPLATE_FORMAT" \
+    "$TEMPLATE_PACKAGE" "$TEMPLATE_VERSION_CODE" "$ICON" >"$OUT/apk/assets/template.json"
   (cd "$OUT/apk" && zip -q -r ../unsigned.apk classes.dex lib assets)
   rm -f "$OUT/oot3d-template.apk"
   "$BT/zipalign" -f -p 4 "$OUT/unsigned.apk" "$OUT/oot3d-template.apk"

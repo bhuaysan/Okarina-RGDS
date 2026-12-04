@@ -2,16 +2,19 @@
 """The builder's inputs, all synthetic (no ROM data): card images made from tests/fixtures'
 good.cci, and template APKs.
 
-Usage: make_fixtures.py <good.cci> <outdir>
+Usage: make_fixtures.py <good.cci with --icon> <outdir> <romfs range> <good.cci without icon>
 Writes into outdir:
   aqee.cci       good.cci with the product code CTR-P-AQEE and title version 16 (Rev 1): accepted
+  aqee-noicon.cci  the same from the image without an ExeFS icon: accepted, the placeholder stays
   foreign.cci    the same with another product code
   rev0.cci       CTR-P-AQEE with title version 0
   encrypted.cci  aqee.cci with its extended header scrambled, as a dump that was never decrypted
   badmerkle.cci  aqee.cci with one RomFS byte changed: romtool verif refuses it
-  template.apk   a template of format 1: deflated entries, a STORED 1.5 MiB .so (page-aligned in
-                 the output; makes section 1 of the signature span more than one 1 MiB chunk)
-  template-v2.apk, template-game.apk, template-pkg.apk  templates the builder must refuse
+  template.apk   a template of format 2: deflated entries, a STORED 1.5 MiB .so (page-aligned in
+                 the output; makes section 1 of the signature span more than one 1 MiB chunk), a
+                 STORED placeholder launcher icon named by template.json
+  template-v1.apk, template-game.apk, template-pkg.apk, template-noicon.apk  templates the
+                 builder must refuse
 The NCCH and NCSD fields are those of builder/oot3d_builder/rom.py (docs/reference/NCSD,
 NCCH - 3dbrew.html).
 """
@@ -32,6 +35,9 @@ def patch(data: bytearray, product: bytes, title_version: int) -> bytearray:
     return d
 
 
+ICON = "res/mipmap-mdpi-v4/ic_launcher.png"
+
+
 def template(path: Path, meta: dict, extra: dict | None = None) -> None:
     rnd = random.Random(221)
     with zipfile.ZipFile(path, "w") as z:
@@ -41,6 +47,7 @@ def template(path: Path, meta: dict, extra: dict | None = None) -> None:
         z.writestr("lib/arm64-v8a/libsynthetic.so",
                    bytes(rnd.randrange(256) for _ in range(3 << 19)), zipfile.ZIP_STORED)
         z.writestr("res/raw/odd.bin", b"stored, odd size", zipfile.ZIP_STORED)
+        z.writestr(ICON, b"\x89PNG\r\n\x1a\nplaceholder of the synthetic template", zipfile.ZIP_STORED)
         z.writestr("assets/template.json", json.dumps(meta) + "\n", zipfile.ZIP_DEFLATED)
         for name, data in (extra or {}).items():
             z.writestr(name, data)
@@ -52,6 +59,7 @@ def main() -> int:
     base = bytearray(good.read_bytes())
     aqee = patch(base, b"CTR-P-AQEE", 16)
     (out / "aqee.cci").write_bytes(aqee)
+    (out / "aqee-noicon.cci").write_bytes(patch(bytearray(Path(sys.argv[4]).read_bytes()), b"CTR-P-AQEE", 16))
     (out / "foreign.cci").write_bytes(patch(base, b"CTR-P-XXXE", 16))
     (out / "rev0.cci").write_bytes(patch(base, b"CTR-P-AQEE", 0))
     enc = bytearray(aqee)
@@ -65,9 +73,10 @@ def main() -> int:
     bad = bytearray(aqee)
     bad[off + size - 1] ^= 0xFF
     (out / "badmerkle.cci").write_bytes(bad)
-    ok = {"template": 1, "package": "dev.oot3dnative.game", "versionCode": 1}
+    ok = {"template": 2, "package": "dev.oot3dnative.game", "versionCode": 1, "icon": ICON}
     template(out / "template.apk", ok)
-    template(out / "template-v2.apk", dict(ok, template=2))
+    template(out / "template-v1.apk", dict(ok, template=1))
+    template(out / "template-noicon.apk", dict(ok, icon="res/none.png"))
     template(out / "template-pkg.apk", dict(ok, package="dev.oot3dnative.app"))
     template(out / "template-game.apk", ok, {"assets/game/romfs.bin": b"x"})
     return 0

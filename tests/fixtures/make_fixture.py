@@ -526,11 +526,32 @@ def build_romfs(tamper_extent=False, tamper_cycle=False, tamper_merkle=False):
     return bytes(romfs).ljust(-(-len(romfs) // UNIT) * UNIT, b"\0")
 
 
+def icon_pixel(x, y):
+    """The synthetic icon's pattern, 5/6/5 bits: tests/builder/check_apk.py expects it."""
+    return (x * 31 // 47, y * 63 // 47, (x ^ y) & 31)
+
+
+def smdh_icon():
+    """A synthetic SMDH (0x36c0 bytes, docs/reference/SMDH - 3dbrew.html): magic 'SMDH', the
+    large 48x48 RGB565 icon at 0x24C0 in 8x8 tiles, the tiles row by row, inside a tile the
+    index interleaving x (bits 0, 2, 4) and y (bits 1, 3, 5), as the page's table shows."""
+    d = bytearray(0x36C0)
+    d[0:4] = b"SMDH"
+    for ty in range(6):
+        for tx in range(6):
+            for i in range(64):
+                x = tx * 8 + ((i & 1) | ((i >> 1) & 2) | ((i >> 2) & 4))
+                y = ty * 8 + (((i >> 1) & 1) | ((i >> 2) & 2) | ((i >> 3) & 4))
+                r, g, b = icon_pixel(x, y)
+                struct.pack_into("<H", d, 0x24C0 + 2 * ((ty * 6 + tx) * 64 + i), (r << 11) | (g << 5) | b)
+    return bytes(d)
+
+
 def build(tamper_exheader=False, tamper_exefs=False, tamper_superblock=False,
           tamper_code_hash=False, tamper_romfs_extent=False,
           tamper_romfs_cycle=False, tamper_merkle=False, code_kind="arm",
           tamper_unused_hash=False, code_compressed=False, flag_compressed=False,
-          code_noprologues=False, cfg_variant=None):
+          code_noprologues=False, cfg_variant=None, icon=False):
     # --- ExeFS: a fake ".code" plus banner and logo --------------------------
     # .code is the flat image the exheader's Code Set Info describes: .text then
     # .rodata, each whole pages. The compressed fixture stays single-segment, so the
@@ -560,7 +581,7 @@ def build(tamper_exheader=False, tamper_exefs=False, tamper_superblock=False,
         (".code", code),
         ("banner", b"B" * 0x40),
         ("logo", b"L" * 0x20),
-    ]
+    ] + ([("icon", smdh_icon())] if icon else [])
     header = bytearray(0x200)
     blob = b""
     for i, (name, data) in enumerate(files):
@@ -685,6 +706,8 @@ def main():
     ap.add_argument("--code-noprologues", action="store_true",
                     help="ARM-ish .text that contains no prologue: the symtab must "
                          "come back empty while the .rodata decoys stay in the image")
+    ap.add_argument("--icon", action="store_true",
+                    help="add an ExeFS icon: a synthetic SMDH with a known 48x48 pattern")
     a = ap.parse_args()
     if a.raw_nocode_blob:
         write_raw_blob(a.raw_nocode_blob, code_blocks=0)
@@ -700,7 +723,7 @@ def main():
                           a.tamper_romfs_cycle, a.tamper_merkle, code_kind,
                           a.tamper_unused_hash, a.code_compressed,
                           a.code_compressed or a.compressed_lie,
-                          a.code_noprologues, a.cfg)
+                          a.code_noprologues, a.cfg, a.icon)
     with open(a.out, "wb") as f:
         f.write(data)
     with open(a.out + ".prologues", "w") as f:
