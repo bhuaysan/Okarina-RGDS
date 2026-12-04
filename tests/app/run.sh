@@ -104,7 +104,7 @@ set +e
 timeout -s KILL 60 "$BUILD/app/t_motion" >"$FIX/t_motion.txt" 2>&1; tmo=$?
 set -e
 if [ "$tmo" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_motion.txt")" = "PASS motion" ]; then
-  echo "ok:   aiming by motion: 90 degrees about each axis within 2^-16 degree on jittered timestamps (yaw +Y, pitch +X, roll -Z), a biased noisy device at rest drifting under 0.5 degree in 60 s, a gap over 50 ms not integrated, the fraction carried, the wrap, sensitivity, inversion, enable (t_motion)"
+  echo "ok:   aiming by motion: 90 degrees about each axis within 2^-16 degree on jittered timestamps (yaw +Y, pitch +X, roll -Z), a biased noisy device at rest drifting under 0.5 degree in 60 s, a gap over 50 ms not integrated, the fraction carried, the wrap, sensitivity, inversion, enable; falsify round 211: a linear ramp of rate exact (the trapezoid), a slow yaw after the bias's estimate a turn, not bias (t_motion)"
 else
   echo "FAIL: t_motion (exit $tmo):"; sed 's/^/      /' "$FIX/t_motion.txt" | tail -n 12; fail=1
 fi
