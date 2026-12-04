@@ -3,6 +3,9 @@
 // `<id>:<value>` in hex separated by spaces, written in that order into a fresh pica::Gpu; one
 // output line per input line:
 //   OK                                        nothing below stops
+//   OK-AMBIENT-ONLY lights set by code        nothing stops, but the combiner reads the
+//                                             lighting's colour (source 1, lighting on): the
+//                                             verdict holds for kLights only, not the scene's
 //   pica: STOP <NAME> (0x<id>)[ <what>]       what pipeline::Pipeline::draw stops at
 //   MAYBE pica: STOP <NAME> (0x<id>) with lighting off reaches a colour
 //                                             a draw that stops only if a fragment passes
@@ -34,6 +37,12 @@ void name_of(uint32_t reg, char* out, size_t size) {
   if (char* f = strstr(out, " frame ")) *f = 0;
 }
 
+// Nothing stopped: plain OK only when the verdict does not rest on kLights, the lighting this
+// judge set in place of the scene's (pica::Combiner::lit: source 1 read with lighting on).
+const char* ok(const pica::Combiner& c) {
+  return c.lit ? "OK-AMBIENT-ONLY lights set by code" : "OK";
+}
+
 const char* verdict(const pica::Gpu& g, char* out, size_t size) {
   pica::Combiner c;
   uint32_t stop = pica::combiner_config(g, &c);
@@ -47,7 +56,7 @@ const char* verdict(const pica::Gpu& g, char* out, size_t size) {
   if (pica::fragment_config(g, &never) == pica::kNumRegs && never.alpha_func == 0) {
     stop = pica::fragment_ops(g);
     if (stop != pica::kNumRegs) return name_of(stop, out, size), out;
-    return "OK";
+    return ok(c);
   }
   stop = pica::fragment_ops(g);
   if (stop != pica::kNumRegs) return name_of(stop, out, size), out;
@@ -65,7 +74,7 @@ const char* verdict(const pica::Gpu& g, char* out, size_t size) {
     snprintf(out, size, "MAYBE %s with lighting off reaches a colour", name);
     return out;
   }
-  return "OK";
+  return ok(c);
 }
 
 // The lighting registers each line starts from (see the header): LIGHTING_AMBIENT 0,
