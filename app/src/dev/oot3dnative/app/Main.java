@@ -43,6 +43,11 @@
 //            800x480 and 640x480, the top box-filtered to its 640x384 place (item 111, D45,
 //            app/jni/blit.h); any other value, 0 included: 1x (default 2, ROADMAP D46: 2x with the
 //            top on the whole panel; --ei native 0 --ei lever 0 is the picture before it)
+//   gyro     ROADMAP item 128: 1 aims by motion, the gyroscope's turn given to the game
+//            (app/jni/motion.cpp); 0 off, the angles stay 0 (default 1)
+//   gyrosens the turn given per turn of the device in percent, 1-1000; out of range: off for the
+//            run, by name (default 100, as the device turns)
+//   gyroinvert bit 0 turns yaw, bit 1 pitch the other way (default 0)
 // and (am start ... --es <name> <value>; round 079), each a plain file or directory name in the
 // app's private files directory, never a path (AGENTS.md section 1, Device; app/push-game.sh puts
 // the files there):
@@ -129,7 +134,8 @@ public final class Main extends Activity {
                                      int depthcheck, int profile, int audio, int audioHw,
                                      String image, String romfs, String save, String input,
                                      String fault, int quiet, int skip, int counter,
-                                     int place, int lever, int nativeRes, String state);
+                                     int place, int lever, int nativeRes, String state,
+                                     int gyro, int gyroSens, int gyroInvert);
     // Round 105: whether the run is still going on; and the activity's end, which ends a run
     // that still goes on and releases what the run left (app/jni/app.cpp). Round 107: pause()
     // when the activity leaves the screen (it returns once the render thread no longer touches
@@ -292,7 +298,9 @@ public final class Main extends Activity {
               text(i, "romfs", ""), text(i, "save", "save"), text(i, "input", ""),
               text(i, "fault", ""), i.getIntExtra("quiet", 5000), i.getIntExtra("skip", SKIP),
               i.getIntExtra("counter", 0), i.getIntExtra("place", PLACE),
-              i.getIntExtra("lever", -1), i.getIntExtra("native", -1), text(i, "state", ""));
+              i.getIntExtra("lever", -1), i.getIntExtra("native", -1), text(i, "state", ""),
+              i.getIntExtra("gyro", 1), i.getIntExtra("gyrosens", 100),
+              i.getIntExtra("gyroinvert", 0));
         poll.postDelayed(check, 1000);
     }
 

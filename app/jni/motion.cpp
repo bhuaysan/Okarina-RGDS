@@ -139,7 +139,7 @@ void* motion_thread(void*) {
 void motion_start(const motion::Config& cfg) {
   motion_stop();
   if (!cfg.enable) {
-    LOG("motion: off (--ei gyro 0): the angles stay 0");
+    LOG("motion: off: the angles stay 0");
     return;
   }
   g_wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);

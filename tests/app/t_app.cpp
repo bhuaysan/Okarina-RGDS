@@ -271,7 +271,8 @@ extern "C" jlong Java_dev_oot3dnative_app_Main_start(
     jstring files, jstring libs, jint frames, jint interval, jint warmup_s, jint measure_s,
     jint wait_ms, jint depthcheck, jint profile, jint audio, jint audio_hw, jstring image,
     jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms, jint skip,
-    jint counter, jint place, jint lever, jint native_res, jstring state);
+    jint counter, jint place, jint lever, jint native_res, jstring state, jint gyro,
+    jint gyro_sens, jint gyro_invert);
 extern "C" void Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_oot3dnative_app_Input_thumb(JNIEnv*, jclass, jint, jboolean);  // item 131
 extern "C" void Java_dev_oot3dnative_app_Input_pad(JNIEnv*, jclass, jint);
@@ -335,6 +336,7 @@ struct Args {
   int lever = 0;                             // --ei lever (ROADMAP D39); -1: not given (Main.java)
   int native = 0;                            // --ei native (ROADMAP item 109); -1: not given
   const char* state = "";                    // --es state (ROADMAP item 131)
+  int gyro = 1, gyrosens = 100, gyroinvert = 0;  // --ei gyro, gyrosens, gyroinvert (item 128)
 };
 
 JNIEnv g_env;
@@ -347,7 +349,8 @@ jlong start(const Args& a) {
       &g_env, nullptr, reinterpret_cast<jobject>(&g_surface[0]),
       reinterpret_cast<jobject>(&g_surface[1]), 2, 0, js(g_files), js(g_libs), a.frames, a.interval, a.warmup, a.measure,
       100, a.depthcheck, a.profile, a.audio, 8, js(a.image), js(""), js("save"), js(a.input), js(a.fault),
-      a.quiet, a.skip, a.counter, a.place, a.lever, a.native, js(a.state));
+      a.quiet, a.skip, a.counter, a.place, a.lever, a.native, js(a.state), a.gyro, a.gyrosens,
+      a.gyroinvert);
   return g_run;
 }
 
@@ -1846,6 +1849,58 @@ int main(int argc, char** argv) {
     check(fake::sensor_misuse() == 0, "the sensor API was misused");
     if (!none)
       check(fake::log_lines("motion: the sensor thread ends") == 1, "the sensor thread did not end once");
+  } else if (strcmp(g_case, "gyro-options") == 0) {
+    // ROADMAP item 128, the intent's options (Main.java): --ei gyro 0 starts no sensor; --ei
+    // gyrosens 0 (out of 1-1000) is named and starts none either; --ei gyrosens 50 --ei
+    // gyroinvert 5 (bit 2 ignored) gives 1 rad/s about X and Y for 0.5 s as yaw -0.25 rad (half,
+    // inverted) and pitch +0.25 rad (half).
+    Args a;
+    a.image = "slow";
+    a.frames = 1000;
+    a.gyro = 0;
+    start(a);
+    check(fake::log_wait("motion: --ei gyro 0: aiming by motion is off", 5000) != nullptr,
+          "--ei gyro 0 is not named");
+    check(fake::log_wait("motion: off: the angles stay 0", 5000) != nullptr, "--ei gyro 0 started a thread");
+    stop();
+    a.gyro = 1, a.gyrosens = 0;
+    start(a);
+    check(fake::log_wait("motion: FAIL --ei gyrosens 0 is not 1-1000: aiming by motion is off", 5000) != nullptr,
+          "--ei gyrosens 0 is not refused by name");
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame with gyrosens 0");
+    stop();
+    check(fake::sensor_enables() == 0, "a sensor was turned on with gyro 0 or gyrosens 0");
+    a.gyrosens = 50, a.gyroinvert = 5;
+    const int from = fake::log_count();
+    start(a);
+    // (the boundary file is made anew at the run's start: mapped only once its first frame shows)
+    check(fake::log_wait("first frame shown", 5000, from) != nullptr, "no first frame of the third run");
+    check(fake::sensor_wait_enabled(ASENSOR_TYPE_GYROSCOPE, true, 5000), "the gyroscope did not start");
+    for (int i = 0; i <= 50; ++i)
+      fake::sensor_push(ASENSOR_TYPE_GYROSCOPE, 1'000'000'000 + int64_t(i) * 10'000'000, 1.0f, 1.0f, 0.0f);
+    char bpath[1300];
+    snprintf(bpath, sizeof bpath, "%s/boundary.bin", g_files);
+    const int fd = open(bpath, O_RDONLY);
+    void* base = fd < 0 ? MAP_FAILED : mmap(nullptr, boundary::kFileBytes, PROT_READ, MAP_SHARED, fd, 0);
+    check(base != MAP_FAILED, "the boundary file could not be mapped");
+    if (base != MAP_FAILED) {
+      const boundary::Control& ctl = *static_cast<const boundary::Control*>(base);
+      const double want = 0.25 * 180.0 / 3.14159265358979323846 * 65536.0;
+      boundary::Input in;
+      bool ok = false;
+      for (int i = 0; i < 2000 && !ok; ++i) {
+        ok = boundary::read_input(ctl, &in) && fabs(double(int32_t(in.gyro_yaw)) + want) <= 1.0 &&
+             fabs(double(int32_t(in.gyro_pitch)) - want) <= 1.0;
+        if (!ok) usleep(1000);
+      }
+      printf("yaw %d pitch %d roll %d (0.25 rad = %.1f)\n", int32_t(in.gyro_yaw),
+             int32_t(in.gyro_pitch), int32_t(in.gyro_roll), want);
+      check(ok && in.gyro_roll == 0, "gyrosens 50 gyroinvert 5 did not give yaw -0.25 and pitch +0.25 rad");
+      munmap(base, boundary::kFileBytes);
+    }
+    if (fd >= 0) close(fd);
+    stop();
+    check(fake::sensor_queues_live() == 0 && fake::sensor_misuse() == 0, "a sensor queue is left or misused");
   } else if (strcmp(g_case, "touch-lift") == 0 || strcmp(g_case, "touch-placed") == 0 ||
              strcmp(g_case, "touch-placed-panel") == 0) {
     // Falsify round 149. touch-lift: on the RG DS's 640x480 panel, lifting the finger (Input.java
