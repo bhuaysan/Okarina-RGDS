@@ -7,6 +7,14 @@
 // sends StopConversion and asks IsBusyConversion until 0 (sub_0049FD00), then the settings with
 // the game's values: input format 1, output format 1, rotation 0, block alignment 1, the line
 // width and lines, standard coefficient 2, alpha 0xFF, the Y, U and V buffers and the output.
+// StartConversion then converts a 16x16 picture, black but for 2x2 blocks of BT.601's red
+// (Y 81, Cb 90, Cr 240), blue (41, 240, 110) and white (235, 128, 128) and one grey pixel
+// (126, 128, 128), into a 32-wide RGB8 texture, and signals the event. The expected bytes are
+// worked out by hand: BT.601's limited-range inverse (R = 1.164 (Y-16) + 1.596 (Cr-128), ...)
+// clipped, gives (255,0,0), (0,0,255), (255,255,255), (128,128,128) and black; in memory B, G, R
+// (the RGB8 texture order); pixel (x, y) at 3 x ((y/8) x 128 + (x/8) x 64 + Morton(x%8, y%8))
+// in the output stream, whose 384-byte units lie 768 bytes apart (unit 16x3x8, stride
+// (32-16)x3x8). The rows' gap bytes in the Y plane and the texture's right half are not touched.
 static uint32_t y2r;
 static uint32_t send1(uint32_t header, uint32_t word) {
   uint32_t* cmd = t_cmd();
@@ -28,6 +36,15 @@ static uint32_t transfer(uint32_t header, const void* addr, uint32_t size, uint3
 }
 static uint8_t plane_y[24 * 16], plane_u[12 * 8], plane_v[12 * 8];   // 16x16 in rows 24 apart
 static uint8_t texture[32 * 16 * 3];                                  // a 32-wide RGB8 texture
+static void block(uint32_t x, uint32_t y, uint8_t Y, uint8_t U, uint8_t V) {   // a 2x2 block
+  plane_y[y * 24 + x] = plane_y[y * 24 + x + 1] = Y;
+  plane_y[(y + 1) * 24 + x] = plane_y[(y + 1) * 24 + x + 1] = Y;
+  plane_u[(y / 2) * 12 + x / 2] = U;
+  plane_v[(y / 2) * 12 + x / 2] = V;
+}
+static int bgr(uint32_t at, uint8_t b, uint8_t g, uint8_t r) {
+  return texture[at] == b && texture[at + 1] == g && texture[at + 2] == r;
+}
 static uint32_t wait0(uint32_t handle) {             // WaitSynchronizationN, timeout 0
   uint32_t h = handle;
   struct Regs w = {{0, (uint32_t)&h, 1, 0, 0, 0}};
@@ -89,5 +106,27 @@ void test_main(void) {
   CHECK(cmd[0] == 0x00120040u && cmd[1] == 0);
   CHECK(transfer(0x00180102u, texture, 16 * 16 * 3, 16 * 3 * 8, (32 - 16) * 3 * 8) == 0);
   CHECK(cmd[0] == 0x00180040u && cmd[1] == 0);                         // SetReceiving
+  for (uint32_t i = 0; i < sizeof plane_y; ++i) plane_y[i] = (i % 24) < 16 ? 16 : 235;
+  for (uint32_t i = 0; i < sizeof plane_u; ++i) plane_u[i] = plane_v[i] = (i % 12) < 8 ? 128 : 0;
+  for (uint32_t i = 0; i < sizeof texture; ++i) texture[i] = 0xAA;
+  block(2, 0, 81, 90, 240);                           // red at (2..3, 0..1)
+  block(8, 2, 41, 240, 110);                          // blue at (8..9, 2..3)
+  block(14, 14, 235, 128, 128);                       // white at (14..15, 14..15)
+  plane_y[9 * 24 + 5] = 126;                          // grey at (5, 9)
+  CHECK(send1(0x000D0040u, 1) == 0);                  // SetTransferEndInterrupt(enable)
+  struct Regs clr2 = {{e1, 0, 0, 0, 0, 0}};
+  svc_call(0x19, &clr2);
+  CHECK(send(0x00260000u) == 0);                      // StartConversion
+  CHECK(cmd[0] == 0x00260040u && cmd[1] == 0);
+  CHECK(wait0(e2) == 0);                              // the transfer-end event is signalled
+  CHECK(bgr(3 * 4, 0, 0, 255) && bgr(3 * 7, 0, 0, 255));          // red (2,0), (3,1)
+  CHECK(bgr(3 * 72, 255, 0, 0) && bgr(3 * 75, 255, 0, 0));        // blue (8,2), (9,3)
+  CHECK(bgr(768 + 372, 255, 255, 255));               // white (14,14): stream byte 756
+  CHECK(bgr(768 + 381, 255, 255, 255));               // white (15,15): stream index 255
+  CHECK(bgr(768 + 57, 128, 128, 128));                // grey (5,9): stream index 147
+  CHECK(bgr(0, 0, 0, 0) && bgr(3 * 1, 0, 0, 0));      // black (0,0), (1,0)
+  CHECK(bgr(768 + 3 * 18, 0, 0, 0));                  // black (4,9): beside the grey
+  CHECK(texture[384] == 0xAA && texture[767] == 0xAA && texture[1152] == 0xAA &&
+        texture[1535] == 0xAA);                       // the units' gaps
   PASS("y2r");
 }

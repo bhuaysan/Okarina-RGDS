@@ -14,7 +14,10 @@
 //             finalized at frame 7 (either one twice in a row stops: the flag is in the state);
 //             the transfer-end event asked for at the start and at frame 6: SignalEvent through
 //             the second handle must be seen through the first (y2r's own reference is in the
-//             state: a load that lost it would make a new event)
+//             state: a load that lost it would make a new event); the conversion's settings
+//             sent once at the start (an 8x8 picture), a StartConversion at every frame of
+//             a picture that changes with the frame: its bytes and the event's state are
+//             printed (a load that lost a setting stops at StartConversion)
 static uint8_t path[32], buf[0x40];
 static uint32_t fs, archive, file, romfile, y2r, path_bytes;
 static const uint32_t zeros[3] = {0, 0, 0};
@@ -31,6 +34,17 @@ static uint32_t y2r_send(uint32_t header) {
   cmd[0] = header;
   sv_send(y2r);
   return cmd[1];
+}
+static uint32_t y2r_send1(uint32_t header, uint32_t word) {
+  t_cmd()[1] = word;
+  return y2r_send(header);
+}
+static uint8_t cv_y[64], cv_u[16], cv_v[16], cv_out[8 * 8 * 3];
+static uint32_t y2r_transfer(uint32_t header, const void* addr, uint32_t size, uint32_t unit) {
+  uint32_t* cmd = t_cmd();
+  cmd[1] = (uint32_t)addr; cmd[2] = size; cmd[3] = unit; cmd[4] = 0; cmd[5] = 0;
+  cmd[6] = 0xFFFF8001u;
+  return y2r_send(header);
 }
 static void file_rw(uint32_t f, uint32_t command, uint32_t at, uint32_t size, void* p) {
   uint32_t* cmd = t_cmd();                            // Read (0x080200C2) or Write (0x08030102)
@@ -91,6 +105,14 @@ void test_main(void) {
   CHECK(cmd[1] == 0);
   CHECK(y2r_send(0x000F0000u) == 0);                  // GetTransferEndEvent
   const uint32_t end1 = t_cmd()[3];
+  static const uint32_t settings[][2] = {
+      {0x00010040u, 1}, {0x00030040u, 1}, {0x00050040u, 0}, {0x00070040u, 1},
+      {0x001A0040u, 8}, {0x001C0040u, 8}, {0x00200040u, 2}, {0x00220040u, 0xFF}};
+  for (uint32_t i = 0; i < 8; ++i) CHECK(y2r_send1(settings[i][0], settings[i][1]) == 0);
+  CHECK(y2r_transfer(0x00100102u, cv_y, 64, 8) == 0);   // SetSendingY
+  CHECK(y2r_transfer(0x00110102u, cv_u, 16, 4) == 0);   // SetSendingU
+  CHECK(y2r_transfer(0x00120102u, cv_v, 16, 4) == 0);   // SetSendingV
+  CHECK(y2r_transfer(0x00180102u, cv_out, 192, 192) == 0);   // SetReceiving
   st_report("start", vram_sum(), archive, 0);
   uint32_t frame = 0;
   while (frame < 8) {
@@ -118,6 +140,16 @@ void test_main(void) {
       st_report("y2r event", sig.r[0], w.r[0], 0);
       CHECK(sig.r[0] == 0 && w.r[0] == 0);
     }
+    for (uint32_t i = 0; i < 64; ++i) cv_y[i] = (uint8_t)(16 + 3 * i + 7 * frame);
+    for (uint32_t i = 0; i < 16; ++i) cv_u[i] = cv_v[15 - i] = (uint8_t)(100 + 4 * i + frame);
+    struct Regs clr = {{end1, 0, 0, 0, 0, 0}};
+    svc_call(0x19, &clr);                             // ClearEvent, as the game does
+    CHECK(y2r_send(0x00260000u) == 0);                // StartConversion
+    uint32_t h = end1, cs = 0;
+    struct Regs w = {{0, (uint32_t)&h, 1, 0, 0, 0}};
+    svc_call(0x25, &w);                               // signalled by the conversion
+    for (uint32_t i = 0; i < sizeof cv_out; ++i) cs = cs * 31u + cv_out[i];
+    st_report("y2r conversion", cs, w.r[0], 0);
     st_report("frame", frame, vram_sum(), rs);
   }
   cmd = t_cmd();

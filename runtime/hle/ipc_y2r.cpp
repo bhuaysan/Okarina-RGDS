@@ -4,11 +4,13 @@
 // main loop's HOME handler sub_0031BEBC, through 0x002DB3B8, unless it is open already) and
 // closes it at the next HOME (0x002DB500). Its movie player (a Sheikah stone's vision) opens it
 // too and sets up the transfer-end event (sub_004934D0). Only what the game's own run has asked
-// for is answered.
-// HLE-STATUS [y2r:u] partial: PingProcess, DriverInitialize, DriverFinalize, SetTransferEndInterrupt, GetTransferEndEvent, StopConversion, IsBusyConversion (never busy), the settings SetInputFormat, SetOutputFormat, SetRotation, SetBlockAlignment, SetInputLineWidth, SetInputLines, SetStandardCoefficient, SetAlpha, SetSendingY/U/V, SetReceiving (stored, values checked, buffers checked as guest memory); no conversion; savestate: stored
+// for is answered. StartConversion converts the whole picture before its reply (an assumption,
+// at its case).
+// HLE-STATUS [y2r:u] partial: PingProcess, DriverInitialize, DriverFinalize, SetTransferEndInterrupt, GetTransferEndEvent, StopConversion, IsBusyConversion (never busy), the settings SetInputFormat, SetOutputFormat, SetRotation, SetBlockAlignment, SetInputLineWidth, SetInputLines, SetStandardCoefficient, SetAlpha, SetSendingY/U/V, SetReceiving (stored, values checked, buffers checked as guest memory), StartConversion (the whole conversion at once, then the transfer-end event; only YUV420 8-bit planes to RGB24 in 8x8 tiles, no rotation, StandardCoefficient 2; other settings stop); savestate: stored
 #include "ipc.h"
 #include "state.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #include "handles.h"
@@ -75,6 +77,131 @@ void set_transfer(const uint32_t* cmd, const char* name, StateY2rTransfer* to, b
              (unsigned long long)transfer_span(t), out ? "writable " : "");
   *to = t;
 }
+// --- the conversion (StartConversion) ------------------------------------------------------
+// Host copies of the transfers' streams, grown as needed: the Y, U and V input and the output.
+uint8_t* g_buf[4] = {};
+size_t g_buf_size[4] = {};
+uint8_t* buffer(int k, size_t n) {
+  if (g_buf_size[k] < n) {
+    uint8_t* p = static_cast<uint8_t*>(realloc(g_buf[k], n));
+    if (p == nullptr) hle_stop("y2r:u StartConversion: no host memory for 0x%zx bytes", n);
+    g_buf[k] = p;
+    g_buf_size[k] = n;
+  }
+  return g_buf[k];
+}
+// The transfer's guest bytes as one stream (`unit` bytes, `gap` skipped, ...), and back.
+void gather(const StateY2rTransfer& t, uint8_t* to) {
+  const uint32_t unit = int16_t(t.unit), step = unit + uint32_t(int16_t(t.gap));
+  for (uint32_t off = 0, at = t.addr; off < t.size; off += unit, at += step)
+    memcpy(to + off, reinterpret_cast<const uint8_t*>(uintptr_t(at)),
+           t.size - off < unit ? t.size - off : unit);
+}
+void scatter(const StateY2rTransfer& t, const uint8_t* from) {
+  const uint32_t unit = int16_t(t.unit), step = unit + uint32_t(int16_t(t.gap));
+  for (uint32_t off = 0, at = t.addr; off < t.size; off += unit, at += step)
+    memcpy(reinterpret_cast<uint8_t*>(uintptr_t(at)), from + off,
+           t.size - off < unit ? t.size - off : unit);
+}
+// A pixel's place in an 8x8 tile: x and y's bits interleaved, x's lowest first
+// (docs/reference/3DS GPU - gbatek.html, "3DS Video Texture Swizzling"; as pica::tiled_index).
+uint32_t morton(uint32_t x, uint32_t y) {
+  return (x & 1) | (y & 1) << 1 | (x & 2) << 1 | (y & 2) << 2 | (x & 4) << 2 | (y & 4) << 3;
+}
+// The coefficient registers (docs/reference/3DS Video Y2R - gbatek.html, Y2R_MULTIPLIER_* and
+// Y2R_OFFSET_*): the multipliers in 1/0x100, the offsets added after the multiplications in
+// 1/0x1000 of 0x80, that is in 1/32 of a pixel value:
+//   R = Y*y_a + V*r_v + r_off,  G = Y*y_a - V*g_v - U*g_u + g_off,  B = Y*y_a + U*b_u + b_off
+// clipped to 0..0xFF.
+struct Coefficients {
+  int32_t y_a, r_v, g_v, g_u, b_u, r_off, g_off, b_off;
+};
+// StandardCoefficient 2, COEFFICIENT_ITU_R_BT_601_SCALING (docs/reference/Camera Services -
+// 3dbrew.html, section y2r:u; the game's value): ITU-R BT.601 with the "scaled" (limited) digital
+// ranges, Y 16-235 and Cb, Cr 16-240 about 128. From BT.601's E'Y = 0.299 E'R + 0.587 E'G +
+// 0.114 E'B and its quantization Y = 219 E'Y + 16, C = 224 E'C + 128, back to 0-255 RGB:
+//   R = 255/219 (Y-16) + 1.402 x 255/224 (V-128)
+//   G = 255/219 (Y-16) - 0.714136 x 255/224 (V-128) - 0.344136 x 255/224 (U-128)
+//   B = 255/219 (Y-16) + 1.772 x 255/224 (U-128)
+// times 0x100, rounded: 298, 409, 208, 100, 516; each offset is what makes Y 16, U and V 128
+// give 0 with these multipliers (gbatek: "those offsets need to be matched to the
+// multipliers"): -(16 x 298 + 128 x 409) / 8 = -7140, (-16 x 298 + 128 x (208 + 100)) / 8 =
+// 4332, -(16 x 298 + 128 x 516) / 8 = -8852.
+// ASSUMPTION: StandardCoefficient 2 sets these registers (ITU-R BT.601 cited by name; no page
+// gives the 3DS's numbers); flips if the vision's colours look wrong on the device to the owner.
+constexpr Coefficients kBt601Scaling = {298, 409, 208, 100, 516, -7140, 4332, -8852};
+
+// ASSUMPTION: the hardware rounds each sum to the nearest value (+0x80 before >> 8); flips if a
+// conversion's bytes are seen to differ by one from it.
+inline uint8_t clip(int32_t v) { return uint8_t(v < 0 ? 0 : v > 0xFF00 ? 0xFF : (v + 0x80) >> 8); }
+
+const char* unset_name(const StateY2rSettings& s) {
+  if (s.input_format == kStateNone) return "SetInputFormat";
+  if (s.output_format == kStateNone) return "SetOutputFormat";
+  if (s.rotation == kStateNone) return "SetRotation";
+  if (s.block_alignment == kStateNone) return "SetBlockAlignment";
+  if (s.line_width == kStateNone) return "SetInputLineWidth";
+  if (s.lines == kStateNone) return "SetInputLines";
+  if (s.coefficient == kStateNone) return "SetStandardCoefficient";
+  if (s.y.addr == kStateNone) return "SetSendingY";
+  if (s.u.addr == kStateNone) return "SetSendingU";
+  if (s.v.addr == kStateNone) return "SetSendingV";
+  if (s.out.addr == kStateNone) return "SetReceiving";
+  return nullptr;
+}
+
+// Converts the whole picture the settings name, as the game asks for it (sub_0049FD00): input
+// YUV420 with separate 8-bit Y, U and V planes, output RGB 24-bit in 8x8 tiles, no rotation,
+// StandardCoefficient 2. Anything else stops by name.
+void convert() {
+  const StateY2rSettings& s = g_set;
+  if (const char* name = unset_name(s)) hle_stop("y2r:u StartConversion without %s", name);
+  if (s.input_format != 1 || s.output_format != 1 || s.rotation != 0 || s.block_alignment != 1 ||
+      s.coefficient != 2)
+    hle_stop("y2r:u StartConversion: input %u, output %u, rotation %u, block alignment %u, "
+             "coefficient %u", unsigned(s.input_format), unsigned(s.output_format),
+             unsigned(s.rotation), unsigned(s.block_alignment), unsigned(s.coefficient));
+  const uint32_t w = s.line_width, h = s.lines;
+  // Whole 8-line blocks only: gbatek's last smaller block is not asked for.
+  if (h % 8 != 0) hle_stop("y2r:u StartConversion: %u lines", unsigned(h));
+  // YUV420: one U and one V per 2x2 pixels; each stream exactly one picture.
+  if (s.y.size != w * h || s.u.size != (w / 2) * (h / 2) || s.v.size != (w / 2) * (h / 2) ||
+      s.out.size != w * h * 3)
+    hle_stop("y2r:u StartConversion: sizes Y 0x%x U 0x%x V 0x%x out 0x%x for %ux%u",
+             unsigned(s.y.size), unsigned(s.u.size), unsigned(s.v.size), unsigned(s.out.size),
+             unsigned(w), unsigned(h));
+  uint8_t* ys = buffer(0, s.y.size);
+  uint8_t* us = buffer(1, s.u.size);
+  uint8_t* vs = buffer(2, s.v.size);
+  uint8_t* out = buffer(3, s.out.size);
+  gather(s.y, ys);
+  gather(s.u, us);
+  gather(s.v, vs);
+  const Coefficients& c = kBt601Scaling;
+  for (uint32_t y = 0; y < h; ++y)
+    for (uint32_t x = 0; x < w; ++x) {
+      const int32_t Y = ys[y * w + x], U = us[(y / 2) * (w / 2) + x / 2],
+                    V = vs[(y / 2) * (w / 2) + x / 2];
+      const int32_t base = Y * c.y_a;
+      const uint8_t r = clip(base + V * c.r_v + 8 * c.r_off);
+      const uint8_t g = clip(base - V * c.g_v - U * c.g_u + 8 * c.g_off);
+      const uint8_t b = clip(base + U * c.b_u + 8 * c.b_off);
+      // BLOCK_8_BY_8 (docs/reference/Camera Services - 3dbrew.html: "morton swizzled. Used when
+      // outputting to a GPU texture"): 8 lines at a time, their 8x8 tiles left to right, the
+      // pixels of a tile in Morton order.
+      // ASSUMPTION: OUTPUT_RGB_24's 3 bytes are B, G, R in memory, the PICA200's RGB8 texture
+      // order (runtime/pica/texture.h, gbatek "3DS GPU Texture Formats"), as the game draws the
+      // output as a texture; flips if the vision's red and blue look swapped on the device.
+      uint8_t* p = out + 3 * size_t((y / 8) * (w * 8) + (x / 8) * 64 + morton(x % 8, y % 8));
+      p[0] = b;
+      p[1] = g;
+      p[2] = r;
+    }
+  // --capture's write tracking: the bytes are written here, not by the game (as FSFile Read).
+  capture_will_write(s.out.addr, uint32_t(transfer_span(s.out)));
+  scatter(s.out, out);
+}
+
 // A Set* command of one word: a value up to `max` (an s16 when `s16`), stored in *to; the reply
 // is the result.
 void set_word(uint32_t* cmd, const char* name, uint32_t min, uint32_t max, bool s16, uint32_t* to) {
@@ -209,6 +336,19 @@ void y2r_request(uint32_t* cmd) {
     case 0x00180102:  // SetReceiving (docs/reference/Y2R_SetReceiving - 3dbrew.html)
       set_transfer(cmd, "SetReceiving", &g_set.out, true);
       cmd[0] = ipc_header(0x18, 1, 0);
+      cmd[1] = 0;               // result
+      return;
+    case 0x00260000:  // StartConversion (docs/reference/Y2R_StartConversion - 3dbrew.html)
+      // No words; the reply is the result. The game sends it last (0x004A3FD0 from
+      // sub_0049FD00) and then waits on the transfer-end event without a timeout
+      // (sub_004983EC, through 0x0030DBD4) before it draws the output as a texture.
+      // ASSUMPTION: the whole conversion is done here, before the reply, and the transfer-end
+      // event is signalled then (when SetTransferEndInterrupt enabled it); the game's wait
+      // returns at once. Flips if the game is seen to need the converter running while it does
+      // something else between StartConversion and the wait.
+      convert();
+      if (g_end_interrupt && g_end_event != nullptr) threads_signal(g_end_event);
+      cmd[0] = ipc_header(0x26, 1, 0);
       cmd[1] = 0;               // result
       return;
     default:
