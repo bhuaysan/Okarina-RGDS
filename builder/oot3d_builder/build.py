@@ -28,8 +28,13 @@ def build(rom_path: Path, out: Path, template: Path, romtool: Path, settings: Se
           key_dir: Path | None = None, log: Callable[[str], None] = print) -> Result:
     props = settings.properties()  # refuses bad settings before any work
     rom_path, out = Path(rom_path), Path(out)
-    if out.exists() and rom_path.exists() and os.path.samefile(rom_path, out):
-        raise apk.ApkError("the output would overwrite the dump")
+    if out.is_dir():
+        raise apk.ApkError(f"the output {out} is a directory: give the APK's file name")
+    # The output never replaces an input: the dump, the template or the signing key.
+    key_path = (key_dir or keys.config_dir()) / keys.KEY_FILE
+    for what, p in (("the dump", rom_path), ("the template", Path(template)), ("the signing key", key_path)):
+        if out.exists() and p.exists() and os.path.samefile(p, out):
+            raise apk.ApkError(f"the output would overwrite {what}")
     apk.check_template(template).close()
     log(f"checking {rom_path.name}")
     info = rom.verify(rom_path, romtool)
@@ -44,9 +49,9 @@ def build(rom_path: Path, out: Path, template: Path, romtool: Path, settings: Se
         with tempfile.TemporaryDirectory(prefix="oot3d-builder-") as work:
             elf = rom.extract_elf(rom_path, romtool, Path(work))
             log(f"assembling ({info.romfs_size // (1 << 20)} MiB of game data)")
-            with os.fdopen(fd, "r+b") as f, apk.check_template(template) as template_zip, \
-                    open(template, "rb") as tf:
-                fd = -1
+            f = os.fdopen(fd, "r+b")
+            fd = -1  # f owns the descriptor now and closes it
+            with f, apk.check_template(template) as template_zip, open(template, "rb") as tf:
                 apk.assemble(f, template_zip, tf, props, elf, rom_path, info.romfs_offset,
                              info.romfs_size)
                 log("signing (APK Signature Scheme v2)")

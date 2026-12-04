@@ -50,6 +50,26 @@ def main() -> int:
             fail(f"{info.filename}: no local header")
         n, m = struct.unpack_from("<HH", data, h + 26)
         return h + 30 + n + m
+    # Each local header agrees with its central entry (Android's zip reader refuses a mismatch
+    # when bit 3 is clear; Python's zipfile, apksigner and zipalign do not compare them).
+    cd = u32(data, len(data) - 22 + 16)
+    for i in z.infolist():
+        (sig, ver, flags, method, tm, dt, crc, csize, usize, n, m) = struct.unpack_from(
+            "<IHHHHHIIIHH", data, i.header_offset)
+        (csig, _, cver, cflags, cmethod, ctm, cdt, ccrc, ccsize, cusize, cn) = struct.unpack_from(
+            "<IHHHHHHIIIH", data, cd)
+        name = data[i.header_offset + 30:i.header_offset + 30 + n]
+        cname = data[cd + 46:cd + 46 + cn]
+        if sig != 0x04034B50 or csig != 0x02014B50:
+            fail(f"{i.filename}: header signatures {sig:#x}/{csig:#x}")
+        if (ver, flags, method, tm, dt, crc, csize, usize, name) != (cver, cflags, cmethod, ctm, cdt, ccrc, ccsize, cusize, cname):
+            fail(f"{i.filename}: local header {(ver, flags, method, tm, dt, crc, csize, usize, name)} "
+                 f"!= central {(cver, cflags, cmethod, ctm, cdt, ccrc, ccsize, cusize, cname)}")
+        if flags & 0x8:
+            fail(f"{i.filename}: bit 3 (data descriptor) set")
+        extra_len, comment_len = struct.unpack_from("<HH", data, cd + 30)
+        cd += 46 + cn + extra_len + comment_len
+    print("ok:   every local header equals its central entry (version, flags, method, time, CRC, sizes, name)")
     for i in z.infolist():
         if i.compress_type == 0:
             a = 4096 if i.filename.endswith(".so") else 4

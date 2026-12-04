@@ -41,7 +41,7 @@ ta_case "pica docs app guest" "runtime/pica/draw.cpp"
 ta_case "pica docs app guest boundary" "runtime/shared/boundary.h"
 ta_case "pica docs" "docs/reference/GPU_Internal Registers - 3dbrew.html"
 if [ "$ta_ok" -eq 1 ]; then
-  echo "ok:   the fast stage's area selection: unknown paths and gate files run everything, recomp only for recomp/ (25 cases)"
+  echo "ok:   the fast stage's area selection: unknown paths and gate files run everything, recomp only for recomp/ (26 cases)"
 else
   echo "FAIL: tools/test-areas.sh selects the wrong areas"; fail=1
 fi

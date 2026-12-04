@@ -7,7 +7,8 @@ of being made again.
 
 The key and its self-signed certificate share one PEM file, written whole to a temporary name and
 then linked to its final name, which fails when another builder made the file first; that one is
-then used.
+then used. Where the file system has no hard links (FAT, exFAT, some shares) the final name is
+created exclusively instead (O_EXCL), with the same outcome.
 """
 from __future__ import annotations
 
@@ -66,7 +67,7 @@ def _load(path: Path) -> tuple[rsa.RSAPrivateKey, bytes]:
     try:
         key = serialization.load_pem_private_key(data, password=None)
         cert = x509.load_pem_x509_certificate(data)
-    except ValueError as e:
+    except (ValueError, TypeError) as e:
         raise KeyFileError(f"the signing key {path} cannot be read ({e}); it is not made again, "
                         "because a new key cannot update the installed game - restore it from "
                         "your backup") from None
@@ -83,7 +84,7 @@ def load_or_create(directory: Path | None = None) -> tuple[rsa.RSAPrivateKey, by
     """(key, certificate DER, the file, whether it was made now)."""
     d = directory or config_dir()
     path = d / KEY_FILE
-    if path.exists():
+    if os.path.lexists(path):
         key, cert = _load(path)
         return key, cert, path, False
     d.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -99,6 +100,18 @@ def load_or_create(directory: Path | None = None) -> tuple[rsa.RSAPrivateKey, by
             made = True
         except FileExistsError:
             pass  # another builder was first: its key is the key
+        except OSError:
+            # No hard links here (FAT, exFAT, some network shares): create the file exclusively.
+            try:
+                out = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            except FileExistsError:
+                out = -1
+            if out != -1:
+                with os.fdopen(out, "wb") as f:
+                    f.write(Path(tmp).read_bytes())
+                    f.flush()
+                    os.fsync(f.fileno())
+                made = True
     finally:
         os.unlink(tmp)
     key, cert = _load(path)

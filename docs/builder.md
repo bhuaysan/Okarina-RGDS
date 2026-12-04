@@ -41,7 +41,8 @@ dump.cci ─► romtool verif / elf / romfs-range ─► assets/game/code.elf   
    Pacing, placement and debug values (`interval`, `skip`, `place`, `profile`, …) are not offered.
    The defaults are D46/D47's.
 4. **Assemble.** Copy every entry of the template, add the three assets (`romfs.bin` STORED and
-   aligned to 4 bytes through the extra field, as zipalign does), write Zip64 when needed.
+   aligned to 4 bytes through the extra field, as zipalign does). Zip64 is refused, not written:
+   v2 wants the end record right after the central directory (slice 2).
 5. **Sign.** APK Signature Scheme v2 (minSdk 26, so v2 alone suffices): 1 MiB chunks, SHA-256,
    RSA PKCS#1 v1.5. The source is the public specification on source.android.com, saved to
    `docs/reference/` before code relies on it. On first use the builder makes an RSA-2048 key and a

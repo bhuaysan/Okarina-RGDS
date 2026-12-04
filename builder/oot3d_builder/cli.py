@@ -77,7 +77,8 @@ def main(argv: list[str] | None = None) -> int:
                                "(sh app/build.sh --template <dir> makes one)")
         print(OWN_USE)
         r = build.build(a.rom, a.out, template, _romtool(a.romtool), s, a.key_dir)
-    except (SettingsError, rom.RomError, apk.ApkError, sign.SignError, keys.KeyFileError) as e:
+    except (SettingsError, rom.RomError, apk.ApkError, sign.SignError, keys.KeyFileError,
+            OSError) as e:
         print(f"oot3d-builder: {e}", file=sys.stderr)
         print("BUILD: FAIL", file=sys.stderr)
         return 1

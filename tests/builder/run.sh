@@ -24,6 +24,8 @@ SDK=${ANDROID_SDK:-/home/ben/Tools/android-sdk}
 BT=$SDK/build-tools/35.0.0
 have_sdk=0
 [ -x "$BT/apksigner" ] && [ -x "$BT/zipalign" ] && have_sdk=1
+# Without the SDK nothing judges the signature: the area fails rather than pass on less.
+[ "$have_sdk" -eq 1 ] || { echo "FAIL: no apksigner/zipalign at $BT (ANDROID_SDK): the signature cannot be judged"; fail=1; }
 
 bld() { # bld <out.apk> <rom> [settings...]: the CLI with the fixture template, romtool and key dir
   o=$1; r=$2; shift 2
@@ -41,7 +43,7 @@ check() { # check <label> <apk> <expected settings> [--cert-out f]
   fi
 }
 verify() { # verify <label> <apk>: apksigner says v2 verified, zipalign -c -p 4 passes
-  if [ "$have_sdk" -eq 0 ]; then echo "ok:   $1: apksigner/zipalign skipped (no SDK at $SDK)"; return; fi
+  [ "$have_sdk" -eq 1 ] || return 0
   if "$BT/apksigner" verify -v --min-sdk-version 26 "$2" >"$B/v.txt" 2>&1 &&
      grep -q 'Verified using v2 scheme (APK Signature Scheme v2): true' "$B/v.txt" &&
      "$BT/zipalign" -c -p 4 "$2" >>"$B/v.txt" 2>&1; then
@@ -103,6 +105,20 @@ refuse "a template of another package is refused" "is not dev.oot3dnative.game" 
 refuse "a template with game data is refused" "already holds assets/game/romfs.bin" "$B/aqee.cci" --template "$B/template-game.apk"
 refuse "the 1:1 HUD without the whole panel is refused" "needs the top picture on the whole panel" "$B/aqee.cci" --no-panel --hud
 refuse "a gyro sensitivity out of range is refused" "1-1000" "$B/aqee.cci" --gyro-sens 0
+# The output never replaces an input: the dump, the template; a directory is not an output.
+cp "$B/aqee.cci" "$B/out/dump.cci"; cp "$B/template.apk" "$B/out/tpl.apk"
+expect 1 "the output naming the dump is refused" bld "$B/out/dump.cci" "$B/out/dump.cci"
+case "$LAST_OUT" in *"would overwrite the dump"*) ;; *) echo "FAIL: no \"would overwrite the dump\": $LAST_OUT"; fail=1 ;; esac
+cmp -s "$B/aqee.cci" "$B/out/dump.cci" && echo "ok:   the dump is left byte for byte" || { echo "FAIL: the dump changed"; fail=1; }
+expect 1 "the output naming the template is refused" python3 "$BUILDER/oot3d-builder" build --rom "$B/aqee.cci" \
+  --out "$B/out/tpl.apk" --template "$B/out/tpl.apk" --romtool "$ROMTOOL" --key-dir "$KEYS"
+case "$LAST_OUT" in *"would overwrite the template"*) ;; *) echo "FAIL: no \"would overwrite the template\": $LAST_OUT"; fail=1 ;; esac
+cmp -s "$B/template.apk" "$B/out/tpl.apk" && echo "ok:   the template is left byte for byte" || { echo "FAIL: the template changed"; fail=1; }
+mkdir -p "$B/out/dir.apk"
+expect 1 "an output that is a directory is refused before any work" bld "$B/out/dir.apk" "$B/aqee.cci"
+case "$LAST_OUT" in *"is a directory"*"BUILD: FAIL"*) ;; *) echo "FAIL: no \"is a directory\": $LAST_OUT"; fail=1 ;; esac
+expect 1 "a missing dump is a named failure, not a traceback" bld "$B/out/x.apk" "$B/no-such.cci"
+case "$LAST_OUT" in *Traceback*) echo "FAIL: a missing dump gives a traceback"; fail=1 ;; *"BUILD: FAIL"*) ;; *) echo "FAIL: a missing dump: $LAST_OUT"; fail=1 ;; esac
 left=$(find "$B/out" -name '*.tmp' | wc -l)
 [ "$left" -eq 0 ] && echo "ok:   no temporary file is left in the output directory" ||
   { echo "FAIL: $left temporary files left in $B/out"; fail=1; }
@@ -124,6 +140,23 @@ if [ "$(cat "$B/out/keep.apk")" = "older file" ] && [ -z "$(find "$B/out" -name 
 else
   echo "FAIL: a failed signing changed the output or left a temporary file"; fail=1
 fi
+
+# (4c) A key file system without hard links: the key is made by an exclusive create instead.
+if python3 - "$BUILDER" "$B/nolink" <<'PY' >"$B/nolink.txt" 2>&1
+import os, sys
+sys.path.insert(0, sys.argv[1])
+from oot3d_builder import keys
+def no_link(*a, **k):
+    raise PermissionError(1, "Operation not permitted")
+os.link = no_link
+k1 = keys.load_or_create(__import__("pathlib").Path(sys.argv[2]))
+k2 = keys.load_or_create(__import__("pathlib").Path(sys.argv[2]))
+assert k1[3] and not k2[3] and k1[1] == k2[1], (k1[3], k2[3])
+assert oct(os.stat(k1[2]).st_mode & 0o777) == "0o600", oct(os.stat(k1[2]).st_mode)
+print("PASS")
+PY
+then echo "ok:   without hard links the key is made once (exclusive create, mode 600) and reused"
+else echo "FAIL: the key without hard links:"; sed 's/^/      /' "$B/nolink.txt"; fail=1; fi
 
 # (5) The signer on its own (tests/builder/sign_check.py): the key's reuse, its refusals, and with
 # the SDK apksigner over the unchanged signer and five mutations of the spec's rules (chunk size
