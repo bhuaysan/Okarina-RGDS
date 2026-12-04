@@ -202,5 +202,7 @@ int sensor_queues_live();      // event queues made and not destroyed
 // Misuses so far: a second queue, setEventRate before enableSensor or below the minimum delay, a
 // queue destroyed with a sensor still on or twice.
 int sensor_misuse();
+// Falsify round 211: the next ASensorEventQueue_getEvents call takes `ms` first (a slow HAL).
+void sensor_stall(int ms);
 
 }  // namespace fake

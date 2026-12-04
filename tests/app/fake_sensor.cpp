@@ -10,6 +10,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <deque>
 #include <mutex>
 
@@ -42,6 +43,7 @@ bool g_enabled[2] = {false, false};
 int g_rate[2] = {0, 0};
 int g_enables = 0, g_queues = 0, g_misuse = 0;
 ASensorEventQueue* g_queue = nullptr;
+std::atomic<int> g_stall_ms{0};
 thread_local ALooper t_looper;
 thread_local bool t_prepared = false;
 
@@ -149,6 +151,11 @@ int ASensorEventQueue_setEventRate(ASensorEventQueue* q, ASensor const* s, int32
 }
 
 ssize_t ASensorEventQueue_getEvents(ASensorEventQueue* q, ASensorEvent* ev, size_t count) {
+  // Falsify round 211: a slow sensor HAL - the next call takes this long (fake::sensor_stall).
+  if (const int ms = g_stall_ms.exchange(0); ms > 0) {
+    const timespec t = {ms / 1000, long(ms % 1000) * 1000000L};
+    nanosleep(&t, nullptr);
+  }
   std::lock_guard<std::mutex> l(g_mu);
   if (q != g_queue) return -1;
   size_t n = 0;
@@ -211,6 +218,8 @@ int sensor_queues_live() {
   std::lock_guard<std::mutex> l(g_mu);
   return g_queues;
 }
+
+void sensor_stall(int ms) { g_stall_ms.store(ms); }
 
 int sensor_misuse() {
   std::lock_guard<std::mutex> l(g_mu);
