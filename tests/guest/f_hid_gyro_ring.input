@@ -1,0 +1,10 @@
+# tests/guest/f_hid_gyro_ring.c: the gyroscope's turns, per frame in 2^-16 degree (yaw pitch roll).
+# Odd turns on every axis for 10000 frames.
+1 none GYRO 12345 -6789 101
+# Exactly 90 degrees of yaw: 60 x 98304 = 5898240 = 90 x 65536.
+10001 none GYRO 98304 0 0
+# About 1 degree a second of pitch (1092 x 60 a second) for 600 frames.
+10061 none GYRO 0 1092 0
+# 45.8 degrees a frame on yaw and pitch for 10 frames: past one entry's 20 degrees.
+10661 none GYRO 3000000 -3000000 0
+10671 none

@@ -7,8 +7,10 @@
 // gyroscope state was updated" (HID_GetIPCHandles, word 7; the game keeps it at its HID object
 // +0x1C, 0x0041B674). Before EnableGyroscopeLow the event stays clear; after DisableGyroscopeLow
 // (HID_DisableGyroscopeLow, request 0x00140000, reply header and result; the game's site
-// 0x00400EC8) too. No --input-script: the gyroscope's update needs no input source. The section
-// at +0x158 is not written (it waits on spike S26), so the whole block stays 0.
+// 0x00400EC8) too. No --input-script: the gyroscope's update needs no input source, and with no
+// turn it writes two 0 entries a pair (HID Shared Memory +0x158: index +0x10 1, 3, 5, ..., the
+// tick +0 stamped when entry 0 is written, the entries 0); the rest of the block stays 0. After
+// Disable the section stays as it was.
 static uint32_t gyro_event, gyro_done;
 static volatile uint32_t woken;
 static uint64_t gyro_stack[256];
@@ -53,7 +55,11 @@ void test_main(void) {
   for (uint32_t k = 0; k < 5; ++k) {                  // frames 3 to 7: one signal each
     CHECK(vb_wait(gyro_done) == 0);
     CHECK(woken == k + 1);
-    for (int i = 0; i < 0x400; ++i) CHECK(shared[i] == 0);   // nothing written: no input, S26
+    const volatile uint32_t* gyro = shared + 0x158 / 4;
+    CHECK(gyro[0x10 / 4] == 2 * k + 1);               // two entries a pair, the last index
+    CHECK(gyro[0] != 0 && gyro[2] == 0 && gyro[3] == 0);   // entry 0 at frame 3: its tick, none before
+    for (int i = 0; i < 0x158 / 4; ++i) CHECK(shared[i] == 0);   // PAD, touch, accel: none
+    for (int i = (0x158 + 0x18) / 4; i < 0x400; ++i) CHECK(shared[i] == 0);   // entries 0, after 0
   }
   for (int i = 0; i < 10; ++i) t_cmd()[i] = 0xA5A5A5A5u;
   t_cmd()[0] = 0x00140000u;                           // DisableGyroscopeLow
@@ -66,6 +72,7 @@ void test_main(void) {
     CHECK(vb_wait(vb_done) == 0);
     CHECK(poll(gyro_done) == 0x09401BFEu);            // the waiter was not woken
     CHECK(woken == 5);
+    CHECK(shared[(0x158 + 0x10) / 4] == 9);           // the index stays
   }
   PASS("hid_gyro_event");
   for (;;) vb_wait(vb_done);                          // frame 10, then END

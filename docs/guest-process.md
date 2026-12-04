@@ -481,8 +481,9 @@ starts with `#`, is skipped. Every other line is
   as the player sees it). Held like the circle pad, so a steady turn is one line; a line without
   it turns nothing. The guest logs `guest: input frame <n> gyro <yaw> <pitch> <roll>` at each frame
   whose turn differs from the frame before's, with the script and with the app's angles alike.
-  The game gets the turn once the gyroscope section is written (spike S26; until then HID only
-  signals the gyroscope's event while the game has it enabled).
+  While the game has the gyroscope enabled, HID writes each frame's turn into the gyroscope
+  ring as the game integrates it (`runtime/hle/ipc_hid.cpp` gyro_frame, spike S26): two entries
+  a VBlank pair, the value then 0, in steps of 0.01 degree, the rest carried exactly.
 
 **HOME and the shell (round 132).** A line can also be `<frame> HOME` or `<frame> SLEEP` (after
 an anchor `+<frames> HOME`, `+<frames> SLEEP`), nothing after the word. At that frame (like every

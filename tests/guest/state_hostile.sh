@@ -201,7 +201,8 @@ source_state() {
 # hid:USER (record 12, StateHid): f_hid_input with its input script, at frame 5. Words: 0 the
 # block, 4-20 the events, 24 pad, 28 circle pad, 40 accelerometer on, 48 script lines, 52 the
 # next line, 56 anchors, 64 the frame of the last input, 68/72 touch, 80 the script's hash,
-# 88 the gyroscope on (round 210), 92 its updates, 96-104 the frame's turn, 108-116 the carry.
+# 88 the gyroscope on (round 210), 92 its updates, 96-104 the frame's turn, 112-128 the carry
+# (s64 each).
 source_state hid f_hid_input 5 --frames 10 --input-script tests/guest/f_hid_input.input
 hostile hid_block 12 0 0 0x7FFF "the HID block an object that is not there" "the hid:USER record is malformed"
 hostile hid_event 12 0 4 0xFFFFFFFF "a HID block without its events" "the hid:USER record is malformed"
@@ -209,7 +210,8 @@ hostile hid_pad 12 0 24 0x1000 "a pad bit no button has" "the hid:USER record is
 hostile hid_cpad 12 0 28 0x9D "a circle pad out of range" "the hid:USER record is malformed"
 hostile hid_accel 12 0 40 2 "the accelerometer flag 2" "the hid:USER record is malformed"
 hostile hid_gyro 12 0 88 2 "the gyroscope flag 2" "the hid:USER record is malformed"
-hostile hid_carry 12 0 116 1 "a carry on the roll axis, which nothing makes yet" "the hid:USER record is malformed"
+hostile hid_carry 12 0 132 0x08000000 "a carry on word 2 past the writer's bound (2^59)" "the hid:USER record is malformed"
+hostile hid_carry_neg 12 0 116 0xF7FFFFFF "a carry on word 0 below the writer's bound" "the hid:USER record is malformed"
 hostile hid_next 12 0 52 0x7FFFFFFF "the script's next line past its end" "the hid:USER record is malformed"
 hostile hid_now 12 0 64 0x7FFFFFFF "the last input's frame after the state's" "the hid:USER record is malformed"
 hostile hid_touch 12 0 68,72 320,1 "a touch off the screen" "the hid:USER record is malformed"
