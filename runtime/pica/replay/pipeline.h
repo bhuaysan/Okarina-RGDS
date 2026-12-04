@@ -33,10 +33,11 @@ constexpr uint32_t kLeverDraw = 1;
 constexpr uint32_t kLeverHud = 1u << 4;
 // The bits of the app's --ei lever mask that are the renderer's, not the guest's.
 constexpr uint32_t kRendererLevers = kLeverDraw | kLeverHud;
-// The renderer's levers of the app's mask `lever`: bit 0 as given, bit 4 only with the guest's
-// panel bit 3 (ipc.h kLeverPanel; the app's top_fills_panel).
-constexpr uint32_t renderer_levers(uint32_t lever) {
-  return (lever & kLeverDraw) | ((lever & 8u) != 0 ? lever & kLeverHud : 0u);
+// The renderer's levers of the app's mask `lever`: bit 0 as given, bit 4 only when the top is
+// stretched onto the panel (`top_fills_panel`: the guest's bit 3, ipc.h kLeverPanel, as the
+// app's top_fills_panel() reads it).
+constexpr uint32_t renderer_levers(uint32_t lever, bool top_fills_panel) {
+  return (lever & kLeverDraw) | (top_fills_panel ? lever & kLeverHud : 0u);
 }
 extern uint32_t levers;
 

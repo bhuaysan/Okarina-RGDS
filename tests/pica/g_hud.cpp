@@ -84,10 +84,11 @@ void cpu() {
   CHECK(s[0] == 0.0f && s[1] == 0.0f);
   hud::squash_of(hud::Class::kNone, s);
   CHECK(s[0] == 0.0f && s[1] == 0.0f);
-  // The renderer's levers of the app's mask: bit 0 as given, bit 4 only with the panel bit 3.
-  CHECK(pipeline::renderer_levers(1) == 1 && pipeline::renderer_levers(16) == 0);
-  CHECK(pipeline::renderer_levers(24) == 16 && pipeline::renderer_levers(25) == 17);
-  CHECK(pipeline::renderer_levers(8) == 0 && pipeline::renderer_levers(12) == 0);
+  // The renderer's levers of the app's mask: bit 0 as given, bit 4 only with the top on the
+  // panel (the app's top_fills_panel; t_app's lever case runs the app's own call).
+  CHECK(pipeline::renderer_levers(1, false) == 1 && pipeline::renderer_levers(16, false) == 0);
+  CHECK(pipeline::renderer_levers(24, true) == 16 && pipeline::renderer_levers(25, true) == 17);
+  CHECK(pipeline::renderer_levers(8, true) == 0 && pipeline::renderer_levers(17, false) == 1);
   CHECK((pipeline::kRendererLevers & 12u) == 0);  // never the guest's bits 2, 3
   // top_2d: 240 or 480 x 400 with c3 (0, 0, 0, 1).
   pica::VshConfig t = {};

@@ -2108,9 +2108,9 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
                   nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
   int argc = 8;
   char lever[16];
-  // Bit 0 (pipeline::kLeverDraw) is the renderer's lever, kept here; the other bits are the
-  // guest's, which refuses a bit no lever has (exit 2, its log says why).
-  if (const unsigned guest_levers = unsigned(g_opt.lever) & ~pipeline::kLeverDraw; guest_levers != 0) {
+  // Bits 0 and 4 (pipeline::kRendererLevers) are the renderer's, kept here; the other bits are
+  // the guest's, which refuses a bit no lever has (exit 2, its log says why).
+  if (const unsigned guest_levers = unsigned(g_opt.lever) & ~pipeline::kRendererLevers; guest_levers != 0) {
     snprintf(lever, sizeof lever, "%u", guest_levers);
     argv[argc++] = const_cast<char*>("--lever");
     argv[argc++] = lever;
@@ -2844,7 +2844,9 @@ void* run(void*) {
   }
   profile::on = g_opt.profile != 0;
   profile::finish = g_opt.profile == 2;
-  pipeline::levers = uint32_t(g_opt.lever) & pipeline::kLeverDraw;
+  // Bit 4, the top's 2D draws back to 1:1 (pipeline.h kLeverHud), only with the top on the
+  // panel (bit 3): without the stretch the squash would make them too small.
+  pipeline::levers = pipeline::renderer_levers(uint32_t(g_opt.lever), top_fills_panel(unsigned(g_opt.lever)));
   // Before the session's first bind (targets.h: not changed while a Targets is in use).
   targets::native_screens = g_opt.native == 1 || g_opt.native == 2;
   targets::twice_screens = g_opt.native == 2;
