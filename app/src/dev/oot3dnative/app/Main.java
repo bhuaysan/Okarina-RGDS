@@ -34,8 +34,10 @@
 //            thread alone on core 3, the guest on cores 0-2; 3 both (default PLACE)
 //   lever    the guest's experimental levers (ROADMAP D39, item 118), one bit each, passed on as
 //            the guest's --lever <mask> (runtime/hle/ipc.h kLever*); 0 passes nothing. A mask given
-//            is the whole mask and replaces the default (ROADMAP D46): the default is 8, the top on
-//            the whole panel (item 111 (b)); --ei lever 0 gives the letterboxed top (default 8)
+//            is the whole mask and replaces the default (ROADMAP D46, D47): the default is 24 = 8
+//            (the top on the whole panel, item 111 (b)) + 16 (bit 4, the renderer's: the top's 2D
+//            draws back to 1:1, only with bit 8); --ei lever 8 is the stretched HUD, --ei lever 0
+//            the letterboxed top (default 24)
 //   native   1: the screens rendered at the panels' own size, 640x384 and 640x480, and presented
 //            1:1 (ROADMAP item 109, runtime/pica/replay/targets.h); 2: each at twice its 3DS size,
 //            800x480 and 640x480, the top box-filtered to its 640x384 place (item 111, D45,

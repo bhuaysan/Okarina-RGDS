@@ -454,10 +454,13 @@ int64_t picture_spacing(unsigned lever) { return (lever & kGuestLeverDivider1) !
 // drawn on its whole surface (blit.h fill). One switch for both halves, so neither comes alone.
 constexpr unsigned kGuestLeverPanel = 1u << 3;
 bool top_fills_panel(unsigned lever) { return (lever & kGuestLeverPanel) != 0; }
-// ROADMAP D46 (the owner, 2026-12-03): the app's default is 2x with the top on the whole panel.
-// Main.java passes -1 for an extra that is not given; any value given replaces the default (an
-// explicit lever mask, 0 included, is the whole mask; an explicit native other than 1 and 2 is 1x).
-int resolve_lever(int given) { return given < 0 ? int(kGuestLeverPanel) : given; }
+// ROADMAP D46 (the owner, 2026-12-03): the app's default is 2x with the top on the whole panel;
+// D47 (the owner, 2026-12-04, after playing his save): the default lever mask is also the top's
+// 2D draws back to 1:1 (pipeline::kLeverHud, only effective with the panel bit). Main.java passes
+// -1 for an extra that is not given; any value given replaces the default (an explicit lever mask,
+// 0 included, is the whole mask: --ei lever 8 is the stretched HUD, 0 the letterboxed top; an
+// explicit native other than 1 and 2 is 1x).
+int resolve_lever(int given) { return given < 0 ? int(kGuestLeverPanel | pipeline::kLeverHud) : given; }
 int resolve_native(int given) { return given < 0 ? 2 : given; }
 
 // Which of `n` EGL configs, given as their R, G, B and A sizes in eglChooseConfig's order, the

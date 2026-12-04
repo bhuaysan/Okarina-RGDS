@@ -1611,7 +1611,7 @@ int main(int argc, char** argv) {
   } else if (strcmp(g_case, "defaults") == 0) {
     // ROADMAP D46: without --ei native and --ei lever (Main.java passes -1) the app runs 2x with
     // the top on the whole panel; a value given replaces its default whole.
-    check(resolve_native(-1) == 2 && resolve_lever(-1) == 8, "the defaults are not native 2 and lever 8");
+    check(resolve_native(-1) == 2 && resolve_lever(-1) == 24, "the defaults are not native 2 and lever 24");
     check(resolve_native(0) == 0 && resolve_native(1) == 1 && resolve_native(2) == 2 &&
               resolve_lever(0) == 0 && resolve_lever(4) == 4 && resolve_lever(1) == 1,
           "a value given is not kept as it is");
@@ -1629,6 +1629,7 @@ int main(int argc, char** argv) {
           "no extras: the 2x top does not fill its 640x480 surface");
     stop();
     check(strstr(slurp(log), "fake guest: lever 8\n") != nullptr, "no extras: not the guest's --lever 8");
+    check(pipeline::levers == pipeline::kLeverHud, "no extras: the renderer's levers are not the HUD bit alone");
     targets::native_screens = targets::twice_screens = false;
     // An explicit lever 0 gives the letterboxed top at 2x.
     const int from = fake::log_count();
