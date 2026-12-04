@@ -90,6 +90,12 @@ hostile host_sp 8 0 $((336 + 0xC8)) 0x50000000 "a thread's host stack set" "its 
 hostile main_entry 8 0 320 0x00100000 "the main thread with an entry" "its entry 0x00100000"
 hostile entry 8 1 320 0x50000000 "a thread's entry outside guest memory" "its entry 0x50000000"
 hostile stack_top 8 1 324 0x50000000 "a thread's stack top outside guest memory" "its stack top 0x50000000"
+# Round 200's falsification: THREAD's polling word (332) and its continuation (44, Cont::poll 6)
+# go together. Thread #0 is parked in a wait here: marked as in a poll yield too, the first idle
+# event would make it ready with its wait unfinished; in Cont::poll without the mark, the record
+# contradicts itself (threads_state_check).
+hostile poll_mark 8 0 332 1 "a waiting thread marked as in a poll yield" "a thread record is malformed"
+hostile poll_cont 8 0 44 6 "a thread in Cont::poll without the poll mark" "a thread record is malformed"
 # OBJECT #5, the GSP block: its size a (offset 8) past the shared-block area; mapped at an
 # address of the area that no stored range has. OBJECT #2, a session: service 4, an fs file
 # (whose c would be a host descriptor).
