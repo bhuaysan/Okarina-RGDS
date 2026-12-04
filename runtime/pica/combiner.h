@@ -55,6 +55,9 @@ struct Combiner {
   // does), where a draw that could show such a value stops (pipeline::Pipeline::draw).
   bool unknown_alpha, unknown_rgb;
   uint32_t unknown_reg;
+  // When combiner_config() stops for a read of source 1 or 2 with lighting on: the reason, put
+  // after the register's name in the STOP line (pipeline::Pipeline::draw); else nullptr.
+  const char* stop_why;
 };
 
 // What sources 1 and 2 are in the GLSL and in combiner_run() where combiner_config() let them
@@ -72,6 +75,8 @@ constexpr uint32_t texenv_reg(uint32_t i) { return i < 4 ? 0x0C0 + 8 * i : 0x0F0
 // A read of source 1 or 2 (the lighting's output) stops at the first stage that reads either,
 // unless lighting is off (LIGHTING_ENABLE0 = 0 and LIGHTING_ENABLE1 = 1); then unknown_alpha and
 // unknown_rgb say whether the result's alpha and its colour channels depend on them (A291).
+// With lighting on (lighting.h) that stop names its reason in `c->stop_why`, and a read of
+// source 1 stops at the register lighting_check() names when there is one.
 uint32_t combiner_config(const Gpu& gpu, Combiner* c);
 
 // The fragment shader of `c` as GLSL ES 3.10 source (round 126), into `*source` (malloc'd, the

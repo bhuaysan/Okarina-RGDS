@@ -44,6 +44,7 @@ add_library(pica STATIC runtime/pica/pica.cpp runtime/pica/draw.cpp runtime/pica
 target_sources(pica PRIVATE runtime/pica/texture.cpp)  # card 073, texture decoders
 target_sources(pica PRIVATE runtime/pica/texunit.cpp)  # card 074-a, texture units
 target_sources(pica PRIVATE runtime/pica/fog.cpp)  # card 076, fog
+target_sources(pica PRIVATE runtime/pica/lighting.cpp)  # item 136, fragment lighting
 target_include_directories(pica PUBLIC runtime/pica)
 target_compile_options(pica PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 

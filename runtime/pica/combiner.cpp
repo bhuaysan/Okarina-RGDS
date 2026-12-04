@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "fog.h"
+#include "lighting.h"
 
 namespace pica {
 namespace {
@@ -143,12 +144,15 @@ const char* combine_glsl(uint8_t mode) {
 // depend on them is followed through the stages: an argument depends on them when it is source
 // 1 or 2, or Previous through an operand that takes a part of the previous result (its colour
 // channels, as one, or its alpha) that does; a half depends when an argument its combine reads
-// does. Any read with lighting on or the two registers saying otherwise stops at the first stage
-// that reads source 1 or 2; else the result's colour channels depending is unknown_rgb, its
+// does. A read with the two registers saying neither on nor off stops at the first stage that
+// reads source 1 or 2. With lighting on (lighting_on()) the first such read stops by name: source
+// 2 at its stage, source 1 at the lighting register lighting_check() names, else at its stage
+// (Combiner::stop_why). Else the result's colour channels depending is unknown_rgb, its
 // alpha depending unknown_alpha, both left to the draw (pipeline::Pipeline::draw).
 uint32_t combiner_config(const Gpu& g, Combiner* c) {
   memset(c, 0, sizeof *c);
   const bool lighting_off = g.reg(0x08F) == 0 && g.reg(0x1C6) == 1;
+  const bool lit = lighting_on(g);
   bool dep_rgb = false, dep_alpha = false;  // the previous stage's result depends on 1 or 2
   bool buf_rgb = false, buf_alpha = false;  // and the buffer B(i)
   const uint32_t update = g.reg(0x0E0), buffer = g.reg(0x0FD);
@@ -186,6 +190,15 @@ uint32_t combiner_config(const Gpu& g, Combiner* c) {
       for (uint32_t k = 0; k < kArgs[s.combine[h]]; ++k) {
         const uint8_t v = s.src[h][k];
         if (v == 6 || ((v == kSrcPreviousBuffer || v == kSrcPrevious) && i == 0)) return b;
+        if ((v == kSrcFragPrimary || v == kSrcFragSecondary) && lit) {
+          if (v == kSrcFragSecondary) {
+            c->stop_why = "reads the lighting's secondary colour: not implemented";
+            return b;
+          }
+          if (const uint32_t r = lighting_check(g, &c->stop_why); r != kNumRegs) return r;
+          c->stop_why = "reads the lighting's primary colour: not implemented";
+          return b;
+        }
         if (v == kSrcFragPrimary || v == kSrcFragSecondary) {
           if (!lighting_off) return b;
           if (c->unknown_reg == 0) c->unknown_reg = b;

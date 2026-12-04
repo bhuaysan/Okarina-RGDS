@@ -200,11 +200,13 @@ int main() {
     pica::combiner_run(c, kPrimary, kTexel, out);
     CHECK(rgba_is(out, 0.1f * pica::kUnknownValue, 0.2f * pica::kUnknownValue,
                   0.3f * pica::kUnknownValue, 0));
-    const uint32_t on[][2] = {{1, 0}, {1, 1}, {0, 0}, {0, 3}};
+    // Lighting on ({1, 0}) with the lighting registers never written: CONFIG0's bits 8-11 are
+    // not the page's "0x4", so it stops there by name (lighting.h); the others at stage 0.
+    const uint32_t on[][3] = {{1, 0, 0x1C3}, {1, 1, 0x0C0}, {0, 0, 0x0C0}, {0, 3, 0x0C0}};
     for (const auto& e : on) {
       pica::Gpu h;
       woods(h, e[0], e[1]);
-      CHECK(pica::combiner_config(h, &c) == 0x0C0);
+      CHECK(pica::combiner_config(h, &c) == e[2] && (c.stop_why != nullptr) == (e[2] == 0x1C3));
     }
   }
 

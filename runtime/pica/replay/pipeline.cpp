@@ -472,7 +472,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   // this draw has bound. Then the fragment operations.
   pica::Combiner c;
   *stop = pica::combiner_config(gpu, &c);
-  if (*stop != pica::kNumRegs) return false;
+  if (*stop != pica::kNumRegs)  // with lighting on, by name and reason (pica::Combiner::stop_why)
+    return c.stop_why != nullptr ? refuse(*stop, c.stop_why, stop) : false;
   // The alpha test on with function Never ("0 Never", GPUREG_FRAGOP_ALPHA_TEST): every fragment
   // fails it and writes neither colour nor depth (A156), and fragment_ops() stops at what else
   // could write (stencil, early depth, gas). Such a draw changes no pixel whatever its combiner
