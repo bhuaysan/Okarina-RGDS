@@ -670,11 +670,11 @@ uint32_t put_event(KObject** events, uint32_t n, KObject* event) {
 // not at all (yaw = atan(a tan t) about an axis with yaw part a), only the pitch it couples in
 // (tests/rom/checks/gyro-aim.sh). Flips if a device check made with the device held in the play
 // pose from the game's start shows the view's pitch or yaw going the other way. The game's "up"
-// is the device's Y when its reader is built at start-up (0x0041B868 -> 0x004230A4 copy the
-// identity, nothing resets it later; 0x002C0804 re-zeroes only the manager's reference), and its
-// accelerometer correction (0x004367DC) runs only while the accelerometer is enabled (the
-// ocarina here): a game started with the device lying flat takes a turn about true vertical as
-// a roll.
+// is its body axis 1 (the lower panel's normal) when its reader is built at start-up (0x0041B868
+// -> 0x004230A4 copy the identity, nothing resets it later; 0x002C0804 re-zeroes only the
+// manager's reference); only its accelerometer correction (0x004367DC) turns it toward true
+// vertical, at every gyroscope read, from the gravity accel_frame writes (none without one: then
+// a start in any pose but flat takes a turn about true vertical partly as a roll).
 // Turns made while the gyroscope is disabled are dropped (gyro_take still takes them), and the
 // game reads the turn as its true rotation: its first-person look scales it by 2.1 (yaw) and
 // 1.46 (pitch) itself (S26 section 4).
