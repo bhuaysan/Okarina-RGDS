@@ -128,5 +128,13 @@ void test_main(void) {
   CHECK(bgr(768 + 3 * 18, 0, 0, 0));                  // black (4,9): beside the grey
   CHECK(texture[384] == 0xAA && texture[767] == 0xAA && texture[1152] == 0xAA &&
         texture[1535] == 0xAA);                       // the units' gaps
+  // With the transfer-end interrupt disabled, a conversion leaves the event as it is (round
+  // 200's falsification: StartConversion signals it only when SetTransferEndInterrupt enabled it).
+  CHECK(send1(0x000D0040u, 0) == 0 && cmd[1] == 0);   // SetTransferEndInterrupt(disable)
+  struct Regs clr3 = {{e1, 0, 0, 0, 0, 0}};
+  svc_call(0x19, &clr3);                              // ClearEvent
+  CHECK(clr3.r[0] == 0);
+  CHECK(send(0x00260000u) == 0 && cmd[1] == 0);       // StartConversion
+  CHECK(wait0(e2) == 0x09401BFEu);                    // not signalled: the wait times out
   PASS("y2r");
 }

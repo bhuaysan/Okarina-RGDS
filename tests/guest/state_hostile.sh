@@ -297,6 +297,13 @@ withsave fsfile_name; hostile fsfile_name 17 0 8 0x2f2e2e2f "a save file named /
 withsave fsfile_object; hostile fsfile_object 17 0 0 8 "the RomFS session named as a save file" "an FSFILE record is malformed"
 withsave fs_flags; hostile fs_flags 4 8 8,12,16 4,12,0 "the RomFS opened for writing" "object 8 is an fs:USER file no OpenFile could have left"
 hostile y2r_flag 18 0 0 2 "the y2r:u driver flag 2" "the y2r:u record is malformed"
+# Round 200's falsification: Y2RCONV (22: end_interrupt, end_event, then the settings: line
+# width at 24, the output transfer's address at 88). A width no multiple of 8 (a conversion of
+# it writes past its output bytes); the output in a read-only stored range (the 0x1FF80000
+# page), which the conversion's write would fault on. With the save file, so that only the
+# record's own check can refuse them.
+withsave y2r_width; hostile y2r_width 22 0 24 12 "a y2r:u line width of 12" "the y2r:u record is malformed"
+withsave y2r_out_ro; hostile y2r_out_ro 22 0 88 0x1FF80000 "the y2r:u output in read-only memory" "the y2r:u record is malformed"
 withsave fs_twice; hostile fs_twice 16 0 0,8,128 1,1,2 "one archive handle open twice" "the fs:USER record is malformed"
 # A name without its leading "/": the reopen path "<save-dir>/savedata" + name would be a file
 # beside savedata/ ("savedataXst.bin"), which the state's directory also holds here.
