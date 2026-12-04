@@ -65,4 +65,9 @@ void threads_arbitrate_wait(KObject* arbiter, uint32_t address);
 // first; a negative count wakes all of them.
 void threads_arbitrate_signal(KObject* arbiter, uint32_t address, int32_t count);
 
+// The poll yield of a patched spin loop (svc.cpp's kSvcPollYield, threads.cpp): the caller gives
+// the lock to the best ready thread, or with none the clock moves on to the next idle event; it
+// is ready again after that event.
+void threads_poll_yield();
+
 #endif  // RUNTIME_HLE_THREADS_H

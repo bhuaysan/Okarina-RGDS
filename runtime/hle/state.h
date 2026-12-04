@@ -35,7 +35,7 @@ struct StateThread {   // one slot's GuestThread and its final GuestCpu
   uint64_t seq, wake_at;
   uint32_t ready, sleeping, timed, cont;
   uint32_t wait_count, wait[64], arbiter, address, mutexes;
-  uint32_t entry, stack_top, arg, pad;
+  uint32_t entry, stack_top, arg, polling;   // polling: in a poll yield (0 in states before it)
   GuestCpu cpu;
 };
 struct StateGsp {   // ipc_gsp.cpp: rights, the relay event, the shared block
@@ -73,6 +73,20 @@ struct StateFsFile {   // ipc_fs.cpp: an open save file's session (an object ind
 };
 struct StateY2r {   // ipc_y2r.cpp: DriverInitialize answered, DriverFinalize not yet
   uint32_t driver;
+};
+struct StateY2rTransfer {   // ipc_y2r.cpp: a SetSending*/SetReceiving buffer; all 0xFFFFFFFF unset
+  uint32_t addr, size, unit, gap;
+};
+// ipc_y2r.cpp: the conversion's settings as the Set* commands left them; 0xFFFFFFFF (kStateNone)
+// in a field none has set yet.
+struct StateY2rSettings {
+  uint32_t input_format, output_format, rotation, block_alignment, line_width, lines, coefficient,
+      alpha;
+  StateY2rTransfer y, u, v, out;
+};
+struct StateY2rConv {   // ipc_y2r.cpp: SetTransferEndInterrupt's flag, the transfer-end event
+  uint32_t end_interrupt, end_event;   // end_event: an object index or kStateNone
+  StateY2rSettings settings;
 };
 struct StateGx {   // ipc_hid.cpp: the --gx-hash fingerprint
   uint64_t hash;
@@ -182,9 +196,11 @@ const char* fs_state_check(const StateFs& s, const StateFsFile* files, uint32_t 
 // After the save files are in --save-dir: every open one reopened with its flags.
 const char* fs_state_load(const StateFs& s, const StateFsFile* files, uint32_t files_n,
                           KObject* const* objects, uint32_t n);
-void y2r_state_save(StateY2r* s);                                   // ipc_y2r.cpp
-const char* y2r_state_check(const StateY2r& s);
-void y2r_state_load(const StateY2r& s);
+void y2r_state_account();                                           // ipc_y2r.cpp
+void y2r_state_save(StateY2r* s, StateY2rConv* e);
+const char* y2r_state_check(const StateY2r& s, const StateY2rConv& e, const StateObject* objects,
+                            uint32_t n, const StateRange* ranges, uint32_t ranges_n);
+void y2r_state_load(const StateY2r& s, const StateY2rConv& e, KObject* const* objects);
 bool capture_measure_on();                                          // capture.cpp
 bool capture_state_on();
 uint32_t capture_state_frame();

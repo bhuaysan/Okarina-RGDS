@@ -36,9 +36,10 @@ renderer's part" and "Over the boundary" below.
 
 One place: `idle_vblank` in `threads.cpp`, for a VBlank pair, right after `++g_frames` and
 `capture_frame`, before the frame's input (`hid_input_frame`). No thread holds the guest lock
-then. Every thread is parked in WaitSynchronizationN, ArbitrateAddress or SleepThread with time
-left, or was just woken by the pair with its results already written into its `GuestCpu`
-(round 181); a thread that never ran or was preempted is ready, and a ready thread always gets the
+then. Every thread is parked in WaitSynchronizationN, ArbitrateAddress, SleepThread with time
+left or a poll yield (round 200: `StateThread`'s last u32 before the `GuestCpu`, `polling`, is 1;
+0 in older files), or was just woken by the pair with its results already written into its
+`GuestCpu` (round 181); a thread that never ran or was preempted is ready, and a ready thread always gets the
 lock before the clock moves, so neither occurs (both are refused by name if they ever do).
 The rest of `idle_vblank` is `idle_vblank_rest(pair, timeout)`, and `hand_over`'s loop is
 `hand_over_rest()`: a load enters both, so the loaded run takes frame `<n>`'s input itself
@@ -96,6 +97,7 @@ Then records: u32 type, u32 payload size, the payload. The structs are in `runti
 | 19 | CAPTURE | `StateCapture` (8): the frame being recorded, the shadow's size (whole pages) | once while `--capture` or `--boundary` was on, else none |
 | 20 | SHADOW | u32 address, then whole pages: the capture's shadow where it differs from the heap | runs of such pages, only with CAPTURE |
 | 21 | NET | `StateNet` (260): the number of sites the seccomp net reported, the sites | once |
+| 22 | Y2RCONV | `StateY2rConv` (104): y2r:u's transfer-end flag and event (an object index or none), then the conversion's settings (`StateY2rSettings`: input and output format, rotation, block alignment, line width, lines, standard coefficient, alpha, then the Y, U, V and output transfers as address, size, unit, gap; 0xFFFFFFFF where no command has set it) | once; none in a file of a guest before round 200 (then: no event, flag off, nothing set) |
 
 A load reads and checks everything before it touches guest memory: the magic, the version, the
 image's hash, every record's type and size, the file's end, every index and kind, that every
@@ -129,7 +131,8 @@ list), pointers as indices; the handle table and its counter; each thread's reco
 `GuestCpu`; the clock and the scheduler's counters; GSP's rights, relay event and shared block
 (GX completions are never pending at a pair: `gsp_vblank` queues them first); every global of
 APT, HID (with the input script's cursors), the DSP (with its 24 inputs), fs:USER (with each open
-save file's name: a load reopens it in its own `--save-dir`) and y2r:u; the save files; the GX
+save file's name: a load reopens it in its own `--save-dir`) and y2r:u (with its transfer-end
+event); the save files; the GX
 fingerprint; with `--capture` or `--boundary` the frame being recorded and the capture's shadow
 (CAPTURE, SHADOW); the sites the seccomp net reported (NET).
 

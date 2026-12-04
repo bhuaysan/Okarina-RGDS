@@ -60,8 +60,77 @@
 #include "guest.h"
 
 __thread GuestCpu g_cpu __attribute__((tls_model("local-exec")));
+extern "C" void svc_common();   // entry.s
 
 namespace {
+// The poll yield (ROADMAP D30 as amended by the owner on 2026-12-04, round 200): the game's movie
+// thread (a Sheikah stone's vision; made by CreateThread at priority 0x34 after the y2r:u set-up
+// sub_004934D0) runs the state loop sub_004946B4, which reads its state byte under a lock
+// (sub_00306A34 / 0x003069CC) and branches back while it is above 1 - `bhi 0x004946D8` at
+// 0x00494BE4 - without a service call in states 2, 6, 10 and 11's waits (REA
+// ev_66b7db416fdfdfe7383234444100fca7a0dff34d52b9a4e24af0800869797f10). Its waker, the main thread
+// (0x30), sleeps on the virtual clock, which moves only when no thread can run: without this the
+// run hangs. The branch becomes `bhi <stub>`; the stub enters svc_common with kSvcPollYield
+// (svc_handlers.h) and goes on at the branch's target, 0x004946D8, as the branch would
+// (threads_poll_yield: the poller waits for the next idle event). The fall-through (state 0 or 1:
+// the loop's end) is unchanged. The stub has the layout of patch.cpp's service-call stubs
+// (docs/guest-process.md section 5), its "site + 4" word the branch target; it sits in the stub
+// area's last page after the panel lever's stub. Applied after state_image_set, as the levers:
+// the image hash, and so every savestate, is the same with it. Only when the site lies in the
+// image's code: the synthetic programs have none there unless they mean to (t_poll_yield); a
+// game image whose word there differs is refused by name.
+// A8.8.18 B A1: cond 1010 imm24, target = site + 8 + imm24 * 4; 0x8AFFFEBB is `bhi` (cond 1000)
+// to 0x004946D8.
+constexpr uint32_t kPollSite = 0x00494BE4u, kPollSiteWord = 0x8AFFFEBBu, kPollResume = 0x004946D8u;
+constexpr uint32_t kPollStub = kStubBase + kStubSize - kPage + 0x100;
+
+bool poll_patch(const Image& image, unsigned stub_bytes, const char** why) {
+  if (kPollSite < image.exec_addr || kPollSite + 4 > image.exec_addr + image.exec_size) return true;
+  if (*reinterpret_cast<const uint32_t*>(kPollSite) != kPollSiteWord) {
+    *why = "poll yield: the movie thread's branch is not this image's (USA Rev 1's code.elf only)";
+    return false;
+  }
+  if (stub_bytes > kStubSize - kPage) {
+    *why = "poll yield: the stub area's last page is in use";
+    return false;
+  }
+  const uint32_t code[] = {
+      0xE52DE004u,   // push {lr}
+      0xE59FE000u,   // ldr lr, [pc, #0]   -> the word at +0x0C
+      0xE12FFF3Eu,   // blx lr             -> lr = +0x0C, the literal table svc_common reads
+      uint32_t(reinterpret_cast<uintptr_t>(&svc_common)),
+      kPollResume,   // where the game goes on: the branch's target
+      kSvcPollYield,
+  };
+  void* page = reinterpret_cast<void*>(kPollStub & ~(kPage - 1));
+  if (mprotect(page, kPage, PROT_READ | PROT_WRITE) != 0) {
+    *why = "poll yield: cannot open the stub page for writing";
+    return false;
+  }
+  memcpy(reinterpret_cast<void*>(kPollStub), code, sizeof code);
+  if (mprotect(page, kPage, PROT_READ | PROT_EXEC) != 0) {
+    *why = "poll yield: cannot give the stub page back its protection";
+    return false;
+  }
+  __builtin___clear_cache(reinterpret_cast<char*>(kPollStub), reinterpret_cast<char*>(kPollStub) + sizeof code);
+  void* site_page = reinterpret_cast<void*>(kPollSite & ~(kPage - 1));
+  if (mprotect(site_page, kPage, PROT_READ | PROT_WRITE) != 0) {
+    *why = "poll yield: cannot open the page for writing";
+    return false;
+  }
+  *reinterpret_cast<uint32_t*>(kPollSite) =
+      (kPollSiteWord & 0xFF000000u) | (((kPollStub - (kPollSite + 8)) >> 2) & 0x00FFFFFFu);
+  // The page gets back what protect_image gave it: code (read, execute) in the game; a synthetic
+  // program with one writable segment keeps it writable too.
+  const int prot = PROT_READ | PROT_EXEC | (guest_range_writable(kPollSite & ~(kPage - 1), kPage) ? PROT_WRITE : 0);
+  if (mprotect(site_page, kPage, prot) != 0) {
+    *why = "poll yield: cannot give the page back its protection";
+    return false;
+  }
+  __builtin___clear_cache(reinterpret_cast<char*>(kPollSite), reinterpret_cast<char*>(kPollSite + 4));
+  return true;
+}
+
 // --lever's kLeverDivider1 (ROADMAP item 111, docs/spikes/S22-frame-divider.md): the game's frame
 // start (0x0041AF08, called from 0x00419928) sets its present's earliest VBlank to the top-VBlank
 // count + 2 (`add r0, r0, #2` at 0x0041AF74), and the present (0x003FD27C) waits in 0x003101DC
@@ -326,6 +395,10 @@ int main(int argc, char** argv) {
   fprintf(stderr, "guest: net seccomp=%s\n", install_svc_net() ? "on" : "off");
   // With --boundary the app may ask for a save or a load at any pair (boundary.h, "Savestates").
   if (state_save_wanted() || state_load_dir != nullptr || boundary != nullptr) state_image_set(image);
+  if (!poll_patch(image, st.stub_bytes, &why)) {   // no line: the log is the same with it
+    fprintf(stderr, "guest: FAIL patch: %s\n", why);
+    return 2;
+  }
   if ((lever_mask() & kLeverDivider1) != 0) {
     if (!divider_patch(image, &why)) {
       fprintf(stderr, "guest: FAIL lever: %s\n", why);

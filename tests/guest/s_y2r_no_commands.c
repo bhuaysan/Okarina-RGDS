@@ -1,6 +1,6 @@
-// expect-stop: service y2r:u command 0x00260000
+// expect-stop: service y2r:u command 0x00020000
 #include "guest_test.h"
-void test_main(void) {   // round 135: StartConversion is not answered
+void test_main(void) {   // a command the game never sends (GetInputFormat) is not answered
   static const char port[] = "srv:";
   struct Regs c = {{0, (uint32_t)port, 0, 0, 0, 0}};
   svc_call(0x2D, &c);
@@ -9,7 +9,7 @@ void test_main(void) {   // round 135: StartConversion is not answered
   struct Regs r = {{c.r[1], 0, 0, 0, 0, 0}};
   svc_call(0x32, &r);
   const uint32_t y2r = cmd[3];
-  cmd[0] = 0x00260000u;
+  cmd[0] = 0x00020000u;
   struct Regs q = {{y2r, 0, 0, 0, 0, 0}};
   svc_call(0x32, &q);
   PASS("s_y2r_no_commands");   // reaching this line is the failure

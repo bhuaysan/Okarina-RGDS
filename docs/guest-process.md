@@ -248,6 +248,17 @@ stub+0x08  b    site + 4
 The synthetic program `tests/guest/smoke.s` contains one of every kind and checks the
 result itself; `tests/run.sh` asserts the counts `svc=7 tls=3 barrier=2 cond_svc_like=1`.
 
+One more word is rewritten, after these and after the savestate's image hash (so states are the
+same with it), by `main.cpp`'s `poll_patch` (round 200, ROADMAP D30 as amended): the game's
+movie thread (a Sheikah stone's vision) polls its state byte in `sub_004946B4` without a service
+call, `bhi 0x004946D8` at `0x00494BE4`. It becomes `bhi` to a stub of the service-call layout
+whose number is `0x100` (`kSvcPollYield`, which no `svc` instruction carries) and whose "site + 4"
+word is the branch target: `threads_poll_yield` lets the best ready thread run, or with none the
+clock moves on to the next idle event, after which the poller is ready again. A game image whose
+word there differs is refused by name; an image without code there (the synthetic programs) is
+left alone; `tests/guest/poll_yield.h` puts a copy of the loop there for `t_poll_yield` and
+`f_poll_yield`.
+
 ## 6. The safety net
 
 `trap.cpp` installs a seccomp filter: any system call issued from an instruction address
