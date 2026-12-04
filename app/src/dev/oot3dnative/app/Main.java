@@ -4,8 +4,15 @@
 // each hold a SurfaceView; TOP_ON_PRESENTATION says which of them shows the 3DS top screen. Once
 // both surfaces exist the native library (app/jni/app.cpp) takes them, starts the guest and
 // renders its frames.
+// Defaults from the APK (ROADMAP item 138, docs/builder.md): assets/settings.properties, when
+// present, gives the defaults of the extras native, lever, audio, gyro, gyrosens, gyroinvert and
+// counter below (Settings.java: extra > file > the constant named here; a bad value is refused by
+// name, the run does not start). With assets/game/code.elf and assets/game/romfs.bin, and no
+// `image` extra, the game is the one the APK carries: code.elf is unpacked once into files/
+// (game-code.elf) and the guest reads the RomFS in place from the installed APK, which must hold
+// romfs.bin STORED. That run has no frame limit unless a `frames` extra gives one.
 // Intent extras (am start ... --ei <name> <value>):
-//   frames   the guest's --frames (default 600)
+//   frames   the guest's --frames (default 600; 0 or less: no limit, the default of a packaged game)
 //   interval the EGL swap interval, 1 vsync, 0 uncapped (default 1)
 //   warmup   seconds before the measurement starts (default 0)
 //   measure  seconds measured, then the guest is asked to stop; 0 measures nothing (default 0)
@@ -69,6 +76,8 @@ import android.app.Activity;
 import android.app.Presentation;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.res.AssetFileDescriptor;
 import android.hardware.display.DisplayManager;
 import android.graphics.Color;
 import android.os.Build;
@@ -90,6 +99,19 @@ import android.widget.TextView;
 import android.view.WindowManager;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Properties;
+import java.util.zip.CRC32;
 
 public final class Main extends Activity {
     private static final String TAG = "OOT3D";
@@ -135,7 +157,8 @@ public final class Main extends Activity {
                                      String image, String romfs, String save, String input,
                                      String fault, int quiet, int skip, int counter,
                                      int place, int lever, int nativeRes, String state,
-                                     int gyro, int gyroSens, int gyroInvert);
+                                     int gyro, int gyroSens, int gyroInvert,
+                                     String apkRomfs, String sourceDir);
     // Round 105: whether the run is still going on; and the activity's end, which ends a run
     // that still goes on and releases what the run left (app/jni/app.cpp). Round 107: pause()
     // when the activity leaves the screen (it returns once the render thread no longer touches
@@ -161,10 +184,97 @@ public final class Main extends Activity {
         return v != null ? v : otherwise;
     }
 
+    // ROADMAP item 138: the game the APK carries. The name of the unpacked code.elf in files/ (a
+    // plain name, app.cpp plain_name) and its stamp.
+    private static final String PACKED_IMAGE = "game-code.elf";
+    private static final String PACKED_STAMP = "game-code.elf.stamp";
+
+    private boolean hasAsset(String dir, String name) throws IOException {
+        for (String f : getAssets().list(dir)) if (f.equals(name)) return true;
+        return false;
+    }
+
+    // assets/settings.properties, or null when the APK has none.
+    private Properties settingsFile() throws IOException {
+        if (!hasAsset("", "settings.properties")) return null;
+        final Properties p = new Properties();
+        try (InputStream in = getAssets().open("settings.properties")) {
+            p.load(in);
+        }
+        return p;
+    }
+
+    private static long[] sizeAndCrc(File f) throws IOException {
+        final CRC32 crc = new CRC32();
+        long size = 0;
+        final byte[] buf = new byte[1 << 16];
+        try (InputStream in = new FileInputStream(f)) {
+            for (int n; (n = in.read(buf)) > 0; size += n) crc.update(buf, 0, n);
+        }
+        return new long[] {size, crc.getValue()};
+    }
+
+    private static String readStamp(File f) {
+        try (InputStream in = new FileInputStream(f)) {
+            final byte[] buf = new byte[256];
+            final int n = in.read(buf);
+            return n > 0 ? new String(buf, 0, n, StandardCharsets.UTF_8) : null;
+        } catch (IOException x) {
+            return null;
+        }
+    }
+
+    // code.elf from the APK into files/PACKED_IMAGE, once: it is unpacked again when the package
+    // was updated (a new APK) or the file on disk is not the one the stamp describes.
+    private void unpackCode() throws IOException, PackageManager.NameNotFoundException {
+        final File dir = getFilesDir();
+        final File elf = new File(dir, PACKED_IMAGE), stamp = new File(dir, PACKED_STAMP);
+        final long updated = getPackageManager().getPackageInfo(getPackageName(), 0).lastUpdateTime;
+        if (elf.isFile()) {
+            final long[] have = sizeAndCrc(elf);
+            if (Settings.unpackedCurrent(readStamp(stamp), updated, have[0], have[1])) {
+                Log.i(TAG, "game: " + PACKED_IMAGE + " is current (" + have[0] + " bytes)");
+                return;
+            }
+        }
+        final File tmp = new File(dir, PACKED_IMAGE + ".tmp");
+        stamp.delete();
+        try (InputStream in = getAssets().open("game/code.elf");
+             OutputStream out = new FileOutputStream(tmp)) {
+            final byte[] buf = new byte[1 << 16];
+            for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+        }
+        if (!tmp.renameTo(elf)) throw new IOException("cannot rename " + tmp + " to " + elf);
+        final long[] now = sizeAndCrc(elf);
+        try (OutputStream out = new FileOutputStream(stamp)) {
+            out.write(Settings.stampFor(updated, now[0], now[1]).getBytes(StandardCharsets.UTF_8));
+        }
+        Log.i(TAG, "game: " + PACKED_IMAGE + " unpacked (" + now[0] + " bytes)");
+    }
+
+    // "<sourceDir>:<offset>:<size>" for romfs.bin in the installed APK. openFd works only for an
+    // asset stored uncompressed (docs/builder.md: the builder stores it, 4-byte aligned).
+    private String packedRomfs() throws IOException {
+        try (AssetFileDescriptor fd = getAssets().openFd("game/romfs.bin")) {
+            return getApplicationInfo().sourceDir + ":" + fd.getStartOffset() + ":"
+                   + fd.getDeclaredLength();
+        } catch (FileNotFoundException x) {
+            throw new IOException("game/romfs.bin is compressed in the APK; it must be STORED", x);
+        }
+    }
+
+    private static Map<String, Object> extrasOf(Intent i) {
+        final Map<String, Object> m = new HashMap<>();
+        final Bundle b = i.getExtras();
+        if (b != null) for (String k : b.keySet()) m.put(k, b.get(k));
+        return m;
+    }
+
     private final Surface[] surface = new Surface[2];  // [0] the 3DS top screen, [1] the bottom
     private final int[] displayId = new int[2];
     private Presentation presentation;
     private boolean started;
+    private boolean refused;   // item 138: a start-up refusal was shown; the run never starts
     private long run;          // the native run this activity started (0: none)
     private boolean resumed;   // between onResume and onPause
     private boolean shown;     // the run has the two surfaces (not paused)
@@ -239,7 +349,7 @@ public final class Main extends Activity {
     private void update() {
         final boolean want = resumed && surface[0] != null && surface[1] != null;
         if (!started) {
-            if (want) startRun();
+            if (want && !refused) startRun();
             return;
         }
         if (want == shown) return;
@@ -284,23 +394,52 @@ public final class Main extends Activity {
         super.onPause();
     }
 
+    // A start-up refusal named on the lower panel and in logcat; nothing is started.
+    private void refuse(String why) {
+        Log.e(TAG, "FAIL start-up: " + why);
+        refused = true;
+        endText.setText(why);
+        endText.setVisibility(View.VISIBLE);
+    }
+
     private void startRun() {
+        final Intent i = getIntent();
+        final Settings cfg;
+        String image = text(i, "image", ""), romfs = text(i, "romfs", ""), apkRomfs = "";
+        boolean packaged = false;
+        try {
+            cfg = Settings.resolve(extrasOf(i), settingsFile());
+            if (image.isEmpty() && hasAsset("game", "code.elf") && hasAsset("game", "romfs.bin")) {
+                unpackCode();
+                image = PACKED_IMAGE;
+                if (romfs.isEmpty()) apkRomfs = packedRomfs();
+                packaged = true;
+            }
+        } catch (Settings.Refused | IOException | PackageManager.NameNotFoundException x) {
+            refuse(x.getMessage());
+            return;
+        }
+        // A player's run has no frame limit (frames 0, app.cpp play()); an extra still gives one.
+        final int frames = i.hasExtra("frames") ? i.getIntExtra("frames", 600)
+                                                : (packaged ? 0 : 600);
+        Log.i(TAG, cfg.describe() + "; romfs " + (!apkRomfs.isEmpty() ? "apk" : !romfs.isEmpty()
+                ? "files" : "none") + "; image " + (packaged ? "apk" : image.isEmpty() ? "synthetic"
+                : "files") + "; frames " + (frames > 0 ? frames : "no limit"));
         started = true;
         shown = true;
-        Intent i = getIntent();
         run = start(surface[0], surface[1], displayId[0], displayId[1], getFilesDir().getPath(),
-              getApplicationInfo().nativeLibraryDir, i.getIntExtra("frames", 600),
+              getApplicationInfo().nativeLibraryDir, frames,
               i.getIntExtra("interval", 1), i.getIntExtra("warmup", 0),
               i.getIntExtra("measure", 0), i.getIntExtra("wait", WAIT_MS),
               i.getIntExtra("depthcheck", 0), i.getIntExtra("profile", 0),
-              i.getIntExtra("audio", 1), i.getIntExtra("audiohw", 8),
-              text(i, "image", ""),
-              text(i, "romfs", ""), text(i, "save", "save"), text(i, "input", ""),
+              cfg.get("audio"), i.getIntExtra("audiohw", 8),
+              image,
+              romfs, text(i, "save", "save"), text(i, "input", ""),
               text(i, "fault", ""), i.getIntExtra("quiet", 5000), i.getIntExtra("skip", SKIP),
-              i.getIntExtra("counter", 0), i.getIntExtra("place", PLACE),
-              i.getIntExtra("lever", -1), i.getIntExtra("native", -1), text(i, "state", ""),
-              i.getIntExtra("gyro", 1), i.getIntExtra("gyrosens", 100),
-              i.getIntExtra("gyroinvert", 0));
+              cfg.get("counter"), i.getIntExtra("place", PLACE),
+              cfg.get("lever"), cfg.get("native"), text(i, "state", ""),
+              cfg.get("gyro"), cfg.get("gyrosens"), cfg.get("gyroinvert"), apkRomfs,
+              getApplicationInfo().sourceDir);
         poll.postDelayed(check, 1000);
     }
 

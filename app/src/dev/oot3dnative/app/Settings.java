@@ -1,0 +1,125 @@
+// The app's defaults from assets/settings.properties (ROADMAP item 138, docs/builder.md): the
+// keys are the intent extras' names (Main.java), and a value comes from, in this order, the intent
+// extra, the file, today's constant. No Android classes here, so tests/app/SettingsTest.java runs
+// it on the host.
+// A value in the file that is not a whole number, is out of its range or has a name no extra has
+// is refused by name (Refused); it is never replaced by the default. An extra stays as lenient as
+// it always was (native: any other value is 1x), only its type is checked.
+package dev.oot3dnative.app;
+
+import java.util.Map;
+import java.util.Properties;
+
+final class Settings {
+    static final class Refused extends Exception {
+        Refused(String why) {
+            super(why);
+        }
+    }
+
+    // name, default (today's constant; -1: the native side decides, resolve_lever/resolve_native),
+    // the file's smallest and largest value.
+    private static final String[] KEYS = {"native", "lever", "audio", "gyro", "gyrosens",
+                                          "gyroinvert", "counter"};
+    private static final int[] DEFAULT = {-1, -1, 1, 1, 100, 0, 0};
+    private static final int[] MIN = {0, 0, 0, 0, 1, 0, 0};
+    private static final int[] MAX = {2, 255, 1, 1, 1000, 3, 1};
+
+    static final String EXTRA = "extra", FILE = "file", FALLBACK = "default";
+
+    private final int[] value = new int[KEYS.length];
+    private final String[] source = new String[KEYS.length];
+
+    private Settings() {
+    }
+
+    private static int index(String key) {
+        for (int i = 0; i < KEYS.length; ++i) if (KEYS[i].equals(key)) return i;
+        throw new IllegalArgumentException(key);
+    }
+
+    // extras: the intent's extras by name (null: none); file: the properties file (null: none).
+    static Settings resolve(Map<String, Object> extras, Properties file) throws Refused {
+        if (file != null) {
+            for (String name : file.stringPropertyNames()) {
+                boolean known = false;
+                for (String k : KEYS) known |= k.equals(name);
+                if (!known) {
+                    throw new Refused("settings.properties: \"" + name + "\" is not a setting");
+                }
+            }
+        }
+        final Settings s = new Settings();
+        for (int i = 0; i < KEYS.length; ++i) {
+            final String k = KEYS[i];
+            final Object e = extras == null ? null : extras.get(k);
+            if (e != null) {
+                if (!(e instanceof Integer)) {
+                    throw new Refused("extra " + k + " is not a whole number: " + e);
+                }
+                s.value[i] = (Integer) e;
+                s.source[i] = EXTRA;
+            }
+            // The file's value is checked even when an extra overrides it: a bad file is bad
+            // whichever extra is given.
+            final String f = file == null ? null : file.getProperty(k);
+            if (f != null) {
+                final int v = parse(k, f, MIN[i], MAX[i]);
+                if (e == null) {
+                    s.value[i] = v;
+                    s.source[i] = FILE;
+                }
+            }
+            if (s.source[i] == null) {
+                s.value[i] = DEFAULT[i];
+                s.source[i] = FALLBACK;
+            }
+        }
+        return s;
+    }
+
+    private static int parse(String key, String text, int min, int max) throws Refused {
+        final int v;
+        try {
+            v = Integer.parseInt(text.trim());
+        } catch (NumberFormatException x) {
+            throw new Refused("settings.properties: " + key + " = \"" + text
+                              + "\" is not a whole number");
+        }
+        if (v < min || v > max) {
+            throw new Refused("settings.properties: " + key + " = " + v + " is not in " + min
+                              + " to " + max);
+        }
+        return v;
+    }
+
+    int get(String key) {
+        return value[index(key)];
+    }
+
+    String from(String key) {
+        return source[index(key)];
+    }
+
+    // One line for logcat: every setting with where it came from.
+    String describe() {
+        final StringBuilder b = new StringBuilder("settings:");
+        for (int i = 0; i < KEYS.length; ++i) {
+            b.append(' ').append(KEYS[i]).append(' ').append(value[i]).append(" (")
+                    .append(source[i]).append(')');
+        }
+        return b.toString();
+    }
+
+    // Whether the code.elf unpacked into files/ is the one this APK carries: `stamp` is what the
+    // last unpacking wrote (stampFor), the rest what is true now (the package's update time, the
+    // unpacked file's size and CRC-32). A new APK version has a new update time, so it unpacks
+    // again; a file cut short or changed does not match its stamp.
+    static boolean unpackedCurrent(String stamp, long updateTime, long size, long crc) {
+        return stamp != null && stamp.trim().equals(stampFor(updateTime, size, crc));
+    }
+
+    static String stampFor(long updateTime, long size, long crc) {
+        return updateTime + " " + size + " " + crc;
+    }
+}

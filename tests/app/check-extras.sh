@@ -17,20 +17,31 @@ SRC=${APP_CPP:-app/jni/app.cpp}
 awk '/^bool plain_name\(/ {on=1} on {print} on && /^}/ {exit}' "$SRC" >"$OUT/plain_name.inc"
 # The check: from the colon search to the closing brace of the `if` that refuses.
 awk '/const char\* colon = strchr\(g_opt\.romfs/ {on=1} on {print} on && /^  }$/ {exit}' "$SRC" >"$OUT/check.inc"
-for f in plain_name check; do
+# The packaged RomFS check (ROADMAP item 138): from its comment to the closing brace of its `if`.
+awk '/ROADMAP item 138, the packaged RomFS/ {on=1} on {print} on && /^  }$/ {exit}' "$SRC" >"$OUT/apk.inc"
+for f in plain_name check apk; do
   [ -s "$OUT/$f.inc" ] || { echo "EXTRAS CHECK: FAIL cannot cut $f out of $SRC"; exit 1; }
 done
+grep -q 'return nullptr;' "$OUT/apk.inc" || { echo "EXTRAS CHECK: FAIL the cut apk check has no refusal"; exit 1; }
 grep -q 'return nullptr;' "$OUT/check.inc" || { echo "EXTRAS CHECK: FAIL the cut check has no refusal"; exit 1; }
 
 cat >"$OUT/extras.cpp" <<'CPP'
 #include <cstdio>
 #include <cstring>
 #define LOG(...) ((void)0)
-struct Options { char files[1024]; char image[256], romfs[256], save[256], input[256], state[64]; };
+struct Options {
+  char files[1024]; char image[256], romfs[256], save[256], input[256], state[64];
+  char apk_romfs[1300], source[1024];
+};
+#include "apk_romfs.h"
 #include "plain_name.inc"
 // The cut check returns nullptr to refuse; any other pointer means accepted.
 static void* accepts(const Options& g_opt) {
 #include "check.inc"
+  return const_cast<Options*>(&g_opt);
+}
+static void* accepts_apk(const Options& g_opt) {
+#include "apk.inc"
   return const_cast<Options*>(&g_opt);
 }
 int main() {
@@ -80,11 +91,49 @@ int main() {
       ++bad;
     }
   }
+  // The packaged RomFS (item 138): the path is exactly the app's own sourceDir, and no romfs extra
+  // beside it. Only the spec and the source come from Main.java; an extra can never set them.
+  struct A { const char *apk_romfs, *source, *romfs; bool ok; };
+  const char* const src = "/data/app/~~k==/dev.oot3dnative.game-v==/base.apk";
+  const A apk_cases[] = {
+      {"", "", "", true},                                              // no packaged game
+      {"/data/app/~~k==/dev.oot3dnative.game-v==/base.apk:1048576:2048", src, "", true},
+      {"/data/app/~~k==/dev.oot3dnative.game-v==/base.apk:0:7", src, "", true},
+      {"/data/app/~~k==/dev.oot3dnative.game-v==/base.apk:12:7", src, "oot3d.cci:1:2", false},
+      {"/data/app/~~k==/dev.oot3dnative.game-v==/other.apk:1:2", src, "", false},
+      {"/data/app/~~k==/dev.oot3dnative.game-v==/base.apk.x:1:2", src, "", false},
+      {"/data/app/~~k==/dev.oot3dnative.game-v==/base.ap:1:2", src, "", false},
+      {"/data/app/~~k==/dev.oot3dnative.game-v==/../base.apk:1:2", src, "", false},
+      {"/data/local/tmp/oot3ds/oot3d.cci:1:2", src, "", false},
+      {"oot3d.cci:1:2", src, "", false},                               // a plain name is not the APK
+      {"/data/app/~~k==/dev.oot3dnative.game-v==/base.apk", src, "", false},  // no numbers
+      {"/data/app/~~k==/dev.oot3dnative.game-v==/base.apk:1", src, "", false},
+      {"/data/app/~~k==/dev.oot3dnative.game-v==/base.apk:1:0", src, "", false},  // size 0
+      {"/data/app/~~k==/dev.oot3dnative.game-v==/base.apk:0x10:2", src, "", false},
+      {"/data/app/~~k==/dev.oot3dnative.game-v==/base.apk:1:2:3", src, "", false},
+      {"/data/app/~~k==/dev.oot3dnative.game-v==/base.apk:1:2 ", src, "", false},
+      {"/data/app/~~k==/dev.oot3dnative.game-v==/base.apk:-1:2", src, "", false},
+      {"/data/app/~~k==/dev.oot3dnative.game-v==/base.apk:1:2", "", "", false},   // no sourceDir
+      {"/data/app/~~k==/dev.oot3dnative.game-v==/base.apk:1:2", "relative/base.apk", "", false},
+  };
+  for (const A& c : apk_cases) {
+    Options o = {};
+    snprintf(o.apk_romfs, sizeof o.apk_romfs, "%s", c.apk_romfs);
+    snprintf(o.source, sizeof o.source, "%s", c.source);
+    snprintf(o.romfs, sizeof o.romfs, "%s", c.romfs);
+    const bool got = accepts_apk(o) != nullptr;
+    ++n;
+    if (got != c.ok) {
+      printf("FAIL packaged romfs \"%s\" source \"%s\" romfs \"%s\": app %s, want %s\n",
+             c.apk_romfs, c.source, c.romfs, got ? "accepts" : "refuses", c.ok ? "accept" : "refuse");
+      ++bad;
+    }
+  }
   if (bad != 0) return 1;
   printf("EXTRAS CHECK: PASS %d cases\n", n);
   return 0;
 }
 CPP
-c++ -std=c++20 -Wall -Wextra -Werror -I "$OUT" -o "$OUT/extras" "$OUT/extras.cpp" ||
+c++ -std=c++20 -Wall -Wextra -Werror -I "$OUT" -I app/jni -o "$OUT/extras" "$OUT/extras.cpp" ||
   { echo "EXTRAS CHECK: FAIL the cut code does not compile"; exit 1; }
 "$OUT/extras"

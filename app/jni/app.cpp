@@ -65,6 +65,7 @@
 #include <mutex>
 
 #include "../../runtime/shared/boundary.h"
+#include "apk_romfs.h"
 #include "audio.h"
 #include "blit.h"
 #include "input.h"
@@ -96,6 +97,9 @@ struct Options {
   int skip;      // round 115: which replayed frames go unshown (SkipRule, --ei skip)
   int display[2];  // the Android display id each screen is on (top, bottom), for the log
   char image[256], romfs[256], save[256];  // names in `files` (Main.java); image "" = synthetic
+  // ROADMAP item 138: the RomFS inside the app's own APK, "<source>:<offset>:<size>" (apk_romfs.h),
+  // and the APK's path from the system; "" = none. Never both this and `romfs`.
+  char apk_romfs[1300], source[1024];
   char input[256];  // round 094: the guest's --input-script, a name in `files`; "" = none
   char fault[32];   // round 105: a start-up failure to force (run()), "" = none
   int place;        // round 155: the threads' placement for the whole run (--ei place, Place)
@@ -2000,12 +2004,14 @@ bool record_begin(const char* save, char* dir, size_t dir_size) {
 void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint program,
           GLuint vao, GpuTimer& gpu_timer, DisplayClock& clock) {
   char path[1200], guest[1200], image[1300], frames[32], save[1300], log[1200], romfs[1300];
+  const bool has_romfs = g_opt.romfs[0] != '\0' || g_opt.apk_romfs[0] != '\0';
   char input[1300];
   snprintf(path, sizeof path, "%s/boundary.bin", g_opt.files);
   snprintf(guest, sizeof guest, "%s/libguest.so", g_opt.libs);
   if (g_opt.image[0] == '\0') snprintf(image, sizeof image, "%s/libf_boundary_draw.so", g_opt.libs);
   else snprintf(image, sizeof image, "%s/%s", g_opt.files, g_opt.image);
-  snprintf(romfs, sizeof romfs, "%s/%s", g_opt.files, g_opt.romfs);
+  if (g_opt.apk_romfs[0] != '\0') snprintf(romfs, sizeof romfs, "%s", g_opt.apk_romfs);
+  else snprintf(romfs, sizeof romfs, "%s/%s", g_opt.files, g_opt.romfs);
   snprintf(frames, sizeof frames, "%d", g_opt.frames);
   snprintf(save, sizeof save, "%s/%s", g_opt.files, g_opt.save);
   snprintf(log, sizeof log, "%s/guest.log", g_opt.files);
@@ -2112,11 +2118,21 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   posix_spawn_file_actions_addopen(&actions, 1, recorded ? rec_log : log,
                                    O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
   posix_spawn_file_actions_adddup2(&actions, 1, 2);
-  char* argv[] = {guest, image, const_cast<char*>("--frames"), frames,
-                  const_cast<char*>("--save-dir"), save, const_cast<char*>("--boundary"), path,
+  char* argv[] = {guest, image, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
                   nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-                  nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
-  int argc = 8;
+                  nullptr, nullptr, nullptr, nullptr, nullptr};
+  int argc = 2;
+  // The guest's --frames takes 1 to 999999999 and, without it, runs until it is ended
+  // (runtime/guest/main.cpp): a player's run (Main.java gives 0 for a packaged game) has no frame
+  // limit, so --frames is left out; an extra of 0 or less on the developer build is the same.
+  if (g_opt.frames > 0) {
+    argv[argc++] = const_cast<char*>("--frames");
+    argv[argc++] = frames;
+  }
+  argv[argc++] = const_cast<char*>("--save-dir");
+  argv[argc++] = save;
+  argv[argc++] = const_cast<char*>("--boundary");
+  argv[argc++] = path;
   char lever[16];
   // Bits 0 and 4 (pipeline::kRendererLevers) are the renderer's, kept here; the other bits are
   // the guest's, which refuses a bit no lever has (exit 2, its log says why).
@@ -2129,7 +2145,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     argv[argc++] = const_cast<char*>("--measure");
     argv[argc++] = const_cast<char*>("100");
   }
-  if (g_opt.romfs[0] != '\0') {  // without a container: the synthetic program's run
+  if (has_romfs) {  // without a container: the synthetic program's run
     argv[argc++] = const_cast<char*>("--romfs");
     argv[argc++] = romfs;
   }
@@ -2176,7 +2192,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   }
   LOG("guest started: %s pid %d (spawn %d), image %s, romfs %s, save %s, frames %s, wait %d ms, "
       "swap interval %d, input %s, record %s, lever %d, render tid %d, state %s", guest, int(child),
-      sp, image, g_opt.romfs[0] ? romfs : "none", save, frames, g_opt.wait_ms, g_opt.interval,
+      sp, image, has_romfs ? romfs : "none", save, g_opt.frames > 0 ? frames : "no limit", g_opt.wait_ms, g_opt.interval,
       g_opt.input[0] ? input : "none", recorded ? rec_input : "none", g_opt.lever,
       int(gettid()), r.from[0] ? r.from : "none");
   if (sp != 0) {
@@ -2888,6 +2904,15 @@ void* run(void*) {
   // The names the extras give (Main.java): files of the app's private storage only. The romfs
   // name is what comes before its first ':'; the guest checks <offset>:<size> itself. The input
   // script (round 094) is optional like the image; the guest checks its lines itself.
+  // ROADMAP item 138, the packaged RomFS: its path is exactly the app's own sourceDir (Main.java
+  // takes it from the system), and it is not given together with a RomFS name from the extras.
+  if (g_opt.apk_romfs[0] != '\0' &&
+      (g_opt.romfs[0] != '\0' || !apk_romfs_ok(g_opt.apk_romfs, g_opt.source))) {
+    LOG("FAIL packaged romfs \"%s\" is not \"%s:<offset>:<size>\" or comes with romfs \"%s\"",
+        g_opt.apk_romfs, g_opt.source, g_opt.romfs);
+    LOG("END FAIL: start-up: the packaged RomFS is not in the app's own APK");
+    return nullptr;
+  }
   const char* colon = strchr(g_opt.romfs, ':');
   if ((g_opt.image[0] != '\0' && !plain_name(g_opt.image, strlen(g_opt.image))) ||
       (g_opt.romfs[0] != '\0' && (colon == nullptr || !plain_name(g_opt.romfs, size_t(colon - g_opt.romfs)))) ||
@@ -3019,7 +3044,8 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
     jstring input,
     jstring fault,
     jint quiet_ms, jint skip, jint counter_on, jint place, jint lever, jint native_res,
-    jstring state, jint gyro, jint gyro_sens, jint gyro_invert) {
+    jstring state, jint gyro, jint gyro_sens, jint gyro_invert, jstring apk_romfs,
+    jstring source_dir) {
   if (g_run_id != 0) {
     LOG("start: run %llu is still held by an activity that has not ended: it is ended first",
         (unsigned long long)g_run_id);
@@ -3031,13 +3057,15 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
   g_window[0] = ANativeWindow_fromSurface(env, top);
   g_window[1] = ANativeWindow_fromSurface(env, bottom);
   // A string longer than its buffer is refused, not cut (a cut name could name another file).
-  const jstring from[] = {files, libs, image, romfs, save, input, fault, state};
+  const jstring from[] = {files, libs, image, romfs, save, input, fault, state, apk_romfs,
+                          source_dir};
   char* const to[] = {g_opt.files, g_opt.libs, g_opt.image, g_opt.romfs, g_opt.save, g_opt.input,
-                      g_opt.fault, g_opt.state};
+                      g_opt.fault, g_opt.state, g_opt.apk_romfs, g_opt.source};
   const size_t size[] = {sizeof g_opt.files, sizeof g_opt.libs, sizeof g_opt.image,
                          sizeof g_opt.romfs, sizeof g_opt.save, sizeof g_opt.input,
-                         sizeof g_opt.fault, sizeof g_opt.state};
-  for (int i = 0; i < 8; ++i) {
+                         sizeof g_opt.fault, sizeof g_opt.state, sizeof g_opt.apk_romfs,
+                         sizeof g_opt.source};
+  for (int i = 0; i < 10; ++i) {
     const char* s = env->GetStringUTFChars(from[i], nullptr);
     if (size_t(snprintf(to[i], size[i], "%s", s)) >= size[i]) {
       LOG("FAIL an extra or a directory name is longer than %zu bytes: %s", size[i] - 1, s);
