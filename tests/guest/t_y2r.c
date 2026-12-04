@@ -3,7 +3,8 @@
 // GetServiceHandle, PingProcess (Connected Number 1, the game goes on when it is 0 or 1),
 // DriverInitialize; at the next HOME DriverFinalize. Headers: docs/reference/Y2R_*.
 // The Sheikah stone's vision (sub_004934D0): SetTransferEndInterrupt(1), then GetTransferEndEvent,
-// a STICKY event y2r keeps: asked again, it names the same event.
+// a STICKY event y2r keeps: asked again, it names the same event. Before each conversion it
+// sends StopConversion and asks IsBusyConversion until 0 (sub_0049FD00).
 static uint32_t y2r;
 static uint32_t send1(uint32_t header, uint32_t word) {
   uint32_t* cmd = t_cmd();
@@ -55,5 +56,10 @@ void test_main(void) {
   svc_call(0x19, &clr);                               // ClearEvent, as the game does
   CHECK(clr.r[0] == 0 && wait0(e1) == 0x09401BFEu);
   CHECK(send1(0x000D0040u, 0) == 0 && cmd[1] == 0);   // disable
+  CHECK(send(0x00270000u) == 0);                      // StopConversion
+  CHECK(cmd[0] == 0x00270040u && cmd[1] == 0);
+  cmd[2] = 0xAAu;
+  CHECK(send(0x00280000u) == 0);                      // IsBusyConversion: not busy
+  CHECK(cmd[0] == 0x00280080u && cmd[1] == 0 && (cmd[2] & 0xFF) == 0);
   PASS("y2r");
 }

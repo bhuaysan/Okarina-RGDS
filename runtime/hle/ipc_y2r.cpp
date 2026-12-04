@@ -5,7 +5,7 @@
 // closes it at the next HOME (0x002DB500). Its movie player (a Sheikah stone's vision) opens it
 // too and sets up the transfer-end event (sub_004934D0). Only what the game's own run has asked
 // for is answered.
-// HLE-STATUS [y2r:u] partial: PingProcess, DriverInitialize, DriverFinalize, SetTransferEndInterrupt, GetTransferEndEvent; no conversion; savestate: stored
+// HLE-STATUS [y2r:u] partial: PingProcess, DriverInitialize, DriverFinalize, SetTransferEndInterrupt, GetTransferEndEvent, StopConversion, IsBusyConversion (never busy); no conversion; savestate: stored
 #include "ipc.h"
 #include "state.h"
 
@@ -76,6 +76,21 @@ void y2r_request(uint32_t* cmd) {
       cmd[1] = 0;               // result
       cmd[2] = 0;               // handle descriptor: one handle, copied
       cmd[3] = handle_open(g_end_event);
+      return;
+    case 0x00270000:  // StopConversion (docs/reference/Y2R_StopConversion - 3dbrew.html)
+      // No words; the reply is the result. The game stops before setting up each conversion
+      // (0x004A3F68 from sub_0049FD00) and then asks IsBusyConversion until it is 0. A
+      // conversion here runs whole inside StartConversion, so none is ever under way.
+      cmd[0] = ipc_header(0x27, 1, 0);
+      cmd[1] = 0;               // result
+      return;
+    case 0x00280000:  // IsBusyConversion (docs/reference/Y2R_IsBusyConversion - 3dbrew.html)
+      // No words; reply word 2 "u8, 0 = Not Busy, 1 = Busy". The game loops on it after
+      // StopConversion (0x004A4014 from sub_0049FD00) until it reads 0. Never busy here: a
+      // conversion is done when StartConversion's reply is written.
+      cmd[0] = ipc_header(0x28, 2, 0);
+      cmd[1] = 0;               // result
+      cmd[2] = 0;               // not busy
       return;
     default:
       hle_stop("service y2r:u command 0x%08x", unsigned(cmd[0]));
