@@ -439,4 +439,15 @@ uint32_t fragment_config(const Gpu& g, Fragment* f) {
   return kNumRegs;
 }
 
+uint32_t lighting_off_shown(const Combiner& c, const Fragment& f) {
+  // The blend's colour channels read the source alpha with the function values 6 and 7; what
+  // else fragment_ops() lets through reads no alpha but the alpha test (A154, A159).
+  const bool reads_alpha = f.blend && ((f.src[0] >= 6 && f.src[0] <= 7) ||
+                                       (f.dst[0] >= 6 && f.dst[0] <= 7));
+  if (c.unknown_rgb && c.unknown_alpha && f.alpha_func != 1) return c.unknown_reg;
+  if (c.unknown_alpha && !c.unknown_rgb && (f.alpha_func != 1 || reads_alpha))
+    return c.unknown_reg;
+  return kNumRegs;
+}
+
 }  // namespace pica

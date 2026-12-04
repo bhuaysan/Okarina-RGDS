@@ -41,6 +41,7 @@ while IFS= read -r p || [ -n "$p" ]; do
     tools/perf-check.sh) add tools ;;
     tools/loop/*) add tools ;;  # tests/tools/loop-check.py runs the loop against a fake claude
     tools/scene-sweep.py) add tools ;;  # tests/tools/scene-sweep-check.py, synthetic inputs
+    tools/material-sweep.py|tools/material-judge.cpp) add tools ;;  # tests/tools/material-sweep-check.py
     docs/input/*) add guest app ;;
     docs/reference/*) add pica ;;
     docs/*|tests/docs/*|.claude/*|ROADMAP.md|AGENTS.md|PLAN.md|README.md) ;;

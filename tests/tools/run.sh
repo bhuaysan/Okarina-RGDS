@@ -32,6 +32,7 @@ ta_case "docs app tools" "tools/perf-attribute.py"
 ta_case "docs tools" "tools/perf-check.sh"
 ta_case "docs tools" "tools/loop/loop.py" "tools/loop/start.sh"
 ta_case "docs tools" "tools/scene-sweep.py"
+ta_case "docs tools" "tools/material-sweep.py" "tools/material-judge.cpp"
 ta_case "docs tools" "tools/faultbench.c" "tools/faultbench.sh"
 ta_case "recomp docs" "recomp/isa.cpp"
 ta_case "romtool recomp docs" "romtool/src/romtool.cpp"
@@ -812,6 +813,18 @@ if python3 tests/tools/scene-sweep-check.py "$FIX/scene-sweep" >"$FIX/scene-swee
   echo "ok:   tools/scene-sweep.py: $(tail -n 1 "$FIX/scene-sweep.txt" | sed 's/.*PASS //')"
 else
   echo "FAIL: the scene sweep check:"; sed 's/^/      /' "$FIX/scene-sweep.txt" | tail -n 12; fail=1
+fi
+
+# --- tools/material-sweep.py (tests/tools/material-sweep-check.py, ROADMAP item 132 sweep c) ------
+# Synthetic models, loose, in a ZAR and in room .zsi files (mesh kinds 0 and 2): each material's
+# register words as worked out by hand, each verdict as build/material-judge gives it through the
+# renderer's own checks (OK, a SOURCE stop, the lighting-off refusal, BLEND_FUNC, UNDECODED), and
+# the renderer override's words.
+if python3 tests/tools/material-sweep-check.py "$FIX/material-sweep" >"$FIX/material-sweep.txt" 2>&1 &&
+   tail -n 1 "$FIX/material-sweep.txt" | grep -q '^MATERIAL SWEEP CHECK: PASS [0-9]* cases$'; then
+  echo "ok:   tools/material-sweep.py: $(tail -n 1 "$FIX/material-sweep.txt" | sed 's/.*PASS //')"
+else
+  echo "FAIL: the material sweep check:"; sed 's/^/      /' "$FIX/material-sweep.txt" | tail -n 12; fail=1
 fi
 
 # tools/loop/start.sh against a fake tmux: a package dir with a space and a dot starts one session

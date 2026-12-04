@@ -79,6 +79,12 @@ add_executable(pica-replay runtime/pica/replay/main.cpp runtime/pica/replay/repl
 target_link_libraries(pica-replay PRIVATE pica_gl)
 target_compile_options(pica-replay PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 set_target_properties(pica-replay PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+# material-judge (ROADMAP item 132, sweep c): the renderer's combiner and fragment checks on the
+# register words tools/material-sweep.py decodes from the RomFS's materials. No GL.
+add_executable(material-judge tools/material-judge.cpp)
+target_link_libraries(material-judge PRIVATE pica)
+target_compile_options(material-judge PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(material-judge PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 # pica-live (round 078-b): the boundary's reader on the host, the app's loop without a window.
 add_executable(pica-live runtime/pica/replay/live.cpp runtime/pica/replay/replay.cpp)
 target_link_libraries(pica-live PRIVATE pica_gl)

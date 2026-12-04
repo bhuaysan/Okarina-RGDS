@@ -132,4 +132,14 @@ struct Fragment {
 // reading; FRAGOP_ALPHA_TEST for a bit the page does not list. fragment_ops() includes it.
 uint32_t fragment_config(const Gpu& gpu, Fragment* f);
 
+// The refusals of a draw with lighting off that depend only on its combiner `c` and its
+// Fragment `f` (pipeline::Pipeline::draw, which prints the register returned here with "with
+// lighting off reaches the alpha test or the blend's colour"; ledger A291, A292): c.unknown_reg
+// when the result's colour channels and its alpha depend on sources 1 and 2 and the alpha test
+// is on (any function but Always, 1), or when only its alpha does and either the alpha test is
+// on or the blend's colour channels read the source alpha (function values 6, 7: "Source
+// alpha", "One minus source alpha", A154); else kNumRegs. What else the draw refuses for
+// sources 1 and 2 depends on its buffers or its pixels and stays in Pipeline::draw.
+uint32_t lighting_off_shown(const Combiner& c, const Fragment& f);
+
 }  // namespace pica
