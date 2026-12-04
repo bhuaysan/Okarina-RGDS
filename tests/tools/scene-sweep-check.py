@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""tools/scene-sweep.py on a synthetic ELF and a synthetic savestate (no ROM bytes).
+
+  python3 tests/tools/scene-sweep-check.py <work dir>
+
+The ELF: one PT_LOAD segment holding the three literal pools the tool checks, an entrance table
+(4-byte entries, byte 0 a signed scene number) and nothing else. `entrances` must list each
+scene's first entrance and count, skip a scene number outside the scene table and a negative one,
+and refuse an image whose pool names another table. The state: a guest.bin header, two PAGES
+runs and END. `find-play` must name the one P with P+4/P+8 the play's two entries; `patch` must
+write the s16 entrance at P+0x5C32 and 20 at P+0x5C2D inside a stored run, leave every other byte
+as it was, and give a page the state did not store a PAGES record of its own (read back by
+`peek`); `report` must group rows by their STOP line without its frame number and count LOST
+rows; `classify` (imported) must read a row as END / END / yes only on each part's own evidence;
+`patch` must refuse to overwrite its source or a dir that is not a state. SCENE_SWEEP names the tool (default tools/scene-sweep.py), for the revert experiments.
+Last line: `SCENE SWEEP CHECK: PASS <n> cases` or FAIL.
+"""
+import importlib.util
+import os
+import shutil
+import struct
+import subprocess
+import sys
+
+TOOL = os.environ.get("SCENE_SWEEP", "tools/scene-sweep.py")
+ENTRANCES, SCENES, SAVE = 0x00543BB8, 0x00545484, 0x00587958
+SEG = 0x00448000            # one segment from the pools to past SAVE
+SEG_END = 0x00588000
+PAGE = 0x1000
+
+cases = 0
+fails = []
+
+
+def check(name, ok, detail=""):
+    global cases
+    cases += 1
+    if not ok:
+        fails.append(name + (": " + detail if detail else ""))
+
+
+def tool(*args):
+    r = subprocess.run([sys.executable, TOOL, *args], capture_output=True, text=True)
+    return r.returncode, r.stdout, r.stderr
+
+
+def make_elf(path, pools, entries):
+    body = bytearray(SEG_END - SEG)
+    for at, value in pools.items():
+        struct.pack_into("<I", body, at - SEG, value)
+    for i, e in enumerate(entries):
+        body[ENTRANCES - SEG + 4 * i:ENTRANCES - SEG + 4 * i + 4] = e
+    eh = bytearray(52)
+    eh[:7] = b"\x7fELF\x01\x01\x01"
+    struct.pack_into("<HHIIIIIHHHHHH", eh, 16, 2, 40, 1, SEG, 52, 0, 0, 52, 32, 1, 0, 0, 0)
+    ph = struct.pack("<8I", 1, 0x1000, SEG, SEG, len(body), len(body), 6, 0x1000)
+    with open(path, "wb") as f:
+        f.write(bytes(eh) + ph + bytes(0x1000 - 52 - 32) + bytes(body))
+
+
+def pages_rec(addr, data):
+    return struct.pack("<III", 2, 4 + len(data), addr) + data
+
+
+def make_state(d, runs):
+    os.makedirs(d)
+    blob = b"OOT3DSST" + struct.pack("<IIQ", 4, 16200, 0x1234)
+    for addr, data in runs:
+        blob += pages_rec(addr, data)
+    blob += struct.pack("<II", 0, 0)
+    with open(os.path.join(d, "guest.bin"), "wb") as f:
+        f.write(blob)
+    with open(os.path.join(d, "meta.txt"), "w") as f:
+        f.write("format 4\n")
+
+
+def main():
+    work = sys.argv[1]
+    shutil.rmtree(work, ignore_errors=True)
+    os.makedirs(work)
+    pools = {0x00448FA4: ENTRANCES, 0x00448FA8: SCENES, 0x00448F9C: SAVE}
+
+    # --- entrances ---
+    entries = [bytes([3, 0, 2, 0x41])] * 4 + [bytes([0, 1, 2, 0x41])] * 2 + \
+              [bytes([111, 0, 2, 0x41])] + [bytes([0xFF, 0, 2, 0x41])] + [bytes([3, 5, 0, 0])]
+    entries += [bytes([111, 0, 0, 0])] * (1585 - len(entries))   # the rest: past the scenes
+    elf = os.path.join(work, "code.elf")
+    make_elf(elf, pools, entries)
+    code, out, err = tool("entrances", elf)
+    lines = out.splitlines()
+    check("entrances exit", code == 0, err)
+    check("scene 0 first entrance 4, 2 entries", "scene\t0\t4\t2" in lines, out)
+    check("scene 3 first entrance 0, 5 entries", "scene\t3\t0\t5" in lines, out)
+    check("scene 111 (past the table) and -1 left out",
+          not any(l.startswith(("scene\t111\t", "scene\t-1\t")) for l in lines), out)
+    check("summary counts the whole table", lines[-1] == "summary scenes 2 entrances 1585", out)
+    bad = os.path.join(work, "other.elf")
+    make_elf(bad, {**pools, 0x00448FA8: SCENES + 4}, entries)
+    code, out, err = tool("entrances", bad)
+    check("another image refused", code == 2 and "another image" in err, err)
+
+    # --- find-play, patch, peek ---
+    play = 0x0871E840
+    heap = bytearray(0x8000)
+    struct.pack_into("<II", heap, 4, 0x0045238C, 0x0044E290)   # P+4, P+8 at P = run start
+    struct.pack_into("<II", heap, 0x7004, 0x0045238C, 0x0044E291)   # a near miss
+    heap[0x5C30:0x5C38] = b"\x11\x22\x33\x44\x55\x66\x77\x88"
+    # P+0x5C2D lies in a page the state stores; P+0x6000.. is not stored (a hole)
+    st = os.path.join(work, "base.state")
+    make_state(st, [(0x00587000, bytes(0x958) + bytes([0x11, 0x02, 0, 0]) + bytes(PAGE - 0x95C)),
+                    (play, bytes(heap[:0x6000])), (play + 0x7000, bytes(heap[0x7000:0x8000]))])
+    code, out, err = tool("find-play", st)
+    check("find-play names the one P", code == 0 and out.split() == ["0x%08x" % play], out + err)
+    new = os.path.join(work, "new.state")
+    code, out, err = tool("patch", st, new, "0x%x" % play, "361")
+    check("patch exit", code == 0, err)
+    _, out, _ = tool("peek", new, "0x%x" % (play + 0x5C2C), "8")
+    want = bytearray(heap[0x5C2C:0x5C34])
+    want[1] = 20
+    want[6:8] = struct.pack("<h", 361)
+    check("patch writes trigger 20 and the s16 entrance, nothing else", out.strip() == want.hex(),
+          out)
+    _, out, _ = tool("peek", st, "0x%x" % (play + 0x5C2C), "8")
+    check("the source state is unchanged", out.strip() == bytes(heap[0x5C2C:0x5C34]).hex(), out)
+    check("meta.txt copied", os.path.isfile(os.path.join(new, "meta.txt")))
+    _, out, _ = tool("peek", new, "0x%x" % SAVE, "4")
+    check("peek reads SAVE word 0", out.strip() == "11020000", out)
+    # a play state whose fields lie in a page the state did not store
+    hole = os.path.join(work, "hole.state")
+    make_state(hole, [(0x00587000, bytes(PAGE))])
+    new2 = os.path.join(work, "hole2.state")
+    code, out, err = tool("patch", hole, new2, "0x%x" % 0x09000000, "0x7fff")
+    _, out, _ = tool("peek", new2, "0x%x" % (0x09000000 + 0x5C2C), "8")
+    check("an unstored page gets its own PAGES record", code == 0 and
+          out.strip() == "001400000000ff7f", out + err)
+    with open(os.path.join(new2, "guest.bin"), "rb") as f:
+        tail = f.read()[-8:]
+    check("END stays last", tail == struct.pack("<II", 0, 0), tail.hex())
+
+    # --- report ---
+    rep = os.path.join(work, "rep")
+    os.makedirs(rep)
+    with open(os.path.join(rep, "sweep.tsv"), "w") as f:
+        f.write("0\t0\tguest: STOP unimplemented svc 0x99 Foo\t-\tyes\n")
+        f.write("1\t4\tEND\tpica: STOP BAR (0x123) frame 16290\tyes\n")
+        f.write("2\t40\tEND\tpica: STOP BAR (0x123) frame 16301\tLOST\n")
+        f.write("3\t361\tEND\tEND\tyes\n")
+    code, out, err = tool("report", rep)
+    lines = out.splitlines()
+    check("report groups one pica stop over two frames",
+          "pica\tpica: STOP BAR (0x123)\t2\t1/4 2/40(LOST)" in lines, out)
+    check("report keeps the guest stop", "guest\tguest: STOP unimplemented svc 0x99 Foo\t1\t0/0"
+          in lines, out)
+    check("report summary", lines[-1] == "summary scenes 4 loaded 3 lost 1 with-stop 3", out)
+
+    code, out, err = tool("patch", st)
+    check("bad usage refused", code == 2, err)
+
+    # --- patch never removes its source or a dir that is not a state ---
+    code, out, err = tool("patch", st, st + "/", "0x%x" % play, "1")
+    check("patch onto its own source refused, source kept", code == 2 and
+          os.path.isfile(os.path.join(st, "guest.bin")), err)
+    keep = os.path.join(work, "saves")
+    os.makedirs(keep)
+    with open(os.path.join(keep, "save00.bin"), "w") as f:
+        f.write("x")
+    code, out, err = tool("patch", st, keep, "0x%x" % play, "1")
+    check("patch onto a dir without guest.bin refused, dir kept", code == 2 and
+          os.path.isfile(os.path.join(keep, "save00.bin")), err)
+    inner = os.path.join(new, "inner.state")
+    make_state(inner, [(0x00587000, bytes(PAGE))])
+    code, out, err = tool("patch", inner, new, "0x%x" % play, "1")
+    check("patch onto a dir that holds its source refused, source kept", code == 2 and
+          os.path.isfile(os.path.join(inner, "guest.bin")), err)
+    shutil.rmtree(inner)
+    code, out, err = tool("patch", st, new, "0x%x" % play, "2")
+    check("patch replaces an older patched state", code == 0, err)
+    # the last 4 bytes of a run belong to it; the 4 after it do not (a new record, END last)
+    edge = os.path.join(work, "edge.state")
+    make_state(edge, [(0x0A000000, bytes(PAGE)), (0x0A002000, b"\xaa" * PAGE)])
+    p0 = 0x0A001000 - 0x5C34   # P+0x5C32..33 the run's last two bytes, P+0x5C2D inside it
+    code, out, err = tool("patch", edge, os.path.join(work, "edge2.state"), "0x%x" % p0, "0x1234")
+    _, o1, _ = tool("peek", os.path.join(work, "edge2.state"), "0x%x" % (p0 + 0x5C2C), "8")
+    _, o2, _ = tool("peek", os.path.join(work, "edge2.state"), "0x0a002000", "4")
+    check("a write ending at a run's last byte stays in it", code == 0 and
+          o1.strip() == "0014000000003412" and o2.strip() == "aaaaaaaa", o1 + o2 + err)
+    p2 = 0x0A001000 - 0x5C32   # the entrance on the first byte after a run: a record of its own
+    code, out, err = tool("patch", edge, os.path.join(work, "edge4.state"), "0x%x" % p2, "0x1234")
+    _, o1, _ = tool("peek", os.path.join(work, "edge4.state"), "0x0a001000", "2")
+    _, o2, _ = tool("peek", os.path.join(work, "edge4.state"), "0x0a002000", "4")
+    _, o3, _ = tool("find-play", os.path.join(work, "edge4.state"))
+    check("a write just past a run gets its own page", code == 0 and o1.strip() == "3412" and
+          o2.strip() == "aaaaaaaa" and o3 == "", o1 + o2 + o3 + err)
+    p1 = 0x0A001000 - 0x5C33   # the s16 entrance across a page boundary
+    code, out, err = tool("patch", edge, os.path.join(work, "edge3.state"), "0x%x" % p1, "1")
+    check("a write across a page boundary refused", code == 2 and "page boundary" in err, err)
+    for at, name in ((0x00448FA4, "ENTRANCES"), (0x00448F9C, "SAVE")):
+        make_elf(bad, {**pools, at: pools[at] + 4}, entries)
+        code, out, err = tool("entrances", bad)
+        check("a pool naming another %s refused" % name, code == 2 and "another image" in err, err)
+
+    # --- classify: a row reads END / END / yes only on its own evidence ---
+    spec = importlib.util.spec_from_file_location("scene_sweep", TOOL)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    cl = os.path.join(work, "cl")
+    os.makedirs(cl)
+
+    def f(name, text):
+        path = os.path.join(cl, name)
+        with open(path, "w") as fh:
+            fh.write(text)
+        return path
+    gend = f("g-end", "guest: STATE loaded\nguest: END after 16500 frames\n")
+    gstop = f("g-stop", "guest: STOP unimplemented svc 0x99 Foo\nguest: END after 1 frames\n")
+    gnone = f("g-none", "qemu: uncaught target signal 11\n")
+    pend = f("p-end", "frame 16200 top 0 bottom 0\npica: END after 16501 frames\n")
+    pstop = f("p-stop", "pica: STOP BAR (0x123) frame 16290\n")
+    pnone = f("p-none", "frame 16200 top 0 bottom 0\n")
+    endst = os.path.join(cl, "end")
+    make_state(endst, [(0x00587000, bytes(0x958) + struct.pack("<I", 361) + bytes(PAGE - 0x95C))])
+    nosave = os.path.join(cl, "nosave")
+    make_state(nosave, [(0x08000000, bytes(PAGE))])
+    eb, nb = os.path.join(endst, "guest.bin"), os.path.join(nosave, "guest.bin")
+    C = mod.classify
+    check("clean run", C(4, gend, eb, 0, pend, 361, 529) == ("END", "END", "yes"))
+    check("END line but exit 139", C(139, gend, eb, 0, pend, 361, 529)[0] == "exit 139")
+    check("exit 4 without END line", C(4, gnone, eb, 0, pend, 361, 529)[0] == "exit 4")
+    check("guest STOP wins over END", C(3, gstop, eb, 0, pend, 361, 529)[0] ==
+          "guest: STOP unimplemented svc 0x99 Foo")
+    check("pica STOP", C(4, gend, eb, 0, pstop, 361, 529)[1] == "pica: STOP BAR (0x123) frame 16290")
+    check("pica without END", C(4, gend, eb, 0, pnone, 361, 529)[1] == "no END (0)")
+    check("pica END line but exit 1", C(4, gend, eb, 1, pend, 361, 529)[1] == "no END (1)")
+    check("pica timeout", C(4, gend, eb, "timeout", pnone, 361, 529)[1] == "timeout")
+    check("nothing replayed", C(139, gnone, None, None, pnone, 361, 529) == ("exit 139", "-", "-"))
+    check("SAVE word another entrance: LOST", C(4, gend, eb, 0, pend, 362, 529)[2] == "LOST")
+    check("SAVE page not stored: LOST, never yes", C(4, gend, nb, 0, pend, 0, 529)[2] == "LOST")
+    check("the base's own entrance: same, never yes", C(4, gend, eb, 0, pend, 361, 361)[2] == "same")
+    check("no end state", C(4, gend, os.path.join(cl, "missing"), 0, pend, 361, 529)[2] == "-")
+
+    for f in fails:
+        print("FAIL: " + f)
+    print("SCENE SWEEP CHECK: %s %d cases" % ("FAIL" if fails else "PASS", cases))
+    sys.exit(1 if fails else 0)
+
+
+main()
