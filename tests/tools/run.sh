@@ -31,6 +31,7 @@ ta_case "docs tools" "tools/device-suite.sh" "tools/device-runall.sh"
 ta_case "docs app tools" "tools/perf-attribute.py"
 ta_case "docs tools" "tools/perf-check.sh"
 ta_case "docs tools" "tools/loop/loop.py" "tools/loop/start.sh"
+ta_case "docs tools" "tools/scene-sweep.py"
 ta_case "docs tools" "tools/faultbench.c" "tools/faultbench.sh"
 ta_case "recomp docs" "recomp/isa.cpp"
 ta_case "romtool recomp docs" "romtool/src/romtool.cpp"
@@ -799,6 +800,18 @@ if python3 tests/tools/stop-sweep-check.py "$FIX/stop-sweep" >"$FIX/stop-sweep.t
   echo "ok:   tools/stop-sweep.py static: $(tail -n 1 "$FIX/stop-sweep.txt" | sed 's/.*PASS //')"
 else
   echo "FAIL: the stop sweep check:"; sed 's/^/      /' "$FIX/stop-sweep.txt" | tail -n 12; fail=1
+fi
+
+# --- tools/scene-sweep.py (tests/tools/scene-sweep-check.py, ROADMAP item 132 sweep a) ---------
+# A synthetic ELF and savestate: each scene's first entrance from the entrance table, an image with
+# another table refused, the play state found by its two entries, the patch writing exactly the
+# trigger and the s16 entrance (a page the state did not store gets a record of its own), the
+# report grouping a stop over its frame numbers.
+if python3 tests/tools/scene-sweep-check.py "$FIX/scene-sweep" >"$FIX/scene-sweep.txt" 2>&1 &&
+   tail -n 1 "$FIX/scene-sweep.txt" | grep -q '^SCENE SWEEP CHECK: PASS [0-9]* cases$'; then
+  echo "ok:   tools/scene-sweep.py: $(tail -n 1 "$FIX/scene-sweep.txt" | sed 's/.*PASS //')"
+else
+  echo "FAIL: the scene sweep check:"; sed 's/^/      /' "$FIX/scene-sweep.txt" | tail -n 12; fail=1
 fi
 
 # tools/loop/start.sh against a fake tmux: a package dir with a space and a dot starts one session
