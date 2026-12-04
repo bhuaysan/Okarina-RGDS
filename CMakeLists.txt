@@ -164,6 +164,14 @@ target_compile_options(app_t_ontime PRIVATE -Wall -Wextra -Werror -fno-exception
 set_target_properties(app_t_ontime PROPERTIES OUTPUT_NAME t_ontime
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 
+# Aiming by motion's pure half (app/jni/motion_core.cpp, ROADMAP item 128), as build/app/t_motion.
+add_executable(app_t_motion tests/app/t_motion.cpp app/jni/motion_core.cpp)
+target_include_directories(app_t_motion PRIVATE app/jni)
+target_compile_options(app_t_motion PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+target_link_libraries(app_t_motion PRIVATE m)
+set_target_properties(app_t_motion PROPERTIES OUTPUT_NAME t_motion
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
 # The app's blit (app/jni/blit.h, round 149): its placement and its shaders run on the host's GLES
 # 3.2 and read back, as build/app/g_blit.
 add_executable(app_g_blit tests/app/g_blit.cpp)

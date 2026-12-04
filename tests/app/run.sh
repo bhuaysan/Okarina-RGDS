@@ -99,6 +99,16 @@ else
   echo "FAIL: t_chord (exit $tch):"; sed 's/^/      /' "$FIX/t_chord.txt" | tail -n 12; fail=1
 fi
 
+# --- ROADMAP item 128 (D42): aiming by motion's pure half (tests/app/t_motion.cpp over app/jni/motion_core.cpp)
+set +e
+timeout -s KILL 60 "$BUILD/app/t_motion" >"$FIX/t_motion.txt" 2>&1; tmo=$?
+set -e
+if [ "$tmo" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_motion.txt")" = "PASS motion" ]; then
+  echo "ok:   aiming by motion: 90 degrees about each axis within 2^-16 degree on jittered timestamps (yaw +Y, pitch +X, roll -Z), a biased noisy device at rest drifting under 0.5 degree in 60 s, a gap over 50 ms not integrated, the fraction carried, the wrap, sensitivity, inversion, enable (t_motion)"
+else
+  echo "FAIL: t_motion (exit $tmo):"; sed 's/^/      /' "$FIX/t_motion.txt" | tail -n 12; fail=1
+fi
+
 # --- round 151 (ROADMAP item 106, D31 part 1): the on-time count (tests/app/t_ontime.cpp over app/jni/ontime.h)
 set +e
 timeout -s KILL 60 "$BUILD/app/t_ontime" >"$FIX/t_ontime.txt" 2>&1; tot=$?

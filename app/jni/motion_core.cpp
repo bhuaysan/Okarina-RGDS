@@ -1,0 +1,136 @@
+// Aiming by motion, the app's pure half: motion_core.h says what it does and why.
+#include "motion_core.h"
+
+#include <math.h>
+#include <stdio.h>
+
+#include "../../runtime/shared/boundary.h"
+
+namespace motion {
+
+namespace {
+constexpr double kPi = 3.14159265358979323846;
+constexpr double kUnitsPerRad = 180.0 / kPi * double(boundary::kGyroUnitsPerDegree);
+double absd(double v) { return v < 0 ? -v : v; }
+}  // namespace
+
+Core::Core(const Config& cfg) : cfg_(cfg) {
+  for (int i = 0; i < 3; ++i) {
+    double s = cfg.enable ? kUnitsPerRad * double(cfg.sens_pct) / 100.0 : 0.0;
+    if (i < 2 && (cfg.invert >> i & 1u) != 0) s = -s;  // bit 0 yaw, bit 1 pitch
+    scale_[i] = s;
+  }
+  window_reset();
+}
+
+void Core::reanchor() {
+  anchored_ = false;
+  window_reset();
+}
+
+void Core::window_reset() {
+  win_n_ = 0;
+  win_acc_ = false;
+}
+
+double Core::degrees(int axis) const {
+  return (double(whole_[axis]) + frac_[axis]) / double(boundary::kGyroUnitsPerDegree);
+}
+
+void Core::accel(int64_t, const float a[3]) {
+  for (int i = 0; i < 3; ++i) grav_[i] = a[i];
+  if (win_n_ == 0) return;  // a window starts with a gyro event
+  if (!win_acc_) {
+    for (int i = 0; i < 3; ++i) acc_min_[i] = acc_max_[i] = a[i];
+    win_acc_ = true;
+    return;
+  }
+  for (int i = 0; i < 3; ++i) {
+    if (a[i] < acc_min_[i]) acc_min_[i] = a[i];
+    if (a[i] > acc_max_[i]) acc_max_[i] = a[i];
+    if (acc_max_[i] - acc_min_[i] > kStillAccelSpread) {  // the device moves: a new window
+      still_ = false;
+      window_reset();
+      return;
+    }
+  }
+}
+
+// A window of kStillNs has ended still: its mean is the bias, or moves it (motion_core.h).
+void Core::window_end() {
+  double mean[3];
+  bool near = true;
+  for (int i = 0; i < 3; ++i) {
+    mean[i] = win_sum_[i] / win_n_;
+    const double off = windows_ == 0 ? absd(mean[i]) : absd(mean[i] - bias_[i]);
+    near = near && off < (windows_ == 0 ? kFirstBiasMax : kTrackMax);
+  }
+  still_ = near;
+  if (near) {
+    const int n = windows_ + 1 < kTrackWindows ? windows_ + 1 : kTrackWindows;
+    for (int i = 0; i < 3; ++i) bias_[i] += (mean[i] - bias_[i]) / n;
+    ++windows_;
+  }
+  window_reset();
+}
+
+void Core::gyro(int64_t t, const float w[3]) {
+  ++events_;
+  const double raw[3] = {w[0], w[1], w[2]};
+  const int64_t dt = t - t_prev_;
+  if (!anchored_ || dt <= 0 || dt > kGapNs) {
+    ++gaps_;
+    window_reset();
+  } else {
+    // The trapezoid over (t_prev, t], both ends less the bias as it is now, in the player's axes.
+    const double sec = double(dt) * 1e-9;
+    for (int p = 0; p < 3; ++p) {
+      double rate = 0;
+      for (int s = 0; s < 3; ++s)
+        rate += kImuToPlayer[p][s] * ((w_prev_[s] + raw[s]) * 0.5 - bias_[s]);
+      const double units = rate * sec * scale_[p] + frac_[p];
+      const double whole = floor(units);
+      frac_[p] = units - whole;
+      whole_[p] += int64_t(whole);
+    }
+  }
+  anchored_ = true;
+  t_prev_ = t;
+  for (int i = 0; i < 3; ++i) w_prev_[i] = raw[i];
+
+  // The still window.
+  if (win_n_ > 0) {
+    for (int i = 0; i < 3; ++i) {
+      const double lo = raw[i] < win_min_[i] ? raw[i] : win_min_[i];
+      const double hi = raw[i] > win_max_[i] ? raw[i] : win_max_[i];
+      if (hi - lo > kStillGyroSpread) {  // the device turns: a new window from this event
+        still_ = false;
+        window_reset();
+        break;
+      }
+    }
+  }
+  if (win_n_ == 0) {
+    win_t0_ = t;
+    for (int i = 0; i < 3; ++i) win_sum_[i] = 0, win_min_[i] = win_max_[i] = raw[i];
+  }
+  for (int i = 0; i < 3; ++i) {
+    win_sum_[i] += raw[i];
+    if (raw[i] < win_min_[i]) win_min_[i] = raw[i];
+    if (raw[i] > win_max_[i]) win_max_[i] = raw[i];
+  }
+  ++win_n_;
+  if (t - win_t0_ >= kStillNs) window_end();
+}
+
+int Core::describe(char* out, size_t n, double rate_hz) const {
+  return snprintf(out, n,
+                  "gyro %.1f events/s, bias %+.5f %+.5f %+.5f rad/s (%s), %s, gravity %+.2f %+.2f "
+                  "%+.2f m/s^2, angles yaw %+.3f pitch %+.3f roll %+.3f deg, gaps %llu",
+                  rate_hz, bias_[0], bias_[1], bias_[2],
+                  windows_ == 0 ? "not yet estimated" : "estimated", still_ ? "still" : "moving",
+                  double(grav_[0]), double(grav_[1]), double(grav_[2]), degrees(0), degrees(1),
+                  degrees(2), (unsigned long long)gaps_);
+}
+
+}  // namespace motion

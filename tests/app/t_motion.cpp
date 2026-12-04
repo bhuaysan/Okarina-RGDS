@@ -1,0 +1,244 @@
+// Aiming by motion's pure half (app/jni/motion_core.cpp, ROADMAP item 128) on synthetic event
+// streams with jittered timestamps (5-12 ms apart, as the RG DS's gyro at about 148 Hz): a turn of
+// exactly 90 degrees about each axis gives 90 degrees within one unit (2^-16 degree) in the
+// player's axis the mapping names; a device at rest with a constant bias and noise drifts less
+// than 0.5 degree over 60 s after the bias's first estimate; a gap over 50 ms is not integrated, one
+// of 50 ms is; a turn far below a unit per event is not lost (the carried fraction); the words
+// wrap modulo 2^32 and their differences sum to the turn; the sensitivity, the inversion and
+// enable. Prints "PASS motion" or each failure.
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "../../runtime/shared/boundary.h"
+#include "motion_core.h"
+
+namespace {
+int failures = 0;
+void expect(bool ok, int line, const char* what) {
+  if (ok) return;
+  printf("FAIL line %d: %s\n", line, what);
+  ++failures;
+}
+#define EXPECT(c) expect((c), __LINE__, #c)
+
+constexpr double kPi = 3.14159265358979323846;
+constexpr double kUnit = 1.0 / double(boundary::kGyroUnitsPerDegree);  // degrees
+
+// A deterministic generator (an LCG; the test must be the same each run).
+struct Rng {
+  uint64_t s;
+  explicit Rng(uint64_t seed) : s(seed) {}
+  uint32_t next() {
+    s = s * 6364136223846793005ull + 1442695040888963407ull;
+    return uint32_t(s >> 33);
+  }
+  double uniform() { return (next() + 0.5) / 2147483648.0; }  // (0, 1)
+  double gauss() { return sqrt(-2 * log(uniform())) * cos(2 * kPi * uniform()); }
+  int64_t jitter_ns() { return 5'000'000 + int64_t(next() % 7'000'001); }  // 5-12 ms
+};
+
+// A turn about sensor axis `axis` totalling exactly `deg` degrees over about `sec` seconds, on
+// jittered timestamps; the rate is the same at every event, so the integral is rate * span.
+void turn(motion::Core& c, int axis, double deg, double sec, uint64_t seed, int64_t t0 = 1000) {
+  Rng r(seed);
+  int64_t ts[4096];
+  int n = 0;
+  for (int64_t t = t0; t - t0 < int64_t(sec * 1e9) && n < 4096; t += r.jitter_ns()) ts[n++] = t;
+  const double span = double(ts[n - 1] - ts[0]) * 1e-9;
+  float w[3] = {0, 0, 0};
+  w[axis] = float(deg * kPi / 180.0 / span);
+  for (int i = 0; i < n; ++i) c.gyro(ts[i], w);
+}
+
+bool near(double v, double want, double tol) { return fabs(v - want) <= tol; }
+}  // namespace
+
+int main() {
+  // Exactly 90 degrees about each sensor axis, jittered: yaw = +Y, pitch = +X, roll = -Z
+  // (motion_core.h, kImuToPlayer), within one unit; the other two axes not moved at all.
+  // The tolerance: the rate is a float, as the sensor's (2^-24 of 90 degrees is 0.35 units).
+  {
+    motion::Core c(motion::Config{});
+    turn(c, 1, 90.0, 1.5, 1);
+    EXPECT(near(c.degrees(0), 90.0, kUnit));
+    EXPECT(c.angle(1) == 0 && c.angle(2) == 0);
+    EXPECT(near(double(int32_t(c.angle(0))) * kUnit, 90.0, kUnit));
+  }
+  {
+    motion::Core c(motion::Config{});
+    turn(c, 0, 90.0, 1.5, 2);
+    EXPECT(near(c.degrees(1), 90.0, kUnit));
+    EXPECT(c.angle(0) == 0 && c.angle(2) == 0);
+  }
+  {
+    motion::Core c(motion::Config{});
+    turn(c, 2, 90.0, 1.5, 3);
+    EXPECT(near(c.degrees(2), -90.0, kUnit));
+    EXPECT(near(double(int32_t(c.angle(2))) * kUnit, -90.0, kUnit));
+    EXPECT(c.angle(0) == 0 && c.angle(1) == 0);
+  }
+
+  // At rest with a constant bias (the RG DS's -0.01 rad/s on one axis, smaller ones on the others)
+  // and noise (0.002 rad/s, the accelerometer's 0.02 m/s^2): the bias is estimated, and from that
+  // moment on the angles drift less than 0.5 degree over 60 s. Uncorrected it would be 34 degrees.
+  {
+    motion::Core c(motion::Config{});
+    Rng r(7);
+    const double b[3] = {-0.01, 0.004, 0.002};
+    const double g[3] = {-0.47, -0.65, 9.61};
+    int64_t t = 5000;
+    int64_t t_est = -1;
+    double at_est[3] = {0, 0, 0};
+    int64_t ta = t;
+    while (t_est < 0 || t - t_est < 60'000'000'000) {
+      float w[3];
+      for (int i = 0; i < 3; ++i) w[i] = float(b[i] + 0.002 * r.gauss());
+      c.gyro(t, w);
+      if (t_est < 0 && c.biased()) {
+        t_est = t;
+        for (int i = 0; i < 3; ++i) at_est[i] = c.degrees(i);
+      }
+      while (ta <= t) {  // the accelerometer at 100 Hz
+        float a[3];
+        for (int i = 0; i < 3; ++i) a[i] = float(g[i] + 0.02 * r.gauss());
+        c.accel(ta, a);
+        ta += 10'000'000;
+      }
+      t += r.jitter_ns();
+      if (t > 200'000'000'000) break;
+    }
+    EXPECT(t_est > 0 && t_est < 2'000'000'000);  // the first estimate within about 0.5 s
+    for (int i = 0; i < 3; ++i) {
+      const double drift = c.degrees(i) - at_est[i];
+      if (fabs(drift) >= 0.5) printf("  axis %d drifts %.3f degrees in 60 s\n", i, drift);
+      EXPECT(fabs(drift) < 0.5);
+      EXPECT(fabs(c.bias()[i] - b[i]) < 0.0005);
+    }
+    EXPECT(c.still());
+    EXPECT(near(c.gravity()[2], 9.61, 0.1));
+  }
+
+  // A turning device is not taken for a bias: a steady 1 rad/s yaw for 3 s leaves no estimate,
+  // and the turn is integrated in full.
+  {
+    motion::Core c(motion::Config{});
+    turn(c, 1, 3 * 180.0 / kPi, 3.0, 11);
+    EXPECT(!c.biased());
+    EXPECT(near(c.degrees(0), 3 * 180.0 / kPi, kUnit * 2));
+  }
+
+  // A gap: 1 rad/s about Y, events 10 ms apart, one gap of 100 ms: that interval is not integrated
+  // (the event after it only re-anchors); a gap of exactly 50 ms is.
+  static const int kGapMs[] = {100, 50};
+  for (const int gap_ms : kGapMs) {
+    motion::Core c(motion::Config{});
+    const float w[3] = {0, 1.0f, 0};
+    int64_t t = 0;
+    for (int i = 0; i <= 100; ++i, t += 10'000'000) c.gyro(t, w);       // 1.00 s
+    t += int64_t(gap_ms) * 1'000'000 - 10'000'000;                         // the gap
+    for (int i = 0; i <= 100; ++i, t += 10'000'000) c.gyro(t, w);       // 1.00 s more
+    const double want = (2.0 + (gap_ms == 50 ? 0.05 : 0.0)) * 180.0 / kPi;
+    if (!near(c.degrees(0), want, kUnit)) printf("  gap %d ms: %.6f, want %.6f\n", gap_ms, c.degrees(0), want);
+    EXPECT(near(c.degrees(0), want, kUnit));
+    EXPECT(c.gaps() == (gap_ms == 50 ? 1u : 2u));
+  }
+  // A time that goes back, and reanchor() (a pause): neither interval is integrated.
+  {
+    motion::Core c(motion::Config{});
+    const float w[3] = {0, 1.0f, 0};
+    c.gyro(100'000'000, w);
+    c.gyro(110'000'000, w);  // 10 ms
+    c.gyro(105'000'000, w);  // back: re-anchors
+    c.gyro(115'000'000, w);  // 10 ms
+    c.reanchor();
+    c.gyro(125'000'000, w);  // re-anchors
+    c.gyro(135'000'000, w);  // 10 ms
+    EXPECT(near(c.degrees(0), 0.03 * 180.0 / kPi, kUnit));
+    EXPECT(c.gaps() == 3);
+  }
+
+  // A turn of 0.3 units per event (far below the unit) for 10000 events: 3000 units, not 0 - the
+  // fraction is carried, never truncated away.
+  {
+    motion::Core c(motion::Config{});
+    const double rad_per_unit = kPi / 180.0 * kUnit;
+    const float w[3] = {0, float(0.3 * rad_per_unit / 0.01), 0};
+    // (the accelerometer shakes between the events, so no window is still and so steady a turn is
+    // not taken for the bias)
+    const float shake[2][3] = {{0, 0, 9.8f}, {0, 0, 10.5f}};
+    for (int i = 0; i <= 10000; ++i) {
+      c.gyro(int64_t(i) * 10'000'000, w);
+      c.accel(int64_t(i) * 10'000'000 + 1, shake[0]);
+      c.accel(int64_t(i) * 10'000'000 + 2, shake[1]);
+    }
+    EXPECT(!c.biased());
+    const double units = c.degrees(0) / kUnit;
+    if (!near(units, 3000.0, 1.0)) printf("  0.3 units per event: %.3f units\n", units);
+    EXPECT(near(units, 3000.0, 1.0));
+    EXPECT(near(double(c.angle(0)), 3000.0, 1.0));
+  }
+
+  // The wrap: 100 turns (36000 degrees, past 2^31 units = 32768 degrees) in 5 s: the word is the
+  // sum modulo 2^32 (negative as an int32 past 32768 degrees), and its differences between events
+  // (boundary::gyro_delta, the guest's) sum to the whole turn.
+  {
+    motion::Core c(motion::Config{});
+    const float w[3] = {0, float(36000.0 * kPi / 180.0 / 5.0), 0};
+    uint32_t before = c.angle(0);
+    int64_t sum = 0;
+    bool negative = false;
+    for (int i = 0; i <= 500; ++i) {
+      c.gyro(int64_t(i) * 10'000'000, w);
+      sum += boundary::gyro_delta(c.angle(0), before);
+      before = c.angle(0);
+      negative = negative || int32_t(c.angle(0)) < 0;
+    }
+    const double deg = c.degrees(0);
+    EXPECT(near(deg, 36000.0, 0.001));
+    EXPECT(negative);
+    EXPECT(c.angle(0) == uint32_t(uint64_t(int64_t(floor(deg / kUnit)))));
+    EXPECT(near(double(sum) * kUnit, deg, kUnit));
+  }
+
+  // The options: half the sensitivity is 45 degrees; bit 0 turns yaw the other way, bit 1 pitch,
+  // neither roll; disabled, nothing.
+  {
+    motion::Config cfg;
+    cfg.sens_pct = 50;
+    motion::Core c(cfg);
+    turn(c, 1, 90.0, 1.5, 4);
+    EXPECT(near(c.degrees(0), 45.0, kUnit));
+  }
+  for (uint32_t inv = 0; inv < 4; ++inv) {
+    motion::Config cfg;
+    cfg.invert = inv;
+    motion::Core c(cfg);
+    turn(c, 1, 90.0, 1.5, 5);
+    turn(c, 0, 90.0, 1.5, 6, 3'000'000'000);
+    turn(c, 2, 90.0, 1.5, 7, 6'000'000'000);
+    EXPECT(near(c.degrees(0), (inv & 1) ? -90.0 : 90.0, 2 * kUnit));
+    EXPECT(near(c.degrees(1), (inv & 2) ? -90.0 : 90.0, 2 * kUnit));
+    EXPECT(near(c.degrees(2), -90.0, 2 * kUnit));
+  }
+  {
+    motion::Config cfg;
+    cfg.enable = false;
+    motion::Core c(cfg);
+    turn(c, 1, 90.0, 1.5, 8);
+    EXPECT(c.angle(0) == 0 && c.angle(1) == 0 && c.angle(2) == 0);
+  }
+
+  // The log line's text.
+  {
+    motion::Core c(motion::Config{});
+    turn(c, 1, 90.0, 1.5, 9);
+    char line[512];
+    c.describe(line, sizeof line, 148.0);
+    EXPECT(strstr(line, "gyro 148.0 events/s, bias +0.00000 +0.00000 +0.00000 rad/s (not yet estimated)") == line);
+    EXPECT(strstr(line, "angles yaw +90.000 pitch +0.000 roll +0.000 deg, gaps 1") != nullptr);
+  }
+
+  if (failures == 0) printf("PASS motion\n");
+  return failures == 0 ? 0 : 1;
+}
