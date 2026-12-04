@@ -90,6 +90,9 @@ class Core {
   uint64_t gaps() const { return gaps_; }  // gyro events that only re-anchored (the first too)
   bool still() const { return still_; }    // the last window ended still
   uint64_t reacquired() const { return reacquired_; }
+  // Events with a NaN or an infinite value, dropped as if they had not come (a gyro event's gap
+  // then spans it: the next one is integrated from the event before, or re-anchors past kGapNs).
+  uint64_t dropped() const { return dropped_; }
 
   // The "motion:" log line's text after its prefix, given the gyro events a second.
   int describe(char* out, size_t n, double rate_hz) const;
@@ -112,7 +115,7 @@ class Core {
   int cand_n_ = 0;
   uint64_t reacquired_ = 0;  // times a candidate replaced the bias
   float grav_[3] = {0, 0, 0};
-  uint64_t events_ = 0, gaps_ = 0;
+  uint64_t events_ = 0, gaps_ = 0, dropped_ = 0;
   // The still window under way.
   int64_t win_t0_ = 0;
   int win_n_ = 0;

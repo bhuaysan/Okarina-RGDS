@@ -319,6 +319,29 @@ int main() {
     EXPECT(c.reacquired() == (turn_rate > 0.03 ? 0u : 1u));  // 0.05: refused by kBiasMax at once
   }
 
+  // Review 211: a NaN or an infinity in a gyro or accelerometer event is dropped. 1 rad/s about Y,
+  // events 10 ms apart for 1 s, every 10th gyro event NaN, Inf or -Inf on one axis, the
+  // accelerometer NaN between: the yaw is still 1 rad within one unit (a dropped event's 20 ms
+  // are integrated from the event before), pitch and roll 0, the bias still finite, and later
+  // events still move the angle.
+  {
+    motion::Core c(motion::Config{});
+    const float bad[3] = {NAN, INFINITY, -INFINITY};
+    for (int i = 0; i <= 100; ++i) {
+      float w[3] = {0, 1.0f, 0};
+      if (i % 10 == 5) w[i / 10 % 3] = bad[i / 10 % 3];
+      c.gyro(int64_t(i) * 10'000'000, w);
+      const float a[3] = {NAN, 0, 9.8f};
+      c.accel(int64_t(i) * 10'000'000 + 1, a);
+    }
+    if (!near(c.degrees(0), 180.0 / kPi, kUnit)) printf("  NaN/Inf events: yaw %.6f degrees\n", c.degrees(0));
+    EXPECT(near(c.degrees(0), 180.0 / kPi, kUnit));
+    EXPECT(c.angle(1) == 0 && c.angle(2) == 0);
+    EXPECT(c.dropped() == 10 + 101);
+    EXPECT(isfinite(c.bias()[0]) && isfinite(c.bias()[1]) && isfinite(c.bias()[2]));
+    EXPECT(isfinite(c.gravity()[0]));
+  }
+
   // The log line's text.
   {
     motion::Core c(motion::Config{});
