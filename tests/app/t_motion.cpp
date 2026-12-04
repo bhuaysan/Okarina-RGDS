@@ -319,6 +319,108 @@ int main() {
     EXPECT(c.reacquired() == (turn_rate > 0.03 ? 0u : 1u));  // 0.05: refused by kBiasMax at once
   }
 
+  // Falsify round 211 re-review: a well-supported bias is still replaced within kReacquireMax.
+  // The device at rest 150 s (offset -0.01 rad/s about Y: about 300 windows of support), then the
+  // sensor's offset steps to +0.005 (a temperature step) and it rests 90 s more: the new offset is
+  // the bias after at most 60 s of windows (one re-estimate), and over the last 20 s the angle
+  // moves less than 0.5 degree. Support-scaled alone, the need would be about 600 windows (300 s):
+  // the step would drift for the rest of a session.
+  {
+    motion::Core c(motion::Config{});
+    Rng r(23);
+    int64_t t = 1000;
+    double offset = -0.01;
+    auto step = [&]() {
+      const float w[3] = {float(0.002 * r.gauss()), float(offset + 0.002 * r.gauss()),
+                          float(0.002 * r.gauss())};
+      c.gyro(t, w);
+      const float a[3] = {float(0.02 * r.gauss()), float(0.02 * r.gauss()), float(9.81 + 0.02 * r.gauss())};
+      c.accel(t + 1, a);
+      t += r.jitter_ns();
+    };
+    while (t < 150'000'000'000) step();
+    EXPECT(fabs(c.bias()[1] + 0.01) < 0.0005 && c.reacquired() == 0);
+    offset = 0.005;
+    const int64_t t1 = t;
+    while (t - t1 < 70'000'000'000) step();
+    const double at70 = c.degrees(0);
+    while (t - t1 < 90'000'000'000) step();
+    const double drift = c.degrees(0) - at70;
+    if (fabs(drift) >= 0.5 || fabs(c.bias()[1] - 0.005) >= 0.001)
+      printf("  offset step after 150 s at rest: drift %.3f degrees in the last 20 s, bias %.5f, re-estimated %llu\n",
+             drift, c.bias()[1], (unsigned long long)c.reacquired());
+    EXPECT(c.reacquired() == 1);
+    EXPECT(fabs(c.bias()[1] - 0.005) < 0.001);
+    EXPECT(fabs(drift) < 0.5);
+  }
+
+  // Falsify round 211 re-review: a slow turn broken by short holds is never summed into a new
+  // bias. At rest 5 s (offset -0.01 rad/s about Y; about 10 windows of support), then 20 times
+  // 3 s of a slow yaw at 0.035 rad/s (0.025 as the sensor reads it: under kBiasMax, a possible
+  // bias; the step over kStillGyroSpread, so no window holds turn and rest) and a 0.7 s hold: each
+  // hold's window agrees with the bias and ends the candidate the turn's windows began (about 6,
+  // under the 21 needed), so no re-estimate though the turn's windows (about 120) outnumber twice
+  // the holds' and the rest's; the turns are integrated (120.3 degrees within 1) and the bias stays.
+  {
+    motion::Core c(motion::Config{});
+    Rng r(29);
+    int64_t t = 1000;
+    auto run = [&](double sec, double wy) {
+      const int64_t t0 = t;
+      while (t - t0 < int64_t(sec * 1e9)) {
+        const float w[3] = {float(0.002 * r.gauss()), float(-0.01 + wy + 0.002 * r.gauss()),
+                            float(0.002 * r.gauss())};
+        c.gyro(t, w);
+        const float a[3] = {float(0.02 * r.gauss()), float(0.02 * r.gauss()), float(9.81 + 0.02 * r.gauss())};
+        c.accel(t + 1, a);
+        t += r.jitter_ns();
+      }
+    };
+    run(5.0, 0.0);
+    const double d0 = c.degrees(0);
+    for (int i = 0; i < 20; ++i) run(3.0, 0.035), run(0.7, 0.0);
+    const double turned = c.degrees(0) - d0, want = 20 * 3.0 * 0.035 * 180.0 / kPi;
+    if (!near(turned, want, 1.0) || c.reacquired() != 0)
+      printf("  slow turns between rests: %.3f degrees, want %.3f, bias %.5f, re-estimated %llu\n", turned,
+             want, c.bias()[1], (unsigned long long)c.reacquired());
+    EXPECT(c.reacquired() == 0);
+    EXPECT(near(turned, want, 1.0));
+    EXPECT(fabs(c.bias()[1] + 0.01) < 0.0005);
+  }
+
+  // Falsify round 211 re-review: refused windows that disagree are not one candidate. After 5 s
+  // at rest (offset -0.01 rad/s), 20 times a slow pan of 3 s at +0.03 rad/s and 3 s at -0.015
+  // (0.02 and -0.025 as the sensor reads them: both under kBiasMax, both refused by the bias,
+  // 0.045 apart): each pan's windows (about 6, under the 21 needed) start a new candidate, so no
+  // re-estimate; the pans are integrated (51.6 degrees within 1). Averaged together they would
+  // make a bias of about -0.0025.
+  {
+    motion::Core c(motion::Config{});
+    Rng r(31);
+    int64_t t = 1000;
+    auto run = [&](double sec, double wy) {
+      const int64_t t0 = t;
+      while (t - t0 < int64_t(sec * 1e9)) {
+        const float w[3] = {float(0.002 * r.gauss()), float(-0.01 + wy + 0.002 * r.gauss()),
+                            float(0.002 * r.gauss())};
+        c.gyro(t, w);
+        const float a[3] = {float(0.02 * r.gauss()), float(0.02 * r.gauss()), float(9.81 + 0.02 * r.gauss())};
+        c.accel(t + 1, a);
+        t += r.jitter_ns();
+      }
+    };
+    run(5.0, 0.0);
+    const double d0 = c.degrees(0);
+    for (int i = 0; i < 20; ++i) run(3.0, 0.03), run(3.0, -0.015);
+    const double turned = c.degrees(0) - d0, want = 20 * 3.0 * 0.015 * 180.0 / kPi;
+    if (!near(turned, want, 1.0) || c.reacquired() != 0)
+      printf("  disagreeing pans: %.3f degrees, want %.3f, bias %.5f, re-estimated %llu\n", turned, want,
+             c.bias()[1], (unsigned long long)c.reacquired());
+    EXPECT(c.reacquired() == 0);
+    EXPECT(near(turned, want, 1.0));
+    EXPECT(fabs(c.bias()[1] + 0.01) < 0.0005);
+  }
+
   // Review 211: a NaN or an infinity in a gyro or accelerometer event is dropped. 1 rad/s about Y,
   // events 10 ms apart for 1 s, every 10th gyro event NaN, Inf or -Inf on one axis, the
   // accelerometer NaN between: the yaw is still 1 rad within one unit (a dropped event's 20 ms
