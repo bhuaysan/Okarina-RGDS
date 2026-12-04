@@ -194,9 +194,10 @@ void capture_dsp_end();
 // boundary::take_input: a button pressed and released since the last read is in it once),
 // *latched the sample's latch word as written (for the guest's check of the sample), *cpad the
 // circle pad (X s16 in bits 0-15, Y s16 in 16-31), gyro[0..2] the sample's accumulated angles
-// yaw, pitch, roll (round 210; boundary.h, "Motion").
+// yaw, pitch, roll (round 210; boundary.h, "Motion"), grav[0..2] the sample's gravity x, y, z
+// (round 214, the same section).
 bool capture_boundary_input(uint32_t* pad, uint32_t* latched, uint32_t* touch_xy,
-                            uint32_t* touch_down, uint32_t* cpad, uint32_t* gyro);
+                            uint32_t* touch_down, uint32_t* cpad, uint32_t* gyro, int32_t* grav);
 // --boundary (round 138): the app's system event (runtime/shared/boundary.h, "System events"),
 // as APT's notification: 1 (HOME_BUTTON_1) for HOME, 3 (SLEEP_QUERY) for SLEEP, the values of a
 // script's HOME and SLEEP lines; 0 when the app wrote none since the last one taken, without

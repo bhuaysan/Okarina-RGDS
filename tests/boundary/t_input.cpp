@@ -23,10 +23,13 @@
 //              through the latch, read by take_input); gyro_delta takes the turn modulo 2^32,
 //              across the wrap in both directions, and a sum of the deltas of a long walk over
 //              the wrap is the walk's whole turn.
+//     gravity  (round 214) the three gravity words at 0x124-0x12f, on the sample's cache line,
+//              go with the sample, signed, every bit (the latch and take_input), and a failed
+//              read keeps the gravity of the sample before.
 //   t_input live <file> <pad> <touch_xy> <touch_down> [cpad=<x>,<y>] [then=<pad>]
 //                [event=home|sleep ...] [later=<k>:home|sleep]
 //                [at=<k>:<pad>:<xy>:<down>:<x>,<y>[:<yaw>,<pitch>,<roll>] ...] [mark=<k> ...]
-//                [gyro=<yaw>,<pitch>,<roll>]
+//                [gyro=<yaw>,<pitch>,<roll>] [grav=<x>,<y>,<z>]
 //                -- <command...>
 //     the app's side for a guest program: creates the boundary file, writes one input sample
 //     (with the circle pad <x>, <y>; then, with then=, a second sample with the buttons <pad>,
@@ -36,7 +39,8 @@
 //     been read, at most 16, in rising <k>; each mark= a mark, send_mark, once frame <k> has been
 //     read, at most 8, in rising <k>; round 210: gyro= the first sample's accumulated angles, and
 //     an at= sample's after its circle pad, 0 when not given; each a signed or unsigned 32-bit
-//     value, written modulo 2^32), runs the command
+//     value, written modulo 2^32; round 214: grav= the first sample's gravity, and an at= sample's
+//     after its angles as a fourth group :<x>,<y>,<z>, 0 when not given), runs the command
 //     (the guest with --boundary <file>), reads and frees every frame it publishes until it ends,
 //     and prints "t_input: command exit <n>"; exits 0 when it could do that, 1 otherwise.
 #include "boundary.h"
@@ -77,17 +81,22 @@ Input make(uint32_t c) {
   in.gyro_yaw = c * 3266489917u ^ 0x0F0F0F0Fu;
   in.gyro_pitch = c * 668265263u ^ 0xF0F0F0F0u;
   in.gyro_roll = c * 374761393u ^ 0x69696969u;
+  in.grav_x = int32_t(c * 2246822507u ^ 0x13579BDFu);
+  in.grav_y = int32_t(c * 3266489909u ^ 0x2468ACE0u);
+  in.grav_z = int32_t(c * 2654435769u ^ 0x7E57C0DEu);
   return in;
 }
 bool consistent(const Input& in, uint32_t* c) {
   *c = in.pad | in.touch_xy << 12;
   if (in.pad == 0 && in.touch_xy == 0 && in.touch_down == 0 && in.cpad == 0 && in.pressed == 0 &&
-      in.gyro_yaw == 0 && in.gyro_pitch == 0 && in.gyro_roll == 0)
+      in.gyro_yaw == 0 && in.gyro_pitch == 0 && in.gyro_roll == 0 && in.grav_x == 0 &&
+      in.grav_y == 0 && in.grav_z == 0)
     return true;  // before the writer
   const Input want = make(*c);
   return in.pad == want.pad && in.touch_xy == want.touch_xy && in.touch_down == want.touch_down &&
          in.cpad == want.cpad && in.pressed == want.pressed && in.gyro_yaw == want.gyro_yaw &&
-         in.gyro_pitch == want.gyro_pitch && in.gyro_roll == want.gyro_roll;
+         in.gyro_pitch == want.gyro_pitch && in.gyro_roll == want.gyro_roll &&
+         in.grav_x == want.grav_x && in.grav_y == want.grav_y && in.grav_z == want.grav_z;
 }
 
 // latch: the app's writes and the guest's reads in one process, in a chosen order.
@@ -234,6 +243,36 @@ void gyro_tests(Control& c) {
   write_sample(c, l, in);
 }
 
+// gravity (round 214): the three words go with the sample, signed, every bit.
+void gravity_tests(Control& c) {
+  CHECK(offsetof(Control, input_grav_x) == 0x124 && offsetof(Control, input_grav_y) == 0x128 &&
+        offsetof(Control, input_grav_z) == 0x12c);
+  CHECK(offsetof(Control, input_grav_z) + 4 <= offsetof(Control, input_ack));
+  CHECK(offsetof(Control, input_grav_z) / 64 == offsetof(Control, input_seq) / 64);  // one line
+  CHECK(kGravityUnitsPerG == 512 && kGravityMax == 32767);
+  Latch l;
+  Reader r;
+  Input in;
+  in.grav_x = -kGravityMax, in.grav_y = kGravityMax, in.grav_z = INT32_MIN;
+  write_sample(c, l, in);
+  auto word = [](const int32_t& w) { return __atomic_load_n(&w, __ATOMIC_ACQUIRE); };
+  CHECK(word(c.input_grav_x) == -kGravityMax && word(c.input_grav_y) == kGravityMax &&
+        word(c.input_grav_z) == INT32_MIN);
+  take_input(c, r);
+  CHECK(r.last.grav_x == -kGravityMax && r.last.grav_y == kGravityMax && r.last.grav_z == INT32_MIN);
+  // A failed read (input_seq odd) keeps the gravity of the sample before.
+  in.grav_x = 1, in.grav_y = -512, in.grav_z = 7;
+  write_sample(c, l, in);
+  store(c.input_seq, load(c.input_seq) + 1);
+  take_input(c, r);
+  CHECK(r.last.grav_x == -kGravityMax && r.last.grav_y == kGravityMax && r.last.grav_z == INT32_MIN);
+  store(c.input_seq, load(c.input_seq) + 1);
+  take_input(c, r);
+  CHECK(r.last.grav_x == 1 && r.last.grav_y == -512 && r.last.grav_z == 7);
+  in = Input{};
+  write_sample(c, l, in);
+}
+
 void stick_tests() {
   CHECK(stick_cpad(0, 0) == 0);
   CHECK(stick_cpad(0.09f, 0) == 0 && stick_cpad(0.07f, -0.07f) == 0);   // inside the dead zone
@@ -255,8 +294,8 @@ int tests(const char* dir) {
   CHECK(offsetof(Control, input_seq) % 64 == 0 && offsetof(Control, input_seq) >= 0x084 + 60);
   // Round 103 (layout 4) adds the audio ring after the frame slots: they do not move; round 138
   // (layout 5) adds app_event in the control page, so nothing moves either; round 210 (layout 9)
-  // the angles into the input block's own padding.
-  CHECK(kLayoutVersion == 9 && sizeof(Control) == 0x1000 &&
+  // the angles into the input block's own padding, round 214 (layout 10) the gravity there too.
+  CHECK(kLayoutVersion == 10 && sizeof(Control) == 0x1000 &&
         kFileBytes == 0x1000 + 3 * (8u << 20) + 0x5000);
   char path[4096];
   snprintf(path, sizeof path, "%s/input.bin", dir);
@@ -269,7 +308,8 @@ int tests(const char* dir) {
   CHECK(slot(m, 0) == m.base + 0x1000 && slot(m, 1) == m.base + 0x1000 + (8u << 20));
   Input z;
   CHECK(read_input(*m.control, &z) && z.pad == 0 && z.touch_xy == 0 && z.touch_down == 0 &&
-        z.cpad == 0 && z.pressed == 0 && z.gyro_yaw == 0 && z.gyro_pitch == 0 && z.gyro_roll == 0);
+        z.cpad == 0 && z.pressed == 0 && z.gyro_yaw == 0 && z.gyro_pitch == 0 && z.gyro_roll == 0 &&
+        z.grav_x == 0 && z.grav_y == 0 && z.grav_z == 0);
 
   // tear: the child writes, this process reads.
   constexpr uint32_t kSamples = 2000000;
@@ -325,6 +365,7 @@ int tests(const char* dir) {
   stick_tests();
   event_tests(*m.control);
   gyro_tests(*m.control);
+  gravity_tests(*m.control);
   unlink(path);
   if (g_fail) return 1;
   printf("PASS input\n");
@@ -346,12 +387,14 @@ int live(int argc, char** argv) {
   long marks[8];
   uint32_t nmarks = 0;
   long long g0[3] = {0, 0, 0};
+  int v0[3] = {0, 0, 0};
   auto kind = [](const char* s) -> uint32_t {
     return strcmp(s, "home") == 0 ? kEventHome : strcmp(s, "sleep") == 0 ? kEventSleep : 0;
   };
   for (; dash < argc && strcmp(argv[dash], "--") != 0; ++dash) {
     if (sscanf(argv[dash], "cpad=%d,%d", &cx, &cy) == 2) continue;
     if (sscanf(argv[dash], "gyro=%lli,%lli,%lli", &g0[0], &g0[1], &g0[2]) == 3) continue;
+    if (sscanf(argv[dash], "grav=%d,%d,%d", &v0[0], &v0[1], &v0[2]) == 3) continue;
     if (strncmp(argv[dash], "then=", 5) == 0) {
       then = strtol(argv[dash] + 5, nullptr, 0);
       continue;
@@ -368,15 +411,18 @@ int live(int argc, char** argv) {
     unsigned apad = 0, axy = 0, adown = 0;
     int ax = 0, ay = 0;
     long long ag[3] = {0, 0, 0};
-    const int fields = nat < 16 ? sscanf(argv[dash], "at=%ld:%i:%i:%u:%d,%d:%lli,%lli,%lli", &ak, &apad,
-                                         &axy, &adown, &ax, &ay, &ag[0], &ag[1], &ag[2])
+    int av[3] = {0, 0, 0};
+    const int fields = nat < 16 ? sscanf(argv[dash], "at=%ld:%i:%i:%u:%d,%d:%lli,%lli,%lli:%d,%d,%d", &ak,
+                                         &apad, &axy, &adown, &ax, &ay, &ag[0], &ag[1], &ag[2],
+                                         &av[0], &av[1], &av[2])
                                 : 0;
-    if (fields == 6 || fields == 9) {
+    if (fields == 6 || fields == 9 || fields == 12) {
       at[nat].k = ak;
       at[nat].in.pad = apad, at[nat].in.touch_xy = axy, at[nat].in.touch_down = adown;
       at[nat].in.cpad = cpad_word(ax, ay);
       at[nat].in.gyro_yaw = uint32_t(ag[0]), at[nat].in.gyro_pitch = uint32_t(ag[1]);
       at[nat].in.gyro_roll = uint32_t(ag[2]);
+      at[nat].in.grav_x = av[0], at[nat].in.grav_y = av[1], at[nat].in.grav_z = av[2];
       ++nat;
       continue;
     }
@@ -404,6 +450,7 @@ int live(int argc, char** argv) {
   in.touch_down = uint32_t(strtoul(argv[5], nullptr, 0));
   in.cpad = cpad_word(cx, cy);
   in.gyro_yaw = uint32_t(g0[0]), in.gyro_pitch = uint32_t(g0[1]), in.gyro_roll = uint32_t(g0[2]);
+  in.grav_x = v0[0], in.grav_y = v0[1], in.grav_z = v0[2];
   Latch latch;
   write_sample(*m.control, latch, in);
   if (then >= 0) {

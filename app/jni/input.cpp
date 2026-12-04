@@ -74,11 +74,15 @@ void input_attach(boundary::Control* control) {
   g_control = control;
 }
 
-void input_gyro(uint32_t yaw, uint32_t pitch, uint32_t roll) {
-  publish([yaw, pitch, roll](boundary::Input& in) {
+void input_gyro(uint32_t yaw, uint32_t pitch, uint32_t roll, const int32_t grav[3]) {
+  const int32_t gx = grav[0], gy = grav[1], gz = grav[2];
+  publish([yaw, pitch, roll, gx, gy, gz](boundary::Input& in) {
     in.gyro_yaw = yaw;
     in.gyro_pitch = pitch;
     in.gyro_roll = roll;
+    in.grav_x = gx;
+    in.grav_y = gy;
+    in.grav_z = gz;
   });
 }
 

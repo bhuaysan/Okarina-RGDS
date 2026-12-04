@@ -466,6 +466,7 @@ starts with `#`, is skipped. Every other line is
 <frame> <buttons> TOUCH <x> <y>
 <frame> <buttons> CPAD <x> <y> TOUCH <x> <y>
 <frame> <buttons> [CPAD <x> <y>] GYRO <yaw> <pitch> <roll> [TOUCH <x> <y>]
+<frame> <buttons> [CPAD <x> <y>] [GYRO <yaw> <pitch> <roll>] GRAV <x> <y> <z> [TOUCH <x> <y>]
 ```
 
 - `<frame>`: a decimal number from 1 to 999999999, above the previous line's. Frame `k` is the
@@ -500,6 +501,16 @@ starts with `#`, is skipped. Every other line is
   entries when none has one); the value is the one whose turn in the game (S26's atan model) comes
   closest to what is pending, and that turn, not the value times 0.01 degree, leaves the carry.
   Turns while the game has it disabled are dropped, and so is the carry at its Enable.
+- `GRAV <x> <y> <z>` (round 214, optional, after one space, after `GYRO` and before `TOUCH`):
+  the device's gravity from the line's frame on, each axis an optional `-` and 1 to 5 decimal
+  digits within ±32767, in the units and frame of `runtime/shared/boundary.h` ("Motion": 512 a
+  g, x right, y up the lower screen, z out of it, the accelerometer's sense: lying flat is
+  `0 0 512`). Held like the circle pad; a line without it gives no gravity. With a gravity HID
+  writes one accelerometer entry each frame, enabled or not, in the game's axes (word 0 = x,
+  1 = -z, 2 = -y; `runtime/hle/ipc_hid.cpp` accel_frame), and signals the accelerometer's event
+  only while the game has it enabled; without one, as before round 214 (zeros, only while
+  enabled). The guest logs `guest: input frame <n> gravity <x> <y> <z>` where the gravity starts
+  or stops being given, with the script and the app's samples alike.
 
 **HOME and the shell (round 132).** A line can also be `<frame> HOME` or `<frame> SLEEP` (after
 an anchor `+<frames> HOME`, `+<frames> SLEEP`), nothing after the word. At that frame (like every
@@ -561,7 +572,7 @@ with `--input-script` or `--state-load`: a recording replays from the start; a s
 while it records goes on recording, docs/savestate.md) writes the input HID takes from the app's samples as a script of this
 section that replays it: a line at the first frame HID writes and at every frame whose buttons
 (the latch applied), circle pad, touch or gyroscope turn (round 210: the difference of the app's
-accumulated angles to those of the sample before, as `GYRO`) differ from the line before, the first with `TOUCH`
+accumulated angles to those of the sample before, as `GYRO`) or gravity (round 214, `GRAV`) differ from the line before, the first with `TOUCH`
 (`TOUCH up` when untouched: the app's samples write the touch section from the first frame on);
 the app's `HOME` or `SLEEP` at the frame APT took it, after that frame's line; every OpenFile of
 the save archive as an anchor `@ open /<name>`, written once a line follows it, the lines after

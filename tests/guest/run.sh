@@ -173,7 +173,7 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     printf '2 A\n2 B\n' >"$FIX/in-norise.txt"; printf '0 A\n' >"$FIX/in-zero.txt"
     printf '3 Z\n' >"$FIX/in-button.txt"; printf '3 A+A\n' >"$FIX/in-twice.txt"
     printf '3 A+\n' >"$FIX/in-plus.txt"; printf '3A\n' >"$FIX/in-space.txt"
-    printf '# nothing\n\n' >"$FIX/in-empty.txt"; printf '1 none\n2 A CPAD 1 -1 TOUCH 0 0\n3 none TOUCH 319 239\n4 B CPAD 1 1 GYRO -2147483648 2147483647 0 TOUCH 1 1\n5 none GYRO 7 -7 0\n' >"$FIX/in-ok.txt"
+    printf '# nothing\n\n' >"$FIX/in-empty.txt"; printf '1 none\n2 A CPAD 1 -1 TOUCH 0 0\n3 none TOUCH 319 239\n4 B CPAD 1 1 GYRO -2147483648 2147483647 0 TOUCH 1 1\n5 none GYRO 7 -7 0\n6 none GYRO 1 1 1 GRAV -32767 32767 0 TOUCH 2 2\n7 A GRAV 0 -512 5\n' >"$FIX/in-ok.txt"
     # Round 085, the circle pad: a value past the page's 156, no y, a word other than CPAD, a
     # second space, a sign without digits.
     printf '3 none CPAD 157 0\n' >"$FIX/in-cpadbig.txt"; printf '3 A CPAD 10\n' >"$FIX/in-cpadone.txt"
@@ -204,6 +204,13 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     printf '3 A GYRO 1  1 1\n' >"$FIX/in-gyrospace.txt"; printf '3 A GYRO 1 1 1 CPAD 1 1\n' >"$FIX/in-gyroorder.txt"
     printf '3 A TOUCH 1 1 GYRO 1 1 1\n' >"$FIX/in-gyroafter.txt"; printf '3 HOME GYRO 1 1 1\n' >"$FIX/in-gyrohome.txt"
     printf '3 A gyro 1 1 1\n' >"$FIX/in-gyrocase.txt"
+    # Round 214, the gravity: past +-32767 either way, two axes, six digits, a sign without
+    # digits, a '+', GRAV before GYRO or after TOUCH, after HOME.
+    printf '3 A GRAV 32768 0 0\n' >"$FIX/in-gravbig.txt"; printf '3 A GRAV 0 -32768 0\n' >"$FIX/in-gravsmall.txt"
+    printf '3 A GRAV 1 2\n' >"$FIX/in-gravtwo.txt"; printf '3 A GRAV 0 0 000001\n' >"$FIX/in-gravlong.txt"
+    printf '3 A GRAV - 0 0\n' >"$FIX/in-gravsign.txt"; printf '3 A GRAV +1 0 0\n' >"$FIX/in-gravplus.txt"
+    printf '3 A GRAV 1 1 1 GYRO 1 1 1\n' >"$FIX/in-gravorder.txt"; printf '3 A TOUCH 1 1 GRAV 1 1 1\n' >"$FIX/in-gravafter.txt"
+    printf '3 HOME GRAV 1 1 1\n' >"$FIX/in-gravhome.txt"
     printf '1 A TOUCH up\n4 B TOUCH 1 2\n4 HOME\n6 none\n@ open /a\n+1 A\n+1 SLEEP\n+2 none\n' >"$FIX/in-rec.txt"
     # Round 113, anchors: a relative line before any anchor, an absolute one after one, "+0", an
     # unknown kind, a name without '/', a '/' in an open name, "//" in a RomFS path, a script
@@ -227,7 +234,7 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     awk 'BEGIN { for (i = 1; i <= 60000; ++i) printf "%d %s CPAD %d -1\n", i, (i % 2 ? "A+B" : "none"), i % 150 }' >"$FIX/in-long.txt"
     head -c 16777216 /dev/zero | tr '\0' '#' >"$FIX/in-huge.txt"
     in_ok=1
-    for bad in missing norise zero button twice plus space empty cpadbig cpadone cpadword cpadspace cpadsign touchx touchy touchone touchorder touchneg touchlong touchtail homebutton homeplus sleeptouch homecase touchup touchup2 hometwo homeafter homeback gyrobig gyrosmall gyrotwo gyrolong gyrosign gyroplus gyrospace gyroorder gyroafter gyrohome gyrocase huge anrel anabs anzero ankind anslash andir antwo anend annone-tree anempty-tree anprefix-tree anlong-tree annorise; do
+    for bad in missing norise zero button twice plus space empty cpadbig cpadone cpadword cpadspace cpadsign touchx touchy touchone touchorder touchneg touchlong touchtail homebutton homeplus sleeptouch homecase touchup touchup2 hometwo homeafter homeback gyrobig gyrosmall gyrotwo gyrolong gyrosign gyroplus gyrospace gyroorder gyroafter gyrohome gyrocase gravbig gravsmall gravtwo gravlong gravsign gravplus gravorder gravafter gravhome huge anrel anabs anzero ankind anslash andir antwo anend annone-tree anempty-tree anprefix-tree anlong-tree annorise; do
       romfs_arg=""
       case $bad in
         missing|huge) want='cannot read the file, or it is not smaller than 16777216 bytes' ;;
@@ -263,7 +270,7 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
        [ "$g13" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-input-smoke.txt" &&
        [ "$g13l" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-input-long.txt" &&
        [ "$g13r" -eq 0 ] && grep -q '^guest: EXIT ExitProcess$' "$FIX/guest-input-rec.txt"; then
-      echo "ok:   guest refuses a bad or second --input-script (GYRO's included) and runs with a good one, 60000 lines (1.3 MB) long, and one with a record's TOUCH up and events in a line's frame"
+      echo "ok:   guest refuses a bad or second --input-script (GYRO's and GRAV's included) and runs with a good one, 60000 lines (1.3 MB) long, and one with a record's TOUCH up and events in a line's frame"
     else
       echo "FAIL: guest --input-script option (exit $g12, $g13, $g13l, $g13r)"; tail -n 2 "$FIX/guest-twoinput.txt" "$FIX/guest-input-smoke.txt" "$FIX/guest-input-long.txt" "$FIX/guest-input-rec.txt"; fail=1
     fi
@@ -422,6 +429,25 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
         echo "FAIL: $tname was not ended by --frames $n (exit $grc):"; grep -av '^svc ' "$FIX/guest-$tname.txt" | tail -5; fail=1
       fi
     done
+    # Falsification of round 214: a savestate of f_hid_accel_gravity saved at frame 2, inside its
+    # first GRAV line, loads into a run that still gives that gravity from frame 3 on
+    # (ipc_hid.cpp hid_state_load: script_held_gravity), and a script that differs from it only
+    # in one GRAV value is refused at the load (script_hash covers a line's gravity).
+    GS=$FIX/state-gravity; rm -rf "$GS"; mkdir -p "$GS"
+    sed 's/GRAV 100 -200 300/GRAV 100 -200 301/' tests/guest/f_hid_accel_gravity.input >"$GS/other.input"
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/f_hid_accel_gravity.elf" 30 "$FIX/guest/guest" --save-dir "$(save_dir f_hid_accel_gravity tests/guest/f_hid_accel_gravity.c)" --frames 12 --input-script tests/guest/f_hid_accel_gravity.input --state-save-at 2 "$GS/s2" >"$GS/save.txt" 2>&1; gs1=$?
+    sh tools/run-guest.sh "$FIX/guest/f_hid_accel_gravity.elf" 30 "$FIX/guest/guest" --save-dir "$(save_dir f_hid_accel_gravity tests/guest/f_hid_accel_gravity.c)" --frames 12 --input-script tests/guest/f_hid_accel_gravity.input --state-load "$GS/s2" >"$GS/load.txt" 2>&1; gs2=$?
+    sh tools/run-guest.sh "$FIX/guest/f_hid_accel_gravity.elf" 30 "$FIX/guest/guest" --save-dir "$(save_dir f_hid_accel_gravity tests/guest/f_hid_accel_gravity.c)" --frames 12 --input-script "$GS/other.input" --state-load "$GS/s2" >"$GS/other.txt" 2>&1; gs3=$?
+    set -e
+    if [ "$gs1" -eq 4 ] && grep -aq '^guest: STATE saved at frame 2 ' "$GS/save.txt" &&
+       [ "$gs2" -eq 4 ] && grep -aqx 'debug: PASS hid_accel_gravity' "$GS/load.txt" && ! grep -aq 'FAIL\|STOP' "$GS/load.txt" &&
+       [ "$gs3" -eq 2 ] && grep -aqx 'guest: FAIL state-load: the hid:USER record was saved with another --input-script' "$GS/other.txt"; then
+      echo "ok:   a savestate inside a GRAV line keeps its gravity at the load, and a script with another GRAV value is refused (falsify round 214)"
+    else
+      echo "FAIL: savestate of a GRAV script (save $gs1, load $gs2, other script $gs3):"
+      grep -a '^debug: \|^guest: \(STOP\|FAIL\|STATE\)' "$GS/save.txt" "$GS/load.txt" "$GS/other.txt" | tail -n 4; fail=1
+    fi
     # Round 113: f_input_anchor sees its two anchors at the frames its own requests name, once each.
     if [ "$(grep -a '^guest: input anchor' "$FIX/guest-f_input_anchor.txt" | tr '\n' '|')" = "guest: input anchor 1 open /anchor.bin at frame 6|guest: input anchor 2 romfs /dir/three.bin at frame 14|guest: input anchor 3 romfs /one.bin at frame 22|" ]; then
       echo "ok:   guest program f_input_anchor names its three anchors at frames 6, 14 and 22"
@@ -870,14 +896,16 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
     # Each sample breaks one rule of the boundary's input block (boundary.h, "Input") and nothing
     # else, so it kills the mutation that drops that one condition of ipc_hid.cpp's stop: (e) a
     # touch at y 240 (x in range); (f) "not down" that still carries a position; (g) pad bit 12;
-    # (h) touch_down 2.
+    # (h) touch_down 2; round 214: (k) a gravity word past +32767, (l) one past -32767.
     in88_ok=1
-    for c in e f g h; do
+    for c in e f g h k l; do
       case $c in
         e) smp="0x009 0x00F00010 1"; want_exit=3; want_stop="guest: STOP boundary input: pad 0x00000009 touch 1 at (16, 240) is not a sample the app writes"; want_in="" ;;
         f) smp="0x009 0x00C9007B 0"; want_exit=3; want_stop="guest: STOP boundary input: pad 0x00000009 touch 0 at (123, 201) is not a sample the app writes"; want_in="" ;;
         g) smp="0x1000 0 0"; want_exit=3; want_stop="guest: STOP boundary input: pad 0x00001000 touch 0 at (0, 0) is not a sample the app writes"; want_in="" ;;
         h) smp="0x009 0x00C9007B 2"; want_exit=3; want_stop="guest: STOP boundary input: pad 0x00000009 touch 2 at (123, 201) is not a sample the app writes"; want_in="" ;;
+        k) smp="0x009 0 0 grav=0,32768,0"; want_exit=3; want_stop="guest: STOP boundary input: gravity 0 32768 0 is not a sample the app writes"; want_in="" ;;
+        l) smp="0x009 0 0 grav=1,2,-32768"; want_exit=3; want_stop="guest: STOP boundary input: gravity 1 2 -32768 is not a sample the app writes"; want_in="" ;;
       esac
       set +e
       # shellcheck disable=SC2086
@@ -894,7 +922,7 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
       fi
     done
     if [ "$in88_ok" -eq 1 ]; then
-      echo "ok:   each rule of a bad input sample stops by name (y 240, a position while up, pad bit 12, touch_down 2)"
+      echo "ok:   each rule of a bad input sample stops by name (y 240, a position while up, pad bit 12, touch_down 2, a gravity word past +-32767)"
     fi
     # --- round 096 (docs/reviews/189): the app's circle pad and the latch of short presses -------
     # (i) B held, circle pad (-100, 120): the PAD entries hold the pad and its direction bits
@@ -984,15 +1012,20 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
     # the first sample only gives the angles to take differences to, then a yaw of -256 to 256
     # across the wrap (a turn of 512) and a pitch and roll turn: the guest's log names each turn at
     # its frame and its end at the next, the record holds them as " GYRO" lines, and the replay
-    # logs the same turns at the same frames. --record-input with --input-script is refused.
+    # logs the same turns at the same frames; (grav, round 214) the app's gravity (grav=, at=):
+    # given from the first frame, changed, none, given again: the log names where it starts and
+    # stops, the record holds the three gravities as " GRAV" lines, and the replay's hashes (which
+    # cover the accelerometer section) and gravity lines are the same. --record-input with
+    # --input-script is refused.
     rec_ok=1
     RC=$LV/rec; rm -rf "$RC"; mkdir -p "$RC"
-    for c in touch plain home gyro; do
+    for c in touch plain home gyro grav; do
       case $c in
         touch) prog=b_hid_record; n=40; smp="0x001 0 0 at=2:0x003:0x00640032:1:0,0 at=7:0x003:0x00780032:1:0,0 at=12:0x002:0:0:-100,120 at=17:0x002:0:0:50,-60 at=22:0:0:0:0,0" ;;
         plain) prog=b_hid_record; n=40; smp="0x001 0 0 at=5:0x002:0:0:-100,120 at=11:0x002:0:0:156,-156 at=16:0:0:0:0,0 mark=8 mark=14" ;;
         home) prog=b_apt_boundary; n=30; smp="0 0 0 event=home" ;;
         gyro) prog=b_hid_record; n=40; smp="0x001 0 0 gyro=-256,5,0 at=5:0x001:0:0:0,0:256,5,0 at=11:0x001:0:0:0,0:256,-65531,90 at=16:0:0:0:0,0:256,-65531,90" ;;
+        grav) prog=b_hid_record; n=40; smp="0x001 0 0 grav=0,0,512 at=5:0x001:0:0:0,0:0,0,0:0,356,368 at=11:0x001:0:0:0,0:0,0,0:0,0,0 at=16:0:0:0:0,0:0,0,0:-5,-512,7" ;;
       esac
       src=tests/guest/$prog.c
       set +e
@@ -1001,8 +1034,8 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
       sh tools/run-guest.sh "$FIX/guest/$prog.elf" 30 "$FIX/guest/guest" --save-dir "$(save_dir "$prog" "$src")" --frames "$n" --input-script "$RC/$c.input" >"$RC/$c-rep.txt" 2>&1; rrc=$?
       set -e
       dbg_a=$(grep -a '^debug: ' "$RC/$c-app.txt" | tr '\n' '|'); dbg_r=$(grep -a '^debug: ' "$RC/$c-rep.txt" | tr '\n' '|')
-      apt_a=$(grep -a '^guest: APT \|^guest: input frame [0-9]* gyro ' "$RC/$c-app.txt" | tr '\n' '|')
-      apt_r=$(grep -a '^guest: APT \|^guest: input frame [0-9]* gyro ' "$RC/$c-rep.txt" | tr '\n' '|')
+      apt_a=$(grep -a '^guest: APT \|^guest: input frame [0-9]* gyro \|^guest: input frame [0-9]* gravity ' "$RC/$c-app.txt" | tr '\n' '|')
+      apt_r=$(grep -a '^guest: APT \|^guest: input frame [0-9]* gyro \|^guest: input frame [0-9]* gravity ' "$RC/$c-rep.txt" | tr '\n' '|')
       form=1
       case $c in
         touch) [ "$(sed -n 2p "$RC/$c.input")" = "1 A TOUCH up" ] || form=0
@@ -1021,6 +1054,10 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
               [ "$turns" = "512 0 0|0 0 0|0 -65536 90|0 0 0|" ] &&
               [ "$(grep -c ' GYRO ' "$RC/$c.input")" -eq 2 ] && grep -q '^+\?[0-9]* A GYRO 512 0 0$' "$RC/$c.input" &&
               grep -q '^+\?[0-9]* A GYRO 0 -65536 90$' "$RC/$c.input" || form=0 ;;
+        grav) gravs=$(sed -n 's/^guest: input frame [0-9]* gravity //p' "$RC/$c-app.txt" | tr '\n' '|')
+              [ "$gravs" = "0 0 512|0 0 0|-5 -512 7|" ] && [ "$(grep -c ' GRAV ' "$RC/$c.input")" -eq 3 ] &&
+              grep -q '^1 A GRAV 0 0 512 TOUCH up$' "$RC/$c.input" && grep -q '^+\?[0-9]* A GRAV 0 356 368$' "$RC/$c.input" &&
+              grep -q '^+\?[0-9]* none GRAV -5 -512 7$' "$RC/$c.input" || form=0 ;;
       esac
       if [ "$arc" -ne 0 ] || ! grep -aqx "t_input: command exit 4" "$RC/$c-app.txt" || [ "$rrc" -ne 4 ] ||
          [ "$(tail -n 1 "$RC/$c.input")" != "# end at frame $n" ] || [ "$form" -ne 1 ] ||
@@ -1054,7 +1091,7 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
         { echo "FAIL: --gx-hash $v was not refused (exit $grc)"; rec_ok=0; fail=1; }
     done
     if [ "$rec_ok" -eq 1 ]; then
-      echo "ok:   --record-input writes what HID took from the app (buttons, circle pad, touch, HOME, save opens as anchors, marks as comments, the gyroscope's turns) and replays to the same HID bytes, APT notifications and turns; refused with --input-script; --gx-hash prints the command lists' fingerprint, the same in two runs"
+      echo "ok:   --record-input writes what HID took from the app (buttons, circle pad, touch, HOME, save opens as anchors, marks as comments, the gyroscope's turns, the gravity) and replays to the same HID bytes, APT notifications and turns; refused with --input-script; --gx-hash prints the command lists' fingerprint, the same in two runs"
     fi
     # Round 210: the gyroscope's log line comes where the turn starts or stops, not at a change
     # while it turns: f_hid_five_events.input turns from pair 2, turns otherwise at 4, stops at 5.

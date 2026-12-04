@@ -56,7 +56,9 @@
 // ask for the renderer's part of a state. See "Savestates" below. Round 210 (ROADMAP item 128,
 // D42, the integrator's approval under D21; layout version 9): three more words in the input
 // sample, the device's accumulated turn angles (0x118-0x123), for aiming by motion. See "Motion"
-// below.
+// below. Round 214 (ROADMAP item 133, the integrator's approval under D21; layout version 10):
+// three more words in the input sample, the device's gravity (0x124-0x12f), so that the game's
+// accelerometer correction keeps its "up" true. See "Motion" below.
 #ifndef RUNTIME_SHARED_BOUNDARY_H
 #define RUNTIME_SHARED_BOUNDARY_H
 
@@ -86,8 +88,8 @@ constexpr uint32_t kMagic = 0x4233544Fu;  // the bytes "OT3B" in file order (rev
 // 2: the input block (round 082); 3: stick, latch (096); 4: the audio ring (round 103);
 // 5: app_event (round 138); 6: app_mark (round 150); 7: a slot's publish_ns (round 153);
 // 8: savestates, first_frame and the state words (round 185); 9: the gyroscope's angles in the
-// input sample (round 210)
-constexpr uint32_t kLayoutVersion = 9;
+// input sample (round 210); 10: the gravity in the input sample (round 214)
+constexpr uint32_t kLayoutVersion = 10;
 constexpr uint32_t kPage = 0x1000;
 // The ring: one slot the guest writes, one the app renders, one ready (S11).
 constexpr uint32_t kFrameSlots = 3;
@@ -163,7 +165,10 @@ struct Control {              // offset 0, one page
   uint32_t input_gyro_yaw;    // 0x118 the device's accumulated turn angles ("Motion" below), in
   uint32_t input_gyro_pitch;  // 0x11c kGyroUnitsPerDegree units, each wrapping modulo 2^32
   uint32_t input_gyro_roll;   // 0x120 (round 210)
-  uint8_t pad3[0x140 - 0x124];
+  int32_t input_grav_x;       // 0x124 the device's gravity ("Motion" below), in kGravityUnitsPerG
+  int32_t input_grav_y;       // 0x128 units, in the lower panel's frame, each within
+  int32_t input_grav_z;       // 0x12c +-kGravityMax; all three 0: none (round 214)
+  uint8_t pad3[0x140 - 0x130];
   uint32_t input_ack;         // 0x140 guest: the input_seq of the last sample it read (round 096)
   uint8_t pad4[0x180 - 0x144];
   uint32_t app_event;         // 0x180 app: the newest system event in bits 0-7 (kEventHome,
@@ -237,6 +242,8 @@ static_assert(offsetof(Control, input_cpad) == 0x110 && offsetof(Control, input_
 static_assert(offsetof(Control, input_gyro_yaw) == 0x118 &&
               offsetof(Control, input_gyro_pitch) == 0x11c &&
               offsetof(Control, input_gyro_roll) == 0x120);
+static_assert(offsetof(Control, input_grav_x) == 0x124 && offsetof(Control, input_grav_y) == 0x128 &&
+              offsetof(Control, input_grav_z) == 0x12c);
 static_assert(offsetof(Control, input_ack) == 0x140 && offsetof(Control, app_event) == 0x180);
 static_assert(offsetof(Control, app_mark) == 0x1c0);
 static_assert(offsetof(Control, audio_written) == 0x200 && offsetof(Control, audio_read) == 0x240);
@@ -308,6 +315,9 @@ struct Input {
   uint32_t gyro_yaw = 0;    // the accumulated angles (round 210, "Motion" below)
   uint32_t gyro_pitch = 0;
   uint32_t gyro_roll = 0;
+  int32_t grav_x = 0;       // the gravity (round 214, "Motion" below); all 0: none
+  int32_t grav_y = 0;
+  int32_t grav_z = 0;
 };
 constexpr uint32_t kPadMask = 0xFFFu;  // the twelve buttons of "PAD State", bits 0-11
 constexpr uint32_t kTouchWidth = 320, kTouchHeight = 240;  // the 3DS bottom screen
@@ -339,6 +349,9 @@ inline void write_input(Control& c, const Input& in) {
   __atomic_store_n(&c.input_gyro_yaw, in.gyro_yaw, __ATOMIC_RELAXED);
   __atomic_store_n(&c.input_gyro_pitch, in.gyro_pitch, __ATOMIC_RELAXED);
   __atomic_store_n(&c.input_gyro_roll, in.gyro_roll, __ATOMIC_RELAXED);
+  __atomic_store_n(&c.input_grav_x, in.grav_x, __ATOMIC_RELAXED);
+  __atomic_store_n(&c.input_grav_y, in.grav_y, __ATOMIC_RELAXED);
+  __atomic_store_n(&c.input_grav_z, in.grav_z, __ATOMIC_RELAXED);
   __atomic_store_n(&c.input_seq, s + 2, __ATOMIC_RELEASE);
 }
 
@@ -357,6 +370,9 @@ inline bool read_input(const Control& c, Input* out, uint32_t tries = 64, uint32
     in.gyro_yaw = __atomic_load_n(&c.input_gyro_yaw, __ATOMIC_RELAXED);
     in.gyro_pitch = __atomic_load_n(&c.input_gyro_pitch, __ATOMIC_RELAXED);
     in.gyro_roll = __atomic_load_n(&c.input_gyro_roll, __ATOMIC_RELAXED);
+    in.grav_x = __atomic_load_n(&c.input_grav_x, __ATOMIC_RELAXED);
+    in.grav_y = __atomic_load_n(&c.input_grav_y, __ATOMIC_RELAXED);
+    in.grav_z = __atomic_load_n(&c.input_grav_z, __ATOMIC_RELAXED);
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
     const uint32_t s1 = __atomic_load_n(&c.input_seq, __ATOMIC_RELAXED);
     if (s0 == s1 && (s0 & 1) == 0) {
@@ -442,6 +458,21 @@ constexpr int32_t kGyroUnitsPerDegree = 1 << 16;
 
 // The turn from the angle `before` to the angle `now`, on one axis: the difference modulo 2^32.
 inline int32_t gyro_delta(uint32_t now, uint32_t before) { return int32_t(now - before); }
+
+// Gravity (round 214, ROADMAP item 133): the app also writes, with every sample, the gravity its
+// accelerometer reads, low-passed, so that the guest can give the game the direction of "down"
+// at all times. The vector is the accelerometer's own sense (`docs/reference/SensorEvent -
+// Android Developers.txt`, Sensor.TYPE_ACCELEROMETER: a device lying flat on a table reads
+// +9.81 on z), in the lower panel's frame: x to the right, y up the lower screen (away from the
+// player holding it), z out of the lower screen; kGravityUnitsPerG units, each word within
+// +-kGravityMax. All three words 0 is "no gravity": no accelerometer, aiming by motion off, or
+// no accelerometer event yet; the guest then writes what it wrote before round 214. A design
+// decision of round 214: 1/512 g is fine enough for the game, whose accelerometer reader scales
+// each unit by 1/512 (0x00301418, the float at 0x00301494) and takes 1 as one g (0x004367DC's
+// window 0.6-1.4; runtime/hle/ipc_hid.cpp, accel_frame), and coarse enough that a still device's noise rarely
+// changes a word; +-kGravityMax (64 g) holds any accelerometer's range.
+constexpr int32_t kGravityUnitsPerG = 512;
+constexpr int32_t kGravityMax = 32767;
 
 // --- system events (round 138, ROADMAP item 74) ----------------------------------------------
 // A 3DS tells an application when the user presses HOME or closes the shell, and the application

@@ -454,6 +454,91 @@ int main() {
     EXPECT(strstr(line, "angles yaw +90.000 pitch +0.000 roll +0.000 deg, gaps 1") != nullptr);
   }
 
+  // Gravity (ROADMAP item 133): none before the first accelerometer event; a still device held
+  // 44 degrees from flat (0, 6.77, 7.06) m/s^2 on jittered timestamps is round(v / 9.81 * 512)
+  // on each axis, in the sensor's own axes and sense (the lower panel's frame); lying flat
+  // (0, 0, 9.81) is exactly (0, 0, 512).
+  {
+    motion::Core c(motion::Config{});
+    int32_t g[3] = {1, 1, 1};
+    c.gravity_words(g);
+    EXPECT(g[0] == 0 && g[1] == 0 && g[2] == 0);
+    Rng r(21);
+    int64_t t = 1000;
+    for (int i = 0; i < 300; ++i, t += r.jitter_ns()) {
+      const float a[3] = {0.0f, 6.77f, 7.06f};
+      c.accel(t, a);
+    }
+    c.gravity_words(g);
+    EXPECT(g[0] == 0 && g[1] == int32_t(floor(double(6.77f) / 9.81 * 512 + 0.5)) &&
+           g[2] == int32_t(floor(double(7.06f) / 9.81 * 512 + 0.5)));
+    EXPECT(g[1] == 353 && g[2] == 368);
+    for (int i = 0; i < 300; ++i, t += r.jitter_ns()) {
+      const float a[3] = {0.0f, 0.0f, 9.81f};
+      c.accel(t, a);
+    }
+    c.gravity_words(g);
+    EXPECT(g[0] == 0 && g[1] == 0 && g[2] == 512);
+  }
+  // The low-pass: alpha = tau / (tau + dT) on the events' own times (tau 50 ms). From flat, a
+  // step to (0, 9.81, 0) every 5 ms: after 10 events (50 ms) y is 9.81 (1 - (50/55)^10) and z
+  // 9.81 (50/55)^10, each a word within one unit; one event of 5 g between still ones moves the
+  // output by 5 g x 5/55 only; a reanchor (a pause) takes the next event as it is; a time going
+  // back leaves the output as it was.
+  {
+    motion::Core c(motion::Config{});
+    const float flat[3] = {0.0f, 0.0f, 9.81f}, up[3] = {0.0f, 9.81f, 0.0f};
+    int64_t t = 1'000'000;
+    c.accel(t, flat);
+    int32_t g[3];
+    c.gravity_words(g);
+    EXPECT(g[0] == 0 && g[1] == 0 && g[2] == 512);   // the first event as it is
+    for (int i = 0; i < 10; ++i) c.accel(t += 5'000'000, up);
+    const double keep = pow(50.0 / 55.0, 10);
+    c.gravity_words(g);
+    if (!(fabs(g[1] - 512 * (1 - keep)) <= 1 && fabs(g[2] - 512 * keep) <= 1))
+      printf("  low-pass step: y %d z %d, want %.2f %.2f\n", g[1], g[2], 512 * (1 - keep), 512 * keep);
+    EXPECT(fabs(g[1] - 512 * (1 - keep)) <= 1 && fabs(g[2] - 512 * keep) <= 1);
+    for (int i = 0; i < 200; ++i) c.accel(t += 5'000'000, up);
+    c.gravity_words(g);
+    EXPECT(g[0] == 0 && g[1] == 512 && g[2] == 0);
+    const float shake[3] = {5 * 9.81f, 9.81f, 0.0f};
+    c.accel(t += 5'000'000, shake);
+    c.gravity_words(g);
+    EXPECT(g[0] == int32_t(floor(5.0 * 512 * 5 / 55 + 0.5)) && g[1] == 512);
+    const float back[3] = {0.0f, -9.81f, 0.0f};
+    c.accel(t - 1'000'000, back);                    // earlier than the last: no change
+    int32_t same[3];
+    c.gravity_words(same);
+    EXPECT(same[0] == g[0] && same[1] == g[1] && same[2] == g[2]);
+    c.reanchor();
+    c.accel(t += 5'000'000, flat);
+    c.gravity_words(g);
+    EXPECT(g[0] == 0 && g[1] == 0 && g[2] == 512);   // after a pause: its first event as it is
+  }
+  // The range: +-100 g is held at +-kGravityMax; enable off gives no gravity at all; the log
+  // line names what is sent.
+  {
+    motion::Core c(motion::Config{});
+    const float big[3] = {981.0f, -981.0f, 0.0f};
+    c.accel(1000, big);
+    int32_t g[3];
+    c.gravity_words(g);
+    EXPECT(g[0] == boundary::kGravityMax && g[1] == -boundary::kGravityMax && g[2] == 0);
+    motion::Config off;
+    off.enable = false;
+    motion::Core d(off);
+    const float flat[3] = {0.0f, 0.0f, 9.81f};
+    d.accel(1000, flat);
+    d.gravity_words(g);
+    EXPECT(g[0] == 0 && g[1] == 0 && g[2] == 0);
+    motion::Core e(motion::Config{});
+    e.accel(1000, flat);
+    char line[512];
+    e.describe(line, sizeof line, 148.0);
+    EXPECT(strstr(line, ", gravity sent 0 0 512") != nullptr);
+  }
+
   if (failures == 0) printf("PASS motion\n");
   return failures == 0 ? 0 : 1;
 }
