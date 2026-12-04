@@ -98,8 +98,8 @@ struct Options {
   char input[256];  // round 094: the guest's --input-script, a name in `files`; "" = none
   char fault[32];   // round 105: a start-up failure to force (run()), "" = none
   int place;        // round 155: the threads' placement for the whole run (--ei place, Place)
-  int lever;        // the guest's --lever mask (--ei lever, ROADMAP D39); 0: not passed
-  int native;       // --ei native: 1 the screens rendered at the panels' size, 2 at twice theirs (targets.h)
+  int lever;        // the guest's --lever mask (--ei lever, ROADMAP D39), resolved by resolve_lever; 0: not passed
+  int native;       // --ei native, resolved by resolve_native: 1 the screens rendered at the panels' size, 2 at twice theirs (targets.h)
   char state[64];   // --es state: the run starts from <files>/states/<state>; "" = from the start
 };
 
@@ -454,6 +454,11 @@ int64_t picture_spacing(unsigned lever) { return (lever & kGuestLeverDivider1) !
 // drawn on its whole surface (blit.h fill). One switch for both halves, so neither comes alone.
 constexpr unsigned kGuestLeverPanel = 1u << 3;
 bool top_fills_panel(unsigned lever) { return (lever & kGuestLeverPanel) != 0; }
+// ROADMAP D46 (the owner, 2026-12-03): the app's default is 2x with the top on the whole panel.
+// Main.java passes -1 for an extra that is not given; any value given replaces the default (an
+// explicit lever mask, 0 included, is the whole mask; an explicit native other than 1 and 2 is 1x).
+int resolve_lever(int given) { return given < 0 ? int(kGuestLeverPanel) : given; }
+int resolve_native(int given) { return given < 0 ? 2 : given; }
 
 // Which of `n` EGL configs, given as their R, G, B and A sizes in eglChooseConfig's order, the
 // window surfaces use: the first with 8-bit R, G and B and no alpha, else the first with 8-bit R,
@@ -3026,8 +3031,8 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
   g_opt.quiet_ms = quiet_ms;
   g_opt.skip = skip;
   g_opt.place = place & (kPlaceNice | kPlaceCores);  // round 155: Place bits, others ignored
-  g_opt.lever = lever;
-  g_opt.native = native_res;
+  g_opt.lever = resolve_lever(lever);
+  g_opt.native = resolve_native(native_res);
   g_opt.display[0] = top_display, g_opt.display[1] = bottom_display;
   // Round 150: R3's counter, hidden at the start, and never shown in a measurement run - unless
   // --ei counter 1 asks for it (the device run's fix brief: item 110's cost row is measured with

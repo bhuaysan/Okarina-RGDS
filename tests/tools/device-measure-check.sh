@@ -95,6 +95,7 @@ ck "END ok: guest.log pulled" $(grep -q 'guest: end' "$W/out1/sword-route-audio-
 ck "END ok: meta has commit and start temperature" $(grep -q 'commit=abc1234' "$W/out1/sword-route-audio-1.meta" && grep -q 'gpu_thermal_start=40.0' "$W/out1/sword-route-audio-1.meta"; echo $?)
 ck "verdicts printed" $(has "$W/o1" 'perf: END stub' && has "$W/o1" 'perf: CHECK stub same'; echo $?)
 ck "the profile's extras and a fresh save name reach am start" $(grep -q 'am start -n dev.oot3dnative.app/.Main --es image code.elf .*--es input sword.input .*--es save m' "$FAKE/calls.txt"; echo $?)
+ck "a profile whose rows are 1x names that picture (--ei native 0 --ei lever 0), after the app's default of D46, so --extra still wins" $(grep -q 'am start .*--es input sword.input .*--ei native 0 --ei lever 0 --es save m' "$FAKE/calls.txt"; echo $?)
 
 # 2. calls in order: three force-stops (ours, H11's two), wake, unlock, stayon; the restore last.
 C=$FAKE/calls.txt
