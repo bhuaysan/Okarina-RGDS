@@ -95,7 +95,7 @@ adb pull /data/misc/perfetto-traces/t.pftrace
   200 Hz, ~148 Hz observed, bias ~0.01 rad/s not removed by the driver) and `Accel Sensor` (≤ 100 Hz).
   The IMU sits in the **lower half**: gravity is the same with the lid fully open or at ~30°, and its
   axes are the lower panel's natural Android frame (flat: +Z up; play hold ~44°: +Y and +Z; standing
-  on the left edge: +X up). So player yaw = ∫ωy, pitch = ∫ωx, roll = −∫ωz (item 128, round 211).
+  on the left edge: +X up). Held like a 3DS (lower half facing up): yaw = ∫ωz, pitch = ∫ωx, roll = ∫ωy (owner test, round 213).
 
 ## Running the real program with `--romfs` (since round 029)
 

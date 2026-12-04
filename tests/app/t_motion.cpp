@@ -55,12 +55,12 @@ bool near(double v, double want, double tol) { return fabs(v - want) <= tol; }
 }  // namespace
 
 int main() {
-  // Exactly 90 degrees about each sensor axis, jittered: yaw = +Y, pitch = +X, roll = -Z
+  // Exactly 90 degrees about each sensor axis, jittered: yaw = +Z, pitch = +X, roll = +Y
   // (motion_core.h, kImuToPlayer), within one unit; the other two axes not moved at all.
   // The tolerance: the rate is a float, as the sensor's (2^-24 of 90 degrees is 0.35 units).
   {
     motion::Core c(motion::Config{});
-    turn(c, 1, 90.0, 1.5, 1);
+    turn(c, 2, 90.0, 1.5, 1);
     EXPECT(near(c.degrees(0), 90.0, kUnit));
     EXPECT(c.angle(1) == 0 && c.angle(2) == 0);
     EXPECT(near(double(int32_t(c.angle(0))) * kUnit, 90.0, kUnit));
@@ -73,9 +73,9 @@ int main() {
   }
   {
     motion::Core c(motion::Config{});
-    turn(c, 2, 90.0, 1.5, 3);
-    EXPECT(near(c.degrees(2), -90.0, kUnit));
-    EXPECT(near(double(int32_t(c.angle(2))) * kUnit, -90.0, kUnit));
+    turn(c, 1, 90.0, 1.5, 3);
+    EXPECT(near(c.degrees(2), 90.0, kUnit));
+    EXPECT(near(double(int32_t(c.angle(2))) * kUnit, 90.0, kUnit));
     EXPECT(c.angle(0) == 0 && c.angle(1) == 0);
   }
 
@@ -123,7 +123,7 @@ int main() {
   // and the turn is integrated in full.
   {
     motion::Core c(motion::Config{});
-    turn(c, 1, 3 * 180.0 / kPi, 3.0, 11);
+    turn(c, 2, 3 * 180.0 / kPi, 3.0, 11);
     EXPECT(!c.biased());
     EXPECT(near(c.degrees(0), 3 * 180.0 / kPi, kUnit * 2));
   }
@@ -140,11 +140,11 @@ int main() {
     for (int64_t t = 0; t <= 1'000'000'000 && n < 400; t += r.jitter_ns()) ts[n++] = t;
     double want_rad = 0;
     for (int i = 0; i < n; ++i) {
-      const float w[3] = {0, float(2.0 * double(ts[i]) * 1e-9), 0};
+      const float w[3] = {0, 0, float(2.0 * double(ts[i]) * 1e-9)};
       c.gyro(ts[i], w);
       // (the float rate, as the core sees it)
       if (i > 0) {
-        const double a = double(float(2.0 * double(ts[i - 1]) * 1e-9)), b = double(w[1]);
+        const double a = double(float(2.0 * double(ts[i - 1]) * 1e-9)), b = double(w[2]);
         want_rad += (a + b) * 0.5 * double(ts[i] - ts[i - 1]) * 1e-9;
       }
     }
@@ -155,7 +155,7 @@ int main() {
   }
 
   // Falsify round 211: a slow steady yaw after the bias is known is a turn, not bias. The device
-  // at rest (bias -0.01 rad/s about Y, noise 0.002, gravity still) for 15 s, then turning at
+  // at rest (bias -0.01 rad/s about Z, noise 0.002, gravity still) for 15 s, then turning at
   // 0.03 rad/s (1.7 degrees/s; every half second a still window, its mean 0.03 off the bias, over
   // kTrackMax) for 20 s: 34.38 degrees of yaw within 0.2 degree, and the bias where it was.
   {
@@ -163,30 +163,30 @@ int main() {
     Rng r(13);
     int64_t t = 1000;
     auto step = [&](double wy) {
-      const float w[3] = {float(0.002 * r.gauss()), float(-0.01 + wy + 0.002 * r.gauss()),
-                          float(0.002 * r.gauss())};
+      const float w[3] = {float(0.002 * r.gauss()), float(0.002 * r.gauss()),
+                          float(-0.01 + wy + 0.002 * r.gauss())};
       c.gyro(t, w);
       const float a[3] = {float(0.02 * r.gauss()), float(0.02 * r.gauss()), float(9.81 + 0.02 * r.gauss())};
       c.accel(t + 1, a);
       t += r.jitter_ns();
     };
     while (t < 15'000'000'000) step(0.0);
-    EXPECT(c.biased() && fabs(c.bias()[1] + 0.01) < 0.0005);
+    EXPECT(c.biased() && fabs(c.bias()[2] + 0.01) < 0.0005);
     const double d0 = c.degrees(0);
     const int64_t t1 = t;
     while (t - t1 < 20'000'000'000) step(0.03);
     const double turned = c.degrees(0) - d0, want = 0.03 * double(t - t1) * 1e-9 * 180.0 / kPi;
     if (!near(turned, want, 0.2)) printf("  slow yaw: %.3f degrees, want %.3f\n", turned, want);
     EXPECT(near(turned, want, 0.2));
-    EXPECT(fabs(c.bias()[1] + 0.01) < 0.0005);
+    EXPECT(fabs(c.bias()[2] + 0.01) < 0.0005);
   }
 
-  // A gap: 1 rad/s about Y, events 10 ms apart, one gap of 100 ms: that interval is not integrated
+  // A gap: 1 rad/s about Z, events 10 ms apart, one gap of 100 ms: that interval is not integrated
   // (the event after it only re-anchors); a gap of exactly 50 ms is.
   static const int kGapMs[] = {100, 50};
   for (const int gap_ms : kGapMs) {
     motion::Core c(motion::Config{});
-    const float w[3] = {0, 1.0f, 0};
+    const float w[3] = {0, 0, 1.0f};
     int64_t t = 0;
     for (int i = 0; i <= 100; ++i, t += 10'000'000) c.gyro(t, w);       // 1.00 s
     t += int64_t(gap_ms) * 1'000'000 - 10'000'000;                         // the gap
@@ -199,7 +199,7 @@ int main() {
   // A time that goes back, and reanchor() (a pause): neither interval is integrated.
   {
     motion::Core c(motion::Config{});
-    const float w[3] = {0, 1.0f, 0};
+    const float w[3] = {0, 0, 1.0f};
     c.gyro(100'000'000, w);
     c.gyro(110'000'000, w);  // 10 ms
     c.gyro(105'000'000, w);  // back: re-anchors
@@ -216,7 +216,7 @@ int main() {
   {
     motion::Core c(motion::Config{});
     const double rad_per_unit = kPi / 180.0 * kUnit;
-    const float w[3] = {0, float(0.3 * rad_per_unit / 0.01), 0};
+    const float w[3] = {0, 0, float(0.3 * rad_per_unit / 0.01)};
     // (the accelerometer shakes between the events, so no window is still and so steady a turn is
     // not taken for the bias)
     const float shake[2][3] = {{0, 0, 9.8f}, {0, 0, 10.5f}};
@@ -237,7 +237,7 @@ int main() {
   // (boundary::gyro_delta, the guest's) sum to the whole turn.
   {
     motion::Core c(motion::Config{});
-    const float w[3] = {0, float(36000.0 * kPi / 180.0 / 5.0), 0};
+    const float w[3] = {0, 0, float(36000.0 * kPi / 180.0 / 5.0)};
     uint32_t before = c.angle(0);
     int64_t sum = 0;
     bool negative = false;
@@ -260,25 +260,25 @@ int main() {
     motion::Config cfg;
     cfg.sens_pct = 50;
     motion::Core c(cfg);
-    turn(c, 1, 90.0, 1.5, 4);
+    turn(c, 2, 90.0, 1.5, 4);
     EXPECT(near(c.degrees(0), 45.0, kUnit));
   }
   for (uint32_t inv = 0; inv < 4; ++inv) {
     motion::Config cfg;
     cfg.invert = inv;
     motion::Core c(cfg);
-    turn(c, 1, 90.0, 1.5, 5);
+    turn(c, 2, 90.0, 1.5, 5);
     turn(c, 0, 90.0, 1.5, 6, 3'000'000'000);
-    turn(c, 2, 90.0, 1.5, 7, 6'000'000'000);
+    turn(c, 1, 90.0, 1.5, 7, 6'000'000'000);
     EXPECT(near(c.degrees(0), (inv & 1) ? -90.0 : 90.0, 2 * kUnit));
     EXPECT(near(c.degrees(1), (inv & 2) ? -90.0 : 90.0, 2 * kUnit));
-    EXPECT(near(c.degrees(2), -90.0, 2 * kUnit));
+    EXPECT(near(c.degrees(2), 90.0, 2 * kUnit));
   }
   {
     motion::Config cfg;
     cfg.enable = false;
     motion::Core c(cfg);
-    turn(c, 1, 90.0, 1.5, 8);
+    turn(c, 2, 90.0, 1.5, 8);
     EXPECT(c.angle(0) == 0 && c.angle(1) == 0 && c.angle(2) == 0);
   }
 
@@ -294,8 +294,8 @@ int main() {
     Rng r(17);
     int64_t t = 1000, ta = t;
     auto step = [&](double wy) {
-      const float w[3] = {float(0.002 * r.gauss()), float(wy + 0.002 * r.gauss()),
-                          float(0.002 * r.gauss())};
+      const float w[3] = {float(0.002 * r.gauss()), float(0.002 * r.gauss()),
+                          float(wy + 0.002 * r.gauss())};
       c.gyro(t, w);
       while (ta <= t) {
         const float a[3] = {float(0.02 * r.gauss()), float(0.02 * r.gauss()), float(9.8 + 0.02 * r.gauss())};
@@ -310,17 +310,17 @@ int main() {
     const double at10 = c.degrees(0);
     while (t - t1 < 60'000'000'000) step(0.0);
     const double drift = c.degrees(0) - at10;
-    if (fabs(drift) >= 0.5 || fabs(c.bias()[1]) >= 0.001)
+    if (fabs(drift) >= 0.5 || fabs(c.bias()[2]) >= 0.001)
       printf("  turn %.2f rad/s in the first window: drift %.3f degrees over 50 s at rest, bias %.5f, re-estimated %llu\n",
-             turn_rate, drift, c.bias()[1], (unsigned long long)c.reacquired());
+             turn_rate, drift, c.bias()[2], (unsigned long long)c.reacquired());
     EXPECT(fabs(drift) < 0.5);
-    EXPECT(fabs(c.bias()[1]) < 0.001);
+    EXPECT(fabs(c.bias()[2]) < 0.001);
     EXPECT(c.biased() && c.still());
     EXPECT(c.reacquired() == (turn_rate > 0.03 ? 0u : 1u));  // 0.05: refused by kBiasMax at once
   }
 
   // Falsify round 211 re-review: a well-supported bias is still replaced within kReacquireMax.
-  // The device at rest 150 s (offset -0.01 rad/s about Y: about 300 windows of support), then the
+  // The device at rest 150 s (offset -0.01 rad/s about Z: about 300 windows of support), then the
   // sensor's offset steps to +0.005 (a temperature step) and it rests 90 s more: the new offset is
   // the bias after at most 60 s of windows (one re-estimate), and over the last 20 s the angle
   // moves less than 0.5 degree. Support-scaled alone, the need would be about 600 windows (300 s):
@@ -331,31 +331,31 @@ int main() {
     int64_t t = 1000;
     double offset = -0.01;
     auto step = [&]() {
-      const float w[3] = {float(0.002 * r.gauss()), float(offset + 0.002 * r.gauss()),
-                          float(0.002 * r.gauss())};
+      const float w[3] = {float(0.002 * r.gauss()), float(0.002 * r.gauss()),
+                          float(offset + 0.002 * r.gauss())};
       c.gyro(t, w);
       const float a[3] = {float(0.02 * r.gauss()), float(0.02 * r.gauss()), float(9.81 + 0.02 * r.gauss())};
       c.accel(t + 1, a);
       t += r.jitter_ns();
     };
     while (t < 150'000'000'000) step();
-    EXPECT(fabs(c.bias()[1] + 0.01) < 0.0005 && c.reacquired() == 0);
+    EXPECT(fabs(c.bias()[2] + 0.01) < 0.0005 && c.reacquired() == 0);
     offset = 0.005;
     const int64_t t1 = t;
     while (t - t1 < 70'000'000'000) step();
     const double at70 = c.degrees(0);
     while (t - t1 < 90'000'000'000) step();
     const double drift = c.degrees(0) - at70;
-    if (fabs(drift) >= 0.5 || fabs(c.bias()[1] - 0.005) >= 0.001)
+    if (fabs(drift) >= 0.5 || fabs(c.bias()[2] - 0.005) >= 0.001)
       printf("  offset step after 150 s at rest: drift %.3f degrees in the last 20 s, bias %.5f, re-estimated %llu\n",
-             drift, c.bias()[1], (unsigned long long)c.reacquired());
+             drift, c.bias()[2], (unsigned long long)c.reacquired());
     EXPECT(c.reacquired() == 1);
-    EXPECT(fabs(c.bias()[1] - 0.005) < 0.001);
+    EXPECT(fabs(c.bias()[2] - 0.005) < 0.001);
     EXPECT(fabs(drift) < 0.5);
   }
 
   // Falsify round 211 re-review: a slow turn broken by short holds is never summed into a new
-  // bias. At rest 5 s (offset -0.01 rad/s about Y; about 10 windows of support), then 20 times
+  // bias. At rest 5 s (offset -0.01 rad/s about Z; about 10 windows of support), then 20 times
   // 3 s of a slow yaw at 0.035 rad/s (0.025 as the sensor reads it: under kBiasMax, a possible
   // bias; the step over kStillGyroSpread, so no window holds turn and rest) and a 0.7 s hold: each
   // hold's window agrees with the bias and ends the candidate the turn's windows began (about 6,
@@ -368,8 +368,8 @@ int main() {
     auto run = [&](double sec, double wy) {
       const int64_t t0 = t;
       while (t - t0 < int64_t(sec * 1e9)) {
-        const float w[3] = {float(0.002 * r.gauss()), float(-0.01 + wy + 0.002 * r.gauss()),
-                            float(0.002 * r.gauss())};
+        const float w[3] = {float(0.002 * r.gauss()), float(0.002 * r.gauss()),
+                            float(-0.01 + wy + 0.002 * r.gauss())};
         c.gyro(t, w);
         const float a[3] = {float(0.02 * r.gauss()), float(0.02 * r.gauss()), float(9.81 + 0.02 * r.gauss())};
         c.accel(t + 1, a);
@@ -382,10 +382,10 @@ int main() {
     const double turned = c.degrees(0) - d0, want = 20 * 3.0 * 0.035 * 180.0 / kPi;
     if (!near(turned, want, 1.0) || c.reacquired() != 0)
       printf("  slow turns between rests: %.3f degrees, want %.3f, bias %.5f, re-estimated %llu\n", turned,
-             want, c.bias()[1], (unsigned long long)c.reacquired());
+             want, c.bias()[2], (unsigned long long)c.reacquired());
     EXPECT(c.reacquired() == 0);
     EXPECT(near(turned, want, 1.0));
-    EXPECT(fabs(c.bias()[1] + 0.01) < 0.0005);
+    EXPECT(fabs(c.bias()[2] + 0.01) < 0.0005);
   }
 
   // Falsify round 211 re-review: refused windows that disagree are not one candidate. After 5 s
@@ -401,8 +401,8 @@ int main() {
     auto run = [&](double sec, double wy) {
       const int64_t t0 = t;
       while (t - t0 < int64_t(sec * 1e9)) {
-        const float w[3] = {float(0.002 * r.gauss()), float(-0.01 + wy + 0.002 * r.gauss()),
-                            float(0.002 * r.gauss())};
+        const float w[3] = {float(0.002 * r.gauss()), float(0.002 * r.gauss()),
+                            float(-0.01 + wy + 0.002 * r.gauss())};
         c.gyro(t, w);
         const float a[3] = {float(0.02 * r.gauss()), float(0.02 * r.gauss()), float(9.81 + 0.02 * r.gauss())};
         c.accel(t + 1, a);
@@ -415,13 +415,13 @@ int main() {
     const double turned = c.degrees(0) - d0, want = 20 * 3.0 * 0.015 * 180.0 / kPi;
     if (!near(turned, want, 1.0) || c.reacquired() != 0)
       printf("  disagreeing pans: %.3f degrees, want %.3f, bias %.5f, re-estimated %llu\n", turned, want,
-             c.bias()[1], (unsigned long long)c.reacquired());
+             c.bias()[2], (unsigned long long)c.reacquired());
     EXPECT(c.reacquired() == 0);
     EXPECT(near(turned, want, 1.0));
-    EXPECT(fabs(c.bias()[1] + 0.01) < 0.0005);
+    EXPECT(fabs(c.bias()[2] + 0.01) < 0.0005);
   }
 
-  // Review 211: a NaN or an infinity in a gyro or accelerometer event is dropped. 1 rad/s about Y,
+  // Review 211: a NaN or an infinity in a gyro or accelerometer event is dropped. 1 rad/s about Z,
   // events 10 ms apart for 1 s, every 10th gyro event NaN, Inf or -Inf on one axis, the
   // accelerometer NaN between: the yaw is still 1 rad within one unit (a dropped event's 20 ms
   // are integrated from the event before), pitch and roll 0, the bias still finite, and later
@@ -430,7 +430,7 @@ int main() {
     motion::Core c(motion::Config{});
     const float bad[3] = {NAN, INFINITY, -INFINITY};
     for (int i = 0; i <= 100; ++i) {
-      float w[3] = {0, 1.0f, 0};
+      float w[3] = {0, 0, 1.0f};
       if (i % 10 == 5) w[i / 10 % 3] = bad[i / 10 % 3];
       c.gyro(int64_t(i) * 10'000'000, w);
       const float a[3] = {NAN, 0, 9.8f};
@@ -440,14 +440,14 @@ int main() {
     EXPECT(near(c.degrees(0), 180.0 / kPi, kUnit));
     EXPECT(c.angle(1) == 0 && c.angle(2) == 0);
     EXPECT(c.dropped() == 10 + 101);
-    EXPECT(isfinite(c.bias()[0]) && isfinite(c.bias()[1]) && isfinite(c.bias()[2]));
+    EXPECT(isfinite(c.bias()[0]) && isfinite(c.bias()[2]) && isfinite(c.bias()[2]));
     EXPECT(isfinite(c.gravity()[0]));
   }
 
   // The log line's text.
   {
     motion::Core c(motion::Config{});
-    turn(c, 1, 90.0, 1.5, 9);
+    turn(c, 2, 90.0, 1.5, 9);
     char line[512];
     c.describe(line, sizeof line, 148.0);
     EXPECT(strstr(line, "gyro 148.0 events/s, bias +0.00000 +0.00000 +0.00000 rad/s (not yet estimated)") == line);

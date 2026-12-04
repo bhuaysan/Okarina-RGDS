@@ -39,14 +39,17 @@
 namespace motion {
 
 // ASSUMPTION: the IMU's axes are the lower panel's natural Android frame (X right, Y up the
-// screen, Z out of the screen; `SensorEvent - Android Developers.txt`, the coordinate system) and
-// the player holds the bottom half upright facing them; then turning left (counter-clockwise from
-// above) is +Y, the top edge coming towards the player (the view looks up) is +X, and clockwise as
-// the player sees it is -Z: yaw = wy, pitch = wx, roll = -wz. Flips if the owner's pose check
-// (the "motion:" log line's angles while turning the device each way) shows the IMU in the lid or
-// its axes swapped; this table is the one place to change.
+// screen, Z out of the screen; `SensorEvent - Android Developers.txt`, the coordinate system;
+// confirmed by the owner's pose check 2026-12-04: the IMU is in the lower half) and the player
+// holds the lower half as a 3DS's, its screen facing up towards them; then turning left
+// (counter-clockwise from above) is +Z, the top edge coming towards the player (the view looks
+// up) is +X and the right side going down is +Y: yaw = wz, pitch = wx, roll = wy. 3dbrew's HID
+// page names the ring's word 1 "Z/yaw": the 3DS's yaw is about its lower screen's normal. The
+// owner's test on the RG DS (2026-12-04) with yaw = wy turned the view by tilting, not by
+// turning. Flips if turning the device left turns the view right (then yaw = -wz and roll = -wy,
+// the other proper rotation); this table is the one place to change.
 // Rows: the player's yaw, pitch, roll; columns: the sensor's X, Y, Z.
-constexpr int kImuToPlayer[3][3] = {{0, 1, 0}, {1, 0, 0}, {0, 0, -1}};
+constexpr int kImuToPlayer[3][3] = {{0, 0, 1}, {1, 0, 0}, {0, 1, 0}};
 
 constexpr int64_t kGapNs = 50'000'000;     // a longer gap between gyro events is not integrated
 constexpr int64_t kStillNs = 500'000'000;  // a still window's length
