@@ -137,7 +137,8 @@ def read_exefs_file(path: Path, name: str) -> bytes | None:
         exefs = ncch + struct.unpack("<I", _read(f, ncch + 0x1A0, 4))[0] * MEDIA_UNIT
         header = _read(f, exefs, 0x200)
         for i in range(10):
-            if header[i * 16:i * 16 + 8].rstrip(b"\0") == name.encode():
-                off, size = struct.unpack_from("<II", header, i * 16 + 8)
+            off, size = struct.unpack_from("<II", header, i * 16 + 8)
+            # An entry of size 0 is an empty slot (romtool skips it the same way).
+            if size and header[i * 16:i * 16 + 8].rstrip(b"\0") == name.encode():
                 return _read(f, exefs + 0x200 + off, size)
     return None

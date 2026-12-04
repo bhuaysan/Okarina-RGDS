@@ -26,7 +26,7 @@ TPL_DIR=${BUILD:-build}/app-template
 TPL=$TPL_DIR/oot3d-template.apk
 stale=0
 [ -f "$TPL" ] || stale=1
-if [ "$stale" -eq 0 ] && [ -n "$(find app runtime/pica runtime/guest runtime/hle runtime/shared tools/build-guest.sh \
+if [ "$stale" -eq 0 ] && [ -n "$(find app runtime/pica runtime/guest runtime/hle runtime/shared tools/build-guest.sh builder/oot3d_builder/icon.py \
       -type f -newer "$TPL" -print -quit)" ]; then stale=1; fi
 if [ "$stale" -eq 1 ]; then
   sh app/build.sh --template "$TPL_DIR" >"$OUT/template-build.txt" 2>&1 ||
