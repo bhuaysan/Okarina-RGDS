@@ -35,7 +35,7 @@ set +e
 timeout -s KILL 60 "$BUILD/boundary/t_input" "$FIX/boundary" >"$FIX/boundary/t_input.txt" 2>&1; tin=$?
 set -e
 if [ "$tin" -eq 0 ] && [ "$(tail -n 1 "$FIX/boundary/t_input.txt")" = "PASS input" ]; then
-  echo "ok:   the boundary's input block: layout, no torn sample, no wait, the latch, the stick, the app's system event (t_input)"
+  echo "ok:   the boundary's input block: layout, no torn sample, no wait, the latch, the stick, the app's system event, the angles and (round 214) the gravity with the sample (t_input)"
 else
   echo "FAIL: t_input (exit $tin):"; sed 's/^/      /' "$FIX/boundary/t_input.txt"; fail=1
 fi
