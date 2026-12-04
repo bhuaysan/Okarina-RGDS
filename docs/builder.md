@@ -106,3 +106,27 @@ Differs from the design above:
 - The hand-built path is `tests/app/hand-build-apk.sh <template> <code.elf> <romfs.bin>
   <settings.properties> <out.apk>` (zip, `zip -0` for `romfs.bin`, zipalign, apksigner with the
   SDK's debug key), tested by `tests/app/check-template.sh` with synthetic data.
+
+## Slice 2 built (round 221)
+
+`builder/oot3d_builder/` (`python3 builder/oot3d-builder build …` in a checkout; `pyproject.toml`
+for an install). Differs from or adds to the design above:
+
+- The dump is checked in `rom.py` before romtool runs: NCSD magic, product code `CTR-P-AQEE`,
+  the exheader hash (an encrypted dump is named so), the revision as NCSD title version 16
+  (ASSUMPTION, read on both Rev 1 cards). Then `romtool verif`, `elf`, `romfs-range`. The RomFS is
+  never copied to a file: `romfs.bin` is streamed from the dump's range into the zip.
+- Zip64 is refused, not written (v2 wants the end record right after the central directory); the
+  game's APK is ~474 MB. STORED entries are 4-aligned, `.so` 4096 (the RG DS's page).
+- The key and its self-signed certificate share one file, `signing-key.pem`, in
+  `OOT3D_BUILDER_HOME` or the platform's config directory (`~/.config/oot3d-builder/` on Linux);
+  it is made once (a hard link, or O_EXCL where there are none) and never replaced, a damaged one
+  stops the build.
+- The APK is written beside the output and renamed into place only once signed; the output never
+  replaces the dump, the template or the key. The same inputs and key give the same bytes.
+- Defaults without `--template`/`--romtool`: `build/template/oot3d-template.apk` and
+  `build/romtool` of the checkout (romtool on PATH otherwise).
+- Settings: `--resolution 2x|native|1x`, `--panel/--no-panel`, `--hud/--no-hud` (the 1:1 HUD
+  without the panel is refused), `--sound`, `--gyro`, `--gyro-sens 1-1000`, `--gyro-invert
+  none|yaw|pitch|both`, `--counter`; all seven keys are always written.
+- Tests: `tests/builder/` (area `builder`, needs the SDK's apksigner and zipalign).
