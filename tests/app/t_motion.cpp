@@ -128,6 +128,59 @@ int main() {
     EXPECT(near(c.degrees(0), 3 * 180.0 / kPi, kUnit * 2));
   }
 
+  // Falsify round 211: the trapezoid. A rate rising linearly in time (0 to 2 rad/s over 1 s about
+  // Y, sampled at each jittered event time) turns exactly 1 rad (the trapezoid is exact for a
+  // straight line; within 2 units, the rates being floats); the rectangle rule on either end would
+  // be off by half the sum of the squared steps, about 0.5 degree.
+  {
+    motion::Core c(motion::Config{});
+    Rng r(21);
+    int64_t ts[400];
+    int n = 0;
+    for (int64_t t = 0; t <= 1'000'000'000 && n < 400; t += r.jitter_ns()) ts[n++] = t;
+    double want_rad = 0;
+    for (int i = 0; i < n; ++i) {
+      const float w[3] = {0, float(2.0 * double(ts[i]) * 1e-9), 0};
+      c.gyro(ts[i], w);
+      // (the float rate, as the core sees it)
+      if (i > 0) {
+        const double a = double(float(2.0 * double(ts[i - 1]) * 1e-9)), b = double(w[1]);
+        want_rad += (a + b) * 0.5 * double(ts[i] - ts[i - 1]) * 1e-9;
+      }
+    }
+    const double want = want_rad * 180.0 / kPi;
+    if (!near(c.degrees(0), want, 2 * kUnit)) printf("  ramp: %.6f degrees, want %.6f\n", c.degrees(0), want);
+    EXPECT(near(c.degrees(0), want, 2 * kUnit));
+    EXPECT(near(want_rad, double(ts[n - 1] * 1e-9) * double(ts[n - 1] * 1e-9), 1e-6));
+  }
+
+  // Falsify round 211: a slow steady yaw after the bias is known is a turn, not bias. The device
+  // at rest (bias -0.01 rad/s about Y, noise 0.002, gravity still) for 15 s, then turning at
+  // 0.03 rad/s (1.7 degrees/s; every half second a still window, its mean 0.03 off the bias, over
+  // kTrackMax) for 20 s: 34.38 degrees of yaw within 0.2 degree, and the bias where it was.
+  {
+    motion::Core c(motion::Config{});
+    Rng r(13);
+    int64_t t = 1000;
+    auto step = [&](double wy) {
+      const float w[3] = {float(0.002 * r.gauss()), float(-0.01 + wy + 0.002 * r.gauss()),
+                          float(0.002 * r.gauss())};
+      c.gyro(t, w);
+      const float a[3] = {float(0.02 * r.gauss()), float(0.02 * r.gauss()), float(9.81 + 0.02 * r.gauss())};
+      c.accel(t + 1, a);
+      t += r.jitter_ns();
+    };
+    while (t < 15'000'000'000) step(0.0);
+    EXPECT(c.biased() && fabs(c.bias()[1] + 0.01) < 0.0005);
+    const double d0 = c.degrees(0);
+    const int64_t t1 = t;
+    while (t - t1 < 20'000'000'000) step(0.03);
+    const double turned = c.degrees(0) - d0, want = 0.03 * double(t - t1) * 1e-9 * 180.0 / kPi;
+    if (!near(turned, want, 0.2)) printf("  slow yaw: %.3f degrees, want %.3f\n", turned, want);
+    EXPECT(near(turned, want, 0.2));
+    EXPECT(fabs(c.bias()[1] + 0.01) < 0.0005);
+  }
+
   // A gap: 1 rad/s about Y, events 10 ms apart, one gap of 100 ms: that interval is not integrated
   // (the event after it only re-anchors); a gap of exactly 50 ms is.
   static const int kGapMs[] = {100, 50};
