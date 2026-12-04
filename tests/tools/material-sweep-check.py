@@ -133,8 +133,7 @@ def main():
     model = cmb()
     want = {
         "0": ("OK", "OK"),
-        "1": ("pica: STOP TEXENV0_SOURCE (0x0C0) reads the lighting's primary colour: not "
-              "implemented",) * 2,
+        "1": ("OK", "OK"),   # lit, stage 0 reads source 1: the judge's ambient-only lights
         "2": ("pica: STOP TEXENV2_SOURCE (0x0D0) with lighting off reaches the alpha test or "
               "the blend's colour",) * 2,
         "3": ("pica: STOP BLEND_FUNC (0x101)",) * 2,

@@ -1,6 +1,8 @@
 // Fragment lighting through the renderer (runtime/pica/lighting.h, replay/pipeline.cpp; ROADMAP
 // item 136): a draw with lighting on whose stage 0 reads source 1 (the fragment primary colour)
-// stops by name with its reason in the STOP line, and writes nothing. The setup is g_lightzero's
+// is drawn with source 1 the global plus the enabled lights' ambient colours, clamped, alpha 1;
+// the pixels are pinned by hand and equal combiner_run()'s colour. What is not implemented stops
+// by name with its reason in the STOP line, and writes nothing. The setup is g_lightzero's
 // (a quad over a 16x16 RGBA8 target, texcoords 0..1 from the colour attribute, an 8x8 RGBA8
 // texture we wrote, nearest), with lighting on: lights 0 and 1, ambient only.
 #include <GLES3/gl32.h>
@@ -21,7 +23,7 @@ uint8_t fcram[pipeline::Pipeline::kFcramBytes];
 
 uint8_t* mem(uint32_t pa) { return vram + (pa - pica::kVramPhysical); }
 
-constexpr uint32_t kRamp = 0x18040000;
+constexpr uint32_t kRamp = 0x18040000, kBlack = 0x18041000;
 void fill(uint32_t pa, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
   for (uint32_t y = 0; y < 8; ++y)
     for (uint32_t x = 0; x < 8; ++x) {
@@ -103,6 +105,7 @@ int main() {
                             {1, 1, -0.5f, 1, 1, 1, 0, 1}, {-1, 1, -0.5f, 1, 0, 1, 0, 1}};
   memcpy(mem(0x18010200), quad, sizeof quad);
   fill(kRamp, 0x40, 0x50, 0x60, 0x70);
+  fill(kBlack, 0, 0, 0, 0x80);
   targets::Targets tg(vram);
   pipeline::Pipeline p(tg, vram, fcram);
   // The buffer filled with the plain texture first: what a draw that is not done leaves.
@@ -151,14 +154,80 @@ int main() {
                   "TEXENV0_SOURCE (0x0C0) reads the lighting's secondary colour: not "
                   "implemented"));
   }
-  // Ambient only: let through by the lighting, stopped at stage 0 (no primary colour yet).
-  plain();
-  {
+  // Drawn. Each case: registers over the setup, the pixel every fragment writes (by hand: the
+  // 8-bit colour sums, clamped at 0xFF, times the texel 0x40, 0x50, 0x60 of alpha 0x70, the GL
+  // write rounding to nearest), checked also against combiner_run() on the decoded combiner.
+  const struct {
+    const char* what;
+    uint32_t regs[6][2];  // {0, 0}: none
+    uint8_t want[4];
+  } drawn[] = {
+      // Two lights 0, 1 (the setup), ambient 0x5A, 0x88, 0x8D each, the global 0: R 0xB4; G
+      // 0x110 and B 0x11A saturate. 0xB4 x 0x40 / 0xFF = 45.2; G, B the texel's.
+      {"two lights, G and B saturating", {}, {45, 0x50, 0x60, 0x70}},
+      // One light (NUM_LIGHTS 0), the global 0x10 each: 0x6A, 0x98, 0x9D; x 0x40, 0x50, 0x60 /
+      // 0xFF = 26.6, 47.7, 59.1.
+      {"one light over the global", {{0x1C2, 0}, {0x1C0, 0x01004010}}, {27, 48, 59, 0x70}},
+      // Three lights in the order 7, 2, 4 (PERMUTATION 0x427), their ambients R 0x20 B 0x10;
+      // R 0x10 G 0x30; 0x08 each; light 0 (0x5A, 0x88, 0x8D) not enabled: 0x38, 0x38, 0x18;
+      // 14.05, 17.6, 9.04.
+      {"three lights by the permutation",
+       {{0x1C2, 2}, {0x1D9, 0x427}, {0x1B3, 0x02000010}, {0x163, 0x0100C000},
+        {0x183, 0x00802008}},
+       {14, 18, 9, 0x70}},
+      // The global ambient alone counts (0x80, 0x40, 0x20; both lights' ambients 0): 32.1,
+      // 20.1, 12.05.
+      {"the global ambient, lights at 0", {{0x1C0, 0x08010020}, {0x143, 0}, {0x153, 0}},
+       {32, 20, 12, 0x70}},
+      // The alpha from source 1 too (stage 0 alpha Modulate(source 1, texture 0)): 1.0 x 0x70.
+      {"alpha Modulate(source 1, texture 0)", {{0x0C0, 0x0E310E31}, {0x0C2, 0x00010001}},
+       {45, 0x50, 0x60, 0x70}},
+  };
+  for (const auto& k : drawn) {
+    plain();
     pica::Gpu g;
     setup(g, p, true);
+    for (const auto& r : k.regs)
+      if (r[0] != 0) put(g, r[0], r[1]);
+    // The reference: combiner_run() on the decoded combiner, the texel and the vertex colour
+    // (texcoords, unread by stage 0), rounded as GL writes it.
+    pica::Combiner c;
+    CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && c.lit);
+    const float texel[3][4] = {{0x40 / 255.0f, 0x50 / 255.0f, 0x60 / 255.0f, 0x70 / 255.0f}};
+    const float primary[4] = {0, 0, 0, 1};
+    float ref[4];
+    pica::combiner_run(c, primary, texel, ref);
+    bool same = true;
+    for (uint32_t n = 0; n < 4; ++n) same &= uint8_t(ref[n] * 255.0f + 0.5f) == k.want[n];
+    if (!same) printf("%s: combiner_run %f %f %f %f\n", k.what, ref[0], ref[1], ref[2], ref[3]);
+    CHECK(same);
     go(g);
-    CHECK(stopped(g, "pica: STOP TEXENV0_SOURCE (0x0C0) frame 0",
-                  "TEXENV0_SOURCE (0x0C0) reads the lighting's primary colour: not implemented"));
+    const bool ok = g.status().stop == pica::Stop::kNone && p.stop_case() == nullptr &&
+                    all(k.want[0], k.want[1], k.want[2], k.want[3]);
+    if (!ok) printf("case: %s\n", k.what);
+    CHECK(ok);
+  }
+  // The same stages with lighting off first (A291's stand-in for source 1, drawn because the
+  // texture's RGB is 0: g_lightzero), then lit: the two programs differ (the lit one reads
+  // pica_lit), so the second must not reuse the first's (fshader::Cache's key). A pipeline of
+  // its own, so that the lighting-off draw's program is made first.
+  {
+    targets::Targets tg2(vram);
+    pipeline::Pipeline p2(tg2, vram, fcram);
+    pica::Gpu u;
+    setup(u, p2, true);
+    put(u, 0x085, kBlack >> 3);
+    put(u, 0x08F, 0);
+    put(u, 0x1C6, 1);
+    go(u);
+    CHECK(u.status().stop == pica::Stop::kNone && p2.stop_case() == nullptr &&
+          all(0, 0, 0, 0x80));
+    pica::Gpu g;
+    setup(g, p2, true);
+    go(g);
+    const bool ok = g.status().stop == pica::Stop::kNone && all(45, 0x50, 0x60, 0x70);
+    if (!ok) printf("case: lit after the same stages with lighting off\n");
+    CHECK(ok);
   }
   CHECK(glGetError() == GL_NO_ERROR);
   return pass("lighting_draw");

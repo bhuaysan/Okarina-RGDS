@@ -29,4 +29,9 @@ constexpr uint32_t light_reg(uint32_t id) { return 0x140 + 0x10 * id; }
 // only for a draw with lighting on whose combiner reads source 1.
 uint32_t lighting_check(const Gpu& gpu, const char** why);
 
+// The fragment primary colour (combiner source 1) of a draw lighting_check() let through, as R,
+// G, B, A in 0..1 into `out`: each of R, G, B the sum of LIGHTING_AMBIENT's and every enabled
+// light's AMBIENT channel (8 bits each, 0xFF = 1.0), clamped to 1.0; A 1.0.
+void lighting_primary(const Gpu& gpu, float out[4]);
+
 }  // namespace pica

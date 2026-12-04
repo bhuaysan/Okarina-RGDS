@@ -112,4 +112,30 @@ uint32_t lighting_check(const Gpu& g, const char** why) {
   return kNumRegs;
 }
 
+// 3dbrew, GPUREG_LIGHTING_AMBIENT: "the initial value of the fragment primary color before the
+// partial colors that correspond to each enabled light are added". A light's partial colour is
+// its ambient colour plus terms that each carry a factor lighting_check() has made 0 or left out
+// (its diffuse colour 0; shadow, spot light, distance attenuation and every table disabled).
+// ASSUMPTION: with its diffuse colour 0 and nothing else enabled, a light's partial colour is its
+// AMBIENT register's colour, unscaled, and the sum saturates per channel at 1.0 (0xFF) rather
+// than wrapping; flips if the Azahar reference of the hut (scene 58, entrance 781, ROADMAP item
+// 136), whose two lights' ambients overflow in G and B, shows another colour.
+// ASSUMPTION: the primary colour's alpha is 1.0 with the fresnel selector 0 ("None": no
+// lighting output is written to an alpha, CONFIG0); flips if that reference shows a draw whose
+// alpha reads source 1 with another alpha.
+// Each channel's value is n / 255 for the 8-bit n, as the combiner's other 8-bit colours
+// (GPUREG_TEXENVi_COLOR, combiner_config()).
+void lighting_primary(const Gpu& g, float out[4]) {
+  uint32_t sum[3];
+  const uint32_t global = g.reg(0x1C0);
+  for (uint32_t k = 0; k < 3; ++k) sum[k] = global >> (20 - 10 * k) & 0xFF;  // R, G, B
+  const uint32_t count = (g.reg(0x1C2) & 7) + 1, perm = g.reg(0x1D9);
+  for (uint32_t n = 0; n < count; ++n) {
+    const uint32_t ambient = g.reg(light_reg(perm >> (4 * n) & 7) + 3);
+    for (uint32_t k = 0; k < 3; ++k) sum[k] += ambient >> (20 - 10 * k) & 0xFF;
+  }
+  for (uint32_t k = 0; k < 3; ++k) out[k] = float(sum[k] < 0xFF ? sum[k] : 0xFF) / 255.0f;
+  out[3] = 1.0f;
+}
+
 }  // namespace pica

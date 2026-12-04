@@ -169,6 +169,9 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
   if (c.sources & 1u << pica::kSrcPrimary) add(v.colour, 4);
   // Round 145: the buffer inputs when a stage reads the buffer (its colour is a uniform).
   if (c.sources & 1u << pica::kSrcPreviousBuffer) add(c.buffer_input, 2);
+  // Source 1 the lighting's colour (a uniform) rather than A291's stand-in: only where it is, so
+  // that every other draw's key stays as it was.
+  if (c.lit) add(&c.lit, 1);
   add(&alpha_func, 1);
   add(&count, 1);  // kCountNone and kCountTagged the bytes of the bool this was (0, 1)
   // Round 152: the texture text's own FNV-1a (0 for none), held for the text of the last call:

@@ -2,7 +2,9 @@
 // wrote: with lighting on, a combiner that reads source 1 (the fragment primary colour) is let
 // through only when lighting_check() finds every enabled light with a diffuse colour of 0 and
 // nothing else enabled; each other setting stops at its register with its reason; a read of
-// source 2 (the secondary colour) stops at its stage. The base setup is a draw of the game's
+// source 2 (the secondary colour) stops at its stage. Let through, source 1 is the sum of the
+// global and the enabled lights' ambient colours, clamped, alpha 1 (lighting_primary()), in
+// combiner_config()'s Combiner and in combiner_run(). The base setup is a draw of the game's
 // kind (two directional lights, ambient only, every lookup table off), not the game's values.
 #include "combiner.h"
 #include "lighting.h"
@@ -67,13 +69,13 @@ int main() {
   static const char kTwoSided[] = "selects two-sided diffuse: not implemented";
   static const char kGeometric[] = "uses a geometric factor: not implemented";
   static const char kTwice[] = "names a light twice";
-  static const char kPrimary[] = "reads the lighting's primary colour: not implemented";
+  static const char* const kPrimary = nullptr;  // let through: no stop, no reason
   const uint32_t kL5 = pica::light_reg(5), kL2 = pica::light_reg(2), kL3 = pica::light_reg(3);
   const struct {
     uint32_t reg, value, want;  // want: the register stopped at
     const char* why;
   } cases[] = {
-      {0, 0, 0x0C0, kPrimary},                            // the base: let through to the stage
+      {0, 0, pica::kNumRegs, kPrimary},                   // the base: let through
       {0x1C2, 0x9, 0x1C2, kUnlisted},                     // NUM_LIGHTS bit 3
       {0x1D9, 0x5A, 0x1D9, kUnlisted},                    // the 1st ID's bit 3
       {0x1D9, 0xD2, 0x1D9, kUnlisted},                    // the 2nd ID's bit 3
@@ -125,9 +127,9 @@ int main() {
   for (uint32_t n = 0; n < sizeof cases / sizeof *cases; ++n) {
     const char* why = nullptr;
     const uint32_t got = judge(cases[n].reg, cases[n].value, &why);
-    // kNumRegs in the table: the lighting is let through, and the stage stops (this commit).
-    const uint32_t want = cases[n].want == pica::kNumRegs ? 0x0C0 : cases[n].want;
-    const bool ok = got == want && why != nullptr && strcmp(why, cases[n].why) == 0;
+    const bool ok = got == cases[n].want &&
+                    (cases[n].why == nullptr ? why == nullptr
+                                             : why != nullptr && strcmp(why, cases[n].why) == 0);
     if (!ok) printf("case %u: 0x%03X %s\n", n, got, why ? why : "-");
     CHECK(ok);
   }
@@ -148,6 +150,58 @@ int main() {
     CHECK(pica::combiner_config(h, &c) == 0x0D0 && c.stop_why != nullptr &&
           strcmp(c.stop_why, "reads the lighting's secondary colour: not implemented") == 0);
   }
+  // The colour (lighting_primary()): the base's lights 2 and 5 (ambient R 0x5A, G 0x88, B 0x8D
+  // each) over the global 0x10, 0x10, 0x10: R 0x10 + 2 x 0x5A = 0xC4; G 0x120 and B 0x12A
+  // saturate at 0xFF. Alpha 1.0. Through combiner_run(): stage 0 RGB Modulate(source 1,
+  // texture 0), alpha Modulate(primary, texture 0).
+  auto rgba = [](const float* o, float r, float g, float b, float a) {
+    const bool ok = o[0] == r && o[1] == g && o[2] == b && o[3] == a;
+    if (!ok) printf("got %.7f %.7f %.7f %.7f\n", o[0], o[1], o[2], o[3]);
+    return ok;
+  };
+  {
+    pica::Gpu g;
+    base(g);
+    pica::Combiner c;
+    CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && c.lit && !c.unknown_rgb &&
+          !c.unknown_alpha && c.unknown_reg == 0 && (c.sources >> pica::kSrcFragPrimary & 1));
+    CHECK(rgba(c.lit_primary, 0xC4 / 255.0f, 1, 1, 1));
+    const float primary[4] = {0.5f, 0.5f, 0.5f, 0.5f};
+    const float texel[3][4] = {{0.5f, 0.25f, 0.75f, 0.5f}, {}, {}};
+    float out[4];
+    pica::combiner_run(c, primary, texel, out);
+    CHECK(rgba(out, 0xC4 / 255.0f * 0.5f, 0.25f, 0.75f, 0.25f));
+  }
+  // One light (NUM_LIGHTS 0): light 2 alone, 0x6A, 0x98, 0x9D. Three lights (NUM_LIGHTS 2,
+  // PERMUTATION 7, 2, 4): each light its own ambient, light 0's (0xFF in each channel) not
+  // enabled and not counted; the global 0. Nothing saturates.
+  {
+    pica::Gpu g;
+    base(g);
+    set(g, 0x1C2, 0);
+    pica::Combiner c;
+    CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && c.lit);
+    CHECK(rgba(c.lit_primary, 0x6A / 255.0f, 0x98 / 255.0f, 0x9D / 255.0f, 1));
+    pica::Gpu h;
+    base(h);
+    set(h, 0x1C0, 0);
+    set(h, 0x1C2, 2);
+    set(h, 0x1D9, 0x427);
+    set(h, pica::light_reg(0) + 3, 0x0FF3FCFF);
+    set(h, pica::light_reg(7) + 3, 0x02000010);  // R 0x20, G 0, B 0x10
+    set(h, pica::light_reg(2) + 3, 0x0100C000);  // R 0x10, G 0x30, B 0
+    set(h, pica::light_reg(4) + 3, 0x00802008);  // R 0x08, G 0x08, B 0x08
+    CHECK(pica::combiner_config(h, &c) == pica::kNumRegs && c.lit);
+    CHECK(rgba(c.lit_primary, 0x38 / 255.0f, 0x38 / 255.0f, 0x18 / 255.0f, 1));
+    // Source 1's alpha read (stage 0 alpha Replace of source 1): 1.0.
+    set(h, 0x0C0, 0x0E310E31);
+    set(h, 0x0C2, 0);
+    CHECK(pica::combiner_config(h, &c) == pica::kNumRegs && c.lit);
+    const float none[3][4] = {};
+    float out[4];
+    pica::combiner_run(c, none[0], none, out);
+    CHECK(rgba(out, 0x38 / 255.0f, 0x38 / 255.0f, 0x18 / 255.0f, 1));
+  }
   // Lighting on, no stage reading source 1 or 2 (the Hylia lab's draws): nothing is checked, so
   // registers that would stop change nothing.
   {
@@ -157,7 +211,7 @@ int main() {
     set(g, 0x1C3, 0);
     set(g, pica::light_reg(2) + 2, 0x0FF3FCFF);
     pica::Combiner c;
-    CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && c.stop_why == nullptr);
+    CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && c.stop_why == nullptr && !c.lit);
   }
   // The two enable registers neither on nor off: the stage, with no reason (as before).
   for (uint32_t n = 0; n < 2; ++n) {
