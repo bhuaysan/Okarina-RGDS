@@ -4072,6 +4072,11 @@ int main(int argc, char** argv) {
     const char* end = fake::log_wait("END ", 5000);
     struct stat st;
     if (save && symlinked) {
+      // A start-up failure ends the render thread, not the run: its sensor thread lives until
+      // release_run() (app.cpp), and its "motion: ... on" lines could land after this case's PASS
+      // line (ROADMAP item 134). Seen here, then ended by stop() at main()'s end.
+      check(fake::sensor_wait_enabled(ASENSOR_TYPE_GYROSCOPE, true, 2000),
+            "the run's sensor thread did not turn the gyroscope on");
       check(end != nullptr && strncmp(end, "END FAIL", 8) == 0 &&
                 strstr(end, "start-up: the save directory is not the app's own") != nullptr,
             "a symlinked save directory did not stop the start with a named error");
@@ -4118,6 +4123,11 @@ int main(int argc, char** argv) {
     printf("FAIL %s: no such case\n", g_case);
     return 2;
   }
+  // Every case ends with its last run released, as the activity's end would (a run already
+  // released only logs so): the run's sensor thread is joined there (motion_stop), so none of its
+  // lines can follow the PASS line that run.sh checks last (ROADMAP item 134).
+  stop();
+  check(fake::sensor_queues_live() == 0, "a sensor thread outlives its case");
   check(fake::calls_after_close() == 0, "a callback was asked of a closed stream");
   check(fake::egl_misuse() == 0, "EGL was misused (a surface on a released window, a swap or a "
                                  "makeCurrent on a destroyed surface, a current surface destroyed)");
