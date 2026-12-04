@@ -85,3 +85,23 @@ dump.cci ─► romtool verif / elf / romfs-range ─► assets/game/code.elf   
 
 Mac and Windows packages; other Android devices or one-screen layouts; other regions or revisions
 (H17); the savestates' menu (D43).
+
+## Slice 1 built (round 220)
+
+Differs from the design above:
+
+- `app/build.sh --template <out>` writes `<out>/oot3d-template.apk`; its `assets/template.json` is
+  `{"template": 1, "package": "dev.oot3dnative.game", "versionCode": 1}` (`template` is the format
+  number the builder checks). The release manifest is made from `app/AndroidManifest.xml` by `sed`
+  (package, no `debuggable`, the activity by its full class name), not a second file.
+- `settings.properties` is checked: a value outside its range, not a whole number, or a key that
+  is no setting refuses the start by name on the lower panel (the run does not start). Ranges:
+  native 0-2, lever 0-255, audio 0-1, gyro 0-1, gyrosens 1-1000, gyroinvert 0-3, counter 0-1.
+  Extras keep their old leniency.
+- `code.elf` is unpacked to `files/game-code.elf`; its stamp (`game-code.elf.stamp`) holds the
+  package's update time, size and CRC-32, so a new APK or a damaged file unpacks again.
+- A packaged run passes the guest no `--frames` (the guest has no limit without it); an extra
+  `--ei frames N` still limits it, and `--ei frames 0` on the developer build is now "no limit".
+- The hand-built path is `tests/app/hand-build-apk.sh <template> <code.elf> <romfs.bin>
+  <settings.properties> <out.apk>` (zip, `zip -0` for `romfs.bin`, zipalign, apksigner with the
+  SDK's debug key), tested by `tests/app/check-template.sh` with synthetic data.
