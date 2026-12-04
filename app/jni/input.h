@@ -57,6 +57,9 @@ void input_attach(boundary::Control* control);
 // app.cpp: a savestate's save (boundary::kStateSave) or load (kStateLoad) the player asked for
 // (the UI thread, chord.h); the render thread asks the guest for it at its next frame.
 void state_want(uint32_t kind);
+// ROADMAP item 128: the sensor thread's (motion.cpp) new accumulated angles (boundary.h,
+// "Motion"), written into the sample with its other words.
+void input_gyro(uint32_t yaw, uint32_t pitch, uint32_t roll);
 // Where the bottom screen's image of `width` x 240 pixels is drawn on its surface: top-left
 // corner (x, y), counted from the surface's top left as touches are, and size w x h (the render
 // thread, at the first frame).

@@ -68,6 +68,7 @@
 #include "audio.h"
 #include "blit.h"
 #include "input.h"
+#include "motion.h"
 #include "fshader.h"
 #include "private_dir.h"
 #include "record.h"
@@ -2960,6 +2961,7 @@ void* run_thread(void*) {
 // to it: input.cpp writes on this same thread), the EGL surfaces and the context, the windows. On
 // the UI thread.
 void release_run(const char* why) {
+  motion_stop();  // ROADMAP item 128: the sensor thread ends with the run it was started for
   if (g_thread_live) {
     {
       std::lock_guard<std::mutex> l(g_present_mu);
@@ -3063,6 +3065,8 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
     LOG("FAIL start: no render thread");
   }
   g_run_id = ++g_runs;  // released by its stop() even without a thread (the windows)
+  // ROADMAP item 128: the gyroscope's thread, for the run's whole life (release_run stops it).
+  if (g_thread_live) motion_start(motion::Config{});
   LOG("run %llu started", (unsigned long long)g_run_id);
   return jlong(g_run_id);
 }
@@ -3122,6 +3126,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_pause(JNIEnv*, j
   if (g_paused) return;
   g_paused = true;
   drop_surfaces();
+  motion_pause();  // ROADMAP item 128: the sensors off while the game is off the screen
   LOG("pause: run %llu, the surfaces are released", (unsigned long long)g_run_id);
 }
 
@@ -3141,6 +3146,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_resume(JNIEnv* e
     const bool egl = g_display != EGL_NO_DISPLAY && g_context != EGL_NO_CONTEXT;
     const bool made = egl && make_surfaces();
     g_paused = false;
+    motion_resume();  // the sensors on; their first event only re-anchors (motion.h)
     LOG("resume: run %llu, surfaces %s", (unsigned long long)g_run_id,
         !egl ? "left to the render thread" : made ? "made" : "FAIL not made");
   }

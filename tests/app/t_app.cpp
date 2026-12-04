@@ -254,7 +254,11 @@
 #include <atomic>
 
 #include <EGL/egl.h>
+#include <android/sensor.h>
 #include <jni.h>
+#include <sys/mman.h>
+
+#include "../../runtime/shared/boundary.h"
 
 #include "blit.h"
 #include "fake.h"
@@ -1749,6 +1753,99 @@ int main(int argc, char** argv) {
       for (int i = 0; i < 100 && running(); ++i) usleep(10000);
       stop();
     }
+  } else if (strcmp(g_case, "gyro") == 0 || strcmp(g_case, "gyro-none") == 0) {
+    // ROADMAP item 128: the sensor thread (app/jni/motion.cpp) on the sensor stand-ins. gyro: the
+    // gyroscope and the accelerometer on at the run's start, at their minimum delays (setEventRate
+    // after enableSensor); 51 gyro events 10 ms apart at 1 rad/s about the sensor's Y are 0.5 rad
+    // of yaw in the boundary's sample (read as the guest reads it), with the pad pressed before,
+    // and no pitch or roll; pause() turns both off (an event is refused), resume() on again, and
+    // its first event only re-anchors though it is 10 ms after the last (11 events: 0.1 rad more);
+    // stop() ends the thread, its queue destroyed with both off. gyro-none: no gyroscope: the run
+    // says aiming by motion is off and goes on, no queue is left.
+    const bool none = strcmp(g_case, "gyro-none") == 0;
+    if (none) fake::sensors_present(false, true);
+    Args a;
+    a.image = "slow";
+    a.frames = 1000;
+    start(a);
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame");
+    if (none) {
+      check(fake::log_wait("motion: no gyroscope (no sensor): aiming by motion is off", 2000) != nullptr,
+            "no line says the gyroscope is missing");
+      check(running(), "the run did not go on without a gyroscope");
+    } else {
+      check(fake::sensor_wait_enabled(ASENSOR_TYPE_GYROSCOPE, true, 2000) &&
+                fake::sensor_wait_enabled(ASENSOR_TYPE_ACCELEROMETER, true, 2000),
+            "the sensors were not turned on at the start");
+      check(fake::sensor_rate_us(ASENSOR_TYPE_GYROSCOPE) == 5000 &&
+                fake::sensor_rate_us(ASENSOR_TYPE_ACCELEROMETER) == 10000,
+            "the sensors' rates are not their minimum delays");
+      char bpath[1300];
+      snprintf(bpath, sizeof bpath, "%s/boundary.bin", g_files);
+      const int fd = open(bpath, O_RDONLY);
+      void* base = fd < 0 ? MAP_FAILED : mmap(nullptr, boundary::kFileBytes, PROT_READ, MAP_SHARED, fd, 0);
+      check(base != MAP_FAILED, "the boundary file could not be mapped");
+      if (base != MAP_FAILED) {
+        const boundary::Control& ctl = *static_cast<const boundary::Control*>(base);
+        constexpr double kUnitsPerRad = 180.0 / 3.14159265358979323846 * 65536.0;
+        // Whether the sample's yaw is within a unit of `rad` once the thread has taken every event
+        // pushed (up to 2 s; the value then still the same 200 ms later: a yaw that only passes
+        // `rad` on its way does not count).
+        auto wait_yaw = [&](double rad, boundary::Input* in) {
+          auto at = [&] {
+            return boundary::read_input(ctl, in) &&
+                   fabs(double(int32_t(in->gyro_yaw)) - rad * kUnitsPerRad) <= 1.0;
+          };
+          for (int i = 0; i < 2000; ++i) {
+            if (at()) {
+              usleep(200000);
+              return at();
+            }
+            usleep(1000);
+          }
+          return false;
+        };
+        pad(0x001);
+        int64_t t = 1'000'000'000;
+        for (int i = 0; i <= 50; ++i, t += 10'000'000) {
+          fake::sensor_push(ASENSOR_TYPE_ACCELEROMETER, t - 1, 0.0f, 0.0f, 9.81f);
+          check(fake::sensor_push(ASENSOR_TYPE_GYROSCOPE, t, 0.0f, 1.0f, 0.0f), "a gyro event was refused");
+        }
+        t -= 10'000'000;  // the last event's time
+        boundary::Input in;
+        check(wait_yaw(0.5, &in), "the yaw of 0.5 rad did not reach the boundary");
+        printf("yaw %d units (0.5 rad = %.1f), pitch %d, roll %d, pad 0x%03x\n", int32_t(in.gyro_yaw),
+               0.5 * kUnitsPerRad, int32_t(in.gyro_pitch), int32_t(in.gyro_roll), unsigned(in.pad));
+        check(in.gyro_pitch == 0 && in.gyro_roll == 0, "a turn about Y moved pitch or roll");
+        check(in.pad == 0x001, "the sample with the angles lost the pad");
+        pause_run();
+        check(fake::sensor_wait_enabled(ASENSOR_TYPE_GYROSCOPE, false, 2000) &&
+                  fake::sensor_wait_enabled(ASENSOR_TYPE_ACCELEROMETER, false, 2000),
+              "pause() did not turn the sensors off");
+        check(!fake::sensor_push(ASENSOR_TYPE_GYROSCOPE, t + 5'000'000, 0.0f, 1.0f, 0.0f),
+              "a gyro event was taken while paused");
+        resume();
+        check(fake::sensor_wait_enabled(ASENSOR_TYPE_GYROSCOPE, true, 2000) &&
+                  fake::sensor_rate_us(ASENSOR_TYPE_GYROSCOPE) == 5000,
+              "resume() did not turn the gyroscope on again at its minimum delay");
+        for (int i = 1; i <= 11; ++i)
+          check(fake::sensor_push(ASENSOR_TYPE_GYROSCOPE, t + i * 10'000'000, 0.0f, 1.0f, 0.0f),
+                "a gyro event was refused");
+        check(wait_yaw(0.6, &in), "after the resume the yaw is not 0.6 rad (its first event integrated?)");
+        printf("after the resume yaw %d units (0.6 rad = %.1f)\n", int32_t(in.gyro_yaw), 0.6 * kUnitsPerRad);
+        munmap(base, boundary::kFileBytes);
+      }
+      if (fd >= 0) close(fd);
+    }
+    stop();
+    check(fake::log_wait("END ", 2000) != nullptr, "the run did not end");
+    check(fake::sensor_queues_live() == 0, "a sensor queue is left after stop()");
+    check(!fake::sensor_enabled(ASENSOR_TYPE_GYROSCOPE) &&
+              !fake::sensor_enabled(ASENSOR_TYPE_ACCELEROMETER),
+          "a sensor is left on after stop()");
+    check(fake::sensor_misuse() == 0, "the sensor API was misused");
+    if (!none)
+      check(fake::log_lines("motion: the sensor thread ends") == 1, "the sensor thread did not end once");
   } else if (strcmp(g_case, "touch-lift") == 0 || strcmp(g_case, "touch-placed") == 0 ||
              strcmp(g_case, "touch-placed-panel") == 0) {
     // Falsify round 149. touch-lift: on the RG DS's 640x480 panel, lifting the finger (Input.java
