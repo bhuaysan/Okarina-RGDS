@@ -480,7 +480,9 @@ starts with `#`, is skipped. Every other line is
   `runtime/shared/boundary.h` ("Motion": yaw to the left, pitch the far edge up, roll clockwise
   as the player sees it). Held like the circle pad, so a steady turn is one line; a line without
   it turns nothing. The guest logs `guest: input frame <n> gyro <yaw> <pitch> <roll>` at each frame
-  whose turn differs from the frame before's, with the script and with the app's angles alike.
+  where the turn becomes non-zero or zero (the device starts or stops turning), with the script
+  and with the app's angles alike; changes in between are not logged (a held device's sensor
+  changes the turn at nearly every frame), but `--record-input` records each.
   While the game has the gyroscope enabled, HID writes each frame's turn into the gyroscope
   ring as the game integrates it (`runtime/hle/ipc_hid.cpp` gyro_frame, spike S26): two entries
   a VBlank pair, the value then 0, in steps of 0.01 degree, the rest carried exactly.

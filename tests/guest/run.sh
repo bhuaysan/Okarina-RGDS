@@ -1056,6 +1056,14 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
     if [ "$rec_ok" -eq 1 ]; then
       echo "ok:   --record-input writes what HID took from the app (buttons, circle pad, touch, HOME, save opens as anchors, marks as comments, the gyroscope's turns) and replays to the same HID bytes, APT notifications and turns; refused with --input-script; --gx-hash prints the command lists' fingerprint, the same in two runs"
     fi
+    # Round 210: the gyroscope's log line comes where the turn starts or stops, not at a change
+    # while it turns: f_hid_five_events.input turns from pair 2, turns otherwise at 4, stops at 5.
+    gl=$(sh tools/run-guest.sh "$FIX/guest/f_hid_five_events.elf" 30 "$FIX/guest/guest" --frames 6 --input-script tests/guest/f_hid_five_events.input 2>&1 | grep -a '^guest: input frame [0-9]* gyro ' | tr '\n' '|' || true)
+    if [ "$gl" = "guest: input frame 2 gyro 65536 -1 7|guest: input frame 5 gyro 0 0 0|" ]; then
+      echo "ok:   the gyroscope's log names where the turn starts and stops, not each change of it"
+    else
+      echo "FAIL: gyroscope log lines: '$gl'"; fail=1
+    fi
     # --- falsification of round 150: the record where the shipped cases give no evidence --------
     # (gap) b_hid_record with the stick along Y alone (CPAD 0 80) from the start and one sample
     # only once the app read frame 31 (never 30: the guest publishes pair 30's frame and then, in

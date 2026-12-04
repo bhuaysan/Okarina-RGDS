@@ -588,13 +588,18 @@ uint32_t gyro_frame(uint64_t ticks, KObject** events, uint32_t n) {
   return put_event(events, n, g_events[3]);
 }
 
-// The turn of the frame now, `turn`, into g_gyro_turn, and a log line where it differs from the
-// frame before's - both input sources, so that a replay of a --record-input record logs the same.
+// The turn of the frame now, `turn`, into g_gyro_turn, and a log line where the device starts or
+// stops turning (the turn becomes non-zero, or zero) - both input sources, so that a replay of a
+// --record-input record logs the same. Not every change: a held device's sensor changes the turn
+// at nearly every frame, which would be a line a frame (the record keeps every change: it must
+// replay them).
 void gyro_take(uint32_t frame, const int32_t* turn) {
-  if (memcmp(turn, g_gyro_turn, sizeof g_gyro_turn) == 0) return;
+  const bool was = g_gyro_turn[0] != 0 || g_gyro_turn[1] != 0 || g_gyro_turn[2] != 0;
+  const bool is = turn[0] != 0 || turn[1] != 0 || turn[2] != 0;
   memcpy(g_gyro_turn, turn, sizeof g_gyro_turn);
-  fprintf(stderr, "guest: input frame %u gyro %d %d %d\n", unsigned(frame), int(turn[0]),
-          int(turn[1]), int(turn[2]));
+  if (was != is)
+    fprintf(stderr, "guest: input frame %u gyro %d %d %d\n", unsigned(frame), int(turn[0]),
+            int(turn[1]), int(turn[2]));
 }
 
 }  // namespace
