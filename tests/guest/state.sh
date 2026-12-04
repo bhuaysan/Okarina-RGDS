@@ -126,10 +126,43 @@ print(last)" "$st/guest.bin")
   # record (a range, 16 bytes) is at 24.
   python3 -c "import sys; d=bytearray(open(sys.argv[1],'rb').read()); d[8]=1; open(sys.argv[2],'wb').write(d)" "$st/guest.bin" "$T/version/guest.bin"
   refused version "$FX/t_state_kinds.elf" "$T/version" "format version 1, this guest reads 4"
-  # Round 210: a state of format 3 (HID's record without the gyroscope) is refused too.
-  mkdir -p "$T/version3"
-  python3 -c "import sys; d=bytearray(open(sys.argv[1],'rb').read()); d[8]=3; open(sys.argv[2],'wb').write(d)" "$st/guest.bin" "$T/version3/guest.bin"
-  refused version3 "$FX/t_state_kinds.elf" "$T/version3" "format version 3, this guest reads 4"
+  # Round 210: a state of format 3 (the owner's states on the device) still loads: the same state
+  # made format 3 (version 3, HID's record (type 12) cut to its first 88 bytes, without the
+  # gyroscope's fields) runs on exactly as the format 4 one; format 3 with HID's record of format
+  # 4's size, and format 4 with format 3's, are refused by size.
+  mkdir -p "$T/version3" "$T/version3big" "$T/version4small"
+  python3 -c "
+import struct,sys
+d=open(sys.argv[1],'rb').read()
+def conv(version, cut):
+    out=bytearray(d[:24]); out[8]=version; at=24
+    while at < len(d):
+        t,n=struct.unpack_from('<II',d,at)
+        body=d[at+8:at+8+n]
+        if t == 12 and cut: body=body[:88]
+        out+=struct.pack('<II',t,len(body))+body; at+=8+n
+    return out
+open(sys.argv[2]+'/version3/guest.bin','wb').write(conv(3, True))
+open(sys.argv[2]+'/version3big/guest.bin','wb').write(conv(3, False))
+open(sys.argv[2]+'/version4small/guest.bin','wb').write(conv(4, True))" "$st/guest.bin" "$T"
+  hid_size=$(python3 -c "
+import struct,sys
+d=open(sys.argv[1],'rb').read(); at=24
+while at < len(d):
+    t,n=struct.unpack_from('<II',d,at)
+    if t == 12: print(n)
+    at+=8+n" "$st/guest.bin")
+  run "$T/version4.log" "$FX/t_state_kinds.elf" 30 "$G" --state-load "$st"; rc4=$rc
+  run "$T/version3.log" "$FX/t_state_kinds.elf" 30 "$G" --state-load "$T/version3"
+  if [ "$rc" -eq "$rc4" ] && grep -aq '^guest: STATE loaded' "$T/version3.log" &&
+     [ "$(after "$T/version3.log" '^guest: STATE loaded')" = "$(after "$T/version4.log" '^guest: STATE loaded')" ] &&
+     [ -n "$(after "$T/version3.log" '^guest: STATE loaded' | grep -a '^debug: ')" ]; then
+    checks=$((checks + 1))
+  else
+    echo "FAIL: version3: a format 3 state did not run on as its format 4 one (exit $rc, $rc4)"; tail -n 2 "$T/version3.log"; fail=1
+  fi
+  refused version3big "$FX/t_state_kinds.elf" "$T/version3big" "a record of type 12 has the wrong size $hid_size"
+  refused version4small "$FX/t_state_kinds.elf" "$T/version4small" "a record of type 12 has the wrong size 88"
   python3 -c "import sys; d=bytearray(open(sys.argv[1],'rb').read()); d[28]=20; open(sys.argv[2],'wb').write(d)" "$st/guest.bin" "$T/size/guest.bin"
   refused size "$FX/t_state_kinds.elf" "$T/size" "a record of type 1 has the wrong size 20"
   refused none "$FX/t_state_kinds.elf" "$T/nothing-here" "cannot open <dir>/guest.bin"
