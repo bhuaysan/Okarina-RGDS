@@ -540,11 +540,11 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   const bool count = same != kUnknownBuffers && colour_reads(8, 9);
   static const char kShown[] = "with lighting off reaches the alpha test or the blend's colour";
   // A draw whose colour channels depend on the lighting's output (below): an alpha test on an
-  // alpha that depends on it too would pass or fail by the stand-in.
-  if (c.unknown_rgb && c.unknown_alpha && f.alpha_func != 1)
-    return refuse(c.unknown_reg, kShown, stop);
+  // alpha that depends on it too would pass or fail by the stand-in; one whose alpha alone does,
+  // the alpha test or a blend reading the source alpha (pica::lighting_off_shown).
+  if (const uint32_t r = pica::lighting_off_shown(c, f); r != pica::kNumRegs)
+    return refuse(r, kShown, stop);
   if (c.unknown_alpha && !c.unknown_rgb) {
-    if (f.alpha_func != 1 || colour_reads(6, 7)) return refuse(c.unknown_reg, kShown, stop);
     if (d.colour_write[3] && same == kUnknownBuffers) {
       if (unknowns_ == kUnknownBuffers)
         return refuse(0x11D, "is a fifth colour buffer left with an unknown alpha", stop);
