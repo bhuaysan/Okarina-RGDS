@@ -135,5 +135,16 @@ if python3 tests/builder/sign_check.py "$B/sign" $AS >"$B/sign.txt" 2>&1 && grep
 else
   echo "FAIL: the signer's check:"; sed 's/^/      /' "$B/sign.txt"; fail=1
 fi
+# (6) Round 221's falsification (tests/builder/sign_falsify.py): the key's first run raced by
+# several processes, a certificate of another key, bytes before the end record, and with the SDK
+# section 1 of whole MiBs, a central directory over 2 MiB, alignment kept.
+AZ=""
+[ "$have_sdk" -eq 1 ] && AZ="$BT/apksigner $BT/zipalign"
+# shellcheck disable=SC2086 # AZ is two paths without spaces or none
+if python3 tests/builder/sign_falsify.py "$B/falsify" $AZ >"$B/falsify.txt" 2>&1 && grep -qx 'SIGN FALSIFY: PASS' "$B/falsify.txt"; then
+  sed -n 's/^ok:   /ok:   signer: /p' "$B/falsify.txt"
+else
+  echo "FAIL: the signer's falsification:"; sed 's/^/      /' "$B/falsify.txt"; fail=1
+fi
 
 area_done builder
