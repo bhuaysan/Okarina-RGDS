@@ -6,7 +6,7 @@
 // too and sets up the transfer-end event (sub_004934D0). Only what the game's own run has asked
 // for is answered. StartConversion converts the whole picture before its reply (an assumption,
 // at its case).
-// HLE-STATUS [y2r:u] partial: PingProcess, DriverInitialize, DriverFinalize, SetTransferEndInterrupt, GetTransferEndEvent, StopConversion, IsBusyConversion (never busy), the settings SetInputFormat, SetOutputFormat, SetRotation, SetBlockAlignment, SetInputLineWidth, SetInputLines, SetStandardCoefficient, SetAlpha, SetSendingY/U/V, SetReceiving (stored, values checked, buffers checked as guest memory), StartConversion (the whole conversion at once, then the transfer-end event; only YUV420 8-bit planes to RGB24 in 8x8 tiles, no rotation, StandardCoefficient 2; other settings stop); savestate: stored
+// HLE-STATUS [y2r:u] partial: PingProcess, DriverInitialize, DriverFinalize, SetTransferEndInterrupt, GetTransferEndEvent, StopConversion, IsBusyConversion (never busy), the settings SetInputFormat, SetOutputFormat, SetRotation, SetBlockAlignment, SetInputLineWidth, SetInputLines, SetStandardCoefficient, SetAlpha, SetSendingY/U/V, SetReceiving (stored, values checked, buffers checked as guest memory when set and again at StartConversion), StartConversion (the whole conversion at once, then the transfer-end event; only YUV420 8-bit planes to RGB24 in 8x8 tiles, no rotation, StandardCoefficient 2; other settings stop); savestate: stored
 #include "ipc.h"
 #include "state.h"
 
@@ -170,6 +170,15 @@ void convert() {
     hle_stop("y2r:u StartConversion: sizes Y 0x%x U 0x%x V 0x%x out 0x%x for %ux%u",
              unsigned(s.y.size), unsigned(s.u.size), unsigned(s.v.size), unsigned(s.out.size),
              unsigned(w), unsigned(h));
+  // The Set* commands checked the buffers when they were set; the guest may have freed or
+  // unmapped one since (guest_range_ok at each use, AGENTS.md section 1).
+  const struct { const char* name; const StateY2rTransfer* t; bool out; } uses[] = {
+      {"Y", &s.y, false}, {"U", &s.u, false}, {"V", &s.v, false}, {"receiving", &s.out, true}};
+  for (const auto& use : uses)
+    if (!transfer_ok(*use.t, use.out))
+      hle_stop("y2r:u StartConversion: the %s buffer at 0x%08x, 0x%llx bytes, is no longer %sguest "
+               "memory", use.name, unsigned(use.t->addr), (unsigned long long)transfer_span(*use.t),
+               use.out ? "writable " : "");
   uint8_t* ys = buffer(0, s.y.size);
   uint8_t* us = buffer(1, s.u.size);
   uint8_t* vs = buffer(2, s.v.size);
