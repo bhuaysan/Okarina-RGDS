@@ -429,6 +429,25 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
         echo "FAIL: $tname was not ended by --frames $n (exit $grc):"; grep -av '^svc ' "$FIX/guest-$tname.txt" | tail -5; fail=1
       fi
     done
+    # Falsification of round 214: a savestate of f_hid_accel_gravity saved at frame 2, inside its
+    # first GRAV line, loads into a run that still gives that gravity from frame 3 on
+    # (ipc_hid.cpp hid_state_load: script_held_gravity), and a script that differs from it only
+    # in one GRAV value is refused at the load (script_hash covers a line's gravity).
+    GS=$FIX/state-gravity; rm -rf "$GS"; mkdir -p "$GS"
+    sed 's/GRAV 100 -200 300/GRAV 100 -200 301/' tests/guest/f_hid_accel_gravity.input >"$GS/other.input"
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/f_hid_accel_gravity.elf" 30 "$FIX/guest/guest" --save-dir "$(save_dir f_hid_accel_gravity tests/guest/f_hid_accel_gravity.c)" --frames 12 --input-script tests/guest/f_hid_accel_gravity.input --state-save-at 2 "$GS/s2" >"$GS/save.txt" 2>&1; gs1=$?
+    sh tools/run-guest.sh "$FIX/guest/f_hid_accel_gravity.elf" 30 "$FIX/guest/guest" --save-dir "$(save_dir f_hid_accel_gravity tests/guest/f_hid_accel_gravity.c)" --frames 12 --input-script tests/guest/f_hid_accel_gravity.input --state-load "$GS/s2" >"$GS/load.txt" 2>&1; gs2=$?
+    sh tools/run-guest.sh "$FIX/guest/f_hid_accel_gravity.elf" 30 "$FIX/guest/guest" --save-dir "$(save_dir f_hid_accel_gravity tests/guest/f_hid_accel_gravity.c)" --frames 12 --input-script "$GS/other.input" --state-load "$GS/s2" >"$GS/other.txt" 2>&1; gs3=$?
+    set -e
+    if [ "$gs1" -eq 4 ] && grep -aq '^guest: STATE saved at frame 2 ' "$GS/save.txt" &&
+       [ "$gs2" -eq 4 ] && grep -aqx 'debug: PASS hid_accel_gravity' "$GS/load.txt" && ! grep -aq 'FAIL\|STOP' "$GS/load.txt" &&
+       [ "$gs3" -eq 2 ] && grep -aqx 'guest: FAIL state-load: the hid:USER record was saved with another --input-script' "$GS/other.txt"; then
+      echo "ok:   a savestate inside a GRAV line keeps its gravity at the load, and a script with another GRAV value is refused (falsify round 214)"
+    else
+      echo "FAIL: savestate of a GRAV script (save $gs1, load $gs2, other script $gs3):"
+      grep -a '^debug: \|^guest: \(STOP\|FAIL\|STATE\)' "$GS/save.txt" "$GS/load.txt" "$GS/other.txt" | tail -n 4; fail=1
+    fi
     # Round 113: f_input_anchor sees its two anchors at the frames its own requests name, once each.
     if [ "$(grep -a '^guest: input anchor' "$FIX/guest-f_input_anchor.txt" | tr '\n' '|')" = "guest: input anchor 1 open /anchor.bin at frame 6|guest: input anchor 2 romfs /dir/three.bin at frame 14|guest: input anchor 3 romfs /one.bin at frame 22|" ]; then
       echo "ok:   guest program f_input_anchor names its three anchors at frames 6, 14 and 22"
