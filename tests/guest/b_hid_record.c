@@ -7,9 +7,10 @@
 // tests/boundary/t_input live (the app's side, which writes input samples while the guest runs,
 // at frames of its own reading) the guest runs this program with --boundary and --record-input;
 // tests/guest/run.sh then runs it again with that record as --input-script and no boundary. At
-// every frame k (1 to 39) main prints "debug: hid_record <k> <h>", h the FNV-1a hash of the 0x160
+// every frame k (1 to 39) main prints "debug: hid_record <k> <h>", h the FNV-1a hash of the 0x238
 // bytes of HID's shared memory from +0 (the PAD section, its ticks, index and entries) through
-// the touch section (+0xA8 to +0x160); both runs must print the same lines. Main opens the save
+// the touch, accelerometer and (round 210: EnableGyroscopeLow before frame 1) gyroscope sections
+// (+0x158 to +0x238, its ring of the turns taken); both runs must print the same lines. Main opens the save
 // file /rec.bin (which does not exist) twice at frame 6 and once at frame 30, three OpenFiles the
 // record keeps as anchors ("@ open /rec.bin"), two of them in one frame; run.sh writes its last
 // sample once the app read frame 31, so that the line comes after the third (frame 30's idle
@@ -49,6 +50,8 @@ void test_main(void) {
   pad_event[0] = t_cmd()[4];
   pad_event[1] = t_cmd()[5];
   CHECK(hid_map(block, 1) == 0);
+  t_cmd()[0] = 0x00130000u;                           // EnableGyroscopeLow, before frame 1
+  CHECK(hid_send(hid) == 0);
   const volatile uint8_t* shared = (const volatile uint8_t*)0x10002000u;
   const uint32_t fs = sv_session();
   const uint32_t archive = sv_save_archive(fs);
@@ -60,7 +63,7 @@ void test_main(void) {
   for (uint32_t k = 1; k <= 39; ++k) {
     CHECK(vb_wait(pad_done) == 0);                    // every thread waits: frame k
     uint32_t h = 2166136261u;
-    for (uint32_t i = 0; i < 0x160; ++i) h = (h ^ shared[i]) * 16777619u;
+    for (uint32_t i = 0; i < 0x238; ++i) h = (h ^ shared[i]) * 16777619u;
     char* p = hex(line + 11, k);
     *p++ = ' ';
     p = hex(p, h);

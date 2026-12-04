@@ -30,8 +30,17 @@ namespace {
 
 constexpr char kMagic[8] = {'O', 'O', 'T', '3', 'D', 'S', 'S', 'T'};
 // 1: round 182, no service state but GSP's and APT's lock; 2: round 184, the services;
-// 3: CAPTURE and SHADOW, the frame records' part.
-constexpr uint32_t kVersion = 3;
+// 3: CAPTURE and SHADOW, the frame records' part; 4: round 210, the gyroscope in StateHid.
+constexpr uint32_t kVersion = 4;
+// Format 3 still loads (the owner's states on the device): it differs from 4 only in HID's
+// record, which ends before the gyroscope's fields; they load as the gyroscope enabled, no ring
+// entry written yet, no turn held and nothing carried. The game sends EnableGyroscopeLow once at
+// its init (site 0x004232B4, from 0x0041B8D4), so a state taken later had it enabled.
+// ASSUMPTION: states are only taken after the game's init enabled the gyroscope; flips if a
+// state taken before init exists (it would then write the ring before the game asked for it).
+constexpr uint32_t kVersionOld = 3;
+constexpr uint32_t kHidSizeOld = offsetof(StateHid, gyro_on);
+static_assert(kHidSizeOld == 88);
 constexpr uint32_t kMaxObjects = 4096;
 // The linear heap (docs/reference/Memory layout - 3dbrew.html; svc_memory.cpp), where the
 // capture's shadow lies.
@@ -667,8 +676,11 @@ const char* read_records(FILE* f, long size) {
   if (fread(magic, 1, 8, f) != 8 || fread(head, 4, 2, f) != 2 || fread(&hash, 8, 1, f) != 1)
     return "the file ends early (in its header)";
   if (memcmp(magic, kMagic, 8) != 0) return "not a state file (magic)";
-  if (head[0] != kVersion) return fail("format version %u, this guest reads %u", head[0], kVersion);
+  if (head[0] != kVersion && head[0] != kVersionOld)
+    return fail("format version %u, this guest reads %u", head[0], kVersion);
   if (hash != g_image_hash) return "saved from another image";
+  g_hid = StateHid{};   // a format 3 record fills only its first kHidSizeOld bytes
+  if (head[0] == kVersionOld) g_hid.gyro_on = 1;   // enabled at the game's init (above)
   uint32_t seen[kRecCount] = {};
   bool end = false;
   g_range_count = g_object_count = g_handle_count = g_thread_count = g_page_count = 0;
@@ -681,7 +693,8 @@ const char* read_records(FILE* f, long size) {
     if (type >= kRecCount) return fail("a record of unknown type %u at byte %u", type, uint32_t(at));
     if (uint64_t(n) > uint64_t(size - at - 8)) return fail("the file ends early (record type %u at byte %u)", type, uint32_t(at));
     const bool pages = type == kRecPages || type == kRecShadow;
-    if (pages ? (n < 4 + kPage || (n - 4) % kPage != 0) : n != kRecSize[type])
+    const uint32_t want = type == kRecHid && head[0] == kVersionOld ? kHidSizeOld : kRecSize[type];
+    if (pages ? (n < 4 + kPage || (n - 4) % kPage != 0) : n != want)
       return fail("a record of type %u has the wrong size %u", type, n);
     ++seen[type];
     void* into = nullptr;
@@ -1040,7 +1053,7 @@ const char* load_refusal(const char* dir) {
   uint64_t hash = 0;
   const bool ok = f != nullptr && fread(magic, 1, 8, f) == 8 && fread(head, 4, 2, f) == 2 &&
                   fread(&hash, 8, 1, f) == 1 && memcmp(magic, kMagic, 8) == 0 &&
-                  head[0] == kVersion && hash == g_image_hash;
+                  (head[0] == kVersion || head[0] == kVersionOld) && hash == g_image_hash;
   if (f != nullptr) fclose(f);
   if (!ok) return "its guest.bin is missing or not a state of this image and format";
   snprintf(path, sizeof path, "%s/renderer.bin", dir);

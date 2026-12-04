@@ -53,7 +53,10 @@
 // needed it from one the app was late with. Round 185 (ROADMAP item 131, D43, the integrator's
 // approval under D21; layout version 8): savestates - the frame a run starts at (first_frame,
 // a loaded state's), the app's save and load requests and the guest's answers, and the guest's
-// ask for the renderer's part of a state. See "Savestates" below.
+// ask for the renderer's part of a state. See "Savestates" below. Round 210 (ROADMAP item 128,
+// D42, the integrator's approval under D21; layout version 9): three more words in the input
+// sample, the device's accumulated turn angles (0x118-0x123), for aiming by motion. See "Motion"
+// below.
 #ifndef RUNTIME_SHARED_BOUNDARY_H
 #define RUNTIME_SHARED_BOUNDARY_H
 
@@ -82,8 +85,9 @@ namespace boundary {
 constexpr uint32_t kMagic = 0x4233544Fu;  // the bytes "OT3B" in file order (review 117's nit)
 // 2: the input block (round 082); 3: stick, latch (096); 4: the audio ring (round 103);
 // 5: app_event (round 138); 6: app_mark (round 150); 7: a slot's publish_ns (round 153);
-// 8: savestates, first_frame and the state words (round 185)
-constexpr uint32_t kLayoutVersion = 8;
+// 8: savestates, first_frame and the state words (round 185); 9: the gyroscope's angles in the
+// input sample (round 210)
+constexpr uint32_t kLayoutVersion = 9;
 constexpr uint32_t kPage = 0x1000;
 // The ring: one slot the guest writes, one the app renders, one ready (S11).
 constexpr uint32_t kFrameSlots = 3;
@@ -156,7 +160,10 @@ struct Control {              // offset 0, one page
                               //       (round 096)
   uint32_t input_pressed;     // 0x114 PAD bits 0-11 held in any sample the app wrote since the
                               //       sample the guest acknowledged last (the latch, round 096)
-  uint8_t pad3[0x140 - 0x118];
+  uint32_t input_gyro_yaw;    // 0x118 the device's accumulated turn angles ("Motion" below), in
+  uint32_t input_gyro_pitch;  // 0x11c kGyroUnitsPerDegree units, each wrapping modulo 2^32
+  uint32_t input_gyro_roll;   // 0x120 (round 210)
+  uint8_t pad3[0x140 - 0x124];
   uint32_t input_ack;         // 0x140 guest: the input_seq of the last sample it read (round 096)
   uint8_t pad4[0x180 - 0x144];
   uint32_t app_event;         // 0x180 app: the newest system event in bits 0-7 (kEventHome,
@@ -227,6 +234,9 @@ static_assert(offsetof(Control, input_seq) == 0x100 && offsetof(Control, input_p
 static_assert(offsetof(Control, input_touch_xy) == 0x108 &&
               offsetof(Control, input_touch_down) == 0x10c);
 static_assert(offsetof(Control, input_cpad) == 0x110 && offsetof(Control, input_pressed) == 0x114);
+static_assert(offsetof(Control, input_gyro_yaw) == 0x118 &&
+              offsetof(Control, input_gyro_pitch) == 0x11c &&
+              offsetof(Control, input_gyro_roll) == 0x120);
 static_assert(offsetof(Control, input_ack) == 0x140 && offsetof(Control, app_event) == 0x180);
 static_assert(offsetof(Control, app_mark) == 0x1c0);
 static_assert(offsetof(Control, audio_written) == 0x200 && offsetof(Control, audio_read) == 0x240);
@@ -295,6 +305,9 @@ struct Input {
   uint32_t touch_down = 0;  // 1 while touched
   uint32_t cpad = 0;        // the circle pad: X (s16) | Y (s16) << 16, 0 centred (round 096)
   uint32_t pressed = 0;     // the latch (round 096): set by write_sample(), not by its caller
+  uint32_t gyro_yaw = 0;    // the accumulated angles (round 210, "Motion" below)
+  uint32_t gyro_pitch = 0;
+  uint32_t gyro_roll = 0;
 };
 constexpr uint32_t kPadMask = 0xFFFu;  // the twelve buttons of "PAD State", bits 0-11
 constexpr uint32_t kTouchWidth = 320, kTouchHeight = 240;  // the 3DS bottom screen
@@ -323,6 +336,9 @@ inline void write_input(Control& c, const Input& in) {
   __atomic_store_n(&c.input_touch_down, in.touch_down, __ATOMIC_RELAXED);
   __atomic_store_n(&c.input_cpad, in.cpad, __ATOMIC_RELAXED);
   __atomic_store_n(&c.input_pressed, in.pressed, __ATOMIC_RELAXED);
+  __atomic_store_n(&c.input_gyro_yaw, in.gyro_yaw, __ATOMIC_RELAXED);
+  __atomic_store_n(&c.input_gyro_pitch, in.gyro_pitch, __ATOMIC_RELAXED);
+  __atomic_store_n(&c.input_gyro_roll, in.gyro_roll, __ATOMIC_RELAXED);
   __atomic_store_n(&c.input_seq, s + 2, __ATOMIC_RELEASE);
 }
 
@@ -338,6 +354,9 @@ inline bool read_input(const Control& c, Input* out, uint32_t tries = 64, uint32
     in.touch_down = __atomic_load_n(&c.input_touch_down, __ATOMIC_RELAXED);
     in.cpad = __atomic_load_n(&c.input_cpad, __ATOMIC_RELAXED);
     in.pressed = __atomic_load_n(&c.input_pressed, __ATOMIC_RELAXED);
+    in.gyro_yaw = __atomic_load_n(&c.input_gyro_yaw, __ATOMIC_RELAXED);
+    in.gyro_pitch = __atomic_load_n(&c.input_gyro_pitch, __ATOMIC_RELAXED);
+    in.gyro_roll = __atomic_load_n(&c.input_gyro_roll, __ATOMIC_RELAXED);
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
     const uint32_t s1 = __atomic_load_n(&c.input_seq, __ATOMIC_RELAXED);
     if (s0 == s1 && (s0 & 1) == 0) {
@@ -402,6 +421,27 @@ inline uint32_t take_input(Control& c, Reader& r) {
   r.taken = true;
   return buttons;
 }
+
+// --- motion (round 210, ROADMAP item 128, D42) -----------------------------------------------
+// Aiming by motion: the app integrates its gyroscope and writes, with every sample, the angles
+// the device has turned through since the app began, one word per axis; the guest takes the
+// difference to the angles of the sample it read before (gyro_delta) and gives the game that
+// turn. Angles, not rates: a sample the guest never reads loses no turn, since the next one holds
+// it, and the app's sensor rate is the app's alone. A design decision of D42.
+// Units: kGyroUnitsPerDegree (2^-16 degree, 0.0000153 degree, so a word spans 65536 degrees
+// before it wraps); the app keeps its sum modulo 2^32 and writes it as is, the guest's
+// differences are taken modulo 2^32 (two's complement), so the wrap is never seen as a turn as
+// long as the device turns less than 32768 degrees between two of the guest's reads.
+// The axes are the player's, not the 3DS's sensor axes (the app maps its sensor's into these,
+// the guest these into the game's):
+//  - yaw: positive when the device turns to the left, counter-clockwise seen from above;
+//  - pitch: positive when the device's far edge (away from the player) tilts up;
+//  - roll: positive when the device rolls clockwise as the player sees it.
+// A new file holds 0 on each axis, as does a sample the app writes before its sensor runs.
+constexpr int32_t kGyroUnitsPerDegree = 1 << 16;
+
+// The turn from the angle `before` to the angle `now`, on one axis: the difference modulo 2^32.
+inline int32_t gyro_delta(uint32_t now, uint32_t before) { return int32_t(now - before); }
 
 // --- system events (round 138, ROADMAP item 74) ----------------------------------------------
 // A 3DS tells an application when the user presses HOME or closes the shell, and the application

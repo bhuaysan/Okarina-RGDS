@@ -91,6 +91,11 @@ adb pull /data/misc/perfetto-traces/t.pftrace
 * Plastic clamshell + RK3568: thermal throttling is real, log it every perf run.
 * BSP Mali driver: GLES 3.1 is the safe surface; do not require Vulkan features.
 * Hall switch (lid) exists -> map lid close to `apt` suspend.
+* Motion sensors (dumpsys sensorservice, 2026-12-04): Rockchip `gyro` (android.sensor.gyroscope, fixed
+  200 Hz, ~148 Hz observed, bias ~0.01 rad/s not removed by the driver) and `Accel Sensor` (≤ 100 Hz).
+  The IMU sits in the **lower half**: gravity is the same with the lid fully open or at ~30°, and its
+  axes are the lower panel's natural Android frame (flat: +Z up; play hold ~44°: +Y and +Z; standing
+  on the left edge: +X up). So player yaw = ∫ωy, pitch = ∫ωx, roll = −∫ωz (item 128, round 211).
 
 ## Running the real program with `--romfs` (since round 029)
 
