@@ -123,6 +123,12 @@ int main() {
       {kL5 + 9, 9, kL5 + 9, kGeometric},                         // geometric factor 1
       {kL5 + 9, 0x11, kL5 + 9, kUnlisted},                       // bit 4
       {kL5 + 9, 0, pica::kNumRegs, kPrimary},                    // positional: let through
+      // Each unlisted bit by itself, and the colour registers' upper unlisted bits (gbatek
+      // "20-21 UNKNOWN"; 3dbrew lists Red at 20-27 only).
+      {0x1C3, kConfig0 | 1u << 21, 0x1C3, kUnlisted},            // CONFIG0 bit 21
+      {0x1C0, 0x01004010 | 1u << 28, 0x1C0, kUnlisted},          // LIGHTING_AMBIENT bit 28
+      {0x1C0, 0x01004010 | 1u << 29, 0x1C0, kUnlisted},          // bit 29
+      {kL2 + 3, 0x05A2208D | 1u << 28, kL2 + 3, kUnlisted},      // light 2's ambient bit 28
   };
   for (uint32_t n = 0; n < sizeof cases / sizeof *cases; ++n) {
     const char* why = nullptr;
@@ -213,11 +219,47 @@ int main() {
     pica::Combiner c;
     CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && c.stop_why == nullptr && !c.lit);
   }
-  // The two enable registers neither on nor off: the stage, with no reason (as before).
-  for (uint32_t n = 0; n < 2; ++n) {
+  // Lights 6 and 7 (the permutation's IDs above 5): each per-light check covers them too.
+  // NUM_LIGHTS 1, PERMUTATION 0x76; one register changed per case, its stop and reason.
+  {
+    const uint32_t kL6 = pica::light_reg(6), kL7 = pica::light_reg(7);
+    const struct {
+      uint32_t reg, value, want;
+      const char* why;
+    } high[] = {
+        {0, 0, pica::kNumRegs, kPrimary},
+        {kL7 + 2, 1, kL7 + 2, kDiffuse},
+        {kL6 + 2, 1u << 10, kL6 + 2, kDiffuse},
+        {kL6 + 9, 3, kL6 + 9, kTwoSided},
+        {kL7 + 9, 5, kL7 + 9, kGeometric},
+        {kL7 + 3, 0x05A2208D | 1u << 8, kL7 + 3, kUnlisted},
+        {0x1C4, kConfig1 & ~(1u << 7), 0x1C4, kLightShadow},
+        {0x1C4, kConfig1 & ~(1u << 14), 0x1C4, kSpot},
+        {0x1C4, kConfig1 & ~(1u << 15), 0x1C4, kSpot},
+        {0x1C4, kConfig1 & ~(1u << 31), 0x1C4, kAtten},
+    };
+    for (uint32_t n = 0; n < sizeof high / sizeof *high; ++n) {
+      pica::Gpu g;
+      base(g);
+      set(g, 0x1D9, 0x76);
+      if (high[n].reg != 0) set(g, high[n].reg, high[n].value);
+      pica::Combiner c;
+      const uint32_t got = pica::combiner_config(g, &c);
+      const bool ok = got == high[n].want &&
+                      (high[n].why == nullptr
+                           ? c.stop_why == nullptr
+                           : c.stop_why != nullptr && strcmp(c.stop_why, high[n].why) == 0);
+      if (!ok) printf("light 6/7 case %u: 0x%03X %s\n", n, got, c.stop_why ? c.stop_why : "-");
+      CHECK(ok);
+    }
+  }
+  // The two enable registers neither on nor off: the stage, with no reason (as before); values
+  // other than the pages' 0 and 1 included (ENABLE0 3, ENABLE1 2).
+  const uint32_t neither[4][2] = {{0x1C6, 1}, {0x08F, 0}, {0x1C6, 2}, {0x08F, 3}};
+  for (uint32_t n = 0; n < 4; ++n) {
     pica::Gpu g;
     base(g);
-    set(g, n == 0 ? 0x1C6 : 0x08F, n == 0 ? 1 : 0);
+    set(g, neither[n][0], neither[n][1]);
     CHECK(!pica::lighting_on(g));
     pica::Combiner c;
     CHECK(pica::combiner_config(g, &c) == 0x0C0 && c.stop_why == nullptr);
