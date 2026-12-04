@@ -96,6 +96,7 @@ Then records: u32 type, u32 payload size, the payload. The structs are in `runti
 | 19 | CAPTURE | `StateCapture` (8): the frame being recorded, the shadow's size (whole pages) | once while `--capture` or `--boundary` was on, else none |
 | 20 | SHADOW | u32 address, then whole pages: the capture's shadow where it differs from the heap | runs of such pages, only with CAPTURE |
 | 21 | NET | `StateNet` (260): the number of sites the seccomp net reported, the sites | once |
+| 22 | Y2REVENT | `StateY2rEvent` (8): y2r:u's transfer-end flag and event (an object index or none) | once; none in a file of a guest before round 200 (then: no event, flag off) |
 
 A load reads and checks everything before it touches guest memory: the magic, the version, the
 image's hash, every record's type and size, the file's end, every index and kind, that every
@@ -129,7 +130,8 @@ list), pointers as indices; the handle table and its counter; each thread's reco
 `GuestCpu`; the clock and the scheduler's counters; GSP's rights, relay event and shared block
 (GX completions are never pending at a pair: `gsp_vblank` queues them first); every global of
 APT, HID (with the input script's cursors), the DSP (with its 24 inputs), fs:USER (with each open
-save file's name: a load reopens it in its own `--save-dir`) and y2r:u; the save files; the GX
+save file's name: a load reopens it in its own `--save-dir`) and y2r:u (with its transfer-end
+event); the save files; the GX
 fingerprint; with `--capture` or `--boundary` the frame being recorded and the capture's shadow
 (CAPTURE, SHADOW); the sites the seccomp net reported (NET).
 

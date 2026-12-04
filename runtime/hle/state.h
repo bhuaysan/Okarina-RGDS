@@ -74,6 +74,9 @@ struct StateFsFile {   // ipc_fs.cpp: an open save file's session (an object ind
 struct StateY2r {   // ipc_y2r.cpp: DriverInitialize answered, DriverFinalize not yet
   uint32_t driver;
 };
+struct StateY2rEvent {   // ipc_y2r.cpp: SetTransferEndInterrupt's flag, the transfer-end event
+  uint32_t end_interrupt, end_event;   // end_event: an object index or kStateNone
+};
 struct StateGx {   // ipc_hid.cpp: the --gx-hash fingerprint
   uint64_t hash;
   uint32_t lists, pad;
@@ -182,9 +185,11 @@ const char* fs_state_check(const StateFs& s, const StateFsFile* files, uint32_t 
 // After the save files are in --save-dir: every open one reopened with its flags.
 const char* fs_state_load(const StateFs& s, const StateFsFile* files, uint32_t files_n,
                           KObject* const* objects, uint32_t n);
-void y2r_state_save(StateY2r* s);                                   // ipc_y2r.cpp
-const char* y2r_state_check(const StateY2r& s);
-void y2r_state_load(const StateY2r& s);
+void y2r_state_account();                                           // ipc_y2r.cpp
+void y2r_state_save(StateY2r* s, StateY2rEvent* e);
+const char* y2r_state_check(const StateY2r& s, const StateY2rEvent& e, const StateObject* objects,
+                            uint32_t n);
+void y2r_state_load(const StateY2r& s, const StateY2rEvent& e, KObject* const* objects);
 bool capture_measure_on();                                          // capture.cpp
 bool capture_state_on();
 uint32_t capture_state_frame();

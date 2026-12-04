@@ -11,7 +11,10 @@
 //             by its name, in the save files the state brought), 4 bytes written at each frame;
 //             the RomFS image open, 16 bytes read at each frame; at the end /st.bin read back
 //   y2r:u     the driver initialized; finalized at frame 3, initialized again at frame 5 and
-//             finalized at frame 7 (either one twice in a row stops: the flag is in the state)
+//             finalized at frame 7 (either one twice in a row stops: the flag is in the state);
+//             the transfer-end event asked for at the start and at frame 6: SignalEvent through
+//             the second handle must be seen through the first (y2r's own reference is in the
+//             state: a load that lost it would make a new event)
 static uint8_t path[32], buf[0x40];
 static uint32_t fs, archive, file, romfile, y2r, path_bytes;
 static const uint32_t zeros[3] = {0, 0, 0};
@@ -82,6 +85,12 @@ void test_main(void) {
   CHECK(r.r[0] == 0 && cmd[1] == 0);
   y2r = cmd[3];
   CHECK(y2r_send(0x002B0000u) == 0);                  // DriverInitialize
+  cmd = t_cmd();
+  cmd[0] = 0x000D0040u; cmd[1] = 1;                   // SetTransferEndInterrupt(enable)
+  sv_send(y2r);
+  CHECK(cmd[1] == 0);
+  CHECK(y2r_send(0x000F0000u) == 0);                  // GetTransferEndEvent
+  const uint32_t end1 = t_cmd()[3];
   st_report("start", vram_sum(), archive, 0);
   uint32_t frame = 0;
   while (frame < 8) {
@@ -99,6 +108,16 @@ void test_main(void) {
     for (uint32_t i = 0; i < 16; ++i) rs = rs * 31u + buf[i];
     if (frame == 3 || frame == 7) CHECK(y2r_send(0x002C0000u) == 0);   // DriverFinalize
     if (frame == 5) CHECK(y2r_send(0x002B0000u) == 0);                 // DriverInitialize
+    if (frame == 6) {
+      CHECK(y2r_send(0x000F0000u) == 0);              // GetTransferEndEvent again
+      struct Regs sig = {{t_cmd()[3], 0, 0, 0, 0, 0}};
+      svc_call(0x18, &sig);                           // SignalEvent through the new handle
+      uint32_t h = end1;
+      struct Regs w = {{0, (uint32_t)&h, 1, 0, 0, 0}};
+      svc_call(0x25, &w);                             // seen through the first one
+      st_report("y2r event", sig.r[0], w.r[0], 0);
+      CHECK(sig.r[0] == 0 && w.r[0] == 0);
+    }
     st_report("frame", frame, vram_sum(), rs);
   }
   cmd = t_cmd();
