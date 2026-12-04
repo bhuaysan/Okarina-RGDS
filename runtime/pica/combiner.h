@@ -55,6 +55,14 @@ struct Combiner {
   // does), where a draw that could show such a value stops (pipeline::Pipeline::draw).
   bool unknown_alpha, unknown_rgb;
   uint32_t unknown_reg;
+  // When combiner_config() stops for a read of source 1 or 2 with lighting on: the reason, put
+  // after the register's name in the STOP line (pipeline::Pipeline::draw); else nullptr.
+  const char* stop_why;
+  // Lighting on and source 1 read (lighting_check() passed): source 1 is `lit_primary`, the
+  // fragment primary colour lighting_primary() gives, R, G, B, A in 0..1; a uniform in the GLSL
+  // (`uniform vec4 pica_lit`), an input of combiner_run(). Else false and source 1 is A291's.
+  bool lit;
+  float lit_primary[4];
 };
 
 // What sources 1 and 2 are in the GLSL and in combiner_run() where combiner_config() let them
@@ -72,13 +80,16 @@ constexpr uint32_t texenv_reg(uint32_t i) { return i < 4 ? 0x0C0 + 8 * i : 0x0F0
 // A read of source 1 or 2 (the lighting's output) stops at the first stage that reads either,
 // unless lighting is off (LIGHTING_ENABLE0 = 0 and LIGHTING_ENABLE1 = 1); then unknown_alpha and
 // unknown_rgb say whether the result's alpha and its colour channels depend on them (A291).
+// With lighting on (lighting.h) a read of source 2 stops with its reason in `c->stop_why`; a
+// read of source 1 stops at the register lighting_check() names when there is one, else is let
+// through with c->lit and c->lit_primary set.
 uint32_t combiner_config(const Gpu& gpu, Combiner* c);
 
 // The fragment shader of `c` as GLSL ES 3.10 source (round 126), into `*source` (malloc'd, the
 // caller frees it; nullptr on a stop): every output of `v` declared (`in vec4 pica_o<k>`, as
 // vsh_glsl() writes them, k < v.outputs), the primary colour from those that carry the colour
 // semantics, the constants as `uniform vec4
-// pica_const[6]`, the result to `out vec4 pica_colour`. A texture source N calls `vec4
+// pica_const[6]`, source 1 with c.lit as `uniform vec4 pica_lit`, the result to `out vec4 pica_colour`. A texture source N calls `vec4
 // pica_texture<N>()`, which `textures` must define (GLSL text put before main(); the texture
 // units' card supplies it); nullptr when `c` reads no texture. `alpha_func` is the alpha test's
 // function (Fragment::alpha_func): with any but Always (1) the result's alpha is compared with
@@ -108,7 +119,8 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
 bool zero_factor(const Combiner& c, uint32_t* stage, uint32_t* other);
 
 // The same stages on one fragment: `primary` the colour as the vertices give it (clamped here
-// like the GLSL), `texel[N]` texture N's colour, all in 0..1; the result in `out`.
+// like the GLSL), `texel[N]` texture N's colour, all in 0..1; source 1 c.lit_primary where c.lit;
+// the result in `out`.
 void combiner_run(const Combiner& c, const float primary[4], const float texel[3][4],
                   float out[4]);
 

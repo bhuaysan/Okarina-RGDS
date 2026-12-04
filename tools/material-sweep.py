@@ -12,7 +12,9 @@ BUILD/material-judge (tools/material-judge.cpp: pica::combiner_config, pica::fra
 pica::lighting_off_shown in the order pipeline::Pipeline::draw calls them) and writes
 <work>/materials.tsv, one row per material:
   archive  model  material  verdict  override
-where the verdict is `OK`, `pica: STOP <register> ...` as the renderer prints it (without the
+where the verdict is `OK`, `OK-AMBIENT-ONLY lights set by code` (a lit material that reads the
+lighting's colour, judged under the judge's own ambient-only lights, not the scene's),
+`pica: STOP <register> ...` as the renderer prints it (without the
 frame), `MAYBE pica: STOP <register> with lighting off reaches a colour` (a draw the renderer
 stops only if one of its fragments passes: decided by pixels, not by the material) or
 `UNDECODED <reason>` (a material or model this tool cannot turn into words; never dropped);

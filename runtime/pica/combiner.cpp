@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "fog.h"
+#include "lighting.h"
 
 namespace pica {
 namespace {
@@ -143,12 +144,16 @@ const char* combine_glsl(uint8_t mode) {
 // depend on them is followed through the stages: an argument depends on them when it is source
 // 1 or 2, or Previous through an operand that takes a part of the previous result (its colour
 // channels, as one, or its alpha) that does; a half depends when an argument its combine reads
-// does. Any read with lighting on or the two registers saying otherwise stops at the first stage
-// that reads source 1 or 2; else the result's colour channels depending is unknown_rgb, its
+// does. A read with the two registers saying neither on nor off stops at the first stage that
+// reads source 1 or 2. With lighting on (lighting_on()) a read of source 2 stops at its stage by
+// name (Combiner::stop_why); a read of source 1 at the lighting register lighting_check() names,
+// else it is the colour lighting_primary() gives (Combiner::lit), which no unknown_* follows.
+// Else the result's colour channels depending is unknown_rgb, its
 // alpha depending unknown_alpha, both left to the draw (pipeline::Pipeline::draw).
 uint32_t combiner_config(const Gpu& g, Combiner* c) {
   memset(c, 0, sizeof *c);
   const bool lighting_off = g.reg(0x08F) == 0 && g.reg(0x1C6) == 1;
+  const bool lit = lighting_on(g);
   bool dep_rgb = false, dep_alpha = false;  // the previous stage's result depends on 1 or 2
   bool buf_rgb = false, buf_alpha = false;  // and the buffer B(i)
   const uint32_t update = g.reg(0x0E0), buffer = g.reg(0x0FD);
@@ -186,6 +191,19 @@ uint32_t combiner_config(const Gpu& g, Combiner* c) {
       for (uint32_t k = 0; k < kArgs[s.combine[h]]; ++k) {
         const uint8_t v = s.src[h][k];
         if (v == 6 || ((v == kSrcPreviousBuffer || v == kSrcPrevious) && i == 0)) return b;
+        if ((v == kSrcFragPrimary || v == kSrcFragSecondary) && lit) {
+          if (v == kSrcFragSecondary) {
+            c->stop_why = "reads the lighting's secondary colour: not implemented";
+            return b;
+          }
+          if (!c->lit) {
+            if (const uint32_t r = lighting_check(g, &c->stop_why); r != kNumRegs) return r;
+            c->lit = true;
+            lighting_primary(g, c->lit_primary);
+          }
+          c->sources |= 1u << v;
+          continue;
+        }
         if (v == kSrcFragPrimary || v == kSrcFragSecondary) {
           if (!lighting_off) return b;
           if (c->unknown_reg == 0) c->unknown_reg = b;
@@ -254,6 +272,7 @@ void combiner_run(const Combiner& c, const float primary[4], const float texel[3
       for (uint32_t k = 0; k < kArgs[s.combine[h]]; ++k) {
         const uint8_t v = s.src[h][k];
         const float* src = v == kSrcPrimary    ? prim
+                           : v == kSrcFragPrimary && c.lit ? c.lit_primary
                            : v == kSrcFragPrimary || v == kSrcFragSecondary ? kUnknown
                            : v == kSrcConstant ? c.constant[i]
                            : v == kSrcPrevious ? prev
@@ -301,6 +320,7 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
   // with it the program caches' keys, stays as it was.
   const bool buffer = (c.sources >> kSrcPreviousBuffer & 1) != 0;
   if (buffer) put(t, "uniform vec4 pica_buffer;\n");
+  if (c.lit) put(t, "uniform vec4 pica_lit;\n");  // source 1 with lighting on
   put(t, "void main() {\n  vec4 prev = vec4(0.0);\n");
   uint32_t zero_stage = 6, zero_arg = 0;
   if (count == kCountFactorNonZero && zero_factor(c, &zero_stage, &zero_arg))
@@ -329,6 +349,7 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
         const uint8_t src = s.src[h][k];
         char name[24];
         if (src == kSrcPrimary) snprintf(name, sizeof name, "pica_primary");
+        else if (src == kSrcFragPrimary && c.lit) snprintf(name, sizeof name, "pica_lit");
         else if (src == kSrcFragPrimary || src == kSrcFragSecondary)
           snprintf(name, sizeof name, "vec4(%.1f)", double(kUnknownValue));  // A291
         else if (src == kSrcConstant) snprintf(name, sizeof name, "pica_const[%u]", i);

@@ -3,6 +3,9 @@
 // `<id>:<value>` in hex separated by spaces, written in that order into a fresh pica::Gpu; one
 // output line per input line:
 //   OK                                        nothing below stops
+//   OK-AMBIENT-ONLY lights set by code        nothing stops, but the combiner reads the
+//                                             lighting's colour (source 1, lighting on): the
+//                                             verdict holds for kLights only, not the scene's
 //   pica: STOP <NAME> (0x<id>)[ <what>]       what pipeline::Pipeline::draw stops at
 //   MAYBE pica: STOP <NAME> (0x<id>) with lighting off reaches a colour
 //                                             a draw that stops only if a fragment passes
@@ -11,7 +14,11 @@
 // fragment_ops(); lighting_off_shown(); then a colour that depends on sources 1 and 2 with
 // lighting off, which the draw decides by an occlusion query (MAYBE). What the draw checks
 // before the combiner (shaders, attributes, the framebuffer) and the texture units it reads are
-// not the material's and not judged here. Exit 0, or 2 on a line that is not words.
+// not the material's and not judged here. Nor are the lighting's registers (ROADMAP item 136):
+// they are the scene's lights. Each line starts from the setup pica::lighting_check() lets
+// through (kLights: one light, ambient only, nothing else enabled), so that a lit material's
+// verdict names what the material itself selects (its combiner reading source 1 or 2), not
+// registers no material writes. Exit 0, or 2 on a line that is not words.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,15 +37,26 @@ void name_of(uint32_t reg, char* out, size_t size) {
   if (char* f = strstr(out, " frame ")) *f = 0;
 }
 
+// Nothing stopped: plain OK only when the verdict does not rest on kLights, the lighting this
+// judge set in place of the scene's (pica::Combiner::lit: source 1 read with lighting on).
+const char* ok(const pica::Combiner& c) {
+  return c.lit ? "OK-AMBIENT-ONLY lights set by code" : "OK";
+}
+
 const char* verdict(const pica::Gpu& g, char* out, size_t size) {
   pica::Combiner c;
   uint32_t stop = pica::combiner_config(g, &c);
-  if (stop != pica::kNumRegs) return name_of(stop, out, size), out;
+  if (stop != pica::kNumRegs) {
+    name_of(stop, out, size);
+    // With lighting on, the reason Pipeline::draw prints after the name (Combiner::stop_why).
+    if (c.stop_why != nullptr) snprintf(out + strlen(out), size - strlen(out), " %s", c.stop_why);
+    return out;
+  }
   pica::Fragment never;
   if (pica::fragment_config(g, &never) == pica::kNumRegs && never.alpha_func == 0) {
     stop = pica::fragment_ops(g);
     if (stop != pica::kNumRegs) return name_of(stop, out, size), out;
-    return "OK";
+    return ok(c);
   }
   stop = pica::fragment_ops(g);
   if (stop != pica::kNumRegs) return name_of(stop, out, size), out;
@@ -56,8 +74,16 @@ const char* verdict(const pica::Gpu& g, char* out, size_t size) {
     snprintf(out, size, "MAYBE %s with lighting off reaches a colour", name);
     return out;
   }
-  return "OK";
+  return ok(c);
 }
+
+// The lighting registers each line starts from (see the header): LIGHTING_AMBIENT 0,
+// NUM_LIGHTS 0 (one light), PERMUTATION light 0, CONFIG0 "8-11 0x4", "31 0x1" and nothing
+// enabled, CONFIG1 every shadow, spot light, lookup table and distance attenuation disabled
+// ("18 0x1"), light 0's diffuse 0 and CONFIG 0 (GPU_Internal Registers - 3dbrew.html).
+constexpr uint32_t kLights[][2] = {{0x1C0, 0},          {0x1C2, 0},          {0x1D9, 0},
+                                   {0x1C3, 0x80000400}, {0x1C4, 0xFF7FFFFF}, {0x142, 0},
+                                   {0x149, 0}};
 
 }  // namespace
 
@@ -67,6 +93,10 @@ int main() {
   while (fgets(line, sizeof line, stdin) != nullptr) {
     ++n;
     pica::Gpu g;
+    for (const auto& r : kLights) {
+      const uint32_t w[2] = {r[1], r[0] | 0xFu << 16};
+      g.submit(w, 2);
+    }
     for (char* p = strtok(line, " \n"); p != nullptr; p = strtok(nullptr, " \n")) {
       char* end = nullptr;
       const unsigned long id = strtoul(p, &end, 16);

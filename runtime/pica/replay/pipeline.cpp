@@ -52,7 +52,7 @@ constexpr UniformInfo kUniformInfo[] = {
     {"pica_fog_colour", kVec4, 1},           {"pica_fog_lut", kVec4, pica::kFogEntries / 2},
     {"pica_alpha_ref", kFloat, 1},           {"pica_tag_value", kFloat, 1},
     {"pica_tag_map", kInt, 1},               {"pica_buffer", kVec4, 1},
-    {"pica_squash", kVec2, 1}};
+    {"pica_squash", kVec2, 1},               {"pica_lit", kVec4, 1}};
 constexpr int kUniformCount = int(sizeof kUniformInfo / sizeof *kUniformInfo);
 constexpr uint32_t bytes_of(const UniformInfo& u) {
   return u.kind == kVec4 ? 16 * u.count : u.kind == kVec2 ? 8 : 4 * u.count;
@@ -472,7 +472,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   // this draw has bound. Then the fragment operations.
   pica::Combiner c;
   *stop = pica::combiner_config(gpu, &c);
-  if (*stop != pica::kNumRegs) return false;
+  if (*stop != pica::kNumRegs)  // with lighting on, by name and reason (pica::Combiner::stop_why)
+    return c.stop_why != nullptr ? refuse(*stop, c.stop_why, stop) : false;
   // The alpha test on with function Never ("0 Never", GPUREG_FRAGOP_ALPHA_TEST): every fragment
   // fails it and writes neither colour nor depth (A156), and fragment_ops() stops at what else
   // could write (stencil, early depth, gas). Such a draw changes no pixel whatever its combiner
@@ -595,6 +596,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     Sent& s = sent(p.fragment);
     set(s, kUConst, &c.constant[0][0]);
     set(s, kUBuffer, c.buffer_colour);  // round 145: none where no stage reads the buffer
+    if (c.lit) set(s, kULit, c.lit_primary);  // source 1 with lighting on (lighting.h)
     for (uint32_t n = 0; n < 3; ++n) {
       const GLint unit = GLint(n);
       if (units >> n & 1) set(s, Uniform(kUSampler0 + n), &unit);
