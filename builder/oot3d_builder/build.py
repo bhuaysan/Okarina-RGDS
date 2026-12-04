@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import apk, keys, rom, sign
+from . import apk, icon, keys, rom, sign
 from .settings import Settings
 
 
@@ -38,6 +38,17 @@ def build(rom_path: Path, out: Path, template: Path, romtool: Path, settings: Se
     apk.check_template(template).close()
     log(f"checking {rom_path.name}")
     info = rom.verify(rom_path, romtool)
+    # The launcher icon is the dump's own (its Home Menu icon); without one the template's
+    # placeholder stays.
+    icon_png = None
+    smdh = rom.read_exefs_file(rom_path, "icon")
+    try:
+        if smdh is None:
+            raise icon.IconError("the dump has no ExeFS icon")
+        icon_png = icon.png(icon.decode_large(smdh))
+        log("launcher icon: the dump's own")
+    except icon.IconError as e:
+        log(f"launcher icon: the template's placeholder ({e})")
     key, cert, key_file, made = keys.load_or_create(key_dir)
     if made:
         log(f"made a new signing key: {key_file} - back it up: without it a new build installs "
@@ -53,7 +64,7 @@ def build(rom_path: Path, out: Path, template: Path, romtool: Path, settings: Se
             fd = -1  # f owns the descriptor now and closes it
             with f, apk.check_template(template) as template_zip, open(template, "rb") as tf:
                 apk.assemble(f, template_zip, tf, props, elf, rom_path, info.romfs_offset,
-                             info.romfs_size)
+                             info.romfs_size, icon_png)
                 log("signing (APK Signature Scheme v2)")
                 sign.sign_in_place(f, key, cert)
                 f.flush()

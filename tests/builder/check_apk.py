@@ -4,9 +4,12 @@ format, APPNOTE, and the signing block's outer layout from docs/reference/APK Si
 source.android.com.html; apksigner is the judge of the signature itself).
 
 Usage: check_apk.py <apk> <template.apk> <rom> <romfs offset> <romfs size> <code.elf>
-                    <expected settings, k=v,...> [--cert-out FILE]
+                    <expected settings, k=v,...> [--cert-out FILE] [--icon rom|placeholder]
+--icon rom: the launcher icon is a 48x48 PNG of make_fixture.py's synthetic pattern (icon_pixel);
+placeholder (default): the template's icon entry, unchanged.
 Prints one "ok:" line per check and "APK CHECK: PASS", or the first "FAIL:" and exits 1.
 """
+import json
 import struct
 import sys
 import zipfile
@@ -23,9 +26,46 @@ def u32(b: bytes, o: int) -> int:
     return struct.unpack_from("<I", b, o)[0]
 
 
+def icon_pixel(x, y):  # tests/fixtures/make_fixture.py's pattern, 5/6/5 bits
+    return (x * 31 // 47, y * 63 // 47, (x ^ y) & 31)
+
+
+def check_icon(data: bytes, method: int) -> None:
+    """A PNG (PNG specification: chunks of length, type, data, CRC) of 48x48 RGB 8-bit whose
+    pixels are the pattern, each 5/6-bit channel widened by repeating its top bits."""
+    if method != 0:
+        fail("the icon is not STORED")
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        fail("the icon is not a PNG")
+    pos, chunks = 8, {}
+    while pos < len(data):
+        n = struct.unpack_from(">I", data, pos)[0]
+        kind, body = data[pos + 4:pos + 8], data[pos + 8:pos + 8 + n]
+        if zlib.crc32(kind + body) != struct.unpack_from(">I", data, pos + 8 + n)[0]:
+            fail(f"the icon's {kind} chunk has a bad CRC")
+        chunks[kind] = chunks.get(kind, b"") + body
+        pos += 12 + n
+    w, h, depth, ctype = struct.unpack(">IIBB", chunks[b"IHDR"][:10])
+    if (w, h, depth, ctype) != (48, 48, 8, 2) or b"IEND" not in chunks:
+        fail(f"the icon is {w}x{h} depth {depth} type {ctype}")
+    raw = zlib.decompress(chunks[b"IDAT"])
+    for y in range(48):
+        row = raw[y * 145:(y + 1) * 145]
+        if row[0] != 0:
+            fail("the icon uses a PNG filter this check does not read")
+        for x in range(48):
+            r, g, b = icon_pixel(x, y)
+            want = ((r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2))
+            if tuple(row[1 + 3 * x:4 + 3 * x]) != want:
+                fail(f"icon pixel ({x},{y}) is {tuple(row[1 + 3 * x:4 + 3 * x])}, want {want}")
+    print("ok:   the launcher icon is the dump's: a STORED 48x48 PNG, every pixel the pattern")
+
+
 def main() -> int:
     apk, tpl, rom, off, size, elf, want = sys.argv[1:8]
     cert_out = sys.argv[sys.argv.index("--cert-out") + 1] if "--cert-out" in sys.argv else None
+    icon_mode = sys.argv[sys.argv.index("--icon") + 1] if "--icon" in sys.argv else "placeholder"
+    icon = json.loads(zipfile.ZipFile(tpl).read("assets/template.json"))["icon"]
     off, size = int(off, 0), int(size, 0)
     data = Path(apk).read_bytes()
     z = zipfile.ZipFile(apk)
@@ -38,11 +78,16 @@ def main() -> int:
     if names != want_names:
         fail(f"entries {names}, want {want_names}")
     for i in t.infolist():
+        if icon_mode == "rom" and i.filename == icon:
+            continue
         o = z.getinfo(i.filename)
         if (o.compress_type, o.CRC, o.compress_size, o.file_size) != (i.compress_type, i.CRC, i.compress_size, i.file_size) \
                 or z.read(i.filename) != t.read(i.filename):
             fail(f"template entry {i.filename} changed")
-    print(f"ok:   the template's {len(tnames)} entries are copied unchanged (method, CRC, sizes, bytes)")
+    print(f"ok:   the template's {len(tnames)} entries are copied unchanged (method, CRC, sizes, bytes)"
+          + (", but the icon" if icon_mode == "rom" else ", the placeholder icon included"))
+    if icon_mode == "rom":
+        check_icon(z.read(icon), z.getinfo(icon).compress_type)
     # Data offsets from the local headers.
     def data_off(info: zipfile.ZipInfo) -> int:
         h = info.header_offset

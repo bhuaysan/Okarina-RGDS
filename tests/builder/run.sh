@@ -15,10 +15,11 @@ rm -rf "$B"
 mkdir -p "$B/out"
 KEYS=$B/keys
 genfix "$FIX/good.cci" python3 tests/fixtures/make_fixture.py "$FIX/good.cci" >/dev/null
-RANGE=$("$ROMTOOL" romfs-range "$FIX/good.cci")
+genfix "$B/good-icon.cci" python3 tests/fixtures/make_fixture.py "$B/good-icon.cci" --icon >/dev/null
+RANGE=$("$ROMTOOL" romfs-range "$B/good-icon.cci")
 OFF=$(echo "$RANGE" | awk -F: '{print $(NF-1)}')
 SIZE=$(echo "$RANGE" | awk -F: '{print $NF}')
-genfix "$B/aqee.cci" python3 tests/builder/make_fixtures.py "$FIX/good.cci" "$B" "$RANGE"
+genfix "$B/aqee.cci" python3 tests/builder/make_fixtures.py "$B/good-icon.cci" "$B" "$RANGE" "$FIX/good.cci"
 "$ROMTOOL" elf "$B/aqee.cci" --out "$B/elf" >/dev/null
 SDK=${ANDROID_SDK:-/home/ben/Tools/android-sdk}
 BT=$SDK/build-tools/35.0.0
@@ -59,7 +60,11 @@ case "$LAST_OUT" in
   *"made a new signing key"*"BUILD: PASS"*) echo "ok:   the first build makes the signing key and says to back it up" ;;
   *) echo "FAIL: the first build did not report a new key: $LAST_OUT"; fail=1 ;;
 esac
-check "default settings" "$B/out/a.apk" "$DEFAULTS" --cert-out "$B/cert-a.der"
+case "$LAST_OUT" in
+  *"launcher icon: the dump's own"*) echo "ok:   the build says it uses the dump's icon" ;;
+  *) echo "FAIL: the build did not report the dump's icon: $LAST_OUT"; fail=1 ;;
+esac
+check "default settings" "$B/out/a.apk" "$DEFAULTS" --cert-out "$B/cert-a.der" --icon rom
 verify "default build" "$B/out/a.apk"
 key_sum=$(sha256sum "$KEYS/signing-key.pem" | cut -d' ' -f1)
 [ "$(stat -c %a "$KEYS/signing-key.pem")" = 600 ] && echo "ok:   the key file is readable by its owner only (600)" ||
@@ -70,7 +75,7 @@ key_sum=$(sha256sum "$KEYS/signing-key.pem" | cut -d' ' -f1)
 expect 0 "a second build with other settings passes" bld "$B/out/b.apk" "$B/aqee.cci" \
   --resolution 1x --no-panel --no-sound --no-gyro --gyro-sens 50 --gyro-invert both --counter
 case "$LAST_OUT" in *"made a new signing key"*) echo "FAIL: the second build made another key"; fail=1 ;; esac
-check "other settings" "$B/out/b.apk" "native=0,lever=0,audio=0,gyro=0,gyrosens=50,gyroinvert=3,counter=1" --cert-out "$B/cert-b.der"
+check "other settings" "$B/out/b.apk" "native=0,lever=0,audio=0,gyro=0,gyrosens=50,gyroinvert=3,counter=1" --cert-out "$B/cert-b.der" --icon rom
 verify "second build" "$B/out/b.apk"
 if [ "$(sha256sum "$KEYS/signing-key.pem" | cut -d' ' -f1)" = "$key_sum" ] && cmp -s "$B/cert-a.der" "$B/cert-b.der" && [ -s "$B/cert-a.der" ]; then
   echo "ok:   the second build reuses the key: key file unchanged, the same certificate in both APKs"
@@ -78,7 +83,20 @@ else
   echo "FAIL: the second build's key or certificate differs"; fail=1
 fi
 expect 0 "native resolution, the stretched HUD" bld "$B/out/c.apk" "$B/aqee.cci" --resolution native --no-hud
-check "native, panel without the 1:1 HUD" "$B/out/c.apk" "native=1,lever=8,audio=1,gyro=1,gyrosens=100,gyroinvert=0,counter=0"
+check "native, panel without the 1:1 HUD" "$B/out/c.apk" "native=1,lever=8,audio=1,gyro=1,gyrosens=100,gyroinvert=0,counter=0" --icon rom
+# A dump without an ExeFS icon: the build passes and keeps the template's placeholder.
+expect 0 "a dump without an icon builds" bld "$B/out/n.apk" "$B/aqee-noicon.cci"
+case "$LAST_OUT" in
+  *"launcher icon: the template's placeholder (the dump has no ExeFS icon)"*) echo "ok:   without an icon the build says it keeps the placeholder" ;;
+  *) echo "FAIL: no placeholder note: $LAST_OUT"; fail=1 ;;
+esac
+verify "build without an icon" "$B/out/n.apk"
+ICON=res/mipmap-mdpi-v4/ic_launcher.png
+if [ "$(unzip -p "$B/out/n.apk" "$ICON" | sha256sum)" = "$(unzip -p "$B/template.apk" "$ICON" | sha256sum)" ]; then
+  echo "ok:   without an icon the template's placeholder is in the APK unchanged"
+else
+  echo "FAIL: without an icon the APK's launcher icon is not the template's placeholder"; fail=1
+fi
 # The same inputs and key give the same bytes (PKCS#1 v1.5 is deterministic).
 expect 0 "a repeat of the first build passes" bld "$B/out/a2.apk" "$B/aqee.cci"
 cmp -s "$B/out/a.apk" "$B/out/a2.apk" && echo "ok:   the same inputs and key give the same APK, byte for byte" ||
@@ -100,7 +118,8 @@ refuse "another title is refused" "only CTR-P-AQEE Rev 1 is supported" "$B/forei
 refuse "another revision is refused" "title version 0" "$B/rev0.cci"
 refuse "a dump romtool verif fails is refused" "romtool verif refused" "$B/badmerkle.cci"
 refuse "a file that is no card image is refused" "no NCSD header" "$B/template.apk"
-refuse "a template of another format is refused" "template format 2" "$B/aqee.cci" --template "$B/template-v2.apk"
+refuse "a template of the old format is refused" "template format 1" "$B/aqee.cci" --template "$B/template-v1.apk"
+refuse "a template naming no icon of its own is refused" "names no launcher icon" "$B/aqee.cci" --template "$B/template-noicon.apk"
 refuse "a template of another package is refused" "is not dev.oot3dnative.game" "$B/aqee.cci" --template "$B/template-pkg.apk"
 refuse "a template with game data is refused" "already holds assets/game/romfs.bin" "$B/aqee.cci" --template "$B/template-game.apk"
 refuse "the 1:1 HUD without the whole panel is refused" "needs the top picture on the whole panel" "$B/aqee.cci" --no-panel --hud

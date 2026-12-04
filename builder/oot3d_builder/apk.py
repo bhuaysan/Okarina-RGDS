@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Callable
 
-TEMPLATE_FORMAT = 1
+TEMPLATE_FORMAT = 2
 TEMPLATE_PACKAGE = "dev.oot3dnative.game"
 SETTINGS_NAME = "assets/settings.properties"
 ELF_NAME = "assets/game/code.elf"
@@ -91,6 +91,9 @@ def check_template(path: Path) -> zipfile.ZipFile:
                            f" is not {TEMPLATE_FORMAT}, the one this builder knows")
         if meta.get("package") != TEMPLATE_PACKAGE:
             raise ApkError(f"{path}: package {meta.get('package')!r} is not {TEMPLATE_PACKAGE}")
+        icon = meta.get("icon")
+        if not isinstance(icon, str) or icon not in zf.namelist() or not icon.endswith(".png"):
+            raise ApkError(f"{path}: assets/template.json names no launcher icon PNG of the template")
         names = set()
         for info in zf.infolist():
             if info.filename in names:
@@ -222,14 +225,24 @@ class ZipWriter:
         self.f.truncate()
 
 
+def template_icon(template: zipfile.ZipFile) -> str:
+    """The path of the template's launcher icon (check_template made sure it is there)."""
+    return json.loads(template.read("assets/template.json"))["icon"]
+
+
 def assemble(out: BinaryIO, template: zipfile.ZipFile, template_file: BinaryIO, settings: bytes,
              elf: Path, rom: Path, romfs_offset: int, romfs_size: int,
-             progress: Progress | None = None) -> None:
-    """The unsigned APK: the template's entries, settings, code.elf (deflated), romfs.bin (STORED,
-    streamed from the dump's RomFS range)."""
+             icon_png: bytes | None = None, progress: Progress | None = None) -> None:
+    """The unsigned APK: the template's entries (its launcher icon replaced by icon_png when
+    given, STORED like aapt2's), settings, code.elf (deflated), romfs.bin (STORED, streamed from
+    the dump's RomFS range)."""
     w = ZipWriter(out)
+    icon = template_icon(template)
     for info in template.infolist():
-        w.copy_entry(template_file, info)
+        if icon_png is not None and info.filename == icon:
+            w.add_bytes(icon, STORED, icon_png)
+        else:
+            w.copy_entry(template_file, info)
     w.add_bytes(SETTINGS_NAME, DEFLATED, settings)
     with open(elf, "rb") as f:
         w.add_stream(ELF_NAME, DEFLATED, f, elf.stat().st_size)

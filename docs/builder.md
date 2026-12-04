@@ -130,3 +130,14 @@ for an install). Differs from or adds to the design above:
   without the panel is refused), `--sound`, `--gyro`, `--gyro-sens 1-1000`, `--gyro-invert
   none|yaw|pitch|both`, `--counter`; all seven keys are always written.
 - Tests: `tests/builder/` (area `builder`, needs the SDK's apksigner and zipalign).
+
+## The launcher icon (round 222)
+
+- The template is format 2: the activity is MAIN/LAUNCHER, the application's icon is
+  `res/mipmap-mdpi-v4/ic_launcher.png` (STORED, `aapt2 compile --no-crunch`), a placeholder of our
+  own (`builder/oot3d_builder/icon.py`), and `assets/template.json` names it (`"icon"`). The
+  developer build `dev.oot3dnative.app` stays without a launcher entry.
+- The builder replaces that entry with the dump's own Home Menu icon: ExeFS `icon` (SMDH), the
+  large 48x48 RGB565 icon as a PNG (owner 2026-12-05: the APK is built from this dump, so its icon
+  may be used; nothing of it is in the repository). A dump without one keeps the placeholder.
+- The label stays "OoT3D-Native".

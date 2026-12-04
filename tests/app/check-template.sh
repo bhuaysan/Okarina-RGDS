@@ -26,7 +26,7 @@ TPL_DIR=${BUILD:-build}/app-template
 TPL=$TPL_DIR/oot3d-template.apk
 stale=0
 [ -f "$TPL" ] || stale=1
-if [ "$stale" -eq 0 ] && [ -n "$(find app runtime/pica runtime/guest runtime/hle runtime/shared tools/build-guest.sh \
+if [ "$stale" -eq 0 ] && [ -n "$(find app runtime/pica runtime/guest runtime/hle runtime/shared tools/build-guest.sh builder/oot3d_builder/icon.py \
       -type f -newer "$TPL" -print -quit)" ]; then stale=1; fi
 if [ "$stale" -eq 1 ]; then
   sh app/build.sh --template "$TPL_DIR" >"$OUT/template-build.txt" 2>&1 ||
@@ -42,6 +42,13 @@ head -n 1 "$OUT/badging.txt" | grep -q "^package: name='dev.oot3dnative.game' ve
 if grep -q "debuggable" "$OUT/badging.txt"; then fail "the template is debuggable"; fi
 "$BT/aapt2" dump xmltree --file AndroidManifest.xml "$TPL" >"$OUT/manifest.txt"
 grep -q "dev.oot3dnative.app.Main" "$OUT/manifest.txt" || fail "the template's activity is not the app's Main class"
+# The player starts the game from the launcher: the activity is MAIN/LAUNCHER, the application has
+# the icon template.json names (the builder swaps in the dump's own; docs/builder.md).
+grep -q "launchable-activity: name='dev.oot3dnative.app.Main'" "$OUT/badging.txt" ||
+  fail "the template has no launcher activity"
+grep -q "application: label='OoT3D-Native' icon='res/mipmap-mdpi-v4/ic_launcher.png'" "$OUT/badging.txt" ||
+  fail "the template's application has no launcher icon"
+unzip -lv "$TPL" | grep -q " Stored .* res/mipmap-mdpi-v4/ic_launcher.png$" || fail "the template's icon is not STORED"
 if grep -q "debuggable" "$OUT/manifest.txt"; then fail "the manifest names debuggable"; fi
 unzip -l "$TPL" >"$OUT/template.list"
 if grep -q "libf_boundary_draw" "$OUT/template.list"; then fail "the template carries libf_boundary_draw.so"; fi
@@ -50,7 +57,7 @@ grep -q "lib/arm64-v8a/liboot3d.so" "$OUT/template.list" || fail "the template h
 grep -q "classes.dex" "$OUT/template.list" || fail "the template has no classes.dex"
 if grep -q "META-INF" "$OUT/template.list"; then fail "the template is signed (META-INF)"; fi
 unzip -p "$TPL" assets/template.json >"$OUT/template.json" 2>/dev/null || fail "the template has no assets/template.json"
-[ "$(cat "$OUT/template.json")" = '{"template": 1, "package": "dev.oot3dnative.game", "versionCode": 1}' ] ||
+[ "$(cat "$OUT/template.json")" = '{"template": 2, "package": "dev.oot3dnative.game", "versionCode": 1, "icon": "res/mipmap-mdpi-v4/ic_launcher.png"}' ] ||
   fail "assets/template.json is not the expected line: $(cat "$OUT/template.json")"
 "$BT/zipalign" -c -p 4 "$TPL" || fail "the template is not zipaligned"
 # The developer manifest stays what it was: its package, debuggable, the relative activity name.
