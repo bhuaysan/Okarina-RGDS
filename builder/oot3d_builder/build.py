@@ -1,0 +1,63 @@
+"""One build: check the dump, extract, assemble, sign, and only then put the APK in its place.
+
+The output is written to a temporary file beside it and renamed over the destination when it is
+complete and signed (os.replace is atomic on one file system), so a failed or interrupted build
+never leaves a half-written APK and never touches an older one at that path.
+"""
+from __future__ import annotations
+
+import os
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+from . import apk, keys, rom, sign
+from .settings import Settings
+
+
+@dataclass
+class Result:
+    out: Path
+    key_file: Path
+    key_made: bool
+    size: int
+
+
+def build(rom_path: Path, out: Path, template: Path, romtool: Path, settings: Settings,
+          key_dir: Path | None = None, log: Callable[[str], None] = print) -> Result:
+    props = settings.properties()  # refuses bad settings before any work
+    rom_path, out = Path(rom_path), Path(out)
+    if out.exists() and rom_path.exists() and os.path.samefile(rom_path, out):
+        raise apk.ApkError("the output would overwrite the dump")
+    apk.check_template(template).close()
+    log(f"checking {rom_path.name}")
+    info = rom.verify(rom_path, romtool)
+    key, cert, key_file, made = keys.load_or_create(key_dir)
+    if made:
+        log(f"made a new signing key: {key_file} - back it up: without it a new build installs "
+            "only after an uninstall, which deletes the saves")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{out.name}.", suffix=".tmp", dir=out.parent)
+    tmp = Path(tmp_name)
+    try:
+        with tempfile.TemporaryDirectory(prefix="oot3d-builder-") as work:
+            elf = rom.extract_elf(rom_path, romtool, Path(work))
+            log(f"assembling ({info.romfs_size // (1 << 20)} MiB of game data)")
+            with os.fdopen(fd, "r+b") as f, apk.check_template(template) as template_zip, \
+                    open(template, "rb") as tf:
+                fd = -1
+                apk.assemble(f, template_zip, tf, props, elf, rom_path, info.romfs_offset,
+                             info.romfs_size)
+                log("signing (APK Signature Scheme v2)")
+                sign.sign_in_place(f, key, cert)
+                f.flush()
+                os.fsync(f.fileno())
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, out)
+    except BaseException:
+        if fd != -1:
+            os.close(fd)
+        tmp.unlink(missing_ok=True)
+        raise
+    return Result(out, key_file, made, out.stat().st_size)

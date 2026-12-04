@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""The builder's inputs, all synthetic (no ROM data): card images made from tests/fixtures'
+good.cci, and template APKs.
+
+Usage: make_fixtures.py <good.cci> <outdir>
+Writes into outdir:
+  aqee.cci       good.cci with the product code CTR-P-AQEE and title version 16 (Rev 1): accepted
+  foreign.cci    the same with another product code
+  rev0.cci       CTR-P-AQEE with title version 0
+  encrypted.cci  aqee.cci with its extended header scrambled, as a dump that was never decrypted
+  badmerkle.cci  aqee.cci with one RomFS byte changed: romtool verif refuses it
+  template.apk   a template of format 1: deflated entries, a STORED 1.5 MiB .so (page-aligned in
+                 the output; makes section 1 of the signature span more than one 1 MiB chunk)
+  template-v2.apk, template-game.apk, template-pkg.apk  templates the builder must refuse
+The NCCH and NCSD fields are those of builder/oot3d_builder/rom.py (docs/reference/NCSD,
+NCCH - 3dbrew.html).
+"""
+import hashlib
+import json
+import random
+import struct
+import sys
+import zipfile
+from pathlib import Path
+
+
+def patch(data: bytearray, product: bytes, title_version: int) -> bytearray:
+    d = bytearray(data)
+    ncch = struct.unpack_from("<I", d, 0x120)[0] * 0x200
+    d[ncch + 0x150:ncch + 0x160] = product.ljust(0x10, b"\0")
+    struct.pack_into("<H", d, 0x310, title_version)
+    return d
+
+
+def template(path: Path, meta: dict, extra: dict | None = None) -> None:
+    rnd = random.Random(221)
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("AndroidManifest.xml", b"\x03\x00\x08\x00synthetic manifest" * 8, zipfile.ZIP_DEFLATED)
+        z.writestr("classes.dex", b"dex\n035\0" + bytes(rnd.randrange(256) for _ in range(5000)),
+                   zipfile.ZIP_DEFLATED)
+        z.writestr("lib/arm64-v8a/libsynthetic.so",
+                   bytes(rnd.randrange(256) for _ in range(3 << 19)), zipfile.ZIP_STORED)
+        z.writestr("res/raw/odd.bin", b"stored, odd size", zipfile.ZIP_STORED)
+        z.writestr("assets/template.json", json.dumps(meta) + "\n", zipfile.ZIP_DEFLATED)
+        for name, data in (extra or {}).items():
+            z.writestr(name, data)
+
+
+def main() -> int:
+    good, out = Path(sys.argv[1]), Path(sys.argv[2])
+    out.mkdir(parents=True, exist_ok=True)
+    base = bytearray(good.read_bytes())
+    aqee = patch(base, b"CTR-P-AQEE", 16)
+    (out / "aqee.cci").write_bytes(aqee)
+    (out / "foreign.cci").write_bytes(patch(base, b"CTR-P-XXXE", 16))
+    (out / "rev0.cci").write_bytes(patch(base, b"CTR-P-AQEE", 0))
+    enc = bytearray(aqee)
+    ncch = struct.unpack_from("<I", enc, 0x120)[0] * 0x200
+    stream = b"".join(hashlib.sha256(b"ctr" + struct.pack("<I", i)).digest() for i in range(0x400 // 32))
+    for i in range(0x400):
+        enc[ncch + 0x200 + i] ^= stream[i]
+    (out / "encrypted.cci").write_bytes(enc)
+    # The RomFS's last byte (romtool romfs-range of good.cci gives its range; the test passes it).
+    off, size = (int(x, 16) for x in sys.argv[3].split(":")[-2:])
+    bad = bytearray(aqee)
+    bad[off + size - 1] ^= 0xFF
+    (out / "badmerkle.cci").write_bytes(bad)
+    ok = {"template": 1, "package": "dev.oot3dnative.game", "versionCode": 1}
+    template(out / "template.apk", ok)
+    template(out / "template-v2.apk", dict(ok, template=2))
+    template(out / "template-pkg.apk", dict(ok, package="dev.oot3dnative.app"))
+    template(out / "template-game.apk", ok, {"assets/game/romfs.bin": b"x"})
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
