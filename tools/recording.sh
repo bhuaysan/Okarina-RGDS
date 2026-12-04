@@ -116,9 +116,16 @@ case ${1:-} in
     # killed run's record is replayed to its last mark exactly (the app's lines go on past it).
     RUN=$N
     [ "$KILLED" -eq 1 ] || RUN=$((N + ${MARGIN:-300}))
+    # The app's guest ran with the levers its own log names ("guest: lever divider 1" is bit 4,
+    # "guest: lever panel" bit 8: runtime/guest/main.cpp); the replay needs the same, or the
+    # game hands the GPU other command lists.
+    LEVER=0
+    grep -qx 'guest: lever divider 1' "$DIR/guest.lines" && LEVER=$((LEVER + 4))
+    grep -qx 'guest: lever panel' "$DIR/guest.lines" && LEVER=$((LEVER + 8))
     set +e
     sh tools/run-guest.sh "$IMAGE" "${TIMEOUT:-$((60 + RUN / 20))}" "$BUILD/guest/guest" --romfs "$ROM" \
-      --save-dir "$WORK/save" --frames "$RUN" --input-script "$DIR/play.input" --gx-hash 600 >"$WORK/log" 2>&1
+      --save-dir "$WORK/save" --frames "$RUN" --input-script "$DIR/play.input" --gx-hash 600 \
+      --lever "$LEVER" >"$WORK/log" 2>&1
     rc=$?
     set -e
     lines <"$WORK/log" >"$DIR/replay.lines"

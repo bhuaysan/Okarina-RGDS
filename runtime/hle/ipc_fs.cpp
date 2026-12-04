@@ -3,7 +3,7 @@
 // Command headers:
 // docs/reference/Filesystem services - 3dbrew.html; request and reply of each command: its own
 // saved page. Only the commands the game's own run has asked for are answered.
-// HLE-STATUS [fs:USER] partial: RomFS read in place; SaveData as a host directory (D11); savestate: stored, the save files copied, an open one reopened by its name
+// HLE-STATUS [fs:USER] partial: RomFS read in place; SaveData as a host directory (D11), DeleteFile of a closed existing file; savestate: stored, the save files copied, an open one reopened by its name
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -53,6 +53,30 @@ bool archive_open(uint64_t handle) {
 // A save file is at most this large: SetSize beyond it stops. The game asks for 0x14DC
 // (ledger A82); the archive's real quota is on no saved page.
 constexpr uint64_t kSaveFileMax = 0x100000;
+
+// The one path form the game sends to the save archive (OpenFile, DeleteFile): UTF16 (Filesystem
+// services: PathType), "/" and a name of letters, digits, '_', '-' and '.' (not first), then the
+// terminator, `size` bytes in all, descriptor "(size << 14) | 2". No guest path can leave the
+// archive's directory. `name` (0x100 bytes) gets the ASCII name with its "/"; anything else
+// stops, naming `what`.
+void save_path_name(const char* what, uint32_t type, uint32_t size, uint32_t desc, uint32_t ptr,
+                    char* name) {
+  if (type != 4 || size < 6 || size > 0x200 || size % 2 != 0 || desc != ((size << 14) | 2) ||
+      !guest_range_ok(ptr, size))
+    hle_stop("%s path type %u size %u", what, unsigned(type), unsigned(size));
+  const uint32_t chars = size / 2 - 1;
+  for (uint32_t i = 0; i <= chars; ++i) {
+    uint16_t c;
+    memcpy(&c, reinterpret_cast<const char*>(ptr) + 2 * i, 2);   // may be unaligned
+    const bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') || c == '_' || c == '-';
+    const bool ok = i == chars ? c == 0 : i == 0 ? c == '/' : letter || (c == '.' && i > 1);
+    if (!ok)
+      hle_stop("%s path character %u of %u: 0x%04x", what, unsigned(i), unsigned(chars),
+               unsigned(c));
+    name[i] = char(c);
+  }
+}
 
 }  // namespace
 
@@ -297,25 +321,8 @@ void fs_request(uint32_t* cmd) {
       const uint32_t flags = cmd[6];
       if ((flags != 1 && flags != 6) || cmd[7] != 0)
         hle_stop("OpenFile open flags 0x%x attributes 0x%x", unsigned(flags), unsigned(cmd[7]));
-      const uint32_t size = cmd[5];
-      if (cmd[4] != 4 || size < 6 || size > 0x200 || size % 2 != 0 ||
-          cmd[8] != ((size << 14) | 2) || !guest_range_ok(cmd[9], size))
-        hle_stop("OpenFile path type %u size %u", unsigned(cmd[4]), unsigned(size));
-      // "/" and a name of letters, digits, '_', '-' and '.' (not first), then the terminator:
-      // no guest path can leave the archive's directory.
       char name[0x100];
-      const uint32_t chars = size / 2 - 1;
-      for (uint32_t i = 0; i <= chars; ++i) {
-        uint16_t c;
-        memcpy(&c, reinterpret_cast<const char*>(cmd[9]) + 2 * i, 2);   // may be unaligned
-        const bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                            (c >= '0' && c <= '9') || c == '_' || c == '-';
-        const bool ok = i == chars ? c == 0 : i == 0 ? c == '/' : letter || (c == '.' && i > 1);
-        if (!ok)
-          hle_stop("OpenFile path character %u of %u: 0x%04x", unsigned(i), unsigned(chars),
-                   unsigned(c));
-        name[i] = char(c);
-      }
+      save_path_name("OpenFile", cmd[4], cmd[5], cmd[8], cmd[9], name);
       hid_input_open_seen(name);   // an "@ open" anchor of --input-script (round 113)
       char path[4400];
       snprintf(path, sizeof path, "%s/savedata%s", g_save_dir, name);
@@ -350,6 +357,34 @@ void fs_request(uint32_t* cmd) {
       cmd[1] = 0;   // result
       cmd[2] = 0x10;
       cmd[3] = handle_open(file);
+      return;
+    }
+    case 0x08040142: {  // DeleteFile (docs/reference/FS_DeleteFile - 3dbrew.html)
+      // Words: 1 transaction, 2-3 the u64 archive handle, 4/5 path type/size, 6 "(Size << 14)
+      // | 2", 7 the path; reply header and result. Answered: a file of the open SaveData
+      // archive, by the path form OpenFile takes. The page names no errors and no game call
+      // site settles one, so a file that does not exist, one that is still open as a file
+      // session, or anything but a regular file stops; the host file is unlinked (D11).
+      const uint64_t archive = cmd[2] | uint64_t(cmd[3]) << 32;
+      if (!archive_open(archive))
+        hle_stop("DeleteFile archive 0x%llx: not open", (unsigned long long)archive);
+      char name[0x100];
+      save_path_name("DeleteFile", cmd[4], cmd[5], cmd[6], cmd[7], name);
+      for (const KObject* o = objects_first(); o != nullptr; o = o->live_next)
+        if (o->kind == ObjKind::session && o->a == kServiceFsFile && o->c != 0 && (o->b & 1) == 0 &&
+            strcmp(static_cast<const char*>(o->p), name) == 0)
+          hle_stop("DeleteFile %s: still open as a file", name);
+      char path[4400];
+      snprintf(path, sizeof path, "%s/savedata%s", g_save_dir, name);
+      struct stat64 st;
+      if (lstat64(path, &st) != 0) {
+        if (errno == ENOENT) hle_stop("DeleteFile %s: no such file", name);
+        hle_stop("DeleteFile: cannot stat %s", path);
+      }
+      if (!S_ISREG(st.st_mode)) hle_stop("DeleteFile: %s is not a file", path);
+      if (unlink(path) != 0) hle_stop("DeleteFile: cannot unlink %s", path);
+      cmd[0] = ipc_header(0x804, 1, 0);
+      cmd[1] = 0;   // result
       return;
     }
     default:
