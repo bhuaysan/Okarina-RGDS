@@ -484,8 +484,11 @@ starts with `#`, is skipped. Every other line is
   and with the app's angles alike; changes in between are not logged (a held device's sensor
   changes the turn at nearly every frame), but `--record-input` records each.
   While the game has the gyroscope enabled, HID writes each frame's turn into the gyroscope
-  ring as the game integrates it (`runtime/hle/ipc_hid.cpp` gyro_frame, spike S26): two entries
-  a VBlank pair, the value then 0, in steps of 0.01 degree, the rest carried exactly.
+  ring as the game integrates it (`runtime/hle/ipc_hid.cpp` gyro_frame, spike S26): per VBlank
+  pair, for each axis with a value an entry of that axis alone followed by a 0 entry (two 0
+  entries when none has one); the value is the one whose turn in the game (S26's atan model) comes
+  closest to what is pending, and that turn, not the value times 0.01 degree, leaves the carry.
+  Turns while the game has it disabled are dropped, and so is the carry at its Enable.
 
 **HOME and the shell (round 132).** A line can also be `<frame> HOME` or `<frame> SLEEP` (after
 an anchor `+<frames> HOME`, `+<frames> SLEEP`), nothing after the word. At that frame (like every

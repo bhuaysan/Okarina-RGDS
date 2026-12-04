@@ -1,78 +1,124 @@
-// frames: 11400
+// frames: 11000
 #include "hid_test.h"
 #include "vblank_test.h"
 
 // Round 210 (ROADMAP item 128, D42): the gyroscope ring as the game reads it (spike S26,
 // docs/spikes/S26-gyro-reader.md sections 2, 3, 7). With EnableGyroscopeLow before frame 1 and
 // the turns of f_hid_gyro_ring.input, a reader woken by the gyroscope event at every VBlank pair
-// takes the two new entries and checks, at every pair f:
-//  - the index (+0x10) is 2f-1 mod 32; when entry 0 was written, +8 holds the +0 tick before it
-//    and +0 a larger one; the second entry is 0 on every word;
+// takes the pair's new entries and checks:
+//  - they are, for each ring word with a value, an entry holding that word alone, then a 0 entry,
+//    in word order, or two 0 entries: 2 to 6; the index (+0x10) is the last; when one landed on
+//    index 0, +8 holds the +0 tick before it and +0 a larger one;
 //  - every value is 0 or 5..2000 in size (the game's band and dead zone, the cap);
-//  - the sum S of each word's values, in 0.01 degree, against the script's turns T so far (in
-//    2^-16 degree, mapped as word 0 = pitch, word 1 = yaw, word 2 = -roll): the carry
-//    T * 100 - S * 2^16 is below 5 steps (5 * 2^16), outside the saturation phase and its drain.
-// Phases: odd turns on all three axes for 10000 frames; exactly 90 degrees of yaw in 60 frames
-// (98304 a frame), whose values must sum to 9000 steps exactly; 1 degree a second of pitch
-// (1092 a frame) for 600 frames, which arrives in pulses of at least 5 steps; 45.8 degrees a
-// frame on two axes for 10 frames, written as 2000 a pair and drained after; then rest.
+//  - per word, the game's turn for its values (S26: atan(a), a = 2 pi 0.01 s (1 + 1e-4 (3.6 s)^2),
+//    s = v / 360; computed here by its own series) summed, against the script's turns so far
+//    (2^-16 degree; word 0 = pitch, word 1 = yaw, word 2 = -roll): the carry is below 0.05
+//    degree outside the two fast phases and their drain.
+// Phases: odd turns on all three axes for 10000 frames; exactly 90 degrees of yaw in 60 frames,
+// whose turns must sum to 90 within 0.01 degree; 1 degree a second of pitch for 600 frames, in
+// pulses of at least 5 steps; 45.8 degrees a frame on two axes for 10 frames (2000 a word a
+// pair, drained after); rest; exactly 440 degrees of yaw at 22 degrees a frame (past one entry's
+// cap), which arrives whole: the game's turns over it are 440 degrees and the carry's change, to
+// 1e-6 degree (the carry, before and after, below 0.05); rest. (The game's own float arithmetic:
+// tests/rom/checks/gyro-aim.sh.)
 #define PHASE1_END 10000u
 #define PHASE2_END 10060u
 #define PHASE3_END 10660u
 #define PHASE4_END 10670u
+#define PHASE5_END 10760u
+#define PHASE6_END 10780u
+#define LAST_FRAME 10980u
 
 static uint32_t gyro_event, gyro_done;
-static uint64_t gyro_stack[512];
+static uint64_t gyro_stack[1024];
 static volatile uint32_t frames_seen;
-static int64_t sum[3], total[3];
-static int64_t yaw_at_phase1_end;
+static double applied[3], total[3];
+static double yaw_at_phase1_end, yaw_at_phase5_end, carry_at_phase5_end;
 static uint32_t saw_cap, saw_slow;
 
-static void turn_of(uint32_t f, int64_t t[3]) {    // the script's turn at pair f, by ring word
-  int64_t yaw = 0, pitch = 0, roll = 0;
+static void turn_of(uint32_t f, double t[3]) {     // the script's turn at pair f, by ring word
+  double yaw = 0, pitch = 0, roll = 0;
   if (f <= PHASE1_END) yaw = 12345, pitch = -6789, roll = 101;
   else if (f <= PHASE2_END) yaw = 98304;
   else if (f <= PHASE3_END) pitch = 1092;
   else if (f <= PHASE4_END) yaw = 3000000, pitch = -3000000;
-  t[0] = pitch, t[1] = yaw, t[2] = -roll;
+  else if (f > PHASE5_END && f <= PHASE6_END) yaw = 1441792;
+  t[0] = pitch / 65536, t[1] = yaw / 65536, t[2] = -roll / 65536;
 }
 
-static int64_t abs64(int64_t v) { return v < 0 ? -v : v; }
+static double fabs_(double x) { return x < 0 ? -x : x; }
+
+static double game_turn(int32_t v) {               // degrees; atan by its series, term by term
+  const double pi = 3.14159265358979323846;
+  const double s = v / 360.0, k = 3.6 * s;
+  const double a = 2 * pi * 0.01 * s * (1 + 1e-4 * k * k);
+  double sum = 0, power = a;
+  for (int n = 0; n < 40; ++n) {
+    sum += (n % 2 ? -power : power) / (2 * n + 1);
+    power *= a * a;
+  }
+  return sum * 180 / pi;
+}
 
 static void reader(uint32_t arg) {
   (void)arg;
   const volatile uint8_t* g = (const volatile uint8_t*)0x10002000u + 0x158;
-  uint32_t tick_lo = 0, tick_hi = 0;
+  uint32_t tick_lo = 0, tick_hi = 0, entries = 0;
   for (uint32_t f = 1;; ++f) {
     vb_wait(gyro_event);
     const uint32_t index = *(const volatile uint32_t*)(g + 0x10);
-    CHECK(index == (2 * f - 1) % 32);
-    const uint32_t first = (2 * f - 2) % 32;
+    const uint32_t count = (index - entries % 32 + 1 + 32) % 32;
+    CHECK(count >= 2 && count <= 6 && count % 2 == 0);
     const uint32_t lo = *(const volatile uint32_t*)g, hi = *(const volatile uint32_t*)(g + 4);
-    if (first == 0) {
+    int lap = 0, last_word = -1, values = 0;
+    for (uint32_t i = 0; i < count; i += 2) {
+      const uint32_t at = (entries + i) % 32;
+      if (at == 0 || at + 1 == 32) lap = 1;
+      const volatile int16_t* e0 = (const volatile int16_t*)(g + 0x20 + 6 * at);
+      const volatile int16_t* e1 = (const volatile int16_t*)(g + 0x20 + 6 * ((at + 1) % 32));
+      CHECK(e1[0] == 0 && e1[1] == 0 && e1[2] == 0);
+      int word = -1;
+      for (int k = 0; k < 3; ++k) {
+        const int32_t v = e0[k];
+        if (v == 0) continue;
+        CHECK(word < 0);                              // one word an entry
+        word = k;
+        CHECK((v >= 5 && v <= 2000) || (v <= -5 && v >= -2000));
+        if (v == 2000 || v == -2000) saw_cap = saw_cap + 1;
+        if (k == 0 && f > PHASE2_END && f <= PHASE3_END) saw_slow = saw_slow + 1;
+        applied[k] += game_turn(v);
+      }
+      if (word >= 0) {
+        CHECK(word > last_word);                      // word order
+        last_word = word, ++values;
+      } else {
+        CHECK(count == 2);                            // two 0 entries only when no word has a value
+      }
+    }
+    CHECK(count == (values == 0 ? 2u : 2u * values));
+    if (lap) {
       CHECK(*(const volatile uint32_t*)(g + 8) == tick_lo && *(const volatile uint32_t*)(g + 12) == tick_hi);
       CHECK(hi > tick_hi || (hi == tick_hi && lo > tick_lo));
       tick_lo = lo, tick_hi = hi;
     } else {
       CHECK(lo == tick_lo && hi == tick_hi);
     }
-    const volatile int16_t* e0 = (const volatile int16_t*)(g + 0x20 + 6 * first);
-    const volatile int16_t* e1 = (const volatile int16_t*)(g + 0x20 + 6 * index);
-    int64_t t[3];
+    entries += count;
+    double t[3];
     turn_of(f, t);
     for (int k = 0; k < 3; ++k) {
-      const int32_t v = e0[k];
-      CHECK(e1[k] == 0);
-      CHECK(v == 0 || (v >= 5 && v <= 2000) || (v <= -5 && v >= -2000));
-      if (v == 2000 || v == -2000) saw_cap = saw_cap + 1;
-      if (k == 0 && f > PHASE2_END && f <= PHASE3_END && v != 0) saw_slow = saw_slow + 1;
-      sum[k] += v;
       total[k] += t[k];
-      const int64_t carry = total[k] * 100 - sum[k] * 65536;
-      if (f <= PHASE4_END - 10 || f > PHASE4_END + 40) CHECK(abs64(carry) < 5 * 65536);
+      const int fast = (f > PHASE3_END && f <= PHASE4_END + 40) || (f > PHASE5_END && f <= PHASE6_END + 40);
+      if (!fast) CHECK(fabs_(total[k] - applied[k]) < 0.05);
     }
-    if (f == PHASE1_END) yaw_at_phase1_end = sum[1];
-    if (f == PHASE2_END) CHECK(sum[1] - yaw_at_phase1_end == 9000);   // 90 degrees exactly
+    if (f == PHASE1_END) yaw_at_phase1_end = applied[1];
+    if (f == PHASE2_END) CHECK(fabs_(applied[1] - yaw_at_phase1_end - 90) < 0.01);
+    if (f == PHASE5_END) yaw_at_phase5_end = applied[1], carry_at_phase5_end = total[1] - applied[1];
+    if (f == LAST_FRAME) {   // the 440 degrees, less what is still carried, plus what was before
+      const double carry = total[1] - applied[1];
+      CHECK(fabs_(applied[1] - yaw_at_phase5_end - (440 + carry_at_phase5_end - carry)) < 1e-6);
+      CHECK(fabs_(carry) < 0.05 && fabs_(carry_at_phase5_end) < 0.05);
+    }
     frames_seen = f;
     struct Regs s = {{gyro_done, 0, 0, 0, 0, 0}};
     svc_call(0x18, &s);
@@ -90,17 +136,17 @@ void test_main(void) {
   gyro_done = gsp_new_event();
   t_cmd()[0] = 0x00130000u;                           // EnableGyroscopeLow, before frame 1
   CHECK(hid_send(hid) == 0);
-  struct Regs t = {{0x18, (uint32_t)reader, 0, (uint32_t)(gyro_stack + 512), 0xFFFFFFFEu, 0}};
+  struct Regs t = {{0x18, (uint32_t)reader, 0, (uint32_t)(gyro_stack + 1024), 0xFFFFFFFEu, 0}};
   svc_call(0x08, &t);
   CHECK(t.r[0] == 0);
   for (;;) {
     CHECK(vb_wait(gyro_done) == 0);
-    if (frames_seen == PHASE4_END + 700) break;
+    if (frames_seen == LAST_FRAME) break;
   }
   CHECK(saw_cap >= 20);                               // two words at 2000 for 10 pairs at least
-  CHECK(saw_slow >= 50 && saw_slow <= 200);           // 1.67 steps a frame, pulses of 5 to 6
-  // At rest at the end: the whole of every turn, but under 5 steps per word, has arrived.
-  for (int k = 0; k < 3; ++k) CHECK(abs64(total[k] * 100 - sum[k] * 65536) < 5 * 65536);
+  CHECK(saw_slow >= 100 && saw_slow <= 250);          // 1.67 steps a frame, pulses of 5
+  // At rest at the end: the whole of every turn has arrived, but under 0.05 degree per word.
+  for (int k = 0; k < 3; ++k) CHECK(fabs_(total[k] - applied[k]) < 0.05);
   PASS("hid_gyro_ring");
   for (;;) vb_wait(vb_done);
 }

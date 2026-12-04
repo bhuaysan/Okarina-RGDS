@@ -86,7 +86,7 @@ Then records: u32 type, u32 payload size, the payload. The structs are in `runti
 | 9 | GSP | `StateGsp` (12): rights, relay event, shared block | once |
 | 10 | APT | `StateApt` (44): lock, Initialize's two events, Enable, the parameter and its command, the notification, the sleep and HOME flags | once |
 | 11 | GX | `StateGx` (16): the `--gx-hash` fingerprint | once |
-| 12 | HID | `StateHid` (136): block, five events, pad, circle pad, last entry, update counters, accelerometer, the script's cursors and its FNV-1a 64, the gyroscope's flag, update count, the frame's turn and the carry | once |
+| 12 | HID | `StateHid` (136): block, five events, pad, circle pad, last entry, update counters, accelerometer, the script's cursors and its FNV-1a 64, the gyroscope's flag, ring entries written, the frame's turn and the carry in degrees (double) | once |
 | 13 | HIDANCHOR | u32: the frame an `--input-script` anchor was seen at (0: not yet) | one per anchor |
 | 14 | DSP | `StateDsp` (64): component and memory flags, pipe and semaphore events, the pipe's tail, the pipe/sleep/reply flags, master and aux volumes | once |
 | 15 | DSPINPUT | `StateDspInput` (304): one input's configuration, its queue and playing buffer, position, decoder and filter histories | 24, in order |

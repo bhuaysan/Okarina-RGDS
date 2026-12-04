@@ -7,8 +7,9 @@
 // section is written at each frame (the owner's rule D12, ledger A81); with the boundary and no
 // script, the PAD and touch sections from the app's latest sample. Only what the game's own run
 // has asked for is answered.
-// HLE-STATUS [hid:USER] partial: pad, touch from app or script; accel zeros once enabled (A66); gyroscope: the turn from app or script written as ring entries the game integrates exactly (S26), axis signs an assumption; savestate: stored; the --record-input recorder not (a save goes on recording, a load is not recorded)
+// HLE-STATUS [hid:USER] partial: pad, touch from app or script; accel zeros once enabled (A66); gyroscope: the turn from app or script as ring entries, one axis each, the carry less the game's own per-entry turn (S26 atan model in double; the game's float within 0.01 degree over 530 degrees, gyro-aim), axis signs an assumption; savestate: stored; the --record-input recorder not (a save goes on recording, a load is not recorded)
 #include <fcntl.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -107,27 +108,23 @@ uint32_t g_app_mark = 0;   // round 150: the mark count taken last (app_mark sta
 bool g_accel_on = false;
 uint32_t g_accel_updates = 0;
 // Round 210 (ROADMAP item 128, D42): EnableGyroscopeLow was asked for and no DisableGyroscopeLow
-// since; the gyroscope updates so far (gyro_frame); the turn of the frame now, yaw, pitch, roll in
+// since; the gyroscope entries written so far (gyro_frame); the turn of the frame now, yaw, pitch, roll in
 // boundary::kGyroUnitsPerDegree units (the script line's, held like its CPAD, or the difference
 // of the app's angles to those of its sample before); the app's angles read last, and whether
 // they are there to take a difference to (the first read of a process only takes them: a new
 // boundary file, the loaded run's too, starts the app's sum again, so a difference to angles of
 // another file would be a turn nobody made); per ring word (0, 1, 2: the game's axes, gyro_frame)
-// the part of the turns not yet given to the game, in kGyroCarryUnits.
+// the part of the turns not yet given to the game, in degrees.
 bool g_gyro_on = false;
-uint32_t g_gyro_updates = 0;
+uint32_t g_gyro_entries = 0;
 int32_t g_gyro_turn[3] = {};
 uint32_t g_gyro_angle[3] = {};
 bool g_gyro_angle_taken = false;
-int64_t g_gyro_residual[3] = {};
+double g_gyro_residual[3] = {};
 
 // The gyroscope ring (gyro_frame). One entry is one fixed step of 0.01 s to the game and its
-// value one degree per second (kRawToDps above), so a value v turns the game's axis by v
-// hundredths of a degree (S26 sections 2, 3). The carry is kept in units of 2^-16 / 100 degree,
-// so that a turn (2^-16 degree, boundary.h "Motion") times 100 and one value step (2^16 of these
-// units) are both whole numbers: nothing is rounded, ever.
-constexpr int64_t kGyroStep = int64_t(1) << 16;   // one value step (0.01 degree) in carry units
-constexpr int64_t kGyroTurnScale = 100;           // carry units per 2^-16 degree
+// value v one degree per second (kRawToDps above): about v hundredths of a degree, exactly
+// gyro_turn_of(v) below.
 // S26 section 3: the game's filter has a band w = max(1, round(0.01 / s)), s = 1 / (c * 360),
 // so w = round(3.6) = 4 with c = 1, and a dead zone |v| / 360 <= 0.005 (1.8 degrees a second),
 // so |v| <= 1. A value within w of the entry before it, or in the dead zone, is not taken as
@@ -139,8 +136,52 @@ constexpr int64_t kGyroMinValue = 5;
 // rotation stays near linear; the rest is carried to the next pair. Inside an s16.
 constexpr int64_t kGyroMaxValue = 2000;
 static_assert(kGyroMaxValue <= 32767 && kGyroMinValue <= kGyroMaxValue);
-// A carry a load accepts: a turn of 2^31 units a frame for 2^20 frames, far from int64's end.
-constexpr int64_t kGyroResidualMax = int64_t(1) << 58;
+// A carry a load accepts, in degrees: 2^20 frames of the largest turn a frame (32768 degrees).
+constexpr double kGyroResidualMax = 34359738368.0;   // 2^35
+
+// atan(a) for |a| <= 0.5 by its series, summed from the smallest term (error below 1e-17 at
+// a = 0.37, the largest a value entry makes): the same bits on every machine, unlike a libm's
+// atan, so a recorded run replays on the host as on the device.
+double gyro_atan(double a) {
+  const double a2 = a * a;
+  double sum = 0;
+  for (int n = 30; n >= 0; --n) {
+    double term = 1.0 / double(2 * n + 1);
+    sum = term - a2 * sum;   // Horner in a^2: 1/1 - a^2 (1/3 - a^2 (1/5 - ...))
+  }
+  return a * sum;
+}
+
+// The game's own turn for one entry of value v on one axis, in degrees (spike S26 section 3 step
+// 4 and section 7): its rate s = v * c / (c * 360) = v / 360 turns a second (c = kRawToDps; the
+// filter leaves the value as written, kGyroMinValue), the direction matrix turned about that
+// axis's row by a = 2 pi 0.01 s (1 + 10^-4 (3.6 s)^2) (0x00436354) and normalized again
+// (0x002EA458), which turns the two other rows by exactly atan(a). Modelled in double; the game
+// computes in float, which tests/rom/checks/gyro-aim.sh bounds (440 degrees within 0.01).
+double gyro_turn_of(int32_t v) {
+  constexpr double kPi = 3.14159265358979323846;
+  const double s = double(v) / 360.0;
+  const double k = 3.6 * s;
+  const double a = 2.0 * kPi * 0.01 * s * (1.0 + 1e-4 * k * k);
+  return gyro_atan(a) * 180.0 / kPi;
+}
+
+// The value whose turn comes closest to `pending` degrees: 0 while that is below kGyroMinValue,
+// at most kGyroMaxValue in size (the rest stays pending).
+int32_t gyro_value_for(double pending) {
+  const double steps = pending * 100.0;
+  if (steps >= double(kGyroMaxValue) + 100) return int32_t(kGyroMaxValue);
+  if (steps <= -double(kGyroMaxValue) - 100) return -int32_t(kGyroMaxValue);
+  const int32_t guess = int32_t(lround(steps));
+  int32_t best = 0;
+  double best_error = fabs(pending);
+  for (int32_t v = guess - 2; v <= guess + 2; ++v) {
+    if (v < -kGyroMaxValue || v > kGyroMaxValue) continue;
+    const double error = fabs(pending - gyro_turn_of(v));
+    if (error < best_error) best = v, best_error = error;
+  }
+  return best > -kGyroMinValue && best < kGyroMinValue ? 0 : best;
+}
 
 // HID Shared Memory, "PAD State": bits 0-11 are these buttons, in this order.
 constexpr const char* kButtons[12] = {"A",  "B",    "SELECT", "START", "RIGHT", "LEFT",
@@ -530,15 +571,18 @@ uint32_t put_event(KObject** events, uint32_t n, KObject* event) {
 // reader (0x002FE0F0; S26 section 2) takes, once a game frame, the entries after the index it
 // read last (counted by the index and, across a lap, by the two ticks; at most 31), each a fixed
 // 0.01 s; the ticks never enter the angle.
-// One update, at the VBlank pair's idle (D9: no host timer), writes two entries: the frame's
-// turn as a value entry, then a 0 entry (S26 section 7, "v, 0"; 120 entries a second, which the
-// game's reads at 30 or even 15 frames a second take whole, 4 or 8 of 31). An entry on index 0
-// first moves +0 to +8 and stamps +0 with the virtual clock (strictly increasing: a lap is 16
-// pairs); +0x10 is written last.
-// Values, per ring word: the turn (times kGyroTurnScale) is added to the carry, v is the carry in
-// whole value steps rounded toward zero, 0 while |v| < kGyroMinValue, at most kGyroMaxValue, and
-// v steps leave the carry. So the sum of all values written, in steps of 0.01 degree, plus the
-// carry is exactly the sum of all turns taken while the gyroscope was enabled.
+// One update, at the VBlank pair's idle (D9: no host timer), writes for each ring word with a
+// value a value entry holding that word alone, then a 0 entry (S26 section 7, "v, 0"; separate
+// entries, because the game turns about the three rows of one entry one after the other, which
+// for two large values at once errs by about their product), or two 0 entries when no word has
+// one: 2 to 6 entries. An entry on index 0 first moves +0 to +8 and stamps +0 with the virtual
+// clock (strictly increasing: a lap is at least 6 pairs); +0x10 is written last.
+// Values, per ring word: the turn (in degrees) is added to the carry, v = gyro_value_for(carry),
+// and the game's own turn for v, gyro_turn_of(v), leaves the carry. So the sum of the game's
+// turns plus the carry is the sum of all turns taken while the gyroscope was enabled, up to
+// double rounding; after a value is written the carry is within half a step (0.005 degree).
+// The carry is dropped and the app's angles re-taken at EnableGyroscopeLow (a turn made while
+// disabled never lands after it).
 // Axes (S26 section 4): word 0 turns the game's pitch, word 1 its yaw, word 2 is the roll about
 // the axis out of the screen; a positive word is a right-handed turn about the device's axis.
 // ASSUMPTION: the 3DS gyroscope's body frame is X right, Y up the screen, Z out of the screen,
@@ -548,24 +592,24 @@ uint32_t put_event(KObject** events, uint32_t n, KObject* event) {
 // Turns made while the gyroscope is disabled are dropped (gyro_take still takes them), and the
 // game reads the turn as its true rotation: its first-person look scales it by 2.1 (yaw) and
 // 1.46 (pitch) itself (S26 section 4).
-// ASSUMPTION: the game reads the ring at least once every 15 VBlank pairs (31 entries); flips
-// if a stall of the game's frame longer than that comes while the device turns (the oldest
-// entries, and their turn, are then skipped by the game).
+// ASSUMPTION: the game reads the ring at least once every 5 VBlank pairs (31 entries at 6 a
+// pair; 2 pairs at its 30 frames a second); flips if a stall of the game's frame longer than that
+// comes while the device turns on all three axes (the oldest entries, and their turn, are then
+// skipped by the game).
 uint32_t gyro_frame(uint64_t ticks, KObject** events, uint32_t n) {
   if (!g_gyro_on) return n;
-  const int64_t by_word[3] = {g_gyro_turn[1], g_gyro_turn[0], -int64_t(g_gyro_turn[2])};
+  const double by_word[3] = {double(g_gyro_turn[1]), double(g_gyro_turn[0]), -double(g_gyro_turn[2])};
   int16_t value[3];
+  bool any = false;
   for (int k = 0; k < 3; ++k) {
-    int64_t& r = g_gyro_residual[k];
-    r += by_word[k] * kGyroTurnScale;
-    int64_t v = r / kGyroStep;   // toward zero
-    if (v > -kGyroMinValue && v < kGyroMinValue) v = 0;
-    if (v > kGyroMaxValue) v = kGyroMaxValue;
-    if (v < -kGyroMaxValue) v = -kGyroMaxValue;
-    r -= v * kGyroStep;
-    if (r > kGyroResidualMax || r < -kGyroResidualMax)
-      hle_stop("HID gyroscope: a carry of %lld beyond %lld", (long long)r, (long long)kGyroResidualMax);
+    double& r = g_gyro_residual[k];
+    r += by_word[k] / double(boundary::kGyroUnitsPerDegree);   // exact: a 2^-16 multiple
+    const int32_t v = gyro_value_for(r);
+    r -= gyro_turn_of(v);
+    if (!(r <= kGyroResidualMax && r >= -kGyroResidualMax))
+      hle_stop("HID gyroscope: a carry of %g degrees", r);
     value[k] = int16_t(v);
+    any = any || v != 0;
   }
   // As for the PAD (hid_input_frame): the game maps the block read-only; it is writable only
   // here, while no guest thread runs. The caller checked that it is mapped.
@@ -573,18 +617,28 @@ uint32_t gyro_frame(uint64_t ticks, KObject** events, uint32_t n) {
   uint8_t* gyro = block + 0x158;
   if (mprotect(block, kSharedSize, PROT_READ | PROT_WRITE) != 0) hle_stop("HID gyroscope: mprotect");
   uint32_t index = 0;
-  for (uint32_t e = 0; e < 2; ++e) {
-    index = (g_gyro_updates * 2 + e) % 32;
+  auto put = [&](const int16_t* entry) {
+    index = g_gyro_entries++ % 32;
     if (index == 0) {
       memcpy(gyro + 0x8, gyro, 8);
       memcpy(gyro, &ticks, 8);
     }
-    const int16_t zero[3] = {};
-    memcpy(gyro + 0x20 + 6 * index, e == 0 ? value : zero, 6);
+    memcpy(gyro + 0x20 + 6 * index, entry, 6);
+  };
+  const int16_t zero[3] = {};
+  for (int k = 0; k < 3; ++k) {
+    if (value[k] == 0) continue;
+    int16_t one[3] = {};
+    one[k] = value[k];
+    put(one);
+    put(zero);
+  }
+  if (!any) {
+    put(zero);
+    put(zero);
   }
   memcpy(gyro + 0x10, &index, 4);
   if (mprotect(block, kSharedSize, PROT_READ) != 0) hle_stop("HID gyroscope: mprotect");
-  ++g_gyro_updates;
   return put_event(events, n, g_events[3]);
 }
 
@@ -813,7 +867,7 @@ uint32_t hid_state_save(StateHid* s, uint32_t* anchor_frames) {
   s->touch_down = g_script_touch_down;
   s->script_hash = script_hash();
   s->gyro_on = g_gyro_on;
-  s->gyro_updates = g_gyro_updates;
+  s->gyro_entries = g_gyro_entries;
   memcpy(s->gyro_turn, g_gyro_turn, sizeof s->gyro_turn);
   memcpy(s->gyro_residual, g_gyro_residual, sizeof s->gyro_residual);
   for (uint32_t i = 0; i < g_anchor_count; ++i) anchor_frames[i] = g_anchors[i].frame;
@@ -840,8 +894,8 @@ const char* hid_state_check(const StateHid& s, const uint32_t* anchor_frames, co
        s.frame_now <= frames && s.script_next <= s.script_lines && s.anchor_next <= s.anchors;
   for (uint32_t i = 0; ok && i < s.anchors; ++i)
     ok = i < s.anchor_next ? anchor_frames[i] <= frames : anchor_frames[i] == 0;
-  // A carry gyro_frame leaves: within kGyroResidualMax (it stops before a larger one).
-  for (int64_t r : s.gyro_residual) ok = ok && r <= kGyroResidualMax && r >= -kGyroResidualMax;
+  // A carry gyro_frame leaves: within kGyroResidualMax (it stops before a larger one), not a NaN.
+  for (double r : s.gyro_residual) ok = ok && r <= kGyroResidualMax && r >= -kGyroResidualMax;
   if (!ok) return "the hid:USER record is malformed";
   if (s.script_lines != g_script_count || s.anchors != g_anchor_count || s.script_hash != script_hash())
     return "the hid:USER record was saved with another --input-script";
@@ -858,7 +912,7 @@ void hid_state_load(const StateHid& s, const uint32_t* anchor_frames, KObject* c
   g_accel_on = s.accel_on != 0;
   g_accel_updates = s.accel_updates;
   g_gyro_on = s.gyro_on != 0;
-  g_gyro_updates = s.gyro_updates;
+  g_gyro_entries = s.gyro_entries;
   memcpy(g_gyro_turn, s.gyro_turn, sizeof g_gyro_turn);
   memcpy(g_gyro_residual, s.gyro_residual, sizeof g_gyro_residual);
   g_gyro_angle_taken = false;
@@ -1065,8 +1119,12 @@ void hid_request(uint32_t* cmd) {
     case 0x00130000: {  // EnableGyroscopeLow (docs/reference/HID_EnableGyroscopeLow - 3dbrew.html)
       // No request words. Reply: header, result. The game sends it once (site 0x004232B4, from
       // 0x0041B8D4) and ignores the result. From the next frame on HID writes the gyroscope
-      // section and signals its event at every update (gyro_frame).
+      // section and signals its event at every update (gyro_frame). What was carried before a
+      // Disable is dropped; the turn of the frames while disabled never reached the carry (the
+      // app's angles are differenced at every frame, gyro_frame drops the turn while off), so
+      // nothing made while disabled lands after the Enable.
       g_gyro_on = true;
+      for (double& r : g_gyro_residual) r = 0;
       cmd[0] = ipc_header(0x13, 1, 0);
       cmd[1] = 0;                  // result
       return;

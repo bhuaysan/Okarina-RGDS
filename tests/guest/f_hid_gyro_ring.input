@@ -8,3 +8,6 @@
 # 45.8 degrees a frame on yaw and pitch for 10 frames: past one entry's 20 degrees.
 10661 none GYRO 3000000 -3000000 0
 10671 none
+# Exactly 440 degrees of yaw at 22 degrees a frame: 20 x 1441792 = 28835840 = 440 x 65536.
+10761 none GYRO 1441792 0 0
+10781 none
