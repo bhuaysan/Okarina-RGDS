@@ -12,7 +12,7 @@
 //  - every value is 0 or 5..2000 in size (the game's band and dead zone, the cap);
 //  - per word, the game's turn for its values (S26: atan(a), a = 2 pi 0.01 s (1 + 1e-4 (3.6 s)^2),
 //    s = v / 360; computed here by its own series) summed, against the script's turns so far
-//    (2^-16 degree; word 0 = pitch, word 1 = yaw, word 2 = -roll): the carry is below 0.05
+//    (2^-16 degree; word 0 = -pitch, word 1 = yaw, word 2 = +roll): the carry is below 0.05
 //    degree outside the two fast phases and their drain.
 // Phases: odd turns on all three axes for 10000 frames; exactly 90 degrees of yaw in 60 frames,
 // whose turns must sum to 90 within 0.01 degree; 1 degree a second of pitch for 600 frames, in
@@ -53,7 +53,7 @@ static void turn_of(uint32_t f, double t[3]) {     // the script's turn at pair 
   else if (f == SINGLE) yaw = 1343488;                 // 20.5 degrees
   else if (f >= SWEEP_FIRST && f < SWEEP_FIRST + 2 * SWEEP_STEPS && (f - SWEEP_FIRST) % 2 == 0)
     yaw = 1245184 + 656 * ((f - SWEEP_FIRST) / 2);     // 19 degrees on, in 0.01 steps
-  t[0] = pitch / 65536, t[1] = yaw / 65536, t[2] = -roll / 65536;
+  t[0] = -pitch / 65536, t[1] = yaw / 65536, t[2] = roll / 65536;
 }
 
 static double fabs_(double x) { return x < 0 ? -x : x; }

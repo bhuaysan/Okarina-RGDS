@@ -7,7 +7,7 @@
 // section is written at each frame (the owner's rule D12, ledger A81); with the boundary and no
 // script, the PAD and touch sections from the app's latest sample. Only what the game's own run
 // has asked for is answered.
-// HLE-STATUS [hid:USER] partial: pad, touch from app or script; accel zeros once enabled (A66); gyroscope: the turn from app or script as ring entries, one axis each, the carry less the game's own per-entry turn (S26 atan model in double; the game's float within 0.01 degree over 530 degrees, gyro-aim), axis signs an assumption; savestate: stored; the --record-input recorder not (a save goes on recording, a load is not recorded)
+// HLE-STATUS [hid:USER] partial: pad, touch from app or script; accel zeros once enabled (A66); gyroscope: the turn from app or script as ring entries, one axis each, the carry less the game's own per-entry turn (S26 atan model in double; the game's float within 0.01 degree over 530 degrees, gyro-aim), axis signs an assumption (pitch from the owner's device check); savestate: stored; the --record-input recorder not (a save goes on recording, a load is not recorded)
 #include <fcntl.h>
 #include <math.h>
 #include <stdio.h>
@@ -588,10 +588,21 @@ uint32_t put_event(KObject** events, uint32_t n, KObject* event) {
 // disabled never lands after it).
 // Axes (S26 section 4): word 0 turns the game's pitch, word 1 its yaw, word 2 is the roll about
 // the axis out of the screen; a positive word is a right-handed turn about the device's axis.
-// ASSUMPTION: the 3DS gyroscope's body frame is X right, Y up the screen, Z out of the screen,
-// right-handed (Android's device frame), so a turn to the left (player yaw +, boundary.h
-// "Motion") is +Y, the far edge up (pitch +) +X, and a clockwise roll as the player sees it -Z;
-// flips if a device check shows the view's pitch or yaw going the other way.
+// ASSUMPTION: the 3DS gyroscope's body frame is Android's device frame turned 180 degrees about
+// Y: X left, Y up the screen, Z into the screen, right-handed. So a turn to the left (player yaw
+// +, boundary.h "Motion") is +Y, the far edge up (pitch +) -X, and a clockwise roll as the player
+// sees it +Z: word 0 = -pitch, word 1 = yaw, word 2 = +roll. Evidence: the owner's RG DS check of
+// 2026-12-04 (the app's frame confirmed by its pose check): looking up moved the game's view
+// down, so word 0's sign flips; word 2 flips with it, since flipping one axis alone would mirror
+// the frame (an improper rotation). Word 2's sign changes the game's yaw for a single-axis turn
+// not at all (yaw = atan(a tan t) about an axis with yaw part a), only the pitch it couples in
+// (tests/rom/checks/gyro-aim.sh). Flips if a device check made with the device held in the play
+// pose from the game's start shows the view's pitch or yaw going the other way. The game's "up"
+// is the device's Y when its reader is built at start-up (0x0041B868 -> 0x004230A4 copy the
+// identity, nothing resets it later; 0x002C0804 re-zeroes only the manager's reference), and its
+// accelerometer correction (0x004367DC) runs only while the accelerometer is enabled (the
+// ocarina here): a game started with the device lying flat takes a turn about true vertical as
+// a roll.
 // Turns made while the gyroscope is disabled are dropped (gyro_take still takes them), and the
 // game reads the turn as its true rotation: its first-person look scales it by 2.1 (yaw) and
 // 1.46 (pitch) itself (S26 section 4).
@@ -601,7 +612,7 @@ uint32_t put_event(KObject** events, uint32_t n, KObject* event) {
 // skipped by the game).
 uint32_t gyro_frame(uint64_t ticks, KObject** events, uint32_t n) {
   if (!g_gyro_on) return n;
-  const double by_word[3] = {double(g_gyro_turn[1]), double(g_gyro_turn[0]), -double(g_gyro_turn[2])};
+  const double by_word[3] = {-double(g_gyro_turn[1]), double(g_gyro_turn[0]), double(g_gyro_turn[2])};
   int16_t value[3];
   bool any = false;
   for (int k = 0; k < 3; ++k) {
