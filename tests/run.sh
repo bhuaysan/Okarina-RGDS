@@ -12,7 +12,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-ALL="romtool recomp pica docs app guest boundary tools"
+ALL="romtool recomp pica docs app builder guest boundary tools"
 # The driver's own test (tests/tools) runs it over stub areas: AREA_ROOT holds <area>/run.sh
 # in place of tests/, AREA_LIST names them in place of ALL.
 [ -z "${AREA_LIST:-}" ] || ALL=$AREA_LIST
