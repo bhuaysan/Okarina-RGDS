@@ -12,7 +12,7 @@
 # reads the path, not only the one named after it: runtime/pica is replayed by the guest's tests
 # and linked into the app's.
 set -eu
-ALL="romtool recomp pica docs app guest boundary tools"  # tests/run.sh's order (tests/tools checks)
+ALL="romtool recomp pica docs app builder guest boundary tools"  # tests/run.sh's order (tests/tools checks)
 [ "${1:-}" != --all ] || { echo "$ALL"; exit 0; }
 
 sel=" docs "
@@ -25,7 +25,7 @@ while IFS= read -r p || [ -n "$p" ]; do
     CMakeLists.txt|.github/*) everything=1 ;;
     tests/rom/*) ;;  # the ROM stage: the full stage only (it needs the owner's ROM)
     recomp/*|tests/recomp/*|tests/cfg-check.py) add recomp ;;
-    romtool/*|tests/fixtures/*) add romtool recomp ;;
+    romtool/*|tests/fixtures/*) add romtool recomp builder ;;  # tests/builder runs romtool on make_fixture's images
     tests/romtool/*|tests/elf-symtab.py) add romtool ;;
     runtime/pica/*|tests/pica/*|tools/gen-pica-names.py) add pica guest app ;;
     tools/run-guest.sh) add guest tools ;;  # round 133: tests/tools runs it under a pty
@@ -36,6 +36,7 @@ while IFS= read -r p || [ -n "$p" ]; do
     runtime/shared/*) add boundary guest app pica ;;
     tests/boundary/*) add boundary guest ;;
     app/*|tests/app/*) add app ;;
+    builder/*|tests/builder/*) add builder ;;
     tests/tools/*|tools/device-suite.sh|tools/device-runall.sh|tools/faultbench.*) add tools ;;
     tools/perf-attribute.py) add app tools ;;  # round 151: tests/app reads the app's lines with it
     tools/perf-check.sh) add tools ;;
