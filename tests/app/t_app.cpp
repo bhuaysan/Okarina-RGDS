@@ -1824,6 +1824,10 @@ int main(int argc, char** argv) {
                0.5 * kUnitsPerRad, int32_t(in.gyro_pitch), int32_t(in.gyro_roll), unsigned(in.pad));
         check(in.gyro_pitch == 0 && in.gyro_roll == 0, "a turn about Z moved pitch or roll");
         check(in.pad == 0x001, "the sample with the angles lost the pad");
+        // Item 133: the accelerometer's (0, 0, 9.81) of every event before is the sample's
+        // gravity, 1 g on z (boundary.h, "Motion").
+        printf("gravity %d %d %d\n", in.grav_x, in.grav_y, in.grav_z);
+        check(in.grav_x == 0 && in.grav_y == 0 && in.grav_z == 512, "the sample's gravity is not (0, 0, 512)");
         // The once-a-second line (motion_core describe) after the turn: its angles and gravity.
         const int line_from = fake::log_count();
         const char* line = fake::log_wait("motion: gyro ", 2500, line_from);

@@ -26,7 +26,17 @@ Core::Core(const Config& cfg) : cfg_(cfg) {
 
 void Core::reanchor() {
   anchored_ = false;
+  lp_on_ = false;  // the gravity after a pause starts from its first event, not the old mean
   window_reset();
+}
+
+void Core::gravity_words(int32_t out[3]) const {
+  for (int i = 0; i < 3; ++i) {
+    double v = lp_on_ && cfg_.enable ? floor(lp_[i] / kStandardGravity * boundary::kGravityUnitsPerG + 0.5) : 0.0;
+    const double m = double(boundary::kGravityMax);
+    v = v < -m ? -m : v > m ? m : v;
+    out[i] = int32_t(v);
+  }
 }
 
 void Core::window_reset() {
@@ -38,12 +48,23 @@ double Core::degrees(int axis) const {
   return (double(whole_[axis]) + frac_[axis]) / double(boundary::kGyroUnitsPerDegree);
 }
 
-void Core::accel(int64_t, const float a[3]) {
+void Core::accel(int64_t t, const float a[3]) {
   if (!finite3(a)) {
     ++dropped_;
     return;
   }
   for (int i = 0; i < 3; ++i) grav_[i] = a[i];
+  // The low-pass (motion_core.h, "Gravity"): alpha = tau / (tau + dT); a time that does not go
+  // forward leaves it as it is.
+  if (!lp_on_) {
+    for (int i = 0; i < 3; ++i) lp_[i] = a[i];
+    lp_on_ = true;
+    lp_t_ = t;
+  } else if (t > lp_t_) {
+    const double alpha = double(kGravityTauNs) / double(kGravityTauNs + (t - lp_t_));
+    for (int i = 0; i < 3; ++i) lp_[i] = alpha * lp_[i] + (1.0 - alpha) * a[i];
+    lp_t_ = t;
+  }
   if (win_n_ == 0) return;  // a window starts with a gyro event
   if (!win_acc_) {
     for (int i = 0; i < 3; ++i) acc_min_[i] = acc_max_[i] = a[i];
@@ -150,14 +171,16 @@ void Core::gyro(int64_t t, const float w[3]) {
 }
 
 int Core::describe(char* out, size_t n, double rate_hz) const {
+  int32_t sent[3];
+  gravity_words(sent);
   return snprintf(out, n,
                   "gyro %.1f events/s, bias %+.5f %+.5f %+.5f rad/s (%s), %s, gravity %+.2f %+.2f "
-                  "%+.2f m/s^2, angles yaw %+.3f pitch %+.3f roll %+.3f deg, gaps %llu, bias re-estimated %llu, dropped %llu",
+                  "%+.2f m/s^2, angles yaw %+.3f pitch %+.3f roll %+.3f deg, gaps %llu, bias re-estimated %llu, dropped %llu, gravity sent %d %d %d",
                   rate_hz, bias_[0], bias_[1], bias_[2],
                   windows_ == 0 ? "not yet estimated" : "estimated", still_ ? "still" : "moving",
                   double(grav_[0]), double(grav_[1]), double(grav_[2]), degrees(0), degrees(1),
                   degrees(2), (unsigned long long)gaps_, (unsigned long long)reacquired_,
-                  (unsigned long long)dropped_);
+                  (unsigned long long)dropped_, int(sent[0]), int(sent[1]), int(sent[2]));
 }
 
 }  // namespace motion
