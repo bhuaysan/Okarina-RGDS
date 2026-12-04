@@ -1,0 +1,103 @@
+#!/bin/sh
+# Host test of the APK template and the hand-built player's APK (ROADMAP item 138, docs/builder.md):
+#  1. app/build.sh --template makes an APK with the release package, not debuggable, with
+#     assets/template.json naming that package, without the synthetic program, unsigned, aligned;
+#  2. tests/app/hand-build-apk.sh makes from it, with synthetic game data (never ROM bytes), an APK
+#     that apksigner verifies, with romfs.bin STORED at a 4-byte aligned data offset, code.elf and
+#     settings.properties inside, the template's entries kept and the developer package unchanged.
+# Builds the template itself when it is missing or older than the app's sources (about 30 s).
+# Usage: sh tests/app/check-template.sh <scratch dir>
+# Prints "TEMPLATE CHECK: PASS", "TEMPLATE CHECK: SKIP <why>" (no SDK/NDK here) or "TEMPLATE CHECK: FAIL ...".
+set -eu
+cd "$(dirname "$0")/../.."
+OUT=${1:?usage: check-template.sh <scratch dir>}
+mkdir -p "$OUT"
+OUT=$(cd "$OUT" && pwd)
+SDK=${ANDROID_SDK:-/home/ben/Tools/android-sdk}
+BT=$SDK/build-tools/35.0.0
+if [ ! -x "$SDK/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang++" ] ||
+   [ ! -x "$BT/aapt2" ] || [ ! -f "$SDK/platforms/android-34/android.jar" ]; then
+  echo "TEMPLATE CHECK: SKIP no NDK/SDK under $SDK"
+  exit 0
+fi
+fail() { echo "TEMPLATE CHECK: FAIL $*"; exit 1; }
+
+TPL_DIR=${BUILD:-build}/app-template
+TPL=$TPL_DIR/oot3d-template.apk
+stale=0
+[ -f "$TPL" ] || stale=1
+if [ "$stale" -eq 0 ] && [ -n "$(find app runtime/pica runtime/guest runtime/hle runtime/shared tools/build-guest.sh \
+      -type f -newer "$TPL" -print -quit)" ]; then stale=1; fi
+if [ "$stale" -eq 1 ]; then
+  sh app/build.sh --template "$TPL_DIR" >"$OUT/template-build.txt" 2>&1 ||
+    { sed 's/^/      /' "$OUT/template-build.txt" | tail -n 12; fail "app/build.sh --template failed"; }
+  grep -qx "APP TEMPLATE: PASS $(cd "$TPL_DIR" && pwd)/oot3d-template.apk" "$OUT/template-build.txt" ||
+    fail "app/build.sh --template did not print its verdict"
+fi
+
+# --- 1. the template ------------------------------------------------------------------------
+"$BT/aapt2" dump badging "$TPL" >"$OUT/badging.txt"
+head -n 1 "$OUT/badging.txt" | grep -q "^package: name='dev.oot3dnative.game' versionCode='1'" ||
+  fail "the template's package is not dev.oot3dnative.game"
+if grep -q "debuggable" "$OUT/badging.txt"; then fail "the template is debuggable"; fi
+"$BT/aapt2" dump xmltree --file AndroidManifest.xml "$TPL" >"$OUT/manifest.txt"
+grep -q "dev.oot3dnative.app.Main" "$OUT/manifest.txt" || fail "the template's activity is not the app's Main class"
+if grep -q "debuggable" "$OUT/manifest.txt"; then fail "the manifest names debuggable"; fi
+unzip -l "$TPL" >"$OUT/template.list"
+if grep -q "libf_boundary_draw" "$OUT/template.list"; then fail "the template carries libf_boundary_draw.so"; fi
+grep -q "lib/arm64-v8a/libguest.so" "$OUT/template.list" || fail "the template has no libguest.so"
+grep -q "lib/arm64-v8a/liboot3d.so" "$OUT/template.list" || fail "the template has no liboot3d.so"
+grep -q "classes.dex" "$OUT/template.list" || fail "the template has no classes.dex"
+if grep -q "META-INF" "$OUT/template.list"; then fail "the template is signed (META-INF)"; fi
+unzip -p "$TPL" assets/template.json >"$OUT/template.json" 2>/dev/null || fail "the template has no assets/template.json"
+[ "$(cat "$OUT/template.json")" = '{"template": 1, "package": "dev.oot3dnative.game", "versionCode": 1}' ] ||
+  fail "assets/template.json is not the expected line: $(cat "$OUT/template.json")"
+"$BT/zipalign" -c -p 4 "$TPL" || fail "the template is not zipaligned"
+# The developer manifest stays what it was: its package, debuggable, the relative activity name.
+grep -q 'package="dev.oot3dnative.app"' app/AndroidManifest.xml && grep -q 'android:debuggable="true"' app/AndroidManifest.xml &&
+  grep -q 'android:name=".Main"' app/AndroidManifest.xml || fail "app/AndroidManifest.xml (the developer build) was changed"
+
+# --- 2. the hand-built player's APK ----------------------------------------------------------
+G=$OUT/game
+rm -rf "$G"; mkdir -p "$G"
+# Synthetic bytes (a counter pattern), never ROM data. 64 KiB + 3 and 1 MiB + 1 bytes: sizes that
+# are not multiples of 4, so the next entry's alignment is real work for zipalign.
+python3 -I -c "
+import sys
+def blob(n, seed): return bytes((i * 31 + seed) & 255 for i in range(n))
+open(sys.argv[1] + '/code.elf', 'wb').write(blob(65539, 7))
+open(sys.argv[1] + '/romfs.bin', 'wb').write(blob(1048577, 11))
+" "$G"
+printf 'native=1\nlever=8\ngyro=0\n' >"$G/settings.properties"
+sh tests/app/hand-build-apk.sh "$TPL" "$G/code.elf" "$G/romfs.bin" "$G/settings.properties" "$G/game.apk" >"$G/build.txt" 2>&1 ||
+  { sed 's/^/      /' "$G/build.txt" | tail -n 12; fail "hand-build-apk.sh failed"; }
+grep -qx "HAND BUILD: PASS $G/game.apk" "$G/build.txt" || fail "hand-build-apk.sh did not print its verdict"
+"$BT/apksigner" verify --verbose "$G/game.apk" >"$G/verify.txt" 2>&1 || fail "apksigner verify fails on the hand-built APK"
+grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" "$G/verify.txt" || fail "no v2 signature"
+# Entry by entry: the template's, the three assets, romfs.bin STORED at an aligned data offset.
+python3 -I - "$G/game.apk" "$G/code.elf" "$G/romfs.bin" "$G/settings.properties" <<'PY' || fail "the hand-built APK's entries are wrong"
+import struct, sys, zipfile
+apk, elf, romfs, props = sys.argv[1:5]
+z = zipfile.ZipFile(apk)
+names = set(z.namelist())
+for n in ("assets/template.json", "classes.dex", "lib/arm64-v8a/liboot3d.so", "lib/arm64-v8a/libguest.so",
+          "assets/game/code.elf", "assets/game/romfs.bin", "assets/settings.properties"):
+    assert n in names, "missing " + n
+assert not any("libf_boundary_draw" in n for n in names)
+i = z.getinfo("assets/game/romfs.bin")
+assert i.compress_type == zipfile.ZIP_STORED, "romfs.bin is compressed"
+assert z.read("assets/game/romfs.bin") == open(romfs, "rb").read(), "romfs.bin differs"
+assert z.read("assets/game/code.elf") == open(elf, "rb").read(), "code.elf differs"
+assert z.read("assets/settings.properties") == open(props, "rb").read(), "settings differ"
+with open(apk, "rb") as f:
+    f.seek(i.header_offset)
+    sig, = struct.unpack("<I", f.read(4))
+    assert sig == 0x04034B50
+    f.seek(i.header_offset + 26)
+    n, m = struct.unpack("<HH", f.read(4))
+    data = i.header_offset + 30 + n + m
+assert data % 4 == 0, "romfs.bin's data starts at %d, not 4-byte aligned" % data
+print("romfs.bin STORED at data offset %d, %d bytes" % (data, i.file_size))
+PY
+"$BT/zipalign" -c -p 4 "$G/game.apk" || fail "the hand-built APK is not zipaligned"
+echo "TEMPLATE CHECK: PASS"

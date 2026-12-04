@@ -6,8 +6,23 @@
 # Usage: sh app/build.sh <out-dir>     (ANDROID_SDK may override the SDK)
 # Prints "APP BUILD: PASS <out-dir>/oot3d.apk". The debug keystore is the SDK's standard one in
 # ~/.android and never enters the repo.
+#        sh app/build.sh --template <out-dir>
+# The release shell for the APK builder (ROADMAP item 138, docs/builder.md): package
+# dev.oot3dnative.game, not debuggable, without the synthetic program, unsigned and zipaligned,
+# with assets/template.json. The builder adds assets/game/ and assets/settings.properties and
+# signs. Prints "APP TEMPLATE: PASS <out-dir>/oot3d-template.apk".
 set -eu
-OUT=${1:?usage: app/build.sh <out-dir>}
+TEMPLATE=0
+if [ "${1:-}" = --template ]; then
+  TEMPLATE=1
+  shift
+fi
+OUT=${1:?usage: app/build.sh [--template] <out-dir>}
+# The template's format (assets/template.json "template": what the builder may expect inside) and
+# its version code; the builder refuses a template whose number it does not know.
+TEMPLATE_FORMAT=1
+TEMPLATE_VERSION_CODE=1
+TEMPLATE_PACKAGE=dev.oot3dnative.game
 cd "$(dirname "$0")/.."
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
@@ -21,9 +36,11 @@ mkdir -p "$OUT/classes" "$OUT/dex" "$LIB" "$OUT/guest"
 
 # The guest and its program, built the way tests/run.sh builds them.
 sh tools/build-guest.sh "$OUT/guest" >/dev/null
-sh tests/guest/build.sh "$OUT/guest" >/dev/null
 cp "$OUT/guest/guest" "$LIB/libguest.so"
-cp "$OUT/guest/f_boundary_draw.elf" "$LIB/libf_boundary_draw.so"
+if [ "$TEMPLATE" -eq 0 ]; then
+  sh tests/guest/build.sh "$OUT/guest" >/dev/null
+  cp "$OUT/guest/f_boundary_draw.elf" "$LIB/libf_boundary_draw.so"
+fi
 
 # The native library: every runtime/pica source, the replay's GL half without its two programs
 # (headless egl.cpp only links), the app. --no-undefined: a source missing here fails the build,
@@ -39,14 +56,40 @@ PICA=$(ls runtime/pica/*.cpp runtime/pica/replay/*.cpp | grep -v -e '/replay/mai
 # source lines, no change to the code) stays beside it for tools/device-profile.sh --target app.
 "$BIN/llvm-strip" --strip-debug -o "$LIB/liboot3d.so" "$OUT/liboot3d.unstripped.so"
 
-"$BT/aapt2" link -o "$OUT/base.apk" --manifest app/AndroidManifest.xml -I "$JAR"
+MANIFEST=app/AndroidManifest.xml
+if [ "$TEMPLATE" -eq 1 ]; then
+  # The release manifest is the developer one with three changes: the package, the activity's
+  # class by its full name (the class stays dev.oot3dnative.app.Main, which the native library's
+  # symbols name), and no debuggable flag.
+  MANIFEST=$OUT/AndroidManifest.xml
+  sed -e "s|package=\"dev.oot3dnative.app\" android:versionCode=\"1\"|package=\"$TEMPLATE_PACKAGE\" android:versionCode=\"$TEMPLATE_VERSION_CODE\"|" \
+      -e 's| android:debuggable="true"||' \
+      -e 's|android:name="\.Main"|android:name="dev.oot3dnative.app.Main"|' \
+      app/AndroidManifest.xml >"$MANIFEST"
+  grep -q "package=\"$TEMPLATE_PACKAGE\"" "$MANIFEST" && ! grep -q debuggable "$MANIFEST" &&
+    grep -q 'android:name="dev.oot3dnative.app.Main"' "$MANIFEST" ||
+    { echo "APP TEMPLATE: FAIL the release manifest was not made from app/AndroidManifest.xml"; exit 1; }
+fi
+"$BT/aapt2" link -o "$OUT/base.apk" --manifest "$MANIFEST" -I "$JAR"
 javac --release 11 -Xlint:-options -cp "$JAR" -d "$OUT/classes" \
-  app/src/dev/oot3dnative/app/Main.java app/src/dev/oot3dnative/app/Input.java
+  app/src/dev/oot3dnative/app/Main.java app/src/dev/oot3dnative/app/Input.java \
+  app/src/dev/oot3dnative/app/Settings.java
 # xargs -0: the path may hold spaces (a checkout under "3DS Port OoT"), which a $(find) would split.
 find "$OUT/classes" -name '*.class' -print0 |
   xargs -0 "$BT/d8" --lib "$JAR" --min-api 26 --output "$OUT/dex"
 cp "$OUT/dex/classes.dex" "$OUT/apk/"
 cp "$OUT/base.apk" "$OUT/unsigned.apk"
+if [ "$TEMPLATE" -eq 1 ]; then
+  mkdir -p "$OUT/apk/assets"
+  printf '{"template": %s, "package": "%s", "versionCode": %s}\n' "$TEMPLATE_FORMAT" \
+    "$TEMPLATE_PACKAGE" "$TEMPLATE_VERSION_CODE" >"$OUT/apk/assets/template.json"
+  (cd "$OUT/apk" && zip -q -r ../unsigned.apk classes.dex lib assets)
+  rm -f "$OUT/oot3d-template.apk"
+  "$BT/zipalign" -f -p 4 "$OUT/unsigned.apk" "$OUT/oot3d-template.apk"
+  "$BT/zipalign" -c -p 4 "$OUT/oot3d-template.apk"
+  echo "APP TEMPLATE: PASS $OUT/oot3d-template.apk"
+  exit 0
+fi
 (cd "$OUT/apk" && zip -q -r ../unsigned.apk classes.dex lib)
 "$BT/zipalign" -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
 

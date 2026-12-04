@@ -160,10 +160,13 @@ int main(int argc, char** argv) {
       if (f == nullptr || fputs("# fake guest record\n", f) < 0 || fclose(f) != 0) return 2;
       fprintf(stderr, "fake guest: record %s\n", argv[i + 1]);
     }
+    if (strcmp(argv[i], "--romfs") == 0) fprintf(stderr, "fake guest: romfs %s\n", argv[i + 1]);
     if (strcmp(argv[i], "--lever") == 0) fprintf(stderr, "fake guest: lever %s\n", argv[i + 1]);
     if (strcmp(argv[i], "--boundary") == 0) path = argv[i + 1];
     if (strcmp(argv[i], "--frames") == 0) frames = uint32_t(strtoul(argv[i + 1], nullptr, 10));
   }
+  for (int i = 2; i < argc; ++i)
+    if (strcmp(argv[i], "--frames") == 0) fprintf(stderr, "fake guest: --frames given\n");
   fprintf(stderr, "fake guest: %s, %u frames\n", mode, frames);
   if (strcmp(mode, "exit") == 0) return 2;
   uint32_t first = 0;

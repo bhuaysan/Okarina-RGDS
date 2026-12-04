@@ -272,7 +272,7 @@ extern "C" jlong Java_dev_oot3dnative_app_Main_start(
     jint wait_ms, jint depthcheck, jint profile, jint audio, jint audio_hw, jstring image,
     jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms, jint skip,
     jint counter, jint place, jint lever, jint native_res, jstring state, jint gyro,
-    jint gyro_sens, jint gyro_invert);
+    jint gyro_sens, jint gyro_invert, jstring apk_romfs, jstring source_dir);
 extern "C" void Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_oot3dnative_app_Input_thumb(JNIEnv*, jclass, jint, jboolean);  // item 131
 extern "C" void Java_dev_oot3dnative_app_Input_pad(JNIEnv*, jclass, jint);
@@ -337,6 +337,9 @@ struct Args {
   int native = 0;                            // --ei native (ROADMAP item 109); -1: not given
   const char* state = "";                    // --es state (ROADMAP item 131)
   int gyro = 1, gyrosens = 100, gyroinvert = 0;  // --ei gyro, gyrosens, gyroinvert (item 128)
+  const char* romfs = "";                    // item 138: --es romfs (a name in files)
+  const char* apk_romfs = "";                // item 138: Main.java's packaged RomFS spec
+  const char* source_dir = "";               // item 138: the app's own sourceDir
 };
 
 JNIEnv g_env;
@@ -348,9 +351,9 @@ jlong start(const Args& a) {
   g_run = Java_dev_oot3dnative_app_Main_start(
       &g_env, nullptr, reinterpret_cast<jobject>(&g_surface[0]),
       reinterpret_cast<jobject>(&g_surface[1]), 2, 0, js(g_files), js(g_libs), a.frames, a.interval, a.warmup, a.measure,
-      100, a.depthcheck, a.profile, a.audio, 8, js(a.image), js(""), js("save"), js(a.input), js(a.fault),
+      100, a.depthcheck, a.profile, a.audio, 8, js(a.image), js(a.romfs), js("save"), js(a.input), js(a.fault),
       a.quiet, a.skip, a.counter, a.place, a.lever, a.native, js(a.state), a.gyro, a.gyrosens,
-      a.gyroinvert);
+      a.gyroinvert, js(a.apk_romfs), js(a.source_dir));
   return g_run;
 }
 
@@ -2016,6 +2019,61 @@ int main(int argc, char** argv) {
     stop();
     check(fake::log_lines("motion: the sensor thread ends") == 2, "the second run's sensor thread did not end at stop()");
     check(fake::sensor_queues_live() == 0 && fake::sensor_misuse() == 0, "a sensor queue is left or misused");
+  } else if (strcmp(g_case, "packaged") == 0) {
+    // ROADMAP item 138: a packaged game's run has no frame limit (frames 0: the guest gets no
+    // --frames, an extra of 5 still gives it), and its RomFS is read in place from the app's own
+    // APK: the guest's --romfs is exactly the spec Main.java built from sourceDir. A spec of
+    // another path, or one that comes with a --es romfs, ends the start by name and starts no guest.
+    char log[1300];
+    snprintf(log, sizeof log, "%s/guest.log", g_files);
+    const char* source = "/data/app/~~x==/dev.oot3dnative.game-y==/base.apk";
+    const char* spec = "/data/app/~~x==/dev.oot3dnative.game-y==/base.apk:1048576:2048";
+    {
+      const int from = fake::log_count();
+      Args a;
+      a.frames = 0;
+      a.quiet = 300;
+      a.apk_romfs = spec;
+      a.source_dir = source;
+      start(a);
+      const char* g = fake::log_wait("guest started:", 5000, from);
+      check(g != nullptr && strstr(g, ", frames no limit,") != nullptr, "no limit is not said");
+      check(g != nullptr && strstr(g, spec) != nullptr, "the guest started line lacks the APK's spec");
+      check(fake::log_wait("END ", 5000, from) != nullptr, "the run did not end");
+      stop();
+      const char* text = slurp(log);
+      char line[300];
+      snprintf(line, sizeof line, "fake guest: romfs %s\n", spec);
+      check(strstr(text, line) != nullptr, "the guest's --romfs is not the APK's spec");
+      check(strstr(text, "fake guest: --frames given") == nullptr, "frames 0 passed --frames on");
+    }
+    {
+      const int from = fake::log_count();
+      Args a;  // 5 frames: the extra's limit is kept
+      a.apk_romfs = spec;
+      a.source_dir = source;
+      start(a);
+      check(fake::log_wait("END ok: frames read 5,", 5000, from) != nullptr, "5 frames: no END ok");
+      stop();
+      check(strstr(slurp(log), "fake guest: --frames given") != nullptr, "frames 5 was not passed");
+    }
+    const char* bad[3] = {"/data/app/other/base.apk:1048576:2048",
+                          "/data/app/~~x==/dev.oot3dnative.game-y==/base.apk.evil:1:2",
+                          "/data/app/~~x==/dev.oot3dnative.game-y==/base.apk:1:2"};
+    for (int i = 0; i < 3; ++i) {
+      const int from = fake::log_count();
+      Args a;
+      a.apk_romfs = bad[i];
+      a.source_dir = source;
+      if (i == 2) a.romfs = "oot3d.cci:1:2";  // both given
+      start(a);
+      const char* end = fake::log_wait("END ", 5000, from);
+      check(end != nullptr && strstr(end, "the packaged RomFS is not in the app's own APK") != nullptr,
+            "a spec outside sourceDir, or one beside a romfs extra, was not refused by name");
+      check(fake::log_wait("guest started:", 300, from) == nullptr,
+            "a guest was started for a refused spec");
+      stop();
+    }
   } else if (strcmp(g_case, "gyro-race") == 0) {
     // Falsify round 211 (claim C5 of the sensor thread's seam): the sample's two writers at once.
     // In 16 rounds a pusher feeds 1000 gyro events each (1 ms apart, +1 rad/s about Z) as fast as
