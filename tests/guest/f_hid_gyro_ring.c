@@ -1,4 +1,4 @@
-// frames: 11000
+// frames: 11620
 #include "hid_test.h"
 #include "vblank_test.h"
 
@@ -19,7 +19,10 @@
 // pulses of at least 5 steps; 45.8 degrees a frame on two axes for 10 frames (2000 a word a
 // pair, drained after); rest; exactly 440 degrees of yaw at 22 degrees a frame (past one entry's
 // cap), which arrives whole: the game's turns over it are 440 degrees and the carry's change, to
-// 1e-6 degree (the carry, before and after, below 0.05); rest. (The game's own float arithmetic:
+// 1e-6 degree (the carry, before and after, below 0.05); rest; 20.5 degrees of yaw in one frame,
+// then rest; turns of 19 to 22 degrees in one frame, 656 x 2^-16 (0.01 degree) apart, each followed
+// by a frame at rest: just past one entry's cap, whose rest must arrive at the next frame (the carry
+// below 0.05 at every frame but those turns'). (The game's own float arithmetic:
 // tests/rom/checks/gyro-aim.sh.)
 #define PHASE1_END 10000u
 #define PHASE2_END 10060u
@@ -27,7 +30,11 @@
 #define PHASE4_END 10670u
 #define PHASE5_END 10760u
 #define PHASE6_END 10780u
-#define LAST_FRAME 10980u
+#define PHASE7_END 10980u
+#define SINGLE 10981u
+#define SWEEP_FIRST 10991u
+#define SWEEP_STEPS 300u
+#define LAST_FRAME 11600u
 
 static uint32_t gyro_event, gyro_done;
 static uint64_t gyro_stack[1024];
@@ -43,6 +50,9 @@ static void turn_of(uint32_t f, double t[3]) {     // the script's turn at pair 
   else if (f <= PHASE3_END) pitch = 1092;
   else if (f <= PHASE4_END) yaw = 3000000, pitch = -3000000;
   else if (f > PHASE5_END && f <= PHASE6_END) yaw = 1441792;
+  else if (f == SINGLE) yaw = 1343488;                 // 20.5 degrees
+  else if (f >= SWEEP_FIRST && f < SWEEP_FIRST + 2 * SWEEP_STEPS && (f - SWEEP_FIRST) % 2 == 0)
+    yaw = 1245184 + 656 * ((f - SWEEP_FIRST) / 2);     // 19 degrees on, in 0.01 steps
   t[0] = pitch / 65536, t[1] = yaw / 65536, t[2] = -roll / 65536;
 }
 
@@ -108,13 +118,14 @@ static void reader(uint32_t arg) {
     turn_of(f, t);
     for (int k = 0; k < 3; ++k) {
       total[k] += t[k];
-      const int fast = (f > PHASE3_END && f <= PHASE4_END + 40) || (f > PHASE5_END && f <= PHASE6_END + 40);
+      const int fast = (f > PHASE3_END && f <= PHASE4_END + 40) || (f > PHASE5_END && f <= PHASE6_END + 40) ||
+                       f == SINGLE || (f >= SWEEP_FIRST && f < SWEEP_FIRST + 2 * SWEEP_STEPS && (f - SWEEP_FIRST) % 2 == 0);
       if (!fast) CHECK(fabs_(total[k] - applied[k]) < 0.05);
     }
     if (f == PHASE1_END) yaw_at_phase1_end = applied[1];
     if (f == PHASE2_END) CHECK(fabs_(applied[1] - yaw_at_phase1_end - 90) < 0.01);
     if (f == PHASE5_END) yaw_at_phase5_end = applied[1], carry_at_phase5_end = total[1] - applied[1];
-    if (f == LAST_FRAME) {   // the 440 degrees, less what is still carried, plus what was before
+    if (f == PHASE7_END) {   // the 440 degrees, less what is still carried, plus what was before
       const double carry = total[1] - applied[1];
       CHECK(fabs_(applied[1] - yaw_at_phase5_end - (440 + carry_at_phase5_end - carry)) < 1e-6);
       CHECK(fabs_(carry) < 0.05 && fabs_(carry_at_phase5_end) < 0.05);

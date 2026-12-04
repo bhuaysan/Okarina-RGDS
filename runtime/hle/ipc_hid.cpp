@@ -167,15 +167,18 @@ double gyro_turn_of(int32_t v) {
 }
 
 // The value whose turn comes closest to `pending` degrees: 0 while that is below kGyroMinValue,
-// at most kGyroMaxValue in size (the rest stays pending).
+// at most kGyroMaxValue in size (the rest stays pending). The search window is centred on
+// pending x 100 clamped to the cap, so it always holds values in range: any pending of 0.05 degree
+// or more gets a non-zero value and drains. +-8 covers the gap between v x 0.01 and the game's
+// turn (at most 4.8 steps, at v = 2000: 19.95 degrees).
 int32_t gyro_value_for(double pending) {
-  const double steps = pending * 100.0;
-  if (steps >= double(kGyroMaxValue) + 100) return int32_t(kGyroMaxValue);
-  if (steps <= -double(kGyroMaxValue) - 100) return -int32_t(kGyroMaxValue);
+  double steps = pending * 100.0;
+  if (steps > double(kGyroMaxValue)) steps = double(kGyroMaxValue);
+  if (steps < -double(kGyroMaxValue)) steps = -double(kGyroMaxValue);
   const int32_t guess = int32_t(lround(steps));
   int32_t best = 0;
   double best_error = fabs(pending);
-  for (int32_t v = guess - 2; v <= guess + 2; ++v) {
+  for (int32_t v = guess - 8; v <= guess + 8; ++v) {
     if (v < -kGyroMaxValue || v > kGyroMaxValue) continue;
     const double error = fabs(pending - gyro_turn_of(v));
     if (error < best_error) best = v, best_error = error;
