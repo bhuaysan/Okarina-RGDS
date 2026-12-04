@@ -2,7 +2,7 @@
 // docs/spikes/S24-hud-aspect.md), on draws and programs we wrote. First the classification on
 // the CPU: the box classes and their boundaries, the squash of each class, the renderer's levers
 // of the app's mask, the fitted box against the per-vertex box, a fit whose check fails (made or
-// kept) falling back to the per-vertex box, the learned components, and the draws left
+// kept) falling back to the per-vertex box, every component probed, and the draws left
 // unchanged (a vertex outside its bytes, a w not above 0). Then through the pipeline into a
 // 240x400 and a 480x400 top buffer: orthographic quads wholly in the upper half, wholly in the
 // lower half, across the middle and over the whole screen land where the rule puts them with the
@@ -134,7 +134,7 @@ void cpu() {
   CHECK(auto_.classify(g, vc, a->d, a->m, &f0, &f1v) == cf && near(f0, e0) && near(f1v, e1));
   CHECK(hud::stats.fits_made == s2.fits_made && hud::stats.fitted == s2.fitted + 1);
   CHECK(hud::stats.runs == s2.runs + 1);
-  // Another c4 (a new fit) probes only the learned components: x and w (v0.x, y, w) move it.
+  // Another c4 (a new fit) probes every component again (4), not only those that moved before.
   const float c4b[4] = {0.25f, 0.5f, 0.0f, 0.1f};
   uniform(g, 4, c4b[0], c4b[1], c4b[2], c4b[3]);
   CHECK(pica::vsh_config(g, &vc) == pica::kNumRegs);
@@ -142,7 +142,7 @@ void cpu() {
   auto_.classify(g, vc, a->d, a->m, &f0, &f1v);
   exact.classify(g, vc, a->d, a->m, &e0, &e1);
   CHECK(hud::stats.fits_made == s3.fits_made + 1);
-  CHECK(hud::stats.runs == s3.runs + (1 + 3 + 3) + 40);  // the fit's, then the exact path's
+  CHECK(hud::stats.runs == s3.runs + (1 + 4 + 3) + 40);  // the fit's, then the exact path's
   CHECK(near(f0, e0) && near(f1v, e1));
   // A small draw (at most 8 vertices by index range) is run per vertex.
   a->m.count = 8, a->m.hi = 7, a->d.count = 8;

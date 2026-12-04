@@ -242,8 +242,8 @@ void cpu() {
 // them had a zero coefficient: x = c4 . v0. The first fit (c4 = (0.5, 0, 0, 0)) learns v0.x and
 // v0.w; the second draw (c4 = (0.5, 0.5, 0, 0), a new key) probes only those, and v0.y is 0 at
 // the three checked vertices (indices 0, 20, 39) but -1 elsewhere. The per-vertex box reaches
-// (0.5 * 0.2 - 0.5) = -0.4: across the middle; the masked fit misses v0.y. Run only with
-// FALSIFY_197_MASK=1: it fails on f715b46 (C5 as stated does not hold there).
+// (0.5 * 0.2 - 0.5) = -0.4: across the middle; a fit that probed only the components learned
+// from the first draw missed v0.y (f715b46: kHigh 0.1 .. 0.295). Every fit probes them all.
 void masked_fit() {
   const uint32_t affine[] = {f1(kMov, o(0), v(0), 0, 0), f1(kDp4, o(0), c(4), v(0), 1), kEnd};
   const float first[4] = {0.5f, 0, 0, 0};
@@ -373,7 +373,7 @@ void draw_and_check(pipeline::Pipeline& p, uint32_t w, uint32_t h, const float c
 
 int main() {
   cpu();
-  if (const char* e = getenv("FALSIFY_197_MASK"); e != nullptr && strcmp(e, "1") == 0) masked_fit();
+  masked_fit();
   const char* why = "";
   const bool opened = headless::open(&why);
   if (!opened) printf("no GLES 3.2 context: %s\n", why);

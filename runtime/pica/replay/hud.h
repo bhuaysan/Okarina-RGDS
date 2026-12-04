@@ -29,9 +29,10 @@
 // its array inputs (v0.x and v0.y only), so the box is fitted: one run on a base input (every
 // array component 0) and one per array component set to 1 give x and w as base + sum g * input,
 // which is checked against a real run at the first, middle and last index; then each vertex
-// costs its fetch and a dot product. The components that moved the position are learned per
-// vertex layout, so later fits probe only those (a failed check probes all of them again). A
-// fit is kept per program, uniforms, layout and fixed values (64 of them); a kept one is checked
+// costs its fetch and a dot product. Every array component is probed for every fit: a component
+// left out because an earlier draw of the same layout had a zero coefficient there would be
+// missed wherever the checked vertices hold 0 in it, its box wrong and taken as fitted
+// (g_hud_edges masked_fit). A fit is kept per program, uniforms, layout and fixed values (64 of them); a kept one is checked
 // at one vertex of each draw that uses it. A draw of at most 8 vertices (by index range), or
 // one whose fit fails its check, is run per vertex.
 // ASSUMPTION: a position that matches its fit at the checked vertices is affine at all of a
@@ -113,7 +114,6 @@ class Classifier {
 
   static constexpr uint32_t kSmall = 8;     // index ranges of at most this many: per vertex
   static constexpr uint32_t kFits = 64;     // fits kept
-  static constexpr uint32_t kLayouts = 16;  // learned component masks kept
 
  private:
   // What a fit depends on besides the vertices; compared whole (no padding: memset to 0 first).
@@ -123,11 +123,9 @@ class Classifier {
     uint8_t pos_x, pos_w;      // the output register and component of position x and w
     uint8_t attributes, zero;
     uint8_t layout[12][4];     // per attribute: fixed, register, type, size
-    // The layout part ends here (kLayoutBytes): the learned masks are keyed on it.
     float fixed[12][4];
     float c[pica::kFloatUniforms][4];
   };
-  static constexpr uint32_t kLayoutBytes = 8 + 4 + 4 + 4 + 48;
   struct Fit {
     uint64_t hash;
     Key key;
@@ -136,16 +134,12 @@ class Classifier {
     uint8_t attr[48], k[48];
     float g[48][2];        // d(x, w) / d(attribute attr[i] component k[i])
   };
-  struct Layout {
-    uint8_t key[kLayoutBytes];
-    uint8_t mask[12];      // per attribute, bit k: component k moved the position
-  };
   bool box_exact(const pica::Gpu& gpu, const pica::VshConfig& v, const pica::Draw& d,
                  const Vertices& m, float* x0, float* x1);
-  // Makes a fit into *f (probing only `mask`'s components when not nullptr) and checks it at
-  // three vertices; false when a run stops, a fetch fails or the check fails.
+  // Makes a fit into *f, probing every array component, and checks it at three vertices; false
+  // when a run stops, a fetch fails or the check fails.
   bool make_fit(const pica::Gpu& gpu, const pica::VshConfig& v, const pica::Draw& d,
-                const Vertices& m, const uint8_t* mask, Fit* f);
+                const Vertices& m, Fit* f);
   bool check_fit(const pica::Gpu& gpu, const pica::VshConfig& v, const pica::Draw& d,
                  const Vertices& m, const Fit& f, uint32_t index_at);
   bool box_fit(const pica::Draw& d, const Vertices& m, const Fit& f, float* x0, float* x1);
@@ -155,8 +149,6 @@ class Classifier {
   Path path_ = Path::kAuto;
   Fit* fits_ = nullptr;  // kFits of them, calloc'd on the first fit
   uint32_t fits_n_ = 0;
-  Layout layouts_[kLayouts] = {};
-  uint32_t layouts_n_ = 0;
   uint8_t* seen_ = nullptr;  // 65536 flags, by index, for the per-vertex runs
   Key key_ = {};
 };

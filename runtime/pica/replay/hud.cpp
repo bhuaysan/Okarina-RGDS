@@ -179,7 +179,7 @@ bool Classifier::check_fit(const pica::Gpu& gpu, const pica::VshConfig& v, const
 }
 
 bool Classifier::make_fit(const pica::Gpu& gpu, const pica::VshConfig& v, const pica::Draw& d,
-                          const Vertices& m, const uint8_t* mask, Fit* f) {
+                          const Vertices& m, Fit* f) {
   float in[16][4];
   base_input(d, in);
   if (!run(gpu, v, in, &f->base[0], &f->base[1])) return false;
@@ -188,7 +188,6 @@ bool Classifier::make_fit(const pica::Gpu& gpu, const pica::VshConfig& v, const 
     const pica::Attribute& a = d.attr[c];
     if (a.fixed) continue;
     for (uint32_t k = 0; k < a.size && k < 4; ++k) {
-      if (mask != nullptr && !(mask[c] >> k & 1)) continue;
       float probe[16][4], x, w;
       memcpy(probe, in, sizeof probe);
       probe[a.reg & 15][k] = 1.0f;
@@ -261,24 +260,12 @@ Class Classifier::classify(const pica::Gpu& gpu, const pica::VshConfig& v, const
         kept->hash = 0, kept->key.program = ~key_.program;  // never matches again
       }
     } else {
-      Layout* layout = nullptr;
-      for (uint32_t i = 0; i < kLayouts && i < layouts_n_; ++i)
-        if (memcmp(layouts_[i].key, &key_, kLayoutBytes) == 0) layout = &layouts_[i];
       Fit* f = &fits_[fits_n_ % kFits];
-      bool made = layout != nullptr && make_fit(gpu, v, d, m, layout->mask, f);
-      if (!made) made = make_fit(gpu, v, d, m, nullptr, f);
-      if (made) {
+      if (make_fit(gpu, v, d, m, f)) {
         ++stats.fits_made;
         f->hash = h;
         memcpy(&f->key, &key_, sizeof key_);
         ++fits_n_;
-        if (layout == nullptr) {
-          layout = &layouts_[layouts_n_ % kLayouts];
-          ++layouts_n_;
-          memset(layout, 0, sizeof *layout);
-          memcpy(layout->key, &key_, kLayoutBytes);
-        }
-        for (uint32_t t = 0; t < f->n; ++t) layout->mask[f->attr[t]] |= uint8_t(1u << f->k[t]);
         ok = box_fit(d, m, *f, &b0, &b1);
       } else {
         ++stats.fit_failed;
