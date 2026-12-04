@@ -60,7 +60,7 @@ enum Record : uint32_t {
   kRecCapture = 19,  // StateCapture, once while frame records were built (--capture, --boundary)
   kRecShadow = 20,   // u32 address, then whole pages of the capture's shadow that differ from the heap
   kRecNet = 21,      // StateNet, once
-  kRecY2rEvent = 22,   // StateY2rEvent, once; none in a file of an older guest (no event then)
+  kRecY2rConv = 22,   // StateY2rConv, once; none in a file of an older guest (no event then)
   kRecCount
 };
 // The payload size of each type; kRecPages: 4 + a positive multiple of the page size.
@@ -86,7 +86,7 @@ constexpr uint32_t kRecSize[kRecCount] = {0,
                                           sizeof(StateCapture),
                                           0,
                                           sizeof(StateNet),
-                                          sizeof(StateY2rEvent)};
+                                          sizeof(StateY2rConv)};
 static_assert(sizeof(StateRange) % 4 == 0 && sizeof(StateObject) % 4 == 0 &&
               sizeof(StateGsp) % 4 == 0 && sizeof(StateGx) % 4 == 0 && sizeof(StateHid) % 4 == 0 &&
               sizeof(StateDsp) % 4 == 0 && sizeof(StateDspInput) % 4 == 0 &&
@@ -177,7 +177,7 @@ StateFs g_fs;
 StateFsFile* g_fs_files = nullptr;   // kHandleSlots, allocated on first use
 uint32_t g_fs_file_count = 0;
 StateY2r g_y2r;
-StateY2rEvent g_y2r_event;
+StateY2rConv g_y2r_conv;
 StateCapture g_capture;
 StateNet g_net;
 uint32_t g_capture_count = 0;   // CAPTURE records: 1 while frame records were built, else 0
@@ -262,7 +262,7 @@ const char* refusal(char* why, size_t size) {
   fs_state_save(&g_fs);
   // An open save file has at most one session per handle slot: kHandleSlots bound them.
   g_fs_file_count = fs_state_files(g_fs_files, kHandleSlots);
-  y2r_state_save(&g_y2r, &g_y2r_event);
+  y2r_state_save(&g_y2r, &g_y2r_conv);
   g_capture_count = capture_state_on() ? 1 : 0;
   g_capture = StateCapture{capture_state_frame(), capture_shadow_size()};
   g_net = StateNet{};
@@ -345,7 +345,7 @@ bool write_files(const char* dir, uint32_t frame, uint64_t* stored, char* why, s
   for (uint32_t i = 0; i < g_fs_file_count; ++i) o.rec(kRecFsFile, &g_fs_files[i], sizeof(StateFsFile));
   o.rec(kRecY2r, &g_y2r, sizeof g_y2r);
   o.rec(kRecNet, &g_net, sizeof g_net);
-  o.rec(kRecY2rEvent, &g_y2r_event, sizeof g_y2r_event);
+  o.rec(kRecY2rConv, &g_y2r_conv, sizeof g_y2r_conv);
   if (g_capture_count != 0) {
     o.rec(kRecCapture, &g_capture, sizeof g_capture);
     // The shadow's pages that differ from the heap, in runs of consecutive pages.
@@ -737,7 +737,7 @@ const char* read_records(FILE* f, long size) {
         break;
       case kRecY2r: into = &g_y2r; break;
       case kRecNet: into = &g_net; break;
-      case kRecY2rEvent: into = &g_y2r_event; break;
+      case kRecY2rConv: into = &g_y2r_conv; break;
       case kRecDspInput:
         if (g_dsp_input_count == kDspInputs) return "more DSPINPUT records than the DSP has inputs";
         into = &g_dsp_inputs[g_dsp_input_count++];
@@ -759,9 +759,14 @@ const char* read_records(FILE* f, long size) {
   if (g_sched.frames != head[1]) return "the header's frame is not the scheduler's";
   if (g_dsp_input_count != kDspInputs) return "fewer DSPINPUT records than the DSP has inputs";
   if (g_capture_count > 1) return "more than one CAPTURE record";
-  // A file of a guest before the transfer-end event has no Y2REVENT record: no event, no flag.
-  if (seen[kRecY2rEvent] > 1) return "more than one Y2REVENT record";
-  if (seen[kRecY2rEvent] == 0) g_y2r_event = StateY2rEvent{0, kStateNone};
+  // A file of a guest before the transfer-end event has no Y2RCONV record: no event, no flag,
+  // no setting.
+  if (seen[kRecY2rConv] > 1) return "more than one Y2RCONV record";
+  if (seen[kRecY2rConv] == 0) {
+    g_y2r_conv = StateY2rConv{};
+    g_y2r_conv.end_event = kStateNone;
+    memset(&g_y2r_conv.settings, 0xFF, sizeof g_y2r_conv.settings);   // nothing set
+  }
   if (g_capture_count == 0 && seen[kRecShadow] != 0) return "SHADOW records without a CAPTURE record";
   // Each reported site is an svc of the image's code, as on_sigsys found it (trap.cpp).
   if (g_net.count > 64) return "the NET record reports more sites than the net keeps";
@@ -843,7 +848,8 @@ const char* check_records() {
   if (const char* why = dsp_state_check(g_dsp, g_dsp_inputs, g_objects, g_object_count)) return why;
   if (const char* why = fs_state_check(g_fs, g_fs_files, g_fs_file_count, g_objects, g_object_count))
     return why;
-  if (const char* why = y2r_state_check(g_y2r, g_y2r_event, g_objects, g_object_count)) return why;
+  if (const char* why = y2r_state_check(g_y2r, g_y2r_conv, g_objects, g_object_count, g_ranges,
+                                           g_range_count)) return why;
   for (uint32_t k = 0; k < g_thread_count; ++k) {
     const StateThread& t = g_threads[k];
     ++counted[t.object];
@@ -854,7 +860,7 @@ const char* check_records() {
                                   g_apt.notification, g_apt.resume, g_hid.shared,
                                   g_hid.events[0], g_hid.events[1], g_hid.events[2],
                                   g_hid.events[3], g_hid.events[4], g_dsp.pipe_event,
-                                  g_dsp.semaphore_event, g_y2r_event.end_event};
+                                  g_dsp.semaphore_event, g_y2r_conv.end_event};
   for (uint32_t r : module_refs)
     if (r != kStateNone) ++counted[r];
   for (uint32_t i = 0; i < g_object_count; ++i)
@@ -1143,7 +1149,7 @@ bool state_load(const char* dir, bool frames, const char** why) {
   hid_gx_state_load(g_gx);
   hid_state_load(g_hid, g_hid_anchors, g_made);
   dsp_state_load(g_dsp, g_dsp_inputs, g_made);
-  y2r_state_load(g_y2r, g_y2r_event, g_made);
+  y2r_state_load(g_y2r, g_y2r_conv, g_made);
   svc_net_sites_set(g_net.sites, g_net.count);
   if (const char* why2 = fs_state_load(g_fs, g_fs_files, g_fs_file_count, g_made, g_object_count)) {
     *why = why2;

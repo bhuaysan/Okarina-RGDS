@@ -97,7 +97,7 @@ Then records: u32 type, u32 payload size, the payload. The structs are in `runti
 | 19 | CAPTURE | `StateCapture` (8): the frame being recorded, the shadow's size (whole pages) | once while `--capture` or `--boundary` was on, else none |
 | 20 | SHADOW | u32 address, then whole pages: the capture's shadow where it differs from the heap | runs of such pages, only with CAPTURE |
 | 21 | NET | `StateNet` (260): the number of sites the seccomp net reported, the sites | once |
-| 22 | Y2REVENT | `StateY2rEvent` (8): y2r:u's transfer-end flag and event (an object index or none) | once; none in a file of a guest before round 200 (then: no event, flag off) |
+| 22 | Y2RCONV | `StateY2rConv` (104): y2r:u's transfer-end flag and event (an object index or none), then the conversion's settings (`StateY2rSettings`: input and output format, rotation, block alignment, line width, lines, standard coefficient, alpha, then the Y, U, V and output transfers as address, size, unit, gap; 0xFFFFFFFF where no command has set it) | once; none in a file of a guest before round 200 (then: no event, flag off, nothing set) |
 
 A load reads and checks everything before it touches guest memory: the magic, the version, the
 image's hash, every record's type and size, the file's end, every index and kind, that every
