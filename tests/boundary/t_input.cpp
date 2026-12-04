@@ -265,7 +265,7 @@ void gravity_tests(Control& c) {
   write_sample(c, l, in);
   store(c.input_seq, load(c.input_seq) + 1);
   take_input(c, r);
-  CHECK(r.last.grav_x == -kGravityMax && r.last.grav_y == kGravityMax);
+  CHECK(r.last.grav_x == -kGravityMax && r.last.grav_y == kGravityMax && r.last.grav_z == INT32_MIN);
   store(c.input_seq, load(c.input_seq) + 1);
   take_input(c, r);
   CHECK(r.last.grav_x == 1 && r.last.grav_y == -512 && r.last.grav_z == 7);

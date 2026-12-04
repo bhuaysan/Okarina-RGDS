@@ -467,8 +467,9 @@ inline int32_t gyro_delta(uint32_t now, uint32_t before) { return int32_t(now - 
 // player holding it), z out of the lower screen; kGravityUnitsPerG units, each word within
 // +-kGravityMax. All three words 0 is "no gravity": no accelerometer, aiming by motion off, or
 // no accelerometer event yet; the guest then writes what it wrote before round 214. A design
-// decision of round 214: 1/512 g is fine enough for the game, which reads 1/512 g as one unit
-// (runtime/hle/ipc_hid.cpp, accel_frame), and coarse enough that a still device's noise rarely
+// decision of round 214: 1/512 g is fine enough for the game, whose accelerometer reader scales
+// each unit by 1/512 (0x00301418, the float at 0x00301494) and takes 1 as one g (0x004367DC's
+// window 0.6-1.4; runtime/hle/ipc_hid.cpp, accel_frame), and coarse enough that a still device's noise rarely
 // changes a word; +-kGravityMax (64 g) holds any accelerometer's range.
 constexpr int32_t kGravityUnitsPerG = 512;
 constexpr int32_t kGravityMax = 32767;
