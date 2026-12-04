@@ -33,8 +33,11 @@ constexpr char kMagic[8] = {'O', 'O', 'T', '3', 'D', 'S', 'S', 'T'};
 // 3: CAPTURE and SHADOW, the frame records' part; 4: round 210, the gyroscope in StateHid.
 constexpr uint32_t kVersion = 4;
 // Format 3 still loads (the owner's states on the device): it differs from 4 only in HID's
-// record, which ends before the gyroscope's fields; they load as the gyroscope disabled, no
-// update made, no turn held and nothing carried.
+// record, which ends before the gyroscope's fields; they load as the gyroscope enabled, no ring
+// entry written yet, no turn held and nothing carried. The game sends EnableGyroscopeLow once at
+// its init (site 0x004232B4, from 0x0041B8D4), so a state taken later had it enabled.
+// ASSUMPTION: states are only taken after the game's init enabled the gyroscope; flips if a
+// state taken before init exists (it would then write the ring before the game asked for it).
 constexpr uint32_t kVersionOld = 3;
 constexpr uint32_t kHidSizeOld = offsetof(StateHid, gyro_on);
 static_assert(kHidSizeOld == 88);
@@ -672,6 +675,7 @@ const char* read_records(FILE* f, long size) {
     return fail("format version %u, this guest reads %u", head[0], kVersion);
   if (hash != g_image_hash) return "saved from another image";
   g_hid = StateHid{};   // a format 3 record fills only its first kHidSizeOld bytes
+  if (head[0] == kVersionOld) g_hid.gyro_on = 1;   // enabled at the game's init (above)
   uint32_t seen[kRecCount] = {};
   bool end = false;
   g_range_count = g_object_count = g_handle_count = g_thread_count = g_page_count = 0;

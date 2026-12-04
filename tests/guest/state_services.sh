@@ -99,5 +99,37 @@ sys.exit(0 if 0 < len(b) <= len(a) and a[len(a)-len(b):] == b else 1)" "$T/$p.fu
     if [ "$k" -lt 12 ]; then k=$((k + 1)); else k=$((k + STEP)); fi
   done
   [ "$mine" -gt 0 ] || { echo "FAIL: $p gave no split (first save: $(grep -a '^guest: STATE' "$T/$p.1.save"))"; fail=1; }
+  # A state of format 3 (HID's record cut to its first 88 bytes, before the gyroscope's fields)
+  # loads with the gyroscope enabled, nothing written to the ring yet and nothing carried
+  # (runtime/hle/state.cpp): it runs on as the same state of format 4 with those fields set so
+  # (gyro_on 1 at byte 88, the rest of the record 0), and the ring moves after the load.
+  if [ "$p" = f_hid_gyro_state ] && [ -f "$T/$p.5.state/guest.bin" ]; then
+    for v in 3 4; do rm -rf "$T/$p.v$v.state"; cp -r "$T/$p.5.state" "$T/$p.v$v.state"; done
+    python3 -c "
+import struct,sys
+d=open(sys.argv[1],'rb').read()
+def conv(version):
+    out=bytearray(d[:24]); out[8]=version; at=24
+    while at < len(d):
+        t,n=struct.unpack_from('<II',d,at)
+        body=d[at+8:at+8+n]
+        if t == 12: body=body[:88] if version == 3 else body[:88]+struct.pack('<I',1)+bytes(n-92)
+        out+=struct.pack('<II',t,len(body))+body; at+=8+n
+    return out
+for v in (3, 4): open(sys.argv[2]+'.v%d.state/guest.bin'%v,'wb').write(conv(v))" "$T/$p.5.state/guest.bin" "$T/$p"
+    for v in 3 4; do
+      mkdir -p "$T/$p.v$v.l"
+      sh tools/run-guest.sh "$img" 30 "$G" "$@" --save-dir "$T/$p.v$v.l" --state-load "$T/$p.v$v.state" >"$T/$p.v$v.load" 2>&1
+      after "$T/$p.v$v.load" '^guest: STATE loaded' | grep -a '^debug: ' >"$T/$p.v$v.lines"
+    done
+    moved=$(grep -a '^debug: gyro ' "$T/$p.v3.lines" | cut -d' ' -f3 | sort -u | wc -l)
+    if [ -s "$T/$p.v3.lines" ] && cmp -s "$T/$p.v3.lines" "$T/$p.v4.lines" && [ "$moved" -gt 1 ]; then
+      splits=$((splits + 1))
+    else
+      echo "FAIL: $p: a format 3 state did not load with the gyroscope enabled and nothing carried ($moved ring indexes after the load)"
+      diff "$T/$p.v4.lines" "$T/$p.v3.lines" | head -n 5
+      fail=1
+    fi
+  fi
 done
 if [ "$fail" -eq 0 ]; then echo "STATE-SERVICES: PASS $splits splits"; else echo "STATE-SERVICES: FAIL"; exit 1; fi

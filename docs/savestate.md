@@ -66,7 +66,7 @@ little-endian:
 | Offset | Type | Value |
 | --- | --- | --- |
 | `0x0` | 8 bytes | `"OOT3DSST"` |
-| `0x8` | u32 | format version: `4` (`1`: round 182, without the services; `2`: round 184, without frame records and the net's sites, both refused by name; `3`: HID's record without the gyroscope's fields, 88 bytes, still loaded, as the gyroscope disabled with nothing carried) |
+| `0x8` | u32 | format version: `4` (`1`: round 182, without the services; `2`: round 184, without frame records and the net's sites, both refused by name; `3`: HID's record without the gyroscope's fields, 88 bytes, still loaded, as the gyroscope enabled (the game enables it at init) with no ring entry written and nothing carried) |
 | `0xC` | u32 | the frame |
 | `0x10` | u64 | FNV-1a 64 of the image as loaded and patched: entry, then each segment's address, size and bytes |
 
