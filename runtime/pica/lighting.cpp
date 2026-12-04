@@ -23,7 +23,7 @@ bool lighting_on(const Gpu& g) { return g.reg(0x08F) == 1 && g.reg(0x1C6) == 0; 
 //         "None"), bump (22-23 "Bump map texture unit", 28-29 "Bump mode", 30 "Recalculate bump
 //         vectors"), 27 "Clamp highlights"; bits 8-11 other than "0x4", bit 31 other than "0x1",
 //         4-7 "Light environment configuration" other than the values listed (0-6, 8), and the
-//         unlisted bits 20-21, 26.
+//         unlisted bits 1, 12-15, 20-21, 26.
 //   0x1C4 CONFIG1: for an enabled light, its shadow (bit id), spot light (8 + id) or distance
 //         attenuation (24 + id) enabled ("0 = enabled, 1 = disabled"); a lookup table enabled
 //         (16 D0, 17 D1, 19 FR, 20 RB, 21 RG, 22 RR); bit 18 other than "0x1"; bit 23 (unlisted).
@@ -68,7 +68,7 @@ uint32_t lighting_check(const Gpu& g, const char** why) {
     return 0x1C3;
   }
   const uint32_t env = c0 >> 4 & 0xF;
-  if ((c0 >> 8 & 0xF) != 4 || (c0 >> 31) != 1 || (c0 & 0x04300002u) != 0 || env == 7 || env > 8)
+  if ((c0 >> 8 & 0xF) != 4 || (c0 >> 31) != 1 || (c0 & 0x0430F002u) != 0 || env == 7 || env > 8)
     return 0x1C3;
   const uint32_t c1 = g.reg(0x1C4);
   if ((c1 & ids) != ids) {

@@ -94,6 +94,8 @@ int main() {
       {0x1C3, 0x80000500, 0x1C3, kUnlisted},              // bits 8-11 not 0x4
       {0x1C3, 0x00000400, 0x1C3, kUnlisted},              // bit 31 not 0x1
       {0x1C3, kConfig0 | 2, 0x1C3, kUnlisted},            // bit 1
+      {0x1C3, kConfig0 | 1u << 12, 0x1C3, kUnlisted},    // bit 12
+      {0x1C3, kConfig0 | 0xFu << 12, 0x1C3, kUnlisted},   // bits 12-15
       {0x1C3, kConfig0 | 1u << 20, 0x1C3, kUnlisted},     // bit 20
       {0x1C3, kConfig0 | 1u << 26, 0x1C3, kUnlisted},     // bit 26
       {0x1C3, kConfig0 | 7u << 4, 0x1C3, kUnlisted},      // configuration value 7
