@@ -272,10 +272,11 @@ constexpr const char* kStuck = "no guest thread can run: every one is waiting or
 void idle_vblank_rest(bool pair, bool timeout) {
   if (pair) {
     // The script's or the app's input, then HID's events (A81, A177); a script's HOME or SLEEP
-    // line puts APT's notification event first (round 132), the accelerometer's comes last
-    // (round 146): signalled here like HID's, under the scheduler's lock, so threads_signal
-    // (which takes that lock) is not used.
-    KObject* input[4];
+    // line puts APT's notification event first (round 132), the accelerometer's (round 146) and
+    // the gyroscope's (round 210) come last: signalled here like HID's, under the
+    // scheduler's lock, so threads_signal (which takes that lock) is not used. hid_input_frame
+    // stops by name before it puts more than kHidFrameEvents.
+    KObject* input[kHidFrameEvents];
     for (uint32_t i = 0, n = hid_input_frame(g_frames, g_ticks, input); i < n; ++i) {
       input[i]->b = 1;
       wake_waiters(input[i]);

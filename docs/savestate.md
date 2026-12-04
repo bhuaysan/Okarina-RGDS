@@ -1,4 +1,4 @@
-# Savestates — format version 3, the guest's part and the renderer's
+# Savestates — format version 4, the guest's part and the renderer's
 
 ROADMAP item 131, decision D43; spike S21 (`docs/spikes/S21-state-resume.md`). The guest process
 writes its state at a frame boundary into a directory, and a new process starts from it. The
@@ -66,7 +66,7 @@ little-endian:
 | Offset | Type | Value |
 | --- | --- | --- |
 | `0x0` | 8 bytes | `"OOT3DSST"` |
-| `0x8` | u32 | format version: `3` (`1`: round 182, without the services; `2`: round 184, without frame records and the net's sites; both refused by name) |
+| `0x8` | u32 | format version: `4` (`1`: round 182, without the services; `2`: round 184, without frame records and the net's sites; `3`: without the gyroscope in HID's record; all refused by name) |
 | `0xC` | u32 | the frame |
 | `0x10` | u64 | FNV-1a 64 of the image as loaded and patched: entry, then each segment's address, size and bytes |
 
@@ -86,7 +86,7 @@ Then records: u32 type, u32 payload size, the payload. The structs are in `runti
 | 9 | GSP | `StateGsp` (12): rights, relay event, shared block | once |
 | 10 | APT | `StateApt` (44): lock, Initialize's two events, Enable, the parameter and its command, the notification, the sleep and HOME flags | once |
 | 11 | GX | `StateGx` (16): the `--gx-hash` fingerprint | once |
-| 12 | HID | `StateHid` (88): block, five events, pad, circle pad, last entry, update counters, accelerometer, the script's cursors and its FNV-1a 64 | once |
+| 12 | HID | `StateHid` (120): block, five events, pad, circle pad, last entry, update counters, accelerometer, the script's cursors and its FNV-1a 64, the gyroscope's flag, update count, the frame's turn and the carry | once |
 | 13 | HIDANCHOR | u32: the frame an `--input-script` anchor was seen at (0: not yet) | one per anchor |
 | 14 | DSP | `StateDsp` (64): component and memory flags, pipe and semaphore events, the pipe's tail, the pipe/sleep/reply flags, master and aux volumes | once |
 | 15 | DSPINPUT | `StateDspInput` (304): one input's configuration, its queue and playing buffer, position, decoder and filter histories | 24, in order |

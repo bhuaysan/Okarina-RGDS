@@ -49,6 +49,8 @@ struct StateHid {   // ipc_hid.cpp: block, events, pad, counters, the script's c
   uint32_t shared, events[5], pad, cpad, entry_pad, pad_updates, accel_on, accel_updates;
   uint32_t script_lines, script_next, anchors, anchor_next, frame_now, touch_xy, touch_down, pad2;
   uint64_t script_hash;   // of the --input-script (ipc_hid.cpp script_hash); one HIDANCHOR each
+  uint32_t gyro_on, gyro_updates;   // round 210: the gyroscope enabled, its updates so far
+  int32_t gyro_turn[3], gyro_residual[3];   // the frame's turn, the part not yet given (yaw, pitch, roll)
 };
 struct StateDsp {   // ipc_dsp.cpp: flags, the pipe's tail, its events, the volumes
   uint32_t loaded, memory, pipe_event, semaphore_event, pipe_left, pipe_written, signal_due, asleep;

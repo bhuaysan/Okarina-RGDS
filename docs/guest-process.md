@@ -454,6 +454,7 @@ starts with `#`, is skipped. Every other line is
 <frame> <buttons> CPAD <x> <y>
 <frame> <buttons> TOUCH <x> <y>
 <frame> <buttons> CPAD <x> <y> TOUCH <x> <y>
+<frame> <buttons> [CPAD <x> <y>] GYRO <yaw> <pitch> <roll> [TOUCH <x> <y>]
 ```
 
 - `<frame>`: a decimal number from 1 to 999999999, above the previous line's. Frame `k` is the
@@ -473,6 +474,15 @@ starts with `#`, is skipped. Every other line is
   byte 1 while touched, all zero while not); a script without one writes no touch section, as
   before. `TOUCH up` (round 150): untouched, as a line without `TOUCH`, but the script then
   writes the touch section, as a recording needs ("Recording" below).
+- `GYRO <yaw> <pitch> <roll>` (round 210, optional, after one space, after `CPAD` and before
+  `TOUCH`): the device's turn in each frame from the line's on, each axis an optional `-` and 1
+  to 10 decimal digits, a signed 32-bit value in 2^-16 degree, in the player's axes of
+  `runtime/shared/boundary.h` ("Motion": yaw to the left, pitch the far edge up, roll clockwise
+  as the player sees it). Held like the circle pad, so a steady turn is one line; a line without
+  it turns nothing. The guest logs `guest: input frame <n> gyro <yaw> <pitch> <roll>` at each frame
+  whose turn differs from the frame before's, with the script and with the app's angles alike.
+  The game gets the turn once the gyroscope section is written (spike S26; until then HID only
+  signals the gyroscope's event while the game has it enabled).
 
 **HOME and the shell (round 132).** A line can also be `<frame> HOME` or `<frame> SLEEP` (after
 an anchor `+<frames> HOME`, `+<frames> SLEEP`), nothing after the word. At that frame (like every
@@ -492,7 +502,7 @@ NOTIFICATION_SLEEP_AWAKE; the DSP sleeps and wakes with it, and the game runs on
 
 The buttons and the circle pad of a line are held from its frame until the next line's frame;
 before the first line nothing is held. A press is therefore two lines, e.g. `100 START` and
-`106 none`. A malformed line, `CPAD` and `TOUCH` parts included, is refused with the message about
+`106 none`. A malformed line, `CPAD`, `GYRO` and `TOUCH` parts included, is refused with the message about
 `"<frame> <buttons>"`.
 
 **Anchors (round 113).** A frame counted from the start moves with every change of the run's
@@ -533,7 +543,8 @@ which that is seen:
 with `--input-script` or `--state-load`: a recording replays from the start; a savestate saved
 while it records goes on recording, docs/savestate.md) writes the input HID takes from the app's samples as a script of this
 section that replays it: a line at the first frame HID writes and at every frame whose buttons
-(the latch applied), circle pad or touch differ from the line before, the first with `TOUCH`
+(the latch applied), circle pad, touch or gyroscope turn (round 210: the difference of the app's
+accumulated angles to those of the sample before, as `GYRO`) differ from the line before, the first with `TOUCH`
 (`TOUCH up` when untouched: the app's samples write the touch section from the first frame on);
 the app's `HOME` or `SLEEP` at the frame APT took it, after that frame's line; every OpenFile of
 the save archive as an anchor `@ open /<name>`, written once a line follows it, the lines after

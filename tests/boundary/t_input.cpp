@@ -24,8 +24,9 @@
 //              across the wrap in both directions, and a sum of the deltas of a long walk over
 //              the wrap is the walk's whole turn.
 //   t_input live <file> <pad> <touch_xy> <touch_down> [cpad=<x>,<y>] [then=<pad>]
-//                [event=home|sleep ...] [later=<k>:home|sleep] [at=<k>:<pad>:<xy>:<down>:<x>,<y> ...]
-//                [mark=<k> ...]
+//                [event=home|sleep ...] [later=<k>:home|sleep]
+//                [at=<k>:<pad>:<xy>:<down>:<x>,<y>[:<yaw>,<pitch>,<roll>] ...] [mark=<k> ...]
+//                [gyro=<yaw>,<pitch>,<roll>]
 //                -- <command...>
 //     the app's side for a guest program: creates the boundary file, writes one input sample
 //     (with the circle pad <x>, <y>; then, with then=, a second sample with the buttons <pad>,
@@ -33,7 +34,9 @@
 //     event= written into app_event before the guest starts, in order, and later= once frame <k>
 //     has been read; round 150: each at= a sample written through the latch once frame <k> has
 //     been read, at most 16, in rising <k>; each mark= a mark, send_mark, once frame <k> has been
-//     read, at most 8, in rising <k>), runs the command
+//     read, at most 8, in rising <k>; round 210: gyro= the first sample's accumulated angles, and
+//     an at= sample's after its circle pad, 0 when not given; each a signed or unsigned 32-bit
+//     value, written modulo 2^32), runs the command
 //     (the guest with --boundary <file>), reads and frees every frame it publishes until it ends,
 //     and prints "t_input: command exit <n>"; exits 0 when it could do that, 1 otherwise.
 #include "boundary.h"
@@ -342,11 +345,13 @@ int live(int argc, char** argv) {
   uint32_t nat = 0;
   long marks[8];
   uint32_t nmarks = 0;
+  long long g0[3] = {0, 0, 0};
   auto kind = [](const char* s) -> uint32_t {
     return strcmp(s, "home") == 0 ? kEventHome : strcmp(s, "sleep") == 0 ? kEventSleep : 0;
   };
   for (; dash < argc && strcmp(argv[dash], "--") != 0; ++dash) {
     if (sscanf(argv[dash], "cpad=%d,%d", &cx, &cy) == 2) continue;
+    if (sscanf(argv[dash], "gyro=%lli,%lli,%lli", &g0[0], &g0[1], &g0[2]) == 3) continue;
     if (strncmp(argv[dash], "then=", 5) == 0) {
       then = strtol(argv[dash] + 5, nullptr, 0);
       continue;
@@ -362,10 +367,16 @@ int live(int argc, char** argv) {
     long ak = 0;
     unsigned apad = 0, axy = 0, adown = 0;
     int ax = 0, ay = 0;
-    if (nat < 16 && sscanf(argv[dash], "at=%ld:%i:%i:%u:%d,%d", &ak, &apad, &axy, &adown, &ax, &ay) == 6) {
+    long long ag[3] = {0, 0, 0};
+    const int fields = nat < 16 ? sscanf(argv[dash], "at=%ld:%i:%i:%u:%d,%d:%lli,%lli,%lli", &ak, &apad,
+                                         &axy, &adown, &ax, &ay, &ag[0], &ag[1], &ag[2])
+                                : 0;
+    if (fields == 6 || fields == 9) {
       at[nat].k = ak;
       at[nat].in.pad = apad, at[nat].in.touch_xy = axy, at[nat].in.touch_down = adown;
       at[nat].in.cpad = cpad_word(ax, ay);
+      at[nat].in.gyro_yaw = uint32_t(ag[0]), at[nat].in.gyro_pitch = uint32_t(ag[1]);
+      at[nat].in.gyro_roll = uint32_t(ag[2]);
       ++nat;
       continue;
     }
@@ -392,6 +403,7 @@ int live(int argc, char** argv) {
   in.touch_xy = uint32_t(strtoul(argv[4], nullptr, 0));
   in.touch_down = uint32_t(strtoul(argv[5], nullptr, 0));
   in.cpad = cpad_word(cx, cy);
+  in.gyro_yaw = uint32_t(g0[0]), in.gyro_pitch = uint32_t(g0[1]), in.gyro_roll = uint32_t(g0[2]);
   Latch latch;
   write_sample(*m.control, latch, in);
   if (then >= 0) {

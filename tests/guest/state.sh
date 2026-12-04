@@ -125,7 +125,11 @@ print(last)" "$st/guest.bin")
   # The format version is the word at byte 8 (a state of round 182 is version 1); the first
   # record (a range, 16 bytes) is at 24.
   python3 -c "import sys; d=bytearray(open(sys.argv[1],'rb').read()); d[8]=1; open(sys.argv[2],'wb').write(d)" "$st/guest.bin" "$T/version/guest.bin"
-  refused version "$FX/t_state_kinds.elf" "$T/version" "format version 1, this guest reads 3"
+  refused version "$FX/t_state_kinds.elf" "$T/version" "format version 1, this guest reads 4"
+  # Round 210: a state of format 3 (HID's record without the gyroscope) is refused too.
+  mkdir -p "$T/version3"
+  python3 -c "import sys; d=bytearray(open(sys.argv[1],'rb').read()); d[8]=3; open(sys.argv[2],'wb').write(d)" "$st/guest.bin" "$T/version3/guest.bin"
+  refused version3 "$FX/t_state_kinds.elf" "$T/version3" "format version 3, this guest reads 4"
   python3 -c "import sys; d=bytearray(open(sys.argv[1],'rb').read()); d[28]=20; open(sys.argv[2],'wb').write(d)" "$st/guest.bin" "$T/size/guest.bin"
   refused size "$FX/t_state_kinds.elf" "$T/size" "a record of type 1 has the wrong size 20"
   refused none "$FX/t_state_kinds.elf" "$T/nothing-here" "cannot open <dir>/guest.bin"

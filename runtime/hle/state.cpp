@@ -30,8 +30,8 @@ namespace {
 
 constexpr char kMagic[8] = {'O', 'O', 'T', '3', 'D', 'S', 'S', 'T'};
 // 1: round 182, no service state but GSP's and APT's lock; 2: round 184, the services;
-// 3: CAPTURE and SHADOW, the frame records' part.
-constexpr uint32_t kVersion = 3;
+// 3: CAPTURE and SHADOW, the frame records' part; 4: round 210, the gyroscope in StateHid.
+constexpr uint32_t kVersion = 4;
 constexpr uint32_t kMaxObjects = 4096;
 // The linear heap (docs/reference/Memory layout - 3dbrew.html; svc_memory.cpp), where the
 // capture's shadow lies.
