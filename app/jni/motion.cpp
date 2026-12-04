@@ -1,7 +1,8 @@
 // Aiming by motion, the app's sensor thread (ROADMAP item 128, D42): one thread of its own, with
 // its own ALooper and ASensorEventQueue, takes the gyroscope's events (and the accelerometer's, for
-// motion_core's stillness) as they come, integrates them (motion_core.h) and writes the new angles
-// into the boundary's input sample at each gyro event (input.cpp, input_gyro: under input.cpp's
+// motion_core's stillness and the gravity, ROADMAP item 133) as they come, integrates them
+// (motion_core.h) and writes the new angles and the low-passed gravity into the boundary's input
+// sample at each gyro event (input.cpp, input_gyro: under input.cpp's
 // lock, with the sample's other words, through boundary::write_sample). A thread of its own, not
 // the UI thread or the render thread: no event waits behind a frame or a UI event, which is the
 // latency the sensor gives (D42).
@@ -142,7 +143,7 @@ void* motion_thread(void*) {
     if (on) {
       const int64_t t = now_ns();
       if (t - line_ns >= 1'000'000'000) {
-        char text[320];
+        char text[384];
         core.describe(text, sizeof text,
                       double(core.gyro_events() - line_events) * 1e9 / double(t - line_ns));
         LOG("motion: %s", text);
@@ -164,7 +165,9 @@ void* motion_thread(void*) {
           if (!on) continue;  // an event queued before the sensors went off
           if (ev[i].type == ASENSOR_TYPE_GYROSCOPE) {
             core.gyro(ev[i].timestamp, ev[i].data);
-            input_gyro(core.angle(0), core.angle(1), core.angle(2));
+            int32_t grav[3];
+            core.gravity_words(grav);
+            input_gyro(core.angle(0), core.angle(1), core.angle(2), grav);
           } else if (ev[i].type == ASENSOR_TYPE_ACCELEROMETER) {
             core.accel(ev[i].timestamp, ev[i].data);
           }
@@ -185,7 +188,8 @@ void motion_start(const motion::Config& cfg) {
   motion_stop();
   // A run's angles start at 0 (boundary.h, "Motion": a sample the app writes before its sensor
   // runs holds 0), not at the last run's: input.cpp's sample outlives the run.
-  input_gyro(0, 0, 0);
+  const int32_t none[3] = {0, 0, 0};   // and no gravity (boundary.h, "Motion")
+  input_gyro(0, 0, 0, none);
   if (!cfg.enable) {
     LOG("motion: off: the angles stay 0");
     return;

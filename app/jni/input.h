@@ -58,8 +58,9 @@ void input_attach(boundary::Control* control);
 // (the UI thread, chord.h); the render thread asks the guest for it at its next frame.
 void state_want(uint32_t kind);
 // ROADMAP item 128: the sensor thread's (motion.cpp) new accumulated angles (boundary.h,
-// "Motion"), written into the sample with its other words.
-void input_gyro(uint32_t yaw, uint32_t pitch, uint32_t roll);
+// "Motion"), written into the sample with its other words; item 133: with the gravity (x, y, z,
+// boundary::kGravityUnitsPerG units; all 0: none).
+void input_gyro(uint32_t yaw, uint32_t pitch, uint32_t roll, const int32_t grav[3]);
 // Where the bottom screen's image of `width` x 240 pixels is drawn on its surface: top-left
 // corner (x, y), counted from the surface's top left as touches are, and size w x h (the render
 // thread, at the first frame).

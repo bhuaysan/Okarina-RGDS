@@ -740,7 +740,7 @@ void capture_boundary_audio(const int16_t* frame) {
 // --boundary's input block (round 082): the app's latest sample, read without waiting; the
 // latch (round 096) applied by boundary::take_input, which also acknowledges the sample.
 bool capture_boundary_input(uint32_t* pad, uint32_t* latched, uint32_t* touch_xy,
-                            uint32_t* touch_down, uint32_t* cpad, uint32_t* gyro) {
+                            uint32_t* touch_down, uint32_t* cpad, uint32_t* gyro, int32_t* grav) {
   if (g_boundary.control == nullptr) return false;
   static boundary::Reader reader;   // its sample is kept when every try met the app in a write
   *pad = boundary::take_input(*g_boundary.control, reader);
@@ -748,6 +748,7 @@ bool capture_boundary_input(uint32_t* pad, uint32_t* latched, uint32_t* touch_xy
   *latched = last.pressed, *touch_xy = last.touch_xy, *touch_down = last.touch_down;
   *cpad = last.cpad;
   gyro[0] = last.gyro_yaw, gyro[1] = last.gyro_pitch, gyro[2] = last.gyro_roll;
+  grav[0] = last.grav_x, grav[1] = last.grav_y, grav[2] = last.grav_z;
   return true;
 }
 

@@ -31,6 +31,17 @@
 // becomes the bias. So a bias with little support (the bad first window) is replaced within a few
 // seconds of rest, a well-supported one only after long agreement (a slow steady yaw is not eaten
 // at once), and none is kept for the whole run.
+//
+// Gravity (ROADMAP item 133): every accelerometer event (m/s^2, the sensor's axes) goes through a
+// first-order low-pass on the events' own timestamps, `docs/reference/SensorEvent - Android
+// Developers.txt` (Sensor.TYPE_ACCELEROMETER: "a low-pass filter can be used to isolate the force
+// of gravity", alpha = t / (t + dT) with t the time constant, dT the time since the event
+// before); the first event after the start or a re-anchor is taken as it is. The result, in
+// boundary::kGravityUnitsPerG units (1 g = 9.81 m/s^2, the page's), rounded to the nearest and
+// held within +-boundary::kGravityMax, is the sample's gravity (boundary.h, "Motion"); before the
+// first event, or with enable off, it is 0 on every axis: "no gravity". The IMU's axes are the
+// lower panel's (kImuToPlayer's ASSUMPTION below), which is the frame the sample's gravity is in,
+// so the vector is passed on in the sensor's own axes and sense.
 #pragma once
 
 #include <stddef.h>
@@ -65,6 +76,11 @@ constexpr double kTrackMax = 0.01;          // rad/s: a later window's mean furt
 constexpr int kTrackWindows = 20;           // the running mean's length (10 s of stillness)
 constexpr int kReacquireMin = 4;            // windows (2 s) a candidate needs at the least
 constexpr int kReacquireMax = 120;          // and at the most (60 s)
+// The gravity's low-pass time constant: a design decision of round 214. Short against the game's
+// own correction (3 % a read, about a second), long against the sensor's event spacing (about
+// 7 ms on the RG DS), so that the guest's one read a frame gets a mean, not one noisy event.
+constexpr int64_t kGravityTauNs = 50'000'000;
+constexpr double kStandardGravity = 9.81;   // m/s^2 per g (the SensorEvent page's "g = 9.81")
 
 struct Config {
   bool enable = true;   // false: the angles stay 0
@@ -89,6 +105,9 @@ class Core {
   bool biased() const { return windows_ > 0; }
   const double* bias() const { return bias_; }   // rad/s, sensor axes
   const float* gravity() const { return grav_; }  // the last accelerometer event
+  // The sample's gravity words (x, y, z), low-passed, in boundary::kGravityUnitsPerG units; all
+  // 0 before the first accelerometer event since the start or the last reanchor().
+  void gravity_words(int32_t out[3]) const;
   uint64_t gyro_events() const { return events_; }
   uint64_t gaps() const { return gaps_; }  // gyro events that only re-anchored (the first too)
   bool still() const { return still_; }    // the last window ended still
@@ -118,6 +137,9 @@ class Core {
   int cand_n_ = 0;
   uint64_t reacquired_ = 0;  // times a candidate replaced the bias
   float grav_[3] = {0, 0, 0};
+  bool lp_on_ = false;            // the low-pass holds a value
+  int64_t lp_t_ = 0;              // the time of its last event
+  double lp_[3] = {0, 0, 0};      // the low-passed gravity, m/s^2, sensor axes
   uint64_t events_ = 0, gaps_ = 0, dropped_ = 0;
   // The still window under way.
   int64_t win_t0_ = 0;
