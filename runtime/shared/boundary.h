@@ -326,7 +326,7 @@ inline uint32_t cpad_word(int32_t x, int32_t y) { return (uint32_t(x) & 0xFFFFu)
 // release store; the reader loads input_seq (acquire), the words (relaxed), issues an acquire
 // fence and loads input_seq again: equal and even, the words are one sample. Every access is a
 // 32-bit __atomic, as for the futex words above, so none is a data race. One writer only: two
-// would need a lock between them; the app writes from its UI thread alone.
+// would need a lock between them; the app's UI and sensor threads write under its lock g_mu.
 inline void write_input(Control& c, const Input& in) {
   const uint32_t s = __atomic_load_n(&c.input_seq, __ATOMIC_RELAXED);
   __atomic_store_n(&c.input_seq, s + 1, __ATOMIC_RELAXED);
@@ -378,7 +378,7 @@ inline bool read_input(const Control& c, Input* out, uint32_t tries = 64, uint32
 // of round 096; the alternative of holding a release back in the app needs a timer and a second
 // writer.
 //
-// Each word still has one writer: the sample's words the app (write_sample, its UI thread), the
+// Each word still has one writer: the sample's words the app (write_sample, UI/sensor thread), the
 // acknowledgement input_ack the guest (take_input, release store after its read). The app loads
 // input_ack (acquire) before it writes a sample; equal to the input_seq of the app's own last
 // sample, the guest has read that sample, which held every latched button, so the latch starts

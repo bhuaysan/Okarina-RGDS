@@ -282,6 +282,66 @@ int main() {
     EXPECT(c.angle(0) == 0 && c.angle(1) == 0 && c.angle(2) == 0);
   }
 
+  // Review 211's blocker (the falsifier's bias_lock): a slow steady yaw during the first still
+  // window, then the device at rest (true bias 0, noise 0.002 rad/s, the accelerometer still) for
+  // 60 s. At 0.05 rad/s (2.9 degrees/s) the window is a turn, never the bias; at 0.02 rad/s it
+  // becomes the bias, and the windows at rest, refused by it, replace it within a few seconds.
+  // Either way the angle at rest moves less than 0.5 degree from 10 s after the turn to its end
+  // (the old code: -172.6 and -67.6 degrees), and the bias ends near 0. Never locked for the run.
+  static const double kLockTurn[] = {0.05, 0.02};
+  for (const double turn_rate : kLockTurn) {
+    motion::Core c(motion::Config{});
+    Rng r(17);
+    int64_t t = 1000, ta = t;
+    auto step = [&](double wy) {
+      const float w[3] = {float(0.002 * r.gauss()), float(wy + 0.002 * r.gauss()),
+                          float(0.002 * r.gauss())};
+      c.gyro(t, w);
+      while (ta <= t) {
+        const float a[3] = {float(0.02 * r.gauss()), float(0.02 * r.gauss()), float(9.8 + 0.02 * r.gauss())};
+        c.accel(ta, a);
+        ta += 10'000'000;
+      }
+      t += 7'000'000;
+    };
+    while (t < 1'000'000'000) step(turn_rate);
+    const int64_t t1 = t;
+    while (t - t1 < 10'000'000'000) step(0.0);
+    const double at10 = c.degrees(0);
+    while (t - t1 < 60'000'000'000) step(0.0);
+    const double drift = c.degrees(0) - at10;
+    if (fabs(drift) >= 0.5 || fabs(c.bias()[1]) >= 0.001)
+      printf("  turn %.2f rad/s in the first window: drift %.3f degrees over 50 s at rest, bias %.5f, re-estimated %llu\n",
+             turn_rate, drift, c.bias()[1], (unsigned long long)c.reacquired());
+    EXPECT(fabs(drift) < 0.5);
+    EXPECT(fabs(c.bias()[1]) < 0.001);
+    EXPECT(c.biased() && c.still());
+    EXPECT(c.reacquired() == (turn_rate > 0.03 ? 0u : 1u));  // 0.05: refused by kBiasMax at once
+  }
+
+  // Review 211: a NaN or an infinity in a gyro or accelerometer event is dropped. 1 rad/s about Y,
+  // events 10 ms apart for 1 s, every 10th gyro event NaN, Inf or -Inf on one axis, the
+  // accelerometer NaN between: the yaw is still 1 rad within one unit (a dropped event's 20 ms
+  // are integrated from the event before), pitch and roll 0, the bias still finite, and later
+  // events still move the angle.
+  {
+    motion::Core c(motion::Config{});
+    const float bad[3] = {NAN, INFINITY, -INFINITY};
+    for (int i = 0; i <= 100; ++i) {
+      float w[3] = {0, 1.0f, 0};
+      if (i % 10 == 5) w[i / 10 % 3] = bad[i / 10 % 3];
+      c.gyro(int64_t(i) * 10'000'000, w);
+      const float a[3] = {NAN, 0, 9.8f};
+      c.accel(int64_t(i) * 10'000'000 + 1, a);
+    }
+    if (!near(c.degrees(0), 180.0 / kPi, kUnit)) printf("  NaN/Inf events: yaw %.6f degrees\n", c.degrees(0));
+    EXPECT(near(c.degrees(0), 180.0 / kPi, kUnit));
+    EXPECT(c.angle(1) == 0 && c.angle(2) == 0);
+    EXPECT(c.dropped() == 10 + 101);
+    EXPECT(isfinite(c.bias()[0]) && isfinite(c.bias()[1]) && isfinite(c.bias()[2]));
+    EXPECT(isfinite(c.gravity()[0]));
+  }
+
   // The log line's text.
   {
     motion::Core c(motion::Config{});

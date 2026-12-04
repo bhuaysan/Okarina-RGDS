@@ -1907,6 +1907,32 @@ int main(int argc, char** argv) {
     if (fd >= 0) close(fd);
     stop();
     check(fake::sensor_queues_live() == 0 && fake::sensor_misuse() == 0, "a sensor queue is left or misused");
+    // Review 211: a fourth run with --ei gyro 0 after the turned one: a pad press writes a sample,
+    // and its angles are 0 (boundary.h, "Motion"), not the third run's.
+    a.gyro = 0;
+    const int from4 = fake::log_count();
+    start(a);
+    check(fake::log_wait("first frame shown", 5000, from4) != nullptr, "no first frame of the fourth run");
+    pad(0x002);
+    const int fd4 = open(bpath, O_RDONLY);
+    void* base4 = fd4 < 0 ? MAP_FAILED : mmap(nullptr, boundary::kFileBytes, PROT_READ, MAP_SHARED, fd4, 0);
+    check(base4 != MAP_FAILED, "the fourth run's boundary file could not be mapped");
+    if (base4 != MAP_FAILED) {
+      const boundary::Control& ctl = *static_cast<const boundary::Control*>(base4);
+      boundary::Input in;
+      bool ok = false;
+      for (int i = 0; i < 2000 && !ok; ++i) {
+        ok = boundary::read_input(ctl, &in) && in.pad == 0x002;
+        if (!ok) usleep(1000);
+      }
+      printf("fourth run: pad 0x%03x yaw %d pitch %d roll %d\n", unsigned(in.pad), int32_t(in.gyro_yaw),
+             int32_t(in.gyro_pitch), int32_t(in.gyro_roll));
+      check(ok && in.gyro_yaw == 0 && in.gyro_pitch == 0 && in.gyro_roll == 0,
+            "a run with --ei gyro 0 wrote the last run's angles");
+      munmap(base4, boundary::kFileBytes);
+    }
+    if (fd4 >= 0) close(fd4);
+    stop();
   } else if (strcmp(g_case, "gyro-bounds") == 0) {
     // Falsify round 211: --ei gyrosens's range 1-1000 at both ends (app.cpp motion_options).
     // 1001 and -1 are refused by name and turn on no sensor; 1000 is taken: 1 rad/s about Y for

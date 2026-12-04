@@ -12,6 +12,7 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kUnitsPerRad = 180.0 / kPi * double(boundary::kGyroUnitsPerDegree);
 double absd(double v) { return v < 0 ? -v : v; }
+bool finite3(const float v[3]) { return isfinite(v[0]) && isfinite(v[1]) && isfinite(v[2]); }
 }  // namespace
 
 Core::Core(const Config& cfg) : cfg_(cfg) {
@@ -38,6 +39,10 @@ double Core::degrees(int axis) const {
 }
 
 void Core::accel(int64_t, const float a[3]) {
+  if (!finite3(a)) {
+    ++dropped_;
+    return;
+  }
   for (int i = 0; i < 3; ++i) grav_[i] = a[i];
   if (win_n_ == 0) return;  // a window starts with a gyro event
   if (!win_acc_) {
@@ -56,25 +61,46 @@ void Core::accel(int64_t, const float a[3]) {
   }
 }
 
-// A window of kStillNs has ended still: its mean is the bias, or moves it (motion_core.h).
+// A window of kStillNs has ended still: its mean is the bias, moves it, or goes to the candidate
+// that may replace it (motion_core.h).
 void Core::window_end() {
   double mean[3];
-  bool near = true;
+  bool plausible = true, near = windows_ > 0, agrees = cand_n_ > 0;
   for (int i = 0; i < 3; ++i) {
     mean[i] = win_sum_[i] / win_n_;
-    const double off = windows_ == 0 ? absd(mean[i]) : absd(mean[i] - bias_[i]);
-    near = near && off < (windows_ == 0 ? kFirstBiasMax : kTrackMax);
+    plausible = plausible && absd(mean[i]) < kBiasMax;
+    near = near && absd(mean[i] - bias_[i]) < kTrackMax;
+    agrees = agrees && absd(mean[i] - cand_[i]) < kTrackMax;
   }
-  still_ = near;
-  if (near) {
+  window_reset();
+  still_ = plausible;
+  if (!plausible) return;  // a turn
+  if (windows_ == 0 || near) {
     const int n = windows_ + 1 < kTrackWindows ? windows_ + 1 : kTrackWindows;
     for (int i = 0; i < 3; ++i) bias_[i] += (mean[i] - bias_[i]) / n;
     ++windows_;
+    cand_n_ = 0;
+    return;
   }
-  window_reset();
+  // Refused by the bias: the candidate's.
+  if (!agrees) cand_n_ = 0;
+  ++cand_n_;
+  for (int i = 0; i < 3; ++i) cand_[i] += (mean[i] - cand_[i]) / cand_n_;
+  int need = 2 * windows_ + 1;
+  need = need < kReacquireMin ? kReacquireMin : need > kReacquireMax ? kReacquireMax : need;
+  if (cand_n_ >= need) {
+    for (int i = 0; i < 3; ++i) bias_[i] = cand_[i];
+    windows_ = cand_n_;
+    cand_n_ = 0;
+    ++reacquired_;
+  }
 }
 
 void Core::gyro(int64_t t, const float w[3]) {
+  if (!finite3(w)) {  // a NaN or an infinity would poison the sums for the run: dropped
+    ++dropped_;
+    return;
+  }
   ++events_;
   const double raw[3] = {w[0], w[1], w[2]};
   const int64_t dt = t - t_prev_;
@@ -126,11 +152,12 @@ void Core::gyro(int64_t t, const float w[3]) {
 int Core::describe(char* out, size_t n, double rate_hz) const {
   return snprintf(out, n,
                   "gyro %.1f events/s, bias %+.5f %+.5f %+.5f rad/s (%s), %s, gravity %+.2f %+.2f "
-                  "%+.2f m/s^2, angles yaw %+.3f pitch %+.3f roll %+.3f deg, gaps %llu",
+                  "%+.2f m/s^2, angles yaw %+.3f pitch %+.3f roll %+.3f deg, gaps %llu, bias re-estimated %llu, dropped %llu",
                   rate_hz, bias_[0], bias_[1], bias_[2],
                   windows_ == 0 ? "not yet estimated" : "estimated", still_ ? "still" : "moving",
                   double(grav_[0]), double(grav_[1]), double(grav_[2]), degrees(0), degrees(1),
-                  degrees(2), (unsigned long long)gaps_);
+                  degrees(2), (unsigned long long)gaps_, (unsigned long long)reacquired_,
+                  (unsigned long long)dropped_);
 }
 
 }  // namespace motion

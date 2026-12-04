@@ -163,6 +163,9 @@ void* motion_thread(void*) {
 
 void motion_start(const motion::Config& cfg) {
   motion_stop();
+  // A run's angles start at 0 (boundary.h, "Motion": a sample the app writes before its sensor
+  // runs holds 0), not at the last run's: input.cpp's sample outlives the run.
+  input_gyro(0, 0, 0);
   if (!cfg.enable) {
     LOG("motion: off: the angles stay 0");
     return;
