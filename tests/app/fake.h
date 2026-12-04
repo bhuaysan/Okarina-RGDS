@@ -187,4 +187,22 @@ int scissor_clears();
 // `size` (sx, sy), `place` (pw, ph) and `reduce`; -1 matches any value.
 int blit_draws(int sx, int sy, int pw, int ph, int reduce);
 
+// --- the sensors and their looper (fake_sensor.cpp; app.cpp's motion.cpp, ROADMAP item 128) ---
+// Whether the gyroscope and the accelerometer exist (both by default).
+void sensors_present(bool gyro, bool accel);
+// One event of `type` (ASENSOR_TYPE_GYROSCOPE, _ACCELEROMETER) into the queue; refused (false)
+// when there is no queue or that sensor is not enabled - a disabled sensor reports nothing.
+bool sensor_push(int type, int64_t t_ns, float x, float y, float z);
+bool sensor_enabled(int type);
+// Waits up to `ms` for the sensor to be enabled (on) or disabled; true when it is.
+bool sensor_wait_enabled(int type, bool on, int ms);
+int sensor_rate_us(int type);  // the rate setEventRate set while enabled, 0 when off
+int sensor_enables();          // enableSensor calls so far
+int sensor_queues_live();      // event queues made and not destroyed
+// Misuses so far: a second queue, setEventRate before enableSensor or below the minimum delay, a
+// queue destroyed with a sensor still on or twice.
+int sensor_misuse();
+// Falsify round 211: the next ASensorEventQueue_getEvents call takes `ms` first (a slow HAL).
+void sensor_stall(int ms);
+
 }  // namespace fake

@@ -254,7 +254,11 @@
 #include <atomic>
 
 #include <EGL/egl.h>
+#include <android/sensor.h>
 #include <jni.h>
+#include <sys/mman.h>
+
+#include "../../runtime/shared/boundary.h"
 
 #include "blit.h"
 #include "fake.h"
@@ -267,7 +271,8 @@ extern "C" jlong Java_dev_oot3dnative_app_Main_start(
     jstring files, jstring libs, jint frames, jint interval, jint warmup_s, jint measure_s,
     jint wait_ms, jint depthcheck, jint profile, jint audio, jint audio_hw, jstring image,
     jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms, jint skip,
-    jint counter, jint place, jint lever, jint native_res, jstring state);
+    jint counter, jint place, jint lever, jint native_res, jstring state, jint gyro,
+    jint gyro_sens, jint gyro_invert);
 extern "C" void Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_oot3dnative_app_Input_thumb(JNIEnv*, jclass, jint, jboolean);  // item 131
 extern "C" void Java_dev_oot3dnative_app_Input_pad(JNIEnv*, jclass, jint);
@@ -331,6 +336,7 @@ struct Args {
   int lever = 0;                             // --ei lever (ROADMAP D39); -1: not given (Main.java)
   int native = 0;                            // --ei native (ROADMAP item 109); -1: not given
   const char* state = "";                    // --es state (ROADMAP item 131)
+  int gyro = 1, gyrosens = 100, gyroinvert = 0;  // --ei gyro, gyrosens, gyroinvert (item 128)
 };
 
 JNIEnv g_env;
@@ -343,7 +349,8 @@ jlong start(const Args& a) {
       &g_env, nullptr, reinterpret_cast<jobject>(&g_surface[0]),
       reinterpret_cast<jobject>(&g_surface[1]), 2, 0, js(g_files), js(g_libs), a.frames, a.interval, a.warmup, a.measure,
       100, a.depthcheck, a.profile, a.audio, 8, js(a.image), js(""), js("save"), js(a.input), js(a.fault),
-      a.quiet, a.skip, a.counter, a.place, a.lever, a.native, js(a.state));
+      a.quiet, a.skip, a.counter, a.place, a.lever, a.native, js(a.state), a.gyro, a.gyrosens,
+      a.gyroinvert);
   return g_run;
 }
 
@@ -1749,6 +1756,395 @@ int main(int argc, char** argv) {
       for (int i = 0; i < 100 && running(); ++i) usleep(10000);
       stop();
     }
+  } else if (strcmp(g_case, "gyro") == 0 || strcmp(g_case, "gyro-none") == 0) {
+    // ROADMAP item 128: the sensor thread (app/jni/motion.cpp) on the sensor stand-ins. gyro: the
+    // gyroscope and the accelerometer on at the run's start, at their minimum delays (setEventRate
+    // after enableSensor); 51 gyro events 10 ms apart at 1 rad/s about the sensor's Y are 0.5 rad
+    // of yaw in the boundary's sample (read as the guest reads it), with the pad pressed before,
+    // and no pitch or roll; pause() turns both off (an event is refused), resume() on again, and
+    // its first event only re-anchors though it is 10 ms after the last (11 events: 0.1 rad more);
+    // stop() ends the thread, its queue destroyed with both off. gyro-none: no gyroscope: the run
+    // says aiming by motion is off and goes on, no queue is left.
+    const bool none = strcmp(g_case, "gyro-none") == 0;
+    if (none) fake::sensors_present(false, true);
+    Args a;
+    a.image = "slow";
+    a.frames = 1000;
+    start(a);
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame");
+    if (none) {
+      check(fake::log_wait("motion: no gyroscope (no sensor): aiming by motion is off", 2000) != nullptr,
+            "no line says the gyroscope is missing");
+      check(running(), "the run did not go on without a gyroscope");
+    } else {
+      check(fake::sensor_wait_enabled(ASENSOR_TYPE_GYROSCOPE, true, 2000) &&
+                fake::sensor_wait_enabled(ASENSOR_TYPE_ACCELEROMETER, true, 2000),
+            "the sensors were not turned on at the start");
+      check(fake::sensor_rate_us(ASENSOR_TYPE_GYROSCOPE) == 5000 &&
+                fake::sensor_rate_us(ASENSOR_TYPE_ACCELEROMETER) == 10000,
+            "the sensors' rates are not their minimum delays");
+      char bpath[1300];
+      snprintf(bpath, sizeof bpath, "%s/boundary.bin", g_files);
+      const int fd = open(bpath, O_RDONLY);
+      void* base = fd < 0 ? MAP_FAILED : mmap(nullptr, boundary::kFileBytes, PROT_READ, MAP_SHARED, fd, 0);
+      check(base != MAP_FAILED, "the boundary file could not be mapped");
+      if (base != MAP_FAILED) {
+        const boundary::Control& ctl = *static_cast<const boundary::Control*>(base);
+        constexpr double kUnitsPerRad = 180.0 / 3.14159265358979323846 * 65536.0;
+        // Whether the sample's yaw is within a unit of `rad` once the thread has taken every event
+        // pushed (up to 2 s; the value then still the same 200 ms later: a yaw that only passes
+        // `rad` on its way does not count).
+        auto wait_yaw = [&](double rad, boundary::Input* in) {
+          auto at = [&] {
+            return boundary::read_input(ctl, in) &&
+                   fabs(double(int32_t(in->gyro_yaw)) - rad * kUnitsPerRad) <= 1.0;
+          };
+          for (int i = 0; i < 2000; ++i) {
+            if (at()) {
+              usleep(200000);
+              return at();
+            }
+            usleep(1000);
+          }
+          return false;
+        };
+        pad(0x001);
+        int64_t t = 1'000'000'000;
+        for (int i = 0; i <= 50; ++i, t += 10'000'000) {
+          fake::sensor_push(ASENSOR_TYPE_ACCELEROMETER, t - 1, 0.0f, 0.0f, 9.81f);
+          check(fake::sensor_push(ASENSOR_TYPE_GYROSCOPE, t, 0.0f, 1.0f, 0.0f), "a gyro event was refused");
+        }
+        t -= 10'000'000;  // the last event's time
+        boundary::Input in;
+        check(wait_yaw(0.5, &in), "the yaw of 0.5 rad did not reach the boundary");
+        printf("yaw %d units (0.5 rad = %.1f), pitch %d, roll %d, pad 0x%03x\n", int32_t(in.gyro_yaw),
+               0.5 * kUnitsPerRad, int32_t(in.gyro_pitch), int32_t(in.gyro_roll), unsigned(in.pad));
+        check(in.gyro_pitch == 0 && in.gyro_roll == 0, "a turn about Y moved pitch or roll");
+        check(in.pad == 0x001, "the sample with the angles lost the pad");
+        // The once-a-second line (motion_core describe) after the turn: its angles and gravity.
+        const int line_from = fake::log_count();
+        const char* line = fake::log_wait("motion: gyro ", 2500, line_from);
+        check(line != nullptr && strstr(line, "gravity +0.00 +0.00 +9.81 m/s^2, angles yaw +28.648 "
+                                              "pitch +0.000 roll +0.000 deg") != nullptr,
+              "no once-a-second motion line with the angles and gravity after the turn");
+        pause_run();
+        check(fake::sensor_wait_enabled(ASENSOR_TYPE_GYROSCOPE, false, 2000) &&
+                  fake::sensor_wait_enabled(ASENSOR_TYPE_ACCELEROMETER, false, 2000),
+              "pause() did not turn the sensors off");
+        check(!fake::sensor_push(ASENSOR_TYPE_GYROSCOPE, t + 5'000'000, 0.0f, 1.0f, 0.0f),
+              "a gyro event was taken while paused");
+        resume();
+        check(fake::sensor_wait_enabled(ASENSOR_TYPE_GYROSCOPE, true, 2000) &&
+                  fake::sensor_rate_us(ASENSOR_TYPE_GYROSCOPE) == 5000,
+              "resume() did not turn the gyroscope on again at its minimum delay");
+        for (int i = 1; i <= 11; ++i)
+          check(fake::sensor_push(ASENSOR_TYPE_GYROSCOPE, t + i * 10'000'000, 0.0f, 1.0f, 0.0f),
+                "a gyro event was refused");
+        check(wait_yaw(0.6, &in), "after the resume the yaw is not 0.6 rad (its first event integrated?)");
+        printf("after the resume yaw %d units (0.6 rad = %.1f)\n", int32_t(in.gyro_yaw), 0.6 * kUnitsPerRad);
+        munmap(base, boundary::kFileBytes);
+      }
+      if (fd >= 0) close(fd);
+    }
+    stop();
+    check(fake::log_wait("END ", 2000) != nullptr, "the run did not end");
+    check(fake::sensor_queues_live() == 0, "a sensor queue is left after stop()");
+    check(!fake::sensor_enabled(ASENSOR_TYPE_GYROSCOPE) &&
+              !fake::sensor_enabled(ASENSOR_TYPE_ACCELEROMETER),
+          "a sensor is left on after stop()");
+    check(fake::sensor_misuse() == 0, "the sensor API was misused");
+    if (!none)
+      check(fake::log_lines("motion: the sensor thread ends") == 1, "the sensor thread did not end once");
+  } else if (strcmp(g_case, "gyro-options") == 0) {
+    // ROADMAP item 128, the intent's options (Main.java): --ei gyro 0 starts no sensor; --ei
+    // gyrosens 0 (out of 1-1000) is named and starts none either; --ei gyrosens 50 --ei
+    // gyroinvert 5 (bit 2 ignored) gives 1 rad/s about X and Y for 0.5 s as yaw -0.25 rad (half,
+    // inverted) and pitch +0.25 rad (half).
+    Args a;
+    a.image = "slow";
+    a.frames = 1000;
+    a.gyro = 0;
+    start(a);
+    check(fake::log_wait("motion: --ei gyro 0: aiming by motion is off", 5000) != nullptr,
+          "--ei gyro 0 is not named");
+    check(fake::log_wait("motion: off: the angles stay 0", 5000) != nullptr, "--ei gyro 0 started a thread");
+    stop();
+    a.gyro = 1, a.gyrosens = 0;
+    start(a);
+    check(fake::log_wait("motion: FAIL --ei gyrosens 0 is not 1-1000: aiming by motion is off", 5000) != nullptr,
+          "--ei gyrosens 0 is not refused by name");
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame with gyrosens 0");
+    stop();
+    check(fake::sensor_enables() == 0, "a sensor was turned on with gyro 0 or gyrosens 0");
+    a.gyrosens = 50, a.gyroinvert = 5;
+    const int from = fake::log_count();
+    start(a);
+    // (the boundary file is made anew at the run's start: mapped only once its first frame shows)
+    check(fake::log_wait("first frame shown", 5000, from) != nullptr, "no first frame of the third run");
+    check(fake::sensor_wait_enabled(ASENSOR_TYPE_GYROSCOPE, true, 5000), "the gyroscope did not start");
+    for (int i = 0; i <= 50; ++i)
+      fake::sensor_push(ASENSOR_TYPE_GYROSCOPE, 1'000'000'000 + int64_t(i) * 10'000'000, 1.0f, 1.0f, 0.0f);
+    char bpath[1300];
+    snprintf(bpath, sizeof bpath, "%s/boundary.bin", g_files);
+    const int fd = open(bpath, O_RDONLY);
+    void* base = fd < 0 ? MAP_FAILED : mmap(nullptr, boundary::kFileBytes, PROT_READ, MAP_SHARED, fd, 0);
+    check(base != MAP_FAILED, "the boundary file could not be mapped");
+    if (base != MAP_FAILED) {
+      const boundary::Control& ctl = *static_cast<const boundary::Control*>(base);
+      const double want = 0.25 * 180.0 / 3.14159265358979323846 * 65536.0;
+      boundary::Input in;
+      bool ok = false;
+      for (int i = 0; i < 2000 && !ok; ++i) {
+        ok = boundary::read_input(ctl, &in) && fabs(double(int32_t(in.gyro_yaw)) + want) <= 1.0 &&
+             fabs(double(int32_t(in.gyro_pitch)) - want) <= 1.0;
+        if (!ok) usleep(1000);
+      }
+      printf("yaw %d pitch %d roll %d (0.25 rad = %.1f)\n", int32_t(in.gyro_yaw),
+             int32_t(in.gyro_pitch), int32_t(in.gyro_roll), want);
+      check(ok && in.gyro_roll == 0, "gyrosens 50 gyroinvert 5 did not give yaw -0.25 and pitch +0.25 rad");
+      munmap(base, boundary::kFileBytes);
+    }
+    if (fd >= 0) close(fd);
+    stop();
+    check(fake::sensor_queues_live() == 0 && fake::sensor_misuse() == 0, "a sensor queue is left or misused");
+    // Review 211: a fourth run with --ei gyro 0 after the turned one: a pad press writes a sample,
+    // and its angles are 0 (boundary.h, "Motion"), not the third run's.
+    a.gyro = 0;
+    const int from4 = fake::log_count();
+    start(a);
+    check(fake::log_wait("first frame shown", 5000, from4) != nullptr, "no first frame of the fourth run");
+    pad(0x002);
+    const int fd4 = open(bpath, O_RDONLY);
+    void* base4 = fd4 < 0 ? MAP_FAILED : mmap(nullptr, boundary::kFileBytes, PROT_READ, MAP_SHARED, fd4, 0);
+    check(base4 != MAP_FAILED, "the fourth run's boundary file could not be mapped");
+    if (base4 != MAP_FAILED) {
+      const boundary::Control& ctl = *static_cast<const boundary::Control*>(base4);
+      boundary::Input in;
+      bool ok = false;
+      for (int i = 0; i < 2000 && !ok; ++i) {
+        ok = boundary::read_input(ctl, &in) && in.pad == 0x002;
+        if (!ok) usleep(1000);
+      }
+      printf("fourth run: pad 0x%03x yaw %d pitch %d roll %d\n", unsigned(in.pad), int32_t(in.gyro_yaw),
+             int32_t(in.gyro_pitch), int32_t(in.gyro_roll));
+      check(ok && in.gyro_yaw == 0 && in.gyro_pitch == 0 && in.gyro_roll == 0,
+            "a run with --ei gyro 0 wrote the last run's angles");
+      munmap(base4, boundary::kFileBytes);
+    }
+    if (fd4 >= 0) close(fd4);
+    stop();
+  } else if (strcmp(g_case, "gyro-bounds") == 0) {
+    // Falsify round 211: --ei gyrosens's range 1-1000 at both ends (app.cpp motion_options).
+    // 1001 and -1 are refused by name and turn on no sensor; 1000 is taken: 1 rad/s about Y for
+    // 0.1 s is 1 rad of yaw (ten times the turn) in the boundary's sample.
+    Args a;
+    a.image = "slow";
+    a.frames = 1000;
+    a.gyrosens = 1001;
+    start(a);
+    check(fake::log_wait("motion: FAIL --ei gyrosens 1001 is not 1-1000: aiming by motion is off", 5000) != nullptr,
+          "--ei gyrosens 1001 is not refused by name");
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame with gyrosens 1001");
+    stop();
+    a.gyrosens = -1;
+    int from = fake::log_count();
+    start(a);
+    check(fake::log_wait("motion: FAIL --ei gyrosens -1 is not 1-1000: aiming by motion is off", 5000, from) != nullptr,
+          "--ei gyrosens -1 is not refused by name");
+    stop();
+    check(fake::sensor_enables() == 0, "a sensor was turned on with gyrosens 1001 or -1");
+    a.gyrosens = 1000;
+    from = fake::log_count();
+    start(a);
+    check(fake::log_wait("first frame shown", 5000, from) != nullptr, "no first frame with gyrosens 1000");
+    check(fake::log_wait("motion: FAIL --ei gyrosens", 0, from) == nullptr, "--ei gyrosens 1000 was refused");
+    check(fake::sensor_wait_enabled(ASENSOR_TYPE_GYROSCOPE, true, 5000), "the gyroscope did not start at gyrosens 1000");
+    for (int i = 0; i <= 10; ++i)
+      fake::sensor_push(ASENSOR_TYPE_GYROSCOPE, 1'000'000'000 + int64_t(i) * 10'000'000, 0.0f, 1.0f, 0.0f);
+    char bpath[1300];
+    snprintf(bpath, sizeof bpath, "%s/boundary.bin", g_files);
+    const int fd = open(bpath, O_RDONLY);
+    void* base = fd < 0 ? MAP_FAILED : mmap(nullptr, boundary::kFileBytes, PROT_READ, MAP_SHARED, fd, 0);
+    check(base != MAP_FAILED, "the boundary file could not be mapped");
+    if (base != MAP_FAILED) {
+      const boundary::Control& ctl = *static_cast<const boundary::Control*>(base);
+      const double want = 180.0 / 3.14159265358979323846 * 65536.0;  // 1 rad
+      boundary::Input in;
+      bool ok = false;
+      for (int i = 0; i < 2000 && !ok; ++i) {
+        ok = boundary::read_input(ctl, &in) && fabs(double(int32_t(in.gyro_yaw)) - want) <= 2.0;
+        if (!ok) usleep(1000);
+      }
+      printf("gyrosens 1000: yaw %d (1 rad = %.1f)\n", int32_t(in.gyro_yaw), want);
+      check(ok, "gyrosens 1000 did not give ten times the turn");
+      munmap(base, boundary::kFileBytes);
+    }
+    if (fd >= 0) close(fd);
+    stop();
+    check(fake::sensor_queues_live() == 0 && fake::sensor_misuse() == 0, "a sensor queue is left or misused");
+  } else if (strcmp(g_case, "gyro-stop-busy") == 0) {
+    // Falsify round 211 (claim C4): stop() while the sensor thread is busy in a slow
+    // ASensorEventQueue_getEvents (400 ms, fake::sensor_stall). When stop() returns the thread has
+    // ended (its line logged once), its sensors are off and its queue destroyed - the join, not a
+    // thread still in its queue - and a second run's thread then starts on a fresh queue (the
+    // fake's one queue at a time unmisused).
+    Args a;
+    a.image = "slow";
+    a.frames = 1000;
+    start(a);
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame");
+    check(fake::sensor_wait_enabled(ASENSOR_TYPE_GYROSCOPE, true, 2000), "the gyroscope did not start");
+    fake::sensor_stall(400);
+    fake::sensor_push(ASENSOR_TYPE_GYROSCOPE, 1'000'000'000, 0.0f, 0.001f, 0.0f);
+    usleep(50000);  // the thread is in the stalled call (or enters it after the stop: the same)
+    stop();
+    check(fake::log_lines("motion: the sensor thread ends") == 1, "stop() returned before the sensor thread ended");
+    check(fake::sensor_queues_live() == 0, "stop() returned with the sensor queue still there");
+    check(!fake::sensor_enabled(ASENSOR_TYPE_GYROSCOPE) && !fake::sensor_enabled(ASENSOR_TYPE_ACCELEROMETER),
+          "stop() returned with a sensor still on");
+    const int from = fake::log_count();
+    start(a);
+    check(fake::log_wait("first frame shown", 5000, from) != nullptr, "no first frame of the second run");
+    check(fake::sensor_wait_enabled(ASENSOR_TYPE_GYROSCOPE, true, 2000), "the second run's gyroscope did not start");
+    stop();
+    check(fake::log_lines("motion: the sensor thread ends") == 2, "the second run's sensor thread did not end at stop()");
+    check(fake::sensor_queues_live() == 0 && fake::sensor_misuse() == 0, "a sensor queue is left or misused");
+  } else if (strcmp(g_case, "gyro-race") == 0) {
+    // Falsify round 211 (claim C5 of the sensor thread's seam): the sample's two writers at once.
+    // In 16 rounds a pusher feeds 1000 gyro events each (1 ms apart, +1 rad/s about Y) as fast as
+    // the sensor thread takes them, while this (the UI) thread moves the stick back and forth
+    // with no pause and presses and releases A, each press shorter than a frame; a third thread
+    // is the guest, take_input's steps every 0.3 ms, acknowledging as the guest does. With
+    // input.cpp's g_mu around each change and write of the sample: the yaw read never goes back
+    // (a writer's older copy of the angles written after the newer), every press reaches one of
+    // the next three frames that read a sample (the latch never cleared or lost between the
+    // writers), and after each round, both writers quiet, a read succeeds and holds the whole
+    // turn so far - the sequence word is never left odd, no sensor sample lost.
+    Args a;
+    a.image = "slow";
+    a.frames = 1000;
+    start(a);
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame");
+    check(fake::sensor_wait_enabled(ASENSOR_TYPE_GYROSCOPE, true, 2000), "the gyroscope did not start");
+    char bpath[1300];
+    snprintf(bpath, sizeof bpath, "%s/boundary.bin", g_files);
+    const int fd = open(bpath, O_RDWR);
+    void* base = fd < 0 ? MAP_FAILED
+                        : mmap(nullptr, boundary::kFileBytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    check(base != MAP_FAILED, "the boundary file could not be mapped");
+    if (base != MAP_FAILED) {
+      boundary::Control& ctl = *static_cast<boundary::Control*>(base);
+      constexpr double kUnitsPerRad = 180.0 / 3.14159265358979323846 * 65536.0;
+      constexpr int kRounds = 16, kPerRound = 1000, kPresses = 160;
+      struct Push {
+        std::atomic<bool> on{false};
+        int from = 0;
+      } push_state;
+      std::atomic<bool> reading{true};
+      std::atomic<int> frames{0}, want{-1}, seen{-1}, backwards{0}, failed_reads{0};
+      std::atomic<int32_t> worst{0};
+      auto push = [](void* p) -> void* {
+        Push& ps = *static_cast<Push*>(p);
+        for (int i = ps.from, tries = 0; i < ps.from + kPerRound && tries < 20000; ++i) {
+          while (!fake::sensor_push(ASENSOR_TYPE_GYROSCOPE, 1'000'000'000 + int64_t(i) * 1'000'000, 0.0f,
+                                    1.0f, 0.0f) && ++tries < 20000)
+            usleep(100);
+          if (i % 8 == 7) usleep(1000);
+        }
+        ps.on.store(false);
+        return nullptr;
+      };
+      struct Guest {
+        boundary::Control* c;
+        std::atomic<bool>* reading;
+        std::atomic<int>*frames, *want, *seen, *backwards, *failed;
+        std::atomic<int32_t>* worst;
+      } g = {&ctl, &reading, &frames, &want, &seen, &backwards, &failed_reads, &worst};
+      auto take = [](void* p) -> void* {
+        Guest& g = *static_cast<Guest*>(p);
+        boundary::Reader r;
+        uint32_t before = 0;
+        bool first = true;
+        while (g.reading->load()) {
+          // boundary::take_input, step by step, to count only the frames whose read succeeded
+          // (a read that met a writer the host preempted takes nothing).
+          uint32_t seq = 0;
+          boundary::Input in;
+          const bool ok = boundary::read_input(*g.c, &in, 64, &seq);
+          if (ok) {
+            if (seq != r.seq) r.taken = false;
+            r.last = in;
+            r.seq = seq;
+            __atomic_store_n(&g.c->input_ack, seq, __ATOMIC_RELEASE);
+          } else {
+            g.failed->fetch_add(1);
+          }
+          const uint32_t buttons = r.taken ? r.last.pad : r.last.pad | r.last.pressed;
+          r.taken = true;
+          if (!first) {
+            const int32_t d = boundary::gyro_delta(r.last.gyro_yaw, before);
+            if (d < 0) {
+              g.backwards->fetch_add(1);
+              if (d < g.worst->load()) g.worst->store(d);
+            }
+          }
+          first = false;
+          before = r.last.gyro_yaw;
+          if (buttons & 0x001) g.seen->store(g.want->load());
+          if (ok) g.frames->fetch_add(1);
+          usleep(300);
+        }
+        return nullptr;
+      };
+      pthread_t guest;
+      pthread_create(&guest, nullptr, take, &g);
+      int press = 0, lost = 0, unsettled = 0;
+      for (int round = 0; round < kRounds; ++round) {
+        push_state.from = round * kPerRound;
+        push_state.on.store(true);
+        pthread_t pusher;
+        pthread_create(&pusher, nullptr, push, &push_state);
+        for (int k = 0; push_state.on.load(); ++k) {
+          Java_dev_oot3dnative_app_Input_stick(&g_env, nullptr, (k & 1) ? 0.5f : 0.6f, 0.0f);
+          if (k % 64 == 0 && press < kPresses) {
+            want.store(press);
+            pad(0x001);
+            pad(0x000);
+            const int f0 = frames.load();
+            while (frames.load() < f0 + 3)
+              Java_dev_oot3dnative_app_Input_stick(&g_env, nullptr, (++k & 1) ? 0.5f : 0.6f, 0.0f);
+            if (seen.load() != press) ++lost;
+            ++press;
+          }
+        }
+        pthread_join(pusher, nullptr);
+        // Both writers quiet once the sensor thread has taken the round's last event.
+        const double want_units = double((round + 1) * kPerRound - 1) * 1e-3 * kUnitsPerRad;
+        boundary::Input in;
+        bool settled = false;
+        for (int i = 0; i < 1000 && !settled; ++i) {
+          settled = boundary::read_input(ctl, &in) && fabs(double(int32_t(in.gyro_yaw)) - want_units) <= 2.0;
+          if (!settled) usleep(1000);
+        }
+        if (!settled) {
+          printf("round %d: no read holds the turn so far (%.1f units)\n", round, want_units);
+          ++unsettled;
+        }
+      }
+      reading.store(false);
+      pthread_join(guest, nullptr);
+      printf("presses %d lost %d, frames %d, yaw backwards %d (worst %d units), failed reads %d, rounds unsettled %d\n",
+             press, lost, frames.load(), backwards.load(), int(worst.load()), failed_reads.load(), unsettled);
+      check(press >= 100, "fewer than 100 presses raced the sensor thread");
+      check(lost == 0, "a press shorter than a frame did not reach the next frames (the latch lost)");
+      check(backwards.load() == 0, "the yaw went back while the two threads wrote the sample");
+      check(unsettled == 0,
+            "with both writers quiet no read held the turn so far (the sequence word left odd, or a sample lost)");
+      munmap(base, boundary::kFileBytes);
+    }
+    if (fd >= 0) close(fd);
+    stop();
+    check(fake::sensor_queues_live() == 0 && fake::sensor_misuse() == 0, "a sensor queue is left or misused");
   } else if (strcmp(g_case, "touch-lift") == 0 || strcmp(g_case, "touch-placed") == 0 ||
              strcmp(g_case, "touch-placed-panel") == 0) {
     // Falsify round 149. touch-lift: on the RG DS's 640x480 panel, lifting the finger (Input.java

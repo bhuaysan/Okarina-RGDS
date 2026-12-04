@@ -68,6 +68,7 @@
 #include "audio.h"
 #include "blit.h"
 #include "input.h"
+#include "motion.h"
 #include "fshader.h"
 #include "private_dir.h"
 #include "record.h"
@@ -101,6 +102,7 @@ struct Options {
   int lever;        // the guest's --lever mask (--ei lever, ROADMAP D39), resolved by resolve_lever; 0: not passed
   int native;       // --ei native, resolved by resolve_native: 1 the screens rendered at the panels' size, 2 at twice theirs (targets.h)
   char state[64];   // --es state: the run starts from <files>/states/<state>; "" = from the start
+  motion::Config gyro;  // ROADMAP item 128: --ei gyro, gyrosens, gyroinvert (motion_options)
 };
 
 ANativeWindow* g_window[2];  // under g_present_mu once the render thread runs
@@ -2943,6 +2945,23 @@ void* run(void*) {
   return nullptr;
 }
 
+// ROADMAP item 128: the intent's --ei gyro (0 off, any other value on), gyrosens (percent of the
+// device's turn given to the game, 1-1000) and gyroinvert (bit 0 yaw, bit 1 pitch; other bits
+// ignored) as motion_core's options. A sensitivity out of its range is not made up into one: the
+// line names it and aiming by motion is off for the run.
+motion::Config motion_options(int gyro, int sens, int invert) {
+  motion::Config c;
+  c.enable = gyro != 0;
+  c.sens_pct = sens;
+  c.invert = uint32_t(invert) & 3u;
+  if (!c.enable) LOG("motion: --ei gyro 0: aiming by motion is off");
+  if (c.enable && (sens < 1 || sens > 1000)) {
+    LOG("motion: FAIL --ei gyrosens %d is not 1-1000: aiming by motion is off", sens);
+    c.enable = false;
+  }
+  return c;
+}
+
 void* run_thread(void*) {
   run(nullptr);
   if (g_display != EGL_NO_DISPLAY)
@@ -2960,6 +2979,7 @@ void* run_thread(void*) {
 // to it: input.cpp writes on this same thread), the EGL surfaces and the context, the windows. On
 // the UI thread.
 void release_run(const char* why) {
+  motion_stop();  // ROADMAP item 128: the sensor thread ends with the run it was started for
   if (g_thread_live) {
     {
       std::lock_guard<std::mutex> l(g_present_mu);
@@ -2999,7 +3019,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
     jstring input,
     jstring fault,
     jint quiet_ms, jint skip, jint counter_on, jint place, jint lever, jint native_res,
-    jstring state) {
+    jstring state, jint gyro, jint gyro_sens, jint gyro_invert) {
   if (g_run_id != 0) {
     LOG("start: run %llu is still held by an activity that has not ended: it is ended first",
         (unsigned long long)g_run_id);
@@ -3036,6 +3056,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
   g_opt.place = place & (kPlaceNice | kPlaceCores);  // round 155: Place bits, others ignored
   g_opt.lever = resolve_lever(lever);
   g_opt.native = resolve_native(native_res);
+  g_opt.gyro = motion_options(gyro, gyro_sens, gyro_invert);
   g_opt.display[0] = top_display, g_opt.display[1] = bottom_display;
   // Round 150: R3's counter, hidden at the start, and never shown in a measurement run - unless
   // --ei counter 1 asks for it (the device run's fix brief: item 110's cost row is measured with
@@ -3063,6 +3084,8 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
     LOG("FAIL start: no render thread");
   }
   g_run_id = ++g_runs;  // released by its stop() even without a thread (the windows)
+  // ROADMAP item 128: the gyroscope's thread, for the run's whole life (release_run stops it).
+  if (g_thread_live) motion_start(g_opt.gyro);
   LOG("run %llu started", (unsigned long long)g_run_id);
   return jlong(g_run_id);
 }
@@ -3122,6 +3145,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_pause(JNIEnv*, j
   if (g_paused) return;
   g_paused = true;
   drop_surfaces();
+  motion_pause();  // ROADMAP item 128: the sensors off while the game is off the screen
   LOG("pause: run %llu, the surfaces are released", (unsigned long long)g_run_id);
 }
 
@@ -3141,6 +3165,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_resume(JNIEnv* e
     const bool egl = g_display != EGL_NO_DISPLAY && g_context != EGL_NO_CONTEXT;
     const bool made = egl && make_surfaces();
     g_paused = false;
+    motion_resume();  // the sensors on; their first event only re-anchors (motion.h)
     LOG("resume: run %llu, surfaces %s", (unsigned long long)g_run_id,
         !egl ? "left to the render thread" : made ? "made" : "FAIL not made");
   }

@@ -164,6 +164,14 @@ target_compile_options(app_t_ontime PRIVATE -Wall -Wextra -Werror -fno-exception
 set_target_properties(app_t_ontime PROPERTIES OUTPUT_NAME t_ontime
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 
+# Aiming by motion's pure half (app/jni/motion_core.cpp, ROADMAP item 128), as build/app/t_motion.
+add_executable(app_t_motion tests/app/t_motion.cpp app/jni/motion_core.cpp)
+target_include_directories(app_t_motion PRIVATE app/jni)
+target_compile_options(app_t_motion PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+target_link_libraries(app_t_motion PRIVATE m)
+set_target_properties(app_t_motion PROPERTIES OUTPUT_NAME t_motion
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
 # The app's blit (app/jni/blit.h, round 149): its placement and its shaders run on the host's GLES
 # 3.2 and read back, as build/app/g_blit.
 add_executable(app_g_blit tests/app/g_blit.cpp)
@@ -182,14 +190,15 @@ set_target_properties(app_t_touch PROPERTIES OUTPUT_NAME t_touch
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 
 # The app's run (app/jni/app.cpp with audio.cpp and input.cpp, round 105): compiled against the
-# stand-ins in tests/app/fake/ (EGL, JNI, the native window, AAudio, liblog; GLES is the host's
-# header with stub definitions), as build/app/t_app; the guest it starts is build/app/fake_guest.
+# stand-ins in tests/app/fake/ (EGL, JNI, the native window, AAudio, liblog, the sensors and their
+# looper; GLES is the host's header with stub definitions), as build/app/t_app; the guest it starts is build/app/fake_guest.
 add_executable(app_fake_guest tests/app/fake_guest.cpp)
 target_compile_options(app_fake_guest PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 set_target_properties(app_fake_guest PROPERTIES OUTPUT_NAME fake_guest
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 add_executable(app_t_app tests/app/t_app.cpp tests/app/fake_audio.cpp tests/app/fake_platform.cpp
-               app/jni/app.cpp app/jni/audio.cpp app/jni/input.cpp)
+               tests/app/fake_sensor.cpp app/jni/app.cpp app/jni/audio.cpp app/jni/input.cpp
+               app/jni/motion.cpp app/jni/motion_core.cpp)
 target_include_directories(app_t_app PRIVATE tests/app/fake tests/app app/jni runtime/pica
                            runtime/pica/replay)
 target_compile_options(app_t_app PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)

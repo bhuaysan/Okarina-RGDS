@@ -1,6 +1,6 @@
 // The app's input half (round 082, ROADMAP item 68): Input.java's buttons and touches become one
 // sample in the boundary's input block (runtime/shared/boundary.h, "Input"), written on the UI
-// thread only - the block's one writer. The guest copies the latest sample into HID's shared
+// thread and (its angles) the sensor thread, one at a time under g_mu (below). The guest copies the latest sample into HID's shared
 // memory once per frame (runtime/hle/ipc_hid.cpp).
 //
 // A touch is mapped to the 3DS bottom screen as the app draws it (app.cpp, present(): since
@@ -17,6 +17,13 @@
 // lock, so once input_attach(nullptr) has returned no UI-thread write into the old page is in
 // flight, and the render thread may unmap it - as it does between the runs of a savestate's load
 // (app.cpp, run()) while the UI thread goes on taking events.
+//
+// ROADMAP item 128: the sensor thread (motion.cpp) writes the sample's angles (input_gyro). The
+// sample's two writers take turns under g_mu: each changes its own fields of g_sample and writes
+// the whole sample (boundary::write_sample) inside the lock, so the boundary's input block still
+// has one writer at a time (its sequence lock needs no more), every sample holds the newest
+// buttons, stick, touch and angles together, and the latch sees every sample in order. A field is
+// read outside the lock only by the thread that writes it.
 #include "input.h"
 
 #include <android/log.h>
@@ -43,8 +50,11 @@ boundary::Latch g_latch;                 // the buttons latched for the guest (U
 Chord g_chord;                           // the stick clicks (UI thread only, chord.h)
 uint32_t g_pad_held = 0;                 // the pad as Input.java gave it last, SELECT included
 
-void publish() {
+// Changes the sample by `set` and writes it, under g_mu.
+template <class F>
+void publish(F set) {
   std::lock_guard<std::mutex> l(g_mu);
+  set(g_sample);
   if (g_control != nullptr) boundary::write_sample(*g_control, g_latch, g_sample);
   // Before the boundary exists the sample is only kept: it is written with the next event.
 }
@@ -53,9 +63,8 @@ void publish() {
 void set_pad(uint32_t held) {
   const uint32_t pad = g_chord.pad(held, kPadSelect);
   if (pad == g_sample.pad) return;
-  g_sample.pad = pad;
+  publish([pad](boundary::Input& in) { in.pad = pad; });
   LOG("input: pad 0x%03x", unsigned(pad));
-  publish();
 }
 
 }  // namespace
@@ -63,6 +72,14 @@ void set_pad(uint32_t held) {
 void input_attach(boundary::Control* control) {
   std::lock_guard<std::mutex> l(g_mu);
   g_control = control;
+}
+
+void input_gyro(uint32_t yaw, uint32_t pitch, uint32_t roll) {
+  publish([yaw, pitch, roll](boundary::Input& in) {
+    in.gyro_yaw = yaw;
+    in.gyro_pitch = pitch;
+    in.gyro_roll = roll;
+  });
 }
 
 void input_place(int x, int y, int w, int h, int width) {
@@ -118,9 +135,10 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_touch(JNIEnv*, 
   if (touched != g_sample.touch_down)
     LOG("input: touch %s at %.1f %.1f -> %u %u", touched ? "down" : "up", double(x), double(y),
         unsigned(xy & 0xFFFF), unsigned(xy >> 16));
-  g_sample.touch_xy = xy;
-  g_sample.touch_down = touched;
-  publish();
+  publish([xy, touched](boundary::Input& in) {
+    in.touch_xy = xy;
+    in.touch_down = touched;
+  });
 }
 
 extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_stick(JNIEnv*, jclass, jfloat x,
@@ -130,8 +148,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_stick(JNIEnv*, 
   if (cpad == 0 || g_sample.cpad == 0)  // a line when the stick leaves or reaches the centre
     LOG("input: stick %.2f %.2f -> cpad %d %d", double(x), double(y), int(int16_t(cpad & 0xFFFF)),
         int(int16_t(cpad >> 16)));
-  g_sample.cpad = cpad;
-  publish();
+  publish([cpad](boundary::Input& in) { in.cpad = cpad; });
 }
 
 // Round 150 (ROADMAP item 104): Input.java's L3, on the UI thread - the app_mark word's one
