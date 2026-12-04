@@ -19,11 +19,12 @@ inline uint32_t rnd(uint32_t n) {
 }
 inline float rndf() { return (float(rnd(2001)) - 1000.0f) / 400.0f; }  // -2.5 .. 2.5
 
-// Runs `shader` with the uniforms of `v` and the depth map (scale, offset) on `n` vertices whose
-// inputs are `in[vertex][register]`, and returns each vertex's outputs pica_o0-o6 and
-// gl_Position in `got[vertex][0-7]`.
+// Runs `shader` with the uniforms of `v`, the depth map (scale, offset) and the 2D squash
+// `squash` (vshader.h: (a - 1, b)) on `n` vertices whose inputs are `in[vertex][register]`, and
+// returns each vertex's outputs pica_o0-o6 and gl_Position in `got[vertex][0-7]`.
 inline void run_gl(GLuint shader, const pica::VshConfig& v, float scale, float offset,
-                   uint32_t n, const float (*in)[16][4], float (*got)[8][4]) {
+                   uint32_t n, const float (*in)[16][4], float (*got)[8][4],
+                   const float squash[2] = vshader::kNoSquash) {
   static const char* const kFrag =
       "#version 310 es\nprecision highp float;\nout vec4 colour;\n"
       "void main() { colour = vec4(1.0); }\n";
@@ -49,7 +50,7 @@ inline void run_gl(GLuint shader, const pica::VshConfig& v, float scale, float o
   pica::Draw d = {};
   d.depth_scale = scale;
   d.depth_offset = offset;
-  vshader::set_uniforms(prog, v, d);
+  vshader::set_uniforms(prog, v, d, squash);
   GLuint vao, bufs[2];
   glGenVertexArrays(1, &vao);
   glBindVertexArray(vao);
@@ -100,10 +101,12 @@ inline bool same(float got, float want) {
 }
 
 // The interpreter's outputs of `n` vertices, mapped as GL writes them: output k = o(out_reg[k]),
-// gl_Position = the position components with the depth map applied (vsh.cpp, ledger A135).
+// gl_Position = the position components with the depth map applied (vsh.cpp, ledger A135) and x
+// as (1 + squash[0]) x + squash[1] w when `squash` is not (0, 0) (vsh.h).
 // True when GL's `got` matches them; else prints the first difference.
 inline bool matches(const pica::Gpu& g, const pica::VshConfig& v, float scale, float offset,
-                    uint32_t n, const float (*in)[16][4], const float (*got)[8][4]) {
+                    uint32_t n, const float (*in)[16][4], const float (*got)[8][4],
+                    const float squash[2] = vshader::kNoSquash) {
   for (uint32_t i = 0; i < n; ++i) {
     float o[16][4];
     CHECK(pica::vsh_run(g, v, in[i], o) == pica::kNumRegs);
@@ -111,7 +114,9 @@ inline bool matches(const pica::Gpu& g, const pica::VshConfig& v, float scale, f
     for (uint32_t k = 0; k < v.outputs; ++k) memcpy(want[k], o[v.out_reg[k]], 16);
     float p[4];
     for (uint32_t c = 0; c < 4; ++c) p[c] = want[v.position[c] / 4][v.position[c] % 4];
-    const float pos[4] = {p[0], p[1], 2 * scale * p[2] + (2 * offset - 1) * p[3], p[3]};
+    const bool squashed = squash[0] != 0 || squash[1] != 0;
+    const float x = squashed ? (1 + squash[0]) * p[0] + squash[1] * p[3] : p[0];
+    const float pos[4] = {x, p[1], 2 * scale * p[2] + (2 * offset - 1) * p[3], p[3]};
     memcpy(want[7], pos, 16);
     for (uint32_t k = 0; k < 8; ++k) {
       if (k < 7 && k >= v.outputs) continue;

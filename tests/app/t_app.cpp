@@ -220,8 +220,9 @@
 //                 that may run on 8 cores, or on 4 without core 3, is pinned nowhere (the PLACE
 //                 cores line says so) and its guest gets no mask, the nice values are still set;
 //                 a third run on cores 0-3 pins both and gives the render thread 0-3 back
-//   lever         --ei lever 5 reaches the guest as --lever 5, --ei lever 0 passes no --lever
-//                 (ROADMAP D39); the guest started line names the mask
+//   lever         --ei lever 5 reaches the guest as --lever 4, --ei lever 0 passes no --lever
+//                 (ROADMAP D39); bit 4 never reaches it and is the renderer's only with bit 3
+//                 (24: --lever 8, renderer 16; 16: nothing); the guest started line names the mask
 //   timer-fails   --ei profile 1 where the timer query's begin fails (the RG DS since round 107):
 //                 the timer is turned off by name and every frame replays, END ok
 // How a run ended, for the player (round 118; Main.java shows Main.ended()):
@@ -620,13 +621,16 @@ int main(int argc, char** argv) {
     check(reaped(guest_pid(0)), "the guest was not reaped");
     check(fake::streams_open() == 0, "a stream is left open");
   } else if (strcmp(g_case, "lever") == 0) {
-    // --ei lever <mask> (ROADMAP D39): bit 0 is the renderer's (pipeline::levers), kept from the
-    // guest; the other bits are passed on as the guest's --lever, and none not at all, so a run
-    // with them off has main's command line; the app's line names the whole mask.
+    // --ei lever <mask> (ROADMAP D39): bits 0 and 4 are the renderer's (pipeline::levers), kept
+    // from the guest; bit 4 (the top's 2D draws, pipeline.h kLeverHud) only with the guest's
+    // panel bit 3; the other bits are passed on as the guest's --lever, and none not at all, so
+    // a run with them off has main's command line; the app's line names the whole mask.
     char log[1300];
     snprintf(log, sizeof log, "%s/guest.log", g_files);
-    const int masks[3] = {0, 5, 1};
-    for (int i = 0; i < 3; ++i) {
+    const int masks[6] = {0, 5, 1, 16, 24, 25};
+    const char* const guest[6] = {nullptr, "4", nullptr, nullptr, "8", "8"};
+    const uint32_t renderer[6] = {0, 1, 1, 0, 16, 17};
+    for (int i = 0; i < 6; ++i) {
       int from = 0;
       while (fake::log_line(from) != nullptr) ++from;
       Args a;
@@ -640,11 +644,14 @@ int main(int argc, char** argv) {
       stop();
       check(reaped(guest_pid(from)), "the guest was not reaped");
       const char* text = slurp(log);
-      if (masks[i] != 5)
-        check(strstr(text, "fake guest: lever") == nullptr, "--ei lever 0 or 1 passed --lever on");
+      char line[64];
+      snprintf(line, sizeof line, "fake guest: lever %s\n", guest[i] != nullptr ? guest[i] : "");
+      if (guest[i] == nullptr)
+        check(strstr(text, "fake guest: lever") == nullptr, "--ei lever 0, 1 or 16 passed --lever on");
       else
-        check(strstr(text, "fake guest: lever 4\n") != nullptr, "--ei lever 5 is not the guest's --lever 4");
-      check(pipeline::levers == uint32_t(masks[i] & 1), "the renderer's lever is not bit 0 of the mask");
+        check(strstr(text, line) != nullptr, "--ei lever 5, 24 or 25 is not the guest's --lever 4 or 8");
+      check(pipeline::levers == renderer[i],
+            "the renderer's levers are not bit 0 and, with bit 3, bit 4 of the mask");
     }
   } else if (strcmp(g_case, "exit") == 0) {
     Args a;

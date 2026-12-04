@@ -115,6 +115,42 @@ int main() {
   CHECK(got[0][0][0] == -1 && got[0][0][2] == 2 && got[0][7][0] == 12 && got[0][7][1] == 21);
   CHECK(got[0][7][2] == -150.5f && got[0][7][3] == -27);
 
+  // The 2D squash (vsh.h, replay/hud.h): pica_squash (a - 1, b) = (-0.2, 0.2) makes
+  // gl_Position.x 0.8 x + 0.2 w, every output and the other components as without it: vertex 0's
+  // x 12 and w -27 give 9.6 - 5.4 = 4.2; (-0.2, -0.2) gives 9.6 + 5.4 = 15.
+  {
+    const float up[2] = {-0.2f, 0.2f}, down[2] = {-0.2f, -0.2f};
+    float sq[2][8][4];
+    run_gl(shader, cfg, -0.5f, 0.25f, 2, in, sq, up);
+    CHECK(matches(a, cfg, -0.5f, 0.25f, 2, in, sq, up));
+    CHECK(fabsf(sq[0][7][0] - 4.2f) < 1e-5f && sq[0][7][1] == 21 && sq[0][7][2] == -150.5f &&
+          sq[0][7][3] == -27);
+    CHECK(memcmp(sq[1], got[1], 7 * 16) == 0 && memcmp(&sq[1][7][1], &got[1][7][1], 12) == 0);
+    CHECK(sq[1][7][0] != got[1][7][0]);
+    run_gl(shader, cfg, -0.5f, 0.25f, 2, in, sq, down);
+    CHECK(matches(a, cfg, -0.5f, 0.25f, 2, in, sq, down));
+    CHECK(fabsf(sq[0][7][0] - 15.0f) < 1e-5f);
+  }
+  // (0, 0), as the pipeline sends for every draw it does not squash, leaves x as the program
+  // gives it even where w is +inf (RCP of 0, vsh.cpp prcp), which 1 x + 0 w would make NaN.
+  {
+    const uint32_t code[] = {f1(kMov, o(0), v(0), 0, 0), f1(kRcp, o(0), c(0), 0, 1), kEnd};
+    const uint32_t ds[] = {desc(kX | kY | kZ), desc(kW)};
+    pica::Gpu g;
+    load(g, code, 3, ds, 2);
+    uniform(g, 0, 0, 0, 0, 0);
+    config(g, 0, 0, 7, kMap);  // run_gl reads pica_o0-o6
+    pica::VshConfig ci;
+    CHECK(pica::vsh_config(g, &ci) == pica::kNumRegs);
+    uint32_t si = 0;
+    vshader::Cache own;  // the cache checks below count program A's entries
+    CHECK(own.get(g, ci, &si, &inputs) == pica::kNumRegs);
+    const float vi[1][16][4] = {{{0.5f, -0.25f, 0, 1}}};
+    float gi[1][8][4];
+    run_gl(si, ci, 1, 0, 1, vi, gi);
+    CHECK(isinf(gi[0][7][3]) && gi[0][7][0] == 0.5f && gi[0][7][1] == -0.25f);
+  }
+
   // The cache: the same program and configuration again is the same shader; a changed
   // descriptor, or another entry point, is translated again.
   uint32_t again = 0;

@@ -29,7 +29,9 @@
 //       when <frame> is the one after it); --load starts from such a state, and the recording
 //       must then start at its frame (one made by a guest loaded from the same savestate). Its
 //       last line is "pica: END after <n> frames", n the frame after the last, or the STOP line.
-//   Env: PICA_REPLAY_LEVER=1 the renderer's lever (pipeline.h); PICA_REPLAY_NATIVE=1 the screens
+//   Env: PICA_REPLAY_LEVER=1 the renderer's lever (pipeline.h); PICA_REPLAY_HUD=1 the top's 2D
+//   draws squashed to 1:1 (pipeline.h kLeverHud, hud.h; for recordings made with --lever 8),
+//   with a line "pica-replay: hud ..." on stderr at the end; PICA_REPLAY_NATIVE=1 the screens
 //   rendered at the panels' size (targets.h, ROADMAP item 109): replay's PNGs are then 640x384
 //   and 640x480, the GL textures as presented; PICA_REPLAY_NATIVE=2 each screen at twice its size
 //   (800x480, 640x480; ROADMAP item 111); `frames ... digest` stays on memory (1x).
@@ -348,20 +350,7 @@ int digest(int argc, char** argv) {
   return code;
 }
 
-}  // namespace
-
-int main(int argc, char** argv) {
-  // ROADMAP D39: the renderer's lever (pipeline.h), as the app's --ei lever 1.
-  if (const char* lever = getenv("PICA_REPLAY_LEVER"); lever != nullptr && strcmp(lever, "1") == 0)
-    pipeline::levers = pipeline::kLeverDraw;
-  // As the app's --ei native 1: the screens rendered at the panels' size (targets.h); replay's
-  // PNGs are then the screens as presented, 640x384 and 640x480.
-  // PICA_REPLAY_NATIVE=2 as --ei native 2 (ROADMAP item 111): each screen at twice its size, the
-  // PNGs 800x480 and 640x480 as held in GL (the app reduces the top to its place, blit.h).
-  if (const char* native = getenv("PICA_REPLAY_NATIVE"); native != nullptr) {
-    targets::native_screens = strcmp(native, "1") == 0 || strcmp(native, "2") == 0;
-    targets::twice_screens = strcmp(native, "2") == 0;
-  }
+int command(int argc, char** argv) {
   if ((argc == 5 || argc == 6) && strcmp(argv[1], "frames") == 0) return frames(argv, argc);
   if (argc >= 3 && strcmp(argv[1], "digest") == 0) return digest(argc, argv);
   if (argc == 3 && strcmp(argv[1], "replay") == 0) return replay(argv[2], nullptr);
@@ -371,4 +360,36 @@ int main(int argc, char** argv) {
   if (argc == 7 && strcmp(argv[1], "clear") == 0) return clear(argv);
   if (argc == 5 && strcmp(argv[1], "compare") == 0) return compare(argv);
   return usage();
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  // ROADMAP D39: the renderer's lever (pipeline.h), as the app's --ei lever 1.
+  if (const char* lever = getenv("PICA_REPLAY_LEVER"); lever != nullptr && strcmp(lever, "1") == 0)
+    pipeline::levers = pipeline::kLeverDraw;
+  // The top's 2D draws squashed (pipeline.h kLeverHud, hud.h), for recordings made with the
+  // guest's --lever 8; with it a last line on stderr gives what the classification did and cost.
+  const char* hud_env = getenv("PICA_REPLAY_HUD");
+  const bool hud_on = hud_env != nullptr && strcmp(hud_env, "1") == 0;
+  if (hud_on) pipeline::levers |= pipeline::kLeverHud;
+  // As the app's --ei native 1: the screens rendered at the panels' size (targets.h); replay's
+  // PNGs are then the screens as presented, 640x384 and 640x480.
+  // PICA_REPLAY_NATIVE=2 as --ei native 2 (ROADMAP item 111): each screen at twice its size, the
+  // PNGs 800x480 and 640x480 as held in GL (the app reduces the top to its place, blit.h).
+  if (const char* native = getenv("PICA_REPLAY_NATIVE"); native != nullptr) {
+    targets::native_screens = strcmp(native, "1") == 0 || strcmp(native, "2") == 0;
+    targets::twice_screens = strcmp(native, "2") == 0;
+  }
+  const int code = command(argc, argv);
+  if (hud_on) {
+    const hud::Stats& h = hud::stats;
+    fprintf(stderr,
+            "pica-replay: hud %llu 2D draws (%llu fitted, %llu exact, %llu none; %llu fits made, "
+            "%llu failed), %llu shader runs, %.0f us\n",
+            (unsigned long long)h.draws, (unsigned long long)h.fitted, (unsigned long long)h.exact,
+            (unsigned long long)h.none, (unsigned long long)h.fits_made,
+            (unsigned long long)h.fit_failed, (unsigned long long)h.runs, double(h.ns) / 1000.0);
+  }
+  return code;
 }
