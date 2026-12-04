@@ -29,7 +29,10 @@ for src in t_*.c s_*.c x_*.c c_*.c f_*.c b_*.c; do
   # rt.s first: its _start must be the first bytes of .text, at the entry address.
   # -N puts code and data into one segment at 0x00100000: a C program has data, and the
   # loader accepts only page-aligned segments.
-  $CC $TARGET $LINK -Wl,-N -Wl,-z,stack-size=0x4000 -O1 -ffreestanding -fno-builtin -Wall -Wextra -Werror \
+  # poll_yield.h: the programs with a copy of the game's poll loop link it at its address.
+  extra=""; case $src in *poll_yield*) extra="-Wl,--section-start=.pollsite=0x4946d8" ;; esac
+  # shellcheck disable=SC2086
+  $CC $TARGET $LINK -Wl,-N $extra -Wl,-z,stack-size=0x4000 -O1 -ffreestanding -fno-builtin -Wall -Wextra -Werror \
     -o "$OUT/${src%.c}.elf" rt.s "$src" rt_mem.c
 done
 # The synthetic RomFS file tests/run.sh passes with --romfs: 0x3000 bytes, byte p is

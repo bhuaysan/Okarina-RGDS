@@ -121,7 +121,9 @@ bool g_svc_in_memory = false;
 FILE* g_svc_trace = nullptr;   // --svc-trace
 
 void svc_line(const SvcCall& c) {
-  const char* name = c.svc < 0x80 && kSvc[c.svc].name ? kSvc[c.svc].name : "unknown";
+  const char* name = c.svc == kSvcPollYield ? "PollYield"
+                     : c.svc < 0x80 && kSvc[c.svc].name ? kSvc[c.svc].name
+                                                         : "unknown";
   fprintf(stderr, "svc 0x%02x %s r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x lr=%08x site=%08x\n",
           unsigned(c.svc), name, unsigned(c.r[0]), unsigned(c.r[1]), unsigned(c.r[2]),
           unsigned(c.r[3]), unsigned(c.r[4]), unsigned(c.lr), unsigned(c.site));
@@ -179,7 +181,9 @@ void svc_kept_write_raw() {
   static const char* const kReg[5] = {" r0=", " r1=", " r2=", " r3=", " r4="};
   for (uint64_t k = calls - n; k < calls; ++k) {
     const SvcCall& c = g_svc_kept[k % kSvcKept];
-    const char* name = c.svc < 0x80 && kSvc[c.svc].name ? kSvc[c.svc].name : "unknown";
+    const char* name = c.svc == kSvcPollYield ? "PollYield"
+                     : c.svc < 0x80 && kSvc[c.svc].name ? kSvc[c.svc].name
+                                                         : "unknown";
     o.str("svc 0x"), o.hex(c.svc, 2), o.str(" "), o.str(name);
     for (int i = 0; i < 5; ++i) o.str(kReg[i]), o.hex(c.r[i], 8);
     o.str(" lr="), o.hex(c.lr, 8), o.str(" site="), o.hex(c.site, 8), o.str("\n");
@@ -295,13 +299,14 @@ void svc_trace_return(const GuestCpu* cpu, uint32_t site) {
 }  // namespace
 
 extern "C" void svc_dispatch(GuestCpu* cpu) {
-  const Entry& e = kSvc[cpu->svc & 0x7Fu];
-  const char* name = (cpu->svc < 0x80 && e.name) ? e.name : "unknown";
+  static const Entry kPollYield = {"PollYield", [](GuestCpu*) { threads_poll_yield(); }};
+  const Entry& e = cpu->svc == kSvcPollYield ? kPollYield : kSvc[cpu->svc & 0x7Fu];
+  const char* name = (cpu->svc < 0x80 || cpu->svc == kSvcPollYield) && e.name ? e.name : "unknown";
   const SvcCall call = {cpu->svc, {cpu->r[0], cpu->r[1], cpu->r[2], cpu->r[3], cpu->r[4]},
                         cpu->lr, cpu->svc_site};
   if (g_svc_in_memory) g_svc_kept[g_svc_calls++ % kSvcKept] = call;
   else svc_line(call);
-  if (cpu->svc >= 0x80 || e.handler == nullptr) {
+  if ((cpu->svc >= 0x80 && cpu->svc != kSvcPollYield) || e.handler == nullptr) {
     // Stop instead of guessing a return value: a wrong answer here surfaces thousands of
     // instructions later as a crash nobody can trace back.
     hle_stop("unimplemented svc 0x%02x %s at site 0x%08x", unsigned(cpu->svc), name,

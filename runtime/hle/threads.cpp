@@ -47,6 +47,7 @@ enum class Cont : uint8_t {
   arbiter,     // in ArbitrateAddress: the SIGNAL writes r0
   sleep,       // in SleepThread with time left: no result registers
   preempted,   // ready, gave the lock to a better thread (or yielded): its results are in place
+  poll,        // in a poll yield (threads_poll_yield): parked until the next idle event
 };
 
 struct GuestThread {
@@ -60,6 +61,7 @@ struct GuestThread {
   bool ready;            // wants the lock and is not blocked
   bool sleeping;         // in SleepThread: wakes when the clock reaches wake_at
   bool timed;            // in a wait with a timeout: it times out when the clock reaches wake_at
+  bool polling;          // in a poll yield: not ready until the next idle event (ready_pollers)
   uint64_t wake_at;      // while sleeping or timed: the tick count at which it wakes
   KObject* wait[kMaxWaitObjects];   // while blocked in threads_wait_any: its own copy of the list,
   uint32_t wait_count;              //   one reference each; wait_count is 0 while not waiting
@@ -230,6 +232,26 @@ uint64_t first_timeout() {
   return at;
 }
 
+// Whether a thread is parked in a poll yield (threads_poll_yield).
+bool any_polling() {
+  for (const GuestThread* t : g_threads)
+    if (t != nullptr && t->polling) return true;
+  return false;
+}
+
+// After an idle event (a VBlank pair, an audio frame, a wake time): the threads parked in a poll
+// yield are ready again, after the threads the event woke (a later seq), so that among equal
+// priorities a woken one runs first. A poller spins on the 3DS until an interrupt; here its yield
+// waits for the next event, the time it would have spun (ROADMAP D30 as amended in round 200).
+void ready_pollers() {
+  for (GuestThread* t : g_threads)
+    if (t != nullptr && t->polling) {
+      t->polling = false;
+      t->ready = true;
+      t->seq = ++g_seq;
+    }
+}
+
 // With --frames N the run ends at the first idle after the Nth VBlank pair that would queue GX
 // completions or the next pair (guest: END, exit 4): the audio frames due before that are still
 // raised (A301). The line before it counts the audio frames raised in the run.
@@ -284,12 +306,14 @@ void idle_vblank_rest(bool pair, bool timeout) {
   g_idle = false;
   for (GuestThread* t : g_threads)   // none was ready before: every ready one was woken now
     if (t != nullptr && t->ready) g_vblank_woken |= 1u << t->slot;
-  if (g_vblank_woken == 0 && !timeout) hle_stop("%s", kStuck);
+  // A thread in a poll yield goes on after any event: the run is not stuck while one is parked.
+  if (g_vblank_woken == 0 && !timeout && !any_polling()) hle_stop("%s", kStuck);
+  ready_pollers();
   g_owner = best_ready();
 }
 
 void idle_vblank(bool timeout = false) {
-  if (g_vblank_woken != 0 && !timeout)
+  if (g_vblank_woken != 0 && !timeout && !any_polling())
     hle_stop("no guest thread can run: every one is waiting, and the last VBlank ran only the "
              "threads it woke");
   end_if_done();
@@ -322,7 +346,7 @@ void idle_vblank(bool timeout = false) {
 // wake a thread (A302): the run stops, as it did before audio frames had a clock, when this
 // one wakes none, or when the last one ran only the threads it woke.
 void idle_audio(uint64_t at, bool alone) {
-  if (alone && g_audio_woken != 0)
+  if (alone && g_audio_woken != 0 && !any_polling())
     hle_stop("no guest thread can run: every one is waiting, and the last audio frame ran only "
              "the threads it woke");
   if (at > g_ticks) g_ticks = at;
@@ -340,7 +364,8 @@ void idle_audio(uint64_t at, bool alone) {
       g_audio_woken |= 1u << t->slot;
       if (g_vblank_woken != 0) g_vblank_woken |= 1u << t->slot;
     }
-  if (alone && g_audio_woken == 0) hle_stop("%s", kStuck);
+  if (alone && g_audio_woken == 0 && !any_polling()) hle_stop("%s", kStuck);
+  ready_pollers();
   g_owner = best_ready();
 }
 
@@ -382,6 +407,13 @@ void hand_over_rest() {
     const uint64_t wake = sleep < timeout ? sleep : timeout;
     if (wake == UINT64_MAX) {
       const bool vblank = gsp_idle_possible();
+      if (audio == UINT64_MAX && !vblank && any_polling()) {
+        // No event can come: a poller just goes on (on the 3DS it would spin on), the clock
+        // unmoved; what it polls for can only come from itself.
+        ready_pollers();
+        g_owner = best_ready();
+        continue;
+      }
       if (audio != UINT64_MAX && !vblank) idle_audio(audio, true);
       else if (!gsp_completions_pending() && audio < vblank_at(g_vblank_k)) idle_audio(audio, false);
       else idle_vblank();
@@ -408,6 +440,7 @@ void hand_over_rest() {
       g_idle = true;   // make_ready() leaves the choice to the line below
       wake_sleepers();
       g_idle = false;
+      ready_pollers();
       g_owner = best_ready();
     }
   }
@@ -799,6 +832,29 @@ void svc_sleep_thread(GuestCpu* cpu) {
   pthread_mutex_unlock(&g_lock);
 }
 
+// A poll yield: the calling thread spins on memory without a service call (a site patched in the
+// loader, runtime/guest/main.cpp poll_patch). On the 3DS it holds the CPU until an interrupt lets
+// a better thread in; here it gives the lock to the best ready thread of any priority, and with
+// none ready the clock moves on to the next event as at any idle (hand_over: a VBlank pair, an
+// audio frame, a wake time or timeout). After that event the poller is ready again
+// (ready_pollers) and the best of the ready threads runs. Runs stay deterministic: nothing here
+// depends on host time. This is ROADMAP D30's flip, decided by the owner on 2026-12-04 (round
+// 200): a timeout must end while another thread can still run, the poller.
+// ASSUMPTION: a poller lets lower-priority ready threads run before the clock moves (on the 3DS
+// one on the same core would wait for the poller to block); flips if a game thread is seen to
+// rely on a poller of higher priority holding it off.
+void threads_poll_yield() {
+  pthread_mutex_lock(&g_lock);
+  GuestThread* me = g_owner;
+  me->polling = true;
+  me->seq = ++g_seq;
+  me->cont = Cont::poll;
+  hand_over();
+  wait_for_turn(me);
+  me->cont = Cont::running;
+  pthread_mutex_unlock(&g_lock);
+}
+
 // --- savestates (state.h, docs/savestate.md) ------------------------------------------------
 // At the save point no thread holds the lock (g_owner is null), every one is parked in one of
 // the three calls that block - WaitSynchronizationN, ArbitrateAddress, SleepThread with time
@@ -812,11 +868,14 @@ static_assert(sizeof(StateThread) % 8 == 0 && sizeof(StateSched) % 8 == 0);
 
 namespace {
 const char* cont_name(Cont c) {
-  static const char* const kNames[] = {"running", "start", "wait", "arbiter", "sleep", "preempted"};
-  return unsigned(c) < 6 ? kNames[unsigned(c)] : "unknown";
+  static const char* const kNames[] = {"running", "start", "wait", "arbiter", "sleep", "preempted", "poll"};
+  return unsigned(c) < 7 ? kNames[unsigned(c)] : "unknown";
 }
+// A poller (Cont::poll) is parked like a sleeper: nothing left to write, it goes on after its
+// yield, at the word the yield's stub resumes at.
 bool cont_saved(uint32_t c) {
-  return c == uint32_t(Cont::wait) || c == uint32_t(Cont::arbiter) || c == uint32_t(Cont::sleep);
+  return c == uint32_t(Cont::wait) || c == uint32_t(Cont::arbiter) || c == uint32_t(Cont::sleep) ||
+         c == uint32_t(Cont::poll);
 }
 
 pthread_cond_t g_resumed = PTHREAD_COND_INITIALIZER;   // a loaded thread's host thread is ready
@@ -892,6 +951,7 @@ uint32_t threads_state_save(StateSched* sched, StateThread* out, bool timeout) {
     s.ready = t->ready;
     s.sleeping = t->sleeping;
     s.timed = t->timed;
+    s.polling = t->polling;
     s.cont = uint32_t(t->cont);
     s.wait_count = t->wait_count;
     for (uint32_t i = 0; i < t->wait_count; ++i) s.wait[i] = state_index(t->wait[i]);
@@ -917,6 +977,7 @@ const char* threads_state_check(const StateThread* threads, uint32_t n, const St
     if (s.slot >= kMaxThreads || (slots >> s.slot & 1) != 0 || !cont_saved(s.cont) ||
         s.object == kStateNone || !state_index_ok(s.object, objects, objects_n, ObjKind::thread) ||
         s.wait_count > kMaxWaitObjects || s.ready > 1 || s.sleeping > 1 || s.timed > 1 ||
+        s.polling > 1 || (s.polling == 1) != (s.cont == uint32_t(Cont::poll)) ||
         !state_index_ok(s.arbiter, objects, objects_n, ObjKind::arbiter))
       return "a thread record is malformed";
     for (uint32_t j = 0; j < k; ++j)
@@ -1001,6 +1062,7 @@ void threads_state_load(const StateSched& sched, const StateThread* threads, uin
     t->ready = s.ready != 0;
     t->sleeping = s.sleeping != 0;
     t->timed = s.timed != 0;
+    t->polling = s.polling != 0;
     t->cont = Cont(s.cont);
     t->wait_count = s.wait_count;
     for (uint32_t i = 0; i < s.wait_count; ++i) t->wait[i] = objects[s.wait[i]];

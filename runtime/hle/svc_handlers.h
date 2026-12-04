@@ -25,6 +25,11 @@ void svc_kept_flush();
 // the request and of the reply, for tools/trace-diff.py. False if the file cannot be made.
 bool svc_trace_file_set(const char* path);
 
+// The poll yield (threads_poll_yield): not a 3DS service call. The loader's stub for a patched spin
+// loop (runtime/guest/main.cpp poll_patch) enters svc_common with this number, which no `svc`
+// instruction can carry (they are 0x00-0xFF; patch.cpp rewrites those below 0x80).
+constexpr uint32_t kSvcPollYield = 0x100;
+
 void svc_exit_process(GuestCpu* cpu);          // 0x03, svc.cpp
 void svc_output_debug_string(GuestCpu* cpu);   // 0x3D, svc.cpp
 void svc_get_system_tick(GuestCpu* cpu);        // 0x28, svc.cpp

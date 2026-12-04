@@ -29,7 +29,7 @@ rm -rf "$T"
 mkdir -p "$T"
 FIX=$T
 . tests/guest/save_dir.sh
-PROGRAMS=${*:-f_apt_notify f_apt_home_held f_apt_notify_closed f_hid_input f_hid_accel_script f_hid_cpad f_hid_touch f_hid_four_events f_dsp_frame t_dsp_mix_pcm t_dsp_mix_adpcm t_dsp_mix_aux t_dsp_mix_filter t_dsp_mix_filter_edge t_dsp_voice_queue t_dsp_voice_state t_state_services f_input_anchor f_hid_no_input}
+PROGRAMS=${*:-f_poll_yield f_apt_notify f_apt_home_held f_apt_notify_closed f_hid_input f_hid_accel_script f_hid_cpad f_hid_touch f_hid_four_events f_dsp_frame t_dsp_mix_pcm t_dsp_mix_adpcm t_dsp_mix_aux t_dsp_mix_filter t_dsp_mix_filter_edge t_dsp_voice_queue t_dsp_voice_state t_state_services f_input_anchor f_hid_no_input}
 fail=0
 splits=0
 after() { sed -n "/$2/,\$p" "$1" | tail -n +2; }

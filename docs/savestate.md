@@ -36,9 +36,10 @@ renderer's part" and "Over the boundary" below.
 
 One place: `idle_vblank` in `threads.cpp`, for a VBlank pair, right after `++g_frames` and
 `capture_frame`, before the frame's input (`hid_input_frame`). No thread holds the guest lock
-then. Every thread is parked in WaitSynchronizationN, ArbitrateAddress or SleepThread with time
-left, or was just woken by the pair with its results already written into its `GuestCpu`
-(round 181); a thread that never ran or was preempted is ready, and a ready thread always gets the
+then. Every thread is parked in WaitSynchronizationN, ArbitrateAddress, SleepThread with time
+left or a poll yield (round 200: `StateThread`'s last u32 before the `GuestCpu`, `polling`, is 1;
+0 in older files), or was just woken by the pair with its results already written into its
+`GuestCpu` (round 181); a thread that never ran or was preempted is ready, and a ready thread always gets the
 lock before the clock moves, so neither occurs (both are refused by name if they ever do).
 The rest of `idle_vblank` is `idle_vblank_rest(pair, timeout)`, and `hand_over`'s loop is
 `hand_over_rest()`: a load enters both, so the loaded run takes frame `<n>`'s input itself

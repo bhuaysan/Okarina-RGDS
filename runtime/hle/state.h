@@ -35,7 +35,7 @@ struct StateThread {   // one slot's GuestThread and its final GuestCpu
   uint64_t seq, wake_at;
   uint32_t ready, sleeping, timed, cont;
   uint32_t wait_count, wait[64], arbiter, address, mutexes;
-  uint32_t entry, stack_top, arg, pad;
+  uint32_t entry, stack_top, arg, polling;   // polling: in a poll yield (0 in states before it)
   GuestCpu cpu;
 };
 struct StateGsp {   // ipc_gsp.cpp: rights, the relay event, the shared block
