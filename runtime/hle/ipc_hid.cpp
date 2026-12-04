@@ -577,7 +577,8 @@ void record_open(const char* name) {
 // above. Who reads the section (code.elf):
 //  - the gyroscope reader's own accelerometer reader (gyro reader +0x788, built by 0x0041B868 at
 //    0x0041B8A8 through 0x002FE05C, whose EnableAccelerometer at 0x002FE094 is the start-up's;
-//    the ocarina's DisableAccelerometer later does not stop it): once per gyroscope read
+//    0x002FE05C also reads the section once, through 0x00436D18 from 0x002FE0D0, when it builds
+//    a reader; the ocarina's DisableAccelerometer later does not stop it): once per gyroscope read
 //    (0x002FE754-0x002FE7B8), 0x00301498 reads the section straight through the HID object's
 //    pointer to +0x108 (0x005AEC68 +4, set at 0x0041B648) with a fresh "last read" of -1 each
 //    time (0x003014A4-0x003014B0), so 0x002FA45C takes the entry at the index whenever the index
