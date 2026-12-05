@@ -695,6 +695,7 @@ public final class Main extends Activity {
     // A fresh state of the screen: its title and sentence, everything else hidden.
     private void importScreen(String title, String body) {
         importing = true;
+        if (importView.getBackground() == null) importView.setBackground(Ui.stone(this));
         importView.setVisibility(View.VISIBLE);
         importTitle.setText(title);
         importBody.setText(body);
@@ -767,7 +768,7 @@ public final class Main extends Activity {
         progressBox.setVisibility(View.VISIBLE);
         importBar.setMax(1000);
         importBar.setProgress(0);
-        importPercent.setText("");
+        importPercent.setText("0 %");  // until the total is known (the headers), not an empty line
         importCount.setText(GameImport.text("headers", de));
         importButton(GameImport.text("cancel", de), false, v -> importStop(importId)).requestFocus();
         final long id = IMPORT_IDS.incrementAndGet();
@@ -827,7 +828,8 @@ public final class Main extends Activity {
     private View makeImportView() {
         importView = new LinearLayout(this);
         importView.setOrientation(LinearLayout.VERTICAL);
-        importView.setBackground(Ui.stone(this));
+        // The stone (about 4 MB decoded) is set in importScreen, the first time the screen shows:
+        // a start with its game never decodes it.
         importView.setClickable(true);
         // Clickable makes a view focusable on API 26+ (FOCUSABLE_AUTO): the d-pad then moved the
         // focus onto the background instead of the buttons (RG DS, 2026-12-05).

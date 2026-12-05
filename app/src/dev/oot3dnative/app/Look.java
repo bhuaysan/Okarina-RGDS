@@ -23,7 +23,7 @@ final class Look {
     // The accent (fir green): a primary button's fill, a chosen segment, a switch that is on, the
     // bar; ACCENT_DARK for the focus ring and accent text (values) on the panels.
     static final int ACCENT = 0xFF3F7A4A;
-    static final int ACCENT_DARK = 0xFF285A32;
+    static final int ACCENT_DARK = 0xFF224E2B;
     static final int ON_ACCENT = 0xFFFFFFFF;
     // A refusal: its first line, the box's border and fill.
     static final int RED = 0xFF943A24;

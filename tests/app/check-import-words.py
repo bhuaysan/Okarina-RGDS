@@ -17,6 +17,13 @@ bad, n = [], 0
 seen = set()
 for line in sys.stdin.read().splitlines():
     lang, kind, one, two = line.split("\t")
+    if kind == "rom_kinds":  # the kinds the app titles as a ROM's refusal: gui.py's but "tool"
+        n += 1
+        want = sorted(k for k in T["en"]["refuse"] if k != "tool")
+        if sorted(one.split()) != want:
+            bad.append(f"the app's ROM kinds {sorted(one.split())} are not gui.py's {want} (but tool)")
+        seen.add(("-", kind))
+        continue
     if kind == "rejected_title":  # the refusal screen's title
         n += 1
         if one != T[lang]["rejected_title"]:
@@ -36,6 +43,8 @@ for line in sys.stdin.read().splitlines():
             continue
         if got != w:
             bad.append(f"{lang} {kind} line {i}: app \"{got}\", gui.py \"{w}\"")
+if ("-", "rom_kinds") not in seen:
+    bad.append("the app's ROM kinds are missing")
 for lang in ("en", "de"):
     if (lang, "rejected_title") not in seen:
         bad.append(f"{lang}: the app's refusal title is missing")

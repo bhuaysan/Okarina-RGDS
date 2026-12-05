@@ -151,7 +151,7 @@ fi
 SJ=$FIX/app-settings; rm -rf "$SJ"; mkdir -p "$SJ"
 if javac --release 11 -Xlint:-options -d "$SJ" app/src/dev/oot3dnative/app/Settings.java tests/app/SettingsTest.java >"$SJ/javac.txt" 2>&1 &&
    java -cp "$SJ" dev.oot3dnative.app.SettingsTest >"$SJ/run.txt" 2>&1 && [ "$(tail -n 1 "$SJ/run.txt")" = "PASS settings" ]; then
-  echo "ok:   the app's settings file: extra > settings.properties > constant per key, a value out of range, not a whole number or of an unknown name refused by name (also under an extra), an extra of another type refused, the unpacked code.elf current only for its stamp; the settings screen's reading of a file (2x/Panel/3DS, 4:3 by bit 3, the sensitivity clamped and snapped) and its file, all seven keys read back to its values; the gamepad on its rows (left/right stop at the ends, A wraps, the resolution's segments 2x/Panel/3DS, the bar 5 % a press within 10-300) (SettingsTest)"
+  echo "ok:   the app's settings file: extra > settings.properties > constant per key, a value out of range, not a whole number or of an unknown name refused by name (also under an extra), an extra of another type refused, the unpacked code.elf current only for its stamp; the settings screen's reading of a file (2x/Panel/3DS, 4:3 by bit 3, the sensitivity clamped and snapped) and its file, all seven keys read back to its values; the step rules its rows use (left/right stop at the ends, A wraps, the resolution's segments 2x/Panel/3DS, the bar 5 % a press within 10-300; the key handling itself is checked on the device only) (SettingsTest)"
 else
   echo "FAIL: SettingsTest:"; cat "$SJ/javac.txt" "$SJ/run.txt" 2>/dev/null | sed 's/^/      /' | tail -n 12; fail=1
 fi
@@ -182,7 +182,7 @@ fi
 LJ=$FIX/app-look; rm -rf "$LJ"; mkdir -p "$LJ"
 if javac --release 11 -Xlint:-options -d "$LJ" app/src/dev/oot3dnative/app/Look.java tests/app/LookTest.java >"$LJ/javac.txt" 2>&1 &&
    java -cp "$LJ" dev.oot3dnative.app.LookTest app/ui/stone-light.jpg >"$LJ/run.txt" 2>&1 && [ "$(tail -n 1 "$LJ/run.txt")" = "PASS look" ]; then
-  echo "ok:   the device screens' look: text, accent text and the refusal's red at 4.5:1 or more, the focus ring and the bar at 3:1, on every panel over the light stone's darkest and lightest pixel, white on the accent 4.5:1 (LookTest)"
+  echo "ok:   the device screens' look: text, accent text (arrows, chosen segment, also on a focused row) and the refusal's red at 4.5:1 or more, the focus ring and the bar at 3:1, on every panel over the light stone's darkest and lightest pixel, white on the accent 4.5:1 (LookTest)"
 else
   echo "FAIL: LookTest:"; cat "$LJ/javac.txt" "$LJ/run.txt" 2>/dev/null | sed 's/^/      /' | tail -n 12; fail=1
 fi

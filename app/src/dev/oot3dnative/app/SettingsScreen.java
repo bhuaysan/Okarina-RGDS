@@ -68,12 +68,16 @@ public final class SettingsScreen extends Activity {
             view.setBackground(Ui.rowBackground(SettingsScreen.this));
             view.setDefaultFocusHighlightEnabled(false);  // the row's own ring is the focus
             view.setFocusable(!readOnly);
-            view.setClickable(!readOnly);
             view.setTag(this);
-            view.setOnClickListener(x -> {
-                press();
-                changed();
-            });
+            // Read only, a row takes no tap: setOnClickListener would make it clickable again
+            // (review of the device look: a tap changed the shown values while nothing applied).
+            if (!readOnly) {
+                view.setOnClickListener(x -> {
+                    press();
+                    changed();
+                });
+            }
+            view.setClickable(!readOnly);
             final LinearLayout words = new LinearLayout(SettingsScreen.this);
             words.setOrientation(LinearLayout.VERTICAL);
             label = Ui.text(SettingsScreen.this, name, sub ? Look.SUB_SP : Look.LABEL_SP,
@@ -117,6 +121,7 @@ public final class SettingsScreen extends Activity {
         private final FrameLayout sw;
         private final java.util.function.Supplier<Boolean> get;
         private final java.util.function.Consumer<Boolean> set;
+        private final String key;
 
         SwitchRow(LinearLayout to, String key, java.util.function.Supplier<Boolean> get,
                   java.util.function.Consumer<Boolean> set) {
@@ -124,7 +129,7 @@ public final class SettingsScreen extends Activity {
             this.get = get;
             this.set = set;
             sw = Ui.switchView(SettingsScreen.this);
-            sw.setContentDescription(SettingsText.get(key, de));
+            this.key = key;
             final LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(Ui.dp(SettingsScreen.this, 44),
                                                                               Ui.dp(SettingsScreen.this, 24));
             p.leftMargin = Ui.dp(SettingsScreen.this, 16);
@@ -141,6 +146,8 @@ public final class SettingsScreen extends Activity {
 
         @Override void update() {
             Ui.setSwitch(SettingsScreen.this, sw, get.get(), readOnly);
+            sw.setContentDescription(SettingsText.get(key, de) + ": "
+                                     + SettingsText.get(get.get() ? "on" : "off", de));
         }
     }
 
@@ -193,15 +200,22 @@ public final class SettingsScreen extends Activity {
         sensitivity = readOnly ? s.get("gyrosens") : s.sensitivity();
         invert = s.get("gyroinvert") & 3;
         counter = s.get("counter") != 0;
+        written = null;
         Log.i(TAG, "settings screen: " + (readOnly ? "the builder's file, read only" : "the shell's file")
                    + "; " + s.describe());
         return why;
     }
 
-    // The whole file through settings.properties.tmp, synced, renamed (never half written).
+    // The whole file through settings.properties.tmp, synced, renamed (never half written); not
+    // again while the values are those it last wrote (left on a switch already off, the end of
+    // the segments). null after each load: the first change writes, also over a file whose values
+    // the screen clamped or snapped.
+    private String written;
+
     private void save() {
         if (readOnly) return;
         final String text = Settings.fileText(resolution, aspect, gyro, sensitivity, invert, counter);
+        if (text.equals(written)) return;
         final File tmp = new File(getFilesDir(), FILE + ".tmp");
         try {
             try (FileOutputStream out = new FileOutputStream(tmp)) {
@@ -211,6 +225,7 @@ public final class SettingsScreen extends Activity {
             if (!tmp.renameTo(new File(getFilesDir(), FILE))) {
                 throw new IOException("cannot rename " + tmp.getName());
             }
+            written = text;
             Log.i(TAG, "settings screen: saved " + text.replace('\n', ' ').trim());
             status.setText(SettingsText.get("next_start", de));
         } catch (IOException x) {
@@ -355,8 +370,8 @@ public final class SettingsScreen extends Activity {
         // Invert: < value >, four values (four segments do not fit beside the name).
         invertRow = new Row(list, SettingsText.get("invert", de), null, true) {
             private final TextView value = Ui.text(SettingsScreen.this, "", 14, Look.ACCENT_DARK, Ui.MONO);
-            private final TextView left = Ui.text(SettingsScreen.this, "‹", 22, Look.ACCENT, Ui.SANS);
-            private final TextView right = Ui.text(SettingsScreen.this, "›", 22, Look.ACCENT, Ui.SANS);
+            private final TextView left = Ui.text(SettingsScreen.this, "‹", 22, Look.ACCENT_DARK, Ui.SANS);
+            private final TextView right = Ui.text(SettingsScreen.this, "›", 22, Look.ACCENT_DARK, Ui.SANS);
 
             {
                 final LinearLayout box = new LinearLayout(SettingsScreen.this);

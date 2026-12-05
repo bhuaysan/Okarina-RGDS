@@ -152,6 +152,7 @@ public final class SettingsTest {
                   && Settings.resolutionIndex(2) == 0 && Settings.resolutionIndex(0) == 2,
               "the resolution's segments are 2x, Panel, 3DS left to right");
         check(Settings.RESOLUTIONS[Settings.step(Settings.resolutionIndex(2), 3, 1, true)] == 1
+                  && Settings.RESOLUTIONS[Settings.step(Settings.resolutionIndex(1), 3, 1, true)] == 0
                   && Settings.RESOLUTIONS[Settings.step(Settings.resolutionIndex(0), 3, 1, true)] == 2,
               "A steps the resolution 2x, Panel, 3DS, 2x as the old button did");
         check(Settings.sensStep(100, 1) == 105 && Settings.sensStep(100, -1) == 95

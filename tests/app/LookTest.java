@@ -49,6 +49,13 @@ public final class LookTest {
                 final int focused = Look.over(Look.ACCENT_TINT, bg);
                 atLeast(Look.contrast(Look.TEXT, focused), 4.5, "TEXT on a focused row, " + on);
                 atLeast(Look.contrast(Look.DIM, focused), 4.5, "DIM on a focused row, " + on);
+                // The chosen segment (its tint) and the invert's arrows (ACCENT_DARK), also on a
+                // focused row.
+                for (int under : new int[] {bg, focused}) {
+                    final String where = (under == bg ? "" : "a focused row, ") + on;
+                    atLeast(Look.contrast(Look.ACCENT_DARK, Look.over(Look.alpha(Look.ACCENT, 0.10), under)), 4.5,
+                            "a chosen segment's text, " + where);
+                }
                 // The refusal's box on the card.
                 final int alert = Look.over(Look.RED_FILL, bg);
                 atLeast(Look.contrast(Look.RED, alert), 4.5, "RED in the refusal's box, " + on);

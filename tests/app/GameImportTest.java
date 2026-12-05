@@ -31,6 +31,8 @@ public final class GameImportTest {
             for (boolean de : new boolean[] {false, true})
                 System.out.println((de ? "de" : "en") + "\trejected_title\t"
                                    + GameImport.refusalTitle("verif", de) + "\t");
+            // The kinds titled as the ROM's refusal, for the comparison with gui.py's kinds.
+            System.out.println("-\trom_kinds\t" + String.join(" ", GameImport.ROM_KINDS) + "\t");
             return;
         }
         final List<String> roms = GameImport.roms(new String[] {"saves", "b.3DS", "a.cci",
