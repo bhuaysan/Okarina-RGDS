@@ -95,6 +95,12 @@ add_executable(material-judge tools/material-judge.cpp)
 target_link_libraries(material-judge PRIVATE pica)
 target_compile_options(material-judge PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 set_target_properties(material-judge PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+# ctxb-decode: one RomFS .ctxb texture to raw RGBA through runtime/pica's decoder, for
+# tools/extract-ui-assets.py (HUD and menu textures for upscaling). No GL.
+add_executable(ctxb-decode tools/ctxb-decode.cpp)
+target_link_libraries(ctxb-decode PRIVATE pica)
+target_compile_options(ctxb-decode PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(ctxb-decode PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 # pica-live (round 078-b): the boundary's reader on the host, the app's loop without a window.
 add_executable(pica-live runtime/pica/replay/live.cpp runtime/pica/replay/replay.cpp)
 target_link_libraries(pica-live PRIVATE pica_gl)

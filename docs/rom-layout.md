@@ -368,6 +368,13 @@ Asset notes for later milestones:
   (`CmbVShader.shbin` 3144 B, `profile.shbin` 664 B), both starting with `DVLB`.
   These are static, so they get AOT-translated to GLSL at import time — the
   single biggest GPU-side win.
+* `*.ctxb` — one PICA texture each, all 576 of them HUD, menu, map-screen, message and
+  title textures (`/menu`, `/menu/map`, `/misc`, `/message`, `/ending`; the menu atlases once per
+  language under `/menu/NN_LANG/`). Header and format map: `tools/ctxb-decode.cpp`. Formats on
+  this dump: RGBA4 354, ETC1A4 155, ETC1 30, RGBA8 14, RGB565 14, RGBA5551 6, IA8 3.
+  `python3 tools/extract-ui-assets.py <rom.cci>` writes them as PNGs to `build/assets/ui/`
+  (one language by default, `--all-langs` for all) with a `manifest.json` (path, sha256, size,
+  format) — the starting point for upscaled HUD textures.
 * `*.zsi` (724) and `*.ctxb` (576) dominate by count; `*.moflex` (136) under
   `/misc/hint/movie` plus the exheader's `Mobiclip Debocker/Dec/Demuxer` strings
   mean cutscene video is Mobiclip — a separate subsystem (risk R3).
