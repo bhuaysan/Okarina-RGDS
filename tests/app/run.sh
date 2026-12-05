@@ -159,12 +159,12 @@ fi
 VJ=$FIX/app-volume; rm -rf "$VJ"; mkdir -p "$VJ"
 if javac --release 11 -Xlint:-options -d "$VJ" app/src/dev/oot3dnative/app/Volume.java tests/app/VolumeTest.java >"$VJ/javac.txt" 2>&1 &&
    java -cp "$VJ" dev.oot3dnative.app.VolumeTest >"$VJ/run.txt" 2>&1 && [ "$(tail -n 1 "$VJ/run.txt")" = "PASS volume" ]; then
-  echo "ok:   the volume keys: UP/DOWN (not MUTE) step once per press, never on release or another key, a held key at most once per REPEAT_MS, a refused step up (VolumeTest)"
+  echo "ok:   the volume keys: UP/DOWN (not MUTE) step once per press, never on release or another key, a held key at most once per REPEAT_MS, a refused step up, the panel once per press, held or not (VolumeTest)"
 else
   echo "FAIL: VolumeTest:"; cat "$VJ/javac.txt" "$VJ/run.txt" 2>/dev/null | sed 's/^/      /' | tail -n 12; fail=1
 fi
 if sh tests/app/check-volume-keys.sh 2>&1 | tee "$VJ/check.txt" | grep -qx 'VOLUME KEYS CHECK: PASS'; then
-  echo "ok:   Main takes the volume keys before the guest's buttons and Android and steps STREAM_MUSIC with flags 0 off the UI thread; the panel only for a refused step up (check-volume-keys.sh)"
+  echo "ok:   Main takes the volume keys before the guest's buttons and Android and steps STREAM_MUSIC with flags 0 off the UI thread, reading the volume before and after; the panel only for a refused step up, once per press, then returning (check-volume-keys.sh)"
 else
   echo "FAIL: the volume keys' source check:"; sed 's/^/      /' "$VJ/check.txt"; fail=1
 fi

@@ -1,7 +1,8 @@
 // Host test of app/src/dev/oot3dnative/app/Volume.java (ROADMAP item 142): which key events step
 // the music volume. A press steps once, a release and other keys never, a held key's repeats at
 // most once per Volume.REPEAT_MS. Run by tests/app/run.sh; last line "PASS volume" or the first
-// failures and exit 1. Also when a step up counts as refused (Main asks again with the panel).
+// failures and exit 1. Also when a step up counts as refused and whether it asks again with the
+// panel (once per press).
 package dev.oot3dnative.app;
 
 public final class VolumeTest {
@@ -67,6 +68,15 @@ public final class VolumeTest {
         check(!Volume.refused(1, 15, 15, 15), "a step up at the maximum is refused");
         check(!Volume.refused(-1, 0, 0, 15), "a step down at 0 is refused");
         check(!Volume.refused(1, 4, 5, 15), "a step up that moved is refused");
+        // The panel for a refused step, once per press (Main keeps the last asked down time): a
+        // hold that starts below the safe level and is refused on a repeat asks once; its later
+        // repeats do not; the next press asks again.
+        long asked = Long.MIN_VALUE;
+        final long hold = 5000, next = 9000;
+        check(Volume.askWithPanel(hold, asked), "a hold refused first on a repeat does not ask");
+        asked = hold;
+        check(!Volume.askWithPanel(hold, asked), "a later repeat of the same hold asks again");
+        check(Volume.askWithPanel(next, asked), "the next press does not ask");
 
         if (failures > 0) {
             System.out.println(failures + " failures");

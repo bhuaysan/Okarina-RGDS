@@ -52,4 +52,12 @@ final class Volume {
     static boolean refused(int step, int before, int after, int max) {
         return step > 0 && after == before && after < max;
     }
+
+    // Whether a refused step asks again with the panel: once per press, held or not. A key's
+    // repeats share its press's down time (KeyEvent.getDownTime), so a hold that reaches the safe
+    // level on a repeat still asks once, and its later repeats (4 a second at REPEAT_MS) do not
+    // draw the panel again; the next press asks again.
+    static boolean askWithPanel(long downTime, long lastAskedDownTime) {
+        return downTime != lastAskedDownTime;
+    }
 }

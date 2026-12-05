@@ -549,7 +549,7 @@ public final class Main extends Activity {
         if (Volume.isVolumeKey(e.getKeyCode())) {
             final int s = volume.step(e.getKeyCode(), e.getAction(), e.getRepeatCount(),
                                       e.getEventTime());
-            if (s != 0) stepVolume(s);
+            if (s != 0) stepVolume(s, e.getDownTime());
             return true;
         }
         return Input.key(e) || super.dispatchKeyEvent(e);
@@ -561,8 +561,11 @@ public final class Main extends Activity {
     // buttons (Input.key), which arrive on the UI thread.
     private HandlerThread volumeThread;
     private Handler volumeHandler;
+    // The down time of the press whose refused step last asked with the panel; read and written on
+    // the volume thread only.
+    private long lastAskedDown = Long.MIN_VALUE;
 
-    private void stepVolume(int s) {
+    private void stepVolume(int s, long downTime) {
         final AudioManager am = getSystemService(AudioManager.class);
         if (am == null) return;
         if (volumeHandler == null) {
@@ -578,9 +581,15 @@ public final class Main extends Activity {
             final int after = am.getStreamVolume(m);
             final int max = am.getStreamMaxVolume(m);
             if (Volume.refused(s, before, after, max)) {
+                if (Volume.askWithPanel(downTime, lastAskedDown)) {
+                    lastAskedDown = downTime;
+                    Log.i(TAG, "volume: music " + after + "/" + max
+                               + " up refused (safe level?), asked again with the panel");
+                    am.adjustStreamVolume(m, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI);
+                    return;
+                }
                 Log.i(TAG, "volume: music " + after + "/" + max
-                           + " up refused (safe level?), asked again with the panel");
-                am.adjustStreamVolume(m, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI);
+                           + " up refused (safe level?), this press asked already");
                 return;
             }
             Log.i(TAG, "volume: music " + after + "/" + max + " (" + (s > 0 ? "up" : "down")
