@@ -110,7 +110,7 @@ this (2026-12-05, option B) over a fixed public key and an in-app export.
 
 ## The second way: the import on the RG DS (ROADMAP D51, item 144)
 
-Planned (owner 2026-12-05), nothing built yet. Beside this builder, a player can install one
+Planned (owner 2026-12-05); slice 3 built, see "Slice 3 built" below. Beside this builder, a player can install one
 shell APK and import their own decrypted ROM on the RG DS itself, with no computer tool. The
 builder stays; both ways are one app and one template.
 
@@ -134,6 +134,36 @@ builder stays; both ways are one app and one template.
   built APKs only).
 - **Not done here.** Nothing is built on the device: no zip, no signing, no package install.
   Publishing the shell is H17's question, as for the AppImage.
+
+## Slice 3 built (item 144, the import on the RG DS)
+
+- **Which way runs** (`Main.java`): the extras (`image`, `romfs`) > `assets/game/` > `files/game/`
+  > the import screen. Only the package `dev.oot3dnative.game` imports; the developer build
+  `dev.oot3dnative.app` keeps its extras and `push-game.sh`.
+- **`files/game/`** holds `romfs.bin` (the RomFS's level 3, the range `romfs-range` prints),
+  `code.elf` and `stamp` (`GameImport.stampFor`: romfs.bin's size, code.elf's size and CRC-32),
+  written last, synced and renamed; without a matching stamp nothing there counts and the screen
+  shows. The guest reads `--romfs <files>/game/romfs.bin:0:<size>`; `app.cpp` takes exactly that
+  (`app/jni/game_romfs.h`), never beside an image, romfs or the APK's RomFS, and the image is
+  `<files>/game/code.elf`.
+- **The screen** (lower panel, touch and gamepad: the d-pad moves the focus, A presses it or the
+  screen's default button, never Cancel): the ROMs (`.cci`/`.3ds`) in `OoT3D-Native/` through item
+  140's all files access, no picker (spike S27); none: one sentence where the file goes and
+  "Search again"; one: imported at once; several: the player picks. Progress by the bytes hashed;
+  a refusal with `gui.py`'s two lines for its kind, English or German by the system language
+  (the app's own second line for `unreadable`, which shows why, and `encrypted`, which has no
+  picker; own words for `write` and `stopped`); at the end that the ROM may be deleted, and Play.
+  500 MB free are checked first.
+- **The import** (`romcore::import_romfs`, `app/jni/import.cpp`): one pass over the ROM, rom.py's
+  header checks, the ExeFS and superblocks, then the hash tree; level 3 is written to
+  `romfs.bin.part` in runs of up to 1 MiB, each only once all its blocks matched; then
+  `code.elf.part`; both synced, renamed, the directory synced. A refusal, a stop (Cancel, or the
+  activity's end) or a failed write leaves none of the four files. A stop names its import, so a
+  gone activity's stop cannot end the next one's. `romtool import <rom> --out DIR` runs the same
+  from a shell. A refusal's detail is cut before any `expected <hex>` (no ROM bytes in logs).
+- **Saves**: an imported game counts as packaged for item 140 (`OoT3D-Native/saves`, `states`).
+- Not here: the settings screen (slice 4; until then `Settings.java`'s defaults), the signed shell
+  (slice 5), item 141's list.
 
 ## Slices
 
