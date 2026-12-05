@@ -110,3 +110,44 @@ def build(rom_path: Path, out: Path, template: Path, romtool: Path, settings: Se
         tmp.unlink(missing_ok=True)
         raise
     return Result(out, key_file, made, out.stat().st_size)
+
+
+def shell(template: Path, out: Path, key_dir: Path | None = None,
+          log: Callable[[str], None] = print) -> Result:
+    """The release shell (ROADMAP item 144 slice 5, D51): the template as it is, signed with the
+    key in key_dir, so it installs and imports the player's ROM on the device. Nothing is added:
+    the shell carries no game data and no settings (the device's settings screen writes them).
+
+    The key must exist already: the shell's signer is the project's key, which every later shell
+    must carry for an update, so a missing key is refused rather than a new one made. The output
+    is written beside its place and renamed when signed, as a build's is."""
+    template, out = Path(template), Path(out)
+    if out.is_dir():
+        raise apk.ApkError(f"the output {out} is a directory: give the APK's file name")
+    key_path = (key_dir or keys.config_dir()) / keys.KEY_FILE
+    for what, p in (("the template", template), ("the signing key", key_path)):
+        if out.exists() and p.exists() and os.path.samefile(p, out):
+            raise apk.ApkError(f"the output would overwrite {what}")
+    key, cert, key_file = keys.load(key_dir)
+    apk.check_template(template).close()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{out.name}.", suffix=".tmp", dir=out.parent)
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "r+b") as f:
+            fd = -1
+            with open(template, "rb") as src:
+                while b := src.read(1 << 20):
+                    f.write(b)
+            log("signing (APK Signature Scheme v2)")
+            sign.sign_in_place(f, key, cert)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, out)
+    except BaseException:
+        if fd != -1:
+            os.close(fd)
+        tmp.unlink(missing_ok=True)
+        raise
+    return Result(out, key_file, False, out.stat().st_size)

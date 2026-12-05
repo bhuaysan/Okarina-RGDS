@@ -2,6 +2,8 @@
 # Host test of the APK template and the hand-built player's APK (ROADMAP item 138, docs/builder.md):
 #  1. app/build.sh --template makes an APK with the release package, not debuggable, with
 #     assets/template.json naming that package, without the synthetic program, unsigned, aligned;
+#  1b. oot3d-builder shell signs it as the release shell (a key made for the check), which
+#     apksigner verifies and zipalign -c passes;
 #  2. tests/app/hand-build-apk.sh makes from it, with synthetic game data (never ROM bytes), an APK
 #     that apksigner verifies, with romfs.bin STORED at a 4-byte aligned data offset, code.elf and
 #     settings.properties inside, the template's entries kept (the screens' stone included) and the
@@ -65,7 +67,7 @@ grep -q "lib/arm64-v8a/liboot3d.so" "$OUT/template.list" || fail "the template h
 grep -q "classes.dex" "$OUT/template.list" || fail "the template has no classes.dex"
 if grep -q "META-INF" "$OUT/template.list"; then fail "the template is signed (META-INF)"; fi
 unzip -p "$TPL" assets/template.json >"$OUT/template.json" 2>/dev/null || fail "the template has no assets/template.json"
-[ "$(cat "$OUT/template.json")" = '{"template": 2, "package": "dev.oot3dnative.game", "versionCode": 1, "icon": "res/mipmap-mdpi-v4/ic_launcher.png"}' ] ||
+[ "$(cat "$OUT/template.json")" = '{"template": 3, "package": "dev.oot3dnative.game", "versionCode": 1, "icon": "res/mipmap-mdpi-v4/ic_launcher.png"}' ] ||
   fail "assets/template.json is not the expected line: $(cat "$OUT/template.json")"
 "$BT/zipalign" -c -p 4 "$TPL" || fail "the template is not zipaligned"
 # The app's own screens' background (docs/builder.md "The look on the device"): the committed
@@ -75,6 +77,21 @@ cmp -s "$OUT/stone-light.jpg" app/ui/stone-light.jpg || fail "the template's sto
 # The developer manifest stays what it was: its package, debuggable, the relative activity name.
 grep -q 'package="dev.oot3dnative.app"' app/AndroidManifest.xml && grep -q 'android:debuggable="true"' app/AndroidManifest.xml &&
   grep -q 'android:name=".Main"' app/AndroidManifest.xml || fail "app/AndroidManifest.xml (the developer build) was changed"
+
+# --- 1b. the release shell (item 144 slice 5): the template signed as it is, here with a key made
+# for this check (never the owner's); it verifies, stays aligned and is the same package.
+SK=$OUT/shell-keys
+rm -rf "$SK"; mkdir -p "$SK"
+PYTHONPATH=builder python3 -c "import sys; from pathlib import Path; from oot3d_builder import keys; keys.load_or_create(Path(sys.argv[1]))" "$SK" ||
+  fail "no key for the shell check (python3 cryptography)"
+python3 builder/oot3d-builder shell --template "$TPL" --out "$OUT/shell.apk" --key-dir "$SK" >"$OUT/shell.txt" 2>&1 ||
+  { sed 's/^/      /' "$OUT/shell.txt"; fail "oot3d-builder shell failed on the template"; }
+grep -q "^SHELL: PASS $OUT/shell.apk" "$OUT/shell.txt" || fail "oot3d-builder shell did not print its verdict"
+"$BT/apksigner" verify --verbose "$OUT/shell.apk" >"$OUT/shell-verify.txt" 2>&1 || fail "apksigner verify fails on the shell"
+grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" "$OUT/shell-verify.txt" || fail "the shell has no v2 signature"
+"$BT/zipalign" -c -p 4 "$OUT/shell.apk" || fail "the shell is not zipaligned"
+"$BT/aapt2" dump badging "$OUT/shell.apk" | head -n 1 | grep -q "^package: name='dev.oot3dnative.game'" ||
+  fail "the shell's package is not dev.oot3dnative.game"
 
 # --- 2. the hand-built player's APK ----------------------------------------------------------
 G=$OUT/game

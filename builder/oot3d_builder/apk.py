@@ -26,7 +26,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Callable
 
-TEMPLATE_FORMAT = 2
+# Format 3 (ROADMAP item 144 slice 5): the template may also be the release shell, the same zip
+# signed with the project's key (APK Signature Scheme v2, `oot3d-builder shell`). Its signing
+# block sits between the last entry and the central directory; entries are copied from their
+# local headers, so the block is never copied and the build signs with the player's key alone.
+# Format 2 had no import screen (slice 3) and no settings screen (slice 4).
+TEMPLATE_FORMAT = 3
 TEMPLATE_PACKAGE = "dev.oot3dnative.game"
 SETTINGS_NAME = "assets/settings.properties"
 ELF_NAME = "assets/game/code.elf"

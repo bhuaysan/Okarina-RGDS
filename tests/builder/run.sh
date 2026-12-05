@@ -118,7 +118,7 @@ refuse "another title is refused" "only CTR-P-AQEE Rev 1 is supported" "$B/forei
 refuse "another revision is refused" "title version 0" "$B/rev0.cci"
 refuse "a dump romtool verif fails is refused" "romtool verif refused" "$B/badmerkle.cci"
 refuse "a file that is no card image is refused" "no NCSD header" "$B/template.apk"
-refuse "a template of the old format is refused" "template format 1" "$B/aqee.cci" --template "$B/template-v1.apk"
+refuse "a template of the old format is refused" "template format 2" "$B/aqee.cci" --template "$B/template-v2.apk"
 refuse "a template naming no icon of its own is refused" "names no launcher icon" "$B/aqee.cci" --template "$B/template-noicon.apk"
 refuse "a template of another package is refused" "is not dev.oot3dnative.game" "$B/aqee.cci" --template "$B/template-pkg.apk"
 refuse "a template with game data is refused" "already holds assets/game/romfs.bin" "$B/aqee.cci" --template "$B/template-game.apk"
@@ -201,6 +201,62 @@ if python3 tests/builder/sign_falsify.py "$B/falsify" $AZ >"$B/falsify.txt" 2>&1
 else
   echo "FAIL: the signer's falsification:"; sed 's/^/      /' "$B/falsify.txt"; fail=1
 fi
+
+# (6b) The release shell (ROADMAP item 144 slice 5): `oot3d-builder shell` signs the template as
+# it is with the existing key; the builder takes the signed shell as its template and drops the
+# shell's signing block, so a build from it is the build from the unsigned template, byte for byte.
+shell() { python3 "$BUILDER/oot3d-builder" shell "$@"; }
+expect 0 "the shell from the template passes" shell --template "$B/template.apk" --out "$B/out/shell.apk" --key-dir "$KEYS"
+case "$LAST_OUT" in *"SHELL: PASS"*) ;; *) echo "FAIL: the shell did not print its verdict: $LAST_OUT"; fail=1 ;; esac
+if [ "$have_sdk" -eq 1 ]; then
+  if "$BT/apksigner" verify -v --min-sdk-version 26 --print-certs "$B/out/shell.apk" >"$B/vs.txt" 2>&1 &&
+     grep -q 'Verified using v2 scheme (APK Signature Scheme v2): true' "$B/vs.txt" &&
+     "$BT/apksigner" verify --min-sdk-version 26 --print-certs "$B/out/a.apk" >"$B/va.txt" 2>&1 &&
+     [ "$(grep 'certificate SHA-256 digest' "$B/vs.txt")" = "$(grep 'certificate SHA-256 digest' "$B/va.txt")" ] &&
+     [ -n "$(grep 'certificate SHA-256 digest' "$B/vs.txt")" ]; then
+    echo "ok:   the shell: apksigner verify (v2) passes, its signer is the builds' key"
+  else
+    echo "FAIL: the shell's signature:"; sed 's/^/      /' "$B/vs.txt"; fail=1
+  fi
+fi
+if python3 - "$B/template.apk" "$B/out/shell.apk" <<'PY' >"$B/shell-entries.txt" 2>&1
+import sys, zipfile
+t, s = zipfile.ZipFile(sys.argv[1]), zipfile.ZipFile(sys.argv[2])
+tb = open(sys.argv[1], "rb").read()
+sb = open(sys.argv[2], "rb").read()
+assert [i.filename for i in t.infolist()] == [i.filename for i in s.infolist()]
+for i in t.infolist():
+    assert t.read(i.filename) == s.read(i.filename), i.filename
+# The entries' bytes are the template's from the first byte to its central directory.
+end = int.from_bytes(tb[-22 + 16:-22 + 20], "little")
+assert sb[:end] == tb[:end], "the entries moved"
+assert sb[end:end + 8] != b"" and b"APK Sig Block 42" in sb[end:], "no signing block after the entries"
+print("PASS")
+PY
+then echo "ok:   the shell holds the template's entries byte for byte, then the signing block"
+else echo "FAIL: the shell's entries:"; sed 's/^/      /' "$B/shell-entries.txt"; fail=1; fi
+expect 0 "a build from the shell as its template passes" python3 "$BUILDER/oot3d-builder" build \
+  --rom "$B/aqee.cci" --out "$B/out/from-shell.apk" --template "$B/out/shell.apk" --romtool "$ROMTOOL" --key-dir "$KEYS"
+cmp -s "$B/out/a.apk" "$B/out/from-shell.apk" &&
+  echo "ok:   a build from the shell equals the build from the unsigned template, byte for byte (the shell's signature is not copied)" ||
+  { echo "FAIL: a build from the shell differs from the build from the template"; fail=1; }
+verify "build from the shell" "$B/out/from-shell.apk"
+shell_refuse() { # shell_refuse <label> <text> [args...]: exit 1, names it, the older file kept
+  label=$1; text=$2; shift 2
+  expect 1 "$label" shell --out "$B/out/keep.apk" "$@"
+  case "$LAST_OUT" in
+    *"$text"*"SHELL: FAIL"*) echo "ok:   $label: names it ($text)" ;;
+    *) echo "FAIL: $label: no \"$text\" in: $LAST_OUT"; fail=1 ;;
+  esac
+  [ "$(cat "$B/out/keep.apk")" = "older file" ] || { echo "FAIL: $label: the older file at the output changed"; fail=1; }
+}
+shell_refuse "a shell without a key is refused, no key made" "no signing key" --template "$B/template.apk" --key-dir "$B/nokeys"
+[ ! -e "$B/nokeys/signing-key.pem" ] && echo "ok:   the refused shell made no key" || { echo "FAIL: the shell made a key"; fail=1; }
+shell_refuse "a shell of a signed shell is refused" "already signed" --template "$B/out/shell.apk" --key-dir "$KEYS"
+shell_refuse "a shell of the old template format is refused" "template format 2" --template "$B/template-v2.apk" --key-dir "$KEYS"
+shell_refuse "a shell of a template with game data is refused" "already holds assets/game/romfs.bin" --template "$B/template-game.apk" --key-dir "$KEYS"
+left=$(find "$B/out" -name '*.tmp' | wc -l)
+[ "$left" -eq 0 ] || { echo "FAIL: the shell left $left temporary files"; fail=1; }
 
 # (7) The core as the window uses it (tests/builder/core_check.py): each refusal's kind, the
 # build's progress from 0 to 1, a cancel at any point keeps the older output.

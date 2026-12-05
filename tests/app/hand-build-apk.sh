@@ -17,9 +17,9 @@ SDK=${ANDROID_SDK:-/home/ben/Tools/android-sdk}
 BT=$SDK/build-tools/35.0.0
 KS=${DEBUG_KEYSTORE:-$HOME/.android/debug.keystore}
 [ -f "$KS" ] || { echo "HAND BUILD: FAIL no debug keystore at $KS (sh app/build.sh creates it)"; exit 1; }
-# A template must say what it is: assets/template.json with "template": 2.
-unzip -p "$TPL" assets/template.json | grep -q '"template": *2[,}]' ||
-  { echo "HAND BUILD: FAIL $TPL has no assets/template.json of format 2"; exit 1; }
+# A template must say what it is: assets/template.json with "template": 3.
+unzip -p "$TPL" assets/template.json | grep -q '"template": *3[,}]' ||
+  { echo "HAND BUILD: FAIL $TPL has no assets/template.json of format 3"; exit 1; }
 OUTDIR=$(dirname "$OUT")
 mkdir -p "$OUTDIR"
 OUTDIR=$(cd "$OUTDIR" && pwd)
