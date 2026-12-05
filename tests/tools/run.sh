@@ -828,6 +828,17 @@ else
   echo "FAIL: the material sweep check:"; sed 's/^/      /' "$FIX/material-sweep.txt" | tail -n 12; fail=1
 fi
 
+# --- tools/ctxb-decode.cpp + tools/extract-ui-assets.py (tests/tools/ctxb-decode-check.py) ------
+# Synthetic .ctxb files: texel values and tiled order through the renderer's decoder, the game's
+# format map (a pair it does not list, or a size that is not one level, is refused), and the driver
+# keeping ROM-derived output under build/.
+if python3 tests/tools/ctxb-decode-check.py "$FIX/ctxb-decode" >"$FIX/ctxb-decode.txt" 2>&1 &&
+   tail -n 1 "$FIX/ctxb-decode.txt" | grep -q '^CTXB DECODE CHECK: PASS [0-9]* cases$'; then
+  echo "ok:   tools/ctxb-decode: $(tail -n 1 "$FIX/ctxb-decode.txt" | sed 's/.*PASS //')"
+else
+  echo "FAIL: the ctxb decode check:"; sed 's/^/      /' "$FIX/ctxb-decode.txt" | tail -n 12; fail=1
+fi
+
 # tools/loop/start.sh against a fake tmux: a package dir with a space and a dot starts one session
 # named oot-loop-<name with both turned into ->, running loop.py on that package (the first version's
 # `tr` range '_-\n' was invalid and ended the script before tmux).
