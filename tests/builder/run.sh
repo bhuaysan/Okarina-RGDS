@@ -209,4 +209,15 @@ if python3 tests/builder/core_check.py "$BUILDER" "$B" "$ROMTOOL" "$B/core" >"$B
 else
   echo "FAIL: the core check:"; sed 's/^/      /' "$B/core.txt"; fail=1
 fi
+# (8) The window (tests/builder/gui_check.py, offscreen): every state, the refusals' words, the
+# locked inputs and the settings snapshot, the key panel until a backup, a failure after the key,
+# cancel and close during a build, Install over USB through a fake adb. Without PySide6 the
+# window cannot be judged: the area fails rather than pass on less.
+if ! python3 -c "import PySide6" 2>/dev/null; then
+  echo "FAIL: no PySide6 for python3: the window cannot be judged (pip install PySide6)"; fail=1
+elif python3 tests/builder/gui_check.py "$BUILDER" "$B" "$ROMTOOL" "$B/gui" >"$B/gui.txt" 2>&1 && grep -qx 'GUI CHECK: PASS' "$B/gui.txt"; then
+  sed -n 's/^ok:   /ok:   window: /p' "$B/gui.txt"
+else
+  echo "FAIL: the window's check:"; sed 's/^/      /' "$B/gui.txt"; fail=1
+fi
 area_done builder
