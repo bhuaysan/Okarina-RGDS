@@ -82,6 +82,17 @@ def _load(path: Path) -> tuple[rsa.RSAPrivateKey, bytes]:
     return key, cert.public_bytes(der)
 
 
+def load(directory: Path | None = None) -> tuple[rsa.RSAPrivateKey, bytes, Path]:
+    """(key, certificate DER, the file) of an existing key; a missing one is refused, never made
+    (the release shell's signer must stay the same, ROADMAP item 144)."""
+    path = (directory or config_dir()) / KEY_FILE
+    if not os.path.lexists(path):
+        raise KeyFileError(f"no signing key at {path}: the shell is signed with an existing key "
+                           "(a build makes one), never with a new one")
+    key, cert = _load(path)
+    return key, cert, path
+
+
 def load_or_create(directory: Path | None = None) -> tuple[rsa.RSAPrivateKey, bytes, Path, bool]:
     """(key, certificate DER, the file, whether it was made now)."""
     d = directory or config_dir()

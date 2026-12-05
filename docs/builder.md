@@ -60,7 +60,8 @@ rom.cci  ─► romtool verif / elf / romfs-range ─► assets/game/code.elf   
 
 ## What changes in the app
 
-- `app/build.sh --template <out>` builds the release shell: package `dev.oot3dnative.game` (the
+- `app/build.sh --template <out>` builds the template (signed as it is, it is item 144's release
+  shell: "Slice 5 built"): package `dev.oot3dnative.game` (the
   developer build `dev.oot3dnative.app` and the owner's saves in it stay as they are), not
   debuggable, without the synthetic program, unsigned, with its version in `assets/template.json`
   so the builder can refuse a template it does not know.
@@ -110,7 +111,7 @@ this (2026-12-05, option B) over a fixed public key and an in-app export.
 
 ## The second way: the import on the RG DS (ROADMAP D51, item 144)
 
-Planned (owner 2026-12-05); slices 3 and 4 built, see "Slice 3 built" and "Slice 4 built" below. Beside this builder, a player can install one
+Planned (owner 2026-12-05); slices 3 to 5 built, see "Slice 3 built", "Slice 4 built" and "Slice 5 built" below. Beside this builder, a player can install one
 shell APK and import their own decrypted ROM on the RG DS itself, with no computer tool. The
 builder stays; both ways are one app and one template.
 
@@ -210,6 +211,34 @@ builder window's, nothing of the game's menus.
 - **On the RG DS** (2026-12-05, build/accept/design/): every state of both screens in English and
   German (the app's language per app, `cmd locale set-app-locales`), the gamepad and touch paths
   of the settings, a builder APK's read-only screen, two imports of the test ROM (7.8 s, 8.8 s).
+
+## Slice 5 built (item 144, the release shell)
+
+- **One file, two uses.** `oot3d-builder shell --out <shell.apk> [--template T] [--key-dir D]`
+  signs the template as it is (APK Signature Scheme v2, `sign.sign_in_place`), nothing added: a
+  player installs it and imports the ROM on the device (slice 3). The same shell is a template the
+  builder takes: entries are copied from their local headers, so the shell's signing block is
+  dropped and a build from the shell equals, byte for byte, the build from the unsigned template.
+- **The key.** The shell is signed with the key in the builder's config directory (the owner's,
+  `~/.config/oot3d-builder/signing-key.pem`): a missing key is refused, never made, because every
+  later shell must carry the same signer to install as an update. A built APK of the owner's
+  therefore has the shell's signer too; a player's builds have their own key, so a player moving
+  between the ways uninstalls first (the saves stay, item 140).
+- **Template format 3** (`assets/template.json`): the template may come signed as the shell; the
+  builder refuses format 2 (no import, no settings screen). `app/build.sh --template
+  [--version-code N] <dir>`: N (default 1) is the APK's versionCode, which a shell replacing an
+  installed one needs at least as high.
+- **Tests.** `tests/builder` (the shell verifies with the builds' signer and holds the template's
+  entries byte for byte, then the block; a build from it equals the template's; no key, an
+  already signed shell, format 2 and game data refused, the older output kept);
+  `tests/app/check-template.sh` signs the real template with a key made for the check.
+- **On the RG DS** (2026-12-05, `build/accept/s144-5/`): the shell (versionCode 2, the owner's
+  key) installed fresh with no extras, imported the ROM at once with progress (7.8 s), title on
+  both panels, `village.input` into the village with a new save in `OoT3D-Native/saves`; the shell
+  of versionCode 3 installed as an update (same signer): no import, the save unchanged; the game
+  started after the ROM was deleted; the builder's APK from the new template (and the same bytes
+  from the shell as template) verified, installed and played without the import (`romfs apk`).
+- Not here: publishing the shell (H17).
 
 ## Slices
 

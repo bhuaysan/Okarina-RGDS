@@ -128,11 +128,8 @@ def shell(template: Path, out: Path, key_dir: Path | None = None,
     for what, p in (("the template", template), ("the signing key", key_path)):
         if out.exists() and p.exists() and os.path.samefile(p, out):
             raise apk.ApkError(f"the output would overwrite {what}")
-    if not os.path.lexists(key_path):
-        raise keys.KeyFileError(f"no signing key at {key_path}: the shell is signed with an "
-                                "existing key (a build makes one), never with a new one")
+    key, cert, key_file = keys.load(key_dir)
     apk.check_template(template).close()
-    key, cert, key_file, _ = keys.load_or_create(key_dir)
     out.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{out.name}.", suffix=".tmp", dir=out.parent)
     tmp = Path(tmp_name)

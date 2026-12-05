@@ -28,7 +28,9 @@ if [ "${1:-}" = --template ]; then
     esac
   fi
 fi
-OUT=${1:?usage: app/build.sh [--template] <out-dir>}
+OUT=${1:?usage: app/build.sh [--template [--version-code N]] <out-dir>}
+# Nothing after the out-dir: a --version-code there would be dropped and the build still pass.
+[ $# -eq 1 ] || { echo "usage: app/build.sh [--template [--version-code N]] <out-dir> (nothing after it)"; exit 2; }
 # The template's format (assets/template.json "template": what the builder may expect inside) and
 # its version code; the builder refuses a template whose number it does not know. Format 3: the
 # template may come signed as the release shell (builder/oot3d_builder/apk.py).
