@@ -78,6 +78,10 @@ ok(w.state == "empty" and w.build_btn.isVisible() and not w.build_btn.isEnabled(
    "without a ROM Build APK is shown and disabled")
 ok(w.foot_note.text() == EN["footer"], "the footer says the builder ships no game data")
 shot(w, "1-empty")
+# The stone shows through the panels: the window's background is not one flat colour.
+img = w.grab().toImage()
+tones = {img.pixel(x, y) for x in range(20, 360, 7) for y in range(560, 600, 3)}
+ok(len(tones) > 40, f"the stone shows through the left panel ({len(tones)} tones in a patch)")
 
 # (2) Each refusal in its own words, checked on pick.
 titles = set()

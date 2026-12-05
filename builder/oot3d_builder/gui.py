@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QCom
                                QFileDialog, QFrame, QHBoxLayout, QLabel, QPlainTextEdit,
                                QProgressBar, QPushButton, QSlider, QVBoxLayout, QWidget)
 
-from . import apk, build, icon, keys, rom, sign
+from . import apk, build, icon, keys, rom, sign, stone
 from .settings import Settings, SettingsError
 
 GOLD, GOLD_LIGHT, TEXT, DIM, RED = "#C6A15B", "#E9D3A1", "#E8E4DA", "#9A968C", "#EFA28C"
@@ -215,11 +215,11 @@ T = {
 }
 
 STYLE = f"""
-QWidget#root {{ background: #0C0C0E; color: {TEXT}; font-size: 14px; }}
-QFrame#header, QFrame#footer {{ background: #070708; }}
+QWidget#root {{ color: {TEXT}; font-size: 14px; }}
+QFrame#header, QFrame#footer {{ background: rgba(0,0,0,115); }}
 QFrame#header {{ border-bottom: 1px solid rgba(198,161,91,56); }}
 QFrame#footer {{ border-top: 1px solid rgba(198,161,91,56); }}
-QFrame#inputs {{ background: #08080A; border-right: 1px solid rgba(198,161,91,31); }}
+QFrame#inputs {{ background: rgba(0,0,0,97); border-right: 1px solid rgba(198,161,91,31); }}
 QFrame#card {{ border: 1px solid rgba(198,161,91,82); }}
 QFrame#row {{ border-bottom: 1px solid rgba(232,228,218,18); }}
 QFrame#sub {{ border-left: 1px solid rgba(198,161,91,90); }}
@@ -240,7 +240,7 @@ QLabel#alertBody {{ color: #CFCAC0; }}
 QFrame#keyBox {{ border: 1px solid {GOLD}; background: rgba(198,161,91,20); }}
 QLabel#keyTitle {{ color: {GOLD_LIGHT}; font-size: 15px; font-weight: 600; }}
 QLabel#keyBody {{ color: #CFCAC0; font-size: 13px; }}
-QFrame#console {{ background: #050506; border: 1px solid rgba(232,228,218,20); }}
+QFrame#console {{ background: rgba(0,0,0,140); border: 1px solid rgba(232,228,218,20); }}
 QPlainTextEdit {{ background: transparent; border: 0; color: #B9B4A8; font-family: monospace;
                   font-size: 11px; }}
 QPushButton {{ font-size: 14px; height: 38px; padding: 0 18px; border-radius: 4px;
@@ -370,12 +370,21 @@ class Window(QWidget):
         self.bridge.cancelled.connect(self._on_cancelled)
         self.bridge.usb.connect(self._on_usb)
         self.setObjectName("root")
-        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.stone = stone.make()  # the background, painted under the panels (paintEvent)
         self.setStyleSheet(STYLE)
         self.setAcceptDrops(True)
         self.setMinimumSize(1000, 680)
         self._build_ui()
         self.render()
+
+    def paintEvent(self, _event) -> None:
+        # The stone covers the window, cut from its middle when the window is smaller.
+        p = QPainter(self)
+        src = self.stone.rect()
+        scale = max(self.width() / src.width(), self.height() / src.height(), 1.0)
+        w, h = self.width() / scale, self.height() / scale
+        p.drawPixmap(self.rect(), self.stone, QRectF((src.width() - w) / 2,
+                                                     (src.height() - h) / 2, w, h).toRect())
 
     # --- texts -----------------------------------------------------------------------------
     def t(self, key: str):
