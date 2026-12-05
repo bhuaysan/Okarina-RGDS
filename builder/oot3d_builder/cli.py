@@ -22,9 +22,9 @@ OWN_USE = ("The APK holds your game data: it is for your own use on your own dev
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="oot3d-builder",
                                 description="Build a playable APK for the Anbernic RG DS from your "
-                                            "own decrypted dump of Ocarina of Time 3D (USA, Rev 1).")
+                                            "own decrypted ROM of Ocarina of Time 3D (USA, Rev 1).")
     sub = p.add_subparsers(dest="command", required=True)
-    b = sub.add_parser("build", help="build a signed APK from a dump")
+    b = sub.add_parser("build", help="build a signed APK from a ROM")
     b.add_argument("--rom", required=True, type=Path, help="the decrypted card image (.cci / .3ds)")
     b.add_argument("--out", required=True, type=Path, help="the APK to write")
     b.add_argument("--template", type=Path, default=None,

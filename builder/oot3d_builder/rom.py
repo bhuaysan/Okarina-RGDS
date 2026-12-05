@@ -75,7 +75,7 @@ def check_header(path: Path) -> None:
         want = _read(f, ncch + 0x160, 0x20)
         exh = _read(f, ncch + 0x200, EXHEADER_HASHED)
         if hashlib.sha256(exh).digest() != want:
-            raise RomError("the dump is encrypted (or damaged): its extended header does not match "
+            raise RomError("the ROM is encrypted (or damaged): its extended header does not match "
                            "its hash. Dump the card again as a decrypted image")
         title_version = struct.unpack("<H", _read(f, 0x310, 2))[0]
         if title_version != TITLE_VERSION_REV1:
@@ -92,7 +92,7 @@ def _run(romtool: Path, *args: str) -> str:
         raise RomError(f"romtool {args[0]} did not finish in 10 minutes") from None
     if r.returncode != 0:
         tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-8:])
-        raise RomError(f"romtool {args[0]} refused the dump (exit {r.returncode}):\n{tail}")
+        raise RomError(f"romtool {args[0]} refused the ROM (exit {r.returncode}):\n{tail}")
     return r.stdout
 
 

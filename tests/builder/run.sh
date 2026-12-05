@@ -61,7 +61,7 @@ case "$LAST_OUT" in
   *) echo "FAIL: the first build did not report a new key: $LAST_OUT"; fail=1 ;;
 esac
 case "$LAST_OUT" in
-  *"launcher icon: the dump's own"*) echo "ok:   the build says it uses the dump's icon" ;;
+  *"launcher icon: the ROM's own"*) echo "ok:   the build says it uses the dump's icon" ;;
   *) echo "FAIL: the build did not report the dump's icon: $LAST_OUT"; fail=1 ;;
 esac
 check "default settings" "$B/out/a.apk" "$DEFAULTS" --cert-out "$B/cert-a.der" --icon rom
@@ -87,7 +87,7 @@ check "native, panel without the 1:1 HUD" "$B/out/c.apk" "native=1,lever=8,audio
 # A dump without an ExeFS icon: the build passes and keeps the template's placeholder.
 expect 0 "a dump without an icon builds" bld "$B/out/n.apk" "$B/aqee-noicon.cci"
 case "$LAST_OUT" in
-  *"launcher icon: the template's placeholder (the dump has no ExeFS icon)"*) echo "ok:   without an icon the build says it keeps the placeholder" ;;
+  *"launcher icon: the template's placeholder (the ROM has no ExeFS icon)"*) echo "ok:   without an icon the build says it keeps the placeholder" ;;
   *) echo "FAIL: no placeholder note: $LAST_OUT"; fail=1 ;;
 esac
 verify "build without an icon" "$B/out/n.apk"
@@ -127,7 +127,7 @@ refuse "a gyro sensitivity out of range is refused" "1-1000" "$B/aqee.cci" --gyr
 # The output never replaces an input: the dump, the template; a directory is not an output.
 cp "$B/aqee.cci" "$B/out/dump.cci"; cp "$B/template.apk" "$B/out/tpl.apk"
 expect 1 "the output naming the dump is refused" bld "$B/out/dump.cci" "$B/out/dump.cci"
-case "$LAST_OUT" in *"would overwrite the dump"*) ;; *) echo "FAIL: no \"would overwrite the dump\": $LAST_OUT"; fail=1 ;; esac
+case "$LAST_OUT" in *"would overwrite the ROM"*) ;; *) echo "FAIL: no \"would overwrite the ROM\": $LAST_OUT"; fail=1 ;; esac
 cmp -s "$B/aqee.cci" "$B/out/dump.cci" && echo "ok:   the dump is left byte for byte" || { echo "FAIL: the dump changed"; fail=1; }
 expect 1 "the output naming the template is refused" python3 "$BUILDER/oot3d-builder" build --rom "$B/aqee.cci" \
   --out "$B/out/tpl.apk" --template "$B/out/tpl.apk" --romtool "$ROMTOOL" --key-dir "$KEYS"

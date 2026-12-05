@@ -5,8 +5,8 @@ item 138 are briefed from; each slice updates it with what it actually built.
 
 ## Goal
 
-A player with their own decrypted dump of `CTR-P-AQEE` Rev 1 gets a playable APK for the RG DS
-without SDK, adb, Java or a terminal: open the builder, pick the dump, choose a few settings, press
+A player with their own decrypted ROM of `CTR-P-AQEE` Rev 1 gets a playable APK for the RG DS
+without SDK, adb, Java or a terminal: open the builder, pick the ROM, choose a few settings, press
 "Build APK", copy the file to the device, install it. Linux AppImage first; Mac and Windows follow
 from the same code (PyInstaller), a later queue item.
 
@@ -16,14 +16,14 @@ into the APK; the RG DS is the only target device.
 ## What the builder does
 
 ```
-dump.cci ─► romtool verif / elf / romfs-range ─► assets/game/code.elf     (deflated; unpacked to files/ on first start)
+rom.cci  ─► romtool verif / elf / romfs-range ─► assets/game/code.elf     (deflated; unpacked to files/ on first start)
             settings.properties (from the UI)  ─► assets/game/romfs.bin    (STORED, 4-byte aligned; read in place from base.apk)
             template APK (shell, no game data)  ─► assets/settings.properties
             ─► zip + align ─► APK Signature Scheme v2 with the player's key
 ```
 
-1. **Check the dump.** `romtool verif` must pass; the title must be `CTR-P-AQEE` Rev 1 (H17); an
-   encrypted dump is refused by name, using the check in `docs/rom-layout.md` (exheader hash). The
+1. **Check the ROM.** `romtool verif` must pass; the title must be `CTR-P-AQEE` Rev 1 (H17); an
+   encrypted ROM is refused by name, using the check in `docs/rom-layout.md` (exheader hash). The
    builder never touches keys (D7).
 2. **Extract.** `romtool elf` gives `code.elf`; `romtool romfs-range` gives the RomFS's offset and
    size, which the builder copies into `romfs.bin` as a stream (never whole in memory, ~470 MB).
@@ -31,15 +31,61 @@ dump.cci ─► romtool verif / elf / romfs-range ─► assets/game/code.elf   
 
    | Setting | Values (default first) | App key |
    |---|---|---|
-   | Resolution | 2x, native, 1x | `native` = 2 / 1 / 0 |
-   | Top picture on the whole panel | on, off | `lever` bit 8 |
-   | HUD at 1:1 | on, off (needs the whole panel) | `lever` bit 16 |
-   | Sound | on, off | `audio` |
+   | Resolution | 2x, native, 1x (the window says 2x, Panel, 3DS) | `native` = 2 / 1 / 0 |
+   | 4:3 aspect ratio (the top picture on the whole panel, the HUD at 1:1 with it) | on, off | `lever` 24 / 0 |
    | Aim by motion | on, off; sensitivity; inverted | `gyro`, `gyrosens`, `gyroinvert` |
    | Frame counter on R3 | off, on | `counter` |
 
    Pacing, placement and debug values (`interval`, `skip`, `place`, `profile`, …) are not offered.
    The defaults are D46/D47's.
+
+   The HUD at 1:1 is no setting of its own (owner 2026-12-05): with 4:3 it is always on, without
+   4:3 it cannot be. The window and the CLI offer one switch, "4:3 aspect ratio", which writes
+   `lever` 24 (on) or 0 (off). Open: `--hud/--no-hud` and the separate `panel`/`hud` fields in
+   `settings.py`/`cli.py` still exist from slice 2 and go when the window is built (slice 3).
+
+   Sound is no setting either (owner 2026-12-05: there is no reason to play without it): the
+   builder always writes `audio` 1. Open: `--sound/--no-sound` from slice 2 goes in slice 3 too.
+   Each setting in the window has one short line of help under its name.
+   Aim by motion shows, while on, a sub-row with Sensitivity (a slider of 10-300 %, owner
+   2026-12-05; the CLI keeps 1-1000) and Invert (none, left/right, up/down, both).
+   The window, the CLI and the build's messages call the player's card image the ROM, never
+   the dump (owner 2026-12-05).
+
+   The window (mockup reviewed 2026-12-05): one screen, ROM and settings on the left, the state
+   and the build's console on the right (no step bar). It has a state for no ROM yet, a refused
+   ROM (the refusal in the player's words), a failed build ("Try again", the console to copy),
+   and no device for "Install over USB". The first build, which makes the signing key, ends with
+   a "Back up your signing key now" panel (Export key, I've backed it up) above the install
+   steps; the steps name allowing unknown sources. The footer says "Uses your own ROM · the
+   builder ships no game data".
+
+   Open for slice 3, from the mockup's re-review (2026-12-05; not fixed in the mockup):
+   - The inputs are locked while a build runs, and the window prints the settings the worker got,
+     never the live widgets (the mockup's one blocker, fixed there).
+   - The key panel can be dismissed for good without an export ("Build again", closing the
+     window, "I've backed it up" unchecked). Keep "key exported" in the config directory and remind
+     until it is set; show the panel from the build's `key_made`, not from window state.
+   - Frame counter help is wrong: the setting shows the counter from the start, R3 toggles it
+     either way (`--counter` help, Main.java). Say "Show the frame counter from the start".
+   - The own-use note ("for your own use, do not share it", cli.py's `OWN_USE`) is missing from
+     the window; it belongs in the done state.
+   - A failed first build has already written the signing key (build.py makes it before
+     extracting), so "Nothing was written" is false there, and its console must keep the key line.
+   - The checks run only inside `build()`. The window needs a check on pick (`rom.verify`, i.e.
+     romtool verif twice) or must not say "passed every check" before the build. The GUI prints
+     `settings:`, `signing key:` and `BUILD: PASS/FAIL` itself (cli.py prints them today).
+   - State: `firstKey` must come from whether the key file exists, not stay set after a new ROM or
+     a cancel.
+   - Each of rom.py's refusals (wrong title, wrong revision, not NCSD, cut short, verif failed,
+     encrypted) needs its own player wording, not "encrypted or damaged" for all.
+   - "Install over USB" only when adb is found (as designed), with a hint on USB debugging; keep
+     the own-use footer in that state. "Try again" after a deterministic failure, and the report
+     place for the copied console, need a decision.
+   - Nits: the resolution help leaves out Panel; the help wraps (German will be tight); the
+     console shows ~4 lines under the key panel; toggles as `role="switch"`; "EN" is no control
+     yet; disabled buttons keep the pointer cursor; contrast over the stone is unmeasured;
+     tests/builder/run.sh:64-65 still says "dump" in its ok/FAIL text.
 4. **Assemble.** Copy every entry of the template, add the three assets (`romfs.bin` STORED and
    aligned to 4 bytes through the extra field, as zipalign does). Zip64 is refused, not written:
    v2 wants the end record right after the central directory (slice 2).
@@ -70,15 +116,15 @@ dump.cci ─► romtool verif / elf / romfs-range ─► assets/game/code.elf   
 | # | Slice | Done when |
 |---|---|---|
 | 1 | The app reads packaged data and settings; the template build | an APK built by hand (`zip` + the SDK's `apksigner`) installs on the RG DS fresh and plays into the village without `push-game.sh` or extras, logcat shows the file's `native`/`lever`; one D31 scene, 3 runs, as a `docs/perf.md` row (RomFS from the APK) |
-| 2 | Builder core + CLI (`builder/oot3d_builder/`: `rom.py`, `settings.py`, `apk.py`, `sign.py`, `cli.py`) — a seam: the signature is a format only `apksigner` checks; Claims and one falsifier | `oot3d-builder build --rom … --out …` makes an APK from the real dump that `apksigner verify` passes; it plays on the RG DS from a clean install; a second build installs as an update with the save kept. Tests in `tests/builder/` on a synthetic NCSD fixture: alignment, STORED, properties, refusal of an "encrypted" fixture, a wrong digest order fails `apksigner` |
-| 3 | The window (`gui.py`, PySide6): dump → check result, settings with one line of help each, output path, build with progress in a worker thread, the own-use and key notes, how to install; optional "Install over USB" when `adb` is found; English and German | the owner builds an APK by the window on his Linux machine and plays it on the RG DS |
+| 2 | Builder core + CLI (`builder/oot3d_builder/`: `rom.py`, `settings.py`, `apk.py`, `sign.py`, `cli.py`) — a seam: the signature is a format only `apksigner` checks; Claims and one falsifier | `oot3d-builder build --rom … --out …` makes an APK from the real ROM that `apksigner verify` passes; it plays on the RG DS from a clean install; a second build installs as an update with the save kept. Tests in `tests/builder/` on a synthetic NCSD fixture: alignment, STORED, properties, refusal of an "encrypted" fixture, a wrong digest order fails `apksigner` |
+| 3 | The window (`gui.py`, PySide6): ROM → check result, settings with one line of help each, output path, build with progress in a worker thread, the own-use and key notes, how to install; optional "Install over USB" when `adb` is found; English and German | the owner builds an APK by the window on his Linux machine and plays it on the RG DS |
 | 4 | The AppImage (`tools/package-builder-linux.sh`): romtool (release), the template APK, Python with PySide6 and `cryptography`, `appimagetool`; a `.desktop` entry and an icon of our own; a "For players" section in the README | the AppImage starts on a clean Fedora container (no SDK, Java or Python packages) and builds an APK that `apksigner verify` passes |
 
 ## Rules this design keeps
 
 - No game data in the repository, the template or the AppImage (AGENTS.md §1); `*.apk` is already
   ignored, `*.AppImage` joins it in slice 4. Test fixtures stay synthetic.
-- The builder accepts only decrypted dumps and handles no keys (D7).
+- The builder accepts only decrypted ROMs and handles no keys (D7).
 - The built APK is for the player's own use; the window says so and the README repeats it.
 - Publishing the AppImage is H17's question and not part of item 138.
 
@@ -112,10 +158,10 @@ Differs from the design above:
 `builder/oot3d_builder/` (`python3 builder/oot3d-builder build …` in a checkout; `pyproject.toml`
 for an install). Differs from or adds to the design above:
 
-- The dump is checked in `rom.py` before romtool runs: NCSD magic, product code `CTR-P-AQEE`,
-  the exheader hash (an encrypted dump is named so), the revision as NCSD title version 16
+- The ROM is checked in `rom.py` before romtool runs: NCSD magic, product code `CTR-P-AQEE`,
+  the exheader hash (an encrypted ROM is named so), the revision as NCSD title version 16
   (ASSUMPTION, read on both Rev 1 cards). Then `romtool verif`, `elf`, `romfs-range`. The RomFS is
-  never copied to a file: `romfs.bin` is streamed from the dump's range into the zip.
+  never copied to a file: `romfs.bin` is streamed from the ROM's range into the zip.
 - Zip64 is refused, not written (v2 wants the end record right after the central directory); the
   game's APK is ~474 MB. STORED entries are 4-aligned, `.so` 4096 (the RG DS's page).
 - The key and its self-signed certificate share one file, `signing-key.pem`, in
@@ -123,7 +169,7 @@ for an install). Differs from or adds to the design above:
   it is made once (a hard link, or O_EXCL where there are none) and never replaced, a damaged one
   stops the build.
 - The APK is written beside the output and renamed into place only once signed; the output never
-  replaces the dump, the template or the key. The same inputs and key give the same bytes.
+  replaces the ROM, the template or the key. The same inputs and key give the same bytes.
 - Defaults without `--template`/`--romtool`: `build/template/oot3d-template.apk` and
   `build/romtool` of the checkout (romtool on PATH otherwise).
 - Settings: `--resolution 2x|native|1x`, `--panel/--no-panel`, `--hud/--no-hud` (the 1:1 HUD
@@ -137,7 +183,7 @@ for an install). Differs from or adds to the design above:
   `res/mipmap-mdpi-v4/ic_launcher.png` (STORED, `aapt2 compile --no-crunch`), a placeholder of our
   own (`builder/oot3d_builder/icon.py`), and `assets/template.json` names it (`"icon"`). The
   developer build `dev.oot3dnative.app` stays without a launcher entry.
-- The builder replaces that entry with the dump's own Home Menu icon: ExeFS `icon` (SMDH), the
-  large 48x48 RGB565 icon as a PNG (owner 2026-12-05: the APK is built from this dump, so its icon
-  may be used; nothing of it is in the repository). A dump without one keeps the placeholder.
+- The builder replaces that entry with the ROM's own Home Menu icon: ExeFS `icon` (SMDH), the
+  large 48x48 RGB565 icon as a PNG (owner 2026-12-05: the APK is built from this ROM, so its icon
+  may be used; nothing of it is in the repository). A ROM without one keeps the placeholder.
 - The label stays "OoT3D-Native".

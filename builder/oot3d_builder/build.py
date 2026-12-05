@@ -32,7 +32,7 @@ def build(rom_path: Path, out: Path, template: Path, romtool: Path, settings: Se
         raise apk.ApkError(f"the output {out} is a directory: give the APK's file name")
     # The output never replaces an input: the dump, the template or the signing key.
     key_path = (key_dir or keys.config_dir()) / keys.KEY_FILE
-    for what, p in (("the dump", rom_path), ("the template", Path(template)), ("the signing key", key_path)):
+    for what, p in (("the ROM", rom_path), ("the template", Path(template)), ("the signing key", key_path)):
         if out.exists() and p.exists() and os.path.samefile(p, out):
             raise apk.ApkError(f"the output would overwrite {what}")
     apk.check_template(template).close()
@@ -44,9 +44,9 @@ def build(rom_path: Path, out: Path, template: Path, romtool: Path, settings: Se
     smdh = rom.read_exefs_file(rom_path, "icon")
     try:
         if smdh is None:
-            raise icon.IconError("the dump has no ExeFS icon")
+            raise icon.IconError("the ROM has no ExeFS icon")
         icon_png = icon.png(icon.decode_large(smdh))
-        log("launcher icon: the dump's own")
+        log("launcher icon: the ROM's own")
     except icon.IconError as e:
         log(f"launcher icon: the template's placeholder ({e})")
     key, cert, key_file, made = keys.load_or_create(key_dir)
