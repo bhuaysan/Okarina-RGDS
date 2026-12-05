@@ -258,6 +258,13 @@ shell_refuse "a shell of a template with game data is refused" "already holds as
 left=$(find "$B/out" -name '*.tmp' | wc -l)
 [ "$left" -eq 0 ] || { echo "FAIL: the shell left $left temporary files"; fail=1; }
 
+# (6c) Only the command line is offered (the window frozen, owner 2026-12-05): no command prints
+# the usage and exits 2, `gui` is no command.
+expect 2 "no command prints the usage" python3 "$BUILDER/oot3d-builder"
+case "$LAST_OUT" in *"{build,shell}"*) echo "ok:   no command: the usage names build and shell only" ;;
+  *) echo "FAIL: no command: $LAST_OUT"; fail=1 ;; esac
+expect 2 "gui is no command" python3 "$BUILDER/oot3d-builder" gui
+
 # (7) The core as the window uses it (tests/builder/core_check.py): each refusal's kind, the
 # build's progress from 0 to 1, a cancel at any point keeps the older output.
 if python3 tests/builder/core_check.py "$BUILDER" "$B" "$ROMTOOL" "$B/core" >"$B/core.txt" 2>&1 && grep -qx 'CORE CHECK: PASS' "$B/core.txt"; then

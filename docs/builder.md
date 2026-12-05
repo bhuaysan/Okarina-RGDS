@@ -319,7 +319,11 @@ for an install). Differs from or adds to the design above:
 
 ## Slice 3 built (round 224)
 
-`builder/oot3d_builder/gui.py` (PySide6, an optional dependency: `pip install .[gui]`). It opens
+**Frozen** (owner 2026-12-05): on the PC only the command line is offered (`oot3d-builder build`,
+`shell`); no command prints the usage, and nothing opens the window. `gui.py` stays as built below,
+its check (`tests/builder/gui_check.py`) still runs; the AppImage (slice 4) is not pursued.
+
+`builder/oot3d_builder/gui.py` (PySide6, an optional dependency: `pip install .[gui]`). It opened
 with `oot3d-builder` alone or `oot3d-builder gui [--rom …] [--lang en|de] [--adb …]`; the build
 command needs no PySide6. The layout is the reviewed mockup's (v3): one screen, ROM, settings
 and "Save to" on the left, the state and the console on the right, the actions in the footer;
