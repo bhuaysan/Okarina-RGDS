@@ -1,7 +1,7 @@
 """The import screen's refusals (GameImport.java) against the builder window's
 (builder/oot3d_builder/gui.py, T[lang]["refuse"]), ROADMAP item 144: the same kind gets the same
-two lines in English and German. Where the app has no console or picker, its second line is its
-own (EXCEPT). Reads GameImportTest's dump on stdin; gui.py is parsed, not imported (no PySide6).
+two lines in English and German, and a refusal screen has gui.py's "rejected_title". Where the app
+has no console or picker, its second line is its own (EXCEPT). Reads GameImportTest's dump on stdin; gui.py is parsed, not imported (no PySide6).
 Prints "IMPORT WORDS: PASS <n> lines" or each difference."""
 import ast
 import sys
@@ -17,6 +17,12 @@ bad, n = [], 0
 seen = set()
 for line in sys.stdin.read().splitlines():
     lang, kind, one, two = line.split("\t")
+    if kind == "rejected_title":  # the refusal screen's title
+        n += 1
+        if one != T[lang]["rejected_title"]:
+            bad.append(f"{lang} rejected_title: app \"{one}\", gui.py \"{T[lang]['rejected_title']}\"")
+        seen.add((lang, kind))
+        continue
     seen.add((lang, kind))
     if kind in APP_ONLY:
         continue
@@ -31,6 +37,8 @@ for line in sys.stdin.read().splitlines():
         if got != w:
             bad.append(f"{lang} {kind} line {i}: app \"{got}\", gui.py \"{w}\"")
 for lang in ("en", "de"):
+    if (lang, "rejected_title") not in seen:
+        bad.append(f"{lang}: the app's refusal title is missing")
     for kind in T[lang]["refuse"]:
         if kind != "tool" and (lang, kind) not in seen:
             bad.append(f"{lang} {kind}: gui.py's kind has no words in the app")

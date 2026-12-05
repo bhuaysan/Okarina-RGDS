@@ -27,6 +27,10 @@ public final class GameImportTest {
                     final String[] r = GameImport.refusal(k, "DETAIL", de);
                     System.out.println((de ? "de" : "en") + "\t" + k + "\t" + r[0] + "\t" + r[1]);
                 }
+            // The refusal screen's title, gui.py's "rejected_title" (one per language).
+            for (boolean de : new boolean[] {false, true})
+                System.out.println((de ? "de" : "en") + "\trejected_title\t"
+                                   + GameImport.refusalTitle("verif", de) + "\t");
             return;
         }
         final List<String> roms = GameImport.roms(new String[] {"saves", "b.3DS", "a.cci",
@@ -56,6 +60,15 @@ public final class GameImportTest {
               "the detail keeps its newlines");
         check(GameImport.parse(null)[0].equals("write"), "no result is a failure, not ok");
 
+        // A ROM's refusal is titled as one; a write failure, a cancel or an unknown kind is not.
+        for (String k : GameImport.ROM_KINDS)
+            check(GameImport.refusalTitle(k, false).equals("This ROM can\u2019t be used")
+                      && GameImport.refusalTitle(k, true).equals("Dieses ROM ist nicht nutzbar"),
+                  "the title of a refusal of kind " + k);
+        for (String k : new String[] {"write", "stopped", "tool", "ok", ""})
+            check(GameImport.refusalTitle(k, false).equals(GameImport.text("title", false))
+                      && GameImport.refusalTitle(k, true).equals(GameImport.text("title", true)),
+                  "kind " + k + " keeps the import's title");
         check(GameImport.german(Locale.GERMANY) && GameImport.german(new Locale("de", "AT"))
                   && !GameImport.german(Locale.US) && !GameImport.german(null),
               "German for any de locale only");

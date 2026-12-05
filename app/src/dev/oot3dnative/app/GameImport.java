@@ -120,10 +120,23 @@ final class GameImport {
         }
     }
 
+    // The kinds that are the ROM's fault (gui.py's refusals): their screen's title is gui.py's
+    // "rejected_title". A failed write, a cancel or an unknown failure keeps the import's title.
+    static final String[] ROM_KINDS = {"not_card", "cut_short", "no_game", "foreign", "revision",
+                                       "encrypted", "verif", "unreadable"};
+
+    static String refusalTitle(String kind, boolean de) {
+        for (String k : ROM_KINDS) {
+            if (k.equals(kind)) return text("rejected", de);
+        }
+        return text("title", de);
+    }
+
     // The screen's other words, by key.
     static String text(String key, boolean de) {
         switch (key) {
             case "title": return de ? "Spiel importieren" : "Import the game";
+            case "rejected": return de ? "Dieses ROM ist nicht nutzbar" : "This ROM can’t be used";
             case "none":
                 return de ? "Lege dein entschlüsseltes ROM (.cci oder .3ds) in den Ordner "
                             + FOLDER + " auf diesem Gerät und tippe dann auf Erneut suchen."

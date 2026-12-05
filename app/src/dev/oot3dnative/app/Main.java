@@ -94,6 +94,13 @@ import android.os.Environment;
 import android.hardware.display.DisplayManager;
 import android.media.AudioManager;
 import android.graphics.Color;
+import android.widget.ImageView;
+import android.view.Gravity;
+import android.text.style.TypefaceSpan;
+import android.text.style.RelativeSizeSpan;
+import android.text.style.ForegroundColorSpan;
+import android.text.SpannableStringBuilder;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -633,9 +640,18 @@ public final class Main extends Activity {
     }
 
     // --- ROADMAP item 144: the import screen on the lower panel (touch and gamepad) ------------
+    // In the device screens' look (Look.java, Ui.java; docs/builder.md "The look on the device"):
+    // the stone, a header, one card with the title, what the state shows and its buttons below.
     private LinearLayout importView;   // over the lower panel while no game is there
-    private TextView importTitle, importBody, importCount;
+    private TextView importTitle, importBody, importCount, importPercent;
+    private ImageView importDoneMark;  // the check beside the title once the game is imported
+    private LinearLayout alertBox;     // a refusal's two lines
+    private TextView alertOne, alertTwo, alertRom;
+    private LinearLayout folderChip;   // where the ROM goes (no ROM found)
+    private LinearLayout romList;      // the ROMs to pick from (several found)
+    private LinearLayout progressBox;  // percent, MB and the bar while importing
     private ProgressBar importBar;
+    private ScrollView importScroll;
     private LinearLayout importButtons;
     private boolean importing;        // the screen is up: update() starts no run
     private long importId;            // the running import's id (0: none)
@@ -649,9 +665,10 @@ public final class Main extends Activity {
             if (importId == 0) return;
             final long total = importTotal(), done = importDone();
             if (total > 0) {
-                importBar.setIndeterminate(false);
+                final int permille = (int) (done * 1000 / total);
                 importBar.setMax(1000);
-                importBar.setProgress((int) (done * 1000 / total));
+                importBar.setProgress(permille);
+                importPercent.setText(permille / 10 + " %");
                 importCount.setText(GameImport.progress(done, total, de));
             }
             poll.postDelayed(this, 200);
@@ -663,26 +680,34 @@ public final class Main extends Activity {
         return new File(Environment.getExternalStorageDirectory(), GameImport.FOLDER);
     }
 
-    private Button importButton(String label, View.OnClickListener click) {
-        final Button b = new Button(this);
-        b.setText(label);
-        b.setAllCaps(false);
-        b.setTextSize(18);
+    private Button importButton(CharSequence label, boolean primary, LinearLayout to,
+                                View.OnClickListener click) {
+        final Button b = Ui.button(this, label, primary);
         b.setOnClickListener(click);
-        importButtons.addView(b, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        to.addView(b, new LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP));
         return b;
     }
 
+    private Button importButton(CharSequence label, boolean primary, View.OnClickListener click) {
+        return importButton(label, primary, importButtons, click);
+    }
+
+    // A fresh state of the screen: its title and sentence, everything else hidden.
     private void importScreen(String title, String body) {
         importing = true;
         importView.setVisibility(View.VISIBLE);
         importTitle.setText(title);
         importBody.setText(body);
         importBody.setVisibility(body.isEmpty() ? View.GONE : View.VISIBLE);
-        importBar.setVisibility(View.GONE);
-        importCount.setVisibility(View.GONE);
+        importDoneMark.setVisibility(View.GONE);
+        alertBox.setVisibility(View.GONE);
+        alertRom.setVisibility(View.GONE);
+        folderChip.setVisibility(View.GONE);
+        romList.removeAllViews();
+        romList.setVisibility(View.GONE);
+        progressBox.setVisibility(View.GONE);
         importButtons.removeAllViews();
+        importScroll.scrollTo(0, 0);
         importDefault = null;
     }
 
@@ -701,13 +726,23 @@ public final class Main extends Activity {
         importScreen(GameImport.text("title", de),
                      GameImport.text(roms.isEmpty() ? "none" : "choose", de));
         Button first = null;
+        if (roms.isEmpty()) folderChip.setVisibility(View.VISIBLE);
+        else romList.setVisibility(View.VISIBLE);
         for (String n : roms) {
             final File f = new File(folder, n);
-            final Button b = importButton(n + "  (" + f.length() / 1000000 + " MB)",
-                                          v -> startImport(f));
+            // The name in mono, its size dimmer beside it.
+            final SpannableStringBuilder s = new SpannableStringBuilder(n);
+            s.setSpan(new TypefaceSpan("monospace"), 0, n.length(), 0);
+            final int at = s.length();
+            s.append("   ").append(String.valueOf(f.length() / 1000000)).append(" MB");
+            s.setSpan(new ForegroundColorSpan(Look.DIM), at, s.length(), 0);
+            s.setSpan(new RelativeSizeSpan(0.85f), at, s.length(), 0);
+            final Button b = importButton(s, false, romList, v -> startImport(f));
+            b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
             if (first == null) first = b;
         }
-        final Button again = importButton(GameImport.text("search", de), v -> showImport());
+        final Button again = importButton(GameImport.text("search", de), roms.isEmpty(),
+                                          v -> showImport());
         importDefault = first != null ? first : again;
         importDefault.requestFocus();
     }
@@ -729,11 +764,12 @@ public final class Main extends Activity {
             importFinished(rom, "write\n0\n" + dir.getUsableSpace() + " bytes free");
             return;
         }
-        importBar.setVisibility(View.VISIBLE);
-        importBar.setIndeterminate(true);
-        importCount.setVisibility(View.VISIBLE);
+        progressBox.setVisibility(View.VISIBLE);
+        importBar.setMax(1000);
+        importBar.setProgress(0);
+        importPercent.setText("");
         importCount.setText(GameImport.text("headers", de));
-        importButton(GameImport.text("cancel", de), v -> importStop(importId)).requestFocus();
+        importButton(GameImport.text("cancel", de), false, v -> importStop(importId)).requestFocus();
         final long id = IMPORT_IDS.incrementAndGet();
         importId = id;
         poll.postDelayed(importPoll, 200);
@@ -762,22 +798,145 @@ public final class Main extends Activity {
         if (!r[0].equals("ok")) {
             Log.i(TAG, "import: refused " + rom.getName() + ": " + r[0] + " " + r[2]);
             final String[] words = GameImport.refusal(r[0], r[2], de);
-            importScreen(words[0], words[1]);
-            importDefault = importButton(GameImport.text("search", de), v -> showImport());
+            importScreen(GameImport.refusalTitle(r[0], de), "");
+            alertBox.setVisibility(View.VISIBLE);
+            alertOne.setText(words[0]);
+            alertTwo.setText(words[1]);
+            alertTwo.setVisibility(words[1].isEmpty() ? View.GONE : View.VISIBLE);
+            alertRom.setText(rom.getName());
+            alertRom.setVisibility(View.VISIBLE);
+            importDefault = importButton(GameImport.text("search", de), true, v -> showImport());
             importDefault.requestFocus();
             return;
         }
         Log.i(TAG, "import: done, " + rom.getName() + " may be deleted");
         importScreen(GameImport.text("title", de), GameImport.done(rom.getName(), de));
-        importDefault = importButton(GameImport.text("play", de), v -> {
+        importDoneMark.setVisibility(View.VISIBLE);
+        importDefault = importButton(GameImport.text("play", de), true, v -> {
             importing = false;
             importView.setVisibility(View.GONE);
             update();
         });
         // Item 144 slice 4: the settings before the first start (also in the app list later).
-        importButton(SettingsText.get("title", de),
+        importButton(SettingsText.get("title", de), false,
                      v -> startActivity(new Intent(this, SettingsScreen.class)));
         importDefault.requestFocus();
+    }
+
+    // The screen's views, once (onCreate). Sizes are the approved mockup's (dp; Look.java).
+    private View makeImportView() {
+        importView = new LinearLayout(this);
+        importView.setOrientation(LinearLayout.VERTICAL);
+        importView.setBackground(Ui.stone(this));
+        importView.setClickable(true);
+        // Clickable makes a view focusable on API 26+ (FOCUSABLE_AUTO): the d-pad then moved the
+        // focus onto the background instead of the buttons (RG DS, 2026-12-05).
+        importView.setFocusable(false);
+        importView.setVisibility(View.GONE);
+        importView.addView(Ui.header(this, "OoT3D-Native", Look.HEADER_SP),
+                           new LinearLayout.LayoutParams(Ui.MATCH, Ui.dp(this, Look.HEADER_H)));
+        importView.addView(Ui.line(this, Look.HEADER_LINE),
+                           new LinearLayout.LayoutParams(Ui.MATCH, Ui.dp(this, 1)));
+
+        // The card: its text 24 dp in, the buttons' bodies too (their ring's room is the rest).
+        final int ring = Ui.ringInset(this), gap = Ui.dp(this, 14);
+        final LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(Ui.rect(this, Look.CARD, 0, 1, Look.ACCENT_EDGE));
+        card.setPadding(Ui.dp(this, 24) - ring, Ui.dp(this, 20) - ring, Ui.dp(this, 24) - ring,
+                        Ui.dp(this, 20) - ring);
+        final LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(Ui.MATCH, 0, 1f);
+        cardLp.setMargins(Ui.dp(this, 16), Ui.dp(this, 16), Ui.dp(this, 16), Ui.dp(this, 16));
+        importView.addView(card, cardLp);
+
+        final LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(ring, ring, ring, 0);
+        // The ROMs' buttons reach into this padding with their ring: a view group clips its
+        // children to its padding by default, which cut the ring's sides (RG DS, 2026-12-05).
+        content.setClipToPadding(false);
+        importScroll = new ScrollView(this);
+        importScroll.setFocusable(false);
+        importScroll.addView(content);
+        card.addView(importScroll, new LinearLayout.LayoutParams(Ui.MATCH, 0, 1f));
+
+        final LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        importDoneMark = new ImageView(this);
+        importDoneMark.setImageDrawable(new Ui.Glyph(this, Ui.Glyph.CHECK));
+        final LinearLayout.LayoutParams markLp = new LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP);
+        markLp.rightMargin = Ui.dp(this, 12);
+        titleRow.addView(importDoneMark, markLp);
+        importTitle = Ui.text(this, "", Look.TITLE_SP, Look.TEXT, Ui.SANS_BOLD);
+        titleRow.addView(importTitle, new LinearLayout.LayoutParams(0, Ui.WRAP, 1f));
+        content.addView(titleRow);
+
+        alertBox = new LinearLayout(this);
+        alertBox.setOrientation(LinearLayout.VERTICAL);
+        alertBox.setBackground(Ui.rect(this, Look.RED_FILL, 0, 1, Look.RED_BORDER));
+        alertBox.setPadding(Ui.dp(this, 16), Ui.dp(this, 12), Ui.dp(this, 16), Ui.dp(this, 12));
+        alertOne = Ui.text(this, "", 17, Look.RED, Ui.SANS_BOLD);
+        alertTwo = Ui.text(this, "", 15, Look.BODY, Ui.SANS);
+        alertTwo.setLineSpacing(0, 1.25f);
+        alertBox.addView(alertOne);
+        alertBox.addView(alertTwo, Ui.lp(Ui.MATCH, Ui.WRAP, Ui.dp(this, 6)));
+        content.addView(alertBox, Ui.lp(Ui.MATCH, Ui.WRAP, gap));
+        alertRom = Ui.text(this, "", 14, Look.DIM, Ui.MONO);
+        content.addView(alertRom, Ui.lp(Ui.MATCH, Ui.WRAP, gap));
+
+        importBody = Ui.text(this, "", Look.BODY_SP, Look.BODY, Ui.SANS);
+        importBody.setLineSpacing(0, 1.3f);
+        content.addView(importBody, Ui.lp(Ui.MATCH, Ui.WRAP, gap));
+
+        folderChip = new LinearLayout(this);
+        folderChip.setOrientation(LinearLayout.HORIZONTAL);
+        folderChip.setGravity(Gravity.CENTER_VERTICAL);
+        final GradientDrawable dashed = Ui.rect(this, Look.ACCENT_CHIP, 0, 0, 0);
+        dashed.setStroke(Ui.dp(this, 1), Look.alpha(Look.ACCENT, 0.55), Ui.dp(this, 4), Ui.dp(this, 3));
+        folderChip.setBackground(dashed);
+        folderChip.setPadding(Ui.dp(this, 16), Ui.dp(this, 14), Ui.dp(this, 16), Ui.dp(this, 14));
+        final ImageView folderIcon = new ImageView(this);
+        folderIcon.setImageDrawable(new Ui.Glyph(this, Ui.Glyph.FOLDER));
+        folderChip.addView(folderIcon);
+        final TextView folderName = Ui.text(this, GameImport.FOLDER + "/", 17, Look.TEXT, Ui.MONO);
+        final LinearLayout.LayoutParams nameLp = new LinearLayout.LayoutParams(0, Ui.WRAP, 1f);
+        nameLp.leftMargin = Ui.dp(this, 12);
+        folderChip.addView(folderName, nameLp);
+        folderChip.addView(Ui.text(this, ".cci · .3ds", 14, Look.DIM, Ui.MONO));
+        content.addView(folderChip, Ui.lp(Ui.MATCH, Ui.WRAP, gap));
+
+        // The ROMs: buttons, their ring's room outside the text's column.
+        romList = new LinearLayout(this);
+        romList.setOrientation(LinearLayout.VERTICAL);
+        final LinearLayout.LayoutParams romLp = Ui.lp(Ui.MATCH, Ui.WRAP, gap - ring);
+        romLp.leftMargin = romLp.rightMargin = -ring;
+        content.addView(romList, romLp);
+
+        progressBox = new LinearLayout(this);
+        progressBox.setOrientation(LinearLayout.VERTICAL);
+        final LinearLayout numbers = new LinearLayout(this);
+        numbers.setOrientation(LinearLayout.HORIZONTAL);
+        numbers.setBaselineAligned(true);
+        importPercent = Ui.text(this, "", Look.PERCENT_SP, Look.ACCENT_DARK, Ui.MONO);
+        numbers.addView(importPercent, new LinearLayout.LayoutParams(0, Ui.WRAP, 1f));
+        importCount = Ui.text(this, "", 15, Look.DIM, Ui.MONO);
+        numbers.addView(importCount);
+        progressBox.addView(numbers);
+        importBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        importBar.setProgressDrawable(Ui.barDrawable(this));
+        importBar.setIndeterminate(false);
+        if (Build.VERSION.SDK_INT >= 29) {
+            importBar.setMinHeight(Ui.dp(this, 4));
+            importBar.setMaxHeight(Ui.dp(this, 4));
+        }
+        progressBox.addView(importBar, Ui.lp(Ui.MATCH, Ui.dp(this, 4), Ui.dp(this, 10)));
+        content.addView(progressBox, Ui.lp(Ui.MATCH, Ui.WRAP, Ui.dp(this, 20)));
+
+        importButtons = new LinearLayout(this);
+        importButtons.setOrientation(LinearLayout.VERTICAL);
+        card.addView(importButtons, new LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP));
+        return importView;
     }
 
     private void startRun() {
@@ -888,38 +1047,7 @@ public final class Main extends Activity {
         layout.addView(endText, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT, android.view.Gravity.BOTTOM));
         // Item 144: the import screen, over the whole lower panel and taking its touches.
-        importView = new LinearLayout(this);
-        importView.setOrientation(LinearLayout.VERTICAL);
-        importView.setBackgroundColor(0xFF101418);
-        importView.setPadding(32, 24, 32, 24);
-        importView.setClickable(true);
-        // Clickable makes a view focusable on API 26+ (FOCUSABLE_AUTO): the d-pad then moved the
-        // focus onto the background instead of the buttons (RG DS, 2026-12-05).
-        importView.setFocusable(false);
-        importView.setVisibility(View.GONE);
-        importTitle = new TextView(this);
-        importTitle.setTextColor(Color.WHITE);
-        importTitle.setTextSize(22);
-        importBody = new TextView(this);
-        importBody.setTextColor(0xFFD0D4D8);
-        importBody.setTextSize(17);
-        importBody.setPadding(0, 16, 0, 16);
-        importBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        importCount = new TextView(this);
-        importCount.setTextColor(0xFFD0D4D8);
-        importCount.setTextSize(15);
-        importButtons = new LinearLayout(this);
-        importButtons.setOrientation(LinearLayout.VERTICAL);
-        final ScrollView scroll = new ScrollView(this);
-        scroll.addView(importButtons);
-        importView.addView(importTitle);
-        importView.addView(importBody);
-        importView.addView(importBar, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        importView.addView(importCount);
-        importView.addView(scroll, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        layout.addView(importView, new FrameLayout.LayoutParams(
+        layout.addView(makeImportView(), new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(layout);
         own.setOnTouchListener(Input.TOUCH);  // round 082: the bottom screen's touches

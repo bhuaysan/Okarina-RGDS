@@ -35,10 +35,10 @@ final class Look {
     static final int ROWS = 0x94FFFFFF;      // .58
     static final int FOOTER = 0xB8FFFFFF;    // .72
     static final int CONTROL = 0x99FFFFFF;   // .60: a secondary button, a switch's track when off
-    static final int HAIRLINE = 0x381F242B;  // the header's and footer's edge, accent-free
+    static final int HEADER_LINE = 0x383F7A4A;   // under the header, over the footer (.22)
     static final int ROW_LINE = 0x121F242B;  // between the settings' rows
     static final int OUTLINE = 0x471F242B;   // a secondary button's border
-    static final int ACCENT_EDGE = 0x523F7A4A;   // the card's border, the header's and footer's line
+    static final int ACCENT_EDGE = 0x523F7A4A;   // the card's border (.32)
     static final int ACCENT_TINT = 0x293F7A4A;   // a focused secondary button or row (.16)
     static final int ACCENT_CHIP = 0x0F3F7A4A;   // the folder's dashed box
     static final int TRACK = 0x1A1F242B;     // the bar's empty part (.10)
