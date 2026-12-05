@@ -129,7 +129,7 @@ def backed_up(directory: Path | None = None) -> bool:
     d = directory or config_dir()
     try:
         return (d / EXPORTED_FILE).read_text().strip() == _fingerprint(d / KEY_FILE)
-    except OSError:
+    except (OSError, ValueError):  # a damaged marker is no backup
         return False
 
 
@@ -153,8 +153,12 @@ def export(dest: Path, directory: Path | None = None) -> None:
     if dest.exists() and os.path.samefile(src, dest):
         raise KeyFileError("the backup would be the key file itself: choose another place")
     fd = os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    with os.fdopen(fd, "wb") as f:
-        f.write(data)
-        f.flush()
-        os.fsync(f.fileno())
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+    except BaseException:
+        dest.unlink(missing_ok=True)  # a half-written copy must not look like a backup
+        raise
     mark_backed_up(d)

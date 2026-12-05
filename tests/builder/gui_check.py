@@ -220,6 +220,33 @@ k._cancel()
 settle(k)
 ok(k.state == "ready" and k.out_path.read_text() == "older file"
    and not list(k.out_path.parent.glob(".out.apk.*")), "Cancel: back to ready, the older file kept")
+# A cancel after the key was made (the check passed): the key is kept and the panel reminds.
+k2 = window("cancel-key")
+k2.set_rom(B / "aqee.cci")
+settle(k2)
+real_step = gui.build.build
+
+
+def late_cancel(*a, **kw):
+    prog = kw["progress"]
+
+    def step(x):
+        if x >= 0.75:
+            k2.cancel.set()
+        prog(x)
+    kw["progress"] = step
+    return real_step(*a, **kw)
+
+
+gui.build.build = late_cancel
+k2._start_build()
+settle(k2)
+gui.build.build = real_step
+log = k2.console.toPlainText()
+ok(k2.state == "ready" and (WORK / "cancel-key" / "keys" / keys.KEY_FILE).exists()
+   and k2.key_box.isVisible() and "signing key (new, kept)" in log,
+   "a cancel after the key was made: the key kept, said so, the panel shown", log[-200:])
+k2.close()
 k._start_build()
 k.close()
 ok(k.isVisible(), "closing during a build waits for the build to stop")
@@ -266,6 +293,13 @@ for m, outcome, text in (("none", "none", EN["usb_none"]),
        f"adb with {m}: {outcome}", u.usb_state)
 ok(f"-s RGDS01 install -r {u.result.out}" in calls.read_text(),
    "the install is adb -s <the one device> install -r <the APK>")
+# A ROM picked or dropped while an install runs is not taken: the outcome must arrive.
+mode.write_text("one")
+u._install_usb()
+u.set_rom(B / "encrypted.cci")
+ok(u.state == "done", "no new ROM while an install runs", u.state)
+settle(u)
+ok(u.usb_state[0] == "done", "the install's outcome still arrives", u.usb_state)
 ok(u.foot_note.text() == EN["footer"], "the own-use footer stays in the USB states")
 shot(u, "8-usb")
 

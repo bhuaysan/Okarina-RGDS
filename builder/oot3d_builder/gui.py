@@ -653,8 +653,9 @@ class Window(QWidget):
         return (self.key_dir or keys.config_dir()) / keys.KEY_FILE
 
     def show_key_box(self) -> bool:
-        """While the key there now is not backed up; only once a build has run or failed."""
-        return (self.state in ("done", "failed") and self.key_path().exists()
+        """While the key there now is not backed up; not before a build has made one, so the
+        ready state after a cancelled first build shows it too."""
+        return (self.state in ("ready", "done", "failed") and self.key_path().exists()
                 and not keys.backed_up(self.key_dir))
 
     def render(self) -> None:
@@ -831,7 +832,8 @@ class Window(QWidget):
             self.set_rom(Path(name))
 
     def dragEnterEvent(self, e) -> None:
-        if (self.state not in ("checking", "building") and e.mimeData().hasUrls()
+        if (self.state not in ("checking", "building") and self.usb_state[0] != "busy"
+                and e.mimeData().hasUrls()
                 and any(u.isLocalFile() for u in e.mimeData().urls())):
             e.acceptProposedAction()
 
@@ -842,8 +844,9 @@ class Window(QWidget):
                 return
 
     def set_rom(self, path: Path) -> None:
-        """A new ROM: checked in a worker (romtool verif reads the whole file)."""
-        if self.state in ("checking", "building"):
+        """A new ROM: checked in a worker (romtool verif reads the whole file). Not while a job
+        runs: a running install's outcome would be dropped with its job id."""
+        if self.state in ("checking", "building") or self.usb_state[0] == "busy":
             return
         self.job += 1
         job = self.job
@@ -935,7 +938,10 @@ class Window(QWidget):
                 log(f"BUILD: PASS {r.out} ({r.size} bytes)")
                 self.bridge.built.emit(job, r)
             except build.Cancelled:
-                log("cancelled: nothing was written")
+                key_file = (key_dir or keys.config_dir()) / keys.KEY_FILE
+                if not key_existed and key_file.exists():
+                    log(f"signing key (new, kept): {key_file}")
+                log("cancelled: no APK was written")
                 self.bridge.cancelled.emit(job)
             except (rom.RomError, apk.ApkError, sign.SignError, keys.KeyFileError,
                     SettingsError, OSError) as e:

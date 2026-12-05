@@ -173,7 +173,7 @@ no background picture, system fonts.
   copy 12 %, sign 8 %; a 4.4 s build of the real ROM, 2026-12-05). Cancel and closing the window
   stop the build at its next report (a running romtool step is not interrupted); the older file
   at the output is kept and no temporary file is left. Closing waits for that stop.
-- The key panel shows in the done and failed states while the key in the config directory is not
+- The key panel shows in the ready, done and failed states while the key in the config directory is not
   backed up: `key-backed-up` beside the key holds the key file's SHA-256, written by "Export
   key…" (a copy, mode 600, never over an existing file) or "I've backed it up". A new key is
   therefore never taken as backed up. The ready state says "This first build also makes your
@@ -194,3 +194,9 @@ no background picture, system fonts.
 - Not done (docs/findings.md): toggles are announced as buttons, not switches; disabled buttons
   keep the pointer cursor; contrast is unmeasured; the console shows ~4 lines in the done
   state with the key panel; the window has not been run on a real desktop by the owner yet.
+  From review 224 (non-blockers): a ROM made unreadable after the pick fails as "could not be
+  written" (every OSError is "write"); a name typed without .apk gets it after the dialog's
+  overwrite question; any non-zero exit of `romtool verif` is kind verif, even romtool's own
+  failure; if marking the key as backed up fails after a good export, a retry under the same
+  name is refused. CI (`.github/workflows/ci.yml`) installs neither `cryptography`, PySide6 nor
+  the SDK, so its builder area cannot pass (since slice 2).
