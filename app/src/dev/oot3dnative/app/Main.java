@@ -16,6 +16,8 @@
 // stamp GameImport.stampFor), which the import screen on the lower panel makes from the player's
 // ROM in OoT3D-Native/ (app/jni/import.cpp). The order: extras (image, romfs) > assets/game/ >
 // files/game/ > the import screen. The developer build dev.oot3dnative.app never imports.
+// The shell's settings (item 144 slice 4): without assets/settings.properties the defaults come
+// from files/settings.properties, which SettingsScreen.java writes.
 // Intent extras (am start ... --ei <name> <value>):
 //   frames   the guest's --frames (default 600; 0 or less: no limit, the default of a packaged game)
 //   interval the EGL swap interval, 1 vsync, 0 uncapped (default 1)
@@ -223,11 +225,20 @@ public final class Main extends Activity {
         return false;
     }
 
-    // assets/settings.properties, or null when the APK has none.
+    // assets/settings.properties (a built APK: the builder's choice), else
+    // files/settings.properties (the shell: the settings screen's, ROADMAP item 144 slice 4), else
+    // null.
     private Properties settingsFile() throws IOException {
-        if (!hasAsset("", "settings.properties")) return null;
         final Properties p = new Properties();
-        try (InputStream in = getAssets().open("settings.properties")) {
+        if (hasAsset("", SettingsScreen.FILE)) {
+            try (InputStream in = getAssets().open(SettingsScreen.FILE)) {
+                p.load(in);
+            }
+            return p;
+        }
+        final File own = new File(getFilesDir(), SettingsScreen.FILE);
+        if (!own.isFile()) return null;
+        try (InputStream in = new FileInputStream(own)) {
             p.load(in);
         }
         return p;
@@ -762,6 +773,9 @@ public final class Main extends Activity {
             importView.setVisibility(View.GONE);
             update();
         });
+        // Item 144 slice 4: the settings before the first start (also in the app list later).
+        importButton(SettingsText.get("title", de),
+                     v -> startActivity(new Intent(this, SettingsScreen.class)));
         importDefault.requestFocus();
     }
 

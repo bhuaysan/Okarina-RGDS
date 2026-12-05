@@ -1,6 +1,7 @@
-// The app's defaults from assets/settings.properties (ROADMAP item 138, docs/builder.md): the
-// keys are the intent extras' names (Main.java), and a value comes from, in this order, the intent
-// extra, the file, today's constant. No Android classes here, so tests/app/SettingsTest.java runs
+// The app's defaults from assets/settings.properties (ROADMAP item 138, docs/builder.md), or in
+// the shell without one from files/settings.properties, which the settings screen writes (item
+// 144 slice 4): the keys are the intent extras' names (Main.java), and a value comes from, in
+// this order, the intent extra, the file, today's constant. No Android classes here, so tests/app/SettingsTest.java runs
 // it on the host.
 // A value in the file that is not a whole number, is out of its range or has a name no extra has
 // is refused by name (Refused); it is never replaced by the default. An extra stays as lenient as
@@ -109,6 +110,51 @@ final class Settings {
                     .append(source[i]).append(')');
         }
         return b.toString();
+    }
+
+    // --- The settings screen (ROADMAP item 144 slice 4, SettingsScreen.java) -------------------
+    // The screen offers the builder window's settings (docs/builder.md, "Settings"): resolution,
+    // 4:3, aim by motion with its sensitivity (10-300 % in steps of 5, the window's slider) and
+    // inversion, the frame counter; sound is always on (audio 1). What it writes is a whole file:
+    // all seven keys, so no key falls back to a constant behind the player's back.
+    static final int SENS_MIN = 10, SENS_MAX = 300, SENS_STEP = 5;
+    // The lever with 4:3 on (D47: the top on the whole panel, its 2D draws at 1:1) and off.
+    static final int LEVER_ASPECT = 24, LEVER_LETTERBOX = 0;
+
+    // The resolution the screen shows: native 2 (2x) or 1 (Panel); -1 (the native side's default,
+    // D46) is 2x; anything else is 1x (0, as app.cpp resolve_native reads it).
+    int resolution() {
+        final int n = get("native");
+        return n < 0 ? 2 : (n == 1 || n == 2) ? n : 0;
+    }
+
+    // 4:3 is on when the lever has bit 3 (the top on the whole panel), or is the default (-1: 24).
+    boolean aspect() {
+        final int l = get("lever");
+        return l < 0 || (l & 8) != 0;
+    }
+
+    // The sensitivity on the screen's scale: clamped to 10-300, snapped to steps of 5.
+    int sensitivity() {
+        final int v = Math.max(SENS_MIN, Math.min(SENS_MAX, get("gyrosens")));
+        return Math.round(v / (float) SENS_STEP) * SENS_STEP;
+    }
+
+    // files/settings.properties as the screen writes it; resolve() reads it back to these values.
+    static String fileText(int resolution, boolean aspect, boolean gyro, int sensitivity,
+                           int invert, boolean counter) {
+        if (resolution < 0 || resolution > 2 || invert < 0 || invert > 3
+                || sensitivity < SENS_MIN || sensitivity > SENS_MAX) {
+            throw new IllegalArgumentException("a setting out of the screen's range");
+        }
+        return "# OoT3D-Native's settings, written by the settings screen on the device\n"
+               + "native=" + resolution + "\n"
+               + "lever=" + (aspect ? LEVER_ASPECT : LEVER_LETTERBOX) + "\n"
+               + "audio=1\n"
+               + "gyro=" + (gyro ? 1 : 0) + "\n"
+               + "gyrosens=" + sensitivity + "\n"
+               + "gyroinvert=" + invert + "\n"
+               + "counter=" + (counter ? 1 : 0) + "\n";
     }
 
     // Whether the code.elf unpacked into files/ is the one this APK carries: `stamp` is what the
