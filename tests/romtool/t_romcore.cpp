@@ -2,10 +2,12 @@
 // from romtool.cpp with -DROMTOOL_NO_MAIN and the app's -fno-exceptions -fno-rtti, so the core
 // compiles the way the app will compile it.
 // Usage: t_romcore <aqee.cci> <bad-merkle aqee.cci> <romfs-range line of aqee.cci> <scratch dir>
-// <code.elf that `romtool elf` wrote for aqee.cci>
+// <code.elf that `romtool elf` wrote for aqee.cci> <foreign.cci> <bad-exefs aqee.cci>
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -48,11 +50,29 @@ std::vector<char> slurp(const std::string& path) {
   return v;
 }
 
+bool exists(const std::string& p) {
+  std::error_code ec;
+  return std::filesystem::exists(p, ec);
+}
+
+// None of the import's four files is in dir.
+bool nothing_left(const std::string& dir) {
+  for (const char* n : {"/romfs.bin", "/romfs.bin.part", "/code.elf", "/code.elf.part"})
+    if (exists(dir + n)) return false;
+  return true;
+}
+
+void put(const std::string& path, const char* text) {
+  std::FILE* f = std::fopen(path.c_str(), "wb");
+  if (f) std::fputs(text, f), std::fclose(f);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 6) {
-    std::fprintf(stderr, "usage: t_romcore <aqee.cci> <bad.cci> <range> <scratch> <code.elf>\n");
+  if (argc != 8) {
+    std::fprintf(stderr, "usage: t_romcore <aqee.cci> <bad.cci> <range> <scratch> <code.elf> "
+                         "<foreign.cci> <bad-exefs.cci>\n");
     return 2;
   }
   const char *good = argv[1], *bad = argv[2];
@@ -97,6 +117,58 @@ int main(int argc, char** argv) {
   const bool refused = !romcore::write_code_elf((scratch + "/no-such.cci").c_str(),
                                                 scratch.c_str(), &err) && !err.empty();
   expect(refused, "write_code_elf refuses a missing ROM with a reason");
+
+  // The import (import_romfs): one pass, romfs.bin is the range byte for byte, code.elf is
+  // `romtool elf`'s, nothing .part left; progress as check()'s.
+  namespace fs = std::filesystem;
+  const std::string imp = scratch + "/import";
+  fs::remove_all(imp);
+  fs::create_directories(imp);
+  Seen ip;
+  const romcore::Check i = romcore::import_romfs(good, imp.c_str(), on_progress, &ip);
+  expect(i.kind == romcore::Kind::ok, "import_romfs accepts the fixture");
+  if (i.kind != romcore::Kind::ok) std::printf("      %s %s\n", romcore::kind_name(i.kind), i.detail.c_str());
+  expect(i.romfs_offset == 0 && i.romfs_size == c.romfs_size,
+         "the import's range is the whole romfs.bin, check()'s size");
+  const std::vector<char> rom = slurp(good), copy = slurp(imp + "/romfs.bin");
+  expect(copy.size() == c.romfs_size && c.romfs_offset + c.romfs_size <= rom.size() &&
+             std::equal(copy.begin(), copy.end(), rom.begin() + long(c.romfs_offset)),
+         "romfs.bin is the ROM's level 3, byte for byte");
+  expect(slurp(imp + "/code.elf") == cli, "the import's code.elf is romtool elf's, byte for byte");
+  expect(!exists(imp + "/romfs.bin.part") && !exists(imp + "/code.elf.part"), "no .part is left");
+  expect(ip.calls > 1 && ip.monotonic && ip.same_total && ip.last == ip.total &&
+             ip.total == seen.total,
+         "the import's progress grows to check()'s total");
+
+  // Refusals leave nothing, an earlier import's files included: a changed RomFS block (verif,
+  // found while level 3 is copied or before), another title (refused by the headers), an ExeFS
+  // hash that fails (refused before any byte is copied), a stop, a missing ROM.
+  struct { const char* rom; romcore::Kind kind; int stop_after; const char* what; } refusals[] = {
+      {bad, romcore::Kind::verif, -1, "a changed RomFS block is refused as verif, nothing left"},
+      {argv[6], romcore::Kind::foreign, -1, "another title is refused as foreign, nothing left"},
+      {argv[7], romcore::Kind::verif, -1, "a failed ExeFS hash is refused as verif, nothing left"},
+      {good, romcore::Kind::stopped, 2, "a stop on the second report leaves nothing"},
+      {"/no/such.cci", romcore::Kind::unreadable, -1, "a missing ROM is unreadable, nothing left"},
+  };
+  for (const auto& r : refusals) {
+    put(imp + "/romfs.bin", "earlier");
+    put(imp + "/code.elf", "earlier");
+    put(imp + "/romfs.bin.part", "half");
+    Seen sp;
+    sp.stop_after = r.stop_after;
+    const romcore::Check x = romcore::import_romfs(r.rom, imp.c_str(), on_progress, &sp);
+    expect(x.kind == r.kind && nothing_left(imp), r.what);
+    if (x.kind != r.kind) std::printf("      got %s %s\n", romcore::kind_name(x.kind), x.detail.c_str());
+  }
+  // A ROM refused by its ExeFS is refused before level 3: no progress past the small layers.
+  Seen ex;
+  romcore::import_romfs(argv[7], imp.c_str(), on_progress, &ex);
+  expect(ex.calls == 0, "a failed ExeFS hash stops before the hash tree is read");
+  // An out_dir that cannot be written: kind write, the ROM is not blamed.
+  const romcore::Check w =
+      romcore::import_romfs(good, (scratch + "/no-such-dir/x").c_str(), nullptr, nullptr);
+  expect(w.kind == romcore::Kind::write && std::strcmp(romcore::kind_name(w.kind), "write") == 0,
+         "an output directory that cannot be written is kind write");
 
   std::printf("ROMCORE: %s\n", fails == 0 ? "PASS" : "FAIL");
   return fails == 0 ? 0 : 1;

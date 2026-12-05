@@ -427,11 +427,32 @@ esac
 rm -rf "$FIX/rc/elf-cli" "$FIX/rc/elf-core"
 "$ROMTOOL" elf "$FIX/rc/aqee.cci" --out "$FIX/rc/elf-cli" >/dev/null
 mkdir -p "$FIX/rc/elf-core"
+python3 - "$FIX/bad-codehash.cci" "$FIX/rc/badexefs.cci" <<'PYEOF'
+import struct, sys
+d = bytearray(open(sys.argv[1], 'rb').read())
+ncch = struct.unpack_from('<I', d, 0x120)[0] * 0x200
+d[ncch + 0x150:ncch + 0x160] = b'CTR-P-AQEE'.ljust(0x10, b'\0')
+struct.pack_into('<H', d, 0x310, 16)
+open(sys.argv[2], 'wb').write(d)
+PYEOF
 expect 0 "the core's API (t_romcore)" "$BUILD/romcore/t_romcore" "$FIX/rc/aqee.cci" \
-  "$FIX/rc/badmerkle.cci" "$range" "$FIX/rc/elf-core" "$FIX/rc/elf-cli/code.elf"
+  "$FIX/rc/badmerkle.cci" "$range" "$FIX/rc/elf-core" "$FIX/rc/elf-cli/code.elf" \
+  "$FIX/rc/foreign.cci" "$FIX/rc/badexefs.cci"
 case "$LAST_OUT" in
   *"ROMCORE: PASS"*) echo "ok:   t_romcore passes every check" ;;
   *) echo "FAIL: t_romcore: $LAST_OUT"; fail=1 ;;
 esac
+
+# romtool import: the same import from the command line; a refusal leaves no file.
+rm -rf "$FIX/rc/imp-cli"
+expect 0 "import writes romfs.bin and code.elf" "$ROMTOOL" import "$FIX/rc/aqee.cci" --out "$FIX/rc/imp-cli"
+if [ "$LAST_OUT" = "IMPORT: ok $(( ${range##*:} ))" ] && cmp -s "$FIX/rc/imp-cli/code.elf" "$FIX/rc/elf-cli/code.elf"; then
+  echo "ok:   import prints the level-3 size and writes romtool elf's code.elf"
+else
+  echo "FAIL: import printed \"$LAST_OUT\""; fail=1
+fi
+expect 1 "import refuses a changed RomFS block" "$ROMTOOL" import "$FIX/rc/badmerkle.cci" --out "$FIX/rc/imp-cli"
+if [ -z "$(ls -A "$FIX/rc/imp-cli")" ]; then echo "ok:   the refused import left the directory empty"
+else echo "FAIL: a refused import left $(ls "$FIX/rc/imp-cli")"; fail=1; fi
 
 area_done romtool

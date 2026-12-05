@@ -11,6 +11,7 @@
 //   romtool tree    <rom.cci> [--limit N]  RomFS FST walk + its acceptance checks
 //   romtool get     <rom.cci> <path> --out FILE   one RomFS file, e.g. a .shbin
 //   romtool check   <rom.cci>            the app's import check (romcore.h), exit 1 on a refusal
+//   romtool import  <rom.cci> --out DIR  the app's import (romcore.h): DIR/romfs.bin, DIR/code.elf
 //   romtool selftest                     sha256 against FIPS 180-4's examples, and its engine
 //
 // Everything ROM-derived is written under --out and must stay inside build/.
@@ -27,6 +28,10 @@
 #include <set>
 #include <string>
 #include <vector>
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "romcore.h"
 #include "sha256.h"
@@ -413,41 +418,73 @@ struct ChainResult {
   std::string first_bad_layer;
 };
 
+// Where the import (romcore::import_romfs) writes level 3 while it is hashed: each run of
+// blocks goes to `fd` only after every block in it matched, so the file never holds a byte the
+// hash tree did not confirm. A failed write is kept in `error` (errno's words).
+struct Level3Sink {
+  int fd = -1;
+  std::string error;
+  bool write(const uint8_t* p, size_t n) {
+    while (n > 0) {
+      const ssize_t w = ::write(fd, p, n);
+      if (w < 0 && errno == EINTR) continue;
+      if (w <= 0) {
+        error = w < 0 ? std::strerror(errno) : "nothing written";
+        return false;
+      }
+      p += w;
+      n -= size_t(w);
+    }
+    return true;
+  }
+};
+
+// Hashes data_size bytes at data_off block by block against `hashes`, reading up to 1 MiB of
+// blocks at a time. With a sink (the import), the first mismatch ends the layer (the ROM is
+// refused, nothing more needs reading) and the matched bytes are written on; without one every
+// mismatch is counted (verif's report).
 bool verify_layer(std::FILE* f, uint64_t data_off, uint64_t data_size,
                   const std::vector<uint8_t>& hashes, uint32_t block,
-                  const char* layer, ChainResult& r, Progress* progress) {
+                  const char* layer, ChainResult& r, Progress* progress,
+                  Level3Sink* sink = nullptr) {
   const size_t n = size_t((data_size + block - 1) / block);
-  std::vector<uint8_t> buf(block);
-  for (size_t j = 0; j < n; ++j) {
-    if (j * 32 + 32 > hashes.size()) {
-      if (!r.mismatches) {
-        r.first_bad_block = j;
-        r.first_bad_layer = layer;
-      }
-      ++r.mismatches;
-      continue;
+  const size_t per = std::max<size_t>(1, (size_t(1) << 20) / block);
+  std::vector<uint8_t> buf(per * block);
+  const auto mismatch = [&](size_t j) {
+    if (!r.mismatches) {
+      r.first_bad_block = j;
+      r.first_bad_layer = layer;
     }
-    const uint64_t boff = data_off + uint64_t(j) * block;
-    const size_t take =
-        size_t(std::min<uint64_t>(block, data_size - uint64_t(j) * block));
-    std::fill(buf.begin(), buf.end(), 0);
-    if (!read_at(f, boff, buf.data(), take)) return false;
-    Sha256 s;
-    s.update(buf.data(), buf.size());
-    auto d = s.digest();
-    if (std::memcmp(d.data(), &hashes[j * 32], 32) != 0) {
-      if (!r.mismatches) {
-        r.first_bad_block = j;
-        r.first_bad_layer = layer;
+    ++r.mismatches;
+  };
+  for (size_t j0 = 0; j0 < n; j0 += per) {
+    const size_t count = std::min(per, n - j0);
+    const uint64_t at = uint64_t(j0) * block;
+    const size_t take = size_t(std::min<uint64_t>(uint64_t(count) * block, data_size - at));
+    if (!read_at(f, data_off + at, buf.data(), take)) return false;
+    std::fill(buf.begin() + ptrdiff_t(take), buf.begin() + ptrdiff_t(count * block), 0);
+    for (size_t k = 0; k < count; ++k) {
+      const size_t j = j0 + k;
+      if (j * 32 + 32 > hashes.size()) {
+        mismatch(j);
+        continue;
       }
-      ++r.mismatches;
+      Sha256 s;
+      s.update(&buf[k * block], block);
+      auto d = s.digest();
+      if (std::memcmp(d.data(), &hashes[j * 32], 32) != 0) mismatch(j);
+    }
+    if (sink != nullptr) {
+      if (r.mismatches) return true;  // refused: the caller sees the mismatch
+      if (!sink->write(buf.data(), take)) return true;  // the caller sees sink->error
     }
     if (progress != nullptr && !progress->step(take)) return true;  // stopped: the caller sees it
   }
   return true;
 }
 
-ChainResult verify_romfs_chain(std::FILE* f, const NcchHeader& n, Progress* progress = nullptr) {
+ChainResult verify_romfs_chain(std::FILE* f, const NcchHeader& n, Progress* progress = nullptr,
+                               Level3Sink* sink = nullptr) {
   ChainResult r;
   const uint64_t base = n.offset + uint64_t(n.romfs_off) * kMediaUnit;
   const uint64_t region = uint64_t(n.romfs_size) * kMediaUnit;
@@ -492,15 +529,19 @@ ChainResult verify_romfs_chain(std::FILE* f, const NcchHeader& n, Progress* prog
 
   // verify_layer takes absolute file offsets: p_* are region-relative.
   if (progress != nullptr) progress->total = l1_size + l2_size + l3_size;
-  const auto go_on = [&] { return progress == nullptr || !progress->stopped; };
+  const auto go_on = [&] {
+    return (progress == nullptr || !progress->stopped) && (sink == nullptr || r.mismatches == 0);
+  };
   if (!verify_layer(f, base + p_l1, l1_size, master, block, "master -> level 1", r, progress) ||
       (go_on() && !verify_layer(f, base + p_l2, l2_size, l1, block, "level 1 -> level 2", r,
                                 progress)) ||
       (go_on() && !verify_layer(f, base + p_l3, l3_size, l2, block, "level 2 -> level 3", r,
-                                progress))) {
+                                progress, sink))) {
     r.error = "short read while hashing";
-  } else if (!go_on()) {
+  } else if (progress != nullptr && progress->stopped) {
     r.error = "stopped";
+  } else if (sink != nullptr && !sink->error.empty()) {
+    r.error = "cannot write the copy: " + sink->error;
   }
   return r;
 }
@@ -943,7 +984,8 @@ bool romfs_level3(std::FILE* f, const Loaded& l, uint64_t* offset, uint64_t* siz
 
 // verif's checks, reported through r only: the CLI's verif prints them, the import's check
 // (romcore::check) keeps the first failure. One definition of "the dump is intact" for both.
-void verify_loaded(std::FILE* f, const Loaded& l, Report& r, Progress* progress) {
+void verify_loaded(std::FILE* f, const Loaded& l, Report& r, Progress* progress,
+                   Level3Sink* sink = nullptr) {
   // 1. exheader hash: proves the NCCH is decrypted and intact.
   std::vector<uint8_t> exh(l.ncch.exheader_size ? l.ncch.exheader_size : 0x400);
   if (!read_at(f, l.ncch.offset + 0x200, exh.data(), exh.size())) {
@@ -1041,7 +1083,10 @@ void verify_loaded(std::FILE* f, const Loaded& l, Report& r, Progress* progress)
                    l.ncch.offset + uint64_t(l.ncch.romfs_off) * kMediaUnit,
                    l.ncch.romfs_superblock_hash);
 
-  const ChainResult chain = verify_romfs_chain(f, l.ncch, progress);
+  // Last, after every small check: the import's sink then receives level 3 only from a ROM
+  // whose headers, ExeFS and superblocks passed (r.fails == 0 is checked by the caller).
+  if (sink != nullptr && r.fails != 0) return;  // refused already: no byte is copied
+  const ChainResult chain = verify_romfs_chain(f, l.ncch, progress, sink);
   if (!chain.error.empty())
     r.bad("RomFS merkle chain", chain.error);
   else if (chain.mismatches == 0)
@@ -1339,7 +1384,7 @@ bool write_elf32_arm(const fs::path& dst, const std::vector<uint8_t>& code,
   ok = ok && std::fwrite(pad.data(), 1, pad.size(), o) == pad.size();
   ok = ok && std::fwrite(code.data(), 1, code.size(), o) == code.size();
   ok = ok && std::fwrite(tail.data(), 1, tail.size(), o) == tail.size();
-  std::fclose(o);
+  ok = std::fclose(o) == 0 && ok;  // a full disk may show only at the last flush
   if (!ok) err = "short write";
   return ok;
 }
@@ -1666,13 +1711,14 @@ struct ElfBuilt {
   std::vector<ElfSegment> segs;
   std::string sha256;
   fs::path dst;
+  bool write_failed = false;  // the ROM was fine, the file could not be written
 };
 
 // <out>/code.elf from the ROM's .code, decompressed, with the exheader's segments. Prints
 // nothing but load()'s report lines, and those only when !quiet: the CLI's elf prints from `b`,
 // the import (romcore::write_code_elf) prints nothing.
 bool build_elf(const char* path, const fs::path& out, uint32_t base, bool quiet, ElfBuilt& b,
-               std::string& err) {
+               std::string& err, const char* name = "code.elf") {
   std::FILE* f = nullptr;
   Loaded l;
   Report r;
@@ -1744,13 +1790,15 @@ bool build_elf(const char* path, const fs::path& out, uint32_t base, bool quiet,
 
   std::error_code ec;
   fs::create_directories(out, ec);
-  b.dst = out / "code.elf";
+  b.dst = out / name;
   // A flat fallback means the exheader could not be applied, so its stack size is not
   // trusted either: no PT_GNU_STACK, and a loader that needs one refuses the file.
   b.stack_size = b.flat ? 0 : cs.stack_size;
   if (!write_elf32_arm(b.dst, buf, uint32_t(img_base), segs, !b.flat, err, &b.seeds,
-                       b.stack_size))
+                       b.stack_size)) {
+    b.write_failed = true;
     return false;
+  }
   b.sha256 = sha256_hex(buf.data(), buf.size());
   return true;
 }
@@ -2183,7 +2231,10 @@ romcore::Kind check_header(std::FILE* f, std::string* detail) {
   return Kind::ok;
 }
 
-romcore::Check check_rom(const char* path, romcore::ProgressFn fn, void* ctx) {
+// The import's check (romcore::check), and with `sink` the import's copy of level 3 in the same
+// pass (romcore::import_romfs): rom.py's header checks, then verif's.
+romcore::Check check_rom(const char* path, romcore::ProgressFn fn, void* ctx,
+                         Level3Sink* sink = nullptr) {
   using romcore::Kind;
   romcore::Check c;
   std::FILE* f = std::fopen(path, "rb");
@@ -2212,11 +2263,18 @@ romcore::Check check_rom(const char* path, romcore::ProgressFn fn, void* ctx) {
   Progress progress;
   progress.fn = fn;
   progress.ctx = ctx;
-  verify_loaded(f, l, r, &progress);
+  // The sink only once the small checks passed (verify_loaded runs the hash tree last).
+  verify_loaded(f, l, r, &progress, sink);
   if (progress.stopped) {
     std::fclose(f);
     c.kind = Kind::stopped;
     c.detail = "stopped by the caller";
+    return c;
+  }
+  if (sink != nullptr && !sink->error.empty()) {
+    std::fclose(f);
+    c.kind = Kind::write;
+    c.detail = "cannot write the copy: " + sink->error;
     return c;
   }
   if (r.fails != 0) {
@@ -2234,6 +2292,66 @@ romcore::Check check_rom(const char* path, romcore::ProgressFn fn, void* ctx) {
   return c;
 }
 
+// fsync of a file or a directory by path; false with errno's words in *err.
+bool sync_path(const fs::path& p, int flags, std::string* err) {
+  const int fd = ::open(p.c_str(), flags | O_CLOEXEC);
+  if (fd < 0) {
+    *err = p.filename().string() + ": " + std::strerror(errno);
+    return false;
+  }
+  const bool ok = ::fsync(fd) == 0;
+  if (!ok) *err = p.filename().string() + ": " + std::strerror(errno);
+  ::close(fd);
+  return ok;
+}
+
+romcore::Check import_rom(const char* path, const char* out_dir, romcore::ProgressFn fn,
+                          void* ctx) {
+  using romcore::Kind;
+  const fs::path dir(out_dir);
+  const fs::path romfs = dir / "romfs.bin", romfs_part = dir / "romfs.bin.part";
+  const fs::path elf = dir / "code.elf", elf_part = dir / "code.elf.part";
+  // Nothing of an earlier import survives, whole or half: the caller's stamp is gone with it.
+  const auto clear = [&] {
+    std::error_code ec;
+    for (const fs::path& p : {romfs, romfs_part, elf, elf_part}) fs::remove(p, ec);
+  };
+  const auto refuse = [&](Kind k, const std::string& why) {
+    clear();
+    romcore::Check c;
+    c.kind = k;
+    c.detail = why;
+    return c;
+  };
+  clear();
+  Level3Sink sink;
+  sink.fd = ::open(romfs_part.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  if (sink.fd < 0) return refuse(Kind::write, "romfs.bin.part: " + std::string(std::strerror(errno)));
+  romcore::Check c = check_rom(path, fn, ctx, &sink);
+  const bool synced = c.kind == Kind::ok && ::fsync(sink.fd) == 0;
+  const std::string sync_error = std::strerror(errno);
+  const bool closed = ::close(sink.fd) == 0;
+  if (c.kind != Kind::ok) return refuse(c.kind, c.detail);
+  if (!synced || !closed) return refuse(Kind::write, "romfs.bin.part: " + sync_error);
+  struct stat st;
+  if (::stat(romfs_part.c_str(), &st) != 0 || uint64_t(st.st_size) != c.romfs_size)
+    return refuse(Kind::write, "romfs.bin.part is not the size of level 3");
+
+  ElfBuilt b;
+  std::string err;
+  // 0x00100000: the 3DS's code address, `romtool elf`'s default --base.
+  if (!build_elf(path, dir, 0x00100000, true, b, err, "code.elf.part"))
+    return refuse(b.write_failed ? Kind::write : Kind::verif, "code.elf: " + err);
+  if (!sync_path(elf_part, O_RDONLY, &err)) return refuse(Kind::write, err);
+  std::error_code ec;
+  fs::rename(elf_part, elf, ec);
+  if (!ec) fs::rename(romfs_part, romfs, ec);
+  if (ec) return refuse(Kind::write, "rename: " + ec.message());
+  if (!sync_path(dir, O_RDONLY | O_DIRECTORY, &err)) return refuse(Kind::write, err);
+  c.romfs_offset = 0;  // the range is now the whole of romfs.bin
+  return c;
+}
+
 // romtool check <rom>: the import's check from the command line (tests/romtool).
 int cmd_check(const char* path) {
   const romcore::Check c = check_rom(path, nullptr, nullptr);
@@ -2243,6 +2361,20 @@ int cmd_check(const char* path) {
   }
   std::printf("CHECK: ok %s:0x%llx:0x%llx\n", path, (unsigned long long)c.romfs_offset,
               (unsigned long long)c.romfs_size);
+  return 0;
+}
+
+// romtool import <rom> --out DIR: the app's import from the command line (its time on the
+// device, docs/perf.md). Prints "IMPORT: ok <size>" or "IMPORT: <kind> <detail>".
+int cmd_import(const char* path, const char* out) {
+  std::error_code ec;
+  fs::create_directories(out, ec);
+  const romcore::Check c = import_rom(path, out, nullptr, nullptr);
+  if (c.kind != romcore::Kind::ok) {
+    std::printf("IMPORT: %s %s\n", romcore::kind_name(c.kind), c.detail.c_str());
+    return 1;
+  }
+  std::printf("IMPORT: ok %llu\n", (unsigned long long)c.romfs_size);
   return 0;
 }
 
@@ -2312,12 +2444,17 @@ const char* kind_name(Kind k) {
     case Kind::revision: return "revision";
     case Kind::verif: return "verif";
     case Kind::stopped: return "stopped";
+    case Kind::write: return "write";
   }
   return "?";
 }
 
 Check check(const char* path, ProgressFn progress, void* ctx) {
   return check_rom(path, progress, ctx);
+}
+
+Check import_romfs(const char* rom, const char* out_dir, ProgressFn progress, void* ctx) {
+  return import_rom(rom, out_dir, progress, ctx);
 }
 
 bool write_code_elf(const char* path, const char* out_dir, std::string* err) {
@@ -2339,6 +2476,7 @@ int main(int argc, char** argv) {
                  "usage:\n"
                  "  romtool verif   <rom.cci>\n"
                  "  romtool check   <rom.cci>   the app's import check: CHECK: <kind> ...\n"
+                 "  romtool import  <rom.cci> --out DIR   the app's import: romfs.bin, code.elf\n"
                  "  romtool selftest            sha256 against FIPS 180-4's examples\n"
                  "  romtool list    <rom.cci> [--json]\n"
                  "  romtool extract <rom.cci> --out DIR\n"
@@ -2355,6 +2493,12 @@ int main(int argc, char** argv) {
   std::string cmd = argv[1];
   if (cmd == "verif") return cmd_verif(argv[2]);
   if (cmd == "check") return cmd_check(argv[2]);
+  if (cmd == "import") {
+    for (int i = 3; i + 1 < argc; ++i)
+      if (std::string(argv[i]) == "--out") return cmd_import(argv[2], argv[i + 1]);
+    std::fprintf(stderr, "usage: romtool import <rom.cci> --out DIR\n");
+    return 2;
+  }
   if (cmd == "payload") {
     bool scan = false;
     for (int i = 3; i < argc; ++i)
