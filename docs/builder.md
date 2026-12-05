@@ -41,51 +41,12 @@ rom.cci  ─► romtool verif / elf / romfs-range ─► assets/game/code.elf   
 
    The HUD at 1:1 is no setting of its own (owner 2026-12-05): with 4:3 it is always on, without
    4:3 it cannot be. The window and the CLI offer one switch, "4:3 aspect ratio", which writes
-   `lever` 24 (on) or 0 (off). Open: `--hud/--no-hud` and the separate `panel`/`hud` fields in
-   `settings.py`/`cli.py` still exist from slice 2 and go when the window is built (slice 3).
-
-   Sound is no setting either (owner 2026-12-05: there is no reason to play without it): the
-   builder always writes `audio` 1. Open: `--sound/--no-sound` from slice 2 goes in slice 3 too.
-   Each setting in the window has one short line of help under its name.
-   Aim by motion shows, while on, a sub-row with Sensitivity (a slider of 10-300 %, owner
-   2026-12-05; the CLI keeps 1-1000) and Invert (none, left/right, up/down, both).
-   The window, the CLI and the build's messages call the player's card image the ROM, never
-   the dump (owner 2026-12-05).
-
-   The window (mockup reviewed 2026-12-05): one screen, ROM and settings on the left, the state
-   and the build's console on the right (no step bar). It has a state for no ROM yet, a refused
-   ROM (the refusal in the player's words), a failed build ("Try again", the console to copy),
-   and no device for "Install over USB". The first build, which makes the signing key, ends with
-   a "Back up your signing key now" panel (Export key, I've backed it up) above the install
-   steps; the steps name allowing unknown sources. The footer says "Uses your own ROM · the
-   builder ships no game data".
-
-   Open for slice 3, from the mockup's re-review (2026-12-05; not fixed in the mockup):
-   - The inputs are locked while a build runs, and the window prints the settings the worker got,
-     never the live widgets (the mockup's one blocker, fixed there).
-   - The key panel can be dismissed for good without an export ("Build again", closing the
-     window, "I've backed it up" unchecked). Keep "key exported" in the config directory and remind
-     until it is set; show the panel from the build's `key_made`, not from window state.
-   - Frame counter help is wrong: the setting shows the counter from the start, R3 toggles it
-     either way (`--counter` help, Main.java). Say "Show the frame counter from the start".
-   - The own-use note ("for your own use, do not share it", cli.py's `OWN_USE`) is missing from
-     the window; it belongs in the done state.
-   - A failed first build has already written the signing key (build.py makes it before
-     extracting), so "Nothing was written" is false there, and its console must keep the key line.
-   - The checks run only inside `build()`. The window needs a check on pick (`rom.verify`, i.e.
-     romtool verif twice) or must not say "passed every check" before the build. The GUI prints
-     `settings:`, `signing key:` and `BUILD: PASS/FAIL` itself (cli.py prints them today).
-   - State: `firstKey` must come from whether the key file exists, not stay set after a new ROM or
-     a cancel.
-   - Each of rom.py's refusals (wrong title, wrong revision, not NCSD, cut short, verif failed,
-     encrypted) needs its own player wording, not "encrypted or damaged" for all.
-   - "Install over USB" only when adb is found (as designed), with a hint on USB debugging; keep
-     the own-use footer in that state. "Try again" after a deterministic failure, and the report
-     place for the copied console, need a decision.
-   - Nits: the resolution help leaves out Panel; the help wraps (German will be tight); the
-     console shows ~4 lines under the key panel; toggles as `role="switch"`; "EN" is no control
-     yet; disabled buttons keep the pointer cursor; contrast over the stone is unmeasured;
-     tests/builder/run.sh:64-65 still says "dump" in its ok/FAIL text.
+   `lever` 24 (on) or 0 (off). Sound is no setting either (owner 2026-12-05: there is no reason
+   to play without it): the builder always writes `audio` 1. Each setting in the window has one
+   short line of help under its name. Aim by motion shows, while on, a sub-row with Sensitivity
+   (a slider of 10-300 % in steps of 5, owner 2026-12-05; the CLI keeps 1-1000) and Invert (none,
+   left/right, up/down, both). The window, the CLI and the build's messages call the player's
+   card image the ROM, never the dump (owner 2026-12-05). The window as built: "Slice 3 built".
 4. **Assemble.** Copy every entry of the template, add the three assets (`romfs.bin` STORED and
    aligned to 4 bytes through the extra field, as zipalign does). Zip64 is refused, not written:
    v2 wants the end record right after the central directory (slice 2).
@@ -172,9 +133,9 @@ for an install). Differs from or adds to the design above:
   replaces the ROM, the template or the key. The same inputs and key give the same bytes.
 - Defaults without `--template`/`--romtool`: `build/template/oot3d-template.apk` and
   `build/romtool` of the checkout (romtool on PATH otherwise).
-- Settings: `--resolution 2x|native|1x`, `--panel/--no-panel`, `--hud/--no-hud` (the 1:1 HUD
-  without the panel is refused), `--sound`, `--gyro`, `--gyro-sens 1-1000`, `--gyro-invert
-  none|yaw|pitch|both`, `--counter`; all seven keys are always written.
+- Settings: `--resolution 2x|native|1x`, `--aspect-4-3/--no-aspect-4-3` (lever 24 or 0; slice 3
+  replaced `--panel`, `--hud` and `--sound`), `--gyro`, `--gyro-sens 1-1000`, `--gyro-invert
+  none|yaw|pitch|both`, `--counter`; all seven keys are always written, `audio` always 1.
 - Tests: `tests/builder/` (area `builder`, needs the SDK's apksigner and zipalign).
 
 ## The launcher icon (round 222)
@@ -187,3 +148,49 @@ for an install). Differs from or adds to the design above:
   large 48x48 RGB565 icon as a PNG (owner 2026-12-05: the APK is built from this ROM, so its icon
   may be used; nothing of it is in the repository). A ROM without one keeps the placeholder.
 - The label stays "OoT3D-Native".
+
+## Slice 3 built (round 224)
+
+`builder/oot3d_builder/gui.py` (PySide6, an optional dependency: `pip install .[gui]`). It opens
+with `oot3d-builder` alone or `oot3d-builder gui [--rom …] [--lang en|de] [--adb …]`; the build
+command needs no PySide6. The layout is the reviewed mockup's (v3): one screen, ROM, settings
+and "Save to" on the left, the state and the console on the right, the actions in the footer;
+no background picture, system fonts.
+
+- States: no ROM, checking, refused, ready, building (percent and bar), failed, done. The ROM is
+  checked on pick in a worker (`rom.verify`, the same checks as the build), so "Your ROM passed
+  every check" is true before the build; the build checks again (romtool verif twice, 3.4 s
+  each on the real ROM). A ROM changed after the pick is refused at the build as a refusal.
+- Each of `rom.py`'s refusals has a kind (`RomError.kind`: not_card, cut_short, no_game,
+  foreign, encrypted, revision, verif, tool) and its own two lines in English and German; an
+  unreadable file is a refusal too. Failures that are not the ROM's (template, key, writing,
+  romtool) are a "Build failed" with "Try again" and the console to copy; a failure after the
+  key was made says the key was kept, and the console keeps its line.
+- While a build runs every input is locked; the worker gets a frozen `Settings` taken when
+  Build is pressed and the console prints that snapshot (`settings:`), then `signing key:` and
+  `BUILD: PASS/FAIL` as the CLI does.
+- Progress: `build()` reports 0..1 by the steps' measured shares (check 70 %, extract 10 %,
+  copy 12 %, sign 8 %; a 4.4 s build of the real ROM, 2026-12-05). Cancel and closing the window
+  stop the build at its next report (a running romtool step is not interrupted); the older file
+  at the output is kept and no temporary file is left. Closing waits for that stop.
+- The key panel shows in the done and failed states while the key in the config directory is not
+  backed up: `key-backed-up` beside the key holds the key file's SHA-256, written by "Export
+  key…" (a copy, mode 600, never over an existing file) or "I've backed it up". A new key is
+  therefore never taken as backed up. The ready state says "This first build also makes your
+  signing key" while no key file exists.
+- The done state shows the path, the key panel, the four install steps (unknown sources
+  included), that an update keeps the saves, and the own-use note (`cli.OWN_USE`'s words).
+- "Install over USB" only when adb is found (`--adb`, PATH, `ANDROID_SDK`/`ANDROID_HOME`/
+  `ANDROID_SDK_ROOT`, `~/Android/Sdk`). It runs `adb devices` on press, then `adb -s <device>
+  install -r`; no device, an unauthorized one and several devices each get a hint (USB debugging
+  in the developer options); the footer stays the own-use line.
+- Language: English or German, from the system locale, switched by "EN · DE" in the header.
+- Decisions taken here (the re-review left them open): "Try again" is offered for every failure
+  that is not a refusal (a refusal goes to the refused state instead); the report place is the
+  console's Copy, no address is named until there is one.
+- Tests: `tests/builder/gui_check.py` (offscreen, 52 checks, screenshots of each state under
+  `build/fixtures/builder/gui/shots/`) and `tests/builder/core_check.py` (the kinds, progress,
+  cancel). Without PySide6 the area fails.
+- Not done (docs/findings.md): toggles are announced as buttons, not switches; disabled buttons
+  keep the pointer cursor; contrast is unmeasured; the console shows ~4 lines in the done
+  state with the key panel; the window has not been run on a real desktop by the owner yet.
