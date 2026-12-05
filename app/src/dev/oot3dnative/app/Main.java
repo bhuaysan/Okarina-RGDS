@@ -79,10 +79,12 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.AssetFileDescriptor;
 import android.hardware.display.DisplayManager;
+import android.media.AudioManager;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.util.Log;
@@ -533,6 +535,10 @@ public final class Main extends Activity {
 
     // Round 082: the RG DS's buttons and d-pad go to the guest (Input.java); others to Android.
     // Round 143: every other key is logged once (which code does the RG DS's Back/Home key send?).
+    // The volume keys are the app's: STREAM_MUSIC is stepped with flags 0 (no FLAG_SHOW_UI), so
+    // SystemUI's panel does not draw over the game (Volume.java has the measurement). Their press
+    // and release are both consumed, so the pair stays together; key chords with them
+    // (screenshot, accessibility) are taken by the system before the app sees the keys.
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
         if (Input.bit(e.getKeyCode()) == 0 && e.getAction() == KeyEvent.ACTION_DOWN
@@ -540,7 +546,46 @@ public final class Main extends Activity {
             Log.i(TAG, "key: " + KeyEvent.keyCodeToString(e.getKeyCode()) + " down, device "
                        + e.getDeviceId());
         }
+        if (Volume.isVolumeKey(e.getKeyCode())) {
+            final int s = volume.step(e.getKeyCode(), e.getAction(), e.getRepeatCount(),
+                                      e.getEventTime());
+            if (s != 0) stepVolume(s);
+            return true;
+        }
         return Input.key(e) || super.dispatchKeyEvent(e);
+    }
+
+    private final Volume volume = new Volume();
+    // AudioManager's calls are binder calls of 40-90 ms each on the RG DS (key line to volume
+    // line in build/logs/r142/devfix1.txt); off the UI thread, they do not hold back the game's
+    // buttons (Input.key), which arrive on the UI thread.
+    private HandlerThread volumeThread;
+    private Handler volumeHandler;
+
+    private void stepVolume(int s) {
+        final AudioManager am = getSystemService(AudioManager.class);
+        if (am == null) return;
+        if (volumeHandler == null) {
+            volumeThread = new HandlerThread("volume");
+            volumeThread.start();
+            volumeHandler = new Handler(volumeThread.getLooper());
+        }
+        volumeHandler.post(() -> {
+            final int m = AudioManager.STREAM_MUSIC;
+            final int before = am.getStreamVolume(m);
+            am.adjustStreamVolume(m, s > 0 ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER,
+                                  0);
+            final int after = am.getStreamVolume(m);
+            final int max = am.getStreamMaxVolume(m);
+            if (Volume.refused(s, before, after, max)) {
+                Log.i(TAG, "volume: music " + after + "/" + max
+                           + " up refused (safe level?), asked again with the panel");
+                am.adjustStreamVolume(m, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI);
+                return;
+            }
+            Log.i(TAG, "volume: music " + after + "/" + max + " (" + (s > 0 ? "up" : "down")
+                       + ", no panel)");
+        });
     }
 
     @Override
@@ -574,6 +619,7 @@ public final class Main extends Activity {
         poll.removeCallbacks(hideNote);
         if (started) stop(run);
         if (presentation != null) presentation.dismiss();
+        if (volumeThread != null) volumeThread.quitSafely();
         super.onDestroy();
     }
 }
