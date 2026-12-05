@@ -202,4 +202,11 @@ else
   echo "FAIL: the signer's falsification:"; sed 's/^/      /' "$B/falsify.txt"; fail=1
 fi
 
+# (7) The core as the window uses it (tests/builder/core_check.py): each refusal's kind, the
+# build's progress from 0 to 1, a cancel at any point keeps the older output.
+if python3 tests/builder/core_check.py "$BUILDER" "$B" "$ROMTOOL" "$B/core" >"$B/core.txt" 2>&1 && grep -qx 'CORE CHECK: PASS' "$B/core.txt"; then
+  sed -n 's/^ok:   /ok:   core: /p' "$B/core.txt"
+else
+  echo "FAIL: the core check:"; sed 's/^/      /' "$B/core.txt"; fail=1
+fi
 area_done builder

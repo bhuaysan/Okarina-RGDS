@@ -3,6 +3,10 @@
 The output is written to a temporary file beside it and renamed over the destination when it is
 complete and signed (os.replace is atomic on one file system), so a failed or interrupted build
 never leaves a half-written APK and never touches an older one at that path.
+
+Progress goes to `progress(fraction)` (0..1); the callback may raise Cancelled to stop the build,
+which then cleans up like any failure. It is called between steps and while the RomFS is copied
+and signed; a running romtool step (verif, elf) is not interrupted, so a cancel waits for it.
 """
 from __future__ import annotations
 
@@ -16,6 +20,16 @@ from . import apk, icon, keys, rom, sign
 from .settings import Settings
 
 
+class Cancelled(Exception):
+    """The build was stopped by its caller (the window's Cancel)."""
+
+
+# The share of the whole build each step takes: a build from the real ROM (warm page cache,
+# 2026-12-05) spent 3.5 s in the check (romtool verif hashes the whole RomFS), 0.1 s extracting,
+# 0.5 s copying and 0.3 s signing, 4.4 s in all. The check reports no progress of its own.
+P_CHECKED, P_EXTRACTED, P_ASSEMBLED = 0.70, 0.80, 0.92
+
+
 @dataclass
 class Result:
     out: Path
@@ -25,7 +39,9 @@ class Result:
 
 
 def build(rom_path: Path, out: Path, template: Path, romtool: Path, settings: Settings,
-          key_dir: Path | None = None, log: Callable[[str], None] = print) -> Result:
+          key_dir: Path | None = None, log: Callable[[str], None] = print,
+          progress: Callable[[float], None] | None = None) -> Result:
+    step = progress or (lambda _: None)
     props = settings.properties()  # refuses bad settings before any work
     rom_path, out = Path(rom_path), Path(out)
     if out.is_dir():
@@ -37,7 +53,9 @@ def build(rom_path: Path, out: Path, template: Path, romtool: Path, settings: Se
             raise apk.ApkError(f"the output would overwrite {what}")
     apk.check_template(template).close()
     log(f"checking {rom_path.name}")
+    step(0.0)
     info = rom.verify(rom_path, romtool)
+    step(P_CHECKED)
     # The launcher icon is the dump's own (its Home Menu icon); without one the template's
     # placeholder stays.
     icon_png = None
@@ -59,17 +77,32 @@ def build(rom_path: Path, out: Path, template: Path, romtool: Path, settings: Se
     try:
         with tempfile.TemporaryDirectory(prefix="oot3d-builder-") as work:
             elf = rom.extract_elf(rom_path, romtool, Path(work))
+            step(P_EXTRACTED)
+            copied = 0
+
+            def on_copy(n: int) -> None:
+                nonlocal copied
+                copied += n
+                step(P_EXTRACTED + (P_ASSEMBLED - P_EXTRACTED) * copied / info.romfs_size)
             log(f"assembling ({info.romfs_size // (1 << 20)} MiB of game data)")
             f = os.fdopen(fd, "r+b")
             fd = -1  # f owns the descriptor now and closes it
             with f, apk.check_template(template) as template_zip, open(template, "rb") as tf:
                 apk.assemble(f, template_zip, tf, props, elf, rom_path, info.romfs_offset,
-                             info.romfs_size, icon_png)
+                             info.romfs_size, icon_png, on_copy)
                 log("signing (APK Signature Scheme v2)")
-                sign.sign_in_place(f, key, cert)
+                total = max(1, f.seek(0, os.SEEK_END))
+                signed = 0
+
+                def on_sign(n: int) -> None:
+                    nonlocal signed
+                    signed += n
+                    step(P_ASSEMBLED + (1 - P_ASSEMBLED) * min(1.0, signed / total))
+                sign.sign_in_place(f, key, cert, on_sign)
                 f.flush()
                 os.fsync(f.fileno())
         os.chmod(tmp, 0o644)
+        step(1.0)  # the last point a cancel stops the build: after it the APK is in place
         os.replace(tmp, out)
     except BaseException:
         if fd != -1:
