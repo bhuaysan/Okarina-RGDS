@@ -360,6 +360,38 @@ open(sys.argv[2], 'wb').write(d)
 PYEOF
 check_kind foreign "$FIX/rc/enc-foreign.cci" "check names the title before the encryption"
 
+# Header fields no hash covers that size buffers (review of item 144 slice 2): a huge value is
+# refused as verif, never allocated. Under a 2 GB address-space limit, so an allocation of the
+# field's size fails loudly here instead of succeeding on a host with the memory.
+python3 - "$FIX/rc/aqee.cci" "$FIX/rc" <<'PYEOF'
+import struct, sys
+src, out = sys.argv[1], sys.argv[2]
+base = open(src, 'rb').read()
+ncch = struct.unpack_from('<I', base, 0x120)[0] * 0x200
+exefs = ncch + struct.unpack_from('<I', base, ncch + 0x1A0)[0] * 0x200
+romfs = ncch + struct.unpack_from('<I', base, ncch + 0x1B0)[0] * 0x200
+def write(name, off, fmt, value):
+    d = bytearray(base)
+    struct.pack_into(fmt, d, off, value)
+    open(f'{out}/{name}.cci', 'wb').write(d)
+write('huge-exefs-entry', exefs + 0xC, '<I', 0xFFFFFFF0)
+write('huge-romfs-region', ncch + 0x1B4, '<I', 0xFFFFFFFF)
+write('huge-exheader', ncch + 0x180, '<I', 0xFFFFFFF0)
+write('huge-ivfc-l1', romfs + 0x14, '<Q', 0x7FFFFFFFF0)
+write('huge-ivfc-master', romfs + 0x08, '<I', 0xFFFFFFE0)
+PYEOF
+for n in huge-exefs-entry huge-romfs-region huge-exheader huge-ivfc-l1 huge-ivfc-master; do
+  expect 1 "check refuses $n without allocating it" \
+    sh -c 'ulimit -v 2000000; exec "$1" check "$2"' sh "$ROMTOOL" "$FIX/rc/$n.cci"
+  case "$LAST_OUT" in
+    "CHECK: verif "*) echo "ok:   check names $n verif" ;;
+    *) echo "FAIL: $n: \"$LAST_OUT\", not kind verif"; fail=1 ;;
+  esac
+done
+expect 1 "elf refuses a .code past the end of the file" \
+  sh -c 'ulimit -v 2000000; exec "$1" elf "$2" --out "$3"' sh "$ROMTOOL" \
+  "$FIX/rc/huge-exefs-entry.cci" "$FIX/rc/elf-huge"
+
 expect 0 "selftest: sha256 against FIPS 180-4's examples" "$ROMTOOL" selftest
 case "$LAST_OUT" in
   *"sha256 engine: "*"SELFTEST: PASS"*) echo "ok:   selftest names its engine" ;;

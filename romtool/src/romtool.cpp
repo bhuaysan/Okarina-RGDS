@@ -469,8 +469,9 @@ ChainResult verify_romfs_chain(std::FILE* f, const NcchHeader& n, Progress* prog
   const uint64_t p_l3 = 0x1000;
   const uint64_t p_l1 = align_up(p_l3 + l3_size);
   const uint64_t p_l2 = align_up(p_l1 + l1_size);
-  if (master_size == 0 || master_size % 32 || l1_size == 0 || l2_size == 0 ||
-      l3_size == 0 || p_l2 + l2_size > region) {
+  if (master_size == 0 || master_size % 32 || 0x60 + uint64_t(master_size) > p_l3 ||
+      l1_size == 0 || l2_size == 0 || l3_size == 0 || l3_size > region || l1_size > region ||
+      l2_size > region || p_l2 + l2_size > region) {
     r.error = "hash arrays do not fit the RomFS region";
     return r;
   }
@@ -743,7 +744,15 @@ struct Loaded {
   NcchHeader ncch;
   std::vector<ExefsEntry> exefs;
   RomfsHeader romfs;
+  uint64_t file_size = 0;
 };
+
+// Whether [off, off + n) lies inside the file. Every buffer sized from a header field is checked
+// with this before it is allocated: the fields are not covered by the exheader hash, and a
+// crafted or damaged ROM must be refused, not exhaust memory (review of item 144, slice 2).
+bool in_file(const Loaded& l, uint64_t off, uint64_t n) {
+  return off <= l.file_size && n <= l.file_size - off;
+}
 
 bool load(const char* path, std::FILE*& f, Loaded& l, Report& r) {
   f = std::fopen(path, "rb");
@@ -773,6 +782,20 @@ bool load(const char* path, std::FILE*& f, Loaded& l, Report& r) {
   }
   l.exefs = parse_exefs(f, l.ncch);
   l.romfs.valid = parse_romfs(f, l.ncch, l.romfs);
+  if (std::fseek(f, 0, SEEK_END) != 0 || std::ftell(f) < 0) {
+    r.bad("file size", "unreadable");
+    return false;
+  }
+  l.file_size = uint64_t(std::ftell(f));
+  const NcchHeader& n = l.ncch;
+  if (!in_file(l, n.offset + 0x200, n.exheader_size ? n.exheader_size : 0x400) ||
+      !in_file(l, n.offset + uint64_t(n.exefs_off) * kMediaUnit,
+               uint64_t(n.exefs_size) * kMediaUnit) ||
+      !in_file(l, n.offset + uint64_t(n.romfs_off) * kMediaUnit,
+               uint64_t(n.romfs_size) * kMediaUnit)) {
+    r.bad("NCCH regions", "the exheader, ExeFS or RomFS reaches past the end of the file");
+    return false;
+  }
   return true;
 }
 
@@ -957,6 +980,7 @@ void verify_loaded(std::FILE* f, const Loaded& l, Report& r, Progress* progress)
     size_t matched = 0;
     std::string first_bad;
     for (const auto& e : l.exefs) {
+      if (!in_file(l, exefs_data + e.offset, e.size)) continue;  // counted as a mismatch
       std::vector<uint8_t> buf(e.size);
       if (!read_at(f, exefs_data + e.offset, buf.data(), buf.size())) continue;
       Sha256 s;
@@ -1325,8 +1349,12 @@ bool load_code_image(std::FILE* f, const Loaded& l, std::vector<uint8_t>* out,
   for (const auto& e : l.exefs)
     if (e.name == ".code") code_entry = &e;
   if (!code_entry) { *err = "no .code in ExeFS"; return false; }
-  stored->assign(code_entry->size, 0);
   const uint64_t data = l.ncch.offset + uint64_t(l.ncch.exefs_off) * kMediaUnit + 0x200;
+  if (!in_file(l, data + code_entry->offset, code_entry->size)) {
+    *err = ".code reaches past the end of the file";
+    return false;
+  }
+  stored->assign(code_entry->size, 0);
   if (!read_at(f, data + code_entry->offset, stored->data(), stored->size())) {
     *err = "short read of .code";
     return false;
@@ -1603,6 +1631,7 @@ int cmd_decode(const char* path, const fs::path& out) {
 
 // What build_elf made, for the CLI's summary.
 struct ElfBuilt {
+  bool loaded = false;  // the container parsed (load()); its failures are printed by load
   bool was_compressed = false, flat = false;
   size_t image_size = 0, seeds = 0;
   uint32_t img_base = 0, stack_size = 0;
@@ -1612,24 +1641,28 @@ struct ElfBuilt {
 };
 
 // <out>/code.elf from the ROM's .code, decompressed, with the exheader's segments. Prints
-// nothing: the CLI's elf prints from `b`, the import (romcore::write_code_elf) does not.
-bool build_elf(const char* path, const fs::path& out, uint32_t base, ElfBuilt& b,
+// nothing but load()'s report lines, and those only when !quiet: the CLI's elf prints from `b`,
+// the import (romcore::write_code_elf) prints nothing.
+bool build_elf(const char* path, const fs::path& out, uint32_t base, bool quiet, ElfBuilt& b,
                std::string& err) {
   std::FILE* f = nullptr;
   Loaded l;
   Report r;
-  r.quiet = true;
+  r.quiet = quiet;
   if (!load(path, f, l, r)) {
     if (f) std::fclose(f);
     err = r.first_fail;
     return false;
   }
+  b.loaded = true;
 
   std::vector<uint8_t> buf, stored_buf;
-  if (!load_code_image(f, l, &buf, &stored_buf, &b.was_compressed, &err)) {
+  bool compressed = false;
+  if (!load_code_image(f, l, &buf, &stored_buf, &compressed, &err)) {
     std::fclose(f);
     return false;
   }
+  b.was_compressed = compressed;  // only for an image that decoded
   b.image_size = buf.size();
   CodeSetInfo cs_probe;
   // Two halves, both required before the split says anything about this image: the
@@ -1697,7 +1730,11 @@ bool build_elf(const char* path, const fs::path& out, uint32_t base, ElfBuilt& b
 int cmd_elf(const char* path, const fs::path& out, uint32_t base) {
   ElfBuilt b;
   std::string err;
-  const bool built = build_elf(path, out, base, b, err);
+  const bool built = build_elf(path, out, base, false, b, err);
+  if (!b.loaded) {  // load() printed why, as it always has
+    std::printf("RESULT: FAIL\n");
+    return 1;
+  }
   if (b.was_compressed)
     std::printf("  .code was LZrev-compressed; ELF built from the %zu B decoded "
                 "image\n", b.image_size);
@@ -2009,6 +2046,7 @@ int cmd_extract(const char* path, const fs::path& out) {
   std::map<std::string, std::pair<uint64_t, std::string>> manifest;
   const uint64_t data = l.ncch.offset + uint64_t(l.ncch.exefs_off) * kMediaUnit + 0x200;
   for (const auto& e : l.exefs) {
+    if (!in_file(l, data + e.offset, e.size)) continue;
     std::vector<uint8_t> buf(e.size);
     if (!read_at(f, data + e.offset, buf.data(), buf.size())) continue;
     std::string fn = e.name == ".code" ? "code.bin" : e.name;
@@ -2258,7 +2296,7 @@ bool write_code_elf(const char* path, const char* out_dir, std::string* err) {
   ElfBuilt b;
   std::string e;
   // 0x00100000: the 3DS's code address, `romtool elf`'s default --base.
-  if (build_elf(path, out_dir, 0x00100000, b, e)) return true;
+  if (build_elf(path, out_dir, 0x00100000, true, b, e)) return true;
   if (err) *err = e;
   return false;
 }
