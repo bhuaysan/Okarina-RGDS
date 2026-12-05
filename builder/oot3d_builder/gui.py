@@ -27,10 +27,12 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QCom
                                QFileDialog, QFrame, QHBoxLayout, QLabel, QPlainTextEdit,
                                QProgressBar, QPushButton, QSlider, QVBoxLayout, QWidget)
 
-from . import apk, build, icon, keys, rom, sign, stone
+from . import apk, build, icon, keys, rom, sign
 from .settings import Settings, SettingsError
 
 GOLD, GOLD_LIGHT, TEXT, DIM, RED = "#C6A15B", "#E9D3A1", "#E8E4DA", "#9A968C", "#EFA28C"
+# The mockup's stone (generated for this project, owner 2026-12-05), at the 1024 px it showed it at.
+STONE = Path(__file__).with_name("stone.jpg")
 SENS_MIN, SENS_MAX, SENS_STEP = 10, 300, 5  # the window's slider (owner 2026-12-05); CLI 1-1000
 
 T = {
@@ -370,7 +372,7 @@ class Window(QWidget):
         self.bridge.cancelled.connect(self._on_cancelled)
         self.bridge.usb.connect(self._on_usb)
         self.setObjectName("root")
-        self.stone = stone.make()  # the background, painted under the panels (paintEvent)
+        self.stone = QPixmap(str(STONE))  # the background, painted under the panels
         self.setStyleSheet(STYLE)
         self.setAcceptDrops(True)
         self.setMinimumSize(1000, 680)
@@ -378,13 +380,13 @@ class Window(QWidget):
         self.render()
 
     def paintEvent(self, _event) -> None:
-        # The stone covers the window, cut from its middle when the window is smaller.
+        # The stone at 1:1, repeated past 1024 px as the mockup's CSS background did; a plain
+        # dark fill if the picture is missing, so the window still opens.
         p = QPainter(self)
-        src = self.stone.rect()
-        scale = max(self.width() / src.width(), self.height() / src.height(), 1.0)
-        w, h = self.width() / scale, self.height() / scale
-        p.drawPixmap(self.rect(), self.stone, QRectF((src.width() - w) / 2,
-                                                     (src.height() - h) / 2, w, h).toRect())
+        if self.stone.isNull():
+            p.fillRect(self.rect(), QColor("#0C0C0E"))
+        else:
+            p.drawTiledPixmap(self.rect(), self.stone)
 
     # --- texts -----------------------------------------------------------------------------
     def t(self, key: str):
