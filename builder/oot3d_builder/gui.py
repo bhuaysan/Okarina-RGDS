@@ -31,6 +31,8 @@ from . import apk, build, icon, keys, rom, sign
 from .settings import Settings, SettingsError
 
 GOLD, GOLD_LIGHT, TEXT, DIM, RED = "#C6A15B", "#E9D3A1", "#E8E4DA", "#9A968C", "#EFA28C"
+# The mockup's stone (generated for this project, owner 2026-12-05), at the 1024 px it showed it at.
+STONE = Path(__file__).with_name("stone.jpg")
 SENS_MIN, SENS_MAX, SENS_STEP = 10, 300, 5  # the window's slider (owner 2026-12-05); CLI 1-1000
 
 T = {
@@ -215,11 +217,11 @@ T = {
 }
 
 STYLE = f"""
-QWidget#root {{ background: #0C0C0E; color: {TEXT}; font-size: 14px; }}
-QFrame#header, QFrame#footer {{ background: #070708; }}
+QWidget#root {{ color: {TEXT}; font-size: 14px; }}
+QFrame#header, QFrame#footer {{ background: rgba(0,0,0,115); }}
 QFrame#header {{ border-bottom: 1px solid rgba(198,161,91,56); }}
 QFrame#footer {{ border-top: 1px solid rgba(198,161,91,56); }}
-QFrame#inputs {{ background: #08080A; border-right: 1px solid rgba(198,161,91,31); }}
+QFrame#inputs {{ background: rgba(0,0,0,97); border-right: 1px solid rgba(198,161,91,31); }}
 QFrame#card {{ border: 1px solid rgba(198,161,91,82); }}
 QFrame#row {{ border-bottom: 1px solid rgba(232,228,218,18); }}
 QFrame#sub {{ border-left: 1px solid rgba(198,161,91,90); }}
@@ -240,7 +242,7 @@ QLabel#alertBody {{ color: #CFCAC0; }}
 QFrame#keyBox {{ border: 1px solid {GOLD}; background: rgba(198,161,91,20); }}
 QLabel#keyTitle {{ color: {GOLD_LIGHT}; font-size: 15px; font-weight: 600; }}
 QLabel#keyBody {{ color: #CFCAC0; font-size: 13px; }}
-QFrame#console {{ background: #050506; border: 1px solid rgba(232,228,218,20); }}
+QFrame#console {{ background: rgba(0,0,0,140); border: 1px solid rgba(232,228,218,20); }}
 QPlainTextEdit {{ background: transparent; border: 0; color: #B9B4A8; font-family: monospace;
                   font-size: 11px; }}
 QPushButton {{ font-size: 14px; height: 38px; padding: 0 18px; border-radius: 4px;
@@ -370,12 +372,21 @@ class Window(QWidget):
         self.bridge.cancelled.connect(self._on_cancelled)
         self.bridge.usb.connect(self._on_usb)
         self.setObjectName("root")
-        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.stone = QPixmap(str(STONE))  # the background, painted under the panels
         self.setStyleSheet(STYLE)
         self.setAcceptDrops(True)
         self.setMinimumSize(1000, 680)
         self._build_ui()
         self.render()
+
+    def paintEvent(self, _event) -> None:
+        # The stone at 1:1, repeated past 1024 px as the mockup's CSS background did; a plain
+        # dark fill if the picture is missing, so the window still opens.
+        p = QPainter(self)
+        if self.stone.isNull():
+            p.fillRect(self.rect(), QColor("#0C0C0E"))
+        else:
+            p.drawTiledPixmap(self.rect(), self.stone)
 
     # --- texts -----------------------------------------------------------------------------
     def t(self, key: str):

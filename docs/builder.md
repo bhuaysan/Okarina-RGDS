@@ -155,7 +155,9 @@ for an install). Differs from or adds to the design above:
 with `oot3d-builder` alone or `oot3d-builder gui [--rom …] [--lang en|de] [--adb …]`; the build
 command needs no PySide6. The layout is the reviewed mockup's (v3): one screen, ROM, settings
 and "Save to" on the left, the state and the console on the right, the actions in the footer;
-no background picture, system fonts.
+system fonts. The background is the mockup's stone (`stone.jpg`, generated for this project, owner
+2026-12-05; 1024 px at quality 88 from the 2048 px original), at 1:1 and repeated as the
+mockup's CSS did; the panels are see-through over it (round 225).
 
 - States: no ROM, checking, refused, ready, building (percent and bar), failed, done. The ROM is
   checked on pick in a worker (`rom.verify`, the same checks as the build), so "Your ROM passed
