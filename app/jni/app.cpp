@@ -109,7 +109,10 @@ struct Options {
   int place;        // round 155: the threads' placement for the whole run (--ei place, Place)
   int lever;        // the guest's --lever mask (--ei lever, ROADMAP D39), resolved by resolve_lever; 0: not passed
   int native;       // --ei native, resolved by resolve_native: 1 the screens rendered at the panels' size, 2 at twice theirs (targets.h)
-  char state[64];   // --es state: the run starts from <files>/states/<state>; "" = from the start
+  char state[64];   // --es state: the run starts from <states>/<state>; "" = from the start
+  // Item 140: where the savestates live: <files>/states, or OoT3D-Native/states beside the shared
+  // saves (shared_states_path). Set by the start's checks (run()).
+  char states[1100];
   motion::Config gyro;  // ROADMAP item 128: --ei gyro, gyrosens, gyroinvert (motion_options)
 };
 
@@ -2055,14 +2058,24 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   fshader::set_binary_dir(shader_cache ? shaders : nullptr);
   if (shader_cache) LOG("shader cache: %s", shaders);
   else LOG("shader cache: off (%s refused: %s)", shaders, why_dir);
-  // Item 131: the savestates live in <files>/states/<name>/ (docs/savestate.md, "In the app"); a
+  // Item 131: the savestates live in <states>/<name>/ (docs/savestate.md, "In the app"); a
   // directory that is refused leaves every save and load refused by name, the run goes on.
-  snprintf(r.states, sizeof r.states, "%s/states", g_opt.files);
-  const PrivateDir sts = private_dir(r.states, why_dir, sizeof why_dir);
-  if (sts == PrivateDir::kRepaired) LOG("repaired %s: %s, now 700", r.states, why_dir);
-  if (sts == PrivateDir::kRefused) {
-    LOG("FAIL states directory %s refused: %s; every save and load is refused", r.states, why_dir);
-    r.states[0] = '\0';
+  // Item 140: with the shared saves, <states> is OoT3D-Native/states beside them.
+  snprintf(r.states, sizeof r.states, "%s", g_opt.states);
+  if (g_opt.shared_save[0] != '\0') {
+    if (!shared_save_dir_at(r.states, why_dir, sizeof why_dir)) {
+      LOG("FAIL states directory %s refused: %s; every save and load is refused", r.states, why_dir);
+      r.states[0] = '\0';
+    } else {
+      LOG("states directory: %s (shared storage)", r.states);
+    }
+  } else {
+    const PrivateDir sts = private_dir(r.states, why_dir, sizeof why_dir);
+    if (sts == PrivateDir::kRepaired) LOG("repaired %s: %s, now 700", r.states, why_dir);
+    if (sts == PrivateDir::kRefused) {
+      LOG("FAIL states directory %s refused: %s; every save and load is refused", r.states, why_dir);
+      r.states[0] = '\0';
+    }
   }
   // A run from a state (--es state, or a load the guest took: run()) has its session from the
   // state's renderer.bin first: its frame is the boundary's first (create's first_frame).
@@ -2795,12 +2808,12 @@ void finish(Run& r) {
 // took the frozen screens for a hang when SELECT+L3+R3 did nothing after a stop (device log
 // 2026-12-03, pica: STOP at frame 3796). The end line stays shown with a hint, and the render
 // thread waits here - its context, the last frame and the run's boundary file kept - for a load
-// chord: true when one asks for <files>/states/quick and that directory is there (the new run's
+// chord: true when one asks for <states>/quick and that directory is there (the new run's
 // start checks its parts, and a start that fails ends back here); false when the activity ends
 // (g_quit). A save chord is refused with a note: no guest is left to save.
 bool wait_for_load() {
   char dir[1300];
-  snprintf(dir, sizeof dir, "%s/states/%s", g_opt.files, kQuickState);
+  snprintf(dir, sizeof dir, "%s/%s", g_opt.states, kQuickState);
   {
     std::lock_guard<std::mutex> l(g_note_mu);
     const size_t n = strlen(g_end_text);
@@ -2941,6 +2954,13 @@ void* run(void*) {
     LOG("END FAIL: start-up: the save folder is not the app's own shared folder");
     return nullptr;
   }
+  if (g_opt.shared_save[0] != '\0'
+          ? !shared_states_path(g_opt.shared_save, g_opt.states, sizeof g_opt.states)
+          : size_t(snprintf(g_opt.states, sizeof g_opt.states, "%s/states", g_opt.files)) >=
+                sizeof g_opt.states) {
+    LOG("END FAIL: start-up: the states directory's path is too long");
+    return nullptr;
+  }
   const char* colon = strchr(g_opt.romfs, ':');
   if ((g_opt.image[0] != '\0' && !plain_name(g_opt.image, strlen(g_opt.image))) ||
       (g_opt.romfs[0] != '\0' && (colon == nullptr || !plain_name(g_opt.romfs, size_t(colon - g_opt.romfs)))) ||
@@ -2963,12 +2983,12 @@ void* run(void*) {
   // A run the player plays (not measured, not profiled, no input script): after its end, a load
   // chord starts a run from the last state (wait_for_load()).
   const bool player = g_opt.measure_s <= 0 && g_opt.profile == 0 && g_opt.input[0] == '\0';
-  // Item 131: --es state <name> starts the run from <files>/states/<name>; a load the guest took
+  // Item 131: --es state <name> starts the run from <states>/<name>; a load the guest took
   // (play(), the player's SELECT+L3+R3) ends this run and starts the next from that state - a
   // new guest (it cannot replace its threads in place, boundary.h "Savestates"), boundary file
   // and session, as pica-live's restart does. Each run has its own END line.
   char from[1300] = "";
-  if (g_opt.state[0] != '\0') snprintf(from, sizeof from, "%s/states/%s", g_opt.files, g_opt.state);
+  if (g_opt.state[0] != '\0') snprintf(from, sizeof from, "%s/%s", g_opt.states, g_opt.state);
   for (;;) {
     Run r;
     snprintf(r.from, sizeof r.from, "%s", from);
@@ -2986,7 +3006,7 @@ void* run(void*) {
     if (r.m.base != nullptr) munmap(r.m.base, boundary::kFileBytes);
     if (r.m.fd >= 0) close(r.m.fd);
     if (taken) snprintf(from, sizeof from, "%s", r.load_next);
-    else snprintf(from, sizeof from, "%s/states/%s", g_opt.files, kQuickState);
+    else snprintf(from, sizeof from, "%s/%s", g_opt.states, kQuickState);
     {
       std::lock_guard<std::mutex> l(g_note_mu);
       g_end_text[0] = '\0';

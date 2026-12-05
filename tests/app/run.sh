@@ -64,7 +64,7 @@ set +e
 timeout -s KILL 60 "$BUILD/app/t_private_dir" "$FIX" >"$FIX/t_private_dir.txt" 2>&1; tpd=$?
 set -e
 if [ "$tpd" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_private_dir.txt")" = "PASS private_dir" ]; then
-  echo "ok:   the app's private directories: made 0700, six wider modes repaired to 0700, a symlink / dangling link / file / foreign uid / missing parent refused (t_private_dir); in the app's run: a 0777 save dir or shader cache repaired with one log line, a symlinked save dir stops the start by name, a symlinked shader cache runs uncached; item 140: the shared save folder only in the shape Main.java makes (2 taken, 14 refused), made when missing, any mode taken, a symlink / file / missing parent refused"
+  echo "ok:   the app's private directories: made 0700, six wider modes repaired to 0700, a symlink / dangling link / file / foreign uid / missing parent refused (t_private_dir); in the app's run: a 0777 save dir or shader cache repaired with one log line, a symlinked save dir stops the start by name, a symlinked shader cache runs uncached; item 140: the shared save folder only in the shape Main.java makes (2 taken, 14 refused), made when missing, any mode taken, a symlink / file / missing parent refused; the states folder OoT3D-Native/states beside it, a path too long refused"
 else
   echo "FAIL: t_private_dir (exit $tpd):"; sed 's/^/      /' "$FIX/t_private_dir.txt"; fail=1
 fi

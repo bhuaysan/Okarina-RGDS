@@ -1,5 +1,5 @@
 // ROADMAP item 140 (owner 2026-12-05, option B): a packaged game's saves live in a folder of the
-// device's shared storage, OoT3D-Native/saves, which an uninstall keeps, so a build signed with
+// device's shared storage, OoT3D-Native/saves (its savestates beside them, OoT3D-Native/states), which an uninstall keeps, so a build signed with
 // another key finds them again after a fresh install. Main.java derives the path from
 // Environment.getExternalStorageDirectory() (never from an extra) and has the storage access
 // (MANAGE_EXTERNAL_STORAGE on API 30+) before it passes it.
@@ -57,6 +57,14 @@ inline bool shared_save_dir_at(const char* path, char* why, size_t why_size) {
   close(fd);
   if (!dir) snprintf(why, why_size, "not a directory");
   return dir;
+}
+
+// Item 140, savestates: beside the saves, <...>/OoT3D-Native/states, made from a path
+// shared_save_path_ok took. false when `out` is too small.
+inline bool shared_states_path(const char* save, char* out, size_t out_size) {
+  const size_t n = strlen(save), tail = sizeof kSharedSaveTail - 1;
+  if (n < tail) return false;
+  return size_t(snprintf(out, out_size, "%.*s/OoT3D-Native/states", int(n - tail), save)) < out_size;
 }
 
 inline bool shared_save_dir(const char* path, char* why, size_t why_size) {

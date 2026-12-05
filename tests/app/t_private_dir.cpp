@@ -104,6 +104,13 @@ int main(int argc, char** argv) {
     if (shared_save_path_ok(b)) printf("FAIL shared save path taken: \"%s\"\n", b), ++failures;
     check(!shared_save_dir(b, why, sizeof why) && why[0] != '\0', "a bad shape is not refused by name");
   }
+  // The savestates beside the saves; a buffer too small is refused, not cut.
+  char st[128];
+  check(shared_states_path("/storage/emulated/0/OoT3D-Native/saves", st, sizeof st) &&
+            strcmp(st, "/storage/emulated/0/OoT3D-Native/states") == 0,
+        "the states folder is not OoT3D-Native/states beside the saves");
+  check(!shared_states_path("/storage/emulated/0/OoT3D-Native/saves", st, 20),
+        "a states path longer than its buffer is not refused");
   // The folder: made when missing, taken when it is a directory of any mode, refused as a symlink
   // (the target untouched), a file or under a missing parent.
   snprintf(p, sizeof p, "%s/shared", base);

@@ -71,7 +71,9 @@
 //            session) or spawn (posix_spawn fails); the run ends by name (default: none)
 //   state    ROADMAP item 131 (D43): the run starts from the savestate states/<state> (L3+R3
 //            saves into states/quick; docs/savestate.md, "In the app"), with the save as it is
-//            in `save` (default: none, the run starts from the beginning)
+//            in `save` (default: none, the run starts from the beginning). A packaged game with
+//            its saves in shared storage keeps its states there too, OoT3D-Native/states
+//            (item 140)
 package dev.oot3dnative.app;
 
 import android.app.Activity;
@@ -266,6 +268,7 @@ public final class Main extends Activity {
     // requestLegacyExternalStorage keeps the plain paths on 29). The native side checks the path's
     // shape and that the folder is a real directory (app/jni/shared_save.h).
     static final String SHARED_SAVES = "OoT3D-Native/saves";
+    static final String SHARED_STATES = "OoT3D-Native/states";
     private static final int ASK_STORAGE = 1;
     private boolean askedStorage;  // the settings screen was opened once by this activity
 
@@ -303,31 +306,39 @@ public final class Main extends Activity {
         return new File(Environment.getExternalStorageDirectory(), SHARED_SAVES);
     }
 
-    // The saves a packaged game kept in files/save before item 140 move over once: copied into
-    // the shared folder (a .tmp first, renamed in place when whole), then the private copy is
-    // renamed to save-moved (kept, never deleted). When the shared folder already holds saves,
-    // nothing is copied and the private ones stay where they are (logged).
-    private void moveSaves(File shared) throws IOException {
-        final File old = new File(getFilesDir(), "save"), oldData = new File(old, "savedata");
-        if (!oldData.isDirectory()) return;
-        final String[] in = oldData.list();
+    // Item 140: the savestates beside the saves (app.cpp shared_states_path makes the same path).
+    @SuppressWarnings("deprecation")
+    private static File sharedStates() {
+        return new File(Environment.getExternalStorageDirectory(), SHARED_STATES);
+    }
+
+    // What a packaged game kept in its private storage before item 140 moves over once: `from`
+    // (files/save/savedata, files/states) is copied to `to` in the shared folder (`to`.tmp first,
+    // each file synced, renamed in place when whole), then `keep` (files/save, files/states) is
+    // renamed to <name>-moved and kept, never deleted. When `to` already holds something, nothing
+    // is copied and the private files stay where they are (logged).
+    private void moveOnce(File from, File to, File keep) throws IOException {
+        if (!from.isDirectory()) return;
+        final String[] in = from.list();
         if (in == null || in.length == 0) return;
-        final File data = new File(shared, "savedata");
-        if (data.exists()) {
-            Log.i(TAG, "saves: " + old + " is kept; " + shared + " already has saves, they are used");
+        final String[] there = to.list();
+        if (there != null && there.length > 0) {
+            Log.i(TAG, "saves: " + keep + " is kept; " + to + " already holds files, they are used");
             return;
         }
-        final File tmp = new File(shared, "savedata.tmp");
+        if (to.isDirectory() && !to.delete()) throw new IOException("cannot replace empty " + to);
+        final File tmp = new File(to.getPath() + ".tmp");
         deleteTree(tmp);
-        final long[] n = copyTree(oldData, tmp);
-        if (!tmp.renameTo(data)) throw new IOException("cannot rename " + tmp + " to " + data);
-        final File moved = new File(getFilesDir(), "save-moved");
-        if (!moved.exists() && old.renameTo(moved)) {
-            Log.i(TAG, "saves: moved " + n[0] + " files (" + n[1] + " bytes) from " + old + " to "
-                       + data + "; the old ones kept as " + moved);
+        final long[] n = copyTree(from, tmp);
+        if (!tmp.renameTo(to)) throw new IOException("cannot rename " + tmp + " to " + to);
+        final File moved = new File(keep.getPath() + "-moved");
+        if (!moved.exists() && keep.renameTo(moved)) {
+            Log.i(TAG, "saves: moved " + n[0] + " files (" + n[1] + " bytes) from " + from + " to "
+                       + to + "; the old ones kept as " + moved);
         } else {
-            Log.i(TAG, "saves: copied " + n[0] + " files (" + n[1] + " bytes) from " + old + " to "
-                       + data + "; " + old + " stays (save-moved exists or the rename failed)");
+            Log.i(TAG, "saves: copied " + n[0] + " files (" + n[1] + " bytes) from " + from + " to "
+                       + to + "; " + keep + " stays (" + moved.getName()
+                       + " exists or the rename failed)");
         }
     }
 
@@ -548,7 +559,10 @@ public final class Main extends Activity {
                     if (!shared.mkdirs() && !shared.isDirectory()) {
                         throw new IOException("the save folder " + shared + " cannot be made");
                     }
-                    moveSaves(shared);
+                    final File files = getFilesDir(), save = new File(files, "save");
+                    moveOnce(new File(save, "savedata"), new File(shared, "savedata"), save);
+                    final File states = new File(files, "states");
+                    moveOnce(states, sharedStates(), states);
                     sharedSave = shared.getPath();
                 }
                 unpackCode();
