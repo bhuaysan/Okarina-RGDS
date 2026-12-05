@@ -42,6 +42,7 @@ public final class SettingsScreen extends Activity {
     private boolean aspect, gyro, counter;
     private Button resolutionButton, aspectButton, gyroButton, invertButton, counterButton;
     private TextView sensLabel, status;
+    private SeekBar sens;
     private LinearLayout gyroSub;
     private Button first;
 
@@ -89,7 +90,9 @@ public final class SettingsScreen extends Activity {
         resolution = s.resolution();
         aspect = s.aspect();
         gyro = s.get("gyro") != 0;
-        sensitivity = s.sensitivity();
+        // Read only, the builder's value as the game uses it (its CLI allows 1-1000); editable,
+        // on the screen's scale.
+        sensitivity = readOnly ? s.get("gyrosens") : s.sensitivity();
         invert = s.get("gyroinvert") & 3;
         counter = s.get("counter") != 0;
         Log.i(TAG, "settings screen: " + (readOnly ? "the builder's file, read only" : "the shell's file")
@@ -132,6 +135,19 @@ public final class SettingsScreen extends Activity {
                              + SettingsText.invertLabel(invert, de));
         counterButton.setText(SettingsText.get("counter", de) + ": " + onOff(counter));
         gyroSub.setVisibility(gyro ? View.VISIBLE : View.GONE);
+        final int bar = Math.max(Settings.SENS_MIN, Math.min(Settings.SENS_MAX, sensitivity));
+        sens.setProgress((bar - Settings.SENS_MIN) / Settings.SENS_STEP);
+    }
+
+    // Back on the screen (another screen may have saved meanwhile, e.g. the app list's while the
+    // import's was paused): the file is read again, so a press here never reverts newer settings.
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (sens == null) return;
+        final String why = load();
+        show();
+        if (why != null) status.setText(why);
     }
 
     private TextView text(LinearLayout to, String s, float size, int color) {
@@ -191,9 +207,9 @@ public final class SettingsScreen extends Activity {
         gyroSub.setPadding(32, 0, 0, 12);
         list.addView(gyroSub);
         sensLabel = text(gyroSub, "", 16, Color.WHITE);
-        final SeekBar sens = new SeekBar(this);
+        sens = new SeekBar(this);
         sens.setMax((Settings.SENS_MAX - Settings.SENS_MIN) / Settings.SENS_STEP);
-        sens.setProgress((sensitivity - Settings.SENS_MIN) / Settings.SENS_STEP);
+        sens.setKeyProgressIncrement(1);  // one d-pad press, one step of 5 %
         sens.setEnabled(!readOnly);
         sens.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar b, int v, boolean user) {

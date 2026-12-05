@@ -236,8 +236,9 @@ public final class Main extends Activity {
             }
             return p;
         }
+        // Only the shell: the developer build's runs take their values from extras and constants.
         final File own = new File(getFilesDir(), SettingsScreen.FILE);
-        if (!own.isFile()) return null;
+        if (!IMPORT_PACKAGE.equals(getPackageName()) || !own.isFile()) return null;
         try (InputStream in = new FileInputStream(own)) {
             p.load(in);
         }
