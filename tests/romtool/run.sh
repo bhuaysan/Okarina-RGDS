@@ -285,5 +285,128 @@ else
   echo "FAIL: romfs path inventory missing a known nested file"; fail=1
 fi
 
+# The app's import check (romtool check, romtool/src/romcore.h; ROADMAP item 144): rom.py's
+# refusals by kind, in its order, then verif's hashes. Fixtures from good.cci: the product code
+# and title version patched as tests/builder/make_fixtures.py does (no hash covers them).
+python3 - "$FIX/good.cci" "$FIX/rc" <<'PYEOF'
+import hashlib, os, struct, sys
+src, out = sys.argv[1], sys.argv[2]
+os.makedirs(out, exist_ok=True)
+base = open(src, 'rb').read()
+ncch = struct.unpack_from('<I', base, 0x120)[0] * 0x200
+def patch(product, version, d=None):
+    d = bytearray(base if d is None else d)
+    d[ncch + 0x150:ncch + 0x160] = product.ljust(0x10, b'\0')
+    struct.pack_into('<H', d, 0x310, version)
+    return d
+aqee = patch(b'CTR-P-AQEE', 16)
+open(f'{out}/aqee.cci', 'wb').write(aqee)
+open(f'{out}/foreign.cci', 'wb').write(patch(b'CTR-P-XXXE', 16))
+open(f'{out}/rev0.cci', 'wb').write(patch(b'CTR-P-AQEE', 0))
+enc = bytearray(aqee)
+for i in range(0x400):
+    enc[ncch + 0x200 + i] ^= hashlib.sha256(b'ctr%d' % (i // 32)).digest()[i % 32]
+open(f'{out}/encrypted.cci', 'wb').write(enc)
+nogame = bytearray(aqee)
+struct.pack_into('<I', nogame, 0x124, 0)
+open(f'{out}/nogame.cci', 'wb').write(nogame)
+nomagic = bytearray(aqee)
+nomagic[ncch + 0x100:ncch + 0x104] = b'XXXX'
+open(f'{out}/nomagic.cci', 'wb').write(nomagic)
+open(f'{out}/short.cci', 'wb').write(aqee[:ncch + 0x180])
+open(f'{out}/notcard.bin', 'wb').write(b'\0' * 0x400)
+PYEOF
+genfix "$FIX/rc/badmerkle-raw.cci" python3 tests/fixtures/make_fixture.py "$FIX/rc/badmerkle-raw.cci" --tamper-merkle >/dev/null
+python3 - "$FIX/rc/badmerkle-raw.cci" "$FIX/rc/badmerkle.cci" <<'PYEOF'
+import struct, sys
+d = bytearray(open(sys.argv[1], 'rb').read())
+ncch = struct.unpack_from('<I', d, 0x120)[0] * 0x200
+d[ncch + 0x150:ncch + 0x160] = b'CTR-P-AQEE'.ljust(0x10, b'\0')
+struct.pack_into('<H', d, 0x310, 16)
+open(sys.argv[2], 'wb').write(d)
+PYEOF
+
+expect 0 "check accepts a decrypted CTR-P-AQEE Rev 1 image" "$ROMTOOL" check "$FIX/rc/aqee.cci"
+range=$("$ROMTOOL" romfs-range "$FIX/rc/aqee.cci")
+if [ "$LAST_OUT" = "CHECK: ok $range" ]; then
+  echo "ok:   check prints the range romfs-range prints"
+else
+  echo "FAIL: check printed \"$LAST_OUT\", romfs-range \"$range\""; fail=1
+fi
+# check_kind <kind> <file> <label>: exit 1 and "CHECK: <kind> ..." (rom.py's kind for the window).
+check_kind() {
+  expect 1 "$3" "$ROMTOOL" check "$2"
+  case "$LAST_OUT" in
+    "CHECK: $1 "*) echo "ok:   check names it $1" ;;
+    *) echo "FAIL: check printed \"$LAST_OUT\", not kind $1"; fail=1 ;;
+  esac
+}
+check_kind foreign "$FIX/rc/foreign.cci" "check refuses another product code"
+check_kind revision "$FIX/rc/rev0.cci" "check refuses title version 0"
+check_kind encrypted "$FIX/rc/encrypted.cci" "check refuses a scrambled extended header"
+check_kind no_game "$FIX/rc/nogame.cci" "check refuses an empty game partition"
+check_kind no_game "$FIX/rc/nomagic.cci" "check refuses a partition without NCCH"
+check_kind cut_short "$FIX/rc/short.cci" "check refuses a file cut inside the header"
+check_kind not_card "$FIX/rc/notcard.bin" "check refuses a file without NCSD"
+check_kind unreadable "$FIX/rc/no-such.cci" "check refuses a missing file"
+check_kind verif "$FIX/rc/badmerkle.cci" "check refuses a changed RomFS block"
+# The order is rom.py's: an encrypted image of another title is foreign, not encrypted.
+python3 - "$FIX/rc/encrypted.cci" "$FIX/rc/enc-foreign.cci" <<'PYEOF'
+import struct, sys
+d = bytearray(open(sys.argv[1], 'rb').read())
+ncch = struct.unpack_from('<I', d, 0x120)[0] * 0x200
+d[ncch + 0x150:ncch + 0x160] = b'CTR-P-XXXE'.ljust(0x10, b'\0')
+open(sys.argv[2], 'wb').write(d)
+PYEOF
+check_kind foreign "$FIX/rc/enc-foreign.cci" "check names the title before the encryption"
+
+# Header fields no hash covers that size buffers (review of item 144 slice 2): a huge value is
+# refused as verif, never allocated. Under a 2 GB address-space limit, so an allocation of the
+# field's size fails loudly here instead of succeeding on a host with the memory.
+python3 - "$FIX/rc/aqee.cci" "$FIX/rc" <<'PYEOF'
+import struct, sys
+src, out = sys.argv[1], sys.argv[2]
+base = open(src, 'rb').read()
+ncch = struct.unpack_from('<I', base, 0x120)[0] * 0x200
+exefs = ncch + struct.unpack_from('<I', base, ncch + 0x1A0)[0] * 0x200
+romfs = ncch + struct.unpack_from('<I', base, ncch + 0x1B0)[0] * 0x200
+def write(name, off, fmt, value):
+    d = bytearray(base)
+    struct.pack_into(fmt, d, off, value)
+    open(f'{out}/{name}.cci', 'wb').write(d)
+write('huge-exefs-entry', exefs + 0xC, '<I', 0xFFFFFFF0)
+write('huge-romfs-region', ncch + 0x1B4, '<I', 0xFFFFFFFF)
+write('huge-exheader', ncch + 0x180, '<I', 0xFFFFFFF0)
+write('huge-ivfc-l1', romfs + 0x14, '<Q', 0x7FFFFFFFF0)
+write('huge-ivfc-master', romfs + 0x08, '<I', 0xFFFFFFE0)
+PYEOF
+for n in huge-exefs-entry huge-romfs-region huge-exheader huge-ivfc-l1 huge-ivfc-master; do
+  expect 1 "check refuses $n without allocating it" \
+    sh -c 'ulimit -v 2000000; exec "$1" check "$2"' sh "$ROMTOOL" "$FIX/rc/$n.cci"
+  case "$LAST_OUT" in
+    "CHECK: verif "*) echo "ok:   check names $n verif" ;;
+    *) echo "FAIL: $n: \"$LAST_OUT\", not kind verif"; fail=1 ;;
+  esac
+done
+expect 1 "elf refuses a .code past the end of the file" \
+  sh -c 'ulimit -v 2000000; exec "$1" elf "$2" --out "$3"' sh "$ROMTOOL" \
+  "$FIX/rc/huge-exefs-entry.cci" "$FIX/rc/elf-huge"
+
+expect 0 "selftest: sha256 against FIPS 180-4's examples" "$ROMTOOL" selftest
+case "$LAST_OUT" in
+  *"sha256 engine: "*"SELFTEST: PASS"*) echo "ok:   selftest names its engine" ;;
+  *) echo "FAIL: selftest printed no engine line"; fail=1 ;;
+esac
+
+# The core as the app compiles it: progress, stop, the range, code.elf byte for byte.
+rm -rf "$FIX/rc/elf-cli" "$FIX/rc/elf-core"
+"$ROMTOOL" elf "$FIX/rc/aqee.cci" --out "$FIX/rc/elf-cli" >/dev/null
+mkdir -p "$FIX/rc/elf-core"
+expect 0 "the core's API (t_romcore)" "$BUILD/romcore/t_romcore" "$FIX/rc/aqee.cci" \
+  "$FIX/rc/badmerkle.cci" "$range" "$FIX/rc/elf-core" "$FIX/rc/elf-cli/code.elf"
+case "$LAST_OUT" in
+  *"ROMCORE: PASS"*) echo "ok:   t_romcore passes every check" ;;
+  *) echo "FAIL: t_romcore: $LAST_OUT"; fail=1 ;;
+esac
 
 area_done romtool

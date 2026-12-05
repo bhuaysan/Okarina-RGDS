@@ -10,6 +10,8 @@
 //   romtool payload <rom.cci> [--scan]   is .code actually ARM code? exit 1 if not
 //   romtool tree    <rom.cci> [--limit N]  RomFS FST walk + its acceptance checks
 //   romtool get     <rom.cci> <path> --out FILE   one RomFS file, e.g. a .shbin
+//   romtool check   <rom.cci>            the app's import check (romcore.h), exit 1 on a refusal
+//   romtool selftest                     sha256 against FIPS 180-4's examples, and its engine
 //
 // Everything ROM-derived is written under --out and must stay inside build/.
 
@@ -26,94 +28,20 @@
 #include <string>
 #include <vector>
 
+#include "romcore.h"
+#include "sha256.h"
+
 namespace fs = std::filesystem;
 
+// Without main (the app's import, romcore.h) the command functions below are not called; the
+// linker drops them, and the warning about them would only say so.
+#ifdef ROMTOOL_NO_MAIN
+#pragma GCC diagnostic ignored "-Wunused-function"
+#endif
+
 // ---------------------------------------------------------------- sha256 ----
-// Straight implementation of FIPS 180-4, no external dependency.
+// FIPS 180-4 in sha256.h (portable, and the ARMv8 instructions where present).
 namespace {
-
-constexpr uint32_t K[64] = {
-    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1,
-    0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
-    0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
-    0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147,
-    0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
-    0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
-    0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
-    0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
-    0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
-
-inline uint32_t ror(uint32_t x, int n) { return (x >> n) | (x << (32 - n)); }
-
-class Sha256 {
- public:
-  Sha256() {
-    h_ = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f,
-          0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
-  }
-  void update(const uint8_t* p, size_t n) {
-    total_ += n;
-    while (n > 0) {
-      size_t take = std::min<size_t>(n, 64 - fill_);
-      std::memcpy(block_.data() + fill_, p, take);
-      fill_ += take;
-      p += take;
-      n -= take;
-      if (fill_ == 64) {
-        compress(block_.data());
-        fill_ = 0;
-      }
-    }
-  }
-  std::array<uint8_t, 32> digest() {
-    uint64_t bits = total_ * 8;
-    uint8_t pad = 0x80;
-    update(&pad, 1);
-    uint8_t zero = 0;
-    while (fill_ != 56) update(&zero, 1);
-    uint8_t len[8];
-    for (int i = 0; i < 8; ++i) len[i] = uint8_t(bits >> (56 - 8 * i));
-    update(len, 8);
-    std::array<uint8_t, 32> out{};
-    for (int i = 0; i < 8; ++i)
-      for (int j = 0; j < 4; ++j) out[i * 4 + j] = uint8_t(h_[i] >> (24 - 8 * j));
-    return out;
-  }
-
- private:
-  void compress(const uint8_t* p) {
-    uint32_t w[64];
-    for (int i = 0; i < 16; ++i)
-      w[i] = (uint32_t(p[i * 4]) << 24) | (uint32_t(p[i * 4 + 1]) << 16) |
-             (uint32_t(p[i * 4 + 2]) << 8) | uint32_t(p[i * 4 + 3]);
-    for (int i = 16; i < 64; ++i) {
-      uint32_t s0 = ror(w[i - 15], 7) ^ ror(w[i - 15], 18) ^ (w[i - 15] >> 3);
-      uint32_t s1 = ror(w[i - 2], 17) ^ ror(w[i - 2], 19) ^ (w[i - 2] >> 10);
-      w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-    }
-    uint32_t a = h_[0], b = h_[1], c = h_[2], d = h_[3];
-    uint32_t e = h_[4], f = h_[5], g = h_[6], hh = h_[7];
-    for (int i = 0; i < 64; ++i) {
-      uint32_t S1 = ror(e, 6) ^ ror(e, 11) ^ ror(e, 25);
-      uint32_t ch = (e & f) ^ (~e & g);
-      uint32_t t1 = hh + S1 + ch + K[i] + w[i];
-      uint32_t S0 = ror(a, 2) ^ ror(a, 13) ^ ror(a, 22);
-      uint32_t mj = (a & b) ^ (a & c) ^ (b & c);
-      uint32_t t2 = S0 + mj;
-      hh = g; g = f; f = e; e = d + t1;
-      d = c; c = b; b = a; a = t1 + t2;
-    }
-    h_[0] += a; h_[1] += b; h_[2] += c; h_[3] += d;
-    h_[4] += e; h_[5] += f; h_[6] += g; h_[7] += hh;
-  }
-
-  std::array<uint32_t, 8> h_{};
-  std::array<uint8_t, 64> block_{};
-  size_t fill_ = 0;
-  uint64_t total_ = 0;
-};
 
 std::string hex(const uint8_t* p, size_t n) {
   static const char* d = "0123456789abcdef";
@@ -150,15 +78,31 @@ bool read_at(std::FILE* f, uint64_t off, void* buf, size_t n) {
 
 struct Report {
   int fails = 0;
+  bool quiet = false;      // the import's check (romcore::check): nothing printed
+  std::string first_fail;  // "<what>: <detail>" of the first failure
   void ok(const std::string& what, const std::string& detail = "") {
-    std::printf("  ok    %-34s %s\n", what.c_str(), detail.c_str());
+    if (!quiet) std::printf("  ok    %-34s %s\n", what.c_str(), detail.c_str());
   }
   void bad(const std::string& what, const std::string& detail) {
-    std::printf("  FAIL  %-34s %s\n", what.c_str(), detail.c_str());
-    ++fails;
+    if (!quiet) std::printf("  FAIL  %-34s %s\n", what.c_str(), detail.c_str());
+    if (fails++ == 0) first_fail = what + ": " + detail;
   }
   void warn(const std::string& what, const std::string& detail) {
-    std::printf("  warn  %-34s %s\n", what.c_str(), detail.c_str());
+    if (!quiet) std::printf("  warn  %-34s %s\n", what.c_str(), detail.c_str());
+  }
+};
+
+// Progress of the hashing over the RomFS: bytes hashed so far of `total`. A callback that
+// returns false stops the hashing (the import's cancel).
+struct Progress {
+  bool (*fn)(void* ctx, uint64_t done, uint64_t total) = nullptr;
+  void* ctx = nullptr;
+  uint64_t done = 0, total = 0;
+  bool stopped = false;
+  bool step(uint64_t n) {
+    done += n;
+    if (fn != nullptr && !stopped && !fn(ctx, done, total)) stopped = true;
+    return !stopped;
   }
 };
 
@@ -471,7 +415,7 @@ struct ChainResult {
 
 bool verify_layer(std::FILE* f, uint64_t data_off, uint64_t data_size,
                   const std::vector<uint8_t>& hashes, uint32_t block,
-                  const char* layer, ChainResult& r) {
+                  const char* layer, ChainResult& r, Progress* progress) {
   const size_t n = size_t((data_size + block - 1) / block);
   std::vector<uint8_t> buf(block);
   for (size_t j = 0; j < n; ++j) {
@@ -498,11 +442,12 @@ bool verify_layer(std::FILE* f, uint64_t data_off, uint64_t data_size,
       }
       ++r.mismatches;
     }
+    if (progress != nullptr && !progress->step(take)) return true;  // stopped: the caller sees it
   }
   return true;
 }
 
-ChainResult verify_romfs_chain(std::FILE* f, const NcchHeader& n) {
+ChainResult verify_romfs_chain(std::FILE* f, const NcchHeader& n, Progress* progress = nullptr) {
   ChainResult r;
   const uint64_t base = n.offset + uint64_t(n.romfs_off) * kMediaUnit;
   const uint64_t region = uint64_t(n.romfs_size) * kMediaUnit;
@@ -524,8 +469,9 @@ ChainResult verify_romfs_chain(std::FILE* f, const NcchHeader& n) {
   const uint64_t p_l3 = 0x1000;
   const uint64_t p_l1 = align_up(p_l3 + l3_size);
   const uint64_t p_l2 = align_up(p_l1 + l1_size);
-  if (master_size == 0 || master_size % 32 || l1_size == 0 || l2_size == 0 ||
-      l3_size == 0 || p_l2 + l2_size > region) {
+  if (master_size == 0 || master_size % 32 || 0x60 + uint64_t(master_size) > p_l3 ||
+      l1_size == 0 || l2_size == 0 || l3_size == 0 || l3_size > region || l1_size > region ||
+      l2_size > region || p_l2 + l2_size > region) {
     r.error = "hash arrays do not fit the RomFS region";
     return r;
   }
@@ -545,10 +491,16 @@ ChainResult verify_romfs_chain(std::FILE* f, const NcchHeader& n) {
   r.l2_blocks = l2.size() / 32;
 
   // verify_layer takes absolute file offsets: p_* are region-relative.
-  if (!verify_layer(f, base + p_l1, l1_size, master, block, "master -> level 1", r) ||
-      !verify_layer(f, base + p_l2, l2_size, l1, block, "level 1 -> level 2", r) ||
-      !verify_layer(f, base + p_l3, l3_size, l2, block, "level 2 -> level 3", r)) {
+  if (progress != nullptr) progress->total = l1_size + l2_size + l3_size;
+  const auto go_on = [&] { return progress == nullptr || !progress->stopped; };
+  if (!verify_layer(f, base + p_l1, l1_size, master, block, "master -> level 1", r, progress) ||
+      (go_on() && !verify_layer(f, base + p_l2, l2_size, l1, block, "level 1 -> level 2", r,
+                                progress)) ||
+      (go_on() && !verify_layer(f, base + p_l3, l3_size, l2, block, "level 2 -> level 3", r,
+                                progress))) {
     r.error = "short read while hashing";
+  } else if (!go_on()) {
+    r.error = "stopped";
   }
   return r;
 }
@@ -792,7 +744,15 @@ struct Loaded {
   NcchHeader ncch;
   std::vector<ExefsEntry> exefs;
   RomfsHeader romfs;
+  uint64_t file_size = 0;
 };
+
+// Whether [off, off + n) lies inside the file. Every buffer sized from a header field is checked
+// with this before it is allocated: the fields are not covered by the exheader hash, and a
+// crafted or damaged ROM must be refused, not exhaust memory (review of item 144, slice 2).
+bool in_file(const Loaded& l, uint64_t off, uint64_t n) {
+  return off <= l.file_size && n <= l.file_size - off;
+}
 
 bool load(const char* path, std::FILE*& f, Loaded& l, Report& r) {
   f = std::fopen(path, "rb");
@@ -822,6 +782,20 @@ bool load(const char* path, std::FILE*& f, Loaded& l, Report& r) {
   }
   l.exefs = parse_exefs(f, l.ncch);
   l.romfs.valid = parse_romfs(f, l.ncch, l.romfs);
+  if (std::fseek(f, 0, SEEK_END) != 0 || std::ftell(f) < 0) {
+    r.bad("file size", "unreadable");
+    return false;
+  }
+  l.file_size = uint64_t(std::ftell(f));
+  const NcchHeader& n = l.ncch;
+  if (!in_file(l, n.offset + 0x200, n.exheader_size ? n.exheader_size : 0x400) ||
+      !in_file(l, n.offset + uint64_t(n.exefs_off) * kMediaUnit,
+               uint64_t(n.exefs_size) * kMediaUnit) ||
+      !in_file(l, n.offset + uint64_t(n.romfs_off) * kMediaUnit,
+               uint64_t(n.romfs_size) * kMediaUnit)) {
+    r.bad("NCCH regions", "the exheader, ExeFS or RomFS reaches past the end of the file");
+    return false;
+  }
   return true;
 }
 
@@ -950,17 +924,20 @@ int cmd_romfs_range(const char* path) {
   return 0;
 }
 
-int cmd_verif(const char* path) {
-  std::FILE* f = nullptr;
-  Loaded l;
-  Report r;
-  std::printf("romtool verif %s\n", path);
-  if (!load(path, f, l, r)) { std::printf("RESULT: FAIL\n"); return 1; }
+// Level 3 of the RomFS (its FST and file data): at +0x1000 of the region, its size at IVFC
+// +0x44 (verify_romfs_chain's layout). False when the IVFC header cannot be read.
+bool romfs_level3(std::FILE* f, const Loaded& l, uint64_t* offset, uint64_t* size) {
+  const uint64_t base = l.ncch.offset + uint64_t(l.ncch.romfs_off) * kMediaUnit;
+  uint8_t ivfc[0x60]{};
+  if (!l.romfs.valid || !read_at(f, base, ivfc, sizeof ivfc)) return false;
+  *offset = base + 0x1000;
+  *size = u64le(ivfc + 0x44);
+  return true;
+}
 
-  std::printf("  ncsd media size 0x%06x units (%.1f MiB), media id %016llx\n",
-              l.ncsd.media_size, double(l.ncsd.media_size) * 512.0 / 1048576.0,
-              (unsigned long long)l.ncsd.media_id);
-
+// verif's checks, reported through r only: the CLI's verif prints them, the import's check
+// (romcore::check) keeps the first failure. One definition of "the dump is intact" for both.
+void verify_loaded(std::FILE* f, const Loaded& l, Report& r, Progress* progress) {
   // 1. exheader hash: proves the NCCH is decrypted and intact.
   std::vector<uint8_t> exh(l.ncch.exheader_size ? l.ncch.exheader_size : 0x400);
   if (!read_at(f, l.ncch.offset + 0x200, exh.data(), exh.size())) {
@@ -1003,6 +980,7 @@ int cmd_verif(const char* path) {
     size_t matched = 0;
     std::string first_bad;
     for (const auto& e : l.exefs) {
+      if (!in_file(l, exefs_data + e.offset, e.size)) continue;  // counted as a mismatch
       std::vector<uint8_t> buf(e.size);
       if (!read_at(f, exefs_data + e.offset, buf.data(), buf.size())) continue;
       Sha256 s;
@@ -1057,7 +1035,7 @@ int cmd_verif(const char* path) {
                    l.ncch.offset + uint64_t(l.ncch.romfs_off) * kMediaUnit,
                    l.ncch.romfs_superblock_hash);
 
-  const ChainResult chain = verify_romfs_chain(f, l.ncch);
+  const ChainResult chain = verify_romfs_chain(f, l.ncch, progress);
   if (!chain.error.empty())
     r.bad("RomFS merkle chain", chain.error);
   else if (chain.mismatches == 0)
@@ -1070,6 +1048,19 @@ int cmd_verif(const char* path) {
                                    " block(s) mismatch, first in \"" +
                                    chain.first_bad_layer + "\" at block " +
                                    std::to_string(chain.first_bad_block));
+}
+
+int cmd_verif(const char* path) {
+  std::FILE* f = nullptr;
+  Loaded l;
+  Report r;
+  std::printf("romtool verif %s\n", path);
+  if (!load(path, f, l, r)) { std::printf("RESULT: FAIL\n"); return 1; }
+
+  std::printf("  ncsd media size 0x%06x units (%.1f MiB), media id %016llx\n",
+              l.ncsd.media_size, double(l.ncsd.media_size) * 512.0 / 1048576.0,
+              (unsigned long long)l.ncsd.media_id);
+  verify_loaded(f, l, r, nullptr);
 
   std::printf("  --- info (not verified) ---\n");
   std::printf("  product code   %s\n", l.ncch.product_code.c_str());
@@ -1358,8 +1349,12 @@ bool load_code_image(std::FILE* f, const Loaded& l, std::vector<uint8_t>* out,
   for (const auto& e : l.exefs)
     if (e.name == ".code") code_entry = &e;
   if (!code_entry) { *err = "no .code in ExeFS"; return false; }
-  stored->assign(code_entry->size, 0);
   const uint64_t data = l.ncch.offset + uint64_t(l.ncch.exefs_off) * kMediaUnit + 0x200;
+  if (!in_file(l, data + code_entry->offset, code_entry->size)) {
+    *err = ".code reaches past the end of the file";
+    return false;
+  }
+  stored->assign(code_entry->size, 0);
   if (!read_at(f, data + code_entry->offset, stored->data(), stored->size())) {
     *err = "short read of .code";
     return false;
@@ -1634,20 +1629,41 @@ int cmd_decode(const char* path, const fs::path& out) {
   return 0;
 }
 
-int cmd_elf(const char* path, const fs::path& out, uint32_t base) {
+// What build_elf made, for the CLI's summary.
+struct ElfBuilt {
+  bool loaded = false;  // the container parsed (load()); its failures are printed by load
+  bool was_compressed = false, flat = false;
+  size_t image_size = 0, seeds = 0;
+  uint32_t img_base = 0, stack_size = 0;
+  std::vector<ElfSegment> segs;
+  std::string sha256;
+  fs::path dst;
+};
+
+// <out>/code.elf from the ROM's .code, decompressed, with the exheader's segments. Prints
+// nothing but load()'s report lines, and those only when !quiet: the CLI's elf prints from `b`,
+// the import (romcore::write_code_elf) prints nothing.
+bool build_elf(const char* path, const fs::path& out, uint32_t base, bool quiet, ElfBuilt& b,
+               std::string& err) {
   std::FILE* f = nullptr;
   Loaded l;
   Report r;
-  if (!load(path, f, l, r)) { std::printf("RESULT: FAIL\n"); return 1; }
+  r.quiet = quiet;
+  if (!load(path, f, l, r)) {
+    if (f) std::fclose(f);
+    err = r.first_fail;
+    return false;
+  }
+  b.loaded = true;
 
   std::vector<uint8_t> buf, stored_buf;
-  bool was_compressed = false;
-  std::string read_err;
-  if (!load_code_image(f, l, &buf, &stored_buf, &was_compressed, &read_err)) {
-    std::printf("FAIL: %s\nRESULT: FAIL\n", read_err.c_str());
+  bool compressed = false;
+  if (!load_code_image(f, l, &buf, &stored_buf, &compressed, &err)) {
     std::fclose(f);
-    return 1;
+    return false;
   }
+  b.was_compressed = compressed;  // only for an image that decoded
+  b.image_size = buf.size();
   CodeSetInfo cs_probe;
   // Two halves, both required before the split says anything about this image: the
   // triples must parse, and they must come from the exheader the NCCH header
@@ -1655,17 +1671,15 @@ int cmd_elf(const char* path, const fs::path& out, uint32_t base) {
   const bool have_cs_probe =
       parse_codeset(f, l.ncch, cs_probe) && exheader_authentic(f, l.ncch);
   std::fclose(f);
-  if (was_compressed)
-    std::printf("  .code was LZrev-compressed; ELF built from the %zu B decoded "
-                "image\n", buf.size());
 
   // Segments come from the exheader. If it cannot be read, or describes something
   // the image cannot satisfy, fall back to one flat segment and SAY SO rather than
   // emit a split that does not match the bytes.
   const CodeSetInfo& cs = cs_probe;
   const bool have_cs = have_cs_probe;
-  std::vector<ElfSegment> segs;
+  std::vector<ElfSegment>& segs = b.segs;
   const uint64_t img_base = have_cs ? cs.seg_addr[0] : base;
+  b.img_base = uint32_t(img_base);
   if (have_cs && cs.seg_addr[0] == base) {
     // PF_X=1, PF_W=2, PF_R=4 - the values are the spec's, not an intuitive
     // R=1 ordering: getting these backwards maps .rodata as executable and invites
@@ -1688,7 +1702,6 @@ int cmd_elf(const char* path, const fs::path& out, uint32_t base) {
     if (fits && cs.bss_size && !segs.empty()) segs.back().memsz += cs.bss_size;
     if (!fits) segs.clear();
   }
-  bool flat = false;
   if (segs.empty()) {
     // One segment at `img_base`, so the entry below stays inside the only segment
     // emitted. Which base that is depends on why the split failed: an exheader that
@@ -1698,50 +1711,68 @@ int cmd_elf(const char* path, const fs::path& out, uint32_t base) {
     // makes the bytes code, so the seed count below stays zero either way.
     segs.push_back({uint32_t(img_base), 0, uint32_t(buf.size()), uint32_t(buf.size()),
                     5, ".code"});
-    flat = true;
-    std::printf("  segments       one flat RX segment: the exheader's split could not "
-                "be applied\n");
+    b.flat = true;
   }
 
   std::error_code ec;
   fs::create_directories(out, ec);
-  fs::path dst = out / "code.elf";
-  std::string err;
-  size_t seeds = 0;
+  b.dst = out / "code.elf";
   // A flat fallback means the exheader could not be applied, so its stack size is not
   // trusted either: no PT_GNU_STACK, and a loader that needs one refuses the file.
-  const uint32_t stack_size = flat ? 0 : cs.stack_size;
-  if (!write_elf32_arm(dst, buf, uint32_t(img_base), segs, !flat, err, &seeds, stack_size)) {
+  b.stack_size = b.flat ? 0 : cs.stack_size;
+  if (!write_elf32_arm(b.dst, buf, uint32_t(img_base), segs, !b.flat, err, &b.seeds,
+                       b.stack_size))
+    return false;
+  b.sha256 = sha256_hex(buf.data(), buf.size());
+  return true;
+}
+
+int cmd_elf(const char* path, const fs::path& out, uint32_t base) {
+  ElfBuilt b;
+  std::string err;
+  const bool built = build_elf(path, out, base, false, b, err);
+  if (!b.loaded) {  // load() printed why, as it always has
+    std::printf("RESULT: FAIL\n");
+    return 1;
+  }
+  if (b.was_compressed)
+    std::printf("  .code was LZrev-compressed; ELF built from the %zu B decoded "
+                "image\n", b.image_size);
+  if (b.flat)
+    std::printf("  segments       one flat RX segment: the exheader's split could not "
+                "be applied\n");
+  if (!built) {
     std::printf("FAIL: %s\nRESULT: FAIL\n", err.c_str());
     return 1;
   }
-  std::printf("wrote %s\n", dst.string().c_str());
+  const std::vector<ElfSegment>& segs = b.segs;
+  std::printf("wrote %s\n", b.dst.string().c_str());
   std::printf("  ELF32 LE ARM ET_EXEC, %zu x PT_LOAD\n", segs.size());
   for (const auto& sg : segs)
     std::printf("  %-8s vaddr 0x%08x  file %7u  mem %7u  %s%s%s\n", sg.name, sg.vaddr,
                 sg.filesz, sg.memsz, (sg.flags & 4) ? "R" : "-",
                 (sg.flags & 2) ? "W" : "-", (sg.flags & 1) ? "X" : "-");
-  if (stack_size)
+  if (b.stack_size)
     std::printf("  stack    main thread %u B (exheader +0x1C), carried as PT_GNU_STACK\n",
-                stack_size);
+                b.stack_size);
   std::printf("  entry 0x%08x (image base - the true entry is not established; the "
               "first segment %s starts at 0x%08x)\n",
-              uint32_t(img_base), segs.front().name, segs.front().vaddr);
+              b.img_base, segs.front().name, segs.front().vaddr);
   // Zero is a finding: an analyser given no symbols falls back to heuristics, and
   // that fallback has to be a decision rather than a shrug. In the flat path the
   // decision is that there is no range known to be code, so saying "no prologue was
   // found" would be a different and false statement.
-  if (flat)
+  if (b.flat)
     std::printf("  symtab         0 seeds: exheader split not applied, so no byte "
                 "range is known to be code\n");
-  else if (seeds)
+  else if (b.seeds)
     std::printf("  symtab         %zu STT_FUNC seeds from prologues in the "
                 "executable segment (st_size 0 - a prologue has no length)\n",
-                seeds);
+                b.seeds);
   else
     std::printf("  symtab         0 STT_FUNC seeds - no ARM or Thumb prologue in "
                 "the executable segment, nothing to seed\n");
-  std::printf("  sha256 %s\n", sha256_hex(buf.data(), buf.size()).c_str());
+  std::printf("  sha256 %s\n", b.sha256.c_str());
   std::printf("RESULT: PASS\n");
   return 0;
 }
@@ -1898,9 +1929,13 @@ bool write_cfg_json(const fs::path& dst, const ElfSegment& seg,
                     size_t thumb_skipped, const Cfg& cfg) {
   std::string s = "{\n";
   auto add = [&s](const char* fmt, auto... a) {
-    char l[256];
-    std::snprintf(l, sizeof l, fmt, a...);
-    s += l;
+    if constexpr (sizeof...(a) == 0) {
+      s += fmt;  // text only: no format to apply
+    } else {
+      char l[256];
+      std::snprintf(l, sizeof l, fmt, a...);
+      s += l;
+    }
   };
   auto hx = [](uint32_t v) {  // addresses in the JSON are hex strings, like the docs
     char b[16];
@@ -2011,6 +2046,7 @@ int cmd_extract(const char* path, const fs::path& out) {
   std::map<std::string, std::pair<uint64_t, std::string>> manifest;
   const uint64_t data = l.ncch.offset + uint64_t(l.ncch.exefs_off) * kMediaUnit + 0x200;
   for (const auto& e : l.exefs) {
+    if (!in_file(l, data + e.offset, e.size)) continue;
     std::vector<uint8_t> buf(e.size);
     if (!read_at(f, data + e.offset, buf.data(), buf.size())) continue;
     std::string fn = e.name == ".code" ? "code.bin" : e.name;
@@ -2057,13 +2093,225 @@ int cmd_extract(const char* path, const fs::path& out) {
   return 0;
 }
 
+// ------------------------------------------------------- the import's check ---
+// builder/oot3d_builder/rom.py's check_header, in its order and with its kinds, so the app and
+// the builder refuse the same ROMs for the same reasons. Sources (docs/reference/, 3dbrew):
+// NCSD magic at 0x100, partition 0 {offset, size} in media units at 0x120, Card Info Header
+// title version at 0x310; NCCH magic at +0x100, product code at +0x150, exheader hash at +0x160
+// over the exheader's first 0x400 bytes (docs/rom-layout.md, "Decryption check").
+constexpr const char* kProductCode = "CTR-P-AQEE";
+// ASSUMPTION: Rev 1 of the card is NCSD title version 16 (rom.py's TITLE_VERSION_REV1, read on
+// the owner's USA and Europe Rev 1 cards); flips if a Rev 1 card carries another title version.
+constexpr uint16_t kTitleVersionRev1 = 16;
+
+romcore::Kind check_header(std::FILE* f, std::string* detail) {
+  using romcore::Kind;
+  uint8_t b[0x400];
+  const auto got = [&](uint64_t off, size_t n) { return read_at(f, off, b, n); };
+  if (!got(0x100, 4)) return Kind::cut_short;
+  if (std::memcmp(b, "NCSD", 4) != 0) {
+    *detail = "no NCSD header: not a 3DS card image (.cci / .3ds)";
+    return Kind::not_card;
+  }
+  if (!got(0x120, 8)) return Kind::cut_short;
+  const uint64_t ncch = uint64_t(u32le(b)) * kMediaUnit;
+  if (u32le(b + 4) == 0) {
+    *detail = "the card image has no game partition";
+    return Kind::no_game;
+  }
+  if (!got(ncch + 0x100, 4)) return Kind::cut_short;
+  if (std::memcmp(b, "NCCH", 4) != 0) {
+    *detail = "the game partition has no NCCH header";
+    return Kind::no_game;
+  }
+  if (!got(ncch + 0x150, 0x10)) return Kind::cut_short;
+  std::string product(reinterpret_cast<const char*>(b), 0x10);
+  while (!product.empty() && product.back() == '\0') product.pop_back();
+  if (product != kProductCode) {
+    for (char& c : product)
+      if (c < 0x20 || c > 0x7e) c = '?';
+    *detail = "product code \"" + product + "\", not " + kProductCode;
+    return Kind::foreign;
+  }
+  // The decryption check comes before the revision: the exheader hash needs no key, and an
+  // encrypted dump is the commonest wrong input (rom.py).
+  uint8_t want[32];
+  if (!got(ncch + 0x160, 32)) return Kind::cut_short;
+  std::memcpy(want, b, 32);
+  if (!got(ncch + 0x200, 0x400)) return Kind::cut_short;
+  Sha256 h;
+  h.update(b, 0x400);
+  if (std::memcmp(h.digest().data(), want, 32) != 0) {
+    *detail = "the extended header does not match its hash";
+    return Kind::encrypted;
+  }
+  if (!got(0x310, 2)) return Kind::cut_short;
+  const uint16_t version = uint16_t(b[0] | (b[1] << 8));
+  if (version != kTitleVersionRev1) {
+    *detail = "title version " + std::to_string(version) + ", not Rev 1 (" +
+              std::to_string(kTitleVersionRev1) + ")";
+    return Kind::revision;
+  }
+  return Kind::ok;
+}
+
+romcore::Check check_rom(const char* path, romcore::ProgressFn fn, void* ctx) {
+  using romcore::Kind;
+  romcore::Check c;
+  std::FILE* f = std::fopen(path, "rb");
+  if (!f) {
+    c.kind = Kind::unreadable;
+    c.detail = std::strerror(errno);
+    return c;
+  }
+  c.kind = check_header(f, &c.detail);
+  if (c.kind == Kind::cut_short) c.detail = "the file ends inside a header";
+  if (c.kind != Kind::ok) {
+    std::fclose(f);
+    return c;
+  }
+  std::fclose(f);
+  Loaded l;
+  Report r;
+  r.quiet = true;
+  f = nullptr;
+  if (!load(path, f, l, r)) {
+    if (f) std::fclose(f);
+    c.kind = Kind::verif;
+    c.detail = r.first_fail;
+    return c;
+  }
+  Progress progress;
+  progress.fn = fn;
+  progress.ctx = ctx;
+  verify_loaded(f, l, r, &progress);
+  if (progress.stopped) {
+    std::fclose(f);
+    c.kind = Kind::stopped;
+    c.detail = "stopped by the caller";
+    return c;
+  }
+  if (r.fails != 0) {
+    std::fclose(f);
+    c.kind = Kind::verif;
+    c.detail = r.first_fail;
+    return c;
+  }
+  const bool ranged = romfs_level3(f, l, &c.romfs_offset, &c.romfs_size);
+  std::fclose(f);
+  if (!ranged) {
+    c.kind = Kind::verif;
+    c.detail = "RomFS header: IVFC header unreadable";
+  }
+  return c;
+}
+
+// romtool check <rom>: the import's check from the command line (tests/romtool).
+int cmd_check(const char* path) {
+  const romcore::Check c = check_rom(path, nullptr, nullptr);
+  if (c.kind != romcore::Kind::ok) {
+    std::printf("CHECK: %s %s\n", romcore::kind_name(c.kind), c.detail.c_str());
+    return 1;
+  }
+  std::printf("CHECK: ok %s:0x%llx:0x%llx\n", path, (unsigned long long)c.romfs_offset,
+              (unsigned long long)c.romfs_size);
+  return 0;
+}
+
+// romtool selftest: the hashes against FIPS 180-4's examples (the "abc" and the two-block
+// message of its appendix, and one million "a"), the engine in use against the portable code
+// on lengths around the block size, and which engine that is.
+int cmd_selftest() {
+  int fails = 0;
+  const auto hash = [](const std::string& m, bool portable) {
+    Sha256 h(portable);
+    h.update(reinterpret_cast<const uint8_t*>(m.data()), m.size());
+    const auto d = h.digest();
+    return hex(d.data(), d.size());
+  };
+  const std::string million(1000000, 'a');
+  const struct { const std::string msg; const char* want; } vectors[] = {
+      {"abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},
+      {"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+       "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"},
+      {million, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"},
+  };
+  for (const auto& v : vectors)
+    for (bool portable : {true, false})
+      if (hash(v.msg, portable) != v.want) {
+        std::printf("FAIL: sha256 (%s) of a %zu-byte example\n",
+                    portable ? "portable" : sha256_engine(), v.msg.size());
+        ++fails;
+      }
+  std::string m;
+  for (size_t n = 0; n <= 300; ++n) {
+    if (hash(m, true) != hash(m, false)) {
+      std::printf("FAIL: the %s engine and the portable code differ at %zu bytes\n",
+                  sha256_engine(), n);
+      ++fails;
+      break;
+    }
+    m += char(n * 31 + 7);
+  }
+  // Pieces of uneven size into one hash give the digest of the whole.
+  Sha256 split;
+  for (size_t at = 0, step = 1; at < million.size(); at += step, step = step * 3 % 977 + 1)
+    split.update(reinterpret_cast<const uint8_t*>(million.data()) + at,
+                 std::min(step, million.size() - at));
+  const auto d = split.digest();
+  if (hex(d.data(), d.size()) != vectors[2].want) {
+    std::printf("FAIL: sha256 of one million \"a\" in uneven pieces\n");
+    ++fails;
+  }
+  std::printf("sha256 engine: %s\n", sha256_engine());
+  std::printf("SELFTEST: %s\n", fails == 0 ? "PASS" : "FAIL");
+  return fails == 0 ? 0 : 1;
+}
+
 }  // namespace
 
+namespace romcore {
+
+const char* kind_name(Kind k) {
+  switch (k) {
+    case Kind::ok: return "ok";
+    case Kind::unreadable: return "unreadable";
+    case Kind::cut_short: return "cut_short";
+    case Kind::not_card: return "not_card";
+    case Kind::no_game: return "no_game";
+    case Kind::foreign: return "foreign";
+    case Kind::encrypted: return "encrypted";
+    case Kind::revision: return "revision";
+    case Kind::verif: return "verif";
+    case Kind::stopped: return "stopped";
+  }
+  return "?";
+}
+
+Check check(const char* path, ProgressFn progress, void* ctx) {
+  return check_rom(path, progress, ctx);
+}
+
+bool write_code_elf(const char* path, const char* out_dir, std::string* err) {
+  ElfBuilt b;
+  std::string e;
+  // 0x00100000: the 3DS's code address, `romtool elf`'s default --base.
+  if (build_elf(path, out_dir, 0x00100000, true, b, e)) return true;
+  if (err) *err = e;
+  return false;
+}
+
+}  // namespace romcore
+
+#ifndef ROMTOOL_NO_MAIN
 int main(int argc, char** argv) {
+  if (argc == 2 && std::string(argv[1]) == "selftest") return cmd_selftest();
   if (argc < 3) {
     std::fprintf(stderr,
                  "usage:\n"
                  "  romtool verif   <rom.cci>\n"
+                 "  romtool check   <rom.cci>   the app's import check: CHECK: <kind> ...\n"
+                 "  romtool selftest            sha256 against FIPS 180-4's examples\n"
                  "  romtool list    <rom.cci> [--json]\n"
                  "  romtool extract <rom.cci> --out DIR\n"
                  "  romtool elf     <rom.cci> --out DIR [--base 0x00100000]\n"
@@ -2078,6 +2326,7 @@ int main(int argc, char** argv) {
   }
   std::string cmd = argv[1];
   if (cmd == "verif") return cmd_verif(argv[2]);
+  if (cmd == "check") return cmd_check(argv[2]);
   if (cmd == "payload") {
     bool scan = false;
     for (int i = 3; i < argc; ++i)
@@ -2147,3 +2396,4 @@ int main(int argc, char** argv) {
   std::fprintf(stderr, "unknown command: %s\n", cmd.c_str());
   return 2;
 }
+#endif  // ROMTOOL_NO_MAIN
