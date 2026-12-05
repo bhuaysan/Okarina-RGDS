@@ -1,6 +1,7 @@
 """oot3d-builder build --rom <rom.cci> --out <game.apk> [settings]: the command line.
 oot3d-builder shell --out <shell.apk>: the release shell, the template signed (ROADMAP item 144).
-oot3d-builder gui (or no command at all): the window (gui.py, needs PySide6)."""
+The window (gui.py) is frozen (owner 2026-12-05): the command line is the only way offered on the
+PC, so no command opens it; gui.py stays in the tree, tested by tests/builder/gui_check.py."""
 from __future__ import annotations
 
 import argparse
@@ -56,33 +57,7 @@ def _parser() -> argparse.ArgumentParser:
                     help=f"the template APK (default: {DEFAULT_TEMPLATE})")
     sh.add_argument("--key-dir", type=Path, default=None,
                     help=f"where the signing key is kept; it must exist (default: {keys.config_dir()})")
-    g = sub.add_parser("gui", help="open the window (the default without a command)")
-    g.add_argument("--rom", type=Path, default=None, help="a ROM to check right away")
-    g.add_argument("--template", type=Path, default=None,
-                   help=f"the template APK (default: {DEFAULT_TEMPLATE})")
-    g.add_argument("--romtool", type=Path, default=None,
-                   help=f"romtool (default: {DEFAULT_ROMTOOL}, else romtool on PATH)")
-    g.add_argument("--key-dir", type=Path, default=None,
-                   help=f"where the signing key is kept (default: {keys.config_dir()})")
-    g.add_argument("--adb", type=Path, default=None,
-                   help="adb for Install over USB (default: on PATH or in the Android SDK)")
-    g.add_argument("--lang", choices=["en", "de"], default=None,
-                   help="the window's language (default: the system's, else English)")
     return p
-
-
-def _gui(a: argparse.Namespace) -> int:
-    try:
-        from . import gui
-    except ImportError as e:
-        print(f"oot3d-builder: the window needs PySide6 ({e}); the build command works without "
-              "it", file=sys.stderr)
-        return 1
-    try:
-        romtool = _romtool(a.romtool)
-    except rom.RomError:
-        romtool = Path("romtool")  # the check on pick then names romtool as missing
-    return gui.main(a.template or DEFAULT_TEMPLATE, romtool, a.key_dir, a.adb, a.lang, a.rom)
 
 
 def _shell(a: argparse.Namespace) -> int:
@@ -116,9 +91,8 @@ def main(argv: list[str] | None = None) -> int:
     p = _parser()
     a = p.parse_args(argv)
     if a.command is None:
-        a = p.parse_args(["gui"])
-    if a.command == "gui":
-        return _gui(a)
+        p.print_help(sys.stderr)
+        return 2
     if a.command == "shell":
         return _shell(a)
     try:
