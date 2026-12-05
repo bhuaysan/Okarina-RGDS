@@ -151,7 +151,7 @@ fi
 SJ=$FIX/app-settings; rm -rf "$SJ"; mkdir -p "$SJ"
 if javac --release 11 -Xlint:-options -d "$SJ" app/src/dev/oot3dnative/app/Settings.java tests/app/SettingsTest.java >"$SJ/javac.txt" 2>&1 &&
    java -cp "$SJ" dev.oot3dnative.app.SettingsTest >"$SJ/run.txt" 2>&1 && [ "$(tail -n 1 "$SJ/run.txt")" = "PASS settings" ]; then
-  echo "ok:   the app's settings file: extra > settings.properties > constant per key, a value out of range, not a whole number or of an unknown name refused by name (also under an extra), an extra of another type refused, the unpacked code.elf current only for its stamp; the settings screen's reading of a file (2x/Panel/3DS, 4:3 by bit 3, the sensitivity clamped and snapped) and its file, all seven keys read back to its values (SettingsTest)"
+  echo "ok:   the app's settings file: extra > settings.properties > constant per key, a value out of range, not a whole number or of an unknown name refused by name (also under an extra), an extra of another type refused, the unpacked code.elf current only for its stamp; the settings screen's reading of a file (2x/Panel/3DS, 4:3 by bit 3, the sensitivity clamped and snapped) and its file, all seven keys read back to its values; the gamepad on its rows (left/right stop at the ends, A wraps, the resolution's segments 2x/Panel/3DS, the bar 5 % a press within 10-300) (SettingsTest)"
 else
   echo "FAIL: SettingsTest:"; cat "$SJ/javac.txt" "$SJ/run.txt" 2>/dev/null | sed 's/^/      /' | tail -n 12; fail=1
 fi
