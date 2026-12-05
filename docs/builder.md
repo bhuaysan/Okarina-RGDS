@@ -54,9 +54,9 @@ rom.cci  ─► romtool verif / elf / romfs-range ─► assets/game/code.elf   
    RSA PKCS#1 v1.5. The source is the public specification on source.android.com, saved to
    `docs/reference/` before code relies on it. On first use the builder makes an RSA-2048 key and a
    self-signed certificate in the user's config directory (`~/.config/oot3d-builder/` on Linux) and
-   reuses it, so a new build installs as an update and keeps the saves. The window tells the player
-   to back that key up: without it, a new build installs only after an uninstall, which deletes the
-   saves.
+   reuses it, so a new build installs as an update. Without it, a new build installs only after an
+   uninstall; since ROADMAP item 140 the saves outlive that (below, "Saves"), so the window's key
+   panel is a calm note with an optional export, no longer a warning.
 
 ## What changes in the app
 
@@ -71,6 +71,36 @@ rom.cci  ─► romtool verif / elf / romfs-range ─► assets/game/code.elf   
   `AssetManager.openFd("game/romfs.bin")` plus the RomFS's own range — the format `--romfs` reads
   today. `app.cpp`'s `plain_name` accepts only names in `files/`; the packaged case gets its own
   checked path (exactly the app's `sourceDir`), never a path taken from the extras.
+
+## Saves (ROADMAP item 140)
+
+A packaged game keeps its saves in shared storage, `OoT3D-Native/saves` (on the RG DS
+`/storage/emulated/0/OoT3D-Native/saves/savedata/`), which an uninstall keeps; the owner chose
+this (2026-12-05, option B) over a fixed public key and an in-app export.
+
+- **Access.** API 30+: "All files access" (`MANAGE_EXTERNAL_STORAGE`). On the first start the app
+  opens the system's setting for it; the run waits until it is granted (a line on the lower panel,
+  a tap opens the setting again), so a run never starts with its saves elsewhere. API 26-29:
+  `WRITE_EXTERNAL_STORAGE`, with `requestLegacyExternalStorage` for 29.
+- **Path.** `Main.java` derives it from `Environment.getExternalStorageDirectory()`, never from an
+  extra; `app.cpp` takes it only for a packaged game and only in the shape
+  `/storage/.../OoT3D-Native/saves`, and refuses a symlink or a non-directory
+  (`app/jni/shared_save.h`). The round-128 checks of a private directory (0700, own uid) cannot
+  hold on shared storage: any app with all files access can change these files. That is the
+  price of a folder the player can see and keep.
+- **Moving over.** Saves a packaged game kept in `files/save/savedata` before are copied once
+  into the shared folder (through `savedata.tmp`, each file synced, renamed when whole); the private
+  copy is renamed to `files/save-moved` and kept. If the shared folder already holds `savedata`,
+  nothing is copied and the private saves stay.
+- **What stays private.** Savestates (`files/states`), recordings and the shader cache stay in the
+  app's private storage and are lost with an uninstall. The developer build `dev.oot3dnative.app`
+  and runs with a `save` extra keep `files/<save>` as before.
+- **On the RG DS (Android 14, 2026-12-05).** All files access is granted there by default
+  (`appops`: default mode allow), so a player sees no prompt; with it denied the setting opens on
+  the app's own page and the run waits with its line. Checked: an update over the old build moved
+  the save (1 file, 5340 bytes) and the file select showed it; a new file written by the game
+  landed in the folder; after an uninstall and a fresh install signed with another key both files
+  were there and a third was written; after an update with the same key too.
 
 ## Slices
 

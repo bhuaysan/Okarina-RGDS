@@ -57,7 +57,7 @@ verify() { # verify <label> <apk>: apksigner says v2 verified, zipalign -c -p 4 
 # (1) A build with the defaults (D46/D47): exit 0, the APK checked and verified, a key made.
 expect 0 "a build from the synthetic Rev 1 image passes" bld "$B/out/a.apk" "$B/aqee.cci"
 case "$LAST_OUT" in
-  *"made a new signing key"*"BUILD: PASS"*) echo "ok:   the first build makes the signing key and says to back it up" ;;
+  *"made a new signing key"*"BUILD: PASS"*) echo "ok:   the first build makes the signing key and says what it is for" ;;
   *) echo "FAIL: the first build did not report a new key: $LAST_OUT"; fail=1 ;;
 esac
 case "$LAST_OUT" in
