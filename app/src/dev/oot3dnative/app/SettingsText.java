@@ -1,0 +1,71 @@
+// The settings screen's words (ROADMAP item 144 slice 4), English and German, without Android
+// classes so tests/app/SettingsTextTest.java checks them on the host. Where the builder window
+// has a word for the same setting (builder/oot3d_builder/gui.py: resolution, 4:3, aim by motion,
+// sensitivity, invert, frame counter and their help lines), the screen uses it; the rest is the
+// screen's own.
+package dev.oot3dnative.app;
+
+final class SettingsText {
+    private SettingsText() {
+    }
+
+    // The keys whose words are gui.py's (T[lang][key]); tests/app/check-settings-words.py
+    // compares them.
+    static final String[] FROM_GUI = {"resolution", "resolution_help", "aspect", "aspect_help",
+            "gyro", "gyro_help", "sens", "invert", "inv_none", "inv_yaw", "inv_pitch", "inv_both",
+            "counter", "counter_help"};
+
+    static String get(String key, boolean de) {
+        switch (key) {
+            case "resolution": return de ? "Auflösung" : "Resolution";
+            case "resolution_help":
+                return de ? "2x am schärfsten, Panel passend zum Bildschirm, 3DS am schnellsten."
+                          : "2x is the sharpest, Panel fits the screens, 3DS is the fastest.";
+            case "aspect": return de ? "Seitenverhältnis 4:3" : "4:3 aspect ratio";
+            case "aspect_help":
+                return de ? "Füllt den oberen Bildschirm, ohne schwarze Balken."
+                          : "Fills the top screen, no black bars.";
+            case "gyro": return de ? "Zielen per Bewegung" : "Aim by motion";
+            case "gyro_help": return de ? "Zum Zielen das Gerät neigen." : "Tilt the device to aim.";
+            case "sens": return de ? "Empfindlichkeit" : "Sensitivity";
+            case "invert": return de ? "Umkehren" : "Invert";
+            case "inv_none": return de ? "Nein" : "None";
+            case "inv_yaw": return de ? "Links / rechts" : "Left / right";
+            case "inv_pitch": return de ? "Oben / unten" : "Up / down";
+            case "inv_both": return de ? "Beides" : "Both";
+            case "counter": return de ? "Bildzähler" : "Frame counter";
+            case "counter_help":
+                return de ? "Den Bildzähler von Anfang an zeigen. R3 schaltet ihn um."
+                          : "Show the frame counter from the start. R3 toggles it.";
+            // The screen's own words.
+            case "title": return de ? "Einstellungen" : "Settings";
+            case "on": return de ? "An" : "On";
+            case "off": return de ? "Aus" : "Off";
+            case "done": return de ? "Fertig" : "Done";
+            case "next_start":
+                return de ? "Änderungen gelten ab dem nächsten Start des Spiels."
+                          : "Changes take effect the next time the game starts.";
+            case "builder":
+                return de ? "Diese Einstellungen wurden im Builder gewählt. Um sie zu ändern, baue "
+                            + "die APK dort neu."
+                          : "These settings were chosen in the builder. To change them, build the "
+                            + "APK there again.";
+            case "not_saved":
+                return de ? "Die Einstellungen ließen sich nicht speichern: "
+                          : "The settings could not be saved: ";
+            default: throw new IllegalArgumentException(key);
+        }
+    }
+
+    // The resolution's three choices by app value (native 2, 1, 0): the window's labels, which
+    // are the same in both languages.
+    static String resolutionLabel(int resolution) {
+        return resolution == 2 ? "2x" : resolution == 1 ? "Panel" : "3DS";
+    }
+
+    // gyroinvert 0-3: none, left/right (bit 0, yaw), up/down (bit 1, pitch), both.
+    static String invertLabel(int invert, boolean de) {
+        final String[] k = {"inv_none", "inv_yaw", "inv_pitch", "inv_both"};
+        return get(k[invert & 3], de);
+    }
+}

@@ -100,6 +100,45 @@ public final class SettingsTest {
         check(line.contains("native 2 (extra)") && line.contains("lever 8 (file)") && line.contains("gyro 1 (default)"),
               "the settings line: " + line);
 
+        // The settings screen (item 144 slice 4): what a file means on the screen ...
+        Settings dflt = Settings.resolve(null, null);
+        check(dflt.resolution() == 2 && dflt.aspect() && dflt.sensitivity() == 100,
+              "the defaults on the screen are 2x, 4:3 on (D46/D47), 100 %");
+        check(Settings.resolve(null, props("native", "0", "lever", "0")).resolution() == 0
+                  && !Settings.resolve(null, props("lever", "0")).aspect(),
+              "native 0 is 3DS (1x), lever 0 is 4:3 off");
+        check(Settings.resolve(null, props("native", "1", "lever", "8")).resolution() == 1
+                  && Settings.resolve(null, props("lever", "8")).aspect()
+                  && !Settings.resolve(null, props("lever", "16")).aspect(),
+              "native 1 is Panel; a lever with bit 3 is 4:3, without it not");
+        check(Settings.resolve(null, props("gyrosens", "1")).sensitivity() == 10
+                  && Settings.resolve(null, props("gyrosens", "1000")).sensitivity() == 300
+                  && Settings.resolve(null, props("gyrosens", "103")).sensitivity() == 105,
+              "the CLI's 1-1000 is clamped to 10-300 and snapped to steps of 5");
+        // ... and what it writes: all seven keys, read back to the same values, sound on.
+        for (int res = 0; res <= 2; ++res)
+            for (int inv = 0; inv <= 3; ++inv)
+                for (boolean flag : new boolean[] {false, true}) {
+                    final Properties w = new Properties();
+                    w.load(new java.io.StringReader(
+                            Settings.fileText(res, flag, !flag, 10 + 5 * inv, inv, flag)));
+                    check(w.stringPropertyNames().size() == 7, "the screen writes all seven keys");
+                    final Settings back = Settings.resolve(null, w);
+                    check(back.resolution() == res && back.aspect() == flag
+                              && (back.get("gyro") != 0) == !flag
+                              && back.sensitivity() == 10 + 5 * inv && back.get("gyroinvert") == inv
+                              && (back.get("counter") != 0) == flag && back.get("audio") == 1
+                              && back.from("native").equals("file"),
+                          "the screen's file reads back to its values (" + res + ", " + inv + ")");
+                }
+        boolean refused = false;
+        try {
+            Settings.fileText(0, true, true, 301, 0, false);
+        } catch (IllegalArgumentException x) {
+            refused = true;
+        }
+        check(refused, "a sensitivity out of the screen's range is not written");
+
         if (failures != 0) System.exit(1);
         System.out.println("PASS settings");
     }

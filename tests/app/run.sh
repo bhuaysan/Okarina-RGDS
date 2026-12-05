@@ -151,7 +151,7 @@ fi
 SJ=$FIX/app-settings; rm -rf "$SJ"; mkdir -p "$SJ"
 if javac --release 11 -Xlint:-options -d "$SJ" app/src/dev/oot3dnative/app/Settings.java tests/app/SettingsTest.java >"$SJ/javac.txt" 2>&1 &&
    java -cp "$SJ" dev.oot3dnative.app.SettingsTest >"$SJ/run.txt" 2>&1 && [ "$(tail -n 1 "$SJ/run.txt")" = "PASS settings" ]; then
-  echo "ok:   the app's settings file: extra > settings.properties > constant per key, a value out of range, not a whole number or of an unknown name refused by name (also under an extra), an extra of another type refused, the unpacked code.elf current only for its stamp (SettingsTest)"
+  echo "ok:   the app's settings file: extra > settings.properties > constant per key, a value out of range, not a whole number or of an unknown name refused by name (also under an extra), an extra of another type refused, the unpacked code.elf current only for its stamp; the settings screen's reading of a file (2x/Panel/3DS, 4:3 by bit 3, the sensitivity clamped and snapped) and its file, all seven keys read back to its values (SettingsTest)"
 else
   echo "FAIL: SettingsTest:"; cat "$SJ/javac.txt" "$SJ/run.txt" 2>/dev/null | sed 's/^/      /' | tail -n 12; fail=1
 fi
@@ -165,6 +165,17 @@ if javac --release 11 -Xlint:-options -d "$GJ" app/src/dev/oot3dnative/app/GameI
   echo "ok:   the import screen: .cci/.3ds in any case (no hidden or .part file) sorted, the stamp counting only for the files as they are, import.cpp's result parsed (no result is no ok), German for de; each refusal in gui.py's words, English and German ($(tail -n 1 "$GJ/words.txt")) (GameImportTest)"
 else
   echo "FAIL: GameImportTest:"; cat "$GJ/javac.txt" "$GJ/run.txt" "$GJ/words.txt" 2>/dev/null | sed 's/^/      /' | tail -n 12; fail=1
+fi
+# ROADMAP item 144 slice 4: the settings screen's words, both languages, and those that are the
+# builder window's compared with builder/oot3d_builder/gui.py.
+TJ=$FIX/app-settings-text; rm -rf "$TJ"; mkdir -p "$TJ"
+if javac --release 11 -Xlint:-options -d "$TJ" app/src/dev/oot3dnative/app/SettingsText.java tests/app/SettingsTextTest.java >"$TJ/javac.txt" 2>&1 &&
+   java -cp "$TJ" dev.oot3dnative.app.SettingsTextTest >"$TJ/run.txt" 2>&1 && [ "$(tail -n 1 "$TJ/run.txt")" = "PASS settings-text" ] &&
+   java -cp "$TJ" dev.oot3dnative.app.SettingsTextTest dump >"$TJ/dump.txt" 2>&1 &&
+   python3 -I tests/app/check-settings-words.py builder/oot3d_builder/gui.py <"$TJ/dump.txt" >"$TJ/words.txt" 2>&1; then
+  echo "ok:   the settings screen's words: every word in English and German, the window's resolution and invert labels, the settings' names and help lines gui.py's ($(tail -n 1 "$TJ/words.txt")) (SettingsTextTest)"
+else
+  echo "FAIL: SettingsTextTest:"; cat "$TJ/javac.txt" "$TJ/run.txt" "$TJ/words.txt" 2>/dev/null | sed 's/^/      /' | tail -n 12; fail=1
 fi
 # --- ROADMAP item 142: the volume keys the app takes (Volume.java, run on the host JVM) --------------
 VJ=$FIX/app-volume; rm -rf "$VJ"; mkdir -p "$VJ"

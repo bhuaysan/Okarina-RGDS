@@ -62,11 +62,14 @@ MANIFEST=app/AndroidManifest.xml
 if [ "$TEMPLATE" -eq 1 ]; then
   # The release manifest is the developer one with three changes: the package, the activity's
   # class by its full name (the class stays dev.oot3dnative.app.Main, which the native library's
-  # symbols name), and no debuggable flag.
+  # symbols name), and no debuggable flag. Both activities (the game and the settings screen) have
+  # the theme the launcher entry is hung on: each gets one.
   MANIFEST=$OUT/AndroidManifest.xml
   sed -e "s|package=\"dev.oot3dnative.app\" android:versionCode=\"1\"|package=\"$TEMPLATE_PACKAGE\" android:versionCode=\"$TEMPLATE_VERSION_CODE\"|" \
       -e 's| android:debuggable="true"||' \
       -e 's|android:name="\.Main"|android:name="dev.oot3dnative.app.Main"|' \
+      -e 's|android:name="\.SettingsScreen"|android:name="dev.oot3dnative.app.SettingsScreen"|' \
+      -e 's|android:label="OoT3D-Native Settings"|android:label="@string/settings_label"|' \
       -e 's|<application |<application android:icon="@mipmap/ic_launcher" |' \
       -e 's|android:theme="@android:style/Theme.NoTitleBar.Fullscreen" />|android:theme="@android:style/Theme.NoTitleBar.Fullscreen">\
             <intent-filter>\
@@ -77,7 +80,9 @@ if [ "$TEMPLATE" -eq 1 ]; then
       app/AndroidManifest.xml >"$MANIFEST"
   grep -q "package=\"$TEMPLATE_PACKAGE\"" "$MANIFEST" && ! grep -q debuggable "$MANIFEST" &&
     grep -q 'android:name="dev.oot3dnative.app.Main"' "$MANIFEST" &&
-    grep -q 'android.intent.category.LAUNCHER' "$MANIFEST" && grep -q '@mipmap/ic_launcher' "$MANIFEST" ||
+    grep -q 'android.intent.category.LAUNCHER' "$MANIFEST" && grep -q '@mipmap/ic_launcher' "$MANIFEST" &&
+    [ "$(grep -c 'android.intent.category.LAUNCHER' "$MANIFEST")" -eq 2 ] &&
+    grep -q 'android:name="dev.oot3dnative.app.SettingsScreen"' "$MANIFEST" ||
     { echo "APP TEMPLATE: FAIL the release manifest was not made from app/AndroidManifest.xml"; exit 1; }
 fi
 if [ "$TEMPLATE" -eq 1 ]; then
@@ -86,16 +91,24 @@ if [ "$TEMPLATE" -eq 1 ]; then
   rm -rf "$OUT/res" "$OUT/res.flat.zip"
   mkdir -p "$OUT/res/mipmap-mdpi"
   PYTHONPATH=builder python3 -m oot3d_builder.icon "$OUT/res/mipmap-mdpi/ic_launcher.png"
+  # The settings screen's entry in the app list (item 144 slice 4), English and German.
+  mkdir -p "$OUT/res/values" "$OUT/res/values-de"
+  printf '<resources><string name="settings_label">OoT3D-Native Settings</string></resources>\n' \
+    >"$OUT/res/values/strings.xml"
+  printf '<resources><string name="settings_label">OoT3D-Native Einstellungen</string></resources>\n' \
+    >"$OUT/res/values-de/strings.xml"
   # --no-crunch: the PNG goes in as written (the builder swaps its bytes, not a resource).
   "$BT/aapt2" compile --no-crunch --dir "$OUT/res" -o "$OUT/res.flat.zip"
-  "$BT/aapt2" link -o "$OUT/base.apk" --manifest "$MANIFEST" -I "$JAR" -R "$OUT/res.flat.zip"
+  "$BT/aapt2" link -o "$OUT/base.apk" --manifest "$MANIFEST" -I "$JAR" -R "$OUT/res.flat.zip" \
+    --auto-add-overlay
 else
   "$BT/aapt2" link -o "$OUT/base.apk" --manifest "$MANIFEST" -I "$JAR"
 fi
 javac --release 11 -Xlint:-options -cp "$JAR" -d "$OUT/classes" \
   app/src/dev/oot3dnative/app/Main.java app/src/dev/oot3dnative/app/Input.java \
   app/src/dev/oot3dnative/app/Settings.java app/src/dev/oot3dnative/app/Volume.java \
-  app/src/dev/oot3dnative/app/GameImport.java
+  app/src/dev/oot3dnative/app/GameImport.java app/src/dev/oot3dnative/app/SettingsScreen.java \
+  app/src/dev/oot3dnative/app/SettingsText.java
 # xargs -0: the path may hold spaces (a checkout under "3DS Port OoT"), which a $(find) would split.
 find "$OUT/classes" -name '*.class' -print0 |
   xargs -0 "$BT/d8" --lib "$JAR" --min-api 26 --output "$OUT/dex"
