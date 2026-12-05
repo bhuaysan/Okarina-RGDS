@@ -101,3 +101,7 @@ This repository ships **tooling only**. It contains no ROM, no extracted assets,
 and no recompiled or decompiled game code — those are derivative works and stay
 outside version control. You must supply your own copy of the game; the APK
 refuses to start without it. Not affiliated with or endorsed by Nintendo.
+
+## Licence
+
+GPL-3.0-or-later, see [LICENSE](LICENSE). The game itself is not part of this repository.
