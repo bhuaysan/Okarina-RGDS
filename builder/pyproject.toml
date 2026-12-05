@@ -1,9 +1,12 @@
 [project]
 name = "oot3d-builder"
-version = "0.2.0"
-description = "Builds a playable APK for the Anbernic RG DS from the player's own decrypted dump"
+version = "0.3.0"
+description = "Builds a playable APK for the Anbernic RG DS from the player's own decrypted ROM"
 requires-python = ">=3.11"
 dependencies = ["cryptography"]
+
+[project.optional-dependencies]
+gui = ["PySide6"]
 
 [project.scripts]
 oot3d-builder = "oot3d_builder.cli:main"

@@ -36,7 +36,14 @@ EXHEADER_HASHED = 0x400  # "2x Alignment Size" (NCCH page; docs/rom-layout.md: 0
 
 
 class RomError(Exception):
-    """The dump is refused; the message says why in the player's words."""
+    """The ROM is refused; the message says why. `kind` names the reason for the window, which
+    words each kind for the player (gui.py): not_card, cut_short, no_game, foreign, encrypted,
+    revision, verif (romtool's hashes fail: damaged or modified), tool (romtool itself failed or
+    is missing; not the ROM's fault)."""
+
+    def __init__(self, message: str, kind: str = "tool"):
+        super().__init__(message)
+        self.kind = kind
 
 
 @dataclass(frozen=True)
@@ -50,7 +57,8 @@ def _read(f, off: int, n: int) -> bytes:
     f.seek(off)
     b = f.read(n)
     if len(b) != n:
-        raise RomError("the file is cut short: it is not a whole 3DS card image (.cci / .3ds)")
+        raise RomError("the file is cut short: it is not a whole 3DS card image (.cci / .3ds)",
+                       "cut_short")
     return b
 
 
@@ -59,28 +67,28 @@ def check_header(path: Path) -> None:
     with open(path, "rb") as f:
         if _read(f, 0x100, 4) != b"NCSD":
             raise RomError("not a 3DS card image (.cci / .3ds): no NCSD header. "
-                           "A .cia or an encrypted container is not accepted")
+                           "A .cia or an encrypted container is not accepted", "not_card")
         p0_off, p0_size = struct.unpack("<II", _read(f, 0x120, 8))
         if p0_size == 0:
-            raise RomError("the card image has no game partition")
+            raise RomError("the card image has no game partition", "no_game")
         ncch = p0_off * MEDIA_UNIT
         if _read(f, ncch + 0x100, 4) != b"NCCH":
-            raise RomError("the game partition has no NCCH header")
+            raise RomError("the game partition has no NCCH header", "no_game")
         product = _read(f, ncch + 0x150, 0x10).rstrip(b"\0").decode("ascii", "replace")
         if product != PRODUCT_CODE:
             raise RomError(f"this is {product!r}, not The Legend of Zelda: Ocarina of Time 3D "
-                           f"(USA) - only {PRODUCT_CODE} Rev 1 is supported")
+                           f"(USA) - only {PRODUCT_CODE} Rev 1 is supported", "foreign")
         # The decryption check comes before the revision: the exheader hash needs no key, and an
         # encrypted dump is the commonest wrong input.
         want = _read(f, ncch + 0x160, 0x20)
         exh = _read(f, ncch + 0x200, EXHEADER_HASHED)
         if hashlib.sha256(exh).digest() != want:
-            raise RomError("the dump is encrypted (or damaged): its extended header does not match "
-                           "its hash. Dump the card again as a decrypted image")
+            raise RomError("the ROM is encrypted (or damaged): its extended header does not match "
+                           "its hash. Dump the card again as a decrypted image", "encrypted")
         title_version = struct.unpack("<H", _read(f, 0x310, 2))[0]
         if title_version != TITLE_VERSION_REV1:
             raise RomError(f"this is {PRODUCT_CODE} with title version {title_version}, "
-                           f"not Rev 1 ({TITLE_VERSION_REV1}) - only Rev 1 is supported")
+                           f"not Rev 1 ({TITLE_VERSION_REV1}) - only Rev 1 is supported", "revision")
 
 
 def _run(romtool: Path, *args: str) -> str:
@@ -92,7 +100,9 @@ def _run(romtool: Path, *args: str) -> str:
         raise RomError(f"romtool {args[0]} did not finish in 10 minutes") from None
     if r.returncode != 0:
         tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-8:])
-        raise RomError(f"romtool {args[0]} refused the dump (exit {r.returncode}):\n{tail}")
+        # verif's refusal is the ROM's (a hash does not match); any other step's is romtool's.
+        raise RomError(f"romtool {args[0]} refused the ROM (exit {r.returncode}):\n{tail}",
+                       "verif" if args[0] == "verif" else "tool")
     return r.stdout
 
 
@@ -101,7 +111,7 @@ def verify(path: Path, romtool: Path) -> RomInfo:
     check_header(path)
     out = _run(romtool, "verif", str(path))
     if "RESULT: PASS" not in out.splitlines():
-        raise RomError("romtool verif did not pass:\n" + out.strip())
+        raise RomError("romtool verif did not pass:\n" + out.strip(), "verif")
     # romfs-range prints <path>:0x<offset>:0x<size>; the path may hold colons, the numbers not.
     line = _run(romtool, "romfs-range", str(path)).strip().splitlines()[-1]
     try:
@@ -112,7 +122,7 @@ def verify(path: Path, romtool: Path) -> RomInfo:
     total = os.path.getsize(path)
     if romfs_size <= 0 or romfs_offset < 0 or romfs_offset + romfs_size > total:
         raise RomError(f"the RomFS range {romfs_offset:#x}+{romfs_size:#x} lies outside the "
-                       f"{total:#x}-byte file")
+                       f"{total:#x}-byte file", "cut_short")
     return RomInfo(path, romfs_offset, romfs_size)
 
 

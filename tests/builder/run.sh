@@ -61,8 +61,8 @@ case "$LAST_OUT" in
   *) echo "FAIL: the first build did not report a new key: $LAST_OUT"; fail=1 ;;
 esac
 case "$LAST_OUT" in
-  *"launcher icon: the dump's own"*) echo "ok:   the build says it uses the dump's icon" ;;
-  *) echo "FAIL: the build did not report the dump's icon: $LAST_OUT"; fail=1 ;;
+  *"launcher icon: the ROM's own"*) echo "ok:   the build says it uses the ROM's icon" ;;
+  *) echo "FAIL: the build did not report the ROM's icon: $LAST_OUT"; fail=1 ;;
 esac
 check "default settings" "$B/out/a.apk" "$DEFAULTS" --cert-out "$B/cert-a.der" --icon rom
 verify "default build" "$B/out/a.apk"
@@ -73,21 +73,21 @@ key_sum=$(sha256sum "$KEYS/signing-key.pem" | cut -d' ' -f1)
 # (2) A second build with other settings: the same key and certificate (an update keeps the
 # saves), the settings in the file.
 expect 0 "a second build with other settings passes" bld "$B/out/b.apk" "$B/aqee.cci" \
-  --resolution 1x --no-panel --no-sound --no-gyro --gyro-sens 50 --gyro-invert both --counter
+  --resolution 1x --no-aspect-4-3 --no-gyro --gyro-sens 50 --gyro-invert both --counter
 case "$LAST_OUT" in *"made a new signing key"*) echo "FAIL: the second build made another key"; fail=1 ;; esac
-check "other settings" "$B/out/b.apk" "native=0,lever=0,audio=0,gyro=0,gyrosens=50,gyroinvert=3,counter=1" --cert-out "$B/cert-b.der" --icon rom
+check "other settings" "$B/out/b.apk" "native=0,lever=0,audio=1,gyro=0,gyrosens=50,gyroinvert=3,counter=1" --cert-out "$B/cert-b.der" --icon rom
 verify "second build" "$B/out/b.apk"
 if [ "$(sha256sum "$KEYS/signing-key.pem" | cut -d' ' -f1)" = "$key_sum" ] && cmp -s "$B/cert-a.der" "$B/cert-b.der" && [ -s "$B/cert-a.der" ]; then
   echo "ok:   the second build reuses the key: key file unchanged, the same certificate in both APKs"
 else
   echo "FAIL: the second build's key or certificate differs"; fail=1
 fi
-expect 0 "native resolution, the stretched HUD" bld "$B/out/c.apk" "$B/aqee.cci" --resolution native --no-hud
-check "native, panel without the 1:1 HUD" "$B/out/c.apk" "native=1,lever=8,audio=1,gyro=1,gyrosens=100,gyroinvert=0,counter=0" --icon rom
+expect 0 "native resolution, the 3DS's shape" bld "$B/out/c.apk" "$B/aqee.cci" --resolution native --no-aspect-4-3
+check "native without 4:3" "$B/out/c.apk" "native=1,lever=0,audio=1,gyro=1,gyrosens=100,gyroinvert=0,counter=0" --icon rom
 # A dump without an ExeFS icon: the build passes and keeps the template's placeholder.
 expect 0 "a dump without an icon builds" bld "$B/out/n.apk" "$B/aqee-noicon.cci"
 case "$LAST_OUT" in
-  *"launcher icon: the template's placeholder (the dump has no ExeFS icon)"*) echo "ok:   without an icon the build says it keeps the placeholder" ;;
+  *"launcher icon: the template's placeholder (the ROM has no ExeFS icon)"*) echo "ok:   without an icon the build says it keeps the placeholder" ;;
   *) echo "FAIL: no placeholder note: $LAST_OUT"; fail=1 ;;
 esac
 verify "build without an icon" "$B/out/n.apk"
@@ -122,12 +122,15 @@ refuse "a template of the old format is refused" "template format 1" "$B/aqee.cc
 refuse "a template naming no icon of its own is refused" "names no launcher icon" "$B/aqee.cci" --template "$B/template-noicon.apk"
 refuse "a template of another package is refused" "is not dev.oot3dnative.game" "$B/aqee.cci" --template "$B/template-pkg.apk"
 refuse "a template with game data is refused" "already holds assets/game/romfs.bin" "$B/aqee.cci" --template "$B/template-game.apk"
-refuse "the 1:1 HUD without the whole panel is refused" "needs the top picture on the whole panel" "$B/aqee.cci" --no-panel --hud
+# The removed switches are refused by argparse, not taken silently (owner 2026-12-05).
+for gone in --no-sound --sound --hud --no-hud --panel --no-panel; do
+  expect 2 "the removed switch $gone is refused" bld "$B/out/keep.apk" "$B/aqee.cci" $gone
+done
 refuse "a gyro sensitivity out of range is refused" "1-1000" "$B/aqee.cci" --gyro-sens 0
 # The output never replaces an input: the dump, the template; a directory is not an output.
 cp "$B/aqee.cci" "$B/out/dump.cci"; cp "$B/template.apk" "$B/out/tpl.apk"
 expect 1 "the output naming the dump is refused" bld "$B/out/dump.cci" "$B/out/dump.cci"
-case "$LAST_OUT" in *"would overwrite the dump"*) ;; *) echo "FAIL: no \"would overwrite the dump\": $LAST_OUT"; fail=1 ;; esac
+case "$LAST_OUT" in *"would overwrite the ROM"*) ;; *) echo "FAIL: no \"would overwrite the ROM\": $LAST_OUT"; fail=1 ;; esac
 cmp -s "$B/aqee.cci" "$B/out/dump.cci" && echo "ok:   the dump is left byte for byte" || { echo "FAIL: the dump changed"; fail=1; }
 expect 1 "the output naming the template is refused" python3 "$BUILDER/oot3d-builder" build --rom "$B/aqee.cci" \
   --out "$B/out/tpl.apk" --template "$B/out/tpl.apk" --romtool "$ROMTOOL" --key-dir "$KEYS"
@@ -199,4 +202,22 @@ else
   echo "FAIL: the signer's falsification:"; sed 's/^/      /' "$B/falsify.txt"; fail=1
 fi
 
+# (7) The core as the window uses it (tests/builder/core_check.py): each refusal's kind, the
+# build's progress from 0 to 1, a cancel at any point keeps the older output.
+if python3 tests/builder/core_check.py "$BUILDER" "$B" "$ROMTOOL" "$B/core" >"$B/core.txt" 2>&1 && grep -qx 'CORE CHECK: PASS' "$B/core.txt"; then
+  sed -n 's/^ok:   /ok:   core: /p' "$B/core.txt"
+else
+  echo "FAIL: the core check:"; sed 's/^/      /' "$B/core.txt"; fail=1
+fi
+# (8) The window (tests/builder/gui_check.py, offscreen): every state, the refusals' words, the
+# locked inputs and the settings snapshot, the key panel until a backup, a failure after the key,
+# cancel and close during a build, Install over USB through a fake adb. Without PySide6 the
+# window cannot be judged: the area fails rather than pass on less.
+if ! python3 -c "import PySide6" 2>/dev/null; then
+  echo "FAIL: no PySide6 for python3: the window cannot be judged (pip install PySide6)"; fail=1
+elif python3 tests/builder/gui_check.py "$BUILDER" "$B" "$ROMTOOL" "$B/gui" >"$B/gui.txt" 2>&1 && grep -qx 'GUI CHECK: PASS' "$B/gui.txt"; then
+  sed -n 's/^ok:   /ok:   window: /p' "$B/gui.txt"
+else
+  echo "FAIL: the window's check:"; sed 's/^/      /' "$B/gui.txt"; fail=1
+fi
 area_done builder

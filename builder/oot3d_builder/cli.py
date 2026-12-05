@@ -1,4 +1,5 @@
-"""oot3d-builder build --rom <dump.cci> --out <game.apk> [settings]: the command line."""
+"""oot3d-builder build --rom <rom.cci> --out <game.apk> [settings]: the command line.
+oot3d-builder gui (or no command at all): the window (gui.py, needs PySide6)."""
 from __future__ import annotations
 
 import argparse
@@ -22,9 +23,9 @@ OWN_USE = ("The APK holds your game data: it is for your own use on your own dev
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="oot3d-builder",
                                 description="Build a playable APK for the Anbernic RG DS from your "
-                                            "own decrypted dump of Ocarina of Time 3D (USA, Rev 1).")
-    sub = p.add_subparsers(dest="command", required=True)
-    b = sub.add_parser("build", help="build a signed APK from a dump")
+                                            "own decrypted ROM of Ocarina of Time 3D (USA, Rev 1).")
+    sub = p.add_subparsers(dest="command")
+    b = sub.add_parser("build", help="build a signed APK from a ROM")
     b.add_argument("--rom", required=True, type=Path, help="the decrypted card image (.cci / .3ds)")
     b.add_argument("--out", required=True, type=Path, help="the APK to write")
     b.add_argument("--template", type=Path, default=None,
@@ -36,12 +37,9 @@ def _parser() -> argparse.ArgumentParser:
     d = Settings()
     b.add_argument("--resolution", choices=list(RESOLUTIONS), default=d.resolution,
                    help="2x: twice the 3DS size (default); native: the panels' size; 1x: the 3DS size")
-    b.add_argument("--panel", action=argparse.BooleanOptionalAction, default=d.panel,
-                   help="the top picture on the whole panel (default on)")
-    b.add_argument("--hud", action=argparse.BooleanOptionalAction, default=None,
-                   help="the HUD at 1:1, needs --panel (default on with --panel)")
-    b.add_argument("--sound", action=argparse.BooleanOptionalAction, default=d.sound,
-                   help="sound (default on)")
+    b.add_argument("--aspect-4-3", action=argparse.BooleanOptionalAction, default=d.aspect_4_3,
+                   help="the top picture on the whole 4:3 panel, the HUD at 1:1 with it "
+                        "(default on; off: the 3DS's own shape)")
     b.add_argument("--gyro", action=argparse.BooleanOptionalAction, default=d.gyro,
                    help="aim by moving the device (default on)")
     b.add_argument("--gyro-sens", type=int, default=d.gyro_sens, metavar="PERCENT",
@@ -50,7 +48,33 @@ def _parser() -> argparse.ArgumentParser:
                    help="turn yaw, pitch or both the other way (default none)")
     b.add_argument("--counter", action=argparse.BooleanOptionalAction, default=d.counter,
                    help="show the frame counter from the start (R3 toggles it; default off)")
+    g = sub.add_parser("gui", help="open the window (the default without a command)")
+    g.add_argument("--rom", type=Path, default=None, help="a ROM to check right away")
+    g.add_argument("--template", type=Path, default=None,
+                   help=f"the template APK (default: {DEFAULT_TEMPLATE})")
+    g.add_argument("--romtool", type=Path, default=None,
+                   help=f"romtool (default: {DEFAULT_ROMTOOL}, else romtool on PATH)")
+    g.add_argument("--key-dir", type=Path, default=None,
+                   help=f"where the signing key is kept (default: {keys.config_dir()})")
+    g.add_argument("--adb", type=Path, default=None,
+                   help="adb for Install over USB (default: on PATH or in the Android SDK)")
+    g.add_argument("--lang", choices=["en", "de"], default=None,
+                   help="the window's language (default: the system's, else English)")
     return p
+
+
+def _gui(a: argparse.Namespace) -> int:
+    try:
+        from . import gui
+    except ImportError as e:
+        print(f"oot3d-builder: the window needs PySide6 ({e}); the build command works without "
+              "it", file=sys.stderr)
+        return 1
+    try:
+        romtool = _romtool(a.romtool)
+    except rom.RomError:
+        romtool = Path("romtool")  # the check on pick then names romtool as missing
+    return gui.main(a.template or DEFAULT_TEMPLATE, romtool, a.key_dir, a.adb, a.lang, a.rom)
 
 
 def _romtool(given: Path | None) -> Path:
@@ -65,10 +89,14 @@ def _romtool(given: Path | None) -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
-    a = _parser().parse_args(argv)
+    p = _parser()
+    a = p.parse_args(argv)
+    if a.command is None:
+        a = p.parse_args(["gui"])
+    if a.command == "gui":
+        return _gui(a)
     try:
-        s = Settings(resolution=a.resolution, panel=a.panel,
-                     hud=a.panel if a.hud is None else a.hud, sound=a.sound, gyro=a.gyro,
+        s = Settings(resolution=a.resolution, aspect_4_3=a.aspect_4_3, gyro=a.gyro,
                      gyro_sens=a.gyro_sens, gyro_invert=a.gyro_invert, counter=a.counter)
         s.validate()
         template = a.template or DEFAULT_TEMPLATE

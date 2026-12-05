@@ -13,6 +13,7 @@ created exclusively instead (O_EXCL), with the same outcome.
 from __future__ import annotations
 
 import datetime
+import hashlib
 import os
 import sys
 import tempfile
@@ -116,3 +117,48 @@ def load_or_create(directory: Path | None = None) -> tuple[rsa.RSAPrivateKey, by
         os.unlink(tmp)
     key, cert = _load(path)
     return key, cert, path, made
+
+
+# The window reminds the player to back up the key until they export it or say they did; the
+# answer is kept beside the key, so it outlives the window and a new key starts without it.
+EXPORTED_FILE = "key-backed-up"
+
+
+def backed_up(directory: Path | None = None) -> bool:
+    """Whether the player exported the key or said they backed it up, for the key there now."""
+    d = directory or config_dir()
+    try:
+        return (d / EXPORTED_FILE).read_text().strip() == _fingerprint(d / KEY_FILE)
+    except (OSError, ValueError):  # a damaged marker is no backup
+        return False
+
+
+def _fingerprint(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def mark_backed_up(directory: Path | None = None) -> None:
+    """Remember that this key (by its file's hash) is backed up."""
+    d = directory or config_dir()
+    (d / EXPORTED_FILE).write_text(_fingerprint(d / KEY_FILE) + "\n")
+
+
+def export(dest: Path, directory: Path | None = None) -> None:
+    """A copy of the key file at dest (readable by its owner only), then marked as backed up.
+    Never the key file itself, and never over an existing file: a backup replaces nothing."""
+    d = directory or config_dir()
+    src, dest = d / KEY_FILE, Path(dest)
+    data = src.read_bytes()
+    _load(src)  # a damaged key is not exported as a backup
+    if dest.exists() and os.path.samefile(src, dest):
+        raise KeyFileError("the backup would be the key file itself: choose another place")
+    fd = os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+    except BaseException:
+        dest.unlink(missing_ok=True)  # a half-written copy must not look like a backup
+        raise
+    mark_backed_up(d)
