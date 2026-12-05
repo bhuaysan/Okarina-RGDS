@@ -36,12 +36,9 @@ def _parser() -> argparse.ArgumentParser:
     d = Settings()
     b.add_argument("--resolution", choices=list(RESOLUTIONS), default=d.resolution,
                    help="2x: twice the 3DS size (default); native: the panels' size; 1x: the 3DS size")
-    b.add_argument("--panel", action=argparse.BooleanOptionalAction, default=d.panel,
-                   help="the top picture on the whole panel (default on)")
-    b.add_argument("--hud", action=argparse.BooleanOptionalAction, default=None,
-                   help="the HUD at 1:1, needs --panel (default on with --panel)")
-    b.add_argument("--sound", action=argparse.BooleanOptionalAction, default=d.sound,
-                   help="sound (default on)")
+    b.add_argument("--aspect-4-3", action=argparse.BooleanOptionalAction, default=d.aspect_4_3,
+                   help="the top picture on the whole 4:3 panel, the HUD at 1:1 with it "
+                        "(default on; off: the 3DS's own shape)")
     b.add_argument("--gyro", action=argparse.BooleanOptionalAction, default=d.gyro,
                    help="aim by moving the device (default on)")
     b.add_argument("--gyro-sens", type=int, default=d.gyro_sens, metavar="PERCENT",
@@ -67,8 +64,7 @@ def _romtool(given: Path | None) -> Path:
 def main(argv: list[str] | None = None) -> int:
     a = _parser().parse_args(argv)
     try:
-        s = Settings(resolution=a.resolution, panel=a.panel,
-                     hud=a.panel if a.hud is None else a.hud, sound=a.sound, gyro=a.gyro,
+        s = Settings(resolution=a.resolution, aspect_4_3=a.aspect_4_3, gyro=a.gyro,
                      gyro_sens=a.gyro_sens, gyro_invert=a.gyro_invert, counter=a.counter)
         s.validate()
         template = a.template or DEFAULT_TEMPLATE

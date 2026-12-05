@@ -61,8 +61,8 @@ case "$LAST_OUT" in
   *) echo "FAIL: the first build did not report a new key: $LAST_OUT"; fail=1 ;;
 esac
 case "$LAST_OUT" in
-  *"launcher icon: the ROM's own"*) echo "ok:   the build says it uses the dump's icon" ;;
-  *) echo "FAIL: the build did not report the dump's icon: $LAST_OUT"; fail=1 ;;
+  *"launcher icon: the ROM's own"*) echo "ok:   the build says it uses the ROM's icon" ;;
+  *) echo "FAIL: the build did not report the ROM's icon: $LAST_OUT"; fail=1 ;;
 esac
 check "default settings" "$B/out/a.apk" "$DEFAULTS" --cert-out "$B/cert-a.der" --icon rom
 verify "default build" "$B/out/a.apk"
@@ -73,17 +73,17 @@ key_sum=$(sha256sum "$KEYS/signing-key.pem" | cut -d' ' -f1)
 # (2) A second build with other settings: the same key and certificate (an update keeps the
 # saves), the settings in the file.
 expect 0 "a second build with other settings passes" bld "$B/out/b.apk" "$B/aqee.cci" \
-  --resolution 1x --no-panel --no-sound --no-gyro --gyro-sens 50 --gyro-invert both --counter
+  --resolution 1x --no-aspect-4-3 --no-gyro --gyro-sens 50 --gyro-invert both --counter
 case "$LAST_OUT" in *"made a new signing key"*) echo "FAIL: the second build made another key"; fail=1 ;; esac
-check "other settings" "$B/out/b.apk" "native=0,lever=0,audio=0,gyro=0,gyrosens=50,gyroinvert=3,counter=1" --cert-out "$B/cert-b.der" --icon rom
+check "other settings" "$B/out/b.apk" "native=0,lever=0,audio=1,gyro=0,gyrosens=50,gyroinvert=3,counter=1" --cert-out "$B/cert-b.der" --icon rom
 verify "second build" "$B/out/b.apk"
 if [ "$(sha256sum "$KEYS/signing-key.pem" | cut -d' ' -f1)" = "$key_sum" ] && cmp -s "$B/cert-a.der" "$B/cert-b.der" && [ -s "$B/cert-a.der" ]; then
   echo "ok:   the second build reuses the key: key file unchanged, the same certificate in both APKs"
 else
   echo "FAIL: the second build's key or certificate differs"; fail=1
 fi
-expect 0 "native resolution, the stretched HUD" bld "$B/out/c.apk" "$B/aqee.cci" --resolution native --no-hud
-check "native, panel without the 1:1 HUD" "$B/out/c.apk" "native=1,lever=8,audio=1,gyro=1,gyrosens=100,gyroinvert=0,counter=0" --icon rom
+expect 0 "native resolution, the 3DS's shape" bld "$B/out/c.apk" "$B/aqee.cci" --resolution native --no-aspect-4-3
+check "native without 4:3" "$B/out/c.apk" "native=1,lever=0,audio=1,gyro=1,gyrosens=100,gyroinvert=0,counter=0" --icon rom
 # A dump without an ExeFS icon: the build passes and keeps the template's placeholder.
 expect 0 "a dump without an icon builds" bld "$B/out/n.apk" "$B/aqee-noicon.cci"
 case "$LAST_OUT" in
@@ -122,7 +122,10 @@ refuse "a template of the old format is refused" "template format 1" "$B/aqee.cc
 refuse "a template naming no icon of its own is refused" "names no launcher icon" "$B/aqee.cci" --template "$B/template-noicon.apk"
 refuse "a template of another package is refused" "is not dev.oot3dnative.game" "$B/aqee.cci" --template "$B/template-pkg.apk"
 refuse "a template with game data is refused" "already holds assets/game/romfs.bin" "$B/aqee.cci" --template "$B/template-game.apk"
-refuse "the 1:1 HUD without the whole panel is refused" "needs the top picture on the whole panel" "$B/aqee.cci" --no-panel --hud
+# The removed switches are refused by argparse, not taken silently (owner 2026-12-05).
+for gone in --no-sound --sound --hud --no-hud --panel --no-panel; do
+  expect 2 "the removed switch $gone is refused" bld "$B/out/keep.apk" "$B/aqee.cci" $gone
+done
 refuse "a gyro sensitivity out of range is refused" "1-1000" "$B/aqee.cci" --gyro-sens 0
 # The output never replaces an input: the dump, the template; a directory is not an output.
 cp "$B/aqee.cci" "$B/out/dump.cci"; cp "$B/template.apk" "$B/out/tpl.apk"
