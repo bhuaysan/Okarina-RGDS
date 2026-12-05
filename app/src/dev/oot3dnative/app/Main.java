@@ -11,6 +11,11 @@
 // `image` extra, the game is the one the APK carries: code.elf is unpacked once into files/
 // (game-code.elf) and the guest reads the RomFS in place from the installed APK, which must hold
 // romfs.bin STORED. That run has no frame limit unless a `frames` extra gives one.
+// The imported game (ROADMAP item 144, D51; docs/builder.md "The second way"): the template
+// dev.oot3dnative.game without assets/game/ plays from files/game/ (romfs.bin, code.elf and the
+// stamp GameImport.stampFor), which the import screen on the lower panel makes from the player's
+// ROM in OoT3D-Native/ (app/jni/import.cpp). The order: extras (image, romfs) > assets/game/ >
+// files/game/ > the import screen. The developer build dev.oot3dnative.app never imports.
 // Intent extras (am start ... --ei <name> <value>):
 //   frames   the guest's --frames (default 600; 0 or less: no limit, the default of a packaged game)
 //   interval the EGL swap interval, 1 vsync, 0 uncapped (default 1)
@@ -102,7 +107,11 @@ import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.Window;
+import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.view.WindowManager;
 import android.window.OnBackInvokedCallback;
@@ -117,8 +126,11 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.zip.CRC32;
 
 public final class Main extends Activity {
@@ -168,6 +180,14 @@ public final class Main extends Activity {
                                      int gyro, int gyroSens, int gyroInvert,
                                      String apkRomfs, String sourceDir, String sharedSave,
                                      String gameRomfs);
+    // ROADMAP item 144 (app/jni/import.cpp): the import into files/game/, blocking (run on a
+    // thread of its own); "<kind>\n<romfs size>\n<detail>" (GameImport.parse). importStop(id)
+    // stops import `id` and any earlier one; the progress is the running import's bytes hashed.
+    private static native String importGame(String rom, String outDir, long id);
+    private static native long importDone();
+    private static native long importTotal();
+    private static native void importStop(long id);
+    private static final AtomicLong IMPORT_IDS = new AtomicLong();
     // Round 105: whether the run is still going on; and the activity's end, which ends a run
     // that still goes on and releases what the run left (app/jni/app.cpp). Round 107: pause()
     // when the activity leaves the screen (it returns once the render thread no longer touches
@@ -388,6 +408,58 @@ public final class Main extends Activity {
         }
     }
 
+    // ROADMAP item 144: only the template imports; the developer build keeps its extras.
+    static final String IMPORT_PACKAGE = "dev.oot3dnative.game";
+    private static final String GAME_DIR = "game", GAME_STAMP = "stamp";
+
+    private File gameDir() {
+        return new File(getFilesDir(), GAME_DIR);
+    }
+
+    // "<files>/game/romfs.bin:0:<size>" when files/game/ holds a whole import (its stamp matches
+    // the files as they are), else null (app.cpp game_romfs_ok checks the same shape).
+    private String importedRomfs() throws IOException {
+        final File dir = gameDir(), romfs = new File(dir, "romfs.bin"), elf = new File(dir, "code.elf");
+        if (!romfs.isFile() || !elf.isFile()) return null;
+        final long[] e = sizeAndCrc(elf);
+        final long size = GameImport.romfsIfCurrent(readStamp(new File(dir, GAME_STAMP)),
+                                                    romfs.length(), e[0], e[1]);
+        if (size <= 0) {
+            Log.i(TAG, "import: files/game/ does not match its stamp; the import screen shows");
+            return null;
+        }
+        Log.i(TAG, "import: files/game/ is current (romfs.bin " + size + " bytes)");
+        return romfs.getPath() + ":0:" + size;
+    }
+
+    // The stamp after import_romfs has synced and renamed both files: through stamp.tmp, synced,
+    // renamed; only then does the import count.
+    private void writeStamp() throws IOException {
+        final File dir = gameDir(), elf = new File(dir, "code.elf");
+        final long[] e = sizeAndCrc(elf);
+        final String text = GameImport.stampFor(new File(dir, "romfs.bin").length(), e[0], e[1]);
+        final File tmp = new File(dir, GAME_STAMP + ".tmp");
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            out.write(text.getBytes(StandardCharsets.UTF_8));
+            out.getFD().sync();
+        }
+        if (!tmp.renameTo(new File(dir, GAME_STAMP))) throw new IOException("cannot rename " + tmp);
+    }
+
+    // Item 140's shared saves for a packaged or imported game: the folder made, the private
+    // saves and states moved over once; its path for the native side.
+    private String sharedSaveDir() throws IOException {
+        final File shared = sharedSaves();
+        if (!shared.mkdirs() && !shared.isDirectory()) {
+            throw new IOException("the save folder " + shared + " cannot be made");
+        }
+        final File files = getFilesDir(), save = new File(files, "save");
+        moveOnce(new File(save, "savedata"), new File(shared, "savedata"), save);
+        final File states = new File(files, "states");
+        moveOnce(states, sharedStates(), states);
+        return shared.getPath();
+    }
+
     private static Map<String, Object> extrasOf(Intent i) {
         final Map<String, Object> m = new HashMap<>();
         final Bundle b = i.getExtras();
@@ -474,7 +546,7 @@ public final class Main extends Activity {
     private void update() {
         final boolean want = resumed && surface[0] != null && surface[1] != null;
         if (!started) {
-            if (want && !refused) startRun();
+            if (want && !refused && !importing) startRun();
             return;
         }
         if (want == shown) return;
@@ -521,11 +593,12 @@ public final class Main extends Activity {
 
     // Item 140: the line while the run waits for the storage access, and the settings screen
     // opened once by itself; a tap on the line opens it again.
-    private void waitForStorage() {
+    private void waitForStorage(boolean rom) {
         Log.i(TAG, "saves: waiting for all files access (" + SHARED_SAVES + ")");
-        endText.setText("Your saves go to the folder " + SHARED_SAVES + ", which stays when the "
-                        + "app is removed. Allow \"All files access\" for this app, then come "
-                        + "back. Tap here to open the setting.");
+        endText.setText(rom ? GameImport.text("storage", de)
+                : "Your saves go to the folder " + SHARED_SAVES + ", which stays when the "
+                  + "app is removed. Allow \"All files access\" for this app, then come "
+                  + "back. Tap here to open the setting.");
         endText.setVisibility(View.VISIBLE);
         endText.setOnClickListener(v -> askStorage());
         if (!askedStorage) askStorage();
@@ -537,6 +610,154 @@ public final class Main extends Activity {
         refused = true;
         endText.setText(why);
         endText.setVisibility(View.VISIBLE);
+    }
+
+    private void answeredStorage() {
+        if (endText.getVisibility() == View.VISIBLE && shownEnd == null) {
+            endText.setVisibility(View.GONE);  // the storage line, now answered
+            endText.setOnClickListener(null);
+            endText.setClickable(false);
+        }
+    }
+
+    // --- ROADMAP item 144: the import screen on the lower panel (touch and gamepad) ------------
+    private LinearLayout importView;   // over the lower panel while no game is there
+    private TextView importTitle, importBody, importCount;
+    private ProgressBar importBar;
+    private LinearLayout importButtons;
+    private boolean importing;        // the screen is up: update() starts no run
+    private long importId;            // the running import's id (0: none)
+    // The button A presses while nothing has the focus: a launch by touch leaves the window in
+    // touch mode, and the gamepad's buttons do not leave it (only the d-pad does). None while an
+    // import runs, so A never cancels it by accident.
+    private Button importDefault;
+    private final boolean de = GameImport.german(Locale.getDefault());
+    private final Runnable importPoll = new Runnable() {
+        @Override public void run() {
+            if (importId == 0) return;
+            final long total = importTotal(), done = importDone();
+            if (total > 0) {
+                importBar.setIndeterminate(false);
+                importBar.setMax(1000);
+                importBar.setProgress((int) (done * 1000 / total));
+                importCount.setText(GameImport.progress(done, total, de));
+            }
+            poll.postDelayed(this, 200);
+        }
+    };
+
+    @SuppressWarnings("deprecation")
+    private static File romFolder() {
+        return new File(Environment.getExternalStorageDirectory(), GameImport.FOLDER);
+    }
+
+    private Button importButton(String label, View.OnClickListener click) {
+        final Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextSize(18);
+        b.setOnClickListener(click);
+        importButtons.addView(b, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        return b;
+    }
+
+    private void importScreen(String title, String body) {
+        importing = true;
+        importView.setVisibility(View.VISIBLE);
+        importTitle.setText(title);
+        importBody.setText(body);
+        importBody.setVisibility(body.isEmpty() ? View.GONE : View.VISIBLE);
+        importBar.setVisibility(View.GONE);
+        importCount.setVisibility(View.GONE);
+        importButtons.removeAllViews();
+        importDefault = null;
+    }
+
+    // Looks for ROMs in OoT3D-Native/: none, one (imported at once) or several (the player picks).
+    private void showImport() {
+        final File folder = romFolder();
+        if (!folder.isDirectory() && !folder.mkdirs()) {
+            Log.i(TAG, "import: " + folder + " cannot be made");
+        }
+        final List<String> roms = GameImport.roms(folder.list());
+        Log.i(TAG, "import: " + roms.size() + " ROM(s) in " + folder);
+        if (roms.size() == 1) {
+            startImport(new File(folder, roms.get(0)));
+            return;
+        }
+        importScreen(GameImport.text("title", de),
+                     GameImport.text(roms.isEmpty() ? "none" : "choose", de));
+        Button first = null;
+        for (String n : roms) {
+            final File f = new File(folder, n);
+            final Button b = importButton(n + "  (" + f.length() / 1000000 + " MB)",
+                                          v -> startImport(f));
+            if (first == null) first = b;
+        }
+        final Button again = importButton(GameImport.text("search", de), v -> showImport());
+        importDefault = first != null ? first : again;
+        importDefault.requestFocus();
+    }
+
+    private void startImport(File rom) {
+        importScreen(GameImport.text("title", de), GameImport.importing(rom.getName(), de));
+        final File dir = gameDir();
+        new File(dir, GAME_STAMP).delete();  // the files below do not count until it is back
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            importFinished(rom, "write\n0\ncannot make " + dir);
+            return;
+        }
+        if (dir.getUsableSpace() < GameImport.NEED_BYTES) {
+            importFinished(rom, "write\n0\n" + dir.getUsableSpace() + " bytes free");
+            return;
+        }
+        importBar.setVisibility(View.VISIBLE);
+        importBar.setIndeterminate(true);
+        importCount.setVisibility(View.VISIBLE);
+        importCount.setText(GameImport.text("headers", de));
+        importButton(GameImport.text("cancel", de), v -> importStop(importId)).requestFocus();
+        final long id = IMPORT_IDS.incrementAndGet();
+        importId = id;
+        poll.postDelayed(importPoll, 200);
+        final String out = dir.getPath();
+        new Thread(() -> {
+            final String result = importGame(rom.getPath(), out, id);
+            runOnUiThread(() -> {
+                if (!isDestroyed() && importId == id) importFinished(rom, result);
+            });
+        }, "import").start();
+    }
+
+    private void importFinished(File rom, String result) {
+        importId = 0;
+        poll.removeCallbacks(importPoll);
+        final String[] r = GameImport.parse(result);
+        if (r[0].equals("ok")) {
+            try {
+                writeStamp();
+            } catch (IOException x) {
+                Log.e(TAG, "import: the stamp cannot be written: " + x.getMessage());
+                r[0] = "write";
+                r[2] = x.getMessage();
+            }
+        }
+        if (!r[0].equals("ok")) {
+            Log.i(TAG, "import: refused " + rom.getName() + ": " + r[0] + " " + r[2]);
+            final String[] words = GameImport.refusal(r[0], r[2], de);
+            importScreen(words[0], words[1]);
+            importDefault = importButton(GameImport.text("search", de), v -> showImport());
+            importDefault.requestFocus();
+            return;
+        }
+        Log.i(TAG, "import: done, " + rom.getName() + " may be deleted");
+        importScreen(GameImport.text("title", de), GameImport.done(rom.getName(), de));
+        importDefault = importButton(GameImport.text("play", de), v -> {
+            importing = false;
+            importView.setVisibility(View.GONE);
+            update();
+        });
+        importDefault.requestFocus();
     }
 
     private void startRun() {
@@ -553,39 +774,44 @@ public final class Main extends Activity {
                 // once, then a tap on the line opens it again; coming back starts the run.
                 if (romfs.isEmpty() && !i.hasExtra("save")) {
                     if (!hasStorage()) {
-                        waitForStorage();
+                        waitForStorage(false);
                         return;
                     }
-                    final File shared = sharedSaves();
-                    if (!shared.mkdirs() && !shared.isDirectory()) {
-                        throw new IOException("the save folder " + shared + " cannot be made");
-                    }
-                    final File files = getFilesDir(), save = new File(files, "save");
-                    moveOnce(new File(save, "savedata"), new File(shared, "savedata"), save);
-                    final File states = new File(files, "states");
-                    moveOnce(states, sharedStates(), states);
-                    sharedSave = shared.getPath();
+                    sharedSave = sharedSaveDir();
                 }
                 unpackCode();
                 image = PACKED_IMAGE;
                 if (romfs.isEmpty()) apkRomfs = packedRomfs();
+                packaged = true;
+            } else if (image.isEmpty() && romfs.isEmpty()
+                       && IMPORT_PACKAGE.equals(getPackageName())) {
+                // Item 144: the ROM is read from OoT3D-Native/ and the saves go there, so the
+                // storage access comes first here too (item 140's wait).
+                if (!hasStorage()) {
+                    waitForStorage(true);
+                    return;
+                }
+                gameRomfs = importedRomfs();
+                if (gameRomfs == null) {
+                    answeredStorage();
+                    showImport();
+                    return;
+                }
+                if (!i.hasExtra("save")) sharedSave = sharedSaveDir();
                 packaged = true;
             }
         } catch (Settings.Refused | IOException | PackageManager.NameNotFoundException x) {
             refuse(x.getMessage());
             return;
         }
-        if (endText.getVisibility() == View.VISIBLE && shownEnd == null) {
-            endText.setVisibility(View.GONE);  // the storage line, now answered
-            endText.setOnClickListener(null);
-            endText.setClickable(false);
-        }
+        answeredStorage();
         // A player's run has no frame limit (frames 0, app.cpp play()); an extra still gives one.
         final int frames = i.hasExtra("frames") ? i.getIntExtra("frames", 600)
                                                 : (packaged ? 0 : 600);
-        Log.i(TAG, cfg.describe() + "; romfs " + (!apkRomfs.isEmpty() ? "apk" : !romfs.isEmpty()
-                ? "files" : "none") + "; image " + (packaged ? "apk" : image.isEmpty() ? "synthetic"
-                : "files") + "; frames " + (frames > 0 ? frames : "no limit"));
+        Log.i(TAG, cfg.describe() + "; romfs " + (!apkRomfs.isEmpty() ? "apk" : !gameRomfs.isEmpty()
+                ? "imported" : !romfs.isEmpty() ? "files" : "none") + "; image "
+                + (!gameRomfs.isEmpty() ? "imported" : packaged ? "apk" : image.isEmpty()
+                ? "synthetic" : "files") + "; frames " + (frames > 0 ? frames : "no limit"));
         started = true;
         shown = true;
         run = start(surface[0], surface[1], displayId[0], displayId[1], getFilesDir().getPath(),
@@ -641,6 +867,37 @@ public final class Main extends Activity {
                 FrameLayout.LayoutParams.WRAP_CONTENT, android.view.Gravity.TOP));
         layout.addView(endText, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT, android.view.Gravity.BOTTOM));
+        // Item 144: the import screen, over the whole lower panel and taking its touches.
+        importView = new LinearLayout(this);
+        importView.setOrientation(LinearLayout.VERTICAL);
+        importView.setBackgroundColor(0xFF101418);
+        importView.setPadding(32, 24, 32, 24);
+        importView.setClickable(true);
+        importView.setVisibility(View.GONE);
+        importTitle = new TextView(this);
+        importTitle.setTextColor(Color.WHITE);
+        importTitle.setTextSize(22);
+        importBody = new TextView(this);
+        importBody.setTextColor(0xFFD0D4D8);
+        importBody.setTextSize(17);
+        importBody.setPadding(0, 16, 0, 16);
+        importBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        importCount = new TextView(this);
+        importCount.setTextColor(0xFFD0D4D8);
+        importCount.setTextSize(15);
+        importButtons = new LinearLayout(this);
+        importButtons.setOrientation(LinearLayout.VERTICAL);
+        final ScrollView scroll = new ScrollView(this);
+        scroll.addView(importButtons);
+        importView.addView(importTitle);
+        importView.addView(importBody);
+        importView.addView(importBar, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        importView.addView(importCount);
+        importView.addView(scroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        layout.addView(importView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(layout);
         own.setOnTouchListener(Input.TOUCH);  // round 082: the bottom screen's touches
         if (Build.VERSION.SDK_INT >= 33) {
@@ -711,7 +968,20 @@ public final class Main extends Activity {
             if (s != 0) stepVolume(s, e.getDownTime());
             return true;
         }
+        if (importing) return importKey(e) || super.dispatchKeyEvent(e);
         return Input.key(e) || super.dispatchKeyEvent(e);
+    }
+
+    // Item 144: on the import screen the gamepad moves the focus (the d-pad, as Android does) and
+    // A presses the focused button; the game's buttons reach no guest (none runs yet).
+    private boolean importKey(KeyEvent e) {
+        if (e.getKeyCode() != KeyEvent.KEYCODE_BUTTON_A) return false;
+        if (e.getAction() == KeyEvent.ACTION_UP) {
+            final View f = getCurrentFocus();
+            if (f != null) f.performClick();
+            else if (importDefault != null) importDefault.performClick();
+        }
+        return true;
     }
 
     private final Volume volume = new Volume();
@@ -785,6 +1055,8 @@ public final class Main extends Activity {
     protected void onDestroy() {
         poll.removeCallbacks(check);
         poll.removeCallbacks(hideNote);
+        poll.removeCallbacks(importPoll);
+        if (importId != 0) importStop(importId);  // the import leaves nothing (import_romfs)
         if (started) stop(run);
         if (presentation != null) presentation.dismiss();
         if (volumeThread != null) volumeThread.quitSafely();

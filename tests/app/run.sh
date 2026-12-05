@@ -155,6 +155,17 @@ if javac --release 11 -Xlint:-options -d "$SJ" app/src/dev/oot3dnative/app/Setti
 else
   echo "FAIL: SettingsTest:"; cat "$SJ/javac.txt" "$SJ/run.txt" 2>/dev/null | sed 's/^/      /' | tail -n 12; fail=1
 fi
+# ROADMAP item 144: the import screen's logic (GameImport.java on the host JVM) and its refusals
+# against the builder window's words (builder/oot3d_builder/gui.py).
+GJ=$FIX/app-game-import; rm -rf "$GJ"; mkdir -p "$GJ"
+if javac --release 11 -Xlint:-options -d "$GJ" app/src/dev/oot3dnative/app/GameImport.java tests/app/GameImportTest.java >"$GJ/javac.txt" 2>&1 &&
+   java -cp "$GJ" dev.oot3dnative.app.GameImportTest >"$GJ/run.txt" 2>&1 && [ "$(tail -n 1 "$GJ/run.txt")" = "PASS game-import" ] &&
+   java -cp "$GJ" dev.oot3dnative.app.GameImportTest dump >"$GJ/dump.txt" 2>&1 &&
+   python3 -I tests/app/check-import-words.py builder/oot3d_builder/gui.py <"$GJ/dump.txt" >"$GJ/words.txt" 2>&1; then
+  echo "ok:   the import screen: .cci/.3ds in any case (no hidden or .part file) sorted, the stamp counting only for the files as they are, import.cpp's result parsed (no result is no ok), German for de; each refusal in gui.py's words, English and German ($(tail -n 1 "$GJ/words.txt")) (GameImportTest)"
+else
+  echo "FAIL: GameImportTest:"; cat "$GJ/javac.txt" "$GJ/run.txt" "$GJ/words.txt" 2>/dev/null | sed 's/^/      /' | tail -n 12; fail=1
+fi
 # --- ROADMAP item 142: the volume keys the app takes (Volume.java, run on the host JVM) --------------
 VJ=$FIX/app-volume; rm -rf "$VJ"; mkdir -p "$VJ"
 if javac --release 11 -Xlint:-options -d "$VJ" app/src/dev/oot3dnative/app/Volume.java tests/app/VolumeTest.java >"$VJ/javac.txt" 2>&1 &&
