@@ -108,6 +108,33 @@ this (2026-12-05, option B) over a fixed public key and an in-app export.
   (the second replacing the first through `quick.old`) and a load from frame 1603 ran, no
   `quick.old` left.
 
+## The second way: the import on the RG DS (ROADMAP D51, item 144)
+
+Planned (owner 2026-12-05), nothing built yet. Beside this builder, a player can install one
+shell APK and import their own decrypted ROM on the RG DS itself, with no computer tool. The
+builder stays; both ways are one app and one template.
+
+- **Which way runs.** A template with `assets/game/` (built by this builder) plays as today.
+  Without it, the app looks for `files/game/` (an earlier import, with a stamp); with neither it
+  shows the import on the lower panel.
+- **The import.** Find the ROM (a fixed place such as `OoT3D-Native/`, which item 140's all files
+  access reads, or the Storage Access Framework's picker: spike S27 decides) → the same checks as
+  `rom.py` and `romtool verif`, from romtool's core built into the app → copy the RomFS's range
+  to `files/game/romfs.bin` and write `code.elf` (each as `.part`, renamed when whole) → the
+  guest reads `--romfs <files>/game/romfs.bin:0:<size>`. The data is copied, not read in place
+  from the ROM (owner); the player may delete the ROM afterwards. Refusals use `gui.py`'s words
+  and kinds.
+- **Settings.** A small screen on the device writes `files/settings.properties` with the schema
+  of the table above. `Settings.java` reads it where a built APK has `assets/settings.properties`.
+- **Signing and updates.** The shell is the template signed with the owner's key; its updates
+  keep `files/game/` and need no new import. It has the same package as a built APK but another
+  signer, so moving between the ways needs an uninstall. The saves survive that ("Saves" above);
+  an imported game counts as packaged for them.
+- **What it gives up.** The launcher shows our own icon, not the ROM's (round 222 applies to
+  built APKs only).
+- **Not done here.** Nothing is built on the device: no zip, no signing, no package install.
+  Publishing the shell is H17's question, as for the AppImage.
+
 ## Slices
 
 | # | Slice | Done when |
