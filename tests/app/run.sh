@@ -155,6 +155,19 @@ if javac --release 11 -Xlint:-options -d "$SJ" app/src/dev/oot3dnative/app/Setti
 else
   echo "FAIL: SettingsTest:"; cat "$SJ/javac.txt" "$SJ/run.txt" 2>/dev/null | sed 's/^/      /' | tail -n 12; fail=1
 fi
+# --- ROADMAP item 142: the volume keys the app takes (Volume.java, run on the host JVM) --------------
+VJ=$FIX/app-volume; rm -rf "$VJ"; mkdir -p "$VJ"
+if javac --release 11 -Xlint:-options -d "$VJ" app/src/dev/oot3dnative/app/Volume.java tests/app/VolumeTest.java >"$VJ/javac.txt" 2>&1 &&
+   java -cp "$VJ" dev.oot3dnative.app.VolumeTest >"$VJ/run.txt" 2>&1 && [ "$(tail -n 1 "$VJ/run.txt")" = "PASS volume" ]; then
+  echo "ok:   the volume keys: UP/DOWN (not MUTE) step once per press, never on release or another key, a held key at most once per REPEAT_MS, a refused step up (VolumeTest)"
+else
+  echo "FAIL: VolumeTest:"; cat "$VJ/javac.txt" "$VJ/run.txt" 2>/dev/null | sed 's/^/      /' | tail -n 12; fail=1
+fi
+if sh tests/app/check-volume-keys.sh 2>&1 | tee "$VJ/check.txt" | grep -qx 'VOLUME KEYS CHECK: PASS'; then
+  echo "ok:   Main takes the volume keys before the guest's buttons and Android and steps STREAM_MUSIC with flags 0 off the UI thread; the panel only for a refused step up (check-volume-keys.sh)"
+else
+  echo "FAIL: the volume keys' source check:"; sed 's/^/      /' "$VJ/check.txt"; fail=1
+fi
 if sh tests/app/check-template.sh "$FIX/app-template" 2>&1 | tee "$FIX/app-template.txt" | grep -qx 'TEMPLATE CHECK: PASS'; then
   echo "ok:   app/build.sh --template: package dev.oot3dnative.game, not debuggable, assets/template.json, no libf_boundary_draw.so, unsigned and aligned; a hand-built APK with synthetic game data (romfs.bin STORED at a 4-byte aligned offset) passes apksigner verify; the developer manifest unchanged"
 elif grep -qx 'TEMPLATE CHECK: SKIP.*' "$FIX/app-template.txt"; then
