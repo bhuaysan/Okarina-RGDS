@@ -108,14 +108,18 @@ javac --release 11 -Xlint:-options -cp "$JAR" -d "$OUT/classes" \
   app/src/dev/oot3dnative/app/Main.java app/src/dev/oot3dnative/app/Input.java \
   app/src/dev/oot3dnative/app/Settings.java app/src/dev/oot3dnative/app/Volume.java \
   app/src/dev/oot3dnative/app/GameImport.java app/src/dev/oot3dnative/app/SettingsScreen.java \
-  app/src/dev/oot3dnative/app/SettingsText.java
+  app/src/dev/oot3dnative/app/SettingsText.java app/src/dev/oot3dnative/app/Look.java \
+  app/src/dev/oot3dnative/app/Ui.java
 # xargs -0: the path may hold spaces (a checkout under "3DS Port OoT"), which a $(find) would split.
 find "$OUT/classes" -name '*.class' -print0 |
   xargs -0 "$BT/d8" --lib "$JAR" --min-api 26 --output "$OUT/dex"
 cp "$OUT/dex/classes.dex" "$OUT/apk/"
 cp "$OUT/base.apk" "$OUT/unsigned.apk"
+# The app's own screens' background (docs/builder.md "The look on the device"): the light stone,
+# made from builder/oot3d_builder/stone.jpg by tools/make-stone-light.py. Both builds carry it.
+mkdir -p "$OUT/apk/assets/ui"
+cp app/ui/stone-light.jpg "$OUT/apk/assets/ui/"
 if [ "$TEMPLATE" -eq 1 ]; then
-  mkdir -p "$OUT/apk/assets"
   ICON=$(unzip -Z1 "$OUT/base.apk" | grep -x 'res/mipmap-mdpi[^/]*/ic_launcher.png') ||
     { echo "APP TEMPLATE: FAIL no launcher icon in the linked resources"; exit 1; }
   printf '{"template": %s, "package": "%s", "versionCode": %s, "icon": "%s"}\n' "$TEMPLATE_FORMAT" \
@@ -127,7 +131,7 @@ if [ "$TEMPLATE" -eq 1 ]; then
   echo "APP TEMPLATE: PASS $OUT/oot3d-template.apk"
   exit 0
 fi
-(cd "$OUT/apk" && zip -q -r ../unsigned.apk classes.dex lib)
+(cd "$OUT/apk" && zip -q -r ../unsigned.apk classes.dex lib assets)
 "$BT/zipalign" -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
 
 KS=$HOME/.android/debug.keystore

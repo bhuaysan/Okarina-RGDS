@@ -180,8 +180,36 @@ builder stays; both ways are one app and one template.
   `files/settings.properties`, read only by the package `dev.oot3dnative.game`; the developer
   build keeps its extras. In a built APK the screen shows the builder's values, disabled, and says
   to build again to change them (owner); it writes nothing.
-- **Gamepad**: the d-pad moves the focus (shown in orange), A presses the focused button, or the
+- **Gamepad**: the d-pad moves the focus (a ring since "The look on the device"), A presses it, or the
   first one while none has the focus (a launch by touch); left/right move the bar; B leaves.
+
+## The look on the device (item 144, before slice 5)
+
+The import and the settings screen follow a mockup the owner approved on 2026-12-05 (a private
+design canvas: every state of both screens, English and German, 640x480). Our own style beside the
+builder window's, nothing of the game's menus.
+
+- **Ground.** A light stone, `app/ui/stone-light.jpg` (1024 px, repeated), made from the builder's
+  `stone.jpg` by `tools/make-stone-light.py`; `app/build.sh` puts it at `assets/ui/` in both builds
+  (the repository keeps it outside `assets/`, which `.gitignore` reserves for game content).
+  See-through white panels over it, dark text, fir green as the accent (`#3F7A4A`, `#224E2B` for
+  the ring and accent text). `Look.java` holds the colours and sizes; `tests/app/LookTest.java`
+  checks every text colour at 4.5:1 and the ring and the bar at 3:1 on each panel over the stone's
+  darkest and lightest pixel. `Ui.java` builds the views; the header's icon, the folder, the check
+  and the lock are drawn in code.
+- **Focus.** A 3 dp ring with a 2 dp white gap around the focused button or settings row; every
+  button keeps the ring's room, so the focus moves nothing. Android's own focus highlight is off.
+- **Import.** A header (icon, OoT3D-Native), one card: no ROM shows the folder in a dashed box;
+  several ROMs are buttons; importing shows percent, MB and a bar; a ROM's refusal has gui.py's
+  "rejected_title" over a red box with the kind's two lines (a failed write or a cancel keeps
+  "Import the game"); done has a check, Play and Settings.
+- **Settings.** One row per setting: the resolution's segments (2x, Panel, 3DS), switches, the
+  sensitivity's bar, invert as `< value >`. The row is the gamepad's unit: left/right change it
+  and stop at the ends, A steps it and wraps (`Settings.step`), B leaves; touch sets a segment, an
+  arrow or the bar directly. Read only: the values dimmed, a lock beside the builder's line.
+- **On the RG DS** (2026-12-05, build/accept/design/): every state of both screens in English and
+  German (the app's language per app, `cmd locale set-app-locales`), the gamepad and touch paths
+  of the settings, a builder APK's read-only screen, two imports of the test ROM (7.8 s, 8.8 s).
 
 ## Slices
 

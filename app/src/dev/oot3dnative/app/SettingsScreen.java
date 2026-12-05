@@ -4,19 +4,25 @@
 // entry in the template) and from the import's last screen. Changes take effect at the game's next
 // start. In an APK the PC builder made, the builder's file decides: the screen shows its values
 // and says so, and changes nothing (owner's choice).
-// Touch and gamepad: each setting is one button that steps through its values (the d-pad moves the
-// focus, A presses it), the sensitivity a bar (d-pad left/right); B or Back leaves.
+// The look (Look.java, Ui.java; docs/builder.md "The look on the device"): the stone, a header,
+// one row per setting (its name and help line left, its control right: the resolution's
+// segments, switches, the sensitivity's bar, the invert's < value >), a footer with the status and
+// Done. Touch: a tap on a row steps it, on a segment, an arrow or the bar sets it. Gamepad: the
+// d-pad moves the focus from row to row (a ring), left/right change the focused row's value, A
+// steps it (Settings.step), B or Back leaves.
 package dev.oot3dnative.app;
 
 import android.app.Activity;
-import android.graphics.Color;
 import android.os.Bundle;
 import android.util.Log;
+import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -28,6 +34,8 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Properties;
 
@@ -40,11 +48,108 @@ public final class SettingsScreen extends Activity {
     private boolean readOnly;  // the APK carries the builder's assets/settings.properties
     private int resolution, sensitivity, invert;
     private boolean aspect, gyro, counter;
-    private Button resolutionButton, aspectButton, gyroButton, invertButton, counterButton;
-    private TextView sensLabel, status;
-    private SeekBar sens;
-    private LinearLayout gyroSub;
-    private Button first;
+    private TextView status;
+    private final List<Row> rows = new ArrayList<>();
+    private Row sensRow, invertRow;
+    private View first;  // what A presses while nothing has the focus
+
+    // One setting's row: the gamepad's unit. step(dir) is left/right (-1, +1), press() is A or a tap.
+    private abstract class Row {
+        final LinearLayout view;
+        final View below;  // the line under it
+        final TextView label, help;
+
+        Row(LinearLayout to, String name, String helpLine, boolean sub) {
+            view = new LinearLayout(SettingsScreen.this);
+            view.setOrientation(LinearLayout.HORIZONTAL);
+            view.setGravity(Gravity.CENTER_VERTICAL);
+            final int v = Ui.dp(SettingsScreen.this, sub ? 6 : 7);
+            view.setPadding(Ui.dp(SettingsScreen.this, sub ? 36 : 12), v, Ui.dp(SettingsScreen.this, 12), v);
+            view.setBackground(Ui.rowBackground(SettingsScreen.this));
+            view.setDefaultFocusHighlightEnabled(false);  // the row's own ring is the focus
+            view.setFocusable(!readOnly);
+            view.setTag(this);
+            // Read only, a row takes no tap: setOnClickListener would make it clickable again
+            // (review of the device look: a tap changed the shown values while nothing applied).
+            if (!readOnly) {
+                view.setOnClickListener(x -> {
+                    press();
+                    changed();
+                });
+            }
+            view.setClickable(!readOnly);
+            final LinearLayout words = new LinearLayout(SettingsScreen.this);
+            words.setOrientation(LinearLayout.VERTICAL);
+            label = Ui.text(SettingsScreen.this, name, sub ? Look.SUB_SP : Look.LABEL_SP,
+                            readOnly ? Look.FAINT : sub ? Look.BODY : Look.TEXT, Ui.SANS);
+            words.addView(label);
+            help = helpLine == null ? null
+                 : Ui.text(SettingsScreen.this, helpLine, Look.HELP_SP, readOnly ? Look.FAINT : Look.DIM, Ui.SANS);
+            if (help != null) {
+                help.setLineSpacing(0, 1.15f);
+                words.addView(help, Ui.lp(Ui.MATCH, Ui.WRAP, Ui.dp(SettingsScreen.this, 2)));
+            }
+            view.addView(words, new LinearLayout.LayoutParams(0, Ui.WRAP, 1f));
+            to.addView(view, new LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP));
+            below = Ui.line(SettingsScreen.this, Look.ROW_LINE);
+            to.addView(below, new LinearLayout.LayoutParams(Ui.MATCH, Ui.dp(SettingsScreen.this, 1)));
+            rows.add(this);
+            if (first == null && !readOnly) first = view;
+        }
+
+        // The control at the row's right.
+        void control(View c) {
+            final LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP);
+            p.leftMargin = Ui.dp(SettingsScreen.this, 16);
+            view.addView(c, p);
+        }
+
+        void shown(boolean shown) {
+            view.setVisibility(shown ? View.VISIBLE : View.GONE);
+            below.setVisibility(shown ? View.VISIBLE : View.GONE);
+        }
+
+        abstract void step(int dir);
+
+        abstract void press();
+
+        abstract void update();
+    }
+
+    // An on/off setting: left off, right on, A toggles.
+    private final class SwitchRow extends Row {
+        private final FrameLayout sw;
+        private final java.util.function.Supplier<Boolean> get;
+        private final java.util.function.Consumer<Boolean> set;
+        private final String key;
+
+        SwitchRow(LinearLayout to, String key, java.util.function.Supplier<Boolean> get,
+                  java.util.function.Consumer<Boolean> set) {
+            super(to, SettingsText.get(key, de), SettingsText.get(key + "_help", de), false);
+            this.get = get;
+            this.set = set;
+            sw = Ui.switchView(SettingsScreen.this);
+            this.key = key;
+            final LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(Ui.dp(SettingsScreen.this, 44),
+                                                                              Ui.dp(SettingsScreen.this, 24));
+            p.leftMargin = Ui.dp(SettingsScreen.this, 16);
+            view.addView(sw, p);
+        }
+
+        @Override void step(int dir) {
+            set.accept(dir > 0);
+        }
+
+        @Override void press() {
+            set.accept(!get.get());
+        }
+
+        @Override void update() {
+            Ui.setSwitch(SettingsScreen.this, sw, get.get(), readOnly);
+            sw.setContentDescription(SettingsText.get(key, de) + ": "
+                                     + SettingsText.get(get.get() ? "on" : "off", de));
+        }
+    }
 
     private boolean builderFile() throws IOException {
         for (String f : getAssets().list("")) if (f.equals(FILE)) return true;
@@ -95,15 +200,22 @@ public final class SettingsScreen extends Activity {
         sensitivity = readOnly ? s.get("gyrosens") : s.sensitivity();
         invert = s.get("gyroinvert") & 3;
         counter = s.get("counter") != 0;
+        written = null;
         Log.i(TAG, "settings screen: " + (readOnly ? "the builder's file, read only" : "the shell's file")
                    + "; " + s.describe());
         return why;
     }
 
-    // The whole file through settings.properties.tmp, synced, renamed (never half written).
+    // The whole file through settings.properties.tmp, synced, renamed (never half written); not
+    // again while the values are those it last wrote (left on a switch already off, the end of
+    // the segments). null after each load: the first change writes, also over a file whose values
+    // the screen clamped or snapped.
+    private String written;
+
     private void save() {
         if (readOnly) return;
         final String text = Settings.fileText(resolution, aspect, gyro, sensitivity, invert, counter);
+        if (text.equals(written)) return;
         final File tmp = new File(getFilesDir(), FILE + ".tmp");
         try {
             try (FileOutputStream out = new FileOutputStream(tmp)) {
@@ -113,6 +225,7 @@ public final class SettingsScreen extends Activity {
             if (!tmp.renameTo(new File(getFilesDir(), FILE))) {
                 throw new IOException("cannot rename " + tmp.getName());
             }
+            written = text;
             Log.i(TAG, "settings screen: saved " + text.replace('\n', ' ').trim());
             status.setText(SettingsText.get("next_start", de));
         } catch (IOException x) {
@@ -121,22 +234,15 @@ public final class SettingsScreen extends Activity {
         }
     }
 
-    private String onOff(boolean v) {
-        return SettingsText.get(v ? "on" : "off", de);
+    private void changed() {
+        show();
+        save();
     }
 
     private void show() {
-        resolutionButton.setText(SettingsText.get("resolution", de) + ": "
-                                 + SettingsText.resolutionLabel(resolution));
-        aspectButton.setText(SettingsText.get("aspect", de) + ": " + onOff(aspect));
-        gyroButton.setText(SettingsText.get("gyro", de) + ": " + onOff(gyro));
-        sensLabel.setText(SettingsText.get("sens", de) + ": " + sensitivity + " %");
-        invertButton.setText(SettingsText.get("invert", de) + ": "
-                             + SettingsText.invertLabel(invert, de));
-        counterButton.setText(SettingsText.get("counter", de) + ": " + onOff(counter));
-        gyroSub.setVisibility(gyro ? View.VISIBLE : View.GONE);
-        final int bar = Math.max(Settings.SENS_MIN, Math.min(Settings.SENS_MAX, sensitivity));
-        sens.setProgress((bar - Settings.SENS_MIN) / Settings.SENS_STEP);
+        for (Row r : rows) r.update();
+        sensRow.shown(gyro);
+        invertRow.shown(gyro);
     }
 
     // Back on the screen (another screen may have saved meanwhile, e.g. the app list's while the
@@ -144,40 +250,10 @@ public final class SettingsScreen extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (sens == null) return;
+        if (status == null) return;
         final String why = load();
         show();
         if (why != null) status.setText(why);
-    }
-
-    private TextView text(LinearLayout to, String s, float size, int color) {
-        final TextView t = new TextView(this);
-        t.setText(s);
-        t.setTextSize(size);
-        t.setTextColor(color);
-        to.addView(t);
-        return t;
-    }
-
-    private Button button(LinearLayout to, View.OnClickListener click) {
-        final Button b = new Button(this);
-        b.setAllCaps(false);
-        b.setTextSize(17);
-        b.setEnabled(!readOnly);
-        b.setOnClickListener(v -> {
-            click.onClick(v);
-            show();
-            save();
-        });
-        to.addView(b, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
-                                                    LinearLayout.LayoutParams.WRAP_CONTENT));
-        if (first == null && !readOnly) first = b;
-        return b;
-    }
-
-    private void help(LinearLayout to, String key) {
-        final TextView t = text(to, SettingsText.get(key, de), 14, 0xFFA8B0B8);
-        t.setPadding(8, 0, 8, 12);
     }
 
     @Override
@@ -187,84 +263,233 @@ public final class SettingsScreen extends Activity {
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         final String why = load();
+
+        final LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackground(Ui.stone(this));
+        root.addView(Ui.header(this, SettingsText.get("title", de), Look.HEADER_TITLE_SP),
+                     new LinearLayout.LayoutParams(Ui.MATCH, Ui.dp(this, Look.HEADER_H)));
+        root.addView(Ui.line(this, Look.HEADER_LINE), new LinearLayout.LayoutParams(Ui.MATCH, Ui.dp(this, 1)));
+
         final LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
-        list.setPadding(32, 20, 32, 20);
-        text(list, SettingsText.get("title", de), 22, Color.WHITE);
-        status = text(list, SettingsText.get(readOnly ? "builder" : "next_start", de), 15,
-                      0xFFD0D4D8);
-        status.setPadding(0, 8, 0, 16);
-        if (why != null) status.setText(why + "\n" + status.getText());
-
-        resolutionButton = button(list, v -> resolution = resolution == 2 ? 1 : resolution == 1 ? 0 : 2);
-        help(list, "resolution_help");
-        aspectButton = button(list, v -> aspect = !aspect);
-        help(list, "aspect_help");
-        gyroButton = button(list, v -> gyro = !gyro);
-        help(list, "gyro_help");
-        gyroSub = new LinearLayout(this);
-        gyroSub.setOrientation(LinearLayout.VERTICAL);
-        gyroSub.setPadding(32, 0, 0, 12);
-        list.addView(gyroSub);
-        sensLabel = text(gyroSub, "", 16, Color.WHITE);
-        sens = new SeekBar(this);
-        sens.setMax((Settings.SENS_MAX - Settings.SENS_MIN) / Settings.SENS_STEP);
-        sens.setKeyProgressIncrement(1);  // one d-pad press, one step of 5 %
-        sens.setEnabled(!readOnly);
-        sens.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar b, int v, boolean user) {
-                if (!user) return;
-                sensitivity = Settings.SENS_MIN + v * Settings.SENS_STEP;
-                show();
-            }
-            @Override public void onStartTrackingTouch(SeekBar b) { }
-            @Override public void onStopTrackingTouch(SeekBar b) { save(); }
-        });
-        // The d-pad moves the bar a step at a time without a touch: save on each such step too.
-        sens.setOnKeyListener((v, code, e) -> {
-            if (e.getAction() == KeyEvent.ACTION_UP && (code == KeyEvent.KEYCODE_DPAD_LEFT
-                                                        || code == KeyEvent.KEYCODE_DPAD_RIGHT)) {
-                save();
-            }
-            return false;
-        });
-        gyroSub.addView(sens, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        invertButton = button(gyroSub, v -> invert = (invert + 1) & 3);
-        counterButton = button(list, v -> counter = !counter);
-        help(list, "counter_help");
-        final Button done = new Button(this);
-        done.setAllCaps(false);
-        done.setTextSize(17);
-        done.setText(SettingsText.get("done", de));
-        done.setOnClickListener(v -> finish());
-        list.addView(done);
-        if (first == null) first = done;
-        show();
-
+        list.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 8));
         final ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(0xFF101418);
+        scroll.setBackgroundColor(Look.ROWS);
+        scroll.setFocusable(false);
         scroll.addView(list);
-        setContentView(scroll);
+        root.addView(scroll, new LinearLayout.LayoutParams(Ui.MATCH, 0, 1f));
+
+        // Resolution: three segments, 2x, Panel, 3DS.
+        new Row(list, SettingsText.get("resolution", de), SettingsText.get("resolution_help", de), false) {
+            private final TextView[] seg = new TextView[Settings.RESOLUTIONS.length];
+
+            {
+                final LinearLayout segs = new LinearLayout(SettingsScreen.this);
+                segs.setOrientation(LinearLayout.HORIZONTAL);
+                for (int i = 0; i < seg.length; ++i) {
+                    final int value = Settings.RESOLUTIONS[i];
+                    seg[i] = Ui.segmentView(SettingsScreen.this, SettingsText.resolutionLabel(value));
+                    if (!readOnly) {
+                        seg[i].setOnClickListener(x -> {
+                            resolution = value;
+                            changed();
+                        });
+                    }
+                    seg[i].setFocusable(false);  // a click listener made it focusable: the row is
+                    final LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP);
+                    if (i > 0) p.leftMargin = Ui.dp(SettingsScreen.this, 4);
+                    segs.addView(seg[i], p);
+                }
+                control(segs);
+            }
+
+            @Override void step(int dir) {
+                resolution = Settings.RESOLUTIONS[Settings.step(Settings.resolutionIndex(resolution),
+                                                                seg.length, dir, false)];
+            }
+
+            @Override void press() {
+                resolution = Settings.RESOLUTIONS[Settings.step(Settings.resolutionIndex(resolution),
+                                                                seg.length, 1, true)];
+            }
+
+            @Override void update() {
+                for (int i = 0; i < seg.length; ++i) {
+                    Ui.segment(SettingsScreen.this, seg[i], Settings.RESOLUTIONS[i] == resolution, readOnly);
+                }
+            }
+        };
+        new SwitchRow(list, "aspect", () -> aspect, v -> aspect = v);
+        new SwitchRow(list, "gyro", () -> gyro, v -> gyro = v);
+
+        // Sensitivity: the bar and its value; a sub-row of aim by motion.
+        sensRow = new Row(list, SettingsText.get("sens", de), null, true) {
+            private final SeekBar bar = Ui.bar(SettingsScreen.this);
+            private final TextView value = Ui.text(SettingsScreen.this, "", 14, Look.ACCENT_DARK, Ui.MONO);
+
+            {
+                bar.setMax((Settings.SENS_MAX - Settings.SENS_MIN) / Settings.SENS_STEP);
+                bar.setEnabled(!readOnly);
+                bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                    @Override public void onProgressChanged(SeekBar b, int v, boolean user) {
+                        if (!user) return;
+                        sensitivity = Settings.SENS_MIN + v * Settings.SENS_STEP;
+                        show();
+                    }
+                    @Override public void onStartTrackingTouch(SeekBar b) { }
+                    @Override public void onStopTrackingTouch(SeekBar b) { save(); }
+                });
+                final LinearLayout box = new LinearLayout(SettingsScreen.this);
+                box.setOrientation(LinearLayout.HORIZONTAL);
+                box.setGravity(Gravity.CENTER_VERTICAL);
+                box.addView(bar, new LinearLayout.LayoutParams(Ui.dp(SettingsScreen.this, 168),
+                                                               Ui.dp(SettingsScreen.this, 28)));
+                value.setGravity(Gravity.END);
+                box.addView(value, new LinearLayout.LayoutParams(Ui.dp(SettingsScreen.this, 56), Ui.WRAP));
+                control(box);
+            }
+
+            @Override void step(int dir) {
+                sensitivity = Settings.sensStep(sensitivity, dir);
+            }
+
+            @Override void press() {
+                // A on the bar does nothing (left/right move it).
+            }
+
+            @Override void update() {
+                final int v = Math.max(Settings.SENS_MIN, Math.min(Settings.SENS_MAX, sensitivity));
+                bar.setProgress((v - Settings.SENS_MIN) / Settings.SENS_STEP);
+                value.setText(sensitivity + " %");
+                value.setTextColor(readOnly ? Look.FAINT : Look.ACCENT_DARK);
+                bar.setAlpha(readOnly ? 0.45f : 1f);
+            }
+        };
+
+        // Invert: < value >, four values (four segments do not fit beside the name).
+        invertRow = new Row(list, SettingsText.get("invert", de), null, true) {
+            private final TextView value = Ui.text(SettingsScreen.this, "", 14, Look.ACCENT_DARK, Ui.MONO);
+            private final TextView left = Ui.text(SettingsScreen.this, "‹", 22, Look.ACCENT_DARK, Ui.SANS);
+            private final TextView right = Ui.text(SettingsScreen.this, "›", 22, Look.ACCENT_DARK, Ui.SANS);
+
+            {
+                final LinearLayout box = new LinearLayout(SettingsScreen.this);
+                box.setOrientation(LinearLayout.HORIZONTAL);
+                box.setGravity(Gravity.CENTER_VERTICAL);
+                for (TextView arrow : new TextView[] {left, right}) {
+                    arrow.setGravity(Gravity.CENTER);
+                    arrow.setPadding(Ui.dp(SettingsScreen.this, 6), 0, Ui.dp(SettingsScreen.this, 6), 0);
+                }
+                if (!readOnly) {
+                    left.setOnClickListener(x -> {
+                        step(-1);
+                        changed();
+                    });
+                    right.setOnClickListener(x -> {
+                        step(1);
+                        changed();
+                    });
+                }
+                left.setFocusable(false);  // touch only; the d-pad's unit is the row
+                right.setFocusable(false);
+                value.setGravity(Gravity.CENTER);
+                box.addView(left);
+                box.addView(value, new LinearLayout.LayoutParams(Ui.dp(SettingsScreen.this, 128), Ui.WRAP));
+                box.addView(right);
+                control(box);
+            }
+
+            @Override void step(int dir) {
+                invert = Settings.step(invert, 4, dir, false);
+            }
+
+            @Override void press() {
+                invert = Settings.step(invert, 4, 1, true);
+            }
+
+            @Override void update() {
+                value.setText(SettingsText.invertLabel(invert, de));
+                value.setTextColor(readOnly ? Look.FAINT : Look.ACCENT_DARK);
+                left.setAlpha(readOnly ? 0.45f : 1f);
+                right.setAlpha(readOnly ? 0.45f : 1f);
+            }
+        };
+        new SwitchRow(list, "counter", () -> counter, v -> counter = v);
+
+        // The footer: the status (a lock while read only) and Done.
+        root.addView(Ui.line(this, Look.HEADER_LINE), new LinearLayout.LayoutParams(Ui.MATCH, Ui.dp(this, 1)));
+        final LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setGravity(Gravity.CENTER_VERTICAL);
+        footer.setBackgroundColor(Look.FOOTER);
+        footer.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16) - Ui.ringInset(this), 0);
+        if (readOnly) {
+            final ImageView lock = new ImageView(this);
+            lock.setImageDrawable(new Ui.Glyph(this, Ui.Glyph.LOCK));
+            final LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP);
+            p.rightMargin = Ui.dp(this, 12);
+            footer.addView(lock, p);
+        }
+        status = Ui.text(this, SettingsText.get(readOnly ? "builder" : "next_start", de), Look.STATUS_SP,
+                         Look.BODY, Ui.SANS);
+        status.setLineSpacing(0, 1.15f);
+        if (why != null) status.setText(why + "\n" + status.getText());
+        footer.addView(status, new LinearLayout.LayoutParams(0, Ui.WRAP, 1f));
+        final Button done = Ui.button(this, SettingsText.get("done", de), true);
+        done.setOnClickListener(v -> finish());
+        final LinearLayout.LayoutParams dp = new LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP);
+        dp.leftMargin = Ui.dp(this, 14) - Ui.ringInset(this);
+        footer.addView(done, dp);
+        root.addView(footer, new LinearLayout.LayoutParams(Ui.MATCH, Ui.dp(this, Look.FOOTER_H)));
+        if (first == null) first = done;
+
+        show();
+        setContentView(root);
+    }
+
+    // The first row takes the focus once the window has it: in onCreate the views are not attached
+    // yet, the row's requestFocus fails, and Android's own pick was Done (RG DS, 2026-12-05). In
+    // touch mode nothing shows a focus; A then presses `first` (dispatchKeyEvent).
+    private boolean focusPlaced;
+
+    @Override
+    public void onWindowFocusChanged(boolean has) {
+        super.onWindowFocusChanged(has);
+        if (!has || focusPlaced) return;
+        focusPlaced = true;
         first.requestFocus();
     }
 
-    // A presses the focused button, or the first one while no button has the focus: a launch by
-    // touch leaves touch mode on, which the gamepad's buttons do not end, and the focus then sits
-    // on the ScrollView (RG DS, 2026-12-05: A did nothing). A on the bar does nothing. B leaves.
+    // The gamepad. A presses the focused row or button, or the first one while nothing has the
+    // focus: a launch by touch leaves touch mode on, which the gamepad's buttons do not end, and
+    // the focus then sits nowhere (RG DS, 2026-12-05: A did nothing). Left/right change the
+    // focused row (the bar saves when the key is let go, so a held key writes once). B leaves.
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
         final int code = e.getKeyCode();
+        final View f = getCurrentFocus();
+        final Row row = f != null && f.getTag() instanceof Row ? (Row) f.getTag() : null;
         if (code == KeyEvent.KEYCODE_BUTTON_A) {
             if (e.getAction() == KeyEvent.ACTION_UP) {
-                final View f = getCurrentFocus();
-                if (f instanceof Button) f.performClick();
-                else if (!(f instanceof SeekBar)) first.performClick();
+                if (row != null || f instanceof Button) f.performClick();
+                else first.performClick();
             }
             return true;
         }
         if (code == KeyEvent.KEYCODE_BUTTON_B) {
             if (e.getAction() == KeyEvent.ACTION_UP) finish();
+            return true;
+        }
+        if (row != null && (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT)) {
+            final boolean bar = row == sensRow;
+            if (e.getAction() == KeyEvent.ACTION_DOWN && (bar || e.getRepeatCount() == 0)) {
+                row.step(code == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1);
+                show();
+                if (!bar) save();
+            } else if (e.getAction() == KeyEvent.ACTION_UP && bar) {
+                save();
+            }
             return true;
         }
         return super.dispatchKeyEvent(e);

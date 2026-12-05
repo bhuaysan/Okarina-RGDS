@@ -140,6 +140,29 @@ final class Settings {
         return Math.round(v / (float) SENS_STEP) * SENS_STEP;
     }
 
+    // The screen's choices left to right: the resolution's segments 2x, Panel, 3DS (native 2, 1, 0).
+    static final int[] RESOLUTIONS = {2, 1, 0};
+
+    // The gamepad on a setting's row (docs/builder.md "The look on the device"): left/right move a
+    // choice one place (dir -1, +1) and stop at its ends; A moves it one place right and wraps.
+    static int step(int index, int count, int dir, boolean wrap) {
+        final int i = index + dir;
+        if (wrap) return ((i % count) + count) % count;
+        return Math.max(0, Math.min(count - 1, i));
+    }
+
+    static int resolutionIndex(int resolution) {
+        for (int i = 0; i < RESOLUTIONS.length; ++i) {
+            if (RESOLUTIONS[i] == resolution) return i;
+        }
+        return RESOLUTIONS.length - 1;  // resolution() is 0, 1 or 2; 1x is the last
+    }
+
+    // The sensitivity's bar: one step of SENS_STEP per press, held within SENS_MIN..SENS_MAX.
+    static int sensStep(int sensitivity, int dir) {
+        return Math.max(SENS_MIN, Math.min(SENS_MAX, sensitivity + dir * SENS_STEP));
+    }
+
     // files/settings.properties as the screen writes it; resolve() reads it back to these values.
     static String fileText(int resolution, boolean aspect, boolean gyro, int sensitivity,
                            int invert, boolean counter) {

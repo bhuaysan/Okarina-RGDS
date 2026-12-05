@@ -139,6 +139,27 @@ public final class SettingsTest {
         }
         check(refused, "a sensitivity out of the screen's range is not written");
 
+        // The gamepad on the screen's rows: left/right stop at the ends, A wraps.
+        check(Settings.step(0, 3, -1, false) == 0 && Settings.step(2, 3, 1, false) == 2
+                  && Settings.step(1, 3, 1, false) == 2 && Settings.step(1, 3, -1, false) == 0,
+              "left/right move one place and stop at the ends");
+        check(Settings.step(2, 3, 1, true) == 0 && Settings.step(3, 4, 1, true) == 0
+                  && Settings.step(0, 4, 1, true) == 1 && Settings.step(0, 2, -1, true) == 1,
+              "A moves one place right and wraps");
+        check(Settings.RESOLUTIONS[Settings.resolutionIndex(2)] == 2
+                  && Settings.RESOLUTIONS[Settings.resolutionIndex(1)] == 1
+                  && Settings.RESOLUTIONS[Settings.resolutionIndex(0)] == 0
+                  && Settings.resolutionIndex(2) == 0 && Settings.resolutionIndex(0) == 2,
+              "the resolution's segments are 2x, Panel, 3DS left to right");
+        check(Settings.RESOLUTIONS[Settings.step(Settings.resolutionIndex(2), 3, 1, true)] == 1
+                  && Settings.RESOLUTIONS[Settings.step(Settings.resolutionIndex(1), 3, 1, true)] == 0
+                  && Settings.RESOLUTIONS[Settings.step(Settings.resolutionIndex(0), 3, 1, true)] == 2,
+              "A steps the resolution 2x, Panel, 3DS, 2x as the old button did");
+        check(Settings.sensStep(100, 1) == 105 && Settings.sensStep(100, -1) == 95
+                  && Settings.sensStep(Settings.SENS_MAX, 1) == Settings.SENS_MAX
+                  && Settings.sensStep(Settings.SENS_MIN, -1) == Settings.SENS_MIN,
+              "the bar moves 5 % a press within 10-300");
+
         if (failures != 0) System.exit(1);
         System.out.println("PASS settings");
     }
