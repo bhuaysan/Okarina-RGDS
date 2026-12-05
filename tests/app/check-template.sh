@@ -4,7 +4,8 @@
 #     assets/template.json naming that package, without the synthetic program, unsigned, aligned;
 #  2. tests/app/hand-build-apk.sh makes from it, with synthetic game data (never ROM bytes), an APK
 #     that apksigner verifies, with romfs.bin STORED at a 4-byte aligned data offset, code.elf and
-#     settings.properties inside, the template's entries kept and the developer package unchanged.
+#     settings.properties inside, the template's entries kept (the screens' stone included) and the
+#     developer package unchanged.
 # Builds the template itself when it is missing or older than the app's sources (about 30 s).
 # Usage: sh tests/app/check-template.sh <scratch dir>
 # Prints "TEMPLATE CHECK: PASS", "TEMPLATE CHECK: SKIP <why>" (no SDK/NDK here) or "TEMPLATE CHECK: FAIL ...".
@@ -67,6 +68,10 @@ unzip -p "$TPL" assets/template.json >"$OUT/template.json" 2>/dev/null || fail "
 [ "$(cat "$OUT/template.json")" = '{"template": 2, "package": "dev.oot3dnative.game", "versionCode": 1, "icon": "res/mipmap-mdpi-v4/ic_launcher.png"}' ] ||
   fail "assets/template.json is not the expected line: $(cat "$OUT/template.json")"
 "$BT/zipalign" -c -p 4 "$TPL" || fail "the template is not zipaligned"
+# The app's own screens' background (docs/builder.md "The look on the device"): the committed
+# light stone, byte for byte.
+unzip -p "$TPL" assets/ui/stone-light.jpg >"$OUT/stone-light.jpg" 2>/dev/null || fail "the template has no assets/ui/stone-light.jpg"
+cmp -s "$OUT/stone-light.jpg" app/ui/stone-light.jpg || fail "the template's stone-light.jpg is not app/ui/stone-light.jpg"
 # The developer manifest stays what it was: its package, debuggable, the relative activity name.
 grep -q 'package="dev.oot3dnative.app"' app/AndroidManifest.xml && grep -q 'android:debuggable="true"' app/AndroidManifest.xml &&
   grep -q 'android:name=".Main"' app/AndroidManifest.xml || fail "app/AndroidManifest.xml (the developer build) was changed"
@@ -95,7 +100,8 @@ apk, elf, romfs, props = sys.argv[1:5]
 z = zipfile.ZipFile(apk)
 names = set(z.namelist())
 for n in ("assets/template.json", "classes.dex", "lib/arm64-v8a/liboot3d.so", "lib/arm64-v8a/libguest.so",
-          "assets/game/code.elf", "assets/game/romfs.bin", "assets/settings.properties"):
+          "assets/game/code.elf", "assets/game/romfs.bin", "assets/settings.properties",
+          "assets/ui/stone-light.jpg"):
     assert n in names, "missing " + n
 assert not any("libf_boundary_draw" in n for n in names)
 i = z.getinfo("assets/game/romfs.bin")
