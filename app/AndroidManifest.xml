@@ -24,6 +24,6 @@
             android:theme="@android:style/Theme.NoTitleBar.Fullscreen" />
         <activity android:name=".SettingsScreen" android:exported="true"
             android:label="OoT3D-Native Settings" android:taskAffinity=":settings"
-            android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen" />
+            android:theme="@android:style/Theme.NoTitleBar.Fullscreen" />
     </application>
 </manifest>

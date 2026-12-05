@@ -893,6 +893,9 @@ public final class Main extends Activity {
         importView.setBackgroundColor(0xFF101418);
         importView.setPadding(32, 24, 32, 24);
         importView.setClickable(true);
+        // Clickable makes a view focusable on API 26+ (FOCUSABLE_AUTO): the d-pad then moved the
+        // focus onto the background instead of the buttons (RG DS, 2026-12-05).
+        importView.setFocusable(false);
         importView.setVisibility(View.GONE);
         importTitle = new TextView(this);
         importTitle.setTextColor(Color.WHITE);
@@ -998,7 +1001,9 @@ public final class Main extends Activity {
         if (e.getKeyCode() != KeyEvent.KEYCODE_BUTTON_A) return false;
         if (e.getAction() == KeyEvent.ACTION_UP) {
             final View f = getCurrentFocus();
-            if (f != null) f.performClick();
+            // Only a button: a focused container (a ScrollView, a clickable background) ignores
+            // the click, and A then did nothing (RG DS, 2026-12-05).
+            if (f instanceof Button) f.performClick();
             else if (importDefault != null) importDefault.performClick();
         }
         return true;

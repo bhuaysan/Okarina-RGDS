@@ -249,15 +249,17 @@ public final class SettingsScreen extends Activity {
         first.requestFocus();
     }
 
-    // A presses the focused button (or the first one while nothing has the focus: a launch by
-    // touch leaves touch mode on, which the gamepad's buttons do not end); B leaves.
+    // A presses the focused button, or the first one while no button has the focus: a launch by
+    // touch leaves touch mode on, which the gamepad's buttons do not end, and the focus then sits
+    // on the ScrollView (RG DS, 2026-12-05: A did nothing). A on the bar does nothing. B leaves.
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
         final int code = e.getKeyCode();
         if (code == KeyEvent.KEYCODE_BUTTON_A) {
             if (e.getAction() == KeyEvent.ACTION_UP) {
                 final View f = getCurrentFocus();
-                (f != null ? f : first).performClick();
+                if (f instanceof Button) f.performClick();
+                else if (!(f instanceof SeekBar)) first.performClick();
             }
             return true;
         }

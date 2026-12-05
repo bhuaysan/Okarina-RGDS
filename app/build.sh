@@ -62,19 +62,14 @@ MANIFEST=app/AndroidManifest.xml
 if [ "$TEMPLATE" -eq 1 ]; then
   # The release manifest is the developer one with three changes: the package, the activity's
   # class by its full name (the class stays dev.oot3dnative.app.Main, which the native library's
-  # symbols name), and no debuggable flag.
+  # symbols name), and no debuggable flag. Both activities (the game and the settings screen) have
+  # the theme the launcher entry is hung on: each gets one.
   MANIFEST=$OUT/AndroidManifest.xml
   sed -e "s|package=\"dev.oot3dnative.app\" android:versionCode=\"1\"|package=\"$TEMPLATE_PACKAGE\" android:versionCode=\"$TEMPLATE_VERSION_CODE\"|" \
       -e 's| android:debuggable="true"||' \
       -e 's|android:name="\.Main"|android:name="dev.oot3dnative.app.Main"|' \
       -e 's|android:name="\.SettingsScreen"|android:name="dev.oot3dnative.app.SettingsScreen"|' \
       -e 's|android:label="OoT3D-Native Settings"|android:label="@string/settings_label"|' \
-      -e 's|android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen" />|android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">\
-            <intent-filter>\
-                <action android:name="android.intent.action.MAIN" />\
-                <category android:name="android.intent.category.LAUNCHER" />\
-            </intent-filter>\
-        </activity>|' \
       -e 's|<application |<application android:icon="@mipmap/ic_launcher" |' \
       -e 's|android:theme="@android:style/Theme.NoTitleBar.Fullscreen" />|android:theme="@android:style/Theme.NoTitleBar.Fullscreen">\
             <intent-filter>\
