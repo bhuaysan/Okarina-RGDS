@@ -13,7 +13,7 @@ Writes into outdir:
   template.apk   a template of format 2: deflated entries, a STORED 1.5 MiB .so (page-aligned in
                  the output; makes section 1 of the signature span more than one 1 MiB chunk), a
                  STORED placeholder launcher icon named by template.json
-  template-v1.apk, template-game.apk, template-pkg.apk, template-noicon.apk  templates the
+  template-v2.apk, template-game.apk, template-pkg.apk, template-noicon.apk  templates the
                  builder must refuse
 The NCCH and NCSD fields are those of builder/oot3d_builder/rom.py (docs/reference/NCSD,
 NCCH - 3dbrew.html).
@@ -73,9 +73,9 @@ def main() -> int:
     bad = bytearray(aqee)
     bad[off + size - 1] ^= 0xFF
     (out / "badmerkle.cci").write_bytes(bad)
-    ok = {"template": 2, "package": "dev.oot3dnative.game", "versionCode": 1, "icon": ICON}
+    ok = {"template": 3, "package": "dev.oot3dnative.game", "versionCode": 1, "icon": ICON}
     template(out / "template.apk", ok)
-    template(out / "template-v1.apk", dict(ok, template=1))
+    template(out / "template-v2.apk", dict(ok, template=2))
     template(out / "template-noicon.apk", dict(ok, icon="res/none.png"))
     template(out / "template-pkg.apk", dict(ok, package="dev.oot3dnative.app"))
     template(out / "template-game.apk", ok, {"assets/game/romfs.bin": b"x"})

@@ -6,22 +6,33 @@
 # Usage: sh app/build.sh <out-dir>     (ANDROID_SDK may override the SDK)
 # Prints "APP BUILD: PASS <out-dir>/oot3d.apk". The debug keystore is the SDK's standard one in
 # ~/.android and never enters the repo.
-#        sh app/build.sh --template <out-dir>
-# The release shell for the APK builder (ROADMAP item 138, docs/builder.md): package
-# dev.oot3dnative.game, not debuggable, without the synthetic program, unsigned and zipaligned,
-# with assets/template.json. The builder adds assets/game/ and assets/settings.properties and
-# signs. Prints "APP TEMPLATE: PASS <out-dir>/oot3d-template.apk".
+#        sh app/build.sh --template [--version-code N] <out-dir>
+# The template for the APK builder and the release shell (ROADMAP items 138 and 144,
+# docs/builder.md): package dev.oot3dnative.game, not debuggable, without the synthetic program,
+# unsigned and zipaligned, with assets/template.json. The builder adds assets/game/ and
+# assets/settings.properties and signs; `oot3d-builder shell` signs it as it is (the release
+# shell, which imports the ROM on the device). N is the APK's versionCode (default 1): a shell
+# that replaces an installed one needs one at least as high.
+# Prints "APP TEMPLATE: PASS <out-dir>/oot3d-template.apk".
 set -eu
 TEMPLATE=0
+TEMPLATE_VERSION_CODE=1
 if [ "${1:-}" = --template ]; then
   TEMPLATE=1
   shift
+  if [ "${1:-}" = --version-code ]; then
+    TEMPLATE_VERSION_CODE=${2:?usage: app/build.sh --template [--version-code N] <out-dir>}
+    shift 2
+    case $TEMPLATE_VERSION_CODE in
+      ''|*[!0-9]*|0*) echo "APP TEMPLATE: FAIL --version-code wants a whole number from 1"; exit 1 ;;
+    esac
+  fi
 fi
 OUT=${1:?usage: app/build.sh [--template] <out-dir>}
 # The template's format (assets/template.json "template": what the builder may expect inside) and
-# its version code; the builder refuses a template whose number it does not know.
-TEMPLATE_FORMAT=2
-TEMPLATE_VERSION_CODE=1
+# its version code; the builder refuses a template whose number it does not know. Format 3: the
+# template may come signed as the release shell (builder/oot3d_builder/apk.py).
+TEMPLATE_FORMAT=3
 TEMPLATE_PACKAGE=dev.oot3dnative.game
 cd "$(dirname "$0")/.."
 mkdir -p "$OUT"

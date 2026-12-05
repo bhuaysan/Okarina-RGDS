@@ -1,4 +1,5 @@
 """oot3d-builder build --rom <rom.cci> --out <game.apk> [settings]: the command line.
+oot3d-builder shell --out <shell.apk>: the release shell, the template signed (ROADMAP item 144).
 oot3d-builder gui (or no command at all): the window (gui.py, needs PySide6)."""
 from __future__ import annotations
 
@@ -48,6 +49,13 @@ def _parser() -> argparse.ArgumentParser:
                    help="turn yaw, pitch or both the other way (default none)")
     b.add_argument("--counter", action=argparse.BooleanOptionalAction, default=d.counter,
                    help="show the frame counter from the start (R3 toggles it; default off)")
+    sh = sub.add_parser("shell", help="sign the template as the release shell, which imports "
+                                      "the ROM on the device (no game data)")
+    sh.add_argument("--out", required=True, type=Path, help="the shell APK to write")
+    sh.add_argument("--template", type=Path, default=None,
+                    help=f"the template APK (default: {DEFAULT_TEMPLATE})")
+    sh.add_argument("--key-dir", type=Path, default=None,
+                    help=f"where the signing key is kept; it must exist (default: {keys.config_dir()})")
     g = sub.add_parser("gui", help="open the window (the default without a command)")
     g.add_argument("--rom", type=Path, default=None, help="a ROM to check right away")
     g.add_argument("--template", type=Path, default=None,
@@ -77,6 +85,22 @@ def _gui(a: argparse.Namespace) -> int:
     return gui.main(a.template or DEFAULT_TEMPLATE, romtool, a.key_dir, a.adb, a.lang, a.rom)
 
 
+def _shell(a: argparse.Namespace) -> int:
+    try:
+        template = a.template or DEFAULT_TEMPLATE
+        if not template.is_file():
+            raise apk.ApkError(f"no template APK at {template}: give --template "
+                               "(sh app/build.sh --template <dir> makes one)")
+        r = build.shell(template, a.out, a.key_dir)
+    except (apk.ApkError, sign.SignError, keys.KeyFileError, OSError) as e:
+        print(f"oot3d-builder: {e}", file=sys.stderr)
+        print("SHELL: FAIL", file=sys.stderr)
+        return 1
+    print(f"signing key: {r.key_file}")
+    print(f"SHELL: PASS {r.out} ({r.size} bytes)")
+    return 0
+
+
 def _romtool(given: Path | None) -> Path:
     if given:
         return given
@@ -95,6 +119,8 @@ def main(argv: list[str] | None = None) -> int:
         a = p.parse_args(["gui"])
     if a.command == "gui":
         return _gui(a)
+    if a.command == "shell":
+        return _shell(a)
     try:
         s = Settings(resolution=a.resolution, aspect_4_3=a.aspect_4_3, gyro=a.gyro,
                      gyro_sens=a.gyro_sens, gyro_invert=a.gyro_invert, counter=a.counter)
