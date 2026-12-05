@@ -66,6 +66,7 @@
 
 #include "../../runtime/shared/boundary.h"
 #include "apk_romfs.h"
+#include "game_romfs.h"
 #include "audio.h"
 #include "blit.h"
 #include "input.h"
@@ -101,8 +102,12 @@ struct Options {
   // ROADMAP item 138: the RomFS inside the app's own APK, "<source>:<offset>:<size>" (apk_romfs.h),
   // and the APK's path from the system; "" = none. Never both this and `romfs`.
   char apk_romfs[1300], source[1024];
+  // ROADMAP item 144: the imported game's RomFS, "<files>/game/romfs.bin:0:<size>"
+  // (game_romfs.h); its image is then <files>/game/code.elf. "" = none. Never with image, romfs
+  // or apk_romfs.
+  char game_romfs[1300];
   // ROADMAP item 140: a packaged game's save directory in shared storage, a path Main.java made
-  // (shared_save.h); "" = <files>/<save> as before. Only with apk_romfs.
+  // (shared_save.h); "" = <files>/<save> as before. Only with apk_romfs or game_romfs.
   char shared_save[1024];
   char input[256];  // round 094: the guest's --input-script, a name in `files`; "" = none
   char fault[32];   // round 105: a start-up failure to force (run()), "" = none
@@ -2017,13 +2022,16 @@ bool record_begin(const char* save, char* dir, size_t dir_size) {
 void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint program,
           GLuint vao, GpuTimer& gpu_timer, DisplayClock& clock) {
   char path[1200], guest[1200], image[1300], frames[32], save[1300], log[1200], romfs[1300];
-  const bool has_romfs = g_opt.romfs[0] != '\0' || g_opt.apk_romfs[0] != '\0';
+  const bool has_romfs =
+      g_opt.romfs[0] != '\0' || g_opt.apk_romfs[0] != '\0' || g_opt.game_romfs[0] != '\0';
   char input[1300];
   snprintf(path, sizeof path, "%s/boundary.bin", g_opt.files);
   snprintf(guest, sizeof guest, "%s/libguest.so", g_opt.libs);
-  if (g_opt.image[0] == '\0') snprintf(image, sizeof image, "%s/libf_boundary_draw.so", g_opt.libs);
+  if (g_opt.game_romfs[0] != '\0') snprintf(image, sizeof image, "%s/game/code.elf", g_opt.files);
+  else if (g_opt.image[0] == '\0') snprintf(image, sizeof image, "%s/libf_boundary_draw.so", g_opt.libs);
   else snprintf(image, sizeof image, "%s/%s", g_opt.files, g_opt.image);
-  if (g_opt.apk_romfs[0] != '\0') snprintf(romfs, sizeof romfs, "%s", g_opt.apk_romfs);
+  if (g_opt.game_romfs[0] != '\0') snprintf(romfs, sizeof romfs, "%s", g_opt.game_romfs);
+  else if (g_opt.apk_romfs[0] != '\0') snprintf(romfs, sizeof romfs, "%s", g_opt.apk_romfs);
   else snprintf(romfs, sizeof romfs, "%s/%s", g_opt.files, g_opt.romfs);
   snprintf(frames, sizeof frames, "%d", g_opt.frames);
   if (g_opt.shared_save[0] != '\0') snprintf(save, sizeof save, "%s", g_opt.shared_save);
@@ -2946,11 +2954,24 @@ void* run(void*) {
     LOG("END FAIL: start-up: the packaged RomFS is not in the app's own APK");
     return nullptr;
   }
-  // Item 140: the shared save folder only for a packaged game, only in the shape Main.java makes.
+  // ROADMAP item 144, the imported RomFS: exactly <files>/game/romfs.bin from offset 0
+  // (game_romfs.h), and alone: no image, romfs or packaged RomFS beside it.
+  if (g_opt.game_romfs[0] != '\0' &&
+      (g_opt.image[0] != '\0' || g_opt.romfs[0] != '\0' || g_opt.apk_romfs[0] != '\0' ||
+       !game_romfs_ok(g_opt.game_romfs, g_opt.files))) {
+    LOG("FAIL imported romfs \"%s\" is not \"%s/game/romfs.bin:0:<size>\" or comes with image "
+        "\"%s\", romfs \"%s\" or a packaged RomFS", g_opt.game_romfs, g_opt.files, g_opt.image,
+        g_opt.romfs);
+    LOG("END FAIL: start-up: the imported RomFS is not the app's own files/game/romfs.bin");
+    return nullptr;
+  }
+  // Item 140: the shared save folder only for a packaged or imported game (item 144), only in
+  // the shape Main.java makes.
   if (g_opt.shared_save[0] != '\0' &&
-      (g_opt.apk_romfs[0] == '\0' || !shared_save_path_ok(g_opt.shared_save))) {
-    LOG("FAIL shared save \"%s\" is not /storage/.../OoT3D-Native/saves or comes without the "
-        "packaged RomFS", g_opt.shared_save);
+      ((g_opt.apk_romfs[0] == '\0' && g_opt.game_romfs[0] == '\0') ||
+       !shared_save_path_ok(g_opt.shared_save))) {
+    LOG("FAIL shared save \"%s\" is not /storage/.../OoT3D-Native/saves or comes without a "
+        "packaged or imported RomFS", g_opt.shared_save);
     LOG("END FAIL: start-up: the save folder is not the app's own shared folder");
     return nullptr;
   }
@@ -3093,7 +3114,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
     jstring fault,
     jint quiet_ms, jint skip, jint counter_on, jint place, jint lever, jint native_res,
     jstring state, jint gyro, jint gyro_sens, jint gyro_invert, jstring apk_romfs,
-    jstring source_dir, jstring shared_save) {
+    jstring source_dir, jstring shared_save, jstring game_romfs) {
   if (g_run_id != 0) {
     LOG("start: run %llu is still held by an activity that has not ended: it is ended first",
         (unsigned long long)g_run_id);
@@ -3106,14 +3127,15 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
   g_window[1] = ANativeWindow_fromSurface(env, bottom);
   // A string longer than its buffer is refused, not cut (a cut name could name another file).
   const jstring from[] = {files, libs, image, romfs, save, input, fault, state, apk_romfs,
-                          source_dir, shared_save};
+                          source_dir, shared_save, game_romfs};
   char* const to[] = {g_opt.files, g_opt.libs, g_opt.image, g_opt.romfs, g_opt.save, g_opt.input,
-                      g_opt.fault, g_opt.state, g_opt.apk_romfs, g_opt.source, g_opt.shared_save};
+                      g_opt.fault, g_opt.state, g_opt.apk_romfs, g_opt.source, g_opt.shared_save,
+                      g_opt.game_romfs};
   const size_t size[] = {sizeof g_opt.files, sizeof g_opt.libs, sizeof g_opt.image,
                          sizeof g_opt.romfs, sizeof g_opt.save, sizeof g_opt.input,
                          sizeof g_opt.fault, sizeof g_opt.state, sizeof g_opt.apk_romfs,
-                         sizeof g_opt.source, sizeof g_opt.shared_save};
-  for (int i = 0; i < 11; ++i) {
+                         sizeof g_opt.source, sizeof g_opt.shared_save, sizeof g_opt.game_romfs};
+  for (int i = 0; i < 12; ++i) {
     const char* s = env->GetStringUTFChars(from[i], nullptr);
     if (size_t(snprintf(to[i], size[i], "%s", s)) >= size[i]) {
       LOG("FAIL an extra or a directory name is longer than %zu bytes: %s", size[i] - 1, s);
@@ -3130,7 +3152,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
   g_opt.quiet_ms = quiet_ms;
   g_opt.skip = skip;
   g_opt.place = place & (kPlaceNice | kPlaceCores);  // round 155: Place bits, others ignored
-  g_opt.lever = resolve_lever(lever, g_opt.image[0] == '\0');
+  g_opt.lever = resolve_lever(lever, g_opt.image[0] == '\0' && g_opt.game_romfs[0] == '\0');
   g_opt.native = resolve_native(native_res);
   g_opt.gyro = motion_options(gyro, gyro_sens, gyro_invert);
   g_opt.display[0] = top_display, g_opt.display[1] = bottom_display;

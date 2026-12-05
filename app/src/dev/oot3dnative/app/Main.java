@@ -166,7 +166,8 @@ public final class Main extends Activity {
                                      String fault, int quiet, int skip, int counter,
                                      int place, int lever, int nativeRes, String state,
                                      int gyro, int gyroSens, int gyroInvert,
-                                     String apkRomfs, String sourceDir, String sharedSave);
+                                     String apkRomfs, String sourceDir, String sharedSave,
+                                     String gameRomfs);
     // Round 105: whether the run is still going on; and the activity's end, which ends a run
     // that still goes on and releases what the run left (app/jni/app.cpp). Round 107: pause()
     // when the activity leaves the screen (it returns once the render thread no longer touches
@@ -542,7 +543,7 @@ public final class Main extends Activity {
         final Intent i = getIntent();
         final Settings cfg;
         String image = text(i, "image", ""), romfs = text(i, "romfs", ""), apkRomfs = "";
-        String sharedSave = "";
+        String sharedSave = "", gameRomfs = "";
         boolean packaged = false;
         try {
             cfg = Settings.resolve(extrasOf(i), settingsFile());
@@ -599,7 +600,7 @@ public final class Main extends Activity {
               cfg.get("counter"), i.getIntExtra("place", PLACE),
               cfg.get("lever"), cfg.get("native"), text(i, "state", ""),
               cfg.get("gyro"), cfg.get("gyrosens"), cfg.get("gyroinvert"), apkRomfs,
-              getApplicationInfo().sourceDir, sharedSave);
+              getApplicationInfo().sourceDir, sharedSave, gameRomfs);
         poll.postDelayed(check, 1000);
     }
 

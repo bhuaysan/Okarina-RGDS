@@ -214,9 +214,11 @@ set_target_properties(app_fake_guest PROPERTIES OUTPUT_NAME fake_guest
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 add_executable(app_t_app tests/app/t_app.cpp tests/app/fake_audio.cpp tests/app/fake_platform.cpp
                tests/app/fake_sensor.cpp app/jni/app.cpp app/jni/audio.cpp app/jni/input.cpp
-               app/jni/motion.cpp app/jni/motion_core.cpp)
+               app/jni/motion.cpp app/jni/motion_core.cpp app/jni/import.cpp
+               romtool/src/romtool.cpp)
 target_include_directories(app_t_app PRIVATE tests/app/fake tests/app app/jni runtime/pica
-                           runtime/pica/replay)
+                           runtime/pica/replay romtool/src)
+target_compile_definitions(app_t_app PRIVATE ROMTOOL_NO_MAIN)  # romtool's core, as the APK has it
 target_compile_options(app_t_app PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 target_link_libraries(app_t_app PRIVATE pthread)
 set_target_properties(app_t_app PROPERTIES OUTPUT_NAME t_app

@@ -272,7 +272,12 @@ extern "C" jlong Java_dev_oot3dnative_app_Main_start(
     jint wait_ms, jint depthcheck, jint profile, jint audio, jint audio_hw, jstring image,
     jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms, jint skip,
     jint counter, jint place, jint lever, jint native_res, jstring state, jint gyro,
-    jint gyro_sens, jint gyro_invert, jstring apk_romfs, jstring source_dir, jstring shared_save);
+    jint gyro_sens, jint gyro_invert, jstring apk_romfs, jstring source_dir, jstring shared_save,
+    jstring game_romfs);
+extern "C" jstring Java_dev_oot3dnative_app_Main_importGame(JNIEnv*, jclass, jstring, jstring, jlong);
+extern "C" jlong Java_dev_oot3dnative_app_Main_importDone(JNIEnv*, jclass);
+extern "C" jlong Java_dev_oot3dnative_app_Main_importTotal(JNIEnv*, jclass);
+extern "C" void Java_dev_oot3dnative_app_Main_importStop(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_oot3dnative_app_Input_thumb(JNIEnv*, jclass, jint, jboolean);  // item 131
 extern "C" void Java_dev_oot3dnative_app_Input_pad(JNIEnv*, jclass, jint);
@@ -341,6 +346,7 @@ struct Args {
   const char* apk_romfs = "";                // item 138: Main.java's packaged RomFS spec
   const char* source_dir = "";               // item 138: the app's own sourceDir
   const char* shared_save = "";              // item 140: Main.java's shared save folder
+  const char* game_romfs = "";               // item 144: Main.java's imported RomFS spec
 };
 
 JNIEnv g_env;
@@ -354,7 +360,7 @@ jlong start(const Args& a) {
       reinterpret_cast<jobject>(&g_surface[1]), 2, 0, js(g_files), js(g_libs), a.frames, a.interval, a.warmup, a.measure,
       100, a.depthcheck, a.profile, a.audio, 8, js(a.image), js(a.romfs), js("save"), js(a.input), js(a.fault),
       a.quiet, a.skip, a.counter, a.place, a.lever, a.native, js(a.state), a.gyro, a.gyrosens,
-      a.gyroinvert, js(a.apk_romfs), js(a.source_dir), js(a.shared_save));
+      a.gyroinvert, js(a.apk_romfs), js(a.source_dir), js(a.shared_save), js(a.game_romfs));
   return g_run;
 }
 
@@ -2090,6 +2096,99 @@ int main(int argc, char** argv) {
             "a guest was started for a refused spec");
       stop();
     }
+  } else if (strcmp(g_case, "imported") == 0) {
+    // ROADMAP item 144: an imported game's run. The guest's --romfs is exactly Main.java's
+    // "<files>/game/romfs.bin:0:<size>", its image <files>/game/code.elf, and it is a game, not
+    // the synthetic program (the default lever 24: its guest bit 8 is passed). A spec of another path, another
+    // offset, a size of 0, or one beside an image, romfs or packaged RomFS ends the start by
+    // name and starts no guest. Its shared save folder passes the shape check (on the host
+    // /storage cannot be made, so the start ends there, by that name).
+    char log[1300], spec[1300], game[1300], abs_files[4096];
+    // Main.java's getFilesDir() is absolute, and game_romfs_ok takes only an absolute one.
+    if (realpath(g_files, abs_files) != nullptr && strlen(abs_files) < sizeof g_files)
+      memcpy(g_files, abs_files, strlen(abs_files) + 1);
+    snprintf(log, sizeof log, "%s/guest.log", g_files);
+    snprintf(spec, sizeof spec, "%s/game/romfs.bin:0:2048", g_files);
+    snprintf(game, sizeof game, "%s/game", g_files);
+    mkdir(game, 0700);
+    {
+      const int from = fake::log_count();
+      Args a;
+      a.image = "";
+      a.lever = -1;
+      a.game_romfs = spec;
+      start(a);
+      const char* g = fake::log_wait("guest started:", 5000, from);
+      check(g != nullptr && strstr(g, spec) != nullptr, "the guest started line lacks the spec");
+      check(fake::log_wait("END ok: frames read 5,", 5000, from) != nullptr, "no END ok");
+      stop();
+      const char* text = slurp(log);
+      char line[1400];
+      snprintf(line, sizeof line, "fake guest: romfs %s\n", spec);
+      check(strstr(text, line) != nullptr, "the guest's --romfs is not files/game/romfs.bin");
+      check(strstr(text, "fake guest: code.elf, 5 frames") != nullptr,
+            "the guest's image is not files/game/code.elf");
+      check(strstr(text, "fake guest: lever 8\n") != nullptr,  // 24 less the renderer's bit 4
+            "an imported game was taken for the synthetic program (no default lever)");
+    }
+    char other[1300], offset[1300], zero[1300], evil[1300];
+    snprintf(other, sizeof other, "/data/local/tmp/game/romfs.bin:0:2048");
+    snprintf(offset, sizeof offset, "%s/game/romfs.bin:4096:2048", g_files);
+    snprintf(zero, sizeof zero, "%s/game/romfs.bin:0:0", g_files);
+    snprintf(evil, sizeof evil, "%s/game/romfs.bin.part:0:2048", g_files);
+    struct { const char* spec; const char* image; const char* romfs; const char* apk; } bad[] = {
+        {other, "", "", ""}, {offset, "", "", ""}, {zero, "", "", ""}, {evil, "", "", ""},
+        {spec, "frames", "", ""}, {spec, "", "oot3d.cci:1:2", ""},
+        {spec, "", "", "/data/app/x/base.apk:1:2"},
+    };
+    for (const auto& b : bad) {
+      const int from = fake::log_count();
+      Args a;
+      a.image = b.image;
+      a.romfs = b.romfs;
+      a.apk_romfs = b.apk;
+      a.source_dir = "/data/app/x/base.apk";
+      a.game_romfs = b.spec;
+      start(a);
+      const char* end = fake::log_wait("END ", 5000, from);
+      if (end == nullptr || strstr(end, "the imported RomFS is not the app's own") == nullptr) {
+        printf("FAIL imported %s (image \"%s\", romfs \"%s\", apk \"%s\"): END \"%s\"\n", b.spec,
+               b.image, b.romfs, b.apk, end != nullptr ? end : "(none)");
+        ++failures;
+      }
+      check(fake::log_wait("guest started:", 300, from) == nullptr,
+            "a guest was started for a refused imported RomFS");
+      stop();
+    }
+    {
+      const int from = fake::log_count();
+      Args a;
+      a.image = "";
+      a.game_romfs = spec;
+      a.shared_save = "/storage/emulated/0/OoT3D-Native/saves";
+      start(a);
+      const char* end = fake::log_wait("END ", 5000, from);
+      check(end != nullptr && strstr(end, "the save folder OoT3D-Native/saves cannot be used") != nullptr,
+            "an imported game's shared save folder was refused by its shape");
+      stop();
+    }
+  } else if (strcmp(g_case, "import-stop") == 0) {
+    // ROADMAP item 144: the import's JNI (app/jni/import.cpp). A stop names its import: a stop
+    // for id 5 stops imports 1-5 (here one that has not begun), not import 6, which then runs
+    // (a missing ROM: unreadable, no progress). The result is "<kind>\n<size>\n<detail>".
+    char rom[1300];
+    snprintf(rom, sizeof rom, "%s/no-such.cci", g_files);
+    Java_dev_oot3dnative_app_Main_importStop(&g_env, nullptr, 5);
+    Java_dev_oot3dnative_app_Main_importStop(&g_env, nullptr, 2);  // a late, older stop
+    const char* r3 = reinterpret_cast<const char*>(
+        Java_dev_oot3dnative_app_Main_importGame(&g_env, nullptr, js(rom), js(g_files), 3));
+    check(r3 != nullptr && strncmp(r3, "stopped\n0\n", 10) == 0, "import 3 was not stopped by stop 5");
+    const char* r6 = reinterpret_cast<const char*>(
+        Java_dev_oot3dnative_app_Main_importGame(&g_env, nullptr, js(rom), js(g_files), 6));
+    check(r6 != nullptr && strncmp(r6, "unreadable\n0\n", 13) == 0, "import 6 did not run");
+    check(Java_dev_oot3dnative_app_Main_importDone(&g_env, nullptr) == 0 &&
+              Java_dev_oot3dnative_app_Main_importTotal(&g_env, nullptr) == 0,
+          "a missing ROM reported progress");
   } else if (strcmp(g_case, "shared-save") == 0) {
     // ROADMAP item 140: a packaged game's save folder in shared storage. A path of another shape,
     // or one without the packaged RomFS, ends the start by name and starts no guest; the shape
