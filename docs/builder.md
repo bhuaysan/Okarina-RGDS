@@ -200,3 +200,6 @@ no background picture, system fonts.
   failure; if marking the key as backed up fails after a good export, a retry under the same
   name is refused. CI (`.github/workflows/ci.yml`) installs neither `cryptography`, PySide6 nor
   the SDK, so its builder area cannot pass (since slice 2).
+  From the re-review: the key panel also shows in the ready state before any build when the
+  CLI made the key and it was never backed up (gui.py's `show_key_box` docstring says otherwise);
+  no test covers the removal of a half-written export.
