@@ -287,7 +287,7 @@ int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t lat
 int64_t queue_margin(int native);                         // app.cpp
 int64_t picture_spacing(unsigned lever);                  // app.cpp, ROADMAP item 111
 bool top_fills_panel(unsigned lever);                     // app.cpp, ROADMAP item 111 (b)
-int resolve_lever(int given);                             // app.cpp, ROADMAP D46
+int resolve_lever(int given, bool synthetic = false);                      // app.cpp, ROADMAP D46
 int resolve_native(int given);                            // app.cpp, ROADMAP D46
 int pick_window_config(const EGLint (*rgba)[4], int n);  // app.cpp
 int late_cause(int64_t target, int64_t latency, int64_t period, const int64_t t[5],
@@ -1655,6 +1655,21 @@ int main(int argc, char** argv) {
           "--ei lever 0 did not give the letterboxed 2x top");
     for (int i = 0; i < 100 && running(); ++i) usleep(10000);
     stop();
+    targets::native_screens = targets::twice_screens = false;
+    // The default start (no image extra: the synthetic program) has no default guest lever: the
+    // panel lever patches the game's code and the guest refuses it elsewhere (exit 2).
+    check(resolve_lever(-1, true) == 0 && resolve_lever(8, true) == 8 && resolve_lever(-1, false) == 24,
+          "the synthetic start's default lever is not 0");
+    const int from2 = fake::log_count();
+    Args c;
+    c.image = "";
+    c.lever = -1;
+    c.native = -1;
+    start(c);
+    end = fake::log_wait("END ", 5000, from2);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the synthetic default run did not end ok");
+    stop();
+    check(strstr(slurp(log), "fake guest: lever") == nullptr, "the synthetic default run passes --lever");
     targets::native_screens = targets::twice_screens = false;
   } else if (strcmp(g_case, "native-layout") == 0) {
     // --ei native 1 sets the renderer's switch (targets.h) and the screens, now at the panels'
