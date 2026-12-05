@@ -272,7 +272,7 @@ extern "C" jlong Java_dev_oot3dnative_app_Main_start(
     jint wait_ms, jint depthcheck, jint profile, jint audio, jint audio_hw, jstring image,
     jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms, jint skip,
     jint counter, jint place, jint lever, jint native_res, jstring state, jint gyro,
-    jint gyro_sens, jint gyro_invert, jstring apk_romfs, jstring source_dir);
+    jint gyro_sens, jint gyro_invert, jstring apk_romfs, jstring source_dir, jstring shared_save);
 extern "C" void Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_oot3dnative_app_Input_thumb(JNIEnv*, jclass, jint, jboolean);  // item 131
 extern "C" void Java_dev_oot3dnative_app_Input_pad(JNIEnv*, jclass, jint);
@@ -340,6 +340,7 @@ struct Args {
   const char* romfs = "";                    // item 138: --es romfs (a name in files)
   const char* apk_romfs = "";                // item 138: Main.java's packaged RomFS spec
   const char* source_dir = "";               // item 138: the app's own sourceDir
+  const char* shared_save = "";              // item 140: Main.java's shared save folder
 };
 
 JNIEnv g_env;
@@ -353,7 +354,7 @@ jlong start(const Args& a) {
       reinterpret_cast<jobject>(&g_surface[1]), 2, 0, js(g_files), js(g_libs), a.frames, a.interval, a.warmup, a.measure,
       100, a.depthcheck, a.profile, a.audio, 8, js(a.image), js(a.romfs), js("save"), js(a.input), js(a.fault),
       a.quiet, a.skip, a.counter, a.place, a.lever, a.native, js(a.state), a.gyro, a.gyrosens,
-      a.gyroinvert, js(a.apk_romfs), js(a.source_dir));
+      a.gyroinvert, js(a.apk_romfs), js(a.source_dir), js(a.shared_save));
   return g_run;
 }
 
@@ -2087,6 +2088,41 @@ int main(int argc, char** argv) {
             "a spec outside sourceDir, or one beside a romfs extra, was not refused by name");
       check(fake::log_wait("guest started:", 300, from) == nullptr,
             "a guest was started for a refused spec");
+      stop();
+    }
+  } else if (strcmp(g_case, "shared-save") == 0) {
+    // ROADMAP item 140: a packaged game's save folder in shared storage. A path of another shape,
+    // or one without the packaged RomFS, ends the start by name and starts no guest; the shape
+    // Main.java makes is taken and the folder checked in the run (on the host /storage does not
+    // exist, so its making fails by name and no guest starts with another --save-dir).
+    const char* source = "/data/app/~~x==/dev.oot3dnative.game-y==/base.apk";
+    const char* spec = "/data/app/~~x==/dev.oot3dnative.game-y==/base.apk:1048576:2048";
+    struct {
+      const char* path;
+      bool packaged;
+      const char* end;
+    } cases[] = {
+        {"/storage/emulated/0/OoT3D-Native/saves", false, "not the app's own shared folder"},
+        {"/storage/emulated/0/../../data/OoT3D-Native/saves", true, "not the app's own shared folder"},
+        {"/data/data/dev.oot3dnative.game/files/save", true, "not the app's own shared folder"},
+        {"/storage/emulated/0/OoT3D-Native/saves", true, "the save folder OoT3D-Native/saves cannot be used"},
+    };
+    for (const auto& c : cases) {
+      const int from = fake::log_count();
+      Args a;
+      a.frames = 0;
+      a.quiet = 300;
+      a.shared_save = c.path;
+      if (c.packaged) a.apk_romfs = spec, a.source_dir = source;
+      start(a);
+      const char* end = fake::log_wait("END ", 5000, from);
+      if (end == nullptr || strstr(end, c.end) == nullptr) {
+        printf("FAIL shared save %s (packaged %d): END is \"%s\", not \"%s\"\n", c.path,
+               int(c.packaged), end != nullptr ? end : "(none)", c.end);
+        ++failures;
+      }
+      check(fake::log_wait("guest started:", 300, from) == nullptr,
+            "a guest was started with a refused shared save folder");
       stop();
     }
   } else if (strcmp(g_case, "gyro-race") == 0) {

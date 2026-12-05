@@ -7,9 +7,11 @@ signals, which Qt queues into the window's thread. Every result carries the id o
 made it, so a result that arrives after a new ROM was picked is dropped.
 
 The build gets a frozen Settings taken when Build is pressed, and the inputs are locked until it
-ends; the console prints that snapshot, never the widgets. The key panel is shown while the key
+ends; the console prints that snapshot, never the widgets. The key note is shown while the key
 in the config directory is not backed up (keys.backed_up), not from window state, so it comes
-back until the player exports the key or says they backed it up.
+back until the player exports the key or says they backed it up. Since ROADMAP item 140 the saves
+live in OoT3D-Native/saves on the device, which an uninstall keeps, so the note is a calm one: a
+lost key costs an uninstall before the next install, not the saves.
 """
 from __future__ import annotations
 
@@ -62,19 +64,21 @@ T = {
         "cancelling": "Stopping after the current step…",
         "failed_title": "Build failed",
         "failed_nothing": "The APK was not written; an older file at that place is kept.",
-        "failed_key": "Your new signing key was made and kept: back it up below.",
+        "failed_key": "Your new signing key was made and kept.",
         "failed_report": "If it happens again, copy the console into your report.",
         "done_title": "APK ready",
         "own_use": "This APK holds your game data: it is for your own use on your own device. "
                    "Do not share it.",
-        "key_title": "Back up your signing key now",
-        "key_body": "Updates must be signed with this key. Without it, a new build only installs "
-                    "after an uninstall, and that deletes your saves.",
+        "key_title": "Your signing key",
+        "key_body": "A new build signed with this key installs as an update. Without it, uninstall "
+                    "the old app first. Your saves are not lost either way: they stay in the "
+                    "folder OoT3D-Native/saves on the RG DS.",
         "export_key": "Export key…", "backed_up": "I’ve backed it up",
         "key_saved": "Key saved to {path}.",
         "steps": ["Copy the APK to the RG DS", "Open it in the file manager",
                   "If asked, allow installing from unknown sources", "Install and play"],
-        "update_note": "A new build installs over the old one and keeps your saves.",
+        "update_note": "A new build installs over the old one. On first start the game asks for "
+                       "\u201cAll files access\u201d: your saves go to OoT3D-Native/saves.",
         "console": "Console", "copy": "Copy", "waiting": "waiting for a ROM",
         "footer": "Uses your own ROM · the builder ships no game data",
         "build": "Build APK", "cancel": "Cancel", "try_again": "Try again",
@@ -150,22 +154,23 @@ T = {
         "failed_title": "Build fehlgeschlagen",
         "failed_nothing": "Die APK wurde nicht geschrieben; eine ältere Datei an der Stelle "
                           "bleibt erhalten.",
-        "failed_key": "Dein neuer Signaturschlüssel wurde erzeugt und bleibt: sichere ihn unten.",
+        "failed_key": "Dein neuer Signaturschlüssel wurde erzeugt und bleibt erhalten.",
         "failed_report": "Passiert es wieder, kopiere die Konsole in deine Meldung.",
         "done_title": "APK fertig",
         "own_use": "Diese APK enthält deine Spieldaten: Sie ist nur für dich auf deinem eigenen "
                    "Gerät. Gib sie nicht weiter.",
-        "key_title": "Sichere jetzt deinen Signaturschlüssel",
-        "key_body": "Updates müssen mit diesem Schlüssel signiert sein. Ohne ihn installiert "
-                    "sich ein neuer Build nur nach einer Deinstallation, und die löscht deine "
-                    "Spielstände.",
+        "key_title": "Dein Signaturschlüssel",
+        "key_body": "Ein neuer Build mit diesem Schlüssel installiert sich als Update. Ohne ihn "
+                    "deinstalliere zuerst die alte App. Deine Spielstände gehen so oder so nicht "
+                    "verloren: Sie bleiben im Ordner OoT3D-Native/saves auf dem RG DS.",
         "export_key": "Schlüssel exportieren…", "backed_up": "Ich habe ihn gesichert",
         "key_saved": "Schlüssel gespeichert unter {path}.",
         "steps": ["Kopiere die APK auf das RG DS", "Öffne sie im Dateimanager",
                   "Erlaube, falls gefragt, Installationen aus unbekannten Quellen",
                   "Installieren und spielen"],
-        "update_note": "Ein neuer Build installiert sich über den alten und behält deine "
-                       "Spielstände.",
+        "update_note": "Ein neuer Build installiert sich über den alten. Beim ersten Start fragt "
+                       "das Spiel nach \u201eZugriff auf alle Dateien\u201c: Deine Spielstände "
+                       "kommen nach OoT3D-Native/saves.",
         "console": "Konsole", "copy": "Kopieren", "waiting": "warte auf ein ROM",
         "footer": "Nutzt dein eigenes ROM · der Builder enthält keine Spieldaten",
         "build": "APK bauen", "cancel": "Abbrechen", "try_again": "Nochmal versuchen",
@@ -239,8 +244,8 @@ QLabel#romIcon {{ border: 1px dashed rgba(198,161,91,115); border-radius: 4px; c
 QFrame#alert {{ border: 1px solid rgba(229,134,107,115); background: rgba(229,134,107,18); }}
 QLabel#alertTitle {{ color: {RED}; font-weight: 600; }}
 QLabel#alertBody {{ color: #CFCAC0; }}
-QFrame#keyBox {{ border: 1px solid {GOLD}; background: rgba(198,161,91,20); }}
-QLabel#keyTitle {{ color: {GOLD_LIGHT}; font-size: 15px; font-weight: 600; }}
+QFrame#keyBox {{ border: 1px solid rgba(207,202,192,60); background: rgba(207,202,192,10); }}
+QLabel#keyTitle {{ color: {TEXT}; font-size: 15px; font-weight: 600; }}
 QLabel#keyBody {{ color: #CFCAC0; font-size: 13px; }}
 QFrame#console {{ background: rgba(0,0,0,140); border: 1px solid rgba(232,228,218,20); }}
 QPlainTextEdit {{ background: transparent; border: 0; color: #B9B4A8; font-family: monospace;

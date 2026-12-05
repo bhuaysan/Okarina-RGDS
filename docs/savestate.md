@@ -248,7 +248,17 @@ a recording, `--load <file>` replays a recording made after a load from it.
 - **`--es state <name>`** starts the run from `<files>/states/<name>`; `--es image`, `--es romfs`,
   `--es save` and `--ei frames` (an absolute frame number, counted from the boot) are still
   given. A state that is missing or not of this build ends the start by name.
-- A state survives the app's end: it is a directory of files in the app's private storage.
+- A state survives the app's end: it is a directory of files in the app's private storage. A
+  packaged game (the builder's APK, ROADMAP item 140) keeps its states in shared storage instead,
+  `OoT3D-Native/states/` beside `OoT3D-Native/saves/`, so they also survive an uninstall; states in
+  `files/states` are moved over once (`docs/builder.md`, "Saves").
+- **Without RENAME_EXCHANGE** (item 140): Android's shared storage (FUSE) answers `renameat2`'s
+  exchange with EINVAL (RG DS, 2026-12-05). The guest then renames the old `<dir>` to `<dir>.old`,
+  the new `<dir>.tmp` to `<dir>`, and removes `<dir>.old`; a kill between the two renames leaves
+  `<dir>.old` alone, which the next save or load puts back (`guest: STATE <dir> put back from
+  ...`). A `<dir>.old` without the marker is never removed: the save is refused by name.
+  `OOT3D_STATE_NO_EXCHANGE=1` forces this way on the host (`tests/guest/state_fuse.sh`). A
+  quicksave there held the game 1.78-1.88 s on the RG DS, against 1.09 s in private storage.
 
 Commands (adb as in `AGENTS.md` section 1; `$APP` = `dev.oot3dnative.app`):
 

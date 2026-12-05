@@ -593,12 +593,40 @@ bool sync_dir(const char* dir) {
   return ok;
 }
 
+// ROADMAP item 140: where renameat2 has no RENAME_EXCHANGE - Android's shared storage, a FUSE
+// file system, answers EINVAL (measured on the RG DS, 2026-12-05) - the old state is renamed to
+// <dir>.old before the new one goes in place, then removed. A kill between those two renames
+// leaves <dir>.old and no <dir>; recover_old() puts it back before the next save or load, so the
+// old state is never lost. OOT3D_STATE_NO_EXCHANGE=1 takes this way on any file system (the host
+// test, tests/guest/state_fuse.sh).
+bool exchange_forced_off() {
+  static const bool off = [] {
+    const char* e = getenv("OOT3D_STATE_NO_EXCHANGE");
+    return e != nullptr && strcmp(e, "1") == 0;
+  }();
+  return off;
+}
+
+bool no_exchange(int err) { return err == EINVAL || err == ENOSYS || err == EOPNOTSUPP; }
+
+void recover_old(const char* dir) {
+  char old[4200];
+  snprintf(old, sizeof old, "%s.old", dir);
+  struct stat st;
+  if (lstat(dir, &st) != 0 && errno == ENOENT && has_marker(old) && rename(old, dir) == 0) {
+    fprintf(stderr, "guest: STATE %s put back from %s (a save was killed between its renames)\n",
+            dir, old);
+  }
+}
+
 // Written into <dir>.tmp, then put in place by one rename: a kill during a save leaves the old
 // state (or none) at <dir>, never a partial one. An old <dir> is swapped with the new one
-// (renameat2 RENAME_EXCHANGE, docs/reference/rename(2)) and then removed.
+// (renameat2 RENAME_EXCHANGE, docs/reference/rename(2)) and then removed; without the exchange
+// through <dir>.old (no_exchange above).
 bool write_state(const char* dir, uint32_t frame, uint64_t* stored, char* why, size_t size) {
   char tmp[4200];
   snprintf(tmp, sizeof tmp, "%s.tmp", dir);
+  recover_old(dir);
   remove_dir(tmp);   // left by a save that was killed
   char marker[4300];
   snprintf(marker, sizeof marker, "%s/%s", tmp, kMarker);
@@ -630,14 +658,41 @@ bool write_state(const char* dir, uint32_t frame, uint64_t* stored, char* why, s
   }
   struct stat st;
   const bool old = stat(dir, &st) == 0;
-  const int r = old ? renameat2(AT_FDCWD, tmp, AT_FDCWD, dir, RENAME_EXCHANGE)
-                    : rename(tmp, dir);
-  if (r != 0) {
+  int r = old ? (exchange_forced_off() ? (errno = EINVAL, -1)
+                                       : renameat2(AT_FDCWD, tmp, AT_FDCWD, dir, RENAME_EXCHANGE))
+              : rename(tmp, dir);
+  if (r != 0 && old && no_exchange(errno)) {
+    char aside[4200];
+    snprintf(aside, sizeof aside, "%s.old", dir);
+    remove_dir(aside);   // a state only (the marker), left by an earlier save
+    struct stat ast;
+    if (lstat(aside, &ast) == 0) {
+      snprintf(why, size, "%s exists and is not a state (no %s marker): not replaced", aside,
+               kMarker);
+      remove_dir(tmp);
+      return false;
+    }
+    if (rename(dir, aside) != 0) {
+      snprintf(why, size, "cannot move %s aside: %s", dir, strerror(errno));
+      remove_dir(tmp);
+      return false;
+    }
+    if (rename(tmp, dir) != 0) {
+      snprintf(why, size, "cannot put %s in place: %s", dir, strerror(errno));
+      if (rename(aside, dir) != 0) {
+        fprintf(stderr, "guest: STATE the old state stays at %s: %s\n", aside, strerror(errno));
+      }
+      remove_dir(tmp);
+      return false;
+    }
+    remove_dir(aside);   // the old state
+  } else if (r != 0) {
     snprintf(why, size, "cannot put %s in place: %s", dir, strerror(errno));
     remove_dir(tmp);
     return false;
+  } else if (old) {
+    remove_dir(tmp);   // the old state, now under the temporary name
   }
-  if (old) remove_dir(tmp);   // the old state, now under the temporary name
   // The rename itself on disk: the parent directory's entry.
   char parent[4200];
   snprintf(parent, sizeof parent, "%s", dir);
@@ -1045,6 +1100,7 @@ bool save_now(uint32_t frame, bool timeout, const char* dir) {
 // format, or it has no renderer.bin), or nullptr. The new guest checks everything else and fails
 // by name (exit 2) before it runs.
 const char* load_refusal(const char* dir) {
+  recover_old(dir);
   char path[4200];
   snprintf(path, sizeof path, "%s/guest.bin", dir);
   FILE* f = fopen(path, "rb");
@@ -1090,6 +1146,7 @@ void state_at_frame(uint32_t frame, bool timeout) {
 }
 
 bool state_load(const char* dir, bool frames, const char** why) {
+  recover_old(dir);
   char path[4200];
   snprintf(path, sizeof path, "%s/guest.bin", dir);
   if (!tables()) {

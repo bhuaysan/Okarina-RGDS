@@ -1,7 +1,8 @@
 """The player's signing key: made once, kept in the user's config directory, reused for every build.
 
 Android installs a new APK over an installed one only when both are signed by the same certificate;
-otherwise only after an uninstall, which deletes the saves (docs/builder.md, "Sign"). So the key is
+otherwise only after an uninstall (docs/builder.md, "Sign"); the saves outlive that since ROADMAP
+item 140 (OoT3D-Native/saves in shared storage), the app's other files do not. So the key is
 never replaced: once the file exists it is only read, and a damaged file stops the build instead
 of being made again.
 

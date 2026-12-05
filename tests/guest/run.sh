@@ -1623,6 +1623,16 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$
   else
     echo "FAIL: savestates and the player's saves (tests/guest/state_live.sh):"; cat "$FIX/state-live.txt"; fail=1
   fi
+  # tests/guest/state_fuse.sh (ROADMAP item 140): a state replaced without RENAME_EXCHANGE, as on
+  # Android's shared storage (FUSE answers EINVAL), and a save killed between its two renames.
+  set +e
+  STATE_DIR="$FIX/state-fuse" sh tests/guest/state_fuse.sh "$FIX/guest/guest" "$FIX/guest" >"$FIX/state-fuse.txt" 2>&1
+  set -e
+  if grep -q '^STATE-FUSE: PASS' "$FIX/state-fuse.txt"; then
+    echo "ok:   savestates without RENAME_EXCHANGE (FUSE): a second save replaces the first through <dir>.old, a save killed between its renames put back at the next load or save, a foreign <dir>.old refused by name and kept, $(sed -n 's/^STATE-FUSE: PASS //p' "$FIX/state-fuse.txt") (tests/guest/state_fuse.sh)"
+  else
+    echo "FAIL: savestates without RENAME_EXCHANGE (tests/guest/state_fuse.sh):"; cat "$FIX/state-fuse.txt"; fail=1
+  fi
 fi
 
 # --- round 106 (docs/reviews/198): the build builds the guest -----------------------------------

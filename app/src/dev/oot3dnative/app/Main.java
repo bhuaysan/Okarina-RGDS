@@ -62,14 +62,18 @@
 //            f_boundary_draw from the native-library directory, round 078's run)
 //   romfs    the guest's --romfs, <name>:<offset>:<size>, e.g. oot3d.cci:0x2fd800:0x1c00c3f0
 //            (default: none)
-//   save     the guest's --save-dir (default save); a new name gives a run without save files
+//   save     the guest's --save-dir (default save); a new name gives a run without save files.
+//            A packaged game without this extra keeps its saves in shared storage instead,
+//            OoT3D-Native/saves (ROADMAP item 140; sharedSaves() below)
 //   input    the guest's --input-script, e.g. walk.input (round 094; default: none, the buttons
 //            are the player's). With a script the guest takes no input from the app.
 //   fault    a start-up failure to force on the device (round 105): session (no replay
 //            session) or spawn (posix_spawn fails); the run ends by name (default: none)
 //   state    ROADMAP item 131 (D43): the run starts from the savestate states/<state> (L3+R3
 //            saves into states/quick; docs/savestate.md, "In the app"), with the save as it is
-//            in `save` (default: none, the run starts from the beginning)
+//            in `save` (default: none, the run starts from the beginning). A packaged game with
+//            its saves in shared storage keeps its states there too, OoT3D-Native/states
+//            (item 140)
 package dev.oot3dnative.app;
 
 import android.app.Activity;
@@ -78,6 +82,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.AssetFileDescriptor;
+import android.net.Uri;
+import android.os.Environment;
 import android.hardware.display.DisplayManager;
 import android.media.AudioManager;
 import android.graphics.Color;
@@ -160,7 +166,7 @@ public final class Main extends Activity {
                                      String fault, int quiet, int skip, int counter,
                                      int place, int lever, int nativeRes, String state,
                                      int gyro, int gyroSens, int gyroInvert,
-                                     String apkRomfs, String sourceDir);
+                                     String apkRomfs, String sourceDir, String sharedSave);
     // Round 105: whether the run is still going on; and the activity's end, which ends a run
     // that still goes on and releases what the run left (app/jni/app.cpp). Round 107: pause()
     // when the activity leaves the screen (it returns once the render thread no longer touches
@@ -252,6 +258,122 @@ public final class Main extends Activity {
             out.write(Settings.stampFor(updated, now[0], now[1]).getBytes(StandardCharsets.UTF_8));
         }
         Log.i(TAG, "game: " + PACKED_IMAGE + " unpacked (" + now[0] + " bytes)");
+    }
+
+    // ROADMAP item 140 (owner 2026-12-05, option B): a packaged game's saves live in a folder of
+    // the shared storage, OoT3D-Native/saves, which an uninstall keeps: a build signed with
+    // another key (a lost key) installs only after an uninstall, and finds the saves again. On
+    // API 30+ the app needs "all files access" (MANAGE_EXTERNAL_STORAGE), which the player grants
+    // once in the system's settings; before 30, WRITE_EXTERNAL_STORAGE (the manifest's
+    // requestLegacyExternalStorage keeps the plain paths on 29). The native side checks the path's
+    // shape and that the folder is a real directory (app/jni/shared_save.h).
+    static final String SHARED_SAVES = "OoT3D-Native/saves";
+    static final String SHARED_STATES = "OoT3D-Native/states";
+    private static final int ASK_STORAGE = 1;
+    private boolean askedStorage;  // the settings screen was opened once by this activity
+
+    private boolean hasStorage() {
+        if (Build.VERSION.SDK_INT >= 30) return Environment.isExternalStorageManager();
+        return checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+               == PackageManager.PERMISSION_GRANTED;
+    }
+
+    @SuppressWarnings("deprecation")
+    private void askStorage() {
+        askedStorage = true;
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                startActivity(new Intent(
+                        android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:" + getPackageName())));
+            } catch (android.content.ActivityNotFoundException x) {
+                startActivity(new Intent(
+                        android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+            }
+        } else {
+            requestPermissions(new String[] {android.Manifest.permission.WRITE_EXTERNAL_STORAGE},
+                               ASK_STORAGE);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] names, int[] results) {
+        if (code == ASK_STORAGE) update();  // before API 30: granted or not, update() decides
+    }
+
+    @SuppressWarnings("deprecation")
+    private static File sharedSaves() {
+        return new File(Environment.getExternalStorageDirectory(), SHARED_SAVES);
+    }
+
+    // Item 140: the savestates beside the saves (app.cpp shared_states_path makes the same path).
+    @SuppressWarnings("deprecation")
+    private static File sharedStates() {
+        return new File(Environment.getExternalStorageDirectory(), SHARED_STATES);
+    }
+
+    // What a packaged game kept in its private storage before item 140 moves over once: `from`
+    // (files/save/savedata, files/states) is copied to `to` in the shared folder (`to`.tmp first,
+    // each file synced, renamed in place when whole), then `keep` (files/save, files/states) is
+    // renamed to <name>-moved and kept, never deleted. When `to` already holds something, nothing
+    // is copied and the private files stay where they are (logged).
+    private void moveOnce(File from, File to, File keep) throws IOException {
+        if (!from.isDirectory()) return;
+        final String[] in = from.list();
+        if (in == null || in.length == 0) return;
+        final String[] there = to.list();
+        if (there != null && there.length > 0) {
+            Log.i(TAG, "saves: " + keep + " is kept; " + to + " already holds files, they are used");
+            return;
+        }
+        if (to.isDirectory() && !to.delete()) throw new IOException("cannot replace empty " + to);
+        final File tmp = new File(to.getPath() + ".tmp");
+        deleteTree(tmp);
+        final long[] n = copyTree(from, tmp);
+        if (!tmp.renameTo(to)) throw new IOException("cannot rename " + tmp + " to " + to);
+        final File moved = new File(keep.getPath() + "-moved");
+        if (!moved.exists() && keep.renameTo(moved)) {
+            Log.i(TAG, "saves: moved " + n[0] + " files (" + n[1] + " bytes) from " + from + " to "
+                       + to + "; the old ones kept as " + moved);
+        } else {
+            Log.i(TAG, "saves: copied " + n[0] + " files (" + n[1] + " bytes) from " + from + " to "
+                       + to + "; " + keep + " stays (" + moved.getName()
+                       + " exists or the rename failed)");
+        }
+    }
+
+    // {files, bytes}; each file synced before the copy counts as whole.
+    private static long[] copyTree(File from, File to) throws IOException {
+        if (!to.mkdirs() && !to.isDirectory()) throw new IOException("cannot make " + to);
+        final long[] n = {0, 0};
+        final File[] list = from.listFiles();
+        if (list == null) throw new IOException("cannot list " + from);
+        for (File f : list) {
+            final File t = new File(to, f.getName());
+            if (f.isDirectory()) {
+                final long[] m = copyTree(f, t);
+                n[0] += m[0];
+                n[1] += m[1];
+                continue;
+            }
+            try (FileInputStream in = new FileInputStream(f);
+                 FileOutputStream out = new FileOutputStream(t)) {
+                final byte[] buf = new byte[1 << 16];
+                for (int k; (k = in.read(buf)) > 0; ) {
+                    out.write(buf, 0, k);
+                    n[1] += k;
+                }
+                out.getFD().sync();
+            }
+            ++n[0];
+        }
+        return n;
+    }
+
+    private static void deleteTree(File f) {
+        final File[] list = f.listFiles();
+        if (list != null) for (File c : list) deleteTree(c);
+        f.delete();
     }
 
     // "<sourceDir>:<offset>:<size>" for romfs.bin in the installed APK. openFd works only for an
@@ -396,6 +518,18 @@ public final class Main extends Activity {
         super.onPause();
     }
 
+    // Item 140: the line while the run waits for the storage access, and the settings screen
+    // opened once by itself; a tap on the line opens it again.
+    private void waitForStorage() {
+        Log.i(TAG, "saves: waiting for all files access (" + SHARED_SAVES + ")");
+        endText.setText("Your saves go to the folder " + SHARED_SAVES + ", which stays when the "
+                        + "app is removed. Allow \"All files access\" for this app, then come "
+                        + "back. Tap here to open the setting.");
+        endText.setVisibility(View.VISIBLE);
+        endText.setOnClickListener(v -> askStorage());
+        if (!askedStorage) askStorage();
+    }
+
     // A start-up refusal named on the lower panel and in logcat; nothing is started.
     private void refuse(String why) {
         Log.e(TAG, "FAIL start-up: " + why);
@@ -408,10 +542,29 @@ public final class Main extends Activity {
         final Intent i = getIntent();
         final Settings cfg;
         String image = text(i, "image", ""), romfs = text(i, "romfs", ""), apkRomfs = "";
+        String sharedSave = "";
         boolean packaged = false;
         try {
             cfg = Settings.resolve(extrasOf(i), settingsFile());
             if (image.isEmpty() && hasAsset("game", "code.elf") && hasAsset("game", "romfs.bin")) {
+                // Item 140: the saves in shared storage need its access first. Without it the run
+                // waits (it never starts with the saves elsewhere): the settings screen opens
+                // once, then a tap on the line opens it again; coming back starts the run.
+                if (romfs.isEmpty() && !i.hasExtra("save")) {
+                    if (!hasStorage()) {
+                        waitForStorage();
+                        return;
+                    }
+                    final File shared = sharedSaves();
+                    if (!shared.mkdirs() && !shared.isDirectory()) {
+                        throw new IOException("the save folder " + shared + " cannot be made");
+                    }
+                    final File files = getFilesDir(), save = new File(files, "save");
+                    moveOnce(new File(save, "savedata"), new File(shared, "savedata"), save);
+                    final File states = new File(files, "states");
+                    moveOnce(states, sharedStates(), states);
+                    sharedSave = shared.getPath();
+                }
                 unpackCode();
                 image = PACKED_IMAGE;
                 if (romfs.isEmpty()) apkRomfs = packedRomfs();
@@ -420,6 +573,11 @@ public final class Main extends Activity {
         } catch (Settings.Refused | IOException | PackageManager.NameNotFoundException x) {
             refuse(x.getMessage());
             return;
+        }
+        if (endText.getVisibility() == View.VISIBLE && shownEnd == null) {
+            endText.setVisibility(View.GONE);  // the storage line, now answered
+            endText.setOnClickListener(null);
+            endText.setClickable(false);
         }
         // A player's run has no frame limit (frames 0, app.cpp play()); an extra still gives one.
         final int frames = i.hasExtra("frames") ? i.getIntExtra("frames", 600)
@@ -441,7 +599,7 @@ public final class Main extends Activity {
               cfg.get("counter"), i.getIntExtra("place", PLACE),
               cfg.get("lever"), cfg.get("native"), text(i, "state", ""),
               cfg.get("gyro"), cfg.get("gyrosens"), cfg.get("gyroinvert"), apkRomfs,
-              getApplicationInfo().sourceDir);
+              getApplicationInfo().sourceDir, sharedSave);
         poll.postDelayed(check, 1000);
     }
 
