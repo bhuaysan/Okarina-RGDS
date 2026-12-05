@@ -92,15 +92,21 @@ this (2026-12-05, option B) over a fixed public key and an in-app export.
   into the shared folder (through `savedata.tmp`, each file synced, renamed when whole); the private
   copy is renamed to `files/save-moved` and kept. If the shared folder already holds `savedata`,
   nothing is copied and the private saves stay.
-- **What stays private.** Savestates (`files/states`), recordings and the shader cache stay in the
-  app's private storage and are lost with an uninstall. The developer build `dev.oot3dnative.app`
-  and runs with a `save` extra keep `files/<save>` as before.
+- **Savestates** (owner 2026-12-05) live beside the saves, `OoT3D-Native/states/`, and move over
+  once from `files/states` the same way (kept as `files/states-moved`). Shared storage has no
+  `RENAME_EXCHANGE`; the guest replaces a state through `<dir>.old` there (`docs/savestate.md`).
+- **What stays private.** Recordings and the shader cache stay in the app's private storage and
+  are lost with an uninstall. The developer build `dev.oot3dnative.app` and runs with a `save`
+  extra keep `files/<save>` and `files/states` as before.
 - **On the RG DS (Android 14, 2026-12-05).** All files access is granted there by default
   (`appops`: default mode allow), so a player sees no prompt; with it denied the setting opens on
   the app's own page and the run waits with its line. Checked: an update over the old build moved
   the save (1 file, 5340 bytes) and the file select showed it; a new file written by the game
   landed in the folder; after an uninstall and a fresh install signed with another key both files
-  were there and a third was written; after an update with the same key too.
+  were there and a third was written; after an update with the same key too. Savestates: a
+  private `states/quick` (42.6 MB, 7 files) moved over at the update, two quicksaves in a row
+  (the second replacing the first through `quick.old`) and a load from frame 1603 ran, no
+  `quick.old` left.
 
 ## Slices
 
