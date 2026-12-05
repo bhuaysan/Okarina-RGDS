@@ -1,0 +1,103 @@
+// romtool's core as the app's import uses it (romtool/src/romcore.h, ROADMAP item 144): built
+// from romtool.cpp with -DROMTOOL_NO_MAIN and the app's -fno-exceptions -fno-rtti, so the core
+// compiles the way the app will compile it.
+// Usage: t_romcore <aqee.cci> <bad-merkle aqee.cci> <romfs-range line of aqee.cci> <scratch dir>
+// <code.elf that `romtool elf` wrote for aqee.cci>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "romcore.h"
+
+namespace {
+
+int fails = 0;
+
+void expect(bool ok, const char* what) {
+  std::printf("%s %s\n", ok ? "ok:  " : "FAIL:", what);
+  if (!ok) ++fails;
+}
+
+struct Seen {
+  int calls = 0;
+  uint64_t last = 0, total = 0;
+  bool monotonic = true, same_total = true;
+  int stop_after = -1;  // return false on this call (counted from 1); -1: never
+};
+
+bool on_progress(void* ctx, uint64_t done, uint64_t total) {
+  Seen& s = *static_cast<Seen*>(ctx);
+  if (s.calls > 0 && done <= s.last) s.monotonic = false;
+  if (s.calls > 0 && total != s.total) s.same_total = false;
+  s.last = done;
+  s.total = total;
+  ++s.calls;
+  return s.calls != s.stop_after;
+}
+
+std::vector<char> slurp(const std::string& path) {
+  std::vector<char> v;
+  std::FILE* f = std::fopen(path.c_str(), "rb");
+  if (!f) return v;
+  char buf[65536];
+  size_t n;
+  while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) v.insert(v.end(), buf, buf + n);
+  std::fclose(f);
+  return v;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc != 6) {
+    std::fprintf(stderr, "usage: t_romcore <aqee.cci> <bad.cci> <range> <scratch> <code.elf>\n");
+    return 2;
+  }
+  const char *good = argv[1], *bad = argv[2];
+  const std::string range = argv[3], scratch = argv[4];
+
+  // A good image: ok, the range romfs-range prints, and progress up to the whole tree.
+  Seen seen;
+  const romcore::Check c = romcore::check(good, on_progress, &seen);
+  expect(c.kind == romcore::Kind::ok, "check accepts the CTR-P-AQEE Rev 1 fixture");
+  char line[1200];
+  std::snprintf(line, sizeof line, "%s:0x%llx:0x%llx", good, (unsigned long long)c.romfs_offset,
+                (unsigned long long)c.romfs_size);
+  expect(range == line, "check's range is the one romfs-range prints");
+  expect(seen.calls > 1, "progress is reported more than once");
+  expect(seen.monotonic && seen.same_total, "progress only grows, against one total");
+  expect(seen.calls > 0 && seen.last == seen.total, "progress ends at its total");
+
+  // Stopped by the callback on its second report: kind stopped, not ok and not verif.
+  Seen stop;
+  stop.stop_after = 2;
+  const romcore::Check s = romcore::check(good, on_progress, &stop);
+  expect(s.kind == romcore::Kind::stopped, "a callback that returns false stops the check");
+  expect(stop.calls == 2, "no report after the stop");
+
+  // A damaged RomFS: verif, named; and no callback still checks the whole tree.
+  const romcore::Check b = romcore::check(bad, nullptr, nullptr);
+  expect(b.kind == romcore::Kind::verif && b.detail.find("merkle") != std::string::npos,
+         "a changed RomFS byte is refused as verif, by the merkle chain");
+  const romcore::Check none = romcore::check((scratch + "/no-such.cci").c_str());
+  expect(none.kind == romcore::Kind::unreadable, "a missing file is unreadable");
+  expect(std::strcmp(romcore::kind_name(romcore::Kind::cut_short), "cut_short") == 0 &&
+             std::strcmp(romcore::kind_name(romcore::Kind::not_card), "not_card") == 0,
+         "kind names are rom.py's");
+
+  // code.elf: the bytes `romtool elf` writes.
+  std::string err;
+  const bool wrote = romcore::write_code_elf(good, scratch.c_str(), &err);
+  expect(wrote, "write_code_elf writes code.elf");
+  if (!wrote) std::printf("      %s\n", err.c_str());
+  const std::vector<char> mine = slurp(scratch + "/code.elf"), cli = slurp(argv[5]);
+  expect(!mine.empty() && mine == cli, "write_code_elf's code.elf is romtool elf's, byte for byte");
+  const bool refused = !romcore::write_code_elf((scratch + "/no-such.cci").c_str(),
+                                                scratch.c_str(), &err) && !err.empty();
+  expect(refused, "write_code_elf refuses a missing ROM with a reason");
+
+  std::printf("ROMCORE: %s\n", fails == 0 ? "PASS" : "FAIL");
+  return fails == 0 ? 0 : 1;
+}

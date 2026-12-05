@@ -9,6 +9,15 @@ add_executable(romtool romtool/src/romtool.cpp)
 target_compile_options(romtool PRIVATE -Wall -Wextra -Werror)
 set_target_properties(romtool PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 
+# romtool's core as the app's import compiles it (romtool/src/romcore.h, ROADMAP item 144): the
+# same source without its main, with the app's -fno-exceptions -fno-rtti, as build/romcore/t_romcore.
+add_executable(romtool_t_romcore tests/romtool/t_romcore.cpp romtool/src/romtool.cpp)
+target_include_directories(romtool_t_romcore PRIVATE romtool/src)
+target_compile_definitions(romtool_t_romcore PRIVATE ROMTOOL_NO_MAIN)
+target_compile_options(romtool_t_romcore PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(romtool_t_romcore PROPERTIES OUTPUT_NAME t_romcore
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/romcore")
+
 # The ISA decoder's fixture test. Hand-encoded words, no ROM, no assembler: it
 # must build warning-clean, because a decoder that warns is a decoder nobody
 # reads the output of.
