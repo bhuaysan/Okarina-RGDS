@@ -110,7 +110,7 @@ this (2026-12-05, option B) over a fixed public key and an in-app export.
 
 ## The second way: the import on the RG DS (ROADMAP D51, item 144)
 
-Planned (owner 2026-12-05); slice 3 built, see "Slice 3 built" below. Beside this builder, a player can install one
+Planned (owner 2026-12-05); slices 3 and 4 built, see "Slice 3 built" and "Slice 4 built" below. Beside this builder, a player can install one
 shell APK and import their own decrypted ROM on the RG DS itself, with no computer tool. The
 builder stays; both ways are one app and one template.
 
@@ -125,7 +125,7 @@ builder stays; both ways are one app and one template.
   from the ROM (owner); the player may delete the ROM afterwards. Refusals use `gui.py`'s words
   and kinds.
 - **Settings.** A small screen on the device writes `files/settings.properties` with the schema
-  of the table above. `Settings.java` reads it where a built APK has `assets/settings.properties`.
+  of the table above. `Settings.java` reads it where the APK has no `assets/settings.properties`.
 - **Signing and updates.** The shell is the template signed with the owner's key; its updates
   keep `files/game/` and need no new import. It has the same package as a built APK but another
   signer, so moving between the ways needs an uninstall. The saves survive that ("Saves" above);
@@ -162,8 +162,26 @@ builder stays; both ways are one app and one template.
   gone activity's stop cannot end the next one's. `romtool import <rom> --out DIR` runs the same
   from a shell. A refusal's detail is cut before any `expected <hex>` (no ROM bytes in logs).
 - **Saves**: an imported game counts as packaged for item 140 (`OoT3D-Native/saves`, `states`).
-- Not here: the settings screen (slice 4; until then `Settings.java`'s defaults), the signed shell
-  (slice 5), item 141's list.
+- Not here: the signed shell (slice 5), item 141's list. The settings screen: "Slice 4 built".
+
+## Slice 4 built (item 144, the settings on the device)
+
+- **Where** (owner 2026-12-05): a second launcher entry, "OoT3D-Native Settings" ("OoT3D-Native
+  Einstellungen" in German, `@string/settings_label`), with its own task (`taskAffinity`), and a
+  Settings button beside Play at the import's end. Changes take effect at the game's next start;
+  the screen says so.
+- **What** (`SettingsScreen.java`): resolution (2x, Panel, 3DS), 4:3, aim by motion with its
+  sensitivity (10-300 % in steps of 5, a bar) and invert, the frame counter; each one button that
+  steps through its values, with `gui.py`'s words and help lines (EN/DE, compared by
+  `tests/app/check-settings-words.py`). Every change writes the whole file
+  (`Settings.fileText`: the seven keys of the table above, `audio=1`) through
+  `settings.properties.tmp`, synced and renamed.
+- **Which file counts** (`Main.settingsFile`): `assets/settings.properties` (a built APK), else
+  `files/settings.properties`, read only by the package `dev.oot3dnative.game`; the developer
+  build keeps its extras. In a built APK the screen shows the builder's values, disabled, and says
+  to build again to change them (owner); it writes nothing.
+- **Gamepad**: the d-pad moves the focus (shown in orange), A presses the focused button, or the
+  first one while none has the focus (a launch by touch); left/right move the bar; B leaves.
 
 ## Slices
 
