@@ -252,6 +252,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <initializer_list>
 
 #include <EGL/egl.h>
 #include <android/sensor.h>
@@ -2178,11 +2179,20 @@ int main(int argc, char** argv) {
     // (a missing ROM: unreadable, no progress). The result is "<kind>\n<size>\n<detail>".
     char rom[1300];
     snprintf(rom, sizeof rom, "%s/no-such.cci", g_files);
+    char left[1300];
+    for (const char* f : {"romfs.bin", "romfs.bin.part", "code.elf", "code.elf.part"}) {
+      snprintf(left, sizeof left, "%s/%s", g_files, f);
+      put_file(left, "an earlier import's");
+    }
     Java_dev_oot3dnative_app_Main_importStop(&g_env, nullptr, 5);
     Java_dev_oot3dnative_app_Main_importStop(&g_env, nullptr, 2);  // a late, older stop
     const char* r3 = reinterpret_cast<const char*>(
         Java_dev_oot3dnative_app_Main_importGame(&g_env, nullptr, js(rom), js(g_files), 3));
     check(r3 != nullptr && strncmp(r3, "stopped\n0\n", 10) == 0, "import 3 was not stopped by stop 5");
+    for (const char* f : {"romfs.bin", "romfs.bin.part", "code.elf", "code.elf.part"}) {
+      snprintf(left, sizeof left, "%s/%s", g_files, f);
+      check(access(left, F_OK) != 0, "an import stopped before it began left an earlier file");
+    }
     const char* r6 = reinterpret_cast<const char*>(
         Java_dev_oot3dnative_app_Main_importGame(&g_env, nullptr, js(rom), js(g_files), 6));
     check(r6 != nullptr && strncmp(r6, "unreadable\n0\n", 13) == 0, "import 6 did not run");

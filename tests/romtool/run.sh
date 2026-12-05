@@ -435,9 +435,17 @@ d[ncch + 0x150:ncch + 0x160] = b'CTR-P-AQEE'.ljust(0x10, b'\0')
 struct.pack_into('<H', d, 0x310, 16)
 open(sys.argv[2], 'wb').write(d)
 PYEOF
+# A changed byte inside level 3 (its last byte): found while level 3 is copied, by level 2.
+python3 - "$FIX/rc/aqee.cci" "$range" "$FIX/rc/badl3.cci" <<'PYEOF'
+import sys
+d = bytearray(open(sys.argv[1], 'rb').read())
+_, off, size = sys.argv[2].rsplit(':', 2)
+d[int(off, 16) + int(size, 16) - 1] ^= 0xFF
+open(sys.argv[3], 'wb').write(d)
+PYEOF
 expect 0 "the core's API (t_romcore)" "$BUILD/romcore/t_romcore" "$FIX/rc/aqee.cci" \
   "$FIX/rc/badmerkle.cci" "$range" "$FIX/rc/elf-core" "$FIX/rc/elf-cli/code.elf" \
-  "$FIX/rc/foreign.cci" "$FIX/rc/badexefs.cci"
+  "$FIX/rc/foreign.cci" "$FIX/rc/badexefs.cci" "$FIX/rc/badl3.cci"
 case "$LAST_OUT" in
   *"ROMCORE: PASS"*) echo "ok:   t_romcore passes every check" ;;
   *) echo "FAIL: t_romcore: $LAST_OUT"; fail=1 ;;

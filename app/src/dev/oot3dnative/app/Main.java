@@ -708,6 +708,11 @@ public final class Main extends Activity {
             importFinished(rom, "write\n0\ncannot make " + dir);
             return;
         }
+        // Without its stamp nothing here counts; a killed import's leftovers must not count
+        // against the free space either (import_romfs would delete them anyway).
+        for (String n : new String[] {"romfs.bin", "romfs.bin.part", "code.elf", "code.elf.part"}) {
+            new File(dir, n).delete();
+        }
         if (dir.getUsableSpace() < GameImport.NEED_BYTES) {
             importFinished(rom, "write\n0\n" + dir.getUsableSpace() + " bytes free");
             return;

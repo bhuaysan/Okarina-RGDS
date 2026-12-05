@@ -2329,8 +2329,9 @@ romcore::Check import_rom(const char* path, const char* out_dir, romcore::Progre
   if (sink.fd < 0) return refuse(Kind::write, "romfs.bin.part: " + std::string(std::strerror(errno)));
   romcore::Check c = check_rom(path, fn, ctx, &sink);
   const bool synced = c.kind == Kind::ok && ::fsync(sink.fd) == 0;
-  const std::string sync_error = std::strerror(errno);
+  std::string sync_error = synced ? "" : std::strerror(errno);
   const bool closed = ::close(sink.fd) == 0;
+  if (synced && !closed) sync_error = std::strerror(errno);
   if (c.kind != Kind::ok) return refuse(c.kind, c.detail);
   if (!synced || !closed) return refuse(Kind::write, "romfs.bin.part: " + sync_error);
   struct stat st;

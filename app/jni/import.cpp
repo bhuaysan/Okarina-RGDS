@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <filesystem>
 #include <mutex>
 #include <string>
 
@@ -56,12 +57,20 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_oot3dnative_app_Main_importGame(
     const int64_t t0 = now_ms();
     romcore::Check c;
     if (ctx.id <= g_stop.load()) {
+      // import_romfs's promise holds here too: nothing of an earlier import is left.
+      std::error_code ec;
+      for (const char* n : {"romfs.bin", "romfs.bin.part", "code.elf", "code.elf.part"})
+        std::filesystem::remove(std::filesystem::path(o) / n, ec);
       c.kind = romcore::Kind::stopped;
       c.detail = "stopped before it began";
     } else {
       LOG("import %lld: %s into %s", (long long)id, r, o);
       c = romcore::import_romfs(r, o, on_progress, &ctx);
     }
+    // A refusal's detail may quote hashes read from the ROM ("expected <hex> got <hex>"): no
+    // ROM-derived bytes in logs (AGENTS.md section 1), so it is cut there, for logcat and Java.
+    if (const size_t at = c.detail.find(" expected "); at != std::string::npos)
+      c.detail.resize(at);
     LOG("import %lld: %s %llu B in %lld ms%s%s", (long long)id, romcore::kind_name(c.kind),
         (unsigned long long)c.romfs_size, (long long)(now_ms() - t0), c.detail.empty() ? "" : ": ",
         c.detail.c_str());

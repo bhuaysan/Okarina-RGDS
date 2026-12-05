@@ -3,6 +3,7 @@
 // compiles the way the app will compile it.
 // Usage: t_romcore <aqee.cci> <bad-merkle aqee.cci> <romfs-range line of aqee.cci> <scratch dir>
 // <code.elf that `romtool elf` wrote for aqee.cci> <foreign.cci> <bad-exefs aqee.cci>
+// <aqee.cci with its last level-3 byte changed>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -70,9 +71,9 @@ void put(const std::string& path, const char* text) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 8) {
+  if (argc != 9) {
     std::fprintf(stderr, "usage: t_romcore <aqee.cci> <bad.cci> <range> <scratch> <code.elf> "
-                         "<foreign.cci> <bad-exefs.cci>\n");
+                         "<foreign.cci> <bad-exefs.cci> <bad-l3.cci>\n");
     return 2;
   }
   const char *good = argv[1], *bad = argv[2];
@@ -147,6 +148,8 @@ int main(int argc, char** argv) {
       {bad, romcore::Kind::verif, -1, "a changed RomFS block is refused as verif, nothing left"},
       {argv[6], romcore::Kind::foreign, -1, "another title is refused as foreign, nothing left"},
       {argv[7], romcore::Kind::verif, -1, "a failed ExeFS hash is refused as verif, nothing left"},
+      {argv[8], romcore::Kind::verif, -1,
+       "a level-3 byte changed is refused while copying, its .part deleted"},
       {good, romcore::Kind::stopped, 2, "a stop on the second report leaves nothing"},
       {"/no/such.cci", romcore::Kind::unreadable, -1, "a missing ROM is unreadable, nothing left"},
   };
