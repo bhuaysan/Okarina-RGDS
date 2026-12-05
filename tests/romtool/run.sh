@@ -392,6 +392,31 @@ expect 1 "elf refuses a .code past the end of the file" \
   sh -c 'ulimit -v 2000000; exec "$1" elf "$2" --out "$3"' sh "$ROMTOOL" \
   "$FIX/rc/huge-exefs-entry.cci" "$FIX/rc/elf-huge"
 
+# The LZrev footer is unhashed beyond the ExeFS header (review of item 144 slice 2): a delta
+# that asks for a 2 GiB image is refused by the exheader's code span, not allocated.
+python3 - "$FIX/compressed.cci" "$FIX/rc/huge-lzrev.cci" <<'PYEOF'
+import struct, sys
+d = bytearray(open(sys.argv[1], 'rb').read())
+ncch = struct.unpack_from('<I', d, 0x120)[0] * 0x200
+exefs = ncch + struct.unpack_from('<I', d, ncch + 0x1A0)[0] * 0x200
+for i in range(10):
+    name = bytes(d[exefs + i * 16:exefs + i * 16 + 8]).rstrip(b'\0')
+    off, size = struct.unpack_from('<II', d, exefs + i * 16 + 8)
+    if name == b'.code':
+        struct.pack_into('<I', d, exefs + 0x200 + off + size - 4, 0x7FF00000)
+        break
+else:
+    sys.exit('no .code')
+open(sys.argv[2], 'wb').write(d)
+PYEOF
+expect 1 "elf refuses an LZrev footer past the exheader's code span" \
+  sh -c 'ulimit -v 2000000; exec "$1" elf "$2" --out "$3"' sh "$ROMTOOL" \
+  "$FIX/rc/huge-lzrev.cci" "$FIX/rc/elf-lzrev"
+case "$LAST_OUT" in
+  *"more than the exheader's code span"*) echo "ok:   the refusal names the code span" ;;
+  *) echo "FAIL: huge-lzrev: \"$LAST_OUT\""; fail=1 ;;
+esac
+
 expect 0 "selftest: sha256 against FIPS 180-4's examples" "$ROMTOOL" selftest
 case "$LAST_OUT" in
   *"sha256 engine: "*"SELFTEST: PASS"*) echo "ok:   selftest names its engine" ;;

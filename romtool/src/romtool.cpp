@@ -575,14 +575,20 @@ bool exheader_code_compressed(std::FILE* f, const NcchHeader& n, bool* compresse
 //   end-8 .. end-6   24-bit LE  compressed length, to locate `fin`
 //   end-5            1 byte     footer length (8 when the footer is flush)
 //   end-4 .. end-1   32-bit LE  delta: decoded size = stored size + delta
-bool lzrev_decode(const std::vector<uint8_t>& src, std::vector<uint8_t>* out,
+//
+// The footer is part of .code, which only the ExeFS header's hash covers, and that header only
+// the superblock hash in the unsigned NCCH header: a crafted image can pass every check with any
+// delta. So the decoded size is bounded by the caller (`max_size`, the exheader's code span),
+// never sized from the footer alone.
+bool lzrev_decode(const std::vector<uint8_t>& src, uint64_t max_size, std::vector<uint8_t>* out,
                   std::string* err) {
   const size_t n = src.size();
   if (n < 16) { *err = "stored stream shorter than its footer"; return false; }
   const uint32_t delta = u32le(&src[n - 4]);
   const uint64_t dest_size = uint64_t(n) + delta;
-  if (dest_size < n || dest_size > (uint64_t(1) << 31)) {
-    *err = "footer delta gives an implausible decoded size";
+  if (dest_size > max_size) {
+    *err = "footer delta gives a decoded size of " + std::to_string(dest_size) +
+           " B, more than the exheader's code span of " + std::to_string(max_size) + " B";
     return false;
   }
   const uint64_t footer_len = src[n - 5];
@@ -1338,6 +1344,23 @@ bool write_elf32_arm(const fs::path& dst, const std::vector<uint8_t>& code,
   return ok;
 }
 
+// The largest image a compressed .code may decode to: the page-aligned span from the text
+// segment's address to the end of the data segment (cmd_payload checks a decoded image against
+// exactly this span), and never more than kMaxCodeImage. False when the triples do not parse or
+// do not ascend.
+// ASSUMPTION: a 3DS application's code image is at most 64 MiB (the Old 3DS gives an application
+// 64 MiB, APPMEMTYPE 0 in docs/reference/Memory layout - 3dbrew.html; the game's is under
+// 4 MiB); flips if a real .code decodes to more.
+constexpr uint64_t kMaxCodeImage = uint64_t(64) << 20;
+bool code_span(std::FILE* f, const NcchHeader& n, uint64_t* span) {
+  CodeSetInfo cs;
+  if (!parse_codeset(f, n, cs)) return false;
+  const uint64_t end = (uint64_t(cs.seg_addr[2]) + cs.seg_size[2] + 0xFFFu) & ~uint64_t(0xFFF);
+  if (end <= cs.seg_addr[0]) return false;
+  *span = std::min(end - cs.seg_addr[0], kMaxCodeImage);
+  return true;
+}
+
 // Read the ExeFS .code and, when ExHeader+0x0D bit 0 says so, decode it. Every
 // consumer that wants machine code must go through this, or it will analyse
 // compressed bytes and conclude there is no program in the game at all - which is
@@ -1362,7 +1385,12 @@ bool load_code_image(std::FILE* f, const Loaded& l, std::vector<uint8_t>* out,
   bool compressed = false;
   *was_compressed = exheader_code_compressed(f, l.ncch, &compressed) && compressed;
   if (!*was_compressed) { *out = *stored; return true; }
-  return lzrev_decode(*stored, out, err);
+  uint64_t span = 0;
+  if (!code_span(f, l.ncch, &span)) {
+    *err = "the exheader gives no code span to bound the decoded .code";
+    return false;
+  }
+  return lzrev_decode(*stored, span, out, err);
 }
 
 int cmd_payload(const char* path, bool scan) {
