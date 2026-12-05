@@ -466,7 +466,13 @@ bool top_fills_panel(unsigned lever) { return (lever & kGuestLeverPanel) != 0; }
 // -1 for an extra that is not given; any value given replaces the default (an explicit lever mask,
 // 0 included, is the whole mask: --ei lever 8 is the stretched HUD, 0 the letterboxed top; an
 // explicit native other than 1 and 2 is 1x).
-int resolve_lever(int given) { return given < 0 ? int(kGuestLeverPanel | pipeline::kLeverHud) : given; }
+// The panel lever patches the game's code (guest: "panel: ... USA Rev 1's code.elf only", exit 2),
+// so the default start, which runs the synthetic program (`synthetic`, no image extra), has no
+// default lever; an explicit mask is still the whole mask and the guest still refuses it there.
+int resolve_lever(int given, bool synthetic = false) {
+  if (given >= 0) return given;
+  return synthetic ? 0 : int(kGuestLeverPanel | pipeline::kLeverHud);
+}
 int resolve_native(int given) { return given < 0 ? 2 : given; }
 
 // Which of `n` EGL configs, given as their R, G, B and A sizes in eglChooseConfig's order, the
@@ -3082,7 +3088,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
   g_opt.quiet_ms = quiet_ms;
   g_opt.skip = skip;
   g_opt.place = place & (kPlaceNice | kPlaceCores);  // round 155: Place bits, others ignored
-  g_opt.lever = resolve_lever(lever);
+  g_opt.lever = resolve_lever(lever, g_opt.image[0] == '\0');
   g_opt.native = resolve_native(native_res);
   g_opt.gyro = motion_options(gyro, gyro_sens, gyro_invert);
   g_opt.display[0] = top_display, g_opt.display[1] = bottom_display;
