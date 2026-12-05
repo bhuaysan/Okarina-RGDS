@@ -177,6 +177,15 @@ if javac --release 11 -Xlint:-options -d "$TJ" app/src/dev/oot3dnative/app/Setti
 else
   echo "FAIL: SettingsTextTest:"; cat "$TJ/javac.txt" "$TJ/run.txt" "$TJ/words.txt" 2>/dev/null | sed 's/^/      /' | tail -n 12; fail=1
 fi
+# The device screens' look (item 144, docs/builder.md "The look on the device"): every text colour
+# readable on each panel over the darkest and lightest pixel of the stone the app ships.
+LJ=$FIX/app-look; rm -rf "$LJ"; mkdir -p "$LJ"
+if javac --release 11 -Xlint:-options -d "$LJ" app/src/dev/oot3dnative/app/Look.java tests/app/LookTest.java >"$LJ/javac.txt" 2>&1 &&
+   java -cp "$LJ" dev.oot3dnative.app.LookTest app/ui/stone-light.jpg >"$LJ/run.txt" 2>&1 && [ "$(tail -n 1 "$LJ/run.txt")" = "PASS look" ]; then
+  echo "ok:   the device screens' look: text, accent text and the refusal's red at 4.5:1 or more, the focus ring and the bar at 3:1, on every panel over the light stone's darkest and lightest pixel, white on the accent 4.5:1 (LookTest)"
+else
+  echo "FAIL: LookTest:"; cat "$LJ/javac.txt" "$LJ/run.txt" 2>/dev/null | sed 's/^/      /' | tail -n 12; fail=1
+fi
 # --- ROADMAP item 142: the volume keys the app takes (Volume.java, run on the host JVM) --------------
 VJ=$FIX/app-volume; rm -rf "$VJ"; mkdir -p "$VJ"
 if javac --release 11 -Xlint:-options -d "$VJ" app/src/dev/oot3dnative/app/Volume.java tests/app/VolumeTest.java >"$VJ/javac.txt" 2>&1 &&
