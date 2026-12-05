@@ -1,5 +1,7 @@
 // Host test of app/jni/private_dir.h (round 128, blocker 94): the app's own directories are 0700
 // and its own; a wider mode is repaired, a symlink / file / foreign uid is refused.
+// ROADMAP item 140: app/jni/shared_save.h, the packaged game's save folder in shared storage: only
+// the shape Main.java makes is taken, and the folder must be a real directory (no symlink).
 // Usage: t_private_dir <scratch dir>      Last line "PASS private_dir".
 #include <fcntl.h>
 #include <stdio.h>
@@ -9,6 +11,7 @@
 #include <unistd.h>
 
 #include "private_dir.h"
+#include "shared_save.h"
 
 static int failures = 0;
 static void check(bool ok, const char* what) {
@@ -86,6 +89,38 @@ int main(int argc, char** argv) {
   }
   snprintf(q, sizeof q, "%s/no/such/dir", base);
   check(private_dir(q, why, sizeof why) == PrivateDir::kRefused, "a missing parent is not refused");
+
+  // Item 140: the shared save folder's shape.
+  const char* good[] = {"/storage/emulated/0/OoT3D-Native/saves", "/storage/1234-ABCD/OoT3D-Native/saves"};
+  for (const char* g : good) check(shared_save_path_ok(g), "a shared save path Main.java makes is refused");
+  const char* bad[] = {"", "/", "/storage/OoT3D-Native/saves", "/sdcard/OoT3D-Native/saves",
+                       "/data/data/x/OoT3D-Native/saves", "/storage/emulated/0/OoT3D-Native/saves/",
+                       "/storage/emulated/0/OoT3D-Native/saves2", "/storage/emulated/0/OoT3D-Native/save",
+                       "/storage/emulated/0/../0/OoT3D-Native/saves", "/storage/./0/OoT3D-Native/saves",
+                       "/storage//0/OoT3D-Native/saves", "storage/emulated/0/OoT3D-Native/saves",
+                       "/storage/emulated/0/x/OoT3D-Native/saves/../../OoT3D-Native/saves",
+                       "/storage/emulated/0/OoT3D-Nativeasaves"};
+  for (const char* b : bad) {
+    if (shared_save_path_ok(b)) printf("FAIL shared save path taken: \"%s\"\n", b), ++failures;
+    check(!shared_save_dir(b, why, sizeof why) && why[0] != '\0', "a bad shape is not refused by name");
+  }
+  // The folder: made when missing, taken when it is a directory of any mode, refused as a symlink
+  // (the target untouched), a file or under a missing parent.
+  snprintf(p, sizeof p, "%s/shared", base);
+  check(shared_save_dir_at(p, why, sizeof why), "a new shared folder is refused");
+  struct stat sst;
+  check(stat(p, &sst) == 0 && S_ISDIR(sst.st_mode), "the shared folder was not made");
+  chmod(p, 0777);
+  check(shared_save_dir_at(p, why, sizeof why), "a 0777 shared folder (FUSE's modes) is refused");
+  snprintf(q, sizeof q, "%s/shared-link", base);
+  check(symlink(p, q) == 0, "cannot make the shared symlink");
+  check(!shared_save_dir_at(q, why, sizeof why) && strstr(why, "symlink") != nullptr,
+        "a symlinked shared folder is not refused as a symlink");
+  snprintf(q, sizeof q, "%s/file", base);
+  check(!shared_save_dir_at(q, why, sizeof why), "a file as the shared folder is not refused");
+  snprintf(q, sizeof q, "%s/no/such/OoT3D-Native/saves", base);
+  check(!shared_save_dir_at(q, why, sizeof why) && strstr(why, "cannot make") != nullptr,
+        "a shared folder under a missing parent is not refused");
 
   if (failures == 0) printf("PASS private_dir\n");
   return failures == 0 ? 0 : 1;
