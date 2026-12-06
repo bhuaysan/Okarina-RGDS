@@ -3,7 +3,8 @@
 number, a few seconds each, then replayed; the guest's and the renderer's STOP lines by scene.
 
   python3 tools/scene-sweep.py entrances <code.elf>
-  python3 tools/scene-sweep.py base <work>                       (the village run, ~3 minutes)
+  python3 tools/scene-sweep.py base <work> [--save <dir> --input <file> --frame <n>]
+                                                  (default: the village run, ~3 minutes)
   python3 tools/scene-sweep.py find-play <state-dir>
   python3 tools/scene-sweep.py patch <state-in> <state-out> <play> <entrance>
   python3 tools/scene-sweep.py peek <state-dir> <address> [<length>]
@@ -30,9 +31,20 @@ else the row says LOST (`-`: the run left no end state).
 
 `base` makes <work>/base.state (docs/input/village.input to frame 16200, Link standing in the
 Kokiri village, with --capture) and <work>/renderer.bin (pica-replay digest --save 16200).
+--save <dir> starts the base from that save dir (the owner's 100 % save, Savefiles/..._100/:
+its files, or its savedata/, are copied into <work>/base.save/savedata/; the original is never
+written), --input <file> and --frame <n> name the script and the frame of the state
+(docs/input/load-file1.input, 1700: file 1 loaded, Link standing in the Temple of Time). What
+the base was made with is kept in <work>/base.meta. `run` gives each run an empty --save-dir
+(a state load brings the state's own save files and refuses a --save-dir that holds any) and
+uses the base's frame and input script (a state load refuses another script than the one its
+HID record was saved with). When the renderer stops before the base frame
+(pica-replay digest --save ends with a STOP) there is no renderer.bin: base.meta says so with the
+STOP line, `run` then makes no recording and the pica column reads `-` (guest side only).
 `run` loads it once per scene (its first entrance; --every: once per entrance) with a fresh
---save-dir (mktemp -d), --capture, --frames 16200+K (default K 300, ten seconds), --state-save-at
-at the last frame, then replays the recording from renderer.bin (pica-replay digest --load). Rows
+--save-dir (mktemp -d), --capture, --frames <base frame>+K (default K 300, ten seconds),
+--state-save-at at the last frame, then replays the recording from renderer.bin
+(pica-replay digest --load). Rows
 go to <work>/sweep.tsv, one per run:
   scene  entrance  guest(first STOP | END | exit n)  pica(first STOP | END | -)  loaded(yes|LOST|-)
 `report` groups the rows by STOP line. Nothing here writes outside <work>; the ROM range is
@@ -63,6 +75,7 @@ POOLS = {0x00448FA4: ENTRANCES, 0x00448FA8: SCENES, 0x00448F9C: SAVE}
 TRIGGER, NEXT = 0x5C2D, 0x5C32      # offsets in the play state (sites above)
 TRIGGER_GO = 20                     # any value but 0 and -20 starts the change (0x002E2F58)
 BASE_FRAME = 16200
+VILLAGE_INPUT = "docs/input/village.input"
 PAGE = 0x1000
 REC_END, REC_PAGES = 0, 2           # docs/savestate.md, guest.bin's records
 HEADER = 0x18                       # magic, version, frame, image hash
@@ -235,13 +248,14 @@ def env_paths():
     return build, rom
 
 
-def guest(build, rom, seconds, log, *opts):
+def guest(build, rom, seconds, log, *opts, script=VILLAGE_INPUT):
     """One run of the real program through tools/run-guest.sh; its exit code."""
     with open(log, "wb") as out:
         return subprocess.run(["sh", os.path.join(ROOT, "tools/run-guest.sh"),
                                os.path.join(build, "import/code.elf"), str(seconds),
                                os.path.join(build, "guest/guest"), "--romfs", rom,
-                               "--input-script", os.path.join(ROOT, "docs/input/village.input"),
+                               "--input-script", script if os.path.isabs(script)
+                               else os.path.join(ROOT, script),
                                *opts], stdout=out, stderr=subprocess.STDOUT, cwd=ROOT).returncode
 
 
@@ -257,26 +271,90 @@ def first_line(path, pattern):
     return None
 
 
-def cmd_base(work):
+def copy_save(src, dst):
+    """The save files of src (its savedata/ when it has one, else its own files) copied into
+    dst/savedata/, where the game opens /system.dat, /save00.bin ...; src is only read."""
+    if not os.path.isdir(src):
+        die("save dir %s is not a directory" % src)
+    inner = os.path.join(src, "savedata")
+    files = inner if os.path.isdir(inner) else src
+    names = [n for n in sorted(os.listdir(files)) if os.path.isfile(os.path.join(files, n))]
+    if not names:
+        die("save dir %s holds no files" % src)
+    os.makedirs(os.path.join(dst, "savedata"), exist_ok=True)
+    for n in names:
+        shutil.copyfile(os.path.join(files, n), os.path.join(dst, "savedata", n))
+
+
+META = ("save", "input", "frame", "pica")
+
+
+def read_meta(work):
+    """<work>/base.meta (key TAB value lines) with the village base's values for what it lacks
+    (a work dir made before the file existed)."""
+    m = {"save": "", "input": VILLAGE_INPUT, "frame": str(BASE_FRAME), "pica": "ok"}
+    path = os.path.join(work, "base.meta")
+    if os.path.isfile(path):
+        with open(path) as f:
+            for line in f:
+                k, _, v = line.rstrip("\n").partition("\t")
+                if k in META:
+                    m[k] = v
+    if not m["frame"].isdigit():
+        die("base.meta in %s: frame %r is not a number" % (work, m["frame"]))
+    return m
+
+
+def write_meta(work, m):
+    with open(os.path.join(work, "base.meta"), "w") as f:
+        for k in META:
+            f.write("%s\t%s\n" % (k, m[k]))
+
+
+def cmd_base(work, save=None, script=None, frame=None):
     work = os.path.abspath(work)
     build, rom = env_paths()
+    m = {"save": os.path.abspath(save) if save else "", "input": script or VILLAGE_INPUT,
+         "frame": str(frame if frame is not None else BASE_FRAME), "pica": "ok"}
+    if m["input"] != VILLAGE_INPUT:   # kept repo-relative when it lies in the repo
+        m["input"] = os.path.abspath(m["input"])
+        if m["input"].startswith(ROOT + os.sep):
+            m["input"] = os.path.relpath(m["input"], ROOT)
+    if not os.path.isfile(m["input"] if os.path.isabs(m["input"])
+                          else os.path.join(ROOT, m["input"])):
+        die("no input script " + m["input"])
+    base_frame = int(m["frame"])
     os.makedirs(work, exist_ok=True)
     for d in ("base.state", "base.cap", "base.save"):
         shutil.rmtree(os.path.join(work, d), ignore_errors=True)
+    for f in ("renderer.bin", "base.meta"):
+        if os.path.lexists(os.path.join(work, f)):
+            os.remove(os.path.join(work, f))
     os.makedirs(os.path.join(work, "base.save"))
+    if m["save"]:
+        copy_save(m["save"], os.path.join(work, "base.save"))
     code = guest(build, rom, 1200, os.path.join(work, "base.log"),
-                 "--save-dir", os.path.join(work, "base.save"), "--frames", str(BASE_FRAME + 1),
+                 "--save-dir", os.path.join(work, "base.save"), "--frames", str(base_frame + 1),
                  "--capture", os.path.join(work, "base.cap"),
-                 "--state-save-at", str(BASE_FRAME), os.path.join(work, "base.state"))
+                 "--state-save-at", str(base_frame), os.path.join(work, "base.state"),
+                 script=m["input"])
     if code != 4 or not os.path.isfile(os.path.join(work, "base.state/guest.bin")):
-        die("the village run ended %d without its state: %s/base.log" % (code, work))
+        die("the base run ended %d without its state: %s/base.log" % (code, work))
     with open(os.path.join(work, "base.dig"), "wb") as out:
         code = subprocess.run([os.path.join(build, "pica-replay"), "digest",
-                               os.path.join(work, "base.cap"), "--save", str(BASE_FRAME),
+                               os.path.join(work, "base.cap"), "--save", str(base_frame),
                                os.path.join(work, "renderer.bin")],
                               stdout=out, stderr=subprocess.STDOUT).returncode
     if code != 0 or not os.path.isfile(os.path.join(work, "renderer.bin")):
-        die("pica-replay digest --save ended %d: %s/base.dig" % (code, work))
+        stop = first_line(os.path.join(work, "base.dig"), rb"^pica: STOP ")
+        if stop is None:   # not a renderer STOP: a tool failure, never turned into a row
+            die("pica-replay digest --save ended %d: %s/base.dig" % (code, work))
+        if os.path.lexists(os.path.join(work, "renderer.bin")):
+            os.remove(os.path.join(work, "renderer.bin"))
+        m["pica"] = stop
+        print("scene-sweep: the renderer stops before frame %d (%s): no renderer.bin, runs make "
+              "no recording" % (base_frame, stop))
+    write_meta(work, m)
     shutil.rmtree(os.path.join(work, "base.cap"))   # 2.7 GB; the state and renderer.bin suffice
     print("scene-sweep: base ready in " + work)
 
@@ -316,28 +394,30 @@ def classify(code, glog, end_bin, pcode, plog, entrance, base_entrance):
     return g, p, loaded
 
 
-def one_scene(build, rom, work, play, scene, entrance, frames, base_entrance):
+def one_scene(build, rom, work, play, scene, entrance, frames, base_entrance, meta):
     """One run's row (a tuple of strings); its files under <work>/e<entrance>/, the recording
     removed once replayed. Any failure of the run itself becomes the row's guest column."""
     try:
-        return run_one(build, rom, work, play, scene, entrance, frames, base_entrance)
+        return run_one(build, rom, work, play, scene, entrance, frames, base_entrance, meta)
     except BaseException as e:   # die() is SystemExit; a pool worker must still give a row
         return ("%d" % scene, "%d" % entrance, "sweep error: %s" % (e,), "-", "-")
 
 
-def run_one(build, rom, work, play, scene, entrance, frames, base_entrance):
+def run_one(build, rom, work, play, scene, entrance, frames, base_entrance, meta):
     d = os.path.join(work, "e%04d" % entrance)
     shutil.rmtree(d, ignore_errors=True)
     os.makedirs(d)
     state = os.path.join(d, "start.state")
     patch_state(os.path.join(work, "base.state"), state, play, entrance)
     save = tempfile.mkdtemp(prefix="save.", dir=d)
-    last = BASE_FRAME + frames
+    last = int(meta["frame"]) + frames
+    pica = meta["pica"] == "ok"   # else no renderer.bin: nothing to replay a recording against
     try:
         code = guest(build, rom, 120 + frames // 10, os.path.join(d, "guest.log"),
                      "--save-dir", save, "--frames", str(last), "--state-load", state,
-                     "--capture", os.path.join(d, "cap"),
-                     "--state-save-at", str(last - 1), os.path.join(d, "end.state"))
+                     *(("--capture", os.path.join(d, "cap")) if pica else ()),
+                     "--state-save-at", str(last - 1), os.path.join(d, "end.state"),
+                     script=meta["input"])
     finally:
         shutil.rmtree(save, ignore_errors=True)
     shutil.rmtree(state, ignore_errors=True)
@@ -363,7 +443,8 @@ def run_one(build, rom, work, play, scene, entrance, frames, base_entrance):
 def cmd_run(work, frames, only, jobs, every):
     work = os.path.abspath(work)
     build, rom = env_paths()
-    for f in ("base.state/guest.bin", "renderer.bin"):
+    meta = read_meta(work)
+    for f in ("base.state/guest.bin",) + (("renderer.bin",) if meta["pica"] == "ok" else ()):
         if not os.path.isfile(os.path.join(work, f)):
             die("no %s in %s: run `scene-sweep.py base %s` first" % (f, work, work))
     base = load_state(os.path.join(work, "base.state"))
@@ -384,7 +465,7 @@ def cmd_run(work, frames, only, jobs, every):
     out = os.path.join(work, "sweep.tsv")
     with open(out + ".part", "w") as part:   # each row as it comes, kept if the sweep is cut
         def unit(u):
-            r = one_scene(build, rom, work, plays[0], u[0], u[1], frames, base_entrance)
+            r = one_scene(build, rom, work, plays[0], u[0], u[1], frames, base_entrance, meta)
             part.write("\t".join(r) + "\n")
             part.flush()
             return r
@@ -417,7 +498,7 @@ def cmd_report(work):
     for (side, line), where in sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0])):
         print("%s\t%s\t%d\t%s" % (side, line, len(where), " ".join(where)))
     lost = sum(1 for r in rows if r[4] != "yes")
-    stops = sum(1 for r in rows if r[2] != "END" or r[3] != "END")
+    stops = sum(1 for r in rows if r[2] != "END" or r[3] not in ("END", "-"))
     print("summary scenes %d loaded %d lost %d with-stop %d" % (len(rows), len(rows) - lost, lost,
                                                                   stops))
 
@@ -431,8 +512,22 @@ def main(argv):
         for s in sorted(firsts):
             print("scene\t%d\t%d\t%d" % (s, firsts[s][0], firsts[s][1]))
         print("summary scenes %d entrances %d" % (len(firsts), len(entrance_table(Elf(a[0])))))
-    elif cmd == "base" and len(a) == 1:
-        cmd_base(a[0])
+    elif cmd == "base" and len(a) >= 1:
+        save = script = frame = None
+        rest = a[1:]
+        while rest:
+            if len(rest) < 2:
+                die(USAGE)
+            if rest[0] == "--save":
+                save = rest[1]
+            elif rest[0] == "--input":
+                script = rest[1]
+            elif rest[0] == "--frame" and rest[1].isdigit() and int(rest[1]) > 0:
+                frame = int(rest[1])
+            else:
+                die(USAGE)
+            rest = rest[2:]
+        cmd_base(a[0], save, script, frame)
     elif cmd == "find-play" and len(a) == 1:
         for p in find_play(load_state(a[0])):
             print("0x%08x" % p)

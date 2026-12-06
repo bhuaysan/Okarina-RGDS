@@ -1,0 +1,28 @@
+# The real program (OoT3D, USA Rev 1) from its title into file 1 of a save and out into the world
+# (ROADMAP item 148, step 1; format in docs/guest-process.md section 11): the owner's 100 % save
+# (Savefiles/ocarinaoftime_3ds_100/, never in git) as savedata/save00.bin. Used as the scene
+# sweep's base: scene-sweep.py base <work> --save Savefiles/ocarinaoftime_3ds_100
+# --input docs/input/load-file1.input --frame 1700. Run it with a --save-dir holding that save
+# under savedata/ (a copy: the game writes there).
+#
+# How it was found: docs/input/menu.input's presses to the file's start screen (START at the
+# title, A, A on file 1), then a look at captured frames (pica-replay replay <capture> <frame>):
+# 950 the file list (file 1 "Link", files 2 and 3 "New Game"), 1050 the start screen of file 1
+# (Start, Copy, Erase); menu.input's A at 1001 selects file 1, so one more A at 1201 presses
+# Start. The picture fades in from about 1300 and Link, adult, stands on the Temple of Time's
+# dais from about 1500 (the A button hint on the bottom screen, the map, 500 rupees, hearts);
+# 1700 is a frame with control. The frames are those of this file on the timing of round 154.
+# The renderer stops at frame 905 on this save (the lit Link on the file list, TEXENV0 reads the
+# lighting's secondary colour), so pictures of these frames came from a scratch pica-replay with
+# the lighting stops taken out (colours and shading of lit draws not to be trusted), and a
+# renderer.bin cannot be saved at 1700 until lighting slice 2 (ROADMAP item 136) lands.
+650 START
+656 none
+801 A
+807 none
+901 A
+907 none
+1001 A
+1007 none
+1201 A
+1207 none
