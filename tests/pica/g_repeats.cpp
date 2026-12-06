@@ -13,11 +13,10 @@
 //   (Targets::sync) draws them before it writes the buffer back;
 // - vertices written anew in memory between draws of the same registers end the held draw
 //   (Pipeline::written): no later draw joins it with the vertices it held;
-// - (kHudCase, off) with the top's 2D squash (kLeverHud, hud.h): two quads of the same vertices
-//   that the uniform c20 puts into the upper and the lower half of a 240x400 top buffer are
-//   squashed each to its own edge, as when drawn one by one. Round 236's falsification found it
-//   broken (the held draw's squash is used for every instance: 15200 pixels differ), a blocker
-//   on its verdict; the case is to be switched on with the renderer's fix.
+// - with the top's 2D squash (kLeverHud, hud.h): quads of the same vertices that the uniform c20
+//   puts into the upper and the lower half of a 240x400 top buffer are squashed each to its own
+//   edge, as when drawn one by one: a top 2D draw is never held, and a draw whose c3 makes it 2D
+//   is no repeat of a held 3D draw (one squash for all instances: 15200 pixels differed);
 #include <GLES3/gl32.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,9 +29,6 @@
 using namespace vt;
 
 namespace {
-
-// The squash case (3, below): off until the renderer keeps each repeat's own squash.
-constexpr bool kHudCase = false;
 
 uint8_t vram[pica::kVramBytes];
 uint8_t fcram[pipeline::Pipeline::kFcramBytes];
@@ -97,9 +93,10 @@ struct Result {
 // memory after the draws (vram_drawn), the memory cleared again after; with `rewrite` the quad's
 // vertices are written anew (the quad 24 pixels higher) before each draw but the first, and the
 // pipeline told so (Pipeline::written), as replay.cpp does for a MEMORY record.
+// With `c3s`, draw i's c3 is c3s[i] (the setup's c3 before the first).
 Result run(bool hold, uint32_t w, uint32_t h, const float c3[4], uint32_t groups, uint32_t per,
            const float (*moves)[2], void (*extra)(pica::Gpu&) = nullptr, bool error = false,
-           bool read_back = false, bool rewrite = false) {
+           bool read_back = false, bool rewrite = false, const float (*c3s)[4] = nullptr) {
   targets::Targets tg(vram);
   pipeline::Pipeline p(tg, vram, fcram);
   if (hold) p.hold_repeats();
@@ -112,6 +109,10 @@ Result run(bool hold, uint32_t w, uint32_t h, const float c3[4], uint32_t groups
     for (uint32_t j = 0; j < per && r.ok; ++j) {
       const float* m = moves[k * per + j];
       uniform(g, 20, m[0], m[1], 0, 0);
+      if (c3s != nullptr) {
+        const float* q = c3s[k * per + j];
+        uniform(g, 3, q[0], q[1], q[2], q[3]);
+      }
       if (rewrite && k + j > 0) {
         const float y0 = -1.0f + (4.25f + 24.0f * float(k * per + j)) / 160.0f;
         quad(-1.0f + 4.25f / 120.0f, -1.0f + 12.25f / 120.0f, y0, y0 + 8.0f / 160.0f);
@@ -214,7 +215,7 @@ int main() {
 
   // 3. the top's 2D squash: the quad (clip x -0.2 .. 0.2) moved by c20.x +0.5 (upper half: x' =
   // 0.8 x + 0.2 w), -0.5 (lower: 0.8 x - 0.2 w), +0.5 again, into a 240x400 top buffer.
-  if (kHudCase) {
+  {
     pipeline::levers = pipeline::kLeverHud;
     quad(-0.2f, 0.2f, -0.5f, 0.5f);
     const float hud_moves[3][2] = {{0.5f, 0}, {-0.5f, 0}, {0.5f, 0}};
@@ -224,12 +225,37 @@ int main() {
     differ(held, one, 240, 400, &diff, &red);
     printf("hud: %llu joined in %llu calls, %u pixels differ\n", (unsigned long long)held.joined,
            (unsigned long long)held.calls, diff);
-    CHECK(one.ok && held.ok && held.joined > 0);
+    CHECK(one.ok && held.ok && held.joined == 0);
     // Drawn one by one (row 200, window x = (x + 1) * 120): the upper quad 0.3 .. 0.7 squashed to
     // 0.44 .. 0.76, pixels 173-210; the lower one -0.7 .. -0.3 to -0.76 .. -0.44, pixels 29-66.
     const uint8_t* row = one.px + size_t(200) * 240 * 4;
     CHECK(row[4 * 173] > 128 && row[4 * 210] > 128 && row[4 * 172] < 128 && row[4 * 211] < 128);
     CHECK(row[4 * 29] > 128 && row[4 * 66] > 128 && row[4 * 28] < 128 && row[4 * 67] < 128);
+    CHECK(diff == 0);
+    free(one.px);
+    free(held.px);
+    pipeline::levers = 0;
+  }
+
+  // 3b. the same under the squash, the first draw 3D (c3 w 2: not top_2d, held), the next two 2D
+  // (c3 = (0, 0, 0, 1)) in the upper half and the lower: neither joins the 3D draw, each is
+  // squashed by itself; a fourth, 3D again, after them is held anew. The shader ignores c3.
+  {
+    pipeline::levers = pipeline::kLeverHud;
+    quad(-0.2f, 0.2f, -0.5f, 0.5f);
+    const float hud_moves[4][2] = {{0.5f, 0}, {0.5f, 0}, {-0.5f, 0}, {-0.5f, 0}};
+    const float c3s[4][4] = {{0, 0, 0, 2}, {0, 0, 0, 1}, {0, 0, 0, 1}, {0, 0, 0, 2}};
+    const Result one = run(false, 240, 400, ortho, 1, 4, hud_moves, nullptr, false, false, false, c3s);
+    const Result held = run(true, 240, 400, ortho, 1, 4, hud_moves, nullptr, false, false, false, c3s);
+    uint32_t diff, red;
+    differ(held, one, 240, 400, &diff, &red);
+    printf("hud 3D then 2D: %llu joined in %llu calls, %u pixels differ\n",
+           (unsigned long long)held.joined, (unsigned long long)held.calls, diff);
+    CHECK(one.ok && held.ok && held.joined == 0);
+    // Row 200: the 3D quad unsquashed over 0.3 .. 0.7 (pixels 156-203), the 2D upper one
+    // squashed to 173-210 over it; the lower 2D one at 29-66, the 3D lower one at 36-83.
+    const uint8_t* row = one.px + size_t(200) * 240 * 4;
+    CHECK(row[4 * 156] > 128 && row[4 * 210] > 128 && row[4 * 29] > 128 && row[4 * 83] > 128);
     CHECK(diff == 0);
     free(one.px);
     free(held.px);

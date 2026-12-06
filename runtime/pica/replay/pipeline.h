@@ -210,6 +210,7 @@ class Pipeline final : public pica::Renderer {
     uint32_t mode, last, count, index_at, changed;
     uint32_t pipeline, variant;
     float squash[2];  // the 2D squash sent with it (kLeverHud), else (0, 0)
+    bool top;         // drawn into a top-size buffer under the squash (kLeverHud)
     uint32_t bools;   // its b0-b15 (pica_b)
     float c[kMaxInstances][pica::kFloatUniforms][4];
   };

@@ -600,7 +600,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   // value that changes nothing (pica::vsh_glsl): the pictures are those of before.
   const bool hud_on = (levers & kLeverHud) != 0;
   float squash[2] = {0.0f, 0.0f};
-  if (hud_on && d.count != 0 && hud::top_2d(fb.width, fb.height, v)) {
+  const bool classified = hud_on && d.count != 0 && hud::top_2d(fb.width, fb.height, v);
+  if (classified) {
     hud::Vertices m = {list, d.count, lo, hi, {}, {}};
     for (uint32_t b = 0; b < 12; ++b) m.array[b] = from[b], m.bytes[b] = bytes_of[b];
     hud::squash_of(hud_.classify(gpu, v, d, m), squash);
@@ -813,11 +814,14 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   }
   const uint32_t changed = profile::on ? count_changes(d, program.pipeline, units, tag) : 0;
   *stop = 0x111;
-  // Repeats (pipeline.h): held instead of drawn, when a repeat could be added to it. Not: the count's and the stand-in's draws (they ran queries above and
+  // Repeats (pipeline.h): held instead of drawn, when a repeat could be added to it. Not a
+  // top 2D draw under the squash (classified): its squash is its own, from its own vertices
+  // and uniforms (hud.h), which one instanced call cannot give each instance. Not: the count's and the stand-in's draws (they ran queries above and
   // change the records of unknown alpha), a draw with lighting on (its tables are not compared),
   // and one that reads memory its own colour or depth buffer covers (a repeat would read what
   // the draw before it wrote there).
-  if (holds_ && !count && !c.unknown_rgb && !c.unknown_alpha && !c.lit && hold_ok_) {
+  if (holds_ && !count && !c.unknown_rgb && !c.unknown_alpha && !c.lit && !classified &&
+      hold_ok_) {
     const uint64_t fb_bytes = uint64_t(fb.width) * fb.height * 4;
     auto covered = [&fb, fb_bytes](uint64_t addr, uint64_t bytes) {
       return (addr < fb.colour_addr + fb_bytes && fb.colour_addr < addr + bytes) ||
@@ -838,6 +842,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
       if (fog.on) memcpy(h.fog_table, gpu.fog_table(), sizeof h.fog_table);
       memcpy(h.squash, squash, sizeof h.squash);
       h.bools = v.bools;
+      h.top = hud_on && fb.height == 400 && (fb.width == 240 || fb.width == 480);
       return true;
     }
   }
@@ -958,6 +963,9 @@ bool Pipeline::repeats(const pica::Gpu& gpu, const pica::Draw& d) const {
     if (memcmp(r + kCompared.at[k], h.regs + kCompared.at[k], 4u * kCompared.n[k]) != 0)
       return false;
   if (gpu.vsh_program_hash() != h.program_hash) return false;
+  // Under the squash a draw into the top whose c3 makes it 2D is classified by itself (hud.h,
+  // top_2d; c3 is a uniform the registers above do not compare).
+  if (h.top && hud::top_2d(240, 400, gpu.vsh_floats()[3])) return false;
   return !h.fog || memcmp(gpu.fog_table(), h.fog_table, sizeof h.fog_table) == 0;
 }
 
