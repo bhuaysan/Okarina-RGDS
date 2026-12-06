@@ -122,7 +122,7 @@ javac --release 11 -Xlint:-options -cp "$JAR" -d "$OUT/classes" \
   app/src/dev/oot3dnative/app/Settings.java app/src/dev/oot3dnative/app/Volume.java \
   app/src/dev/oot3dnative/app/GameImport.java app/src/dev/oot3dnative/app/SettingsScreen.java \
   app/src/dev/oot3dnative/app/SettingsText.java app/src/dev/oot3dnative/app/Look.java \
-  app/src/dev/oot3dnative/app/Ui.java
+  app/src/dev/oot3dnative/app/Ui.java app/src/dev/oot3dnative/app/Shaders.java
 # xargs -0: the path may hold spaces (a checkout under "3DS Port OoT"), which a $(find) would split.
 find "$OUT/classes" -name '*.class' -print0 |
   xargs -0 "$BT/d8" --lib "$JAR" --min-api 26 --output "$OUT/dex"

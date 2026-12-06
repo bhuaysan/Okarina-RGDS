@@ -167,6 +167,14 @@ if javac --release 11 -Xlint:-options -d "$SJ" app/src/dev/oot3dnative/app/Setti
 else
   echo "FAIL: SettingsTest:"; cat "$SJ/javac.txt" "$SJ/run.txt" 2>/dev/null | sed 's/^/      /' | tail -n 12; fail=1
 fi
+# ROADMAP item 141 slice 2: the screen of the links before play (Shaders.java on the host JVM).
+HJ=$FIX/app-shaders; rm -rf "$HJ"; mkdir -p "$HJ"
+if javac --release 11 -Xlint:-options -d "$HJ" app/src/dev/oot3dnative/app/Shaders.java tests/app/ShadersTest.java >"$HJ/javac.txt" 2>&1 &&
+   java -cp "$HJ" dev.oot3dnative.app.ShadersTest >"$HJ/run.txt" 2>&1 && [ "$(tail -n 1 "$HJ/run.txt")" = "PASS shaders" ]; then
+  echo "ok:   the screen of the links before play: shown only while the list is made or linked (a matching stamp: none), shaders.cpp's result parsed (none is a failure), the bar's per mille, its words in English and German (ShadersTest)"
+else
+  echo "FAIL: ShadersTest:"; cat "$HJ/javac.txt" "$HJ/run.txt" 2>/dev/null | sed 's/^/      /' | tail -n 12; fail=1
+fi
 # ROADMAP item 144: the import screen's logic (GameImport.java on the host JVM) and its refusals
 # against the builder window's words (builder/oot3d_builder/gui.py).
 GJ=$FIX/app-game-import; rm -rf "$GJ"; mkdir -p "$GJ"
