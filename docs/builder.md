@@ -1,11 +1,15 @@
 # The APK builder (design, ROADMAP item 138, D50)
 
-Status: **planned, nothing built yet** (owner 2026-12-04). This file is the design the four slices of
-item 138 are briefed from; each slice updates it with what it actually built.
+Status: **slices 1 to 3 built** (rounds 220, 221, 224), then **frozen** by the owner (2026-12-05): on the
+PC only the command line is offered (`oot3d-builder build`, `shell`); the window stays in the tree,
+unoffered, and the AppImage (slice 4) is not pursued. This file is the design the slices of item 138
+were briefed from; each slice updated it with what it actually built (the "built" sections below).
 
 ## Goal
 
-A player with their own decrypted ROM of `CTR-P-AQEE` Rev 1 gets a playable APK for the RG DS
+As designed, and what the frozen window and AppImage were for (today the way without a terminal is
+the import on the device, D51, and the builder is run as `oot3d-builder build --rom <rom> --out <apk>`):
+a player with their own decrypted ROM of `CTR-P-AQEE` Rev 1 gets a playable APK for the RG DS
 without SDK, adb, Java or a terminal: open the builder, pick the ROM, choose a few settings, press
 "Build APK", copy the file to the device, install it. Linux AppImage first; Mac and Windows follow
 from the same code (PyInstaller), a later queue item.
@@ -22,7 +26,7 @@ rom.cci  ─► romtool verif / elf / romfs-range ─► assets/game/code.elf   
             ─► zip + align ─► APK Signature Scheme v2 with the player's key
 ```
 
-1. **Check the ROM.** `romtool verif` must pass; the title must be `CTR-P-AQEE` Rev 1 (H17); an
+1. **Check the ROM.** `romtool verif` must pass; the title must be `CTR-P-AQEE` Rev 1 (other regions: D52, item 145); an
    encrypted ROM is refused by name, using the check in `docs/rom-layout.md` (exheader hash). The
    builder never touches keys (D7).
 2. **Extract.** `romtool elf` gives `code.elf`; `romtool romfs-range` gives the RomFS's offset and
@@ -111,7 +115,7 @@ this (2026-12-05, option B) over a fixed public key and an in-app export.
 
 ## The second way: the import on the RG DS (ROADMAP D51, item 144)
 
-Planned (owner 2026-12-05); slices 3 to 5 built, see "Slice 3 built", "Slice 4 built" and "Slice 5 built" below. Beside this builder, a player can install one
+Built (owner 2026-12-05; item 144, closed that day): see "Slice 3 built", "Slice 4 built" and "Slice 5 built" below; the paragraphs here are the design they were briefed from. Beside this builder, a player can install one
 shell APK and import their own decrypted ROM on the RG DS itself, with no computer tool. The
 builder stays; both ways are one app and one template.
 
@@ -119,7 +123,7 @@ builder stays; both ways are one app and one template.
   Without it, the app looks for `files/game/` (an earlier import, with a stamp); with neither it
   shows the import on the lower panel.
 - **The import.** Find the ROM (a fixed place such as `OoT3D-Native/`, which item 140's all files
-  access reads, or the Storage Access Framework's picker: spike S27 decides) → the same checks as
+  access reads, or the Storage Access Framework's picker: spike S27 decided for the fixed place, no picker) → the same checks as
   `rom.py` and `romtool verif`, from romtool's core built into the app → copy the RomFS's range
   to `files/game/romfs.bin` and write `code.elf` (each as `.part`, renamed when whole) → the
   guest reads `--romfs <files>/game/romfs.bin:0:<size>`. The data is copied, not read in place
@@ -163,7 +167,9 @@ builder stays; both ways are one app and one template.
   gone activity's stop cannot end the next one's. `romtool import <rom> --out DIR` runs the same
   from a shell. A refusal's detail is cut before any `expected <hex>` (no ROM bytes in logs).
 - **Saves**: an imported game counts as packaged for item 140 (`OoT3D-Native/saves`, `states`).
-- Not here: the signed shell (slice 5), item 141's list. The settings screen: "Slice 4 built".
+- Not in this slice: the signed shell ("Slice 5 built") and item 141's program list, which a packaged
+  or imported game links into `files/shader-cache` before its first run (`app/jni/shaders.cpp`). The
+  settings screen: "Slice 4 built".
 
 ## Slice 4 built (item 144, the settings on the device)
 
@@ -259,8 +265,8 @@ builder window's, nothing of the game's menus.
 
 ## Not in item 138
 
-Mac and Windows packages; other Android devices or one-screen layouts; other regions or revisions
-(H17); the savestates' menu (D43).
+Mac and Windows packages; other Android devices or one-screen layouts; other regions, revisions and file kinds
+(D52, item 145); the savestates' menu (D43).
 
 ## Slice 1 built (round 220)
 

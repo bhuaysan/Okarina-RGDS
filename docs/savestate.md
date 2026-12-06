@@ -207,7 +207,7 @@ size, one with a stop or a partial word count no list leaves, a screen or a page
 memory, bytes after END. `pica-replay digest <capture-dir> --save <frame> <file>` writes it from
 a recording, `--load <file>` replays a recording made after a load from it.
 
-## Over the boundary (round 185; `runtime/shared/boundary.h`, "Savestates", layout version 8)
+## Over the boundary (round 185; `runtime/shared/boundary.h`, "Savestates", in the layout since version 8)
 
 - A save with `--boundary` (`--state-save-at` or the app's request) asks the app for the
   renderer's part: the guest writes its files into `<dir>.tmp`, names its absolute path in

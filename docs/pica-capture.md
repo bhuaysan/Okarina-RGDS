@@ -1,14 +1,14 @@
 # The `--capture` recording — format, version 1
 
-What the guest writes with `--capture DIR` (card `docs/overnight/058-a-capture.md`, `ROADMAP.md`
+What the guest writes with `--capture DIR` (`ROADMAP.md`
 D13): per frame, everything the game hands to the GPU, so that `pica-replay` can render the
 frames headless on the host. A frame record is also the unit that one frame slot of the
 boundary carries (D17, `docs/spikes/S11-frame-handover.md`): it holds its own size and the
 number of its records; from the frames before it, a reader needs only the memory their `MEMORY`
 records built (below).
 
-The recording is written by `runtime/hle/capture.cpp` and read by `tests/capture-check.py`
-(card `058-b`), which checks the rules below.
+The recording is written by `runtime/hle/capture.cpp` and read by `tests/capture-check.py`,
+which checks the rules below.
 
 A recording holds the game's own command lists and memory, so one of the real program is
 ROM-derived: it stays under `build/` and is never committed (`AGENTS.md` §1).
@@ -103,7 +103,7 @@ A `GX` record is followed by the records it causes, before any other:
 
 Before the `GX` record of every command except FlushCacheRegions (5) — the commands that read
 memory — come the `MEMORY` records of the linear-heap bytes that changed since they were last
-recorded (below), so the `GX` record of a RequestDMA, ProcessCommandList or DisplayTransfer may
+recorded (below), so the `GX` record of a RequestDMA, ProcessCommandList, DisplayTransfer or TextureCopy may
 be preceded by `MEMORY` records that no command causes. A reader that applies every `MEMORY`
 record in order needs nothing else from this; the record and its layout are those of the table.
 
@@ -171,7 +171,7 @@ lists' own flushes, 26.4 MB in 107,622 records the bytes changed without a flush
 RequestDMA and FlushDataCache, mostly in frames 10–22), `GX` 0.26 MB, `FBINFO` 0.27 MB. A frame
 record is 42 KB at the median (every other frame has no list), 373 KB at the 95th percentile and
 7.2 MB at most (frame 2: the first comparison records everything the game put in the heap
-before it). The boundary's slot size (D17) must take the largest frame or the frame must be
-split; that is the boundary card's decision. A 1000-frame run on the host takes 1.8–2.0 s
+before it). A slot of the boundary (D17) is 8 MiB (`kFrameSlotBytes`, `runtime/shared/boundary.h`), which takes
+this largest frame; a larger one is refused by name, never split. A 1000-frame run on the host takes 1.8–2.0 s
 without `--capture` and 49–50 s with it: the heap (0x1B00000 bytes in this window) is compared
 before each of 4070 GX commands, under qemu.

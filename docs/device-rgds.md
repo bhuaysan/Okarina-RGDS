@@ -41,11 +41,13 @@ display 0 is the **lower** panel and display 2 the **upper** one. So the 3DS top
 screen is a `Presentation` on `displayId=2` and the bottom screen is the activity's
 own window on display 0 (`app/src/dev/oot3dnative/app/Main.java`,
 `TOP_ON_PRESENTATION`). `dumpsys input` maps `gt9xx-0` to display 0 and `gt9xx-1` to
-display 2; which controller a finger on each panel reaches is not yet checked (A103).
-The app must:
-1. register `DisplayManager.DisplayListener` and handle display 2 appearing or
-   disappearing (fallback to the stacked single-display layout),
-2. create the `Presentation` from a `createDisplayContext(display2)`,
+display 2; a finger on the lower panel reaches the activity on display 0 and the guest (H5, owner
+2026-11-27; A181).
+What the app does:
+1. take the presentation display once at its start (`DisplayManager.getDisplays(DISPLAY_CATEGORY_PRESENTATION)`);
+   without one it logs `FAIL no presentation display` and goes no further — there is no
+   single-display fallback and no display listener,
+2. create the `Presentation` on that display,
 3. scale touch `(x, y) from 640x480` on display 0 to the guest `320x240` bottom screen,
 4. keep both surfaces in one EGL share group so the PICA framebuffers can be
    shared between them (single GL context, two windows).
@@ -87,9 +89,9 @@ adb pull /data/misc/perfetto-traces/t.pftrace
 
 ## Constraints to design around
 
-* 2.9 GiB RAM with a 3 GB Android image: cap our RSS and enforce it in CI-perf.
-* Plastic clamshell + RK3568: thermal throttling is real, log it every perf run.
-* BSP Mali driver: GLES 3.1 is the safe surface; do not require Vulkan features.
+* 2.9 GiB RAM with a 3 GB Android image: RSS is read per measured run into `docs/perf.md` (P5's gate: < 900 MiB); nothing enforces it automatically.
+* Plastic clamshell + RK3568: no run has throttled so far (ROADMAP D55); a measured run still logs temperature and Thermal Status, and the 20-minute throttle run is made once at the ship gate.
+* BSP Mali driver: the renderer needs an OpenGL ES 3.2 context, which this driver gives; Vulkan is not used (ROADMAP D5).
 * Hall switch (lid) exists -> map lid close to `apt` suspend.
 * Motion sensors (dumpsys sensorservice, 2026-12-04): Rockchip `gyro` (android.sensor.gyroscope, fixed
   200 Hz, ~148 Hz observed, bias ~0.01 rad/s not removed by the driver) and `Accel Sensor` (≤ 100 Hz).

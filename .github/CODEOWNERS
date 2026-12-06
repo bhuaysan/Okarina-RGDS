@@ -1,11 +1,3 @@
-# Default owners: the integrator.
+# One owner for every path. Who writes where among the agents is AGENTS.md §7 (by role and brief,
+# not by directory).
 *       @ben
-
-# Layer ownership (see AGENTS.md §7).
-/romtool/           @ben
-/recomp/            @ben
-/runtime/guest/     @ben
-/runtime/hle/       @ben
-/runtime/pica/      @ben
-/app/               @ben
-/docs/perf.md       @ben
