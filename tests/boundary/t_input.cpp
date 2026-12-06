@@ -14,7 +14,7 @@
 //              acknowledges nothing; a press missed by the acknowledgement race is seen once
 //              more, never lost;
 //     stick    (round 096) the app's stick mapping (app/jni/input.h, stick_cpad): the dead zone,
-//              the scale, the sign of Y, the clamp.
+//              the scale, the sign of Y, the clamp by length (item 146).
 //     event    (round 138) the app_event word: at 0x180 on a cache line of its own, 0 in a new
 //              file; each send_event gives a new word with the kind and the count, the same kind
 //              twice two different words; the count wraps within 24 bits and the word is never 0;
@@ -280,7 +280,7 @@ void stick_tests() {
   CHECK(stick_cpad(1, 0) == cpad_word(156, 0) && stick_cpad(-1, 0) == cpad_word(-156, 0));
   CHECK(stick_cpad(0, -1) == cpad_word(0, 156));                         // Android up is 3DS up
   CHECK(stick_cpad(0, 1) == cpad_word(0, -156));
-  CHECK(stick_cpad(1.2f, -1.5f) == cpad_word(156, 156));                 // clamped
+  CHECK(stick_cpad(1.2f, -1.5f) == cpad_word(97, 122));  // shortened to radius 156, its direction kept
   CHECK(stick_cpad(0.5f, 0.5f) == cpad_word(78, -78));
   CHECK(stick_cpad(__builtin_nanf(""), 0.5f) == 0);
 }

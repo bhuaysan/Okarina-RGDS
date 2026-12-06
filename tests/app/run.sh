@@ -153,7 +153,7 @@ set +e
 timeout -s KILL 60 "$BUILD/app/t_touch" >"$FIX/t_touch.txt" 2>&1; ttc=$?
 set -e
 if [ "$ttc" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_touch.txt")" = "PASS touch" ]; then
-  echo "ok:   the touch mapping: every point of the 640x480 lower panel at 2.0x is bottom-screen pixel (x/2, y/2), the last row and column included, a point off it no touch; other placements exact against an oracle (t_touch)"
+  echo "ok:   the touch mapping: every point of the 640x480 lower panel at 2.0x is bottom-screen pixel (x/2, y/2), the last row and column included, a point off it no touch; other placements exact against an oracle; item 146: the stick clamped by length, a full diagonal at radius 156, never (156, 156) (t_touch)"
 else
   echo "FAIL: t_touch (exit $ttc):"; sed 's/^/      /' "$FIX/t_touch.txt" | tail -n 12; fail=1
 fi

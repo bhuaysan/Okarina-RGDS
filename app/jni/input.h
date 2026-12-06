@@ -13,16 +13,36 @@
 // boundary::Input::cpad, each -kCpadMax..kCpadMax with Y positive up (HID Shared Memory, PAD
 // entry +0xC; ledger A200). Within a radius of kStickDeadZone of the centre the pad is centred
 // (0, 0) - a choice of round 096, to keep a resting stick's noise out of the guest; outside it
-// each axis is scaled by kCpadMax, rounded to the nearest integer and clamped to the range. The
-// game has its own dead zone of 40 (A200), far larger. A value that is not a number is centred.
+// each axis is scaled by kCpadMax and rounded to the nearest integer. The game has its own dead
+// zone of 40 (A200), far larger. A value that is not a number is centred.
+//
+// The result never lies further than kCpadMax from the centre: the 3DS's pad is round (the
+// page's range is per axis, "approximately -0x9C - 0x9C", and its stick is a circle pad), so a
+// stick vector longer than 1 - a square-gated stick's diagonal reaches (1, 1), length 1.41 - is
+// shortened to length 1 in its own direction before the scaling, and a rounded vector that ends
+// beyond kCpadMax steps its larger axis one unit toward 0 until it is inside. Clamping each axis
+// instead would put a full diagonal at (156, 156), radius 220, which no 3DS reports. An
+// infinite axis is taken as 2 of its sign first, so its direction survives the shortening.
 constexpr float kStickDeadZone = 0.10f;
 inline uint32_t stick_cpad(float x, float y) {
-  if (!(x == x) || !(y == y) || x * x + y * y < kStickDeadZone * kStickDeadZone) return 0;
-  const float m = float(boundary::kCpadMax);
-  float cx = roundf(x * m), cy = roundf(-y * m);
-  cx = cx < -m ? -m : cx > m ? m : cx;
-  cy = cy < -m ? -m : cy > m ? m : cy;
-  return boundary::cpad_word(int32_t(cx), int32_t(cy));
+  if (!(x == x) || !(y == y)) return 0;
+  x = x < -2.0f ? -2.0f : x > 2.0f ? 2.0f : x;
+  y = y < -2.0f ? -2.0f : y > 2.0f ? 2.0f : y;
+  if (x * x + y * y < kStickDeadZone * kStickDeadZone) return 0;
+  const int32_t m = boundary::kCpadMax;
+  float fx = x, fy = -y;
+  const double len2 = double(x) * x + double(y) * y;
+  if (len2 > 1.0) {
+    const double s = 1.0 / sqrt(len2);
+    fx = float(double(fx) * s);
+    fy = float(double(fy) * s);
+  }
+  int32_t cx = int32_t(roundf(fx * float(m))), cy = int32_t(roundf(fy * float(m)));
+  while (cx * cx + cy * cy > m * m) {
+    int32_t& big = (cx < 0 ? -cx : cx) >= (cy < 0 ? -cy : cy) ? cx : cy;
+    big += big < 0 ? 1 : -1;
+  }
+  return boundary::cpad_word(cx, cy);
 }
 
 // Round 149: a touch at surface point (x, y) (MotionEvent's coordinates, from the surface's top
