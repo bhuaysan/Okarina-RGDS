@@ -248,8 +248,7 @@ target_include_directories(app_t_app PRIVATE tests/app/fake tests/app app/jni ru
                            runtime/pica/replay romtool/src)
 target_compile_definitions(app_t_app PRIVATE ROMTOOL_NO_MAIN)  # romtool's core, as the APK has it
 target_compile_options(app_t_app PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
-# Item 141: the program list the app logs at start (shaderlist.h), the real one: no GL in it.
-target_link_libraries(app_t_app PRIVATE pthread pica_list)
+target_link_libraries(app_t_app PRIVATE pthread)
 set_target_properties(app_t_app PROPERTIES OUTPUT_NAME t_app
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 

@@ -204,5 +204,8 @@ int sensor_queues_live();      // event queues made and not destroyed
 int sensor_misuse();
 // Falsify round 211: the next ASensorEventQueue_getEvents call takes `ms` first (a slow HAL).
 void sensor_stall(int ms);
+// Item 141: a link in play as fshader::Cache::get reports one, through the log the app set
+// (fshader::set_link_log); false while none is set.
+bool link_log(const char* stage, uint64_t glsl_hash, uint64_t key, double ms);
 
 }  // namespace fake

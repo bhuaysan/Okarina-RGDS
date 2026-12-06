@@ -774,9 +774,20 @@ bool Targets::depth_check(uint32_t, uint32_t, uint32_t) {
 }  // namespace targets
 
 // Round 123: the program-binary cache's switch (fshader.h); the fake replay links no program.
+// Item 141: the log of links in play the app hands fshader (fake::link_log calls it).
 namespace fshader {
 void set_binary_dir(const char*) {}
+std::atomic<void (*)(const char*, uint64_t, uint64_t, double)> g_link_log{nullptr};
+void set_link_log(void (*log)(const char*, uint64_t, uint64_t, double)) { g_link_log.store(log); }
 }  // namespace fshader
+namespace fake {
+bool link_log(const char* stage, uint64_t glsl_hash, uint64_t key, double ms) {
+  const auto log = fshader::g_link_log.load();
+  if (log == nullptr) return false;
+  log(stage, glsl_hash, key, ms);
+  return true;
+}
+}  // namespace fake
 
 namespace pipeline {
 uint32_t levers = 0;  // the renderer's lever (pipeline.h); no pipeline here
