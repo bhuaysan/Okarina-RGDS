@@ -74,8 +74,10 @@ struct Vertex {
   uint32_t inputs;
 };
 // From the bytes of a SHBIN (docs/reference/SHBIN - 3dbrew.html): false with a reason in `err`
-// when it is not one vertex executable this decodes, or vsh_config()/vsh_glsl() stop.
-bool vertex_from_shbin(const uint8_t* d, size_t n, Vertex* out, char* err, size_t err_size);
+// when it is not one vertex executable this decodes, or vsh_config()/vsh_glsl() stop. With
+// `glsl`, the text itself too (malloc'd, the caller frees it; nullptr on false).
+bool vertex_from_shbin(const uint8_t* d, size_t n, Vertex* out, char* err, size_t err_size,
+                       char** glsl = nullptr);
 // The RomFS file the game's models are drawn with (spike S29: every recorded draw).
 constexpr const char kVertexShbin[] = "/CmbVShader.shbin";
 
@@ -117,6 +119,13 @@ class List {
   bool make(const RomFs& fs, char* err, size_t err_size);
 
   const Vertex& vertex() const { return vertex_; }
+  // Item 141 slice 2 (the links before play): the vertex program's GLSL (vsh_glsl()'s text, the
+  // one vertex().glsl_hash is of), and program i's (combiner_glsl() on its inputs with
+  // vertex().config: the text its glsl_hash is of) in `*source`, malloc'd for the caller to free;
+  // false when combiner_glsl() stops (it did not when the list was made). Both safe to call from
+  // several threads at once.
+  const char* vertex_glsl() const { return vertex_glsl_; }
+  bool glsl(uint32_t i, char** source) const;
   uint32_t size() const { return n_; }
   const Program& operator[](uint32_t i) const { return programs_[i]; }
   // Of size(): the programs with count kCountFactorNonZero.
@@ -138,6 +147,7 @@ class List {
   bool seen(uint64_t hash);
 
   Vertex vertex_ = {};
+  char* vertex_glsl_ = nullptr;
   Program* programs_ = nullptr;
   uint32_t n_ = 0, cap_ = 0, counts_n_ = 0;
   char** texts_ = nullptr;

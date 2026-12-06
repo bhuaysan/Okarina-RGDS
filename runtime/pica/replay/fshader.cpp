@@ -6,8 +6,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <initializer_list>
 
 #include "profile.h"
@@ -17,6 +19,13 @@ namespace fshader {
 namespace {
 
 char g_binary_dir[1024] = "";
+std::atomic<LinkLog> g_link_log{nullptr};
+
+double now_ms() {
+  timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return double(t.tv_sec) * 1e3 + double(t.tv_nsec) / 1e6;
+}
 
 uint64_t fnv(uint64_t h, const void* p, size_t bytes) {
   for (size_t b = 0; b < bytes; ++b) h = (h ^ static_cast<const uint8_t*>(p)[b]) * 0x100000001B3u;
@@ -140,6 +149,35 @@ void set_binary_dir(const char* dir) {
 
 bool binary_dir_set() { return g_binary_dir[0] != '\0'; }
 
+void set_link_log(LinkLog log) { g_link_log.store(log); }
+
+Prelinked prelink(bool vertex, const char* source) {
+  if (g_binary_dir[0] == '\0') return Prelinked::kFailed;
+  const char* stage = vertex ? "vertex" : "fragment";
+  const uint64_t key = binary_key(stage, fnv(0xCBF29CE484222325u, source, strlen(source)));
+  char path[1200];
+  binary_path(path, sizeof path, key);
+  if (access(path, F_OK) == 0) return Prelinked::kCached;
+  const GLuint s = glCreateShader(vertex ? GL_VERTEX_SHADER : GL_FRAGMENT_SHADER);
+  glShaderSource(s, 1, &source, nullptr);
+  glCompileShader(s);
+  GLint ok = GL_FALSE;
+  glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+  GLuint p = 0;
+  if (ok != GL_TRUE) {
+    char log[1024] = "";
+    glGetShaderInfoLog(s, sizeof log, nullptr, log);
+    fprintf(stderr, "pica-replay: the %s shader of the list does not compile: %s\n", stage, log);
+  } else {
+    p = link_separate(s, true, stage);
+  }
+  glDeleteShader(s);
+  if (p == 0) return Prelinked::kFailed;
+  save_binary(p, key);
+  glDeleteProgram(p);
+  return access(path, F_OK) == 0 ? Prelinked::kLinked : Prelinked::kFailed;
+}
+
 Cache::~Cache() {
   for (uint32_t i = 0; i < n_; ++i) glDeleteProgramPipelines(1, &entries_[i].program.pipeline);
   for (uint32_t i = 0; i < nv_; ++i) glDeleteProgram(vertex_[i].program);
@@ -218,11 +256,13 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
     const uint64_t bkey = binary_key("vertex", hash);
     if (binary && hash != 0) vp = load_binary(bkey);
     if (vp == 0) {
+      const double t0 = now_ms();
       if (!vs_cache->ensure_compiled(vs) || (vp = link_separate(vs, binary, "vertex")) == 0) {
         free(source);
         return 0x111;
       }
       if (binary && hash != 0) save_binary(vp, bkey);
+      if (const LinkLog log = g_link_log.load()) log("vertex", hash, bkey, now_ms() - t0);
     }
     grow(&vertex_, nv_, &capv_);
     vertex_[nv_++] = {vs, vp};
@@ -236,6 +276,7 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
     const uint64_t bkey = binary_key("fragment", fhash);
     if (binary) fp = load_binary(bkey);
     if (fp == 0) {
+      const double t0 = now_ms();
       const GLuint fs = glCreateShader(GL_FRAGMENT_SHADER);
       glShaderSource(fs, 1, &source, nullptr);
       glCompileShader(fs);
@@ -254,6 +295,7 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
         return 0x111;
       }
       if (binary) save_binary(fp, bkey);
+      if (const LinkLog log = g_link_log.load()) log("fragment", fhash, bkey, now_ms() - t0);
     }
     grow(&fragment_, nf_, &capf_);
     fragment_[nf_++] = {fhash, fp};
