@@ -5,7 +5,9 @@
 // app.cpp logs each such link).
 //
 // The driver's strings come from a context made for them; the list (shaderlist.h) from the
-// RomFS the run will read; each program is linked by fshader::prelink into <files>/shader-cache,
+// RomFS the run will read and the code's materials from the code.elf it will run (a code.elf
+// that cannot be read or whose tables do not decode leaves the list not whole: not stamped);
+// each program is linked by fshader::prelink into <files>/shader-cache,
 // the directory play() hands fshader, under the key a draw looks up, on shader_prep::kThreads
 // worker threads. Design: each worker has its own EGL context and 16x16 pbuffer, all in one share
 // group with the first context, as spike S29 measured them on the RG DS (12.0 s for the 1032
@@ -61,6 +63,7 @@ struct Device {
   EGLContext ctx[kThreads] = {};
   EGLSurface surface[kThreads] = {};
   const char* romfs = nullptr;  // "<path>:<offset>:<size>"
+  const char* code = nullptr;   // the run's code.elf
   shaderlist::List* list = nullptr;
   std::atomic<uint32_t> linked{0}, cached{0};
   double list_ms = 0, link_from = 0;
@@ -109,8 +112,30 @@ bool driver(void* c, char* renderer, size_t rs, char* version, size_t vs, char* 
   return ok;
 }
 
+// The code's materials from the code.elf at `path` (List::add_code). False, with the reason in
+// `err`, when the file cannot be read or is no ELF; the list is then not whole.
+bool add_code(shaderlist::List* list, const char* path, char* err, size_t es) {
+  const int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return snprintf(err, es, "%s cannot be opened", path), false;
+  const off_t n = lseek(fd, 0, SEEK_END);
+  uint8_t* d = n > 0 && n < (64 << 20) ? static_cast<uint8_t*>(malloc(size_t(n))) : nullptr;
+  size_t got = 0;
+  while (d != nullptr && got < size_t(n)) {
+    const ssize_t r = pread(fd, d + got, size_t(n) - got, off_t(got));
+    if (r <= 0) break;
+    got += size_t(r);
+  }
+  close(fd);
+  const bool read = d != nullptr && got == size_t(n);
+  const bool ok = read && list->add_code(d, got, err, es);
+  if (!read) snprintf(err, es, "%s cannot be read", path);
+  free(d);
+  return ok;
+}
+
 // The list from the RomFS spec "<path>:<offset>:<size>" (apk_romfs.h, game_romfs.h; decimal or
-// 0x hex), logged as slice 1 logged it at start.
+// 0x hex) and the code's materials from d.code, logged as slice 1 logged it at start. Code
+// materials that cannot be read count as undecoded materials (shader_prep: no stamp).
 bool make_list(void* c, uint32_t* jobs, uint32_t* undecoded, char* err, size_t es) {
   Device& d = *static_cast<Device*>(c);
   char spec[1300];
@@ -136,6 +161,10 @@ bool make_list(void* c, uint32_t* jobs, uint32_t* undecoded, char* err, size_t e
   close(fs.fd);
   if (d.list == nullptr) return snprintf(err, es, "no memory for the list"), false;
   if (!made) return false;
+  char why[256] = "";
+  const bool code = add_code(d.list, d.code, why, sizeof why);
+  const shaderlist::List::CodeCounts& cc = d.list->code_counts();
+  const uint32_t code_undecoded = code ? cc.undecoded : 1;
   d.list_ms = now_ms() - t0;
   const shaderlist::Counts& n = d.list->counts();
   uint32_t none = 0;
@@ -145,11 +174,16 @@ bool make_list(void* c, uint32_t* jobs, uint32_t* undecoded, char* err, size_t e
       "materials undecoded, %u texture texts", d.list->count_programs(),
       (unsigned long long)d.list->vertex().glsl_hash, none, d.list->variants(), n.undecoded_rows,
       d.list->texts());
-  if (n.undecoded_rows > 0)
+  if (code)
+    LOG("shader list: %u of them from %u code materials (%u templates filled at start), %u "
+        "undecoded", d.list->code_programs(), cc.materials, cc.filled, cc.undecoded);
+  else
+    LOG("shader list: no code materials: %s", why);
+  if (n.undecoded_rows + code_undecoded > 0)
     LOG("shader list: %u materials undecoded: the list is not whole, it is linked but not "
-        "stamped", n.undecoded_rows);
+        "stamped", n.undecoded_rows + code_undecoded);
   *jobs = d.list->size() + 1;  // job 0 the vertex program
-  *undecoded = n.undecoded_rows;
+  *undecoded = n.undecoded_rows + code_undecoded;
   d.link_from = now_ms();
   return true;
 }
@@ -193,11 +227,12 @@ void end(void* c, int w) {
 
 // "<result>\n<why>" (shader_prep::result_name; why empty for current and complete). Blocking:
 // Main.java calls it on a thread of its own. `files` is the app's files directory, `romfs` the
-// run's RomFS spec, `version_code` the APK's versionCode.
+// run's RomFS spec, `code` the run's code.elf, `version_code` the APK's versionCode.
 extern "C" JNIEXPORT jstring JNICALL Java_dev_oot3dnative_app_Main_shaderPrepare(
-    JNIEnv* env, jclass, jstring files, jstring romfs, jlong version_code, jlong id) {
+    JNIEnv* env, jclass, jstring files, jstring romfs, jstring code, jlong version_code, jlong id) {
   const char* f = env->GetStringUTFChars(files, nullptr);
   const char* r = env->GetStringUTFChars(romfs, nullptr);
+  const char* e = env->GetStringUTFChars(code, nullptr);
   static thread_local char result[400];  // tests/app's NewStringUTF keeps the pointer
   {
     std::lock_guard<std::mutex> l(g_mu);
@@ -211,6 +246,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_oot3dnative_app_Main_shaderPrepare
     shader_prep::Outcome o = {};
     Device d;
     d.romfs = r;
+    d.code = e;
     // The directory play() takes (round 128: the app's own, 0700); refused, the cache is off and
     // nothing is linked here.
     const PrivateDir pd = private_dir(dir, why, sizeof why);
@@ -248,6 +284,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_oot3dnative_app_Main_shaderPrepare
   }
   env->ReleaseStringUTFChars(files, f);
   env->ReleaseStringUTFChars(romfs, r);
+  env->ReleaseStringUTFChars(code, e);
   return env->NewStringUTF(result);
 }
 

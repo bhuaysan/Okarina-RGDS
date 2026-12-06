@@ -8,9 +8,19 @@
 #          the renderer decides by an occlusion count (the sweep's MAYBE);
 #   map    a 300-frame --capture of the real program: at every draw the output map and the vertex
 #          program's GLSL are the list's (the ASSUMPTIONs on the upload of CmbVShader.shbin in
-#          shaderlist.cpp); the fragment programs those draws meet and how many the list holds are
-#          printed above the last line, not compared.
-# expect: shader-list: words equal (22346 variants of 11173 materials, undecoded 0); 1036 programs (4 count programs); 300 frames: every draw's output map and vertex GLSL the list's
+#          shaderlist.cpp);
+#   code   with code.elf's materials (List::add_code: the record groups static initializers copy,
+#          the templates of the table at 0x004FA640, of sub_0033AB60 and of sub_002925AC, the
+#          record sub_002DA99C builds; ROADMAP item 141 slice 3): 1050 programs, 14 of them from
+#          15 code materials (36 templates filled at start, none undecoded). They hold the six
+#          combiners of code materials the owner's 9 recordings met that the RomFS's materials do
+#          not give (tools/shader-list --capture on their replays, the commit body): the group
+#          from 0x004FA528 (3 stages), the one from 0x004FA5A0 (3), the record at 0x004FA618 (1,
+#          the title's draw 5606), the template at 0x0051F7B0 (1), sub_002DA99C's record with the
+#          operand 0x0302 (1) and the template at 0x005246E0 (2, texture 1, the alpha test on).
+#          Those recordings are not in this check; on its 300-frame capture the title's draw 5606
+#          is the one program the RomFS's list misses, and with the code's materials none is.
+# expect: shader-list: words equal (22346 variants of 11173 materials, undecoded 0); 1036 programs (4 count programs); 300 frames: every draw's output map and vertex GLSL the list's; with code.elf 1050 programs (14 from 15 code materials), the title's code-set program listed
 set -eu
 ROMFILE=${ROM%:*:*}
 BUILD=$(dirname "$(dirname "$ELF")")
@@ -40,9 +50,27 @@ last=$(grep -a '^guest: ' "$OUT/run.txt" | tail -n 1)
 [ "$rc" -eq 4 ] && [ "$last" = "guest: END after 300 frames" ] || { echo "the run: exit $rc, $last"; exit 1; }
 rc=0
 cap=$("$BUILD/shader-list" "$ROM" --capture "$OUT/cap") || rc=$?
-rm -rf "$OUT/cap"
-echo "$cap"
+# A miss line names register words of the game's material: only its frame and draw are printed.
+echo "$cap" | sed 's/^\(miss [0-9a-f]* frame [0-9]* draw [0-9]*\) .*/\1/'
 draws=$(echo "$cap" | sed -n 's/.* draws \([0-9]*\);.*/\1/p')
 [ "$rc" -eq 0 ] && [ "${draws:-0}" -gt 0 ] || { echo "the capture check: exit $rc"; exit 1; }
 frames=$(echo "$cap" | sed -n 's/^capture: frames \([0-9]*\) .*/\1/p')
-echo "shader-list: words equal ($rows variants of $mats materials, undecoded $undec); $n programs ($k count programs); $((frames - 1)) frames: every draw's output map and vertex GLSL the list's"
+# The code's materials: the list with code.elf, and the same capture held against it.
+"$BUILD/shader-list" "$ROM" --code "$ELF" >"$OUT/code.txt"
+code=$(grep '^code: ' "$OUT/code.txt")
+echo "$code"
+cn=$(sed -n '1s/^shader-list: \([0-9]*\) programs.*/\1/p' "$OUT/code.txt")
+cprog=$(echo "$code" | sed -n 's/^code: \([0-9]*\) programs from .*/\1/p')
+cm=$(echo "$code" | sed -n 's/.* from \([0-9]*\) code materials.*/\1/p')
+[ "$(grep -c '^P ' "$OUT/code.txt")" = "$cn" ] && [ "$cn" -eq $((n + cprog)) ] || { echo "the code's list: $cn programs, not $n + $cprog"; exit 1; }
+echo "$code" | grep -q ', undecoded 0$' || { echo "code materials undecoded"; exit 1; }
+rc=0
+capc=$("$BUILD/shader-list" "$ROM" --code "$ELF" --capture "$OUT/cap") || rc=$?
+rm -rf "$OUT/cap"
+echo "$capc" | sed 's/^\(miss [0-9a-f]* frame [0-9]* draw [0-9]*\) .*/\1/'
+miss=$(echo "$cap" | grep -c '^miss ' || true)
+missc=$(echo "$capc" | grep -c '^miss ' || true)
+title=$(echo "$cap" | grep '^miss ' | grep -c ' draw 5606 ' || true)
+[ "$rc" -eq 0 ] && [ "$miss" -eq 1 ] && [ "$title" -eq 1 ] && [ "$missc" -eq 0 ] ||
+  { echo "the capture with code.elf: exit $rc, misses $miss without (the title's: $title), $missc with"; exit 1; }
+echo "shader-list: words equal ($rows variants of $mats materials, undecoded $undec); $n programs ($k count programs); $((frames - 1)) frames: every draw's output map and vertex GLSL the list's; with code.elf $cn programs ($cprog from $cm code materials), the title's code-set program listed"
