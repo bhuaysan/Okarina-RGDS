@@ -20,7 +20,9 @@
 //           records, in order, before the next GX or FBINFO record (other MEMORY records may come
 //           between them). DisplayTransfer (card 067-b) is done here, from our image to our image
 //           (runtime/pica/transfer.h), or in GL from a held colour buffer (Targets::transfer,
-//           round 081), and is followed by its FBINFO. Every other GX command, and
+//           round 081), and is followed by its FBINFO. TextureCopy (GX 4) is done here on the CPU
+//           from our image to our image (pica::texture_copy), after both ranges are synced,
+//           and is followed by its FBINFO too. Every other GX command, and
 //           a transfer of another kind, has no implementation yet and stops by name (ROADMAP D16;
 //           ledger A108).
 //   FBINFO  the one a DisplayTransfer causes loads the screens (load_screens); the others, at a
@@ -271,10 +273,42 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
       s.pipeline->written(physical(w[2]), out_bytes);
       screen_written(s, w[2], out_bytes);  // its output into a framebuffer a screen shows
       s.expected[s.expect_end++] = {kFbInfo, 0, 0};
-    } else if (s.gx < 6) {
-      // MemoryFill, TextureCopy. A TextureCopy copies bytes as they are, alpha included: an
-      // implementation must refuse a source that holds a colour buffer of unknown alpha
-      // (Pipeline::stop_case, round 100, A292).
+    } else if (s.gx == 4) {  // TextureCopy: word 1 the source, 2 the destination (transfer.h)
+      const pica::TextureCopy c = {w[3], w[4], w[5], w[6]};
+      uint32_t in_bytes, out_bytes;
+      if (!pica::texture_copy_sizes(c, &in_bytes, &out_bytes))
+        return bad("pica: STOP GX TextureCopy size 0x%X in 0x%08X out 0x%08X flags 0x%08X frame %u",
+                   c.size, c.in_dim, c.out_dim, c.flags, k);
+      const uint8_t* from = place(s, w[1], in_bytes);
+      uint8_t* to = place(s, w[2], out_bytes);
+      if (from == nullptr || to == nullptr || (from < to + out_bytes && to < from + in_bytes))
+        return bad("pica: STOP GX TextureCopy 0x%08X+0x%X to 0x%08X+0x%X frame %u", w[1], in_bytes,
+                   w[2], out_bytes, k);
+      // It copies bytes as they are, alpha included: a source that holds a colour buffer whose
+      // alpha was left unknown stops (Pipeline::alpha_unknown, round 100, A292).
+      if (s.pipeline->alpha_unknown(physical(w[1]), in_bytes))
+        return bad("pica: STOP GX TextureCopy read of 0x%08X+0x%X in a colour buffer of unknown "
+                   "alpha frame %u", physical(w[1]), in_bytes, k);
+      // On the CPU, from our image to our image: a held colour buffer it reads is written back
+      // first (at 1x when it is held at a scale), as for any reader of memory.
+      if (!sync(s, w[1], in_bytes, false) || !sync(s, w[2], out_bytes, true)) {
+        if (s.targets->gl_failure() != nullptr) {  // ours, not the game's: a FAIL
+          *stop = false;
+          return bad("GL: frame %u GX TextureCopy: %s", k, s.targets->gl_failure());
+        }
+        if (s.targets->stop_case() != nullptr)
+          return bad("pica: STOP GX TextureCopy %s frame %u", s.targets->stop_case(), k);
+        return bad("pica: STOP GX TextureCopy into render targets not flushed frame %u", k);
+      }
+      {
+        profile::Scope transfer(profile::kTransfer);
+        pica::texture_copy(c, from, to);
+      }
+      s.pipeline->written(physical(w[2]), out_bytes);
+      screen_written(s, w[2], out_bytes);
+      // GSP loads the framebuffer info "once the GPU finishes processing GX commands 3 or 4".
+      s.expected[s.expect_end++] = {kFbInfo, 0, 0};
+    } else if (s.gx < 6) {  // MemoryFill
       return bad("pica: STOP GX %s frame %u", kGxNames[s.gx], k);
     } else {
       return bad("pica: STOP GX 0x%02X frame %u", s.gx, k);

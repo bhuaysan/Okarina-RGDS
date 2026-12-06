@@ -77,15 +77,18 @@ void test_main(void) {
   wait_pairs(1);
 
   // Frame 1: new framebuffer info, VERTS rewritten without a flush, then a second list with
-  // its flush.
+  // its flush, and a TextureCopy.
   for (uint32_t i = 0; i < 32; ++i) FBINFO[i] = 0xFB100000u | i;
   for (uint32_t i = 0; i < 0x3C; ++i) VERTS[i] = (uint8_t)(0xC0 + i);
   for (uint32_t i = 0; i < 8; ++i) LIST_B[i] = 0xB0000000u | i;
   entry(4, 0x01000105u, DT_LINEAR + 0x200, 0x20, 0, 0, 0, 0, 0);
   entry(5, 0x01000101u, DT_LINEAR + 0x200, 0x20, 0, 0, 0, 0, 0);
-  GSP_QUEUE[1] = 2;
+  // A TextureCopy with gaps (GSP Shared Memory): followed by the framebuffer info GSP loads.
+  entry(6, 0x01000104u, DT_VRAM + 0x200, DT_LINEAR + 0x1800, 0x200, 1u << 16 | 2, 1u << 16 | 1,
+        0xC, 0);
+  GSP_QUEUE[1] = 3;
   CHECK(gsp_trigger(dt_gsp) == 0 && t_cmd()[1] == 0);
-  CHECK(GSP_QUEUE[0] == 6 && GSP_QUEUE[1] == 0);
+  CHECK(GSP_QUEUE[0] == 7 && GSP_QUEUE[1] == 0);
   LIST_B[0] = 0;
   wait_pairs(2);
   PASS("capture");
