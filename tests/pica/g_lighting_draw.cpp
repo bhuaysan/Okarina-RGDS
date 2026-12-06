@@ -172,16 +172,22 @@ int main() {
     CHECK(line_is(g.status(), "pica: STOP SH_OUTMAP_O0 (0x050) frame 0") &&
           all(45, 0x50, 0x60, 0x70));
   }
-  // Source 2 (the secondary colour): stage 0.
+  // Source 2 (the secondary colour) in stage 0, Modulate(source 2, texture 0): with every table
+  // off it is the lights' specular0 colours summed (g_lighting_specular has the rest), here
+  // light 0's R 0x80, G 0x40, B 0x20 and light 1's 0, and it needs no view vector (this setup
+  // has none): x 0x40, 0x50, 0x60 / 0xFF = 32.1, 20.1, 12.05.
   plain();
   {
     pica::Gpu g;
     setup(g, p, true);
     put(g, 0x0C0, 0x0EE30E32);
+    put(g, pica::light_reg(0), 0x08010020);
+    put(g, pica::light_reg(1), 0);
     go(g);
-    CHECK(stopped(g, "pica: STOP TEXENV0_SOURCE (0x0C0) frame 0",
-                  "TEXENV0_SOURCE (0x0C0) reads the lighting's secondary colour: not "
-                  "implemented"));
+    const bool ok = g.status().stop == pica::Stop::kNone && p.stop_case() == nullptr &&
+                    all(32, 20, 12, 0x70);
+    if (!ok) printf("case: source 2, every table off\n");
+    CHECK(ok);
   }
   // Drawn. Each case: registers over the setup, the pixel every fragment writes (by hand: the
   // 8-bit colour sums, clamped at 0xFF, times the texel 0x40, 0x50, 0x60 of alpha 0x70, the GL
