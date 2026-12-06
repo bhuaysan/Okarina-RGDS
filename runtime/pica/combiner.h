@@ -133,13 +133,15 @@ uint32_t fragment_ops(const Gpu& gpu);
 // FRAGOP_ALPHA_TEST (0x104).
 struct Fragment {
   bool blend;              // false: equation Add, One and Zero on both halves (the source)
+  uint8_t eq[2];           // [0] RGB, [1] alpha: BLEND_FUNC's equation values 0-4
   uint8_t src[2], dst[2];  // [0] RGB, [1] alpha: BLEND_FUNC's function values 0-13
   float colour[4];         // BLEND_COLOR R, G, B, A in 0..1
   uint8_t alpha_func;      // 0 never ... 7 greater or equal; 1 (Always) when the test is off
   uint8_t alpha_ref;       // the reference value, 0-255
 };
-// kNumRegs and `*f`, or the register to stop at: BLEND_FUNC for an equation other than Add (0),
-// a function value 14 (source alpha saturate) or 15, or a bit the page does not list;
+// kNumRegs and `*f`, or the register to stop at: BLEND_FUNC for an equation 5-7, Minimum (3) or
+// Maximum (4) with factors other than One and One on that half, a function value 14 (source
+// alpha saturate) or 15, or a bit the page does not list;
 // COLORBUFFER_READ (0x112) when a blend reads the colour buffer and that register does not allow
 // reading; FRAGOP_ALPHA_TEST for a bit the page does not list. fragment_ops() includes it.
 uint32_t fragment_config(const Gpu& gpu, Fragment* f);

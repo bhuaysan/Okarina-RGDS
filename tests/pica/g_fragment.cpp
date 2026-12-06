@@ -431,7 +431,7 @@ int main() {
         {0x0E0, 0x00000005, 2},  // ... with fog on: the texture first
         {0x0E0, 0x00000007, 3},  // gas
         {0x100, 0x00E40000, 3},  // a logic op
-        {0x101, 0x01010001, 4},  // the blend equation Subtract
+        {0x101, 0x01010005, 4},  // the blend equation 5 ("appear to" be Add: not relied on)
         {0x104, 0x00010061, 5},  // the alpha test with a bit the page does not list
         {0x051, 0x1F0A0908, 6},  // the colour's alpha unmapped
     };

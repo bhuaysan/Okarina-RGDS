@@ -3,13 +3,14 @@
 
   python3 tests/tools/material-sweep-check.py <work dir>
 
-One CMB model with seven materials we made up, wrapped three ways: loose (.cmb), in a ZAR archive
+One CMB model with eight materials we made up, wrapped three ways: loose (.cmb), in a ZAR archive
 beside a file of another type, and in a room .zsi (mesh kinds 0 and 2). Each material's words are
 checked against values worked out by hand from the layout in the tool's docstring, and each
 verdict against the renderer's: a plain modulate is OK; a read of the lighting's output with
 lighting on stops at its stage's SOURCE; with lighting off an alpha that depends on it stops when
 the blend reads the source alpha, and under the renderer's override (blend from code) too; a
-reverse-subtract blend stops at BLEND_FUNC; an enum in no table is UNDECODED with the table named.
+minimum blend with factors One, Zero stops at BLEND_FUNC, a reverse-subtract blend of source alpha,
+One is OK; an enum in no table is UNDECODED with the table named.
 MATERIAL_SWEEP names the tool (default tools/material-sweep.py), BUILD the judge's directory.
 Last line: `MATERIAL SWEEP CHECK: PASS <n> cases` or FAIL.
 """
@@ -74,10 +75,11 @@ MATERIALS = [
     material(),                                                  # A OK
     material(light=1, stages=(1,)),                              # B lighting on, source 1
     material(stages=(0, 0, 2), blend=BLEND_ALPHA),               # C alpha unknown, blend reads it
-    material(blend=(1, 0, 0x800B, (0, 0, 0, 0))),                # D reverse subtract
+    material(blend=(1, 0, 0x8007, (0, 0, 0, 0))),                # D minimum, One, Zero
     material(stages=(3,)),                                       # E undecodable source
     material(stages=(0, 0, 2)),                                  # F OK; under the override not
     material(stages=(0,), alpha=(1, 0x80, GREATER)),             # G alpha test on, OK
+    material(blend=(SRC_ALPHA, 1, 0x800B, (0, 0, 0, 0))),        # H reverse subtract, OK
 ]
 
 
@@ -142,6 +144,7 @@ def main():
         "5": ("OK", "pica: STOP TEXENV2_SOURCE (0x0D0) with lighting off reaches the alpha test "
               "or the blend's colour"),
         "6": ("OK", "OK"),
+        "7": ("OK", "OK"),
     }
     for kind, data, name, model_name in (
             ("loose", model, "x.cmb", "-"), ("zar", zar(model), "a.zar", "0:Model/x.cmb"),
@@ -176,6 +179,11 @@ def main():
     # G: alpha test on, Greater (6), reference 0x80 -> 1 | 6 << 4 | 0x80 << 8.
     g = dict(ms.material_words(model, 0x40, 6))
     check("words alpha test", g[0x104] == 0x8061, "0x%08X" % g[0x104])
+    # D: Minimum (3) on both halves, One, Zero; H: Reverse subtract (2), source alpha (6), One.
+    d = dict(ms.material_words(model, 0x40, 3))
+    check("words minimum", d[0x101] == 0x01010303, "0x%08X" % d[0x101])
+    h = dict(ms.material_words(model, 0x40, 7))
+    check("words reverse subtract", h[0x101] == 0x16160202, "0x%08X" % h[0x101])
     # The override: alpha test off, a blend-off material gets the fixed alpha blend.
     go = dict(ms.material_words(model, 0x40, 6, True))
     check("override words", go[0x104] == 0x8060 and go[0x101] == 0x01760000 and
