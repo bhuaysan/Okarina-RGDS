@@ -83,10 +83,12 @@ __pycache__/
 # Crash dumps qemu-arm leaves in the working directory when a guest program dies.
 qemu_*.core
 
-# --- Claude Code local state (worktrees, locks); the project skill and agents are versioned ---
+# --- Claude Code local state (worktrees, locks); the project skill, agents, settings and hooks are versioned ---
 .claude/*
 !.claude/skills/
 !.claude/agents/
+!.claude/settings.json
+!.claude/hooks/
 
 # leftovers of the retired overnight loop (round 110); 012-differential-first holds uncommitted work
 .night/
