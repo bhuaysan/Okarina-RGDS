@@ -9,7 +9,8 @@
 // of alpha 0x70), with the quaternion in o3 (c0) and the view vector in o4 (c1), the same at
 // every vertex; light 0 alone, directional towards (0, 0, 1), specular0 white, and a D0 table of
 // the identity under unsigned indexing (entry i: value 16 i / 4096 = i / 256, delta 8 / 2048 =
-// 1 / 256, so the lookup of x is x).
+// 1 / 256, so the lookup of x is x). Then the normal from a normal map (bump mode 1) in texture
+// unit 1 or 0, its z recomputed or as sampled, rotated by the quaternion, for both colours.
 #include <math.h>
 
 #include <GLES3/gl32.h>
@@ -30,7 +31,7 @@ uint8_t fcram[pipeline::Pipeline::kFcramBytes];
 
 uint8_t* mem(uint32_t pa) { return vram + (pa - pica::kVramPhysical); }
 
-constexpr uint32_t kTexture = 0x18040000;
+constexpr uint32_t kTexture = 0x18040000, kNormalMap = 0x18050000;
 void fill(uint32_t pa, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
   for (uint32_t y = 0; y < 8; ++y)
     for (uint32_t x = 0; x < 8; ++x) {
@@ -94,6 +95,20 @@ void setup(pica::Gpu& g, pipeline::Pipeline& p) {
   const uint32_t d = desc(kAll);
   load(g, code, 6, &d, 1);
   const uint32_t map[5] = {kMap[0], kMap[1], kMap[2], 0x07060504, 0x1F141312};
+  config(g, 0, 0, 5, map);
+}
+
+// Texture unit 1 enabled, an 8x8 RGBA8 texture at kNormalMap, nearest, its coordinates texcoord1
+// (o1, the vertex's texcoords, mapped to semantics 0x0E-0x0F in place of the colour, which no
+// stage reads here).
+void normal_map(pica::Gpu& g) {
+  put(g, 0x080, 0x00011003);
+  put(g, 0x092, 8u << 16 | 8);
+  put(g, 0x093, 0);
+  put(g, 0x094, 0);
+  put(g, 0x095, kNormalMap >> 3);
+  put(g, 0x096, pica::kTexRGBA8);
+  const uint32_t map[5] = {kMap[0], 0x1F1F0F0E, kMap[2], 0x07060504, 0x1F141312};
   config(g, 0, 0, 5, map);
 }
 
@@ -227,7 +242,7 @@ int main() {
     const float primary[4] = {0, 0, 0, 1};
     float lit[4], lit2[4], ref[4];
     pica::lighting_colours(c.lit_shape, c.lit_primary, c.lit_light, c.lit_spec, c.lit_lut, t.q,
-                           t.view, lit, lit2);
+                           t.view, texel[0], lit, lit2);
     pica::combiner_run(c, primary, texel, ref, lit, lit2);
     bool same = true;
     for (uint32_t n = 0; n < 4; ++n) same &= uint8_t(ref[n] * 255.0f + 0.5f) == t.want[n];
@@ -238,6 +253,108 @@ int main() {
                     all(t.want[0], t.want[1], t.want[2], t.want[3]);
     if (!ok) printf("case: %s\n", t.what);
     CHECK(ok);
+  }
+  // The normal map (CONFIG0 bits 28-29 = 1). Its texel R 0xC0, G 0x80, B 0xFF: p = 2 c - 1 =
+  // (0.50588, 0.00392, 1). Recomputed (bit 30 clear), p.z = sqrt(1 - 0.25592 - 0.00002) =
+  // 0.86260; as sampled (bit 30 set), 1. Unit 0's texel 0x40, 0x50, 0x60: p = (-0.49804,
+  // -0.37255, -0.24706), recomputed z = sqrt(1 - 0.24804 - 0.13879) = 0.78305. The quaternion
+  // (0, 0, 0, 1) leaves p as it is; (0, 0, 1, 0), the game's for N = (0, 0, 1), turns it half way
+  // about z: (-p.x, -p.y, p.z).
+  fill(kNormalMap, 0xC0, 0x80, 0xFF, 0xFF);
+  const float qid[4] = {0, 0, 0, 1}, qy[4] = {0, sqrtf(0.5f), 0, sqrtf(0.5f)};
+  const struct {
+    const char* what;
+    uint32_t config0, select, light_xy, light_z, stage0, combine;
+    const float* q;
+    uint8_t want[4];
+  } bumped[] = {
+      // D0 of N . V with V^ = (0, 0, 1): p.z. 0.86260 x 255 = 219.96; as sampled 1.0 (entry
+      // 255, fraction 1).
+      {"normal map, z recomputed", 0x90400400, 2, 0, 0x3C00, 0x0EE30E32, 0, qid,
+       {220, 220, 220, 0x70}},
+      {"normal map, as sampled", 0xD0400400, 2, 0, 0x3C00, 0x0EE30E32, 0, qid,
+       {255, 255, 255, 0x70}},
+      // Unit 0 (bits 22-23 = 0), recomputed: 0.78305, 199.68.
+      {"normal map in unit 0", 0x90000400, 2, 0, 0x3C00, 0x0EE30E32, 0, qid,
+       {200, 200, 200, 0x70}},
+      // L = (-1, 0, 0) (X 0xBC00), D0 of L . N: with the identity -p.x = -0.50588 is below 0,
+      // so 0; turned by (0, 0, 1, 0), N.x = -0.50588 and L . N = 0.50588, 129.0.
+      {"normal map, not turned", 0x90400400, 3, 0xBC00, 0, 0x0EE30E32, 0, qid, {0, 0, 0, 0x70}},
+      {"normal map turned by the quaternion", 0x90400400, 3, 0xBC00, 0, 0x0EE30E32, 0, qz,
+       {129, 129, 129, 0x70}},
+      // q = (0, s, 0, s), 90 degrees about y (x and w both in play): q v q* takes p to (p.z,
+      // p.y, -p.x); L = (1, 0, 0), D0 of L . N: 0.86260, 220. With the w terms' signs of q* v q
+      // it would be (-p.z, p.y, p.x): 0.
+      {"normal map turned about y", 0x90400400, 3, 0x3C00, 0, 0x0EE30E32, 0, qy,
+       {220, 220, 220, 0x70}},
+      // The primary colour from it too: stage 0 RGB Replace of source 1, light 0's diffuse
+      // white towards (0, 0, 1): d = p.z = 0.86260, 220.
+      {"normal map, primary colour", 0x90400400, 2, 0, 0x3C00, 0x0EE30E31, 0, qid,
+       {220, 220, 220, 0x70}},
+  };
+  for (const auto& t : bumped) {
+    plain();
+    pica::Gpu g;
+    setup(g, p);
+    normal_map(g);
+    put(g, 0x1C3, t.config0);
+    put(g, 0x1D1, t.select);
+    put(g, 0x144, t.light_xy);
+    put(g, 0x145, t.light_z);
+    put(g, 0x0C0, t.stage0);
+    put(g, 0x0C2, t.combine);
+    put(g, 0x142, 0x0FF3FCFF);
+    uniform(g, 0, t.q[0], t.q[1], t.q[2], t.q[3]);
+    uniform(g, 1, vz[0], vz[1], vz[2], 1);
+    pica::Combiner c;
+    const uint32_t got = pica::combiner_config(g, &c);
+    if (got != pica::kNumRegs)
+      printf("%s: 0x%03X %s\n", t.what, got, c.stop_why ? c.stop_why : "-");
+    CHECK(got == pica::kNumRegs && c.lit && (c.lit_shape & pica::kLitBump));
+    const float texel[3][4] = {{0x40 / 255.0f, 0x50 / 255.0f, 0x60 / 255.0f, 0x70 / 255.0f},
+                               {0xC0 / 255.0f, 0x80 / 255.0f, 1, 1}};
+    const float primary[4] = {0, 0, 0, 1};
+    float lit[4], lit2[4], ref[4];
+    pica::lighting_colours(c.lit_shape, c.lit_primary, c.lit_light, c.lit_spec, c.lit_lut, t.q,
+                           vz, texel[pica::lit_bump_unit(c.lit_shape)], lit, lit2);
+    pica::combiner_run(c, primary, texel, ref, lit, lit2);
+    bool same = true;
+    for (uint32_t n = 0; n < 4; ++n) same &= uint8_t(ref[n] * 255.0f + 0.5f) == t.want[n];
+    if (!same) printf("%s: combiner_run %f %f %f %f\n", t.what, ref[0], ref[1], ref[2], ref[3]);
+    CHECK(same);
+    go(g);
+    const bool ok = g.status().stop == pica::Stop::kNone && p.stop_case() == nullptr &&
+                    all(t.want[0], t.want[1], t.want[2], t.want[3]);
+    if (!ok) printf("case: %s\n", t.what);
+    CHECK(ok);
+  }
+  // A tangent map (bump mode 2): CONFIG0 by name and reason. The normal map in unit 1 while
+  // TEXUNIT_CONFIG disables unit 1: the texture unit's register (texunit_config()).
+  plain();
+  {
+    pica::Gpu g;
+    setup(g, p);
+    normal_map(g);
+    put(g, 0x1C3, 0xA0400400);
+    go(g);
+    const bool ok = line_is(g.status(), "pica: STOP LIGHTING_CONFIG0 (0x1C3) frame 0") &&
+                    p.stop_case() != nullptr &&
+                    strcmp(p.stop_case(),
+                           "LIGHTING_CONFIG0 (0x1C3) selects a tangent map: not implemented") == 0 &&
+                    all(0x40, 0x50, 0x60, 0x70);
+    if (!ok) printf("case: tangent map: %s\n", p.stop_case() ? p.stop_case() : "-");
+    CHECK(ok);
+  }
+  plain();
+  {
+    pica::Gpu g;
+    setup(g, p);
+    normal_map(g);
+    put(g, 0x080, 0x00011001);
+    put(g, 0x1C3, 0x90400400);
+    go(g);
+    CHECK(line_is(g.status(), "pica: STOP TEXUNIT_CONFIG (0x080) frame 0") &&
+          all(0x40, 0x50, 0x60, 0x70));
   }
   // A D0 input of the spot direction (selector 4): its register, by name and reason; nothing
   // written.

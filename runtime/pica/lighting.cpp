@@ -65,10 +65,14 @@ bool lighting_on(const Gpu& g) { return g.reg(0x08F) == 1 && g.reg(0x1C6) == 0; 
 //         no page).
 //   0x1C3 CONFIG0: shadow (bit 0 "Shadow factor enabled", 16-19 the shadow attenuation's uses,
 //         24-25 "Shadow map texture unit"), fresnel (2-3 "Fresnel selector" other than 0
-//         "None"), bump (22-23 "Bump map texture unit", 28-29 "Bump mode", 30 "Recalculate bump
-//         vectors"); bits 8-11 other than "0x4", bit 31 other than "0x1", 4-7 "Light environment
-//         configuration" other than the values listed (0-6, 8), and the unlisted bits 1, 12-15,
-//         20-21, 26.
+//         "None"), bits 28-29 "Bump mode" 2 (a tangent map: not implemented) and 3 (on no
+//         page), mode 1 with bits 22-23 "Bump map texture unit" 3 (on no page); bits 8-11 other
+//         than "0x4", bit 31 other than "0x1", 4-7 "Light environment configuration" other than
+//         the values listed (0-6, 8), and the unlisted bits 1, 12-15, 20-21, 26.
+//         Bump mode 1, a normal map, is implemented (lighting_colours()). Under bump mode 0
+//         ("none") bits 22-23 and 30 configure nothing: "Bits 22-23 select the texture unit whose
+//         colour after sampling is used" by the bump modes, bit 30 the normal map's z
+//         (ORACLE-NOTE: docs/oracle/fragment-lighting.md §6); they are let through.
 //   0x1C4 CONFIG1: for an enabled light, its shadow (bit id), spot light (8 + id) or distance
 //         attenuation (24 + id) enabled ("0 = enabled, 1 = disabled"); a lookup table other than
 //         D0 enabled (17 D1, 19 FR, 20 RB, 21 RG, 22 RR; D0, bit 16, below); bit 18 other than
@@ -129,10 +133,12 @@ uint32_t lighting_check(const Gpu& g, bool primary, bool secondary, const char**
     *why = "selects fresnel: not implemented";
     return 0x1C3;
   }
-  if ((c0 & 0x70C00000u) != 0) {
-    *why = "enables bump mapping: not implemented";
+  const uint32_t bump = c0 >> 28 & 3;
+  if (bump == 2) {
+    *why = "selects a tangent map: not implemented";
     return 0x1C3;
   }
+  if (bump == 3 || (bump == 1 && (c0 >> 22 & 3) == 3)) return 0x1C3;
   const uint32_t env = c0 >> 4 & 0xF;
   if ((c0 >> 8 & 0xF) != 4 || (c0 >> 31) != 1 || (c0 & 0x0430F002u) != 0 || env == 7 || env > 8)
     return 0x1C3;
@@ -286,7 +292,15 @@ uint32_t lighting_setup(const Gpu& g, bool primary, bool secondary, float ambien
     for (uint32_t i = 0; i < 256; ++i) lut[i] = float(t[i] & 0xFFFFFF);
   }
   // CONFIG0 bit 27 "Clamp highlights" (3dbrew), the secondary colour's alone (§4).
-  if (secondary && (g.reg(0x1C3) & 0x08000000u) != 0) shape |= kLitClamp;
+  const uint32_t c0 = g.reg(0x1C3);
+  if (secondary && (c0 & 0x08000000u) != 0) shape |= kLitClamp;
+  // CONFIG0 bits 28-29 "Bump mode" 1, bits 22-23 "Bump map texture unit", bit 30 "Recalculate
+  // bump vectors (0 = Enable)" (3dbrew; ORACLE-NOTE: docs/oracle/fragment-lighting.md §6). The
+  // normal serves both colours.
+  if ((c0 >> 28 & 3) == 1) {
+    shape |= kLitBump | (c0 >> 22 & 3) << kLitBumpUnitShift;
+    if ((c0 & 0x40000000u) == 0) shape |= kLitRenorm;
+  }
   return shape;
 }
 
@@ -363,12 +377,35 @@ float lighting_lut_at(const float lut[256], bool abs, float x) {
 // its input (0 N . H^, 1 V^ . H^, 2 N . V^, 3 L . N: LUTINPUT_SELECT "0h = N . H", "1h = V . H",
 // "2h = N . V", "3h = L . N", gbatek), or 1.0 unscaled where the table is not used. The secondary
 // colour is the clamp of the sum over the lights, "no ambient"; its alpha 1.0.
+//
+// The normal with a normal map (bump mode 1; ORACLE-NOTE: docs/oracle/fragment-lighting.md §1,
+// §6): the texel's p = 2 c - 1 per channel (c the 8-bit channel / 255) is the surface-local
+// normal, its z replaced by sqrt(max(0, 1 - p.x^2 - p.y^2)) where kLitRenorm (CONFIG0 bit 30
+// clear), else used as sampled, not normalized; then rotated by the normalized quaternion,
+// v' = q v q* = v + 2 u x (u x v + w v) with u = (x, y, z), which for v = (0, 0, 1) is
+// lighting_normal()'s formula. The quaternion's own normal is not used then.
 void lighting_colours(uint32_t shape, const float ambient[4],
                       const float light[2 * kMaxLights][4], const float spec[2 * kMaxLights][4],
                       const float lut[256], const float quat[4], const float view[3],
-                      float primary[4], float secondary[4]) {
+                      const float bump[3], float primary[4], float secondary[4]) {
   float n[3];
-  lighting_normal(quat, n);
+  if ((shape & kLitBump) != 0) {
+    float p[3] = {2 * bump[0] - 1, 2 * bump[1] - 1, 2 * bump[2] - 1};
+    if ((shape & kLitRenorm) != 0) {
+      const float zz = 1 - p[0] * p[0] - p[1] * p[1];
+      p[2] = zz > 0 ? sqrtf(zz) : 0;
+    }
+    const float l = quat[0] * quat[0] + quat[1] * quat[1] + quat[2] * quat[2] + quat[3] * quat[3];
+    const float r = l > 0 ? 1.0f / sqrtf(l) : 0.0f;
+    const float u[3] = {quat[0] * r, quat[1] * r, quat[2] * r}, w = quat[3] * r;
+    const float a[3] = {u[1] * p[2] - u[2] * p[1] + w * p[0], u[2] * p[0] - u[0] * p[2] + w * p[1],
+                        u[0] * p[1] - u[1] * p[0] + w * p[2]};  // u x p + w p
+    n[0] = p[0] + 2 * (u[1] * a[2] - u[2] * a[1]);
+    n[1] = p[1] + 2 * (u[2] * a[0] - u[0] * a[2]);
+    n[2] = p[2] + 2 * (u[0] * a[1] - u[1] * a[0]);
+  } else {
+    lighting_normal(quat, n);
+  }
   float v[3] = {0, 0, 0};
   if (lit_needs_view(shape)) {
     const float vv = view[0] * view[0] + view[1] * view[1] + view[2] * view[2];
@@ -410,8 +447,8 @@ void lighting_colours(uint32_t shape, const float ambient[4],
 void lighting_fragment(const float ambient[4], const float light[2 * kMaxLights][4],
                        const float quat[4], float out[4]) {
   float spec[2 * kMaxLights][4] = {}, lut[256] = {}, none[4];
-  const float view[3] = {0, 0, 0};
-  lighting_colours(kLitPrimary, ambient, light, spec, lut, quat, view, out, none);
+  const float view[3] = {0, 0, 0}, bump[3] = {0, 0, 0};
+  lighting_colours(kLitPrimary, ambient, light, spec, lut, quat, view, bump, out, none);
 }
 
 }  // namespace pica

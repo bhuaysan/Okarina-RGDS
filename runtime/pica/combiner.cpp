@@ -216,6 +216,9 @@ uint32_t combiner_config(const Gpu& g, Combiner* c) {
             c->lit = true;
             c->lit_shape = lighting_setup(g, reads[0], reads[1], c->lit_primary, c->lit_light,
                                           c->lit_spec, c->lit_lut);
+            // A normal map is read like a stage's texture source: its unit is sampled.
+            if (c->lit_shape & kLitBump)
+              c->sources |= 1u << (kSrcTexture0 + lit_bump_unit(c->lit_shape));
           }
           c->sources |= 1u << v;
           continue;
@@ -403,6 +406,11 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
         "    q *= ql > 0.0 ? inversesqrt(ql) : 0.0;\n"
         "    vec3 n = vec3(2.0 * (q.x * q.z + q.y * q.w), 2.0 * (q.y * q.z - q.x * q.w),\n"
         "                  q.z * q.z + q.w * q.w - q.x * q.x - q.y * q.y);\n");
+    if (shape & kLitBump) {  // the normal map's texel rotated instead (lighting_colours())
+      put(t, "    vec3 p = 2.0 * pica_tex%u.rgb - 1.0;\n", lit_bump_unit(shape));
+      if (shape & kLitRenorm) put(t, "    p.z = sqrt(max(0.0, 1.0 - p.x * p.x - p.y * p.y));\n");
+      put(t, "    n = p + 2.0 * cross(q.xyz, cross(q.xyz, p) + q.w * p);\n");
+    }
     const bool view = lit_needs_view(shape);
     if (view) {
       put(t, "    vec3 pv = vec3(");

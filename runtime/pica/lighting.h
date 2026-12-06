@@ -39,7 +39,8 @@ constexpr uint32_t kMaxLights = 8;
 // source 2 is; kLitD0, the D0 table is used (else it reads 1.0), its input selector (0-3) in
 // bits kLitSelShift, kLitAbs its abs flag on (unsigned indexing), its scale code in bits
 // kLitScaleShift (0-3, 6, 7); kLitClamp, clamp highlights; kLitGeometric, some light's
-// geometric factor is on.
+// geometric factor is on; kLitBump, the normal from a normal map (bump mode 1) of the texture
+// unit in bits kLitBumpUnitShift (0-2), kLitRenorm its z recomputed (CONFIG0 bit 30 clear).
 enum : uint32_t {
   kLitPrimary = 1u << 0,
   kLitSecondary = 1u << 1,
@@ -49,8 +50,12 @@ enum : uint32_t {
   kLitScaleShift = 7,
   kLitClamp = 1u << 10,
   kLitGeometric = 1u << 11,
+  kLitBump = 1u << 12,
+  kLitBumpUnitShift = 13,
+  kLitRenorm = 1u << 15,
 };
 constexpr uint32_t lit_selector(uint32_t shape) { return shape >> kLitSelShift & 7; }
+constexpr uint32_t lit_bump_unit(uint32_t shape) { return shape >> kLitBumpUnitShift & 3; }
 // The D0 table's output scale for the scale code of `shape` (GPUREG_LIGHTING_LUTINPUT_SCALE "0h
 // = 1x, 1h = 2x, 2h = 4x, 3h = 8x, 6h = 0.25x, 7h = 0.5x", gbatek; 4 and 5 stop, lighting_check()).
 float lit_scale(uint32_t shape);
@@ -66,8 +71,8 @@ constexpr bool lit_needs_view(uint32_t shape) {
 // as the global ambient colour plus, per enabled light, its ambient colour and, for a
 // directional light, its diffuse colour times the one-sided diffuse factor; the secondary colour
 // as, per directional light, specular0 times D0 (or 1.0) plus specular1, each with its geometric
-// factor when on, under clamp highlights when on; the normal from the quaternion
-// (lighting_colours()); nothing else that could change either enabled. Returns kNumRegs, else
+// factor when on, under clamp highlights when on; the normal from the quaternion, or from a
+// normal map's texel rotated by it (lighting_colours()); nothing else that could change either enabled. Returns kNumRegs, else
 // the register to stop at with `*why` its reason (a static string, put after the register's name
 // in the STOP line), or nullptr for a bit or value the pages do not list. Called only for a draw
 // with lighting on whose combiner reads source 1 or 2.
@@ -85,13 +90,14 @@ uint32_t lighting_setup(const Gpu& gpu, bool primary, bool secondary, float ambi
 
 // One fragment's colours from lighting_setup()'s results and the fragment's interpolated inputs:
 // `quat` the quaternion (x, y, z, w as the vertex outputs carry it), `view` the view vector
-// (read where lit_needs_view()). `primary`: the ambient plus each light's diffuse colour times
+// (read where lit_needs_view()), `bump` the bump unit's texel (R, G, B in 0..1; read where
+// kLitBump). `primary`: the ambient plus each light's diffuse colour times
 // max(L . N, 0), clamped to 1.0, A 1.0; `secondary` (where kLitSecondary): the sum of each
 // light's specular terms, clamped, A 1.0. The reference evaluator of combiner_glsl()'s lighting.
 void lighting_colours(uint32_t shape, const float ambient[4],
                       const float light[2 * kMaxLights][4], const float spec[2 * kMaxLights][4],
                       const float lut[256], const float quat[4], const float view[3],
-                      float primary[4], float secondary[4]);
+                      const float bump[3], float primary[4], float secondary[4]);
 
 // lighting_colours()'s primary colour alone.
 void lighting_fragment(const float ambient[4], const float light[2 * kMaxLights][4],

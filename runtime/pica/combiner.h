@@ -43,7 +43,8 @@ struct TevStage {
 };
 struct Combiner {
   TevStage stage[6];
-  uint32_t sources;       // bit N: some stage's combine reads source value N
+  uint32_t sources;       // bit N: some stage's combine reads source value N (the lighting's
+                          // normal map's texture unit counts as read, combiner_config())
   float constant[6][4];   // GPUREG_TEXENVi_COLOR as R, G, B, A in 0..1
   // Round 145: the combiner buffer (source 13). GPUREG_TEXENV_UPDATE_BUFFER bits 8-11 ([0]) and
   // 12-15 ([1]) as bits 0-3: bit k set, stage k+1's RGB (alpha) buffer input is Previous, else

@@ -9,7 +9,7 @@
 // clamped (lighting_fragment()), each term pinned by hand, and through combiner_run(). A read of
 // source 2 (the secondary colour): what stops for it, the lights and the D0 table it hands on,
 // one table lookup (lighting_lut_at()) and the secondary colour per fragment
-// (lighting_colours()), by hand. The base setup is a draw of the game's kind (two directional
+// (lighting_colours()), by hand; the normal map's settings. The base setup is a draw of the game's kind (two directional
 // lights, ambient only, every lookup table off), not the game's values.
 #include <math.h>
 
@@ -68,7 +68,7 @@ int main() {
   static const char kUnlisted[] = "has a bit or value the pages do not list";
   static const char kShadow[] = "enables shadow: not implemented";
   static const char kFresnel[] = "selects fresnel: not implemented";
-  static const char kBump[] = "enables bump mapping: not implemented";
+  static const char kTangent[] = "selects a tangent map: not implemented";
   static const char kLightShadow[] = "enables a light's shadow: not implemented";
   static const char kSpot[] = "enables a spot light: not implemented";
   static const char kAtten[] = "enables distance attenuation: not implemented";
@@ -96,9 +96,13 @@ int main() {
       {0x1C3, kConfig0 | 1u << 24, 0x1C3, kShadow},       // shadow map unit 1
       {0x1C3, kConfig0 | 1u << 2, 0x1C3, kFresnel},       // fresnel primary alpha
       {0x1C3, kConfig0 | 2u << 2, 0x1C3, kFresnel},       // fresnel secondary alpha
-      {0x1C3, kConfig0 | 1u << 28, 0x1C3, kBump},         // bump mode 1
-      {0x1C3, kConfig0 | 1u << 22, 0x1C3, kBump},         // bump map unit 1
-      {0x1C3, kConfig0 | 1u << 30, 0x1C3, kBump},         // recalculate bump vectors off
+      {0x1C3, kConfig0 | 1u << 28, pica::kNumRegs, kPrimary},  // bump mode 1, unit 0
+      {0x1C3, kConfig0 | 5u << 28 | 2u << 22, pica::kNumRegs, kPrimary},  // unit 2, bit 30
+      {0x1C3, kConfig0 | 1u << 28 | 3u << 22, 0x1C3, kUnlisted},  // bump map unit 3
+      {0x1C3, kConfig0 | 2u << 28, 0x1C3, kTangent},       // bump mode 2
+      {0x1C3, kConfig0 | 3u << 28, 0x1C3, kUnlisted},      // bump mode 3
+      {0x1C3, kConfig0 | 3u << 22, pica::kNumRegs, kPrimary},  // unit bits under mode 0
+      {0x1C3, kConfig0 | 1u << 30, pica::kNumRegs, kPrimary},  // bit 30 under mode 0
       {0x1C3, kConfig0 | 1u << 27, pica::kNumRegs, kPrimary},  // clamp highlights: source 2
       {0x1C3, 0x80000500, 0x1C3, kUnlisted},              // bits 8-11 not 0x4
       {0x1C3, 0x00000400, 0x1C3, kUnlisted},              // bit 31 not 0x1
@@ -288,6 +292,28 @@ int main() {
     CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && !pica::lit_needs_view(c.lit_shape));
     set(g, 0x1D1, 2);
     CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && pica::lit_needs_view(c.lit_shape));
+  }
+  // The normal map in the shape (lighting_setup()) and its unit among the sources read
+  // (combiner_config()): mode 1, unit 1, bit 30 clear (z recomputed) or set; under mode 0 none.
+  {
+    const struct {
+      uint32_t config0, shape, unit_bit;
+    } maps[] = {
+        {kConfig0 | 1u << 28 | 1u << 22, pica::kLitBump | 1u << pica::kLitBumpUnitShift |
+                                             pica::kLitRenorm, 1u << pica::kSrcTexture1},
+        {kConfig0 | 5u << 28 | 2u << 22, pica::kLitBump | 2u << pica::kLitBumpUnitShift,
+         1u << pica::kSrcTexture2},
+        {kConfig0 | 4u << 28 | 3u << 22, 0, 0},
+    };
+    for (const auto& m : maps) {
+      pica::Gpu g;
+      base(g);
+      set(g, 0x1C3, m.config0);
+      pica::Combiner c;
+      CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && c.lit);
+      CHECK(c.lit_shape == (pica::kLitPrimary | m.shape));
+      CHECK((c.sources & (1u << pica::kSrcTexture1 | 1u << pica::kSrcTexture2)) == m.unit_bit);
+    }
   }
   // One lookup (lighting_lut_at()), entries we wrote: entry e's value 16 e, delta 8 (the
   // identity under unsigned indexing: value e / 256, delta 1 / 256); entry 3 a negative delta
