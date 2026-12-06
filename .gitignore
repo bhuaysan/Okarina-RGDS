@@ -2,6 +2,8 @@
 # Drop folder for the owner's own dumps; ignore it whole so a renamed or
 # extension-less file cannot slip in on the extension rule alone.
 ROMFILE/
+# The owner's own 3DS save files (game data from a console, never in git).
+Savefiles/
 *.cci
 *.3ds
 *.cia

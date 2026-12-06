@@ -53,7 +53,17 @@ struct Fake {
   std::atomic<bool>* stop_at_half = nullptr;
   int sleep_us = 0;
   int phase_ms = 0;  // driver() and make_list() take this long (so that a watcher sees them)
+  // The phase each callback ran in, read from the Progress it was given: deterministic, where a
+  // polling watcher can miss a short phase under load (t_shader_prep failed 1 in 200 alone).
+  Progress* p = nullptr;
+  std::atomic<bool> ran_in[kDone + 1];
+  void note() {
+    if (p == nullptr) return;
+    const uint32_t ph = p->phase.load();
+    if (ph <= kDone) ran_in[ph].store(true);
+  }
   Fake() {
+    for (auto& b : ran_in) b.store(false);
     for (auto& r : runs) r.store(0);
     for (auto& w : per_worker) w.store(0);
   }
@@ -66,6 +76,7 @@ void nap_ms(int ms) {
 
 bool driver(void* ctx, char* r, size_t rs, char* v, size_t vs, char* err, size_t es) {
   Fake& f = *static_cast<Fake*>(ctx);
+  f.note();
   nap_ms(f.phase_ms);
   if (!f.driver_ok) return snprintf(err, es, "no EGL context"), false;
   snprintf(r, rs, "%s", f.renderer);
@@ -75,6 +86,7 @@ bool driver(void* ctx, char* r, size_t rs, char* v, size_t vs, char* err, size_t
 bool make_list(void* ctx, uint32_t* jobs, uint32_t* undecoded, char* err, size_t es) {
   Fake& f = *static_cast<Fake*>(ctx);
   ++f.lists;
+  f.note();
   nap_ms(f.phase_ms);
   if (!f.list_ok) return snprintf(err, es, "no CmbVShader.shbin in the RomFS"), false;
   *jobs = f.jobs, *undecoded = f.undecoded;
@@ -89,6 +101,7 @@ bool begin(void* ctx, int w) {
 bool job(void* ctx, int w, uint32_t i) {
   Fake& f = *static_cast<Fake*>(ctx);
   if (f.order.fetch_add(1) == 0) f.first_job = i;
+  f.note();
   if (i < kMaxJobs) f.runs[i].fetch_add(1);
   f.per_worker[w].fetch_add(1);
   // The stop comes as the half-way job starts: every thread then takes at most the one job it
@@ -212,17 +225,13 @@ int main(int argc, char** argv) {
   {
     Fake f;
     Progress p;
-    Watch w;
-    w.p = &p;
-    pthread_create(&w.t, nullptr, Watch::run, &w);
-    f.sleep_us = 50;
-    f.phase_ms = 50;
+    f.p = &p;
     Outcome o = prepare(stamp, 3, kThreads, io_of(f), &p, nullptr);
-    w.quit.store(true);
-    pthread_join(w.t, nullptr);
     CHECK(o.result == kComplete && o.jobs == 1036 && o.ran == 1036 && o.failed == 0);
     CHECK(f.lists == 1 && p.phase.load() == kDone && p.done.load() == 1036);
-    CHECK(w.seen[kCheck] && w.seen[kList] && w.seen[kLink] && w.seen[kDone]);
+    // The driver ran in check, the list in list, every job in link; nothing in another phase.
+    CHECK(f.ran_in[kCheck].load() && f.ran_in[kList].load() && f.ran_in[kLink].load());
+    CHECK(!f.ran_in[kIdle].load() && !f.ran_in[kDone].load());
     char buf[1400], want[1200];
     stamp_text(want, sizeof want, 3, f.renderer, f.version, 1036);
     CHECK(stamp_read(stamp, buf, sizeof buf) && strcmp(buf, want) == 0);
