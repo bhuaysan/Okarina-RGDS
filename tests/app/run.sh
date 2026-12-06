@@ -119,6 +119,18 @@ else
   echo "FAIL: t_ontime (exit $tot):"; sed 's/^/      /' "$FIX/t_ontime.txt" | tail -n 12; fail=1
 fi
 
+# --- ROADMAP item 141 slice 2: the program list linked before play (tests/app/t_shader_prep.cpp
+# over app/jni/shader_prep.h, stand-in driver, list and links)
+SP=$FIX/shader-prep; rm -rf "$SP"; mkdir -p "$SP"
+set +e
+timeout -s KILL 60 "$BUILD/app/t_shader_prep" "$SP" >"$FIX/t_shader_prep.txt" 2>&1; tsp=$?
+set -e
+if [ "$tsp" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_shader_prep.txt")" = "PASS shader_prep" ]; then
+  echo "ok:   the links before play: the stamp names versionCode, GL_RENDERER and GL_VERSION (any change relinks, a match makes no list and shows no screen), written only for a whole list whose every program linked (undecoded materials, a failed link, a stop, no driver or no list: none); 4 threads take each job once, job 0 first (t_shader_prep)"
+else
+  echo "FAIL: t_shader_prep (exit $tsp):"; sed 's/^/      /' "$FIX/t_shader_prep.txt" | tail -n 12; fail=1
+fi
+
 # --- round 149 (ROADMAP item 103): the app's blit on the host's GLES 3.2 (tests/app/g_blit.cpp
 # over app/jni/blit.h): the placement, and every pixel at 1.6x and 2.0x (sharp, ROADMAP H10).
 set +e

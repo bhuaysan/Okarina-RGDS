@@ -217,6 +217,14 @@ target_compile_options(app_g_blit PRIVATE -Wall -Wextra -Werror -fno-exceptions 
 set_target_properties(app_g_blit PROPERTIES OUTPUT_NAME g_blit
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 
+# Item 141 slice 2: the stamp, the link pool and the first start's order (app/jni/shader_prep.h).
+add_executable(app_t_shader_prep tests/app/t_shader_prep.cpp)
+target_include_directories(app_t_shader_prep PRIVATE app/jni)
+target_compile_options(app_t_shader_prep PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+target_link_libraries(app_t_shader_prep PRIVATE pthread)
+set_target_properties(app_t_shader_prep PROPERTIES OUTPUT_NAME t_shader_prep
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
 # The touch mapping (app/jni/input.h touch_pixel, round 149), as build/app/t_touch.
 add_executable(app_t_touch tests/app/t_touch.cpp)
 target_include_directories(app_t_touch PRIVATE app/jni)
