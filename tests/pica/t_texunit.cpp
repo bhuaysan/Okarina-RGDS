@@ -63,6 +63,17 @@ int main() {
     CHECK(!t.mag_linear && !t.min_linear && !t.mip_linear && t.levels == 1 && t.bias == 0.0f);
     CHECK(t.wrap_s == pica::kWrapMirror && t.wrap_t == pica::kWrapEdge && t.addr == 0x2090EC80);
     CHECK(t.bytes == 128 * 256 * 2);
+    // Wraps 6 and 7 are repeat, S and T each by its own field (ORACLE-NOTE:
+    // docs/oracle/texture-wrap-and-dot3.md, section 2): the game's 0x00007700 (S = T = 7), then
+    // S 6 with T mirrored, S mirrored with T 7.
+    const uint32_t wraps[3][3] = {{0x00007700, pica::kWrapRepeat, pica::kWrapRepeat},
+                                  {0x00006300, pica::kWrapRepeat, pica::kWrapMirror},
+                                  {0x00003700, pica::kWrapMirror, pica::kWrapRepeat}};
+    for (const auto& w : wraps) {
+      put(g, pica::texunit_reg(n, 2), w[0]);
+      CHECK(pica::texunit_config(g, n, &t) == pica::kNumRegs);
+      CHECK(t.wrap_s == w[1] && t.wrap_t == w[2]);
+    }
   }
 
   // The game's A4 setup after START (round 083, frame 752 of the recording with START at frame
@@ -153,7 +164,10 @@ int main() {
         {0x092, 2048u << 16 | 256, 0x092},  // bit 27, beyond the width
         {0x092, 128u << 16 | 0x0900, 0x092},  // bit 11
         {0x093, 0x01002126, 0x093},  // wrap T clamp to border
-        {0x093, 0x01004226, 0x093},  // wrap S 4, not listed
+        {0x093, 0x01004226, 0x093},  // wrap S 4: low side repeat, high side edge (the note)
+        {0x093, 0x01002526, 0x093},  // wrap T 5: low side repeat, high side border
+        {0x093, 0x01005226, 0x093},  // wrap S 5
+        {0x093, 0x01002426, 0x093},  // wrap T 4
         {0x093, 0x01102226, 0x093},  // bit 20: shadow on unit 0, unknown on 1
         {0x093, 0x11002226, 0x093},  // bit 28: the type (2D is 0)
         {0x093, 0x01002206, 0x093},  // the ETC1 field 0 for an ETC1 texture

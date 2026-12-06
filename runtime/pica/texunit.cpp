@@ -41,8 +41,14 @@ uint32_t texunit_config(const Gpu& g, uint32_t n, TexUnit* t) {
   if ((dim & 0xF800F800u) != 0 || texture_bytes(t->format, t->width, t->height) == 0)
     return texunit_reg(n, 1);
   // PARAM: only the filters, the ETC1 field, the wraps and the mipmap filter may be set.
-  t->wrap_t = uint8_t(param >> 8 & 7);
-  t->wrap_s = uint8_t(param >> 12 & 7);
+  // The wraps are 3-bit fields; 6 and 7 are repeat on both sides of both axes, S and T each by its
+  // own field (ORACLE-NOTE: docs/oracle/texture-wrap-and-dot3.md, sections 1 and 2; the pages list
+  // 0-3 only). 1 (clamp to border) stops, and so do 4 and 5, whose low side repeats and high side
+  // clamps (to the edge, to the border colour), with their filtering at that edge unknown (the
+  // note's section 4); the game draws with 7 on both axes (TEXUNIT0_PARAM 0x00007700).
+  const auto wrap = [](uint32_t w) { return uint8_t(w >= 6 ? uint32_t(kWrapRepeat) : w); };
+  t->wrap_t = wrap(param >> 8 & 7);
+  t->wrap_s = wrap(param >> 12 & 7);
   const uint32_t etc1 = param >> 4 & 3;
   if ((param & ~0x01007736u) != 0 || (etc1 != (t->format == kTexETC1 ? 2u : 0u)) ||
       t->wrap_s == 1 || t->wrap_s > 3 || t->wrap_t == 1 || t->wrap_t > 3)
