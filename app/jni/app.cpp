@@ -63,6 +63,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
+#include <new>
 
 #include "../../runtime/shared/boundary.h"
 #include "apk_romfs.h"
@@ -82,6 +83,7 @@
 #include "pipeline.h"
 #include "profile.h"
 #include "replay.h"
+#include "shaderlist.h"
 #include "targets.h"
 
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "OOT3D", __VA_ARGS__)
@@ -2019,6 +2021,72 @@ bool record_begin(const char* save, char* dir, size_t dir_size) {
   return true;
 }
 
+// ROADMAP item 141, slice 1: the program list (runtime/pica/replay/shaderlist.h) made from the
+// run's RomFS and logged, "shader list: <N> programs from <m> materials in <t> ms"; nothing is
+// linked yet. Once per process, on its own detached thread at nice 10, so that the guest's start
+// does not wait for it: the time is the thread's wall time beside the guest's start. `spec` is
+// the --romfs argument, "<path>:<offset>:<size>" (apk_romfs.h, game_romfs.h; decimal or 0x hex).
+void* shader_list_thread(void* arg) {
+  char* spec = static_cast<char*>(arg);
+  setpriority(PRIO_PROCESS, id_t(gettid()), 10);
+  shaderlist::RomFs fs = {-1, 0, 0};
+  char* b = strrchr(spec, ':');
+  char* a = nullptr;
+  if (b != nullptr) *b = 0, a = strrchr(spec, ':');
+  char err[256] = "";
+  if (a != nullptr) {
+    *a = 0;
+    fs.base = strtoull(a + 1, nullptr, 0);
+    fs.size = strtoull(b + 1, nullptr, 0);
+    fs.fd = open(spec, O_RDONLY | O_CLOEXEC);
+  }
+  shaderlist::List* list = new (std::nothrow) shaderlist::List;
+  const uint64_t t0 = now_ns();
+  if (fs.fd < 0 || fs.size == 0) {
+    LOG("shader list: FAIL the RomFS \"%s\" cannot be opened", spec);
+  } else if (list == nullptr) {
+    LOG("shader list: FAIL no memory");
+  } else if (!list->make(fs, err, sizeof err)) {
+    LOG("shader list: FAIL %s", err);
+  } else {
+    const double ms = double(now_ns() - t0) / 1e6;
+    const shaderlist::Counts& c = list->counts();
+    LOG("shader list: %u programs from %u materials in %.0f ms", list->size(), c.rows, ms);
+    LOG("shader list: %u count programs, vertex %016llx, %u of %u variants make none, %u "
+        "materials undecoded, %u texture texts", list->count_programs(),
+        (unsigned long long)list->vertex().glsl_hash,
+        [&] {
+          uint32_t n = 0;
+          for (int s = 0; s < shaderlist::kSkips; ++s) n += list->skipped(shaderlist::Skip(s));
+          return n;
+        }(),
+        list->variants(), c.undecoded_rows, list->texts());
+  }
+  if (fs.fd >= 0) close(fs.fd);
+  delete list;
+  free(spec);
+  return nullptr;
+}
+
+void shader_list_start(const char* romfs) {
+  static std::atomic<bool> started{false};
+  if (started.exchange(true)) return;
+  char* spec = strdup(romfs);
+  pthread_attr_t attr;
+  pthread_t t;
+  if (spec == nullptr || pthread_attr_init(&attr) != 0) {
+    free(spec);
+    LOG("shader list: FAIL no thread");
+    return;
+  }
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  if (pthread_create(&t, &attr, shader_list_thread, spec) != 0) {
+    free(spec);
+    LOG("shader list: FAIL no thread");
+  }
+  pthread_attr_destroy(&attr);
+}
+
 void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint program,
           GLuint vao, GpuTimer& gpu_timer, DisplayClock& clock) {
   char path[1200], guest[1200], image[1300], frames[32], save[1300], log[1200], romfs[1300];
@@ -2216,6 +2284,8 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     LOG("the run ended before its guest was started");
     return end(r, g_quit_why.load());
   }
+  // Item 141: before run_nice and run_cores, so that the list's thread takes neither.
+  if (has_romfs) shader_list_start(romfs);
   pid_t& child = r.child;
   run_nice(r, true);  // round 155: before the spawn, so that the guest inherits it
   run_cores(r, true);  // round 155, lever (ii)

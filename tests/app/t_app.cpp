@@ -2122,6 +2122,13 @@ int main(int argc, char** argv) {
       const char* g = fake::log_wait("guest started:", 5000, from);
       check(g != nullptr && strstr(g, spec) != nullptr, "the guest started line lacks the spec");
       check(fake::log_wait("END ok: frames read 5,", 5000, from) != nullptr, "no END ok");
+      // Item 141: the program list is made from the run's RomFS and its line logged (here no
+      // romfs.bin exists: a FAIL naming the spec's file; the device makes the list).
+      char want[1400];
+      snprintf(want, sizeof want, "shader list: FAIL the RomFS \"%s/game/romfs.bin\" cannot be opened",
+               g_files);
+      const char* sl = fake::log_wait("shader list:", 5000, from);
+      check(sl != nullptr && strstr(sl, want) != nullptr, "no shader list line for the RomFS");
       stop();
       const char* text = slurp(log);
       char line[1400];
