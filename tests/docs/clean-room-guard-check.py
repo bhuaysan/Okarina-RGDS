@@ -64,6 +64,8 @@ cases = [
     (REFUSED, W, "Grep", {"pattern": "foo", "path": "build"}, root),
     (REFUSED, W, "Glob", {"pattern": "build/**/*.log"}, root),
     (REFUSED, W, "Glob", {"pattern": "**/*.cpp"}, root),
+    (REFUSED, W, "Glob", {"pattern": f"{root}/build/**/*.log"}, other),
+    (REFUSED, W, "Glob", {"pattern": f"{root}/build/*/*/*.cpp"}, root),
     (REFUSED, W, "Glob", {"pattern": "*/*/*/*.cpp"}, root),
     (REFUSED, W, "Bash", {"command": "ls"}, tree),
     (REFUSED, W, "Bash", {"command": "ls build/*"}, root),
@@ -89,6 +91,10 @@ cases = [
     (PASSES, W, "Glob", {"pattern": "build/*.log"}, root),
     (PASSES, W, "Glob", {"pattern": "build/accept*/**"}, root),
     (PASSES, W, "Glob", {"pattern": "**/*.cpp"}, other),
+    (PASSES, W, "Glob", {"pattern": f"{root}/runtime/**/*.cpp"}, other),
+    (PASSES, W, "Bash", {"command": "cat > m.txt <<'END-MSG'\ngrep -rn TODO .\nEND-MSG\ncat <<A <<B\ntree\nA\nfind .\nB"}, root),
+    # 3000 lines of C++ in one command: the hook's timeout in settings.json is 5 s
+    (PASSES, W, "Bash", {"command": "cat > a.cpp <<'EOF'\n" + "out << a << b << c << d;\n" * 3000 + "EOF"}, root),
     (PASSES, W, "Bash", {"command": "cd runtime && grep -rn foo ."}, root),
     (PASSES, W, "Bash", {"command": "ls build/acc*; ls -d build/*/ | head; du -sh build/*/"}, root),
     (REFUSED, W, "Bash", {"command": "ls -d build/*/*"}, root),
@@ -119,7 +125,8 @@ for want, agent, tool, tool_input, cwd in cases:
     event = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input, "cwd": cwd}
     if agent:
         event["agent_type"] = agent
-    run = subprocess.run([sys.executable, HOOK], input=json.dumps(event), capture_output=True, text=True)
+    run = subprocess.run([sys.executable, HOOK], input=json.dumps(event), capture_output=True, text=True,
+                         timeout=wired[0].get("timeout", 5))
     said = "clean-room-guard: refused" in run.stderr
     if run.returncode != want or said != (want == REFUSED):
         bad.append(f"{agent or 'main'} {tool} {json.dumps(tool_input)[:90]}: exit {run.returncode}, want {want}"
