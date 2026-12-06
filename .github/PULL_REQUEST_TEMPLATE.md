@@ -19,9 +19,11 @@ Perf row added to `docs/perf.md`? yes / no / n-a
       (guard passes locally: `sh tools/guard-repo.sh`)
 - [ ] No other 3DS recompilation/decompilation project was used as a source
       (AGENTS.md §1) — documentation references only: <!-- list them -->
-- [ ] `docs/hle-services.md` updated for any service touched
+- [ ] For any service touched: `docs/hle-services.md` updated, and the status line at its handler
+      (`python3 tools/hle-status.py`)
 - [ ] Correctness verified by a test or an on-device run, described above
-- [ ] Touches `runtime/pica/**`? reviewed by `perf-verifier`
+- [ ] A seam (AGENTS.md "Roles and terms")? `Claims:` in its commit, the falsifier's verdict in the
+      merge commit; for `runtime/pica/**` that check includes performance (AGENTS.md §5)
 - [ ] No `-ffast-math`, no exceptions/RTTI in `runtime/`, no raw guest pointers
 
 ## Risk
