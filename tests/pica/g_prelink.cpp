@@ -123,6 +123,17 @@ int main() {
   CHECK(fshader::prelink(false, "#version 310 es\nnot glsl\n") == fshader::Prelinked::kFailed);
   CHECK(fshader::prelink(true, "#version 310 es\nnot glsl\n") == fshader::Prelinked::kFailed);
   CHECK(files(dir) == 2);
+  // A source that links but whose binary cannot be saved (the directory is gone): failed, not
+  // linked, so that shader_prep never stamps a list whose files are missing.
+  {
+    char gone[1200];
+    snprintf(gone, sizeof gone, "%s/gone", dir);
+    fshader::set_binary_dir(gone);
+    CHECK(fshader::prelink(false, fs2) == fshader::Prelinked::kFailed);
+    CHECK(fshader::prelink(true, vs) == fshader::Prelinked::kFailed);
+    fshader::set_binary_dir(dir);
+    CHECK(files(dir) == 2);
+  }
   // The draw in a new run: both programs from the files prelink wrote, no compile, no new file,
   // nothing logged.
   Got a = lookup(g, 1);
