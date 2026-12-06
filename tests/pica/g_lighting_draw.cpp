@@ -250,6 +250,24 @@ int main() {
        {{0x143, 0}, {0x153, 0}, {0x142, 0x0FF3FCFF}, {0x144, 0x3C00}, {0x145, 0}},
        {38, 48, 58, 0x70},
        {0.3f / k, 0, k, 0}},
+      // q = (s, 0, 0, s), 90 degrees about x: N = (0, -1, 0) by q v q*. White from (0, 0, 1)
+      // adds nothing (N . L = 0; an N with z = x^2 + y^2 + ... would add the texel): the global
+      // 0x10 each, 4.02, 5.02, 6.02. White from (0, -1, 0) (Y -1.0, Z 0): the texel itself (the
+      // sign of the x w term in N's y; with + it would be black).
+      {"about x: nothing from (0, 0, 1)",
+       {{0x143, 0}, {0x153, 0}, {0x1C0, 0x01004010}, {0x142, 0x0FF3FCFF}},
+       {4, 5, 6, 0x70},
+       {s, 0, 0, s}},
+      {"about x: the texel from (0, -1, 0)",
+       {{0x143, 0}, {0x153, 0}, {0x142, 0x0FF3FCFF}, {0x144, 0xBC000000}, {0x145, 0}},
+       {0x40, 0x50, 0x60, 0x70},
+       {s, 0, 0, s}},
+      // q = (0, s, 0, s): N = (1, 0, 0), so white from (0, 0, 1) adds nothing (the y^2 term of
+      // N's z): the global 0x10 each.
+      {"about y: nothing from (0, 0, 1)",
+       {{0x143, 0}, {0x153, 0}, {0x1C0, 0x01004010}, {0x142, 0x0FF3FCFF}},
+       {4, 5, 6, 0x70},
+       {0, s, 0, s}},
       // Not unit (0, 0, 2, 0): normalized, the head-on case's pixel.
       {"a quaternion not unit", {{0x143, 0}, {0x153, 0}, {0x142, 0x08010020}},
        {32, 20, 12, 0x70},
@@ -285,6 +303,50 @@ int main() {
                     all(k.want[0], k.want[1], k.want[2], k.want[3]);
     if (!ok) printf("case: %s\n", k.what);
     CHECK(ok);
+  }
+  // All eight lights (NUM_LIGHTS 7, PERMUTATION 0x76543210), each directional towards (0, 0, 1),
+  // ambient 0: lights 0-6 diffuse R 0x10 each, light 7 diffuse B 0x40. Every one counts: R
+  // 0x70, G 0, B 0x40, x 0x40, 0x50, 0x60 / 0xFF = 28.1, 0, 24.1.
+  {
+    plain();
+    pica::Gpu g;
+    setup(g, p, true);
+    put(g, 0x1C2, 7);
+    put(g, 0x1D9, 0x76543210);
+    for (uint32_t id = 0; id < 8; ++id) {
+      put(g, pica::light_reg(id) + 2, id < 7 ? 0x01000000u : 0x40u);
+      put(g, pica::light_reg(id) + 3, 0);
+      put(g, pica::light_reg(id) + 9, 1);
+      put(g, pica::light_reg(id) + 5, 0x3C00);
+    }
+    go(g);
+    const bool ok = g.status().stop == pica::Stop::kNone && all(28, 0, 24, 0x70);
+    if (!ok) printf("case: eight diffuse lights\n");
+    CHECK(ok);
+  }
+  // The same stages, vertex program and outputs twice in one pipeline, the quaternion's
+  // components in o3 mapped otherwise the second time (x, y, z, w to semantics 7, 4, 5, 6, so
+  // that c0's (0, 0, 1, 0) is q = (0, 1, 0, 0) and N = (0, 0, -1)): the second program reads
+  // the quaternion where its map puts it, not where the first's did (fshader::Cache's key).
+  // White from (0, 0, 1) over the global 0x10: the texel, then the global alone (4, 5, 6).
+  {
+    targets::Targets tg3(vram);
+    pipeline::Pipeline p3(tg3, vram, fcram);
+    const uint32_t other[4] = {kMap[0], kMap[1], kMap[2], 0x06050407};
+    for (uint32_t n = 0; n < 2; ++n) {
+      pica::Gpu g;
+      setup(g, p3, true);
+      if (n == 1) config(g, 0, 0, 4, other);
+      put(g, 0x143, 0);
+      put(g, 0x153, 0);
+      put(g, 0x1C0, 0x01004010);
+      put(g, 0x142, 0x0FF3FCFF);
+      go(g);
+      const bool ok = g.status().stop == pica::Stop::kNone &&
+                      (n == 0 ? all(0x40, 0x50, 0x60, 0x70) : all(4, 5, 6, 0x70));
+      if (!ok) printf("case: the quaternion mapped otherwise, draw %u\n", n);
+      CHECK(ok);
+    }
   }
   // The same stages with lighting off first (A291's stand-in for source 1, drawn because the
   // texture's RGB is 0: g_lightzero), then lit: the two programs differ (the lit one reads
