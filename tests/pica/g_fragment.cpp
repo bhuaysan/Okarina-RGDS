@@ -476,6 +476,10 @@ int main() {
         {0x101, 0x01010005, 4},  // the blend equation 5 ("appear to" be Add: not relied on)
         {0x104, 0x00010061, 5},  // the alpha test with a bit the page does not list
         {0x104, 0x000000A1, 5},  // the alpha test on with bit 7, not listed
+        // With the test off only the function and reference fields (bits 4-15) may be set: bits
+        // 1-3 and bit 16 still stop, as with the test on.
+        {0x104, 0x0000000E, 5},  // the alpha test off with bits 1-3, not listed
+        {0x104, 0x000100A0, 5},  // the game's 0xA0 with bit 16, not listed
         {0x051, 0x1F0A0908, 6},  // the colour's alpha unmapped
     };
     const char* const want[] = {
@@ -485,6 +489,8 @@ int main() {
         "pica: STOP TEXENV_UPDATE_BUFFER (0x0E0) frame 0",
         "pica: STOP COLOR_OPERATION (0x100) frame 0",
         "pica: STOP BLEND_FUNC (0x101) frame 0",
+        "pica: STOP FRAGOP_ALPHA_TEST (0x104) frame 0",
+        "pica: STOP FRAGOP_ALPHA_TEST (0x104) frame 0",
         "pica: STOP FRAGOP_ALPHA_TEST (0x104) frame 0",
         "pica: STOP FRAGOP_ALPHA_TEST (0x104) frame 0",
         "pica: STOP SH_OUTMAP_O0 (0x050) frame 0"};
