@@ -34,8 +34,10 @@ const char* const kTextures =
 // A random setup: per stage and half, sources from those implemented (previous not in stage 0),
 // listed operands, the implemented combines, scales 1x-4x, a random constant. With `buffer`
 // (round 145) the previous buffer (13) is a source too, outside stage 0, and the buffer inputs
-// (TEXENV_UPDATE_BUFFER bits 8-15) and the buffer colour are random.
-void random_setup(pica::Gpu& g, bool buffer = false) {
+// (TEXENV_UPDATE_BUFFER bits 8-15) and the buffer colour are random. With `dot3`, a third of the
+// stages' RGB halves are Dot3 RGB (6) instead (ORACLE-NOTE: docs/oracle/texture-wrap-and-dot3.md,
+// section 3).
+void random_setup(pica::Gpu& g, bool buffer = false, bool dot3 = false) {
   static const uint32_t kSrc[] = {0, 3, 4, 5, 14, 15, 13};
   static const uint32_t kRgbOp[] = {0, 1, 2, 3, 4, 5, 8, 9, 12, 13};
   static const uint32_t kComb[] = {0, 1, 2, 3, 4, 5, 8, 9};
@@ -49,6 +51,7 @@ void random_setup(pica::Gpu& g, bool buffer = false) {
       comb |= kComb[rnd(8)] << (16 * h);
       scale |= rnd(3) << (16 * h);
     }
+    if (dot3 && rnd(3) == 0) comb = (comb & 0xFFFF0000u) | 6;
     const uint32_t b = pica::texenv_reg(i);
     put(g, b, src);
     put(g, b + 1, op);
@@ -138,8 +141,8 @@ int main() {
   if (!opened) printf("no GLES 3.2 context: %s\n", why);
   CHECK(opened);
 
-  // 800 setups: the translation, compiled with kVs and kTextures, against combiner_run(); the
-  // last 200 with the combiner buffer (round 145).
+  // 1000 setups: the translation, compiled with kVs and kTextures, against combiner_run(); setups
+  // 600-999 with the combiner buffer (round 145), 800-999 with Dot3 RGB stages too.
   {
     const GLuint vs = compile(GL_VERTEX_SHADER, kVs);
     GLuint fbo, rb, vao;
@@ -157,12 +160,13 @@ int main() {
     v.semantics = 0xF0F;
     v.outputs = 1;  // kVs's pica_o0
     for (uint8_t k = 0; k < 4; ++k) v.colour[k] = k;
-    uint32_t kept_n = 0, buffered = 0;
-    for (uint32_t t = 0; t < 800; ++t) {
+    uint32_t kept_n = 0, buffered = 0, dotted = 0;
+    for (uint32_t t = 0; t < 1000; ++t) {
       pica::Gpu g;
-      random_setup(g, t >= 600);  // round 145: 200 more with the buffer
+      random_setup(g, t >= 600, t >= 800);  // round 145: 200 more with the buffer
       pica::Combiner c;
       CHECK(pica::combiner_config(g, &c) == pica::kNumRegs);
+      for (const pica::TevStage& s : c.stage) dotted += s.combine[0] == 6;
       const uint8_t func = uint8_t(rnd(8)), ref = uint8_t(rnd(256));
       char* source = nullptr;
       CHECK(pica::combiner_glsl(c, v, kTextures, &source, func) == pica::kNumRegs);
@@ -210,8 +214,9 @@ int main() {
         }
     }
     // Both outcomes of the test were seen often.
-    printf("alpha test: %u of 800 kept; %u setups read the buffer\n", kept_n, buffered);
-    CHECK(kept_n > 200 && kept_n < 600 && buffered > 150);
+    printf("alpha test: %u of 1000 kept; %u setups read the buffer; %u Dot3 RGB stages\n", kept_n,
+           buffered, dotted);
+    CHECK(kept_n > 250 && kept_n < 750 && buffered > 300 && dotted > 300);
     glDeleteShader(vs);
     glDeleteVertexArrays(1, &vao);
     glDeleteRenderbuffers(1, &rb);
@@ -263,6 +268,31 @@ int main() {
     go(g);
     const float one[4] = {1, 1, 1, 1};
     CHECK(g.status().stop == pica::Stop::kNone && filled(one) && p.programs().size() == 2);
+  }
+
+  // Dot3 RGB through the pipeline (ORACLE-NOTE: docs/oracle/texture-wrap-and-dot3.md, section 3):
+  // stage 0 RGB Dot3 of the quad's colour (0.2, 0.4, 0.6) and constant 00 80 80, alpha Replace of
+  // the colour: 4 x ((0.2 - 0.5)(0 - 0.5) + (0.4 - 0.5)(128/255 - 0.5) + (0.6 - 0.5)(128/255 -
+  // 0.5)) = 0.6 on R, G, B, alpha 0.8; then RGB 2x: 1.0. The game's courtyard draw is a Dot3 RGB
+  // stage 1 (TEXENV1_COMBINER 0x00000006).
+  {
+    pica::Gpu g;
+    draw(g, p);
+    put(g, 0x0C0, 0x000000E0);
+    put(g, 0x0C1, 0);
+    put(g, 0x0C2, 0x00000006);
+    put(g, 0x0C3, 0x00808000);
+    put(g, 0x0C4, 0);
+    for (uint32_t i = 1; i < 6; ++i) put(g, pica::texenv_reg(i), 0x0FFF0FFF);
+    const uint32_t programs = p.programs().size();
+    go(g);
+    const float dotted[4] = {0.6f, 0.6f, 0.6f, 0.8f};
+    CHECK(g.status().stop == pica::Stop::kNone && filled(dotted));
+    CHECK(p.programs().size() == programs + 1);
+    put(g, 0x0C4, 0x00000001);
+    go(g);
+    const float doubled[4] = {1, 1, 1, 0.8f};
+    CHECK(g.status().stop == pica::Stop::kNone && filled(doubled));
   }
 
   // Round 145: the combiner buffer through the pipeline. Stage 0 Replace of constant 0x80, stage
@@ -367,6 +397,18 @@ int main() {
     go(g);
     CHECK(g.status().stop == pica::Stop::kNone && filled(white));
     CHECK(p.programs().size() == programs + 2);
+    // The game's courtyard value 0x000000A0: the test off, its function field 10 (bit 7 not
+    // listed; the game's lookup in sub_00313EE4 goes past its table): drawn as with the test off,
+    // over a quad of alpha 0x40, so that the function read as Equal 0 would leave 0x40.
+    put(g, 0x0C3, 0x40FFFFFF);
+    put(g, 0x104, 0x0000);
+    go(g);
+    const float quarter[4] = {1, 1, 1, 0x40 / 255.0f};
+    CHECK(g.status().stop == pica::Stop::kNone && filled(quarter));
+    put(g, 0x0C3, 0x80FFFFFF);
+    put(g, 0x104, 0x00A0);
+    go(g);
+    CHECK(g.status().stop == pica::Stop::kNone && filled(white));
     put(g, 0x112, 0);
     put(g, 0x101, 0x01760000);
     go(g);
@@ -433,6 +475,11 @@ int main() {
         {0x100, 0x00E40000, 3},  // a logic op
         {0x101, 0x01010005, 4},  // the blend equation 5 ("appear to" be Add: not relied on)
         {0x104, 0x00010061, 5},  // the alpha test with a bit the page does not list
+        {0x104, 0x000000A1, 5},  // the alpha test on with bit 7, not listed
+        // With the test off only the function and reference fields (bits 4-15) may be set: bits
+        // 1-3 and bit 16 still stop, as with the test on.
+        {0x104, 0x0000000E, 5},  // the alpha test off with bits 1-3, not listed
+        {0x104, 0x000100A0, 5},  // the game's 0xA0 with bit 16, not listed
         {0x051, 0x1F0A0908, 6},  // the colour's alpha unmapped
     };
     const char* const want[] = {
@@ -442,6 +489,9 @@ int main() {
         "pica: STOP TEXENV_UPDATE_BUFFER (0x0E0) frame 0",
         "pica: STOP COLOR_OPERATION (0x100) frame 0",
         "pica: STOP BLEND_FUNC (0x101) frame 0",
+        "pica: STOP FRAGOP_ALPHA_TEST (0x104) frame 0",
+        "pica: STOP FRAGOP_ALPHA_TEST (0x104) frame 0",
+        "pica: STOP FRAGOP_ALPHA_TEST (0x104) frame 0",
         "pica: STOP FRAGOP_ALPHA_TEST (0x104) frame 0",
         "pica: STOP SH_OUTMAP_O0 (0x050) frame 0"};
     for (uint32_t n = 0; n < sizeof cases / sizeof *cases; ++n) {

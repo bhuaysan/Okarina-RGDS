@@ -266,6 +266,37 @@ int main() {
       glReadPixels(0, 0, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, px);
       CHECK(px[4 * (16 * 3 + 12)] == 16 * 6 + 6 && px[4 * (16 * 3 + 12) + 1] == 32 * 6);
     }
+    // Wrap values 6 and 7 are repeat, each axis by its own field (ORACLE-NOTE:
+    // docs/oracle/texture-wrap-and-dot3.md, section 2): texcoords -1..1 over the 16x16 quad, so
+    // pixel (x, y) samples u = (x + 0.5) / 8 - 1, texel index floor(8u) = x - 8, which repeat
+    // makes x mod 8. PARAM 0x00007700 (the game's, S = T = 7): pixel (x, y) shows texel
+    // (x mod 8, 7 - y mod 8) of memory. PARAM 0x00006000 (S = 6, T = 0 clamp to edge): the rows
+    // whose v is below 0 (GL rows 0-7) take v's texel row 0, memory row 7.
+    {
+      const float wide[4][8] = {{-1, -1, -0.5f, 1, -1, -1, 0, 1}, {1, -1, -0.5f, 1, 1, -1, 0, 1},
+                                {1, 1, -0.5f, 1, 1, 1, 0, 1}, {-1, 1, -0.5f, 1, -1, 1, 0, 1}};
+      memcpy(mem(0x18010200), wide, sizeof wide);
+      const uint32_t params[2] = {0x00007700, 0x00006000};
+      for (const uint32_t param : params) {
+        pica::Gpu h;
+        draw(h, p);
+        put(h, 0x083, param);
+        put(h, 0x25F, 1);
+        put(h, 0x22F, 1);
+        CHECK(h.status().stop == pica::Stop::kNone);
+        glReadPixels(0, 0, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        uint32_t wrong = 0;
+        for (uint32_t y = 0; y < 16; ++y)
+          for (uint32_t x = 0; x < 16; ++x) {
+            const uint8_t* q = px + 4 * (16 * y + x);
+            const uint32_t tx = x % 8, ty = param == 0x00007700 || y >= 8 ? 7 - y % 8 : 7;
+            wrong += q[0] != 16 * tx + ty || q[1] != 32 * ty || q[2] != 7;
+          }
+        if (wrong != 0) printf("PARAM 0x%08X: %u pixels wrong\n", param, wrong);
+        CHECK(wrong == 0);
+      }
+      memcpy(mem(0x18010200), quad, sizeof quad);
+    }
     // A MEMORY-like write through the pipeline drops it; the next draw decodes again.
     p.written(0x18040000 + 100, 4);
     CHECK(p.textures().size() == 0);

@@ -88,8 +88,9 @@ int main() {
         {2, 1, 0x00008000, 0x0D1},  // an OPERAND bit not listed
         {0, 1, 0x00000006, 0x0C1},  // RGB operand 6, not listed
         {1, 2, 0x00000010, 0x0CA},  // a COMBINER bit not listed
-        {0, 2, 0x00000006, 0x0C2},  // Dot3 RGB
-        {0, 2, 0x00070000, 0x0C2},  // Dot3 RGBA on the alpha half
+        {0, 2, 0x00000007, 0x0C2},  // Dot3 RGBA
+        {2, 2, 0x00070000, 0x0D2},  // Dot3 RGBA on the alpha half
+        {1, 2, 0x00060000, 0x0CA},  // Dot3 RGB on the alpha half: no meaning known
         {5, 2, 0x0000000A, 0x0FA},  // combine 10, not listed
         {0, 4, 0x00000004, 0x0C4},  // a SCALE bit not listed
         {4, 4, 0x00030000, 0x0F4},  // scale 3 ("3=?", gbatek)
@@ -225,6 +226,71 @@ int main() {
   CHECK(rgba_is(run(0x0E3E0E3E, 0, 0x00090009, 0), 0.3f * 0.2f, 0.6f * 0.4f, 0.9f * 0.6f, 0.8f));
   // Scale 4 on alpha alone: 0.8 * 0.4 * 4 = 1.28, clamped.
   CHECK(rgba_is(run(0x0E3E0E3E, 0, 0x00010001, 0x20000), 0.02f, 0.08f, 0.18f, 1));
+
+  // Dot3 RGB (6) of texture 0 and the constant, alpha Replace of the constant (ORACLE-NOTE:
+  // docs/oracle/texture-wrap-and-dot3.md, section 3, its table's float form): R = G = B =
+  // 4 x sum (a - 0.5)(b - 0.5) clamped to 0..1, then the RGB scale and the clamp; the alpha its
+  // own half's. {texture 0 RGB, constant RGB, RGB scale field, the 8-bit result}.
+  {
+    const uint32_t rows[][4] = {
+        {0x808080, 0x808080, 0, 0x00}, {0xFFFFFF, 0x808080, 0, 0x03},
+        {0x7F7F7F, 0x808080, 0, 0x00}, {0xFFFFFF, 0xFFFFFF, 0, 0xFF},
+        {0x000000, 0x000000, 0, 0xFF}, {0xFFFFFF, 0x000000, 0, 0x00},
+        {0xFF8080, 0xC08080, 0, 0x81},  // the integer form gives 0x80 (the ASSUMPTION)
+        {0xC08080, 0xC08080, 0, 0x41}, {0xA08080, 0xFF8080, 0, 0x41},
+        {0xFF8080, 0x818080, 0, 0x03}, {0x008080, 0x7F8080, 0, 0x01},
+        {0xFFFF80, 0xFF0080, 0, 0x00},  // the integer form gives 0x01
+        {0xFF8080, 0xFF8080, 0, 0xFF},
+        {0xFF8080, 0xC08080, 1, 0xFF}, {0xC08080, 0xC08080, 2, 0xFF},  // 2x, 4x clamped
+        {0xFFFFFF, 0x808080, 1, 0x06}, {0xFFFFFF, 0x808080, 2, 0x0C}};
+    for (const auto& r : rows) {
+      pica::Gpu g;
+      // Texture 0's RGB is the row's (R in bits 16-23 here), its alpha 0.3; the constant's alpha
+      // 0x66; alpha scale 2x.
+      stage(g, 0, 0x000E00E3, 0, 0x00000006,
+            0x66000000 | (r[1] & 0xFF) << 16 | (r[1] >> 8 & 0xFF) << 8 | r[1] >> 16,
+            r[2] | 0x10000);
+      pass_on(g, 1);
+      pica::Combiner c;
+      CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && c.stage[0].combine[0] == 6);
+      CHECK(c.sources == (1u << 3 | 1u << 14 | 1u << 15));  // 15: stages 1-5
+      const float tex[3][4] = {
+          {float(r[0] >> 16) / 255, float(r[0] >> 8 & 0xFF) / 255, float(r[0] & 0xFF) / 255, 0.3f},
+          {0, 0, 0, 0},
+          {0, 0, 0, 0}};
+      float out[4];
+      pica::combiner_run(c, kPrimary, tex, out);
+      const int got = int(out[0] * 255 + 0.5f);
+      if (got != int(r[3]) || out[1] != out[0] || out[2] != out[0])
+        printf("dot3 %06X . %06X scale %u: %f %f %f, want 0x%02X\n", r[0], r[1], r[2],
+               double(out[0]), double(out[1]), double(out[2]), r[3]);
+      CHECK(got == int(r[3]) && out[1] == out[0] && out[2] == out[0]);
+      CHECK(near(out[3], 0.8f));  // 0x66 / 255 x 2
+    }
+    // The operands apply before the dot: one minus texture 0 (FF 80 80 becomes 00 7F 7F) with
+    // 00 80 80 is near 1 (without the operand it is below 0); the constant's alpha 0xC0
+    // replicated on R, G, B with texture 0 A0 A0 A0.
+    {
+      pica::Gpu g;
+      stage(g, 0, 0x000E00E3, 0x00000001, 0x00000006, 0x40808000, 0);
+      pass_on(g, 1);
+      pica::Combiner c;
+      CHECK(pica::combiner_config(g, &c) == pica::kNumRegs);
+      const float tex[3][4] = {{1, 128 / 255.0f, 128 / 255.0f, 1}, {}, {}};
+      float out[4];
+      pica::combiner_run(c, kPrimary, tex, out);
+      const float d = 4 * (0.25f + 2 * (127 / 255.0f - 0.5f) * (128 / 255.0f - 0.5f));
+      CHECK(rgba_is(out, d, d, d, 0x40 / 255.0f));
+      pica::Gpu h;
+      stage(h, 0, 0x000E00E3, 0x00000020, 0x00000006, 0xC0000000, 0);
+      pass_on(h, 1);
+      CHECK(pica::combiner_config(h, &c) == pica::kNumRegs);
+      const float grey[3][4] = {{160 / 255.0f, 160 / 255.0f, 160 / 255.0f, 1}, {}, {}};
+      pica::combiner_run(c, kPrimary, grey, out);
+      const float e = 12 * (160 / 255.0f - 0.5f) * (192 / 255.0f - 0.5f);
+      CHECK(rgba_is(out, e, e, e, 0xC0 / 255.0f));
+    }
+  }
 
   // The operands, on the constant: RGB 2 alpha, 3 one minus alpha, 5 one minus red, 8 green,
   // 13 one minus blue; alpha 1 one minus alpha, 2 red, 7 one minus blue.

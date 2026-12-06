@@ -18,7 +18,8 @@
 namespace pica {
 
 // GPUREG_TEXUNITi_PARAM's wrap values that runtime/pica implements ("0 Clamp to edge, 1 Clamp to
-// border, 2 Repeat, 3 Mirrored repeat"; clamp to border stops).
+// border, 2 Repeat, 3 Mirrored repeat"; clamp to border stops). texunit_config() gives 6 and 7 as
+// repeat (texunit.cpp).
 enum : uint8_t { kWrapEdge = 0, kWrapRepeat = 2, kWrapMirror = 3 };
 
 // One texture unit as a draw samples it. The image and its mipmap levels lie one after the other
