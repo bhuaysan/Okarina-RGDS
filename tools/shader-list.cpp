@@ -1,19 +1,22 @@
 // shader-list: the program list of ROADMAP item 141 (runtime/pica/replay/shaderlist.h) on the host.
 //
-//   shader-list <rom>:<offset>:<size>
+//   shader-list <rom>:<offset>:<size> [--code <code.elf>]
 //       builds the list from the RomFS level-3 image at <offset> of <rom> (`romtool romfs-range`
-//       prints the triple; numbers in C notation, 0x for hex) and prints
+//       prints the triple; numbers in C notation, 0x for hex), with --code also the code's
+//       materials from code.elf (List::add_code), and prints
 //         shader-list: <N> programs (<k> count programs) from <m> materials in <t> ms
 //         vertex <glsl-fnv> inputs <hex> outputs <n> semantics <hex>
 //         skipped <variants> of <all>: write <a> combiner <b> fragment <c> never <d> texcoords <e> glsl <f>
 //         walk: files <f> archives <a> models <m> materials <r> undecoded <u> (variants <v>)
+//         code: <c> programs from <n> code materials, <f> templates filled at start, undecoded <u>
+//           (only with --code)
 //       then one line per program, in the list's order:
 //         P <glsl-fnv> fog<0|1> af<alpha_func> count<0|2> lit<0|1> st=<stages> src=<sources> bi=<buffer inputs> tx=<texture text fnv>
 //   shader-list <rom>:<offset>:<size> --words
 //       every row of the walk, one line per variant, as tools/material-sweep.py `words` prints
 //       them: <archive> TAB <model> TAB <material or -> TAB <n|o> TAB <id>:<value> ... (or
 //       UNDECODED <why>), then the walk's line above. ROM-derived: write it under build/ only.
-//   shader-list <rom>:<offset>:<size> --capture <dir>
+//   shader-list <rom>:<offset>:<size> [--code <code.elf>] --capture <dir>
 //       the list held against a --capture recording (docs/pica-capture.md): its command lists fed
 //       to runtime/pica, and at every draw the output map and the vertex program's GLSL compared
 //       with the list's, and the fragment program the draw's registers give in
@@ -21,7 +24,11 @@
 //       left out: they need memory) looked up in the list:
 //         capture: frames <f> draws <d>; vertex config same <a> other <b>; vertex glsl same <c>
 //         other <e>; fragment programs met <m> listed <l>
-//       ("other" names draws whose vertex shader stops too). No GL, no memory: only registers.
+//       ("other" names draws whose vertex shader stops too), and above it one line per program
+//       met that the list does not hold, with the registers it came from:
+//         miss <glsl-fnv> frame <f> draw <d> fog<0|1> count<0|2> lit <0x08F>/<0x1C6> buf <0x0E0>
+//         alpha <0x104> stages <SOURCE>.<OPERAND>.<COMBINER>.<SCALE> x6
+//       No GL, no memory: only registers.
 //
 // Exit 0, 1 when --capture meets a draw whose output map or vertex GLSL is not the list's, 2 on a
 // usage error or a RomFS or recording that cannot be read.
@@ -49,7 +56,8 @@ uint64_t fnv(const void* p, size_t bytes) {
 
 int usage() {
   fprintf(stderr,
-          "usage: shader-list <rom>:<offset>:<size> [--words | --capture <dir>]\n");
+          "usage: shader-list <rom>:<offset>:<size> [--words | [--code <code.elf>] "
+          "[--capture <dir>]]\n");
   return 2;
 }
 
@@ -103,6 +111,7 @@ struct Check : pica::Renderer {
   bool program_known = false;
   uint64_t* met = nullptr;  // distinct fragment GLSL hashes met
   uint32_t nmet = 0, capmet = 0, listed = 0;
+  uint32_t frame = 0;
 
   bool flush(const pica::Gpu&, uint32_t*) override { return true; }
   bool invalidate(const pica::Gpu&, uint32_t*) override { return true; }
@@ -112,7 +121,10 @@ struct Check : pica::Renderer {
       if ((*list)[i].glsl_hash == h) return true;
     return false;
   }
-  void meet(uint64_t h) {
+  // A program met for the first time; one not in the list is printed with the registers it
+  // came from (the six stages' SOURCE, OPERAND, COMBINER and SCALE, TEXENV_UPDATE_BUFFER,
+  // FRAGOP_ALPHA_TEST, the lighting enables), so that a miss can be traced to what set them.
+  void meet(uint64_t h, const pica::Gpu& g, bool fog, uint32_t count) {
     for (uint32_t i = 0; i < nmet; ++i)
       if (met[i] == h) return;
     if (nmet == capmet) {
@@ -121,7 +133,15 @@ struct Check : pica::Renderer {
       if (met == nullptr) abort();
     }
     met[nmet++] = h;
-    if (in_list(h)) ++listed;
+    if (in_list(h)) return void(++listed);
+    printf("miss %016llx frame %u draw %u fog%d count%u lit %x/%x buf %08x alpha %08x stages",
+           (unsigned long long)h, frame, draws, fog ? 1 : 0, count, g.reg(0x08F), g.reg(0x1C6),
+           g.reg(0x0E0), g.reg(0x104));
+    for (uint32_t s = 0; s < 6; ++s) {
+      const uint32_t r = pica::texenv_reg(s);
+      printf(" %08x.%08x.%08x.%08x", g.reg(r), g.reg(r + 1), g.reg(r + 2), g.reg(r + 4));
+    }
+    printf("\n");
   }
   // The fragment program of the draw as pipeline::Pipeline::draw asks fshader::Cache::get for it
   // (its order: combiner_config, the alpha test Never, the texture text, fragment_ops,
@@ -152,7 +172,7 @@ struct Check : pica::Renderer {
       if (pica::combiner_glsl(c, v, units != 0 ? text : nullptr, &src, f.alpha_func,
                               k ? pica::kCountFactorNonZero : pica::kCountNone) != pica::kNumRegs)
         return;
-      meet(fnv(src, strlen(src)));
+      meet(fnv(src, strlen(src)), g, c.fog, k ? pica::kCountFactorNonZero : pica::kCountNone);
       free(src);
     }
   }
@@ -214,6 +234,7 @@ int capture(const shaderlist::List& list, const char* dir) {
     memcpy(&nrec, d + at + 12, 4);
     if (fsize < 16 || at + fsize > uint64_t(size)) break;
     gpu.begin_frame(frames);
+    check.frame = frames;
     uint64_t r = at + 16;
     for (uint32_t k = 0; k < nrec && r + 8 <= at + fsize; ++k) {
       uint32_t type, rsize;
@@ -242,10 +263,30 @@ int capture(const shaderlist::List& list, const char* dir) {
   return check.config_other == 0 && check.glsl_other == 0 ? 0 : 1;
 }
 
+// The bytes of the file `path` (malloc'd, the caller frees them), or nullptr.
+uint8_t* read_file(const char* path, size_t* size) {
+  FILE* f = fopen(path, "rb");
+  if (f == nullptr) return nullptr;
+  uint8_t* d = nullptr;
+  long n = -1;
+  if (fseek(f, 0, SEEK_END) == 0 && (n = ftell(f)) > 0 && fseek(f, 0, SEEK_SET) == 0)
+    d = static_cast<uint8_t*>(malloc(size_t(n)));
+  if (d != nullptr && fread(d, 1, size_t(n), f) != size_t(n)) free(d), d = nullptr;
+  fclose(f);
+  *size = d != nullptr ? size_t(n) : 0;
+  return d;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 2 && !(argc == 3 && strcmp(argv[2], "--words") == 0) &&
+  const char* code = nullptr;
+  if (argc >= 4 && strcmp(argv[2], "--code") == 0) {
+    code = argv[3];
+    for (int i = 2; i + 2 <= argc; ++i) argv[i] = argv[i + 2];
+    argc -= 2;
+  }
+  if (argc != 2 && !(argc == 3 && code == nullptr && strcmp(argv[2], "--words") == 0) &&
       !(argc == 4 && strcmp(argv[2], "--capture") == 0))
     return usage();
   shaderlist::RomFs fs;
@@ -264,6 +305,14 @@ int main(int argc, char** argv) {
   static shaderlist::List list;
   const double t0 = now_ms();
   if (!list.make(fs, err, sizeof err)) return fprintf(stderr, "shader-list: %s\n", err), 2;
+  if (code != nullptr) {
+    size_t n = 0;
+    uint8_t* elf = read_file(code, &n);
+    if (elf == nullptr) return fprintf(stderr, "shader-list: cannot read %s\n", code), 2;
+    const bool added = list.add_code(elf, n, err, sizeof err);
+    free(elf);
+    if (!added) return fprintf(stderr, "shader-list: %s\n", err), 2;
+  }
   const double t = now_ms() - t0;
   if (argc == 4) return capture(list, argv[3]);
   const shaderlist::Counts& c = list.counts();
@@ -280,6 +329,10 @@ int main(int argc, char** argv) {
          list.skipped(shaderlist::kSkipNever), list.skipped(shaderlist::kSkipTexcoords),
          list.skipped(shaderlist::kSkipGlsl));
   print_walk(c);
+  if (code != nullptr)
+    printf("code: %u programs from %u code materials, %u templates filled at start, undecoded %u\n",
+           list.code_programs(), list.code_counts().materials, list.code_counts().filled,
+           list.code_counts().undecoded);
   for (uint32_t i = 0; i < list.size(); ++i) {
     const shaderlist::Program& p = list[i];
     printf("P %016llx fog%d af%u count%u lit%d st=", (unsigned long long)p.glsl_hash, p.c.fog ? 1 : 0,
