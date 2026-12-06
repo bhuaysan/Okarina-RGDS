@@ -406,6 +406,7 @@ bool Targets::depth_model() {
 }
 
 bool Targets::depth_check(uint32_t first, uint32_t count, uint32_t step) {
+  held();  // the pipeline's held draw first (before_gl)
   gl_failure_ = nullptr;
   return depth_model() && check(first, count, step);
 }
@@ -644,6 +645,20 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
   return 0x111;
 }
 
+bool Targets::redraw(const pica::Gpu& gpu) {
+  if (current_ < 0 || !set_[current_].held) return false;
+  Set& s = set_[current_];
+  pica::Framebuffer fb;
+  if (pica::framebuffer(gpu, &fb) != pica::kNumRegs || moved(s, fb) != pica::kNumRegs) return false;
+  // What bind() does for the pair it finds held (below the load), but the bind of its framebuffer
+  // object, which is bound still.
+  s.bound = ++binds_;
+  s.fb = fb;
+  s.changed[0] |= fb.colour_write;
+  s.changed[1] |= fb.depth_write || fb.stencil_write;
+  return true;
+}
+
 void Targets::tag(uint32_t texture) {
   if (current_ < 0) return;
   Set& s = set_[current_];
@@ -688,6 +703,7 @@ bool Targets::invalidate(const pica::Gpu&, uint32_t* stop) {
     stop_case_ = "FRAMEBUFFER_INVALIDATE (0x110) after draws that follow a FLUSH";
     return false;
   }
+  held();  // the pipeline's held draw first (before_gl)
   if (!write_back(s)) return false;
   s.held = s.changed[0] = s.changed[1] = false;
   return true;
@@ -725,7 +741,10 @@ bool Targets::sync(uint32_t addr, uint32_t size, bool write) {
       stop_case_ = stop_line_;
       return false;
     }
-    if ((owed || (write && hit)) && !write_back(s)) return false;
+    if (owed || (write && hit)) {
+      held();  // the pipeline's held draw first (before_gl)
+      if (!write_back(s)) return false;
+    }
     if (write && hit) s.held = false;
   }
   // A transfer's output held in GL reaches memory before anything reads it, or writes part of
@@ -733,13 +752,14 @@ bool Targets::sync(uint32_t addr, uint32_t size, bool write) {
   for (Output& o : output_) {
     if (!o.owed || !overlap(addr, size, o.addr, o.bytes)) continue;
     if (write && addr <= o.addr && uint64_t(o.addr) + o.bytes <= end) o.owed = false;
-    else if (!write_output(o)) return false;
+    else if (held(), !write_output(o)) return false;  // the held draw first, as above
   }
   return true;
 }
 
 bool Targets::transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes, uint32_t dst,
                        uint32_t out_bytes, bool* done) {
+  held();  // the pipeline's held draw first (before_gl)
   gl_failure_ = stop_case_ = nullptr;
   *done = false;
   const bool half = (t.flags >> 24 & 3) == 1;
@@ -885,6 +905,7 @@ bool Targets::write_output(Output& o) {
 
 uint32_t Targets::screen_texture(uint32_t addr, uint32_t rows, int screen, uint32_t* gl_w,
                                  uint32_t* gl_h) {
+  held();  // the pipeline's held draw first (before_gl)
   gl_failure_ = stop_case_ = nullptr;
   const uint32_t bytes = rows * 240 * 3;
   for (const Output& o : output_)
@@ -932,6 +953,7 @@ uint32_t Targets::screen_texture(uint32_t addr, uint32_t rows, int screen, uint3
 }
 
 bool Targets::finish() {
+  held();  // the pipeline's held draw first (before_gl)
   gl_failure_ = stop_case_ = nullptr;
   // A buffer flushed and drawn into since (round 086): its flushed bytes are no longer held, so it
   // is not written; the rest is, and the end names the case (D16).

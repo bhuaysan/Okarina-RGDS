@@ -481,6 +481,9 @@ bool one_frame(State& s, const uint8_t* frame, uint32_t size, uint32_t k, const 
   s.pipeline->forget_gl_state();
   for (uint32_t p = 16, n = 0; ok && p < size; p += u32(frame + p + 4), ++n)
     ok = act(s, frame + p, k, n, stop);
+  // The draw the pipeline holds (pipeline.h, repeats) is drawn before the frame ends:
+  // the app draws its own between frames.
+  if (ok && !s.pipeline->draw_held()) ok = bad("GL: frame %u: a held draw failed", k);
   if (ok && s.expect_next < s.expect_end)
     ok = bad("frame %u: GX %s is not followed by the records it causes", k, kGxNames[s.gx]);
   if (ok && shot != nullptr && k == shot->frame) {

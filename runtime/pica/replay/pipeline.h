@@ -23,7 +23,9 @@ namespace pipeline {
 
 // ROADMAP D39: the renderer's experimental lever, bit 0 of the app's `--ei lever` (app.cpp, which
 // keeps that bit from the guest's --lever) or PICA_REPLAY_LEVER=1 for pica-replay. Read by every
-// Pipeline::draw; set before the first draw. Default off: main's path.
+// Pipeline::draw; set before the first draw. Default off: main's path. On
+// (ROADMAP item 151): the repeats of a draw that differ only in the vertex shader's float uniforms are drawn
+// as the instances of one draw (Pipeline::draw_held).
 constexpr uint32_t kLeverDraw = 1;
 // Bit 4: the top's 2D draws squashed back to 1:1 at their edge (hud.h, docs/spikes/
 // S24-hud-aspect.md). Only right while the top is stretched onto the panel by the guest's bit 3
@@ -50,6 +52,7 @@ class Pipeline final : public pica::Renderer {
   Pipeline(targets::Targets& targets, const uint8_t* vram, const uint8_t* fcram)
       : targets_(targets), vram_(vram), fcram_(fcram) {
     targets_.watch(&textures_);
+    targets_.before_gl(&Pipeline::before_gl, this);
   }
   Pipeline(const Pipeline&) = delete;
   Pipeline& operator=(const Pipeline&) = delete;
@@ -96,7 +99,11 @@ class Pipeline final : public pica::Renderer {
 
   // Physical [addr, addr + size) of VRAM or FCRAM was written by something other than the
   // targets (a MEMORY record, a DisplayTransfer): the textures made from it are dropped.
-  void written(uint32_t addr, uint32_t size) { textures_.written(addr, size); }
+  // A held draw (draw_held()) is drawn first; a GL failure there stops the next draw.
+  void written(uint32_t addr, uint32_t size) {
+    draw_held();
+    textures_.written(addr, size);
+  }
   // Physical [addr, addr + size) shares a byte with a colour buffer whose alpha was left unknown
   // (stop_case() below): a reader that copies its bytes as they are (a TextureCopy) would copy
   // that alpha, and stops instead (A292).
@@ -143,6 +150,24 @@ class Pipeline final : public pica::Renderer {
   // the start of each frame record, after the app's present.
   void forget_gl_state() { have_ = 0; }
 
+  // Repeats (kLeverDraw): with the lever, a draw of the main path is held - its GL
+  // state set, its draw call not yet made - and each following draw that repeats it adds only
+  // its c0-c95 as one more instance. A repeat: the register file the same but for the vertex
+  // shader's float uniform registers and the draw's triggers (repeat_ignored(), pipeline.cpp),
+  // the same draw, shader program and fog table, and nothing run in between. The game's light
+  // ball and light arrow hits draw ~250 such quads a picture, each changing c20-c22 alone (round
+  // 236, the host replay of the Ganondorf recording). draw_held() makes the held draw's call: one
+  // draw as before, or one instanced draw of the held pipeline's variant that reads instance i's
+  // c0-c95 from a uniform buffer (vshader::Cache::get, `instanced`). It runs before the next
+  // draw that is no repeat, before every Targets call that can run GL work (Targets::before_gl),
+  // before memory is written (written()) and at the end of each frame record (replay.cpp
+  // one_frame), so that GL runs every draw in the game's order with the state it was set with.
+  // False when GL failed (ours: the next draw stops at FRAMEBUFFER_FLUSH, 0x111).
+  bool draw_held();
+  // Draws added to a held draw as instances, and the instanced draw calls made, since the start.
+  uint64_t instanced_draws() const { return joined_; }
+  uint64_t instanced_calls() const { return instanced_calls_; }
+
  private:
   // Round 152: the fixed-function state a draw sets, as last sent, and which items of it are
   // known (have_, bit per item); a draw sends an item only when it differs or is not known. GL
@@ -167,6 +192,48 @@ class Pipeline final : public pica::Renderer {
   uint32_t have_ = 0, restores_seen_ = 0;
   void draw_state(const pica::Draw& d);  // all but the blend's (pipeline.cpp)
   void depth_mask(bool on);
+  // Repeats (above): the held draw - its register file, draw, program hash, fog table
+  // (when its fog is on), the Targets passes seen, its draw call (mode, last index, count, index
+  // offset), its pipeline and, from the second instance on, the instanced variant's - and the
+  // float uniforms of each instance.
+  static constexpr uint32_t kMaxInstances = 32;
+  struct Held {
+    uint32_t n;  // instances held (0: nothing held)
+    uint32_t regs[pica::kNumRegs];
+    pica::Draw d;
+    uint64_t program_hash;
+    bool fog;
+    uint32_t fog_table[pica::kFogEntries];
+    uint32_t restores;
+    uint32_t mode, last, count, index_at, changed;
+    uint32_t pipeline, variant;
+    float squash[2];  // the 2D squash sent with it (kLeverHud), else (0, 0)
+    uint32_t bools;   // its b0-b15 (pica_b)
+    float c[kMaxInstances][pica::kFloatUniforms][4];
+  };
+  Held* held_ = nullptr;  // allocated at the first hold
+  bool held_failed_ = false;
+  uint32_t ubo_ = 0, ubo_end_ = 0, ubo_align_ = 0, ubo_slots_ = 0;
+  uint64_t joined_ = 0, instanced_calls_ = 0;
+  // The instanced variant of each pipeline made so far (make_variant()), and its vertex program.
+  struct Variant {
+    uint32_t of, pipeline, vertex;
+  };
+  Variant* variants_ = nullptr;
+  uint32_t nvariants_ = 0, cap_variants_ = 0;
+  // True when draw `d` repeats the held one (above).
+  bool repeats(const pica::Gpu& gpu, const pica::Draw& d) const;
+  // Makes the held draw's instanced variant (held_->variant); false when it cannot be made, and
+  // the draws are then drawn one by one.
+  bool make_variant(const pica::Gpu& gpu);
+  // Makes draw `d` the held one (its register file, draw, program hash, the passes seen and its
+  // c0-c95 as instance 0); false when the uniform buffer cannot hold two instances.
+  bool hold(const pica::Gpu& gpu, const pica::Draw& d);
+  bool hold_ok_ = true;  // false: no draw is held any more (no room, or no variant)
+  static constexpr uint32_t kUboBytes = 4u << 20;  // the instances' uniform stream
+  // Adds a draw call's time to profile::changes (count_changes()'s `changed`).
+  static void add_call_time(uint32_t changed, uint64_t ns);
+  static void before_gl(void* self);
   void colour_mask(const bool mask[4]);
   static constexpr uint32_t kUnknownBuffers = 4;
   struct UnknownAlpha {

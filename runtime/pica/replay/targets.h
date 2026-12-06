@@ -188,6 +188,16 @@ class Targets final : public pica::Renderer {
 
   // `watcher` (not owned, or nullptr) is told of every write to memory, after it is done.
   void watch(Watcher* watcher) { watcher_ = watcher; }
+  // `fn(ctx)` (or nothing, with nullptr) runs first in every call of this class that can
+  // run GL work of its own and is not made from inside a draw - invalidate, sync, transfer,
+  // screen_texture, finish, depth_check - so that the pipeline makes the draw call it holds
+  // before them (Pipeline::draw_held), in the order the game gave them. flush() runs none (it
+  // marks the buffers owed, round 086), bind() and tag() are called by the draw itself.
+  void before_gl(void (*fn)(void*), void* ctx) { before_ = fn, before_ctx_ = ctx; }
+  // A repeat of the draw before (Pipeline, repeats) goes into the pair bind() bound
+  // last, still bound: its marks of a draw are set as bind() sets them, with no GL call. False
+  // (nothing changed) when bind() would do more: the pair not held, or other buffers than its.
+  bool redraw(const pica::Gpu& gpu);
 
   // Round 152: how many of this class's own passes (the depth/stencil read-back, the transfer)
   // have run. Each puts back the state it saved, but glEnable(GL_BLEND) enables the blend of
@@ -287,6 +297,11 @@ class Targets final : public pica::Renderer {
   uint64_t binds_ = 0, transfers_ = 0;
   Output output_[kOutputs];
   Watcher* watcher_ = nullptr;
+  void (*before_)(void*) = nullptr;  // before_gl()
+  void* before_ctx_ = nullptr;
+  void held() const {
+    if (before_ != nullptr) before_(before_ctx_);
+  }
   uint32_t restores_ = 0;  // state_restores()
 };
 
