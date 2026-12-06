@@ -234,4 +234,12 @@ else
   echo "FAIL: the clean-room hook (tests/docs/clean-room-guard-check.py):"; echo "$res"; fail=1
 fi
 
+# The device hook (AGENTS.md §1, Device): .claude/settings.json runs it, and it refuses rm -r, pm
+# clear, flashing, the system partition, the owner's player app and pushes outside our directory.
+if res=$(python3 tests/docs/device-guard-check.py 2>&1); then
+  echo "ok:   the device hook: $res"
+else
+  echo "FAIL: the device hook (tests/docs/device-guard-check.py):"; echo "$res"; fail=1
+fi
+
 area_done docs
