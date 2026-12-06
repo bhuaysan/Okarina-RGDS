@@ -20,6 +20,7 @@ enum : uint8_t {
   kAddSigned = 3,
   kInterpolate = 4,
   kSubtract = 5,
+  kDot3Rgb = 6,
   kMultiplyAdd = 8,
   kAddMultiply = 9,
 };
@@ -27,8 +28,9 @@ enum : uint8_t {
 // How many of the three sources a combine reads: "GL_REPLACE Arg0", "GL_MODULATE Arg0 x Arg1",
 // "GL_ADD", "GL_ADD_SIGNED", "GL_SUBTRACT" two, "GL_INTERPOLATE Arg0 x Arg2 + Arg1 x (1 - Arg2)"
 // three (glTexEnv - Khronos (OpenGL ES 1.1).html); "Multiply then add" and "Add then multiply"
-// three (A140). 0: a value without an implementation (6, 7 Dot3 RGB and RGBA; 10-15 unlisted).
-constexpr uint8_t kArgs[16] = {1, 2, 2, 2, 3, 2, 0, 0, 3, 3, 0, 0, 0, 0, 0, 0};
+// three (A140); Dot3 RGB (6) the first two (ORACLE-NOTE: docs/oracle/texture-wrap-and-dot3.md,
+// section 3 "Inputs"). 0: a value without an implementation (7 Dot3 RGBA; 10-15 unlisted).
+constexpr uint8_t kArgs[16] = {1, 2, 2, 2, 3, 2, 2, 0, 3, 3, 0, 0, 0, 0, 0, 0};
 
 // The source values listed (3dbrew "Source values"): 0 primary colour, 1 and 2 the fragment
 // primary and secondary colour (lighting), 3-6 textures 0-3, 13 previous buffer, 14 constant,
@@ -98,6 +100,20 @@ float combine(uint8_t mode, float a, float b, float c, uint8_t scale) {
   return clamp01(r * scale);
 }
 
+// Dot3 RGB (6) of the RGB half's arguments a and b, each channel standing for 2c - 1 in [-1, 1]:
+// 4 x sum over R, G, B of (a - 0.5)(b - 0.5), clamped to [0, 1], is R, G and B alike; then the RGB
+// scale and the clamp as every combine's (ORACLE-NOTE: docs/oracle/texture-wrap-and-dot3.md,
+// section 3 "Inputs", "Output, alpha and scale"). ASSUMPTION: the note's float form (the real
+// formula in float, no 8-bit step inside the combiner, as every other combine here), not its
+// integer form ((2a - 255)(2b - 255) + 128) / 256 per channel, truncated toward zero; the two
+// differ by up to one step (FF 80 80 with C0 80 80: 0x81 and 0x80), and the hardware's rounding is
+// unknown (the note's section 4); flips if a 3DS frame of a Dot3 draw shows the integer form's
+// value or another one.
+float dot3(const float a[3], const float b[3]) {
+  return clamp01(4 * ((a[0] - 0.5f) * (b[0] - 0.5f) + (a[1] - 0.5f) * (b[1] - 0.5f) +
+                      (a[2] - 0.5f) * (b[2] - 0.5f)));
+}
+
 // The GLSL of the same combine, over the arguments x0-x2 (vec3 or float).
 const char* combine_glsl(uint8_t mode) {
   switch (mode) {
@@ -108,6 +124,7 @@ const char* combine_glsl(uint8_t mode) {
     case kSubtract: return "x0 - x1";
     case kMultiplyAdd: return "x0 * x1 + x2";
     case kAddMultiply: return "min(x0 + x1, 1.0) * x2";
+    case kDot3Rgb: return "vec3(clamp(4.0 * dot(x0 - 0.5, x1 - 0.5), 0.0, 1.0))";  // dot3()
     default: return "x0";
   }
 }
@@ -118,7 +135,9 @@ const char* combine_glsl(uint8_t mode) {
 // _OPERAND bits 0-11 the RGB operands (4 bits each), 12-14, 16-18, 20-22 the alpha operands;
 // _COMBINER bits 0-3 RGB, 16-19 alpha; _COLOR R, G, B, A in bits 0-7 ... 24-31; _SCALE bits 0-1
 // RGB, 16-17 alpha, "0 1x, 1 2x, 2 4x" (3dbrew; gbatek: "3=?"). What stops (A141): a bit the page
-// does not list, a value it does not list, Dot3, scale 3; and, for a source the stage's combine
+// does not list, a value it does not list, Dot3 RGBA (7) and Dot3 in the alpha half (6 or 7, whose
+// meaning there is unknown: ORACLE-NOTE: docs/oracle/texture-wrap-and-dot3.md, section 3), scale
+// 3; and, for a source the stage's combine
 // reads, the fragment colours of lighting (1, 2; but see A291 below), texture 3 (6), the
 // previous buffer (13) in the first stage, and
 // previous in the first stage (3dbrew: "Using Previous (15) as a source in the first TEV stage
@@ -184,7 +203,7 @@ uint32_t combiner_config(const Gpu& g, Combiner* c) {
         if (!(kListedSources >> s.src[h][k] & 1)) return b;
         if (h == 0 && !(kListedRgbOps >> s.op[h][k] & 1)) return b + 1;
       }
-      if (kArgs[s.combine[h]] == 0) return b + 2;
+      if (kArgs[s.combine[h]] == 0 || (h == 1 && s.combine[h] == kDot3Rgb)) return b + 2;
     }
     bool dep[2] = {false, false};
     for (uint32_t h = 0; h < 2; ++h)
@@ -281,6 +300,11 @@ void combiner_run(const Combiner& c, const float primary[4], const float texel[3
         const Operand o = h == 0 ? rgb_operand(s.op[h][k]) : alpha_operand(s.op[h][k]);
         for (uint32_t n = 0; n < 3; ++n)
           x[k][n] = o.minus ? 1 - src[o.comp[n]] : src[o.comp[n]];
+      }
+      if (h == 0 && s.combine[h] == kDot3Rgb) {
+        const float d = dot3(x[0], x[1]);
+        for (uint32_t n = 0; n < 3; ++n) next[n] = clamp01(d * float(s.scale[h]));
+        continue;
       }
       for (uint32_t n = 0; n < (h == 0 ? 3u : 1u); ++n)
         next[h == 0 ? n : 3] = combine(s.combine[h], x[0][n], x[1][n], x[2][n], s.scale[h]);
