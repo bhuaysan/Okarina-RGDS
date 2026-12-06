@@ -839,6 +839,29 @@ else
   echo "FAIL: the ctxb decode check:"; sed 's/^/      /' "$FIX/ctxb-decode.txt" | tail -n 12; fail=1
 fi
 
+# tools/heavy.sh: one heavy run at a time. A second run waits for the first (it sees the first's
+# last file), a nested run inside a held lock does not deadlock, the exit code passes through, and
+# the full preflight takes the lock. A scratch lock file, never the machine's.
+HV="$FIX/heavy"; rm -rf "$HV"; mkdir -p "$HV"
+HL="$PWD/$HV/lock"
+OOT_HEAVY_HELD= OOT_HEAVY_LOCK="$HL" sh tools/heavy.sh sh -c "touch '$HV/a'; sleep 2; touch '$HV/b'" &
+hv_pid=$!
+n=0; while [ ! -e "$HV/a" ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+hv_second=0
+OOT_HEAVY_HELD= OOT_HEAVY_LOCK="$HL" timeout 30 sh tools/heavy.sh sh -c "test -e '$HV/b'" >"$HV/second.txt" 2>&1 || hv_second=$?
+wait "$hv_pid" || true
+hv_nested=0; hv_code=0
+OOT_HEAVY_HELD= OOT_HEAVY_LOCK="$HL" timeout 10 sh tools/heavy.sh sh tools/heavy.sh true || hv_nested=$?
+OOT_HEAVY_HELD= OOT_HEAVY_LOCK="$HL" sh tools/heavy.sh sh -c 'exit 3' || hv_code=$?
+if [ -e "$HV/a" ] && [ "$hv_second" -eq 0 ] && grep -q '^heavy: waiting for the lock' "$HV/second.txt" &&
+   [ "$hv_nested" -eq 0 ] && [ "$hv_code" -eq 3 ] &&
+   grep -q '^  exec sh tools/heavy.sh sh tools/preflight.sh$' tools/preflight.sh; then
+  echo "ok:   tools/heavy.sh: a second heavy run waits for the first, nested runs do not deadlock, exit codes pass, the full gate takes the lock"
+else
+  echo "FAIL: tools/heavy.sh (second $hv_second, nested $hv_nested, exit $hv_code):"
+  sed 's/^/      /' "$HV/second.txt" 2>/dev/null | tail -n 6; fail=1
+fi
+
 # tools/loop/start.sh against a fake tmux: a package dir with a space and a dot starts one session
 # named oot-loop-<name with both turned into ->, running loop.py on that package (the first version's
 # `tr` range '_-\n' was invalid and ended the script before tmux).

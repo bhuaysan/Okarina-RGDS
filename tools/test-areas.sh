@@ -40,6 +40,7 @@ while IFS= read -r p || [ -n "$p" ]; do
     tests/tools/*|tools/device-suite.sh|tools/device-runall.sh|tools/faultbench.*) add tools ;;
     tools/perf-attribute.py) add app tools ;;  # round 151: tests/app reads the app's lines with it
     tools/perf-check.sh) add tools ;;
+    tools/heavy.sh) add tools ;;  # tests/tools runs it against a scratch lock
     tools/loop/*) add tools ;;  # tests/tools/loop-check.py runs the loop against a fake claude
     tools/scene-sweep.py) add tools ;;  # tests/tools/scene-sweep-check.py, synthetic inputs
     tools/material-sweep.py|tools/material-judge.cpp) add tools ;;  # tests/tools/material-sweep-check.py
