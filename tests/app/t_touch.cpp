@@ -6,7 +6,12 @@
 // or beyond 640 or 480), not a number or infinite is no touch. Then, for other placements (a
 // non-integer scale, 1:1 centred with a border, an offset one) random points and every pixel
 // edge against an exact oracle (long double, where (x - left) * width and n * w are exact):
-// pixel n iff n * w <= (x - left) * width < (n + 1) * w, and the same for y. Prints "PASS touch".
+// pixel n iff n * w <= (x - left) * width < (n + 1) * w, and the same for y.
+// ROADMAP item 146: the stick's circle pad (input.h stick_cpad) is clamped by length, not per
+// axis - a full diagonal lies at the edge's radius 156 in its own direction, never at (156, 156)
+// (radius 220); every vector on a grid out to 1.5 per axis stays within 156, one pushed past the
+// rim in any direction lands within one unit of it; inside the rim the per-axis rounding is
+// kept. Prints "PASS touch".
 #include <math.h>
 #include <stdio.h>
 
@@ -58,9 +63,77 @@ void one(const int place[5], float x, float y) {
   }
 }
 
+int16_t cx_of(uint32_t w) { return int16_t(w & 0xFFFF); }
+int16_t cy_of(uint32_t w) { return int16_t(w >> 16); }
+
+bool stick_at(float x, float y, int wx, int wy) {
+  const uint32_t w = stick_cpad(x, y);
+  if (cx_of(w) == wx && cy_of(w) == wy) return true;
+  if (failures < 8)
+    printf("  stick %.9g %.9g: got cpad %d %d, want %d %d\n", double(x), double(y), cx_of(w),
+           cy_of(w), wx, wy);
+  return false;
+}
+
+void stick() {
+  const int m = boundary::kCpadMax;
+  check(stick_at(1, 0, m, 0) && stick_at(-1, 0, -m, 0) && stick_at(0, -1, 0, m) &&
+            stick_at(0, 1, 0, -m),
+        "stick: a full push along an axis is not the edge 156");
+  // A square gate's corner: (1, 1) has length 1.41; shortened, it is 156 / sqrt(2) = 110.3 each.
+  check(stick_at(1, -1, 110, 110) && stick_at(-1, 1, -110, -110) && stick_at(1, 1, 110, -110),
+        "stick: a full diagonal is not (110, 110) - clamped per axis it is (156, 156), radius 220");
+  check(stick_at(0.5f, -0.8f, 78, 125), "stick: 0.5 -0.8 is not cpad 78 125 (A254's injected motion)");
+  check(stick_at(0.05f, 0.05f, 0, 0) && stick_at(NAN, 0.5f, 0, 0) && stick_at(0.5f, NAN, 0, 0),
+        "stick: the dead zone or a value that is not a number is not centred");
+  check(stick_at(INFINITY, 0, m, 0) && stick_at(0, -INFINITY, 0, m) &&
+            stick_at(INFINITY, -INFINITY, 110, 110),
+        "stick: an infinite axis is not the edge in its direction");
+  // Every direction pushed past the rim: within one unit inside the edge, in the direction pushed.
+  int far = 0;
+  for (int a = 0; a < 3600; ++a) {
+    const double t = a * 3.14159265358979323846 / 1800;
+    for (double r : {1.0, 1.0001, 1.2, 1.5}) {
+      const float x = float(r * cos(t)), y = float(-r * sin(t));
+      const uint32_t w = stick_cpad(x, y);
+      const double gx = cx_of(w), gy = cy_of(w), gr = sqrt(gx * gx + gy * gy);
+      const double off = fabs(gx - m * cos(t)) + fabs(gy - m * sin(t));
+      if (gr > m || gr < m - 1 || off > 2) {
+        if (failures < 8)
+          printf("  stick angle %.1f radius %.4f: cpad %d %d (radius %.2f)\n", a / 10.0, r,
+                 int(gx), int(gy), gr);
+        check(false, "stick: a push past the rim is not at the rim in its direction");
+      }
+      ++far;
+    }
+  }
+  // A grid out to 1.5 per axis: never beyond 156; inside the rim the per-axis rounding.
+  int grid = 0;
+  for (int i = -150; i <= 150; ++i) {
+    for (int j = -150; j <= 150; ++j) {
+      const float x = float(i) / 100.0f, y = float(j) / 100.0f;
+      const uint32_t w = stick_cpad(x, y);
+      const int gx = cx_of(w), gy = cy_of(w);
+      ++grid;
+      if (gx * gx + gy * gy > m * m) {
+        if (failures < 8)
+          printf("  stick %.2f %.2f: cpad %d %d beyond 156\n", double(x), double(y), gx, gy);
+        check(false, "stick: a vector lies beyond the edge's radius 156");
+      }
+      const float r2 = x * x + y * y;
+      if (r2 >= kStickDeadZone * kStickDeadZone && r2 <= 0.98f) {
+        const int wx = int(roundf(x * float(m))), wy = int(roundf(-y * float(m)));
+        if (gx != wx || gy != wy) check(stick_at(x, y, wx, wy), "stick: inside the rim the rounding changed");
+      }
+    }
+  }
+  printf("ok stick: %d pushes past the rim at the rim, %d grid points within 156\n", far, grid);
+}
+
 }  // namespace
 
 int main() {
+  stick();
   // The RG DS: present()'s placement of the bottom screen on its 640x480 surface.
   const blit::Place b = blit::place(640, 480, 320);
   const int rgds[5] = {b.x, 480 - b.y - b.h, b.w, b.h, 320};  // as present() hands input_place

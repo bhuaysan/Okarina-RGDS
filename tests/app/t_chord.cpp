@@ -1,7 +1,8 @@
 // The stick clicks and their chords (app/jni/chord.h, ROADMAP item 131), event by event: L3
 // alone a mark and R3 alone the counter at their release, L3+R3 a save and SELECT+L3+R3 a load
 // at the press that completes the chord, once while held, and SELECT kept from the game while a
-// load's chord holds it. Prints "PASS chord" or each failure.
+// load's chord holds it; item 146: a focus loss releases both clicks with no action. Prints
+// "PASS chord" or each failure.
 #include <stdio.h>
 
 #include "chord.h"
@@ -83,6 +84,31 @@ int main() {
     EXPECT(c.click(0, false, false) == A::kNone);
     EXPECT(c.click(2, true, false) == A::kNone);
     EXPECT(c.click(-1, true, false) == A::kNone);
+    EXPECT(c.pad(kSelect, kSelect) == kSelect);
+  }
+  {  // item 146: L3 held when the focus goes; back, R3 alone is the counter, no save; a late
+     // release of L3 is nothing
+    Chord c;
+    EXPECT(c.click(0, true, false) == A::kNone);
+    c.release();
+    EXPECT(c.click(1, true, false) == A::kNone);
+    EXPECT(c.click(1, false, false) == A::kCounter);
+    EXPECT(c.click(0, false, false) == A::kNone);
+  }
+  {  // item 146: a chord that fired, both held when the focus goes; back, L3 alone is a mark
+    Chord c;
+    c.click(0, true, false);
+    EXPECT(c.click(1, true, false) == A::kSave);
+    c.release();
+    EXPECT(c.click(0, true, false) == A::kNone);
+    EXPECT(c.click(0, false, false) == A::kMark);
+  }
+  {  // item 146: a load's SELECT held when the focus goes: the released pad (0) ends its hold
+    Chord c;
+    c.click(0, true, true);
+    EXPECT(c.click(1, true, true) == A::kLoad);
+    c.release();
+    EXPECT(c.pad(0, kSelect) == 0);
     EXPECT(c.pad(kSelect, kSelect) == kSelect);
   }
   if (failures != 0) return 1;

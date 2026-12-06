@@ -1304,6 +1304,16 @@ public final class Main extends Activity {
         return Input.motion(e) || super.dispatchGenericMotionEvent(e);
     }
 
+    // Item 146: once the window has lost the focus (a system panel, another activity, HOME) its
+    // key-up events go elsewhere, so the game's held buttons are released here
+    // (docs/reference/Activity.onWindowFocusChanged - Android Developers.txt: the callback fires
+    // when the window "gains or loses focus", independently of onPause).
+    @Override
+    public void onWindowFocusChanged(boolean has) {
+        super.onWindowFocusChanged(has);
+        if (!has) Input.focusLost();
+    }
+
     // Round 105 (owner, 2026-11-27: am start while the activity outlived its guest started no
     // new guest). The activity is singleTop (AndroidManifest.xml), so an am start of it while it
     // is on top arrives here - also while it is in the background, before onResume. After the run

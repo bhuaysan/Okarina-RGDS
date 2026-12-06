@@ -287,6 +287,7 @@ extern "C" jstring Java_dev_oot3dnative_app_Main_note(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_oot3dnative_app_Input_touch(JNIEnv*, jclass, jboolean, jfloat, jfloat);
 extern "C" void Java_dev_oot3dnative_app_Input_mark(JNIEnv*, jclass);
 extern "C" void Java_dev_oot3dnative_app_Input_counter(JNIEnv*, jclass);
+extern "C" void Java_dev_oot3dnative_app_Input_lost(JNIEnv*, jclass);  // item 146
 bool skip_present(int rule, uint32_t newer, uint32_t in_row, bool changed);  // app.cpp
 int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t latency,
                         int64_t period, int64_t spacing, int64_t margin);  // app.cpp, round 130
@@ -3866,6 +3867,57 @@ int main(int argc, char** argv) {
     const int fd = open(path, O_RDONLY | O_CLOEXEC);
     check(fd >= 0 && pread(fd, &v, sizeof v, 0x1c0) == ssize_t(sizeof v) && v == 2,
           "app_mark is not 2");
+    if (fd >= 0) close(fd);
+    const char* end = fake::log_wait("END ", 8000);
+    check(end != nullptr && strncmp(end, "END ok:", 7) == 0, "the run did not end ok");
+  } else if (strcmp(g_case, "focus-lost") == 0) {
+    // Item 146: A and DOWN held, the stick pushed and L3 held when the window loses the focus
+    // (Input.focusLost -> lost()): the boundary's sample holds no button and a centred stick; back,
+    // R3 alone is the counter, not a save, and L3's late release is no mark. A second loss with
+    // nothing held says so.
+    fake::frame_ms(50);
+    Args a;
+    a.frames = 40;
+    start(a);
+    check(fake::log_wait("guest started:", 5000) != nullptr, "no guest");
+    usleep(300000);
+    char path[1300];
+    snprintf(path, sizeof path, "%s/boundary.bin", g_files);
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    void* base = fd < 0 ? MAP_FAILED : mmap(nullptr, boundary::kFileBytes, PROT_READ, MAP_SHARED, fd, 0);
+    check(base != MAP_FAILED, "the boundary file could not be mapped");
+    if (base != MAP_FAILED) {
+      const boundary::Control& ctl = *static_cast<const boundary::Control*>(base);
+      auto sample_is = [&ctl](uint32_t pad, uint32_t cpad) {
+        boundary::Input in;
+        for (int i = 0; i < 2000; ++i) {
+          if (boundary::read_input(ctl, &in) && in.pad == pad && in.cpad == cpad) return true;
+          usleep(1000);
+        }
+        printf("sample: pad 0x%03x cpad 0x%08x, want 0x%03x 0x%08x\n", unsigned(in.pad),
+               unsigned(in.cpad), unsigned(pad), unsigned(cpad));
+        return false;
+      };
+      pad(0x081);
+      Java_dev_oot3dnative_app_Input_stick(&g_env, nullptr, 0.5f, 0.0f);
+      thumb(0, true);
+      check(sample_is(0x081, boundary::cpad_word(78, 0)), "A+DOWN and the stick are not in the sample");
+      Java_dev_oot3dnative_app_Input_lost(&g_env, nullptr);
+      check(sample_is(0, 0), "after the focus loss a button or the stick is still held");
+      check(fake::log_wait("input: focus lost: the buttons and the stick released", 0) != nullptr,
+            "no line for the focus loss");
+      thumb(1, true);
+      thumb(1, false);
+      thumb(0, false);
+      check(fake::log_wait("counter: ", 2000) != nullptr, "R3 alone after the loss is not the counter");
+      check(fake::log_lines("input: L3+R3") == 0 && fake::log_lines("state: saved") == 0,
+            "L3 held across the loss made R3 a save");
+      check(fake::log_lines("input: mark") == 0, "L3's release after the loss marked");
+      Java_dev_oot3dnative_app_Input_lost(&g_env, nullptr);
+      check(fake::log_wait("input: focus lost: nothing held", 0) != nullptr,
+            "a loss with nothing held is not named");
+      munmap(base, boundary::kFileBytes);
+    }
     if (fd >= 0) close(fd);
     const char* end = fake::log_wait("END ", 8000);
     check(end != nullptr && strncmp(end, "END ok:", 7) == 0, "the run did not end ok");

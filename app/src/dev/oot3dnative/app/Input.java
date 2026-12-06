@@ -16,17 +16,29 @@ final class Input {
     private Input() { }
 
     // The PAD bits of docs/reference/HID Shared Memory - 3dbrew.html, "PAD State", bits 0-11.
-    static final int A = 1, B = 1 << 1, SELECT = 1 << 2, START = 1 << 3, RIGHT = 1 << 4,
-            LEFT = 1 << 5, UP = 1 << 6, DOWN = 1 << 7, R = 1 << 8, L = 1 << 9, X = 1 << 10,
+    static final int A = 1, B = 1 << 1, SELECT = 1 << 2, START = 1 << 3, RIGHT = Pad.RIGHT,
+            LEFT = Pad.LEFT, UP = Pad.UP, DOWN = Pad.DOWN, R = 1 << 8, L = 1 << 9, X = 1 << 10,
             Y = 1 << 11;
 
-    private static int keys;  // the buttons held, from key events
-    private static int hat;   // the d-pad, from the joystick's hat axes
+    // The buttons held, from key events and the joystick's hat (Pad.java), and where the PAD
+    // word goes.
+    private static final Pad PAD = new Pad();
+    private static final Pad.Sink SINK = Input::pad;
 
     static native void pad(int bits);
     static native void touch(boolean down, float x, float y);
     static native void stick(float x, float y);
     static native void thumb(int which, boolean down);
+    static native void lost();
+
+    // Item 146: the activity's window lost the focus (Main.onWindowFocusChanged). No key or
+    // joystick event reaches an unfocused window, so every button, the d-pad, the stick and the
+    // clicks are released now (Pad.release; app/jni/input.cpp, lost); the touch is not, the
+    // view's own ACTION_UP or ACTION_CANCEL ends it.
+    static void focusLost() {
+        PAD.release();
+        lost();
+    }
 
     // The RG DS's controller ("retrogame_joypad") through its key layout
     // (/system/usr/keylayout/Vendor_484b_Product_1101.kl on the device: 304 BUTTON_A, 305
@@ -78,25 +90,49 @@ final class Input {
         }
         final int b = bit(e.getKeyCode());
         if (b == 0) return false;
-        if (e.getAction() == KeyEvent.ACTION_DOWN) keys |= b;
-        else if (e.getAction() == KeyEvent.ACTION_UP) keys &= ~b;
-        pad(keys | hat);
+        if (e.getAction() == KeyEvent.ACTION_DOWN) PAD.key(b, true, SINK);
+        else if (e.getAction() == KeyEvent.ACTION_UP) PAD.key(b, false, SINK);
+        else pad(PAD.bits());
         return true;
     }
 
     // A joystick motion event: its hat axes are the d-pad (-1 left/up, +1 right/down), its X and
-    // Y axes the left stick, the circle pad (round 096).
+    // Y axes the left stick, the circle pad (round 096). Item 146: every hat sample of the
+    // event's batch, its history first, goes to the d-pad in order (Pad.hats), so a press and
+    // release batched together both reach the game; the stick takes the current sample only (a
+    // position, not an edge: the newest is the one that counts).
     static boolean motion(MotionEvent e) {
         if ((e.getSource() & InputDevice.SOURCE_JOYSTICK) != InputDevice.SOURCE_JOYSTICK
                 || e.getAction() != MotionEvent.ACTION_MOVE) return false;
-        final float hx = e.getAxisValue(MotionEvent.AXIS_HAT_X);
-        final float hy = e.getAxisValue(MotionEvent.AXIS_HAT_Y);
-        hat = (hx < -0.5f ? LEFT : 0) | (hx > 0.5f ? RIGHT : 0) | (hy < -0.5f ? UP : 0)
-                | (hy > 0.5f ? DOWN : 0);
-        pad(keys | hat);
+        HATS.e = e;
+        HATS.history = e.getHistorySize();
+        PAD.hats(HATS.history + 1, HATS, SINK);
+        HATS.e = null;
         stick(e.getAxisValue(MotionEvent.AXIS_X), e.getAxisValue(MotionEvent.AXIS_Y));
         return true;
     }
+
+    // One event's hat samples for Pad.hats: 0 .. history - 1 its history, history the current.
+    private static final class EventHats implements Pad.Hats {
+        MotionEvent e;
+        int history;
+
+        private float axis(int axis, int sample) {
+            return sample < history ? e.getHistoricalAxisValue(axis, sample) : e.getAxisValue(axis);
+        }
+
+        @Override
+        public float x(int sample) {
+            return axis(MotionEvent.AXIS_HAT_X, sample);
+        }
+
+        @Override
+        public float y(int sample) {
+            return axis(MotionEvent.AXIS_HAT_Y, sample);
+        }
+    }
+
+    private static final EventHats HATS = new EventHats();
 
     // The touches of the bottom screen's view: the first finger is the 3DS's one touch point.
     static final View.OnTouchListener TOUCH = (v, e) -> {

@@ -155,6 +155,25 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_stick(JNIEnv*, 
   publish([cpad](boundary::Input& in) { in.cpad = cpad; });
 }
 
+// ROADMAP item 146: Main.java's window lost the focus (Input.focusLost, on the UI thread). An
+// unfocused window gets no key or joystick events, so what is held now would stay held for the
+// game until the same control moves again: every button (SELECT included) is released, the
+// stick centred and both clicks counted as up with no action (chord.h, release). The touch is
+// left alone: the view's own ACTION_UP/CANCEL ends it, as before.
+extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_lost(JNIEnv*, jclass) {
+  g_chord.release();
+  g_pad_held = 0;
+  const bool held = g_sample.pad != 0 || g_sample.cpad != 0;
+  if (held) {
+    publish([](boundary::Input& in) {
+      in.pad = 0;
+      in.cpad = 0;
+    });
+  }
+  g_chord.pad(0, kPadSelect);  // ends a load's hold on SELECT
+  LOG("input: focus lost: %s", held ? "the buttons and the stick released" : "nothing held");
+}
+
 // Round 150 (ROADMAP item 104): Input.java's L3, on the UI thread - the app_mark word's one
 // writer: one mark more for the guest, which logs it and writes it into the run's recording at
 // the frame it reads it (runtime/shared/boundary.h, "Marks"). Before the boundary exists there is
