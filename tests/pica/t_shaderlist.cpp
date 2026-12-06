@@ -481,6 +481,24 @@ int main() {
   }
   CHECK(fog == 5 && counted == 2 && textured == 8);
   CHECK(list.texts() == 1);
+  // The texts the links before play compile (app/jni/shaders.cpp's jobs): the vertex program's
+  // and each entry's are the very texts their hashes are of, so that fshader::prelink saves each
+  // under the key a draw's get() looks up; past the end there is none.
+  {
+    auto fnv = [](const char* p) {
+      uint64_t h = 0xCBF29CE484222325u;
+      for (; *p; ++p) h = (h ^ uint8_t(*p)) * 0x100000001B3u;
+      return h;
+    };
+    CHECK(list.vertex_glsl() != nullptr && fnv(list.vertex_glsl()) == list.vertex().glsl_hash);
+    for (uint32_t i = 0; i < list.size(); ++i) {
+      char* src = nullptr;
+      CHECK(list.glsl(i, &src) && src != nullptr && fnv(src) == list[i].glsl_hash);
+      free(src);
+    }
+    char* past = reinterpret_cast<char*>(1);
+    CHECK(!list.glsl(list.size(), &past) && past == nullptr);
+  }
 
   // A RomFS without the SHBIN: refused by name.
   std::vector<File> none(files.begin() + 1, files.end());

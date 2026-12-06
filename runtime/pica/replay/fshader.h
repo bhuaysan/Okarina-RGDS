@@ -100,6 +100,26 @@ void set_uniforms(uint32_t program, const pica::Combiner& c);
 // passes one in its private storage.
 void set_binary_dir(const char* dir);
 bool binary_dir_set();
+
+// ROADMAP item 141 (the program list linked before play, app/jni/shaders.cpp): the stage program
+// of `source` (a vertex shader's GLSL when `vertex`, else a fragment shader's) compiled and
+// linked as get() does on a miss (separable, binary retrievable) and saved under the key get()
+// looks it up by (the stage's name, the 64-bit FNV-1a of `source`, the driver's strings), then
+// deleted: a later get() of a draw with that source loads it instead of linking. kCached when
+// that file is there already (nothing compiled: its contents are judged by get()'s load, which
+// links again a binary the driver refuses), kLinked when it was linked and its file is there
+// now, kFailed when it does not compile or link, or its binary cannot be saved. Needs the binary
+// directory set and a current GLES 3.1 context. Callers on several threads at once, each with
+// its own context, must pass distinct sources (each file is written through its own .part).
+enum class Prelinked : uint8_t { kCached, kLinked, kFailed };
+Prelinked prelink(bool vertex, const char* source);
+
+// Item 141: every stage program get() links from source (no binary to load: a draw met a source
+// the list did not link) is told to `log`, process-wide, nullptr by default: the stage's name,
+// the FNV-1a of its GLSL, its binary key (the file name in the binary directory) and the time of
+// its compile, link and save in ms. The app logs each such link in play.
+using LinkLog = void (*)(const char* stage, uint64_t glsl_hash, uint64_t key, double ms);
+void set_link_log(LinkLog log);
 // And the fog's (card 076), on a program made with Combiner::fog: pica_fog_colour (Z flip in w),
 // pica_fog_lut, the table's 128 entries two to a vec4.
 void set_fog_uniforms(uint32_t program, const pica::Fog& f);

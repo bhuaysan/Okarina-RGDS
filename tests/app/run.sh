@@ -119,6 +119,18 @@ else
   echo "FAIL: t_ontime (exit $tot):"; sed 's/^/      /' "$FIX/t_ontime.txt" | tail -n 12; fail=1
 fi
 
+# --- ROADMAP item 141 slice 2: the program list linked before play (tests/app/t_shader_prep.cpp
+# over app/jni/shader_prep.h, stand-in driver, list and links)
+SP=$FIX/shader-prep; rm -rf "$SP"; mkdir -p "$SP"
+set +e
+timeout -s KILL 60 "$BUILD/app/t_shader_prep" "$SP" >"$FIX/t_shader_prep.txt" 2>&1; tsp=$?
+set -e
+if [ "$tsp" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_shader_prep.txt")" = "PASS shader_prep" ]; then
+  echo "ok:   the links before play: the stamp names versionCode, GL_RENDERER and GL_VERSION (any change relinks, a match makes no list and shows no screen), written only for a whole list whose every program linked (undecoded materials, a failed link, a stop, no driver or no list: none); 4 threads take each job once, job 0 first (t_shader_prep)"
+else
+  echo "FAIL: t_shader_prep (exit $tsp):"; sed 's/^/      /' "$FIX/t_shader_prep.txt" | tail -n 12; fail=1
+fi
+
 # --- round 149 (ROADMAP item 103): the app's blit on the host's GLES 3.2 (tests/app/g_blit.cpp
 # over app/jni/blit.h): the placement, and every pixel at 1.6x and 2.0x (sharp, ROADMAP H10).
 set +e
@@ -154,6 +166,14 @@ if javac --release 11 -Xlint:-options -d "$SJ" app/src/dev/oot3dnative/app/Setti
   echo "ok:   the app's settings file: extra > settings.properties > constant per key, a value out of range, not a whole number or of an unknown name refused by name (also under an extra), an extra of another type refused, the unpacked code.elf current only for its stamp; the settings screen's reading of a file (2x/Panel/3DS, 4:3 by bit 3, the sensitivity clamped and snapped) and its file, all seven keys read back to its values; the step rules its rows use (left/right stop at the ends, A wraps, the resolution's segments 2x/Panel/3DS, the bar 5 % a press within 10-300; the key handling itself is checked on the device only) (SettingsTest)"
 else
   echo "FAIL: SettingsTest:"; cat "$SJ/javac.txt" "$SJ/run.txt" 2>/dev/null | sed 's/^/      /' | tail -n 12; fail=1
+fi
+# ROADMAP item 141 slice 2: the screen of the links before play (Shaders.java on the host JVM).
+HJ=$FIX/app-shaders; rm -rf "$HJ"; mkdir -p "$HJ"
+if javac --release 11 -Xlint:-options -d "$HJ" app/src/dev/oot3dnative/app/Shaders.java tests/app/ShadersTest.java >"$HJ/javac.txt" 2>&1 &&
+   java -cp "$HJ" dev.oot3dnative.app.ShadersTest >"$HJ/run.txt" 2>&1 && [ "$(tail -n 1 "$HJ/run.txt")" = "PASS shaders" ]; then
+  echo "ok:   the screen of the links before play: shown only while the list is made or linked (a matching stamp: none), shaders.cpp's result parsed (none is a failure), the bar's per mille, its words in English and German (ShadersTest)"
+else
+  echo "FAIL: ShadersTest:"; cat "$HJ/javac.txt" "$HJ/run.txt" 2>/dev/null | sed 's/^/      /' | tail -n 12; fail=1
 fi
 # ROADMAP item 144: the import screen's logic (GameImport.java on the host JVM) and its refusals
 # against the builder window's words (builder/oot3d_builder/gui.py).

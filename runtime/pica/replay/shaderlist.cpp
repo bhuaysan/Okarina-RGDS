@@ -653,8 +653,10 @@ bool walk(const RomFs& fs, Visit visit, void* ctx, Counts* counts, char* err, si
   return ok && !w.oom;
 }
 
-bool vertex_from_shbin(const uint8_t* d, size_t n, Vertex* out, char* err, size_t err_size) {
+bool vertex_from_shbin(const uint8_t* d, size_t n, Vertex* out, char* err, size_t err_size,
+                       char** glsl) {
   *out = {};
+  if (glsl != nullptr) *glsl = nullptr;
   auto in = [n](uint64_t off, uint64_t len) { return off <= n && len <= n - off; };
   // DVLB: magic, the number of DVLEs, their offsets (relative to the DVLB's start); the DVLP
   // follows the offset table.
@@ -725,12 +727,14 @@ bool vertex_from_shbin(const uint8_t* d, size_t n, Vertex* out, char* err, size_
   stop = pica::vsh_glsl(g, out->config, &source, &out->inputs);
   if (stop != pica::kNumRegs) return say(err, err_size, "vsh_glsl stops at 0x%x", stop), false;
   out->glsl_hash = fnv(source, strlen(source));
-  free(source);
+  if (glsl != nullptr) *glsl = source;
+  else free(source);
   return true;
 }
 
 // --- the list -----------------------------------------------------------------------------------
 List::~List() {
+  free(vertex_glsl_);
   free(programs_);
   for (uint32_t i = 0; i < ntext_; ++i) free(texts_[i]);
   free(texts_);
@@ -776,6 +780,14 @@ const char* List::intern(const char* text) {
   char* copy = strdup(text);
   if (copy == nullptr) return failed_ = true, nullptr;
   return texts_[ntext_++] = copy;
+}
+
+bool List::glsl(uint32_t i, char** source) const {
+  *source = nullptr;
+  if (i >= n_) return false;
+  const Program& p = programs_[i];
+  return pica::combiner_glsl(p.c, vertex_.config, p.textures, source, p.alpha_func, p.count) ==
+         pica::kNumRegs;
 }
 
 // The program of these inputs, translated as fshader::Cache::get translates them; listed when
@@ -886,7 +898,10 @@ bool List::make(const RomFs& fs, char* err, size_t err_size) {
   if (d == nullptr) return say(err, err_size, "no memory for %s", kVertexShbin), false;
   char why[160] = "";
   const bool read = read_at(fs, f.offset, d, f.size);
-  const bool vertex = read && vertex_from_shbin(d, f.size, &vertex_, why, sizeof why);
+  free(vertex_glsl_);
+  vertex_glsl_ = nullptr;
+  const bool vertex =
+      read && vertex_from_shbin(d, f.size, &vertex_, why, sizeof why, &vertex_glsl_);
   free(d);
   if (!vertex)
     return say(err, err_size, "%s: %s", kVertexShbin, read ? why : "cannot be read"), false;

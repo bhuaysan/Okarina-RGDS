@@ -16,6 +16,10 @@
 // stamp GameImport.stampFor), which the import screen on the lower panel makes from the player's
 // ROM in OoT3D-Native/ (app/jni/import.cpp). The order: extras (image, romfs) > assets/game/ >
 // files/game/ > the import screen. The developer build dev.oot3dnative.app never imports.
+// The shaders (ROADMAP item 141 slice 2): before the first run of a packaged or imported game in
+// an activity, the program list made from its RomFS is linked into files/shader-cache on four
+// threads behind a screen in the import's look (app/jni/shaders.cpp; Shaders.java); a stamp there
+// (versionCode, GL_RENDERER, GL_VERSION) makes later starts skip it without a screen.
 // The shell's settings (item 144 slice 4): without assets/settings.properties the defaults come
 // from files/settings.properties, which SettingsScreen.java writes.
 // Intent extras (am start ... --ei <name> <value>):
@@ -197,6 +201,18 @@ public final class Main extends Activity {
     private static native long importTotal();
     private static native void importStop(long id);
     private static final AtomicLong IMPORT_IDS = new AtomicLong();
+    // ROADMAP item 141 slice 2 (app/jni/shaders.cpp, shader_prep.h): the program list linked into
+    // the shader cache before the run of a packaged or imported game, blocking (run on a thread
+    // of its own); "<result>\n<why>" (Shaders.parse). The progress is the running prepare's phase
+    // (Shaders.IDLE..DONE) and its programs done of all; shaderStop(id) stops prepare `id` and
+    // any earlier one before its next link.
+    private static native String shaderPrepare(String files, String romfs, long versionCode,
+                                               long id);
+    private static native int shaderPhase();
+    private static native int shaderDone();
+    private static native int shaderTotal();
+    private static native void shaderStop(long id);
+    private static final AtomicLong SHADER_IDS = new AtomicLong();
     // Round 105: whether the run is still going on; and the activity's end, which ends a run
     // that still goes on and releases what the run left (app/jni/app.cpp). Round 107: pause()
     // when the activity leaves the screen (it returns once the render thread no longer touches
@@ -565,7 +581,15 @@ public final class Main extends Activity {
     private void update() {
         final boolean want = resumed && surface[0] != null && surface[1] != null;
         if (!started) {
-            if (want && !refused && !importing) startRun();
+            if (!want || refused || importing || shaderId != 0) return;
+            // Item 141: the run the links before play held back starts with what startRun had.
+            if (pendingLaunch != null) {
+                final Runnable r = pendingLaunch;
+                pendingLaunch = null;
+                r.run();
+            } else {
+                startRun();
+            }
             return;
         }
         if (want == shown) return;
@@ -941,6 +965,72 @@ public final class Main extends Activity {
         return importView;
     }
 
+    // --- ROADMAP item 141 slice 2: the program list linked before the first run -----------------
+    // In the import screen's look (its card, title, sentence and bar), shown only once the stamp
+    // does not match (Shaders.screen): a start whose stamp matches never sees it. No button: the
+    // links are not the player's to cancel; leaving the app lets them go on, the activity's end
+    // stops them (no stamp then, the next start links what is missing).
+    private boolean shadersChecked;   // this activity has prepared (whatever the result)
+    private long shaderId;            // the running prepare's id (0: none)
+    private Runnable pendingLaunch;   // the run to start once the surfaces are there
+    private final Runnable shaderPoll = new Runnable() {
+        @Override public void run() {
+            if (shaderId == 0) return;
+            final int phase = shaderPhase();
+            if (Shaders.screen(phase)) {
+                if (!importing) {
+                    importScreen(Shaders.text("title", de), Shaders.text("body", de));
+                    progressBox.setVisibility(View.VISIBLE);
+                    importBar.setMax(1000);
+                }
+                final int done = shaderDone(), total = shaderTotal();
+                final int permille = phase == Shaders.LINK ? Shaders.permille(done, total) : 0;
+                importBar.setProgress(permille);
+                importPercent.setText(permille / 10 + " %");
+                importCount.setText(phase == Shaders.LINK && total > 0
+                        ? Shaders.progress(done, total, de) : Shaders.text("list", de));
+            }
+            poll.postDelayed(this, 200);
+        }
+    };
+
+    @SuppressWarnings("deprecation")
+    private long versionCode() throws PackageManager.NameNotFoundException {
+        final android.content.pm.PackageInfo p =
+                getPackageManager().getPackageInfo(getPackageName(), 0);
+        return Build.VERSION.SDK_INT >= 28 ? p.getLongVersionCode() : p.versionCode;
+    }
+
+    private void prepareShaders(String spec, long code, Runnable then) {
+        final long id = SHADER_IDS.incrementAndGet();
+        shaderId = id;
+        final String files = getFilesDir().getPath();
+        final long t0 = android.os.SystemClock.elapsedRealtime();
+        Log.i(TAG, "shaders: prepare " + id + " for versionCode " + code);
+        poll.postDelayed(shaderPoll, 100);
+        new Thread(() -> {
+            final String result = shaderPrepare(files, spec, code, id);
+            runOnUiThread(() -> {
+                if (isDestroyed() || shaderId != id) return;
+                shaderId = 0;
+                shadersChecked = true;
+                poll.removeCallbacks(shaderPoll);
+                final String[] r = Shaders.parse(result);
+                final boolean shown = importing;
+                Log.i(TAG, "shaders: " + r[0] + (r[1].isEmpty() ? "" : " (" + r[1] + ")")
+                           + (shown ? ", the screen was shown" : ", no screen") + "; "
+                           + (android.os.SystemClock.elapsedRealtime() - t0)
+                           + " ms to the run's start");
+                if (shown) {
+                    importing = false;
+                    importView.setVisibility(View.GONE);
+                }
+                pendingLaunch = then;
+                update();
+            });
+        }, "shaders").start();
+    }
+
     private void startRun() {
         final Intent i = getIntent();
         final Settings cfg;
@@ -986,6 +1076,29 @@ public final class Main extends Activity {
             return;
         }
         answeredStorage();
+        // Item 141: a packaged or imported game links its program list before its first run in
+        // this activity (shaders.cpp: nothing when the stamp matches); the run starts after.
+        final String gameSpec = !apkRomfs.isEmpty() ? apkRomfs : gameRomfs;
+        if (!shadersChecked && !gameSpec.isEmpty()) {
+            final String fImage = image, fRomfs = romfs, fApk = apkRomfs, fShared = sharedSave;
+            final String fGame = gameRomfs;
+            final boolean fPackaged = packaged;
+            final long code;
+            try {
+                code = versionCode();
+            } catch (PackageManager.NameNotFoundException x) {
+                refuse(x.getMessage());
+                return;
+            }
+            prepareShaders(gameSpec, code,
+                           () -> launch(i, cfg, fImage, fRomfs, fApk, fShared, fGame, fPackaged));
+            return;
+        }
+        launch(i, cfg, image, romfs, apkRomfs, sharedSave, gameRomfs, packaged);
+    }
+
+    private void launch(Intent i, Settings cfg, String image, String romfs, String apkRomfs,
+                        String sharedSave, String gameRomfs, boolean packaged) {
         // A player's run has no frame limit (frames 0, app.cpp play()); an extra still gives one.
         final int frames = i.hasExtra("frames") ? i.getIntExtra("frames", 600)
                                                 : (packaged ? 0 : 600);
@@ -1211,7 +1324,9 @@ public final class Main extends Activity {
         poll.removeCallbacks(check);
         poll.removeCallbacks(hideNote);
         poll.removeCallbacks(importPoll);
+        poll.removeCallbacks(shaderPoll);
         if (importId != 0) importStop(importId);  // the import leaves nothing (import_romfs)
+        if (shaderId != 0) shaderStop(shaderId);  // item 141: no stamp, the next start goes on
         if (started) stop(run);
         if (presentation != null) presentation.dismiss();
         if (volumeThread != null) volumeThread.quitSafely();
