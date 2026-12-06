@@ -58,7 +58,8 @@ constexpr UniformInfo kUniformInfo[] = {
     {"pica_alpha_ref", kFloat, 1},           {"pica_tag_value", kFloat, 1},
     {"pica_tag_map", kInt, 1},               {"pica_buffer", kVec4, 1},
     {"pica_squash", kVec2, 1},               {"pica_lit", kVec4, 1},
-    {"pica_light", kVec4, 2 * pica::kMaxLights}};
+    {"pica_light", kVec4, 2 * pica::kMaxLights}, {"pica_spec", kVec4, 2 * pica::kMaxLights},
+    {"pica_lut_d0", kVec4, 64}};
 constexpr int kUniformCount = int(sizeof kUniformInfo / sizeof *kUniformInfo);
 constexpr uint32_t bytes_of(const UniformInfo& u) {
   return u.kind == kVec4 ? 16 * u.count : u.kind == kVec2 ? 8 : 4 * u.count;
@@ -479,10 +480,11 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   *stop = pica::combiner_config(gpu, &c);
   if (*stop != pica::kNumRegs)  // with lighting on, by name and reason (pica::Combiner::stop_why)
     return c.stop_why != nullptr ? refuse(*stop, c.stop_why, stop) : false;
-  // Source 1's diffuse terms read the quaternion (pica::combiner_glsl stops too, but a program
-  // the cache holds is not translated again).
+  // The lights' terms read the quaternion and, where the secondary colour needs it, the view
+  // vector (pica::combiner_glsl stops too, but a program the cache holds is not translated
+  // again).
   *stop = 0x050;
-  if (c.lit && c.lit_light[1][3] != 0 && (v.semantics >> 4 & 0xF) != 0xF) return false;
+  if (c.lit && c.lit_light[1][3] != 0 && !pica::combiner_lit_mapped(c, v)) return false;
   // The alpha test on with function Never ("0 Never", GPUREG_FRAGOP_ALPHA_TEST): every fragment
   // fails it and writes neither colour nor depth (A156), and fragment_ops() stops at what else
   // could write (stencil, early depth, gas). Such a draw changes no pixel whatever its combiner
@@ -605,9 +607,11 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     Sent& s = sent(p.fragment);
     set(s, kUConst, &c.constant[0][0]);
     set(s, kUBuffer, c.buffer_colour);  // round 145: none where no stage reads the buffer
-    if (c.lit) {  // source 1 with lighting on (lighting.h); pica_light only where declared
+    if (c.lit) {  // lighting on (lighting.h); each only where the program declares it
       set(s, kULit, c.lit_primary);
       set(s, kULight, &c.lit_light[0][0]);
+      set(s, kUSpec, &c.lit_spec[0][0]);
+      set(s, kULutD0, c.lit_lut);
     }
     for (uint32_t n = 0; n < 3; ++n) {
       const GLint unit = GLint(n);

@@ -213,6 +213,13 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
   // With it, the quaternion's outputs where they are all mapped: the text reads them then
   // (pica::combiner_glsl), the lights' values being uniforms.
   if (c.lit && (v.semantics >> 4 & 0xF) == 0xF) add(v.normquat, 4);
+  // And what of the lighting the text computes (pica::Combiner::lit_shape), with the view
+  // vector's outputs where it reads them; 0 for source 1 alone as before, so that those draws'
+  // keys stay as they were.
+  if (c.lit && c.lit_shape != pica::kLitPrimary) {
+    add(&c.lit_shape, 4);
+    if (pica::lit_needs_view(c.lit_shape)) add(v.view, 3);
+  }
   add(&alpha_func, 1);
   add(&count, 1);  // kCountNone and kCountTagged the bytes of the bool this was (0, 1)
   // Round 152: the texture text's own FNV-1a (0 for none), held for the text of the last call:
