@@ -71,8 +71,9 @@ inline const char* stamp_read(const char* path, char* buf, size_t size) {
 }
 
 // Writes `text` as the stamp: <path>.tmp, synced, renamed over <path>; the directory synced, so
-// that a stamp seen after a power loss names binaries that were written before it. False (and
-// no stamp) when any step fails.
+// that the rename itself survives a power loss. The binaries are not synced (fshader.cpp): a
+// stamp may outlive a binary a power loss cut, and that program then links in play (logged).
+// False (and no stamp) when any step fails.
 inline bool stamp_write(const char* path, const char* text) {
   char tmp[1300];
   if (size_t(snprintf(tmp, sizeof tmp, "%s.tmp", path)) >= sizeof tmp) return false;
