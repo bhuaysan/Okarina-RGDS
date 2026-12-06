@@ -163,6 +163,8 @@ int main() {
   const float k = sqrtf(0.9f);
   const float q6[4] = {0.3f / k, 0, k, 0}, qz[4] = {0, 0, 1, 0};
   const float v34[3] = {0, 3, 4}, vz[3] = {0, 0, 5}, vback[3] = {0, -6, -8};
+  // V^ = (0, 0.6, -0.8) and (0, 0, -1): with L = (0, 0, 1) |H|^2 = 0.4 and 0.
+  const float vgraze[3] = {0, 3, -4}, vanti[3] = {0, 0, -5};
   const struct {
     const char* what;
     uint32_t regs[6][2];  // {0, 0}: none
@@ -222,6 +224,34 @@ int main() {
       // = 214.4. The diffuse colour stays out of the secondary colour.
       {"primary plus secondary", {{0x0C0, 0x0EE30E21}, {0x0C2, 2}, {0x142, 0x04010040}}, q6,
        v34, {214, 214, 214, 0x70}},
+      // Falsification (round 233): a table that is not the identity, the ends and the bounds.
+      // Entry 163 value 0x800 (0.5), delta 0x100 (0.125) negative (bit 23): x = 0.64 is entry
+      // 163, fraction 0.84: 0.5 - 0.105 = 0.395, 100.7 (the delta's sign in the GLSL).
+      {"D0 entry with a negative delta",
+       {{0x1C5, 163}, {0x1C8, 0x800 | 0x100u << 12 | 1u << 23}}, q6, v34, {101, 101, 101, 0x70}},
+      // Abs on, x = -0.8: max(x, 0) = 0, entry 0 fraction 0; entry 0 value 0x400 (0.25), 63.75.
+      // Without the max the fraction is -204.8 and the colour 0.
+      {"D0 abs on, x negative: entry 0's value",
+       {{0x1C5, 0}, {0x1C8, 0x400 | 8u << 12}}, qz, vback, {64, 64, 64, 0x70}},
+      // Signed, x = -1 (N = (0, 0, 1), V^ = (0, 0, -1)): entry -128, byte 128, fraction 0;
+      // entry 128 value 0x400 (0.25), entry 129 0xC00 (0.75), both delta 0: 63.75.
+      {"D0 signed, x = -1: entry 128",
+       {{0x1D0, 0x02222222}, {0x1C5, 128}, {0x1C8, 0x400}, {0x1C8, 0xC00}}, qz, vanti,
+       {64, 64, 64, 0x70}},
+      // Scale 8x (code 3) of specular0 0x10 each: 8 x 0.64 x 16 / 255 = 0.32125, 81.9; 0.25x
+      // (code 6) of white: 0.16, 40.8.
+      {"D0 scale 8x", {{0x1D2, 3}, {0x140, 0x01004010}}, q6, v34, {82, 82, 82, 0x70}},
+      {"D0 scale 0.25x", {{0x1D2, 6}}, q6, v34, {41, 41, 41, 0x70}},
+      // Geometric factor 1 with d = 1 and |H|^2 = 0.4: d / |H|^2 = 2.5, G = min(2.5, 1) = 1:
+      // specular1 R 0x80 as it is, 128.
+      {"geometric factor capped at 1", {{0x149, 9}, {0x140, 0}, {0x141, 0x08000000}}, qz, vgraze,
+       {128, 0, 0, 0x70}},
+      // V^ = -L: H = 0, |H|^2 = 0, G = 0 (ORACLE-NOTE §4) though d = 1.
+      {"geometric factor 0 where H is 0", {{0x149, 9}, {0x140, 0}, {0x141, 0x08000000}}, qz,
+       vanti, {0, 0, 0, 0x70}},
+      // A geometric factor with D0 of L . N: the view vector read through H alone. N = V^ = L =
+      // (0, 0, 1): G = 0.25, D0 1.0 (entry 255, fraction 1), 63.75.
+      {"geometric factor, D0 of L . N", {{0x149, 5}, {0x1D1, 3}}, qz, vz, {64, 64, 64, 0x70}},
   };
   for (const auto& t : drawn) {
     plain();
@@ -326,6 +356,64 @@ int main() {
     const bool ok = g.status().stop == pica::Stop::kNone && p.stop_case() == nullptr &&
                     all(t.want[0], t.want[1], t.want[2], t.want[3]);
     if (!ok) printf("case: %s\n", t.what);
+    CHECK(ok);
+  }
+  // Falsification (round 233): a normal-map texel with p.x^2 + p.y^2 > 1 (R, G 0xFF: p = (1, 1,
+  // 0.00392)), z recomputed: sqrt(max(0, 1 - 2)) = 0, N = (1, 1, 0); D0 of N . V with V^ = (0, 0,
+  // 1) is entry 0, 0. Without the max, z = 1 and the colour 255.
+  // At an address of its own: the pipeline keeps the texture it decoded at kNormalMap.
+  constexpr uint32_t kDiscMap = 0x18060000;
+  fill(kDiscMap, 0xFF, 0xFF, 0x80, 0xFF);
+  plain();
+  {
+    pica::Gpu g;
+    setup(g, p);
+    normal_map(g);
+    put(g, 0x095, kDiscMap >> 3);
+    put(g, 0x1C3, 0x90400400);
+    uniform(g, 0, qid[0], qid[1], qid[2], qid[3]);
+    uniform(g, 1, vz[0], vz[1], vz[2], 1);
+    pica::Combiner c;
+    CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && c.lit);
+    const float texel[3][4] = {{0x40 / 255.0f, 0x50 / 255.0f, 0x60 / 255.0f, 0x70 / 255.0f},
+                               {1, 1, 0x80 / 255.0f, 1}};
+    const float primary[4] = {0, 0, 0, 1};
+    float lit[4], lit2[4], ref[4];
+    pica::lighting_colours(c.lit_shape, c.lit_primary, c.lit_light, c.lit_spec, c.lit_lut, qid,
+                           vz, texel[1], lit, lit2);
+    pica::combiner_run(c, primary, texel, ref, lit, lit2);
+    if (ref[0] != 0) printf("normal map past the unit disc: combiner_run %f\n", ref[0]);
+    CHECK(ref[0] == 0 && ref[1] == 0 && ref[2] == 0);
+    go(g);
+    const bool ok = g.status().stop == pica::Stop::kNone && all(0, 0, 0, 0x70);
+    if (!ok) printf("case: normal map past the unit disc\n");
+    CHECK(ok);
+  }
+  // Falsification (round 233): the program of a lit draw depends on which output carries the
+  // view vector (fshader::Cache's key). Six outputs, o4 = c1 = (0, 3, 4) and o5 = c2 = (0, -6,
+  // -8): the view vector in o4 gives 163 (D0 of N . V = 0.64); then, in the same pipeline, in
+  // o5 gives 0 (N . V^ = -0.64, abs on: 0). A program reused from the first would read o4: 163.
+  plain();
+  for (uint32_t at = 4; at <= 5; ++at) {
+    pica::Gpu g;
+    setup(g, p);
+    const uint32_t code6[] = {f1(kMov, o(0), v(0), 0, 0), f1(kMov, o(1), v(1), 0, 0),
+                              f1(kMov, o(2), v(1), 0, 0), f1(kMov, o(3), c(0), 0, 0),
+                              f1(kMov, o(4), c(1), 0, 0), f1(kMov, o(5), c(2), 0, 0), kEnd};
+    const uint32_t d = desc(kAll);
+    load(g, code6, 7, &d, 1);
+    const uint32_t map6[6] = {kMap[0],    kMap[1],
+                              kMap[2],    0x07060504,
+                              at == 4 ? 0x1F141312u : 0x1F1F1F1Fu,
+                              at == 5 ? 0x1F141312u : 0x1F1F1F1Fu};
+    config(g, 0, 0, 6, map6);
+    uniform(g, 0, q6[0], q6[1], q6[2], q6[3]);
+    uniform(g, 1, v34[0], v34[1], v34[2], 1);
+    uniform(g, 2, vback[0], vback[1], vback[2], 1);
+    go(g);
+    const uint8_t want = at == 4 ? 163 : 0;
+    const bool ok = g.status().stop == pica::Stop::kNone && all(want, want, want, 0x70);
+    if (!ok) printf("case: view vector in o%u\n", at);
     CHECK(ok);
   }
   // A tangent map (bump mode 2): CONFIG0 by name and reason. The normal map in unit 1 while
