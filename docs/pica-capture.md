@@ -89,7 +89,7 @@ included). A reader must refuse a type it does not know.
 | 1 | `GX` | the 8 u32 words of the GX command queue entry, exactly as the game wrote them (32 bytes) | gsp::Gpu `TriggerCmdReqQueue` is about to run the command: every accepted GX command, in the order they run |
 | 2 | `LIST` | u32 address, u32 size, then `size` bytes: the command list | `ProcessCommandList` (GX 1), directly after its `GX` record |
 | 3 | `MEMORY` | u32 address, u32 size, then `size` bytes, then zero bytes up to a multiple of 4 | memory the GPU sees from now on (below) |
-| 4 | `FBINFO` | `0x80` bytes: client 0's framebuffer info at GSP shared memory `+0x200` (top screen, `0x40` bytes) and `+0x240` (bottom screen, `0x40` bytes), as raw bytes | after each `DisplayTransfer` (GX 3), and as the last record of every frame; all zero while the game has not mapped GSP's shared memory |
+| 4 | `FBINFO` | `0x80` bytes: client 0's framebuffer info at GSP shared memory `+0x200` (top screen, `0x40` bytes) and `+0x240` (bottom screen, `0x40` bytes), as raw bytes | after each `DisplayTransfer` (GX 3) and `TextureCopy` (GX 4), and as the last record of every frame; all zero while the game has not mapped GSP's shared memory |
 
 A `GX` record is followed by the records it causes, before any other:
 
@@ -98,6 +98,7 @@ A `GX` record is followed by the records it causes, before any other:
 | 0 RequestDMA | one `MEMORY`: the destination address and the bytes that were copied there |
 | 1 ProcessCommandList | one `LIST`: word 1 the address, word 2 the size, and the words of the list at that moment |
 | 3 DisplayTransfer | one `FBINFO`: what GSP loads "once the GPU finishes processing GX commands 3 or 4" (GSP Shared Memory, Framebuffer Info) |
+| 4 TextureCopy | one `FBINFO`, as for 3 |
 | 5 FlushCacheRegions | one `MEMORY` per buffer, in order, up to the first size of 0 |
 
 Before the `GX` record of every command except FlushCacheRegions (5) — the commands that read
@@ -106,9 +107,10 @@ recorded (below), so the `GX` record of a RequestDMA, ProcessCommandList or Disp
 be preceded by `MEMORY` records that no command causes. A reader that applies every `MEMORY`
 record in order needs nothing else from this; the record and its layout are those of the table.
 
-`MemoryFill` (2) and `TextureCopy` (4) end the run with a guest `STOP` today
-(`runtime/hle/ipc_gsp.cpp`); a `GX` record of them will be followed by whatever their card defines, with a version bump if a
-reader of version 1 could misread it. Outside the GX queue, gsp::Gpu `FlushDataCache` writes one
+`MemoryFill` (2) ends the run with a guest `STOP` today (`runtime/hle/ipc_gsp.cpp`); a `GX`
+record of it will be followed by whatever its card defines, with a version bump if a reader of
+version 1 could misread it. (`TextureCopy`'s `FBINFO` needed none: a reader that did not know
+GX 4 stopped at its `GX` record.) Outside the GX queue, gsp::Gpu `FlushDataCache` writes one
 `MEMORY` record for its buffer.
 
 What the GX words mean is not repeated here: the reader takes them from the saved GSP Shared

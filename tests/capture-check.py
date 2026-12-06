@@ -132,6 +132,8 @@ def synthetic():
              (MEMORY, L + 0x400, bytes(later[0x400:0x440])),            #   VERTS, second contents
              (GX, (0x01000101, L + 0x200, 0x20, 0, 0, 0, 0, 0)),
              (LIST, L + 0x200, list_b),
+             (GX, (0x01000104, V + 0x200, L + 0x1800, 0x200, 0x10002, 0x10001, 0xC, 0)),  # TextureCopy
+             (FBINFO, fb_b),                                            #   what GSP would load
              (FBINFO, fb_b)]),
         (2, [(FBINFO, fb_b)]),
         (3, [(FBINFO, fb_b)]),

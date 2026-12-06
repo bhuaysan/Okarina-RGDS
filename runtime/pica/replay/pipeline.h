@@ -97,6 +97,10 @@ class Pipeline final : public pica::Renderer {
   // Physical [addr, addr + size) of VRAM or FCRAM was written by something other than the
   // targets (a MEMORY record, a DisplayTransfer): the textures made from it are dropped.
   void written(uint32_t addr, uint32_t size) { textures_.written(addr, size); }
+  // Physical [addr, addr + size) shares a byte with a colour buffer whose alpha was left unknown
+  // (stop_case() below): a reader that copies its bytes as they are (a TextureCopy) would copy
+  // that alpha, and stops instead (A292).
+  bool alpha_unknown(uint32_t addr, uint32_t size) const { return unknown_alpha(addr, size); }
 
   // After draw() returned false for one of round 100's cases, the case, named after "pica: STOP "
   // (the replay prints it in place of the register's line), else nullptr; cleared by each draw.

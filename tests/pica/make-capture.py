@@ -55,6 +55,16 @@ linear heap after applying every MEMORY record in order, then the last line.
              also writes DIR/want-top.png and DIR/want-bottom.png, the screens at the end of
              frame 1, for `pica-replay replay DIR 1 DIR/top.png DIR/bottom.png`
   fbinfo     the same as screens, with a top-screen format that is not implemented
+  texcopy    the same as end, and frame 1 sends two TextureCopy commands, each followed by the
+             framebuffer info GSP loads: linear heap to VRAM with gaps (input lines of 0x50 bytes,
+             gap 0x10, so the last line is cut; output lines of 0x40, gap 0x20, over bytes that
+             the gaps must keep), then contiguous from VRAM back to the linear heap; the memory
+             line from this file's own byte-by-byte copy (texture_copy)
+  texcopy-flags
+             the same, the first copy without flag bit 3 (a DisplayTransfer to the engine)
+  texcopy-fbinfo
+             the same, the framebuffer info after the first copy with a top-screen format that
+             is not implemented: it is loaded, as after a DisplayTransfer
   outside    the same, and frame 1 flushes memory outside VRAM and the linear heap
   after-invalidate, after-read
              the same as triangle with a FLUSH after the first triangle (round 086): the second is
@@ -137,6 +147,38 @@ def screens_frame(kind):
             (FBINFO, info),
             gx(0x01000103, BOTTOM_IN, BOTTOM_OUT, 320 << 16 | 240, 320 << 16 | 240, 0x1000),
             (FBINFO, info), (FBINFO, info)]
+
+
+TC_SRC, TC_DST, TC_BACK = LINEAR + 0x400000, VRAM + 0x200000, LINEAR + 0x500000
+
+
+def texcopy_frame(kind):
+    """Frame 1 of 'texcopy' and 'texcopy-flags' (GSP Shared Memory, "TextureCopy": word 3 the
+    size, 4 and 5 "Line width | (gap << 16)" in 16-byte units, 6 the flags)."""
+    info = words(0x100, 0, TOP_OUT, TOP_OUT, 0x2D0, 0x121, 0, 0, *[0] * 8,
+                 0x100, 0, BOTTOM_OUT, 0, 0x2D0, 0x101, 0, 0, *[0] * 8)
+    flags = 0x4 if kind == 'texcopy-flags' else 0xC
+    # 'texcopy-fbinfo': the info loaded after the first copy has a top format not implemented.
+    first = info if kind != 'texcopy-fbinfo' else info[:20] + words(0x122) + info[24:]
+    return [ranged(MEMORY, TC_SRC, counter(0x500, 9)),
+            ranged(MEMORY, TC_DST, counter(0x500, 10)),
+            gx(0x01000104, TC_SRC, TC_DST, 0x300, 1 << 16 | 5, 2 << 16 | 4, flags), (FBINFO, first),
+            gx(0x01000104, TC_DST + 0x10, TC_BACK, 0x40, 0, 0, 0x8), (FBINFO, info),
+            (FBINFO, info)]
+
+
+def texture_copy(mem, w):
+    """A TextureCopy one byte at a time: byte k is read at the source plus (k // iw) * (iw + ig)
+    + k % iw and written likewise with the output's width and gap (gaps only with flag bit 2)."""
+    size, flags = w[3], w[6]
+    gaps = flags & 4
+    iw, ig = (w[4] & 0xFFFF) * 16, (w[4] >> 16) * 16
+    ow, og = (w[5] & 0xFFFF) * 16, (w[5] >> 16) * 16
+    (src, s), (dst, d) = mem(w[1]), mem(w[2])
+    for k in range(size):
+        i = s + ((k // iw) * (iw + ig) + k % iw if gaps else k)
+        o = d + ((k // ow) * (ow + og) + k % ow if gaps else k)
+        dst[o] = src[i]
 
 
 # The draw of 'draw' (card 068-b), as (register, value) writes with mask 0xF: a 16x16 RGBA8 and
@@ -757,6 +799,8 @@ def frames(kind):
         f1 = [gx(0x01000103, V, L + 0x1000, 16 << 16 | 64, 16 << 16 | 64, 0x1001), (FBINFO, fb), (FBINFO, fb)]
     if kind in ('screens', 'fbinfo'):
         f1 = screens_frame(kind)
+    if kind in ('texcopy', 'texcopy-flags', 'texcopy-fbinfo', 'texcopy-fbinfo'):
+        f1 = texcopy_frame(kind)
     if kind == 'outside':
         f1 = [ranged(MEMORY, 0x08000000, counter(8, 5)), (FBINFO, fb)]
     f2 = [ranged(MEMORY, L + 0x80, counter(0x10, 6)),               # overwrites part of frame 0's
@@ -917,6 +961,14 @@ def expected(fr, kind, directory):
                 else:
                     last = 'pica: STOP GX DisplayTransfer %dx%d to %dx%d flags 0x%08X frame %d' % (
                         w[3] & 0xFFFF, w[3] >> 16, w[4] & 0xFFFF, w[4] >> 16, w[5], k)
+            elif t == GX and struct.unpack_from('<I', p)[0] & 0xFF == 4:
+                w = struct.unpack_from('<8I', p)
+                if w[6] in (0x8, 0xC):
+                    texture_copy(mem, w)
+                    pending = True  # GSP loads the framebuffer info after GX 3 or 4
+                else:
+                    last = 'pica: STOP GX TextureCopy size 0x%X in 0x%08X out 0x%08X flags 0x%08X frame %d' % (
+                        w[3], w[4], w[5], w[6], k)
             elif t == FBINFO and pending:
                 pending = False
                 if struct.unpack_from('<I', p, 20)[0] != 0x121:
@@ -953,7 +1005,7 @@ def expected(fr, kind, directory):
 
 def main(argv):
     kinds = ('end', 'draw', 'triangle', 'textured', 'fragment', 'mask', 'equation', 'fog', 'orient', 'transfer', 'screens',
-             'fbinfo', 'outside', 'after-invalidate', 'after-read', 'bad-header',
+             'fbinfo', 'texcopy', 'texcopy-flags', 'texcopy-fbinfo', 'outside', 'after-invalidate', 'after-read', 'bad-header',
              'bad-offset', 'bad-type', 'cut', 'bad-list', 'missing')
     if len(argv) != 3 or argv[2] not in kinds:
         print('usage: make-capture.py DIR {%s}' % ','.join(kinds), file=sys.stderr)

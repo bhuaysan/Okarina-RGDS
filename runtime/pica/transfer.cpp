@@ -1,7 +1,8 @@
-// DisplayTransfer (transfer.h).
+// DisplayTransfer and TextureCopy (transfer.h).
 #include "transfer.h"
 
 #include <stddef.h>
+#include <string.h>
 
 #include "pica.h"
 
@@ -35,6 +36,55 @@ void display_transfer(const Transfer& t, const uint8_t* in, uint8_t* out) {
       const uint8_t* b = half ? in + 4 * size_t(tiled_index(2 * x + 1, y, t.in_w)) : a;
       for (int c = 0; c < 3; ++c) o[c] = uint8_t((a[1 + c] + b[1 + c]) / 2);
     }
+}
+
+namespace {
+
+// The bytes one side of a TextureCopy spans: `size` bytes in lines of `width`, `gap` skipped
+// after each line but the last.
+uint64_t copy_span(uint32_t size, uint32_t width, uint32_t gap) {
+  if (gap == 0) return size;
+  const uint64_t lines = size / width, rest = size % width, line = uint64_t(width) + gap;
+  return rest != 0 ? lines * line + rest : lines * line - gap;
+}
+
+}  // namespace
+
+bool texture_copy_sizes(const TextureCopy& c, uint32_t* in_bytes, uint32_t* out_bytes) {
+  const uint32_t in_w = (c.in_dim & 0xFFFF) * 16, in_gap = (c.in_dim >> 16) * 16;
+  const uint32_t out_w = (c.out_dim & 0xFFFF) * 16, out_gap = (c.out_dim >> 16) * 16;
+  const bool gaps = (c.flags & 4) != 0;
+  if ((c.flags & ~0xCu) != 0 || (c.flags & 8) == 0 || c.size % 16 != 0 || c.size > (64u << 20))
+    return false;
+  if (gaps ? in_w == 0 || out_w == 0 || c.size < 192 : in_gap != 0 || out_gap != 0 || c.size < 16)
+    return false;
+  const uint64_t in = copy_span(c.size, in_w, in_gap), out = copy_span(c.size, out_w, out_gap);
+  if (in > 0xFFFFFFFFu || out > 0xFFFFFFFFu) return false;
+  *in_bytes = uint32_t(in);
+  *out_bytes = uint32_t(out);
+  return true;
+}
+
+// The definition goes byte by byte (transfer.h); this moves the same bytes in runs that end where
+// a line ends on either side. Widths, gaps and the size are multiples of 16, so every run is.
+void texture_copy(const TextureCopy& c, const uint8_t* in, uint8_t* out) {
+  if ((c.flags & 4) == 0) {  // no gaps: one contiguous run
+    memcpy(out, in, c.size);
+    return;
+  }
+  const uint32_t in_w = (c.in_dim & 0xFFFF) * 16, in_gap = (c.in_dim >> 16) * 16;
+  const uint32_t out_w = (c.out_dim & 0xFFFF) * 16, out_gap = (c.out_dim >> 16) * 16;
+  size_t ip = 0, op = 0;                      // where the next byte is read and written
+  uint32_t in_left = in_w, out_left = out_w;  // bytes to the end of the current lines
+  for (uint32_t done = 0; done < c.size;) {
+    uint32_t n = c.size - done;
+    if (n > in_left) n = in_left;
+    if (n > out_left) n = out_left;
+    memcpy(out + op, in + ip, n);
+    done += n, ip += n, op += n, in_left -= n, out_left -= n;
+    if (in_left == 0) ip += in_gap, in_left = in_w;
+    if (out_left == 0) op += out_gap, out_left = out_w;
+  }
 }
 
 }  // namespace pica

@@ -33,4 +33,19 @@ static inline void dt_one(uint32_t src, uint32_t dst, uint32_t in, uint32_t out,
   GSP_QUEUE[1] = 1;
   gsp_trigger(dt_gsp);
 }
+// A TextureCopy (GX command 4) in GX queue entry n: word 3 the size, 4 and 5 "Line width |
+// (gap << 16)" in 16-byte units, 6 the flags (GSP Shared Memory), with the game's header.
+#define TC_DIM(width, gap) ((uint32_t)(gap) << 16 | (uint32_t)(width))
+static inline void tc_entry(uint32_t n, uint32_t src, uint32_t dst, uint32_t size, uint32_t in,
+                            uint32_t out, uint32_t flags) {
+  volatile uint32_t* e = GSP_ENTRY(n);
+  e[0] = 0x01000104u;
+  e[1] = src; e[2] = dst; e[3] = size; e[4] = in; e[5] = out; e[6] = flags; e[7] = 0;
+}
+static inline void tc_one(uint32_t src, uint32_t dst, uint32_t size, uint32_t in, uint32_t out,
+                          uint32_t flags) {
+  tc_entry(0, src, dst, size, in, out, flags);
+  GSP_QUEUE[1] = 1;
+  gsp_trigger(dt_gsp);
+}
 #endif  // TESTS_GUEST_TRANSFER_TEST_H

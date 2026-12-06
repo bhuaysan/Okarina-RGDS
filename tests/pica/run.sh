@@ -75,6 +75,9 @@ for case in "end|0|pica: END after 4 frames" \
             "draw|3|pica: STOP COLOR_OPERATION (0x100) frame 2" \
             "transfer|3|pica: STOP GX DisplayTransfer 64x16 to 64x16 flags 0x00001001 frame 1" \
             "fbinfo|3|pica: STOP FBINFO top format 0x00000122 frame 1" \
+            "texcopy|0|pica: END after 4 frames" \
+            "texcopy-flags|3|pica: STOP GX TextureCopy size 0x300 in 0x00010005 out 0x00020004 flags 0x00000004 frame 1" \
+            "texcopy-fbinfo|3|pica: STOP FBINFO top format 0x00000122 frame 1" \
             "outside|3|pica: STOP MEMORY 0x08000000+0x8 outside VRAM and the linear heap frame 1" \
             "after-invalidate|3|pica: STOP FRAMEBUFFER_INVALIDATE (0x110) after draws that follow a FLUSH frame 2" \
             "after-read|3|pica: STOP GX DisplayTransfer read of 0x18100000+0x4B000 in render targets drawn into after a FLUSH frame 3" \
@@ -97,8 +100,8 @@ for case in "end|0|pica: END after 4 frames" \
     brep="$brep $kind"; echo "      $kind: exit $rc, want $want:"; sed 's/^/        /' "$FIX/rec-$kind.got"
   fi
 done
-if [ "$nrep" -eq 13 ]; then
-  echo "ok:   pica-replay replays 13 synthetic recordings: END, six named STOPs, six named FAILs"
+if [ "$nrep" -eq 16 ]; then
+  echo "ok:   pica-replay replays 16 synthetic recordings: two ENDs, eight named STOPs, six named FAILs"
 else
   echo "FAIL: pica-replay replay:$brep"; fail=1
 fi

@@ -1,7 +1,7 @@
 // The graphics service "gsp::Gpu" (docs/overnight/035-gsp-acquire-relay.md). Command headers:
 // docs/reference/GSP Services - 3dbrew.html; request and reply of each command: its own saved
 // page. Only the commands the game's own run has asked for are answered.
-// HLE-STATUS [gsp::Gpu] partial: GX commands acknowledged (A55, A71); VBlank at idle (D9); HOME: SaveVramSysArea, ImportDisplayCaptureInfo (round 132), ReleaseRight, RestoreVramSysArea (round 135); savestate: stored, VRAM's bytes with the memory (state_memory.cpp)
+// HLE-STATUS [gsp::Gpu] partial: GX commands acknowledged (A55, A71), TextureCopy (4) with bit 3 only, MemoryFill (2) stops; VBlank at idle (D9); HOME: SaveVramSysArea, ImportDisplayCaptureInfo (round 132), ReleaseRight, RestoreVramSysArea (round 135); savestate: stored, VRAM's bytes with the memory (state_memory.cpp)
 #include <string.h>
 #include <sys/mman.h>
 
@@ -184,6 +184,58 @@ void gx_display_transfer(const uint32_t* entry) {
     hle_stop("DisplayTransfer 0x%08x to 0x%08x", unsigned(src), unsigned(dst));
   // GSP loads the framebuffer info "once the GPU finishes processing GX commands 3 or 4"
   // (GSP Shared Memory, Framebuffer Info): what it would load now.
+  capture_framebuffer_info();
+  gsp_complete(kInterruptPPF);
+}
+
+// The bytes one side of a TextureCopy spans: `size` bytes in lines of `width` bytes, `gap` bytes
+// skipped after each line; "Gaps do not count towards the total size of the transfer"
+// (GPU_External Registers, TextureCopy), so no gap follows the last line.
+uint64_t gx_copy_span(uint32_t size, uint32_t width, uint32_t gap) {
+  if (gap == 0) return size;
+  const uint64_t lines = size / width, rest = size % width, line = uint64_t(width) + gap;
+  return rest != 0 ? lines * line + rest : lines * line - gap;
+}
+
+// GX command 4, TextureCopy: word 1 the source, 2 the destination, 3 the size, 4 "Line width |
+// (gap << 16)", 5 "Same as above, for the destination", 6 the flags (GSP Shared Memory). It "sets
+// the Texture Copy registers": the size "in bytes" (bits 0-3 unused: 3DS GPU - gbatek.html,
+// GPU_MEMCOPY_TEX_SIZE), the line widths and gaps "in 16 byte units" (GPU_External Registers).
+// As DisplayTransfer (command 3), the copy is acknowledged here and not done (D10, ledger A71):
+// the renderer does it from the recording (runtime/pica/transfer.h, texture_copy), so neither
+// buffer is read or written here. Its end queues PPF, the transfer engine's interrupt ("Ready
+// IRQ ... PPF", gbatek GPU_MEMCOPY_CNT), and GSP loads the framebuffer info "once the GPU
+// finishes processing GX commands 3 or 4" (GSP Shared Memory, Framebuffer Info).
+// Flags: bit 3 "TextureCopy mode"; "All bits of the control register are ignored, except ... bit
+// 2, which must be set when gaps are used" (GPU_External Registers); "GSP doesn't enforce bit3",
+// and without it the engine runs a DisplayTransfer. Accepted: bit 3 set and no other bit but 2;
+// with bit 2 clear both gaps 0 (a contiguous copy), with it set both widths not 0. "When in
+// contiguous mode the size must be at least 16; when in gap mode, the size must be at least 192"
+// (else the GPU may hang), and the size register counts 16-byte units: a smaller size or one not
+// a multiple of 16 stops, as does every other combination, a buffer outside linear memory and
+// VRAM, and a source and destination that share a byte (no page says what the engine does then).
+// The game's own copy (the final courtyard, every frame) is size 0xBB800, source width 0x3C0 gap
+// 0, destination width 0x3C0 gap 0x40, flags 0xC, from VRAM 0x1F2447C0 (the top screen's 480x400
+// RGBA8 colour buffer, ledger A293) to VRAM 0x1F3E3300: in 16-byte units 0x3C0 is one row of 8x8
+// tiles of 480 RGBA8 pixels and 0x400 one of 512, and 0xBB800 bytes are 50 such rows, 400 lines.
+void gx_texture_copy(const uint32_t* entry) {
+  // PPF is not PDC: "other interrupts are only sent to the process with rendering rights".
+  if (!g_right) hle_stop("TextureCopy without the rendering rights");
+  const uint32_t src = entry[1], dst = entry[2], size = entry[3], flags = entry[6];
+  const uint32_t in_w = (entry[4] & 0xFFFF) * 16, in_gap = (entry[4] >> 16) * 16;
+  const uint32_t out_w = (entry[5] & 0xFFFF) * 16, out_gap = (entry[5] >> 16) * 16;
+  const bool gaps = (flags & 4) != 0;
+  if ((flags & ~0xCu) != 0 || (flags & 8) == 0 || size % 16 != 0 ||
+      (gaps ? in_w == 0 || out_w == 0 || size < 192 : in_gap != 0 || out_gap != 0 || size < 16))
+    hle_stop("TextureCopy size 0x%x in 0x%08x out 0x%08x flags 0x%08x", unsigned(size),
+             unsigned(entry[4]), unsigned(entry[5]), unsigned(flags));
+  const uint64_t in_span = gx_copy_span(size, in_w, in_gap);
+  const uint64_t out_span = gx_copy_span(size, out_w, out_gap);
+  if (!gx_buffer_ok(src, in_span) || !gx_buffer_ok(dst, out_span) ||
+      (src < dst + out_span && dst < src + in_span))
+    hle_stop("TextureCopy 0x%08x+0x%llx to 0x%08x+0x%llx", unsigned(src),
+             static_cast<unsigned long long>(in_span), unsigned(dst),
+             static_cast<unsigned long long>(out_span));
   capture_framebuffer_info();
   gsp_complete(kInterruptPPF);
 }
@@ -420,7 +472,7 @@ void gsp_request(uint32_t* cmd) {
         // Header byte 0 is the command, byte 2 bit 0 "stop processing further commands". Byte
         // 3 "fail if GSP is busy": nothing is ever busy, every command ends before the reply.
         const uint32_t id = entry[0] & 0xFF;
-        if ((id != 0 && id != 1 && id != 3 && id != 5) || (entry[0] & 0x10000) != 0)
+        if (id == 2 || id > 5 || (entry[0] & 0x10000) != 0)   // 2 MemoryFill: not yet
           hle_stop("TriggerCmdReqQueue GX command 0x%08x", unsigned(entry[0]));
         queue[0] = uint8_t((index + 1) % kQueueEntries);
         queue[1] = uint8_t(queue[1] - 1);
@@ -431,6 +483,8 @@ void gsp_request(uint32_t* cmd) {
           gx_process_command_list(entry);
         else if (id == 3)
           gx_display_transfer(entry);
+        else if (id == 4)
+          gx_texture_copy(entry);
         else
           gx_flush_cache_regions(entry);
       }

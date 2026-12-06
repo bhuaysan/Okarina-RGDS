@@ -31,4 +31,29 @@ bool transfer_sizes(const Transfer& t, uint32_t* in_bytes, uint32_t* out_bytes);
 // bytes B, G, R ("Color components are laid out in reverse byte order", GPU_External Registers).
 void display_transfer(const Transfer& t, const uint8_t* in, uint8_t* out);
 
+// TextureCopy, GX command 4 (GSP Shared Memory - 3dbrew.html, "TextureCopy"): word 3 the size in
+// bytes, words 4 and 5 the input and output "Line width | (gap << 16)", word 6 the flags. Widths
+// and gaps are "in 16 byte units" (GPU_External Registers - 3dbrew.html, Transfer Engine; 3DS
+// GPU - gbatek.html, GPU_MEMCOPY_TEX_*). "No format conversions are done, instead a raw data copy
+// is performed from the source to the destination, with a configurable gap between lines": the
+// engine reads lines of the input width, skipping the input gap after each, and writes lines of
+// the output width, skipping the output gap, "until this amount is copied"; "Gaps do not count
+// towards the total size". So byte k of the copy is read at in + (k / iw) (iw + ig) + k % iw and
+// written at out + (k / ow) (ow + og) + k % ow, widths and gaps in bytes.
+struct TextureCopy {
+  uint32_t size, in_dim, out_dim, flags;  // the GX words 3, 4, 5, 6 as the game wrote them
+};
+
+// Accepted (the guest's own check, runtime/hle/ipc_gsp.cpp gx_texture_copy, is the same but for
+// the size's bound): flags bit 3 set and no other bit but bit 2 ("which must be set when gaps are
+// used"); with bit 2 clear both gaps 0 and a size of at least 16; with it set both widths not 0
+// and a size of at least 192 (smaller ones can hang the GPU, GPU_External Registers); the size a
+// multiple of 16 (the register's unit) and at most 64 MiB. Returns true with the bytes the copy
+// spans on each side (no gap after its last line), else false.
+bool texture_copy_sizes(const TextureCopy& c, uint32_t* in_bytes, uint32_t* out_bytes);
+
+// Performs a copy that texture_copy_sizes() accepted: `in` and `out` hold its spans and do not
+// overlap. The output's gaps are not written.
+void texture_copy(const TextureCopy& c, const uint8_t* in, uint8_t* out);
+
 }  // namespace pica
