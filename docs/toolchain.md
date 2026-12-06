@@ -8,7 +8,9 @@ are what the tool prints; do not trim them to a major number here.
 | `g++` | 16.2.1 (Red Hat 16.2.1-3) | `romtool`, decoder tests | present |
 | `cmake` / `make` / `ninja` | distro | build | present |
 | `python3` | `/usr/bin/python3` | fixtures, gates | present |
-| `qemu-arm` | 10.2.2 (`qemu-user-10.2.2-1.fc44`) | P1's differential oracle | present, 2026-11-25 |
+| `qemu-arm` | 11.1.3 (`qemu-user-11.1.3-1.fc45`) | the guest on the host (`tools/run-guest.sh`); `recomp/diff_test`'s oracle | present, 2026-12-06 |
+| Mesa EGL + GLES 3.2 | the system's, through pkg-config (`egl`, `glesv2`) | `pica-replay` and the renderer's tests (ROADMAP D15); the build fails by name without them | present |
+| JDK | `javac` | the app's APK (`app/build.sh`) | present |
 | `clang++` | — | — | **absent**; nothing may depend on it |
 | Android command-line tools | 23.0 (`android` CLI 1.1.16919734) | installing SDK packages | present, 2026-11-25 |
 | Android build-tools | 35.0.0 | `aapt2`, `d8`, `zipalign`, `apksigner` | present, 2026-11-25 |
@@ -28,10 +30,9 @@ what older notes and tutorials say:
    `armv7a-linux-androideabi26-clang -static` it aborts at start ("TLS segment is
    underaligned"); `androideabi34` works (`docs/spikes/S8-app-launch.md`).
 
-Native code for the device configures with
-`cmake -DCMAKE_TOOLCHAIN_FILE=<sdk>/ndk/27.2.12479018/build/cmake/android.toolchain.cmake
--DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-34`. An APK can be built without Gradle;
-`docs/spikes/s8-app-launch/build.sh` is the working example.
+The app's native library and its APK are built by `sh app/build.sh <out-dir>`: the NDK's
+`clang++` called directly, no Gradle and no CMake toolchain file. `docs/spikes/s8-app-launch/build.sh`
+was the first working example of an APK without Gradle.
 
 ## The guest process: build, run, test
 
@@ -53,8 +54,8 @@ Three things about this that cost time once and need not again:
    ARMv7 code from the NDK, so it runs under `qemu-arm`'s default CPU. `-cpu arm11mpcore`
    is only for programs that must be pure ARMv6K (next section, and spike S7).
 
-A guest program that crashes under `qemu-arm` leaves a `qemu_*.core` file in the current
-directory; they are gitignored.
+A guest program that crashes through `tools/run-guest.sh` writes no core file (`ulimit -c 0`); a
+bare `qemu-arm` run would leave a `qemu_*.core` file in the current directory, which is gitignored.
 
 ## The oracle: how to invoke it
 
@@ -91,6 +92,6 @@ semantics and for register/branch behaviour, not for HLE (`svc`) results.
 
 ## Related
 
-- `docs/assumptions.md` A15 — whether this oracle is usable for the differential
-  batch. Installed and demonstrated; still `open` until a batch runs against it.
+- `docs/assumptions.md` A15 — this oracle is usable for the differential batch: verified
+  (`recomp/diff_test`).
 - `PLAN.md` §8.3 — where the oracle sits in the test strategy.

@@ -71,7 +71,7 @@ emit: coverage here is deliberately ahead of the emitter, not behind it.
 Each entry is a block end whose target the decoder cannot resolve, so it gets no edge *to
 that target* and `{vaddr, reason}` is appended (it may still fall through, per ‡ above); a
 decoded target outside `.text` gets no edge either. Every
-entry is what `PLAN.md` section 4.2 calls "the human-curated part of every recompiler":
+entry is the human-curated part of every recompiler:
 resolve it into the checked-in fixups list, or leave the block unemitted — never pick a
 target by heuristic.
 

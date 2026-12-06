@@ -13,7 +13,7 @@ of 0x200 bytes**.
 | --- | --- | --- |
 | 0x100 | magic `NCSD` | ok |
 | 0x104 | media size (units) | `0x00100000` -> 512 MiB |
-| 0x108 | media id | `0035030000000400` |
+| 0x108 | media id | `0004000000033500` (the little-endian value `romtool verif` prints; the same as the program id below) |
 | 0x110 | partition fs type | 0 |
 | 0x118 | partition crypt type | 0 |
 | 0x120 | partition table, 8 x {offset u32, size u32} | see below |
@@ -63,7 +63,7 @@ file data starts at header + 0x200.
 
 | File | Offset in data | Size | Notes |
 | --- | --- | --- | --- |
-| `.code` | 0x000000 | **2 784 928 B** (2.66 MiB) | sha256 `53d792af…`. **Not ARM code and not a known codec** — see "The `.code` payload" below |
+| `.code` | 0x000000 | **2 784 928 B** (2.66 MiB) | sha256 `53d792af…`. **LZrev-compressed**; it decodes to the 4 567 040 B program image — see "The `.code` payload" below |
 | `banner` | 0x2A8000 | 303 392 B | CBMD |
 | `icon` | 0x2F2200 | 14 016 B | |
 | `logo` | 0x2F5A00 | 8 192 B | |
@@ -79,81 +79,36 @@ corresponds to the first ExeFS section."* So entry `i` owns `0x200 - 32*(i+1)` �
 now checks all of them (4/4 match on this dump), which is what makes "the bytes
 we extracted are Nintendo's" a fact rather than an assumption.
 
-`.code` would normally be a flat program image: `.text` at the segment base
-(ARM), then `.rodata`/`.data`, with the CRT startup at the exheader's entry
-point. On this dump it is none of those — see below. Do not start recursive
-descent on it.
+The decoded `.code` is a flat program image: `.text` at the segment base (ARM), then
+`.rodata`/`.data`, with the CRT startup at the exheader's entry point. The stored bytes
+are that image compressed — see below. Analyse the decoded image (`romtool elf`), never
+the stored bytes.
 
-## The `.code` payload — measured, not assumed
+## The `.code` payload — LZrev-compressed
 
-One command reproduces every number here, on the real dump:
+The stored `.code` (2 784 928 B) is compressed. ExHeader+`0x0D` bit 0 is the documented
+"compressed `.code`" flag and it is set on this dump; the scheme is GBATEK's "LZrev - Reverse
+Decompression", a reverse LZSS read from the high end down, whose header is a footer.
+`romtool decode` undoes it and `romtool elf` wraps the result. One command shows the numbers:
 
 ```
-build/romtool payload <rom.cci> --scan
+build/romtool payload <rom.cci>
+  exheader flag  .code compressed (ExHeader+0x0D bit 0 set) -> LZrev decoded
+  .code decoded  4567040 B (4.36 MiB)
+  decoded vs exheader page-aligned span 4567040 B: exact match (+0 B)
+  ok    words with cond == 0xE             72.98 % (uniform random 6.25 %)
+  ok    STMDB sp!,{...,lr} prologues       8881 (2039 per MiB)
+VERDICT: .code looks like an ARM program image
 ```
 
-It exits 1 when `.code` is not a program image, so a future dump that is fine
-does not need anyone to remember this section.
+It exits 1 when the decoded `.code` is not a program image (gate: AL at least 60 %, at least
+1000 prologues per MiB), so a dump that is not fine is refused by name.
 
-**Structural impossibility first.** The exheader's code-set info (three
-`{address, page count, size}` triples at exheader +0x010, +0x020, +0x030, each
-self-consistent because `page_align(addr + size)` equals the next address) sizes
-the program image at text 3 971 496 + rodata 189 256 + data 397 856 =
-**4 558 608 B (4.35 MiB)**. The ExeFS stores 2 784 928 B — **61.1 %** — and the
-entire ExeFS data region is 2.97 MiB. The container physically cannot hold the
-described image uncompressed. So the payload is either compressed or is not the
-program image; the two possibilities are separated by the measurements below.
-
-| Measurement | This dump | What real ARM code gives |
-| --- | --- | --- |
-| words with `cond == 0xE` (AL) | **7.30 %** | 60–95 % (uniform random 6.25 %) |
-| `STMDB sp!,{…, lr}` prologues | **89** (34 per MiB) | thousands (~1000+ per MiB) |
-| `BX lr` epilogues | 22 | hundreds+ |
-| Thumb `B5xx`/`BDxx` push/pop | 4 747 / 5 744 | above chance (5 439 here) — **below** chance |
-| printable runs ≥ 8 B | 674, all noise | format strings, paths |
-| byte entropy | **7.21** bits/byte, flat 7.01–7.28 per 64 KiB | ~6.0–6.5, varying by segment |
-| documented codec header | **none** (BLZ@+4, LZ10/11, Yaz0, LZ4, zlib, gzip) | a codec would leave one |
-| headerless LZSS search | 90 flag/match variants: best output **33 B** of a declared 4 558 608 | a real variant would decode the image |
-| zlib −9 self-compression | **89.6 %** | 99.7 % for a zlib stream, 100.0 % for `urandom` |
-| whole-media sweep, 2 KiB windows | 262 144 windows: 56 reach AL ≥ 60 %, **0** also carry a prologue density | code would light up thousands |
-
-Two things are worth stating because they were nearly mistakes:
-
-* **AL fraction alone is not a code test.** Windows reach AL 100 % with zero
-  prologues because 16-bit little-endian sample data (~−6656) puts `0xE_` in
-  every fourth byte; the sweep therefore requires an AL fraction **and** a
-  function layout, and it counts the AL-only windows separately so the false
-  positive stays visible.
-* **Flat entropy is not proof of a codec, and a bad compression ratio is not
-  proof against one.** Local entropy never moves across 2.66 MiB (6.99–7.28 per
-  64 KiB where a compressed stream swings between literal- and match-heavy
-  runs), and zlib −9 still removes 10.4 %. But that ratio only rules out
-  *entropy-coded* formats: a pure LZ/LZSS stream without entropy coding normally
-  sits at 85–95 %. The load-bearing evidence is the decoder search — no
-  documented header, and 90 hand-written flag-byte LZSS variants (8- and 16-bit
-  flag words, both bit orders, five match encodings, start offsets 0–8) never
-  get past 33 output bytes.
-
-Also tested and rejected as transforms of real code: 1–7 bit stream offsets,
-nibble swap, bit reverse, `NOT`, an 8×8 bit transpose, even/odd byte
-de-interleaving, and a repeating-key XOR (falsified because all four byte
-positions inside a word share one distribution — real ARM puts 0xE in the top
-byte of most words). Best alternative AL fraction was 12.1 %; the gate wants 60 %.
-
-**The payload is not random filler either.** It carries authentic OoT3D build
-paths in plaintext — `d:\home\queen\dailyBuild\game_us\sources\z_en_elf.cpp`,
-plus `z_player`, `boss_fd`, `boss_tw` — and scene names (`GORON`, `KOKIRI_SHOP`,
-`BOSS`), with a NUL inserted every 8 characters. So it is *derived from* the real
-program but mangled; the residue classes mod 2…17 are uniform, so no simple
-interleave explains the mangling. Combined with the per-file hashes and the
-superblock hashes all verifying, the container vouches for these exact bytes:
-this is not an extraction error on our side.
-
-**Conclusion.** Route (a) of `ROADMAP.md` queue item 1 is exhausted: there is no
-documented codec to try, no headerless variant that decodes, and no transform to
-undo. Route (b) — compare the ExeFS `.code` hash field at **file offset 0x4DE0**
-against an independently obtained dump — has now been run twice, and both times
-the payload was authentic and not code.
+Until 2026-11-25 this section argued that the payload was neither code nor a known codec: every
+measurement in it had been made on the compressed bytes. That misreading and its numbers are
+history: `docs/reviews/001-payload-r10.md`, `docs/reviews/007-codec-resolved.md`,
+`docs/spikes/S5-code-payload-codec.md`, the retro `docs/retros/P0.5-compressed-payload-misread.md`
+and the ledger rows A2, A17, A21 and A28 (invalidated).
 
 **Same-build containers agree byte for byte (2026-11-25).** A third container, an
 NCSD card image of the EUR build, holds a `.code` identical to the decrypted EUR
@@ -171,12 +126,8 @@ ExeFS superblock hash covers bytes `0..0x1FF`, slots included, so rewriting one
 without rehashing makes `verif` fail. Compare per-file data and per-file hashes,
 never the raw ExeFS blob as a unit.
 
-Two things follow. The encoding is deterministic and container-independent, so a
-decoder needs no key and no per-container state. And the 4.54 % overlap between
-the *USA* and *EUR* payloads says nothing about the codec: those are different
-builds, so their encoded bytes must differ. `docs/assumptions.md` A28 records that
-inference as invalidated, and `docs/spikes/S5-code-payload-codec.md` re-ranks its
-candidates accordingly.
+So the encoding is deterministic and container-independent: the decoder needs no key and no
+per-container state.
 
 
 ## Function seeds in the analysis ELF
@@ -221,10 +172,10 @@ function or is a constant wearing that shape.
 
 What is measured about that shape, in bytes known **not** to be code: the 2 KiB
 whole-media sweep finds 56 windows reaching AL ≥ 60 %, of which **0** also carry a
-prologue density (262 144 windows swept), and this title's `.code` payload — a file
-A2 and A17 record as not ARM code, though mangled rather than plain data — carries
-89 `STMDB sp!,{…, lr}` words in 2.66 MiB, 34 per MiB, against the ~1000+/MiB the
-table above expects of real code. So a prologue-shaped word is rare in the non-code
+prologue density (262 144 windows swept), and this title's stored `.code` — compressed
+bytes, so not code as they are stored (the measurement of the misreading, above) — carries
+89 `STMDB sp!,{…, lr}` words in 2.66 MiB, 34 per MiB, against the 2039 per MiB of the
+decoded image. So a prologue-shaped word is rare in the non-code
 bytes this project has measured, at the unit it was measured in. That is a density
 in those bytes; it is not an inference about the flat segment, where nothing here
 separates the two populations — which is why the seed is refused rather than
@@ -282,8 +233,8 @@ directory's files while `+0x04` chains them.
 
 **The tree is now walked, not guessed.** `romtool tree` traverses from the root
 directory (offset 0) through `firstChild`/`nextSibling` and each directory's
-`firstFile`/`nextSibling` chain, and asserts the three acceptance tests from
-`ROADMAP.md` queue item 2:
+`firstFile`/`nextSibling` chain, and asserts the acceptance tests of queue item 2 (closed;
+`docs/roadmap-archive.md`):
 
 ```
 build/romtool tree <rom.cci>
@@ -291,6 +242,7 @@ build/romtool tree <rom.cci>
   ok    directory metadata                 50 entries, all reachable
   ok    file metadata                      1944 entries, all reachable
   ok    tree walk                          no cycles, no dangling links
+  ok    file parent fields                 every file's +0x00 names its containing directory
   ok    data extents                       469654431 of 469667584 B, all inside
 ```
 
@@ -385,15 +337,22 @@ Asset notes for later milestones:
   (each a sha256 over the first 0x200 bytes of its region — confirmed on this
   dump, and what authenticates the ExeFS entry table `.code` is read through)
   and the ExeFS/RomFS extents before anything else runs.
-* `romtool payload` decides whether `.code` is a program image, and exits 1 when
-  it is not. Nothing downstream may treat the payload as ARM code unless this
-  passes; the gate is in `tests/run.sh` in both directions.
+* `romtool payload` decodes `.code` when the exheader says it is compressed, decides whether
+  the result is a program image, and exits 1 when it is not. Nothing downstream may treat the payload as ARM code unless this
+  passes; the gate is in `tests/romtool/run.sh` in both directions.
 * `romtool romfs-range <rom.cci>` prints one line, `<file>:0x<offset>:0x<size>`: the RomFS
   level-3 image (`romfs+0x1000`, IVFC `+0x44` bytes), which is what the game opens as archive
   `0x3` with an all-zero binary file path (`docs/reference/Filesystem services - 3dbrew.html`,
   RomFS). It prints only after the RomFS superblock hash and the whole IVFC chain verify; on
   this dump the range is `0x2fd800:0x1c00c3f0` (469 812 208 B). The line is the guest's
   `--romfs` argument. NCSD only, like every other subcommand.
+* `romtool decode <rom.cci> --out DIR` writes the decoded program image (`code.image`);
+  `romtool elf` wraps it as `code.elf`, which is what the guest and the analysis read.
+* `romtool check <rom.cci>` and `romtool import <rom.cci> --out DIR` are the import (ROADMAP
+  D50, D51): `check` prints `CHECK: <kind> …` and refuses anything but a decrypted, intact dump
+  of the accepted title, `import` writes `romfs.bin` and `code.elf`. The app compiles the same
+  core in (`romtool/src/romcore.h`).
+* `romtool selftest` checks the sha256 against FIPS 180-4's examples.
 * `romtool raw <blob> [--scan]` measures a file that has no container at all —
   a memory dump, an extracted region — and, with `--scan`, reports the longest
   contiguous run of code-like 2 KiB windows and where it starts. This is the tool

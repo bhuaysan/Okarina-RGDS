@@ -125,8 +125,13 @@ $ADB shell 'cd /data/local/tmp/oot3ds && ./guest smoke.elf; echo exit=$?'
 
 ## 3. Output contract
 
-Tests and the overnight gate read these lines. Do not change their wording without changing
-`tests/run.sh` in the same commit.
+Tests read these lines (`tests/guest/run.sh`, run by `tests/run.sh` and `tools/preflight.sh`). Do not
+change their wording without changing the tests in the same commit.
+
+Options added since this table was written, each with lines of its own: `--lever <mask>` (4 the
+frame divider, 8 the panel; `guest: lever …`), `--state-save-at <frame> <dir>`, `--state-load <dir>`
+and `--state-saves live|copy` (`guest: STATE saved|loaded|refused …`; `docs/savestate.md`), and
+`--svc-trace <file>`. A value any of them refuses ends the run with `guest: FAIL <option>: …`.
 
 | Line prefix | Meaning |
 | --- | --- |
@@ -134,7 +139,7 @@ Tests and the overnight gate read these lines. Do not change their wording witho
 | `guest: patch svc=N tls=N barrier=N cond_svc_like=N stub_bytes=N` | how many sites of each kind were rewritten |
 | `guest: net seccomp=on\|off` | whether the safety net (section 6) is active |
 | `guest: enter pc=… sp=…` | the game's first instruction is about to run |
-| `svc 0xNN Name r0=… r1=… r2=… r3=… r4=… lr=… site=…` | one service call arrived, with the registers as the game set them; `site` is the address of the `svc` instruction |
+| `svc 0xNN Name r0=… r1=… r2=… r3=… r4=… lr=… site=…` | one service call arrived, with the registers as the game set them; `site` is the address of the `svc` instruction; with `--boundary` the lines are kept in memory and only the last 64 are written when the process ends |
 | `guest: STOP <reason>` | a handler met something it has no implementation for (an unknown operation, service or command); the process exits |
 | `debug: …` | text the game passed to `OutputDebugString` |
 | `guest: slow path: unpatched … svc … at …` | a service call came through the safety net; printed once per site |
@@ -179,7 +184,7 @@ linked at `0x60000000` so that nothing of ours sits below `0x40000000`.
 | Range | What | Who maps it | State |
 | --- | --- | --- | --- |
 | `0x00100000`–`0x005C8000` | the program: `.text` R+X, `.rodata` R, `.data`+bss RW | `loader.cpp`, from the ELF's `PT_LOAD`s | **[measured]** |
-| `0x01000000`–`0x01100000` | our stubs (section 5), 1 MiB (`kStubSize`), R+X (mapped RW while patching, then `mprotect`ed) | `patch.cpp` (`patch_image`) | **[measured]**; not in the range table (`loader.cpp`, `guest_range_add`), so `guest_range_ok` never accepts a guest pointer into it |
+| `0x01000000`–`0x01100000` | our stubs (section 5), 1 MiB (`kStubSize`), R+X (mapped RW while patching, then `mprotect`ed) | `patch.cpp` (`apply_patches`) | **[measured]**; not in the range table (`loader.cpp`, `guest_range_add`), so `guest_range_ok` never accepts a guest pointer into it |
 | `0x08000000`–`0x10000000` | heap, committed by the game through `ControlMemory` (commit, fixed page-aligned address inside the range); read-only or read-write as the game asks (permission 1 or 3) | `svc_memory.cpp`, `svc_control_memory` (`kHeapBase`, `kHeapEnd`) | **[reference]** Memory layout |
 | `0x0FFFC000`–`0x10000000` | main-thread stack, 0x4000 bytes, ends at `0x10000000` | `loader.cpp`; size from the ELF's `PT_GNU_STACK` | size **[measured]**; address **[reference]** Memory layout ("0x10000000-StackSize") |
 | `0x10000000`–`0x14000000` | shared memory blocks: GSP's at `0x10000000` (0x1000 bytes, read-write), HID's (0x1000 bytes, read-only for the game) at the address the game gives; each block is mapped once, anywhere in the range | `svc_memory.cpp`, `svc_map_memory_block` (MapMemoryBlock); the blocks come from `ipc_gsp.cpp` (RegisterInterruptRelayQueue) and `ipc_hid.cpp` (GetIPCHandles); the owners write HID's page with `mprotect` around the write | **[reference]** Memory layout |
@@ -246,10 +251,10 @@ stub+0x08  b    site + 4
 ```
 
 The synthetic program `tests/guest/smoke.s` contains one of every kind and checks the
-result itself; `tests/run.sh` asserts the counts `svc=7 tls=3 barrier=2 cond_svc_like=1`.
+result itself; `tests/guest/run.sh` asserts the counts `svc=7 tls=3 barrier=2 cond_svc_like=1`.
 
 One more word is rewritten, after these and after the savestate's image hash (so states are the
-same with it), by `main.cpp`'s `poll_patch` (round 200, ROADMAP D30 as amended): the game's
+same with it), by `main.cpp`'s `poll_patch` (round 200, ROADMAP D48, which amends D30): the game's
 movie thread (a Sheikah stone's vision) polls its state byte in `sub_004946B4` without a service
 call, `bhi 0x004946D8` at `0x00494BE4`. It becomes `bhi` to a stub of the service-call layout
 whose number is `0x100` (`kSvcPollYield`, which no `svc` instruction carries) and whose "site + 4"
@@ -316,14 +321,17 @@ To implement call `0xNN`:
 **Tests are C programs that run inside the loader**, built on `tests/guest/guest_test.h`.
 Its header comment is the manual; the short version:
 
-| File name | Must do | `tests/run.sh` prints |
+| File name | Must do | `tests/guest/run.sh` prints |
 | --- | --- | --- |
 | `t_<name>.c` | make real service calls with `svc_call()`, `CHECK()` the answers, end with `PASS("<name>")` | `ok:   guest test <name>` |
-| `s_<name>.c` | ask for something that has no implementation; the loader must stop it (exit 3) before its `PASS` | `ok:   guest program s_<name> is stopped as it must be` |
+| `s_<name>.c` | ask for something that has no implementation; the loader must stop it (exit 3) before its `PASS`; line 1 is `// expect-stop: <text>`, which must be on the STOP line | `ok:   guest program s_<name> is stopped as it must be` |
 | `x_<name>.c` | fail a `CHECK` on purpose | `ok:   guest program x_<name> fails as it must` |
 | `c_<name>.c` | print `VRAM read`, then write memory the game may only read; the host must kill it (exit 139) before its `PASS` | `ok:   guest program c_<name> is killed as it must be` |
 
-Adding a file is all it takes; `tests/run.sh` picks up every `t_*.c`, `s_*.c`, `x_*.c` and `c_*.c`.
+| `f_<name>.c` | never end by itself; line 1 is `// frames: <n>`, and `--frames` must end it (exit 4) | `ok:   guest program <name> runs until --frames ends it` |
+| `b_<name>.c` | an `f_` program that needs the boundary's input block | run by `tests/boundary/` |
+
+Adding a file is all it takes; `tests/guest/run.sh` picks up every `t_*.c`, `s_*.c`, `x_*.c`, `c_*.c` and `f_*.c`.
 Set-up that must happen before the game's first instruction goes into `hle_init()`
 (`runtime/hle/svc.cpp`), which runs while the two system pages are still writable.
 
@@ -353,7 +361,7 @@ A minimal handler, complete:
 ```cpp
 // svc 0x28 GetSystemTick: no arguments; returns a 64-bit tick count in r0 (low) and r1 (high).
 void svc_get_system_tick(GuestCpu* cpu) {
-  const uint64_t ticks = current_ticks();
+  const uint64_t ticks = threads_system_tick();
   cpu->r[0] = uint32_t(ticks);
   cpu->r[1] = uint32_t(ticks >> 32);
 }
@@ -391,8 +399,7 @@ where it jumps to it.
   throwaway build of rounds 016-020, identical on host and device): CreateAddressArbiter,
   GetResourceLimit, GetResourceLimitCurrentValues, CloseHandle, ControlMemory twice,
   DuplicateHandle, ConnectToPort `srv:`, two requests to `srv:`, then **CreateThread**,
-  where that build stopped. Those rounds are cards in `docs/overnight/`; nothing of them is
-  in the tree yet.
+  where that build stopped. All of them have handlers today (`python3 tools/hle-status.py`).
 
 - **Threads** follow `PLAN.md` §4.3: one host thread per guest thread, one guest thread
   running at a time, the lock handed over only inside a service call
@@ -426,7 +433,8 @@ where it jumps to it.
 ## 10. Sources: what is confirmed, what is not
 
 The owner saved the documentation pages into `docs/reference/` on 2026-11-25. Read a page
-there before relying on a fact; do not look anything up elsewhere (`AGENTS.md` §1).
+there before relying on a fact; a fact that is not there yet is saved there first (WebFetch or
+`tools/fetch-reference.py`) and cited from there (`AGENTS.md` §1).
 
 Checked against those pages and found correct: the user address map of section 4 (Memory
 layout), the thread-local block layout (Thread Local Storage), configuration memory
@@ -556,9 +564,9 @@ which that is seen:
   an event before that does not count, and one event sees one anchor. "The next" open or read is
   therefore the first one after the press that leads to it.
 - The frame an anchor is seen at is the VBlank pairs raised when the game makes the request (the
-  counter `--frames` uses), so `+1` is the next frame. A thread's sleep passes VBlank boundaries
-  without raising a pair (ledger A79), so a sleep inside a load does not move the next anchor's
-  frame and cannot tell an anchored script from an absolute one (review 201). The guest prints `guest: input anchor <k>
+  counter `--frames` uses), so `+1` is the next frame. Since round 154 (ROADMAP D33) a
+  thread's sleep across k VBlank grid points raises k pairs, so a sleep inside a load does move the
+  frame count; before it a sleep raised none (ledger A79, review 201). The guest prints `guest: input anchor <k>
   open|romfs <name> at frame <n>` when it sees anchor `k`. An anchor never seen holds the last
   line before it for the rest of the run, and at the end the guest prints `guest: input anchor
   <k> open|romfs <name> never seen; <n> script lines not held` (`ipc_hid.cpp`
