@@ -206,6 +206,14 @@ if javac --release 11 -Xlint:-options -d "$LJ" app/src/dev/oot3dnative/app/Look.
 else
   echo "FAIL: LookTest:"; cat "$LJ/javac.txt" "$LJ/run.txt" 2>/dev/null | sed 's/^/      /' | tail -n 12; fail=1
 fi
+# --- ROADMAP item 146: the PAD words of the d-pad's hat and the keys (Pad.java, run on the host JVM)
+PJ=$FIX/app-pad; rm -rf "$PJ"; mkdir -p "$PJ"
+if javac --release 11 -Xlint:-options -d "$PJ" app/src/dev/oot3dnative/app/Pad.java tests/app/PadTest.java >"$PJ/javac.txt" 2>&1 &&
+   java -cp "$PJ" dev.oot3dnative.app.PadTest >"$PJ/run.txt" 2>&1 && [ "$(tail -n 1 "$PJ/run.txt")" = "PASS pad" ]; then
+  echo "ok:   the d-pad: a hat press and release batched in one motion event both reach the native half, in order; unchanged samples add nothing; keys and hat OR together (PadTest)"
+else
+  echo "FAIL: PadTest:"; cat "$PJ/javac.txt" "$PJ/run.txt" 2>/dev/null | sed 's/^/      /' | tail -n 12; fail=1
+fi
 # --- ROADMAP item 142: the volume keys the app takes (Volume.java, run on the host JVM) --------------
 VJ=$FIX/app-volume; rm -rf "$VJ"; mkdir -p "$VJ"
 if javac --release 11 -Xlint:-options -d "$VJ" app/src/dev/oot3dnative/app/Volume.java tests/app/VolumeTest.java >"$VJ/javac.txt" 2>&1 &&
