@@ -226,4 +226,12 @@ else
   echo "FAIL: stale AGENTS.md reference (tests/docs/agents-refs.py):"; echo "$res"; fail=1
 fi
 
+# The clean-room hook (AGENTS.md "Two teams", ROADMAP D54): .claude/settings.json runs it, it refuses
+# the oracle's tree to everyone but the oracle, and it refuses the oracle every write but a note.
+if res=$(python3 tests/docs/clean-room-guard-check.py 2>&1); then
+  echo "ok:   the clean-room hook: $res"
+else
+  echo "FAIL: the clean-room hook (tests/docs/clean-room-guard-check.py):"; echo "$res"; fail=1
+fi
+
 area_done docs
