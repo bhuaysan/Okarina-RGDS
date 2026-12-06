@@ -271,6 +271,15 @@ ck "a copy that did not arrive (md5 differs): the run is retried, then failed, n
 setup "$ONE" 40000
 run "$W/o36" sword-route-audio 1 --out "$W/out36"
 ck "other profiles push nothing" $(! grep -q '^push ' $C && ! grep -q scene-stage $C; echo $?)
+# 14b. round 236 (ROADMAP item 151): ganon-fight-replay is such a scene, its input put into the app as
+# ganon-play.input (the name the profile's extras read), a fresh save directory per run.
+mkdir -p "$SC/ganon-fight-replay/save/savedata"
+printf '# synthetic\n1 none\n# end at frame 147057\n' >"$SC/ganon-fight-replay/play.input"
+printf 'synthetic save g\n' >"$SC/ganon-fight-replay/save/savedata/save00.bin"
+setup "$ONE" 40000
+DM_SCENES="$SC" run "$W/o37" ganon-fight-replay 2 --out "$W/out37"; rc=$?
+ck "ganon-fight-replay: 2 of 2 ok, extras of the profile" $([ $rc -eq 0 ] && grep -q -- 'am start .*--es input ganon-play.input --ei frames 40000 --ei profile 1 --ei warmup 0 --ei measure 680 --es save m' $C; echo $?)
+ck "ganon-fight-replay: input copied as files/ganon-play.input, two save names, one save file each" $(grep -q 'chmod 600 files/ganon-play.input' $C && [ "$(grep -o 'es save m[0-9]*' $C | sort -u | wc -l)" -eq 2 ] && [ "$(grep -o 'files/m[0-9]*/savedata/save00.bin' $C | sort -u | wc -l)" -eq 2 ]; echo $?)
 
 # 15. round 163 (ROADMAP item 118): --ab. The plan (--plan, no device touched) is the order of the calls:
 # install, one discarded run, then A B B A (2 runs a side), A B B A A B B A with --runs 4; the extras
