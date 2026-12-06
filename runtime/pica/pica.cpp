@@ -146,6 +146,8 @@ constexpr Table make_table() {
   t.h[0x25F] = restart_primitive;
   t.h[0x0E6] = fog_lut;
   for (uint32_t id = 0x0E8; id <= 0x0EF; ++id) t.h[id] = fog_lut;
+  t.h[0x1C5] = lighting_lut;
+  for (uint32_t id = 0x1C8; id <= 0x1CF; ++id) t.h[id] = lighting_lut;
   t.h[0x229] = geostage_config;
   t.h[0x244] = vsh_com_mode;
   t.h[0x2B9] = vsh_inputbuffer_config;
@@ -282,6 +284,33 @@ bool fog_lut(Gpu& g, uint32_t id, uint32_t param, uint32_t mask) {
   return true;
 }
 
+// GPUREG_LIGHTING_LUT_INDEX (0x1C5): bits 0-7 "Starting index", 8-12 "Look-up table" (3dbrew;
+// gbatek the same, "for reading/writing via GPUREG_LIGHTING_LUT_DATA(i)"); it "controls which LUT
+// and what offset into it the GPUREG_LIGHTING_LUT_DATAi register writes to" (3dbrew). The table
+// numbers the page lists are 0-1, 3-6, 8-23; the game also writes table 2 (frame 0), so every
+// table 0-23 is stored, listed or not; what a table means is its reader's (lighting.h). GPUREG_LIGHTING_LUT_DATA0-7 (0x1C8-0x1CF):
+// "Lighting LUT data is written here", bits 0-23 an entry; "The index in bit0-7 is auto-incremented
+// when writing (or reading) LUT_DATA registers; there is no carry-out to table number in bit8-12"
+// (gbatek): entry 255 is followed by entry 0 of the same table. The eight DATA ids are one port
+// ("GPUREG_LIGHTING_LUT_DATA(0..7)"), as the fog table's are. What no page settles stops, naming
+// the id: a mask other than 0xF, an INDEX bit outside 0-12 or a table past 23, a DATA write before
+// any INDEX write, a DATA value with bits 24-31 set. The game writes INDEX (mask 0xF), then 256
+// DATA words (mask 0xF), every time: 7 tables at frame 0 of the 100 % save's file list run and
+// table 0 again 1274 times in frames 905-1267.
+bool lighting_lut(Gpu& g, uint32_t id, uint32_t param, uint32_t mask) {
+  if (mask != 0xF) return false;
+  if (id == 0x1C5) {
+    if ((param & ~0x1FFFu) != 0 || (param >> 8) >= kLightTables) return false;
+    g.light_at_ = param;  // (param >> 8) * kLightEntries + (param & 0xFF)
+    return true;
+  }
+  if (g.light_at_ >= kLightTables * kLightEntries || (param >> 24) != 0) return false;
+  const uint32_t table = g.light_at_ / kLightEntries, entry = g.light_at_ % kLightEntries;
+  g.light_lut_[table][entry] = param;
+  g.light_at_ = table * kLightEntries + (entry + 1) % kLightEntries;
+  return true;
+}
+
 // GPUREG_FIXEDATTRIB_INDEX (0x232) bits 0-3 "Fixed attribute index (0-11, 0xF = immediate-mode
 // submission)" and GPUREG_FIXEDATTRIB_DATAi (0x233-0x235): three words, "Stored in the fixed
 // attribute currently specified"; DATA0 holds W in bits 8-31 and Z's bits 16-23 in 0-7, DATA1
@@ -337,7 +366,8 @@ bool Gpu::load_state(const uint8_t* in, size_t size) {
   // Partial words: a uniform holds at most 3 words before it completes (4 in float32 mode), a
   // fixed attribute 2 (3: complete); pica.cpp indexes pending_ and fixed_words_ with them.
   bool ok = g.status_.stop == Stop::kNone && g.pending_n_ < 4 && g.fixed_n_ <= 3 &&
-            g.fixed_set_ < (1u << 12) && g.fog_written_ <= kFogEntries;
+            g.fixed_set_ < (1u << 12) && g.fog_written_ <= kFogEntries &&
+            g.light_at_ <= kLightTables * kLightEntries;
   uint32_t fog = 0;
   for (uint32_t i = 0; i < kFogEntries; ++i) fog += g.fog_set_[i] ? 1 : 0;
   ok = ok && fog == g.fog_written_;

@@ -24,13 +24,15 @@ static bool is_trigger(uint32_t id) {
 // VSH_INPUTBUFFER_CONFIG (0x2B9) with byte 3 written as 0 (not 0xA0); and FIXEDATTRIB_DATAi
 // (0x233-0x235) before any FIXEDATTRIB_INDEX write (t_draw, card 068-b); and the fog table's
 // FOG_LUT_INDEX (0x0E6) with mask 0 and FOG_LUT_DATA0-7 (0x0E8-0x0EF) before any INDEX write
-// (t_fog, card 076).
+// (t_fog, card 076); the lighting tables' the same, LIGHTING_LUT_INDEX (0x1C5) with mask 0 and
+// LIGHTING_LUT_DATA0-7 (0x1C8-0x1CF) before any INDEX write (t_light_lut).
 static bool vsh_stops(uint32_t id, bool mask0) {
   const bool transfer = id >= 0x2C0 && id <= 0x2DD && id != 0x2C9 && id != 0x2CA && id != 0x2D4;
   const bool data = transfer && id != 0x2C0 && id != 0x2CB && id != 0x2D5;
   const bool fog = (id == 0x0E6 && mask0) || (id >= 0x0E8 && id <= 0x0EF);
+  const bool lut = (id == 0x1C5 && mask0) || (id >= 0x1C8 && id <= 0x1CF);
   return (transfer && mask0) || data || (id == 0x2B9 && !mask0) || (id >= 0x233 && id <= 0x235) ||
-         fog;
+         fog || lut;
 }
 
 // A register stop of `id` in `frame`, with or without the name: the names themselves are pinned
