@@ -60,4 +60,16 @@ final class Pad {
         }
         if (!sent) out.pad(bits());
     }
+
+    // The window lost the focus: nothing is held any more. An unfocused window gets no key
+    // events ("Called when the current Window of the activity gains or loses focus", the default
+    // implementation "clears the key tracking state"; docs/reference/Activity.onWindowFocusChanged
+    // - Android Developers.txt), so a button released while it is away would stay held for the
+    // game. The native half is told by Input.focusLost (which also centres the stick); no word
+    // goes to a sink here. A button still down when the focus returns counts as up until it is
+    // pressed again.
+    void release() {
+        keys = 0;
+        hat = 0;
+    }
 }

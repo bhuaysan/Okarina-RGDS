@@ -45,6 +45,15 @@ struct Chord {
     return a;
   }
 
+  // The window lost the focus (ROADMAP item 146): both clicks count as up, with no action - a
+  // click held while the app was away would otherwise turn the next press of the other one into
+  // a save, and its late release (if any) into a mark or a counter press. SELECT's hold is left
+  // to pad(), which the caller feeds the released pad.
+  void release() {
+    down[0] = down[1] = false;
+    fired = false;
+  }
+
   // The pad as the game sees it: SELECT left out while a load's chord holds it; its release ends
   // that (a later press is the game's).
   uint32_t pad(uint32_t bits, uint32_t select_bit) {

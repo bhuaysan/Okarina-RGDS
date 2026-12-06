@@ -1,7 +1,8 @@
 // Host test of app/src/dev/oot3dnative/app/Pad.java (ROADMAP item 146): the PAD words the d-pad's
 // hat samples and the key events hand the native half. A press and its release batched into one
 // motion event both arrive, in order; samples without a change add nothing; keys and hat OR
-// together. Run by tests/app/run.sh; last line "PASS pad" or the failures and exit 1.
+// together; a focus loss leaves nothing held. Run by tests/app/run.sh; last line "PASS pad" or
+// the failures and exit 1.
 package dev.oot3dnative.app;
 
 import java.util.ArrayList;
@@ -80,6 +81,20 @@ public final class PadTest {
         keys.clear();
         p.key(A, false, keys::add);
         check(is(keys, 0) && p.bits() == 0, "a key release is not handed");
+
+        // Item 146: A and the d-pad's down held when the focus goes; back, nothing is held.
+        p = new Pad();
+        keys.clear();
+        p.key(A, true, keys::add);
+        event(p, new float[][] {{0, 1}});
+        check(p.bits() == (A | D), "A and DOWN are not held before the focus loss");
+        p.release();
+        check(p.bits() == 0, "a button or the d-pad is held after the focus loss");
+        keys.clear();
+        p.key(1 << 1, true, keys::add);
+        check(is(keys, 1 << 1), "the first press after the loss is not B alone: " + keys);
+        got = event(p, new float[][] {{0, 0}});
+        check(is(got, 1 << 1), "a centred hat after the loss is not B alone: " + got);
 
         if (failures != 0) {
             System.out.println("FAIL pad: " + failures);

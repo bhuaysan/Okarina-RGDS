@@ -29,6 +29,16 @@ final class Input {
     static native void touch(boolean down, float x, float y);
     static native void stick(float x, float y);
     static native void thumb(int which, boolean down);
+    static native void lost();
+
+    // Item 146: the activity's window lost the focus (Main.onWindowFocusChanged). No key or
+    // joystick event reaches an unfocused window, so every button, the d-pad, the stick and the
+    // clicks are released now (Pad.release; app/jni/input.cpp, lost); the touch is not, the
+    // view's own ACTION_UP or ACTION_CANCEL ends it.
+    static void focusLost() {
+        PAD.release();
+        lost();
+    }
 
     // The RG DS's controller ("retrogame_joypad") through its key layout
     // (/system/usr/keylayout/Vendor_484b_Product_1101.kl on the device: 304 BUTTON_A, 305
