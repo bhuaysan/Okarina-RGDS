@@ -2070,6 +2070,13 @@ int main(int argc, char** argv) {
       check(strstr(text, line) != nullptr, "the guest's --romfs is not the APK's spec");
       check(strstr(text, "fake guest: --frames given") == nullptr, "frames 0 passed --frames on");
     }
+    // Item 141: the program list is made from the packaged RomFS's file, the APK (here none:
+    // its FAIL names the path), once per process; the second run below starts no second list.
+    int listed = -1;
+    const char* sl = fake::log_wait("shader list:", 5000, 0, &listed);
+    check(sl != nullptr && strstr(sl, "shader list: FAIL the RomFS \"/data/app/~~x==/"
+                                      "dev.oot3dnative.game-y==/base.apk\" cannot be opened") != nullptr,
+          "no shader list line for the packaged RomFS");
     {
       const int from = fake::log_count();
       Args a;  // 5 frames: the extra's limit is kept
@@ -2080,6 +2087,8 @@ int main(int argc, char** argv) {
       stop();
       check(strstr(slurp(log), "fake guest: --frames given") != nullptr, "frames 5 was not passed");
     }
+    check(fake::log_wait("shader list:", 300, listed + 1) == nullptr,
+          "a second run in the same process made the program list again");
     const char* bad[3] = {"/data/app/other/base.apk:1048576:2048",
                           "/data/app/~~x==/dev.oot3dnative.game-y==/base.apk.evil:1:2",
                           "/data/app/~~x==/dev.oot3dnative.game-y==/base.apk:1:2"};
