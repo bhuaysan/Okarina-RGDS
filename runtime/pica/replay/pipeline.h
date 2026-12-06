@@ -187,7 +187,8 @@ class Pipeline final : public pica::Renderer {
   // part of a draw's CPU time but the draw call (round 118, docs/reviews/203).
   enum Uniform : int {
     kUC, kUB, kUDepth, kUConst, kUSampler0, kUSampler1, kUSampler2, kUBias, kUFogColour,
-    kUFogLut, kUAlphaRef, kUTagValue, kUTagMap, kUBuffer, kUSquash, kULit, kULight, kUniforms
+    kUFogLut, kUAlphaRef, kUTagValue, kUTagMap, kUBuffer, kUSquash, kULit, kULight,
+    kUSpec, kULutD0, kUniforms
   };
   struct Sent {
     uint32_t program;  // round 126: the separate program it records (glProgramUniform)

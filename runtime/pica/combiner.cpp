@@ -129,6 +129,20 @@ const char* combine_glsl(uint8_t mode) {
   }
 }
 
+// Which of sources 1 and 2 (the fragment primary and secondary colour) some stage's combine
+// reads, from the SOURCE and COMBINER registers as combiner_config() decodes them (a value it
+// stops at may count here; it stops before the lighting's colours matter).
+void lit_reads(const Gpu& g, bool reads[2]) {
+  for (uint32_t i = 0; i < 6; ++i) {
+    const uint32_t b = texenv_reg(i), src = g.reg(b), comb = g.reg(b + 2);
+    for (uint32_t h = 0; h < 2; ++h)
+      for (uint32_t k = 0; k < kArgs[comb >> (16 * h) & 0xF]; ++k) {
+        const uint32_t v = src >> (16 * h + 4 * k) & 0xF;
+        if (v == kSrcFragPrimary || v == kSrcFragSecondary) reads[v - kSrcFragPrimary] = true;
+      }
+  }
+}
+
 }  // namespace
 
 // GPUREG_TEXENVi_SOURCE bits 0-11 the RGB sources, 16-27 the alpha sources, 4 bits each;
@@ -164,9 +178,10 @@ const char* combine_glsl(uint8_t mode) {
 // 1 or 2, or Previous through an operand that takes a part of the previous result (its colour
 // channels, as one, or its alpha) that does; a half depends when an argument its combine reads
 // does. A read with the two registers saying neither on nor off stops at the first stage that
-// reads source 1 or 2. With lighting on (lighting_on()) a read of source 2 stops at its stage by
-// name (Combiner::stop_why); a read of source 1 at the lighting register lighting_check() names,
-// else it is the colour lighting_primary() gives (Combiner::lit), which no unknown_* follows.
+// reads source 1 or 2. With lighting on (lighting_on()) a read of source 1 or 2 stops at the
+// lighting register lighting_check() names, with its reason (Combiner::stop_why), else they are
+// the colours lighting_setup() and lighting_colours() give (Combiner::lit), which no unknown_*
+// follows.
 // Else the result's colour channels depending is unknown_rgb, its
 // alpha depending unknown_alpha, both left to the draw (pipeline::Pipeline::draw).
 uint32_t combiner_config(const Gpu& g, Combiner* c) {
@@ -211,14 +226,18 @@ uint32_t combiner_config(const Gpu& g, Combiner* c) {
         const uint8_t v = s.src[h][k];
         if (v == 6 || ((v == kSrcPreviousBuffer || v == kSrcPrevious) && i == 0)) return b;
         if ((v == kSrcFragPrimary || v == kSrcFragSecondary) && lit) {
-          if (v == kSrcFragSecondary) {
-            c->stop_why = "reads the lighting's secondary colour: not implemented";
-            return b;
-          }
           if (!c->lit) {
-            if (const uint32_t r = lighting_check(g, &c->stop_why); r != kNumRegs) return r;
+            bool reads[2] = {false, false};  // sources 1, 2 in any stage's combine
+            lit_reads(g, reads);
+            if (const uint32_t r = lighting_check(g, reads[0], reads[1], &c->stop_why);
+                r != kNumRegs)
+              return r;
             c->lit = true;
-            lighting_primary(g, c->lit_primary, c->lit_light);
+            c->lit_shape = lighting_setup(g, reads[0], reads[1], c->lit_primary, c->lit_light,
+                                          c->lit_spec, c->lit_lut);
+            // A normal map is read like a stage's texture source: its unit is sampled.
+            if (c->lit_shape & kLitBump)
+              c->sources |= 1u << (kSrcTexture0 + lit_bump_unit(c->lit_shape));
           }
           c->sources |= 1u << v;
           continue;
@@ -275,8 +294,9 @@ bool zero_factor(const Combiner& c, uint32_t* stage, uint32_t* other) {
 }
 
 void combiner_run(const Combiner& c, const float primary[4], const float texel[3][4],
-                  float out[4], const float* lit) {
+                  float out[4], const float* lit, const float* lit2) {
   static const float kUnknown[4] = {kUnknownValue, kUnknownValue, kUnknownValue, kUnknownValue};
+  static const float kNoSpecular[4] = {0, 0, 0, 1};  // the secondary colour of no light
   float prim[4], prev[4] = {0, 0, 0, 0}, buf[4];
   for (uint32_t k = 0; k < 4; ++k) prim[k] = clamp01(primary[k]), buf[k] = c.buffer_colour[k];
   for (uint32_t i = 0; i < 6; ++i) {
@@ -292,6 +312,7 @@ void combiner_run(const Combiner& c, const float primary[4], const float texel[3
         const uint8_t v = s.src[h][k];
         const float* src = v == kSrcPrimary    ? prim
                            : v == kSrcFragPrimary && c.lit ? (lit ? lit : c.lit_primary)
+                           : v == kSrcFragSecondary && c.lit ? (lit2 ? lit2 : kNoSpecular)
                            : v == kSrcFragPrimary || v == kSrcFragSecondary ? kUnknown
                            : v == kSrcConstant ? c.constant[i]
                            : v == kSrcPrevious ? prev
@@ -323,9 +344,12 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
   *source = nullptr;
   const bool primary = (c.sources >> kSrcPrimary & 1) != 0;
   if (primary && (v.semantics >> 8 & 0xF) != 0xF) return 0x050;
-  // The diffuse terms where the quaternion (semantics 0x04-0x07) reaches the fragment.
-  const bool diffuse = c.lit && (v.semantics >> 4 & 0xF) == 0xF;
-  if (c.lit && !diffuse && c.lit_light[1][3] != 0) return 0x050;
+  // The lights' terms where the vertex outputs they read reach the fragment (combiner_lit_mapped).
+  const bool lights = c.lit && combiner_lit_mapped(c, v);
+  if (c.lit && !lights && c.lit_light[1][3] != 0) return 0x050;
+  const uint32_t shape = c.lit_shape;
+  const bool second = lights && (shape & kLitSecondary) != 0;
+  const bool d0 = second && (shape & kLitD0) != 0;
   Text t;
   put(t,
       "#version 310 es\n"  // round 126: a separate program, as vsh_glsl()'s
@@ -348,7 +372,30 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
   const bool buffer = (c.sources >> kSrcPreviousBuffer & 1) != 0;
   if (buffer) put(t, "uniform vec4 pica_buffer;\n");
   if (c.lit) put(t, "uniform vec4 pica_lit;\n");  // source 1 with lighting on
-  if (diffuse) put(t, "uniform vec4 pica_light[%u];\n", 2 * kMaxLights);
+  if (lights) put(t, "uniform vec4 pica_light[%u];\n", 2 * kMaxLights);
+  if (second) put(t, "uniform vec4 pica_spec[%u];\n", 2 * kMaxLights);
+  // The D0 table (lighting_lut_at(), written the same way): four entries a vec4, each its 24-bit
+  // word as a float (exact in highp: below 2^24), decoded here.
+  if (d0) {
+    put(t, "uniform vec4 pica_lut_d0[64];\nfloat pica_d0(float x) {\n");
+    if (shape & kLitAbs)
+      put(t,
+          "  x = max(x, 0.0);\n"
+          "  float e = clamp(floor(x * 256.0), 0.0, 255.0);\n"
+          "  float f = x * 256.0 - e;\n"
+          "  int i = int(e);\n");
+    else
+      put(t,
+          "  float e = clamp(floor(x * 128.0), -128.0, 127.0);\n"
+          "  float f = x * 128.0 - e;\n"
+          "  int i = int(e) & 255;\n");
+    put(t,
+        "  float w = pica_lut_d0[i >> 2][i & 3];\n"
+        "  float hi = floor(w / 4096.0);\n"
+        "  float delta = mod(hi, 2048.0) / 2048.0;\n"
+        "  return (w - hi * 4096.0) / 4096.0 + (hi >= 2048.0 ? -delta : delta) * f;\n"
+        "}\n");
+  }
   put(t, "void main() {\n  vec4 prev = vec4(0.0);\n");
   uint32_t zero_stage = 6, zero_arg = 0;
   if (count == kCountFactorNonZero && zero_factor(c, &zero_stage, &zero_arg))
@@ -365,12 +412,15 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
   for (uint32_t n = 0; n < 3; ++n)
     if (c.sources >> (kSrcTexture0 + n) & 1)
       put(t, "  vec4 pica_tex%u = pica_texture%u();\n", n, n);
-  // Source 1 with lighting on: lighting_fragment()'s colour, written the same way (lighting.cpp):
-  // the quaternion normalized (a zero one left zero), the normal it rotates (0, 0, 1) to, each
-  // light's diffuse colour times max(L . N, 0) added to the ambient part until the light marked
-  // unused, then the clamp at 1.0 (the ambient part is at most 1.0 and the terms not negative).
+  // Sources 1 and 2 with lighting on: lighting_colours()'s colours, written the same way
+  // (lighting.cpp): the quaternion normalized (a zero one left zero), the normal it rotates
+  // (0, 0, 1) to, the view vector normalized where read; per light until the one marked unused,
+  // its diffuse colour times max(L . N, 0) added to the ambient part, and its specular terms to
+  // the secondary colour; then the clamps.
   if (c.lit) put(t, "  vec4 pica_src1 = pica_lit;\n");
-  if (diffuse) {
+  if (c.lit && (shape & kLitSecondary) != 0)
+    put(t, "  vec4 pica_src2 = vec4(0.0, 0.0, 0.0, 1.0);\n");
+  if (lights) {
     put(t, "  if (pica_light[1].w != 0.0) {\n    vec4 q = vec4(");
     for (uint32_t k = 0; k < 4; ++k)
       put(t, "%spica_o%u.%c", k ? ", " : "", v.normquat[k] / 4, "xyzw"[v.normquat[k] % 4]);
@@ -379,15 +429,56 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
         "    float ql = dot(q, q);\n"
         "    q *= ql > 0.0 ? inversesqrt(ql) : 0.0;\n"
         "    vec3 n = vec3(2.0 * (q.x * q.z + q.y * q.w), 2.0 * (q.y * q.z - q.x * q.w),\n"
-        "                  q.z * q.z + q.w * q.w - q.x * q.x - q.y * q.y);\n"
+        "                  q.z * q.z + q.w * q.w - q.x * q.x - q.y * q.y);\n");
+    if (shape & kLitBump) {  // the normal map's texel rotated instead (lighting_colours())
+      put(t, "    vec3 p = 2.0 * pica_tex%u.rgb - 1.0;\n", lit_bump_unit(shape));
+      if (shape & kLitRenorm) put(t, "    p.z = sqrt(max(0.0, 1.0 - p.x * p.x - p.y * p.y));\n");
+      put(t, "    n = p + 2.0 * cross(q.xyz, cross(q.xyz, p) + q.w * p);\n");
+    }
+    const bool view = lit_needs_view(shape);
+    if (view) {
+      put(t, "    vec3 pv = vec3(");
+      for (uint32_t k = 0; k < 3; ++k)
+        put(t, "%spica_o%u.%c", k ? ", " : "", v.view[k] / 4, "xyzw"[v.view[k] % 4]);
+      put(t,
+          ");\n"
+          "    float vl = dot(pv, pv);\n"
+          "    pv *= vl > 0.0 ? inversesqrt(vl) : 0.0;\n");
+    }
+    put(t,
         "    for (int i = 0; i < %u; ++i) {\n"
         "      if (pica_light[2 * i + 1].w == 0.0) break;\n"
-        "      pica_src1.rgb +=\n"
-        "          pica_light[2 * i + 1].rgb * max(dot(pica_light[2 * i].xyz, n), 0.0);\n"
-        "    }\n"
-        "    pica_src1.rgb = min(pica_src1.rgb, vec3(1.0));\n"
-        "  }\n",
+        "      vec3 l = pica_light[2 * i].xyz;\n"
+        "      float ln = dot(l, n);\n"
+        "      float d = max(ln, 0.0);\n"
+        "      pica_src1.rgb += pica_light[2 * i + 1].rgb * d;\n",
         kMaxLights);
+    if (second) {
+      const bool geo = (shape & kLitGeometric) != 0;
+      const uint32_t sel = lit_selector(shape);
+      if (view) put(t, "      vec3 h = pv + l;\n      float hh = dot(h, h);\n");
+      if (geo) put(t, "      float g = hh > 0.0 ? min(d / hh, 1.0) : 0.0;\n");
+      if (d0) {
+        static const char* const kInput[4] = {"dot(n, hn)", "dot(pv, hn)", "dot(n, pv)", "ln"};
+        if (sel < 2) put(t, "      vec3 hn = hh > 0.0 ? h * inversesqrt(hh) : vec3(0.0);\n");
+        put(t, "      float d0 = %.4f * pica_d0(%s);\n", double(lit_scale(shape)), kInput[sel & 3]);
+      } else {
+        put(t, "      float d0 = 1.0;\n");
+      }
+      if (geo)
+        put(t,
+            "      vec3 s = d0 * pica_spec[2 * i].rgb * (pica_spec[2 * i].w != 0.0 ? g : 1.0) +\n"
+            "          pica_spec[2 * i + 1].rgb * (pica_spec[2 * i + 1].w != 0.0 ? g : 1.0);\n");
+      else
+        put(t, "      vec3 s = d0 * pica_spec[2 * i].rgb + pica_spec[2 * i + 1].rgb;\n");
+      if (shape & kLitClamp) put(t, "      if (d == 0.0) s = vec3(0.0);\n");
+      put(t, "      pica_src2.rgb += s;\n");
+    }
+    put(t,
+        "    }\n"
+        "    pica_src1.rgb = min(pica_src1.rgb, vec3(1.0));\n");
+    if (second) put(t, "    pica_src2.rgb = clamp(pica_src2.rgb, 0.0, 1.0);\n");
+    put(t, "  }\n");
   }
   for (uint32_t i = 0; i < 6; ++i) {
     const TevStage& s = c.stage[i];
@@ -402,6 +493,7 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
         char name[24];
         if (src == kSrcPrimary) snprintf(name, sizeof name, "pica_primary");
         else if (src == kSrcFragPrimary && c.lit) snprintf(name, sizeof name, "pica_src1");
+        else if (src == kSrcFragSecondary && c.lit) snprintf(name, sizeof name, "pica_src2");
         else if (src == kSrcFragPrimary || src == kSrcFragSecondary)
           snprintf(name, sizeof name, "vec4(%.1f)", double(kUnknownValue));  // A291
         else if (src == kSrcConstant) snprintf(name, sizeof name, "pica_const[%u]", i);
@@ -541,6 +633,13 @@ uint32_t lighting_off_shown(const Combiner& c, const Fragment& f) {
   if (c.unknown_alpha && !c.unknown_rgb && (f.alpha_func != 1 || reads_alpha))
     return c.unknown_reg;
   return kNumRegs;
+}
+
+// The quaternion (semantics 0x04-0x07) for any light, and the view vector (0x12-0x14) where the
+// secondary colour reads it (lit_needs_view()).
+bool combiner_lit_mapped(const Combiner& c, const VshConfig& v) {
+  if ((v.semantics >> 4 & 0xF) != 0xF) return false;
+  return !lit_needs_view(c.lit_shape) || (v.semantics >> 0x12 & 7) == 7;
 }
 
 }  // namespace pica

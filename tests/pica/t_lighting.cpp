@@ -2,14 +2,15 @@
 // wrote: with lighting on, a combiner that reads source 1 (the fragment primary colour) is let
 // through only when lighting_check() finds each enabled light ambient, or directional with a
 // diffuse colour, and nothing else enabled but the D0 table; each other setting stops at its
-// register with its reason; a read of source 2 (the secondary colour) stops at its stage. Let
-// through, source 1's ambient part is the sum of the global and the enabled lights' ambient
-// colours, clamped, alpha 1, and its lights the directional ones with a diffuse colour
-// (lighting_primary()), in combiner_config()'s Combiner; per fragment, the normal from the
-// quaternion (lighting_normal()) and the diffuse terms over the ambient part, clamped
-// (lighting_fragment()), each term pinned by hand, and through combiner_run(). The base setup
-// is a draw of the game's kind (two directional lights, ambient only, every lookup table off),
-// not the game's values.
+// register with its reason. Let through, source 1's ambient part is the sum of the global and
+// the enabled lights' ambient colours, clamped, alpha 1, and its lights the directional ones
+// with a diffuse colour (lighting_setup()), in combiner_config()'s Combiner; per fragment, the
+// normal from the quaternion (lighting_normal()) and the diffuse terms over the ambient part,
+// clamped (lighting_fragment()), each term pinned by hand, and through combiner_run(). A read of
+// source 2 (the secondary colour): what stops for it, the lights and the D0 table it hands on,
+// one table lookup (lighting_lut_at()) and the secondary colour per fragment
+// (lighting_colours()), by hand; the normal map's settings. The base setup is a draw of the game's kind (two directional
+// lights, ambient only, every lookup table off), not the game's values.
 #include <math.h>
 
 #include "combiner.h"
@@ -67,8 +68,7 @@ int main() {
   static const char kUnlisted[] = "has a bit or value the pages do not list";
   static const char kShadow[] = "enables shadow: not implemented";
   static const char kFresnel[] = "selects fresnel: not implemented";
-  static const char kBump[] = "enables bump mapping: not implemented";
-  static const char kClamp[] = "clamps highlights: not implemented";
+  static const char kTangent[] = "selects a tangent map: not implemented";
   static const char kLightShadow[] = "enables a light's shadow: not implemented";
   static const char kSpot[] = "enables a spot light: not implemented";
   static const char kAtten[] = "enables distance attenuation: not implemented";
@@ -77,7 +77,6 @@ int main() {
   static const char kInf[] = "has an infinite or NaN component";
   static const char kZero[] = "is the zero vector: a directional light without a direction";
   static const char kTwoSided[] = "selects two-sided diffuse: not implemented";
-  static const char kGeometric[] = "uses a geometric factor: not implemented";
   static const char kTwice[] = "names a light twice";
   static const char* const kPrimary = nullptr;  // let through: no stop, no reason
   const uint32_t kL5 = pica::light_reg(5), kL2 = pica::light_reg(2), kL3 = pica::light_reg(3);
@@ -97,10 +96,14 @@ int main() {
       {0x1C3, kConfig0 | 1u << 24, 0x1C3, kShadow},       // shadow map unit 1
       {0x1C3, kConfig0 | 1u << 2, 0x1C3, kFresnel},       // fresnel primary alpha
       {0x1C3, kConfig0 | 2u << 2, 0x1C3, kFresnel},       // fresnel secondary alpha
-      {0x1C3, kConfig0 | 1u << 28, 0x1C3, kBump},         // bump mode 1
-      {0x1C3, kConfig0 | 1u << 22, 0x1C3, kBump},         // bump map unit 1
-      {0x1C3, kConfig0 | 1u << 30, 0x1C3, kBump},         // recalculate bump vectors off
-      {0x1C3, kConfig0 | 1u << 27, 0x1C3, kClamp},        // clamp highlights
+      {0x1C3, kConfig0 | 1u << 28, pica::kNumRegs, kPrimary},  // bump mode 1, unit 0
+      {0x1C3, kConfig0 | 5u << 28 | 2u << 22, pica::kNumRegs, kPrimary},  // unit 2, bit 30
+      {0x1C3, kConfig0 | 1u << 28 | 3u << 22, 0x1C3, kUnlisted},  // bump map unit 3
+      {0x1C3, kConfig0 | 2u << 28, 0x1C3, kTangent},       // bump mode 2
+      {0x1C3, kConfig0 | 3u << 28, 0x1C3, kUnlisted},      // bump mode 3
+      {0x1C3, kConfig0 | 3u << 22, pica::kNumRegs, kPrimary},  // unit bits under mode 0
+      {0x1C3, kConfig0 | 1u << 30, pica::kNumRegs, kPrimary},  // bit 30 under mode 0
+      {0x1C3, kConfig0 | 1u << 27, pica::kNumRegs, kPrimary},  // clamp highlights: source 2
       {0x1C3, 0x80000500, 0x1C3, kUnlisted},              // bits 8-11 not 0x4
       {0x1C3, 0x00000400, 0x1C3, kUnlisted},              // bit 31 not 0x1
       {0x1C3, kConfig0 | 2, 0x1C3, kUnlisted},            // bit 1
@@ -133,8 +136,8 @@ int main() {
       {kL3 + 2, 0x0FF3FCFF, pica::kNumRegs, kPrimary},          // light 3's: not enabled
       {kL5 + 3, 0x05A2208D | 1u << 9, kL5 + 3, kUnlisted},      // light 5's ambient bit 9
       {kL2 + 9, 3, kL2 + 9, kTwoSided},                          // two-sided diffuse
-      {kL2 + 9, 5, kL2 + 9, kGeometric},                         // geometric factor 0
-      {kL5 + 9, 9, kL5 + 9, kGeometric},                         // geometric factor 1
+      {kL2 + 9, 5, pica::kNumRegs, kPrimary},                    // geometric factor 0
+      {kL5 + 9, 9, pica::kNumRegs, kPrimary},                    // geometric factor 1: source 2
       {kL5 + 9, 0x11, kL5 + 9, kUnlisted},                       // bit 4
       {kL5 + 9, 0, pica::kNumRegs, kPrimary},                    // positional: let through
       // Each unlisted bit by itself, and the colour registers' upper unlisted bits (gbatek
@@ -153,24 +156,191 @@ int main() {
     if (!ok) printf("case %u: 0x%03X %s\n", n, got, why ? why : "-");
     CHECK(ok);
   }
-  // Source 2 with lighting on: its stage, whatever the lighting registers say.
+  auto near = [](float got, float want) {
+    if (fabsf(got - want) <= 1e-6f) return true;
+    printf("got %.7f want %.7f\n", got, want);
+    return false;
+  };
+  auto vec = [&near](const float* got, float x, float y, float z) {
+    return near(got[0], x) && near(got[1], y) && near(got[2], z);
+  };
+  // Source 2 with lighting on (stage 0 RGB Modulate(source 2, texture 0)), D0 on: what stops
+  // for it, one register changed per case; with source 1 alone the same values pass.
   {
-    pica::Gpu g;
-    base(g);
-    set(g, 0x1C3, 0);
-    set(g, 0x0C0, 0x0E300E32);
-    pica::Combiner c;
-    CHECK(pica::combiner_config(g, &c) == 0x0C0 && c.stop_why != nullptr &&
-          strcmp(c.stop_why, "reads the lighting's secondary colour: not implemented") == 0);
-    // In stage 2's alpha, after a stage 0 that reads no source 1.
+    static const char kD0Input[] =
+        "selects a D0 input of the spot direction or the tangent: not implemented";
+    static const char kPosSpec[] = "is a positional light with a specular colour: not implemented";
+    const struct {
+      uint32_t reg, value, want, want1;  // want: with source 2; want1: with source 1 alone
+      const char* why;
+    } spec[] = {
+        {0, 0, pica::kNumRegs, pica::kNumRegs, kPrimary},
+        {0x1D1, 1, pica::kNumRegs, pica::kNumRegs, kPrimary},        // V . H
+        {0x1D1, 3, pica::kNumRegs, pica::kNumRegs, kPrimary},        // L . N
+        {0x1D1, 4, 0x1D1, pica::kNumRegs, kD0Input},                 // -L . P
+        {0x1D1, 5, 0x1D1, pica::kNumRegs, kD0Input},                 // cos phi
+        {0x1D1, 6, 0x1D1, pica::kNumRegs, kUnlisted},
+        {0x1D1, 7, 0x1D1, pica::kNumRegs, kUnlisted},
+        {0x1D1, 0x77777770, pica::kNumRegs, pica::kNumRegs, kPrimary},  // the unused tables'
+        {0x1D2, 4, 0x1D2, pica::kNumRegs, kUnlisted},                // scale code 4
+        {0x1D2, 5, 0x1D2, pica::kNumRegs, kUnlisted},
+        {0x1D2, 7, pica::kNumRegs, pica::kNumRegs, kPrimary},        // 0.5x
+        {0x1D2, 0x55555550, pica::kNumRegs, pica::kNumRegs, kPrimary},
+        {kL5, 0x0FF3FCFF | 1u << 8, kL5, pica::kNumRegs, kUnlisted},  // SPECULAR0 bit 8
+        {kL2 + 1, 1u << 28, kL2 + 1, pica::kNumRegs, kUnlisted},      // SPECULAR1 bit 28
+        {kL3, 1u << 8, pica::kNumRegs, pica::kNumRegs, kPrimary},     // light 3: not enabled
+        {kL5 + 9, 0, kL5 + 9, pica::kNumRegs, kPosSpec},             // positional
+        {kL5 + 5, 0, kL5 + 4, pica::kNumRegs, kZero},                // no direction
+        {kL5 + 9, 3, kL5 + 9, kL5 + 9, kTwoSided},
+        {0x1D4, 0, 0x1D4, pica::kNumRegs, kUnlisted},
+        {0x1C4, kConfig1 & ~(1u << 17), 0x1C4, 0x1C4, kLut},         // D1
+    };
+    for (uint32_t pass = 0; pass < 2; ++pass)
+      for (uint32_t n = 0; n < sizeof spec / sizeof *spec; ++n) {
+        pica::Gpu g;
+        base(g);
+        set(g, 0x1C4, kConfig1 & ~(1u << 16));
+        set(g, 0x1D1, 2);
+        set(g, 0x0C0, pass == 0 ? 0x0E300E32u : 0x0E300E31u);
+        if (spec[n].reg != 0) set(g, spec[n].reg, spec[n].value);
+        pica::Combiner c;
+        const uint32_t got = pica::combiner_config(g, &c);
+        const uint32_t want = pass == 0 ? spec[n].want : spec[n].want1;
+        const char* why = want == pica::kNumRegs ? nullptr : spec[n].why;
+        const bool ok = got == want && (why == nullptr ? c.stop_why == nullptr
+                                                       : c.stop_why != nullptr &&
+                                                             strcmp(c.stop_why, why) == 0);
+        if (!ok) printf("source %u case %u: 0x%03X %s\n", 2 - pass, n, got,
+                        c.stop_why ? c.stop_why : "-");
+        CHECK(ok);
+      }
+    // With D0 not used (off in CONFIG1, or configuration 1, which has none) its input and scale
+    // are not read.
+    const uint32_t off[2][2] = {{0x1C4, kConfig1}, {0x1C3, kConfig0 | 1u << 4}};
+    for (const auto& o : off) {
+      pica::Gpu g;
+      base(g);
+      set(g, 0x1C4, kConfig1 & ~(1u << 16));
+      set(g, 0x0C0, 0x0E300E32);
+      set(g, 0x1D1, 7);
+      set(g, 0x1D2, 4);
+      set(g, o[0], o[1]);
+      pica::Combiner c;
+      CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && c.lit &&
+            (c.lit_shape & pica::kLitD0) == 0);
+    }
+    // In stage 2's alpha, after a stage 0 that reads no source 1: let through too.
     pica::Gpu h;
     base(h);
     set(h, 0x0C0, 0x0E300E33);
     set(h, 0x0D0, 0x0FF20FFF);
-    CHECK(pica::combiner_config(h, &c) == 0x0D0 && c.stop_why != nullptr &&
-          strcmp(c.stop_why, "reads the lighting's secondary colour: not implemented") == 0);
+    pica::Combiner c;
+    CHECK(pica::combiner_config(h, &c) == pica::kNumRegs && c.lit &&
+          c.lit_shape == pica::kLitSecondary && (c.sources >> pica::kSrcFragSecondary & 1));
   }
-  // The colour (lighting_primary()): the base's lights 2 and 5 (ambient R 0x5A, G 0x88, B 0x8D
+  // What source 2 hands on (lighting_setup()): the shape, the lights with a specular colour in
+  // the permutation's order with their specular0 and specular1 colours and geometric factor
+  // flags, the D0 table as written. Lights 2 and 5 (base): light 2 specular0 0x80, 0x40, 0x20,
+  // specular1 0, geometric factor 0; light 5 specular0 0, specular1 B 0x10, geometric factor 1.
+  {
+    pica::Gpu g;
+    base(g);
+    set(g, 0x0C0, 0x0E300E32);
+    set(g, 0x1C4, kConfig1 & ~(1u << 16));
+    set(g, 0x1C3, kConfig0 | 1u << 27);
+    set(g, 0x1D0, 0x02222220);
+    set(g, 0x1D1, 0x77777771);
+    set(g, 0x1D2, 0x55555557);
+    set(g, kL2, 0x08010020);
+    set(g, kL2 + 9, 5);
+    set(g, kL5, 0);
+    set(g, kL5 + 1, 0x10);
+    set(g, kL5 + 9, 9);
+    set(g, kL5 + 4, 0x3C000000);  // light 5 towards (0, 1, 0)
+    set(g, kL5 + 5, 0);
+    set(g, 0x1C5, 0x0005);  // table 0, entry 5: 0xABCDEF there, 0x123456 at 6
+    set(g, 0x1C8, 0xABCDEF);
+    set(g, 0x1CF, 0x123456);
+    pica::Combiner c;
+    CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && c.lit);
+    CHECK(c.lit_shape == (pica::kLitSecondary | pica::kLitD0 | 1u << pica::kLitSelShift |
+                          pica::kLitAbs | 7u << pica::kLitScaleShift | pica::kLitClamp |
+                          pica::kLitGeometric));
+    CHECK(pica::lit_selector(c.lit_shape) == 1 && pica::lit_scale(c.lit_shape) == 0.5f &&
+          pica::lit_needs_view(c.lit_shape));
+    CHECK(vec(c.lit_light[0], 0, 0, 1) && c.lit_light[1][3] == 1);
+    CHECK(vec(c.lit_spec[0], 0x80 / 255.0f, 0x40 / 255.0f, 0x20 / 255.0f) &&
+          c.lit_spec[0][3] == 1);
+    CHECK(vec(c.lit_spec[1], 0, 0, 0) && c.lit_spec[1][3] == 0);
+    CHECK(vec(c.lit_light[2], 0, 1, 0) && c.lit_light[3][3] == 1);
+    CHECK(vec(c.lit_spec[2], 0, 0, 0) && c.lit_spec[2][3] == 0);
+    CHECK(vec(c.lit_spec[3], 0, 0, 0x10 / 255.0f) && c.lit_spec[3][3] == 1);
+    CHECK(c.lit_light[5][3] == 0);
+    CHECK(c.lit_lut[5] == float(0xABCDEF) && c.lit_lut[6] == float(0x123456) &&
+          c.lit_lut[4] == 0 && c.lit_lut[7] == 0);
+    // LUTINPUT_ABS bit 1 set: abs off. A light with no specular colour is left out (light 2's
+    // 0 now: light 5 first). The scale code 2 (4x).
+    set(g, 0x1D0, 0x02222222);
+    set(g, 0x1D2, 2);
+    set(g, kL2, 0);
+    CHECK(pica::combiner_config(g, &c) == pica::kNumRegs);
+    CHECK((c.lit_shape & pica::kLitAbs) == 0 && pica::lit_scale(c.lit_shape) == 4.0f);
+    CHECK(vec(c.lit_light[0], 0, 1, 0) && c.lit_light[3][3] == 0);
+    // N . V (2) and L . N (3) need no H: without a geometric factor, L . N needs no view.
+    set(g, kL5 + 9, 1);
+    set(g, 0x1D1, 3);
+    CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && !pica::lit_needs_view(c.lit_shape));
+    set(g, 0x1D1, 2);
+    CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && pica::lit_needs_view(c.lit_shape));
+  }
+  // The normal map in the shape (lighting_setup()) and its unit among the sources read
+  // (combiner_config()): mode 1, unit 1, bit 30 clear (z recomputed) or set; under mode 0 none.
+  {
+    const struct {
+      uint32_t config0, shape, unit_bit;
+    } maps[] = {
+        {kConfig0 | 1u << 28 | 1u << 22, pica::kLitBump | 1u << pica::kLitBumpUnitShift |
+                                             pica::kLitRenorm, 1u << pica::kSrcTexture1},
+        {kConfig0 | 5u << 28 | 2u << 22, pica::kLitBump | 2u << pica::kLitBumpUnitShift,
+         1u << pica::kSrcTexture2},
+        {kConfig0 | 4u << 28 | 3u << 22, 0, 0},
+    };
+    for (const auto& m : maps) {
+      pica::Gpu g;
+      base(g);
+      set(g, 0x1C3, m.config0);
+      pica::Combiner c;
+      CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && c.lit);
+      CHECK(c.lit_shape == (pica::kLitPrimary | m.shape));
+      CHECK((c.sources & (1u << pica::kSrcTexture1 | 1u << pica::kSrcTexture2)) == m.unit_bit);
+    }
+  }
+  // One lookup (lighting_lut_at()), entries we wrote: entry e's value 16 e, delta 8 (the
+  // identity under unsigned indexing: value e / 256, delta 1 / 256); entry 3 a negative delta
+  // (sign bit 23) of magnitude 0x400 (0.5), entry 255 value 0xFFF.
+  {
+    float lut[256];
+    for (uint32_t e = 0; e < 256; ++e) lut[e] = float(16 * e | 8u << 12);
+    lut[3] = float(48 | 0x400u << 12 | 1u << 23);
+    lut[255] = float(0xFFF | 8u << 12);
+    auto at = [&](bool abs, float x, float want) {
+      const float got = pica::lighting_lut_at(lut, abs, x);
+      if (fabsf(got - want) <= 1e-6f) return true;
+      printf("lut abs %d x %f: got %.7f want %.7f\n", abs, double(x), double(got), double(want));
+      return false;
+    };
+    CHECK(at(true, 0.5f, 0.5f));                        // entry 128, fraction 0
+    CHECK(at(true, 0.5f + 0.5f / 256, 0.5f + 0.5f / 256));  // fraction 0.5 of the delta
+    CHECK(at(true, -0.25f, 0));                         // below 0: entry 0
+    CHECK(at(true, 1.0f, 0xFFF / 4096.0f + 1 / 256.0f));  // entry 255, fraction 1
+    CHECK(at(true, 3.25f / 256, 3 / 256.0f - 0.5f * 0.25f));  // entry 3's negative delta
+    CHECK(at(false, 0.5f, 64 / 256.0f));                // signed: entry 64
+    CHECK(at(false, -0.5f, 192 / 256.0f));              // entry -64, byte 192
+    CHECK(at(false, -1.0f, 128 / 256.0f));              // entry -128, byte 128
+    CHECK(at(false, -0.25f / 128, 0xFFF / 4096.0f + 0.75f / 256));  // entry -1 (255), 0.75
+    CHECK(at(false, 1.0f, 127 / 256.0f + 1 / 256.0f));  // entry 127, fraction 1
+  }
+  // The colour (lighting_setup()): the base's lights 2 and 5 (ambient R 0x5A, G 0x88, B 0x8D
   // each) over the global 0x10, 0x10, 0x10: R 0x10 + 2 x 0x5A = 0xC4; G 0x120 and B 0x12A
   // saturate at 0xFF. Alpha 1.0. Through combiner_run(): stage 0 RGB Modulate(source 1,
   // texture 0), alpha Modulate(primary, texture 0).
@@ -262,15 +432,7 @@ int main() {
       CHECK(ok);
     }
   }
-  auto near = [](float got, float want) {
-    if (fabsf(got - want) <= 1e-6f) return true;
-    printf("got %.7f want %.7f\n", got, want);
-    return false;
-  };
-  auto vec = [&near](const float* got, float x, float y, float z) {
-    return near(got[0], x) && near(got[1], y) && near(got[2], z);
-  };
-  // The lights lighting_primary() hands on: those with a diffuse colour, in the permutation's
+  // The lights lighting_setup() hands on: those with a diffuse colour, in the permutation's
   // order (2, then 5), each its unit light vector and its colour marked 1.0; then the end mark.
   // The vectors' float1.5.10 components: 0x389E is (1 + 0x9E / 1024) / 2 = 0.5771484 (exponent
   // 14, bias 15), the same in X, Y and Z, so (1, 1, 1) / sqrt(3) once normalized; X 1.0 (0x3C00)
@@ -441,7 +603,7 @@ int main() {
         {kL7 + 2, 1u << 9, kL7 + 2, kUnlisted},
         {kL6 + 2, 1u << 10, pica::kNumRegs, kPrimary},
         {kL6 + 9, 3, kL6 + 9, kTwoSided},
-        {kL7 + 9, 5, kL7 + 9, kGeometric},
+        {kL7 + 9, 5, pica::kNumRegs, kPrimary},
         {kL7 + 3, 0x05A2208D | 1u << 8, kL7 + 3, kUnlisted},
         {0x1C4, kConfig1 & ~(1u << 7), 0x1C4, kLightShadow},
         {0x1C4, kConfig1 & ~(1u << 14), 0x1C4, kSpot},

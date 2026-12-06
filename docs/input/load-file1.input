@@ -12,10 +12,9 @@
 # Start. The picture fades in from about 1300 and Link, adult, stands on the Temple of Time's
 # dais from about 1500 (the A button hint on the bottom screen, the map, 500 rupees, hearts);
 # 1700 is a frame with control. The frames are those of this file on the timing of round 154.
-# The renderer stops at frame 905 on this save (the lit Link on the file list, TEXENV0 reads the
-# lighting's secondary colour), so pictures of these frames came from a scratch pica-replay with
-# the lighting stops taken out (colours and shading of lit draws not to be trusted), and a
-# renderer.bin cannot be saved at 1700 until lighting slice 2 (ROADMAP item 136) lands.
+# The lit Link on the file list (from frame 905) needs the lighting's secondary colour and bump
+# mapping (ROADMAP item 136, slice 2); with them the renderer reaches END over these frames and a
+# renderer.bin is saved at 1700. The file list with file 1 highlighted is about frames 950-1003.
 650 START
 656 none
 801 A
