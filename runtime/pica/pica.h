@@ -172,6 +172,11 @@ bool draw_elements(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
 // The handler of the fog table's transfer registers, FOG_LUT_INDEX and _DATA0-7 (pica.cpp).
 bool fog_lut(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
 constexpr uint32_t kFogEntries = 128;  // "Fog Look-Up Table, 128 elements" (3dbrew)
+// The handler of the lighting's lookup tables' transfer registers, LIGHTING_LUT_INDEX (0x1C5) and
+// _DATA0-7 (0x1C8-0x1CF) (pica.cpp). Tables 0-23, the range LUT_INDEX's table numbers name
+// ("0 D0" ... "16-23 DA0-7", 3dbrew), of 256 entries ("a LUT contains 256 entries").
+bool lighting_lut(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
+constexpr uint32_t kLightTables = 24, kLightEntries = 256;
 
 class Gpu {
  public:
@@ -218,9 +223,13 @@ class Gpu {
   const uint32_t* fog_table() const { return fog_lut_; }
   bool fog_table_complete() const { return fog_written_ == kFogEntries; }
 
+  // Lighting lookup table `n` (< kLightTables): its kLightEntries 24-bit words as written through
+  // LIGHTING_LUT_DATAi (0 before any write).
+  const uint32_t* lighting_table(uint32_t n) const { return light_lut_[n]; }
+
   // The renderer's part of a savestate (ROADMAP D43, docs/savestate.md "The renderer's part"):
   // everything above - the register file, the shader memory, the transfer cursors, the fixed
-  // attributes, the fog table, the stop - as this build lays the object out, state_bytes() of
+  // attributes, the fog table, the lighting tables, the stop - as this build lays the object out, state_bytes() of
   // them, with the renderer pointer zeroed. A design decision: the object's own bytes, so that a
   // member added later is in the state without a second list to keep; a state is read by the
   // build that wrote it (the size is checked; renderer.bin's version names the layout).
@@ -230,7 +239,7 @@ class Gpu {
   // nothing changed, when `size` is not state_bytes() or the bytes hold what no processing of
   // lists leaves: a stop, more partial words of a uniform or a fixed attribute than they have (the
   // other cursors are checked before each use, pica.cpp), a written mask above 0xF, a fog count
-  // other than its entries written.
+  // other than its entries written, a lighting table cursor past its tables.
   bool load_state(const uint8_t* in, size_t size);
 
  private:
@@ -241,6 +250,7 @@ class Gpu {
   friend bool restart_primitive(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
   friend bool draw_elements(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
   friend bool fog_lut(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
+  friend bool lighting_lut(Gpu& gpu, uint32_t id, uint32_t param, uint32_t mask);
   bool write(uint32_t id, uint32_t param, uint32_t mask);
   void stop_at(uint32_t id);
 
@@ -270,6 +280,10 @@ class Gpu {
   // yet), which entries were ever written and how many.
   uint32_t fog_lut_[kFogEntries] = {}, fog_at_ = kFogEntries + 1, fog_written_ = 0;
   bool fog_set_[kFogEntries] = {};
+  // The lighting tables and where LIGHTING_LUT_DATAi writes next: table * kLightEntries + entry,
+  // kLightTables * kLightEntries before any LIGHTING_LUT_INDEX write.
+  uint32_t light_lut_[kLightTables][kLightEntries] = {};
+  uint32_t light_at_ = kLightTables * kLightEntries;
 };
 
 }  // namespace pica

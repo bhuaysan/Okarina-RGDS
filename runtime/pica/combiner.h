@@ -11,6 +11,7 @@
 
 #include <stdint.h>
 
+#include "lighting.h"
 #include "pica.h"
 #include "vsh.h"
 
@@ -58,11 +59,14 @@ struct Combiner {
   // When combiner_config() stops for a read of source 1 or 2 with lighting on: the reason, put
   // after the register's name in the STOP line (pipeline::Pipeline::draw); else nullptr.
   const char* stop_why;
-  // Lighting on and source 1 read (lighting_check() passed): source 1 is `lit_primary`, the
-  // fragment primary colour lighting_primary() gives, R, G, B, A in 0..1; a uniform in the GLSL
-  // (`uniform vec4 pica_lit`), an input of combiner_run(). Else false and source 1 is A291's.
+  // Lighting on and source 1 read (lighting_check() passed): source 1 is the fragment primary
+  // colour, `lit_primary` (its ambient part, the same for every fragment, R, G, B, A in 0..1)
+  // plus the diffuse terms of the lights in `lit_light`, both as lighting_primary() gives them;
+  // uniforms in the GLSL (`uniform vec4 pica_lit`, `uniform vec4 pica_light[16]`), inputs of
+  // combiner_run() and lighting_fragment(). Else false and source 1 is A291's.
   bool lit;
   float lit_primary[4];
+  float lit_light[2 * kMaxLights][4];
 };
 
 // What sources 1 and 2 are in the GLSL and in combiner_run() where combiner_config() let them
@@ -82,15 +86,17 @@ constexpr uint32_t texenv_reg(uint32_t i) { return i < 4 ? 0x0C0 + 8 * i : 0x0F0
 // unknown_rgb say whether the result's alpha and its colour channels depend on them (A291).
 // With lighting on (lighting.h) a read of source 2 stops with its reason in `c->stop_why`; a
 // read of source 1 stops at the register lighting_check() names when there is one, else is let
-// through with c->lit and c->lit_primary set.
+// through with c->lit, c->lit_primary and c->lit_light set.
 uint32_t combiner_config(const Gpu& gpu, Combiner* c);
 
 // The fragment shader of `c` as GLSL ES 3.10 source (round 126), into `*source` (malloc'd, the
 // caller frees it; nullptr on a stop): every output of `v` declared (`in vec4 pica_o<k>`, as
 // vsh_glsl() writes them, k < v.outputs), the primary colour from those that carry the colour
-// semantics, the constants as `uniform vec4
-// pica_const[6]`, source 1 with c.lit as `uniform vec4 pica_lit`, the result to `out vec4 pica_colour`. A texture source N calls `vec4
-// pica_texture<N>()`, which `textures` must define (GLSL text put before main(); the texture
+// semantics, the constants as `uniform vec4 pica_const[6]`, source 1 with c.lit from `uniform
+// vec4 pica_lit` and, when `v` maps all four components of the quaternion, the diffuse terms of
+// `uniform vec4 pica_light[16]` (lighting.h, kMaxLights) over the interpolated quaternion, the
+// result to `out vec4 pica_colour`. The text depends on `v` and `c` but not on the lights'
+// values: those are uniforms. A texture source N calls `vec4 pica_texture<N>()`, which `textures` must define (GLSL text put before main(); the texture
 // units' card supplies it); nullptr when `c` reads no texture. `alpha_func` is the alpha test's
 // function (Fragment::alpha_func): with any but Always (1) the result's alpha is compared with
 // `uniform float pica_alpha_ref` and a fragment that fails is discarded (card 075, A156). With
@@ -104,7 +110,8 @@ uint32_t combiner_config(const Gpu& gpu, Combiner* c);
 // holds, a fragment whose other argument of that Modulate is exactly 0.0 in R, G and B (the
 // fragments whose colour could depend on sources 1 and 2; when it does not hold, none).
 // Returns kNumRegs, or SH_OUTMAP_O0 (0x050) when a stage reads the primary colour and `v` does
-// not map all four of its components.
+// not map all four of its components, or when c.lit_light holds a light and `v` does not map all
+// four components of the quaternion.
 enum : uint8_t { kCountNone = 0, kCountTagged = 1, kCountFactorNonZero = 2 };
 uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textures,
                        char** source, uint8_t alpha_func = 1, uint8_t count = kCountNone);
@@ -119,10 +126,10 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
 bool zero_factor(const Combiner& c, uint32_t* stage, uint32_t* other);
 
 // The same stages on one fragment: `primary` the colour as the vertices give it (clamped here
-// like the GLSL), `texel[N]` texture N's colour, all in 0..1; source 1 c.lit_primary where c.lit;
-// the result in `out`.
+// like the GLSL), `texel[N]` texture N's colour, all in 0..1; source 1 where c.lit `lit` when
+// given (the fragment's lighting_fragment() colour), else c.lit_primary; the result in `out`.
 void combiner_run(const Combiner& c, const float primary[4], const float texel[3][4],
-                  float out[4]);
+                  float out[4], const float* lit = nullptr);
 
 // The fragment operations and fragment-stage features beyond the combiner: kNumRegs when the
 // registers select only what a draw can do now, else the register to stop at (ledger A142).

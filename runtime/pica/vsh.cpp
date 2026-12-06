@@ -586,6 +586,8 @@ uint32_t vsh_config(const Gpu& g, VshConfig* v) {
       if (sem >= 8 && sem < 12) v->colour[sem - 8] = uint8_t(4 * k + c);
       if (sem >= 0x0C && sem < 0x10) v->texcoord[(sem - 0x0C) / 2][sem & 1] = uint8_t(4 * k + c);
       if (sem == 0x16 || sem == 0x17) v->texcoord[2][sem & 1] = uint8_t(4 * k + c);
+      if (sem >= 4 && sem < 8) v->normquat[sem - 4] = uint8_t(4 * k + c);
+      if (sem >= 0x12 && sem < 0x15) v->view[sem - 0x12] = uint8_t(4 * k + c);
     }
   }
   if ((seen & 0xF) != 0xF) return 0x050;

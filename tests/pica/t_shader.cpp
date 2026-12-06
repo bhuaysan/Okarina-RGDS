@@ -131,6 +131,17 @@ int main() {
   CHECK(pica::vsh_config(m, &v) == pica::kNumRegs);
   CHECK(v.out_reg[0] == 0 && v.out_reg[1] == 4 && v.out_reg[2] == 6);
   CHECK(v.position[0] == 9 && v.position[1] == 8 && v.position[2] == 11 && v.position[3] == 10);
+  // The quaternion and the view vector where the map puts them (the game's map: o5 the
+  // quaternion x-w, o6 the view x-z, ROADMAP item 136), here scattered over two outputs.
+  {
+    pica::Gpu q;
+    const uint32_t qmap[3] = {0x03020100, 0x05120713, 0x04061F14};
+    config(q, 0, 0, 3, qmap);
+    put(q, 0x2BD, 0x7);
+    CHECK(pica::vsh_config(q, &v) == pica::kNumRegs && v.semantics == 0x1C00FF);
+    CHECK(v.normquat[0] == 11 && v.normquat[1] == 7 && v.normquat[2] == 10 && v.normquat[3] == 5);
+    CHECK(v.view[0] == 6 && v.view[1] == 4 && v.view[2] == 8);
+  }
   // What stops: the register named (ledger A133).
   struct Case {
     uint32_t id, value, stop;

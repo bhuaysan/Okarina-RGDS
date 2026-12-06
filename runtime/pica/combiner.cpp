@@ -199,7 +199,7 @@ uint32_t combiner_config(const Gpu& g, Combiner* c) {
           if (!c->lit) {
             if (const uint32_t r = lighting_check(g, &c->stop_why); r != kNumRegs) return r;
             c->lit = true;
-            lighting_primary(g, c->lit_primary);
+            lighting_primary(g, c->lit_primary, c->lit_light);
           }
           c->sources |= 1u << v;
           continue;
@@ -256,7 +256,7 @@ bool zero_factor(const Combiner& c, uint32_t* stage, uint32_t* other) {
 }
 
 void combiner_run(const Combiner& c, const float primary[4], const float texel[3][4],
-                  float out[4]) {
+                  float out[4], const float* lit) {
   static const float kUnknown[4] = {kUnknownValue, kUnknownValue, kUnknownValue, kUnknownValue};
   float prim[4], prev[4] = {0, 0, 0, 0}, buf[4];
   for (uint32_t k = 0; k < 4; ++k) prim[k] = clamp01(primary[k]), buf[k] = c.buffer_colour[k];
@@ -272,7 +272,7 @@ void combiner_run(const Combiner& c, const float primary[4], const float texel[3
       for (uint32_t k = 0; k < kArgs[s.combine[h]]; ++k) {
         const uint8_t v = s.src[h][k];
         const float* src = v == kSrcPrimary    ? prim
-                           : v == kSrcFragPrimary && c.lit ? c.lit_primary
+                           : v == kSrcFragPrimary && c.lit ? (lit ? lit : c.lit_primary)
                            : v == kSrcFragPrimary || v == kSrcFragSecondary ? kUnknown
                            : v == kSrcConstant ? c.constant[i]
                            : v == kSrcPrevious ? prev
@@ -299,6 +299,9 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
   *source = nullptr;
   const bool primary = (c.sources >> kSrcPrimary & 1) != 0;
   if (primary && (v.semantics >> 8 & 0xF) != 0xF) return 0x050;
+  // The diffuse terms where the quaternion (semantics 0x04-0x07) reaches the fragment.
+  const bool diffuse = c.lit && (v.semantics >> 4 & 0xF) == 0xF;
+  if (c.lit && !diffuse && c.lit_light[1][3] != 0) return 0x050;
   Text t;
   put(t,
       "#version 310 es\n"  // round 126: a separate program, as vsh_glsl()'s
@@ -321,6 +324,7 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
   const bool buffer = (c.sources >> kSrcPreviousBuffer & 1) != 0;
   if (buffer) put(t, "uniform vec4 pica_buffer;\n");
   if (c.lit) put(t, "uniform vec4 pica_lit;\n");  // source 1 with lighting on
+  if (diffuse) put(t, "uniform vec4 pica_light[%u];\n", 2 * kMaxLights);
   put(t, "void main() {\n  vec4 prev = vec4(0.0);\n");
   uint32_t zero_stage = 6, zero_arg = 0;
   if (count == kCountFactorNonZero && zero_factor(c, &zero_stage, &zero_arg))
@@ -337,6 +341,30 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
   for (uint32_t n = 0; n < 3; ++n)
     if (c.sources >> (kSrcTexture0 + n) & 1)
       put(t, "  vec4 pica_tex%u = pica_texture%u();\n", n, n);
+  // Source 1 with lighting on: lighting_fragment()'s colour, written the same way (lighting.cpp):
+  // the quaternion normalized (a zero one left zero), the normal it rotates (0, 0, 1) to, each
+  // light's diffuse colour times max(L . N, 0) added to the ambient part until the light marked
+  // unused, then the clamp at 1.0 (the ambient part is at most 1.0 and the terms not negative).
+  if (c.lit) put(t, "  vec4 pica_src1 = pica_lit;\n");
+  if (diffuse) {
+    put(t, "  if (pica_light[1].w != 0.0) {\n    vec4 q = vec4(");
+    for (uint32_t k = 0; k < 4; ++k)
+      put(t, "%spica_o%u.%c", k ? ", " : "", v.normquat[k] / 4, "xyzw"[v.normquat[k] % 4]);
+    put(t,
+        ");\n"
+        "    float ql = dot(q, q);\n"
+        "    q *= ql > 0.0 ? inversesqrt(ql) : 0.0;\n"
+        "    vec3 n = vec3(2.0 * (q.x * q.z + q.y * q.w), 2.0 * (q.y * q.z - q.x * q.w),\n"
+        "                  q.z * q.z + q.w * q.w - q.x * q.x - q.y * q.y);\n"
+        "    for (int i = 0; i < %u; ++i) {\n"
+        "      if (pica_light[2 * i + 1].w == 0.0) break;\n"
+        "      pica_src1.rgb +=\n"
+        "          pica_light[2 * i + 1].rgb * max(dot(pica_light[2 * i].xyz, n), 0.0);\n"
+        "    }\n"
+        "    pica_src1.rgb = min(pica_src1.rgb, vec3(1.0));\n"
+        "  }\n",
+        kMaxLights);
+  }
   for (uint32_t i = 0; i < 6; ++i) {
     const TevStage& s = c.stage[i];
     put(t, "  {\n");
@@ -349,7 +377,7 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
         const uint8_t src = s.src[h][k];
         char name[24];
         if (src == kSrcPrimary) snprintf(name, sizeof name, "pica_primary");
-        else if (src == kSrcFragPrimary && c.lit) snprintf(name, sizeof name, "pica_lit");
+        else if (src == kSrcFragPrimary && c.lit) snprintf(name, sizeof name, "pica_src1");
         else if (src == kSrcFragPrimary || src == kSrcFragSecondary)
           snprintf(name, sizeof name, "vec4(%.1f)", double(kUnknownValue));  // A291
         else if (src == kSrcConstant) snprintf(name, sizeof name, "pica_const[%u]", i);

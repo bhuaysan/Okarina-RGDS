@@ -1,11 +1,17 @@
 // The fragment lighting's registers (runtime/pica/lighting.h, ROADMAP item 136) on values we
 // wrote: with lighting on, a combiner that reads source 1 (the fragment primary colour) is let
-// through only when lighting_check() finds every enabled light with a diffuse colour of 0 and
-// nothing else enabled; each other setting stops at its register with its reason; a read of
-// source 2 (the secondary colour) stops at its stage. Let through, source 1 is the sum of the
-// global and the enabled lights' ambient colours, clamped, alpha 1 (lighting_primary()), in
-// combiner_config()'s Combiner and in combiner_run(). The base setup is a draw of the game's
-// kind (two directional lights, ambient only, every lookup table off), not the game's values.
+// through only when lighting_check() finds each enabled light ambient, or directional with a
+// diffuse colour, and nothing else enabled but the D0 table; each other setting stops at its
+// register with its reason; a read of source 2 (the secondary colour) stops at its stage. Let
+// through, source 1's ambient part is the sum of the global and the enabled lights' ambient
+// colours, clamped, alpha 1, and its lights the directional ones with a diffuse colour
+// (lighting_primary()), in combiner_config()'s Combiner; per fragment, the normal from the
+// quaternion (lighting_normal()) and the diffuse terms over the ambient part, clamped
+// (lighting_fragment()), each term pinned by hand, and through combiner_run(). The base setup
+// is a draw of the game's kind (two directional lights, ambient only, every lookup table off),
+// not the game's values.
+#include <math.h>
+
 #include "combiner.h"
 #include "lighting.h"
 #include "pica_test.h"
@@ -35,7 +41,9 @@ void base(pica::Gpu& g) {
     set(g, pica::light_reg(id), 0x0FF3FCFF);       // specular0 white
     set(g, pica::light_reg(id) + 3, 0x05A2208D);   // ambient
     set(g, pica::light_reg(id) + 9, 1);            // directional
+    set(g, pica::light_reg(id) + 5, 0x3C00);       // towards (0, 0, 1): float1.5.10 1.0 in Z
   }
+  set(g, 0x1D4, 1);
   const uint32_t stage0[5] = {0x0E300E31, 0, 0x00010001, 0, 0};
   for (uint32_t k = 0; k < 5; ++k) set(g, 0x0C0 + k, stage0[k]);
   for (uint32_t i = 1; i < 6; ++i) set(g, pica::texenv_reg(i), 0x0FFF0FFF);
@@ -65,7 +73,9 @@ int main() {
   static const char kSpot[] = "enables a spot light: not implemented";
   static const char kAtten[] = "enables distance attenuation: not implemented";
   static const char kLut[] = "enables a lookup table: not implemented";
-  static const char kDiffuse[] = "is not 0: diffuse lighting not implemented";
+  static const char kPositional[] = "is a positional light with a diffuse colour: not implemented";
+  static const char kInf[] = "has an infinite or NaN component";
+  static const char kZero[] = "is the zero vector: a directional light without a direction";
   static const char kTwoSided[] = "selects two-sided diffuse: not implemented";
   static const char kGeometric[] = "uses a geometric factor: not implemented";
   static const char kTwice[] = "names a light twice";
@@ -106,7 +116,7 @@ int main() {
       {0x1C4, kConfig1 & ~(1u << 3), pica::kNumRegs, kPrimary},  // light 3's: not enabled
       {0x1C4, kConfig1 & ~(1u << 10), 0x1C4, kSpot},           // light 2's spot light
       {0x1C4, kConfig1 & ~(1u << 29), 0x1C4, kAtten},          // light 5's attenuation
-      {0x1C4, kConfig1 & ~(1u << 16), 0x1C4, kLut},            // D0
+      {0x1C4, kConfig1 & ~(1u << 16), pica::kNumRegs, kPrimary},  // D0: specular only
       {0x1C4, kConfig1 & ~(1u << 17), 0x1C4, kLut},            // D1
       {0x1C4, kConfig1 & ~(1u << 19), 0x1C4, kLut},            // FR
       {0x1C4, kConfig1 & ~(1u << 20), 0x1C4, kLut},            // RB
@@ -116,8 +126,10 @@ int main() {
       {0x1C4, kConfig1 | 1u << 23, 0x1C4, kUnlisted},          // bit 23
       {0x1C0, 0x01004010 | 1u << 8, 0x1C0, kUnlisted},         // LIGHTING_AMBIENT bit 8
       {0x1C0, 0x01004010 | 1u << 30, 0x1C0, kUnlisted},        // bit 30
-      {kL5 + 2, 1, kL5 + 2, kDiffuse},                          // light 5's diffuse
-      {kL2 + 2, 1u << 20, kL2 + 2, kDiffuse},                   // light 2's diffuse red
+      {kL5 + 2, 1, pica::kNumRegs, kPrimary},                   // light 5's diffuse
+      {kL2 + 2, 1u << 20, pica::kNumRegs, kPrimary},            // light 2's diffuse red
+      {kL5 + 2, 1u << 18, kL5 + 2, kUnlisted},                  // light 5's diffuse bit 18
+      {kL5 + 5, 0, pica::kNumRegs, kPrimary},                   // no direction, diffuse 0
       {kL3 + 2, 0x0FF3FCFF, pica::kNumRegs, kPrimary},          // light 3's: not enabled
       {kL5 + 3, 0x05A2208D | 1u << 9, kL5 + 3, kUnlisted},      // light 5's ambient bit 9
       {kL2 + 9, 3, kL2 + 9, kTwoSided},                          // two-sided diffuse
@@ -210,6 +222,201 @@ int main() {
     pica::combiner_run(c, none[0], none, out);
     CHECK(rgba(out, 0x38 / 255.0f, 0x38 / 255.0f, 0x18 / 255.0f, 1));
   }
+  // A light with a diffuse colour (light 5, R 0x10, G 0x10, B 0x10, directional, towards
+  // (0, 0, 1)): what stops for it alone, one register changed per case.
+  {
+    const struct {
+      uint32_t reg, value, want;
+      const char* why;
+    } lit[] = {
+        {0, 0, pica::kNumRegs, kPrimary},
+        {kL5 + 9, 0, kL5 + 9, kPositional},                    // positional
+        {kL2 + 9, 0, pica::kNumRegs, kPrimary},                // light 2 positional, diffuse 0
+        {kL5 + 5, 0, kL5 + 4, kZero},                          // (0, 0, 0)
+        {kL5 + 5, 0x0001, kL5 + 4, kZero},                     // Z exponent 0: zero
+        {kL5 + 5, 0x7C00, kL5 + 5, kInf},                      // Z infinite
+        {kL5 + 5, 0xFE00, kL5 + 5, kInf},                      // Z NaN
+        {kL5 + 4, 0x00007C00, kL5 + 4, kInf},                  // X infinite
+        {kL5 + 4, 0xFC000000, kL5 + 4, kInf},                  // Y minus infinity
+        {kL5 + 5, 0x00013C00, kL5 + 5, kUnlisted},             // Z bit 16
+        {0x1D4, 0, 0x1D4, kUnlisted},                          // 0x1D4 other than 1
+        {0x1D4, 3, 0x1D4, kUnlisted},
+        {0x1D4, 0x101, 0x1D4, kUnlisted},                      // 1 in bits 0-1, bit 8 set
+        {kL5 + 5, 0x80003C00, kL5 + 5, kUnlisted},             // Z bit 31
+        {0x1C4, kConfig1 & ~(1u << 16), pica::kNumRegs, kPrimary},  // D0 enabled
+        {0x1C4, kConfig1 & ~(1u << 17), 0x1C4, kLut},               // D1 enabled
+        {kL5 + 9, 3, kL5 + 9, kTwoSided},
+    };
+    for (uint32_t n = 0; n < sizeof lit / sizeof *lit; ++n) {
+      pica::Gpu g;
+      base(g);
+      set(g, kL5 + 2, 0x01004010);
+      if (lit[n].reg != 0) set(g, lit[n].reg, lit[n].value);
+      pica::Combiner c;
+      const uint32_t got = pica::combiner_config(g, &c);
+      const bool ok = got == lit[n].want &&
+                      (lit[n].why == nullptr
+                           ? c.stop_why == nullptr
+                           : c.stop_why != nullptr && strcmp(c.stop_why, lit[n].why) == 0);
+      if (!ok) printf("diffuse case %u: 0x%03X %s\n", n, got, c.stop_why ? c.stop_why : "-");
+      CHECK(ok);
+    }
+  }
+  auto near = [](float got, float want) {
+    if (fabsf(got - want) <= 1e-6f) return true;
+    printf("got %.7f want %.7f\n", got, want);
+    return false;
+  };
+  auto vec = [&near](const float* got, float x, float y, float z) {
+    return near(got[0], x) && near(got[1], y) && near(got[2], z);
+  };
+  // The lights lighting_primary() hands on: those with a diffuse colour, in the permutation's
+  // order (2, then 5), each its unit light vector and its colour marked 1.0; then the end mark.
+  // The vectors' float1.5.10 components: 0x389E is (1 + 0x9E / 1024) / 2 = 0.5771484 (exponent
+  // 14, bias 15), the same in X, Y and Z, so (1, 1, 1) / sqrt(3) once normalized; X 1.0 (0x3C00)
+  // and Z 2.0 (0x4000) give (1, 0, 2) / sqrt(5); Y in bits 16-31; the sign bit; exponent 0 a zero.
+  {
+    pica::Gpu g;
+    base(g);
+    set(g, kL5 + 2, 0x08010020);  // R 0x80, G 0x40, B 0x20
+    set(g, kL5 + 4, 0x389E389E);
+    set(g, kL5 + 5, 0x389E);
+    set(g, kL2 + 2, 0x0FF00000);  // R 0xFF
+    set(g, kL2 + 4, 0x00003C00);
+    set(g, kL2 + 5, 0x4000);
+    pica::Combiner c;
+    CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && c.lit);
+    const float r3 = 1 / sqrtf(3.0f), r5 = 1 / sqrtf(5.0f);
+    CHECK(vec(c.lit_light[0], r5, 0, 2 * r5) && c.lit_light[0][3] == 0);
+    CHECK(vec(c.lit_light[1], 1, 0, 0) && c.lit_light[1][3] == 1);
+    CHECK(vec(c.lit_light[2], r3, r3, r3));
+    CHECK(vec(c.lit_light[3], 0x80 / 255.0f, 0x40 / 255.0f, 0x20 / 255.0f) &&
+          c.lit_light[3][3] == 1);
+    CHECK(c.lit_light[5][3] == 0);
+    // The ambient part as before (light 2 and 5's ambients over the global).
+    CHECK(rgba(c.lit_primary, 0xC4 / 255.0f, 1, 1, 1));
+    set(g, kL2 + 4, 0x3C000000);  // Y 1.0
+    set(g, kL2 + 5, 0xBC00);      // Z -1.0
+    CHECK(pica::combiner_config(g, &c) == pica::kNumRegs);
+    CHECK(vec(c.lit_light[0], 0, 1 / sqrtf(2.0f), -1 / sqrtf(2.0f)));
+    set(g, kL2 + 4, 0x00000001);  // X exponent 0: 0, so (0, 0, -1)
+    CHECK(pica::combiner_config(g, &c) == pica::kNumRegs);
+    CHECK(vec(c.lit_light[0], 0, 0, -1));
+    set(g, kL2 + 2, 0);  // light 2 without a diffuse colour: light 5 first, then the end
+    CHECK(pica::combiner_config(g, &c) == pica::kNumRegs);
+    CHECK(vec(c.lit_light[0], r3, r3, r3) && c.lit_light[1][3] == 1 && c.lit_light[3][3] == 0);
+  }
+  // A direction along one axis other than Z is not the zero vector: Y alone (0, 1, 0), X alone
+  // (1, 0, 0), each with Z 0. And the permutation's order, not the IDs': PERMUTATION 0x25 hands
+  // on light 5 first, then light 2.
+  {
+    const uint32_t axis[2][2] = {{0x3C000000, 1}, {0x00003C00, 0}};  // XY, the axis set
+    for (const auto& a : axis) {
+      pica::Gpu g;
+      base(g);
+      set(g, kL5 + 2, 0x01004010);
+      set(g, kL5 + 4, a[0]);
+      set(g, kL5 + 5, 0);
+      pica::Combiner c;
+      const uint32_t got = pica::combiner_config(g, &c);
+      if (got != pica::kNumRegs)
+        printf("axis %u: 0x%03X %s\n", a[1], got, c.stop_why ? c.stop_why : "-");
+      CHECK(got == pica::kNumRegs && c.lit);
+      CHECK(vec(c.lit_light[0], a[1] == 0, a[1] == 1, 0) && c.lit_light[1][3] == 1);
+    }
+    pica::Gpu g;
+    base(g);
+    set(g, 0x1D9, 0x25);
+    set(g, kL5 + 2, 0x08010020);
+    set(g, kL5 + 4, 0x3C000000);  // light 5 towards (0, 1, 0)
+    set(g, kL5 + 5, 0);
+    set(g, kL2 + 2, 0x0FF00000);  // light 2 towards (0, 0, 1), the base's
+    pica::Combiner c;
+    CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && c.lit);
+    CHECK(vec(c.lit_light[0], 0, 1, 0) &&
+          vec(c.lit_light[1], 0x80 / 255.0f, 0x40 / 255.0f, 0x20 / 255.0f));
+    CHECK(vec(c.lit_light[2], 0, 0, 1) && vec(c.lit_light[3], 1, 0, 0) &&
+          c.lit_light[5][3] == 0);
+  }
+  // The normal (lighting_normal()): the quaternion normalized, (0, 0, 1) rotated by q v q*.
+  {
+    const float s = sqrtf(0.5f);
+    const float k = sqrtf(0.9f);  // the game's s for n = (0.6, 0, 0.8): sqrt((1 + 0.8) / 2)
+    const struct {
+      float q[4], n[3];
+    } normals[] = {
+        {{0, 0, 1, 0}, {0, 0, 1}},           // the game's for n = (0, 0, 1)
+        {{0, 0, 0, 1}, {0, 0, 1}},           // the identity
+        {{0, s, 0, s}, {1, 0, 0}},           // 90 degrees about y: z to x (the w terms' sign)
+        {{s, 0, 0, s}, {0, -1, 0}},          // 90 degrees about x: z to -y
+        {{0.3f / k, 0, k, 0}, {0.6f, 0, 0.8f}},  // the game's for n = (0.6, 0, 0.8)
+        {{1, 0, 0, 0}, {0, 0, -1}},          // the game's where 1 + n.z <= 0
+        {{0, 0, 3, 0}, {0, 0, 1}},           // not unit: normalized first
+        {{0, 0, 0, 0}, {0, 0, 0}},           // zero: no rotation, no normal
+    };
+    for (const auto& t : normals) {
+      float n[3];
+      pica::lighting_normal(t.q, n);
+      CHECK(vec(n, t.n[0], t.n[1], t.n[2]));
+    }
+  }
+  // One fragment (lighting_fragment()), every term by hand: the ambient part (0.1, 0.2, 0.3),
+  // light A (0.5, 0.25, 0.125) and light B (0.9, 0.1, 0), the normal (0, 0, 1) unless named.
+  {
+    const float amb[4] = {0.1f, 0.2f, 0.3f, 1};
+    const float up[4] = {0, 0, 1, 0};
+    float light[2 * pica::kMaxLights][4] = {};
+    auto one = [&](float lx, float ly, float lz, const float* q, float r, float g, float b) {
+      light[0][0] = lx, light[0][1] = ly, light[0][2] = lz;
+      light[1][0] = 0.5f, light[1][1] = 0.25f, light[1][2] = 0.125f, light[1][3] = 1;
+      float out[4];
+      pica::lighting_fragment(amb, light, q, out);
+      return vec(out, r, g, b) && out[3] == 1;
+    };
+    CHECK(one(0, 0, 1, up, 0.6f, 0.45f, 0.425f));            // L . N = 1
+    CHECK(one(0.6f, 0, 0.8f, up, 0.5f, 0.4f, 0.4f));         // L . N = 0.8
+    CHECK(one(0, 0, -1, up, 0.1f, 0.2f, 0.3f));              // facing away: 0, not -1
+    CHECK(one(1, 0, 0, up, 0.1f, 0.2f, 0.3f));               // at right angles: 0
+    const float zero[4] = {0, 0, 0, 0};
+    CHECK(one(0, 0, 1, zero, 0.1f, 0.2f, 0.3f));             // no normal: the ambient
+    const float s = sqrtf(0.5f);
+    const float side[4] = {0, s, 0, s};                      // the normal (1, 0, 0)
+    CHECK(one(1, 0, 0, side, 0.6f, 0.45f, 0.425f));
+    // Light B too: R 0.1 + 0.5 + 0.9 clamps at 1.0; a third entry not marked is not added.
+    light[2][2] = 1;
+    light[3][0] = 0.9f, light[3][1] = 0.1f, light[3][3] = 1;
+    light[4][2] = 1;
+    light[5][0] = light[5][1] = light[5][2] = 1, light[5][3] = 0;
+    CHECK(one(0, 0, 1, up, 1, 0.55f, 0.425f));
+    // The ambient part full in G: the light's G clamps with it.
+    const float full[4] = {0.1f, 1, 0.3f, 1};
+    float out[4];
+    pica::lighting_fragment(full, light, up, out);
+    CHECK(vec(out, 1, 1, 0.425f));
+  }
+  // Through combiner_run(): source 1 the fragment's colour given, else the ambient part.
+  {
+    pica::Gpu g;
+    base(g);
+    set(g, kL5 + 2, 0x08010020);
+    pica::Combiner c;
+    CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && c.lit);
+    const float primary[4] = {0.5f, 0.5f, 0.5f, 0.5f};
+    const float texel[3][4] = {{0.5f, 0.25f, 0.75f, 0.5f}, {}, {}};
+    const float up[4] = {0, 0, 1, 0};
+    float lit[4], out[4];
+    pica::lighting_fragment(c.lit_primary, c.lit_light, up, lit);
+    CHECK(rgba(lit, 1, 1, 1, 1));  // 0xC4 + 0x80 in R saturates; G and B already full
+    set(g, kL5 + 3, 0);
+    set(g, kL2 + 3, 0);
+    CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && c.lit);
+    pica::lighting_fragment(c.lit_primary, c.lit_light, up, lit);
+    CHECK(vec(lit, 0x90 / 255.0f, 0x50 / 255.0f, 0x30 / 255.0f));  // the global 0x10 each
+    pica::combiner_run(c, primary, texel, out, lit);
+    CHECK(vec(out, 0x90 / 255.0f * 0.5f, 0x50 / 255.0f * 0.25f, 0x30 / 255.0f * 0.75f));
+    pica::combiner_run(c, primary, texel, out);
+    CHECK(vec(out, 0x10 / 255.0f * 0.5f, 0x10 / 255.0f * 0.25f, 0x10 / 255.0f * 0.75f));
+  }
   // Lighting on, no stage reading source 1 or 2 (the Hylia lab's draws): nothing is checked, so
   // registers that would stop change nothing.
   {
@@ -230,8 +437,9 @@ int main() {
       const char* why;
     } high[] = {
         {0, 0, pica::kNumRegs, kPrimary},
-        {kL7 + 2, 1, kL7 + 2, kDiffuse},
-        {kL6 + 2, 1u << 10, kL6 + 2, kDiffuse},
+        {kL7 + 2, 1, pica::kNumRegs, kPrimary},
+        {kL7 + 2, 1u << 9, kL7 + 2, kUnlisted},
+        {kL6 + 2, 1u << 10, pica::kNumRegs, kPrimary},
         {kL6 + 9, 3, kL6 + 9, kTwoSided},
         {kL7 + 9, 5, kL7 + 9, kGeometric},
         {kL7 + 3, 0x05A2208D | 1u << 8, kL7 + 3, kUnlisted},
