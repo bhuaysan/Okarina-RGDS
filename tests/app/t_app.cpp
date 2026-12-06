@@ -2070,6 +2070,13 @@ int main(int argc, char** argv) {
       check(strstr(text, line) != nullptr, "the guest's --romfs is not the APK's spec");
       check(strstr(text, "fake guest: --frames given") == nullptr, "frames 0 passed --frames on");
     }
+    // Item 141: the program list is made from the packaged RomFS's file, the APK (here none:
+    // its FAIL names the path), once per process; the second run below starts no second list.
+    int listed = -1;
+    const char* sl = fake::log_wait("shader list:", 5000, 0, &listed);
+    check(sl != nullptr && strstr(sl, "shader list: FAIL the RomFS \"/data/app/~~x==/"
+                                      "dev.oot3dnative.game-y==/base.apk\" cannot be opened") != nullptr,
+          "no shader list line for the packaged RomFS");
     {
       const int from = fake::log_count();
       Args a;  // 5 frames: the extra's limit is kept
@@ -2080,6 +2087,8 @@ int main(int argc, char** argv) {
       stop();
       check(strstr(slurp(log), "fake guest: --frames given") != nullptr, "frames 5 was not passed");
     }
+    check(fake::log_wait("shader list:", 300, listed + 1) == nullptr,
+          "a second run in the same process made the program list again");
     const char* bad[3] = {"/data/app/other/base.apk:1048576:2048",
                           "/data/app/~~x==/dev.oot3dnative.game-y==/base.apk.evil:1:2",
                           "/data/app/~~x==/dev.oot3dnative.game-y==/base.apk:1:2"};
@@ -2122,6 +2131,13 @@ int main(int argc, char** argv) {
       const char* g = fake::log_wait("guest started:", 5000, from);
       check(g != nullptr && strstr(g, spec) != nullptr, "the guest started line lacks the spec");
       check(fake::log_wait("END ok: frames read 5,", 5000, from) != nullptr, "no END ok");
+      // Item 141: the program list is made from the run's RomFS and its line logged (here no
+      // romfs.bin exists: a FAIL naming the spec's file; the device makes the list).
+      char want[1400];
+      snprintf(want, sizeof want, "shader list: FAIL the RomFS \"%s/game/romfs.bin\" cannot be opened",
+               g_files);
+      const char* sl = fake::log_wait("shader list:", 5000, from);
+      check(sl != nullptr && strstr(sl, want) != nullptr, "no shader list line for the RomFS");
       stop();
       const char* text = slurp(log);
       char line[1400];

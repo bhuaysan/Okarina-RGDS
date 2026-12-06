@@ -468,15 +468,18 @@ if echo 'int main() { return 0; }' | c++ -x c++ -fsanitize=address,undefined - -
   # object cannot make a test pass), then each test is compiled and linked against them; both
   # steps run in parallel, the checks below stay sequential and in the old order.
   rm -rf "$FIX/asan"; mkdir -p "$FIX/asan/obj"; nsan=0; bsan=""
-  SANFLAGS="-std=c++20 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-exceptions -fno-rtti -I runtime/pica -I tests/pica"
+  # runtime/pica/replay/shaderlist.cpp is GL-free and reads RomFS bytes: t_shaderlist runs it
+  # under the sanitizers too.
+  SANFLAGS="-std=c++20 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-exceptions -fno-rtti -I runtime/pica -I runtime/pica/replay -I tests/pica"
+  SANSRC="runtime/pica/*.cpp runtime/pica/replay/shaderlist.cpp"
   export SANFLAGS FIX
   set +e
-  ls runtime/pica/*.cpp | xargs -P "$(nproc)" -I{} sh -c \
+  ls $SANSRC | xargs -P "$(nproc)" -I{} sh -c \
     'o=$FIX/asan/obj/$(basename {} .cpp); c++ $SANFLAGS -c {} -o "$o.o" >"$o.txt" 2>&1'
   ls tests/pica/t_*.cpp | xargs -P "$(nproc)" -I{} sh -c \
     't=$(basename {} .cpp); c++ $SANFLAGS {} "$FIX"/asan/obj/*.o -o "$FIX/asan/$t" >"$FIX/asan/$t.txt" 2>&1'
   set -e
-  for src in runtime/pica/*.cpp; do
+  for src in $SANSRC; do
     o="$FIX/asan/obj/$(basename "$src" .cpp)"
     [ -e "$o.o" ] || { echo "      $src did not compile:"; head -n 8 "$o.txt" | sed 's/^/      /'; }
   done
