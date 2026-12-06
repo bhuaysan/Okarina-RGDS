@@ -518,8 +518,15 @@ uint32_t fragment_config(const Gpu& g, Fragment* f) {
   }
   if (reads_dst && g.reg(0x112) != 0xF) return 0x112;
   for (uint32_t k = 0; k < 4; ++k) f->colour[k] = float(g.reg(0x103) >> (8 * k) & 0xFF) / 255.0f;
+  // The game writes 0x104 in sub_00313EE4 (0x00313EE4) as enable | f << 4 | ref << 8, f the index
+  // its lookup at 0x00307DC8 finds for the GL compare function: it searches 16 halfwords where
+  // the table at 0x004EA36C copied to its stack holds 8, so a function the table lacks can match
+  // past it and give f >= 8. The courtyard draw after the end credits writes 0x000000A0: the
+  // test off, f 10, bit 7 set, which no page lists. ASSUMPTION: with bit 0 clear the function
+  // and reference fields, bit 7 included, change nothing (the pages: "0 = disabled"); flips if a
+  // 3DS frame shows a draw with 0x000000A0 dropping fragments. With the test on, bit 7 stops.
   const uint32_t alpha = g.reg(0x104);
-  if ((alpha & ~0xFF71u) != 0) return 0x104;
+  if ((alpha & ~((alpha & 1) != 0 ? 0xFF71u : 0xFFF1u)) != 0) return 0x104;
   f->alpha_func = (alpha & 1) != 0 ? uint8_t(alpha >> 4 & 7) : 1;
   f->alpha_ref = uint8_t(alpha >> 8 & 0xFF);
   return kNumRegs;

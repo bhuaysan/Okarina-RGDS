@@ -397,6 +397,18 @@ int main() {
     go(g);
     CHECK(g.status().stop == pica::Stop::kNone && filled(white));
     CHECK(p.programs().size() == programs + 2);
+    // The game's courtyard value 0x000000A0: the test off, its function field 10 (bit 7 not
+    // listed; the game's lookup in sub_00313EE4 goes past its table): drawn as with the test off,
+    // over a quad of alpha 0x40, so that the function read as Equal 0 would leave 0x40.
+    put(g, 0x0C3, 0x40FFFFFF);
+    put(g, 0x104, 0x0000);
+    go(g);
+    const float quarter[4] = {1, 1, 1, 0x40 / 255.0f};
+    CHECK(g.status().stop == pica::Stop::kNone && filled(quarter));
+    put(g, 0x0C3, 0x80FFFFFF);
+    put(g, 0x104, 0x00A0);
+    go(g);
+    CHECK(g.status().stop == pica::Stop::kNone && filled(white));
     put(g, 0x112, 0);
     put(g, 0x101, 0x01760000);
     go(g);
@@ -463,6 +475,7 @@ int main() {
         {0x100, 0x00E40000, 3},  // a logic op
         {0x101, 0x01010005, 4},  // the blend equation 5 ("appear to" be Add: not relied on)
         {0x104, 0x00010061, 5},  // the alpha test with a bit the page does not list
+        {0x104, 0x000000A1, 5},  // the alpha test on with bit 7, not listed
         {0x051, 0x1F0A0908, 6},  // the colour's alpha unmapped
     };
     const char* const want[] = {
@@ -472,6 +485,7 @@ int main() {
         "pica: STOP TEXENV_UPDATE_BUFFER (0x0E0) frame 0",
         "pica: STOP COLOR_OPERATION (0x100) frame 0",
         "pica: STOP BLEND_FUNC (0x101) frame 0",
+        "pica: STOP FRAGOP_ALPHA_TEST (0x104) frame 0",
         "pica: STOP FRAGOP_ALPHA_TEST (0x104) frame 0",
         "pica: STOP SH_OUTMAP_O0 (0x050) frame 0"};
     for (uint32_t n = 0; n < sizeof cases / sizeof *cases; ++n) {
