@@ -118,6 +118,24 @@ class List {
   // or the SHBIN cannot be read; a material that cannot be decoded only counts.
   bool make(const RomFs& fs, char* err, size_t err_size);
 
+  // The code's materials (ROADMAP item 141 slice 3; spike S29's misses): the combiners the game
+  // builds in code, not in a CMB, read from the bytes of code.elf (`elf`, `size`: the ELF32 the
+  // import or the builder writes, its loaded segments) at the addresses its own call sites name
+  // (shaderlist.cpp), and listed like a material variant (fog off and on, its count program).
+  // Call it after make(). False, with a reason in `err`, when the bytes are not such an ELF; a
+  // code material whose table entry does not decode or makes no program counts in
+  // code_counts().undecoded (the list is then not whole: shaders.cpp does not stamp it).
+  bool add_code(const uint8_t* elf, size_t size, char* err, size_t err_size);
+  struct CodeCounts {
+    uint32_t materials;  // code materials read, each a set of stages
+    uint32_t filled;     // templates whose stages code fills at start (listed by their records)
+    uint32_t undecoded;  // code materials that do not decode or make no program
+  };
+  const CodeCounts& code_counts() const { return code_; }
+  // Of size(): the programs add_code() added (new texts only; a code material's program that a
+  // CMB material makes too is listed once, by the material).
+  uint32_t code_programs() const { return code_programs_; }
+
   const Vertex& vertex() const { return vertex_; }
   // Item 141 slice 2 (the links before play): the vertex program's GLSL (vsh_glsl()'s text, the
   // one vertex().glsl_hash is of), and program i's (combiner_glsl() on its inputs with
@@ -141,6 +159,9 @@ class List {
   void add(const Word* words, uint32_t n);
 
  private:
+  // One variant's words through the decoders (add()'s body); a variant that makes no program
+  // counts in `skips`, and the function returns false.
+  bool add_variant(const Word* words, uint32_t n, uint32_t* skips);
   bool add_program(const pica::Combiner& c, const char* text, uint8_t alpha_func, uint8_t count);
   const char* intern(const char* text);
   // Whether `hash` was listed before; adds it.
@@ -158,6 +179,8 @@ class List {
   bool zero_hash_ = false;
   Counts counts_ = {};
   uint32_t variants_ = 0, skips_[kSkips] = {};
+  CodeCounts code_ = {};
+  uint32_t code_programs_ = 0;
   bool failed_ = false;  // an allocation failed
 };
 

@@ -366,6 +366,117 @@ uint32_t value(const shaderlist::Word* w, uint32_t n, uint32_t reg) {
   return 0xDEADBEEF;
 }
 
+// The code's materials (List::add_code) from a synthetic ELF32 written here: one loaded segment
+// from 0x004F9000 (where code.elf's .data lies) holding the record groups, the template table
+// and the two templates shaderlist.cpp reads by address, laid out as its comments read them from
+// the game's call sites; a second ELF without that segment and bytes that are no ELF.
+Bytes code_elf(uint32_t seg_va, uint32_t seg_size) {
+  Bytes e(0x54 + seg_size, 0);
+  memcpy(e.data(), "\x7F" "ELF", 4);
+  p8(e, 4, 1), p8(e, 5, 1), p8(e, 6, 1);       // ELFCLASS32, little-endian, version 1
+  p16(e, 0x10, 2), p16(e, 0x12, 40);             // ET_EXEC, EM_ARM
+  p32(e, 0x1C, 0x34), p16(e, 0x2A, 0x20), p16(e, 0x2C, 1);
+  p32(e, 0x34, 1), p32(e, 0x38, 0x54), p32(e, 0x3C, seg_va), p32(e, 0x40, seg_va);
+  p32(e, 0x44, seg_size), p32(e, 0x48, seg_size);
+  return e;
+}
+
+void code_materials(const shaderlist::List& base, int fd, const shaderlist::RomFs& fs) {
+  constexpr uint32_t kSeg = 0x004F9000, kSize = 0x61220;
+  Bytes e = code_elf(kSeg, kSize);
+  auto at = [](uint32_t va) { return size_t(0x54 + va - kSeg); };
+  constexpr uint16_t kConst = 0x8576, kAdd = 0x0104;
+  // Group A (3 stages): texture 0; times the constant; times the primary colour. Group B the
+  // same (listed once). Group C (1 stage): the constant.
+  for (uint32_t g = 0; g < 2; ++g) {
+    const uint32_t a = 0x004FA528 + 0x78 * g;
+    rec(e, at(a), {kReplace, kReplace, kNoBuf, kNoBuf, {kTex0, kConst, kConst}, {kTex0, kConst, kConst}});
+    rec(e, at(a + 0x28), {kModulate, kModulate, kNoBuf, kNoBuf, {kPrevious, kConst, kConst},
+                          {kPrevious, kConst, kConst}});
+    rec(e, at(a + 0x50), {kModulate, kReplace, kNoBuf, kNoBuf, {kPrimary, kPrevious, kConst},
+                          {kPrevious, kConst, kConst}});
+  }
+  rec(e, at(0x004FA618), {kReplace, kReplace, kNoBuf, kNoBuf, {kConst, kConst, kConst},
+                          {kConst, kConst, kConst}});
+  // T1 (own record, count 1): the primary colour times texture 0 - the record sub_002DA99C builds
+  // with the operand 0x0300, so that one is listed once. T2 (count 3, records zero): filled at
+  // start. The table: T1, T2, a template outside the image, T1 again, then T2.
+  const uint32_t t1 = 0x00520000, t2 = 0x00520200;
+  p32(e, at(t1 + 0x24), 1);
+  rec(e, at(t1 + 0x28), {kModulate, kModulate, kNoBuf, kNoBuf, {kPrimary, kTex0, kConst},
+                         {kPrimary, kTex0, kConst}});
+  p32(e, at(t2 + 0x24), 3);
+  // Entry 15 is handed to the second constructor: T1 again, now with the alpha test on too.
+  for (uint32_t i = 0; i < 79; ++i)
+    p32(e, at(0x004FA640 + 4 * i), i == 0 || i == 3 || i == 15 ? t1 : i == 2 ? 0x0055A798 : t2);
+  // 0x005246E0 (second class, count 2): the primary colour times texture 0, plus the constant.
+  p32(e, at(0x005246E0 + 0x24), 2);
+  rec(e, at(0x005246E0 + 0x28), {kModulate, kReplace, kNoBuf, kNoBuf, {kPrimary, kTex0, kConst},
+                                 {kTex0, kConst, kConst}});
+  rec(e, at(0x005246E0 + 0x50), {kAdd, kModulate, kNoBuf, kNoBuf, {kPrevious, kConst, kConst},
+                                 {kPrevious, kConst, kConst}});
+  // 0x0051D10C (count 2): texture 0, plus the constant. 0x0051D224 (count 1): an enum in no table.
+  p32(e, at(0x0051D10C + 0x24), 2);
+  rec(e, at(0x0051D10C + 0x28), {kReplace, kReplace, kNoBuf, kNoBuf, {kTex0, kConst, kConst},
+                                 {kTex0, kConst, kConst}});
+  rec(e, at(0x0051D10C + 0x50), {kAdd, kReplace, kNoBuf, kNoBuf, {kPrevious, kConst, kConst},
+                                 {kPrevious, kConst, kConst}});
+  p32(e, at(0x0051D224 + 0x24), 1);
+  rec(e, at(0x0051D224 + 0x28), {0x1234, kReplace, kNoBuf, kNoBuf, {kConst, kConst, kConst},
+                                 {kConst, kConst, kConst}});
+
+  char err[256] = "";
+  shaderlist::List list;
+  CHECK(list.make(fs, err, sizeof err));
+  CHECK(list.size() == base.size() && list.code_programs() == 0);
+  CHECK(list.add_code(e.data(), e.size(), err, sizeof err));
+  // Materials: groups A, B, C, T1, T1 of the second class, 0x0051D10C, 0x0051D224 (undecoded),
+  // 0x005246E0 and the two built ones; filled: T2 of each class (entries 46 and 47 are T2) and
+  // the template outside the image. Programs:
+  // A (= B), C, T1 (= the first built one), 0x0051D10C and the second built one with the alpha
+  // test off; T1 and 0x005246E0 with it on (Greater), 0x005246E0 with it off; each with the fog
+  // off and on.
+  const shaderlist::List::CodeCounts& cc = list.code_counts();
+  CHECK(cc.materials == 10 && cc.filled == 3 && cc.undecoded == 1);
+  CHECK(list.code_programs() == 16 && list.size() == base.size() + 16);
+  uint32_t three = 0, fog = 0, textured = 0, greater = 0;
+  for (uint32_t i = base.size(); i < list.size(); ++i) {
+    const shaderlist::Program& p = list[i];
+    // Lighting off: no count program, no source 1; the alpha test off (Always) or Greater.
+    CHECK(p.count == pica::kCountNone && (p.alpha_func == 1 || p.alpha_func == 6) && !p.c.lit);
+    fog += p.c.fog;
+    greater += p.alpha_func == 6;
+    textured += p.textures != nullptr;
+    three += p.c.stage[2].combine[0] == 1 && p.c.stage[3].src[0][0] == 15;
+    char* src = nullptr;
+    CHECK(list.glsl(i, &src));
+    uint64_t h = 0xCBF29CE484222325u;
+    for (const char* q = src; *q; ++q) h = (h ^ uint8_t(*q)) * 0x100000001B3u;
+    free(src);
+    CHECK(h == p.glsl_hash);
+  }
+  CHECK(fog == 8 && three == 2 && textured == 14 && greater == 4);
+  // Stage 0 of the second built record reads texture 0's alpha as its second RGB operand.
+  bool alpha_operand = false;
+  for (uint32_t i = base.size(); i < list.size(); ++i)
+    alpha_operand = alpha_operand || (list[i].c.stage[0].op[0][1] == 2 && list[i].c.stage[0].src[0][1] == 3);
+  CHECK(alpha_operand);
+
+  // Without the segment every table is missing: the bytes are an ELF, the code materials all
+  // undecoded (groups A, B, C, the table, 0x0051D10C, 0x0051D224, 0x005246E0), the built ones
+  // listed.
+  const Bytes other = code_elf(0x00100000, 0x1000);
+  shaderlist::List list2;
+  CHECK(list2.make(fs, err, sizeof err) && list2.add_code(other.data(), other.size(), err, sizeof err));
+  CHECK(list2.code_counts().undecoded == 7 && list2.code_counts().filled == 0);
+  // Bytes that are no ELF, and an ELF whose segment runs past its end: refused.
+  shaderlist::List list3;
+  CHECK(list3.make(fs, err, sizeof err));
+  CHECK(!list3.add_code(e.data() + 1, e.size() - 1, err, sizeof err) && strstr(err, "not") != nullptr);
+  CHECK(!list3.add_code(e.data(), 0x54 + 0x100, err, sizeof err) && strstr(err, "segment") != nullptr);
+  (void)fd;
+}
+
 }  // namespace
 
 int main() {
@@ -499,6 +610,7 @@ int main() {
     char* past = reinterpret_cast<char*>(1);
     CHECK(!list.glsl(list.size(), &past) && past == nullptr);
   }
+  code_materials(list, fd, fs);
 
   // A RomFS without the SHBIN: refused by name.
   std::vector<File> none(files.begin() + 1, files.end());

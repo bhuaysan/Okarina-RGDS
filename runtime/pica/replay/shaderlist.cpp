@@ -827,6 +827,10 @@ constexpr uint32_t kLights[][2] = {{0x1C0, 0},          {0x1C2, 0},          {0x
 // fragments; under zero_factor() with the kCountFactorNonZero program, listed too.
 void List::add(const Word* words, uint32_t n) {
   ++variants_;
+  add_variant(words, n, skips_);
+}
+
+bool List::add_variant(const Word* words, uint32_t n, uint32_t* skips) {
   pica::Gpu g;
   for (const auto& r : kLights) {
     const uint32_t w[2] = {r[1], r[0] | 0xFu << 16};
@@ -836,35 +840,36 @@ void List::add(const Word* words, uint32_t n) {
     const uint32_t w[2] = {words[i].value, uint32_t(words[i].reg) | 0xFu << 16};
     g.submit(w, 2);
   }
-  if (g.status().stop != pica::Stop::kNone) return void(++skips_[kSkipWrite]);
+  if (g.status().stop != pica::Stop::kNone) return ++skips[kSkipWrite], false;
   pica::Combiner c;
-  if (pica::combiner_config(g, &c) != pica::kNumRegs) return void(++skips_[kSkipCombiner]);
+  if (pica::combiner_config(g, &c) != pica::kNumRegs) return ++skips[kSkipCombiner], false;
   pica::Fragment f;
-  if (pica::fragment_config(g, &f) != pica::kNumRegs) return void(++skips_[kSkipFragment]);
-  if (f.alpha_func == 0) return void(++skips_[kSkipNever]);
+  if (pica::fragment_config(g, &f) != pica::kNumRegs) return ++skips[kSkipFragment], false;
+  if (f.alpha_func == 0) return ++skips[kSkipNever], false;
   const uint32_t units = c.sources >> pica::kSrcTexture0 & 7;
   const char* text = nullptr;
   if (units != 0) {
     for (uint32_t u = 0; u < 3; ++u) {
       uint8_t uv[2];
       if ((units >> u & 1) && !pica::texunit_coords(vertex_.config, u, uv))
-        return void(++skips_[kSkipTexcoords]);
+        return ++skips[kSkipTexcoords], false;
     }
     char buf[1024];
     if (!pica::texunit_glsl(c, vertex_.config, units, buf, sizeof buf))
-      return void(++skips_[kSkipTexcoords]);
+      return ++skips[kSkipTexcoords], false;
     text = intern(buf);
-    if (text == nullptr) return;
+    if (text == nullptr) return false;
   }
   const bool counted = c.unknown_rgb && pica::fragment_ops(g) == pica::kNumRegs &&
                        pica::lighting_off_shown(c, f) == pica::kNumRegs &&
                        pica::zero_factor(c, nullptr, nullptr);
   for (int fog = 0; fog < 2; ++fog) {
     c.fog = fog != 0;
-    if (!add_program(c, text, f.alpha_func, pica::kCountNone)) return void(++skips_[kSkipGlsl]);
+    if (!add_program(c, text, f.alpha_func, pica::kCountNone)) return ++skips[kSkipGlsl], false;
     if (counted && !add_program(c, text, f.alpha_func, pica::kCountFactorNonZero))
-      return void(++skips_[kSkipGlsl]);
+      return ++skips[kSkipGlsl], false;
   }
+  return true;
 }
 
 namespace {
@@ -906,6 +911,221 @@ bool List::make(const RomFs& fs, char* err, size_t err_size) {
   if (!vertex)
     return say(err, err_size, "%s: %s", kVertexShbin, read ? why : "cannot be read"), false;
   if (!walk(fs, add_row, this, &counts_, err, err_size)) return false;
+  if (failed_) return say(err, err_size, "no memory for the list"), false;
+  return true;
+}
+
+// --- the code's materials (code.elf) ------------------------------------------------------------
+// A code material is a template of 0x118 bytes the game hands sub_00348F34, which copies it into
+// a draw object; the draw binds it with sub_003FB9AC (from sub_003FB5EC): the s32 at +0x24 is the
+// stage count, stage i < it takes the combiner record at +0x28 + 0x28 i (the CMB's 0x28-byte
+// layout, decoded by the same sub_003146E4 as stage_words()), stage i >= it sub_0031466C's
+// defaults (0x003FBA18-0x003FBA8C). The facts below are code.elf's (USA Rev 1; addresses, never
+// bytes), read with llvm-objdump at the call sites each names; REA's decompiler did not run on
+// this image in this round (no procedure at those addresses in its analysis).
+namespace {
+
+// The loaded segments of an ELF32 (little-endian ARM, as romtool's write_code_elf makes it).
+struct Elf {
+  const uint8_t* d;
+  size_t n;
+  struct Seg {
+    uint32_t va, off, size;
+  } seg[8];
+  uint32_t nseg;
+  // Bytes [va, va + len) of one segment's file image, or nullptr.
+  const uint8_t* at(uint32_t va, uint32_t len) const {
+    for (uint32_t i = 0; i < nseg; ++i)
+      if (va >= seg[i].va && len <= seg[i].size && va - seg[i].va <= seg[i].size - len)
+        return d + seg[i].off + (va - seg[i].va);
+    return nullptr;
+  }
+};
+
+bool elf_open(const uint8_t* d, size_t n, Elf* e, char* err, size_t err_size) {
+  *e = {d, n, {}, 0};
+  if (d == nullptr || n < 0x34 || memcmp(d, "\x7F" "ELF", 4) != 0 || d[4] != 1 || d[5] != 1)
+    return say(err, err_size, "code.elf is not a little-endian ELF32"), false;
+  const uint32_t phoff = le32(d + 0x1C), phent = le16(d + 0x2A), phnum = le16(d + 0x2C);
+  if (phent < 0x20 || phnum == 0 || phoff > n || uint64_t(phent) * phnum > n - phoff)
+    return say(err, err_size, "code.elf's program headers do not fit"), false;
+  for (uint32_t i = 0; i < phnum; ++i) {
+    const uint8_t* p = d + phoff + uint64_t(phent) * i;
+    if (le32(p) != 1) continue;  // PT_LOAD
+    const uint32_t off = le32(p + 4), va = le32(p + 8), size = le32(p + 0x10);
+    if (off > n || size > n - off || e->nseg == 8)
+      return say(err, err_size, "code.elf's segment %u does not fit", i), false;
+    e->seg[e->nseg++] = {va, off, size};
+  }
+  if (e->nseg == 0) return say(err, err_size, "code.elf has no loaded segment"), false;
+  return true;
+}
+
+constexpr uint32_t kTemplateSize = 0x118;  // sub_004138F4: two templates 0x118 apart
+// The combiner record table (7 records from 0x004FA528) that static initializers copy into
+// templates at start, three groups as they copy them: sub_00413570 the three from 0x004FA528 into
+// the template at 0x0051B79C (+0x28, +0x50, +0x78; its count 3), sub_00414228 the three from
+// 0x004FA5A0 into the template at 0x0051F470 and the one at 0x004FA618 into the next one's first
+// stage (+0x140), 0x004135BC that one into the template at 0x0051E908. ASSUMPTION: every
+// template whose stages code fills at start (its records zero in the image) gets one of these
+// groups as a whole, its count the group's size; flips if a draw of a code material meets a
+// program the list does not hold (tools/shader-list --capture prints it as a miss).
+constexpr uint32_t kRecordGroups[][3] = {
+    {0x004FA528, 0x004FA550, 0x004FA578}, {0x004FA5A0, 0x004FA5C8, 0x004FA5F0}, {0x004FA618}};
+constexpr uint32_t kGroupSize[] = {3, 3, 1};
+// Templates the game draws with, whose records are in the image: the 79 of the table at
+// 0x004FA640 (sub_004A3638 takes entry r5 for sub_00348F34, and entry r5 of the table at
+// 0x004FA77C, its next, with the same index: 79 entries), and the two sub_0033AB60 hands it
+// (0x0033AC64, 0x0033ACA0). sub_003432D4 is a second constructor, sub_00348F34 without its
+// setting of the template's flag bits 0x40 and 0x80 (0x00348FB0): sub_004A3638 hands it
+// entries 15, 46 and 47 (0x004A3680-0x004A368C), sub_002925AC the template at 0x005246E0
+// (0x00292608). ASSUMPTION: a draw of a second-class template has the alpha test off or on with
+// Greater (the recorded draws of 0x005246E0: on, Greater; of first-class ones: off); both are
+// listed; flips if a draw of one meets a program the list does not hold.
+constexpr uint32_t kTemplateTable = 0x004FA640, kTemplateTableEntries = 79;
+constexpr uint32_t kSecondClassEntries[] = {15, 46, 47};
+struct Named {
+  uint32_t va;
+  bool second;
+};
+constexpr Named kTemplates[] = {{0x0051D10C, false}, {0x0051D224, false}, {0x005246E0, true}};
+constexpr uint32_t kNamedTemplates = sizeof kTemplates / sizeof kTemplates[0];
+// FRAGOP_ALPHA_TEST of a code material: off, and on with Greater (6) and the reference 0 (the
+// reference is a uniform, not part of the program).
+constexpr uint32_t kAlphaOff = 0, kAlphaGreater = 0x61;
+// A combiner sub_002DA99C builds in code (0x002DAA58-0x002DAADC; sub_002DAE70, sub_004A4158 and
+// sub_004C8E70 build the same) on the stack: one stage, the record's u16 below, the RGB operand
+// of its second source 0x0302 when a texture's format is 0x6756, else 0x0300 (0x002DAA80,
+// 0x002DAAA8): both listed.
+constexpr uint16_t kBuiltRecord[2][20] = {
+    {0x2100, 0x2100, 1, 1, 0x8579, 0x8579, 0x8577, 0x84C0, 0x8576, 0x0300, 0x0300, 0x0300,
+     0x8577, 0x84C0, 0x8576, 0x0302, 0x0302, 0x0302, 0, 0},
+    {0x2100, 0x2100, 1, 1, 0x8579, 0x8579, 0x8577, 0x84C0, 0x8576, 0x0300, 0x0302, 0x0300,
+     0x8577, 0x84C0, 0x8576, 0x0302, 0x0302, 0x0302, 0, 0}};
+
+// The register words of a code material of `count` stages (`recs`, 0x28 bytes each), its
+// FRAGOP_ALPHA_TEST `alpha`. The bind writes the stages as the CMB's does; the rest is what the
+// game's draws of code materials show. ASSUMPTION: a code material's draw has lighting off, the
+// combiner buffer's inputs the previous buffer (TEXENV_UPDATE_BUFFER 0) and the blend off (the
+// registers of every draw of the six code materials in the owner's 9 recordings:
+// LIGHTING_ENABLE0 0, ENABLE1 1, 0x0E0 0); flips if a draw of a code material meets a program
+// the list does not hold (tools/shader-list --capture, tests/rom/checks/shader-list.sh).
+bool code_words(const uint8_t* const* recs, uint32_t count, uint32_t alpha, Word* out,
+                uint32_t* n, Why* why) {
+  uint32_t k = 0;
+  auto put = [&](uint32_t reg, uint32_t value) { out[k++] = {uint16_t(reg), value}; };
+  put(0x08F, 0);
+  put(0x1C6, 1);
+  for (uint32_t s = 0; s < 6; ++s) {
+    const uint32_t reg = pica::texenv_reg(s);
+    if (s < count) {
+      uint32_t w[4];
+      if (!stage_words(recs[s], w, why)) return false;
+      put(reg, w[0]), put(reg + 1, w[1]), put(reg + 2, w[2]), put(reg + 4, w[3]);
+    } else {
+      put(reg, s ? 0x0FFF0FFFu : 0), put(reg + 1, 0), put(reg + 2, 0), put(reg + 3, 0xFFFFFFFFu);
+      put(reg + 4, 0);
+    }
+  }
+  put(0x0E0, 0);
+  put(0x100, 0x00E40100);
+  put(0x101, 0x01010000), put(0x103, 0);
+  put(0x104, alpha);
+  put(0x112, 0);
+  *n = k;
+  return true;
+}
+
+bool all_zero(const uint8_t* p, uint32_t n) {
+  for (uint32_t i = 0; i < n; ++i)
+    if (p[i] != 0) return false;
+  return true;
+}
+
+}  // namespace
+
+bool List::add_code(const uint8_t* elf, size_t size, char* err, size_t err_size) {
+  Elf e;
+  if (!elf_open(elf, size, &e, err, err_size)) return false;
+  const uint32_t before = n_;
+  uint32_t skips[kSkips] = {};
+  // One code material: its words, then its programs (a second-class template's with the alpha
+  // test off and on); one that does not decode or makes no program is undecoded (every one of
+  // them is drawn by the game).
+  auto material = [&](const uint8_t* const* recs, uint32_t count, bool second = false) {
+    ++code_.materials;
+    bool ok = true;
+    for (int v = 0; v < (second ? 2 : 1); ++v) {
+      Word words[kMaxWords];
+      uint32_t n = 0;
+      Why why = {};
+      ok = ok && code_words(recs, count, v ? kAlphaGreater : kAlphaOff, words, &n, &why) &&
+           add_variant(words, n, skips);
+    }
+    if (!ok) ++code_.undecoded;
+  };
+  for (uint32_t g = 0; g < 3; ++g) {
+    const uint8_t* recs[3] = {};
+    bool ok = true;
+    for (uint32_t s = 0; s < kGroupSize[g]; ++s)
+      ok = ok && (recs[s] = e.at(kRecordGroups[g][s], kRecSize)) != nullptr;
+    if (ok) material(recs, kGroupSize[g]);
+    else ++code_.materials, ++code_.undecoded;
+  }
+  Named templates[kTemplateTableEntries + kNamedTemplates];
+  uint32_t nt = 0, ntable = 0;
+  const uint8_t* table = e.at(kTemplateTable, 4 * kTemplateTableEntries);
+  if (table == nullptr) {
+    ++code_.materials, ++code_.undecoded;
+  } else {
+    for (uint32_t i = 0; i < kTemplateTableEntries; ++i) {
+      bool second = false;
+      for (uint32_t s : kSecondClassEntries) second = second || s == i;
+      templates[nt++] = {le32(table + 4 * i), second};
+    }
+  }
+  ntable = nt;
+  for (const Named& t : kTemplates) templates[nt++] = t;
+  for (uint32_t i = 0; i < nt; ++i) {
+    // A template is listed once per class (the table names some several times).
+    bool again = false;
+    for (uint32_t j = 0; j < i; ++j)
+      again = again || (templates[j].va == templates[i].va &&
+                        templates[j].second == templates[i].second);
+    if (again) continue;
+    // A table's template outside the file's image (in .bss) is built whole by code at run time:
+    // its stages are not known here; one with a count of 0 has none to list. The ones named by
+    // address are in the image.
+    const uint8_t* t = e.at(templates[i].va, kTemplateSize);
+    if (t == nullptr) {
+      if (i < ntable) ++code_.filled;
+      else ++code_.materials, ++code_.undecoded;
+      continue;
+    }
+    const int32_t count = int32_t(le32(t + 0x24));
+    if (count == 0) {
+      ++code_.filled;
+      continue;
+    }
+    if (count < 0 || count > 6) {
+      ++code_.materials, ++code_.undecoded;
+      continue;
+    }
+    if (all_zero(t + 0x28, kRecSize * uint32_t(count))) {
+      ++code_.filled;  // its stages come from kRecordGroups, listed above
+      continue;
+    }
+    const uint8_t* recs[6];
+    for (int32_t s = 0; s < count; ++s) recs[s] = t + 0x28 + kRecSize * uint32_t(s);
+    material(recs, uint32_t(count), templates[i].second);
+  }
+  for (const auto& r : kBuiltRecord) {
+    uint8_t b[kRecSize];
+    for (uint32_t i = 0; i < 20; ++i) b[2 * i] = uint8_t(r[i]), b[2 * i + 1] = uint8_t(r[i] >> 8);
+    const uint8_t* recs[1] = {b};
+    material(recs, 1);
+  }
+  code_programs_ += n_ - before;
   if (failed_) return say(err, err_size, "no memory for the list"), false;
   return true;
 }
