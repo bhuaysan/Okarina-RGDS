@@ -596,7 +596,9 @@ MASK_DRAWS = [
 #   3 RGB and alpha Reverse subtract (source alpha, One): the game's boss-room value
 #   4 RGB Minimum, alpha Maximum (One, One)
 #   5 RGB Maximum, alpha Minimum (One, One)
-#   6 white x destination alpha on RGB, Add: shows the alpha the draws before left
+#   6 RGB and alpha Maximum (One, One): only the alpha equation differs from draw 5
+#   7 the same blend as draw 6 in another place and colour: no blend state to send again
+#   8 white x destination alpha on RGB, Add: shows the alpha the draws before left
 EQ_DRAWS = [
     (((8.125, 8.125), (232.125, 16.125), (120.125, 250.125)), -0.5, (0x90, 0x80, 0x70, 0xA0),
      0x0F00, 0x01010000, 0, 0),
@@ -608,6 +610,10 @@ EQ_DRAWS = [
      0x0F00, 0x11110403, 0, 0),
     (((60.125, 180.125), (230.125, 171.125), (151.125, 318.125)), -0.5, (0x50, 0xA0, 0x30, 0xF0),
      0x0F00, 0x11110304, 0, 0),
+    (((40.125, 150.125), (210.125, 140.125), (130.125, 290.125)), -0.5, (0x30, 0x30, 0x30, 0xD0),
+     0x0F00, 0x11110404, 0, 0),
+    (((11.125, 225.125), (156.125, 209.125), (96.125, 301.125)), -0.5, (0x20, 0x50, 0x70, 0x60),
+     0x0F00, 0x11110404, 0, 0),
     (((2.125, 60.125), (238.125, 50.125), (236.125, 260.125)), -0.5, (0xFF, 0xFF, 0xFF, 0xFF),
      0x0F00, 0x01080000, 0, 0),
 ]
