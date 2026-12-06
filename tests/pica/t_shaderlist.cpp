@@ -474,6 +474,41 @@ void code_materials(const shaderlist::List& base, int fd, const shaderlist::RomF
   CHECK(list3.make(fs, err, sizeof err));
   CHECK(!list3.add_code(e.data() + 1, e.size() - 1, err, sizeof err) && strstr(err, "not") != nullptr);
   CHECK(!list3.add_code(e.data(), 0x54 + 0x100, err, sizeof err) && strstr(err, "segment") != nullptr);
+
+  // The bounds of add_code (falsify round 229). A program header table that runs past the end
+  // of the bytes: refused by name, never read.
+  {
+    Bytes ph = code_elf(kSeg, 0x100);
+    p32(ph, 0x1C, uint32_t(ph.size() - 0x10));
+    shaderlist::List l;
+    CHECK(l.make(fs, err, sizeof err));
+    CHECK(!l.add_code(ph.data(), ph.size(), err, sizeof err) &&
+          strstr(err, "program headers") != nullptr);
+  }
+  // A template whose stage count is out of 1..6 (7, with six records that decode; -1) is one
+  // more undecoded material: never decoded from the six stages, never read past its 0x118 bytes.
+  for (const uint32_t count : {7u, 0xFFFFFFFFu}) {
+    Bytes bad = e;
+    p32(bad, at(0x0051D10C + 0x24), count);
+    for (uint32_t s = 2; s < 6; ++s)
+      rec(bad, at(0x0051D10C + 0x28 + 0x28 * s), {kReplace, kReplace, kNoBuf, kNoBuf,
+                                                  {kPrevious, kConst, kConst},
+                                                  {kPrevious, kConst, kConst}});
+    shaderlist::List l;
+    CHECK(l.make(fs, err, sizeof err) && l.add_code(bad.data(), bad.size(), err, sizeof err));
+    CHECK(l.code_counts().materials == 10 && l.code_counts().undecoded == 2);
+  }
+  // A segment that ends where the template at 0x005246E0 ends: that template is in the image
+  // (the same counts and programs as the whole segment).
+  {
+    constexpr uint32_t kEnd = 0x005246E0 + 0x118 - kSeg;
+    Bytes cut(e.begin(), e.begin() + 0x54 + kEnd);
+    p32(cut, 0x44, kEnd), p32(cut, 0x48, kEnd);
+    shaderlist::List l;
+    CHECK(l.make(fs, err, sizeof err) && l.add_code(cut.data(), cut.size(), err, sizeof err));
+    CHECK(l.code_counts().materials == 10 && l.code_counts().filled == 3 &&
+          l.code_counts().undecoded == 1 && l.code_programs() == 16);
+  }
   (void)fd;
 }
 
