@@ -32,6 +32,12 @@ case "${1:-}" in
   *) echo "usage: sh tools/preflight.sh [--fast]"; exit 2 ;;
 esac
 
+# The full stage holds the machine-wide heavy lock (tools/heavy.sh): parallel worktrees' full gates
+# queue instead of slowing each other down. Inside a heavy.sh run (OOT_HEAVY_HELD=1) it runs at once.
+if [ "$MODE" = full ] && [ "${OOT_HEAVY_HELD:-}" != 1 ]; then
+  exec sh tools/heavy.sh sh tools/preflight.sh
+fi
+
 BUILD=${BUILD:-build}
 fail=0
 skipped=""  # "; name" per block that was not run, printed in the verdict
