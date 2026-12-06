@@ -189,6 +189,8 @@ struct Check : pica::Renderer {
                       memcmp(v.position, want.position, sizeof v.position) == 0 &&
                       memcmp(v.colour, want.colour, sizeof v.colour) == 0 &&
                       memcmp(v.texcoord, want.texcoord, sizeof v.texcoord) == 0 &&
+                      memcmp(v.normquat, want.normquat, sizeof v.normquat) == 0 &&
+                      memcmp(v.view, want.view, sizeof v.view) == 0 &&
                       v.semantics == want.semantics;
     ++(same ? config_same : config_other);
     const uint64_t p = g.vsh_program_hash() ^ fnv(&v, offsetof(pica::VshConfig, c));
