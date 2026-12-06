@@ -22,8 +22,9 @@ wired = [h for entry in settings["hooks"]["PreToolUse"]
          for h in entry["hooks"] if HOOK in h.get("command", "")]
 assert wired, f".claude/settings.json runs {HOOK} for none or not all of {TOOLS}"
 
-# Under build/ (ignored by git), not the temp directory: the oracle may write scratch files there,
-# so a fixture in /tmp could not show a refused write.
+# Under build/ (ignored by git). Each fixture checkout has a .git marker, as a worktree has: the
+# oracle's write rule looks for the checkout a path lies in, so the check also holds when this
+# repository itself lies under the temp directory.
 os.makedirs("build", exist_ok=True)
 scratch = os.path.realpath(tempfile.mkdtemp(prefix="clean-room-guard-", dir="build"))
 root = os.path.join(scratch, "main")       # a checkout that holds the oracle's tree
@@ -31,6 +32,8 @@ other = os.path.join(scratch, "worktree")  # one that does not
 for d in ("build/oracle-azahar/src", "build/accept", "docs/oracle", "runtime/pica", "tools"):
     os.makedirs(os.path.join(root, d))
 os.makedirs(os.path.join(other, "build/accept"))
+for checkout in (root, other):
+    open(os.path.join(checkout, ".git"), "w").close()
 for f in ("build/oracle-azahar/src/a.cpp", "build/accept/a.log", "runtime/pica/a.cpp", "tools/a.sh", "tools/b.sh"):
     open(os.path.join(root, f), "w").close()
 tree = os.path.join(root, "build/oracle-azahar")
@@ -60,6 +63,17 @@ cases = [
     (REFUSED, W, "Bash", {"command": 'sh -c "grep -r foo build"'}, root),
     (REFUSED, W, "Grep", {"pattern": "foo", "path": "build"}, root),
     (REFUSED, W, "Glob", {"pattern": "build/**/*.log"}, root),
+    (REFUSED, W, "Glob", {"pattern": "**/*.cpp"}, root),
+    (REFUSED, W, "Glob", {"pattern": "*/*/*/*.cpp"}, root),
+    (REFUSED, W, "Bash", {"command": "ls"}, tree),
+    (REFUSED, W, "Bash", {"command": "ls build/*"}, root),
+    (REFUSED, W, "Bash", {"command": "cat build/*/src/a.cpp | head"}, root),
+    (REFUSED, W, "Bash", {"command": "grep -r -A 3 foo"}, root),
+    (REFUSED, W, "Bash", {"command": "tree -L 3"}, root),
+    (REFUSED, W, "Bash", {"command": "bash -lc 'grep -r foo build'"}, root),
+    (REFUSED, W, "Bash", {"command": "find build -name '*.log' -not -path 'build/CMakeFiles/*'"}, root),
+    (REFUSED, W, "Bash", {"command": "grep -rn foo . --exclude-dir=build; find build -type f"}, root),
+    (REFUSED, W, "Bash", {"command": "cat > note.txt <<EOF\nthe tree is build/oracle-azahar/\nEOF"}, other),
     # what must keep working
     (PASSES, W, "Bash", {"command": "grep -rn foo runtime/ tools/*.sh"}, root),
     (PASSES, W, "Bash", {"command": "grep -rn foo build/ --exclude-dir=oracle-azahar"}, root),
@@ -71,6 +85,19 @@ cases = [
     (PASSES, W, "Bash", {"command": "grep -rn foo build/; find . -type f; ls -R"}, other),
     (PASSES, W, "Bash", {"command": "S=build/accept; ls -R $S; grep -r foo build/accept"}, root),
     (PASSES, W, "Grep", {"pattern": "foo"}, root),
+    (PASSES, W, "Glob", {"pattern": "runtime/**/*.cpp"}, root),
+    (PASSES, W, "Glob", {"pattern": "build/*.log"}, root),
+    (PASSES, W, "Glob", {"pattern": "build/accept*/**"}, root),
+    (PASSES, W, "Glob", {"pattern": "**/*.cpp"}, other),
+    (PASSES, W, "Bash", {"command": "cd runtime && grep -rn foo ."}, root),
+    (PASSES, W, "Bash", {"command": "ls build/acc*; ls -d build/*/ | head; du -sh build/*/"}, root),
+    (REFUSED, W, "Bash", {"command": "ls -d build/*/*"}, root),
+    (PASSES, W, "Bash", {"command": "cat > todo.md <<'EOF'\ngrep -rn TODO .\nit's a tree\nEOF"}, root),
+    (PASSES, W, "Bash", {"command": "command -v tree; tree --version; find --version"}, root),
+    (PASSES, W, "Bash", {"command": "ps aux | grep -e '-r'"}, root),
+    (PASSES, W, "Bash", {"command": "grep -rn --include '*.md' build docs/"}, root),
+    (PASSES, W, "Bash", {"command": "find . \\( -name build -o -name .git \\) -prune -o -type f -print"}, root),
+    (PASSES, W, "Bash", {"command": "grep -rn foo . --exclude-dir={build,.git}"}, root),
     (PASSES, W, "Write", {"file_path": "runtime/pica/a.cpp", "content": "the tree is build/oracle-azahar/"}, root),
     (PASSES, W, "Read", {"file_path": "docs/oracle/fragment-lighting.md"}, root),
     # the oracle: its tree is open, its writes are notes
@@ -83,6 +110,8 @@ cases = [
     (REFUSED, O, "Edit", {"file_path": f"{other}/tests/pica/t.cpp", "old_string": "a", "new_string": "b"}, other),
     (REFUSED, O, "Write", {"file_path": "docs/oracle/helper.py", "content": "x"}, root),
     (REFUSED, O, "Write", {"file_path": "docs/learnings.md", "content": "x"}, root),
+    (REFUSED, O, "Write", {"file_path": "runtime/docs/oracle/a.md", "content": "x"}, root),
+    (REFUSED, O, "NotebookEdit", {"notebook_path": "tools/a.ipynb", "new_source": "x"}, root),
 ]
 
 bad = []
