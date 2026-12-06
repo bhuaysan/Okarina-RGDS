@@ -238,7 +238,7 @@ def main():
     check("the base's own entrance: same, never yes", C(4, gend, eb, 0, pend, 361, 361)[2] == "same")
     check("no end state", C(4, gend, os.path.join(cl, "missing"), 0, pend, 361, 529)[2] == "-")
 
-    # --- the base's save dir and meta (item 148): copied, never written; a base without meta is
+    # --- the base's save dir and meta (item 149): copied, never written; a base without meta is
     # the village one; a base without a renderer.bin makes rows whose pica column is `-` ---
     sv = os.path.join(work, "sv")
     os.makedirs(sv)
