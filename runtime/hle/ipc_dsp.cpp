@@ -3,7 +3,7 @@
 // own saved page, DSP_<command> - 3dbrew.html. The DSP's firmware is never run (PLAN.md §6.1,
 // risk R4): its work on the shared memory is done here, once per audio frame - the voice
 // protocol (round 097) and the mixer (round 098, spike S15 round C).
-// HLE-STATUS [dsp::DSP] partial: audio frame on the virtual clock (D23); mix 0 and, round 121, the aux buses 1, 2 through structure 8; no DSP effects, no front bypass, stereo only; round 142: the simple and biquad filters; round 135: sleep (pipe state 3, RecvData 1) and wake-up (state 2); savestate: stored
+// HLE-STATUS [dsp::DSP] partial: audio frame on the virtual clock (D23); mix 0 and, round 121, the aux buses 1, 2 through structure 8; no DSP effects, no front bypass, stereo only; round 142: the simple and biquad filters; round 135: sleep (pipe state 3, RecvData 1) and wake-up (state 2); FlushDataCache and InvalidateDCache answered 0, nothing to flush (no cache modelled); savestate: stored
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1132,6 +1132,35 @@ void dsp_request(uint32_t* cmd) {
       cmd[2] = n;               // the actual read size
       cmd[3] = (n << 14) | 2;   // the static buffer descriptor and address (IPC)
       cmd[4] = addr;
+      return;
+    }
+    case 0x00130082:    // FlushDataCache (docs/reference/DSP_FlushDataCache - 3dbrew.html)
+    case 0x00140082: {  // InvalidateDCache (docs/reference/DSP_InvalidateDCache - 3dbrew.html)
+      // Word 1 the address, 2 the size, 3 "Value zero", 4 the KProcess handle; reply word 1 the
+      // result. They call svcFlushProcessDataCache and svcInvalidateProcessDataCache on that
+      // process. No data cache is modelled: the DSP here reads guest memory as it is, so there is
+      // nothing to flush or invalidate (as GSP's FlushDataCache, ledger A64). The game's wrappers
+      // (0x00493528 for FlushDataCache, 0x00400B78 for InvalidateDCache) send the current process
+      // and return the result, and every caller discards it: 0x0030A96C, 0x0030AB00, 0x00406C80
+      // (FlushDataCache) and 0x00406BCC (InvalidateDCache) overwrite r0 or never read it. Flush:
+      // "The address must be within the application GSP heap" (the linear heap, 0x14000000 to
+      // 0x1C000000, Memory layout); a buffer elsewhere stops. Invalidate: "within the application
+      // GSP heap, or the DSP region", but the game's call at 0x00406BC8 names a 0x4000-byte buffer
+      // in its own image (0x005B9940, the literal at 0x00406D10) before it reads a file into it;
+      // what the module answers to that is on no page. ASSUMPTION: the result of either call does
+      // not change what the game does (every caller above discards it), so it is answered 0 for
+      // any range of guest memory; flips if a caller that reads the result is found.
+      const bool flush = cmd[0] == 0x00130082;
+      const uint32_t addr = cmd[1], size = cmd[2];
+      // guest_range_ok holds only inside one region we mapped, and the linear heap ends at
+      // 0x1C000000, so a buffer that starts in it also ends in it.
+      if (cmd[3] != 0 || cmd[4] != kHandleCurrentProcess || size == 0 ||
+          !guest_range_ok(addr, size) || (flush && (addr < 0x14000000 || addr >= 0x1C000000)))
+        hle_stop("DSP %s 0x%08x+0x%x word 3 0x%x process 0x%08x",
+                 flush ? "FlushDataCache" : "InvalidateDCache", unsigned(addr), unsigned(size),
+                 unsigned(cmd[3]), unsigned(cmd[4]));
+      cmd[0] = ipc_header(flush ? 0x13 : 0x14, 1, 0);
+      cmd[1] = 0;               // result
       return;
     }
     case 0x000C0040: {  // ConvertProcessAddressFromDspDram
