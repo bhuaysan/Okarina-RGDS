@@ -65,6 +65,19 @@ linear heap after applying every MEMORY record in order, then the last line.
   texcopy-fbinfo
              the same, the framebuffer info after the first copy with a top-screen format that
              is not implemented: it is loaded, as after a DisplayTransfer
+  texcopy-overlap
+             the same as end, and frame 1 sends a TextureCopy whose output shares bytes with its
+             input: it stops by name
+  texcopy-alpha
+             the same as triangle with lighting off and the first triangle's alpha from the
+             fragment primary colour (A291), and frame 3 TextureCopies the drawn buffer: a read of
+             a colour buffer whose alpha was left unknown stops by name (A292)
+  texcopy-into-drawn
+             the same as after-read, and frame 3 TextureCopies into the buffer drawn into after
+             its FLUSH: a write over draws not flushed stops by name (A126)
+  textured-texcopy
+             the same as textured, with frame 3's texture overwritten by a TextureCopy with gaps
+             instead of a DisplayTransfer: the texture cache drops it as well
   outside    the same, and frame 1 flushes memory outside VRAM and the linear heap
   after-invalidate, after-read
              the same as triangle with a FLUSH after the first triangle (round 086): the second is
@@ -165,6 +178,14 @@ def texcopy_frame(kind):
             gx(0x01000104, TC_SRC, TC_DST, 0x300, 1 << 16 | 5, 2 << 16 | 4, flags), (FBINFO, first),
             gx(0x01000104, TC_DST + 0x10, TC_BACK, 0x40, 0, 0, 0x8), (FBINFO, info),
             (FBINFO, info)]
+
+
+def copy_span(size, dim):
+    """The bytes one side of a TextureCopy with gaps spans: lines of the width, the gap after each
+    but the last ("Gaps do not count towards the total size")."""
+    width, gap = (dim & 0xFFFF) * 16, (dim >> 16) * 16
+    lines, rest = divmod(size, width)
+    return lines * (width + gap) + rest if rest else lines * (width + gap) - gap
 
 
 def texture_copy(mem, w):
@@ -551,8 +572,8 @@ def orient_golden(path):
     write_png(path, 320, 240, b''.join(b'\0' + b''.join(bytes(p) + b'\xff' for p in row) for row in img))
 
 
-def tex_frames():
-    """Frames 2 and 3 of 'textured'."""
+def tex_frames(kind):
+    """Frames 2 and 3 of 'textured' and 'textured-texcopy'."""
     L, V = LINEAR, VRAM
     verts, idx = tex_vertices()
     mem = []
@@ -569,7 +590,9 @@ def tex_frames():
     target = TEXTURES['target'][4]
     f3 = [ranged(MEMORY, TEXTURES['rgb565'][4], texel_bytes(3, 32, 32, 99)),
           ranged(MEMORY, V + 0x30000, counter(64 * 16 * 4, 9)),
-          gx(0x01000103, V + 0x30000, target, 16 << 16 | 64, 16 << 16 | 64, 0x1000), (FBINFO, info),
+          (gx(0x01000103, V + 0x30000, target, 16 << 16 | 64, 16 << 16 | 64, 0x1000)
+           if kind == 'textured' else  # input lines of 0x30, gap 0x10; output 0x40, gap 0x40
+           gx(0x01000104, V + 0x30000, target, 0x3C0, 1 << 16 | 3, 4 << 16 | 4, 0xC)), (FBINFO, info),
           gx(0x01000105, L + 0x2000, len(b)), ranged(MEMORY, L + 0x2000, b),
           gx(0x01000101, L + 0x2000, len(b)), ranged(LIST, L + 0x2000, b),
           gx(0x01000103, BOTTOM_IN, BOTTOM_OUT, 320 << 16 | 240, 320 << 16 | 240, 0x1000),
@@ -801,6 +824,10 @@ def frames(kind):
         f1 = screens_frame(kind)
     if kind in ('texcopy', 'texcopy-flags', 'texcopy-fbinfo', 'texcopy-fbinfo'):
         f1 = texcopy_frame(kind)
+    if kind == 'texcopy-overlap':  # output lines of 0x40, gap 0x20 from 0x380: 0x10 bytes shared
+        f1 = [ranged(MEMORY, TC_DST, counter(0x500, 10)),
+              gx(0x01000104, TC_DST, TC_DST + 0x380, 0x300, 1 << 16 | 5, 2 << 16 | 4, 0xC),
+              (FBINFO, fb), (FBINFO, fb)]
     if kind == 'outside':
         f1 = [ranged(MEMORY, 0x08000000, counter(8, 5)), (FBINFO, fb)]
     f2 = [ranged(MEMORY, L + 0x80, counter(0x10, 6)),               # overwrites part of frame 0's
@@ -814,9 +841,15 @@ def frames(kind):
           ranged(MEMORY, L + LINEAR_SIZE - 4, counter(4, 7)),       # the heap's last word
           (FBINFO, fb)]
     f3 = [(FBINFO, fb)]
-    if kind in ('triangle', 'fragment', 'fog', 'after-invalidate', 'after-read'):
+    if kind in ('triangle', 'fragment', 'fog', 'after-invalidate', 'after-read', 'texcopy-alpha',
+                'texcopy-into-drawn'):
         setup = {'triangle': TRI_SETUP, 'fragment': FRAG_SETUP, 'fog': FOG_SETUP}.get(kind, TRI_SETUP)
-        if kind.startswith('after-'):
+        if kind == 'texcopy-alpha':
+            # Lighting off (LIGHTING_ENABLE0 0, LIGHTING_ENABLE1 1) and stage 0's alpha from source
+            # 1, the fragment primary colour: the buffer's alpha is left unknown (A291).
+            setup = [(0x1C6, 1)] + [(0x0C0, 0x0EE10EE0) if r == (0x0C0, 0x0EE00EE0) else r
+                                    for r in setup]
+        if kind.startswith('after-') or kind == 'texcopy-into-drawn':
             # Round 086: a FLUSH after the first triangle, so that the second is drawn after a
             # FLUSH; the list's last FLUSH becomes an INVALIDATE, or goes, leaving frame 3's
             # DisplayTransfer to read the buffer.
@@ -853,8 +886,15 @@ def frames(kind):
                      0x100, 0, BOTTOM_OUT, 0, 0x2D0, 0x101, 0, 0, *[0] * 8)
         f3 = [gx(0x01000103, BOTTOM_IN, BOTTOM_OUT, 320 << 16 | 240, 320 << 16 | 240, 0x1000),
               (FBINFO, info), (FBINFO, info)]
-    if kind == 'textured':
-        f2, f3 = tex_frames()
+        if kind == 'texcopy-alpha':  # the drawn buffer's first 0x1000 bytes, contiguous
+            f3 = [gx(0x01000104, BOTTOM_IN, L + 0x3000, 0x1000, 0, 0, 0x8), (FBINFO, info),
+                  (FBINFO, info)]
+        if kind == 'texcopy-into-drawn':  # 0x1000 bytes of ours over the drawn buffer
+            f3 = [ranged(MEMORY, L + 0x3000, counter(0x1000, 11)),
+                  gx(0x01000104, L + 0x3000, BOTTOM_IN, 0x1000, 0, 0, 0x8), (FBINFO, info),
+                  (FBINFO, info)]
+    if kind in ('textured', 'textured-texcopy'):
+        f2, f3 = tex_frames(kind)
     if kind == 'orient':
         f2, f3 = orient_frames()
     return [f0, f1, f2, f3]
@@ -963,7 +1003,15 @@ def expected(fr, kind, directory):
                         w[3] & 0xFFFF, w[3] >> 16, w[4] & 0xFFFF, w[4] >> 16, w[5], k)
             elif t == GX and struct.unpack_from('<I', p)[0] & 0xFF == 4:
                 w = struct.unpack_from('<8I', p)
-                if w[6] in (0x8, 0xC):
+                if kind == 'texcopy-overlap':
+                    last = 'pica: STOP GX TextureCopy 0x%08X+0x%X to 0x%08X+0x%X frame %d' % (
+                        w[1], copy_span(w[3], w[4]), w[2], copy_span(w[3], w[5]), k)
+                elif kind == 'texcopy-alpha':
+                    last = ('pica: STOP GX TextureCopy read of 0x%08X+0x%X in a colour buffer of '
+                            'unknown alpha frame %d' % (physical(w[1]), w[3], k))
+                elif kind == 'texcopy-into-drawn':
+                    last = 'pica: STOP GX TextureCopy into render targets not flushed frame %d' % k
+                elif w[6] in (0x8, 0xC):
                     texture_copy(mem, w)
                     pending = True  # GSP loads the framebuffer info after GX 3 or 4
                 else:
@@ -983,7 +1031,7 @@ def expected(fr, kind, directory):
                 fragment_raster(vram)
             elif t == LIST and kind == 'fog' and k == 2:
                 fog_pixels(vram)
-            elif t == LIST and kind == 'textured':
+            elif t == LIST and kind in ('textured', 'textured-texcopy'):
                 tex_rasterize(vram, mem, k)
             elif t == LIST and kind == 'orient':
                 orient_rasterize(vram)
@@ -991,13 +1039,15 @@ def expected(fr, kind, directory):
                 break
         if last.startswith('pica: STOP'):
             break
-        if (kind, k) in (('screens', 1), ('triangle', 3), ('textured', 3), ('fragment', 3), ('fog', 3), ('orient', 3)):
+        if (kind, k) in (('screens', 1), ('triangle', 3), ('textured', 3), ('textured-texcopy', 3), ('fragment', 3), ('fog', 3), ('orient', 3)):
             for name, at, rows in (('top', TOP_OUT, 400), ('bottom', BOTTOM_OUT, 320)):
                 png(os.path.join(directory, 'want-%s.png' % name), rows, linear, at - LINEAR)
                 if kind == 'orient' and name == 'bottom':
                     orient_golden(os.path.join(directory, 'want-bottom.png'))
                 shots += 'pica-replay: wrote %s %dx240\n' % (os.path.join(directory, name + '.png'), rows)
-    if kind in ('triangle', 'textured', 'fragment', 'fog'):
+    # texcopy-alpha: its draws reach memory at the end, in GL's pixels (and without the first
+    # triangle's alpha): the memory line is not computed.
+    if kind in ('triangle', 'textured', 'textured-texcopy', 'fragment', 'fog', 'texcopy-alpha'):
         return shots + last + '\n'
     return shots + 'pica-replay: memory VRAM crc32 %08X linear heap crc32 %08X\n%s\n' % (
         zlib.crc32(vram), zlib.crc32(linear), last)
@@ -1005,7 +1055,8 @@ def expected(fr, kind, directory):
 
 def main(argv):
     kinds = ('end', 'draw', 'triangle', 'textured', 'fragment', 'mask', 'equation', 'fog', 'orient', 'transfer', 'screens',
-             'fbinfo', 'texcopy', 'texcopy-flags', 'texcopy-fbinfo', 'outside', 'after-invalidate', 'after-read', 'bad-header',
+             'fbinfo', 'texcopy', 'texcopy-flags', 'texcopy-fbinfo', 'texcopy-overlap', 'texcopy-alpha',
+             'texcopy-into-drawn', 'textured-texcopy', 'outside', 'after-invalidate', 'after-read', 'bad-header',
              'bad-offset', 'bad-type', 'cut', 'bad-list', 'missing')
     if len(argv) != 3 or argv[2] not in kinds:
         print('usage: make-capture.py DIR {%s}' % ','.join(kinds), file=sys.stderr)

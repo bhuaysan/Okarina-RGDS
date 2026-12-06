@@ -78,6 +78,8 @@ for case in "end|0|pica: END after 4 frames" \
             "texcopy|0|pica: END after 4 frames" \
             "texcopy-flags|3|pica: STOP GX TextureCopy size 0x300 in 0x00010005 out 0x00020004 flags 0x00000004 frame 1" \
             "texcopy-fbinfo|3|pica: STOP FBINFO top format 0x00000122 frame 1" \
+            "texcopy-overlap|3|pica: STOP GX TextureCopy 0x1F200000+0x390 to 0x1F200380+0x460 frame 1" \
+            "texcopy-into-drawn|3|pica: STOP GX TextureCopy into render targets not flushed frame 3" \
             "outside|3|pica: STOP MEMORY 0x08000000+0x8 outside VRAM and the linear heap frame 1" \
             "after-invalidate|3|pica: STOP FRAMEBUFFER_INVALIDATE (0x110) after draws that follow a FLUSH frame 2" \
             "after-read|3|pica: STOP GX DisplayTransfer read of 0x18100000+0x4B000 in render targets drawn into after a FLUSH frame 3" \
@@ -100,10 +102,24 @@ for case in "end|0|pica: END after 4 frames" \
     brep="$brep $kind"; echo "      $kind: exit $rc, want $want:"; sed 's/^/        /' "$FIX/rec-$kind.got"
   fi
 done
-if [ "$nrep" -eq 16 ]; then
-  echo "ok:   pica-replay replays 16 synthetic recordings: two ENDs, eight named STOPs, six named FAILs"
+if [ "$nrep" -eq 18 ]; then
+  echo "ok:   pica-replay replays 18 synthetic recordings: two ENDs, ten named STOPs, six named FAILs"
 else
   echo "FAIL: pica-replay replay:$brep"; fail=1
+fi
+# Round 234's falsification: a TextureCopy copies alpha as it is, so one that reads a colour buffer
+# whose alpha a draw with lighting off left unknown stops by name (A292). The draws reach memory in
+# GL's pixels, so only the lines but the memory line are compared.
+rm -rf "$FIX/rec-texcopy-alpha"
+genfix "$FIX/rec-texcopy-alpha" python3 tests/pica/make-capture.py "$FIX/rec-texcopy-alpha" texcopy-alpha >"$FIX/rec-texcopy-alpha.want"
+set +e
+"$PR" replay "$FIX/rec-texcopy-alpha" >"$FIX/rec-texcopy-alpha.got" 2>&1; rc=$?
+set -e
+if [ "$rc" -eq 3 ] && grep -v '^pica-replay: memory ' "$FIX/rec-texcopy-alpha.got" | cmp -s "$FIX/rec-texcopy-alpha.want" - &&
+   [ "$(tail -n 1 "$FIX/rec-texcopy-alpha.got")" = "pica: STOP GX TextureCopy read of 0x18100000+0x1000 in a colour buffer of unknown alpha frame 3" ]; then
+  echo "ok:   pica-replay stops a TextureCopy that reads a colour buffer of unknown alpha"
+else
+  echo "FAIL: pica-replay texcopy-alpha (exit $rc):"; sed 's/^/      /' "$FIX/rec-texcopy-alpha.got"; fail=1
 fi
 # Round 185's falsification: the renderer's part of a savestate is refused by its own reason while
 # a colour buffer was drawn into since the last FRAMEBUFFER_FLUSH (Targets::save_refusal), before
@@ -258,6 +274,23 @@ if [ "$rc" -eq 0 ] && grep -v '^pica-replay: memory ' "$FIX/rec-textured.got" | 
 else
   echo "FAIL: pica-replay textured (exit $rc, compare $cb):"
   cat "$FIX/rec-textured.got" "$FIX/rec-tex-b.txt" | sed 's/^/      /'; fail=1
+fi
+# Round 234's falsification: the same with frame 3's texture overwritten by a TextureCopy with gaps
+# instead of a DisplayTransfer; the texture cache drops it as well, and the quad drawn again shows
+# the copied texels where make-capture.py's own byte-by-byte copy put them.
+rm -rf "$FIX/rec-textured-tc"
+genfix "$FIX/rec-textured-tc" python3 tests/pica/make-capture.py "$FIX/rec-textured-tc" textured-texcopy >"$FIX/rec-textured-tc.want"
+set +e
+"$PR" replay "$FIX/rec-textured-tc" 3 "$FIX/rec-textured-tc/top.png" "$FIX/rec-textured-tc/bottom.png" \
+  >"$FIX/rec-textured-tc.got" 2>&1; rc=$?
+"$PR" compare "$FIX/rec-textured-tc/bottom.png" "$FIX/rec-textured-tc/want-bottom.png" 1 >"$FIX/rec-tex-tc-b.txt" 2>&1; cb=$?
+set -e
+if [ "$rc" -eq 0 ] && grep -v '^pica-replay: memory ' "$FIX/rec-textured-tc.got" | cmp -s "$FIX/rec-textured-tc.want" - &&
+   [ "$cb" -eq 0 ] && [ "$(tail -n 1 "$FIX/rec-textured-tc.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   pica-replay draws a texture a TextureCopy overwrote with its new texels"
+else
+  echo "FAIL: pica-replay textured-texcopy (exit $rc, compare $cb):"
+  cat "$FIX/rec-textured-tc.got" "$FIX/rec-tex-tc-b.txt" | sed 's/^/      /'; fail=1
 fi
 # The fragment operations (card 075, D14): seven overlapping triangles with the depth test and
 # write, four kinds of blend with BLEND_COLOR, the alpha test keeping one triangle and discarding
