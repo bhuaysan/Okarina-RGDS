@@ -244,6 +244,122 @@ void visit(void* ctx, const shaderlist::Row& r) {
   if (strcmp(r.archive, "/scene/bad.zar") == 0 && r.why != nullptr) snprintf(s.why_bad, 160, "%s", r.why);
 }
 
+// A level-3 image of raw tables (no names): `dm` and `fm` as given, no file data.
+Bytes raw_image(const Bytes& dm, const Bytes& fm) {
+  Bytes b(0x28, 0);
+  const uint32_t dmo = 0x28, fmo = uint32_t(dmo + dm.size());
+  p32(b, 0, 0x28), p32(b, 0xC, dmo), p32(b, 0x10, uint32_t(dm.size()));
+  p32(b, 0x1C, fmo), p32(b, 0x20, uint32_t(fm.size())), p32(b, 0x24, uint32_t(fmo + fm.size()));
+  b.insert(b.end(), dm.begin(), dm.end());
+  b.insert(b.end(), fm.begin(), fm.end());
+  return b;
+}
+
+shaderlist::RomFs put_image(int fd, const Bytes& img) {
+  CHECK(ftruncate(fd, 0) == 0);
+  CHECK(pwrite(fd, img.data(), img.size(), 0) == ssize_t(img.size()));
+  return {fd, 0, img.size()};
+}
+
+void ignore_row(void*, const shaderlist::Row&) {}
+
+struct FirstWhy {
+  char why[160] = "";
+};
+void first_why(void* ctx, const shaderlist::Row& r) {
+  FirstWhy& f = *static_cast<FirstWhy*>(ctx);
+  if (f.why[0] == 0 && r.why != nullptr) snprintf(f.why, sizeof f.why, "%s", r.why);
+}
+
+// A player's RomFS passes romtool's check with its file contents only hashed, not parsed: the
+// walk and the SHBIN decode must refuse a crafted table or header, never recurse, loop or write
+// without bound.
+void refusals(int fd) {
+  char err[160] = "";
+  shaderlist::Counts c;
+  // The root directory names itself as its own child, its directory table 64 KiB long: refused
+  // by the depth bound, not after a recursion as deep as the table allows (a stack overflow).
+  {
+    Bytes dm(0x10000, 0);
+    p32(dm, 0x0, 0), p32(dm, 0x4, ~0u), p32(dm, 0x8, 0), p32(dm, 0xC, ~0u), p32(dm, 0x10, ~0u);
+    p32(dm, 0x14, 0);
+    err[0] = 0;
+    CHECK(!shaderlist::walk(put_image(fd, raw_image(dm, Bytes(0x20, 0xFF))), ignore_row, nullptr,
+                            &c, err, sizeof err));
+    CHECK(err[0] != 0);
+  }
+  // The root's one file names itself as its next sibling: refused, not walked forever.
+  {
+    Bytes dm(0x18, 0), fm(0x24, 0);
+    p32(dm, 0x0, 0), p32(dm, 0x4, ~0u), p32(dm, 0x8, ~0u), p32(dm, 0xC, 0), p32(dm, 0x10, ~0u);
+    p32(dm, 0x14, 0);
+    p32(fm, 0x0, 0), p32(fm, 0x4, 0), p32(fm, 0x18, ~0u), p32(fm, 0x1C, 2), p16(fm, 0x20, 'x');
+    err[0] = 0;
+    CHECK(!shaderlist::walk(put_image(fd, raw_image(dm, fm)), ignore_row, nullptr, &c, err,
+                            sizeof err));
+    CHECK(strstr(err, "outside its table") != nullptr);
+  }
+  // A SHBIN output entry naming register 16 (there are 16, o0-o15), or the types 7 and 9 (no
+  // semantics, past the table): refused by name, nothing written past the output map.
+  {
+    const size_t outs = 0xC + 0x40 + 0x40;  // shbin(): the DVLE at 0x4C, its outputs at +0x40
+    shaderlist::Vertex vx;
+    Bytes sh = shbin();
+    p16(sh, outs + 2, 16);
+    err[0] = 0;
+    CHECK(!shaderlist::vertex_from_shbin(sh.data(), sh.size(), &vx, err, sizeof err));
+    CHECK(strstr(err, "output entry 0") != nullptr);
+    for (uint16_t type : {uint16_t(7), uint16_t(9)}) {
+      sh = shbin();
+      p16(sh, outs + 8, type);
+      err[0] = 0;
+      CHECK(!shaderlist::vertex_from_shbin(sh.data(), sh.size(), &vx, err, sizeof err));
+      CHECK(strstr(err, "output entry 1") != nullptr);
+    }
+  }
+  // A stage's record index below 0 (s16): UNDECODED by that reason, not a record read from the
+  // bytes before the records.
+  {
+    const Mat neg = {0, 1, {-1}, 0, 0, 0x207, 0};
+    const std::vector<File> files = {{"n.cmb", model({neg}, kRecs), 0}};
+    FirstWhy f;
+    CHECK(shaderlist::walk(put_image(fd, image(files)), first_why, &f, &c, err, sizeof err));
+    CHECK(c.undecoded_rows == 1 && c.undecoded_variants == 2);
+    CHECK(strstr(f.why, "stage 0's record -1 is outside the model") != nullptr);
+  }
+}
+
+// A room whose mesh header is of kind 0 (sub_003A590C 0x003A5968-0x003A59D4, the sweep's
+// docstring: entries of 8 bytes, two u32 model offsets each, no coordinates): entry 0 names no
+// model, entry 1's first offset the model. The real RomFS has no such room (a mutant reading
+// kind 0 as 16-byte entries keeps its words equal), so only this pins the layout.
+struct RoomRows {
+  int rows = 0;
+  char model[64] = "";
+};
+void room_row(void* ctx, const shaderlist::Row& r) {
+  RoomRows& s = *static_cast<RoomRows*>(ctx);
+  ++s.rows;
+  if (s.model[0] == 0) snprintf(s.model, sizeof s.model, "%s|%d|%s", r.model, r.material,
+                                r.why != nullptr ? r.why : "");
+}
+void room_kind0(int fd) {
+  Bytes b(0x60, 0);
+  p8(b, 0x10, 0x0A), p32(b, 0x14, 0x20);               // the header at base + 0x20 = 0x30
+  p8(b, 0x18, 0x14);
+  p8(b, 0x30, 0), p8(b, 0x31, 2), p32(b, 0x34, 0x30);  // kind 0, two entries at 0x40
+  p32(b, 0x48, 0x50);                                  // entry 1, first: base + 0x50 = 0x60
+  const Bytes m = model({kM0}, kRecs);
+  b.insert(b.end(), m.begin(), m.end());
+  const std::vector<File> files = {{"k.zsi", b, 0}};
+  RoomRows s;
+  shaderlist::Counts c;
+  char err[160] = "";
+  CHECK(shaderlist::walk(put_image(fd, image(files)), room_row, &s, &c, err, sizeof err));
+  CHECK(c.models == 1 && c.rows == 1 && c.undecoded_rows == 0 && s.rows == 2);
+  CHECK(strcmp(s.model, "mesh 1.0|0|") == 0);
+}
+
 uint32_t value(const shaderlist::Word* w, uint32_t n, uint32_t reg) {
   for (uint32_t i = 0; i < n; ++i)
     if (w[i].reg == reg) return w[i].value;
@@ -373,6 +489,11 @@ int main() {
   shaderlist::List list2;
   CHECK(!list2.make({fd, lead.size(), img2.size()}, err, sizeof err));
   CHECK(strstr(err, "no /CmbVShader.shbin") != nullptr);
+  // A walk that loops forever ends the test (SIGALRM) instead of hanging the gate.
+  alarm(30);
+  refusals(fd);
+  alarm(0);
+  room_kind0(fd);
   close(fd);
   return pass("shaderlist");
 }
