@@ -140,7 +140,7 @@ while [ "$t" -lt "$((MAX * 5))" ]; do
     line=$(grep 'guest started:' lc.txt | sed -n "$((SKIP + 1))p")
     pid=$(printf '%s\n' "$line" | sed 's/.* pid \([0-9][0-9]*\) .*/\1/')
     if [ "$TARGET" = app ]; then
-      tid=$(printf '%s\n' "$line" | sed -n 's/.*, render tid \([0-9][0-9]*\)$/\1/p')
+      tid=$(printf '%s\n' "$line" | sed -n 's/.*, render tid \([0-9][0-9]*\).*/\1/p')
       [ -n "$tid" ] || { stop nolog; note "end the app's log has no render tid"; exit 1; }
       note "tid $tid"
     else
