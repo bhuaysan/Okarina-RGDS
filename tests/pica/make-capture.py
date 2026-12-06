@@ -22,6 +22,9 @@ linear heap after applying every MEMORY record in order, then the last line.
              (each pixel centre inside or outside, the colours interpolated), for `pica-replay
              replay DIR 3 DIR/top.png DIR/bottom.png`. The memory line is not computed: GL's
              interpolation is compared through the PNG, with a tolerance
+  equation   the same as fragment with six draws whose blends use the equations Subtract,
+             Reverse subtract, Minimum and Maximum, RGB and alpha apart, and a last draw that
+             shows the alpha they left in its colour
   mask       the same as fragment with three draws of one triangle in one constant colour that
              differ only in the colour write mask (all written, red off, green off)
   textured   the same as end, and frames 2 and 3 draw textured quads into the bottom screen's
@@ -585,6 +588,37 @@ MASK_DRAWS = [
 ]
 
 
+# The draws of 'equation': the blend equations of BLEND_FUNC bits 0-2 (RGB) and 8-10 (alpha), each
+# half its own, over the background (alpha 0x77) and over draw 1, all colour channels written, no
+# depth test or write:
+#   1 a plain base, alpha 0xA0
+#   2 RGB Subtract (One, One minus source alpha), alpha Reverse subtract (One, One)
+#   3 RGB and alpha Reverse subtract (source alpha, One): the game's boss-room value
+#   4 RGB Minimum, alpha Maximum (One, One)
+#   5 RGB Maximum, alpha Minimum (One, One)
+#   6 white x destination alpha on RGB, Add: shows the alpha the draws before left
+EQ_DRAWS = [
+    (((8.125, 8.125), (232.125, 16.125), (120.125, 250.125)), -0.5, (0x90, 0x80, 0x70, 0xA0),
+     0x0F00, 0x01010000, 0, 0),
+    (((16.125, 30.125), (130.125, 20.125), (40.125, 300.125)), -0.5, (0xC0, 0x40, 0x90, 0x30),
+     0x0F00, 0x11710201, 0, 0),
+    (((110.125, 24.125), (236.125, 60.125), (200.125, 310.125)), -0.5, (0x40, 0x80, 0x20, 0x80),
+     0x0F00, 0x16160202, 0, 0),
+    (((20.125, 140.125), (220.125, 120.125), (100.125, 200.125)), -0.5, (0x60, 0x60, 0x60, 0x20),
+     0x0F00, 0x11110403, 0, 0),
+    (((60.125, 180.125), (230.125, 171.125), (151.125, 318.125)), -0.5, (0x50, 0xA0, 0x30, 0xF0),
+     0x0F00, 0x11110304, 0, 0),
+    (((2.125, 60.125), (238.125, 50.125), (236.125, 260.125)), -0.5, (0xFF, 0xFF, 0xFF, 0xFF),
+     0x0F00, 0x01080000, 0, 0),
+]
+
+
+def blend_equation(eq, s, d):
+    """BLEND_FUNC's equation values 0-4 by their names (3dbrew), on the weighted source s and
+    destination d of a channel; Minimum and Maximum are only drawn with factors One, One here."""
+    return [s + d, s - d, d - s, min(s, d), max(s, d)][eq]
+
+
 def blend_factor(fn, src, dst, const):
     """BLEND_FUNC's function values 0-13 by their names (3dbrew), per channel of R, G, B, A."""
     return [[0] * 4, [1] * 4, src, [1 - x for x in src], dst, [1 - x for x in dst], [src[3]] * 4,
@@ -602,7 +636,8 @@ def fragment_raster(vram):
     centre inside a triangle (as rasterize()), the alpha test on the constant's alpha byte, the
     depth test against the depth the earlier draws wrote (exact here: every depth is a multiple of
     1/20 and no two compare equal), the depth write, the blend in 0..1 with the destination as
-    its byte / 255, rounded to a byte, and the colour write mask."""
+    its byte / 255 and the equation of each half, clamped to 0..1 and rounded to a byte, and the
+    colour write mask."""
     depth = [[0.0] * 240 for _ in range(320)]
     for t, (verts, z, c, mask, blend, colour, alpha) in enumerate(FRAG_DRAWS):
         v = [(int(8 * x), int(8 * y)) for x, y in verts]
@@ -635,7 +670,10 @@ def fragment_raster(vram):
                           blend_factor(blend >> 24 & 0xF, src, dst, const)]
                     fd = [blend_factor(blend >> 20 & 0xF, src, dst, const),
                           blend_factor(blend >> 28 & 0xF, src, dst, const)]
-                    out = [min(1, src[k] * fs[k // 3][k] + dst[k] * fd[k // 3][k]) for k in range(4)]
+                    eq = [blend & 7, blend >> 8 & 7]
+                    out = [min(1, max(0, blend_equation(eq[k // 3], src[k] * fs[k // 3][k],
+                                                        dst[k] * fd[k // 3][k])))
+                           for k in range(4)]
                 for k in range(4):
                     if mask >> (8 + k) & 1:
                         vram[o + 3 - k] = min(255, int(out[k] * 255 + 0.5))
@@ -908,7 +946,7 @@ def expected(fr, kind, directory):
 
 
 def main(argv):
-    kinds = ('end', 'draw', 'triangle', 'textured', 'fragment', 'mask', 'fog', 'orient', 'transfer', 'screens',
+    kinds = ('end', 'draw', 'triangle', 'textured', 'fragment', 'mask', 'equation', 'fog', 'orient', 'transfer', 'screens',
              'fbinfo', 'outside', 'after-invalidate', 'after-read', 'bad-header',
              'bad-offset', 'bad-type', 'cut', 'bad-list', 'missing')
     if len(argv) != 3 or argv[2] not in kinds:
@@ -918,6 +956,8 @@ def main(argv):
     global FRAG_DRAWS, FRAG_SETUP
     if kind == 'mask':  # the fragment recording with other draws
         FRAG_DRAWS, FRAG_SETUP, kind = MASK_DRAWS, frag_setup(MASK_DRAWS), 'fragment'
+    if kind == 'equation':  # the fragment recording with the blend equations' draws
+        FRAG_DRAWS, FRAG_SETUP, kind = EQ_DRAWS, frag_setup(EQ_DRAWS), 'fragment'
     fr = frames(kind)
     if kind == 'bad-list':  # the LIST of frame 2 at another address than its GX names
         t, p = fr[2][4]

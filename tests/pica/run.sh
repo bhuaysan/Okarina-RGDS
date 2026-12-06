@@ -279,6 +279,26 @@ else
   echo "FAIL: pica-replay fragment (exit $rc, compare $cb):"
   cat "$FIX/rec-fragment.got" "$FIX/rec-frag-b.txt" | sed 's/^/      /'; fail=1
 fi
+# The blend equations (BLEND_FUNC bits 0-2 and 8-10, D14): Subtract, Reverse subtract (the
+# game's boss-room value among them), Minimum and Maximum, RGB and alpha apart, over a plain
+# draw and over the background, then a draw that shows the alpha they left; the bottom screen at
+# the end of frame 3 equals, within 2 per channel, the one tests/pica/make-capture.py computes on
+# its own (llvmpipe measured 0). Every equation as Add, or the RGB equation on both halves,
+# changes it.
+rm -rf "$FIX/rec-equation"
+genfix "$FIX/rec-equation" python3 tests/pica/make-capture.py "$FIX/rec-equation" equation >"$FIX/rec-equation.want"
+set +e
+LIBGL_ALWAYS_SOFTWARE=1 "$PR" replay "$FIX/rec-equation" 3 "$FIX/rec-equation/top.png" "$FIX/rec-equation/bottom.png" \
+  >"$FIX/rec-equation.got" 2>&1; rc=$?
+"$PR" compare "$FIX/rec-equation/bottom.png" "$FIX/rec-equation/want-bottom.png" 2 >"$FIX/rec-eq-b.txt" 2>&1; cb=$?
+set -e
+if [ "$rc" -eq 0 ] && grep -v '^pica-replay: memory ' "$FIX/rec-equation.got" | cmp -s "$FIX/rec-equation.want" - &&
+   [ "$cb" -eq 0 ] && [ "$(tail -n 1 "$FIX/rec-equation.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   pica-replay draws the blend equations, RGB and alpha apart, like the synthetic golden"
+else
+  echo "FAIL: pica-replay equation (exit $rc, compare $cb):"
+  cat "$FIX/rec-equation.got" "$FIX/rec-eq-b.txt" | sed 's/^/      /'; fail=1
+fi
 # The fog (card 076, D14): two quads in a combiner constant through fog mode 5, one with Z flip,
 # their depth running 0 to 1 across the buffer, with a fog table of our own sent through
 # FOG_LUT_INDEX and two of the DATA ids; the bottom screen at the end of frame 3 equals, within 2
