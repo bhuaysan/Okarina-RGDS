@@ -69,6 +69,20 @@ foreach(src ${PICA_TESTS})
                         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/pica")
 endforeach()
 
+# The program list (ROADMAP item 141, runtime/pica/replay/shaderlist.h): no GL, so it is its own
+# library beside pica_gl; the app compiles it with the rest of runtime/pica/replay (app/build.sh).
+add_library(pica_list STATIC runtime/pica/replay/shaderlist.cpp)
+target_include_directories(pica_list PUBLIC runtime/pica/replay)
+target_link_libraries(pica_list PUBLIC pica)
+target_compile_options(pica_list PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+target_link_libraries(pica_t_shaderlist PRIVATE pica_list)
+# shader-list: the list on the host (`shader-list <rom>:<offset>:<size>`), its words for the ROM
+# check against tools/material-sweep.py, and its check against a --capture recording.
+add_executable(shader-list tools/shader-list.cpp)
+target_link_libraries(shader-list PRIVATE pica_list)
+target_compile_options(shader-list PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(shader-list PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+
 # pica-replay (cards 060-a, 060-b): the host tool that replays a --capture recording through
 # runtime/pica headless and writes and compares PNGs (ROADMAP D13-D15). Host only, 64-bit. Its one
 # outside dependency is the system's Mesa EGL and GLES 3.2 (D15), found through pkg-config: a host

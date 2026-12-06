@@ -5,6 +5,7 @@ turned into the PICA register words the game writes for it, judged by the render
   python3 tools/material-sweep.py run <work> [--only <substring>]
   python3 tools/material-sweep.py report <work>
   python3 tools/material-sweep.py file <archive-or-model> [<name>]   (one file, rows to stdout)
+  python3 tools/material-sweep.py words <out>   (every row's words, for tools/shader-list.cpp)
 
 `run` walks the RomFS (docs/rom-layout.md: the level-3 tables), takes every model the game's
 loaders reach (below), decodes each material into register words, runs them through
@@ -425,6 +426,46 @@ def cmd_run(work, only):
              sum(r[3].startswith("UNDECODED") or r[4].startswith("UNDECODED") for r in rows)))
 
 
+def cmd_words(out):
+    """Every row's register words, one line per variant (n: the material's own state, o: under
+    the override flag), in the walk's order:
+      <archive> TAB <model> TAB <material or -> TAB <n|o> TAB <id>:<value> ... | UNDECODED <why>
+    then `walk: files .. archives .. models .. materials .. undecoded .. (variants ..)`, the
+    format of tools/shader-list.cpp --words, which tests/rom/checks/shader-list.sh compares with
+    this. ROM-derived: <out> belongs under build/."""
+    build, rom = env_paths()
+    files, rd = romfs_files(rom)
+    archives = models = rows = undecoded = variants = 0
+    with open(out, "w") as f:
+        def put(archive, model, i, k, w):
+            text = "UNDECODED %s" % w if isinstance(w, Undecoded) else \
+                " ".join("%03x:%08x" % x for x in w)
+            f.write("%s\t%s\t%s\t%s\t%s\n" % (archive, model, i, k, text))
+        for p, o, s in files:
+            if not p.endswith((".zar", ".zsi", ".cmb")):
+                continue
+            archives += 1
+            d = rd(o, s)
+            try:
+                found = file_models(p, d)
+            except (struct.error, ValueError, IndexError) as e:
+                found = None
+                rows, undecoded, variants = rows + 1, undecoded + 1, variants + 2
+                for k in "no":
+                    put(p, "-", "-", k, Undecoded("archive: %s" % e))
+            for model, md in found or []:
+                mrows = model_rows(md)
+                models += any(r[0] != "-" for r in mrows)
+                for i, *ws in mrows:
+                    rows += 1
+                    bad = sum(isinstance(w, Undecoded) for w in ws)
+                    undecoded, variants = undecoded + (bad > 0), variants + bad
+                    for k, w in zip("no", ws):
+                        put(p, model, i, k, w)
+    print("walk: files %d archives %d models %d materials %d undecoded %d (variants %d)"
+          % (len(files), archives, models, rows, undecoded, variants))
+
+
 def cmd_report(work):
     path = os.path.join(work, "materials.tsv")
     if not os.path.exists(path):
@@ -453,6 +494,8 @@ def main():
         return cmd_run(a[1], only)
     if len(a) == 2 and a[0] == "report":
         return cmd_report(a[1])
+    if len(a) == 2 and a[0] == "words":
+        return cmd_words(a[1])
     if len(a) in (2, 3) and a[0] == "file":
         with open(a[1], "rb") as f:
             d = f.read()
