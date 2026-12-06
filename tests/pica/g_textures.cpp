@@ -280,7 +280,7 @@ int main() {
         {0x052, 0x1F101F0C, "pica: STOP SH_OUTMAP_O0 (0x050) frame 0"},
         {0x085, 0x18600000 >> 3, "pica: STOP TEXUNIT0_ADDR1 (0x085) frame 0"},
         {0x085, 0x27FFFF80 >> 3, "pica: STOP TEXUNIT0_ADDR1 (0x085) frame 0"},
-        {0x101, 0x01010001, "pica: STOP BLEND_FUNC (0x101) frame 0"},
+        {0x101, 0x01010005, "pica: STOP BLEND_FUNC (0x101) frame 0"},  // equation 5
     };
     for (const Case& k : cases) {
       pica::Gpu h;

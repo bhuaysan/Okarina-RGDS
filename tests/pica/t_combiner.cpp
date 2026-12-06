@@ -443,8 +443,10 @@ int main() {
     struct Case {
       uint32_t reg, value;
     } cases[] = {{0x0E0, 0x1101}, {0x0E0, 0x7},       {0x100, 0x00E40000}, {0x100, 0x00E40101},
-                 {0x100, 0x00E40103}, {0x101, 0x01010001}, {0x101, 0x01010100},
+                 {0x100, 0x00E40103}, {0x101, 0x01010007}, {0x101, 0x01010600},
                  {0x101, 0x01010005}, {0x101, 0x01010008}, {0x101, 0x01010800},
+                 {0x101, 0x01010003}, {0x101, 0x01010400}, {0x101, 0x11610003},
+                 {0x101, 0x16110400}, {0x101, 0x01010080}, {0x101, 0x01014000},
                  {0x101, 0x010E0000}, {0x101, 0x01F10000}, {0x101, 0x0E010000},
                  {0x101, 0xF1010000}, {0x104, 0x10061}, {0x104, 0x69}, {0x104, 0x63},
                  {0x105, 0x1},    {0x047, 0x1},       {0x062, 0x1},        {0x118, 0x1},
@@ -503,6 +505,45 @@ int main() {
       set(g, 0x101, r);
       CHECK(pica::fragment_config(g, &f) == pica::kNumRegs && f.blend);
     }
+  }
+
+  // The blend equations (GPU_Internal Registers - 3dbrew.html, BLEND_FUNC bits 0-2 RGB, 8-10
+  // alpha): 0-2 with any factors, each half its own; Minimum (3) and Maximum (4) only with One,
+  // One on their half; any equation but Add is a blend, even with One, Zero.
+  {
+    pica::Gpu g;
+    set(g, 0x112, 0xF);
+    set(g, 0x104, 0);
+    pica::Fragment f;
+    const struct {
+      uint32_t value;
+      uint8_t eq[2];
+    } eqs[] = {{0x16160202, {2, 2}}, {0x11710201, {1, 2}}, {0x11110403, {3, 4}},
+               {0x11110304, {4, 3}}, {0x01110003, {3, 0}}, {0x11010400, {0, 4}},
+               {0x01010001, {1, 0}}, {0x01010100, {0, 1}}, {0x01010200, {0, 2}}};
+    for (const auto& e : eqs) {
+      set(g, 0x101, e.value);
+      const bool ok = pica::fragment_config(g, &f) == pica::kNumRegs && f.blend &&
+                      f.eq[0] == e.eq[0] && f.eq[1] == e.eq[1];
+      if (!ok) printf("0x101 = 0x%08X\n", e.value);
+      CHECK(ok);
+    }
+    set(g, 0x101, 0x16160202);
+    CHECK(pica::fragment_config(g, &f) == pica::kNumRegs && f.src[0] == 6 && f.dst[0] == 1 &&
+          f.src[1] == 6 && f.dst[1] == 1);
+    set(g, 0x101, 0x01010000);
+    CHECK(pica::fragment_config(g, &f) == pica::kNumRegs && !f.blend && f.eq[0] == 0 &&
+          f.eq[1] == 0);
+    // Minimum and Maximum read the colour buffer whatever else: with reading off they stop at
+    // COLORBUFFER_READ, as a destination factor but Zero does.
+    set(g, 0x112, 0);
+    const uint32_t reads[] = {0x11110403, 0x01110003, 0x11010400, 0x16160202};
+    for (const uint32_t r : reads) {
+      set(g, 0x101, r);
+      CHECK(pica::fragment_config(g, &f) == 0x112);
+    }
+    set(g, 0x101, 0x01010001);  // Subtract, One, Zero: no destination read
+    CHECK(pica::fragment_config(g, &f) == pica::kNumRegs && f.blend && f.eq[0] == 1);
   }
 
   // The alpha test's GLSL: Always writes nothing, Never discards, the others compare.

@@ -430,26 +430,39 @@ uint32_t fragment_ops(const Gpu& g) {
 // minus source color, 4 Destination color, 5 One minus destination color, 6 Source alpha,
 // 7 One minus source alpha, 8 Destination alpha, 9 One minus destination alpha, 10 Constant
 // color, 11 One minus constant color, 12 Constant alpha, 13 One minus constant alpha, 14 Source
-// alpha saturate"; gbatek: "Fh = ?"); what the names compute is A154. GPUREG_BLEND_COLOR bits
-// 0-7 red ... 24-31 alpha. GPUREG_FRAGOP_ALPHA_TEST bit 0 enabled, 4-6 the function, 8-15 the
-// reference value (A156). GPUREG_COLORBUFFER_READ bits 0-3 "Allow read (0 = disable, 0xF =
-// enable)"; gbatek: "Unknown what happens on read disable": a blend that reads the colour buffer
-// (a destination function, or a destination factor other than Zero) then stops (A155).
+// alpha saturate"; gbatek: "Fh = ?"); what the names compute is A154, the equations below.
+// GPUREG_BLEND_COLOR bits 0-7 red ... 24-31 alpha. GPUREG_FRAGOP_ALPHA_TEST bit 0 enabled, 4-6
+// the function, 8-15 the reference value (A156). GPUREG_COLORBUFFER_READ bits 0-3 "Allow read
+// (0 = disable, 0xF = enable)"; gbatek: "Unknown what happens on read disable": a blend that
+// reads the colour buffer (a destination function, or a destination factor other than Zero)
+// then stops (A155).
+//
+// The equations 1-4 are GL's of the same names (the game's own material bind turns GL's FUNC_ADD,
+// FUNC_SUBTRACT, FUNC_REVERSE_SUBTRACT, MIN and MAX into 0-4 through its table at 0x004EA360,
+// sub_004C34AC; tools/material-sweep.py). ASSUMPTION: Subtract is source x factor - destination x
+// factor, Reverse subtract the other way round, each clamped to 0 as GL's unsigned normalized
+// buffer does; flips if a 3DS frame shows a result that wraps or keeps a sign. Neither page says
+// whether Minimum and Maximum apply the factors (GL's MIN and MAX ignore them), so they pass only
+// with One and One on their half, where both readings agree; any other pair stops at BLEND_FUNC.
+// 5-7 stop: the page's "appear to behave the same as" Add is not relied on.
 uint32_t fragment_config(const Gpu& g, Fragment* f) {
   memset(f, 0, sizeof *f);
   const uint32_t blend = g.reg(0x101);
-  if ((blend & 0x0000FFFFu) != 0) return 0x101;  // equations other than Add, unlisted bits
+  if ((blend & 0x0000F8F8u) != 0) return 0x101;  // bits the page does not list
   bool reads_dst = false;
   for (uint32_t h = 0; h < 2; ++h) {
+    f->eq[h] = uint8_t(blend >> (8 * h) & 7);
     f->src[h] = uint8_t(blend >> (16 + 8 * h) & 0xF);
     f->dst[h] = uint8_t(blend >> (20 + 8 * h) & 0xF);
+    if (f->eq[h] >= 5) return 0x101;
+    if (f->eq[h] >= 3 && (f->src[h] != 1 || f->dst[h] != 1)) return 0x101;
     for (uint32_t k = 0; k < 2; ++k) {
       const uint8_t fn = k == 0 ? f->src[h] : f->dst[h];
       if (fn >= 14) return 0x101;
       if (fn == 4 || fn == 5 || fn == 8 || fn == 9) reads_dst = true;
     }
     if (f->dst[h] != 0) reads_dst = true;
-    if (f->src[h] != 1 || f->dst[h] != 0) f->blend = true;
+    if (f->eq[h] != 0 || f->src[h] != 1 || f->dst[h] != 0) f->blend = true;
   }
   if (reads_dst && g.reg(0x112) != 0xF) return 0x112;
   for (uint32_t k = 0; k < 4; ++k) f->colour[k] = float(g.reg(0x103) >> (8 * k) & 0xFF) / 255.0f;

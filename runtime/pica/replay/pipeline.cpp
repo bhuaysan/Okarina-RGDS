@@ -33,6 +33,11 @@ constexpr GLenum kBlendFactors[14] = {
     GL_ONE_MINUS_SRC_ALPHA,            GL_DST_ALPHA,      GL_ONE_MINUS_DST_ALPHA,
     GL_CONSTANT_COLOR, GL_ONE_MINUS_CONSTANT_COLOR,       GL_CONSTANT_ALPHA,
     GL_ONE_MINUS_CONSTANT_ALPHA};
+// BLEND_FUNC's equation values 0-4 in the page's order ("0 Add, 1 Subtract, 2 Reverse subtract,
+// 3 Minimum, 4 Maximum", GPU_Internal Registers - 3dbrew.html) as GL's equations of the same
+// names; pica::fragment_config() stops at 5-7, and at 3 and 4 unless the factors are One, One.
+constexpr GLenum kBlendEquations[5] = {GL_FUNC_ADD, GL_FUNC_SUBTRACT, GL_FUNC_REVERSE_SUBTRACT,
+                                       GL_MIN, GL_MAX};
 
 // Round 118 (Pipeline::Sent): each uniform a draw sets, in Pipeline::Uniform's order - its name in
 // the shaders (vshader.cpp, combiner.cpp, texunit.cpp, fog.cpp), its GL type and count, the
@@ -227,7 +232,6 @@ void Pipeline::draw_state(const pica::Draw& d) {
     // "Setting the 'Depth test enabled' bit to 0 will not also disable depth writes. It will
     // instead behave as if the depth function were set to 'Always'" (3dbrew): GL's test stays on.
     glEnable(GL_DEPTH_TEST);
-    glBlendEquation(GL_FUNC_ADD);  // the blend's equation (card 075, A154), whenever it is on
     // GL's own steps after the fragment shader that the PICA's registers do not ask for are off:
     // fragment_ops() passed no scissor test, no stencil test.
     glDisable(GL_SCISSOR_TEST);
@@ -678,9 +682,10 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     if (!zero) return true;
     glBindProgramPipeline(program.pipeline);
   }
-  // The blend (card 075, A154): equation Add, the function values as GL's factors of the same
-  // names, BLEND_COLOR as GL's constant; never on the record (attachment 1). glEnable(GL_BLEND)
-  // turns it on for every draw buffer, so attachment 1's goes off again each time.
+  // The blend (card 075, A154): the equations and the function values as GL's of the same
+  // names, RGB and alpha apart, BLEND_COLOR as GL's constant; never on the record (attachment 1).
+  // glEnable(GL_BLEND) turns it on for every draw buffer, so attachment 1's goes off again each
+  // time. The equations are state like the factors: sent only when they change.
   if (f.blend) {
     if (!(have_ & kHaveBlend) || !state_.blend) {
       glEnable(GL_BLEND);
@@ -694,6 +699,13 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
       ++state_sends_;
       memcpy(state_.blend_func, func, sizeof func);
       have_ |= kHaveBlendFunc;
+    }
+    const uint32_t eq[2] = {kBlendEquations[f.eq[0]], kBlendEquations[f.eq[1]]};
+    if (!(have_ & kHaveBlendEq) || memcmp(eq, state_.blend_eq, sizeof eq) != 0) {
+      glBlendEquationSeparate(eq[0], eq[1]);
+      ++state_sends_;
+      memcpy(state_.blend_eq, eq, sizeof eq);
+      have_ |= kHaveBlendEq;
     }
     if (!(have_ & kHaveBlendColour) ||
         memcmp(f.colour, state_.blend_colour, sizeof state_.blend_colour) != 0) {
@@ -751,7 +763,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   depth_mask(d.depth_write);
   colour_mask(mask);
   // The record: written where the draw writes its alpha, unless the alpha half's blend makes the
-  // new alpha from the one there (factors 4, 5, 8, 9, or a destination factor but Zero), which
+  // new alpha from the one there (factors 4, 5, 8, 9, a destination factor but Zero, or the
+  // equations Minimum and Maximum, which fragment_config() passes only with One, One), which
   // leaves what the pixel had, known or not; an alpha left unknown is recorded where the draw's
   // alpha would have been written.
   const bool from_dst = f.blend && (f.src[1] == 4 || f.src[1] == 5 || f.src[1] == 8 ||

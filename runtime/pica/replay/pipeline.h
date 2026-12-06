@@ -149,12 +149,13 @@ class Pipeline final : public pica::Renderer {
   // for these calls was 8.6 % of the draws' CPU, every draw sending each of them.
   enum : uint32_t {
     kHaveViewport = 1, kHaveCull = 2, kHaveFixed = 4, kHaveDepthFunc = 8, kHaveDepthMask = 16,
-    kHaveMask = 32, kHaveBlend = 64, kHaveBlendFunc = 128, kHaveBlendColour = 256, kHaveMask1 = 512
+    kHaveMask = 32, kHaveBlend = 64, kHaveBlendFunc = 128, kHaveBlendColour = 256, kHaveMask1 = 512,
+    kHaveBlendEq = 1024
   };
   struct State {
     int32_t viewport[4];
     bool cull, blend;
-    uint32_t depth_func, blend_func[4];
+    uint32_t depth_func, blend_func[4], blend_eq[2];
     bool depth_mask, mask[4], mask1;
     float blend_colour[4];
   };
