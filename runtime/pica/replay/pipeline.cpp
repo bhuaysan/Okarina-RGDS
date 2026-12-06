@@ -813,13 +813,11 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   }
   const uint32_t changed = profile::on ? count_changes(d, program.pipeline, units, tag) : 0;
   *stop = 0x111;
-  // Repeats (pipeline.h): held instead of drawn, when the lever is on and a repeat
-  // could be added to it. Not: the count's and the stand-in's draws (they ran queries above and
+  // Repeats (pipeline.h): held instead of drawn, when a repeat could be added to it. Not: the count's and the stand-in's draws (they ran queries above and
   // change the records of unknown alpha), a draw with lighting on (its tables are not compared),
   // and one that reads memory its own colour or depth buffer covers (a repeat would read what
   // the draw before it wrote there).
-  if ((levers & kLeverDraw) != 0 && !count && !c.unknown_rgb && !c.unknown_alpha && !c.lit &&
-      hold_ok_) {
+  if (holds_ && !count && !c.unknown_rgb && !c.unknown_alpha && !c.lit && hold_ok_) {
     const uint64_t fb_bytes = uint64_t(fb.width) * fb.height * 4;
     auto covered = [&fb, fb_bytes](uint64_t addr, uint64_t bytes) {
       return (addr < fb.colour_addr + fb_bytes && fb.colour_addr < addr + bytes) ||
@@ -931,20 +929,12 @@ bool same_draw(const pica::Draw& a, const pica::Draw& b) {
 
 bool Pipeline::hold(const pica::Gpu& gpu, const pica::Draw& d) {
   if (held_ == nullptr) {
-    // The uniform buffer's limits: a block of at most GL_MAX_UNIFORM_BLOCK_SIZE bytes, bound at
-    // a multiple of GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT (glBindBufferRange - Khronos (OpenGL ES
-    // 3).html).
-    GLint max_block = 0, align = 0;
-    glGetIntegerv(GL_MAX_UNIFORM_BLOCK_SIZE, &max_block);
-    glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &align);
-    const uint32_t per = pica::kFloatUniforms * 16;
-    ubo_slots_ = max_block > 0 ? uint32_t(max_block) / per : 0;
-    if (ubo_slots_ > kMaxInstances) ubo_slots_ = kMaxInstances;
-    if (ubo_slots_ < 2 || align <= 0 || glGetError() != GL_NO_ERROR) {
+    // The uniform buffer's limits (vshader::instance_slots).
+    ubo_slots_ = vshader::instance_slots(&ubo_align_);
+    if (ubo_slots_ == 0) {
       hold_ok_ = false;  // no room for two instances: every draw is drawn by itself
       return false;
     }
-    ubo_align_ = uint32_t(align);
     held_ = static_cast<Held*>(calloc(1, sizeof(Held)));
     if (held_ == nullptr) abort();
   }

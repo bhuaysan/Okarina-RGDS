@@ -16,6 +16,17 @@ Cache::~Cache() {
   free(entries_);
 }
 
+uint32_t instance_slots(uint32_t* align) {
+  GLint max_block = 0, a = 0;
+  glGetIntegerv(GL_MAX_UNIFORM_BLOCK_SIZE, &max_block);
+  glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &a);
+  uint32_t slots = max_block > 0 ? uint32_t(max_block) / (pica::kFloatUniforms * 16) : 0;
+  if (slots > kMaxInstances) slots = kMaxInstances;
+  if (slots < 2 || a <= 0 || glGetError() != GL_NO_ERROR) return 0;
+  if (align != nullptr) *align = uint32_t(a);
+  return slots;
+}
+
 char* instanced_source(const char* source, uint32_t instances) {
   static const char kUniform[] = "uniform vec4 c[96];\n";
   static const char kMain[] = "void main() {\n";
@@ -65,7 +76,7 @@ uint32_t Cache::get(const pica::Gpu& gpu, const pica::VshConfig& v, uint32_t* sh
   add(v.outputs, 4);
   for (uint32_t k = 0; k < pica::kShaderOutputs; ++k) add(v.out_reg[k], 1);
   for (uint32_t c = 0; c < 4; ++c) add(v.position[c], 1);
-  add(instances, 4);  // round 236: 0 for the program itself
+  add(instances, 4);  // 0 for the program itself
   for (uint32_t i = 0; i < n_; ++i) {
     if (entries_[i].key != key) continue;
     *shader = entries_[i].shader;
@@ -77,7 +88,7 @@ uint32_t Cache::get(const pica::Gpu& gpu, const pica::VshConfig& v, uint32_t* sh
   char* source;
   const uint32_t stop = pica::vsh_glsl(gpu, v, &source, inputs);
   if (stop != pica::kNumRegs) return stop;
-  if (instances != 0) {  // round 236: the instanced variant
+  if (instances != 0) {  // the instanced variant
     char* variant = instanced_source(source, instances);
     free(source);
     if (variant == nullptr) return 0x111;  // not the translation's form: ours

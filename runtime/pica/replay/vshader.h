@@ -23,7 +23,7 @@ class Cache {
   // compiled once. Returns pica::kNumRegs, the pica::vsh_glsl() stop, or 0x111 when GL does
   // not compile the translation (a failure of ours, not the game's: its info log goes to
   // stderr). Needs a current GLES context.
-  // Round 236: with `instances` above 0 the program's instanced variant (instanced_source()),
+  // With `instances` above 0 the program's instanced variant (instanced_source()),
   // a shader of its own in the cache.
   uint32_t get(const pica::Gpu& gpu, const pica::VshConfig& v, uint32_t* shader,
                uint32_t* inputs, uint32_t instances = 0);
@@ -51,7 +51,7 @@ class Cache {
   uint32_t n_ = 0, cap_ = 0;
 };
 
-// Round 236 (pipeline.h, repeats): the instanced variant of pica::vsh_glsl()'s `source` (malloc'd,
+// Repeats (pipeline.h): the instanced variant of pica::vsh_glsl()'s `source` (malloc'd,
 // the caller frees it; nullptr when `source` is not of that form): c0-c95 are not the uniform
 // array `c` but instance gl_InstanceID's 96 vec4s of the std140 uniform block pica_cb at binding
 // kInstanceBinding, `instances` sets of them one after another. Each read of c[k] becomes a read
@@ -61,6 +61,14 @@ class Cache {
 // (gl_InstanceID - Khronos (OpenGL ES 3).html).
 constexpr uint32_t kInstanceBinding = 0;
 char* instanced_source(const char* source, uint32_t instances);
+// The instances one draw of the variant holds on the current context: GL_MAX_UNIFORM_BLOCK_SIZE
+// / 1536 (96 vec4s, std140), at most kMaxInstances; 0 when that is below 2, when
+// GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT is not positive (glBindBufferRange - Khronos (OpenGL ES
+// 3).html) or on a GL error. The renderer (Pipeline) and the links before play (app/jni/
+// shaders.cpp) both take the variant of this many, so that the binary saved before play is the
+// one a draw asks for.
+constexpr uint32_t kMaxInstances = 32;
+uint32_t instance_slots(uint32_t* align = nullptr);
 
 // Sets the draw's uniforms on `program` (linked from a Cache shader, current): c0-c95 as
 // `v.c`, pica_b = b0-b15 (bit N for bN), pica_depth = (depth scale, depth offset) of `d`, and

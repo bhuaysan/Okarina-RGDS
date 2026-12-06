@@ -23,9 +23,7 @@ namespace pipeline {
 
 // ROADMAP D39: the renderer's experimental lever, bit 0 of the app's `--ei lever` (app.cpp, which
 // keeps that bit from the guest's --lever) or PICA_REPLAY_LEVER=1 for pica-replay. Read by every
-// Pipeline::draw; set before the first draw. Default off: main's path. On
-// (ROADMAP item 151): the repeats of a draw that differ only in the vertex shader's float uniforms are drawn
-// as the instances of one draw (Pipeline::draw_held).
+// Pipeline::draw; set before the first draw. Default off: main's path. No lever is on it now.
 constexpr uint32_t kLeverDraw = 1;
 // Bit 4: the top's 2D draws squashed back to 1:1 at their edge (hud.h, docs/spikes/
 // S24-hud-aspect.md). Only right while the top is stretched onto the panel by the guest's bit 3
@@ -150,7 +148,7 @@ class Pipeline final : public pica::Renderer {
   // the start of each frame record, after the app's present.
   void forget_gl_state() { have_ = 0; }
 
-  // Repeats (kLeverDraw): with the lever, a draw of the main path is held - its GL
+  // Repeats: a draw of the main path is held - its GL
   // state set, its draw call not yet made - and each following draw that repeats it adds only
   // its c0-c95 as one more instance. A repeat: the register file the same but for the vertex
   // shader's float uniform registers and the draw's triggers (repeat_ignored(), pipeline.cpp),
@@ -164,6 +162,10 @@ class Pipeline final : public pica::Renderer {
   // one_frame), so that GL runs every draw in the game's order with the state it was set with.
   // False when GL failed (ours: the next draw stops at FRAMEBUFFER_FLUSH, 0x111).
   bool draw_held();
+  // Repeats are held only after this call, by an owner that calls draw_held() at the end of
+  // each frame (replay.cpp one_frame). Without it every draw is drawn when it comes: a caller
+  // that reads the buffers with GL itself (the GL tests, tests/pica/g_*.cpp) sees each draw.
+  void hold_repeats() { holds_ = true; }
   // Draws added to a held draw as instances, and the instanced draw calls made, since the start.
   uint64_t instanced_draws() const { return joined_; }
   uint64_t instanced_calls() const { return instanced_calls_; }
@@ -196,7 +198,7 @@ class Pipeline final : public pica::Renderer {
   // (when its fog is on), the Targets passes seen, its draw call (mode, last index, count, index
   // offset), its pipeline and, from the second instance on, the instanced variant's - and the
   // float uniforms of each instance.
-  static constexpr uint32_t kMaxInstances = 32;
+  static constexpr uint32_t kMaxInstances = vshader::kMaxInstances;
   struct Held {
     uint32_t n;  // instances held (0: nothing held)
     uint32_t regs[pica::kNumRegs];
@@ -229,6 +231,7 @@ class Pipeline final : public pica::Renderer {
   // Makes draw `d` the held one (its register file, draw, program hash, the passes seen and its
   // c0-c95 as instance 0); false when the uniform buffer cannot hold two instances.
   bool hold(const pica::Gpu& gpu, const pica::Draw& d);
+  bool holds_ = false;
   bool hold_ok_ = true;  // false: no draw is held any more (no room, or no variant)
   static constexpr uint32_t kUboBytes = 4u << 20;  // the instances' uniform stream
   // Adds a draw call's time to profile::changes (count_changes()'s `changed`).

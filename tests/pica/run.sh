@@ -315,33 +315,25 @@ else
   echo "FAIL: pica-replay fragment (exit $rc, compare $cb):"
   cat "$FIX/rec-fragment.got" "$FIX/rec-frag-b.txt" | sed 's/^/      /'; fail=1
 fi
-# The renderer's repeats (pipeline.h, kLeverDraw): five blended draws that differ only in the
-# vertex uniforms c20 and c21 (position and colour). With the lever on, those after the first
-# are drawn as instances of one call, each with its own uniforms and in order: the picture equals
-# the one without the lever bit for bit, and both the synthetic golden within 2 per channel
-# (llvmpipe, as the fragment check); the lever's draw count shows the instances.
+# The renderer's repeats (pipeline.h): five blended draws that differ only in the vertex
+# uniforms c20 and c21 (position and colour) are drawn as instances of one call, each with its
+# own uniforms and in order: the picture equals the synthetic golden within 2 per channel
+# (llvmpipe, as the fragment check; drawn one by one before the repeats, it differed by at most
+# 1), and the draw count shows the instances.
 rm -rf "$FIX/rec-repeats"
 genfix "$FIX/rec-repeats" python3 tests/pica/make-capture.py "$FIX/rec-repeats" repeats >"$FIX/rec-repeats.want"
-rep_ok=1
-for lever in 0 1; do
-  set +e
-  PICA_REPLAY_LEVER=$lever LIBGL_ALWAYS_SOFTWARE=1 "$PR" replay "$FIX/rec-repeats" 3 "$FIX/rec-repeats/top$lever.png" \
-    "$FIX/rec-repeats/bottom$lever.png" >"$FIX/rec-repeats$lever.got" 2>&1; rc=$?
-  "$PR" compare "$FIX/rec-repeats/bottom$lever.png" "$FIX/rec-repeats/want-bottom.png" 2 >>"$FIX/rec-repeats$lever.got" 2>&1; cb=$?
-  PICA_REPLAY_LEVER=$lever LIBGL_ALWAYS_SOFTWARE=1 "$PR" frames "$FIX/rec-repeats" 0 3 >>"$FIX/rec-repeats$lever.got" 2>&1; cf=$?
-  set -e
-  [ "$rc" -eq 0 ] && [ "$cb" -eq 0 ] && [ "$cf" -eq 0 ] || rep_ok=0
-done
 set +e
-"$PR" compare "$FIX/rec-repeats/bottom0.png" "$FIX/rec-repeats/bottom1.png" 0 >"$FIX/rec-repeats-same.txt" 2>&1; cs=$?
+LIBGL_ALWAYS_SOFTWARE=1 "$PR" replay "$FIX/rec-repeats" 3 "$FIX/rec-repeats/top.png" "$FIX/rec-repeats/bottom.png" \
+  >"$FIX/rec-repeats.got" 2>&1; rc=$?
+"$PR" compare "$FIX/rec-repeats/bottom.png" "$FIX/rec-repeats/want-bottom.png" 2 >>"$FIX/rec-repeats.got" 2>&1; cb=$?
+LIBGL_ALWAYS_SOFTWARE=1 "$PR" frames "$FIX/rec-repeats" 0 3 >>"$FIX/rec-repeats.got" 2>&1; cf=$?
 set -e
-if [ "$rep_ok" -eq 1 ] && [ "$cs" -eq 0 ] &&
-   grep -q '^pica-replay: frames 0-3: draws 5 draws, .*; instances 0 in 0 calls$' "$FIX/rec-repeats0.got" &&
-   grep -q '; instances 3 in 1 calls$' "$FIX/rec-repeats1.got"; then
-  echo "ok:   pica-replay draws repeats that differ only in vertex uniforms as instances, the same picture"
+if [ "$rc" -eq 0 ] && [ "$cb" -eq 0 ] && [ "$cf" -eq 0 ] &&
+   grep -q '^pica-replay: frames 0-3: draws 2 draws, .*; instances 3 in 1 calls$' "$FIX/rec-repeats.got"; then
+  echo "ok:   pica-replay draws repeats that differ only in vertex uniforms as instances, like the synthetic golden"
 else
-  echo "FAIL: pica-replay repeats (lever off and on, same $cs):"
-  cat "$FIX/rec-repeats0.got" "$FIX/rec-repeats1.got" "$FIX/rec-repeats-same.txt" | sed 's/^/      /'; fail=1
+  echo "FAIL: pica-replay repeats (exit $rc, compare $cb, frames $cf):"
+  sed 's/^/      /' "$FIX/rec-repeats.got"; fail=1
 fi
 # The blend equations (BLEND_FUNC bits 0-2 and 8-10, D14): Subtract, Reverse subtract (the
 # game's boss-room value among them), Minimum and Maximum, RGB and alpha apart, over a plain

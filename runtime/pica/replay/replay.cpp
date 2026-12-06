@@ -558,6 +558,7 @@ int replay(const char* dir, const Shot* shot) {
   s.linear = static_cast<uint8_t*>(calloc(kLinearSize, 1));
   targets::Targets targets(s.vram, s.linear);
   pipeline::Pipeline pipeline(targets, s.vram, s.linear);
+  pipeline.hold_repeats();  // one_frame draws what is held
   s.targets = &targets;
   s.pipeline = &pipeline;
   s.gpu.set_renderer(&pipeline);
@@ -615,6 +616,7 @@ struct Session {
     s.targets = &targets;
     s.pipeline = &pipeline;
     s.gpu.set_renderer(&pipeline);
+    pipeline.hold_repeats();  // one_frame draws what is held
   }
 };
 
