@@ -6,9 +6,10 @@ number, a few seconds each, then replayed; the guest's and the renderer's STOP l
   python3 tools/scene-sweep.py base <work> [--save <dir> --input <file> --frame <n>]
                                                   (default: the village run, ~3 minutes)
   python3 tools/scene-sweep.py find-play <state-dir>
-  python3 tools/scene-sweep.py patch <state-in> <state-out> <play> <entrance>
+  python3 tools/scene-sweep.py patch <state-in> <state-out> <play> <entrance> [--age A --time T]
   python3 tools/scene-sweep.py peek <state-dir> <address> [<length>]
   python3 tools/scene-sweep.py run <work> [--frames K] [--only S,S..] [--jobs J] [--every]
+                                          [--age child|adult] [--time day|night|<0..0xffff>]
   python3 tools/scene-sweep.py report <work>
 
 How a scene is loaded (the game's own path, read from code.elf with REA and llvm-objdump; REA
@@ -47,8 +48,18 @@ STOP line, `run` then makes no recording and the pica column reads `-` (guest si
 (pica-replay digest --load). Rows
 go to <work>/sweep.tsv, one per run:
   scene  entrance  guest(first STOP | END | exit n)  pica(first STOP | END | -)  loaded(yes|LOST|-)
-`report` groups the rows by STOP line. Nothing here writes outside <work>; the ROM range is
-ROM (as tools/state-same.sh) and the binaries BUILD (default build).
+With --age / --time (item 149) each run's state also gets Link's age and the time of day in its
+save block (AGE, TIME and NIGHT below: child 1, adult 0; day 0x8000, night 0, or a raw TIME; the
+age also in the play state's AGE_NEXT, which the scene change copies into AGE), so
+the scene loads the setup of that variant; the base's own value stands for an option left out,
+and a base whose save block would make the game ignore them is refused. Since item 149 a row has
+two more columns:
+  ...  variant(`<age>/<time> setup <n>`: what the run asked for and the setup index it should
+       give)  seen(`setup=<n> age=<a> time=0x<t>` read from the end state, or `-`)
+`report` groups the rows by STOP line, then counts per variant the rows whose end state holds the
+expected setup and lists the others (`report` still reads a 5-column sweep.tsv of before).
+Nothing here writes outside <work>; the ROM range is ROM (as tools/state-same.sh) and the
+binaries BUILD (default build).
 """
 import os
 import re
@@ -63,15 +74,54 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 USAGE = __doc__.split("\n\n")[1]
 
 # ASSUMPTION: the addresses below are those of the USA Rev 1 code.elf (the literal pools at
-# 0x00448FA4, 0x00448FA8 and 0x00448F9C name the tables and SAVE; 0x00549138, the scene table's
-# end, is a literal of three other sites); flips for another image - `entrances` and `run` check the
-# three pools and refuse an image where they differ.
+# 0x00448FA4, 0x00448FA8 and 0x00448F9C name the tables and SAVE, those of POOLS below the variant's
+# fields; 0x00549138, the scene table's end, is a literal of three other sites); flips for another
+# image - `entrances` and `run` check the pools and refuse an image where they differ.
 ENTRANCES = 0x00543BB8
 SCENES = 0x00545484
 SCENES_END = 0x00549138
 SCENE_SIZE = 0x8C
 SAVE = 0x00587958
-POOLS = {0x00448FA4: ENTRANCES, 0x00448FA8: SCENES, 0x00448F9C: SAVE}
+# The variant (item 149): Link's age and the time of day, fields of the save block read by the play
+# state's init 0x004484C0 when it picks the scene's setup (REA Evidence ev_4d3441aca444ff15, its
+# raw instructions; r8 = SAVE from the literal 0x004487CC minus 0x1500 at 0x00448648, r5 = SETUP_BASE
+# from 0x004487D8):
+# ASSUMPTION: AGE = SAVE + 4, a word, nonzero child and 0 adult: 0x004486F4-0x0044871C store the
+# setup index 0 / 1 (night) when it is nonzero and 2 / 3 when it is 0; the new game's init
+# 0x004499B0 stores 1 there (0x004499CC, ev_a4cd81c1045d0af4) next to entrance 187, and the 100 %
+# base (an adult save) holds 0; flips if a run with AGE 1 shows an adult Link or setup 2/3.
+# ASSUMPTION: the scene change overwrites AGE with the byte at P + AGE_NEXT (P the play state):
+# 0x001927E0-0x001927EC, `ldrb [0x5C00 + r9]` (r9 the function's second argument), `str` to
+# SAVE + 4 (ev_475a97f447741076); the game's own scene changes in 0x00491364 store 0 or 1 there just
+# before they call 0x003716F0 with the play state, an entrance and 20 (0x004928FC-0x00492914,
+# ev_dd7de60f743a5a4d). So the patch writes both; with AGE alone the runs of round 237 read back
+# AGE 0 and setup 2/3 (Kakariko, scenes 42 and 82). Flips if a run with both 1 reads back AGE 0.
+# ASSUMPTION: TIME = SAVE + 0xC, an unsigned halfword: the init reads it with ldrh (0x00448680) and
+# sets NIGHT = SAVE + 0x10 (a word) to 0 when TIME - 0x4555 < 0x7AAC unsigned (day: 0x4555 <=
+# TIME < 0xC001, 0x00448684-0x0044869C, the literal 0x004487D4) and to 1 else; the play update
+# 0x002C5BA0 advances it, `ldrh [SAVE+0xC]` + a scaled speed, `strh` back (0x002C6628-0x002C6670 and
+# 0x002C6754-0x002C6798, ev_ad6673ae0c7e0f84); 0x00491364 sets it to 0x8000 (0x0049295C,
+# ev_dd7de60f743a5a4d), the new game to 0x6AAB (0x004499D4). The init recomputes NIGHT from TIME;
+# the patch writes both so that a state read before the init agrees. Flips if a run with a night
+# TIME shows setup 0/2 after the load.
+# ASSUMPTION: the init sets a cutscene setup (4 + a low nibble) instead when SAVE + 0x14E4 is
+# nonzero or the word at SAVE + 8 is >= 0xFFF0 (0x004486B8-0x004486EC), and replaces TIME by the
+# halfword at SAVE + 0x15A4 when that is not 0xFFFF (0x0044866C-0x0044867C) and the word at SAVE + 8
+# by the halfword at SAVE + 0x15A0 when that is not 0xFFEF (0x0044864C-0x00448658); `run` refuses a
+# variant on a base where any of them is set. Flips if the setup read back differs with all clear.
+AGE, TIME, NIGHT = 4, 0xC, 0x10                 # offsets in SAVE
+AGE_NEXT = 0x5C00                               # an offset in the play state, a byte
+SETUP_BASE = 0x00588958                         # SAVE + 0x1000
+SETUP = SETUP_BASE + 0x4E8                      # the setup index the init stores (0x004486EC..)
+CUTSCENE_ON = SETUP_BASE + 0x4E4                # nonzero: a cutscene setup (0x004486B8)
+CUTSCENE, CUTSCENE_FIRST = 8, 0xFFF0            # SAVE + 8 >= 0xFFF0: a cutscene setup (0x004486CC)
+NEXT_TIME, NEXT_CUTSCENE = 0x15A4, 0x15A0       # SAVE + ..: 0xFFFF / 0xFFEF when unset
+DAY_FIRST, DAY_SPAN = 0x4555, 0x7AAC            # 0x00448688-0x00448690
+AGES = {"child": 1, "adult": 0}
+TIMES = {"day": 0x8000, "night": 0x0000}        # 0x8000 the game's own (0x0049295C); 0 not day
+POOLS = {0x00448FA4: ENTRANCES, 0x00448FA8: SCENES, 0x00448F9C: SAVE,
+         0x004487CC: SAVE + 0x1500, 0x004487D8: SETUP_BASE, 0x004487D4: DAY_SPAN,
+         0x00449A0C: SAVE}
 TRIGGER, NEXT = 0x5C2D, 0x5C32      # offsets in the play state (sites above)
 TRIGGER_GO = 20                     # any value but 0 and -20 starts the change (0x002E2F58)
 BASE_FRAME = 16200
@@ -211,8 +261,73 @@ def load_state(d):
         return f.read()
 
 
-def patch_state(src, dst, play, entrance):
-    """dst := a copy of the state dir src whose game changes to `entrance` on its next frame.
+def parse_variant(age, time):
+    """(age word or None, time halfword or None) from the --age / --time option values: child |
+    adult, day | night | a number 0..0xFFFF (the raw TIME); anything else is refused."""
+    a = t = None
+    if age is not None:
+        if age not in AGES:
+            die("--age %r: child or adult" % age)
+        a = AGES[age]
+    if time is not None:
+        if time in TIMES:
+            t = TIMES[time]
+        else:
+            try:
+                t = int(time, 0)
+            except ValueError:
+                t = -1
+            if not 0 <= t <= 0xFFFF:
+                die("--time %r: day, night or a number 0..0xffff" % time)
+    return a, t
+
+
+def is_night(t):
+    return int(not (t - DAY_FIRST) % 0x10000 < DAY_SPAN)   # 0x00448684-0x0044869C, unsigned
+
+
+def variant_writes(play, variant):
+    """The (address, bytes) the variant writes: AGE in SAVE and AGE_NEXT in the play state, TIME
+    with its NIGHT in SAVE."""
+    a, t = variant
+    out = []
+    if a is not None:
+        out += [(SAVE + AGE, struct.pack("<I", a)), (play + AGE_NEXT, struct.pack("<B", a))]
+    if t is not None:
+        out += [(SAVE + TIME, struct.pack("<H", t)), (SAVE + NIGHT, struct.pack("<I", is_night(t)))]
+    return out
+
+
+def variant_label(blob, variant):
+    """`<age>/<time> setup <n>`: the variant and the setup index the init should pick for it
+    (0x004486F4-0x0044871C), with the base state's own AGE / TIME where the variant names none."""
+    a, t = variant
+    age = a if a is not None else struct.unpack("<I", peek_blob(blob, SAVE + AGE, 4))[0]
+    tm = t if t is not None else struct.unpack("<H", peek_blob(blob, SAVE + TIME, 2))[0]
+    name = lambda d, v: next((k for k, x in d.items() if x == v), "0x%04x" % v)
+    return "%s/%s setup %d" % ("child" if age else "adult", name(TIMES, tm),
+                               (0 if age else 2) + is_night(tm))
+
+
+def variant_blockers(blob):
+    """What in the base state would make the init ignore AGE / TIME (see the ASSUMPTION above)."""
+    u = lambda addr, n: struct.unpack("<I" if n == 4 else "<H", peek_blob(blob, addr, n))[0]
+    out = []
+    if u(CUTSCENE_ON, 4):
+        out.append("0x%08x is set (a cutscene setup)" % CUTSCENE_ON)
+    if CUTSCENE_FIRST <= u(SAVE + CUTSCENE, 4) < 0x80000000:
+        out.append("SAVE+8 is 0x%x (a cutscene setup)" % u(SAVE + CUTSCENE, 4))
+    if u(SAVE + NEXT_TIME, 2) != 0xFFFF:
+        out.append("SAVE+0x%x is 0x%x (replaces the time)" % (NEXT_TIME, u(SAVE + NEXT_TIME, 2)))
+    if u(SAVE + NEXT_CUTSCENE, 2) != 0xFFEF:
+        out.append("SAVE+0x%x is 0x%x (replaces SAVE+8)" % (NEXT_CUTSCENE,
+                                                           u(SAVE + NEXT_CUTSCENE, 2)))
+    return out
+
+
+def patch_state(src, dst, play, entrance, variant=(None, None)):
+    """dst := a copy of the state dir src whose game changes to `entrance` on its next frame,
+    with the variant's AGE / TIME (parse_variant) in its save block.
     dst may not be src, lie inside it or hold it, and an existing dst is replaced only when it is itself a
     state dir (holds guest.bin): a mistyped dst is refused, never removed."""
     rs, rd = os.path.realpath(src), os.path.realpath(dst)
@@ -224,7 +339,8 @@ def patch_state(src, dst, play, entrance):
         shutil.rmtree(dst)
     shutil.copytree(src, dst, symlinks=True)
     blob = patch_blob(load_state(src), [(play + NEXT, struct.pack("<h", entrance)),
-                                         (play + TRIGGER, struct.pack("<b", TRIGGER_GO))])
+                                         (play + TRIGGER, struct.pack("<b", TRIGGER_GO))]
+                      + variant_writes(play, variant))
     with open(os.path.join(dst, "guest.bin"), "wb") as f:
         f.write(blob)
 
@@ -400,7 +516,8 @@ def one_scene(build, rom, work, play, scene, entrance, frames, base_entrance, me
     try:
         return run_one(build, rom, work, play, scene, entrance, frames, base_entrance, meta)
     except BaseException as e:   # die() is SystemExit; a pool worker must still give a row
-        return ("%d" % scene, "%d" % entrance, "sweep error: %s" % (e,), "-", "-")
+        return ("%d" % scene, "%d" % entrance, "sweep error: %s" % (e,), "-", "-",
+                meta["label"], "-")
 
 
 def run_one(build, rom, work, play, scene, entrance, frames, base_entrance, meta):
@@ -408,7 +525,7 @@ def run_one(build, rom, work, play, scene, entrance, frames, base_entrance, meta
     shutil.rmtree(d, ignore_errors=True)
     os.makedirs(d)
     state = os.path.join(d, "start.state")
-    patch_state(os.path.join(work, "base.state"), state, play, entrance)
+    patch_state(os.path.join(work, "base.state"), state, play, entrance, meta["variant"])
     save = tempfile.mkdtemp(prefix="save.", dir=d)
     last = int(meta["frame"]) + frames
     pica = meta["pica"] == "ok"   # else no renderer.bin: nothing to replay a recording against
@@ -436,11 +553,25 @@ def run_one(build, rom, work, play, scene, entrance, frames, base_entrance, meta
     g, p, loaded = classify(code, os.path.join(d, "guest.log"),
                             os.path.join(d, "end.state", "guest.bin"), pcode, plog, entrance,
                             base_entrance)
+    seen = end_seen(os.path.join(d, "end.state", "guest.bin"))
     shutil.rmtree(os.path.join(d, "end.state"), ignore_errors=True)
-    return ("%d" % scene, "%d" % entrance, g, p, loaded)
+    return ("%d" % scene, "%d" % entrance, g, p, loaded, meta["label"], seen)
 
 
-def cmd_run(work, frames, only, jobs, every):
+def end_seen(end_bin):
+    """`setup=<n> age=<AGE> time=0x<TIME>` of an end state (what the game derived and kept after
+    the load), or `-` without one."""
+    if not os.path.isfile(end_bin):
+        return "-"
+    with open(end_bin, "rb") as f:
+        blob = f.read()
+    return "setup=%d age=%d time=0x%04x" % (
+        struct.unpack("<I", peek_blob(blob, SETUP, 4))[0],
+        struct.unpack("<I", peek_blob(blob, SAVE + AGE, 4))[0],
+        struct.unpack("<H", peek_blob(blob, SAVE + TIME, 2))[0])
+
+
+def cmd_run(work, frames, only, jobs, every, variant=(None, None)):
     work = os.path.abspath(work)
     build, rom = env_paths()
     meta = read_meta(work)
@@ -452,6 +583,9 @@ def cmd_run(work, frames, only, jobs, every):
     base_entrance, = struct.unpack("<I", peek_blob(base, SAVE, 4))
     if len(plays) != 1:
         die("the base state has %d play-state candidates, want 1" % len(plays))
+    if variant != (None, None) and variant_blockers(base):
+        die("the base state would ignore --age/--time: " + "; ".join(variant_blockers(base)))
+    meta = dict(meta, variant=variant, label=variant_label(base, variant))
     elf = Elf(os.path.join(build, "import/code.elf"))
     firsts = first_entrances(elf)
     scenes = sorted(firsts) if only is None else sorted(set(only))
@@ -490,13 +624,25 @@ def cmd_report(work):
     with open(os.path.join(work, "sweep.tsv")) as f:
         for line in f:
             rows.append(line.rstrip("\n").split("\t"))
-    groups = {}
-    for scene, entrance, g, p, loaded in rows:
+    groups, variants = {}, {}
+    for r in rows:
+        scene, entrance, g, p, loaded = r[:5]
+        if len(r) >= 7:   # a row with its variant (item 149); a 5-column row is from before
+            want = r[5].rsplit(" setup ", 1)[-1]
+            got = re.search(r"setup=(\d+)", r[6])
+            v = variants.setdefault(r[5], [0, []])
+            if got and got.group(1) == want:
+                v[0] += 1
+            else:
+                v[1].append("%s/%s(%s)" % (scene, entrance, got.group(0) if got else r[6]))
         key = ("guest", strip_frame(g)) if g != "END" else ("pica", strip_frame(p))
         mark = "" if loaded == "yes" else "(" + loaded + ")"
         groups.setdefault(key, []).append("%s/%s%s" % (scene, entrance, mark))
     for (side, line), where in sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0])):
         print("%s\t%s\t%d\t%s" % (side, line, len(where), " ".join(where)))
+    for label, (same, other) in sorted(variants.items()):
+        print("variant\t%s\tas-expected %d\tother %d\t%s" % (label, same, len(other),
+                                                             " ".join(other)))
     lost = sum(1 for r in rows if r[4] != "yes")
     stops = sum(1 for r in rows if r[2] != "END" or r[3] not in ("END", "-"))
     print("summary scenes %d loaded %d lost %d with-stop %d" % (len(rows), len(rows) - lost, lost,
@@ -531,15 +677,24 @@ def main(argv):
     elif cmd == "find-play" and len(a) == 1:
         for p in find_play(load_state(a[0])):
             print("0x%08x" % p)
-    elif cmd == "patch" and len(a) == 4:
-        patch_state(a[0], a[1], int(a[2], 0), int(a[3], 0))
+    elif cmd == "patch" and len(a) >= 4:
+        opts = dict(zip(a[4::2], a[5::2]))
+        if len(a) % 2 or not set(opts) <= {"--age", "--time"}:
+            die(USAGE)
+        patch_state(a[0], a[1], int(a[2], 0), int(a[3], 0),
+                    parse_variant(opts.get("--age"), opts.get("--time")))
     elif cmd == "peek" and len(a) in (2, 3):
         print(peek_blob(load_state(a[0]), int(a[1], 0), int(a[2], 0) if len(a) == 3 else 4).hex())
     elif cmd == "run" and len(a) >= 1:
         frames, only, every, rest = 300, None, False, a[1:]
         jobs = max(1, (os.cpu_count() or 2) // 2)
+        age = time = None
         while rest:
-            if rest[0] == "--frames" and len(rest) > 1:
+            if rest[0] == "--age" and len(rest) > 1:
+                age = rest[1]
+            elif rest[0] == "--time" and len(rest) > 1:
+                time = rest[1]
+            elif rest[0] == "--frames" and len(rest) > 1:
                 frames = int(rest[1])
             elif rest[0] == "--only" and len(rest) > 1:
                 only = [int(x, 0) for x in rest[1].split(",")]
@@ -553,7 +708,7 @@ def main(argv):
             else:
                 die(USAGE)
             rest = rest[2:]
-        cmd_run(a[0], frames, only, jobs, every)
+        cmd_run(a[0], frames, only, jobs, every, parse_variant(age, time))
     elif cmd == "report" and len(a) == 1:
         cmd_report(a[0])
     else:

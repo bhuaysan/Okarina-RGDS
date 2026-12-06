@@ -12,7 +12,10 @@ write the s16 entrance at P+0x5C32 and 20 at P+0x5C2D inside a stored run, leave
 as it was, and give a page the state did not store a PAGES record of its own (read back by
 `peek`); `report` must group rows by their STOP line without its frame number and count LOST
 rows; `classify` (imported) must read a row as END / END / yes only on each part's own evidence;
-`patch` must refuse to overwrite its source or a dir that is not a state. SCENE_SWEEP names the tool (default tools/scene-sweep.py), for the revert experiments.
+`patch` must refuse to overwrite its source or a dir that is not a state; `patch --age/--time` must
+write AGE, AGE_NEXT, TIME and NIGHT with the values of each option (NIGHT by the day range's
+edges) and nothing else, and refuse a bad option value; `variant_label`/`variant_blockers` and the
+report's variant line read the 7-column rows, a 5-column row still reads. SCENE_SWEEP names the tool (default tools/scene-sweep.py), for the revert experiments.
 Last line: `SCENE SWEEP CHECK: PASS <n> cases` or FAIL.
 """
 import importlib.util
@@ -78,7 +81,9 @@ def main():
     work = sys.argv[1]
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(work)
-    pools = {0x00448FA4: ENTRANCES, 0x00448FA8: SCENES, 0x00448F9C: SAVE}
+    pools = {0x00448FA4: ENTRANCES, 0x00448FA8: SCENES, 0x00448F9C: SAVE,
+             0x004487CC: SAVE + 0x1500, 0x004487D8: SAVE + 0x1000, 0x004487D4: 0x7AAC,
+             0x00449A0C: SAVE}
 
     # --- entrances ---
     entries = [bytes([3, 0, 2, 0x41])] * 4 + [bytes([0, 1, 2, 0x41])] * 2 + \
@@ -194,7 +199,9 @@ def main():
     p1 = 0x0A001000 - 0x5C33   # the s16 entrance across a page boundary
     code, out, err = tool("patch", edge, os.path.join(work, "edge3.state"), "0x%x" % p1, "1")
     check("a write across a page boundary refused", code == 2 and "page boundary" in err, err)
-    for at, name in ((0x00448FA4, "ENTRANCES"), (0x00448F9C, "SAVE")):
+    for at, name in ((0x00448FA4, "ENTRANCES"), (0x00448F9C, "SAVE"),
+                     (0x004487CC, "SAVE + 0x1500"), (0x004487D8, "SETUP_BASE"),
+                     (0x004487D4, "DAY_SPAN"), (0x00449A0C, "SAVE (new game)")):
         make_elf(bad, {**pools, at: pools[at] + 4}, entries)
         code, out, err = tool("entrances", bad)
         check("a pool naming another %s refused" % name, code == 2 and "another image" in err, err)
@@ -292,6 +299,90 @@ def main():
     check("base: a frame of 0 refused", code == 2, err)
     code, out, err = tool("base", wr, "--bogus", "1")
     check("base: an unknown option refused", code == 2, err)
+
+    # --- the variant (item 149): --age / --time write AGE (SAVE+4, a word) and AGE_NEXT (P+0x5C00, a
+    # byte), TIME (SAVE+0xC, a halfword) and NIGHT (SAVE+0x10, a word), nothing else ---
+    def blob_of(d):
+        with open(os.path.join(d, "guest.bin"), "rb") as fh:
+            return fh.read()
+
+    def page(d, addr, n):
+        return mod.peek_blob(blob_of(d), addr, n)
+
+    src_save, src_play = page(st, 0x00587000, PAGE), page(st, play, 0x6000)
+    for opts, age, time, night in ((("--age", "child", "--time", "night"), 1, 0x0000, 1),
+                                   (("--age", "adult", "--time", "day"), 0, 0x8000, 0),
+                                   (("--time", "0x4555"), None, 0x4555, 0),
+                                   (("--time", "0x4554"), None, 0x4554, 1),
+                                   (("--time", "49152"), None, 0xC000, 0),
+                                   (("--time", "0xc001"), None, 0xC001, 1),
+                                   (("--age", "child"), 1, None, None)):
+        name = " ".join(opts)
+        out_d = os.path.join(work, "var.state")
+        code, out, err = tool("patch", st, out_d, "0x%x" % play, "361", *opts)
+        want_save, want_play = bytearray(src_save), bytearray(heap[:0x6000])
+        want_play[0x5C2D] = 20
+        want_play[0x5C32:0x5C34] = struct.pack("<h", 361)
+        if age is not None:
+            want_save[0x95C:0x960] = struct.pack("<I", age)
+            want_play[0x5C00] = age
+        if time is not None:
+            want_save[0x964:0x966] = struct.pack("<H", time)
+            want_save[0x968:0x96C] = struct.pack("<I", night)
+        check("variant %s: exit" % name, code == 0, err)
+        got_save, got_play = page(out_d, 0x00587000, PAGE), page(out_d, play, 0x6000)
+        check("variant %s: SAVE page as written" % name, got_save == bytes(want_save),
+              got_save[0x958:0x970].hex())
+        check("variant %s: play state as written" % name, got_play == bytes(want_play),
+              got_play[0x5C00:0x5C08].hex())
+    check("variant: the source state is unchanged",
+          page(st, 0x00587000, PAGE) == src_save and page(st, play, 0x6000) == src_play)
+    for i, opts in enumerate((("--age", "teen"), ("--age", "Child"), ("--time", "noon"),
+                              ("--time", "0x10000"), ("--time", "-1"), ("--time", ""),
+                              ("--season", "1"), ("--age",))):
+        out_d = os.path.join(work, "bad%d.state" % i)   # one each: a failure cannot hide the next
+        code, out, err = tool("patch", st, out_d, "0x%x" % play, "361", *opts)
+        check("variant %s refused, nothing written" % " ".join(opts),
+              code == 2 and not os.path.exists(out_d), err)
+    check("variant label, child night", mod.variant_label(blob_of(st), (1, 0)) ==
+          "child/night setup 1")
+    check("variant label, the base's own age, a raw time",
+          mod.variant_label(blob_of(st), (None, 0x1234)) == "adult/0x1234 setup 3")
+    check("variant label, adult day", mod.variant_label(blob_of(st), (0, 0x8000)) ==
+          "adult/day setup 2")
+    sv_ok = bytearray(PAGE)
+    struct.pack_into("<H", sv_ok, 0x958 + 0x15A4 - 0x1000, 0xFFFF)
+    struct.pack_into("<H", sv_ok, 0x958 + 0x15A0 - 0x1000, 0xFFEF)
+    clean = bytes(PAGE)
+    ok_st = os.path.join(work, "vb-ok")
+    make_state(ok_st, [(0x00587000, clean), (0x00588000, bytes(sv_ok))])
+    check("variant blockers: none on a clean base", mod.variant_blockers(blob_of(ok_st)) == [],
+          str(mod.variant_blockers(blob_of(ok_st))))
+    for at, n, value, what in ((0x00588958 + 0x4E4, 4, 3, "a cutscene setup"),
+                               (0x00587958 + 8, 4, 0xFFF1, "a cutscene setup"),
+                               (0x00587958 + 0x15A4, 2, 0x1234, "replaces the time"),
+                               (0x00587958 + 0x15A0, 2, 0xFFF0, "replaces SAVE+8")):
+        sv = bytearray(sv_ok)
+        base_page = bytearray(clean)
+        tgt = base_page if at < 0x00588000 else sv
+        struct.pack_into("<I" if n == 4 else "<H", tgt, at % PAGE, value)
+        d = os.path.join(work, "vb-%x" % at)
+        make_state(d, [(0x00587000, bytes(base_page)), (0x00588000, bytes(sv))])
+        got = mod.variant_blockers(blob_of(d))
+        check("variant blocker at 0x%x named" % at, len(got) == 1 and what in got[0], str(got))
+    rv = os.path.join(work, "report-variant")
+    os.makedirs(rv)
+    with open(os.path.join(rv, "sweep.tsv"), "w") as fh:
+        fh.write("1\t10\tEND\tEND\tyes\tchild/night setup 1\tsetup=1 age=1 time=0x0000\n"
+                 "2\t20\tEND\tEND\tyes\tchild/night setup 1\tsetup=7 age=1 time=0x0000\n"
+                 "3\t30\tEND\tEND\tLOST\tchild/night setup 1\t-\n"
+                 "4\t40\tEND\tEND\tyes\n")
+    code, out, err = tool("report", rv)
+    check("report: the variant's rows counted, the others listed", code == 0 and
+          "variant\tchild/night setup 1\tas-expected 1\tother 2\t2/20(setup=7) 3/30(-)"
+          in out.splitlines(), out + err)
+    check("report: a 5-column row still read", out.splitlines()[-1] ==
+          "summary scenes 4 loaded 3 lost 1 with-stop 0", out)
 
     for f in fails:
         print("FAIL: " + f)
