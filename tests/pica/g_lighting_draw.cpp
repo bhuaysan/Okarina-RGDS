@@ -1,10 +1,15 @@
 // Fragment lighting through the renderer (runtime/pica/lighting.h, replay/pipeline.cpp; ROADMAP
 // item 136): a draw with lighting on whose stage 0 reads source 1 (the fragment primary colour)
-// is drawn with source 1 the global plus the enabled lights' ambient colours, clamped, alpha 1;
-// the pixels are pinned by hand and equal combiner_run()'s colour. What is not implemented stops
-// by name with its reason in the STOP line, and writes nothing. The setup is g_lightzero's
-// (a quad over a 16x16 RGBA8 target, texcoords 0..1 from the colour attribute, an 8x8 RGBA8
-// texture we wrote, nearest), with lighting on: lights 0 and 1, ambient only.
+// is drawn with source 1 the global plus the enabled lights' ambient colours plus each
+// directional light's diffuse colour times max(L . N, 0), N from the vertex outputs'
+// quaternion, clamped, alpha 1; the pixels are pinned by hand and equal combiner_run()'s colour
+// over lighting_fragment()'s. What is not implemented stops by name with its reason in the STOP
+// line, and writes nothing. The setup is g_lightzero's (a quad over a 16x16 RGBA8 target,
+// texcoords 0..1 from the colour attribute, an 8x8 RGBA8 texture we wrote, nearest), with
+// lighting on: lights 0 and 1, ambient only, towards (0, 0, 1); the quaternion o3, the same at
+// every vertex (c0), so that every fragment has the same normal.
+#include <math.h>
+
 #include <GLES3/gl32.h>
 
 #include "egl.h"
@@ -66,12 +71,16 @@ void setup(pica::Gpu& g, pipeline::Pipeline& p, bool lit) {
     put(g, pica::light_reg(id), 0x0FF3FCFF);
     put(g, pica::light_reg(id) + 3, 0x05A2208D);
     put(g, pica::light_reg(id) + 9, 1);
+    put(g, pica::light_reg(id) + 5, 0x3C00);  // float1.5.10 Z 1.0
   }
+  put(g, 0x1D4, 1);
   const uint32_t code[] = {f1(kMov, o(0), v(0), 0, 0), f1(kMov, o(1), v(1), 0, 0),
-                           f1(kMov, o(2), v(1), 0, 0), kEnd};
+                           f1(kMov, o(2), v(1), 0, 0), f1(kMov, o(3), c(0), 0, 0), kEnd};
   const uint32_t d = desc(kAll);
-  load(g, code, 4, &d, 1);
-  config(g, 0, 0, 3, kMap);
+  load(g, code, 5, &d, 1);
+  uniform(g, 0, 0, 0, 1, 0);  // the quaternion of the normal (0, 0, 1)
+  const uint32_t map[4] = {kMap[0], kMap[1], kMap[2], 0x07060504};
+  config(g, 0, 0, 4, map);
 }
 
 void go(pica::Gpu& g) {
@@ -123,25 +132,45 @@ int main() {
     return ok && all(0x40, 0x50, 0x60, 0x70);
   };
 
-  // A light with a diffuse colour: the light's register, by name and reason.
+  // A positional light with a diffuse colour: the light's register, by name and reason.
   plain();
   {
     pica::Gpu g;
     setup(g, p, true);
     put(g, pica::light_reg(1) + 2, 0x00100000);
+    put(g, pica::light_reg(1) + 9, 0);
     go(g);
-    CHECK(stopped(g, "pica: STOP LIGHT1_DIFFUSE (0x152) frame 0",
-                  "LIGHT1_DIFFUSE (0x152) is not 0: diffuse lighting not implemented"));
+    CHECK(stopped(g, "pica: STOP LIGHT1_CONFIG (0x159) frame 0",
+                  "LIGHT1_CONFIG (0x159) is a positional light with a diffuse colour: not "
+                  "implemented"));
   }
-  // A lookup table enabled.
+  // A lookup table other than D0 enabled (D1).
   plain();
   {
     pica::Gpu g;
     setup(g, p, true);
-    put(g, 0x1C4, 0xFF7EFFFF);
+    put(g, 0x1C4, 0xFF7DFFFF);
     go(g);
     CHECK(stopped(g, "pica: STOP LIGHTING_CONFIG1 (0x1C4) frame 0",
                   "LIGHTING_CONFIG1 (0x1C4) enables a lookup table: not implemented"));
+  }
+  // A diffuse colour while the vertex outputs carry no quaternion (three outputs): the output
+  // map, also when the same stages' program without lights is already in the cache.
+  {
+    targets::Targets tg2(vram);
+    pipeline::Pipeline p2(tg2, vram, fcram);
+    pica::Gpu u;
+    setup(u, p2, true);
+    config(u, 0, 0, 3, kMap);
+    go(u);
+    CHECK(u.status().stop == pica::Stop::kNone && all(45, 0x50, 0x60, 0x70));
+    pica::Gpu g;
+    setup(g, p2, true);
+    config(g, 0, 0, 3, kMap);
+    put(g, pica::light_reg(0) + 2, 0x00100000);
+    go(g);
+    CHECK(line_is(g.status(), "pica: STOP SH_OUTMAP_O0 (0x050) frame 0") &&
+          all(45, 0x50, 0x60, 0x70));
   }
   // Source 2 (the secondary colour): stage 0.
   plain();
@@ -157,31 +186,77 @@ int main() {
   // Drawn. Each case: registers over the setup, the pixel every fragment writes (by hand: the
   // 8-bit colour sums, clamped at 0xFF, times the texel 0x40, 0x50, 0x60 of alpha 0x70, the GL
   // write rounding to nearest), checked also against combiner_run() on the decoded combiner.
+  const float s = sqrtf(0.5f), k = sqrtf(0.9f);
   const struct {
     const char* what;
-    uint32_t regs[6][2];  // {0, 0}: none
+    uint32_t regs[7][2];  // {0, 0}: none
     uint8_t want[4];
+    float q[4];           // the quaternion, c0; all 0: (0, 0, 1, 0)
   } drawn[] = {
       // Two lights 0, 1 (the setup), ambient 0x5A, 0x88, 0x8D each, the global 0: R 0xB4; G
       // 0x110 and B 0x11A saturate. 0xB4 x 0x40 / 0xFF = 45.2; G, B the texel's.
-      {"two lights, G and B saturating", {}, {45, 0x50, 0x60, 0x70}},
+      {"two lights, G and B saturating", {}, {45, 0x50, 0x60, 0x70}, {}},
       // One light (NUM_LIGHTS 0), the global 0x10 each: 0x6A, 0x98, 0x9D; x 0x40, 0x50, 0x60 /
       // 0xFF = 26.6, 47.7, 59.1.
-      {"one light over the global", {{0x1C2, 0}, {0x1C0, 0x01004010}}, {27, 48, 59, 0x70}},
+      {"one light over the global", {{0x1C2, 0}, {0x1C0, 0x01004010}}, {27, 48, 59, 0x70},
+       {}},
       // Three lights in the order 7, 2, 4 (PERMUTATION 0x427), their ambients R 0x20 B 0x10;
       // R 0x10 G 0x30; 0x08 each; light 0 (0x5A, 0x88, 0x8D) not enabled: 0x38, 0x38, 0x18;
       // 14.05, 17.6, 9.04.
       {"three lights by the permutation",
        {{0x1C2, 2}, {0x1D9, 0x427}, {0x1B3, 0x02000010}, {0x163, 0x0100C000},
         {0x183, 0x00802008}},
-       {14, 18, 9, 0x70}},
+       {14, 18, 9, 0x70}, {}},
       // The global ambient alone counts (0x80, 0x40, 0x20; both lights' ambients 0): 32.1,
       // 20.1, 12.05.
       {"the global ambient, lights at 0", {{0x1C0, 0x08010020}, {0x143, 0}, {0x153, 0}},
-       {32, 20, 12, 0x70}},
+       {32, 20, 12, 0x70}, {}},
       // The alpha from source 1 too (stage 0 alpha Modulate(source 1, texture 0)): 1.0 x 0x70.
       {"alpha Modulate(source 1, texture 0)", {{0x0C0, 0x0E310E31}, {0x0C2, 0x00010001}},
-       {45, 0x50, 0x60, 0x70}},
+       {45, 0x50, 0x60, 0x70}, {}},
+      // The diffuse terms, both ambients 0 and the global 0 unless named. Light 0's diffuse
+      // 0x80, 0x40, 0x20 head-on (L = N = (0, 0, 1)): x 0x40, 0x50, 0x60 / 0xFF = 32.1, 20.1,
+      // 12.05.
+      {"diffuse head-on", {{0x143, 0}, {0x153, 0}, {0x142, 0x08010020}}, {32, 20, 12, 0x70},
+       {}},
+      // White from (1, 1, 1) (0x389E each): 1 / sqrt(3) = 0.57735 of 0x40, 0x50, 0x60: 36.95,
+      // 46.19, 55.43.
+      {"diffuse from (1, 1, 1)",
+       {{0x143, 0}, {0x153, 0}, {0x142, 0x0FF3FCFF}, {0x144, 0x389E389E}, {0x145, 0x389E}},
+       {37, 46, 55, 0x70}, {}},
+      // White from behind ((0, 0, -1)): 0, not negative; the global 0x10 each: 4.02, 5.02, 6.02.
+      {"diffuse facing away",
+       {{0x143, 0}, {0x153, 0}, {0x1C0, 0x01004010}, {0x142, 0x0FF3FCFF}, {0x145, 0xBC00}},
+       {4, 5, 6, 0x70}, {}},
+      // Light 0 0xC0, 0x40, 0 and light 1 0x80, 0x40, 0x20, both head-on: R 0x140 clamps to
+      // 0xFF (0x40), G 0x80 (40.2), B 0x20 (12.05).
+      {"two diffuse lights, R clamped",
+       {{0x143, 0}, {0x153, 0}, {0x142, 0x0C010000}, {0x152, 0x08010020}},
+       {0x40, 40, 12, 0x70}, {}},
+      // The global 0x10 each under light 0's 0x80, 0x40, 0x20: 0x90, 0x50, 0x30: 36.1, 25.1,
+      // 18.07.
+      {"diffuse over the global ambient",
+       {{0x143, 0}, {0x153, 0}, {0x1C0, 0x01004010}, {0x142, 0x08010020}},
+       {36, 25, 18, 0x70}, {}},
+      // q = (0, s, 0, s), 90 degrees about y: N = (1, 0, 0) by q v q* (the w terms' sign); white
+      // from (1, 0, 0) (X 0x3C00, Z 0): the texel itself. q* v q would give (-1, 0, 0): black.
+      {"the quaternion's w",
+       {{0x143, 0}, {0x153, 0}, {0x142, 0x0FF3FCFF}, {0x144, 0x3C00}, {0x145, 0}},
+       {0x40, 0x50, 0x60, 0x70},
+       {0, s, 0, s}},
+      // The game's quaternion for n = (0.6, 0, 0.8): (0.3 / k, 0, k, 0), k = sqrt(0.9); white
+      // from (1, 0, 0): 0.6 of 0x40, 0x50, 0x60: 38.4, 48, 57.6.
+      {"the game's quaternion",
+       {{0x143, 0}, {0x153, 0}, {0x142, 0x0FF3FCFF}, {0x144, 0x3C00}, {0x145, 0}},
+       {38, 48, 58, 0x70},
+       {0.3f / k, 0, k, 0}},
+      // Not unit (0, 0, 2, 0): normalized, the head-on case's pixel.
+      {"a quaternion not unit", {{0x143, 0}, {0x153, 0}, {0x142, 0x08010020}},
+       {32, 20, 12, 0x70},
+       {0, 0, 2, 0}},
+      // D0 enabled: specular only, the head-on case's pixel.
+      {"D0 enabled", {{0x143, 0}, {0x153, 0}, {0x142, 0x08010020}, {0x1C4, 0xFF7EFFFF}},
+       {32, 20, 12, 0x70}, {}},
   };
   for (const auto& k : drawn) {
     plain();
@@ -189,14 +264,18 @@ int main() {
     setup(g, p, true);
     for (const auto& r : k.regs)
       if (r[0] != 0) put(g, r[0], r[1]);
+    float q[4] = {k.q[0], k.q[1], k.q[2], k.q[3]};
+    if (q[0] == 0 && q[1] == 0 && q[2] == 0 && q[3] == 0) q[2] = 1;
+    uniform(g, 0, q[0], q[1], q[2], q[3]);
     // The reference: combiner_run() on the decoded combiner, the texel and the vertex colour
     // (texcoords, unread by stage 0), rounded as GL writes it.
     pica::Combiner c;
     CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && c.lit);
     const float texel[3][4] = {{0x40 / 255.0f, 0x50 / 255.0f, 0x60 / 255.0f, 0x70 / 255.0f}};
     const float primary[4] = {0, 0, 0, 1};
-    float ref[4];
-    pica::combiner_run(c, primary, texel, ref);
+    float lit[4], ref[4];
+    pica::lighting_fragment(c.lit_primary, c.lit_light, q, lit);
+    pica::combiner_run(c, primary, texel, ref, lit);
     bool same = true;
     for (uint32_t n = 0; n < 4; ++n) same &= uint8_t(ref[n] * 255.0f + 0.5f) == k.want[n];
     if (!same) printf("%s: combiner_run %f %f %f %f\n", k.what, ref[0], ref[1], ref[2], ref[3]);
