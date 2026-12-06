@@ -315,12 +315,22 @@ uint32_t lighting_setup(const Gpu& g, bool primary, bool secondary, float ambien
 // (the page's local-to-eye reading), not those of q* v q; flips if a draw writes a quaternion
 // with w other than 0 and a reference frame shows its lighting mirrored (the game's program
 // writes w = 0, where the two agree).
-// The fragment's quaternion: "It is unknown how quaternions are interpolated on the PICA200. The
-// architecture suggests that plain linear interpolation is used, but there are also more
-// sophisticated algorithms like Slerp and Nlerp" (same page). ASSUMPTION: each component is
-// interpolated as the other vertex outputs are (GL's perspective-correct interpolation of a
-// varying), then the quaternion is normalized (Nlerp); flips if a reference frame of a large lit
-// triangle shows the brightness Slerp would give instead.
+// The fragment's quaternion: each component is interpolated linearly with perspective
+// correction, as colours and texture coordinates are (GL's interpolation of a varying), then
+// normalized as a 4-vector, "No slerp, no nlerp across the triangle" (ORACLE-NOTE:
+// docs/oracle/fragment-lighting.md §1; the saved page left it open: "It is unknown how
+// quaternions are interpolated on the PICA200", GPU_Fragment Lighting - 3dbrew.html).
+// Before that, per triangle, the note's emulator negates the 2nd and 3rd vertex's quaternion
+// where its 4-component dot product with the 1st vertex's is below 0 (§1, "Azahar states that the
+// hardware does the same, unverified"). The vertex program runs in GL here, which hands no
+// triangle's three vertices to one place before interpolating, so that flip is not done.
+// ASSUMPTION: leaving it out changes no visible pixel of the game's lit draws; flips if a
+// reference frame shows a lit triangle with a wrong band of light across it. The game's program
+// writes q = (n.x / 2s, n.y / 2s, s, 0) with s = sqrt((1 + n.z) / 2) (above), whose dot product
+// between two vertices, (n1.x n2.x + n1.y n2.y) / (4 s1 s2) + s1 s2, is not negative while both
+// eye-space normals have n.z >= 0 (|n1.x n2.x + n1.y n2.y| <= 4 s1^2 s2^2 then), so a sign
+// differs only where a vertex's normal turns away from the eye: at silhouettes. The file list's
+// picture against the reference (build/accept/round-233/) shows no such band.
 void lighting_normal(const float quat[4], float n[3]) {
   const float l = quat[0] * quat[0] + quat[1] * quat[1] + quat[2] * quat[2] + quat[3] * quat[3];
   const float r = l > 0 ? 1.0f / sqrtf(l) : 0.0f;
