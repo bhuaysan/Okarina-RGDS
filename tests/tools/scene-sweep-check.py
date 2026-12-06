@@ -238,6 +238,61 @@ def main():
     check("the base's own entrance: same, never yes", C(4, gend, eb, 0, pend, 361, 361)[2] == "same")
     check("no end state", C(4, gend, os.path.join(cl, "missing"), 0, pend, 361, 529)[2] == "-")
 
+    # --- the base's save dir and meta (item 148): copied, never written; a base without meta is
+    # the village one; a base without a renderer.bin makes rows whose pica column is `-` ---
+    sv = os.path.join(work, "sv")
+    os.makedirs(sv)
+    for n, body in (("save00.bin", b"AA"), ("system.dat", b"BB")):
+        with open(os.path.join(sv, n), "wb") as fh:
+            fh.write(body)
+    dst = os.path.join(work, "sv-dst")
+    mod.copy_save(sv, dst)
+    got = sorted(os.listdir(os.path.join(dst, "savedata")))
+    check("copy_save: a flat dir lands under savedata/", got == ["save00.bin", "system.dat"],
+          str(got))
+    with open(os.path.join(dst, "savedata", "save00.bin"), "ab") as fh:
+        fh.write(b"zz")   # the game writes its copy
+    with open(os.path.join(sv, "save00.bin"), "rb") as fh:
+        check("copy_save: the original is not written", fh.read() == b"AA")
+    dst2 = os.path.join(work, "sv-dst2")
+    mod.copy_save(dst, dst2)   # a dir that has savedata/ already
+    check("copy_save: a dir with savedata/ is copied from it",
+          sorted(os.listdir(os.path.join(dst2, "savedata"))) == ["save00.bin", "system.dat"])
+    emp = os.path.join(work, "sv-empty")
+    os.makedirs(emp)
+    for src, what in ((os.path.join(work, "nope"), "a missing dir"), (emp, "an empty dir")):
+        try:
+            mod.copy_save(src, os.path.join(work, "sv-dst3"))
+            check("copy_save refuses " + what, False)
+        except SystemExit:
+            check("copy_save refuses " + what, not os.path.exists(os.path.join(work, "sv-dst3")))
+    wm = os.path.join(work, "meta-work")
+    os.makedirs(wm)
+    check("a base without base.meta is the village base", mod.read_meta(wm) ==
+          {"save": "", "input": "docs/input/village.input", "frame": "16200", "pica": "ok"})
+    meta = {"save": "/x/y", "input": "docs/input/a.input", "frame": "1700",
+            "pica": "pica: STOP FOO frame 5"}
+    mod.write_meta(wm, meta)
+    check("base.meta round trip", mod.read_meta(wm) == meta)
+    with open(os.path.join(wm, "base.meta"), "a") as fh:
+        fh.write("frame\tabc\n")
+    try:
+        mod.read_meta(wm)
+        check("a non-numeric frame in base.meta refused", False)
+    except SystemExit:
+        check("a non-numeric frame in base.meta refused", True)
+    wr = os.path.join(work, "report-work")
+    os.makedirs(wr)
+    with open(os.path.join(wr, "sweep.tsv"), "w") as fh:
+        fh.write("1\t10\tEND\t-\tyes\n2\t20\tEND\t-\tyes\n3\t30\tguest: STOP x frame 9\t-\tyes\n")
+    code, out, err = tool("report", wr)
+    check("report: a guest-only row without a pica replay is no stop", code == 0 and
+          out.splitlines()[-1] == "summary scenes 3 loaded 3 lost 0 with-stop 1", out + err)
+    code, out, err = tool("base", wr, "--frame", "0")
+    check("base: a frame of 0 refused", code == 2, err)
+    code, out, err = tool("base", wr, "--bogus", "1")
+    check("base: an unknown option refused", code == 2, err)
+
     for f in fails:
         print("FAIL: " + f)
     print("SCENE SWEEP CHECK: %s %d cases" % ("FAIL" if fails else "PASS", cases))
