@@ -241,6 +241,8 @@ int main() {
         {kL5 + 5, 0x00013C00, kL5 + 5, kUnlisted},             // Z bit 16
         {0x1D4, 0, 0x1D4, kUnlisted},                          // 0x1D4 other than 1
         {0x1D4, 3, 0x1D4, kUnlisted},
+        {0x1D4, 0x101, 0x1D4, kUnlisted},                      // 1 in bits 0-1, bit 8 set
+        {kL5 + 5, 0x80003C00, kL5 + 5, kUnlisted},             // Z bit 31
         {0x1C4, kConfig1 & ~(1u << 16), pica::kNumRegs, kPrimary},  // D0 enabled
         {0x1C4, kConfig1 & ~(1u << 17), 0x1C4, kLut},               // D1 enabled
         {kL5 + 9, 3, kL5 + 9, kTwoSided},
@@ -303,6 +305,38 @@ int main() {
     set(g, kL2 + 2, 0);  // light 2 without a diffuse colour: light 5 first, then the end
     CHECK(pica::combiner_config(g, &c) == pica::kNumRegs);
     CHECK(vec(c.lit_light[0], r3, r3, r3) && c.lit_light[1][3] == 1 && c.lit_light[3][3] == 0);
+  }
+  // A direction along one axis other than Z is not the zero vector: Y alone (0, 1, 0), X alone
+  // (1, 0, 0), each with Z 0. And the permutation's order, not the IDs': PERMUTATION 0x25 hands
+  // on light 5 first, then light 2.
+  {
+    const uint32_t axis[2][2] = {{0x3C000000, 1}, {0x00003C00, 0}};  // XY, the axis set
+    for (const auto& a : axis) {
+      pica::Gpu g;
+      base(g);
+      set(g, kL5 + 2, 0x01004010);
+      set(g, kL5 + 4, a[0]);
+      set(g, kL5 + 5, 0);
+      pica::Combiner c;
+      const uint32_t got = pica::combiner_config(g, &c);
+      if (got != pica::kNumRegs)
+        printf("axis %u: 0x%03X %s\n", a[1], got, c.stop_why ? c.stop_why : "-");
+      CHECK(got == pica::kNumRegs && c.lit);
+      CHECK(vec(c.lit_light[0], a[1] == 0, a[1] == 1, 0) && c.lit_light[1][3] == 1);
+    }
+    pica::Gpu g;
+    base(g);
+    set(g, 0x1D9, 0x25);
+    set(g, kL5 + 2, 0x08010020);
+    set(g, kL5 + 4, 0x3C000000);  // light 5 towards (0, 1, 0)
+    set(g, kL5 + 5, 0);
+    set(g, kL2 + 2, 0x0FF00000);  // light 2 towards (0, 0, 1), the base's
+    pica::Combiner c;
+    CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && c.lit);
+    CHECK(vec(c.lit_light[0], 0, 1, 0) &&
+          vec(c.lit_light[1], 0x80 / 255.0f, 0x40 / 255.0f, 0x20 / 255.0f));
+    CHECK(vec(c.lit_light[2], 0, 0, 1) && vec(c.lit_light[3], 1, 0, 0) &&
+          c.lit_light[5][3] == 0);
   }
   // The normal (lighting_normal()): the quaternion normalized, (0, 0, 1) rotated by q v q*.
   {
