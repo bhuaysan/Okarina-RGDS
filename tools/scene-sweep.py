@@ -53,9 +53,19 @@ save block (AGE, TIME and NIGHT below: child 1, adult 0; day 0x8000, night 0, or
 age also in the play state's AGE_NEXT, which the scene change copies into AGE), so
 the scene loads the setup of that variant; the base's own value stands for an option left out,
 and a base whose save block would make the game ignore them is refused. Since item 149 a row has
-two more columns:
+three more columns:
   ...  variant(`<age>/<time> setup <n>`: what the run asked for and the setup index it should
-       give)  seen(`setup=<n> age=<a> time=0x<t>` read from the end state, or `-`)
+       give)  seen(`setup=<n> age=<a> time=0x<t>` read from the end state, or `-`)  setup(<n>)
+The scene column is the scene the game loads: the scene byte of ENTRANCES[entrance + setup]
+(site 0x00448F28 adds the setup index to the entrance number; 0/1 child day/night, 2/3 adult
+day/night, SAVE + 0x14E8, the `seen` setup), not that of ENTRANCES[entrance]. The setup column is
+the one used for it: the end state's (the game's own rule wins where it overrides the variant's,
+e.g. scene 81 for a child, 0x0044873C), else the variant's (or the base's) expected one; `?` is a
+scene past the table. `--only S` selects by that same scene, computed with the expected setup
+(the base's, or the variant's): the first entrance whose ENTRANCES[e + setup] is S (every such one
+with --every); a run whose end state shows another setup still gets the scene it loaded in the
+row. `report` still reads the 5- and 7-column rows of before (the scene column of those is from the
+entrance alone).
 `report` groups the rows by STOP line, then counts per variant the rows whose end state holds the
 expected setup and lists the others (`report` still reads a 5-column sweep.tsv of before).
 Nothing here writes outside <work>; the ROM range is ROM (as tools/state-same.sh) and the
@@ -174,12 +184,23 @@ def entrance_table(elf):
     return [(i, struct.unpack("<b", elf.read(ENTRANCES + 4 * i, 1))[0]) for i in range(n)]
 
 
-def first_entrances(elf):
-    """{scene: (first entrance, count)} for the scenes the scene table has."""
+def loaded_scene(table, entrance, setup):
+    """The scene the game loads for the entrance number `entrance` with the setup index `setup`:
+    the scene byte of ENTRANCES[entrance + setup] (site 0x00448F28: the save word 0 plus the setup
+    index, then the same load as the table's other site); None past the table."""
+    i = entrance + setup
+    return table[i][1] if 0 <= i < len(table) else None
+
+
+def first_entrances(elf, setup=0):
+    """{scene: (first entrance, count)} for the scenes the scene table has, the scene of an
+    entrance e being the one the game loads for it with `setup` (loaded_scene)."""
     scenes = (SCENES_END - SCENES) // SCENE_SIZE
     out = {}
-    for e, s in entrance_table(elf):
-        if 0 <= s < scenes:
+    table = entrance_table(elf)
+    for e, _ in table:
+        s = loaded_scene(table, e, setup)
+        if s is not None and 0 <= s < scenes:
             first, n = out.get(s, (e, 0))
             out[s] = (first, n + 1)
     return out
@@ -298,15 +319,20 @@ def variant_writes(play, variant):
     return out
 
 
-def variant_label(blob, variant):
-    """`<age>/<time> setup <n>`: the variant and the setup index the init should pick for it
-    (0x004486F4-0x0044871C), with the base state's own AGE / TIME where the variant names none."""
+def variant_setup(blob, variant):
+    """(age word, TIME, setup index) the init should pick for the variant (0x004486F4-0x0044871C),
+    with the base state's own AGE / TIME where the variant names none."""
     a, t = variant
     age = a if a is not None else struct.unpack("<I", peek_blob(blob, SAVE + AGE, 4))[0]
     tm = t if t is not None else struct.unpack("<H", peek_blob(blob, SAVE + TIME, 2))[0]
+    return age, tm, (0 if age else 2) + is_night(tm)
+
+
+def variant_label(blob, variant):
+    """`<age>/<time> setup <n>`: the variant and the setup index the init should pick for it."""
+    age, tm, setup = variant_setup(blob, variant)
     name = lambda d, v: next((k for k, x in d.items() if x == v), "0x%04x" % v)
-    return "%s/%s setup %d" % ("child" if age else "adult", name(TIMES, tm),
-                               (0 if age else 2) + is_night(tm))
+    return "%s/%s setup %d" % ("child" if age else "adult", name(TIMES, tm), setup)
 
 
 def variant_blockers(blob):
@@ -510,17 +536,28 @@ def classify(code, glog, end_bin, pcode, plog, entrance, base_entrance):
     return g, p, loaded
 
 
-def one_scene(build, rom, work, play, scene, entrance, frames, base_entrance, meta):
+def one_scene(build, rom, work, play, entrance, frames, base_entrance, meta):
     """One run's row (a tuple of strings); its files under <work>/e<entrance>/, the recording
     removed once replayed. Any failure of the run itself becomes the row's guest column."""
     try:
-        return run_one(build, rom, work, play, scene, entrance, frames, base_entrance, meta)
+        return run_one(build, rom, work, play, entrance, frames, base_entrance, meta)
     except BaseException as e:   # die() is SystemExit; a pool worker must still give a row
-        return ("%d" % scene, "%d" % entrance, "sweep error: %s" % (e,), "-", "-",
-                meta["label"], "-")
+        return row_of(meta, entrance, "sweep error: %s" % (e,), "-", "-", "-")
 
 
-def run_one(build, rom, work, play, scene, entrance, frames, base_entrance, meta):
+def row_of(meta, entrance, g, p, loaded, seen):
+    """A row's strings. The setup is the one the end state holds (`seen`, what the game used for
+    the load, where its own rule overrides the variant's, e.g. scene 81 for a child at 0x0044873C),
+    else the one the variant asks for (meta["setup"]); the scene is the scene byte of
+    ENTRANCES[entrance + setup] (loaded_scene), `?` past the table."""
+    m = re.search(r"setup=(\d+)", seen)
+    setup = int(m.group(1)) if m else meta["setup"]
+    scene = loaded_scene(meta["table"], entrance, setup)
+    return ("?" if scene is None else "%d" % scene, "%d" % entrance, g, p, loaded, meta["label"],
+            seen, "%d" % setup)
+
+
+def run_one(build, rom, work, play, entrance, frames, base_entrance, meta):
     d = os.path.join(work, "e%04d" % entrance)
     shutil.rmtree(d, ignore_errors=True)
     os.makedirs(d)
@@ -555,7 +592,7 @@ def run_one(build, rom, work, play, scene, entrance, frames, base_entrance, meta
                             base_entrance)
     seen = end_seen(os.path.join(d, "end.state", "guest.bin"))
     shutil.rmtree(os.path.join(d, "end.state"), ignore_errors=True)
-    return ("%d" % scene, "%d" % entrance, g, p, loaded, meta["label"], seen)
+    return row_of(meta, entrance, g, p, loaded, seen)
 
 
 def end_seen(end_bin):
@@ -585,21 +622,24 @@ def cmd_run(work, frames, only, jobs, every, variant=(None, None)):
         die("the base state has %d play-state candidates, want 1" % len(plays))
     if variant != (None, None) and variant_blockers(base):
         die("the base state would ignore --age/--time: " + "; ".join(variant_blockers(base)))
-    meta = dict(meta, variant=variant, label=variant_label(base, variant))
+    setup = variant_setup(base, variant)[2]
     elf = Elf(os.path.join(build, "import/code.elf"))
-    firsts = first_entrances(elf)
+    table = entrance_table(elf)
+    meta = dict(meta, variant=variant, label=variant_label(base, variant), setup=setup,
+                table=table)
+    firsts = first_entrances(elf, setup)
     scenes = sorted(firsts) if only is None else sorted(set(only))
     for s in scenes:
         if s not in firsts:
             die("scene %d has no entrance" % s)
     if every:   # every entrance of those scenes, not only the first
-        units = [(s, e) for e, s in entrance_table(elf) if s in scenes]
+        units = [e for e, _ in table if loaded_scene(table, e, setup) in scenes]
     else:
-        units = [(s, firsts[s][0]) for s in scenes]
+        units = [firsts[s][0] for s in scenes]
     out = os.path.join(work, "sweep.tsv")
     with open(out + ".part", "w") as part:   # each row as it comes, kept if the sweep is cut
         def unit(u):
-            r = one_scene(build, rom, work, plays[0], u[0], u[1], frames, base_entrance, meta)
+            r = one_scene(build, rom, work, plays[0], u, frames, base_entrance, meta)
             part.write("\t".join(r) + "\n")
             part.flush()
             return r

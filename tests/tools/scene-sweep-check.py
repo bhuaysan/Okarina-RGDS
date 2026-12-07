@@ -15,7 +15,8 @@ rows; `classify` (imported) must read a row as END / END / yes only on each part
 `patch` must refuse to overwrite its source or a dir that is not a state; `patch --age/--time` must
 write AGE, AGE_NEXT, TIME and NIGHT with the values of each option (NIGHT by the day range's
 edges) and nothing else, and refuse a bad option value; `variant_label`/`variant_blockers` and the
-report's variant line read the 7-column rows, a 5-column row still reads. SCENE_SWEEP names the tool (default tools/scene-sweep.py), for the revert experiments.
+report's variant line read the 7-column rows, a 5-column row still reads; a row's scene is the scene byte of
+ENTRANCES[entrance + setup] (the end state's setup, else the expected one) and `first_entrances` takes it too. SCENE_SWEEP names the tool (default tools/scene-sweep.py), for the revert experiments.
 Last line: `SCENE SWEEP CHECK: PASS <n> cases` or FAIL.
 """
 import importlib.util
@@ -383,6 +384,40 @@ def main():
           in out.splitlines(), out + err)
     check("report: a 5-column row still read", out.splitlines()[-1] ==
           "summary scenes 4 loaded 3 lost 1 with-stop 0", out)
+
+    # --- the scene column (item 149): the scene the game loads, ENTRANCES[entrance + setup]
+    # (site 0x00448F28), not ENTRANCES[entrance]; scene = 10 + index for the first 12 entries ---
+    e2 = [bytes([10 + i, 0, 0, 0]) for i in range(12)]
+    e2 += [bytes([111, 0, 0, 0])] * (1585 - len(e2))
+    elf2 = os.path.join(work, "setup.elf")
+    make_elf(elf2, pools, e2)
+    table = mod.entrance_table(mod.Elf(elf2))
+    meta = {"setup": 3, "table": table, "label": "adult/night setup 3"}
+    ro = getattr(mod, "row_of", None)
+    ls = getattr(mod, "loaded_scene", None)
+    check("loaded_scene adds the setup to the entrance", ls is not None and
+          ls(table, 5, 3) == 18 and ls(table, 5, 0) == 15 and ls(table, 1583, 3) is None)
+    row = ro(meta, 5, "END", "END", "yes", "-") if ro else None
+    check("row: no end state, the expected setup picks the scene", row == (
+        "18", "5", "END", "END", "yes", "adult/night setup 3", "-", "3"), str(row))
+    row = ro(meta, 5, "END", "END", "yes", "setup=1 age=1 time=0x8000") if ro else None
+    check("row: the end state's setup wins (the game's own rule)", row == (
+        "16", "5", "END", "END", "yes", "adult/night setup 3", "setup=1 age=1 time=0x8000", "1"),
+        str(row))
+    row = ro({**meta, "setup": 0}, 5, "END", "END", "yes", "-") if ro else None
+    check("row: setup 0 reads the entrance's own scene", row is not None and row[0] == "15" and
+          row[-1] == "0", str(row))
+    row = ro(meta, 1583, "sweep error: x", "-", "-", "-") if ro else None
+    check("row: past the table the scene is ?", row is not None and row[0] == "?" and
+          row[-1] == "3", str(row))
+    fe = mod.first_entrances(mod.Elf(elf2), 3) if ls else None
+    check("first_entrances with a setup: the scene is the loaded one", fe is not None and
+          fe.get(13) == (0, 1) and fe.get(10) is None and fe.get(21) == (8, 1) and
+          fe.get(111) is None, str(fe))
+    vs = getattr(mod, "variant_setup", None)
+    check("variant_setup: the setup the variant should give", vs is not None and
+          vs(blob_of(st), (1, 0x8000))[2] == 0 and vs(blob_of(st), (1, 0))[2] == 1 and
+          vs(blob_of(st), (0, 0x8000))[2] == 2 and vs(blob_of(st), (0, 0))[2] == 3)
 
     for f in fails:
         print("FAIL: " + f)
