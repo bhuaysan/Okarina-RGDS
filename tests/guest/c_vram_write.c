@@ -1,4 +1,5 @@
 // expect-stop: (guest code), address 0x1f000400, lr 0x
+// expect-pc-in: test_main
 #include "guest_test.h"
 
 // Round 054: the game may read VRAM and never write it - its exheader maps it read-only

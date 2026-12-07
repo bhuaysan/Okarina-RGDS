@@ -1,4 +1,5 @@
 // expect-stop: (guest code), address 0x00000010, lr 0x
+// expect-pc-in: test_main
 #include "guest_test.h"
 
 // Round 239 (item 134): the game's scenes 7, 68, 87 and 101-111 end by a read through null

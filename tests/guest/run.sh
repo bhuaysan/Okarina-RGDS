@@ -405,10 +405,16 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
       want=$(sed -n '1s|^// expect-stop: ||p' "$src")
       grc=$(cat "$FIX/guest-$tname.rc" 2>/dev/null || echo missing)
       stopline=$(grep -a '^guest: STOP ' "$FIX/guest-$tname.txt" | head -n 1)
+      # Falsify round 239: a line "// expect-pc-in: <function>" names the function the faulting
+      # instruction is in; the line's pc must lie inside it (tests/guest/pc-in-symbol.py), so a
+      # pc that is lr or another guest address is refused.
+      pcin=$(sed -n 's|^// expect-pc-in: ||p' "$src" | head -n 1)
+      linepc=$(printf '%s\n' "$stopline" | sed -n 's|^guest: STOP data abort at pc 0x\([0-9a-f]\{8\}\) .*|\1|p')
       if [ "$grc" -eq 139 ] && grep -aq '^debug: VRAM read$' "$FIX/guest-$tname.txt" &&
          [ "$(grep -ac '^guest: STOP ' "$FIX/guest-$tname.txt")" -eq 1 ] &&
          printf '%s\n' "$stopline" | grep -aq "$abort_re" &&
          { [ -z "$want" ] || printf '%s\n' "$stopline" | grep -aqF -- "$want"; } &&
+         { [ -z "$pcin" ] || python3 -I tests/guest/pc-in-symbol.py "$FIX/guest/$tname.elf" "$pcin" "${linepc:-0}"; } &&
          ! grep -aq '^debug: PASS\|^debug: FAIL' "$FIX/guest-$tname.txt"; then
         echo "ok:   guest program $tname is killed as it must be, after its data abort line"
       else
@@ -681,7 +687,10 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
     set -e
     if grep -qx 'pica-live: command exit 139' "$LV/fault.txt" &&
        [ "$(grep -a '^debug: \|^svc' "$LV/fault.txt" | sed 's/^\(svc 0x..\) .*/\1/' | tr '\n' '|')" = "debug: VRAM read|svc: the last 1 of 1 calls (kept in memory with --boundary):|svc 0x3d|" ] &&
-       [ "$(ring "$LV/fault.txt")" = "$(grep -a '^svc 0x' "$FIX/guest-c_vram_write.txt")" ]; then
+       [ "$(ring "$LV/fault.txt")" = "$(grep -a '^svc 0x' "$FIX/guest-c_vram_write.txt")" ] &&
+       grep -a '^guest: STOP \|^svc: the last ' "$LV/fault.txt" | head -n 1 |
+         grep -aq '^guest: STOP data abort at pc 0x[0-9a-f]\{8\} (guest code), address 0x1f000400, '; then
+      # Falsify round 239: the data abort line comes first, then the kept svc lines (C3).
       echo "ok:   a guest that dies by SIGSEGV with --boundary writes its kept svc lines first (exit 139 kept)"
     else
       echo "FAIL: a SIGSEGV with --boundary did not write the kept svc lines:"; grep -a '^debug\|^svc\|^pica-live\|^guest' "$LV/fault.txt" | tail -5; fail=1
@@ -763,7 +772,13 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
         *) [ -n "$epid" ] && kill -s "$s" "$epid" 2>/dev/null || true ;;
       esac
       endless_end "d$s"
+      # Falsify round 239: a sent signal (si_code <= 0) is no data abort and has no such line.
+      # Not checked for SIGSEGV: the capture's write tracking (always on with --boundary) takes
+      # the sent SIGSEGV for a fault not its own, puts on_fatal back and returns, so the signal is
+      # lost; the run then ends at its next write to a tracked page, which on_fatal names as a
+      # data abort ("address 0x14000000"), exit 139: round 239's C3 fails there (its verdict).
       if [ "$(cat "$LV/d$s.rc" 2>/dev/null)" = "$want" ] &&
+         { [ "$s" = SEGV ] || ! grep -aq '^guest: STOP data abort' "$LV/d$s.txt"; } &&
          grep -aqx 'svc: the last 64 of [0-9]* calls (kept in memory with --boundary):' "$LV/d$s.txt" &&
          [ "$(ring "$LV/d$s.txt" | wc -l)" -eq 64 ]; then
         echo "ok:   a guest sent SIG$s with --boundary writes its 64 kept svc lines (exit $want kept)"
@@ -822,6 +837,25 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
         echo "FAIL: a kernel-sent SIG$s with --boundary (sent: $gsent, alive 1 s after: $galive, exit $(cat "$LV/g$s.rc" 2>/dev/null), want $want):"; cat "$LV/g$s.send"; grep -a '^guest\|^svc:\|^pica-live' "$LV/g$s.txt" | tail -4; fail=1
       fi
     done
+    # (h) Falsify round 239: a real SIGBUS, in host code. The boundary file shrunk to 0 bytes
+    # under a running guest: its next access to the mapping faults (SIGBUS, docs/reference
+    # mmap(2): "access to a portion of the buffer that does not correspond to the file"), and
+    # on_fatal names it "(host code) ... (SIGBUS)" before the signal ends the guest (135).
+    # pica-live maps the same file and dies by its own SIGBUS first (no core file: ulimit -c 0);
+    # so the guest's exit is waited for, not the reader's.
+    rm -rf "$LV/hB" "$LV/hB.rc" "$LV/hB.txt" "$LV/hB.done"; mkdir -p "$LV/hBs"
+    (ulimit -c 0; "$BUILD/pica-live" "$ALV/hB.bin" "$LV/hB" 2000 -- sh -c 'sh tools/run-guest.sh "$@"; echo $? >"$0"' "$LV/hB.rc" "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$LV/hBs" --frames 999999 --boundary "$ALV/hB.bin" >"$LV/hB.txt" 2>&1; echo end >"$LV/hB.done") 2>/dev/null &
+    live_ready hB
+    truncate -s 0 "$ALV/hB.bin"
+    i=0; while [ ! -s "$LV/hB.rc" ] && [ "$i" -lt 200 ]; do sleep 0.2; i=$((i + 1)); done
+    if [ "$(cat "$LV/hB.rc" 2>/dev/null)" = 135 ] &&
+       [ "$(grep -ac '^guest: STOP ' "$LV/hB.txt")" -eq 1 ] &&
+       grep -aq '^guest: STOP data abort at pc 0x[0-9a-f]\{8\} (host code), address 0x[0-9a-f]\{8\}, lr 0x[0-9a-f]\{8\}, thread slot -\{0,1\}[0-9]* (SIGBUS)$' "$LV/hB.txt"; then
+      echo "ok:   a SIGBUS in host code (the boundary file shrunk under the guest) is named as a data abort (exit 135 kept)"
+    else
+      echo "FAIL: a SIGBUS from the shrunk boundary file (exit $(cat "$LV/hB.rc" 2>/dev/null), want 135 and one '(host code) ... (SIGBUS)' data abort line):"; grep -a '^guest: STOP\|^pica-live' "$LV/hB.txt" | tail -3; fail=1
+      pkill -KILL -f "^qemu-arm .*--boundary $ALV/hB.bin" || true
+    fi
     # (3) The app's stop request wakes the guest waiting on a full ring: after 2 frames the reader
     # waits until the guest has published 5 (the ring is full) and waits, then asks; the guest
     # ends with exit 5 and its line, and no wait on either side timed out. Its --capture of the
