@@ -31,6 +31,12 @@ constexpr uint32_t kLeverDraw = 1;
 // (renderer_levers); pica-replay sets it with PICA_REPLAY_HUD=1, for recordings made with
 // --lever 8. Default off: the owner decides the default after his look on the RG DS.
 constexpr uint32_t kLeverHud = 1u << 4;
+// Bit 5: each draw's vertex and fragment shader linked into one program, drawn with
+// glUseProgram, instead of two separable programs in a program pipeline object (fshader.h
+// Program::linked; docs/spikes/S33-mali-draw-floor-bench.md: on the RG DS a draw's call 40-41 us
+// with the pipeline object, 21-23 us with a linked program). pica-replay sets it with
+// PICA_REPLAY_LINKED=1. Default off: main's path.
+constexpr uint32_t kLeverLinked = 1u << 5;
 // The bits of the app's --ei lever mask that are the renderer's, not the guest's.
 constexpr uint32_t kRendererLevers = kLeverDraw | kLeverHud;
 // The renderer's levers of the app's mask `lever`: bit 0 as given, bit 4 only when the top is
@@ -146,7 +152,8 @@ class Pipeline final : public pica::Renderer {
   // Round 152: the next draw sends all of its fixed-function state again (state_ below). Call it
   // when GL state was changed by anyone but this class and Targets' passes: the replay does at
   // the start of each frame record, after the app's present.
-  void forget_gl_state() { have_ = 0; }
+  // Under kLeverLinked also the program in use (used_): the app's present installs its own.
+  void forget_gl_state() { have_ = 0, used_ = 0; }
 
   // Repeats: a draw of the main path is held - its GL
   // state set, its draw call not yet made - and each following draw that repeats it adds only
@@ -192,6 +199,17 @@ class Pipeline final : public pica::Renderer {
   };
   State state_ = {};
   uint32_t have_ = 0, restores_seen_ = 0;
+  // Under kLeverLinked: the linked program this class put in use last (0: not known), so that a
+  // draw calls glUseProgram only when its program changes. Targets' passes put back the program
+  // they found in use (targets.cpp restore(): GL_CURRENT_PROGRAM), so only forget_gl_state()
+  // makes it unknown.
+  uint32_t used_ = 0;
+  void use(uint32_t program);
+  // Puts `p` in use: its linked program under kLeverLinked, else its pipeline (with no program in
+  // use: "If no current program object has been established by glUseProgram, the program
+  // objects used for each stage ... are taken from the bound program pipeline object",
+  // glBindProgramPipeline - Khronos (OpenGL ES 3).html; targets.cpp's passes leave theirs).
+  void bind(const fshader::Program& p);
   void draw_state(const pica::Draw& d);  // all but the blend's (pipeline.cpp)
   void depth_mask(bool on);
   // Repeats (above): the held draw - its register file, draw, program hash, fog table
@@ -208,7 +226,7 @@ class Pipeline final : public pica::Renderer {
     uint32_t fog_table[pica::kFogEntries];
     uint32_t restores;
     uint32_t mode, last, count, index_at, changed;
-    uint32_t pipeline, variant;
+    uint32_t pipeline, variant;  // Program::id()s: pipelines, or linked programs (kLeverLinked)
     float squash[2];  // the 2D squash sent with it (kLeverHud), else (0, 0)
     uint32_t width, height;  // its colour buffer's size (FRAMEBUFFER_DIM)
     bool top;         // drawn into a top-size buffer under the squash (kLeverHud)
@@ -219,7 +237,9 @@ class Pipeline final : public pica::Renderer {
   bool held_failed_ = false;
   uint32_t ubo_ = 0, ubo_end_ = 0, ubo_align_ = 0, ubo_slots_ = 0;
   uint64_t joined_ = 0, instanced_calls_ = 0;
-  // The instanced variant of each pipeline made so far (make_variant()), and its vertex program.
+  // The instanced variant of each pipeline made so far (make_variant()), and its vertex program;
+  // under kLeverLinked of each linked program (`of`, Program::id()), the variant's linked
+  // program in `pipeline` and `vertex` both.
   struct Variant {
     uint32_t of, pipeline, vertex;
   };
@@ -262,6 +282,8 @@ class Pipeline final : public pica::Renderer {
     kUFogLut, kUAlphaRef, kUTagValue, kUTagMap, kUBuffer, kUSquash, kULit, kULight,
     kUSpec, kULutD0, kUniforms
   };
+  // Under kLeverLinked a record is a linked program's, of both stages' uniforms: each pair has its
+  // own (its own GL program name), and a variant gets the held program's values (make_variant).
   struct Sent {
     uint32_t program;  // round 126: the separate program it records (glProgramUniform)
     int32_t loc[kUniforms];

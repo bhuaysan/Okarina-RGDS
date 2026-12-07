@@ -137,6 +137,21 @@ void Pipeline::set(Sent& s, Uniform u, const void* value) {
   }
 }
 
+void Pipeline::use(uint32_t program) {
+  if (used_ == program) return;
+  glUseProgram(program);
+  used_ = program;
+}
+
+void Pipeline::bind(const fshader::Program& p) {
+  if (p.linked != 0) {
+    use(p.linked);
+    return;
+  }
+  glUseProgram(0);
+  glBindProgramPipeline(p.pipeline);
+}
+
 Pipeline::~Pipeline() {
   targets_.watch(nullptr);
   for (uint32_t i = 0; i < sent_cap_; ++i) {
@@ -608,8 +623,9 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   }
   fshader::Program program;
   const char* units_text = units != 0 ? text_ : nullptr;
+  const bool linked = (levers & kLeverLinked) != 0;
   *stop = programs_.get(c, v, shader, units_text, &program, f.alpha_func, pica::kCountNone,
-                        &shaders_);
+                        &shaders_, linked);
   if (*stop != pica::kNumRegs) return false;
   // The uniforms of the draw's program, and of the count's: the values vshader::set_uniforms,
   // fshader::set_uniforms, textures::set_uniforms and fshader::set_fog_uniforms set, through
@@ -617,18 +633,18 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   // a pipeline of two separate programs (fshader.h), each with its own record, the vertex one's
   // shared by every pipeline of that vertex shader. glUseProgram(0): a program in use would
   // override the pipeline (glBindProgramPipeline - Khronos (OpenGL ES 3).html), and targets.cpp's
-  // own passes leave theirs in use.
+  // own passes leave theirs in use. Under kLeverLinked one linked program, one record for both
+  // stages (bind(), Sent).
   auto uniforms = [&](const fshader::Program& p) {
-    glUseProgram(0);
-    glBindProgramPipeline(p.pipeline);
-    Sent& vs = sent(p.vertex);
+    bind(p);
+    Sent& vs = sent(linked ? p.linked : p.vertex);
     const GLint bools = GLint(v.bools);
     const float depth[2] = {d.depth_scale, d.depth_offset};
     set(vs, kUC, &v.c[0][0]);
     set(vs, kUB, &bools);
     set(vs, kUDepth, depth);
     if (hud_on) set(vs, kUSquash, squash);
-    Sent& s = sent(p.fragment);
+    Sent& s = sent(linked ? p.linked : p.fragment);
     set(s, kUConst, &c.constant[0][0]);
     set(s, kUBuffer, c.buffer_colour);  // round 145: none where no stage reads the buffer
     if (c.lit) {  // lighting on (lighting.h); each only where the program declares it
@@ -695,7 +711,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     if (zero) {
       fshader::Program counter;
       *stop = programs_.get(c, v, shader, units_text, &counter, f.alpha_func,
-                            pica::kCountFactorNonZero, &shaders_);
+                            pica::kCountFactorNonZero, &shaders_, linked);
       if (*stop != pica::kNumRegs) return false;
       uniforms(counter);
     }
@@ -716,7 +732,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     if (any != 0) return refuse(c.unknown_reg, "with lighting off reaches a colour", stop);
     *stop = pica::kNumRegs;
     if (!zero) return true;
-    glBindProgramPipeline(program.pipeline);
+    bind(program);
   }
   // The blend (card 075, A154): the equations and the function values as GL's of the same
   // names, RGB and alpha apart, BLEND_COLOR as GL's constant; never on the record (attachment 1).
@@ -767,7 +783,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     const UnknownAlpha& u = unknown_[same];
     fshader::Program counter;
     *stop = programs_.get(c, v, shader, units_text, &counter, f.alpha_func, pica::kCountTagged,
-                          &shaders_);
+                          &shaders_, linked);
     if (*stop != pica::kNumRegs) return false;
     glCopyImageSubData(u.tag, GL_TEXTURE_2D, 0, 0, 0, 0, u.copy, GL_TEXTURE_2D, 0, 0, 0, 0,
                        GLsizei(u.gw), GLsizei(u.gh), 1);
@@ -775,7 +791,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     glActiveTexture(GL_TEXTURE3);
     glBindTexture(GL_TEXTURE_2D, u.copy);
     const GLint tag_unit = 3;
-    set(sent(counter.fragment), kUTagMap, &tag_unit);
+    set(sent(linked ? counter.linked : counter.fragment), kUTagMap, &tag_unit);
     const bool none[4] = {false, false, false, false};
     colour_mask(none);
     depth_mask(false);
@@ -794,7 +810,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     *stop = 0x111;
     if (glGetError() != GL_NO_ERROR) return false;
     if (any != 0) return refuse(0x101, kReads, stop);
-    glBindProgramPipeline(program.pipeline);
+    bind(program);
   }
   depth_mask(d.depth_write);
   colour_mask(mask);
@@ -812,7 +828,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     state_.mask1 = mask1;
     have_ |= kHaveMask1;
   }
-  const uint32_t changed = profile::on ? count_changes(d, program.pipeline, units, tag) : 0;
+  const uint32_t changed = profile::on ? count_changes(d, program.id(), units, tag) : 0;
   *stop = 0x111;
   // Repeats (pipeline.h): held instead of drawn, when a repeat could be added to it. Not a
   // top 2D draw under the squash (classified): its squash is its own, from its own vertices
@@ -840,7 +856,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     if (!reads_own && hold(gpu, d)) {
       Held& h = *held_;
       h.mode = mode, h.last = last, h.count = d.count, h.index_at = index_at_;
-      h.changed = changed, h.pipeline = program.pipeline;
+      h.changed = changed, h.pipeline = program.id();
       h.fog = fog.on;
       if (fog.on) memcpy(h.fog_table, gpu.fog_table(), sizeof h.fog_table);
       memcpy(h.squash, squash, sizeof h.squash);
@@ -975,6 +991,7 @@ bool Pipeline::repeats(const pica::Gpu& gpu, const pica::Draw& d) const {
 
 bool Pipeline::make_variant(const pica::Gpu& gpu) {
   Held& h = *held_;
+  const bool linked = (levers & kLeverLinked) != 0;
   const Variant* made = nullptr;
   for (uint32_t i = 0; i < nvariants_ && made == nullptr; ++i)
     if (variants_[i].of == h.pipeline) made = &variants_[i];
@@ -995,7 +1012,7 @@ bool Pipeline::make_variant(const pica::Gpu& gpu) {
     const uint32_t units = c.sources >> pica::kSrcTexture0 & 7;
     fshader::Program p;
     if (programs_.get(c, v, shader, units != 0 ? text_ : nullptr, &p, f.alpha_func,
-                      pica::kCountNone, &shaders_) != pica::kNumRegs ||
+                      pica::kCountNone, &shaders_, linked) != pica::kNumRegs ||
         glGetError() != GL_NO_ERROR)
       return false;
     if (nvariants_ == cap_variants_) {
@@ -1003,12 +1020,22 @@ bool Pipeline::make_variant(const pica::Gpu& gpu) {
       variants_ = static_cast<Variant*>(realloc(variants_, cap_variants_ * sizeof *variants_));
       if (variants_ == nullptr) abort();
     }
-    variants_[nvariants_] = {h.pipeline, p.pipeline, p.vertex};
+    variants_[nvariants_] = {h.pipeline, p.id(), linked ? p.linked : p.vertex};
     made = &variants_[nvariants_++];
   }
   // Its fragment program is the held draw's (one per source, fshader.h), which holds the values
   // sent for it; the vertex program's own, but c, are sent here.
   Sent& vs = sent(made->vertex);
+  // Under kLeverLinked the variant is a program of its own, with its own copy of the fragment
+  // stage's uniforms: it is given every value the held draw's program holds (its record: the
+  // held draw's uniforms() was the last to send to it, a repeat sends none), but c (the
+  // variant's are the instances', from the uniform buffer). So a variant shared by several held
+  // draws draws each with that draw's values, not those of the draw it was made for.
+  if (linked) {
+    const Sent& from = sent(h.pipeline);
+    for (int u = 0; u < kUniforms; ++u)
+      if (u != kUC && from.have[u]) set(vs, Uniform(u), from.last + kUniformAt.at[u]);
+  }
   const GLint bools = GLint(h.bools);
   const float depth[2] = {h.d.depth_scale, h.d.depth_offset};
   set(vs, kUB, &bools);
@@ -1060,7 +1087,8 @@ bool Pipeline::draw_held() {
     }
     glBindBufferRange(GL_UNIFORM_BUFFER, vshader::kInstanceBinding, ubo_, GLintptr(at),
                       GLsizeiptr(range));
-    glBindProgramPipeline(h.variant);
+    if ((levers & kLeverLinked) != 0) use(h.variant);
+    else glBindProgramPipeline(h.variant);
     // ASSUMPTION: GL draws the instances in order, instance i's triangles before instance i + 1's,
     // as the n draws were ("glDrawElementsInstanced behaves identically to glDrawElements except
     // that primcount instances of the set of elements are executed", glDrawElementsInstanced -

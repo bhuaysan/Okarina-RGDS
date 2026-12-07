@@ -29,7 +29,9 @@
 //       when <frame> is the one after it); --load starts from such a state, and the recording
 //       must then start at its frame (one made by a guest loaded from the same savestate). Its
 //       last line is "pica: END after <n> frames", n the frame after the last, or the STOP line.
-//   Env: PICA_REPLAY_LEVER=1 the renderer's lever (pipeline.h); PICA_REPLAY_HUD=1 the top's 2D
+//   Env: PICA_REPLAY_LEVER=1 the renderer's lever (pipeline.h); PICA_REPLAY_LINKED=1 each draw's
+//   shaders linked into one program (pipeline.h kLeverLinked), a line "pica-replay: link ..." on
+//   stderr per program linked; PICA_REPLAY_HUD=1 the top's 2D
 //   draws squashed to 1:1 (pipeline.h kLeverHud, hud.h; for recordings made with --lever 8),
 //   with a line "pica-replay: hud ..." on stderr at the end; PICA_REPLAY_NATIVE=1 the screens
 //   rendered at the panels' size (targets.h, ROADMAP item 109): replay's PNGs are then 640x384
@@ -373,6 +375,15 @@ int main(int argc, char** argv) {
   const char* hud_env = getenv("PICA_REPLAY_HUD");
   const bool hud_on = hud_env != nullptr && strcmp(hud_env, "1") == 0;
   if (hud_on) pipeline::levers |= pipeline::kLeverHud;
+  // The linked programs (pipeline.h kLeverLinked), as the app's --ei lever bit 5; each pair
+  // linked from source is named on stderr (fshader.h set_link_log), as the app logs it.
+  if (const char* l = getenv("PICA_REPLAY_LINKED"); l != nullptr && strcmp(l, "1") == 0) {
+    pipeline::levers |= pipeline::kLeverLinked;
+    fshader::set_link_log([](const char* stage, uint64_t hash, uint64_t key, double ms) {
+      fprintf(stderr, "pica-replay: link %s %016llx key %016llx %.1f ms\n", stage,
+              (unsigned long long)hash, (unsigned long long)key, ms);
+    });
+  }
   // As the app's --ei native 1: the screens rendered at the panels' size (targets.h); replay's
   // PNGs are then the screens as presented, 640x384 and 640x480.
   // PICA_REPLAY_NATIVE=2 as --ei native 2 (ROADMAP item 111): each screen at twice its size, the

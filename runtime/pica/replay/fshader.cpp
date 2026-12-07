@@ -133,6 +133,42 @@ GLuint link_separate(GLuint shader, bool retrievable, const char* what) {
   return 0;
 }
 
+// The fragment shader of `source`, compiled; 0 and the info log on stderr when it does not.
+GLuint compile_fragment(const char* source) {
+  const GLuint fs = glCreateShader(GL_FRAGMENT_SHADER);
+  glShaderSource(fs, 1, &source, nullptr);
+  glCompileShader(fs);
+  GLint ok = GL_FALSE;
+  glGetShaderiv(fs, GL_COMPILE_STATUS, &ok);
+  if (ok == GL_TRUE) return fs;
+  char log[1024] = "";
+  glGetShaderInfoLog(fs, sizeof log, nullptr, log);
+  fprintf(stderr, "pica-replay: the combiner translation does not compile: %s\n", log);
+  glDeleteShader(fs);
+  return 0;
+}
+
+// The lever's program of vertex shader `vs` and fragment shader `fs` (both compiled), linked
+// into one (not separable); 0 and the info log on stderr when it does not link. Both are
+// detached again, as in link_separate().
+GLuint link_pair(GLuint vs, GLuint fs, bool retrievable) {
+  const GLuint p = glCreateProgram();
+  if (retrievable) glProgramParameteri(p, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
+  glAttachShader(p, vs);
+  glAttachShader(p, fs);
+  glLinkProgram(p);
+  glDetachShader(p, vs);
+  glDetachShader(p, fs);
+  GLint ok = GL_FALSE;
+  glGetProgramiv(p, GL_LINK_STATUS, &ok);
+  if (ok == GL_TRUE) return p;
+  char log[1024] = "";
+  glGetProgramInfoLog(p, sizeof log, nullptr, log);
+  fprintf(stderr, "pica-replay: the vertex and fragment shaders do not link: %s\n", log);
+  glDeleteProgram(p);
+  return 0;
+}
+
 template <typename T>
 void grow(T** list, uint32_t n, uint32_t* cap) {
   if (n < *cap) return;
@@ -182,6 +218,8 @@ Cache::~Cache() {
   for (uint32_t i = 0; i < n_; ++i) glDeleteProgramPipelines(1, &entries_[i].program.pipeline);
   for (uint32_t i = 0; i < nv_; ++i) glDeleteProgram(vertex_[i].program);
   for (uint32_t i = 0; i < nf_; ++i) glDeleteProgram(fragment_[i].program);
+  for (uint32_t i = 0; i < np_; ++i) glDeleteProgram(pairs_[i].program);
+  free(pairs_);
   free(entries_);
   free(vertex_);
   free(fragment_);
@@ -189,7 +227,7 @@ Cache::~Cache() {
 
 uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t vs,
                     const char* textures, Program* program, uint8_t alpha_func,
-                    uint8_t count, vshader::Cache* vs_cache) {
+                    uint8_t count, vshader::Cache* vs_cache, bool linked) {
   *program = {};
   // The key: 64-bit FNV-1a over the vertex shader, the stages, the sources read, the colour's
   // outputs when a stage reads it, the buffer inputs when a stage reads the buffer, the alpha
@@ -239,6 +277,7 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
     }
   }
   add(&text_hash, 8);
+  if (linked) add(&linked, 1);  // only with the lever: every other key stays as it was
   for (uint32_t i = 0; i < n_; ++i) {
     if (entries_[i].key != key) continue;
     *program = entries_[i].program;
@@ -259,6 +298,16 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
     }
     free(source);
     return 0x111;
+  }
+  if (linked) {
+    const uint64_t fhash = fnv(0xCBF29CE484222325u, source, strlen(source));
+    const GLuint lp = linked_pair(vs, source, fhash, vs_cache);
+    free(source);
+    if (lp == 0) return 0x111;
+    grow(&entries_, n_, &cap_);
+    entries_[n_++] = {key, {0, 0, 0, lp}};
+    *program = {0, 0, 0, lp};
+    return pica::kNumRegs;
   }
   // The vertex program: one per vertex shader object.
   GLuint vp = 0;
@@ -335,9 +384,32 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
     return 0x111;
   }
   grow(&entries_, n_, &cap_);
-  entries_[n_++] = {key, {pipe, vp, fp}};
-  *program = {pipe, vp, fp};
+  entries_[n_++] = {key, {pipe, vp, fp, 0}};
+  *program = {pipe, vp, fp, 0};
   return pica::kNumRegs;
+}
+
+uint32_t Cache::linked_pair(uint32_t vs, const char* source, uint64_t fhash,
+                            vshader::Cache* vs_cache) {
+  for (uint32_t i = 0; i < np_; ++i)
+    if (pairs_[i].vs == vs && pairs_[i].fhash == fhash) return pairs_[i].program;
+  const uint64_t vhash = vs_cache->source_hash(vs);
+  uint64_t pair = fnv(0xCBF29CE484222325u, &vhash, 8);
+  pair = fnv(pair, &fhash, 8);
+  const double t0 = now_ms();
+  if (!vs_cache->ensure_compiled(vs)) return 0;
+  const GLuint fs = compile_fragment(source);
+  if (fs == 0) return 0;
+  const GLuint lp = link_pair(vs, fs, false);
+  glDeleteShader(fs);  // flagged; the program keeps its executable
+  if (lp == 0) return 0;
+  const double ms = now_ms() - t0;
+  ++np_linked_;
+  link_ms_ += ms;
+  if (const LinkLog log = g_link_log.load()) log("linked", pair, 0, ms);
+  grow(&pairs_, np_, &capp_);
+  pairs_[np_++] = {vs, fhash, lp};
+  return lp;
 }
 
 void set_uniforms(uint32_t program, const pica::Combiner& c) {

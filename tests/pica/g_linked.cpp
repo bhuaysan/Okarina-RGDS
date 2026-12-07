@@ -1,0 +1,196 @@
+// The linked-program lever (runtime/pica/replay/pipeline.h kLeverLinked, fshader.h
+// Program::linked): each draw's vertex and fragment shader linked into one program, drawn with
+// glUseProgram. Each case draws the same sequence with the lever off and on, holding repeats as
+// replay.cpp does, and the two colour buffers must be equal pixel for pixel and hold the colours
+// the draws give:
+// - two programs of one vertex shader drawn in turn, each pair of draws with the same c20 (so a
+//   record of the sent uniforms shared by the two programs would skip the second's c) and
+//   different constant colours: every quad where its own c20 puts it, in its own colour;
+// - a run of repeats (an instanced variant, a linked program of its own) with one constant
+//   colour, a draw of the other program, and a run of the same program's repeats with another
+//   constant: the variant, made once for the first run, draws each run with that run's colour
+//   (its fragment uniforms come from the held draw's program, every time it is used);
+#include <GLES3/gl32.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "combiner.h"
+#include "egl.h"
+#include "pipeline.h"
+#include "vsh_test.h"
+#include "vshader.h"
+
+using namespace vt;
+
+namespace {
+
+uint8_t vram[pica::kVramBytes];
+uint8_t fcram[pipeline::Pipeline::kFcramBytes];
+constexpr uint32_t kColour = 0x18020000, kDepth = 0x18100000;
+constexpr uint32_t kW = 240, kH = 320;
+
+uint32_t f24(float f) {
+  uint32_t b;
+  memcpy(&b, &f, 4);
+  if ((b & 0x7FFFFFFF) == 0) return 0;
+  return (b >> 31) << 23 | (((b >> 23) & 0xFF) - 127 + 63) << 16 | ((b >> 7) & 0xFFFF);
+}
+
+// g_repeats' setup: vertex program ADD o0, c20, v0; MOV o1, v1; END, one quad 8 pixels wide in
+// the first 12-pixel cell of a 240x320 RGBA8 buffer, its vertex colour red; blend One, Zero; no
+// depth test or write.
+void setup(pica::Gpu& g, pipeline::Pipeline& p) {
+  const uint32_t regs[][2] = {
+      {0x117, 0x2}, {0x116, 0x3}, {0x11B, 0}, {0x11E, 1u << 24 | (kH - 1) << 12 | kW},
+      {0x06E, 1u << 24 | (kH - 1) << 12 | kW}, {0x11D, kColour >> 3}, {0x11C, kDepth >> 3},
+      {0x112, 0xF}, {0x113, 0xF}, {0x114, 0x2}, {0x115, 0x2},
+      {0x25E, 0x306}, {0x229, 0x100}, {0x253, 0x100}, {0x227, 0x80000100}, {0x228, 6},
+      {0x200, 0x18010000 >> 3}, {0x201, 0xFF}, {0x202, 0x10000000}, {0x242, 1}, {0x2B9, 0xA0000001},
+      {0x203, 0x200}, {0x204, 0x10}, {0x205, 0x20200000}, {0x2BB, 0x10},
+      {0x041, f24(float(kW) / 2)}, {0x043, f24(float(kH) / 2)}, {0x04C, 0}, {0x06D, 1},
+      {0x107, 0x0F00}, {0x100, 0x00E40100}, {0x101, 0x01010000}};
+  g.set_renderer(&p);
+  for (const auto& r : regs) put(g, r[0], r[1]);
+  const uint32_t code[] = {f1(kAdd, o(0), c(20), v(0), 0), f1(kMov, o(1), v(1), 0, 0), kEnd};
+  const uint32_t d = desc(kAll);
+  load(g, code, 3, &d, 1);
+  uniform(g, 3, 0, 0, 0, 1);
+  config(g, 0, 0, 2, kMap);
+  // Stages 1-5 pass the previous stage's colour on (t_combiner's pass_on).
+  for (uint32_t i = 1; i < 6; ++i) {
+    const uint32_t b = pica::texenv_reg(i), v[5] = {0x0FFF0FFF, 0, 0, 0, 0};
+    for (uint32_t k = 0; k < 5; ++k) put(g, b + k, v[k]);
+  }
+  const uint16_t index[6] = {0, 1, 2, 0, 2, 3};
+  const float x0 = -1.0f + 4.25f / 120.0f, x1 = -1.0f + 12.25f / 120.0f;
+  const float y0 = -1.0f + 4.25f / 160.0f, y1 = -1.0f + 12.25f / 160.0f;
+  const float xs[4] = {x0, x1, x1, x0}, ys[4] = {y0, y0, y1, y1};
+  float vertex[4][8];
+  for (uint32_t k = 0; k < 4; ++k) {
+    const float vx[8] = {xs[k], ys[k], -0.5f, 1, 1, 0, 0, 1};
+    memcpy(vertex[k], vx, sizeof vx);
+  }
+  memcpy(vram + (0x18010100 - pica::kVramPhysical), index, sizeof index);
+  memcpy(vram + (0x18010200 - pica::kVramPhysical), vertex, sizeof vertex);
+}
+
+// Stage 0: program A the constant colour (Replace), program B the constant times the vertex
+// colour (Modulate): two fragment sources of one vertex shader.
+void program(pica::Gpu& g, bool b, uint32_t constant) {
+  const uint32_t s = pica::texenv_reg(0);
+  put(g, s, 0x000E000Eu);  // source 1 the constant, source 2 the vertex colour (0)
+  put(g, s + 2, b ? 0x00010001u : 0);  // Modulate, else Replace
+  put(g, s + 3, constant);
+}
+
+struct Draw {
+  bool b;             // program B, else A
+  uint32_t constant;  // its stage 0 constant (RGBA8, R in the low byte)
+  uint32_t cell;      // c20 puts the quad into cell `cell` (20 a row)
+};
+
+// The draws' colour buffer (malloc'd), with the lever as given and repeats held; *calls the
+// instanced calls made; false when a draw or GL failed.
+bool run(const Draw* draws, uint32_t n, bool linked, uint8_t** px, uint64_t* calls) {
+  pipeline::levers = linked ? pipeline::kLeverLinked : 0;
+  targets::Targets tg(vram);
+  pipeline::Pipeline p(tg, vram, fcram);
+  p.hold_repeats();
+  pica::Gpu g;
+  setup(g, p);
+  bool ok = true;
+  for (uint32_t i = 0; i < n && ok; ++i) {
+    program(g, draws[i].b, draws[i].constant);
+    const uint32_t k = draws[i].cell;
+    uniform(g, 20, float(k % 20) * 24.0f / 240.0f, float(k / 20) * 24.0f / 320.0f, 0, 0);
+    put(g, 0x25F, 1);
+    put(g, 0x22F, 1);
+    ok = g.status().stop == pica::Stop::kNone;
+  }
+  ok = ok && p.draw_held();
+  *calls = p.instanced_calls();
+  *px = static_cast<uint8_t*>(malloc(size_t(kW) * kH * 4));
+  glReadPixels(0, 0, GLsizei(kW), GLsizei(kH), GL_RGBA, GL_UNSIGNED_BYTE, *px);
+  pipeline::levers = 0;
+  return ok && glGetError() == GL_NO_ERROR;
+}
+
+// The colour a draw gives (A: the constant; B: the constant's red and alpha times the vertex's
+// red (1, 0, 0, 1)).
+uint32_t colour_of(const Draw& d) { return d.b ? d.constant & 0xFF0000FFu : d.constant; }
+
+// The pixels where the two buffers differ, and the cells (the last draw into each) whose centre
+// pixel is not that draw's colour.
+void judge(const uint8_t* on, const uint8_t* off, const Draw* draws, uint32_t n, uint32_t* diff,
+           uint32_t* wrong) {
+  *diff = *wrong = 0;
+  for (uint32_t i = 0; i < kW * kH; ++i) *diff += memcmp(on + 4 * i, off + 4 * i, 4) != 0;
+  for (uint32_t i = 0; i < n; ++i) {
+    bool last = true;
+    for (uint32_t j = i + 1; j < n; ++j) last &= draws[j].cell != draws[i].cell;
+    if (!last) continue;
+    const uint32_t x = 8 + 12 * (draws[i].cell % 20), y = 8 + 12 * (draws[i].cell / 20);
+    uint32_t got;
+    memcpy(&got, on + 4 * (y * kW + x), 4);
+    if (got != colour_of(draws[i])) {
+      if (*wrong < 3) printf("cell %u: %08x, want %08x\n", draws[i].cell, got, colour_of(draws[i]));
+      ++*wrong;
+    }
+  }
+}
+
+}  // namespace
+
+int main() {
+  const char* why = "";
+  const bool opened = headless::open(&why);
+  if (!opened) printf("no GLES 3.2 context: %s\n", why);
+  CHECK(opened);
+  CHECK(vshader::instance_slots() >= 2);
+
+  // 1. A and B in turn, each pair with the same c20 and the pair moved one cell on: B drawn over
+  // A, so each cell is B's colour; B's c sent though A's was the same.
+  {
+    Draw draws[40];
+    for (uint32_t i = 0; i < 40; ++i)
+      draws[i] = {(i & 1) != 0, (i & 1) != 0 ? 0xFF000080u : 0xFF00FF00u, i / 2};
+    uint8_t *on, *off;
+    uint64_t calls_on, calls_off;
+    const bool ok_on = run(draws, 40, true, &on, &calls_on);
+    const bool ok_off = run(draws, 40, false, &off, &calls_off);
+    uint32_t diff, wrong;
+    judge(on, off, draws, 40, &diff, &wrong);
+    printf("in turn: %u pixels differ, %u cells wrong\n", diff, wrong);
+    CHECK(ok_on && ok_off && diff == 0 && wrong == 0);
+    free(on);
+    free(off);
+  }
+
+  // 2. Repeats of A in green (one instanced call), one draw of B, repeats of A in blue: the
+  // variant of A's program draws each run in its own colour; then one more A in green alone.
+  {
+    Draw draws[23];
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < 10; ++i) draws[n++] = {false, 0xFF00FF00u, i};
+    draws[n++] = {true, 0xFF0000C0u, 20};
+    for (uint32_t i = 0; i < 10; ++i) draws[n++] = {false, 0xFFFF0000u, 40 + i};
+    draws[n++] = {false, 0xFF00FF00u, 60};
+    draws[n++] = {true, 0xFF0000C0u, 61};
+    uint8_t *on, *off;
+    uint64_t calls_on, calls_off;
+    const bool ok_on = run(draws, n, true, &on, &calls_on);
+    const bool ok_off = run(draws, n, false, &off, &calls_off);
+    uint32_t diff, wrong;
+    judge(on, off, draws, n, &diff, &wrong);
+    printf("variant: %llu instanced calls, %u pixels differ, %u cells wrong\n",
+           (unsigned long long)calls_on, diff, wrong);
+    CHECK(ok_on && ok_off && calls_on == 2 && calls_off == 2 && diff == 0 && wrong == 0);
+
+    free(on);
+    free(off);
+  }
+
+  CHECK(glGetError() == GL_NO_ERROR);
+  return pass("linked");
+}

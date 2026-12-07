@@ -24,8 +24,23 @@ namespace fshader {
 // nearly all of it the game's vertex shader, linked again with each fragment shader: the village
 // walk meets one vertex shader and 60 fragment shaders (round 126, docs/perf.md). Each stage
 // program takes its own uniforms (glProgramUniform - Khronos (OpenGL ES 3).html).
+//
+// The linked-program lever (pipeline.h kLeverLinked, docs/spikes/S33-mali-draw-floor-bench.md):
+// the pair is linked into one program instead, `linked`, drawn with glUseProgram ("glUseProgram
+// installs the program object specified by program as part of current rendering state",
+// glUseProgram - Khronos (OpenGL ES 3).html); pipeline, vertex and fragment are then 0. On the
+// RG DS's driver a draw with a program pipeline object cost 40-41 us of CPU and one with a
+// linked program 21-23 us (S33's bench). A linked program holds its own values of both stages'
+// uniforms ("All active uniform variables defined in a program object are initialized to 0 when
+// the program object is linked successfully. They retain the values assigned to them by a call
+// to glUniform until the next successful link", glUniform - Khronos (OpenGL ES 3).html), so none
+// is shared with another pair.
 struct Program {
   uint32_t pipeline, vertex, fragment;
+  uint32_t linked;
+  // What identifies the program a draw binds, in either mode (a pipeline's or a program's name;
+  // one mode per cache's use, the lever being set before the first draw).
+  uint32_t id() const { return linked != 0 ? linked : pipeline; }
 };
 
 class Cache {
@@ -48,14 +63,23 @@ class Cache {
   // share it. With a binary directory set (set_binary_dir) a stage program is loaded from its
   // saved binary when there is one, and `vs` is compiled only when its program has to be linked
   // from source.
+  //
+  // With `linked` (the lever, pipeline.h kLeverLinked) the pair is linked into one program
+  // instead (Program::linked; no stage program, no pipeline), one per pair (vertex shader object,
+  // fragment source), however many keys share it; `linked` is part of the key.
   uint32_t get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t vs,
                const char* textures, Program* program, uint8_t alpha_func, uint8_t count,
-               vshader::Cache* vs_cache);
+               vshader::Cache* vs_cache, bool linked = false);
   // How many pipelines were made.
   uint32_t size() const { return n_; }
   // Round 126: how many separate programs were made, vertex and fragment.
   uint32_t vertex_programs() const { return nv_; }
   uint32_t fragment_programs() const { return nf_; }
+  // The lever's linked programs made (one per pair), and how many of them were linked from
+  // source (not loaded from a binary) and their time of compile, link and save in ms.
+  uint32_t linked_programs() const { return np_; }
+  uint32_t linked_from_source() const { return np_linked_; }
+  double link_ms() const { return link_ms_; }
 
  private:
   struct Entry {
@@ -77,6 +101,16 @@ class Cache {
   uint32_t nv_ = 0, capv_ = 0;
   Stage* fragment_ = nullptr;
   uint32_t nf_ = 0, capf_ = 0;
+  struct Pair {
+    uint32_t vs;       // the vertex shader object
+    uint64_t fhash;    // the fragment source's FNV-1a
+    uint32_t program;  // the two linked into one program
+  };
+  Pair* pairs_ = nullptr;
+  uint32_t np_ = 0, capp_ = 0, np_linked_ = 0;
+  double link_ms_ = 0;
+  // The pair's linked program (made once), or 0 when it does not compile or link.
+  uint32_t linked_pair(uint32_t vs, const char* source, uint64_t fhash, vshader::Cache* vs_cache);
 };
 
 // Sets the combiner's uniforms on `program` (linked, current): pica_const[0-5], the six stages'
