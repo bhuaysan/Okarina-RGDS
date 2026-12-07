@@ -27,6 +27,10 @@ linear heap after applying every MEMORY record in order, then the last line.
              shows the alpha they left in its colour
   mask       the same as fragment with three draws of one triangle in one constant colour that
              differ only in the colour write mask (all written, red off, green off)
+  repeats    the same as fragment with five draws that differ only in two vertex uniforms: one
+             triangle of the same vertices and indices, its position moved by c20 and its colour
+             c21 (the vertex program ADD o0, c20, v0; MOV o1, c21), blended over each other in
+             order; the golden is fragment's, from the moved triangles
   textured   the same as end, and frames 2 and 3 draw textured quads into the bottom screen's
              buffer (card 074-b): RGBA4, RGB565, ETC1, ETC1A4, IA8 (its alpha shown) and I8
              textures in VRAM and the linear heap, unit 0 and unit 2, nearest filters, clamp to
@@ -653,6 +657,39 @@ MASK_DRAWS = [
 ]
 
 
+# The draws of 'repeats' (the renderer's repeats, pipeline.h): one triangle moved by whole pixels
+# and coloured per draw, alpha 0x80, blended source alpha, one minus source alpha (One, Zero on
+# alpha), no depth test or write. FRAG_DRAWS holds them as moved, for fragment's golden; the
+# recording sends the first triangle's vertices once and each draw's move (c20, in clip space)
+# and colour (c21) as float32 uniforms between the draws, which keep every register but those.
+REP_BASE = ((16.125, 24.125), (200.125, 40.125), (60.125, 280.125))
+REP_MOVES = [(0, 0, (0xE0, 0x20, 0x20)), (12, 6, (0x20, 0xE0, 0x20)), (24, 12, (0x20, 0x20, 0xE0)),
+             (36, 18, (0xE0, 0xE0, 0x20)), (48, 24, (0x20, 0xE0, 0xE0))]
+REP_DRAWS = [(tuple((x + dx, y + dy) for x, y in REP_BASE), -0.5, (*c, 0x80), 0x0F00, 0x01760000, 0,
+              0) for dx, dy, c in REP_MOVES]
+
+
+def f32(v):
+    return struct.unpack('<I', struct.pack('<f', v))[0]
+
+
+def rep_setup():
+    """TRI_SETUP's state with the vertex program ADD o0, c20, v0; MOV o1, c21; END (3dbrew
+    "Shader Instruction Set": format 1, src1 0x20-0x7F the float uniforms; operand descriptor 0
+    with src2's swizzle xyzw too) and stage 0 replacing with the primary colour."""
+    base = [(r, v) for r, v in TRI_SETUP[:TRI_SETUP.index((0x2BD, 3)) + 6]]
+    code = {0x4C000000: 0x00034000, 0x4C201000: 0x4C235000}
+    base = [(r, code.get(v, v) if r == 0x2CC else (0x36F | 0x1B << 14) if r == 0x2D6 else v)
+            for r, v in base]
+    out = base + [(0x0C0, 0x0EE00EE0), (0x101, 0x01760000)]
+    for dx, dy, c in REP_MOVES:
+        out += [(0x2C0, 0x80000000 | 20)]
+        out += [(0x2C1, f32(v)) for v in (0, 0, dy / 160, dx / 120)]
+        out += [(0x2C1, f32(v)) for v in (0x80 / 255, c[2] / 255, c[1] / 255, c[0] / 255)]
+        out += [(0x227, 0x88000500), (0x25F, 1), (0x22F, 1), (0x231, 1)]
+    return out + [(0x111, 1)]
+
+
 # The draws of 'equation': the blend equations of BLEND_FUNC bits 0-2 (RGB) and 8-10 (alpha), each
 # half its own, over the background (alpha 0x77) and over draw 1, all colour channels written, no
 # depth test or write:
@@ -866,6 +903,10 @@ def frames(kind):
                              for vs, z, *_ in FRAG_DRAWS for x, y in vs)
             n = 3 * len(FRAG_DRAWS)
             indices = struct.pack('<%dH' % (n + 1), *range(n), 0)
+        if FRAG_DRAWS is REP_DRAWS:  # one triangle, drawn five times
+            verts = b''.join(struct.pack('<8f', x / 120 - 1, y / 160 - 1, -0.5, 1, 0, 0, 0, 1)
+                             for x, y in REP_BASE)
+            indices = words(0x00010000, 0x00000002)
         if kind == 'fog':
             # Two quads, x from -1 to 1 at depth 0 to 1 (z = -depth, w = 1, the depth map off):
             # the first over y -1..0 (rows 0-159), the second over 0..1.
@@ -1054,7 +1095,7 @@ def expected(fr, kind, directory):
 
 
 def main(argv):
-    kinds = ('end', 'draw', 'triangle', 'textured', 'fragment', 'mask', 'equation', 'fog', 'orient', 'transfer', 'screens',
+    kinds = ('end', 'draw', 'triangle', 'textured', 'fragment', 'mask', 'equation', 'repeats', 'fog', 'orient', 'transfer', 'screens',
              'fbinfo', 'texcopy', 'texcopy-flags', 'texcopy-fbinfo', 'texcopy-overlap', 'texcopy-alpha',
              'texcopy-into-drawn', 'textured-texcopy', 'outside', 'after-invalidate', 'after-read', 'bad-header',
              'bad-offset', 'bad-type', 'cut', 'bad-list', 'missing')
@@ -1065,6 +1106,8 @@ def main(argv):
     global FRAG_DRAWS, FRAG_SETUP
     if kind == 'mask':  # the fragment recording with other draws
         FRAG_DRAWS, FRAG_SETUP, kind = MASK_DRAWS, frag_setup(MASK_DRAWS), 'fragment'
+    if kind == 'repeats':  # the fragment recording with draws that differ only in c20, c21
+        FRAG_DRAWS, FRAG_SETUP, kind = REP_DRAWS, rep_setup(), 'fragment'
     if kind == 'equation':  # the fragment recording with the blend equations' draws
         FRAG_DRAWS, FRAG_SETUP, kind = EQ_DRAWS, frag_setup(EQ_DRAWS), 'fragment'
     fr = frames(kind)

@@ -705,6 +705,9 @@ def case_app_watch():
     app_watch_case("app-watch-first", 0, r1, 0, 1111, "ok")
     app_watch_case("app-watch-skip", 1, r1 + r2, 0, 2222, "ok")
     app_watch_case("app-watch-no-tid", 0, RUN1, 1, None, "the app's log has no render tid")
+    # round 236: the app's line goes on after the tid (", state none" since the savestates)
+    r3 = [RUN1[0] + ", lever 24, render tid 3333, state none"] + RUN1[1:]
+    app_watch_case("app-watch-tid-then-state", 0, r3, 0, 3333, "ok")
 
 
 def app_flow_case(name, want_ok, tweak=None, extra=None):

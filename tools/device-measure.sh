@@ -144,7 +144,13 @@ case $PROFILE in
   p5-scene1) SCENE_END=3100; PROFILE_EXTRAS="--es input p5-scene1.input --ei frames 3100 --ei interval 1 --ei profile 1 --ei warmup 13 --ei measure 38"; LEN=82 ;;
   p5-scene2) SCENE_END=6731; PROFILE_EXTRAS="--es input p5-scene2.input --ei frames 6731 --ei interval 1 --ei profile 1 --ei warmup 11 --ei measure 101"; LEN=143 ;;
   p5-scene3) SCENE_END=6298; PROFILE_EXTRAS="--es input p5-scene3.input --ei frames 6298 --ei interval 1 --ei profile 1 --ei warmup 25 --ei measure 79"; LEN=135 ;;
-  *) echo "device-measure: unknown profile '$PROFILE' (title-10min-audio, sword-route-audio, village-cold-shaders, title-power-wake, p5-scene1, p5-scene2, p5-scene3)" >&2; exit 2 ;;
+  # Round 236 (ROADMAP item 151): the owner's play of 2026-12-06 through the Ganondorf fight, a scene
+  # like the p5 ones (the same fresh copy of its save per run), whose material is the recording's
+  # directory build/owner-run-ganon/rec/ (play.input, save/; DM_SCENES/ganon-fight-replay when set) and
+  # whose input the app reads as ganon-play.input (docs/perf.md "Profiles"). The window is the whole
+  # run from the first frame shown; LEN = 680 s + 30 s of boot margin.
+  ganon-fight-replay) SCENE_END=147057; SCENE_REL=owner-run-ganon/rec; SCENE_INPUT=ganon-play.input; PROFILE_EXTRAS="--es input ganon-play.input --ei frames 40000 --ei profile 1 --ei warmup 0 --ei measure 680"; LEN=710 ;;
+  *) echo "device-measure: unknown profile '$PROFILE' (title-10min-audio, sword-route-audio, village-cold-shaders, title-power-wake, p5-scene1, p5-scene2, p5-scene3, ganon-fight-replay)" >&2; exit 2 ;;
 esac
 if [ "$PLAN" -eq 1 ]; then
   if [ -n "$APK" ]; then
@@ -163,12 +169,14 @@ if [ "$PLAN" -eq 1 ]; then
 fi
 # A scene's material: found and checked before anything else happens.
 SCENE_DIR=
+# the scene's directory under build/ and the name its input gets in the app's files
+SCENE_REL=${SCENE_REL:-scenes/$PROFILE}; SCENE_INPUT=${SCENE_INPUT:-$PROFILE.input}
 if [ -n "${SCENE_END:-}" ]; then
   if [ -n "${DM_SCENES:-}" ]; then SCENE_DIR=$DM_SCENES/$PROFILE
-  elif [ -d "$here/../build/scenes/$PROFILE" ]; then SCENE_DIR=$here/../build/scenes/$PROFILE
+  elif [ -d "$here/../build/$SCENE_REL" ]; then SCENE_DIR=$here/../build/$SCENE_REL
   else
     common=$(git -C "$here" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
-    if [ -n "$common" ]; then SCENE_DIR=$(dirname "$common")/build/scenes/$PROFILE; else SCENE_DIR=$here/../build/scenes/$PROFILE; fi
+    if [ -n "$common" ]; then SCENE_DIR=$(dirname "$common")/build/$SCENE_REL; else SCENE_DIR=$here/../build/$SCENE_REL; fi
   fi
   { [ -f "$SCENE_DIR/play.input" ] && [ -d "$SCENE_DIR/save" ]; } || { echo "device-measure: $PROFILE needs $SCENE_DIR/play.input and $SCENE_DIR/save/ (the owner's recording, not in git; set DM_SCENES)" >&2; exit 2; }
   got=$(sed -n 's/^# end at frame \([0-9]*\)$/\1/p' "$SCENE_DIR/play.input")
@@ -242,15 +250,15 @@ gpu_temp() { # prints degrees C, fails when unreadable
 }
 thermal_status() { A shell dumpsys thermalservice 2>/dev/null | tr -d '\r' | grep -m1 'Thermal Status' | sed 's/^ *//'; }
 
-# scene_push <save name>: the scene's play.input as files/<profile>.input and a fresh copy of its save/
+# scene_push <save name>: the scene's play.input as files/<SCENE_INPUT> (<profile>.input; ganon-play.input) and a fresh copy of its save/
 # as files/<save name>/ in the app's private storage (round 156). Nothing existing is removed: the
 # save name is new, the input is replaced by mv. 0 ok, 2 adb failure or md5 mismatch.
 SS=/data/local/tmp/oot3ds/scene-stage
 scene_push() {
   sv=$1
   A shell "mkdir -p $SS" >/dev/null 2>&1 || return 2
-  A push "$SCENE_DIR/play.input" "$SS/$PROFILE.input" >/dev/null 2>&1 || return 2
-  cmd="cp $SS/$PROFILE.input files/$PROFILE.input.part && mv files/$PROFILE.input.part files/$PROFILE.input && chmod 600 files/$PROFILE.input && mkdir -m 700 files/$sv"
+  A push "$SCENE_DIR/play.input" "$SS/$SCENE_INPUT" >/dev/null 2>&1 || return 2
+  cmd="cp $SS/$SCENE_INPUT files/$SCENE_INPUT.part && mv files/$SCENE_INPUT.part files/$SCENE_INPUT && chmod 600 files/$SCENE_INPUT && mkdir -m 700 files/$sv"
   for d in $(cd "$SCENE_DIR/save" && find . -mindepth 1 -type d | sort); do
     cmd="$cmd && mkdir -m 700 files/$sv/${d#./}"
   done
@@ -262,8 +270,8 @@ scene_push() {
     sums="$sums $(md5sum <"$SCENE_DIR/save/$rel" | cut -d' ' -f1):files/$sv/$rel"
   done
   A shell "run-as $APP sh -c '$cmd'" >/dev/null 2>&1 || return 2
-  A shell "rm -f $SS/$PROFILE.input $SS/$sv.*" >/dev/null 2>&1
-  for e in "$(md5sum <"$SCENE_DIR/play.input" | cut -d' ' -f1):files/$PROFILE.input" $sums; do
+  A shell "rm -f $SS/$SCENE_INPUT $SS/$sv.*" >/dev/null 2>&1
+  for e in "$(md5sum <"$SCENE_DIR/play.input" | cut -d' ' -f1):files/$SCENE_INPUT" $sums; do
     want=${e%%:*}; path=${e#*:}
     have=$(A shell "run-as $APP md5sum $path" 2>/dev/null | tr -d '\r' | cut -d' ' -f1)
     [ "$want" = "$have" ] || { echo "device-measure: $path md5 '$have' in the app, '$want' on the host" >&2; return 2; }

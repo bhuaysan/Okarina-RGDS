@@ -75,6 +75,9 @@ struct DrawChanges {
   // to that program, and the span from the first such vec4 to the last, summed over the sends.
   static constexpr int kUniformSlots = 19;
   uint64_t sends[kUniformSlots], c_vec4, c_span;
+  // Repeats (pipeline.h): draws drawn as further instances of a held draw, and the
+  // instanced draw calls that drew them.
+  uint64_t joined, instanced;
 };
 extern DrawChanges changes;
 // One line: "<n> draws, changed: pass <a> (<us> us) target ... state ...; none <k> (<us> us),

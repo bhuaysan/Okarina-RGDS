@@ -315,6 +315,26 @@ else
   echo "FAIL: pica-replay fragment (exit $rc, compare $cb):"
   cat "$FIX/rec-fragment.got" "$FIX/rec-frag-b.txt" | sed 's/^/      /'; fail=1
 fi
+# The renderer's repeats (pipeline.h): five blended draws that differ only in the vertex
+# uniforms c20 and c21 (position and colour) are drawn as instances of one call, each with its
+# own uniforms and in order: the picture equals the synthetic golden within 2 per channel
+# (llvmpipe, as the fragment check; drawn one by one before the repeats, it differed by at most
+# 1), and the draw count shows the instances.
+rm -rf "$FIX/rec-repeats"
+genfix "$FIX/rec-repeats" python3 tests/pica/make-capture.py "$FIX/rec-repeats" repeats >"$FIX/rec-repeats.want"
+set +e
+LIBGL_ALWAYS_SOFTWARE=1 "$PR" replay "$FIX/rec-repeats" 3 "$FIX/rec-repeats/top.png" "$FIX/rec-repeats/bottom.png" \
+  >"$FIX/rec-repeats.got" 2>&1; rc=$?
+"$PR" compare "$FIX/rec-repeats/bottom.png" "$FIX/rec-repeats/want-bottom.png" 2 >>"$FIX/rec-repeats.got" 2>&1; cb=$?
+LIBGL_ALWAYS_SOFTWARE=1 "$PR" frames "$FIX/rec-repeats" 0 3 >>"$FIX/rec-repeats.got" 2>&1; cf=$?
+set -e
+if [ "$rc" -eq 0 ] && [ "$cb" -eq 0 ] && [ "$cf" -eq 0 ] &&
+   grep -q '^pica-replay: frames 0-3: draws 2 draws, .*; instances 3 in 1 calls$' "$FIX/rec-repeats.got"; then
+  echo "ok:   pica-replay draws repeats that differ only in vertex uniforms as instances, like the synthetic golden"
+else
+  echo "FAIL: pica-replay repeats (exit $rc, compare $cb, frames $cf):"
+  sed 's/^/      /' "$FIX/rec-repeats.got"; fail=1
+fi
 # The blend equations (BLEND_FUNC bits 0-2 and 8-10, D14): Subtract, Reverse subtract (the
 # game's boss-room value among them), Minimum and Maximum, RGB and alpha apart, over a plain
 # draw and over the background, then a draw that shows the alpha they left; the bottom screen at
@@ -431,11 +451,11 @@ fi
 # equation is state sent on a change, not per draw. Times are the host's and left out.
 rm -rf "$FIX/rec-mask"
 genfix "$FIX/rec-mask" python3 tests/pica/make-capture.py "$FIX/rec-mask" mask >"$FIX/rec-mask.want"
-for case in "rec-fragment|7 draws, changed: pass 1 target 1 program 3 texture 1 format 1 uniform 7 state 6; none 0, mergeable 0, same arrays 0; masks 60:3 64:2 20:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 7 sampler0 0 sampler1 0 sampler2 0 bias 0 fog-colour 0 fog-lut 0 alpha-ref 2 tag-value 2 tag-map 0 buffer 0 squash 0 lit 0 light 0 spec 0 lut-d0 0" \
-            "rec-equation|8 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 8 state 7; none 0, mergeable 0, same arrays 0; masks 60:6 20:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 8 sampler0 0 sampler1 0 sampler2 0 bias 0 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0 squash 0 lit 0 light 0 spec 0 lut-d0 0" \
-            "rec-mask|3 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 1 state 3; none 0, mergeable 0, same arrays 0; masks 40:2 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 1 sampler0 0 sampler1 0 sampler2 0 bias 0 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0 squash 0 lit 0 light 0 spec 0 lut-d0 0" \
-            "rec-textured|13 draws, changed: pass 1 target 1 program 4 texture 13 format 1 uniform 3 state 2; none 0, mergeable 0, same arrays 0; masks 08:8 2C:2 0C:1 48:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 0 sampler0 2 sampler1 0 sampler2 1 bias 3 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 3 tag-map 0 buffer 0 squash 0 lit 0 light 0 spec 0 lut-d0 0" \
-            "rec-orient|3 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 1 state 1; none 2, mergeable 2, same arrays 2; masks 00:2 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 0 sampler0 1 sampler1 0 sampler2 0 bias 1 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0 squash 0 lit 0 light 0 spec 0 lut-d0 0"; do
+for case in "rec-fragment|7 draws, changed: pass 1 target 1 program 3 texture 1 format 1 uniform 7 state 6; none 0, mergeable 0, same arrays 0; masks 60:3 64:2 20:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 7 sampler0 0 sampler1 0 sampler2 0 bias 0 fog-colour 0 fog-lut 0 alpha-ref 2 tag-value 2 tag-map 0 buffer 0 squash 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls" \
+            "rec-equation|8 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 8 state 7; none 0, mergeable 0, same arrays 0; masks 60:6 20:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 8 sampler0 0 sampler1 0 sampler2 0 bias 0 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0 squash 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls" \
+            "rec-mask|3 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 1 state 3; none 0, mergeable 0, same arrays 0; masks 40:2 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 1 sampler0 0 sampler1 0 sampler2 0 bias 0 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0 squash 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls" \
+            "rec-textured|13 draws, changed: pass 1 target 1 program 4 texture 13 format 1 uniform 3 state 2; none 0, mergeable 0, same arrays 0; masks 08:8 2C:2 0C:1 48:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 0 sampler0 2 sampler1 0 sampler2 1 bias 3 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 3 tag-map 0 buffer 0 squash 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls" \
+            "rec-orient|3 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 1 state 1; none 2, mergeable 2, same arrays 2; masks 00:2 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 0 sampler0 1 sampler1 0 sampler2 0 bias 1 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0 squash 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls"; do
   rec=${case%%|*}; want="pica-replay: frames 0-3: draws ${case#*|}"
   set +e
   LIBGL_ALWAYS_SOFTWARE=1 "$PR" frames "$FIX/$rec" 0 3 >"$FIX/$rec.changes" 2>&1; rc=$?

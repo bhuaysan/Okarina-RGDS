@@ -150,6 +150,9 @@ Pipeline::~Pipeline() {
     glDeleteTextures(2, t);
   }
   if (query_ != 0) glDeleteQueries(1, &query_);
+  free(held_);  // a draw still held is not drawn (nothing shows it any more)
+  free(variants_);
+  if (ubo_ != 0) glDeleteBuffers(1, &ubo_);
   if (vao_ == 0) return;
   glDeleteVertexArrays(1, &vao_);
   glDeleteBuffers(2, stream_);
@@ -317,9 +320,29 @@ uint8_t* Pipeline::stream(int w, uint32_t target, uint32_t bytes, uint32_t* at) 
 
 bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   profile::Scope scope(profile::kDraw);
+  stop_case_ = nullptr;
+  // Repeats (pipeline.h): a repeat of the held draw is one more instance of it (from
+  // the second on, of its instanced variant); anything else draws the held draw first.
+  if (held_ != nullptr && held_->n != 0) {
+    bool join = repeats(gpu, d);
+    if (join && held_->variant == 0 && !make_variant(gpu)) {
+      fprintf(stderr, "pica-replay: no instanced variant of the held draw's program: repeats off\n");
+      join = hold_ok_ = false;  // ours; the draws are drawn one by one from here on
+    }
+    // The buffers marked drawn into, as bind() would for this draw (no GL call).
+    if (join && targets_.redraw(gpu)) {
+      Held& h = *held_;
+      memcpy(h.c[h.n], gpu.vsh_floats(), sizeof h.c[0]);
+      ++h.n;
+      ++joined_;
+      return true;
+    }
+    draw_held();
+  }
+  *stop = 0x111;  // a GL failure of a held draw (ours)
+  if (held_failed_) return false;
   std::optional<profile::Scope> part;  // round 119: the draw's parts (profile.h)
   part.emplace(profile::kDrawArrays);
-  stop_case_ = nullptr;
   static const char kReads[] = "reads a colour buffer's alpha left unknown by lighting off";
   // The indices: the vertices from the smallest to the largest are fetched, and the indices
   // rebased to the smallest.
@@ -577,7 +600,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   // value that changes nothing (pica::vsh_glsl): the pictures are those of before.
   const bool hud_on = (levers & kLeverHud) != 0;
   float squash[2] = {0.0f, 0.0f};
-  if (hud_on && d.count != 0 && hud::top_2d(fb.width, fb.height, v)) {
+  const bool classified = hud_on && d.count != 0 && hud::top_2d(fb.width, fb.height, v);
+  if (classified) {
     hud::Vertices m = {list, d.count, lo, hi, {}, {}};
     for (uint32_t b = 0; b < 12; ++b) m.array[b] = from[b], m.bytes[b] = bytes_of[b];
     hud::squash_of(hud_.classify(gpu, v, d, m), squash);
@@ -789,20 +813,266 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     have_ |= kHaveMask1;
   }
   const uint32_t changed = profile::on ? count_changes(d, program.pipeline, units, tag) : 0;
+  *stop = 0x111;
+  // Repeats (pipeline.h): held instead of drawn, when a repeat could be added to it. Not a
+  // top 2D draw under the squash (classified): its squash is its own, from its own vertices
+  // and uniforms (hud.h), which one instanced call cannot give each instance. Not: the count's and the stand-in's draws (they ran queries above and
+  // change the records of unknown alpha), a draw with lighting on (its tables are not compared),
+  // and one that reads memory its own colour or depth buffer covers (a repeat would read what
+  // the draw before it wrote there).
+  if (holds_ && !count && !c.unknown_rgb && !c.unknown_alpha && !c.lit && !classified &&
+      hold_ok_) {
+    const uint64_t fb_bytes = uint64_t(fb.width) * fb.height * 4;
+    auto covered = [&fb, fb_bytes](uint64_t addr, uint64_t bytes) {
+      return (addr < fb.colour_addr + fb_bytes && fb.colour_addr < addr + bytes) ||
+             (addr < fb.depth_addr + fb_bytes && fb.depth_addr < addr + bytes);
+    };
+    bool reads_own = covered(d.index_addr, uint64_t(d.count) * 2);
+    for (uint32_t b = 0; b < 12; ++b)
+      if (d.buffer[b].used)
+        reads_own |= covered(uint64_t(d.buffer[b].addr) + uint64_t(lo) * d.buffer[b].stride,
+                             uint64_t(hi - lo + 1) * d.buffer[b].stride);
+    for (uint32_t n = 0; n < 3; ++n)
+      if (units >> n & 1) reads_own |= covered(t[n].addr, t[n].bytes);
+    if (!reads_own && glGetError() == GL_NO_ERROR && hold(gpu, d)) {
+      Held& h = *held_;
+      h.mode = mode, h.last = last, h.count = d.count, h.index_at = index_at_;
+      h.changed = changed, h.pipeline = program.pipeline;
+      h.fog = fog.on;
+      if (fog.on) memcpy(h.fog_table, gpu.fog_table(), sizeof h.fog_table);
+      memcpy(h.squash, squash, sizeof h.squash);
+      h.bools = v.bools;
+      h.top = hud_on && fb.height == 400 && (fb.width == 240 || fb.width == 480);
+      return true;
+    }
+  }
   const uint64_t t0 = profile::on ? profile::now_ns() : 0;
   glDrawRangeElements(mode, 0, last, GLsizei(d.count), GL_UNSIGNED_SHORT,
                       reinterpret_cast<const void*>(uintptr_t(index_at_)));
-  if (profile::on) {
-    const uint64_t ns = profile::now_ns() - t0;
-    profile::DrawChanges& pc = profile::changes;
-    pc.all_ns += ns;
-    pc.mask_ns[changed] += ns;
-    if (changed == 0) pc.none_ns += ns;
-    for (int i = 0; i < profile::kChanges; ++i)
-      if (changed >> i & 1) pc.call_ns[i] += ns;
-  }
-  *stop = 0x111;
+  if (profile::on) add_call_time(changed, profile::now_ns() - t0);
   return glGetError() == GL_NO_ERROR;
+}
+
+void Pipeline::add_call_time(uint32_t changed, uint64_t ns) {
+  profile::DrawChanges& pc = profile::changes;
+  pc.all_ns += ns;
+  pc.mask_ns[changed] += ns;
+  if (changed == 0) pc.none_ns += ns;
+  for (int i = 0; i < profile::kChanges; ++i)
+    if (changed >> i & 1) pc.call_ns[i] += ns;
+}
+
+namespace {
+
+// Repeats (pipeline.h): the registers a repeat may write with other values than the
+// held draw's - the vertex shader's float uniforms, which are its instance's c0-c95, and the
+// registers a draw is made of that hold no state the draw reads (pica_names.inc, 3dbrew GPU
+// Internal Registers): FINALIZE (0x010), DRAWARRAYS and DRAWELEMENTS (0x22E, 0x22F), the fixed
+// attributes' index and data (0x232-0x235: their values are compared in the draw), the command
+// buffer's sizes, addresses and jumps (0x238-0x23D), RESTART_PRIMITIVE (0x25F),
+// VSH_FLOATUNIFORM_INDEX and _DATA0-7 (0x2C0-0x2C8). Every other register must hold the held
+// draw's value; the transfer ports whose last word does not show what they wrote (the shader
+// program, the fog table) are compared by what they wrote as well.
+struct Ignored {
+  bool reg[pica::kNumRegs];
+  constexpr Ignored() : reg() {
+    const uint32_t ids[] = {0x010, 0x22E, 0x22F, 0x232, 0x233, 0x234, 0x235, 0x238, 0x239,
+                            0x23A, 0x23B, 0x23C, 0x23D, 0x25F};
+    for (uint32_t id : ids) reg[id] = true;
+    for (uint32_t id = 0x2C0; id <= 0x2C8; ++id) reg[id] = true;
+  }
+};
+constexpr Ignored kIgnored;
+// The registers compared, as runs of ids between the ignored ones.
+struct Runs {
+  uint16_t at[32], n[32];
+  uint32_t count;
+  constexpr Runs() : at(), n(), count(0) {
+    for (uint32_t i = 0; i < pica::kNumRegs;) {
+      if (kIgnored.reg[i]) {
+        ++i;
+        continue;
+      }
+      uint32_t j = i;
+      while (j < pica::kNumRegs && !kIgnored.reg[j]) ++j;
+      at[count] = uint16_t(i), n[count] = uint16_t(j - i), ++count;
+      i = j;
+    }
+  }
+};
+constexpr Runs kCompared;
+static_assert(kCompared.count <= 32);
+
+bool same_attribute(const pica::Attribute& a, const pica::Attribute& b) {
+  return a.fixed == b.fixed && a.reg == b.reg && a.type == b.type && a.size == b.size &&
+         a.buffer == b.buffer && a.offset == b.offset &&
+         (!a.fixed || memcmp(a.value, b.value, sizeof a.value) == 0);
+}
+
+// The draws' fields compared one by one (a Draw's padding is not set).
+bool same_draw(const pica::Draw& a, const pica::Draw& b) {
+  if (a.primitive != b.primitive || a.index_addr != b.index_addr || a.count != b.count ||
+      a.attributes != b.attributes || a.cull_back != b.cull_back ||
+      a.viewport_x != b.viewport_x || a.viewport_y != b.viewport_y ||
+      a.viewport_w != b.viewport_w || a.viewport_h != b.viewport_h ||
+      memcmp(&a.depth_scale, &b.depth_scale, 4) != 0 ||
+      memcmp(&a.depth_offset, &b.depth_offset, 4) != 0 || a.depth_test != b.depth_test ||
+      a.depth_write != b.depth_write || a.depth_func != b.depth_func ||
+      memcmp(a.colour_write, b.colour_write, sizeof a.colour_write) != 0)
+    return false;
+  for (uint32_t i = 0; i < a.attributes && i < 12; ++i)
+    if (!same_attribute(a.attr[i], b.attr[i])) return false;
+  for (uint32_t i = 0; i < 12; ++i) {
+    const pica::VertexBuffer& x = a.buffer[i];
+    const pica::VertexBuffer& y = b.buffer[i];
+    if (x.used != y.used || (x.used && (x.addr != y.addr || x.stride != y.stride))) return false;
+  }
+  return true;
+}
+
+}  // namespace
+
+bool Pipeline::hold(const pica::Gpu& gpu, const pica::Draw& d) {
+  if (held_ == nullptr) {
+    // The uniform buffer's limits (vshader::instance_slots).
+    ubo_slots_ = vshader::instance_slots(&ubo_align_);
+    if (ubo_slots_ == 0) {
+      hold_ok_ = false;  // no room for two instances: every draw is drawn by itself
+      return false;
+    }
+    held_ = static_cast<Held*>(calloc(1, sizeof(Held)));
+    if (held_ == nullptr) abort();
+  }
+  Held& h = *held_;
+  memcpy(h.regs, gpu.regs(), sizeof h.regs);
+  h.d = d;
+  h.program_hash = gpu.vsh_program_hash();
+  h.restores = targets_.state_restores();
+  h.variant = 0;
+  memcpy(h.c[0], gpu.vsh_floats(), sizeof h.c[0]);
+  h.n = 1;
+  return true;
+}
+
+bool Pipeline::repeats(const pica::Gpu& gpu, const pica::Draw& d) const {
+  const Held& h = *held_;
+  if (h.n >= ubo_slots_ || targets_.state_restores() != h.restores || !same_draw(d, h.d))
+    return false;
+  const uint32_t* r = gpu.regs();
+  for (uint32_t k = 0; k < kCompared.count; ++k)
+    if (memcmp(r + kCompared.at[k], h.regs + kCompared.at[k], 4u * kCompared.n[k]) != 0)
+      return false;
+  if (gpu.vsh_program_hash() != h.program_hash) return false;
+  // Under the squash a draw into the top whose c3 makes it 2D is classified by itself (hud.h,
+  // top_2d; c3 is a uniform the registers above do not compare).
+  if (h.top && hud::top_2d(240, 400, gpu.vsh_floats()[3])) return false;
+  return !h.fog || memcmp(gpu.fog_table(), h.fog_table, sizeof h.fog_table) == 0;
+}
+
+bool Pipeline::make_variant(const pica::Gpu& gpu) {
+  Held& h = *held_;
+  const Variant* made = nullptr;
+  for (uint32_t i = 0; i < nvariants_ && made == nullptr; ++i)
+    if (variants_[i].of == h.pipeline) made = &variants_[i];
+  if (made == nullptr) {
+    // The held draw's configuration again (the registers are the held draw's: repeats()).
+    pica::VshConfig v;
+    pica::Combiner c;
+    pica::Fragment f;
+    pica::Fog fog;
+    if (pica::vsh_config(gpu, &v) != pica::kNumRegs ||
+        pica::combiner_config(gpu, &c) != pica::kNumRegs ||
+        pica::fragment_config(gpu, &f) != pica::kNumRegs ||
+        pica::fog_config(gpu, &fog) != pica::kNumRegs)
+      return false;
+    c.fog = fog.on;
+    uint32_t shader, inputs;
+    if (shaders_.get(gpu, v, &shader, &inputs, ubo_slots_) != pica::kNumRegs) return false;
+    const uint32_t units = c.sources >> pica::kSrcTexture0 & 7;
+    fshader::Program p;
+    if (programs_.get(c, v, shader, units != 0 ? text_ : nullptr, &p, f.alpha_func,
+                      pica::kCountNone, &shaders_) != pica::kNumRegs ||
+        glGetError() != GL_NO_ERROR)
+      return false;
+    if (nvariants_ == cap_variants_) {
+      cap_variants_ = cap_variants_ != 0 ? 2 * cap_variants_ : 16;
+      variants_ = static_cast<Variant*>(realloc(variants_, cap_variants_ * sizeof *variants_));
+      if (variants_ == nullptr) abort();
+    }
+    variants_[nvariants_] = {h.pipeline, p.pipeline, p.vertex};
+    made = &variants_[nvariants_++];
+  }
+  // Its fragment program is the held draw's (one per source, fshader.h), which holds the values
+  // sent for it; the vertex program's own, but c, are sent here.
+  Sent& vs = sent(made->vertex);
+  const GLint bools = GLint(h.bools);
+  const float depth[2] = {h.d.depth_scale, h.d.depth_offset};
+  set(vs, kUB, &bools);
+  set(vs, kUDepth, depth);
+  if ((levers & kLeverHud) != 0) set(vs, kUSquash, h.squash);
+  h.variant = made->pipeline;
+  return true;
+}
+
+void Pipeline::before_gl(void* self) { static_cast<Pipeline*>(self)->draw_held(); }
+
+bool Pipeline::draw_held() {
+  if (held_ == nullptr || held_->n == 0) return !held_failed_;
+  Held& h = *held_;
+  const uint32_t n = h.n;
+  h.n = 0;
+  const uint64_t t0 = profile::on ? profile::now_ns() : 0;
+  if (n == 1) {
+    glDrawRangeElements(h.mode, 0, h.last, GLsizei(h.count), GL_UNSIGNED_SHORT,
+                        reinterpret_cast<const void*>(uintptr_t(h.index_at)));
+  } else {
+    // Instance i's c0-c95 at i * 1536 bytes of a range of the block's size, in a stream like the
+    // vertex streams: written unsynchronized, never twice before the store is given up.
+    const uint32_t per = pica::kFloatUniforms * 16, range = ubo_slots_ * per;
+    if (ubo_ == 0) {
+      glGenBuffers(1, &ubo_);
+      glBindBuffer(GL_UNIFORM_BUFFER, ubo_);
+      glBufferData(GL_UNIFORM_BUFFER, kUboBytes, nullptr, GL_STREAM_DRAW);
+      ubo_end_ = 0;
+    }
+    glBindBuffer(GL_UNIFORM_BUFFER, ubo_);
+    uint32_t at = (ubo_end_ + ubo_align_ - 1) / ubo_align_ * ubo_align_;
+    if (uint64_t(at) + range > kUboBytes) {
+      glBufferData(GL_UNIFORM_BUFFER, kUboBytes, nullptr, GL_STREAM_DRAW);
+      at = 0;
+    }
+    ubo_end_ = at + range;
+    void* m = glMapBufferRange(GL_UNIFORM_BUFFER, GLintptr(at), GLsizeiptr(n * per),
+                               GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT |
+                                   GL_MAP_UNSYNCHRONIZED_BIT);
+    if (m == nullptr) {
+      held_failed_ = true;
+      return false;
+    }
+    memcpy(m, h.c, size_t(n) * per);
+    if (glUnmapBuffer(GL_UNIFORM_BUFFER) != GL_TRUE) {
+      held_failed_ = true;
+      return false;
+    }
+    glBindBufferRange(GL_UNIFORM_BUFFER, vshader::kInstanceBinding, ubo_, GLintptr(at),
+                      GLsizeiptr(range));
+    glBindProgramPipeline(h.variant);
+    // ASSUMPTION: GL draws the instances in order, instance i's triangles before instance i + 1's,
+    // as the n draws were ("glDrawElementsInstanced behaves identically to glDrawElements except
+    // that primcount instances of the set of elements are executed", glDrawElementsInstanced -
+    // Khronos (OpenGL ES 3).html); flips if a blended repeat's picture differs from the draws one
+    // by one (tools/replay-same.sh on the host capture of a hit).
+    glDrawElementsInstanced(h.mode, GLsizei(h.count), GL_UNSIGNED_SHORT,
+                            reinterpret_cast<const void*>(uintptr_t(h.index_at)), GLsizei(n));
+    ++instanced_calls_;
+  }
+  if (profile::on) {
+    add_call_time(h.changed, profile::now_ns() - t0);
+    profile::changes.joined += n - 1;
+    if (n > 1) ++profile::changes.instanced;
+  }
+  if (glGetError() != GL_NO_ERROR) held_failed_ = true;
+  return !held_failed_;
 }
 
 uint32_t Pipeline::count_changes(const pica::Draw& d, uint32_t pipeline, uint32_t units,
