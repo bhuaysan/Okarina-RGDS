@@ -152,7 +152,8 @@ void lit_reads(const Gpu& g, bool reads[2]) {
 // does not list, a value it does not list, Dot3 RGBA (7) and Dot3 in the alpha half (6 or 7, whose
 // meaning there is unknown: ORACLE-NOTE: docs/oracle/texture-wrap-and-dot3.md, section 3), scale
 // 3; and, for a source the stage's combine
-// reads, the fragment colours of lighting (1, 2; but see A291 below), texture 3 (6), the
+// reads, the fragment colours of lighting (1, 2; but see round 238 below), texture 3 (6) when
+// on, the
 // previous buffer (13) in the first stage, and
 // previous in the first stage (3dbrew: "Using Previous (15) as a source in the first TEV stage
 // returns the value of source 3", which does not say which source that is).
@@ -171,34 +172,43 @@ void lit_reads(const Gpu& g, bool reads[2]) {
 // 3dbrew also says "Previous buffer (13) always returns zero", which the buffer colour, B(0)
 // here, contradicts unless it means the first stage.
 //
-// Ledger A291: sources 1 and 2 are the fragment lighting's output. With lighting off
-// ("GPUREG_LIGHTING_ENABLE0 ... 0 = disabled"; GPUREG_LIGHTING_ENABLE1 "set to 1 when fragment
-// lighting is disabled", 3dbrew) no page gives their value. Which parts of each stage's result
-// depend on them is followed through the stages: an argument depends on them when it is source
-// 1 or 2, or Previous through an operand that takes a part of the previous result (its colour
-// channels, as one, or its alpha) that does; a half depends when an argument its combine reads
-// does. A read with the two registers saying neither on nor off stops at the first stage that
-// reads source 1 or 2. With lighting on (lighting_on()) a read of source 1 or 2 stops at the
-// lighting register lighting_check() names, with its reason (Combiner::stop_why), else they are
-// the colours lighting_setup() and lighting_colours() give (Combiner::lit), which no unknown_*
-// follows.
-// Else the result's colour channels depending is unknown_rgb, its
-// alpha depending unknown_alpha, both left to the draw (pipeline::Pipeline::draw).
+// Sources 1 and 2 are the fragment lighting's output (GPUREG_LIGHTING_ENABLE0 "0 = disabled";
+// GPUREG_LIGHTING_ENABLE1 "set to 1 when fragment lighting is disabled", 3dbrew). Round 238 (A291
+// invalidated): with lighting off they are Combiner::zeros, (0, 0, 0, 0). A read with the two
+// registers saying neither on nor off stops at the first stage that reads source 1 or 2. With
+// lighting on (lighting_on()) a read of source 1 or 2 stops at the lighting register
+// lighting_check() names, with its reason (Combiner::stop_why), else they are the colours
+// lighting_setup() and lighting_colours() give (Combiner::lit).
 uint32_t combiner_config(const Gpu& g, Combiner* c) {
   memset(c, 0, sizeof *c);
-  const bool lighting_off = g.reg(0x08F) == 0 && g.reg(0x1C6) == 1;
+  // Round 238: lighting off is LIGHTING_ENABLE1 (0x1C6) = 1, whatever 0x08F holds; then sources
+  // 1 and 2 are (0, 0, 0, 0), alpha included. ORACLE-NOTE:
+  // docs/oracle/combiner-sources-disabled.md section 1 (`read`: Azahar's value; section 3: no
+  // hardware test backs it). ASSUMPTION: the PICA gives (0, 0, 0, 0) there too; flips if a 3DS
+  // frame shows a draw that reads source 1 or 2 with lighting off (the Spirit Temple lift,
+  // zelda_jya_obj l_j_Mlift_model, scene 6) other than fully transparent. 0x1C6's other bits are
+  // on no page: with one of them set the read still stops.
+  const bool lighting_off = g.reg(0x1C6) == 1;
   const bool lit = lighting_on(g);
-  bool dep_rgb = false, dep_alpha = false;  // the previous stage's result depends on 1 or 2
-  bool buf_rgb = false, buf_alpha = false;  // and the buffer B(i)
+  // Round 238: sources 3-5 of a texture unit TEXUNIT_CONFIG (0x080) bits 0-2 disable, source 3
+  // when unit 0's type (0x083 bits 28-30) is 5 (gbatek "Disabled"), and source 6 with bit 10
+  // ("Texture 3 enabled") clear are (0, 0, 0, 0), alpha included: the unit is not sampled, its
+  // registers do not matter, no border colour, no stale value. ORACLE-NOTE:
+  // docs/oracle/combiner-sources-disabled.md section 2 (`read`; section 3: no hardware test backs
+  // it, and an author's remark hints the hardware may latch a stale colour). ASSUMPTION: the PICA
+  // gives (0, 0, 0, 0) for a disabled unit; flips if a 3DS frame shows a draw that reads one (the
+  // Ice Cavern wall's stage 1 alpha, zelda_spot17_obj, scene 97) otherwise.
+  const uint32_t units = g.reg(0x080);
+  uint32_t off = 0;  // bit N: source N reads a unit that is off
+  for (uint32_t n = 0; n < 3; ++n)
+    if (!(units >> n & 1)) off |= 1u << (kSrcTexture0 + n);
+  if ((g.reg(0x083) >> 28 & 7) == 5) off |= 1u << kSrcTexture0;
+  if (!(units >> 10 & 1)) off |= 1u << 6;
   const uint32_t update = g.reg(0x0E0), buffer = g.reg(0x0FD);
   c->buffer_input[0] = uint8_t(update >> 8 & 0xF);
   c->buffer_input[1] = uint8_t(update >> 12 & 0xF);
   for (uint32_t k = 0; k < 4; ++k) c->buffer_colour[k] = float(buffer >> (8 * k) & 0xFF) / 255.0f;
   for (uint32_t i = 0; i < 6; ++i) {
-    if (i >= 1 && i <= 4) {
-      if (c->buffer_input[0] >> (i - 1) & 1) buf_rgb = dep_rgb;
-      if (c->buffer_input[1] >> (i - 1) & 1) buf_alpha = dep_alpha;
-    }
     const uint32_t b = texenv_reg(i);
     const uint32_t src = g.reg(b), op = g.reg(b + 1), comb = g.reg(b + 2), col = g.reg(b + 3);
     const uint32_t scale = g.reg(b + 4);
@@ -220,10 +230,13 @@ uint32_t combiner_config(const Gpu& g, Combiner* c) {
       }
       if (kArgs[s.combine[h]] == 0 || (h == 1 && s.combine[h] == kDot3Rgb)) return b + 2;
     }
-    bool dep[2] = {false, false};
     for (uint32_t h = 0; h < 2; ++h)
       for (uint32_t k = 0; k < kArgs[s.combine[h]]; ++k) {
         const uint8_t v = s.src[h][k];
+        if (off >> v & 1) {
+          c->zeros |= 1u << v;
+          continue;
+        }
         if (v == 6 || ((v == kSrcPreviousBuffer || v == kSrcPrevious) && i == 0)) return b;
         if ((v == kSrcFragPrimary || v == kSrcFragSecondary) && lit) {
           if (!c->lit) {
@@ -244,24 +257,13 @@ uint32_t combiner_config(const Gpu& g, Combiner* c) {
         }
         if (v == kSrcFragPrimary || v == kSrcFragSecondary) {
           if (!lighting_off) return b;
-          if (c->unknown_reg == 0) c->unknown_reg = b;
-          dep[h] = true;
-        } else if (v == kSrcPrevious || v == kSrcPreviousBuffer) {
-          // The part of the previous result (or of B(i)) the operand takes (rgb_operand,
-          // alpha_operand).
-          const Operand o = h == 0 ? rgb_operand(s.op[h][k]) : alpha_operand(s.op[h][k]);
-          const int comp = o.comp[0];
-          if (v == kSrcPrevious) dep[h] |= comp == 3 ? dep_alpha : dep_rgb;
-          else dep[h] |= comp == 3 ? buf_alpha : buf_rgb;
+          c->zeros |= 1u << v;
+          continue;
         }
         c->sources |= 1u << v;
       }
-    dep_rgb = dep[0];
-    dep_alpha = dep[1];
     for (uint32_t k = 0; k < 4; ++k) c->constant[i][k] = float(col >> (8 * k) & 0xFF) / 255.0f;
   }
-  c->unknown_rgb = dep_rgb;
-  c->unknown_alpha = dep_alpha;
   return kNumRegs;
 }
 
@@ -295,7 +297,7 @@ bool zero_factor(const Combiner& c, uint32_t* stage, uint32_t* other) {
 
 void combiner_run(const Combiner& c, const float primary[4], const float texel[3][4],
                   float out[4], const float* lit, const float* lit2) {
-  static const float kUnknown[4] = {kUnknownValue, kUnknownValue, kUnknownValue, kUnknownValue};
+  static const float kZero[4] = {0, 0, 0, 0};  // Combiner::zeros
   static const float kNoSpecular[4] = {0, 0, 0, 1};  // the secondary colour of no light
   float prim[4], prev[4] = {0, 0, 0, 0}, buf[4];
   for (uint32_t k = 0; k < 4; ++k) prim[k] = clamp01(primary[k]), buf[k] = c.buffer_colour[k];
@@ -313,7 +315,7 @@ void combiner_run(const Combiner& c, const float primary[4], const float texel[3
         const float* src = v == kSrcPrimary    ? prim
                            : v == kSrcFragPrimary && c.lit ? (lit ? lit : c.lit_primary)
                            : v == kSrcFragSecondary && c.lit ? (lit2 ? lit2 : kNoSpecular)
-                           : v == kSrcFragPrimary || v == kSrcFragSecondary ? kUnknown
+                           : c.zeros >> v & 1 ? kZero
                            : v == kSrcConstant ? c.constant[i]
                            : v == kSrcPrevious ? prev
                            : v == kSrcPreviousBuffer ? buf
@@ -494,8 +496,8 @@ uint32_t combiner_glsl(const Combiner& c, const VshConfig& v, const char* textur
         if (src == kSrcPrimary) snprintf(name, sizeof name, "pica_primary");
         else if (src == kSrcFragPrimary && c.lit) snprintf(name, sizeof name, "pica_src1");
         else if (src == kSrcFragSecondary && c.lit) snprintf(name, sizeof name, "pica_src2");
-        else if (src == kSrcFragPrimary || src == kSrcFragSecondary)
-          snprintf(name, sizeof name, "vec4(%.1f)", double(kUnknownValue));  // A291
+        else if (c.zeros >> src & 1)
+          snprintf(name, sizeof name, "vec4(0.0)");  // Combiner::zeros (round 238)
         else if (src == kSrcConstant) snprintf(name, sizeof name, "pica_const[%u]", i);
         else if (src == kSrcPrevious) snprintf(name, sizeof name, "prev");
         else if (src == kSrcPreviousBuffer) snprintf(name, sizeof name, "buf");

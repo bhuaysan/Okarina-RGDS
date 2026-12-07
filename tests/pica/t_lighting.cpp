@@ -31,6 +31,7 @@ constexpr uint32_t kConfig1 = 0xFF7FFFFF;  // CONFIG1: every shadow, spot, table
 // diffuse 0, ambient and specular0 set; stage 0 RGB Modulate(source 1, texture 0), alpha
 // Modulate(primary, texture 0); stages 1-5 pass it on.
 void base(pica::Gpu& g) {
+  set(g, 0x080, 0x7);  // round 238: units 0-2 on, so that texture 0 reads its texel
   set(g, 0x08F, 1);
   set(g, 0x1C6, 0);
   set(g, 0x1C0, 0x01004010);
@@ -626,7 +627,9 @@ int main() {
     }
   }
   // The two enable registers neither on nor off: the stage, with no reason (as before); values
-  // other than the pages' 0 and 1 included (ENABLE0 3, ENABLE1 2).
+  // other than the pages' 0 and 1 included (ENABLE0 3, ENABLE1 2). Round 238: ENABLE1 1 is
+  // lighting off whatever ENABLE0 holds (ORACLE-NOTE: docs/oracle/combiner-sources-disabled.md
+  // section 1): source 1 reads (0, 0, 0, 0), no stop.
   const uint32_t neither[4][2] = {{0x1C6, 1}, {0x08F, 0}, {0x1C6, 2}, {0x08F, 3}};
   for (uint32_t n = 0; n < 4; ++n) {
     pica::Gpu g;
@@ -634,7 +637,11 @@ int main() {
     set(g, neither[n][0], neither[n][1]);
     CHECK(!pica::lighting_on(g));
     pica::Combiner c;
-    CHECK(pica::combiner_config(g, &c) == 0x0C0 && c.stop_why == nullptr);
+    if (n == 0)
+      CHECK(pica::combiner_config(g, &c) == pica::kNumRegs && !c.lit &&
+            (c.zeros >> pica::kSrcFragPrimary & 1));
+    else
+      CHECK(pica::combiner_config(g, &c) == 0x0C0 && c.stop_why == nullptr);
   }
   return pass("lighting");
 }

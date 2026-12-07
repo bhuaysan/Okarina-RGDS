@@ -210,6 +210,9 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
   // Source 1 the lighting's colour (a uniform) rather than A291's stand-in: only where it is, so
   // that every other draw's key stays as it was.
   if (c.lit) add(&c.lit, 1);
+  // Round 238: the texture sources read as (0, 0, 0, 0) (a unit that is off), only where there
+  // are any; sources 1 and 2 with lighting off were already the same text (vec4(0.0)).
+  if (c.zeros & ~(1u << pica::kSrcFragPrimary | 1u << pica::kSrcFragSecondary)) add(&c.zeros, 4);
   // With it, the quaternion's outputs where they are all mapped: the text reads them then
   // (pica::combiner_glsl), the lights' values being uniforms.
   if (c.lit && (v.semantics >> 4 & 0xF) == 0xF) add(v.normquat, 4);

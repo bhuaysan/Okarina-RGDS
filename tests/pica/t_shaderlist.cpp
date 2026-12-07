@@ -90,7 +90,7 @@ Bytes model(const std::vector<Mat>& mats, const std::vector<Rec>& recs) {
 constexpr Mat kM0 = {0, 1, {0}, 1, 0x80, 0x204, 1};
 // M1: lighting off, stage 0 RGB Modulate(source 1, texture 0) alpha Replace(texture 0), stage 1
 // Replace(previous) with a buffer input that is not 0x8579; alpha test off (Always, 0x207), no
-// blend: the sweep's MAYBE under zero_factor().
+// blend: the sweep's MAYBE under zero_factor() until round 238, now plain (source 1 reads 0).
 constexpr Mat kM1 = {0, 2, {1, 2}, 0, 0, 0x207, 0};
 // M2: its record's RGB combine mode is in no table: UNDECODED, both variants.
 constexpr Mat kM2 = {0, 1, {3}, 0, 0, 0x207, 0};
@@ -601,15 +601,16 @@ int main() {
     CHECK(vx.glsl_hash == h && vx.inputs == 7);
   }
 
-  // The list: M0 4 (fog off and on, its own alpha test and the override's), M1 2 and its 2 count
-  // programs (its override variant is the same text), M3 2 (no stage; M4's override is the same
+  // The list: M0 4 (fog off and on, its own alpha test and the override's), M1 2 (its override
+  // variant is the same text; round 238: no count programs, source 1 with lighting off being
+  // (0, 0, 0, 0)), M3 2 (no stage; M4's override is the same
   // text, its own state an alpha test Never), the room's M0 the same as the ZAR's.
   shaderlist::List list;
   CHECK(list.make(fs, err, sizeof err));
   CHECK(list.vertex().glsl_hash == vx.glsl_hash);
   CHECK(list.counts().rows == 7 && list.variants() == 9);
   CHECK(list.skipped(shaderlist::kSkipNever) == 1);
-  CHECK(list.size() == 10 && list.count_programs() == 2);
+  CHECK(list.size() == 8 && list.count_programs() == 0);
   uint32_t fog = 0, counted = 0, textured = 0;
   for (uint32_t i = 0; i < list.size(); ++i) {
     fog += list[i].c.fog;
@@ -625,7 +626,7 @@ int main() {
     CHECK(h == list[i].glsl_hash);
     for (uint32_t j = 0; j < i; ++j) CHECK(list[j].glsl_hash != h);
   }
-  CHECK(fog == 5 && counted == 2 && textured == 8);
+  CHECK(fog == 4 && counted == 0 && textured == 6);
   CHECK(list.texts() == 1);
   // The texts the links before play compile (app/jni/shaders.cpp's jobs): the vertex program's
   // and each entry's are the very texts their hashes are of, so that fshader::prelink saves each

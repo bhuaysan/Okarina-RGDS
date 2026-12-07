@@ -107,17 +107,18 @@ if [ "$nrep" -eq 18 ]; then
 else
   echo "FAIL: pica-replay replay:$brep"; fail=1
 fi
-# Round 234's falsification: a TextureCopy copies alpha as it is, so one that reads a colour buffer
-# whose alpha a draw with lighting off left unknown stops by name (A292). The draws reach memory in
-# GL's pixels, so only the lines but the memory line are compared.
+# Round 234's falsification: a TextureCopy copies alpha as it is, and one that read a colour buffer
+# whose alpha a draw with lighting off left unknown stopped by name (A292). Round 238: with
+# lighting off source 1 is (0, 0, 0, 0) (ORACLE-NOTE: docs/oracle/combiner-sources-disabled.md
+# section 1), the alpha is written and known, and the same recording replays to its END.
 rm -rf "$FIX/rec-texcopy-alpha"
-genfix "$FIX/rec-texcopy-alpha" python3 tests/pica/make-capture.py "$FIX/rec-texcopy-alpha" texcopy-alpha >"$FIX/rec-texcopy-alpha.want"
+genfix "$FIX/rec-texcopy-alpha" python3 tests/pica/make-capture.py "$FIX/rec-texcopy-alpha" texcopy-alpha >/dev/null
 set +e
 "$PR" replay "$FIX/rec-texcopy-alpha" >"$FIX/rec-texcopy-alpha.got" 2>&1; rc=$?
 set -e
-if [ "$rc" -eq 3 ] && grep -v '^pica-replay: memory ' "$FIX/rec-texcopy-alpha.got" | cmp -s "$FIX/rec-texcopy-alpha.want" - &&
-   [ "$(tail -n 1 "$FIX/rec-texcopy-alpha.got")" = "pica: STOP GX TextureCopy read of 0x18100000+0x1000 in a colour buffer of unknown alpha frame 3" ]; then
-  echo "ok:   pica-replay stops a TextureCopy that reads a colour buffer of unknown alpha"
+if [ "$rc" -eq 0 ] && [ "$(tail -n 1 "$FIX/rec-texcopy-alpha.got")" = "pica: END after 4 frames" ] &&
+   ! grep -aq 'STOP\|FAIL' "$FIX/rec-texcopy-alpha.got"; then
+  echo "ok:   pica-replay replays a TextureCopy of a buffer drawn with lighting off to its END"
 else
   echo "FAIL: pica-replay texcopy-alpha (exit $rc):"; sed 's/^/      /' "$FIX/rec-texcopy-alpha.got"; fail=1
 fi

@@ -7,8 +7,9 @@ One CMB model with eight materials we made up, wrapped three ways: loose (.cmb),
 beside a file of another type, and in a room .zsi (mesh kinds 0 and 2). Each material's words are
 checked against values worked out by hand from the layout in the tool's docstring, and each
 verdict against the renderer's: a plain modulate is OK; a read of the lighting's output with
-lighting on stops at its stage's SOURCE; with lighting off an alpha that depends on it stops when
-the blend reads the source alpha, and under the renderer's override (blend from code) too; a
+lighting on stops at its stage's SOURCE; with lighting off it is (0, 0, 0, 0) since round 238
+(docs/oracle/combiner-sources-disabled.md), so an alpha made of it is OK even where the blend reads
+the source alpha, and under the renderer's override (blend from code) too; a
 minimum blend with factors One, Zero stops at BLEND_FUNC, a reverse-subtract blend of source alpha,
 One is OK; an enum in no table is UNDECODED with the table named.
 MATERIAL_SWEEP names the tool (default tools/material-sweep.py), BUILD the judge's directory.
@@ -74,10 +75,10 @@ BLEND_ALPHA = (SRC_ALPHA, 0x303, 0x8006, (1.0, 0.5, 0.0, 2.0))  # src alpha, 1 -
 MATERIALS = [
     material(),                                                  # A OK
     material(light=1, stages=(1,)),                              # B lighting on, source 1
-    material(stages=(0, 0, 2), blend=BLEND_ALPHA),               # C alpha unknown, blend reads it
+    material(stages=(0, 0, 2), blend=BLEND_ALPHA),               # C alpha from source 1 (0), blend reads it
     material(blend=(1, 0, 0x8007, (0, 0, 0, 0))),                # D minimum, One, Zero
     material(stages=(3,)),                                       # E undecodable source
-    material(stages=(0, 0, 2)),                                  # F OK; under the override not
+    material(stages=(0, 0, 2)),                                  # F OK; under the override too (round 238)
     material(stages=(0,), alpha=(1, 0x80, GREATER)),             # G alpha test on, OK
     material(blend=(SRC_ALPHA, 1, 0x800B, (0, 0, 0, 0))),        # H reverse subtract, OK
 ]
@@ -137,12 +138,10 @@ def main():
         "0": ("OK", "OK"),
         # lit, stage 0 reads source 1: never plain OK, the judge's own lights decided it
         "1": ("OK-AMBIENT-ONLY lights set by code",) * 2,
-        "2": ("pica: STOP TEXENV2_SOURCE (0x0D0) with lighting off reaches the alpha test or "
-              "the blend's colour",) * 2,
+        "2": ("OK", "OK"),  # round 238: source 1 with lighting off is (0, 0, 0, 0)
         "3": ("pica: STOP BLEND_FUNC (0x101)",) * 2,
         "4": ("UNDECODED enum 0x1234 not in the table of sub_00307B50",) * 2,
-        "5": ("OK", "pica: STOP TEXENV2_SOURCE (0x0D0) with lighting off reaches the alpha test "
-              "or the blend's colour"),
+        "5": ("OK", "OK"),  # the same under the override
         "6": ("OK", "OK"),
         "7": ("OK", "OK"),
     }
