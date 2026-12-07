@@ -883,7 +883,7 @@ def frames(kind):
         setup = {'triangle': TRI_SETUP, 'fragment': FRAG_SETUP, 'fog': FOG_SETUP}.get(kind, TRI_SETUP)
         if kind == 'texcopy-alpha':
             # Lighting off (LIGHTING_ENABLE0 0, LIGHTING_ENABLE1 1) and stage 0's alpha from source
-            # 1, the fragment primary colour: the buffer's alpha is left unknown (A291).
+            # 1, the fragment primary colour: (0, 0, 0, 0) since round 238 (A291 invalidated).
             setup = [(0x1C6, 1)] + [(0x0C0, 0x0EE10EE0) if r == (0x0C0, 0x0EE00EE0) else r
                                     for r in setup]
         if kind.startswith('after-') or kind == 'texcopy-into-drawn':

@@ -815,9 +815,12 @@ bool List::add_program(const pica::Combiner& c, const char* text, uint8_t alpha_
 // pica::lighting_check() lets through: one light, ambient only, nothing else enabled), so that a
 // lit material's combiner is decoded with what the material itself selects; the scene's lights
 // are uniforms of the program, not its text.
+// Round 238: with TEXUNIT_CONFIG (0x080) 0x7, which no material writes: units 0-2 on, so that a
+// material's texture sources are read as the game's draws read them (a unit that is off reads
+// (0, 0, 0, 0), combiner_config()); texture 3 off, as in the game's draws seen (0x00011001).
 constexpr uint32_t kLights[][2] = {{0x1C0, 0},          {0x1C2, 0},          {0x1D9, 0},
                                    {0x1C3, 0x80000400}, {0x1C4, 0xFF7FFFFF}, {0x142, 0},
-                                   {0x149, 0}};
+                                   {0x149, 0},          {0x080, 0x7}};
 
 // One decoded variant, in pipeline::Pipeline::draw's order: combiner_config(); the alpha test
 // Never makes no program; the texture units the stages read (texunit_coords, texunit_glsl); the

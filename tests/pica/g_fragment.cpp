@@ -416,8 +416,9 @@ int main() {
   }
 
   // Round 093 (A230): the alpha test Never. The game's draw in the title's attract demo: stage 0
-  // RGB primary colour x texture 0, alpha the primary's, TEXUNIT_CONFIG 0x00011000 (unit 0 off,
-  // its other registers never set here), the test on with function 0. It changes no pixel: not
+  // RGB primary colour x texture 0, alpha the primary's, TEXUNIT_CONFIG 0x00011401 (unit 0 and
+  // texture 3 on, its other registers never set here; round 238: a unit that is off now reads
+  // (0, 0, 0, 0) and stops nothing), the test on with function 0. It changes no pixel: not
   // drawn (the colour buffer keeps the constant quad drawn first), no program built, no stop.
   // The same draw with the test Greater than stops at the unit; with the stencil test on, at the
   // stencil (fragment_ops() still runs); with a bit the page does not list, it is not taken as
@@ -433,7 +434,7 @@ int main() {
     const float drawn[4] = {0x10 / 255.0f, 0x20 / 255.0f, 0x40 / 255.0f, 0x60 / 255.0f};
     CHECK(g.status().stop == pica::Stop::kNone && filled(drawn));
     const uint32_t programs = p.programs().size();
-    put(g, 0x080, 0x00011000);
+    put(g, 0x080, 0x00011401);
     put(g, 0x0C0, 0x0EE00E30);
     put(g, 0x0C2, 0x00000001);
     put(g, 0x104, 0x0001);
@@ -446,7 +447,7 @@ int main() {
     pica::Gpu h;
     draw(h, p);
     for (uint32_t i = 1; i < 6; ++i) put(h, pica::texenv_reg(i), 0x0FFF0FFF);
-    put(h, 0x080, 0x00011000);
+    put(h, 0x080, 0x00011401);
     put(h, 0x0C0, 0x0EE00E30);
     put(h, 0x0C2, 0x00000001);
     put(h, 0x104, 0x0001);
@@ -456,7 +457,7 @@ int main() {
     pica::Gpu k;
     draw(k, p);
     for (uint32_t i = 1; i < 6; ++i) put(k, pica::texenv_reg(i), 0x0FFF0FFF);
-    put(k, 0x080, 0x00011000);
+    put(k, 0x080, 0x00011401);
     put(k, 0x0C0, 0x0EE00E30);
     put(k, 0x0C2, 0x00000001);
     put(k, 0x104, 0x00010001);
@@ -469,7 +470,7 @@ int main() {
   {
     const uint32_t cases[][3] = {
         {0x0C8, 0x0FF10FFF, 0},  // stage 1 reads the fragment primary colour (lighting)
-        {0x0C0, 0x0EE30EE3, 1},  // stage 0 reads texture 0, its unit disabled ...
+        {0x0C0, 0x0EE30EE3, 1},  // stage 0 reads texture 0, texture 3 on (round 238) ...
         {0x0E0, 0x00000005, 2},  // ... with fog on: the texture first
         {0x0E0, 0x00000007, 3},  // gas
         {0x100, 0x00E40000, 3},  // a logic op
@@ -499,6 +500,8 @@ int main() {
       draw(g, p);
       for (uint32_t i = 1; i < 6; ++i) put(g, pica::texenv_reg(i), 0x0FFF0FFF);
       if (n == 2) put(g, 0x0C0, 0x0EE30EE3);
+      // Round 238: a unit that is off reads (0, 0, 0, 0) and stops nothing; texture 3 on does.
+      if (n == 1 || n == 2) put(g, 0x080, 0x00000401);
       put(g, cases[n][0], cases[n][1]);
       go(g);
       if (!line_is(g.status(), want[n])) printf("case %u\n", n);
@@ -506,492 +509,97 @@ int main() {
     }
   }
 
-  // Round 100 (A291, A292): the game's crawlspace draw, lighting off (LIGHTING_ENABLE0 0,
-  // LIGHTING_ENABLE1 1), stage 0 Replace of the constant, stage 1 RGB Replace of previous and
-  // alpha previous x source 1 (the fragment primary colour), stages 2-5 passing it on. Its colour
-  // is drawn and its alpha not written: the buffer keeps the alpha a plain draw left. With its
-  // alpha writes masked the buffer joins no list; with them on it does, and a later blend that
-  // reads the destination alpha on the colour channels stops by name, as does a read of its
-  // bytes as indices, as depth or as a colour buffer laid another way; one that reads it on the
-  // alpha half only is drawn. What still stops at stage 1: the alpha test or a blend of the
-  // source alpha on that draw, lighting on, the two registers disagreeing, a colour channel that
-  // depends on source 1 and reaches a pixel (the next block).
+  // Round 238: with lighting off (LIGHTING_ENABLE1 1) sources 1 and 2 are (0, 0, 0, 0), alpha
+  // included (ORACLE-NOTE: docs/oracle/combiner-sources-disabled.md section 1; no hardware test
+  // backs it, section 3), drawn and written like any value. The crawlspace draw: stage 0 Replace
+  // of the constant 0xFF204080, stage 1 RGB Replace of previous, alpha previous x source 1;
+  // by hand (0x80, 0x40, 0x20, 0xFF x 0 = 0). Over the plain draw of constant 0x30A0B0C0 with the
+  // blend Source alpha, One minus source alpha on RGB and One, Zero on alpha (the scene 6 lift's
+  // 0x01760000): RGB = draw x 0 + buffer x 1 = the plain colour, alpha 0. 0x1C6 with a bit the page
+  // does not list still stops at stage 1.
   {
-    const char kReads[] = "reads a colour buffer's alpha left unknown by lighting off";
     const float plain[4] = {0xC0 / 255.0f, 0xB0 / 255.0f, 0xA0 / 255.0f, 0x30 / 255.0f};
-    const float kept[4] = {0x80 / 255.0f, 0x40 / 255.0f, 0x20 / 255.0f, 0x30 / 255.0f};
-    // `lit`: the crawlspace draw; else the plain draw of constant 0x30A0B0C0.
-    auto setup = [&p](pica::Gpu& g, bool lit) {
+    auto setup = [&p](pica::Gpu& g, bool off) {
       draw(g, p);
       put(g, 0x0C0, 0x0EEE0EEE);
       put(g, 0x0C2, 0);
-      put(g, 0x0C3, lit ? 0xFF204080 : 0x30A0B0C0);
+      put(g, 0x0C3, off ? 0xFF204080 : 0x30A0B0C0);
       for (uint32_t i = 1; i < 6; ++i) put(g, pica::texenv_reg(i), 0x0FFF0FFF);
-      if (lit) {
+      if (off) {
         put(g, 0x08F, 0);
         put(g, 0x1C6, 1);
         put(g, 0x0C8, 0x0E1F0E1F);
         put(g, 0x0CA, 0x00010000);
       }
     };
-    auto refused = [&p](pica::Gpu& g, const char* line, const char* why) {
-      if (!line_is(g.status(), line)) return false;
-      if (why == nullptr) return p.stop_case() == nullptr;
-      if (p.stop_case() == nullptr) return false;
-      char want[192];  // the line's register, then the case
-      snprintf(want, sizeof want, "%s", line + strlen("pica: STOP "));
-      *strstr(want, " frame 0") = 0;
-      const size_t n = strlen(want);
-      snprintf(want + n, sizeof want - n, " %s", why);
-      if (strcmp(p.stop_case(), want) != 0) printf("stop case: %s\n", p.stop_case());
-      return strcmp(p.stop_case(), want) == 0;
-    };
-    const uint32_t blend_dst_alpha = 0x01860000;  // RGB: source alpha, destination alpha
-    pica::Gpu g;
-    setup(g, false);
-    go(g);
-    CHECK(g.status().stop == pica::Stop::kNone && filled(plain));
-    // Alpha writes masked (DEPTH_COLOR_MASK bit 11 clear): drawn, the buffer on no list, so a
-    // blend of the destination alpha afterwards is drawn too.
-    pica::Gpu m;
-    setup(m, true);
-    put(m, 0x107, 0x0700);
-    go(m);
-    CHECK(m.status().stop == pica::Stop::kNone && filled(kept));
-    pica::Gpu r;
-    setup(r, false);
-    put(r, 0x101, blend_dst_alpha);
-    go(r);
-    CHECK(r.status().stop == pica::Stop::kNone && p.stop_case() == nullptr);
-    go(g);  // the plain colour back
-    CHECK(g.status().stop == pica::Stop::kNone && filled(plain));
-    // Alpha writes on: the colour drawn, the alpha kept.
-    pica::Gpu l;
-    setup(l, true);
-    go(l);
-    CHECK(l.status().stop == pica::Stop::kNone && p.stop_case() == nullptr && filled(kept));
-    // A plain draw whose blend reads the destination alpha on the alpha half only (RGB source
-    // alpha, One; alpha the same): drawn.
-    pica::Gpu a;
-    setup(a, false);
-    put(a, 0x101, 0x16160000);
-    go(a);
-    CHECK(a.status().stop == pica::Stop::kNone && p.stop_case() == nullptr);
-    // The later readers.
-    const struct {
-      uint32_t reg, value;
-      const char* line;
-    } readers[] = {
-        {0x101, blend_dst_alpha, "pica: STOP BLEND_FUNC (0x101) frame 0"},
-        {0x101, 0x01960000, "pica: STOP BLEND_FUNC (0x101) frame 0"},  // one minus dst alpha
-        {0x227, 0x80010000, "pica: STOP INDEXBUFFER_CONFIG (0x227) frame 0"},  // at kColour
-        {0x11C, kColour >> 3, "pica: STOP DEPTHBUFFER_LOC (0x11C) frame 0"},
-        {0x11D, (kColour + 0x200) >> 3, "pica: STOP COLORBUFFER_LOC (0x11D) frame 0"},
-        // round 150 upkeep (review 193): the vertex array at kColour (base 0x18010000)
-        {0x203, kColour - 0x18010000, "pica: STOP ATTRIBBUFFER0_OFFSET (0x203) frame 0"},
-    };
-    for (const auto& rd : readers) {
-      pica::Gpu h;
-      setup(h, false);
-      put(h, rd.reg, rd.value);
-      go(h);
-      CHECK(refused(h, rd.line, kReads));
-    }
-    // Round 153 (profile.h): while profile::on, the count path's glGetQueryObjectuiv is counted
-    // with its time (the first reader's draw goes through it); while off, nothing is.
-    {
-      profile::reset();
-      pica::Gpu h;
-      setup(h, false);
-      put(h, 0x101, blend_dst_alpha);
-      profile::on = true;
-      go(h);
-      profile::on = false;
-      CHECK(refused(h, readers[0].line, kReads));
-      printf("count path: %llu queries, %llu ns\n", (unsigned long long)profile::query_count,
-             (unsigned long long)profile::query_ns);
-      const uint64_t counted = profile::query_count;
-      CHECK(counted >= 1 && profile::query_ns > 0);
-      pica::Gpu o;
-      setup(o, false);
-      put(o, 0x101, blend_dst_alpha);
-      go(o);
-      CHECK(refused(o, readers[0].line, kReads) && profile::query_count == counted);
-    }
-    // Round 118 (A360): for the blend the record is per pixel. A plain draw over the left half
-    // writes its alpha there: a blend of the destination alpha over the left half is drawn
-    // (source alpha, destination alpha on RGB, the left half holding the plain colour: twice
-    // the colour times 0x30), over the whole quad it still stops (the right half is the lit
-    // draw's). With a depth test the count is the fragments that pass it: after a lit draw at
-    // depth 0.5, the blend at depth 0.5 with Less is drawn and changes nothing, with Greater or
-    // equal it stops. A plain draw over the whole quad, then the blend: drawn.
-    {
-      const float left[4][8] = {{-1, -1, -0.5f, 1, 0, 0, 0, 0},
-                                {0, -1, -0.5f, 1, 0, 0, 0, 0},
-                                {0, 1, -0.5f, 1, 0, 0, 0, 0},
-                                {-1, 1, -0.5f, 1, 0, 0, 0, 0}};
-      memcpy(vram + (0x18010300 - pica::kVramPhysical), left, sizeof left);
-      // Every pixel of columns [x0, x1) within 1 of `want`.
-      auto columns = [](uint32_t x0, uint32_t x1, const float want[4]) {
-        uint8_t px[16 * 16 * 4];
-        glReadPixels(0, 0, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, px);
-        for (uint32_t i = 0; i < sizeof px; ++i)
-          if (i / 4 % 16 >= x0 && i / 4 % 16 < x1 && !close(px[i], want[i % 4])) {
-            printf("pixel %u channel %u: %u, want %.4f\n", i / 4, i % 4, px[i], want[i % 4] * 255);
-            return false;
-          }
-        return true;
-      };
-      go(g);  // the plain colour, its alpha 0x30 written
-      go(l);  // the lit draw: its colour, the alpha 0x30 kept
-      CHECK(l.status().stop == pica::Stop::kNone && filled(kept));
-      pica::Gpu x;
-      setup(x, false);
-      put(x, 0x203, 0x300);
-      go(x);
-      CHECK(x.status().stop == pica::Stop::kNone && columns(0, 8, plain) && columns(8, 16, kept));
-      pica::Gpu y;
-      setup(y, false);
-      put(y, 0x203, 0x300);
-      put(y, 0x101, blend_dst_alpha);
-      go(y);
-      float twice[4];
-      for (uint32_t c = 0; c < 3; ++c) twice[c] = 2 * plain[c] * plain[3];
-      twice[3] = plain[3];
-      CHECK(y.status().stop == pica::Stop::kNone && p.stop_case() == nullptr);
-      CHECK(columns(0, 8, twice) && columns(8, 16, kept));
-      pica::Gpu z;
-      setup(z, false);
-      put(z, 0x101, blend_dst_alpha);
-      go(z);
-      CHECK(refused(z, "pica: STOP BLEND_FUNC (0x101) frame 0", kReads));
-      CHECK(columns(0, 8, twice) && columns(8, 16, kept));  // not drawn
-      pica::Gpu lit;
-      setup(lit, true);
-      put(lit, 0x107, 0x1F11);  // depth test Always, depth written
-      go(lit);
-      CHECK(lit.status().stop == pica::Stop::kNone && filled(kept));
-      pica::Gpu less;
-      setup(less, false);
-      put(less, 0x101, blend_dst_alpha);
-      put(less, 0x107, 0x0F41);  // Less: the quad's depth 0.5 fails everywhere
-      go(less);
-      CHECK(less.status().stop == pica::Stop::kNone && p.stop_case() == nullptr && filled(kept));
-      put(less, 0x107, 0x0F71);  // Greater or equal: passes
-      go(less);
-      CHECK(refused(less, "pica: STOP BLEND_FUNC (0x101) frame 0", kReads));
-      go(g);  // the plain draw over all of it
-      CHECK(g.status().stop == pica::Stop::kNone && filled(plain));
-      pica::Gpu w;
-      setup(w, false);
-      put(w, 0x101, blend_dst_alpha);
-      go(w);
-      CHECK(w.status().stop == pica::Stop::kNone && p.stop_case() == nullptr && filled(twice));
-      // Review 203's cases (the falsifier's E1-E7, non-blocker 1): the count's alpha test; the
-      // record kept when the pair is written back and loaded again, and when it is evicted and
-      // loaded into another slot; kept by a draw with its alpha writes off, by a lit draw that
-      // fails its depth test (nothing recorded), by a draw whose alpha half takes the
-      // destination; a blended lit draw records 1 (the record not blended). E8 (non-blocker 2):
-      // a colour buffer at the listed address with other sizes stops.
-      const char kBl[] = "pica: STOP BLEND_FUNC (0x101) frame 0";
-      go(l);
-      CHECK(l.status().stop == pica::Stop::kNone && filled(kept));
-      {  // E1: the count's alpha test
-        pica::Gpu at;
-        setup(at, false);
-        put(at, 0x101, blend_dst_alpha);
-        put(at, 0x104, 0x8061);  // Greater than 0x80: 0x30 fails everywhere
-        go(at);
-        CHECK(at.status().stop == pica::Stop::kNone && p.stop_case() == nullptr && filled(kept));
-        put(at, 0x104, 0x3071);  // GEqual 0x30: passes
-        go(at);
-        CHECK(refused(at, kBl, kReads));
-      }
-      {  // E2: the pair written back, dropped and loaded again (another depth buffer)
-        pica::Gpu mv;
-        setup(mv, false);
-        put(mv, 0x111, 1);
-        put(mv, 0x11C, 0x18040000 >> 3);
-        put(mv, 0x107, 0x0000);
-        go(mv);
-        put(mv, 0x111, 1);
-        if (mv.status().stop != pica::Stop::kNone) printf("mv stop id 0x%X case %s\n", mv.status().id, p.stop_case() ? p.stop_case() : "-");
-        CHECK(mv.status().stop == pica::Stop::kNone);
-        pica::Gpu bk;
-        setup(bk, false);
-        put(bk, 0x101, blend_dst_alpha);
-        go(bk);
-        CHECK(refused(bk, kBl, kReads));
-        CHECK(filled(kept));
-      }
-      {  // E3: kColour evicted by four other buffers, then loaded into another slot
-        for (uint32_t k = 0; k < 4; ++k) {
-          pica::Gpu o;
-          setup(o, false);
-          put(o, 0x111, 1);
-          put(o, 0x11D, (0x18050000 + k * 0x1000) >> 3);
-          put(o, 0x11C, (0x18060000 + k * 0x1000) >> 3);
-          go(o);
-          put(o, 0x111, 1);
-          CHECK(o.status().stop == pica::Stop::kNone && filled(plain));
-        }
-        pica::Gpu bk;
-        setup(bk, false);
-        put(bk, 0x101, blend_dst_alpha);
-        go(bk);
-        CHECK(refused(bk, kBl, kReads));
-        pica::Gpu x2;
-        setup(x2, false);
-        put(x2, 0x203, 0x300);
-        go(x2);
-        CHECK(x2.status().stop == pica::Stop::kNone && columns(0, 8, plain) && columns(8, 16, kept));
-        pica::Gpu y2;
-        setup(y2, false);
-        put(y2, 0x203, 0x300);
-        put(y2, 0x101, blend_dst_alpha);
-        go(y2);
-        CHECK(y2.status().stop == pica::Stop::kNone && p.stop_case() == nullptr);
-        CHECK(columns(0, 8, twice) && columns(8, 16, kept));
-        pica::Gpu z2;
-        setup(z2, false);
-        put(z2, 0x101, blend_dst_alpha);
-        go(z2);
-        CHECK(refused(z2, kBl, kReads));
-      }
-      {  // E4: a draw with its alpha write off over the listed buffer leaves the record
-        pica::Gpu na;
-        setup(na, false);
-        put(na, 0x107, 0x0700);  // RGB writes only
-        go(na);
-        CHECK(na.status().stop == pica::Stop::kNone);
-        pica::Gpu bk;
-        setup(bk, false);
-        put(bk, 0x101, blend_dst_alpha);
-        go(bk);
-        CHECK(refused(bk, kBl, kReads));
-      }
-      {  // E5: a lit draw that fails its depth test records nothing
-        pica::Gpu pl;
-        setup(pl, false);
-        put(pl, 0x107, 0x1F11);  // plain at depth 0.5, Always, depth written: record 0 everywhere
-        go(pl);
-        CHECK(pl.status().stop == pica::Stop::kNone && filled(plain));
-        pica::Gpu lt;
-        setup(lt, true);
-        put(lt, 0x107, 0x0F41);  // lit, Less: 0.5 < 0.5 fails everywhere, nothing written
-        go(lt);
-        CHECK(lt.status().stop == pica::Stop::kNone && filled(plain));
-        pica::Gpu bk;
-        setup(bk, false);
-        put(bk, 0x101, blend_dst_alpha);
-        go(bk);
-        CHECK(bk.status().stop == pica::Stop::kNone && p.stop_case() == nullptr && filled(twice));
-      }
-      {  // E6: a lit draw with a blend (constant alpha, one minus it) records 1
-        pica::Gpu pl;
-        setup(pl, false);
-        go(pl);
-        CHECK(pl.status().stop == pica::Stop::kNone && filled(plain));
-        pica::Gpu lt;
-        setup(lt, true);
-        put(lt, 0x101, 0x01DC0000);
-        put(lt, 0x103, 0x20000000);
-        go(lt);
-        CHECK(lt.status().stop == pica::Stop::kNone && p.stop_case() == nullptr);
-        pica::Gpu bk;
-        setup(bk, false);
-        put(bk, 0x101, blend_dst_alpha);
-        go(bk);
-        CHECK(refused(bk, kBl, kReads));
-      }
-      {  // E7: a plain draw whose alpha half is (destination alpha, Zero) leaves the record
-        go(l);
-        CHECK(l.status().stop == pica::Stop::kNone);
-        pica::Gpu da;
-        setup(da, false);
-        put(da, 0x101, 0x08010000);
-        go(da);
-        CHECK(da.status().stop == pica::Stop::kNone && p.stop_case() == nullptr);
-        pica::Gpu bk;
-        setup(bk, false);
-        put(bk, 0x101, blend_dst_alpha);
-        go(bk);
-        CHECK(refused(bk, kBl, kReads));
-      }
-      {  // E8: the listed address drawn as a buffer of another size
-        pica::Gpu sz;
-        setup(sz, false);
-        put(sz, 0x11E, 1u << 24 | 15 << 12 | 8);
-        put(sz, 0x06E, 1u << 24 | 15 << 12 | 8);
-        go(sz);
-        CHECK(refused(sz, "pica: STOP COLORBUFFER_LOC (0x11D) frame 0", kReads));
-      }
-    }
-    // What still stops at stage 1 on the lit draw.
-    const char kShown[] = "with lighting off reaches the alpha test or the blend's colour";
-    const char kColourOf[] = "with lighting off reaches a colour";
-    const char kStage1[] = "pica: STOP TEXENV1_SOURCE (0x0C8) frame 0";
-    const struct {
-      uint32_t reg, value;
-      const char* why;
-    } shown[] = {
-        {0x104, 0x8061, kShown},             // the alpha test Greater than
-        {0x101, 0x01760000, kShown},         // RGB source alpha, one minus source alpha
-        {0x08F, 1, nullptr},                 // lighting on
-        {0x1C6, 0, nullptr},                 // LIGHTING_ENABLE1 says on
-        {0x0CA, 0x00010001, kColourOf},      // RGB Modulate(previous, source 1), on every pixel
-        {0x0D1, 0x00000002, kColourOf},      // stage 2 RGB Replace of previous's alpha
-    };
-    for (uint32_t n = 0; n < sizeof shown / sizeof *shown; ++n) {
-      pica::Gpu h;
-      setup(h, true);
-      put(h, shown[n].reg, shown[n].value);
-      go(h);
-      if (!refused(h, kStage1, shown[n].why)) printf("stage 1 case %u\n", n);
-      CHECK(refused(h, kStage1, shown[n].why));
-    }
-    // Round 150 upkeep (review 193, falsifier M9): four buffers fit the list. kColour is listed
-    // (the lit draw above); lit draws into three more colour buffers (each change of buffer
-    // between two FRAMEBUFFER_FLUSHes, as E3 does) list them, drawn; a fifth
-    // stops by name at COLORBUFFER_LOC before anything is drawn (Pipeline::draw's guard keeps
-    // unknown_[4] in bounds).
-    for (uint32_t k = 0; k < 4; ++k) {
-      pica::Gpu u;
-      setup(u, true);
-      put(u, 0x111, 1);
-      put(u, 0x11D, (0x18080000 + k * 0x1000) >> 3);
-      go(u);
-      put(u, 0x111, 1);
-      if (k < 3) {
-        CHECK(u.status().stop == pica::Stop::kNone && p.stop_case() == nullptr);
-      } else {
-        CHECK(refused(u, "pica: STOP COLORBUFFER_LOC (0x11D) frame 0",
-                      "is a fifth colour buffer left with an unknown alpha"));
-      }
-    }
-  }
-
-  // A291's colour channels: the game's draw at the Lost Woods' entrance from Goron City
-  // (recording 20261202-222625, frame 83151), lighting off, stage 0 RGB Modulate(source 1,
-  // constant), alpha Replace of the constant, stages 1-5 passing it on, the depth test Less
-  // without depth writes (DEPTH_COLOR_MASK 0x0F41, as the game's). Over the plain quad drawn
-  // first at the same depth with depth writes on (Always), no fragment passes: no stop, the
-  // buffer as the plain quad left it. The depth test Always, or Greater or equal: every
-  // fragment passes, and the draw stops at stage 0, the buffer still unchanged. Its alpha
-  // known, the alpha test that keeps none (Greater than 0xFF) leaves no fragment either; one
-  // that keeps all stops. An alpha that depends on source 1 too, with the alpha test on: stops
-  // as A291's alpha does. Lighting on: stops plainly.
-  {
-    const float plain[4] = {0xC0 / 255.0f, 0xB0 / 255.0f, 0xA0 / 255.0f, 0x30 / 255.0f};
-    const char kStage0[] = "pica: STOP TEXENV0_SOURCE (0x0C0) frame 0";
-    // Its own targets and pipeline: the block above ended in a fifth colour buffer, refused.
-    targets::Targets tw(vram);
-    pipeline::Pipeline pw(tw, vram, fcram);
-    auto setup = [&pw](pica::Gpu& g, bool lit, uint32_t depth) {
-      draw(g, pw);
-      put(g, 0x0C0, lit ? 0x0EEE0EE1u : 0x0EEE0EEEu);
-      put(g, 0x0C2, lit ? 0x00000001u : 0u);
-      put(g, 0x0C3, lit ? 0x80FFFFFFu : 0x30A0B0C0u);
-      for (uint32_t i = 1; i < 6; ++i) put(g, pica::texenv_reg(i), 0x0FFF0FFF);
-      put(g, 0x08F, 0);
-      put(g, 0x1C6, lit ? 1 : 0);
-      put(g, 0x107, depth);
-    };
-    auto stopped = [&pw](pica::Gpu& g, const char* line, const char* why) {
-      if (!line_is(g.status(), line) || pw.stop_case() == nullptr) return false;
-      char want[192];
-      snprintf(want, sizeof want, "%s", line + strlen("pica: STOP "));
-      *strstr(want, " frame 0") = 0;
-      const size_t n = strlen(want);
-      snprintf(want + n, sizeof want - n, " %s", why);
-      if (strcmp(pw.stop_case(), want) != 0) printf("stop case: %s\n", pw.stop_case());
-      return strcmp(pw.stop_case(), want) == 0;
-    };
-    const char kColour[] = "with lighting off reaches a colour";
-    const struct {
-      uint32_t depth, reg, value;  // DEPTH_COLOR_MASK, and one more register (0: none)
-      const char* why;             // nullptr: no stop
-    } cases[] = {
-        {0x0F41, 0, 0, nullptr},                // Less, behind the plain quad: nothing passes
-        {0x0F11, 0, 0, kColour},                // Always
-        {0x0F71, 0, 0, kColour},                // Greater or equal: equal depth passes
-        {0x0F00, 0, 0, kColour},                // no depth test
-        {0x0F11, 0x104, 0xFF61, nullptr},       // the alpha test Greater than 0xFF keeps none
-        {0x0F11, 0x104, 0x0071, kColour},       // Greater or equal 0: keeps all
-        {0x0F11, 0x0C0, 0x0EE10EE1, nullptr},   // alpha source 1 too, no alpha test: stops
-        {0x0F11, 0x08F, 1, nullptr},            // lighting on
-    };
-    for (uint32_t n = 0; n < sizeof cases / sizeof *cases; ++n) {
+    const float written[4] = {0x80 / 255.0f, 0x40 / 255.0f, 0x20 / 255.0f, 0};
+    const float through[4] = {plain[0], plain[1], plain[2], 0};
+    for (uint32_t en0 = 0; en0 < 2; ++en0) {
       pica::Gpu g;
-      setup(g, false, 0x1F11);  // depth test Always, depth writes on
+      setup(g, false);
       go(g);
       CHECK(g.status().stop == pica::Stop::kNone && filled(plain));
-      pica::Gpu h;
-      setup(h, true, cases[n].depth);
-      if (cases[n].reg != 0) put(h, cases[n].reg, cases[n].value);
-      go(h);
-      bool ok;
-      if (n == 6) ok = stopped(h, kStage0, kColour);
-      else if (n == 7) ok = line_is(h.status(), kStage0) && pw.stop_case() == nullptr;
-      else if (cases[n].why == nullptr) ok = h.status().stop == pica::Stop::kNone;
-      else ok = stopped(h, kStage0, cases[n].why);
-      if (!ok) printf("woods case %u\n", n);
-      CHECK(ok);
-      CHECK(filled(plain));
-    }
-    // The alpha source 1 too with the alpha test on: the alpha test would decide by the
-    // stand-in, so it stops before anything is drawn, whatever the depth test.
-    pica::Gpu a;
-    setup(a, true, 0x0F41);
-    put(a, 0x0C0, 0x0EE10EE1);
-    put(a, 0x104, 0x0061);
-    go(a);
-    CHECK(stopped(a, kStage0, "with lighting off reaches the alpha test or the blend's colour"));
-    // The alpha source 1 too, no alpha test, the blend reading the source alpha (RGB Source
-    // alpha, One minus source alpha): the colour's query decides, not A291's alpha-only block.
-    // Behind the plain quad (Less), nothing passes: no stop, the buffer unchanged.
-    {
-      pica::Gpu g;
-      setup(g, false, 0x1F11);
+      pica::Gpu l;
+      setup(l, true);
+      put(l, 0x08F, en0);
+      go(l);
+      CHECK(l.status().stop == pica::Stop::kNone && filled(written));
       go(g);
       CHECK(g.status().stop == pica::Stop::kNone && filled(plain));
       pica::Gpu b;
-      setup(b, true, 0x0F41);
-      put(b, 0x0C0, 0x0EE10EE1);
+      setup(b, true);
+      put(b, 0x08F, en0);
       put(b, 0x101, 0x01760000);
       go(b);
-      CHECK(b.status().stop == pica::Stop::kNone && pw.stop_case() == nullptr);
-      CHECK(filled(plain));
+      CHECK(b.status().stop == pica::Stop::kNone && filled(through));
     }
-    // A draw that stops by name writes no depth either. The plain quad at depth 0.5 (depth map
-    // scale 0, offset 0.5); the woods draw at 0.25 with the depth test Always and depth writes on
-    // stops; then a quad of another colour at 0.5 with the depth test Equal passes only where
-    // the depth is still 0.5, that is everywhere.
+    // The alpha test Greater than 0 on the source-1 alpha: every fragment fails it (0 > 0 is
+    // false), the buffer keeps the plain colour.
     {
-      const float other[4] = {0x10 / 255.0f, 0x20 / 255.0f, 0x30 / 255.0f, 0x40 / 255.0f};
-      auto at = [](pica::Gpu& g, uint32_t offset) {
-        put(g, 0x04C, 1);
-        put(g, 0x04D, 0);
-        put(g, 0x04E, offset);
-      };
       pica::Gpu g;
-      setup(g, false, 0x1F11);
-      at(g, 0x3E0000);  // 0.5
+      setup(g, false);
       go(g);
-      CHECK(g.status().stop == pica::Stop::kNone && filled(plain));
-      pica::Gpu w;
-      setup(w, true, 0x1F11);
-      at(w, 0x3D0000);  // 0.25
-      go(w);
-      CHECK(stopped(w, kStage0, kColour));
-      pica::Gpu e;
-      setup(e, false, 0x0F21);  // Equal, no depth write
-      put(e, 0x0C3, 0x40302010);
-      at(e, 0x3E0000);
-      go(e);
-      CHECK(e.status().stop == pica::Stop::kNone && filled(other));
+      pica::Gpu t;
+      setup(t, true);
+      put(t, 0x104, 0x0061);
+      go(t);
+      CHECK(t.status().stop == pica::Stop::kNone && filled(plain));
     }
+    pica::Gpu h;
+    setup(h, true);
+    put(h, 0x1C6, 3);
+    go(h);
+    CHECK(line_is(h.status(), "pica: STOP TEXENV1_SOURCE (0x0C8) frame 0"));
   }
-  CHECK(glGetError() == GL_NO_ERROR);
+
+  // Round 238: a texture source of a unit that is off is (0, 0, 0, 0), alpha included, and the
+  // unit is not read (ORACLE-NOTE: docs/oracle/combiner-sources-disabled.md section 2; no
+  // hardware test backs it, section 3). Stage 0 RGB and alpha Add(texture n, constant
+  // 0x30A0B0C0) with TEXUNIT_CONFIG 0, no unit configured: the constant alone is drawn. With unit
+  // 1 enabled and nothing set up for it, the draw reaches the unit and stops at its registers.
+  {
+    const float constant[4] = {0xC0 / 255.0f, 0xB0 / 255.0f, 0xA0 / 255.0f, 0x30 / 255.0f};
+    for (uint32_t src = 3; src <= 6; ++src) {
+      pica::Gpu g;
+      draw(g, p);
+      put(g, 0x0C0, (0x0EE0 | src) << 16 | 0x0EE0 | src);
+      put(g, 0x0C2, 0x00020002);
+      put(g, 0x0C3, 0x30A0B0C0);
+      for (uint32_t i = 1; i < 6; ++i) put(g, pica::texenv_reg(i), 0x0FFF0FFF);
+      put(g, 0x080, 0);
+      go(g);
+      if (!(g.status().stop == pica::Stop::kNone && filled(constant))) printf("source %u\n", src);
+      CHECK(g.status().stop == pica::Stop::kNone && filled(constant));
+    }
+    pica::Gpu e;
+    draw(e, p);
+    put(e, 0x0C0, 0x0EE40EE4);
+    put(e, 0x0C2, 0x00020002);
+    for (uint32_t i = 1; i < 6; ++i) put(e, pica::texenv_reg(i), 0x0FFF0FFF);
+    put(e, 0x080, 0x2);
+    go(e);
+    CHECK(e.status().stop != pica::Stop::kNone);
+  }
+
   return pass("fragment");
 }

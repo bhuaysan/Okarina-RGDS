@@ -3,19 +3,20 @@
 #   words  the C++ walk and decode give every row's register words exactly as
 #          tools/material-sweep.py does (both variants, the same order, byte for byte): 22346
 #          variants of 11173 materials, none UNDECODED;
-#   N      1052 programs: spike S29's 1032 (516 with the fog off and the same 516 with it on, the
+#   N      1048 programs: spike S29's 1032 (516 with the fog off and the same 516 with it on, the
 #          override variants included), 2 (one combiner, fog off and on) of the six materials
 #          whose blend equations stopped before ROADMAP item 137, 14 (fog off and on) of lit
 #          materials that read the lighting's secondary colour, which stopped at it before ROADMAP
-#          item 136's slice 2 (the count measured, its split not), and 4 count programs of
-#          zero_factor() materials whose draw the renderer decides by an occlusion count (the
-#          sweep's MAYBE);
+#          item 136's slice 2 (the count measured, its split not); the 4 count programs of
+#          zero_factor() materials (the sweep's MAYBE) are gone since round 238, sources 1 and
+#          2 with lighting off being (0, 0, 0, 0) (1052 before; the total measured, its split
+#          not);
 #   map    a 300-frame --capture of the real program: at every draw the output map and the vertex
 #          program's GLSL are the list's (the ASSUMPTIONs on the upload of CmbVShader.shbin in
 #          shaderlist.cpp);
 #   code   with code.elf's materials (List::add_code: the record groups static initializers copy,
 #          the templates of the table at 0x004FA640, of sub_0033AB60 and of sub_002925AC, the
-#          record sub_002DA99C builds; ROADMAP item 141 slice 3): 1066 programs, 14 of them from
+#          record sub_002DA99C builds; ROADMAP item 141 slice 3): 1062 programs, 14 of them from
 #          15 code materials (36 templates filled at start, none undecoded). They hold the six
 #          combiners of code materials the owner's 9 recordings met that the RomFS's materials do
 #          not give (tools/shader-list --capture on their replays, the commit body): the group
@@ -24,7 +25,7 @@
 #          operand 0x0302 (1) and the template at 0x005246E0 (2, texture 1, the alpha test on).
 #          Those recordings are not in this check; on its 300-frame capture the title's draw 5606
 #          is the one program the RomFS's list misses, and with the code's materials none is.
-# expect: shader-list: words equal (22346 variants of 11173 materials, undecoded 0); 1052 programs (4 count programs); 300 frames: every draw's output map and vertex GLSL the list's; with code.elf 1066 programs (14 from 15 code materials), the title's code-set program listed
+# expect: shader-list: words equal (22346 variants of 11173 materials, undecoded 0); 1048 programs (0 count programs); 300 frames: every draw's output map and vertex GLSL the list's; with code.elf 1062 programs (14 from 15 code materials), the title's code-set program listed
 set -eu
 ROMFILE=${ROM%:*:*}
 BUILD=$(dirname "$(dirname "$ELF")")

@@ -306,7 +306,8 @@ int main() {
       const char* line;
     };
     const Case cases[] = {
-        {0x080, 0x00011000, "pica: STOP TEXUNIT_CONFIG (0x080) frame 0"},
+        // texture 3 on (round 238: a unit that is off stops nothing)
+        {0x080, 0x00011401, "pica: STOP TEXUNIT_CONFIG (0x080) frame 0"},
         {0x08E, 14, "pica: STOP TEXUNIT0_TYPE (0x08E) frame 0"},
         {0x052, 0x1F101F0C, "pica: STOP SH_OUTMAP_O0 (0x050) frame 0"},
         {0x085, 0x18600000 >> 3, "pica: STOP TEXUNIT0_ADDR1 (0x085) frame 0"},
