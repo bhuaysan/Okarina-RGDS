@@ -624,7 +624,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   }
   fshader::Program program;
   const char* units_text = units != 0 ? text_ : nullptr;
-  const bool linked = (levers & kLeverLinked) != 0;
+  const bool linked = (levers & kLeverSeparable) == 0;
   *stop = programs_.get(c, v, shader, units_text, &program, f.alpha_func, pica::kCountNone,
                         &shaders_, linked);
   if (*stop != pica::kNumRegs) return false;
@@ -634,7 +634,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   // a pipeline of two separate programs (fshader.h), each with its own record, the vertex one's
   // shared by every pipeline of that vertex shader. glUseProgram(0): a program in use would
   // override the pipeline (glBindProgramPipeline - Khronos (OpenGL ES 3).html), and targets.cpp's
-  // own passes leave theirs in use. Under kLeverLinked one linked program, one record for both
+  // own passes leave theirs in use. Without kLeverSeparable one linked program, one record for both
   // stages (bind(), Sent).
   auto uniforms = [&](const fshader::Program& p) {
     bind(p);
@@ -992,7 +992,7 @@ bool Pipeline::repeats(const pica::Gpu& gpu, const pica::Draw& d) const {
 
 bool Pipeline::make_variant(const pica::Gpu& gpu) {
   Held& h = *held_;
-  const bool linked = (levers & kLeverLinked) != 0;
+  const bool linked = (levers & kLeverSeparable) == 0;
   const Variant* made = nullptr;
   Variant pending_variant;
   for (uint32_t i = 0; i < nvariants_ && made == nullptr; ++i)
@@ -1017,7 +1017,7 @@ bool Pipeline::make_variant(const pica::Gpu& gpu) {
                       pica::kCountNone, &shaders_, linked) != pica::kNumRegs ||
         glGetError() != GL_NO_ERROR)
       return false;
-    // Under kLeverLinked a variant whose pair is still queued (fshader.h set_pair_queue: its
+    // Without kLeverSeparable a variant whose pair is still queued (fshader.h set_pair_queue: its
     // separable pipeline) is not kept: the next run of repeats asks the cache again, and gets
     // the linked program once it is there.
     if (linked && p.linked == 0) {
@@ -1037,7 +1037,7 @@ bool Pipeline::make_variant(const pica::Gpu& gpu) {
   // Its vertex program's own values, but c, are sent here.
   Sent& vs = sent(vp.linked != 0 ? vp.linked : vp.vertex);
   // The fragment stage's: without the lever the variant's fragment program is the held draw's
-  // (one per source, fshader.h), which holds the values sent for it. Under kLeverLinked the
+  // (one per source, fshader.h), which holds the values sent for it. Without kLeverSeparable the
   // variant is a program of its own, with its own copy of the fragment stage's uniforms: it is
   // given every value the held draw's program holds (its record: the held draw's uniforms() was
   // the last to send to it, a repeat sends none), but c (the variant's are the instances', from
@@ -1107,7 +1107,7 @@ bool Pipeline::draw_held() {
     glBindBufferRange(GL_UNIFORM_BUFFER, vshader::kInstanceBinding, ubo_, GLintptr(at),
                       GLsizeiptr(range));
     if (h.variant_program.linked != 0) use(h.variant_program.linked);
-    else if ((levers & kLeverLinked) != 0) bind(h.variant_program);  // a pending pair's
+    else if ((levers & kLeverSeparable) == 0) bind(h.variant_program);  // a pending pair's
     else glBindProgramPipeline(h.variant);
     // ASSUMPTION: GL draws the instances in order, instance i's triangles before instance i + 1's,
     // as the n draws were ("glDrawElementsInstanced behaves identically to glDrawElements except

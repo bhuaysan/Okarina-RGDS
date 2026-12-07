@@ -458,8 +458,11 @@ for case in "rec-fragment|7 draws, changed: pass 1 target 1 program 3 texture 1 
             "rec-textured|13 draws, changed: pass 1 target 1 program 4 texture 13 format 1 uniform 3 state 2; none 0, mergeable 0, same arrays 0; masks 08:8 2C:2 0C:1 48:1 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 0 sampler0 2 sampler1 0 sampler2 1 bias 3 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 3 tag-map 0 buffer 0 squash 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls" \
             "rec-orient|3 draws, changed: pass 1 target 1 program 1 texture 1 format 1 uniform 1 state 1; none 2, mergeable 2, same arrays 2; masks 00:2 7F:1; sends c 0 (vec4 0 span 0) b 0 depth 1 const 0 sampler0 1 sampler1 0 sampler2 0 bias 1 fog-colour 0 fog-lut 0 alpha-ref 0 tag-value 1 tag-map 0 buffer 0 squash 0 lit 0 light 0 spec 0 lut-d0 0; instances 0 in 0 calls"; do
   rec=${case%%|*}; want="pica-replay: frames 0-3: draws ${case#*|}"
+  # The counts are the separable programs' (a pipeline object, one uniform record per stage
+  # program); the default's linked programs keep one record per pair, so a draw after a program
+  # change sends the depth range again (run just below).
   set +e
-  LIBGL_ALWAYS_SOFTWARE=1 "$PR" frames "$FIX/$rec" 0 3 >"$FIX/$rec.changes" 2>&1; rc=$?
+  PICA_REPLAY_SEPARABLE=1 LIBGL_ALWAYS_SOFTWARE=1 "$PR" frames "$FIX/$rec" 0 3 >"$FIX/$rec.changes" 2>&1; rc=$?
   set -e
   got=$(grep '^pica-replay: frames 0-3: draws ' "$FIX/$rec.changes" |
         sed -E 's/ \([0-9.]+ us\)//g; s/(:[0-9]+)\/[0-9.]+/\1/g; s/; call us [0-9.]+//')
@@ -467,6 +470,20 @@ for case in "rec-fragment|7 draws, changed: pass 1 target 1 program 3 texture 1 
     echo "ok:   pica-replay frames counts what changed between draws ($rec)"
   else
     echo "FAIL: pica-replay frames' draw changes on $rec (exit $rc), want [$want]:"; echo "      got [$got]"; fail=1
+  fi
+done
+# The same two recordings with the default's linked programs: only the depth range sends differ
+# (the fragment recording's three program changes send it twice, the textured recording's four
+# three times); the changed-state counts and every other send are the separable ones.
+for case in "rec-fragment|depth 1|depth 2" "rec-textured|depth 1|depth 3"; do
+  rec=${case%%|*}; rest=${case#*|}; from=${rest%%|*}; to=${rest#*|}
+  LIBGL_ALWAYS_SOFTWARE=1 "$PR" frames "$FIX/$rec" 0 3 >"$FIX/$rec.linked" 2>&1 || true
+  want=$(grep '^pica-replay: frames 0-3: draws ' "$FIX/$rec.changes" | sed -E 's/ \([0-9.]+ us\)//g; s/(:[0-9]+)\/[0-9.]+/\1/g; s/; call us [0-9.]+//; s/'"$from"' /'"$to"' /')
+  got=$(grep '^pica-replay: frames 0-3: draws ' "$FIX/$rec.linked" | sed -E 's/ \([0-9.]+ us\)//g; s/(:[0-9]+)\/[0-9.]+/\1/g; s/; call us [0-9.]+//')
+  if [ -n "$got" ] && [ "$got" = "$want" ]; then
+    echo "ok:   pica-replay frames with the linked programs ($rec): one more depth sends, the rest as separable"
+  else
+    echo "FAIL: pica-replay frames with the linked programs on $rec, want [$want]:"; echo "      got [$got]"; fail=1
   fi
 done
 if python3 tests/capture-check.py "$FIX/rec-end" | grep -qx 'CAPTURE CHECK: PASS 4 frames, 19 records'; then

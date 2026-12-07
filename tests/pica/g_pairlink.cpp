@@ -1,4 +1,4 @@
-// The pair thread (runtime/pica/replay/pairlink.h) and the pending pairs of lever bit 5
+// The pair thread (runtime/pica/replay/pairlink.h) and the pending pairs of the linked programs (lever bit 5 clear)
 // (fshader.h set_pair_queue) under timings the draws do not choose. g_linked draws its pairs
 // pending and linked with prelink_pair called between draws on the render thread; here:
 // 1. a pair saved inside the queue call itself (a pair thread faster than the draw that queued
@@ -129,7 +129,7 @@ struct Run {
   pica::Gpu g;
   bool ok = true;
   explicit Run(bool linked) {
-    pipeline::levers = linked ? pipeline::kLeverLinked : 0;
+    pipeline::levers = linked ? 0 : pipeline::kLeverSeparable;
     p.hold_repeats();
     setup(g, p);
   }

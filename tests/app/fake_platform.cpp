@@ -781,7 +781,7 @@ namespace fshader {
 void set_binary_dir(const char*) {}
 std::atomic<void (*)(const char*, uint64_t, uint64_t, double)> g_link_log{nullptr};
 void set_link_log(void (*log)(const char*, uint64_t, uint64_t, double)) { g_link_log.store(log); }
-// Item 151: the pair queue the app hands fshader under lever bit 5 (pairlink.h).
+// Item 151: the pair queue the app hands fshader unless lever bit 5 (pairlink.h).
 std::atomic<PairQueue> g_pair_queue{nullptr};
 void set_pair_queue(PairQueue queue) { g_pair_queue.store(queue); }
 }  // namespace fshader
