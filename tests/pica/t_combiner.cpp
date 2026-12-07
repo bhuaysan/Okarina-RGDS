@@ -248,6 +248,19 @@ int main() {
     set(g, 0x080, 0x400);
     pica::Combiner c;
     CHECK(pica::combiner_config(g, &c) == 0x0C0);
+    // Falsify round 238: only type 5 is "Disabled". Unit 0 on with type 6 or 7 (on no page) is
+    // read, not (0, 0, 0, 0), so that its unit is sampled and texunit_config() stops at
+    // TEXUNIT0_PARAM (0x083), as before round 238.
+    for (uint32_t type = 6; type <= 7; ++type) {
+      pica::Gpu h;
+      stage(h, 0, 0x0EE30EE3, 0, 0x00020002, kConst, 0);
+      pass_on(h, 1);
+      set(h, 0x080, 0x407);
+      set(h, 0x083, type << 28);
+      pica::Combiner d;
+      CHECK(pica::combiner_config(h, &d) == pica::kNumRegs);
+      CHECK((d.sources >> 3 & 1) != 0 && (d.zeros >> 3 & 1) == 0);
+    }
   }
 
   // The combine modes (GL ES 1.1's table; A140 for 8, 9), sources 0 primary, 3 texture 0, 14
