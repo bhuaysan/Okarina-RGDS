@@ -31,7 +31,11 @@
 //       last line is "pica: END after <n> frames", n the frame after the last, or the STOP line.
 //   Env: PICA_REPLAY_LEVER=1 the renderer's lever (pipeline.h); PICA_REPLAY_LINKED=1 each draw's
 //   shaders linked into one program (pipeline.h kLeverLinked), a line "pica-replay: link ..." on
-//   stderr per program linked; PICA_REPLAY_HUD=1 the top's 2D
+//   stderr per program linked; with it PICA_REPLAY_BINARY_DIR=<dir> the program-binary cache
+//   in <dir> (fshader.h set_binary_dir, as the app's shader-cache), and PICA_REPLAY_PAIRS=<ms>
+//   (with the directory) the pairs linked off the render thread as the app links them
+//   (pairlink.h), <ms> waited before each (0: none), a line "pica-replay: pairs ..." on stderr at
+//   the end; PICA_REPLAY_HUD=1 the top's 2D
 //   draws squashed to 1:1 (pipeline.h kLeverHud, hud.h; for recordings made with --lever 8),
 //   with a line "pica-replay: hud ..." on stderr at the end; PICA_REPLAY_NATIVE=1 the screens
 //   rendered at the panels' size (targets.h, ROADMAP item 109): replay's PNGs are then 640x384
@@ -46,11 +50,14 @@
 //
 // Exit 0 done, 1 the images differ, 2 a usage error or a named failure ("pica-replay: FAIL ..."),
 // 3 a replay stopped.
+#include <EGL/egl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "egl.h"
+#include "fshader.h"
+#include "pairlink.h"
 #include "pipeline.h"
 #include "png.h"
 #include "profile.h"
@@ -384,6 +391,29 @@ int main(int argc, char** argv) {
               (unsigned long long)hash, (unsigned long long)key, ms);
     });
   }
+  if (const char* dir = getenv("PICA_REPLAY_BINARY_DIR"); dir != nullptr && *dir != '\0')
+    fshader::set_binary_dir(dir);
+  // The pair thread starts with the first pair queued, on the display of the replay's context
+  // (current on this thread then: Cache::get).
+  static uint32_t pairs_delay = 0;
+  static bool pairs_on = false, pairs_started = false;
+  if (const char* d = getenv("PICA_REPLAY_PAIRS"); d != nullptr && fshader::binary_dir_set()) {
+    pairs_on = true;
+    pairs_delay = uint32_t(strtoul(d, nullptr, 10));
+    fshader::set_pair_queue([](uint64_t key, const char* vertex, const char* fragment) {
+      if (!pairs_started) {
+        char why[128];
+        pairs_started = true;
+        if (!pairlink::start(eglGetCurrentDisplay(), pairs_delay, why, sizeof why))
+          fprintf(stderr, "pica-replay: pairs: no thread: %s\n", why);
+      }
+      pairlink::queue(key, vertex, fragment);
+    });
+    pairlink::set_log([](uint64_t key, double ms, bool ok) {
+      if (!ok) fprintf(stderr, "pica-replay: pairs: %016llx not linked (%.1f ms)\n",
+                       (unsigned long long)key, ms);
+    });
+  }
   // As the app's --ei native 1: the screens rendered at the panels' size (targets.h); replay's
   // PNGs are then the screens as presented, 640x384 and 640x480.
   // PICA_REPLAY_NATIVE=2 as --ei native 2 (ROADMAP item 111): each screen at twice its size, the
@@ -393,6 +423,13 @@ int main(int argc, char** argv) {
     targets::twice_screens = strcmp(native, "2") == 0;
   }
   const int code = command(argc, argv);
+  if (pairs_on) {
+    pairlink::stop();
+    const pairlink::Counts n = pairlink::counts();
+    fprintf(stderr, "pica-replay: pairs %u queued, %u linked off the render thread (%.0f ms, max "
+            "%.0f ms), %u failed, %u dropped\n", n.queued, n.linked, n.ms_sum, n.ms_max, n.failed,
+            n.dropped);
+  }
   if (hud_on) {
     const hud::Stats& h = hud::stats;
     fprintf(stderr,
