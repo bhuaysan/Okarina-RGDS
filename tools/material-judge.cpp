@@ -81,9 +81,12 @@ const char* verdict(const pica::Gpu& g, char* out, size_t size) {
 // NUM_LIGHTS 0 (one light), PERMUTATION light 0, CONFIG0 "8-11 0x4", "31 0x1" and nothing
 // enabled, CONFIG1 every shadow, spot light, lookup table and distance attenuation disabled
 // ("18 0x1"), light 0's diffuse 0 and CONFIG 0 (GPU_Internal Registers - 3dbrew.html).
+// Round 238: with TEXUNIT_CONFIG (0x080) 0x7, which no material writes: units 0-2 on, so that a
+// material's texture sources are read as the game's draws read them (a unit that is off reads
+// (0, 0, 0, 0), combiner_config()); texture 3 off, as in the game's draws seen (0x00011001).
 constexpr uint32_t kLights[][2] = {{0x1C0, 0},          {0x1C2, 0},          {0x1D9, 0},
                                    {0x1C3, 0x80000400}, {0x1C4, 0xFF7FFFFF}, {0x142, 0},
-                                   {0x149, 0}};
+                                   {0x149, 0},          {0x080, 0x7}};
 
 }  // namespace
 

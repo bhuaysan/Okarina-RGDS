@@ -20,8 +20,8 @@ namespace pica {
 // The source values of GPUREG_TEXENVi_SOURCE that runtime/pica implements: primary colour,
 // textures 0-2, the stage's constant, the previous stage's result; the previous buffer in stages
 // 1-5; and the fragment primary and secondary colour (the lighting's output) with lighting on as
-// lighting.h computes them (Combiner::lit), with lighting off where a draw shows no pixel that
-// depends on them (Combiner::unknown_alpha, unknown_rgb).
+// lighting.h computes them (Combiner::lit). Round 238: sources 1 and 2 with lighting off, and a
+// texture source (3-6) of a unit that is off, read (0, 0, 0, 0) (Combiner::zeros).
 enum : uint8_t {
   kSrcPrimary = 0,
   kSrcFragPrimary = 1,
@@ -52,10 +52,15 @@ struct Combiner {
   uint8_t buffer_input[2];
   float buffer_colour[4];
   bool fog;               // the fog follows the stages (fog.h; false here, set by the caller)
-  // With lighting off a stage may read sources 1 and 2, whose value no page gives (ledger A291).
-  // `unknown_alpha`: the result's alpha depends on them; `unknown_rgb`: its colour channels do;
-  // `unknown_reg`: the SOURCE register of the first stage that reads source 1 or 2 (0 when none
-  // does), where a draw that could show such a value stops (pipeline::Pipeline::draw).
+  // Round 238: bit N, some stage's combine reads source N as (0, 0, 0, 0), alpha included:
+  // sources 1 and 2 with lighting off, a texture source (3-6) whose unit is off (combiner_config;
+  // ORACLE-NOTE: docs/oracle/combiner-sources-disabled.md sections 1, 2). Such a source is not
+  // in `sources`: no unit is sampled for it.
+  uint32_t zeros;
+  // Ledger A291 (invalidated in round 238): sources 1 and 2 with lighting off were a value no
+  // page gave, followed through the stages here. combiner_config() sets none of these three
+  // any more (always false, 0); the draw's paths that read them (pipeline::Pipeline::draw's
+  // masks, records and counts, zero_factor(), lighting_off_shown()) are left unreachable.
   bool unknown_alpha, unknown_rgb;
   uint32_t unknown_reg;
   // When combiner_config() stops for a read of source 1 or 2 with lighting on: the reason, put
@@ -76,21 +81,15 @@ struct Combiner {
   float lit_lut[256];
 };
 
-// What sources 1 and 2 are in the GLSL and in combiner_run() where combiner_config() let them
-// through: a stand-in that reaches no buffer. A result whose alpha depends on it is not written
-// (A291); a draw whose colour channels depend on it is drawn only when no fragment of it passes
-// the depth and alpha tests, that is, when it writes nothing, or, under zero_factor(), when every
-// fragment that passes multiplies it by an exact 0 (pipeline::Pipeline::draw).
-constexpr float kUnknownValue = 0.0f;
-
 // The first register of stage i's five (SOURCE, OPERAND, COMBINER, COLOR, SCALE follow it).
 constexpr uint32_t texenv_reg(uint32_t i) { return i < 4 ? 0x0C0 + 8 * i : 0x0F0 + 8 * (i - 4); }
 
 // Decodes the six stages into `c`. Returns kNumRegs when they select what runtime/pica
 // implements, else the register of the first stage that selects anything else (ledger A141).
 // A read of source 1 or 2 (the lighting's output) stops at the first stage that reads either,
-// unless lighting is off (LIGHTING_ENABLE0 = 0 and LIGHTING_ENABLE1 = 1); then unknown_alpha and
-// unknown_rgb say whether the result's alpha and its colour channels depend on them (A291).
+// unless lighting is off (LIGHTING_ENABLE1 = 1, round 238); then they are `zeros`. A read of
+// texture 0-2 whose unit TEXUNIT_CONFIG (or unit 0's type 5) switches off, or of texture 3 with
+// it off, is `zeros` too; texture 3 on stops.
 // With lighting on (lighting.h) a read of source 1 or 2 stops at the register lighting_check()
 // names when there is one, its reason in `c->stop_why`, else is let through with c->lit and the
 // other lit_* fields set.
