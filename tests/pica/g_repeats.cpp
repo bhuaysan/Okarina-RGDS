@@ -19,7 +19,9 @@
 //   is no repeat of a held 3D draw (one squash for all instances: 15200 pixels differed); the
 //   same in a 480x400 top buffer (the size repeats() classifies with is the held draw's own);
 // - a GL error the draw's setup raised fails that draw (stop 0x111), held or not: the check
-//   before the hold must not clear it for the checks after.
+//   before the hold must not clear it for the checks after;
+// - under the deferral (kLeverDraw): the ring case again, and a GL error of a listed call fails
+//   draw_held() and the next draw.
 #include <GLES3/gl32.h>
 #include <dlfcn.h>
 #include <stdlib.h>
@@ -400,6 +402,56 @@ int main() {
     CHECK(one.ok && held.ok && red_one == 3 * 64 && diff == 0);
     free(one.px);
     free(held.px);
+  }
+
+  // 8. under the deferral (kLeverDraw, pipeline.h; calls.h): the held draws' calls are listed
+  // and made at the next flush point.
+  // 8a. case 2's ring: the listed instanced draws read the store the ring gives up, so they are
+  // made before it is given up.
+  {
+    pipeline::levers = pipeline::kLeverDraw;
+    const uint32_t groups = (4u << 20) / (slots * 1536) + 20, n = 2 * groups;
+    cells(n);
+    const Result one = run(false, w, h, ortho, groups, 2, moves);
+    const Result held = run(true, w, h, ortho, groups, 2, moves);
+    pipeline::levers = 0;
+    uint32_t diff, red;
+    differ(held, one, w, h, &diff, &red);
+    printf("deferred, %u groups of 2: %llu joined in %llu calls, %u pixels differ, %u red\n",
+           groups, (unsigned long long)held.joined, (unsigned long long)held.calls, diff, red);
+    CHECK(one.ok && held.ok);
+    CHECK(held.calls + 1 >= groups && held.joined == held.calls);
+    CHECK(red == n * 64 && diff == 0);
+    free(one.px);
+    free(held.px);
+  }
+  // 8b. a GL error of a listed call (glColorMaski, the hook above), raised only when the list is
+  // made: draw_held() is false and the next draw stops, never a frame reported drawn.
+  {
+    pipeline::levers = pipeline::kLeverDraw;
+    cells(2);
+    targets::Targets tg(vram);
+    pipeline::Pipeline p(tg, vram, fcram);
+    p.hold_repeats();
+    pica::Gpu g;
+    setup(g, p, w, h, ortho);
+    uniform(g, 20, 0, 0, 0, 0);
+    g_fail_colour_mask = true;
+    put(g, 0x25F, 1);
+    put(g, 0x22F, 1);
+    const bool listed = g.status().stop == pica::Stop::kNone && g_fail_colour_mask;
+    const bool made = p.draw_held();
+    put(g, 0x103, 1);  // another draw, no repeat of the one before
+    uniform(g, 20, moves[1][0], moves[1][1], 0, 0);
+    put(g, 0x25F, 1);
+    put(g, 0x22F, 1);
+    const bool stopped = g.status().stop != pica::Stop::kNone;
+    pipeline::levers = 0;
+    printf("deferred, listed call's error: listed %d, draw_held %s, next draw %s\n", listed,
+           made ? "ok" : "failed", stopped ? "stopped" : "went on");
+    CHECK(listed && !g_fail_colour_mask && !made && stopped);
+    while (glGetError() != GL_NO_ERROR) {
+    }
   }
 
   CHECK(glGetError() == GL_NO_ERROR);

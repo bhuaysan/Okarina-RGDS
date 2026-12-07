@@ -12,7 +12,9 @@
 // - a read-back of the buffer (a TextureCopy's source, Targets::sync) after listed draws: the
 //   write-back holds them;
 // - more vertex bytes in one frame than the stream holds (Pipeline::reserve gives it a new
-//   store): the listed draws read their arrays from the store they were written to.
+//   store): the listed draws read their arrays from the store they were written to;
+// - a colour buffer held already bound again after listed draws into another one (Targets::bind
+//   on another framebuffer object without a load): the listed draws land in the other buffer.
 #include <GLES3/gl32.h>
 #include <stdlib.h>
 #include <string.h>
@@ -90,7 +92,7 @@ struct Result {
   bool ok;
 };
 
-enum Case { kFrameEnd, kTextureWritten, kOtherBuffer, kReadBack, kStream };
+enum Case { kFrameEnd, kTextureWritten, kOtherBuffer, kReadBack, kStream, kBack };
 
 Result run(Case which, bool lever) {
   memset(vram, 0, sizeof vram);
@@ -140,6 +142,26 @@ Result run(Case which, bool lever) {
         put(g, 0x111, 1);
         ok();
         break;
+      case kBack:
+        // kColour's left half, kOther's right half (loaded: a flush), then kColour again, held
+        // still (no load): its top right quarter. kOther's draw is listed at that bind.
+        quad(0x18010200, -1, 0, -1, 1);
+        kick(g);
+        put(g, 0x111, 1);
+        put(g, 0x11D, kOther >> 3);
+        put(g, 0x11C, 0x18060000 >> 3);
+        quad(0x18010200, 0, 1, -1, 1);
+        p.written(0x18010200, 128);
+        kick(g);
+        put(g, 0x111, 1);
+        put(g, 0x11D, kColour >> 3);
+        put(g, 0x11C, 0x18030000 >> 3);
+        quad(0x18010200, 0, 1, 0, 1);
+        p.written(0x18010200, 128);
+        kick(g);
+        put(g, 0x111, 1);
+        ok();
+        break;
       case kReadBack:
         quad(0x18010200, -1, 0, -1, 1);
         kick(g);
@@ -168,9 +190,10 @@ Result run(Case which, bool lever) {
     }
     r.ok = r.ok && p.draw_held();
     glReadPixels(0, 0, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, r.px);
-    if (which == kOtherBuffer)
+    const bool two = which == kOtherBuffer || which == kBack;
+    if (two)
       r.ok = r.ok && tg.sync(kColour, 16 * 16 * 4, false) && tg.sync(kOther, 16 * 16 * 4, false);
-    if (which == kOtherBuffer) {
+    if (two) {
       memcpy(r.a, mem(kColour), sizeof r.a);
       memcpy(r.b, mem(kOther), sizeof r.b);
     }
@@ -205,8 +228,9 @@ int main() {
   const bool opened = headless::open(&why);
   if (!opened) printf("no GLES 3.2 context: %s\n", why);
   CHECK(opened);
-  const char* names[] = {"frame end", "texture written", "other buffer", "read-back", "stream"};
-  for (int c = kFrameEnd; c <= kStream; ++c) {
+  const char* names[] = {"frame end", "texture written", "other buffer", "read-back", "stream",
+                         "held buffer again"};
+  for (int c = kFrameEnd; c <= kBack; ++c) {
     Result* on = static_cast<Result*>(malloc(sizeof(Result)));
     Result* off = static_cast<Result*>(malloc(sizeof(Result)));
     *on = run(Case(c), true);
@@ -219,7 +243,7 @@ int main() {
     CHECK(on->ok && off->ok);
     CHECK(on->deferred >= 2 && off->deferred == 0);
     CHECK(d == 0 && da == 0 && db == 0);
-    CHECK(drawn(off->px, sizeof off->px) != 0 || c == kOtherBuffer || c == kReadBack);
+    CHECK(drawn(off->px, sizeof off->px) != 0 || c == kOtherBuffer || c == kReadBack || c == kBack);
     if (c == kFrameEnd) {
       // Listed, not made, until the frame's end; the direct path made the first draw at once
       // (the second, the last, is held for repeats on both paths).
@@ -236,6 +260,10 @@ int main() {
       CHECK(pixels(off->a) == 128 && pixels(off->b) == 128);
     }
     if (c == kReadBack) CHECK(drawn(off->a, sizeof off->a) != 0);
+    if (c == kBack) {
+      // kColour: its left half and its top right quarter; kOther: its right half.
+      CHECK(pixels(off->a) == 128 + 64 && pixels(off->b) == 128);
+    }
     free(on);
     free(off);
   }
