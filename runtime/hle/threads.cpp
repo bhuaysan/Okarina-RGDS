@@ -553,6 +553,11 @@ uint32_t thread_current_slot() {
   return g_owner->slot;
 }
 
+int thread_current_slot_or_none() {
+  const GuestThread* owner = g_owner;
+  return owner != nullptr ? int(owner->slot) : -1;
+}
+
 bool thread_created_and_running(const KObject* thread) {
   const GuestThread* t = static_cast<const GuestThread*>(thread->p);   // null once it exited
   return t != nullptr && t->slot != 0;

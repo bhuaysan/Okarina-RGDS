@@ -231,7 +231,10 @@ void on_sigsegv(int, siginfo_t* info, void*) {
   const int saved = errno;
   const uint64_t t0 = g_measure != 0 ? now_ns() : 0;
   const uint32_t addr = uint32_t(reinterpret_cast<uintptr_t>(info->si_addr));
-  if (addr >= kLinear && addr < kLinearEnd) {
+  // A signal that was sent (kill, tgkill: si_code <= 0) is no fault of ours, whatever si_addr
+  // holds: hand it on below, raised again under the old action, not run as a tracked write.
+  const bool sent = info->si_code <= 0;
+  if (!sent && addr >= kLinear && addr < kLinearEnd) {
     const uint32_t i = (addr - kLinear) / kPage;
     if (bit(g_guarded, i) && guest_range_writable(kLinear + i * kPage, kPage) &&
         unguard_run(i, ahead_run(i))) {
@@ -253,6 +256,9 @@ void on_sigsegv(int, siginfo_t* info, void*) {
     }
   }
   sigaction(SIGSEGV, &g_old_segv, nullptr);
+  // A sent signal does not fault again on return: raise it under the restored action (pending
+  // while this handler runs, delivered at its return). raise is async-signal-safe.
+  if (sent) raise(SIGSEGV);
   errno = saved;
 }
 

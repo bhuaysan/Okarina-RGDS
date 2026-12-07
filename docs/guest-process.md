@@ -144,6 +144,7 @@ and `--state-saves live|copy` (`guest: STATE saved|loaded|refused …`; `docs/sa
 | `debug: …` | text the game passed to `OutputDebugString` |
 | `guest: slow path: unpatched … svc … at …` | a service call came through the safety net; printed once per site |
 | `guest: STOP unimplemented svc 0xNN Name at site …` | no handler; the process exits |
+| `guest: STOP data abort at pc 0x… (guest code\|host code), address 0x…, lr 0x…, thread slot <n> (SIGSEGV\|SIGBUS)` | (round 239) the kernel sent a fault: `pc` and `lr` of the faulting instruction, `address` the fault address (`si_addr`), the slot of the thread that held the guest lock (0 the main thread); "guest code" is a `pc` inside `0x00100000`–`0x40000000`. The process then dies by that signal as before (exit 139 or 135), with no `atexit` handler run |
 | `guest: EXIT ExitProcess` | the game ended itself |
 | `guest: FAIL load: …` / `guest: FAIL patch: …` | the image was refused; the reason follows |
 | `guest: FAIL romfs: …` | the `--romfs <file>:<offset>:<size>` argument was refused (malformed, or the range is not inside the file) |
@@ -284,6 +285,10 @@ that was there before, so a write to VRAM, HID's block or a freed page still end
 (exit 139). A handler that lets the kernel write into guest memory (a system call with a guest
 output buffer, like FSFile Read's `pread64`) must call `capture_will_write()` first: the kernel
 does not fault on a read-only page, it fails with EFAULT (ledger A217).
+Round 239: every run has a handler for SIGSEGV and SIGBUS (`svc.cpp` on_fatal, installed by
+`fault_stop_install()` before the capture's), which names a fault with its `guest: STOP data abort`
+line and then puts the default action back, so the instruction faults again and ends the process
+by the signal (exit 139). The capture's handler hands a fault that is not its own to it.
 With `--measure` (round 151) the handler times itself: the faults it let through and their
 time per block, at the `guest: MEASURE` line's end ("in the game: dsp ... ms per frame, the
 write-fault handler over the block: N faults, U us"; the per-frame "write faults" figure
@@ -326,7 +331,7 @@ Its header comment is the manual; the short version:
 | `t_<name>.c` | make real service calls with `svc_call()`, `CHECK()` the answers, end with `PASS("<name>")` | `ok:   guest test <name>` |
 | `s_<name>.c` | ask for something that has no implementation; the loader must stop it (exit 3) before its `PASS`; line 1 is `// expect-stop: <text>`, which must be on the STOP line | `ok:   guest program s_<name> is stopped as it must be` |
 | `x_<name>.c` | fail a `CHECK` on purpose | `ok:   guest program x_<name> fails as it must` |
-| `c_<name>.c` | print `VRAM read`, then write memory the game may only read; the host must kill it (exit 139) before its `PASS` | `ok:   guest program c_<name> is killed as it must be` |
+| `c_<name>.c` | print `VRAM read`, then write memory the game may only read (or read through null); the host must kill it (exit 139) before its `PASS`, after exactly one `guest: STOP data abort … (guest code) …` line; a line 1 `// expect-stop: <text>` must be on that line too | `ok:   guest program c_<name> is killed as it must be, after its data abort line` |
 
 | `f_<name>.c` | never end by itself; line 1 is `// frames: <n>`, and `--frames` must end it (exit 4) | `ok:   guest program <name> runs until --frames ends it` |
 | `b_<name>.c` | an `f_` program that needs the boundary's input block | run by `tests/boundary/` |

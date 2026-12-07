@@ -17,6 +17,11 @@
 // Round 124: also written when a catchable fatal signal ends the process; main() calls this
 // before --capture/--boundary install the write tracking, which chains to it (svc.cpp).
 void svc_trace_in_memory();
+// Round 239 (item 134): a data abort (SIGSEGV or SIGBUS sent by the kernel for a fault) ends
+// with a named line first, `guest: STOP data abort at pc ...` (svc.cpp on_fatal), then the signal
+// ends the process as before (exit 139 or 135). main() calls this before svc_trace_in_memory and
+// before --capture/--boundary install the write tracking, which chains to it.
+void fault_stop_install();
 // Writes the kept lines now (once; nothing without --boundary): for a path that ends the
 // process with _exit, where the atexit handler does not run.
 void svc_kept_flush();

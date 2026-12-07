@@ -68,6 +68,24 @@ row. `report` still reads the 5- and 7-column rows of before (the scene column o
 entrance alone).
 `report` groups the rows by STOP line, then counts per variant the rows whose end state holds the
 expected setup and lists the others (`report` still reads a 5-column sweep.tsv of before).
+Round 239 (item 134): a fault's row reads `guest: STOP data abort at pc ...` (svc.cpp). From the
+100 % base, child/day, three pcs, each the game's own read of ROM data the sweep's forced
+(entrance, setup) pair makes it read, nothing of the port's missing (evidence: code.elf
+disassembly, the RomFS tree, the scene files' header commands, the state at the fault):
+- pc 0x002E4DFC (lr 0x00449190), address 0x10, scenes 101-110 (and 111 past the table): the
+  scene command loop (0x002E4DE4) reads the scene file's header at [play + 0x110] = 0x10, a
+  file base of null plus the 0x10-byte file header; the scene table names `rom:/scene/<name>_info.zsi`
+  files the retail RomFS does not hold (the debug scenes; `romtool tree`), and the game looks
+  them up in the RomFS image itself (OpenFileDirectly of the whole image, A47): no service call.
+- pc 0x00256C4C (lr 0x002E4E2C), address 0x8, scenes 7 (1258-1261) and 68 (718-721), and
+  pc 0x00256C34, a wild address, scene 87 (1548-1551, child only): the spawn command
+  (0x00256BD8) indexes the setup's entrance list by ENTRANCES[e].byte1 with no bound; that
+  spawn (3, 1, 9) is past the list (2, 1, 9 entries; scene 87's adult/day header has 10), so
+  the actor id is read from beyond the spawn list and the actor table's +0x14 pointer for it
+  (table 0x0050CD84, 32 bytes an id) is null, or the list entry itself is out of memory.
+ASSUMPTION: the game never pairs those entrances with these setups (a cutscene setup or the
+other age loads them, or they are unused); flips if a play-through reaches one of them in a
+setup 0-3 the sweep forces - then the port lacks something and the row is a real stop.
 Nothing here writes outside <work>; the ROM range is ROM (as tools/state-same.sh) and the
 binaries BUILD (default build).
 """
@@ -505,7 +523,8 @@ def classify(code, glog, end_bin, pcode, plog, entrance, base_entrance):
     """A run's (guest, pica, loaded) from its files; only a run that shows each success by its own
     evidence reads END / END / yes:
       guest   its first `guest: STOP`/`FAIL` line; END only for exit 4 with `guest: END after`;
-              else `exit <code>` (137: the time limit, 139: a fault with no STOP line).
+              else `exit <code>` (137: the time limit, 139: a fault with no STOP line - since
+              round 239 a data abort has its STOP line).
       pica    its first `pica: STOP` line; END only for exit 0 with `pica: END after`; `-` when
               nothing was replayed (pcode None), `timeout` (pcode "timeout"), else `no END (n)`.
       loaded  `-` without an end state; `same` when the entrance is the base state's own (its SAVE

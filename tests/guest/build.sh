@@ -5,7 +5,7 @@
 #   t_*.c                C tests on guest_test.h; each must print "PASS <name>"
 #   s_*.c                C programs the loader must STOP (exit 3) before they can pass
 #   x_*.c                C programs that must FAIL (they prove a check can fail)
-#   c_*.c                C programs the host must kill (SIGSEGV): they write read-only memory
+#   c_*.c                C programs the host must kill (SIGSEGV) after a data abort STOP line
 #   f_*.c                C programs that never end by themselves: --frames must end them (exit 4)
 #   b_*.c                f_ programs that need the boundary's input block: tests/run.sh runs them
 #                        only under tests/boundary/t_input (round 082)
