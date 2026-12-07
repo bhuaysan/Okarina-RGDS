@@ -72,7 +72,7 @@ Cache::~Cache() {
   free(entries_);
 }
 
-uint32_t Cache::bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src) {
+uint32_t Cache::bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src, calls::Log& gl) {
   GLuint texture = 0;
   for (uint32_t i = 0; i < n_ && texture == 0; ++i) {
     const Entry& e = entries_[i];
@@ -110,24 +110,31 @@ uint32_t Cache::bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src) {
   const Sampler want = {min, t.mag_linear ? GL_LINEAR : GL_NEAREST, GLint(wrap(t.wrap_s)),
                         GLint(wrap(t.wrap_t)), float(t.min_level), float(t.levels - 1), true};
   Sampler& had = sampled_[n];
-  if (!had.set || had.min != want.min) glSamplerParameteri(s, GL_TEXTURE_MIN_FILTER, want.min);
-  if (!had.set || had.mag != want.mag) glSamplerParameteri(s, GL_TEXTURE_MAG_FILTER, want.mag);
-  if (!had.set || had.wrap_s != want.wrap_s) glSamplerParameteri(s, GL_TEXTURE_WRAP_S, want.wrap_s);
-  if (!had.set || had.wrap_t != want.wrap_t) glSamplerParameteri(s, GL_TEXTURE_WRAP_T, want.wrap_t);
+  if (!had.set || had.min != want.min) gl.sampler_parameteri(s, GL_TEXTURE_MIN_FILTER, want.min);
+  if (!had.set || had.mag != want.mag) gl.sampler_parameteri(s, GL_TEXTURE_MAG_FILTER, want.mag);
+  if (!had.set || had.wrap_s != want.wrap_s) gl.sampler_parameteri(s, GL_TEXTURE_WRAP_S, want.wrap_s);
+  if (!had.set || had.wrap_t != want.wrap_t) gl.sampler_parameteri(s, GL_TEXTURE_WRAP_T, want.wrap_t);
   if (!had.set || had.min_lod != want.min_lod)
-    glSamplerParameterf(s, GL_TEXTURE_MIN_LOD, want.min_lod);
+    gl.sampler_parameterf(s, GL_TEXTURE_MIN_LOD, want.min_lod);
   if (!had.set || had.max_lod != want.max_lod)
-    glSamplerParameterf(s, GL_TEXTURE_MAX_LOD, want.max_lod);
+    gl.sampler_parameterf(s, GL_TEXTURE_MAX_LOD, want.max_lod);
   if (!had.set || had.min != want.min || had.mag != want.mag || had.wrap_s != want.wrap_s ||
       had.wrap_t != want.wrap_t || had.min_lod != want.min_lod || had.max_lod != want.max_lod)
     ++sampler_calls_;
   had = want;
   bound_[n] = texture;
-  glActiveTexture(GL_TEXTURE0 + n);
-  glBindTexture(GL_TEXTURE_2D, texture);
-  glBindSampler(n, s);
-  glActiveTexture(GL_TEXTURE0);
+  gl.active_texture(GL_TEXTURE0 + n);
+  gl.bind_texture(GL_TEXTURE_2D, texture);
+  gl.bind_sampler(n, s);
+  gl.active_texture(GL_TEXTURE0);
   return glGetError() == GL_NO_ERROR ? pica::kNumRegs : 0x111;
+}
+
+bool Cache::made_from(uint32_t addr, uint32_t size) const {
+  const uint64_t end = uint64_t(addr) + size;
+  for (uint32_t i = 0; i < n_; ++i)
+    if (addr < uint64_t(entries_[i].addr) + entries_[i].bytes && entries_[i].addr < end) return true;
+  return false;
 }
 
 void Cache::written(uint32_t addr, uint32_t size) {

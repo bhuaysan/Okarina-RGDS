@@ -11,6 +11,7 @@
 
 #include <stdint.h>
 
+#include "calls.h"
 #include "targets.h"
 #include "texunit.h"
 
@@ -28,10 +29,16 @@ class Cache final : public targets::Watcher {
   // so that GL's t = 0 is the last row in memory (A151). Returns pica::kNumRegs, the unit's
   // ADDR1 when texture_decode() refuses the data (an ETC1 block it leaves undefined), or 0x111
   // when GL fails. Needs a current GLES context.
-  uint32_t bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src);
+  // The sampler's parameters and the binds go through `gl` (calls.h: listed under the pipeline's
+  // kLeverDraw); a miss's decode and upload into a new texture object are made at once.
+  uint32_t bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src,
+                calls::Log& gl = calls::direct());
 
   // Physical [addr, addr + size) was written: the textures made from any of those bytes go.
   void written(uint32_t addr, uint32_t size) override;
+  // True when a texture held was made from a byte of physical [addr, addr + size): written()
+  // would delete it.
+  bool made_from(uint32_t addr, uint32_t size) const;
 
   uint32_t size() const { return n_; }           // textures held
   uint32_t decodes() const { return decodes_; }  // textures decoded so far

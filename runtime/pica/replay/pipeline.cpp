@@ -126,20 +126,16 @@ void Pipeline::set(Sent& s, Uniform u, const void* value) {
   }
   memcpy(last, value, bytes);
   s.have[u] = true;
-  const float* f = static_cast<const float*>(value);
-  const GLuint p = s.program;
-  switch (i.kind) {
-    case kVec4: glProgramUniform4fv(p, s.loc[u], GLsizei(i.count), f); break;
-    case kInt: glProgramUniform1i(p, s.loc[u], *static_cast<const GLint*>(value)); break;
-    case kVec2: glProgramUniform2f(p, s.loc[u], f[0], f[1]); break;
-    case kFloat: glProgramUniform1f(p, s.loc[u], f[0]); break;
-    case kFloats: glProgramUniform1fv(p, s.loc[u], GLsizei(i.count), f); break;
-  }
+  // The kinds in calls::Log's order (calls.h): glProgramUniform{4fv,1i,2f,1f,1fv}.
+  static_assert(uint32_t(kVec4) == calls::Log::kVec4 && uint32_t(kInt) == calls::Log::kInt &&
+                uint32_t(kVec2) == calls::Log::kVec2 && uint32_t(kFloat) == calls::Log::kFloat &&
+                uint32_t(kFloats) == calls::Log::kFloats);
+  gl_.program_uniform(calls::Log::Uniform(i.kind), s.program, s.loc[u], i.count, value, bytes / 4);
 }
 
 void Pipeline::use(uint32_t program) {
   if (used_ == program) return;
-  glUseProgram(program);
+  gl_.use_program(program);
   used_ = program;
 }
 
@@ -148,13 +144,18 @@ void Pipeline::bind(const fshader::Program& p) {
     use(p.linked);
     return;
   }
-  glUseProgram(0);
+  gl_.use_program(0);
   used_ = 0;  // under the lever a pending pair's pipeline (fshader.h set_pair_queue)
-  glBindProgramPipeline(p.pipeline);
+  gl_.bind_program_pipeline(p.pipeline);
 }
 
 Pipeline::~Pipeline() {
   targets_.watch(nullptr);
+  // kLeverDraw: how long the lists were (S34: under ~16 draws a list deferral gains nothing).
+  if (deferred_runs_ != 0)
+    fprintf(stderr, "pica-replay: deferred %llu draw calls in %llu lists, at most %u in one\n",
+            (unsigned long long)deferred_draws_, (unsigned long long)deferred_runs_,
+            deferred_most_);
   for (uint32_t i = 0; i < sent_cap_; ++i) {
     if (sent_[i] == nullptr) continue;
     free(sent_[i]->last);
@@ -233,18 +234,18 @@ void Pipeline::draw_state(const pica::Draw& d) {
     const int32_t y1 = targets::scaled_y(d.viewport_y + int32_t(d.viewport_h), k);
     const int32_t vp[4] = {x0, y0, x1 - x0, y1 - y0};
     if (!(have_ & kHaveViewport) || memcmp(vp, state_.viewport, sizeof vp) != 0) {
-      glViewport(vp[0], vp[1], GLsizei(vp[2]), GLsizei(vp[3]));
+      gl_.viewport(vp[0], vp[1], vp[2], vp[3]);
       ++state_sends_;
       memcpy(state_.viewport, vp, sizeof vp);
     }
   }
   if (!(have_ & kHaveCull) || state_.cull != d.cull_back) {
     if (d.cull_back) {
-      glEnable(GL_CULL_FACE);
-      glFrontFace(GL_CCW);
-      glCullFace(GL_BACK);
+      gl_.enable(GL_CULL_FACE);
+      gl_.front_face(GL_CCW);
+      gl_.cull_face(GL_BACK);
     } else {
-      glDisable(GL_CULL_FACE);
+      gl_.disable(GL_CULL_FACE);
     }
     state_.cull = d.cull_back;
     ++state_sends_;
@@ -252,19 +253,19 @@ void Pipeline::draw_state(const pica::Draw& d) {
   if (!(have_ & kHaveFixed)) {
     // "Setting the 'Depth test enabled' bit to 0 will not also disable depth writes. It will
     // instead behave as if the depth function were set to 'Always'" (3dbrew): GL's test stays on.
-    glEnable(GL_DEPTH_TEST);
+    gl_.enable(GL_DEPTH_TEST);
     // GL's own steps after the fragment shader that the PICA's registers do not ask for are off:
     // fragment_ops() passed no scissor test, no stencil test.
-    glDisable(GL_SCISSOR_TEST);
-    glDisable(GL_STENCIL_TEST);
-    glDisable(GL_DITHER);
-    glDisable(GL_POLYGON_OFFSET_FILL);
-    glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+    gl_.disable(GL_SCISSOR_TEST);
+    gl_.disable(GL_STENCIL_TEST);
+    gl_.disable(GL_DITHER);
+    gl_.disable(GL_POLYGON_OFFSET_FILL);
+    gl_.disable(GL_SAMPLE_ALPHA_TO_COVERAGE);
     ++state_sends_;
   }
   const uint32_t depth_func = d.depth_test ? kDepthFuncs[d.depth_func] : GL_ALWAYS;
   if (!(have_ & kHaveDepthFunc) || state_.depth_func != depth_func) {
-    glDepthFunc(depth_func);
+    gl_.depth_func(depth_func);
     state_.depth_func = depth_func;
     ++state_sends_;
   }
@@ -276,7 +277,7 @@ void Pipeline::draw_state(const pica::Draw& d) {
 
 void Pipeline::depth_mask(bool on) {
   if ((have_ & kHaveDepthMask) && state_.depth_mask == on) return;
-  glDepthMask(on ? GL_TRUE : GL_FALSE);
+  gl_.depth_mask(on);
   ++state_sends_;
   state_.depth_mask = on;
   have_ |= kHaveDepthMask;
@@ -284,7 +285,7 @@ void Pipeline::depth_mask(bool on) {
 
 void Pipeline::colour_mask(const bool mask[4]) {
   if ((have_ & kHaveMask) && memcmp(mask, state_.mask, sizeof state_.mask) == 0) return;
-  glColorMask(mask[0], mask[1], mask[2], mask[3]);
+  gl_.colour_mask(mask[0], mask[1], mask[2], mask[3]);
   ++state_sends_;
   memcpy(state_.mask, mask, sizeof state_.mask);
   // glColorMask sets the mask of every draw buffer: attachment 1's is set again (draw()).
@@ -309,6 +310,8 @@ bool Pipeline::reserve(int w, uint32_t target, uint64_t bytes) {
   // Each array may start up to 3 bytes after the one before: 3 per array (12 at most) spare.
   if (bytes + 36 > kStreamBytes) return false;
   if (stream_end_[w] + bytes + 36 <= kStreamBytes) return true;
+  // kLeverDraw: the listed draws read the store given up here; they are made first.
+  run_calls();
   glBindBuffer(target, stream_[w]);
   // "glBufferData creates a new data store ... Any pre-existing data store is deleted"
   // (glBufferData - Khronos (OpenGL ES 3).html): the draws before it, which GL runs in order,
@@ -337,6 +340,8 @@ uint8_t* Pipeline::stream(int w, uint32_t target, uint32_t bytes, uint32_t* at) 
 bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   profile::Scope scope(profile::kDraw);
   stop_case_ = nullptr;
+  // kLeverDraw (pipeline.h): this draw's GL calls listed, made at the next flush point.
+  gl_.set_on(holds_ && (levers & kLeverDraw) != 0);
   // Repeats (pipeline.h): a repeat of the held draw is one more instance of it (from
   // the second on, of its instanced variant); anything else draws the held draw first.
   if (held_ != nullptr && held_->n != 0) {
@@ -353,7 +358,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
       ++joined_;
       return true;
     }
-    draw_held();
+    issue_held();
   }
   *stop = 0x111;  // a GL failure of a held draw (ours)
   if (held_failed_) return false;
@@ -450,21 +455,21 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   // tables, not saved); flips if a draw after another object's bind lacks an attribute, which
   // the goldens and the route's replay hash would show.
   uint32_t arrays = 0;
-  glBindBuffer(GL_ARRAY_BUFFER, stream_[0]);
+  gl_.bind_buffer(GL_ARRAY_BUFFER, stream_[0]);
   for (uint32_t c = 0; c < d.attributes; ++c) {
     const pica::Attribute& a = d.attr[c];
     if (a.fixed) {
-      glVertexAttrib4fv(a.reg, a.value);
+      gl_.vertex_attrib4fv(a.reg, a.value);
       continue;
     }
-    glVertexAttribPointer(a.reg, a.size, kTypes[a.type], GL_FALSE, GLsizei(d.buffer[a.buffer].stride),
-                          reinterpret_cast<const void*>(uintptr_t(vertex_at_[a.buffer] + a.offset)));
+    gl_.vertex_attrib_pointer(a.reg, a.size, kTypes[a.type], int32_t(d.buffer[a.buffer].stride),
+                              vertex_at_[a.buffer] + a.offset);
     arrays |= 1u << a.reg;
   }
   for (GLuint reg = 0; reg < 16; ++reg) {
     if (((arrays ^ enabled_) >> reg & 1) == 0) continue;
-    if (arrays >> reg & 1) glEnableVertexAttribArray(reg);
-    else glDisableVertexAttribArray(reg);
+    if (arrays >> reg & 1) gl_.enable_vertex_attrib_array(reg);
+    else gl_.disable_vertex_attrib_array(reg);
   }
   enabled_ = arrays;
   // The colour and depth buffers, and the state of the draw (ledger A130). GL's window
@@ -557,7 +562,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   }
   for (uint32_t n = 0; n < 3; ++n) {
     if (!(units >> n & 1)) continue;
-    *stop = textures_.bind(n, t[n], texels[n]);
+    *stop = textures_.bind(n, t[n], texels[n], gl_);
     if (*stop != pica::kNumRegs) return false;
   }
   *stop = 0x111;  // the text not fitting is ours
@@ -605,6 +610,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
            targets_.bound_gl_height()};
       same = unknowns_++;
       *stop = 0x111;  // GL's failure, not the game's
+      direct();  // make_tag() binds a texture of its own
       if (!make_tag(&u)) return false;
     }
     // The alpha is not written: what the buffer held stays, whatever the value (A291).
@@ -708,6 +714,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   // but that is above 0.0 here is counted, which only stops); flips if a factor 0.0 here is
   // found above 0 on a 3DS.
   if (c.unknown_rgb) {
+    // The count's query and its result are GL's at once: what is listed goes first.
+    direct();
     const bool zero = pica::zero_factor(c, nullptr, nullptr);
     if (zero) {
       fshader::Program counter;
@@ -741,34 +749,34 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   // time. The equations are state like the factors: sent only when they change.
   if (f.blend) {
     if (!(have_ & kHaveBlend) || !state_.blend) {
-      glEnable(GL_BLEND);
-      glDisablei(GL_BLEND, 1);
+      gl_.enable(GL_BLEND);
+      gl_.disablei(GL_BLEND, 1);
       ++state_sends_;
     }
     const uint32_t func[4] = {kBlendFactors[f.src[0]], kBlendFactors[f.dst[0]],
                               kBlendFactors[f.src[1]], kBlendFactors[f.dst[1]]};
     if (!(have_ & kHaveBlendFunc) || memcmp(func, state_.blend_func, sizeof func) != 0) {
-      glBlendFuncSeparate(func[0], func[1], func[2], func[3]);
+      gl_.blend_func_separate(func[0], func[1], func[2], func[3]);
       ++state_sends_;
       memcpy(state_.blend_func, func, sizeof func);
       have_ |= kHaveBlendFunc;
     }
     const uint32_t eq[2] = {kBlendEquations[f.eq[0]], kBlendEquations[f.eq[1]]};
     if (!(have_ & kHaveBlendEq) || memcmp(eq, state_.blend_eq, sizeof eq) != 0) {
-      glBlendEquationSeparate(eq[0], eq[1]);
+      gl_.blend_equation_separate(eq[0], eq[1]);
       ++state_sends_;
       memcpy(state_.blend_eq, eq, sizeof eq);
       have_ |= kHaveBlendEq;
     }
     if (!(have_ & kHaveBlendColour) ||
         memcmp(f.colour, state_.blend_colour, sizeof state_.blend_colour) != 0) {
-      glBlendColor(f.colour[0], f.colour[1], f.colour[2], f.colour[3]);
+      gl_.blend_colour(f.colour);
       ++state_sends_;
       memcpy(state_.blend_colour, f.colour, sizeof state_.blend_colour);
       have_ |= kHaveBlendColour;
     }
   } else if (!(have_ & kHaveBlend) || state_.blend) {
-    glDisable(GL_BLEND);
+    gl_.disable(GL_BLEND);
     ++state_sends_;
   }
   state_.blend = f.blend;
@@ -777,6 +785,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   const uint32_t tag = same != kUnknownBuffers ? unknown_[same].tag : 0;
   targets_.tag(tag);
   if (count) {
+    direct();  // the copy, the query and its result are GL's at once
     // The fragments of this draw that would blend over a pixel recorded 1: the same draw with the
     // count's program (pica::kCountTagged, reading a copy of the record: GL may not
     // sample a texture it draws into), nothing written, its depth test and alpha test as they
@@ -824,7 +833,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
                                     f.src[1] == 9 || f.dst[1] != 0);
   const bool mask1 = d.colour_write[3] && (c.unknown_alpha || !from_dst);
   if (!(have_ & kHaveMask1) || state_.mask1 != mask1) {
-    glColorMaski(1, mask1, GL_FALSE, GL_FALSE, GL_FALSE);
+    gl_.colour_maski(1, mask1, false, false, false);
     ++state_sends_;
     state_.mask1 = mask1;
     have_ |= kHaveMask1;
@@ -868,8 +877,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     }
   }
   const uint64_t t0 = profile::on ? profile::now_ns() : 0;
-  glDrawRangeElements(mode, 0, last, GLsizei(d.count), GL_UNSIGNED_SHORT,
-                      reinterpret_cast<const void*>(uintptr_t(index_at_)));
+  gl_.draw_range_elements(mode, 0, last, int32_t(d.count), GL_UNSIGNED_SHORT, index_at_);
   if (profile::on) add_call_time(changed, profile::now_ns() - t0);
   return glGetError() == GL_NO_ERROR;
 }
@@ -1067,14 +1075,35 @@ bool Pipeline::make_variant(const pica::Gpu& gpu) {
 void Pipeline::before_gl(void* self) { static_cast<Pipeline*>(self)->draw_held(); }
 
 bool Pipeline::draw_held() {
+  issue_held();
+  run_calls();
+  return !held_failed_;
+}
+
+void Pipeline::run_calls() {
+  if (gl_.empty()) return;
+  profile::Scope scope(profile::kDrawGl);
+  const uint32_t draws = gl_.run();
+  ++deferred_runs_;
+  deferred_draws_ += draws;
+  if (draws > deferred_most_) deferred_most_ = draws;
+  // An error of a listed call fails the next draw (0x111) and draw_held(), as a held draw's does.
+  if (glGetError() != GL_NO_ERROR) held_failed_ = true;
+}
+
+void Pipeline::direct() {
+  run_calls();
+  gl_.set_on(false);
+}
+
+bool Pipeline::issue_held() {
   if (held_ == nullptr || held_->n == 0) return !held_failed_;
   Held& h = *held_;
   const uint32_t n = h.n;
   h.n = 0;
   const uint64_t t0 = profile::on ? profile::now_ns() : 0;
   if (n == 1) {
-    glDrawRangeElements(h.mode, 0, h.last, GLsizei(h.count), GL_UNSIGNED_SHORT,
-                        reinterpret_cast<const void*>(uintptr_t(h.index_at)));
+    gl_.draw_range_elements(h.mode, 0, h.last, int32_t(h.count), GL_UNSIGNED_SHORT, h.index_at);
   } else {
     // Instance i's c0-c95 at i * 1536 bytes of a range of the block's size, in a stream like the
     // vertex streams: written unsynchronized, never twice before the store is given up.
@@ -1088,6 +1117,7 @@ bool Pipeline::draw_held() {
     glBindBuffer(GL_UNIFORM_BUFFER, ubo_);
     uint32_t at = (ubo_end_ + ubo_align_ - 1) / ubo_align_ * ubo_align_;
     if (uint64_t(at) + range > kUboBytes) {
+      run_calls();  // kLeverDraw: the listed instanced draws read the store given up here
       glBufferData(GL_UNIFORM_BUFFER, kUboBytes, nullptr, GL_STREAM_DRAW);
       at = 0;
     }
@@ -1104,18 +1134,17 @@ bool Pipeline::draw_held() {
       held_failed_ = true;
       return false;
     }
-    glBindBufferRange(GL_UNIFORM_BUFFER, vshader::kInstanceBinding, ubo_, GLintptr(at),
-                      GLsizeiptr(range));
+    gl_.bind_buffer_range(GL_UNIFORM_BUFFER, vshader::kInstanceBinding, ubo_, at, range);
     if (h.variant_program.linked != 0) use(h.variant_program.linked);
     else if ((levers & kLeverSeparable) == 0) bind(h.variant_program);  // a pending pair's
-    else glBindProgramPipeline(h.variant);
+    else gl_.bind_program_pipeline(h.variant);
     // ASSUMPTION: GL draws the instances in order, instance i's triangles before instance i + 1's,
     // as the n draws were ("glDrawElementsInstanced behaves identically to glDrawElements except
     // that primcount instances of the set of elements are executed", glDrawElementsInstanced -
     // Khronos (OpenGL ES 3).html); flips if a blended repeat's picture differs from the draws one
     // by one (tools/replay-same.sh on the host capture of a hit).
-    glDrawElementsInstanced(h.mode, GLsizei(h.count), GL_UNSIGNED_SHORT,
-                            reinterpret_cast<const void*>(uintptr_t(h.index_at)), GLsizei(n));
+    gl_.draw_elements_instanced(h.mode, int32_t(h.count), GL_UNSIGNED_SHORT, h.index_at,
+                                int32_t(n));
     ++instanced_calls_;
   }
   if (profile::on) {
