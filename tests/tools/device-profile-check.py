@@ -561,7 +561,7 @@ def make_app_dir(d, profile="p5-scene1"):
 APP_LAST = 'profile: p5-scene1 app ours 36.8% driver 36.8% libc 8.4% kernel 12.6% other 5.3% samples 95'
 APP_WANT = (
     'profile: 95 samples on the render thread (tid 5000), 5 of other threads left out, 50 with a call chain',
-    "profile: task-clock 2000 ms over a 4 s window, 100 frames shown: 20.00 ms CPU a frame; draws a frame 50.0 (the app's stages: draw 4.000 ms, of it gl 2.000 ms a frame)",
+    "profile: task-clock 2000 ms over a 4 s window, 100 frames shown: 20.00 ms CPU a frame; draws a frame 50.0, 5000 in the window (the app's stages: draw 4.000 ms, of it gl 2.000 ms a frame)",
     'profile: ours    36.8%       35 samples   7.368 ms a frame   147.4 us a draw',
     'profile: driver  36.8%       35 samples   7.368 ms a frame   147.4 us a draw',
     'profile: libc     8.4%        8 samples   1.684 ms a frame    33.7 us a draw',
@@ -842,7 +842,7 @@ def make_tree_dir(d):
 
 
 TREE_WANT = (
-    "tree: 54 of 99 samples below a call out of liboot3d.so; per node: share of all samples, us a draw (50.0 draws a frame, 100 frames), self share; children under 3 us a draw left out",
+    "tree: 54 of 99 samples below a call out of liboot3d.so; per node: share of all samples, us a draw (5000 draws in the window, 100 frames shown), self share; children under 3 us a draw left out",
     "tree:  29.3%   117.2 us  self  0.0%  call site site_1001f.cpp:7",
     "tree:    29.3%   117.2 us  self 25.3%  glDrawElements",
     "tree:       4.0%    16.2 us  self  0.0%  fn_2000",
@@ -870,6 +870,18 @@ def case_tree():
     lines = o.strip().split("\n")
     check("tree-min", rc == 0 and "tree:       4.0%    16.2 us  self  0.0%  fn_2000" not in lines
           and lines[-1] == "tree: p5-scene1 roots 3 of 4 below 54 samples 99", f"rc {rc} {e}\n" + o)
+    # the stages line over 200 read frames (100 shown): the window has 10000 draws, half the us
+    make_tree_dir(d)
+    p = os.path.join(d, "p5-scene1-1.log")
+    write(p, open(p).read().replace("over 100 frames", "over 200 frames"))
+    rc, o, e = tree_run(d)
+    lines = o.strip().split("\n")
+    check("tree-read-frames", rc == 0 and len(lines) > 2
+          and lines[2] == "tree:    29.3%    58.6 us  self 25.3%  glDrawElements", f"rc {rc} {e}\n" + o)
+    rc, o, e = app_summary(d)
+    check("app-summary-read-frames", rc == 0
+          and "profile: driver  39.4%       39 samples   7.879 ms a frame    78.8 us a draw" in o.split("\n"),
+          f"rc {rc} {e}\n" + o)
     for name, brk in (("no header", lambda: write(os.path.join(d, "funcs.txt"), "0x1000 0x10\tf\n")),
                       ("guest watch", lambda: write(os.path.join(d, "watch.txt"), "pid 1 1.0\nend ok 2\n"))):
         make_tree_dir(d)

@@ -352,11 +352,15 @@ def load_app(profile, d, watch):
     if not m or int(m.group(1)) <= 0:
         raise Missing("the app's log has no `MEASURE interval 1` line")
     frames, win_s = int(m.group(1)), int(m.group(2))
-    m = re.search(r"MEASURE stages, profile \d+, mean ms per frame over \d+ frames: .*?"
+    m = re.search(r"MEASURE stages, profile \d+, mean ms per frame over (\d+) frames: .*?"
                   r" draw ([0-9.]+) \(arrays [0-9.]+ config [0-9.]+ gl ([0-9.]+) rest [0-9.]+, "
                   r"([0-9.]+) draws\)", alog)
-    draws = float(m.group(3)) if m else 0.0
-    draw_ms, gl_ms = (float(m.group(1)), float(m.group(2))) if m else (0.0, 0.0)
+    # the stages line's means are over the frames the app read (worked) in the window, which are
+    # not its shown frames (two read frames a shown one in a hit): the window's draws are its draws
+    # a read frame times its read frames
+    draws = float(m.group(4)) if m else 0.0
+    wdraws = draws * int(m.group(1)) if m else 0.0
+    draw_ms, gl_ms = (float(m.group(2)), float(m.group(3))) if m else (0.0, 0.0)
     stat = read(os.path.join(d, "stat.txt"), "stat.txt")
     m = re.search(r"^\s*([0-9,.]+)\(ms\)\s+task-clock\b", stat, re.M)
     if not m:
@@ -402,7 +406,7 @@ def load_app(profile, d, watch):
     n = len(samples)
     if n == 0:
         raise Missing(f"no sample of the render thread (tid {tid}) in samples.tsv")
-    return dict(tid=tid, frames=frames, win_s=win_s, draws=draws, draw_ms=draw_ms, gl_ms=gl_ms,
+    return dict(tid=tid, frames=frames, win_s=win_s, draws=draws, wdraws=wdraws, draw_ms=draw_ms, gl_ms=gl_ms,
                 task_ms=task_ms, samples=samples, foreign=foreign, chains=chains, source=source)
 
 
@@ -503,7 +507,7 @@ def tree_app(profile, d, funcs_path, min_us=TREE_MIN_US):
 
     per_frame = w["task_ms"] / w["frames"]
     pc = lambda k: 100.0 * k / n  # noqa: E731
-    us = lambda k: (1000.0 * per_frame * k / n / w["draws"]) if w["draws"] > 0 else float("nan")  # noqa: E731
+    us = lambda k: (1000.0 * w["task_ms"] * k / n / w["wdraws"]) if w["wdraws"] > 0 else float("nan")  # noqa: E731
     roots = {}  # call-site vaddr -> node; node = [count, self, children]
     flat = {}
     below = 0
@@ -528,7 +532,7 @@ def tree_app(profile, d, funcs_path, min_us=TREE_MIN_US):
     lib = read(os.path.join(d, "app-lib.txt"), "app-lib.txt").strip()
     sites = call_sites(lib, sorted(roots))
     out = [f"tree: {below} of {n} samples below a call out of liboot3d.so; per node: share of all samples, "
-           f"us a draw ({w['draws']:.1f} draws a frame, {w['frames']} frames), self share; "
+           f"us a draw ({w['wdraws']:.0f} draws in the window, {w['frames']} frames shown), self share; "
            f"children under {min_us:g} us a draw left out"]
 
     def walk(nm, node, depth):
@@ -561,11 +565,12 @@ def summary_app(profile, d, watch):
     driver, libc or kernel is also given to the nearest frame of liboot3d.so in its chain (empty
     without a call graph): the function of ours that called it, so the driver's time is read by
     its caller. A kernel sample with no user frame is counted apart. ms a frame = the part's share
-    x the thread's task-clock / the frames of `MEASURE interval 1`; us a draw = that / the draws a
-    frame of the app's stages line (a mean over its measured frames)."""
+    x the thread's task-clock / the frames of `MEASURE interval 1`; us a draw = the share x the
+    task-clock / the window's draws (the stages line's draws a frame x the frames it is a mean over:
+    the frames the app read, not the ones it showed)."""
     w = load_app(profile, d, watch)
-    tid, frames, win_s, draws, draw_ms, gl_ms, task_ms = (w[k] for k in (
-        "tid", "frames", "win_s", "draws", "draw_ms", "gl_ms", "task_ms"))
+    tid, frames, win_s, draws, wdraws, draw_ms, gl_ms, task_ms = (w[k] for k in (
+        "tid", "frames", "win_s", "draws", "wdraws", "draw_ms", "gl_ms", "task_ms"))
     samples, foreign, chains, source = w["samples"], w["foreign"], w["chains"], w["source"]
     n = len(samples)
 
@@ -610,11 +615,11 @@ def summary_app(profile, d, watch):
     pc = lambda k: 100.0 * k / n  # noqa: E731
     per_frame = task_ms / frames  # ms of the thread's CPU a shown frame
     ms = lambda k: per_frame * k / n  # noqa: E731
-    us_draw = lambda k: (1000.0 * ms(k) / draws) if draws > 0 else float("nan")  # noqa: E731
+    us_draw = lambda k: (1000.0 * task_ms * k / n / wdraws) if wdraws > 0 else float("nan")  # noqa: E731
     out = [f"profile: {n} samples on the render thread (tid {tid}), {foreign} of other threads left out, "
            f"{chains} with a call chain"]
     out.append(f"profile: task-clock {task_ms:.0f} ms over a {win_s} s window, {frames} frames shown: "
-               f"{per_frame:.2f} ms CPU a frame; draws a frame {draws:.1f} (the app's stages: draw "
+               f"{per_frame:.2f} ms CPU a frame; draws a frame {draws:.1f}, {wdraws:.0f} in the window (the app's stages: draw "
                f"{draw_ms:.3f} ms, of it gl {gl_ms:.3f} ms a frame)")
     for p in APP_PARTS:
         out.append(f"profile: {p:6s} {pc(parts[p]):5.1f}%  {parts[p]:7d} samples  {ms(parts[p]):6.3f} ms a frame"
