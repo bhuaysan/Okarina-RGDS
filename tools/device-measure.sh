@@ -47,8 +47,12 @@
 # starts from the save as it was, never from the one the previous run changed.
 #
 # Per run: force-stop our app and H11's two (never uninstall, never pm clear), wake, dismiss the
-# keyguard, keep the screen on (the previous stay_on_while_plugged_in is restored by the EXIT trap,
-# also on an error or Ctrl-C), wait until gpu-thermal <= 50.0 C (poll 10 s, give up after 15 min),
+# keyguard, keep the screen on on every power source (`svc power stayon true`, not `usb`: the RG DS
+# runs on a wall charger and is reached over adb over WLAN; on AC the screen went off after the 60 s
+# timeout during the thermal wait, the device dropped its WLAN and the measurement was lost, 2026-12-07).
+# The previous stay_on_while_plugged_in is restored by the EXIT trap, also on an error or Ctrl-C; the
+# restore call is bounded by DM_RESTORE_TIMEOUT (10 s) and, when adb is gone, a stderr line names the
+# setting left unrestored, wait until gpu-thermal <= 50.0 C (poll 10 s, give up after 15 min),
 # check no libguest.so runs, `am start` the profile with a fresh --es save name, wait for `END ok`
 # or `FAIL` in `logcat -s OOT3D` (the profile's length + 120 s), pull logcat and files/guest.log
 # to <out>/<profile>-<i>.log and .guest.log, write .meta. Then print the last line of
@@ -237,7 +241,11 @@ restore() {
   [ "$TRACE" -eq 1 ] && [ -n "${SER:-}" ] && trace_off
   if [ -n "$PREV" ]; then
     [ "$PREV" = null ] && PREV=0
-    A shell settings put global stay_on_while_plugged_in "$PREV" >/dev/null 2>&1
+    if command -v timeout >/dev/null 2>&1; then
+      timeout "${DM_RESTORE_TIMEOUT:-10}" "$ADB" -s "$SER" shell settings put global stay_on_while_plugged_in "$PREV" >/dev/null 2>&1
+    else
+      A shell settings put global stay_on_while_plugged_in "$PREV" >/dev/null 2>&1
+    fi || echo "device-measure: stay_on_while_plugged_in left unrestored on the device (was $PREV): adb did not answer" >&2
   fi
 }
 trap restore EXIT
@@ -291,7 +299,7 @@ one_run() {
     PREV=$(A shell settings get global stay_on_while_plugged_in 2>/dev/null | tr -d '\r' | head -n 1)
     [ -n "$PREV" ] || { echo "device-measure: cannot read stay_on_while_plugged_in" >&2; return 2; }
   fi
-  A shell svc power stayon usb >/dev/null 2>&1 || return 2
+  A shell svc power stayon true >/dev/null 2>&1 || return 2
   # cool to the start temperature
   waited=0
   while :; do

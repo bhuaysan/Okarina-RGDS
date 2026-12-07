@@ -11,6 +11,7 @@
 #   uid.txt      what `id -u` prints (round 155, --trace; absent: 0)
 #   stage/       round 156: `push <src> <dest>` keeps the md5 of src under stage/<dest's name>; a run-as
 #                `cp <stage file> <app file>` moves it to apps/<app file>; `run-as md5sum <app file>` reads it
+#   hang-restore present: `settings put` hangs (adb gone at the restore)
 #   no-cp        present: the run-as copy does nothing (the md5 check must then fail)
 set -u
 W=$1
@@ -35,6 +36,7 @@ case $1 in
     shift
     case $* in
       *gpu-thermal*) head -n 1 "$FAKE/thermal.txt"; [ "$(wc -l <"$FAKE/thermal.txt")" -gt 1 ] && sed -i 1d "$FAKE/thermal.txt" ;;
+      *"settings put"*) [ -e "$FAKE/hang-restore" ] && exec sleep 30 ;;
       *"settings get"*) cat "$FAKE/stay.txt" ;;
       *libguest*) echo 0 ;;
       *"run-as"*"sh -c"*)
@@ -100,9 +102,10 @@ ck "a profile whose rows are 1x names that picture (--ei native 0 --ei lever 0),
 # 2. calls in order: three force-stops (ours, H11's two), wake, unlock, stayon; the restore last.
 C=$FAKE/calls.txt
 a=$(lineno $C 'force-stop dev.oot3dnative.app'); b=$(lineno $C 'force-stop com.cghs.stresstest'); c=$(lineno $C 'force-stop com.rockchip.devicetest')
-d=$(lineno $C 'KEYCODE_WAKEUP'); e=$(lineno $C 'dismiss-keyguard'); f=$(lineno $C 'svc power stayon usb'); g=$(lineno $C 'am start')
+d=$(lineno $C 'KEYCODE_WAKEUP'); e=$(lineno $C 'dismiss-keyguard'); f=$(lineno $C 'svc power stayon true'); g=$(lineno $C 'am start')
 ck "order: force-stop x3, wake, unlock, stayon, start" $([ "$a" -lt "$b" ] && [ "$b" -lt "$c" ] && [ "$c" -lt "$d" ] && [ "$d" -lt "$e" ] && [ "$e" -lt "$f" ] && [ "$f" -lt "$g" ]; echo $?)
 ck "stayon restored last, to the previous value" $(tail -n 1 $C | grep -q 'settings put global stay_on_while_plugged_in 2'; echo $?)
+ck "stayon is true (every power source), never usb" $(grep -q 'svc power stayon true' $C && ! grep -q 'stayon usb' $C; echo $?)
 ck "never pm clear or uninstall" $(! grep -qE 'pm clear|uninstall' $C; echo $?)
 
 # 3. device selection: none, two, ANDROID_SERIAL picks one of two.
@@ -152,6 +155,15 @@ t=0; while [ $t -lt 50 ] && ! grep -q 'waiting' "$W/o10" 2>/dev/null; do sleep 0
 kill -TERM $pid; wait $pid; rc=$?
 ck "TERM: exit 130" $([ $rc -eq 130 ]; echo $?)
 ck "TERM: stayon restored at the end" $(tail -n 1 $C | grep -q 'settings put global stay_on_while_plugged_in 2'; echo $?)
+
+# 8b. adb gone at the restore: the call is cut by DM_RESTORE_TIMEOUT, the script ends, stderr names the setting.
+setup "$ONE" 40000
+touch "$FAKE/hang-restore"
+t0=$(date +%s)
+DM_RESTORE_TIMEOUT=1 run "$W/o10b" sword-route-audio 1 --out "$W/out10b"; rc=$?
+t1=$(date +%s)
+ck "restore hangs: script still ends within the timeout, run ok" $([ $rc -eq 0 ] && [ $((t1 - t0)) -lt 15 ]; echo $?)
+ck "restore hangs: stderr names the unrestored setting" $(has "$W/o10b" 'stay_on_while_plugged_in left unrestored'; echo $?)
 
 # 9. the game, not the triangle: image/romfs extras on every profile; a small image makes the run failed.
 ck "every profile's am start carries the game image and romfs" $(for pr in title-10min-audio sword-route-audio village-cold-shaders title-power-wake; do setup "$ONE" 40000; run "$W/og" $pr 1 --out "$W/outg" ; grep -q 'am start .*--es image code.elf --es romfs oot3d.cci:0x2fd800:0x1c00c3f0' $C || echo 1; done | grep -q 1; echo $((1 - $?)))
