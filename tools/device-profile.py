@@ -18,6 +18,13 @@
                                                     sample's and chain frame's function (an 8th
                                                     column for the sample; a frame's 5th field, and
                                                     its 6th: the instruction's address in the file)
+  device-profile.py dfuncs <lib.so> <out.txt>       a stripped library's functions from its .eh_frame,
+                                                    named by its exports, else fn_<start> (the GL
+                                                    driver's; dfuncs())
+  device-profile.py tree <profile> <dir> <dfuncs.txt> [<min us a draw>]   the callee tree below each
+                                                    call out of liboot3d.so of an app profile with
+                                                    call chains (tree_app()); last line
+      tree: <profile> roots <k> of <n> below <samples> samples <all>, or tree: ERROR <what> (exit 1)
   device-profile.py summary <profile> <dir>         the summary; its last line is
       profile: <profile> game <pct>% hle <pct>% kernel <pct>% other <pct>% samples <n>
   or  profile: ERROR <what>     (exit 1) when an input is missing or unreadable - never a partial summary.
@@ -332,18 +339,12 @@ def call_sites(lib, vaddrs):
     return out
 
 
-def summary_app(profile, d, watch):
-    """The profile of the app's render thread (simpleperf record -t <tid>), from <dir>: watch.txt
-    (`tid <n>`), samples.tsv (device-profile.py extract --addr), app-funcs.txt (gsyms of the
-    unstripped liboot3d.so), stat.txt (task-clock of the thread), <profile>-1.log (the app's log:
-    `MEASURE interval 1: <n> frames`, `MEASURE stages ... (<d> draws`).
-    Every sample is one leaf part: ours (liboot3d.so: runtime/pica ... by source file and function),
-    driver (libGLES_mali, libmali, the EGL/GLES loader), libc, kernel, other. A sample of the
-    driver, libc or kernel is also given to the nearest frame of liboot3d.so in its chain (empty
-    without a call graph): the function of ours that called it, so the driver's time is read by
-    its caller. A kernel sample with no user frame is counted apart. ms a frame = the part's share
-    x the thread's task-clock / the frames of `MEASURE interval 1`; us a draw = that / the draws a
-    frame of the app's stages line (a mean over its measured frames)."""
+def load_app(profile, d, watch):
+    """The window of an app profile (summary_app's inputs, read and checked): the render thread's
+    tid, the shown frames and the window's seconds of `MEASURE interval 1`, the draws a frame and
+    the draw and gl ms of the stages line, the thread's task-clock ms, and its samples - each a
+    list of frames, leaf first, (ip, in kernel, dso, symbol, function address, address in the file;
+    0 for the leaf, whose file address the extraction does not give)."""
     m = re.search(r"^tid (\d+)", watch, re.M)
     tid = m.group(1)
     alog = read(os.path.join(d, f"{profile}-1.log"), "the app's log")
@@ -401,6 +402,172 @@ def summary_app(profile, d, watch):
     n = len(samples)
     if n == 0:
         raise Missing(f"no sample of the render thread (tid {tid}) in samples.tsv")
+    return dict(tid=tid, frames=frames, win_s=win_s, draws=draws, draw_ms=draw_ms, gl_ms=gl_ms,
+                task_ms=task_ms, samples=samples, foreign=foreign, chains=chains, source=source)
+
+
+TREE_MIN_US = 3.0
+TREE_FLAT = 30
+
+
+def dfuncs(lib_path, out_path):
+    """The functions of a stripped library (the GL driver): one per FDE of its .eh_frame (the NDK's
+    llvm-dwarfdump --eh-frame, or DP_DWARFDUMP), "0x%x 0x%x\t<name>" sorted by start, <name> the
+    exported function (.dynsym: llvm-nm -D --defined-only, or DP_NM) that starts in it (several: joined
+    by '/'), else fn_<start in hex>. The first line is `# <the library's file name>`: the frames of
+    that file are the ones `tree` names by it."""
+    import subprocess
+    dump = os.environ.get("DP_DWARFDUMP", NDK_NM[:-len("llvm-nm")] + "llvm-dwarfdump")
+    p = subprocess.run([dump, "--eh-frame", lib_path], capture_output=True, text=True, errors="replace")
+    if p.returncode != 0:
+        raise Missing(f"{dump} failed on {lib_path}: {p.stderr.strip()[:200]}")
+    ranges = {}
+    for m in re.finditer(r"\bFDE cie=[0-9a-f]+ pc=([0-9a-f]+)\.\.\.([0-9a-f]+)", p.stdout):
+        lo, hi = int(m.group(1), 16), int(m.group(2), 16)
+        if hi > lo:
+            ranges[lo] = max(hi, ranges.get(lo, 0))
+    if not ranges:
+        raise Missing(f"{lib_path} has no FDE in .eh_frame")
+    nm = os.environ.get("DP_NM", NDK_NM)
+    p = subprocess.run([nm, "-D", "--defined-only", lib_path], capture_output=True, text=True,
+                       errors="replace")
+    if p.returncode != 0:
+        raise Missing(f"{nm} failed on {lib_path}: {p.stderr.strip()[:200]}")
+    exp = {}
+    for line in p.stdout.split("\n"):
+        f = line.split()
+        if len(f) == 3 and f[1] in "Tt" and len(f[1]) == 1:
+            exp.setdefault(int(f[0], 16), set()).add(f[2])
+    los = sorted(ranges)
+    named = {}
+    for a, names in exp.items():
+        i = bisect.bisect_right(los, a) - 1
+        if i >= 0 and a < ranges[los[i]]:
+            named.setdefault(los[i], set()).update(names)
+    with open(out_path, "w") as f:
+        f.write(f"# {os.path.basename(lib_path)}\n")
+        for lo in los:
+            nmv = "/".join(sorted(named[lo])) if lo in named else f"fn_{lo:x}"
+            f.write(f"0x{lo:x} 0x{ranges[lo] - lo:x}\t{nmv}\n")
+
+
+def tree_app(profile, d, funcs_path, min_us=TREE_MIN_US):
+    """The callee tree below each call out of liboot3d.so, from an app profile with call chains
+    (<dir> as summary_app reads it, plus dfuncs' table of the driver). A sample whose chain holds a
+    frame of ours (the innermost one) and frames below it is given to that frame's call site
+    (file:line of app-lib.txt's library, as summary_app's call sites), and along the frames below,
+    outermost first, to one node each: a function of the table's library by its name (the frame's
+    address in the file: a chain frame's own, the leaf's its ip less the library's load bias, read
+    from any chain frame of the library), a kernel frame `[kernel] <symbol>`, any other
+    `<file>:<symbol>`. Per node: share of all the thread's samples, us a draw (as summary_app),
+    self (samples whose leaf it is); children under <min_us> a draw are left out. Then per root
+    over <min_us>, the functions by inclusive time (a function counted once a sample) and the
+    kernel and libc time below it."""
+    watch = read(os.path.join(d, "watch.txt"), "watch.txt")
+    if not re.search(r"^tid \d+", watch, re.M):
+        raise Missing("watch.txt names no render tid (tree needs an app profile)")
+    w = load_app(profile, d, watch)
+    samples = w["samples"]
+    n = len(samples)
+    lines = read(funcs_path, "the driver's function table").split("\n")
+    if not lines or not lines[0].startswith("# "):
+        raise Missing(f"{funcs_path} has no `# <library>` first line (dfuncs)")
+    flib = lines[0][2:].strip()
+    fa, fe, fn = [], [], []
+    for line in lines[1:]:
+        if line:
+            head, name = line.split("\t", 1)
+            a, size = head.split(" ")
+            fa.append(int(a, 16))
+            fe.append(int(a, 16) + int(size, 16))
+            fn.append(name)
+    if not fa:
+        raise Missing(f"{funcs_path} lists no function")
+    bias = {}
+    for fr in samples:
+        for x in fr[1:]:
+            if not x[1] and x[5]:
+                bias.setdefault(x[2], x[0] - x[5])
+
+    def name(x, leaf):
+        b = os.path.basename(x[2]) or "?"
+        if x[1]:
+            return f"[kernel] {x[3] or hex(x[0])}"
+        if b == flib:
+            va = x[0] - bias[x[2]] if leaf and x[2] in bias else (x[5] if not leaf else None)
+            if va is None:
+                return f"{b}:(no bias)"
+            i = bisect.bisect_right(fa, va) - 1
+            return fn[i] if i >= 0 and va < fe[i] else f"{b}+0x{va:x}"
+        return f"{b}:{x[3] or hex(x[0])}"
+
+    per_frame = w["task_ms"] / w["frames"]
+    pc = lambda k: 100.0 * k / n  # noqa: E731
+    us = lambda k: (1000.0 * per_frame * k / n / w["draws"]) if w["draws"] > 0 else float("nan")  # noqa: E731
+    roots = {}  # call-site vaddr -> node; node = [count, self, children]
+    flat = {}
+    below = 0
+    for fr in samples:
+        i = next((j for j, x in enumerate(fr) if not x[1] and os.path.basename(x[2]) == APP_DSO), None)
+        if not i:
+            continue
+        below += 1
+        node = roots.setdefault(fr[i][5], [0, 0, {}])
+        node[0] += 1
+        seen = set()
+        fl = flat.setdefault(fr[i][5], {})
+        for j in range(i - 1, -1, -1):
+            nm = name(fr[j], j == 0)
+            node = node[2].setdefault(nm, [0, 0, {}])
+            node[0] += 1
+            if j == 0:
+                node[1] += 1
+            if nm not in seen:
+                seen.add(nm)
+                fl[nm] = fl.get(nm, 0) + 1
+    lib = read(os.path.join(d, "app-lib.txt"), "app-lib.txt").strip()
+    sites = call_sites(lib, sorted(roots))
+    out = [f"tree: {below} of {n} samples below a call out of liboot3d.so; per node: share of all samples, "
+           f"us a draw ({w['draws']:.1f} draws a frame, {w['frames']} frames), self share; "
+           f"children under {min_us:g} us a draw left out"]
+
+    def walk(nm, node, depth):
+        out.append(f"tree: {'  ' * depth}{pc(node[0]):5.1f}% {us(node[0]):7.1f} us  self {pc(node[1]):4.1f}%  {nm}")
+        for c, cn in sorted(node[2].items(), key=lambda kv: (-kv[1][0], kv[0])):
+            if us(cn[0]) >= min_us:
+                walk(c, cn, depth + 1)
+
+    big = []
+    for va, node in sorted(roots.items(), key=lambda kv: (-kv[1][0], sites[kv[0]])):
+        if us(node[0]) < min_us:
+            continue
+        big.append(va)
+        walk(f"call site {sites[va]}", node, 0)
+    for va in big:
+        out.append(f"tree: below call site {sites[va]}, functions by inclusive time (top {TREE_FLAT})")
+        for nm, k in sorted(flat[va].items(), key=lambda kv: (-kv[1], kv[0]))[:TREE_FLAT]:
+            out.append(f"tree:   {pc(k):5.1f}% {us(k):7.1f} us  {nm}")
+    out.append(f"tree: {profile} roots {len(big)} of {len(roots)} below {below} samples {n}")
+    return out
+
+
+def summary_app(profile, d, watch):
+    """The profile of the app's render thread (simpleperf record -t <tid>), from <dir>: watch.txt
+    (`tid <n>`), samples.tsv (device-profile.py extract --addr), app-funcs.txt (gsyms of the
+    unstripped liboot3d.so), stat.txt (task-clock of the thread), <profile>-1.log (the app's log:
+    `MEASURE interval 1: <n> frames`, `MEASURE stages ... (<d> draws`).
+    Every sample is one leaf part: ours (liboot3d.so: runtime/pica ... by source file and function),
+    driver (libGLES_mali, libmali, the EGL/GLES loader), libc, kernel, other. A sample of the
+    driver, libc or kernel is also given to the nearest frame of liboot3d.so in its chain (empty
+    without a call graph): the function of ours that called it, so the driver's time is read by
+    its caller. A kernel sample with no user frame is counted apart. ms a frame = the part's share
+    x the thread's task-clock / the frames of `MEASURE interval 1`; us a draw = that / the draws a
+    frame of the app's stages line (a mean over its measured frames)."""
+    w = load_app(profile, d, watch)
+    tid, frames, win_s, draws, draw_ms, gl_ms, task_ms = (w[k] for k in (
+        "tid", "frames", "win_s", "draws", "draw_ms", "gl_ms", "task_ms"))
+    samples, foreign, chains, source = w["samples"], w["foreign"], w["chains"], w["source"]
+    n = len(samples)
 
     def label(fr):
         return fr[3] or f"0x{fr[0]:x}"
@@ -586,10 +753,18 @@ def split(mine, funcs_path, img, stub_hi, cpu_ms):
 
 
 def main(argv):
+    if len(argv) in (5, 6) and argv[1] == "tree":
+        try:
+            mu = float(argv[5]) if len(argv) == 6 else TREE_MIN_US
+            print("\n".join(tree_app(argv[2], argv[3], argv[4], mu)))
+        except (Missing, ValueError, KeyError) as e:
+            print(f"tree: ERROR {e}")
+            return 1
+        return 0
     addr = len(argv) == 5 and argv[1] == "extract" and argv[4] == "--addr"
     if addr:
         argv = argv[:4]
-    if len(argv) != 4 or argv[1] not in ("syms", "extract", "gsyms", "summary"):
+    if len(argv) != 4 or argv[1] not in ("syms", "extract", "gsyms", "summary", "dfuncs"):
         print(__doc__.strip().split("\n\n")[1], file=sys.stderr)
         return 2
     try:
@@ -599,6 +774,8 @@ def main(argv):
             extract(argv[2], argv[3], addr)
         elif argv[1] == "gsyms":
             gsyms(argv[2], argv[3])
+        elif argv[1] == "dfuncs":
+            dfuncs(argv[2], argv[3])
         else:
             print("\n".join(summary(argv[2], argv[3])))
     except (Missing, ValueError) as e:

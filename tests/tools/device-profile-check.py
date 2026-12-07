@@ -50,6 +50,11 @@ The app's render thread (round 166, ROADMAP item 107; --target app):
                 the second run's), `record -t <tid>` and `stat -t <tid>`, never -p, no guest.exe;
                 a `guest started` line with no render tid: `end the app's log has no render tid`,
                 no simpleperf
+  dfuncs        (round 245) a stripped library's functions from its FDEs, named by the exports that start
+                in them (several joined), else fn_<start>; FDEs of no length dropped; none: exit 1
+  tree          (round 245) the callee tree below each call site of ours: exact shares and us a draw,
+                a leaf's file address from the library's load bias, kernel frames, the flat list,
+                the threshold (tree-min); a table without its header or a guest profile: ERROR
   app-flow-*    device-profile.sh --target app: the watcher gets `app`, the app's library comes from
                 beside --apk, extract gets --addr, no code.elf is needed, --target is not passed to
                 the measure; no library, no tid, no --apk: ERROR; --target with another value: usage
@@ -783,6 +788,97 @@ def case_app_gsyms():
     check("app-gsyms", got == APP_FUNCS, f"rc {rc}: {got!r}")
 
 
+# round 245 (ROADMAP item 151): dfuncs names a stripped library's .eh_frame functions by its exports;
+# tree gives each sample below a call of ours to that call site and the frames below it
+FAKE_DWARFDUMP = r'''#!/bin/sh
+[ "$1" = --eh-frame ] || exit 1
+cat <<'X'
+00000000 00000010 ffffffff CIE
+00000014 00000010 00000018 FDE cie=00000000 pc=00002000...00002100
+00000028 00000010 0000002c FDE cie=00000000 pc=00001000...00001100
+0000003c 00000010 00000040 FDE cie=00000000 pc=00003000...00003000
+X
+'''
+FAKE_DNM = r'''#!/bin/sh
+[ "$1 $2" = "-D --defined-only" ] || exit 1
+printf '%s\n' '0000000000001000 T glDrawElements' '0000000000001040 T glDrawElementsAlias' \
+  '0000000000005000 T outside' '0000000000002000 D data_in_fn' '                 U memcpy'
+'''
+TREE_FUNCS = "# libGLES_mali.so\n0x1000 0x100\tglDrawElements\n0x2000 0x100\tfn_2000\n0x3000 0x10\tfn_3000\n"
+
+
+def case_dfuncs():
+    d = os.path.join(W, "dfuncs")
+    os.makedirs(d)
+    write(os.path.join(d, "dd"), FAKE_DWARFDUMP, 0o755)
+    write(os.path.join(d, "nm"), FAKE_DNM, 0o755)
+    write(os.path.join(d, "libGLES_mali.so"), "x")
+    out = os.path.join(d, "f.txt")
+    env = dict(os.environ, DP_DWARFDUMP=os.path.join(d, "dd"), DP_NM=os.path.join(d, "nm"))
+    rc, o, e = run([sys.executable, TOOL_PY, "dfuncs", os.path.join(d, "libGLES_mali.so"), out], env=env)
+    got = open(out).read() if os.path.exists(out) else ""
+    want = "# libGLES_mali.so\n0x1000 0x100\tglDrawElements/glDrawElementsAlias\n0x2000 0x100\tfn_2000\n"
+    check("dfuncs", rc == 0 and got == want, f"rc {rc} {e} {got!r}")
+    write(os.path.join(d, "dd"), "#!/bin/sh\necho nothing\n", 0o755)
+    rc, o, e = run([sys.executable, TOOL_PY, "dfuncs", os.path.join(d, "libGLES_mali.so"), out], env=env)
+    check("dfuncs-no-fde", rc == 1 and "no FDE" in e, f"rc {rc} {e}")
+
+
+def tree_run(d, *extra):
+    return run([sys.executable, TOOL_PY, "tree", "p5-scene1", d, os.path.join(d, "funcs.txt")] + list(extra),
+               env=dict(os.environ, DP_SYMBOLIZER=os.path.join(d, "symbolizer")))
+
+
+def make_tree_dir(d):
+    make_app_dir(d)
+    write(os.path.join(d, "funcs.txt"), TREE_FUNCS)
+    # 4 samples three driver levels deep, glDrawElements twice (recursion: once in the flat list); the
+    # leaf's file address comes from the library's load bias
+    row = "\t".join(("4999", "5000", "7100001050", "0", MALI, "unknown",
+                     "\x1e".join((fr(0x7100002010, 0, MALI, "unknown"), fr(0x7100001010, 0, MALI, "unknown"),
+                                  fr(0x7000010020, 0, LIBA, "replay_draw(int)", 0x10000))), "0"))
+    with open(os.path.join(d, "samples.tsv"), "a") as f:
+        f.write((row + "\n") * 4)
+
+
+TREE_WANT = (
+    "tree: 54 of 99 samples below a call out of liboot3d.so; per node: share of all samples, us a draw (50.0 draws a frame, 100 frames), self share; children under 3 us a draw left out",
+    "tree:  29.3%   117.2 us  self  0.0%  call site site_1001f.cpp:7",
+    "tree:    29.3%   117.2 us  self 25.3%  glDrawElements",
+    "tree:       4.0%    16.2 us  self  0.0%  fn_2000",
+    "tree:         4.0%    16.2 us  self  4.0%  glDrawElements",
+    "tree:  10.1%    40.4 us  self  0.0%  call site site_1041f.cpp:7",
+    "tree:    10.1%    40.4 us  self 10.1%  fn_2000",
+    "tree:   8.1%    32.3 us  self  0.0%  call site site_1002f.cpp:7",
+    "tree:     8.1%    32.3 us  self  8.1%  libc.so:memcpy",
+    "tree:   7.1%    28.3 us  self  0.0%  call site site_1003f.cpp:7",
+    "tree:     7.1%    28.3 us  self  0.0%  fn_3000",
+    "tree:       7.1%    28.3 us  self  0.0%  [kernel] el0_svc",
+    "tree:         7.1%    28.3 us  self  7.1%  [kernel] futex_wait",
+)
+
+
+def case_tree():
+    d = os.path.join(W, "tree")
+    make_tree_dir(d)
+    rc, o, e = tree_run(d)
+    lines = o.strip().split("\n")
+    check("tree", rc == 0 and tuple(lines[:len(TREE_WANT)]) == TREE_WANT
+          and "tree:     4.0%    16.2 us  fn_2000" in lines and "tree:    29.3%   117.2 us  glDrawElements" in lines
+          and lines[-1] == "tree: p5-scene1 roots 4 of 4 below 54 samples 99", f"rc {rc} {e}\n" + o)
+    rc, o, e = tree_run(d, "30")
+    lines = o.strip().split("\n")
+    check("tree-min", rc == 0 and "tree:       4.0%    16.2 us  self  0.0%  fn_2000" not in lines
+          and lines[-1] == "tree: p5-scene1 roots 3 of 4 below 54 samples 99", f"rc {rc} {e}\n" + o)
+    for name, brk in (("no header", lambda: write(os.path.join(d, "funcs.txt"), "0x1000 0x10\tf\n")),
+                      ("guest watch", lambda: write(os.path.join(d, "watch.txt"), "pid 1 1.0\nend ok 2\n"))):
+        make_tree_dir(d)
+        brk()
+        rc, o, e = tree_run(d)
+        check(f"tree-missing-{name}", rc == 1 and o.strip().split("\n")[-1].startswith("tree: ERROR "),
+              f"rc {rc} {o!r}")
+
+
 def main():
     if os.path.exists(W):
         shutil.rmtree(W)
@@ -799,6 +895,8 @@ def main():
     case_app_summary()
     case_app_watch()
     case_app_flow()
+    case_dfuncs()
+    case_tree()
     for f in fails:
         print(f)
     if fails:
