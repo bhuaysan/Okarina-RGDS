@@ -7,8 +7,10 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <ucontext.h>
 #include <unistd.h>
 
+#include "../guest/guest.h"
 #include "ipc.h"
 #include "svc_handlers.h"
 #include "threads.h"
@@ -225,41 +227,82 @@ constexpr int kFatal[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP,
                           SIGABRT, SIGTERM, SIGINT, SIGHUP, SIGQUIT};
 struct sigaction g_fatal_old[NSIG];
 
-void on_fatal(int sig, siginfo_t* info, void*) {
+// Round 239 (item 134): a data abort - SIGSEGV or SIGBUS with a fault's si_code - is named
+// before anything else, in the form of hle_stop's line and with write(2) only (signal-safety(7)):
+//   guest: STOP data abort at pc 0x<pc> (guest code|host code), address 0x<si_addr>,
+//          lr 0x<lr>, thread slot <n> (SIGSEGV|SIGBUS)
+// pc and lr are the faulting context's (ucontext, as trap.cpp reads them); the address is the
+// kernel's si_addr (sigaction(2): "address of fault" for SIGSEGV and SIGBUS); the slot is
+// thread_current_slot()'s, 0 the main thread (-1 before threads_init). "guest code" is a pc in
+// kGuestBase..kGuestEnd (the game's or a test program's instruction); "host code" is the
+// loader's or the HLE's own. Design decision: the exit status stays the signal's (139, 135), as
+// docs/guest-process.md and the c_* programs want for a fault, so the process still dies by the
+// signal; only the line is new. The kept svc lines (--boundary) follow it, as they follow a
+// hle_stop line.
+void fault_line(int sig, const siginfo_t* info, const void* raw) {
+  const ucontext_t* uc = static_cast<const ucontext_t*>(raw);
+  const uint32_t pc = uc != nullptr ? uint32_t(uc->uc_mcontext.arm_pc) : 0;
+  const uint32_t lr = uc != nullptr ? uint32_t(uc->uc_mcontext.arm_lr) : 0;
+  const uint32_t addr = uint32_t(reinterpret_cast<uintptr_t>(info->si_addr));
+  const int slot = thread_current_slot_or_none();
+  Out o;
+  o.str("guest: STOP data abort at pc 0x"), o.hex(pc, 8);
+  o.str(pc >= kGuestBase && pc < kGuestEnd ? " (guest code)" : " (host code)");
+  o.str(", address 0x"), o.hex(addr, 8), o.str(", lr 0x"), o.hex(lr, 8);
+  o.str(", thread slot ");
+  if (slot < 0) o.str("-1");
+  else o.dec(uint64_t(slot));
+  o.str(sig == SIGSEGV ? " (SIGSEGV)\n" : " (SIGBUS)\n");
+  o.flush();
+}
+
+void on_fatal(int sig, siginfo_t* info, void* raw) {
   const int saved = errno;
-  svc_kept_write_raw();
-  sigaction(sig, &g_fatal_old[sig], nullptr);
   const bool fault_signal =
       sig == SIGSEGV || sig == SIGBUS || sig == SIGILL || sig == SIGFPE || sig == SIGTRAP;
   const bool fault =
       fault_signal && info != nullptr && info->si_code > 0 && info->si_code != SI_KERNEL;
+  if (fault && (sig == SIGSEGV || sig == SIGBUS)) fault_line(sig, info, raw);
+  svc_kept_write_raw();
+  sigaction(sig, &g_fatal_old[sig], nullptr);
   if (!fault) raise(sig);
   errno = saved;
 }
-}  // namespace
 
-void svc_trace_in_memory() {
-  if (g_svc_in_memory) return;
-  g_svc_in_memory = true;
-  atexit(svc_kept_write);
+// The action on_fatal has for every signal it catches (one place, so that the fault install and
+// svc_trace_in_memory install the same one). Installed only over a default action: an ignored
+// signal stays ignored and a handler already there is not replaced.
+void fatal_install(int sig) {
   struct sigaction sa{};
   sa.sa_sigaction = on_fatal;
   // SA_ONSTACK: on the thread's signal stack (trap.cpp for the main thread, threads.cpp for the
   // others), never the guest's 16 KiB stack. The other fatal signals wait while it runs.
   sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
   sigemptyset(&sa.sa_mask);
-  for (int sig : kFatal) sigaddset(&sa.sa_mask, sig);
-  for (int sig : kFatal) {
-    struct sigaction old{};
-    if (sigaction(sig, nullptr, &old) != 0) continue;
-    // Only a signal at its default action gets this handler: an ignored one stays ignored (the
-    // caller's choice), and a handler already there is not replaced. main.cpp calls this before
-    // the capture's write tracking is installed, which keeps this handler as its "action before
-    // ours" for SIGSEGV and goes to it for every fault that is not its own (capture.cpp).
-    if ((old.sa_flags & SA_SIGINFO) != 0 || old.sa_handler != SIG_DFL) continue;
-    g_fatal_old[sig] = old;
-    sigaction(sig, &sa, nullptr);
-  }
+  for (int s : kFatal) sigaddset(&sa.sa_mask, s);
+  struct sigaction old{};
+  if (sigaction(sig, nullptr, &old) != 0) return;
+  // main.cpp calls the installs before the capture's write tracking is installed, which keeps
+  // this handler as its "action before ours" for SIGSEGV and goes to it for every fault that is
+  // not its own (capture.cpp).
+  if ((old.sa_flags & SA_SIGINFO) != 0 || old.sa_handler != SIG_DFL) return;
+  g_fatal_old[sig] = old;
+  sigaction(sig, &sa, nullptr);
+}
+}  // namespace
+
+void fault_stop_install() {
+  fatal_install(SIGSEGV);
+  fatal_install(SIGBUS);
+}
+
+void svc_trace_in_memory() {
+  if (g_svc_in_memory) return;
+  g_svc_in_memory = true;
+  atexit(svc_kept_write);
+  // SIGSEGV and SIGBUS already have on_fatal from fault_stop_install (main.cpp calls it first):
+  // fatal_install leaves a handler already there, so they keep it, and it writes the ring too.
+  for (int sig : kFatal) fatal_install(sig);
 }
 
 void svc_kept_flush() {

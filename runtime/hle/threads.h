@@ -11,6 +11,9 @@ constexpr uint32_t kResetSticky = 1;
 
 KObject* thread_current();   // the object of the thread that holds the guest lock
 uint32_t thread_current_slot();   // its slot: 0 for the main thread (--svc-trace's th= is slot + 1)
+// The same slot read without a dereference of a missing owner, for a signal handler: -1 before
+// threads_init() has made the main thread's object (svc.cpp, the data abort's STOP line).
+int thread_current_slot_or_none();
 void threads_init();         // the main thread's object; called from hle_init()
 // True for a thread made by CreateThread that has not exited yet (never for the main thread).
 bool thread_created_and_running(const KObject* thread);

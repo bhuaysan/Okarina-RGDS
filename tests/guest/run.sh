@@ -392,18 +392,30 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
       fi
     done
     # c_<name>.c: a program that writes memory the game may only read (VRAM, ledger A76; HID's
-    # block, A81). The host must kill it (SIGSEGV: exit 139) after its line "debug: VRAM read",
-    # before any PASS. tests/guest/c_<name>.input, if there is one, is passed as --input-script.
-    # No core file: qemu would write one into the working directory.
+    # block, A81), or reads through null (round 239, item 134). The host must kill it (SIGSEGV:
+    # exit 139) after its line "debug: VRAM read", before any PASS. Round 239: the kill comes
+    # after exactly one named line, "guest: STOP data abort at pc 0x<8 digits> (guest code),
+    # address 0x<8 digits>, ..." (svc.cpp on_fatal); a first line "// expect-stop: <text>", if
+    # there is one, must be on it too. tests/guest/c_<name>.input, if there is one, is passed as
+    # --input-script. No core file: qemu would write one into the working directory.
+    abort_re='^guest: STOP data abort at pc 0x[0-9a-f]\{8\} (guest code), address 0x[0-9a-f]\{8\}, lr 0x[0-9a-f]\{8\}, thread slot [0-9]* (SIGSEGV)$'
     for src in tests/guest/c_*.c; do
       [ -e "$src" ] || continue
       tname=$(basename "$src" .c)
+      want=$(sed -n '1s|^// expect-stop: ||p' "$src")
       grc=$(cat "$FIX/guest-$tname.rc" 2>/dev/null || echo missing)
+      stopline=$(grep -a '^guest: STOP ' "$FIX/guest-$tname.txt" | head -n 1)
       if [ "$grc" -eq 139 ] && grep -aq '^debug: VRAM read$' "$FIX/guest-$tname.txt" &&
-         ! grep -aq '^debug: PASS\|^debug: FAIL\|^guest: STOP' "$FIX/guest-$tname.txt"; then
-        echo "ok:   guest program $tname is killed as it must be"
+         [ "$(grep -ac '^guest: STOP ' "$FIX/guest-$tname.txt")" -eq 1 ] &&
+         printf '%s\n' "$stopline" | grep -aq "$abort_re" &&
+         { [ -z "$want" ] || printf '%s\n' "$stopline" | grep -aqF -- "$want"; } &&
+         ! grep -aq '^debug: PASS\|^debug: FAIL' "$FIX/guest-$tname.txt"; then
+        echo "ok:   guest program $tname is killed as it must be, after its data abort line"
       else
-        echo "FAIL: $tname was not killed writing read-only memory (exit $grc):"; tail -5 "$FIX/guest-$tname.txt"; fail=1
+        echo "FAIL: $tname was not killed by a named data abort (exit $grc):"
+        echo "      expected a STOP line containing: ${want:-data abort ... (guest code)}"
+        echo "      actual STOP line:                ${stopline:-<none>}"
+        tail -5 "$FIX/guest-$tname.txt"; fail=1
       fi
     done
     # f_<name>.c: a program that never ends by itself. Its first line "// frames: <n>" is passed
@@ -1447,7 +1459,8 @@ PY
   for c in a b; do
     eval "rc=\$f${c}r"
     if [ "$rc" -eq 139 ] && grep -aq '^debug: VRAM read$' "$FIX/guest-fa-$c.txt" &&
-       ! grep -aq '^debug: PASS\|^debug: FAIL\|^guest: STOP' "$FIX/guest-fa-$c.txt"; then
+       ! grep -aq '^debug: PASS\|^debug: FAIL' "$FIX/guest-fa-$c.txt" &&
+       grep -a '^guest: STOP ' "$FIX/guest-fa-$c.txt" | head -n 1 | grep -aq "$abort_re"; then
       echo "ok:   under --capture the access to a freed linear page still kills the process ($c)"
     else
       echo "FAIL: c_ahead_freed / c_bridge_freed ($c) under --capture was not killed (exit $rc):"; tail -n 3 "$FIX/guest-fa-$c.txt"; fail=1
@@ -1490,7 +1503,8 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/f_capture_track.elf" ] && [ -e 
     echo "FAIL: the capture of f_capture_track (exit $ctr):"; cat "$FIX/capture-track.txt"; tail -n 3 "$FIX/guest-cap-tr.txt"; fail=1
   fi
   if [ "$cfr" -eq 139 ] && grep -aq '^debug: VRAM read$' "$FIX/guest-cap-fr.txt" &&
-     ! grep -aq '^debug: PASS\|^debug: FAIL\|^guest: STOP' "$FIX/guest-cap-fr.txt"; then
+     ! grep -aq '^debug: PASS\|^debug: FAIL' "$FIX/guest-cap-fr.txt" &&
+       grep -a '^guest: STOP ' "$FIX/guest-cap-fr.txt" | head -n 1 | grep -aq "$abort_re"; then
     echo "ok:   under --capture a write to a freed linear page still kills the process"
   else
     echo "FAIL: c_capture_freed under --capture was not killed (exit $cfr):"; tail -n 3 "$FIX/guest-cap-fr.txt"; fail=1

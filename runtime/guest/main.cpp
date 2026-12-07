@@ -422,6 +422,7 @@ int main(int argc, char** argv) {
   }
   // Before capture_set/capture_boundary_set: their SIGSEGV write tracking keeps the action it
   // finds and goes to it for a fault not its own, which is then the kept ring's writer (svc.cpp).
+  fault_stop_install();   // first: svc_trace_in_memory and the write tracking keep it (svc.cpp)
   if (boundary != nullptr) svc_trace_in_memory();
   if (capture != nullptr) {
     if (!capture_set(capture, &why)) {
