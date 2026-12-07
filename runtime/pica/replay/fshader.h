@@ -66,7 +66,9 @@ class Cache {
   //
   // With `linked` (the lever, pipeline.h kLeverLinked) the pair is linked into one program
   // instead (Program::linked; no stage program, no pipeline), one per pair (vertex shader object,
-  // fragment source), however many keys share it; `linked` is part of the key.
+  // fragment source), however many keys share it; `linked` is part of the key. With a binary
+  // directory it is loaded from its saved binary (key: "linked", the FNV-1a of the vertex GLSL's
+  // and the fragment GLSL's hashes, the driver's strings) when there is one.
   uint32_t get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t vs,
                const char* textures, Program* program, uint8_t alpha_func, uint8_t count,
                vshader::Cache* vs_cache, bool linked = false);

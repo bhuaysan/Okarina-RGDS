@@ -41,8 +41,9 @@ void binary_path(char* path, size_t size, uint64_t key) {
 
 // A separate program from the binary saved under `key`, or 0. Round 126: the program is made
 // separable before the binary is loaded, and one that does not come back separable is refused
-// (the pages do not say whether a binary keeps the flag).
-GLuint load_binary(uint64_t key) {
+// (the pages do not say whether a binary keeps the flag). With `separable` false (a linked pair,
+// the lever) the flag is left off, and a program that comes back separable is refused.
+GLuint load_binary(uint64_t key, bool separable_wanted = true) {
   char path[1200];
   binary_path(path, sizeof path, key);
   const int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -57,12 +58,12 @@ GLuint load_binary(uint64_t key) {
     if (length > 0 && length <= (16u << 20) && (bytes = malloc(length)) != nullptr &&
         read(fd, bytes, length) == ssize_t(length)) {
       p = glCreateProgram();
-      glProgramParameteri(p, GL_PROGRAM_SEPARABLE, GL_TRUE);
+      if (separable_wanted) glProgramParameteri(p, GL_PROGRAM_SEPARABLE, GL_TRUE);
       glProgramBinary(p, format, bytes, GLsizei(length));
       GLint ok = GL_FALSE, separable = GL_FALSE;
       glGetProgramiv(p, GL_LINK_STATUS, &ok);
       glGetProgramiv(p, GL_PROGRAM_SEPARABLE, &separable);
-      if (ok != GL_TRUE || separable != GL_TRUE) {
+      if (ok != GL_TRUE || separable != (separable_wanted ? GL_TRUE : GL_FALSE)) {
         glDeleteProgram(p);
         p = 0;
       }
@@ -393,20 +394,29 @@ uint32_t Cache::linked_pair(uint32_t vs, const char* source, uint64_t fhash,
                             vshader::Cache* vs_cache) {
   for (uint32_t i = 0; i < np_; ++i)
     if (pairs_[i].vs == vs && pairs_[i].fhash == fhash) return pairs_[i].program;
+  const bool binary = g_binary_dir[0] != '\0';
+  // The binary's key: both stages' GLSL by their hashes (a vertex shader this cache's vs_cache
+  // did not make has none: never saved or loaded then).
   const uint64_t vhash = vs_cache->source_hash(vs);
   uint64_t pair = fnv(0xCBF29CE484222325u, &vhash, 8);
   pair = fnv(pair, &fhash, 8);
-  const double t0 = now_ms();
-  if (!vs_cache->ensure_compiled(vs)) return 0;
-  const GLuint fs = compile_fragment(source);
-  if (fs == 0) return 0;
-  const GLuint lp = link_pair(vs, fs, false);
-  glDeleteShader(fs);  // flagged; the program keeps its executable
-  if (lp == 0) return 0;
-  const double ms = now_ms() - t0;
-  ++np_linked_;
-  link_ms_ += ms;
-  if (const LinkLog log = g_link_log.load()) log("linked", pair, 0, ms);
+  const uint64_t bkey = binary_key("linked", pair);
+  const bool keyed = binary && vhash != 0;
+  GLuint lp = keyed ? load_binary(bkey, false) : 0;
+  if (lp == 0) {
+    const double t0 = now_ms();
+    if (!vs_cache->ensure_compiled(vs)) return 0;
+    const GLuint fs = compile_fragment(source);
+    if (fs == 0) return 0;
+    lp = link_pair(vs, fs, binary);
+    glDeleteShader(fs);  // flagged; the program keeps its executable
+    if (lp == 0) return 0;
+    if (keyed) save_binary(lp, bkey);
+    const double ms = now_ms() - t0;
+    ++np_linked_;
+    link_ms_ += ms;
+    if (const LinkLog log = g_link_log.load()) log("linked", pair, bkey, ms);
+  }
   grow(&pairs_, np_, &capp_);
   pairs_[np_++] = {vs, fhash, lp};
   return lp;

@@ -10,13 +10,17 @@
 //   colour, a draw of the other program, and a run of the same program's repeats with another
 //   constant: the variant, made once for the first run, draws each run with that run's colour
 //   (its fragment uniforms come from the held draw's program, every time it is used);
+// - with a binary directory, a second pipeline loads every linked program from its binary
+//   (nothing linked from source) and draws the same picture.
 #include <GLES3/gl32.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "combiner.h"
 #include "egl.h"
+#include "fshader.h"
 #include "pipeline.h"
 #include "vsh_test.h"
 #include "vshader.h"
@@ -116,7 +120,7 @@ bool run(const Draw* draws, uint32_t n, bool linked, uint8_t** px, uint64_t* cal
   return ok && glGetError() == GL_NO_ERROR;
 }
 
-// The colour a draw gives (A: the constant; B: the constant's red and alpha times the vertex's
+// The colour a draw gives (A: the constant; B: the constant times the vertex colour, its red and alpha; B's constants have green, so A's program in place of B's shows; the vertex's
 // red (1, 0, 0, 1)).
 uint32_t colour_of(const Draw& d) { return d.b ? d.constant & 0xFF0000FFu : d.constant; }
 
@@ -140,6 +144,8 @@ void judge(const uint8_t* on, const uint8_t* off, const Draw* draws, uint32_t n,
   }
 }
 
+uint32_t g_links = 0;
+
 }  // namespace
 
 int main() {
@@ -154,7 +160,7 @@ int main() {
   {
     Draw draws[40];
     for (uint32_t i = 0; i < 40; ++i)
-      draws[i] = {(i & 1) != 0, (i & 1) != 0 ? 0xFF000080u : 0xFF00FF00u, i / 2};
+      draws[i] = {(i & 1) != 0, (i & 1) != 0 ? 0xFF00FF80u : 0xFF00FF00u, i / 2};
     uint8_t *on, *off;
     uint64_t calls_on, calls_off;
     const bool ok_on = run(draws, 40, true, &on, &calls_on);
@@ -173,10 +179,10 @@ int main() {
     Draw draws[23];
     uint32_t n = 0;
     for (uint32_t i = 0; i < 10; ++i) draws[n++] = {false, 0xFF00FF00u, i};
-    draws[n++] = {true, 0xFF0000C0u, 20};
+    draws[n++] = {true, 0xFF0040C0u, 20};
     for (uint32_t i = 0; i < 10; ++i) draws[n++] = {false, 0xFFFF0000u, 40 + i};
     draws[n++] = {false, 0xFF00FF00u, 60};
-    draws[n++] = {true, 0xFF0000C0u, 61};
+    draws[n++] = {true, 0xFF0040C0u, 61};
     uint8_t *on, *off;
     uint64_t calls_on, calls_off;
     const bool ok_on = run(draws, n, true, &on, &calls_on);
@@ -187,6 +193,36 @@ int main() {
            (unsigned long long)calls_on, diff, wrong);
     CHECK(ok_on && ok_off && calls_on == 2 && calls_off == 2 && diff == 0 && wrong == 0);
 
+    // 3. The same with a binary directory: the first pipeline links its programs from source and
+    // saves them, the second loads them all and draws the same picture.
+    char dir[] = "/tmp/g_linked.XXXXXX";
+    CHECK(mkdtemp(dir) != nullptr);
+    fshader::set_binary_dir(dir);
+    fshader::set_link_log([](const char* stage, uint64_t, uint64_t, double) {
+      if (strcmp(stage, "linked") == 0) ++g_links;
+    });
+    uint8_t *first, *second;
+    uint64_t calls;
+    g_links = 0;
+    const bool ok_first = run(draws, n, true, &first, &calls);
+    const uint32_t links_first = g_links;
+    g_links = 0;
+    const bool ok_second = run(draws, n, true, &second, &calls);
+    const uint32_t links_second = g_links;
+    uint32_t diff2, wrong2;
+    judge(second, on, draws, n, &diff2, &wrong2);
+    printf("binaries: %u linked from source, then %u; %u pixels differ\n", links_first,
+           links_second, diff2);
+    // A, B and A's instanced variant.
+    CHECK(ok_first && ok_second && links_first == 3 && links_second == 0 && diff2 == 0 &&
+          wrong2 == 0);
+    fshader::set_link_log(nullptr);
+    fshader::set_binary_dir(nullptr);
+    char cmd[64];
+    snprintf(cmd, sizeof cmd, "rm -r %s", dir);
+    CHECK(system(cmd) == 0);
+    free(first);
+    free(second);
     free(on);
     free(off);
   }
