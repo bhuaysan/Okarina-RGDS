@@ -35,7 +35,8 @@
 # `guest started: ... pid <n>` line (with --apk the discarded run's line is skipped), and at that
 # run's `LATE: window origin` line starts
 #   simpleperf record -p <pid> -f 1000                (cpu-cycles, 1000 samples a second per thread, flat)
-#   simpleperf stat -p <pid> -e emulation-faults,context-switches,page-faults
+#   simpleperf stat -p <pid> -e emulation-faults,context-switches,page-faults,task-clock,cpu-cycles,instructions
+#                                                   (cycles and instructions: the clock and IPC of the thread, S33)
 # and stops both with SIGINT at the run's `MEASURE interval` line (polled every 0.2 s, so the
 # window's ends are within ~0.2 s of the app's). Both follow every thread of the process, also the
 # ones it starts later. Then perf.data, stat.txt and watch.txt are pulled to <out>/, the device copies
@@ -152,7 +153,7 @@ while [ "$t" -lt "$((MAX * 5))" ]; do
     if [ "$TARGET" = app ]; then SEL="-t $tid"; else SEL="-p $pid"; fi
     simpleperf record $SEL -f 1000 -o perf.data ${CG:+--call-graph "$CG"} >record.txt 2>&1 &
     REC=$!
-    simpleperf stat $SEL -e emulation-faults,context-switches,page-faults,task-clock -o stat.txt >/dev/null 2>&1 &
+    simpleperf stat $SEL -e emulation-faults,context-switches,page-faults,task-clock,cpu-cycles,instructions -o stat.txt >/dev/null 2>&1 &
     ST=$!
     note "started"
   fi
