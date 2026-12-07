@@ -204,6 +204,9 @@ class Gpu {
   // Ids >= kNumRegs read as 0.
   uint32_t reg(uint32_t id) const { return id < kNumRegs ? regs_[id] : 0; }
   uint32_t written(uint32_t id) const { return id < kNumRegs ? written_[id] : 0; }
+  // The whole register file, kNumRegs values as reg() reads them (pipeline.cpp compares
+  // two draws' files in runs of it).
+  const uint32_t* regs() const { return regs_; }
 
   // The vertex shader's memory (0 before any write), and the hash a shader cache keys on: 64-bit
   // FNV-1a over the bytes of `code`, then of `opdesc`, as they stand (little-endian words).

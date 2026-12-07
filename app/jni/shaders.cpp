@@ -36,6 +36,7 @@
 #include "private_dir.h"
 #include "shader_prep.h"
 #include "shaderlist.h"
+#include "vshader.h"
 
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "OOT3D", __VA_ARGS__)
 
@@ -182,7 +183,7 @@ bool make_list(void* c, uint32_t* jobs, uint32_t* undecoded, char* err, size_t e
   if (n.undecoded_rows + code_undecoded > 0)
     LOG("shader list: %u materials undecoded: the list is not whole, it is linked but not "
         "stamped", n.undecoded_rows + code_undecoded);
-  *jobs = d.list->size() + 1;  // job 0 the vertex program
+  *jobs = d.list->size() + 2;  // job 0 the vertex program, job 1 its instanced variant
   *undecoded = n.undecoded_rows + code_undecoded;
   d.link_from = now_ms();
   return true;
@@ -202,18 +203,27 @@ bool job(void* c, int, uint32_t i) {
   uint64_t hash = 0;
   if (i == 0) {
     text = d.list->vertex_glsl(), hash = d.list->vertex().glsl_hash;
+  } else if (i == 1) {
+    // The variant the renderer draws repeats with (pipeline.h, repeats; vshader::instance_slots
+    // on this worker's context, the device's GL as the render thread's): linked from source on
+    // the RG DS it takes as long as the vertex program (~7 s, docs/perf.md 2026-12-06 S29), a
+    // stop in play at the first repeat if not linked here. None on a GL without room for two
+    // instances: the renderer then draws every draw by itself and never asks for it.
+    const uint32_t slots = vshader::instance_slots();
+    if (slots == 0) return true;
+    text = source = vshader::instanced_source(d.list->vertex_glsl(), slots);
   } else {
-    hash = (*d.list)[i - 1].glsl_hash;
-    if (d.list->glsl(i - 1, &source)) text = source;
+    hash = (*d.list)[i - 2].glsl_hash;
+    if (d.list->glsl(i - 2, &source)) text = source;
   }
   const fshader::Prelinked r =
-      text != nullptr ? fshader::prelink(i == 0, text) : fshader::Prelinked::kFailed;
+      text != nullptr ? fshader::prelink(i <= 1, text) : fshader::Prelinked::kFailed;
   free(source);
   if (r == fshader::Prelinked::kLinked) d.linked.fetch_add(1);
   if (r == fshader::Prelinked::kCached) d.cached.fetch_add(1);
   if (r != fshader::Prelinked::kFailed) return true;
   LOG("shaders: FAIL the %s program glsl %016llx (list entry %u) was not linked and saved",
-      i == 0 ? "vertex" : "fragment", (unsigned long long)hash, i);
+      i == 0 ? "vertex" : i == 1 ? "instanced vertex" : "fragment", (unsigned long long)hash, i);
   return false;
 }
 

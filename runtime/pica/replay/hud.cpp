@@ -119,9 +119,13 @@ void squash_of(Class c, float squash[2]) {
   squash[1] = c == Class::kLow ? -0.2f : c == Class::kHigh ? 0.2f : 0.0f;
 }
 
+bool top_2d(uint32_t width, uint32_t height, const float c3[4]) {
+  return height == 400 && (width == 240 || width == 480) && c3[0] == 0.0f && c3[1] == 0.0f &&
+         c3[2] == 0.0f && c3[3] == 1.0f;
+}
+
 bool top_2d(uint32_t width, uint32_t height, const pica::VshConfig& v) {
-  return height == 400 && (width == 240 || width == 480) && v.c[3][0] == 0.0f &&
-         v.c[3][1] == 0.0f && v.c[3][2] == 0.0f && v.c[3][3] == 1.0f;
+  return top_2d(width, height, v.c[3]);
 }
 
 Class of_box(float x0, float x1) {

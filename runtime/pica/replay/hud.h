@@ -66,6 +66,8 @@ void squash_of(Class c, float squash[2]);
 // a perspective draw into the top ever has the w row (0, 0, 0, 1) in c3, or a 2D draw keeps its
 // projection elsewhere.
 bool top_2d(uint32_t width, uint32_t height, const pica::VshConfig& v);
+// The same test on c3 alone (`c3`: the uniform's x, y, z, w).
+bool top_2d(uint32_t width, uint32_t height, const float c3[4]);
 
 // The class of a box of clip x / w, [x0, x1] (not clamped).
 Class of_box(float x0, float x1);
