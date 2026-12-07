@@ -16,8 +16,12 @@
 // - with the top's 2D squash (kLeverHud, hud.h): quads of the same vertices that the uniform c20
 //   puts into the upper and the lower half of a 240x400 top buffer are squashed each to its own
 //   edge, as when drawn one by one: a top 2D draw is never held, and a draw whose c3 makes it 2D
-//   is no repeat of a held 3D draw (one squash for all instances: 15200 pixels differed);
+//   is no repeat of a held 3D draw (one squash for all instances: 15200 pixels differed); the
+//   same in a 480x400 top buffer (the size repeats() classifies with is the held draw's own);
+// - a GL error the draw's setup raised fails that draw (stop 0x111), held or not: the check
+//   before the hold must not clear it for the checks after.
 #include <GLES3/gl32.h>
+#include <dlfcn.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -27,6 +31,24 @@
 #include "vshader.h"
 
 using namespace vt;
+
+namespace {
+bool g_fail_colour_mask;  // the next glColorMaski leaves GL_INVALID_ENUM pending (hook below)
+}
+
+// Test-only: the draw's setup calls glColorMaski after its checks of the targets and before the
+// hold. This definition in the executable is the one the renderer's calls reach; it calls GL's.
+extern "C" GL_APICALL void GL_APIENTRY glColorMaski(GLuint index, GLboolean r, GLboolean g,
+                                                    GLboolean b, GLboolean a) {
+  static void (*real)(GLuint, GLboolean, GLboolean, GLboolean, GLboolean);
+  if (real == nullptr)
+    real = reinterpret_cast<decltype(real)>(dlsym(RTLD_NEXT, "glColorMaski"));
+  real(index, r, g, b, a);
+  if (g_fail_colour_mask) {
+    g_fail_colour_mask = false;
+    glEnable(0x7FFF);  // GL_INVALID_ENUM
+  }
+}
 
 namespace {
 
@@ -262,6 +284,26 @@ int main() {
     pipeline::levers = 0;
   }
 
+  // 3c. the same as 3b in a 480x400 top buffer: the held draw's size, not 240x400, is what
+  // repeats() classifies a later draw by. (Equivalent to the fixed 240x400 for the two sizes
+  // top_2d accepts, so no mutation of it is observable: this is the behaviour pinned.)
+  {
+    pipeline::levers = pipeline::kLeverHud;
+    quad(-0.2f, 0.2f, -0.5f, 0.5f);
+    const float hud_moves[4][2] = {{0.5f, 0}, {0.5f, 0}, {-0.5f, 0}, {-0.5f, 0}};
+    const float c3s[4][4] = {{0, 0, 0, 2}, {0, 0, 0, 1}, {0, 0, 0, 1}, {0, 0, 0, 2}};
+    const Result one = run(false, 480, 400, ortho, 1, 4, hud_moves, nullptr, false, false, false, c3s);
+    const Result held = run(true, 480, 400, ortho, 1, 4, hud_moves, nullptr, false, false, false, c3s);
+    uint32_t diff, red;
+    differ(held, one, 480, 400, &diff, &red);
+    printf("hud 480 wide, 3D then 2D: %llu joined, %u pixels differ, %u red\n",
+           (unsigned long long)held.joined, diff, red);
+    CHECK(one.ok && held.ok && held.joined == 0 && diff == 0 && red > 0);
+    free(one.px);
+    free(held.px);
+    pipeline::levers = 0;
+  }
+
   // 4. the depth map in the variant: DEPTHMAP_SCALE -1, OFFSET 0 (depth = 0.5 at z -0.5), the
   // depth test Greater against the buffer's 0. The instanced variant is a program of its own and
   // needs pica_depth sent to it: with (0, 0) every instance would be at depth 0 and fail.
@@ -297,6 +339,28 @@ int main() {
            held.ok ? "ok" : "failed");
     CHECK(held.joined > 0 && !held.ok);
     free(held.px);
+    while (glGetError() != GL_NO_ERROR) {
+    }
+  }
+
+  // 5b. a GL error raised by the draw's own setup, after the checks of Targets::bind and before
+  // the hold (glColorMaski here, injected by the hook above): the draw fails at once (the Gpu
+  // stops at 0x111), held or not. The check before the hold used to clear the error and draw on.
+  for (int hold = 0; hold < 2; ++hold) {
+    pipeline::levers = 0;
+    cells(1);
+    targets::Targets tg(vram);
+    pipeline::Pipeline p(tg, vram, fcram);
+    if (hold) p.hold_repeats();
+    pica::Gpu g;
+    setup(g, p, w, h, ortho);
+    uniform(g, 20, 0, 0, 0, 0);
+    g_fail_colour_mask = true;
+    put(g, 0x25F, 1);
+    put(g, 0x22F, 1);
+    const bool stopped = g.status().stop != pica::Stop::kNone;
+    printf("setup error, hold %d: draw %s\n", hold, stopped ? "failed" : "went on");
+    CHECK(!g_fail_colour_mask && stopped);
     while (glGetError() != GL_NO_ERROR) {
     }
   }
