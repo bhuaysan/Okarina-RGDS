@@ -90,6 +90,7 @@ void cpu() {
   CHECK(pipeline::renderer_levers(24, true) == 16 && pipeline::renderer_levers(25, true) == 17);
   CHECK(pipeline::renderer_levers(8, true) == 0 && pipeline::renderer_levers(17, false) == 1);
   CHECK((pipeline::kRendererLevers & 12u) == 0);  // never the guest's bits 2, 3
+  CHECK(pipeline::renderer_levers(56, true) == 48 && pipeline::renderer_levers(32, false) == 32);
   // top_2d: 240 or 480 x 400 with c3 (0, 0, 0, 1).
   pica::VshConfig t = {};
   t.c[3][3] = 1;

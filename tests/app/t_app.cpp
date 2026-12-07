@@ -646,10 +646,11 @@ int main(int argc, char** argv) {
     // a run with them off has main's command line; the app's line names the whole mask.
     char log[1300];
     snprintf(log, sizeof log, "%s/guest.log", g_files);
-    const int masks[6] = {0, 5, 1, 16, 24, 25};
-    const char* const guest[6] = {nullptr, "4", nullptr, nullptr, "8", "8"};
-    const uint32_t renderer[6] = {0, 1, 1, 0, 16, 17};
-    for (int i = 0; i < 6; ++i) {
+    // Bit 5 (pipeline.h kLeverLinked) is the renderer's too: 32 alone, 56 with the panel and HUD.
+    const int masks[8] = {0, 5, 1, 16, 24, 25, 32, 56};
+    const char* const guest[8] = {nullptr, "4", nullptr, nullptr, "8", "8", nullptr, "8"};
+    const uint32_t renderer[8] = {0, 1, 1, 0, 16, 17, 32, 48};
+    for (int i = 0; i < 8; ++i) {
       int from = 0;
       while (fake::log_line(from) != nullptr) ++from;
       Args a;
@@ -666,11 +667,11 @@ int main(int argc, char** argv) {
       char line[64];
       snprintf(line, sizeof line, "fake guest: lever %s\n", guest[i] != nullptr ? guest[i] : "");
       if (guest[i] == nullptr)
-        check(strstr(text, "fake guest: lever") == nullptr, "--ei lever 0, 1 or 16 passed --lever on");
+        check(strstr(text, "fake guest: lever") == nullptr, "--ei lever 0, 1, 16 or 32 passed --lever on");
       else
-        check(strstr(text, line) != nullptr, "--ei lever 5, 24 or 25 is not the guest's --lever 4 or 8");
+        check(strstr(text, line) != nullptr, "--ei lever 5, 24, 25 or 56 is not the guest's --lever 4 or 8");
       check(pipeline::levers == renderer[i],
-            "the renderer's levers are not bit 0 and, with bit 3, bit 4 of the mask");
+            "the renderer's levers are not bits 0 and 5 and, with bit 3, bit 4 of the mask");
     }
   } else if (strcmp(g_case, "exit") == 0) {
     Args a;

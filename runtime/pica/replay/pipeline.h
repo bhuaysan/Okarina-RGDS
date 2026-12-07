@@ -38,12 +38,12 @@ constexpr uint32_t kLeverHud = 1u << 4;
 // PICA_REPLAY_LINKED=1. Default off: main's path.
 constexpr uint32_t kLeverLinked = 1u << 5;
 // The bits of the app's --ei lever mask that are the renderer's, not the guest's.
-constexpr uint32_t kRendererLevers = kLeverDraw | kLeverHud;
-// The renderer's levers of the app's mask `lever`: bit 0 as given, bit 4 only when the top is
-// stretched onto the panel (`top_fills_panel`: the guest's bit 3, ipc.h kLeverPanel, as the
-// app's top_fills_panel() reads it).
+constexpr uint32_t kRendererLevers = kLeverDraw | kLeverHud | kLeverLinked;
+// The renderer's levers of the app's mask `lever`: bits 0 and 5 as given, bit 4 only when the
+// top is stretched onto the panel (`top_fills_panel`: the guest's bit 3, ipc.h kLeverPanel, as
+// the app's top_fills_panel() reads it).
 constexpr uint32_t renderer_levers(uint32_t lever, bool top_fills_panel) {
-  return (lever & kLeverDraw) | (top_fills_panel ? lever & kLeverHud : 0u);
+  return (lever & (kLeverDraw | kLeverLinked)) | (top_fills_panel ? lever & kLeverHud : 0u);
 }
 extern uint32_t levers;
 
