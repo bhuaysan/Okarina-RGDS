@@ -834,7 +834,10 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
                              uint64_t(hi - lo + 1) * d.buffer[b].stride);
     for (uint32_t n = 0; n < 3; ++n)
       if (units >> n & 1) reads_own |= covered(t[n].addr, t[n].bytes);
-    if (!reads_own && glGetError() == GL_NO_ERROR && hold(gpu, d)) {
+    // An error the setup above raised is this draw's: it fails the frame here, not at a later
+    // check that glGetError() has cleared.
+    if (!reads_own && glGetError() != GL_NO_ERROR) return false;
+    if (!reads_own && hold(gpu, d)) {
       Held& h = *held_;
       h.mode = mode, h.last = last, h.count = d.count, h.index_at = index_at_;
       h.changed = changed, h.pipeline = program.pipeline;
@@ -842,6 +845,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
       if (fog.on) memcpy(h.fog_table, gpu.fog_table(), sizeof h.fog_table);
       memcpy(h.squash, squash, sizeof h.squash);
       h.bools = v.bools;
+      h.width = fb.width, h.height = fb.height;
       h.top = hud_on && fb.height == 400 && (fb.width == 240 || fb.width == 480);
       return true;
     }
@@ -965,7 +969,7 @@ bool Pipeline::repeats(const pica::Gpu& gpu, const pica::Draw& d) const {
   if (gpu.vsh_program_hash() != h.program_hash) return false;
   // Under the squash a draw into the top whose c3 makes it 2D is classified by itself (hud.h,
   // top_2d; c3 is a uniform the registers above do not compare).
-  if (h.top && hud::top_2d(240, 400, gpu.vsh_floats()[3])) return false;
+  if (h.top && hud::top_2d(h.width, h.height, gpu.vsh_floats()[3])) return false;
   return !h.fog || memcmp(gpu.fog_table(), h.fog_table, sizeof h.fog_table) == 0;
 }
 

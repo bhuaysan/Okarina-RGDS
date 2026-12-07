@@ -7,6 +7,10 @@
 // loaded, is none. Per screen (session_screen_changes_of, the app's count of presents that show
 // a screen's last picture again): a screen counts its first load, a load from another framebuffer,
 // and a DisplayTransfer or MEMORY record into the framebuffer it shows - never the other screen's.
+// The last block: a frame whose last draw is held as a repeat (pipeline.h) is drawn at the frame's
+// end (replay.cpp one_frame), not when the next frame reads the buffer: the colour buffer in GL
+// after the frame equals that of the same draws made one by one.
+#include <GLES3/gl32.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -14,11 +18,13 @@
 
 #include "egl.h"
 #include "pica_test.h"
+#include "pipeline.h"
 #include "replay.h"
+#include "vsh_test.h"
 
 namespace {
 
-constexpr uint32_t kGx = 1, kMemory = 3, kFbInfo = 4;
+constexpr uint32_t kGx = 1, kList = 2, kMemory = 3, kFbInfo = 4;
 constexpr uint32_t kVram = 0x1F000000, kLinear = 0x14000000;
 constexpr uint32_t kBottomIn = kVram + 0x100000, kTopOut = kLinear + 0x100000,
                    kBottomOut = kLinear + 0x300000, kTopOut2 = kLinear + 0x400000;
@@ -58,6 +64,22 @@ struct Frame {
     word(size);
     for (uint32_t i = 0; i < size; ++i) bytes.push_back(uint8_t(i * 7 + 3));
   }
+  void memory_bytes(uint32_t addr, const void* data, uint32_t size) {
+    head(kMemory, 16 + size);
+    word(addr);
+    word(size);
+    const uint8_t* b = static_cast<const uint8_t*>(data);
+    bytes.insert(bytes.end(), b, b + size);
+  }
+  // ProcessCommandList of `list` (command words) at `addr`, and the LIST record it causes.
+  void list(uint32_t addr, const std::vector<uint32_t>& list) {
+    const uint32_t size = uint32_t(list.size() * 4);
+    gx({0x01, addr, size, 0});
+    head(kList, 16 + size);
+    word(addr);
+    word(size);
+    for (uint32_t v : list) word(v);
+  }
   // The frame record: header, then the records.
   std::vector<uint8_t> record(uint32_t k) const {
     std::vector<uint8_t> r;
@@ -68,6 +90,110 @@ struct Frame {
     return r;
   }
 };
+
+// A command list of register writes (GPU_Internal Registers - 3dbrew.html, Command Header).
+struct List {
+  std::vector<uint32_t> w;
+  void put(uint32_t id, uint32_t value) {
+    w.push_back(value);
+    w.push_back(hdr(id, 0xF, 0, false));
+  }
+  void uniform(uint32_t i, float x, float y) {
+    const float f[4] = {0, 0, y, x};  // W, Z, Y, X
+    put(0x2C0, 0x80000000u | i);
+    for (float a : f) {
+      uint32_t bits;
+      memcpy(&bits, &a, 4);
+      put(0x2C1, bits);
+    }
+  }
+  void draw() {
+    put(0x25F, 1);
+    put(0x22F, 1);
+  }
+};
+
+// A float as float24 (GPU_Internal Registers - 3dbrew.html): the viewport's half sizes.
+uint32_t f24(float f) {
+  uint32_t b;
+  memcpy(&b, &f, 4);
+  if ((b & 0x7FFFFFFF) == 0) return 0;
+  return (b >> 31) << 23 | (((b >> 23) & 0xFF) - 127 + 63) << 16 | ((b >> 7) & 0xFFFF);
+}
+
+constexpr uint32_t kDrawW = 240, kDrawH = 320, kColourPhys = 0x18020000, kDepthPhys = 0x18100000;
+
+// g_repeats' setup as a command list: the vertex program ADD o0, c20, v0; MOV o1, v1; END, one
+// quad (6 indices at VRAM 0x18010100, 4 vertices at 0x18010200) moved by c20, a 240x320 RGBA8
+// colour buffer, blend One, Zero, no depth test.
+std::vector<uint32_t> draw_setup() {
+  List l;
+  const uint32_t dim = 1u << 24 | (kDrawH - 1) << 12 | kDrawW;
+  const uint32_t regs[][2] = {
+      {0x117, 0x2}, {0x116, 0x3}, {0x11B, 0}, {0x11E, dim}, {0x06E, dim},
+      {0x11D, kColourPhys >> 3}, {0x11C, kDepthPhys >> 3}, {0x112, 0xF}, {0x113, 0xF},
+      {0x114, 0x2}, {0x115, 0x2}, {0x25E, 0x306}, {0x229, 0x100}, {0x253, 0x100},
+      {0x227, 0x80000100}, {0x228, 6}, {0x200, 0x18010000 >> 3}, {0x201, 0xFF},
+      {0x202, 0x10000000}, {0x242, 1}, {0x2B9, 0xA0000001}, {0x203, 0x200}, {0x204, 0x10},
+      {0x205, 0x20200000}, {0x2BB, 0x10}, {0x041, f24(float(kDrawW) / 2)},
+      {0x043, f24(float(kDrawH) / 2)}, {0x04C, 0}, {0x06D, 1}, {0x107, 0x0F00}, {0x100, 0x00E40100},
+      {0x101, 0x01010000}};
+  for (const auto& r : regs) l.put(r[0], r[1]);
+  const uint32_t code[] = {vt::f1(vt::kAdd, vt::o(0), vt::c(20), vt::v(0), 0),
+                           vt::f1(vt::kMov, vt::o(1), vt::v(1), 0, 0), vt::kEnd};
+  l.put(0x2CB, 0);
+  for (uint32_t w : code) l.put(0x2CC, w);
+  l.put(0x2D5, 0);
+  l.put(0x2D6, vt::desc(vt::kAll));
+  l.uniform(3, 0, 0);
+  l.put(0x2BA, 0x7FFF0000);
+  l.put(0x2B0, 0x7FFF0000);
+  l.put(0x04F, 2);
+  l.put(0x2BD, 3);
+  for (uint32_t k = 0; k < 2; ++k) l.put(0x050 + k, vt::kMap[k]);
+  return l.w;
+}
+
+// One frame of `n` draws of the quad, draw i moved by c20 = (24 i / 240, 0); BLEND_COLOR (0x103,
+// unused by the blend One, Zero) is `blend(i)` for draw i, so a draw is a repeat of the one before
+// it when it has the same value. The colour buffer's pixels in GL after the frame in `px`
+// (kDrawW * kDrawH RGBA); false if the frame failed.
+template <class F>
+bool draw_frame(uint32_t n, F blend, std::vector<uint8_t>* px) {
+  Session* s = session_open();
+  CHECK(s != nullptr);
+  static const uint16_t index[6] = {0, 1, 2, 0, 2, 3};
+  float vertex[4][8];
+  const float xs[4] = {-1.0f + 4.25f / 120, -1.0f + 12.25f / 120, -1.0f + 12.25f / 120,
+                       -1.0f + 4.25f / 120},
+              ys[4] = {-1.0f + 4.25f / 160, -1.0f + 4.25f / 160, -1.0f + 12.25f / 160,
+                       -1.0f + 12.25f / 160};
+  for (uint32_t k = 0; k < 4; ++k) {
+    const float vx[8] = {xs[k], ys[k], -0.5f, 1, 1, 0, 0, 1};
+    memcpy(vertex[k], vx, sizeof vx);
+  }
+  Frame f;
+  f.memory_bytes(kVram + 0x10100, index, sizeof index);
+  f.memory_bytes(kVram + 0x10200, vertex, sizeof vertex);
+  List l;
+  l.w = draw_setup();
+  for (uint32_t i = 0; i < n; ++i) {
+    l.put(0x103, blend(i));
+    l.uniform(20, float(i) * 24.0f / kDrawW, 0);
+    l.draw();
+  }
+  l.put(0x010, 0x12345678);  // FINALIZE ends the list (pica.cpp, ledger A106)
+  f.list(kLinear + 0x1000, l.w);
+  f.fbinfo(false);
+  const std::vector<uint8_t> r = f.record(0);
+  const int rc = session_frame(s, r.data(), uint32_t(r.size()), 0, nullptr);
+  if (rc != 0) printf("draw frame: %s\n", session_line(s));
+  px->assign(size_t(kDrawW) * kDrawH * 4, 0);
+  glReadPixels(0, 0, kDrawW, kDrawH, GL_RGBA, GL_UNSIGNED_BYTE, px->data());
+  const bool ok = rc == 0 && glGetError() == GL_NO_ERROR;
+  session_close(s);
+  return ok;
+}
 
 }  // namespace
 
@@ -157,5 +283,21 @@ int main() {
     CHECK(play(f) == 0 && session_screen_changes(s) == 8 && of(4, 5));
   }
   session_close(s);
+  {  // the draws of a frame: the last of them held at the frame's end, drawn there
+    pipeline::levers = 0;
+    // Draws 0 and 1 the same BLEND_COLOR (repeats, held), draw 2 another (it draws them, and is
+    // held itself): at the end of the frame one draw is held. One by one, BLEND_COLOR changes
+    // with every draw, so each is drawn when it comes.
+    std::vector<uint8_t> held, one;
+    CHECK(draw_frame(3, [](uint32_t i) { return i < 2 ? 0u : 1u; }, &held));
+    CHECK(draw_frame(3, [](uint32_t i) { return i & 1; }, &one));
+    uint32_t red_held = 0, red_one = 0, differ = 0;
+    for (size_t i = 0; i < held.size(); i += 4) {
+      red_held += held[i] > 128, red_one += one[i] > 128;
+      differ += memcmp(&held[i], &one[i], 4) != 0;
+    }
+    printf("frame end: %u red pixels (one by one %u), %u differ\n", red_held, red_one, differ);
+    CHECK(red_one == 3 * 64 && red_held == red_one && differ == 0);
+  }
   return pass("session");
 }
