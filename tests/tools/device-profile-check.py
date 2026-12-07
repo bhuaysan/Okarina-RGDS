@@ -377,7 +377,7 @@ def watch_case(name, skip, lines, want_rc, want_pid, want_end, cg=None):
         rec = f"record -p {want_pid} -f 1000 -o perf.data" + (f" --call-graph {cg}\n" if cg else "\n")
         exe = os.path.join(d, "guest.exe")
         ok = ok and f"pid {want_pid} " in watch and rec in calls \
-            and f"stat -p {want_pid} -e emulation-faults,context-switches,page-faults,task-clock -o stat.txt" in calls \
+            and f"stat -p {want_pid} -e emulation-faults,context-switches,page-faults,task-clock,cpu-cycles,instructions -o stat.txt" in calls \
             and "INT record" in calls and "INT stat" in calls and "stopped window" in watch \
             and os.path.exists(os.path.join(d, "perf.data")) and os.path.exists(os.path.join(d, "stat.txt")) \
             and (os.path.getsize(exe) > 0 if cg else not os.path.exists(exe))
@@ -562,6 +562,7 @@ APP_LAST = 'profile: p5-scene1 app ours 36.8% driver 36.8% libc 8.4% kernel 12.6
 APP_WANT = (
     'profile: 95 samples on the render thread (tid 5000), 5 of other threads left out, 50 with a call chain',
     "profile: task-clock 2000 ms over a 4 s window, 100 frames shown: 20.00 ms CPU a frame; draws a frame 50.0, 5000 in the window (the app's stages: draw 4.000 ms, of it gl 2.000 ms a frame)",
+    "profile: the thread's clock and IPC unknown (no cpu-cycles and instructions in stat.txt)",
     'profile: ours    36.8%       35 samples   7.368 ms a frame   147.4 us a draw',
     'profile: driver  36.8%       35 samples   7.368 ms a frame   147.4 us a draw',
     'profile: libc     8.4%        8 samples   1.684 ms a frame    33.7 us a draw',
@@ -621,6 +622,17 @@ def case_app_summary():
     lines = o.strip().split("\n")
     want = list(APP_WANT)
     check("app-summary", rc == 0 and lines == want, f"rc {rc} {e}\n" + "\n".join(lines))
+    # S33: with cpu-cycles and instructions in stat.txt the line gives the clock and the IPC
+    # (3.0e9 cycles / 2000 ms = 1.50 GHz, 1.2e9 instructions / 3.0e9 cycles = 0.40)
+    write(os.path.join(d, "stat.txt"), "Performance counter statistics:\n\n"
+          "  2,000.000000(ms)  task-clock   # 0.5 cpus used\n"
+          "  3,000,000,000  cpu-cycles   # 1.500 GHz\n"
+          "  1,200,000,000  instructions   # 0.4 per cycle\n\nTotal test time: 4.000000 seconds.\n")
+    rc, o, e = app_summary(d)
+    lines = o.strip().split("\n")
+    want[2] = "profile: the thread's clock 1.50 GHz (cpu-cycles / task-clock), IPC 0.40 (instructions / cpu-cycles)"
+    check("app-summary-ghz-ipc", rc == 0 and lines == want, f"rc {rc} {e}\n" + "\n".join(lines))
+    make_app_dir(d)
     breaks = {
         "watch": lambda d: os.remove(os.path.join(d, "watch.txt")),
         "app log": lambda d: write(os.path.join(d, "p5-scene1-1.log"), "nothing\n"),
@@ -696,7 +708,7 @@ def app_watch_case(name, skip, lines, want_rc, want_tid, want_end):
     if want_tid:
         ok = ok and f"tid {want_tid} " in watch and "pid " not in watch \
             and f"record -t {want_tid} -f 1000 -o perf.data\n" in calls \
-            and f"stat -t {want_tid} -e emulation-faults,context-switches,page-faults,task-clock -o stat.txt" in calls \
+            and f"stat -t {want_tid} -e emulation-faults,context-switches,page-faults,task-clock,cpu-cycles,instructions -o stat.txt" in calls \
             and "-p " not in calls and "INT record" in calls and "INT stat" in calls \
             and not os.path.exists(os.path.join(d, "guest.exe"))
     else:

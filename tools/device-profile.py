@@ -366,6 +366,11 @@ def load_app(profile, d, watch):
     if not m:
         raise Missing("stat.txt has no task-clock")
     task_ms = float(m.group(1).replace(",", ""))
+    # cpu-cycles and instructions (the watcher counts them since S33; older stat.txt files lack them)
+    counts = {}
+    for ev in ("cpu-cycles", "instructions"):
+        m = re.search(r"^\s*([0-9,]+)\s+" + re.escape(ev) + r"\b", stat, re.M)
+        counts[ev] = int(m.group(1).replace(",", "")) if m else None
     fa, fe, fsrc = [], [], []
     for line in read(os.path.join(d, "app-funcs.txt"), "app-funcs.txt").split("\n"):
         if line:
@@ -407,7 +412,8 @@ def load_app(profile, d, watch):
     if n == 0:
         raise Missing(f"no sample of the render thread (tid {tid}) in samples.tsv")
     return dict(tid=tid, frames=frames, win_s=win_s, draws=draws, wdraws=wdraws, draw_ms=draw_ms, gl_ms=gl_ms,
-                task_ms=task_ms, samples=samples, foreign=foreign, chains=chains, source=source)
+                task_ms=task_ms, cycles=counts["cpu-cycles"], instructions=counts["instructions"],
+                samples=samples, foreign=foreign, chains=chains, source=source)
 
 
 TREE_MIN_US = 3.0
@@ -558,7 +564,8 @@ def tree_app(profile, d, funcs_path, min_us=TREE_MIN_US):
 def summary_app(profile, d, watch):
     """The profile of the app's render thread (simpleperf record -t <tid>), from <dir>: watch.txt
     (`tid <n>`), samples.tsv (device-profile.py extract --addr), app-funcs.txt (gsyms of the
-    unstripped liboot3d.so), stat.txt (task-clock of the thread), <profile>-1.log (the app's log:
+    unstripped liboot3d.so), stat.txt (task-clock of the thread; cpu-cycles and instructions, when
+    counted, give its GHz and IPC), <profile>-1.log (the app's log:
     `MEASURE interval 1: <n> frames`, `MEASURE stages ... (<d> draws`).
     Every sample is one leaf part: ours (liboot3d.so: runtime/pica ... by source file and function),
     driver (libGLES_mali, libmali, the EGL/GLES loader), libc, kernel, other. A sample of the
@@ -621,6 +628,12 @@ def summary_app(profile, d, watch):
     out.append(f"profile: task-clock {task_ms:.0f} ms over a {win_s} s window, {frames} frames shown: "
                f"{per_frame:.2f} ms CPU a frame; draws a frame {draws:.1f}, {wdraws:.0f} in the window (the app's stages: draw "
                f"{draw_ms:.3f} ms, of it gl {gl_ms:.3f} ms a frame)")
+    cyc, ins = w["cycles"], w["instructions"]
+    if cyc and ins is not None and task_ms > 0:
+        out.append(f"profile: the thread's clock {cyc / task_ms / 1e6:.2f} GHz (cpu-cycles / task-clock), IPC "
+                   f"{ins / cyc:.2f} (instructions / cpu-cycles)")
+    else:
+        out.append("profile: the thread's clock and IPC unknown (no cpu-cycles and instructions in stat.txt)")
     for p in APP_PARTS:
         out.append(f"profile: {p:6s} {pc(parts[p]):5.1f}%  {parts[p]:7d} samples  {ms(parts[p]):6.3f} ms a frame"
                    f"  {us_draw(parts[p]):6.1f} us a draw")
