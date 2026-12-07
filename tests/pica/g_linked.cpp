@@ -1,4 +1,4 @@
-// The linked-program lever (runtime/pica/replay/pipeline.h kLeverLinked, fshader.h
+// The linked programs (the default; runtime/pica/replay/pipeline.h kLeverSeparable selects the old path, fshader.h
 // Program::linked): each draw's vertex and fragment shader linked into one program, drawn with
 // glUseProgram. Each case draws the same sequence with the lever off and on, holding repeats as
 // replay.cpp does, and the two colour buffers must be equal pixel for pixel and hold the colours
@@ -106,7 +106,7 @@ struct Draw {
 bool run(const Draw* draws, uint32_t n, bool linked, uint8_t** px, uint64_t* calls,
          void (*before)(uint32_t, const pipeline::Pipeline&) = nullptr, uint32_t* late = nullptr,
          uint32_t* pending = nullptr) {
-  pipeline::levers = linked ? pipeline::kLeverLinked : 0;
+  pipeline::levers = linked ? 0 : pipeline::kLeverSeparable;
   targets::Targets tg(vram);
   pipeline::Pipeline p(tg, vram, fcram);
   p.hold_repeats();

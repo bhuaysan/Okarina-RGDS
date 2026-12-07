@@ -2028,7 +2028,7 @@ void link_in_play(const char* stage, uint64_t glsl_hash, uint64_t key, double ms
       (unsigned long long)glsl_hash, (unsigned long long)key, ms);
 }
 
-// ROADMAP item 151 (lever bit 5): a linked pair the cache has no binary of is linked on the pair
+// ROADMAP item 151 (the linked programs, lever bit 5 clear): a linked pair the cache has no binary of is linked on the pair
 // thread (pairlink.h), never by a draw; one line each, and one for the run at its end.
 void link_off_render(uint64_t key, double ms, bool ok) {
   if (key == 0) LOG("shader pairs: FAIL the pair thread has no EGL context: pairs stay separable");
@@ -2095,7 +2095,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   fshader::set_binary_dir(shader_cache ? shaders : nullptr);
   fshader::set_link_log(link_in_play);
   PairThread pair_thread;
-  if (shader_cache && (pipeline::levers & pipeline::kLeverLinked) != 0) {
+  if (shader_cache && (pipeline::levers & pipeline::kLeverSeparable) == 0) {
     char why_pairs[128];
     pairlink::set_log(link_off_render);
     if (pairlink::start(display, 0, why_pairs, sizeof why_pairs)) {

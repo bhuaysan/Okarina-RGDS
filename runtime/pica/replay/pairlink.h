@@ -1,8 +1,8 @@
-// The pair thread (ROADMAP item 151, lever bit 5; fshader.h set_pair_queue): the linked programs
+// The pair thread (ROADMAP item 151, the linked programs, lever bit 5 clear; fshader.h set_pair_queue): the linked programs
 // a draw asks for and the binary cache does not hold yet are linked here, off the render thread,
 // one after another, and saved under the key the draw looks them up by
 // (fshader::prelink_pair); until a pair's binary is there the draw path draws it with its
-// separable pipeline, the picture of lever bit 5 off. On the RG DS a pair takes 1.6-6.1 s to link
+// separable pipeline, the picture of lever bit 5 set. On the RG DS a pair takes 1.6-6.1 s to link
 // (round 247's runs), which on the render thread stopped the picture for that long.
 //
 // The thread has its own EGL context, in no share group, on a 16x16 pbuffer (or on no surface

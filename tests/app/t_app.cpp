@@ -646,7 +646,7 @@ int main(int argc, char** argv) {
     // a run with them off has main's command line; the app's line names the whole mask.
     char log[1300];
     snprintf(log, sizeof log, "%s/guest.log", g_files);
-    // Bit 5 (pipeline.h kLeverLinked) is the renderer's too: 32 alone, 56 with the panel and HUD.
+    // Bit 5 (pipeline.h kLeverSeparable) is the renderer's too: 32 alone, 56 with the panel and HUD.
     const int masks[8] = {0, 5, 1, 16, 24, 25, 32, 56};
     const char* const guest[8] = {nullptr, "4", nullptr, nullptr, "8", "8", nullptr, "8"};
     const uint32_t renderer[8] = {0, 1, 1, 0, 16, 17, 32, 48};
@@ -674,16 +674,16 @@ int main(int argc, char** argv) {
         check(strstr(text, line) != nullptr, "--ei lever 5, 24, 25 or 56 is not the guest's --lever 4 or 8");
       check(pipeline::levers == renderer[i],
             "the renderer's levers are not bits 0 and 5 and, with bit 3, bit 4 of the mask");
-      // Item 151: with bit 5 the run has a pair thread (pairlink.h) and the pair queue, both
-      // gone at its end; without it neither.
+      // Item 151: without bit 5 (the linked programs, the default) the run has a pair thread
+      // (pairlink.h) and the pair queue, both gone at its end; with it (separable) neither.
       int s = 0, e = 0;
       fake::pair_thread(&s, &e, &queue_set);
-      const int want_starts = starts + ((masks[i] & 32) != 0 ? 1 : 0);
+      const int want_starts = starts + ((masks[i] & 32) == 0 ? 1 : 0);
       check(s == want_starts && e == want_starts && !queue_set,
-            "the pair thread is not started for bit 5 alone, or not stopped at the run's end");
+            "the pair thread is not started for a mask without bit 5, or not stopped at the run's end");
       starts = s, stops = e;
     }
-    check(starts == 2 && stops == 2, "not two runs with a pair thread (masks 32 and 56)");
+    check(starts == 6 && stops == 6, "not six runs with a pair thread (every mask but 32 and 56)");
   } else if (strcmp(g_case, "exit") == 0) {
     Args a;
     a.image = "exit";

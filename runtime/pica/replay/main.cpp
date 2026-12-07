@@ -29,9 +29,10 @@
 //       when <frame> is the one after it); --load starts from such a state, and the recording
 //       must then start at its frame (one made by a guest loaded from the same savestate). Its
 //       last line is "pica: END after <n> frames", n the frame after the last, or the STOP line.
-//   Env: PICA_REPLAY_LEVER=1 the renderer's lever (pipeline.h); PICA_REPLAY_LINKED=1 each draw's
-//   shaders linked into one program (pipeline.h kLeverLinked), a line "pica-replay: link ..." on
-//   stderr per program linked; with it PICA_REPLAY_BINARY_DIR=<dir> the program-binary cache
+//   Env: PICA_REPLAY_LEVER=1 the renderer's lever (pipeline.h); PICA_REPLAY_SEPARABLE=1 each draw's
+//   shaders as two separable programs in a pipeline object (pipeline.h kLeverSeparable; the default
+//   is one linked program each); PICA_REPLAY_LINK_LOG=1 a line "pica-replay: link ..." on stderr
+//   per program linked from source; PICA_REPLAY_BINARY_DIR=<dir> the program-binary cache
 //   in <dir> (fshader.h set_binary_dir, as the app's shader-cache), and PICA_REPLAY_PAIRS=<ms>
 //   (with the directory) the pairs linked off the render thread as the app links them
 //   (pairlink.h), <ms> waited before each (0: none), a line "pica-replay: pairs ..." on stderr at
@@ -382,10 +383,13 @@ int main(int argc, char** argv) {
   const char* hud_env = getenv("PICA_REPLAY_HUD");
   const bool hud_on = hud_env != nullptr && strcmp(hud_env, "1") == 0;
   if (hud_on) pipeline::levers |= pipeline::kLeverHud;
-  // The linked programs (pipeline.h kLeverLinked), as the app's --ei lever bit 5; each pair
-  // linked from source is named on stderr (fshader.h set_link_log), as the app logs it.
-  if (const char* l = getenv("PICA_REPLAY_LINKED"); l != nullptr && strcmp(l, "1") == 0) {
-    pipeline::levers |= pipeline::kLeverLinked;
+  // The separable programs (pipeline.h kLeverSeparable), as the app's --ei lever bit 5. Without
+  // it, PICA_REPLAY_LINK_LOG=1 names each pair linked from source on stderr (fshader.h
+  // set_link_log), as the app logs it; off by default, the tests read the stderr.
+  const char* link_log = getenv("PICA_REPLAY_LINK_LOG");
+  if (const char* l = getenv("PICA_REPLAY_SEPARABLE"); l != nullptr && strcmp(l, "1") == 0) {
+    pipeline::levers |= pipeline::kLeverSeparable;
+  } else if (link_log != nullptr && strcmp(link_log, "1") == 0) {
     fshader::set_link_log([](const char* stage, uint64_t hash, uint64_t key, double ms) {
       fprintf(stderr, "pica-replay: link %s %016llx key %016llx %.1f ms\n", stage,
               (unsigned long long)hash, (unsigned long long)key, ms);

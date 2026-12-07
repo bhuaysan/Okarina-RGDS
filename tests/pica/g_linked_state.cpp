@@ -1,4 +1,4 @@
-// The linked-program lever (runtime/pica/replay/pipeline.h kLeverLinked) against state from
+// The linked programs (the default; runtime/pica/replay/pipeline.h kLeverSeparable selects the old path) against state from
 // outside one draw sequence (round 247's falsification):
 // - the program in use changed by someone else between frames (the app's present) and
 //   Pipeline::forget_gl_state() called, as replay.cpp's one_frame does: the next draw of the
@@ -129,7 +129,7 @@ GLuint other_program() {
 // Cells 0-4 in `constant` with the vertex program reading c<at>, the lever as given; the buffer
 // (malloc'd) or nullptr.
 uint8_t* five(bool linked, uint32_t at, uint32_t constant) {
-  pipeline::levers = linked ? pipeline::kLeverLinked : 0;
+  pipeline::levers = linked ? 0 : pipeline::kLeverSeparable;
   targets::Targets tg(vram);
   pipeline::Pipeline p(tg, vram, fcram);
   p.hold_repeats();
@@ -167,7 +167,7 @@ int main() {
   {
     const GLuint other = other_program();
     CHECK(other != 0);
-    pipeline::levers = pipeline::kLeverLinked;
+    pipeline::levers = 0;  // the default: linked programs
     {
       targets::Targets tg(vram);
       pipeline::Pipeline p(tg, vram, fcram);

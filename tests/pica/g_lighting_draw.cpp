@@ -171,6 +171,8 @@ int main() {
     go(g);
     CHECK(line_is(g.status(), "pica: STOP SH_OUTMAP_O0 (0x050) frame 0") &&
           all(45, 0x50, 0x60, 0x70));
+    // p2 put its linked program in use: p, which drew before, is told (as the app's present does).
+    p.forget_gl_state();
   }
   // Source 2 (the secondary colour) in stage 0, Modulate(source 2, texture 0): with every table
   // off it is the lights' specular0 colours summed (g_lighting_specular has the rest), here

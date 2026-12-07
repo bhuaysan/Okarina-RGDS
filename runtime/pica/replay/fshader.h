@@ -25,7 +25,7 @@ namespace fshader {
 // walk meets one vertex shader and 60 fragment shaders (round 126, docs/perf.md). Each stage
 // program takes its own uniforms (glProgramUniform - Khronos (OpenGL ES 3).html).
 //
-// The linked-program lever (pipeline.h kLeverLinked, docs/spikes/S33-mali-draw-floor-bench.md):
+// The linked programs (the default; pipeline.h kLeverSeparable selects the separable ones, docs/spikes/S33-mali-draw-floor-bench.md):
 // the pair is linked into one program instead, `linked`, drawn with glUseProgram ("glUseProgram
 // installs the program object specified by program as part of current rendering state",
 // glUseProgram - Khronos (OpenGL ES 3).html); pipeline, vertex and fragment are then 0. On the
@@ -64,7 +64,7 @@ class Cache {
   // saved binary when there is one, and `vs` is compiled only when its program has to be linked
   // from source.
   //
-  // With `linked` (the lever, pipeline.h kLeverLinked) the pair is linked into one program
+  // With `linked` (the default, pipeline.h kLeverSeparable clear) the pair is linked into one program
   // instead (Program::linked; no stage program, no pipeline), one per pair (vertex shader object,
   // fragment source), however many keys share it; `linked` is part of the key. With a binary
   // directory it is loaded from its saved binary (key: "linked", the FNV-1a of the vertex GLSL's
@@ -186,7 +186,7 @@ Prelinked prelink(bool vertex, const char* source);
 using LinkLog = void (*)(const char* stage, uint64_t glsl_hash, uint64_t key, double ms);
 void set_link_log(LinkLog log);
 
-// ROADMAP item 151 (lever bit 5, Cache::get's `linked`): the linked pairs are not in item 141's
+// ROADMAP item 151 (the linked programs, Cache::get's `linked`): the linked pairs are not in item 141's
 // list - one vertex shader and its instanced variant with each of ~1000 fragment programs, at
 // 1.6-6.1 s a link on the RG DS, is far too much for the first start - so with `queue` set (the
 // app's and pica-replay's pair thread, pairlink.h; nullptr by default) a pair without a saved
