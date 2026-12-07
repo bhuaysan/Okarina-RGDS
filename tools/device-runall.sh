@@ -68,11 +68,17 @@ while IFS='|' read -r n fr tree; do short=${n#f_}; ok=0; s=0; i=0
     then ok=$((ok+1)); else fail "last=[$last]"; fi
   done; echo "F $n pass=$ok/$REPS seccomp=$s/$REPS" >>$R; done <frames.lst
 
+# c_*: the kill (139) comes after "debug: VRAM read" and exactly one named line (round 239, as
+# tests/guest/run.sh abort_re); no other "guest: STOP". The sources' "// expect-stop:" text is not
+# staged, so it is not compared here.
+abort_re='^guest: STOP data abort at pc 0x[0-9a-f]\{8\} (guest code), address 0x[0-9a-f]\{8\}, lr 0x[0-9a-f]\{8\}, thread slot [0-9]* (SIGSEGV)$'
 for e in c_*.elf; do n=${e%.elf}; ok=0; s=0; i=0
   inp=; [ -e $n.input ] && inp="--input-script $n.input"
   while [ $i -lt $REPS ]; do i=$((i+1))
     $T ./guest $e $inp >out.txt 2>&1; rc=$?; sec
-    if [ $sc -eq 1 ] && [ $rc -eq 139 ] && grep -aq '^debug: VRAM read$' out.txt && ! grep -aqE '^debug: PASS|^debug: FAIL|^guest: STOP' out.txt
+    if [ $sc -eq 1 ] && [ $rc -eq 139 ] && grep -aq '^debug: VRAM read$' out.txt &&
+       [ "$(grep -ac '^guest: STOP ' out.txt)" -eq 1 ] && [ "$(grep -ac "$abort_re" out.txt)" -eq 1 ] &&
+       ! grep -aqE '^debug: PASS|^debug: FAIL' out.txt
     then ok=$((ok+1)); else fail ""; fi
   done; echo "C $n killed=$ok/$REPS seccomp=$s/$REPS" >>$R; done
 echo DONE >>$R

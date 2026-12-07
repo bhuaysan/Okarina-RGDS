@@ -528,7 +528,7 @@ printf 'f_rc|2|\n' >>"$DS/st/frames.lst"
 # Round 149: one program per group that is right except that it never prints the seccomp line
 # (each must fail and count seccomp=0/1), and t_tail, whose failing run's FAILRUN line must carry
 # its last 6 lines without the "svc " trace lines.
-for f in t_nosec s_nosec f_nosec c_nosec t_tail; do : >"$DS/st/$f.elf"; done
+for f in t_nosec s_nosec f_nosec c_nosec c_none c_two c_other t_tail; do : >"$DS/st/$f.elf"; done
 printf 's_nosec|svc 0x99 unknown\n' >>"$DS/st/expect.lst"
 printf 'f_nosec|2|\n' >>"$DS/st/frames.lst"
 # s_in and t_in only succeed when handed their .input script (as hung s_apt_* did on the device).
@@ -541,7 +541,7 @@ case $1 in
   t_nosec.elf) echo "debug: PASS nosec"; exit 0 ;;
   s_nosec.elf) echo "guest: STOP svc 0x99 unknown"; exit 3 ;;
   f_nosec.elf) echo "debug: PASS nosec"; echo "guest: END after 2 frames"; exit 4 ;;
-  c_nosec.elf) echo "debug: VRAM read"; kill -SEGV $$ ;;
+  c_nosec.elf) echo "debug: VRAM read"; echo "guest: STOP data abort at pc 0x00100010 (guest code), address 0x00000000, lr 0x00100004, thread slot 0 (SIGSEGV)"; kill -SEGV $$ ;;
   t_tail.elf) for k in 1 2 3 4 5 6 7 8; do echo "line $k"; echo "svc 0x0$k trace"; done; exit 5 ;;
   t_d.elf) [ "$(cat "$5/savedata/read.bin")" = "hello 1" ] && [ -L "$5/savedata/link.bin" ] && echo "debug: PASS d"; exit 0 ;;
   t_bad.elf) echo "debug: PASS bad"; echo "debug: FAIL t_bad.c:1"; exit 0 ;;
@@ -549,30 +549,33 @@ case $1 in
   f_b.elf) [ "$*" = "f_b.elf --romfs romfs-tree.bin:0x200:0x350 --save-dir $5 --frames 7 --input-script f_b.input" ] &&
            echo "debug: PASS b"; echo "guest: END after 7 frames"; exit 4 ;;
   f_c.elf) echo "debug: PASS c"; echo "guest: END after 3 frames"; exit 4 ;;
-  c_e.elf) echo "debug: VRAM read"; kill -SEGV $$ ;;
+  c_e.elf) echo "debug: VRAM read"; echo "guest: STOP data abort at pc 0x00100010 (guest code), address 0x00000000, lr 0x00100004, thread slot 0 (SIGSEGV)"; kill -SEGV $$ ;;
+  c_none.elf) echo "debug: VRAM read"; kill -SEGV $$ ;;
+  c_two.elf) echo "debug: VRAM read"; echo "guest: STOP data abort at pc 0x00100010 (guest code), address 0x00000000, lr 0x00100004, thread slot 0 (SIGSEGV)"; echo "guest: STOP data abort at pc 0x00100010 (guest code), address 0x00000000, lr 0x00100004, thread slot 0 (SIGSEGV)"; kill -SEGV $$ ;;
+  c_other.elf) echo "debug: VRAM read"; echo "guest: STOP svc 0x99 unknown"; kill -SEGV $$ ;;
   t_rc.elf) echo "debug: PASS rc"; exit 1 ;;
   s_in.elf) [ "$4" = "--save-dir" ] && [ "$6" = "--input-script" ] && [ "$7" = "s_in.input" ] && echo "guest: STOP svc 0x99 unknown"; exit 3 ;;
   t_in.elf) [ "$4" = "--save-dir" ] && [ "$6" = "--input-script" ] && [ "$7" = "t_in.input" ] && echo "debug: PASS in"; exit 0 ;;
   s_rc.elf) echo "guest: STOP svc 0x99 unknown"; exit 4 ;;
   s_pass.elf) echo "guest: STOP svc 0x99 unknown"; echo "debug: PASS s"; exit 3 ;;
   f_rc.elf) echo "debug: PASS rc"; echo "guest: END after 2 frames"; exit 0 ;;
-  c_rc.elf) echo "debug: VRAM read"; exit 1 ;;
+  c_rc.elf) echo "debug: VRAM read"; echo "guest: STOP data abort at pc 0x00100010 (guest code), address 0x00000000, lr 0x00100004, thread slot 0 (SIGSEGV)"; exit 1 ;;
 esac
 exit 1
 STUB
 chmod +x "$DS/st/guest"
 REPS=1 sh "$DS/st/runall.sh" >/dev/null 2>&1 || true
 ra_got=$(grep -E '^(T|S|F|C) |^DONE$' "$DS/st/rr.txt" 2>/dev/null | tr '\n' ';')
-ra_want="T t_bad pass=0/1 seccomp=1/1;T t_d pass=1/1 seccomp=1/1;T t_in pass=1/1 seccomp=1/1;T t_nosec pass=0/1 seccomp=0/1;T t_rc pass=0/1 seccomp=1/1;T t_tail pass=0/1 seccomp=1/1;S s_a pass=1/1 seccomp=1/1;S s_rc pass=0/1 seccomp=1/1;S s_pass pass=0/1 seccomp=1/1;S s_nosec pass=0/1 seccomp=0/1;S s_in pass=1/1 seccomp=1/1;F f_b pass=1/1 seccomp=1/1;F f_c pass=1/1 seccomp=1/1;F f_rc pass=0/1 seccomp=1/1;F f_nosec pass=0/1 seccomp=0/1;C c_e killed=1/1 seccomp=1/1;C c_nosec killed=0/1 seccomp=0/1;C c_rc killed=0/1 seccomp=1/1;DONE;"
+ra_want="T t_bad pass=0/1 seccomp=1/1;T t_d pass=1/1 seccomp=1/1;T t_in pass=1/1 seccomp=1/1;T t_nosec pass=0/1 seccomp=0/1;T t_rc pass=0/1 seccomp=1/1;T t_tail pass=0/1 seccomp=1/1;S s_a pass=1/1 seccomp=1/1;S s_rc pass=0/1 seccomp=1/1;S s_pass pass=0/1 seccomp=1/1;S s_nosec pass=0/1 seccomp=0/1;S s_in pass=1/1 seccomp=1/1;F f_b pass=1/1 seccomp=1/1;F f_c pass=1/1 seccomp=1/1;F f_rc pass=0/1 seccomp=1/1;F f_nosec pass=0/1 seccomp=0/1;C c_e killed=1/1 seccomp=1/1;C c_none killed=0/1 seccomp=1/1;C c_nosec killed=0/1 seccomp=0/1;C c_other killed=0/1 seccomp=1/1;C c_rc killed=0/1 seccomp=1/1;C c_two killed=0/1 seccomp=1/1;DONE;"
 if [ "$ra_got" = "$ra_want" ]; then
-  echo "ok:   device-runall judges t/s/f/c like the host suite: fixtures, tree RomFS, input, FAIL beside PASS fails, no seccomp line fails"
+  echo "ok:   device-runall judges t/s/f/c like the host suite (c: exactly one data abort line; none, two, or another STOP fails): fixtures, tree RomFS, input, FAIL beside PASS fails, no seccomp line fails"
 else
   echo "FAIL: device-runall verdicts: [$ra_got]"; fail=1
 fi
 # Round 149: the FAILRUN lines. Exactly the failing runs have one (seccomp=off on the four
 # without the line), and t_tail's is followed by its last 6 output lines, no svc trace lines.
 ra_fr=$(grep '^FAILRUN ' "$DS/st/rr.txt" 2>/dev/null | cut -d' ' -f2-4 | sort | tr '\n' ';')
-ra_frw="c_nosec run1 rc=139;c_rc run1 rc=1;f_nosec run1 rc=4;f_rc run1 rc=0;s_nosec run1 rc=3;s_pass run1 rc=3;s_rc run1 rc=4;t_bad run1 rc=0;t_nosec run1 rc=0;t_rc run1 rc=1;t_tail run1 rc=5;"
+ra_frw="c_none run1 rc=139;c_nosec run1 rc=139;c_other run1 rc=139;c_rc run1 rc=1;c_two run1 rc=139;f_nosec run1 rc=4;f_rc run1 rc=0;s_nosec run1 rc=3;s_pass run1 rc=3;s_rc run1 rc=4;t_bad run1 rc=0;t_nosec run1 rc=0;t_rc run1 rc=1;t_tail run1 rc=5;"
 ra_off=$(grep -c '^FAILRUN [a-z]_nosec run1 rc=[0-9]* seccomp=off' "$DS/st/rr.txt" 2>/dev/null || true)
 ra_tail=$(sed -n '/^FAILRUN t_tail run1 rc=5 $/,/^T t_tail /p' "$DS/st/rr.txt" 2>/dev/null | tr '\n' ';')
 if [ "$ra_fr" = "$ra_frw" ] && [ "$ra_off" -eq 4 ] &&
