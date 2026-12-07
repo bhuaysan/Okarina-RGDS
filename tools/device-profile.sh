@@ -25,6 +25,13 @@
 #              to the function of ours that called it and each kernel sample to the user function that
 #              entered it; ms a frame and us a draw from the app's MEASURE lines. Last line:
 #              `profile: <scene> app ours <pct> driver <pct> libc <pct> kernel <pct> other <pct> samples <n>`
+#   --events <e1,e2,...>  (round 252, item 151; --target app only) simpleperf records these events
+#              (`record -e <list> -f 1000`, each event sampled 1000 times a second) instead of cpu-cycles
+#              alone; the list must hold cpu-cycles and instructions (e.g. cpu-cycles,instructions,
+#              raw-l1d-cache-refill,raw-l2d-cache-refill; names from `simpleperf list` on the device).
+#              The samples get their event and period (extract --events) and the summary adds each
+#              event's count by part, the part's IPC and the other events per 1000 instructions
+#              (device-profile.py events_by_part); its time split keeps the cpu-cycles samples only
 #   options    passed to device-measure.sh as they are (--apk, --commit, --extra, ...); --out <dir> also
 #              names this tool's directory (default build/measure/profile-<profile>-<date>)
 #
@@ -65,22 +72,30 @@ measure() { if [ -n "${DP_MEASURE:-}" ]; then "$DP_MEASURE" "$@"; else sh "$here
 extract() { if [ -n "${DP_EXTRACT:-}" ]; then "$DP_EXTRACT" "$@"; else python3 "$here/device-profile.py" extract "$@"; fi; }
 err() { echo "profile: ERROR $*"; exit 1; }
 
-usage() { echo "usage: sh tools/device-profile.sh <profile> [--target guest|app] [--call-graph fp|dwarf[,<bytes>]] [device-measure options]" >&2; exit 2; }
+usage() { echo "usage: sh tools/device-profile.sh <profile> [--target guest|app] [--call-graph fp|dwarf[,<bytes>]] [--events <list>] [device-measure options]" >&2; exit 2; }
 [ $# -ge 1 ] || usage
 PROFILE=$1; shift
 case $PROFILE in ''|*[!A-Za-z0-9._-]*) echo "device-profile: bad profile name '$PROFILE'" >&2; exit 2 ;; esac
 # --call-graph is this tool's own: taken out here, the rest goes to device-measure.sh as it is
-CG=; TARGET=guest; take=0; n=$#
+CG=; TARGET=guest; EV=; take=0; n=$#
 for a in "$@"; do
   if [ "$take" = 1 ]; then CG=$a; take=0
   elif [ "$take" = 2 ]; then TARGET=$a; take=0
+  elif [ "$take" = 3 ]; then EV=$a; take=0
   elif [ "$a" = --call-graph ]; then take=1; CG=-
   elif [ "$a" = --target ]; then take=2
+  elif [ "$a" = --events ]; then take=3; EV=-
   else set -- "$@" "$a"; fi
 done
 shift "$n"
 [ "$take" = 0 ] || usage
 case $TARGET in guest|app) ;; *) usage ;; esac
+if [ -n "$EV" ]; then
+  [ "$TARGET" = app ] || usage
+  case $EV in ''|-|,*|*,|*,,*|*[!a-z0-9,-]*) usage ;; esac
+  case ",$EV," in *,cpu-cycles,*) ;; *) usage ;; esac
+  case ",$EV," in *,instructions,*) ;; *) usage ;; esac
+fi
 case $CG in ''|fp|dwarf) ;; dwarf,|dwarf,*[!0-9]*) usage ;; dwarf,*) ;; *) usage ;; esac
 [ -n "$CG" ] && SETTLE=${DP_SETTLE:-300}
 OUT=; SKIP=0; prev=; APK=
@@ -121,7 +136,7 @@ u=$(A shell id -u 2>/dev/null | tr -d '\r' | head -n 1)
 # graph also guest.exe (the guest's binary as it runs).
 cat >"$OUT/watch.sh" <<'EOF'
 cd "$(dirname "$0")" || exit 2
-SKIP=$1; MAX=$2; CG=${3:-}; TARGET=${4:-guest}
+SKIP=$1; MAX=$2; CG=${3:-}; TARGET=${4:-guest}; EV=${5:-}
 [ "$CG" = - ] && CG=
 since=$(date +'%m-%d %H:%M:%S.000')
 logcat -v brief -s OOT3D:I -T "$since" >lc.txt 2>/dev/null &
@@ -151,7 +166,7 @@ while [ "$t" -lt "$((MAX * 5))" ]; do
   if [ -n "$pid" ] && [ -z "$REC" ] && [ "$(n 'LATE: window origin')" -gt "$SKIP" ]; then
     [ -n "$CG" ] && [ "$TARGET" = guest ] && cp "/proc/$pid/exe" guest.exe 2>/dev/null
     if [ "$TARGET" = app ]; then SEL="-t $tid"; else SEL="-p $pid"; fi
-    simpleperf record $SEL -f 1000 -o perf.data ${CG:+--call-graph "$CG"} >record.txt 2>&1 &
+    simpleperf record $SEL ${EV:+-e "$EV"} -f 1000 -o perf.data ${CG:+--call-graph "$CG"} >record.txt 2>&1 &
     REC=$!
     simpleperf stat $SEL -e emulation-faults,context-switches,page-faults,task-clock,cpu-cycles,instructions -o stat.txt >/dev/null 2>&1 &
     ST=$!
@@ -165,7 +180,7 @@ EOF
 
 A shell "mkdir -p $PD && cd $PD && rm -f watch.sh watch.txt lc.txt perf.data stat.txt record.txt guest.exe" >/dev/null 2>&1 || err "cannot prepare $PD on the device"
 A push "$OUT/watch.sh" "$PD/watch.sh" >/dev/null 2>&1 || err "cannot push the watcher"
-A shell "sh $PD/watch.sh $SKIP 3600 ${CG:--} $TARGET" >"$OUT/watch.out" 2>&1 &
+A shell "sh $PD/watch.sh $SKIP 3600 ${CG:--} $TARGET${EV:+ $EV}" >"$OUT/watch.out" 2>&1 &
 WP=$!
 cleanup() {
   kill "$WP" 2>/dev/null
@@ -199,7 +214,8 @@ if [ "$TARGET" = guest ] && [ -n "$CG" ]; then
   python3 "$here/device-profile.py" gsyms "$OUT/guest.exe" "$OUT/guest-funcs.txt" || err "cannot export the guest's function symbols"
 fi
 EXARG=; [ "$TARGET" = app ] && EXARG=--addr
-extract "$OUT/perf.data" "$OUT/samples.tsv" $EXARG || err "cannot extract the samples from perf.data"
+EVARG=; [ -n "$EV" ] && EVARG=--events
+extract "$OUT/perf.data" "$OUT/samples.tsv" $EXARG $EVARG || err "cannot extract the samples from perf.data"
 python3 "$here/device-profile.py" summary "$PROFILE" "$OUT" | tee "$OUT/profile.txt"
 tail -n 1 "$OUT/profile.txt" | grep -q '^profile: ERROR' && exit 1
 exit 0

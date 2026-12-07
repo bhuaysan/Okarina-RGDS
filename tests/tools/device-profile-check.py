@@ -58,6 +58,19 @@ The app's render thread (round 166, ROADMAP item 107; --target app):
   app-flow-*    device-profile.sh --target app: the watcher gets `app`, the app's library comes from
                 beside --apk, extract gets --addr, no code.elf is needed, --target is not passed to
                 the measure; no library, no tid, no --apk: ERROR; --target with another value: usage
+Several events (round 252, ROADMAP item 151; --events, --target app only):
+  ev-extract    extract --addr --events: the event's name and the sample's period as columns 9 and 10
+  ev-summary    the app summary of a 10-column table: the time split from the cpu-cycles samples alone
+                (the same lines as app-summary), then the events by part - cycles, instructions,
+                IPC, a refill count and its rate per 1000 instructions, the other thread left out
+  ev-missing-*  no instructions samples, a table mixing 8 and 10 columns: ERROR, no profile line
+  ev-table      `device-profile.py events` on a bench's table: another program's dso as ours, the
+                thread filter, the last line; a table without the event columns: ERROR
+  ev-watch      the watcher with an event list: `record -t <tid> -e <list> -f 1000`
+  ev-flow       device-profile.sh --events: the list goes to the watcher, not to the measure; extract
+                gets --addr --events
+  ev-usage-*    --events without cpu-cycles or instructions, with --target guest, with a bad
+                character, an empty item or no value: exit 2 before anything runs
 """
 import os
 import shutil
@@ -664,7 +677,9 @@ class ReportLib:
     def SetRecordFile(self, x): pass
     def GetNextSample(self):
         self.i += 1
-        return S(pid=7, tid=8, ip=0x100 + self.i, in_kernel=False) if self.i <= 2 else None
+        return S(pid=7, tid=8, ip=0x100 + self.i, in_kernel=False, period=1000 * self.i) if self.i <= 2 else None
+    def GetEventOfCurrentSample(self):
+        return S(name="cpu-cycles" if self.i == 1 else "raw-l2d-cache-refill")
     def GetSymbolOfCurrentSample(self):
         return S(dso_name="/x/liboot3d.so", symbol_name="f", symbol_addr=0xf0)
     def GetCallChainOfCurrentSample(self):
@@ -691,7 +706,7 @@ def case_app_extract():
           "7\t8\t102\t0\t/x/liboot3d.so\tf\t200\x1f0\x1f/x/libc.so\x1fg\n", repr(b))
 
 
-def app_watch_case(name, skip, lines, want_rc, want_tid, want_end):
+def app_watch_case(name, skip, lines, want_rc, want_tid, want_end, ev=None):
     d = os.path.join(W, name)
     if os.path.exists(d):
         shutil.rmtree(d)
@@ -701,13 +716,13 @@ def app_watch_case(name, skip, lines, want_rc, want_tid, want_end):
     body = "".join(f"echo '{l}'; sleep 0.6\n" for l in lines)
     write(os.path.join(d, "bin", "logcat"), "#!/bin/sh\n" + body + "exec sleep 30\n", 0o755)
     env = dict(os.environ, PATH=os.path.join(d, "bin") + ":" + os.environ["PATH"], FAKE=d)
-    rc, o, e = run(["sh", os.path.join(d, "watch.sh"), str(skip), "30", "-", "app"], env=env)
+    rc, o, e = run(["sh", os.path.join(d, "watch.sh"), str(skip), "30", "-", "app"] + ([ev] if ev else []), env=env)
     watch = open(os.path.join(d, "watch.txt")).read() if os.path.exists(os.path.join(d, "watch.txt")) else ""
     calls = open(os.path.join(d, "sp-calls.txt")).read() if os.path.exists(os.path.join(d, "sp-calls.txt")) else ""
     ok = rc == want_rc and f"end {want_end}" in watch
     if want_tid:
         ok = ok and f"tid {want_tid} " in watch and "pid " not in watch \
-            and f"record -t {want_tid} -f 1000 -o perf.data\n" in calls \
+            and f"record -t {want_tid} {f'-e {ev} ' if ev else ''}-f 1000 -o perf.data\n" in calls \
             and f"stat -t {want_tid} -e emulation-faults,context-switches,page-faults,task-clock,cpu-cycles,instructions -o stat.txt" in calls \
             and "-p " not in calls and "INT record" in calls and "INT stat" in calls \
             and not os.path.exists(os.path.join(d, "guest.exe"))
@@ -727,7 +742,7 @@ def case_app_watch():
     app_watch_case("app-watch-tid-then-state", 0, r3, 0, 3333, "ok")
 
 
-def app_flow_case(name, want_ok, tweak=None, extra=None):
+def app_flow_case(name, want_ok, tweak=None, extra=None, ev=None):
     d = os.path.join(W, name)
     if os.path.exists(d):
         shutil.rmtree(d)
@@ -758,7 +773,8 @@ def app_flow_case(name, want_ok, tweak=None, extra=None):
     env.pop("ANDROID_SERIAL", None)
     env.pop("DP_APP_SO", None)
     args = extra if extra is not None else \
-        ["--target", "app", "--apk", os.path.join(d, "build", "oot3d.apk"), "--out", out]
+        ["--target", "app", "--apk", os.path.join(d, "build", "oot3d.apk"), "--out", out] \
+        + (["--events", ev] if ev else [])
     rc, o, e = run(["sh", TOOL_SH, "p5-scene1"] + args, env=env)
     last = o.strip().split("\n")[-1] if o.strip() else ""
     if want_ok:
@@ -766,7 +782,9 @@ def app_flow_case(name, want_ok, tweak=None, extra=None):
         margs, acalls, eargs = rd("measure-args.txt"), rd("adb-calls.txt"), rd("extract-args.txt")
         rdo = lambda n: open(os.path.join(out, n)).read() if os.path.exists(os.path.join(out, n)) else ""  # noqa: E731
         ok = rc == 0 and last == APP_LAST and "--target" not in margs and "p5-scene1 1 --apk" in margs \
-            and "watch.sh 1 3600 - app\n" in acalls and eargs.strip().endswith("samples.tsv --addr") \
+            and (f"watch.sh 1 3600 - app {ev}\n" if ev else "watch.sh 1 3600 - app\n") in acalls \
+            and eargs.strip().endswith("samples.tsv --addr --events" if ev else "samples.tsv --addr") \
+            and "--events" not in margs \
             and rdo("app-funcs.txt") == APP_FUNCS \
             and rdo("app-lib.txt") == os.path.join(d, "build", "liboot3d.unstripped.so") + "\n" \
             and not os.path.exists(os.path.join(out, "code-syms.txt"))
@@ -903,6 +921,110 @@ def case_tree():
               f"rc {rc} {o!r}")
 
 
+EV_LIST = "cpu-cycles,instructions,raw-l2d-cache-refill"
+EV_WANT = [
+    "profile: events by part (sums of the samples' periods; IPC = instructions / cpu-cycles, others per "
+    "1000 instructions): cpu-cycles, instructions, raw-l2d-cache-refill",
+    "profile: events ours   cycles 3500 instructions 2000 IPC 0.571  raw-l2d-cache-refill 10 (5.00/1k)",
+    "profile: events driver cycles 3500 instructions 700 IPC 0.200  raw-l2d-cache-refill 35 (50.00/1k)",
+    "profile: events libc   cycles 800 instructions 0 IPC 0.000  raw-l2d-cache-refill 0 (-/1k)",
+    "profile: events kernel cycles 1200 instructions 0 IPC 0.000  raw-l2d-cache-refill 0 (-/1k)",
+    "profile: events other  cycles 500 instructions 0 IPC 0.000  raw-l2d-cache-refill 0 (-/1k)",
+    "profile: events all    cycles 9500 instructions 2700 IPC 0.284  raw-l2d-cache-refill 45 (16.67/1k)",
+]
+
+
+def make_ev_dir(d, extra=True):
+    """make_app_dir's table with every sample a cpu-cycles sample of period 100, then (extra)
+    instructions and L2 refill samples of ours and the driver, and one of another thread."""
+    make_app_dir(d)
+    p = os.path.join(d, "samples.tsv")
+    rows = [r + "\tcpu-cycles\t100" for r in open(p).read().split("\n") if r]
+    if extra:
+        ours = f"4999\t5000\t7000010010\t0\t{LIBA}\treplay_draw(int)\t\t10000"
+        drv = f"4999\t5000\t7100001000\t0\t{MALI}\tglDrawElements_impl\t\t1000"
+        rows += [ours + "\tinstructions\t1000", ours + "\tinstructions\t1000", drv + "\tinstructions\t700",
+                 ours + "\traw-l2d-cache-refill\t10", drv + "\traw-l2d-cache-refill\t35",
+                 ours.replace("\t5000\t", "\t5001\t", 1) + "\tinstructions\t99999"]
+    write(p, "\n".join(rows) + "\n")
+
+
+def case_events():
+    d = os.path.join(W, "evext")
+    os.makedirs(os.path.join(d, "lib"))
+    write(os.path.join(d, "lib", "simpleperf_report_lib.py"), FAKE_LIB)
+    write(os.path.join(d, "perf.data"), "x")
+    o = os.path.join(d, "a.tsv")
+    rc, _, e = run([sys.executable, TOOL_PY, "extract", os.path.join(d, "perf.data"), o, "--addr", "--events"],
+                   env=dict(os.environ, DP_SIMPLEPERF_DIR=os.path.join(d, "lib")))
+    a = open(o).read() if rc == 0 else e
+    fr_ = "200\x1f0\x1f/x/libc.so\x1fg\x1f1f0\x1f2f0"
+    check("ev-extract", a == f"7\t8\t101\t0\t/x/liboot3d.so\tf\t{fr_}\tf0\tcpu-cycles\t1000\n"
+          f"7\t8\t102\t0\t/x/liboot3d.so\tf\t{fr_}\tf0\traw-l2d-cache-refill\t2000\n", repr(a))
+
+    d = os.path.join(W, "evsum")
+    make_ev_dir(d)
+    rc, o, e = app_summary(d)
+    lines = o.strip().split("\n")
+    want = list(APP_WANT[:-1]) + EV_WANT + [APP_WANT[-1]]
+    want[0] = want[0].replace("5 of other threads", "6 of other threads")  # the other thread's instructions
+    check("ev-summary", rc == 0 and lines == want, f"rc {rc} {e}\n" + "\n".join(lines))
+    make_ev_dir(d, extra=False)
+    rc, o, e = app_summary(d)
+    lines = o.strip().split("\n")
+    check("ev-missing-instructions", rc == 1 and lines[-1].startswith("profile: ERROR ")
+          and "instructions" in lines[-1] and not any(x.startswith("profile: p5-scene1 app") for x in lines),
+          f"rc {rc}: {o!r}")
+    make_ev_dir(d)
+    with open(os.path.join(d, "samples.tsv"), "a") as f:
+        f.write(f"4999\t5000\t7000010010\t0\t{LIBA}\treplay_draw(int)\t\t10000\n")
+    rc, o, e = app_summary(d)
+    lines = o.strip().split("\n")
+    check("ev-missing-mixed", rc == 1 and lines[-1].startswith("profile: ERROR ")
+          and not any(x.startswith("profile: p5-scene1 app") for x in lines), f"rc {rc}: {o!r}")
+
+    # the bench: its own binary is ours, liboot3d.so would be other; thread 7 only
+    d = os.path.join(W, "evtable")
+    os.makedirs(d)
+    t = os.path.join(d, "s.tsv")
+    b = "/data/local/tmp/b/s34-bench"
+    write(t, "".join(f"7\t{tid}\t1\t{k}\t{dso}\tx\t\t0\t{ev}\t{n}\n" for tid, k, dso, ev, n in (
+        (7, 0, b, "cpu-cycles", 400), (7, 0, b, "instructions", 200), (7, 0, MALI, "cpu-cycles", 600),
+        (7, 0, MALI, "instructions", 120), (7, 0, MALI, "raw-l1i-cache-refill", 6), (7, 1, K, "cpu-cycles", 50),
+        (7, 0, LIBA, "cpu-cycles", 10), (8, 0, MALI, "instructions", 5000))))
+    rc, o, e = run([sys.executable, TOOL_PY, "events", t, "s34-bench", "7"])
+    lines = o.strip().split("\n")
+    want = ["profile: events by part (sums of the samples' periods; IPC = instructions / cpu-cycles, others per "
+            "1000 instructions): cpu-cycles, instructions, raw-l1i-cache-refill",
+            "profile: events ours   cycles 400 instructions 200 IPC 0.500  raw-l1i-cache-refill 0 (0.00/1k)",
+            "profile: events driver cycles 600 instructions 120 IPC 0.200  raw-l1i-cache-refill 6 (50.00/1k)",
+            "profile: events kernel cycles 50 instructions 0 IPC 0.000  raw-l1i-cache-refill 0 (-/1k)",
+            "profile: events other  cycles 10 instructions 0 IPC 0.000  raw-l1i-cache-refill 0 (-/1k)",
+            "profile: events all    cycles 1060 instructions 320 IPC 0.302  raw-l1i-cache-refill 6 (18.75/1k)",
+            "events: s34-bench parts 4 samples 7"]
+    check("ev-table", rc == 0 and lines == want, f"rc {rc} {e}\n" + "\n".join(lines))
+    write(t, "7\t7\t1\t0\tx\tx\t\t0\n")
+    rc, o, e = run([sys.executable, TOOL_PY, "events", t, "s34-bench"])
+    check("ev-table-no-columns", rc == 1 and o.strip().startswith("events: ERROR "), f"rc {rc}: {o!r}")
+
+    r1 = [RUN1[0] + ", lever 0, render tid 1111"] + RUN1[1:]
+    app_watch_case("ev-watch", 0, r1, 0, 1111, "ok", ev=EV_LIST)
+    app_flow_case("ev-flow", True, ev="cpu-cycles,instructions")
+    for name, bad in (("no-cycles", ["--target", "app", "--events", "instructions,raw-l1d-cache-refill"]),
+                      ("no-instructions", ["--target", "app", "--events", "cpu-cycles"]),
+                      ("prefix-only", ["--target", "app", "--events", "cpu-cycles-x,instructions"]),
+                      ("guest", ["--events", "cpu-cycles,instructions"]),
+                      ("bad-char", ["--target", "app", "--events", "cpu-cycles,instructions;x"]),
+                      ("empty-item", ["--target", "app", "--events", "cpu-cycles,,instructions"]),
+                      ("no-value", ["--target", "app", "--events"])):
+        d = os.path.join(W, f"ev-usage-{name}")
+        os.makedirs(d)
+        rc, o, e = run(["sh", TOOL_SH, "p5-scene1"] + bad + ["--out", d] if name != "no-value"
+                       else ["sh", TOOL_SH, "p5-scene1"] + bad,
+                       env=dict(os.environ, DM_ADB="/nonexistent", FAKE=d))
+        check(f"ev-usage-{name}", rc == 2 and "usage:" in e and o == "", f"rc {rc}: {o!r} {e!r}")
+
+
 def main():
     if os.path.exists(W):
         shutil.rmtree(W)
@@ -921,6 +1043,7 @@ def main():
     case_app_flow()
     case_dfuncs()
     case_tree()
+    case_events()
     for f in fails:
         print(f)
     if fails:

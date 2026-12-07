@@ -18,6 +18,15 @@
                                                     sample's and chain frame's function (an 8th
                                                     column for the sample; a frame's 5th field, and
                                                     its 6th: the instruction's address in the file)
+  device-profile.py extract <perf.data> <out.tsv> --addr --events   (round 252) and two more columns:
+                                                    the sample's event name and its period (the
+                                                    events counted since the event's last sample),
+                                                    for a record of several events (-e a,b,...)
+  device-profile.py events <samples.tsv> <dso> [<tid>]   (round 252) the event counts by part of an
+                                                    extract --events table (any program: <dso> is the
+                                                    basename that counts as ours; with <tid> only that
+                                                    thread's samples): events_by_part()'s lines; last
+      events: <dso> parts <k> samples <n>, or events: ERROR <what> (exit 1)
   device-profile.py dfuncs <lib.so> <out.txt>       a stripped library's functions from its .eh_frame,
                                                     named by its exports, else fn_<start> (the GL
                                                     driver's; dfuncs())
@@ -110,7 +119,7 @@ def syms(elf_path, out_path):
             f.write(f"0x{a:08x} {out[a]}\n")
 
 
-def extract(data_path, out_path, addr=False):
+def extract(data_path, out_path, addr=False, events=False):
     lib_dir = os.environ.get(
         "DP_SIMPLEPERF_DIR", "/home/ben/Tools/android-sdk/ndk/27.2.12479018/simpleperf")
     sys.path.insert(0, lib_dir)
@@ -138,7 +147,9 @@ def extract(data_path, out_path, addr=False):
                 chain.append(FIELD_SEP.join(fr))
             f.write(f"{s.pid}\t{s.tid}\t{s.ip:x}\t{1 if s.in_kernel else 0}\t"
                     f"{clean(sym.dso_name)}\t{clean(sym.symbol_name)}\t{FRAME_SEP.join(chain)}"
-                    + (f"\t{sym.symbol_addr:x}" if addr else "") + "\n")
+                    + (f"\t{sym.symbol_addr:x}" if addr else "")
+                    + (f"\t{clean(lib.GetEventOfCurrentSample().name)}\t{s.period}" if events else "")
+                    + "\n")
             n += 1
     lib.Close()
     if n == 0:
@@ -306,6 +317,74 @@ DRIVER_RE = re.compile(r"mali|GLES|EGL|libgsl|vulkan|libhardware|gralloc|libui|l
 LIBC_RE = re.compile(r"^(libc|libm|libdl|ld-android|liblog|libbase)\b|^libc\+\+")
 APP_PARTS = ("ours", "driver", "libc", "kernel", "other")
 TOPN = 10
+# Round 252 (ROADMAP item 151, S35): a record of several events (device-profile.sh --events). Each
+# sample of an event carries its period, the events counted since that event's previous sample on
+# the thread, so the sum of the periods of the samples whose leaf lies in a part estimates the
+# event's count in that part (simpleperf's own `report --sort dso` "Event count"). cpu-cycles and
+# instructions give the part's IPC; every other event is printed per 1000 instructions of the part.
+# ASSUMPTION: a sample's leaf is where its event was counted; flips if the PMU's skid moves the
+# overflow's IP by more than a few instructions past a part's boundary (a call into the driver).
+EVENTS_NEEDED = ("cpu-cycles", "instructions")
+
+
+def dso_part_of(dso, ours):
+    """dso_part() with another program's basename as ours (the events subcommand: the bench)."""
+    b = os.path.basename(dso)
+    if b == ours:
+        return "ours"
+    return "other" if b == APP_DSO else dso_part(dso)
+
+
+def events_by_part(rows, ours=APP_DSO):
+    """rows: (in kernel, dso, event, period) of every sample of the thread. Returns the lines: per
+    part (and `all`) the cycles, instructions, IPC and each other event's count and count per 1000
+    instructions; the events in the order they first appear."""
+    sums, order = {}, []
+    for kern, dso, ev, period in rows:
+        p = "kernel" if kern else dso_part_of(dso, ours)
+        if ev not in order:
+            order.append(ev)
+        for q in (p, "all"):
+            c = sums.setdefault(q, {})
+            c[ev] = c.get(ev, 0) + period
+    missing = [e for e in EVENTS_NEEDED if e not in order]
+    if missing:
+        raise Missing(f"no samples of {', '.join(missing)} (the events' IPC needs both)")
+    out = [f"profile: events by part (sums of the samples' periods; IPC = instructions / cpu-cycles, "
+           f"others per 1000 instructions): {', '.join(order)}"]
+    for p in APP_PARTS + ("all",):
+        c = sums.get(p)
+        if not c:
+            continue
+        cyc, ins = c.get("cpu-cycles", 0), c.get("instructions", 0)
+        ipc = f"{ins / cyc:.3f}" if cyc else "-"
+        line = f"profile: events {p:6s} cycles {cyc} instructions {ins} IPC {ipc}"
+        for ev in order:
+            if ev in EVENTS_NEEDED:
+                continue
+            k = c.get(ev, 0)
+            line += f"  {ev} {k} ({1000.0 * k / ins:.2f}/1k)" if ins else f"  {ev} {k} (-/1k)"
+        out.append(line)
+    return out
+
+
+def events_table(path, ours, tid=None):
+    """The events subcommand: events_by_part() of an extract --addr --events table."""
+    rows = []
+    for line in read(path, "samples.tsv").split("\n"):
+        if not line:
+            continue
+        f = line.split("\t")
+        if len(f) != 10:
+            raise Missing(f"samples.tsv has a line without the event columns (extract --addr --events): "
+                          f"{line[:80]}")
+        if tid is not None and f[1] != tid:
+            continue
+        rows.append((f[3] == "1", f[4], f[8], int(f[9])))
+    if not rows:
+        raise Missing("no sample" + (f" of thread {tid}" if tid else "") + f" in {path}")
+    parts = {("kernel" if k else dso_part_of(d, ours)) for k, d, _, _ in rows}
+    return events_by_part(rows, ours) + [f"events: {ours} parts {len(parts)} samples {len(rows)}"]
 
 
 def dso_part(dso):
@@ -388,17 +467,28 @@ def load_app(profile, d, watch):
             return fsrc[i] or "(no source: static libc++ or generated)"
         return "(no symbol)"
 
-    samples, foreign, chains = [], 0, 0
+    samples, foreign, chains, ev_rows = [], 0, 0, []
+    cols = None
     for line in read(os.path.join(d, "samples.tsv"), "samples.tsv").split("\n"):
         if not line:
             continue
         f = line.split("\t")
-        if len(f) != 8:
+        if len(f) not in (8, 10):
             raise Missing(f"samples.tsv has a line without the function addresses (extract --addr): "
                           f"{line[:80]}")
+        if cols is None:
+            cols = len(f)
+        elif len(f) != cols:
+            raise Missing("samples.tsv mixes lines with and without the event columns")
         if f[1] != tid:
             foreign += 1
             continue
+        if cols == 10:
+            # a record of several events: every event goes to the table by part, only the
+            # cpu-cycles samples to the time split (as a record of cpu-cycles alone)
+            ev_rows.append((f[3] == "1", f[4], f[8], int(f[9])))
+            if f[8] != "cpu-cycles":
+                continue
         fr = [(int(f[2], 16), f[3] == "1", f[4], "" if f[5] == "unknown" else f[5], int(f[7], 16), 0)]
         for x in (f[6].split(FRAME_SEP) if f[6] else []):
             y = x.split(FIELD_SEP)
@@ -410,8 +500,10 @@ def load_app(profile, d, watch):
         samples.append(fr)
     n = len(samples)
     if n == 0:
-        raise Missing(f"no sample of the render thread (tid {tid}) in samples.tsv")
-    return dict(tid=tid, frames=frames, win_s=win_s, draws=draws, wdraws=wdraws, draw_ms=draw_ms, gl_ms=gl_ms,
+        raise Missing(f"no sample of the render thread (tid {tid}) in samples.tsv"
+                      + (" of cpu-cycles" if ev_rows else ""))
+    events = events_by_part(ev_rows) if ev_rows else []
+    return dict(events=events, tid=tid, frames=frames, win_s=win_s, draws=draws, wdraws=wdraws, draw_ms=draw_ms, gl_ms=gl_ms,
                 task_ms=task_ms, cycles=counts["cpu-cycles"], instructions=counts["instructions"],
                 samples=samples, foreign=foreign, chains=chains, source=source)
 
@@ -678,6 +770,7 @@ def summary_app(profile, d, watch):
                f"({no_user} with no user frame)")
     for key, k in sorted(kern_by.items(), key=lambda kv: (-kv[1], kv[0]))[:TOPN]:
         out.append(f"profile:   {pc(k):5.1f}%  {key}")
+    out.extend(w["events"])
     out.append(f"profile: {profile} app " + " ".join(f"{p} {pc(parts[p]):.1f}%" for p in APP_PARTS)
                + f" samples {n}")
     return out
@@ -779,9 +872,17 @@ def main(argv):
             print(f"tree: ERROR {e}")
             return 1
         return 0
-    addr = len(argv) == 5 and argv[1] == "extract" and argv[4] == "--addr"
-    if addr:
+    if len(argv) in (4, 5) and argv[1] == "events":
+        try:
+            print("\n".join(events_table(argv[2], argv[3], argv[4] if len(argv) == 5 else None)))
+        except (Missing, ValueError) as e:
+            print(f"events: ERROR {e}")
+            return 1
+        return 0
+    flags = argv[4:] if len(argv) > 4 and argv[1] == "extract" else []
+    if flags in (["--addr"], ["--addr", "--events"]):
         argv = argv[:4]
+    addr, events = "--addr" in flags, "--events" in flags
     if len(argv) != 4 or argv[1] not in ("syms", "extract", "gsyms", "summary", "dfuncs"):
         print(__doc__.strip().split("\n\n")[1], file=sys.stderr)
         return 2
@@ -789,7 +890,7 @@ def main(argv):
         if argv[1] == "syms":
             syms(argv[2], argv[3])
         elif argv[1] == "extract":
-            extract(argv[2], argv[3], addr)
+            extract(argv[2], argv[3], addr, events)
         elif argv[1] == "gsyms":
             gsyms(argv[2], argv[3])
         elif argv[1] == "dfuncs":
