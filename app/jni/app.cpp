@@ -72,6 +72,7 @@
 #include "input.h"
 #include "motion.h"
 #include "fshader.h"
+#include "pairlink.h"
 #include "private_dir.h"
 #include "shared_save.h"
 #include "record.h"
@@ -2027,6 +2028,26 @@ void link_in_play(const char* stage, uint64_t glsl_hash, uint64_t key, double ms
       (unsigned long long)glsl_hash, (unsigned long long)key, ms);
 }
 
+// ROADMAP item 151 (lever bit 5): a linked pair the cache has no binary of is linked on the pair
+// thread (pairlink.h), never by a draw; one line each, and one for the run at its end.
+void link_off_render(uint64_t key, double ms, bool ok) {
+  if (key == 0) LOG("shader pairs: FAIL the pair thread has no EGL context: pairs stay separable");
+  else LOG("shader pair linked off the render thread: file %016llx.bin %s in %.1f ms",
+           (unsigned long long)key, ok ? "saved" : "FAILED", ms);
+}
+struct PairThread {
+  bool on = false;
+  ~PairThread() {
+    if (!on) return;
+    fshader::set_pair_queue(nullptr);
+    pairlink::stop();
+    const pairlink::Counts n = pairlink::counts();
+    LOG("shader pairs: %u queued, %u linked off the render thread (%.1f s, max %.1f s), %u "
+        "failed, %u not reached by the run's end", n.queued, n.linked, n.ms_sum / 1e3,
+        n.ms_max / 1e3, n.failed, n.dropped);
+  }
+};
+
 void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint program,
           GLuint vao, GpuTimer& gpu_timer, DisplayClock& clock) {
   char path[1200], guest[1200], image[1300], frames[32], save[1300], log[1200], romfs[1300];
@@ -2073,6 +2094,17 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   if (cd == PrivateDir::kRepaired) LOG("repaired %s: %s, now 700", shaders, why_dir);
   fshader::set_binary_dir(shader_cache ? shaders : nullptr);
   fshader::set_link_log(link_in_play);
+  PairThread pair_thread;
+  if (shader_cache && (pipeline::levers & pipeline::kLeverLinked) != 0) {
+    char why_pairs[128];
+    pairlink::set_log(link_off_render);
+    if (pairlink::start(display, 0, why_pairs, sizeof why_pairs)) {
+      fshader::set_pair_queue(pairlink::queue);
+      pair_thread.on = true;
+    } else {
+      LOG("shader pairs: no pair thread (%s): pairs not saved link in play", why_pairs);
+    }
+  }
   if (shader_cache) LOG("shader cache: %s", shaders);
   else LOG("shader cache: off (%s refused: %s)", shaders, why_dir);
   // Item 131: the savestates live in <states>/<name>/ (docs/savestate.md, "In the app"); a

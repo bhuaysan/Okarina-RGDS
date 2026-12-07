@@ -24,6 +24,8 @@
 #include <vector>
 
 #include "fake.h"
+#include "fshader.h"
+#include "pairlink.h"
 #include "profile.h"
 #include "replay.h"
 #include "targets.h"
@@ -779,8 +781,31 @@ namespace fshader {
 void set_binary_dir(const char*) {}
 std::atomic<void (*)(const char*, uint64_t, uint64_t, double)> g_link_log{nullptr};
 void set_link_log(void (*log)(const char*, uint64_t, uint64_t, double)) { g_link_log.store(log); }
+// Item 151: the pair queue the app hands fshader under lever bit 5 (pairlink.h).
+std::atomic<PairQueue> g_pair_queue{nullptr};
+void set_pair_queue(PairQueue queue) { g_pair_queue.store(queue); }
 }  // namespace fshader
+// The pair thread (pairlink.h): no thread here, its starts and stops counted (fake.h).
+namespace pairlink {
+std::atomic<int> g_starts{0}, g_stops{0};
+std::atomic<bool> g_running{false};
+bool start(void*, uint32_t, char*, size_t) {
+  ++g_starts;
+  g_running = true;
+  return true;
+}
+void stop() {
+  if (g_running.exchange(false)) ++g_stops;
+}
+void queue(uint64_t, const char*, const char*) {}
+void set_log(Log) {}
+Counts counts() { return {}; }
+}  // namespace pairlink
 namespace fake {
+void pair_thread(int* starts, int* stops, bool* queue_set) {
+  *starts = pairlink::g_starts.load(), *stops = pairlink::g_stops.load();
+  *queue_set = fshader::g_pair_queue.load() != nullptr;
+}
 bool link_log(const char* stage, uint64_t glsl_hash, uint64_t key, double ms) {
   const auto log = fshader::g_link_log.load();
   if (log == nullptr) return false;

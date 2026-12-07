@@ -11,7 +11,12 @@
 //   constant: the variant, made once for the first run, draws each run with that run's colour
 //   (its fragment uniforms come from the held draw's program, every time it is used);
 // - with a binary directory, a second pipeline loads every linked program from its binary
-//   (nothing linked from source) and draws the same picture.
+//   (nothing linked from source) and draws the same picture;
+// - with a pair queue as well (fshader.h set_pair_queue), no pair is linked by a draw: each is
+//   queued once and drawn with its separable pipeline until its binary is saved
+//   (fshader::prelink_pair, here between two draws as the pair thread would), then with its
+//   linked program - a held draw and its instanced variant each pending or linked, in every mix
+//   - and the picture is the lever's off.
 #include <GLES3/gl32.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -95,8 +100,12 @@ struct Draw {
 };
 
 // The draws' colour buffer (malloc'd), with the lever as given and repeats held; *calls the
-// instanced calls made; false when a draw or GL failed.
-bool run(const Draw* draws, uint32_t n, bool linked, uint8_t** px, uint64_t* calls) {
+// instanced calls made; false when a draw or GL failed. `before`, when given, is called before
+// each draw with its index; `late` and `pending`, when given, take the program cache's counts
+// at the end (fshader::Cache::linked_late, pending).
+bool run(const Draw* draws, uint32_t n, bool linked, uint8_t** px, uint64_t* calls,
+         void (*before)(uint32_t, const pipeline::Pipeline&) = nullptr, uint32_t* late = nullptr,
+         uint32_t* pending = nullptr) {
   pipeline::levers = linked ? pipeline::kLeverLinked : 0;
   targets::Targets tg(vram);
   pipeline::Pipeline p(tg, vram, fcram);
@@ -105,6 +114,7 @@ bool run(const Draw* draws, uint32_t n, bool linked, uint8_t** px, uint64_t* cal
   setup(g, p);
   bool ok = true;
   for (uint32_t i = 0; i < n && ok; ++i) {
+    if (before != nullptr) before(i, p);
     program(g, draws[i].b, draws[i].constant);
     const uint32_t k = draws[i].cell;
     uniform(g, 20, float(k % 20) * 24.0f / 240.0f, float(k / 20) * 24.0f / 320.0f, 0, 0);
@@ -114,6 +124,8 @@ bool run(const Draw* draws, uint32_t n, bool linked, uint8_t** px, uint64_t* cal
   }
   ok = ok && p.draw_held();
   *calls = p.instanced_calls();
+  if (late != nullptr) *late = p.programs().linked_late();
+  if (pending != nullptr) *pending = p.programs().pending();
   *px = static_cast<uint8_t*>(malloc(size_t(kW) * kH * 4));
   glReadPixels(0, 0, GLsizei(kW), GLsizei(kH), GL_RGBA, GL_UNSIGNED_BYTE, *px);
   pipeline::levers = 0;
@@ -145,6 +157,33 @@ void judge(const uint8_t* on, const uint8_t* off, const Draw* draws, uint32_t n,
 }
 
 uint32_t g_links = 0;
+
+// Case 4's pair queue: what Cache::get queued, in order; save(q) saves the q-th.
+struct Queued {
+  uint64_t key;
+  char *vertex, *fragment;
+};
+Queued g_queued[8];
+uint32_t g_nqueued = 0, g_queue_calls = 0;
+void record(uint64_t key, const char* vertex, const char* fragment) {
+  ++g_queue_calls;
+  if (g_nqueued < 8) g_queued[g_nqueued++] = {key, strdup(vertex), strdup(fragment)};
+}
+bool g_prelink_failed = false;
+void save(uint32_t q) {
+  if (q >= g_nqueued || fshader::prelink_pair(g_queued[q].key, g_queued[q].vertex,
+                                              g_queued[q].fragment) != fshader::Prelinked::kLinked)
+    g_prelink_failed = true;
+}
+// Before draw 11 A's instanced pair is saved (queued second: A, A's variant, B), before draw 22
+// A's and B's: A's repeats from draw 11 are a pending held draw with a linked variant, from draw
+// 22 both linked; B's repeats from draw 32 a linked held draw whose variant is queued then. Before
+// draw 22 A's variant is loaded already (phase 2's repeats asked for it again).
+uint32_t g_late_22 = 0;
+void between(uint32_t i, const pipeline::Pipeline& p) {
+  if (i == 11) save(1);
+  if (i == 22) g_late_22 = p.programs().linked_late(), save(0), save(2);
+}
 
 }  // namespace
 
@@ -223,6 +262,58 @@ int main() {
     CHECK(system(cmd) == 0);
     free(first);
     free(second);
+    free(on);
+    free(off);
+  }
+
+  // 4. A pair queue: draws 0-10 all pending, 11-21 A's held draw pending and its variant linked,
+  // 22-31 A's both linked, then B's repeats: B linked, its variant queued (pending), and B alone
+  // after them.
+  {
+    Draw draws[48];
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < 10; ++i) draws[n++] = {false, 0xFF00FF00u, i};
+    draws[n++] = {true, 0xFF0040C0u, 20};
+    for (uint32_t i = 0; i < 10; ++i) draws[n++] = {false, 0xFFFF0000u, 40 + i};
+    draws[n++] = {true, 0xFF00FF80u, 61};
+    for (uint32_t i = 0; i < 10; ++i) draws[n++] = {false, 0xFF0000FFu, 80 + i};
+    for (uint32_t i = 0; i < 10; ++i) draws[n++] = {true, 0xFF00FFC0u, 100 + i};
+    // B again after its pending variant's pipeline: B's linked program is put in use again.
+    draws[n++] = {true, 0xFF00FF40u, 120};
+    draws[n++] = {false, 0xFF00FF00u, 121};
+    char dir[] = "/tmp/g_linked.XXXXXX";
+    CHECK(mkdtemp(dir) != nullptr);
+    fshader::set_binary_dir(dir);
+    fshader::set_pair_queue(record);
+    fshader::set_link_log([](const char* stage, uint64_t, uint64_t, double) {
+      if (strcmp(stage, "linked") == 0) ++g_links;
+    });
+    g_links = 0;
+    uint8_t *on, *off;
+    uint64_t calls_on, calls_off;
+    uint32_t late = 0, pending = 0;
+    const bool ok_on = run(draws, n, true, &on, &calls_on, between, &late, &pending);
+    fshader::set_link_log(nullptr);
+    fshader::set_pair_queue(nullptr);
+    fshader::set_binary_dir(nullptr);
+    const bool ok_off = run(draws, n, false, &off, &calls_off);
+    uint32_t diff, wrong;
+    judge(on, off, draws, n, &diff, &wrong);
+    printf("queued: %u pairs (%u calls), %u linked by a draw, %u loaded once saved, %u pending at "
+           "the end (%u before draw 22); %llu and %llu instanced calls; %u pixels differ, %u "
+           "cells wrong\n",
+           g_nqueued, g_queue_calls, g_links, late, pending, g_late_22, (unsigned long long)calls_on,
+           (unsigned long long)calls_off, diff, wrong);
+    // Queued: A, A's variant, B, B's variant; loaded once saved: A's variant, A, B; B's variant
+    // (one cache entry) still pending.
+    CHECK(ok_on && ok_off && !g_prelink_failed && g_nqueued == 4 && g_queue_calls == 4 &&
+          g_links == 0 && late == 3 && pending == 1 && g_late_22 == 1 && calls_on == calls_off &&
+          diff == 0 &&
+          wrong == 0);
+    char cmd[64];
+    snprintf(cmd, sizeof cmd, "rm -r %s", dir);
+    CHECK(system(cmd) == 0);
+    for (uint32_t q = 0; q < g_nqueued; ++q) free(g_queued[q].vertex), free(g_queued[q].fragment);
     free(on);
     free(off);
   }

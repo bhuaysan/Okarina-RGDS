@@ -207,5 +207,8 @@ void sensor_stall(int ms);
 // Item 141: a link in play as fshader::Cache::get reports one, through the log the app set
 // (fshader::set_link_log); false while none is set.
 bool link_log(const char* stage, uint64_t glsl_hash, uint64_t key, double ms);
+// Item 151: the pair thread's starts and stops so far (pairlink.h), and whether a pair queue is
+// set now (fshader::set_pair_queue).
+void pair_thread(int* starts, int* stops, bool* queue_set);
 
 }  // namespace fake

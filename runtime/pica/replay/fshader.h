@@ -69,6 +69,11 @@ class Cache {
   // fragment source), however many keys share it; `linked` is part of the key. With a binary
   // directory it is loaded from its saved binary (key: "linked", the FNV-1a of the vertex GLSL's
   // and the fragment GLSL's hashes, the driver's strings) when there is one.
+  // With a pair queue as well (set_pair_queue), a pair without a saved binary is never linked
+  // here: it is queued (once) and the key's program is the pair's separable pipeline
+  // (Program::linked 0, as without the lever) until a later get() of that key finds the binary
+  // prelink_pair() saved; from then on it is the linked program. Under the lever a caller tells
+  // the two by Program::linked.
   uint32_t get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t vs,
                const char* textures, Program* program, uint8_t alpha_func, uint8_t count,
                vshader::Cache* vs_cache, bool linked = false);
@@ -81,6 +86,10 @@ class Cache {
   // source (not loaded from a binary) and their time of compile, link and save in ms.
   uint32_t linked_programs() const { return np_; }
   uint32_t linked_from_source() const { return np_linked_; }
+  // Pairs queued off the render thread whose binary a later get() loaded, and those still
+  // drawn with their separable pipeline.
+  uint32_t linked_late() const { return np_loaded_late_; }
+  uint32_t pending() const { return npending_; }
   double link_ms() const { return link_ms_; }
 
  private:
@@ -109,10 +118,30 @@ class Cache {
     uint32_t program;  // the two linked into one program
   };
   Pair* pairs_ = nullptr;
-  uint32_t np_ = 0, capp_ = 0, np_linked_ = 0;
+  uint32_t np_ = 0, capp_ = 0, np_linked_ = 0, np_loaded_late_ = 0;
   double link_ms_ = 0;
-  // The pair's linked program (made once), or 0 when it does not compile or link.
-  uint32_t linked_pair(uint32_t vs, const char* source, uint64_t fhash, vshader::Cache* vs_cache);
+  // The entries drawn with a separable pipeline while their pair is queued (set_pair_queue):
+  // the entry's index, the pair, its binary's key, and g_pairs_ready when last looked for.
+  struct Pending {
+    uint32_t entry, vs;
+    uint64_t fhash, bkey;
+    uint32_t seen;
+  };
+  Pending* pending_ = nullptr;
+  uint32_t npending_ = 0, cappending_ = 0;
+  uint32_t* retired_ = nullptr;  // pending entries' pipelines, deleted with the cache
+  uint32_t nretired_ = 0, capretired_ = 0;
+  // The pair's linked program (made once), or 0 when it does not compile or link, or (with a
+  // pair queue) when it was queued: then `*queued` is its binary's key.
+  uint32_t linked_pair(uint32_t vs, const char* source, uint64_t fhash, vshader::Cache* vs_cache,
+                       uint64_t* queued);
+  // The separable pipeline of `vs` and the fragment shader of `source` (the stage programs from
+  // this cache, their binaries or a link), as get() returns it.
+  uint32_t separable(uint32_t vs, const char* source, bool binary, vshader::Cache* vs_cache,
+                     Program* program);
+  // Entry `entry`'s pair, when its binary has been saved since it was last looked for: loaded and
+  // made the entry's program.
+  void refresh(uint32_t entry);
 };
 
 // Sets the combiner's uniforms on `program` (linked, current): pica_const[0-5], the six stages'
@@ -156,6 +185,23 @@ Prelinked prelink(bool vertex, const char* source);
 // its compile, link and save in ms. The app logs each such link in play.
 using LinkLog = void (*)(const char* stage, uint64_t glsl_hash, uint64_t key, double ms);
 void set_link_log(LinkLog log);
+
+// ROADMAP item 151 (lever bit 5, Cache::get's `linked`): the linked pairs are not in item 141's
+// list - one vertex shader and its instanced variant with each of ~1000 fragment programs, at
+// 1.6-6.1 s a link on the RG DS, is far too much for the first start - so with `queue` set (the
+// app's and pica-replay's pair thread, pairlink.h; nullptr by default) a pair without a saved
+// binary is handed to it instead of linked by the draw: its binary key, the vertex shader's GLSL
+// and the fragment shader's (both only for the call: the queue copies what it keeps). The draw
+// path never links a pair then. Called on the render thread, inside Cache::get.
+using PairQueue = void (*)(uint64_t key, const char* vertex, const char* fragment);
+void set_pair_queue(PairQueue queue);
+// The pair of `vertex` and `fragment` (GLSL) compiled, linked into one program as Cache::get
+// links a pair (not separable, binary retrievable), saved under `key` (the key the queue was
+// given) and deleted; then every Cache sees the change and a get() of an entry still pending
+// loads it. kCached when the file is there already, kLinked when it was linked and saved,
+// kFailed otherwise (the entry then keeps its separable pipeline). Needs the binary directory
+// and a current GLES 3 context, of any share group; one call per key at a time.
+Prelinked prelink_pair(uint64_t key, const char* vertex, const char* fragment);
 // And the fog's (card 076), on a program made with Combiner::fog: pica_fog_colour (Z flip in w),
 // pica_fog_lut, the table's 128 entries two to a vec4.
 void set_fog_uniforms(uint32_t program, const pica::Fog& f);

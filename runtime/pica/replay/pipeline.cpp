@@ -149,6 +149,7 @@ void Pipeline::bind(const fshader::Program& p) {
     return;
   }
   glUseProgram(0);
+  used_ = 0;  // under the lever a pending pair's pipeline (fshader.h set_pair_queue)
   glBindProgramPipeline(p.pipeline);
 }
 
@@ -637,14 +638,14 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   // stages (bind(), Sent).
   auto uniforms = [&](const fshader::Program& p) {
     bind(p);
-    Sent& vs = sent(linked ? p.linked : p.vertex);
+    Sent& vs = sent(p.linked != 0 ? p.linked : p.vertex);
     const GLint bools = GLint(v.bools);
     const float depth[2] = {d.depth_scale, d.depth_offset};
     set(vs, kUC, &v.c[0][0]);
     set(vs, kUB, &bools);
     set(vs, kUDepth, depth);
     if (hud_on) set(vs, kUSquash, squash);
-    Sent& s = sent(linked ? p.linked : p.fragment);
+    Sent& s = sent(p.linked != 0 ? p.linked : p.fragment);
     set(s, kUConst, &c.constant[0][0]);
     set(s, kUBuffer, c.buffer_colour);  // round 145: none where no stage reads the buffer
     if (c.lit) {  // lighting on (lighting.h); each only where the program declares it
@@ -791,7 +792,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     glActiveTexture(GL_TEXTURE3);
     glBindTexture(GL_TEXTURE_2D, u.copy);
     const GLint tag_unit = 3;
-    set(sent(linked ? counter.linked : counter.fragment), kUTagMap, &tag_unit);
+    set(sent(counter.linked != 0 ? counter.linked : counter.fragment), kUTagMap, &tag_unit);
     const bool none[4] = {false, false, false, false};
     colour_mask(none);
     depth_mask(false);
@@ -856,7 +857,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     if (!reads_own && hold(gpu, d)) {
       Held& h = *held_;
       h.mode = mode, h.last = last, h.count = d.count, h.index_at = index_at_;
-      h.changed = changed, h.pipeline = program.id();
+      h.changed = changed, h.pipeline = program.id(), h.program = program;
       h.fog = fog.on;
       if (fog.on) memcpy(h.fog_table, gpu.fog_table(), sizeof h.fog_table);
       memcpy(h.squash, squash, sizeof h.squash);
@@ -993,8 +994,9 @@ bool Pipeline::make_variant(const pica::Gpu& gpu) {
   Held& h = *held_;
   const bool linked = (levers & kLeverLinked) != 0;
   const Variant* made = nullptr;
+  Variant pending_variant;
   for (uint32_t i = 0; i < nvariants_ && made == nullptr; ++i)
-    if (variants_[i].of == h.pipeline) made = &variants_[i];
+    if (same_program(variants_[i].of, h.program)) made = &variants_[i];
   if (made == nullptr) {
     // The held draw's configuration again (the registers are the held draw's: repeats()).
     pica::VshConfig v;
@@ -1015,33 +1017,50 @@ bool Pipeline::make_variant(const pica::Gpu& gpu) {
                       pica::kCountNone, &shaders_, linked) != pica::kNumRegs ||
         glGetError() != GL_NO_ERROR)
       return false;
-    if (nvariants_ == cap_variants_) {
-      cap_variants_ = cap_variants_ != 0 ? 2 * cap_variants_ : 16;
-      variants_ = static_cast<Variant*>(realloc(variants_, cap_variants_ * sizeof *variants_));
-      if (variants_ == nullptr) abort();
+    // Under kLeverLinked a variant whose pair is still queued (fshader.h set_pair_queue: its
+    // separable pipeline) is not kept: the next run of repeats asks the cache again, and gets
+    // the linked program once it is there.
+    if (linked && p.linked == 0) {
+      pending_variant = {h.program, p};
+      made = &pending_variant;
+    } else {
+      if (nvariants_ == cap_variants_) {
+        cap_variants_ = cap_variants_ != 0 ? 2 * cap_variants_ : 16;
+        variants_ = static_cast<Variant*>(realloc(variants_, cap_variants_ * sizeof *variants_));
+        if (variants_ == nullptr) abort();
+      }
+      variants_[nvariants_] = {h.program, p};
+      made = &variants_[nvariants_++];
     }
-    variants_[nvariants_] = {h.pipeline, p.id(), linked ? p.linked : p.vertex};
-    made = &variants_[nvariants_++];
   }
-  // Its fragment program is the held draw's (one per source, fshader.h), which holds the values
-  // sent for it; the vertex program's own, but c, are sent here.
-  Sent& vs = sent(made->vertex);
-  // Under kLeverLinked the variant is a program of its own, with its own copy of the fragment
-  // stage's uniforms: it is given every value the held draw's program holds (its record: the
-  // held draw's uniforms() was the last to send to it, a repeat sends none), but c (the
-  // variant's are the instances', from the uniform buffer). So a variant shared by several held
-  // draws draws each with that draw's values, not those of the draw it was made for.
-  if (linked) {
-    const Sent& from = sent(h.pipeline);
+  const fshader::Program& vp = made->made;
+  // Its vertex program's own values, but c, are sent here.
+  Sent& vs = sent(vp.linked != 0 ? vp.linked : vp.vertex);
+  // The fragment stage's: without the lever the variant's fragment program is the held draw's
+  // (one per source, fshader.h), which holds the values sent for it. Under kLeverLinked the
+  // variant is a program of its own, with its own copy of the fragment stage's uniforms: it is
+  // given every value the held draw's program holds (its record: the held draw's uniforms() was
+  // the last to send to it, a repeat sends none), but c (the variant's are the instances', from
+  // the uniform buffer). So a variant shared by several held draws draws each with that draw's
+  // values, not those of the draw it was made for. The same between a linked program and a
+  // pending pair's separable fragment program, either way (a vertex stage's value sent to a
+  // fragment program is nothing: set()); two pipelines of one fragment program share its record
+  // and nothing is copied.
+  const uint32_t from_id = h.program.linked != 0 ? h.program.linked : h.program.fragment;
+  const uint32_t to_id = vp.linked != 0 ? vp.linked : vp.fragment;
+  if (from_id != to_id) {
+    const Sent& from = sent(from_id);
+    Sent& to = sent(to_id);
     for (int u = 0; u < kUniforms; ++u)
-      if (u != kUC && from.have[u]) set(vs, Uniform(u), from.last + kUniformAt.at[u]);
+      if (u != kUC && from.have[u]) set(to, Uniform(u), from.last + kUniformAt.at[u]);
   }
   const GLint bools = GLint(h.bools);
   const float depth[2] = {h.d.depth_scale, h.d.depth_offset};
   set(vs, kUB, &bools);
   set(vs, kUDepth, depth);
   if ((levers & kLeverHud) != 0) set(vs, kUSquash, h.squash);
-  h.variant = made->pipeline;
+  h.variant = vp.id();
+  h.variant_program = vp;
   return true;
 }
 
@@ -1087,7 +1106,8 @@ bool Pipeline::draw_held() {
     }
     glBindBufferRange(GL_UNIFORM_BUFFER, vshader::kInstanceBinding, ubo_, GLintptr(at),
                       GLsizeiptr(range));
-    if ((levers & kLeverLinked) != 0) use(h.variant);
+    if (h.variant_program.linked != 0) use(h.variant_program.linked);
+    else if ((levers & kLeverLinked) != 0) bind(h.variant_program);  // a pending pair's
     else glBindProgramPipeline(h.variant);
     // ASSUMPTION: GL draws the instances in order, instance i's triangles before instance i + 1's,
     // as the n draws were ("glDrawElementsInstanced behaves identically to glDrawElements except

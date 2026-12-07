@@ -20,6 +20,10 @@ namespace {
 
 char g_binary_dir[1024] = "";
 std::atomic<LinkLog> g_link_log{nullptr};
+std::atomic<PairQueue> g_pair_queue{nullptr};
+// Raised (release) after each pair prelink_pair() saved: a cache with a pending pair looks for
+// binaries again only when it changed (acquire: the file's rename is seen before the count).
+std::atomic<uint32_t> g_pairs_ready{0};
 
 double now_ms() {
   timespec t;
@@ -188,6 +192,35 @@ bool binary_dir_set() { return g_binary_dir[0] != '\0'; }
 
 void set_link_log(LinkLog log) { g_link_log.store(log); }
 
+void set_pair_queue(PairQueue queue) { g_pair_queue.store(queue); }
+
+Prelinked prelink_pair(uint64_t key, const char* vertex, const char* fragment) {
+  if (g_binary_dir[0] == '\0') return Prelinked::kFailed;
+  char path[1200];
+  binary_path(path, sizeof path, key);
+  if (access(path, F_OK) == 0) return Prelinked::kCached;
+  const GLuint vs = glCreateShader(GL_VERTEX_SHADER);
+  glShaderSource(vs, 1, &vertex, nullptr);
+  glCompileShader(vs);
+  GLint ok = GL_FALSE;
+  glGetShaderiv(vs, GL_COMPILE_STATUS, &ok);
+  if (ok != GL_TRUE) {
+    char log[1024] = "";
+    glGetShaderInfoLog(vs, sizeof log, nullptr, log);
+    fprintf(stderr, "pica-replay: the vertex shader of a queued pair does not compile: %s\n", log);
+  }
+  const GLuint fs = ok == GL_TRUE ? compile_fragment(fragment) : 0;
+  const GLuint p = fs != 0 ? link_pair(vs, fs, true) : 0;
+  glDeleteShader(vs);
+  if (fs != 0) glDeleteShader(fs);
+  if (p == 0) return Prelinked::kFailed;
+  save_binary(p, key);
+  glDeleteProgram(p);
+  if (access(path, F_OK) != 0) return Prelinked::kFailed;
+  g_pairs_ready.fetch_add(1, std::memory_order_release);
+  return Prelinked::kLinked;
+}
+
 Prelinked prelink(bool vertex, const char* source) {
   if (g_binary_dir[0] == '\0') return Prelinked::kFailed;
   const char* stage = vertex ? "vertex" : "fragment";
@@ -220,7 +253,10 @@ Cache::~Cache() {
   for (uint32_t i = 0; i < nv_; ++i) glDeleteProgram(vertex_[i].program);
   for (uint32_t i = 0; i < nf_; ++i) glDeleteProgram(fragment_[i].program);
   for (uint32_t i = 0; i < np_; ++i) glDeleteProgram(pairs_[i].program);
+  for (uint32_t i = 0; i < nretired_; ++i) glDeleteProgramPipelines(1, &retired_[i]);
   free(pairs_);
+  free(pending_);
+  free(retired_);
   free(entries_);
   free(vertex_);
   free(fragment_);
@@ -281,6 +317,8 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
   if (linked) add(&linked, 1);  // only with the lever: every other key stays as it was
   for (uint32_t i = 0; i < n_; ++i) {
     if (entries_[i].key != key) continue;
+    // Under the lever an entry without a linked program is a pending pair's (no other is made).
+    if (linked && entries_[i].program.linked == 0) refresh(i);
     *program = entries_[i].program;
     return pica::kNumRegs;
   }
@@ -302,7 +340,25 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
   }
   if (linked) {
     const uint64_t fhash = fnv(0xCBF29CE484222325u, source, strlen(source));
-    const GLuint lp = linked_pair(vs, source, fhash, vs_cache);
+    uint64_t queued = 0;
+    const GLuint lp = linked_pair(vs, source, fhash, vs_cache, &queued);
+    if (lp == 0 && queued != 0) {
+      // Queued off the render thread (set_pair_queue): the pair's separable pipeline meanwhile,
+      // the entry's program until refresh() finds the pair's binary.
+      Program sp;
+      const uint32_t made = separable(vs, source, binary, vs_cache, &sp);
+      free(source);
+      if (made != pica::kNumRegs) return made;
+      grow(&pending_, npending_, &cappending_);
+      // Seen one less than now: the first hit looks for the binary once, since the pair thread
+      // may have saved it and raised the count before this load.
+      pending_[npending_++] = {n_, vs, fhash, queued,
+                               g_pairs_ready.load(std::memory_order_acquire) - 1};
+      grow(&entries_, n_, &cap_);
+      entries_[n_++] = {key, sp};
+      *program = sp;
+      return pica::kNumRegs;
+    }
     free(source);
     if (lp == 0) return 0x111;
     grow(&entries_, n_, &cap_);
@@ -310,6 +366,16 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
     *program = {0, 0, 0, lp};
     return pica::kNumRegs;
   }
+  const uint32_t made = separable(vs, source, binary, vs_cache, program);
+  free(source);
+  if (made != pica::kNumRegs) return made;
+  grow(&entries_, n_, &cap_);
+  entries_[n_++] = {key, *program};
+  return pica::kNumRegs;
+}
+
+uint32_t Cache::separable(uint32_t vs, const char* source, bool binary, vshader::Cache* vs_cache,
+                          Program* program) {
   // The vertex program: one per vertex shader object.
   GLuint vp = 0;
   for (uint32_t i = 0; i < nv_ && vp == 0; ++i)
@@ -320,10 +386,8 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
     if (binary && hash != 0) vp = load_binary(bkey);
     if (vp == 0) {
       const double t0 = now_ms();
-      if (!vs_cache->ensure_compiled(vs) || (vp = link_separate(vs, binary, "vertex")) == 0) {
-        free(source);
+      if (!vs_cache->ensure_compiled(vs) || (vp = link_separate(vs, binary, "vertex")) == 0)
         return 0x111;
-      }
       if (binary && hash != 0) save_binary(vp, bkey);
       if (const LinkLog log = g_link_log.load()) log("vertex", hash, bkey, now_ms() - t0);
     }
@@ -353,17 +417,13 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
         fp = link_separate(fs, binary, "fragment");
       }
       glDeleteShader(fs);   // flagged; the program keeps its executable
-      if (fp == 0) {
-        free(source);
-        return 0x111;
-      }
+      if (fp == 0) return 0x111;
       if (binary) save_binary(fp, bkey);
       if (const LinkLog log = g_link_log.load()) log("fragment", fhash, bkey, now_ms() - t0);
     }
     grow(&fragment_, nf_, &capf_);
     fragment_[nf_++] = {fhash, fp};
   }
-  free(source);
   // The pipeline of the two, checked once: "glValidateProgramPipeline instructs the
   // implementation to validate the shader executables contained in pipeline against the current
   // GL state" (glValidateProgramPipeline - Khronos (OpenGL ES 3).html); an interface the stages
@@ -384,14 +444,12 @@ uint32_t Cache::get(const pica::Combiner& c, const pica::VshConfig& v, uint32_t 
     glDeleteProgramPipelines(1, &pipe);
     return 0x111;
   }
-  grow(&entries_, n_, &cap_);
-  entries_[n_++] = {key, {pipe, vp, fp, 0}};
   *program = {pipe, vp, fp, 0};
   return pica::kNumRegs;
 }
 
 uint32_t Cache::linked_pair(uint32_t vs, const char* source, uint64_t fhash,
-                            vshader::Cache* vs_cache) {
+                            vshader::Cache* vs_cache, uint64_t* queued) {
   for (uint32_t i = 0; i < np_; ++i)
     if (pairs_[i].vs == vs && pairs_[i].fhash == fhash) return pairs_[i].program;
   const bool binary = g_binary_dir[0] != '\0';
@@ -403,6 +461,25 @@ uint32_t Cache::linked_pair(uint32_t vs, const char* source, uint64_t fhash,
   const uint64_t bkey = binary_key("linked", pair);
   const bool keyed = binary && vhash != 0;
   GLuint lp = keyed ? load_binary(bkey, false) : 0;
+  const PairQueue queue = g_pair_queue.load();
+  if (lp == 0 && keyed && queue != nullptr) {
+    // Off the render thread: queued once per pair of this cache (a pair pending already under
+    // another key is not queued again), with the vertex shader's GLSL as the shader object holds
+    // it (vshader::Cache gives each its source, compiled or not).
+    bool pending = false;
+    for (uint32_t i = 0; i < npending_ && !pending; ++i) pending = pending_[i].bkey == bkey;
+    if (!pending) {
+      GLint length = 0;
+      glGetShaderiv(vs, GL_SHADER_SOURCE_LENGTH, &length);
+      char* vertex = length > 0 ? static_cast<char*>(malloc(size_t(length))) : nullptr;
+      if (vertex == nullptr) return 0;
+      glGetShaderSource(vs, length, nullptr, vertex);
+      queue(bkey, vertex, source);
+      free(vertex);
+    }
+    *queued = bkey;
+    return 0;
+  }
   if (lp == 0) {
     const double t0 = now_ms();
     if (!vs_cache->ensure_compiled(vs)) return 0;
@@ -420,6 +497,32 @@ uint32_t Cache::linked_pair(uint32_t vs, const char* source, uint64_t fhash,
   grow(&pairs_, np_, &capp_);
   pairs_[np_++] = {vs, fhash, lp};
   return lp;
+}
+
+void Cache::refresh(uint32_t entry) {
+  uint32_t i = 0;
+  while (i < npending_ && pending_[i].entry != entry) ++i;
+  if (i == npending_) return;
+  Pending& p = pending_[i];
+  const uint32_t ready = g_pairs_ready.load(std::memory_order_acquire);
+  if (ready == p.seen) return;
+  p.seen = ready;
+  GLuint lp = 0;
+  for (uint32_t k = 0; k < np_ && lp == 0; ++k)
+    if (pairs_[k].vs == p.vs && pairs_[k].fhash == p.fhash) lp = pairs_[k].program;
+  if (lp == 0) {
+    lp = load_binary(p.bkey, false);
+    if (lp == 0) return;  // not saved yet, or refused: the separable pipeline stays
+    grow(&pairs_, np_, &capp_);
+    pairs_[np_++] = {p.vs, p.fhash, lp};
+    ++np_loaded_late_;
+  }
+  // The separable pipeline is kept, not deleted, until the cache is: a renderer may hold its
+  // name (Pipeline's variants), and a deleted name could come back as another pipeline's.
+  grow(&retired_, nretired_, &capretired_);
+  retired_[nretired_++] = entries_[entry].program.pipeline;
+  entries_[entry].program = {0, 0, 0, lp};
+  pending_[i] = pending_[--npending_];
 }
 
 void set_uniforms(uint32_t program, const pica::Combiner& c) {

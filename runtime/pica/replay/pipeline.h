@@ -227,6 +227,9 @@ class Pipeline final : public pica::Renderer {
     uint32_t restores;
     uint32_t mode, last, count, index_at, changed;
     uint32_t pipeline, variant;  // Program::id()s: pipelines, or linked programs (kLeverLinked)
+    // The two programs themselves: under kLeverLinked either may be a pending pair's separable
+    // pipeline (fshader.h set_pair_queue), and a pipeline's name may equal a program's.
+    fshader::Program program, variant_program;
     float squash[2];  // the 2D squash sent with it (kLeverHud), else (0, 0)
     uint32_t width, height;  // its colour buffer's size (FRAMEBUFFER_DIM)
     bool top;         // drawn into a top-size buffer under the squash (kLeverHud)
@@ -237,12 +240,15 @@ class Pipeline final : public pica::Renderer {
   bool held_failed_ = false;
   uint32_t ubo_ = 0, ubo_end_ = 0, ubo_align_ = 0, ubo_slots_ = 0;
   uint64_t joined_ = 0, instanced_calls_ = 0;
-  // The instanced variant of each pipeline made so far (make_variant()), and its vertex program;
-  // under kLeverLinked of each linked program (`of`, Program::id()), the variant's linked
-  // program in `pipeline` and `vertex` both.
+  // The instanced variant of each program made so far (make_variant()): the held draw's program
+  // (`of`, both names compared: same_program) and the variant's. Under kLeverLinked a variant
+  // whose pair is pending is not kept.
   struct Variant {
-    uint32_t of, pipeline, vertex;
+    fshader::Program of, made;
   };
+  static bool same_program(const fshader::Program& a, const fshader::Program& b) {
+    return a.pipeline == b.pipeline && a.linked == b.linked;
+  }
   Variant* variants_ = nullptr;
   uint32_t nvariants_ = 0, cap_variants_ = 0;
   // True when draw `d` repeats the held one (above).
