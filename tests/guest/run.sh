@@ -773,12 +773,8 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
       esac
       endless_end "d$s"
       # Falsify round 239: a sent signal (si_code <= 0) is no data abort and has no such line.
-      # Not checked for SIGSEGV: the capture's write tracking (always on with --boundary) takes
-      # the sent SIGSEGV for a fault not its own, puts on_fatal back and returns, so the signal is
-      # lost; the run then ends at its next write to a tracked page, which on_fatal names as a
-      # data abort ("address 0x14000000"), exit 139: round 239's C3 fails there (its verdict).
       if [ "$(cat "$LV/d$s.rc" 2>/dev/null)" = "$want" ] &&
-         { [ "$s" = SEGV ] || ! grep -aq '^guest: STOP data abort' "$LV/d$s.txt"; } &&
+         ! grep -aq '^guest: STOP data abort' "$LV/d$s.txt" &&
          grep -aqx 'svc: the last 64 of [0-9]* calls (kept in memory with --boundary):' "$LV/d$s.txt" &&
          [ "$(ring "$LV/d$s.txt" | wc -l)" -eq 64 ]; then
         echo "ok:   a guest sent SIG$s with --boundary writes its 64 kept svc lines (exit $want kept)"
