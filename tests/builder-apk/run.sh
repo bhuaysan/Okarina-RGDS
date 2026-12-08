@@ -191,4 +191,15 @@ else
   echo "ok:   builder-apk/build.sh refuses the development template for release and the release one for debug"
 fi
 
+# (5) The driver's own decisions, read from its source (no host JVM runs android.*): the game
+# package only from GameTarget.gamePackage(debuggable()), debuggable() the builder's own flag, the
+# request number committed before the work. APP: a mutant copy of builder-apk/app/src in revert
+# experiments.
+if python3 -I tests/builder-apk/drive_pins.py "${APP:-builder-apk/app/src}" >"$W/t.txt" 2>&1 &&
+   [ "$(tail -n 1 "$W/t.txt")" = "PASS drive" ]; then
+  echo "ok:   drive_pins: $(grep -c '^ok:' "$W/t.txt") checks (game package from the builder's flag, one-shot request stored first)"
+else
+  echo "FAIL: drive_pins:"; grep '^FAIL' "$W/t.txt" | sed 's/^/      /'; fail=1
+fi
+
 area_done builder-apk

@@ -129,6 +129,19 @@ final class PlayerKeyTest {
         refuses("a key with another key's certificate is refused", "does not belong to its key",
                 () -> PlayerKey.loadOrMake(new PlayerKey.FileStorage(bad), now, rnd));
 
+        // A certificate of the key's own public half, but signed by another key: not self-signed,
+        // so the file is damaged (the modulus check alone passes it).
+        final Pem pb = new Pem(b.resolve(PlayerKey.FILE));
+        final java.security.PublicKey pubA = CertificateFactory.getInstance("X.509")
+                .generateCertificate(new ByteArrayInputStream(pa.cert)).getPublicKey();
+        final byte[] forged = Cert.selfSigned(new java.security.KeyPair(pubA, pb.key), PlayerKey.NAME, now, rnd);
+        final String notSelf = ta.substring(0, ta.indexOf("-----BEGIN CERTIFICATE")) + PlayerKey.pem("CERTIFICATE", forged);
+        Files.write(bad.resolve(PlayerKey.FILE), notSelf.getBytes(StandardCharsets.US_ASCII));
+        refuses("a certificate of the key signed by another key is refused", "is not made again",
+                () -> PlayerKey.loadOrMake(new PlayerKey.FileStorage(bad), now, rnd));
+        check(Arrays.equals(notSelf.getBytes(StandardCharsets.US_ASCII), Files.readAllBytes(bad.resolve(PlayerKey.FILE))),
+              "and left as it was");
+
         // Two builds at once: the one that kept its file first wins, the other uses that key.
         final Raced r = new Raced(Files.readAllBytes(b.resolve(PlayerKey.FILE)));
         final PlayerKey kr = PlayerKey.loadOrMake(r, now, rnd);

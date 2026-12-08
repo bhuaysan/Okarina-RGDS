@@ -78,6 +78,10 @@ final class DriverTest {
               "installed with another certificate (a new key): reinstall needed");
         check(InstallDecision.decide(a, new byte[][] {a, b}) == InstallDecision.Action.REINSTALL_NEEDED,
               "installed with two signers, one the builder's: reinstall needed");
+        // The builder's certificate last of two counts no more than first: only a lone signer
+        // equal to the builder's is an update, whichever position a check looks at.
+        check(InstallDecision.decide(a, new byte[][] {b, a}) == InstallDecision.Action.REINSTALL_NEEDED,
+              "installed with two signers, the builder's last: reinstall needed");
         final byte[] flipped = a.clone();
         flipped[flipped.length - 1] ^= 1;
         check(InstallDecision.decide(a, new byte[][] {flipped}) == InstallDecision.Action.REINSTALL_NEEDED,
