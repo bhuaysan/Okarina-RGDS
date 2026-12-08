@@ -26,6 +26,13 @@ names; a cutscene row names the setup it asked for and `report` marks its place 
 and holds no START, SELECT or HOME; `script_hash` gives what a real state stored for
 docs/input/load-file1.input; `with_script` rewrites only the HID record's script fields and drops
 HIDANCHOR; `run_one` hands the guest the run's own script and a state whose HID record is its.
+`spawn` (item 149, step 3): `actor_profiles` reads the actor table (profile id and object) and
+`spawnable` leaves out Link's; the actor lists, Link's position, the object slots and the free page
+of the host's end state are read as the game keeps them; `spawn_writes` makes the entry (Link + 80
+in x, params 0), the count 1 and the list pointer and changes nothing else; `spawn_present` reads
+`pending` when the count is still set, `yes` only when the actors of the id outnumber the host's
+own; `cover` picks the hosts greedily; `spawn_one` / `host_pass` hand the guest the patched state
+(frames from the state's own frame) and cache the host pass; `spawn-report` groups aborts by pc.
 SCENE_SWEEP names the tool (default tools/scene-sweep.py), for the revert experiments.
 Last line: `SCENE SWEEP CHECK: PASS <n> cases` or FAIL.
 """
@@ -373,6 +380,196 @@ def random_checks(work, mod, elf, play, heap):
         check("run %s refused" % " ".join(args), code == 2 and msg in err, err)
 
 
+def spawn_checks(work, mod, pools):
+    """Every actor spawned in a test room (item 149, step 3): the actor table read from the image,
+    the spawn entry written into a host's end state, the host cover, the row's `present` and the
+    wiring of spawn_one / host_pass with a fake guest."""
+    sw = os.path.join(work, "spawn")
+    os.makedirs(sw)
+    table, prof = 0x0050CD84, 0x00520000
+    data = []
+    for ident, (pid, obj) in {0: (0, 1), 1: (1, 5), 3: (3, -7), 4: (9, 5), 48: (0, 2)}.items():
+        data += [(table + 32 * ident + 0x14, struct.pack("<I", prof + 16 * ident)),
+                 (prof + 16 * ident, struct.pack("<h", pid)),
+                 (prof + 16 * ident + 8, struct.pack("<h", obj))]
+    elf = os.path.join(sw, "code.elf")
+    make_elf(elf, pools, [bytes([3, 0, 2, 0x41])] * 1585, data=data)
+    profiles = mod.actor_profiles(mod.Elf(elf))
+    check("actor_profiles: the entries with a profile pointer, its id and object",
+          profiles == {0: (0, 1), 1: (1, 5), 3: (3, -7), 4: (9, 5), 48: (0, 2)}, str(profiles))
+    check("spawnable: not Link (profile id 0), not a null profile",
+          mod.spawnable(profiles) == [1, 3, 4], str(mod.spawnable(profiles)))
+
+    play, top = 0x0871E840, 0x08000000 + 0x2034000
+
+    def actor(ident, pos, nxt):
+        a = bytearray(0x134)
+        struct.pack_into("<h", a, 0, ident)
+        struct.pack_into("<3f", a, 8, *pos)
+        struct.pack_into("<I", a, 0x130, nxt)
+        return bytes(a)
+    mem = bytearray(0x6000)
+    struct.pack_into("<I", mem, 0x208C + 0x10 + 8 * 4, play + 0x1000)    # type 4: Link
+    struct.pack_into("<I", mem, 0x208C + 0x10 + 8 * 6, play + 0x1200)    # type 6: id 1, then id 3
+    mem[0x1000:0x1134] = actor(0, (100.5, 20.0, -30.0), 0)
+    mem[0x1200:0x1334] = actor(1, (0.0, 0.0, 0.0), play + 0x1400)
+    mem[0x1400:0x1534] = actor(3, (0.0, 0.0, 0.0), 0)
+    mem[0x3A58] = 3
+    for k, o in enumerate((1, -7, 5)):
+        struct.pack_into("<h", mem, 0x3A5C + 0x80 * k, o)
+
+    def state(name, mem=mem, top_page=None, frame=1700):
+        blob = b"OOT3DSST" + struct.pack("<IIQ", 4, frame, 0x1234)
+        blob += struct.pack("<II", 1, 16) + struct.pack("<IIII", 0x08000000, 0x2034000, 1, 1)
+        blob += pages_rec(play, bytes(mem))
+        if top_page is not None:
+            blob += pages_rec(top_page, bytes([1]) * PAGE)
+        blob += struct.pack("<II", 0, 0)
+        d = os.path.join(sw, name)
+        os.makedirs(d)
+        with open(os.path.join(d, "guest.bin"), "wb") as f:
+            f.write(blob)
+        return d, blob
+    host, blob = state("host")
+    check("actor_list / actor_counts: every list, next at +0x130",
+          mod.actor_list(blob, play) == [(4, play + 0x1000, 0), (6, play + 0x1200, 1),
+                                         (6, play + 0x1400, 3)] and
+          mod.actor_counts(blob, play) == {0: 1, 1: 1, 3: 1})
+    check("link_position: the actor of id 0", mod.link_position(blob, play) == (100.5, 20.0, -30.0))
+    check("loaded_objects: the slots, a negative id by its absolute value",
+          mod.loaded_objects(blob, play) == {1, 5, 7}, str(mod.loaded_objects(blob, play)))
+    check("scratch_page: the highest all-zero page of the play's range",
+          mod.scratch_page(blob, play) == top - PAGE, hex(mod.scratch_page(blob, play) or 0))
+    _, blob2 = state("host2", top_page=top - PAGE)
+    check("scratch_page: a stored page is skipped", mod.scratch_page(blob2, play) == top - 2 * PAGE)
+    check("spawn_problem: none in a quiet host", mod.spawn_problem(blob, play) is None)
+    for what, at, want in (("guard", 0x5C01, "guard set"), ("count", 0x5C03, "pending")):
+        m = bytearray(mem)
+        m[at] = 1
+        _, b = state("p-" + what, mem=m)
+        check("spawn_problem: %s set" % what, mod.spawn_problem(b, play) == want,
+              str(mod.spawn_problem(b, play)))
+    m = bytearray(mem)
+    m[0x208C + 0x10 + 8 * 4:0x208C + 0x10 + 8 * 4 + 4] = bytes(4)
+    _, b = state("p-link", mem=m)
+    check("spawn_problem: no Link", mod.spawn_problem(b, play) == "no Link")
+
+    writes = mod.spawn_writes(blob, play, 19)
+    out = mod.patch_blob(blob, writes)
+    entry = struct.unpack("<hhhhhhhH", mod.peek_blob(out, top - PAGE, 16))
+    check("spawn_writes: the entry (id, Link + 80 in x, rotation 0, params 0), count 1, pointer",
+          entry == (19, 180, 20, -30, 0, 0, 0, 0) and mod.peek_blob(out, play + 0x5C03, 1) == b"\x01"
+          and struct.unpack("<I", mod.peek_blob(out, play + 0x5C10, 4))[0] == top - PAGE,
+          str(entry))
+    want = bytearray(mem)
+    want[0x5C03] = 1
+    want[0x5C10:0x5C14] = struct.pack("<I", top - PAGE)
+    check("spawn_writes: nothing else in the play state changes",
+          mod.peek_blob(out, play, 0x6000) == bytes(want))
+    check("spawn_writes: the page it used is new (a PAGES record of its own)",
+          mod.page_of(blob, top - PAGE)[0] is None and mod.page_of(out, top - PAGE)[0] is not None)
+
+    def end_of_from(b, count=0, extra=True):   # an end state: the count as the game left it
+        b = mod.patch_blob(b, [(play + 0x5C03, bytes([count]))])
+        if extra:
+            b = mod.patch_blob(b, [(play + 0x1600, actor(1, (0, 0, 0), play + 0x1200)),
+                                   (play + 0x208C + 0x10 + 8 * 6,
+                                    struct.pack("<I", play + 0x1600))])
+        return b
+    base_counts = mod.actor_counts(blob, play)
+    check("spawn_present: an actor more than the host's own is `yes`",
+          mod.spawn_present(base_counts, end_of_from(out), play, 1) == "yes")
+    check("spawn_present: count taken, no more actors is `gone`",
+          mod.spawn_present(base_counts, end_of_from(out, 0, False), play, 1) == "gone")
+    check("spawn_present: the count still set is `pending`, never `yes`",
+          mod.spawn_present(base_counts, end_of_from(out, 1), play, 1) == "pending")
+
+    cv = mod.cover
+    check("cover: the first hosts, then the biggest gain, ties the smaller key",
+          cv({1, 2, 3, 4, 5, 9, 8}, {-1: {1, 2}, 5: {2, 3}, 6: {3, 4, 5}, 7: {9}}, [-1]) ==
+          [-1, 6, 7] and cv({1}, {5: {1}, 3: {1}}) == [3] and cv({1}, {5: {2}}) == [])
+
+    # --- spawn_one / host_pass with a fake guest: the state it is handed holds the entry, the
+    # frames and the saved frame follow the state's own frame ---
+    calls, mode = [], ["ok"]
+
+    def fake(build, rom, seconds, log, *opts, script=None):
+        with open(os.path.join(opts[opts.index("--state-load") + 1], "guest.bin"), "rb") as f:
+            b = f.read()
+        i = opts.index("--state-save-at")
+        calls.append((int(opts[opts.index("--frames") + 1]), int(opts[i + 1]), b))
+        with open(log, "w") as f:
+            f.write("guest: END after %s frames\n" % opts[opts.index("--frames") + 1])
+        if mode[0] == "ok" and mod.peek_blob(b, play + 0x5C03, 1) == b"\x01":
+            b = end_of_from(b)
+        os.makedirs(opts[i + 2])
+        with open(os.path.join(opts[i + 2], "guest.bin"), "wb") as f:
+            f.write(b)
+        return 4
+    real = mod.guest
+    mod.guest = fake
+    try:
+        rw = os.path.join(sw, "w")
+        os.makedirs(rw)
+        host_t, meta = (host, None, base_counts), {"input": "docs/input/load-file1.input"}
+        r = mod.spawn_one("/nonexistent", "rom", rw, host_t, play, 19, 1, 250, meta, "i019")
+        check("spawn_one: the guest is handed the entry; frames from the state's frame",
+              r == ("END", "-", "yes") and calls[0][:2] == (1950, 1949) and
+              mod.peek_blob(calls[0][2], top - PAGE, 2) == struct.pack("<h", 19),
+              str((r, calls[0][:2])))
+        with open(os.path.join(host, "guest.bin"), "rb") as f:
+            same = f.read() == blob
+        check("spawn_one: the host's own state is not written, its run dir removed",
+              same and not os.path.exists(os.path.join(rw, "spawn", "i019")))
+        mode[0] = "never"
+        r = mod.spawn_one("/nonexistent", "rom", rw, host_t, play, 19, 1, 250, meta, "i019")
+        check("spawn_one: a spawn the game never took reads `pending`, with a guest END",
+              r == ("END", "-", "pending"), str(r))
+        mode[0] = "ok"
+        # host_pass: the end state's objects, cached; a cache of another frames count is dropped
+        shutil.copytree(host, os.path.join(rw, "base.state"))
+        table_ = mod.entrance_table(mod.Elf(elf))
+        meta = {"input": "docs/input/load-file1.input", "frame": "1700", "table": table_,
+                "setup": 0}
+        n = len(calls)
+        rows = mod.host_pass("/nonexistent", "rom", rw, play, [4, 7], 300, meta, 2)
+        check("host_pass: scene, guest, objects, problem per entrance",
+              rows == {4: ("3", "END", {1, 5, 7}, "-"), 7: ("3", "END", {1, 5, 7}, "-")}, str(rows))
+        check("host_pass: runs 300 frames from the state's frame",
+              len(calls) - n == 2 and all(c[:2] == (2000, 1999) for c in calls[n:]),
+              str([c[:2] for c in calls[n:]]))
+        n = len(calls)
+        rows2 = mod.host_pass("/nonexistent", "rom", rw, play, [4, 7, 9], 300, meta, 2)
+        check("host_pass: a cached entrance is not run again, a new one is",
+              len(calls) - n == 1 and set(rows2) == {4, 7, 9}, str(len(calls) - n))
+        n = len(calls)
+        mod.host_pass("/nonexistent", "rom", rw, play, [4], 120, meta, 2)
+        check("host_pass: a cache of other frames is discarded", len(calls) - n == 1)
+    finally:
+        mod.guest = real
+
+    # --- spawn-report ---
+    rr = os.path.join(sw, "rep")
+    os.makedirs(rr)
+    with open(os.path.join(rr, "spawn.tsv"), "w") as f:
+        f.write("1\tbase\tEND\tEND\tyes\t5\n"
+                "2\t4\tguest: STOP data abort at pc 0x00461794 (guest code), address 0x8 frame 1"
+                "\tEND\tgone\t5\n"
+                "3\t4\tguest: STOP data abort at pc 0x00461794 (guest code), address 0x10 frame 9"
+                "\t-\t-\t5\n"
+                "4\t7\tEND\tpica: STOP LIGHT0_XY frame 40\tyes\t5\n"
+                "5\tnohost\t-\t-\t-\t9\n"
+                "6\t7\tEND\tEND\tpending\t5\n")
+    code, o, err = tool("spawn-report", rr)
+    lines = o.splitlines()
+    check("spawn-report: aborts grouped by pc with their ids, then the pica STOP",
+          lines[:2] == ["guest\tabort pc 0x00461794\t2\t2 3", "pica\tpica: STOP LIGHT0_XY\t1\t4"], o + err)
+    check("spawn-report: nohost, the counts, the summary",
+          "nohost\t1\t5" in lines and "guest\tEND 3 stop 2" in lines and
+          "present\t- 1 gone 1 pending 1 yes 2" in lines and
+          lines[-1] == "summary ids 6 hosted 5 nohost 1", o + err)
+
+
 def main():
     work = sys.argv[1]
     shutil.rmtree(work, ignore_errors=True)
@@ -716,6 +913,7 @@ def main():
 
     cutscene_checks(work, mod, st, play, heap, pools, blob_of)
     random_checks(work, mod, elf, play, heap)
+    spawn_checks(work, mod, pools)
 
     for f in fails:
         print("FAIL: " + f)
