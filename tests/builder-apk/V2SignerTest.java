@@ -63,6 +63,14 @@ final class V2SignerTest {
                 ApkException.class, "end record", () -> badEnd.finish(central, eocd(9, central.length)));
         refuses("an end record with another central directory size is refused",
                 ApkException.class, "end record", () -> badEnd.finish(central, eocd(10, central.length + 1)));
+        final byte[] comment = eocd(10, central.length);
+        comment[20] = 1;
+        refuses("an end record that announces a comment is refused",
+                ApkException.class, "end record", () -> badEnd.finish(central, comment));
+        final byte[] noSig = eocd(10, central.length);
+        noSig[0] = 0;
+        refuses("an end record without its signature is refused",
+                ApkException.class, "end record", () -> badEnd.finish(central, noSig));
 
         final ByteArrayOutputStream ok = new ByteArrayOutputStream();
         final V2Signer.Section1 good = s.begin(ok, 10);
