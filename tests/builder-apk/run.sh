@@ -67,6 +67,28 @@ else
   echo "FAIL: V2SignerTest:"; sed 's/^/      /' "$W/t.txt" | tail -n 12; fail=1
 fi
 
+# (2b) The player's key (PlayerKey, item 155 step 3): made on the first build, the same on the
+# second, refused when damaged; the file it keeps is the PC builder's format: keys.py loads it and
+# signs with it, byte-identical to the core's signature, and apksigner verifies both.
+rm -rf "$W/pk"; mkdir -p "$W/pk"
+if $J dev.oot3dnative.builder.PlayerKeyTest "$W/pk" "$W/key-a" "$W/key-b" >"$W/t.txt" 2>&1 &&
+   [ "$(tail -n 1 "$W/t.txt")" = "PASS playerkey" ]; then
+  echo "ok:   PlayerKeyTest: $(grep -c '^ok:' "$W/t.txt") checks (made once and reused, the certificate, the PC builder's file, damaged files refused and kept, a race)"
+  if $J dev.oot3dnative.builder.SignZip "$W/zips/multi.zip" "$W/pk/signing-key.pem" "$W/pk-java.apk" >"$W/sign.txt" 2>&1 &&
+     python3 tests/builder-apk/pyref.py sign "$W/zips/multi.zip" "$W/pk" "$W/pk-py.apk" >>"$W/sign.txt" 2>&1; then
+    verify "signed with the key PlayerKey made" "$W/pk-java.apk"
+    if cmp -s "$W/pk-java.apk" "$W/pk-py.apk"; then
+      echo "ok:   keys.py loads the key PlayerKey made and signs byte-identically with it"
+    else
+      echo "FAIL: keys.py's signature with PlayerKey's key differs from the core's"; fail=1
+    fi
+  else
+    echo "FAIL: signing with the key PlayerKey made:"; sed 's/^/      /' "$W/sign.txt" | tail -n 8; fail=1
+  fi
+else
+  echo "FAIL: PlayerKeyTest:"; sed 's/^/      /' "$W/t.txt" | tail -n 12; fail=1
+fi
+
 # (3) The game APK (GameApk): from the synthetic template (deflated and stored entries, a 1.5 MiB
 # .so), the same template written with data descriptors, and the signed release shell, each with
 # and without the dump's icon: the APK verifies, its romfs.bin is STORED, 4-byte aligned and the
