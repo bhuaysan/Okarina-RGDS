@@ -6,6 +6,8 @@ package dev.oot3dnative.builder;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -106,6 +108,29 @@ final class GameApkTest {
         final long fits = 0xffffffffL - (g.size() - romfs.length) + 10;
         refuses("an APK whose signed length would need Zip64 is refused at plan", "scheme v2 cannot hold",
                 () -> GameApk.plan(template, settings, elf, new Mem(romfs, fits), 0, null, signer));
+
+        // Damaged templates, made from template.apk (no comment: its end record is the last 22
+        // bytes; its first central directory entry is its first local entry, at offset 0).
+        final ByteBuffer z = ByteBuffer.wrap(template).order(ByteOrder.LITTLE_ENDIAN);
+        final int eocd = template.length - 22, cd = z.getInt(eocd + 16);
+        final byte[] encrypted = template.clone();
+        encrypted[cd + 8] |= 1;
+        refuses("a template entry with the encrypted flag is refused", "is encrypted",
+                () -> GameApk.plan(encrypted, settings, elf, new Mem(romfs, romfs.length), 0, null, signer));
+        final byte[] cut = template.clone();
+        ByteBuffer.wrap(cut).order(ByteOrder.LITTLE_ENDIAN).putInt(cd + 20, 0x7fff0000);
+        refuses("a template entry whose data runs past the central directory is refused", "is cut short",
+                () -> GameApk.plan(cut, settings, elf, new Mem(romfs, romfs.length), 0, null, signer));
+        final byte[] gap = new byte[template.length + 4];
+        System.arraycopy(template, 0, gap, 0, eocd);
+        System.arraycopy(template, eocd, gap, eocd + 4, 22);
+        refuses("a template with bytes between its central directory and end record is refused",
+                "does not end at its end record",
+                () -> GameApk.plan(gap, settings, elf, new Mem(romfs, romfs.length), 0, null, signer));
+        final byte[] noLocal = template.clone();
+        ByteBuffer.wrap(noLocal).order(ByteOrder.LITTLE_ENDIAN).putInt(cd + 42, 1);
+        refuses("a template entry whose local header offset holds no local header is refused", "no local header",
+                () -> GameApk.plan(noLocal, settings, elf, new Mem(romfs, romfs.length), 0, null, signer));
 
         if (failed) System.exit(1);
         System.out.println("PASS gameapk");
