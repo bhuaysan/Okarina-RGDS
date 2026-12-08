@@ -135,10 +135,19 @@ chosen greedily over a guest-only pass of every entrance of scenes 0-100 (300 fr
 <work>/spawn/hosts.tsv), each repeated with recording (<work>/spawn/h<e>/ end state and renderer.bin)
 and kept only when guest and pica end END and the end state can take an entry. Each spawn runs
 --frames K (default 300) from the host's end state, recorded and replayed against its renderer.bin.
-Rows (<work>/spawn.tsv): id, host (entrance | base | nohost), guest, pica, present (yes: actors of
-the id outnumber the host's own at the end; gone: none more - died or the spawn returned null, which
-cannot be told apart; pending: the count was never taken, tried on up to three hosts; -: no end
-state), object. `spawn-report` groups the guest aborts by pc.
+Rows (<work>/spawn.tsv): id, host (entrance | base | o<object> | nohost), guest, pica, present (yes:
+actors of the id outnumber the host's own at the end; gone: none more - died or the spawn returned
+null, which cannot be told apart; pending: the count was never taken, tried on up to three hosts; -:
+no end state), object, class. An id no host room holds goes the object route (item 154; the
+ASSUMPTION at OBJECT_SLOT_COUNT): its object put into the base's next slot as the room load's
+object-list handler does, the base run --host-frames recorded and replayed (<work>/spawn/o<obj>/),
+kept when both sides end END and the slot reads loaded; its class `objlist:<n> placed:<m>` counts
+the (file, setup) object lists naming the object and the actor lists placing the id in the RomFS's
+scene and room files (places; the ASSUMPTION at ACTOR_CMD); a refused route leaves `nohost:<why>`.
+A data abort's class is SPAWN_VERDICTS' (`open` for a pc not there), then ` retry:` with the guest
+result of up to three spawns in the same host with the params the game's lists give the id (the
+most frequent first). `spawn-report` groups the guest aborts by pc with their class (the table's
+as it is now, else the row's) and lists the object route's ids.
 Round 260: from the 100 % base (adult, day), 62 hosts (base and 61 entrances), 426 ids: 378 hosted
 (base 112), 48 `nohost` (ids 18 29 36 41 51 53 56 66 74 79 90 91 114 124 125 130 153 154 164 165 166
 171 182 198 222 223 224 225 237 238 241 256 299 300 309 310 317 318 351 352 364 369 372 374 386 397
@@ -149,6 +158,13 @@ classified: 0x00000000 179 (e309); 0x0011a3bc 233 (e1040); 0x0016bf0c 103 (e9); 
 (base); 0x001a2514 226 (e358); 0x0020a79c 162 (e770); 0x002478f8 105 (e358); 0x0024a0a0 163
 (e754); 0x0029293c 367 (base); 0x002a40c4 350 (e1052); 0x002a5b0c 59 (base); 0x0031cbd8 186
 (e766); 0x00358f04 403 (base); 0x003e70d4 446 (base).
+Round 261 (item 154), the same base and hosts: every id hosted (the 48 by the object route, 43
+objects; 6 of them in no object list: ids 79 124 125 130 238 309), guest END 408 / 18 data aborts,
+pica END 417 / one STOP, present yes 313, gone 95. The aborts by SPAWN_VERDICTS: own:parent 103 162
+163 171 186 226 350 367; own:params 53 105 179 233 (each retry with the game's params END); own:paths
+59 (retry END); own:child 341; own:object 403; own:target 446; own:setup 369; open:unspawned 130.
+Open: id 310 by the object route (object 293) ends `pica: STOP FACECULLING_CONFIG (0x040)` - a
+culling mode the renderer does not take, a port gap left for a renderer round.
 Nothing here writes outside <work>; the ROM range is ROM (as tools/state-same.sh) and the
 binaries BUILD (default build).
 """
@@ -1167,6 +1183,51 @@ SPAWN_DX = 80.0                     # the spawn's place: Link's position plus th
 REC_RANGE = 1                       # docs/savestate.md, guest.bin's record of one memory range
 BASE_HOST = -1                      # the base state as a host (no stage 1 of its own)
 SPAWN_TRIES = 3                     # hosts tried for an id whose spawn never happened
+# The aborts of a params-0 spawn in a host room (item 154), each the game's own read: (pc, id) ->
+# its class, from code.elf with llvm-objdump (addresses only). A child spawn is 0x0036AA20: it
+# calls 0x003738D0 and links parent + 0x128 = child, child + 0x124 = parent (0x0036AA6C-0x0036AA70),
+# so a child the game spawns always has a parent; the ids below marked parent are in no scene's or
+# room's actor list (places) and spawned only by the child sites named.
+# - own:parent - the update or draw reads the parent at +0x124 unchecked: 103 (0x0016BEFC; child
+#   site 0x0027CE6C), 162 (0x0020A744; 0x001A6C24), 163 (0x0024A09C; 0x003ADACC, 0x003ADB44), 186
+#   (0x0031CB38; 0x001A92BC, 0x001A9534, 0x001A962C, 0x00395DF0), 226 (0x001A250C; 0x0028C418), 350
+#   (0x002A3FE0; 0x0017C258), 367 (0x002928E4; 0x0020B61C), 171 (0x003AB14C; 0x001B0290,
+#   0x001B04A4; hosted by the object route).
+# - own:target - 446: its first action 0x001810B4 keeps the first actor of id 331 in the list at
+#   P + 0x20BC at +0x1B8 (0 when there is none) and sets 0x003E7098, which reads +0x1B8 unchecked
+#   (0x003E70D0); spawned only as a child by 0x00180F2C.
+# - own:child - 341: the init spawns a child of id 10 (0x0020EED0) and keeps it at +0x1A8 unchecked
+#   (0x0020EED8; read at 0x00179648); that spawn returns null in a room without id 10's object; the
+#   game places 341 (params 0) only in rooms 1-6 of takaraya; with that object put in the base by
+#   the object route the spawn ends END, present.
+# - own:object - 403: the init looks up the object an s16 table (0x004D9AFA) names for its params
+#   (0x0022DE7C-0x0022DE94) and uses the slot unchecked (0x0022DEC8, read at 0x00358F04); spawned by
+#   0x0011D630, 0x0011D8BC, 0x0011DA20, 0x001C81EC; with that object put in the base by the object
+#   route the spawn ends END.
+# - own:paths - 59: with params 0, 4 or 5 the update indexes the scene's command-13 list (the
+#   pointer P + 0x5C20 its handler 0x002985F0 sets, 0 in a scene without one) unchecked
+#   (0x002A5AC8-0x002A5B0C); every one of the game's 20 placements with those params is in a room
+#   whose scene header (same setup) has command 13; the retry with its placed params ends END.
+# - own:params - placed by the game only with other params, the retry with them ends END: 105,
+#   179 (a call through a null pointer), 233 (the update reads its child's params at +0x128
+#   unchecked, 0x0011A3B0; the init spawns the children by params, 0x001D1158, 0x001D119C), 53
+#   (placed only with 0xFFFF; object route).
+# - own:setup - 369: the init reads the pointer at 0x0050BB50 unchecked (0x0018CD74, 0x0018CE18 ->
+#   0x003480BC); the game places it (params 0) only in cutscene setup 7 of spot00 and spot99, and
+#   the game's own load of scene 81 in that setup (`run --cutscene 3 --only 81`) ends END.
+# - open:unspawned - 130: the init 0x001BF12C -> 0x00372F38 -> 0x00358EF8 reads an object slot
+#   unchecked, as 403's; no scene or room list places 130 and no spawn site with a constant id
+#   names it (a computed id is not ruled out), so no params or object of the game's is known.
+SPAWN_VERDICTS = {
+    (0x0016BF0C, 103): "own:parent", (0x0020A79C, 162): "own:parent",
+    (0x0024A0A0, 163): "own:parent", (0x0031CBD8, 186): "own:parent",
+    (0x001A2514, 226): "own:parent", (0x002A40C4, 350): "own:parent",
+    (0x0029293C, 367): "own:parent", (0x003E70D4, 446): "own:target",
+    (0x00179658, 341): "own:child", (0x00358F04, 403): "own:object",
+    (0x002A5B0C, 59): "own:paths", (0x002478F8, 105): "own:params",
+    (0x00000000, 179): "own:params", (0x0011A3BC, 233): "own:params",
+    (0x003AB160, 171): "own:parent", (0x0024E2CC, 53): "own:params",
+    (0x003480BC, 369): "own:setup", (0x00358F04, 130): "open:unspawned"}
 ABORT_PC = re.compile(r"at pc (0x[0-9a-fA-F]+)")
 
 
@@ -1253,16 +1314,148 @@ def spawn_problem(blob, play):
     return None
 
 
-def spawn_writes(blob, play, ident):
-    """The (address, bytes) that make the game spawn actor `ident` with params 0 at Link's place
-    plus SPAWN_DX in x on its next update: the entry in the scratch page, the count 1, the list
-    pointer. Positions are s16."""
+def spawn_writes(blob, play, ident, params=0):
+    """The (address, bytes) that make the game spawn actor `ident` with `params` (default 0) at
+    Link's place plus SPAWN_DX in x on its next update: the entry in the scratch page, the count 1,
+    the list pointer. Positions are s16."""
     x, y, z = link_position(blob, play)
     s16 = lambda v: max(-32768, min(32767, int(v)))
     scratch = scratch_page(blob, play)
     return [(scratch, struct.pack("<hhhhhhhH", ident, s16(x + SPAWN_DX), s16(y), s16(z),
-                                  0, 0, 0, 0)),
+                                  0, 0, 0, params)),
             (play + SPAWN_COUNT, bytes([1])), (play + SPAWN_LIST, struct.pack("<I", scratch))]
+
+
+# The scene and room files' own actor and object lists (item 154), read from the RomFS at run time
+# (offsets and types only):
+# ASSUMPTION: header command 1 (handler 0x0023447C) is the actor list - count the command's byte 1,
+# entries at 0x10 + its u32, 16 bytes each (the spawn entry above, params the u16 at +14), stored
+# as the pending pair P + 0x5C03 / P + 0x5C10 the room load spawns; command 11 (handler
+# 0x003A7558) is the object list - count byte 1, s16 object ids at 0x10 + its u32, each put into
+# the next object slot (0x003A75B4, 0x003A76B4); both read the same way in every header the
+# ALT_CMD list names (a room file `<scene>_<n>_info.zsi` has its own); flips if a scene the sweep
+# loads holds an actor or object no list names.
+ACTOR_CMD, OBJECT_CMD, ACTOR_ENTRY, ENTRY_PARAMS = 1, 11, 16, 14
+SCENE_DIR = "/scene/"
+
+
+def zsi_headers(d):
+    """[(setup, offset)] of a scene or room file's headers: the main one (setup 0) at ZSI_BASE,
+    then each alternate header its ALT_CMD list names (the list's end as in cutscene_setups)."""
+    u32 = lambda o: struct.unpack_from("<I", d, o)[0]
+
+    def header_before(o, limit):
+        while o + 8 <= limit:
+            if d[o] == ALT_CMD:
+                return False
+            if d[o] == CMD_END:
+                return True
+            o += 8
+        return False
+    out, at, lst = [(0, ZSI_BASE)], ZSI_BASE, None
+    while at + 8 <= len(d) and d[at] != CMD_END:
+        if d[at] == ALT_CMD:
+            lst = ZSI_BASE + u32(at + 4)
+            break
+        at += 8
+    for k in range(1, CUTSCENE_BASE + 16) if lst is not None else ():
+        o = lst + 4 * (k - 1)
+        if o + 4 > len(d):
+            break
+        v = u32(o)
+        if v == 0:
+            continue
+        if v % 4 or not header_before(ZSI_BASE + v, lst):
+            break
+        out.append((k, ZSI_BASE + v))
+    return out
+
+
+def zsi_lists(d):
+    """([(setup, actor id, params)], [(setup, object id)]) of every header of a file (a list
+    that runs past the file is cut there)."""
+    actors, objects = [], []
+    for k, at in zsi_headers(d):
+        while at + 8 <= len(d) and d[at] != CMD_END:
+            code, n, off = d[at], d[at + 1], ZSI_BASE + struct.unpack_from("<I", d, at + 4)[0]
+            if code == ACTOR_CMD:
+                for j in range(n):
+                    e = off + ACTOR_ENTRY * j
+                    if e + ACTOR_ENTRY <= len(d):
+                        actors.append((k, struct.unpack_from("<h", d, e)[0],
+                                       struct.unpack_from("<H", d, e + ENTRY_PARAMS)[0]))
+            elif code == OBJECT_CMD:
+                for j in range(n):
+                    if off + 2 * j + 2 <= len(d):
+                        objects.append((k, abs(struct.unpack_from("<h", d, off + 2 * j)[0])))
+            at += 8
+    return actors, objects
+
+
+def places(files):
+    """files: [(name, bytes)] -> ({actor id: [(name, setup, params)]}, {object id: [(name,
+    setup)]}) over every header of every file."""
+    actors, objects = {}, {}
+    for name, d in files:
+        a, o = zsi_lists(d)
+        for k, i, p in a:
+            actors.setdefault(i, []).append((name, k, p))
+        for k, i in o:
+            objects.setdefault(i, []).append((name, k))
+    return actors, objects
+
+
+def scene_zsi(rom):
+    """[(name, bytes)] of the RomFS's scene and room files (SCENE_DIR*.zsi, name without the dir
+    and `_info.zsi`), the RomFS walked as romfs_reader does."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "material_sweep", os.path.join(ROOT, "tools/material-sweep.py"))
+    ms = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ms)
+    files, rd = ms.romfs_files(rom)
+    return [(p[len(SCENE_DIR):].replace("_info.zsi", "").replace(".zsi", ""), rd(o, n))
+            for p, o, n in sorted(files) if p.startswith(SCENE_DIR) and p.endswith(".zsi")]
+
+
+def retry_params(placed, tried=0, most=3):
+    """Up to `most` params the game's own lists give an actor ([(name, setup, params)]), the most
+    frequent first (ties: the smaller value), never `tried`."""
+    n = {}
+    for _, _, p in placed:
+        if p != tried:
+            n[p] = n.get(p, 0) + 1
+    return sorted(n, key=lambda p: (-n[p], p))[:most]
+
+
+# The object route for an id no host room holds (item 154): the state the room load's object-list
+# handler leaves for a new object, written into the base, and the game loads it.
+# ASSUMPTION: 0x003A76B4-0x003A7700 put a list's object into the slot at the count: the s16
+# -object at slot + 0 (P + 0x3A5C + 0x80 * k; negative: not yet loaded), 0 at slot + 4 (the
+# buffer, after 0x0034FC6C frees the old one) and slot + 0xC, the count P + 0x3A58 + 1; the
+# game's object update loads it and makes the id positive (a run of the 100 % base with object 12
+# so read back the slot loaded, buffer and size set, and actor 18 spawned present); the play state
+# has 19 slots (the bound `cmp r0, #19` of 0x0022DEA0 after the slot lookup 0x00363C10); flips if
+# a slot so written stays negative in a quiet host.
+OBJECT_SLOT_COUNT = 19
+
+
+def object_writes(blob, play, obj):
+    """The (address, bytes) that put `obj` into the next object slot as the room load does, or
+    None when the slots are full or it is there already."""
+    n = peek_blob(blob, play + OBJECTS, 1)[0]
+    if n >= OBJECT_SLOT_COUNT or obj in loaded_objects(blob, play):
+        return None
+    slot = play + OBJECT_SLOTS + OBJECT_STRIDE * n
+    return [(slot, struct.pack("<h", -obj)), (slot + 4, bytes(4)), (slot + 0xC, bytes(4)),
+            (play + OBJECTS, bytes([n + 1]))]
+
+
+def object_loaded(blob, play, obj):
+    """True when a slot holds `obj` with a positive id (loaded)."""
+    n = min(peek_blob(blob, play + OBJECTS, 1)[0], OBJECT_MAX)
+    return any(struct.unpack("<h", peek_blob(blob, play + OBJECT_SLOTS + OBJECT_STRIDE * k, 2))[0]
+               == obj for k in range(n))
 
 
 def spawn_present(host_counts, blob, play, profile_id):
@@ -1379,18 +1572,28 @@ def host_pass(build, rom, work, play, entrances, frames, meta, jobs):
     return {e: rows[e] for e in entrances}
 
 
-def host_stage(build, rom, work, play, entrance, frames, meta):
+def host_stage(build, rom, work, play, entrance, frames, meta, obj=None):
     """Stage 1 of a host: the base changed to `entrance`, `frames` frames, recorded and replayed
     (when the base has a renderer.bin), end state and renderer.bin kept under <work>/spawn/h<e>/.
+    With `obj` (entrance ignored) the base itself with the object put into its next slot
+    (object_writes), under <work>/spawn/o<obj>/, kept only when the end state holds it loaded.
     A finished one is reused. (end state dir, renderer.bin or None) when both sides end END and
     the end state can take a spawn, else (None, reason)."""
-    d = os.path.join(work, "spawn", "h%04d" % entrance)
+    d = os.path.join(work, "spawn", "h%04d" % entrance if obj is None else "o%04d" % obj)
     done = os.path.join(d, "stage1.tsv")
     if not os.path.isfile(done):
         shutil.rmtree(d, ignore_errors=True)
         os.makedirs(d)
-        patch_state(os.path.join(work, "base.state"), os.path.join(d, "start.state"), play,
-                    entrance)
+        if obj is None:
+            patch_state(os.path.join(work, "base.state"), os.path.join(d, "start.state"), play,
+                        entrance)
+        else:
+            src = load_state(os.path.join(work, "base.state"))
+            writes = object_writes(src, play, obj)
+            if writes is None:
+                die("object %d: the base's slots are full or hold it" % obj)
+            copy_state(os.path.join(work, "base.state"), os.path.join(d, "start.state"))
+            write_state(os.path.join(d, "start.state"), patch_blob(src, writes))
         pica = meta["pica"] == "ok"
         g, p = spawn_run(build, rom, d, os.path.join(d, "start.state"), frames, meta["input"],
                          os.path.join(work, "renderer.bin") if pica else None,
@@ -1401,7 +1604,10 @@ def host_stage(build, rom, work, play, entrance, frames, meta):
         elif not os.path.isfile(os.path.join(d, "end.state", "guest.bin")):
             why = "stage 1: no end state"
         else:
-            why = spawn_problem(load_state(os.path.join(d, "end.state")), play) or "ok"
+            end = load_state(os.path.join(d, "end.state"))
+            why = spawn_problem(end, play) or "ok"
+            if why == "ok" and obj is not None and not object_loaded(end, play, obj):
+                why = "stage 1: object %d not loaded" % obj
         with open(done, "w") as f:
             f.write("%s\n" % why)
     with open(done) as f:
@@ -1412,9 +1618,9 @@ def host_stage(build, rom, work, play, entrance, frames, meta):
                                           if meta["pica"] == "ok" else None)
 
 
-def spawn_one(build, rom, work, host, play, ident, profile, frames, meta, tag):
-    """One spawn: host = (state dir, renderer.bin or None, counts); the row's (guest, pica, present).
-    The run's files under <work>/spawn/<tag>/, removed once read."""
+def spawn_one(build, rom, work, host, play, ident, profile, frames, meta, tag, params=0):
+    """One spawn (with `params`): host = (state dir, renderer.bin or None, counts); the row's
+    (guest, pica, present). The run's files under <work>/spawn/<tag>/, removed once read."""
     d = os.path.join(work, "spawn", tag)
     shutil.rmtree(d, ignore_errors=True)
     os.makedirs(d)
@@ -1422,7 +1628,7 @@ def spawn_one(build, rom, work, host, play, ident, profile, frames, meta, tag):
     try:
         src = load_state(host[0])
         copy_state(host[0], state)
-        write_state(state, patch_blob(src, spawn_writes(src, play, ident)))
+        write_state(state, patch_blob(src, spawn_writes(src, play, ident, params)))
         g, p = spawn_run(build, rom, d, state, frames, meta["input"], host[1])
         present = "-"
         if os.path.isfile(os.path.join(d, "end.state", "guest.bin")):
@@ -1493,18 +1699,48 @@ def cmd_spawn(work, frames, only, jobs, entrances, hframes):
                     blob = load_state(r[0])
                     known[h] = (r[0], r[1], actor_counts(blob, play))
                     offers[h] = {i for i in ids if objects[i] in loaded_objects(blob, play)}
+    placed, listed = places(scene_zsi(rom))
+    # the object route (object_writes) for the ids no host room holds: one host per object
+    lone = sorted({objects[i] for i in ids if not any(i in offers[h] for h in chosen)})
+    if lone:
+        print("scene-sweep: object route, %d objects" % len(lone), file=sys.stderr)
+    refused = {}
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        for o, r in zip(lone, pool.map(lambda o: host_stage(build, rom, work, play, BASE_HOST,
+                                                            hframes, meta, o), lone)):
+            if r[0] is None:
+                refused[o] = r[1]
+            else:
+                known["o%d" % o] = (r[0], r[1], actor_counts(load_state(r[0]), play))
     out = os.path.join(work, "spawn.tsv")
 
     def unit(i):
         hs = [h for h in chosen if i in offers[h]]
+        lists = "objlist:%d placed:%d" % (len(set(listed.get(objects[i], []))),
+                                         len(placed.get(i, [])))
         if not hs:
-            return (str(i), "nohost", "-", "-", "-", str(objects[i]))
+            if objects[i] in refused:
+                return (str(i), "nohost", "-", "-", "-", str(objects[i]),
+                        "nohost:%s %s" % (refused[objects[i]].replace(" ", "_"), lists))
+            hs, cls = ["o%d" % objects[i]], lists
+        else:
+            cls = "-"
         for h in hs[:SPAWN_TRIES]:
             g, p, present = spawn_one(build, rom, work, known[h], play, i, profiles[i][0], frames,
                                       meta, "i%03d" % i)
             if present != "pending":
                 break
-        return (str(i), "base" if h == BASE_HOST else str(h), g, p, present, str(objects[i]))
+        m = ABORT_PC.search(g)
+        if m:   # the game's own params for it, from the scene and room files
+            tries = []
+            for v in retry_params(placed.get(i, [])):
+                rg = spawn_one(build, rom, work, known[h], play, i, profiles[i][0], frames, meta,
+                               "i%03d" % i, v)[0]
+                rm = ABORT_PC.search(rg)
+                tries.append("0x%04x=%s" % (v, rm.group(1) if rm else short_stop(rg)))
+            cls = SPAWN_VERDICTS.get((int(m.group(1), 16), i), "open") + \
+                (" retry:" + ",".join(tries) if tries else "")
+        return (str(i), "base" if h == BASE_HOST else str(h), g, p, present, str(objects[i]), cls)
     with open(out + ".part", "w") as part:
         def row(i):
             r = unit(i)
@@ -1520,6 +1756,11 @@ def cmd_spawn(work, frames, only, jobs, entrances, hframes):
     cmd_spawn_report(work)
 
 
+def short_stop(line):
+    """A guest result in one word: END, or the STOP line's first words without spaces."""
+    return line if line == "END" else "_".join(strip_frame(line).split()[1:4])
+
+
 def cmd_spawn_report(work):
     """The summary of <work>/spawn.tsv: each distinct guest STOP / abort (a data abort by its pc)
     and pica STOP with its ids, the ids no host room holds, the counts per column."""
@@ -1527,7 +1768,7 @@ def cmd_spawn_report(work):
     with open(os.path.join(work, "spawn.tsv")) as f:
         for line in f:
             rows.append(line.rstrip("\n").split("\t"))
-    groups, count = {}, {}
+    groups, count, classes, routed = {}, {}, {}, []
     for r in rows:
         ident, host, g, p, present = r[:5]
         if host == "nohost":
@@ -1537,12 +1778,22 @@ def cmd_spawn_report(work):
             else ("pica", strip_frame(p)) if p not in ("END", "-") else None
         if key:
             groups.setdefault(key, []).append(ident)
+            if key[0] == "guest":
+                # the table's verdict as it is now (a spawn.tsv may predate it), else the row's
+                classes.setdefault(key, set()).add(
+                    SPAWN_VERDICTS.get((int(m.group(1), 16), int(ident)))
+                    if m and (int(m.group(1), 16), int(ident)) in SPAWN_VERDICTS
+                    else r[6].split(" ")[0] if len(r) > 6 else "-")
+        if host.startswith("o"):
+            routed.append(ident)
         for k, v in (("guest", "END" if g == "END" else "stop"),
                      ("pica", p if p in ("END", "-") else "stop"), ("present", present)):
             count.setdefault(k, {})
             count[k][v] = count[k].get(v, 0) + 1
     for (side, line), ids in sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0])):
-        print("%s\t%s\t%d\t%s" % (side, line, len(ids), " ".join(ids)))
+        print("%s\t%s\t%d\t%s" % (side, line, len(ids), " ".join(ids)) +
+              ("\t" + " ".join(sorted(classes[(side, line)])) if side == "guest" else ""))
+    print("object route\t%d\t%s" % (len(routed), " ".join(routed)))
     nohost = [r[0] for r in rows if r[1] == "nohost"]
     print("nohost\t%d\t%s" % (len(nohost), " ".join(nohost)))
     for k in ("guest", "pica", "present"):

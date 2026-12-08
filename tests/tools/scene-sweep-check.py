@@ -33,6 +33,12 @@ in x, params 0), the count 1 and the list pointer and changes nothing else; `spa
 `pending` when the count is still set, `yes` only when the actors of the id outnumber the host's
 own; `cover` picks the hosts greedily; `spawn_one` / `host_pass` hand the guest the patched state
 (frames from the state's own frame) and cache the host pass; `spawn-report` groups aborts by pc.
+Item 154: `zsi_headers` / `zsi_lists` / `places` read a synthetic file's actor (params at +14) and
+object lists in its main and alternate headers; `retry_params` takes the most frequent other
+params; `spawn_writes` puts params at +14; `object_writes` puts -object into the slot at the count
+and nothing else, none when 19 slots are full or the object is there; `host_stage(obj)` hands the
+guest that state and keeps it only when the slot reads loaded; `spawn-report` prints the abort
+group's class (SPAWN_VERDICTS' over the row's) and the object route's ids.
 SCENE_SWEEP names the tool (default tools/scene-sweep.py), for the revert experiments.
 Last line: `SCENE SWEEP CHECK: PASS <n> cases` or FAIL.
 """
@@ -548,6 +554,87 @@ def spawn_checks(work, mod, pools):
     finally:
         mod.guest = real
 
+    # --- item 154: the game's own lists, the params retry, the object route ---
+    def cmdfile(headers, lists):
+        """A file: headers {offset: [(code, n, u32)]} (offsets from 0x10), lists {offset: bytes}."""
+        d = bytearray(0x400)
+        for off, cmds in headers.items():
+            for i, (code, n, v) in enumerate(cmds):
+                struct.pack_into("<BBxxI", d, 0x10 + off + 8 * i, code, n, v)
+        for off, b in lists.items():
+            d[0x10 + off:0x10 + off + len(b)] = b
+        return bytes(d)
+    ent = lambda i, p: struct.pack("<hhhhhhhH", i, 1, 2, 3, 0, 0, 0, p)
+    room = cmdfile({0: [(0x18, 0, 0x100), (1, 2, 0x200), (11, 2, 0x300), (0x14, 0, 0)],
+                    0x40: [(1, 1, 0x240), (0x14, 0, 0)]},
+                   {0x100: struct.pack("<III", 0, 0, 0x40), 0x200: ent(59, 6) + ent(18, 0xFFFF),
+                    0x240: ent(59, 0x0B), 0x300: struct.pack("<hh", 12, -34)})
+    check("zsi_headers: the main header and the alternate the list names (setup 3)",
+          mod.zsi_headers(room) == [(0, 0x10), (3, 0x50)], str(mod.zsi_headers(room)))
+    a, o = mod.zsi_lists(room)
+    check("zsi_lists: command 1 entries (id, params at +14) and command 11's s16 objects per setup",
+          a == [(0, 59, 6), (0, 18, 0xFFFF), (3, 59, 0x0B)] and o == [(0, 12), (0, 34)],
+          str((a, o)))
+    pl, ob = mod.places([("x_0", room), ("y", cmdfile({0: [(1, 1, 0x80), (0x14, 0, 0)]},
+                                                      {0x80: ent(59, 6)}))])
+    check("places: every file's placements by id, its objects by object",
+          pl[59] == [("x_0", 0, 6), ("x_0", 3, 0x0B), ("y", 0, 6)] and ob[34] == [("x_0", 0)],
+          str((pl, ob)))
+    check("retry_params: the most frequent first, never the params tried, at most three",
+          mod.retry_params(pl[59]) == [6, 0x0B] and
+          mod.retry_params([("a", 0, 0), ("b", 0, 5), ("c", 0, 4), ("d", 0, 4), ("e", 0, 9),
+                            ("f", 0, 1)]) == [4, 1, 5], str(mod.retry_params(pl[59])))
+    out = mod.patch_blob(blob, mod.spawn_writes(blob, play, 19, 0xFF06))
+    check("spawn_writes: params at the entry's +14",
+          struct.unpack("<H", mod.peek_blob(out, top - PAGE + 14, 2))[0] == 0xFF06)
+    ob_out = mod.patch_blob(blob, mod.object_writes(blob, play, 12))
+    want = bytearray(mem)
+    want[0x3A58] = 4
+    struct.pack_into("<h", want, 0x3A5C + 0x80 * 3, -12)
+    check("object_writes: -object into the slot at the count, buffer and +0xC 0, the count + 1",
+          mod.peek_blob(ob_out, play, 0x6000) == bytes(want))
+    check("object_writes: none for an object a slot holds, none when 19 slots are full",
+          mod.object_writes(blob, play, 7) is None and mod.object_writes(
+              mod.patch_blob(blob, [(play + 0x3A58, bytes([19]))]), play, 12) is None)
+    check("object_loaded: only a positive id counts",
+          not mod.object_loaded(ob_out, play, 12) and not mod.object_loaded(blob, play, 7) and
+          mod.object_loaded(mod.patch_blob(ob_out, [(play + 0x3A5C + 0x180,
+                                                     struct.pack("<h", 12))]), play, 12))
+    seen, load = [], [True]
+
+    def fake_obj(build, rom, seconds, log, *opts, script=None):
+        with open(os.path.join(opts[opts.index("--state-load") + 1], "guest.bin"), "rb") as f:
+            b = f.read()
+        seen.append(b)
+        if load[0]:   # the game's object update: the slot's id made positive
+            slot = play + 0x3A5C + 0x80 * (mod.peek_blob(b, play + 0x3A58, 1)[0] - 1)
+            b = mod.patch_blob(b, [(slot, struct.pack("<h", -struct.unpack(
+                "<h", mod.peek_blob(b, slot, 2))[0]))])
+        with open(log, "w") as f:
+            f.write("guest: END after 9 frames\n")
+        i = opts.index("--state-save-at")
+        os.makedirs(opts[i + 2])
+        with open(os.path.join(opts[i + 2], "guest.bin"), "wb") as f:
+            f.write(b)
+        return 4
+    real = mod.guest
+    mod.guest = fake_obj
+    try:
+        ow_dir = os.path.join(sw, "ow")
+        os.makedirs(ow_dir)
+        shutil.copytree(host, os.path.join(ow_dir, "base.state"))
+        meta = {"input": "docs/input/load-file1.input", "pica": "none"}
+        r = mod.host_stage("/nonexistent", "rom", ow_dir, play, -1, 60, meta, 12)
+        check("host_stage(obj): handed the base with the object's slot; kept once it is loaded",
+              r == (os.path.join(ow_dir, "spawn", "o0012", "end.state"), None) and
+              mod.peek_blob(seen[-1], play, 0x6000) == bytes(want), str(r))
+        load[0] = False
+        r = mod.host_stage("/nonexistent", "rom", ow_dir, play, -1, 60, meta, 34)
+        check("host_stage(obj): refused when the end state's slot is still negative",
+              r == (None, "stage 1: object 34 not loaded"), str(r))
+    finally:
+        mod.guest = real
+
     # --- spawn-report ---
     rr = os.path.join(sw, "rep")
     os.makedirs(rr)
@@ -559,15 +646,23 @@ def spawn_checks(work, mod, pools):
                 "\t-\t-\t5\n"
                 "4\t7\tEND\tpica: STOP LIGHT0_XY frame 40\tyes\t5\n"
                 "5\tnohost\t-\t-\t-\t9\n"
-                "6\t7\tEND\tEND\tpending\t5\n")
+                "6\t7\tEND\tEND\tpending\t5\n"
+                "7\to12\tEND\tEND\tyes\t12\tobjlist:4 placed:4\n"
+                "8\t4\tguest: STOP data abort at pc 0x00000000 (guest code), address 0x0 frame 3"
+                "\tEND\tgone\t5\town:x retry:0xff06=END\n"
+                "163\t4\tguest: STOP data abort at pc 0x0024a0a0 (guest code), address 0x13c frame 3"
+                "\tEND\tgone\t5\topen\n")
     code, o, err = tool("spawn-report", rr)
     lines = o.splitlines()
-    check("spawn-report: aborts grouped by pc with their ids, then the pica STOP",
-          lines[:2] == ["guest\tabort pc 0x00461794\t2\t2 3", "pica\tpica: STOP LIGHT0_XY\t1\t4"], o + err)
-    check("spawn-report: nohost, the counts, the summary",
-          "nohost\t1\t5" in lines and "guest\tEND 3 stop 2" in lines and
-          "present\t- 1 gone 1 pending 1 yes 2" in lines and
-          lines[-1] == "summary ids 6 hosted 5 nohost 1", o + err)
+    check("spawn-report: aborts grouped by pc with their ids and class, then the pica STOP",
+          lines[:4] == ["guest\tabort pc 0x00461794\t2\t2 3\t-",
+                        "guest\tabort pc 0x00000000\t1\t8\town:x",
+                        "guest\tabort pc 0x0024a0a0\t1\t163\town:parent",
+                        "pica\tpica: STOP LIGHT0_XY\t1\t4"], o + err)
+    check("spawn-report: the object route's ids, nohost, the counts, the summary",
+          "object route\t1\t7" in lines and "nohost\t1\t5" in lines and
+          "guest\tEND 4 stop 4" in lines and "present\t- 1 gone 3 pending 1 yes 3" in lines and
+          lines[-1] == "summary ids 9 hosted 8 nohost 1", o + err)
 
 
 def main():
