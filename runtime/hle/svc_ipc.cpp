@@ -33,6 +33,14 @@ void svc_connect_to_port(GuestCpu* cpu) {
     cpu->r[0] = kResultSuccess;
     return;
   }
+  // The error display port (docs/reference/IPC - 3dbrew.html, ipc_err.cpp).
+  if (len == 5 && __builtin_memcmp(name, "err:f", 5) == 0) {
+    KObject* s = object_new(ObjKind::session);
+    s->a = kServiceErrF;
+    cpu->r[1] = handle_open(s);
+    cpu->r[0] = kResultSuccess;
+    return;
+  }
   // name is not zero-terminated: print exactly the len characters read (len < 12 here).
   hle_stop("ConnectToPort '%.*s'", static_cast<int>(len), name);
 }
@@ -73,6 +81,9 @@ void svc_send_sync_request(GuestCpu* cpu) {
       break;
     case kServiceY2r:
       y2r_request(cmd);
+      break;
+    case kServiceErrF:
+      err_request(cmd);
       break;
     case kServiceFsFile:
       fs_file_request(s, cmd);

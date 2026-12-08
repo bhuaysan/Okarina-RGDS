@@ -102,7 +102,7 @@ hostile poll_cont 8 0 44 6 "a thread in Cont::poll without the poll mark" "a thr
 hostile block_size 4 5 8 0x50000000 "a memory block larger than the shared-block area" "memory block 5 has the size 0x50000000"
 hostile block_at 4 5 12 0x10001000 "a memory block mapped where no range is" "memory block 5 is mapped at 0x10001000"
 hostile session 4 2 8 4 "an fs file session no OpenFile made" "object 2 is an fs:USER file no OpenFile could have left"
-hostile service 4 2 8 11 "a session of a service srv: does not hand out" "object 2 is a session of service 11"
+hostile service 4 2 8 12 "a session of a service neither srv: nor a port hands out" "object 2 is a session of service 12"
 # MEMORY: the linear heap's end below the stored linear range 0x14000000+0x3000, and unaligned.
 hostile linear_low 3 0 4 0x14001000 "the linear heap's end below a stored linear range" "range 0x14000000+0x3000 is not one a run could have mapped"
 hostile linear_odd 3 0 4 0x14003800 "the linear heap's end not page-aligned" "the linear heap's end 0x14003800"

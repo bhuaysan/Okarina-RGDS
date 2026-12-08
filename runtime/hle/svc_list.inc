@@ -55,15 +55,15 @@ SVC_TODO(0x29, GetHandleInfo)
 SVC_TODO(0x2A, GetSystemInfo)
 SVC_TODO(0x2B, GetProcessInfo)
 SVC_TODO(0x2C, GetThreadInfo)
-SVC(0x2D, ConnectToPort, svc_connect_to_port)  // partial: only the port srv:
+SVC(0x2D, ConnectToPort, svc_connect_to_port)  // partial: only the ports srv: and err:f
 SVC_TODO(0x2E, SendSyncRequest1)
 SVC_TODO(0x2F, SendSyncRequest2)
 SVC_TODO(0x30, SendSyncRequest3)
 SVC_TODO(0x31, SendSyncRequest4)
-SVC(0x32, SendSyncRequest, svc_send_sync_request)  // partial: sessions of the services srv: hands out and the files fs:USER opens
+SVC(0x32, SendSyncRequest, svc_send_sync_request)  // partial: sessions of the services srv: hands out, of the port err:f and of the files fs:USER opens
 SVC_TODO(0x33, OpenProcess)
 SVC_TODO(0x34, OpenThread)
-SVC_TODO(0x35, GetProcessId)
+SVC(0x35, GetProcessId, svc_get_process_id)  // partial: the current process only; its ID a constant only err:f's report carries
 SVC_TODO(0x36, GetProcessIdOfThread)
 SVC_TODO(0x37, GetThreadId)
 SVC(0x38, GetResourceLimit, svc_get_resource_limit)  // partial: the committed-memory name (1) of the current process only
