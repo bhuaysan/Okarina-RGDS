@@ -89,6 +89,23 @@ else
   echo "FAIL: PlayerKeyTest:"; sed 's/^/      /' "$W/t.txt" | tail -n 12; fail=1
 fi
 
+# (2c) The driver's decisions (InstallDecision, BuildRequest): install, update or reinstall
+# needed; the one-shot request; the settings, whose defaults are the PC builder's file but for
+# its first (comment) line.
+if $J dev.oot3dnative.builder.DriverTest "$W/settings-default.properties" "$W/key-a/signing-key.pem" \
+     "$W/key-b/signing-key.pem" >"$W/t.txt" 2>&1 && [ "$(tail -n 1 "$W/t.txt")" = "PASS driver" ]; then
+  echo "ok:   DriverTest: $(grep -c '^ok:' "$W/t.txt") checks (install/update/reinstall needed, one-shot request, settings)"
+else
+  echo "FAIL: DriverTest:"; sed 's/^/      /' "$W/t.txt" | tail -n 12; fail=1
+fi
+if PYTHONPATH=builder python3 -I -c 'import sys; sys.path.insert(0, "builder"); from oot3d_builder.settings import Settings
+sys.stdout.buffer.write(Settings().properties())' >"$W/settings-pc.properties" 2>&1 &&
+   [ "$(tail -n +2 "$W/settings-pc.properties")" = "$(tail -n +2 "$W/settings-default.properties")" ]; then
+  echo "ok:   the builder APK's default settings are the PC builder's (but its comment line)"
+else
+  echo "FAIL: default settings differ from the PC builder's:"; diff "$W/settings-pc.properties" "$W/settings-default.properties" | sed 's/^/      /'; fail=1
+fi
+
 # (3) The game APK (GameApk): from the synthetic template (deflated and stored entries, a 1.5 MiB
 # .so), the same template written with data descriptors, and the signed release shell, each with
 # and without the dump's icon: the APK verifies, its romfs.bin is STORED, 4-byte aligned and the
