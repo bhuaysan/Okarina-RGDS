@@ -71,7 +71,7 @@ class Log {
                            uint32_t type, uint32_t offset);
   void draw_elements_instanced(uint32_t mode, int32_t count, uint32_t type, uint32_t offset,
                                int32_t instances);
-  // A draw whose calls are not known yet when it is listed (pipeline.h kLeverSlots): `hole(id)`
+  // A draw whose calls are not known yet when it is listed (pipeline.h, Slots): `hole(id)`
   // lists one draw that run() makes, at its place in the list, by calling the handler
   // set_hole() named with `id`; the handler makes its GL calls at once. Off, the handler is
   // called at once. The handler must not list or run calls of this Log.

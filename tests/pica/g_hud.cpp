@@ -99,6 +99,10 @@ void cpu() {
   CHECK((pipeline::renderer_levers(0, false) & pipeline::kLeverSeparable) == 0);
   CHECK((pipeline::renderer_levers(24, true) & pipeline::kLeverSeparable) == 0);
   CHECK((pipeline::renderer_levers(32, true) & pipeline::kLeverSeparable) != 0);
+  // Bit 6 (kLeverSingle) as given, the slots when clear: 0, 24 and -1's 24 keep it clear.
+  CHECK((pipeline::renderer_levers(0, false) & pipeline::kLeverSingle) == 0);
+  CHECK((pipeline::renderer_levers(24, true) & pipeline::kLeverSingle) == 0);
+  CHECK(pipeline::renderer_levers(88, true) == 80 && pipeline::renderer_levers(64, false) == 64);
   // top_2d: 240 or 480 x 400 with c3 (0, 0, 0, 1).
   pica::VshConfig t = {};
   t.c[3][3] = 1;

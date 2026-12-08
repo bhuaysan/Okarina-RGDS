@@ -647,7 +647,7 @@ int main(int argc, char** argv) {
     char log[1300];
     snprintf(log, sizeof log, "%s/guest.log", g_files);
     // Bit 0 (pipeline.h kLeverDirect: the direct GL path; clear is the deferral), bit 5
-    // (kLeverSeparable) and bit 6 (kLeverSlots) are the renderer's too: 1 and 32 alone, 25, 56
+    // (kLeverSeparable) and bit 6 (kLeverSingle: one held draw; clear is the slots) are the renderer's too: 1 and 32 alone, 25, 56
     // and 88 with the panel and HUD; 0, 24 and the default -1 (24) leave them clear.
     const int masks[9] = {0, 5, 1, 16, 24, 25, 32, 56, 88};
     const char* const guest[9] = {nullptr, "4", nullptr, nullptr, "8", "8", nullptr, "8", "8"};

@@ -1252,7 +1252,7 @@ bool Pipeline::write_instances(const Held& h, uint32_t* at_out) {
   uint32_t at = (ubo_end_ + ubo_align_ - 1) / ubo_align_ * ubo_align_;
   if (uint64_t(at) + range > kUboBytes) {
     // kLeverDirect: the listed instanced draws read the store given up here. A hole's
-    // (kLeverSlots) is written while the list runs: the calls before it are made already.
+    // (Slots) is written while the list runs: the calls before it are made already.
     if (!slots_on()) run_calls();
     glBufferData(GL_UNIFORM_BUFFER, kUboBytes, nullptr, GL_STREAM_DRAW);
     at = 0;

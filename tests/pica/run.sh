@@ -495,6 +495,15 @@ for rec in rec-fragment rec-equation rec-mask rec-textured rec-orient rec-triang
   if [ -z "$d0" ] || [ "$d0" != "$d1" ]; then echo "FAIL: pica-replay digests of $rec differ between the deferral and PICA_REPLAY_DIRECT=1"; same=0; fail=1; fi
 done
 [ "$same" -eq 1 ] && echo "ok:   pica-replay's digests are equal on the deferral and the direct path (6 synthetic recordings)"
+# The slots (the default) and the single held draw (PICA_REPLAY_SINGLE=1, bit 6 of the lever) draw
+# the same pictures on the synthetic recordings (no depth ties there; ROADMAP D57 for the game's).
+same=1
+for rec in rec-fragment rec-equation rec-mask rec-textured rec-orient rec-triangle; do
+  d0=$(LIBGL_ALWAYS_SOFTWARE=1 "$PR" digest "$FIX/$rec" 2>&1 | grep '^frame ')
+  d1=$(PICA_REPLAY_SINGLE=1 LIBGL_ALWAYS_SOFTWARE=1 "$PR" digest "$FIX/$rec" 2>&1 | grep '^frame ')
+  if [ -z "$d0" ] || [ "$d0" != "$d1" ]; then echo "FAIL: pica-replay digests of $rec differ between the slots and PICA_REPLAY_SINGLE=1"; same=0; fail=1; fi
+done
+[ "$same" -eq 1 ] && echo "ok:   pica-replay's digests are equal on the slots and the single held draw (6 synthetic recordings)"
 if python3 tests/capture-check.py "$FIX/rec-end" | grep -qx 'CAPTURE CHECK: PASS 4 frames, 19 records'; then
   echo "ok:   the synthetic recording passes the capture's first reader"
 else

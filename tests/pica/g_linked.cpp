@@ -106,7 +106,9 @@ struct Draw {
 bool run(const Draw* draws, uint32_t n, bool linked, uint8_t** px, uint64_t* calls,
          void (*before)(uint32_t, const pipeline::Pipeline&) = nullptr, uint32_t* late = nullptr,
          uint32_t* pending = nullptr) {
-  pipeline::levers = linked ? 0 : pipeline::kLeverSeparable;
+  // The single held draw (kLeverSingle) on both: the slots hold repeats only with linked
+  // programs, so their instanced calls would differ by path; g_slots covers the slots.
+  pipeline::levers = (linked ? 0 : pipeline::kLeverSeparable) | pipeline::kLeverSingle;
   targets::Targets tg(vram);
   pipeline::Pipeline p(tg, vram, fcram);
   p.hold_repeats();

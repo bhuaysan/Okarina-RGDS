@@ -61,20 +61,22 @@ constexpr uint32_t kLeverHud = 1u << 4;
 // falsifiers of rounds 247 and 248 (docs/perf.md 2026-12-07). pica-replay sets it with
 // PICA_REPLAY_SEPARABLE=1.
 constexpr uint32_t kLeverSeparable = 1u << 5;
-// Bit 6 set: several held draws at once (Pipeline, "Slots"), a repeat joining the held draw of
-// its kind across draws of other kinds; clear (every default): one held draw, joined only by the
-// draws directly after it. Only with the deferral and linked programs (bits 0 and 5 clear): each
-// held draw's call is a hole in the list (calls.h), made when the list runs. pica-replay sets it
-// with PICA_REPLAY_SLOTS=1. Source: ROADMAP item 151 step (3d) - a Ganondorf fight frame draws
-// three kinds in turn, A B C A B C ..., about half of its draw calls.
-constexpr uint32_t kLeverSlots = 1u << 6;
+// Bit 6 clear (every default: 24, 0, -1, the builder's settings, pica-replay without env): several
+// held draws at once (Pipeline, "Slots"), a repeat joining the held draw of its kind across draws
+// of other kinds - only with the deferral and linked programs (bits 0 and 5 clear): each held
+// draw's call is a hole in the list (calls.h), made when the list runs. Set: one held draw,
+// joined only by the draws directly after it (the path before), kept for A/B and as a fallback;
+// pica-replay sets it with PICA_REPLAY_SINGLE=1. Source: ROADMAP item 151 step (3d) - a Ganondorf
+// fight frame draws three kinds in turn, A B C A B C ..., about half of its draw calls; the RG DS
+// screening in docs/perf.md 2026-12-08; its depth-tie pixels accepted by the owner, ROADMAP D57.
+constexpr uint32_t kLeverSingle = 1u << 6;
 // The bits of the app's --ei lever mask that are the renderer's, not the guest's.
-constexpr uint32_t kRendererLevers = kLeverDirect | kLeverHud | kLeverSeparable | kLeverSlots;
+constexpr uint32_t kRendererLevers = kLeverDirect | kLeverHud | kLeverSeparable | kLeverSingle;
 // The renderer's levers of the app's mask `lever`: bits 0, 5 and 6 as given, bit 4 only when the
 // top is stretched onto the panel (`top_fills_panel`: the guest's bit 3, ipc.h kLeverPanel, as
 // the app's top_fills_panel() reads it).
 constexpr uint32_t renderer_levers(uint32_t lever, bool top_fills_panel) {
-  return (lever & (kLeverDirect | kLeverSeparable | kLeverSlots)) |
+  return (lever & (kLeverDirect | kLeverSeparable | kLeverSingle)) |
          (top_fills_panel ? lever & kLeverHud : 0u);
 }
 extern uint32_t levers;
@@ -206,7 +208,7 @@ class Pipeline final : public pica::Renderer {
   // False when GL failed (ours: the next draw stops at FRAMEBUFFER_FLUSH, 0x111).
   bool draw_held();
   //
-  // Slots (kLeverSlots): up to kSlots held draws are open at once, each joined by the repeats of
+  // Slots (kLeverSingle clear, the default): up to kSlots held draws are open at once, each joined by the repeats of
   // its own draw (repeats() against each). A held draw's call is listed as a hole (calls.h) right
   // after its state, so its instances are drawn there: a repeat that joins it is drawn before the
   // draws listed after the hole. That reorder is allowed only between commuting draws - opaque
@@ -217,9 +219,9 @@ class Pipeline final : public pica::Renderer {
   // commute closes every open slot. Each flush point closes all of them (written(), draw_held(),
   // every run of the list).
   // Not exact: two kinds can put fragments of equal depth on one pixel, and under Less the first
-  // drawn wins such a tie. tools/replay-same.sh with PICA_REPLAY_SLOTS=1 against the lever off:
-  // p5-scene1 (3101 frames) SAME; the Ganondorf capture 37 of its 15451 game frames differ, 1-2
-  // pixels each (max 93 a channel, block 0.70), where meshes meet. So the lever is off by default.
+  // drawn wins such a tie. tools/replay-same.sh, slots against PICA_REPLAY_SINGLE=1: p5-scene1
+  // (3101 frames) SAME; the Ganondorf capture 37 of its 15451 game frames differ, 1-2 pixels each
+  // (max 93 a channel, block 0.70), where meshes meet - accepted by the owner (ROADMAP D57).
   static constexpr uint32_t kSlots = 4;
   // Repeats are held only after this call, by an owner that calls draw_held() at the end of
   // each frame (replay.cpp one_frame). Without it every draw is drawn when it comes: a caller
@@ -275,7 +277,7 @@ class Pipeline final : public pica::Renderer {
   // float uniforms of each instance.
   static constexpr uint32_t kMaxInstances = vshader::kMaxInstances;
   struct Held {
-    // kLeverSlots: whether the draw commutes (above), gl_.draws() after its hole, and its linked
+    // Slots: whether the draw commutes (above), gl_.draws() after its hole, and its linked
     // program's values when held (snapshot(): kUniforms flags, then Sent::last's layout).
     bool commuting;
     uint32_t listed;
@@ -299,7 +301,7 @@ class Pipeline final : public pica::Renderer {
     float c[kMaxInstances][pica::kFloatUniforms][4];
   };
   Held* held_ = nullptr;  // allocated at the first hold
-  // kLeverSlots: the held draws listed as holes since the last run (pool_[id], hole id = index),
+  // Slots: the held draws listed as holes since the last run (pool_[id], hole id = index),
   // and those open (open_, pool indices, oldest first). A draw that does not join parks the open
   // ones (parked_, with closes_ as it was): they are open again only if the draw is held as a
   // commuting one and nothing closed them in between.
@@ -310,7 +312,7 @@ class Pipeline final : public pica::Renderer {
   uint32_t nopen_ = 0, parked_ = 0;
   uint64_t closes_ = 0, parked_at_ = 0;
   bool slots_on() const {
-    return holds_ && (levers & (kLeverSlots | kLeverDirect | kLeverSeparable)) == kLeverSlots;
+    return holds_ && (levers & (kLeverSingle | kLeverDirect | kLeverSeparable)) == 0;
   }
   void close_slots() { nopen_ = parked_ = 0, ++closes_; }
   // A repeat of an open slot's draw joins it (true); else the open slots are parked.

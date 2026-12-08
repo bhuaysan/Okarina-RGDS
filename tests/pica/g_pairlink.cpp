@@ -129,7 +129,9 @@ struct Run {
   pica::Gpu g;
   bool ok = true;
   explicit Run(bool linked) {
-    pipeline::levers = linked ? 0 : pipeline::kLeverSeparable;
+    // The single held draw (kLeverSingle) on both: the slots hold repeats only with linked
+    // programs, so their instanced calls would differ by path; g_slots covers the slots.
+    pipeline::levers = (linked ? 0 : pipeline::kLeverSeparable) | pipeline::kLeverSingle;
     p.hold_repeats();
     setup(g, p);
   }

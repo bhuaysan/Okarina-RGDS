@@ -1,8 +1,9 @@
-// The renderer's slots (runtime/pica/replay/pipeline.h, kLeverSlots): several held draws at once,
-// a repeat joining the held draw of its kind across draws of other kinds, so its instances are
-// drawn at that draw's place - before the draws in between. Each case draws one sequence through
-// a Pipeline that draws every draw when it comes and through one with the lever (and the
-// deferral, the default), and compares the colour buffers pixel for pixel:
+// The renderer's slots (runtime/pica/replay/pipeline.h, the default; kLeverSingle set is the
+// single held draw): several held draws at once, a repeat joining the held draw of its kind
+// across draws of other kinds, so its instances are drawn at that draw's place - before the draws
+// in between. Each case draws one sequence through a Pipeline that draws every draw when it comes
+// and through one with the slots (and the deferral; both the default), and compares the colour
+// buffers pixel for pixel:
 // - kinds A B A B ... (two vertex arrays, red and green, the same registers otherwise), opaque,
 //   depth Less with write: the repeats join across the other kind (instanced calls, fewer
 //   calls than kinds' draws), the picture the same; also where they overlap at other depths;
@@ -110,14 +111,14 @@ struct Result {
   bool ok;
 };
 
-// The steps drawn: with `slots` through a pipeline that holds repeats under kLeverSlots, else
-// each draw drawn when it comes (levers 0, nothing held).
+// The steps drawn: with `slots` through a pipeline that holds repeats with the slots (the
+// default), else each draw drawn when it comes (kLeverSingle, nothing held).
 Result run(bool slots, const Step* steps, uint32_t n, uint32_t depth = kLess,
            uint32_t blend = kOpaque, uint32_t alpha_test = 0, bool constant = false) {
   quads();
   memset(vram + (kColour - pica::kVramPhysical), 0, size_t(kW) * kH * 4);
   memset(vram + (kDepth - pica::kVramPhysical), 0xFF, size_t(kW) * kH * 4);  // depth 1: far
-  pipeline::levers = slots ? pipeline::kLeverSlots : 0;
+  pipeline::levers = slots ? 0 : pipeline::kLeverSingle;
   targets::Targets tg(vram);
   pipeline::Pipeline p(tg, vram, fcram);
   if (slots) p.hold_repeats();
