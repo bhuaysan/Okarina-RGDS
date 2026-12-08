@@ -145,4 +145,50 @@ else
   echo "FAIL: GameApkTest:"; sed 's/^/      /' "$W/t.txt" | tail -n 12; fail=1
 fi
 
+# (4) The builder APK itself (builder-apk/build.sh, item 155 step 3): a release builder from the
+# synthetic dev.oot3dnative.game template and a debug builder from the development one build and
+# verify; each refuses the other's template; the release one is not debuggable, the debug one is
+# (GameTarget's pin); the template is carried STORED and unchanged, the key is never backed up,
+# and the driver activity only the adb shell may start (android.permission.DUMP).
+A=$W/builder-out
+badging() { "$BT/aapt2" dump badging "$1" 2>/dev/null; }
+if sh builder-apk/build.sh "$W/in/template.apk" "$A" >"$W/ba.txt" 2>&1 &&
+   tail -n 1 "$W/ba.txt" | grep -q '^BUILDER APK: PASS ' &&
+   sh builder-apk/build.sh --debug "$W/in/template-dev.apk" "$A" >>"$W/ba.txt" 2>&1 &&
+   tail -n 1 "$W/ba.txt" | grep -q '^BUILDER APK: PASS '; then
+  verify "the release builder APK" "$A/oot3d-builder.apk"
+  verify "the debug builder APK" "$A/oot3d-builder-debug.apk"
+  if badging "$A/oot3d-builder.apk" | grep -q "^package: name='dev.oot3dnative.builder'" &&
+     ! badging "$A/oot3d-builder.apk" | grep -q '^application-debuggable' &&
+     badging "$A/oot3d-builder-debug.apk" | grep -q '^application-debuggable'; then
+    echo "ok:   builder APK: package dev.oot3dnative.builder; release not debuggable, debug debuggable"
+  else
+    echo "FAIL: builder APK: package or debuggable flag wrong"; fail=1
+  fi
+  "$BT/aapt2" dump xmltree --file AndroidManifest.xml "$A/oot3d-builder.apk" >"$W/xml.txt" 2>&1
+  if grep -q 'allowBackup(0x01010280)=false' "$W/xml.txt" &&
+     grep -A3 '"\.app\.Drive"' "$W/xml.txt" | grep -q 'permission(0x01010006)="android.permission.DUMP"'; then
+    echo "ok:   builder APK: allowBackup false, the driver guarded by android.permission.DUMP"
+  else
+    echo "FAIL: builder APK: allowBackup or the driver's permission missing"; fail=1
+  fi
+  if unzip -lv "$A/oot3d-builder.apk" | grep -q ' Stored .* assets/template\.apk$' &&
+     unzip -p "$A/oot3d-builder.apk" assets/template.apk | cmp -s - "$W/in/template.apk" &&
+     unzip -p "$A/oot3d-builder.apk" classes.dex | grep -aq 'Ldev/oot3dnative/builder/PlayerKey;'; then
+    echo "ok:   builder APK: the template STORED and unchanged, the core in its dex"
+  else
+    echo "FAIL: builder APK: template not stored as given or the core missing"; fail=1
+  fi
+else
+  echo "FAIL: builder-apk/build.sh:"; sed 's/^/      /' "$W/ba.txt" | grep -v WARNING | tail -n 8; fail=1
+fi
+if sh builder-apk/build.sh "$W/in/template-dev.apk" "$W/refused" >"$W/r.txt" 2>&1 ||
+   ! grep -q 'a release builder builds only dev.oot3dnative.game' "$W/r.txt" ||
+   sh builder-apk/build.sh --debug "$W/in/template.apk" "$W/refused" >"$W/r.txt" 2>&1 ||
+   ! grep -q 'a debug builder builds only dev.oot3dnative.s36game' "$W/r.txt"; then
+  echo "FAIL: builder-apk/build.sh built a builder for the other kind's template:"; sed 's/^/      /' "$W/r.txt" | tail -n 3; fail=1
+else
+  echo "ok:   builder-apk/build.sh refuses the development template for release and the release one for debug"
+fi
+
 area_done builder-apk
