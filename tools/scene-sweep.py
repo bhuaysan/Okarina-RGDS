@@ -98,6 +98,14 @@ disassembly, the RomFS tree, the scene files' header commands, the state at the 
 ASSUMPTION: the game never pairs those entrances with these setups (a cutscene setup or the
 other age loads them, or they are unused); flips if a play-through reaches one of them in a
 setup 0-3 the sweep forces - then the port lacks something and the row is a real stop.
+Round 257 (item 149): `run --cutscenes --every` from the 100 % base, adult and child, 1120 runs
+each: END 746 / 747, LOST 0, every END row's end state holds the setup asked for. 362 / 364 data
+aborts, nearly all at entrances that are not a group's first (the forced (entrance, setup) pairs of
+round 239, e.g. pc 0x00256C4C lr 0x00379060, the spawn command of an alternate header); at a
+group's first entrance: scene 89 setup 5 (pc 0x00478340) and setup 6 (exit 137, the time limit),
+scene 99 setup 5 adult (pc 0x003513F4), setup 4 child (pc 0x0024AF54), setup 8 adult (pc
+0x0011800C), and scene 107 setup 7 `pica: STOP LIGHT0_XY`; elsewhere `guest: STOP ConnectToPort
+'err:f'` (adult 99/1226-1229 setup 4, child 85/1091 setup 7).
 Nothing here writes outside <work>; the ROM range is ROM (as tools/state-same.sh) and the
 binaries BUILD (default build).
 """
