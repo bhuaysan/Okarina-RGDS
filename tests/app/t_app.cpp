@@ -646,15 +646,15 @@ int main(int argc, char** argv) {
     // a run with them off has main's command line; the app's line names the whole mask.
     char log[1300];
     snprintf(log, sizeof log, "%s/guest.log", g_files);
-    // Bit 0 (pipeline.h kLeverDirect: the direct GL path; clear is the deferral) and bit 5
-    // (kLeverSeparable) are the renderer's too: 1 and 32 alone, 25 and 56 with the panel and HUD;
-    // 0, 24 and the default -1 (24) leave both clear.
-    const int masks[8] = {0, 5, 1, 16, 24, 25, 32, 56};
-    const char* const guest[8] = {nullptr, "4", nullptr, nullptr, "8", "8", nullptr, "8"};
-    const uint32_t renderer[8] = {0, 1, 1, 0, 16, 17, 32, 48};
+    // Bit 0 (pipeline.h kLeverDirect: the direct GL path; clear is the deferral), bit 5
+    // (kLeverSeparable) and bit 6 (kLeverSlots) are the renderer's too: 1 and 32 alone, 25, 56
+    // and 88 with the panel and HUD; 0, 24 and the default -1 (24) leave them clear.
+    const int masks[9] = {0, 5, 1, 16, 24, 25, 32, 56, 88};
+    const char* const guest[9] = {nullptr, "4", nullptr, nullptr, "8", "8", nullptr, "8", "8"};
+    const uint32_t renderer[9] = {0, 1, 1, 0, 16, 17, 32, 48, 80};
     int starts = 0, stops = 0;
     bool queue_set = false;
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < 9; ++i) {
       int from = 0;
       while (fake::log_line(from) != nullptr) ++from;
       Args a;
@@ -673,9 +673,9 @@ int main(int argc, char** argv) {
       if (guest[i] == nullptr)
         check(strstr(text, "fake guest: lever") == nullptr, "--ei lever 0, 1, 16 or 32 passed --lever on");
       else
-        check(strstr(text, line) != nullptr, "--ei lever 5, 24, 25 or 56 is not the guest's --lever 4 or 8");
+        check(strstr(text, line) != nullptr, "--ei lever 5, 24, 25, 56 or 88 is not the guest's --lever 4 or 8");
       check(pipeline::levers == renderer[i],
-            "the renderer's levers are not bits 0 and 5 and, with bit 3, bit 4 of the mask");
+            "the renderer's levers are not bits 0, 5 and 6 and, with bit 3, bit 4 of the mask");
       // Item 151: without bit 5 (the linked programs, the default) the run has a pair thread
       // (pairlink.h) and the pair queue, both gone at its end; with it (separable) neither.
       int s = 0, e = 0;
@@ -685,7 +685,7 @@ int main(int argc, char** argv) {
             "the pair thread is not started for a mask without bit 5, or not stopped at the run's end");
       starts = s, stops = e;
     }
-    check(starts == 6 && stops == 6, "not six runs with a pair thread (every mask but 32 and 56)");
+    check(starts == 7 && stops == 7, "not seven runs with a pair thread (every mask but 32 and 56)");
   } else if (strcmp(g_case, "exit") == 0) {
     Args a;
     a.image = "exit";

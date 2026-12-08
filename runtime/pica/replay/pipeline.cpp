@@ -101,7 +101,7 @@ Pipeline::Sent& Pipeline::sent(uint32_t program) {
   return *sent_[program];
 }
 
-void Pipeline::set(Sent& s, Uniform u, const void* value) {
+void Pipeline::set(Sent& s, Uniform u, const void* value, calls::Log& log) {
   if (s.loc[u] < 0) return;  // not in this program: glUniform on -1 would do nothing either
   const UniformInfo& i = kUniformInfo[u];
   uint8_t* last = s.last + kUniformAt.at[u];
@@ -130,7 +130,7 @@ void Pipeline::set(Sent& s, Uniform u, const void* value) {
   static_assert(uint32_t(kVec4) == calls::Log::kVec4 && uint32_t(kInt) == calls::Log::kInt &&
                 uint32_t(kVec2) == calls::Log::kVec2 && uint32_t(kFloat) == calls::Log::kFloat &&
                 uint32_t(kFloats) == calls::Log::kFloats);
-  gl_.program_uniform(calls::Log::Uniform(i.kind), s.program, s.loc[u], i.count, value, bytes / 4);
+  log.program_uniform(calls::Log::Uniform(i.kind), s.program, s.loc[u], i.count, value, bytes / 4);
 }
 
 void Pipeline::use(uint32_t program) {
@@ -170,6 +170,11 @@ Pipeline::~Pipeline() {
   }
   if (query_ != 0) glDeleteQueries(1, &query_);
   free(held_);  // a draw still held is not drawn (nothing shows it any more)
+  for (Held* h : pool_) {
+    if (h == nullptr) continue;
+    free(h->snap);
+    free(h);
+  }
   free(variants_);
   if (ubo_ != 0) glDeleteBuffers(1, &ubo_);
   if (vao_ == 0) return;
@@ -346,7 +351,9 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   gl_.set_on(holds_ && (levers & kLeverDirect) == 0);
   // Repeats (pipeline.h): a repeat of the held draw is one more instance of it (from
   // the second on, of its instanced variant); anything else draws the held draw first.
-  if (held_ != nullptr && held_->n != 0) {
+  if (slots_on()) {
+    if (join_slot(gpu, d)) return true;
+  } else if (held_ != nullptr && held_->n != 0) {
     bool join = repeats(gpu, d);
     if (join && held_->variant == 0 && !make_variant(gpu)) {
       fprintf(stderr, "pica-replay: no instanced variant of the held draw's program: repeats off\n");
@@ -865,8 +872,14 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     // An error the setup above raised is this draw's: it fails the frame here, not at a later
     // check that glGetError() has cleared.
     if (!reads_own && glGetError() != GL_NO_ERROR) return false;
-    if (!reads_own && hold(gpu, d)) {
-      Held& h = *held_;
+    // Slots (pipeline.h): the draw commutes when the pixel keeps the nearest fragment whatever
+    // the order - no blend, no alpha test, every channel written, Less with depth write on.
+    const bool commuting = !f.blend && f.alpha_func == 1 && d.depth_test && d.depth_func == 4 &&
+                           d.depth_write && fb.depth_write && fb.colour_write && mask[0] &&
+                           mask[1] && mask[2] && mask[3] && unknowns_ == 0;
+    Held* slot = !reads_own && slots_on() ? open_slot(gpu, d, commuting) : nullptr;
+    if (slot != nullptr || (!reads_own && !slots_on() && hold(gpu, d))) {
+      Held& h = slot != nullptr ? *slot : *held_;
       h.mode = mode, h.last = last, h.count = d.count, h.index_at = index_at_;
       h.changed = changed, h.pipeline = program.id(), h.program = program;
       h.fog = fog.on;
@@ -875,6 +888,7 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
       h.bools = v.bools;
       h.width = fb.width, h.height = fb.height;
       h.top = hud_on && fb.height == 400 && (fb.width == 240 || fb.width == 480);
+      if (slot != nullptr && program.linked != 0) snapshot(h, sent(program.linked));
       return true;
     }
   }
@@ -963,18 +977,25 @@ bool same_draw(const pica::Draw& a, const pica::Draw& b) {
 
 }  // namespace
 
+bool Pipeline::ubo_ready() {
+  if (ubo_slots_ != 0) return true;
+  // The uniform buffer's limits (vshader::instance_slots).
+  ubo_slots_ = vshader::instance_slots(&ubo_align_);
+  if (ubo_slots_ == 0) hold_ok_ = false;  // no room for two instances: every draw by itself
+  return ubo_slots_ != 0;
+}
+
 bool Pipeline::hold(const pica::Gpu& gpu, const pica::Draw& d) {
   if (held_ == nullptr) {
-    // The uniform buffer's limits (vshader::instance_slots).
-    ubo_slots_ = vshader::instance_slots(&ubo_align_);
-    if (ubo_slots_ == 0) {
-      hold_ok_ = false;  // no room for two instances: every draw is drawn by itself
-      return false;
-    }
+    if (!ubo_ready()) return false;
     held_ = static_cast<Held*>(calloc(1, sizeof(Held)));
     if (held_ == nullptr) abort();
   }
-  Held& h = *held_;
+  fill(*held_, gpu, d);
+  return true;
+}
+
+void Pipeline::fill(Held& h, const pica::Gpu& gpu, const pica::Draw& d) {
   memcpy(h.regs, gpu.regs(), sizeof h.regs);
   h.d = d;
   h.program_hash = gpu.vsh_program_hash();
@@ -982,11 +1003,9 @@ bool Pipeline::hold(const pica::Gpu& gpu, const pica::Draw& d) {
   h.variant = 0;
   memcpy(h.c[0], gpu.vsh_floats(), sizeof h.c[0]);
   h.n = 1;
-  return true;
 }
 
-bool Pipeline::repeats(const pica::Gpu& gpu, const pica::Draw& d) const {
-  const Held& h = *held_;
+bool Pipeline::repeats(const pica::Gpu& gpu, const pica::Draw& d, const Held& h) const {
   if (h.n >= ubo_slots_ || targets_.state_restores() != h.restores || !same_draw(d, h.d))
     return false;
   const uint32_t* r = gpu.regs();
@@ -1000,8 +1019,7 @@ bool Pipeline::repeats(const pica::Gpu& gpu, const pica::Draw& d) const {
   return !h.fog || memcmp(gpu.fog_table(), h.fog_table, sizeof h.fog_table) == 0;
 }
 
-bool Pipeline::make_variant(const pica::Gpu& gpu) {
-  Held& h = *held_;
+bool Pipeline::find_variant(const pica::Gpu& gpu, const Held& h, fshader::Program* vp) {
   const bool linked = (levers & kLeverSeparable) == 0;
   const Variant* made = nullptr;
   Variant pending_variant;
@@ -1043,7 +1061,14 @@ bool Pipeline::make_variant(const pica::Gpu& gpu) {
       made = &variants_[nvariants_++];
     }
   }
-  const fshader::Program& vp = made->made;
+  *vp = made->made;
+  return true;
+}
+
+bool Pipeline::make_variant(const pica::Gpu& gpu) {
+  Held& h = *held_;
+  fshader::Program vp;
+  if (!find_variant(gpu, h, &vp)) return false;
   // Its vertex program's own values, but c, are sent here.
   Sent& vs = sent(vp.linked != 0 ? vp.linked : vp.vertex);
   // The fragment stage's: without the lever the variant's fragment program is the held draw's
@@ -1083,12 +1108,18 @@ bool Pipeline::draw_held() {
 }
 
 void Pipeline::run_calls() {
-  if (gl_.empty()) return;
+  // Slots: a run makes the open slots' holes, so nothing joins them after it.
+  if (nopen_ != 0 || parked_ != 0) close_slots();
+  if (gl_.empty()) {
+    npool_ = 0;
+    return;
+  }
   profile::Scope scope(profile::kDrawGl);
   const uint32_t draws = gl_.run();
   ++deferred_runs_;
   deferred_draws_ += draws;
   if (draws > deferred_most_) deferred_most_ = draws;
+  npool_ = 0;
   // An error of a listed call fails the next draw (0x111) and draw_held(), as a held draw's does.
   if (glGetError() != GL_NO_ERROR) held_failed_ = true;
 }
@@ -1099,6 +1130,10 @@ void Pipeline::direct() {
 }
 
 bool Pipeline::issue_held() {
+  if (slots_on()) {
+    close_slots();  // their holes are listed already
+    return !held_failed_;
+  }
   if (held_ == nullptr || held_->n == 0) return !held_failed_;
   Held& h = *held_;
   const uint32_t n = h.n;
@@ -1107,35 +1142,15 @@ bool Pipeline::issue_held() {
   if (n == 1) {
     gl_.draw_range_elements(h.mode, 0, h.last, int32_t(h.count), GL_UNSIGNED_SHORT, h.index_at);
   } else {
-    // Instance i's c0-c95 at i * 1536 bytes of a range of the block's size, in a stream like the
-    // vertex streams: written unsynchronized, never twice before the store is given up.
-    const uint32_t per = pica::kFloatUniforms * 16, range = ubo_slots_ * per;
-    if (ubo_ == 0) {
-      glGenBuffers(1, &ubo_);
-      glBindBuffer(GL_UNIFORM_BUFFER, ubo_);
-      glBufferData(GL_UNIFORM_BUFFER, kUboBytes, nullptr, GL_STREAM_DRAW);
-      ubo_end_ = 0;
-    }
-    glBindBuffer(GL_UNIFORM_BUFFER, ubo_);
-    uint32_t at = (ubo_end_ + ubo_align_ - 1) / ubo_align_ * ubo_align_;
-    if (uint64_t(at) + range > kUboBytes) {
-      run_calls();  // kLeverDirect: the listed instanced draws read the store given up here
-      glBufferData(GL_UNIFORM_BUFFER, kUboBytes, nullptr, GL_STREAM_DRAW);
-      at = 0;
-    }
-    ubo_end_ = at + range;
-    void* m = glMapBufferRange(GL_UNIFORM_BUFFER, GLintptr(at), GLsizeiptr(n * per),
-                               GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT |
-                                   GL_MAP_UNSYNCHRONIZED_BIT);
-    if (m == nullptr) {
+    h.n = n;  // write_instances() reads it
+    uint32_t at;
+    const bool written = write_instances(h, &at);
+    h.n = 0;
+    if (!written) {
       held_failed_ = true;
       return false;
     }
-    memcpy(m, h.c, size_t(n) * per);
-    if (glUnmapBuffer(GL_UNIFORM_BUFFER) != GL_TRUE) {
-      held_failed_ = true;
-      return false;
-    }
+    const uint32_t range = ubo_slots_ * pica::kFloatUniforms * 16;
     gl_.bind_buffer_range(GL_UNIFORM_BUFFER, vshader::kInstanceBinding, ubo_, at, range);
     if (h.variant_program.linked != 0) use(h.variant_program.linked);
     else if ((levers & kLeverSeparable) == 0) bind(h.variant_program);  // a pending pair's
@@ -1217,6 +1232,162 @@ uint32_t Pipeline::count_changes(const pica::Draw& d, uint32_t pipeline, uint32_
   }
   seen_ = now;
   return changed;
+}
+
+}  // namespace pipeline
+
+namespace pipeline {
+
+bool Pipeline::write_instances(const Held& h, uint32_t* at_out) {
+  // Instance i's c0-c95 at i * 1536 bytes of a range of the block's size, in a stream like the
+  // vertex streams: written unsynchronized, never twice before the store is given up.
+  const uint32_t per = pica::kFloatUniforms * 16, range = ubo_slots_ * per;
+  if (ubo_ == 0) {
+    glGenBuffers(1, &ubo_);
+    glBindBuffer(GL_UNIFORM_BUFFER, ubo_);
+    glBufferData(GL_UNIFORM_BUFFER, kUboBytes, nullptr, GL_STREAM_DRAW);
+    ubo_end_ = 0;
+  }
+  glBindBuffer(GL_UNIFORM_BUFFER, ubo_);
+  uint32_t at = (ubo_end_ + ubo_align_ - 1) / ubo_align_ * ubo_align_;
+  if (uint64_t(at) + range > kUboBytes) {
+    // kLeverDirect: the listed instanced draws read the store given up here. A hole's
+    // (kLeverSlots) is written while the list runs: the calls before it are made already.
+    if (!slots_on()) run_calls();
+    glBufferData(GL_UNIFORM_BUFFER, kUboBytes, nullptr, GL_STREAM_DRAW);
+    at = 0;
+  }
+  ubo_end_ = at + range;
+  void* m = glMapBufferRange(GL_UNIFORM_BUFFER, GLintptr(at), GLsizeiptr(h.n * per),
+                             GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT |
+                                 GL_MAP_UNSYNCHRONIZED_BIT);
+  if (m == nullptr) return false;
+  memcpy(m, h.c, size_t(h.n) * per);
+  if (glUnmapBuffer(GL_UNIFORM_BUFFER) != GL_TRUE) return false;
+  *at_out = at;
+  return true;
+}
+
+bool Pipeline::join_slot(const pica::Gpu& gpu, const pica::Draw& d) {
+  for (uint32_t i = nopen_; i-- > 0;) {
+    Held& h = *pool_[open_[i]];
+    if (!repeats(gpu, d, h)) continue;
+
+    // Joined, the draw is drawn at the hole: before every draw listed after it. Those all
+    // commute (a draw that does not closes every slot), and so does this one if the held one
+    // does (the same registers); one that does not joins only a hole with nothing after it.
+    if (gl_.draws() != h.listed && !h.commuting) break;
+    if (h.n == 1) {
+      // The variant: a linked program (a pending pair's is not taken), given at the hole the
+      // values the held draw's program had when it was held (snapshot()).
+      fshader::Program vp;
+      if (h.program.linked == 0 || !find_variant(gpu, h, &vp) || vp.linked == 0) {
+        // Never joined: it leaves the open slots, so that this draw's own takes its place.
+        memmove(open_ + i, open_ + i + 1, (nopen_ - i - 1) * sizeof *open_);
+        --nopen_;
+        break;
+      }
+      h.variant = vp.id();
+      h.variant_program = vp;
+    }
+    if (!targets_.redraw(gpu)) break;  // the buffers marked drawn into, as bind() would
+    memcpy(h.c[h.n], gpu.vsh_floats(), sizeof h.c[0]);
+    ++h.n;
+    ++joined_;
+    return true;
+  }
+  // Not joined: the open slots are parked until the draw is held (open_slot()).
+  parked_ = nopen_, parked_at_ = closes_, nopen_ = 0;
+  return false;
+}
+
+Pipeline::Held* Pipeline::open_slot(const pica::Gpu& gpu, const pica::Draw& d, bool commuting) {
+  if (!gl_.on() || !ubo_ready()) return nullptr;
+  if (npool_ == kPoolMax) run_calls();  // closes every slot
+  // The parked slots open again when this draw commutes, nothing closed them since, and they
+  // commute too (one that does not had nothing after its hole; now it would).
+  uint32_t n = 0;
+  if (commuting && parked_at_ == closes_)
+    for (uint32_t i = 0; i < parked_; ++i)
+      if (pool_[open_[i]]->commuting && pool_[open_[i]]->n < ubo_slots_) open_[n++] = open_[i];
+  parked_ = 0;
+  if (n == kSlots) {  // the oldest closes
+    memmove(open_, open_ + 1, (kSlots - 1) * sizeof *open_);
+    --n;
+  }
+  const uint32_t id = npool_++;
+  if (pool_[id] == nullptr) {
+    pool_[id] = static_cast<Held*>(calloc(1, sizeof(Held)));
+    if (pool_[id] == nullptr) abort();
+  }
+  Held& h = *pool_[id];
+  fill(h, gpu, d);
+  h.commuting = commuting;
+  gl_.hole(id);
+  h.listed = gl_.draws();
+  open_[n++] = id;
+  nopen_ = n;
+  return &h;
+}
+
+void Pipeline::snapshot(Held& h, const Sent& from) {
+  if (h.snap == nullptr) {
+    h.snap = static_cast<uint8_t*>(malloc(kUniforms + kUniformAt.at[kUniforms]));
+    if (h.snap == nullptr) abort();
+  }
+  // Not c (the instances'), nor the lights' (a held draw has lighting off: draw()).
+  for (int u = 0; u < kUniforms; ++u) {
+    const bool take = from.have[u] && u != kUC && u != kULit && u != kULight && u != kUSpec &&
+                      u != kULutD0;
+    h.snap[u] = take;
+    if (take)
+      memcpy(h.snap + kUniforms + kUniformAt.at[u], from.last + kUniformAt.at[u],
+             kUniformAt.at[u + 1] - kUniformAt.at[u]);
+  }
+}
+
+void Pipeline::hole(void* self, uint32_t id) { static_cast<Pipeline*>(self)->draw_hole(id); }
+
+void Pipeline::draw_hole(uint32_t id) {
+  const Held& h = *pool_[id];
+  const uint64_t t0 = profile::on ? profile::now_ns() : 0;
+  if (h.n == 1) {
+    glDrawRangeElements(h.mode, 0, h.last, GLsizei(h.count), GL_UNSIGNED_SHORT,
+                        reinterpret_cast<const void*>(uintptr_t(h.index_at)));
+  } else {
+    uint32_t at;
+    if (!write_instances(h, &at)) {
+      held_failed_ = true;
+      return;
+    }
+    glBindBufferRange(GL_UNIFORM_BUFFER, vshader::kInstanceBinding, ubo_, GLintptr(at),
+                      GLsizeiptr(ubo_slots_ * pica::kFloatUniforms * 16));
+    // The variant in use for this call; then the held draw's program again, which the list
+    // put in use before the hole (bind(): a linked program) and the calls after it expect.
+    glUseProgram(h.variant_program.linked);
+    // Its values: the held draw's program's (its record when the first repeat joined), but c,
+    // which the instances read from the uniform buffer; then its own b, depth and squash. Sent
+    // at once, through the variant's record, which only holes send to under the lever.
+    Sent& vs = sent(h.variant_program.linked);
+    for (int u = 0; u < kUniforms; ++u)
+      if (u != kUC && h.snap[u])
+        set(vs, Uniform(u), h.snap + kUniforms + kUniformAt.at[u], calls::direct());
+    const GLint bools = GLint(h.bools);
+    const float depth[2] = {h.d.depth_scale, h.d.depth_offset};
+    set(vs, kUB, &bools, calls::direct());
+    set(vs, kUDepth, depth, calls::direct());
+    if ((levers & kLeverHud) != 0) set(vs, kUSquash, h.squash, calls::direct());
+    // ASSUMPTION as issue_held(): GL draws the instances in order.
+    glDrawElementsInstanced(h.mode, GLsizei(h.count), GL_UNSIGNED_SHORT,
+                            reinterpret_cast<const void*>(uintptr_t(h.index_at)), GLsizei(h.n));
+    glUseProgram(h.program.linked);
+    ++instanced_calls_;
+  }
+  if (profile::on) {
+    add_call_time(h.changed, profile::now_ns() - t0);
+    profile::changes.joined += h.n - 1;
+    if (h.n > 1) ++profile::changes.instanced;
+  }
 }
 
 }  // namespace pipeline

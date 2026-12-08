@@ -29,7 +29,7 @@
 //       when <frame> is the one after it); --load starts from such a state, and the recording
 //       must then start at its frame (one made by a guest loaded from the same savestate). Its
 //       last line is "pica: END after <n> frames", n the frame after the last, or the STOP line.
-//   Env: PICA_REPLAY_DIRECT=1 each draw's GL calls made at once (pipeline.h kLeverDirect; the default lists them); PICA_REPLAY_DEFER_LOG=1 a line "pica-replay: deferred ..." on stderr at the end (the lists made); PICA_REPLAY_SEPARABLE=1 each draw's
+//   Env: PICA_REPLAY_DIRECT=1 each draw's GL calls made at once (pipeline.h kLeverDirect; the default lists them); PICA_REPLAY_SLOTS=1 several held draws at once (pipeline.h kLeverSlots); PICA_REPLAY_DEFER_LOG=1 a line "pica-replay: deferred ..." on stderr at the end (the lists made); PICA_REPLAY_SEPARABLE=1 each draw's
 //   shaders as two separable programs in a pipeline object (pipeline.h kLeverSeparable; the default
 //   is one linked program each); PICA_REPLAY_LINK_LOG=1 a line "pica-replay: link ..." on stderr
 //   per program linked from source; PICA_REPLAY_BINARY_DIR=<dir> the program-binary cache
@@ -396,6 +396,9 @@ int main(int argc, char** argv) {
               (unsigned long long)hash, (unsigned long long)key, ms);
     });
   }
+  // Several held draws at once (pipeline.h kLeverSlots), as the app's --ei lever bit 6.
+  if (const char* l = getenv("PICA_REPLAY_SLOTS"); l != nullptr && strcmp(l, "1") == 0)
+    pipeline::levers |= pipeline::kLeverSlots;
   if (const char* dir = getenv("PICA_REPLAY_BINARY_DIR"); dir != nullptr && *dir != '\0')
     fshader::set_binary_dir(dir);
   // The pair thread starts with the first pair queued, on the display of the replay's context

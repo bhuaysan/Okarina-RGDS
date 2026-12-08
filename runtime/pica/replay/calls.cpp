@@ -13,7 +13,7 @@ enum Op : uint32_t {
   kDepthMask, kColourMask, kColourMaski, kBlendFunc, kBlendEq, kBlendColour, kUseProgram,
   kBindPipeline, kUniform, kActiveTexture, kBindTexture, kBindSampler, kSamplerI, kSamplerF,
   kBindBuffer, kBindBufferRange, kAttrib4fv, kAttribPointer, kEnableArray, kDisableArray,
-  kDrawRange, kDrawInstanced
+  kDrawRange, kDrawInstanced, kHole
 };
 
 uint32_t bits(float f) {
@@ -233,6 +233,13 @@ void Log::draw_elements_instanced(uint32_t mode, int32_t count, uint32_t type, u
   ++draws_;
 }
 
+void Log::hole(uint32_t id) {
+  if (!on_) return hole_(hole_self_, id);
+  LIST(kHole, 2);
+  p[1] = id;
+  ++draws_;
+}
+
 #undef LIST
 
 uint32_t Log::run() {
@@ -302,6 +309,7 @@ uint32_t Log::run() {
         glDrawElementsInstanced(p[1], GLsizei(p[2]), p[3], offset(p[4]), GLsizei(p[5]));
         p += 6;
         break;
+      case kHole: hole_(hole_self_, p[1]); p += 2; break;
       default: abort();  // ours: an op put() wrote and run() does not know
     }
   }

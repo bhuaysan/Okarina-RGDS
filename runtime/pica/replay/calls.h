@@ -71,6 +71,13 @@ class Log {
                            uint32_t type, uint32_t offset);
   void draw_elements_instanced(uint32_t mode, int32_t count, uint32_t type, uint32_t offset,
                                int32_t instances);
+  // A draw whose calls are not known yet when it is listed (pipeline.h kLeverSlots): `hole(id)`
+  // lists one draw that run() makes, at its place in the list, by calling the handler
+  // set_hole() named with `id`; the handler makes its GL calls at once. Off, the handler is
+  // called at once. The handler must not list or run calls of this Log.
+  using Hole = void (*)(void* self, uint32_t id);
+  void set_hole(Hole handler, void* self) { hole_ = handler, hole_self_ = self; }
+  void hole(uint32_t id);
 
  private:
   // Each call: its op, then its arguments, one word each (a float's bits), then a uniform's values.
@@ -78,6 +85,8 @@ class Log {
   bool on_ = false;
   uint32_t* w_ = nullptr;
   uint32_t n_ = 0, cap_ = 0, draws_ = 0;
+  Hole hole_ = nullptr;
+  void* hole_self_ = nullptr;
 };
 
 // A Log that is never on: the calls made at once (textures::Cache::bind without a Log).

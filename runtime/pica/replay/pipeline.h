@@ -61,13 +61,21 @@ constexpr uint32_t kLeverHud = 1u << 4;
 // falsifiers of rounds 247 and 248 (docs/perf.md 2026-12-07). pica-replay sets it with
 // PICA_REPLAY_SEPARABLE=1.
 constexpr uint32_t kLeverSeparable = 1u << 5;
+// Bit 6 set: several held draws at once (Pipeline, "Slots"), a repeat joining the held draw of
+// its kind across draws of other kinds; clear (every default): one held draw, joined only by the
+// draws directly after it. Only with the deferral and linked programs (bits 0 and 5 clear): each
+// held draw's call is a hole in the list (calls.h), made when the list runs. pica-replay sets it
+// with PICA_REPLAY_SLOTS=1. Source: ROADMAP item 151 step (3d) - a Ganondorf fight frame draws
+// three kinds in turn, A B C A B C ..., about half of its draw calls.
+constexpr uint32_t kLeverSlots = 1u << 6;
 // The bits of the app's --ei lever mask that are the renderer's, not the guest's.
-constexpr uint32_t kRendererLevers = kLeverDirect | kLeverHud | kLeverSeparable;
-// The renderer's levers of the app's mask `lever`: bits 0 and 5 as given, bit 4 only when the
+constexpr uint32_t kRendererLevers = kLeverDirect | kLeverHud | kLeverSeparable | kLeverSlots;
+// The renderer's levers of the app's mask `lever`: bits 0, 5 and 6 as given, bit 4 only when the
 // top is stretched onto the panel (`top_fills_panel`: the guest's bit 3, ipc.h kLeverPanel, as
 // the app's top_fills_panel() reads it).
 constexpr uint32_t renderer_levers(uint32_t lever, bool top_fills_panel) {
-  return (lever & (kLeverDirect | kLeverSeparable)) | (top_fills_panel ? lever & kLeverHud : 0u);
+  return (lever & (kLeverDirect | kLeverSeparable | kLeverSlots)) |
+         (top_fills_panel ? lever & kLeverHud : 0u);
 }
 extern uint32_t levers;
 
@@ -81,6 +89,7 @@ class Pipeline final : public pica::Renderer {
       : targets_(targets), vram_(vram), fcram_(fcram) {
     targets_.watch(&textures_);
     targets_.before_gl(&Pipeline::before_gl, this);
+    gl_.set_hole(&Pipeline::hole, this);
   }
   Pipeline(const Pipeline&) = delete;
   Pipeline& operator=(const Pipeline&) = delete;
@@ -196,6 +205,22 @@ class Pipeline final : public pica::Renderer {
   // one_frame), so that GL runs every draw in the game's order with the state it was set with.
   // False when GL failed (ours: the next draw stops at FRAMEBUFFER_FLUSH, 0x111).
   bool draw_held();
+  //
+  // Slots (kLeverSlots): up to kSlots held draws are open at once, each joined by the repeats of
+  // its own draw (repeats() against each). A held draw's call is listed as a hole (calls.h) right
+  // after its state, so its instances are drawn there: a repeat that joins it is drawn before the
+  // draws listed after the hole. That reorder is allowed only between commuting draws - opaque
+  // (blend off, alpha test Always, every colour channel written), depth test Less with depth write
+  // on, no colour buffer of unknown alpha - into one colour and depth buffer (another is a flush
+  // point): the pixel keeps the nearest fragment whichever comes first. So a repeat joins a slot
+  // with draws listed after its hole only when the slot's draw commutes; a draw that does not
+  // commute closes every open slot. Each flush point closes all of them (written(), draw_held(),
+  // every run of the list).
+  // Not exact: two kinds can put fragments of equal depth on one pixel, and under Less the first
+  // drawn wins such a tie. tools/replay-same.sh with PICA_REPLAY_SLOTS=1 against the lever off:
+  // p5-scene1 (3101 frames) SAME; the Ganondorf capture 37 of its 15451 game frames differ, 1-2
+  // pixels each (max 93 a channel, block 0.70), where meshes meet. So the lever is off by default.
+  static constexpr uint32_t kSlots = 4;
   // Repeats are held only after this call, by an owner that calls draw_held() at the end of
   // each frame (replay.cpp one_frame). Without it every draw is drawn when it comes: a caller
   // that reads the buffers with GL itself (the GL tests, tests/pica/g_*.cpp) sees each draw.
@@ -250,6 +275,11 @@ class Pipeline final : public pica::Renderer {
   // float uniforms of each instance.
   static constexpr uint32_t kMaxInstances = vshader::kMaxInstances;
   struct Held {
+    // kLeverSlots: whether the draw commutes (above), gl_.draws() after its hole, and its linked
+    // program's values when held (snapshot(): kUniforms flags, then Sent::last's layout).
+    bool commuting;
+    uint32_t listed;
+    uint8_t* snap;
     uint32_t n;  // instances held (0: nothing held)
     uint32_t regs[pica::kNumRegs];
     pica::Draw d;
@@ -269,6 +299,32 @@ class Pipeline final : public pica::Renderer {
     float c[kMaxInstances][pica::kFloatUniforms][4];
   };
   Held* held_ = nullptr;  // allocated at the first hold
+  // kLeverSlots: the held draws listed as holes since the last run (pool_[id], hole id = index),
+  // and those open (open_, pool indices, oldest first). A draw that does not join parks the open
+  // ones (parked_, with closes_ as it was): they are open again only if the draw is held as a
+  // commuting one and nothing closed them in between.
+  static constexpr uint32_t kPoolMax = 256;  // holes in one list; more run the list first
+  Held* pool_[kPoolMax] = {};
+  uint32_t npool_ = 0;
+  uint32_t open_[kSlots] = {};
+  uint32_t nopen_ = 0, parked_ = 0;
+  uint64_t closes_ = 0, parked_at_ = 0;
+  bool slots_on() const {
+    return holds_ && (levers & (kLeverSlots | kLeverDirect | kLeverSeparable)) == kLeverSlots;
+  }
+  void close_slots() { nopen_ = parked_ = 0, ++closes_; }
+  // A repeat of an open slot's draw joins it (true); else the open slots are parked.
+  bool join_slot(const pica::Gpu& gpu, const pica::Draw& d);
+  // Opens a slot for draw `d` (its hole listed); nullptr when none can be (the draw is then
+  // listed as it is). The caller fills the call's fields.
+  Held* open_slot(const pica::Gpu& gpu, const pica::Draw& d, bool commuting);
+  // The hole's draw (calls::Log::Hole): its call, or its instanced call with the variant's values.
+  static void hole(void* self, uint32_t id);
+  void draw_hole(uint32_t id);
+  struct Sent;
+  void snapshot(Held& h, const Sent& from);
+  // Instance i's c0-c95 of `h` written to the uniform ring; false when GL failed. *at its offset.
+  bool write_instances(const Held& h, uint32_t* at);
   bool held_failed_ = false;
   uint32_t ubo_ = 0, ubo_end_ = 0, ubo_align_ = 0, ubo_slots_ = 0;
   uint64_t joined_ = 0, instanced_calls_ = 0;
@@ -284,13 +340,18 @@ class Pipeline final : public pica::Renderer {
   Variant* variants_ = nullptr;
   uint32_t nvariants_ = 0, cap_variants_ = 0;
   // True when draw `d` repeats the held one (above).
-  bool repeats(const pica::Gpu& gpu, const pica::Draw& d) const;
+  bool repeats(const pica::Gpu& gpu, const pica::Draw& d) const { return repeats(gpu, d, *held_); }
+  bool repeats(const pica::Gpu& gpu, const pica::Draw& d, const Held& h) const;
   // Makes the held draw's instanced variant (held_->variant); false when it cannot be made, and
   // the draws are then drawn one by one.
   bool make_variant(const pica::Gpu& gpu);
+  // The variant of `h`'s program, made or from variants_ (*vp); false when it cannot be made.
+  bool find_variant(const pica::Gpu& gpu, const Held& h, fshader::Program* vp);
   // Makes draw `d` the held one (its register file, draw, program hash, the passes seen and its
   // c0-c95 as instance 0); false when the uniform buffer cannot hold two instances.
   bool hold(const pica::Gpu& gpu, const pica::Draw& d);
+  bool ubo_ready();  // the uniform buffer's limits known (ubo_slots_); false: no room for two
+  void fill(Held& h, const pica::Gpu& gpu, const pica::Draw& d);
   bool holds_ = false;
   bool hold_ok_ = true;
   // kLeverDirect (above): the GL calls of the draws, listed while it is on (draw() sets it).
@@ -342,7 +403,8 @@ class Pipeline final : public pica::Renderer {
   // Sends uniform u (its size and type from the table) to the record's program (round 126:
   // glProgramUniform, in use or not), unless the program has that value already; nothing when
   // the program has no such uniform.
-  void set(Sent& s, Uniform u, const void* value);
+  void set(Sent& s, Uniform u, const void* value) { set(s, u, value, gl_); }
+  void set(Sent& s, Uniform u, const void* value, calls::Log& log);
   Sent** sent_ = nullptr;  // by program name; nullptr until that program's first draw
   uint32_t sent_cap_ = 0;
   uint32_t query_ = 0;  // the occlusion query of the blend's count (round 118)
