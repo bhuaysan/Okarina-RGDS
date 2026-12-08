@@ -132,6 +132,20 @@ final class GameApkTest {
         refuses("a template entry whose local header offset holds no local header is refused", "no local header",
                 () -> GameApk.plan(noLocal, settings, elf, new Mem(romfs, romfs.length), 0, null, signer));
 
+        // GameTarget: the release builder plans only dev.oot3dnative.game, a debuggable one only
+        // the development package, so neither reaches the other's app.
+        final byte[] dev = Files.readAllBytes(in.resolve("template-dev.apk"));
+        check(GameTarget.gamePackage(false).equals("dev.oot3dnative.game")
+              && GameTarget.gamePackage(true).equals("dev.oot3dnative.s36game"),
+              "GameTarget: release builds dev.oot3dnative.game, debuggable dev.oot3dnative.s36game");
+        final Mem md = new Mem(romfs, romfs.length);
+        final GameApk gd = GameApk.plan(dev, GameTarget.gamePackage(true), settings, elf, md, GameApk.crc32(md), null, signer);
+        check(gd.size() > dev.length, "a debuggable builder plans the development template");
+        refuses("the release builder refuses the development template", "package dev.oot3dnative.s36game is not dev.oot3dnative.game",
+                () -> GameApk.plan(dev, GameTarget.gamePackage(false), settings, elf, new Mem(romfs, romfs.length), 0, null, signer));
+        refuses("a debuggable builder refuses the release template", "package dev.oot3dnative.game is not dev.oot3dnative.s36game",
+                () -> GameApk.plan(template, GameTarget.gamePackage(true), settings, elf, new Mem(romfs, romfs.length), 0, null, signer));
+
         if (failed) System.exit(1);
         System.out.println("PASS gameapk");
     }

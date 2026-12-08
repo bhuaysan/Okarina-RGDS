@@ -145,8 +145,17 @@ public final class GameApk {
      */
     public static GameApk plan(byte[] template, byte[] settings, byte[] codeElf, Source romfs,
                                long romfsCrc, byte[] iconPng, V2Signer signer) throws IOException {
+        return plan(template, TEMPLATE_PACKAGE, settings, codeElf, romfs, romfsCrc, iconPng, signer);
+    }
+
+    /**
+     * As above, for a template whose package must be gamePackage (GameTarget says which one a
+     * builder may build: the release builder only TEMPLATE_PACKAGE).
+     */
+    public static GameApk plan(byte[] template, String gamePackage, byte[] settings, byte[] codeElf, Source romfs,
+                               long romfsCrc, byte[] iconPng, V2Signer signer) throws IOException {
         final GameApk g = new GameApk(romfs, signer);
-        final Template t = new Template(template);
+        final Template t = new Template(template, gamePackage);
         for (Entry e : t.entries) {
             if (iconPng != null && e.name.length == t.icon.length && Arrays.equals(e.name, t.icon)) {
                 g.add(newEntry(t.iconName, STORED, iconPng));
@@ -305,7 +314,7 @@ public final class GameApk {
         byte[] icon;
         String iconName;
 
-        Template(byte[] zip) throws ApkException {
+        Template(byte[] zip, String gamePackage) throws ApkException {
             final ByteBuffer z = ByteBuffer.wrap(zip).order(ByteOrder.LITTLE_ENDIAN);
             // The end record: the last 22 bytes, or before a comment of up to 65535 bytes.
             int end = -1;
@@ -379,8 +388,8 @@ public final class GameApk {
             if (!(format instanceof Long) || (Long) format != TEMPLATE_FORMAT) {
                 throw new ApkException("template format " + format + " is not " + TEMPLATE_FORMAT + ", the one this builder knows");
             }
-            if (!TEMPLATE_PACKAGE.equals(meta.get("package"))) {
-                throw new ApkException("the template's package " + meta.get("package") + " is not " + TEMPLATE_PACKAGE);
+            if (!gamePackage.equals(meta.get("package"))) {
+                throw new ApkException("the template's package " + meta.get("package") + " is not " + gamePackage);
             }
             final Object icon = meta.get("icon");
             if (!(icon instanceof String) || !byName.containsKey(icon) || !((String) icon).endsWith(".png")) {
