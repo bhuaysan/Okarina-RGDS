@@ -12,7 +12,7 @@
 # reads the path, not only the one named after it: runtime/pica is replayed by the guest's tests
 # and linked into the app's.
 set -eu
-ALL="romtool recomp pica docs app builder guest boundary tools"  # tests/run.sh's order (tests/tools checks)
+ALL="romtool recomp pica docs app builder builder-apk guest boundary tools"  # tests/run.sh's order (tests/tools checks)
 [ "${1:-}" != --all ] || { echo "$ALL"; exit 0; }
 
 sel=" docs "
@@ -36,7 +36,9 @@ while IFS= read -r p || [ -n "$p" ]; do
     runtime/shared/*) add boundary guest app pica ;;
     tests/boundary/*) add boundary guest ;;
     app/*|tests/app/*) add app ;;
-    builder/*|tests/builder/*) add builder ;;
+    builder/*) add builder builder-apk ;;  # tests/builder-apk compares the Java core with it
+    tests/builder/*) add builder ;;
+    builder-apk/*|tests/builder-apk/*) add builder-apk ;;
     tests/tools/*|tools/device-suite.sh|tools/device-runall.sh|tools/faultbench.*) add tools ;;
     tools/perf-attribute.py) add app tools ;;  # round 151: tests/app reads the app's lines with it
     tools/perf-check.sh) add tools ;;
