@@ -16,7 +16,13 @@ rows; `classify` (imported) must read a row as END / END / yes only on each part
 write AGE, AGE_NEXT, TIME and NIGHT with the values of each option (NIGHT by the day range's
 edges) and nothing else, and refuse a bad option value; `variant_label`/`variant_blockers` and the
 report's variant line read the 7-column rows, a 5-column row still reads; a row's scene is the scene byte of
-ENTRANCES[entrance + setup] (the end state's setup, else the expected one) and `first_entrances` takes it too. SCENE_SWEEP names the tool (default tools/scene-sweep.py), for the revert experiments.
+ENTRANCES[entrance + setup] (the end state's setup, else the expected one) and `first_entrances` takes it too.
+The cutscene setups (item 149): `patch --cutscene N` writes 0xFFF0 + N to NEXT_CUTSCENE and
+nothing else, refuses 13 and numbers past 15; `cutscene_setups` reads a synthetic scene file's
+alternate-header list up to its first entry that is no header; `cutscene_units` picks the entrances
+whose run covers the setup; `scene_files` takes scenes 0..13 from the dungeon table the MQ byte
+names; a cutscene row names the setup it asked for and `report` marks its place `@<setup>`.
+SCENE_SWEEP names the tool (default tools/scene-sweep.py), for the revert experiments.
 Last line: `SCENE SWEEP CHECK: PASS <n> cases` or FAIL.
 """
 import importlib.util
@@ -48,16 +54,18 @@ def tool(*args):
     return r.returncode, r.stdout, r.stderr
 
 
-def make_elf(path, pools, entries):
-    body = bytearray(SEG_END - SEG)
+def make_elf(path, pools, entries, seg=SEG, data=()):
+    body = bytearray(SEG_END - seg)
     for at, value in pools.items():
-        struct.pack_into("<I", body, at - SEG, value)
+        struct.pack_into("<I", body, at - seg, value)
     for i, e in enumerate(entries):
-        body[ENTRANCES - SEG + 4 * i:ENTRANCES - SEG + 4 * i + 4] = e
+        body[ENTRANCES - seg + 4 * i:ENTRANCES - seg + 4 * i + 4] = e
+    for at, b in data:
+        body[at - seg:at - seg + len(b)] = b
     eh = bytearray(52)
     eh[:7] = b"\x7fELF\x01\x01\x01"
-    struct.pack_into("<HHIIIIIHHHHHH", eh, 16, 2, 40, 1, SEG, 52, 0, 0, 52, 32, 1, 0, 0, 0)
-    ph = struct.pack("<8I", 1, 0x1000, SEG, SEG, len(body), len(body), 6, 0x1000)
+    struct.pack_into("<HHIIIIIHHHHHH", eh, 16, 2, 40, 1, seg, 52, 0, 0, 52, 32, 1, 0, 0, 0)
+    ph = struct.pack("<8I", 1, 0x1000, seg, seg, len(body), len(body), 6, 0x1000)
     with open(path, "wb") as f:
         f.write(bytes(eh) + ph + bytes(0x1000 - 52 - 32) + bytes(body))
 
@@ -76,6 +84,156 @@ def make_state(d, runs):
         f.write(blob)
     with open(os.path.join(d, "meta.txt"), "w") as f:
         f.write("format 4\n")
+
+
+def zsi(cmds, lst, entries, headers):
+    """A synthetic scene file: 0x10 header bytes, the main header's commands (code, u32), the
+    alternate headers at their offsets (each a command list), the list at `lst`, its entries, then
+    a path the way the room list follows it. Offsets are from the file's 0x10."""
+    d = bytearray(0x10 + lst + 4 * len(entries)) + b"rom:/scene/x_0_info.zsi\0"
+    at = 0x10
+    for code, v in cmds:
+        struct.pack_into("<BxxxI", d, at, code, v)
+        at += 8
+    for off, hc in headers.items():
+        for i, (code, v) in enumerate(hc):
+            struct.pack_into("<BxxxI", d, 0x10 + off + 8 * i, code, v)
+    for i, v in enumerate(entries):
+        struct.pack_into("<I", d, 0x10 + lst + 4 * i, v)
+    return bytes(d)
+
+
+def cutscene_checks(work, mod, st, play, heap, pools, blob_of):
+    # --- patch --cutscene N: 0xFFF0 + N in NEXT_CUTSCENE (SAVE + 0x15A0, a halfword), nothing else ---
+    nc = SAVE + 0x15A0
+    for n, want in (("0", 0xFFF0), ("3", 0xFFF3), ("0xf", 0xFFFF), ("12", 0xFFFC)):
+        out_d = os.path.join(work, "cs%s.state" % n)
+        code, out, err = tool("patch", st, out_d, "0x%x" % play, "361", "--cutscene", n)
+        got = mod.peek_blob(blob_of(out_d), nc & ~0xFFF, PAGE) if code == 0 else b""
+        exp = bytearray(PAGE)
+        struct.pack_into("<H", exp, nc % PAGE, want)
+        check("patch --cutscene %s writes 0x%04x to NEXT_CUTSCENE" % (n, want),
+              code == 0 and got == bytes(exp), err + got[nc % PAGE:nc % PAGE + 2].hex())
+        if code != 0:
+            continue
+        p0 = mod.peek_blob(blob_of(out_d), 0x00587000, PAGE)
+        pp = mod.peek_blob(blob_of(out_d), play, 0x6000)
+        wp = bytearray(heap[:0x6000])
+        wp[0x5C2D] = 20
+        wp[0x5C32:0x5C34] = struct.pack("<h", 361)
+        check("patch --cutscene %s: SAVE word 0 page and play state as without it" % n,
+              p0 == mod.peek_blob(blob_of(st), 0x00587000, PAGE) and pp == bytes(wp))
+    for i, n in enumerate(("13", "16", "-1", "x", "")):
+        out_d = os.path.join(work, "csbad%d.state" % i)
+        code, out, err = tool("patch", st, out_d, "0x%x" % play, "361", "--cutscene", n)
+        check("patch --cutscene %r refused, nothing written" % n,
+              code == 2 and not os.path.exists(out_d), err)
+    lab = getattr(mod, "variant_label")
+    try:
+        got = lab(blob_of(st), (1, 0x8000), 3)
+    except TypeError as e:
+        got = str(e)
+    check("variant label with a cutscene", got == "child/day cutscene 3 setup 7", got)
+    try:
+        ok = mod.variant_setup(blob_of(st), (0, 0), 0)[2] == 4 and \
+            mod.variant_setup(blob_of(st), (None, None), 15)[2] == 19
+    except TypeError:
+        ok = False
+    check("variant_setup with a cutscene: 4 + its number", ok)
+
+    # --- cutscene_setups: the alternate-header list (code 0x18) of a scene file ---
+    cs = getattr(mod, "cutscene_setups", lambda d: None)
+    hdr = [(0x14, 0)]
+    heads = {0x40: hdr, 0x48: [(3, 0), (0x14, 0)], 0x58: hdr, 0x60: hdr, 0x68: hdr}
+    main_cmds = [(1, 0), (0x18, 0x70), (0x14, 0)]
+    # k: 1 0x40, 2 0, 3 0, 4 0x48, 5 0, 6 0x58, 7 a path's word (the list's end), 8 0x60
+    d = zsi(main_cmds, 0x70, [0x40, 0, 0, 0x48, 0, 0x58, 0x3A6D6F72, 0x60], heads)
+    check("cutscene_setups: headers 4 and 6, the list ends at the first non-header",
+          cs(d) == [4, 6], str(cs(d)))
+    d = zsi(main_cmds, 0x70, [0x40, 0, 0, 0x48, 0x42, 0x58], heads)
+    check("cutscene_setups: an unaligned offset ends the list", cs(d) == [4], str(cs(d)))
+    d = zsi(main_cmds, 0x70, [0x40, 0, 0, 0x48, 0x70, 0x58], heads)
+    check("cutscene_setups: an offset at the list ends it", cs(d) == [4], str(cs(d)))
+    d = zsi(main_cmds, 0x70, [0, 0, 0, 0x48, 0x60], {0x48: hdr, 0x60: [(3, 0), (1, 0)]})
+    check("cutscene_setups: a header that does not reach 0x14 before the list ends it",
+          cs(d) == [4], str(cs(d)))
+    d = zsi(main_cmds, 0x70, [0, 0, 0, 0x48, 0x50], {0x48: hdr, 0x50: [(0x18, 0), (0x14, 0)]})
+    check("cutscene_setups: a header holding a list command ends it", cs(d) == [4], str(cs(d)))
+    many = {0x10 + 8 * i: hdr for i in range(24)}
+    d = zsi([(1, 0), (0x18, 0x100), (0x14, 0)], 0x100, [0x10 + 8 * i for i in range(22)], many)
+    check("cutscene_setups: setups 4..19 at most, cutscene 13 (setup 17) never",
+          cs(d) == [k for k in range(4, 20) if k != 17], str(cs(d)))
+    d = zsi([(1, 0), (0x14, 0), (0x18, 0x70)], 0x70, [0, 0, 0, 0x48], {0x48: hdr})
+    check("cutscene_setups: no list command before 0x14, no setups", cs(d) == [], str(cs(d)))
+
+    # --- cutscene_units: the entrances whose run ENTRANCES[e .. e + k] names the scene ---
+    table = [(i, 9) for i in range(40)]
+    for i in range(10, 17):
+        table[i] = (i, 5)
+    table[30], table[34] = (30, 5), (34, 5)   # 30 and 30 + 4 name it, 31..33 do not
+    cu = getattr(mod, "cutscene_units", lambda *a: (None, None))
+    u, m = cu(table, {5: [4, 6, 9], 9: []}, [5, 9], False)
+    check("cutscene_units: the first entrance per setup, a setup no run covers named",
+          u == [(10, 4), (10, 6)] and m == [(5, 9)], str((u, m)))
+    u, m = cu(table, {5: [4, 6]}, [5], True)
+    check("cutscene_units --every: every entrance whose run covers the setup",
+          u == [(10, 4), (11, 4), (12, 4), (10, 6)] and m == [], str((u, m)))
+
+    # --- scene_files: scenes 0..13 from the dungeon table the MQ byte picks ---
+    seg = 0x002E4000
+    scp = {**pools, 0x002EAFE4: 0x004DC400, 0x002EAFE8: 0x004DCBA8, 0x002EAFEC: 0x7A8,
+           0x002EAFF0: SCENES, 0x002EAFE0: SAVE, 0x002E4E8C: 0x0053CC84,
+           0x0053CC84 + 4 * 0x18: 0x00378FF8, 0x00379170: SAVE + 0x1000, 0x004487D0: 0xFFEF,
+           0x004487DC: 0xFFF0}
+    names = [(0x004DC400, b"rom:/scene/n0_info.zsi\0"),
+             (0x004DC400 + 0x8C * 13, b"rom:/scene/n13_info.zsi\0"),
+             (0x004DCBA8, b"rom:/scene/q0_info.zsi\0"),
+             (SCENES, b"rom:/scene/static0\0"),
+             (SCENES + 0x8C * 20, b"rom:/scene/s20_info.zsi\0")]
+    elf3 = os.path.join(work, "files.elf")
+    make_elf(elf3, scp, [bytes(4)] * 4, seg, names)
+    sfn = getattr(mod, "scene_files", lambda e, m: None)
+    sf = sfn(mod.Elf(elf3), 0)
+    check("scene_files: dungeon table, then the scene table, no unnamed scene",
+          sf == {0: "/scene/n0_info.zsi", 13: "/scene/n13_info.zsi", 20: "/scene/s20_info.zsi"},
+          str(sf))
+    sf = sfn(mod.Elf(elf3), 1)
+    check("scene_files: the MQ table when the MQ byte is set",
+          sf == {0: "/scene/q0_info.zsi", 20: "/scene/s20_info.zsi"}, str(sf))
+    files = {"/scene/n0_info.zsi": zsi(main_cmds, 0x70, [0x40, 0, 0, 0x48], heads),
+             "/scene/s20_info.zsi": zsi([(0x14, 0)], 0x8, [], {})}
+    sc = getattr(mod, "scene_cutscenes", lambda *a: None)(mod.Elf(elf3), 0, files.get)
+    check("scene_cutscenes: each scene file's setups, a missing file left out",
+          sc == {0: [4], 20: []}, str(sc))
+    make_elf(elf3, {**scp, 0x002E4E8C: 0x0053CC88}, [bytes(4)] * 4, seg, names)
+    try:
+        sfn(mod.Elf(elf3), 0)
+        check("scene_files: another image refused", False)
+    except SystemExit:
+        check("scene_files: another image refused", True)
+
+    # --- a cutscene row names the setup it asked for; report marks it @<setup> ---
+    e2 = [bytes([10 + i, 0, 0, 0]) for i in range(12)] + [bytes([111, 0, 0, 0])] * 1573
+    elf2 = os.path.join(work, "setup2.elf")
+    make_elf(elf2, pools, e2)
+    t2 = mod.entrance_table(mod.Elf(elf2))
+    meta = {"setup": 6, "table": t2, "label": "adult/day cutscene 2 setup 6", "cutscene": 2}
+    row = mod.row_of(meta, 1, "END", "END", "LOST", "setup=3 age=0 time=0x8000")
+    check("row: a cutscene's row names its own setup, not the end state's", row == (
+        "17", "1", "END", "END", "LOST", "adult/day cutscene 2 setup 6",
+        "setup=3 age=0 time=0x8000", "6"), str(row))
+    rc = os.path.join(work, "report-cutscene")
+    os.makedirs(rc)
+    with open(os.path.join(rc, "sweep.tsv"), "w") as fh:
+        fh.write("17\t1\tEND\tpica: STOP Q frame 3\tyes\tadult/day cutscene 2 setup 6\t"
+                 "setup=6 age=0 time=0x8000\t6\n"
+                 "13\t1\tEND\tpica: STOP Q frame 4\tyes\tadult/day setup 2\t"
+                 "setup=2 age=0 time=0x8000\t2\n")
+    code, out, err = tool("report", rc)
+    check("report: a cutscene row's place carries @<setup>, a setup 0-3 row none",
+          code == 0 and "pica\tpica: STOP Q\t2\t17/1@6 13/1" in out.splitlines() and
+          "variant\tadult/day cutscene 2 setup 6\tas-expected 1\tother 0\t" in out.splitlines(),
+          out + err)
 
 
 def main():
@@ -418,6 +576,8 @@ def main():
     check("variant_setup: the setup the variant should give", vs is not None and
           vs(blob_of(st), (1, 0x8000))[2] == 0 and vs(blob_of(st), (1, 0))[2] == 1 and
           vs(blob_of(st), (0, 0x8000))[2] == 2 and vs(blob_of(st), (0, 0))[2] == 3)
+
+    cutscene_checks(work, mod, st, play, heap, pools, blob_of)
 
     for f in fails:
         print("FAIL: " + f)
