@@ -67,4 +67,43 @@ else
   echo "FAIL: V2SignerTest:"; sed 's/^/      /' "$W/t.txt" | tail -n 12; fail=1
 fi
 
+# (3) The game APK (GameApk): from the synthetic template (deflated and stored entries, a 1.5 MiB
+# .so), the same template written with data descriptors, and the signed release shell, each with
+# and without the dump's icon: the APK verifies, its romfs.bin is STORED, 4-byte aligned and the
+# dump's range byte for byte, and it is byte-identical to the PC builder's (apk.py + sign.py) from
+# the same inputs and key, its deflate given the core's compressed bytes (pyref.py deflated_from:
+# DEFLATE output differs between zlib implementations; the bytes are checked to inflate to the input).
+python3 tests/builder-apk/pyref.py inputs "$W/in" "$W/key-a"
+read -r OFF SIZE <"$W/in/range.txt"
+for t in template template-dd template-signed; do
+  for ic in "" "$W/in/icon.png"; do
+    label="game APK from $t.apk${ic:+ with the dump's icon}"
+    if $J dev.oot3dnative.builder.HostBuild "$W/in/$t.apk" "$W/in/settings.properties" "$W/in/code.elf" \
+         "$W/in/dump.bin" "$OFF" "$SIZE" "$W/key-a/signing-key.pem" "$W/game.apk" $ic >"$W/b.txt" 2>&1; then
+      verify "$label" "$W/game.apk"
+      if python3 tests/builder-apk/pyref.py check "$W/game.apk" "$W/in/dump.bin" "$OFF" "$SIZE" \
+           "$W/in/settings.properties" "$W/in/code.elf" $ic >"$W/c.txt" 2>&1; then
+        echo "ok:   $label: $(cut -d' ' -f3- "$W/c.txt"), code.elf and settings inflate to their inputs"
+      else
+        echo "FAIL: $label:"; sed 's/^/      /' "$W/c.txt"; fail=1
+      fi
+      if python3 tests/builder-apk/pyref.py build --deflated-from "$W/game.apk" "$W/in/$t.apk" "$W/in/settings.properties" \
+           "$W/in/code.elf" "$W/in/dump.bin" "$OFF" "$SIZE" "$W/key-a" "$W/game-py.apk" $ic >"$W/p.txt" 2>&1 &&
+         cmp -s "$W/game.apk" "$W/game-py.apk"; then
+        echo "ok:   $label: byte-identical to the PC builder's ($(stat -c %s "$W/game.apk") bytes)"
+      else
+        echo "FAIL: $label: differs from the PC builder's: $(cat "$W/p.txt"; cmp "$W/game.apk" "$W/game-py.apk" 2>&1 | head -n 1)"; fail=1
+      fi
+    else
+      echo "FAIL: $label:"; sed 's/^/      /' "$W/b.txt" | tail -n 8; fail=1
+    fi
+  done
+done
+if $J dev.oot3dnative.builder.GameApkTest "$W/in" "$W/key-a/signing-key.pem" >"$W/t.txt" 2>&1 &&
+   [ "$(tail -n 1 "$W/t.txt")" = "PASS gameapk" ]; then
+  echo "ok:   GameApkTest: $(grep -c '^ok:' "$W/t.txt") checks (ten refused templates, size(), a RomFS changed or short, Zip64 at plan)"
+else
+  echo "FAIL: GameApkTest:"; sed 's/^/      /' "$W/t.txt" | tail -n 12; fail=1
+fi
+
 area_done builder-apk
