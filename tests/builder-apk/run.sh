@@ -67,6 +67,45 @@ else
   echo "FAIL: V2SignerTest:"; sed 's/^/      /' "$W/t.txt" | tail -n 12; fail=1
 fi
 
+# (2b) The player's key (PlayerKey, item 155 step 3): made on the first build, the same on the
+# second, refused when damaged; the file it keeps is the PC builder's format: keys.py loads it and
+# signs with it, byte-identical to the core's signature, and apksigner verifies both.
+rm -rf "$W/pk"; mkdir -p "$W/pk"
+if $J dev.oot3dnative.builder.PlayerKeyTest "$W/pk" "$W/key-a" "$W/key-b" >"$W/t.txt" 2>&1 &&
+   [ "$(tail -n 1 "$W/t.txt")" = "PASS playerkey" ]; then
+  echo "ok:   PlayerKeyTest: $(grep -c '^ok:' "$W/t.txt") checks (made once and reused, the certificate, the PC builder's file, damaged files refused and kept, a race)"
+  if $J dev.oot3dnative.builder.SignZip "$W/zips/multi.zip" "$W/pk/signing-key.pem" "$W/pk-java.apk" >"$W/sign.txt" 2>&1 &&
+     python3 tests/builder-apk/pyref.py sign "$W/zips/multi.zip" "$W/pk" "$W/pk-py.apk" >>"$W/sign.txt" 2>&1; then
+    verify "signed with the key PlayerKey made" "$W/pk-java.apk"
+    if cmp -s "$W/pk-java.apk" "$W/pk-py.apk"; then
+      echo "ok:   keys.py loads the key PlayerKey made and signs byte-identically with it"
+    else
+      echo "FAIL: keys.py's signature with PlayerKey's key differs from the core's"; fail=1
+    fi
+  else
+    echo "FAIL: signing with the key PlayerKey made:"; sed 's/^/      /' "$W/sign.txt" | tail -n 8; fail=1
+  fi
+else
+  echo "FAIL: PlayerKeyTest:"; sed 's/^/      /' "$W/t.txt" | tail -n 12; fail=1
+fi
+
+# (2c) The driver's decisions (InstallDecision, BuildRequest): install, update or reinstall
+# needed; the one-shot request; the settings, whose defaults are the PC builder's file but for
+# its first (comment) line.
+if $J dev.oot3dnative.builder.DriverTest "$W/settings-default.properties" "$W/key-a/signing-key.pem" \
+     "$W/key-b/signing-key.pem" >"$W/t.txt" 2>&1 && [ "$(tail -n 1 "$W/t.txt")" = "PASS driver" ]; then
+  echo "ok:   DriverTest: $(grep -c '^ok:' "$W/t.txt") checks (install/update/reinstall needed, one-shot request, settings)"
+else
+  echo "FAIL: DriverTest:"; sed 's/^/      /' "$W/t.txt" | tail -n 12; fail=1
+fi
+if PYTHONPATH=builder python3 -I -c 'import sys; sys.path.insert(0, "builder"); from oot3d_builder.settings import Settings
+sys.stdout.buffer.write(Settings().properties())' >"$W/settings-pc.properties" 2>&1 &&
+   [ "$(tail -n +2 "$W/settings-pc.properties")" = "$(tail -n +2 "$W/settings-default.properties")" ]; then
+  echo "ok:   the builder APK's default settings are the PC builder's (but its comment line)"
+else
+  echo "FAIL: default settings differ from the PC builder's:"; diff "$W/settings-pc.properties" "$W/settings-default.properties" | sed 's/^/      /'; fail=1
+fi
+
 # (3) The game APK (GameApk): from the synthetic template (deflated and stored entries, a 1.5 MiB
 # .so), the same template written with data descriptors, and the signed release shell, each with
 # and without the dump's icon: the APK verifies, its romfs.bin is STORED, 4-byte aligned and the
@@ -104,6 +143,63 @@ if $J dev.oot3dnative.builder.GameApkTest "$W/in" "$W/key-a/signing-key.pem" >"$
   echo "ok:   GameApkTest: $(grep -c '^ok:' "$W/t.txt") checks (ten refused templates, size(), a RomFS changed or short, Zip64 at plan)"
 else
   echo "FAIL: GameApkTest:"; sed 's/^/      /' "$W/t.txt" | tail -n 12; fail=1
+fi
+
+# (4) The builder APK itself (builder-apk/build.sh, item 155 step 3): a release builder from the
+# synthetic dev.oot3dnative.game template and a debug builder from the development one build and
+# verify; each refuses the other's template; the release one is not debuggable, the debug one is
+# (GameTarget's pin); the template is carried STORED and unchanged, the key is never backed up,
+# and the driver activity only the adb shell may start (android.permission.DUMP).
+A=$W/builder-out
+badging() { "$BT/aapt2" dump badging "$1" 2>/dev/null; }
+if sh builder-apk/build.sh "$W/in/template.apk" "$A" >"$W/ba.txt" 2>&1 &&
+   tail -n 1 "$W/ba.txt" | grep -q '^BUILDER APK: PASS ' &&
+   sh builder-apk/build.sh --debug "$W/in/template-dev.apk" "$A" >>"$W/ba.txt" 2>&1 &&
+   tail -n 1 "$W/ba.txt" | grep -q '^BUILDER APK: PASS '; then
+  verify "the release builder APK" "$A/oot3d-builder.apk"
+  verify "the debug builder APK" "$A/oot3d-builder-debug.apk"
+  if badging "$A/oot3d-builder.apk" | grep -q "^package: name='dev.oot3dnative.builder'" &&
+     ! badging "$A/oot3d-builder.apk" | grep -q '^application-debuggable' &&
+     badging "$A/oot3d-builder-debug.apk" | grep -q '^application-debuggable'; then
+    echo "ok:   builder APK: package dev.oot3dnative.builder; release not debuggable, debug debuggable"
+  else
+    echo "FAIL: builder APK: package or debuggable flag wrong"; fail=1
+  fi
+  "$BT/aapt2" dump xmltree --file AndroidManifest.xml "$A/oot3d-builder.apk" >"$W/xml.txt" 2>&1
+  if grep -q 'allowBackup(0x01010280)=false' "$W/xml.txt" &&
+     grep -A3 '"\.app\.Drive"' "$W/xml.txt" | grep -q 'permission(0x01010006)="android.permission.DUMP"'; then
+    echo "ok:   builder APK: allowBackup false, the driver guarded by android.permission.DUMP"
+  else
+    echo "FAIL: builder APK: allowBackup or the driver's permission missing"; fail=1
+  fi
+  if unzip -lv "$A/oot3d-builder.apk" | grep -q ' Stored .* assets/template\.apk$' &&
+     unzip -p "$A/oot3d-builder.apk" assets/template.apk | cmp -s - "$W/in/template.apk" &&
+     unzip -p "$A/oot3d-builder.apk" classes.dex | grep -aq 'Ldev/oot3dnative/builder/PlayerKey;'; then
+    echo "ok:   builder APK: the template STORED and unchanged, the core in its dex"
+  else
+    echo "FAIL: builder APK: template not stored as given or the core missing"; fail=1
+  fi
+else
+  echo "FAIL: builder-apk/build.sh:"; sed 's/^/      /' "$W/ba.txt" | grep -v WARNING | tail -n 8; fail=1
+fi
+if sh builder-apk/build.sh "$W/in/template-dev.apk" "$W/refused" >"$W/r.txt" 2>&1 ||
+   ! grep -q 'a release builder builds only dev.oot3dnative.game' "$W/r.txt" ||
+   sh builder-apk/build.sh --debug "$W/in/template.apk" "$W/refused" >"$W/r.txt" 2>&1 ||
+   ! grep -q 'a debug builder builds only dev.oot3dnative.s36game' "$W/r.txt"; then
+  echo "FAIL: builder-apk/build.sh built a builder for the other kind's template:"; sed 's/^/      /' "$W/r.txt" | tail -n 3; fail=1
+else
+  echo "ok:   builder-apk/build.sh refuses the development template for release and the release one for debug"
+fi
+
+# (5) The driver's own decisions, read from its source (no host JVM runs android.*): the game
+# package only from GameTarget.gamePackage(debuggable()), debuggable() the builder's own flag, the
+# request number committed before the work. APP: a mutant copy of builder-apk/app/src in revert
+# experiments.
+if python3 -I tests/builder-apk/drive_pins.py "${APP:-builder-apk/app/src}" >"$W/t.txt" 2>&1 &&
+   [ "$(tail -n 1 "$W/t.txt")" = "PASS drive" ]; then
+  echo "ok:   drive_pins: $(grep -c '^ok:' "$W/t.txt") checks (game package from the builder's flag, one-shot request stored first)"
+else
+  echo "FAIL: drive_pins:"; grep '^FAIL' "$W/t.txt" | sed 's/^/      /'; fail=1
 fi
 
 area_done builder-apk

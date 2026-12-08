@@ -97,6 +97,8 @@ def inputs(out: Path, key_dir: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
     template(out / "template.apk")
     template(out / "template-dd.apk", descriptors=True)
+    # The development package a debuggable builder builds (GameTarget.DEVELOPMENT).
+    template(out / "template-dev.apk", meta=dict(META, package="dev.oot3dnative.s36game"))
     # The release shell: the template signed (format 3 allows it); its block is never copied.
     template(out / "template-plain.apk")
     key, cert, _ = keys.load(key_dir)
