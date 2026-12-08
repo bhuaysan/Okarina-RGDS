@@ -63,7 +63,7 @@
 #
 # Environment (the tests' own, defaults for the device): DM_ADB (adb), DM_POLL (poll seconds, 10),
 # DM_SCENES (the scenes' directory, see above), DM_THERMAL_GIVEUP (seconds, 900), DM_THERMAL_MAX (50.0), DM_TIMEOUT (a run's wait in seconds,
-# else the profile's length + 120), DM_ATTR / DM_CHECK (the two verdict commands, split into words:
+# else the profile's length + 120), DM_ATTR / DM_CHECK (the two verdict commands: an executable file, also with spaces in its path, else split into words:
 # the tests' stubs; by default the two tools beside this script, their paths quoted - round 153: a
 # checkout path with a space broke the unquoted defaults).
 # ASSUMPTION: the app logs `END ok` or `FAIL ...` under the tag OOT3D when a run ends (app Main.java);
@@ -75,8 +75,9 @@ GIVEUP=${DM_THERMAL_GIVEUP:-900}
 TMAX=${DM_THERMAL_MAX:-50.0}
 here=$(cd "$(dirname "$0")" && pwd)
 # The two verdict commands: DM_ATTR / DM_CHECK as words, else the tools beside this script.
-attr() { if [ -n "${DM_ATTR:-}" ]; then $DM_ATTR "$@"; else python3 "$here/perf-attribute.py" "$@"; fi; }
-check() { if [ -n "${DM_CHECK:-}" ]; then $DM_CHECK "$@"; else sh "$here/perf-check.sh" "$@"; fi; }
+# A value that is itself an executable file runs as one word (a path with spaces); else it is split into words.
+attr() { if [ -n "${DM_ATTR:-}" ]; then if [ -x "$DM_ATTR" ] && [ -f "$DM_ATTR" ]; then "$DM_ATTR" "$@"; else $DM_ATTR "$@"; fi; else python3 "$here/perf-attribute.py" "$@"; fi; }
+check() { if [ -n "${DM_CHECK:-}" ]; then if [ -x "$DM_CHECK" ] && [ -f "$DM_CHECK" ]; then "$DM_CHECK" "$@"; else $DM_CHECK "$@"; fi; else sh "$here/perf-check.sh" "$@"; fi; }
 
 usage() { echo "usage: sh tools/device-measure.sh <profile> <n> [--apk <apk>] [--commit <hash>] [--out <dir>] [--cold] [--extra '<am extras>'] [--trace <s>] [--ab '<extras A>' '<extras B>'] [--runs <k>] [--plan]" >&2; exit 2; }
 [ $# -ge 2 ] || usage
@@ -330,7 +331,11 @@ one_run() {
       A shell ps -A -T -o PID,TID,NI,PRI,PSR,CMD,NAME >"$base.ps" 2>/dev/null; psd=1
     fi
     lc=$(A logcat -d -s OOT3D 2>/dev/null) || { echo "device-measure: logcat failed" >&2; return 2; }
-    if printf '%s\n' "$lc" | grep -q 'FAIL'; then state=fail; break; fi
+    # A failed run logs a line with the word FAIL (app Main.java `FAIL start-up`, app.cpp `FAIL EGL`,
+    # `FAIL blit shader`, shaders.cpp `shaders: FAIL`, audio.cpp `AUDIO FAIL`, motion.cpp `motion: FAIL`).
+    # The whole word: app.cpp's benign `shader pair linked off the render thread: file X FAILED in N ms`
+    # (and `saved in`) must not end a run.
+    if printf '%s\n' "$lc" | grep -qw 'FAIL'; then state=fail; break; fi
     if printf '%s\n' "$lc" | grep -q 'END ok'; then state=ok; break; fi
   done
   [ "$TRACE" -eq 1 ] && trace_stop "$tag" "$base"
