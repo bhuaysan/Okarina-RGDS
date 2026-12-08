@@ -819,6 +819,17 @@ else
   echo "FAIL: the scene sweep check:"; sed 's/^/      /' "$FIX/scene-sweep.txt" | tail -n 12; fail=1
 fi
 
+# --- tools/room-state.py (tests/tools/room-state-check.py): a savestate starting in a chosen room ---
+# A synthetic ELF and savestate: the entrance and age written, exactly the loaded scene's record
+# zeroed, the HID record script-free with its other fields kept, HIDANCHOR dropped, --scene's
+# entrance, a HID record of another size refused; push against a fake adb.
+if python3 tests/tools/room-state-check.py "$FIX/room-state" >"$FIX/room-state.txt" 2>&1 &&
+   tail -n 1 "$FIX/room-state.txt" | grep -q '^ROOM STATE CHECK: PASS [0-9]* cases$'; then
+  echo "ok:   tools/room-state.py: $(tail -n 1 "$FIX/room-state.txt" | sed 's/.*PASS //')"
+else
+  echo "FAIL: the room state check:"; sed 's/^/      /' "$FIX/room-state.txt" | tail -n 12; fail=1
+fi
+
 # --- tools/material-sweep.py (tests/tools/material-sweep-check.py, ROADMAP item 132 sweep c) ------
 # Synthetic models, loose, in a ZAR and in room .zsi files (mesh kinds 0 and 2): each material's
 # register words as worked out by hand, each verdict as build/material-judge gives it through the
