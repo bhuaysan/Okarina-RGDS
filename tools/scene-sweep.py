@@ -7,9 +7,11 @@ number, a few seconds each, then replayed; the guest's and the renderer's STOP l
                                                   (default: the village run, ~3 minutes)
   python3 tools/scene-sweep.py find-play <state-dir>
   python3 tools/scene-sweep.py patch <state-in> <state-out> <play> <entrance> [--age A --time T]
+                                                  [--cutscene N]
   python3 tools/scene-sweep.py peek <state-dir> <address> [<length>]
   python3 tools/scene-sweep.py run <work> [--frames K] [--only S,S..] [--jobs J] [--every]
                                           [--age child|adult] [--time day|night|<0..0xffff>]
+                                          [--cutscene N | --cutscenes]
   python3 tools/scene-sweep.py report <work>
 
 How a scene is loaded (the game's own path, read from code.elf with REA and llvm-objdump; REA
@@ -66,6 +68,16 @@ scene past the table. `--only S` selects by that same scene, computed with the e
 with --every); a run whose end state shows another setup still gets the scene it loaded in the
 row. `report` still reads the 5- and 7-column rows of before (the scene column of those is from the
 entrance alone).
+With --cutscene N (0..15, not 13) or --cutscenes (every one a scene has) the runs load the scenes'
+cutscene setups (setup 4 + N, the game's cutscene index 0xFFF0 + N; see CUTSCENE below): the
+state's NEXT_CUTSCENE (SAVE + 0x15A0) gets 0xFFF0 + N, which the play state's init copies into
+SAVE + 8 and turns into the setup. Which setups a scene has is read from its scene file in the
+RomFS at run time (the alternate-header command, ALT_CMD below; offsets and types only), and each
+(scene S, setup k) pair runs from the first entrance e whose ENTRANCES[e .. e + k] all name S (with
+--every: every such e). Such a row's variant reads `<age>/<time> cutscene N setup <4 + N>`, its
+scene and setup columns the pair asked for (a cutscene that ends moves the game on: the end
+state's `seen` and a LOST then say so, and `report` lists the row as `other`), and `report` names
+its place `<scene>/<entrance>@<setup>`. A pair no entrance reaches is named on stderr.
 `report` groups the rows by STOP line, then counts per variant the rows whose end state holds the
 expected setup and lists the others (`report` still reads a 5-column sweep.tsv of before).
 Round 239 (item 134): a fault's row reads `guest: STOP data abort at pc ...` (svc.cpp). From the
@@ -137,6 +149,14 @@ SAVE = 0x00587958
 # halfword at SAVE + 0x15A4 when that is not 0xFFFF (0x0044866C-0x0044867C) and the word at SAVE + 8
 # by the halfword at SAVE + 0x15A0 when that is not 0xFFEF (0x0044864C-0x00448658); `run` refuses a
 # variant on a base where any of them is set. Flips if the setup read back differs with all clear.
+# ASSUMPTION: a cutscene setup is reached the game's own way through NEXT_CUTSCENE (SAVE + 0x15A0, a
+# halfword, 0xFFEF unset): the init copies it into SAVE + 8 (0x0044864C-0x00448658) and stores the
+# setup 4 + (SAVE + 8) & 0xF (0x004486C4-0x004486EC, the literal 0xFFF0 at 0x004487DC); 0xFFFD is
+# cleared to 0 first (0x0044865C-0x00448668), so cutscene 13 (setup 17) is never picked. Writing
+# SAVE + 8 itself in the running scene ends in a data abort (pc 0x00371788) before the change;
+# with NEXT_CUTSCENE 0xFFF0 and entrance 83 the end state reads setup 4, SAVE + 8 0xFFF0, entrance
+# 83. Flips if a run with NEXT_CUTSCENE 0xFFF0 + N reads back another setup right after the load.
+CUTSCENE_BASE, CUTSCENE_SKIP = 4, 0xD
 AGE, TIME, NIGHT = 4, 0xC, 0x10                 # offsets in SAVE
 AGE_NEXT = 0x5C00                               # an offset in the play state, a byte
 SETUP_BASE = 0x00588958                         # SAVE + 0x1000
@@ -150,6 +170,32 @@ TIMES = {"day": 0x8000, "night": 0x0000}        # 0x8000 the game's own (0x00492
 POOLS = {0x00448FA4: ENTRANCES, 0x00448FA8: SCENES, 0x00448F9C: SAVE,
          0x004487CC: SAVE + 0x1500, 0x004487D8: SETUP_BASE, 0x004487D4: DAY_SPAN,
          0x00449A0C: SAVE}
+# The scene files (--cutscenes), read from code.elf with llvm-objdump (addresses, never bytes):
+# ASSUMPTION: the scene table's entry holds at +0 the NUL-terminated `rom:/scene/<name>_info.zsi`
+# path of the scene's file (a 0x44-byte field; the archive's path follows at +0x44), and entries
+# 0..13 (0x7A8 bytes) are copied in at run time by 0x002EAFB4 from DUNGEONS (SAVE + 0xE == 0) or
+# DUNGEONS_MQ (else; 0x002EAFC4-0x002EAFDC, its pools 0x002EAFE0-0x002EAFF0); flips if a scene the
+# game loads has no file of that name in the RomFS (scenes 101-110 have none: see above).
+# ASSUMPTION: a scene file's commands start at its offset 0x10, 8 bytes each, the code in byte 0, a
+# u32 at +4; the command loop 0x002E4DE4 ends at code 0x14 (0x002E4E00) and calls the handler
+# table 0x0053CC84 (its literal at 0x002E4E8C) for a code below 26. Code 0x18 (ALT_CMD, handler
+# 0x00378FF8) is the alternate-header list: for a setup k != 0 it takes the u32 at list + 4 * (k-1)
+# (list = 0x10 + the command's u32; every offset is from the file's 0x10) and, when nonzero, runs
+# the header there instead of the rest of the main one (0x00379008-0x00379040); 0 falls back to
+# the main header (setup 3: to setup 2's entry first, 0x003790C0-0x003790D0). The list holds no
+# length: it ends at the first entry that is neither 0 nor an offset before the list whose
+# commands reach 0x14 before it (the alternate headers lie between the main header and the list,
+# the room list's paths follow it), and at setup 19 (the cutscene index's nibble). Flips if a
+# scene's list runs into data that passes that test (a setup the entrance table has no group for,
+# named on stderr by `run`).
+DUNGEONS, DUNGEONS_MQ, DUNGEON_SIZE, MQ = 0x004DC400, 0x004DCBA8, 0x7A8, 0xE
+SCENE_NAME = 0x44
+ZSI_BASE, CMD_END, ALT_CMD, CMD_CODES = 0x10, 0x14, 0x18, 26
+HANDLERS = 0x0053CC84
+SCENE_POOLS = {0x002EAFE4: DUNGEONS, 0x002EAFE8: DUNGEONS_MQ, 0x002EAFEC: DUNGEON_SIZE,
+               0x002EAFF0: SCENES, 0x002EAFE0: SAVE, 0x002E4E8C: HANDLERS,
+               HANDLERS + 4 * ALT_CMD: 0x00378FF8, 0x00379170: SETUP_BASE,
+               0x004487D0: 0xFFEF, 0x004487DC: CUTSCENE_FIRST}
 TRIGGER, NEXT = 0x5C2D, 0x5C32      # offsets in the play state (sites above)
 TRIGGER_GO = 20                     # any value but 0 and -20 starts the change (0x002E2F58)
 BASE_FRAME = 16200
@@ -221,6 +267,104 @@ def first_entrances(elf, setup=0):
         if s is not None and 0 <= s < scenes:
             first, n = out.get(s, (e, 0))
             out[s] = (first, n + 1)
+    return out
+
+
+# --- the scene files' cutscene setups (--cutscenes) ----------------------------------------
+def scene_files(elf, mq):
+    """{scene: RomFS path} of the scene table as the game holds it after 0x002EAFB4 (entries 0..13
+    from DUNGEONS, or DUNGEONS_MQ when the save's MQ byte is set); a scene without a name is left
+    out."""
+    for pool, want in SCENE_POOLS.items():
+        got = elf.u32(pool)
+        if got != want:
+            die("the word at 0x%08x is 0x%08x, not 0x%08x: another image" % (pool, got, want))
+    out = {}
+    for s in range((SCENES_END - SCENES) // SCENE_SIZE):
+        at = SCENES + SCENE_SIZE * s
+        if s * SCENE_SIZE < DUNGEON_SIZE:
+            at = (DUNGEONS_MQ if mq else DUNGEONS) + SCENE_SIZE * s
+        name = elf.read(at, SCENE_NAME).split(b"\0")[0].decode("latin1")
+        if name:
+            out[s] = name[4:] if name.startswith("rom:") else name
+    return out
+
+
+def cutscene_setups(d):
+    """The cutscene setups (>= 4) a scene file's alternate-header list has a header for (see the
+    ASSUMPTION at ALT_CMD), in order; [] without the command."""
+    def u32(o):
+        return struct.unpack_from("<I", d, o)[0]
+
+    def header_before(o, limit):   # a command stream at o that reaches CMD_END before limit
+        while o + 8 <= limit:
+            if d[o] == ALT_CMD:
+                return False
+            if d[o] == CMD_END:
+                return True
+            o += 8
+        return False
+    at, lst = ZSI_BASE, None
+    while at + 8 <= len(d) and d[at] != CMD_END:
+        if d[at] == ALT_CMD:
+            lst = ZSI_BASE + u32(at + 4)
+            break
+        at += 8
+    if lst is None:
+        return []
+    out = []
+    for k in range(1, CUTSCENE_BASE + 16):
+        o = lst + 4 * (k - 1)
+        if o + 4 > len(d):
+            break
+        v = u32(o)
+        if v == 0:
+            continue
+        if v % 4 or not header_before(ZSI_BASE + v, lst):
+            break
+        if k >= CUTSCENE_BASE and k - CUTSCENE_BASE != CUTSCENE_SKIP:
+            out.append(k)
+    return out
+
+
+def cutscene_units(table, setups, scenes, every):
+    """[(entrance, setup)] for each scene of `scenes` and each of its setups (setups: {scene:
+    [setup]}): the first entrance e whose ENTRANCES[e .. e + setup] all name the scene (every such
+    e with `every`); and the (scene, setup) pairs no entrance reaches.
+    ASSUMPTION: the game's cutscene entrances are such runs (a group of 4 + its cutscenes, the
+    save's word 0 its first entrance; site 0x00448F28 adds the setup); flips if a cutscene setup
+    the game plays is named as unreached here."""
+    units, missing = [], []
+    for s in sorted(scenes):
+        for k in setups.get(s, []):
+            es = [e for e in range(len(table) - k)
+                  if all(table[e + j][1] == s for j in range(k + 1))]
+            if not es:
+                missing.append((s, k))
+            units += [(e, k) for e in (es if every else es[:1])]
+    return units, missing
+
+
+def romfs_reader(rom):
+    """read(path) -> the RomFS file's bytes or None (tools/material-sweep.py's RomFS walk,
+    docs/rom-layout.md "RomFS")."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "material_sweep", os.path.join(ROOT, "tools/material-sweep.py"))
+    ms = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ms)
+    files, rd = ms.romfs_files(rom)
+    where = {p: (o, n) for p, o, n in files}
+    return lambda p: rd(*where[p]) if p in where else None
+
+
+def scene_cutscenes(elf, mq, read):
+    """{scene: [cutscene setup]} from the scene files read(path) returns (None: no file)."""
+    out = {}
+    for s, path in scene_files(elf, mq).items():
+        d = read(path)
+        if d is not None:
+            out[s] = cutscene_setups(d)
     return out
 
 
@@ -321,15 +465,28 @@ def parse_variant(age, time):
     return a, t
 
 
+def parse_cutscene(n):
+    """The cutscene number of --cutscene (0..15, not 13: SAVE + 8 0xFFFD is cleared) or a refusal."""
+    try:
+        c = int(n, 0)
+    except (TypeError, ValueError):
+        c = -1
+    if not 0 <= c <= 15 or c == CUTSCENE_SKIP:
+        die("--cutscene %r: a number 0..15, not 13" % n)
+    return c
+
+
 def is_night(t):
     return int(not (t - DAY_FIRST) % 0x10000 < DAY_SPAN)   # 0x00448684-0x0044869C, unsigned
 
 
-def variant_writes(play, variant):
+def variant_writes(play, variant, cutscene=None):
     """The (address, bytes) the variant writes: AGE in SAVE and AGE_NEXT in the play state, TIME
-    with its NIGHT in SAVE."""
+    with its NIGHT in SAVE; a cutscene its index in NEXT_CUTSCENE."""
     a, t = variant
     out = []
+    if cutscene is not None:
+        out.append((SAVE + NEXT_CUTSCENE, struct.pack("<H", CUTSCENE_FIRST + cutscene)))
     if a is not None:
         out += [(SAVE + AGE, struct.pack("<I", a)), (play + AGE_NEXT, struct.pack("<B", a))]
     if t is not None:
@@ -337,20 +494,25 @@ def variant_writes(play, variant):
     return out
 
 
-def variant_setup(blob, variant):
-    """(age word, TIME, setup index) the init should pick for the variant (0x004486F4-0x0044871C),
-    with the base state's own AGE / TIME where the variant names none."""
+def variant_setup(blob, variant, cutscene=None):
+    """(age word, TIME, setup index) the init should pick for the variant (0x004486F4-0x0044871C;
+    a cutscene's 4 + its number, 0x004486E0-0x004486EC), with the base state's own AGE / TIME where
+    the variant names none."""
     a, t = variant
     age = a if a is not None else struct.unpack("<I", peek_blob(blob, SAVE + AGE, 4))[0]
     tm = t if t is not None else struct.unpack("<H", peek_blob(blob, SAVE + TIME, 2))[0]
+    if cutscene is not None:
+        return age, tm, CUTSCENE_BASE + cutscene
     return age, tm, (0 if age else 2) + is_night(tm)
 
 
-def variant_label(blob, variant):
-    """`<age>/<time> setup <n>`: the variant and the setup index the init should pick for it."""
-    age, tm, setup = variant_setup(blob, variant)
+def variant_label(blob, variant, cutscene=None):
+    """`<age>/<time> setup <n>` (with a cutscene `<age>/<time> cutscene <c> setup <n>`): the
+    variant and the setup index the init should pick for it."""
+    age, tm, setup = variant_setup(blob, variant, cutscene)
     name = lambda d, v: next((k for k, x in d.items() if x == v), "0x%04x" % v)
-    return "%s/%s setup %d" % ("child" if age else "adult", name(TIMES, tm), setup)
+    cs = "" if cutscene is None else " cutscene %d" % cutscene
+    return "%s/%s%s setup %d" % ("child" if age else "adult", name(TIMES, tm), cs, setup)
 
 
 def variant_blockers(blob):
@@ -369,9 +531,9 @@ def variant_blockers(blob):
     return out
 
 
-def patch_state(src, dst, play, entrance, variant=(None, None)):
+def patch_state(src, dst, play, entrance, variant=(None, None), cutscene=None):
     """dst := a copy of the state dir src whose game changes to `entrance` on its next frame,
-    with the variant's AGE / TIME (parse_variant) in its save block.
+    with the variant's AGE / TIME (parse_variant) and the cutscene's index in its save block.
     dst may not be src, lie inside it or hold it, and an existing dst is replaced only when it is itself a
     state dir (holds guest.bin): a mistyped dst is refused, never removed."""
     rs, rd = os.path.realpath(src), os.path.realpath(dst)
@@ -384,7 +546,7 @@ def patch_state(src, dst, play, entrance, variant=(None, None)):
     shutil.copytree(src, dst, symlinks=True)
     blob = patch_blob(load_state(src), [(play + NEXT, struct.pack("<h", entrance)),
                                          (play + TRIGGER, struct.pack("<b", TRIGGER_GO))]
-                      + variant_writes(play, variant))
+                      + variant_writes(play, variant, cutscene))
     with open(os.path.join(dst, "guest.bin"), "wb") as f:
         f.write(blob)
 
@@ -556,8 +718,9 @@ def classify(code, glog, end_bin, pcode, plog, entrance, base_entrance):
 
 
 def one_scene(build, rom, work, play, entrance, frames, base_entrance, meta):
-    """One run's row (a tuple of strings); its files under <work>/e<entrance>/, the recording
-    removed once replayed. Any failure of the run itself becomes the row's guest column."""
+    """One run's row (a tuple of strings); its files under <work>/e<entrance>/ (a cutscene's under
+    <work>/e<entrance>-s<setup>/), the recording removed once replayed. Any failure of the run
+    itself becomes the row's guest column."""
     try:
         return run_one(build, rom, work, play, entrance, frames, base_entrance, meta)
     except BaseException as e:   # die() is SystemExit; a pool worker must still give a row
@@ -567,21 +730,24 @@ def one_scene(build, rom, work, play, entrance, frames, base_entrance, meta):
 def row_of(meta, entrance, g, p, loaded, seen):
     """A row's strings. The setup is the one the end state holds (`seen`, what the game used for
     the load, where its own rule overrides the variant's, e.g. scene 81 for a child at 0x0044873C),
-    else the one the variant asks for (meta["setup"]); the scene is the scene byte of
-    ENTRANCES[entrance + setup] (loaded_scene), `?` past the table."""
+    else the one the variant asks for (meta["setup"]); a cutscene's row always names the setup it
+    asked for (a cutscene that ends loads another one, which `seen` shows); the scene is the scene
+    byte of ENTRANCES[entrance + setup] (loaded_scene), `?` past the table."""
     m = re.search(r"setup=(\d+)", seen)
-    setup = int(m.group(1)) if m else meta["setup"]
+    setup = int(m.group(1)) if m and meta.get("cutscene") is None else meta["setup"]
     scene = loaded_scene(meta["table"], entrance, setup)
     return ("?" if scene is None else "%d" % scene, "%d" % entrance, g, p, loaded, meta["label"],
             seen, "%d" % setup)
 
 
 def run_one(build, rom, work, play, entrance, frames, base_entrance, meta):
-    d = os.path.join(work, "e%04d" % entrance)
+    d = os.path.join(work, "e%04d" % entrance + ("" if meta.get("cutscene") is None
+                                                  else "-s%02d" % meta["setup"]))
     shutil.rmtree(d, ignore_errors=True)
     os.makedirs(d)
     state = os.path.join(d, "start.state")
-    patch_state(os.path.join(work, "base.state"), state, play, entrance, meta["variant"])
+    patch_state(os.path.join(work, "base.state"), state, play, entrance, meta["variant"],
+                meta.get("cutscene"))
     save = tempfile.mkdtemp(prefix="save.", dir=d)
     last = int(meta["frame"]) + frames
     pica = meta["pica"] == "ok"   # else no renderer.bin: nothing to replay a recording against
@@ -627,7 +793,9 @@ def end_seen(end_bin):
         struct.unpack("<H", peek_blob(blob, SAVE + TIME, 2))[0])
 
 
-def cmd_run(work, frames, only, jobs, every, variant=(None, None)):
+def cmd_run(work, frames, only, jobs, every, variant=(None, None), cutscenes=None):
+    """cutscenes: None (the variant's setup), "all" (every cutscene setup each scene's file has)
+    or a cutscene number (that one, in the scenes whose file has it)."""
     work = os.path.abspath(work)
     build, rom = env_paths()
     meta = read_meta(work)
@@ -639,26 +807,49 @@ def cmd_run(work, frames, only, jobs, every, variant=(None, None)):
     base_entrance, = struct.unpack("<I", peek_blob(base, SAVE, 4))
     if len(plays) != 1:
         die("the base state has %d play-state candidates, want 1" % len(plays))
-    if variant != (None, None) and variant_blockers(base):
-        die("the base state would ignore --age/--time: " + "; ".join(variant_blockers(base)))
+    if (variant != (None, None) or cutscenes is not None) and variant_blockers(base):
+        die("the base state would ignore --age/--time/--cutscene: "
+            + "; ".join(variant_blockers(base)))
     setup = variant_setup(base, variant)[2]
     elf = Elf(os.path.join(build, "import/code.elf"))
     table = entrance_table(elf)
     meta = dict(meta, variant=variant, label=variant_label(base, variant), setup=setup,
                 table=table)
-    firsts = first_entrances(elf, setup)
-    scenes = sorted(firsts) if only is None else sorted(set(only))
-    for s in scenes:
-        if s not in firsts:
-            die("scene %d has no entrance" % s)
-    if every:   # every entrance of those scenes, not only the first
-        units = [e for e, _ in table if loaded_scene(table, e, setup) in scenes]
+    if cutscenes is not None:
+        mq = peek_blob(base, SAVE + MQ, 1)[0]
+        have = scene_cutscenes(elf, mq, romfs_reader(rom))
+        if cutscenes != "all":
+            have = {s: [k for k in ks if k == CUTSCENE_BASE + cutscenes] for s, ks in have.items()}
+        if only is not None:
+            for s in only:
+                if s not in have:
+                    die("scene %d has no scene file" % s)
+        scenes = sorted(have) if only is None else sorted(set(only))
+        pairs, missing = cutscene_units(table, have, scenes, every)
+        for s, k in missing:
+            print("scene-sweep: scene %d setup %d: no entrance run reaches it" % (s, k),
+                  file=sys.stderr)
+        print("scene-sweep: %d runs, %d (scene, cutscene setup) pairs, %d without an entrance"
+              % (len(pairs), sum(len(have.get(s, [])) for s in scenes), len(missing)),
+              file=sys.stderr)
+        metas = {k: dict(meta, cutscene=k - CUTSCENE_BASE, setup=k,
+                         label=variant_label(base, variant, k - CUTSCENE_BASE))
+                 for k in {k for _, k in pairs}}
+        units = [(e, metas[k]) for e, k in pairs]
     else:
-        units = [firsts[s][0] for s in scenes]
+        firsts = first_entrances(elf, setup)
+        scenes = sorted(firsts) if only is None else sorted(set(only))
+        for s in scenes:
+            if s not in firsts:
+                die("scene %d has no entrance" % s)
+        if every:   # every entrance of those scenes, not only the first
+            units = [(e, meta) for e, _ in table if loaded_scene(table, e, setup) in scenes]
+        else:
+            units = [(firsts[s][0], meta) for s in scenes]
     out = os.path.join(work, "sweep.tsv")
     with open(out + ".part", "w") as part:   # each row as it comes, kept if the sweep is cut
         def unit(u):
-            r = one_scene(build, rom, work, plays[0], u, frames, base_entrance, meta)
+            r = one_scene(build, rom, work, plays[0], u[0], frames, base_entrance, u[1])
             part.write("\t".join(r) + "\n")
             part.flush()
             return r
@@ -696,7 +887,8 @@ def cmd_report(work):
                 v[1].append("%s/%s(%s)" % (scene, entrance, got.group(0) if got else r[6]))
         key = ("guest", strip_frame(g)) if g != "END" else ("pica", strip_frame(p))
         mark = "" if loaded == "yes" else "(" + loaded + ")"
-        groups.setdefault(key, []).append("%s/%s%s" % (scene, entrance, mark))
+        cs = "@" + r[7] if len(r) >= 8 and r[7].isdigit() and int(r[7]) >= CUTSCENE_BASE else ""
+        groups.setdefault(key, []).append("%s/%s%s%s" % (scene, entrance, cs, mark))
     for (side, line), where in sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0])):
         print("%s\t%s\t%d\t%s" % (side, line, len(where), " ".join(where)))
     for label, (same, other) in sorted(variants.items()):
@@ -738,16 +930,18 @@ def main(argv):
             print("0x%08x" % p)
     elif cmd == "patch" and len(a) >= 4:
         opts = dict(zip(a[4::2], a[5::2]))
-        if len(a) % 2 or not set(opts) <= {"--age", "--time"}:
+        if len(a) % 2 or not set(opts) <= {"--age", "--time", "--cutscene"}:
             die(USAGE)
+        cs = opts.get("--cutscene")
         patch_state(a[0], a[1], int(a[2], 0), int(a[3], 0),
-                    parse_variant(opts.get("--age"), opts.get("--time")))
+                    parse_variant(opts.get("--age"), opts.get("--time")),
+                    None if cs is None else parse_cutscene(cs))
     elif cmd == "peek" and len(a) in (2, 3):
         print(peek_blob(load_state(a[0]), int(a[1], 0), int(a[2], 0) if len(a) == 3 else 4).hex())
     elif cmd == "run" and len(a) >= 1:
         frames, only, every, rest = 300, None, False, a[1:]
         jobs = max(1, (os.cpu_count() or 2) // 2)
-        age = time = None
+        age = time = cutscenes = None
         while rest:
             if rest[0] == "--age" and len(rest) > 1:
                 age = rest[1]
@@ -761,13 +955,18 @@ def main(argv):
                 jobs = int(rest[1])
                 if jobs < 1:
                     die(USAGE)
+            elif rest[0] == "--cutscene" and len(rest) > 1 and cutscenes is None:
+                cutscenes = parse_cutscene(rest[1])
+            elif rest[0] == "--cutscenes" and cutscenes is None:
+                cutscenes, rest = "all", rest[1:]
+                continue
             elif rest[0] == "--every":
                 every, rest = True, rest[1:]
                 continue
             else:
                 die(USAGE)
             rest = rest[2:]
-        cmd_run(a[0], frames, only, jobs, every, parse_variant(age, time))
+        cmd_run(a[0], frames, only, jobs, every, parse_variant(age, time), cutscenes)
     elif cmd == "report" and len(a) == 1:
         cmd_report(a[0])
     else:
