@@ -11,7 +11,7 @@ number, a few seconds each, then replayed; the guest's and the renderer's STOP l
   python3 tools/scene-sweep.py peek <state-dir> <address> [<length>]
   python3 tools/scene-sweep.py run <work> [--frames K] [--only S,S..] [--jobs J] [--every]
                                           [--age child|adult] [--time day|night|<0..0xffff>]
-                                          [--cutscene N | --cutscenes]
+                                          [--cutscene N | --cutscenes] [--random SEED]
   python3 tools/scene-sweep.py report <work>
 
 How a scene is loaded (the game's own path, read from code.elf with REA and llvm-objdump; REA
@@ -106,9 +106,25 @@ group's first entrance: scene 89 setup 5 (pc 0x00478340) and setup 6 (exit 137, 
 scene 99 setup 5 adult (pc 0x003513F4), setup 4 child (pc 0x0024AF54), setup 8 adult (pc
 0x0011800C), and scene 107 setup 7 `pica: STOP LIGHT0_XY`; elsewhere `guest: STOP ConnectToPort
 'err:f'` (adult 99/1226-1229 setup 4, child 85/1091 setup 7).
+With --random SEED (0..999999999; item 149, step 2) each run is played, not idled: from 30 frames
+after the base frame (RANDOM_START) to its last, an input script made from (SEED, scene, entrance,
+setup) alone (random_script; the scene and setup the row names, before the run) holds the circle
+pad in one direction for 0.5-4 s at a time and presses B, A, R, L, L+B, a held B, X and Y in
+between - never START, SELECT or HOME, so no run sits in a pause menu, and no TOUCH (the bottom
+screen's buttons open the item and map screens). It is written to the run's dir as
+<work>/e<entrance>/input.random, and the state's HID record is made that of a run started with
+that script, none of its lines held yet (with_script: lines, cursor, no anchors, the script's
+hash as runtime/hle/ipc_hid.cpp script_hash computes it; the HIDANCHOR records dropped), so the
+load accepts it. The row's variant reads `... random SEED setup <n>`; a row replays exactly from
+`run <work> --only <scene> [--every] --random SEED --frames K` with the same options and base.
+ASSUMPTION: the runtime hashes a script as script_hash here does; flips if a --random run's
+guest column reads `guest: FAIL state-load: ... saved with another --input-script` (the check's
+case "script_hash is the runtime's" holds the value a real state stored).
 Nothing here writes outside <work>; the ROM range is ROM (as tools/state-same.sh) and the
 binaries BUILD (default build).
 """
+import hashlib
+import math
 import os
 import re
 import shutil
@@ -559,6 +575,158 @@ def patch_state(src, dst, play, entrance, variant=(None, None), cutscene=None):
         f.write(blob)
 
 
+# --- seeded random input (item 149, step 2) ----------------------------------------------------
+# A run with --random <seed> is driven, from RANDOM_START frames after the base frame to its last
+# frame, by an input script made from (seed, scene, entrance, setup) alone (random_script), written
+# to the run's dir as input.random. The state's HID record is made that of a run started with that
+# script, none of its lines held yet (with_script), since a load refuses a state saved with another
+# script than its own (docs/savestate.md; runtime/hle/ipc_hid.cpp hid_state_check).
+REC_HID, REC_HIDANCHOR = 12, 13     # docs/savestate.md, guest.bin's records
+HID_SIZE = 136                      # sizeof(StateHid), format 4 (runtime/hle/state.h)
+HID_LINES, HID_HASH = 12 * 4, 20 * 4   # StateHid: script_lines, script_next, anchors,
+                                       # anchor_next; script_hash
+# docs/guest-process.md section 11: the PAD bits 0-11, in that order.
+BUTTONS = ("A", "B", "SELECT", "START", "RIGHT", "LEFT", "UP", "DOWN", "R", "L", "X", "Y")
+CPAD_MAX = 156
+RANDOM_START = 30                   # frames after the base frame: the scene change has begun
+# What the script presses, weighted: (weight, buttons, frames held). B the sword, A the action
+# (talk, open, climb, roll; OoT has no jump button: Link jumps off a ledge he runs at, and an A
+# while running rolls), R the shield, L targets, L+B a targeted slash, a B held for a spin attack,
+# X and Y the items the save has there. Never START, SELECT (the pause and item menus) or HOME:
+# a run that sits in a menu reaches no event.
+RANDOM_ACTIONS = ((30, ("B",), 6), (22, ("A",), 6), (8, ("R",), 40), (8, ("L",), 45),
+                  (8, ("L", "B"), 6), (4, ("B",), 70), (5, ("X",), 6), (5, ("Y",), 6))
+
+
+class SplitMix64:
+    """splitmix64 (Steele, Lea, Flood 2014): a fixed generator, so a script depends on nothing but
+    its key (not on Python's own `random`, whose sequences are not a promise across versions)."""
+    def __init__(self, seed):
+        self.x = seed & (2 ** 64 - 1)
+
+    def next(self):
+        self.x = (self.x + 0x9E3779B97F4A7C15) & (2 ** 64 - 1)
+        z = self.x
+        z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & (2 ** 64 - 1)
+        z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & (2 ** 64 - 1)
+        return z ^ (z >> 31)
+
+    def below(self, n):
+        return self.next() % n
+
+
+def random_lines(seed, scene, entrance, setup, first, last):
+    """The script's lines `<frame> <buttons>[ CPAD <x> <y>]` for frames first..last: segments of
+    0.5 to 4 seconds, each with the circle pad held in one of 16 directions (run, a walk now and
+    then, centred in one of five), and 0 to 3 presses (RANDOM_ACTIONS) inside it."""
+    key = hashlib.sha256(b"scene-sweep random %d %d %d %d" % (seed, scene, entrance, setup)).digest()
+    rng = SplitMix64(int.from_bytes(key[:8], "little"))
+    n = last - first + 1
+    pad, cpad = [0] * n, [(0, 0)] * n
+    t = 0
+    total = sum(w for w, _, _ in RANDOM_ACTIONS)
+    while t < n:
+        length = 15 + rng.below(106)
+        if rng.below(5) == 0:
+            xy = (0, 0)
+        else:
+            a = rng.below(16) * math.pi / 8
+            m = CPAD_MAX if rng.below(5) else 80
+            xy = (int(round(m * math.cos(a))), int(round(m * math.sin(a))))
+        for k in range(t, min(n, t + length)):
+            cpad[k] = xy
+        for _ in range(rng.below(4)):
+            at, pick = t + rng.below(length), rng.below(total)
+            for w, names, held in RANDOM_ACTIONS:
+                if pick < w:
+                    break
+                pick -= w
+            bits = sum(1 << BUTTONS.index(b) for b in names)
+            for k in range(at, min(n, at + held)):
+                pad[k] |= bits
+        t += length
+    lines, before = [], None
+    for k in range(n):
+        if (pad[k], cpad[k]) == before:
+            continue
+        before = (pad[k], cpad[k])
+        names = "+".join(b for i, b in enumerate(BUTTONS) if pad[k] >> i & 1) or "none"
+        lines.append("%d %s" % (first + k, names) + (" CPAD %d %d" % cpad[k] if cpad[k] != (0, 0)
+                                                     else ""))
+    return lines
+
+
+def random_script(seed, scene, entrance, setup, first, last):
+    """The text of a --random run's input script (random_lines with a header naming its key)."""
+    return ("# scene-sweep run --random %d: scene %d entrance %d setup %d, frames %d-%d "
+            "(docs/guest-process.md section 11)\n" % (seed, scene, entrance, setup, first, last)
+            + "".join(l + "\n" for l in random_lines(seed, scene, entrance, setup, first, last)))
+
+
+def script_fields(text):
+    """(frame, pad, cpad) of each line of a script without anchors, events, GYRO, GRAV or TOUCH,
+    as runtime/hle/ipc_hid.cpp script_line stores them (cpad: x in the low half, y in the high,
+    each a 16-bit two's complement); anything else is refused."""
+    out = []
+    for line in text.split("\n"):
+        if line == "" or line.startswith("#"):
+            continue
+        m = re.fullmatch(r"([1-9]\d{0,8}) (\S+)(?: CPAD (-?\d{1,3}) (-?\d{1,3}))?", line)
+        if not m or (out and int(m.group(1)) <= out[-1][0]):
+            die("not a line of a --random script: %r" % line)
+        pad = 0
+        if m.group(2) != "none":
+            for b in m.group(2).split("+"):
+                if b not in BUTTONS or pad >> BUTTONS.index(b) & 1:
+                    die("not a line of a --random script: %r" % line)
+                pad |= 1 << BUTTONS.index(b)
+        x, y = (int(m.group(3)), int(m.group(4))) if m.group(3) else (0, 0)
+        if max(abs(x), abs(y)) > CPAD_MAX:
+            die("not a line of a --random script: %r" % line)
+        out.append((int(m.group(1)), pad, (x & 0xFFFF) | (y & 0xFFFF) << 16))
+    if not out:
+        die("a --random script without lines")
+    return out
+
+
+def script_hash(fields):
+    """runtime/hle/ipc_hid.cpp script_hash() of such a script: FNV-1a 64 over the line and anchor
+    counts, then per line its ten words (frame, pad, cpad, anchor 0, touch 0, 0, event 0, gyro
+    0, 0, 0; no gravity, which only a line that has one adds). A runtime that hashes otherwise
+    refuses the load by name (`saved with another --input-script`), the row's guest column."""
+    h = 14695981039346656037
+    def add(data):
+        nonlocal h
+        for c in data:
+            h = ((h ^ c) * 1099511628211) & (2 ** 64 - 1)
+    add(struct.pack("<II", len(fields), 0))
+    for frame, pad, cpad in fields:
+        add(struct.pack("<10I", frame, pad, cpad, 0, 0, 0, 0, 0, 0, 0))
+    return h
+
+
+def with_script(blob, text):
+    """blob with its HID record as saved by a run of the script `text` none of whose lines was
+    held yet (lines n, next 0, no anchors, its hash) and no HIDANCHOR record; the held buttons,
+    circle pad and the rest stay the state's, until the script's first line."""
+    fields = script_fields(text)
+    out, found = bytearray(blob[:HEADER]), 0
+    for t, off, n in records(blob):
+        if t == REC_HIDANCHOR:
+            continue
+        pay = bytearray(blob[off:off + n])
+        if t == REC_HID:
+            if n != HID_SIZE:
+                die("the HID record is %d bytes, not %d: another state format" % (n, HID_SIZE))
+            struct.pack_into("<IIII", pay, HID_LINES, len(fields), 0, 0, 0)
+            struct.pack_into("<Q", pay, HID_HASH, script_hash(fields))
+            found += 1
+        out += struct.pack("<II", t, n) + pay
+    if found != 1:
+        die("the state holds %d HID records, not one" % found)
+    return bytes(out)
+
+
 # --- the runs -------------------------------------------------------------------------------
 def env_paths():
     build = os.environ.get("BUILD", os.path.join(ROOT, "build"))
@@ -758,13 +926,24 @@ def run_one(build, rom, work, play, entrance, frames, base_entrance, meta):
                 meta.get("cutscene"))
     save = tempfile.mkdtemp(prefix="save.", dir=d)
     last = int(meta["frame"]) + frames
+    script = meta["input"]
+    if meta.get("random") is not None:   # the run's own script, kept in its dir to replay by hand
+        scene = loaded_scene(meta["table"], entrance, meta["setup"])
+        script = os.path.join(d, "input.random")
+        with open(script, "w") as f:
+            f.write(random_script(meta["random"], -1 if scene is None else scene, entrance,
+                                  meta["setup"], int(meta["frame"]) + RANDOM_START, last))
+        with open(script) as f:
+            blob = with_script(load_state(state), f.read())
+        with open(os.path.join(state, "guest.bin"), "wb") as f:
+            f.write(blob)
     pica = meta["pica"] == "ok"   # else no renderer.bin: nothing to replay a recording against
     try:
         code = guest(build, rom, 120 + frames // 10, os.path.join(d, "guest.log"),
                      "--save-dir", save, "--frames", str(last), "--state-load", state,
                      *(("--capture", os.path.join(d, "cap")) if pica else ()),
                      "--state-save-at", str(last - 1), os.path.join(d, "end.state"),
-                     script=meta["input"])
+                     script=script)
     finally:
         shutil.rmtree(save, ignore_errors=True)
     shutil.rmtree(state, ignore_errors=True)
@@ -801,9 +980,10 @@ def end_seen(end_bin):
         struct.unpack("<H", peek_blob(blob, SAVE + TIME, 2))[0])
 
 
-def cmd_run(work, frames, only, jobs, every, variant=(None, None), cutscenes=None):
+def cmd_run(work, frames, only, jobs, every, variant=(None, None), cutscenes=None, seed=None):
     """cutscenes: None (the variant's setup), "all" (every cutscene setup each scene's file has)
-    or a cutscene number (that one, in the scenes whose file has it)."""
+    or a cutscene number (that one, in the scenes whose file has it). seed: None (the base's own
+    input script, which holds nothing after the base frame) or --random's seed."""
     work = os.path.abspath(work)
     build, rom = env_paths()
     meta = read_meta(work)
@@ -822,7 +1002,7 @@ def cmd_run(work, frames, only, jobs, every, variant=(None, None), cutscenes=Non
     elf = Elf(os.path.join(build, "import/code.elf"))
     table = entrance_table(elf)
     meta = dict(meta, variant=variant, label=variant_label(base, variant), setup=setup,
-                table=table)
+                table=table, random=seed)
     if cutscenes is not None:
         mq = peek_blob(base, SAVE + MQ, 1)[0]
         have = scene_cutscenes(elf, mq, romfs_reader(rom))
@@ -841,10 +1021,12 @@ def cmd_run(work, frames, only, jobs, every, variant=(None, None), cutscenes=Non
               % (len(pairs), sum(len(have.get(s, [])) for s in scenes), len(missing)),
               file=sys.stderr)
         metas = {k: dict(meta, cutscene=k - CUTSCENE_BASE, setup=k,
-                         label=variant_label(base, variant, k - CUTSCENE_BASE))
+                         label=random_label(variant_label(base, variant, k - CUTSCENE_BASE),
+                                            seed))
                  for k in {k for _, k in pairs}}
         units = [(e, metas[k]) for e, k in pairs]
     else:
+        meta["label"] = random_label(meta["label"], seed)
         firsts = first_entrances(elf, setup)
         scenes = sorted(firsts) if only is None else sorted(set(only))
         for s in scenes:
@@ -870,6 +1052,15 @@ def cmd_run(work, frames, only, jobs, every, variant=(None, None), cutscenes=Non
     for r in rows:
         print("\t".join(r))
     cmd_report(work)
+
+
+def random_label(label, seed):
+    """The row's variant with ` random <seed>` before its ` setup <n>` (report reads the setup
+    from the label's end)."""
+    if seed is None:
+        return label
+    head, setup = label.rsplit(" setup ", 1)
+    return "%s random %d setup %s" % (head, seed, setup)
 
 
 def strip_frame(line):
@@ -949,7 +1140,7 @@ def main(argv):
     elif cmd == "run" and len(a) >= 1:
         frames, only, every, rest = 300, None, False, a[1:]
         jobs = max(1, (os.cpu_count() or 2) // 2)
-        age = time = cutscenes = None
+        age = time = cutscenes = seed = None
         while rest:
             if rest[0] == "--age" and len(rest) > 1:
                 age = rest[1]
@@ -968,13 +1159,19 @@ def main(argv):
             elif rest[0] == "--cutscenes" and cutscenes is None:
                 cutscenes, rest = "all", rest[1:]
                 continue
+            elif rest[0] == "--random" and len(rest) > 1 and seed is None:
+                if not re.fullmatch(r"\d{1,9}", rest[1]):
+                    die("--random takes a seed 0..999999999")
+                seed = int(rest[1])
             elif rest[0] == "--every":
                 every, rest = True, rest[1:]
                 continue
             else:
                 die(USAGE)
             rest = rest[2:]
-        cmd_run(a[0], frames, only, jobs, every, parse_variant(age, time), cutscenes)
+        if seed is not None and frames <= RANDOM_START:
+            die("--random needs --frames above %d (its script starts there)" % RANDOM_START)
+        cmd_run(a[0], frames, only, jobs, every, parse_variant(age, time), cutscenes, seed)
     elif cmd == "report" and len(a) == 1:
         cmd_report(a[0])
     else:
