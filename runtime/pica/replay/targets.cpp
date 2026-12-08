@@ -547,7 +547,7 @@ uint32_t Targets::bind(const pica::Gpu& gpu) {
   int i = 0;
   while (i < kSets && !(set_[i].held && moved(set_[i], fb) == pica::kNumRegs)) ++i;
   // Another framebuffer object, or buffers loaded: the pipeline's listed draws (pipeline.h
-  // kLeverDraw) draw into the one bound now and read the textures as they are, so they go first.
+  // kLeverDirect) draw into the one bound now and read the textures as they are, so they go first.
   if (i == kSets || i != current_) held();
   if (i == kSets) {
     // Buffers held that share a byte with the new ones go to VRAM first, and are no longer held:
@@ -666,7 +666,7 @@ void Targets::tag(uint32_t texture) {
   if (current_ < 0) return;
   Set& s = set_[current_];
   if (s.tag == texture) return;
-  held();  // the listed draws (pipeline.h kLeverDraw) draw into the attachments as they are
+  held();  // the listed draws (pipeline.h kLeverDirect) draw into the attachments as they are
   // bind() left s.fbo bound.
   glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, texture, 0);
   const GLenum both[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};

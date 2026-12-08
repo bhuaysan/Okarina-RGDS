@@ -30,7 +30,7 @@ class Cache final : public targets::Watcher {
   // ADDR1 when texture_decode() refuses the data (an ETC1 block it leaves undefined), or 0x111
   // when GL fails. Needs a current GLES context.
   // The sampler's parameters and the binds go through `gl` (calls.h: listed under the pipeline's
-  // kLeverDraw); a miss's decode and upload into a new texture object are made at once.
+  // kLeverDirect); a miss's decode and upload into a new texture object are made at once.
   uint32_t bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src,
                 calls::Log& gl = calls::direct());
 

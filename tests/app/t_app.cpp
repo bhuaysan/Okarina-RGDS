@@ -646,7 +646,9 @@ int main(int argc, char** argv) {
     // a run with them off has main's command line; the app's line names the whole mask.
     char log[1300];
     snprintf(log, sizeof log, "%s/guest.log", g_files);
-    // Bit 5 (pipeline.h kLeverSeparable) is the renderer's too: 32 alone, 56 with the panel and HUD.
+    // Bit 0 (pipeline.h kLeverDirect: the direct GL path; clear is the deferral) and bit 5
+    // (kLeverSeparable) are the renderer's too: 1 and 32 alone, 25 and 56 with the panel and HUD;
+    // 0, 24 and the default -1 (24) leave both clear.
     const int masks[8] = {0, 5, 1, 16, 24, 25, 32, 56};
     const char* const guest[8] = {nullptr, "4", nullptr, nullptr, "8", "8", nullptr, "8"};
     const uint32_t renderer[8] = {0, 1, 1, 0, 16, 17, 32, 48};

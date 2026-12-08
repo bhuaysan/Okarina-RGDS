@@ -1,4 +1,4 @@
-// calls::Log (runtime/pica/replay/calls.h; ROADMAP item 151, the pipeline's kLeverDraw): each of
+// calls::Log (runtime/pica/replay/calls.h; ROADMAP item 151, the pipeline's kLeverDirect): each of
 // its GL calls, listed and made by run(), leaves GL in the state the same call made at once
 // leaves it in. g_defer checks whole draws through a Pipeline; its draws use a few of the calls
 // with one set of arguments, so a listed call that runs with one argument wrong (a uniform

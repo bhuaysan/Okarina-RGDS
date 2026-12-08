@@ -91,6 +91,10 @@ void cpu() {
   CHECK(pipeline::renderer_levers(8, true) == 0 && pipeline::renderer_levers(17, false) == 1);
   CHECK((pipeline::kRendererLevers & 12u) == 0);  // never the guest's bits 2, 3
   CHECK(pipeline::renderer_levers(56, true) == 48 && pipeline::renderer_levers(32, false) == 32);
+  // Bit 0 (kLeverDirect) as given: the defaults 0 and 24 keep it clear (the deferral).
+  CHECK((pipeline::renderer_levers(0, false) & pipeline::kLeverDirect) == 0);
+  CHECK((pipeline::renderer_levers(24, true) & pipeline::kLeverDirect) == 0);
+  CHECK((pipeline::renderer_levers(25, true) & pipeline::kLeverDirect) != 0);
   // Bit 5 (kLeverSeparable) as given, linked programs when clear: 0, 24 and -1's 24 keep it clear.
   CHECK((pipeline::renderer_levers(0, false) & pipeline::kLeverSeparable) == 0);
   CHECK((pipeline::renderer_levers(24, true) & pipeline::kLeverSeparable) == 0);

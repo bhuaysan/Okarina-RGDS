@@ -151,8 +151,10 @@ void Pipeline::bind(const fshader::Program& p) {
 
 Pipeline::~Pipeline() {
   targets_.watch(nullptr);
-  // kLeverDraw: how long the lists were (S34: under ~16 draws a list deferral gains nothing).
-  if (deferred_runs_ != 0)
+  // How long the lists were (S34: under ~16 draws a list deferral gains nothing); opt-in, since
+  // the deferral is the default and the tests read pica-replay's stderr.
+  const char* defer_log = getenv("PICA_REPLAY_DEFER_LOG");
+  if (deferred_runs_ != 0 && defer_log != nullptr && strcmp(defer_log, "1") == 0)
     fprintf(stderr, "pica-replay: deferred %llu draw calls in %llu lists, at most %u in one\n",
             (unsigned long long)deferred_draws_, (unsigned long long)deferred_runs_,
             deferred_most_);
@@ -310,7 +312,7 @@ bool Pipeline::reserve(int w, uint32_t target, uint64_t bytes) {
   // Each array may start up to 3 bytes after the one before: 3 per array (12 at most) spare.
   if (bytes + 36 > kStreamBytes) return false;
   if (stream_end_[w] + bytes + 36 <= kStreamBytes) return true;
-  // kLeverDraw: the listed draws read the store given up here; they are made first.
+  // kLeverDirect: the listed draws read the store given up here; they are made first.
   run_calls();
   glBindBuffer(target, stream_[w]);
   // "glBufferData creates a new data store ... Any pre-existing data store is deleted"
@@ -340,8 +342,8 @@ uint8_t* Pipeline::stream(int w, uint32_t target, uint32_t bytes, uint32_t* at) 
 bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
   profile::Scope scope(profile::kDraw);
   stop_case_ = nullptr;
-  // kLeverDraw (pipeline.h): this draw's GL calls listed, made at the next flush point.
-  gl_.set_on(holds_ && (levers & kLeverDraw) != 0);
+  // kLeverDirect (pipeline.h): this draw's GL calls listed, made at the next flush point.
+  gl_.set_on(holds_ && (levers & kLeverDirect) == 0);
   // Repeats (pipeline.h): a repeat of the held draw is one more instance of it (from
   // the second on, of its instanced variant); anything else draws the held draw first.
   if (held_ != nullptr && held_->n != 0) {
@@ -1117,7 +1119,7 @@ bool Pipeline::issue_held() {
     glBindBuffer(GL_UNIFORM_BUFFER, ubo_);
     uint32_t at = (ubo_end_ + ubo_align_ - 1) / ubo_align_ * ubo_align_;
     if (uint64_t(at) + range > kUboBytes) {
-      run_calls();  // kLeverDraw: the listed instanced draws read the store given up here
+      run_calls();  // kLeverDirect: the listed instanced draws read the store given up here
       glBufferData(GL_UNIFORM_BUFFER, kUboBytes, nullptr, GL_STREAM_DRAW);
       at = 0;
     }

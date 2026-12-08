@@ -22,12 +22,13 @@
 
 namespace pipeline {
 
-// ROADMAP D39: the renderer's experimental lever, bit 0 of the app's `--ei lever` (app.cpp, which
-// keeps that bit from the guest's --lever) or PICA_REPLAY_LEVER=1 for pica-replay. Read by every
-// Pipeline::draw; set before the first draw. Default off: main's path.
+// ROADMAP D39: the renderer's lever bit 0, of the app's `--ei lever` (app.cpp, which keeps that
+// bit from the guest's --lever) or PICA_REPLAY_DIRECT=1 for pica-replay. Read by every
+// Pipeline::draw; set before the first draw. Bit 0 clear (every default) is the deferral; set,
+// the direct path - each draw's GL calls made at once, as before - kept for A/B and as a fallback.
 //
-// On it now (ROADMAP item 151, docs/spikes/S34-mali-draw-data-path.md and
-// S35-mali-driver-cache-pressure.md): deferral. With repeats held (hold_repeats(): an owner that
+// The deferral (ROADMAP item 151, docs/spikes/S34-mali-draw-data-path.md and
+// S35-mali-driver-cache-pressure.md; S33 and the RG DS screening in docs/perf.md 2026-12-07/08): With repeats held (hold_repeats(): an owner that
 // calls draw_held() at each frame's end) a draw does all of its own work - the indices and
 // arrays into the streams, the caches, the texture decodes and uploads - and lists its GL calls
 // (calls.h) instead of making them; draw_held() makes all listed calls back to back. GL then runs
@@ -44,7 +45,7 @@ namespace pipeline {
 // cache goes: fshader.cpp), a draw's indices and arrays mapped and written in the streams
 // (unsynchronized, a range no listed draw reads), vao_ bound (the listed calls are vao_'s: no one
 // else binds a vertex array but Targets' passes, after a flush).
-constexpr uint32_t kLeverDraw = 1;
+constexpr uint32_t kLeverDirect = 1;
 // Bit 4: the top's 2D draws squashed back to 1:1 at their edge (hud.h, docs/spikes/
 // S24-hud-aspect.md). Only right while the top is stretched onto the panel by the guest's bit 3
 // (runtime/hle/ipc.h kLeverPanel), so the app keeps this bit only together with that one
@@ -61,12 +62,12 @@ constexpr uint32_t kLeverHud = 1u << 4;
 // PICA_REPLAY_SEPARABLE=1.
 constexpr uint32_t kLeverSeparable = 1u << 5;
 // The bits of the app's --ei lever mask that are the renderer's, not the guest's.
-constexpr uint32_t kRendererLevers = kLeverDraw | kLeverHud | kLeverSeparable;
+constexpr uint32_t kRendererLevers = kLeverDirect | kLeverHud | kLeverSeparable;
 // The renderer's levers of the app's mask `lever`: bits 0 and 5 as given, bit 4 only when the
 // top is stretched onto the panel (`top_fills_panel`: the guest's bit 3, ipc.h kLeverPanel, as
 // the app's top_fills_panel() reads it).
 constexpr uint32_t renderer_levers(uint32_t lever, bool top_fills_panel) {
-  return (lever & (kLeverDraw | kLeverSeparable)) | (top_fills_panel ? lever & kLeverHud : 0u);
+  return (lever & (kLeverDirect | kLeverSeparable)) | (top_fills_panel ? lever & kLeverHud : 0u);
 }
 extern uint32_t levers;
 
@@ -127,7 +128,7 @@ class Pipeline final : public pica::Renderer {
   // Physical [addr, addr + size) of VRAM or FCRAM was written by something other than the
   // targets (a MEMORY record, a DisplayTransfer): the textures made from it are dropped.
   // A held draw (draw_held()) is drawn first; a GL failure there stops the next draw. Under
-  // kLeverDraw the listed calls are made first only when a texture goes: a listed draw has its
+  // kLeverDirect the listed calls are made first only when a texture goes: a listed draw has its
   // indices and arrays in the streams already, but may bind that texture.
   void written(uint32_t addr, uint32_t size) {
     issue_held();
@@ -202,7 +203,7 @@ class Pipeline final : public pica::Renderer {
   // Draws added to a held draw as instances, and the instanced draw calls made, since the start.
   uint64_t instanced_draws() const { return joined_; }
   uint64_t instanced_calls() const { return instanced_calls_; }
-  // kLeverDraw: the lists made (flushes with calls listed), the draw calls in them, and the most
+  // kLeverDirect: the lists made (flushes with calls listed), the draw calls in them, and the most
   // in one, since the start.
   uint64_t deferred_runs() const { return deferred_runs_; }
   uint64_t deferred_draws() const { return deferred_draws_; }
@@ -292,7 +293,7 @@ class Pipeline final : public pica::Renderer {
   bool hold(const pica::Gpu& gpu, const pica::Draw& d);
   bool holds_ = false;
   bool hold_ok_ = true;
-  // kLeverDraw (above): the GL calls of the draws, listed while it is on (draw() sets it).
+  // kLeverDirect (above): the GL calls of the draws, listed while it is on (draw() sets it).
   calls::Log gl_;
   uint64_t deferred_runs_ = 0, deferred_draws_ = 0;
   uint32_t deferred_most_ = 0;

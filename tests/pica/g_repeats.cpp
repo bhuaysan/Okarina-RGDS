@@ -20,10 +20,11 @@
 //   same in a 480x400 top buffer (the size repeats() classifies with is the held draw's own);
 // - a GL error the draw's setup raised fails that draw (stop 0x111), held or not: the check
 //   before the hold must not clear it for the checks after;
-// - under the deferral (kLeverDraw): the ring case again, and a GL error of a listed call fails
+// - under the deferral (the default; kLeverDirect set is the direct path): the ring case on both, and a GL error of a listed call fails
 //   draw_held() and the next draw.
 #include <GLES3/gl32.h>
 #include <dlfcn.h>
+#include <initializer_list>
 #include <stdlib.h>
 #include <string.h>
 
@@ -349,7 +350,7 @@ int main() {
   // the hold (glColorMaski here, injected by the hook above): the draw fails at once (the Gpu
   // stops at 0x111), held or not. The check before the hold used to clear the error and draw on.
   for (int hold = 0; hold < 2; ++hold) {
-    pipeline::levers = 0;
+    pipeline::levers = pipeline::kLeverDirect;  // a direct draw fails at once; a listed one at its flush (8b)
     cells(1);
     targets::Targets tg(vram);
     pipeline::Pipeline p(tg, vram, fcram);
@@ -404,12 +405,12 @@ int main() {
     free(held.px);
   }
 
-  // 8. under the deferral (kLeverDraw, pipeline.h; calls.h): the held draws' calls are listed
-  // and made at the next flush point.
+  // 8. under the deferral (the default; kLeverDirect clear, pipeline.h; calls.h): the held draws'
+  // calls are listed and made at the next flush point.
   // 8a. case 2's ring: the listed instanced draws read the store the ring gives up, so they are
-  // made before it is given up.
-  {
-    pipeline::levers = pipeline::kLeverDraw;
+  // made before it is given up. Run on the direct path too (kLeverDirect set): the same picture.
+  for (const uint32_t lv : std::initializer_list<uint32_t>{0u, pipeline::kLeverDirect}) {
+    pipeline::levers = lv;
     const uint32_t groups = (4u << 20) / (slots * 1536) + 20, n = 2 * groups;
     cells(n);
     const Result one = run(false, w, h, ortho, groups, 2, moves);
@@ -417,8 +418,8 @@ int main() {
     pipeline::levers = 0;
     uint32_t diff, red;
     differ(held, one, w, h, &diff, &red);
-    printf("deferred, %u groups of 2: %llu joined in %llu calls, %u pixels differ, %u red\n",
-           groups, (unsigned long long)held.joined, (unsigned long long)held.calls, diff, red);
+    printf("%s, %u groups of 2: %llu joined in %llu calls, %u pixels differ, %u red\n",
+           lv == 0 ? "deferred" : "direct", groups, (unsigned long long)held.joined, (unsigned long long)held.calls, diff, red);
     CHECK(one.ok && held.ok);
     CHECK(held.calls + 1 >= groups && held.joined == held.calls);
     CHECK(red == n * 64 && diff == 0);
@@ -428,7 +429,7 @@ int main() {
   // 8b. a GL error of a listed call (glColorMaski, the hook above), raised only when the list is
   // made: draw_held() is false and the next draw stops, never a frame reported drawn.
   {
-    pipeline::levers = pipeline::kLeverDraw;
+    pipeline::levers = 0;
     cells(2);
     targets::Targets tg(vram);
     pipeline::Pipeline p(tg, vram, fcram);

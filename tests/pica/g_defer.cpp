@@ -1,4 +1,4 @@
-// The renderer's deferral (runtime/pica/replay/pipeline.h kLeverDraw, calls.h; ROADMAP item 151):
+// The renderer's deferral (runtime/pica/replay/pipeline.h kLeverDirect, calls.h; ROADMAP item 151):
 // with repeats held, a draw's GL calls are listed and made back to back at the next flush point.
 // Each case runs the same sequence of textured draws through a Pipeline with the lever and one
 // without, and the pictures must be equal byte for byte; each also shows that the lever listed
@@ -99,7 +99,7 @@ Result run(Case which, bool lever) {
   const uint16_t index[9] = {0, 1, 2, 0, 2, 3, 65535, 65535, 65535};
   memcpy(mem(0x18010100), index, sizeof index);
   rgba8(kTexture, 0);
-  pipeline::levers = lever ? pipeline::kLeverDraw : 0;
+  pipeline::levers = lever ? 0 : pipeline::kLeverDirect;  // `lever`: the deferral (the default)
   Result r = {};
   r.ok = true;
   {

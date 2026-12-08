@@ -29,7 +29,7 @@
 //       when <frame> is the one after it); --load starts from such a state, and the recording
 //       must then start at its frame (one made by a guest loaded from the same savestate). Its
 //       last line is "pica: END after <n> frames", n the frame after the last, or the STOP line.
-//   Env: PICA_REPLAY_LEVER=1 the renderer's lever (pipeline.h); PICA_REPLAY_SEPARABLE=1 each draw's
+//   Env: PICA_REPLAY_DIRECT=1 each draw's GL calls made at once (pipeline.h kLeverDirect; the default lists them); PICA_REPLAY_DEFER_LOG=1 a line "pica-replay: deferred ..." on stderr at the end (the lists made); PICA_REPLAY_SEPARABLE=1 each draw's
 //   shaders as two separable programs in a pipeline object (pipeline.h kLeverSeparable; the default
 //   is one linked program each); PICA_REPLAY_LINK_LOG=1 a line "pica-replay: link ..." on stderr
 //   per program linked from source; PICA_REPLAY_BINARY_DIR=<dir> the program-binary cache
@@ -375,9 +375,10 @@ int command(int argc, char** argv) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  // ROADMAP D39: the renderer's lever (pipeline.h), as the app's --ei lever 1.
-  if (const char* lever = getenv("PICA_REPLAY_LEVER"); lever != nullptr && strcmp(lever, "1") == 0)
-    pipeline::levers = pipeline::kLeverDraw;
+  // The direct path (pipeline.h kLeverDirect), as the app's --ei lever bit 0; the default is the
+  // deferral.
+  if (const char* d = getenv("PICA_REPLAY_DIRECT"); d != nullptr && strcmp(d, "1") == 0)
+    pipeline::levers = pipeline::kLeverDirect;
   // The top's 2D draws squashed (pipeline.h kLeverHud, hud.h), for recordings made with the
   // guest's --lever 8; with it a last line on stderr gives what the classification did and cost.
   const char* hud_env = getenv("PICA_REPLAY_HUD");

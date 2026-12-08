@@ -7,7 +7,7 @@
 // (the lever off: the same GL calls in the same order). A Log that is on appends each call and its
 // arguments, by value, to a list; run() makes them all in the order they were asked and empties
 // the list. The caller keeps GL's order: whatever it does in GL itself while calls are listed may
-// not change what a listed call reads or is read by one (pipeline.h, kLeverDraw: the flush points).
+// not change what a listed call reads or is read by one (pipeline.h, kLeverDirect: the flush points).
 #pragma once
 
 #include <stdint.h>
