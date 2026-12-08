@@ -50,6 +50,8 @@ const char* service_name(uint32_t id) {
       return "ndm:u";
     case kServiceY2r:
       return "y2r:u";
+    case kServiceErrF:
+      return "err:f";
     default:
       return "?";
   }

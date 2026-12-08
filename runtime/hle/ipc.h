@@ -17,6 +17,7 @@ enum ServiceId : uint32_t {
   kServiceHid = 8,
   kServiceNdm = 9,
   kServiceY2r = 10,
+  kServiceErrF = 11,   // the port err:f, reached by ConnectToPort (ipc_err.cpp)
 };
 
 // VRAM, mapped read-only for the game; only GSP writes it (ipc_gsp.cpp gsp_vram_map, RequestDMA).
@@ -36,6 +37,7 @@ void cfg_request(uint32_t* cmd);           // the configuration service cfg:u; i
 void hid_request(uint32_t* cmd);           // the input service hid:USER; ipc_hid.cpp
 void ndm_request(uint32_t* cmd);           // the network daemon manager ndm:u; ipc_ndm.cpp
 void y2r_request(uint32_t* cmd);           // the YUV-to-RGB converter y2r:u; ipc_y2r.cpp
+void err_request(uint32_t* cmd);           // the error display port err:f; ipc_err.cpp
 struct KObject;
 void fs_file_request(KObject* file, uint32_t* cmd);   // a file fs:USER opened; ipc_fs.cpp
 // When no guest thread can run: queue the pending completions of GX commands (ledger A72) or,

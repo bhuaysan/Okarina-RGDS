@@ -75,7 +75,10 @@ def services(bad):
 
 def handed_out():
     txt = open(os.path.join(HLE, "ipc_srv.cpp"), encoding="utf-8").read()
-    return ["srv:"] + re.findall(r'^\s*\{"([^"]+)", \d+, kService\w+\},', txt, re.M)
+    # The ports ConnectToPort accepts besides srv: (svc_ipc.cpp), e.g. err:f.
+    ports = open(os.path.join(HLE, "svc_ipc.cpp"), encoding="utf-8").read()
+    extra = [p for p in re.findall(r'__builtin_memcmp\(name, "([^"]+)", \d+\)', ports) if p != "srv:"]
+    return ["srv:"] + extra + re.findall(r'^\s*\{"([^"]+)", \d+, kService\w+\},', txt, re.M)
 
 
 def doc_svcs():
