@@ -120,6 +120,10 @@ load accepts it. The row's variant reads `... random SEED setup <n>`; a row repl
 ASSUMPTION: the runtime hashes a script as script_hash here does; flips if a --random run's
 guest column reads `guest: FAIL state-load: ... saved with another --input-script` (the check's
 case "script_hash is the runtime's" holds the value a real state stored).
+Round 258: `run --every --random 1 --frames 1800` from the 100 % base, adult (1578 runs) and child
+(1580), against the idle sweep (300 frames) of the same build: every row's guest and pica result
+the same (no new STOP, data abort or exit 137); LOST 584 / 551 against 54 / 54 idle - Link walks
+out of the scene, so with --random a LOST row is mostly a left scene, not a failed load.
 Nothing here writes outside <work>; the ROM range is ROM (as tools/state-same.sh) and the
 binaries BUILD (default build).
 """
