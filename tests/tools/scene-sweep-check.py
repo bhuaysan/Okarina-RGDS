@@ -22,6 +22,10 @@ nothing else, refuses 13 and numbers past 15; `cutscene_setups` reads a syntheti
 alternate-header list up to its first entry that is no header; `cutscene_units` picks the entrances
 whose run covers the setup; `scene_files` takes scenes 0..13 from the dungeon table the MQ byte
 names; a cutscene row names the setup it asked for and `report` marks its place `@<setup>`.
+`run --random SEED` (item 149, step 2): the script depends on (seed, scene, entrance, setup) alone
+and holds no START, SELECT or HOME; `script_hash` gives what a real state stored for
+docs/input/load-file1.input; `with_script` rewrites only the HID record's script fields and drops
+HIDANCHOR; `run_one` hands the guest the run's own script and a state whose HID record is its.
 SCENE_SWEEP names the tool (default tools/scene-sweep.py), for the revert experiments.
 Last line: `SCENE SWEEP CHECK: PASS <n> cases` or FAIL.
 """
@@ -234,6 +238,139 @@ def cutscene_checks(work, mod, st, play, heap, pools, blob_of):
           code == 0 and "pica\tpica: STOP Q\t2\t17/1@6 13/1" in out.splitlines() and
           "variant\tadult/day cutscene 2 setup 6\tas-expected 1\tother 0\t" in out.splitlines(),
           out + err)
+
+
+def random_checks(work, mod, elf, play, heap):
+    """run --random <seed> (item 149, step 2): the script is a function of (seed, scene, entrance,
+    setup) alone, playful (circle pad held, A/B pressed, never START, SELECT or HOME), the HID
+    record of the run's state is that of a run of that script, and run_one hands that script and
+    that state to the guest."""
+    rs = getattr(mod, "random_script", None)
+    if rs is None:
+        check("random_script exists", False)
+        return
+    a = rs(1, 85, 235, 3, 1730, 3500)
+    check("random: the same key gives the same script", a == rs(1, 85, 235, 3, 1730, 3500))
+    for what, other in (("seed", rs(2, 85, 235, 3, 1730, 3500)),
+                        ("scene", rs(1, 86, 235, 3, 1730, 3500)),
+                        ("entrance", rs(1, 85, 236, 3, 1730, 3500)),
+                        ("setup", rs(1, 85, 235, 2, 1730, 3500))):
+        check("random: another %s gives another script" % what,
+              other.split("\n")[1:] != a.split("\n")[1:])
+    # The key is the script's, not its frames': from another base frame the same input, shifted.
+    shift = [l.split(" ", 1) for l in rs(1, 85, 235, 3, 30, 1800).split("\n")[1:] if l]
+    check("random: the base frame only shifts the lines",
+          [(str(int(f) + 1700), r) for f, r in shift] ==
+          [tuple(l.split(" ", 1)) for l in a.split("\n")[1:] if l])
+    seen, bad, lines = set(), [], 0
+    for seed in range(20):
+        text = rs(seed, 85, 235, 3, 1730, 3500)
+        fields = mod.script_fields(text)
+        lines += len(fields)
+        if fields[0][0] != 1730 or fields[-1][0] > 3500:
+            bad.append("seed %d frames %d..%d" % (seed, fields[0][0], fields[-1][0]))
+        for l in text.split("\n")[1:]:
+            if l:
+                seen.update(l.split(" ")[1].split("+"))
+                seen.update(["CPAD"] if " CPAD " in l else [])
+    check("random: lines in the run's frames", not bad, str(bad))
+    check("random: never START, SELECT or HOME", not seen & {"START", "SELECT", "HOME"}, str(seen))
+    check("random: the circle pad held and A, B, R, L pressed",
+          {"CPAD", "A", "B", "R", "L", "none"} <= seen, str(seen))
+    check("random: a change every few frames, not one a frame (held, not noise)",
+          40 * 20 < lines < 1771 * 20 // 4, str(lines))
+    # The hash of docs/input/load-file1.input as the runtime stored it: the HID record of the
+    # state the 100 % base (scene-sweep base, frame 1700) saved, read back in round 258.
+    with open("docs/input/load-file1.input") as f:
+        h = mod.script_hash(mod.script_fields(f.read()))
+    check("script_hash is the runtime's (load-file1.input's record)", h == 0xF3E88F3173449909,
+          "0x%016x" % h)
+    for bad_line in ("1 START+START", "1 none CPAD 157 0", "5 A\n5 B", "1 A TOUCH 1 1",
+                     "@ open /x\n+1 A", "1 HOME"):
+        try:
+            mod.script_fields(bad_line + "\n")
+            ok = False
+        except SystemExit:
+            ok = True
+        check("script_fields refuses %r" % bad_line, ok)
+
+    # --- a state with a HID record (StateHid, 136 bytes) and a HIDANCHOR; run_one's wiring ---
+    rw = os.path.join(work, "rnd")
+    os.makedirs(rw)
+    hid = bytearray(range(136))
+    struct.pack_into("<IIII", hid, 48, 10, 10, 1, 1)
+    pages = pages_rec(play, bytes(heap[:0x6000]))
+    blob = b"OOT3DSST" + struct.pack("<IIQ", 4, 1700, 0x1234) + pages
+    blob += struct.pack("<II", 12, 136) + bytes(hid) + struct.pack("<III", 13, 4, 1650)
+    blob += struct.pack("<II", 0, 0)
+    os.makedirs(os.path.join(rw, "base.state"))
+    with open(os.path.join(rw, "base.state", "guest.bin"), "wb") as f:
+        f.write(blob)
+    text = rs(7, 3, 2, 3, 1730, 1800)
+    out = mod.with_script(blob, text)
+    recs = [(t, out[o:o + n]) for t, o, n in mod.records(out)]
+    hidp = [p for t, p in recs if t == 12]
+    want = bytearray(hid)
+    struct.pack_into("<IIII", want, 48, len(mod.script_fields(text)), 0, 0, 0)
+    struct.pack_into("<Q", want, 80, mod.script_hash(mod.script_fields(text)))
+    check("with_script: lines n, next 0, no anchors, the script's hash, the rest kept",
+          hidp == [bytes(want)], hidp[0].hex() if hidp else "none")
+    check("with_script: the HIDANCHOR record dropped, PAGES kept",
+          [t for t, _ in recs] == [2, 12, 0] and recs[0][1] == pages[8:],
+          str([t for t, _ in recs]))
+    short = blob.replace(struct.pack("<II", 12, 136) + bytes(hid),
+                         struct.pack("<II", 12, 88) + bytes(hid[:88]), 1)
+    try:
+        mod.with_script(short, text)
+        ok = False
+    except SystemExit:
+        ok = True
+    check("with_script refuses a HID record of another size", ok)
+
+    calls = []
+
+    def fake_guest(build, rom, seconds, log, *opts, script=None):
+        st = opts[opts.index("--state-load") + 1]
+        with open(os.path.join(st, "guest.bin"), "rb") as f:
+            b = f.read()
+        h = [b[o:o + n] for t, o, n in mod.records(b) if t == 12]
+        with open(script) as f:
+            calls.append((script, f.read(), h))
+        return 4
+    table = mod.entrance_table(mod.Elf(elf))
+    meta = {"frame": "1700", "pica": "none", "input": "docs/input/load-file1.input",
+            "variant": (None, None), "table": table, "setup": 3, "label": "adult/night setup 3"}
+    real = mod.guest
+    mod.guest = fake_guest
+    kept = False
+    try:
+        mod.run_one("/nonexistent", "rom", rw, play, 2, 100, 0, dict(meta, random=7))
+        kept = os.path.isfile(os.path.join(rw, "e0002", "input.random"))
+        mod.run_one("/nonexistent", "rom", rw, play, 2, 100, 0, meta)
+    finally:
+        mod.guest = real
+    scene = mod.loaded_scene(table, 2, 3)
+    want = rs(7, scene, 2, 3, 1730, 1800)
+    fields = mod.script_fields(want)
+    got = calls[0] if calls else (None, None, None)
+    check("run --random: the guest gets the run's own script, kept in its dir",
+          got[0] == os.path.join(rw, "e0002", "input.random") and got[1] == want and
+          kept, str(got[:1]))
+    check("run --random: the state's HID record is that script's",
+          got[2] is not None and len(got[2]) == 1 and
+          struct.unpack_from("<II", got[2][0], 48) == (len(fields), 0) and
+          struct.unpack_from("<Q", got[2][0], 80)[0] == mod.script_hash(fields), str(got[2]))
+    got = calls[1] if len(calls) > 1 else (None, None, None)
+    check("run without --random: the base's script and HID record",
+          got[0] == "docs/input/load-file1.input" and got[2] == [bytes(hid)], str(got[:1]))
+    check("random_label: the seed before the setup",
+          mod.random_label("adult/night cutscene 2 setup 6", 9) ==
+          "adult/night cutscene 2 random 9 setup 6" and
+          mod.random_label("x setup 1", None) == "x setup 1")
+    for args, msg in ((("--random", "x"), "seed"), (("--random", "1", "--frames", "30"),
+                                                    "above 30")):
+        code, out, err = tool("run", rw, *args)
+        check("run %s refused" % " ".join(args), code == 2 and msg in err, err)
 
 
 def main():
@@ -578,6 +715,7 @@ def main():
           vs(blob_of(st), (0, 0x8000))[2] == 2 and vs(blob_of(st), (0, 0))[2] == 3)
 
     cutscene_checks(work, mod, st, play, heap, pools, blob_of)
+    random_checks(work, mod, elf, play, heap)
 
     for f in fails:
         print("FAIL: " + f)
