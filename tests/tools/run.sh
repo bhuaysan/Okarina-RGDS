@@ -36,12 +36,14 @@ ta_case "docs tools" "tools/material-sweep.py" "tools/material-judge.cpp"
 ta_case "docs tools" "tools/faultbench.c" "tools/faultbench.sh"
 ta_case "recomp docs" "recomp/isa.cpp"
 ta_case "romtool recomp docs builder" "romtool/src/romtool.cpp"
-ta_case "docs builder" "builder/oot3d_builder/sign.py" "tests/builder/run.sh"
+ta_case "docs builder builder-apk" "builder/oot3d_builder/sign.py" "tests/builder/run.sh"
+ta_case "docs builder" "tests/builder/run.sh"
+ta_case "docs builder-apk" "builder-apk/src/dev/oot3dnative/builder/V2Signer.java" "tests/builder-apk/run.sh"
 ta_case "pica docs app guest" "runtime/pica/draw.cpp"
 ta_case "pica docs app guest boundary" "runtime/shared/boundary.h"
 ta_case "pica docs" "docs/reference/GPU_Internal Registers - 3dbrew.html"
 if [ "$ta_ok" -eq 1 ]; then
-  echo "ok:   the fast stage's area selection: unknown paths and gate files run everything, recomp only for recomp/ (26 cases)"
+  echo "ok:   the fast stage's area selection: unknown paths and gate files run everything, recomp only for recomp/ (27 cases)"
 else
   echo "FAIL: tools/test-areas.sh selects the wrong areas"; fail=1
 fi
@@ -59,7 +61,7 @@ fi
 # (3) No tracked file of code or tests selects the docs gates alone: such a change would commit
 # untested. (tests/docs is the docs area itself; tests/rom runs in the full stage only.)
 nfile=0; bfile=""
-for p in $(git ls-files runtime app recomp romtool tests tools | grep -v '^tests/docs/\|^tests/rom/'); do
+for p in $(git ls-files runtime app builder-apk recomp romtool tests tools | grep -v '^tests/docs/\|^tests/rom/'); do
   nfile=$((nfile + 1))
   [ "$(ta "$p")" != docs ] || bfile="$bfile $p"
 done
@@ -117,7 +119,7 @@ fi
 printf 'docs/reviews/README.md\n' >"$FIX/fast-docs.paths"
 expect 0 "preflight --fast over a docs-only change" env FAST_PATHS="$FIX/fast-docs.paths" sh tools/preflight.sh --fast
 case "$LAST_OUT" in
-  *"ok:   fixture tests, areas: docs"*"time  fast stage: "*"PREFLIGHT: PASS (skipped: test areas romtool recomp pica app builder guest boundary tools;"*"the full stage's APK and ROM stage"*)
+  *"ok:   fixture tests, areas: docs"*"time  fast stage: "*"PREFLIGHT: PASS (skipped: test areas romtool recomp pica app builder builder-apk guest boundary tools;"*"the full stage's APK and ROM stage"*)
     echo "ok:   the fast stage runs the mapped areas and names the rest as not run" ;;
   *) echo "FAIL: preflight --fast over a docs-only change:"; printf '%s\n' "$LAST_OUT" | grep -v '^ok:' | sed 's/^/      /'; fail=1 ;;
 esac
