@@ -127,6 +127,28 @@ Round 258: `run --every --random 1 --frames 1800` from the 100 % base, adult (15
 (1580), against the idle sweep (300 frames) of the same build: every row's guest and pica result
 the same (no new STOP, data abort or exit 137); LOST 584 / 551 against 54 / 54 idle - Link walks
 out of the scene, so with --random a LOST row is mostly a left scene, not a failed load.
+`spawn <work>` (item 149, step 3; the ASSUMPTIONs at ACTOR_TABLE) puts every actor id of the game's
+table in a room once: ids with a profile and not Link's (426 of 475; 44 null, 5 Link), each by the
+game's own pending-spawn list (count P + 0x5C03, list pointer P + 0x5C10, entry at Link + 80 in x,
+params 0) in a host room whose object slots hold the id's object. Hosts: the base, then entrances
+chosen greedily over a guest-only pass of every entrance of scenes 0-100 (300 frames each, cached in
+<work>/spawn/hosts.tsv), each repeated with recording (<work>/spawn/h<e>/ end state and renderer.bin)
+and kept only when guest and pica end END and the end state can take an entry. Each spawn runs
+--frames K (default 300) from the host's end state, recorded and replayed against its renderer.bin.
+Rows (<work>/spawn.tsv): id, host (entrance | base | nohost), guest, pica, present (yes: actors of
+the id outnumber the host's own at the end; gone: none more - died or the spawn returned null, which
+cannot be told apart; pending: the count was never taken, tried on up to three hosts; -: no end
+state), object. `spawn-report` groups the guest aborts by pc.
+Round 260: from the 100 % base (adult, day), 62 hosts (base and 61 entrances), 426 ids: 378 hosted
+(base 112), 48 `nohost` (ids 18 29 36 41 51 53 56 66 74 79 90 91 114 124 125 130 153 154 164 165 166
+171 182 198 222 223 224 225 237 238 241 256 299 300 309 310 317 318 351 352 364 369 372 374 386 397
+432 449: their object is in no room's slots), guest END 364 / 14 data aborts, pica END 370 / 8 `no
+END (2)` (the replay of the capture of a run that aborted; no renderer STOP), present yes 276, gone
+88, pending 0, a second stage-2 pass over the cached hosts gave a byte-identical spawn.tsv. Aborts (pc, id, host), not
+classified: 0x00000000 179 (e309); 0x0011a3bc 233 (e1040); 0x0016bf0c 103 (e9); 0x00179658 341
+(base); 0x001a2514 226 (e358); 0x0020a79c 162 (e770); 0x002478f8 105 (e358); 0x0024a0a0 163
+(e754); 0x0029293c 367 (base); 0x002a40c4 350 (e1052); 0x002a5b0c 59 (base); 0x0031cbd8 186
+(e766); 0x00358f04 403 (base); 0x003e70d4 446 (base).
 Nothing here writes outside <work>; the ROM range is ROM (as tools/state-same.sh) and the
 binaries BUILD (default build).
 """
