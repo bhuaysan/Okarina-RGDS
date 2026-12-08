@@ -226,6 +226,24 @@ int main() {
     CHECK(dm == GL_FALSE && !cm[0] && !cm[1] && cm[2] && cm[3]);
   }
 
+  // FACECULLING_CONFIG 1 "Front Face (Counter Clockwise)" and 2 "Back Face (Counter Clockwise)"
+  // (GPU_Internal Registers - 3dbrew.html) are mirror images: the same counter-clockwise front
+  // face, the other face culled (A130). The culling the pipeline last sent is a value, not an
+  // on/off: going 0 -> 1 -> 2 -> 1, every change between the two culling values is sent.
+  {
+    const uint32_t seq[] = {1, 2, 1};
+    for (uint32_t v : seq) {
+      pica::Gpu h;
+      h.set_renderer(&p);
+      setup(h);
+      put(h, 0x040, v);
+      draw(h);
+      CHECK(line_is(h.status(), "pica: STOP VSH_ENTRYPOINT (0x2BA) frame 0"));
+      CHECK(glIsEnabled(GL_CULL_FACE) && get(GL_FRONT_FACE) == GL_CCW &&
+            get(GL_CULL_FACE_MODE) == GLint(v == 1 ? GL_FRONT : GL_BACK));
+    }
+  }
+
   // Round 121: only the enables that change are sent (pipeline.cpp), so an array the draw before
   // fed and this one does not is off. Attribute 0 now feeds v4 (VSH_ATTRIBUTES_PERMUTATION_LOW
   // 0x2134): v0's array goes off, v4's comes on, v3 and v1 stay.

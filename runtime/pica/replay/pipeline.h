@@ -251,7 +251,8 @@ class Pipeline final : public pica::Renderer {
   };
   struct State {
     int32_t viewport[4];
-    bool cull, blend;
+    uint8_t cull;  // Draw::cull
+    bool blend;
     uint32_t depth_func, blend_func[4], blend_eq[2];
     bool depth_mask, mask[4], mask1;
     float blend_colour[4];

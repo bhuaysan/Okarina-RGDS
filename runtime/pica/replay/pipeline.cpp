@@ -246,15 +246,18 @@ void Pipeline::draw_state(const pica::Draw& d) {
       memcpy(state_.viewport, vp, sizeof vp);
     }
   }
-  if (!(have_ & kHaveCull) || state_.cull != d.cull_back) {
-    if (d.cull_back) {
+  // FACECULLING_CONFIG 1 and 2 name the culled face, both with counter-clockwise front faces
+  // (GPU_Internal Registers - 3dbrew.html; gbatek: 1 "Show Back", 2 "Show Front"), in GL's
+  // window axes (ledger A130).
+  if (!(have_ & kHaveCull) || state_.cull != d.cull) {
+    if (d.cull != 0) {
       gl_.enable(GL_CULL_FACE);
       gl_.front_face(GL_CCW);
-      gl_.cull_face(GL_BACK);
+      gl_.cull_face(d.cull == 1 ? GL_FRONT : GL_BACK);
     } else {
       gl_.disable(GL_CULL_FACE);
     }
-    state_.cull = d.cull_back;
+    state_.cull = d.cull;
     ++state_sends_;
   }
   if (!(have_ & kHaveFixed)) {
@@ -957,7 +960,7 @@ bool same_attribute(const pica::Attribute& a, const pica::Attribute& b) {
 // The draws' fields compared one by one (a Draw's padding is not set).
 bool same_draw(const pica::Draw& a, const pica::Draw& b) {
   if (a.primitive != b.primitive || a.index_addr != b.index_addr || a.count != b.count ||
-      a.attributes != b.attributes || a.cull_back != b.cull_back ||
+      a.attributes != b.attributes || a.cull != b.cull ||
       a.viewport_x != b.viewport_x || a.viewport_y != b.viewport_y ||
       a.viewport_w != b.viewport_w || a.viewport_h != b.viewport_h ||
       memcmp(&a.depth_scale, &b.depth_scale, 4) != 0 ||

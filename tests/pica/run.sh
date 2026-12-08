@@ -257,6 +257,24 @@ else
   echo "FAIL: pica-replay triangle (exit $rc, compares $cb $ct):"
   cat "$FIX/rec-triangle.got" "$FIX/rec-tri-b.txt" "$FIX/rec-tri-t.txt" | sed 's/^/      /'; fail=1
 fi
+# Front-face culling (FACECULLING_CONFIG 1, "Front Face (Counter Clockwise)", GPU_Internal
+# Registers - 3dbrew.html; D14): the triangles above with the second one's winding reversed; the
+# counter-clockwise first is culled and the clockwise second drawn, so the bottom screen differs
+# from the golden when neither, both or the other one is culled (or the value stops).
+rm -rf "$FIX/rec-cull"
+genfix "$FIX/rec-cull" python3 tests/pica/make-capture.py "$FIX/rec-cull" cull >"$FIX/rec-cull.want"
+set +e
+"$PR" replay "$FIX/rec-cull" 3 "$FIX/rec-cull/top.png" "$FIX/rec-cull/bottom.png" \
+  >"$FIX/rec-cull.got" 2>&1; rc=$?
+"$PR" compare "$FIX/rec-cull/bottom.png" "$FIX/rec-cull/want-bottom.png" 2 >"$FIX/rec-cull-b.txt" 2>&1; cb=$?
+set -e
+if [ "$rc" -eq 0 ] && grep -v '^pica-replay: memory ' "$FIX/rec-cull.got" | cmp -s "$FIX/rec-cull.want" - &&
+   [ "$cb" -eq 0 ] && [ "$(tail -n 1 "$FIX/rec-cull.got")" = "pica: END after 4 frames" ]; then
+  echo "ok:   pica-replay culls the counter-clockwise triangle with FACECULLING_CONFIG 1, like the synthetic golden"
+else
+  echo "FAIL: pica-replay cull (exit $rc, compare $cb):"
+  cat "$FIX/rec-cull.got" "$FIX/rec-cull-b.txt" | sed 's/^/      /'; fail=1
+fi
 # The textured quads (card 074-b, D14): six texture formats in VRAM and the linear heap through
 # units 0 and 2, three wraps and a mipmap level, then a texture overwritten by a MEMORY record and
 # one by a DisplayTransfer and both drawn again (the texture cache dropping them, A153); the bottom

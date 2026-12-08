@@ -47,6 +47,10 @@ linear heap after applying every MEMORY record in order, then the last line.
              with its depth running from 0 to 1 across the buffer's first axis, and a fog table
              of our own sent in frame 2's list; DIR/want-bottom.png as computed here (the table
              read at each pixel centre's depth, ledger A158, A159)
+  cull       the same as triangle with FACECULLING_CONFIG 1, "Front Face (Counter Clockwise)"
+             (3dbrew), and the second triangle's indices in the other order: the first runs
+             counter-clockwise in the window's axes (x right, y up the rows, A130) and is culled,
+             the second runs clockwise and is drawn; DIR/want-bottom.png as computed here
   orient     the same as end, and frame 2 draws an "L" and a textured quad into the bottom screen's
              buffer, frame 3 transfers it (card 077): every texel of the 16x16 RGB565 texture
              differs, the L has no symmetry. Also writes DIR/want-bottom.png, painted directly in
@@ -270,17 +274,26 @@ TRI_SETUP = [(0x117, 0x2), (0x116, 0x3), (0x11B, 0), (0x11E, 0x0113F0F0), (0x06E
              (0x22F, 1), (0x231, 1), (0x111, 1)]
 
 
-def rasterize(vram):
+# 'cull': the indices of 'triangle' with the second triangle's order reversed (3, 5, 4).
+CULL_ORDER = [0, 1, 2, 3, 5, 4]
+
+
+def rasterize(vram, order=range(6), cull_ccw=False):
     """The two triangles of 'triangle' into the bottom buffer in vram, apart from runtime/pica:
     pixel (x, y) is covered when its centre (x + 0.5, y + 0.5) is inside. The vertices lie on the
     1/8 grid, which a rasterizer's subpixel grid (1/256 on llvmpipe) holds exactly, and no centre
     lies on an edge (checked here in eighths, as integers), so no rule for edges is needed.
     The colour is the vertices' interpolated linearly (w is 1), or the constant; stored A, B, G, R,
-    window row y in the buffer's memory row 319 - y (A162)."""
+    window row y in the buffer's memory row 319 - y (A162). The vertices are taken in `order`;
+    with cull_ccw a triangle whose area is positive (counter-clockwise with x right and y up the
+    window's rows) is not drawn: FACECULLING_CONFIG 1, the front face culled (3dbrew)."""
     const = [(TRI_CONSTANT >> s & 0xFF) / 255 for s in (0, 8, 16, 24)]
     for t in range(2):
-        v = [(int(8 * x), int(8 * y), (r, g, b, 1.0)) for x, y, r, g, b in TRI_VERTICES[3 * t:3 * t + 3]]
+        v = [(int(8 * x), int(8 * y), (r, g, b, 1.0))
+             for x, y, r, g, b in (TRI_VERTICES[i] for i in order[3 * t:3 * t + 3])]
         area = (v[1][0] - v[0][0]) * (v[2][1] - v[0][1]) - (v[2][0] - v[0][0]) * (v[1][1] - v[0][1])
+        if cull_ccw and area > 0:
+            continue
         for y in range(320):
             for x in range(240):
                 px, py = 8 * x + 4, 8 * y + 4
@@ -878,9 +891,11 @@ def frames(kind):
           ranged(MEMORY, L + LINEAR_SIZE - 4, counter(4, 7)),       # the heap's last word
           (FBINFO, fb)]
     f3 = [(FBINFO, fb)]
-    if kind in ('triangle', 'fragment', 'fog', 'after-invalidate', 'after-read', 'texcopy-alpha',
-                'texcopy-into-drawn'):
+    if kind in ('triangle', 'cull', 'fragment', 'fog', 'after-invalidate', 'after-read',
+                'texcopy-alpha', 'texcopy-into-drawn'):
         setup = {'triangle': TRI_SETUP, 'fragment': FRAG_SETUP, 'fog': FOG_SETUP}.get(kind, TRI_SETUP)
+        if kind == 'cull':
+            setup = [(0x040, 1)] + setup
         if kind == 'texcopy-alpha':
             # Lighting off (LIGHTING_ENABLE0 0, LIGHTING_ENABLE1 1) and stage 0's alpha from source
             # 1, the fragment primary colour: (0, 0, 0, 0) since round 238 (A291 invalidated).
@@ -898,6 +913,8 @@ def frames(kind):
         verts = b''.join(struct.pack('<8f', x / 120 - 1, y / 160 - 1, -0.5, 1, r, g, b, 1)
                          for x, y, r, g, b in TRI_VERTICES)
         indices = words(0x00010000, 0x00030002, 0x00050004, 0)
+        if kind == 'cull':
+            indices = struct.pack('<7H', *CULL_ORDER, 0)
         if kind == 'fragment':
             verts = b''.join(struct.pack('<8f', x / 120 - 1, y / 160 - 1, z, 1, 0, 0, 0, 1)
                              for vs, z, *_ in FRAG_DRAWS for x, y in vs)
@@ -1068,6 +1085,8 @@ def expected(fr, kind, directory):
                 last = 'pica: STOP FRAMEBUFFER_INVALIDATE (0x110) after draws that follow a FLUSH frame 2'
             elif t == LIST and kind == 'triangle' and k == 2:
                 rasterize(vram)
+            elif t == LIST and kind == 'cull' and k == 2:
+                rasterize(vram, CULL_ORDER, cull_ccw=True)
             elif t == LIST and kind == 'fragment' and k == 2:
                 fragment_raster(vram)
             elif t == LIST and kind == 'fog' and k == 2:
@@ -1080,7 +1099,7 @@ def expected(fr, kind, directory):
                 break
         if last.startswith('pica: STOP'):
             break
-        if (kind, k) in (('screens', 1), ('triangle', 3), ('textured', 3), ('textured-texcopy', 3), ('fragment', 3), ('fog', 3), ('orient', 3)):
+        if (kind, k) in (('screens', 1), ('triangle', 3), ('cull', 3), ('textured', 3), ('textured-texcopy', 3), ('fragment', 3), ('fog', 3), ('orient', 3)):
             for name, at, rows in (('top', TOP_OUT, 400), ('bottom', BOTTOM_OUT, 320)):
                 png(os.path.join(directory, 'want-%s.png' % name), rows, linear, at - LINEAR)
                 if kind == 'orient' and name == 'bottom':
@@ -1088,14 +1107,15 @@ def expected(fr, kind, directory):
                 shots += 'pica-replay: wrote %s %dx240\n' % (os.path.join(directory, name + '.png'), rows)
     # texcopy-alpha: its draws reach memory at the end, in GL's pixels (and without the first
     # triangle's alpha): the memory line is not computed.
-    if kind in ('triangle', 'textured', 'textured-texcopy', 'fragment', 'fog', 'texcopy-alpha'):
+    if kind in ('triangle', 'cull', 'textured', 'textured-texcopy', 'fragment', 'fog',
+                'texcopy-alpha'):
         return shots + last + '\n'
     return shots + 'pica-replay: memory VRAM crc32 %08X linear heap crc32 %08X\n%s\n' % (
         zlib.crc32(vram), zlib.crc32(linear), last)
 
 
 def main(argv):
-    kinds = ('end', 'draw', 'triangle', 'textured', 'fragment', 'mask', 'equation', 'repeats', 'fog', 'orient', 'transfer', 'screens',
+    kinds = ('end', 'draw', 'triangle', 'cull', 'textured', 'fragment', 'mask', 'equation', 'repeats', 'fog', 'orient', 'transfer', 'screens',
              'fbinfo', 'texcopy', 'texcopy-flags', 'texcopy-fbinfo', 'texcopy-overlap', 'texcopy-alpha',
              'texcopy-into-drawn', 'textured-texcopy', 'outside', 'after-invalidate', 'after-read', 'bad-header',
              'bad-offset', 'bad-type', 'cut', 'bad-list', 'missing')

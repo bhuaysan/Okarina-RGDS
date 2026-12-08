@@ -134,7 +134,9 @@ struct Draw {
   uint32_t attributes;
   Attribute attr[12];
   VertexBuffer buffer[12];
-  bool cull_back;  // FACECULLING_CONFIG 2, else 0: no culling (ledger A130)
+  // FACECULLING_CONFIG as 3dbrew numbers it: 0 none, 1 "Front Face (Counter Clockwise)", 2 "Back
+  // Face (Counter Clockwise)"; 3 stops (ledger A130).
+  uint8_t cull;
   int32_t viewport_x, viewport_y;
   uint32_t viewport_w, viewport_h;  // along FRAMEBUFFER_DIM's first and second axis (A121)
   float depth_scale, depth_offset;  // depth = scale * z / w + offset (Z-buffer mode)
