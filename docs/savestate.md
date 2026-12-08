@@ -248,6 +248,10 @@ a recording, `--load <file>` replays a recording made after a load from it.
 - **`--es state <name>`** starts the run from `<files>/states/<name>`; `--es image`, `--es romfs`,
   `--es save` and `--ei frames` (an absolute frame number, counted from the boot) are still
   given. A state that is missing or not of this build ends the start by name.
+- **A chosen room**: `tools/room-state.py make` turns a scene sweep base (e.g. the owner's
+  100 % save) into a state that changes to an entrance on its first frame, with Link's age, the
+  room's save record reset (a beaten boss fights again) and the HID record of a run without
+  `--input-script` (the app has none); `push` puts it into `files/states/<name>` for `--es state`.
 - A state survives the app's end: it is a directory of files in the app's private storage. A
   packaged game (the builder's APK, ROADMAP item 140) keeps its states in shared storage instead,
   `OoT3D-Native/states/` beside `OoT3D-Native/saves/`, so they also survive an uninstall; states in
