@@ -99,7 +99,8 @@ uint32_t attributes(const Gpu& g, Draw* d) {
 //   0x245 START_DRAW_FUNC0 bit 0 "0 = drawing";
 //   0x227 INDEXBUFFER_CONFIG bits 0-27 the offset from the base, 31 "1 = unsigned short";
 //         0x228 NUMVERTICES the index count;
-//   0x040 FACECULLING_CONFIG bits 0-1: 0 none, 2 "Back Face (Counter Clockwise)" (A130);
+//   0x040 FACECULLING_CONFIG bits 0-1: 0 none, 1 "Front Face (Counter Clockwise)", 2 "Back
+//         Face (Counter Clockwise)"; 3 is not on the page (gbatek: "Same as 0") (A130);
 //   0x041, 0x043 VIEWPORT_WIDTH, _HEIGHT float24 "width / 2", "height / 2"; 0x068 VIEWPORT_XY
 //         bits 0-9 X, 16-25 Y, signed; 0x042, 0x044 (2 / size) are not read (A130);
 //   0x04C DEPTHMAP_TRANSFORM_ENABLE bit 0: "depth = GPUREG_DEPTHMAP_SCALE * z / w +
@@ -109,8 +110,9 @@ uint32_t attributes(const Gpu& g, Draw* d) {
 //         depth write; with the test off "it will instead behave as if the depth function were
 //         set to Always", writes included. 0x113 COLORBUFFER_WRITE, 0x114 DEPTHBUFFER_READ and
 //         0x115 DEPTHBUFFER_WRITE enable the buffers' reads and writes as well (A130).
-// What the game does not select stops: 8-bit indices, modes 0 and 2, culling 1 and 3, W-buffer
-// mode, a stencil write, a depth test without the depth read enabled.
+// What the game does not select stops: 8-bit indices, modes 0 and 2, culling 3 (not on
+// GPU_Internal Registers - 3dbrew.html), W-buffer mode, a stencil write, a depth test without
+// the depth read enabled.
 uint32_t draw_config(const Gpu& g, Draw* d) {
   memset(d, 0, sizeof *d);
   const uint32_t prim = g.reg(0x25E), geo = g.reg(0x229), geo2 = g.reg(0x253);
@@ -131,8 +133,8 @@ uint32_t draw_config(const Gpu& g, Draw* d) {
   const uint32_t stop = attributes(g, d);
   if (stop != kNumRegs) return stop;
   const uint32_t cull = g.reg(0x040);
-  if (cull != 0 && cull != 2) return 0x040;
-  d->cull_back = cull == 2;
+  if (cull > 2) return 0x040;
+  d->cull = uint8_t(cull);
   for (uint32_t id = 0x041; id <= 0x043; id += 2) {
     const float size = 2 * f24(g.reg(id));
     if ((g.reg(id) & 0xFF000000) != 0 || !(size >= 1 && size <= 1024) || size != floorf(size))

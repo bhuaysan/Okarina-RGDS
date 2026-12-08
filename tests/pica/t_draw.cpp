@@ -118,7 +118,7 @@ int main() {
   CHECK(!d.buffer[1].used && d.buffer[2].used && d.buffer[2].addr == kBase + 0x20 &&
         d.buffer[2].stride == 8);
   for (int b = 3; b < 12; ++b) CHECK(!d.buffer[b].used);
-  CHECK(d.cull_back && d.viewport_x == -2 && d.viewport_y == 3 && d.viewport_w == 16 &&
+  CHECK(d.cull == 2 && d.viewport_x == -2 && d.viewport_y == 3 && d.viewport_w == 16 &&
         d.viewport_h == 16);
   CHECK(d.depth_scale == -1.0f && d.depth_offset == 0.5f);
   CHECK(d.depth_test && d.depth_func == 4 && d.depth_write);
@@ -201,7 +201,8 @@ int main() {
   CHECK(draw_stops(0x202, 0x30000000, "pica: STOP ATTRIBBUFFERS_FORMAT_HIGH (0x202) frame 2"));
   CHECK(draw_stops(0x202, 0xC0080000, "pica: STOP ATTRIBBUFFERS_FORMAT_HIGH (0x202) frame 2"));
   CHECK(draw_stops(0x2BB, 0x2100, "pica: STOP VSH_ATTRIBUTES_PERMUTATION_LOW (0x2BB) frame 2"));
-  CHECK(draw_stops(0x040, 1, "pica: STOP FACECULLING_CONFIG (0x040) frame 2"));
+  CHECK(draw_stops(0x040, 3, "pica: STOP FACECULLING_CONFIG (0x040) frame 2"));  // not on 3dbrew
+  CHECK(draw_stops(0x040, 4, "pica: STOP FACECULLING_CONFIG (0x040) frame 2"));
   CHECK(draw_stops(0x041, 0x41F000, "pica: STOP VIEWPORT_WIDTH (0x041) frame 2"));
   CHECK(draw_stops(0x043, 0, "pica: STOP VIEWPORT_HEIGHT (0x043) frame 2"));
   CHECK(draw_stops(0x068, 0x400, "pica: STOP VIEWPORT_XY (0x068) frame 2"));
