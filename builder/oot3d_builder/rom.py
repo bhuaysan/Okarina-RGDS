@@ -26,11 +26,16 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-PRODUCT_CODE = "CTR-P-AQEE"
-# ASSUMPTION: Rev 1 of the card is NCSD title version 16 (v1.1.0); read on the owner's USA Rev 1
-# card and its Europe Rev 1 card (docs/rom-layout.md's two images), both 16; flips if a Rev 1 card
-# carries another title version or Rev 0 carries 16.
-TITLE_VERSION_REV1 = 16
+# {product code: (region, NCSD title version)}; mirrors kTitles in romtool/src/romtool.cpp.
+# ASSUMPTION: USA and EUR Rev 1 cards carry title version 16 (read on the owner's USA and Europe
+# cards, docs/rom-layout.md); flips if a Rev 1 card carries another title version or Rev 0 carries 16.
+# ASSUMPTION: JPN card title version is 16 (the eShop .cia TMD says 16); flips if the owner's JPN
+# .3ds/.cci (H18) shows another.
+TITLES = {
+    "CTR-P-AQEE": ("USA", 16),
+    "CTR-P-AQEP": ("EUR", 16),
+    "CTR-P-AQEJ": ("JPN", 16),
+}
 MEDIA_UNIT = 0x200
 EXHEADER_HASHED = 0x400  # "2x Alignment Size" (NCCH page; docs/rom-layout.md: 0x4200..0x45FF)
 
@@ -62,12 +67,13 @@ def _read(f, off: int, n: int) -> bytes:
     return b
 
 
-def check_header(path: Path) -> None:
-    """Refuse anything but a decrypted CTR-P-AQEE Rev 1 card image, by name."""
+def check_header(path: Path) -> str:
+    """Refuse anything but a decrypted Ocarina of Time 3D card image (USA, Europe or Japan, each at
+    its title version), by name; returns the region."""
     with open(path, "rb") as f:
         if _read(f, 0x100, 4) != b"NCSD":
             raise RomError("not a 3DS card image (.cci / .3ds): no NCSD header. "
-                           "A .cia or an encrypted container is not accepted", "not_card")
+                           "A .cia, .cxi or an encrypted container is not accepted", "not_card")
         p0_off, p0_size = struct.unpack("<II", _read(f, 0x120, 8))
         if p0_size == 0:
             raise RomError("the card image has no game partition", "no_game")
@@ -75,9 +81,10 @@ def check_header(path: Path) -> None:
         if _read(f, ncch + 0x100, 4) != b"NCCH":
             raise RomError("the game partition has no NCCH header", "no_game")
         product = _read(f, ncch + 0x150, 0x10).rstrip(b"\0").decode("ascii", "replace")
-        if product != PRODUCT_CODE:
+        if product not in TITLES:
             raise RomError(f"this is {product!r}, not The Legend of Zelda: Ocarina of Time 3D "
-                           f"(USA) - only {PRODUCT_CODE} Rev 1 is supported", "foreign")
+                           f"({', '.join(TITLES)}) - only those are supported", "foreign")
+        region, want_version = TITLES[product]
         # The decryption check comes before the revision: the exheader hash needs no key, and an
         # encrypted dump is the commonest wrong input.
         want = _read(f, ncch + 0x160, 0x20)
@@ -86,9 +93,10 @@ def check_header(path: Path) -> None:
             raise RomError("the ROM is encrypted (or damaged): its extended header does not match "
                            "its hash. Dump the card again as a decrypted image", "encrypted")
         title_version = struct.unpack("<H", _read(f, 0x310, 2))[0]
-        if title_version != TITLE_VERSION_REV1:
-            raise RomError(f"this is {PRODUCT_CODE} with title version {title_version}, "
-                           f"not Rev 1 ({TITLE_VERSION_REV1}) - only Rev 1 is supported", "revision")
+        if title_version != want_version:
+            raise RomError(f"this is {product} with title version {title_version}, "
+                           f"not Rev 1 ({want_version}) - only Rev 1 is supported", "revision")
+        return region
 
 
 def _run(romtool: Path, *args: str) -> str:
