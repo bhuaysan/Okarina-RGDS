@@ -294,8 +294,8 @@ Differs from the design above:
 for an install). Differs from or adds to the design above:
 
 - The ROM is checked in `rom.py` before romtool runs: NCSD magic, product code `CTR-P-AQEE`,
-  the exheader hash (an encrypted ROM is named so), the revision as NCSD title version 16
-  (ASSUMPTION, read on both Rev 1 cards). Then `romtool verif`, `elf`, `romfs-range`. The RomFS is
+  the exheader hash (an encrypted ROM is named so), the build as the ExeFS header's SHA-256 of `.code`, against a table of the three known builds
+  (the card's title version is not used: a converted .3ds zeroes it). Then `romtool verif`, `elf`, `romfs-range`. The RomFS is
   never copied to a file: `romfs.bin` is streamed from the ROM's range into the zip.
 - Zip64 is refused, not written (v2 wants the end record right after the central directory); the
   game's APK is ~474 MB. STORED entries are 4-aligned, `.so` 4096 (the RG DS's page).

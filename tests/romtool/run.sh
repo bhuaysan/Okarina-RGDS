@@ -9,6 +9,7 @@ genfix "$FIX/bad-exefs.cci" python3 tests/fixtures/make_fixture.py "$FIX/bad-exe
 genfix "$FIX/bad-superblock.cci" python3 tests/fixtures/make_fixture.py "$FIX/bad-superblock.cci" --tamper-superblock >/dev/null
 genfix "$FIX/bad-payload.cci" python3 tests/fixtures/make_fixture.py "$FIX/bad-payload.cci" --code-noise >/dev/null
 genfix "$FIX/bad-codehash.cci" python3 tests/fixtures/make_fixture.py "$FIX/bad-codehash.cci" --tamper-code-hash >/dev/null
+fixture_builds "$FIX/good.cci" "$FIX/bad-exefs.cci" "$FIX/bad-codehash.cci"
 genfix "$FIX/bad-romfs-extent.cci" python3 tests/fixtures/make_fixture.py "$FIX/bad-romfs-extent.cci" --tamper-romfs-extent >/dev/null
 genfix "$FIX/bad-romfs-cycle.cci" python3 tests/fixtures/make_fixture.py "$FIX/bad-romfs-cycle.cci" --tamper-romfs-cycle >/dev/null
 genfix "$FIX/bad-merkle.cci" python3 tests/fixtures/make_fixture.py "$FIX/bad-merkle.cci" --tamper-merkle >/dev/null
@@ -285,6 +286,15 @@ else
   echo "FAIL: romfs path inventory missing a known nested file"; fail=1
 fi
 
+# The three known builds are one table in two places (romtool.cpp's kTitles, rom.py's TITLES).
+if [ "$(grep -o '"[0-9a-f]\{64\}"' romtool/src/romtool.cpp | grep -v -e ba7816bf -e 248d6a61 -e cdc76e5c | sort)" = \
+     "$(grep -o '"[0-9a-f]\{64\}"' builder/oot3d_builder/rom.py | sort)" ] && \
+   [ "$(grep -c '"[0-9a-f]\{64\}"' builder/oot3d_builder/rom.py)" = 3 ]; then
+  echo "ok:   romtool.cpp and rom.py hold the same three build hashes"
+else
+  echo "FAIL: the build tables of romtool.cpp and rom.py differ"; fail=1
+fi
+
 # The app's import check (romtool check, romtool/src/romcore.h; ROADMAP item 144): rom.py's
 # refusals by kind, in its order, then verif's hashes. Fixtures from good.cci: the product code
 # and title version patched as tests/builder/make_fixtures.py does (no hash covers them).
@@ -302,11 +312,22 @@ def patch(product, version, d=None):
 aqee = patch(b'CTR-P-AQEE', 16)
 open(f'{out}/aqee.cci', 'wb').write(aqee)
 open(f'{out}/foreign.cci', 'wb').write(patch(b'CTR-P-XXXE', 16))
-open(f'{out}/rev0.cci', 'wb').write(patch(b'CTR-P-AQEE', 0))
+# A .code that is none of the known builds: its ExeFS header hash changed.
+def other_build(d):
+    d = bytearray(d)
+    exefs = ncch + struct.unpack_from('<I', d, ncch + 0x1A0)[0] * 0x200
+    d[exefs + 0x1E0] ^= 0xFF  # entry 0 (.code): its hash is the last 32 bytes of the header
+    return d
+# A converted .3ds: title version 0 and card info 0xFFFFFFFF.
+def zeroed(d):
+    struct.pack_into('<I', d, 0x200, 0xFFFFFFFF)
+    return d
+open(f'{out}/otherbuild.cci', 'wb').write(other_build(aqee))
+open(f'{out}/tv0.cci', 'wb').write(zeroed(patch(b'CTR-P-AQEE', 0)))
 open(f'{out}/aqep.cci', 'wb').write(patch(b'CTR-P-AQEP', 16))
 open(f'{out}/aqej.cci', 'wb').write(patch(b'CTR-P-AQEJ', 16))
-open(f'{out}/aqep-rev0.cci', 'wb').write(patch(b'CTR-P-AQEP', 15))
-open(f'{out}/aqej-rev0.cci', 'wb').write(patch(b'CTR-P-AQEJ', 0))
+open(f'{out}/aqep-otherbuild.cci', 'wb').write(other_build(patch(b'CTR-P-AQEP', 16)))
+open(f'{out}/aqej-tv0.cci', 'wb').write(zeroed(patch(b'CTR-P-AQEJ', 0)))
 open(f'{out}/aqec.cci', 'wb').write(patch(b'CTR-P-AQEC', 16))
 enc = bytearray(aqee)
 for i in range(0x400):
@@ -347,9 +368,19 @@ check_kind() {
   esac
 }
 check_kind foreign "$FIX/rc/foreign.cci" "check refuses another product code"
-check_kind revision "$FIX/rc/rev0.cci" "check refuses title version 0"
-check_kind revision "$FIX/rc/aqep-rev0.cci" "check refuses a EUR card of another title version"
-check_kind revision "$FIX/rc/aqej-rev0.cci" "check refuses a JPN card of another title version"
+check_kind revision "$FIX/rc/otherbuild.cci" "check refuses a .code that is no known build"
+check_kind revision "$FIX/rc/aqep-otherbuild.cci" "check refuses a EUR card with an unknown .code"
+# The fixtures' own hashes are known builds only through the test hook: without it, a fixture
+# is an unknown build, whatever its product code and title version say.
+expect 1 "check refuses a synthetic .code with the test hook unset" env -u OKARINA_TEST_BUILD_SHA256 "$ROMTOOL" check "$FIX/rc/aqee.cci"
+case "$LAST_OUT" in
+  "CHECK: revision "*) echo "ok:   check names it revision" ;;
+  *) echo "FAIL: check printed \"$LAST_OUT\", not kind revision"; fail=1 ;;
+esac
+# The card's title version decides nothing: a converted .3ds has 0 and card info 0xFFFFFFFF.
+for r in tv0 aqej-tv0; do
+  expect 0 "check accepts $r (title version 0, card info 0xFFFFFFFF) by its .code" "$ROMTOOL" check "$FIX/rc/$r.cci"
+done
 check_kind foreign "$FIX/rc/aqec.cci" "check refuses a product code next to the three (AQEC)"
 for r in aqep aqej; do
   expect 0 "check accepts the synthetic $r card (EUR / JPN)" "$ROMTOOL" check "$FIX/rc/$r.cci"
