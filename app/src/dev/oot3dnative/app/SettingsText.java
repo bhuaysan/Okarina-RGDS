@@ -45,6 +45,9 @@ final class SettingsText {
             case "next_start":
                 return de ? "Änderungen gelten ab dem nächsten Start des Spiels."
                           : "Changes take effect the next time the game starts.";
+            case "next_build":
+                return de ? "Änderungen gelten ab dem nächsten Bau des Spiels."
+                          : "Changes take effect the next time the game is built.";
             case "builder":
                 return de ? "Diese Einstellungen wurden im Builder gewählt. Um sie zu ändern, baue "
                             + "die APK dort neu."

@@ -49,15 +49,23 @@ if [ "$DEBUG" -eq 1 ]; then
 else
   "$BT/aapt2" link -o "$OUT/base.apk" --manifest builder-apk/AndroidManifest.xml -I "$JAR"
 fi
-# The core (no android.*) and the app layer; -Werror as tests/builder-apk compiles the core.
+# The core (no android.*), the app layer, and the app's screen pieces the builder's screens share
+# as they are (item 155 step 4: the look, the settings screen, the import's refusal words);
+# -Werror as tests/builder-apk compiles the core.
+APP_SHARED="Look Ui Settings SettingsText SettingsScreen GameImport"
 # shellcheck disable=SC2046
 javac --release 11 -Xlint:all -Xlint:-options -Werror -cp "$JAR" -d "$OUT/classes" \
-  $(find builder-apk/src builder-apk/app/src -name '*.java' | sort)
+  $(find builder-apk/src builder-apk/app/src -name '*.java' | sort) \
+  $(for c in $APP_SHARED; do echo "app/src/dev/oot3dnative/app/$c.java"; done)
 find "$OUT/classes" -name '*.class' -print0 | xargs -0 "$BT/d8" --release --lib "$JAR" --min-api 33 --output "$OUT/dex"
 cp "$OUT/dex/classes.dex" "$OUT/apk/"
 cp "$TPL" "$OUT/apk/assets/template.apk"
+# The screens' ground, as app/build.sh carries it (Look.STONE).
+mkdir -p "$OUT/apk/assets/ui"
+cp app/ui/stone-light.jpg "$OUT/apk/assets/ui/"
 cp "$OUT/base.apk" "$OUT/unsigned.apk"
-(cd "$OUT/apk" && zip -q ../unsigned.apk classes.dex lib/arm64-v8a/liboot3dbuilder.so && zip -q -0 ../unsigned.apk assets/template.apk)
+(cd "$OUT/apk" && zip -q ../unsigned.apk classes.dex lib/arm64-v8a/liboot3dbuilder.so assets/ui/stone-light.jpg &&
+  zip -q -0 ../unsigned.apk assets/template.apk)
 "$BT/zipalign" -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
 
 KS=$HOME/.android/debug.keystore

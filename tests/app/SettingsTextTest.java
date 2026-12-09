@@ -12,7 +12,7 @@ public final class SettingsTextTest {
             return;
         }
         int failures = 0;
-        final String[] own = {"title", "on", "off", "done", "next_start", "builder", "not_saved"};
+        final String[] own = {"title", "on", "off", "done", "next_start", "next_build", "builder", "not_saved"};
         for (String[] keys : new String[][] {SettingsText.FROM_GUI, own})
             for (String k : keys) {
                 final String en = SettingsText.get(k, false), de = SettingsText.get(k, true);

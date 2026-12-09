@@ -184,6 +184,18 @@ if sh builder-apk/build.sh "$W/in/template.apk" "$A" >"$W/ba.txt" 2>&1 &&
   else
     echo "FAIL: builder APK: template not stored as given or the core missing"; fail=1
   fi
+  # Item 155 step 4: the launcher entry is the screens; the app's settings screen and look ride
+  # along unchanged (the same classes), not reachable from outside; the stone is there.
+  if grep -B2 -A12 '"dev\.oot3dnative\.app\.BuilderScreen"' "$W/xml.txt" | grep -q 'android.intent.category.LAUNCHER' &&
+     grep -A3 '"dev\.oot3dnative\.app\.SettingsScreen"' "$W/xml.txt" | grep -q 'exported(0x01010010)=false' &&
+     ! grep -q '"\.app\.Main"' "$W/xml.txt" &&
+     unzip -l "$A/oot3d-builder.apk" | grep -q ' assets/ui/stone-light\.jpg$' &&
+     unzip -p "$A/oot3d-builder.apk" classes.dex | grep -aq 'Ldev/oot3dnative/app/SettingsScreen;' &&
+     unzip -p "$A/oot3d-builder.apk" classes.dex | grep -aq 'Ldev/oot3dnative/builder/Flow;'; then
+    echo "ok:   builder APK: the screens are the launcher entry, the app's settings screen inside and not exported, the stone carried"
+  else
+    echo "FAIL: builder APK: launcher, settings screen or stone not as the screens need"; fail=1
+  fi
   rm -rf "$W/so"; mkdir -p "$W/so"
   if unzip -q -o "$A/oot3d-builder.apk" lib/arm64-v8a/liboot3dbuilder.so -d "$W/so" 2>/dev/null &&
      file "$W/so/lib/arm64-v8a/liboot3dbuilder.so" | grep -q 'ELF 64-bit LSB shared object, ARM aarch64' &&
