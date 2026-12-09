@@ -76,18 +76,18 @@ code { font: 500 .9em/1 var(--mono); background: var(--pill); padding: .14em .4e
 h1 { font-weight: 600; font-size: clamp(1.8rem, 3vw, 2.6rem); line-height: 1.12; letter-spacing: -.022em; text-wrap: balance; }
 .lede { font-size: 19px; line-height: 1.55; color: var(--muted); max-width: 34em; text-wrap: pretty; }
 
-.get { display: flex; align-items: center; justify-content: center; gap: 22px; flex-wrap: wrap; margin-top: 6px; }
-.download { display: inline-flex; align-items: center; gap: 14px; padding: 15px 24px 15px 18px; border-radius: 12px;
+.get { display: flex; flex-direction: column; align-items: center; gap: 12px; margin-top: 4px; }
+.download { display: inline-flex; align-items: center; gap: 14px; padding: 10px 18px 10px 14px; border-radius: 10px;
   background: var(--text); color: var(--ground); text-decoration: none;
   box-shadow: 0 1px 0 rgba(255,255,255,.35) inset, 0 10px 30px -12px rgba(0,0,0,.8);
   transition: transform .25s var(--ease), box-shadow .25s var(--ease), background-color .2s; }
 .download:hover { background: #ffffff; transform: translateY(-1px); box-shadow: 0 1px 0 rgba(255,255,255,.4) inset, 0 16px 36px -14px rgba(0,0,0,.9); }
 .download:active { transform: translateY(0); }
-.download .icon { width: 26px; height: 26px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.download .icon { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
 .download-text { display: flex; flex-direction: column; gap: 2px; text-align: left; }
-.download-title { font-size: 18px; font-weight: 600; letter-spacing: -.01em; }
-.download-meta { font-size: 13.5px; color: #4b4d53; font-variant-numeric: tabular-nums; }
-.quiet-link { font-size: 15px; color: var(--muted); }
+.download-title { font-size: 16px; font-weight: 600; letter-spacing: -.01em; }
+.download-meta { font-size: 12.5px; color: #4b4d53; font-variant-numeric: tabular-nums; }
+.quiet-link { font-size: 14px; color: var(--muted); }
 
 .legal { font-size: 15px; color: var(--muted); }
 cite { font-style: normal; color: var(--text); }
@@ -133,7 +133,8 @@ cite { font-style: normal; color: var(--text); }
 .release ul li::marker { color: var(--line-strong); }
 
 .source { display: flex; flex-direction: column; gap: 24px; }
-.source > p:first-child { color: var(--muted); max-width: 40em; }
+.source > p:not(.links) { color: var(--muted); max-width: 40em; }
+.source > p strong { color: var(--text); font-weight: 600; }
 .check { display: grid; grid-template-columns: 1fr auto; gap: 8px 12px; align-items: center; padding: 16px 18px;
   border: 1px solid var(--line); border-radius: 12px; background: var(--raised); }
 .check-label { grid-column: 1 / -1; font-size: 14px; color: var(--faint); }
@@ -168,5 +169,5 @@ cite { font-style: normal; color: var(--text); }
   .top nav a { padding: 7px 8px; font-size: 13.5px; }
   .mark { font-size: 18px; }
   .needs { grid-template-columns: 1fr; gap: 24px; }
-  .download { width: 100%; }
+  
 }
