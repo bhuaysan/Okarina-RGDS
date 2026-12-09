@@ -6,6 +6,7 @@ commands. A hook nobody runs is decoration, so this check runs the script the wa
 (the event as JSON on stdin, exit 2 = refused) and reads the settings file for the wiring.
 """
 import json
+import os
 import subprocess
 import sys
 
@@ -17,7 +18,7 @@ wired = [h for entry in settings["hooks"]["PreToolUse"]
          for h in entry["hooks"] if HOOK in h.get("command", "")]
 assert wired, f".claude/settings.json does not run {HOOK} for Bash"
 
-ADB = "/home/ben/Tools/android-sdk/platform-tools/adb"
+ADB = os.path.expanduser("~/Tools/android-sdk/platform-tools/adb")
 D = "/data/local/tmp/oot3ds"
 REFUSED, PASSES = 2, 0
 cases = [

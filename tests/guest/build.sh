@@ -13,7 +13,7 @@
 set -eu
 OUT=$(mkdir -p "${1:?usage: build.sh <out-dir>}" && cd "$1" && pwd)
 cd "$(dirname "$0")"
-NDK=${ANDROID_NDK:-/home/ben/Tools/android-sdk/ndk/27.2.12479018}
+NDK=${ANDROID_NDK:-$HOME/Tools/android-sdk/ndk/27.2.12479018}
 CC=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang
 TARGET="--target=armv6k-none-eabi -mfpu=vfp -mfloat-abi=softfp -marm"
 LINK="-nostdlib -static -fuse-ld=lld -Wl,-Ttext=0x100000,-n,--build-id=none"

@@ -105,7 +105,7 @@ else
   fail=1
 fi
 took build "$t0"
-GUEST_CXX=${ANDROID_NDK:-/home/ben/Tools/android-sdk/ndk/27.2.12479018}/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi34-clang++
+GUEST_CXX=${ANDROID_NDK:-$HOME/Tools/android-sdk/ndk/27.2.12479018}/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi34-clang++
 if [ ! -x "$GUEST_CXX" ]; then
   say "skip  guest build: no NDK compiler at $GUEST_CXX ($BUILD/guest/guest was not built)"
   skipped="$skipped; guest build"
@@ -121,7 +121,7 @@ fi
 #     beside the fixture tests (round 164, ROADMAP item 120); its verdict is read after them.
 apk_run=0
 if [ "$MODE" = full ]; then
-  APP_SDK=${ANDROID_SDK:-/home/ben/Tools/android-sdk}
+  APP_SDK=${ANDROID_SDK:-$HOME/Tools/android-sdk}
   if [ -x "$APP_SDK/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang++" ] &&
      [ -x "$APP_SDK/build-tools/35.0.0/aapt2" ] && [ -f "$APP_SDK/platforms/android-34/android.jar" ]; then
     apk_run=1

@@ -2,7 +2,7 @@
 # tests/builder: the APK builder (builder/oot3d_builder, ROADMAP item 138, docs/builder.md) on
 # synthetic card images and templates (tests/builder/make_fixtures.py; no ROM data).
 # Run by tests/run.sh, or alone: sh tests/builder/run.sh
-# With the Android SDK (ANDROID_SDK, default /home/ben/Tools/android-sdk) apksigner and zipalign
+# With the Android SDK (ANDROID_SDK, default $HOME/Tools/android-sdk) apksigner and zipalign
 # judge the output, and the signature's mutations must fail apksigner; without it those checks
 # are named as skipped.
 . "$(dirname "$0")/../lib.sh"
@@ -21,7 +21,7 @@ OFF=$(echo "$RANGE" | awk -F: '{print $(NF-1)}')
 SIZE=$(echo "$RANGE" | awk -F: '{print $NF}')
 genfix "$B/aqee.cci" python3 tests/builder/make_fixtures.py "$B/good-icon.cci" "$B" "$RANGE" "$FIX/good.cci"
 "$ROMTOOL" elf "$B/aqee.cci" --out "$B/elf" >/dev/null
-SDK=${ANDROID_SDK:-/home/ben/Tools/android-sdk}
+SDK=${ANDROID_SDK:-$HOME/Tools/android-sdk}
 BT=$SDK/build-tools/35.0.0
 have_sdk=0
 [ -x "$BT/apksigner" ] && [ -x "$BT/zipalign" ] && have_sdk=1

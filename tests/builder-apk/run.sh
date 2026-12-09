@@ -10,7 +10,7 @@ W=$FIX/builder-apk
 CORE=${CORE:-builder-apk/src}
 rm -rf "$W"
 mkdir -p "$W/classes"
-SDK=${ANDROID_SDK:-/home/ben/Tools/android-sdk}
+SDK=${ANDROID_SDK:-$HOME/Tools/android-sdk}
 BT=$SDK/build-tools/35.0.0
 # Without the SDK nothing judges the signature: the area fails rather than pass on less.
 { [ -x "$BT/apksigner" ] && [ -x "$BT/zipalign" ]; } ||

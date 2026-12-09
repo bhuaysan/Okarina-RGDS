@@ -10,7 +10,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 OUT=${1:-build/guest}
-NDK=${ANDROID_NDK:-/home/ben/Tools/android-sdk/ndk/27.2.12479018}
+NDK=${ANDROID_NDK:-$HOME/Tools/android-sdk/ndk/27.2.12479018}
 CXX=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi34-clang++
 [ -x "$CXX" ] || { echo "GUEST BUILD: FAIL - no NDK compiler at $CXX"; exit 2; }
 mkdir -p "$OUT"
