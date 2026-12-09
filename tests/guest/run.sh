@@ -1776,6 +1776,16 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$
   else
     echo "FAIL: the save archive's commit under kills, first change a SetSize or a DeleteFile (tests/guest/save_kill_first.sh):"; cat "$FIX/save-kill-first.txt"; fail=1
   fi
+  # tests/guest/save_lock.sh (ROADMAP item 124 part B): a guest kept out of a held --save-dir
+  # changes nothing there (not even the start's recovery) and stops by name after about 4 s.
+  set +e
+  STATE_DIR="$FIX/save-lock" sh tests/guest/save_lock.sh "$FIX/guest/guest" "$FIX/guest" >"$FIX/save-lock.txt" 2>&1
+  set -e
+  if grep -q '^SAVE-LOCK: PASS' "$FIX/save-lock.txt"; then
+    echo "ok:   a guest kept out of a held save folder: $(sed -n 's/^SAVE-LOCK: PASS //p' "$FIX/save-lock.txt") (tests/guest/save_lock.sh)"
+  else
+    echo "FAIL: a guest kept out of a held save folder (tests/guest/save_lock.sh):"; cat "$FIX/save-lock.txt"; fail=1
+  fi
   # tests/guest/save_kill_syscalls.sh: kills at every host call that changes the save directory,
   # not only at the hook's steps (strace; a named skip without it).
   set +e
