@@ -28,6 +28,8 @@
 //   states-refuse  as states, but every save is refused as the guest refuses a module in use
 //   states-slow  falsify round 186: as states, but a load request is answered only 1.5 s after it
 //           is taken, publishing nothing meanwhile (the app's turns go on by their timeouts)
+//   stop    item 126: as frames, then, instead of exit 4, the guest's STOP as hle_stop ends it:
+//           "guest: STOP forced at frame N (test)" (--stop-at-frame's text), kStopped, exit 3
 //   states-load-exit3  falsify round 186: as states, but after answering a load kStateLoading the
 //           guest ends with exit 3 (a STOP), not 7: the app must not start a run from the state
 // Round 150: with --record-input <file> (the app's recording of an owner's play) it writes the
@@ -255,6 +257,11 @@ int main(int argc, char** argv) {
   }
   if (quiet)
     for (;;) pause();
+  if (strcmp(mode, "stop") == 0) {
+    fprintf(stderr, "guest: STOP forced at frame %u (test)\n", frames);
+    boundary::set_state(m, boundary::kStopped, 3);
+    return 3;
+  }
   boundary::set_state(m, boundary::kStopped, 4);
   return 4;
 }

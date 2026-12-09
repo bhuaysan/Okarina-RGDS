@@ -158,7 +158,7 @@ std::atomic<bool> g_quit{false}, g_running{false};
 // once running() is false; the owner took a renderer's stop, whose screens stay frozen, for a
 // hang). Written by the render thread before g_running goes false, read by the UI thread after.
 // While g_ended is true it is also read: then both change only under g_note_mu.
-char g_end_text[400] = "";
+char g_end_text[768] = "";
 // The run has ended and its render thread waits for the player's SELECT+L3+R3 to start a run
 // from the last state (wait_for_load()): running() is false meanwhile, and ended() gives
 // g_end_text. Written under g_note_mu.
@@ -1732,10 +1732,11 @@ __attribute__((format(printf, 1, 2))) void note(const char* fmt, ...) {
   ++g_note_seq;
 }
 
-// The guest's last "guest: STATE " line in its log (the end of `path`, at most 64 KiB read),
-// without the prefix, into out; "" when there is none. The guest writes it (line-buffered)
-// before it answers a request (runtime/hle/state.cpp), so it is there when the answer is.
-void last_state_line(const char* path, char* out, size_t size) {
+// The guest's last line that starts with `prefix` in its log (the end of `path`, at most 64 KiB
+// read), without the prefix, into out; "" when there is none. The guest writes its lines
+// line-buffered (runtime/guest/main.cpp): a "guest: STATE " line before it answers a request
+// (runtime/hle/state.cpp), its "guest: STOP " line before it exits (runtime/hle/svc.cpp, hle_stop).
+void last_guest_line(const char* path, const char* prefix, char* out, size_t size) {
   out[0] = '\0';
   const int fd = open(path, O_RDONLY | O_CLOEXEC);
   if (fd < 0) return;
@@ -1746,11 +1747,12 @@ void last_state_line(const char* path, char* out, size_t size) {
   close(fd);
   if (n <= 0) return;
   buf[n] = '\0';
+  const size_t plen = strlen(prefix);
   const char* last = nullptr;
-  for (const char* p = buf; (p = strstr(p, "guest: STATE ")) != nullptr; p += 13)
+  for (const char* p = buf; (p = strstr(p, prefix)) != nullptr; p += plen)
     if (p == buf || p[-1] == '\n') last = p;
   if (last == nullptr) return;
-  last += 13;
+  last += plen;
   const char* e = strchr(last, '\n');
   const size_t len = e != nullptr ? size_t(e - last) : strlen(last);
   snprintf(out, size, "%.*s", int(len < size ? len : size - 1), last);
@@ -1770,7 +1772,7 @@ void state_step(Run& r, boundary::Control& c) {
       } else {
         char why[300];
         if (save && r.ask_why[0] != '\0') snprintf(why, sizeof why, "%s", r.ask_why);
-        else last_state_line(r.guest_log, why, sizeof why);
+        else last_guest_line(r.guest_log, "guest: STATE ", why, sizeof why);
         note("%s refused: %s", save ? "save" : "load", why[0] != '\0' ? why : "(guest.log has no STATE line)");
       }
       r.state_req = 0;
@@ -2788,8 +2790,25 @@ void finish(Run& r) {
     r.code = w == r.child ? (WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status)) : -1;
   }
   if (r.sink) audio::stop();  // no callback runs after this, and none reads the ring
+  // ROADMAP item 126: exit 3 is the guest's STOP (runtime/guest/main.cpp; hle_stop prints
+  // "guest: STOP <what>" first): a request the port has no implementation for. The run is FAIL by
+  // name, the STOP line goes to logcat and to the player. A renderer's stop (r.stop) came first
+  // and keeps its own text. ASSUMPTION: the save files are as the game's last finished write
+  // left them (each write request is done before the next request is taken, ipc_fs.cpp), so the
+  // player is told the save is kept; flips if a STOP comes part-way through a write (item 124).
+  char guest_stop[200] = "";
+  const bool guest_stopped = r.exited && r.code == 3 && r.stop[0] == '\0';
+  if (guest_stopped) {
+    last_guest_line(r.guest_log, "guest: STOP ", guest_stop, sizeof guest_stop);
+    if (guest_stop[0] == '\0') snprintf(guest_stop, sizeof guest_stop, "(its log has no STOP line)");
+    LOG("guest: STOP %s", guest_stop);
+    end(r, "the guest stopped");
+  }
   // Round 118: the line Main.java shows once the run has ended (g_end_text).
-  if (strncmp(r.stop, "FAIL ", 5) == 0)
+  if (guest_stopped)
+    snprintf(g_end_text, sizeof g_end_text, "The game reached something this port does not do "
+             "yet: %s. Your save is kept; the next start continues from it.", guest_stop);
+  else if (strncmp(r.stop, "FAIL ", 5) == 0)
     snprintf(g_end_text, sizeof g_end_text, "The renderer failed: %s", r.stop + 5);
   else if (r.stop[0] != '\0')
     snprintf(g_end_text, sizeof g_end_text, "The game stopped; the renderer has no implementation "
@@ -2848,7 +2867,7 @@ void finish(Run& r) {
       (unsigned long long)(r.longest_wait_ns / 1000000ull), r.pauses,
       (unsigned long long)(r.paused_ns / 1000000ull), r.pause_guest_timeouts,
       r.pause_audio_timeouts, r.skipped, r.unchanged, r.ended[0] ? r.ended : "?");
-  if (r.stop[0] == '\0')  // the checks above may have failed the run
+  if (r.stop[0] == '\0' && !guest_stopped)  // the checks above may have failed the run
     snprintf(g_end_text, sizeof g_end_text, "The run ended%s: %s", ok ? "" : " (FAIL)",
              r.ended[0] ? r.ended : "?");
 }

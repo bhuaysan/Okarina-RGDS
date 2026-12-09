@@ -230,6 +230,8 @@
 //                 on, and once it has ended names the stop and the replay's line; a run that
 //                 reaches its frames ends with "The run ended: " and why; an older run's
 //                 number gets null
+//   guest-stop    item 126: a guest's STOP (exit 3) ends the run FAIL as "the guest stopped", its
+//                 STOP line in logcat, ended() names it and the kept save, no run starts after it
 //   state-load-after-stop  a player's run stopped by the renderer waits: running() false, ended()
 //                 with the hint, a save refused by note, SELECT+L3+R3 starts a run from the state
 //   state-load-after-end-none  the same wait without a state: the load refused by note; a
@@ -2529,6 +2531,32 @@ int main(int argc, char** argv) {
           "ended() of a run that reached its frames does not say it ended");
     if (why2 != nullptr) printf("ended: %s\n", why2);
     check(ended(first) == nullptr, "an older run's number gets a line");
+    stop();
+  } else if (strcmp(g_case, "guest-stop") == 0) {
+    // ROADMAP item 126: the guest's STOP (exit 3, fake guest "stop") ends the run FAIL by name,
+    // its STOP line goes to logcat, the player is told what stopped and that the save is kept,
+    // and no run starts after it (the ended run waits for a load chord).
+    Args a;
+    a.image = "stop";
+    a.frames = 3;
+    start(a);
+    const char* end = fake::log_wait("END ", 5000);
+    check(end != nullptr && strncmp(end, "END FAIL", 8) == 0 &&
+              strstr(end, "guest exit 3;") != nullptr &&
+              strstr(end, "ended: the guest stopped") != nullptr,
+          "the guest's STOP did not end the run FAIL with 'ended: the guest stopped'");
+    check(fake::log_lines("guest: STOP forced at frame 3 (test)") == 1,
+          "the guest's STOP line is not in logcat once");
+    for (int i = 0; i < 200 && running(); ++i) usleep(10000);
+    const char* why = ended();
+    const char* want = "The game reached something this port does not do yet: forced at frame 3 "
+                       "(test). Your save is kept; the next start continues from it.";
+    check(why != nullptr && strncmp(why, want, strlen(want)) == 0 &&
+              strstr(why, "(SELECT+L3+R3 loads the last state)") != nullptr,
+          "ended() does not name the STOP, the kept save and the load hint");
+    if (why != nullptr) printf("ended: %s\n", why);
+    usleep(300000);
+    check(fake::log_lines("guest started:") == 1 && !running(), "a run started after the STOP");
     stop();
   } else if (strcmp(g_case, "timer-fails") == 0) {
     fake::timer(2);
