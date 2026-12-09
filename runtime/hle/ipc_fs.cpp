@@ -11,7 +11,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "handles.h"
@@ -228,6 +230,47 @@ bool fs_save_dir_set(const char* dir, const char** why) {
   if (length == 0 || length >= sizeof g_save_dir) return false;
   memcpy(g_save_dir, dir, length + 1);
   return true;
+}
+
+bool fs_save_lock(const char** why) {
+  // ROADMAP item 124 part B: two guests never work in one --save-dir at once - a guest that
+  // outlived its app (it ends at its next boundary wait, at most a wait timeout later: 1 s in the
+  // app) would race the next guest's recovery and commits. The lock is flock(2) on the
+  // directory itself (flock "places ... a lock on the open file specified by fd", any open file;
+  // a lock file would be one more entry in a folder the player sees and the save tests compare),
+  // held by this process until it ends ("released ... when all such file descriptors have been
+  // closed": docs/reference/flock(2) - Linux man-pages 6.13.txt), so a killed guest never leaves
+  // it held. On the device --save-dir may be shared storage, a FUSE file system: there flock(2)
+  // is handled by the FUSE kernel module when the file system has no locking of its own, which
+  // works between the processes of one device (docs/reference/libfuse - file locking on
+  // FUSE.txt). ASSUMPTION: the device's FUSE folder takes flock(2) on a directory (no EINVAL or
+  // ENOLCK); flips if a device run stops with "cannot lock --save-dir".
+  // Design (round 271): a held lock is waited for, up to kSaveLockWaitMs - longer than the app's
+  // boundary wait (1 s), so a guest whose app just died ends first, and shorter than the app's
+  // quiet limit (5 s), so the app hears this run's own end - then the run stops by name.
+  constexpr int kSaveLockWaitMs = 4000, kStepMs = 50;
+  *why = "cannot make --save-dir";
+  if (mkdir(g_save_dir, 0755) != 0 && errno != EEXIST) return false;
+  *why = "cannot open --save-dir";
+  const int fd = open(g_save_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (fd < 0) return false;
+  for (int waited = 0;;) {
+    if (flock(fd, LOCK_EX | LOCK_NB) == 0) return true;  // kept open: held until the process ends
+    if (errno != EWOULDBLOCK && errno != EINTR) {
+      *why = "cannot lock --save-dir";
+      close(fd);
+      return false;
+    }
+    if (waited >= kSaveLockWaitMs) {
+      *why = "another guest works in --save-dir (its lock stayed held for 4 s)";
+      close(fd);
+      return false;
+    }
+    if (waited == 0) fprintf(stderr, "guest: FS waiting for another guest's lock on --save-dir\n");
+    const timespec step = {0, kStepMs * 1000000L};
+    nanosleep(&step, nullptr);
+    waited += kStepMs;
+  }
 }
 
 bool fs_save_recover(const char** why) {

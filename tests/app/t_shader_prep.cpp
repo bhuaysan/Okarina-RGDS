@@ -50,7 +50,8 @@ struct Fake {
   uint32_t first_job = ~0u;          // the job that started first
   int fail_begin = -1;               // a worker whose begin() fails (-2: all)
   uint32_t fail_job = ~0u;           // a job whose link fails
-  std::atomic<bool>* stop_at_half = nullptr;
+  Stops* stop_at_half = nullptr;    // asks for stop_id as the half-way job starts
+  int64_t stop_id = 0;
   int sleep_us = 0;
   int phase_ms = 0;  // driver() and make_list() take this long (so that a watcher sees them)
   // The phase each callback ran in, read from the Progress it was given: deterministic, where a
@@ -106,7 +107,7 @@ bool job(void* ctx, int w, uint32_t i) {
   f.per_worker[w].fetch_add(1);
   // The stop comes as the half-way job starts: every thread then takes at most the one job it
   // was already reaching for.
-  if (f.stop_at_half != nullptr && i == f.jobs / 2) f.stop_at_half->store(true);
+  if (f.stop_at_half != nullptr && i == f.jobs / 2) f.stop_at_half->ask(f.stop_id);
   if (f.sleep_us > 0) {
     timespec t = {0, long(f.sleep_us) * 1000};
     nanosleep(&t, nullptr);
@@ -212,10 +213,11 @@ int main(int argc, char** argv) {
   }
   {
     Fake f;  // a stop halfway: no thread takes another job
-    std::atomic<bool> stop{false};
-    f.stop_at_half = &stop;
+    Stops stops;
+    f.stop_at_half = &stops, f.stop_id = 1;
     f.sleep_us = 100;
     Progress p;
+    const Stop stop{&stops, 1};
     const uint32_t ran = run_pool(kThreads, f.jobs, Worker{&f, begin, job, end}, &p, &stop);
     CHECK(ran > f.jobs / 2 && ran <= f.jobs / 2 + kThreads);
     CHECK(f.ended.load() == kThreads);
@@ -300,11 +302,38 @@ int main(int argc, char** argv) {
     CHECK(o.result == kFailed && !exists(stamp));
 
     Fake k;  // stopped halfway (the activity ended)
-    std::atomic<bool> stop{false};
-    k.stop_at_half = &stop;
+    Stops stops;
+    k.stop_at_half = &stops, k.stop_id = 7;
     k.sleep_us = 100;
-    o = prepare(stamp, 3, kThreads, io_of(k), &p, &stop);
+    const Stop stop7{&stops, 7};
+    o = prepare(stamp, 3, kThreads, io_of(k), &p, &stop7);
     CHECK(o.result == kStopped && o.ran < 1036 && !exists(stamp));
+
+    // ROADMAP item 124 part B: a stop arrives late, for prepare 7 (ended) and as late as can be,
+    // while prepare 8 links: 8 links every job and is stamped. A stop for 8, before 8 starts,
+    // stops it before its list; one for a later prepare stops 8 too.
+    Fake m;
+    m.stop_at_half = &stops, m.stop_id = 7;
+    m.sleep_us = 100;
+    const Stop stop8{&stops, 8};
+    o = prepare(stamp, 3, kThreads, io_of(m), &p, &stop8);
+    CHECK(o.result == kComplete && o.ran == 1036 && m.order.load() == 1036 && exists(stamp));
+    CHECK(unlink(stamp) == 0);
+    Fake n;
+    stops.ask(8);
+    o = prepare(stamp, 3, kThreads, io_of(n), &p, &stop8);
+    CHECK(o.result == kStopped && n.lists == 0 && n.order.load() == 0 && !exists(stamp));
+    Fake q;
+    stops.ask(5);  // an older stop, late: the word stays at 8, prepare 8 stays stopped
+    o = prepare(stamp, 3, kThreads, io_of(n), &p, &stop8);
+    CHECK(o.result == kStopped && n.order.load() == 0 && !exists(stamp));
+    const Stop stop9{&stops, 9};
+    o = prepare(stamp, 3, kThreads, io_of(q), &p, &stop9);
+    CHECK(o.result == kComplete && exists(stamp));
+    CHECK(unlink(stamp) == 0);
+    stops.ask(10);
+    o = prepare(stamp, 3, kThreads, io_of(q), &p, &stop9);
+    CHECK(o.result == kStopped && !exists(stamp));
 
     Fake l;  // the stamp cannot be written (its directory is missing)
     char nodir[1200];

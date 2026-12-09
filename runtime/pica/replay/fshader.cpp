@@ -80,6 +80,22 @@ GLuint load_binary(uint64_t key, bool separable_wanted = true) {
   return p;
 }
 
+// True when the binary saved under `key` loads as a whole program (load_binary: the magic, the
+// whole length read, the driver's link status and the separable flag), which is then deleted. A
+// file cut short or empty - a power loss after save_binary's rename, below - is not: prelink and
+// prelink_pair then link and save it again instead of trusting its name.
+bool binary_loads(uint64_t key, bool separable_wanted) {
+  const GLuint p = load_binary(key, separable_wanted);
+  if (p == 0) return false;
+  glDeleteProgram(p);
+  return true;
+}
+
+// Writes the program's binary through <file>.part and a rename: a kill leaves the old file or the
+// new one under the name, never a part of one. Not synced (fsync(2)) on purpose - save_binary
+// runs on the render thread in play: after a power loss the name may hold a short or empty file,
+// which every reader refuses (load_binary checks the length and the driver's link) and links
+// again: a link in play, logged, never a failed run (tests/pica/g_prelink.cpp).
 void save_binary(GLuint p, uint64_t key) {
   GLint length = 0;
   glGetProgramiv(p, GL_PROGRAM_BINARY_LENGTH, &length);
@@ -198,7 +214,7 @@ Prelinked prelink_pair(uint64_t key, const char* vertex, const char* fragment) {
   if (g_binary_dir[0] == '\0') return Prelinked::kFailed;
   char path[1200];
   binary_path(path, sizeof path, key);
-  if (access(path, F_OK) == 0) return Prelinked::kCached;
+  if (binary_loads(key, false)) return Prelinked::kCached;
   const GLuint vs = glCreateShader(GL_VERTEX_SHADER);
   glShaderSource(vs, 1, &vertex, nullptr);
   glCompileShader(vs);
@@ -227,7 +243,7 @@ Prelinked prelink(bool vertex, const char* source) {
   const uint64_t key = binary_key(stage, fnv(0xCBF29CE484222325u, source, strlen(source)));
   char path[1200];
   binary_path(path, sizeof path, key);
-  if (access(path, F_OK) == 0) return Prelinked::kCached;
+  if (binary_loads(key, true)) return Prelinked::kCached;
   const GLuint s = glCreateShader(vertex ? GL_VERTEX_SHADER : GL_FRAGMENT_SHADER);
   glShaderSource(s, 1, &source, nullptr);
   glCompileShader(s);

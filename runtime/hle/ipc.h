@@ -103,6 +103,11 @@ bool fs_romfs_set(const char* spec, const char** why);
 // archive (the owner's rule D11); "build/save" when none is given. Called by main() before
 // the game starts; false, with *why the reason, if the name is empty or too long.
 bool fs_save_dir_set(const char* dir, const char** why);
+// At start, once, before fs_save_recover: this process takes --save-dir's lock (flock on the
+// directory, made if missing) and holds it until it ends, so that no two guests work in one save
+// directory at once; a held lock is waited for up to 4 s. false, with *why the reason, if it stays held or cannot
+// be taken (ipc_fs.cpp).
+bool fs_save_lock(const char** why);
 // At start, once, before a savestate load: the save archive's changes a killed run left
 // uncommitted are undone (ipc_fs.cpp, the commit), so the game finds the files of the last
 // ControlArchive commit. false, with *why the reason, if --save-dir holds something else there.
