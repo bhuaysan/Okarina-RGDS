@@ -311,6 +311,30 @@ def cutscene_checks(work, mod, st, play, heap, pools, blob_of):
           "guest: STOP data abort at pc 0x00256c4c")
     check("game-own: 89 setup 4 exit 137 stays", g89(4, hang) == hang)
     check("game-own: another scene's setup 6 exit 137 stays", g89(6, hang, entrance=7) == hang)
+    # scene 99's setups 4 (child), 5 and 8 (adult) with their pcs read `game-own (...)`; another
+    # pc or END stays
+    e99 = [bytes([99, 0, 0, 0])] * 12 + [bytes([90, 0, 0, 0])] * 1573
+    elf99 = os.path.join(work, "scene99.elf")
+    make_elf(elf99, pools, e99)
+    t99 = mod.entrance_table(mod.Elf(elf99))
+
+    def g99(setup, g):
+        m = {"setup": setup, "table": t99, "label": "child/day cutscene %d setup %d" %
+             (setup - 4, setup), "cutscene": setup - 4}
+        return mod.row_of(m, 1, g, "END", "-", "-")[2]
+
+    def ab(pc):
+        return ("guest: STOP data abort at pc %s (guest code), address 0x00000030, lr 0x00461794, "
+                "thread slot 0 (SIGSEGV)" % pc)
+    for setup, pc, word in ((4, "0x0024af54", "Link + 0x12B8"), (5, "0x003513f4", "object 26"),
+                            (8, "0x0011800c", "actor 318")):
+        got = g99(setup, ab(pc))
+        check("game-own: 99 setup %d data abort at %s" % (setup, pc),
+              got.startswith("game-own (" + ab(pc) + "): ") and word in got, got)
+    check("game-own: 99 setup 5 END stays", g99(5, "END") == "END")
+    check("game-own: 99 setup 4 with setup 5's pc stays",
+          g99(4, ab("0x003513f4")) == ab("0x003513f4"))
+    check("game-own: 99 setup 6 data abort stays", g99(6, ab("0x0011800c")) == ab("0x0011800c"))
     rc = os.path.join(work, "report-cutscene")
     os.makedirs(rc)
     with open(os.path.join(rc, "sweep.tsv"), "w") as fh:

@@ -130,6 +130,8 @@ Gone from `--cutscenes --every` (142 -> 110 runs an age, the 13 unreached pairs 
 92/489, 99/1226, 99/1368, 89/980, 93/940, 67/800 and 67/1420, with them the spawn-command aborts
 (pc 0x00256C4C lr 0x00379060, 0x00256C34, 0x00256C48, 0x00379028), 0x0044EBA8, 0x004645A8 and
 the err:f of 99/1226; each of those (scene, setup) pairs still runs from the scene's first group.
+Scene 99 (from 343) setup 4 for a child and setups 5 and 8 for an adult are game-own rows (GAME_OWN:
+a cutscene of the other age).
 With --random SEED (0..999999999; item 149, step 2) each run is played, not idled: from 30 frames
 after the base frame (RANDOM_START) to its last, an input script made from (SEED, scene, entrance,
 setup) alone (random_script; the scene and setup the row names, before the run) holds the circle
@@ -1038,6 +1040,31 @@ def cmd_base(work, save=None, script=None, frame=None):
 # game's own code and data, so the same overflow happens wherever the game runs these setups.
 # ASSUMPTION: real play never loads scene 89 with setup 5 or 6 (both would overflow the same
 # way); flips if a play-through (or Azahar, D29) shows scene 89 under cutscene 0xFFF1 or 0xFFF2.
+# Scene 99 (Lon Lon Ranch file spot20) from its group-first entrance 343: each of three cutscene
+# setups ends for one age only, in the game's own code reading what only the other age provides
+# (the fault's registers and memory read through qemu's gdb stub, code.elf disassembly):
+# - Setup 5 (cutscene 1), adult: the player init 0x0045B994 tail-calls the horse spawn 0x004710EC
+#   for an adult (SAVE + 4 == 0, 0x0045B9AC) in a horse scene with a cutscene setup (>= 4,
+#   0x0045BA78); its table entry 0x00531CF4 (scene 99, cutscene 0xFFF1, mode 5) spawns actor 20,
+#   whose object 26 the room's setup-5 object list does not hold (setups 2, 3, 4 and 9 do; every
+#   other entry of that table names a setup whose list holds it). The object lookup 0x00363C10
+#   matches ids alone and returns -1 (read at 0x00373920), the spawn returns null, and
+#   0x003513F4 stores through it (address 0x128).
+# - Setup 4 (cutscene 0), child: actor 219 (only in setup 4's actor list) reads Link + 0x12B8 (the
+#   horse pointer the adult spawn above stores, 0x004711FC / 0x00471458) without a check; for a
+#   child no horse is spawned, the word is 0, and 0x0024AF54 reads address 0x30.
+# - Setup 8 (cutscene 4), adult: 0x00117E54, for entrance 343 with setup 8 (0x00117F60-0x00117F78),
+#   looks for actors 330 and 318 in a category list and reads their positions without a check;
+#   actor 318's init 0x00166850 kills itself (0x00374428) when SAVE + 4 == 0, so for an adult the
+#   second lookup ends at null and 0x0011800C reads address 0x28.
+# The setups' lists side with that: setup 4's object list holds the horse's object and shares most
+# of the rest with the adult setups 2 and 3; setup 5's shares that of the child setup 0; neither 5
+# nor 8 holds the horse's object. Nothing of the port takes part: the
+# lists, the age gates and the lookups are the game's code and data.
+# ASSUMPTION: real play loads scene 99 setup 4 only with an adult Link and setups 5 and 8 only with
+# a child; flips if a play-through (or Azahar, D29) shows Lon Lon Ranch under cutscene 0xFFF0 as a
+# child or under 0xFFF1 / 0xFFF4 as an adult (the horse table's entry for 0xFFF1 is the one fact
+# that points the other way: with that setup's lists the spawn it asks for fails).
 GAME_OWN = {
     (89, 5): [("guest: STOP data abort at pc 0x00478340",
                "the scene's 4 collision actors (700 polygons) overrun its dynamic list of 512 "
@@ -1045,6 +1072,15 @@ GAME_OWN = {
     (89, 6): [("exit 137",
                "the scene's 4 collision actors (700 polygons) overrun its dynamic list of 512 "
                "(0x001311D0) into the static nodes; the list walk 0x002BB57C loops on them")],
+    (99, 4): [("guest: STOP data abort at pc 0x0024af54",
+               "a child in the adult cutscene: actor 219 reads Link's horse (Link + 0x12B8), "
+               "which only the adult horse spawn 0x004710EC sets")],
+    (99, 5): [("guest: STOP data abort at pc 0x003513f4",
+               "an adult in the child cutscene: the horse spawn (table 0x00531CF4) needs object "
+               "26, which setup 5's room list lacks; the null horse is stored through")],
+    (99, 8): [("guest: STOP data abort at pc 0x0011800c",
+               "an adult in the child cutscene: 0x00117E54 reads actor 318, whose init kills it "
+               "for an adult (0x00166850)")],
 }
 
 
