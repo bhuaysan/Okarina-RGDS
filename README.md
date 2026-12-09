@@ -1,4 +1,14 @@
-# Okarina RGDS
+<p align="center">
+  <img src="docs/images/logo.png" alt="Okarina RGDS" width="640">
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/device-Anbernic%20RG%20DS-8b8ed8?style=flat-square" alt="Device: Anbernic RG DS">
+  <img src="https://img.shields.io/badge/status-pre--release-a5a7ae?style=flat-square" alt="Status: pre-release">
+  <img src="https://img.shields.io/badge/frame%20rate-30%20fps-8b8ed8?style=flat-square" alt="Frame rate: 30 fps">
+  <img src="https://img.shields.io/badge/game%20data-none%20included-a5a7ae?style=flat-square" alt="Game data: none included">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-8b8ed8?style=flat-square" alt="License: GPL-3.0-or-later"></a>
+</p>
 
 A native port of *The Legend of Zelda: Ocarina of Time 3D* for the Anbernic RG DS.
 
