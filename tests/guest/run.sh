@@ -1719,6 +1719,18 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$
   else
     echo "FAIL: the save archive's commit under kills, first change a SetSize or a DeleteFile (tests/guest/save_kill_first.sh):"; cat "$FIX/save-kill-first.txt"; fail=1
   fi
+  # tests/guest/save_kill_syscalls.sh: kills at every host call that changes the save directory,
+  # not only at the hook's steps (strace; a named skip without it).
+  set +e
+  STATE_DIR="$FIX/save-kill-syscalls" sh tests/guest/save_kill_syscalls.sh "$FIX/guest/guest" "$FIX/guest" >"$FIX/save-kill-syscalls.txt" 2>&1
+  set -e
+  if grep -q '^SAVE-KILL-SYSCALLS: PASS' "$FIX/save-kill-syscalls.txt"; then
+    echo "ok:   the save archive's commit under kills at every host call: $(sed -n 's/^SAVE-KILL-SYSCALLS: PASS //p' "$FIX/save-kill-syscalls.txt") (tests/guest/save_kill_syscalls.sh)"
+  elif grep -q '^skip  ' "$FIX/save-kill-syscalls.txt"; then
+    tail -n 1 "$FIX/save-kill-syscalls.txt"
+  else
+    echo "FAIL: the save archive's commit under kills at every host call (tests/guest/save_kill_syscalls.sh):"; cat "$FIX/save-kill-syscalls.txt"; fail=1
+  fi
 fi
 
 # --- round 106 (docs/reviews/198): the build builds the guest -----------------------------------
