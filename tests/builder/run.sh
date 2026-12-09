@@ -66,6 +66,8 @@ case "$LAST_OUT" in
 esac
 check "default settings" "$B/out/a.apk" "$DEFAULTS" --cert-out "$B/cert-a.der" --icon rom
 verify "default build" "$B/out/a.apk"
+expect 0 "a build from the EUR card passes" bld "$B/out/eur.apk" "$B/aqep.cci"
+expect 0 "a build from the JPN card passes" bld "$B/out/jpn.apk" "$B/aqej.cci"
 key_sum=$(sha256sum "$KEYS/signing-key.pem" | cut -d' ' -f1)
 [ "$(stat -c %a "$KEYS/signing-key.pem")" = 600 ] && echo "ok:   the key file is readable by its owner only (600)" ||
   { echo "FAIL: the key file's mode is $(stat -c %a "$KEYS/signing-key.pem")"; fail=1; }
@@ -114,13 +116,15 @@ refuse() { # refuse <label> <text in the message> <rom> [args...]
   [ "$(cat "$B/out/keep.apk")" = "older file" ] || { echo "FAIL: $label: the older file at the output changed"; fail=1; }
 }
 refuse "an encrypted dump is refused" "is encrypted" "$B/encrypted.cci"
-refuse "another title is refused" "only CTR-P-AQEE Rev 1 is supported" "$B/foreign.cci"
+refuse "another title is refused" "only those are supported" "$B/foreign.cci"
+refuse "a product code beside the three is refused" "CTR-P-AQEC" "$B/aqec.cci"
+refuse "a EUR card of another title version is refused" "CTR-P-AQEP with title version 15" "$B/aqep-rev0.cci"
 refuse "another revision is refused" "title version 0" "$B/rev0.cci"
 refuse "a dump romtool verif fails is refused" "romtool verif refused" "$B/badmerkle.cci"
 refuse "a file that is no card image is refused" "no NCSD header" "$B/template.apk"
 refuse "a template of the old format is refused" "template format 2" "$B/aqee.cci" --template "$B/template-v2.apk"
 refuse "a template naming no icon of its own is refused" "names no launcher icon" "$B/aqee.cci" --template "$B/template-noicon.apk"
-refuse "a template of another package is refused" "is not dev.oot3dnative.game" "$B/aqee.cci" --template "$B/template-pkg.apk"
+refuse "a template of another package is refused" "is not dev.okarina.game" "$B/aqee.cci" --template "$B/template-pkg.apk"
 refuse "a template with game data is refused" "already holds assets/game/romfs.bin" "$B/aqee.cci" --template "$B/template-game.apk"
 # The removed switches are refused by argparse, not taken silently (owner 2026-12-05).
 for gone in --no-sound --sound --hud --no-hud --panel --no-panel; do

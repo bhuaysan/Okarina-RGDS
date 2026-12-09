@@ -1,7 +1,7 @@
-// Host test of app/src/dev/oot3dnative/app/Shaders.java (ROADMAP item 141 slice 2): which phases
+// Host test of app/src/dev/okarina/app/Shaders.java (ROADMAP item 141 slice 2): which phases
 // show the screen (a matching stamp shows none), shaders.cpp's result parsed, the bar's per mille
 // and every word in English and German. Last line "PASS shaders".
-package dev.oot3dnative.app;
+package dev.okarina.app;
 
 public final class ShadersTest {
     private static int failures;

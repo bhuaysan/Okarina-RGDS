@@ -69,7 +69,7 @@
 # ASSUMPTION: the app logs `END ok` or `FAIL ...` under the tag OOT3D when a run ends (app Main.java);
 # flips if a run hangs to this script's timeout with a finished app.
 ADB=${DM_ADB:-/home/ben/Tools/android-sdk/platform-tools/adb}
-APP=dev.oot3dnative.app
+APP=dev.okarina.app
 POLL=${DM_POLL:-10}
 GIVEUP=${DM_THERMAL_GIVEUP:-900}
 TMAX=${DM_THERMAL_MAX:-50.0}

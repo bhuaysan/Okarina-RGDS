@@ -1,7 +1,7 @@
 // Test helper: the PC builder's key file (builder/oot3d_builder/keys.py: a PKCS#8 "PRIVATE KEY"
 // and an X.509 "CERTIFICATE" in one PEM file, RFC 7468) read on the host JVM. The device's key
 // handling is item 155 step 3; this only feeds the core the same key the PC builder signs with.
-package dev.oot3dnative.builder;
+package dev.okarina.builder;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;

@@ -1,7 +1,7 @@
 // Test driver: signs an unsigned zip (no comment, central directory right before the end record,
 // as builder/oot3d_builder/apk.py writes one) through V2Signer, streaming it from the file once.
 // Usage: SignZip <in.zip> <key.pem> <out.apk>; prints "SIGNED <bytes>".
-package dev.oot3dnative.builder;
+package dev.okarina.builder;
 
 import java.io.BufferedOutputStream;
 import java.io.FileOutputStream;

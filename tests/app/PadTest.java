@@ -1,9 +1,9 @@
-// Host test of app/src/dev/oot3dnative/app/Pad.java (ROADMAP item 146): the PAD words the d-pad's
+// Host test of app/src/dev/okarina/app/Pad.java (ROADMAP item 146): the PAD words the d-pad's
 // hat samples and the key events hand the native half. A press and its release batched into one
 // motion event both arrive, in order; samples without a change add nothing; keys and hat OR
 // together; a focus loss leaves nothing held. Run by tests/app/run.sh; last line "PASS pad" or
 // the failures and exit 1.
-package dev.oot3dnative.app;
+package dev.okarina.app;
 
 import java.util.ArrayList;
 import java.util.List;

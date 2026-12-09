@@ -1,10 +1,10 @@
-// Host test of app/src/dev/oot3dnative/app/Look.java (the device screens' look, docs/builder.md
+// Host test of app/src/dev/okarina/app/Look.java (the device screens' look, docs/builder.md
 // "The look on the device"): every text colour stays readable (WCAG 2 contrast 4.5:1, the focus
 // ring 3:1 as a non-text mark) on each panel over the darkest pixel of the stone the app really
 // shows (app/ui/stone-light.jpg, read here), white on the accent too. Read-only text (FAINT) is
 // disabled text, which WCAG does not hold to a ratio; it is not checked.
-// Usage: java dev.oot3dnative.app.LookTest <stone-light.jpg>. Last line "PASS look".
-package dev.oot3dnative.app;
+// Usage: java dev.okarina.app.LookTest <stone-light.jpg>. Last line "PASS look".
+package dev.okarina.app;
 
 import java.awt.image.BufferedImage;
 import java.io.File;

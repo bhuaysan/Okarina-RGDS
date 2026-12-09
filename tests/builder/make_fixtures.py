@@ -8,6 +8,9 @@ Writes into outdir:
   aqee-noicon.cci  the same from the image without an ExeFS icon: accepted, the placeholder stays
   foreign.cci    the same with another product code
   rev0.cci       CTR-P-AQEE with title version 0
+  aqep.cci, aqej.cci  the EUR and JPN product codes at title version 16: accepted
+  aqep-rev0.cci  CTR-P-AQEP with title version 15: refused as a revision
+  aqec.cci       CTR-P-AQEC (a code beside the three): refused as another title
   encrypted.cci  aqee.cci with its extended header scrambled, as a dump that was never decrypted
   badmerkle.cci  aqee.cci with one RomFS byte changed: romtool verif refuses it
   template.apk   a template of format 2: deflated entries, a STORED 1.5 MiB .so (page-aligned in
@@ -62,6 +65,10 @@ def main() -> int:
     (out / "aqee-noicon.cci").write_bytes(patch(bytearray(Path(sys.argv[4]).read_bytes()), b"CTR-P-AQEE", 16))
     (out / "foreign.cci").write_bytes(patch(base, b"CTR-P-XXXE", 16))
     (out / "rev0.cci").write_bytes(patch(base, b"CTR-P-AQEE", 0))
+    (out / "aqep.cci").write_bytes(patch(base, b"CTR-P-AQEP", 16))
+    (out / "aqej.cci").write_bytes(patch(base, b"CTR-P-AQEJ", 16))
+    (out / "aqep-rev0.cci").write_bytes(patch(base, b"CTR-P-AQEP", 15))
+    (out / "aqec.cci").write_bytes(patch(base, b"CTR-P-AQEC", 16))
     enc = bytearray(aqee)
     ncch = struct.unpack_from("<I", enc, 0x120)[0] * 0x200
     stream = b"".join(hashlib.sha256(b"ctr" + struct.pack("<I", i)).digest() for i in range(0x400 // 32))
@@ -73,11 +80,11 @@ def main() -> int:
     bad = bytearray(aqee)
     bad[off + size - 1] ^= 0xFF
     (out / "badmerkle.cci").write_bytes(bad)
-    ok = {"template": 3, "package": "dev.oot3dnative.game", "versionCode": 1, "icon": ICON}
+    ok = {"template": 3, "package": "dev.okarina.game", "versionCode": 1, "icon": ICON}
     template(out / "template.apk", ok)
     template(out / "template-v2.apk", dict(ok, template=2))
     template(out / "template-noicon.apk", dict(ok, icon="res/none.png"))
-    template(out / "template-pkg.apk", dict(ok, package="dev.oot3dnative.app"))
+    template(out / "template-pkg.apk", dict(ok, package="dev.okarina.app"))
     template(out / "template-game.apk", ok, {"assets/game/romfs.bin": b"x"})
     return 0
 

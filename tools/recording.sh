@@ -53,7 +53,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 err() { echo "RECORDING: ERROR $*"; exit 2; }
-APP=dev.oot3dnative.app
+APP=dev.okarina.app
 FILTER='^svc|^guest: (input |app |record-input |boundary |capture |net seccomp|MEASURE |END |gx )|^dsp: [0-9]+ audio frames$'
 lines() { grep -a -v -E "$FILTER" || true; }
 

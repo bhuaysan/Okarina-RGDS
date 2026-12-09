@@ -65,8 +65,8 @@ rom.cci  ─► romtool verif / elf / romfs-range ─► assets/game/code.elf   
 ## What changes in the app
 
 - `app/build.sh --template <out>` builds the template (signed as it is, it is item 144's release
-  shell: "Slice 5 built"): package `dev.oot3dnative.game` (the
-  developer build `dev.oot3dnative.app` and the owner's saves in it stay as they are), not
+  shell: "Slice 5 built"): package `dev.okarina.game` (the
+  developer build `dev.okarina.app` and the owner's saves in it stay as they are), not
   debuggable, without the synthetic program, unsigned, with its version in `assets/template.json`
   so the builder can refuse a template it does not know.
 - `Main.java` takes its defaults from `assets/settings.properties` when present, else from today's
@@ -79,8 +79,8 @@ rom.cci  ─► romtool verif / elf / romfs-range ─► assets/game/code.elf   
 
 ## Saves (ROADMAP item 140)
 
-A packaged game keeps its saves in shared storage, `OoT3D-Native/saves` (on the RG DS
-`/storage/emulated/0/OoT3D-Native/saves/savedata/`), which an uninstall keeps; the owner chose
+A packaged game keeps its saves in shared storage, `Okarina-RGDS/saves` (on the RG DS
+`/storage/emulated/0/Okarina-RGDS/saves/savedata/`), which an uninstall keeps; the owner chose
 this (2026-12-05, option B) over a fixed public key and an in-app export.
 
 - **Access.** API 30+: "All files access" (`MANAGE_EXTERNAL_STORAGE`). On the first start the app
@@ -89,7 +89,7 @@ this (2026-12-05, option B) over a fixed public key and an in-app export.
   `WRITE_EXTERNAL_STORAGE`, with `requestLegacyExternalStorage` for 29.
 - **Path.** `Main.java` derives it from `Environment.getExternalStorageDirectory()`, never from an
   extra; `app.cpp` takes it only for a packaged game and only in the shape
-  `/storage/.../OoT3D-Native/saves`, and refuses a symlink or a non-directory
+  `/storage/.../Okarina-RGDS/saves`, and refuses a symlink or a non-directory
   (`app/jni/shared_save.h`). The round-128 checks of a private directory (0700, own uid) cannot
   hold on shared storage: any app with all files access can change these files. That is the
   price of a folder the player can see and keep.
@@ -97,11 +97,11 @@ this (2026-12-05, option B) over a fixed public key and an in-app export.
   into the shared folder (through `savedata.tmp`, each file synced, renamed when whole); the private
   copy is renamed to `files/save-moved` and kept. If the shared folder already holds `savedata`,
   nothing is copied and the private saves stay.
-- **Savestates** (owner 2026-12-05) live beside the saves, `OoT3D-Native/states/`, and move over
+- **Savestates** (owner 2026-12-05) live beside the saves, `Okarina-RGDS/states/`, and move over
   once from `files/states` the same way (kept as `files/states-moved`). Shared storage has no
   `RENAME_EXCHANGE`; the guest replaces a state through `<dir>.old` there (`docs/savestate.md`).
 - **What stays private.** Recordings and the shader cache stay in the app's private storage and
-  are lost with an uninstall. The developer build `dev.oot3dnative.app` and runs with a `save`
+  are lost with an uninstall. The developer build `dev.okarina.app` and runs with a `save`
   extra keep `files/<save>` and `files/states` as before.
 - **On the RG DS (Android 14, 2026-12-05).** All files access is granted there by default
   (`appops`: default mode allow), so a player sees no prompt; with it denied the setting opens on
@@ -122,7 +122,7 @@ builder stays; both ways are one app and one template.
 - **Which way runs.** A template with `assets/game/` (built by this builder) plays as today.
   Without it, the app looks for `files/game/` (an earlier import, with a stamp); with neither it
   shows the import on the lower panel.
-- **The import.** Find the ROM (a fixed place such as `OoT3D-Native/`, which item 140's all files
+- **The import.** Find the ROM (a fixed place such as `Okarina-RGDS/`, which item 140's all files
   access reads, or the Storage Access Framework's picker: spike S27 decided for the fixed place, no picker) → the same checks as
   `rom.py` and `romtool verif`, from romtool's core built into the app → copy the RomFS's range
   to `files/game/romfs.bin` and write `code.elf` (each as `.part`, renamed when whole) → the
@@ -143,8 +143,8 @@ builder stays; both ways are one app and one template.
 ## Slice 3 built (item 144, the import on the RG DS)
 
 - **Which way runs** (`Main.java`): the extras (`image`, `romfs`) > `assets/game/` > `files/game/`
-  > the import screen. Only the package `dev.oot3dnative.game` imports; the developer build
-  `dev.oot3dnative.app` keeps its extras and `push-game.sh`.
+  > the import screen. Only the package `dev.okarina.game` imports; the developer build
+  `dev.okarina.app` keeps its extras and `push-game.sh`.
 - **`files/game/`** holds `romfs.bin` (the RomFS's level 3, the range `romfs-range` prints),
   `code.elf` and `stamp` (`GameImport.stampFor`: romfs.bin's size, code.elf's size and CRC-32),
   written last, synced and renamed; without a matching stamp nothing there counts and the screen
@@ -152,7 +152,7 @@ builder stays; both ways are one app and one template.
   (`app/jni/game_romfs.h`), never beside an image, romfs or the APK's RomFS, and the image is
   `<files>/game/code.elf`.
 - **The screen** (lower panel, touch and gamepad: the d-pad moves the focus, A presses it or the
-  screen's default button, never Cancel): the ROMs (`.cci`/`.3ds`) in `OoT3D-Native/` through item
+  screen's default button, never Cancel): the ROMs (`.cci`/`.3ds`) in `Okarina-RGDS/` through item
   140's all files access, no picker (spike S27); none: one sentence where the file goes and
   "Search again"; one: imported at once; several: the player picks. Progress by the bytes hashed;
   a refusal with `gui.py`'s two lines for its kind, English or German by the system language
@@ -166,14 +166,14 @@ builder stays; both ways are one app and one template.
   activity's end) or a failed write leaves none of the four files. A stop names its import, so a
   gone activity's stop cannot end the next one's. `romtool import <rom> --out DIR` runs the same
   from a shell. A refusal's detail is cut before any `expected <hex>` (no ROM bytes in logs).
-- **Saves**: an imported game counts as packaged for item 140 (`OoT3D-Native/saves`, `states`).
+- **Saves**: an imported game counts as packaged for item 140 (`Okarina-RGDS/saves`, `states`).
 - Not in this slice: the signed shell ("Slice 5 built") and item 141's program list, which a packaged
   or imported game links into `files/shader-cache` before its first run (`app/jni/shaders.cpp`). The
   settings screen: "Slice 4 built".
 
 ## Slice 4 built (item 144, the settings on the device)
 
-- **Where** (owner 2026-12-05): a second launcher entry, "OoT3D-Native Settings" ("OoT3D-Native
+- **Where** (owner 2026-12-05): a second launcher entry, "Okarina RGDS Settings" ("Okarina RGDS
   Einstellungen" in German, `@string/settings_label`), with its own task (`taskAffinity`), and a
   Settings button beside Play at the import's end. Changes take effect at the game's next start;
   the screen says so.
@@ -184,7 +184,7 @@ builder stays; both ways are one app and one template.
   (`Settings.fileText`: the seven keys of the table above, `audio=1`) through
   `settings.properties.tmp`, synced and renamed.
 - **Which file counts** (`Main.settingsFile`): `assets/settings.properties` (a built APK), else
-  `files/settings.properties`, read only by the package `dev.oot3dnative.game`; the developer
+  `files/settings.properties`, read only by the package `dev.okarina.game`; the developer
   build keeps its extras. In a built APK the screen showed the builder's values, disabled; since
   item 155 step 5 it changes them through an override file (below, "Settings in a built game").
 - **Gamepad**: the d-pad moves the focus (a ring since "The look on the device"), A presses it, or the
@@ -206,7 +206,7 @@ builder window's, nothing of the game's menus.
   and the lock are drawn in code.
 - **Focus.** A 3 dp ring with a 2 dp white gap around the focused button or settings row; every
   button keeps the ring's room, so the focus moves nothing. Android's own focus highlight is off.
-- **Import.** A header (icon, OoT3D-Native), one card: no ROM shows the folder in a dashed box;
+- **Import.** A header (icon, Okarina RGDS), one card: no ROM shows the folder in a dashed box;
   several ROMs are buttons; importing shows percent, MB and a bar; a ROM's refusal has gui.py's
   "rejected_title" over a red box with the kind's two lines (a failed write or a cancel keeps
   "Import the game"); done has a check, Play and Settings.
@@ -240,7 +240,7 @@ builder window's, nothing of the game's menus.
   `tests/app/check-template.sh` signs the real template with a key made for the check.
 - **On the RG DS** (2026-12-05, `build/accept/s144-5/`): the shell (versionCode 2, the owner's
   key) installed fresh with no extras, imported the ROM at once with progress (7.8 s), title on
-  both panels, `village.input` into the village with a new save in `OoT3D-Native/saves`; the shell
+  both panels, `village.input` into the village with a new save in `Okarina-RGDS/saves`; the shell
   of versionCode 3 installed as an update (same signer): no import, the save unchanged; the game
   started after the ROM was deleted; the builder's APK from the new template (and the same bytes
   from the shell as template) verified, installed and played without the import (`romfs apk`).
@@ -273,7 +273,7 @@ Mac and Windows packages; other Android devices or one-screen layouts; other reg
 Differs from the design above:
 
 - `app/build.sh --template <out>` writes `<out>/oot3d-template.apk`; its `assets/template.json` is
-  `{"template": 1, "package": "dev.oot3dnative.game", "versionCode": 1}` (`template` is the format
+  `{"template": 1, "package": "dev.okarina.game", "versionCode": 1}` (`template` is the format
   number the builder checks). The release manifest is made from `app/AndroidManifest.xml` by `sed`
   (package, no `debuggable`, the activity by its full class name), not a second file.
 - `settings.properties` is checked: a value outside its range, not a whole number, or a key that
@@ -317,11 +317,11 @@ for an install). Differs from or adds to the design above:
 - The template is format 2: the activity is MAIN/LAUNCHER, the application's icon is
   `res/mipmap-mdpi-v4/ic_launcher.png` (STORED, `aapt2 compile --no-crunch`), a placeholder of our
   own (`builder/oot3d_builder/icon.py`), and `assets/template.json` names it (`"icon"`). The
-  developer build `dev.oot3dnative.app` stays without a launcher entry.
+  developer build `dev.okarina.app` stays without a launcher entry.
 - The builder replaces that entry with the ROM's own Home Menu icon: ExeFS `icon` (SMDH), the
   large 48x48 RGB565 icon as a PNG (owner 2026-12-05: the APK is built from this ROM, so its icon
   may be used; nothing of it is in the repository). A ROM without one keeps the placeholder.
-- The label stays "OoT3D-Native".
+- The label stays "Okarina RGDS" (the project's name since D61).
 
 ## Slice 3 built (round 224)
 
@@ -402,9 +402,9 @@ Built in round 272 (host only; the device run follows the merge).
   driver `Drive` and the screens. States as before, plus `CHECKING`/`CHECKED`/`REFUSED <kind>`,
   `NO-SPACE` (under 1.4 GiB free, `Flow.NEED_BYTES`, after S36's 1.35 GiB peak) and `CANCELLED`
   (the install or uninstall dialog cancelled; it was `FAILED`).
-- **The screens** (`dev.oot3dnative.app.BuilderScreen`, the builder's launcher entry; the order is
+- **The screens** (`dev.okarina.app.BuilderScreen`, the builder's launcher entry; the order is
   `Flow.java`'s, tested on the host): all files access (why, the switch) → the dumps in
-  `OoT3D-Native/` (none: the folder; one: taken; several: pick) → ready (the dump, Settings,
+  `Okarina-RGDS/` (none: the folder; one: taken; several: pick) → ready (the dump, Settings,
   "Build and install", or "Rebuild with these settings" once the game is installed) → free space
   → "install unknown apps" (the switch opens once; the build is held and goes on by itself when
   the player comes back with it) → progress (check, build, write) → Android's Install dialog on a
@@ -445,7 +445,7 @@ overridden in the game's own storage; the builder's values stay the defaults.
   screen, which shows the same reason. A stopped start would leave a game that cannot start until
   its data is cleared; settings never touch the saves either way. A bad builder's file still
   stops the start.
-- **Which package.** The check is the asset, not the package: `dev.oot3dnative.game` and the
-  development package `dev.oot3dnative.s36game` behave alike. The shell (no asset) reads no
+- **Which package.** The check is the asset, not the package: `dev.okarina.game` and the
+  development package `dev.okarina.s36game` behave alike. The shell (no asset) reads no
   override and keeps `files/settings.properties` as before; so does the builder APK's own screen.
 - Not seen yet: any of it on the RG DS.

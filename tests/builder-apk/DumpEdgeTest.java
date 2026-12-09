@@ -5,7 +5,7 @@
 // (Icon.png) takes exactly the SMDH sizes and magic the PC builder's icon.py takes.
 // Usage: DumpEdgeTest <aqee.cci> <encrypted.cci> <scratch dir>
 //   (java -Djava.library.path=<dir of liboot3dbuilder.so>). Prints ok:/FAIL:, then "PASS dump-edge".
-package dev.oot3dnative.builder;
+package dev.okarina.builder;
 
 import java.io.File;
 import java.nio.ByteBuffer;

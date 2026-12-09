@@ -2,7 +2,7 @@
 """Source check of the app's start() across the JNI line (ROADMAP item 126): Java is not run on
 the host, and JNI binds by name only, so an argument added on one side and not the other would
 shift every later argument without an error. This reads the three declarations - Main.java's
-`native long start(`, app/jni/app.cpp's Java_dev_oot3dnative_app_Main_start and the one
+`native long start(`, app/jni/app.cpp's Java_dev_okarina_app_Main_start and the one
 tests/app/t_app.cpp calls - and checks that their parameter types match one for one (Surface ->
 jobject, int -> jint, String -> jstring; the C++ side first has JNIEnv* and jclass), that the
 last two are the stop frame and (item 158) the renderer's stop frame, and that Main.java's call
@@ -11,7 +11,7 @@ Usage: python3 tests/app/check-jni-start.py [<Main.java> <app.cpp> <t_app.cpp>]"
 import re
 import sys
 
-args = sys.argv[1:] or ["app/src/dev/oot3dnative/app/Main.java", "app/jni/app.cpp",
+args = sys.argv[1:] or ["app/src/dev/okarina/app/Main.java", "app/jni/app.cpp",
                         "tests/app/t_app.cpp"]
 main_java, app_cpp, t_app = (open(p).read() for p in args)
 
@@ -39,7 +39,7 @@ for p in java:
         fail("Main.java's start has a parameter of an unknown type: " + p)
     java_types.append(JAVA_TO_JNI[t])
 for what, text in (("app.cpp", app_cpp), ("t_app.cpp", t_app)):
-    cpp = params(text, "Java_dev_oot3dnative_app_Main_start(", "Java_dev_oot3dnative_app_Main_start in " + what)
+    cpp = params(text, "Java_dev_okarina_app_Main_start(", "Java_dev_okarina_app_Main_start in " + what)
     if len(cpp) < 2 or not cpp[0].startswith("JNIEnv*") or cpp[1].split()[0] != "jclass":
         fail(what + "'s start does not begin with JNIEnv* and jclass")
     cpp_types = [p.split()[0] for p in cpp[2:]]
