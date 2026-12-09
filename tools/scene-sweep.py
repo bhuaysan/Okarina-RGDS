@@ -123,6 +123,15 @@ setup 7). Exit 137: 89/270 and 89/980 setup 6, both ages. Round 257 had 1120 run
 Round 275 (item 153 c): scene 89's setups 5 and 6 are game-own rows (GAME_OWN below): a row whose
 (scene, setup) and guest result match an entry reads `game-own (<the result>): <why>`; any other
 result of the pair stays as it is.
+Round 281 (item 153 d): a change of the entrance table's spawn byte inside a run of one scene starts
+a group too (group_starts, entrance_spawns): every pair that formed only because an exit list
+does not name the next group's first entrance read a spawn index past its setup's entrance list.
+Gone from `--cutscenes --every` (142 -> 110 runs an age, the 13 unreached pairs the same): 81/634,
+92/489, 99/1226, 99/1368, 89/980, 93/940, 67/800 and 67/1420, with them the spawn-command aborts
+(pc 0x00256C4C lr 0x00379060, 0x00256C34, 0x00256C48, 0x00379028), 0x0044EBA8, 0x004645A8 and
+the err:f of 99/1226; each of those (scene, setup) pairs still runs from the scene's first group.
+Scene 99 (from 343) setup 4 for a child and setups 5 and 8 for an adult are game-own rows (GAME_OWN:
+a cutscene of the other age).
 With --random SEED (0..999999999; item 149, step 2) each run is played, not idled: from 30 frames
 after the base frame (RANDOM_START) to its last, an input script made from (SEED, scene, entrance,
 setup) alone (random_script; the scene and setup the row names, before the run) holds the circle
@@ -331,6 +340,14 @@ def entrance_table(elf):
     return [(i, struct.unpack("<b", elf.read(ENTRANCES + 4 * i, 1))[0]) for i in range(n)]
 
 
+def entrance_spawns(elf):
+    """[spawn byte] of every entrance of entrance_table, index = entrance: byte 1 of the
+    4-byte entry: 0x00449104 loads it from ENTRANCES[SAVE word 0 + the setup] and 0x0044910C
+    stores it to P + 0x5C02, which the spawn command 0x00256BD8 reads at 0x00256BEC (see
+    group_starts)."""
+    return [elf.read(ENTRANCES + 4 * e + 1, 1)[0] for e, _ in entrance_table(elf)]
+
+
 def loaded_scene(table, entrance, setup):
     """The scene the game loads for the entrance number `entrance` with the setup index `setup`:
     the scene byte of ENTRANCES[entrance + setup] (site 0x00448F28: the save word 0 plus the setup
@@ -446,16 +463,27 @@ def scene_exits(d, count):
     return out
 
 
-def group_starts(table, exits):
+def group_starts(table, exits, spawns):
     """The entrances a group of setups starts at: every entrance that begins a run of one scene
-    in the table, and every entrance a scene's exit list names (`exits`: a set).
+    in the table, every entrance whose spawn byte (`spawns`, entrance_spawns) differs from the
+    one before it, and every entrance a scene's exit list names (`exits`: a set).
     ASSUMPTION: the game adds the setup (site 0x00448F28) to an entrance it was given as a
     destination, and a group runs from there to the next such entrance; flips if a play-through
     reaches an entrance + setup whose entrance neither starts a run nor is in an exit list (the
-    destinations the code itself names, cutscene scripts and warps, are not read here)."""
+    destinations the code itself names, cutscene scripts and warps, are not read here).
+    ASSUMPTION: one group's setups share the spawn byte, so a change of it inside a run of one
+    scene starts a group. The byte is the index the spawn command (0x00256BD8, its byte read at
+    0x00256BEC from P + 0x5C02) takes into the setup's entrance list (P + 0x5C18, set by command
+    6 at 0x003791B4; two bytes an entry, no length): every group-first entrance of the USA table
+    keeps one byte over setups 0-3, every cutscene pair formed without this rule whose e + setup
+    carries another byte indexes at or past the end of that setup's entrance list (the list read
+    up to the header's next offset), and those were the rows ending in the spawn-command aborts
+    (pc 0x00256C4C / 0x00256C34 / 0x00256C48 / 0x00379028), 0x0044EBA8, 0x004645A8 and err:f;
+    flips if a cutscene setup the game plays is named unreached by `run`, or a play-through
+    enters a scene where ENTRANCES[e + setup] holds another spawn byte than ENTRANCES[e]."""
     out = {e for e in exits if 0 <= e < len(table)}
     for e, s in table:
-        if e == 0 or table[e - 1][1] != s:
+        if e == 0 or table[e - 1][1] != s or spawns[e] != spawns[e - 1]:
             out.add(e)
     return out
 
@@ -1012,6 +1040,31 @@ def cmd_base(work, save=None, script=None, frame=None):
 # game's own code and data, so the same overflow happens wherever the game runs these setups.
 # ASSUMPTION: real play never loads scene 89 with setup 5 or 6 (both would overflow the same
 # way); flips if a play-through (or Azahar, D29) shows scene 89 under cutscene 0xFFF1 or 0xFFF2.
+# Scene 99 (Lon Lon Ranch file spot20) from its group-first entrance 343: each of three cutscene
+# setups ends for one age only, in the game's own code reading what only the other age provides
+# (the fault's registers and memory read through qemu's gdb stub, code.elf disassembly):
+# - Setup 5 (cutscene 1), adult: the player init 0x0045B994 tail-calls the horse spawn 0x004710EC
+#   for an adult (SAVE + 4 == 0, 0x0045B9AC) in a horse scene with a cutscene setup (>= 4,
+#   0x0045BA78); its table entry 0x00531CF4 (scene 99, cutscene 0xFFF1, mode 5) spawns actor 20,
+#   whose object 26 the room's setup-5 object list does not hold (setups 2, 3, 4 and 9 do; every
+#   other entry of that table names a setup whose list holds it). The object lookup 0x00363C10
+#   matches ids alone and returns -1 (read at 0x00373920), the spawn returns null, and
+#   0x003513F4 stores through it (address 0x128).
+# - Setup 4 (cutscene 0), child: actor 219 (only in setup 4's actor list) reads Link + 0x12B8 (the
+#   horse pointer the adult spawn above stores, 0x004711FC / 0x00471458) without a check; for a
+#   child no horse is spawned, the word is 0, and 0x0024AF54 reads address 0x30.
+# - Setup 8 (cutscene 4), adult: 0x00117E54, for entrance 343 with setup 8 (0x00117F60-0x00117F78),
+#   looks for actors 330 and 318 in a category list and reads their positions without a check;
+#   actor 318's init 0x00166850 kills itself (0x00374428) when SAVE + 4 == 0, so for an adult the
+#   second lookup ends at null and 0x0011800C reads address 0x28.
+# The setups' lists side with that: setup 4's object list holds the horse's object and shares most
+# of the rest with the adult setups 2 and 3; setup 5's shares that of the child setup 0; neither 5
+# nor 8 holds the horse's object. Nothing of the port takes part: the
+# lists, the age gates and the lookups are the game's code and data.
+# ASSUMPTION: real play loads scene 99 setup 4 only with an adult Link and setups 5 and 8 only with
+# a child; flips if a play-through (or Azahar, D29) shows Lon Lon Ranch under cutscene 0xFFF0 as a
+# child or under 0xFFF1 / 0xFFF4 as an adult (the horse table's entry for 0xFFF1 is the one fact
+# that points the other way: with that setup's lists the spawn it asks for fails).
 GAME_OWN = {
     (89, 5): [("guest: STOP data abort at pc 0x00478340",
                "the scene's 4 collision actors (700 polygons) overrun its dynamic list of 512 "
@@ -1019,6 +1072,15 @@ GAME_OWN = {
     (89, 6): [("exit 137",
                "the scene's 4 collision actors (700 polygons) overrun its dynamic list of 512 "
                "(0x001311D0) into the static nodes; the list walk 0x002BB57C loops on them")],
+    (99, 4): [("guest: STOP data abort at pc 0x0024af54",
+               "a child in the adult cutscene: actor 219 reads Link's horse (Link + 0x12B8), "
+               "which only the adult horse spawn 0x004710EC sets")],
+    (99, 5): [("guest: STOP data abort at pc 0x003513f4",
+               "an adult in the child cutscene: the horse spawn (table 0x00531CF4) needs object "
+               "26, which setup 5's room list lacks; the null horse is stored through")],
+    (99, 8): [("guest: STOP data abort at pc 0x0011800c",
+               "an adult in the child cutscene: 0x00117E54 reads actor 318, whose init kills it "
+               "for an adult (0x00166850)")],
 }
 
 
@@ -1190,7 +1252,8 @@ def cmd_run(work, frames, only, jobs, every, variant=(None, None), cutscenes=Non
                     die("scene %d has no scene file" % s)
         scenes = sorted(have) if only is None else sorted(set(only))
         exits = set().union(*scene_exit_sets(elf, mq, read, len(table)).values())
-        pairs, missing = cutscene_units(table, have, scenes, every, group_starts(table, exits))
+        pairs, missing = cutscene_units(table, have, scenes, every, group_starts(table, exits,
+                                                                              entrance_spawns(elf)))
         for s, k in missing:
             print("scene-sweep: scene %d setup %d: no entrance run reaches it" % (s, k),
                   file=sys.stderr)
