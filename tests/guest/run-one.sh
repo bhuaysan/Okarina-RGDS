@@ -9,7 +9,10 @@ tname=$1
 src=tests/guest/$tname.c
 out=$FIX/guest-$tname.txt
 rm -f "$FIX/guest-$tname.rc"
-run() { sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" "$@" >"$out" 2>&1; }
+# Every program runs as the USA Rev 1 row (--title usa, runtime/guest/title.h): its own hash is in
+# no row, and the programs that carry the poll site or ask cfg:u for the region or the language
+# need one, as the game had before item 145.
+run() { sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --title usa "$@" >"$out" 2>&1; }
 inp=
 [ -e "tests/guest/$tname.input" ] && inp=tests/guest/$tname.input
 case $tname in

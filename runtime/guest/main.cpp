@@ -42,6 +42,12 @@
 // --state-load; ROADMAP D43) says what the load does with --save-dir: "copy" (the default, the
 // host's) brings the state's save files into an empty one; "live" (the app's on the device)
 // leaves the player's save files in it as they are.
+// The title (runtime/guest/title.h, ROADMAP item 145): the row whose hash is the decoded image's
+// gives the addresses the guest patches and cfg:u's region and language. An image without a row
+// gets none of them: a lever that patches is refused, and its first region or language request to
+// cfg:u stops naming the image's hash. --title usa|eur|jpn names the row for an image without
+// one (the synthetic programs that carry a title's patch sites or ask cfg:u); an image with a
+// row is refused with another row's name.
 // Every line this process prints about itself starts with "guest: "; the exit code says how
 // the run ended:
 //   0  the program called ExitProcess
@@ -61,6 +67,7 @@
 #include "../hle/state.h"
 #include "../hle/svc_handlers.h"
 #include "guest.h"
+#include "title.h"
 
 __thread GuestCpu g_cpu __attribute__((tls_model("local-exec")));
 extern "C" void svc_common();   // entry.s
@@ -79,18 +86,28 @@ namespace {
 // the loop's end) is unchanged. The stub has the layout of patch.cpp's service-call stubs
 // (docs/guest-process.md section 5), its "site + 4" word the branch target; it sits in the stub
 // area's last page after the panel lever's stub. Applied after state_image_set, as the levers:
-// the image hash, and so every savestate, is the same with it. Only when the site lies in the
-// image's code: the synthetic programs have none there unless they mean to (t_poll_yield); a
-// game image whose word there differs is refused by name.
+// the image hash, and so every savestate, is the same with it. The addresses above are USA Rev
+// 1's; each title's are its row's (title.cpp, docs/spikes/S38-regions.md), the word the same in
+// all three. Only for an image with a row (an image without one is stopped by its first cfg:u
+// request, ipc_cfg.cpp) and when the site lies in the image's code: the synthetic programs have
+// none there unless they mean to (t_poll_yield); an image whose word there differs is refused by
+// name.
 // A8.8.18 B A1: cond 1010 imm24, target = site + 8 + imm24 * 4; 0x8AFFFEBB is `bhi` (cond 1000)
-// to 0x004946D8.
-constexpr uint32_t kPollSite = 0x00494BE4u, kPollSiteWord = 0x8AFFFEBBu, kPollResume = 0x004946D8u;
+// to site - 0x50C, the row's poll_resume.
+constexpr uint32_t kPollSiteWord = 0x8AFFFEBBu;
 constexpr uint32_t kPollStub = kStubBase + kStubSize - kPage + 0x100;
 
-bool poll_patch(const Image& image, unsigned stub_bytes, const char** why) {
-  if (kPollSite < image.exec_addr || kPollSite + 4 > image.exec_addr + image.exec_size) return true;
-  if (*reinterpret_cast<const uint32_t*>(kPollSite) != kPollSiteWord) {
-    *why = "poll yield: the movie thread's branch is not this image's (USA Rev 1's code.elf only)";
+// The refusals that name a title or an image hash.
+char g_why[160];
+
+bool poll_patch(const Image& image, const Title* title, unsigned stub_bytes, const char** why) {
+  if (title == nullptr) return true;
+  const uint32_t site = title->poll_site, resume = title->poll_resume;
+  if (site < image.exec_addr || site + 4 > image.exec_addr + image.exec_size) return true;
+  if (*reinterpret_cast<const uint32_t*>(site) != kPollSiteWord) {
+    snprintf(g_why, sizeof g_why, "poll yield: the movie thread's branch is not this image's (%s's code.elf only)",
+             title->name);
+    *why = g_why;
     return false;
   }
   if (stub_bytes > kStubSize - kPage) {
@@ -102,7 +119,7 @@ bool poll_patch(const Image& image, unsigned stub_bytes, const char** why) {
       0xE59FE000u,   // ldr lr, [pc, #0]   -> the word at +0x0C
       0xE12FFF3Eu,   // blx lr             -> lr = +0x0C, the literal table svc_common reads
       uint32_t(reinterpret_cast<uintptr_t>(&svc_common)),
-      kPollResume,   // where the game goes on: the branch's target
+      resume,   // where the game goes on: the branch's target
       kSvcPollYield,
   };
   void* page = reinterpret_cast<void*>(kPollStub & ~(kPage - 1));
@@ -116,21 +133,21 @@ bool poll_patch(const Image& image, unsigned stub_bytes, const char** why) {
     return false;
   }
   __builtin___clear_cache(reinterpret_cast<char*>(kPollStub), reinterpret_cast<char*>(kPollStub) + sizeof code);
-  void* site_page = reinterpret_cast<void*>(kPollSite & ~(kPage - 1));
+  void* site_page = reinterpret_cast<void*>(site & ~(kPage - 1));
   if (mprotect(site_page, kPage, PROT_READ | PROT_WRITE) != 0) {
     *why = "poll yield: cannot open the page for writing";
     return false;
   }
-  *reinterpret_cast<uint32_t*>(kPollSite) =
-      (kPollSiteWord & 0xFF000000u) | (((kPollStub - (kPollSite + 8)) >> 2) & 0x00FFFFFFu);
+  *reinterpret_cast<uint32_t*>(site) =
+      (kPollSiteWord & 0xFF000000u) | (((kPollStub - (site + 8)) >> 2) & 0x00FFFFFFu);
   // The page gets back what protect_image gave it: code (read, execute) in the game; a synthetic
   // program with one writable segment keeps it writable too.
-  const int prot = PROT_READ | PROT_EXEC | (guest_range_writable(kPollSite & ~(kPage - 1), kPage) ? PROT_WRITE : 0);
+  const int prot = PROT_READ | PROT_EXEC | (guest_range_writable(site & ~(kPage - 1), kPage) ? PROT_WRITE : 0);
   if (mprotect(site_page, kPage, prot) != 0) {
     *why = "poll yield: cannot give the page back its protection";
     return false;
   }
-  __builtin___clear_cache(reinterpret_cast<char*>(kPollSite), reinterpret_cast<char*>(kPollSite + 4));
+  __builtin___clear_cache(reinterpret_cast<char*>(site), reinterpret_cast<char*>(site + 4));
   return true;
 }
 
@@ -139,21 +156,35 @@ bool poll_patch(const Image& image, unsigned stub_bytes, const char** why) {
 // count + 2 (`add r0, r0, #2` at 0x0041AF74), and the present (0x003FD27C) waits in 0x003101DC
 // until the count reaches it, then adds count - earliest + 2 to a saturating field (`add r1, r1,
 // #2` at 0x003FD3C4). Both immediates become 1: the game draws every VBlank. Only these two words
-// of USA Rev 1's code.elf, checked before they are changed; another image is refused by name.
+// of a title's code.elf (USA Rev 1's above; each title's row in title.cpp, the words the same),
+// checked before they are changed; an image without a row or with other words is refused by name.
 // After state_image_set: the state's image hash is the unpatched image's, so a state saved with the
 // lever loads without it and the other way round (the game's data is the same either way).
 // A8.8.5 ADD (immediate) A1: cond 0010 100S Rn Rd imm12; Rd = Rn = r0 and r1, S = 0, imm12 = 2 -> 1.
 struct DividerWord {
   uint32_t addr, from, to;
 };
-constexpr DividerWord kDividerWords[] = {{0x0041AF74u, 0xE2800002u, 0xE2800001u},
-                                         {0x003FD3C4u, 0xE2811002u, 0xE2811001u}};
 
-bool divider_patch(const Image& image, const char** why) {
+// An image without a row: `what` and the image's hash, for the refusal.
+const char* unknown_title(const char* what, uint64_t image_hash) {
+  snprintf(g_why, sizeof g_why, "%s: image 0x%016llx is not a known title (runtime/guest/title.cpp)", what,
+           (unsigned long long)image_hash);
+  return g_why;
+}
+
+bool divider_patch(const Image& image, const Title* title, uint64_t image_hash, const char** why) {
+  if (title == nullptr) {
+    *why = unknown_title("divider 1", image_hash);
+    return false;
+  }
+  const DividerWord kDividerWords[] = {{title->divider_frame, 0xE2800002u, 0xE2800001u},
+                                       {title->divider_present, 0xE2811002u, 0xE2811001u}};
   for (const DividerWord& w : kDividerWords) {
     if (w.addr < image.exec_addr || w.addr + 4 > image.exec_addr + image.exec_size ||
         *reinterpret_cast<const uint32_t*>(w.addr) != w.from) {
-      *why = "divider 1: the divider's words are not this image's (USA Rev 1's code.elf only)";
+      snprintf(g_why, sizeof g_why, "divider 1: the divider's words are not this image's (%s's code.elf only)",
+               title->name);
+      *why = g_why;
       return false;
     }
   }
@@ -183,15 +214,15 @@ bool divider_patch(const Image& image, const char** why) {
 // the screen's vertical axis and the same horizontally (4:3 instead of 5:3), the picture is drawn
 // squashed into the same 400x240 and the app stretches the top by 1.25 vertically. Everything the
 // game derives from these matrices (the stereo pair, built by 0x00300C58 from the matrix's frustum,
-// and what the rest reads) sees the widened view. Only these three words of USA Rev 1's code.elf,
-// checked before they are changed; another image is refused by name. After state_image_set, as
-// the divider: a state loads with and without the lever.
+// and what the rest reads) sees the widened view. Only these three words of a title's code.elf
+// (USA Rev 1's above; each title's row in title.cpp, the word the same), checked before they are
+// changed; an image without a row or with another word is refused by name. After
+// state_image_set, as the divider: a state loads with and without the lever.
 // The stub sits in the last page of the stub area (guest.h kStubBase/kStubSize), above what
 // apply_patches used (its stub_bytes), and keeps every register but lr: s15 is saved on the stack
 // (entry.s's rule: handlers leave d0-d15 as they found them; this is the game's own code path).
 // Encodings (ARM ARM A8.8.336 VLDR, A8.8.351 VMUL, A8.8.414 VSTR, A8.8.367/368 VPUSH/VPOP single,
 // A8.8.27 BX), checked against llvm-mc's: the sites' original `vstr s0, [r5, #20]` is 0xED850A05.
-constexpr uint32_t kPanelSites[] = {0x00478F30u, 0x00478FD8u, 0x0047905Cu};
 constexpr uint32_t kPanelSiteWord = 0xED850A05u;
 constexpr uint32_t kPanelStub = kStubBase + kStubSize - kPage;
 constexpr uint32_t kPanelStubCode[] = {
@@ -204,11 +235,18 @@ constexpr uint32_t kPanelStubCode[] = {
     0x3F4CCCCDu,  // 0.8f: 240 / 300, the 5:3 screen's height over a 4:3 one of the same width
 };
 
-bool panel_patch(const Image& image, unsigned stub_bytes, const char** why) {
-  for (uint32_t at : kPanelSites) {
+bool panel_patch(const Image& image, const Title* title, uint64_t image_hash, unsigned stub_bytes,
+                 const char** why) {
+  if (title == nullptr) {
+    *why = unknown_title("panel", image_hash);
+    return false;
+  }
+  for (uint32_t at : title->panel_sites) {
     if (at < image.exec_addr || at + 4 > image.exec_addr + image.exec_size ||
         *reinterpret_cast<const uint32_t*>(at) != kPanelSiteWord) {
-      *why = "panel: the camera's words are not this image's (USA Rev 1's code.elf only)";
+      snprintf(g_why, sizeof g_why, "panel: the camera's words are not this image's (%s's code.elf only)",
+               title->name);
+      *why = g_why;
       return false;
     }
   }
@@ -227,7 +265,7 @@ bool panel_patch(const Image& image, unsigned stub_bytes, const char** why) {
     return false;
   }
   __builtin___clear_cache(static_cast<char*>(stub), static_cast<char*>(stub) + sizeof kPanelStubCode);
-  for (uint32_t at : kPanelSites) {
+  for (uint32_t at : title->panel_sites) {
     void* page = reinterpret_cast<void*>(at & ~(kPage - 1));
     if (mprotect(page, kPage, PROT_READ | PROT_WRITE) != 0) {
       *why = "panel: cannot open the page for writing";
@@ -257,6 +295,7 @@ int main(int argc, char** argv) {
   const char* state_load_dir = nullptr;
   bool state_saves = false;
   const char* record_path = nullptr;
+  const char* title_option = nullptr;
   // Options after the image, each with its value (--state-save-at: two), at most once each.
   bool usage = argc < 2;
   for (int i = 2, step = 2; !usage && i < argc; i += step) {
@@ -341,6 +380,8 @@ int main(int argc, char** argv) {
         fprintf(stderr, "guest: FAIL svc-trace: cannot create the file\n");
         return 2;
       }
+    } else if (strcmp(argv[i], "--title") == 0 && title_option == nullptr) {
+      title_option = argv[i + 1];   // checked once the image's hash is known
     } else if (strcmp(argv[i], "--boundary") == 0 && boundary == nullptr) {
       boundary = argv[i + 1];  // the same
     } else {
@@ -378,7 +419,8 @@ int main(int argc, char** argv) {
                     "[--frames <n>] [--stop-at-frame <n>] [--input-script <file>] [--capture <dir>] "
                     "[--boundary <file>] [--measure <n>] [--audio-out <file.wav>] [--svc-trace <file>] "
                     "[--record-input <file>] [--gx-hash <n>] [--lever <mask>] "
-                    "[--state-save-at <frame> <dir>] [--state-load <dir>] [--state-saves live|copy]\n");
+                    "[--state-save-at <frame> <dir>] [--state-load <dir>] [--state-saves live|copy] "
+                    "[--title usa|eur|jpn]\n");
     return 2;
   }
   Image image;
@@ -389,6 +431,23 @@ int main(int argc, char** argv) {
   fprintf(stderr, "guest: image exec 0x%08x+0x%x end 0x%08x entry 0x%08x stack 0x%x\n",
           unsigned(image.exec_addr), unsigned(image.exec_size), unsigned(image.image_end),
           unsigned(image.entry), unsigned(image.stack_size));
+  // The title: the row of the decoded image's hash (title.h), before anything patches it.
+  const uint64_t image_hash = state_image_hash(image);
+  const Title* title = title_by_hash(image_hash);
+  if (title_option != nullptr) {
+    const Title* named = title_by_option(title_option);
+    if (named == nullptr) {
+      fprintf(stderr, "guest: FAIL title: no row is named %s (usa, eur, jpn)\n", title_option);
+      return 2;
+    }
+    if (title != nullptr && title != named) {
+      fprintf(stderr, "guest: FAIL title: this image is %s's code.elf, not %s's\n", title->name, named->name);
+      return 2;
+    }
+    title = named;
+  }
+  if (title != nullptr) cfg_title_set(true, image_hash, title->cfg_region, title_language(*title, nullptr));
+  else cfg_title_set(false, image_hash, 0, 0);
   PatchStats st;
   if (!apply_patches(image, &st, &why)) {
     fprintf(stderr, "guest: FAIL patch: %s\n", why);
@@ -404,19 +463,19 @@ int main(int argc, char** argv) {
   fprintf(stderr, "guest: net seccomp=%s\n", install_svc_net() ? "on" : "off");
   // With --boundary the app may ask for a save or a load at any pair (boundary.h, "Savestates").
   if (state_save_wanted() || state_load_dir != nullptr || boundary != nullptr) state_image_set(image);
-  if (!poll_patch(image, st.stub_bytes, &why)) {   // no line: the log is the same with it
+  if (!poll_patch(image, title, st.stub_bytes, &why)) {   // no line: the log is the same with it
     fprintf(stderr, "guest: FAIL patch: %s\n", why);
     return 2;
   }
   if ((lever_mask() & kLeverDivider1) != 0) {
-    if (!divider_patch(image, &why)) {
+    if (!divider_patch(image, title, image_hash, &why)) {
       fprintf(stderr, "guest: FAIL lever: %s\n", why);
       return 2;
     }
     fprintf(stderr, "guest: lever divider 1\n");
   }
   if ((lever_mask() & kLeverPanel) != 0) {
-    if (!panel_patch(image, st.stub_bytes, &why)) {
+    if (!panel_patch(image, title, image_hash, st.stub_bytes, &why)) {
       fprintf(stderr, "guest: FAIL lever: %s\n", why);
       return 2;
     }
