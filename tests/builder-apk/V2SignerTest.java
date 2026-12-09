@@ -1,7 +1,7 @@
 // V2Signer's refusals and its promised length, on the host JVM (apksigner and the byte-for-byte
 // comparison with sign.py are in run.sh). Usage: V2SignerTest <key a.pem> <key b.pem>
 // Prints one "ok:" line per check, then "PASS v2signer"; a failed check prints "FAIL: ..." and exits 1.
-package dev.oot3dnative.builder;
+package dev.okarina.builder;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;

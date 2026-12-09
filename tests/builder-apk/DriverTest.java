@@ -2,7 +2,7 @@
 // the one-shot request (BuildRequest) and its settings. Usage: DriverTest <settings out> <key A pem>
 // <key B pem>: writes the default settings.properties to <settings out> (run.sh compares it with
 // the PC builder's), prints "ok:" lines, then "PASS driver".
-package dev.oot3dnative.builder;
+package dev.okarina.builder;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -38,7 +38,7 @@ final class DriverTest {
         return m::get;
     }
 
-    static final String[] GOOD = {"request", "1733700000123", "cmd", "build", "rom", "/storage/emulated/0/OoT3D-Native/game.cci",
+    static final String[] GOOD = {"request", "1733700000123", "cmd", "build", "rom", "/storage/emulated/0/Okarina-RGDS/game.cci",
                                   "romfs", "0x2fd800:0x1c00c3f0", "elf", "/data/local/tmp/oot3ds/code.elf"};
 
     static String[] with(String key, String value) {
@@ -114,7 +114,7 @@ final class DriverTest {
             refuses("a request without " + k + " is refused", "has no " + k, () -> BuildRequest.parse(extras(without(k))));
         }
         // Step 4: without romfs and elf the builder reads the dump itself; one of them alone is refused.
-        final String[] dumpOnly = {"request", "1733700000124", "cmd", "build", "rom", "/storage/emulated/0/OoT3D-Native/game.cci"};
+        final String[] dumpOnly = {"request", "1733700000124", "cmd", "build", "rom", "/storage/emulated/0/Okarina-RGDS/game.cci"};
         final BuildRequest d = BuildRequest.parse(extras(dumpOnly));
         check(d.elf == null && d.romfsOffset == 0 && d.romfsSize == 0 && d.rom.endsWith("game.cci"),
               "a request without romfs and elf parses: the builder reads code.elf and the range from the dump");

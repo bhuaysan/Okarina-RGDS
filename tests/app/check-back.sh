@@ -5,7 +5,7 @@
 # Usage: sh tests/app/check-back.sh      Prints "BACK CHECK: PASS" or the first failing claim.
 set -eu
 cd "$(dirname "$0")/../.."
-M=${MAIN_JAVA:-app/src/dev/oot3dnative/app/Main.java}
+M=${MAIN_JAVA:-app/src/dev/okarina/app/Main.java}
 X=${MANIFEST:-app/AndroidManifest.xml}
 fail() { echo "BACK CHECK: FAIL $1"; exit 1; }
 grep -q 'android:enableOnBackInvokedCallback="true"' "$X" || fail "the manifest does not opt in to OnBackInvokedCallback"

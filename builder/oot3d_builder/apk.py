@@ -32,7 +32,7 @@ from typing import BinaryIO, Callable
 # local headers, so the block is never copied and the build signs with the player's key alone.
 # Format 2 had no import screen (slice 3) and no settings screen (slice 4).
 TEMPLATE_FORMAT = 3
-TEMPLATE_PACKAGE = "dev.oot3dnative.game"
+TEMPLATE_PACKAGE = "dev.okarina.game"
 SETTINGS_NAME = "assets/settings.properties"
 ELF_NAME = "assets/game/code.elf"
 ROMFS_NAME = "assets/game/romfs.bin"
