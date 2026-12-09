@@ -1,9 +1,9 @@
-// Host test of app/src/dev/oot3dnative/app/Volume.java (ROADMAP item 142): which key events step
+// Host test of app/src/dev/okarina/app/Volume.java (ROADMAP item 142): which key events step
 // the music volume. A press steps once, a release and other keys never, a held key's repeats at
 // most once per Volume.REPEAT_MS. Run by tests/app/run.sh; last line "PASS volume" or the first
 // failures and exit 1. Also when a step up counts as refused and whether it asks again with the
 // panel (once per press).
-package dev.oot3dnative.app;
+package dev.okarina.app;
 
 public final class VolumeTest {
     private static int failures;

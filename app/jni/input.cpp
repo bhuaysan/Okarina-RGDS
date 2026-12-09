@@ -36,8 +36,8 @@
 
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "OOT3D", __VA_ARGS__)
 
-extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_counter(JNIEnv*, jclass);  // app.cpp
-extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_mark(JNIEnv*, jclass);  // below
+extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Input_counter(JNIEnv*, jclass);  // app.cpp
+extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Input_mark(JNIEnv*, jclass);  // below
 
 namespace {
 
@@ -94,7 +94,7 @@ void input_place(int x, int y, int w, int h, int width) {
       w, h);
 }
 
-extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_pad(JNIEnv*, jclass, jint bits) {
+extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Input_pad(JNIEnv*, jclass, jint bits) {
   g_pad_held = uint32_t(bits) & boundary::kPadMask;
   set_pad(g_pad_held);
 }
@@ -102,17 +102,17 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_pad(JNIEnv*, jc
 // ROADMAP item 131 (chord.h): Input.java's L3 (0) and R3 (1), pressed or released, on the UI
 // thread: a mark, R3's counter, or a savestate's save or load for the render thread
 // (app.cpp, state_want), which asks the guest at its next frame.
-extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_thumb(JNIEnv* env, jclass cls,
+extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Input_thumb(JNIEnv* env, jclass cls,
                                                                        jint which, jboolean down) {
   const bool select = (g_pad_held & kPadSelect) != 0;
   switch (g_chord.click(int(which), down != 0, select)) {
     case ChordAction::kNone:
       break;
     case ChordAction::kMark:
-      Java_dev_oot3dnative_app_Input_mark(env, cls);
+      Java_dev_okarina_app_Input_mark(env, cls);
       break;
     case ChordAction::kCounter:
-      Java_dev_oot3dnative_app_Input_counter(env, cls);
+      Java_dev_okarina_app_Input_counter(env, cls);
       break;
     case ChordAction::kSave:
       LOG("input: L3+R3: save the state");
@@ -126,7 +126,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_thumb(JNIEnv* e
   }
 }
 
-extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_touch(JNIEnv*, jclass,
+extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Input_touch(JNIEnv*, jclass,
                                                                        jboolean down, jfloat x,
                                                                        jfloat y) {
   uint32_t xy = 0, touched = 0;
@@ -145,7 +145,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_touch(JNIEnv*, 
   });
 }
 
-extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_stick(JNIEnv*, jclass, jfloat x,
+extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Input_stick(JNIEnv*, jclass, jfloat x,
                                                                        jfloat y) {
   const uint32_t cpad = stick_cpad(x, y);
   if (cpad == g_sample.cpad) return;
@@ -160,7 +160,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_stick(JNIEnv*, 
 // game until the same control moves again: every button (SELECT included) is released, the
 // stick centred and both clicks counted as up with no action (chord.h, release). The touch is
 // left alone: the view's own ACTION_UP/CANCEL ends it, as before.
-extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_lost(JNIEnv*, jclass) {
+extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Input_lost(JNIEnv*, jclass) {
   g_chord.release();
   g_pad_held = 0;
   const bool held = g_sample.pad != 0 || g_sample.cpad != 0;
@@ -178,7 +178,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_lost(JNIEnv*, j
 // writer: one mark more for the guest, which logs it and writes it into the run's recording at
 // the frame it reads it (runtime/shared/boundary.h, "Marks"). Before the boundary exists there is
 // no run to mark.
-extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_mark(JNIEnv*, jclass) {
+extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Input_mark(JNIEnv*, jclass) {
   std::lock_guard<std::mutex> l(g_mu);
   boundary::Control* c = g_control;
   if (c == nullptr) {
@@ -194,7 +194,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_mark(JNIEnv*, j
 // game, taken by the guest at a later frame once APT can take a notification
 // (runtime/shared/boundary.h, "System events"). Before the boundary exists there is no game to
 // tell; after the run's end the word is written and nobody reads it.
-extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_system(JNIEnv*, jclass, jint event) {
+extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Main_system(JNIEnv*, jclass, jint event) {
   const char* name = event == jint(boundary::kEventHome)    ? "HOME"
                      : event == jint(boundary::kEventSleep) ? "SLEEP"
                                                             : nullptr;

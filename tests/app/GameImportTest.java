@@ -1,8 +1,8 @@
-// Host test of app/src/dev/oot3dnative/app/GameImport.java (ROADMAP item 144): which files are
+// Host test of app/src/dev/okarina/app/GameImport.java (ROADMAP item 144): which files are
 // ROMs, the stamp that makes an import count, import.cpp's result, the language. With the argument
 // "dump" it prints every refusal as "<lang>\t<kind>\t<line 1>\t<line 2>" for tests/app/run.sh,
 // which compares them with builder/oot3d_builder/gui.py's. Last line "PASS game-import".
-package dev.oot3dnative.app;
+package dev.okarina.app;
 
 import java.util.Arrays;
 import java.util.List;

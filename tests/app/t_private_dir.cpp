@@ -102,25 +102,27 @@ int main(int argc, char** argv) {
   check(private_dir(q, why, sizeof why) == PrivateDir::kRefused, "a missing parent is not refused");
 
   // Item 140: the shared save folder's shape.
-  const char* good[] = {"/storage/emulated/0/OoT3D-Native/saves", "/storage/1234-ABCD/OoT3D-Native/saves"};
+  const char* good[] = {"/storage/emulated/0/Okarina-RGDS/saves", "/storage/1234-ABCD/Okarina-RGDS/saves"};
   for (const char* g : good) check(shared_save_path_ok(g), "a shared save path Main.java makes is refused");
-  const char* bad[] = {"", "/", "/storage/OoT3D-Native/saves", "/sdcard/OoT3D-Native/saves",
-                       "/data/data/x/OoT3D-Native/saves", "/storage/emulated/0/OoT3D-Native/saves/",
-                       "/storage/emulated/0/OoT3D-Native/saves2", "/storage/emulated/0/OoT3D-Native/save",
-                       "/storage/emulated/0/../0/OoT3D-Native/saves", "/storage/./0/OoT3D-Native/saves",
-                       "/storage//0/OoT3D-Native/saves", "storage/emulated/0/OoT3D-Native/saves",
-                       "/storage/emulated/0/x/OoT3D-Native/saves/../../OoT3D-Native/saves",
-                       "/storage/emulated/0/OoT3D-Nativeasaves"};
+  const char* bad[] = {"", "/", "/storage/Okarina-RGDS/saves", "/sdcard/Okarina-RGDS/saves",
+                       "/data/data/x/Okarina-RGDS/saves", "/storage/emulated/0/Okarina-RGDS/saves/",
+                       "/storage/emulated/0/Okarina-RGDS/saves2", "/storage/emulated/0/Okarina-RGDS/save",
+                       "/storage/emulated/0/../0/Okarina-RGDS/saves", "/storage/./0/Okarina-RGDS/saves",
+                       "/storage//0/Okarina-RGDS/saves", "storage/emulated/0/Okarina-RGDS/saves",
+                       "/storage/emulated/0/x/Okarina-RGDS/saves/../../Okarina-RGDS/saves",
+                       "/storage/emulated/0/Okarina-RGDSasaves",
+                       // the folder's name before D61: Main.java renames it first (SharedFolder)
+                       "/storage/emulated/0/OoT3D-Native/saves"};
   for (const char* b : bad) {
     if (shared_save_path_ok(b)) printf("FAIL shared save path taken: \"%s\"\n", b), ++failures;
     check(!shared_save_dir(b, why, sizeof why) && why[0] != '\0', "a bad shape is not refused by name");
   }
   // The savestates beside the saves; a buffer too small is refused, not cut.
   char st[128];
-  check(shared_states_path("/storage/emulated/0/OoT3D-Native/saves", st, sizeof st) &&
-            strcmp(st, "/storage/emulated/0/OoT3D-Native/states") == 0,
-        "the states folder is not OoT3D-Native/states beside the saves");
-  check(!shared_states_path("/storage/emulated/0/OoT3D-Native/saves", st, 20),
+  check(shared_states_path("/storage/emulated/0/Okarina-RGDS/saves", st, sizeof st) &&
+            strcmp(st, "/storage/emulated/0/Okarina-RGDS/states") == 0,
+        "the states folder is not Okarina-RGDS/states beside the saves");
+  check(!shared_states_path("/storage/emulated/0/Okarina-RGDS/saves", st, 20),
         "a states path longer than its buffer is not refused");
   // The folder: made when missing, taken when it is a directory of any mode, refused as a symlink
   // (the target untouched), a file or under a missing parent.
@@ -136,15 +138,15 @@ int main(int argc, char** argv) {
         "a symlinked shared folder is not refused as a symlink");
   snprintf(q, sizeof q, "%s/file", base);
   check(!shared_save_dir_at(q, why, sizeof why), "a file as the shared folder is not refused");
-  snprintf(q, sizeof q, "%s/no/such/OoT3D-Native/saves", base);
+  snprintf(q, sizeof q, "%s/no/such/Okarina-RGDS/saves", base);
   check(!shared_save_dir_at(q, why, sizeof why) && strstr(why, "cannot make") != nullptr,
         "a shared folder under a missing parent is not refused");
 
   // ROADMAP item 126: the logs folder beside the saves, and end_log.h's writer.
-  check(shared_logs_path("/storage/emulated/0/OoT3D-Native/saves", st, sizeof st) &&
-            strcmp(st, "/storage/emulated/0/OoT3D-Native/logs") == 0,
-        "the logs folder is not OoT3D-Native/logs beside the saves");
-  check(!shared_logs_path("/storage/emulated/0/OoT3D-Native/saves", st, 20),
+  check(shared_logs_path("/storage/emulated/0/Okarina-RGDS/saves", st, sizeof st) &&
+            strcmp(st, "/storage/emulated/0/Okarina-RGDS/logs") == 0,
+        "the logs folder is not Okarina-RGDS/logs beside the saves");
+  check(!shared_logs_path("/storage/emulated/0/Okarina-RGDS/saves", st, 20),
         "a logs path longer than its buffer is not refused");
   for (const char* b : bad)
     if (shared_logs_path(b, st, sizeof st)) printf("FAIL logs path made from \"%s\"\n", b), ++failures;

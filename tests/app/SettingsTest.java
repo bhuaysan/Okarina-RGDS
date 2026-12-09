@@ -1,8 +1,8 @@
-// Host test of app/src/dev/oot3dnative/app/Settings.java (ROADMAP item 138): the value order
+// Host test of app/src/dev/okarina/app/Settings.java (ROADMAP item 138): the value order
 // extra > settings.properties > constant, the refusal of a bad value by name, and the stamp that
 // decides whether the unpacked code.elf is current. Run by tests/app/run.sh; last line
 // "PASS settings" or the first failure and exit 1.
-package dev.oot3dnative.app;
+package dev.okarina.app;
 
 import java.util.HashMap;
 import java.util.Map;

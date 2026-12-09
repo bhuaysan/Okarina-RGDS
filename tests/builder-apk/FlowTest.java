@@ -3,7 +3,7 @@
 // space, no install permission, a failed build, a cancelled dialog, another signer), the held
 // build that goes on when the player comes back with the permission, and the settings file as a
 // request. Prints ok:/FAIL: lines, then "PASS flow".
-package dev.oot3dnative.builder;
+package dev.okarina.builder;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -96,7 +96,7 @@ final class FlowTest {
         check(f.screen() == Flow.Screen.BUILDING, "key, decision, check, build, session: still building");
         f.report("WAITING_FOR_USER", "install");
         check(f.screen() == Flow.Screen.WAITING, "a first install: Android's Install dialog");
-        f.report("INSTALLED", "dev.oot3dnative.game versionCode=1");
+        f.report("INSTALLED", "dev.okarina.game versionCode=1");
         check(f.screen() == Flow.Screen.DONE && f.rebuild(), "installed: done, and a later build is a rebuild");
         f.refresh(env(true, ONE, true, ROOM, true));
         check(f.screen() == Flow.Screen.DONE, "back from the game: done stays");
@@ -140,7 +140,7 @@ final class FlowTest {
         check(f.screen() == Flow.Screen.REINSTALL, "another signer: the reinstall screen");
         check(f.build() == Flow.Action.NONE, "Build there does nothing; Reinstall does");
         check(f.reinstall() == Flow.Action.START_REINSTALL && f.screen() == Flow.Screen.BUILDING, "Reinstall starts the reinstall");
-        f.report("UNINSTALLING", "dev.oot3dnative.game");
+        f.report("UNINSTALLING", "dev.okarina.game");
         f.report("WAITING_FOR_USER", "uninstall");
         check(f.screen() == Flow.Screen.UNINSTALLING, "Android's uninstall dialog: the uninstall screen");
         f.report("KEY", "reused");
@@ -162,6 +162,35 @@ final class FlowTest {
         f.back();
         check(f.screen() == Flow.Screen.READY, "Back from it: ready");
 
+        // Item 160 (D61): the shared folder refused (both names there, a failed rename): FOLDER with
+        // the refusal, no dump and no build until it is sorted out; then the dumps as before.
+        final String why = "There are two folders for your files: /s/OoT3D-Native and /s/Okarina-RGDS.";
+        f = new Flow();
+        f.refresh(new Flow.Env(true, ONE, true, ROOM, false, why));
+        check(f.screen() == Flow.Screen.FOLDER && f.detail().equals(why) && f.dump() == null,
+              "a refused shared folder: the folder screen with its words, no dump");
+        check(f.build() == Flow.Action.NONE && f.screen() == Flow.Screen.FOLDER, "no build from the folder screen");
+        f.back();
+        check(f.screen() == Flow.Screen.FOLDER, "Back stays on the folder screen while it is refused");
+        f.refresh(env(true, ONE, true, ROOM, false));
+        check(f.screen() == Flow.Screen.READY && "oot3d.cci".equals(f.dump()), "sorted out: Search again finds the dump");
+        f.refresh(new Flow.Env(true, ONE, true, ROOM, false, why));
+        check(f.screen() == Flow.Screen.FOLDER, "refused again on the way back to the screen: the folder screen");
+        f = ready(true, ROOM);
+        f.refresh(new Flow.Env(true, ONE, true, ROOM, false, why));
+        check(f.screen() == Flow.Screen.FOLDER, "a refusal on READY: the folder screen");
+        f = ready(true, ROOM);
+        f.build();
+        f.report("FAILED", "x");
+        f.refresh(new Flow.Env(true, ONE, true, ROOM, false, why));
+        check(f.screen() == Flow.Screen.FOLDER, "a refusal on a result screen: the folder screen");
+        f = ready(false, ROOM);
+        f.build();
+        check(f.screen() == Flow.Screen.INSTALL_PERMISSION, "a build held for the install permission");
+        check(f.refresh(new Flow.Env(true, ONE, true, ROOM, false, why)) == Flow.Action.NONE
+              && f.screen() == Flow.Screen.FOLDER, "a held build does not start while the folder is refused");
+        check(BuilderText.FOLDER.equals(dev.okarina.app.SharedFolder.NAME), "the builder names the shared folder");
+
         // The words: every key in English and German.
         for (String k : BuilderText.KEYS) {
             final String en = BuilderText.get(k, false), de = BuilderText.get(k, true);
@@ -173,7 +202,7 @@ final class FlowTest {
               && BuilderText.reinstall(false).equals(InstallDecision.REINSTALL_EN), "the reinstall's words are InstallDecision's");
 
         // The settings screen's file as the request's settings.
-        final String file = "# OoT3D-Native's settings, written by the settings screen on the device\n"
+        final String file = "# Okarina RGDS's settings, written by the settings screen on the device\n"
                 + "native=1\nlever=0\naudio=1\ngyro=1\ngyrosens=150\ngyroinvert=2\ncounter=1\n";
         final String spec = BuildRequest.specFrom(file);
         check(spec.equals("native=1,lever=0,audio=1,gyro=1,gyrosens=150,gyroinvert=2,counter=1"), "the file as a spec: " + spec);

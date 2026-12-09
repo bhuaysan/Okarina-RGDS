@@ -8,7 +8,7 @@
 # Usage: sh tests/app/check-volume-keys.sh   Prints "VOLUME KEYS CHECK: PASS" or the first failing claim.
 set -eu
 cd "$(dirname "$0")/../.."
-M=${MAIN_JAVA:-app/src/dev/oot3dnative/app/Main.java}
+M=${MAIN_JAVA:-app/src/dev/okarina/app/Main.java}
 fail() { echo "VOLUME KEYS CHECK: FAIL $1"; exit 1; }
 cut_body() { awk -v sig="$1" 'index($0, sig) {on=1} on {print} on && /^    }$/ {exit}' "$M"; }
 dk=$(cut_body 'public boolean dispatchKeyEvent(KeyEvent e)')

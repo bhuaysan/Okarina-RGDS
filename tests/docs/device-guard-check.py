@@ -22,17 +22,21 @@ D = "/data/local/tmp/oot3ds"
 REFUSED, PASSES = 2, 0
 cases = [
     # never rm -rf: the incident of 2026-12-06 and its spellings
-    (REFUSED, f'"{ADB}" shell run-as dev.oot3dnative.app rm -rf files/x'),
+    (REFUSED, f'"{ADB}" shell run-as dev.okarina.app rm -rf files/x'),
     (REFUSED, f'{ADB} shell "rm -r {D}/old"'),
     (REFUSED, f'{ADB} shell rm -f -R {D}/old'),
     (REFUSED, f'A="{ADB}"; "$A" shell "cd {D} && rm -rf run1"'),
     (REFUSED, f'timeout 30 {ADB} -s XYZ shell rm --recursive {D}/x'),
     # never pm clear, never the owner's player app, never the owner's shared folder
-    (REFUSED, f'{ADB} shell pm clear dev.oot3dnative.app'),
-    (REFUSED, f'{ADB} uninstall dev.oot3dnative.game'),
-    (REFUSED, f'{ADB} shell pm uninstall --user 0 dev.oot3dnative.game'),
+    (REFUSED, f'{ADB} shell pm clear dev.okarina.app'),
+    (REFUSED, f'{ADB} uninstall dev.okarina.game'),
+    (REFUSED, f'{ADB} shell pm uninstall --user 0 dev.okarina.game'),
+    (REFUSED, f'{ADB} uninstall dev.oot3dnative.game'),  # the player app under its name before D61
     (REFUSED, f'{ADB} shell rm /storage/emulated/0/OoT3D-Native/saves/savedata/save00.bin'),
     (REFUSED, f'{ADB} shell "rm /sdcard/OoT3D-Native/states/quick/a"'),
+    (REFUSED, f'{ADB} shell rm /storage/emulated/0/Okarina-RGDS/saves/savedata/save00.bin'),
+    (REFUSED, f'{ADB} shell "rm /sdcard/Okarina-RGDS/game.cci"'),
+    (PASSES, f'{ADB} shell ls /storage/emulated/0/Okarina-RGDS/saves'),
     # never flash, never the system partition
     (REFUSED, 'fastboot flash boot boot.img'),
     (REFUSED, f'{ADB} reboot bootloader'),
@@ -50,9 +54,9 @@ cases = [
     (PASSES, f'{ADB} shell rm {D}/run7/real-1.txt'),
     (PASSES, f'{ADB} install -r build/app/oot3d.apk'),
     (PASSES, f'{ADB} install -r build/game/oot3d-game.apk'),
-    (PASSES, f'{ADB} uninstall dev.oot3dnative.app'),
+    (PASSES, f'{ADB} uninstall dev.okarina.app'),
     (PASSES, f'{ADB} shell am force-stop com.cghs.stresstest'),
-    (PASSES, f'{ADB} shell run-as dev.oot3dnative.app mkdir -m 700 files/x'),
+    (PASSES, f'{ADB} shell run-as dev.okarina.app mkdir -m 700 files/x'),
     (PASSES, f'{ADB} logcat -d -s OOT3D | grep -a "rm -rf"'),
     (PASSES, f'{ADB} push guest $UNSET_HERE/guest'),
     # text that only mentions adb is not an adb command
