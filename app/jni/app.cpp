@@ -114,6 +114,9 @@ struct Options {
   char input[256];  // round 094: the guest's --input-script, a name in `files`; "" = none
   char fault[32];   // round 105: a start-up failure to force (run()), "" = none
   int place;        // round 155: the threads' placement for the whole run (--ei place, Place)
+  // ROADMAP item 126: --ei stop_frame, the guest's --stop-at-frame (a forced STOP to try the end
+  // screen and the end log with); 0 or less: not passed.
+  int stop_frame;
   int lever;        // the guest's --lever mask (--ei lever, ROADMAP D39), resolved by resolve_lever; 0: not passed
   int native;       // --ei native, resolved by resolve_native: 1 the screens rendered at the panels' size, 2 at twice theirs (targets.h)
   char state[64];   // --es state: the run starts from <states>/<state>; "" = from the start
@@ -2208,7 +2211,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   posix_spawn_file_actions_adddup2(&actions, 1, 2);
   char* argv[] = {guest, image, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
                   nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-                  nullptr, nullptr, nullptr, nullptr, nullptr};
+                  nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
   int argc = 2;
   // The guest's --frames takes 1 to 999999999 and, without it, runs until it is ended
   // (runtime/guest/main.cpp): a player's run (Main.java gives 0 for a packaged game) has no frame
@@ -2219,6 +2222,15 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   }
   argv[argc++] = const_cast<char*>("--save-dir");
   argv[argc++] = save;
+  // Item 126: the guest stops at the point --frames N would end it (runtime/guest/main.cpp);
+  // a value above its 999999999 is refused there (exit 2, its log says why).
+  char stop_frame[16];
+  if (g_opt.stop_frame > 0) {
+    snprintf(stop_frame, sizeof stop_frame, "%d", g_opt.stop_frame);
+    argv[argc++] = const_cast<char*>("--stop-at-frame");
+    argv[argc++] = stop_frame;
+    LOG("guest: --stop-at-frame %d (the intent's stop_frame): a STOP is forced there", g_opt.stop_frame);
+  }
   argv[argc++] = const_cast<char*>("--boundary");
   argv[argc++] = path;
   char lever[16];
@@ -3215,7 +3227,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
     jstring fault,
     jint quiet_ms, jint skip, jint counter_on, jint place, jint lever, jint native_res,
     jstring state, jint gyro, jint gyro_sens, jint gyro_invert, jstring apk_romfs,
-    jstring source_dir, jstring shared_save, jstring game_romfs) {
+    jstring source_dir, jstring shared_save, jstring game_romfs, jint stop_frame) {
   if (g_run_id != 0) {
     LOG("start: run %llu is still held by an activity that has not ended: it is ended first",
         (unsigned long long)g_run_id);
@@ -3252,6 +3264,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
   g_opt.audio = audio, g_opt.audio_hw = audio_hw;
   g_opt.quiet_ms = quiet_ms;
   g_opt.skip = skip;
+  g_opt.stop_frame = stop_frame;
   g_opt.place = place & (kPlaceNice | kPlaceCores);  // round 155: Place bits, others ignored
   g_opt.lever = resolve_lever(lever, g_opt.image[0] == '\0' && g_opt.game_romfs[0] == '\0');
   g_opt.native = resolve_native(native_res);

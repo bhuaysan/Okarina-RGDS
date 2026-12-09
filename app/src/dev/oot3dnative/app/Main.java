@@ -66,6 +66,10 @@
 //   gyrosens the turn given per turn of the device in percent, 1-1000; out of range: off for the
 //            run, by name (default 100, as the device turns)
 //   gyroinvert bit 0 turns yaw, bit 1 pitch the other way (default 0)
+//   stop_frame ROADMAP item 126: the guest's --stop-at-frame: at that frame the guest stops as at
+//            a request the port has not implemented ("guest: STOP forced at frame N (test)"), to
+//            try the end screen and the end log in OoT3D-Native/logs; in every build; 0 or less
+//            passes nothing (default 0)
 // and (am start ... --es <name> <value>; round 079), each a plain file or directory name in the
 // app's private files directory, never a path (AGENTS.md section 1, Device; app/push-game.sh puts
 // the files there):
@@ -192,7 +196,7 @@ public final class Main extends Activity {
                                      int place, int lever, int nativeRes, String state,
                                      int gyro, int gyroSens, int gyroInvert,
                                      String apkRomfs, String sourceDir, String sharedSave,
-                                     String gameRomfs);
+                                     String gameRomfs, int stopFrame);
     // ROADMAP item 144 (app/jni/import.cpp): the import into files/game/, blocking (run on a
     // thread of its own); "<kind>\n<romfs size>\n<detail>" (GameImport.parse). importStop(id)
     // stops import `id` and any earlier one; the progress is the running import's bytes hashed.
@@ -1125,7 +1129,8 @@ public final class Main extends Activity {
               cfg.get("counter"), i.getIntExtra("place", PLACE),
               cfg.get("lever"), cfg.get("native"), text(i, "state", ""),
               cfg.get("gyro"), cfg.get("gyrosens"), cfg.get("gyroinvert"), apkRomfs,
-              getApplicationInfo().sourceDir, sharedSave, gameRomfs);
+              getApplicationInfo().sourceDir, sharedSave, gameRomfs,
+              i.getIntExtra("stop_frame", 0));
         poll.postDelayed(check, 1000);
     }
 

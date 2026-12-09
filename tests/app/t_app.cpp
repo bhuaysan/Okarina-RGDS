@@ -234,6 +234,7 @@
 //                 STOP line in logcat, ended() names it and the kept save, no run starts after it;
 //                 its end log (app/jni/end_log.h) in <files>/logs, named in ended(); end-text,
 //                 exit and quiet leave one too, normal and end-text's ok run none
+//   stop-frame    item 126: --ei stop_frame 7 is the guest's --stop-at-frame 7; 0 and -1 nothing
 //   end-log-refused, end-log-file  item 126: <files>/logs a symlink or a file: no log, a line
 //                 says so, the end as before
 //   state-load-after-stop  a player's run stopped by the renderer waits: running() false, ended()
@@ -280,7 +281,7 @@ extern "C" jlong Java_dev_oot3dnative_app_Main_start(
     jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms, jint skip,
     jint counter, jint place, jint lever, jint native_res, jstring state, jint gyro,
     jint gyro_sens, jint gyro_invert, jstring apk_romfs, jstring source_dir, jstring shared_save,
-    jstring game_romfs);
+    jstring game_romfs, jint stop_frame);
 extern "C" jstring Java_dev_oot3dnative_app_Main_importGame(JNIEnv*, jclass, jstring, jstring, jlong);
 extern "C" jlong Java_dev_oot3dnative_app_Main_importDone(JNIEnv*, jclass);
 extern "C" jlong Java_dev_oot3dnative_app_Main_importTotal(JNIEnv*, jclass);
@@ -355,6 +356,7 @@ struct Args {
   const char* source_dir = "";               // item 138: the app's own sourceDir
   const char* shared_save = "";              // item 140: Main.java's shared save folder
   const char* game_romfs = "";               // item 144: Main.java's imported RomFS spec
+  int stop_frame = 0;                        // item 126: --ei stop_frame
 };
 
 JNIEnv g_env;
@@ -368,7 +370,8 @@ jlong start(const Args& a) {
       reinterpret_cast<jobject>(&g_surface[1]), 2, 0, js(g_files), js(g_libs), a.frames, a.interval, a.warmup, a.measure,
       100, a.depthcheck, a.profile, a.audio, 8, js(a.image), js(a.romfs), js("save"), js(a.input), js(a.fault),
       a.quiet, a.skip, a.counter, a.place, a.lever, a.native, js(a.state), a.gyro, a.gyrosens,
-      a.gyroinvert, js(a.apk_romfs), js(a.source_dir), js(a.shared_save), js(a.game_romfs));
+      a.gyroinvert, js(a.apk_romfs), js(a.source_dir), js(a.shared_save), js(a.game_romfs),
+      a.stop_frame);
   return g_run;
 }
 
@@ -2610,6 +2613,28 @@ int main(int argc, char** argv) {
     snprintf(named, sizeof named, " The log: %s. (SELECT+L3+R3", newest);
     check(why != nullptr && strstr(why, named) != nullptr, "ended() does not name the end log");
     stop();
+  } else if (strcmp(g_case, "stop-frame") == 0) {
+    // ROADMAP item 126: --ei stop_frame 7 reaches the guest as --stop-at-frame 7, named in logcat;
+    // 0 and -1 pass nothing.
+    char log[1300];
+    snprintf(log, sizeof log, "%s/guest.log", g_files);
+    const int given[3] = {7, 0, -1};
+    for (int i = 0; i < 3; ++i) {
+      const int from = fake::log_count();
+      Args a;
+      a.stop_frame = given[i];
+      start(a);
+      check(fake::log_wait("END ok", 5000, from) != nullptr, "the run did not end ok");
+      stop();
+      const char* text = slurp(log);
+      const bool named = fake::log_wait("guest: --stop-at-frame 7 (the intent's stop_frame)", 0, from) != nullptr;
+      if (i == 0)
+        check(strstr(text, "fake guest: stop-at-frame 7\n") != nullptr && named,
+              "--ei stop_frame 7 is not the guest's --stop-at-frame 7");
+      else
+        check(strstr(text, "fake guest: stop-at-frame") == nullptr && !named,
+              "--ei stop_frame 0 or -1 passed --stop-at-frame on");
+    }
   } else if (strcmp(g_case, "end-log-refused") == 0 || strcmp(g_case, "end-log-file") == 0) {
     // ROADMAP item 126: a logs folder that is a symlink (to a directory of ours) or a file: no log
     // is written, through it or anywhere, the reason is in logcat, and the run's end is as before

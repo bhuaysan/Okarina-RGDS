@@ -34,6 +34,7 @@
 //           guest ends with exit 3 (a STOP), not 7: the app must not start a run from the state
 // Round 150: with --record-input <file> (the app's recording of an owner's play) it writes the
 // line "# fake guest record" into that file, as the guest makes it, and names it in its log.
+// Item 126: --stop-at-frame is named in its log ("fake guest: stop-at-frame <n>"), nothing more.
 // Item 131: --state-load and --state-saves are named in its log ("fake guest: state-load <dir>",
 // "fake guest: state-saves <mode>"), and --record-input with --state-load exits 2 as the guest does.
 #include <dirent.h>
@@ -164,6 +165,7 @@ int main(int argc, char** argv) {
     }
     if (strcmp(argv[i], "--romfs") == 0) fprintf(stderr, "fake guest: romfs %s\n", argv[i + 1]);
     if (strcmp(argv[i], "--lever") == 0) fprintf(stderr, "fake guest: lever %s\n", argv[i + 1]);
+    if (strcmp(argv[i], "--stop-at-frame") == 0) fprintf(stderr, "fake guest: stop-at-frame %s\n", argv[i + 1]);
     if (strcmp(argv[i], "--boundary") == 0) path = argv[i + 1];
     if (strcmp(argv[i], "--frames") == 0) frames = uint32_t(strtoul(argv[i + 1], nullptr, 10));
   }
