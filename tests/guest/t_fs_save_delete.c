@@ -3,7 +3,8 @@
 // Round 201: DeleteFile (docs/reference/FS_DeleteFile - 3dbrew.html) as the file select sends it:
 // a root file of the open SaveData archive, by the UTF16 path OpenFile takes. The file is made by
 // OpenFile Write|Create, closed, deleted (result 0); a read-only open of it then finds nothing
-// (0xC8804478), and a file next to it is still there.
+// (0xC8804478), and a file next to it is still there. Then, as the file select does (the owner's
+// recording 20261204-123600): ControlArchive commit, CloseArchive.
 static uint32_t sv_open(uint32_t fs, uint32_t archive, uint32_t flags, const uint8_t* path,
                         uint32_t bytes) {
   sv_open_file(fs, archive, flags, 4, path, bytes);
@@ -41,6 +42,12 @@ void test_main(void) {
   uint32_t file = sv_open(fs, archive, 1, kept, kept_n);
   CHECK(cmd[0] == 0x08020042u && cmd[1] == 0);              // its neighbour is not
   sv_close(file);
+  static volatile uint8_t in = 0, out = 0;           // ControlArchive: commit, as the game does
+  cmd[0] = 0x080D0144u; cmd[1] = archive; cmd[2] = 0; cmd[3] = 0; cmd[4] = 1; cmd[5] = 1;
+  cmd[6] = 0x1A; cmd[7] = (uint32_t)&in; cmd[8] = 0x1C; cmd[9] = (uint32_t)&out;
+  sv_send(fs);
+  CHECK(cmd[1] == 0);
   sv_close_archive(fs, archive);
+  CHECK(cmd[1] == 0);
   PASS("fs_save_delete");
 }

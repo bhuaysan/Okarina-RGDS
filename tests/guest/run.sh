@@ -1699,6 +1699,38 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$
   else
     echo "FAIL: savestates without RENAME_EXCHANGE (tests/guest/state_fuse.sh):"; cat "$FIX/state-fuse.txt"; fail=1
   fi
+  # tests/guest/save_kill.sh (ROADMAP item 124): a SIGKILL at every step of t_fs_save_kill's two
+  # commits, and of the next run's recovery; the next run finds the last commit's files.
+  set +e
+  STATE_DIR="$FIX/save-kill" sh tests/guest/save_kill.sh "$FIX/guest/guest" "$FIX/guest" >"$FIX/save-kill.txt" 2>&1
+  set -e
+  if grep -q '^SAVE-KILL-SYNTH: PASS' "$FIX/save-kill.txt"; then
+    echo "ok:   the save archive's commit under kills: $(sed -n 's/^SAVE-KILL-SYNTH: PASS //p' "$FIX/save-kill.txt") (tests/guest/save_kill.sh)"
+  else
+    echo "FAIL: the save archive's commit under kills (tests/guest/save_kill.sh):"; cat "$FIX/save-kill.txt"; fail=1
+  fi
+  # tests/guest/save_kill_first.sh: the same when the first change after a commit is a SetSize
+  # of an existing file or a DeleteFile, and a commit with nothing changed.
+  set +e
+  STATE_DIR="$FIX/save-kill-first" sh tests/guest/save_kill_first.sh "$FIX/guest/guest" "$FIX/guest" >"$FIX/save-kill-first.txt" 2>&1
+  set -e
+  if grep -q '^SAVE-KILL-FIRST: PASS' "$FIX/save-kill-first.txt"; then
+    echo "ok:   the save archive's commit under kills, first change a SetSize or a DeleteFile: $(sed -n 's/^SAVE-KILL-FIRST: PASS //p' "$FIX/save-kill-first.txt") (tests/guest/save_kill_first.sh)"
+  else
+    echo "FAIL: the save archive's commit under kills, first change a SetSize or a DeleteFile (tests/guest/save_kill_first.sh):"; cat "$FIX/save-kill-first.txt"; fail=1
+  fi
+  # tests/guest/save_kill_syscalls.sh: kills at every host call that changes the save directory,
+  # not only at the hook's steps (strace; a named skip without it).
+  set +e
+  STATE_DIR="$FIX/save-kill-syscalls" sh tests/guest/save_kill_syscalls.sh "$FIX/guest/guest" "$FIX/guest" >"$FIX/save-kill-syscalls.txt" 2>&1
+  set -e
+  if grep -q '^SAVE-KILL-SYSCALLS: PASS' "$FIX/save-kill-syscalls.txt"; then
+    echo "ok:   the save archive's commit under kills at every host call: $(sed -n 's/^SAVE-KILL-SYSCALLS: PASS //p' "$FIX/save-kill-syscalls.txt") (tests/guest/save_kill_syscalls.sh)"
+  elif grep -q '^skip  ' "$FIX/save-kill-syscalls.txt"; then
+    tail -n 1 "$FIX/save-kill-syscalls.txt"
+  else
+    echo "FAIL: the save archive's commit under kills at every host call (tests/guest/save_kill_syscalls.sh):"; cat "$FIX/save-kill-syscalls.txt"; fail=1
+  fi
 fi
 
 # --- round 106 (docs/reviews/198): the build builds the guest -----------------------------------

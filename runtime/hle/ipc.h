@@ -103,6 +103,10 @@ bool fs_romfs_set(const char* spec, const char** why);
 // archive (the owner's rule D11); "build/save" when none is given. Called by main() before
 // the game starts; false, with *why the reason, if the name is empty or too long.
 bool fs_save_dir_set(const char* dir, const char** why);
+// At start, once, before a savestate load: the save archive's changes a killed run left
+// uncommitted are undone (ipc_fs.cpp, the commit), so the game finds the files of the last
+// ControlArchive commit. false, with *why the reason, if --save-dir holds something else there.
+bool fs_save_recover(const char** why);
 // The guest's --input-script argument: a text file of lines "<frame> <buttons>" (the owner's
 // rule D12, docs/guest-process.md §11). Called by main() before the game starts; false, with
 // *why the reason, if the file cannot be read or a line is malformed; ipc_hid.cpp.

@@ -422,6 +422,10 @@ int main(int argc, char** argv) {
     }
     fprintf(stderr, "guest: lever panel\n");
   }
+  if (!fs_save_recover(&why)) {
+    fprintf(stderr, "guest: FAIL save-dir: %s\n", why);
+    return 2;
+  }
   // A load comes before the frame records start: it gives them the state's frame and shadow
   // (capture.cpp), and the boundary's first frame is the state's.
   if (state_load_dir != nullptr &&

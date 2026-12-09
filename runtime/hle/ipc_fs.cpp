@@ -3,10 +3,11 @@
 // Command headers:
 // docs/reference/Filesystem services - 3dbrew.html; request and reply of each command: its own
 // saved page. Only the commands the game's own run has asked for are answered.
-// HLE-STATUS [fs:USER] partial: RomFS read in place; SaveData as a host directory (D11), DeleteFile of a closed existing file; savestate: stored, the save files copied, an open one reopened by its name
+// HLE-STATUS [fs:USER] partial: RomFS read in place; SaveData as a host directory (D11), its changes reach a later run only through ControlArchive commit (an undo copy, put back at start after a kill); DeleteFile of a closed existing file; savestate: stored, the save files copied, an open one reopened by its name
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -50,6 +51,145 @@ bool archive_open(uint64_t handle) {
   return false;
 }
 
+// --- the commit (ControlArchive action 0, "Commits save data changes":
+// docs/reference/FS_ControlArchive - 3dbrew.html) ----------------------------------------------
+// A later run sees the archive's files as of the last commit, never a mix of committed and
+// uncommitted ones, and never a file torn by a kill between the game's writes. The guest's view
+// stays <save-dir>/savedata, written through (D11), so its own reads see its uncommitted writes.
+// Before its first change after a commit, the archive's files are copied to an undo directory:
+// into savedata.undo.tmp, files and directory fsynced, then renamed to savedata.undo and the
+// rename synced. A commit fsyncs the files and savedata/, then renames savedata.undo to
+// savedata.drop - that rename is the commit point - and removes it. At start (fs_save_recover)
+// what a killed run left is undone: a savedata.undo is put back in place of savedata/. Only a
+// directory renamed to a free name is used: Android's shared storage (a FUSE file system) has no
+// renameat2 RENAME_EXCHANGE (state.cpp, no_exchange). The three names beside savedata/ in
+// --save-dir are the archive's own.
+// ASSUMPTION: the game commits after every change it makes to the archive: its only FSFile
+// Write call site, 0x0042CA20 in 0x0042C964 (after OpenFile Write|Create 0x0042C9D0 and SetSize
+// 0x0042C9F0), is followed by the file's Close (0x0042CA3C) and, when every step succeeded, by
+// the commit at 0x0042CA58 (0x002FBFA8 sends ControlArchive 0x080D0144 from 0x00435E4C); its
+// other archive change path, 0x0041E7CC, commits at 0x0041E7E4; every other OpenFile site opens
+// Read (flags 1). A file select's delete (the owner's recording 20261204-123600, replayed with
+// --svc-trace) sends DeleteFile, ControlArchive action 0, CloseArchive. Flips if a run shows a
+// change the game closes the archive on uncommitted (CloseArchive below stops on it).
+bool g_changed = false;   // savedata.undo exists: savedata/ holds changes no commit has taken
+
+// OOT3D_FS_KILL_AT=<n>: the n-th of the steps below (counted from 1 in this process) prints
+// "guest: FS KILL <n> <step>" and the process kills itself (SIGKILL) - the kill tests' way
+// (tests/guest/save_kill.sh, tests/rom/checks/save-kill.sh) to end a run at each step.
+void kill_point(const char* step) {
+  static const uint32_t at = [] {
+    const char* e = getenv("OOT3D_FS_KILL_AT");
+    return e != nullptr ? uint32_t(strtoul(e, nullptr, 10)) : 0u;
+  }();
+  static uint32_t n = 0;
+  if (at == 0 || ++n != at) return;
+  fprintf(stderr, "guest: FS KILL %u %s\n", unsigned(at), step);
+  raise(SIGKILL);
+}
+
+void archive_path(char* out, size_t size, const char* suffix) {
+  snprintf(out, size, "%s/savedata%s", g_save_dir, suffix);
+}
+
+// A directory of the commit's own (savedata.undo.tmp, .drop) removed; false when something
+// that is not a directory of files is at the name (never followed, never removed).
+bool remove_own(const char* dir) {
+  struct stat64 st;
+  if (lstat64(dir, &st) != 0) return errno == ENOENT;
+  if (!S_ISDIR(st.st_mode)) return false;
+  state_remove_files(dir);
+  return lstat64(dir, &st) != 0 && errno == ENOENT;
+}
+
+// Every entry of `dir` must be a regular file with a name OpenFile admits (it makes no other);
+// `each` gets its "/name" and host path and returns false to stop. false: *bad says why.
+template <typename F>
+bool each_save_file(const char* dir, char* bad, size_t bad_size, F each) {
+  DIR* d = opendir(dir);
+  if (d == nullptr) {
+    snprintf(bad, bad_size, "cannot read %s: %s", dir, strerror(errno));
+    return false;
+  }
+  bool ok = true;
+  while (ok) {
+    errno = 0;
+    const dirent* e = readdir(d);
+    if (e == nullptr) {
+      if (errno != 0) {
+        snprintf(bad, bad_size, "cannot read %s: %s", dir, strerror(errno));
+        ok = false;
+      }
+      break;
+    }
+    if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+    char name[260], path[4600];
+    snprintf(name, sizeof name, "/%s", e->d_name);
+    snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+    struct stat64 st;
+    if (strlen(e->d_name) > 254 || !fs_save_name_ok(name) || lstat64(path, &st) != 0 ||
+        !S_ISREG(st.st_mode)) {
+      snprintf(bad, bad_size, "%s is not a file OpenFile could have made", path);
+      ok = false;
+    } else {
+      ok = each(name, path);
+    }
+  }
+  closedir(d);
+  return ok;
+}
+
+// Before every change (OpenFile Write|Create, SetSize, Write, DeleteFile): after a commit, the
+// first one makes the undo copy (above). A failure stops: the change would be one no kill undoes.
+void before_change() {
+  if (g_changed) return;
+  char dir[4200], tmp[4300], undo[4300];
+  archive_path(dir, sizeof dir, "");
+  archive_path(tmp, sizeof tmp, ".undo.tmp");
+  archive_path(undo, sizeof undo, ".undo");
+  if (!remove_own(tmp) || mkdir(tmp, 0755) != 0) hle_stop("SaveData: cannot make %s", tmp);
+  char bad[4600] = "";
+  const bool ok = each_save_file(dir, bad, sizeof bad, [&](const char* name, const char* from) {
+    char to[4600];
+    snprintf(to, sizeof to, "%s%s", tmp, name);
+    if (state_copy_file(from, to)) return true;
+    snprintf(bad, sizeof bad, "%s cannot be copied: %s", from, strerror(errno));
+    return false;
+  });
+  if (!ok) hle_stop("SaveData: %s", bad);
+  if (!state_sync_dir(tmp)) hle_stop("SaveData: cannot sync %s", tmp);
+  kill_point("undo copied");
+  if (rename(tmp, undo) != 0 || !state_sync_dir(g_save_dir))
+    hle_stop("SaveData: cannot put %s in place", undo);
+  kill_point("undo in place");
+  g_changed = true;
+}
+
+void commit() {
+  if (!g_changed) return;
+  char dir[4200], undo[4300], drop[4300];
+  archive_path(dir, sizeof dir, "");
+  archive_path(undo, sizeof undo, ".undo");
+  archive_path(drop, sizeof drop, ".drop");
+  char bad[4600] = "";
+  const bool ok = each_save_file(dir, bad, sizeof bad, [&](const char*, const char* path) {
+    const int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    const bool synced = fd >= 0 && fsync(fd) == 0;
+    if (fd >= 0) close(fd);
+    if (!synced) snprintf(bad, sizeof bad, "%s cannot be synced: %s", path, strerror(errno));
+    return synced;
+  });
+  if (!ok) hle_stop("ControlArchive commit: %s", bad);
+  if (!state_sync_dir(dir)) hle_stop("ControlArchive commit: cannot sync %s", dir);
+  kill_point("commit synced");
+  if (!remove_own(drop) || rename(undo, drop) != 0 || !state_sync_dir(g_save_dir))
+    hle_stop("ControlArchive commit: cannot move %s aside", undo);
+  kill_point("committed");
+  g_changed = false;
+  if (!remove_own(drop)) hle_stop("ControlArchive commit: cannot remove %s", drop);
+  kill_point("undo removed");
+}
+
 // A save file is at most this large: SetSize beyond it stops. The game asks for 0x14DC
 // (ledger A82); the archive's real quota is on no saved page.
 constexpr uint64_t kSaveFileMax = 0x100000;
@@ -88,6 +228,39 @@ bool fs_save_dir_set(const char* dir, const char** why) {
   if (length == 0 || length >= sizeof g_save_dir) return false;
   memcpy(g_save_dir, dir, length + 1);
   return true;
+}
+
+bool fs_save_recover(const char** why) {
+  // What a killed run left beside savedata/ (the commit, above): savedata.undo.tmp is an undo
+  // copy never put in place, savedata.drop the undo of a finished commit or the changed files
+  // a recovery killed before its second rename moved aside - neither is kept. savedata.undo
+  // holds the files of the last commit: it replaces savedata/, through the free name .drop.
+  char dir[4200], tmp[4300], undo[4300], drop[4300];
+  archive_path(dir, sizeof dir, "");
+  archive_path(tmp, sizeof tmp, ".undo.tmp");
+  archive_path(undo, sizeof undo, ".undo");
+  archive_path(drop, sizeof drop, ".drop");
+  *why = "savedata.undo.tmp or savedata.drop in --save-dir is not a directory of files";
+  if (!remove_own(tmp) || !remove_own(drop)) return false;
+  struct stat64 st;
+  if (lstat64(undo, &st) != 0) {
+    *why = "cannot read --save-dir";
+    return errno == ENOENT;
+  }
+  *why = "savedata.undo in --save-dir is not a directory";
+  if (!S_ISDIR(st.st_mode)) return false;
+  *why = "cannot put savedata.undo back in place of savedata in --save-dir";
+  if (lstat64(dir, &st) == 0) {
+    if (rename(dir, drop) != 0) return false;
+    kill_point("recover aside");
+  } else if (errno != ENOENT) {
+    return false;
+  }
+  if (rename(undo, dir) != 0 || !state_sync_dir(g_save_dir)) return false;
+  kill_point("recovered");
+  fprintf(stderr, "guest: FS save data put back to its last commit (a run was killed before it)\n");
+  *why = "savedata.drop in --save-dir cannot be removed";
+  return remove_own(drop);
 }
 
 bool fs_romfs_set(const char* spec, const char** why) {
@@ -280,13 +453,18 @@ void fs_request(uint32_t* cmd) {
       return;
     }
     case 0x080E0080: {  // CloseArchive (docs/reference/FS_CloseArchive - 3dbrew.html)
-      // Words 1-2 the u64 archive handle; reply header and result. Host files are written
-      // through, so there is nothing to flush. A handle that is not open stops.
+      // Words 1-2 the u64 archive handle; reply header and result. A handle that is not open
+      // stops. What a console does with uncommitted changes when the last handle closes (keep
+      // them for a later commit, or drop them) is on no saved page, and the game commits first
+      // (the ASSUMPTION at g_changed): closing the last one with uncommitted changes stops.
       const uint64_t handle = cmd[1] | uint64_t(cmd[2]) << 32;
       if (!archive_open(handle))
         hle_stop("CloseArchive 0x%llx: not open", (unsigned long long)handle);
       for (uint64_t& a : g_archives)
         if (a == handle) a = 0;
+      bool last = true;
+      for (const uint64_t a : g_archives) last = last && a == 0;
+      if (last && g_changed) hle_stop("CloseArchive 0x%llx: uncommitted changes", (unsigned long long)handle);
       cmd[0] = ipc_header(0x80E, 1, 0);
       cmd[1] = 0;   // result
       return;
@@ -296,14 +474,15 @@ void fs_request(uint32_t* cmd) {
       // 6 "(inputSize << 4) | 0xA", 7 input, 8 "(outputSize << 4) | 0xC", 9 output. Answered:
       // what the game sends (ledger A82) - action 0 "Commits save data changes", input and
       // output "None". The game still passes one byte each, two bytes of its stack it neither
-      // sets nor reads (0x002FC070-0x002FC0B8): sizes 1, and neither buffer is touched. Host
-      // files are written through (D11), so there is nothing to commit. Reply: header, result.
+      // sets nor reads (0x002FC070-0x002FC0B8): sizes 1, and neither buffer is touched. The
+      // commit takes every change since the last one (commit() above). Reply: header, result.
       const uint64_t handle = cmd[1] | uint64_t(cmd[2]) << 32;
       if (!archive_open(handle))
         hle_stop("ControlArchive 0x%llx: not open", (unsigned long long)handle);
       if (cmd[3] != 0 || cmd[4] != 1 || cmd[5] != 1 || cmd[6] != 0x1A || cmd[8] != 0x1C)
         hle_stop("ControlArchive action %u input 0x%x output 0x%x", unsigned(cmd[3]),
                  unsigned(cmd[4]), unsigned(cmd[5]));
+      commit();
       cmd[0] = ipc_header(0x80D, 1, 0);
       cmd[1] = 0;   // result
       return;
@@ -329,7 +508,10 @@ void fs_request(uint32_t* cmd) {
       // Never through a link, and never waiting for a writer of a FIFO: either is the host's,
       // not the game's, and stops below (review 102).
       const int mode = flags == 1 ? O_RDONLY : O_WRONLY | O_CREAT;
+      struct stat64 st;
+      if (flags != 1 && lstat64(path, &st) != 0) before_change();   // the open makes the file
       const int fd = open(path, mode | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0644);
+      if (flags != 1) kill_point("open for writing");
       if (fd < 0) {
         if (errno != ENOENT) hle_stop("OpenFile: cannot open %s", path);
         // No such file: 0xC8804478, "Object doesn't exist / failed to open object(file)"
@@ -338,7 +520,6 @@ void fs_request(uint32_t* cmd) {
         cmd[1] = 0xC8804478;
         return;
       }
-      struct stat64 st;
       if (fstat64(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
         close(fd);
         hle_stop("OpenFile: %s is not a file", path);
@@ -382,7 +563,9 @@ void fs_request(uint32_t* cmd) {
         hle_stop("DeleteFile: cannot stat %s", path);
       }
       if (!S_ISREG(st.st_mode)) hle_stop("DeleteFile: %s is not a file", path);
+      before_change();
       if (unlink(path) != 0) hle_stop("DeleteFile: cannot unlink %s", path);
+      kill_point("delete");
       cmd[0] = ipc_header(0x804, 1, 0);
       cmd[1] = 0;   // result
       return;
@@ -457,8 +640,10 @@ void fs_file_request(KObject* file, uint32_t* cmd) {
       if (size > kSaveFileMax)
         hle_stop("FSFile SetSize 0x%llx: above 0x%llx", (unsigned long long)size,
                  (unsigned long long)kSaveFileMax);
+      before_change();
       if (ftruncate64(int(file->c - 1), off64_t(size)) != 0)
         hle_stop("FSFile SetSize: the save file cannot be resized");
+      kill_point("set size");
       cmd[0] = ipc_header(0x805, 1, 0);
       cmd[1] = 0;   // result
       return;
@@ -486,6 +671,7 @@ void fs_file_request(KObject* file, uint32_t* cmd) {
         hle_stop("FSFile Write from 0x%08x, 0x%x bytes: not guest memory", unsigned(cmd[6]),
                  unsigned(size));
       const char* from = reinterpret_cast<const char*>(cmd[6]);
+      before_change();
       for (uint32_t done = 0; done < size;) {
         const ssize_t n = pwrite64(fd, from + done, size - done, off64_t(offset + done));
         if (n <= 0)
@@ -493,6 +679,7 @@ void fs_file_request(KObject* file, uint32_t* cmd) {
                    (unsigned long long)(offset + done));
         done += uint32_t(n);
       }
+      kill_point("write");
       // Reply (the page, Response): header, result, "Total written data".
       cmd[0] = ipc_header(0x803, 2, 0);
       cmd[1] = 0;   // result

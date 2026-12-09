@@ -9,7 +9,8 @@
 //   gsp::Gpu  a RequestDMA into VRAM at every frame: VRAM's bytes are in the state
 //   fs:USER   the save archive open, /st.bin open for writing across the frames (a load reopens it
 //             by its name, in the save files the state brought), 4 bytes written at each frame;
-//             the RomFS image open, 16 bytes read at each frame; at the end /st.bin read back
+//             the RomFS image open, 16 bytes read at each frame; at the end /st.bin closed, the
+//             archive committed (ControlArchive) and /st.bin read back
 //   y2r:u     the driver initialized; finalized at frame 3, initialized again at frame 5 and
 //             finalized at frame 7 (either one twice in a row stops: the flag is in the state);
 //             the transfer-end event asked for at the start and at frame 6: SignalEvent through
@@ -155,6 +156,11 @@ void test_main(void) {
   cmd = t_cmd();
   cmd[0] = 0x08080000u;                               // Close the written file
   sv_send(file);
+  CHECK(cmd[1] == 0);
+  static volatile uint8_t in = 0, out = 0;           // ControlArchive: commit (ledger A82)
+  cmd[0] = 0x080D0144u; cmd[1] = archive; cmd[2] = 0; cmd[3] = 0; cmd[4] = 1; cmd[5] = 1;
+  cmd[6] = 0x1A; cmd[7] = (uint32_t)&in; cmd[8] = 0x1C; cmd[9] = (uint32_t)&out;
+  sv_send(fs);
   CHECK(cmd[1] == 0);
   const uint32_t back = open_save(1);
   file_rw(back, 0x080200C2u, 0, 4 * (frame + 1), buf);
