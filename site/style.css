@@ -133,7 +133,8 @@ cite { font-style: normal; color: var(--text); }
 .release ul li::marker { color: var(--line-strong); }
 
 .source { display: flex; flex-direction: column; gap: 24px; }
-.source > p:first-child { color: var(--muted); max-width: 40em; }
+.source > p:not(.links) { color: var(--muted); max-width: 40em; }
+.source > p strong { color: var(--text); font-weight: 600; }
 .check { display: grid; grid-template-columns: 1fr auto; gap: 8px 12px; align-items: center; padding: 16px 18px;
   border: 1px solid var(--line); border-radius: 12px; background: var(--raised); }
 .check-label { grid-column: 1 / -1; font-size: 14px; color: var(--faint); }
