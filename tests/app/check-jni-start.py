@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Source check of the app's start() across the JNI line (ROADMAP item 126): Java is not run on
+the host, and JNI binds by name only, so an argument added on one side and not the other would
+shift every later argument without an error. This reads the three declarations - Main.java's
+`native long start(`, app/jni/app.cpp's Java_dev_oot3dnative_app_Main_start and the one
+tests/app/t_app.cpp calls - and checks that their parameter types match one for one (Surface ->
+jobject, int -> jint, String -> jstring; the C++ side first has JNIEnv* and jclass), that the
+last is the stop frame, and that Main.java's call passes the intent's stop_frame extra (default 0)
+there. Prints "JNI START CHECK: PASS <n> parameters" or the first failing claim.
+Usage: python3 tests/app/check-jni-start.py [<Main.java> <app.cpp> <t_app.cpp>]"""
+import re
+import sys
+
+args = sys.argv[1:] or ["app/src/dev/oot3dnative/app/Main.java", "app/jni/app.cpp",
+                        "tests/app/t_app.cpp"]
+main_java, app_cpp, t_app = (open(p).read() for p in args)
+
+
+def fail(why):
+    print("JNI START CHECK: FAIL " + why)
+    sys.exit(1)
+
+
+def params(text, start, what):
+    """The comma-separated parameters of the first declaration that begins with `start`."""
+    at = text.find(start)
+    if at < 0:
+        fail("no " + what)
+    end = text.find(")", at + len(start))
+    return [p.strip() for p in text[at + len(start):end].split(",") if p.strip()]
+
+
+java = params(main_java, "private static native long start(", "native start in Main.java")
+JAVA_TO_JNI = {"Surface": "jobject", "int": "jint", "String": "jstring"}
+java_types = []
+for p in java:
+    t = p.split()[0]
+    if t not in JAVA_TO_JNI:
+        fail("Main.java's start has a parameter of an unknown type: " + p)
+    java_types.append(JAVA_TO_JNI[t])
+for what, text in (("app.cpp", app_cpp), ("t_app.cpp", t_app)):
+    cpp = params(text, "Java_dev_oot3dnative_app_Main_start(", "Java_dev_oot3dnative_app_Main_start in " + what)
+    if len(cpp) < 2 or not cpp[0].startswith("JNIEnv*") or cpp[1].split()[0] != "jclass":
+        fail(what + "'s start does not begin with JNIEnv* and jclass")
+    cpp_types = [p.split()[0] for p in cpp[2:]]
+    if cpp_types != java_types:
+        for i, (a, b) in enumerate(zip(java_types, cpp_types)):
+            if a != b:
+                fail("parameter %d: Main.java %s (%s), %s %s" % (i + 1, a, java[i], what, cpp[i + 2]))
+        fail("Main.java's start has %d parameters, %s's %d" % (len(java_types), what, len(cpp_types)))
+if java[-1] != "int stopFrame":
+    fail("Main.java's last parameter is not int stopFrame: " + java[-1])
+call = re.search(r"\brun = start\((.*?)\);", main_java, re.S)
+if call is None:
+    fail("no `run = start(...)` call in Main.java")
+if not re.search(r',\s*i\.getIntExtra\("stop_frame", 0\)\s*$', call.group(1)):
+    fail('Main.java\'s call does not pass i.getIntExtra("stop_frame", 0) last')
+print("JNI START CHECK: PASS %d parameters" % len(java_types))

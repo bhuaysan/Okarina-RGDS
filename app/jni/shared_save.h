@@ -67,6 +67,15 @@ inline bool shared_states_path(const char* save, char* out, size_t out_size) {
   return size_t(snprintf(out, out_size, "%.*s/OoT3D-Native/states", int(n - tail), save)) < out_size;
 }
 
+// ROADMAP item 126: the logs of runs that did not end ok (end_log.h), beside the saves:
+// <...>/OoT3D-Native/logs, made from a path shared_save_path_ok took. false when `out` is too
+// small or `save` is not such a path.
+inline bool shared_logs_path(const char* save, char* out, size_t out_size) {
+  const size_t n = strlen(save), tail = sizeof kSharedSaveTail - 1;
+  if (!shared_save_path_ok(save)) return false;
+  return size_t(snprintf(out, out_size, "%.*s/OoT3D-Native/logs", int(n - tail), save)) < out_size;
+}
+
 inline bool shared_save_dir(const char* path, char* why, size_t why_size) {
   if (!shared_save_path_ok(path)) {
     snprintf(why, why_size, "not /storage/.../OoT3D-Native/saves");
