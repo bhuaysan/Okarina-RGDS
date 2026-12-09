@@ -39,7 +39,7 @@ mDisplayId=2  "HDMI Screen"      640x480  EXTERNAL  density 213  touch EXTERNAL
 Which panel is which (the owner's look, 2026-11-26, ledger A168; A103 invalidated):
 display 0 is the **lower** panel and display 2 the **upper** one. So the 3DS top
 screen is a `Presentation` on `displayId=2` and the bottom screen is the activity's
-own window on display 0 (`app/src/dev/oot3dnative/app/Main.java`,
+own window on display 0 (`app/src/dev/okarina/app/Main.java`,
 `TOP_ON_PRESENTATION`). `dumpsys input` maps `gt9xx-0` to display 0 and `gt9xx-1` to
 display 2; a finger on the lower panel reaches the activity on display 0 and the guest (H5, owner
 2026-11-27; A181).

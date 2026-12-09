@@ -236,7 +236,7 @@ void end(void* c, int w) {
 // "<result>\n<why>" (shader_prep::result_name; why empty for current and complete). Blocking:
 // Main.java calls it on a thread of its own. `files` is the app's files directory, `romfs` the
 // run's RomFS spec, `code` the run's code.elf, `version_code` the APK's versionCode.
-extern "C" JNIEXPORT jstring JNICALL Java_dev_oot3dnative_app_Main_shaderPrepare(
+extern "C" JNIEXPORT jstring JNICALL Java_dev_okarina_app_Main_shaderPrepare(
     JNIEnv* env, jclass, jstring files, jstring romfs, jstring code, jlong version_code, jlong id) {
   const char* f = env->GetStringUTFChars(files, nullptr);
   const char* r = env->GetStringUTFChars(romfs, nullptr);
@@ -295,18 +295,18 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_oot3dnative_app_Main_shaderPrepare
 
 // The running prepare's phase (shader_prep::Phase), and its jobs finished of all (0 before the
 // list is made).
-extern "C" JNIEXPORT jint JNICALL Java_dev_oot3dnative_app_Main_shaderPhase(JNIEnv*, jclass) {
+extern "C" JNIEXPORT jint JNICALL Java_dev_okarina_app_Main_shaderPhase(JNIEnv*, jclass) {
   return jint(g_progress.phase.load());
 }
-extern "C" JNIEXPORT jint JNICALL Java_dev_oot3dnative_app_Main_shaderDone(JNIEnv*, jclass) {
+extern "C" JNIEXPORT jint JNICALL Java_dev_okarina_app_Main_shaderDone(JNIEnv*, jclass) {
   return jint(g_progress.done.load());
 }
-extern "C" JNIEXPORT jint JNICALL Java_dev_oot3dnative_app_Main_shaderTotal(JNIEnv*, jclass) {
+extern "C" JNIEXPORT jint JNICALL Java_dev_okarina_app_Main_shaderTotal(JNIEnv*, jclass) {
   return jint(g_progress.total.load());
 }
 
 // Stops the prepare `id` (and any earlier one) before its next link; it then writes no stamp.
-extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_shaderStop(JNIEnv*, jclass,
+extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Main_shaderStop(JNIEnv*, jclass,
                                                                           jlong id) {
   g_stops.ask(int64_t(id));
 }

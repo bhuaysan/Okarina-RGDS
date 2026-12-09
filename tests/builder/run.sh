@@ -124,7 +124,7 @@ refuse "a dump romtool verif fails is refused" "romtool verif refused" "$B/badme
 refuse "a file that is no card image is refused" "no NCSD header" "$B/template.apk"
 refuse "a template of the old format is refused" "template format 2" "$B/aqee.cci" --template "$B/template-v2.apk"
 refuse "a template naming no icon of its own is refused" "names no launcher icon" "$B/aqee.cci" --template "$B/template-noicon.apk"
-refuse "a template of another package is refused" "is not dev.oot3dnative.game" "$B/aqee.cci" --template "$B/template-pkg.apk"
+refuse "a template of another package is refused" "is not dev.okarina.game" "$B/aqee.cci" --template "$B/template-pkg.apk"
 refuse "a template with game data is refused" "already holds assets/game/romfs.bin" "$B/aqee.cci" --template "$B/template-game.apk"
 # The removed switches are refused by argparse, not taken silently (owner 2026-12-05).
 for gone in --no-sound --sound --hud --no-hud --panel --no-panel; do

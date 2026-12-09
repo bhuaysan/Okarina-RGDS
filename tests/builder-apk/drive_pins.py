@@ -6,7 +6,7 @@ Usage: drive_pins.py <app-src-dir>; prints "ok:"/"FAIL:" lines and exits 1 on a 
 
 (a) The game package: every package the app installs to, reads signers of or uninstalls comes
     from GameTarget.gamePackage(debuggable()) - no game package literal, no GameTarget.RELEASE or
-    DEVELOPMENT - so a debuggable builder can never uninstall the owner's dev.oot3dnative.game.
+    DEVELOPMENT - so a debuggable builder can never uninstall the owner's dev.okarina.game.
 (b) Engine.debuggable(c) is the builder APK's own ApplicationInfo.FLAG_DEBUGGABLE, not its inverse.
 (c) The one-shot request: Engine.start stores the request's number synchronously (commit(), not
     apply()) and checks fresh() before it starts the work, so a re-delivered intent never builds
@@ -40,7 +40,7 @@ def code(t):
 
 
 all_code = "\n".join(code(t) for t in text.values())
-lits = re.findall(r'"dev\.oot3dnative\.(?:game|s36game)[^"]*"', all_code)
+lits = re.findall(r'"dev\.okarina\.(?:game|s36game)[^"]*"', all_code)
 check(not lits, "(a) the app names no game package literal" + (": " + ", ".join(lits) if lits else ""))
 consts = re.findall(r"GameTarget\.(?:RELEASE|DEVELOPMENT)", all_code)
 check(not consts, "(a) the app never uses GameTarget.RELEASE/DEVELOPMENT directly")

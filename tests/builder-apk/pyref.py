@@ -64,7 +64,7 @@ def zips(out: Path) -> None:
 
 
 ICON = "res/mipmap-mdpi-v4/ic_launcher.png"
-META = {"template": 3, "package": "dev.oot3dnative.game", "versionCode": 1, "icon": ICON}
+META = {"template": 3, "package": "dev.okarina.game", "versionCode": 1, "icon": ICON}
 
 
 class _Unseekable(io.RawIOBase):
@@ -102,7 +102,7 @@ def inputs(out: Path, key_dir: Path) -> None:
     template(out / "template.apk")
     template(out / "template-dd.apk", descriptors=True)
     # The development package a debuggable builder builds (GameTarget.DEVELOPMENT).
-    template(out / "template-dev.apk", meta=dict(META, package="dev.oot3dnative.s36game"))
+    template(out / "template-dev.apk", meta=dict(META, package="dev.okarina.s36game"))
     # The release shell: the template signed (format 3 allows it); its block is never copied.
     template(out / "template-plain.apk")
     key, cert, _ = keys.load(key_dir)
@@ -112,7 +112,7 @@ def inputs(out: Path, key_dir: Path) -> None:
     D, S = zipfile.ZIP_DEFLATED, zipfile.ZIP_STORED
     bad = {
         "v2": dict(meta=dict(META, template=2)),
-        "pkg": dict(meta=dict(META, package="dev.oot3dnative.app")),
+        "pkg": dict(meta=dict(META, package="dev.okarina.app")),
         "noicon": dict(meta=dict(META, icon="res/none.png")),
         "notjson": dict(meta=["template", 3]),
         "game": dict(extra=[("assets/game/romfs.bin", b"x", S)]),

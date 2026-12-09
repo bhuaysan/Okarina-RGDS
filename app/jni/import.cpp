@@ -43,7 +43,7 @@ int64_t now_ms() {
 }  // namespace
 
 // "<kind>\n<romfs size>\n<detail>"; kind is romcore::kind_name's. out_dir must exist.
-extern "C" JNIEXPORT jstring JNICALL Java_dev_oot3dnative_app_Main_importGame(
+extern "C" JNIEXPORT jstring JNICALL Java_dev_okarina_app_Main_importGame(
     JNIEnv* env, jclass, jstring rom, jstring out_dir, jlong id) {
   const char* r = env->GetStringUTFChars(rom, nullptr);
   const char* o = env->GetStringUTFChars(out_dir, nullptr);
@@ -83,15 +83,15 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_oot3dnative_app_Main_importGame(
 }
 
 // The running import's bytes hashed so far, and of how many (0 before its tree is read).
-extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_importDone(JNIEnv*, jclass) {
+extern "C" JNIEXPORT jlong JNICALL Java_dev_okarina_app_Main_importDone(JNIEnv*, jclass) {
   return jlong(g_done.load());
 }
-extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_importTotal(JNIEnv*, jclass) {
+extern "C" JNIEXPORT jlong JNICALL Java_dev_okarina_app_Main_importTotal(JNIEnv*, jclass) {
   return jlong(g_total.load());
 }
 
 // Stops the import `id` (and any earlier one) at its next progress report; it then leaves nothing.
-extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_importStop(JNIEnv*, jclass,
+extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Main_importStop(JNIEnv*, jclass,
                                                                           jlong id) {
   int64_t was = g_stop.load();
   while (was < id && !g_stop.compare_exchange_weak(was, id)) {

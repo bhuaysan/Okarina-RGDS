@@ -70,7 +70,7 @@ def build(rom_path: Path, out: Path, template: Path, romtool: Path, settings: Se
     key, cert, key_file, made = keys.load_or_create(key_dir)
     if made:
         log(f"made a new signing key: {key_file} - with it a new build installs as an update; "
-            "the saves stay in OoT3D-Native/saves on the device either way")
+            "the saves stay in Okarina-RGDS/saves on the device either way")
     out.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{out.name}.", suffix=".tmp", dir=out.parent)
     tmp = Path(tmp_name)

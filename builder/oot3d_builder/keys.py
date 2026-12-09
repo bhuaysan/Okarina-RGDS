@@ -2,7 +2,7 @@
 
 Android installs a new APK over an installed one only when both are signed by the same certificate;
 otherwise only after an uninstall (docs/builder.md, "Sign"); the saves outlive that since ROADMAP
-item 140 (OoT3D-Native/saves in shared storage), the app's other files do not. So the key is
+item 140 (Okarina-RGDS/saves in shared storage), the app's other files do not. So the key is
 never replaced: once the file exists it is only read, and a damaged file stops the build instead
 of being made again.
 
@@ -50,7 +50,7 @@ def config_dir() -> Path:
 
 def _make() -> bytes:
     key = rsa.generate_private_key(public_exponent=65537, key_size=KEY_BITS)
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "OoT3D-Native player key")])
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Okarina RGDS player key")])
     now = datetime.datetime.now(datetime.timezone.utc)
     cert = (x509.CertificateBuilder()
             .subject_name(name).issuer_name(name)
