@@ -36,6 +36,14 @@ if python3 tests/app/check-jni-start.py >"$FIX/app-jni-start.txt" 2>&1 && grep -
 else
   echo "FAIL: the JNI start check:"; sed 's/^/      /' "$FIX/app-jni-start.txt"; fail=1
 fi
+# --- item 160 (D61): the game and the builder settle the shared folder before they touch or make
+# Okarina-RGDS/, and stop on its refusal (source check; SharedFolderTest checks the rule itself)
+if python3 tests/app/check-shared-folder-order.py >"$FIX/app-shared-order.txt" 2>&1 &&
+   [ "$(tail -n 1 "$FIX/app-shared-order.txt")" = "SHARED FOLDER ORDER: PASS" ]; then
+  echo "ok:   the shared folder settled first: Main.startRun settles (and returns on a refusal) before sharedSaveDir/importedRomfs/showImport, settleFolder refuses with the words, BuilderScreen.env settles before it lists the dumps and hands the refusal to Flow"
+else
+  echo "FAIL: the shared folder order check:"; sed 's/^/      /' "$FIX/app-shared-order.txt"; fail=1
+fi
 
 # --- round 104 (docs/reviews/196): the app's audio resampler, 32728 -> 48000 Hz -------------------
 # (tests/app/t_resample.cpp over app/jni/resample.h, the header the app's AAudio callback runs):
