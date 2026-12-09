@@ -13,7 +13,7 @@ TPL=$1; ELF=$2; ROMFS=$3; PROPS=$4; OUT=$5
 for f in "$TPL" "$ELF" "$ROMFS" "$PROPS"; do
   [ -f "$f" ] || { echo "HAND BUILD: FAIL no such file: $f"; exit 1; }
 done
-SDK=${ANDROID_SDK:-/home/ben/Tools/android-sdk}
+SDK=${ANDROID_SDK:-$HOME/Tools/android-sdk}
 BT=$SDK/build-tools/35.0.0
 KS=${DEBUG_KEYSTORE:-$HOME/.android/debug.keystore}
 [ -f "$KS" ] || { echo "HAND BUILD: FAIL no debug keystore at $KS (sh app/build.sh creates it)"; exit 1; }

@@ -47,7 +47,7 @@ if [ -n "$SAVE" ]; then
   [ -z "${OURS:-}" ] || err "SAVE needs a run of the real program, but OURS runs nothing"
   [ -z "$CAP" ] || err "SAVE needs a run of the real program, but a capture-dir is reused"
 fi
-ROM=${ROM:-"/home/ben/Projects/3DS Port OoT/Legend of Zelda, The - Ocarina of Time 3D (USA) (En,Fr,Es) (Rev 1).cci:0x2fd800:0x1c00c3f0"}
+ROM=${ROM:-"$HOME/Projects/3DS Port OoT/Legend of Zelda, The - Ocarina of Time 3D (USA) (En,Fr,Es) (Rev 1).cci:0x2fd800:0x1c00c3f0"}
 ROM=$(sh tools/rom-range.sh "$ROM") || exit 2   # a plain file gets its range from romtool (item 145)
 
 # the work dir (capture, frames, save copy) lives under $BUILD, not /tmp: a long route's capture

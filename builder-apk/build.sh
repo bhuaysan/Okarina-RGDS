@@ -21,7 +21,7 @@ OUT=$2
 cd "$(dirname "$0")/.."
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
-SDK=${ANDROID_SDK:-/home/ben/Tools/android-sdk}
+SDK=${ANDROID_SDK:-$HOME/Tools/android-sdk}
 BT=$SDK/build-tools/35.0.0
 JAR=$SDK/platforms/android-34/android.jar
 

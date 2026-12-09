@@ -57,7 +57,7 @@ What the app does:
 ## adb recipes
 
 ```bash
-export PATH="$PATH:/home/ben/Tools/android-sdk/platform-tools"
+export PATH="$PATH:$HOME/Tools/android-sdk/platform-tools"
 
 adb devices -l
 adb shell dumpsys display | grep -E "DisplayDeviceInfo|mDisplayId"

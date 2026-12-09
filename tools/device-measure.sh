@@ -68,7 +68,7 @@
 # checkout path with a space broke the unquoted defaults).
 # ASSUMPTION: the app logs `END ok` or `FAIL ...` under the tag OOT3D when a run ends (app Main.java);
 # flips if a run hangs to this script's timeout with a finished app.
-ADB=${DM_ADB:-/home/ben/Tools/android-sdk/platform-tools/adb}
+ADB=${DM_ADB:-$HOME/Tools/android-sdk/platform-tools/adb}
 APP=dev.okarina.app
 POLL=${DM_POLL:-10}
 GIVEUP=${DM_THERMAL_GIVEUP:-900}
