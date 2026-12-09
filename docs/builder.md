@@ -9,7 +9,7 @@ were briefed from; each slice updated it with what it actually built (the "built
 
 As designed, and what the frozen window and AppImage were for (today the way without a terminal is
 the import on the device, D51, and the builder is run as `oot3d-builder build --rom <rom> --out <apk>`):
-a player with their own decrypted ROM of `CTR-P-AQEE` Rev 1 gets a playable APK for the RG DS
+a player with their own decrypted ROM (US Rev 1, Europe or Japan, `.3ds` or `.cci`) gets a playable APK for the RG DS
 without SDK, adb, Java or a terminal: open the builder, pick the ROM, choose a few settings, press
 "Build APK", copy the file to the device, install it. Linux AppImage first; Mac and Windows follow
 from the same code (PyInstaller), a later queue item.
@@ -26,7 +26,8 @@ rom.cci  ─► romtool verif / elf / romfs-range ─► assets/game/code.elf   
             ─► zip + align ─► APK Signature Scheme v2 with the player's key
 ```
 
-1. **Check the ROM.** `romtool verif` must pass; the title must be `CTR-P-AQEE` Rev 1 (other regions: D52, item 145); an
+1. **Check the ROM.** `romtool verif` must pass; the product code must be `CTR-P-AQEE` (US), `CTR-P-AQEP` (Europe) or `CTR-P-AQEJ` (Japan) and the
+   build one of the known three (D52, D62); a `.cia` or `.cxi` is refused by name; an
    encrypted ROM is refused by name, using the check in `docs/rom-layout.md` (exheader hash). The
    builder never touches keys (D7).
 2. **Extract.** `romtool elf` gives `code.elf`; `romtool romfs-range` gives the RomFS's offset and
@@ -265,8 +266,7 @@ builder window's, nothing of the game's menus.
 
 ## Not in item 138
 
-Mac and Windows packages; other Android devices or one-screen layouts; other regions, revisions and file kinds
-(D52, item 145); the savestates' menu (D43).
+Mac and Windows packages; other Android devices or one-screen layouts; other revisions, `.cia`/`.cxi` files and regions beyond US, Europe and Japan (D52); the savestates' menu (D43).
 
 ## Slice 1 built (round 220)
 
@@ -293,7 +293,10 @@ Differs from the design above:
 `builder/oot3d_builder/` (`python3 builder/oot3d-builder build …` in a checkout; `pyproject.toml`
 for an install). Differs from or adds to the design above:
 
-- The ROM is checked in `rom.py` before romtool runs: NCSD magic, product code `CTR-P-AQEE`,
+- The run's `guest: title <US|EUR|JPN> language <n>` line says which version the game took and the
+  language byte cfg:u answers (0 Japanese, 1 English, 2 French, 3 German, 4 Italian, 5 Spanish; US en/fr/es,
+  Europe en/fr/de/it/es, Japan Japanese, anything else English); the app copies it to logcat (tag `OOT3D`).
+- The ROM is checked in `rom.py` before romtool runs: NCSD magic, product code `CTR-P-AQEE`, `CTR-P-AQEP` or `CTR-P-AQEJ`,
   the exheader hash (an encrypted ROM is named so), the build as the ExeFS header's SHA-256 of `.code`, against a table of the three known builds
   (the card's title version is not used: a converted .3ds zeroes it). Then `romtool verif`, `elf`, `romfs-range`. The RomFS is
   never copied to a file: `romfs.bin` is streamed from the ROM's range into the zip.
