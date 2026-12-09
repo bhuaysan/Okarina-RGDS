@@ -267,6 +267,32 @@ def cutscene_checks(work, mod, st, play, heap, pools, blob_of):
     check("row: a cutscene's row names its own setup, not the end state's", row == (
         "17", "1", "END", "END", "LOST", "adult/day cutscene 2 setup 6",
         "setup=3 age=0 time=0x8000", "6"), str(row))
+
+    # --- GAME_OWN (round 275): scene 89's setups 5 and 6 with the result the game's own overflow
+    # gives read `game-own (...)`; another result, setup or scene stays as the run gave it ---
+    e89 = [bytes([89, 0, 0, 0])] * 12 + [bytes([90, 0, 0, 0])] * 1573
+    elf89 = os.path.join(work, "scene89.elf")
+    make_elf(elf89, pools, e89)
+    t89 = mod.entrance_table(mod.Elf(elf89))
+    hang, abort = "exit 137", ("guest: STOP data abort at pc 0x00478340 (guest code), address "
+                               "0x0000000f, lr 0x00358320, thread slot 0 (SIGSEGV)")
+
+    def g89(setup, g, entrance=1):
+        m = {"setup": setup, "table": t89, "label": "adult/day cutscene %d setup %d" %
+             (setup - 4, setup), "cutscene": setup - 4}
+        return mod.row_of(m, entrance, g, "END", "-", "-")[2]
+    got = g89(6, hang)
+    check("game-own: 89 setup 6 exit 137", got.startswith("game-own (exit 137): ") and
+          "0x002BB57C" in got, got)
+    got = g89(5, abort)
+    check("game-own: 89 setup 5 data abort at 0x00478340",
+          got.startswith("game-own (" + abort + "): "), got)
+    check("game-own: 89 setup 6 with another result stays", g89(6, "END") == "END")
+    check("game-own: 89 setup 5 with another pc stays",
+          g89(5, "guest: STOP data abort at pc 0x00256c4c") ==
+          "guest: STOP data abort at pc 0x00256c4c")
+    check("game-own: 89 setup 4 exit 137 stays", g89(4, hang) == hang)
+    check("game-own: another scene's setup 6 exit 137 stays", g89(6, hang, entrance=7) == hang)
     rc = os.path.join(work, "report-cutscene")
     os.makedirs(rc)
     with open(os.path.join(rc, "sweep.tsv"), "w") as fh:
