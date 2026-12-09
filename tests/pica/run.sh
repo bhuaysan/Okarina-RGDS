@@ -542,15 +542,21 @@ fi
 # (1) Review 126: runtime/pica/pica_names.inc is exactly what the generator makes from the saved
 # page (a hand edit of one of the ~740 ids no test pins would otherwise pass). The control: the
 # same table with one name changed must differ, so that the comparison can fail.
-if python3 tools/gen-pica-names.py | cmp -s - runtime/pica/pica_names.inc; then
-  echo "ok:   pica_names.inc equals tools/gen-pica-names.py's output"
+# The generator reads the saved 3dbrew page, which the public mirror does not carry
+# (tools/publish/public-paths.txt); there both checks are a named skip.
+if [ ! -f "docs/reference/GPU_Internal Registers - 3dbrew.html" ]; then
+  echo "skip pica-names: the saved page docs/reference/GPU_Internal Registers - 3dbrew.html is not in this checkout"
 else
-  echo "FAIL: runtime/pica/pica_names.inc differs from python3 tools/gen-pica-names.py (hand edit, or a page change)"; fail=1
-fi
-if python3 tools/gen-pica-names.py | sed 's/"TEXUNIT0_ADDR2"/"TEXUNIT0_ADDR9"/' 2>/dev/null | cmp -s - runtime/pica/pica_names.inc; then
-  echo "FAIL: the names-table comparison cannot fail (a renamed id compares equal)"; fail=1
-else
-  echo "ok:   the names-table comparison fails on a renamed id"
+  if python3 tools/gen-pica-names.py | cmp -s - runtime/pica/pica_names.inc; then
+    echo "ok:   pica_names.inc equals tools/gen-pica-names.py's output"
+  else
+    echo "FAIL: runtime/pica/pica_names.inc differs from python3 tools/gen-pica-names.py (hand edit, or a page change)"; fail=1
+  fi
+  if python3 tools/gen-pica-names.py | sed 's/"TEXUNIT0_ADDR2"/"TEXUNIT0_ADDR9"/' 2>/dev/null | cmp -s - runtime/pica/pica_names.inc; then
+    echo "FAIL: the names-table comparison cannot fail (a renamed id compares equal)"; fail=1
+  else
+    echo "ok:   the names-table comparison fails on a renamed id"
+  fi
 fi
 # (2) Review 128, M8 and M9: the PNG reader refuses a wrong chunk CRC (each critical chunk) and a
 # wrong Adler-32, by name. The damaged files come from tests/pica/corrupt-png.py.
