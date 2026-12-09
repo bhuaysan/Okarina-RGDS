@@ -2699,6 +2699,10 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 200 && running(); ++i) usleep(10000);
     check(!hook || fake::log_wait("pica: the first draw at or after frame 4 stops (the intent's pica_stop_frame)", 0) != nullptr,
           "the hook's frame is not named in logcat");
+    // Falsifier, round 273: without the intent's extra (Main.java passes 0) the hook is never
+    // set - in the real session frame 0 would force the run's first draw to stop (replay.h).
+    check(hook || fake::log_lines("pica: the first draw at or after frame") == 0,
+          "the test hook is set although pica_stop_frame was not passed");
     char path[1400], want[300];
     const int logs = end_logs(path, sizeof path);
 #ifdef OOT3D_PLAYER_MODE
