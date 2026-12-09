@@ -93,3 +93,10 @@ qemu_*.core
 # leftovers of the retired overnight loop (round 110); 012-differential-first holds uncommitted work
 .night/
 .night-worktrees/
+
+# --- design tooling: local runtime state ---
+.impeccable/review/
+.impeccable/mocks/
+.impeccable/questions/
+.impeccable/hook.cache.json
+.impeccable/config.local.json

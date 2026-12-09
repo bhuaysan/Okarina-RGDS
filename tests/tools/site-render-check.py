@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Checks tools/site-render.py: a good release fills every mark of site/index.html, and a release
+that would leave a sample value or carries a bad fact stops the render (exit 1, no page written).
+
+    python3 tests/tools/site-render-check.py <work-dir>
+"""
+import json, re, subprocess, sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+work = Path(sys.argv[1]); work.mkdir(parents=True, exist_ok=True)
+fail = 0
+
+GOOD = {"repo": "someone/okarina-rgds", "file": "okarina-rgds-builder.apk", "size": 11534336,
+        "sha256": "ab" * 32,
+        "releases": [{"tag": "v0.2.0", "date": "2026-12-20", "prerelease": True, "notes": ["Second <one>."]},
+                     {"tag": "v0.1.0", "date": "2026-12-10", "prerelease": True, "notes": ["First."]}]}
+
+
+def run(rel, out):
+    p = work / "rel.json"; p.write_text(json.dumps(rel))
+    return subprocess.run([sys.executable, str(ROOT / "tools/site-render.py"), "--release", str(p), "--out", str(out)],
+                          capture_output=True, text=True)
+
+
+def check(ok, label):
+    global fail
+    print(("ok:   " if ok else "FAIL: ") + label)
+    fail |= not ok
+
+
+out = work / "good"
+r = run(GOOD, out)
+page = (out / "index.html").read_text() if r.returncode == 0 else ""
+check(r.returncode == 0, "site-render: a good release renders")
+check("OWNER/REPO" not in page and "Sample entry" not in page and "0" * 64 not in page,
+      "site-render: no sample value is left in the page")
+check('href="https://github.com/someone/okarina-rgds/releases/latest/download/okarina-rgds-builder.apk"' in page,
+      "site-render: the download points at the latest release's asset")
+check('data-release="version">v0.2.0<' in page and 'data-release="size">11 MB<' in page
+      and f'data-release="sha256">{"ab" * 32}<' in page, "site-render: version, size and hash come from the release")
+check(page.count('class="release"') == 2 and "Second &lt;one&gt;." in page and "20 December 2026" in page,
+      "site-render: the changelog lists both releases, newest first, notes escaped")
+check((out / "style.css").exists() and (out / "fonts").is_dir(), "site-render: the stylesheet and fonts are copied")
+
+bad_cases = {
+    "a short hash": {**GOOD, "sha256": "ab"},
+    "no releases": {**GOOD, "releases": []},
+    "a tag that is not vX.Y.Z": {**GOOD, "releases": [{"tag": "latest", "date": "2026-12-10", "notes": []}]},
+    "a repo that is not owner/name": {**GOOD, "repo": "javascript:alert(1)"},
+    "a file that is not an .apk": {**GOOD, "file": "game.cci"},
+}
+for label, rel in bad_cases.items():
+    o = work / re.sub(r"\W+", "-", label)
+    r = run(rel, o)
+    check(r.returncode == 1 and not o.exists(), f"site-render: {label} stops the render, nothing written")
+
+sys.exit(1 if fail else 0)

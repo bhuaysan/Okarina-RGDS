@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Okarina RGDS: download the builder</title>
+<meta name="description" content="Okarina RGDS runs your own copy of The Legend of Zelda: Ocarina of Time 3D natively on the Anbernic RG DS. No emulator; the builder makes the game from your own decrypted dump and contains no game data.">
+<meta name="color-scheme" content="dark">
+<link rel="preload" href="fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script src="site.js" defer></script>
+</head>
+<body>
+<!-- Values marked data-release are filled in from the GitHub release by tools/site-render.py;
+     the ones written here are samples for previewing the page and never ship. -->
+<a class="skip" href="#main">Skip to the download</a>
+
+<header class="top">
+  <a class="mark" href="#main" aria-label="Okarina RGDS, top of page">Okarina</a>
+  <nav aria-label="Sections">
+    <a href="#main" aria-current="true">Download</a>
+    <a href="#install">Install</a>
+    <a href="#faq">FAQ</a>
+    <a href="#source">Source</a>
+  </nav>
+</header>
+
+<main id="main">
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="hero-copy">
+      <p class="logo" aria-label="Okarina RGDS"><span class="logo-word" aria-hidden="true">Okarina</span><span class="logo-line" aria-hidden="true"><span class="logo-tag">RGDS</span></span></p>
+      <h1 id="hero-title">No emulator. The game's own code, on the RG&nbsp;DS.</h1>
+      <p class="lede">Okarina runs your own copy of <cite>The Legend of Zelda: Ocarina of Time&nbsp;3D</cite> natively on the Anbernic RG DS. The builder makes the game from your dump and installs it as its own app.</p>
+
+      <div class="get">
+        <a class="download" data-release-href="download" href="https://github.com/OWNER/REPO/releases/latest/download/okarina-rgds-builder.apk">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19.5h14"/></svg>
+          <span class="download-text">
+            <span class="download-title">Download the builder</span>
+            <span class="download-meta"><span data-release="version">v0.1.0</span> <span data-release="channel">pre-release</span> · <span data-release="size">11 MB</span> · Android APK</span>
+          </span>
+        </a>
+        <a class="quiet-link" data-release-href="notes" href="https://github.com/OWNER/REPO/releases/latest">Release notes</a>
+      </div>
+
+      <p class="legal"><strong>Needs your own dump.</strong> Contains no game data. <a href="#faq-legal">Is this legal?</a></p>
+    </div>
+
+  </section>
+
+  <section class="block" id="need" aria-labelledby="need-title">
+    <header class="block-head">
+      <h2 id="need-title">What you need</h2>
+      <p>Four things. If one is missing, the builder tells you which.</p>
+    </header>
+    <dl class="needs">
+      <div><dt>An Anbernic RG DS</dt><dd>The builder and the game are made for this device and its two screens. Other Android devices are not supported.</dd></div>
+      <div><dt>Your own decrypted dump</dt><dd>A <code>.cci</code> of the US release, revision 1, made from your own cartridge. Encrypted dumps are refused. Other regions and file types come later.</dd></div>
+      <div><dt>About 1.5 GB of free storage</dt><dd>While it builds. The finished game takes about 500 MB.</dd></div>
+      <div><dt>Permission to install apps</dt><dd>Android asks once to let the builder install the game. Allow it for the builder only.</dd></div>
+    </dl>
+  </section>
+
+  <section class="block" id="install" aria-labelledby="install-title">
+    <header class="block-head">
+      <h2 id="install-title">Install</h2>
+      <p>On the RG DS itself. No computer needed.</p>
+    </header>
+    <ol class="steps">
+      <li><h3>Install the builder</h3><p>Open the downloaded APK on the RG DS and confirm. If Android asks, allow your browser or file manager to install apps.</p></li>
+      <li><h3>Put your dump on the device</h3><p>Copy your <code>.cci</code> anywhere on the RG DS's storage or SD card.</p></li>
+      <li><h3>Build</h3><p>Open the builder, pick the dump and your settings, and press Build. The builder checks the dump first and says plainly if it cannot use it.</p></li>
+      <li><h3>Install and play</h3><p>Confirm the install. The game appears as its own app. You can remove the builder afterwards; the game keeps working.</p></li>
+    </ol>
+    <p class="aside"><strong>Changing settings later:</strong> build again with the new settings. It installs as an update and your saves stay.</p>
+  </section>
+
+  <section class="block" id="faq" aria-labelledby="faq-title">
+    <header class="block-head">
+      <h2 id="faq-title">Questions</h2>
+      <p>What people ask before they install.</p>
+    </header>
+    <div class="faq">
+      <details id="faq-legal">
+        <summary><span>Is this legal?</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6l4.5 4.5L12.5 6"/></svg></summary>
+        <p>Okarina RGDS is free, open-source software under the GPL-3.0-or-later. It contains no game data: no files from the cartridge, no system files, nothing taken from them, nothing from Nintendo. It is not affiliated with or endorsed by Nintendo. To play, you need your own copy of the game, dumped from your own cartridge. Downloading the game instead of dumping your own is piracy, and this project does not support it: nobody here shares or links to game files.</p>
+      </details>
+      <details>
+        <summary><span>What does "natively" mean?</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6l4.5 4.5L12.5 6"/></svg></summary>
+        <p>The game's own code runs directly on the RG DS's processor instead of inside an emulator. What the 3DS's graphics chip would draw is translated to the device's OpenGL ES.</p>
+      </details>
+      <details>
+        <summary><span>Which dumps work?</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6l4.5 4.5L12.5 6"/></svg></summary>
+        <p>Today only the US release, revision 1, as a decrypted <code>.cci</code>. The builder checks the dump before it builds and names what is wrong if it cannot use it.</p>
+      </details>
+      <details>
+        <summary><span>Do my saves survive an update or a reinstall?</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6l4.5 4.5L12.5 6"/></svg></summary>
+        <p>Yes. Saves live in the device's shared storage, not inside the app, so a new build, an update or a reinstall keeps them.</p>
+      </details>
+      <details>
+        <summary><span>Why only the RG DS?</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6l4.5 4.5L12.5 6"/></svg></summary>
+        <p>The game uses two screens. The RG DS has two, and the layout, controls and speed are tuned for it.</p>
+      </details>
+      <details>
+        <summary><span>Something looks or plays wrong.</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6l4.5 4.5L12.5 6"/></svg></summary>
+        <p>This is a pre-release. Open an issue on GitHub with what you did and where in the game it happened.</p>
+      </details>
+    </div>
+  </section>
+
+  <section class="block" id="changes" aria-labelledby="changes-title">
+    <header class="block-head">
+      <h2 id="changes-title">Changes</h2>
+      <p><a data-release-href="all" href="https://github.com/OWNER/REPO/releases">Every release on GitHub</a></p>
+    </header>
+    <ol class="releases" data-release-list>
+      <li class="release">
+        <h3><span>v0.1.0</span> <time datetime="2026-12-09">9 December 2026</time></h3>
+        <ul><li>Sample entry: this list is filled from the release notes when the page is built.</li></ul>
+      </li>
+    </ol>
+  </section>
+
+  <section class="block" id="source" aria-labelledby="source-title">
+    <header class="block-head">
+      <h2 id="source-title">Source and checksum</h2>
+      <p>Everything that ships is built from the public repository.</p>
+    </header>
+    <div class="source">
+      <p>The project is written clean-room. Its code comes from public documentation and observed behaviour; no code is taken from emulators or decompilations. The repository's history records how each part was written.</p>
+      <div class="check">
+        <span class="check-label">SHA-256 of <span data-release="file">okarina-rgds-builder.apk</span></span>
+        <code class="hash" data-release="sha256">0000000000000000000000000000000000000000000000000000000000000000</code>
+        <button type="button" class="copy" data-copy=".hash">Copy</button>
+      </div>
+      <p class="links"><a data-release-href="repo" href="https://github.com/OWNER/REPO">Source on GitHub</a> <a data-release-href="license" href="https://github.com/OWNER/REPO/blob/main/LICENSE">GPL-3.0-or-later licence</a></p>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <p><span class="mark-small">Okarina RGDS</span> is not affiliated with or endorsed by Nintendo. It contains no game data. <cite>The Legend of Zelda</cite> and <cite>Ocarina of Time</cite> are trademarks of Nintendo.</p>
+  <p class="foot-links"><a data-release-href="repo" href="https://github.com/OWNER/REPO">Source on GitHub</a> <a href="#source">SHA-256</a></p>
+</footer>
+</body>
+</html>
