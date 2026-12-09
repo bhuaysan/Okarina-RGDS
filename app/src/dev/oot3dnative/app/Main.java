@@ -89,6 +89,9 @@
 //            are the player's). With a script the guest takes no input from the app.
 //   fault    a start-up failure to force on the device (round 105): session (no replay
 //            session) or spawn (posix_spawn fails); the run ends by name (default: none)
+//   language ROADMAP item 145: the guest's --language, the language the game is asked for when
+//            it has it (runtime/guest/title.h), e.g. de (default: the system's,
+//            Locale.getDefault().getLanguage())
 //   state    ROADMAP item 131 (D43): the run starts from the savestate states/<state> (L3+R3
 //            saves into states/quick; docs/savestate.md, "In the app"), with the save as it is
 //            in `save` (default: none, the run starts from the beginning). A packaged game with
@@ -201,7 +204,8 @@ public final class Main extends Activity {
                                      int place, int lever, int nativeRes, String state,
                                      int gyro, int gyroSens, int gyroInvert,
                                      String apkRomfs, String sourceDir, String sharedSave,
-                                     String gameRomfs, int stopFrame, int picaStopFrame);
+                                     String gameRomfs, String language, int stopFrame,
+                                     int picaStopFrame);
     // ROADMAP item 144 (app/jni/import.cpp): the import into files/game/, blocking (run on a
     // thread of its own); "<kind>\n<romfs size>\n<detail>" (GameImport.parse). importStop(id)
     // stops import `id` and any earlier one; the progress is the running import's bytes hashed.
@@ -1165,6 +1169,7 @@ public final class Main extends Activity {
               cfg.get("lever"), cfg.get("native"), text(i, "state", ""),
               cfg.get("gyro"), cfg.get("gyrosens"), cfg.get("gyroinvert"), apkRomfs,
               getApplicationInfo().sourceDir, sharedSave, gameRomfs,
+              text(i, "language", Locale.getDefault().getLanguage()),
               i.getIntExtra("stop_frame", 0), i.getIntExtra("pica_stop_frame", 0));
         poll.postDelayed(check, 1000);
     }

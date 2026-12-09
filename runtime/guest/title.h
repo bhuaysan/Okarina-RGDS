@@ -37,7 +37,11 @@ struct Title {
 const Title* title_by_hash(uint64_t hash);
 // The row --title names ("usa", "eur", "jpn"), or nullptr.
 const Title* title_by_option(const char* option);
-// The language block's byte for Android's language `code` (nullptr: none given) in `title`.
+// The language block's byte for Android's language `code` (nullptr: none given) in `title`: the
+// row's value for a language the game offers, else language_default (English; JPN: 0).
 uint8_t title_language(const Title& title, const char* code);
+// Whether `code` looks like a language as Android's Locale.getLanguage() gives it: 2 to 8
+// letters a-z (ISO 639; BCP 47's language subtag is at most 8).
+bool title_language_ok(const char* code);
 
 #endif  // RUNTIME_GUEST_TITLE_H

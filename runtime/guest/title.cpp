@@ -55,3 +55,10 @@ uint8_t title_language(const Title& title, const char* code) {
     if (strcmp(title.languages[i].code, code) == 0) return title.languages[i].value;
   return title.language_default;
 }
+
+bool title_language_ok(const char* code) {
+  size_t n = 0;
+  for (; code[n] != '\0'; ++n)
+    if (code[n] < 'a' || code[n] > 'z' || n == 8) return false;
+  return n >= 2;
+}

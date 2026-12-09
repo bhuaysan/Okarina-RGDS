@@ -165,6 +165,7 @@ int main(int argc, char** argv) {
     }
     if (strcmp(argv[i], "--romfs") == 0) fprintf(stderr, "fake guest: romfs %s\n", argv[i + 1]);
     if (strcmp(argv[i], "--lever") == 0) fprintf(stderr, "fake guest: lever %s\n", argv[i + 1]);
+    if (strcmp(argv[i], "--language") == 0) fprintf(stderr, "fake guest: language %s\n", argv[i + 1]);
     if (strcmp(argv[i], "--stop-at-frame") == 0) fprintf(stderr, "fake guest: stop-at-frame %s\n", argv[i + 1]);
     if (strcmp(argv[i], "--boundary") == 0) path = argv[i + 1];
     if (strcmp(argv[i], "--frames") == 0) frames = uint32_t(strtoul(argv[i + 1], nullptr, 10));

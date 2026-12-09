@@ -47,7 +47,10 @@
 // gets none of them: a lever that patches is refused, and its first region or language request to
 // cfg:u stops naming the image's hash. --title usa|eur|jpn names the row for an image without
 // one (the synthetic programs that carry a title's patch sites or ask cfg:u); an image with a
-// row is refused with another row's name.
+// row is refused with another row's name. --language <code> is the player's language as Android
+// names it (the app passes Locale.getLanguage()); cfg:u's language block answers the row's value
+// for it when the game offers it, else the row's default (English; JPN's 0). Without it: the
+// default.
 // Every line this process prints about itself starts with "guest: "; the exit code says how
 // the run ended:
 //   0  the program called ExitProcess
@@ -296,6 +299,7 @@ int main(int argc, char** argv) {
   bool state_saves = false;
   const char* record_path = nullptr;
   const char* title_option = nullptr;
+  const char* language = nullptr;
   // Options after the image, each with its value (--state-save-at: two), at most once each.
   bool usage = argc < 2;
   for (int i = 2, step = 2; !usage && i < argc; i += step) {
@@ -380,6 +384,12 @@ int main(int argc, char** argv) {
         fprintf(stderr, "guest: FAIL svc-trace: cannot create the file\n");
         return 2;
       }
+    } else if (strcmp(argv[i], "--language") == 0 && language == nullptr) {
+      language = argv[i + 1];
+      if (!title_language_ok(language)) {
+        fprintf(stderr, "guest: FAIL language: %s is not a language code (2 to 8 letters a-z)\n", language);
+        return 2;
+      }
     } else if (strcmp(argv[i], "--title") == 0 && title_option == nullptr) {
       title_option = argv[i + 1];   // checked once the image's hash is known
     } else if (strcmp(argv[i], "--boundary") == 0 && boundary == nullptr) {
@@ -420,7 +430,7 @@ int main(int argc, char** argv) {
                     "[--boundary <file>] [--measure <n>] [--audio-out <file.wav>] [--svc-trace <file>] "
                     "[--record-input <file>] [--gx-hash <n>] [--lever <mask>] "
                     "[--state-save-at <frame> <dir>] [--state-load <dir>] [--state-saves live|copy] "
-                    "[--title usa|eur|jpn]\n");
+                    "[--title usa|eur|jpn] [--language <code>]\n");
     return 2;
   }
   Image image;
@@ -446,7 +456,7 @@ int main(int argc, char** argv) {
     }
     title = named;
   }
-  if (title != nullptr) cfg_title_set(true, image_hash, title->cfg_region, title_language(*title, nullptr));
+  if (title != nullptr) cfg_title_set(true, image_hash, title->cfg_region, title_language(*title, language));
   else cfg_title_set(false, image_hash, 0, 0);
   PatchStats st;
   if (!apply_patches(image, &st, &why)) {

@@ -202,10 +202,10 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
        [ "$(grep -a '^guest: FAIL' "$FIX/guest-poll-other.txt")" != "guest: FAIL patch: poll yield: the movie thread's branch is not this image's (USA Rev 1's code.elf only)" ]; then
       echo "FAIL: t_poll_yield-eur.elf as usa (exit $g17)"; tail -n 1 "$FIX/guest-poll-other.txt"; tt_ok=0; fail=1
     fi
-    for row in "usa:1:1" "eur:2:1" "jpn:0:0" "::"; do
-      t=${row%%:*} rest=${row#*:}; region=${rest%%:*} language=${rest#*:}
+    for row in "usa::1:1" "eur::2:1" "jpn::0:0" ":::" "usa:fr:1:2" "usa:es:1:5" "usa:de:1:1" "eur:fr:2:2" "eur:de:2:3" "eur:it:2:4" "eur:es:2:5" "eur:nl:2:1" "jpn:fr:0:0" "usa:en:1:1"; do
+      t=${row%%:*} rest=${row#*:}; lang=${rest%%:*} rest=${rest#*:}; region=${rest%%:*} language=${rest#*:}
       set +e
-      sh tools/run-guest.sh "$FIX/guest/t_cfg_title.elf" 30 "$FIX/guest/guest" ${t:+--title "$t"} --romfs "$ROMFS" --save-dir "$(mktemp -d)" >"$FIX/guest-cfg-title.txt" 2>&1; g18=$?
+      sh tools/run-guest.sh "$FIX/guest/t_cfg_title.elf" 30 "$FIX/guest/guest" ${t:+--title "$t"} ${lang:+--language "$lang"} --romfs "$ROMFS" --save-dir "$(mktemp -d)" >"$FIX/guest-cfg-title.txt" 2>&1; g18=$?
       set -e
       if [ -n "$t" ]; then
         [ "$g18" -eq 0 ] && grep -aqx 'debug: PASS cfg_title' "$FIX/guest-cfg-title.txt" &&
@@ -224,8 +224,24 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
        [ "$g20" -ne 2 ] || ! grep -q '^usage: guest <code.elf>' "$FIX/guest-title-two.txt"; then
       echo "FAIL: guest --title aus / twice (exit $g19, $g20)"; tail -n 1 "$FIX/guest-title-bad.txt" "$FIX/guest-title-two.txt"; tt_ok=0; fail=1
     fi
+    for bad in EN e "" fr-FR abcdefghi; do
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --language "$bad" >"$FIX/guest-language-bad.txt" 2>&1; g21=$?
+      set -e
+      if [ "$g21" -ne 2 ] || grep -q '^guest: enter' "$FIX/guest-language-bad.txt" ||
+         [ "$(grep -a '^guest: FAIL' "$FIX/guest-language-bad.txt")" != "guest: FAIL language: $bad is not a language code (2 to 8 letters a-z)" ]; then
+        echo "FAIL: guest --language '$bad' (exit $g21)"; tail -n 1 "$FIX/guest-language-bad.txt"; tt_ok=0; fail=1
+      fi
+    done
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --language abcdefgh >"$FIX/guest-language-8.txt" 2>&1; g22=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --language en --language en >"$FIX/guest-language-two.txt" 2>&1; g23=$?
+    set -e
+    if [ "$g22" -ne 0 ] || [ "$g23" -ne 2 ] || ! grep -q '^usage: guest <code.elf>' "$FIX/guest-language-two.txt"; then
+      echo "FAIL: guest --language abcdefgh / twice (exit $g22, $g23)"; tt_ok=0; fail=1
+    fi
     [ "$tt_ok" -eq 1 ] &&
-      echo "ok:   the title rows: the poll yield at the EUR and JPN rows' sites (USA's refused there), cfg:u's region and language per row (1/1, 2/1, 0/0), an image without a row stopped at its region request by hash, an unknown or second --title refused"
+      echo "ok:   the title rows: the poll yield at the EUR and JPN rows' sites (USA's refused there), cfg:u's region and language per row (1/1, 2/1, 0/0) and per --language (USA en/fr/es, EUR en/fr/de/it/es, others English, JPN 0), an image without a row stopped at its region request by hash, an unknown or second --title, a malformed or second --language refused"
     # --input-script (ledger A81): a file that cannot be read, a malformed line (frame 0, a
     # frame that does not rise, an unknown, repeated or missing button, no space) and a script
     # without a line are refused before the game starts; a second one prints the usage line.

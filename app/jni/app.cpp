@@ -108,6 +108,9 @@ struct Options {
   // (game_romfs.h); its image is then <files>/game/code.elf. "" = none. Never with image, romfs
   // or apk_romfs.
   char game_romfs[1300];
+  // ROADMAP item 145: the player's Android language (Main.java, Locale.getLanguage()), passed as
+  // the guest's --language when it is 2 to 8 letters a-z (runtime/guest/title.h); else not passed.
+  char language[16];
   // ROADMAP item 140: a packaged game's save directory in shared storage, a path Main.java made
   // (shared_save.h); "" = <files>/<save> as before. Only with apk_romfs or game_romfs.
   char shared_save[1024];
@@ -2301,7 +2304,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   posix_spawn_file_actions_adddup2(&actions, 1, 2);
   char* argv[] = {guest, image, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
                   nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-                  nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+                  nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
   int argc = 2;
   // The guest's --frames takes 1 to 999999999 and, without it, runs until it is ended
   // (runtime/guest/main.cpp): a player's run (Main.java gives 0 for a packaged game) has no frame
@@ -2334,6 +2337,17 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   if (g_opt.profile != 0) {  // round 089: the guest's stages, every 100 frames, into guest.log
     argv[argc++] = const_cast<char*>("--measure");
     argv[argc++] = const_cast<char*>("100");
+  }
+  // ROADMAP item 145: the player's language, which the guest's cfg:u answers when the game has it
+  // (runtime/guest/title.h). Passed only as the guest accepts it (2 to 8 letters a-z, as
+  // Locale.getLanguage() gives); anything else is named here and left out: the game's default.
+  bool language_ok = strlen(g_opt.language) >= 2 && strlen(g_opt.language) <= 8;
+  for (const char* p = g_opt.language; *p != '\0'; ++p) language_ok = language_ok && *p >= 'a' && *p <= 'z';
+  if (language_ok) {
+    argv[argc++] = const_cast<char*>("--language");
+    argv[argc++] = g_opt.language;
+  } else if (g_opt.language[0] != '\0') {
+    LOG("guest: language '%s' is not 2 to 8 letters a-z: not passed (the game's default)", g_opt.language);
   }
   if (has_romfs) {  // without a container: the synthetic program's run
     argv[argc++] = const_cast<char*>("--romfs");
@@ -3305,7 +3319,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
     jstring fault,
     jint quiet_ms, jint skip, jint counter_on, jint place, jint lever, jint native_res,
     jstring state, jint gyro, jint gyro_sens, jint gyro_invert, jstring apk_romfs,
-    jstring source_dir, jstring shared_save, jstring game_romfs, jint stop_frame,
+    jstring source_dir, jstring shared_save, jstring game_romfs, jstring language, jint stop_frame,
     jint pica_stop_frame) {
   if (g_run_id != 0) {
     LOG("start: run %llu is still held by an activity that has not ended: it is ended first",
@@ -3319,15 +3333,16 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
   g_window[1] = ANativeWindow_fromSurface(env, bottom);
   // A string longer than its buffer is refused, not cut (a cut name could name another file).
   const jstring from[] = {files, libs, image, romfs, save, input, fault, state, apk_romfs,
-                          source_dir, shared_save, game_romfs};
+                          source_dir, shared_save, game_romfs, language};
   char* const to[] = {g_opt.files, g_opt.libs, g_opt.image, g_opt.romfs, g_opt.save, g_opt.input,
                       g_opt.fault, g_opt.state, g_opt.apk_romfs, g_opt.source, g_opt.shared_save,
-                      g_opt.game_romfs};
+                      g_opt.game_romfs, g_opt.language};
   const size_t size[] = {sizeof g_opt.files, sizeof g_opt.libs, sizeof g_opt.image,
                          sizeof g_opt.romfs, sizeof g_opt.save, sizeof g_opt.input,
                          sizeof g_opt.fault, sizeof g_opt.state, sizeof g_opt.apk_romfs,
-                         sizeof g_opt.source, sizeof g_opt.shared_save, sizeof g_opt.game_romfs};
-  for (int i = 0; i < 12; ++i) {
+                         sizeof g_opt.source, sizeof g_opt.shared_save, sizeof g_opt.game_romfs,
+                         sizeof g_opt.language};
+  for (int i = 0; i < 13; ++i) {
     const char* s = env->GetStringUTFChars(from[i], nullptr);
     if (size_t(snprintf(to[i], size[i], "%s", s)) >= size[i]) {
       LOG("FAIL an extra or a directory name is longer than %zu bytes: %s", size[i] - 1, s);

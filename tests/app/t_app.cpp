@@ -236,6 +236,7 @@
 //                 exit and quiet leave one too, normal and end-text's ok run none
 //   end-log-text  item 126: the end log in the player's line, whole or by its name, never cut
 //   stop-frame    item 126: --ei stop_frame 7 is the guest's --stop-at-frame 7; 0 and -1 nothing
+//   language      item 145: --es language de is the guest's --language de; empty, DE, 9 letters not
 //   left-out, pica-stop-frame  item 158: draws that stop (fake::draw_stop_at; --ei
 //                 pica_stop_frame 4): in build/app/t_app_player (OOT3D_PLAYER_MODE) left out,
 //                 told once per kind (logcat, a log, a note), END ok; in t_app the run's end
@@ -285,7 +286,7 @@ extern "C" jlong Java_dev_oot3dnative_app_Main_start(
     jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms, jint skip,
     jint counter, jint place, jint lever, jint native_res, jstring state, jint gyro,
     jint gyro_sens, jint gyro_invert, jstring apk_romfs, jstring source_dir, jstring shared_save,
-    jstring game_romfs, jint stop_frame, jint pica_stop_frame);
+    jstring game_romfs, jstring language, jint stop_frame, jint pica_stop_frame);
 extern "C" jstring Java_dev_oot3dnative_app_Main_importGame(JNIEnv*, jclass, jstring, jstring, jlong);
 extern "C" jlong Java_dev_oot3dnative_app_Main_importDone(JNIEnv*, jclass);
 extern "C" jlong Java_dev_oot3dnative_app_Main_importTotal(JNIEnv*, jclass);
@@ -361,6 +362,7 @@ struct Args {
   const char* source_dir = "";               // item 138: the app's own sourceDir
   const char* shared_save = "";              // item 140: Main.java's shared save folder
   const char* game_romfs = "";               // item 144: Main.java's imported RomFS spec
+  const char* language = "";                 // item 145: Main.java's Android language (--es language)
   int stop_frame = 0;                        // item 126: --ei stop_frame
   int pica_stop_frame = 0;                   // item 158: --ei pica_stop_frame
 };
@@ -376,7 +378,7 @@ jlong start(const Args& a) {
       reinterpret_cast<jobject>(&g_surface[1]), 2, 0, js(g_files), js(g_libs), a.frames, a.interval, a.warmup, a.measure,
       100, a.depthcheck, a.profile, a.audio, 8, js(a.image), js(a.romfs), js("save"), js(a.input), js(a.fault),
       a.quiet, a.skip, a.counter, a.place, a.lever, a.native, js(a.state), a.gyro, a.gyrosens,
-      a.gyroinvert, js(a.apk_romfs), js(a.source_dir), js(a.shared_save), js(a.game_romfs),
+      a.gyroinvert, js(a.apk_romfs), js(a.source_dir), js(a.shared_save), js(a.game_romfs), js(a.language),
       a.stop_frame, a.pica_stop_frame);
   return g_run;
 }
@@ -2674,6 +2676,27 @@ int main(int argc, char** argv) {
       else
         check(strstr(text, "fake guest: stop-at-frame") == nullptr && !named,
               "--ei stop_frame 0 or -1 passed --stop-at-frame on");
+    }
+  } else if (strcmp(g_case, "language") == 0) {
+    // ROADMAP item 145: Main.java's language (Locale.getLanguage() or --es language) reaches the
+    // guest as --language when it is 2 to 8 letters a-z; anything else is named and left out.
+    char log[1300];
+    snprintf(log, sizeof log, "%s/guest.log", g_files);
+    const char* given[4] = {"de", "", "DE", "abcdefghi"};
+    for (int i = 0; i < 4; ++i) {
+      const int from = fake::log_count();
+      Args a;
+      a.language = given[i];
+      start(a);
+      check(fake::log_wait("END ok", 5000, from) != nullptr, "the run did not end ok");
+      stop();
+      const char* text = slurp(log);
+      const bool named = fake::log_wait("guest: language '", 0, from) != nullptr;   // a prefix
+      if (i == 0)
+        check(strstr(text, "fake guest: language de\n") != nullptr && !named, "--es language de is not the guest's --language de");
+      else
+        check(strstr(text, "fake guest: language") == nullptr && named == (i >= 2),
+              "an empty or malformed language was passed on, or a malformed one not named");
     }
   } else if (strcmp(g_case, "left-out") == 0 || strcmp(g_case, "pica-stop-frame") == 0) {
     // ROADMAP item 158 (D59). left-out: draws stop in frames 3 (kind 1), 5 (kind 1 again) and 6
