@@ -171,10 +171,10 @@ bool binary_dir_set();
 // linked as get() does on a miss (separable, binary retrievable) and saved under the key get()
 // looks it up by (the stage's name, the 64-bit FNV-1a of `source`, the driver's strings), then
 // deleted: a later get() of a draw with that source loads it instead of linking. kCached when
-// that file is there already (nothing compiled: its contents are judged by get()'s load, which
-// links again a binary the driver refuses), kLinked when it was linked and its file is there
-// now, kFailed when it does not compile or link, or its binary cannot be saved. Needs the binary
-// directory set and a current GLES 3.1 context. Callers on several threads at once, each with
+// that file is there already and loads as a whole program (nothing compiled; a file cut short,
+// empty or refused by the driver is linked and saved again), kLinked when it was linked and its
+// file is there now, kFailed when it does not compile or link, or its binary cannot be saved.
+// Needs the binary directory set and a current GLES 3.1 context. Callers on several threads at once, each with
 // its own context, must pass distinct sources (each file is written through its own .part).
 enum class Prelinked : uint8_t { kCached, kLinked, kFailed };
 Prelinked prelink(bool vertex, const char* source);
@@ -198,9 +198,10 @@ void set_pair_queue(PairQueue queue);
 // The pair of `vertex` and `fragment` (GLSL) compiled, linked into one program as Cache::get
 // links a pair (not separable, binary retrievable), saved under `key` (the key the queue was
 // given) and deleted; then every Cache sees the change and a get() of an entry still pending
-// loads it. kCached when the file is there already, kLinked when it was linked and saved,
-// kFailed otherwise (the entry then keeps its separable pipeline). Needs the binary directory
-// and a current GLES 3 context, of any share group; one call per key at a time.
+// loads it. kCached when the file is there already and loads as a whole program (one that does
+// not is linked and saved again), kLinked when it was linked and saved, kFailed otherwise (the
+// entry then keeps its separable pipeline). Needs the binary directory and a current GLES 3
+// context, of any share group; one call per key at a time.
 Prelinked prelink_pair(uint64_t key, const char* vertex, const char* fragment);
 // And the fog's (card 076), on a program made with Combiner::fog: pica_fog_colour (Z flip in w),
 // pica_fog_lut, the table's 128 entries two to a vec4.
