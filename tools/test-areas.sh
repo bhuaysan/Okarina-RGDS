@@ -46,6 +46,7 @@ while IFS= read -r p || [ -n "$p" ]; do
     tools/loop/*) add tools ;;  # tests/tools/loop-check.py runs the loop against a fake claude
     tools/scene-sweep.py) add tools ;;  # tests/tools/scene-sweep-check.py, synthetic inputs
     tools/room-state.py) add tools ;;  # tests/tools/room-state-check.py, synthetic inputs
+    tools/region-match.py) add tools ;;  # tests/tools/region-match-check.py, synthetic ELFs
     tools/material-sweep.py|tools/material-judge.cpp) add tools ;;  # tests/tools/material-sweep-check.py
     tools/ctxb-decode.cpp|tools/extract-ui-assets.py) add tools ;;  # tests/tools/ctxb-decode-check.py
     docs/input/*) add guest app ;;
