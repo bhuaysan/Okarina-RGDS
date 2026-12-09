@@ -43,7 +43,7 @@ T = {
         "rom": "ROM", "settings": "Settings", "save_to": "Save to",
         "choose_rom": "Choose ROM…", "or_drop": "or drop a .cci / .3ds file here",
         "change": "Change", "checking_rom": "Checking…",
-        "rom_ok": "CTR-P-AQEE · Rev 1 · decrypted", "rom_refused": "Refused",
+        "rom_ok": "Rev 1 · decrypted", "rom_refused": "Refused",
         "resolution": "Resolution",
         "resolution_help": "2x is the sharpest, Panel fits the screens, 3DS is the fastest.",
         "aspect": "4:3 aspect ratio", "aspect_help": "Fills the top screen, no black bars.",
@@ -53,8 +53,8 @@ T = {
         "counter": "Frame counter",
         "counter_help": "Show the frame counter from the start. R3 toggles it.",
         "empty_title": "Choose your ROM",
-        "empty_body": "A decrypted .cci or .3ds of Ocarina of Time 3D (USA, Rev 1), dumped from "
-                      "your own game card.",
+        "empty_body": "A decrypted .cci or .3ds of Ocarina of Time 3D (US, Europe or Japan), dumped "
+                      "from your own game card. A .cia or .cxi is not accepted.",
         "checking_title": "Checking your ROM",
         "checking_body": "This reads the whole file once and takes a few seconds.",
         "ready_title": "Ready", "ready_body": "Your ROM passed every check.",
@@ -100,12 +100,12 @@ T = {
         "pems": "Key file (*.pem)",
         "refuse": {
             "not_card": ("This is not a 3DS card image.",
-                         "Choose a decrypted .cci or .3ds. A .cia is not accepted."),
+                         "Choose a decrypted .cci or .3ds. A .cia or .cxi is not accepted."),
             "cut_short": ("The file is incomplete.",
                           "It ends too early. Copy it again, or dump your card again."),
             "no_game": ("The card image holds no game.", "Dump your card again."),
             "foreign": ("This is another game.",
-                        "Only Ocarina of Time 3D (USA, Rev 1) is supported."),
+                        "Only Ocarina of Time 3D from the US, Europe or Japan is supported."),
             "revision": ("This is another revision of the game.",
                          "Only Rev 1 is supported. Its card says Rev 1 or v1.1."),
             "encrypted": ("It is encrypted.",
@@ -130,7 +130,7 @@ T = {
         "rom": "ROM", "settings": "Einstellungen", "save_to": "Speichern unter",
         "choose_rom": "ROM wählen…", "or_drop": "oder eine .cci / .3ds hierher ziehen",
         "change": "Ändern", "checking_rom": "Wird geprüft…",
-        "rom_ok": "CTR-P-AQEE · Rev 1 · entschlüsselt", "rom_refused": "Abgelehnt",
+        "rom_ok": "Rev 1 · entschlüsselt", "rom_refused": "Abgelehnt",
         "resolution": "Auflösung",
         "resolution_help": "2x am schärfsten, Panel passend zum Bildschirm, 3DS am schnellsten.",
         "aspect": "Seitenverhältnis 4:3",
@@ -142,8 +142,8 @@ T = {
         "counter": "Bildzähler",
         "counter_help": "Den Bildzähler von Anfang an zeigen. R3 schaltet ihn um.",
         "empty_title": "Wähle dein ROM",
-        "empty_body": "Eine entschlüsselte .cci oder .3ds von Ocarina of Time 3D (USA, Rev 1), "
-                      "von deiner eigenen Spielkarte.",
+        "empty_body": "Eine entschlüsselte .cci oder .3ds von Ocarina of Time 3D (USA, Europa oder Japan), "
+                      "von deiner eigenen Spielkarte. Eine .cia oder .cxi wird nicht genommen.",
         "checking_title": "Dein ROM wird geprüft",
         "checking_body": "Die Datei wird einmal ganz gelesen, das dauert ein paar Sekunden.",
         "ready_title": "Bereit", "ready_body": "Dein ROM hat jede Prüfung bestanden.",
@@ -194,12 +194,12 @@ T = {
         "pems": "Schlüsseldatei (*.pem)",
         "refuse": {
             "not_card": ("Das ist kein 3DS-Kartenabbild.",
-                         "Wähle eine entschlüsselte .cci oder .3ds. Eine .cia geht nicht."),
+                         "Wähle eine entschlüsselte .cci oder .3ds. Eine .cia oder .cxi geht nicht."),
             "cut_short": ("Die Datei ist unvollständig.",
                           "Sie endet zu früh. Kopiere sie neu oder lies deine Karte neu aus."),
             "no_game": ("Das Kartenabbild enthält kein Spiel.", "Lies deine Karte neu aus."),
             "foreign": ("Das ist ein anderes Spiel.",
-                        "Nur Ocarina of Time 3D (USA, Rev 1) wird unterstützt."),
+                        "Nur Ocarina of Time 3D aus den USA, Europa oder Japan wird unterstützt."),
             "revision": ("Das ist eine andere Revision des Spiels.",
                          "Nur Rev 1 wird unterstützt. Auf der Karte steht Rev 1 oder v1.1."),
             "encrypted": ("Es ist verschlüsselt.",
@@ -898,7 +898,7 @@ class Window(QWidget):
             img = QImage.fromData(png)
             self.rom_icon = QPixmap.fromImage(img.scaled(40, 40, Qt.KeepAspectRatio,
                                                          Qt.SmoothTransformation))
-        self._console_line(f"{rom.PRODUCT_CODE}, Rev 1, decrypted, romtool verif: ok")
+        self._console_line("Rev 1, decrypted, romtool verif: ok")
         self.render()
 
     def _on_refused(self, job: int, kind: str, message: str) -> None:

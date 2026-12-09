@@ -20,10 +20,11 @@ final class GameImport {
     // files access reads it, no picker); the saves of item 140 live there too.
     static final String FOLDER = "OoT3D-Native";
 
-    // ASSUMPTION: the import needs about 500 MB in the app's storage (the RomFS is 469 812 208
-    // bytes, code.elf about 5 MB, on the USA Rev 1 card, the only one accepted); flips if the
-    // accepted card changes.
-    static final long NEED_BYTES = 500L * 1000 * 1000;
+    // ASSUMPTION: the import needs about 510 MB in the app's storage (the largest RomFS of the
+    // accepted cards is the EUR one, 0x1C57AFC0 = 475 508 672 bytes, docs/spikes/S38-regions.md;
+    // USA's is 469 812 208; code.elf about 5 MB; the same 25 MB margin as before); flips if an
+    // accepted card has a larger RomFS or the import's own files grow.
+    static final long NEED_BYTES = 510L * 1000 * 1000;
 
     // The ROM files among the folder's names: .cci or .3ds in any case, sorted by name.
     static List<String> roms(String[] names) {
@@ -67,9 +68,9 @@ final class GameImport {
         switch (kind) {
             case "not_card":
                 return de ? new String[] {"Das ist kein 3DS-Kartenabbild.",
-                        "Wähle eine entschlüsselte .cci oder .3ds. Eine .cia geht nicht."}
+                        "Wähle eine entschlüsselte .cci oder .3ds. Eine .cia oder .cxi geht nicht."}
                           : new String[] {"This is not a 3DS card image.",
-                        "Choose a decrypted .cci or .3ds. A .cia is not accepted."};
+                        "Choose a decrypted .cci or .3ds. A .cia or .cxi is not accepted."};
             case "cut_short":
                 return de ? new String[] {"Die Datei ist unvollständig.",
                         "Sie endet zu früh. Kopiere sie neu oder lies deine Karte neu aus."}
@@ -81,9 +82,9 @@ final class GameImport {
                           : new String[] {"The card image holds no game.", "Dump your card again."};
             case "foreign":
                 return de ? new String[] {"Das ist ein anderes Spiel.",
-                        "Nur Ocarina of Time 3D (USA, Rev 1) wird unterstützt."}
+                        "Nur Ocarina of Time 3D aus den USA, Europa oder Japan wird unterstützt."}
                           : new String[] {"This is another game.",
-                        "Only Ocarina of Time 3D (USA, Rev 1) is supported."};
+                        "Only Ocarina of Time 3D from the US, Europe or Japan is supported."};
             case "revision":
                 return de ? new String[] {"Das ist eine andere Revision des Spiels.",
                         "Nur Rev 1 wird unterstützt. Auf der Karte steht Rev 1 oder v1.1."}
@@ -138,10 +139,14 @@ final class GameImport {
             case "title": return de ? "Spiel importieren" : "Import the game";
             case "rejected": return de ? "Dieses ROM ist nicht nutzbar" : "This ROM can’t be used";
             case "none":
-                return de ? "Lege dein entschlüsseltes ROM (.cci oder .3ds) in den Ordner "
-                            + FOLDER + " auf diesem Gerät und tippe dann auf Erneut suchen."
-                          : "Put your decrypted ROM (.cci or .3ds) into the folder " + FOLDER
-                            + " on this device, then tap Search again.";
+                return de ? "Lege dein entschlüsseltes ROM von Ocarina of Time 3D (USA, Europa "
+                            + "oder Japan) als .cci oder .3ds in den Ordner " + FOLDER
+                            + " auf diesem Gerät und tippe dann auf Erneut suchen. Eine .cia oder "
+                            + ".cxi wird nicht genommen."
+                          : "Put your decrypted ROM of Ocarina of Time 3D (US, Europe or "
+                            + "Japan) as a .cci or .3ds into the folder " + FOLDER
+                            + " on this device, then tap Search again. A .cia or .cxi is not "
+                            + "taken.";
             case "choose":
                 return de ? "In " + FOLDER + " liegen mehrere ROMs. Welches soll importiert werden?"
                           : FOLDER + " holds several ROMs. Which one should be imported?";

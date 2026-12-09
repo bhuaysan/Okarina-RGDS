@@ -303,6 +303,11 @@ aqee = patch(b'CTR-P-AQEE', 16)
 open(f'{out}/aqee.cci', 'wb').write(aqee)
 open(f'{out}/foreign.cci', 'wb').write(patch(b'CTR-P-XXXE', 16))
 open(f'{out}/rev0.cci', 'wb').write(patch(b'CTR-P-AQEE', 0))
+open(f'{out}/aqep.cci', 'wb').write(patch(b'CTR-P-AQEP', 16))
+open(f'{out}/aqej.cci', 'wb').write(patch(b'CTR-P-AQEJ', 16))
+open(f'{out}/aqep-rev0.cci', 'wb').write(patch(b'CTR-P-AQEP', 15))
+open(f'{out}/aqej-rev0.cci', 'wb').write(patch(b'CTR-P-AQEJ', 0))
+open(f'{out}/aqec.cci', 'wb').write(patch(b'CTR-P-AQEC', 16))
 enc = bytearray(aqee)
 for i in range(0x400):
     enc[ncch + 0x200 + i] ^= hashlib.sha256(b'ctr%d' % (i // 32)).digest()[i % 32]
@@ -343,6 +348,12 @@ check_kind() {
 }
 check_kind foreign "$FIX/rc/foreign.cci" "check refuses another product code"
 check_kind revision "$FIX/rc/rev0.cci" "check refuses title version 0"
+check_kind revision "$FIX/rc/aqep-rev0.cci" "check refuses a EUR card of another title version"
+check_kind revision "$FIX/rc/aqej-rev0.cci" "check refuses a JPN card of another title version"
+check_kind foreign "$FIX/rc/aqec.cci" "check refuses a product code next to the three (AQEC)"
+for r in aqep aqej; do
+  expect 0 "check accepts the synthetic $r card (EUR / JPN)" "$ROMTOOL" check "$FIX/rc/$r.cci"
+done
 check_kind encrypted "$FIX/rc/encrypted.cci" "check refuses a scrambled extended header"
 check_kind no_game "$FIX/rc/nogame.cci" "check refuses an empty game partition"
 check_kind no_game "$FIX/rc/nomagic.cci" "check refuses a partition without NCCH"
@@ -454,11 +465,15 @@ esac
 # romtool import: the same import from the command line; a refusal leaves no file.
 rm -rf "$FIX/rc/imp-cli"
 expect 0 "import writes romfs.bin and code.elf" "$ROMTOOL" import "$FIX/rc/aqee.cci" --out "$FIX/rc/imp-cli"
-if [ "$LAST_OUT" = "IMPORT: ok $(( ${range##*:} ))" ] && cmp -s "$FIX/rc/imp-cli/code.elf" "$FIX/rc/elf-cli/code.elf"; then
+if [ "$LAST_OUT" = "IMPORT: ok $(( ${range##*:} )) USA" ] && cmp -s "$FIX/rc/imp-cli/code.elf" "$FIX/rc/elf-cli/code.elf"; then
   echo "ok:   import prints the level-3 size and writes romtool elf's code.elf"
 else
   echo "FAIL: import printed \"$LAST_OUT\""; fail=1
 fi
+expect 0 "import names the EUR region" "$ROMTOOL" import "$FIX/rc/aqep.cci" --out "$FIX/rc/imp-eur"
+[ "$LAST_OUT" = "IMPORT: ok $(( ${range##*:} )) EUR" ] && echo "ok:   import prints EUR for CTR-P-AQEP" || { echo "FAIL: import printed \"$LAST_OUT\""; fail=1; }
+expect 0 "import names the JPN region" "$ROMTOOL" import "$FIX/rc/aqej.cci" --out "$FIX/rc/imp-jpn"
+[ "$LAST_OUT" = "IMPORT: ok $(( ${range##*:} )) JPN" ] && echo "ok:   import prints JPN for CTR-P-AQEJ" || { echo "FAIL: import printed \"$LAST_OUT\""; fail=1; }
 expect 1 "import refuses a changed RomFS block" "$ROMTOOL" import "$FIX/rc/badmerkle.cci" --out "$FIX/rc/imp-cli"
 if [ -z "$(ls -A "$FIX/rc/imp-cli")" ]; then echo "ok:   the refused import left the directory empty"
 else echo "FAIL: a refused import left $(ls "$FIX/rc/imp-cli")"; fail=1; fi

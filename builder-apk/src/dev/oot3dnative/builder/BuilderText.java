@@ -26,10 +26,14 @@ public final class BuilderText {
                             + "dump in " + FOLDER + ". Then come back here.";
             case "storage_button": return de ? "Einstellung öffnen" : "Open the setting";
             case "none":
-                return de ? "Lege dein entschlüsseltes Spielabbild (.cci oder .3ds) in den Ordner " + FOLDER
-                            + " auf diesem Gerät und tippe dann auf Erneut suchen."
-                          : "Put your decrypted dump (.cci or .3ds) into the folder " + FOLDER
-                            + " on this device, then tap Search again.";
+                return de ? "Lege dein entschlüsseltes Spielabbild von Ocarina of Time 3D (USA, "
+                            + "Europa oder Japan) als .cci oder .3ds in den Ordner " + FOLDER
+                            + " auf diesem Gerät und tippe dann auf Erneut suchen. Eine .cia oder "
+                            + ".cxi wird nicht genommen."
+                          : "Put your decrypted dump of Ocarina of Time 3D (US, Europe or Japan) "
+                            + "as a .cci or .3ds into the folder " + FOLDER
+                            + " on this device, then tap Search again. A .cia or .cxi is not "
+                            + "taken.";
             case "search": return de ? "Erneut suchen" : "Search again";
             case "choose":
                 return de ? "In " + FOLDER + " liegen mehrere Spielabbilder. Aus welchem soll das Spiel gebaut werden?"

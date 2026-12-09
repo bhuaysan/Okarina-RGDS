@@ -19,6 +19,7 @@ const char* kind_name(Kind k);
 
 struct Check {
   Kind kind = Kind::ok;
+  std::string region;         // for ok: "USA", "EUR" or "JPN" (from the product code)
   std::string detail;         // for a refusal: what failed, in romtool's words
   uint64_t romfs_offset = 0;  // for ok: the RomFS's level 3 in the file, as `romfs-range`
   uint64_t romfs_size = 0;    //   prints it (the guest's --romfs <file>:<offset>:<size>)
@@ -27,7 +28,8 @@ struct Check {
 // Bytes hashed so far of `total` while the RomFS's hash tree is checked; return false to stop.
 using ProgressFn = bool (*)(void* ctx, uint64_t done, uint64_t total);
 
-// Refuses anything but a decrypted, intact CTR-P-AQEE Rev 1 card image, in rom.py's order
+// Refuses anything but a decrypted, intact card image of Ocarina of Time 3D
+// (CTR-P-AQEE, -AQEP or -AQEJ, each at its title version), in rom.py's order
 // (card, game partition, title, encryption, revision), then verif's hashes (exheader, ExeFS
 // files, superblocks, the RomFS's whole hash tree).
 Check check(const char* path, ProgressFn progress = nullptr, void* ctx = nullptr);
