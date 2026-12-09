@@ -103,6 +103,11 @@ if $J dev.oot3dnative.builder.FlowTest >"$W/t.txt" 2>&1 && [ "$(tail -n 1 "$W/t.
 else
   echo "FAIL: FlowTest:"; grep '^FAIL' "$W/t.txt" | sed 's/^/      /' | head -n 12; tail -n 3 "$W/t.txt" | sed 's/^/      /'; fail=1
 fi
+if $J dev.oot3dnative.builder.FlowEdgeTest >"$W/t.txt" 2>&1 && [ "$(tail -n 1 "$W/t.txt")" = "PASS flow-edge" ]; then
+  echo "ok:   FlowEdgeTest: $(grep -c '^ok:' "$W/t.txt") checks (a held build goes on only when access, dump, space and permission all hold again; nothing starts while busy)"
+else
+  echo "FAIL: FlowEdgeTest:"; grep '^FAIL' "$W/t.txt" | sed 's/^/      /' | head -n 12; tail -n 3 "$W/t.txt" | sed 's/^/      /'; fail=1
+fi
 if PYTHONPATH=builder python3 -I -c 'import sys; sys.path.insert(0, "builder"); from oot3d_builder.settings import Settings
 sys.stdout.buffer.write(Settings().properties())' >"$W/settings-pc.properties" 2>&1 &&
    [ "$(tail -n +2 "$W/settings-pc.properties")" = "$(tail -n +2 "$W/settings-default.properties")" ]; then
@@ -277,5 +282,14 @@ for r in encrypted:encrypted foreign:foreign rev0:revision badmerkle:verif; do
     echo "FAIL: $f.cci: exit $rc, $(head -n 2 "$W/d.txt")"; fail=1
   fi
 done
+# Dumps cut short or with header fields out of range are refused without a crash or a read past
+# the end, a refusal removes an earlier code.elf, the icon takes exactly icon.py's SMDH sizes.
+rc=0
+$JD dev.oot3dnative.builder.DumpEdgeTest "$W/dump/aqee.cci" "$W/dump/encrypted.cci" "$W/edge" >"$W/e.txt" 2>&1 || rc=$?
+if [ "$rc" -eq 0 ] && [ "$(tail -n 1 "$W/e.txt")" = "PASS dump-edge" ]; then
+  echo "ok:   DumpEdgeTest: $(grep -c '^ok:' "$W/e.txt") checks (cut and crafted dumps refused, no code.elf left, icon sizes)"
+else
+  echo "FAIL: DumpEdgeTest (exit $rc):"; grep '^FAIL' "$W/e.txt" | sed 's/^/      /' | head -n 12; tail -n 3 "$W/e.txt" | sed 's/^/      /'; fail=1
+fi
 
 area_done builder-apk
