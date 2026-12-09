@@ -1034,6 +1034,11 @@ const char* save_in_copy(const char* dir) {
 
 }  // namespace
 
+// The host file steps above, for the save archive's commit (ipc_fs.cpp, state.h).
+bool state_copy_file(const char* from, const char* to) { return copy_file(from, to); }
+bool state_sync_dir(const char* dir) { return sync_dir(dir); }
+void state_remove_files(const char* dir) { remove_files(dir); }
+
 bool state_save_set(const char* frame, const char* dir, const char** why) {
   uint32_t n = 0, digits = 0;
   for (; frame[digits] >= '0' && frame[digits] <= '9' && digits < 10; ++digits)

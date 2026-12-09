@@ -1699,6 +1699,16 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$
   else
     echo "FAIL: savestates without RENAME_EXCHANGE (tests/guest/state_fuse.sh):"; cat "$FIX/state-fuse.txt"; fail=1
   fi
+  # tests/guest/save_kill.sh (ROADMAP item 124): a SIGKILL at every step of t_fs_save_kill's two
+  # commits, and of the next run's recovery; the next run finds the last commit's files.
+  set +e
+  STATE_DIR="$FIX/save-kill" sh tests/guest/save_kill.sh "$FIX/guest/guest" "$FIX/guest" >"$FIX/save-kill.txt" 2>&1
+  set -e
+  if grep -q '^SAVE-KILL-SYNTH: PASS' "$FIX/save-kill.txt"; then
+    echo "ok:   the save archive's commit under kills: $(sed -n 's/^SAVE-KILL-SYNTH: PASS //p' "$FIX/save-kill.txt") (tests/guest/save_kill.sh)"
+  else
+    echo "FAIL: the save archive's commit under kills (tests/guest/save_kill.sh):"; cat "$FIX/save-kill.txt"; fail=1
+  fi
 fi
 
 # --- round 106 (docs/reviews/198): the build builds the guest -----------------------------------
