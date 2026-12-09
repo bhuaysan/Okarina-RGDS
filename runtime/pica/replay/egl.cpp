@@ -8,6 +8,7 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES3/gl32.h>
+#include "glcompat.h"
 #include <string.h>
 
 namespace headless {
@@ -42,13 +43,12 @@ bool open(const char** why) {
   if (!eglBindAPI(EGL_OPENGL_ES_API) ||
       !eglChooseConfig(display, config_attribs, &config, 1, &count) || count != 1)
     return false;
-  const EGLint context_attribs[] = {EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 2,
-                                    EGL_NONE};
-  EGLContext context = eglCreateContext(display, config, EGL_NO_CONTEXT, context_attribs);
-  *why = "no OpenGL ES 3.2 context";
+  EGLContext context = glcompat::create_context(display, config, EGL_NO_CONTEXT);
+  *why = "no OpenGL ES 3.2 or 3.1 context";
   if (context == EGL_NO_CONTEXT) return false;
   *why = "eglMakeCurrent without a surface failed";
-  return eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context);
+  if (!eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context)) return false;
+  return glcompat::prepare(why);
 }
 
 const char* renderer() {

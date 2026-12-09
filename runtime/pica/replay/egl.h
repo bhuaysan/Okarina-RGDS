@@ -1,4 +1,4 @@
-// A headless OpenGL ES 3.2 context for pica-replay (ROADMAP D15: the system's Mesa EGL and GLES
+// A headless OpenGL ES 3.2 (or 3.1, glcompat.h) context for pica-replay (ROADMAP D15: the system's Mesa EGL and GLES
 // 3.2 are the host dependency). No window: Mesa's surfaceless platform, a context made current
 // without a surface, and rendering into framebuffer objects that are read back.
 #pragma once
