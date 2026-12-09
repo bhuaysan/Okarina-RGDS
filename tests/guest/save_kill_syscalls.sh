@@ -56,6 +56,13 @@ next() { sh tools/run-guest.sh "$FX/smoke.elf" 30 "$G" --save-dir "$1" >"$1.next
 seed "$T/p"
 traced "$FX/t_fs_save_kill.elf" "$T/p" "$T/p.tr"
 grep -aq '^debug: PASS fs_save_kill$' "$T/p.tr.log" || fail "t_fs_save_kill does not pass under strace: $(tail -n 1 "$T/p.tr.log")"
+# A trace of a run that changed the save directory has lines; a missing or empty one (a count of 0
+# for every call) is the trace file lost or never written: keep $T and show what is there.
+[ -s "$T/p.tr" ] || {
+  echo "FAIL: p.tr missing or empty (strace wrote no trace); kept $T:"; ls -l "$T"
+  echo "--- last lines of p.tr.log:"; tail -n 10 "$T/p.tr.log" 2>&1
+  echo "SAVE-KILL-SYSCALLS: FAIL"; exit 1
+}
 next "$T/p"; snap "$T/p" >"$T/P"
 [ "$(which_s "$T/P")" = 2 ] || fail "the uninterrupted run's save directory is not S2"
 kills=0 rk=0
