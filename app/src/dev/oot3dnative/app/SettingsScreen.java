@@ -2,8 +2,10 @@
 // settings, written to files/settings.properties, which Main.java reads where the APK carries no
 // assets/settings.properties. Reached from the app list ("OoT3D-Native Settings", a second launcher
 // entry in the template) and from the import's last screen. Changes take effect at the game's next
-// start. In an APK the PC builder made, the builder's file decides: the screen shows its values
-// and says so, and changes nothing (owner's choice).
+// start. In a built APK (assets/settings.properties, the builder's choice) the builder's values
+// are the defaults and the screen writes only what the player changes from them, each with the
+// builder's value it overrode, to files/settings-override.properties (ROADMAP item 155 step 5,
+// D58; Settings.overrideText); Main.java reads it over the builder's file.
 // The look (Look.java, Ui.java; docs/builder.md "The look on the device"): the stone, a header,
 // one row per setting (its name and help line left, its control right: the resolution's
 // segments, switches, the sensitivity's bar, the invert's < value >), a footer with the status and
@@ -22,7 +24,6 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -49,7 +50,8 @@ public final class SettingsScreen extends Activity {
     static final String EXTRA_FOR_BUILD = "forBuild";
 
     private final boolean de = GameImport.german(Locale.getDefault());
-    private boolean readOnly;  // the APK carries the builder's assets/settings.properties
+    private boolean built;  // the APK carries the builder's assets/settings.properties
+    private Settings defaults;  // built: the builder's values (Settings.overrideText)
     private int resolution, sensitivity, invert;
     private boolean aspect, gyro, counter;
     private TextView status;
@@ -71,24 +73,19 @@ public final class SettingsScreen extends Activity {
             view.setPadding(Ui.dp(SettingsScreen.this, sub ? 36 : 12), v, Ui.dp(SettingsScreen.this, 12), v);
             view.setBackground(Ui.rowBackground(SettingsScreen.this));
             view.setDefaultFocusHighlightEnabled(false);  // the row's own ring is the focus
-            view.setFocusable(!readOnly);
+            view.setFocusable(true);
             view.setTag(this);
-            // Read only, a row takes no tap: setOnClickListener would make it clickable again
-            // (review of the device look: a tap changed the shown values while nothing applied).
-            if (!readOnly) {
-                view.setOnClickListener(x -> {
-                    press();
-                    changed();
-                });
-            }
-            view.setClickable(!readOnly);
+            view.setOnClickListener(x -> {
+                press();
+                changed();
+            });
             final LinearLayout words = new LinearLayout(SettingsScreen.this);
             words.setOrientation(LinearLayout.VERTICAL);
             label = Ui.text(SettingsScreen.this, name, sub ? Look.SUB_SP : Look.LABEL_SP,
-                            readOnly ? Look.FAINT : sub ? Look.BODY : Look.TEXT, Ui.SANS);
+                            sub ? Look.BODY : Look.TEXT, Ui.SANS);
             words.addView(label);
             help = helpLine == null ? null
-                 : Ui.text(SettingsScreen.this, helpLine, Look.HELP_SP, readOnly ? Look.FAINT : Look.DIM, Ui.SANS);
+                 : Ui.text(SettingsScreen.this, helpLine, Look.HELP_SP, Look.DIM, Ui.SANS);
             if (help != null) {
                 help.setLineSpacing(0, 1.15f);
                 words.addView(help, Ui.lp(Ui.MATCH, Ui.WRAP, Ui.dp(SettingsScreen.this, 2)));
@@ -98,7 +95,7 @@ public final class SettingsScreen extends Activity {
             below = Ui.line(SettingsScreen.this, Look.ROW_LINE);
             to.addView(below, new LinearLayout.LayoutParams(Ui.MATCH, Ui.dp(SettingsScreen.this, 1)));
             rows.add(this);
-            if (first == null && !readOnly) first = view;
+            if (first == null) first = view;
         }
 
         // The control at the row's right.
@@ -149,7 +146,7 @@ public final class SettingsScreen extends Activity {
         }
 
         @Override void update() {
-            Ui.setSwitch(SettingsScreen.this, sw, get.get(), readOnly);
+            Ui.setSwitch(SettingsScreen.this, sw, get.get(), false);
             sw.setContentDescription(SettingsText.get(key, de) + ": "
                                      + SettingsText.get(get.get() ? "on" : "off", de));
         }
@@ -160,17 +157,30 @@ public final class SettingsScreen extends Activity {
         return false;
     }
 
-    // The values the screen starts from: the builder's file in a built APK, else the shell's own
-    // file, else Settings' defaults. A file Settings refuses shows the defaults and says why.
+    // The values the screen starts from: in a built APK the builder's file with the player's
+    // overrides over it (Settings.forStart, as the game's start reads them), else the shell's own
+    // file, else Settings' defaults. A file Settings refuses shows the defaults and says why; a
+    // refused override file shows the builder's values and why, and is replaced only by the
+    // player's next change here (the one way a player can mend it).
     private String load() {
         Properties p = null;
         String why = null;
+        InputStream over = null;
+        final StringBuilder refused = new StringBuilder();
         try {
-            readOnly = builderFile();
-            if (readOnly) {
+            built = builderFile();
+            if (built) {
                 p = new Properties();
                 try (InputStream in = getAssets().open(FILE)) {
                     p.load(in);
+                }
+                final File o = new File(getFilesDir(), Settings.OVERRIDE_FILE);
+                if (o.isFile()) {
+                    try {
+                        over = new FileInputStream(o);
+                    } catch (IOException x) {
+                        refused.append(Settings.OVERRIDE_FILE + ": cannot be opened: " + x.getMessage());
+                    }
                 }
             } else {
                 final File f = new File(getFilesDir(), FILE);
@@ -187,50 +197,59 @@ public final class SettingsScreen extends Activity {
         }
         Settings s;
         try {
-            s = Settings.resolve(null, p);
+            defaults = Settings.resolve(null, p);
+            s = Settings.forStart(null, built, p, over, refused);
+            if (refused.length() > 0) why = refused.toString();
         } catch (Settings.Refused r) {
             why = r.getMessage();
             try {
-                s = Settings.resolve(null, null);
+                s = defaults = Settings.resolve(null, null);
             } catch (Settings.Refused never) {
                 throw new IllegalStateException(never);
+            }
+        } finally {
+            try {
+                if (over != null) over.close();
+            } catch (IOException ignored) {
+                // read already, or refused by name above
             }
         }
         resolution = s.resolution();
         aspect = s.aspect();
         gyro = s.get("gyro") != 0;
-        // Read only, the builder's value as the game uses it (its CLI allows 1-1000); editable,
-        // on the screen's scale.
-        sensitivity = readOnly ? s.get("gyrosens") : s.sensitivity();
+        // On the screen's scale (the builder's CLI allows 1-1000; overrideText compares on it).
+        sensitivity = s.sensitivity();
         invert = s.get("gyroinvert") & 3;
         counter = s.get("counter") != 0;
         written = null;
-        Log.i(TAG, "settings screen: " + (readOnly ? "the builder's file, read only" : "the shell's file")
+        Log.i(TAG, "settings screen: " + (built ? "the builder's file with the player's overrides" : "the shell's file")
                    + "; " + s.describe());
         return why;
     }
 
-    // The whole file through settings.properties.tmp, synced, renamed (never half written); not
+    // The whole file (built: the override file) through its .tmp, synced, renamed (never half written); not
     // again while the values are those it last wrote (left on a switch already off, the end of
     // the segments). null after each load: the first change writes, also over a file whose values
     // the screen clamped or snapped.
     private String written;
 
     private void save() {
-        if (readOnly) return;
-        final String text = Settings.fileText(resolution, aspect, gyro, sensitivity, invert, counter);
+        final String text = built
+                ? Settings.overrideText(defaults, resolution, aspect, gyro, sensitivity, invert, counter)
+                : Settings.fileText(resolution, aspect, gyro, sensitivity, invert, counter);
         if (text.equals(written)) return;
-        final File tmp = new File(getFilesDir(), FILE + ".tmp");
+        final String name = built ? Settings.OVERRIDE_FILE : FILE;
+        final File tmp = new File(getFilesDir(), name + ".tmp");
         try {
             try (FileOutputStream out = new FileOutputStream(tmp)) {
                 out.write(text.getBytes(StandardCharsets.UTF_8));
                 out.getFD().sync();
             }
-            if (!tmp.renameTo(new File(getFilesDir(), FILE))) {
+            if (!tmp.renameTo(new File(getFilesDir(), name))) {
                 throw new IOException("cannot rename " + tmp.getName());
             }
             written = text;
-            Log.i(TAG, "settings screen: saved " + text.replace('\n', ' ').trim());
+            Log.i(TAG, "settings screen: saved " + name + ": " + text.replace('\n', ' ').trim());
             status.setText(SettingsText.get(savedLine(), de));
         } catch (IOException x) {
             Log.e(TAG, "settings screen: not saved: " + x.getMessage());
@@ -239,6 +258,7 @@ public final class SettingsScreen extends Activity {
     }
 
     private String savedLine() {
+        if (built) return "builder_defaults";
         return getIntent().getBooleanExtra(EXTRA_FOR_BUILD, false) ? "next_build" : "next_start";
     }
 
@@ -298,12 +318,10 @@ public final class SettingsScreen extends Activity {
                 for (int i = 0; i < seg.length; ++i) {
                     final int value = Settings.RESOLUTIONS[i];
                     seg[i] = Ui.segmentView(SettingsScreen.this, SettingsText.resolutionLabel(value));
-                    if (!readOnly) {
-                        seg[i].setOnClickListener(x -> {
-                            resolution = value;
-                            changed();
-                        });
-                    }
+                    seg[i].setOnClickListener(x -> {
+                        resolution = value;
+                        changed();
+                    });
                     seg[i].setFocusable(false);  // a click listener made it focusable: the row is
                     final LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP);
                     if (i > 0) p.leftMargin = Ui.dp(SettingsScreen.this, 4);
@@ -324,7 +342,7 @@ public final class SettingsScreen extends Activity {
 
             @Override void update() {
                 for (int i = 0; i < seg.length; ++i) {
-                    Ui.segment(SettingsScreen.this, seg[i], Settings.RESOLUTIONS[i] == resolution, readOnly);
+                    Ui.segment(SettingsScreen.this, seg[i], Settings.RESOLUTIONS[i] == resolution, false);
                 }
             }
         };
@@ -338,7 +356,6 @@ public final class SettingsScreen extends Activity {
 
             {
                 bar.setMax((Settings.SENS_MAX - Settings.SENS_MIN) / Settings.SENS_STEP);
-                bar.setEnabled(!readOnly);
                 bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
                     @Override public void onProgressChanged(SeekBar b, int v, boolean user) {
                         if (!user) return;
@@ -370,8 +387,6 @@ public final class SettingsScreen extends Activity {
                 final int v = Math.max(Settings.SENS_MIN, Math.min(Settings.SENS_MAX, sensitivity));
                 bar.setProgress((v - Settings.SENS_MIN) / Settings.SENS_STEP);
                 value.setText(sensitivity + " %");
-                value.setTextColor(readOnly ? Look.FAINT : Look.ACCENT_DARK);
-                bar.setAlpha(readOnly ? 0.45f : 1f);
             }
         };
 
@@ -389,16 +404,14 @@ public final class SettingsScreen extends Activity {
                     arrow.setGravity(Gravity.CENTER);
                     arrow.setPadding(Ui.dp(SettingsScreen.this, 6), 0, Ui.dp(SettingsScreen.this, 6), 0);
                 }
-                if (!readOnly) {
-                    left.setOnClickListener(x -> {
-                        step(-1);
-                        changed();
-                    });
-                    right.setOnClickListener(x -> {
-                        step(1);
-                        changed();
-                    });
-                }
+                left.setOnClickListener(x -> {
+                    step(-1);
+                    changed();
+                });
+                right.setOnClickListener(x -> {
+                    step(1);
+                    changed();
+                });
                 left.setFocusable(false);  // touch only; the d-pad's unit is the row
                 right.setFocusable(false);
                 value.setGravity(Gravity.CENTER);
@@ -418,28 +431,18 @@ public final class SettingsScreen extends Activity {
 
             @Override void update() {
                 value.setText(SettingsText.invertLabel(invert, de));
-                value.setTextColor(readOnly ? Look.FAINT : Look.ACCENT_DARK);
-                left.setAlpha(readOnly ? 0.45f : 1f);
-                right.setAlpha(readOnly ? 0.45f : 1f);
             }
         };
         new SwitchRow(list, "counter", () -> counter, v -> counter = v);
 
-        // The footer: the status (a lock while read only) and Done.
+        // The footer: the status and Done.
         root.addView(Ui.line(this, Look.HEADER_LINE), new LinearLayout.LayoutParams(Ui.MATCH, Ui.dp(this, 1)));
         final LinearLayout footer = new LinearLayout(this);
         footer.setOrientation(LinearLayout.HORIZONTAL);
         footer.setGravity(Gravity.CENTER_VERTICAL);
         footer.setBackgroundColor(Look.FOOTER);
         footer.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16) - Ui.ringInset(this), 0);
-        if (readOnly) {
-            final ImageView lock = new ImageView(this);
-            lock.setImageDrawable(new Ui.Glyph(this, Ui.Glyph.LOCK));
-            final LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP);
-            p.rightMargin = Ui.dp(this, 12);
-            footer.addView(lock, p);
-        }
-        status = Ui.text(this, SettingsText.get(readOnly ? "builder" : savedLine(), de), Look.STATUS_SP,
+        status = Ui.text(this, SettingsText.get(savedLine(), de), Look.STATUS_SP,
                          Look.BODY, Ui.SANS);
         status.setLineSpacing(0, 1.15f);
         if (why != null) status.setText(why + "\n" + status.getText());

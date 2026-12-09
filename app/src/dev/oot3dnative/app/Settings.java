@@ -6,8 +6,16 @@
 // A value in the file that is not a whole number, is out of its range or has a name no extra has
 // is refused by name (Refused); it is never replaced by the default. An extra stays as lenient as
 // it always was (native: any other value is 1x), only its type is checked.
+// A built APK's settings the player changed in the game (ROADMAP item 155 step 5, D58): the game's
+// own files/settings-override.properties holds only those keys, each as `key=value` beside
+// `key.builder=<the default it overrode>`. Between the extra and the builder's file, an override
+// counts only while its recorded default still is the default now (the builder's file, else the
+// constant): a rebuild that sets that key anew wins (the newer choice), one that leaves it keeps
+// the player's value. The shell (no assets/settings.properties) has no overrides.
 package dev.oot3dnative.app;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.Map;
 import java.util.Properties;
 
@@ -28,10 +36,22 @@ final class Settings {
     private static final int[] MIN = {0, 0, 0, 0, 1, 0, 0};
     private static final int[] MAX = {2, 255, 1, 1, 1000, 3, 1};
 
-    static final String EXTRA = "extra", FILE = "file", FALLBACK = "default";
+    static final String EXTRA = "extra", FILE = "file", FALLBACK = "default", OVERRIDE = "override";
+    // The override file in the game's files/ and the suffix of a key's recorded default.
+    static final String OVERRIDE_FILE = "settings-override.properties";
+    static final String BASE = ".builder";
 
     private final int[] value = new int[KEYS.length];
     private final String[] source = new String[KEYS.length];
+    // Keys whose override was left out because the builder's default changed since (describe()).
+    private final boolean[] stale = new boolean[KEYS.length];
+
+    // The override file, checked: per key whether it is set, the player's value and the default
+    // it overrode.
+    static final class Overrides {
+        final boolean[] set = new boolean[KEYS.length];
+        final int[] value = new int[KEYS.length], base = new int[KEYS.length];
+    }
 
     private Settings() {
     }
@@ -43,6 +63,73 @@ final class Settings {
 
     // extras: the intent's extras by name (null: none); file: the properties file (null: none).
     static Settings resolve(Map<String, Object> extras, Properties file) throws Refused {
+        return resolve(extras, file, null);
+    }
+
+    // The override file's text read and checked: a name that is no setting (with or without
+    // BASE), a value without its default or a default without its value, a value outside its
+    // range, a default outside its range and the constant, and a file Properties cannot read are
+    // refused by name.
+    static Overrides readOverrides(InputStream in) throws Refused {
+        final Properties p = new Properties();
+        try {
+            p.load(in);
+        } catch (IOException | IllegalArgumentException x) {
+            throw new Refused(OVERRIDE_FILE + ": cannot be read: " + x.getMessage());
+        }
+        return overrides(p);
+    }
+
+    static Overrides overrides(Properties p) throws Refused {
+        for (String name : p.stringPropertyNames()) {
+            final String k = name.endsWith(BASE) ? name.substring(0, name.length() - BASE.length()) : name;
+            boolean known = false;
+            for (String key : KEYS) known |= key.equals(k);
+            if (!known) throw new Refused(OVERRIDE_FILE + ": \"" + name + "\" is not a setting");
+        }
+        final Overrides o = new Overrides();
+        for (int i = 0; i < KEYS.length; ++i) {
+            final String v = p.getProperty(KEYS[i]), b = p.getProperty(KEYS[i] + BASE);
+            if (v == null && b == null) continue;
+            if (v == null || b == null) {
+                throw new Refused(OVERRIDE_FILE + ": " + (v == null ? KEYS[i] + BASE + " without " + KEYS[i]
+                                                                    : KEYS[i] + " without " + KEYS[i] + BASE));
+            }
+            o.value[i] = parse(OVERRIDE_FILE, KEYS[i], v, MIN[i], MAX[i]);
+            o.base[i] = parse(OVERRIDE_FILE, KEYS[i] + BASE, b, Math.min(MIN[i], DEFAULT[i]), MAX[i]);
+            o.set[i] = true;
+        }
+        return o;
+    }
+
+    // The settings a start uses (Main.settings). built: the APK carries assets/settings.properties,
+    // which is `file` then; else `file` is the shell's own (or null) and no override is read, as
+    // before item 155. override: the override file's stream (null: none).
+    // A refused override file leaves the start going on the builder's values, its reason appended
+    // to `refused`, the file untouched: settings never touch the saves, so neither way could lose
+    // one, but a stopped start would leave the player a game that cannot start until its private
+    // files are cleared (adb, or clearing the app's data), while this keeps it playable with the
+    // values chosen in the builder. The settings screen shows the same reason, and only a change
+    // the player makes there replaces the file. A refused builder's file or extra still stops the
+    // start (Refused), as it always did.
+    static Settings forStart(Map<String, Object> extras, boolean built, Properties file,
+                             InputStream override, StringBuilder refused) throws Refused {
+        if (!built) return resolve(extras, file);
+        Overrides over = null;
+        if (override != null) {
+            try {
+                over = readOverrides(override);
+            } catch (Refused r) {
+                refused.append(r.getMessage());
+            }
+        }
+        return resolve(extras, file, over);
+    }
+
+    // overrides: the game's checked override file (null: none, or refused); only a built APK
+    // passes one.
+    static Settings resolve(Map<String, Object> extras, Properties file, Overrides overrides)
+            throws Refused {
         if (file != null) {
             for (String name : file.stringPropertyNames()) {
                 boolean known = false;
@@ -66,32 +153,30 @@ final class Settings {
             // The file's value is checked even when an extra overrides it: a bad file is bad
             // whichever extra is given.
             final String f = file == null ? null : file.getProperty(k);
-            if (f != null) {
-                final int v = parse(k, f, MIN[i], MAX[i]);
-                if (e == null) {
-                    s.value[i] = v;
-                    s.source[i] = FILE;
-                }
-            }
-            if (s.source[i] == null) {
-                s.value[i] = DEFAULT[i];
-                s.source[i] = FALLBACK;
+            final int base = f != null ? parse("settings.properties", k, f, MIN[i], MAX[i]) : DEFAULT[i];
+            final boolean over = overrides != null && overrides.set[i];
+            s.stale[i] = over && overrides.base[i] != base;
+            if (e != null) continue;
+            if (over && !s.stale[i]) {
+                s.value[i] = overrides.value[i];
+                s.source[i] = OVERRIDE;
+            } else {
+                s.value[i] = base;
+                s.source[i] = f != null ? FILE : FALLBACK;
             }
         }
         return s;
     }
 
-    private static int parse(String key, String text, int min, int max) throws Refused {
+    private static int parse(String where, String key, String text, int min, int max) throws Refused {
         final int v;
         try {
             v = Integer.parseInt(text.trim());
         } catch (NumberFormatException x) {
-            throw new Refused("settings.properties: " + key + " = \"" + text
-                              + "\" is not a whole number");
+            throw new Refused(where + ": " + key + " = \"" + text + "\" is not a whole number");
         }
         if (v < min || v > max) {
-            throw new Refused("settings.properties: " + key + " = " + v + " is not in " + min
-                              + " to " + max);
+            throw new Refused(where + ": " + key + " = " + v + " is not in " + min + " to " + max);
         }
         return v;
     }
@@ -110,6 +195,12 @@ final class Settings {
         for (int i = 0; i < KEYS.length; ++i) {
             b.append(' ').append(KEYS[i]).append(' ').append(value[i]).append(" (")
                     .append(source[i]).append(')');
+        }
+        String sep = "; the builder's new default replaced the player's value of";
+        for (int i = 0; i < KEYS.length; ++i) {
+            if (!stale[i]) continue;
+            b.append(sep).append(' ').append(KEYS[i]);
+            sep = ",";
         }
         return b.toString();
     }
@@ -180,6 +271,33 @@ final class Settings {
                + "gyrosens=" + sensitivity + "\n"
                + "gyroinvert=" + invert + "\n"
                + "counter=" + (counter ? 1 : 0) + "\n";
+    }
+
+    // files/settings-override.properties as the screen writes it in a built APK: only the keys
+    // whose value on the screen differs from the one the builder's defaults show (defaults: the
+    // builder's file resolved without extras and overrides), each with that default as key.builder.
+    // A key back at the builder's value has no line (reset), and a stale override (the builder's
+    // default changed) is not carried on, since the screen then shows the builder's value. Sound
+    // is not on the screen and never overridden.
+    static String overrideText(Settings defaults, int resolution, boolean aspect, boolean gyro,
+                               int sensitivity, int invert, boolean counter) {
+        // Checks the ranges as fileText does.
+        fileText(resolution, aspect, gyro, sensitivity, invert, counter);
+        final StringBuilder b = new StringBuilder(
+                "# OoT3D-Native's settings changed in the game; key" + BASE + " is the builder's value it overrode\n");
+        line(b, defaults, "native", resolution != defaults.resolution(), resolution);
+        line(b, defaults, "lever", aspect != defaults.aspect(), aspect ? LEVER_ASPECT : LEVER_LETTERBOX);
+        line(b, defaults, "gyro", gyro != (defaults.get("gyro") != 0), gyro ? 1 : 0);
+        line(b, defaults, "gyrosens", sensitivity != defaults.sensitivity(), sensitivity);
+        line(b, defaults, "gyroinvert", invert != (defaults.get("gyroinvert") & 3), invert);
+        line(b, defaults, "counter", counter != (defaults.get("counter") != 0), counter ? 1 : 0);
+        return b.toString();
+    }
+
+    private static void line(StringBuilder b, Settings defaults, String key, boolean changed, int v) {
+        if (!changed) return;
+        b.append(key).append('=').append(v).append('\n');
+        b.append(key).append(BASE).append('=').append(defaults.get(key)).append('\n');
     }
 
     // Whether the code.elf unpacked into files/ is the one this APK carries: `stamp` is what the

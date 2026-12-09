@@ -160,7 +160,191 @@ public final class SettingsTest {
                   && Settings.sensStep(Settings.SENS_MIN, -1) == Settings.SENS_MIN,
               "the bar moves 5 % a press within 10-300");
 
+        overrides();
+        overrideEdges();
         if (failures != 0) System.exit(1);
         System.out.println("PASS settings");
+    }
+
+    private static java.io.InputStream text(String s) {
+        return new java.io.ByteArrayInputStream(s.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    // A start of a built APK: the builder's file, the override file's text (null: none).
+    private static Settings start(Map<String, Object> extras, Properties asset, String override,
+                                  StringBuilder refused) throws Settings.Refused {
+        return Settings.forStart(extras, true, asset, override == null ? null : text(override), refused);
+    }
+
+    // The settings screen's write in a built APK, from what it shows: the builder's defaults and
+    // the current values, then one change.
+    private static String screenWrite(Properties asset, String override, String change) throws Exception {
+        final Settings defaults = Settings.resolve(null, asset);
+        final Settings now = start(null, asset, override, new StringBuilder());
+        int res = now.resolution(), sens = now.sensitivity(), inv = now.get("gyroinvert") & 3;
+        boolean aspect = now.aspect(), gyro = now.get("gyro") != 0, counter = now.get("counter") != 0;
+        if (change.equals("counter")) counter = !counter;
+        if (change.equals("native1")) res = 1;
+        if (change.equals("native2")) res = 2;
+        if (change.equals("aspect")) aspect = !aspect;
+        if (change.equals("sens+")) sens = Settings.sensStep(sens, 1);
+        if (change.equals("sens-")) sens = Settings.sensStep(sens, -1);
+        return Settings.overrideText(defaults, res, aspect, gyro, sens, inv, counter);
+    }
+
+    private static Properties keys(String text) throws Exception {
+        final Properties p = new Properties();
+        p.load(new java.io.StringReader(text));
+        return p;
+    }
+
+    // ROADMAP item 155 step 5 (D58): the game's own overrides over the builder's file.
+    private static void overrides() throws Exception {
+        final Properties asset = props("native", "2", "lever", "24", "counter", "0", "gyrosens", "100");
+        StringBuilder refused = new StringBuilder();
+
+        // The order: extra > override > builder's file > constant.
+        final String ov = "counter=1\ncounter.builder=0\nnative=1\nnative.builder=2\n";
+        Settings s = start(null, asset, ov, refused);
+        check(s.get("counter") == 1 && s.from("counter").equals("override"), "the override wins over the file");
+        check(s.get("native") == 1 && s.from("native").equals("override"), "native 1 from the override");
+        check(s.get("lever") == 24 && s.from("lever").equals("file"), "lever stays the builder's");
+        check(s.get("gyro") == 1 && s.from("gyro").equals("default"), "gyro stays the constant");
+        final Map<String, Object> extras = new HashMap<>();
+        extras.put("counter", 0);
+        s = start(extras, asset, ov, refused);
+        check(s.get("counter") == 0 && s.from("counter").equals("extra"), "the extra wins over the override");
+        check(refused.length() == 0, "a good override is refused: " + refused);
+        check(s.describe().contains("counter 0 (extra)") && s.describe().contains("native 1 (override)"),
+              "the settings line names the override: " + s.describe());
+        // An override over a key the builder's file leaves out: its default is the constant.
+        s = start(null, props("native", "2"), "lever=0\nlever.builder=-1\n", refused);
+        check(s.get("lever") == 0 && s.from("lever").equals("override"), "an override over the constant -1");
+
+        // (a) A rebuild that changes another key keeps the player's value of this one.
+        final Properties rebuiltOther = props("native", "0", "lever", "24", "counter", "0", "gyrosens", "100");
+        s = start(null, rebuiltOther, "counter=1\ncounter.builder=0\n", refused);
+        check(s.get("counter") == 1 && s.from("counter").equals("override"),
+              "(a) the player's counter is lost when the builder changes only the resolution");
+        check(s.get("native") == 0 && s.from("native").equals("file"), "(a) the builder's new resolution");
+        // (b) A rebuild that sets the overridden key anew wins, and the line says so.
+        s = start(null, rebuiltOther, ov, refused);
+        check(s.get("native") == 0 && s.from("native").equals("file"),
+              "(b) the builder's newer resolution does not win over the player's older one");
+        check(s.get("counter") == 1 && s.from("counter").equals("override"), "(b) counter, untouched, stays");
+        check(s.describe().contains("replaced the player's value of native")
+                  && !s.describe().contains("of native,"), "(b) the line names the dropped key: " + s.describe());
+        // ... also when the builder's file now names a key it left to the constant before.
+        s = start(null, props("lever", "8"), "lever=0\nlever.builder=-1\n", refused);
+        check(s.get("lever") == 8 && s.from("lever").equals("file"), "(b) a key the builder now sets wins");
+        // ... and the screen's next write leaves the dropped key out.
+        final Properties after = keys(screenWrite(rebuiltOther, ov, "aspect"));
+        check(after.getProperty("native") == null && after.getProperty("native.builder") == null,
+              "(b) the screen carries a dropped override on: " + after);
+        check("1".equals(after.getProperty("counter")) && "0".equals(after.getProperty("counter.builder"))
+                  && "0".equals(after.getProperty("lever")) && "24".equals(after.getProperty("lever.builder")),
+              "the screen's write keeps counter and adds lever: " + after);
+
+        // The screen writes only what differs from the builder's values, and reads back to them.
+        check(keys(screenWrite(asset, null, "none")).isEmpty(), "nothing changed, nothing written");
+        final String one = screenWrite(asset, null, "counter");
+        check(keys(one).size() == 2 && "1".equals(keys(one).getProperty("counter"))
+                  && "0".equals(keys(one).getProperty("counter.builder")), "one change, one key: " + one);
+        s = start(null, asset, one, refused);
+        check(s.get("counter") == 1 && s.from("counter").equals("override") && s.from("native").equals("file"),
+              "the screen's override reads back");
+        // Reset: back to the builder's value removes the key.
+        check(keys(screenWrite(asset, one, "counter")).isEmpty(), "a reset to the builder's value stays written");
+        check(keys(screenWrite(asset, "native=1\nnative.builder=2\n", "native2")).isEmpty(),
+              "the resolution back to the builder's 2x stays written");
+        // The sensitivity on the screen's scale: back to the snapped builder's value is a reset.
+        final Properties odd = props("gyrosens", "7");
+        final String up = screenWrite(odd, null, "sens+");
+        check("15".equals(keys(up).getProperty("gyrosens")) && "7".equals(keys(up).getProperty("gyrosens.builder")),
+              "the sensitivity's override records the builder's 7: " + up);
+        check(keys(screenWrite(odd, up, "sens-")).isEmpty(), "the sensitivity back to 10 % stays written");
+        // Every row changed from the constants: six keys, each reads back to the screen's value.
+        final String all = Settings.overrideText(Settings.resolve(null, null), 0, false, false, 300, 3, true);
+        check(keys(all).size() == 12, "every changed row is not written: " + all);
+        s = Settings.forStart(null, true, null, text(all), refused);
+        check(s.resolution() == 0 && !s.aspect() && s.get("gyro") == 0 && s.sensitivity() == 300
+                  && s.get("gyroinvert") == 3 && s.get("counter") == 1 && s.get("audio") == 1
+                  && s.from("audio").equals("default") && s.from("gyroinvert").equals("override"),
+              "the screen's full override does not read back: " + s.describe());
+
+        // A malformed override is refused by name; the start goes on with the builder's values.
+        final String[][] bad = {{"nativ=1\nnativ.builder=2\n", "nativ"}, {"counter=1\n", "counter.builder"},
+                                {"counter.builder=0\n", "counter"}, {"counter=2\ncounter.builder=0\n", "counter"},
+                                {"counter=one\ncounter.builder=0\n", "counter"},
+                                {"counter=1\ncounter.builder=-2\n", "counter.builder"},
+                                {"native=1\nnative.builder=3\n", "native.builder"},
+                                {"lever=1\nlever.builder=-2\n", "lever.builder"},
+                                {"counter=\\u00g1\n", "cannot be read"}};
+        for (String[] b : bad) {
+            refused = new StringBuilder();
+            s = start(null, asset, b[0], refused);
+            check(refused.toString().contains(Settings.OVERRIDE_FILE) && refused.toString().contains(b[1]),
+                  "\"" + b[0].replace('\n', ' ') + "\" is not refused by name: " + refused);
+            check(s.get("counter") == 0 && s.from("counter").equals("file") && s.get("native") == 2
+                      && s.from("native").equals("file"),
+                  "a refused override does not leave the builder's values: " + s.describe());
+        }
+        // A bad builder's file still stops the start, whatever the override says.
+        boolean stopped = false;
+        try {
+            start(null, props("counter", "5"), "counter=1\ncounter.builder=0\n", new StringBuilder());
+        } catch (Settings.Refused r) {
+            stopped = r.getMessage().contains("settings.properties: counter");
+        }
+        check(stopped, "a bad builder's file is not refused under an override");
+
+        // The shell (no assets/settings.properties) is unchanged: its own file, no override read,
+        // even when one is there and even when it is malformed.
+        refused = new StringBuilder();
+        final Properties shell = props("counter", "0", "native", "1");
+        s = Settings.forStart(null, false, shell, text("counter=1\ncounter.builder=0\n"), refused);
+        check(s.get("counter") == 0 && s.from("counter").equals("file") && s.get("native") == 1,
+              "the shell reads an override");
+        s = Settings.forStart(null, false, null, text("x=1\n"), refused);
+        check(refused.length() == 0 && s.from("counter").equals("default"), "the shell refuses an override");
+    }
+
+    // Edges of the per-key rule and of the override's ranges.
+    private static void overrideEdges() throws Exception {
+        StringBuilder refused = new StringBuilder();
+        // A rebuild that removes a key the builder had set (150) falls back to the constant (100):
+        // that changes the default the override recorded, so the builder's newer choice wins.
+        Settings s = start(null, props("native", "2"), "gyrosens=200\ngyrosens.builder=150\n", refused);
+        check(s.get("gyrosens") == 100 && s.from("gyrosens").equals("default"),
+              "a key removed from the builder's file keeps the override: " + s.describe());
+        check(s.describe().contains("replaced the player's value of gyrosens"),
+              "the line does not name the key the removal dropped: " + s.describe());
+        // ... while a removed key whose value was the constant keeps the player's value.
+        s = start(null, props("native", "2"), "counter=1\ncounter.builder=0\n", refused);
+        check(s.get("counter") == 1 && s.from("counter").equals("override"),
+              "a removal that leaves the default as it was drops the override: " + s.describe());
+        check(refused.length() == 0, "a good override is refused: " + refused);
+
+        // An override value outside the file's range is refused by name, also the constant -1
+        // (the native side's choice) that only a default may carry; unknown names, also a doubled
+        // suffix, refuse the whole file. The builder's values stay in every case.
+        final Properties asset = props("native", "2", "gyrosens", "100");
+        final String[][] bad = {{"native=-1\nnative.builder=2\n", "native"},
+                                {"lever=-1\nlever.builder=-1\n", "lever"},
+                                {"gyrosens=0\ngyrosens.builder=100\n", "gyrosens"},
+                                {"gyrosens=1001\ngyrosens.builder=100\n", "gyrosens"},
+                                {"counter=1\ncounter.builder=0\nlevr=0\n", "levr"},
+                                {"counter=1\ncounter.builder=0\ncounter.builder.builder=0\n",
+                                 "counter.builder.builder"}};
+        for (String[] b : bad) {
+            refused = new StringBuilder();
+            s = start(null, asset, b[0], refused);
+            check(refused.toString().contains(Settings.OVERRIDE_FILE) && refused.toString().contains(b[1]),
+                  "\"" + b[0].replace('\n', ' ') + "\" is not refused by name: " + refused);
+            check(s.get("native") == 2 && s.from("native").equals("file") && s.get("gyrosens") == 100
+                      && s.get("counter") == 0 && s.from("counter").equals("default")
+                      && s.get("lever") == -1 && s.from("lever").equals("default"),
+                  "a refused override changes a setting: " + s.describe());
+        }
     }
 }

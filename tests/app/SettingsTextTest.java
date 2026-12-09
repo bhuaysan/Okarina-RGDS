@@ -12,7 +12,7 @@ public final class SettingsTextTest {
             return;
         }
         int failures = 0;
-        final String[] own = {"title", "on", "off", "done", "next_start", "next_build", "builder", "not_saved"};
+        final String[] own = {"title", "on", "off", "done", "next_start", "next_build", "builder_defaults", "not_saved"};
         for (String[] keys : new String[][] {SettingsText.FROM_GUI, own})
             for (String k : keys) {
                 final String en = SettingsText.get(k, false), de = SettingsText.get(k, true);
@@ -21,6 +21,15 @@ public final class SettingsTextTest {
                     ++failures;
                 }
             }
+        // A built game's status line (item 155 step 5): its first sentence is the shell's, and it
+        // no longer sends the player to the builder to change a setting.
+        for (boolean de : new boolean[] {false, true}) {
+            final String b = SettingsText.get("builder_defaults", de);
+            if (!b.startsWith(SettingsText.get("next_start", de)) || b.contains("APK")) {
+                System.out.println("FAIL builder_defaults (" + (de ? "de" : "en") + "): " + b);
+                ++failures;
+            }
+        }
         if (!SettingsText.resolutionLabel(2).equals("2x") || !SettingsText.resolutionLabel(1).equals("Panel")
                 || !SettingsText.resolutionLabel(0).equals("3DS")) {
             System.out.println("FAIL resolution labels are not the window's 2x, Panel, 3DS");
