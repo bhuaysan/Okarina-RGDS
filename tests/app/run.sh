@@ -133,7 +133,7 @@ set +e
 timeout -s KILL 60 "$BUILD/app/t_shader_prep" "$SP" >"$FIX/t_shader_prep.txt" 2>&1; tsp=$?
 set -e
 if [ "$tsp" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_shader_prep.txt")" = "PASS shader_prep" ]; then
-  echo "ok:   the links before play: the stamp names versionCode, GL_RENDERER and GL_VERSION (any change relinks, a match makes no list and shows no screen), written only for a whole list whose every program linked (undecoded materials, a failed link, a stop, no driver or no list: none); 4 threads take each job once, job 0 first (t_shader_prep)"
+  echo "ok:   the links before play: the stamp names versionCode, GL_RENDERER and GL_VERSION (any change relinks, a match makes no list and shows no screen), written only for a whole list whose every program linked (undecoded materials, a failed link, a stop, no driver or no list: none); a stop ends its prepare and earlier ones only, also when it arrives late, during the next one (item 124); 4 threads take each job once, job 0 first (t_shader_prep)"
 else
   echo "FAIL: t_shader_prep (exit $tsp):"; sed 's/^/      /' "$FIX/t_shader_prep.txt" | tail -n 12; fail=1
 fi

@@ -46,9 +46,7 @@ using shader_prep::kThreads;
 
 std::mutex g_mu;                        // held by the running prepare
 shader_prep::Progress g_progress;
-std::atomic<int64_t> g_stop{0};          // prepares with an id up to this one stop
-std::atomic<int64_t> g_running{0};       // the running prepare's id (0: none)
-std::atomic<bool> g_stopping{false};     // the running prepare stops before its next link
+shader_prep::Stops g_stops;             // shaderStop's (shader_prep.h, "the stops")
 
 double now_ms() {
   timespec t;
@@ -246,9 +244,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_oot3dnative_app_Main_shaderPrepare
   static thread_local char result[400];  // tests/app's NewStringUTF keeps the pointer
   {
     std::lock_guard<std::mutex> l(g_mu);
-    g_stopping.store(false);
-    g_running.store(id);
-    if (id <= g_stop.load()) g_stopping.store(true);
+    const shader_prep::Stop stop{&g_stops, int64_t(id)};
     const double t0 = now_ms();
     char dir[1200], stamp[1300], why[128];
     snprintf(dir, sizeof dir, "%s/shader-cache", f);
@@ -270,7 +266,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_oot3dnative_app_Main_shaderPrepare
       fshader::set_binary_dir(dir);
       const shader_prep::Io io = {&d, driver, make_list,
                                   shader_prep::Worker{&d, begin, job, end}};
-      o = shader_prep::prepare(stamp, version_code, kThreads, io, &g_progress, &g_stopping);
+      o = shader_prep::prepare(stamp, version_code, kThreads, io, &g_progress, &stop);
     }
     if (d.root != EGL_NO_CONTEXT) release(d, &d.root, &d.root_surface);
     if (d.display != EGL_NO_DISPLAY) eglReleaseThread();
@@ -289,7 +285,6 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_oot3dnative_app_Main_shaderPrepare
           o.result == shader_prep::kComplete ? "written" : "not written",
           o.why[0] != '\0' ? ": " : "", o.why);
     }
-    g_running.store(0);
     snprintf(result, sizeof result, "%s\n%s", shader_prep::result_name(o.result), o.why);
   }
   env->ReleaseStringUTFChars(files, f);
@@ -313,9 +308,5 @@ extern "C" JNIEXPORT jint JNICALL Java_dev_oot3dnative_app_Main_shaderTotal(JNIE
 // Stops the prepare `id` (and any earlier one) before its next link; it then writes no stamp.
 extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_shaderStop(JNIEnv*, jclass,
                                                                           jlong id) {
-  int64_t was = g_stop.load();
-  while (was < id && !g_stop.compare_exchange_weak(was, id)) {
-  }
-  const int64_t running = g_running.load();
-  if (running != 0 && running <= id) g_stopping.store(true);
+  g_stops.ask(int64_t(id));
 }

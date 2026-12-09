@@ -29,6 +29,33 @@ namespace shader_prep {
 // four big ones).
 constexpr int kThreads = 4;
 
+// --- the stops ---------------------------------------------------------------------------------
+// Main.java numbers its prepares (1, 2, ...) and shaderStop(id) stops prepare `id` and every
+// earlier one. The stops are one word, the highest id asked, only ever raised (a compare-and-swap
+// to the larger); a prepare stops once that word reaches its own id. A stop therefore names the
+// prepares it ends by their numbers: one that arrives late - after its prepare ended and the
+// next began - ends nothing newer (ROADMAP item 124 part B; round 228's stop latched a flag for
+// "the running prepare", which a late stop could set for the next one).
+class Stops {
+ public:
+  void ask(int64_t id) {
+    int64_t was = upto_.load();
+    while (was < id && !upto_.compare_exchange_weak(was, id)) {
+    }
+  }
+  bool asked(int64_t id) const { return id <= upto_.load(); }
+
+ private:
+  std::atomic<int64_t> upto_{0};
+};
+
+// One prepare's stop: `stops` asked for its `id` (or a later one). No stops: never.
+struct Stop {
+  const Stops* stops;
+  int64_t id;
+  bool now() const { return stops != nullptr && stops->asked(id); }
+};
+
 // --- the stamp ---------------------------------------------------------------------------------
 // One text file in the shader cache, "shader-list 1" and one line each for the versionCode, the
 // driver's GL_RENDERER and GL_VERSION (the strings fshader.cpp's binary keys hold), and the
@@ -129,7 +156,7 @@ struct Shared {
   uint32_t n;
   std::atomic<uint32_t> next{0};
   Progress* p;
-  const std::atomic<bool>* stop;
+  const Stop* stop;
 };
 struct Slot {
   Shared* s;
@@ -142,7 +169,7 @@ inline void* pool_thread(void* arg) {
   Shared& s = *t.s;
   if (!s.w->begin(s.w->ctx, t.worker)) return nullptr;
   for (;;) {
-    if (s.stop != nullptr && s.stop->load()) break;
+    if (s.stop != nullptr && s.stop->now()) break;
     const uint32_t i = s.next.fetch_add(1);
     if (i >= s.n) break;
     if (!s.w->job(s.w->ctx, t.worker, i)) s.p->failed.fetch_add(1);
@@ -159,7 +186,7 @@ inline void* pool_thread(void* arg) {
 // every thread before its next job. Sets p->total to n; p->done counts the jobs that ran.
 // Returns once every thread has ended: the number of jobs that ran.
 inline uint32_t run_pool(int threads, uint32_t n, const Worker& w, Progress* p,
-                         const std::atomic<bool>* stop) {
+                         const Stop* stop) {
   if (threads < 1) threads = 1;
   if (threads > kThreads) threads = kThreads;
   detail::Shared s;
@@ -216,7 +243,7 @@ struct Outcome {
 // The first start's order: the driver, the stamp (current: done), the old stamp removed, the
 // list, the links on `threads` threads, the stamp when the list is whole and every job linked.
 inline Outcome prepare(const char* stamp_path, int64_t version_code, int threads, const Io& io,
-                       Progress* p, const std::atomic<bool>* stop) {
+                       Progress* p, const Stop* stop) {
   Outcome o = {};
   p->reset();
   p->phase.store(kCheck);
@@ -236,13 +263,13 @@ inline Outcome prepare(const char* stamp_path, int64_t version_code, int threads
     snprintf(o.why, sizeof o.why, "the old stamp cannot be removed: %s", strerror(errno));
     return finish(kFailed);
   }
-  if (stop != nullptr && stop->load()) return finish(kStopped);
+  if (stop != nullptr && stop->now()) return finish(kStopped);
   p->phase.store(kList);
   if (!io.make_list(io.ctx, &o.jobs, &o.undecoded, o.why, sizeof o.why)) return finish(kFailed);
   p->phase.store(kLink);
   o.ran = run_pool(threads, o.jobs, io.worker, p, stop);
   o.failed = p->failed.load();
-  if (stop != nullptr && stop->load() && o.ran < o.jobs) {
+  if (stop != nullptr && stop->now() && o.ran < o.jobs) {
     snprintf(o.why, sizeof o.why, "stopped after %u of %u", o.ran, o.jobs);
     return finish(kStopped);
   }
