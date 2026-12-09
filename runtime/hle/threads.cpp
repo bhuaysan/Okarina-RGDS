@@ -100,8 +100,8 @@ uint32_t g_vblank_woken = 0;
 // g_audio_woken: the same for the last audio frame (idle_audio); it stops a run only when no
 // VBlank can be raised (A302).
 uint32_t g_audio_woken = 0;
-// The VBlank pairs raised so far, and --frames (0: no limit).
-uint32_t g_frames = 0, g_frames_max = 0;
+// The VBlank pairs raised so far, --frames (0: no limit) and --stop-at-frame (0: none).
+uint32_t g_frames = 0, g_frames_max = 0, g_stop_at = 0;
 // --lever's mask (ipc.h kLever*, ROADMAP D39): set by main() before the game starts, read only.
 uint32_t g_lever = 0;
 // Whether a wake-up of a thread that is not g_owner was reported (once, wait_for_turn).
@@ -255,7 +255,12 @@ void ready_pollers() {
 // With --frames N the run ends at the first idle after the Nth VBlank pair that would queue GX
 // completions or the next pair (guest: END, exit 4): the audio frames due before that are still
 // raised (A301). The line before it counts the audio frames raised in the run.
+// --stop-at-frame N stops the run at the same point as --frames N would end it: at an idle, so
+// no service call (a save write included) is in flight. Checked first, so with both at the same
+// N the run stops. The text is fixed; the app's tests and the device check match it.
 void end_if_done() {
+  if (g_stop_at != 0 && g_frames == g_stop_at)
+    hle_stop("forced at frame %u (test)", unsigned(g_frames));
   if (g_frames_max != 0 && g_frames == g_frames_max) {
     hid_input_report_unseen();   // an anchor that never came (round 117)
     fprintf(stderr, "dsp: %u audio frames\n", unsigned(g_audio_frames));
@@ -587,6 +592,18 @@ bool threads_frames_set(const char* text, const char** why) {
     return false;
   }
   g_frames_max = n;
+  return true;
+}
+
+bool threads_stop_at_set(const char* text, const char** why) {
+  uint32_t n = 0, digits = 0;
+  for (; text[digits] >= '0' && text[digits] <= '9' && digits < 10; ++digits)
+    n = n * 10 + uint32_t(text[digits] - '0');
+  if (digits == 0 || digits > 9 || text[digits] != '\0' || n == 0) {
+    *why = "not a whole number from 1 to 999999999";
+    return false;
+  }
+  g_stop_at = n;
   return true;
 }
 

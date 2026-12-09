@@ -75,6 +75,7 @@
 #include "pairlink.h"
 #include "private_dir.h"
 #include "shared_save.h"
+#include "end_log.h"
 #include "record.h"
 #include "counter.h"
 #include "ontime.h"
@@ -113,12 +114,18 @@ struct Options {
   char input[256];  // round 094: the guest's --input-script, a name in `files`; "" = none
   char fault[32];   // round 105: a start-up failure to force (run()), "" = none
   int place;        // round 155: the threads' placement for the whole run (--ei place, Place)
+  // ROADMAP item 126: --ei stop_frame, the guest's --stop-at-frame (a forced STOP to try the end
+  // screen and the end log with); 0 or less: not passed.
+  int stop_frame;
   int lever;        // the guest's --lever mask (--ei lever, ROADMAP D39), resolved by resolve_lever; 0: not passed
   int native;       // --ei native, resolved by resolve_native: 1 the screens rendered at the panels' size, 2 at twice theirs (targets.h)
   char state[64];   // --es state: the run starts from <states>/<state>; "" = from the start
   // Item 140: where the savestates live: <files>/states, or OoT3D-Native/states beside the shared
   // saves (shared_states_path). Set by the start's checks (run()).
   char states[1100];
+  // Item 126: where a run that did not end ok leaves its log (end_log.h): <files>/logs, or
+  // OoT3D-Native/logs beside the shared saves (shared_logs_path); "" = none (a path too long).
+  char logs[1100];
   motion::Config gyro;  // ROADMAP item 128: --ei gyro, gyrosens, gyroinvert (motion_options)
 };
 
@@ -158,7 +165,7 @@ std::atomic<bool> g_quit{false}, g_running{false};
 // once running() is false; the owner took a renderer's stop, whose screens stay frozen, for a
 // hang). Written by the render thread before g_running goes false, read by the UI thread after.
 // While g_ended is true it is also read: then both change only under g_note_mu.
-char g_end_text[400] = "";
+char g_end_text[768] = "";
 // The run has ended and its render thread waits for the player's SELECT+L3+R3 to start a run
 // from the last state (wait_for_load()): running() is false meanwhile, and ended() gives
 // g_end_text. Written under g_note_mu.
@@ -1711,6 +1718,26 @@ bool wake_skip_present(int phase, uint32_t unread, uint32_t mark, uint32_t newer
   return phase != kWakeOff && unread < mark && newer >= 1 && !must_show;
 }
 
+// ROADMAP item 126: the end log's name added to the player's line `text` (a string in a buffer
+// of `size` bytes): " The log: <path>." when that fits whole, else " The log: <file name> in
+// the logs folder." (the name is at most 21 bytes, end_log.h), else nothing - never a cut path.
+// Copied by length, so the compiler sees no format that could be cut (-Wformat-truncation).
+void append_log_path(char* text, size_t size, const char* path) {
+  const char* name = strrchr(path, '/');
+  name = name != nullptr ? name + 1 : path;
+  const char* const parts[2][3] = {{" The log: ", path, "."},
+                                   {" The log: ", name, " in the logs folder."}};
+  const size_t n = strlen(text);
+  for (const auto& p : parts) {
+    const size_t len[3] = {strlen(p[0]), strlen(p[1]), strlen(p[2])};
+    if (n + len[0] + len[1] + len[2] >= size) continue;
+    char* at = text + n;
+    for (int i = 0; i < 3; ++i) memcpy(at, p[i], len[i]), at += len[i];
+    *at = '\0';
+    return;
+  }
+}
+
 namespace {
 
 void end(Run& r, const char* why) {
@@ -1732,10 +1759,11 @@ __attribute__((format(printf, 1, 2))) void note(const char* fmt, ...) {
   ++g_note_seq;
 }
 
-// The guest's last "guest: STATE " line in its log (the end of `path`, at most 64 KiB read),
-// without the prefix, into out; "" when there is none. The guest writes it (line-buffered)
-// before it answers a request (runtime/hle/state.cpp), so it is there when the answer is.
-void last_state_line(const char* path, char* out, size_t size) {
+// The guest's last line that starts with `prefix` in its log (the end of `path`, at most 64 KiB
+// read), without the prefix, into out; "" when there is none. The guest writes its lines
+// line-buffered (runtime/guest/main.cpp): a "guest: STATE " line before it answers a request
+// (runtime/hle/state.cpp), its "guest: STOP " line before it exits (runtime/hle/svc.cpp, hle_stop).
+void last_guest_line(const char* path, const char* prefix, char* out, size_t size) {
   out[0] = '\0';
   const int fd = open(path, O_RDONLY | O_CLOEXEC);
   if (fd < 0) return;
@@ -1746,11 +1774,12 @@ void last_state_line(const char* path, char* out, size_t size) {
   close(fd);
   if (n <= 0) return;
   buf[n] = '\0';
+  const size_t plen = strlen(prefix);
   const char* last = nullptr;
-  for (const char* p = buf; (p = strstr(p, "guest: STATE ")) != nullptr; p += 13)
+  for (const char* p = buf; (p = strstr(p, prefix)) != nullptr; p += plen)
     if (p == buf || p[-1] == '\n') last = p;
   if (last == nullptr) return;
-  last += 13;
+  last += plen;
   const char* e = strchr(last, '\n');
   const size_t len = e != nullptr ? size_t(e - last) : strlen(last);
   snprintf(out, size, "%.*s", int(len < size ? len : size - 1), last);
@@ -1770,7 +1799,7 @@ void state_step(Run& r, boundary::Control& c) {
       } else {
         char why[300];
         if (save && r.ask_why[0] != '\0') snprintf(why, sizeof why, "%s", r.ask_why);
-        else last_state_line(r.guest_log, why, sizeof why);
+        else last_guest_line(r.guest_log, "guest: STATE ", why, sizeof why);
         note("%s refused: %s", save ? "save" : "load", why[0] != '\0' ? why : "(guest.log has no STATE line)");
       }
       r.state_req = 0;
@@ -2202,7 +2231,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   posix_spawn_file_actions_adddup2(&actions, 1, 2);
   char* argv[] = {guest, image, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
                   nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-                  nullptr, nullptr, nullptr, nullptr, nullptr};
+                  nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
   int argc = 2;
   // The guest's --frames takes 1 to 999999999 and, without it, runs until it is ended
   // (runtime/guest/main.cpp): a player's run (Main.java gives 0 for a packaged game) has no frame
@@ -2213,6 +2242,15 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   }
   argv[argc++] = const_cast<char*>("--save-dir");
   argv[argc++] = save;
+  // Item 126: the guest stops at the point --frames N would end it (runtime/guest/main.cpp);
+  // a value above its 999999999 is refused there (exit 2, its log says why).
+  char stop_frame[16];
+  if (g_opt.stop_frame > 0) {
+    snprintf(stop_frame, sizeof stop_frame, "%d", g_opt.stop_frame);
+    argv[argc++] = const_cast<char*>("--stop-at-frame");
+    argv[argc++] = stop_frame;
+    LOG("guest: --stop-at-frame %d (the intent's stop_frame): a STOP is forced there", g_opt.stop_frame);
+  }
   argv[argc++] = const_cast<char*>("--boundary");
   argv[argc++] = path;
   char lever[16];
@@ -2747,6 +2785,30 @@ constexpr uint64_t kGuestGraceMs = 1000;
 // Round 133: how long finish() waits for a guest that was sent SIGTERM, before the SIGKILL.
 constexpr uint64_t kTermGraceMs = 500;
 
+// ROADMAP item 126 (end_log.h): a run that did not end ok leaves the end of its guest's log and
+// its END line in g_opt.logs, and the player's line names the file. Nothing here changes how the
+// run ended: a directory refused or a write that fails is logged ("end log: not written") and
+// the end screen comes as before.
+void leave_end_log(const Run& r, const char* end_line) {
+  if (g_opt.logs[0] == '\0') return;
+  char why[300], path[1300];
+  const bool dir_ok = g_opt.shared_save[0] != '\0'
+                          ? shared_save_dir_at(g_opt.logs, why, sizeof why)
+                          : private_dir(g_opt.logs, why, sizeof why) != PrivateDir::kRefused;
+  if (!dir_ok) {
+    LOG("end log: not written: %s refused: %s", g_opt.logs, why);
+    return;
+  }
+  if (!end_log_write(g_opt.logs, r.guest_log, end_line, time(nullptr), path, sizeof path, why,
+                     sizeof why)) {
+    LOG("end log: not written: %s", why);
+    return;
+  }
+  LOG("end log: %s", path);
+  if (why[0] != '\0') LOG("end log: %s", why);
+  append_log_path(g_end_text, sizeof g_end_text, path);
+}
+
 void finish(Run& r) {
   wake_nice(r, false);  // round 148: the render thread outlives the run
   run_nice(r, false);   // round 155: the same
@@ -2788,8 +2850,25 @@ void finish(Run& r) {
     r.code = w == r.child ? (WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status)) : -1;
   }
   if (r.sink) audio::stop();  // no callback runs after this, and none reads the ring
+  // ROADMAP item 126: exit 3 is the guest's STOP (runtime/guest/main.cpp; hle_stop prints
+  // "guest: STOP <what>" first): a request the port has no implementation for. The run is FAIL by
+  // name, the STOP line goes to logcat and to the player. A renderer's stop (r.stop) came first
+  // and keeps its own text. ASSUMPTION: the save files are as the game's last finished write
+  // left them (each write request is done before the next request is taken, ipc_fs.cpp), so the
+  // player is told the save is kept; flips if a STOP comes part-way through a write (item 124).
+  char guest_stop[200] = "";
+  const bool guest_stopped = r.exited && r.code == 3 && r.stop[0] == '\0';
+  if (guest_stopped) {
+    last_guest_line(r.guest_log, "guest: STOP ", guest_stop, sizeof guest_stop);
+    if (guest_stop[0] == '\0') snprintf(guest_stop, sizeof guest_stop, "(its log has no STOP line)");
+    LOG("guest: STOP %s", guest_stop);
+    end(r, "the guest stopped");
+  }
   // Round 118: the line Main.java shows once the run has ended (g_end_text).
-  if (strncmp(r.stop, "FAIL ", 5) == 0)
+  if (guest_stopped)
+    snprintf(g_end_text, sizeof g_end_text, "The game reached something this port does not do "
+             "yet: %s. Your save is kept; the next start continues from it.", guest_stop);
+  else if (strncmp(r.stop, "FAIL ", 5) == 0)
     snprintf(g_end_text, sizeof g_end_text, "The renderer failed: %s", r.stop + 5);
   else if (r.stop[0] != '\0')
     snprintf(g_end_text, sizeof g_end_text, "The game stopped; the renderer has no implementation "
@@ -2797,7 +2876,10 @@ void finish(Run& r) {
   else
     snprintf(g_end_text, sizeof g_end_text, "The run ended (FAIL): %s", r.ended[0] ? r.ended : "?");
   if (r.m.control == nullptr) {
-    LOG("END FAIL: %s", r.ended);
+    char end_line[400];
+    snprintf(end_line, sizeof end_line, "END FAIL: %s", r.ended);
+    LOG("%s", end_line);
+    leave_end_log(r, end_line);
     return;
   }
   const boundary::Control& c = *r.m.control;
@@ -2834,7 +2916,8 @@ void finish(Run& r) {
   const double audio_rate = a.read > 1 && a.last_ns > a.first_ns
                                 ? double(a.read - 1) * 1e9 / double(a.last_ns - a.first_ns)
                                 : 0.0;
-  LOG("END %s: frames read %u, published %u, done %u, timeouts guest %u app %u, run_state %u "
+  char end_line[2048];
+  snprintf(end_line, sizeof end_line, "END %s: frames read %u, published %u, done %u, timeouts guest %u app %u, run_state %u "
       "exit_code %d, guest exit %d; audio %s: frames read %u of %u written (%.2f a second), "
       "underruns %u (%llu frames of silence), xruns %d, guest audio timeouts %u dropped %u, "
       "callbacks %u of %d-%d frames, reopened %u; waits for a frame: the first %llu ms, the "
@@ -2848,9 +2931,11 @@ void finish(Run& r) {
       (unsigned long long)(r.longest_wait_ns / 1000000ull), r.pauses,
       (unsigned long long)(r.paused_ns / 1000000ull), r.pause_guest_timeouts,
       r.pause_audio_timeouts, r.skipped, r.unchanged, r.ended[0] ? r.ended : "?");
-  if (r.stop[0] == '\0')  // the checks above may have failed the run
+  LOG("%s", end_line);
+  if (r.stop[0] == '\0' && !guest_stopped)  // the checks above may have failed the run
     snprintf(g_end_text, sizeof g_end_text, "The run ended%s: %s", ok ? "" : " (FAIL)",
              r.ended[0] ? r.ended : "?");
+  if (!ok) leave_end_log(r, end_line);
 }
 
 // A player's run has ended (a renderer's or the guest's stop, a fault, its frames): the owner
@@ -3023,6 +3108,12 @@ void* run(void*) {
     LOG("END FAIL: start-up: the states directory's path is too long");
     return nullptr;
   }
+  if (g_opt.shared_save[0] != '\0'
+          ? !shared_logs_path(g_opt.shared_save, g_opt.logs, sizeof g_opt.logs)
+          : size_t(snprintf(g_opt.logs, sizeof g_opt.logs, "%s/logs", g_opt.files)) >= sizeof g_opt.logs) {
+    LOG("end log: the logs directory's path is too long; no run leaves a log");
+    g_opt.logs[0] = '\0';
+  }
   const char* colon = strchr(g_opt.romfs, ':');
   if ((g_opt.image[0] != '\0' && !plain_name(g_opt.image, strlen(g_opt.image))) ||
       (g_opt.romfs[0] != '\0' && (colon == nullptr || !plain_name(g_opt.romfs, size_t(colon - g_opt.romfs)))) ||
@@ -3155,7 +3246,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
     jstring fault,
     jint quiet_ms, jint skip, jint counter_on, jint place, jint lever, jint native_res,
     jstring state, jint gyro, jint gyro_sens, jint gyro_invert, jstring apk_romfs,
-    jstring source_dir, jstring shared_save, jstring game_romfs) {
+    jstring source_dir, jstring shared_save, jstring game_romfs, jint stop_frame) {
   if (g_run_id != 0) {
     LOG("start: run %llu is still held by an activity that has not ended: it is ended first",
         (unsigned long long)g_run_id);
@@ -3192,6 +3283,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
   g_opt.audio = audio, g_opt.audio_hw = audio_hw;
   g_opt.quiet_ms = quiet_ms;
   g_opt.skip = skip;
+  g_opt.stop_frame = stop_frame;
   g_opt.place = place & (kPlaceNice | kPlaceCores);  // round 155: Place bits, others ignored
   g_opt.lever = resolve_lever(lever, g_opt.image[0] == '\0' && g_opt.game_romfs[0] == '\0');
   g_opt.native = resolve_native(native_res);

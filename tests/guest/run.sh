@@ -447,6 +447,28 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
         echo "FAIL: $tname was not ended by --frames $n (exit $grc):"; grep -av '^svc ' "$FIX/guest-$tname.txt" | tail -5; fail=1
       fi
     done
+    # --stop-at-frame N (ROADMAP item 126): the STOP comes where --frames N would end the run, at
+    # an idle (no service call, so no save write, in flight): the log before it is the --frames
+    # run's log before its "dsp:"/END lines, the last guest line is the fixed STOP text, exit 3,
+    # and a save directory the program does not write is byte for byte what it was.
+    SA=$FIX/stop-at; rm -rf "$SA"; mkdir -p "$SA/save/savedata"
+    printf 'kept\n' >"$SA/save/savedata/read.bin"; (cd "$SA/save" && find . -type f -exec sha256sum {} + | sort) >"$SA/before.txt"
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/f_hid_no_input.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$SA/save" --stop-at-frame 3 >"$SA/stop.txt" 2>&1; sa1=$?
+    sh tools/run-guest.sh "$FIX/guest/f_hid_no_input.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$SA/save2" --frames 3 >"$SA/end.txt" 2>&1; sa2=$?
+    sh tools/run-guest.sh "$FIX/guest/f_hid_no_input.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$SA/save3" --frames 3 --stop-at-frame 3 >"$SA/both.txt" 2>&1; sa3=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --stop-at-frame 0 >"$SA/bad.txt" 2>&1; sa4=$?
+    set -e
+    (cd "$SA/save" && find . -type f -exec sha256sum {} + | sort) >"$SA/after.txt"
+    grep -av '^guest: STOP' "$SA/stop.txt" >"$SA/stop-head.txt"; grep -av '^dsp: \|^guest: END' "$SA/end.txt" >"$SA/end-head.txt"
+    if [ "$sa1" -eq 3 ] && [ "$(grep -a '^guest: ' "$SA/stop.txt" | tail -n 1)" = "guest: STOP forced at frame 3 (test)" ] &&
+       [ "$sa2" -eq 4 ] && cmp -s "$SA/stop-head.txt" "$SA/end-head.txt" && cmp -s "$SA/before.txt" "$SA/after.txt" &&
+       [ "$sa3" -eq 3 ] && grep -aqx 'guest: STOP forced at frame 3 (test)' "$SA/both.txt" &&
+       [ "$sa4" -eq 2 ] && grep -aqx 'guest: FAIL stop-at-frame: not a whole number from 1 to 999999999' "$SA/bad.txt"; then
+      echo "ok:   --stop-at-frame 3 stops where --frames 3 ends, exit 3, the save directory unchanged"
+    else
+      echo "FAIL: --stop-at-frame (exit $sa1, $sa2, $sa3, $sa4)"; tail -n 2 "$SA/stop.txt" "$SA/both.txt" "$SA/bad.txt"; diff "$SA/stop-head.txt" "$SA/end-head.txt" | head -4; fail=1
+    fi
     # Falsification of round 214: a savestate of f_hid_accel_gravity saved at frame 2, inside its
     # first GRAV line, loads into a run that still gives that gravity from frame 3 on
     # (ipc_hid.cpp hid_state_load: script_held_gravity), and a script that differs from it only

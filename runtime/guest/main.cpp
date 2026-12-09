@@ -1,4 +1,5 @@
 // guest <code.elf> [--romfs <file>:<offset>:<size>] [--save-dir <dir>] [--frames <n>]
+//       [--stop-at-frame <n>]
 //       [--input-script <file>] [--capture <dir>] [--boundary <file>] [--measure <n>]
 //       [--record-input <file>] [--gx-hash <n>] [--lever <mask>]
 //       [--state-save-at <frame> <dir>] [--state-load <dir>] [--state-saves live|copy]
@@ -8,6 +9,8 @@
 // --save-dir names the host directory of the game's save data (default build/save).
 // --frames ends the run at the first idle after n VBlank pairs (1 to 999999999); without it,
 // a game that keeps running is ended only by the runner's time limit.
+// --stop-at-frame n stops the run at the point --frames n would end it, as an unimplemented
+// request would: "guest: STOP forced at frame n (test)", exit 3 (to try the app's STOP path).
 // --input-script names a text file of the buttons to hold from given frames on
 // (docs/guest-process.md §11); without it no button is ever pressed.
 // --capture names a directory that receives a recording of what the game hands to the GPU,
@@ -246,7 +249,7 @@ int main(int argc, char** argv) {
   setvbuf(stderr, nullptr, _IOLBF, 0);
   // Options after the image, each with its value, each at most once, in any order.
   const char* why = "";
-  bool romfs = false, save_dir = false, frames = false, input = false, measure = false,
+  bool romfs = false, save_dir = false, frames = false, stop_at = false, input = false, measure = false,
        audio_out = false, record = false, gx_hash = false, lever = false;
   const char* capture = nullptr;
   const char* boundary = nullptr;
@@ -289,6 +292,12 @@ int main(int argc, char** argv) {
       frames = true;
       if (!threads_frames_set(argv[i + 1], &why)) {
         fprintf(stderr, "guest: FAIL frames: %s\n", why);
+        return 2;
+      }
+    } else if (strcmp(argv[i], "--stop-at-frame") == 0 && !stop_at) {
+      stop_at = true;
+      if (!threads_stop_at_set(argv[i + 1], &why)) {
+        fprintf(stderr, "guest: FAIL stop-at-frame: %s\n", why);
         return 2;
       }
     } else if (strcmp(argv[i], "--input-script") == 0 && !input) {
@@ -366,7 +375,7 @@ int main(int argc, char** argv) {
   }
   if (usage) {
     fprintf(stderr, "usage: guest <code.elf> [--romfs <file>:<offset>:<size>] [--save-dir <dir>] "
-                    "[--frames <n>] [--input-script <file>] [--capture <dir>] "
+                    "[--frames <n>] [--stop-at-frame <n>] [--input-script <file>] [--capture <dir>] "
                     "[--boundary <file>] [--measure <n>] [--audio-out <file.wav>] [--svc-trace <file>] "
                     "[--record-input <file>] [--gx-hash <n>] [--lever <mask>] "
                     "[--state-save-at <frame> <dir>] [--state-load <dir>] [--state-saves live|copy]\n");
