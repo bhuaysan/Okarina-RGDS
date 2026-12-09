@@ -209,9 +209,10 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
       set -e
       if [ -n "$t" ]; then
         [ "$g18" -eq 0 ] && grep -aqx 'debug: PASS cfg_title' "$FIX/guest-cfg-title.txt" &&
-          [ "$(grep -a '^debug: cfg_title ' "$FIX/guest-cfg-title.txt")" = "debug: cfg_title region $region language $language" ]
+          [ "$(grep -a '^debug: cfg_title ' "$FIX/guest-cfg-title.txt")" = "debug: cfg_title region $region language $language" ] &&
+          [ "$(grep -a '^guest: title ' "$FIX/guest-cfg-title.txt")" = "guest: title $(case $region in 1) echo US ;; 2) echo EUR ;; *) echo JPN ;; esac) language $language" ]
       else
-        [ "$g18" -eq 3 ] && ! grep -aq '^debug: cfg_title ' "$FIX/guest-cfg-title.txt" &&
+        [ "$g18" -eq 3 ] && ! grep -aq '^debug: cfg_title ' "$FIX/guest-cfg-title.txt" && ! grep -aq '^guest: title ' "$FIX/guest-cfg-title.txt" &&
           grep -a '^guest: STOP' "$FIX/guest-cfg-title.txt" | head -n 1 |
           grep -Eqx 'guest: STOP cfg:u SecureInfoGetRegion: image 0x[0-9a-f]{16} is not a known title \(runtime/guest/title.cpp\)'
       fi || { echo "FAIL: t_cfg_title as '${t:-no row}' (exit $g18)"; grep -a -e '^debug' -e '^guest: STOP' "$FIX/guest-cfg-title.txt" | tail -n 3; tt_ok=0; fail=1; }
@@ -406,7 +407,7 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     for tname in t_dsp_mix_pcm t_dsp_mix_adpcm t_dsp_mix_aux t_dsp_mix_aux_master t_dsp_mix_filter t_dsp_mix_filter_edge; do
       rm -f "$FIX/$tname.wav"
       set +e
-      sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir "$tname" "tests/guest/$tname.c")" --audio-out "$FIX/$tname.wav" >"$FIX/guest-$tname-wav.txt" 2>&1; arc=$?
+      sh tools/run-guest.sh "$FIX/guest/$tname.elf" 30 "$FIX/guest/guest" --title usa --romfs "$ROMFS" --save-dir "$(save_dir "$tname" "tests/guest/$tname.c")" --audio-out "$FIX/$tname.wav" >"$FIX/guest-$tname-wav.txt" 2>&1; arc=$?
       python3 tests/guest/dsp_mix.py check "$tname" "$FIX/$tname.wav" >"$FIX/dsp-mix-$tname.txt" 2>&1; mrc=$?
       set -e
       if [ "$arc" -eq 0 ] && [ "$mrc" -eq 0 ] && cmp -s "$FIX/guest-$tname-wav.txt" "$FIX/guest-$tname.txt"; then
@@ -606,7 +607,7 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
     rm -rf "$FIX/cap-a" "$FIX/cap-b"
     set +e
     for c in a b; do
-      sh tools/run-guest.sh "$FIX/guest/f_hid_no_input.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(save_dir f_hid_no_input tests/guest/f_hid_no_input.c)" --frames 4 --capture "$FIX/cap-$c" >"$FIX/guest-cap-$c.txt" 2>&1
+      sh tools/run-guest.sh "$FIX/guest/f_hid_no_input.elf" 30 "$FIX/guest/guest" --title usa --romfs "$ROMFS" --save-dir "$(save_dir f_hid_no_input tests/guest/f_hid_no_input.c)" --frames 4 --capture "$FIX/cap-$c" >"$FIX/guest-cap-$c.txt" 2>&1
       echo $? >"$FIX/guest-cap-$c.code"
     done
     sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --capture "" >"$FIX/guest-cap-empty.txt" 2>&1; ce=$?
