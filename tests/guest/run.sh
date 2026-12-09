@@ -1709,6 +1709,16 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$
   else
     echo "FAIL: the save archive's commit under kills (tests/guest/save_kill.sh):"; cat "$FIX/save-kill.txt"; fail=1
   fi
+  # tests/guest/save_kill_first.sh: the same when the first change after a commit is a SetSize
+  # of an existing file or a DeleteFile, and a commit with nothing changed.
+  set +e
+  STATE_DIR="$FIX/save-kill-first" sh tests/guest/save_kill_first.sh "$FIX/guest/guest" "$FIX/guest" >"$FIX/save-kill-first.txt" 2>&1
+  set -e
+  if grep -q '^SAVE-KILL-FIRST: PASS' "$FIX/save-kill-first.txt"; then
+    echo "ok:   the save archive's commit under kills, first change a SetSize or a DeleteFile: $(sed -n 's/^SAVE-KILL-FIRST: PASS //p' "$FIX/save-kill-first.txt") (tests/guest/save_kill_first.sh)"
+  else
+    echo "FAIL: the save archive's commit under kills, first change a SetSize or a DeleteFile (tests/guest/save_kill_first.sh):"; cat "$FIX/save-kill-first.txt"; fail=1
+  fi
 fi
 
 # --- round 106 (docs/reviews/198): the build builds the guest -----------------------------------
