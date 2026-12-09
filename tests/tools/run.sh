@@ -832,6 +832,17 @@ else
   echo "FAIL: the room state check:"; sed 's/^/      /' "$FIX/room-state.txt" | tail -n 12; fail=1
 fi
 
+# --- tools/region-match.py (tests/tools/region-match-check.py, spike S38, ROADMAP item 145) -------
+# Two synthetic ELFs, the target's code moved by 8 words: a site with a moved BL and a moved code
+# literal found at +32, a site whose near words repeat found only at a wider window, an
+# overwritten site absent, a table as data, a .bss address through its literals.
+if python3 tests/tools/region-match-check.py "$FIX/region-match" >"$FIX/region-match.txt" 2>&1 &&
+   tail -n 1 "$FIX/region-match.txt" | grep -q '^REGION MATCH CHECK: PASS [0-9]* cases$'; then
+  echo "ok:   tools/region-match.py: $(tail -n 1 "$FIX/region-match.txt" | sed 's/.*PASS //')"
+else
+  echo "FAIL: the region match check:"; sed 's/^/      /' "$FIX/region-match.txt" | tail -n 12; fail=1
+fi
+
 # --- tools/material-sweep.py (tests/tools/material-sweep-check.py, ROADMAP item 132 sweep c) ------
 # Synthetic models, loose, in a ZAR and in room .zsi files (mesh kinds 0 and 2): each material's
 # register words as worked out by hand, each verdict as build/material-judge gives it through the
