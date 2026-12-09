@@ -1718,6 +1718,26 @@ bool wake_skip_present(int phase, uint32_t unread, uint32_t mark, uint32_t newer
   return phase != kWakeOff && unread < mark && newer >= 1 && !must_show;
 }
 
+// ROADMAP item 126: the end log's name added to the player's line `text` (a string in a buffer
+// of `size` bytes): " The log: <path>." when that fits whole, else " The log: <file name> in
+// the logs folder." (the name is at most 21 bytes, end_log.h), else nothing - never a cut path.
+// Copied by length, so the compiler sees no format that could be cut (-Wformat-truncation).
+void append_log_path(char* text, size_t size, const char* path) {
+  const char* name = strrchr(path, '/');
+  name = name != nullptr ? name + 1 : path;
+  const char* const parts[2][3] = {{" The log: ", path, "."},
+                                   {" The log: ", name, " in the logs folder."}};
+  const size_t n = strlen(text);
+  for (const auto& p : parts) {
+    const size_t len[3] = {strlen(p[0]), strlen(p[1]), strlen(p[2])};
+    if (n + len[0] + len[1] + len[2] >= size) continue;
+    char* at = text + n;
+    for (int i = 0; i < 3; ++i) memcpy(at, p[i], len[i]), at += len[i];
+    *at = '\0';
+    return;
+  }
+}
+
 namespace {
 
 void end(Run& r, const char* why) {
@@ -2786,8 +2806,7 @@ void leave_end_log(const Run& r, const char* end_line) {
   }
   LOG("end log: %s", path);
   if (why[0] != '\0') LOG("end log: %s", why);
-  const size_t n = strlen(g_end_text);
-  snprintf(g_end_text + n, sizeof g_end_text - n, " The log: %s.", path);
+  append_log_path(g_end_text, sizeof g_end_text, path);
 }
 
 void finish(Run& r) {

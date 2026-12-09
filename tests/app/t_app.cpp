@@ -234,6 +234,7 @@
 //                 STOP line in logcat, ended() names it and the kept save, no run starts after it;
 //                 its end log (app/jni/end_log.h) in <files>/logs, named in ended(); end-text,
 //                 exit and quiet leave one too, normal and end-text's ok run none
+//   end-log-text  item 126: the end log in the player's line, whole or by its name, never cut
 //   stop-frame    item 126: --ei stop_frame 7 is the guest's --stop-at-frame 7; 0 and -1 nothing
 //   end-log-refused, end-log-file  item 126: <files>/logs a symlink or a file: no log, a line
 //                 says so, the end as before
@@ -315,6 +316,7 @@ struct WakeStep {  // app.cpp, round 144
 WakeStep wake_audio(int phase, uint32_t unread, uint32_t ring, uint32_t mark, uint64_t since,
                     uint32_t streak, bool underran);
 bool wake_skip_present(int phase, uint32_t unread, uint32_t mark, uint32_t newer, bool must_show);
+void append_log_path(char* text, size_t size, const char* path);  // app.cpp, item 126
 extern "C" jboolean Java_dev_oot3dnative_app_Main_running(JNIEnv*, jclass, jlong);
 extern "C" jstring Java_dev_oot3dnative_app_Main_ended(JNIEnv*, jclass, jlong);
 extern "C" void Java_dev_oot3dnative_app_Main_pause(JNIEnv*, jclass, jlong);
@@ -2613,6 +2615,30 @@ int main(int argc, char** argv) {
     snprintf(named, sizeof named, " The log: %s. (SELECT+L3+R3", newest);
     check(why != nullptr && strstr(why, named) != nullptr, "ended() does not name the end log");
     stop();
+  } else if (strcmp(g_case, "end-log-text") == 0) {
+    // ROADMAP item 126: the end log's name in the player's line (app.cpp append_log_path, into a
+    // 768-byte g_end_text): the whole path when it fits, else the file name in the logs folder,
+    // else nothing; never a cut path, always terminated.
+    char text[768], path[1300];
+    snprintf(text, sizeof text, "The run ended (FAIL): x.");
+    append_log_path(text, sizeof text, "/storage/emulated/0/OoT3D-Native/logs/20261209-120000.txt");
+    check(strcmp(text, "The run ended (FAIL): x. The log: /storage/emulated/0/OoT3D-Native/logs/20261209-120000.txt.") == 0,
+          "a path that fits is not named whole");
+    memset(path, 'd', sizeof path);
+    memcpy(path, "/storage/", 9);
+    snprintf(path + 1000, sizeof path - 1000, "/OoT3D-Native/logs/20261209-120000-1.txt");
+    snprintf(text, sizeof text, "The run ended (FAIL): x.");
+    append_log_path(text, sizeof text, path);
+    check(strcmp(text, "The run ended (FAIL): x. The log: 20261209-120000-1.txt in the logs folder.") == 0,
+          "a path too long for the line is not given as the file name in the logs folder");
+    memset(text, 'a', sizeof text);
+    text[740] = '\0';
+    append_log_path(text, sizeof text, path);
+    check(strlen(text) == 740, "a line with no room for the name was changed");
+    text[700] = '\0';
+    append_log_path(text, sizeof text, "/storage/emulated/0/OoT3D-Native/logs/20261209-120000.txt");
+    check(strlen(text) < sizeof text && strcmp(text + 700, " The log: 20261209-120000.txt in the logs folder.") == 0,
+          "a line with room for the name only does not get the name");
   } else if (strcmp(g_case, "stop-frame") == 0) {
     // ROADMAP item 126: --ei stop_frame 7 reaches the guest as --stop-at-frame 7, named in logcat;
     // 0 and -1 pass nothing.
