@@ -94,7 +94,7 @@ public final class Engine {
 
     // The build's progress for the screens: its phase (Flow's words: checking, building, writing)
     // and how far, in per mille of the whole (check 0-500, the RomFS's CRC 500-600, the write
-    // 600-1000: shares of S36's device timings, display only).
+    // 600-1000: a rough split of the build, not measured per phase; display only).
     private static volatile String phase = "checking";
     private static volatile long written, size;
 
