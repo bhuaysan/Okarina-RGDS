@@ -216,6 +216,17 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
           grep -Eqx 'guest: STOP cfg:u SecureInfoGetRegion: image 0x[0-9a-f]{16} is not a known title \(runtime/guest/title.cpp\)'
       fi || { echo "FAIL: t_cfg_title as '${t:-no row}' (exit $g18)"; grep -a -e '^debug' -e '^guest: STOP' "$FIX/guest-cfg-title.txt" | tail -n 3; tt_ok=0; fail=1; }
     done
+    # falsify round 277: the language block asked first (t_cfg_title_language) without a row
+    # stops at that request naming the image's hash; t_cfg_title's region request comes first and
+    # never reaches the language's own check in ipc_cfg.cpp.
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/t_cfg_title_language.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(mktemp -d)" >"$FIX/guest-cfg-title-language.txt" 2>&1; g24=$?
+    set -e
+    if [ "$g24" -ne 3 ] || grep -aq '^debug: cfg_title_language ' "$FIX/guest-cfg-title-language.txt" ||
+       ! grep -a '^guest: STOP' "$FIX/guest-cfg-title-language.txt" | head -n 1 |
+         grep -Eqx 'guest: STOP cfg:u GetConfigInfoBlk2 language: image 0x[0-9a-f]{16} is not a known title \(runtime/guest/title.cpp\)'; then
+      echo "FAIL: t_cfg_title_language without a row (exit $g24)"; grep -a -e '^debug' -e '^guest: STOP' "$FIX/guest-cfg-title-language.txt" | tail -n 3; tt_ok=0; fail=1
+    fi
     set +e
     sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --title aus >"$FIX/guest-title-bad.txt" 2>&1; g19=$?
     sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --title usa --title usa >"$FIX/guest-title-two.txt" 2>&1; g20=$?
