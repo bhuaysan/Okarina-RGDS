@@ -106,6 +106,7 @@ adb uninstall dev.oot3dnative.game
 
 | File | What it gives you |
 | --- | --- |
+| **`docs/architecture/`** | the technical reference: how the 3DS, the RG DS and the port work, and how we know it |
 | **`ROADMAP.md`** | the live queue, phase gates, decisions already taken — **start here** |
 | `PLAN.md` | design: architecture, dual-screen mapping, RG-DS performance plan, risk register |
 | `AGENTS.md` | binding rules for humans and agents (clean-room, legal, code, device) |
