@@ -20,7 +20,8 @@ ENTRANCES[entrance + setup] (the end state's setup, else the expected one) and `
 The cutscene setups (item 149): `patch --cutscene N` writes 0xFFF0 + N to NEXT_CUTSCENE and
 nothing else, refuses 13 and numbers past 15; `cutscene_setups` reads a synthetic scene file's
 alternate-header list up to its first entry that is no header; `scene_exits` reads the exit lists
-(code 0x13) of the main and alternate headers, `group_starts` adds the table's run starts, and
+(code 0x13) of the main and alternate headers, `group_starts` adds the table's run starts and its
+spawn-byte changes (`entrance_spawns`), and
 `cutscene_units` picks only group-first entrances whose group (up to the next such entrance) covers
 the setup; `scene_files` takes scenes 0..13 from the dungeon table the MQ byte
 names; a cutscene row names the setup it asked for and `report` marks its place `@<setup>`.
@@ -208,9 +209,19 @@ def cutscene_checks(work, mod, st, play, heap, pools, blob_of):
 
     # --- group_starts: the run starts of the table and the entrances an exit list names ---
     gs = getattr(mod, "group_starts", lambda *a: None)
-    got = gs(table, {12, 40, -1, 35})
+    got = gs(table, {12, 40, -1, 35}, [0] * 40)
     check("group_starts: run starts, exit-list entrances inside the table, nothing else",
           got == {0, 10, 17, 30, 31, 34, 35, 12}, str(sorted(got or [])))
+    # round 281: a change of the spawn byte inside a run of one scene starts a group (an exit
+    # list need not name it), so a cutscene setup past it is not reached from the group before
+    spawns = [0] * 40
+    spawns[14:17] = [3, 3, 3]
+    got = gs(table, set(), spawns)
+    check("group_starts: a spawn-byte change inside a run starts a group",
+          got == {0, 10, 14, 17, 30, 31, 34, 35}, str(sorted(got or [])))
+    u, m = cu(table, {5: [4, 2]}, [5], True, got)
+    check("cutscene_units: a group ends where the spawn byte changes (10 reaches 2, not 4; 14 its own 2)",
+          u == [(10, 2), (14, 2)] and m == [(5, 4)], str((u, m)))
 
     # --- scene_exits: the exit lists (code 0x13) of the main and the alternate headers ---
     se = getattr(mod, "scene_exits", lambda d, n: None)
@@ -274,6 +285,13 @@ def cutscene_checks(work, mod, st, play, heap, pools, blob_of):
     elf89 = os.path.join(work, "scene89.elf")
     make_elf(elf89, pools, e89)
     t89 = mod.entrance_table(mod.Elf(elf89))
+    e89[5] = bytes([89, 6, 0, 0])
+    elfsp = os.path.join(work, "spawns.elf")
+    make_elf(elfsp, pools, e89)
+    sp = getattr(mod, "entrance_spawns", lambda *a: None)(mod.Elf(elfsp))
+    check("entrance_spawns: byte 1 of each entry, one per entrance",
+          sp is not None and len(sp) == len(t89) and sp[5] == 6 and set(sp[:5] + sp[6:]) == {0},
+          str(sp and sp[:8]))
     hang, abort = "exit 137", ("guest: STOP data abort at pc 0x00478340 (guest code), address "
                                "0x0000000f, lr 0x00358320, thread slot 0 (SIGSEGV)")
 

@@ -123,6 +123,13 @@ setup 7). Exit 137: 89/270 and 89/980 setup 6, both ages. Round 257 had 1120 run
 Round 275 (item 153 c): scene 89's setups 5 and 6 are game-own rows (GAME_OWN below): a row whose
 (scene, setup) and guest result match an entry reads `game-own (<the result>): <why>`; any other
 result of the pair stays as it is.
+Round 281 (item 153 d): a change of the entrance table's spawn byte inside a run of one scene starts
+a group too (group_starts, entrance_spawns): every pair that formed only because an exit list
+does not name the next group's first entrance read a spawn index past its setup's entrance list.
+Gone from `--cutscenes --every` (142 -> 110 runs an age, the 13 unreached pairs the same): 81/634,
+92/489, 99/1226, 99/1368, 89/980, 93/940, 67/800 and 67/1420, with them the spawn-command aborts
+(pc 0x00256C4C lr 0x00379060, 0x00256C34, 0x00256C48, 0x00379028), 0x0044EBA8, 0x004645A8 and
+the err:f of 99/1226; each of those (scene, setup) pairs still runs from the scene's first group.
 With --random SEED (0..999999999; item 149, step 2) each run is played, not idled: from 30 frames
 after the base frame (RANDOM_START) to its last, an input script made from (SEED, scene, entrance,
 setup) alone (random_script; the scene and setup the row names, before the run) holds the circle
@@ -331,6 +338,14 @@ def entrance_table(elf):
     return [(i, struct.unpack("<b", elf.read(ENTRANCES + 4 * i, 1))[0]) for i in range(n)]
 
 
+def entrance_spawns(elf):
+    """[spawn byte] of every entrance of entrance_table, index = entrance: byte 1 of the
+    4-byte entry: 0x00449104 loads it from ENTRANCES[SAVE word 0 + the setup] and 0x0044910C
+    stores it to P + 0x5C02, which the spawn command 0x00256BD8 reads at 0x00256BEC (see
+    group_starts)."""
+    return [elf.read(ENTRANCES + 4 * e + 1, 1)[0] for e, _ in entrance_table(elf)]
+
+
 def loaded_scene(table, entrance, setup):
     """The scene the game loads for the entrance number `entrance` with the setup index `setup`:
     the scene byte of ENTRANCES[entrance + setup] (site 0x00448F28: the save word 0 plus the setup
@@ -446,16 +461,27 @@ def scene_exits(d, count):
     return out
 
 
-def group_starts(table, exits):
+def group_starts(table, exits, spawns):
     """The entrances a group of setups starts at: every entrance that begins a run of one scene
-    in the table, and every entrance a scene's exit list names (`exits`: a set).
+    in the table, every entrance whose spawn byte (`spawns`, entrance_spawns) differs from the
+    one before it, and every entrance a scene's exit list names (`exits`: a set).
     ASSUMPTION: the game adds the setup (site 0x00448F28) to an entrance it was given as a
     destination, and a group runs from there to the next such entrance; flips if a play-through
     reaches an entrance + setup whose entrance neither starts a run nor is in an exit list (the
-    destinations the code itself names, cutscene scripts and warps, are not read here)."""
+    destinations the code itself names, cutscene scripts and warps, are not read here).
+    ASSUMPTION: one group's setups share the spawn byte, so a change of it inside a run of one
+    scene starts a group. The byte is the index the spawn command (0x00256BD8, its byte read at
+    0x00256BEC from P + 0x5C02) takes into the setup's entrance list (P + 0x5C18, set by command
+    6 at 0x003791B4; two bytes an entry, no length): every group-first entrance of the USA table
+    keeps one byte over setups 0-3, every cutscene pair formed without this rule whose e + setup
+    carries another byte indexes at or past the end of that setup's entrance list (the list read
+    up to the header's next offset), and those were the rows ending in the spawn-command aborts
+    (pc 0x00256C4C / 0x00256C34 / 0x00256C48 / 0x00379028), 0x0044EBA8, 0x004645A8 and err:f;
+    flips if a cutscene setup the game plays is named unreached by `run`, or a play-through
+    enters a scene where ENTRANCES[e + setup] holds another spawn byte than ENTRANCES[e]."""
     out = {e for e in exits if 0 <= e < len(table)}
     for e, s in table:
-        if e == 0 or table[e - 1][1] != s:
+        if e == 0 or table[e - 1][1] != s or spawns[e] != spawns[e - 1]:
             out.add(e)
     return out
 
@@ -1190,7 +1216,8 @@ def cmd_run(work, frames, only, jobs, every, variant=(None, None), cutscenes=Non
                     die("scene %d has no scene file" % s)
         scenes = sorted(have) if only is None else sorted(set(only))
         exits = set().union(*scene_exit_sets(elf, mq, read, len(table)).values())
-        pairs, missing = cutscene_units(table, have, scenes, every, group_starts(table, exits))
+        pairs, missing = cutscene_units(table, have, scenes, every, group_starts(table, exits,
+                                                                              entrance_spawns(elf)))
         for s, k in missing:
             print("scene-sweep: scene %d setup %d: no entrance run reaches it" % (s, k),
                   file=sys.stderr)
