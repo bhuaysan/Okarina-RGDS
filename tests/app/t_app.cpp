@@ -2614,6 +2614,13 @@ int main(int argc, char** argv) {
     end_logs(newest, sizeof newest);
     snprintf(named, sizeof named, " The log: %s. (SELECT+L3+R3", newest);
     check(why != nullptr && strstr(why, named) != nullptr, "ended() does not name the end log");
+    // Falsify round 269: <files>/logs of a run with private saves is the app's private 0700
+    // folder (private_dir.h), not the shared folder's 0770.
+    char logs_dir[1300];
+    snprintf(logs_dir, sizeof logs_dir, "%s/logs", g_files);
+    struct stat lst;
+    check(lstat(logs_dir, &lst) == 0 && S_ISDIR(lst.st_mode) && (lst.st_mode & 07777) == 0700,
+          "<files>/logs is not a 0700 directory");
     stop();
   } else if (strcmp(g_case, "end-log-text") == 0) {
     // ROADMAP item 126: the end log's name in the player's line (app.cpp append_log_path, into a
@@ -4583,6 +4590,10 @@ int main(int argc, char** argv) {
     check(guest_pid(0) == -1 || reaped(guest_pid(0)), "a guest is left");
     check(fake::streams_opened() == 1, "no stream was opened");
     check(fake::streams_open() == 0, "a stream is left open");
+    // Falsify round 269 (item 126): a start-up failure inside the run leaves its end log too
+    // (written after the END line: waited for).
+    fake::log_wait("end log: ", 5000);
+    check_end_log("", "start-up: ", g_case);
   } else {
     printf("FAIL %s: no such case\n", g_case);
     return 2;
