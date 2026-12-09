@@ -598,6 +598,9 @@ int end_logs(char* newest, size_t size) {
 // The end log a FAIL run left: exactly one, holding the end of the guest's log (its `guest_line`)
 // and the app's END line (with `ended_part`), and logcat names it.
 void check_end_log(const char* guest_line, const char* ended_part, const char* what) {
+  // finish() logs the END line before it writes the end log: wait for the log's own line, or a
+  // case that reads right after END races the write (quiet failed so, 1 run in 20).
+  fake::log_wait("end log: ", 5000);
   char path[1400], msg[300];
   const int n = end_logs(path, sizeof path);
   const char* text = n == 1 ? slurp(path) : "";
