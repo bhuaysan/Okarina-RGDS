@@ -120,6 +120,9 @@ and 0x00256C48 1 / 1 (wild addresses); 0x0044EBA8 2 / 2 (92/489 setup 5, 99/1368
 (99/343 setup 5); 0x0024AF54 0 / 1 (99/343 setup 4); 0x00379028 1 / 0; 0x004645A8 1 / 1 (67/800
 setup 7). Exit 137: 89/270 and 89/980 setup 6, both ages. Round 257 had 1120 runs an age and
 362 / 364 data aborts: the forced pairs are gone, every row left is at a group-first entrance.
+Round 275 (item 153 c): scene 89's setups 5 and 6 are game-own rows (GAME_OWN below): a row whose
+(scene, setup) and guest result match an entry reads `game-own (<the result>): <why>`; any other
+result of the pair stays as it is.
 With --random SEED (0..999999999; item 149, step 2) each run is played, not idled: from 30 frames
 after the base frame (RANDOM_START) to its last, an input script made from (SEED, scene, entrance,
 setup) alone (random_script; the scene and setup the row names, before the run) holds the circle
@@ -984,6 +987,50 @@ def cmd_base(work, save=None, script=None, frame=None):
     print("scene-sweep: base ready in " + work)
 
 
+# Rows whose end is the game's own, on a pair the sweep forces: (scene, setup) -> [(the start of
+# the guest column it ends with, why)]. Scene 89, setups 5 and 6 (cutscenes 1 and 2), both ages
+# (round 275; the main thread's PC sampled with qemu's perf map, the stack, registers and memory
+# read through qemu's gdb stub at the stop, code.elf disassembly):
+# - The collision init 0x001311D0 sizes the dynamic collision lists per scene; scene 89 takes the
+#   branch 0x00131280-0x001312A8: 512 polygons (32 bytes each) and 512 vertices. It takes them
+#   from the play state's downward allocator (play + 0xE0), the static lookup's node table
+#   (colCtx + 0x48, 0x0013159C-0x001315C0) and the table at colCtx + 0x4C first, so the
+#   polygon list (0x001316C0-0x001316D4) lies right below them and its entries 512 and up
+#   overwrite them.
+# - The setup-5 and -6 headers of the scene's room file list two actors of id 0x5A each, setups 0,
+#   1 and 4 one, setup 2 none (zsi_lists); each listed one registers two collision actors
+#   (179 and 171 polygons in their headers). A child run and setup 4 thus hold 2 (the word at
+#   play + 0x2074 reads 340, both run on to END), setups 5 and 6 hold 4: the word reads 700, the
+#   list runs 188 entries past its 512 and over the static node table.
+# - Setup 6: the static list walk 0x002BB57C (from 0x002CF090) follows a node chain that is now a
+#   cycle (node 0 <-> a node past the table) and never returns: the main thread spins, no frame
+#   is presented, the run ends on the time limit (exit 137). Setup 5: 0x00478340 reads [3 + 12]
+#   (data abort, lr 0x00358320) while the word at play + 0x2074 reads 700 and node 0 is
+#   overwritten as in setup 6; that the 3 comes from the overwritten nodes is inferred, not
+#   traced.
+# Nothing of the port takes part: the sizes, the allocator, the actors and the list writes are the
+# game's own code and data, so the same overflow happens wherever the game runs these setups.
+# ASSUMPTION: real play never loads scene 89 with setup 5 or 6 (both would overflow the same
+# way); flips if a play-through (or Azahar, D29) shows scene 89 under cutscene 0xFFF1 or 0xFFF2.
+GAME_OWN = {
+    (89, 5): [("guest: STOP data abort at pc 0x00478340",
+               "the scene's 4 collision actors (700 polygons) overrun its dynamic list of 512 "
+               "(0x001311D0) into the static nodes")],
+    (89, 6): [("exit 137",
+               "the scene's 4 collision actors (700 polygons) overrun its dynamic list of 512 "
+               "(0x001311D0) into the static nodes; the list walk 0x002BB57C loops on them")],
+}
+
+
+def game_own(scene, setup, g):
+    """The guest column of a row: g as it is, or `game-own (<g>): <why>` when GAME_OWN names the
+    row's (scene, setup) and g begins with that entry's result."""
+    for start, why in GAME_OWN.get((scene, setup), ()):
+        if g.startswith(start):
+            return "game-own (%s): %s" % (g, why)
+    return g
+
+
 def classify(code, glog, end_bin, pcode, plog, entrance, base_entrance):
     """A run's (guest, pica, loaded) from its files; only a run that shows each success by its own
     evidence reads END / END / yes:
@@ -1035,12 +1082,13 @@ def row_of(meta, entrance, g, p, loaded, seen):
     the load, where its own rule overrides the variant's, e.g. scene 81 for a child at 0x0044873C),
     else the one the variant asks for (meta["setup"]); a cutscene's row always names the setup it
     asked for (a cutscene that ends loads another one, which `seen` shows); the scene is the scene
-    byte of ENTRANCES[entrance + setup] (loaded_scene), `?` past the table."""
+    byte of ENTRANCES[entrance + setup] (loaded_scene), `?` past the table; the guest column as
+    game_own reads it for that scene and setup."""
     m = re.search(r"setup=(\d+)", seen)
     setup = int(m.group(1)) if m and meta.get("cutscene") is None else meta["setup"]
     scene = loaded_scene(meta["table"], entrance, setup)
-    return ("?" if scene is None else "%d" % scene, "%d" % entrance, g, p, loaded, meta["label"],
-            seen, "%d" % setup)
+    return ("?" if scene is None else "%d" % scene, "%d" % entrance, game_own(scene, setup, g), p,
+            loaded, meta["label"], seen, "%d" % setup)
 
 
 def run_one(build, rom, work, play, entrance, frames, base_entrance, meta):
