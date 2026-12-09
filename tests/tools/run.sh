@@ -714,6 +714,7 @@ fi
 if python3 tests/tools/perf-tools-check.py "$FIX/perf-tools" >"$FIX/perf-tools.txt" 2>&1 &&
    tail -n 1 "$FIX/perf-tools.txt" | grep -q '^PERF TOOLS CHECK: PASS [0-9]* cases$'; then
   echo "ok:   tools/perf-attribute.py and tools/perf-check.sh on synthetic logs: $(tail -n 1 "$FIX/perf-tools.txt" | sed 's/.*PASS //')"
+  grep '^skip ' "$FIX/perf-tools.txt" || true
 else
   echo "FAIL: the perf tools' check:"; sed 's/^/      /' "$FIX/perf-tools.txt" | tail -n 12; fail=1
 fi
