@@ -51,8 +51,80 @@ This project contains no game data and no Nintendo code. You must use a copy of 
 
 Not affiliated with or endorsed by Nintendo.
 
+## For developers: build with the CLI
+
+You can build the game APK on a Linux computer. Then you install it with `adb`.
+
+### What you need
+
+- `cmake`, `ninja` and a C++20 compiler.
+- Python 3.11 or newer, with the package `cryptography`.
+- The Android SDK and NDK. See [docs/toolchain.md](docs/toolchain.md).
+- `adb`, and USB debugging on the RG DS.
+- Your game file, as given in [What you need](#what-you-need).
+
+### Steps
+
+1. Build the tools:
+
+   ```bash
+   cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+   cmake --build build
+   ```
+
+2. Build the template APK. The template contains no game data:
+
+   ```bash
+   sh app/build.sh --template build/template
+   ```
+
+3. Optional: do a check of your game file:
+
+   ```bash
+   ./build/romtool verif game.cci
+   ```
+
+4. Build the game APK:
+
+   ```bash
+   python3 builder/oot3d-builder build --rom game.cci --out okarina.apk
+   ```
+
+5. Install the game APK on the RG DS:
+
+   ```bash
+   adb install -r okarina.apk
+   ```
+
+### Settings
+
+Add these options to the `build` command. Use `--help` to see all options.
+
+| Option | Values | Default |
+| --- | --- | --- |
+| `--resolution` | `2x`, `native`, `1x` | `2x` |
+| `--aspect-4-3` / `--no-aspect-4-3` | top screen on the full panel, or the 3DS shape | on |
+| `--gyro` / `--no-gyro` | aim by motion | on |
+| `--gyro-sens` | sensitivity in percent, 1 to 1000 | `100` |
+| `--gyro-invert` | `none`, `yaw`, `pitch`, `both` | `none` |
+| `--counter` / `--no-counter` | frame counter at start (R3 toggles it) | off |
+
+### Signing key
+
+The first build makes a signing key in `~/.config/oot3d-builder/`. Keep this key. A new build with the same key installs as an update.
+
+A game that the builder APK on the device installed has a different key. Remove that game before you install your own build. Your saves stay.
+
+### Tests
+
+Run the full test gate before you send a change:
+
+```bash
+sh tools/preflight.sh
+```
+
+More information: [docs/development.md](docs/development.md).
+
 ## License
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
-
-For developers: [docs/development.md](docs/development.md).
