@@ -5,8 +5,10 @@
 //   cmd       build      build and install; on a key mismatch report "reinstall needed" and stop
 //             reinstall  as build, but on a key mismatch uninstall the game first (saves kept)
 //   rom       the player's decrypted dump (D7)
-//   romfs     its RomFS range, "<offset>:<size>" (decimal or 0x hex), as tools/run-guest.sh's --romfs
-//   elf       the game's code.elf (made from the dump on the PC or by a later step)
+//   romfs     optional, its RomFS range, "<offset>:<size>" (decimal or 0x hex), as tools/run-guest.sh's --romfs
+//   elf       optional, the game's code.elf made from the dump on the PC
+//             romfs and elf come together or not at all: without them the builder checks the dump
+//             and makes both itself (Dump, the request the screens make; step 4)
 //   settings  optional, "key=value,key=value": settings.properties' values over the defaults
 //
 // Why one-shot by a number and not by the intent: Android re-creates an activity with the intent
@@ -32,7 +34,7 @@ public final class BuildRequest {
 
     public final long id;
     public final Command command;
-    public final String rom, elf;
+    public final String rom, elf;  // elf null: the builder reads code.elf and the range from the dump
     public final long romfsOffset, romfsSize;
     public final byte[] settings;
 
@@ -67,13 +69,17 @@ public final class BuildRequest {
         } else {
             throw new ApkException("cmd " + cmd + " is neither build nor reinstall");
         }
-        final String range = need(x, "romfs");
+        final String range = x.get("romfs"), elf = x.get("elf");
+        final boolean noRange = range == null || range.isEmpty(), noElf = elf == null || elf.isEmpty();
+        if (noRange != noElf) throw new ApkException("the request has " + (noElf ? "romfs but no elf" : "elf but no romfs")
+                + ": give both, or neither to have the builder read the dump itself");
+        if (noRange) return new BuildRequest(id, c, need(x, "rom"), 0, 0, null, settings(x.get("settings")));
         final int colon = range.indexOf(':');
         if (colon < 0) throw new ApkException("romfs " + range + " is not <offset>:<size>");
         final long off = number("romfs offset", range.substring(0, colon));
         final long size = number("romfs size", range.substring(colon + 1));
         if (off < 0 || size <= 0) throw new ApkException("romfs " + range + " is not a range of the dump");
-        return new BuildRequest(id, c, need(x, "rom"), off, size, need(x, "elf"), settings(x.get("settings")));
+        return new BuildRequest(id, c, need(x, "rom"), off, size, elf, settings(x.get("settings")));
     }
 
     // settings.properties as the PC builder writes it (builder/oot3d_builder/settings.py): the same
@@ -95,7 +101,7 @@ public final class BuildRequest {
     }
 
     /** settings.properties' bytes: the defaults, with spec's "key=value,..." over them. */
-    static byte[] settings(String spec) throws ApkException {
+    public static byte[] settings(String spec) throws ApkException {
         final Map<String, Long> v = new LinkedHashMap<>();
         for (int i = 0; i < KEYS.length; i++) v.put(KEYS[i], DEFAULTS[i]);
         if (spec != null && !spec.isEmpty()) {

@@ -35,7 +35,15 @@ print(json.loads(zipfile.ZipFile(sys.argv[1]).read("assets/template.json"))["pac
   { echo "BUILDER APK: FAIL the template is $HAVE's; a $( [ "$DEBUG" -eq 1 ] && echo debug || echo release) builder builds only $WANT"; exit 1; }
 
 rm -rf "$OUT/classes" "$OUT/dex" "$OUT/apk" "$OUT/base.apk" "$OUT/unsigned.apk" "$OUT/aligned.apk" "$OUT/$NAME.apk"
-mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/apk/assets"
+mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/apk/assets" "$OUT/apk/lib/arm64-v8a"
+# The native half (builder-apk/jni/dump.cpp, item 155 step 4): the dump's check, code.elf and
+# icon by romtool's core, compiled as app/build.sh compiles it into the app (NDK aarch64,
+# -DROMTOOL_NO_MAIN, no exceptions or RTTI); --no-undefined: a missing source fails here.
+NDK_BIN=$SDK/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin
+"$NDK_BIN/aarch64-linux-android33-clang++" -std=c++20 -O2 -shared -fPIC -Wall -Wextra -Werror \
+  -fno-exceptions -fno-rtti -I romtool/src -DROMTOOL_NO_MAIN -Wl,--no-undefined \
+  -o "$OUT/liboot3dbuilder.unstripped.so" builder-apk/jni/dump.cpp romtool/src/romtool.cpp -static-libstdc++
+"$NDK_BIN/llvm-strip" --strip-debug -o "$OUT/apk/lib/arm64-v8a/liboot3dbuilder.so" "$OUT/liboot3dbuilder.unstripped.so"
 if [ "$DEBUG" -eq 1 ]; then
   "$BT/aapt2" link -o "$OUT/base.apk" --manifest builder-apk/AndroidManifest.xml -I "$JAR" --debug-mode
 else
@@ -49,7 +57,7 @@ find "$OUT/classes" -name '*.class' -print0 | xargs -0 "$BT/d8" --release --lib 
 cp "$OUT/dex/classes.dex" "$OUT/apk/"
 cp "$TPL" "$OUT/apk/assets/template.apk"
 cp "$OUT/base.apk" "$OUT/unsigned.apk"
-(cd "$OUT/apk" && zip -q ../unsigned.apk classes.dex && zip -q -0 ../unsigned.apk assets/template.apk)
+(cd "$OUT/apk" && zip -q ../unsigned.apk classes.dex lib/arm64-v8a/liboot3dbuilder.so && zip -q -0 ../unsigned.apk assets/template.apk)
 "$BT/zipalign" -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
 
 KS=$HOME/.android/debug.keystore

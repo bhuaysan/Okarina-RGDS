@@ -14,6 +14,10 @@ Usage:
       apk.assemble + sign.sign_in_place, the PC builder's APK from the same inputs; with
       --deflated-from its deflate returns that APK's bytes for the same input (deflated_from())
   pyref.py check <apk> <rom> <offset> <size> <settings> <code.elf> [<icon>]   the APK holds them
+  pyref.py pcbuild <java.apk> <rom> <template> <romtool> <key dir> <out>
+      the PC builder's whole build (build.build: rom.verify, the icon, romtool elf, assemble,
+      sign) of the dump, given java.apk's deflate bytes (deflated_from), its icon's IDAT
+      (idat_from) and its settings file's comment line (settings_from), each checked first
 """
 import io
 import json
@@ -170,6 +174,67 @@ def deflated_from(other: Path) -> None:
     assert real is not Substitute
 
 
+def _entry(z: zipfile.ZipFile, raw: bytes, name: str) -> bytes:
+    info = z.getinfo(name)
+    if info.compress_type != zipfile.ZIP_STORED:
+        raise SystemExit(f"pyref: {name} is not stored")
+    n, m = struct.unpack_from("<HH", raw, info.header_offset + 26)
+    start = info.header_offset + 30 + n + m
+    return raw[start:start + info.compress_size]
+
+
+def idat_from(other: Path) -> None:
+    """Makes icon.py's zlib.compress(raw, 9) return the IDAT of the launcher icon `other` holds,
+    after checking that it inflates to exactly the rows the reference compresses (zlib output
+    differs between implementations, see deflated_from)."""
+    raw = other.read_bytes()
+    z = zipfile.ZipFile(other)
+    png = _entry(z, raw, json.loads(z.read("assets/template.json"))["icon"])
+    idat, at = b"", 8
+    while at + 8 <= len(png):
+        n, kind = struct.unpack_from(">I4s", png, at)
+        if kind == b"IDAT":
+            idat += png[at + 8:at + 8 + n]
+        at += 12 + n
+    real = zlib.compress
+
+    def substitute(data, level=-1):
+        if level != 9:
+            raise SystemExit(f"pyref: icon.py compresses at level {level}, not 9")
+        if zlib.decompress(idat) != data:
+            raise SystemExit("pyref: the core's icon IDAT does not inflate to the reference's rows")
+        return idat
+
+    zlib.compress = substitute
+    assert real is not substitute
+
+
+def settings_from(other: Path) -> None:
+    """Makes Settings.properties() return `other`'s settings file, after checking that it is the
+    reference's but for its first (comment) line, which names the builder that wrote it."""
+    from oot3d_builder import settings
+    theirs = zipfile.ZipFile(other).read(apk.SETTINGS_NAME)
+    real = settings.Settings.properties
+
+    def substitute(self):
+        mine = real(self)
+        if mine.split(b"\n", 1)[1] != theirs.split(b"\n", 1)[1]:
+            raise SystemExit(f"pyref: settings differ: {mine!r} vs {theirs!r}")
+        return theirs
+
+    settings.Settings.properties = substitute
+
+
+def pcbuild(a) -> None:
+    other, rom, tpl, romtool, key_dir, out = (Path(x) for x in a[:6])
+    deflated_from(other)
+    idat_from(other)
+    settings_from(other)
+    from oot3d_builder import build as pc
+    from oot3d_builder.settings import Settings
+    pc.build(rom, out, tpl, romtool, Settings(), key_dir, log=lambda m: print("pc: " + m))
+
+
 def build(a) -> None:
     """apk.assemble + sign.sign_in_place, as build.py does after its checks."""
     if a[0] == "--deflated-from":
@@ -224,6 +289,8 @@ def main() -> int:
         inputs(Path(sys.argv[2]), Path(sys.argv[3]))
     elif cmd == "build":
         build(sys.argv[2:])
+    elif cmd == "pcbuild":
+        pcbuild(sys.argv[2:])
     elif cmd == "check":
         return check(sys.argv[2:])
     elif cmd == "sign":

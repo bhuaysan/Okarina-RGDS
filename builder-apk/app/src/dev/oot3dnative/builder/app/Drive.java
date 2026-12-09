@@ -12,6 +12,9 @@
 //   REINSTALL-NEEDED en=... de=...   (cmd build) the installed game has another signer; nothing done
 //   UNINSTALLING               (cmd reinstall) the game is uninstalled first, Android asks
 //   BUILDING / SESSION written=<bytes> ms=<ms>
+//   CHECKED romfs=<offset>:<size> icon=dump|placeholder ms=<ms>   (a request without elf/romfs:
+//                              the dump checked and code.elf made on the device, Dump)
+//   REFUSED <kind> <detail>    the dump failed its check (romcore's kind); nothing was built
 //   WAITING-FOR-USER           Android's dialog is up (the first install's "Install", an uninstall)
 //   INSTALLED <package> versionCode=<n> firstInstall=<ms> lastUpdate=<ms>
 //   FAILED <reason>            IGNORED <why>
@@ -37,6 +40,7 @@ import android.util.Log;
 import android.widget.TextView;
 
 import dev.oot3dnative.builder.BuildRequest;
+import dev.oot3dnative.builder.Dump;
 import dev.oot3dnative.builder.GameApk;
 import dev.oot3dnative.builder.GameTarget;
 import dev.oot3dnative.builder.InstallDecision;
@@ -45,6 +49,7 @@ import dev.oot3dnative.builder.V2Signer;
 
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -217,12 +222,29 @@ public class Drive extends Activity {
         try (InputStream in = getAssets().open("template.apk")) {
             template = readAll(in);
         }
-        final byte[] elf = Files.readAllBytes(Paths.get(r.elf));
-        final GameApk.Source romfs = new GameApk.FileRange(r.rom, r.romfsOffset, r.romfsSize);
-        final long crc = GameApk.crc32(romfs);
-        final long crcMs = ms(t0);
-        final GameApk apk = GameApk.plan(template, game, r.settings, elf, romfs, crc, null, new V2Signer(key.key, key.cert));
-        final long planMs = ms(t0) - crcMs;
+        final GameApk apk;
+        final long crcMs, planMs;
+        if (r.elf == null) {
+            // The request without elf/romfs (the screens' request): the dump checked and read here.
+            final Dump.Prepared d = Dump.prepare(r.rom, new File(getCacheDir(), "dump"), r.id);
+            if (!d.result.ok()) {
+                state("REFUSED " + d.result.kind + " " + d.result.detail);
+                done();
+                return;
+            }
+            crcMs = ms(t0);
+            state("CHECKED romfs=" + d.result.romfsOffset + ":" + d.result.romfsSize + " icon="
+                    + (d.iconPng != null ? "dump" : "placeholder") + " ms=" + crcMs);
+            apk = Dump.plan(template, game, r.settings, r.rom, d, new V2Signer(key.key, key.cert));
+            planMs = ms(t0) - crcMs;
+        } else {
+            final byte[] elf = Files.readAllBytes(Paths.get(r.elf));
+            final GameApk.Source romfs = new GameApk.FileRange(r.rom, r.romfsOffset, r.romfsSize);
+            final long crc = GameApk.crc32(romfs);
+            crcMs = ms(t0);
+            apk = GameApk.plan(template, game, r.settings, elf, romfs, crc, null, new V2Signer(key.key, key.cert));
+            planMs = ms(t0) - crcMs;
+        }
 
         final PackageInstaller pi = getPackageManager().getPackageInstaller();
         final PackageInstaller.SessionParams p = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);

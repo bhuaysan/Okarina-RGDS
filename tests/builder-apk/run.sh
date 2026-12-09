@@ -179,6 +179,14 @@ if sh builder-apk/build.sh "$W/in/template.apk" "$A" >"$W/ba.txt" 2>&1 &&
   else
     echo "FAIL: builder APK: template not stored as given or the core missing"; fail=1
   fi
+  rm -rf "$W/so"; mkdir -p "$W/so"
+  if unzip -q -o "$A/oot3d-builder.apk" lib/arm64-v8a/liboot3dbuilder.so -d "$W/so" 2>/dev/null &&
+     file "$W/so/lib/arm64-v8a/liboot3dbuilder.so" | grep -q 'ELF 64-bit LSB shared object, ARM aarch64' &&
+     nm -D --defined-only "$W/so/lib/arm64-v8a/liboot3dbuilder.so" | grep -q ' Java_dev_oot3dnative_builder_Dump_prepare$'; then
+    echo "ok:   builder APK: the native half for arm64 (liboot3dbuilder.so, Dump.prepare exported)"
+  else
+    echo "FAIL: builder APK: no arm64 liboot3dbuilder.so exporting Dump.prepare"; fail=1
+  fi
 else
   echo "FAIL: builder-apk/build.sh:"; sed 's/^/      /' "$W/ba.txt" | grep -v WARNING | tail -n 8; fail=1
 fi
@@ -201,5 +209,56 @@ if python3 -I tests/builder-apk/drive_pins.py "${APP:-builder-apk/app/src}" >"$W
 else
   echo "FAIL: drive_pins:"; grep '^FAIL' "$W/t.txt" | sed 's/^/      /'; fail=1
 fi
+
+# (6) The build from the dump alone (item 155 step 4): the builder's native half
+# (builder-apk/jni/dump.cpp with romtool's core, built here for the host JVM) checks a synthetic
+# card image, gives the RomFS range, code.elf and the icon, and the core builds the game from them;
+# the APK equals, byte for byte, the PC builder's whole build of the same dump (build.build:
+# rom.verify, romtool elf, the icon) with the same key, given the core's deflate bytes, icon IDAT
+# and settings comment line (pyref.py pcbuild checks each first). Refused dumps say their kind.
+# JNI: the native source under test (a mutant copy in revert experiments).
+JNI=${JNI:-builder-apk/jni}
+JINC=$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")/include
+mkdir -p "$W/lib" "$W/dump" "$W/work"
+rm -f "$W/lib/liboot3dbuilder.so"
+if c++ -std=c++20 -O2 -shared -fPIC -Wall -Wextra -Werror -fno-exceptions -fno-rtti -I "$JINC" -I "$JINC/linux" \
+     -I romtool/src -DROMTOOL_NO_MAIN -o "$W/lib/liboot3dbuilder.so" "$JNI/dump.cpp" romtool/src/romtool.cpp >"$W/cc.txt" 2>&1; then
+  echo "ok:   the builder's native half (dump.cpp + romcore) builds for the host JVM"
+else
+  echo "FAIL: dump.cpp for the host:"; sed 's/^/      /' "$W/cc.txt" | head -n 12; fail=1
+fi
+genfix "$W/dump/good-icon.cci" python3 tests/fixtures/make_fixture.py "$W/dump/good-icon.cci" --icon >/dev/null
+genfix "$W/dump/good.cci" python3 tests/fixtures/make_fixture.py "$W/dump/good.cci" >/dev/null
+genfix "$W/dump/aqee.cci" python3 tests/builder/make_fixtures.py "$W/dump/good-icon.cci" "$W/dump" \
+  "$("$ROMTOOL" romfs-range "$W/dump/good-icon.cci")" "$W/dump/good.cci"
+JD="java --enable-native-access=ALL-UNNAMED -Djava.library.path=$W/lib -cp $W/classes"
+for d in aqee aqee-noicon; do
+  rm -f "$W/dump-$d.apk" "$W/pc-$d.apk"
+  want=yes; [ "$d" = aqee-noicon ] && want=no
+  if $JD dev.oot3dnative.builder.HostDumpBuild "$W/dump/template.apk" "$W/dump/$d.cci" "$W/key-a/signing-key.pem" \
+       "$W/work" "$W/dump-$d.apk" >"$W/d.txt" 2>&1 && grep -q "^BUILT .* icon $want$" "$W/d.txt"; then
+    verify "the game APK built from $d.cci alone" "$W/dump-$d.apk"
+    if python3 tests/builder-apk/pyref.py pcbuild "$W/dump-$d.apk" "$W/dump/$d.cci" "$W/dump/template.apk" "$ROMTOOL" \
+         "$W/key-a" "$W/pc-$d.apk" >"$W/p.txt" 2>&1 && cmp -s "$W/dump-$d.apk" "$W/pc-$d.apk"; then
+      echo "ok:   the game APK from $d.cci alone is byte-identical to the PC builder's build of it ($(stat -c %s "$W/pc-$d.apk") bytes, icon $want)"
+    else
+      echo "FAIL: the game APK from $d.cci alone differs from the PC builder's: $(tail -n 3 "$W/p.txt"; cmp "$W/dump-$d.apk" "$W/pc-$d.apk" 2>&1 | head -n 1)"; fail=1
+    fi
+  else
+    echo "FAIL: the build from $d.cci alone (icon $want expected):"; sed 's/^/      /' "$W/d.txt" | tail -n 8; fail=1
+  fi
+done
+for r in encrypted:encrypted foreign:foreign rev0:revision badmerkle:verif; do
+  f=${r%%:*}; k=${r#*:}
+  rm -f "$W/dump-$f.apk"
+  rc=0
+  $JD dev.oot3dnative.builder.HostDumpBuild "$W/dump/template.apk" "$W/dump/$f.cci" "$W/key-a/signing-key.pem" \
+    "$W/work" "$W/dump-$f.apk" >"$W/d.txt" 2>&1 || rc=$?
+  if [ "$rc" -eq 3 ] && grep -q "^REFUSED $k " "$W/d.txt" && [ ! -e "$W/dump-$f.apk" ] && [ ! -e "$W/work/code.elf" ]; then
+    echo "ok:   $f.cci is refused as $k before anything is built, no code.elf left"
+  else
+    echo "FAIL: $f.cci: exit $rc, $(head -n 2 "$W/d.txt")"; fail=1
+  fi
+done
 
 area_done builder-apk
