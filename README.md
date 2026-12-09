@@ -1,7 +1,7 @@
 # Okarina RGDS
 
 Clean-room native port of **The Legend of Zelda: Ocarina of Time 3D**
-(Nintendo 3DS; the US Rev 1, European and Japanese versions) to the **Anbernic RG DS** — both screens, no
+(Nintendo 3DS, `CTR-P-AQEE` Rev 1) to the **Anbernic RG DS** — both screens, no
 emulator and no recompiler: the device's CPU executes the game's own 32-bit ARM
 code directly.
 
@@ -30,20 +30,13 @@ each row, is `ROADMAP.md` ("State at a glance", "Phases") — this section only 
   their own dump into an APK (command line only for now), or the shell APK imports the dump on
   the RG DS.
 - **Not finished:** places and events no run has reached yet (the sweeps of `ROADMAP.md` item
-  149), fragment lighting beyond its first slices (item 136), and the rest of P6.
-- **Which dump:** the US Rev 1 (`CTR-P-AQEE`), European (`CTR-P-AQEP`) and Japanese
-  (`CTR-P-AQEJ`) versions, as a decrypted `.3ds` or `.cci` that you dumped from your own
-  cartridge. A `.cia` or a bare `.cxi` is not taken, and an encrypted dump is refused by name;
-  the port never handles keys. The game follows the device's language where the version has it:
-  US English, French or Spanish; Europe English, French, German, Italian or Spanish; Japan
-  Japanese. Any other language gets English (Japan: Japanese). The shell APK looks for the file
-  in `Okarina-RGDS/` on the device's storage; once the game runs, logcat
-  (tag `OOT3D`) names the version and language it took (`guest: title <US|EUR|JPN> language <n>`).
+  149), fragment lighting beyond its first slices (item 136), other regions and file kinds (only
+  `CTR-P-AQEE` Rev 1 as `.cci` is accepted today, item 145), and the rest of P6.
 
 ## Try it
 
 Requires `cmake`, `ninja`, a C++20 compiler, and your own legally obtained
-decrypted dump (`.cci` or `.3ds`, any of the three versions above). The guest and the app also need the Android NDK and SDK
+decrypted dump (`.cci`). The guest and the app also need the Android NDK and SDK
 (`docs/toolchain.md`); without them the gate names those parts as skipped.
 
 ```bash
