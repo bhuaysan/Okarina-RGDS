@@ -1,24 +1,5 @@
-// Okarina RGDS download page: the plate's light follows the pointer, the SHA-256 copies,
-// the nav marks the section in view. The page works without this file.
+// Okarina RGDS download page: the SHA-256 copies, the nav marks the section in view. The page works without this file.
 (() => {
-  const plate = document.querySelector("[data-plate] .plate-face");
-  const fine = matchMedia("(pointer: fine)").matches;
-  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  if (plate && fine && !still) {
-    plate.parentElement.addEventListener("pointermove", (e) => {
-      const r = plate.getBoundingClientRect();
-      const x = Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1);
-      const y = Math.min(Math.max((e.clientY - r.top) / r.height, 0), 1);
-      plate.style.setProperty("--light-x", `${(x * 100).toFixed(1)}%`);
-      plate.style.setProperty("--light-y", `${(y * 100).toFixed(1)}%`);
-      plate.style.setProperty("--tilt-y", `${((x - 0.5) * 5).toFixed(2)}deg`);
-      plate.style.setProperty("--tilt-x", `${((0.5 - y) * 4).toFixed(2)}deg`);
-    });
-    plate.parentElement.addEventListener("pointerleave", () => {
-      for (const p of ["--light-x", "--light-y", "--tilt-x", "--tilt-y"]) plate.style.removeProperty(p);
-    });
-  }
-
   for (const button of document.querySelectorAll("[data-copy]")) {
     button.addEventListener("click", async () => {
       const target = document.querySelector(button.dataset.copy);

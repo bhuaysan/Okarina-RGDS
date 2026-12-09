@@ -28,6 +28,7 @@
 <main id="main">
   <section class="hero" aria-labelledby="hero-title">
     <div class="hero-copy">
+      <p class="logo" aria-label="Okarina RGDS"><span class="logo-word" aria-hidden="true">Okarina</span><span class="logo-tag" aria-hidden="true">RGDS</span></p>
       <h1 id="hero-title">The 3DS game you own, running natively on the RG&nbsp;DS.</h1>
       <p class="lede">The builder turns a decrypted dump of your own copy into the game, installed as its own app on the device. Builds with other settings install as updates and keep your saves.</p>
 
@@ -52,40 +53,6 @@
       <p class="legal"><strong>You need your own copy of the game.</strong> The builder contains no game files and nothing taken from them. It works only with a decrypted dump you made from your own cartridge. Nobody here shares or links to game files.</p>
     </div>
 
-    <figure class="plate" data-plate>
-      <div class="plate-face">
-        <svg class="marble" aria-hidden="true" viewBox="0 0 660 600" preserveAspectRatio="xMidYMid slice">
-          <filter id="smoke" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
-            <feTurbulence type="fractalNoise" baseFrequency="0.0042 0.0068" numOctaves="5" seed="11" result="noise"/>
-            <feColorMatrix in="noise" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  1.7 0 0 0 -0.4" result="alpha"/>
-            <feComponentTransfer in="alpha" result="veins"><feFuncA type="table" tableValues="0 0.1 0.34 0.52 0.6"/></feComponentTransfer>
-            <feFlood flood-color="#4a4d53"/><feComposite in2="veins" operator="in" result="ink"/>
-            <feFlood flood-color="#c3c6cb"/><feMerge><feMergeNode/><feMergeNode in="ink"/></feMerge>
-          </filter>
-          <rect width="660" height="600" filter="url(#smoke)"/>
-        </svg>
-        <svg class="handheld" viewBox="0 0 400 520" aria-hidden="true">
-          <defs>
-            <pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(35)"><line y2="6"/></pattern>
-            <pattern id="hatch-fine" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(-40)"><line y2="4"/></pattern>
-          </defs>
-          <rect x="20" y="10" width="360" height="240" rx="22" class="w3"/>
-          <rect x="28" y="18" width="344" height="224" rx="16" class="w1"/>
-          <rect x="60" y="40" width="280" height="180" rx="4" class="w2 fill-fine"/>
-          <rect x="30" y="250" width="340" height="16" rx="6" class="w2 fill"/>
-          <rect x="20" y="266" width="360" height="244" rx="22" class="w3"/>
-          <rect x="110" y="290" width="180" height="135" rx="4" class="w2 fill-light"/>
-          <path d="M52 330h18v-18h16v18h18v16h-18v18h-16v-18h-18z" class="w2 fill-fine"/>
-          <circle cx="340" cy="318" r="10" class="w2"/><circle cx="340" cy="358" r="10" class="w2 fill"/>
-          <circle cx="320" cy="338" r="10" class="w2"/><circle cx="360" cy="338" r="10" class="w2 fill"/>
-          <circle cx="78" cy="420" r="20" class="w2"/><circle cx="78" cy="420" r="11" class="w1 fill-fine"/>
-          <circle cx="322" cy="420" r="20" class="w2"/><circle cx="322" cy="420" r="11" class="w1 fill-fine"/>
-          <rect x="165" y="450" width="24" height="9" rx="4" class="w1"/><rect x="211" y="450" width="24" height="9" rx="4" class="w1"/>
-        </svg>
-        <p class="name" aria-hidden="true"><span class="name-word">Okarina</span><span class="name-tag">RGDS</span></p>
-      </div>
-      <figcaption>The handheld is a line drawing made for this page. No picture from the game appears anywhere here.</figcaption>
-    </figure>
   </section>
 
   <section class="block" id="need" aria-labelledby="need-title">
