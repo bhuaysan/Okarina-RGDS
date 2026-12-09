@@ -21,7 +21,8 @@
 // threads behind a screen in the import's look (app/jni/shaders.cpp; Shaders.java); a stamp there
 // (versionCode, GL_RENDERER, GL_VERSION) makes later starts skip it without a screen.
 // The shell's settings (item 144 slice 4): without assets/settings.properties the defaults come
-// from files/settings.properties, which SettingsScreen.java writes.
+// from files/settings.properties, which SettingsScreen.java writes. With it, the screen writes the
+// player's changes to files/settings-override.properties, over the builder's values (item 155).
 // Intent extras (am start ... --ei <name> <value>):
 //   frames   the guest's --frames (default 600; 0 or less: no limit, the default of a packaged game)
 //   interval the EGL swap interval, 1 vsync, 0 uncapped (default 1)
@@ -252,12 +253,12 @@ public final class Main extends Activity {
         return false;
     }
 
-    // assets/settings.properties (a built APK: the builder's choice), else
+    // assets/settings.properties (built: a built APK, the builder's choice), else
     // files/settings.properties (the shell: the settings screen's, ROADMAP item 144 slice 4), else
     // null.
-    private Properties settingsFile() throws IOException {
+    private Properties settingsFile(boolean built) throws IOException {
         final Properties p = new Properties();
-        if (hasAsset("", SettingsScreen.FILE)) {
+        if (built) {
             try (InputStream in = getAssets().open(SettingsScreen.FILE)) {
                 p.load(in);
             }
@@ -270,6 +271,36 @@ public final class Main extends Activity {
             p.load(in);
         }
         return p;
+    }
+
+    // The settings of this start (Settings.forStart): the extras, and in a built APK the player's
+    // overrides over the builder's file (ROADMAP item 155 step 5, D58). Any package that carries
+    // assets/settings.properties reads its overrides, so dev.oot3dnative.s36game (the builder's
+    // development package) behaves as dev.oot3dnative.game. A refused override file does not stop
+    // the start (Settings.forStart says why not); one line here names it.
+    private Settings settings(Intent i) throws IOException, Settings.Refused {
+        final boolean built = hasAsset("", SettingsScreen.FILE);
+        final Properties file = settingsFile(built);
+        final File own = new File(getFilesDir(), Settings.OVERRIDE_FILE);
+        final StringBuilder refused = new StringBuilder();
+        InputStream in = null;
+        if (built && own.isFile()) {
+            try {
+                in = new FileInputStream(own);
+            } catch (IOException x) {
+                refused.append(Settings.OVERRIDE_FILE + ": cannot be opened: " + x.getMessage());
+            }
+        }
+        try {
+            final Settings s = Settings.forStart(extrasOf(i), built, file, in, refused);
+            if (refused.length() > 0) {
+                Log.e(TAG, "settings: override refused: " + refused + "; the builder's values are used, "
+                           + Settings.OVERRIDE_FILE + " is kept");
+            }
+            return s;
+        } finally {
+            if (in != null) in.close();
+        }
     }
 
     private static long[] sizeAndCrc(File f) throws IOException {
@@ -1042,7 +1073,7 @@ public final class Main extends Activity {
         String sharedSave = "", gameRomfs = "";
         boolean packaged = false;
         try {
-            cfg = Settings.resolve(extrasOf(i), settingsFile());
+            cfg = settings(i);
             if (image.isEmpty() && hasAsset("game", "code.elf") && hasAsset("game", "romfs.bin")) {
                 // Item 140: the saves in shared storage need its access first. Without it the run
                 // waits (it never starts with the saves elsewhere): the settings screen opens
