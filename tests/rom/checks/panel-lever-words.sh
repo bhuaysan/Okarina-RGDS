@@ -3,7 +3,9 @@
 # checks all three first; an image in which any of them differs is refused by name before the
 # guest runs (exit 2). Three copies of code.elf under $OUT, each with one word's offset field
 # changed in its low bit, are refused; the unchanged copy runs with "guest: lever panel". Counts
-# only, never bytes (AGENTS.md section 1); the copies stay under $OUT and are removed.
+# only, never bytes (AGENTS.md section 1); the copies stay under $OUT and are removed. A changed
+# copy's hash is in no title row (runtime/guest/title.h), so it runs as the USA row by name
+# (--title usa): the words stay the second check behind the hash.
 # expect: panel-lever-words: --lever 8 refused on code.elf with any camera word changed (3 of 3) before the guest runs; the unchanged copy runs
 [ -f "$ELF" ] || { echo "skip no code.elf at $ELF"; exit 0; }
 [ -f "${ROM%:*:*}" ] || { echo "skip no ROM at ${ROM%:*:*}"; exit 0; }
@@ -30,7 +32,7 @@ PY
 refused=0
 for k in 0 1 2; do
   rc=0
-  sh tools/run-guest.sh "$OUT/word$k.elf" 60 "$GUEST" --romfs "$ROM" --save-dir "$OUT" --frames 2 --lever 8 >"$OUT/word$k.log" 2>&1 || rc=$?
+  sh tools/run-guest.sh "$OUT/word$k.elf" 60 "$GUEST" --title usa --romfs "$ROM" --save-dir "$OUT" --frames 2 --lever 8 >"$OUT/word$k.log" 2>&1 || rc=$?
   if [ "$rc" -eq 2 ] && ! grep -q '^guest: enter' "$OUT/word$k.log" && ! grep -q '^guest: lever panel$' "$OUT/word$k.log" &&
      [ "$(grep -a '^guest: FAIL' "$OUT/word$k.log")" = "guest: FAIL lever: panel: the camera's words are not this image's (USA Rev 1's code.elf only)" ]; then
     refused=$((refused + 1))

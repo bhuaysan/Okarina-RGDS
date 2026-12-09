@@ -140,16 +140,21 @@ msg_regs:   .ascii "panel: FAIL a register changed"
 msg_matrix: .ascii "panel: FAIL the matrix"
     .balign 4
     .ltorg
-@ The three sites at panel_patch's addresses (the image's .text starts at 0x00100000).
-    .org 0x00478F30 - 0x00100000
+@ The three sites at USA Rev 1's panel_patch addresses plus PANEL_SHIFT (the image's .text starts at
+@ 0x00100000): tests/guest/build.sh assembles it with 0 (panel.elf) and with the EUR and JPN rows'
+@ shifts, +32 and -40 (panel-eur.elf, panel-jpn.elf; runtime/guest/title.cpp).
+    .ifndef PANEL_SHIFT
+    .set PANEL_SHIFT, 0
+    .endif
+    .org 0x00478F30 + PANEL_SHIFT - 0x00100000
 site0:
     vstr  s0, [r5, #20]
     b     back
-    .org 0x00478FD8 - 0x00100000
+    .org 0x00478FD8 + PANEL_SHIFT - 0x00100000
 site1:
     vstr  s0, [r5, #20]
     b     back
-    .org 0x0047905C - 0x00100000
+    .org 0x0047905C + PANEL_SHIFT - 0x00100000
 site2:
     vstr  s0, [r5, #20]
     b     back

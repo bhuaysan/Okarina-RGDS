@@ -127,46 +127,132 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     else
       echo "FAIL: guest --lever option (exit $g9, $g10)"; tail -n 2 "$FIX/guest-twolever.txt" "$FIX/guest-lever-smoke.txt"; fail=1
     fi
-    # kLeverDivider1 (bit 2, runtime/guest/main.cpp divider_patch): it changes two words of USA
-    # Rev 1's code.elf only, checked first; any other image is refused by name before it runs.
-    # The real program's side is tests/rom/checks/divider-lever.sh.
-    set +e
-    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --lever 4 >"$FIX/guest-divider-smoke.txt" 2>&1; g11=$?
-    set -e
-    if [ "$g11" -eq 2 ] && ! grep -q '^guest: enter' "$FIX/guest-divider-smoke.txt" &&
-       [ "$(grep -a '^guest: FAIL' "$FIX/guest-divider-smoke.txt")" = "guest: FAIL lever: divider 1: the divider's words are not this image's (USA Rev 1's code.elf only)" ]; then
-      echo "ok:   guest refuses --lever 4 (divider 1) on an image that is not USA Rev 1's code.elf"
-    else
-      echo "FAIL: guest --lever 4 on smoke.elf (exit $g11)"; tail -n 2 "$FIX/guest-divider-smoke.txt"; fail=1
-    fi
-    # kLeverPanel (bit 3, runtime/guest/main.cpp panel_patch): three words of USA Rev 1's code.elf
-    # only, checked first; any other image is refused by name before it runs. The real program's
-    # side is tests/rom/checks/panel-lever.sh and panel-lever-words.sh.
-    set +e
-    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --lever 8 >"$FIX/guest-panel-smoke.txt" 2>&1; g12=$?
-    set -e
-    if [ "$g12" -eq 2 ] && ! grep -q '^guest: enter' "$FIX/guest-panel-smoke.txt" &&
-       [ "$(grep -a '^guest: FAIL' "$FIX/guest-panel-smoke.txt")" = "guest: FAIL lever: panel: the camera's words are not this image's (USA Rev 1's code.elf only)" ]; then
-      echo "ok:   guest refuses --lever 8 (panel) on an image that is not USA Rev 1's code.elf"
-    else
-      echo "FAIL: guest --lever 8 on smoke.elf (exit $g12)"; tail -n 2 "$FIX/guest-panel-smoke.txt"; fail=1
-    fi
+    # kLeverDivider1 (bit 2, runtime/guest/main.cpp divider_patch) and kLeverPanel (bit 3,
+    # panel_patch) change words of a title's code.elf (runtime/guest/title.h): an image whose hash
+    # is in no row is refused by name with its hash, and with --title usa (the row named) an image
+    # without the row's words is refused by the word check, before it runs. The real program's
+    # side is tests/rom/checks/divider-lever*.sh, panel-lever*.sh and title-images.sh.
+    lv_ok=1
+    for lv in "4:divider 1:the divider's words" "8:panel:the camera's words"; do
+      bit=${lv%%:*} rest=${lv#*:}; what=${rest%%:*} words=${rest#*:}
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --lever "$bit" >"$FIX/guest-lever-unknown.txt" 2>&1; ga=$?
+      sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --lever "$bit" --title usa >"$FIX/guest-lever-words.txt" 2>&1; gb=$?
+      set -e
+      if [ "$ga" -ne 2 ] || grep -q '^guest: enter' "$FIX/guest-lever-unknown.txt" ||
+         ! grep -a '^guest: FAIL' "$FIX/guest-lever-unknown.txt" |
+           grep -Eqx "guest: FAIL lever: $what: image 0x[0-9a-f]{16} is not a known title \(runtime/guest/title.cpp\)" ||
+         [ "$gb" -ne 2 ] || grep -q '^guest: enter' "$FIX/guest-lever-words.txt" ||
+         [ "$(grep -a '^guest: FAIL' "$FIX/guest-lever-words.txt")" != "guest: FAIL lever: $what: $words are not this image's (USA Rev 1's code.elf only)" ]; then
+        echo "FAIL: guest --lever $bit on smoke.elf (exit $ga without a row, $gb as usa)"
+        tail -n 1 "$FIX/guest-lever-unknown.txt" "$FIX/guest-lever-words.txt"; lv_ok=0; fail=1
+      fi
+    done
+    [ "$lv_ok" -eq 1 ] &&
+      echo "ok:   guest refuses --lever 4 (divider 1) and 8 (panel) on an image without a title row (its hash named) and, as the USA row, on one without its words"
     # The stub panel_patch's three sites call (falsify item 111 panel): panel.s carries the sites'
     # instruction at their addresses and checks around each that r0-r12, sp, s0-s31, the CPSR and
     # the FPSCR come back intact; it reports what each site stored (5.0 without the lever, 4.0 =
-    # 0.8 * 5.0 with it) and that the words beside the store are untouched.
+    # 0.8 * 5.0 with it) and that the words beside the store are untouched. panel-eur.elf and
+    # panel-jpn.elf carry them at the EUR and JPN rows' sites (title.cpp) and run as those rows; a
+    # row whose sites are not the image's is refused.
+    pn_ok=1
+    for row in usa:panel eur:panel-eur jpn:panel-jpn; do
+      t=${row%%:*} elf=${row#*:}
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/$elf.elf" 30 "$FIX/guest/guest" --title "$t" >"$FIX/guest-panel-plain.txt" 2>&1; g13=$?
+      sh tools/run-guest.sh "$FIX/guest/$elf.elf" 30 "$FIX/guest/guest" --title "$t" --lever 8 >"$FIX/guest-panel-lever.txt" 2>&1; g14=$?
+      set -e
+      if [ "$g13" -eq 0 ] && [ "$g14" -eq 0 ] &&
+         [ "$(grep -a '^debug: panel' "$FIX/guest-panel-plain.txt" | tr '\n' ' ')" = "debug: panel: site 0 y debug: panel: site 1 y debug: panel: site 2 y " ] &&
+         [ "$(grep -a '^debug: panel' "$FIX/guest-panel-lever.txt" | tr '\n' ' ')" = "debug: panel: site 0 0.8y debug: panel: site 1 0.8y debug: panel: site 2 0.8y " ] &&
+         ! grep -q '^guest: lever panel$' "$FIX/guest-panel-plain.txt" && grep -q '^guest: lever panel$' "$FIX/guest-panel-lever.txt"; then
+        :
+      else
+        echo "FAIL: $elf.elf as $t (exit $g13, $g14)"; grep -a -h -e '^debug' -e '^guest: FAIL' "$FIX/guest-panel-plain.txt" "$FIX/guest-panel-lever.txt"; pn_ok=0; fail=1
+      fi
+    done
     set +e
-    sh tools/run-guest.sh "$FIX/guest/panel.elf" 30 "$FIX/guest/guest" >"$FIX/guest-panel-plain.txt" 2>&1; g13=$?
-    sh tools/run-guest.sh "$FIX/guest/panel.elf" 30 "$FIX/guest/guest" --lever 8 >"$FIX/guest-panel-lever.txt" 2>&1; g14=$?
+    sh tools/run-guest.sh "$FIX/guest/panel.elf" 30 "$FIX/guest/guest" --title eur --lever 8 >"$FIX/guest-panel-other.txt" 2>&1; g15=$?
     set -e
-    if [ "$g13" -eq 0 ] && [ "$g14" -eq 0 ] &&
-       [ "$(grep -a '^debug: panel' "$FIX/guest-panel-plain.txt" | tr '\n' ' ')" = "debug: panel: site 0 y debug: panel: site 1 y debug: panel: site 2 y " ] &&
-       [ "$(grep -a '^debug: panel' "$FIX/guest-panel-lever.txt" | tr '\n' ' ')" = "debug: panel: site 0 0.8y debug: panel: site 1 0.8y debug: panel: site 2 0.8y " ] &&
-       ! grep -q '^guest: lever panel$' "$FIX/guest-panel-plain.txt" && grep -q '^guest: lever panel$' "$FIX/guest-panel-lever.txt"; then
-      echo "ok:   --lever 8 turns each of its three sites into 0.8 * y at r5 + 20 and keeps r0-r12, sp, s0-s31, the flags and the FPSCR (panel.elf)"
-    else
-      echo "FAIL: panel.elf (exit $g13, $g14)"; grep -a -h -e '^debug' -e '^guest: FAIL' "$FIX/guest-panel-plain.txt" "$FIX/guest-panel-lever.txt"; fail=1
+    if [ "$g15" -ne 2 ] || grep -q '^guest: enter' "$FIX/guest-panel-other.txt" ||
+       [ "$(grep -a '^guest: FAIL' "$FIX/guest-panel-other.txt")" != "guest: FAIL lever: panel: the camera's words are not this image's (EUR's code.elf only)" ]; then
+      echo "FAIL: panel.elf as eur (exit $g15)"; tail -n 1 "$FIX/guest-panel-other.txt"; pn_ok=0; fail=1
     fi
+    [ "$pn_ok" -eq 1 ] &&
+      echo "ok:   --lever 8 turns each of its three sites into 0.8 * y at r5 + 20 and keeps r0-r12, sp, s0-s31, the flags and the FPSCR, at the USA, EUR and JPN rows' sites (panel*.elf); USA's sites as EUR refused"
+    # The title rows (runtime/guest/title.h, ROADMAP item 145): t_poll_yield with its loop at the
+    # EUR and JPN rows' poll sites passes as those rows (as the USA row, whose site holds no
+    # branch in it, it is refused by name); t_cfg_title answers each row's region and language
+    # (USA 1/1, EUR 2/1, JPN 0/0; title.cpp) and, without a row, stops at the region request
+    # naming the image's hash; --title refuses a name no row has.
+    tt_ok=1
+    for row in eur jpn; do
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/t_poll_yield-$row.elf" 30 "$FIX/guest/guest" --title "$row" --romfs "$ROMFS" --save-dir "$(mktemp -d)" >"$FIX/guest-poll-$row.txt" 2>&1; g16=$?
+      set -e
+      if [ "$g16" -ne 0 ] || ! grep -aqx 'debug: PASS poll_yield' "$FIX/guest-poll-$row.txt" || grep -aq '^debug: FAIL' "$FIX/guest-poll-$row.txt"; then
+        echo "FAIL: t_poll_yield-$row.elf as $row (exit $g16)"; tail -n 2 "$FIX/guest-poll-$row.txt"; tt_ok=0; fail=1
+      fi
+    done
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/t_poll_yield-eur.elf" 30 "$FIX/guest/guest" --title usa --romfs "$ROMFS" --save-dir "$(mktemp -d)" >"$FIX/guest-poll-other.txt" 2>&1; g17=$?
+    set -e
+    if [ "$g17" -ne 2 ] || grep -q '^guest: enter' "$FIX/guest-poll-other.txt" ||
+       [ "$(grep -a '^guest: FAIL' "$FIX/guest-poll-other.txt")" != "guest: FAIL patch: poll yield: the movie thread's branch is not this image's (USA Rev 1's code.elf only)" ]; then
+      echo "FAIL: t_poll_yield-eur.elf as usa (exit $g17)"; tail -n 1 "$FIX/guest-poll-other.txt"; tt_ok=0; fail=1
+    fi
+    for row in "usa::1:1" "eur::2:1" "jpn::0:0" ":::" "usa:fr:1:2" "usa:es:1:5" "usa:de:1:1" "eur:fr:2:2" "eur:de:2:3" "eur:it:2:4" "eur:es:2:5" "eur:nl:2:1" "jpn:fr:0:0" "usa:en:1:1"; do
+      t=${row%%:*} rest=${row#*:}; lang=${rest%%:*} rest=${rest#*:}; region=${rest%%:*} language=${rest#*:}
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/t_cfg_title.elf" 30 "$FIX/guest/guest" ${t:+--title "$t"} ${lang:+--language "$lang"} --romfs "$ROMFS" --save-dir "$(mktemp -d)" >"$FIX/guest-cfg-title.txt" 2>&1; g18=$?
+      set -e
+      if [ -n "$t" ]; then
+        [ "$g18" -eq 0 ] && grep -aqx 'debug: PASS cfg_title' "$FIX/guest-cfg-title.txt" &&
+          [ "$(grep -a '^debug: cfg_title ' "$FIX/guest-cfg-title.txt")" = "debug: cfg_title region $region language $language" ]
+      else
+        [ "$g18" -eq 3 ] && ! grep -aq '^debug: cfg_title ' "$FIX/guest-cfg-title.txt" &&
+          grep -a '^guest: STOP' "$FIX/guest-cfg-title.txt" | head -n 1 |
+          grep -Eqx 'guest: STOP cfg:u SecureInfoGetRegion: image 0x[0-9a-f]{16} is not a known title \(runtime/guest/title.cpp\)'
+      fi || { echo "FAIL: t_cfg_title as '${t:-no row}' (exit $g18)"; grep -a -e '^debug' -e '^guest: STOP' "$FIX/guest-cfg-title.txt" | tail -n 3; tt_ok=0; fail=1; }
+    done
+    # falsify round 277: the language block asked first (t_cfg_title_language) without a row
+    # stops at that request naming the image's hash; t_cfg_title's region request comes first and
+    # never reaches the language's own check in ipc_cfg.cpp.
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/t_cfg_title_language.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$(mktemp -d)" >"$FIX/guest-cfg-title-language.txt" 2>&1; g24=$?
+    set -e
+    if [ "$g24" -ne 3 ] || grep -aq '^debug: cfg_title_language ' "$FIX/guest-cfg-title-language.txt" ||
+       ! grep -a '^guest: STOP' "$FIX/guest-cfg-title-language.txt" | head -n 1 |
+         grep -Eqx 'guest: STOP cfg:u GetConfigInfoBlk2 language: image 0x[0-9a-f]{16} is not a known title \(runtime/guest/title.cpp\)'; then
+      echo "FAIL: t_cfg_title_language without a row (exit $g24)"; grep -a -e '^debug' -e '^guest: STOP' "$FIX/guest-cfg-title-language.txt" | tail -n 3; tt_ok=0; fail=1
+    fi
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --title aus >"$FIX/guest-title-bad.txt" 2>&1; g19=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --title usa --title usa >"$FIX/guest-title-two.txt" 2>&1; g20=$?
+    set -e
+    if [ "$g19" -ne 2 ] || [ "$(grep -a '^guest: FAIL' "$FIX/guest-title-bad.txt")" != "guest: FAIL title: no row is named aus (usa, eur, jpn)" ] ||
+       [ "$g20" -ne 2 ] || ! grep -q '^usage: guest <code.elf>' "$FIX/guest-title-two.txt"; then
+      echo "FAIL: guest --title aus / twice (exit $g19, $g20)"; tail -n 1 "$FIX/guest-title-bad.txt" "$FIX/guest-title-two.txt"; tt_ok=0; fail=1
+    fi
+    for bad in EN e "" fr-FR abcdefghi; do
+      set +e
+      sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --language "$bad" >"$FIX/guest-language-bad.txt" 2>&1; g21=$?
+      set -e
+      if [ "$g21" -ne 2 ] || grep -q '^guest: enter' "$FIX/guest-language-bad.txt" ||
+         [ "$(grep -a '^guest: FAIL' "$FIX/guest-language-bad.txt")" != "guest: FAIL language: $bad is not a language code (2 to 8 letters a-z)" ]; then
+        echo "FAIL: guest --language '$bad' (exit $g21)"; tail -n 1 "$FIX/guest-language-bad.txt"; tt_ok=0; fail=1
+      fi
+    done
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --language abcdefgh >"$FIX/guest-language-8.txt" 2>&1; g22=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --language en --language en >"$FIX/guest-language-two.txt" 2>&1; g23=$?
+    set -e
+    if [ "$g22" -ne 0 ] || [ "$g23" -ne 2 ] || ! grep -q '^usage: guest <code.elf>' "$FIX/guest-language-two.txt"; then
+      echo "FAIL: guest --language abcdefgh / twice (exit $g22, $g23)"; tt_ok=0; fail=1
+    fi
+    [ "$tt_ok" -eq 1 ] &&
+      echo "ok:   the title rows: the poll yield at the EUR and JPN rows' sites (USA's refused there), cfg:u's region and language per row (1/1, 2/1, 0/0) and per --language (USA en/fr/es, EUR en/fr/de/it/es, others English, JPN 0), an image without a row stopped at its region request by hash, an unknown or second --title, a malformed or second --language refused"
     # --input-script (ledger A81): a file that cannot be read, a malformed line (frame 0, a
     # frame that does not rise, an unknown, repeated or missing button, no space) and a script
     # without a line are refused before the game starts; a second one prints the usage line.
@@ -1601,7 +1687,7 @@ fi
 if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/f_capture_track.elf" ] && [ -e "$FIX/guest/c_capture_freed.elf" ]; then
   rm -rf "$FIX/cap-tr" "$FIX/cap-fr"
   set +e
-  sh tools/run-guest.sh "$FIX/guest/f_capture_track.elf" 30 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-tr" >"$FIX/guest-cap-tr.txt" 2>&1; ctr=$?
+  sh tools/run-guest.sh "$FIX/guest/f_capture_track.elf" 30 "$FIX/guest/guest" --title usa --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-tr" >"$FIX/guest-cap-tr.txt" 2>&1; ctr=$?
   python3 tests/capture-track-check.py "$FIX/cap-tr" >"$FIX/capture-track.txt" 2>&1
   (ulimit -c 0; sh tools/run-guest.sh "$FIX/guest/c_capture_freed.elf" 30 "$FIX/guest/guest" --capture "$FIX/cap-fr" >"$FIX/guest-cap-fr.txt" 2>&1); cfr=$?
   set -e

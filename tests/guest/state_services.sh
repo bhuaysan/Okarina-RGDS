@@ -39,7 +39,7 @@ for p in $PROGRAMS; do
   img=$FX/$p.elf
   romfs=$FX/romfs.bin:0x1000:0x1800
   [ "$(sed -n '2p' "$src")" = "// romfs: tree" ] && romfs="$FX/romfs-tree.bin:$(cat "$FX/romfs-tree.range")"
-  set -- --romfs "$romfs" --gx-hash 1
+  set -- --romfs "$romfs" --gx-hash 1 --title usa   # as run-one.sh: the USA row
   n=$(sed -n '1s|^// frames: \([0-9][0-9]*\)$|\1|p' "$src")
   [ -n "$n" ] && set -- "$@" --frames "$n"
   [ -e "tests/guest/$p.input" ] && set -- "$@" --input-script "tests/guest/$p.input"

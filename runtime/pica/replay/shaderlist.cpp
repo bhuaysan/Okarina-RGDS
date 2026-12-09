@@ -7,6 +7,8 @@
 // ev_1c3c841d33dca3a3 (the material bind, sub_003F9B5C), ev_971ee9bd3e8a4f2b (the fragment state,
 // sub_003FAD68). The sweep's docstring holds the whole account; each fact is cited again where
 // the code below rests on it.
+// No per-title values: the EUR and JPN builds hold the same bytes at the same data addresses this
+// file reads (docs/spikes/S38-regions.md, "Question 1", the shader.* rows; ROADMAP item 145).
 #include "shaderlist.h"
 
 #include <stdarg.h>

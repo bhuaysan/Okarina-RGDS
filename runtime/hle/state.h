@@ -133,6 +133,10 @@ bool state_save_wanted();
 // --state-saves live|copy (with --state-load): live leaves --save-dir's save files as they are
 // (the app's load on the device, D43); copy (the default) brings the state's into an empty one.
 bool state_saves_set(const char* mode, const char** why);
+// FNV-1a 64 of the image as it is now: its entry, then each guest range below the stub area (its
+// segments) by address, length and bytes. Taken before apply_patches, it is the decoded image's
+// identity, the key of runtime/guest/title.cpp's table; state_image_set takes it after.
+uint64_t state_image_hash(const Image& image);
 // After protect_image(), before the game starts, when either switch is given: the image's hash.
 void state_image_set(const Image& image);
 // --state-load <dir>: replace the process by the state. false: why (nothing of the guest ran).
