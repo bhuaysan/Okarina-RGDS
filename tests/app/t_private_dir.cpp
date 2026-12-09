@@ -5,10 +5,13 @@
 // ROADMAP item 126: shared_logs_path, and app/jni/end_log.h: the end log's name, content, the ten
 // kept, a planted symlink never written through, a symlinked logs folder refused.
 // Usage: t_private_dir <scratch dir>      Last line "PASS private_dir".
+#include <dirent.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -249,6 +252,97 @@ int main(int argc, char** argv) {
     snprintf(want, sizeof want, "%s/no-such", base);
     check(!end_log_write(want, glog, "END FAIL", t0, out, sizeof out, ewhy, sizeof ewhy) && ewhy[0] != '\0',
           "a missing logs folder is not refused by name");
+  }
+
+  // Falsify round 269 (end_log.h): a write that fails is reported as failed and leaves nothing;
+  // a guest log without a last newline is ended before the END line; a 1 MiB guest log is cut to
+  // its last 64 KiB; a directory with a log's name is never removed by the pruning.
+  {
+    char logs[1200], glog[1200], out[1300], ewhy[300];
+    static char body[300000];
+    auto slurp = [&](const char* path) -> size_t {
+      body[0] = '\0';
+      FILE* f = fopen(path, "r");
+      if (f == nullptr) return 0;
+      const size_t n = fread(body, 1, sizeof body - 1, f);
+      fclose(f);
+      body[n] = '\0';
+      return n;
+    };
+    auto entries = [](const char* dir) {
+      int n = 0;
+      if (DIR* d = opendir(dir)) {
+        while (struct dirent* e = readdir(d))
+          if (strcmp(e->d_name, ".") != 0 && strcmp(e->d_name, "..") != 0) ++n;
+        closedir(d);
+      }
+      return n;
+    };
+    struct tm tm0 = {};
+    tm0.tm_year = 2026 - 1900, tm0.tm_mon = 11, tm0.tm_mday = 10, tm0.tm_hour = 12, tm0.tm_isdst = -1;
+    const time_t t0 = mktime(&tm0);
+    snprintf(glog, sizeof glog, "%s/guest-1m.log", base);
+    FILE* g = fopen(glog, "w");
+    for (int i = 0; g != nullptr && i < 1048576 / 16; ++i) fprintf(g, "guest line %04d\n", i % 10000);
+    if (g != nullptr) fprintf(g, "guest: STOP last\n"), fclose(g);
+    const long gsize = 1048576 + 17;
+
+    // A write that fails part-way (a file size limit, as a full disk would): false, why names it,
+    // and the half-written log is removed again.
+    snprintf(logs, sizeof logs, "%s/logs-full", base);
+    mkdir(logs, 0700);
+    struct rlimit old_lim;
+    getrlimit(RLIMIT_FSIZE, &old_lim);
+    signal(SIGXFSZ, SIG_IGN);
+    struct rlimit lim = old_lim;
+    lim.rlim_cur = 4096;
+    setrlimit(RLIMIT_FSIZE, &lim);
+    const bool wrote = end_log_write(logs, glog, "END FAIL: full", t0, out, sizeof out, ewhy, sizeof ewhy);
+    setrlimit(RLIMIT_FSIZE, &old_lim);
+    signal(SIGXFSZ, SIG_DFL);
+    check(!wrote && strstr(ewhy, "not written") != nullptr, "a log that could not be wholly written is reported as written");
+    check(entries(logs) == 0, "a log not wholly written was left in the logs folder");
+
+    // A 1 MiB guest log: only its last 65536 bytes, with the bytes left out named.
+    snprintf(logs, sizeof logs, "%s/logs-big", base);
+    mkdir(logs, 0700);
+    check(end_log_write(logs, glog, "END FAIL: big", t0, out, sizeof out, ewhy, sizeof ewhy),
+          "the end log of a 1 MiB guest log was not written");
+    const size_t n = slurp(out);
+    char hdr[200];
+    snprintf(hdr, sizeof hdr, "(the first %ld bytes of the guest's log are left out)\n", gsize - 65536);
+    const char* tail = "guest: STOP last\n--- the app's END line ---\nEND FAIL: big\n";
+    check(strncmp(body, hdr, strlen(hdr)) == 0 && n == strlen(hdr) + 65536 + strlen("--- the app's END line ---\nEND FAIL: big\n") &&
+              strcmp(body + n - strlen(tail), tail) == 0,
+          "the end log of a 1 MiB guest log is not its last 64 KiB and the END line");
+
+    // A guest log whose last line has no newline (a guest killed mid-line): the END line starts
+    // on a line of its own.
+    snprintf(glog, sizeof glog, "%s/guest-cut.log", base);
+    put_text(glog, "guest: first\nguest: cut mid-li");
+    snprintf(logs, sizeof logs, "%s/logs-cut", base);
+    mkdir(logs, 0700);
+    check(end_log_write(logs, glog, "END FAIL: cut", t0, out, sizeof out, ewhy, sizeof ewhy),
+          "the end log of a cut guest log was not written");
+    slurp(out);
+    check(strcmp(body, "guest: first\nguest: cut mid-li\n--- the app's END line ---\nEND FAIL: cut\n") == 0,
+          "a guest log without its last newline runs into the END line");
+
+    // A directory with a log's name, the oldest by name: the pruning never removes it.
+    snprintf(logs, sizeof logs, "%s/logs-dir", base);
+    mkdir(logs, 0700);
+    char nm[1400];
+    snprintf(nm, sizeof nm, "%s/20000101-000000.txt", logs);
+    mkdir(nm, 0700);
+    for (int i = 0; i < 12; ++i) {
+      snprintf(nm, sizeof nm, "%s/20261101-0000%02d.txt", logs, i);
+      put_text(nm, "old\n");
+    }
+    check(end_log_write(logs, glog, "END FAIL: dir", t0, out, sizeof out, ewhy, sizeof ewhy),
+          "the end log beside a directory with a log's name was not written");
+    snprintf(nm, sizeof nm, "%s/20000101-000000.txt", logs);
+    struct stat ds;
+    check(lstat(nm, &ds) == 0 && S_ISDIR(ds.st_mode), "the pruning removed a directory with a log's name");
   }
 
   if (failures == 0) printf("PASS private_dir\n");
