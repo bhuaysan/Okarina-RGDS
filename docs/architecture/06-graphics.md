@@ -1,0 +1,577 @@
+# Graphics
+
+This chapter explains how the game gives its pictures to the PICA200 and how the port draws them
+on the Mali-G52 of the RG DS. The guest process draws nothing. It records what the game gives to
+the GPU and sends that record over the boundary. The renderer in the app process converts it into
+GLES calls. The app's render thread is the largest cost of the port, so most of the performance
+work is here too (see [Performance](09-performance.md)).
+
+## How the game talks to the PICA200
+
+The game never writes GPU registers itself. It sends requests to the service `gsp::Gpu` and puts
+GPU work into a queue in memory that it shares with that service.
+
+### The GSP shared memory
+
+The game maps a 0x1000-byte block that `gsp::Gpu` shares with it. Three parts of it matter here:
+
+| Offset | Content | Who writes it |
+| --- | --- | --- |
+| `+0x000` | the interrupt queue: a list of interrupt ids that the service raised | service |
+| `+0x200`, `+0x240` | the framebuffer info of the top screen and of the bottom screen, 0x40 bytes each | game |
+| `+0x800` | the GX command queue: a 0x20-byte header, then 15 entries of 8 words | game |
+
+The game writes a command into the next free entry of the GX command queue. Then it sends the
+service request `TriggerCmdReqQueue`. The service runs the queued commands in order. When a
+command is done, the service puts an interrupt id into the interrupt queue and signals the
+game's event.
+
+### GX commands
+
+The first byte of entry word 0 selects the command:
+
+| Id | GX command | What it does | Interrupt when done |
+| --- | --- | --- | --- |
+| 0 | RequestDMA | copies memory, for example from the linear heap into VRAM | DMA |
+| 1 | ProcessCommandList | starts a command list (address and size) on the PICA200 | P3D |
+| 2 | MemoryFill | fills up to two memory ranges with a value | PSC0, PSC1 |
+| 3 | DisplayTransfer | copies a tiled colour buffer into a linear framebuffer, with format change and optional 2x1 downscale | PPF |
+| 4 | TextureCopy | copies bytes line by line, with a gap after each line, no format change | PPF |
+| 5 | FlushCacheRegions | flushes up to three ranges from the CPU's data cache | none |
+
+The game uses all of these except MemoryFill. The port's `gsp::Gpu` handler stops with a guest
+STOP line if MemoryFill ever comes. VBlank reaches the game as the interrupts PDC0 (top screen)
+and PDC1 (bottom screen).
+
+### Command lists
+
+A command list is a sequence of PICA200 register writes. Each command is a parameter word, then a
+header word, then extra parameters, padded to a multiple of 8 bytes. The header gives:
+
+| Header bits | Meaning |
+| --- | --- |
+| 0-15 | register id (the PICA200 has 0x300 register ids) |
+| 16-19 | byte mask: bit `16 + i` set means byte `i` of the parameter is written |
+| 20-27 | number of extra parameters |
+| 31 | consecutive mode: the register id goes up by one after each parameter |
+
+Some register writes are triggers. A write to `DRAWELEMENTS` (0x22F) draws, a write to
+`FRAMEBUFFER_FLUSH` writes the colour buffer back to memory, and a write to `FINALIZE` ends the
+list. Other registers hold state: textures, the vertex shader, the combiner, fog, lighting and
+the framebuffer layout. Some registers are transfer ports. The game
+uploads the vertex shader's code, its float uniforms, the fog table and the lighting tables
+through them, one word after the other.
+
+### Memory the GPU reads
+
+The PICA200 reads two memory regions:
+
+| Region | Guest address | Physical address | Size |
+| --- | --- | --- | --- |
+| VRAM | `0x1F000000` | `0x18000000` | `0x600000` bytes |
+| linear heap | from `0x14000000` | FCRAM from `0x20000000` | as the game allocates |
+
+GPU registers hold physical addresses. The game maps VRAM read-only and never writes it. Only
+RequestDMA writes VRAM. The colour and depth buffers live in VRAM. Textures, vertex arrays and
+index lists live in both regions.
+
+Each screen shows a linear RGB8 framebuffer in the linear heap. The game draws into a tiled RGBA8
+colour buffer in VRAM. A DisplayTransfer then converts it into the screen's framebuffer. The 3DS
+screens are mounted turned by 90 degrees, so every colour buffer is 240 pixels wide along its
+first axis. The top screen's buffer is 240x400 in its own axes, the bottom screen's 240x320.
+
+The game draws the top screen at twice its size along the 240 axis: a 480x400 colour buffer.
+A DisplayTransfer with the 2x1 downscale then halves it. This is the game's own supersampling.
+
+## Two processes: the guest process records, the app process draws
+
+The Mali GPU driver of the RG DS exists only as a 64-bit library. The game code runs in a 32-bit
+process (see [Native execution](04-native-execution.md)). So the guest process cannot call GL.
+We split the work:
+
+```
+guest process (32-bit)                           app process (64-bit)
+  game code  --GX queue-->  gsp::Gpu handler       render thread
+                             |                       |
+                             v                       v
+                          frame record  --boundary-->  renderer (runtime/pica)
+                          (deltas)       3 slots        GLES 3.2 on Mali-G52
+```
+
+### The frame record
+
+At the end of each frame the guest process builds one frame record. It holds the records below,
+in the order the events happened (`docs/pica-capture.md`):
+
+| Record | Content | Written when |
+| --- | --- | --- |
+| `GX` | the 8 words of a GX command, as the game wrote them | before the command runs |
+| `LIST` | the words of a command list | after the `GX` record of ProcessCommandList |
+| `MEMORY` | an address, a size and the bytes the GPU sees there from now on | at a DMA, a flush, or a change found by write tracking |
+| `FBINFO` | the 0x80 bytes of both screens' framebuffer info | after DisplayTransfer and TextureCopy, and at the end of every frame |
+
+The guest process does not decode one PICA200 register for this. It only knows which memory the
+GPU can read. The renderer starts from VRAM and the linear heap filled with zeros. It applies
+every `MEMORY` record in order. When it reaches a `LIST` record, its memory equals the guest process's memory at the moment the game submitted that list.
+
+### Why flushes are not enough
+
+The first form of the recorder wrote only the ranges that the game flushed. A review found vertex
+buffers that the game rewrites for every use without a flush. So the recorder now keeps its own
+copy of the linear heap, as a replay sees it. Before every GX command that reads memory, it
+compares the heap with that copy and writes one `MEMORY` record per run of changed 32-byte
+blocks.
+
+The 32-byte block keeps the records small. The game has many vertex buffers of about 60 bytes. A
+whole-page record would carry 4 KiB for each of them. A 32-byte block keeps a 16-byte record
+header at a third of the record.
+
+### Write tracking
+
+Comparing the whole heap before each command costs too much. So the recorder compares only pages
+that the game wrote since their last compare:
+
+1. After a page is compared, the recorder makes it read-only with `mprotect`.
+2. The game's first write to it causes a fault.
+3. The fault handler marks the page as written and makes it writable again.
+4. Before the next GX command that reads memory, the recorder compares only the marked pages.
+
+The records are the same bytes as a full compare would give. On the device this tracking is a
+large part of the guest process's own cost. A profile from 2026-12-01 put the write faults and
+their handler at 23-25 % of the guest process's CPU time in one scene (`docs/perf.md`).
+
+We checked the result once over frames 0-1000 of the game. A separate decoder listed every
+texture, index list and vertex array that each draw reads: 187,234 ranges over 2505 command
+lists. Each range, rebuilt from the records, was equal to the guest process's memory at its list. Without
+the change records, 1,179 vertex-array ranges were different.
+
+### Sizes
+
+A frame record is 42 KB at the median and 7.2 MB at the most, in frames 0-1000 of the game. The
+largest one is frame 2, where the first compare records everything the game put into the heap.
+A slot of the boundary holds 8 MiB. A larger record stops the guest process by name. It is never
+split. The game submits GPU work on every second frame, so every other frame record holds only
+its `FBINFO`.
+
+The boundary has three slots. The guest process waits while all three are full. The app replays
+every frame record, because each one is a delta on the ones before it. It shows only the newest
+picture that is ready. [Boundary and app](08-boundary-and-app.md) explains the slots and their
+wake-up.
+
+## The renderer
+
+The renderer is `runtime/pica`. The same library runs in the app process on the device and in the
+host tool `pica-replay`. It uses GLES 3.2 and GLSL ES 3.10. We chose GLES over Vulkan because the
+RG DS's Mali Vulkan driver is version 1.1 and less tested, and Android's own UI already uses GLES.
+
+### The parts
+
+| Part | File | What it does |
+| --- | --- | --- |
+| register state machine and command parser | `pica.cpp`, `pica.h` | stores every register write under its byte mask; runs trigger handlers |
+| draw decoding and vertex fetch | `draw.cpp`, `replay/pipeline.cpp` | decodes indices, attribute arrays and fixed attributes; fills the stream buffers |
+| vertex shader | `vsh.cpp`, `replay/vshader.cpp` | translates the uploaded shader program into GLSL |
+| combiner and texture units | `combiner.cpp`, `texunit.cpp`, `replay/fshader.cpp` | generate the fragment shader in GLSL |
+| fragment lighting | `lighting.cpp` | the lighting part of the fragment shader |
+| fog | `fog.cpp` | the fog part of the fragment shader |
+| textures | `texture.cpp`, `replay/textures.cpp` | decode to RGBA8 and keep a cache of GL textures |
+| framebuffers | `replay/targets.cpp` | hold the colour and depth buffers in GL as a cache of VRAM |
+| transfers | `transfer.cpp` | DisplayTransfer and TextureCopy |
+| GL call list | `replay/calls.cpp` | lists a pass's GL calls and makes them back to back |
+
+The files in `runtime/pica/` contain no GL. They decode registers and make GLSL text. Each part also has a CPU reference: a vertex shader
+interpreter, a combiner evaluator, a fog evaluator and a lighting evaluator. Tests compare the GLSL output with these references. The GL code is in
+`runtime/pica/replay/`.
+
+### Register state and STOP lines
+
+The renderer stores every register write, with its byte mask, in a register file. A write by
+itself never stops the renderer. The game writes about 300 registers per frame, many for features
+that no draw turns on. Writes with a mask of 0 change nothing.
+
+The renderer stops at a trigger. A draw, a flush or a transfer checks the state it uses. If that state turns on a feature that we did not make, the renderer writes a STOP
+line. The line names the register that turns the feature on:
+
+```
+pica: STOP DRAWELEMENTS (0x22F) frame 3
+pica: STOP vertex shader IFC (0x28) at word 2 frame 3
+pica: STOP list without FINALIZE frame 3
+```
+
+The renderer never draws with a default value in place of a missing feature. A wrong colour has
+no trail. A named stop tells us the next work. The section
+[Effects the renderer does not have](#effects-the-renderer-does-not-have) tells what the player's
+app does with a STOP.
+
+### Vertex fetch and draws
+
+The game uses `DRAWELEMENTS` with 16-bit indices, triangle lists and triangle strips. Up to 12
+vertex attributes come from vertex arrays (byte, unsigned byte, short or float, 1-4 components)
+or as a fixed value. Other primitive modes, 8-bit indices, immediate mode and the geometry stage
+stop by name.
+
+For each draw, the renderer copies the indices and the vertices that the indices name into two
+stream buffers of 16 MiB each. It writes them with `glMapBufferRange` and the unsynchronised flag.
+No range is written twice before the stream gets new storage. Earlier, each draw made new GL
+buffers with `glBufferData`. On the device those uploads and the draw call were most of a draw's
+CPU time.
+
+The renderer makes one GL draw call per PICA200 draw, with one exception. The game sometimes
+draws the same thing many times in a row, and only the vertex shader's float uniforms change. The
+light ball and light arrow hits in the Ganondorf fight draw about 250 such quads per picture. The
+renderer joins these repeats into one instanced draw, up to 32 instances. Each instance reads its
+own float uniforms from a uniform buffer.
+
+### Vertex shaders, translated at run time
+
+The game uploads its vertex shader program through the shader registers: up to 512 instruction
+words, 128 operand descriptors and 96 float uniforms. The renderer translates the program from
+this uploaded memory into GLSL ES 3.10. It keys the result by a hash of the code and the
+descriptors, plus the configuration the source depends on.
+
+The first plan translated every `.shbin` file of the RomFS at import time. We dropped that. The
+uploaded program is the one that the game runs, and nothing needs translating at import. The game
+uses one vertex program for nearly everything.
+
+The translator supports the 16 opcodes that the game's program uses: `ADD`, `DP3`, `DP4`, `MUL`,
+`MAX`, `RCP`, `RSQ`, `MOVA`, `MOV`, `NOP`, `END`, `MAD`, `CALL`, `IFU`, `IFC` and `CMP`. Every
+other opcode stops by name. Some float uniforms come in a 24-bit float format: 1 sign bit, 7 exponent bits
+with bias 63, 16 mantissa bits. The renderer converts them to 32-bit floats at upload.
+
+### Combiner and texture units
+
+The combiner has six stages. Each stage has an RGB half and an alpha half. Each half takes three
+sources with an operand each, a combine mode and a scale of 1, 2 or 4. The sources are the primary colour, textures 0-2, the stage's constant colour, the previous stage
+and the previous buffer. Two more sources are the fragment primary and secondary colours from
+fragment lighting.
+
+The renderer generates one fragment shader per combiner configuration. The texture units add
+their sampling functions to it, and fog and the alpha test follow the combiner. The generated
+text is the key of a program cache. A draw with the same configuration takes the cached program.
+
+The texture units 0-2 support the wrap modes clamp to edge, repeat and mirrored repeat, linear or
+nearest filtering, and mipmaps with a level bias. Clamp to border, texture unit 3, procedural
+textures, cube maps, shadow textures and projected textures stop by name.
+
+When lighting is off, sources 1 and 2 read (0, 0, 0, 0), alpha included. A texture source of a
+unit that is off reads the same (oracle note).
+
+### Fragment lighting
+
+The title screen uses no fragment lighting, but the game itself does. The renderer has the
+subset that the game's scenes use:
+
+- The normal comes from a quaternion that the vertex shader outputs per vertex. The fragment
+  shader normalizes the interpolated quaternion as a 4-vector first, then rotates the local
+  normal (0, 0, 1) with it. Normalizing the rotated normal afterwards gives a different result
+  (oracle note).
+- A normal map can replace the local normal. Its z can be computed again from x and y.
+- Primary colour: the global ambient colour, plus each light's ambient colour, plus each
+  directional light's diffuse colour times `max(L·N, 0)`. The sum is clamped once, not per light
+  (oracle note).
+- Secondary colour: per directional light, specular 0 times the D0 table, plus specular 1. Each
+  term can have its geometric factor `min(L·N / |H|², 1)`. Here `H` is the unnormalized sum of
+  the unit view and light vectors (oracle note). "Clamp highlights" sets a light's specular to 0
+  where `L·N` is 0.
+- The D0 table has 256 entries. Its input is one of `N·H`, `V·H`, `N·V` or `L·N`, signed or
+  absolute. Each entry holds a value and a delta to the next entry, and the output has a scale
+  of 0.25x to 8x.
+
+These parts stop by name: positional lights with a diffuse colour, spot lights and distance
+attenuation. The other lookup tables, Fresnel, shadows, tangent maps and two-sided diffuse stop
+too.
+
+Fragment lighting has no saved public description of its arithmetic. Here the oracle team wrote
+a behaviour note in its own words (`docs/oracle/fragment-lighting.md`). The renderer's code cites
+that note. [Method](10-method.md) explains the two teams.
+
+### Fog, alpha test, depth, blend
+
+| Feature | What the renderer has | What stops |
+| --- | --- | --- |
+| fog | fog mode 5: a 128-entry table read at the fragment's depth, the fog colour, Z flip | linear fog, gas (mode 7) |
+| alpha test | all eight functions, the 8-bit reference | |
+| depth | test with all functions, depth write, the depth map `depth = scale × z / w + offset` | W-buffer mode, a depth test without depth read enabled |
+| blend | equations add, subtract, reverse subtract; min and max with factors One and One; the 14 documented factors; the blend colour | other equations and factors, logic operations |
+| colour write mask | per channel | |
+| stencil, scissor, clip plane, early depth | none: the game does not turn them on | any draw that turns one on |
+
+The fog table read is on neither saved page. The renderer reads it at `gl_FragCoord.z`, which
+holds the PICA200's depth.
+
+### Textures: decoded on the CPU
+
+The renderer decodes every texture format on the CPU into linear RGBA8, then uploads it with all
+its mipmap levels. The decoders take the 8x8 tiled layout of the PICA200 and the 14 formats from
+RGBA8 to ETC1A4. A cache keys each GL texture by address, format, size and mipmap levels.
+
+The cache must know when memory changes. Every writer of the renderer's memory tells it: the
+`MEMORY` records, the destinations of DisplayTransfer, and the framebuffer write-back. The cache
+then drops each texture made from those bytes. The texture is decoded again at its next use.
+
+ETC1 and ETC1A4 are compressed formats. On the title screen 58 % of the bound textures use them.
+GLES can sample ETC1 directly, so we tried to keep it compressed:
+
+1. The PICA200 stores texture rows in the opposite order to GL. A compressed upload needs each
+   4x4 block turned upside down. Of 179 ETC1 textures in one scene, 157 held a block whose rows
+   cannot be turned in the compressed format.
+2. An upload as compressed ETC2 plus a compute pass that wrote the turned RGBA8 gave identical
+   pictures. It was slower on the Mali: each dispatch cost about 0.5 ms.
+3. Sampling the compressed texture with the t coordinate mirrored needed no pass. Its pictures
+   were not proven equal to the CPU path, and at that time a speed change had to give identical
+   pictures. We dropped it.
+4. A worker thread that decoded ETC1 ahead of the draw saved 5-10 ms per burst of new textures.
+   It also showed that the GL upload, not the decode, was the burst's main cost. It was not
+   merged.
+
+What remains is a faster CPU decoder: it decodes each ETC1 block's eight colours once, straight
+into the image. That made the ETC1 decode 4.3 times faster (`docs/perf.md`, 2026-12-01).
+
+### Framebuffers as a cache of VRAM
+
+The colour and depth buffers live in GL: an RGBA8 texture and a DEPTH24_STENCIL8 texture on one
+framebuffer object, the size that `FRAMEBUFFER_DIM` gives. They are a cache of VRAM:
+
+- A draw that binds buffers the cache does not hold loads them from the renderer's image of VRAM.
+- `FRAMEBUFFER_FLUSH` copies nothing. It marks the buffers that draws changed as owed to VRAM.
+- The bytes go back to VRAM, in the PICA200's tiled layout, only when something reads or writes
+  that memory: a texture, a transfer on the CPU, a buffer pair that shares bytes, the end of a
+  replay.
+
+So VRAM stays the one truth for every reader, but the common path never reads pixels back from
+the GPU. The first plan never read a framebuffer back at all. That is not enough: some readers
+need VRAM to hold what was drawn.
+
+Up to four pairs of buffers are held at once. The game draws the two screens into separate
+buffers, and switching between them then neither writes back nor loads. A DisplayTransfer from a
+held colour buffer runs in GL. Its output is a GL texture that the app shows on the panel
+directly.
+
+### Transfers
+
+DisplayTransfer supports what the game uses: tiled RGBA8 in, linear RGB8 out, with optional crop
+and the 2x1 box-filter downscale. TextureCopy is a raw copy line by line, with a gap after each
+input line and each output line. Both have CPU code in `transfer.cpp` for the cases where the
+source is not held in GL.
+
+## Shader programs on the Mali
+
+A GL program has to be compiled and linked before its first draw. On the device that takes
+seconds. A cold link of one of the game's programs took 1.2-3.6 s, and the game's vertex shader
+alone about 0.6 s to compile. A picture that waits for a link stops for that time.
+
+### Separate stage programs, then linked pairs
+
+First the renderer linked each vertex and fragment shader pair into one program. The game uses
+one vertex shader with about 60 fragment shaders in the village alone. Each link compiled the
+large vertex shader again. So we split them: each stage became a separable program, joined by a
+program pipeline object. A new fragment shader then linked alone.
+
+A later spike measured the draw call itself on the Mali. A draw with a program pipeline object
+cost the driver 40-41 µs of CPU. A draw with one linked program cost 21-23 µs. So the default is
+now linked pairs again. A pair that has no saved binary yet is linked on a separate thread, and
+the draw uses the separable programs meanwhile. That thread has its own EGL context and runs at
+nice 19. On the device a pair takes 1.6-6.1 s to link.
+
+### The program binary cache
+
+The renderer saves each linked program's binary in the app's private directory `shader-cache`.
+The key is a 64-bit FNV-1a hash of the program's GLSL plus the driver's `GL_RENDERER` and
+`GL_VERSION` strings. A later start loads the binary with `glProgramBinary` in about 1 ms. The
+Mali driver does not keep these programs between runs by itself. They are larger than the 64 KB
+that its own cache takes per entry. The binaries are driver-specific, so the app makes them on
+the device, not at build time.
+
+### The program list, linked before play
+
+The first start links every program that the game can need before play starts:
+
+1. The app walks the RomFS and decodes every material of every model.
+2. It sends each material's register words through the renderer's own decoders, so each list
+   entry is exactly what a draw of that material asks for.
+3. It links about 1030 fragment programs into the cache on four threads, each thread with its own
+   EGL context in one share group.
+4. It writes a stamp with the app's version code and the driver strings.
+
+A spike measured the list against nine recorded plays. It held 125 of the 132 fragment programs
+that the plays met (94.7 %). The link took 33.7 s on one thread and 12.0 s on four. A later start
+with a matching stamp links nothing. A program that the list missed links in play, and the app
+logs it.
+
+## Development on the host first
+
+We built the renderer on the host before it ran on the device:
+
+1. The guest process runs the game under `qemu-arm` with `--capture <dir>`. It writes the frame
+   records of the run into `capture.bin` and `index.bin`. This is a frame recording.
+2. `pica-replay replay <dir>` draws the recording through the same `runtime/pica` library,
+   headless on Mesa's software renderer (llvmpipe), through a surfaceless EGL context.
+3. Its last line is `pica: END after <n> frames`, or the STOP line of the first feature without
+   an implementation. With a frame number it writes both screens as PNG files.
+
+A run of the game is deterministic on the host, so a recording replays the same way every time.
+Every renderer change is tested without the device. `tools/replay-same.sh` replays a recording
+with two builds and compares a CRC-32 of both screens at every frame.
+
+We learned three limits of this method:
+
+- "No STOP" is not a right picture. The title replayed without a STOP but was still mirrored
+  until the axes were settled.
+- A picture is right for one GPU. Host goldens taken on one Mesa driver did not match the
+  llvmpipe that the tests run. A golden names its GPU.
+- The host does not show the device's costs. The first pictures on the device came at about
+  5.6 fps, with a read-back cost that no host run could show.
+
+So a renderer feature counts only when it shows on the device.
+
+### Picture equality
+
+A speed change in the renderer must keep the pictures. There are two tiers. *Identical* means the
+replay gives the same CRC-32 values as main at every frame. *Equivalent* means some frames differ,
+each under a threshold. An equivalent change needs the maintainer's look at the differing frames side
+by side.
+
+One accepted example: several held draws (below) can reorder opaque draws. Where two meshes meet
+at equal depth, one or two pixels a frame can change. In the Ganondorf recording, 37 of 15451
+frames differ. The maintainer accepted this after looking at them.
+
+## Screens and panels
+
+The 3DS has a 400x240 top screen and a 320x240 bottom screen. The RG DS has two 640x480 panels.
+The top screen goes to the upper panel, the bottom screen to the lower panel.
+
+### Internal resolution
+
+| Setting | Top screen in GL | Bottom screen in GL |
+| --- | --- | --- |
+| 2x, the default (`native 2`) | 800x480 | 640x480 |
+| the panels' own size (`native 1`) | 640x384 | 640x480 |
+| 1x (`native 0`) | 400x240 | 320x240 |
+
+At 2x and at the panels' size, the renderer holds the screens' buffer pairs larger in GL than in
+memory. Guest memory always holds the 1x bytes in the 1x layout. Viewports are scaled with
+rounding so that neighbouring viewports meet without a gap. These modes drop the game's own 2x supersampling of the top screen. The buffer is held at the
+target size, and the 2x1 downscale becomes a 1:1 copy in GL.
+
+At 2x the top screen's 800 columns do not fit the panel's 640. The app reduces them with a box
+filter: each panel pixel shows the mean of the image pixels under it, weighted by area.
+
+### The full-panel view
+
+The top screen is 5:3. The upper panel is 4:3. A 1.6x scale fits the width and leaves 48-pixel
+bars above and below. The default fills the whole panel instead, with two levers:
+
+1. **Panel lever** (lever bit 3): a title patch changes three words of the game's camera code. The
+   game's view then covers 1.25 times more height and squashes it into its 400x240. The app
+   stretches the top screen onto the whole panel. The scene keeps its shape and shows 25 % more
+   above and below.
+2. **HUD lever** (lever bit 4): the game's 2D layer (HUD, text boxes, menus) keeps its 400x240
+   layout, so the stretch makes it 1.25 times too tall. The renderer finds these draws and
+   squashes them back to 1:1 in the vertex shader, anchored at their own edge.
+
+A 2D draw is a draw into the top colour buffer whose projection is orthographic: its uniform `c3`
+is (0, 0, 0, 1). Its box comes from running the vertex shader on its vertices on the CPU. A box
+across the whole screen (fades, black backgrounds, the title logo) stays stretched. A box in one
+half is anchored at that half's edge. A box across the middle is squashed about the centre. On the
+host, a spike found no torn element in 31,766 2D draws.
+
+Both levers together are the app's default value `lever 24`. `lever 0` gives the letterboxed top
+screen at 1.6x. `lever 8` gives the full panel with a stretched HUD.
+
+### Upscaling
+
+Upscaling is nearest only. Each panel pixel shows the image pixel that its centre falls in. At
+2.0x this is exact pixel doubling. There is no filter setting. A spike found that sharp sampling
+of the 2D layer's linear textures gives 5-17 % more edge sharpness. It is not in the renderer
+today.
+
+## Effects the renderer does not have
+
+The app has two modes, and the build selects the mode:
+
+| Build | A renderer STOP | A guest STOP |
+| --- | --- | --- |
+| developer build (`app/build.sh <out>`), `pica-replay`, the test tools | ends the run with the STOP line | ends the run |
+| every release build and every game APK that the builder makes | leaves out that one draw; the game plays on | ends the run |
+
+In the player's mode, a draw that would stop is left out, and the renderer goes on with the next
+command. The first time a kind of STOP comes, the app does three things:
+
+1. It writes the STOP line to logcat, with "(player mode: the draw is left out, the game plays
+   on)".
+2. It writes a log file into `OoT3D-Native/logs/`.
+3. It shows a short note on the screen for a few seconds: "Part of the picture is missing: the
+   renderer cannot draw it yet; the game goes on."
+
+A kind is the STOP line without its frame number, so each kind is told once. Only draws are left
+out. Every other renderer STOP, and every GL failure, still ends the run.
+
+A missing draw is a gap in the picture that the game never learns of. The game does not read its
+pictures back, so its state and its save are not at risk. A guest STOP is different: the only way
+on would be a made-up reply to the game, with effects nobody can predict. So a guest STOP stays a
+hard stop in both modes.
+
+## Lessons from the Mali driver
+
+After the pictures were right, the render thread's CPU time was the largest cost. Most of it was
+in the Mali driver, inside the GL calls of each draw. A series of spikes looked at why:
+
+| Question | Finding |
+| --- | --- |
+| Is a state change expensive? | A change of a fragment program's uniform values cost the driver 100-150 µs on a bench. Moving them to one bound uniform buffer did not carry to the app. |
+| What does a draw cost with no change? | A floor of about 41 µs per `glDrawRangeElements`, whatever changed. |
+| Where in the driver? | About a third builds the GPU job and copies descriptors. Dependency tracking, the pipeline object's check and a log message formatted on every draw take most of the rest. The kernel takes nothing. |
+| Which GL use lowers the floor? | One linked program instead of a program pipeline object: 40-41 µs down to 21-23 µs per call. |
+| What else costs per draw? | Our own work between draws pushes the driver's code and data out of the CPU caches. The driver ran at 0.13 instructions per cycle in the app and 0.31 on a clean bench. |
+
+From these we took three changes:
+
+1. Linked programs instead of program pipeline objects (above).
+2. Deferral: a draw does all its own work first (stream buffers, caches, texture decodes), and
+   lists its GL calls instead of making them. At a flush point the renderer makes all listed calls
+   back to back. The driver then runs with warm caches.
+3. Repeats as instances, and up to four held draws at once, so that a repeat can join its held
+   draw across other draws. Only commuting draws may be reordered: opaque, depth test Less with
+   depth write, into one colour and depth buffer.
+
+A flush point is any GL work outside the list, for example a read-back, a transfer or a load of
+a buffer pair. New memory written and the end of a frame record are flush points too.
+
+The result on the Ganondorf fight recording: the GL calls of a run went from 2.75 million to 1.85
+million. The maintainer played the fight on the RG DS on 2026-12-08 and found it smooth. The draw cost
+per draw is still the main lever that remains (see [Performance](09-performance.md)).
+
+The GPU itself is not the limit. At 2x it is well under half busy. In one measurement it was
+about 30 % busy at the panels' size with display composition (`docs/spikes/S19-native-resolution.md`).
+
+## Sources
+
+- `PLAN.md` §4.4, §5, §6.1: parts of the renderer, as built and as first planned; screen table
+- `docs/pica-capture.md`: frame record format, write tracking, completeness check, sizes
+- `docs/hle-services.md`: the game's `gsp::Gpu` requests and GX commands
+- `docs/oracle/fragment-lighting.md` (oracle note): quaternion normal, primary and secondary colour, geometric factor
+- `docs/oracle/combiner-sources-disabled.md` (oracle note): sources with lighting or a unit off
+- `runtime/hle/ipc_gsp.cpp`: GSP shared memory layout, GX queue, MemoryFill status
+- `runtime/hle/capture.cpp`: recorder and boundary publish
+- `runtime/pica/pica.h`, `pica.cpp`: command header, register file, STOP lines, Renderer interface
+- `runtime/pica/draw.cpp`: draw and depth decoding, what stops
+- `runtime/pica/vsh.h`, `vsh.cpp`: vertex shader translation, supported opcodes
+- `runtime/pica/combiner.h`, `combiner.cpp`: combiner, fragment operations, blend
+- `runtime/pica/texunit.h`, `texture.h`: texture units and decoders
+- `runtime/pica/lighting.h`, `lighting.cpp`: what of fragment lighting is built and what stops
+- `runtime/pica/fog.h`, `transfer.h`: fog, DisplayTransfer, TextureCopy
+- `runtime/pica/replay/targets.h`: framebuffer cache, lazy write-back, native and 2x scaling
+- `runtime/pica/replay/pipeline.h`: stream buffers, repeats, held draws, levers
+- `runtime/pica/replay/fshader.h`, `vshader.h`, `pairlink.h`: linked programs, binary cache, pair thread
+- `runtime/pica/replay/shaderlist.h`, `app/jni/shader_prep.h`, `app/jni/shaders.cpp`: program list linked before play
+- `runtime/pica/replay/hud.h`: the 2D rule under the panel lever
+- `runtime/pica/replay/calls.h`: the GL call list
+- `runtime/pica/replay/main.cpp`, `egl.h`: `pica-replay` commands, headless Mesa context
+- `app/jni/blit.h`: panel placement, box filter, nearest upscale
+- `app/jni/app.cpp`: player's mode note and log
+- `runtime/hle/ipc.h`: guest levers (panel)
+- `docs/retros/P3-title-on-device.md`: host-first lessons
+- `docs/perf.md`: ETC1 rows of 2026-12-01, guest profile of 2026-12-01
+- `docs/roadmap-archive.md`: ETC1 paths tried
+- `ROADMAP.md`: D5, D8, D13, D15, D16, D38, D45, D46, D47, D57, D59; the Ganondorf row of "State at a glance"
+- `docs/spikes/`: S12, S14, S19, S23, S24, S25, S29, S30, S31, S32, S33, S34, S35

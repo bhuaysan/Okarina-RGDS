@@ -1,0 +1,318 @@
+# Performance
+
+The port shows 30 pictures in one second on both panels, at 2x internal resolution, with the top
+screen on the whole upper panel. This chapter defines what "30 fps locked" means here and shows
+where the time goes. It explains how we measure and lists the changes that helped and those
+that did not. Native execution removed the cost of translating the game code. What remains is the
+renderer's cost per draw on the CPU, and most of this chapter is about that.
+
+## The goal: 30 fps locked
+
+The game draws one picture every two VBlanks, so 30 pictures in one second is its own rate. We
+do not try 60 (see [60 fps](#60-fps-dropped)).
+
+"30 fps locked" is a measured rule, not an impression. A mean of 29.6-29.9 fps was already there
+before the rule existed. What the player saw was single late pictures, which a mean hides.
+
+### What is counted
+
+1. **Where.** We count each new picture on the display where it shows, from the display's
+   own presentation times. We do not count at the end of `eglSwapBuffers`. In one run the
+   swaps' ends read 70.4 % on time where the display showed 99.3 %.
+2. **On time.** A new picture is on time when its distance to the picture before it, in
+   display refreshes, equals their distance in guest VBlanks.
+3. **Load pause.** A picture that comes 4 or more guest VBlanks after the one before it is a
+   load pause: the game itself drew nothing. It is left out and counted apart.
+4. **Transition second.** A second that holds a load pause or shows no new picture is a
+   transition second. So are the second before it and the second after it.
+5. **Locked**, for one run:
+   - at least 99 % of the pictures in seconds that are not transition seconds are on time, on
+     each panel;
+   - no picture is 2 or more refreshes late outside transition seconds;
+   - at most 0.15 % of the run is silence, not counting transition seconds, and sound
+     underruns occur only in transition seconds.
+6. **The gate.** Three scenes, cut from the maintainer's own play with their own save (each a save
+   and a recorded input, under 2 minutes including the boot). Each scene runs 3 times in a row, and
+   all 9 runs must be locked. The maintainer also looks at it.
+
+### Why transition seconds are left out
+
+The rule first counted every picture. The gate then failed on scenes at 98.1-98.7 % on time.
+A re-count of the recorded runs showed that the late pictures sat in groups of 4 to 8 at the
+area changes. Outside the transition seconds every run was at 99.65-100 %. Five changes of
+the render thread in a row had moved nothing, because they worked on the wrong seconds.
+
+The maintainer had already called the dips at area changes "not priority 1". So the rule now takes
+the share outside transition seconds. The whole run's share is still printed. Sound uses the
+same window. An earlier, narrower window for sound failed three runs, each on about 2 ms of
+silence in the second right after a load pause.
+
+The rule still holds on any late picture outside a transition: one picture 2 or more refreshes
+late there fails the run. In 25 recorded runs of the three scenes this happened once. The
+maintainer set that single picture aside for the gate pack.
+
+### The rest of the ship gate
+
+| Criterion | Rule |
+| --- | --- |
+| frame rate | 30 fps locked, as above |
+| memory | RSS under 900 MiB |
+| heat | no throttle in a 20-minute run: Thermal Status 0 throughout, no CPU or GPU frequency ceiling lowered by the kernel |
+
+## The result
+
+Measured on the RG DS (`docs/perf.md`):
+
+| Date | Setting | Result |
+| --- | --- | --- |
+| 2026-12-02 | 1x, top letterboxed (the gate) | locked in 8 of 9 runs, on time outside transition seconds 99.67-100 %; the ninth run's one late picture set aside |
+| 2026-12-02 | 1x, title, 20 minutes | Thermal Status 0 in all 176 samples; CPU 1992 MHz and GPU 800 MHz at their ceilings throughout; GPU sensor at most 63.9 °C, SoC at most 65.0 °C |
+| 2026-12-02 | panel size (`native 1`) | locked in 6 of 9; not the default |
+| 2026-12-03 | 2x, top letterboxed, queue margin 11 ms | locked in 9 of 9 (4 of 9 before the margin) |
+| 2026-12-04 | 2x, top on the whole panel, 2D layer at 1:1 (today's default) | locked in 9 of 9 |
+| 2026-12-08 | 2x default, Ganondorf fight replay | on time outside transition seconds 99.48-99.61 % in 3 runs |
+
+Memory at the gate (2026-12-02): the app process 264-275 MB RSS, the guest process 85-91 MB.
+At 2x the app process reached 327-334 MB (2026-12-08). Both are far under 900 MiB.
+
+## Where the time goes
+
+```
+guest process                         app process
+-------------                         -----------
+game code + HLE + DSP                 render thread (core 3, alone)
++ write tracking                        parse the frame record
+  about 7.5 ms a VBlank                 GL calls for each draw  <- the limit
+        |                               present to both panels
+        |   frame record (boundary)       about 16-19 ms a picture
+        +-------------------------->
+                                      GPU: under half busy at 2x
+```
+
+A picture lasts 33.3 ms. The measure tool reports each side's steady cost as `perf: LOAD`:
+
+| Side | Cost | Date |
+| --- | --- | --- |
+| guest process | 7.5-8.4 ms a VBlank | 2026-12-02, gate runs |
+| app process, render thread | 16.2-18.8 ms a picture | 2026-12-02, gate runs |
+| GPU busy at 2x | 37.8 % mean, no sample above 59 % | 2026-12-03, 9 runs |
+| GPU busy at 1x / panel size | 21.8-22.3 % / 39.9-40.1 % | 2026-12-02 |
+
+The render thread is the dominant cost, and it is CPU time, not GPU time. Most of it goes into
+the GL calls for each draw. The GPU is never the limit in the measured scenes.
+
+### The guest process
+
+A profile by function of the guest process (2026-12-01, scene 2, before the write-tracking
+change below) split its 17-18 ms of CPU a VBlank over 8 threads:
+
+| Part | Share |
+| --- | --- |
+| the hand-over of the guest lock between threads (futex wait and wake) | 31.5-31.7 % |
+| the write faults of the write tracking, with their kernel entry and signal delivery | 23-25 %, about 63 faults a VBlank |
+| the game code itself | 22.5-23.4 % |
+| the DSP | 12.0-12.6 % |
+| the frame record's compare, copy and slot | 8.0-8.2 % |
+
+The write tracking builds the frame records. It write-protects the linear heap with
+`mprotect`. A write by the game faults, and the handler unguards the page and marks it dirty. At
+the next GX command, the guest process compares the dirty pages with its shadow. See
+[Graphics](06-graphics.md) for the record format.
+
+### The render thread
+
+The worst place we know is the Ganondorf fight. A profile of its hit seconds (2026-12-06)
+showed the render thread at 41.74 ms of CPU a picture, with 137 draws a picture:
+
+| Where | Share |
+| --- | --- |
+| the GL driver | 49.5 %, about 151 µs a draw |
+| our code | 28.8 % |
+| the C library | 13.0 % |
+| the kernel | 4.3 % |
+
+`glDrawRangeElements` alone took 36.5 %, about 111 µs a draw. The cause was the driver's cost
+per draw times the number of draws, which doubles in a hit: about 200 to 460 draws a picture.
+About 60 % of those draws repeat the draw before them in everything but three vertex uniforms.
+
+## How we measure
+
+### The tools
+
+| Tool | What it does |
+| --- | --- |
+| `MEASURE` lines | the app process and the guest process print their own times per window: pictures on the display, stages, waits, sound |
+| `tools/device-measure.sh <scene> <n>` | installs the inputs and a fresh copy of the save, runs the app `n` times, collects the logs |
+| `tools/perf-attribute.py` | judges a run: prints `perf: LOAD` (each side's steady cost), then `perf: SLOW` (the worst second) or `perf: END` (the gate holds) |
+| `tools/device-profile.sh` | a profile by function with simpleperf, with call graphs |
+| R3 in the app | an fps counter of new pictures in one second; no statistics overlay |
+
+### The rules
+
+1. **Device preparation.** Take a thermal baseline. Wake and unlock the screen. Close every other
+   app.
+2. **Discard the first run after an install.** The driver's shader cache and the program
+   cache are cold on it. That run is never counted.
+3. **One row per measurement.** Every claim about speed has a row in `docs/perf.md`, with the
+   date, the commit, the setting and the ranges over the runs.
+4. **Base load before tails.** While a side is busy for more than half a picture's 33.3 ms,
+   `perf: LOAD` is the work, not `perf: SLOW`. A side's ordinary second can look like a "slow
+   second" when its base load is high.
+5. **A profile before a change.** No change to a side is cut before that side has a profile by
+   function.
+6. **Screen A/B in one session.** A new change ships behind a runtime switch, a lever. We screen
+   it against the default in one device session, interleaved (A1 B1 B2 A2), on one scene. Only
+   the candidate for the merge gets the full confirmation: 3 scenes × 3 runs. A change measured
+   on a replay is confirmed on 3 runs of that replay.
+7. **Split failures before a change.** Before working on a gate number, sort its failures by
+   where they sit: which second, which class, ours or the system's.
+8. **The 20-minute run once.** The throttle run is made once at the ship gate, not for every
+   change. No run so far has throttled.
+
+### Picture equality
+
+A speed change must not change the picture. We check this on the host with a frame recording:
+
+- **Identical:** the replay gives the same digests as the main branch. Such a change is plain.
+- **Equivalent:** some digests differ, and every differing frame is under a threshold. The
+  maintainer looks at the differing frames side by side before the first merge of that kind of
+  change.
+
+The rule exists because "identical pictures" had ruled out changes whose difference nobody can
+see. One exception is accepted by name: several held draws may reorder opaque draws that meet at
+equal depth. On the Ganondorf recording that changes 76 pixels in 74 frames, 1 or 2 a frame.
+
+## Changes that helped
+
+| Change | Effect | Date |
+| --- | --- | --- |
+| VBlank pairs on a fixed grid of the virtual clock | the guest process had run 59.44-59.75 VBlanks in one second while the sound clock ran at its nominal rate; every skipped VBlank was a late picture | 2026-11-30 |
+| thread places: render thread alone on core 3, guest threads on cores 0-2, both at nice -16 | the cheapest decisive device run of the phase | 2026-11-30 |
+| write tracking unguards up to 8 pages ahead of a fault and bridges its re-guard over small gaps | faults 64.6 → 19.4 a VBlank, guest `LOAD` about 1.2 ms lower | 2026-12-01 |
+| an ETC1 texture block decoded once, 4.3 times faster | the biggest texture burst 101 → 57 ms | 2026-12-01 |
+| present queue margin of 11 ms at 2x | 2x locked in 9 of 9, from 4 of 9 | 2026-12-03 |
+| draws that differ only in vertex uniforms drawn as instances of one `glDrawElementsInstanced`, uniforms from a buffer ring | Ganondorf fight on time about 80 → 81-85 % | 2026-12-06 |
+| one linked program per vertex and fragment shader pair, not a program pipeline object | a draw call 40-41 → 21-23 µs on a bench | 2026-12-07 |
+| a render pass's GL calls recorded and issued back to back | the driver's cache misses from our own work between draws disappear | 2026-12-08 |
+| several held draws, so interleaved kinds of draw join into instanced calls | Ganondorf fight 99.48-99.61 %; GL draw calls a run 2.75 M → 1.85 M | 2026-12-08 |
+
+The base load of the guest process fell from 11-12 ms to 7.7-8.2 ms a VBlank during the work on
+the gate.
+
+### The Ganondorf fight, step by step
+
+The fight was the hardest place. Each step had a spike that named the cause before the change:
+
+1. Instancing removed the repeated draws, but each remaining draw still cost about 41 µs in the
+   driver, whatever changed. We called this the floor.
+2. A call graph inside the driver split one draw's 52 µs. Building the GPU job took 17 µs, and
+   tracking the draw in the frame's lists 14 µs. Validating the program pipeline object took
+   9 µs, 4 of them to format a log message on every draw. Indices and attributes took 4 µs. The
+   kernel took nothing per draw.
+3. A bench that reproduced the floor showed that linked programs take a call from 40-41 to
+   21-23 µs.
+4. With linked programs a call still cost 43 µs in the app. The driver ran at 0.13
+   instructions a cycle with 25 L2 refills per 1000 instructions. Our own code between draws
+   ran at 0.61. Our work evicted the driver's data from the caches. Issuing a pass's calls back
+   to back restored the driver's clean profile on the bench.
+5. Several held draws joined more draws into instanced calls.
+
+A change of a fragment shader's uniform values also cost the driver 100-150 µs a draw on a
+bench. A frame-wide uniform buffer was tried first, but it did not touch the floor of step 1.
+
+### The program cache
+
+A GLES program links slowly on the Mali driver. A fragment program takes about 30 ms, and the one
+vertex program takes 7.1 s. So the app links every program it will need at the first start, on
+four threads. It derives the list from the RomFS and keeps the driver's program binaries in its
+own cache.
+
+| Measurement (2026-12-06) | Time |
+| --- | --- |
+| first start: list and 1037-1051 links on 4 threads | 17.9-18.7 s |
+| second start | 167 ms |
+| links during the maintainer's 10-minute play after that | none |
+
+## Changes that failed
+
+### 60 fps: dropped
+
+The game has a frame divider in its own code, a constant. Its world steps once per drawn
+picture. We set the divider to 1, and the game drew every VBlank, with each picture
+pixel-identical, but the game then ran at double speed. A real 60 fps would need the renderer
+to make the pictures in between: draw matching, matrix blending and one more picture of latency.
+That is a large new class of errors. The maintainer chose 30 fps at 2x instead.
+
+### Dynamic resolution: out
+
+The plan had dynamic resolution from the start (1.6x to 1.0x with hysteresis). We took it out
+before building it. The slow seconds we measured cost CPU time in the render thread and in the
+guest process. A lower resolution does not buy that back, and the GPU is under half busy at 2x.
+It comes back only if a scene's cost turns out to be the GPU's.
+
+### Panel-size rendering as the default
+
+Rendering at the panels' own size (`native 1`) doubled the GPU's busy time and left the CPU's
+time unchanged. On the display, 85-117 pictures a run then came one refresh late, and the gate
+failed in 3 of 9 runs. The later 2x setting with a larger present queue margin passed, so
+`native 1` stays a setting.
+
+### ETC1 textures
+
+ETC1 and ETC1A4 are 58 % of the texture formats up to the title screen. Three ways to upload
+them faster:
+
+| Way | Result |
+| --- | --- |
+| decode a block once (kept) | 4.3 times faster decode |
+| upload as compressed ETC2, then a compute pass to the flipped RGBA8 | identical pictures, but slower on the Mali: a dispatch costs about 0.5 ms; not merged |
+| sample the compressed texture directly, with the t axis mirrored | dropped: the pictures would not be identical, and the rule then had no "equivalent" tier |
+
+A decode ahead on a worker thread followed. Together these texture changes gained about 0.3
+points of the on-time share, because most late pictures sat in the transition seconds.
+
+### The performance hint
+
+Android's `APerformanceHint` can tell the system how much work a thread has, so that the
+governor lowers the clocks. We tried it for battery life, not for speed. The session was created
+and accepted on the RG DS, with 3311-3313 reports a run. The CPU stayed 100 % of the time at
+1992 MHz and the GPU at 800 MHz, with and without it (2026-12-09). The device's governor holds the
+top clock while the game runs. We killed the change.
+
+### Levers without a named cause
+
+During the gate work we screened five changes of the render thread in a row, each without a
+named cause in the late pictures. None moved the share. The lesson is rule 7 above: split the
+failures by where they sit first.
+
+## Heat, power and battery
+
+The device's CPU governor is `performance`: all four cores stay at 1992 MHz at rest and under
+the game. The GPU stays at 800 MHz. The SoC's first passive trip point is 75.0 °C; the GPU
+sensor has only a critical trip at 115.0 °C.
+
+| Run | Max temperature | Throttled |
+| --- | --- | --- |
+| 20 minutes, title, 1x (2026-12-02) | GPU 63.9 °C, SoC 65.0 °C | no, Thermal Status 0 |
+| Ganondorf fight, 2x, 3 runs (2026-12-08) | GPU 67.5-68.1 °C | no |
+
+A scene at the default drew about 2.8-3.2 W on average from the battery (2026-12-08 and
+2026-12-09). On the
+PC's USB port the device still discharged, about 0.7 A during a scene. For long series of runs
+we use a wall charger and adb over WLAN.
+
+## Sources
+
+- `ROADMAP.md` D31, D33, D34-D41: the definition of "30 fps locked", transition seconds, sound limit
+- `ROADMAP.md` D37, D38, D39, D45, D55, D56, D57: measurement rules, picture equality, 2x goal, throttle run, replay confirmation, depth ties
+- `PLAN.md` §6: where the time goes, the target, device tuning
+- `docs/perf.md`: every number with a date: gate rows 2026-12-02, 2x rows 2026-12-03/04, guest profile 2026-12-01, Ganondorf rows 2026-12-06 to 2026-12-08, shader rows 2026-12-06, hint row 2026-12-09
+- `docs/retros/P5-30fps-locked.md`: what cost the time, the re-count, the window rule
+- `docs/learnings.md`: split failures first, one window
+- `docs/device-rgds.md`: governor, frequencies, thermal trip points
+- `docs/roadmap-archive.md`: the ETC1 rounds
+- `docs/spikes/S19-native-resolution.md`: GPU busy at 1x and panel size
+- `docs/spikes/S22-frame-divider.md`: the game's divider, why not 60 fps
+- `docs/spikes/S29-shader-list.md`: link times, the program list
+- `docs/spikes/S30-mali-fragment-state.md` to `S35-mali-driver-cache-pressure.md`: the draw-call floor
+- `docs/spikes/S37-performance-hint.md`: the hint, killed
