@@ -183,5 +183,147 @@ int main(int argc, char** argv) {
     CHECK(strcmp(session_line(s), "pica: STOP CMDBUF_JUMP0 (0x23C) frame 0") == 0);
     session_close(s);
   }
+  {  // Falsifier, round 273: more kinds than the session keeps (replay.h: at most 32). Draw n's
+     // vertex program has an opcode with no implementation (0x10, t_shader) at word n + 1, so
+     // each draw is a kind of its own ("vertex shader 0x10 at word <n + 1>"). 40 draws: all
+     // left out and counted, 32 kinds kept in order, none past them; the frame goes on.
+    Session* s = session_open();
+    session_leave_out_draws(s);
+    Frame f;
+    static const uint16_t index[6] = {0, 1, 2, 0, 2, 3};
+    f.memory_bytes(kVram + 0x10100, index, sizeof index);
+    List l;
+    l.w = draw_setup();
+    constexpr uint32_t kDraws = 40;
+    for (uint32_t n = 0; n < kDraws; ++n) {
+      l.put(0x2CB, 0);
+      l.put(0x2CC, vt::f1(vt::kAdd, vt::o(0), vt::c(20), vt::v(0), 0));
+      for (uint32_t i = 0; i < n; ++i) l.put(0x2CC, vt::f1(vt::kMov, vt::o(1), vt::v(1), 0, 0));
+      l.put(0x2CC, 0x10u << 26);
+      l.put(0x2CC, vt::kEnd);
+      l.draw();
+    }
+    l.put(0x010, 0x12345678);  // FINALIZE
+    f.list(kLinear + 0x1000, l.w);
+    f.fbinfo(false);
+    const std::vector<uint8_t> r = f.record(0);
+    const int rc = session_frame(s, r.data(), uint32_t(r.size()), 0, nullptr);
+    printf("40 kinds: rc %d, %u kinds kept, %llu draws left out, kind 31: %s\n", rc,
+           session_left_out_kinds(s), (unsigned long long)session_left_out_draws(s),
+           session_left_out_line(s, 31) ? session_left_out_line(s, 31) : "-");
+    CHECK(rc == 0);
+    CHECK(session_left_out_draws(s) == kDraws);
+    CHECK(session_left_out_kinds(s) == 32);
+    CHECK(strcmp(session_left_out_line(s, 0), "pica: STOP vertex shader 0x10 at word 1 frame 0") == 0);
+    CHECK(strcmp(session_left_out_line(s, 31), "pica: STOP vertex shader 0x10 at word 32 frame 0") == 0);
+    CHECK(session_left_out_line(s, 32) == nullptr);
+    CHECK(frame(s, 1, {kPlain}, nullptr) == 0);
+    session_close(s);
+  }
+  // Falsifier, round 273: a draw whose index buffer lies in the colour buffer drawn into after a
+  // FLUSH meets round 086's reader case (targets.h sync, stop 0x111 with no GL failure). The
+  // player's mode leaves no 0x111 out (replay.cpp leave_out_draw): it stops as without the mode,
+  // with the same line.
+  for (int player = 0; player < 2; ++player) {
+    Session* s = session_open();
+    if (player) session_leave_out_draws(s);
+    Frame f;
+    static const uint16_t index[6] = {0, 1, 2, 0, 2, 3};
+    f.memory_bytes(kVram + 0x10100, index, sizeof index);
+    float vertex[4][8];
+    const float xs[4] = {-0.5f, 0.5f, 0.5f, -0.5f}, ys[4] = {-0.5f, -0.5f, 0.5f, 0.5f};
+    for (uint32_t v = 0; v < 4; ++v) {
+      const float vx[8] = {xs[v], ys[v], -0.5f, 1, 1, 0, 0, 1};
+      memcpy(vertex[v], vx, sizeof vx);
+    }
+    f.memory_bytes(kVram + 0x10200, vertex, sizeof vertex);
+    List l;
+    l.w = draw_setup();
+    l.uniform(20, 0, 0);
+    l.draw();
+    l.put(0x111, 1);  // FRAMEBUFFER_FLUSH
+    l.draw();         // drawn into after the FLUSH
+    l.put(0x227, 0x80000000u | (kColourPhys - 0x18010000));  // the indices in the colour buffer
+    l.draw();
+    l.put(0x010, 0x12345678);
+    f.list(kLinear + 0x1000, l.w);
+    f.fbinfo(false);
+    const std::vector<uint8_t> r = f.record(0);
+    const int rc = session_frame(s, r.data(), uint32_t(r.size()), 0, nullptr);
+    printf("reader after a FLUSH (player %d): rc %d %s, %llu left out\n", player, rc,
+           session_line(s), (unsigned long long)session_left_out_draws(s));
+    CHECK(rc == 3);
+    CHECK(strcmp(session_line(s), "pica: STOP read of 0x18020000+0xC in render targets drawn "
+                                  "into after a FLUSH frame 0") == 0);
+    CHECK(session_left_out_draws(s) == 0);
+    session_close(s);
+  }
+  // Falsifier, round 273: a draw the pipeline refuses by one of its own cases (Pipeline::refuse:
+  // lighting on with lookup table D1 enabled, g_lighting_draw) is left out with the hard stop's
+  // line; that case is forgotten, so a trigger right after it stops under its own name.
+  for (int player = 0; player < 2; ++player) {
+    Session* s = session_open();
+    if (player) session_leave_out_draws(s);
+    Frame f;
+    static const uint16_t index[6] = {0, 1, 2, 0, 2, 3};
+    f.memory_bytes(kVram + 0x10100, index, sizeof index);
+    List l;
+    l.w = draw_setup();
+    const uint32_t lit[][2] = {
+        {0x080, 0x00011001}, {0x064, 1}, {0x082, 8u << 16 | 8}, {0x083, 0}, {0x084, 0},
+        {0x08E, 0}, {0x085, 0x18040000 >> 3}, {0x0C0, 0x0EE30E31}, {0x0C2, 1}, {0x08F, 1},
+        {0x1C6, 0}, {0x1C0, 0}, {0x1C2, 1}, {0x1D9, 0x10}, {0x1C3, 0x80000400},
+        {0x1C4, 0xFF7DFFFF}, {0x1D4, 1}};
+    for (const auto& w : lit) l.put(w[0], w[1]);
+    for (uint32_t i = 1; i < 6; ++i)
+      l.put(i < 4 ? 0x0C0 + 8 * i : 0x0F0 + 8 * (i - 4), 0x0FFF0FFF);
+    for (uint32_t id = 0; id < 2; ++id) {
+      const uint32_t at = 0x140 + 0x10 * id;  // lighting.h light_reg
+      l.put(at, 0x0FF3FCFF);
+      l.put(at + 3, 0x05A2208D);
+      l.put(at + 9, 1);
+      l.put(at + 5, 0x3C00);
+    }
+    // The program and outputs of g_lighting_draw: o3 the quaternion (0, 0, 1, 0) from c0.
+    l.put(0x2CB, 0);
+    const uint32_t code[] = {vt::f1(vt::kAdd, vt::o(0), vt::c(20), vt::v(0), 0),
+                             vt::f1(vt::kMov, vt::o(1), vt::v(1), 0, 0),
+                             vt::f1(vt::kMov, vt::o(2), vt::v(1), 0, 0),
+                             vt::f1(vt::kMov, vt::o(3), vt::c(0), 0, 0), vt::kEnd};
+    for (uint32_t w : code) l.put(0x2CC, w);
+    l.uniform(20, 0, 0);
+    {
+      const float q[4] = {0, 1, 0, 0};  // W, Z, Y, X as List::uniform writes them
+      l.put(0x2C0, 0x80000000u);
+      for (float a : q) {
+        uint32_t bits;
+        memcpy(&bits, &a, 4);
+        l.put(0x2C1, bits);
+      }
+    }
+    const uint32_t map[4] = {vt::kMap[0], vt::kMap[1], vt::kMap[2], 0x07060504};
+    l.put(0x04F, 4);
+    l.put(0x2BD, 0xF);
+    for (uint32_t k = 0; k < 4; ++k) l.put(0x050 + k, map[k]);
+    l.draw();
+    l.put(0x23C, 1);  // GPUREG_CMDBUF_JUMP0: a trigger with no implementation
+    l.put(0x010, 0x12345678);
+    f.list(kLinear + 0x1000, l.w);
+    f.fbinfo(false);
+    const std::vector<uint8_t> r = f.record(0);
+    const int rc = session_frame(s, r.data(), uint32_t(r.size()), 0, nullptr);
+    printf("pipeline case (player %d): rc %d %s; left out: %s\n", player, rc, session_line(s),
+           session_left_out_line(s, 0) ? session_left_out_line(s, 0) : "-");
+    static const char kLit[] =
+        "pica: STOP LIGHTING_CONFIG1 (0x1C4) enables a lookup table: not implemented frame 0";
+    CHECK(rc == 3);
+    if (!player) {
+      CHECK(strcmp(session_line(s), kLit) == 0);
+    } else {
+      CHECK(session_left_out_kinds(s) == 1 && strcmp(session_left_out_line(s, 0), kLit) == 0);
+      CHECK(strcmp(session_line(s), "pica: STOP CMDBUF_JUMP0 (0x23C) frame 0") == 0);
+    }
+    session_close(s);
+  }
   return pass("leftout");
 }
