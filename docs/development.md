@@ -75,6 +75,33 @@ as its exit code, because a check that exits 0 without printing anything is its 
 class, and its verdict names every part it skipped. `.github/workflows/ci.yml` calls the same
 script, so CI is a backstop rather than a second, weaker copy.
 
+## Build the game APK with the CLI
+
+The steps are in the [README](../README.md#for-developers-build-with-the-cli). This section gives the options and the signing key.
+
+### Settings
+
+Add these options to the `build` command. Use `--help` to see all options.
+
+| Option | Values | Default |
+| --- | --- | --- |
+| `--resolution` | `2x`, `native`, `1x` | `2x` |
+| `--aspect-4-3` / `--no-aspect-4-3` | top screen on the full panel, or the 3DS shape | on |
+| `--gyro` / `--no-gyro` | aim by motion | on |
+| `--gyro-sens` | sensitivity in percent, 1 to 1000 | `100` |
+| `--gyro-invert` | `none`, `yaw`, `pitch`, `both` | `none` |
+| `--counter` / `--no-counter` | frame counter at start (R3 toggles it) | off |
+
+### Signing key
+
+The first build makes a signing key in `~/.config/oot3d-builder/`. Keep this key. A new build with the same key installs as an update.
+
+A game that the builder APK on the device installed has a different key. Remove that game before you install your own build. Your saves stay:
+
+```bash
+adb uninstall dev.oot3dnative.game
+```
+
 ## Where to read next
 
 | File | What it gives you |

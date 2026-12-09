@@ -14,19 +14,29 @@ A native port of *The Legend of Zelda: Ocarina of Time 3D* for the Anbernic RG D
 
 The game code runs directly on the device. It is not an emulator. This project contains no game data.
 
+## Status
+
+Pre-release. The game runs on the RG DS with picture, sound, saves and save states. Nobody has played it from start to end on this port yet, so some places and effects are not tested.
+
+If the game uses a graphics effect that the port does not have yet, the port leaves that effect out and shows a short note. The game continues.
+
 ## Features
 
 - Both screens. The bottom screen is a touch screen.
 - 30 fps.
 - 2× resolution.
 - The top screen uses the full panel.
+- Aim by motion (gyro).
 - Save states.
+- Saves and save states are in the `OoT3D-Native` folder. They stay when you remove the game.
 
 ## What you need
 
 - An Anbernic RG DS. Other devices are not supported.
-- Your own copy of the game: the US version (Rev 1), decrypted, as a `.cci` or `.3ds` file.
+- Your own copy of the game: the US version (Rev 1), decrypted, as a `.cci` or `.3ds` file. Make this file from your own game card with your own 3DS.
 - 1.5 GB of free storage.
+
+Other regions (Europe, Japan) and `.cia` files are not supported yet.
 
 ## Install
 
@@ -34,12 +44,38 @@ The game code runs directly on the device. It is not an emulator. This project c
 2. Install the builder on the RG DS.
 3. Make a folder with the name `OoT3D-Native` in the device storage.
 4. Copy your game file into this folder.
-5. Open the builder. Tap **Build and install**.
-6. Confirm the install. The game is now an app.
+5. Open the builder. Android asks for two permissions. Allow them:
+   - **All files access**: the builder reads your game file.
+   - **Install unknown apps**: the builder installs the game.
+6. Tap **Build and install**. The build takes approximately 15 seconds.
+7. Confirm the install. The game is now an app.
 
 You can remove the builder after the install.
 
-To change a setting, build again. The game installs as an update. Your saves stay.
+## Controls
+
+The buttons, the stick and the touch screen work as on the 3DS. The RG DS adds these functions:
+
+| Buttons | Function |
+| --- | --- |
+| L3 + R3 | Save a state |
+| SELECT + L3 + R3 (hold SELECT first) | Load the state |
+| R3 | Show or hide the frame counter |
+
+L3 and R3 are the stick clicks. There is one save state. A new one replaces the old one.
+
+## Settings
+
+Open **Okarina RGDS Settings** in the app list. You can change these settings:
+
+- Resolution.
+- Top screen: full panel, or the 3DS shape.
+- Aim by motion: on or off, sensitivity, direction.
+- Frame counter at start.
+
+A change applies at the next start of the game.
+
+You can also set these in the builder and build again. The game installs as an update. Your saves stay.
 
 ## Problems
 
@@ -78,42 +114,21 @@ You can build the game APK on a Linux computer. Then you install it with `adb`.
    sh app/build.sh --template build/template
    ```
 
-3. Optional: do a check of your game file:
-
-   ```bash
-   ./build/romtool verif game.cci
-   ```
-
-4. Build the game APK:
+3. Build the game APK. The builder does a check of your game file first:
 
    ```bash
    python3 builder/oot3d-builder build --rom game.cci --out okarina.apk
    ```
 
-5. Install the game APK on the RG DS:
+4. Install the game APK on the RG DS:
 
    ```bash
    adb install -r okarina.apk
    ```
 
-### Settings
+The first build makes a signing key in `~/.config/oot3d-builder/`. Keep this key.
 
-Add these options to the `build` command. Use `--help` to see all options.
-
-| Option | Values | Default |
-| --- | --- | --- |
-| `--resolution` | `2x`, `native`, `1x` | `2x` |
-| `--aspect-4-3` / `--no-aspect-4-3` | top screen on the full panel, or the 3DS shape | on |
-| `--gyro` / `--no-gyro` | aim by motion | on |
-| `--gyro-sens` | sensitivity in percent, 1 to 1000 | `100` |
-| `--gyro-invert` | `none`, `yaw`, `pitch`, `both` | `none` |
-| `--counter` / `--no-counter` | frame counter at start (R3 toggles it) | off |
-
-### Signing key
-
-The first build makes a signing key in `~/.config/oot3d-builder/`. Keep this key. A new build with the same key installs as an update.
-
-A game that the builder APK on the device installed has a different key. Remove that game before you install your own build. Your saves stay.
+The options of the `build` command and the signing key: [docs/development.md](docs/development.md#build-the-game-apk-with-the-cli).
 
 ### Tests
 
