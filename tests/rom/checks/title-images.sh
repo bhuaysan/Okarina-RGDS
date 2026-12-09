@@ -46,6 +46,9 @@ fails() { grep -a '^guest: FAIL' "$OUT/$1.log" | head -n 1; }
 if [ "$REGION" = usa ]; then OTHER_OPT=eur OTHER_NAME=EUR; else OTHER_OPT=usa OTHER_NAME="USA Rev 1"; fi
 run us "$ELF" "$ROM" --frames 2
 [ "$rc" -eq 4 ] || { echo "$TITLE_NAME without --title: exit $rc"; tail -n 1 "$OUT/us.log"; fail=1; }
+# The line the app copies to logcat: the region and the language byte cfg:u answers (no --language: English, JPN 0).
+case $REGION in usa) want_title="guest: title US language 1" ;; eur) want_title="guest: title EUR language 1" ;; *) want_title="guest: title JPN language 0" ;; esac
+[ "$(grep -a '^guest: title ' "$OUT/us.log")" = "$want_title" ] || { echo "$TITLE_NAME: the title line is not '$want_title'"; fail=1; }
 run us-eur "$ELF" "$ROM" --frames 2 --title "$OTHER_OPT"
 [ "$rc" -eq 2 ] && ! grep -q '^guest: enter' "$OUT/us-eur.log" &&
   [ "$(fails us-eur)" = "guest: FAIL title: this image is $TITLE_NAME's code.elf, not $OTHER_NAME's" ] ||

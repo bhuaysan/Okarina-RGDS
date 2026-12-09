@@ -2607,6 +2607,9 @@ int main(int argc, char** argv) {
           "the guest's STOP did not end the run FAIL with 'ended: the guest stopped'");
     check(fake::log_lines("guest: STOP forced at frame 3 (test)") == 1,
           "the guest's STOP line is not in logcat once");
+    // Round 281: the guest's title line is copied to logcat once (title_step).
+    check(fake::log_lines("guest: title US language 1") == 1,
+          "the guest's title line is not in logcat once");
     for (int i = 0; i < 200 && running(); ++i) usleep(10000);
     const char* why = ended();
     const char* want = "The game reached something this port does not do yet: forced at frame 3 "

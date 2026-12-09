@@ -331,6 +331,29 @@ Asset notes for later milestones:
   `/misc/hint/movie` plus the exheader's `Mobiclip Debocker/Dec/Demuxer` strings
   mean cutscene video is Mobiclip — a separate subsystem (risk R3).
 
+## Regions
+
+Three builds are accepted (ROADMAP D52); the tables above are the US Rev 1's.
+
+| Region | Product code (NCCH +0x150) | Program id (NCCH +0x118) |
+| --- | --- | --- |
+| US Rev 1 | `CTR-P-AQEE` | `0004000000033500` |
+| Europe | `CTR-P-AQEP` | `0004000000033600` |
+| Japan | `CTR-P-AQEJ` | `0004000000033400` |
+
+* The three builds share one segment layout (`.text`, `.rodata`, `.data` and the stack have the
+  same addresses and sizes in the exheader), the same RomFS structure, and the same data
+  addresses; only the code differs, moved in a few bands of a few dozen bytes up to about 1.2 KiB
+  (`docs/spikes/S38-regions.md`). Every address the port patches or reads is therefore a row of
+  `runtime/guest/title.cpp` per build, not a second port.
+* The card's title version is 16 in the US and European dumps and 0 in a converted Japanese
+  `.3ds`, and the program id does not tell two revisions of one region apart. A build is
+  therefore named by the SHA-256 of its ExeFS `.code` (D62); `romtool` and the builder hold
+  those hashes as identifiers, never content.
+* Accepted containers: NCSD (`.3ds`, `.cci`), decrypted. `.cia` and `.cxi` are refused by name.
+* Language: the guest answers cfg:u's language block from the build's row and the device
+  language (US en/fr/es, Europe en/fr/de/it/es, Japan Japanese; otherwise English).
+
 ## Tooling rules
 
 * `romtool verif` checks the exheader hash, the ExeFS/RomFS superblock hashes
