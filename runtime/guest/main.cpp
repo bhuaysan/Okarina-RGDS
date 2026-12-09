@@ -422,7 +422,7 @@ int main(int argc, char** argv) {
     }
     fprintf(stderr, "guest: lever panel\n");
   }
-  if (!fs_save_recover(&why)) {
+  if (!fs_save_lock(&why) || !fs_save_recover(&why)) {
     fprintf(stderr, "guest: FAIL save-dir: %s\n", why);
     return 2;
   }

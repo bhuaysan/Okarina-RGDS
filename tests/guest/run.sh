@@ -925,6 +925,43 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
       echo "FAIL: the next app's create beside a guest that outlived its app (first app $karc, its guest $(cat "$LV/kA.rc" 2>/dev/null), want 6; next app $kbrc):"; grep -a '^pica-live\|^guest: ' "$LV/kA.txt" "$LV/kB.txt" | tail -n 6; fail=1
       pkill -KILL -f "^qemu-arm .*--boundary $LV/k.bin" || true
     fi
+    # (4c) ROADMAP item 124 part B: two guests never work in one --save-dir at once (ipc_fs.cpp,
+    # fs_save_lock). A guest that holds the save folder's lock for longer than the 4 s the next
+    # one waits: the next one stops by name before its program starts (exit 2); once the first is
+    # gone (SIGKILL: its lock goes with it), a guest takes the folder. Then (4b)'s case with one
+    # save folder: the guest that outlived its app holds it, the next app's guest waits for it,
+    # the first ends by name (exit 6) and the second runs its 7 frames.
+    rm -rf "$LV/sl" "$LV/slA.txt" "$LV/slA.rc" "$LV/slB.txt" "$LV/slC.txt"; mkdir -p "$LV/sl"
+    (sh tools/run-guest.sh "$FIX/guest/f_boundary_draw.elf" 60 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$LV/sl" --frames 999999 >"$LV/slA.txt" 2>&1; echo $? >"$LV/slA.rc") &
+    i=0; while ! grep -aq '^guest: enter' "$LV/slA.txt" 2>/dev/null && [ "$i" -lt 150 ]; do sleep 0.2; i=$((i + 1)); done
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$LV/sl" --frames 2 >"$LV/slB.txt" 2>&1; slb=$?
+    pkill -KILL -f "^qemu-arm .*--save-dir $LV/sl --frames 999999" || true
+    i=0; while pgrep -f "^qemu-arm .*--save-dir $LV/sl --frames 999999" >/dev/null && [ "$i" -lt 150 ]; do sleep 0.2; i=$((i + 1)); done
+    sh tools/run-guest.sh "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$LV/sl" --frames 2 >"$LV/slC.txt" 2>&1; slc=$?
+    rm -f "$LV/kA.rc" "$LV/k.bin"; rm -rf "$LV/ks"; mkdir -p "$LV/ks"
+    (ulimit -c 0; "$BUILD/pica-live" "$LV/k.bin" "$LV/kA" 2000 --die-after 2 -- sh -c 'sh tools/run-guest.sh "$@"; echo $? >"$0"' "$LV/kA.rc" "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$LV/ks" --frames 100 --boundary "$LV/k.bin" >"$LV/kA.txt" 2>&1); karc=$?
+    "$BUILD/pica-live" "$LV/k.bin" "$LV/kB" 1000 -- sh tools/run-guest.sh "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$LV/ks" --frames 6 --boundary "$LV/k.bin" >"$LV/kB.txt" 2>&1; kbrc=$?
+    i=0; while [ ! -s "$LV/kA.rc" ] && [ "$i" -lt 150 ]; do sleep 0.2; i=$((i + 1)); done
+    set -e
+    if [ "$slb" -eq 2 ] && grep -aqx 'guest: FAIL save-dir: another guest works in --save-dir (its lock stayed held for 4 s)' "$LV/slB.txt" &&
+       grep -aqx "guest: FS waiting for another guest's lock on --save-dir" "$LV/slB.txt" &&
+       ! grep -aq '^guest: enter' "$LV/slB.txt" && grep -aq '^guest: enter' "$LV/slA.txt" &&
+       [ "$slc" -eq 4 ] && ! grep -aq 'waiting for another guest' "$LV/slC.txt"; then
+      echo "ok:   a second guest in a save folder another guest holds stops by name after 4 s, before its program (exit 2); after the first is killed the folder is free"
+    else
+      echo "FAIL: the save folder's lock (second guest $slb, want 2 and its FAIL line; third $slc, want 4):"; grep -a '^guest: ' "$LV/slB.txt" "$LV/slC.txt" | tail -n 4; fail=1
+      pkill -KILL -f "^qemu-arm .*--save-dir $LV/sl " || true
+    fi
+    if [ "$karc" -eq 0 ] && [ "$(cat "$LV/kA.rc" 2>/dev/null)" = 6 ] &&
+       grep -aq '^guest: END the app is gone after [0-9]* frames$' "$LV/kA.txt" && [ "$kbrc" -eq 0 ] &&
+       grep -aqx "guest: FS waiting for another guest's lock on --save-dir" "$LV/kB.txt" &&
+       grep -q '^pica-live: 7 frames, timeouts guest 0 app [0-9]*, audio timeouts 0 dropped 0, run_state 2 exit_code 4$' "$LV/kB.txt"; then
+      echo "ok:   the next app's guest waits for the save folder while the guest that outlived its app holds it (the app's waits time out meanwhile); that one ends by name (exit 6), the next runs its 7 frames"
+    else
+      echo "FAIL: one save folder, a guest that outlived its app and the next app's guest (first app $karc, its guest $(cat "$LV/kA.rc" 2>/dev/null), want 6; next app $kbrc):"; grep -a '^pica-live\|^guest: ' "$LV/kA.txt" "$LV/kB.txt" | tail -n 6; fail=1
+      pkill -KILL -f "^qemu-arm .*--boundary $LV/k.bin" || true
+    fi
     # (5) A boundary file the guest cannot use is refused before the program starts.
     set +e
     sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --boundary "$LV/none.bin" >"$LV/refuse.txt" 2>&1; rrc=$?
