@@ -119,6 +119,22 @@ public final class BuildRequest {
         return s.toString().getBytes(StandardCharsets.US_ASCII);
     }
 
+    /**
+     * A settings file's text (the settings screen writes the builder's files/settings.properties,
+     * Settings.fileText: comment, then key=value lines) as a request's settings extra,
+     * "key=value,...": comments and blank lines dropped, nothing else changed - settings() judges it.
+     */
+    public static String specFrom(String text) {
+        final StringBuilder s = new StringBuilder();
+        for (String line : text.split("\n", -1)) {
+            final String l = line.trim();
+            if (l.isEmpty() || l.startsWith("#")) continue;
+            if (s.length() > 0) s.append(',');
+            s.append(l);
+        }
+        return s.toString();
+    }
+
     private static String need(Extras x, String name) throws ApkException {
         final String s = x.get(name);
         if (s == null || s.isEmpty()) throw new ApkException("the request has no " + name);

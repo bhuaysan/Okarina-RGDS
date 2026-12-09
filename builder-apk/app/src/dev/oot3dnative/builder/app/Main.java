@@ -13,7 +13,7 @@ public class Main extends Activity {
         final TextView t = new TextView(this);
         t.setPadding(32, 32, 32, 32);
         t.setText("OoT3D-Native Builder (no screens yet)\n\n"
-                + getSharedPreferences(Drive.PREFS, MODE_PRIVATE).getString(Drive.LAST_STATE, "idle"));
+                + getSharedPreferences(Engine.PREFS, MODE_PRIVATE).getString(Engine.LAST_STATE, "idle"));
         setContentView(t);
     }
 }

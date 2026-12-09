@@ -98,6 +98,11 @@ if $J dev.oot3dnative.builder.DriverTest "$W/settings-default.properties" "$W/ke
 else
   echo "FAIL: DriverTest:"; sed 's/^/      /' "$W/t.txt" | tail -n 12; fail=1
 fi
+if $J dev.oot3dnative.builder.FlowTest >"$W/t.txt" 2>&1 && [ "$(tail -n 1 "$W/t.txt")" = "PASS flow" ]; then
+  echo "ok:   FlowTest: $(grep -c '^ok:' "$W/t.txt") checks (the screens' order; no access, no dump, refused, no space, no install permission held and continued, failed, cancelled, reinstall; words EN/DE; the settings file as the request's)"
+else
+  echo "FAIL: FlowTest:"; grep '^FAIL' "$W/t.txt" | sed 's/^/      /' | head -n 12; tail -n 3 "$W/t.txt" | sed 's/^/      /'; fail=1
+fi
 if PYTHONPATH=builder python3 -I -c 'import sys; sys.path.insert(0, "builder"); from oot3d_builder.settings import Settings
 sys.stdout.buffer.write(Settings().properties())' >"$W/settings-pc.properties" 2>&1 &&
    [ "$(tail -n +2 "$W/settings-pc.properties")" = "$(tail -n +2 "$W/settings-default.properties")" ]; then

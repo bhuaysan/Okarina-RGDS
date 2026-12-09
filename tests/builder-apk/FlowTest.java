@@ -1,0 +1,192 @@
+// The builder screens' state logic (Flow, ROADMAP item 155 step 4) and their words on the host:
+// which screen follows which, the refusals (no storage, no dump, a refused dump, too little free
+// space, no install permission, a failed build, a cancelled dialog, another signer), the held
+// build that goes on when the player comes back with the permission, and the settings file as a
+// request. Prints ok:/FAIL: lines, then "PASS flow".
+package dev.oot3dnative.builder;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+final class FlowTest {
+    static boolean failed;
+
+    static void check(boolean ok, String what) {
+        System.out.println((ok ? "ok:   " : "FAIL: ") + what);
+        failed |= !ok;
+    }
+
+    static final long ROOM = Flow.NEED_BYTES + 1;
+
+    static Flow.Env env(boolean storage, List<String> dumps, boolean canInstall, long free, boolean installed) {
+        return new Flow.Env(storage, dumps, canInstall, free, installed);
+    }
+
+    static final List<String> ONE = Arrays.asList("oot3d.cci");
+    static final List<String> TWO = Arrays.asList("a.3ds", "b.cci");
+
+    /** A flow on READY with one dump, space and the permission. */
+    static Flow ready(boolean canInstall, long free) {
+        final Flow f = new Flow();
+        f.refresh(env(true, ONE, canInstall, free, false));
+        return f;
+    }
+
+    public static void main(String[] args) throws Exception {
+        // Where the screens start.
+        Flow f = new Flow();
+        check(f.refresh(env(false, ONE, true, ROOM, false)) == Flow.Action.NONE && f.screen() == Flow.Screen.STORAGE,
+              "without all files access: the storage screen");
+        check(f.openSwitch() == Flow.Action.OPEN_STORAGE_SETTINGS, "its button opens the all files access switch");
+        f.refresh(env(true, List.of(), true, ROOM, false));
+        check(f.screen() == Flow.Screen.NO_DUMP && f.dump() == null, "back with access, no dump: where it goes");
+        f.refresh(env(true, ONE, true, ROOM, false));
+        check(f.screen() == Flow.Screen.READY && "oot3d.cci".equals(f.dump()), "one dump: ready with it");
+        check(!f.rebuild(), "no game installed: Build and install");
+        f = new Flow();
+        f.refresh(env(true, TWO, true, ROOM, false));
+        check(f.screen() == Flow.Screen.PICK && f.dump() == null, "several dumps: pick one");
+        f.pick("nope.cci");
+        check(f.screen() == Flow.Screen.PICK, "a name not in the folder is no pick");
+        f.pick("b.cci");
+        check(f.screen() == Flow.Screen.READY && "b.cci".equals(f.dump()), "picked: ready with it");
+        f.refresh(env(true, TWO, true, ROOM, true));
+        check(f.screen() == Flow.Screen.READY && "b.cci".equals(f.dump()) && f.rebuild(),
+              "back on ready with the game installed: the same dump, Rebuild with these settings");
+        f.refresh(env(true, ONE, true, ROOM, true));
+        check(f.screen() == Flow.Screen.READY && "oot3d.cci".equals(f.dump()), "the picked dump went: the one left");
+
+        // The checks before a build.
+        f = ready(true, Flow.NEED_BYTES - 1);
+        check(f.build() == Flow.Action.NONE && f.screen() == Flow.Screen.NO_SPACE, "too little free space: nothing starts");
+        check(f.refresh(env(true, ONE, true, Flow.NEED_BYTES - 1, false)) == Flow.Action.NONE
+              && f.screen() == Flow.Screen.NO_SPACE, "still too little after a return: it stays");
+        check(f.refresh(env(true, ONE, true, ROOM, false)) == Flow.Action.START_BUILD && f.screen() == Flow.Screen.BUILDING,
+              "space freed, back on the screen: the held build starts");
+        f = ready(true, Flow.NEED_BYTES - 1);
+        f.build();
+        f.back();
+        check(f.screen() == Flow.Screen.READY && f.refresh(env(true, ONE, true, ROOM, false)) == Flow.Action.NONE
+              && f.screen() == Flow.Screen.READY, "Back from too little space drops the held build");
+
+        f = ready(false, ROOM);
+        check(f.build() == Flow.Action.OPEN_INSTALL_SETTINGS && f.screen() == Flow.Screen.INSTALL_PERMISSION,
+              "install unknown apps off: its screen, the switch opened once, nothing built");
+        check(f.refresh(env(true, ONE, false, ROOM, false)) == Flow.Action.NONE && f.screen() == Flow.Screen.INSTALL_PERMISSION,
+              "back without the permission: the screen stays and opens nothing by itself");
+        check(f.openSwitch() == Flow.Action.OPEN_INSTALL_SETTINGS, "its button opens the switch again");
+        check(f.refresh(env(true, ONE, true, ROOM, false)) == Flow.Action.START_BUILD && f.screen() == Flow.Screen.BUILDING,
+              "back with the permission: the build goes on by itself");
+        f = ready(true, ROOM);
+        check(f.build() == Flow.Action.START_BUILD && f.screen() == Flow.Screen.BUILDING, "all there: Build starts the build");
+        check(f.refresh(env(true, ONE, true, ROOM, false)) == Flow.Action.NONE && f.screen() == Flow.Screen.BUILDING
+              && f.build() == Flow.Action.NONE, "while it builds a return or a press starts nothing more");
+        f = ready(true, ROOM);
+        f.build();
+        f.refresh(env(true, List.of(), true, ROOM, false));
+        check(f.screen() == Flow.Screen.BUILDING, "a dump gone while it builds: the engine's report decides, not the folder");
+
+        // The engine's reports.
+        f = ready(true, ROOM);
+        f.build();
+        for (String ev : new String[] {"KEY", "DECISION", "CHECKING", "CHECKED", "BUILDING", "SESSION"}) f.report(ev, "x");
+        check(f.screen() == Flow.Screen.BUILDING, "key, decision, check, build, session: still building");
+        f.report("WAITING_FOR_USER", "install");
+        check(f.screen() == Flow.Screen.WAITING, "a first install: Android's Install dialog");
+        f.report("INSTALLED", "dev.oot3dnative.game versionCode=1");
+        check(f.screen() == Flow.Screen.DONE && f.rebuild(), "installed: done, and a later build is a rebuild");
+        f.refresh(env(true, ONE, true, ROOM, true));
+        check(f.screen() == Flow.Screen.DONE, "back from the game: done stays");
+        f.back();
+        check(f.screen() == Flow.Screen.READY && f.rebuild(), "Back from done: ready, Rebuild with these settings");
+        check(f.build() == Flow.Action.START_BUILD, "the rebuild starts like a build (an update: no dialog)");
+        f.report("INSTALLED", "");
+        check(f.screen() == Flow.Screen.DONE, "an update without a dialog: done");
+
+        f = ready(true, ROOM);
+        f.build();
+        f.report("REFUSED", "encrypted the exheader hash does not match");
+        check(f.screen() == Flow.Screen.REFUSED && f.kind().equals("encrypted")
+              && f.detail().equals("the exheader hash does not match"), "a dump the check refuses: its kind and detail");
+        f.refresh(env(true, ONE, true, ROOM, false));
+        check(f.screen() == Flow.Screen.REFUSED, "the refusal stays on a return");
+        check(f.build() == Flow.Action.NONE, "no build from the refusal");
+        f.back();
+        check(f.screen() == Flow.Screen.READY, "Search again: back to the folder's dumps");
+
+        f = ready(true, ROOM);
+        f.build();
+        f.report("FAILED", "IOException: no space left");
+        check(f.screen() == Flow.Screen.FAILED && f.detail().equals("IOException: no space left"), "a failed build: its reason");
+        check(f.build() == Flow.Action.START_BUILD && f.screen() == Flow.Screen.BUILDING, "Try again builds again");
+        f.report("WAITING_FOR_USER", "install");
+        f.report("CANCELLED", "install status 3");
+        check(f.screen() == Flow.Screen.CANCELLED, "Install dialog cancelled: its own screen");
+        check(f.build() == Flow.Action.START_BUILD, "Try again after a cancel builds again");
+        f.report("NO_SPACE", "free=1 need=2");
+        check(f.screen() == Flow.Screen.NO_SPACE, "the engine finds too little space: the same screen");
+        f.report("NEEDS_INSTALL_PERMISSION", "");
+        check(f.screen() == Flow.Screen.INSTALL_PERMISSION
+              && f.refresh(env(true, ONE, true, ROOM, false)) == Flow.Action.START_BUILD,
+              "the engine finds the permission off: its screen, and the build goes on once it is on");
+
+        // Another signer: the reinstall.
+        f = ready(true, ROOM);
+        f.build();
+        f.report("REINSTALL_NEEDED", "en=... de=...");
+        check(f.screen() == Flow.Screen.REINSTALL, "another signer: the reinstall screen");
+        check(f.build() == Flow.Action.NONE, "Build there does nothing; Reinstall does");
+        check(f.reinstall() == Flow.Action.START_REINSTALL && f.screen() == Flow.Screen.BUILDING, "Reinstall starts the reinstall");
+        f.report("UNINSTALLING", "dev.oot3dnative.game");
+        f.report("WAITING_FOR_USER", "uninstall");
+        check(f.screen() == Flow.Screen.UNINSTALLING, "Android's uninstall dialog: the uninstall screen");
+        f.report("KEY", "reused");
+        f.report("DECISION", "install");
+        f.report("WAITING_FOR_USER", "install");
+        check(f.screen() == Flow.Screen.WAITING, "after the uninstall: the first install's dialog");
+        f.report("INSTALLED", "");
+        check(f.screen() == Flow.Screen.DONE, "reinstalled");
+        f = ready(true, ROOM);
+        f.build();
+        f.report("REINSTALL_NEEDED", "");
+        f.refresh(env(true, ONE, false, ROOM, true));
+        check(f.screen() == Flow.Screen.REINSTALL, "the reinstall screen stays on a return");
+        check(f.reinstall() == Flow.Action.OPEN_INSTALL_SETTINGS && f.refresh(env(true, ONE, true, ROOM, true))
+              == Flow.Action.START_REINSTALL, "a reinstall held for the permission goes on as a reinstall");
+        f.report("WAITING_FOR_USER", "uninstall (system dialog)");
+        f.report("CANCELLED", "reinstall: still installed");
+        check(f.screen() == Flow.Screen.CANCELLED, "the uninstall dialog cancelled: the cancel screen");
+        f.back();
+        check(f.screen() == Flow.Screen.READY, "Back from it: ready");
+
+        // The words: every key in English and German.
+        for (String k : BuilderText.KEYS) {
+            final String en = BuilderText.get(k, false), de = BuilderText.get(k, true);
+            check(!en.isEmpty() && !de.isEmpty() && (k.equals("title") || !en.equals(de)), "words for " + k + " in both languages");
+        }
+        check(BuilderText.get("no_space", false).contains("1.4 GB") && BuilderText.get("no_space", true).contains("1,4 GB"),
+              "the space needed in GB, the German with a decimal comma");
+        check(BuilderText.reinstall(true).equals(InstallDecision.REINSTALL_DE)
+              && BuilderText.reinstall(false).equals(InstallDecision.REINSTALL_EN), "the reinstall's words are InstallDecision's");
+
+        // The settings screen's file as the request's settings.
+        final String file = "# OoT3D-Native's settings, written by the settings screen on the device\n"
+                + "native=1\nlever=0\naudio=1\ngyro=1\ngyrosens=150\ngyroinvert=2\ncounter=1\n";
+        final String spec = BuildRequest.specFrom(file);
+        check(spec.equals("native=1,lever=0,audio=1,gyro=1,gyrosens=150,gyroinvert=2,counter=1"), "the file as a spec: " + spec);
+        final Map<String, String> x = new HashMap<>();
+        x.put("request", "5");
+        x.put("cmd", "build");
+        x.put("rom", "/x/oot3d.cci");
+        x.put("settings", spec);
+        final String props = new String(BuildRequest.parse(x::get).settings, StandardCharsets.US_ASCII);
+        check(props.endsWith("native=1\nlever=0\naudio=1\ngyro=1\ngyrosens=150\ngyroinvert=2\ncounter=1\n"),
+              "the screens' request carries the settings screen's values");
+
+        if (failed) System.exit(1);
+        System.out.println("PASS flow");
+    }
+}
