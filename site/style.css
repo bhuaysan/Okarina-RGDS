@@ -1,6 +1,6 @@
 /* Okarina RGDS download page.
    A dark, quiet page; the one object from the box world is the silver smoke-marble plate
-   with the red name. Red appears in the name only. */
+   with the name in ocarina blue. That blue appears in the name only. */
 
 @font-face { font-family: "Geist"; font-style: normal; font-weight: 400 600; font-display: swap;
   src: url("fonts/geist-latin.woff2") format("woff2");
@@ -24,9 +24,10 @@
   --muted: #a5a7ae;
   --faint: #8a8c93;
   --ink: #17181b;          /* the drawing's ink on the marble */
-  --red: #b8301f;          /* the name, and nothing else */
-  --red-edge: #5e0f09;
-  --red-light: #e58a76;
+  --name: #4f52a0;         /* ocarina blue: the name, and nothing else */
+  --name-edge: #262849;
+  --name-light: #a9abe2;
+  --name-on-dark: #9c9ed7;
   --pill: #23252a;
   --sans: "Geist", ui-sans-serif, system-ui, sans-serif;
   --serif: "Cinzel", "Times New Roman", serif;
@@ -55,8 +56,8 @@ code { font: 500 .9em/1 var(--mono); background: var(--pill); padding: .14em .4e
   padding: 18px var(--gutter); background: color-mix(in srgb, var(--ground) 88%, transparent);
   backdrop-filter: blur(10px); border-bottom: 1px solid transparent; transition: border-color .3s; }
 .top.scrolled { border-bottom-color: var(--line); }
-.mark { font: 700 21px/1 var(--serif); letter-spacing: .03em; color: #dd4b3b; text-decoration: none;
-  text-shadow: 0 1px 0 var(--red-edge); }
+.mark { font: 700 21px/1 var(--serif); letter-spacing: .03em; color: var(--name-on-dark); text-decoration: none;
+  text-shadow: 0 1px 0 var(--name-edge); }
 .top nav { display: flex; gap: 4px; }
 .top nav a { padding: 8px 15px; border-radius: 999px; font-size: 15px; color: var(--muted); text-decoration: none;
   transition: background-color .2s, color .2s; }
@@ -107,8 +108,8 @@ h1 { font-weight: 600; font-size: clamp(2.4rem, 4.6vw, 4.1rem); line-height: 1.0
 .handheld .fill { fill: url(#hatch); } .handheld .fill-fine { fill: url(#hatch-fine); fill-opacity: .55; }
 .handheld .fill-light { fill: url(#hatch); fill-opacity: .3; }
 .name { position: absolute; left: 7%; right: 7%; bottom: 6.5%; display: flex; align-items: baseline; gap: .5em; }
-.name-word { font: 700 clamp(3rem, 7.4vw, 6rem)/.9 var(--serif); letter-spacing: .01em; color: var(--red);
-  text-shadow: 0 -1px 0 var(--red-light), 0 2px 0 var(--red-edge), 0 4px 10px rgba(20,8,6,.35); }
+.name-word { font: 700 clamp(3rem, 7.4vw, 6rem)/.9 var(--serif); letter-spacing: .01em; color: var(--name);
+  text-shadow: 0 -1px 0 var(--name-light), 0 2px 0 var(--name-edge), 0 4px 10px rgba(10,10,30,.35); }
 .name-tag { font: 600 clamp(.8rem, 1.2vw, 1rem)/1 var(--sans); letter-spacing: .32em; color: var(--ink); }
 .plate figcaption { font-size: 13.5px; color: var(--faint); }
 
