@@ -28,7 +28,7 @@ If the game uses a graphics effect that the port does not have yet, the port lea
 - The top screen uses the full panel.
 - Aim by motion (gyro).
 - Save states.
-- Saves and save states are in the `OoT3D-Native` folder. They stay when you remove the game.
+- Saves and save states are in the `Okarina-RGDS` folder. They stay when you remove the game.
 
 ## What you need
 
@@ -42,7 +42,7 @@ If the game uses a graphics effect that the port does not have yet, the port lea
 
 1. Download the builder APK from the Releases page.
 2. Install the builder on the RG DS.
-3. Make a folder with the name `OoT3D-Native` in the device storage.
+3. Make a folder with the name `Okarina-RGDS` in the device storage.
 4. Copy your game file into this folder.
 5. Open the builder. Android asks for two permissions. Allow them:
    - **All files access**: the builder reads your game file.
