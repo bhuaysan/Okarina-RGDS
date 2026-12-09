@@ -18,7 +18,7 @@
 # Prints "PUSH GAME: PASS" when every copy has the md5 of its source.
 set -eu
 cd "$(dirname "$0")/.."
-ADB=${ADB:-/home/ben/Tools/android-sdk/platform-tools/adb}
+ADB=${ADB:-$HOME/Tools/android-sdk/platform-tools/adb}
 APP=dev.okarina.app
 SRC=/data/local/tmp/oot3ds
 # Without adb every command below would fail with nothing on stdout (set -e): say so (round 092).

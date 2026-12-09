@@ -76,7 +76,7 @@ NEVER = ["runtime/guest/guest.h", "runtime/shared/*", "ROADMAP.md", "docs/findin
 # The device stays with the orchestrator and the owner (AGENTS.md §1 Device); no push, no
 # sub-agents. Passed to every claude run; the brief says the same in words.
 DENY = ["Agent", "Workflow", "Skill", "Artifact", "ArtifactData", "ArtifactComments",
-        "Bash(adb:*)", "Bash(/home/ben/Tools/android-sdk/platform-tools/adb:*)",
+        "Bash(adb:*)", "Bash(" + os.path.expanduser("~/Tools/android-sdk/platform-tools/adb") + ":*)",
         "Bash(make device-info:*)", "Bash(git push:*)", "Bash(git checkout main:*)",
         "Bash(git switch main:*)"]
 LIMIT_RE = re.compile(r"usage limit|rate.limit|limit reached|overloaded|\b429\b|\b529\b", re.I)

@@ -9,7 +9,7 @@ PR="$BUILD/pica-replay"  # the guest's recordings replay through it (was set by 
 # Three synthetic assembly programs, no ROM: one that uses every rewritten
 # instruction kind and checks the result itself, one that reaches a call with no handler,
 # and one whose image carries no stack size.
-GUEST_NDK=${ANDROID_NDK:-/home/ben/Tools/android-sdk/ndk/27.2.12479018}
+GUEST_NDK=${ANDROID_NDK:-$HOME/Tools/android-sdk/ndk/27.2.12479018}
 if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
    command -v qemu-arm >/dev/null 2>&1 && unshare -Urpf true 2>/dev/null; then
   # tools/run-guest.sh is the one way to run the loader on a host: it owns the pid
@@ -713,7 +713,7 @@ sys.exit(0 if d == bytes(want) else 1)' "$FIX/save/t_fs_save_write/savedata/new.
     # --- round 078 (docs/reviews/178): the boundary between the guest and the app --------------
     # (1) runtime/shared/boundary.h compiles for the three builds that share it, the guest's
     # (NDK armv7a), the app's (NDK aarch64) and the host's: its static_asserts pin the layout.
-    NDKBIN=${ANDROID_NDK:-/home/ben/Tools/android-sdk/ndk/27.2.12479018}/toolchains/llvm/prebuilt/linux-x86_64/bin
+    NDKBIN=${ANDROID_NDK:-$HOME/Tools/android-sdk/ndk/27.2.12479018}/toolchains/llvm/prebuilt/linux-x86_64/bin
     nhb=0
     for cxx in "$NDKBIN/armv7a-linux-androideabi34-clang++" "$NDKBIN/aarch64-linux-android34-clang++" c++; do
       printf '#include "boundary.h"\nint main() { return boundary::kFileBytes == 0; }\n' |

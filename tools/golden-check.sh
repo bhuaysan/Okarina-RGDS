@@ -107,7 +107,7 @@ TOL=${TOL:-0}
 PR=${PICA_REPLAY:-$BUILD/pica-replay}
 FRAMES="120 250 600"
 SHIFT=${SHIFT:-16}
-ROM=${ROM:-"/home/ben/Projects/3DS Port OoT/Legend of Zelda, The - Ocarina of Time 3D (USA) (En,Fr,Es) (Rev 1).cci:0x2fd800:0x1c00c3f0"}
+ROM=${ROM:-"$HOME/Projects/3DS Port OoT/Legend of Zelda, The - Ocarina of Time 3D (USA) (En,Fr,Es) (Rev 1).cci:0x2fd800:0x1c00c3f0"}
 
 GUEST=$BUILD/guest/guest
 ELF=$BUILD/import/code.elf

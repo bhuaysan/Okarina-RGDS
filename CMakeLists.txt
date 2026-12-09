@@ -275,7 +275,7 @@ set_target_properties(app_t_app_player PROPERTIES OUTPUT_NAME t_app_player
 # names that as a skip.
 set(GUEST_NDK "$ENV{ANDROID_NDK}")
 if(NOT GUEST_NDK)
-  set(GUEST_NDK "/home/ben/Tools/android-sdk/ndk/27.2.12479018")
+  set(GUEST_NDK "$ENV{HOME}/Tools/android-sdk/ndk/27.2.12479018")
 endif()
 set(GUEST_CXX "${GUEST_NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi34-clang++")
 if(EXISTS "${GUEST_CXX}")

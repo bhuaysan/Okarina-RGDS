@@ -594,7 +594,7 @@ rm -rf "$DS"
 # --foreground makes its own process group, which the terminal never signals); the time limit
 # must still end a hung guest. tests/tools/pty-intr.py, over tests/tools/hang.s (a guest that
 # loops without end), once per case.
-GUEST_NDK=${ANDROID_NDK:-/home/ben/Tools/android-sdk/ndk/27.2.12479018}
+GUEST_NDK=${ANDROID_NDK:-$HOME/Tools/android-sdk/ndk/27.2.12479018}
 PTY=$FIX/pty-intr; rm -rf "$PTY"; mkdir -p "$PTY"
 if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
    command -v qemu-arm >/dev/null 2>&1 && unshare -Urpf true 2>/dev/null; then
