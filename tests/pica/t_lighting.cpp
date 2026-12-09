@@ -546,6 +546,48 @@ int main() {
     CHECK(vec(c.lit_light[2], 0, 0, 1) && vec(c.lit_light[3], 1, 0, 0) &&
           c.lit_light[5][3] == 0);
   }
+  // Falsifier, round 283: the edges of the zero vector (ORACLE-NOTE:
+  // docs/oracle/fragment-lighting.md 11, "Float format of the vector"). f16() reads exponent 0 as
+  // a zero (its ASSUMPTION), so a vector of denormals only is the zero vector and is handed on as
+  // L^ = 0, not normalized to a unit vector; the smallest normal value (exponent 1, 2^-14) is no
+  // zero and normalizes to a unit vector; a -0 beside a non-zero component is no zero vector.
+  {
+    const struct {
+      uint32_t xy, z;
+      float l[3];
+    } edges[] = {
+        {0x00000001, 0x0000, {0, 0, 0}},  // X the smallest denormal, Y, Z +0: zero
+        {0x83FF0000, 0x0000, {0, 0, 0}},  // Y the largest denormal of sign -: zero
+        {0x00000000, 0x8001, {0, 0, 0}},  // Z a denormal of sign -: zero
+        {0x00000400, 0x0000, {1, 0, 0}},  // X 2^-14, the smallest normal value: (1, 0, 0)
+        {0x84000000, 0x8000, {0, -1, 0}},  // Y -2^-14 beside -0: (0, -1, 0)
+        {0x80000000, 0x3C00, {0, 0, 1}},  // Y -0, Z 1: (0, 0, 1)
+    };
+    for (const auto& e : edges) {
+      pica::Gpu g;
+      base(g);
+      set(g, kL5 + 2, 0x01004010);
+      set(g, kL5 + 4, e.xy);
+      set(g, kL5 + 5, e.z);
+      pica::Combiner c;
+      const uint32_t got = pica::combiner_config(g, &c);
+      if (got != pica::kNumRegs || !vec(c.lit_light[0], e.l[0], e.l[1], e.l[2]))
+        printf("edge 0x%08X 0x%04X: 0x%03X %f %f %f\n", e.xy, e.z, got, c.lit_light[0][0],
+               c.lit_light[0][1], c.lit_light[0][2]);
+      CHECK(got == pica::kNumRegs && c.lit);
+      CHECK(vec(c.lit_light[0], e.l[0], e.l[1], e.l[2]) && c.lit_light[1][3] == 1);
+      for (uint32_t k = 0; k < 3; ++k) CHECK(!isnan(c.lit_light[0][k]));
+    }
+    // The order of the vector's checks: a light that adds nothing (the base's diffuse 0, source
+    // 2 not read) is let through before its vector is read, an infinite Z or a NaN Y included.
+    const uint32_t odd[2][2] = {{kL5 + 5, 0x7C00}, {kL5 + 4, 0xFE000000}};
+    for (const auto& o : odd) {
+      const char* why = nullptr;
+      const uint32_t got = judge(o[0], o[1], &why);
+      if (got != pica::kNumRegs) printf("odd 0x%03X: 0x%03X %s\n", o[0], got, why ? why : "-");
+      CHECK(got == pica::kNumRegs);
+    }
+  }
   // The normal (lighting_normal()): the quaternion normalized, (0, 0, 1) rotated by q v q*.
   {
     const float s = sqrtf(0.5f);
