@@ -60,16 +60,26 @@ fi
 # romtool.cpp without its main, romcore.h). --no-undefined: a source missing here fails the build,
 # not the library's load on the device.
 PICA=$(ls runtime/pica/*.cpp runtime/pica/replay/*.cpp | grep -v -e '/replay/main.cpp$' -e '/replay/live.cpp$')
+# ROADMAP item 158 (D59, owner 2026-12-09): the mode follows the build, nothing else. Every
+# release build (the template, so every app the builder makes from it) is the player's mode - a
+# renderer's draw STOP is left out and the game plays on (app/jni/app.cpp) - with no switch to
+# turn it off; the developer build keeps the hard STOP, as every host tool does.
+MODE=
+[ "$TEMPLATE" -eq 1 ] && MODE=-DOOT3D_PLAYER_MODE=1
 # shellcheck disable=SC2086
 "$BIN/aarch64-linux-android34-clang++" -std=c++20 -O2 -shared -fPIC -Wall -Wextra -Werror \
   -g1 -fno-exceptions -fno-rtti -I runtime/pica -I runtime/pica/replay -I romtool/src \
-  -DROMTOOL_NO_MAIN -Wl,--no-undefined \
+  -DROMTOOL_NO_MAIN $MODE -Wl,--no-undefined \
   -o "$OUT/liboot3d.unstripped.so" app/jni/app.cpp app/jni/audio.cpp app/jni/input.cpp \
   app/jni/motion.cpp app/jni/motion_core.cpp app/jni/import.cpp app/jni/shaders.cpp romtool/src/romtool.cpp $PICA \
   -landroid -llog -lEGL -lGLESv3 -laaudio -static-libstdc++
 # The APK carries the library without its line tables; the one with them (-g1: function names and
 # source lines, no change to the code) stays beside it for tools/device-profile.sh --target app.
 "$BIN/llvm-strip" --strip-debug -o "$LIB/liboot3d.so" "$OUT/liboot3d.unstripped.so"
+# The library's mode, by the line only that mode's code logs at a run's start (app.cpp).
+if [ "$TEMPLATE" -eq 1 ]; then WANT="player mode: a draw"; else WANT="developer mode: a renderer STOP"; fi
+grep -q -a "$WANT" "$LIB/liboot3d.so" ||
+  { echo "APP BUILD: FAIL the native library is not built in the mode of this build ($WANT)"; exit 1; }
 
 MANIFEST=app/AndroidManifest.xml
 if [ "$TEMPLATE" -eq 1 ]; then

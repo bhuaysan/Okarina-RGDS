@@ -59,8 +59,11 @@ inline bool put(int fd, const char* buf, size_t n) {
 // one just written. `guest_log` may be missing (then the log says so). true with the log's path
 // in `out`; false with the reason in `why` (at least 128 bytes) - a log made but not wholly
 // written is removed again. A removal that fails is named in `why` with true returned.
+// `label` heads `end_line` in the log ("--- <label> ---"): the app's END line, or (item 158) a
+// renderer's STOP the player's mode left out.
 inline bool end_log_write(const char* dir, const char* guest_log, const char* end_line, time_t now,
-                          char* out, size_t out_size, char* why, size_t why_size) {
+                          char* out, size_t out_size, char* why, size_t why_size,
+                          const char* label = "the app's END line") {
   why[0] = '\0';
   out[0] = '\0';
   const int dfd = open(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
@@ -110,7 +113,8 @@ inline bool end_log_write(const char* dir, const char* guest_log, const char* en
                           (buf[n - 1] == '\n' || end_log_detail::put(fd, "\n", 1));
   }
   if (gfd >= 0) close(gfd);
-  ok = ok && end_log_detail::put(fd, "--- the app's END line ---\n", 27) &&
+  snprintf(head, sizeof head, "--- %s ---\n", label);
+  ok = ok && end_log_detail::put(fd, head, strlen(head)) &&
        end_log_detail::put(fd, end_line, strlen(end_line)) && end_log_detail::put(fd, "\n", 1);
   const int werr = errno;
   if (close(fd) != 0) ok = false;

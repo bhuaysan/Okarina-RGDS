@@ -70,6 +70,10 @@
 //            a request the port has not implemented ("guest: STOP forced at frame N (test)"), to
 //            try the end screen and the end log in OoT3D-Native/logs; in every build; 0 or less
 //            passes nothing (default 0)
+//   pica_stop_frame ROADMAP item 158: the renderer's test hook: the first draw at or after that
+//            frame stops as one the renderer cannot draw - in a release build (the player's mode)
+//            it is left out, told once and the game plays on; in the developer build the run ends
+//            with "pica: STOP DRAWELEMENTS (0x22F) forced by the test hook ..."; 0 or less: none
 // and (am start ... --es <name> <value>; round 079), each a plain file or directory name in the
 // app's private files directory, never a path (AGENTS.md section 1, Device; app/push-game.sh puts
 // the files there):
@@ -196,7 +200,7 @@ public final class Main extends Activity {
                                      int place, int lever, int nativeRes, String state,
                                      int gyro, int gyroSens, int gyroInvert,
                                      String apkRomfs, String sourceDir, String sharedSave,
-                                     String gameRomfs, int stopFrame);
+                                     String gameRomfs, int stopFrame, int picaStopFrame);
     // ROADMAP item 144 (app/jni/import.cpp): the import into files/game/, blocking (run on a
     // thread of its own); "<kind>\n<romfs size>\n<detail>" (GameImport.parse). importStop(id)
     // stops import `id` and any earlier one; the progress is the running import's bytes hashed.
@@ -1130,7 +1134,7 @@ public final class Main extends Activity {
               cfg.get("lever"), cfg.get("native"), text(i, "state", ""),
               cfg.get("gyro"), cfg.get("gyrosens"), cfg.get("gyroinvert"), apkRomfs,
               getApplicationInfo().sourceDir, sharedSave, gameRomfs,
-              i.getIntExtra("stop_frame", 0));
+              i.getIntExtra("stop_frame", 0), i.getIntExtra("pica_stop_frame", 0));
         poll.postDelayed(check, 1000);
     }
 

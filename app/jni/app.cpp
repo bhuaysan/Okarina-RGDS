@@ -117,7 +117,11 @@ struct Options {
   // ROADMAP item 126: --ei stop_frame, the guest's --stop-at-frame (a forced STOP to try the end
   // screen and the end log with); 0 or less: not passed.
   int stop_frame;
-  int lever;        // the guest's --lever mask (--ei lever, ROADMAP D39), resolved by resolve_lever; 0: not passed
+  // ROADMAP item 158: --ei pica_stop_frame, the replay's test hook (session_force_draw_stop): the
+  // first draw at or after that frame stops as one the renderer cannot draw - left out in the
+  // player's mode (OOT3D_PLAYER_MODE), ending the run otherwise; 0 or less: none.
+  int pica_stop_frame;
+  int lever;       // the guest's --lever mask (--ei lever, ROADMAP D39), resolved by resolve_lever; 0: not passed
   int native;       // --ei native, resolved by resolve_native: 1 the screens rendered at the panels' size, 2 at twice theirs (targets.h)
   char state[64];   // --es state: the run starts from <states>/<state>; "" = from the start
   // Item 140: where the savestates live: <files>/states, or OoT3D-Native/states beside the shared
@@ -1561,6 +1565,8 @@ struct Run {
   uint64_t paused_ns = 0;
   char ended[160] = "";  // why the run ended, for the END line
   char stop[256] = "";   // round 118: the replay's line when a frame did not replay
+  // ROADMAP item 158: the kinds of draw left out the player has been told of (tell_left_out).
+  uint32_t kinds_told = 0;
   // Round 111: frames replayed and not shown because a newer one was ready, and how many in a row
   // up to now.
   uint32_t skipped = 0, skipped_in_row = 0;
@@ -1758,6 +1764,54 @@ __attribute__((format(printf, 1, 2))) void note(const char* fmt, ...) {
   snprintf(g_note, sizeof g_note, "%s", line);
   ++g_note_seq;
 }
+
+// ROADMAP item 126 (end_log.h): a log of run `r` in g_opt.logs - the end of its guest's log and
+// `line` under the heading `label` - with its path in `path`; false when the folder is refused
+// or the write fails, logged ("end log: not written") and nothing else changed.
+bool write_log(const Run& r, const char* line, const char* label, char* path, size_t path_size) {
+  if (g_opt.logs[0] == '\0') return false;
+  char why[300];
+  const bool dir_ok = g_opt.shared_save[0] != '\0'
+                          ? shared_save_dir_at(g_opt.logs, why, sizeof why)
+                          : private_dir(g_opt.logs, why, sizeof why) != PrivateDir::kRefused;
+  if (!dir_ok) {
+    LOG("end log: not written: %s refused: %s", g_opt.logs, why);
+    return false;
+  }
+  if (!end_log_write(g_opt.logs, r.guest_log, line, time(nullptr), path, path_size, why,
+                     sizeof why, label)) {
+    LOG("end log: not written: %s", why);
+    return false;
+  }
+  LOG("end log: %s", path);
+  if (why[0] != '\0') LOG("end log: %s", why);
+  return true;
+}
+
+// ROADMAP item 158 (D59), the player's mode: each kind of draw the replay left out since the last
+// call (session_left_out_kinds; a kind is its STOP line without the frame) is told once - its
+// STOP line to logcat, a log of it in OoT3D-Native/logs as item 126's (end_log.h), and a short
+// note for the player (g_note, shown a few seconds by Main.java). The run goes on.
+#ifdef OOT3D_PLAYER_MODE
+void tell_left_out(Run& r) {
+  const uint32_t kinds = session_left_out_kinds(r.session);
+  for (; r.kinds_told < kinds; ++r.kinds_told) {
+    const char* stop = session_left_out_line(r.session, r.kinds_told);
+    char line[400], path[1300];
+    snprintf(line, sizeof line, "%s (player mode: the draw is left out, the game plays on)", stop);
+    LOG("%s", line);
+    const bool logged = write_log(r, line, "the renderer's STOP, left out", path, sizeof path);
+    const char* name = logged ? strrchr(path, '/') : nullptr;
+    char text[sizeof g_note];
+    snprintf(text, sizeof text, "Part of the picture is missing: the renderer cannot draw it yet; "
+             "the game goes on. %s%s", logged ? "The log: " : "", logged && name ? name + 1 : "");
+    LOG("note: %s", text);
+    std::lock_guard<std::mutex> l(g_note_mu);
+    snprintf(g_note, sizeof g_note, "%s", text);
+    ++g_note_seq;
+  }
+}
+#endif
 
 // The guest's last line that starts with `prefix` in its log (the end of `path`, at most 64 KiB
 // read), without the prefix, into out; "" when there is none. The guest writes its lines
@@ -2206,6 +2260,22 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     LOG("FAIL out of memory");
     return end(r, "start-up: no replay session");
   }
+  // ROADMAP item 158 (D59): the mode follows the build, nothing else (owner 2026-12-09). The
+  // release build (app/build.sh --template, every app the builder makes from it) is the
+  // player's: a draw that would stop is left out and the game plays on (tell_left_out). The
+  // developer build keeps the hard STOP, as every host tool does. A guest's STOP stays hard in
+  // both (AGENTS.md §1).
+#ifdef OOT3D_PLAYER_MODE
+  session_leave_out_draws(session);
+  LOG("player mode: a draw the renderer cannot make is left out, the game plays on (a guest STOP still ends the run)");
+#else
+  LOG("developer mode: a renderer STOP ends the run");
+#endif
+  if (g_opt.pica_stop_frame > 0) {
+    session_force_draw_stop(session, uint32_t(g_opt.pica_stop_frame));
+    LOG("pica: the first draw at or after frame %d stops (the intent's pica_stop_frame)",
+        g_opt.pica_stop_frame);
+  }
   // Round 150: an owner's play (no input script) is recorded (record_begin). Its log is the
   // recording's guest.log, and <files>/guest.log a symlink to it; any other run writes
   // <files>/guest.log itself, made anew (a symlink of an earlier run is removed, never followed).
@@ -2631,6 +2701,9 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       boundary::request_stop(m);
       break;
     }
+#ifdef OOT3D_PLAYER_MODE
+    if (session_left_out_kinds(session) != r.kinds_told) tell_left_out(r);  // item 158
+#endif
     ++k;
     // Until a DisplayTransfer has loaded both screens nothing is shown (the game's first frames).
     uint32_t rows[2];
@@ -2790,23 +2863,9 @@ constexpr uint64_t kTermGraceMs = 500;
 // run ended: a directory refused or a write that fails is logged ("end log: not written") and
 // the end screen comes as before.
 void leave_end_log(const Run& r, const char* end_line) {
-  if (g_opt.logs[0] == '\0') return;
-  char why[300], path[1300];
-  const bool dir_ok = g_opt.shared_save[0] != '\0'
-                          ? shared_save_dir_at(g_opt.logs, why, sizeof why)
-                          : private_dir(g_opt.logs, why, sizeof why) != PrivateDir::kRefused;
-  if (!dir_ok) {
-    LOG("end log: not written: %s refused: %s", g_opt.logs, why);
-    return;
-  }
-  if (!end_log_write(g_opt.logs, r.guest_log, end_line, time(nullptr), path, sizeof path, why,
-                     sizeof why)) {
-    LOG("end log: not written: %s", why);
-    return;
-  }
-  LOG("end log: %s", path);
-  if (why[0] != '\0') LOG("end log: %s", why);
-  append_log_path(g_end_text, sizeof g_end_text, path);
+  char path[1300];
+  if (write_log(r, end_line, "the app's END line", path, sizeof path))
+    append_log_path(g_end_text, sizeof g_end_text, path);
 }
 
 void finish(Run& r) {
@@ -3246,7 +3305,8 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
     jstring fault,
     jint quiet_ms, jint skip, jint counter_on, jint place, jint lever, jint native_res,
     jstring state, jint gyro, jint gyro_sens, jint gyro_invert, jstring apk_romfs,
-    jstring source_dir, jstring shared_save, jstring game_romfs, jint stop_frame) {
+    jstring source_dir, jstring shared_save, jstring game_romfs, jint stop_frame,
+    jint pica_stop_frame) {
   if (g_run_id != 0) {
     LOG("start: run %llu is still held by an activity that has not ended: it is ended first",
         (unsigned long long)g_run_id);
@@ -3284,7 +3344,8 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
   g_opt.quiet_ms = quiet_ms;
   g_opt.skip = skip;
   g_opt.stop_frame = stop_frame;
-  g_opt.place = place & (kPlaceNice | kPlaceCores);  // round 155: Place bits, others ignored
+  g_opt.pica_stop_frame = pica_stop_frame;
+  g_opt.place =place & (kPlaceNice | kPlaceCores);  // round 155: Place bits, others ignored
   g_opt.lever = resolve_lever(lever, g_opt.image[0] == '\0' && g_opt.game_romfs[0] == '\0');
   g_opt.native = resolve_native(native_res);
   g_opt.gyro = motion_options(gyro, gyro_sens, gyro_invert);
