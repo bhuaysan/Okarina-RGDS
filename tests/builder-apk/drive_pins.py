@@ -7,8 +7,8 @@ Usage: drive_pins.py <app-src-dir>; prints "ok:"/"FAIL:" lines and exits 1 on a 
 (a) The game package: every package the app installs to, reads signers of or uninstalls comes
     from GameTarget.gamePackage(debuggable()) - no game package literal, no GameTarget.RELEASE or
     DEVELOPMENT - so a debuggable builder can never uninstall the owner's dev.oot3dnative.game.
-(b) debuggable() is the builder APK's own ApplicationInfo.FLAG_DEBUGGABLE, not its inverse.
-(c) The one-shot request: Drive.handle stores the request's number synchronously (commit(), not
+(b) Engine.debuggable(c) is the builder APK's own ApplicationInfo.FLAG_DEBUGGABLE, not its inverse.
+(c) The one-shot request: Engine.start stores the request's number synchronously (commit(), not
     apply()) and checks fresh() before it starts the work, so a re-delivered intent never builds
     twice (BuildRequest).
 """
@@ -28,8 +28,9 @@ def check(cond, what):
 src = pathlib.Path(sys.argv[1])
 files = sorted(src.rglob("*.java"))
 text = {f: f.read_text(encoding="utf-8") for f in files}
-drive = next((t for f, t in text.items() if f.name == "Drive.java"), "")
-check(bool(drive), "Drive.java found under " + str(src))
+# The work behind the driver and the screens lives in Engine.java (item 155 step 4).
+drive = next((t for f, t in text.items() if f.name == "Engine.java"), "")
+check(bool(drive), "Engine.java found under " + str(src))
 
 
 def code(t):
@@ -44,21 +45,24 @@ check(not lits, "(a) the app names no game package literal" + (": " + ", ".join(
 consts = re.findall(r"GameTarget\.(?:RELEASE|DEVELOPMENT)", all_code)
 check(not consts, "(a) the app never uses GameTarget.RELEASE/DEVELOPMENT directly")
 uses = re.findall(r"GameTarget\.gamePackage\(([^()]*(?:\([^()]*\))?)\)", all_code)
-check(bool(uses) and all(u == "debuggable()" for u in uses),
-      "(a) every GameTarget.gamePackage call takes debuggable(): " + ", ".join(uses))
+check(bool(uses) and all(re.fullmatch(r"debuggable\(\w+\)", u) for u in uses),
+      "(a) every GameTarget.gamePackage call takes debuggable(<context>): " + ", ".join(uses))
 
 d = code(drive)
-m = re.search(r"boolean\s+debuggable\(\)\s*\{\s*return\s*([^;]*);", d)
-check(m is not None and re.sub(r"\s", "", m.group(1)) == "(getApplicationInfo().flags&ApplicationInfo.FLAG_DEBUGGABLE)!=0",
-      "(b) debuggable() is the builder's own FLAG_DEBUGGABLE" + ("" if m is None else ": " + m.group(1).strip()))
+m = re.search(r"boolean\s+debuggable\(Context\s+(\w+)\)\s*\{\s*return\s*([^;]*);", d)
+check(m is not None and re.sub(r"\s", "", m.group(2)) == "(" + m.group(1) + ".getApplicationInfo().flags&ApplicationInfo.FLAG_DEBUGGABLE)!=0",
+      "(b) debuggable() is the builder's own FLAG_DEBUGGABLE" + ("" if m is None else ": " + m.group(2).strip()))
 
-h = re.search(r"void\s+handle\(Intent\s+\w+\)\s*\{(.*?)\n    \}", d, re.S)
+h = re.search(r"static\s+boolean\s+start\(Activity\s+\w+,\s*BuildRequest\s+\w+\)\s*\{(.*?)\n    \}", d, re.S)
 body = h.group(1) if h else ""
 fr = body.find("BuildRequest.fresh(")
 st = body.find("putLong(LAST_REQUEST, r.id).commit()")
 wk = body.find("work(")
 check(h is not None and 0 <= fr < st < wk and "apply()" not in body[st:wk],
-      "(c) handle checks fresh(), commits the request number, then starts the work")
+      "(c) Engine.start checks fresh(), commits the request number, then starts the work")
+# Every face of the builder hands a request to Engine.start, none starts the work itself.
+faces = [f.name for f, t in text.items() if f.name != "Engine.java" and re.search(r"\bwork\(|\brun\(\w+, \w+, (?:true|false)\)", code(t))]
+check(not faces, "(c) no face starts the work past Engine.start" + (": " + ", ".join(faces) if faces else ""))
 
 if fail:
     sys.exit(1)

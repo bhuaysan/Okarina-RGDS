@@ -13,6 +13,8 @@ import java.util.Properties;
 
 final class Settings {
     static final class Refused extends Exception {
+        private static final long serialVersionUID = 1L;
+
         Refused(String why) {
             super(why);
         }

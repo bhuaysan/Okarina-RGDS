@@ -46,4 +46,11 @@ Check import_romfs(const char* rom, const char* out_dir, ProgressFn progress = n
 // the ROM has no readable .code or the file cannot be written.
 bool write_code_elf(const char* path, const char* out_dir, std::string* err);
 
+// One ExeFS file of the ROM by name, e.g. "icon" (the SMDH the builder turns into the launcher
+// icon, as builder/oot3d_builder/rom.py's read_exefs_file reads it): its bytes in *out. False
+// with *err set when the ROM does not load, has no file of that name, the file is larger than
+// max_size (a header field no hash covers must not size an allocation) or cannot be read.
+bool read_exefs_file(const char* path, const char* name, uint32_t max_size, std::string* out,
+                     std::string* err);
+
 }  // namespace romcore

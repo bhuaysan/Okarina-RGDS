@@ -383,3 +383,41 @@ mockup's CSS did; the panels are see-through over it (round 225).
   From the re-review: the key panel also shows in the ready state before any build when the
   CLI made the key and it was never backed up (gui.py's `show_key_box` docstring says otherwise);
   no test covers the removal of a half-written export.
+
+## Builder APK screens (item 155 step 4)
+
+Built in round 272 (host only; the device run follows the merge).
+
+- **The dump on the device.** The builder no longer needs a `code.elf` from the PC: its own JNI
+  library (`builder-apk/jni/dump.cpp` → `lib/arm64-v8a/liboot3dbuilder.so`) runs romtool's core
+  as the app's import does — `romcore::check` (the checks, the RomFS range, progress),
+  `write_code_elf` and the new `romcore::read_exefs_file` for the ExeFS icon; `Dump.java` (core)
+  holds the natives, `Icon.java` makes icon.py's PNG. A request without `elf` and `romfs` (both or
+  neither) makes the builder read the dump itself; the screens send only that form. The game APK
+  from a dump alone is byte-identical to the PC builder's whole build of that dump with the same
+  key, given the core's deflate bytes, icon IDAT and settings comment line (`tests/builder-apk`
+  (6), synthetic dumps with and without an icon; once on the real dump on the host, 474 MB,
+  identical). A refused dump leaves no `code.elf` behind.
+- **One engine.** `Engine.java` (from round 266's `Drive`) does the work for both faces: the adb
+  driver `Drive` and the screens. States as before, plus `CHECKING`/`CHECKED`/`REFUSED <kind>`,
+  `NO-SPACE` (under 1.4 GiB free, `Flow.NEED_BYTES`, after S36's 1.35 GiB peak) and `CANCELLED`
+  (the install or uninstall dialog cancelled; it was `FAILED`).
+- **The screens** (`dev.oot3dnative.app.BuilderScreen`, the builder's launcher entry; the order is
+  `Flow.java`'s, tested on the host): all files access (why, the switch) → the dumps in
+  `OoT3D-Native/` (none: the folder; one: taken; several: pick) → ready (the dump, Settings,
+  "Build and install", or "Rebuild with these settings" once the game is installed) → free space
+  → "install unknown apps" (the switch opens once; the build is held and goes on by itself when
+  the player comes back with it) → progress (check, build, write) → Android's Install dialog on a
+  first install, none on an update → done (Play, Back). A refused dump shows the import's words
+  for its kind; a failed build its reason and Try again; a cancelled dialog its own screen; a game
+  with another signer `InstallDecision`'s words with Reinstall (uninstall, then install; saves
+  kept) or Cancel. English or German by the system language.
+- **Shared with the app.** BuilderScreen lives in the app's package; `builder-apk/build.sh`
+  compiles `Look`, `Ui`, `Settings`, `SettingsText`, `SettingsScreen` and `GameImport` from
+  `app/src` into the builder unchanged and carries the stone. Settings is the app's settings
+  screen on the builder's own `files/settings.properties`; its line says changes apply to the
+  next build (`EXTRA_FOR_BUILD`). The build sends that file as the request's settings
+  (`BuildRequest.specFrom`).
+- **Gamepad and touch** as the app's screens: the d-pad moves the ring, A presses the focused
+  button or the screen's first, B goes back (leaves on the first screens).
+- Not seen yet: any of it on the RG DS.

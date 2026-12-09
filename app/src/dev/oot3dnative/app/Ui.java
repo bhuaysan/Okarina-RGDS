@@ -348,7 +348,8 @@ final class Ui {
             paint.setColorFilter(f);
         }
 
-        @Override public int getOpacity() {
+        @Override @SuppressWarnings("deprecation")  // abstract in Drawable: every subclass implements it
+        public int getOpacity() {
             return PixelFormat.TRANSLUCENT;
         }
     }

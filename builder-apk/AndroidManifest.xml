@@ -11,7 +11,10 @@
      app able to start it could have the player's key sign a game built from its own code.elf.
      queries: the game's packages must be visible to read their signers.
      allowBackup false: the signing key (PlayerKey) is never backed up (owner 2026-12-08).
-     minSdkVersion 33: the core uses OutputStream.nullOutputStream (Java 11, on Android from API 33). -->
+     minSdkVersion 33: the core uses OutputStream.nullOutputStream (Java 11, on Android from API 33).
+     The launcher entry is the screens (item 155 step 4), BuilderScreen with the app's SettingsScreen:
+     both are the app's classes (package dev.oot3dnative.app), compiled in by build.sh; singleTop:
+     the installer's status intents reach the running screen's onNewIntent. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="dev.oot3dnative.builder" android:versionCode="1" android:versionName="0.1">
     <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="34" />
@@ -23,14 +26,18 @@
         <package android:name="dev.oot3dnative.game" />
         <package android:name="dev.oot3dnative.s36game" />
     </queries>
-    <application android:label="OoT3D-Native Builder" android:hasCode="true" android:allowBackup="false">
-        <activity android:name=".app.Main" android:exported="true"
-            android:theme="@android:style/Theme.DeviceDefault">
+    <application android:label="OoT3D-Native Builder" android:hasCode="true" android:allowBackup="false"
+        android:extractNativeLibs="true">
+        <activity android:name="dev.oot3dnative.app.BuilderScreen" android:exported="true"
+            android:launchMode="singleTop"
+            android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity android:name="dev.oot3dnative.app.SettingsScreen" android:exported="false"
+            android:theme="@android:style/Theme.NoTitleBar.Fullscreen" />
         <activity android:name=".app.Drive" android:exported="true" android:launchMode="singleTop"
             android:permission="android.permission.DUMP"
             android:theme="@android:style/Theme.DeviceDefault" />

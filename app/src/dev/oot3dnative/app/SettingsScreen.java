@@ -43,6 +43,10 @@ public final class SettingsScreen extends Activity {
     private static final String TAG = "OOT3D";
     // The shell's settings file in files/ (Main.settingsFile reads it).
     static final String FILE = "settings.properties";
+    // Started by the builder APK's screens (BuilderScreen, ROADMAP item 155 step 4): the same rows
+    // on the builder's own files/settings.properties, which its next build carries; the status
+    // line says so instead of "the next time the game starts".
+    static final String EXTRA_FOR_BUILD = "forBuild";
 
     private final boolean de = GameImport.german(Locale.getDefault());
     private boolean readOnly;  // the APK carries the builder's assets/settings.properties
@@ -227,11 +231,15 @@ public final class SettingsScreen extends Activity {
             }
             written = text;
             Log.i(TAG, "settings screen: saved " + text.replace('\n', ' ').trim());
-            status.setText(SettingsText.get("next_start", de));
+            status.setText(SettingsText.get(savedLine(), de));
         } catch (IOException x) {
             Log.e(TAG, "settings screen: not saved: " + x.getMessage());
             status.setText(SettingsText.get("not_saved", de) + x.getMessage());
         }
+    }
+
+    private String savedLine() {
+        return getIntent().getBooleanExtra(EXTRA_FOR_BUILD, false) ? "next_build" : "next_start";
     }
 
     private void changed() {
@@ -431,7 +439,7 @@ public final class SettingsScreen extends Activity {
             p.rightMargin = Ui.dp(this, 12);
             footer.addView(lock, p);
         }
-        status = Ui.text(this, SettingsText.get(readOnly ? "builder" : "next_start", de), Look.STATUS_SP,
+        status = Ui.text(this, SettingsText.get(readOnly ? "builder" : savedLine(), de), Look.STATUS_SP,
                          Look.BODY, Ui.SANS);
         status.setLineSpacing(0, 1.15f);
         if (why != null) status.setText(why + "\n" + status.getText());
