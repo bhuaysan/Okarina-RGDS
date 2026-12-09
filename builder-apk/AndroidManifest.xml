@@ -26,7 +26,7 @@
         <package android:name="dev.okarina.game" />
         <package android:name="dev.okarina.s36game" />
     </queries>
-    <application android:label="OoT3D-Native Builder" android:hasCode="true" android:allowBackup="false"
+    <application android:label="Okarina RGDS Builder" android:hasCode="true" android:allowBackup="false"
         android:extractNativeLibs="true">
         <activity android:name="dev.okarina.app.BuilderScreen" android:exported="true"
             android:launchMode="singleTop"

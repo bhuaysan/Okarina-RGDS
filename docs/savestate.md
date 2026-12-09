@@ -254,7 +254,7 @@ a recording, `--load <file>` replays a recording made after a load from it.
   `--input-script` (the app has none); `push` puts it into `files/states/<name>` for `--es state`.
 - A state survives the app's end: it is a directory of files in the app's private storage. A
   packaged game (the builder's APK, ROADMAP item 140) keeps its states in shared storage instead,
-  `OoT3D-Native/states/` beside `OoT3D-Native/saves/`, so they also survive an uninstall; states in
+  `Okarina-RGDS/states/` beside `Okarina-RGDS/saves/`, so they also survive an uninstall; states in
   `files/states` are moved over once (`docs/builder.md`, "Saves").
 - **Without RENAME_EXCHANGE** (item 140): Android's shared storage (FUSE) answers `renameat2`'s
   exchange with EINVAL (RG DS, 2026-12-05). The guest then renames the old `<dir>` to `<dir>.old`,

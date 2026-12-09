@@ -3,7 +3,7 @@
 // the same certificate). ROADMAP item 155 step 3, D58.
 //
 // The same key as the PC builder's (builder/oot3d_builder/keys.py): RSA 2048, public exponent
-// 65537, a self-signed certificate CN=OoT3D-Native player key (Cert), in one PEM file
+// 65537, a self-signed certificate CN=Okarina RGDS player key (Cert), in one PEM file
 // signing-key.pem - a PKCS#8 "PRIVATE KEY" block and a "CERTIFICATE" block (RFC 7468), so either
 // builder's file reads in the other.
 //
@@ -48,7 +48,7 @@ import java.util.Base64;
 
 public final class PlayerKey {
     public static final String FILE = "signing-key.pem";
-    public static final String NAME = "OoT3D-Native player key";
+    public static final String NAME = "Okarina RGDS player key";
     static final int BITS = 2048;
 
     /** Where the key file lives; FileStorage on the host and on the device, a fake in tests. */

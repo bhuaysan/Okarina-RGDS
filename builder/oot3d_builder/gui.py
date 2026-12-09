@@ -10,7 +10,7 @@ The build gets a frozen Settings taken when Build is pressed, and the inputs are
 ends; the console prints that snapshot, never the widgets. The key note is shown while the key
 in the config directory is not backed up (keys.backed_up), not from window state, so it comes
 back until the player exports the key or says they backed it up. Since ROADMAP item 140 the saves
-live in OoT3D-Native/saves on the device, which an uninstall keeps, so the note is a calm one: a
+live in Okarina-RGDS/saves on the device, which an uninstall keeps, so the note is a calm one: a
 lost key costs an uninstall before the next install, not the saves.
 """
 from __future__ import annotations
@@ -39,7 +39,7 @@ SENS_MIN, SENS_MAX, SENS_STEP = 10, 300, 5  # the window's slider (owner 2026-12
 
 T = {
     "en": {
-        "app": "OoT3D-Native Builder",
+        "app": "Okarina RGDS Builder",
         "rom": "ROM", "settings": "Settings", "save_to": "Save to",
         "choose_rom": "Choose ROM…", "or_drop": "or drop a .cci / .3ds file here",
         "change": "Change", "checking_rom": "Checking…",
@@ -72,13 +72,13 @@ T = {
         "key_title": "Your signing key",
         "key_body": "A new build signed with this key installs as an update. Without it, uninstall "
                     "the old app first. Your saves are not lost either way: they stay in the "
-                    "folder OoT3D-Native/saves on the RG DS.",
+                    "folder Okarina-RGDS/saves on the RG DS.",
         "export_key": "Export key…", "backed_up": "I’ve backed it up",
         "key_saved": "Key saved to {path}.",
         "steps": ["Copy the APK to the RG DS", "Open it in the file manager",
                   "If asked, allow installing from unknown sources", "Install and play"],
         "update_note": "A new build installs over the old one. On first start the game asks for "
-                       "\u201cAll files access\u201d: your saves go to OoT3D-Native/saves.",
+                       "\u201cAll files access\u201d: your saves go to Okarina-RGDS/saves.",
         "console": "Console", "copy": "Copy", "waiting": "waiting for a ROM",
         "footer": "Uses your own ROM · the builder ships no game data",
         "build": "Build APK", "cancel": "Cancel", "try_again": "Try again",
@@ -92,7 +92,7 @@ T = {
         "usb_several": "More than one Android device is connected: leave only the RG DS "
                        "connected, then press Install over USB again.",
         "usb_installing": "Installing on the RG DS…",
-        "usb_done": "Installed on the RG DS. Start OoT3D-Native from its app list.",
+        "usb_done": "Installed on the RG DS. Start Okarina RGDS from its app list.",
         "usb_failed": "The install failed: see the console.",
         "pick_rom": "Choose your ROM", "pick_out": "Save the APK as",
         "pick_key": "Save a copy of your signing key",
@@ -126,7 +126,7 @@ T = {
         },
     },
     "de": {
-        "app": "OoT3D-Native Builder",
+        "app": "Okarina RGDS Builder",
         "rom": "ROM", "settings": "Einstellungen", "save_to": "Speichern unter",
         "choose_rom": "ROM wählen…", "or_drop": "oder eine .cci / .3ds hierher ziehen",
         "change": "Ändern", "checking_rom": "Wird geprüft…",
@@ -162,7 +162,7 @@ T = {
         "key_title": "Dein Signaturschlüssel",
         "key_body": "Ein neuer Build mit diesem Schlüssel installiert sich als Update. Ohne ihn "
                     "deinstalliere zuerst die alte App. Deine Spielstände gehen so oder so nicht "
-                    "verloren: Sie bleiben im Ordner OoT3D-Native/saves auf dem RG DS.",
+                    "verloren: Sie bleiben im Ordner Okarina-RGDS/saves auf dem RG DS.",
         "export_key": "Schlüssel exportieren…", "backed_up": "Ich habe ihn gesichert",
         "key_saved": "Schlüssel gespeichert unter {path}.",
         "steps": ["Kopiere die APK auf das RG DS", "Öffne sie im Dateimanager",
@@ -170,7 +170,7 @@ T = {
                   "Installieren und spielen"],
         "update_note": "Ein neuer Build installiert sich über den alten. Beim ersten Start fragt "
                        "das Spiel nach \u201eZugriff auf alle Dateien\u201c: Deine Spielstände "
-                       "kommen nach OoT3D-Native/saves.",
+                       "kommen nach Okarina-RGDS/saves.",
         "console": "Konsole", "copy": "Kopieren", "waiting": "warte auf ein ROM",
         "footer": "Nutzt dein eigenes ROM · der Builder enthält keine Spieldaten",
         "build": "APK bauen", "cancel": "Abbrechen", "try_again": "Nochmal versuchen",
@@ -186,7 +186,7 @@ T = {
         "usb_several": "Mehr als ein Android-Gerät ist verbunden: lass nur das RG DS verbunden "
                        "und drücke erneut „Über USB installieren“.",
         "usb_installing": "Wird auf dem RG DS installiert…",
-        "usb_done": "Auf dem RG DS installiert. Starte OoT3D-Native aus der App-Liste.",
+        "usb_done": "Auf dem RG DS installiert. Starte Okarina RGDS aus der App-Liste.",
         "usb_failed": "Die Installation ist fehlgeschlagen: siehe Konsole.",
         "pick_rom": "Wähle dein ROM", "pick_out": "APK speichern als",
         "pick_key": "Kopie deines Signaturschlüssels speichern",
@@ -359,7 +359,7 @@ class Window(QWidget):
         self.rom_icon: QPixmap | None = None
         self.refusal = ("", "")          # kind, message
         self.failure = ("", "", False)   # failure class, message, key made by this build
-        self.out_path = Path.home() / "oot3d-native.apk"
+        self.out_path = Path.home() / "okarina-rgds.apk"
         self.result: build.Result | None = None
         self.pct = 0
         self.job = 0
@@ -1132,7 +1132,7 @@ class Window(QWidget):
 def main(template: Path, romtool: Path, key_dir: Path | None = None, adb: Path | None = None,
          lang: str | None = None, rom_path: Path | None = None) -> int:
     app = QApplication.instance() or QApplication(sys.argv[:1])
-    app.setApplicationName("OoT3D-Native Builder")
+    app.setApplicationName("Okarina RGDS Builder")
     w = Window(template, romtool, key_dir, find_adb(adb), lang)
     w.resize(1000, 680)
     w.show()

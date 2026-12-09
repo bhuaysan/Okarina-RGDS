@@ -72,6 +72,6 @@ public class Drive extends Activity implements Engine.Sink {
     }
 
     private void show(String s) {
-        runOnUiThread(() -> text.setText("OoT3D-Native Builder (adb driver)\n\n" + s));
+        runOnUiThread(() -> text.setText("Okarina RGDS Builder (adb driver)\n\n" + s));
     }
 }

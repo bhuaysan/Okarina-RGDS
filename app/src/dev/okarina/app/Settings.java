@@ -284,7 +284,7 @@ final class Settings {
         // Checks the ranges as fileText does.
         fileText(resolution, aspect, gyro, sensitivity, invert, counter);
         final StringBuilder b = new StringBuilder(
-                "# OoT3D-Native's settings changed in the game; key" + BASE + " is the builder's value it overrode\n");
+                "# Okarina RGDS's settings changed in the game; key" + BASE + " is the builder's value it overrode\n");
         line(b, defaults, "native", resolution != defaults.resolution(), resolution);
         line(b, defaults, "lever", aspect != defaults.aspect(), aspect ? LEVER_ASPECT : LEVER_LETTERBOX);
         line(b, defaults, "gyro", gyro != (defaults.get("gyro") != 0), gyro ? 1 : 0);

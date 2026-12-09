@@ -92,12 +92,12 @@ final class PlayerKeyTest {
         final Calendar made = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
         made.setTimeInMillis(now);
         check(pub.getModulus().bitLength() == 2048 && pub.getPublicExponent().intValue() == 65537
-              && c.getSubjectX500Principal().getName().equals("CN=OoT3D-Native player key")
+              && c.getSubjectX500Principal().getName().equals("CN=Okarina RGDS player key")
               && c.getIssuerX500Principal().equals(c.getSubjectX500Principal())
               && c.getVersion() == 3 && c.getSigAlgName().equals("SHA256withRSA")
               && until.get(Calendar.YEAR) == made.get(Calendar.YEAR) + 50
               && c.getNotBefore().getTime() < now && c.getSerialNumber().signum() > 0,
-              "certificate: RSA 2048, e 65537, CN=OoT3D-Native player key, self-issued, v3, SHA256withRSA, "
+              "certificate: RSA 2048, e 65537, CN=Okarina RGDS player key, self-issued, v3, SHA256withRSA, "
               + c.getNotBefore() + " to " + c.getNotAfter());
         c.verify(pub);
         check(true, "the certificate's signature verifies with its own key");

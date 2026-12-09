@@ -114,7 +114,7 @@ public final class BuildRequest {
                 v.put(key, n);
             }
         }
-        final StringBuilder s = new StringBuilder("# OoT3D-Native settings, written by the builder APK\n");
+        final StringBuilder s = new StringBuilder("# Okarina RGDS settings, written by the builder APK\n");
         for (Map.Entry<String, Long> e : v.entrySet()) s.append(e.getKey()).append('=').append(e.getValue()).append('\n');
         return s.toString().getBytes(StandardCharsets.US_ASCII);
     }

@@ -64,6 +64,6 @@ class Settings:
 
     def properties(self) -> bytes:
         """settings.properties as the app reads it (java.util.Properties: key=value lines, ASCII)."""
-        lines = ["# OoT3D-Native settings, written by oot3d-builder"]
+        lines = ["# Okarina RGDS settings, written by oot3d-builder"]
         lines += [f"{k}={val}" for k, val in self.values().items()]
         return ("\n".join(lines) + "\n").encode("ascii")

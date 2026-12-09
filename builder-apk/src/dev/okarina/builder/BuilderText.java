@@ -19,7 +19,7 @@ public final class BuilderText {
 
     public static String get(String key, boolean de) {
         switch (key) {
-            case "title": return "OoT3D-Native Builder";
+            case "title": return "Okarina RGDS Builder";
             case "storage":
                 return de ? "Erlaube \"Zugriff auf alle Dateien\" für den Builder, damit er dein entschlüsseltes "
                             + "Spielabbild in " + FOLDER + " lesen kann. Danach geht es hier weiter."
@@ -82,8 +82,8 @@ public final class BuilderText {
             case "failed": return de ? "Der Bau ist fehlgeschlagen." : "The build failed.";
             case "try_again": return de ? "Erneut versuchen" : "Try again";
             case "done_install":
-                return de ? "Das Spiel ist installiert. Du findest es als OoT3D-Native in der App-Liste."
-                          : "The game is installed. You find it as OoT3D-Native in the app list.";
+                return de ? "Das Spiel ist installiert. Du findest es als Okarina RGDS in der App-Liste."
+                          : "The game is installed. You find it as Okarina RGDS in the app list.";
             case "done_keep":
                 return de ? "Behalte das Spielabbild, wenn du später mit anderen Einstellungen neu bauen willst."
                           : "Keep the dump if you want to rebuild with other settings later.";

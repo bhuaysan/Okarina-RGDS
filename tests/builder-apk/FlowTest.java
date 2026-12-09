@@ -202,7 +202,7 @@ final class FlowTest {
               && BuilderText.reinstall(false).equals(InstallDecision.REINSTALL_EN), "the reinstall's words are InstallDecision's");
 
         // The settings screen's file as the request's settings.
-        final String file = "# OoT3D-Native's settings, written by the settings screen on the device\n"
+        final String file = "# Okarina RGDS's settings, written by the settings screen on the device\n"
                 + "native=1\nlever=0\naudio=1\ngyro=1\ngyrosens=150\ngyroinvert=2\ncounter=1\n";
         final String spec = BuildRequest.specFrom(file);
         check(spec.equals("native=1,lever=0,audio=1,gyro=1,gyrosens=150,gyroinvert=2,counter=1"), "the file as a spec: " + spec);
