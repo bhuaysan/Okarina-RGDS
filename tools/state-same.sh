@@ -27,7 +27,8 @@
 # the two states must be the same records but for an open save file's host descriptor, with the
 # same save files, and L's sound the end of A's (what the GPU's command lists and the log do not
 # show: VRAM, the DSP's voices, every service's state).
-# Environment: ROM (as tools/golden-check.sh), BUILD (guest/guest, import/code.elf; default
+# Environment: ROM (as tools/golden-check.sh), IMAGE (the code.elf of ROM's region; default
+# $BUILD/import/code.elf), BUILD (guest/guest, import/code.elf; default
 #   build), SAVE (above), WORK (a directory for the runs, kept; default a fresh one under BUILD,
 #   removed at the end), TIMEOUT (seconds per run; default 60 + M / 20).
 # Prints exactly one last line:
@@ -49,7 +50,9 @@ case $N$M in *[!0-9]*) err "N and M must be whole numbers" ;; esac
 BUILD=${BUILD:-build}
 ROM=${ROM:-"/home/ben/Projects/3DS Port OoT/Legend of Zelda, The - Ocarina of Time 3D (USA) (En,Fr,Es) (Rev 1).cci:0x2fd800:0x1c00c3f0"}
 [ -f "${ROM%:*:*}" ] || err "no ROM at ${ROM%:*:*}"
-for f in "$BUILD/guest/guest" "$BUILD/import/code.elf"; do [ -e "$f" ] || err "missing $f"; done
+ROM=$(sh tools/rom-range.sh "$ROM") || exit 2   # a plain file gets its range from romtool (item 145)
+IMAGE=${IMAGE:-$BUILD/import/code.elf}   # another region's code.elf (item 145)
+for f in "$BUILD/guest/guest" "$IMAGE"; do [ -e "$f" ] || err "missing $f"; done
 [ "$MODE" != capture ] || [ -x "$BUILD/pica-replay" ] || err "missing $BUILD/pica-replay"
 [ "$MODE" != boundary ] || [ -x "$BUILD/pica-live" ] || err "missing $BUILD/pica-live"
 INPUT=
@@ -86,7 +89,7 @@ run() {  # run <tag> <frames> [options]: the log in $WORK/<tag>.log, which must 
     # shellcheck disable=SC2086
     timeout -s KILL "$((TIMEOUT + 60))" "$BUILD/pica-live" "$WORK/$tag.bin" "$WORK/$tag.live" 10000 --digest \
       ${LIVE_STATE:+--state "$LIVE_STATE"} -- \
-      sh tools/run-guest.sh "$BUILD/import/code.elf" "$TIMEOUT" "$BUILD/guest/guest" --romfs "$ROM" \
+      sh tools/run-guest.sh "$IMAGE" "$TIMEOUT" "$BUILD/guest/guest" --romfs "$ROM" \
       --save-dir "$WORK/$tag.save" --frames "$frames" --gx-hash 1 ${INPUT:+--input-script "$INPUT"} \
       --boundary "$WORK/$tag.bin" "$@" >"$WORK/$tag.log" 2>&1 || rc=$?
     grep -aqx 'pica-live: command exit 4' "$WORK/$tag.log" ||
@@ -95,7 +98,7 @@ run() {  # run <tag> <frames> [options]: the log in $WORK/<tag>.log, which must 
     rc=4
   else
     # shellcheck disable=SC2086
-    sh tools/run-guest.sh "$BUILD/import/code.elf" "$TIMEOUT" "$BUILD/guest/guest" --romfs "$ROM" \
+    sh tools/run-guest.sh "$IMAGE" "$TIMEOUT" "$BUILD/guest/guest" --romfs "$ROM" \
       --save-dir "$WORK/$tag.save" --frames "$frames" --gx-hash 1 ${INPUT:+--input-script "$INPUT"} \
       ${CAPTURE:+--capture "$WORK/$tag.cap"} "$@" >"$WORK/$tag.log" 2>&1 || rc=$?
   fi

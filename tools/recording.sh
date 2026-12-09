@@ -103,6 +103,7 @@ case ${1:-} in
     [ -n "$N" ] || err "$DIR/play.input has neither \"# end at frame <n>\" nor \"# frame <n>\": no frame to replay to"
     BUILD=${BUILD:-build}
     ROM=${ROM:-"/home/ben/Projects/3DS Port OoT/Legend of Zelda, The - Ocarina of Time 3D (USA) (En,Fr,Es) (Rev 1).cci:0x2fd800:0x1c00c3f0"}
+    ROM=$(sh tools/rom-range.sh "$ROM") || exit 2   # a plain file gets its range from romtool (item 145)
     IMAGE=${IMAGE:-$BUILD/import/code.elf}
     [ -f "$IMAGE" ] && [ -x "$BUILD/guest/guest" ] || err "no $IMAGE or $BUILD/guest/guest"
     WORK=$(mktemp -d)

@@ -108,9 +108,10 @@ PR=${PICA_REPLAY:-$BUILD/pica-replay}
 FRAMES="120 250 600"
 SHIFT=${SHIFT:-16}
 ROM=${ROM:-"/home/ben/Projects/3DS Port OoT/Legend of Zelda, The - Ocarina of Time 3D (USA) (En,Fr,Es) (Rev 1).cci:0x2fd800:0x1c00c3f0"}
+ROM=$(sh tools/rom-range.sh "$ROM") || exit 2   # a plain file gets its range from romtool (item 145)
 
 GUEST=$BUILD/guest/guest
-ELF=$BUILD/import/code.elf
+ELF=${IMAGE:-$BUILD/import/code.elf}   # IMAGE: another region's code.elf (item 145)
 for f in "$PR" "$GUEST" "$ELF"; do
   [ -e "$f" ] || err "missing $f"
 done

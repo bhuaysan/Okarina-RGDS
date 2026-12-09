@@ -103,6 +103,9 @@ def cmd_make(work, out, entrance, scene, variant, reset, elf_path):
             die("no %s: make <work> with `scene-sweep.py base` first" % f)
     blob = ss.load_state(base)
     without_script(blob)   # refuses a state of another HID format before <out-state> is made
+    # The play state's words move with the image's region; the image tells it (without one: USA).
+    elf = ss.Elf(elf_path) if os.path.isfile(elf_path) else None
+    table = ss.entrance_table(elf) if elf is not None else None
     plays = ss.find_play(blob)
     if len(plays) != 1:
         die("%d play states in the base, not one" % len(plays))
@@ -110,7 +113,10 @@ def cmd_make(work, out, entrance, scene, variant, reset, elf_path):
     if blockers:
         die("the base would ignore --age / --time: " + "; ".join(blockers))
     _, _, setup = ss.variant_setup(blob, variant)
-    table = ss.entrance_table(ss.Elf(elf_path)) if (scene is not None or reset) else None
+    if (scene is not None or reset) and table is None:
+        table = ss.entrance_table(ss.Elf(elf_path))   # the file's absence is its error
+    if not (scene is not None or reset):
+        table = None
     if scene is not None:
         # The first entrance whose own scene byte (setup 0) and whose setup's both name the
         # scene; not first_entrances(elf, setup) alone: with setup 3 that names the entrance
@@ -147,6 +153,19 @@ def adb(*args, check=True):
     return r
 
 
+def device_range():
+    """<offset>:<size> of the ROM the device runs: ROM's own range (<file>[:<offset>:<size>],
+    derived by `romtool romfs-range` for a plain file), else the USA dump's."""
+    rom = os.environ.get("ROM")
+    if rom is None:
+        return "0x2fd800:0x1c00c3f0"
+    build = os.environ.get("BUILD", os.path.join(ROOT, "build"))
+    m = ss.ROM_RANGE.search(ss.with_range(rom, build))
+    if m is None:
+        die("ROM=%s has no range and romtool could not give one" % rom)
+    return m.group(0)[1:]
+
+
 def cmd_push(state, name):
     if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
         die("name %r: letters, digits, _ and - only" % name)
@@ -166,8 +185,8 @@ def cmd_push(state, name):
         "'mkdir -p files/states && cp -r %s %s && chmod -R go-rwx %s'" % (stage, target, target))
     print("room-state: pushed to %s; start it with:" % target)
     print("%s shell am start -S -n %s/.Main --es image code.elf --es romfs "
-          "oot3d.cci:0x2fd800:0x1c00c3f0 --es save %s --es state %s --ei frames 2000000"
-          % (ADB, APP, name, name))
+          "oot3d.cci:%s --es save %s --es state %s --ei frames 2000000"
+          % (ADB, APP, device_range(), name, name))
 
 
 def main(argv):

@@ -125,7 +125,9 @@ fi
 
 # Every run starts the real program: the image and the RomFS range (app/push-game.sh; the same range
 # as .claude/skills/oot-orchestrate/briefs/common.md). Without them the app runs the test triangle.
-GAME="--es image code.elf --es romfs oot3d.cci:0x2fd800:0x1c00c3f0"
+# ROMFS_RANGE=<offset>:<size> names the range of another region's oot3d.cci on the device (item 145;
+# `sh tools/rom-range.sh <rom>` prints it after the file name); the default is the USA dump's.
+GAME="--es image code.elf --es romfs oot3d.cci:${ROMFS_RANGE:-0x2fd800:0x1c00c3f0}"
 # The profiles' extras (docs/perf.md "Profiles") and the run's length in seconds. The app's default is
 # 2x with the top on the whole panel (ROADMAP D46); the profiles whose rows in docs/perf.md are 1x
 # name that picture, so a new row stays comparable. The p5 scenes follow the app's default.

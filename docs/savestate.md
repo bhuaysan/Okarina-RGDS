@@ -286,6 +286,15 @@ sh tools/run-guest.sh build/import/code.elf 600 build/guest/guest --romfs "<rom.
   --save-dir "$(mktemp -d)" --state-load build/states/quick --frames <state's frame + 600>
 ```
 
+The range `0x2fd800:0x1c00c3f0` is the USA dump's; another region's `.3ds` has its own (EUR
+`0x2fd800:0x1c57afc0`, JPN `0x2fe000:0x1bb4a370` in the owner's dumps): `sh tools/rom-range.sh
+"<rom>"` prints `<rom>:<offset>:<size>` from `romtool romfs-range`, and the host tools
+(`state-same.sh`, `route-compare.sh`, `recording.sh`, `golden-check.sh`, `scene-sweep.py`,
+`material-sweep.py`, `tests/rom/run.sh`) take a plain `ROM=<file>` and derive it; `IMAGE=<code.elf>`
+names that region's image where the default is `build/import/code.elf`. The input scripts of
+`docs/input/` are frame-timed recordings of the USA title: a state made with one of them is
+the USA title's.
+
 (`meta.txt`'s `frame` is the state's frame; expected: `guest: STATE loaded ...` and `guest: END
 after <frames> frames`, exit 4). With the pictures: `build/pica-live <file> <out> 5000 --digest
 --state build/states/quick -- sh tools/run-guest.sh ... --boundary <file> --state-load

@@ -5,7 +5,7 @@ number, a few seconds each, then replayed; the guest's and the renderer's STOP l
   python3 tools/scene-sweep.py entrances <code.elf>
   python3 tools/scene-sweep.py base <work> [--save <dir> --input <file> --frame <n>]
                                                   (default: the village run, ~3 minutes)
-  python3 tools/scene-sweep.py find-play <state-dir>
+  python3 tools/scene-sweep.py find-play <state-dir> [<code.elf>]
   python3 tools/scene-sweep.py patch <state-in> <state-out> <play> <entrance> [--age A --time T]
                                                   [--cutscene N]
   python3 tools/scene-sweep.py peek <state-dir> <address> [<length>]
@@ -211,6 +211,84 @@ from concurrent.futures import ThreadPoolExecutor
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 USAGE = __doc__.split("\n\n")[1]
 
+# ASSUMPTION: the USA Rev 1, EUR and JPN builds are one program whose data addresses are the same
+# and whose code moved in bands (docs/spikes/S38-regions.md; `tools/region-match.py <us.elf>
+# <other.elf> --facts` prints each US fact's place in the other image). BANDS holds, per region,
+# (first, last, delta): a US code address from the band's first to its last matched function start
+# (plus its word) lies delta bytes away in that region. An address in a gap between two bands is in
+# no band: the translation gives None, never a guess. The region is told by matching, not by a hash:
+# the one whose translated literal pools read as the tables' addresses (`detect_region`); flips if
+# a fourth build exists or a band edge between two matched seeds proves different.
+TEXT = (0x00100000, 0x004CA000)   # .text; a key or value in it is a code address, any other is not
+BANDS = {
+    "usa": [(0, 0xFFFFFFFF, 0)],
+    "eur": [(0, 0x00419E18, 0), (0x0041A148, 0x0043657C, 36), (0x00436808, 0x004A5150, 32),
+            (0x004A5B90, 0xFFFFFFFF, 0)],
+    "jpn": [(0, 0x002B6C00, 0), (0x002B7498, 0x00377D38, -1256), (0x00378240, 0x00419E18, 0),
+            (0x0041A148, 0x004A5150, -40), (0x004A5B90, 0xFFFFFFFF, 0)],
+}
+REGION = "usa"   # the region of the image in use (use_region sets it); find_play reads it
+
+
+def to_region(addr, region=None):
+    """The address in `region` of the US code address `addr`, or None in a band gap."""
+    for first, last, delta in BANDS[region or REGION]:
+        if first <= addr <= last + 3:
+            return addr + delta
+    return None
+
+
+def to_us(pc, region=None):
+    """The US code address of `pc`, a code address of `region`'s image, or None in a band gap."""
+    for first, last, delta in BANDS[region or REGION]:
+        if first + delta <= pc <= last + delta + 3:
+            return pc - delta
+    return None
+
+
+def region_pools(table, region):
+    """`table` (US address -> expected word) as `region`'s image holds it: a key or a value in
+    .text is a code address and moves; None when one is in a band gap."""
+    out = {}
+    for at, want in table.items():
+        k = to_region(at, region) if TEXT[0] <= at < TEXT[1] else at
+        v = to_region(want, region) if TEXT[0] <= want < TEXT[1] else want
+        if k is None or v is None:
+            return None
+        out[k] = v
+    return out
+
+
+def detect_region(elf, pools):
+    """The region whose translation of `pools` reads as expected in `elf` (cached on it), or None."""
+    if not hasattr(elf, "regions"):
+        elf.regions = {}
+    key = id(pools)
+    if key not in elf.regions:
+        found = None
+        for r in BANDS:
+            tr = region_pools(pools, r)
+            if tr is not None and all(elf.has(a, 4) and elf.u32(a) == w for a, w in tr.items()):
+                found = r
+                break
+        elf.regions[key] = found
+    return elf.regions[key]
+
+
+def use_region(elf, pools):
+    """Sets REGION from `elf` (its pools, as POOLS or SCENE_POOLS); an image that is none of the
+    three is refused, naming the first US pool that differs."""
+    global REGION
+    r = detect_region(elf, pools)
+    if r is None:
+        for pool, want in pools.items():
+            got = elf.u32(pool)
+            if got != want:
+                die("the word at 0x%08x is 0x%08x, not 0x%08x: another image" % (pool, got, want))
+        die("the image's literal pools match no known region (usa, eur, jpn): another image")
+    REGION = r
+    return r
+
 # ASSUMPTION: the addresses below are those of the USA Rev 1 code.elf (the literal pools at
 # 0x00448FA4, 0x00448FA8 and 0x00448F9C name the tables and SAVE, those of POOLS below the variant's
 # fields; 0x00549138, the scene table's end, is a literal of three other sites); flips for another
@@ -330,6 +408,9 @@ class Elf:
                 return self.data[off + va - base:off + va - base + n]
         die("0x%08x+%d is not in the image's file bytes" % (va, n))
 
+    def has(self, va, n):
+        return any(base <= va and va + n <= base + size for base, off, size in self.segs)
+
     def u32(self, va):
         return struct.unpack("<I", self.read(va, 4))[0]
 
@@ -338,10 +419,7 @@ def entrance_table(elf):
     """[(entrance, scene)] for every entrance (count from the table's end, SCENES - 8: the
     word pair there is no entry; ASSUMPTION: the entrances end where the next table's literal
     0x0054547C begins; flips if an entrance above 1584 is ever reached)."""
-    for pool, want in POOLS.items():
-        got = elf.u32(pool)
-        if got != want:
-            die("the literal at 0x%08x is 0x%08x, not 0x%08x: another image" % (pool, got, want))
+    use_region(elf, POOLS)
     n = (SCENES - 8 - ENTRANCES) // 4
     return [(i, struct.unpack("<b", elf.read(ENTRANCES + 4 * i, 1))[0]) for i in range(n)]
 
@@ -381,10 +459,7 @@ def scene_files(elf, mq):
     """{scene: RomFS path} of the scene table as the game holds it after 0x002EAFB4 (entries 0..13
     from DUNGEONS, or DUNGEONS_MQ when the save's MQ byte is set); a scene without a name is left
     out."""
-    for pool, want in SCENE_POOLS.items():
-        got = elf.u32(pool)
-        if got != want:
-            die("the word at 0x%08x is 0x%08x, not 0x%08x: another image" % (pool, got, want))
+    use_region(elf, SCENE_POOLS)
     out = {}
     for s in range((SCENES_END - SCENES) // SCENE_SIZE):
         at = SCENES + SCENE_SIZE * s
@@ -601,6 +676,14 @@ def peek_blob(blob, addr, n):
     return blob[at:at + n]
 
 
+def play_words():
+    """The play state's P+4 and P+8 words in the image in use (US 0x0045238C, 0x0044E290)."""
+    a, b = to_region(0x0045238C), to_region(0x0044E290)
+    if a is None or b is None:
+        die("the play state's words are in a band gap of " + REGION)
+    return a, b
+
+
 def find_play(blob):
     """Play-state candidates: P with P+4 the play's main 0x0045238C (stored by the play's init
     0x00449420 into its r0 + 4 at 0x00449878; the main calls the scene-change step 0x002E2E60 at
@@ -612,7 +695,7 @@ def find_play(blob):
             continue
         start, = struct.unpack_from("<I", blob, off)
         body = blob[off + 4:off + n]
-        for m in re.finditer(re.escape(struct.pack("<II", 0x0045238C, 0x0044E290)), body):
+        for m in re.finditer(re.escape(struct.pack("<II", *play_words())), body):
             if m.start() % 4 == 0 and m.start() >= 4:
                 hits.append(start + m.start() - 4)
     return hits
@@ -892,21 +975,45 @@ def with_script(blob, text):
 
 
 # --- the runs -------------------------------------------------------------------------------
+ROM_RANGE = re.compile(r":[0-9][0-9a-fA-FxX]*:[0-9][0-9a-fA-FxX]*$")
+
+
+def with_range(rom, build):
+    """`rom` as <file>:<offset>:<size>: as given when it has the range, else the file's own, from
+    tools/rom-range.sh (`romtool romfs-range` of BUILD's romtool). A file that is not there is
+    left to the caller's own message."""
+    if ROM_RANGE.search(rom) or not os.path.isfile(rom):
+        return rom
+    r = subprocess.run(["sh", os.path.join(ROOT, "tools/rom-range.sh"), rom], capture_output=True,
+                       text=True, env=dict(os.environ, ROMTOOL=os.path.join(build, "romtool")))
+    if r.returncode != 0:
+        die(r.stderr.strip())
+    return r.stdout.strip()
+
+
+def image_path(build):
+    """The game's code.elf: IMAGE (another region's, item 145), else BUILD's import/code.elf."""
+    return os.environ.get("IMAGE") or os.path.join(build, "import/code.elf")
+
+
 def env_paths():
     build = os.environ.get("BUILD", os.path.join(ROOT, "build"))
     rom = os.environ.get("ROM", os.path.join(
         ROOT, "Legend of Zelda, The - Ocarina of Time 3D (USA) (En,Fr,Es) (Rev 1).cci")
         + ":0x2fd800:0x1c00c3f0")
-    if not os.path.isfile(rom.rsplit(":", 2)[0]):
+    spec = ROM_RANGE.sub("", rom)   # the file; the range is re-derived below when ROM had none
+    if not os.path.isfile(spec):
         common = subprocess.run(["git", "-C", ROOT, "rev-parse", "--path-format=absolute",
                                  "--git-common-dir"], capture_output=True, text=True).stdout.strip()
         main = os.path.dirname(common) if common else ROOT
-        rom = os.path.join(main, os.path.basename(rom.rsplit(":", 2)[0])) + ":0x2fd800:0x1c00c3f0"
-    if not os.path.isfile(rom.rsplit(":", 2)[0]):
-        die("no ROM at " + rom.rsplit(":", 2)[0] + " (set ROM=<file>:<offset>:<size>)")
-    for f in ("guest/guest", "import/code.elf", "pica-replay"):
-        if not os.path.exists(os.path.join(build, f)):
-            die("missing " + os.path.join(build, f))
+        spec = os.path.join(main, os.path.basename(spec))
+        rom = spec + (ROM_RANGE.search(rom).group(0) if ROM_RANGE.search(rom) else "")
+    if not os.path.isfile(spec):
+        die("no ROM at " + spec + " (set ROM=<file>[:<offset>:<size>])")
+    rom = with_range(rom, build)
+    for f in (os.path.join(build, "guest/guest"), image_path(build), os.path.join(build, "pica-replay")):
+        if not os.path.exists(f):
+            die("missing " + f)
     return build, rom
 
 
@@ -914,7 +1021,7 @@ def guest(build, rom, seconds, log, *opts, script=VILLAGE_INPUT):
     """One run of the real program through tools/run-guest.sh; its exit code."""
     with open(log, "wb") as out:
         return subprocess.run(["sh", os.path.join(ROOT, "tools/run-guest.sh"),
-                               os.path.join(build, "import/code.elf"), str(seconds),
+                               image_path(build), str(seconds),
                                os.path.join(build, "guest/guest"), "--romfs", rom,
                                "--input-script", script if os.path.isabs(script)
                                else os.path.join(ROOT, script),
@@ -1093,8 +1200,11 @@ GAME_OWN = {
 def game_own(scene, setup, g):
     """The guest column of a row: g as it is, or `game-own (<g>): <why>` when GAME_OWN names the
     row's (scene, setup) and g begins with that entry's result."""
+    m = ABORT_PC.search(g)
+    pc = to_us(int(m.group(1), 16)) if m else None   # GAME_OWN's pcs are the USA's
+    us = g if pc is None else g[:m.start(1)] + "0x%08x" % pc + g[m.end(1):]
     for start, why in GAME_OWN.get((scene, setup), ()):
-        if g.startswith(start):
+        if us.startswith(start):
             return "game-own (%s): %s" % (g, why)
     return g
 
@@ -1234,6 +1344,8 @@ def cmd_run(work, frames, only, jobs, every, variant=(None, None), cutscenes=Non
         if not os.path.isfile(os.path.join(work, f)):
             die("no %s in %s: run `scene-sweep.py base %s` first" % (f, work, work))
     base = load_state(os.path.join(work, "base.state"))
+    elf = Elf(image_path(build))
+    table = entrance_table(elf)   # also tells the image's region (find_play's words move with it)
     plays = find_play(base)
     base_entrance, = struct.unpack("<I", peek_blob(base, SAVE, 4))
     if len(plays) != 1:
@@ -1242,8 +1354,6 @@ def cmd_run(work, frames, only, jobs, every, variant=(None, None), cutscenes=Non
         die("the base state would ignore --age/--time/--cutscene: "
             + "; ".join(variant_blockers(base)))
     setup = variant_setup(base, variant)[2]
-    elf = Elf(os.path.join(build, "import/code.elf"))
-    table = entrance_table(elf)
     meta = dict(meta, variant=variant, label=variant_label(base, variant), setup=setup,
                 table=table, random=seed)
     if cutscenes is not None:
@@ -1421,6 +1531,12 @@ SPAWN_VERDICTS = {
     (0x003AB160, 171): "own:parent", (0x0024E2CC, 53): "own:params",
     (0x003480BC, 369): "own:setup", (0x00358F04, 130): "open:unspawned"}
 ABORT_PC = re.compile(r"at pc (0x[0-9a-fA-F]+)")
+
+
+def us_pc(text):
+    """The US pc of a logged pc (hex text) of the image in use; -1 (in no table) in a band gap."""
+    u = to_us(int(text, 16))
+    return -1 if u is None else u
 
 
 def actor_profiles(elf):
@@ -1842,11 +1958,12 @@ def cmd_spawn(work, frames, only, jobs, entrances, hframes):
         if not os.path.isfile(os.path.join(work, f)):
             die("no %s in %s: run `scene-sweep.py base %s` first" % (f, work, work))
     base = load_state(os.path.join(work, "base.state"))
+    elf = Elf(image_path(build))
+    table = entrance_table(elf)   # also tells the image's region (find_play's words move with it)
     plays = find_play(base)
     if len(plays) != 1:
         die("the base state has %d play-state candidates, want 1" % len(plays))
     play = plays[0]
-    elf = Elf(os.path.join(build, "import/code.elf"))
     profiles = actor_profiles(elf)
     ids = spawnable(profiles)
     if only is not None:
@@ -1854,7 +1971,6 @@ def cmd_spawn(work, frames, only, jobs, entrances, hframes):
             if i not in ids:
                 die("actor id %d has no profile or is Link's" % i)
         ids = sorted(set(only))
-    table = entrance_table(elf)
     setup = variant_setup(base, (None, None))[2]
     meta = dict(meta, table=table, setup=setup)
     pica = meta["pica"] == "ok"
@@ -1930,7 +2046,7 @@ def cmd_spawn(work, frames, only, jobs, entrances, hframes):
                                "i%03d" % i, v)[0]
                 rm = ABORT_PC.search(rg)
                 tries.append("0x%04x=%s" % (v, rm.group(1) if rm else short_stop(rg)))
-            cls = SPAWN_VERDICTS.get((int(m.group(1), 16), i), "open") + \
+            cls = SPAWN_VERDICTS.get((us_pc(m.group(1)), i), "open") + \
                 (" retry:" + ",".join(tries) if tries else "")
         return (str(i), "base" if h == BASE_HOST else str(h), g, p, present, str(objects[i]), cls)
     with open(out + ".part", "w") as part:
@@ -1973,8 +2089,8 @@ def cmd_spawn_report(work):
             if key[0] == "guest":
                 # the table's verdict as it is now (a spawn.tsv may predate it), else the row's
                 classes.setdefault(key, set()).add(
-                    SPAWN_VERDICTS.get((int(m.group(1), 16), int(ident)))
-                    if m and (int(m.group(1), 16), int(ident)) in SPAWN_VERDICTS
+                    SPAWN_VERDICTS.get((us_pc(m.group(1)), int(ident)))
+                    if m and (us_pc(m.group(1)), int(ident)) in SPAWN_VERDICTS
                     else r[6].split(" ")[0] if len(r) > 6 else "-")
         if host.startswith("o"):
             routed.append(ident)
@@ -2018,7 +2134,9 @@ def main(argv):
                 die(USAGE)
             rest = rest[2:]
         cmd_base(a[0], save, script, frame)
-    elif cmd == "find-play" and len(a) == 1:
+    elif cmd == "find-play" and len(a) in (1, 2):
+        if len(a) == 2:   # the image's region moves the play state's words
+            entrance_table(Elf(a[1]))
         for p in find_play(load_state(a[0])):
             print("0x%08x" % p)
     elif cmd == "patch" and len(a) >= 4:

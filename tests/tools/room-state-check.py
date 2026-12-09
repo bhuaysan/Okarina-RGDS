@@ -16,6 +16,10 @@ with setup 3, not 4) and refuse a scene whose entrances' setup slots load anothe
 written. `push` (a fake adb) must refuse a bad name and a name the app holds without touching the
 device, and otherwise stage, copy and print the start line. ROOM_STATE names the tool (default
 tools/room-state.py), for the revert experiments.
+Regions (item 145): with the code.elf of the EUR or JPN build (its pools at that build's code
+addresses) `make` finds the play state by that region's two words and refuses the USA's; without
+a code.elf (--entrance, no reset) it reads the USA words; `push` prints the device's romfs range
+from ROM (a plain file: romtool romfs-range, here a fake romtool) or the USA dump's.
 Last line: `ROOM STATE CHECK: PASS <n> cases` or FAIL.
 """
 import os
@@ -50,13 +54,13 @@ def tool(*args, env=None):
     return r.returncode, r.stdout, r.stderr
 
 
-def make_elf(path, entries):
+def make_elf(path, entries, delta=0):
     body = bytearray(SEG_END - SEG)
     pools = {0x00448FA4: ENTRANCES, 0x00448FA8: SCENES, 0x00448F9C: SAVE,
              0x004487CC: SAVE + 0x1500, 0x004487D8: SAVE + 0x1000, 0x004487D4: 0x7AAC,
              0x00449A0C: SAVE}
     for at, value in pools.items():
-        struct.pack_into("<I", body, at - SEG, value)
+        struct.pack_into("<I", body, at + delta - SEG, value)
     for i, e in enumerate(entries):
         body[ENTRANCES - SEG + 4 * i] = e
     eh = bytearray(52)
@@ -79,7 +83,7 @@ def hid_payload(size=136):
     return bytes(p)
 
 
-def make_base(work, hid=None):
+def make_base(work, hid=None, words=(0x0045238C, 0x0044E290)):
     st = os.path.join(work, "base.state")
     os.makedirs(st)
     save = bytearray(0x2000)                     # pages 0x587000, 0x588000
@@ -92,7 +96,7 @@ def make_base(work, hid=None):
     struct.pack_into("<H", save, s + 0x15A4, 0xFFFF)
     struct.pack_into("<H", save, s + 0x15A0, 0xFFEF)
     play = bytearray(0x6000)
-    struct.pack_into("<II", play, 4, 0x0045238C, 0x0044E290)
+    struct.pack_into("<II", play, 4, *words)
     blob = b"OOT3DSST" + struct.pack("<IIQ", 4, 1700, 0x1234)
     blob += rec(2, struct.pack("<I", 0x587000) + bytes(save))
     blob += rec(2, struct.pack("<I", PLAY) + bytes(play))
@@ -228,6 +232,42 @@ def main():
           any(c.startswith("push ") and c.endswith("/data/local/tmp/oot3ds/boss/") for c in calls) and
           any("cp -r /data/local/tmp/oot3ds/boss files/states/boss" in c for c in calls) and
           not any("rm " in c for c in calls) and "--es state boss" in so, "%s %s" % (calls, so))
+
+    # --- push prints the device's romfs range: ROM's own, else the USA dump's ---
+    check("push: without ROM the start line carries the USA range", "oot3d.cci:0x2fd800:0x1c00c3f0 " in so, so)
+    os.remove(log)
+    fake_rt = os.path.join(work, "romtool")
+    with open(fake_rt, "w") as f:
+        f.write('#!/bin/sh\necho "$2:0x2fe000:0x1bb4a370"\n')
+    os.chmod(fake_rt, 0o755)
+    plain = os.path.join(work, "plain.3ds")
+    with open(plain, "wb") as f:
+        f.write(b"x")
+    code, so, se = tool("push", out, "jpn1", env={**env, "ROM": plain, "BUILD": work})
+    check("push: a plain ROM gives the range romtool prints", code == 0 and
+          "oot3d.cci:0x2fe000:0x1bb4a370 " in so, so + se)
+    os.remove(log)
+    code, so, se = tool("push", out, "eur1", env={**env, "ROM": plain + ":0x2fd800:0x1c57afc0"})
+    check("push: a ROM with a range keeps it", code == 0 and "oot3d.cci:0x2fd800:0x1c57afc0 " in so, so + se)
+
+    # --- regions: make follows the image's region ---
+    for name, d in (("eur", 32), ("jpn", -40)):
+        rw = os.path.join(work, "r-" + name)
+        os.makedirs(rw)
+        relf = os.path.join(rw, "code.elf")
+        make_elf(relf, entries, d)
+        make_base(rw, words=(0x0045238C + d, 0x0044E290 + d))
+        o = os.path.join(rw, "o.state")
+        code, so, se = tool("make", rw, o, "--entrance", "8", "--elf", relf)
+        b = read(os.path.join(o, "guest.bin")) if code == 0 else b""
+        check("regions: make with the %s image finds its play state" % name.upper(), code == 0 and
+              mem(b, PLAY + 0x5C32, 2) == struct.pack("<h", 8), se)
+        usw = os.path.join(work, "r-" + name + "-us")
+        os.makedirs(usw)
+        make_base(usw)
+        code, so, se = tool("make", usw, os.path.join(usw, "o.state"), "--entrance", "8", "--elf", relf)
+        check("regions: the %s image refuses a state with the USA words" % name.upper(),
+              code == 2 and "0 play states" in se, se)
 
     for f in fails:
         print("FAIL: " + f)

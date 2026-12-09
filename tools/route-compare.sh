@@ -48,6 +48,7 @@ if [ -n "$SAVE" ]; then
   [ -z "$CAP" ] || err "SAVE needs a run of the real program, but a capture-dir is reused"
 fi
 ROM=${ROM:-"/home/ben/Projects/3DS Port OoT/Legend of Zelda, The - Ocarina of Time 3D (USA) (En,Fr,Es) (Rev 1).cci:0x2fd800:0x1c00c3f0"}
+ROM=$(sh tools/rom-range.sh "$ROM") || exit 2   # a plain file gets its range from romtool (item 145)
 
 # the work dir (capture, frames, save copy) lives under $BUILD, not /tmp: a long route's capture
 # could fill the shared /tmp quota (findings, round 149 upkeep)
@@ -64,7 +65,8 @@ else
   FRAMES=$(sed 's/#.*//' "$CPS" | awk 'NF { print $2 }' | sort -n -u)
   [ -n "$FRAMES" ] || err "$CPS lists no checkpoint"
   LAST=$(echo "$FRAMES" | tail -n 1)
-  for f in "$PR" "$BUILD/guest/guest" "$BUILD/import/code.elf"; do [ -e "$f" ] || err "missing $f"; done
+  IMAGE=${IMAGE:-$BUILD/import/code.elf}   # another region's code.elf (item 145)
+  for f in "$PR" "$BUILD/guest/guest" "$IMAGE"; do [ -e "$f" ] || err "missing $f"; done
   if [ -z "$CAP" ]; then
     CAP=$WORK/capture
     INPUT=
@@ -74,7 +76,7 @@ else
     [ -z "$SAVE" ] || cp -pR "$SAVE/." "$WORK/save/" || err "could not copy SAVE $SAVE"
     rc=0
     # shellcheck disable=SC2086
-    sh tools/run-guest.sh "$BUILD/import/code.elf" 3000 "$BUILD/guest/guest" --romfs "$ROM" \
+    sh tools/run-guest.sh "$IMAGE" 3000 "$BUILD/guest/guest" --romfs "$ROM" \
       --save-dir "$WORK/save" --frames $((LAST + 1)) $INPUT --capture "$CAP" >"$WORK/guest.log" 2>&1 || rc=$?
     [ "$rc" -eq 4 ] || { tail -n 3 "$WORK/guest.log"; err "the guest ended with exit $rc, not END after $((LAST + 1)) frames (4)"; }
   fi

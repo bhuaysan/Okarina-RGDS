@@ -4,6 +4,7 @@
 # owner's save is outside the repository (build/owner-save-20261128/tree of the main checkout,
 # or SAVE): without it a named skip.
 # expect: state-same: menu 1250/1550 SAME
+# us-only: the owner's save and docs/input/menu.input are the USA title's (frame-timed touches)
 COMMON=$(git rev-parse --git-common-dir)
 SAVE=${SAVE:-$(cd "$COMMON/.." && pwd)/build/owner-save-20261128/tree}
 [ -f "$SAVE/savedata/save00.bin" ] || { echo "skip no owner save at $SAVE"; exit 0; }

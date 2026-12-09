@@ -8,6 +8,7 @@
 # undo copied, undo in place, open for writing, set size, write, commit synced, committed, undo
 # removed (one commit; five steps leave an undo, two recovery kills each).
 # expect: save-kill: PASS 8 steps, 1 commits, 10 recovery kills
+# us-only: docs/input/save-files.input is a frame-timed recording of the USA title's save flow
 printf '%s\n' "$ELF" --romfs "$ROM" --frames 3000 --input-script docs/input/save-files.input >"$OUT/writer.args"
 printf '%s\n' "$ELF" --romfs "$ROM" --frames 60 >"$OUT/reader.args"
 rc=0

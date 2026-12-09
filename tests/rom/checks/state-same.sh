@@ -6,8 +6,14 @@
 # was written and opened and five anchors were seen, with the circle pad in motion. Each case
 # also compares the two runs' states at frame M and their sound (tools/state-same.sh).
 # expect: state-same: title 30/60 SAME, title 700/760 SAME, sword 4000/4600 SAME
+# expect-eur: state-same: title 30/60 SAME, title 700/760 SAME
+# expect-jpn: state-same: title 30/60 SAME, title 700/760 SAME
+# Other regions (item 145): docs/input/sword.input is a frame-timed recording of the USA title, so
+# the sword case runs for USA only; the title route has no input and runs in every region.
 out=
-for case in title:30:60 title:700:760 sword:4000:4600; do
+cases='title:30:60 title:700:760'
+[ "${REGION:-usa}" != usa ] || cases="$cases sword:4000:4600"
+for case in $cases; do
   r=${case%%:*} rest=${case#*:}
   n=${rest%%:*} m=${rest#*:}
   rc=0
