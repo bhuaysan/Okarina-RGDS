@@ -1618,6 +1618,9 @@ struct Run {
   uint32_t ask_frame = 0;
   char ask_why[300] = "";
   char load_next[1300] = "";
+  // The guest's "guest: title <US|EUR|JPN> language <n>" line goes to logcat once (title_step).
+  bool title_logged = false;
+  uint32_t title_tries = 0;
 };
 
 // Round 111: frames in a row not shown at most (play(): the newest ready frame is shown).
@@ -1840,6 +1843,20 @@ void last_guest_line(const char* path, const char* prefix, char* out, size_t siz
   const char* e = strchr(last, '\n');
   const size_t len = e != nullptr ? size_t(e - last) : strlen(last);
   snprintf(out, size, "%.*s", int(len < size ? len : size - 1), last);
+}
+
+// The guest prints its title row once, before its first frame (runtime/guest/main.cpp); the guest
+// writes only to its log, so the app copies the line to logcat at the first turns of the frame
+// loop. A guest without a row prints none: after kTitleTries turns the app stops looking.
+void title_step(Run& r) {
+  constexpr uint32_t kTitleTries = 30;
+  if (r.title_logged || r.title_tries >= kTitleTries) return;
+  ++r.title_tries;
+  char line[100];
+  last_guest_line(r.guest_log, "guest: title ", line, sizeof line);
+  if (line[0] == '\0') return;
+  r.title_logged = true;
+  LOG("guest: title %s", line);
 }
 
 // At each turn of the frame loop: the guest's answer to the open request, then the player's new
@@ -2562,6 +2579,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     }
     if (g_quit) break;
     wake_step(r, c);
+    title_step(r);
     state_step(r, c);  // item 131: the player's savestate requests and their answers
     if (!r.wake_counted && now_ns() - r.resumed_ns >= 3000000000ull) {
       r.wake_counted = true;

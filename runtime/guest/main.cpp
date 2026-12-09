@@ -458,6 +458,10 @@ int main(int argc, char** argv) {
   }
   if (title != nullptr) cfg_title_set(true, image_hash, title->cfg_region, title_language(*title, language));
   else cfg_title_set(false, image_hash, 0, 0);
+  if (title != nullptr)  // cfg_region: 0 JPN, 1 USA, 2 EUR (ipc_cfg.cpp); the player-visible line for logcat
+    fprintf(stderr, "guest: title %s language %u\n",
+            title->cfg_region == 1 ? "US" : title->cfg_region == 2 ? "EUR" : "JPN",
+            unsigned(title_language(*title, language)));
   PatchStats st;
   if (!apply_patches(image, &st, &why)) {
     fprintf(stderr, "guest: FAIL patch: %s\n", why);
