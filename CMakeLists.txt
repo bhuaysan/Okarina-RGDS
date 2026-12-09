@@ -125,8 +125,9 @@ file(GLOB PICA_GL_TESTS CONFIGURE_DEPENDS tests/pica/g_*.cpp)
 foreach(src ${PICA_GL_TESTS})
   get_filename_component(name ${src} NAME_WE)
   add_executable(pica_${name} ${src})
-  # Round 115: g_session drives the replay's session (replay.h), which lives in replay.cpp.
-  if(name STREQUAL "g_session")
+  # Round 115: g_session drives the replay's session (replay.h), which lives in replay.cpp; so
+  # does g_leftout (item 158, the player's mode).
+  if(name STREQUAL "g_session" OR name STREQUAL "g_leftout")
     target_sources(pica_${name} PRIVATE runtime/pica/replay/replay.cpp)
   endif()
   target_link_libraries(pica_${name} PRIVATE pica_gl)

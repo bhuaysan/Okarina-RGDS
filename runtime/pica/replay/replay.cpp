@@ -100,6 +100,97 @@ struct State {
   // Per screen (top, bottom): the events that can change what that screen shows
   // (session_screen_changes_of()).
   uint32_t screen_changes_of[2] = {0, 0};
+  uint32_t k = 0;  // the frame being replayed (one_frame)
+  // ROADMAP item 158 (D59), the player's mode (session_leave_out_draws, leave_out_draw()): the
+  // draws left out, and the first STOP line of each kind (the line without " frame <n>"), at
+  // most kKinds kinds; draws of a kind beyond them are left out and counted only.
+  static constexpr uint32_t kKinds = 32, kKindBytes = 320;
+  uint64_t left_out = 0;
+  uint32_t kinds = 0;
+  char kind[kKinds][kKindBytes] = {};
+  uint32_t kind_len[kKinds] = {};
+  // Item 158's test hook (session_force_draw_stop): the renderer of the frames from force_from
+  // to the first draw, which it refuses (forced is then its case); nullptr when none is due.
+  pica::Renderer* force = nullptr;
+  uint32_t force_from = 0;
+  bool force_done = false;
+  const char* forced = nullptr;
+};
+
+// The STOP line of `st` (a register's or the vertex shader's) as the replay ends with it: the
+// register's line (pica::format_stop), or in its place the case the targets (round 086), the
+// pipeline (round 100) or item 158's test hook named. One place for both the hard stop (act())
+// and the line of a draw left out (leave_out_draw()), so that the two cannot differ.
+void stop_line(const State& s, const pica::Status& st, uint32_t k, char* buf, size_t size) {
+  pica::format_stop(st, buf, size);
+  // A draw's reader or an INVALIDATE that met a buffer drawn into after a FLUSH (round 086):
+  // the case, not the register the handler stopped at.
+  if (s.targets->stop_case() != nullptr)
+    snprintf(buf, size, "pica: STOP %s frame %u", s.targets->stop_case(), k);
+  // A draw stopped for one of round 100's cases (Pipeline::stop_case): the case.
+  if (st.stop == pica::Stop::kRegister && s.pipeline->stop_case() != nullptr)
+    snprintf(buf, size, "pica: STOP %s frame %u", s.pipeline->stop_case(), k);
+  if (st.stop == pica::Stop::kRegister && s.forced != nullptr)
+    snprintf(buf, size, "pica: STOP %s frame %u", s.forced, k);
+}
+
+// ROADMAP item 158 (D59): the player's mode's answer to pica::Renderer::left_out (pipeline.h,
+// leave_out). A draw that would stop is left out, its STOP line kept once per kind; true.
+// False - the replay stops as before - for a stop that names FRAMEBUFFER_INVALIDATE or _FLUSH
+// (0x110, 0x111) or that comes with a GL failure: draw() names 0x111 for GL's failures and for a
+// write-back it could not make (pipeline.h), ours and not the game's, after which GL's state is
+// not known. D59's flip condition (a skipped draw the game could see) cannot hold here: the game
+// never reads the replay's memory or GL (the boundary carries frames one way, ROADMAP D17;
+// ledger A169), so a draw left out changes the picture only, never what the game does.
+bool leave_out_draw(void* ctx, const pica::Gpu&, uint32_t stop) {
+  State& s = *static_cast<State*>(ctx);
+  if (stop == 0x110 || stop == 0x111 || s.targets->gl_failure() != nullptr) return false;
+  pica::Status st;
+  st.stop = stop >= pica::kVertexShader ? pica::Stop::kVertexShader : pica::Stop::kRegister;
+  st.id = stop;
+  st.frame = s.k;
+  char line[State::kKindBytes];
+  stop_line(s, st, s.k, line, sizeof line);
+  s.pipeline->forget_stop_case();
+  s.targets->forget_stop_case();
+  s.forced = nullptr;
+  ++s.left_out;
+  // The kind: the line up to its last " frame " (every STOP line ends with " frame <n>").
+  size_t len = strlen(line);
+  for (const char* f = strstr(line, " frame "); f != nullptr; f = strstr(f + 1, " frame "))
+    len = size_t(f - line);
+  for (uint32_t i = 0; i < s.kinds; ++i)
+    if (s.kind_len[i] == len && memcmp(s.kind[i], line, len) == 0) return true;
+  if (s.kinds < State::kKinds) {
+    memcpy(s.kind[s.kinds], line, sizeof line);
+    s.kind_len[s.kinds++] = uint32_t(len);
+  }
+  return true;
+}
+
+// Item 158's test hook (session_force_draw_stop): the pipeline's renderer, but the first draw it
+// is given stops naming GPUREG_DRAWELEMENTS with the hook's case, as a draw the renderer has no
+// implementation for: left out in the player's mode, ending the replay otherwise.
+class Forced final : public pica::Renderer {
+ public:
+  explicit Forced(State& s) : s_(s) {}
+  bool flush(const pica::Gpu& gpu, uint32_t* stop) override { return s_.pipeline->flush(gpu, stop); }
+  bool invalidate(const pica::Gpu& gpu, uint32_t* stop) override {
+    return s_.pipeline->invalidate(gpu, stop);
+  }
+  bool draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) override {
+    if (s_.force_done) return s_.pipeline->draw(gpu, d, stop);
+    s_.force_done = true;
+    s_.forced = "DRAWELEMENTS (0x22F) forced by the test hook pica_stop_frame";
+    *stop = 0x22F;
+    return false;
+  }
+  bool left_out(const pica::Gpu& gpu, uint32_t stop) override {
+    return s_.pipeline->left_out(gpu, stop);
+  }
+
+ private:
+  State& s_;
 };
 
 // The screens' framebuffers: rows of 240 RGB8 pixels (the framebuffer info's stride, 0x2D0
@@ -334,7 +425,6 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
         s.gpu.submit_list(reinterpret_cast<const uint32_t*>(r + 16), size / 4);
     if (st.stop == pica::Stop::kNone) return true;
     *stop = true;
-    pica::format_stop(st, g_line, sizeof g_line);
     // A GL failure in bind(), invalidate() or sync() is ours, not the game's: the FAIL line names
     // the call and GL's error, where the register they stop at would blame the game (review 179, m13).
     if (st.stop == pica::Stop::kRegister && (st.id == 0x110 || st.id == 0x111) &&
@@ -342,12 +432,7 @@ bool act(State& s, const uint8_t* r, uint32_t k, uint32_t index, bool* stop) {
       *stop = false;
       return false;
     }
-    // A draw's reader or an INVALIDATE that met a buffer drawn into after a FLUSH (round 086):
-    // the case, not the register the handler stopped at.
-    if (s.targets->stop_case() != nullptr) bad("pica: STOP %s frame %u", s.targets->stop_case(), k);
-    // A draw stopped for one of round 100's cases (Pipeline::stop_case): the case.
-    if (st.stop == pica::Stop::kRegister && s.pipeline->stop_case() != nullptr)
-      bad("pica: STOP %s frame %u", s.pipeline->stop_case(), k);
+    stop_line(s, st, k, g_line, sizeof g_line);
     return false;
   }
   uint8_t* to = place(s, addr, size);
@@ -476,6 +561,8 @@ bool one_frame(State& s, const uint8_t* frame, uint32_t size, uint32_t k, const 
                bool* stop) {
   bool ok = check_frame(frame, size, k);
   s.gpu.begin_frame(k);
+  s.k = k;
+  if (s.force != nullptr && k >= s.force_from) s.gpu.set_renderer(s.force);
   // Round 152: between two frames the app draws its own (the present); the pipeline's record of
   // the GL state it set is not to be trusted after that.
   s.pipeline->forget_gl_state();
@@ -483,6 +570,10 @@ bool one_frame(State& s, const uint8_t* frame, uint32_t size, uint32_t k, const 
     ok = act(s, frame + p, k, n, stop);
   // The draw the pipeline holds (pipeline.h, repeats) is drawn before the frame ends:
   // the app draws its own between frames.
+  if (s.force != nullptr && s.force_done) {  // item 158's test hook has stopped its draw
+    s.gpu.set_renderer(s.pipeline);
+    s.force = nullptr;
+  }
   if (ok && !s.pipeline->draw_held()) ok = bad("GL: frame %u: a held draw failed", k);
   if (ok && s.expect_next < s.expect_end)
     ok = bad("frame %u: GX %s is not followed by the records it causes", k, kGxNames[s.gx]);
@@ -610,6 +701,7 @@ struct Session {
   pipeline::Pipeline pipeline;
   uint32_t next = 0;  // the frame record expected next
   bool over = false;  // a STOP or FAIL ended the replay
+  Forced forced{s};   // item 158's test hook (session_force_draw_stop)
   Session(uint8_t* vram, uint8_t* linear) : targets(vram, linear), pipeline(targets, vram, linear) {
     s.vram = vram;
     s.linear = linear;
@@ -654,6 +746,21 @@ bool session_shot(Session* session, const Shot* shot) {
 }
 
 const char* session_line(const Session*) { return g_line; }
+
+void session_leave_out_draws(Session* session) {
+  session->pipeline.leave_out(&leave_out_draw, &session->s);
+}
+uint32_t session_left_out_kinds(const Session* session) { return session->s.kinds; }
+const char* session_left_out_line(const Session* session, uint32_t i) {
+  return i < session->s.kinds ? session->s.kind[i] : nullptr;
+}
+uint64_t session_left_out_draws(const Session* session) { return session->s.left_out; }
+void session_force_draw_stop(Session* session, uint32_t frame) {
+  State& s = session->s;
+  s.force = &session->forced;
+  s.force_from = frame;
+  s.force_done = false;
+}
 
 const uint8_t* session_screen(Session* session, int screen, uint32_t* rows) {
   if (screen < 0 || screen > 1) return nullptr;

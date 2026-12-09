@@ -72,6 +72,28 @@ uint32_t session_screen_changes(const Session* session);
 uint32_t session_screen_changes_of(const Session* session, int screen);
 void session_close(Session* session);
 
+// ROADMAP item 158 (D59), the player's mode, which only the app's release build turns on (the
+// compile-time flag OOT3D_PLAYER_MODE, app/build.sh --template); every host tool keeps the hard
+// STOP. From this call on, a draw of `session` that would stop - a GPUREG_DRAWELEMENTS write of
+// the game's form whose register, vertex shader or renderer case has no implementation (rc 3,
+// the line the replay would end with) - is left out and the frame goes on: the draw changes no
+// pixel, the register file keeps what was written. Every other STOP (a register write that is
+// not a draw, a list, a GX command, a MEMORY record) and every FAIL, a GL failure in a draw
+// included, ends the replay as before.
+void session_leave_out_draws(Session* session);
+// The kinds of draw left out so far: a kind is a STOP line without its " frame <n>". Kind i's
+// line (i < session_left_out_kinds()) is the STOP line of its first draw left out, frame
+// included, as the replay would have ended with it; nullptr past them. At most 32 kinds are
+// kept; draws of a later kind are left out and counted in session_left_out_draws() alone.
+uint32_t session_left_out_kinds(const Session* session);
+const char* session_left_out_line(const Session* session, uint32_t i);
+uint64_t session_left_out_draws(const Session* session);
+// Item 158's test hook (the app's --ei pica_stop_frame): the first draw replayed in frame
+// `frame` or later stops as one the renderer has no implementation for, with the line "pica:
+// STOP DRAWELEMENTS (0x22F) forced by the test hook pica_stop_frame frame <n>" - left out under
+// session_leave_out_draws(), ending the replay (rc 3) otherwise. Once.
+void session_force_draw_stop(Session* session, uint32_t frame);
+
 // The renderer's part of a savestate (ROADMAP D43, docs/savestate.md "The renderer's part"),
 // at the end of the frame session_frame() replayed last: the processor's state (pica::Gpu), which
 // screens are shown from where, and VRAM and the linear heap as the replay has them, after
