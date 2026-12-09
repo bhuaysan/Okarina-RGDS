@@ -2467,6 +2467,41 @@ bool write_code_elf(const char* path, const char* out_dir, std::string* err) {
   return false;
 }
 
+bool read_exefs_file(const char* path, const char* name, uint32_t max_size, std::string* out,
+                     std::string* err) {
+  std::FILE* f = nullptr;
+  Loaded l;
+  Report r;
+  r.quiet = true;
+  std::string e;
+  if (!load(path, f, l, r)) {
+    e = r.first_fail;
+  } else {
+    const ExefsEntry* hit = nullptr;
+    for (const auto& x : l.exefs)
+      if (x.name == name) hit = &x;
+    const uint64_t data = l.ncch.offset + uint64_t(l.ncch.exefs_off) * kMediaUnit + 0x200;
+    if (!hit) {
+      e = std::string("no ") + name + " in ExeFS";
+    } else if (hit->size > max_size) {
+      e = std::string(name) + " is " + std::to_string(hit->size) + " bytes, more than " +
+          std::to_string(max_size);
+    } else if (!in_file(l, data + hit->offset, hit->size)) {
+      e = std::string(name) + " reaches past the end of the file";
+    } else {
+      out->assign(hit->size, '\0');
+      if (!read_at(f, data + hit->offset, out->data(), hit->size)) {
+        out->clear();
+        e = std::string(name) + " cannot be read";
+      }
+    }
+  }
+  if (f) std::fclose(f);
+  if (e.empty()) return true;
+  if (err) *err = e;
+  return false;
+}
+
 }  // namespace romcore
 
 #ifndef ROMTOOL_NO_MAIN

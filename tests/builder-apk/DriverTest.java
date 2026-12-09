@@ -110,9 +110,16 @@ final class DriverTest {
         refuses("a request number that is no number is refused", "is not a number",
                 () -> BuildRequest.parse(extras(with("request", "now"))));
         refuses("request 0 is refused", "not a positive number", () -> BuildRequest.parse(extras(with("request", "0"))));
-        for (String k : new String[] {"cmd", "rom", "romfs", "elf"}) {
+        for (String k : new String[] {"cmd", "rom"}) {
             refuses("a request without " + k + " is refused", "has no " + k, () -> BuildRequest.parse(extras(without(k))));
         }
+        // Step 4: without romfs and elf the builder reads the dump itself; one of them alone is refused.
+        final String[] dumpOnly = {"request", "1733700000124", "cmd", "build", "rom", "/storage/emulated/0/OoT3D-Native/game.cci"};
+        final BuildRequest d = BuildRequest.parse(extras(dumpOnly));
+        check(d.elf == null && d.romfsOffset == 0 && d.romfsSize == 0 && d.rom.endsWith("game.cci"),
+              "a request without romfs and elf parses: the builder reads code.elf and the range from the dump");
+        refuses("a request with romfs but no elf is refused", "romfs but no elf", () -> BuildRequest.parse(extras(without("elf"))));
+        refuses("a request with elf but no romfs is refused", "elf but no romfs", () -> BuildRequest.parse(extras(without("romfs"))));
         refuses("a RomFS range without its size is refused", "not <offset>:<size>",
                 () -> BuildRequest.parse(extras(with("romfs", "0x2fd800"))));
         refuses("an empty RomFS range is refused", "not a range", () -> BuildRequest.parse(extras(with("romfs", "0:0"))));
