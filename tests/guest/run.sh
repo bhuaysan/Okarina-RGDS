@@ -905,6 +905,26 @@ sys.exit(ctypes.CDLL(None, use_errno=True).syscall(nr, int(sys.argv[1]), int(sys
     else
       echo "FAIL: the guest after the app died (reader exit $grc, guest exit $(cat "$LV/gone.rc" 2>/dev/null)):"; grep -a '^pica-live\|^guest: ' "$LV/gone.txt" | tail -n 4; fail=1
     fi
+    # (4b) ROADMAP item 124 part B (reviews 188, 197): the app dies before its guest and the next
+    # app creates the same boundary file while that guest still waits (3 s here). The next app's
+    # create replaces the file instead of shrinking it (boundary.h, create()): the first guest's
+    # mapping stays whole and it ends by name with exit 6 at its wait's timeout - not by a SIGBUS
+    # (135) - while the next app's guest runs its frames on the new file.
+    rm -f "$LV/kA.rc" "$LV/k.bin"; rm -rf "$LV/kAs" "$LV/kBs"; mkdir -p "$LV/kAs" "$LV/kBs"
+    set +e
+    (ulimit -c 0; "$BUILD/pica-live" "$LV/k.bin" "$LV/kA" 3000 --die-after 2 -- sh -c 'sh tools/run-guest.sh "$@"; echo $? >"$0"' "$LV/kA.rc" "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$LV/kAs" --frames 100 --boundary "$LV/k.bin" >"$LV/kA.txt" 2>&1); karc=$?
+    "$BUILD/pica-live" "$LV/k.bin" "$LV/kB" 1000 -- sh tools/run-guest.sh "$FIX/guest/f_boundary_draw.elf" 30 "$FIX/guest/guest" --romfs "$ROMFS" --save-dir "$LV/kBs" --frames 6 --boundary "$LV/k.bin" >"$LV/kB.txt" 2>&1; kbrc=$?
+    i=0; while [ ! -s "$LV/kA.rc" ] && [ "$i" -lt 150 ]; do sleep 0.2; i=$((i + 1)); done
+    set -e
+    if [ "$karc" -eq 0 ] && [ "$(cat "$LV/kA.rc" 2>/dev/null)" = 6 ] &&
+       grep -aq '^guest: END the app is gone after [0-9]* frames$' "$LV/kA.txt" &&
+       ! grep -aq '^guest: STOP' "$LV/kA.txt" && [ "$kbrc" -eq 0 ] &&
+       grep -qx 'pica-live: 7 frames, timeouts guest 0 app 0, audio timeouts 0 dropped 0, run_state 2 exit_code 4' "$LV/kB.txt"; then
+      echo "ok:   the app dead before its guest, the next app's run on the same boundary file: the old guest ends by name (exit 6, no SIGBUS), the new one runs its 7 frames"
+    else
+      echo "FAIL: the next app's create beside a guest that outlived its app (first app $karc, its guest $(cat "$LV/kA.rc" 2>/dev/null), want 6; next app $kbrc):"; grep -a '^pica-live\|^guest: ' "$LV/kA.txt" "$LV/kB.txt" | tail -n 6; fail=1
+      pkill -KILL -f "^qemu-arm .*--boundary $LV/k.bin" || true
+    fi
     # (5) A boundary file the guest cannot use is refused before the program starts.
     set +e
     sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --boundary "$LV/none.bin" >"$LV/refuse.txt" 2>&1; rrc=$?

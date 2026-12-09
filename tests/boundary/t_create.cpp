@@ -75,6 +75,55 @@ int main(int argc, char** argv) {
             third.base[boundary::kFileBytes - 1] == 0,
         "the new file kept the last run's contents");
   release(third);
+
+  // ROADMAP item 124 part B (reviews 188, 197): the app is killed before its guest. The guest
+  // keeps its mapping (attach), the app's lock is gone with the app, and the next app creates
+  // the path again while that guest still runs. The guest's mapping stays whole - every page
+  // backed, its control page its own (a shrunk file: SIGBUS here, this process dies) - and it
+  // sees its app gone, which ends it by name. A new guest attaches the new run's file.
+  boundary::Map app;
+  check(boundary::create(path, 100, &app, &why), "the outlived app's create failed");
+  boundary::Map guest;
+  check(boundary::attach(path, &guest, &why), "the outliving guest's attach failed");
+  if (failures != 0) return 1;
+  boundary::store(guest.control->frame_seq, 9u);
+  guest.base[boundary::kFileBytes - 1] = 0x77;
+  check(!boundary::app_gone(guest), "the guest sees its app gone while the app lives");
+  release(app);  // the app is killed: its descriptor closes, its lock goes
+  boundary::Map next;
+  check(boundary::create(path, 100, &next, &why), "the next app's create failed beside a guest");
+  sum = 0;
+  for (uint32_t at = 0; at < boundary::kFileBytes; at += boundary::kPage) sum += guest.base[at];
+  check(guest.base[boundary::kFileBytes - 1] == 0x77 &&
+            boundary::load(guest.control->magic) == boundary::kMagic &&
+            boundary::load(guest.control->frame_seq) == 9u,
+        "the outliving guest's mapping changed");
+  check(boundary::app_gone(guest), "the outliving guest does not see its app gone");
+  check(next.control != nullptr && boundary::load(next.control->frame_seq) == 0u &&
+            next.base[boundary::kFileBytes - 1] == 0,
+        "the next app's file kept the outlived run's contents");
+  boundary::Map fresh;
+  check(boundary::attach(path, &fresh, &why), "a new guest cannot attach the next app's file");
+  if (failures != 0) return 1;
+  boundary::store(next.control->frame_done, 3u);
+  check(boundary::load(fresh.control->frame_done) == 3u &&
+            boundary::load(guest.control->frame_done) != 3u,
+        "the new guest does not map the next app's file alone");
+  check(!boundary::app_gone(fresh), "the new guest sees its living app gone");
+  struct stat left;
+  char part[1100];
+  snprintf(part, sizeof part, "%s.new", path);
+  check(stat(part, &left) != 0, "the create left its .new file");
+  // A second create while the next app holds the path still fails by the lock.
+  boundary::Map again;
+  check(!boundary::create(path, 100, &again, &why) &&
+            strcmp(why, "cannot lock the boundary file") == 0,
+        "a create beside the next app's run did not fail by the lock");
+  release(again);
+  check(boundary::load(fresh.control->frame_done) == 3u, "the refused create changed the file");
+  release(fresh);
+  release(guest);
+  release(next);
   unlink(path);
   if (failures != 0) return 1;
   printf("PASS create\n");

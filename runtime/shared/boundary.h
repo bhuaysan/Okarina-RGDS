@@ -67,6 +67,7 @@
 #include <linux/futex.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>  // rename
 #include <string.h>
 #include <sys/file.h>
 #include <sys/mman.h>
@@ -629,19 +630,43 @@ inline void renderer_answer(Map& m, uint32_t count, bool written) {
 inline bool create(const char* path, uint32_t wait_ms, Map* m, const char** why,
                    bool audio_consumer = false, uint32_t high_water = kAudioHighWater,
                    uint32_t first_frame = 0) {
-  // Round 107 (ROADMAP item 85): the file is opened without O_TRUNC and emptied only once the
-  // lock is held. Truncated at open(2), a second create on a path that an earlier run still holds
-  // (the app's next activity before the last one's run is released, review 197 N4) shrank the
-  // file under that run's mappings - its guest's and its app's - before the lock refused it, and
-  // their next access past the end raised SIGBUS. Holding the lock, the file is emptied and sized
-  // again (two ftruncate(2)s), so a new run starts from a zeroed control page as before.
+  // Round 107 (ROADMAP item 85): the file at `path` is opened without O_TRUNC, and a create on a
+  // path that an earlier run's app still holds (the app's next activity before the last one's
+  // run is released, review 197 N4) fails by the lock and changes nothing; truncated at open(2),
+  // the file shrank under that run's mappings and their next access raised SIGBUS.
+  // ROADMAP item 124 part B (reviews 188, 197): the lock says only that the earlier *app* is
+  // gone - its guest may still run, mapping the file, until its next wait times out and it ends
+  // by name ("the app is gone", app_gone()). So the earlier file is never shrunk at all: the new
+  // run's file is made beside it (<path>.new, sized, locked) and renamed over `path` - rename(2)
+  // replaces the name, while an earlier guest keeps its own mapping of the old file, whole, until
+  // it ends. The old file's lock is held until the rename is done and checked to be the file at
+  // `path` then, so two creates at once never both pass.
   *why = "cannot create the boundary file";
   m->fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
   if (m->fd < 0) return false;
   *why = "cannot lock the boundary file";
   if (flock(m->fd, LOCK_EX | LOCK_NB) != 0) return false;
-  *why = "cannot size or map the boundary file";
-  if (ftruncate(m->fd, 0) != 0 || ftruncate(m->fd, kFileBytes) != 0) return false;
+  struct stat held, named;
+  if (fstat(m->fd, &held) != 0 || stat(path, &named) != 0 || held.st_dev != named.st_dev ||
+      held.st_ino != named.st_ino)
+    return false;  // another create replaced the file between our open and our lock
+  *why = "cannot make the new boundary file";
+  char fresh[4096];
+  const size_t length = strlen(path);
+  if (length + sizeof ".new" > sizeof fresh) return false;
+  memcpy(fresh, path, length);
+  memcpy(fresh + length, ".new", sizeof ".new");
+  const int fd = open(fresh, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  if (fd < 0) return false;
+  if (flock(fd, LOCK_EX | LOCK_NB) != 0 || ftruncate(fd, kFileBytes) != 0 ||
+      rename(fresh, path) != 0) {
+    unlink(fresh);
+    close(fd);
+    return false;
+  }
+  close(m->fd);  // the old file's lock: released only now, with the new file in its place
+  m->fd = fd;
+  *why = "cannot map the boundary file";
   void* p = mmap(nullptr, kFileBytes, PROT_READ | PROT_WRITE, MAP_SHARED, m->fd, 0);
   if (p == MAP_FAILED) return false;
   m->base = static_cast<uint8_t*>(p);

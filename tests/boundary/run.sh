@@ -62,7 +62,7 @@ set +e
 timeout -s KILL 60 "$BUILD/boundary/t_create" "$FIX/boundary" >"$FIX/boundary/t_create.txt" 2>&1; tcr=$?
 set -e
 if [ "$tcr" -eq 0 ] && [ "$(tail -n 1 "$FIX/boundary/t_create.txt")" = "PASS create" ]; then
-  echo "ok:   a second create on a held boundary file fails by the lock and leaves the first mapping whole (t_create)"
+  echo "ok:   a second create on a held boundary file fails by the lock and leaves the first mapping whole; a create after the app died beside its still running guest replaces the file, the guest's mapping whole and its app gone (t_create)"
 else
   echo "FAIL: t_create (exit $tcr):"; sed 's/^/      /' "$FIX/boundary/t_create.txt"; fail=1
 fi
