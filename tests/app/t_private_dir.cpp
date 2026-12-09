@@ -2,22 +2,30 @@
 // and its own; a wider mode is repaired, a symlink / file / foreign uid is refused.
 // ROADMAP item 140: app/jni/shared_save.h, the packaged game's save folder in shared storage: only
 // the shape Main.java makes is taken, and the folder must be a real directory (no symlink).
+// ROADMAP item 126: shared_logs_path, and app/jni/end_log.h: the end log's name, content, the ten
+// kept, a planted symlink never written through, a symlinked logs folder refused.
 // Usage: t_private_dir <scratch dir>      Last line "PASS private_dir".
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "private_dir.h"
 #include "shared_save.h"
+#include "end_log.h"
 
 static int failures = 0;
 static void check(bool ok, const char* what) {
   if (ok) return;
   printf("FAIL %s\n", what);
   ++failures;
+}
+static void put_text(const char* path, const char* text) {
+  FILE* f = fopen(path, "w");
+  if (f != nullptr) fputs(text, f), fclose(f);
 }
 static unsigned mode_of(const char* p) {
   struct stat st;
@@ -128,6 +136,120 @@ int main(int argc, char** argv) {
   snprintf(q, sizeof q, "%s/no/such/OoT3D-Native/saves", base);
   check(!shared_save_dir_at(q, why, sizeof why) && strstr(why, "cannot make") != nullptr,
         "a shared folder under a missing parent is not refused");
+
+  // ROADMAP item 126: the logs folder beside the saves, and end_log.h's writer.
+  check(shared_logs_path("/storage/emulated/0/OoT3D-Native/saves", st, sizeof st) &&
+            strcmp(st, "/storage/emulated/0/OoT3D-Native/logs") == 0,
+        "the logs folder is not OoT3D-Native/logs beside the saves");
+  check(!shared_logs_path("/storage/emulated/0/OoT3D-Native/saves", st, 20),
+        "a logs path longer than its buffer is not refused");
+  for (const char* b : bad)
+    if (shared_logs_path(b, st, sizeof st)) printf("FAIL logs path made from \"%s\"\n", b), ++failures;
+  const char* log_names[] = {"20261209-120000.txt", "20261209-120000-1.txt", "20261209-120000-9.txt"};
+  for (const char* n : log_names) check(end_log_name(n), "an end log's name is not taken as one");
+  const char* other_names[] = {"", "20261209-120000.tx", "20261209-120000-0.txt", "20261209-120000-10.txt",
+                               "2026120a-120000.txt", "20261209_120000.txt", "20261209-120000.txt.bak",
+                               "notes.txt", "20261209-12000.txt", ".20261209-120000.txt"};
+  for (const char* n : other_names)
+    if (end_log_name(n)) printf("FAIL taken as an end log's name: \"%s\"\n", n), ++failures;
+  check(end_log_order("20261209-120000.txt", "20261209-120000-1.txt") < 0 &&
+            end_log_order("20261209-120000-2.txt", "20261209-120001.txt") < 0 &&
+            end_log_order("20261209-120000-2.txt", "20261209-120000-1.txt") > 0,
+        "end logs are not ordered by stamp, then suffix");
+  {
+    char logs[1200], glog[1200], out[1300], ewhy[300], body[200000];
+    snprintf(logs, sizeof logs, "%s/logs", base);
+    mkdir(logs, 0700);
+    snprintf(glog, sizeof glog, "%s/guest.log", base);
+    // A guest log of 70000 bytes ending in a STOP line: the log holds its last 65536 bytes.
+    FILE* g = fopen(glog, "w");
+    for (int i = 0; g != nullptr && i < 7000; ++i) fprintf(g, "line %04d\n", i % 10000);
+    if (g != nullptr) fprintf(g, "guest: STOP forced at frame 3 (test)\n"), fclose(g);
+    struct tm tm0 = {};
+    tm0.tm_year = 2026 - 1900, tm0.tm_mon = 11, tm0.tm_mday = 9, tm0.tm_hour = 12, tm0.tm_isdst = -1;
+    const time_t t0 = mktime(&tm0);
+    auto slurp = [&](const char* path) -> size_t {
+      body[0] = '\0';
+      FILE* f = fopen(path, "r");
+      if (f == nullptr) return 0;
+      const size_t n = fread(body, 1, sizeof body - 1, f);
+      fclose(f);
+      body[n] = '\0';
+      return n;
+    };
+    char want[1400];
+    snprintf(want, sizeof want, "%s/20261209-120000.txt", logs);
+    check(end_log_write(logs, glog, "END FAIL: the line", t0, out, sizeof out, ewhy, sizeof ewhy) &&
+              strcmp(out, want) == 0 && ewhy[0] == '\0',
+          "the end log is not written as <logs>/20261209-120000.txt");
+    const size_t n = slurp(want);
+    const char* tail = "guest: STOP forced at frame 3 (test)\n--- the app's END line ---\nEND FAIL: the line\n";
+    const char* hdr = "(the first 4501 bytes of the guest's log are left out)\n";
+    check(strncmp(body, hdr, strlen(hdr)) == 0 &&
+              n == strlen(hdr) + 65536 + strlen("--- the app's END line ---\nEND FAIL: the line\n") &&
+              n >= strlen(tail) && strcmp(body + n - strlen(tail), tail) == 0,
+          "the end log is not the guest log's last 64 KiB and the END line");
+    // The same second again: -1; a symlink planted at the next name is not written through.
+    char planted[1300], target[1300];
+    snprintf(target, sizeof target, "%s/target.txt", base);
+    put_text(target, "untouched\n");
+    snprintf(planted, sizeof planted, "%s/20261209-120000-1.txt", logs);
+    check(symlink(target, planted) == 0, "cannot plant the symlink");
+    snprintf(want, sizeof want, "%s/20261209-120000-2.txt", logs);
+    check(end_log_write(logs, "/no/such/guest.log", "END FAIL: two", t0, out, sizeof out, ewhy, sizeof ewhy) &&
+              strcmp(out, want) == 0,
+          "a second log in the same second is not -2 past a planted symlink");
+    slurp(target);
+    check(strcmp(body, "untouched\n") == 0, "a planted symlink was written through");
+    slurp(want);
+    check(strncmp(body, "(the guest's log /no/such/guest.log cannot be read: ", 52) == 0 &&
+              strstr(body, "END FAIL: two\n") != nullptr,
+          "a missing guest log is not named in the end log");
+    unlink(planted);
+    // Twelve older logs and a file of another name: after a write the ten newest of ours stay.
+    for (int i = 0; i < 12; ++i) {
+      snprintf(want, sizeof want, "%s/2026110%d-0000%02d.txt", logs, i / 6 + 1, i);
+      put_text(want, "old\n");
+    }
+    snprintf(want, sizeof want, "%s/notes.txt", logs);
+    put_text(want, "the player's\n");
+    check(end_log_write(logs, glog, "END FAIL: three", t0 + 1, out, sizeof out, ewhy, sizeof ewhy) &&
+              ewhy[0] == '\0',
+          "the third end log was not written");
+    int ours = 0, oldest_left = 0;
+    for (int i = 0; i < 12; ++i) {
+      snprintf(want, sizeof want, "%s/2026110%d-0000%02d.txt", logs, i / 6 + 1, i);
+      if (access(want, F_OK) == 0) ++ours, oldest_left = oldest_left == 0 ? i + 1 : oldest_left;
+    }
+    snprintf(want, sizeof want, "%s/20261209-120000.txt", logs);
+    const bool first_left = access(want, F_OK) == 0;
+    snprintf(want, sizeof want, "%s/20261209-120000-2.txt", logs);
+    const bool second_left = access(want, F_OK) == 0;
+    snprintf(want, sizeof want, "%s/notes.txt", logs);
+    check(ours == 7 && oldest_left == 6 && first_left && second_left && access(out, F_OK) == 0 &&
+              access(want, F_OK) == 0,
+          "not the ten newest end logs kept (and the player's file)");
+    // A clock set back: the new log is the oldest by name and still stays; ten are kept.
+    check(end_log_write(logs, glog, "END FAIL: back", t0 - 86400 * 400, out, sizeof out, ewhy, sizeof ewhy) &&
+              access(out, F_OK) == 0,
+          "a log written with a clock set back was removed at once");
+    snprintf(want, sizeof want, "%s/20261101-000005.txt", logs);
+    check(access(want, F_OK) != 0, "the oldest log was not removed for the one written with a clock set back");
+    // A symlinked logs folder is refused, its target untouched; so is a missing one.
+    char link[1300], tdir[1300];
+    snprintf(tdir, sizeof tdir, "%s/elsewhere", base);
+    mkdir(tdir, 0700);
+    snprintf(link, sizeof link, "%s/logs-link", base);
+    check(symlink(tdir, link) == 0, "cannot make the logs symlink");
+    check(!end_log_write(link, glog, "END FAIL", t0, out, sizeof out, ewhy, sizeof ewhy) &&
+              strstr(ewhy, "symlink") != nullptr,
+          "a symlinked logs folder is not refused as a symlink");
+    snprintf(want, sizeof want, "%s/20261209-120000.txt", tdir);
+    check(access(want, F_OK) != 0, "a log was written through the symlinked folder");
+    snprintf(want, sizeof want, "%s/no-such", base);
+    check(!end_log_write(want, glog, "END FAIL", t0, out, sizeof out, ewhy, sizeof ewhy) && ewhy[0] != '\0',
+          "a missing logs folder is not refused by name");
+  }
 
   if (failures == 0) printf("PASS private_dir\n");
   return failures == 0 ? 0 : 1;

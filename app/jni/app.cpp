@@ -75,6 +75,7 @@
 #include "pairlink.h"
 #include "private_dir.h"
 #include "shared_save.h"
+#include "end_log.h"
 #include "record.h"
 #include "counter.h"
 #include "ontime.h"
@@ -119,6 +120,9 @@ struct Options {
   // Item 140: where the savestates live: <files>/states, or OoT3D-Native/states beside the shared
   // saves (shared_states_path). Set by the start's checks (run()).
   char states[1100];
+  // Item 126: where a run that did not end ok leaves its log (end_log.h): <files>/logs, or
+  // OoT3D-Native/logs beside the shared saves (shared_logs_path); "" = none (a path too long).
+  char logs[1100];
   motion::Config gyro;  // ROADMAP item 128: --ei gyro, gyrosens, gyroinvert (motion_options)
 };
 
@@ -2749,6 +2753,31 @@ constexpr uint64_t kGuestGraceMs = 1000;
 // Round 133: how long finish() waits for a guest that was sent SIGTERM, before the SIGKILL.
 constexpr uint64_t kTermGraceMs = 500;
 
+// ROADMAP item 126 (end_log.h): a run that did not end ok leaves the end of its guest's log and
+// its END line in g_opt.logs, and the player's line names the file. Nothing here changes how the
+// run ended: a directory refused or a write that fails is logged ("end log: not written") and
+// the end screen comes as before.
+void leave_end_log(const Run& r, const char* end_line) {
+  if (g_opt.logs[0] == '\0') return;
+  char why[300], path[1300];
+  const bool dir_ok = g_opt.shared_save[0] != '\0'
+                          ? shared_save_dir_at(g_opt.logs, why, sizeof why)
+                          : private_dir(g_opt.logs, why, sizeof why) != PrivateDir::kRefused;
+  if (!dir_ok) {
+    LOG("end log: not written: %s refused: %s", g_opt.logs, why);
+    return;
+  }
+  if (!end_log_write(g_opt.logs, r.guest_log, end_line, time(nullptr), path, sizeof path, why,
+                     sizeof why)) {
+    LOG("end log: not written: %s", why);
+    return;
+  }
+  LOG("end log: %s", path);
+  if (why[0] != '\0') LOG("end log: %s", why);
+  const size_t n = strlen(g_end_text);
+  snprintf(g_end_text + n, sizeof g_end_text - n, " The log: %s.", path);
+}
+
 void finish(Run& r) {
   wake_nice(r, false);  // round 148: the render thread outlives the run
   run_nice(r, false);   // round 155: the same
@@ -2816,7 +2845,10 @@ void finish(Run& r) {
   else
     snprintf(g_end_text, sizeof g_end_text, "The run ended (FAIL): %s", r.ended[0] ? r.ended : "?");
   if (r.m.control == nullptr) {
-    LOG("END FAIL: %s", r.ended);
+    char end_line[400];
+    snprintf(end_line, sizeof end_line, "END FAIL: %s", r.ended);
+    LOG("%s", end_line);
+    leave_end_log(r, end_line);
     return;
   }
   const boundary::Control& c = *r.m.control;
@@ -2853,7 +2885,8 @@ void finish(Run& r) {
   const double audio_rate = a.read > 1 && a.last_ns > a.first_ns
                                 ? double(a.read - 1) * 1e9 / double(a.last_ns - a.first_ns)
                                 : 0.0;
-  LOG("END %s: frames read %u, published %u, done %u, timeouts guest %u app %u, run_state %u "
+  char end_line[2048];
+  snprintf(end_line, sizeof end_line, "END %s: frames read %u, published %u, done %u, timeouts guest %u app %u, run_state %u "
       "exit_code %d, guest exit %d; audio %s: frames read %u of %u written (%.2f a second), "
       "underruns %u (%llu frames of silence), xruns %d, guest audio timeouts %u dropped %u, "
       "callbacks %u of %d-%d frames, reopened %u; waits for a frame: the first %llu ms, the "
@@ -2867,9 +2900,11 @@ void finish(Run& r) {
       (unsigned long long)(r.longest_wait_ns / 1000000ull), r.pauses,
       (unsigned long long)(r.paused_ns / 1000000ull), r.pause_guest_timeouts,
       r.pause_audio_timeouts, r.skipped, r.unchanged, r.ended[0] ? r.ended : "?");
+  LOG("%s", end_line);
   if (r.stop[0] == '\0' && !guest_stopped)  // the checks above may have failed the run
     snprintf(g_end_text, sizeof g_end_text, "The run ended%s: %s", ok ? "" : " (FAIL)",
              r.ended[0] ? r.ended : "?");
+  if (!ok) leave_end_log(r, end_line);
 }
 
 // A player's run has ended (a renderer's or the guest's stop, a fault, its frames): the owner
@@ -3041,6 +3076,12 @@ void* run(void*) {
                 sizeof g_opt.states) {
     LOG("END FAIL: start-up: the states directory's path is too long");
     return nullptr;
+  }
+  if (g_opt.shared_save[0] != '\0'
+          ? !shared_logs_path(g_opt.shared_save, g_opt.logs, sizeof g_opt.logs)
+          : size_t(snprintf(g_opt.logs, sizeof g_opt.logs, "%s/logs", g_opt.files)) >= sizeof g_opt.logs) {
+    LOG("end log: the logs directory's path is too long; no run leaves a log");
+    g_opt.logs[0] = '\0';
   }
   const char* colon = strchr(g_opt.romfs, ':');
   if ((g_opt.image[0] != '\0' && !plain_name(g_opt.image, strlen(g_opt.image))) ||

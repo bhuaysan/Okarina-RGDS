@@ -231,7 +231,11 @@
 //                 reaches its frames ends with "The run ended: " and why; an older run's
 //                 number gets null
 //   guest-stop    item 126: a guest's STOP (exit 3) ends the run FAIL as "the guest stopped", its
-//                 STOP line in logcat, ended() names it and the kept save, no run starts after it
+//                 STOP line in logcat, ended() names it and the kept save, no run starts after it;
+//                 its end log (app/jni/end_log.h) in <files>/logs, named in ended(); end-text,
+//                 exit and quiet leave one too, normal and end-text's ok run none
+//   end-log-refused, end-log-file  item 126: <files>/logs a symlink or a file: no log, a line
+//                 says so, the end as before
 //   state-load-after-stop  a player's run stopped by the renderer waits: running() false, ended()
 //                 with the hint, a save refused by note, SELECT+L3+R3 starts a run from the state
 //   state-load-after-end-none  the same wait without a state: the load refused by note; a
@@ -562,6 +566,41 @@ const char* recordings() {
   }
   return out;
 }
+// ROADMAP item 126: the end logs in <files>/logs (app/jni/end_log.h names: yyyymmdd-hhmmss.txt):
+// their count, and the newest's path in `newest` ("" when there is none).
+int end_logs(char* newest, size_t size) {
+  char dir[1300];
+  snprintf(dir, sizeof dir, "%s/logs", g_files);
+  newest[0] = '\0';
+  int n = 0;
+  char best[256] = "";
+  if (DIR* d = opendir(dir)) {
+    while (struct dirent* e = readdir(d)) {
+      const char* m = e->d_name;
+      if (strlen(m) < 19 || strcmp(m + strlen(m) - 4, ".txt") != 0 || m[8] != '-') continue;
+      ++n;
+      if (strcmp(m, best) > 0) snprintf(best, sizeof best, "%s", m);
+    }
+    closedir(d);
+  }
+  if (n > 0) snprintf(newest, size, "%s/%s", dir, best);
+  return n;
+}
+// The end log a FAIL run left: exactly one, holding the end of the guest's log (its `guest_line`)
+// and the app's END line (with `ended_part`), and logcat names it.
+void check_end_log(const char* guest_line, const char* ended_part, const char* what) {
+  char path[1400], msg[300];
+  const int n = end_logs(path, sizeof path);
+  const char* text = n == 1 ? slurp(path) : "";
+  const char* sep = strstr(text, "--- the app's END line ---\nEND FAIL: ");
+  snprintf(msg, sizeof msg, "%s: not one end log with the guest's line, the END line and \"%s\" (%d logs)",
+           what, ended_part, n);
+  check(n == 1 && strstr(text, guest_line) != nullptr && sep != nullptr && strstr(sep, ended_part) != nullptr, msg);
+  char line[1500];
+  snprintf(line, sizeof line, "end log: %s", path);
+  snprintf(msg, sizeof msg, "%s: logcat does not name the end log", what);
+  check(n == 1 && fake::log_lines(line) == 1, msg);
+}
 void put_file(const char* path, const char* text) {
   const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
   if (fd >= 0) {
@@ -641,6 +680,9 @@ int main(int argc, char** argv) {
     check(fake::frames_replayed() == 5, "not 5 frames replayed");
     check(reaped(guest_pid(0)), "the guest was not reaped");
     check(fake::streams_open() == 0, "a stream is left open");
+    char newest[1400];
+    check(end_logs(newest, sizeof newest) == 0 && fake::log_wait("end log: ", 0) == nullptr,
+          "a run that ended ok left an end log");
   } else if (strcmp(g_case, "lever") == 0) {
     // --ei lever <mask> (ROADMAP D39): bits 0 and 4 are the renderer's (pipeline::levers), kept
     // from the guest; bit 4 (the top's 2D draws, pipeline.h kLeverHud) only with the guest's
@@ -698,6 +740,7 @@ int main(int argc, char** argv) {
     check(end != nullptr && strncmp(end, "END FAIL", 8) == 0, "the run did not end FAIL");
     check(reaped(guest_pid(0)), "the guest was not reaped");
     check(fake::streams_open() == 0, "a stream is left open");
+    check_end_log("fake guest: exit, 5 frames\n", "ended: the guest exited without a word", "exit");
   } else if (strcmp(g_case, "restart") == 0) {
     int at = -1;
     for (int run = 0; run < 2; ++run) {
@@ -2513,6 +2556,7 @@ int main(int argc, char** argv) {
               strstr(why, "pica: fake session") != nullptr,
           "ended() does not name the stop and the replay's line");
     if (why != nullptr) printf("ended: %s\n", why);
+    check_end_log("fake guest: frames, 20 frames\n", "ended: a frame did not replay", "end-text");
     const jlong first = g_run;
     stop();
     fake::stop_at_frame(-1);
@@ -2531,6 +2575,8 @@ int main(int argc, char** argv) {
           "ended() of a run that reached its frames does not say it ended");
     if (why2 != nullptr) printf("ended: %s\n", why2);
     check(ended(first) == nullptr, "an older run's number gets a line");
+    char newest[1400];
+    check(end_logs(newest, sizeof newest) == 1, "a run that ended ok left an end log");
     stop();
   } else if (strcmp(g_case, "guest-stop") == 0) {
     // ROADMAP item 126: the guest's STOP (exit 3, fake guest "stop") ends the run FAIL by name,
@@ -2557,6 +2603,48 @@ int main(int argc, char** argv) {
     if (why != nullptr) printf("ended: %s\n", why);
     usleep(300000);
     check(fake::log_lines("guest started:") == 1 && !running(), "a run started after the STOP");
+    // The end log (end_log.h): the guest's log's end and the END line, named to the player.
+    check_end_log("guest: STOP forced at frame 3 (test)\n", "ended: the guest stopped", "guest-stop");
+    char newest[1400], named[1500];
+    end_logs(newest, sizeof newest);
+    snprintf(named, sizeof named, " The log: %s. (SELECT+L3+R3", newest);
+    check(why != nullptr && strstr(why, named) != nullptr, "ended() does not name the end log");
+    stop();
+  } else if (strcmp(g_case, "end-log-refused") == 0 || strcmp(g_case, "end-log-file") == 0) {
+    // ROADMAP item 126: a logs folder that is a symlink (to a directory of ours) or a file: no log
+    // is written, through it or anywhere, the reason is in logcat, and the run's end is as before
+    // (END FAIL by name, the player's STOP line without a log).
+    char logs[1300], elsewhere[1300];
+    snprintf(logs, sizeof logs, "%s/logs", g_files);
+    snprintf(elsewhere, sizeof elsewhere, "%s/elsewhere", g_files);
+    if (strcmp(g_case, "end-log-refused") == 0) {
+      mkdir(elsewhere, 0700);
+      check(symlink(elsewhere, logs) == 0, "cannot make the logs symlink");
+    } else {
+      put_file(logs, "not a folder\n");
+    }
+    Args a;
+    a.image = "stop";
+    a.frames = 3;
+    start(a);
+    const char* end = fake::log_wait("END ", 5000);
+    check(end != nullptr && strncmp(end, "END FAIL", 8) == 0 && strstr(end, "ended: the guest stopped") != nullptr,
+          "the run did not end FAIL as the guest's STOP");
+    for (int i = 0; i < 200 && running(); ++i) usleep(10000);
+    check(fake::log_wait("end log: not written: ", 0) != nullptr, "no line says the end log was not written");
+    check(fake::log_wait("end log: /", 0) == nullptr, "an end log was named");
+    const char* why = ended();
+    check(why != nullptr && strncmp(why, "The game reached something", 26) == 0 &&
+              strstr(why, "The log:") == nullptr && strstr(why, "(SELECT+L3+R3 loads the last state)") != nullptr,
+          "the player's line is not the STOP's, without a log");
+    DIR* d = opendir(elsewhere);
+    int n = 0;
+    while (d != nullptr && readdir(d) != nullptr) ++n;
+    if (d != nullptr) closedir(d);
+    check(n <= 2, "a log was written through the symlinked folder");
+    struct stat st;
+    check(lstat(logs, &st) == 0 && (strcmp(g_case, "end-log-refused") == 0 ? S_ISLNK(st.st_mode) : S_ISREG(st.st_mode)),
+          "the logs symlink or file was replaced");
     stop();
   } else if (strcmp(g_case, "timer-fails") == 0) {
     fake::timer(2);
@@ -3640,6 +3728,7 @@ int main(int argc, char** argv) {
     check(s < 3.0, "the run took 3 s or more to end");
     check(fake::log_lines("FAIL the guest did not end within 1000 ms of the stop request: ended by SIGTERM") == 1,
           "no line names the SIGTERM");
+    check_end_log("fake guest: quiet, 5 frames\n", "ended: the guest went quiet", "quiet");
     check(reaped(guest_pid(0)), "the guest was not reaped");
     check(fake::streams_open() == 0, "a stream is left open");
   } else if (strcmp(g_case, "quiet-stubborn") == 0) {
