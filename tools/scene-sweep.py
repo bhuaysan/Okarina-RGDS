@@ -132,6 +132,12 @@ Gone from `--cutscenes --every` (142 -> 110 runs an age, the 13 unreached pairs 
 the err:f of 99/1226; each of those (scene, setup) pairs still runs from the scene's first group.
 Scene 99 (from 343) setup 4 for a child and setups 5 and 8 for an adult are game-own rows (GAME_OWN:
 a cutscene of the other age).
+Measured (round 282, from the 100 % base, day, --every, each age in its own work dir): 110 runs an
+age, 13 pairs unreached, as computed. Adult: guest END 106, game-own 4 (89/270 setups 5 and 6,
+99/343 setups 5 and 8), pica END 105 and `pica: STOP LIGHT0_XY` 1 (107/1577 setup 7); child: guest
+END 107, game-own 3 (89/270 setups 5 and 6, 99/343 setup 4), the same LIGHT0_XY. No data abort,
+exit 137 or err:f is left that is not a game-own row: round 274's 19 data aborts, 2 exit 137 and
+the err:f are gone, END 120 / 121 became 106 / 107 of 110 runs.
 With --random SEED (0..999999999; item 149, step 2) each run is played, not idled: from 30 frames
 after the base frame (RANDOM_START) to its last, an input script made from (SEED, scene, entrance,
 setup) alone (random_script; the scene and setup the row names, before the run) holds the circle
