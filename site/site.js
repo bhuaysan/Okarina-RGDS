@@ -31,4 +31,12 @@
   };
   addEventListener("scroll", mark, { passive: true });
   mark();
+
+  // A link to one question (the hero's "Is this legal?") opens that question.
+  const openTarget = () => {
+    const t = location.hash && document.getElementById(location.hash.slice(1));
+    if (t && t.tagName === "DETAILS") t.open = true;
+  };
+  addEventListener("hashchange", openTarget);
+  openTarget();
 })();

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Okarina RGDS: download the builder</title>
-<meta name="description" content="Okarina RGDS runs the 3DS game you own natively on the Anbernic RG DS. The builder makes the game from your own decrypted dump. It contains no game data.">
+<meta name="description" content="Okarina RGDS runs your own copy of The Legend of Zelda: Ocarina of Time 3D natively on the Anbernic RG DS. No emulator; the builder makes the game from your own decrypted dump and contains no game data.">
 <meta name="color-scheme" content="dark">
 <link rel="preload" href="fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
@@ -29,8 +29,8 @@
   <section class="hero" aria-labelledby="hero-title">
     <div class="hero-copy">
       <p class="logo" aria-label="Okarina RGDS"><span class="logo-word" aria-hidden="true">Okarina</span><span class="logo-tag" aria-hidden="true">RGDS</span></p>
-      <h1 id="hero-title">The 3DS game you own, running natively on the RG&nbsp;DS.</h1>
-      <p class="lede">The builder turns a decrypted dump of your own copy into the game, installed as its own app on the device. Builds with other settings install as updates and keep your saves.</p>
+      <h1 id="hero-title">No emulator. The game's own code, on the RG&nbsp;DS.</h1>
+      <p class="lede">Okarina runs your own copy of <cite>The Legend of Zelda: Ocarina of Time&nbsp;3D</cite> natively on the Anbernic RG DS. The builder makes the game from your dump and installs it as its own app.</p>
 
       <div class="get">
         <a class="download" data-release-href="download" href="https://github.com/OWNER/REPO/releases/latest/download/okarina-rgds-builder.apk">
@@ -43,14 +43,7 @@
         <a class="quiet-link" data-release-href="notes" href="https://github.com/OWNER/REPO/releases/latest">Release notes</a>
       </div>
 
-      <ul class="facts" aria-label="At a glance">
-        <li>RG DS only</li>
-        <li>US release, Rev 1, as .cci</li>
-        <li>GPL-3.0-or-later</li>
-        <li>No game data inside</li>
-      </ul>
-
-      <p class="legal"><strong>You need your own copy of the game.</strong> The builder contains no game files and nothing taken from them. It works only with a decrypted dump you made from your own cartridge. Nobody here shares or links to game files.</p>
+      <p class="legal"><strong>Needs your own dump.</strong> Contains no game data. <a href="#faq-legal">Is this legal?</a></p>
     </div>
 
   </section>
@@ -88,9 +81,9 @@
       <p>What people ask before they install.</p>
     </header>
     <div class="faq">
-      <details>
+      <details id="faq-legal">
         <summary><span>Is this legal?</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6l4.5 4.5L12.5 6"/></svg></summary>
-        <p>Okarina RGDS is free, open-source software under the GPL-3.0-or-later. It contains no game data: no files from the cartridge, no system files, nothing from Nintendo. It is not affiliated with or endorsed by Nintendo. To play, you need your own copy of the game, dumped from your own cartridge. Downloading the game instead of dumping your own is piracy, and this project does not support it.</p>
+        <p>Okarina RGDS is free, open-source software under the GPL-3.0-or-later. It contains no game data: no files from the cartridge, no system files, nothing taken from them, nothing from Nintendo. It is not affiliated with or endorsed by Nintendo. To play, you need your own copy of the game, dumped from your own cartridge. Downloading the game instead of dumping your own is piracy, and this project does not support it: nobody here shares or links to game files.</p>
       </details>
       <details>
         <summary><span>What does "natively" mean?</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6l4.5 4.5L12.5 6"/></svg></summary>
@@ -146,7 +139,7 @@
 </main>
 
 <footer class="foot">
-  <p><span class="mark-small">Okarina RGDS</span> is not affiliated with or endorsed by Nintendo. It contains no game data. Trademarks belong to their owners.</p>
+  <p><span class="mark-small">Okarina RGDS</span> is not affiliated with or endorsed by Nintendo. It contains no game data. <cite>The Legend of Zelda</cite> and <cite>Ocarina of Time</cite> are trademarks of Nintendo.</p>
   <p class="foot-links"><a data-release-href="repo" href="https://github.com/OWNER/REPO">Source on GitHub</a> <a href="#source">SHA-256</a></p>
 </footer>
 </body>

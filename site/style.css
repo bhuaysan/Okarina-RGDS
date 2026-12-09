@@ -87,9 +87,8 @@ h1 { font-weight: 600; font-size: clamp(1.8rem, 3vw, 2.6rem); line-height: 1.12;
 .download-meta { font-size: 13.5px; color: #4b4d53; font-variant-numeric: tabular-nums; }
 .quiet-link { font-size: 15px; color: var(--muted); }
 
-.facts { list-style: none; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
-.facts li { font-size: 13.5px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 5px 12px; }
-.legal { font-size: 15px; line-height: 1.6; color: var(--muted); max-width: 36em; padding-top: 22px; border-top: 1px solid var(--line); }
+.legal { font-size: 15px; color: var(--muted); }
+cite { font-style: normal; color: var(--text); }
 .legal strong { color: var(--text); font-weight: 600; }
 
 /* Sections below */
@@ -145,6 +144,7 @@ h1 { font-weight: 600; font-size: clamp(1.8rem, 3vw, 2.6rem); line-height: 1.12;
 .foot { border-top: 1px solid var(--line); padding: 36px var(--gutter) 48px; max-width: 1480px; margin: 0 auto; color: var(--faint); font-size: 14px; }
 .foot-links { display: flex; gap: 20px; margin-top: 10px; }
 .foot-links a { color: var(--muted); }
+.foot cite { color: inherit; }
 .mark-small { font: 700 14px/1 var(--serif); color: var(--muted); letter-spacing: .03em; }
 
 /* One authored moment: the name comes up out of the dark as the page opens. */
