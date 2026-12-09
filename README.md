@@ -1,4 +1,4 @@
-# OoT3D-Native
+# Okarina RGDS
 
 Clean-room native port of **The Legend of Zelda: Ocarina of Time 3D**
 (Nintendo 3DS, `CTR-P-AQEE` Rev 1) to the **Anbernic RG DS** — both screens, no

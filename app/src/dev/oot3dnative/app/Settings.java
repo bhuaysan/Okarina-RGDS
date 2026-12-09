@@ -172,7 +172,7 @@ final class Settings {
                 || sensitivity < SENS_MIN || sensitivity > SENS_MAX) {
             throw new IllegalArgumentException("a setting out of the screen's range");
         }
-        return "# OoT3D-Native's settings, written by the settings screen on the device\n"
+        return "# Okarina RGDS's settings, written by the settings screen on the device\n"
                + "native=" + resolution + "\n"
                + "lever=" + (aspect ? LEVER_ASPECT : LEVER_LETTERBOX) + "\n"
                + "audio=1\n"

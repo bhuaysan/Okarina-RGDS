@@ -1,6 +1,6 @@
 // The settings screen on the device (ROADMAP item 144 slice 4, owner 2026-12-05): the shell's own
 // settings, written to files/settings.properties, which Main.java reads where the APK carries no
-// assets/settings.properties. Reached from the app list ("OoT3D-Native Settings", a second launcher
+// assets/settings.properties. Reached from the app list ("Okarina RGDS Settings", a second launcher
 // entry in the template) and from the import's last screen. Changes take effect at the game's next
 // start. In an APK the PC builder made, the builder's file decides: the screen shows its values
 // and says so, and changes nothing (owner's choice).

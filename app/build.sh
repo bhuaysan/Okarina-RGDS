@@ -82,7 +82,7 @@ if [ "$TEMPLATE" -eq 1 ]; then
       -e 's| android:debuggable="true"||' \
       -e 's|android:name="\.Main"|android:name="dev.oot3dnative.app.Main"|' \
       -e 's|android:name="\.SettingsScreen"|android:name="dev.oot3dnative.app.SettingsScreen"|' \
-      -e 's|android:label="OoT3D-Native Settings"|android:label="@string/settings_label"|' \
+      -e 's|android:label="Okarina RGDS Settings"|android:label="@string/settings_label"|' \
       -e 's|<application |<application android:icon="@mipmap/ic_launcher" |' \
       -e 's|android:theme="@android:style/Theme.NoTitleBar.Fullscreen" />|android:theme="@android:style/Theme.NoTitleBar.Fullscreen">\
             <intent-filter>\
@@ -106,9 +106,9 @@ if [ "$TEMPLATE" -eq 1 ]; then
   PYTHONPATH=builder python3 -m oot3d_builder.icon "$OUT/res/mipmap-mdpi/ic_launcher.png"
   # The settings screen's entry in the app list (item 144 slice 4), English and German.
   mkdir -p "$OUT/res/values" "$OUT/res/values-de"
-  printf '<resources><string name="settings_label">OoT3D-Native Settings</string></resources>\n' \
+  printf '<resources><string name="settings_label">Okarina RGDS Settings</string></resources>\n' \
     >"$OUT/res/values/strings.xml"
-  printf '<resources><string name="settings_label">OoT3D-Native Einstellungen</string></resources>\n' \
+  printf '<resources><string name="settings_label">Okarina RGDS Einstellungen</string></resources>\n' \
     >"$OUT/res/values-de/strings.xml"
   # --no-crunch: the PNG goes in as written (the builder swaps its bytes, not a resource).
   "$BT/aapt2" compile --no-crunch --dir "$OUT/res" -o "$OUT/res.flat.zip"
