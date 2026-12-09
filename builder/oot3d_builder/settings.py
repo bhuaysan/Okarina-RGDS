@@ -1,6 +1,6 @@
 """The player's settings: one schema for the CLI, the window (slice 3) and settings.properties.
 
-The keys and ranges are the app's (app/src/dev/oot3dnative/app/Settings.java, which refuses a file
+The keys and ranges are the app's (app/src/dev/okarina/app/Settings.java, which refuses a file
 with any other key or a value out of range); the defaults are ROADMAP D46/D47's: 2x, 4:3 (lever 24), aim by motion on, counter hidden.
 Debug and pacing values (interval, skip, place, profile, ...) are not offered (docs/builder.md).
 

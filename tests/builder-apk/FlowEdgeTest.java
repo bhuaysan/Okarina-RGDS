@@ -3,7 +3,7 @@
 // passes again (all files access, the dump, free space, install unknown apps), and while a build
 // or Android's dialog runs no return, press or report starts a second one.
 // Prints ok:/FAIL: lines, then "PASS flow-edge".
-package dev.oot3dnative.builder;
+package dev.okarina.builder;
 
 import java.util.Arrays;
 import java.util.List;

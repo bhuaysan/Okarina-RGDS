@@ -73,11 +73,11 @@ def main() -> int:
     bad = bytearray(aqee)
     bad[off + size - 1] ^= 0xFF
     (out / "badmerkle.cci").write_bytes(bad)
-    ok = {"template": 3, "package": "dev.oot3dnative.game", "versionCode": 1, "icon": ICON}
+    ok = {"template": 3, "package": "dev.okarina.game", "versionCode": 1, "icon": ICON}
     template(out / "template.apk", ok)
     template(out / "template-v2.apk", dict(ok, template=2))
     template(out / "template-noicon.apk", dict(ok, icon="res/none.png"))
-    template(out / "template-pkg.apk", dict(ok, package="dev.oot3dnative.app"))
+    template(out / "template-pkg.apk", dict(ok, package="dev.okarina.app"))
     template(out / "template-game.apk", ok, {"assets/game/romfs.bin": b"x"})
     return 0
 

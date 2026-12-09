@@ -65,8 +65,8 @@ rom.cci  ─► romtool verif / elf / romfs-range ─► assets/game/code.elf   
 ## What changes in the app
 
 - `app/build.sh --template <out>` builds the template (signed as it is, it is item 144's release
-  shell: "Slice 5 built"): package `dev.oot3dnative.game` (the
-  developer build `dev.oot3dnative.app` and the owner's saves in it stay as they are), not
+  shell: "Slice 5 built"): package `dev.okarina.game` (the
+  developer build `dev.okarina.app` and the owner's saves in it stay as they are), not
   debuggable, without the synthetic program, unsigned, with its version in `assets/template.json`
   so the builder can refuse a template it does not know.
 - `Main.java` takes its defaults from `assets/settings.properties` when present, else from today's
@@ -101,7 +101,7 @@ this (2026-12-05, option B) over a fixed public key and an in-app export.
   once from `files/states` the same way (kept as `files/states-moved`). Shared storage has no
   `RENAME_EXCHANGE`; the guest replaces a state through `<dir>.old` there (`docs/savestate.md`).
 - **What stays private.** Recordings and the shader cache stay in the app's private storage and
-  are lost with an uninstall. The developer build `dev.oot3dnative.app` and runs with a `save`
+  are lost with an uninstall. The developer build `dev.okarina.app` and runs with a `save`
   extra keep `files/<save>` and `files/states` as before.
 - **On the RG DS (Android 14, 2026-12-05).** All files access is granted there by default
   (`appops`: default mode allow), so a player sees no prompt; with it denied the setting opens on
@@ -143,8 +143,8 @@ builder stays; both ways are one app and one template.
 ## Slice 3 built (item 144, the import on the RG DS)
 
 - **Which way runs** (`Main.java`): the extras (`image`, `romfs`) > `assets/game/` > `files/game/`
-  > the import screen. Only the package `dev.oot3dnative.game` imports; the developer build
-  `dev.oot3dnative.app` keeps its extras and `push-game.sh`.
+  > the import screen. Only the package `dev.okarina.game` imports; the developer build
+  `dev.okarina.app` keeps its extras and `push-game.sh`.
 - **`files/game/`** holds `romfs.bin` (the RomFS's level 3, the range `romfs-range` prints),
   `code.elf` and `stamp` (`GameImport.stampFor`: romfs.bin's size, code.elf's size and CRC-32),
   written last, synced and renamed; without a matching stamp nothing there counts and the screen
@@ -184,7 +184,7 @@ builder stays; both ways are one app and one template.
   (`Settings.fileText`: the seven keys of the table above, `audio=1`) through
   `settings.properties.tmp`, synced and renamed.
 - **Which file counts** (`Main.settingsFile`): `assets/settings.properties` (a built APK), else
-  `files/settings.properties`, read only by the package `dev.oot3dnative.game`; the developer
+  `files/settings.properties`, read only by the package `dev.okarina.game`; the developer
   build keeps its extras. In a built APK the screen showed the builder's values, disabled; since
   item 155 step 5 it changes them through an override file (below, "Settings in a built game").
 - **Gamepad**: the d-pad moves the focus (a ring since "The look on the device"), A presses it, or the
@@ -273,7 +273,7 @@ Mac and Windows packages; other Android devices or one-screen layouts; other reg
 Differs from the design above:
 
 - `app/build.sh --template <out>` writes `<out>/oot3d-template.apk`; its `assets/template.json` is
-  `{"template": 1, "package": "dev.oot3dnative.game", "versionCode": 1}` (`template` is the format
+  `{"template": 1, "package": "dev.okarina.game", "versionCode": 1}` (`template` is the format
   number the builder checks). The release manifest is made from `app/AndroidManifest.xml` by `sed`
   (package, no `debuggable`, the activity by its full class name), not a second file.
 - `settings.properties` is checked: a value outside its range, not a whole number, or a key that
@@ -317,7 +317,7 @@ for an install). Differs from or adds to the design above:
 - The template is format 2: the activity is MAIN/LAUNCHER, the application's icon is
   `res/mipmap-mdpi-v4/ic_launcher.png` (STORED, `aapt2 compile --no-crunch`), a placeholder of our
   own (`builder/oot3d_builder/icon.py`), and `assets/template.json` names it (`"icon"`). The
-  developer build `dev.oot3dnative.app` stays without a launcher entry.
+  developer build `dev.okarina.app` stays without a launcher entry.
 - The builder replaces that entry with the ROM's own Home Menu icon: ExeFS `icon` (SMDH), the
   large 48x48 RGB565 icon as a PNG (owner 2026-12-05: the APK is built from this ROM, so its icon
   may be used; nothing of it is in the repository). A ROM without one keeps the placeholder.
@@ -402,7 +402,7 @@ Built in round 272 (host only; the device run follows the merge).
   driver `Drive` and the screens. States as before, plus `CHECKING`/`CHECKED`/`REFUSED <kind>`,
   `NO-SPACE` (under 1.4 GiB free, `Flow.NEED_BYTES`, after S36's 1.35 GiB peak) and `CANCELLED`
   (the install or uninstall dialog cancelled; it was `FAILED`).
-- **The screens** (`dev.oot3dnative.app.BuilderScreen`, the builder's launcher entry; the order is
+- **The screens** (`dev.okarina.app.BuilderScreen`, the builder's launcher entry; the order is
   `Flow.java`'s, tested on the host): all files access (why, the switch) → the dumps in
   `OoT3D-Native/` (none: the folder; one: taken; several: pick) → ready (the dump, Settings,
   "Build and install", or "Rebuild with these settings" once the game is installed) → free space
@@ -445,7 +445,7 @@ overridden in the game's own storage; the builder's values stay the defaults.
   screen, which shows the same reason. A stopped start would leave a game that cannot start until
   its data is cleared; settings never touch the saves either way. A bad builder's file still
   stops the start.
-- **Which package.** The check is the asset, not the package: `dev.oot3dnative.game` and the
-  development package `dev.oot3dnative.s36game` behave alike. The shell (no asset) reads no
+- **Which package.** The check is the asset, not the package: `dev.okarina.game` and the
+  development package `dev.okarina.s36game` behave alike. The shell (no asset) reads no
   override and keeps `files/settings.properties` as before; so does the builder APK's own screen.
 - Not seen yet: any of it on the RG DS.

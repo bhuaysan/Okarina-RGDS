@@ -9,7 +9,7 @@
      SettingsScreen (ROADMAP item 144 slice 4): the shell's settings; in the template a second
      launcher entry with its own task, so it does not land on top of a paused game. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="dev.oot3dnative.app" android:versionCode="1" android:versionName="0.1">
+    package="dev.okarina.app" android:versionCode="1" android:versionName="0.1">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"

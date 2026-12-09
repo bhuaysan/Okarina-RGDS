@@ -59,7 +59,7 @@ REC_HID, REC_HIDANCHOR = 12, 13       # docs/savestate.md, guest.bin's records
 HID_SIZE = 136                        # sizeof(StateHid), format 4
 HID_PAD, HID_CPAD, HID_SCRIPT, HID_HASH = 6 * 4, 7 * 4, 12 * 4, 20 * 4   # StateHid offsets
 ADB = os.environ.get("ADB", "/home/ben/Tools/android-sdk/platform-tools/adb")
-APP = "dev.oot3dnative.app"
+APP = "dev.okarina.app"
 STAGE = "/data/local/tmp/oot3ds/"
 
 

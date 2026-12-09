@@ -48,7 +48,7 @@ verify() { # verify <label> <apk>: apksigner says v2 verified, zipalign -c -p 4 
 # three with an odd tail) the streamed signature verifies and is byte-identical to sign.py's with
 # the same key (RSASSA-PKCS1-v1_5 is deterministic).
 for z in small exact multi; do
-  if $J dev.oot3dnative.builder.SignZip "$W/zips/$z.zip" "$W/key-a/signing-key.pem" "$W/$z-java.apk" >"$W/sign.txt" 2>&1; then
+  if $J dev.okarina.builder.SignZip "$W/zips/$z.zip" "$W/key-a/signing-key.pem" "$W/$z-java.apk" >"$W/sign.txt" 2>&1; then
     verify "signer, $z.zip" "$W/$z-java.apk"
     python3 tests/builder-apk/pyref.py sign "$W/zips/$z.zip" "$W/key-a" "$W/$z-py.apk"
     if cmp -s "$W/$z-java.apk" "$W/$z-py.apk"; then
@@ -60,7 +60,7 @@ for z in small exact multi; do
     echo "FAIL: signer, $z.zip:"; sed 's/^/      /' "$W/sign.txt" | tail -n 8; fail=1
   fi
 done
-if $J dev.oot3dnative.builder.V2SignerTest "$W/key-a/signing-key.pem" "$W/key-b/signing-key.pem" >"$W/t.txt" 2>&1 &&
+if $J dev.okarina.builder.V2SignerTest "$W/key-a/signing-key.pem" "$W/key-b/signing-key.pem" >"$W/t.txt" 2>&1 &&
    [ "$(tail -n 1 "$W/t.txt")" = "PASS v2signer" ]; then
   echo "ok:   V2SignerTest: $(grep -c '^ok:' "$W/t.txt") checks (refusals: another key's certificate, too long, too short, a wrong end record, twice, Zip64; the promised length)"
 else
@@ -71,10 +71,10 @@ fi
 # second, refused when damaged; the file it keeps is the PC builder's format: keys.py loads it and
 # signs with it, byte-identical to the core's signature, and apksigner verifies both.
 rm -rf "$W/pk"; mkdir -p "$W/pk"
-if $J dev.oot3dnative.builder.PlayerKeyTest "$W/pk" "$W/key-a" "$W/key-b" >"$W/t.txt" 2>&1 &&
+if $J dev.okarina.builder.PlayerKeyTest "$W/pk" "$W/key-a" "$W/key-b" >"$W/t.txt" 2>&1 &&
    [ "$(tail -n 1 "$W/t.txt")" = "PASS playerkey" ]; then
   echo "ok:   PlayerKeyTest: $(grep -c '^ok:' "$W/t.txt") checks (made once and reused, the certificate, the PC builder's file, damaged files refused and kept, a race)"
-  if $J dev.oot3dnative.builder.SignZip "$W/zips/multi.zip" "$W/pk/signing-key.pem" "$W/pk-java.apk" >"$W/sign.txt" 2>&1 &&
+  if $J dev.okarina.builder.SignZip "$W/zips/multi.zip" "$W/pk/signing-key.pem" "$W/pk-java.apk" >"$W/sign.txt" 2>&1 &&
      python3 tests/builder-apk/pyref.py sign "$W/zips/multi.zip" "$W/pk" "$W/pk-py.apk" >>"$W/sign.txt" 2>&1; then
     verify "signed with the key PlayerKey made" "$W/pk-java.apk"
     if cmp -s "$W/pk-java.apk" "$W/pk-py.apk"; then
@@ -92,18 +92,18 @@ fi
 # (2c) The driver's decisions (InstallDecision, BuildRequest): install, update or reinstall
 # needed; the one-shot request; the settings, whose defaults are the PC builder's file but for
 # its first (comment) line.
-if $J dev.oot3dnative.builder.DriverTest "$W/settings-default.properties" "$W/key-a/signing-key.pem" \
+if $J dev.okarina.builder.DriverTest "$W/settings-default.properties" "$W/key-a/signing-key.pem" \
      "$W/key-b/signing-key.pem" >"$W/t.txt" 2>&1 && [ "$(tail -n 1 "$W/t.txt")" = "PASS driver" ]; then
   echo "ok:   DriverTest: $(grep -c '^ok:' "$W/t.txt") checks (install/update/reinstall needed, one-shot request, settings)"
 else
   echo "FAIL: DriverTest:"; sed 's/^/      /' "$W/t.txt" | tail -n 12; fail=1
 fi
-if $J dev.oot3dnative.builder.FlowTest >"$W/t.txt" 2>&1 && [ "$(tail -n 1 "$W/t.txt")" = "PASS flow" ]; then
+if $J dev.okarina.builder.FlowTest >"$W/t.txt" 2>&1 && [ "$(tail -n 1 "$W/t.txt")" = "PASS flow" ]; then
   echo "ok:   FlowTest: $(grep -c '^ok:' "$W/t.txt") checks (the screens' order; no access, no dump, refused, no space, no install permission held and continued, failed, cancelled, reinstall; words EN/DE; the settings file as the request's)"
 else
   echo "FAIL: FlowTest:"; grep '^FAIL' "$W/t.txt" | sed 's/^/      /' | head -n 12; tail -n 3 "$W/t.txt" | sed 's/^/      /'; fail=1
 fi
-if $J dev.oot3dnative.builder.FlowEdgeTest >"$W/t.txt" 2>&1 && [ "$(tail -n 1 "$W/t.txt")" = "PASS flow-edge" ]; then
+if $J dev.okarina.builder.FlowEdgeTest >"$W/t.txt" 2>&1 && [ "$(tail -n 1 "$W/t.txt")" = "PASS flow-edge" ]; then
   echo "ok:   FlowEdgeTest: $(grep -c '^ok:' "$W/t.txt") checks (a held build goes on only when access, dump, space and permission all hold again; nothing starts while busy)"
 else
   echo "FAIL: FlowEdgeTest:"; grep '^FAIL' "$W/t.txt" | sed 's/^/      /' | head -n 12; tail -n 3 "$W/t.txt" | sed 's/^/      /'; fail=1
@@ -127,7 +127,7 @@ read -r OFF SIZE <"$W/in/range.txt"
 for t in template template-dd template-signed; do
   for ic in "" "$W/in/icon.png"; do
     label="game APK from $t.apk${ic:+ with the dump's icon}"
-    if $J dev.oot3dnative.builder.HostBuild "$W/in/$t.apk" "$W/in/settings.properties" "$W/in/code.elf" \
+    if $J dev.okarina.builder.HostBuild "$W/in/$t.apk" "$W/in/settings.properties" "$W/in/code.elf" \
          "$W/in/dump.bin" "$OFF" "$SIZE" "$W/key-a/signing-key.pem" "$W/game.apk" $ic >"$W/b.txt" 2>&1; then
       verify "$label" "$W/game.apk"
       if python3 tests/builder-apk/pyref.py check "$W/game.apk" "$W/in/dump.bin" "$OFF" "$SIZE" \
@@ -148,7 +148,7 @@ for t in template template-dd template-signed; do
     fi
   done
 done
-if $J dev.oot3dnative.builder.GameApkTest "$W/in" "$W/key-a/signing-key.pem" >"$W/t.txt" 2>&1 &&
+if $J dev.okarina.builder.GameApkTest "$W/in" "$W/key-a/signing-key.pem" >"$W/t.txt" 2>&1 &&
    [ "$(tail -n 1 "$W/t.txt")" = "PASS gameapk" ]; then
   echo "ok:   GameApkTest: $(grep -c '^ok:' "$W/t.txt") checks (ten refused templates, size(), a RomFS changed or short, Zip64 at plan)"
 else
@@ -156,7 +156,7 @@ else
 fi
 
 # (4) The builder APK itself (builder-apk/build.sh, item 155 step 3): a release builder from the
-# synthetic dev.oot3dnative.game template and a debug builder from the development one build and
+# synthetic dev.okarina.game template and a debug builder from the development one build and
 # verify; each refuses the other's template; the release one is not debuggable, the debug one is
 # (GameTarget's pin); the template is carried STORED and unchanged, the key is never backed up,
 # and the driver activity only the adb shell may start (android.permission.DUMP).
@@ -168,10 +168,10 @@ if sh builder-apk/build.sh "$W/in/template.apk" "$A" >"$W/ba.txt" 2>&1 &&
    tail -n 1 "$W/ba.txt" | grep -q '^BUILDER APK: PASS '; then
   verify "the release builder APK" "$A/oot3d-builder.apk"
   verify "the debug builder APK" "$A/oot3d-builder-debug.apk"
-  if badging "$A/oot3d-builder.apk" | grep -q "^package: name='dev.oot3dnative.builder'" &&
+  if badging "$A/oot3d-builder.apk" | grep -q "^package: name='dev.okarina.builder'" &&
      ! badging "$A/oot3d-builder.apk" | grep -q '^application-debuggable' &&
      badging "$A/oot3d-builder-debug.apk" | grep -q '^application-debuggable'; then
-    echo "ok:   builder APK: package dev.oot3dnative.builder; release not debuggable, debug debuggable"
+    echo "ok:   builder APK: package dev.okarina.builder; release not debuggable, debug debuggable"
   else
     echo "FAIL: builder APK: package or debuggable flag wrong"; fail=1
   fi
@@ -184,19 +184,19 @@ if sh builder-apk/build.sh "$W/in/template.apk" "$A" >"$W/ba.txt" 2>&1 &&
   fi
   if unzip -lv "$A/oot3d-builder.apk" | grep -q ' Stored .* assets/template\.apk$' &&
      unzip -p "$A/oot3d-builder.apk" assets/template.apk | cmp -s - "$W/in/template.apk" &&
-     unzip -p "$A/oot3d-builder.apk" classes.dex | grep -aq 'Ldev/oot3dnative/builder/PlayerKey;'; then
+     unzip -p "$A/oot3d-builder.apk" classes.dex | grep -aq 'Ldev/okarina/builder/PlayerKey;'; then
     echo "ok:   builder APK: the template STORED and unchanged, the core in its dex"
   else
     echo "FAIL: builder APK: template not stored as given or the core missing"; fail=1
   fi
   # Item 155 step 4: the launcher entry is the screens; the app's settings screen and look ride
   # along unchanged (the same classes), not reachable from outside; the stone is there.
-  if grep -B2 -A12 '"dev\.oot3dnative\.app\.BuilderScreen"' "$W/xml.txt" | grep -q 'android.intent.category.LAUNCHER' &&
-     grep -A3 '"dev\.oot3dnative\.app\.SettingsScreen"' "$W/xml.txt" | grep -q 'exported(0x01010010)=false' &&
+  if grep -B2 -A12 '"dev\.okarina\.app\.BuilderScreen"' "$W/xml.txt" | grep -q 'android.intent.category.LAUNCHER' &&
+     grep -A3 '"dev\.okarina\.app\.SettingsScreen"' "$W/xml.txt" | grep -q 'exported(0x01010010)=false' &&
      ! grep -q '"\.app\.Main"' "$W/xml.txt" &&
      unzip -l "$A/oot3d-builder.apk" | grep -q ' assets/ui/stone-light\.jpg$' &&
-     unzip -p "$A/oot3d-builder.apk" classes.dex | grep -aq 'Ldev/oot3dnative/app/SettingsScreen;' &&
-     unzip -p "$A/oot3d-builder.apk" classes.dex | grep -aq 'Ldev/oot3dnative/builder/Flow;'; then
+     unzip -p "$A/oot3d-builder.apk" classes.dex | grep -aq 'Ldev/okarina/app/SettingsScreen;' &&
+     unzip -p "$A/oot3d-builder.apk" classes.dex | grep -aq 'Ldev/okarina/builder/Flow;'; then
     echo "ok:   builder APK: the screens are the launcher entry, the app's settings screen inside and not exported, the stone carried"
   else
     echo "FAIL: builder APK: launcher, settings screen or stone not as the screens need"; fail=1
@@ -204,7 +204,7 @@ if sh builder-apk/build.sh "$W/in/template.apk" "$A" >"$W/ba.txt" 2>&1 &&
   rm -rf "$W/so"; mkdir -p "$W/so"
   if unzip -q -o "$A/oot3d-builder.apk" lib/arm64-v8a/liboot3dbuilder.so -d "$W/so" 2>/dev/null &&
      file "$W/so/lib/arm64-v8a/liboot3dbuilder.so" | grep -q 'ELF 64-bit LSB shared object, ARM aarch64' &&
-     nm -D --defined-only "$W/so/lib/arm64-v8a/liboot3dbuilder.so" | grep -q ' Java_dev_oot3dnative_builder_Dump_prepare$'; then
+     nm -D --defined-only "$W/so/lib/arm64-v8a/liboot3dbuilder.so" | grep -q ' Java_dev_okarina_builder_Dump_prepare$'; then
     echo "ok:   builder APK: the native half for arm64 (liboot3dbuilder.so, Dump.prepare exported)"
   else
     echo "FAIL: builder APK: no arm64 liboot3dbuilder.so exporting Dump.prepare"; fail=1
@@ -213,9 +213,9 @@ else
   echo "FAIL: builder-apk/build.sh:"; sed 's/^/      /' "$W/ba.txt" | grep -v WARNING | tail -n 8; fail=1
 fi
 if sh builder-apk/build.sh "$W/in/template-dev.apk" "$W/refused" >"$W/r.txt" 2>&1 ||
-   ! grep -q 'a release builder builds only dev.oot3dnative.game' "$W/r.txt" ||
+   ! grep -q 'a release builder builds only dev.okarina.game' "$W/r.txt" ||
    sh builder-apk/build.sh --debug "$W/in/template.apk" "$W/refused" >"$W/r.txt" 2>&1 ||
-   ! grep -q 'a debug builder builds only dev.oot3dnative.s36game' "$W/r.txt"; then
+   ! grep -q 'a debug builder builds only dev.okarina.s36game' "$W/r.txt"; then
   echo "FAIL: builder-apk/build.sh built a builder for the other kind's template:"; sed 's/^/      /' "$W/r.txt" | tail -n 3; fail=1
 else
   echo "ok:   builder-apk/build.sh refuses the development template for release and the release one for debug"
@@ -257,7 +257,7 @@ JD="java --enable-native-access=ALL-UNNAMED -Djava.library.path=$W/lib -cp $W/cl
 for d in aqee aqee-noicon; do
   rm -f "$W/dump-$d.apk" "$W/pc-$d.apk"
   want=yes; [ "$d" = aqee-noicon ] && want=no
-  if $JD dev.oot3dnative.builder.HostDumpBuild "$W/dump/template.apk" "$W/dump/$d.cci" "$W/key-a/signing-key.pem" \
+  if $JD dev.okarina.builder.HostDumpBuild "$W/dump/template.apk" "$W/dump/$d.cci" "$W/key-a/signing-key.pem" \
        "$W/work" "$W/dump-$d.apk" >"$W/d.txt" 2>&1 && grep -q "^BUILT .* icon $want$" "$W/d.txt"; then
     verify "the game APK built from $d.cci alone" "$W/dump-$d.apk"
     if python3 tests/builder-apk/pyref.py pcbuild "$W/dump-$d.apk" "$W/dump/$d.cci" "$W/dump/template.apk" "$ROMTOOL" \
@@ -274,7 +274,7 @@ for r in encrypted:encrypted foreign:foreign rev0:revision badmerkle:verif; do
   f=${r%%:*}; k=${r#*:}
   rm -f "$W/dump-$f.apk"
   rc=0
-  $JD dev.oot3dnative.builder.HostDumpBuild "$W/dump/template.apk" "$W/dump/$f.cci" "$W/key-a/signing-key.pem" \
+  $JD dev.okarina.builder.HostDumpBuild "$W/dump/template.apk" "$W/dump/$f.cci" "$W/key-a/signing-key.pem" \
     "$W/work" "$W/dump-$f.apk" >"$W/d.txt" 2>&1 || rc=$?
   if [ "$rc" -eq 3 ] && grep -q "^REFUSED $k " "$W/d.txt" && [ ! -e "$W/dump-$f.apk" ] && [ ! -e "$W/work/code.elf" ]; then
     echo "ok:   $f.cci is refused as $k before anything is built, no code.elf left"
@@ -285,7 +285,7 @@ done
 # Dumps cut short or with header fields out of range are refused without a crash or a read past
 # the end, a refusal removes an earlier code.elf, the icon takes exactly icon.py's SMDH sizes.
 rc=0
-$JD dev.oot3dnative.builder.DumpEdgeTest "$W/dump/aqee.cci" "$W/dump/encrypted.cci" "$W/edge" >"$W/e.txt" 2>&1 || rc=$?
+$JD dev.okarina.builder.DumpEdgeTest "$W/dump/aqee.cci" "$W/dump/encrypted.cci" "$W/edge" >"$W/e.txt" 2>&1 || rc=$?
 if [ "$rc" -eq 0 ] && [ "$(tail -n 1 "$W/e.txt")" = "PASS dump-edge" ]; then
   echo "ok:   DumpEdgeTest: $(grep -c '^ok:' "$W/e.txt") checks (cut and crafted dumps refused, no code.elf left, icon sizes)"
 else

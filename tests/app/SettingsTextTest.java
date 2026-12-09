@@ -1,7 +1,7 @@
-// Host test of app/src/dev/oot3dnative/app/SettingsText.java (ROADMAP item 144 slice 4): every
+// Host test of app/src/dev/okarina/app/SettingsText.java (ROADMAP item 144 slice 4): every
 // word exists in both languages, the labels by value. With "dump" it prints the words that are
 // the builder window's as "<lang>\t<key>\t<text>" for tests/app/check-settings-words.py.
-package dev.oot3dnative.app;
+package dev.okarina.app;
 
 public final class SettingsTextTest {
     public static void main(String[] args) {

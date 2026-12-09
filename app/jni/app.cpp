@@ -3293,7 +3293,7 @@ void release_run(const char* why) {
 // immediate am start; am start --activity-clear-task) - the last one is then on its way out, so
 // its run is ended here ("ended: a newer activity started a run") and released, and the new run
 // starts; that activity's own stop() later finds its number out of date and does nothing.
-extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
+extern "C" JNIEXPORT jlong JNICALL Java_dev_okarina_app_Main_start(
     JNIEnv* env, jclass, jobject top, jobject bottom, jint top_display, jint bottom_display,
     jstring files, jstring libs, jint frames,
     jint interval, jint warmup_s, jint measure_s, jint wait_ms, jint depthcheck, jint profile,
@@ -3385,7 +3385,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
 // Whether run `id` is going on (Main.java: a new intent while it is is ignored).
 // Round 150 (ROADMAP item 110): Input.java's R3, on the UI thread: shows or hides the counter of
 // new pictures a second; in a measurement run it stays hidden.
-extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_counter(JNIEnv*, jclass) {
+extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Input_counter(JNIEnv*, jclass) {
   if (!g_counter_allowed.load()) {
     LOG("counter: not in a measurement run (--ei measure, --ei profile or --es input)");
     return;
@@ -3398,7 +3398,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_counter(JNIEnv*
 
 // Item 131: the newest line about a savestate (g_note) once, for Main.java to show a few seconds;
 // null when there is none since the last call, or for a run that is not the current one.
-extern "C" JNIEXPORT jstring JNICALL Java_dev_oot3dnative_app_Main_note(JNIEnv* env, jclass,
+extern "C" JNIEXPORT jstring JNICALL Java_dev_okarina_app_Main_note(JNIEnv* env, jclass,
                                                                        jlong id) {
   if (uint64_t(id) != g_run_id) return nullptr;
   static char line[sizeof g_note];  // the UI thread's only (tests/app/fake/jni.h keeps the pointer)
@@ -3411,14 +3411,14 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_oot3dnative_app_Main_note(JNIEnv* 
   return env->NewStringUTF(line);
 }
 
-extern "C" JNIEXPORT jboolean JNICALL Java_dev_oot3dnative_app_Main_running(JNIEnv*, jclass,
+extern "C" JNIEXPORT jboolean JNICALL Java_dev_okarina_app_Main_running(JNIEnv*, jclass,
                                                                           jlong id) {
   return uint64_t(id) == g_run_id && g_running.load() && !g_ended.load() ? 1 : 0;
 }
 
 // Round 118: how run `id` ended, a line for the player (g_end_text); null while it goes on, or
 // for a run that is not the current one.
-extern "C" JNIEXPORT jstring JNICALL Java_dev_oot3dnative_app_Main_ended(JNIEnv* env, jclass,
+extern "C" JNIEXPORT jstring JNICALL Java_dev_okarina_app_Main_ended(JNIEnv* env, jclass,
                                                                         jlong id) {
   if (uint64_t(id) != g_run_id) return nullptr;
   std::lock_guard<std::mutex> l(g_note_mu);
@@ -3431,7 +3431,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_oot3dnative_app_Main_ended(JNIEnv*
 // released under g_present_mu - the render thread presents only while it holds it, and is current
 // on them only then - and the run pauses at the top of its frame loop (park()). Returns once no
 // thread touches either surface: at most the length of one present (two swaps).
-extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_pause(JNIEnv*, jclass, jlong id) {
+extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Main_pause(JNIEnv*, jclass, jlong id) {
   if (uint64_t(id) != g_run_id) return;
   std::lock_guard<std::mutex> l(g_present_mu);
   if (g_paused) return;
@@ -3444,7 +3444,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_pause(JNIEnv*, j
 // Round 107: the activity is back with both surfaces: new windows and window surfaces for them,
 // and the run goes on (park()). Surfaces that cannot be made are logged; the run then fails its
 // presents by name.
-extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_resume(JNIEnv* env, jclass,
+extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Main_resume(JNIEnv* env, jclass,
                                                                       jlong id, jobject top,
                                                                       jobject bottom) {
   if (uint64_t(id) != g_run_id) return;
@@ -3468,7 +3468,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_resume(JNIEnv* e
 // the current one, ends ("ended: the activity ended"; finish() ends the guest and the sink) and
 // what it left is released (release_run()). Round 107: an older run's number does nothing - a
 // newer activity's start() has already ended and released it.
-extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass, jlong id) {
+extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Main_stop(JNIEnv*, jclass, jlong id) {
   if (uint64_t(id) != g_run_id) {
     LOG("stop: run %llu was already ended and released (the current run is %llu)",
         (unsigned long long)id, (unsigned long long)g_run_id);

@@ -94,27 +94,27 @@ int main() {
   // The packaged RomFS (item 138): the path is exactly the app's own sourceDir, and no romfs extra
   // beside it. Only the spec and the source come from Main.java; an extra can never set them.
   struct A { const char *apk_romfs, *source, *romfs; bool ok; };
-  const char* const src = "/data/app/~~k==/dev.oot3dnative.game-v==/base.apk";
+  const char* const src = "/data/app/~~k==/dev.okarina.game-v==/base.apk";
   const A apk_cases[] = {
       {"", "", "", true},                                              // no packaged game
-      {"/data/app/~~k==/dev.oot3dnative.game-v==/base.apk:1048576:2048", src, "", true},
-      {"/data/app/~~k==/dev.oot3dnative.game-v==/base.apk:0:7", src, "", true},
-      {"/data/app/~~k==/dev.oot3dnative.game-v==/base.apk:12:7", src, "oot3d.cci:1:2", false},
-      {"/data/app/~~k==/dev.oot3dnative.game-v==/other.apk:1:2", src, "", false},
-      {"/data/app/~~k==/dev.oot3dnative.game-v==/base.apk.x:1:2", src, "", false},
-      {"/data/app/~~k==/dev.oot3dnative.game-v==/base.ap:1:2", src, "", false},
-      {"/data/app/~~k==/dev.oot3dnative.game-v==/../base.apk:1:2", src, "", false},
+      {"/data/app/~~k==/dev.okarina.game-v==/base.apk:1048576:2048", src, "", true},
+      {"/data/app/~~k==/dev.okarina.game-v==/base.apk:0:7", src, "", true},
+      {"/data/app/~~k==/dev.okarina.game-v==/base.apk:12:7", src, "oot3d.cci:1:2", false},
+      {"/data/app/~~k==/dev.okarina.game-v==/other.apk:1:2", src, "", false},
+      {"/data/app/~~k==/dev.okarina.game-v==/base.apk.x:1:2", src, "", false},
+      {"/data/app/~~k==/dev.okarina.game-v==/base.ap:1:2", src, "", false},
+      {"/data/app/~~k==/dev.okarina.game-v==/../base.apk:1:2", src, "", false},
       {"/data/local/tmp/oot3ds/oot3d.cci:1:2", src, "", false},
       {"oot3d.cci:1:2", src, "", false},                               // a plain name is not the APK
-      {"/data/app/~~k==/dev.oot3dnative.game-v==/base.apk", src, "", false},  // no numbers
-      {"/data/app/~~k==/dev.oot3dnative.game-v==/base.apk:1", src, "", false},
-      {"/data/app/~~k==/dev.oot3dnative.game-v==/base.apk:1:0", src, "", false},  // size 0
-      {"/data/app/~~k==/dev.oot3dnative.game-v==/base.apk:0x10:2", src, "", false},
-      {"/data/app/~~k==/dev.oot3dnative.game-v==/base.apk:1:2:3", src, "", false},
-      {"/data/app/~~k==/dev.oot3dnative.game-v==/base.apk:1:2 ", src, "", false},
-      {"/data/app/~~k==/dev.oot3dnative.game-v==/base.apk:-1:2", src, "", false},
-      {"/data/app/~~k==/dev.oot3dnative.game-v==/base.apk:1:2", "", "", false},   // no sourceDir
-      {"/data/app/~~k==/dev.oot3dnative.game-v==/base.apk:1:2", "relative/base.apk", "", false},
+      {"/data/app/~~k==/dev.okarina.game-v==/base.apk", src, "", false},  // no numbers
+      {"/data/app/~~k==/dev.okarina.game-v==/base.apk:1", src, "", false},
+      {"/data/app/~~k==/dev.okarina.game-v==/base.apk:1:0", src, "", false},  // size 0
+      {"/data/app/~~k==/dev.okarina.game-v==/base.apk:0x10:2", src, "", false},
+      {"/data/app/~~k==/dev.okarina.game-v==/base.apk:1:2:3", src, "", false},
+      {"/data/app/~~k==/dev.okarina.game-v==/base.apk:1:2 ", src, "", false},
+      {"/data/app/~~k==/dev.okarina.game-v==/base.apk:-1:2", src, "", false},
+      {"/data/app/~~k==/dev.okarina.game-v==/base.apk:1:2", "", "", false},   // no sourceDir
+      {"/data/app/~~k==/dev.okarina.game-v==/base.apk:1:2", "relative/base.apk", "", false},
   };
   for (const A& c : apk_cases) {
     Options o = {};

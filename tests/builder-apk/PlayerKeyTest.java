@@ -2,7 +2,7 @@
 // Usage: PlayerKeyTest <empty dir> <PC builder key dir A> <PC builder key dir B>
 // (key dirs: tests/builder-apk/pyref.py key). Prints "ok:" lines, then "PASS playerkey"; leaves
 // the key it made in <empty dir>/signing-key.pem for run.sh's apksigner and keys.py checks.
-package dev.oot3dnative.builder;
+package dev.okarina.builder;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;

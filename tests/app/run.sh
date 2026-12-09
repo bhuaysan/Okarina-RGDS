@@ -168,16 +168,16 @@ fi
 # --- ROADMAP item 138 (docs/builder.md): the settings file's precedence and refusals (Settings.java,
 # run on the host JVM), the template APK and the hand-built player's APK.
 SJ=$FIX/app-settings; rm -rf "$SJ"; mkdir -p "$SJ"
-if javac --release 11 -Xlint:-options -d "$SJ" app/src/dev/oot3dnative/app/Settings.java tests/app/SettingsTest.java >"$SJ/javac.txt" 2>&1 &&
-   java -cp "$SJ" dev.oot3dnative.app.SettingsTest >"$SJ/run.txt" 2>&1 && [ "$(tail -n 1 "$SJ/run.txt")" = "PASS settings" ]; then
+if javac --release 11 -Xlint:-options -d "$SJ" app/src/dev/okarina/app/Settings.java tests/app/SettingsTest.java >"$SJ/javac.txt" 2>&1 &&
+   java -cp "$SJ" dev.okarina.app.SettingsTest >"$SJ/run.txt" 2>&1 && [ "$(tail -n 1 "$SJ/run.txt")" = "PASS settings" ]; then
   echo "ok:   the app's settings file: extra > settings.properties > constant per key, a value out of range, not a whole number or of an unknown name refused by name (also under an extra), an extra of another type refused, the unpacked code.elf current only for its stamp; the settings screen's reading of a file (2x/Panel/3DS, 4:3 by bit 3, the sensitivity clamped and snapped) and its file, all seven keys read back to its values; the step rules its rows use (left/right stop at the ends, A wraps, the resolution's segments 2x/Panel/3DS, the bar 5 % a press within 10-300; the key handling itself is checked on the device only); item 155 step 5: a built game's override file over the builder's values (extra > override > file > constant), kept over a rebuild that leaves its key, dropped by one that sets it anew, written only for changed keys (a reset removes it), a malformed one refused by name with the start on the builder's values, the shell reads none (SettingsTest)"
 else
   echo "FAIL: SettingsTest:"; cat "$SJ/javac.txt" "$SJ/run.txt" 2>/dev/null | sed 's/^/      /' | tail -n 12; fail=1
 fi
 # ROADMAP item 141 slice 2: the screen of the links before play (Shaders.java on the host JVM).
 HJ=$FIX/app-shaders; rm -rf "$HJ"; mkdir -p "$HJ"
-if javac --release 11 -Xlint:-options -d "$HJ" app/src/dev/oot3dnative/app/Shaders.java tests/app/ShadersTest.java >"$HJ/javac.txt" 2>&1 &&
-   java -cp "$HJ" dev.oot3dnative.app.ShadersTest >"$HJ/run.txt" 2>&1 && [ "$(tail -n 1 "$HJ/run.txt")" = "PASS shaders" ]; then
+if javac --release 11 -Xlint:-options -d "$HJ" app/src/dev/okarina/app/Shaders.java tests/app/ShadersTest.java >"$HJ/javac.txt" 2>&1 &&
+   java -cp "$HJ" dev.okarina.app.ShadersTest >"$HJ/run.txt" 2>&1 && [ "$(tail -n 1 "$HJ/run.txt")" = "PASS shaders" ]; then
   echo "ok:   the screen of the links before play: shown only while the list is made or linked (a matching stamp: none), shaders.cpp's result parsed (none is a failure), the bar's per mille, its words in English and German (ShadersTest)"
 else
   echo "FAIL: ShadersTest:"; cat "$HJ/javac.txt" "$HJ/run.txt" 2>/dev/null | sed 's/^/      /' | tail -n 12; fail=1
@@ -185,9 +185,9 @@ fi
 # ROADMAP item 144: the import screen's logic (GameImport.java on the host JVM) and its refusals
 # against the builder window's words (builder/oot3d_builder/gui.py).
 GJ=$FIX/app-game-import; rm -rf "$GJ"; mkdir -p "$GJ"
-if javac --release 11 -Xlint:-options -d "$GJ" app/src/dev/oot3dnative/app/GameImport.java tests/app/GameImportTest.java >"$GJ/javac.txt" 2>&1 &&
-   java -cp "$GJ" dev.oot3dnative.app.GameImportTest >"$GJ/run.txt" 2>&1 && [ "$(tail -n 1 "$GJ/run.txt")" = "PASS game-import" ] &&
-   java -cp "$GJ" dev.oot3dnative.app.GameImportTest dump >"$GJ/dump.txt" 2>&1 &&
+if javac --release 11 -Xlint:-options -d "$GJ" app/src/dev/okarina/app/GameImport.java tests/app/GameImportTest.java >"$GJ/javac.txt" 2>&1 &&
+   java -cp "$GJ" dev.okarina.app.GameImportTest >"$GJ/run.txt" 2>&1 && [ "$(tail -n 1 "$GJ/run.txt")" = "PASS game-import" ] &&
+   java -cp "$GJ" dev.okarina.app.GameImportTest dump >"$GJ/dump.txt" 2>&1 &&
    python3 -I tests/app/check-import-words.py builder/oot3d_builder/gui.py <"$GJ/dump.txt" >"$GJ/words.txt" 2>&1; then
   echo "ok:   the import screen: .cci/.3ds in any case (no hidden or .part file) sorted, the stamp counting only for the files as they are, import.cpp's result parsed (no result is no ok), German for de; each refusal in gui.py's words, English and German, a ROM's refusal titled with gui.py's rejected_title (a write failure or a cancel not) ($(tail -n 1 "$GJ/words.txt")) (GameImportTest)"
 else
@@ -196,9 +196,9 @@ fi
 # ROADMAP item 144 slice 4: the settings screen's words, both languages, and those that are the
 # builder window's compared with builder/oot3d_builder/gui.py.
 TJ=$FIX/app-settings-text; rm -rf "$TJ"; mkdir -p "$TJ"
-if javac --release 11 -Xlint:-options -d "$TJ" app/src/dev/oot3dnative/app/SettingsText.java tests/app/SettingsTextTest.java >"$TJ/javac.txt" 2>&1 &&
-   java -cp "$TJ" dev.oot3dnative.app.SettingsTextTest >"$TJ/run.txt" 2>&1 && [ "$(tail -n 1 "$TJ/run.txt")" = "PASS settings-text" ] &&
-   java -cp "$TJ" dev.oot3dnative.app.SettingsTextTest dump >"$TJ/dump.txt" 2>&1 &&
+if javac --release 11 -Xlint:-options -d "$TJ" app/src/dev/okarina/app/SettingsText.java tests/app/SettingsTextTest.java >"$TJ/javac.txt" 2>&1 &&
+   java -cp "$TJ" dev.okarina.app.SettingsTextTest >"$TJ/run.txt" 2>&1 && [ "$(tail -n 1 "$TJ/run.txt")" = "PASS settings-text" ] &&
+   java -cp "$TJ" dev.okarina.app.SettingsTextTest dump >"$TJ/dump.txt" 2>&1 &&
    python3 -I tests/app/check-settings-words.py builder/oot3d_builder/gui.py <"$TJ/dump.txt" >"$TJ/words.txt" 2>&1; then
   echo "ok:   the settings screen's words: every word in English and German, the window's resolution and invert labels, the settings' names and help lines gui.py's ($(tail -n 1 "$TJ/words.txt")) (SettingsTextTest)"
 else
@@ -207,24 +207,24 @@ fi
 # The device screens' look (item 144, docs/builder.md "The look on the device"): every text colour
 # readable on each panel over the darkest and lightest pixel of the stone the app ships.
 LJ=$FIX/app-look; rm -rf "$LJ"; mkdir -p "$LJ"
-if javac --release 11 -Xlint:-options -d "$LJ" app/src/dev/oot3dnative/app/Look.java tests/app/LookTest.java >"$LJ/javac.txt" 2>&1 &&
-   java -cp "$LJ" dev.oot3dnative.app.LookTest app/ui/stone-light.jpg >"$LJ/run.txt" 2>&1 && [ "$(tail -n 1 "$LJ/run.txt")" = "PASS look" ]; then
+if javac --release 11 -Xlint:-options -d "$LJ" app/src/dev/okarina/app/Look.java tests/app/LookTest.java >"$LJ/javac.txt" 2>&1 &&
+   java -cp "$LJ" dev.okarina.app.LookTest app/ui/stone-light.jpg >"$LJ/run.txt" 2>&1 && [ "$(tail -n 1 "$LJ/run.txt")" = "PASS look" ]; then
   echo "ok:   the device screens' look: text, accent text (arrows, chosen segment, also on a focused row) and the refusal's red at 4.5:1 or more, the focus ring and the bar at 3:1, on every panel over the light stone's darkest and lightest pixel, white on the accent 4.5:1 (LookTest)"
 else
   echo "FAIL: LookTest:"; cat "$LJ/javac.txt" "$LJ/run.txt" 2>/dev/null | sed 's/^/      /' | tail -n 12; fail=1
 fi
 # --- ROADMAP item 146: the PAD words of the d-pad's hat and the keys (Pad.java, run on the host JVM)
 PJ=$FIX/app-pad; rm -rf "$PJ"; mkdir -p "$PJ"
-if javac --release 11 -Xlint:-options -d "$PJ" app/src/dev/oot3dnative/app/Pad.java tests/app/PadTest.java >"$PJ/javac.txt" 2>&1 &&
-   java -cp "$PJ" dev.oot3dnative.app.PadTest >"$PJ/run.txt" 2>&1 && [ "$(tail -n 1 "$PJ/run.txt")" = "PASS pad" ]; then
+if javac --release 11 -Xlint:-options -d "$PJ" app/src/dev/okarina/app/Pad.java tests/app/PadTest.java >"$PJ/javac.txt" 2>&1 &&
+   java -cp "$PJ" dev.okarina.app.PadTest >"$PJ/run.txt" 2>&1 && [ "$(tail -n 1 "$PJ/run.txt")" = "PASS pad" ]; then
   echo "ok:   the d-pad: a hat press and release batched in one motion event both reach the native half, in order; unchanged samples add nothing; keys and hat OR together; a focus loss leaves nothing held (PadTest)"
 else
   echo "FAIL: PadTest:"; cat "$PJ/javac.txt" "$PJ/run.txt" 2>/dev/null | sed 's/^/      /' | tail -n 12; fail=1
 fi
 # --- ROADMAP item 142: the volume keys the app takes (Volume.java, run on the host JVM) --------------
 VJ=$FIX/app-volume; rm -rf "$VJ"; mkdir -p "$VJ"
-if javac --release 11 -Xlint:-options -d "$VJ" app/src/dev/oot3dnative/app/Volume.java tests/app/VolumeTest.java >"$VJ/javac.txt" 2>&1 &&
-   java -cp "$VJ" dev.oot3dnative.app.VolumeTest >"$VJ/run.txt" 2>&1 && [ "$(tail -n 1 "$VJ/run.txt")" = "PASS volume" ]; then
+if javac --release 11 -Xlint:-options -d "$VJ" app/src/dev/okarina/app/Volume.java tests/app/VolumeTest.java >"$VJ/javac.txt" 2>&1 &&
+   java -cp "$VJ" dev.okarina.app.VolumeTest >"$VJ/run.txt" 2>&1 && [ "$(tail -n 1 "$VJ/run.txt")" = "PASS volume" ]; then
   echo "ok:   the volume keys: UP/DOWN (not MUTE) step once per press, never on release or another key, a held key at most once per REPEAT_MS, a refused step up, the panel once per press, held or not (VolumeTest)"
 else
   echo "FAIL: VolumeTest:"; cat "$VJ/javac.txt" "$VJ/run.txt" 2>/dev/null | sed 's/^/      /' | tail -n 12; fail=1
@@ -235,7 +235,7 @@ else
   echo "FAIL: the volume keys' source check:"; sed 's/^/      /' "$VJ/check.txt"; fail=1
 fi
 if sh tests/app/check-template.sh "$FIX/app-template" 2>&1 | tee "$FIX/app-template.txt" | grep -qx 'TEMPLATE CHECK: PASS'; then
-  echo "ok:   app/build.sh --template: package dev.oot3dnative.game, not debuggable, assets/template.json, no libf_boundary_draw.so, unsigned and aligned; the release shell signed from it verifies; a hand-built APK with synthetic game data (romfs.bin STORED at a 4-byte aligned offset) passes apksigner verify; the developer manifest unchanged"
+  echo "ok:   app/build.sh --template: package dev.okarina.game, not debuggable, assets/template.json, no libf_boundary_draw.so, unsigned and aligned; the release shell signed from it verifies; a hand-built APK with synthetic game data (romfs.bin STORED at a 4-byte aligned offset) passes apksigner verify; the developer manifest unchanged"
 elif grep -qx 'TEMPLATE CHECK: SKIP.*' "$FIX/app-template.txt"; then
   echo "skip  the APK template check: $(tail -n 1 "$FIX/app-template.txt")"
 else

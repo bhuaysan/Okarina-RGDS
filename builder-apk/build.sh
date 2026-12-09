@@ -3,11 +3,11 @@
 # d8 -> zip -> zipalign -> apksigner with the SDK's debug keystore). It carries the game's template
 # (app/build.sh --template's oot3d-template.apk) STORED as assets/template.apk and no game data.
 # Usage: sh builder-apk/build.sh [--debug] <template.apk> <out-dir>
-#   release (default): not debuggable; the template must be dev.oot3dnative.game's.
+#   release (default): not debuggable; the template must be dev.okarina.game's.
 #   --debug: android:debuggable="true" (aapt2 --debug-mode); the template must be the development
-#            package dev.oot3dnative.s36game's (GameTarget: a debuggable builder builds only that one,
-#            so it never reaches the owner's dev.oot3dnative.game). Make that template with a copy of
-#            app/build.sh whose TEMPLATE_PACKAGE is dev.oot3dnative.s36game.
+#            package dev.okarina.s36game's (GameTarget: a debuggable builder builds only that one,
+#            so it never reaches the owner's dev.okarina.game). Make that template with a copy of
+#            app/build.sh whose TEMPLATE_PACKAGE is dev.okarina.s36game.
 # Prints "BUILDER APK: PASS <out-dir>/oot3d-builder[-debug].apk".
 set -eu
 DEBUG=0
@@ -27,7 +27,7 @@ JAR=$SDK/platforms/android-34/android.jar
 
 # The template's package must be the one this kind of builder builds (GameTarget); the core checks
 # it again before every build, this only refuses a builder that could never build.
-if [ "$DEBUG" -eq 1 ]; then WANT=dev.oot3dnative.s36game; NAME=oot3d-builder-debug; else WANT=dev.oot3dnative.game; NAME=oot3d-builder; fi
+if [ "$DEBUG" -eq 1 ]; then WANT=dev.okarina.s36game; NAME=oot3d-builder-debug; else WANT=dev.okarina.game; NAME=oot3d-builder; fi
 HAVE=$(python3 -I -c 'import json, sys, zipfile
 print(json.loads(zipfile.ZipFile(sys.argv[1]).read("assets/template.json"))["package"])' "$TPL" 2>/dev/null) ||
   { echo "BUILDER APK: FAIL $TPL is no game template (no assets/template.json)"; exit 1; }
@@ -56,7 +56,7 @@ APP_SHARED="Look Ui Settings SettingsText SettingsScreen GameImport"
 # shellcheck disable=SC2046
 javac --release 11 -Xlint:all -Xlint:-options -Werror -cp "$JAR" -d "$OUT/classes" \
   $(find builder-apk/src builder-apk/app/src -name '*.java' | sort) \
-  $(for c in $APP_SHARED; do echo "app/src/dev/oot3dnative/app/$c.java"; done)
+  $(for c in $APP_SHARED; do echo "app/src/dev/okarina/app/$c.java"; done)
 find "$OUT/classes" -name '*.class' -print0 | xargs -0 "$BT/d8" --release --lib "$JAR" --min-api 33 --output "$OUT/dex"
 cp "$OUT/dex/classes.dex" "$OUT/apk/"
 cp "$TPL" "$OUT/apk/assets/template.apk"

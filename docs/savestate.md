@@ -264,7 +264,7 @@ a recording, `--load <file>` replays a recording made after a load from it.
   `OOT3D_STATE_NO_EXCHANGE=1` forces this way on the host (`tests/guest/state_fuse.sh`). A
   quicksave there held the game 1.78-1.88 s on the RG DS, against 1.09 s in private storage.
 
-Commands (adb as in `AGENTS.md` section 1; `$APP` = `dev.oot3dnative.app`):
+Commands (adb as in `AGENTS.md` section 1; `$APP` = `dev.okarina.app`):
 
 ```
 # play from the owner's save; L3+R3 in the village saves states/quick

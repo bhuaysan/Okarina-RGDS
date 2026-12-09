@@ -3,7 +3,7 @@
 // space, no install permission, a failed build, a cancelled dialog, another signer), the held
 // build that goes on when the player comes back with the permission, and the settings file as a
 // request. Prints ok:/FAIL: lines, then "PASS flow".
-package dev.oot3dnative.builder;
+package dev.okarina.builder;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -96,7 +96,7 @@ final class FlowTest {
         check(f.screen() == Flow.Screen.BUILDING, "key, decision, check, build, session: still building");
         f.report("WAITING_FOR_USER", "install");
         check(f.screen() == Flow.Screen.WAITING, "a first install: Android's Install dialog");
-        f.report("INSTALLED", "dev.oot3dnative.game versionCode=1");
+        f.report("INSTALLED", "dev.okarina.game versionCode=1");
         check(f.screen() == Flow.Screen.DONE && f.rebuild(), "installed: done, and a later build is a rebuild");
         f.refresh(env(true, ONE, true, ROOM, true));
         check(f.screen() == Flow.Screen.DONE, "back from the game: done stays");
@@ -140,7 +140,7 @@ final class FlowTest {
         check(f.screen() == Flow.Screen.REINSTALL, "another signer: the reinstall screen");
         check(f.build() == Flow.Action.NONE, "Build there does nothing; Reinstall does");
         check(f.reinstall() == Flow.Action.START_REINSTALL && f.screen() == Flow.Screen.BUILDING, "Reinstall starts the reinstall");
-        f.report("UNINSTALLING", "dev.oot3dnative.game");
+        f.report("UNINSTALLING", "dev.okarina.game");
         f.report("WAITING_FOR_USER", "uninstall");
         check(f.screen() == Flow.Screen.UNINSTALLING, "Android's uninstall dialog: the uninstall screen");
         f.report("KEY", "reused");

@@ -1,7 +1,7 @@
 // The builder's own reading of the player's dump (ROADMAP item 155 step 4, D58): the check, the
 // RomFS's range, code.elf and the ExeFS icon, made on the device by romtool's core
 // (romtool/src/romcore.h, compiled in with -DROMTOOL_NO_MAIN as the app's import does,
-// app/jni/import.cpp). Java side: builder-apk/src/dev/oot3dnative/builder/Dump.java. The same
+// app/jni/import.cpp). Java side: builder-apk/src/dev/okarina/builder/Dump.java. The same
 // source is built for the host JVM by tests/builder-apk/run.sh, which compares the APK the core
 // builds through it with the PC builder's from the same dump.
 // One prepare at a time (g_mu); a stop names the prepare it is for (`id`, increasing in the
@@ -54,7 +54,7 @@ std::string utf(JNIEnv* env, jstring s) {
 // is romcore::kind_name's, or "elf" when the dump passed but code.elf could not be made); on ok
 // <work>/code.elf is romtool elf's file. Any earlier <work>/code.elf is removed first, so a
 // refusal never leaves one behind for a later build to take. work must exist.
-extern "C" JNIEXPORT jstring JNICALL Java_dev_oot3dnative_builder_Dump_prepare(
+extern "C" JNIEXPORT jstring JNICALL Java_dev_okarina_builder_Dump_prepare(
     JNIEnv* env, jclass, jstring rom, jstring work, jlong id) {
   const std::string r = utf(env, rom), w = utf(env, work);
   std::string result;
@@ -88,7 +88,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_oot3dnative_builder_Dump_prepare(
 }
 
 // One ExeFS file of the dump (the "icon" SMDH), or null when it has none or it is larger than max.
-extern "C" JNIEXPORT jbyteArray JNICALL Java_dev_oot3dnative_builder_Dump_exefsFile(
+extern "C" JNIEXPORT jbyteArray JNICALL Java_dev_okarina_builder_Dump_exefsFile(
     JNIEnv* env, jclass, jstring rom, jstring name, jint max) {
   const std::string r = utf(env, rom), n = utf(env, name);
   std::string data, err;
@@ -101,15 +101,15 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_dev_oot3dnative_builder_Dump_exefsF
 }
 
 // The running prepare's bytes hashed so far, and of how many (0 before its tree is read).
-extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_builder_Dump_done(JNIEnv*, jclass) {
+extern "C" JNIEXPORT jlong JNICALL Java_dev_okarina_builder_Dump_done(JNIEnv*, jclass) {
   return jlong(g_done.load());
 }
-extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_builder_Dump_total(JNIEnv*, jclass) {
+extern "C" JNIEXPORT jlong JNICALL Java_dev_okarina_builder_Dump_total(JNIEnv*, jclass) {
   return jlong(g_total.load());
 }
 
 // Stops the prepare `id` (and any earlier one) at its next progress report.
-extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_builder_Dump_stop(JNIEnv*, jclass, jlong id) {
+extern "C" JNIEXPORT void JNICALL Java_dev_okarina_builder_Dump_stop(JNIEnv*, jclass, jlong id) {
   int64_t was = g_stop.load();
   while (was < id && !g_stop.compare_exchange_weak(was, id)) {
   }

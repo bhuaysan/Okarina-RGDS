@@ -2,7 +2,7 @@
 // the one-shot request (BuildRequest) and its settings. Usage: DriverTest <settings out> <key A pem>
 // <key B pem>: writes the default settings.properties to <settings out> (run.sh compares it with
 // the PC builder's), prints "ok:" lines, then "PASS driver".
-package dev.oot3dnative.builder;
+package dev.okarina.builder;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
