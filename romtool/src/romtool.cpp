@@ -2178,19 +2178,37 @@ int cmd_extract(const char* path, const fs::path& out) {
 struct Title {
   const char* product;
   const char* region;
-  uint16_t version;  // NCSD title version of the card
+  const char* code_sha256;  // the ExeFS header's SHA-256 of the stored .code, lowercase hex
 };
 // Ocarina of Time 3D, decrypted card images (ROADMAP D52, docs/spikes/S38-regions.md). Mirrors
 // builder/oot3d_builder/rom.py's TITLES, in the same order.
-// ASSUMPTION: USA and EUR Rev 1 cards carry NCSD title version 16 (read on the owner's USA and
-// Europe cards); flips if a Rev 1 card carries another title version.
-// ASSUMPTION: the JPN card's title version is 16 (the eShop .cia's TMD says 16); flips if the
-// owner's JPN .3ds/.cci (H18) shows another.
+// The build is told by its .code, not by the card's title version: the hash is read from the
+// ExeFS header (3dbrew ExeFS: each file's SHA-256, entry i's at 0x200 - 32*(i+1); romtool verif
+// later checks the file against it).
+// The hashes are identifiers of a build only (owner, 2026-12-09), no content; each was measured
+// on the owner's dump of that region.
+// ASSUMPTION: the card title version does not tell the build: the owner's JPN .3ds reads 0 (card
+// info 0x200 is 0xFFFFFFFF) with the same .code as the eShop title (TMD 16); a .3ds converted
+// from a CIA likely zeroes it for any region. Flips if a Rev 0 and a Rev 1 .code are found to
+// share one ExeFS hash (then this table cannot tell them apart).
 constexpr Title kTitles[] = {
-    {"CTR-P-AQEE", "USA", 16},
-    {"CTR-P-AQEP", "EUR", 16},
-    {"CTR-P-AQEJ", "JPN", 16},
+    // USA Rev 1, "...(USA) (En,Fr,Es) (Rev 1).cci"
+    {"CTR-P-AQEE", "USA", "53d792affc60a195e65d196896e3eabcef80b6cca918dcc9f14d92d6275160db"},
+    // Europe, "...(Europe).3ds"
+    {"CTR-P-AQEP", "EUR", "fe5830b147f48c4ec01f3c534823625104157c343725b32510acfe5ab3d407f3"},
+    // Japan, "...(Japan).3ds"
+    {"CTR-P-AQEJ", "JPN", "d35d0af509a5f2c4db6d6780f01b25c464b427b8be96ea072f0ffe8ac40bd13e"},
 };
+
+// Test hook: OKARINA_TEST_BUILD_SHA256 = comma-separated lowercase hex hashes that count as a
+// known build for any product code. The synthetic fixtures have no game .code, so their tests
+// name their own; unset in the app and the builder.
+bool test_build(const std::string& hex) {
+  const char* e = std::getenv("OKARINA_TEST_BUILD_SHA256");
+  if (e == nullptr) return false;
+  const std::string list = std::string(",") + e + ",";
+  return list.find("," + hex + ",") != std::string::npos;
+}
 
 romcore::Kind check_header(std::FILE* f, std::string* detail, std::string* region) {
   using romcore::Kind;
@@ -2237,11 +2255,28 @@ romcore::Kind check_header(std::FILE* f, std::string* detail, std::string* regio
     *detail = "the extended header does not match its hash";
     return Kind::encrypted;
   }
-  if (!got(0x310, 2)) return Kind::cut_short;
-  const uint16_t version = uint16_t(b[0] | (b[1] << 8));
-  if (version != title->version) {
-    *detail = "title version " + std::to_string(version) + ", not Rev 1 (" +
-              std::to_string(title->version) + ") of " + title->product;
+  // The ExeFS header: ten 16-byte entries (name, offset, size), their hashes from 0x200 down.
+  if (!got(ncch + 0x1A0, 4)) return Kind::cut_short;
+  const uint64_t exefs = ncch + uint64_t(u32le(b)) * kMediaUnit;
+  if (!got(exefs, 0x200)) return Kind::cut_short;
+  std::string code_hex;
+  for (int i = 0; i < 10; i++) {
+    if (std::memcmp(b + i * 16, ".code\0\0\0", 8) != 0) continue;
+    static const char* digits = "0123456789abcdef";
+    for (int k = 0; k < 32; k++) {
+      const uint8_t v = b[0x200 - 32 * (i + 1) + k];
+      code_hex += digits[v >> 4];
+      code_hex += digits[v & 15];
+    }
+    break;
+  }
+  if (code_hex.empty()) {
+    *detail = "the game partition has no .code";
+    return Kind::no_game;
+  }
+  if (code_hex != title->code_sha256 && !test_build(code_hex)) {
+    *detail = std::string("the .code of this ") + title->product +
+              " is not a build this port knows (Rev 1 of the USA, Europe or Japan game)";
     return Kind::revision;
   }
   *region = title->region;

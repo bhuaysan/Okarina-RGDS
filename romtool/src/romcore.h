@@ -29,7 +29,7 @@ struct Check {
 using ProgressFn = bool (*)(void* ctx, uint64_t done, uint64_t total);
 
 // Refuses anything but a decrypted, intact card image of Ocarina of Time 3D
-// (CTR-P-AQEE, -AQEP or -AQEJ, each at its title version), in rom.py's order
+// (CTR-P-AQEE, -AQEP or -AQEJ, each by its .code), in rom.py's order
 // (card, game partition, title, encryption, revision), then verif's hashes (exheader, ExeFS
 // files, superblocks, the RomFS's whole hash tree).
 Check check(const char* path, ProgressFn progress = nullptr, void* ctx = nullptr);
