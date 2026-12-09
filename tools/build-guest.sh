@@ -10,7 +10,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 OUT=${1:-build/guest}
-NDK=${ANDROID_NDK:-/home/ben/Tools/android-sdk/ndk/27.2.12479018}
+NDK=${ANDROID_NDK:-$HOME/Tools/android-sdk/ndk/27.2.12479018}
 CXX=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi34-clang++
 [ -x "$CXX" ] || { echo "GUEST BUILD: FAIL - no NDK compiler at $CXX"; exit 2; }
 mkdir -p "$OUT"
@@ -19,7 +19,7 @@ mkdir -p "$OUT"
   -static -Wl,--image-base=0x60000000 \
   -o "$OUT/guest" \
   runtime/guest/main.cpp runtime/guest/loader.cpp runtime/guest/patch.cpp \
-  runtime/guest/trap.cpp runtime/guest/entry.s \
+  runtime/guest/trap.cpp runtime/guest/title.cpp runtime/guest/entry.s \
   runtime/hle/svc.cpp runtime/hle/handles.cpp runtime/hle/svc_handles.cpp \
   runtime/hle/svc_reslimit.cpp runtime/hle/svc_memory.cpp runtime/hle/threads.cpp \
   runtime/hle/svc_ipc.cpp runtime/hle/ipc_srv.cpp runtime/hle/svc_sync.cpp \

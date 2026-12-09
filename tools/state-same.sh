@@ -47,7 +47,7 @@ case $MODE in ''|capture|boundary) ;; *) err "the mode is capture or boundary, n
 case $N$M in *[!0-9]*) err "N and M must be whole numbers" ;; esac
 [ "$N" -ge 1 ] && [ "$N" -lt "$M" ] || err "want 1 <= N < M"
 BUILD=${BUILD:-build}
-ROM=${ROM:-"/home/ben/Projects/3DS Port OoT/Legend of Zelda, The - Ocarina of Time 3D (USA) (En,Fr,Es) (Rev 1).cci:0x2fd800:0x1c00c3f0"}
+ROM=${ROM:-"$HOME/Projects/3DS Port OoT/Legend of Zelda, The - Ocarina of Time 3D (USA) (En,Fr,Es) (Rev 1).cci:0x2fd800:0x1c00c3f0"}
 [ -f "${ROM%:*:*}" ] || err "no ROM at ${ROM%:*:*}"
 for f in "$BUILD/guest/guest" "$BUILD/import/code.elf"; do [ -e "$f" ] || err "missing $f"; done
 [ "$MODE" != capture ] || [ -x "$BUILD/pica-replay" ] || err "missing $BUILD/pica-replay"

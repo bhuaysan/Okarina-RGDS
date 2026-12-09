@@ -594,7 +594,7 @@ rm -rf "$DS"
 # --foreground makes its own process group, which the terminal never signals); the time limit
 # must still end a hung guest. tests/tools/pty-intr.py, over tests/tools/hang.s (a guest that
 # loops without end), once per case.
-GUEST_NDK=${ANDROID_NDK:-/home/ben/Tools/android-sdk/ndk/27.2.12479018}
+GUEST_NDK=${ANDROID_NDK:-$HOME/Tools/android-sdk/ndk/27.2.12479018}
 PTY=$FIX/pty-intr; rm -rf "$PTY"; mkdir -p "$PTY"
 if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
    command -v qemu-arm >/dev/null 2>&1 && unshare -Urpf true 2>/dev/null; then
@@ -714,6 +714,7 @@ fi
 if python3 tests/tools/perf-tools-check.py "$FIX/perf-tools" >"$FIX/perf-tools.txt" 2>&1 &&
    tail -n 1 "$FIX/perf-tools.txt" | grep -q '^PERF TOOLS CHECK: PASS [0-9]* cases$'; then
   echo "ok:   tools/perf-attribute.py and tools/perf-check.sh on synthetic logs: $(tail -n 1 "$FIX/perf-tools.txt" | sed 's/.*PASS //')"
+  grep '^skip ' "$FIX/perf-tools.txt" || true
 else
   echo "FAIL: the perf tools' check:"; sed 's/^/      /' "$FIX/perf-tools.txt" | tail -n 12; fail=1
 fi

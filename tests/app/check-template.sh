@@ -16,7 +16,7 @@ cd "$(dirname "$0")/../.."
 OUT=${1:?usage: check-template.sh <scratch dir>}
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
-SDK=${ANDROID_SDK:-/home/ben/Tools/android-sdk}
+SDK=${ANDROID_SDK:-$HOME/Tools/android-sdk}
 BT=$SDK/build-tools/35.0.0
 if [ ! -x "$SDK/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang++" ] ||
    [ ! -x "$BT/aapt2" ] || [ ! -f "$SDK/platforms/android-34/android.jar" ]; then

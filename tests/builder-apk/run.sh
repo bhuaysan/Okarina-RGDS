@@ -10,7 +10,7 @@ W=$FIX/builder-apk
 CORE=${CORE:-builder-apk/src}
 rm -rf "$W"
 mkdir -p "$W/classes"
-SDK=${ANDROID_SDK:-/home/ben/Tools/android-sdk}
+SDK=${ANDROID_SDK:-$HOME/Tools/android-sdk}
 BT=$SDK/build-tools/35.0.0
 # Without the SDK nothing judges the signature: the area fails rather than pass on less.
 { [ -x "$BT/apksigner" ] && [ -x "$BT/zipalign" ]; } ||
@@ -252,6 +252,7 @@ else
 fi
 genfix "$W/dump/good-icon.cci" python3 tests/fixtures/make_fixture.py "$W/dump/good-icon.cci" --icon >/dev/null
 genfix "$W/dump/good.cci" python3 tests/fixtures/make_fixture.py "$W/dump/good.cci" >/dev/null
+fixture_builds "$W/dump/good-icon.cci" "$W/dump/good.cci"
 genfix "$W/dump/aqee.cci" python3 tests/builder/make_fixtures.py "$W/dump/good-icon.cci" "$W/dump" \
   "$("$ROMTOOL" romfs-range "$W/dump/good-icon.cci")" "$W/dump/good.cci"
 JD="java --enable-native-access=ALL-UNNAMED -Djava.library.path=$W/lib -cp $W/classes"
@@ -271,7 +272,7 @@ for d in aqee aqee-noicon; do
     echo "FAIL: the build from $d.cci alone (icon $want expected):"; sed 's/^/      /' "$W/d.txt" | tail -n 8; fail=1
   fi
 done
-for r in encrypted:encrypted foreign:foreign rev0:revision badmerkle:verif; do
+for r in encrypted:encrypted foreign:foreign otherbuild:revision badmerkle:verif; do
   f=${r%%:*}; k=${r#*:}
   rm -f "$W/dump-$f.apk"
   rc=0

@@ -20,6 +20,12 @@ genfix() {
   "$@" || { echo "FAIL: fixture write failed, exit $?: $out ($*)" >&2; exit 1; }
   [ -e "$out" ] || { echo "FAIL: fixture generator exited 0 but wrote nothing: $out" >&2; exit 1; }
 }
+# fixture_builds <card image>...: the synthetic images' .code hashes count as known builds for
+# romtool check and rom.py (OKARINA_TEST_BUILD_SHA256; the real builds are in their tables).
+fixture_builds() {
+  OKARINA_TEST_BUILD_SHA256=$(python3 -I tests/codehash.py "$@" | paste -sd, -)
+  export OKARINA_TEST_BUILD_SHA256
+}
 # Whatever else ends the script early under `set -e`, it still names itself: a gate that stops
 # without a verdict is a failure that says so.
 verdict=0

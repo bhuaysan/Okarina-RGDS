@@ -21,9 +21,9 @@ if [ "$host" = 1 ]; then
   cc -O2 -Wall -Wextra -Werror -o "$out/faultbench-host" "$here/faultbench.c"
   exec "$out/faultbench-host" "$pages" "$reps"
 fi
-NDK=${ANDROID_NDK:-/home/ben/Tools/android-sdk/ndk/27.2.12479018}
+NDK=${ANDROID_NDK:-$HOME/Tools/android-sdk/ndk/27.2.12479018}
 CC=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi29-clang
-ADB=${DM_ADB:-/home/ben/Tools/android-sdk/platform-tools/adb}
+ADB=${DM_ADB:-$HOME/Tools/android-sdk/platform-tools/adb}
 "$CC" -O2 -static -Wall -Wextra -Werror -o "$out/faultbench-arm" "$here/faultbench.c"
 dir=/data/local/tmp/oot3ds
 "$ADB" shell "mkdir -p $dir"

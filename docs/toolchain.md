@@ -19,7 +19,7 @@ are what the tool prints; do not trim them to a major number here.
 
 ## The Android tools: where they are and how they are driven
 
-Everything is under `/home/ben/Tools/android-sdk` (not on `PATH`). Two things differ from
+Everything is under `~/Tools/android-sdk` (not on `PATH`). Two things differ from
 what older notes and tutorials say:
 
 1. **`sdkmanager` is a deprecated wrapper.** Packages are installed with

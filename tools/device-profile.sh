@@ -62,7 +62,7 @@
 # DP_SETTLE (seconds to wait for the watcher after the measure run, 30).
 # ASSUMPTION: the app logs `guest started: ... pid <n>`, `LATE: window origin` and `MEASURE interval`
 # once each per run with --ei profile 1 (app/jni/app.cpp); flips if a run logs one of them twice.
-ADB=${DM_ADB:-/home/ben/Tools/android-sdk/platform-tools/adb}
+ADB=${DM_ADB:-$HOME/Tools/android-sdk/platform-tools/adb}
 here=$(cd "$(dirname "$0")" && pwd)
 POLL=${DP_POLL:-2}
 SETTLE=${DP_SETTLE:-30}
