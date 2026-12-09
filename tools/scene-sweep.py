@@ -109,6 +109,17 @@ group's first entrance: scene 89 setup 5 (pc 0x00478340) and setup 6 (exit 137, 
 scene 99 setup 5 adult (pc 0x003513F4), setup 4 child (pc 0x0024AF54), setup 8 adult (pc
 0x0011800C), and scene 107 setup 7 `pica: STOP LIGHT0_XY`; elsewhere `guest: STOP ConnectToPort
 'err:f'` (adult 99/1226-1229 setup 4, child 85/1091 setup 7).
+Round 274 (item 153 e): `--cutscenes` forms only pairs a group-first entrance reaches (group_starts,
+cutscene_units); from the 100 % base, day, each age in its own work dir, --every: 142 runs an age,
+13 (scene, setup) pairs no group reaches named on stderr. Adult: END 120, LOST 22, data aborts 19,
+exit 137 2, err:f 1, pica STOP LIGHT0_XY 1 (107/1577 setup 7); child: END 121, LOST 21, data aborts
+19, exit 137 2, err:f 0, the same LIGHT0_XY. Data aborts by pc, adult / child: 0x00256C4C
+(lr 0x00379060) 10 / 9 (81/634, 92/489, 99/1226, 99/1368, 89/980, setups 4-8), 0x00256C34 0 / 3
+and 0x00256C48 1 / 1 (wild addresses); 0x0044EBA8 2 / 2 (92/489 setup 5, 99/1368 setup 7);
+0x00478340 2 / 2 (89/270, 89/980 setup 5); 0x0011800C 1 / 0 (99/343 setup 8); 0x003513F4 1 / 0
+(99/343 setup 5); 0x0024AF54 0 / 1 (99/343 setup 4); 0x00379028 1 / 0; 0x004645A8 1 / 1 (67/800
+setup 7). Exit 137: 89/270 and 89/980 setup 6, both ages. Round 257 had 1120 runs an age and
+362 / 364 data aborts: the forced pairs are gone, every row left is at a group-first entrance.
 With --random SEED (0..999999999; item 149, step 2) each run is played, not idled: from 30 frames
 after the base frame (RANDOM_START) to its last, an input script made from (SEED, scene, entrance,
 setup) alone (random_script; the scene and setup the row names, before the run) holds the circle
