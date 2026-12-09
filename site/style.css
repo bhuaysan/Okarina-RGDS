@@ -68,8 +68,10 @@ code { font: 500 .9em/1 var(--mono); background: var(--pill); padding: .14em .4e
 .hero { padding: clamp(56px, 11vh, 128px) var(--gutter) clamp(64px, 11vh, 128px); max-width: 1480px; margin: 0 auto; }
 .hero-copy { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 26px; max-width: 44rem; margin: 0 auto; }
 .logo { display: flex; flex-direction: column; align-items: center; gap: 14px; margin-bottom: 18px; }
-.logo-word { font: 700 clamp(4rem, 11vw, 9.5rem)/.86 var(--serif); letter-spacing: .005em; color: var(--name);
+.logo-word { font: 700 clamp(4rem, 11vw, 9.5rem)/.86 var(--serif); letter-spacing: -.005em; color: var(--name);
   text-shadow: 0 -1px 0 var(--name-light), 0 3px 0 var(--name-edge), 0 10px 24px rgba(0,0,0,.45); }
+.logo-line { display: flex; align-items: center; gap: 18px; }
+.logo-line::before, .logo-line::after { content: ""; width: clamp(40px, 6vw, 90px); height: 1px; background: var(--line-strong); }
 .logo-tag { font: 600 clamp(.8rem, 1.1vw, .95rem)/1 var(--sans); letter-spacing: .6em; margin-right: -.6em; color: var(--muted); }
 h1 { font-weight: 600; font-size: clamp(1.8rem, 3vw, 2.6rem); line-height: 1.12; letter-spacing: -.022em; text-wrap: balance; }
 .lede { font-size: 19px; line-height: 1.55; color: var(--muted); max-width: 34em; text-wrap: pretty; }
