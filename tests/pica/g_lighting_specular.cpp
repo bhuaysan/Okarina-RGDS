@@ -252,6 +252,24 @@ int main() {
       // A geometric factor with D0 of L . N: the view vector read through H alone. N = V^ = L =
       // (0, 0, 1): G = 0.25, D0 1.0 (entry 255, fraction 1), 63.75.
       {"geometric factor, D0 of L . N", {{0x149, 5}, {0x1D1, 3}}, qz, vz, {64, 64, 64, 0x70}},
+      // Light 1 (NUM_LIGHTS 1) with a light vector of length 0, the port's L^ = 0 (ORACLE-NOTE:
+      // docs/oracle/fragment-lighting.md 11): d = 0, H = V^, G = 0. Under clamp highlights
+      // (d = 0) it adds nothing, light 0's 163 alone; -0 in every component and geometric
+      // factor 0 (G = 0): the same.
+      {"zero light vector, clamp highlights",
+       {{0x1C2, 1}, {0x155, 0}, {0x1C3, 0x88000400}}, q6, v34, {163, 163, 163, 0x70}},
+      {"zero light vector of -0, geometric factor 0",
+       {{0x1C2, 1}, {0x154, 0x80008000}, {0x155, 0x8000}, {0x159, 5}}, q6, v34,
+       {163, 163, 163, 0x70}},
+      // D0 of N . H^ (selector 0): light 0 0.75895 x white, 193.53; light 1's H^ = V^, so its
+      // N . H^ = N . V^ = 0.64, x specular0 0x40, 0x20, 0x10: 40.96, 20.48, 10.24.
+      {"zero light vector, D0 of N . H",
+       {{0x1C2, 1}, {0x155, 0}, {0x1D1, 0}, {0x150, 0x04008010}}, q6, v34, {234, 214, 204, 0x70}},
+      // Source 1: light 0's diffuse 0x40 x d = 0.8, 51.2, plus light 1's ambient 0x08 each and
+      // no diffuse term from its 0x80, 0x20, 0x80 (d = 0): 59.2.
+      {"zero light vector, primary",
+       {{0x0C0, 0x0EE30E31}, {0x142, 0x04010040}, {0x1C2, 1}, {0x152, 0x08008080}, {0x155, 0},
+        {0x153, 0x00802008}}, q6, v34, {59, 59, 59, 0x70}},
   };
   for (const auto& t : drawn) {
     plain();
