@@ -133,7 +133,7 @@ javac --release 11 -Xlint:-options -cp "$JAR" -d "$OUT/classes" \
   app/src/dev/okarina/app/GameImport.java app/src/dev/okarina/app/SettingsScreen.java \
   app/src/dev/okarina/app/SettingsText.java app/src/dev/okarina/app/Look.java \
   app/src/dev/okarina/app/Ui.java app/src/dev/okarina/app/Shaders.java \
-  app/src/dev/okarina/app/Pad.java
+  app/src/dev/okarina/app/Pad.java app/src/dev/okarina/app/SharedFolder.java
 # xargs -0: the path may hold spaces (a checkout under "3DS Port OoT"), which a $(find) would split.
 find "$OUT/classes" -name '*.class' -print0 |
   xargs -0 "$BT/d8" --lib "$JAR" --min-api 26 --output "$OUT/dex"

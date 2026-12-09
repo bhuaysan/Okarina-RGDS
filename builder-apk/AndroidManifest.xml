@@ -6,7 +6,7 @@
      setRequireUserAction(USER_ACTION_NOT_REQUIRED) on an update (docs/reference/PackageInstaller.SessionParams
      developer.android.com.txt). REQUEST_DELETE_PACKAGES: PackageInstaller.uninstall on a key mismatch
      (docs/reference/PackageInstaller - developer.android.com.txt). MANAGE_EXTERNAL_STORAGE: the dump
-     in OoT3D-Native/ (S36). Drive (the driver without UI) is
+     in Okarina-RGDS/ (S36). Drive (the driver without UI) is
      guarded by android.permission.DUMP, which the adb shell holds and no third-party app can: an
      app able to start it could have the player's key sign a game built from its own code.elf.
      queries: the game's packages must be visible to read their signers.

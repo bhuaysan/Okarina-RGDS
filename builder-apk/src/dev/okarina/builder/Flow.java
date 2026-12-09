@@ -4,7 +4,9 @@
 // (Env, on every return to the screen), the player's presses and the engine's reports (Engine.Ev
 // by name), and carries out the Action each call returns.
 //
-// The order: all files access (the dump lives in OoT3D-Native/, spike S27) -> a dump (none: where
+// The order: all files access (the dump lives in Okarina-RGDS/, spike S27) -> the shared folder
+// usable (item 160: the old name OoT3D-Native/ renamed once; both there or a failed rename: FOLDER,
+// refused by name until the player has sorted it out) -> a dump (none: where
 // it goes; several: pick one) -> ready (the dump, the settings, Build) -> before the build: free
 // space, then "install unknown apps" (S36: a session committed without the grant fails, so it is
 // asked first and the build continues by itself when the player comes back with it) -> building
@@ -19,7 +21,8 @@ import java.util.List;
 public final class Flow {
     public enum Screen {
         STORAGE,             // all files access is off: why, and the switch
-        NO_DUMP,             // no .cci/.3ds in OoT3D-Native/
+        FOLDER,              // the shared folder cannot be used (both names there, a failed rename)
+        NO_DUMP,             // no .cci/.3ds in Okarina-RGDS/
         PICK,                // several: which one
         READY,               // the dump, Settings, Build (or Rebuild with these settings)
         NO_SPACE,            // less free space than a build needs
@@ -41,10 +44,18 @@ public final class Flow {
     /** What is true on the device when the screen is shown again. */
     public static final class Env {
         public final boolean storage, canInstall, gameInstalled;
-        public final List<String> dumps;  // the dumps in OoT3D-Native/, sorted (GameImport.roms)
+        public final List<String> dumps;  // the dumps in Okarina-RGDS/, sorted (GameImport.roms)
         public final long freeBytes;
+        // SharedFolder.refusal's words when the folder cannot be used (FOLDER), else null.
+        public final String folderRefusal;
 
         public Env(boolean storage, List<String> dumps, boolean canInstall, long freeBytes, boolean gameInstalled) {
+            this(storage, dumps, canInstall, freeBytes, gameInstalled, null);
+        }
+
+        public Env(boolean storage, List<String> dumps, boolean canInstall, long freeBytes, boolean gameInstalled,
+                   String folderRefusal) {
+            this.folderRefusal = folderRefusal;
             this.storage = storage;
             this.dumps = dumps == null ? new ArrayList<>() : dumps;
             this.canInstall = canInstall;
@@ -73,7 +84,7 @@ public final class Flow {
         return dump;
     }
 
-    /** The refusal's kind (REFUSED) or the failure's reason (FAILED). */
+    /** The refusal's kind (REFUSED) or the failure's reason (FAILED); FOLDER: "folder". */
     public String kind() {
         return kind;
     }
@@ -105,17 +116,23 @@ public final class Flow {
             return Action.NONE;
         }
         switch (screen) {
-            case STORAGE: case NO_DUMP: case PICK: case READY:
+            case STORAGE: case FOLDER: case NO_DUMP: case PICK: case READY:
                 return choose();
             default:
                 // A result stays until the player leaves it (Try again, Search again, Done).
-                if (dump != null && !e.dumps.contains(dump)) return choose();
+                if (e.folderRefusal != null || dump != null && !e.dumps.contains(dump)) return choose();
                 return Action.NONE;
         }
     }
 
     private Action choose() {
         held = false;
+        if (env.folderRefusal != null) {
+            screen = Screen.FOLDER;
+            kind = "folder";
+            detail = env.folderRefusal;
+            return Action.NONE;
+        }
         if (dump != null && env.dumps.contains(dump)) {
             screen = Screen.READY;
         } else if (env.dumps.isEmpty()) {
@@ -176,7 +193,9 @@ public final class Flow {
             screen = Screen.STORAGE;
             return Action.NONE;
         }
-        if (dump == null || !env.dumps.contains(dump)) return choose();  // the dump went meanwhile
+        if (env.folderRefusal != null || dump == null || !env.dumps.contains(dump)) {
+            return choose();  // the folder is refused, or the dump went meanwhile
+        }
         if (env.freeBytes < NEED_BYTES) {
             screen = Screen.NO_SPACE;
             return Action.NONE;
@@ -211,7 +230,7 @@ public final class Flow {
                 return Action.NONE;
             case "INSTALLED":
                 screen = Screen.DONE;
-                env = new Env(env.storage, env.dumps, env.canInstall, env.freeBytes, true);
+                env = new Env(env.storage, env.dumps, env.canInstall, env.freeBytes, true, env.folderRefusal);
                 return Action.NONE;
             case "REFUSED": {
                 final int sp = rest.indexOf(' ');

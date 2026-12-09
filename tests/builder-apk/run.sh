@@ -22,7 +22,8 @@ if grep -rn '^import android\.' "$CORE" >"$W/android.txt"; then
 else
   echo "ok:   the core has no android.* import"
 fi
-if javac --release 11 -Xlint:all -Werror -d "$W/classes" $(find "$CORE" tests/builder-apk -name '*.java' | sort) >"$W/javac.txt" 2>&1; then
+if javac --release 11 -Xlint:all -Werror -d "$W/classes" $(find "$CORE" tests/builder-apk -name '*.java' | sort) \
+     app/src/dev/okarina/app/SharedFolder.java >"$W/javac.txt" 2>&1; then
   echo "ok:   the core and its tests compile for Java 11 without warnings"
 else
   echo "FAIL: javac:"; sed 's/^/      /' "$W/javac.txt" | head -n 20; fail=1
@@ -99,7 +100,7 @@ else
   echo "FAIL: DriverTest:"; sed 's/^/      /' "$W/t.txt" | tail -n 12; fail=1
 fi
 if $J dev.okarina.builder.FlowTest >"$W/t.txt" 2>&1 && [ "$(tail -n 1 "$W/t.txt")" = "PASS flow" ]; then
-  echo "ok:   FlowTest: $(grep -c '^ok:' "$W/t.txt") checks (the screens' order; no access, no dump, refused, no space, no install permission held and continued, failed, cancelled, reinstall; words EN/DE; the settings file as the request's)"
+  echo "ok:   FlowTest: $(grep -c '^ok:' "$W/t.txt") checks (the screens' order; no access, a refused shared folder (item 160), no dump, refused, no space, no install permission held and continued, failed, cancelled, reinstall; words EN/DE; the settings file as the request's)"
 else
   echo "FAIL: FlowTest:"; grep '^FAIL' "$W/t.txt" | sed 's/^/      /' | head -n 12; tail -n 3 "$W/t.txt" | sed 's/^/      /'; fail=1
 fi

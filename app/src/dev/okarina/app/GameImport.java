@@ -18,7 +18,7 @@ final class GameImport {
 
     // The folder the player puts the ROM in, under the shared storage's root (spike S27: all
     // files access reads it, no picker); the saves of item 140 live there too.
-    static final String FOLDER = "OoT3D-Native";
+    static final String FOLDER = SharedFolder.NAME;
 
     // ASSUMPTION: the import needs about 500 MB in the app's storage (the RomFS is 469 812 208
     // bytes, code.elf about 5 MB, on the USA Rev 1 card, the only one accepted); flips if the

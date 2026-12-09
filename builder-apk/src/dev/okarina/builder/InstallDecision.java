@@ -14,7 +14,7 @@
 // 2026-12-08), or the game came from another builder - means the update would fail; the builder
 // does not try it, it reports REINSTALL_NEEDED with the player-words below and, when asked,
 // uninstalls the game and installs the new build fresh. The saves outlive that: since item 140 a
-// packaged game keeps them in shared storage, OoT3D-Native/saves.
+// packaged game keeps them in shared storage, Okarina-RGDS/saves.
 package dev.okarina.builder;
 
 import java.util.Arrays;

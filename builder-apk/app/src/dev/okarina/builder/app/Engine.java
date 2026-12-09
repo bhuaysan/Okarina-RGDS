@@ -41,6 +41,7 @@ import android.provider.Settings;
 import android.util.Log;
 
 import dev.okarina.builder.BuildRequest;
+import dev.okarina.builder.BuilderText;
 import dev.okarina.builder.Dump;
 import dev.okarina.builder.Flow;
 import dev.okarina.builder.GameApk;
@@ -400,7 +401,7 @@ public final class Engine {
         synchronized (LOCK) {
             afterUninstall = r;
         }
-        state(a, Ev.UNINSTALLING, game + " (the saves in OoT3D-Native/saves stay)");
+        state(a, Ev.UNINSTALLING, game + " (the saves in " + BuilderText.FOLDER + "/saves stay)");
         try {
             a.getPackageManager().getPackageInstaller().uninstall(game, status(a, ACTION_UNINSTALLED, 0).getIntentSender());
         } catch (SecurityException e) {

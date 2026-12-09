@@ -34,6 +34,9 @@ cases = [
     (REFUSED, f'{ADB} uninstall dev.oot3dnative.game'),  # the player app under its name before D61
     (REFUSED, f'{ADB} shell rm /storage/emulated/0/OoT3D-Native/saves/savedata/save00.bin'),
     (REFUSED, f'{ADB} shell "rm /sdcard/OoT3D-Native/states/quick/a"'),
+    (REFUSED, f'{ADB} shell rm /storage/emulated/0/Okarina-RGDS/saves/savedata/save00.bin'),
+    (REFUSED, f'{ADB} shell "rm /sdcard/Okarina-RGDS/game.cci"'),
+    (PASSES, f'{ADB} shell ls /storage/emulated/0/Okarina-RGDS/saves'),
     # never flash, never the system partition
     (REFUSED, 'fastboot flash boot boot.img'),
     (REFUSED, f'{ADB} reboot bootloader'),

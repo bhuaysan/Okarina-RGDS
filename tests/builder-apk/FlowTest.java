@@ -162,6 +162,35 @@ final class FlowTest {
         f.back();
         check(f.screen() == Flow.Screen.READY, "Back from it: ready");
 
+        // Item 160 (D61): the shared folder refused (both names there, a failed rename): FOLDER with
+        // the refusal, no dump and no build until it is sorted out; then the dumps as before.
+        final String why = "There are two folders for your files: /s/OoT3D-Native and /s/Okarina-RGDS.";
+        f = new Flow();
+        f.refresh(new Flow.Env(true, ONE, true, ROOM, false, why));
+        check(f.screen() == Flow.Screen.FOLDER && f.detail().equals(why) && f.dump() == null,
+              "a refused shared folder: the folder screen with its words, no dump");
+        check(f.build() == Flow.Action.NONE && f.screen() == Flow.Screen.FOLDER, "no build from the folder screen");
+        f.back();
+        check(f.screen() == Flow.Screen.FOLDER, "Back stays on the folder screen while it is refused");
+        f.refresh(env(true, ONE, true, ROOM, false));
+        check(f.screen() == Flow.Screen.READY && "oot3d.cci".equals(f.dump()), "sorted out: Search again finds the dump");
+        f.refresh(new Flow.Env(true, ONE, true, ROOM, false, why));
+        check(f.screen() == Flow.Screen.FOLDER, "refused again on the way back to the screen: the folder screen");
+        f = ready(true, ROOM);
+        f.refresh(new Flow.Env(true, ONE, true, ROOM, false, why));
+        check(f.screen() == Flow.Screen.FOLDER, "a refusal on READY: the folder screen");
+        f = ready(true, ROOM);
+        f.build();
+        f.report("FAILED", "x");
+        f.refresh(new Flow.Env(true, ONE, true, ROOM, false, why));
+        check(f.screen() == Flow.Screen.FOLDER, "a refusal on a result screen: the folder screen");
+        f = ready(false, ROOM);
+        f.build();
+        check(f.screen() == Flow.Screen.INSTALL_PERMISSION, "a build held for the install permission");
+        check(f.refresh(new Flow.Env(true, ONE, true, ROOM, false, why)) == Flow.Action.NONE
+              && f.screen() == Flow.Screen.FOLDER, "a held build does not start while the folder is refused");
+        check(BuilderText.FOLDER.equals(dev.okarina.app.SharedFolder.NAME), "the builder names the shared folder");
+
         // The words: every key in English and German.
         for (String k : BuilderText.KEYS) {
             final String en = BuilderText.get(k, false), de = BuilderText.get(k, true);

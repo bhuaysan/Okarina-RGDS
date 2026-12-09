@@ -7,14 +7,15 @@ package dev.okarina.builder;
 public final class BuilderText {
     private BuilderText() {}
 
-    public static final String FOLDER = "OoT3D-Native";
+    // The shared folder's name, dev.okarina.app.SharedFolder.NAME (FlowTest checks they agree).
+    public static final String FOLDER = "Okarina-RGDS";
 
     /** Every key get() knows (the test checks each in both languages). */
     public static final String[] KEYS = {"title", "storage", "storage_button", "none", "search", "choose", "ready",
             "build", "rebuild", "settings", "settings_line", "no_space", "install_permission", "install_button",
             "checking", "building", "writing", "waiting", "uninstalling", "refused_again", "reinstall_title",
             "reinstall_button", "cancel", "cancelled", "failed", "try_again", "done_install", "done_keep", "play",
-            "back"};
+            "back", "folder"};
 
     public static String get(String key, boolean de) {
         switch (key) {
@@ -88,6 +89,7 @@ public final class BuilderText {
                           : "Keep the dump if you want to rebuild with other settings later.";
             case "play": return de ? "Spielen" : "Play";
             case "back": return de ? "Zurück" : "Back";
+            case "folder": return de ? "Der Ordner lässt sich nicht nutzen." : "The folder cannot be used.";
             default: throw new IllegalArgumentException(key);
         }
     }

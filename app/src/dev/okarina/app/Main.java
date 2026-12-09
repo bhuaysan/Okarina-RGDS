@@ -14,7 +14,7 @@
 // The imported game (ROADMAP item 144, D51; docs/builder.md "The second way"): the template
 // dev.okarina.game without assets/game/ plays from files/game/ (romfs.bin, code.elf and the
 // stamp GameImport.stampFor), which the import screen on the lower panel makes from the player's
-// ROM in OoT3D-Native/ (app/jni/import.cpp). The order: extras (image, romfs) > assets/game/ >
+// ROM in Okarina-RGDS/ (app/jni/import.cpp). The order: extras (image, romfs) > assets/game/ >
 // files/game/ > the import screen. The developer build dev.okarina.app never imports.
 // The shaders (ROADMAP item 141 slice 2): before the first run of a packaged or imported game in
 // an activity, the program list made from its RomFS is linked into files/shader-cache on four
@@ -69,7 +69,7 @@
 //   gyroinvert bit 0 turns yaw, bit 1 pitch the other way (default 0)
 //   stop_frame ROADMAP item 126: the guest's --stop-at-frame: at that frame the guest stops as at
 //            a request the port has not implemented ("guest: STOP forced at frame N (test)"), to
-//            try the end screen and the end log in OoT3D-Native/logs; in every build; 0 or less
+//            try the end screen and the end log in Okarina-RGDS/logs; in every build; 0 or less
 //            passes nothing (default 0)
 //   pica_stop_frame ROADMAP item 158: the renderer's test hook: the first draw at or after that
 //            frame stops as one the renderer cannot draw - in a release build (the player's mode)
@@ -84,7 +84,7 @@
 //            (default: none)
 //   save     the guest's --save-dir (default save); a new name gives a run without save files.
 //            A packaged game without this extra keeps its saves in shared storage instead,
-//            OoT3D-Native/saves (ROADMAP item 140; sharedSaves() below)
+//            Okarina-RGDS/saves (ROADMAP item 140; sharedSaves() below)
 //   input    the guest's --input-script, e.g. walk.input (round 094; default: none, the buttons
 //            are the player's). With a script the guest takes no input from the app.
 //   fault    a start-up failure to force on the device (round 105): session (no replay
@@ -92,7 +92,7 @@
 //   state    ROADMAP item 131 (D43): the run starts from the savestate states/<state> (L3+R3
 //            saves into states/quick; docs/savestate.md, "In the app"), with the save as it is
 //            in `save` (default: none, the run starts from the beginning). A packaged game with
-//            its saves in shared storage keeps its states there too, OoT3D-Native/states
+//            its saves in shared storage keeps its states there too, Okarina-RGDS/states
 //            (item 140)
 package dev.okarina.app;
 
@@ -356,14 +356,14 @@ public final class Main extends Activity {
     }
 
     // ROADMAP item 140 (owner 2026-12-05, option B): a packaged game's saves live in a folder of
-    // the shared storage, OoT3D-Native/saves, which an uninstall keeps: a build signed with
+    // the shared storage, Okarina-RGDS/saves, which an uninstall keeps: a build signed with
     // another key (a lost key) installs only after an uninstall, and finds the saves again. On
     // API 30+ the app needs "all files access" (MANAGE_EXTERNAL_STORAGE), which the player grants
     // once in the system's settings; before 30, WRITE_EXTERNAL_STORAGE (the manifest's
     // requestLegacyExternalStorage keeps the plain paths on 29). The native side checks the path's
     // shape and that the folder is a real directory (app/jni/shared_save.h).
-    static final String SHARED_SAVES = "OoT3D-Native/saves";
-    static final String SHARED_STATES = "OoT3D-Native/states";
+    static final String SHARED_SAVES = SharedFolder.NAME + "/saves";
+    static final String SHARED_STATES = SharedFolder.NAME + "/states";
     private static final int ASK_STORAGE = 1;
     private boolean askedStorage;  // the settings screen was opened once by this activity
 
@@ -394,6 +394,22 @@ public final class Main extends Activity {
     @Override
     public void onRequestPermissionsResult(int code, String[] names, int[] results) {
         if (code == ASK_STORAGE) update();  // before API 30: granted or not, update() decides
+    }
+
+    // Item 160 (D61): the folder's old name Okarina-RGDS/ moves to Okarina-RGDS/ once, by a
+    // rename, before anything touches the folder (SharedFolder's rule; the builder APK applies the
+    // same one, whichever starts first). Both there or a failed rename: the start is refused with
+    // both paths named, nothing merged or deleted. Called with the storage access granted.
+    @SuppressWarnings("deprecation")
+    private boolean settleFolder() {
+        final File root = Environment.getExternalStorageDirectory();
+        final SharedFolder.Outcome o = SharedFolder.settle(root);
+        Log.i(TAG, "folder: " + o + " (" + new File(root, SharedFolder.NAME) + ")");
+        final String why = SharedFolder.refusal(o, root, de);
+        if (why == null) return true;
+        answeredStorage();  // the storage line's tap goes; the refusal takes its place
+        refuse(why);
+        return false;
     }
 
     @SuppressWarnings("deprecation")
@@ -775,7 +791,7 @@ public final class Main extends Activity {
         importDefault = null;
     }
 
-    // Looks for ROMs in OoT3D-Native/: none, one (imported at once) or several (the player picks).
+    // Looks for ROMs in Okarina-RGDS/: none, one (imported at once) or several (the player picks).
     private void showImport() {
         final File folder = romFolder();
         if (!folder.isDirectory() && !folder.mkdirs()) {
@@ -1087,6 +1103,7 @@ public final class Main extends Activity {
                         waitForStorage(false);
                         return;
                     }
+                    if (!settleFolder()) return;
                     sharedSave = sharedSaveDir();
                 }
                 unpackCode();
@@ -1095,12 +1112,13 @@ public final class Main extends Activity {
                 packaged = true;
             } else if (image.isEmpty() && romfs.isEmpty()
                        && IMPORT_PACKAGE.equals(getPackageName())) {
-                // Item 144: the ROM is read from OoT3D-Native/ and the saves go there, so the
+                // Item 144: the ROM is read from Okarina-RGDS/ and the saves go there, so the
                 // storage access comes first here too (item 140's wait).
                 if (!hasStorage()) {
                     waitForStorage(true);
                     return;
                 }
+                if (!settleFolder()) return;
                 gameRomfs = importedRomfs();
                 if (gameRomfs == null) {
                     answeredStorage();

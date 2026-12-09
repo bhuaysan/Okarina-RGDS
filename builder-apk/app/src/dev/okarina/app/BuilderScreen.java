@@ -1,5 +1,5 @@
 // The builder's screens (ROADMAP item 155 step 4, D58): the launcher entry of the builder APK.
-// Pick the dump in OoT3D-Native/, the settings (the app's own SettingsScreen on the builder's
+// Pick the dump in Okarina-RGDS/, the settings (the app's own SettingsScreen on the builder's
 // files/settings.properties), build with progress, install; later "Rebuild with these settings"
 // installs as an update. Which screen shows and what follows is Flow's (the core, tested on the
 // host); the work is the Engine's, the same request the adb driver (Drive) makes.
@@ -77,12 +77,23 @@ public final class BuilderScreen extends Activity implements Engine.Sink {
         return new File(Environment.getExternalStorageDirectory(), GameImport.FOLDER);
     }
 
-    // What is true now; Flow decides from it.
+    // What is true now; Flow decides from it. Item 160 (D61): with the storage access, the old
+    // folder OoT3D-Native/ is renamed to Okarina-RGDS/ first (SharedFolder, the game app's rule
+    // too: whichever starts first moves it); both there or a failed rename: FOLDER, no dumps.
+    @SuppressWarnings("deprecation")
     private Flow.Env env() {
         final boolean storage = Environment.isExternalStorageManager();
-        final List<String> dumps = GameImport.roms(storage ? folder().list() : null);
+        String refusal = null;
+        if (storage) {
+            final File root = Environment.getExternalStorageDirectory();
+            final SharedFolder.Outcome o = SharedFolder.settle(root);
+            refusal = SharedFolder.refusal(o, root, de);
+            if (o == SharedFolder.Outcome.MOVED) Log.i(TAG, "builder: folder MOVED to " + folder());
+            if (refusal != null) Log.e(TAG, "FAIL builder: folder " + o + ": " + refusal);
+        }
+        final List<String> dumps = GameImport.roms(storage && refusal == null ? folder().list() : null);
         return new Flow.Env(storage, dumps, getPackageManager().canRequestPackageInstalls(),
-                getFilesDir().getUsableSpace(), Engine.gameInstalled(this));
+                getFilesDir().getUsableSpace(), Engine.gameInstalled(this), refusal);
     }
 
     @Override
@@ -323,6 +334,14 @@ public final class BuilderScreen extends Activity implements Engine.Sink {
                 dumpLine.setVisibility(View.GONE);
                 body.setText(BuilderText.get("storage", de));
                 button("storage_button", true, v -> step(FLOW.openSwitch()));
+                break;
+            case FOLDER:
+                dumpLine.setVisibility(View.GONE);
+                alertOne.setText(BuilderText.get("folder", de));
+                alertTwo.setText(FLOW.detail());
+                alertTwo.setVisibility(View.VISIBLE);
+                alertBox.setVisibility(View.VISIBLE);
+                button("search", true, v -> step(FLOW.refresh(env())));
                 break;
             case NO_DUMP:
                 body.setText(BuilderText.get("none", de));

@@ -4,7 +4,7 @@
      singleTop (round 105): an am start while the activity is on top reaches Main.onNewIntent.
      enableOnBackInvokedCallback (round 143): BACK reaches Main's OnBackInvokedCallback (task to the back).
      Storage (ROADMAP item 140): a packaged game keeps its saves in shared storage,
-     OoT3D-Native/saves, which an uninstall keeps; API 30+ through "all files access", 26-29
+     Okarina-RGDS/saves, which an uninstall keeps; API 30+ through "all files access", 26-29
      through WRITE_EXTERNAL_STORAGE with the legacy paths (requestLegacyExternalStorage, read on 29).
      SettingsScreen (ROADMAP item 144 slice 4): the shell's settings; in the template a second
      launcher entry with its own task, so it does not land on top of a paused game. -->

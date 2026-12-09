@@ -2250,10 +2250,10 @@ int main(int argc, char** argv) {
       Args a;
       a.image = "";
       a.game_romfs = spec;
-      a.shared_save = "/storage/emulated/0/OoT3D-Native/saves";
+      a.shared_save = "/storage/emulated/0/Okarina-RGDS/saves";
       start(a);
       const char* end = fake::log_wait("END ", 5000, from);
-      check(end != nullptr && strstr(end, "the save folder OoT3D-Native/saves cannot be used") != nullptr,
+      check(end != nullptr && strstr(end, "the save folder Okarina-RGDS/saves cannot be used") != nullptr,
             "an imported game's shared save folder was refused by its shape");
       stop();
     }
@@ -2295,10 +2295,10 @@ int main(int argc, char** argv) {
       bool packaged;
       const char* end;
     } cases[] = {
-        {"/storage/emulated/0/OoT3D-Native/saves", false, "not the app's own shared folder"},
-        {"/storage/emulated/0/../../data/OoT3D-Native/saves", true, "not the app's own shared folder"},
+        {"/storage/emulated/0/Okarina-RGDS/saves", false, "not the app's own shared folder"},
+        {"/storage/emulated/0/../../data/Okarina-RGDS/saves", true, "not the app's own shared folder"},
         {"/data/data/dev.okarina.game/files/save", true, "not the app's own shared folder"},
-        {"/storage/emulated/0/OoT3D-Native/saves", true, "the save folder OoT3D-Native/saves cannot be used"},
+        {"/storage/emulated/0/Okarina-RGDS/saves", true, "the save folder Okarina-RGDS/saves cannot be used"},
     };
     for (const auto& c : cases) {
       const int from = fake::log_count();
@@ -2635,12 +2635,12 @@ int main(int argc, char** argv) {
     // else nothing; never a cut path, always terminated.
     char text[768], path[1300];
     snprintf(text, sizeof text, "The run ended (FAIL): x.");
-    append_log_path(text, sizeof text, "/storage/emulated/0/OoT3D-Native/logs/20261209-120000.txt");
-    check(strcmp(text, "The run ended (FAIL): x. The log: /storage/emulated/0/OoT3D-Native/logs/20261209-120000.txt.") == 0,
+    append_log_path(text, sizeof text, "/storage/emulated/0/Okarina-RGDS/logs/20261209-120000.txt");
+    check(strcmp(text, "The run ended (FAIL): x. The log: /storage/emulated/0/Okarina-RGDS/logs/20261209-120000.txt.") == 0,
           "a path that fits is not named whole");
     memset(path, 'd', sizeof path);
     memcpy(path, "/storage/", 9);
-    snprintf(path + 1000, sizeof path - 1000, "/OoT3D-Native/logs/20261209-120000-1.txt");
+    snprintf(path + 1000, sizeof path - 1000, "/Okarina-RGDS/logs/20261209-120000-1.txt");
     snprintf(text, sizeof text, "The run ended (FAIL): x.");
     append_log_path(text, sizeof text, path);
     check(strcmp(text, "The run ended (FAIL): x. The log: 20261209-120000-1.txt in the logs folder.") == 0,
@@ -2650,7 +2650,7 @@ int main(int argc, char** argv) {
     append_log_path(text, sizeof text, path);
     check(strlen(text) == 740, "a line with no room for the name was changed");
     text[700] = '\0';
-    append_log_path(text, sizeof text, "/storage/emulated/0/OoT3D-Native/logs/20261209-120000.txt");
+    append_log_path(text, sizeof text, "/storage/emulated/0/Okarina-RGDS/logs/20261209-120000.txt");
     check(strlen(text) < sizeof text && strcmp(text + 700, " The log: 20261209-120000.txt in the logs folder.") == 0,
           "a line with room for the name only does not get the name");
   } else if (strcmp(g_case, "stop-frame") == 0) {

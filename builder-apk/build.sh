@@ -52,7 +52,7 @@ fi
 # The core (no android.*), the app layer, and the app's screen pieces the builder's screens share
 # as they are (item 155 step 4: the look, the settings screen, the import's refusal words);
 # -Werror as tests/builder-apk compiles the core.
-APP_SHARED="Look Ui Settings SettingsText SettingsScreen GameImport"
+APP_SHARED="Look Ui Settings SettingsText SettingsScreen GameImport SharedFolder"
 # shellcheck disable=SC2046
 javac --release 11 -Xlint:all -Xlint:-options -Werror -cp "$JAR" -d "$OUT/classes" \
   $(find builder-apk/src builder-apk/app/src -name '*.java' | sort) \

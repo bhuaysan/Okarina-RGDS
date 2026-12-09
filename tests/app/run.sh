@@ -71,7 +71,7 @@ set +e
 timeout -s KILL 60 "$BUILD/app/t_private_dir" "$FIX" >"$FIX/t_private_dir.txt" 2>&1; tpd=$?
 set -e
 if [ "$tpd" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_private_dir.txt")" = "PASS private_dir" ]; then
-  echo "ok:   the app's private directories: made 0700, six wider modes repaired to 0700, a symlink / dangling link / file / foreign uid / missing parent refused (t_private_dir); in the app's run: a 0777 save dir or shader cache repaired with one log line, a symlinked save dir stops the start by name, a symlinked shader cache runs uncached; item 140: the shared save folder only in the shape Main.java makes (2 taken, 14 refused), made when missing, any mode taken, a symlink / file / missing parent refused; the states folder OoT3D-Native/states beside it, a path too long refused; item 126: the logs folder OoT3D-Native/logs beside it, the end log's name, the guest log's last 64 KiB and the END line, a second log in a second past a planted symlink, the ten newest kept (a clock set back too), a symlinked or missing logs folder refused"
+  echo "ok:   the app's private directories: made 0700, six wider modes repaired to 0700, a symlink / dangling link / file / foreign uid / missing parent refused (t_private_dir); in the app's run: a 0777 save dir or shader cache repaired with one log line, a symlinked save dir stops the start by name, a symlinked shader cache runs uncached; item 140: the shared save folder only in the shape Main.java makes (2 taken, 14 refused), made when missing, any mode taken, a symlink / file / missing parent refused; the states folder Okarina-RGDS/states beside it, a path too long refused; item 126: the logs folder Okarina-RGDS/logs beside it, the end log's name, the guest log's last 64 KiB and the END line, a second log in a second past a planted symlink, the ten newest kept (a clock set back too), a symlinked or missing logs folder refused"
 else
   echo "FAIL: t_private_dir (exit $tpd):"; sed 's/^/      /' "$FIX/t_private_dir.txt"; fail=1
 fi
@@ -185,13 +185,24 @@ fi
 # ROADMAP item 144: the import screen's logic (GameImport.java on the host JVM) and its refusals
 # against the builder window's words (builder/oot3d_builder/gui.py).
 GJ=$FIX/app-game-import; rm -rf "$GJ"; mkdir -p "$GJ"
-if javac --release 11 -Xlint:-options -d "$GJ" app/src/dev/okarina/app/GameImport.java tests/app/GameImportTest.java >"$GJ/javac.txt" 2>&1 &&
+if javac --release 11 -Xlint:-options -d "$GJ" app/src/dev/okarina/app/GameImport.java app/src/dev/okarina/app/SharedFolder.java tests/app/GameImportTest.java >"$GJ/javac.txt" 2>&1 &&
    java -cp "$GJ" dev.okarina.app.GameImportTest >"$GJ/run.txt" 2>&1 && [ "$(tail -n 1 "$GJ/run.txt")" = "PASS game-import" ] &&
    java -cp "$GJ" dev.okarina.app.GameImportTest dump >"$GJ/dump.txt" 2>&1 &&
    python3 -I tests/app/check-import-words.py builder/oot3d_builder/gui.py <"$GJ/dump.txt" >"$GJ/words.txt" 2>&1; then
   echo "ok:   the import screen: .cci/.3ds in any case (no hidden or .part file) sorted, the stamp counting only for the files as they are, import.cpp's result parsed (no result is no ok), German for de; each refusal in gui.py's words, English and German, a ROM's refusal titled with gui.py's rejected_title (a write failure or a cancel not) ($(tail -n 1 "$GJ/words.txt")) (GameImportTest)"
 else
   echo "FAIL: GameImportTest:"; cat "$GJ/javac.txt" "$GJ/run.txt" "$GJ/words.txt" 2>/dev/null | sed 's/^/      /' | tail -n 12; fail=1
+fi
+# ROADMAP item 160 (D61): the shared folder OoT3D-Native/ moved once to Okarina-RGDS/ by a rename,
+# refused by name when both exist or the rename fails (SharedFolder.java on real host directories).
+FJ=$FIX/app-shared-folder; rm -rf "$FJ"; mkdir -p "$FJ/classes" "$FJ/roots"
+if javac --release 11 -Xlint:all -Xlint:-options -Werror -d "$FJ/classes" app/src/dev/okarina/app/SharedFolder.java \
+     app/src/dev/okarina/app/GameImport.java tests/app/SharedFolderTest.java >"$FJ/javac.txt" 2>&1 &&
+   java -cp "$FJ/classes" dev.okarina.app.SharedFolderTest "$FJ/roots" >"$FJ/run.txt" 2>&1 &&
+   [ "$(tail -n 1 "$FJ/run.txt")" = "PASS shared-folder" ]; then
+  echo "ok:   the shared folder (item 160): only OoT3D-Native/ renamed to Okarina-RGDS/ (every file there, the same inode, the old name gone, a second start nothing to do), neither nothing made, both (also an empty or a file new one) refused naming both paths in English and German with nothing moved or deleted, a failed rename (read-only root) and a file under the old name refused with the old one whole (SharedFolderTest)"
+else
+  echo "FAIL: SharedFolderTest:"; cat "$FJ/javac.txt" "$FJ/run.txt" 2>/dev/null | sed "s/^/      /" | tail -n 12; fail=1
 fi
 # ROADMAP item 144 slice 4: the settings screen's words, both languages, and those that are the
 # builder window's compared with builder/oot3d_builder/gui.py.
