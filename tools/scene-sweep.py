@@ -359,9 +359,9 @@ def scene_files(elf, mq):
     return out
 
 
-def cutscene_setups(d):
-    """The cutscene setups (>= 4) a scene file's alternate-header list has a header for (see the
-    ASSUMPTION at ALT_CMD), in order; [] without the command."""
+def alt_headers(d):
+    """[(setup k, header offset)] of the alternate headers a scene file's list (see the ASSUMPTION
+    at ALT_CMD) has a nonzero entry for, in order; [] without the command."""
     def u32(o):
         return struct.unpack_from("<I", d, o)[0]
 
@@ -391,23 +391,75 @@ def cutscene_setups(d):
             continue
         if v % 4 or not header_before(ZSI_BASE + v, lst):
             break
-        if k >= CUTSCENE_BASE and k - CUTSCENE_BASE != CUTSCENE_SKIP:
-            out.append(k)
+        out.append((k, ZSI_BASE + v))
     return out
 
 
-def cutscene_units(table, setups, scenes, every):
+def cutscene_setups(d):
+    """The cutscene setups (>= 4) a scene file's alternate-header list has a header for (see the
+    ASSUMPTION at ALT_CMD), in order; [] without the command."""
+    return [k for k, _ in alt_headers(d)
+            if k >= CUTSCENE_BASE and k - CUTSCENE_BASE != CUTSCENE_SKIP]
+
+
+EXIT_CMD = 0x13
+
+
+def scene_exits(d, count):
+    """The entrance numbers (< count) in the exit lists of a scene file's main and alternate
+    headers. ASSUMPTION: command 0x13 is the exit list, its u32 (from the file's 0x10) the offset
+    of halfwords the play update indexes 1-based (0x003366E0-0x003366EC: a load of the pointer the
+    handler 0x002A9E2C stores at P + 0x5C1C, then ldrsh at 2 * (n - 1)); the list ends where the
+    next offset of the same header begins (a list has no length); flips if a list read this way
+    holds a value that no door, trigger or cutscene of its scene uses."""
+    def u32(o):
+        return struct.unpack_from("<I", d, o)[0]
+    out = set()
+    for h in [ZSI_BASE] + [o for _, o in alt_headers(d)]:
+        cmds, at = [], h
+        while at + 8 <= len(d) and d[at] != CMD_END:
+            cmds.append((d[at], u32(at + 4)))
+            at += 8
+        offs = [v for _, v in cmds]
+        for c, v in cmds:
+            if c != EXIT_CMD:
+                continue
+            end = min([o for o in offs if o > v] + [len(d) - ZSI_BASE])
+            for o in range(ZSI_BASE + v, ZSI_BASE + end - 1, 2):
+                n, = struct.unpack_from("<H", d, o)
+                if n < count:
+                    out.add(n)
+    return out
+
+
+def group_starts(table, exits):
+    """The entrances a group of setups starts at: every entrance that begins a run of one scene
+    in the table, and every entrance a scene's exit list names (`exits`: a set).
+    ASSUMPTION: the game adds the setup (site 0x00448F28) to an entrance it was given as a
+    destination, and a group runs from there to the next such entrance; flips if a play-through
+    reaches an entrance + setup whose entrance neither starts a run nor is in an exit list (the
+    destinations the code itself names, cutscene scripts and warps, are not read here)."""
+    out = {e for e in exits if 0 <= e < len(table)}
+    for e, s in table:
+        if e == 0 or table[e - 1][1] != s:
+            out.add(e)
+    return out
+
+
+def cutscene_units(table, setups, scenes, every, starts):
     """[(entrance, setup)] for each scene of `scenes` and each of its setups (setups: {scene:
-    [setup]}): the first entrance e whose ENTRANCES[e .. e + setup] all name the scene (every such
-    e with `every`); and the (scene, setup) pairs no entrance reaches.
-    ASSUMPTION: the game's cutscene entrances are such runs (a group of 4 + its cutscenes, the
-    save's word 0 its first entrance; site 0x00448F28 adds the setup); flips if a cutscene setup
-    the game plays is named as unreached here."""
+    [setup]}): the first entrance e of a group (`starts`, group_starts) whose group reaches the
+    setup, i.e. ENTRANCES[e .. e + setup] all name the scene and none of e + 1 .. e + setup starts
+    another group (every such e with `every`); and the (scene, setup) pairs no group reaches.
+    ASSUMPTION: the game's cutscene entrances are such groups (4 setups + the scene's cutscenes,
+    site 0x00448F28 adds the setup); flips if a cutscene setup the game plays is named as
+    unreached here."""
     units, missing = [], []
     for s in sorted(scenes):
         for k in setups.get(s, []):
-            es = [e for e in range(len(table) - k)
-                  if all(table[e + j][1] == s for j in range(k + 1))]
+            es = [e for e in range(len(table) - k) if e in starts
+                  and all(table[e + j][1] == s for j in range(k + 1))
+                  and not any(e + j in starts for j in range(1, k + 1))]
             if not es:
                 missing.append((s, k))
             units += [(e, k) for e in (es if every else es[:1])]
@@ -434,6 +486,16 @@ def scene_cutscenes(elf, mq, read):
         d = read(path)
         if d is not None:
             out[s] = cutscene_setups(d)
+    return out
+
+
+def scene_exit_sets(elf, mq, read, count):
+    """{scene: set of exit-list entrances} from the scene files read(path) returns."""
+    out = {}
+    for s, path in scene_files(elf, mq).items():
+        d = read(path)
+        if d is not None:
+            out[s] = scene_exits(d, count)
     return out
 
 
@@ -1059,7 +1121,8 @@ def cmd_run(work, frames, only, jobs, every, variant=(None, None), cutscenes=Non
                 table=table, random=seed)
     if cutscenes is not None:
         mq = peek_blob(base, SAVE + MQ, 1)[0]
-        have = scene_cutscenes(elf, mq, romfs_reader(rom))
+        read = romfs_reader(rom)
+        have = scene_cutscenes(elf, mq, read)
         if cutscenes != "all":
             have = {s: [k for k in ks if k == CUTSCENE_BASE + cutscenes] for s, ks in have.items()}
         if only is not None:
@@ -1067,7 +1130,8 @@ def cmd_run(work, frames, only, jobs, every, variant=(None, None), cutscenes=Non
                 if s not in have:
                     die("scene %d has no scene file" % s)
         scenes = sorted(have) if only is None else sorted(set(only))
-        pairs, missing = cutscene_units(table, have, scenes, every)
+        exits = set().union(*scene_exit_sets(elf, mq, read, len(table)).values())
+        pairs, missing = cutscene_units(table, have, scenes, every, group_starts(table, exits))
         for s, k in missing:
             print("scene-sweep: scene %d setup %d: no entrance run reaches it" % (s, k),
                   file=sys.stderr)

@@ -19,8 +19,10 @@ report's variant line read the 7-column rows, a 5-column row still reads; a row'
 ENTRANCES[entrance + setup] (the end state's setup, else the expected one) and `first_entrances` takes it too.
 The cutscene setups (item 149): `patch --cutscene N` writes 0xFFF0 + N to NEXT_CUTSCENE and
 nothing else, refuses 13 and numbers past 15; `cutscene_setups` reads a synthetic scene file's
-alternate-header list up to its first entry that is no header; `cutscene_units` picks the entrances
-whose run covers the setup; `scene_files` takes scenes 0..13 from the dungeon table the MQ byte
+alternate-header list up to its first entry that is no header; `scene_exits` reads the exit lists
+(code 0x13) of the main and alternate headers, `group_starts` adds the table's run starts, and
+`cutscene_units` picks only group-first entrances whose group (up to the next such entrance) covers
+the setup; `scene_files` takes scenes 0..13 from the dungeon table the MQ byte
 names; a cutscene row names the setup it asked for and `report` marks its place `@<setup>`.
 `run --random SEED` (item 149, step 2): the script depends on (seed, scene, entrance, setup) alone
 and holds no START, SELECT or HOME; `script_hash` gives what a real state stored for
@@ -189,12 +191,38 @@ def cutscene_checks(work, mod, st, play, heap, pools, blob_of):
         table[i] = (i, 5)
     table[30], table[34] = (30, 5), (34, 5)   # 30 and 30 + 4 name it, 31..33 do not
     cu = getattr(mod, "cutscene_units", lambda *a: (None, None))
-    u, m = cu(table, {5: [4, 6, 9], 9: []}, [5, 9], False)
-    check("cutscene_units: the first entrance per setup, a setup no run covers named",
+    u, m = cu(table, {5: [4, 6, 9], 9: []}, [5, 9], False, {10, 30})
+    check("cutscene_units: the first group-first entrance per setup, a setup no group covers named",
           u == [(10, 4), (10, 6)] and m == [(5, 9)], str((u, m)))
-    u, m = cu(table, {5: [4, 6]}, [5], True)
-    check("cutscene_units --every: every entrance whose run covers the setup",
-          u == [(10, 4), (11, 4), (12, 4), (10, 6)] and m == [], str((u, m)))
+    u, m = cu(table, {5: [4, 6]}, [5], True, {11, 12})
+    check("cutscene_units: a group ends at the next group-first entrance (10 reaches neither)",
+          u == [(12, 4)] and m == [(5, 6)], str((u, m)))
+    u, m = cu(table, {5: [1]}, [5], True, {10, 12, 14})
+    check("cutscene_units --every: every group-first entrance whose group covers the setup",
+          u == [(10, 1), (12, 1), (14, 1)] and m == [], str((u, m)))
+    u, m = cu(table, {5: [1]}, [5], False, {10, 12, 14})
+    check("cutscene_units: without --every the first only", u == [(10, 1)], str(u))
+    u, m = cu(table, {5: [1]}, [5], True, {30})
+    check("cutscene_units: an entrance inside the run that starts no group is never picked",
+          u == [] and m == [(5, 1)], str((u, m)))
+
+    # --- group_starts: the run starts of the table and the entrances an exit list names ---
+    gs = getattr(mod, "group_starts", lambda *a: None)
+    got = gs(table, {12, 40, -1, 35})
+    check("group_starts: run starts, exit-list entrances inside the table, nothing else",
+          got == {0, 10, 17, 30, 31, 34, 35, 12}, str(sorted(got or [])))
+
+    # --- scene_exits: the exit lists (code 0x13) of the main and the alternate headers ---
+    se = getattr(mod, "scene_exits", lambda d, n: None)
+    main = [(0x13, 0x60), (1, 0x68), (0x18, 0x90), (0x14, 0)]
+    d = bytearray(zsi(main, 0x90, [0x40], {0x40: [(0x13, 0x78), (1, 0x7C), (0x14, 0)]}))
+    for off, vals in ((0x60, [7, 3000, 9, 1]), (0x78, [11, 5000])):
+        for i, v in enumerate(vals):
+            struct.pack_into("<H", d, 0x10 + off + 2 * i, v)
+    check("scene_exits: both headers' lists, each up to the next offset, values below the count",
+          se(bytes(d), 1585) == {1, 7, 9, 11}, str(se(bytes(d), 1585)))
+    check("scene_exits: a value at or past the entrance count is left out",
+          se(bytes(d), 10) == {1, 7, 9}, str(se(bytes(d), 10)))
 
     # --- scene_files: scenes 0..13 from the dungeon table the MQ byte picks ---
     seg = 0x002E4000
