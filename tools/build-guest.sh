@@ -19,7 +19,7 @@ mkdir -p "$OUT"
   -static -Wl,--image-base=0x60000000 \
   -o "$OUT/guest" \
   runtime/guest/main.cpp runtime/guest/loader.cpp runtime/guest/patch.cpp \
-  runtime/guest/trap.cpp runtime/guest/entry.s \
+  runtime/guest/trap.cpp runtime/guest/title.cpp runtime/guest/entry.s \
   runtime/hle/svc.cpp runtime/hle/handles.cpp runtime/hle/svc_handles.cpp \
   runtime/hle/svc_reslimit.cpp runtime/hle/svc_memory.cpp runtime/hle/threads.cpp \
   runtime/hle/svc_ipc.cpp runtime/hle/ipc_srv.cpp runtime/hle/svc_sync.cpp \

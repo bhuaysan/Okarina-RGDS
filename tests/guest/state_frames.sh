@@ -38,7 +38,7 @@ guest() {  # guest <tag> <frames> [options]: the guest's run, its save dir its o
   tag=$1 frames=$2
   shift 2
   mkdir -p "$T/$tag.sd"
-  sh tools/run-guest.sh "$IMG" 30 "$G" --romfs "$ROMFS" --save-dir "$T/$tag.sd" --frames "$frames" "$@"
+  sh tools/run-guest.sh "$IMG" 30 "$G" --romfs "$ROMFS" --save-dir "$T/$tag.sd" --frames "$frames" --title usa "$@"
 }
 records() {  # records <a.cap> <l.cap> <k>: L's records are A's from frame k on
   python3 - "$1" "$2" "$3" <<'EOF'

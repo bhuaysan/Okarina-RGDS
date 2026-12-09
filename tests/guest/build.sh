@@ -17,13 +17,16 @@ NDK=${ANDROID_NDK:-$HOME/Tools/android-sdk/ndk/27.2.12479018}
 CC=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang
 TARGET="--target=armv6k-none-eabi -mfpu=vfp -mfloat-abi=softfp -marm"
 LINK="-nostdlib -static -fuse-ld=lld -Wl,-Ttext=0x100000,-n,--build-id=none"
-asm() {  # <source.s> <out-name> <stack-size>
-  $CC $TARGET $LINK -Wl,-z,stack-size="$3" -o "$OUT/$2.elf" "$1"
+asm() {  # <source.s> <out-name> <stack-size> [assembler flag]
+  $CC $TARGET $LINK -Wl,-z,stack-size="$3" ${4:+"$4"} -o "$OUT/$2.elf" "$1"
 }
 asm smoke.s smoke 0x4000
 asm stop.s stop 0x4000
 asm smoke.s smoke-nostack 0     # the same program without a stack size: the loader must refuse it
 asm panel.s panel 0x4000        # --lever 8's three sites (runtime/guest/main.cpp panel_patch)
+# The same at the EUR and JPN rows' sites (runtime/guest/title.cpp: USA's +32 and -40).
+asm panel.s panel-eur 0x4000 -Wa,-defsym,PANEL_SHIFT=32
+asm panel.s panel-jpn 0x4000 -Wa,-defsym,PANEL_SHIFT=-40
 for src in t_*.c s_*.c x_*.c c_*.c f_*.c b_*.c; do
   [ -e "$src" ] || continue
   # rt.s first: its _start must be the first bytes of .text, at the entry address.
@@ -34,6 +37,13 @@ for src in t_*.c s_*.c x_*.c c_*.c f_*.c b_*.c; do
   # shellcheck disable=SC2086
   $CC $TARGET $LINK -Wl,-N $extra -Wl,-z,stack-size=0x4000 -O1 -ffreestanding -fno-builtin -Wall -Wextra -Werror \
     -o "$OUT/${src%.c}.elf" rt.s "$src" rt_mem.c
+done
+# t_poll_yield with its loop at the EUR and JPN rows' poll sites (runtime/guest/title.cpp: the
+# resume 0x004946F8 and 0x004946B0, the branch 0x50C on as in USA's).
+for row in eur:0x4946f8 jpn:0x4946b0; do
+  $CC $TARGET $LINK -Wl,-N -Wl,--section-start=.pollsite="${row#*:}" -Wl,-z,stack-size=0x4000 -O1 \
+    -ffreestanding -fno-builtin -Wall -Wextra -Werror \
+    -o "$OUT/t_poll_yield-${row%%:*}.elf" rt.s t_poll_yield.c rt_mem.c
 done
 # The synthetic RomFS file tests/run.sh passes with --romfs: 0x3000 bytes, byte p is
 # (p ^ (p >> 8)) & 0xFF. Our own pattern, generated here and never committed.
