@@ -185,8 +185,8 @@ builder stays; both ways are one app and one template.
   `settings.properties.tmp`, synced and renamed.
 - **Which file counts** (`Main.settingsFile`): `assets/settings.properties` (a built APK), else
   `files/settings.properties`, read only by the package `dev.oot3dnative.game`; the developer
-  build keeps its extras. In a built APK the screen shows the builder's values, disabled, and says
-  to build again to change them (owner); it writes nothing.
+  build keeps its extras. In a built APK the screen showed the builder's values, disabled; since
+  item 155 step 5 it changes them through an override file (below, "Settings in a built game").
 - **Gamepad**: the d-pad moves the focus (a ring since "The look on the device"), A presses it, or the
   first one while none has the focus (a launch by touch); left/right move the bar; B leaves.
 
@@ -420,4 +420,32 @@ Built in round 272 (host only; the device run follows the merge).
   (`BuildRequest.specFrom`).
 - **Gamepad and touch** as the app's screens: the d-pad moves the ring, A presses the focused
   button or the screen's first, B goes back (leaves on the first screens).
+- Not seen yet: any of it on the RG DS.
+
+## Settings in a built game (item 155 step 5)
+
+Built in round 273 (host only), after D58: settings the game can change at run time are
+overridden in the game's own storage; the builder's values stay the defaults.
+
+- **The file.** `files/settings-override.properties` in the game's private storage holds only the
+  keys the player changed on the game's settings screen, each as `key=value` beside
+  `key.builder=<the builder's value it overrode>` (the constant, e.g. `-1`, where the builder's
+  file has no such key). Written whole through `.tmp`, synced and renamed, like the shell's file.
+- **The order at start** (`Settings.forStart`, `Main.settings`): extra > override > the builder's
+  `assets/settings.properties` > constant. An override counts only while its `key.builder` is
+  still today's default: a rebuild that leaves the key keeps the player's value, one that sets it
+  anew wins (the newer choice), and the logcat line ends with "the builder's new default
+  replaced the player's value of <keys>". The screen's next write drops such a key.
+- **The screen** in a built APK is no longer read only: it shows the builder's values with the
+  overrides over them and writes only what differs from the builder's values (a setting moved
+  back to the builder's value loses its line). Its status line says changes apply at the next
+  start and stay over a rebuild unless the builder changes the same setting (EN/DE).
+- **A malformed override file** is refused by name (logcat `settings: override refused: ...`) and
+  the game starts on the builder's values; the file stays until the player's next change on the
+  screen, which shows the same reason. A stopped start would leave a game that cannot start until
+  its data is cleared; settings never touch the saves either way. A bad builder's file still
+  stops the start.
+- **Which package.** The check is the asset, not the package: `dev.oot3dnative.game` and the
+  development package `dev.oot3dnative.s36game` behave alike. The shell (no asset) reads no
+  override and keeps `files/settings.properties` as before; so does the builder APK's own screen.
 - Not seen yet: any of it on the RG DS.

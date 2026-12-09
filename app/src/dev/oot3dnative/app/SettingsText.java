@@ -48,11 +48,12 @@ final class SettingsText {
             case "next_build":
                 return de ? "Änderungen gelten ab dem nächsten Bau des Spiels."
                           : "Changes take effect the next time the game is built.";
-            case "builder":
-                return de ? "Diese Einstellungen wurden im Builder gewählt. Um sie zu ändern, baue "
-                            + "die APK dort neu."
-                          : "These settings were chosen in the builder. To change them, build the "
-                            + "APK there again.";
+            // A built game (ROADMAP item 155 step 5): the builder's values are the defaults.
+            case "builder_defaults":
+                return de ? "Änderungen gelten ab dem nächsten Start des Spiels. Sie bleiben bei "
+                            + "einem neuen Bau, außer der Builder ändert dieselbe Einstellung."
+                          : "Changes take effect the next time the game starts. They stay when the "
+                            + "game is built again, unless the builder changes the same setting.";
             case "not_saved":
                 return de ? "Die Einstellungen ließen sich nicht speichern: "
                           : "The settings could not be saved: ";
