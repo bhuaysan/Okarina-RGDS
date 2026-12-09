@@ -66,6 +66,17 @@ if [ "$tcr" -eq 0 ] && [ "$(tail -n 1 "$FIX/boundary/t_create.txt")" = "PASS cre
 else
   echo "FAIL: t_create (exit $tcr):"; sed 's/^/      /' "$FIX/boundary/t_create.txt"; fail=1
 fi
+# Item 124 part B, two creates racing (tests/boundary/t_create_race.cpp): a create that locked a
+# file no longer at the path fails; one at another's rename fails by the old file's lock; a left
+# .new is not reused with its bytes; 4 processes at once, 200 times, exactly one passes.
+set +e
+timeout -s KILL 60 "$BUILD/boundary/t_create_race" "$FIX/boundary" >"$FIX/boundary/t_create_race.txt" 2>&1; tcrr=$?
+set -e
+if [ "$tcrr" -eq 0 ] && [ "$(tail -n 1 "$FIX/boundary/t_create_race.txt")" = "PASS create_race" ]; then
+  echo "ok:   two creates racing on one boundary path never both pass; a left .new starts zeroed (t_create_race)"
+else
+  echo "FAIL: t_create_race (exit $tcrr):"; sed 's/^/      /' "$FIX/boundary/t_create_race.txt"; fail=1
+fi
 
 # --- round 185: the savestate words (layout version 8) -----------------------------------------
 # (tests/boundary/t_state.cpp): a file made for a loaded state's frame takes only a guest that
