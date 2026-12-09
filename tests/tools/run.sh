@@ -892,4 +892,12 @@ else
   echo "FAIL: tools/loop/start.sh with a fake tmux:"; sed 's/^/      /' "$LS/out.txt" "$LS/tmux.args" 2>/dev/null | tail -n 12; fail=1
 fi
 
+# tools/site-render.py (item 159, the download page): a good release fills every value of
+# site/index.html; a bad fact or a left-over sample value stops the render with nothing written.
+if python3 tests/tools/site-render-check.py "$FIX/site-render" >"$FIX/site-render.txt" 2>&1; then
+  cat "$FIX/site-render.txt"
+else
+  echo "FAIL: tests/tools/site-render-check.py:"; sed 's/^/      /' "$FIX/site-render.txt" | tail -n 12; fail=1
+fi
+
 area_done tools
