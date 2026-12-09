@@ -108,6 +108,12 @@ void bottom_change_every(int m);
 void screen_pause(int from, int len);
 // Round 118: session_frame() call n (from 0) stops (returns 3, a STOP); -1 never.
 void stop_at_frame(int n);
+// Item 158: in frame n (the replay's frame number) a draw of kind `kind` stops: "pica: STOP fake
+// draw kind <kind> frame <n>" - left out when the app called session_leave_out_draws() (the
+// player's build), the frame's STOP (3) otherwise. Up to 8; draw_stops_clear() removes them.
+// The test hook (session_force_draw_stop) stops the same way, with the replay's line.
+void draw_stop_at(int n, int kind);
+void draw_stops_clear();
 // Round 130: EGL_ANDROID_get_frame_timestamps from now on: 0 missing (the default), 1 present. The
 // fake display refreshes every 16.67 ms of CLOCK_MONOTONIC from 0 and shows each swapped frame at
 // the first refresh after its swap; its present time is EGL_TIMESTAMP_PENDING_ANDROID until then.

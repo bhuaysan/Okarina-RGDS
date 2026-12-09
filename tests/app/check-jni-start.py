@@ -5,8 +5,8 @@ shift every later argument without an error. This reads the three declarations -
 `native long start(`, app/jni/app.cpp's Java_dev_oot3dnative_app_Main_start and the one
 tests/app/t_app.cpp calls - and checks that their parameter types match one for one (Surface ->
 jobject, int -> jint, String -> jstring; the C++ side first has JNIEnv* and jclass), that the
-last is the stop frame, and that Main.java's call passes the intent's stop_frame extra (default 0)
-there. Prints "JNI START CHECK: PASS <n> parameters" or the first failing claim.
+last two are the stop frame and (item 158) the renderer's stop frame, and that Main.java's call
+passes the intent's stop_frame and pica_stop_frame extras (default 0) there. Prints "JNI START CHECK: PASS <n> parameters" or the first failing claim.
 Usage: python3 tests/app/check-jni-start.py [<Main.java> <app.cpp> <t_app.cpp>]"""
 import re
 import sys
@@ -48,11 +48,13 @@ for what, text in (("app.cpp", app_cpp), ("t_app.cpp", t_app)):
             if a != b:
                 fail("parameter %d: Main.java %s (%s), %s %s" % (i + 1, a, java[i], what, cpp[i + 2]))
         fail("Main.java's start has %d parameters, %s's %d" % (len(java_types), what, len(cpp_types)))
-if java[-1] != "int stopFrame":
-    fail("Main.java's last parameter is not int stopFrame: " + java[-1])
+if java[-2:] != ["int stopFrame", "int picaStopFrame"]:
+    fail("Main.java's last parameters are not int stopFrame, int picaStopFrame: " + ", ".join(java[-2:]))
 call = re.search(r"\brun = start\((.*?)\);", main_java, re.S)
 if call is None:
     fail("no `run = start(...)` call in Main.java")
-if not re.search(r',\s*i\.getIntExtra\("stop_frame", 0\)\s*$', call.group(1)):
-    fail('Main.java\'s call does not pass i.getIntExtra("stop_frame", 0) last')
+if not re.search(r',\s*i\.getIntExtra\("stop_frame", 0\),\s*i\.getIntExtra\("pica_stop_frame", 0\)\s*$',
+                 call.group(1)):
+    fail('Main.java\'s call does not pass i.getIntExtra("stop_frame", 0), '
+         'i.getIntExtra("pica_stop_frame", 0) last')
 print("JNI START CHECK: PASS %d parameters" % len(java_types))

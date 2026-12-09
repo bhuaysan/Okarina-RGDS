@@ -236,6 +236,9 @@
 //                 exit and quiet leave one too, normal and end-text's ok run none
 //   end-log-text  item 126: the end log in the player's line, whole or by its name, never cut
 //   stop-frame    item 126: --ei stop_frame 7 is the guest's --stop-at-frame 7; 0 and -1 nothing
+//   left-out, pica-stop-frame  item 158: draws that stop (fake::draw_stop_at; --ei
+//                 pica_stop_frame 4): in build/app/t_app_player (OOT3D_PLAYER_MODE) left out,
+//                 told once per kind (logcat, a log, a note), END ok; in t_app the run's end
 //   end-log-refused, end-log-file  item 126: <files>/logs a symlink or a file: no log, a line
 //                 says so, the end as before
 //   state-load-after-stop  a player's run stopped by the renderer waits: running() false, ended()
@@ -282,7 +285,7 @@ extern "C" jlong Java_dev_oot3dnative_app_Main_start(
     jstring romfs, jstring save, jstring input, jstring fault, jint quiet_ms, jint skip,
     jint counter, jint place, jint lever, jint native_res, jstring state, jint gyro,
     jint gyro_sens, jint gyro_invert, jstring apk_romfs, jstring source_dir, jstring shared_save,
-    jstring game_romfs, jint stop_frame);
+    jstring game_romfs, jint stop_frame, jint pica_stop_frame);
 extern "C" jstring Java_dev_oot3dnative_app_Main_importGame(JNIEnv*, jclass, jstring, jstring, jlong);
 extern "C" jlong Java_dev_oot3dnative_app_Main_importDone(JNIEnv*, jclass);
 extern "C" jlong Java_dev_oot3dnative_app_Main_importTotal(JNIEnv*, jclass);
@@ -359,6 +362,7 @@ struct Args {
   const char* shared_save = "";              // item 140: Main.java's shared save folder
   const char* game_romfs = "";               // item 144: Main.java's imported RomFS spec
   int stop_frame = 0;                        // item 126: --ei stop_frame
+  int pica_stop_frame = 0;                   // item 158: --ei pica_stop_frame
 };
 
 JNIEnv g_env;
@@ -373,7 +377,7 @@ jlong start(const Args& a) {
       100, a.depthcheck, a.profile, a.audio, 8, js(a.image), js(a.romfs), js("save"), js(a.input), js(a.fault),
       a.quiet, a.skip, a.counter, a.place, a.lever, a.native, js(a.state), a.gyro, a.gyrosens,
       a.gyroinvert, js(a.apk_romfs), js(a.source_dir), js(a.shared_save), js(a.game_romfs),
-      a.stop_frame);
+      a.stop_frame, a.pica_stop_frame);
   return g_run;
 }
 
@@ -594,6 +598,9 @@ int end_logs(char* newest, size_t size) {
 // The end log a FAIL run left: exactly one, holding the end of the guest's log (its `guest_line`)
 // and the app's END line (with `ended_part`), and logcat names it.
 void check_end_log(const char* guest_line, const char* ended_part, const char* what) {
+  // finish() logs the END line before it writes the end log: wait for the log's own line, or a
+  // case that reads right after END races the write (quiet failed so, 1 run in 20).
+  fake::log_wait("end log: ", 5000);
   char path[1400], msg[300];
   const int n = end_logs(path, sizeof path);
   const char* text = n == 1 ? slurp(path) : "";
@@ -2668,6 +2675,73 @@ int main(int argc, char** argv) {
         check(strstr(text, "fake guest: stop-at-frame") == nullptr && !named,
               "--ei stop_frame 0 or -1 passed --stop-at-frame on");
     }
+  } else if (strcmp(g_case, "left-out") == 0 || strcmp(g_case, "pica-stop-frame") == 0) {
+    // ROADMAP item 158 (D59). left-out: draws stop in frames 3 (kind 1), 5 (kind 1 again) and 6
+    // (kind 2); pica-stop-frame: --ei pica_stop_frame 4, the replay's test hook. Built with
+    // OOT3D_PLAYER_MODE (t_app_player, the release build's mode) the run plays on to END ok, each
+    // kind's STOP line once in logcat, one log of it in <files>/logs and one note for the player;
+    // built without (t_app, the developer build) the first stop ends the run FAIL with the STOP
+    // text and one end log, as before.
+    const bool hook = strcmp(g_case, "pica-stop-frame") == 0;
+    Args a;
+    a.frames = 20;
+    if (hook) {
+      a.pica_stop_frame = 4;
+    } else {
+      fake::draw_stop_at(3, 1);
+      fake::draw_stop_at(5, 1);
+      fake::draw_stop_at(6, 2);
+    }
+    const char* first = hook ? "pica: STOP DRAWELEMENTS (0x22F) forced by the test hook pica_stop_frame frame 4"
+                             : "pica: STOP fake draw kind 1 frame 3";
+    start(a);
+    const char* end = fake::log_wait("END ", 10000);
+    for (int i = 0; i < 200 && running(); ++i) usleep(10000);
+    check(!hook || fake::log_wait("pica: the first draw at or after frame 4 stops (the intent's pica_stop_frame)", 0) != nullptr,
+          "the hook's frame is not named in logcat");
+    // Falsifier, round 273: without the intent's extra (Main.java passes 0) the hook is never
+    // set - in the real session frame 0 would force the run's first draw to stop (replay.h).
+    check(hook || fake::log_lines("pica: the first draw at or after frame") == 0,
+          "the test hook is set although pica_stop_frame was not passed");
+    char path[1400], want[300];
+    const int logs = end_logs(path, sizeof path);
+#ifdef OOT3D_PLAYER_MODE
+    check(fake::log_wait("player mode: a draw the renderer cannot make is left out", 0) != nullptr,
+          "the player's build does not say it is the player's mode");
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not play on to END ok");
+    const int kinds = hook ? 1 : 2;
+    snprintf(want, sizeof want, "%s (player mode: the draw is left out, the game plays on)", first);
+    check(fake::log_lines(want) == 1, "the first kind's STOP line is not in logcat once");
+    check(fake::log_lines("pica: STOP fake draw kind 1 frame 5") == 0, "a kind told twice");
+    check(hook || fake::log_lines("pica: STOP fake draw kind 2 frame 6 (player mode") == 1,
+          "the second kind's STOP line is not in logcat once");
+    check(fake::log_lines("note: Part of the picture is missing") == kinds, "not one note per kind");
+    char named[1400];
+    snprintf(named, sizeof named, "end log: %s/logs/", g_files);
+    check(fake::log_lines(named) == kinds && logs == kinds, "not one log per kind");
+    const char* text = logs >= 1 ? slurp(path) : "";
+    check(strstr(text, "--- the renderer's STOP, left out ---\npica: STOP ") != nullptr &&
+              strstr(text, "fake guest: frames") != nullptr,
+          "the log has not the guest's log and the STOP line under its heading");
+    const char* n = note();
+    check(n != nullptr && strstr(n, "Part of the picture is missing") == n && strstr(n, "The log: ") != nullptr,
+          "the player's note is not the left-out one with its log");
+    check(note() == nullptr, "the note is given twice");
+    check(ended() == nullptr || strstr(ended(), "STOP") == nullptr, "the end names a STOP");
+#else
+    check(fake::log_wait("developer mode: a renderer STOP ends the run", 0) != nullptr,
+          "the developer build does not say it is the developer mode");
+    check(end != nullptr && strncmp(end, "END FAIL", 8) == 0 &&
+              strstr(end, "ended: a frame did not replay") != nullptr,
+          "the run did not end FAIL on the stop");
+    check(fake::log_lines(first) == 1, "the STOP line is not in logcat");
+    const char* why = ended();
+    check(why != nullptr && strstr(why, "The game stopped") == why && strstr(why, first) != nullptr,
+          "ended() does not name the stop");
+    check(logs == 1 && fake::log_lines("player mode") == 0, "not one end log, or a player's line");
+    (void)want;
+#endif
+    fake::draw_stops_clear();
   } else if (strcmp(g_case, "end-log-refused") == 0 || strcmp(g_case, "end-log-file") == 0) {
     // ROADMAP item 126: a logs folder that is a symlink (to a directory of ours) or a file: no log
     // is written, through it or anywhere, the reason is in logcat, and the run's end is as before

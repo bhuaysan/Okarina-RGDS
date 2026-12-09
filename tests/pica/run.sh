@@ -154,6 +154,16 @@ if cc -shared -fPIC -o "$SHIMDIR/glfail-shim.so" tests/pica/glfail-shim.c -ldl; 
   set +e
   "$PR" replay "$longdir" >"$FIX/rec-long.got" 2>&1; lrc=$?
   set -e
+  # ROADMAP item 158: the same failure in the player's mode is a FAIL too, never a draw left out
+  # (tests/pica/g_leftout.cpp, its glfail block).
+  set +e
+  GLFAIL_NTH=1 LD_PRELOAD="$SHIMDIR/glfail-shim.so" LIBGL_ALWAYS_SOFTWARE=1 "$BUILD/pica/g_leftout" glfail >"$FIX/leftout-glfail.got" 2>&1; lgrc=$?
+  set -e
+  if [ "$lgrc" -eq 0 ] && [ "$(tail -n 1 "$FIX/leftout-glfail.got")" = "PASS leftout glfail" ]; then
+    echo "ok:   in the player's mode a GL failure in a draw ends the replay as a FAIL, not a draw left out (g_leftout glfail)"
+  else
+    echo "FAIL: g_leftout glfail (exit $lgrc):"; tail -n 3 "$FIX/leftout-glfail.got" | sed 's/^/      /'; fail=1
+  fi
   if [ "$grc" -eq 2 ] && [ "$(tail -n 1 "$FIX/rec-glfail.got")" = "pica-replay: FAIL GL: bind 0x0500 frame 2: loading or binding the buffers failed in GL" ] &&
      [ "$lrc" -eq 2 ] && [ "$(tail -n 1 "$FIX/rec-long.got")" = "pica-replay: FAIL $longdir: cannot open capture.bin and index.bin" ]; then
     echo "ok:   pica-replay prints a GL failure in bind() as a whole FAIL GL line, and a 600-byte line uncut"

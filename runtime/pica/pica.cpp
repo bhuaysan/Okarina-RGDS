@@ -402,7 +402,12 @@ bool draw_elements(Gpu& g, uint32_t id, uint32_t param, uint32_t mask) {
   if (stop == kNumRegs && d.primitive == Primitive::kTriangleStrip && !g.restarted_) stop = 0x25F;
   g.restarted_ = false;
   if (stop == kNumRegs && g.renderer_->draw(g, d, &stop)) return true;
-  g.stop_at(stop == kNumRegs ? id : stop);
+  if (stop == kNumRegs) stop = id;
+  // ROADMAP item 158 (D59): in the player's mode the renderer may leave the draw out (pica.h,
+  // Renderer::left_out). The register file keeps what was written, as for a draw that is drawn:
+  // the next draw is decoded from it again, so one with the same state is left out too.
+  if (g.renderer_->left_out(g, stop)) return true;
+  g.stop_at(stop);
   return false;
 }
 

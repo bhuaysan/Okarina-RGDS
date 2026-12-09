@@ -125,8 +125,9 @@ file(GLOB PICA_GL_TESTS CONFIGURE_DEPENDS tests/pica/g_*.cpp)
 foreach(src ${PICA_GL_TESTS})
   get_filename_component(name ${src} NAME_WE)
   add_executable(pica_${name} ${src})
-  # Round 115: g_session drives the replay's session (replay.h), which lives in replay.cpp.
-  if(name STREQUAL "g_session")
+  # Round 115: g_session drives the replay's session (replay.h), which lives in replay.cpp; so
+  # does g_leftout (item 158, the player's mode).
+  if(name STREQUAL "g_session" OR name STREQUAL "g_leftout")
     target_sources(pica_${name} PRIVATE runtime/pica/replay/replay.cpp)
   endif()
   target_link_libraries(pica_${name} PRIVATE pica_gl)
@@ -251,6 +252,19 @@ target_compile_definitions(app_t_app PRIVATE ROMTOOL_NO_MAIN)  # romtool's core,
 target_compile_options(app_t_app PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 target_link_libraries(app_t_app PRIVATE pthread)
 set_target_properties(app_t_app PROPERTIES OUTPUT_NAME t_app
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+# ROADMAP item 158 (D59): the same, built as the release build is (app/build.sh --template sets
+# OOT3D_PLAYER_MODE): the player's mode, as build/app/t_app_player.
+add_executable(app_t_app_player tests/app/t_app.cpp tests/app/fake_audio.cpp
+               tests/app/fake_platform.cpp tests/app/fake_sensor.cpp app/jni/app.cpp
+               app/jni/audio.cpp app/jni/input.cpp app/jni/motion.cpp app/jni/motion_core.cpp
+               app/jni/import.cpp romtool/src/romtool.cpp)
+target_include_directories(app_t_app_player PRIVATE tests/app/fake tests/app app/jni runtime/pica
+                           runtime/pica/replay romtool/src)
+target_compile_definitions(app_t_app_player PRIVATE ROMTOOL_NO_MAIN OOT3D_PLAYER_MODE=1)
+target_compile_options(app_t_app_player PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+target_link_libraries(app_t_app_player PRIVATE pthread)
+set_target_properties(app_t_app_player PROPERTIES OUTPUT_NAME t_app_player
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 
 # The guest process (runtime/guest + runtime/hle, 32-bit, built with the NDK by

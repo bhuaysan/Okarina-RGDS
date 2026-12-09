@@ -36,6 +36,14 @@ struct ANativeWindow {
 struct Session {
   uint32_t frames = 0;
   uint32_t first = 0;  // item 131: the frame a session from a state started at
+  // Item 158 (replay.h): session_leave_out_draws() was called; the draw stops this session has
+  // left out, the first line of each kind (fake::draw_stop_at's, the test hook's); the hook's
+  // frame (0: none) and whether its draw has come.
+  bool leave = false;
+  uint32_t left_out = 0, kinds = 0;
+  char kind[8][160] = {};
+  uint32_t force = 0;
+  bool forced = false;
 };
 
 namespace {
@@ -64,6 +72,11 @@ std::atomic<int> g_timer{0}, g_swap_ms{0}, g_swaps{0};
 // Round 111: frames replayed at the last swap, and the most replayed between two swaps that
 // followed different frames (the frames one present stands for).
 std::atomic<int> g_frames_at_swap{0}, g_most_between{0}, g_frame_ms{0}, g_stop_at{-1};
+// Item 158 (fake::draw_stop_at): frames whose draw stops, each with its kind; frame -1: free.
+struct DrawStop {
+  std::atomic<int> frame{-1}, kind{0};
+};
+DrawStop g_draw_stops[8];
 // Falsify round 149: the size eglQuerySurface gives every window surface (fake::surface_size).
 std::atomic<int> g_surface_w{640}, g_surface_h{480};
 // Round 115: which replayed frames a swap followed (by session_frame() calls at the swap).
@@ -169,6 +182,17 @@ void screen_change_every(int n) { g_change_every.store(n); }
 void bottom_change_every(int m) { g_bottom_every.store(m); }
 void screen_pause(int from, int len) { g_pause_from.store(from), g_pause_len.store(len); }
 void stop_at_frame(int n) { g_stop_at.store(n); }
+void draw_stop_at(int n, int kind) {
+  for (auto& d : g_draw_stops)
+    if (d.frame.load() < 0) {
+      d.kind.store(kind);
+      d.frame.store(n);
+      return;
+    }
+}
+void draw_stops_clear() {
+  for (auto& d : g_draw_stops) d.frame.store(-1);
+}
 void frame_timestamps(int mode) { g_frame_timestamps.store(mode); }
 void display_hold(int ms) {
   g_hold_surface.store(nullptr);
@@ -679,6 +703,35 @@ int session_frame(Session* s, const uint8_t*, uint32_t, uint32_t, const Shot*) {
     nanosleep(&t, nullptr);
   }
   if (int(s->frames) == g_stop_at.load()) return 3;  // round 118: a STOP, the frame not replayed
+  // Item 158: the draws of frame k that stop (fake::draw_stop_at, then the test hook's): left
+  // out under session_leave_out_draws(), each kind's first line kept; else a STOP with its line.
+  const uint32_t k = s->first + s->frames;
+  static char stop_line[160];
+  auto draw_stops = [s](const char* line) {
+    if (!s->leave) {
+      snprintf(stop_line, sizeof stop_line, "%s", line);
+      g_session_why = stop_line;
+      return true;
+    }
+    ++s->left_out;
+    const size_t len = size_t(strstr(line, " frame ") - line);
+    for (uint32_t i = 0; i < s->kinds; ++i)
+      if (strncmp(s->kind[i], line, len) == 0 && s->kind[i][len] == ' ') return false;
+    if (s->kinds < 8) snprintf(s->kind[s->kinds++], sizeof s->kind[0], "%s", line);
+    return false;
+  };
+  char line[160];
+  for (auto& d : g_draw_stops) {
+    if (d.frame.load() != int(k)) continue;
+    snprintf(line, sizeof line, "pica: STOP fake draw kind %d frame %u", d.kind.load(), k);
+    if (draw_stops(line)) return 3;
+  }
+  if (s->force != 0 && !s->forced && k >= s->force) {
+    s->forced = true;
+    snprintf(line, sizeof line,
+             "pica: STOP DRAWELEMENTS (0x22F) forced by the test hook pica_stop_frame frame %u", k);
+    if (draw_stops(line)) return 3;
+  }
   // Round 153: a measured frame makes one count-path query of 0.1 ms (profile.h), so the app's
   // LATE lines have queries to sum.
   if (profile::on) ++profile::query_count, profile::query_ns += 100000;
@@ -687,6 +740,13 @@ int session_frame(Session* s, const uint8_t*, uint32_t, uint32_t, const Shot*) {
   return glGetError() == GL_NO_ERROR ? 0 : 2;
 }
 const char* session_line(const Session*) { return g_session_why; }
+void session_leave_out_draws(Session* s) { s->leave = true; }
+uint32_t session_left_out_kinds(const Session* s) { return s->kinds; }
+const char* session_left_out_line(const Session* s, uint32_t i) {
+  return i < s->kinds ? s->kind[i] : nullptr;
+}
+uint64_t session_left_out_draws(const Session* s) { return s->left_out; }
+void session_force_draw_stop(Session* s, uint32_t frame) { s->force = frame, s->forced = false; }
 // Item 131: the renderer's part as one line "fake renderer <frame>", the frame the session takes
 // next (as session_save writes it: through <path>.tmp and a rename).
 bool session_save(Session* s, const char* path) {

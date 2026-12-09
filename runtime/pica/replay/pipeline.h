@@ -124,6 +124,16 @@ class Pipeline final : public pica::Renderer {
   // bytes would not fit after the last). On the RG DS the uploads and the draw call were most
   // of a draw's CPU time (docs/reviews/203).
   bool draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) override;
+  // ROADMAP item 158 (D59): the player's mode asks `fn(ctx, gpu, stop)` whether a draw that
+  // would stop is left out (pica.h, Renderer::left_out); without one (nullptr, the default) it
+  // stops. A draw that draw() refused has changed no pixel of the targets (it fails before its
+  // draw call, or after a count that writes nothing); the GL state it set is on this class's
+  // record (state_), so the next draw starts from what GL holds.
+  using LeftOut = bool (*)(void* ctx, const pica::Gpu& gpu, uint32_t stop);
+  void leave_out(LeftOut fn, void* ctx) { left_out_ = fn, left_out_ctx_ = ctx; }
+  bool left_out(const pica::Gpu& gpu, uint32_t stop) override {
+    return left_out_ != nullptr && left_out_(left_out_ctx_, gpu, stop);
+  }
 
   uint32_t vao() const { return vao_; }
   uint32_t index_buffer() const { return stream_[1]; }
@@ -182,6 +192,8 @@ class Pipeline final : public pica::Renderer {
   // Under pica::zero_factor only fragments whose other factor of the Modulate is not exactly 0
   // are counted, and with none the draw is drawn as any other (its colour then 0 x value = 0).
   const char* stop_case() const { return stop_case_; }
+  // A draw left out (leave_out) leaves no case behind for a later stop of another kind to name.
+  void forget_stop_case() { stop_case_ = nullptr; }
 
   // The colour buffers whose alpha was left unknown (round 100, 118): a record of GL alone,
   // which a savestate does not hold (docs/savestate.md), so a save is refused while there is one.
@@ -417,6 +429,8 @@ class Pipeline final : public pica::Renderer {
   uint32_t unknowns_ = 0;
   char stop_line_[192] = {};
   const char* stop_case_ = nullptr;
+  LeftOut left_out_ = nullptr;
+  void* left_out_ctx_ = nullptr;
   targets::Targets& targets_;
   const uint8_t* vram_;
   const uint8_t* fcram_;

@@ -161,6 +161,12 @@ class Renderer {
     *stop = 0x22F;
     return false;
   }
+  // ROADMAP item 158 (D59), the player's mode: a GPUREG_DRAWELEMENTS write of the game's form
+  // (1, mask 0xF) whose draw would stop at `stop` (draw_config()'s register, or what draw()
+  // named) asks this first. True: the draw is left out and processing goes on with the next
+  // command, the stop not recorded; false (the default, every host tool): it stops as before.
+  // Asked only on that stop path, never for a draw that is drawn. Any other stop is never asked.
+  virtual bool left_out(const Gpu&, uint32_t /*stop*/) { return false; }
 
  protected:
   ~Renderer() = default;

@@ -175,6 +175,9 @@ class Targets final : public pica::Renderer {
   // case it stopped at, named after "pica: STOP " (round 086), else nullptr. Cleared by each
   // call that clears gl_failure().
   const char* stop_case() const { return stop_case_; }
+  // ROADMAP item 158: after a draw left out in the player's mode (pipeline.h, leave_out), so that
+  // a later stop of another kind is not named by this draw's case.
+  void forget_stop_case() { stop_case_ = nullptr; }
 
   // The depth/stencil read-back (round 079, targets.cpp) on `count` values in a texture of its
   // own: depth first + i * step (mod 2^24), stencil 255 minus its low byte, uploaded, read back
