@@ -16,14 +16,14 @@
         android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="29" />
-    <application android:label="OoT3D-Native" android:hasCode="true"
+    <application android:label="Okarina RGDS" android:hasCode="true"
         android:requestLegacyExternalStorage="true"
         android:extractNativeLibs="true" android:debuggable="true">
         <activity android:name=".Main" android:exported="true" android:launchMode="singleTop"
             android:enableOnBackInvokedCallback="true"
             android:theme="@android:style/Theme.NoTitleBar.Fullscreen" />
         <activity android:name=".SettingsScreen" android:exported="true"
-            android:label="OoT3D-Native Settings" android:taskAffinity=":settings"
+            android:label="Okarina RGDS Settings" android:taskAffinity=":settings"
             android:theme="@android:style/Theme.NoTitleBar.Fullscreen" />
     </application>
 </manifest>

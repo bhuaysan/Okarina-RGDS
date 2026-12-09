@@ -898,7 +898,7 @@ public final class Main extends Activity {
         // focus onto the background instead of the buttons (RG DS, 2026-12-05).
         importView.setFocusable(false);
         importView.setVisibility(View.GONE);
-        importView.addView(Ui.header(this, "OoT3D-Native", Look.HEADER_SP),
+        importView.addView(Ui.header(this, "Okarina RGDS", Look.HEADER_SP),
                            new LinearLayout.LayoutParams(Ui.MATCH, Ui.dp(this, Look.HEADER_H)));
         importView.addView(Ui.line(this, Look.HEADER_LINE),
                            new LinearLayout.LayoutParams(Ui.MATCH, Ui.dp(this, 1)));

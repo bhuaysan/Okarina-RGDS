@@ -1,4 +1,4 @@
-// romtool — NCSD/NCCH/ExeFS/RomFS reader for OoT3D-Native (M0).
+// romtool — NCSD/NCCH/ExeFS/RomFS reader for Okarina RGDS (M0).
 //
 // Clean-room: written from the byte layout we verified in docs/rom-layout.md.
 // No third-party recompilation/decompilation source was consulted.

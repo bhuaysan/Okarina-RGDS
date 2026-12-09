@@ -49,7 +49,7 @@ grep -q "dev.oot3dnative.app.Main" "$OUT/manifest.txt" || fail "the template's a
 # the icon template.json names (the builder swaps in the dump's own; docs/builder.md).
 grep -q "launchable-activity: name='dev.oot3dnative.app.Main'" "$OUT/badging.txt" ||
   fail "the template has no launcher activity"
-grep -q "application: label='OoT3D-Native' icon='res/mipmap-mdpi-v4/ic_launcher.png'" "$OUT/badging.txt" ||
+grep -q "application: label='Okarina RGDS' icon='res/mipmap-mdpi-v4/ic_launcher.png'" "$OUT/badging.txt" ||
   fail "the template's application has no launcher icon"
 unzip -lv "$TPL" | grep -q " Stored .* res/mipmap-mdpi-v4/ic_launcher.png$" || fail "the template's icon is not STORED"
 # The settings screen (item 144 slice 4): a second launcher entry, its label English and German.
@@ -57,7 +57,7 @@ grep -q "dev.oot3dnative.app.SettingsScreen" "$OUT/manifest.txt" || fail "the te
 [ "$(grep -c 'android.intent.category.LAUNCHER' "$OUT/manifest.txt")" -eq 2 ] ||
   fail "the template does not have two launcher entries (the game, the settings)"
 "$BT/aapt2" dump strings "$TPL" >"$OUT/strings.txt"
-grep -q "OoT3D-Native Settings" "$OUT/strings.txt" && grep -q "OoT3D-Native Einstellungen" "$OUT/strings.txt" ||
+grep -q "Okarina RGDS Settings" "$OUT/strings.txt" && grep -q "Okarina RGDS Einstellungen" "$OUT/strings.txt" ||
   fail "the settings entry's label is not in English and German"
 if grep -q "debuggable" "$OUT/manifest.txt"; then fail "the manifest names debuggable"; fi
 unzip -l "$TPL" >"$OUT/template.list"
