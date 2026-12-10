@@ -42,6 +42,11 @@ check('data-release="version">v0.2.0<' in page and 'data-release="size">11 MB<' 
 check(page.count('class="release"') == 2 and "Second &lt;one&gt;." in page and "20 December 2026" in page,
       "site-render: the changelog lists both releases, newest first, notes escaped")
 check((out / "style.css").exists() and (out / "fonts").is_dir(), "site-render: the stylesheet and fonts are copied")
+check(all((out / "images" / f"forest-{n}.webp").exists() for n in ("back", "mid", "near")),
+      "site-render: the three forest layers are copied")
+css = (ROOT / "site/style.css").read_text()
+check(all(f'url("images/forest-{n}.webp")' in css for n in ("back", "mid", "near")),
+      "site: the stylesheet names each forest layer by the path it is copied to")
 
 bad_cases = {
     "a short hash": {**GOOD, "sha256": "ab"},

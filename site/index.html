@@ -15,6 +15,17 @@
      the ones written here are samples for previewing the page and never ship. -->
 <a class="skip" href="#main">Skip to the download</a>
 
+<!-- The forest behind the page: three layers that move at different speeds as the page scrolls
+     (site.js sets --p, 0 at the top of the page and 1 at the bottom), fireflies between them, dark edges. -->
+<div class="forest" aria-hidden="true">
+  <div class="layer layer-back"></div>
+  <div class="flies flies-back"></div>
+  <div class="layer layer-mid"></div>
+  <div class="flies flies-front"></div>
+  <div class="layer layer-near"></div>
+  <div class="vignette"></div>
+</div>
+
 <header class="top">
   <a class="mark" href="#main" aria-label="Okarina RGDS, top of page">Okarina</a>
   <nav aria-label="Sections">
@@ -134,7 +145,7 @@
     </header>
     <div class="source">
       <p>Written clean-room from public documentation and observed behaviour. No code is taken from emulators or decompilations.</p>
-      <p><strong>Made with AI.</strong> The code is written by AI agents (Claude). A person directs the work and tests it on the RG DS.</p>
+      <p><strong>Made with AI.</strong> The code is written by AI agents (Claude). A person directs the work and tests it on the RG DS. The forest in the background is AI-generated too (Google Gemini).</p>
       <div class="check">
         <span class="check-label">SHA-256 of <span data-release="file">okarina-rgds-builder.apk</span></span>
         <code class="hash" data-release="sha256">0000000000000000000000000000000000000000000000000000000000000000</code>
