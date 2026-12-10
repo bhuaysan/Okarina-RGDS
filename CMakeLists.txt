@@ -243,6 +243,12 @@ target_include_directories(app_t_linux_kms PRIVATE app/linux app/jni)
 target_compile_options(app_t_linux_kms PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 set_target_properties(app_t_linux_kms PROPERTIES OUTPUT_NAME t_linux_kms
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+add_executable(app_t_linux_clock tests/app/t_linux_clock.cpp app/linux/platform_linux.cpp
+               app/linux/kms.cpp)
+target_include_directories(app_t_linux_clock PRIVATE app/linux app/jni)
+target_compile_options(app_t_linux_clock PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(app_t_linux_clock PROPERTIES OUTPUT_NAME t_linux_clock
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 add_executable(app_t_linux_cli tests/app/t_linux_cli.cpp app/linux/cli.cpp)
 target_include_directories(app_t_linux_cli PRIVATE app/linux app/jni)
 target_compile_options(app_t_linux_cli PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)

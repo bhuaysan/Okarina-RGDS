@@ -1,7 +1,8 @@
 // okarina-linux (ROADMAP item 147, D63): the app's portable core (app/jni/app.cpp, app_core.h) on
 // Linux - the RG DS under BananaOS. The two 3DS screens go to two DRM connectors by KMS, each a
 // GBM surface with an EGL window surface on EGL_PLATFORM_GBM_KHR
-// (`docs/reference/EGL_KHR_platform_gbm - Khronos.txt`), shown by page flips (kms.h); the log
+// (`docs/reference/EGL_KHR_platform_gbm - Khronos.txt`), shown by page flips and paced and
+// measured on their events (kms.h, platform_linux.cpp); the log
 // goes to stderr; the run is the core's, started from the command line (cli.h) and ended by its
 // own end, SIGINT or SIGTERM. Sound, input and the gyro are stand-ins (standins.cpp).
 #include <EGL/egl.h>
@@ -20,6 +21,7 @@
 #include "cli.h"
 #include "drm_ops.h"
 #include "kms.h"
+#include "platform_linux.h"
 
 // app_log.h on Linux: one line on stderr, written whole by one write().
 void app_log(const char* fmt, ...) {
@@ -36,48 +38,15 @@ void app_log(const char* fmt, ...) {
 
 namespace {
 kms::Device* g_device = nullptr;
-kms::Screens g_screens;
-// The windows the core may make surfaces on: both, from the start to the end of the run (there
-// is no pause on Linux yet).
-bool g_window[2] = {false, false};
 std::atomic<int> g_signal{0};
 void on_signal(int s) { g_signal.store(s); }
 }  // namespace
 
+// The EGL display of the GBM device; the other platform functions are platform_linux.cpp's.
 namespace platform {
 EGLDisplay egl_display() {
   return eglGetPlatformDisplay(EGL_PLATFORM_GBM_KHR, kms::gbm(g_device), nullptr);
 }
-bool has_window(int i) { return g_window[i]; }
-// The panel's GBM surface in the config's format: for EGL_PLATFORM_GBM_KHR "the
-// EGL_NATIVE_VISUAL_ID attribute is a GBM color format", and a surface whose format differs from
-// it fails (the page).
-EGLSurface window_surface(int i, EGLDisplay display, EGLConfig config) {
-  EGLint visual = 0;
-  if (!eglGetConfigAttrib(display, config, EGL_NATIVE_VISUAL_ID, &visual)) return EGL_NO_SURFACE;
-  void* s = g_screens.surface(i, uint32_t(visual));
-  if (s == nullptr) return EGL_NO_SURFACE;
-  return eglCreatePlatformWindowSurface(display, config, s, nullptr);
-}
-void release_window(int i) {
-  g_screens.release(i);
-  g_window[i] = false;
-}
-bool swap(int i, EGLDisplay display, EGLSurface s) {
-  return eglSwapBuffers(display, s) == EGL_TRUE && g_screens.present(i);
-}
-// No per-picture times here: the presents are shown as soon as they are ready, uncounted
-// (app_core.h). Pacing and MEASURE on the page flips' events are slice 2c.
-DisplayTimes display_times(const char*) {
-  LOG("display clock: none on Linux KMS yet (presents unpaced beyond the page flip, unmeasured)");
-  return DisplayTimes{false, false, false};
-}
-bool frame_times_on(EGLDisplay, EGLSurface) { return false; }
-bool frame_time_supported(EGLDisplay, EGLSurface, Stamp) { return false; }
-bool next_frame(EGLDisplay, EGLSurface, uint64_t*) { return false; }
-bool frame_times(EGLDisplay, EGLSurface, uint64_t, int, const Stamp*, int64_t*) { return false; }
-bool compositor_timing(EGLDisplay, EGLSurface, int64_t*) { return false; }
-bool present_at(EGLDisplay, EGLSurface, int64_t) { return false; }
 }  // namespace platform
 
 int main(int argc, char** argv) {
@@ -108,14 +77,13 @@ int main(int argc, char** argv) {
     kms::device_close(g_device);
     return 1;
   }
-  g_screens.open(kms::ops(g_device), panels);
+  linux_platform::open(kms::ops(g_device), panels);
   struct sigaction sa = {};
   sa.sa_handler = on_signal;
   sigaction(SIGINT, &sa, nullptr);
   sigaction(SIGTERM, &sa, nullptr);
   char source[1024];
   const core::Start a = cli::start(o, source, sizeof source);
-  g_window[0] = g_window[1] = true;
   const uint64_t id = core::start(a);
   if (id == 0) {
     kms::device_close(g_device);

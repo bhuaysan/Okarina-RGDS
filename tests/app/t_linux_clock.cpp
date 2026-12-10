@@ -1,0 +1,362 @@
+// okarina-linux's display clock on the host (app/linux/platform_linux.cpp and kms.cpp over a fake
+// DRM device with a fake CLOCK_MONOTONIC): the platform functions the core paces and measures
+// with (app_core.h "The display's clock"), called in the core's order (app.cpp DisplayClock):
+// a flip's event time is its picture's present time; the mode's frame duration and blanking are
+// the timing; a flip is held for the refresh the core chose; a picture whose flip missed its
+// vblank is counted late (and 2 or more), one shown a refresh early early, a load pause apart - by
+// the core's own rule (ontime.h, as DisplayClock::poll applies it); event times not
+// CLOCK_MONOTONIC are refused by name.
+// Usage: t_linux_clock; prints "PASS linux_clock" last.
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <errno.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include <string>
+#include <vector>
+
+#include "app_core.h"
+#include "kms.h"
+#include "ontime.h"
+#include "platform_linux.h"
+
+namespace {
+std::vector<std::string> g_log;
+int g_fail = 0;
+void check(bool ok, const char* what) {
+  if (!ok) {
+    printf("FAIL %s\n", what);
+    ++g_fail;
+  }
+}
+bool logged(const char* part) {
+  for (const std::string& l : g_log)
+    if (l.find(part) != std::string::npos) return true;
+  return false;
+}
+}  // namespace
+
+void app_log(const char* fmt, ...) {
+  char line[1024];
+  va_list a;
+  va_start(a, fmt);
+  vsnprintf(line, sizeof line, fmt, a);
+  va_end(a);
+  g_log.push_back(line);
+}
+
+// --- EGL: what platform_linux.cpp calls; every call succeeds --------------------------------
+namespace {
+int g_egl_surfaces = 0;
+}
+EGLBoolean eglGetConfigAttrib(EGLDisplay, EGLConfig, EGLint attribute, EGLint* value) {
+  *value = attribute == EGL_NATIVE_VISUAL_ID ? 0x34325258 : 0;  // XR24
+  return EGL_TRUE;
+}
+EGLSurface eglCreatePlatformWindowSurface(EGLDisplay, EGLConfig, void*, const EGLAttrib*) {
+  return reinterpret_cast<EGLSurface>(intptr_t(0x1000 + ++g_egl_surfaces));
+}
+EGLBoolean eglSwapBuffers(EGLDisplay, EGLSurface) { return EGL_TRUE; }
+
+namespace {
+
+// --- the device: a panel whose vblanks end at base + k * P, its start VB before ------------------
+// The mode: 640x480, htotal 800, vtotal 525, pixel clock 25200 kHz: a frame 16666666 ns, its
+// 45 blanking lines 1428571 ns.
+constexpr int64_t P = 16666666, VB = 1428571;
+constexpr int64_t kBase = 10003000000;  // a vblank's end, 10.003 s
+struct Flip {
+  void* data;
+  int64_t at;  // the end of the vblank it is taken at
+};
+struct Dev {
+  int64_t now = 10000000000;  // 10 s
+  int monotonic = 1;
+  int next_bo = 1;
+  int miss = 0;               // the next flip is taken `miss` vblanks late (its rendering late)
+  int64_t back = 0;           // the next event's time is reported this much earlier
+  int flip_result = 0;
+  std::vector<Flip> pending;
+  std::vector<int64_t> submits, sleeps;
+  uint32_t seq = 0;
+};
+Dev g;
+
+// The end of the first vblank that starts after `t`.
+int64_t vblank_after(int64_t t) {
+  int64_t k = (t + VB - kBase) / P + 1;
+  if (kBase + (k - 1) * P - VB > t) --k;
+  return kBase + k * P;
+}
+
+void* f_surface_create(void*, uint32_t, uint32_t, uint32_t) { return &g; }
+void f_surface_destroy(void*, void*) {}
+void* f_lock_front(void*, void*) { return reinterpret_cast<void*>(intptr_t(g.next_bo++)); }
+void f_release(void*, void*, void*) {}
+int f_framebuffer(void*, void* bo, uint32_t* fb) {
+  *fb = uint32_t(reinterpret_cast<intptr_t>(bo));
+  return 0;
+}
+int f_set_crtc(void*, const kms::Panel&, uint32_t) { return 0; }
+int f_page_flip(void*, uint32_t, uint32_t, void* data) {
+  if (g.flip_result != 0) return g.flip_result;
+  g.submits.push_back(g.now);
+  g.pending.push_back(Flip{data, vblank_after(g.now) + g.miss * P});
+  g.miss = 0;
+  return 0;
+}
+// The oldest flip completes: the clock goes to its vblank, its event carries that time.
+int f_wait_event(void*, int) {
+  if (g.pending.empty()) return 0;
+  const Flip f = g.pending.front();
+  g.pending.erase(g.pending.begin());
+  if (f.at > g.now) g.now = f.at;
+  const int64_t t = f.at - g.back;
+  g.back = 0;
+  kms::Screens::flipped(f.data, uint32_t(t / 1000000000), uint32_t(t % 1000000000 / 1000), ++g.seq);
+  return 1;
+}
+int f_monotonic(void*) { return g.monotonic; }
+int64_t f_now(void*) { return g.now; }
+void f_sleep_until(void*, int64_t t) {
+  g.sleeps.push_back(t);
+  if (t > g.now) g.now = t;
+}
+const kms::Ops kOps = {nullptr,       f_surface_create, f_surface_destroy, f_lock_front, f_release,
+                       f_framebuffer, f_set_crtc,       f_page_flip,       f_wait_event, f_monotonic,
+                       f_now,         f_sleep_until};
+
+// The panels as kms::choose makes them from the device's list.
+void panels(kms::Panel p[2]) {
+  kms::Connector c[2] = {};
+  for (int k = 0; k < 2; ++k) {
+    c[k].id = 70u + uint32_t(k);
+    snprintf(c[k].name, sizeof c[k].name, "DSI-%d", k + 1);
+    c[k].connected = true;
+    c[k].modes = 1;
+    c[k].mode[0] = kms::Mode{640, 480, 60, true, 25200, 800, 525};
+    c[k].possible_crtcs = 0x3;
+    c[k].current_crtc = k;
+  }
+  const uint32_t crtcs[2] = {51, 52};
+  const char* const names[2] = {"DSI-2", "DSI-1"};
+  char err[256];
+  check(kms::choose(c, 2, crtcs, 2, names, p, err, sizeof err), "the panels chosen");
+}
+
+EGLDisplay const kDpy = reinterpret_cast<EGLDisplay>(intptr_t(1));
+EGLConfig const kCfg = reinterpret_cast<EGLConfig>(intptr_t(2));
+constexpr platform::Stamp kPresent = platform::kDisplayPresentTime;
+
+// A run's start on the fake device: the clock, the top's surface.
+EGLSurface start(int monotonic = 1) {
+  g = Dev();
+  g.monotonic = monotonic;
+  g_log.clear();
+  kms::Panel p[2];
+  panels(p);
+  linux_platform::open(kOps, p);
+  platform::display_times("");
+  return platform::window_surface(0, kDpy, kCfg);
+}
+int64_t shown(EGLSurface s, uint64_t id) {
+  int64_t t = -9;
+  if (!platform::frame_times(kDpy, s, id, 1, &kPresent, &t)) return -9;
+  return t;
+}
+int64_t usec(int64_t t) { return t / 1000 * 1000; }  // an event's time: whole microseconds
+
+void test_mode() {
+  kms::Panel p[2];
+  panels(p);
+  check(p[0].frame_ns == P && p[0].vblank_ns == VB, "the frame and its blanking from the mode's timing");
+  const kms::Mode no_timing = {640, 480, 50, true, 0, 0, 0};
+  check(kms::frame_ns(no_timing) == 20000000 && kms::vblank_ns(no_timing) == 0,
+        "without a timing: 1 / vrefresh, no blanking");
+}
+
+void test_present_times() {
+  const EGLSurface s = start();
+  check(logged("display clock: Linux KMS page-flip events (DRM_CAP_TIMESTAMP_MONOTONIC 1)"),
+        "the run says what the display clock is");
+  check(platform::frame_times_on(kDpy, s) && platform::frame_time_supported(kDpy, s, kPresent),
+        "present times on the panel's surface");
+  check(!platform::frame_time_supported(kDpy, s, platform::kRenderingComplete) &&
+            !platform::frame_time_supported(kDpy, s, platform::kLatch) &&
+            !platform::frame_time_supported(kDpy, s, platform::kCompositionGpuFinished),
+        "GPU completion and compositor times not supported");
+  uint64_t id = 0;
+  check(platform::next_frame(kDpy, s, &id) && id == 1, "the surface's first frame is 1");
+  check(platform::swap(0, kDpy, s), "the first present (the mode set)");
+  check(shown(s, 1) == -9, "a mode set's picture: its time not known (no event)");
+  check(platform::next_frame(kDpy, s, &id) && id == 2, "the next frame is 2");
+  g.now += 5000000;
+  const int64_t submit = g.now;
+  check(platform::swap(0, kDpy, s), "the second present flips");
+  check(shown(s, 2) == platform::kStampPending, "its time pending until the flip's event");
+  g.now += 30000000;
+  check(platform::swap(0, kDpy, s), "the third present (waits for the second's flip)");
+  check(shown(s, 2) == usec(vblank_after(submit)),
+        "a flip's event time is its picture's present time (the vblank after its submit)");
+  check(shown(s, 3) == platform::kStampPending, "the third's pending");
+  // A refused flip: never shown.
+  g.flip_result = -EINVAL;
+  check(!platform::swap(0, kDpy, s) && shown(s, 4) == platform::kStampInvalid,
+        "a refused flip's picture was never shown");
+  g.flip_result = 0;
+  // Past the history: not known.
+  for (int k = 0; k < kms::Screens::kHistory + 2; ++k) platform::swap(0, kDpy, s);
+  check(shown(s, 2) == -9, "a frame past the history: not known");
+  // The bottom's surface is not made: nothing on it.
+  check(!platform::next_frame(kDpy, reinterpret_cast<EGLSurface>(intptr_t(7)), &id),
+        "a surface of no panel has no frames");
+}
+
+void test_timing_and_hold() {
+  const EGLSurface s = start();
+  int64_t v[3] = {};
+  check(platform::compositor_timing(kDpy, s, v) && v[0] == 0 && v[1] == P && v[2] == VB,
+        "before a flip event: the mode's interval and blanking, no deadline");
+  check(!platform::present_at(kDpy, s, g.now + P), "no queue without the panel's grid");
+  platform::swap(0, kDpy, s);  // mode set
+  platform::swap(0, kDpy, s);  // a flip
+  g.now += 3000000;
+  platform::swap(0, kDpy, s);  // its event: the grid
+  const int64_t grid = shown(s, 2);
+  check(platform::compositor_timing(kDpy, s, v) && v[0] == grid + P - VB && v[1] == P &&
+            v[2] == VB,
+        "the deadline: the start of the vblank after the last event's frame");
+  // The core's choice: the refresh two after the next one it can reach, asked as "shown no
+  // earlier than" half a period before it (app.cpp queue_picture).
+  const int64_t T = v[0] + v[2] + 3 * P;
+  check(platform::present_at(kDpy, s, T - P / 2), "present_at taken on the grid");
+  g.sleeps.clear(), g.submits.clear();
+  const uint64_t id = linux_platform::screens().next_frame(0);
+  // The panel's flip in flight completes first; then the new one is held.
+  platform::swap(0, kDpy, s);
+  check(g.sleeps.size() == 1 && g.sleeps[0] == T - P / 2 && g.submits.size() == 1 &&
+            g.submits[0] == T - P / 2,
+        "the flip is held and submitted half a period before its refresh");
+  platform::swap(0, kDpy, s);  // waits for it
+  const int64_t off = shown(s, id) - T;
+  check(off > -2000 && off < 2000,
+        "the held flip is shown at the refresh the core chose");
+  // present_at is used once: the next present flips at once.
+  g.sleeps.clear();
+  platform::swap(0, kDpy, s);
+  check(g.sleeps.empty(), "a present without present_at is not held");
+  // A refresh too far ahead: held kMaxHoldNs, named once.
+  platform::compositor_timing(kDpy, s, v);
+  platform::present_at(kDpy, s, g.now + 1000000000);
+  g.sleeps.clear();
+  const int64_t before = g.now;
+  platform::swap(0, kDpy, s);
+  check(g.sleeps.size() == 1 && g.sleeps[0] <= before + kms::Screens::kMaxHoldNs + 2 * P &&
+            logged("kms: a flip on DSI-2 (the top screen) held ") && logged("cut to 100 ms"),
+        "a hold beyond 100 ms cut and named");
+}
+
+// The core's count of a screen's new pictures against the guest's VBlanks (app.cpp
+// DisplayClock::poll: the interval in refreshes rounded, ontime::Counts).
+void test_ontime() {
+  const EGLSurface s = start();
+  constexpr int64_t kRefresh = 16666667;  // DisplayClock::kRefresh
+  platform::swap(0, kDpy, s);  // mode set
+  platform::swap(0, kDpy, s);  // a flip
+  f_wait_event(nullptr, 0);    // its event: the grid
+  g.now += 2000000;
+  // Pictures every second guest VBlank (frames 2 apart), each queued two refreshes after the
+  // last one shown. Picture 4 misses its vblank by one, picture 7 by two (its rendering late);
+  // picture 10 comes without a hold right after the one before (one refresh: early); picture 12
+  // comes 6 VBlanks after the game's last new picture (a load pause).
+  struct Pic {
+    uint64_t id;
+    uint32_t frame, gap;
+  };
+  std::vector<Pic> pics;
+  uint32_t frame = 10;
+  int64_t last_shown = 0;
+  for (int k = 0; k < 16; ++k) {
+    const uint32_t gap = k == 12 ? 6 : 2;
+    frame += gap;
+    int64_t v[3] = {};
+    platform::compositor_timing(kDpy, s, v);
+    if (k != 10) {
+      const int64_t base = last_shown != 0 ? last_shown : v[0] + v[2];
+      check(platform::present_at(kDpy, s, base + 2 * P - P / 2), "queued");
+    }
+    if (k == 4) g.miss = 1;
+    if (k == 7) g.miss = 2;
+    pics.push_back(Pic{linux_platform::screens().next_frame(0), frame, gap});
+    platform::swap(0, kDpy, s);
+    f_wait_event(nullptr, 0);  // its flip completes before the next picture
+    last_shown = shown(s, pics.back().id);
+  }
+  platform::swap(0, kDpy, s);
+  ontime::Counts counts;
+  int64_t last = 0;
+  uint32_t last_frame = 0;
+  for (const Pic& p : pics) {
+    const int64_t t = shown(s, p.id);
+    check(t > 0, "every picture's present time known");
+    if (last != 0) {
+      const int64_t r = (t - last + kRefresh / 2) / kRefresh;
+      counts.add(r < 0 ? 0 : r, int64_t(p.frame - last_frame), int64_t(p.gap));
+    }
+    last = t, last_frame = p.frame;
+  }
+  printf("ontime: on time %llu, late %llu (2+ %llu), early %llu, pauses %llu\n",
+         (unsigned long long)counts.on_time, (unsigned long long)counts.late,
+         (unsigned long long)counts.late2, (unsigned long long)counts.early,
+         (unsigned long long)counts.pauses);
+  check(counts.late == 2 && counts.late2 == 1, "the missed vblanks counted late, one by 2+");
+  check(counts.early == 1, "the picture a refresh early counted early");
+  check(counts.pauses == 1, "the load pause counted apart");
+  check(counts.on_time == 11, "the rest on time");
+}
+
+void test_refusals() {
+  EGLSurface s = start(0);
+  check(logged("display clock: refused: the DRM device's event times are not CLOCK_MONOTONIC "
+               "(DRM_CAP_TIMESTAMP_MONOTONIC 0, CLOCK_REALTIME)"),
+        "CLOCK_REALTIME event times refused by name");
+  int64_t v[3] = {};
+  uint64_t id = 0;
+  check(!platform::frame_times_on(kDpy, s) && !platform::next_frame(kDpy, s, &id) &&
+            !platform::compositor_timing(kDpy, s, v) && !platform::present_at(kDpy, s, 1),
+        "nothing measured or queued on a refused clock");
+  check(platform::swap(0, kDpy, s) && platform::swap(0, kDpy, s), "the presents still go on");
+  s = start(-ENOTTY);
+  check(logged("(DRM_CAP_TIMESTAMP_MONOTONIC Inappropriate ioctl for device)"),
+        "a capability that cannot be read refused by name");
+  // An event whose time is not after the panel's last: refused, named once, not known.
+  s = start();
+  platform::swap(0, kDpy, s);
+  platform::swap(0, kDpy, s);
+  g.now += 3000000;
+  platform::swap(0, kDpy, s);  // frame 2's event
+  g.now += 3000000;
+  g.back = 2 * P;              // frame 3's event 2 periods back: before frame 2's
+  platform::swap(0, kDpy, s);  // frame 3's event
+  check(shown(s, 2) > 0 && shown(s, 3) == -9, "an event time not after the last: not known");
+  check(logged("kms: a flip event on DSI-2 (the top screen) at "), "the time that went back named");
+}
+
+}  // namespace
+
+int main() {
+  test_mode();
+  test_present_times();
+  test_timing_and_hold();
+  test_ontime();
+  test_refusals();
+  if (g_fail != 0) {
+    printf("FAIL linux_clock: %d checks\n", g_fail);
+    return 1;
+  }
+  printf("PASS linux_clock\n");
+  return 0;
+}

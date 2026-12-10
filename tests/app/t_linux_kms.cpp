@@ -47,8 +47,8 @@ kms::Connector connector(uint32_t id, const char* name, bool connected, uint32_t
   snprintf(c.name, sizeof c.name, "%s", name);
   c.connected = connected;
   c.modes = 2;
-  c.mode[0] = kms::Mode{800, 600, 60, false};
-  c.mode[1] = kms::Mode{640, 480, 60, true};
+  c.mode[0] = kms::Mode{800, 600, 60, false, 0, 0, 0};
+  c.mode[1] = kms::Mode{640, 480, 60, true, 0, 0, 0};
   c.possible_crtcs = crtcs;
   c.current_crtc = current;
   return c;
@@ -187,11 +187,17 @@ int f_wait_event(void*, int) {
   if (g.stall || g.pending.empty()) return 0;
   void* d = g.pending.front();
   g.pending.erase(g.pending.begin());
-  kms::Screens::flipped(d);
+  static uint32_t tick = 0;  // the events' times: one a second, after each other
+  ++tick;
+  kms::Screens::flipped(d, tick, 0, tick);
   return 1;
 }
-const kms::Ops kOps = {nullptr, f_surface_create, f_surface_destroy, f_lock_front, f_release,
-                       f_framebuffer, f_set_crtc, f_page_flip, f_wait_event};
+int f_monotonic(void*) { return 1; }
+int64_t f_now(void*) { return 0; }
+void f_sleep_until(void*, int64_t) {}
+const kms::Ops kOps = {nullptr,       f_surface_create, f_surface_destroy, f_lock_front, f_release,
+                       f_framebuffer, f_set_crtc,       f_page_flip,       f_wait_event, f_monotonic,
+                       f_now,         f_sleep_until};
 
 void panels(kms::Panel p[2]) {
   for (int i = 0; i < 2; ++i) {
@@ -365,7 +371,7 @@ void test_falsify() {
     s.present(0);  // and again: nothing queued between the wait and the next flip
     const size_t held = g.locked.size();
     f_wait_event(nullptr, 0);  // the last flip completes: one shown, nothing queued
-    kms::Screens::flipped(data);  // a stale event
+    kms::Screens::flipped(data, 0, 0, 0);  // a stale event
     check(g.locked.size() == held - 1 && s.held(0) == 1,
           "falsify: a stale flip event releases nothing (the shown buffer kept)");
     s.release(0);

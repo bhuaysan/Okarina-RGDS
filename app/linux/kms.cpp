@@ -9,6 +9,16 @@
 
 namespace kms {
 
+int64_t frame_ns(const Mode& m) {
+  if (m.clock_khz != 0 && m.htotal != 0 && m.vtotal != 0)
+    return int64_t(m.htotal) * int64_t(m.vtotal) * 1000000 / int64_t(m.clock_khz);
+  return m.vrefresh != 0 ? 1000000000 / int64_t(m.vrefresh) : 0;
+}
+int64_t vblank_ns(const Mode& m) {
+  if (m.clock_khz == 0 || m.htotal == 0 || m.vtotal <= m.height) return 0;
+  return int64_t(m.vtotal - m.height) * int64_t(m.htotal) * 1000000 / int64_t(m.clock_khz);
+}
+
 const char* strip_card(const char* name) {
   if (strncmp(name, "card", 4) != 0) return name;
   const char* p = name + 4;
@@ -83,6 +93,7 @@ bool choose(const Connector* c, int n, const uint32_t* crtc_ids, int ncrtc,
     p.connector = k, p.connector_id = c[k].id, p.mode = m;
     p.width = c[k].mode[m].width, p.height = c[k].mode[m].height;
     p.vrefresh = c[k].mode[m].vrefresh;
+    p.frame_ns = frame_ns(c[k].mode[m]), p.vblank_ns = vblank_ns(c[k].mode[m]);
     p.crtc = crtc, p.crtc_id = crtc_ids[crtc];
     snprintf(p.name, sizeof p.name, "%s", c[k].name);
   }
@@ -95,12 +106,16 @@ void Screens::open(const Ops& ops, const Panel panels[2]) {
     panel_[i] = panels[i];
     state_[i] = State();
     state_[i].owner = this;
+    state_[i].index = i;
   }
 }
 
 void* Screens::surface(int i, uint32_t format) {
   State& st = state_[i];
   if (st.surface != nullptr) return st.surface;
+  // A new surface: its frames count from 1, and the grid is the next mode set's.
+  st.next_id = 1, st.queued_id = 0, st.grid = 0, st.grid_given = false, st.due = 0;
+  for (Frame& f : st.frames) f = Frame();
   st.surface = ops_.surface_create(ops_.ctx, panel_[i].width, panel_[i].height, format);
   if (st.surface == nullptr)
     LOG("FAIL kms: no GBM surface %ux%u in format %c%c%c%c for %s (the %s screen)", panel_[i].width,
@@ -109,12 +124,58 @@ void* Screens::surface(int i, uint32_t format) {
   return st.surface;
 }
 
-void Screens::flipped(void* data) {
+void Screens::record(State& st, uint64_t id, int64_t t) { st.frames[id % kHistory] = Frame{id, t}; }
+
+bool Screens::shown_time(int i, uint64_t id, int64_t* t) const {
+  const Frame& f = state_[i].frames[id % kHistory];
+  if (id == 0 || f.id != id || f.t == kUnknown) return false;
+  *t = f.t;
+  return true;
+}
+
+void Screens::flipped(void* data, uint32_t tv_sec, uint32_t tv_usec, uint32_t) {
   State* st = static_cast<State*>(data);
   if (st->queued == nullptr) return;  // ASSUMPTION: one event per queued flip; flips if never
-  if (st->shown != nullptr) st->owner->ops_.release(st->owner->ops_.ctx, st->surface, st->shown);
+  Screens* o = st->owner;
+  if (st->shown != nullptr) o->ops_.release(o->ops_.ctx, st->surface, st->shown);
   st->shown = st->queued;
   st->queued = nullptr;
+  // The vblank's time: tv_sec and tv_usec of struct drm_event_vblank, CLOCK_MONOTONIC (checked
+  // once per run: platform_linux.cpp display_times). A time not after the panel's last one is not
+  // a later vblank of the same clock: refused, named once, and the frame's time not known.
+  const int64_t t = int64_t(tv_sec) * 1000000000 + int64_t(tv_usec) * 1000;
+  if (t <= st->grid) {
+    if (!st->refused_logged)
+      LOG("kms: a flip event on %s (the %s screen) at %lld ns is not after the last at %lld ns: "
+          "its present time is refused", o->panel_[st->index].name, kScreen[st->index],
+          (long long)t, (long long)st->grid);
+    st->refused_logged = true;
+    o->record(*st, st->queued_id, kUnknown);
+    return;
+  }
+  o->record(*st, st->queued_id, t);
+  st->grid = t;
+}
+
+bool Screens::timing(int i, int64_t v[3]) {
+  State& st = state_[i];
+  const Panel& p = panel_[i];
+  st.grid_given = false;
+  if (p.frame_ns <= 0) return false;
+  v[1] = p.frame_ns, v[2] = p.vblank_ns;
+  // The start of the vblank after the frame the last event began; the core advances it by whole
+  // periods past its margin (picture_refresh). Without a grid 0, never queued on (present_at).
+  v[0] = st.grid != 0 ? st.grid + p.frame_ns - p.vblank_ns : 0;
+  st.grid_given = st.grid != 0;
+  return true;
+}
+
+bool Screens::present_at(int i, int64_t t) {
+  State& st = state_[i];
+  if (!st.grid_given) return false;
+  st.grid_given = false;
+  st.due = t;
+  return true;
 }
 
 bool Screens::wait_flip(int i) {
@@ -139,7 +200,12 @@ bool Screens::wait_flip(int i) {
 
 bool Screens::present(int i) {
   State& st = state_[i];
+  const int64_t due = st.due;
+  st.due = 0;
   if (st.surface == nullptr) return false;
+  // This swap's frame: never shown until its buffer is scanned out or queued.
+  const uint64_t id = st.next_id++;
+  record(st, id, kNotShown);
   if (!wait_flip(i)) return false;
   void* bo = ops_.lock_front(ops_.ctx, st.surface);
   if (bo == nullptr) {
@@ -167,7 +233,23 @@ bool Screens::present(int i) {
     st.shown = bo;
     st.mode_set = true;
     ++st.mode_sets;
+    record(st, id, kUnknown);  // shown, at a time no event reports
     return true;
+  }
+  // Held until the time the core asked (present_at): submitted then, the flip is taken at the
+  // next vblank's start, never before it.
+  if (due != 0) {
+    const int64_t now = ops_.now(ops_.ctx);
+    int64_t until = due;
+    if (until - now > kMaxHoldNs) {
+      if (!st.cut_logged)
+        LOG("kms: a flip on %s (the %s screen) held %.3f ms for its refresh: cut to %lld ms",
+            panel_[i].name, kScreen[i], double(until - now) / 1e6,
+            (long long)(kMaxHoldNs / 1000000));
+      st.cut_logged = true;
+      until = now + kMaxHoldNs;
+    }
+    if (until > now) ops_.sleep_until(ops_.ctx, until);
   }
   if (const int r = ops_.page_flip(ops_.ctx, panel_[i].crtc_id, fb, &st); r != 0) {
     LOG("FAIL kms: the page flip on %s (the %s screen) was refused: %s", panel_[i].name,
@@ -176,6 +258,8 @@ bool Screens::present(int i) {
     return false;
   }
   st.queued = bo;
+  st.queued_id = id;
+  record(st, id, kPending);
   return true;
 }
 
@@ -186,6 +270,7 @@ void Screens::release(int i) {
     // The flip never completed: its buffer is given back with the rest (the surface goes).
     ops_.release(ops_.ctx, st.surface, st.queued);
     st.queued = nullptr;
+    record(st, st.queued_id, kUnknown);
   }
   if (st.shown != nullptr) ops_.release(ops_.ctx, st.surface, st.shown);
   st.shown = nullptr;

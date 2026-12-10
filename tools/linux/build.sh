@@ -35,7 +35,7 @@ set -eu
 PICA=$(ls runtime/pica/*.cpp runtime/pica/replay/*.cpp | grep -v -e "/replay/main.cpp$" -e "/replay/live.cpp$")
 mkdir -p /tmp/o
 pids=""
-for f in app/jni/app.cpp app/jni/motion_core.cpp app/linux/main.cpp app/linux/kms.cpp \
+for f in app/jni/app.cpp app/jni/motion_core.cpp app/linux/main.cpp app/linux/kms.cpp app/linux/platform_linux.cpp \
          app/linux/drm_ops.cpp app/linux/cli.cpp app/linux/standins.cpp $PICA; do
   o=/tmp/o/$(echo "$f" | tr / _).o
   g++ -std=c++20 -O2 -Wall -Wextra -Werror -Wno-format-truncation -fno-exceptions -fno-rtti \
