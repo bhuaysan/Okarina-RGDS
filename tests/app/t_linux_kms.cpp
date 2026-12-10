@@ -131,6 +131,7 @@ struct Fake {
   uint32_t last_format = 0;
   std::vector<void*> pending;  // the flips' data, delivered by wait_event
   bool stall = false;          // wait_event delivers nothing (a flip that never completes)
+  int event_error = 0;         // wait_event's result when not 0 (reading the events failed)
   int waits = 0;
   std::string order;
 };
@@ -182,6 +183,7 @@ int f_page_flip(void*, uint32_t, uint32_t, void* data) {
 int f_wait_event(void*, int) {
   ++g.waits;
   g.order += "W";
+  if (g.event_error != 0) return g.event_error;
   if (g.stall || g.pending.empty()) return 0;
   void* d = g.pending.front();
   g.pending.erase(g.pending.begin());
@@ -305,11 +307,79 @@ void test_present() {
   }
 }
 
+// Falsify round 287: the bounds and stops kms.cpp's own cases leave open.
+void test_falsify() {
+  const char* const names[2] = {"DSI-2", "DSI-1"};
+  char err[256];
+  kms::Panel p[2];
+  // A connector reported as driven by a CRTC its encoders cannot reach: that CRTC is not taken,
+  // the panel gets one from its own mask.
+  kms::Connector odd[2] = {connector(70, "DSI-1", true, 0x1, -1), connector(71, "DSI-2", true, 0x1, 1)};
+  odd[0].possible_crtcs = 0x2;
+  check(kms::choose(odd, 2, kCrtcIds, 3, names, p, err, sizeof err) && p[0].crtc_id == 51 &&
+            p[1].crtc_id == 52,
+        "falsify: a current CRTC outside the connector's mask is not used");
+  panels(p);
+  {
+    // A flip that never completes ends the present after one timeout, not after 64 of them.
+    g = Fake();
+    g_log.clear();
+    kms::Screens s;
+    s.open(kOps, p);
+    s.surface(0, 1);
+    s.present(0), s.present(0);
+    g.stall = true;
+    const int before = g.waits;
+    check(!s.present(0) && g.waits - before == 1,
+          "falsify: a stalled flip fails the present after one wait of kFlipTimeoutMs");
+    g.stall = false;
+    s.release(0);
+  }
+  {
+    // Reading the DRM events fails: the present fails at once, by name, with the errno.
+    g = Fake();
+    g_log.clear();
+    kms::Screens s;
+    s.open(kOps, p);
+    s.surface(0, 1);
+    s.present(0), s.present(0);
+    g.event_error = -EIO;
+    const int before = g.waits;
+    check(!s.present(0) && g.waits - before == 1 &&
+              logged("FAIL kms: reading the DRM events failed (DSI-2, the top screen): Input/output error"),
+          "falsify: a failed event read fails the present by name after one wait");
+    g.event_error = 0;
+    s.release(0);
+    check(g.locked.empty() && g.live_surfaces == 0, "falsify: released clean after a failed read");
+  }
+  {
+    // A flip event for a panel with no flip queued (a stale one) gives nothing back: the buffer
+    // scanned out stays held.
+    g = Fake();
+    kms::Screens s;
+    s.open(kOps, p);
+    s.surface(0, 1);
+    s.present(0), s.present(0);  // the mode set, then a flip
+    void* data = g.pending.back();
+    s.present(0);  // waits for that flip, flips again
+    s.present(0);  // and again: nothing queued between the wait and the next flip
+    const size_t held = g.locked.size();
+    f_wait_event(nullptr, 0);  // the last flip completes: one shown, nothing queued
+    kms::Screens::flipped(data);  // a stale event
+    check(g.locked.size() == held - 1 && s.held(0) == 1,
+          "falsify: a stale flip event releases nothing (the shown buffer kept)");
+    s.release(0);
+    check(g.locked.empty() && g.order.find('?') == std::string::npos,
+          "falsify: released clean, nothing given back twice");
+  }
+}
+
 }  // namespace
 
 int main() {
   test_choose();
   test_present();
+  test_falsify();
   if (g_fail != 0) {
     printf("FAIL linux_kms: %d checks\n", g_fail);
     return 1;
