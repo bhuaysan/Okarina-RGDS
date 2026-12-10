@@ -15,6 +15,17 @@
      the ones written here are samples for previewing the page and never ship. -->
 <a class="skip" href="#main">Skip to the download</a>
 
+<!-- The forest behind the page: three layers that move at different speeds as the page scrolls
+     (site.js sets --p, 0 at the top of the page and 1 at the bottom), fireflies between them, dark edges. -->
+<div class="forest" aria-hidden="true">
+  <div class="layer layer-back"></div>
+  <div class="flies flies-back"></div>
+  <div class="layer layer-mid"></div>
+  <div class="flies flies-front"></div>
+  <div class="layer layer-near"></div>
+  <div class="vignette"></div>
+</div>
+
 <header class="top">
   <a class="mark" href="#main" aria-label="Okarina RGDS, top of page">Okarina</a>
   <nav aria-label="Sections">
@@ -58,6 +69,7 @@
       <div><dt>4:3 on the whole top screen</dt><dd>The view is widened to fill the panel. No black bars, nothing stretched.</dd></div>
       <div><dt>Steady 30&nbsp;fps</dt><dd>The game's own frame rate, held while you play.</dd></div>
       <div><dt>Save states</dt><dd>Save anywhere and pick up from there.</dd></div>
+      <div><dt>Aim by motion</dt><dd>Tilt the RG DS to aim, as with the 3DS gyro. Switch it on or off and set its sensitivity.</dd></div>
     </dl>
   </section>
 
@@ -67,7 +79,7 @@
     </header>
     <dl class="needs">
       <div><dt>An Anbernic RG DS</dt><dd>Other devices are not supported.</dd></div>
-      <div><dt>Your own copy of the game</dt><dd>The US version as a decrypted <code>.cci</code>, <code>.3ds</code> or <code>.cia</code> file, made from your own cartridge.</dd></div>
+      <div><dt>Your own copy of the game</dt><dd>The US (Rev&nbsp;1), European or Japanese version as a decrypted <code>.cci</code> or <code>.3ds</code> file, made from your own cartridge.</dd></div>
       <div><dt>1.5 GB of free storage</dt><dd>For the build. The finished game takes about 500 MB.</dd></div>
     </dl>
   </section>
@@ -101,7 +113,7 @@
       </details>
       <details>
         <summary><span>Which game files work?</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6l4.5 4.5L12.5 6"/></svg></summary>
-        <p>The US version, decrypted, as <code>.cci</code>, <code>.3ds</code> or <code>.cia</code>. The builder checks the file before it builds.</p>
+        <p>The US version (Rev&nbsp;1), the European version or the Japanese version, decrypted, as <code>.cci</code> or <code>.3ds</code>. <code>.cia</code> and <code>.cxi</code> files are not accepted. The builder checks the file before it builds.</p>
       </details>
       <details>
         <summary><span>Why only the RG DS?</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6l4.5 4.5L12.5 6"/></svg></summary>
@@ -134,7 +146,7 @@
     </header>
     <div class="source">
       <p>Written clean-room from public documentation and observed behaviour. No code is taken from emulators or decompilations.</p>
-      <p><strong>Made with AI.</strong> The code is written by AI agents (Claude). A person directs the work and tests it on the RG DS.</p>
+      <p><strong>Made with AI.</strong> The code is written by AI agents (Claude). A person directs the work and tests it on the RG DS. The forest in the background is AI-generated too (Google Gemini).</p>
       <div class="check">
         <span class="check-label">SHA-256 of <span data-release="file">okarina-rgds-builder.apk</span></span>
         <code class="hash" data-release="sha256">0000000000000000000000000000000000000000000000000000000000000000</code>
