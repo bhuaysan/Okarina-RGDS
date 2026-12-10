@@ -640,8 +640,10 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
   # (tests/guest/run.sh was another round's): a mask is a decimal number of known lever bits
   # (runtime/hle/ipc.h kLeversKnown: none; bits 0 and 1 are retired, so 1, 2 and 3 are refused, and
   # so is 4, a bit no lever has), given once; GUEST_LEVER appends it to every run; a lever changes no line of the log (smoke.s with and without
-  # --lever 0).
-  LV=$PTY/lever; mkdir -p "$LV"
+  # --lever 0). The two runs that are compared get a --save-dir of their own: without one the guest
+  # takes the default save directory's lock, and a run beside it (another worktree's gate) adds
+  # "guest: FS waiting for another guest's lock on --save-dir" to one log (round 294).
+  LV=$PTY/lever; mkdir -p "$LV/save-off" "$LV/save-zero"
   if "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --target=armv6k-none-eabi -mfpu=vfp \
        -mfloat-abi=softfp -marm -nostdlib -static -fuse-ld=lld -Wl,-Ttext=0x100000,-n,--build-id=none \
        -Wl,-z,stack-size=0x4000 -o "$LV/smoke.elf" tests/guest/smoke.s >"$LV/build.txt" 2>&1; then
@@ -657,8 +659,8 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     set +e
     sh tools/run-guest.sh "$LV/smoke.elf" 30 "$PTY_GUEST" --lever 0 --lever 0 >"$LV/twice.txt" 2>&1; r1=$?
     GUEST_LEVER=x sh tools/run-guest.sh "$LV/smoke.elf" 30 "$PTY_GUEST" >"$LV/env.txt" 2>&1; r2=$?
-    sh tools/run-guest.sh "$LV/smoke.elf" 30 "$PTY_GUEST" >"$LV/off.txt" 2>&1; r3=$?
-    GUEST_LEVER=0 sh tools/run-guest.sh "$LV/smoke.elf" 30 "$PTY_GUEST" >"$LV/zero.txt" 2>&1; r4=$?
+    sh tools/run-guest.sh "$LV/smoke.elf" 30 "$PTY_GUEST" --save-dir "$LV/save-off" >"$LV/off.txt" 2>&1; r3=$?
+    GUEST_LEVER=0 sh tools/run-guest.sh "$LV/smoke.elf" 30 "$PTY_GUEST" --save-dir "$LV/save-zero" >"$LV/zero.txt" 2>&1; r4=$?
     set -e
     if [ "$lv_ok" -eq 1 ] && [ "$r1" -eq 2 ] && grep -q '^usage: guest <code.elf> .*\[--lever <mask>\]' "$LV/twice.txt" &&
        [ "$r2" -eq 2 ] && grep -q '^guest: FAIL lever: not a whole number from 0 to 999999999$' "$LV/env.txt" &&
