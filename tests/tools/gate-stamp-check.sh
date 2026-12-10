@@ -33,6 +33,8 @@ for a in docs code; do
   A=$(printf '%s' "$a" | tr a-z A-Z)
   printf '#!/bin/sh\necho %s >>"$STUB_LOG"\n[ -z "${STUB_%s_FAIL:-}" ] || { echo "FAIL: stub"; exit 1; }\n[ -z "${STUB_BREAK_GIT:-}" ] || touch "$STUB_BREAK_GIT"\necho "AREA %s: PASS"\n' "$a" "$A" "$a" >"$R/tests/$a/run.sh"
 done
+# The code area runs STUB_MIDRUN (a shell command, in the repository) while the gates run.
+printf '[ -z "${STUB_MIDRUN:-}" ] || sh -c "$STUB_MIDRUN" >/dev/null 2>&1\n' >>"$R/tests/code/run.sh"
 # A stub git first on PATH (only for the cases that set PATH to it): every call fails with 128 when
 # STUB_GIT_FAIL=ALL or the file $W/gitbroken exists (an area creates it mid-run: the repository
 # breaking while the gates run), a call whose arguments hold STUB_GIT_FAIL fails, one that holds
@@ -203,6 +205,60 @@ sed -i "s/^epoch=.*/epoch=$(( $(date +%s) - 6 * 24 * 3600 ))/" "$sf"
 pf "$R"
 if [ "$RAN" = "$HIT" ]; then ok "a stamp 6 days old is still used"
 else no "a stamp 6 days old is still used"; fi
+
+# Falsify round 290: the refusals and the verdict that the cases above leave open.
+# A hit adds this run's skips to the stamp's: both are named in the verdict.
+sed -i 's/^skipped=.*/skipped=device goldens/' "$sf"
+pf "$R" ANDROID_NDK="$W/no-ndk"
+if [ "$RC" -eq 0 ] && [ "$RAN" = "$HIT" ] &&
+   [ "$(verdict)" = "PREFLIGHT: PASS (reused; skipped: device goldens; guest build — not checked, not green)" ]; then
+  ok "a hit names the stamp's skips and its own (no guest build) in the verdict"
+else no "a hit names the stamp's skips and its own in the verdict"; fi
+sed -i 's/^skipped=.*/skipped=/' "$sf"
+# A truncated stamp (no epoch) is not used, and deleted.
+: >"$sf"
+pf "$R"
+if [ "$RC" -eq 0 ] && [ "$RAN" = "$FULL" ] && has 'older than 7 days or unreadable; deleted' && grep -q '^epoch=[0-9]' "$sf"; then
+  ok "an empty stamp file is not used, deleted, and the full run writes it again"
+else no "an empty stamp file is not used and is deleted"; fi
+# A foreign index (GIT_INDEX_FILE, as under the pre-commit hook) and a skip-worktree entry: no read.
+before=$(nstamps "$ST")
+pf "$R" GIT_INDEX_FILE="$R/.git/index"
+if [ "$RAN" = "$FULL" ] && has '^stamp: not used (GIT_INDEX_FILE is set' && [ "$(nstamps "$ST")" -eq "$before" ]; then
+  ok "GIT_INDEX_FILE set on a stamped code state: full run, no stamp read or written"
+else no "GIT_INDEX_FILE set: full run, no stamp"; fi
+gr update-index --skip-worktree src/build.sh
+pf "$R"
+if [ "$RAN" = "$FULL" ] && has '^stamp: not used (assume-unchanged or skip-worktree' && [ "$(nstamps "$ST")" -eq "$before" ]; then
+  ok "a skip-worktree entry on a stamped code state: full run, no stamp read or written"
+else no "a skip-worktree entry: full run, no stamp"; fi
+gr update-index --no-skip-worktree src/build.sh
+# Unmerged paths (a conflicted merge, the work tree resolved but not staged): no read, no write.
+gr checkout -q -b c290; printf 'int a;\n' >"$R/src/conf.c"; gr add -A; gr commit -q -m a; gr checkout -q main
+printf 'int b;\n' >"$R/src/conf.c"; gr add -A; gr commit -q -m b
+pf "$R"
+before=$(nstamps "$ST")
+gr merge c290
+gr checkout --ours src/conf.c
+pf "$R"
+if [ "$RAN" = "$FULL" ] && has '^stamp: not used (unmerged paths)' && [ "$(nstamps "$ST")" -eq "$before" ]; then
+  ok "unmerged paths: full run, no stamp read or written"
+else no "unmerged paths: full run, no stamp"; fi
+gr merge --abort
+# A skip whose name is only part of an allowed one is beyond the allowlist.
+printf 'int f1;\n' >>"$R/src/moved.c"; gr commit -q -am f1
+pf "$R" STUB_ROM_SKIP="goldens"
+if [ "$RC" -eq 0 ] && has '^stamp: not written (skipped beyond "device goldens": goldens)' && [ "$(nstamps "$ST")" -eq "$before" ]; then
+  ok "a skip named part of an allowed one (goldens) writes no stamp"
+else no "a skip named part of an allowed one writes no stamp"; fi
+# The code state changing while the gates run (a code file staged mid-run): no stamp, for either state.
+pf "$R" STUB_MIDRUN='printf "int m;\n" >src/mid.c && git add src/mid.c'
+if [ "$RC" -eq 0 ] && [ "$RAN" = "$FULL" ] && has '^stamp: not written (the code state changed while the gates ran)' &&
+   [ "$(nstamps "$ST")" -eq "$before" ]; then
+  ok "a code change staged while the gates run: the passed run writes no stamp"
+else no "a code change staged while the gates run writes no stamp"; fi
+gr commit -q -m mid
+pf "$R"
 
 # C6: a failing git fails closed. On a stamped code state, a git that exits 128 (all calls, or one
 # of them) or lists no file reads no stamp and writes none: a full run with "git failed".
