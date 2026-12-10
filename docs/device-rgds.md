@@ -121,6 +121,9 @@ The range above is the USA dump's. For the EUR or JPN `.3ds` take it from
 `sh tools/rom-range.sh "<host .3ds>"` (`tools/device-measure.sh` takes it as
 `ROMFS_RANGE=<offset>:<size>`), and the image from that region's `romtool import`.
 
+`sh tools/device-accept.sh <commit> <run>` is the standard device run in one script (the guest suite 10x,
+the real program 3x, the app and its depth check; `.claude/skills/oot-orchestrate/briefs/device.md`).
+
 The host equivalent is
 `sh tools/run-guest.sh build/import/code.elf 30 build/guest/guest --romfs "<host .cci>:0x2fd800:0x1c00c3f0" --frames 60`.
 The synthetic tests take `--romfs romfs.bin:0x1000:0x1800` (`tests/guest/build.sh` makes it).

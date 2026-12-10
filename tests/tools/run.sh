@@ -589,6 +589,17 @@ else
 fi
 rm -rf "$DS"
 
+# --- round 289: tools/device-accept.sh against a fake adb, stub builds and a scratch checkout -------
+# (tests/tools/device-accept-check.sh): PASS end to end, a 9/10 suite line, DONE missing, differing
+# real logs, END read != published, a wrong depthcheck line, an existing run directory, a dirty tree
+# and the 25-line cap.
+if sh tests/tools/device-accept-check.sh "$FIX/device-accept" >"$FIX/device-accept.txt" 2>&1 &&
+   tail -n 1 "$FIX/device-accept.txt" | grep -q '^DEVICE ACCEPT CHECK: PASS [0-9]* cases$'; then
+  echo "ok:   tools/device-accept.sh against a fake adb: $(tail -n 1 "$FIX/device-accept.txt" | sed 's/.*PASS //')"
+else
+  echo "FAIL: the device-accept check:"; sed 's/^/      /' "$FIX/device-accept.txt" | tail -n 12; fail=1
+fi
+
 # --- round 133: tools/run-guest.sh under a pty -------------------------------------------------
 # A terminal's ^C or hangup must end the guest, not only the tool beside it (timeout without
 # --foreground makes its own process group, which the terminal never signals); the time limit
