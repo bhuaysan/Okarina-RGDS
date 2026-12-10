@@ -209,15 +209,6 @@ may come from:
 
 ## Sources
 
-- `PLAN.md` §2, §4.3, §10, §11: firmware facts, the thread model, the risk register, milestones
-- `ROADMAP.md` "State at a glance": sweep results, renderer state, the Ganondorf fight
-- `ROADMAP.md` items 123, 136, 145, 147, 152, 153, 158, 162, H3, H18: open work and owner questions
-- `ROADMAP.md` D8, D9, D23, D24, D30, D33, D48, D52, D59: fallback, the clock, pacing, the poll yield, regions, the player build
 - `README.md` "Status": not played to the end
 - `docs/guest-process.md` §9, §10: what is not done or not proven, facts still from memory
-- `docs/findings.md`: culling winding, other open checks
-- `docs/assumptions.md`: invalidated rows A66, A79, A82
-- `docs/oracle/combiner-sources-disabled.md` (via `ROADMAP.md` item 152): zero sources (oracle note)
-- `docs/spikes/S20-selinux-enforcing.md`: enforcing tested, what is not covered
-- `docs/spikes/S28-linux-host.md` (via `ROADMAP.md` item 147): the guest under BananaOS
 - `builder/oot3d_builder/gui.py`: `.3ds` offered beside `.cci`

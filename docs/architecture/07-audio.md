@@ -344,7 +344,7 @@ first limit was 0.1 %. The maintainer raised it to 0.15 % after the threads' pla
 
 The DSP's own cost is not small on the device. A spike before the mixer estimated it at well under
 5 % of one core. A profile of 2026-12-01 put the DSP handler at 2.1 ms of the guest process's CPU time per
-VBlank. That was about 12 % of the guest process's samples in that scene (`docs/perf.md`).
+VBlank. That was about 12 % of the guest process's samples in that scene (measurement log).
 
 ## Sources
 
@@ -354,11 +354,5 @@ VBlank. That was about 12 % of the guest process's samples in that scene (`docs/
 - `runtime/shared/boundary.h`: audio ring layout, high-water mark, back-pressure and drop rule
 - `app/jni/audio.h`, `app/jni/audio.cpp`: AAudio stream, callback rules, counters, reopen
 - `app/jni/resample.h`: linear resampler, exact positions
-- `PLAN.md` §4.5, §4.6, §6.1: app and boundary, audio cost row
-- `docs/spikes/S2-dsp-pipe.md`: pipe 2 start-up, structure layout as a decision
-- `docs/spikes/S15-audio-ndsp.md`: what the game writes, clock options, ring proposal, RG DS sink
-- `docs/spikes/S18-wake-sound-gap.md`: wake gap cause and fix, measurements
-- `docs/perf.md`: profiles and the silence rule's columns; guest profile of 2026-12-01
 - `tools/perf-attribute.py`: how silence and underruns are counted against the gate
-- `docs/reference/DSP Memory Region - 3dbrew.html`, `DSP Services - 3dbrew.html`, `Hardware - 3dbrew.html`, `DSP (File Format) - Retro Modding Wiki.html`: DSP facts
-- `ROADMAP.md`: D9, D23, D24, D31, D34, D35, D36, D41
+- 3dbrew [DSP Memory Region](https://www.3dbrew.org/wiki/DSP_Memory_Region), 3dbrew [DSP Services](https://www.3dbrew.org/wiki/DSP_Services), 3dbrew [Hardware](https://www.3dbrew.org/wiki/Hardware), Retro Modding Wiki "DSP (File Format)": DSP facts

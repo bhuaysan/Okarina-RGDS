@@ -199,16 +199,8 @@ instructions.
 
 ## Sources
 
-- `PLAN.md` §1: what the port is, the two-process reason, the "not an emulator" statement
-- `PLAN.md` §2: `.text` size 3 971 496 B, counts of `svc`, thread-register and barrier sites
-- `PLAN.md` §4.2–§4.6: the guest process steps, HLE placement, renderer, app, boundary regions
-- `ROADMAP.md` "State at a glance" and D8: native execution decided, recompiler frozen, the price of two processes
 - `docs/guest-process.md` §1, §2, §4, §5: the process diagram, the `guest: image` and `guest: patch` lines, the bit tests and counts, `cond_svc_like=1261`, the poll-loop rewrite
 - `runtime/guest/main.cpp`: `poll_patch` (1 word), `kPanelSites` (3 words), `kDividerWords` (2 words, off by default)
 - `runtime/hle/ipc.h`: lever bits `kLeverDivider1` and `kLeverPanel`
 - `runtime/hle/ipc_dsp.cpp`: the DSP firmware never runs; its work is done once per audio frame
-- `docs/spikes/S7-native-aarch32.md`: identical CPU results, 3DS regions mapped, `svc` behaviour, kernel configuration
-- `docs/spikes/S8-app-launch.md`: the 32-bit program started from an unprivileged app, shared file exchange
-- `docs/spikes/S11-frame-handover.md`: about 65 µs one way across the boundary
-- `docs/retros/P1-recompiler-not-needed.md`: the recompiler phase and its lesson
 - `docs/recompiler.md`: the frozen state of `recomp/` and `romtool cfg`

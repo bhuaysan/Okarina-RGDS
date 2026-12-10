@@ -3,7 +3,8 @@
 This chapter describes the parts of the Nintendo 3DS that the game uses and that the port must
 rebuild or reproduce. It does not describe the whole console. Each section says what the 3DS does,
 what the game asks for, and which chapter shows how the port answers. The values come from saved
-documentation pages in `docs/reference/` and from measurements on the game image.
+public documentation pages (listed in `docs/reference/SOURCES.md`) and from measurements on the
+game image.
 
 ## The CPU
 
@@ -15,8 +16,8 @@ has an ARM9 at about 134 MHz. The game code runs only on the ARM11, so the port 
 | --- | --- | --- |
 | Cores (original 3DS) | 2x ARM11 MPCore, 2x VFPv2 | `Hardware - 3dbrew` |
 | Clock | 268 111 856 Hz, exactly twice the ARM9 clock | `Hardware - 3dbrew` |
-| Instruction set | ARMv6K, ARM and Thumb | `docs/spikes/S7-native-aarch32.md` |
-| Byte order | little-endian | `PLAN.md` §2 |
+| Instruction set | ARMv6K, ARM and Thumb | [Native execution](04-native-execution.md) |
+| Byte order | little-endian | [Native execution](04-native-execution.md) |
 | Main memory (FCRAM) | 2x 64 MB on the original 3DS | `Hardware - 3dbrew` |
 
 ### Application core and system core
@@ -423,22 +424,17 @@ place.
 
 ## Sources
 
-- `docs/reference/Hardware - 3dbrew.html`: ARM11 cores, clock 268 111 856 Hz, VFPv2, VRAM 6 MB, screen sizes, DSP clock and 32728 Hz
-- `docs/reference/Memory layout - 3dbrew.html`: the user regions, the load address `0x00100000`, the stack at `0x10000000`
-- `docs/reference/Thread Local Storage - 3dbrew.html`: the thread-local block layout, the request buffer at `+0x80`
-- `docs/reference/Multi-threading - 3dbrew.html`: scheduler rule, priorities, `processorid`, arbiter types, core use
-- `docs/reference/SVC - 3dbrew.html`: kernel call names, handle aliases, `GetSystemTick`
-- `docs/reference/IPC - 3dbrew.html`, `Services - 3dbrew.html`: ports, `srv:`, `GetServiceHandle`, header word bits
-- `docs/reference/GSP Shared Memory - 3dbrew.html`: interrupt queue, GX command queue, GX commands
-- `docs/reference/3DS GPU - gbatek.html`: PICA200 memory map, combiner stages, shader units
-- `docs/reference/DSP Services - 3dbrew.html`: `dsp::DSP` commands
-- `docs/reference/Configuration Memory - 3dbrew.html`: `DATETIME_0` in the shared page
+- 3dbrew [Hardware](https://www.3dbrew.org/wiki/Hardware): ARM11 cores, clock 268 111 856 Hz, VFPv2, VRAM 6 MB, screen sizes, DSP clock and 32728 Hz
+- 3dbrew [Memory layout](https://www.3dbrew.org/wiki/Memory_layout): the user regions, the load address `0x00100000`, the stack at `0x10000000`
+- 3dbrew [Thread Local Storage](https://www.3dbrew.org/wiki/Thread_Local_Storage): the thread-local block layout, the request buffer at `+0x80`
+- 3dbrew [Multi-threading](https://www.3dbrew.org/wiki/Multi-threading): scheduler rule, priorities, `processorid`, arbiter types, core use
+- 3dbrew [SVC](https://www.3dbrew.org/wiki/SVC): kernel call names, handle aliases, `GetSystemTick`
+- 3dbrew [IPC](https://www.3dbrew.org/wiki/IPC), 3dbrew [Services](https://www.3dbrew.org/wiki/Services): ports, `srv:`, `GetServiceHandle`, header word bits
+- 3dbrew [GSP Shared Memory](https://www.3dbrew.org/wiki/GSP_Shared_Memory): interrupt queue, GX command queue, GX commands
+- GBATEK "3DS GPU" ([problemkaputt.de/gbatek.htm](https://problemkaputt.de/gbatek.htm)): PICA200 memory map, combiner stages, shader units
+- 3dbrew [DSP Services](https://www.3dbrew.org/wiki/DSP_Services): `dsp::DSP` commands
+- 3dbrew [Configuration Memory](https://www.3dbrew.org/wiki/Configuration_Memory): `DATETIME_0` in the shared page
 - `docs/guest-process.md` §2, §4, §5: the address space as the port maps it, `.text` size, site counts
 - `docs/hle-services.md` §1, §2: the 23 kernel calls with sites, the first eleven calls, the services and their requests
-- `PLAN.md` §2, §2.1, §4.3: CPU facts of the image, the `FPSCR` write, the LZrev answer, the services in order of first use
-- `ROADMAP.md` D23: the audio frame every 160/32728 s, 1 310 740 ticks
 - `runtime/hle/threads.cpp`: `kTicksPerSecond = 268111856`
 - `docs/rom-layout.md`: NCSD, NCCH, ExeFS, `.code`, RomFS tables, tree, file counts, `romfs-range`
-- `docs/retros/P0.5-compressed-payload-misread.md`: the compressed-payload lesson
-- `docs/spikes/S7-native-aarch32.md`: ARMv6K, short-vector mode absent on ARMv8
-- `docs/spikes/S12-p3-lookahead.md`: no geometry shader up to the title screen

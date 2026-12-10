@@ -181,7 +181,7 @@ So a 3DS kernel call must never reach the Linux kernel. The spike measured two w
 | A Linux system call from our own code, with the filter active | about 360 ns | (cost of the filter for our calls) |
 
 These are micro-measurements: three runs at 1.99 GHz and 31 °C. They are not rows of
-`docs/perf.md`.
+the measurement log.
 
 ### Process numbers
 
@@ -291,21 +291,12 @@ the z rate, pitch of the x rate, and roll of the y rate.
 | 64-bit-only user space, 64-bit-only GPU driver | Two processes and a boundary. The HLE lives with the game code. |
 | A 32-bit `svc` runs an arbitrary Linux system call | Every kernel call site is rewritten before the game starts, with a seccomp filter as the safety net. |
 | ARMv8 has no VFP short-vector mode | Correct only because the game never sets `FPSCR.LEN`. |
-| 2.9 GiB RAM with a 3 GB Android image | Each measured run logs the RSS of both processes in `docs/perf.md`. The ship gate is below 900 MiB. |
+| 2.9 GiB RAM with a 3 GB Android image | Each measured run logs the RSS of both processes in the measurement log. The ship gate is below 900 MiB. |
 | Two 640x480 panels, two displays | A `Presentation` on display 2 and the activity on display 0, in one EGL share group. The 320x240 bottom screen is scaled 2.0x. The 400x240 top screen does not fit 640x480 at one scale factor, so the full-panel lever widens the game's view. |
 | The firmware allows 32-bit programs, the exec from an app, and no app seccomp filter | The design rests on this firmware. A firmware update can break it. |
 
 ## Sources
 
 - `docs/device-rgds.md`: identity, compute, displays and their order, touch controllers, thermal zones, frequency tables, sensors, constraints
-- `PLAN.md` §2: the device tables: RAM, displays, 64-bit-only user space, `CONFIG_COMPAT`, deprecated-instruction switches, SELinux, seccomp, pid limit
-- `PLAN.md` §1, §4.5: why two processes, the APK library directory, `Presentation` and `Activity`
-- `ROADMAP.md` D5, D55: GLES instead of Vulkan; no throttle run per change
-- `ROADMAP.md` "State at a glance": P5 gate, 20-minute run, max 63.9 °C
-- `docs/learnings.md`: the rule that a look settles which panel is which
-- `docs/spikes/S7-native-aarch32.md`: kernel configuration, identical CPU results, `FPSCR.LEN`, the `svc` hazard, costs of the two catch methods and of barriers
-- `docs/spikes/S8-app-launch.md`: the unprivileged app starts the 32-bit program, `untrusted_app`, shared file, API level 34, pid limit, `Seccomp: 0`
-- `docs/spikes/S11-frame-handover.md`: about 65 µs one way with a futex, 0.1 % CPU
-- `docs/spikes/S13-display2-surface-touch.md`: EGL surface and touch on display 2, `screencap` numbering, the doze trap, insets on display 0
-- `docs/spikes/S20-selinux-enforcing.md`: the enforcing test, the single driver denial, what it did not cover, the firmware fingerprint
-- `docs/perf.md`: rows of 2026-11-26 (first screen order), 2026-12-08 (temperatures, battery current, clocks), 2026-12-09 (performance hint)
+- `tools/device-measure.sh`: how a measured device run finds the device and logs clocks, temperatures and memory
+- `app/jni/blit.h`: which screen goes to which panel

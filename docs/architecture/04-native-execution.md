@@ -326,8 +326,8 @@ The handler runs on its own 64 KiB signal stack, never on the game stack.
 
 | Path | Cost per call on the device | Source |
 | --- | --- | --- |
-| Rewritten site (branch to stub) | about 6 ns (5.84 ns) | spike S7, 2026-11-25 |
-| Safety net (`SIGSYS`) | about 6 µs (6055 ns) | spike S7, 2026-11-25 |
+| Rewritten site (branch to stub) | about 6 ns (5.84 ns) | spike, 2026-11-25 |
+| Safety net (`SIGSYS`) | about 6 µs (6055 ns) | spike, 2026-11-25 |
 
 The safety net is a thousand times slower. It is a net for correctness, not a path that the game
 should use. Each `slow path` line names a site that the patcher should rewrite.
@@ -524,10 +524,3 @@ with exit code 137 and no named line.
 - `runtime/hle/svc.cpp`: fault handler and its line, `hle_init()` system page fields
 - `runtime/hle/ipc.h`: lever bits 4 and 8
 - `tools/run-guest.sh`: pid namespace, time limit, no core files
-- `docs/spikes/S7-native-aarch32.md`: CPU result comparison, call costs, barrier cost, `FPSCR` facts
-- `docs/spikes/S22-frame-divider.md`: the divider constant and case A
-- `docs/spikes/S23-full-panel-top.md`: the full-panel camera change
-- `PLAN.md` §2, §4.2: device conditions for native execution, guest process design
-- `ROADMAP.md` D8: native execution instead of a recompiler
-- `ROADMAP.md` D46: full panel as the app default
-- `ROADMAP.md` D48: poll yield

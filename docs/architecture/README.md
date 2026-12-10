@@ -30,5 +30,8 @@ Each chapter ends with a list of its sources in this repository. The terms have 
   that version.
 - This repository contains no game data. Numbers such as addresses, offsets and counts come from
   measurements on the user's own copy. The chapters show no bytes of the game.
-- A measured number carries its date and a pointer to the measurement log `docs/perf.md` or to a
-  spike in `docs/spikes/`.
+- A measured number carries its date. The measurement log, the spikes, the decision record and
+  the oracle notes stay in the project's private working repository. The chapters name them by
+  kind and date, for example "measurement log, 2026-12-05", and do not link them.
+- The "Sources" list at the end of each chapter names only files of this repository and public
+  web pages.

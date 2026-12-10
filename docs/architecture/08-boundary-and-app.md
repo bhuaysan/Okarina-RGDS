@@ -484,7 +484,7 @@ Measured on the RG DS:
 
 | Step | Time | Source |
 | --- | --- | --- |
-| import in the shell APK (check, copy while hashing, `code.elf`) | 11.07-11.22 s | `docs/perf.md`, 2026-12-05 |
+| import in the shell APK (check, copy while hashing, `code.elf`) | 11.07-11.22 s | measurement log, 2026-12-05 |
 | builder APK: build of the 474 MB game APK | 12.5-13.7 s, of which the dump read 7-8 s and the v2 signature 1.1 s | a spike, 2026-12-08 |
 | builder APK: first install, with one Install tap | 13.4 s | `docs/builder.md`, 2026-12-09 |
 
@@ -552,21 +552,10 @@ frame where the player saw a stutter.
 
 ## Sources
 
-- `PLAN.md` §4.5, §4.6, §5: the app's parts, the boundary regions, the panel layout and input map
 - `runtime/shared/boundary.h`: layout version 10, offsets, futex words, lock, input, events, savestate words
 - `app/jni/app.cpp`, `app/build.sh`: `posix_spawn`, `libguest.so`, `boundary.bin`
 - `app/jni/input.h`, `app/jni/input.cpp`, `app/jni/motion.cpp`: dead zone, circle pad, touch mapping, sensor thread
-- `app/src/dev/oot3dnative/app/Main.java`: the `FAIL no presentation display` line
+- `app/src/dev/okarina/app/Main.java`: the `FAIL no presentation display` line
 - `docs/savestate.md`: state format, save point, refusal rule, load by restart, chords, shared storage
 - `docs/builder.md`: PC builder, import, builder APK, settings override, saves in shared storage
 - `docs/guest-process.md` §11, `tools/recording.sh`: recordings and `REPLAY: SAME`
-- `docs/spikes/S7-native-aarch32.md`: 6 ns to enter a handler
-- `docs/spikes/S8-app-launch.md`: 32-bit child from an unprivileged app, `lib*.so`, API level 34
-- `docs/spikes/S11-frame-handover.md`: futex latency, polling cost, private futex fails
-- `docs/spikes/S13-display2-surface-touch.md`: EGL surface on display 2
-- `docs/spikes/S20-selinux-enforcing.md`: the app and guest under SELinux enforcing
-- `docs/spikes/S21-state-resume.md`: parked threads resume in a new process
-- `docs/spikes/S26-gyro-reader.md`: how the game reads the gyroscope ring
-- `docs/spikes/S27-device-import.md`, `docs/spikes/S36-builder-apk-on-device.md`: import and builder APK on the device
-- `docs/perf.md`: import times (2026-12-05)
-- `ROADMAP.md` D7, D8, D17, D24, D42, D43, D50, D51, D58, items 155 and 160, state table rows "Savestates" and "Owner-play recording"

@@ -63,8 +63,9 @@ command list we wrote. `tools/guard-repo.sh` checks the history: no ROM, contain
 
 ## Saved references
 
-A fact that the code relies on is saved first, then cited. The pages live in `docs/reference/`
-(212 files on 2026-12-09): 3dbrew pages, Linux man pages, Android NDK pages, the APK signature
+A fact that the code relies on is saved first, then cited. The saved pages stay in the private
+working repository (212 files on 2026-12-09); `docs/reference/SOURCES.md` lists the public
+address of each: 3dbrew pages, Linux man pages, Android NDK pages, the APK signature
 specification and others. We save them with WebFetch or `tools/fetch-reference.py`.
 
 A comment at the code names the page:
@@ -134,15 +135,15 @@ something differs but not the formula. So there is a second team of one:
 | --- | --- | --- |
 | reads Azahar's source, logs, debug windows | yes | never |
 | may build its own instrumented Azahar | yes, in its own tree, never in git | no |
-| writes | only behaviour notes in `docs/oracle/` | code, tests, docs |
+| writes | only behaviour notes | code, tests, docs |
 | reads the notes | yes | yes |
 
-A note in `docs/oracle/` says what the hardware does, in our own words: formulas, value ranges,
+A behaviour note says what the hardware does, in our own words: formulas, value ranges,
 bit layouts, orders of operations, edge cases. It marks each fact `observed`, `read` (it is
 what Azahar does, and Azahar may be wrong) or `page`. It contains no code, no pseudo-code that
 follows Azahar's structure, and no Azahar names, files or line numbers.
 
-Code that rests on a note cites it:
+The notes stay in the private working repository. Code that rests on a note cites it:
 
 ```
 // ORACLE-NOTE: docs/oracle/fragment-lighting.md §4
@@ -289,7 +290,7 @@ An assumption in code is a comment in one fixed form:
 The "flips if" part names the evidence that would make it false. A reader can then check the
 condition instead of trusting the claim.
 
-The old ledger `docs/assumptions.md` takes no new rows. A row that turned out false is marked
+The old assumptions ledger takes no new rows. A row that turned out false is marked
 `invalidated` and kept, because a disproved belief is the most useful kind of record. Examples:
 
 | Belief | What disproved it |
@@ -318,11 +319,11 @@ Some spikes that changed the project:
 | Which GL use removes the driver's floor per draw? | keep: linked programs |
 | Does a performance hint let the device lower its clocks? | kill: the clocks never moved |
 
-The README in `docs/spikes/` lists all of them.
+The private working repository keeps all of them.
 
 ## Rules we learned
 
-`docs/learnings.md` holds at most ten rules, and `tests/run.sh` enforces the limit. A new rule
+Our list of learned rules holds at most ten, and `tests/run.sh` enforces the limit. A new rule
 means deleting or merging an old one. Each rule came from a phase that went wrong somewhere.
 In plain words:
 
@@ -361,17 +362,9 @@ unchanged.
 
 ## Sources
 
-- `AGENTS.md` §1, §3, §4: the clean room, game data rules, the work sources, verification rules
-- `ROADMAP.md` D13, D15, D16: host first from recordings, Mesa as a host dependency, the renderer's STOP
-- `ROADMAP.md` D14, D18, D20: reference images, device first, Azahar as picture reference
-- `ROADMAP.md` D29, D53, D54: Azahar as a black box, public pages, the two-team rule
-- `ROADMAP.md` D59, item 159: the player build's skipped draw, the history check of 2026-12-09
-- `docs/oracle/README.md`: what a behaviour note may and may not hold
-- `docs/spikes/README.md`: spike rules and the list of spikes; the table's rows are S7, S8, S10, S11, S22, S33, S37
-- `docs/learnings.md`: the ten rules
-- `docs/retros/P0-tooling.md` to `docs/retros/P5-30fps-locked.md`: the reasons behind the rules
-- `docs/assumptions.md`: the invalidated rows A2, A21, A67, A82, A103
 - `docs/guest-process.md` §9: what `qemu-arm` cannot test
-- `PLAN.md` §8.3: the test layers
+- `tools/run-guest.sh`, `tools/route-compare.sh`, `tools/scene-sweep.py`, `tools/material-sweep.py`: the work sources
+- `tests/rom/checks/`: facts that the real program shows, as checks
+- `docs/reference/SOURCES.md`: the public addresses of the saved documentation pages
 - `tests/run.sh`, `tools/preflight.sh`: the gate's two stages and verdict lines
 - `runtime/shared/boundary.h`, `runtime/pica/lighting.cpp`: examples of a saved-page citation and an `ORACLE-NOTE`

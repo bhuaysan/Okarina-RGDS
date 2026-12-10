@@ -61,7 +61,7 @@ maintainer set that single picture aside for the gate pack.
 
 ## The result
 
-Measured on the RG DS (`docs/perf.md`):
+Measured on the RG DS (measurement log):
 
 | Date | Setting | Result |
 | --- | --- | --- |
@@ -153,7 +153,7 @@ About 60 % of those draws repeat the draw before them in everything but three ve
    app.
 2. **Discard the first run after an install.** The driver's shader cache and the program
    cache are cold on it. That run is never counted.
-3. **One row per measurement.** Every claim about speed has a row in `docs/perf.md`, with the
+3. **One row per measurement.** Every claim about speed has a row in the measurement log, with the
    date, the commit, the setting and the ranges over the runs.
 4. **Base load before tails.** While a side is busy for more than half a picture's 33.3 ms,
    `perf: LOAD` is the work, not `perf: SLOW`. A side's ordinary second can look like a "slow
@@ -303,16 +303,7 @@ we use a wall charger and adb over WLAN.
 
 ## Sources
 
-- `ROADMAP.md` D31, D33, D34-D41: the definition of "30 fps locked", transition seconds, sound limit
-- `ROADMAP.md` D37, D38, D39, D45, D55, D56, D57: measurement rules, picture equality, 2x goal, throttle run, replay confirmation, depth ties
-- `PLAN.md` §6: where the time goes, the target, device tuning
-- `docs/perf.md`: every number with a date: gate rows 2026-12-02, 2x rows 2026-12-03/04, guest profile 2026-12-01, Ganondorf rows 2026-12-06 to 2026-12-08, shader rows 2026-12-06, hint row 2026-12-09
-- `docs/retros/P5-30fps-locked.md`: what cost the time, the re-count, the window rule
-- `docs/learnings.md`: split failures first, one window
 - `docs/device-rgds.md`: governor, frequencies, thermal trip points
-- `docs/roadmap-archive.md`: the ETC1 rounds
-- `docs/spikes/S19-native-resolution.md`: GPU busy at 1x and panel size
-- `docs/spikes/S22-frame-divider.md`: the game's divider, why not 60 fps
-- `docs/spikes/S29-shader-list.md`: link times, the program list
-- `docs/spikes/S30-mali-fragment-state.md` to `S35-mali-driver-cache-pressure.md`: the draw-call floor
-- `docs/spikes/S37-performance-hint.md`: the hint, killed
+- `tools/device-measure.sh`: the measured device run
+- `tools/perf-attribute.py`: the `perf: LOAD`, `perf: SLOW` and `perf: END` lines, silence and underrun counts
+- `runtime/pica/replay/pipeline.h`, `runtime/pica/replay/shaderlist.h`: repeats, held draws, the program list linked before play

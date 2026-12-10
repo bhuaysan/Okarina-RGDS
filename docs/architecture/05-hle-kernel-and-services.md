@@ -206,7 +206,7 @@ accept the difference: the port has exactly one game core.
 The guest lock is a direct hand-over. Each game thread waits on its own condition variable, and a
 hand-over signals only the new owner. The Linux scheduler never chooses. In an earlier version all
 threads waited on one shared condition variable and every hand-over woke all of them. That cost
-about a third of the CPU time of the guest process (`docs/perf.md`).
+about a third of the CPU time of the guest process (measurement log).
 
 A thread that gives the lock away inside a kernel call keeps its continuation as data, not on its
 stack. Its `GuestCpu` holds the registers that the game will get back. The thread that ends the
@@ -507,14 +507,3 @@ program must never execute a `svc` that the patcher did not rewrite.
 - `runtime/guest/loader.cpp`: `guest_range_ok`, `guest_range_writable`, `guest_range_add`
 - `runtime/hle/threads.cpp`: thread model, guest lock, continuations, virtual clock, grids, idle order
 - `runtime/hle/ipc_*.cpp`: header comments and status lines of each service
-- `PLAN.md` §4.3: thread model and service design
-- `docs/retros/P2-boot-to-main-loop.md`: lessons on real time in the clock and the lookahead run
-- `docs/learnings.md`: host inputs follow guest progress; stop, never guess
-- `ROADMAP.md` D9: VBlank and audio frame raised only at an idle
-- `ROADMAP.md` D11: save data as host files
-- `ROADMAP.md` D23: audio frame on its own grid of the virtual clock
-- `ROADMAP.md` D24: real time paced by the audio ring
-- `ROADMAP.md` D28: status line at the handler
-- `ROADMAP.md` D30: timed waits on the virtual clock
-- `ROADMAP.md` D33: no VBlank grid point skipped
-- `ROADMAP.md` D48: poll yield and parked pollers

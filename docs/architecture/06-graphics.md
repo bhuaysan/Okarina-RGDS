@@ -138,7 +138,7 @@ that the game wrote since their last compare:
 
 The records are the same bytes as a full compare would give. On the device this tracking is a
 large part of the guest process's own cost. A profile from 2026-12-01 put the write faults and
-their handler at 23-25 % of the guest process's CPU time in one scene (`docs/perf.md`).
+their handler at 23-25 % of the guest process's CPU time in one scene (measurement log).
 
 We checked the result once over frames 0-1000 of the game. A separate decoder listed every
 texture, index list and vertex array that each draw reads: 187,234 ranges over 2505 command
@@ -282,8 +282,8 @@ attenuation. The other lookup tables, Fresnel, shadows, tangent maps and two-sid
 too.
 
 Fragment lighting has no saved public description of its arithmetic. Here the oracle team wrote
-a behaviour note in its own words (`docs/oracle/fragment-lighting.md`). The renderer's code cites
-that note. [Method](10-method.md) explains the two teams.
+a behaviour note in its own words. The renderer's code cites that note. The notes stay in the
+private working repository. [Method](10-method.md) explains the two teams.
 
 ### Fog, alpha test, depth, blend
 
@@ -325,7 +325,7 @@ GLES can sample ETC1 directly, so we tried to keep it compressed:
    merged.
 
 What remains is a faster CPU decoder: it decodes each ETC1 block's eight colours once, straight
-into the image. That made the ETC1 decode 4.3 times faster (`docs/perf.md`, 2026-12-01).
+into the image. That made the ETC1 decode 4.3 times faster (measurement log, 2026-12-01).
 
 ### Framebuffers as a cache of VRAM
 
@@ -542,15 +542,12 @@ million. The maintainer played the fight on the RG DS on 2026-12-08 and found it
 per draw is still the main lever that remains (see [Performance](09-performance.md)).
 
 The GPU itself is not the limit. At 2x it is well under half busy. In one measurement it was
-about 30 % busy at the panels' size with display composition (`docs/spikes/S19-native-resolution.md`).
+about 30 % busy at the panels' size with display composition (spike, 2026-12-02).
 
 ## Sources
 
-- `PLAN.md` §4.4, §5, §6.1: parts of the renderer, as built and as first planned; screen table
 - `docs/pica-capture.md`: frame record format, write tracking, completeness check, sizes
 - `docs/hle-services.md`: the game's `gsp::Gpu` requests and GX commands
-- `docs/oracle/fragment-lighting.md` (oracle note): quaternion normal, primary and secondary colour, geometric factor
-- `docs/oracle/combiner-sources-disabled.md` (oracle note): sources with lighting or a unit off
 - `runtime/hle/ipc_gsp.cpp`: GSP shared memory layout, GX queue, MemoryFill status
 - `runtime/hle/capture.cpp`: recorder and boundary publish
 - `runtime/pica/pica.h`, `pica.cpp`: command header, register file, STOP lines, Renderer interface
@@ -570,8 +567,3 @@ about 30 % busy at the panels' size with display composition (`docs/spikes/S19-n
 - `app/jni/blit.h`: panel placement, box filter, nearest upscale
 - `app/jni/app.cpp`: player's mode note and log
 - `runtime/hle/ipc.h`: guest levers (panel)
-- `docs/retros/P3-title-on-device.md`: host-first lessons
-- `docs/perf.md`: ETC1 rows of 2026-12-01, guest profile of 2026-12-01
-- `docs/roadmap-archive.md`: ETC1 paths tried
-- `ROADMAP.md`: D5, D8, D13, D15, D16, D38, D45, D46, D47, D57, D59; the Ganondorf row of "State at a glance"
-- `docs/spikes/`: S12, S14, S19, S23, S24, S25, S29, S30, S31, S32, S33, S34, S35
