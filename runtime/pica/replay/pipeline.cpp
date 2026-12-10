@@ -2,6 +2,7 @@
 #include "pipeline.h"
 
 #include <GLES3/gl32.h>
+#include "glcompat.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -807,8 +808,8 @@ bool Pipeline::draw(const pica::Gpu& gpu, const pica::Draw& d, uint32_t* stop) {
     *stop = programs_.get(c, v, shader, units_text, &counter, f.alpha_func, pica::kCountTagged,
                           &shaders_, linked);
     if (*stop != pica::kNumRegs) return false;
-    glCopyImageSubData(u.tag, GL_TEXTURE_2D, 0, 0, 0, 0, u.copy, GL_TEXTURE_2D, 0, 0, 0, 0,
-                       GLsizei(u.gw), GLsizei(u.gh), 1);
+    glcompat::copy_image_sub_data(u.tag, GL_TEXTURE_2D, 0, 0, 0, 0, u.copy, GL_TEXTURE_2D, 0, 0, 0,
+                                  0, GLsizei(u.gw), GLsizei(u.gh), 1);
     uniforms(counter);
     glActiveTexture(GL_TEXTURE3);
     glBindTexture(GL_TEXTURE_2D, u.copy);

@@ -24,6 +24,24 @@ for src in tests/pica/t_*.cpp tests/pica/g_*.cpp; do
 done
 [ "$npica" -gt 0 ] || { echo "FAIL: no pica test ran (tests/pica/t_*.cpp)"; fail=1; }
 
+# Round 285 (ROADMAP D63): every test with a GL context again on an OpenGL ES 3.1 context
+# (OKARINA_GL_ES31=1, runtime/pica/replay/glcompat.h), where glCopyImageSubData, glEnablei,
+# glDisablei and glColorMaski are the extensions' (GL_EXT_copy_image, GL_EXT_draw_buffers_indexed).
+nes31=0
+for src in tests/pica/g_*.cpp; do
+  [ -e "$src" ] || continue
+  tname=$(basename "$src" .cpp); short=${tname#?_}; nes31=$((nes31 + 1))
+  set +e
+  out=$(OKARINA_GL_ES31=1 LIBGL_ALWAYS_SOFTWARE=1 "$BUILD/pica/$tname" 2>&1); prc=$?
+  set -e
+  if [ "$prc" -eq 0 ] && [ "$(printf '%s\n' "$out" | tail -n 1)" = "PASS $short" ] &&
+     ! printf '%s\n' "$out" | grep -q 'FAIL'; then
+    echo "ok:   pica test $short on OpenGL ES 3.1"
+  else
+    echo "FAIL: pica test $short on OpenGL ES 3.1 (exit $prc):"; printf '%s\n' "$out" | tail -5 | sed 's/^/      /'; fail=1
+  fi
+done
+
 # pica-replay's image path (card 060-a, ROADMAP D14, D15): the headless GLES context clears a 4x4
 # image, its top row in a second colour, on Mesa's software renderer llvmpipe, and the PNG equals
 # the committed synthetic golden at tolerance 0 (an exact 8-bit clear colour reads back exactly,
@@ -532,6 +550,28 @@ for rec in rec-fragment rec-equation rec-mask rec-textured rec-orient rec-triang
   if [ -z "$d0" ] || [ "$d0" != "$d1" ]; then echo "FAIL: pica-replay digests of $rec differ between the slots and PICA_REPLAY_SINGLE=1"; same=0; fail=1; fi
 done
 [ "$same" -eq 1 ] && echo "ok:   pica-replay's digests are equal on the slots and the single held draw (6 synthetic recordings)"
+# Round 285 (D63): the four 3.2 calls are made only through glcompat (the extension's on 3.1).
+# pipeline.cpp's glCopyImageSubData is in a path no draw reaches any more (nothing sets
+# Combiner::unknown_alpha since round 238), so no test could tell its revert; this does.
+direct=$(grep -nE '\bgl(CopyImageSubData|Enablei|Disablei|ColorMaski|IsEnabledi)\b' runtime/pica/replay/*.cpp |
+         grep -v '^runtime/pica/replay/glcompat.cpp:' || true)
+if [ -z "$direct" ] && grep -q 'glcompat::copy_image_sub_data' runtime/pica/replay/pipeline.cpp; then
+  echo "ok:   runtime/pica/replay makes glCopyImageSubData, glEnablei, glDisablei and glColorMaski only through glcompat"
+else
+  echo "FAIL: a 3.2 call outside glcompat (OpenGL ES 3.1 has the extensions' only):"; echo "$direct" | sed 's/^/      /'; fail=1
+fi
+# Round 285 (D63): an OpenGL ES 3.1 context (OKARINA_GL_ES31=1) draws the same pictures as 3.2:
+# the digests of each frame are equal, on the deferral and on the direct path (listed calls and
+# GL's at once), on the synthetic recordings.
+same=1
+for rec in rec-fragment rec-equation rec-mask rec-textured rec-orient rec-triangle rec-texcopy-alpha; do
+  for lever in 0 1; do
+    d0=$(PICA_REPLAY_DIRECT=$lever LIBGL_ALWAYS_SOFTWARE=1 "$PR" digest "$FIX/$rec" 2>&1 | grep '^frame ')
+    d1=$(OKARINA_GL_ES31=1 PICA_REPLAY_DIRECT=$lever LIBGL_ALWAYS_SOFTWARE=1 "$PR" digest "$FIX/$rec" 2>&1 | grep '^frame ')
+    if [ -z "$d0" ] || [ "$d0" != "$d1" ]; then echo "FAIL: pica-replay digests of $rec differ between ES 3.2 and OKARINA_GL_ES31=1 (PICA_REPLAY_DIRECT=$lever)"; same=0; fail=1; fi
+  done
+done
+[ "$same" -eq 1 ] && echo "ok:   pica-replay's digests are equal on OpenGL ES 3.2 and 3.1 (7 synthetic recordings, deferral and direct)"
 if python3 tests/capture-check.py "$FIX/rec-end" | grep -qx 'CAPTURE CHECK: PASS 4 frames, 19 records'; then
   echo "ok:   the synthetic recording passes the capture's first reader"
 else

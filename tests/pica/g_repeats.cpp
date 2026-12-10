@@ -22,6 +22,7 @@
 //   before the hold must not clear it for the checks after;
 // - under the deferral (the default; kLeverDirect set is the direct path): the ring case on both, and a GL error of a listed call fails
 //   draw_held() and the next draw.
+#include <EGL/egl.h>
 #include <GLES3/gl32.h>
 #include <dlfcn.h>
 #include <initializer_list>
@@ -51,6 +52,17 @@ extern "C" GL_APICALL void GL_APIENTRY glColorMaski(GLuint index, GLboolean r, G
     g_fail_colour_mask = false;
     glEnable(0x7FFF);  // GL_INVALID_ENUM
   }
+}
+
+// On an OpenGL ES 3.1 context (OKARINA_GL_ES31=1) the renderer's glColorMaski is the extension's,
+// reached through eglGetProcAddress (runtime/pica/replay/glcompat.cpp): the same hook there.
+extern "C" __eglMustCastToProperFunctionPointerType eglGetProcAddress(const char* name) {
+  static __eglMustCastToProperFunctionPointerType (*real)(const char*);
+  if (real == nullptr)
+    real = reinterpret_cast<decltype(real)>(dlsym(RTLD_NEXT, "eglGetProcAddress"));
+  if (strcmp(name, "glColorMaskiEXT") == 0 || strcmp(name, "glColorMaskiOES") == 0)
+    return reinterpret_cast<__eglMustCastToProperFunctionPointerType>(&glColorMaski);
+  return real(name);
 }
 
 namespace {
