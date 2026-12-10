@@ -912,4 +912,12 @@ else
   echo "FAIL: tests/tools/site-render-check.py:"; sed 's/^/      /' "$FIX/site-render.txt" | tail -n 12; fail=1
 fi
 
+# tools/site-release-json.py (the Pages workflow): the newest published release's APK gives the
+# page's file, size and hash; a missing or ambiguous fact stops with nothing written.
+if python3 tests/tools/site-release-json-check.py "$FIX/site-release-json" >"$FIX/site-release-json.txt" 2>&1; then
+  cat "$FIX/site-release-json.txt"
+else
+  echo "FAIL: tests/tools/site-release-json-check.py:"; sed 's/^/      /' "$FIX/site-release-json.txt" | tail -n 12; fail=1
+fi
+
 area_done tools

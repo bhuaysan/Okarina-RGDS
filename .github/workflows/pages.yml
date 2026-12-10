@@ -1,0 +1,54 @@
+name: pages
+
+# The download page (site/) on GitHub Pages, filled with the facts of the newest published
+# release: tools/site-release-json.py reads the releases and hashes the builder APK,
+# tools/site-render.py writes the page. A missing fact stops the job, so nothing is published
+# rather than a page with sample values. Runs on every published release, and by hand.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Release facts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p build/pages/apk
+          gh api "repos/$REPO/releases" > build/pages/releases.json
+          tag=$(python3 -c 'import json,sys; print(next(r["tag_name"] for r in json.load(open(sys.argv[1])) if not r.get("draft")))' build/pages/releases.json)
+          gh release download "$tag" --repo "$REPO" --pattern '*.apk' --dir build/pages/apk
+          python3 tools/site-release-json.py --repo "$REPO" --releases build/pages/releases.json \
+            --apk build/pages/apk/*.apk --out build/pages/release.json
+      - name: Render
+        run: python3 tools/site-render.py --release build/pages/release.json --out build/pages/site
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/pages/site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
