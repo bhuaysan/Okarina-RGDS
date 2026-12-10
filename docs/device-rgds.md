@@ -39,7 +39,7 @@ mDisplayId=2  "HDMI Screen"      640x480  EXTERNAL  density 213  touch EXTERNAL
 Which panel is which (the owner's look, 2026-11-26, ledger A168; A103 invalidated):
 display 0 is the **lower** panel and display 2 the **upper** one. So the 3DS top
 screen is a `Presentation` on `displayId=2` and the bottom screen is the activity's
-own window on display 0 (`app/src/dev/oot3dnative/app/Main.java`,
+own window on display 0 (`app/src/dev/okarina/app/Main.java`,
 `TOP_ON_PRESENTATION`). `dumpsys input` maps `gt9xx-0` to display 0 and `gt9xx-1` to
 display 2; a finger on the lower panel reaches the activity on display 0 and the guest (H5, owner
 2026-11-27; A181).
@@ -57,7 +57,7 @@ What the app does:
 ## adb recipes
 
 ```bash
-export PATH="$PATH:/home/ben/Tools/android-sdk/platform-tools"
+export PATH="$PATH:$HOME/Tools/android-sdk/platform-tools"
 
 adb devices -l
 adb shell dumpsys display | grep -E "DisplayDeviceInfo|mDisplayId"
@@ -116,6 +116,10 @@ adb shell "tail -n 13 $D/run.txt"
 Since round 055 the game runs its main loop without end; `--frames 60` ends it with
 `guest: END after 60 frames` and exit 4 (`docs/guest-process.md` section 3). Never run the
 real program on the device without `--frames`: no time limit stops it there.
+
+The range above is the USA dump's. For the EUR or JPN `.3ds` take it from
+`sh tools/rom-range.sh "<host .3ds>"` (`tools/device-measure.sh` takes it as
+`ROMFS_RANGE=<offset>:<size>`), and the image from that region's `romtool import`.
 
 The host equivalent is
 `sh tools/run-guest.sh build/import/code.elf 30 build/guest/guest --romfs "<host .cci>:0x2fd800:0x1c00c3f0" --frames 60`.

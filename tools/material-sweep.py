@@ -103,6 +103,7 @@ not in this sweep.
 """
 import collections
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -397,13 +398,23 @@ def env_paths():
     build = os.environ.get("BUILD", os.path.join(ROOT, "build"))
     name = "Legend of Zelda, The - Ocarina of Time 3D (USA) (En,Fr,Es) (Rev 1).cci"
     rom = os.environ.get("ROM", os.path.join(ROOT, name) + ":0x2fd800:0x1c00c3f0")
-    if not os.path.isfile(rom.rsplit(":", 2)[0]):
+    have_range = re.search(r":[0-9][0-9a-fA-FxX]*:[0-9][0-9a-fA-FxX]*$", rom) is not None
+    path = rom.rsplit(":", 2)[0] if have_range else rom
+    if not os.path.isfile(path):
         common = subprocess.run(["git", "-C", ROOT, "rev-parse", "--path-format=absolute",
                                  "--git-common-dir"], capture_output=True, text=True).stdout.strip()
         main = os.path.dirname(common) if common else ROOT
-        rom = os.path.join(main, name) + ":0x2fd800:0x1c00c3f0"
-    if not os.path.isfile(rom.rsplit(":", 2)[0]):
-        die("no ROM at " + rom.rsplit(":", 2)[0] + " (set ROM=<file>:<offset>:<size>)")
+        path = os.path.join(main, os.path.basename(path))
+        rom = path + (rom[len(rom.rsplit(":", 2)[0]):] if have_range else "")
+    if not os.path.isfile(path):
+        die("no ROM at " + path + " (set ROM=<file>[:<offset>:<size>])")
+    if not have_range:   # the range of a plain file: romtool romfs-range, as tools/rom-range.sh
+        r = subprocess.run(["sh", os.path.join(ROOT, "tools/rom-range.sh"), rom],
+                           capture_output=True, text=True,
+                           env=dict(os.environ, ROMTOOL=os.path.join(build, "romtool")))
+        if r.returncode != 0:
+            die(r.stderr.strip())
+        rom = r.stdout.strip()
     return build, rom
 
 

@@ -2,6 +2,7 @@
 #include "calls.h"
 
 #include <GLES3/gl32.h>
+#include "glcompat.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -65,12 +66,12 @@ void Log::disable(uint32_t cap) {
   p[1] = cap;
 }
 void Log::enablei(uint32_t cap, uint32_t index) {
-  if (!on_) return glEnablei(cap, index);
+  if (!on_) return glcompat::enablei(cap, index);
   LIST(kEnablei, 3);
   p[1] = cap, p[2] = index;
 }
 void Log::disablei(uint32_t cap, uint32_t index) {
-  if (!on_) return glDisablei(cap, index);
+  if (!on_) return glcompat::disablei(cap, index);
   LIST(kDisablei, 3);
   p[1] = cap, p[2] = index;
 }
@@ -105,7 +106,7 @@ void Log::colour_mask(bool r, bool g, bool b, bool a) {
   p[1] = r, p[2] = g, p[3] = b, p[4] = a;
 }
 void Log::colour_maski(uint32_t index, bool r, bool g, bool b, bool a) {
-  if (!on_) return glColorMaski(index, r, g, b, a);
+  if (!on_) return glcompat::colour_maski(index, r, g, b, a);
   LIST(kColourMaski, 6);
   p[1] = index, p[2] = r, p[3] = g, p[4] = b, p[5] = a;
 }
@@ -249,8 +250,8 @@ uint32_t Log::run() {
     switch (p[0]) {
       case kEnable: glEnable(p[1]); p += 2; break;
       case kDisable: glDisable(p[1]); p += 2; break;
-      case kEnablei: glEnablei(p[1], p[2]); p += 3; break;
-      case kDisablei: glDisablei(p[1], p[2]); p += 3; break;
+      case kEnablei: glcompat::enablei(p[1], p[2]); p += 3; break;
+      case kDisablei: glcompat::disablei(p[1], p[2]); p += 3; break;
       case kViewport:
         glViewport(GLint(p[1]), GLint(p[2]), GLsizei(p[3]), GLsizei(p[4]));
         p += 5;
@@ -264,7 +265,7 @@ uint32_t Log::run() {
         p += 5;
         break;
       case kColourMaski:
-        glColorMaski(p[1], GLboolean(p[2]), GLboolean(p[3]), GLboolean(p[4]), GLboolean(p[5]));
+        glcompat::colour_maski(p[1], p[2] != 0, p[3] != 0, p[4] != 0, p[5] != 0);
         p += 6;
         break;
       case kBlendFunc: glBlendFuncSeparate(p[1], p[2], p[3], p[4]); p += 5; break;

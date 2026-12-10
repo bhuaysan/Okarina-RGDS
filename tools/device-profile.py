@@ -82,7 +82,8 @@ import sys
 STUB_BASE = 0x01000000  # runtime/guest/guest.h kStubBase (patch.cpp: static_assert == 0x01000000)
 STAT_EVENTS = ("emulation-faults", "context-switches", "page-faults")
 TOP = 15
-NDK_NM = "/home/ben/Tools/android-sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+NDK = os.environ.get("ANDROID_NDK") or os.path.expanduser("~/Tools/android-sdk/ndk/27.2.12479018")
+NDK_NM = NDK + "/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
 NDK_SYMBOLIZER = NDK_NM[:-len("llvm-nm")] + "llvm-symbolizer"
 FRAME_SEP, FIELD_SEP = "\x1e", "\x1f"
 FAULT_FUNCS = ("on_sigsegv(", "unguard(")  # capture.cpp: the write tracking's SIGSEGV handler
@@ -121,7 +122,7 @@ def syms(elf_path, out_path):
 
 def extract(data_path, out_path, addr=False, events=False):
     lib_dir = os.environ.get(
-        "DP_SIMPLEPERF_DIR", "/home/ben/Tools/android-sdk/ndk/27.2.12479018/simpleperf")
+        "DP_SIMPLEPERF_DIR", NDK + "/simpleperf")
     sys.path.insert(0, lib_dir)
     from simpleperf_report_lib import ReportLib  # noqa: E402 (the NDK's own module)
     lib = ReportLib()

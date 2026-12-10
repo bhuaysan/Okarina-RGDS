@@ -34,6 +34,10 @@ void fs_request(uint32_t* cmd);            // the file system fs:USER; ipc_fs.cp
 void gsp_request(uint32_t* cmd);           // the graphics service gsp::Gpu; ipc_gsp.cpp
 void dsp_request(uint32_t* cmd);           // the audio service dsp::DSP; ipc_dsp.cpp
 void cfg_request(uint32_t* cmd);           // the configuration service cfg:u; ipc_cfg.cpp
+// main.cpp, before the game starts: the title's region and language bytes for cfg:u
+// (runtime/guest/title.h). known false: the image has no row, and its region or language
+// request stops naming image_hash.
+void cfg_title_set(bool known, uint64_t image_hash, uint8_t region, uint8_t language);
 void hid_request(uint32_t* cmd);           // the input service hid:USER; ipc_hid.cpp
 void ndm_request(uint32_t* cmd);           // the network daemon manager ndm:u; ipc_ndm.cpp
 void y2r_request(uint32_t* cmd);           // the YUV-to-RGB converter y2r:u; ipc_y2r.cpp

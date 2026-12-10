@@ -5,7 +5,7 @@ number, a few seconds each, then replayed; the guest's and the renderer's STOP l
   python3 tools/scene-sweep.py entrances <code.elf>
   python3 tools/scene-sweep.py base <work> [--save <dir> --input <file> --frame <n>]
                                                   (default: the village run, ~3 minutes)
-  python3 tools/scene-sweep.py find-play <state-dir>
+  python3 tools/scene-sweep.py find-play <state-dir> [<code.elf>]
   python3 tools/scene-sweep.py patch <state-in> <state-out> <play> <entrance> [--age A --time T]
                                                   [--cutscene N]
   python3 tools/scene-sweep.py peek <state-dir> <address> [<length>]
@@ -120,6 +120,24 @@ and 0x00256C48 1 / 1 (wild addresses); 0x0044EBA8 2 / 2 (92/489 setup 5, 99/1368
 (99/343 setup 5); 0x0024AF54 0 / 1 (99/343 setup 4); 0x00379028 1 / 0; 0x004645A8 1 / 1 (67/800
 setup 7). Exit 137: 89/270 and 89/980 setup 6, both ages. Round 257 had 1120 runs an age and
 362 / 364 data aborts: the forced pairs are gone, every row left is at a group-first entrance.
+Round 275 (item 153 c): scene 89's setups 5 and 6 are game-own rows (GAME_OWN below): a row whose
+(scene, setup) and guest result match an entry reads `game-own (<the result>): <why>`; any other
+result of the pair stays as it is.
+Round 281 (item 153 d): a change of the entrance table's spawn byte inside a run of one scene starts
+a group too (group_starts, entrance_spawns): every pair that formed only because an exit list
+does not name the next group's first entrance read a spawn index past its setup's entrance list.
+Gone from `--cutscenes --every` (142 -> 110 runs an age, the 13 unreached pairs the same): 81/634,
+92/489, 99/1226, 99/1368, 89/980, 93/940, 67/800 and 67/1420, with them the spawn-command aborts
+(pc 0x00256C4C lr 0x00379060, 0x00256C34, 0x00256C48, 0x00379028), 0x0044EBA8, 0x004645A8 and
+the err:f of 99/1226; each of those (scene, setup) pairs still runs from the scene's first group.
+Scene 99 (from 343) setup 4 for a child and setups 5 and 8 for an adult are game-own rows (GAME_OWN:
+a cutscene of the other age).
+Measured (round 282, from the 100 % base, day, --every, each age in its own work dir): 110 runs an
+age, 13 pairs unreached, as computed. Adult: guest END 106, game-own 4 (89/270 setups 5 and 6,
+99/343 setups 5 and 8), pica END 105 and `pica: STOP LIGHT0_XY` 1 (107/1577 setup 7); child: guest
+END 107, game-own 3 (89/270 setups 5 and 6, 99/343 setup 4), the same LIGHT0_XY. No data abort,
+exit 137 or err:f is left that is not a game-own row: round 274's 19 data aborts, 2 exit 137 and
+the err:f are gone, END 120 / 121 became 106 / 107 of 110 runs.
 With --random SEED (0..999999999; item 149, step 2) each run is played, not idled: from 30 frames
 after the base frame (RANDOM_START) to its last, an input script made from (SEED, scene, entrance,
 setup) alone (random_script; the scene and setup the row names, before the run) holds the circle
@@ -192,6 +210,84 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 USAGE = __doc__.split("\n\n")[1]
+
+# ASSUMPTION: the USA Rev 1, EUR and JPN builds are one program whose data addresses are the same
+# and whose code moved in bands (docs/spikes/S38-regions.md; `tools/region-match.py <us.elf>
+# <other.elf> --facts` prints each US fact's place in the other image). BANDS holds, per region,
+# (first, last, delta): a US code address from the band's first to its last matched function start
+# (plus its word) lies delta bytes away in that region. An address in a gap between two bands is in
+# no band: the translation gives None, never a guess. The region is told by matching, not by a hash:
+# the one whose translated literal pools read as the tables' addresses (`detect_region`); flips if
+# a fourth build exists or a band edge between two matched seeds proves different.
+TEXT = (0x00100000, 0x004CA000)   # .text; a key or value in it is a code address, any other is not
+BANDS = {
+    "usa": [(0, 0xFFFFFFFF, 0)],
+    "eur": [(0, 0x00419E18, 0), (0x0041A148, 0x0043657C, 36), (0x00436808, 0x004A5150, 32),
+            (0x004A5B90, 0xFFFFFFFF, 0)],
+    "jpn": [(0, 0x002B6C00, 0), (0x002B7498, 0x00377D38, -1256), (0x00378240, 0x00419E18, 0),
+            (0x0041A148, 0x004A5150, -40), (0x004A5B90, 0xFFFFFFFF, 0)],
+}
+REGION = "usa"   # the region of the image in use (use_region sets it); find_play reads it
+
+
+def to_region(addr, region=None):
+    """The address in `region` of the US code address `addr`, or None in a band gap."""
+    for first, last, delta in BANDS[region or REGION]:
+        if first <= addr <= last + 3:
+            return addr + delta
+    return None
+
+
+def to_us(pc, region=None):
+    """The US code address of `pc`, a code address of `region`'s image, or None in a band gap."""
+    for first, last, delta in BANDS[region or REGION]:
+        if first + delta <= pc <= last + delta + 3:
+            return pc - delta
+    return None
+
+
+def region_pools(table, region):
+    """`table` (US address -> expected word) as `region`'s image holds it: a key or a value in
+    .text is a code address and moves; None when one is in a band gap."""
+    out = {}
+    for at, want in table.items():
+        k = to_region(at, region) if TEXT[0] <= at < TEXT[1] else at
+        v = to_region(want, region) if TEXT[0] <= want < TEXT[1] else want
+        if k is None or v is None:
+            return None
+        out[k] = v
+    return out
+
+
+def detect_region(elf, pools):
+    """The region whose translation of `pools` reads as expected in `elf` (cached on it), or None."""
+    if not hasattr(elf, "regions"):
+        elf.regions = {}
+    key = id(pools)
+    if key not in elf.regions:
+        found = None
+        for r in BANDS:
+            tr = region_pools(pools, r)
+            if tr is not None and all(elf.has(a, 4) and elf.u32(a) == w for a, w in tr.items()):
+                found = r
+                break
+        elf.regions[key] = found
+    return elf.regions[key]
+
+
+def use_region(elf, pools):
+    """Sets REGION from `elf` (its pools, as POOLS or SCENE_POOLS); an image that is none of the
+    three is refused, naming the first US pool that differs."""
+    global REGION
+    r = detect_region(elf, pools)
+    if r is None:
+        for pool, want in pools.items():
+            got = elf.u32(pool)
+            if got != want:
+                die("the word at 0x%08x is 0x%08x, not 0x%08x: another image" % (pool, got, want))
+        die("the image's literal pools match no known region (usa, eur, jpn): another image")
+    REGION = r
+    return r
 
 # ASSUMPTION: the addresses below are those of the USA Rev 1 code.elf (the literal pools at
 # 0x00448FA4, 0x00448FA8 and 0x00448F9C name the tables and SAVE, those of POOLS below the variant's
@@ -312,6 +408,9 @@ class Elf:
                 return self.data[off + va - base:off + va - base + n]
         die("0x%08x+%d is not in the image's file bytes" % (va, n))
 
+    def has(self, va, n):
+        return any(base <= va and va + n <= base + size for base, off, size in self.segs)
+
     def u32(self, va):
         return struct.unpack("<I", self.read(va, 4))[0]
 
@@ -320,12 +419,17 @@ def entrance_table(elf):
     """[(entrance, scene)] for every entrance (count from the table's end, SCENES - 8: the
     word pair there is no entry; ASSUMPTION: the entrances end where the next table's literal
     0x0054547C begins; flips if an entrance above 1584 is ever reached)."""
-    for pool, want in POOLS.items():
-        got = elf.u32(pool)
-        if got != want:
-            die("the literal at 0x%08x is 0x%08x, not 0x%08x: another image" % (pool, got, want))
+    use_region(elf, POOLS)
     n = (SCENES - 8 - ENTRANCES) // 4
     return [(i, struct.unpack("<b", elf.read(ENTRANCES + 4 * i, 1))[0]) for i in range(n)]
+
+
+def entrance_spawns(elf):
+    """[spawn byte] of every entrance of entrance_table, index = entrance: byte 1 of the
+    4-byte entry: 0x00449104 loads it from ENTRANCES[SAVE word 0 + the setup] and 0x0044910C
+    stores it to P + 0x5C02, which the spawn command 0x00256BD8 reads at 0x00256BEC (see
+    group_starts)."""
+    return [elf.read(ENTRANCES + 4 * e + 1, 1)[0] for e, _ in entrance_table(elf)]
 
 
 def loaded_scene(table, entrance, setup):
@@ -355,10 +459,7 @@ def scene_files(elf, mq):
     """{scene: RomFS path} of the scene table as the game holds it after 0x002EAFB4 (entries 0..13
     from DUNGEONS, or DUNGEONS_MQ when the save's MQ byte is set); a scene without a name is left
     out."""
-    for pool, want in SCENE_POOLS.items():
-        got = elf.u32(pool)
-        if got != want:
-            die("the word at 0x%08x is 0x%08x, not 0x%08x: another image" % (pool, got, want))
+    use_region(elf, SCENE_POOLS)
     out = {}
     for s in range((SCENES_END - SCENES) // SCENE_SIZE):
         at = SCENES + SCENE_SIZE * s
@@ -443,16 +544,27 @@ def scene_exits(d, count):
     return out
 
 
-def group_starts(table, exits):
+def group_starts(table, exits, spawns):
     """The entrances a group of setups starts at: every entrance that begins a run of one scene
-    in the table, and every entrance a scene's exit list names (`exits`: a set).
+    in the table, every entrance whose spawn byte (`spawns`, entrance_spawns) differs from the
+    one before it, and every entrance a scene's exit list names (`exits`: a set).
     ASSUMPTION: the game adds the setup (site 0x00448F28) to an entrance it was given as a
     destination, and a group runs from there to the next such entrance; flips if a play-through
     reaches an entrance + setup whose entrance neither starts a run nor is in an exit list (the
-    destinations the code itself names, cutscene scripts and warps, are not read here)."""
+    destinations the code itself names, cutscene scripts and warps, are not read here).
+    ASSUMPTION: one group's setups share the spawn byte, so a change of it inside a run of one
+    scene starts a group. The byte is the index the spawn command (0x00256BD8, its byte read at
+    0x00256BEC from P + 0x5C02) takes into the setup's entrance list (P + 0x5C18, set by command
+    6 at 0x003791B4; two bytes an entry, no length): every group-first entrance of the USA table
+    keeps one byte over setups 0-3, every cutscene pair formed without this rule whose e + setup
+    carries another byte indexes at or past the end of that setup's entrance list (the list read
+    up to the header's next offset), and those were the rows ending in the spawn-command aborts
+    (pc 0x00256C4C / 0x00256C34 / 0x00256C48 / 0x00379028), 0x0044EBA8, 0x004645A8 and err:f;
+    flips if a cutscene setup the game plays is named unreached by `run`, or a play-through
+    enters a scene where ENTRANCES[e + setup] holds another spawn byte than ENTRANCES[e]."""
     out = {e for e in exits if 0 <= e < len(table)}
     for e, s in table:
-        if e == 0 or table[e - 1][1] != s:
+        if e == 0 or table[e - 1][1] != s or spawns[e] != spawns[e - 1]:
             out.add(e)
     return out
 
@@ -564,6 +676,14 @@ def peek_blob(blob, addr, n):
     return blob[at:at + n]
 
 
+def play_words():
+    """The play state's P+4 and P+8 words in the image in use (US 0x0045238C, 0x0044E290)."""
+    a, b = to_region(0x0045238C), to_region(0x0044E290)
+    if a is None or b is None:
+        die("the play state's words are in a band gap of " + REGION)
+    return a, b
+
+
 def find_play(blob):
     """Play-state candidates: P with P+4 the play's main 0x0045238C (stored by the play's init
     0x00449420 into its r0 + 4 at 0x00449878; the main calls the scene-change step 0x002E2E60 at
@@ -575,7 +695,7 @@ def find_play(blob):
             continue
         start, = struct.unpack_from("<I", blob, off)
         body = blob[off + 4:off + n]
-        for m in re.finditer(re.escape(struct.pack("<II", 0x0045238C, 0x0044E290)), body):
+        for m in re.finditer(re.escape(struct.pack("<II", *play_words())), body):
             if m.start() % 4 == 0 and m.start() >= 4:
                 hits.append(start + m.start() - 4)
     return hits
@@ -855,21 +975,45 @@ def with_script(blob, text):
 
 
 # --- the runs -------------------------------------------------------------------------------
+ROM_RANGE = re.compile(r":[0-9][0-9a-fA-FxX]*:[0-9][0-9a-fA-FxX]*$")
+
+
+def with_range(rom, build):
+    """`rom` as <file>:<offset>:<size>: as given when it has the range, else the file's own, from
+    tools/rom-range.sh (`romtool romfs-range` of BUILD's romtool). A file that is not there is
+    left to the caller's own message."""
+    if ROM_RANGE.search(rom) or not os.path.isfile(rom):
+        return rom
+    r = subprocess.run(["sh", os.path.join(ROOT, "tools/rom-range.sh"), rom], capture_output=True,
+                       text=True, env=dict(os.environ, ROMTOOL=os.path.join(build, "romtool")))
+    if r.returncode != 0:
+        die(r.stderr.strip())
+    return r.stdout.strip()
+
+
+def image_path(build):
+    """The game's code.elf: IMAGE (another region's, item 145), else BUILD's import/code.elf."""
+    return os.environ.get("IMAGE") or os.path.join(build, "import/code.elf")
+
+
 def env_paths():
     build = os.environ.get("BUILD", os.path.join(ROOT, "build"))
     rom = os.environ.get("ROM", os.path.join(
         ROOT, "Legend of Zelda, The - Ocarina of Time 3D (USA) (En,Fr,Es) (Rev 1).cci")
         + ":0x2fd800:0x1c00c3f0")
-    if not os.path.isfile(rom.rsplit(":", 2)[0]):
+    spec = ROM_RANGE.sub("", rom)   # the file; the range is re-derived below when ROM had none
+    if not os.path.isfile(spec):
         common = subprocess.run(["git", "-C", ROOT, "rev-parse", "--path-format=absolute",
                                  "--git-common-dir"], capture_output=True, text=True).stdout.strip()
         main = os.path.dirname(common) if common else ROOT
-        rom = os.path.join(main, os.path.basename(rom.rsplit(":", 2)[0])) + ":0x2fd800:0x1c00c3f0"
-    if not os.path.isfile(rom.rsplit(":", 2)[0]):
-        die("no ROM at " + rom.rsplit(":", 2)[0] + " (set ROM=<file>:<offset>:<size>)")
-    for f in ("guest/guest", "import/code.elf", "pica-replay"):
-        if not os.path.exists(os.path.join(build, f)):
-            die("missing " + os.path.join(build, f))
+        spec = os.path.join(main, os.path.basename(spec))
+        rom = spec + (ROM_RANGE.search(rom).group(0) if ROM_RANGE.search(rom) else "")
+    if not os.path.isfile(spec):
+        die("no ROM at " + spec + " (set ROM=<file>[:<offset>:<size>])")
+    rom = with_range(rom, build)
+    for f in (os.path.join(build, "guest/guest"), image_path(build), os.path.join(build, "pica-replay")):
+        if not os.path.exists(f):
+            die("missing " + f)
     return build, rom
 
 
@@ -877,7 +1021,7 @@ def guest(build, rom, seconds, log, *opts, script=VILLAGE_INPUT):
     """One run of the real program through tools/run-guest.sh; its exit code."""
     with open(log, "wb") as out:
         return subprocess.run(["sh", os.path.join(ROOT, "tools/run-guest.sh"),
-                               os.path.join(build, "import/code.elf"), str(seconds),
+                               image_path(build), str(seconds),
                                os.path.join(build, "guest/guest"), "--romfs", rom,
                                "--input-script", script if os.path.isabs(script)
                                else os.path.join(ROOT, script),
@@ -984,6 +1128,87 @@ def cmd_base(work, save=None, script=None, frame=None):
     print("scene-sweep: base ready in " + work)
 
 
+# Rows whose end is the game's own, on a pair the sweep forces: (scene, setup) -> [(the start of
+# the guest column it ends with, why)]. Scene 89, setups 5 and 6 (cutscenes 1 and 2), both ages
+# (round 275; the main thread's PC sampled with qemu's perf map, the stack, registers and memory
+# read through qemu's gdb stub at the stop, code.elf disassembly):
+# - The collision init 0x001311D0 sizes the dynamic collision lists per scene; scene 89 takes the
+#   branch 0x00131280-0x001312A8: 512 polygons (32 bytes each) and 512 vertices. It takes them
+#   from the play state's downward allocator (play + 0xE0), the static lookup's node table
+#   (colCtx + 0x48, 0x0013159C-0x001315C0) and the table at colCtx + 0x4C first, so the
+#   polygon list (0x001316C0-0x001316D4) lies right below them and its entries 512 and up
+#   overwrite them.
+# - The setup-5 and -6 headers of the scene's room file list two actors of id 0x5A each, setups 0,
+#   1 and 4 one, setup 2 none (zsi_lists); each listed one registers two collision actors
+#   (179 and 171 polygons in their headers). A child run and setup 4 thus hold 2 (the word at
+#   play + 0x2074 reads 340, both run on to END), setups 5 and 6 hold 4: the word reads 700, the
+#   list runs 188 entries past its 512 and over the static node table.
+# - Setup 6: the static list walk 0x002BB57C (from 0x002CF090) follows a node chain that is now a
+#   cycle (node 0 <-> a node past the table) and never returns: the main thread spins, no frame
+#   is presented, the run ends on the time limit (exit 137). Setup 5: 0x00478340 reads [3 + 12]
+#   (data abort, lr 0x00358320) while the word at play + 0x2074 reads 700 and node 0 is
+#   overwritten as in setup 6; that the 3 comes from the overwritten nodes is inferred, not
+#   traced.
+# Nothing of the port takes part: the sizes, the allocator, the actors and the list writes are the
+# game's own code and data, so the same overflow happens wherever the game runs these setups.
+# ASSUMPTION: real play never loads scene 89 with setup 5 or 6 (both would overflow the same
+# way); flips if a play-through (or Azahar, D29) shows scene 89 under cutscene 0xFFF1 or 0xFFF2.
+# Scene 99 (Lon Lon Ranch file spot20) from its group-first entrance 343: each of three cutscene
+# setups ends for one age only, in the game's own code reading what only the other age provides
+# (the fault's registers and memory read through qemu's gdb stub, code.elf disassembly):
+# - Setup 5 (cutscene 1), adult: the player init 0x0045B994 tail-calls the horse spawn 0x004710EC
+#   for an adult (SAVE + 4 == 0, 0x0045B9AC) in a horse scene with a cutscene setup (>= 4,
+#   0x0045BA78); its table entry 0x00531CF4 (scene 99, cutscene 0xFFF1, mode 5) spawns actor 20,
+#   whose object 26 the room's setup-5 object list does not hold (setups 2, 3, 4 and 9 do; every
+#   other entry of that table names a setup whose list holds it). The object lookup 0x00363C10
+#   matches ids alone and returns -1 (read at 0x00373920), the spawn returns null, and
+#   0x003513F4 stores through it (address 0x128).
+# - Setup 4 (cutscene 0), child: actor 219 (only in setup 4's actor list) reads Link + 0x12B8 (the
+#   horse pointer the adult spawn above stores, 0x004711FC / 0x00471458) without a check; for a
+#   child no horse is spawned, the word is 0, and 0x0024AF54 reads address 0x30.
+# - Setup 8 (cutscene 4), adult: 0x00117E54, for entrance 343 with setup 8 (0x00117F60-0x00117F78),
+#   looks for actors 330 and 318 in a category list and reads their positions without a check;
+#   actor 318's init 0x00166850 kills itself (0x00374428) when SAVE + 4 == 0, so for an adult the
+#   second lookup ends at null and 0x0011800C reads address 0x28.
+# The setups' lists side with that: setup 4's object list holds the horse's object and shares most
+# of the rest with the adult setups 2 and 3; setup 5's shares that of the child setup 0; neither 5
+# nor 8 holds the horse's object. Nothing of the port takes part: the
+# lists, the age gates and the lookups are the game's code and data.
+# ASSUMPTION: real play loads scene 99 setup 4 only with an adult Link and setups 5 and 8 only with
+# a child; flips if a play-through (or Azahar, D29) shows Lon Lon Ranch under cutscene 0xFFF0 as a
+# child or under 0xFFF1 / 0xFFF4 as an adult (the horse table's entry for 0xFFF1 is the one fact
+# that points the other way: with that setup's lists the spawn it asks for fails).
+GAME_OWN = {
+    (89, 5): [("guest: STOP data abort at pc 0x00478340",
+               "the scene's 4 collision actors (700 polygons) overrun its dynamic list of 512 "
+               "(0x001311D0) into the static nodes")],
+    (89, 6): [("exit 137",
+               "the scene's 4 collision actors (700 polygons) overrun its dynamic list of 512 "
+               "(0x001311D0) into the static nodes; the list walk 0x002BB57C loops on them")],
+    (99, 4): [("guest: STOP data abort at pc 0x0024af54",
+               "a child in the adult cutscene: actor 219 reads Link's horse (Link + 0x12B8), "
+               "which only the adult horse spawn 0x004710EC sets")],
+    (99, 5): [("guest: STOP data abort at pc 0x003513f4",
+               "an adult in the child cutscene: the horse spawn (table 0x00531CF4) needs object "
+               "26, which setup 5's room list lacks; the null horse is stored through")],
+    (99, 8): [("guest: STOP data abort at pc 0x0011800c",
+               "an adult in the child cutscene: 0x00117E54 reads actor 318, whose init kills it "
+               "for an adult (0x00166850)")],
+}
+
+
+def game_own(scene, setup, g):
+    """The guest column of a row: g as it is, or `game-own (<g>): <why>` when GAME_OWN names the
+    row's (scene, setup) and g begins with that entry's result."""
+    m = ABORT_PC.search(g)
+    pc = to_us(int(m.group(1), 16)) if m else None   # GAME_OWN's pcs are the USA's
+    us = g if pc is None else g[:m.start(1)] + "0x%08x" % pc + g[m.end(1):]
+    for start, why in GAME_OWN.get((scene, setup), ()):
+        if us.startswith(start):
+            return "game-own (%s): %s" % (g, why)
+    return g
+
+
 def classify(code, glog, end_bin, pcode, plog, entrance, base_entrance):
     """A run's (guest, pica, loaded) from its files; only a run that shows each success by its own
     evidence reads END / END / yes:
@@ -1035,12 +1260,13 @@ def row_of(meta, entrance, g, p, loaded, seen):
     the load, where its own rule overrides the variant's, e.g. scene 81 for a child at 0x0044873C),
     else the one the variant asks for (meta["setup"]); a cutscene's row always names the setup it
     asked for (a cutscene that ends loads another one, which `seen` shows); the scene is the scene
-    byte of ENTRANCES[entrance + setup] (loaded_scene), `?` past the table."""
+    byte of ENTRANCES[entrance + setup] (loaded_scene), `?` past the table; the guest column as
+    game_own reads it for that scene and setup."""
     m = re.search(r"setup=(\d+)", seen)
     setup = int(m.group(1)) if m and meta.get("cutscene") is None else meta["setup"]
     scene = loaded_scene(meta["table"], entrance, setup)
-    return ("?" if scene is None else "%d" % scene, "%d" % entrance, g, p, loaded, meta["label"],
-            seen, "%d" % setup)
+    return ("?" if scene is None else "%d" % scene, "%d" % entrance, game_own(scene, setup, g), p,
+            loaded, meta["label"], seen, "%d" % setup)
 
 
 def run_one(build, rom, work, play, entrance, frames, base_entrance, meta):
@@ -1118,6 +1344,8 @@ def cmd_run(work, frames, only, jobs, every, variant=(None, None), cutscenes=Non
         if not os.path.isfile(os.path.join(work, f)):
             die("no %s in %s: run `scene-sweep.py base %s` first" % (f, work, work))
     base = load_state(os.path.join(work, "base.state"))
+    elf = Elf(image_path(build))
+    table = entrance_table(elf)   # also tells the image's region (find_play's words move with it)
     plays = find_play(base)
     base_entrance, = struct.unpack("<I", peek_blob(base, SAVE, 4))
     if len(plays) != 1:
@@ -1126,8 +1354,6 @@ def cmd_run(work, frames, only, jobs, every, variant=(None, None), cutscenes=Non
         die("the base state would ignore --age/--time/--cutscene: "
             + "; ".join(variant_blockers(base)))
     setup = variant_setup(base, variant)[2]
-    elf = Elf(os.path.join(build, "import/code.elf"))
-    table = entrance_table(elf)
     meta = dict(meta, variant=variant, label=variant_label(base, variant), setup=setup,
                 table=table, random=seed)
     if cutscenes is not None:
@@ -1142,7 +1368,8 @@ def cmd_run(work, frames, only, jobs, every, variant=(None, None), cutscenes=Non
                     die("scene %d has no scene file" % s)
         scenes = sorted(have) if only is None else sorted(set(only))
         exits = set().union(*scene_exit_sets(elf, mq, read, len(table)).values())
-        pairs, missing = cutscene_units(table, have, scenes, every, group_starts(table, exits))
+        pairs, missing = cutscene_units(table, have, scenes, every, group_starts(table, exits,
+                                                                              entrance_spawns(elf)))
         for s, k in missing:
             print("scene-sweep: scene %d setup %d: no entrance run reaches it" % (s, k),
                   file=sys.stderr)
@@ -1304,6 +1531,12 @@ SPAWN_VERDICTS = {
     (0x003AB160, 171): "own:parent", (0x0024E2CC, 53): "own:params",
     (0x003480BC, 369): "own:setup", (0x00358F04, 130): "open:unspawned"}
 ABORT_PC = re.compile(r"at pc (0x[0-9a-fA-F]+)")
+
+
+def us_pc(text):
+    """The US pc of a logged pc (hex text) of the image in use; -1 (in no table) in a band gap."""
+    u = to_us(int(text, 16))
+    return -1 if u is None else u
 
 
 def actor_profiles(elf):
@@ -1725,11 +1958,12 @@ def cmd_spawn(work, frames, only, jobs, entrances, hframes):
         if not os.path.isfile(os.path.join(work, f)):
             die("no %s in %s: run `scene-sweep.py base %s` first" % (f, work, work))
     base = load_state(os.path.join(work, "base.state"))
+    elf = Elf(image_path(build))
+    table = entrance_table(elf)   # also tells the image's region (find_play's words move with it)
     plays = find_play(base)
     if len(plays) != 1:
         die("the base state has %d play-state candidates, want 1" % len(plays))
     play = plays[0]
-    elf = Elf(os.path.join(build, "import/code.elf"))
     profiles = actor_profiles(elf)
     ids = spawnable(profiles)
     if only is not None:
@@ -1737,7 +1971,6 @@ def cmd_spawn(work, frames, only, jobs, entrances, hframes):
             if i not in ids:
                 die("actor id %d has no profile or is Link's" % i)
         ids = sorted(set(only))
-    table = entrance_table(elf)
     setup = variant_setup(base, (None, None))[2]
     meta = dict(meta, table=table, setup=setup)
     pica = meta["pica"] == "ok"
@@ -1813,7 +2046,7 @@ def cmd_spawn(work, frames, only, jobs, entrances, hframes):
                                "i%03d" % i, v)[0]
                 rm = ABORT_PC.search(rg)
                 tries.append("0x%04x=%s" % (v, rm.group(1) if rm else short_stop(rg)))
-            cls = SPAWN_VERDICTS.get((int(m.group(1), 16), i), "open") + \
+            cls = SPAWN_VERDICTS.get((us_pc(m.group(1)), i), "open") + \
                 (" retry:" + ",".join(tries) if tries else "")
         return (str(i), "base" if h == BASE_HOST else str(h), g, p, present, str(objects[i]), cls)
     with open(out + ".part", "w") as part:
@@ -1856,8 +2089,8 @@ def cmd_spawn_report(work):
             if key[0] == "guest":
                 # the table's verdict as it is now (a spawn.tsv may predate it), else the row's
                 classes.setdefault(key, set()).add(
-                    SPAWN_VERDICTS.get((int(m.group(1), 16), int(ident)))
-                    if m and (int(m.group(1), 16), int(ident)) in SPAWN_VERDICTS
+                    SPAWN_VERDICTS.get((us_pc(m.group(1)), int(ident)))
+                    if m and (us_pc(m.group(1)), int(ident)) in SPAWN_VERDICTS
                     else r[6].split(" ")[0] if len(r) > 6 else "-")
         if host.startswith("o"):
             routed.append(ident)
@@ -1901,7 +2134,9 @@ def main(argv):
                 die(USAGE)
             rest = rest[2:]
         cmd_base(a[0], save, script, frame)
-    elif cmd == "find-play" and len(a) == 1:
+    elif cmd == "find-play" and len(a) in (1, 2):
+        if len(a) == 2:   # the image's region moves the play state's words
+            entrance_table(Elf(a[1]))
         for p in find_play(load_state(a[0])):
             print("0x%08x" % p)
     elif cmd == "patch" and len(a) >= 4:

@@ -16,6 +16,7 @@
 #include <mutex>
 
 #include "fshader.h"
+#include "glcompat.h"
 
 namespace pairlink {
 
@@ -72,9 +73,8 @@ bool make_current(EGLDisplay d, EGLContext* ctx, EGLSurface* surface) {
   const bool pbuffer = eglChooseConfig(d, pa, &config, 1, &n) && n == 1;
   if (!pbuffer && !(eglChooseConfig(d, na, &config, 1, &n) && n == 1)) return false;
   const EGLint sa[] = {EGL_WIDTH, 16, EGL_HEIGHT, 16, EGL_NONE};
-  const EGLint ca[] = {EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 2, EGL_NONE};
   *surface = pbuffer ? eglCreatePbufferSurface(d, config, sa) : EGL_NO_SURFACE;
-  *ctx = eglCreateContext(d, config, EGL_NO_CONTEXT, ca);
+  *ctx = glcompat::create_context(d, config, EGL_NO_CONTEXT);
   if (*ctx != EGL_NO_CONTEXT && eglMakeCurrent(d, *surface, *surface, *ctx)) return true;
   if (*ctx != EGL_NO_CONTEXT) eglDestroyContext(d, *ctx);
   if (*surface != EGL_NO_SURFACE) eglDestroySurface(d, *surface);

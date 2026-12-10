@@ -254,7 +254,7 @@ a recording, `--load <file>` replays a recording made after a load from it.
   `--input-script` (the app has none); `push` puts it into `files/states/<name>` for `--es state`.
 - A state survives the app's end: it is a directory of files in the app's private storage. A
   packaged game (the builder's APK, ROADMAP item 140) keeps its states in shared storage instead,
-  `OoT3D-Native/states/` beside `OoT3D-Native/saves/`, so they also survive an uninstall; states in
+  `Okarina-RGDS/states/` beside `Okarina-RGDS/saves/`, so they also survive an uninstall; states in
   `files/states` are moved over once (`docs/builder.md`, "Saves").
 - **Without RENAME_EXCHANGE** (item 140): Android's shared storage (FUSE) answers `renameat2`'s
   exchange with EINVAL (RG DS, 2026-12-05). The guest then renames the old `<dir>` to `<dir>.old`,
@@ -264,7 +264,7 @@ a recording, `--load <file>` replays a recording made after a load from it.
   `OOT3D_STATE_NO_EXCHANGE=1` forces this way on the host (`tests/guest/state_fuse.sh`). A
   quicksave there held the game 1.78-1.88 s on the RG DS, against 1.09 s in private storage.
 
-Commands (adb as in `AGENTS.md` section 1; `$APP` = `dev.oot3dnative.app`):
+Commands (adb as in `AGENTS.md` section 1; `$APP` = `dev.okarina.app`):
 
 ```
 # play from the owner's save; L3+R3 in the village saves states/quick
@@ -285,6 +285,15 @@ On the host, the pulled state loads with a fresh `--save-dir` (the state brings 
 sh tools/run-guest.sh build/import/code.elf 600 build/guest/guest --romfs "<rom.cci>:0x2fd800:0x1c00c3f0" \
   --save-dir "$(mktemp -d)" --state-load build/states/quick --frames <state's frame + 600>
 ```
+
+The range `0x2fd800:0x1c00c3f0` is the USA dump's; another region's `.3ds` has its own (EUR
+`0x2fd800:0x1c57afc0`, JPN `0x2fe000:0x1bb4a370` in the owner's dumps): `sh tools/rom-range.sh
+"<rom>"` prints `<rom>:<offset>:<size>` from `romtool romfs-range`, and the host tools
+(`state-same.sh`, `route-compare.sh`, `recording.sh`, `golden-check.sh`, `scene-sweep.py`,
+`material-sweep.py`, `tests/rom/run.sh`) take a plain `ROM=<file>` and derive it; `IMAGE=<code.elf>`
+names that region's image where the default is `build/import/code.elf`. The input scripts of
+`docs/input/` are frame-timed recordings of the USA title: a state made with one of them is
+the USA title's.
 
 (`meta.txt`'s `frame` is the state's frame; expected: `guest: STATE loaded ...` and `guest: END
 after <frames> frames`, exit 4). With the pictures: `build/pica-live <file> <out> 5000 --digest

@@ -13,6 +13,17 @@
 #      cannot run (an input outside the repository is missing) exits 0 with the last line
 #      `skip <why>`: a named skip.
 #
+# The title (item 145): the ROM names its region by its product code (usa CTR-P-AQEE, eur AQEP, jpn
+# AQEJ); a check gets it as REGION. The default stays the USA dump. ROM=<file> alone is enough (its
+# RomFS range comes from `romtool romfs-range`), and ROM_IMPORT=<dir> names the directory holding
+# that region's code.elf (default $BUILD/import, the USA's). A check's comment lines:
+#   # expect: <line>          what a USA run prints last
+#   # expect-eur: <line>      the same for REGION=eur (also expect-jpn); without one a check that
+#                             is not `us-only` must print the `# expect:` line in every region
+#   # us-only: <why>          the check rests on the USA dump's facts (frame-timed .input
+#                             recordings, US addresses, counts of its files): a named skip elsewhere
+#   The goldens of part 2 are the USA title's frames: a named skip in another region.
+#
 # Without the ROM file every part is one named skip. With it, a missing build/import/code.elf
 # (a worktree: the uncommitted symlink to the main checkout's build/import) is a FAIL.
 # Usage: sh tests/rom/run.sh                  the stage
@@ -22,8 +33,23 @@
 set -eu
 cd "$(dirname "$0")/../.."
 BUILD=${BUILD:-build}
-ROM=${ROM:-"/home/ben/Projects/3DS Port OoT/Legend of Zelda, The - Ocarina of Time 3D (USA) (En,Fr,Es) (Rev 1).cci:0x2fd800:0x1c00c3f0"}
+ROM=${ROM:-"$HOME/Projects/3DS Port OoT/Legend of Zelda, The - Ocarina of Time 3D (USA) (En,Fr,Es) (Rev 1).cci:0x2fd800:0x1c00c3f0"}
 ROMFILE=${ROM%:*:*}
+if [ -f "$ROMFILE" ]; then ROM=$(sh tools/rom-range.sh "$ROM") || exit 1; ROMFILE=${ROM%:*:*}; fi
+IMPORT=${ROM_IMPORT:-$BUILD/import}
+REGION=usa
+if [ -f "$ROMFILE" ]; then
+  # NCSD partition 0's offset (word at 0x120, in 0x200 units), then the NCCH product code at +0x150
+  pc=$(dd if="$ROMFILE" bs=1 skip=$((0x120)) count=4 2>/dev/null | od -An -tu4 | tr -d ' ')
+  code=$(dd if="$ROMFILE" bs=1 skip=$((pc * 512 + 0x150)) count=10 2>/dev/null | tr -d '\0')
+  case $code in
+    CTR-P-AQEE) REGION=usa ;;
+    CTR-P-AQEP) REGION=eur ;;
+    CTR-P-AQEJ) REGION=jpn ;;
+    *) echo "FAIL: the ROM's product code is [$code], not CTR-P-AQEE, AQEP or AQEJ"; echo "ROM STAGE: FAIL"; exit 1 ;;
+  esac
+fi
+export REGION
 CHECKS=${ROM_CHECKS:-tests/rom/checks}
 W=${ROM_STAGE_DIR:-$BUILD/rom-stage}   # the full gate's own dir (tools/preflight.sh); see there
 fail=0
@@ -35,9 +61,15 @@ run_checks() {
     [ -e "$c" ] || continue
     name=$(basename "$c" .sh); n=$((n + 1))
     want=$(sed -n 's/^# expect: //p' "$c" | head -n 1)
+    own=$(sed -n "s/^# expect-$REGION: //p" "$c" | head -n 1)
+    [ "$REGION" = usa ] || [ -z "$own" ] || want=$own
+    only=$(sed -n 's/^# us-only: //p' "$c" | head -n 1)
+    if [ -n "$only" ] && [ "$REGION" != usa ] && [ -z "$own" ]; then
+      echo "skip  ROM check $name: US-only: $only ($REGION)"; continue
+    fi
     out="$W/check-$name"; rm -rf "$out"; mkdir -p "$out"
     rc=0
-    ELF=$BUILD/import/code.elf GUEST=$BUILD/guest/guest ROM=$ROM OUT=$out sh "$c" >"$out.txt" 2>&1 || rc=$?
+    IMAGE=$IMPORT/code.elf ELF=$IMPORT/code.elf GUEST=$BUILD/guest/guest ROM=$ROM OUT=$out sh "$c" >"$out.txt" 2>&1 || rc=$?
     last=$(tail -n 1 "$out.txt")
     if [ -z "$want" ]; then
       echo "FAIL: ROM check $name has no '# expect: <line>' comment"; fail=1
@@ -49,6 +81,7 @@ run_checks() {
       echo "FAIL: ROM check $name (exit $rc): last line [$last], want [$want]"; fail=1
     fi
   done
+  echo "note  ROM region: $REGION"
   echo "note  ROM checks: $n in $CHECKS"
 }
 
@@ -64,7 +97,7 @@ if [ ! -f "$ROMFILE" ]; then
   echo "ROM STAGE: SKIPPED"
   exit 0
 fi
-for f in "$BUILD/import/code.elf" "$BUILD/guest/guest" "$BUILD/pica-replay"; do
+for f in "$IMPORT/code.elf" "$BUILD/guest/guest" "$BUILD/pica-replay"; do
   [ -e "$f" ] || { echo "FAIL: the ROM stage needs $f (code.elf: romtool elf, or in a worktree the symlink build/import to the main checkout's)"; fail=1; }
 done
 [ "$fail" -eq 0 ] || { echo "ROM STAGE: FAIL"; exit 1; }
@@ -72,7 +105,7 @@ done
 # 1. The real program, 60 frames, a fresh save directory.
 rm -rf "$W/save60"; mkdir -p "$W/save60"
 rc=0
-sh tools/run-guest.sh "$BUILD/import/code.elf" 60 "$BUILD/guest/guest" --romfs "$ROM" \
+sh tools/run-guest.sh "$IMPORT/code.elf" 60 "$BUILD/guest/guest" --romfs "$ROM" \
   --save-dir "$W/save60" --frames 60 >"$W/run60.txt" 2>&1 || rc=$?
 last=$(grep -a '^guest: ' "$W/run60.txt" | tail -n 1)
 if [ "$rc" -eq 4 ] && [ "$last" = "guest: END after 60 frames" ]; then
@@ -84,7 +117,11 @@ fi
 # 2. The host goldens. A set that is missing or was made on another renderer cannot be compared:
 #    a named skip (golden-check says why), never a pass.
 rc=0
-BUILD=$BUILD PICA_REPLAY=$BUILD/pica-replay sh tools/golden-check.sh >"$W/golden-host.txt" 2>&1 || rc=$?
+if [ "$REGION" = usa ]; then
+  BUILD=$BUILD PICA_REPLAY=$BUILD/pica-replay sh tools/golden-check.sh >"$W/golden-host.txt" 2>&1 || rc=$?
+else
+  echo "golden: ERROR missing golden for the $REGION title (the set is the USA title's frames)" >"$W/golden-host.txt"; rc=2
+fi
 last=$(tail -n 1 "$W/golden-host.txt")
 case "$rc:$last" in
   "0:golden: PASS "*) echo "ok:   host goldens: ${last#golden: }" ;;

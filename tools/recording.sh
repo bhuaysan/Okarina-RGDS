@@ -53,7 +53,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 err() { echo "RECORDING: ERROR $*"; exit 2; }
-APP=dev.oot3dnative.app
+APP=dev.okarina.app
 FILTER='^svc|^guest: (input |app |record-input |boundary |capture |net seccomp|MEASURE |END |gx )|^dsp: [0-9]+ audio frames$'
 lines() { grep -a -v -E "$FILTER" || true; }
 
@@ -61,7 +61,7 @@ case ${1:-} in
   lines)
     lines ;;
   pull)
-    ADB=${ADB:-/home/ben/Tools/android-sdk/platform-tools/adb}
+    ADB=${ADB:-$HOME/Tools/android-sdk/platform-tools/adb}
     [ -x "$ADB" ] || err "no adb at $ADB (set ADB)"
     adb() { if [ -n "${SERIAL:-}" ]; then "$ADB" -s "$SERIAL" "$@"; else "$ADB" "$@"; fi; }
     NAME=${2:-}
@@ -102,7 +102,8 @@ case ${1:-} in
     fi
     [ -n "$N" ] || err "$DIR/play.input has neither \"# end at frame <n>\" nor \"# frame <n>\": no frame to replay to"
     BUILD=${BUILD:-build}
-    ROM=${ROM:-"/home/ben/Projects/3DS Port OoT/Legend of Zelda, The - Ocarina of Time 3D (USA) (En,Fr,Es) (Rev 1).cci:0x2fd800:0x1c00c3f0"}
+    ROM=${ROM:-"$HOME/Projects/3DS Port OoT/Legend of Zelda, The - Ocarina of Time 3D (USA) (En,Fr,Es) (Rev 1).cci:0x2fd800:0x1c00c3f0"}
+    ROM=$(sh tools/rom-range.sh "$ROM") || exit 2   # a plain file gets its range from romtool (item 145)
     IMAGE=${IMAGE:-$BUILD/import/code.elf}
     [ -f "$IMAGE" ] && [ -x "$BUILD/guest/guest" ] || err "no $IMAGE or $BUILD/guest/guest"
     WORK=$(mktemp -d)

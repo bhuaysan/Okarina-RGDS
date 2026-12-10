@@ -1,7 +1,7 @@
 // ROADMAP item 126: a run that ends other than ok (a guest's STOP, a renderer's stop or failure,
 // a guest that ended without a word or went quiet) leaves a log the player can pull: the end of
 // the guest's log (at most kEndLogTail bytes) and the app's END line, in <logs>/<stamp>.txt.
-// <logs> is OoT3D-Native/logs beside the shared saves (shared_logs_path, shared_save.h's checks)
+// <logs> is Okarina-RGDS/logs beside the shared saves (shared_logs_path, shared_save.h's checks)
 // or <files>/logs for a run with private saves (private_dir.h). At most kEndLogsKept logs of
 // this form are kept, the oldest removed; a file of any other name there is never touched.
 //

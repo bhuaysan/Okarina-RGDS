@@ -28,21 +28,21 @@ If the game uses a graphics effect that the port does not have yet, the port lea
 - The top screen uses the full panel.
 - Aim by motion (gyro).
 - Save states.
-- Saves and save states are in the `OoT3D-Native` folder. They stay when you remove the game.
+- Saves and save states are in the `Okarina-RGDS` folder. They stay when you remove the game.
 
 ## What you need
 
 - An Anbernic RG DS. Other devices are not supported.
-- Your own copy of the game: the US version (Rev 1), decrypted, as a `.cci` or `.3ds` file. Make this file from your own game card with your own 3DS.
+- Your own copy of the game, decrypted, as a `.cci` or `.3ds` file: the US version (Rev 1), the European version or the Japanese version. Make this file from your own game card with your own 3DS.
 - 1.5 GB of free storage.
 
-Other regions (Europe, Japan) and `.cia` files are not supported yet.
+`.cia` and `.cxi` files are not accepted. The game uses the language of your device if your version has it: English, French or Spanish in the US version; English, French, German, Italian or Spanish in the European version. If your version does not have it, the game is in English. The Japanese version is always in Japanese.
 
 ## Install
 
 1. Download the builder APK from the Releases page.
 2. Install the builder on the RG DS.
-3. Make a folder with the name `OoT3D-Native` in the device storage.
+3. Make a folder with the name `Okarina-RGDS` in the device storage.
 4. Copy your game file into this folder.
 5. Open the builder. Android asks for two permissions. Allow them:
    - **All files access**: the builder reads your game file.

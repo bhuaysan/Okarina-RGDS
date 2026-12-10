@@ -86,7 +86,7 @@ ok(len(tones) > 40, f"the stone shows through the left panel ({len(tones)} tones
 # (2) Each refusal in its own words, checked on pick.
 titles = set()
 for fixture, kind in (("encrypted.cci", "encrypted"), ("foreign.cci", "foreign"),
-                      ("rev0.cci", "revision"), ("badmerkle.cci", "verif"),
+                      ("otherbuild.cci", "revision"), ("badmerkle.cci", "verif"),
                       ("template.apk", "not_card")):
     w.set_rom(B / fixture)
     settle(w)

@@ -118,7 +118,7 @@ handler and names it. Implement that call, run again, read the next `STOP`.
 Run on the device (root shell; the only directory we may use is `/data/local/tmp/oot3ds/`):
 
 ```
-ADB=/home/ben/Tools/android-sdk/platform-tools/adb
+ADB=$HOME/Tools/android-sdk/platform-tools/adb
 $ADB push build/guest/guest build/guest/smoke.elf /data/local/tmp/oot3ds/
 $ADB shell 'cd /data/local/tmp/oot3ds && ./guest smoke.elf; echo exit=$?'
 ```

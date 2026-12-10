@@ -1,5 +1,6 @@
 // ROADMAP item 140 (owner 2026-12-05, option B): a packaged game's saves live in a folder of the
-// device's shared storage, OoT3D-Native/saves (its savestates beside them, OoT3D-Native/states), which an uninstall keeps, so a build signed with
+// device's shared storage, Okarina-RGDS/saves (its savestates beside them, Okarina-RGDS/states;
+// OoT3D-Native/ before D61, renamed once by SharedFolder.java), which an uninstall keeps, so a build signed with
 // another key finds them again after a fresh install. Main.java derives the path from
 // Environment.getExternalStorageDirectory() (never from an extra) and has the storage access
 // (MANAGE_EXTERNAL_STORAGE on API 30+) before it passes it.
@@ -8,7 +9,7 @@
 // storage is a FUSE file system whose files the media provider owns, with modes and uids of its
 // own, and any app with "all files access" may write there - the cost of a folder the player can
 // see, which the owner chose. What is still checked: the path has exactly the shape Main.java
-// makes (under /storage/, ending in /OoT3D-Native/saves, no "." or ".." part, no empty part), and
+// makes (under /storage/, ending in /Okarina-RGDS/saves, no "." or ".." part, no empty part), and
 // the folder is a real directory, opened with O_NOFOLLOW (a symlink is refused, never followed).
 #pragma once
 
@@ -19,9 +20,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-inline constexpr const char kSharedSaveTail[] = "/OoT3D-Native/saves";
+inline constexpr const char kSharedSaveTail[] = "/Okarina-RGDS/saves";
 
-// The shape Main.java makes: "/storage/<parts>/OoT3D-Native/saves", each part a plain name.
+// The shape Main.java makes: "/storage/<parts>/Okarina-RGDS/saves", each part a plain name.
 inline bool shared_save_path_ok(const char* p) {
   const size_t n = strlen(p), tail = sizeof kSharedSaveTail - 1;
   if (strncmp(p, "/storage/", 9) != 0 || n <= 9 + tail) return false;
@@ -59,26 +60,26 @@ inline bool shared_save_dir_at(const char* path, char* why, size_t why_size) {
   return dir;
 }
 
-// Item 140, savestates: beside the saves, <...>/OoT3D-Native/states, made from a path
+// Item 140, savestates: beside the saves, <...>/Okarina-RGDS/states, made from a path
 // shared_save_path_ok took. false when `out` is too small.
 inline bool shared_states_path(const char* save, char* out, size_t out_size) {
   const size_t n = strlen(save), tail = sizeof kSharedSaveTail - 1;
   if (n < tail) return false;
-  return size_t(snprintf(out, out_size, "%.*s/OoT3D-Native/states", int(n - tail), save)) < out_size;
+  return size_t(snprintf(out, out_size, "%.*s/Okarina-RGDS/states", int(n - tail), save)) < out_size;
 }
 
 // ROADMAP item 126: the logs of runs that did not end ok (end_log.h), beside the saves:
-// <...>/OoT3D-Native/logs, made from a path shared_save_path_ok took. false when `out` is too
+// <...>/Okarina-RGDS/logs, made from a path shared_save_path_ok took. false when `out` is too
 // small or `save` is not such a path.
 inline bool shared_logs_path(const char* save, char* out, size_t out_size) {
   const size_t n = strlen(save), tail = sizeof kSharedSaveTail - 1;
   if (!shared_save_path_ok(save)) return false;
-  return size_t(snprintf(out, out_size, "%.*s/OoT3D-Native/logs", int(n - tail), save)) < out_size;
+  return size_t(snprintf(out, out_size, "%.*s/Okarina-RGDS/logs", int(n - tail), save)) < out_size;
 }
 
 inline bool shared_save_dir(const char* path, char* why, size_t why_size) {
   if (!shared_save_path_ok(path)) {
-    snprintf(why, why_size, "not /storage/.../OoT3D-Native/saves");
+    snprintf(why, why_size, "not /storage/.../Okarina-RGDS/saves");
     return false;
   }
   return shared_save_dir_at(path, why, why_size);

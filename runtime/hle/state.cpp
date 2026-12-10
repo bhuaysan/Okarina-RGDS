@@ -1065,8 +1065,8 @@ bool state_saves_set(const char* mode, const char** why) {
   return true;
 }
 
-void state_image_set(const Image& image) {
-  // The image as loaded and patched: every range below the stub area is one of its segments.
+uint64_t state_image_hash(const Image& image) {
+  // Every range below the stub area is one of the image's segments.
   uint64_t h = fnv(0xCBF29CE484222325ull, &image.entry, 4);
   for (uint32_t i = 0; i < guest_range_count(); ++i) {
     uint32_t addr = 0, len = 0;
@@ -1077,7 +1077,11 @@ void state_image_set(const Image& image) {
     h = fnv(h, &len, 4);
     h = fnv(h, reinterpret_cast<const void*>(addr), len);
   }
-  g_image_hash = h;
+  return h;
+}
+
+void state_image_set(const Image& image) {
+  g_image_hash = state_image_hash(image);   // the image as loaded and patched
   g_main_entry = image.entry;
   g_exec = StateExec{image.exec_addr, image.exec_size};
 }

@@ -20,7 +20,7 @@ the room's chests, switches, clear and visited flags as on a first visit - a bea
 again. Prints the entrance, the scene, the setup and the record it reset.
 
 `push` copies <out-state> into the app's private storage on the device, `files/states/<name>`
-(adb from $ADB, default the SDK's under /home/ben/Tools; the device from ANDROID_SERIAL), through
+(adb from $ADB, default the SDK's under ~/Tools; the device from ANDROID_SERIAL), through
 /data/local/tmp/oot3ds/<name>, and prints the `am start` line that starts the run there. It
 refuses a name that is not [A-Za-z0-9_-]+ and a <name> the app already holds: it never removes
 anything on the device (AGENTS.md §1, Device).
@@ -58,8 +58,8 @@ RECORD, RECORD_SIZE = 0xF0, 28        # SAVE + RECORD + RECORD_SIZE * scene (ASS
 REC_HID, REC_HIDANCHOR = 12, 13       # docs/savestate.md, guest.bin's records
 HID_SIZE = 136                        # sizeof(StateHid), format 4
 HID_PAD, HID_CPAD, HID_SCRIPT, HID_HASH = 6 * 4, 7 * 4, 12 * 4, 20 * 4   # StateHid offsets
-ADB = os.environ.get("ADB", "/home/ben/Tools/android-sdk/platform-tools/adb")
-APP = "dev.oot3dnative.app"
+ADB = os.environ.get("ADB", os.path.expanduser("~/Tools/android-sdk/platform-tools/adb"))
+APP = "dev.okarina.app"
 STAGE = "/data/local/tmp/oot3ds/"
 
 
@@ -103,6 +103,9 @@ def cmd_make(work, out, entrance, scene, variant, reset, elf_path):
             die("no %s: make <work> with `scene-sweep.py base` first" % f)
     blob = ss.load_state(base)
     without_script(blob)   # refuses a state of another HID format before <out-state> is made
+    # The play state's words move with the image's region; the image tells it (without one: USA).
+    elf = ss.Elf(elf_path) if os.path.isfile(elf_path) else None
+    table = ss.entrance_table(elf) if elf is not None else None
     plays = ss.find_play(blob)
     if len(plays) != 1:
         die("%d play states in the base, not one" % len(plays))
@@ -110,7 +113,10 @@ def cmd_make(work, out, entrance, scene, variant, reset, elf_path):
     if blockers:
         die("the base would ignore --age / --time: " + "; ".join(blockers))
     _, _, setup = ss.variant_setup(blob, variant)
-    table = ss.entrance_table(ss.Elf(elf_path)) if (scene is not None or reset) else None
+    if (scene is not None or reset) and table is None:
+        table = ss.entrance_table(ss.Elf(elf_path))   # the file's absence is its error
+    if not (scene is not None or reset):
+        table = None
     if scene is not None:
         # The first entrance whose own scene byte (setup 0) and whose setup's both name the
         # scene; not first_entrances(elf, setup) alone: with setup 3 that names the entrance
@@ -147,6 +153,19 @@ def adb(*args, check=True):
     return r
 
 
+def device_range():
+    """<offset>:<size> of the ROM the device runs: ROM's own range (<file>[:<offset>:<size>],
+    derived by `romtool romfs-range` for a plain file), else the USA dump's."""
+    rom = os.environ.get("ROM")
+    if rom is None:
+        return "0x2fd800:0x1c00c3f0"
+    build = os.environ.get("BUILD", os.path.join(ROOT, "build"))
+    m = ss.ROM_RANGE.search(ss.with_range(rom, build))
+    if m is None:
+        die("ROM=%s has no range and romtool could not give one" % rom)
+    return m.group(0)[1:]
+
+
 def cmd_push(state, name):
     if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
         die("name %r: letters, digits, _ and - only" % name)
@@ -166,8 +185,8 @@ def cmd_push(state, name):
         "'mkdir -p files/states && cp -r %s %s && chmod -R go-rwx %s'" % (stage, target, target))
     print("room-state: pushed to %s; start it with:" % target)
     print("%s shell am start -S -n %s/.Main --es image code.elf --es romfs "
-          "oot3d.cci:0x2fd800:0x1c00c3f0 --es save %s --es state %s --ei frames 2000000"
-          % (ADB, APP, name, name))
+          "oot3d.cci:%s --es save %s --es state %s --ei frames 2000000"
+          % (ADB, APP, device_range(), name, name))
 
 
 def main(argv):

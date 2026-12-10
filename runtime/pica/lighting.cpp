@@ -201,12 +201,6 @@ uint32_t lighting_check(const Gpu& g, bool primary, bool secondary, const char**
       *why = "has an infinite or NaN component";
       return b + 5;
     }
-    float v[3];
-    light_vector(g, id, v);
-    if (v[0] == 0 && v[1] == 0 && v[2] == 0) {
-      *why = "is the zero vector: a directional light without a direction";
-      return b + 4;
-    }
     if (g.reg(0x1D4) != 1) return 0x1D4;
   }
   *why = nullptr;
@@ -235,6 +229,14 @@ float lit_scale(uint32_t shape) {
 // (for a positional light) or the light direction vector (for a directional light)" (3dbrew);
 // "the register vector is the light vector L, i.e. it points from the surface towards the light",
 // normalized before every use (ORACLE-NOTE: docs/oracle/fragment-lighting.md §2).
+// A vector of length 0 (each component +0 or -0, or of exponent 0, which f16() reads as a zero)
+// has no direction: what the PICA200 does with it is unknown, and the note's emulator divides
+// 0 by 0 into NaN, which would poison every light's primary sum (ORACLE-NOTE:
+// docs/oracle/fragment-lighting.md 11). It is taken as L^ = (0, 0, 0) here, the note's finite
+// choice: lighting_colours() then gives d = 0 (no diffuse), H = V^, G = 0 and, with clamp
+// highlights, no specular; the other lights are untouched. ASSUMPTION: a light vector of length
+// 0 lights as L^ = 0 (no diffuse, H = V^); flips if a device or owner-checked picture of scene
+// 107 setup 7 shows otherwise.
 //
 // The D0 table is table 0 of the LUT port (pica.cpp's lighting_lut(); "0 D0", §5).
 uint32_t lighting_setup(const Gpu& g, bool primary, bool secondary, float ambient[4],
@@ -258,7 +260,7 @@ uint32_t lighting_setup(const Gpu& g, bool primary, bool secondary, float ambien
     float* l = light[2 * used];
     float* d = light[2 * used + 1];
     for (uint32_t k = 0; k < 3; ++k) {
-      l[k] = v[k] / len;
+      l[k] = len > 0 ? v[k] / len : 0.0f;
       d[k] = colour(diffuse, k);
       if (secondary) {
         spec[2 * used][k] = colour(g.reg(b), k);

@@ -1,7 +1,7 @@
 // GameApk's refusals and its promises on the host JVM (apksigner, zipalign and the byte-for-byte
 // comparison with the PC builder are in run.sh). Usage: GameApkTest <inputs dir> <key.pem>
 // (inputs: tests/builder-apk/pyref.py inputs). Prints "ok:" lines, then "PASS gameapk".
-package dev.oot3dnative.builder;
+package dev.okarina.builder;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -65,7 +65,7 @@ final class GameApkTest {
 
         final String[][] bad = {
             {"v2", "template format 2 is not 3"},
-            {"pkg", "package dev.oot3dnative.app is not dev.oot3dnative.game"},
+            {"pkg", "package dev.okarina.app is not dev.okarina.game"},
             {"noicon", "names no launcher icon"},
             {"notjson", "not a JSON object"},
             {"game", "already holds assets/game/romfs.bin"},
@@ -132,18 +132,18 @@ final class GameApkTest {
         refuses("a template entry whose local header offset holds no local header is refused", "no local header",
                 () -> GameApk.plan(noLocal, settings, elf, new Mem(romfs, romfs.length), 0, null, signer));
 
-        // GameTarget: the release builder plans only dev.oot3dnative.game, a debuggable one only
+        // GameTarget: the release builder plans only dev.okarina.game, a debuggable one only
         // the development package, so neither reaches the other's app.
         final byte[] dev = Files.readAllBytes(in.resolve("template-dev.apk"));
-        check(GameTarget.gamePackage(false).equals("dev.oot3dnative.game")
-              && GameTarget.gamePackage(true).equals("dev.oot3dnative.s36game"),
-              "GameTarget: release builds dev.oot3dnative.game, debuggable dev.oot3dnative.s36game");
+        check(GameTarget.gamePackage(false).equals("dev.okarina.game")
+              && GameTarget.gamePackage(true).equals("dev.okarina.s36game"),
+              "GameTarget: release builds dev.okarina.game, debuggable dev.okarina.s36game");
         final Mem md = new Mem(romfs, romfs.length);
         final GameApk gd = GameApk.plan(dev, GameTarget.gamePackage(true), settings, elf, md, GameApk.crc32(md), null, signer);
         check(gd.size() > dev.length, "a debuggable builder plans the development template");
-        refuses("the release builder refuses the development template", "package dev.oot3dnative.s36game is not dev.oot3dnative.game",
+        refuses("the release builder refuses the development template", "package dev.okarina.s36game is not dev.okarina.game",
                 () -> GameApk.plan(dev, GameTarget.gamePackage(false), settings, elf, new Mem(romfs, romfs.length), 0, null, signer));
-        refuses("a debuggable builder refuses the release template", "package dev.oot3dnative.game is not dev.oot3dnative.s36game",
+        refuses("a debuggable builder refuses the release template", "package dev.okarina.game is not dev.okarina.s36game",
                 () -> GameApk.plan(template, GameTarget.gamePackage(true), settings, elf, new Mem(romfs, romfs.length), 0, null, signer));
 
         if (failed) System.exit(1);

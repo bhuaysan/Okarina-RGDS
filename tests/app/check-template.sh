@@ -16,7 +16,7 @@ cd "$(dirname "$0")/../.."
 OUT=${1:?usage: check-template.sh <scratch dir>}
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
-SDK=${ANDROID_SDK:-/home/ben/Tools/android-sdk}
+SDK=${ANDROID_SDK:-$HOME/Tools/android-sdk}
 BT=$SDK/build-tools/35.0.0
 if [ ! -x "$SDK/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang++" ] ||
    [ ! -x "$BT/aapt2" ] || [ ! -f "$SDK/platforms/android-34/android.jar" ]; then
@@ -40,20 +40,20 @@ fi
 
 # --- 1. the template ------------------------------------------------------------------------
 "$BT/aapt2" dump badging "$TPL" >"$OUT/badging.txt"
-head -n 1 "$OUT/badging.txt" | grep -q "^package: name='dev.oot3dnative.game' versionCode='1'" ||
-  fail "the template's package is not dev.oot3dnative.game"
+head -n 1 "$OUT/badging.txt" | grep -q "^package: name='dev.okarina.game' versionCode='1'" ||
+  fail "the template's package is not dev.okarina.game"
 if grep -q "debuggable" "$OUT/badging.txt"; then fail "the template is debuggable"; fi
 "$BT/aapt2" dump xmltree --file AndroidManifest.xml "$TPL" >"$OUT/manifest.txt"
-grep -q "dev.oot3dnative.app.Main" "$OUT/manifest.txt" || fail "the template's activity is not the app's Main class"
+grep -q "dev.okarina.app.Main" "$OUT/manifest.txt" || fail "the template's activity is not the app's Main class"
 # The player starts the game from the launcher: the activity is MAIN/LAUNCHER, the application has
 # the icon template.json names (the builder swaps in the dump's own; docs/builder.md).
-grep -q "launchable-activity: name='dev.oot3dnative.app.Main'" "$OUT/badging.txt" ||
+grep -q "launchable-activity: name='dev.okarina.app.Main'" "$OUT/badging.txt" ||
   fail "the template has no launcher activity"
 grep -q "application: label='Okarina RGDS' icon='res/mipmap-mdpi-v4/ic_launcher.png'" "$OUT/badging.txt" ||
   fail "the template's application has no launcher icon"
 unzip -lv "$TPL" | grep -q " Stored .* res/mipmap-mdpi-v4/ic_launcher.png$" || fail "the template's icon is not STORED"
 # The settings screen (item 144 slice 4): a second launcher entry, its label English and German.
-grep -q "dev.oot3dnative.app.SettingsScreen" "$OUT/manifest.txt" || fail "the template has no settings screen"
+grep -q "dev.okarina.app.SettingsScreen" "$OUT/manifest.txt" || fail "the template has no settings screen"
 [ "$(grep -c 'android.intent.category.LAUNCHER' "$OUT/manifest.txt")" -eq 2 ] ||
   fail "the template does not have two launcher entries (the game, the settings)"
 "$BT/aapt2" dump strings "$TPL" >"$OUT/strings.txt"
@@ -67,7 +67,7 @@ grep -q "lib/arm64-v8a/liboot3d.so" "$OUT/template.list" || fail "the template h
 grep -q "classes.dex" "$OUT/template.list" || fail "the template has no classes.dex"
 if grep -q "META-INF" "$OUT/template.list"; then fail "the template is signed (META-INF)"; fi
 unzip -p "$TPL" assets/template.json >"$OUT/template.json" 2>/dev/null || fail "the template has no assets/template.json"
-[ "$(cat "$OUT/template.json")" = '{"template": 3, "package": "dev.oot3dnative.game", "versionCode": 1, "icon": "res/mipmap-mdpi-v4/ic_launcher.png"}' ] ||
+[ "$(cat "$OUT/template.json")" = '{"template": 3, "package": "dev.okarina.game", "versionCode": 1, "icon": "res/mipmap-mdpi-v4/ic_launcher.png"}' ] ||
   fail "assets/template.json is not the expected line: $(cat "$OUT/template.json")"
 "$BT/zipalign" -c -p 4 "$TPL" || fail "the template is not zipaligned"
 # The app's own screens' background (docs/builder.md "The look on the device"): the committed
@@ -75,7 +75,7 @@ unzip -p "$TPL" assets/template.json >"$OUT/template.json" 2>/dev/null || fail "
 unzip -p "$TPL" assets/ui/stone-light.jpg >"$OUT/stone-light.jpg" 2>/dev/null || fail "the template has no assets/ui/stone-light.jpg"
 cmp -s "$OUT/stone-light.jpg" app/ui/stone-light.jpg || fail "the template's stone-light.jpg is not app/ui/stone-light.jpg"
 # The developer manifest stays what it was: its package, debuggable, the relative activity name.
-grep -q 'package="dev.oot3dnative.app"' app/AndroidManifest.xml && grep -q 'android:debuggable="true"' app/AndroidManifest.xml &&
+grep -q 'package="dev.okarina.app"' app/AndroidManifest.xml && grep -q 'android:debuggable="true"' app/AndroidManifest.xml &&
   grep -q 'android:name=".Main"' app/AndroidManifest.xml || fail "app/AndroidManifest.xml (the developer build) was changed"
 
 # --- 1b. the release shell (item 144 slice 5): the template signed as it is, here with a key made
@@ -90,8 +90,8 @@ grep -q "^SHELL: PASS $OUT/shell.apk" "$OUT/shell.txt" || fail "oot3d-builder sh
 "$BT/apksigner" verify --verbose "$OUT/shell.apk" >"$OUT/shell-verify.txt" 2>&1 || fail "apksigner verify fails on the shell"
 grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" "$OUT/shell-verify.txt" || fail "the shell has no v2 signature"
 "$BT/zipalign" -c -p 4 "$OUT/shell.apk" || fail "the shell is not zipaligned"
-"$BT/aapt2" dump badging "$OUT/shell.apk" | head -n 1 | grep -q "^package: name='dev.oot3dnative.game'" ||
-  fail "the shell's package is not dev.oot3dnative.game"
+"$BT/aapt2" dump badging "$OUT/shell.apk" | head -n 1 | grep -q "^package: name='dev.okarina.game'" ||
+  fail "the shell's package is not dev.okarina.game"
 
 # --- 2. the hand-built player's APK ----------------------------------------------------------
 G=$OUT/game

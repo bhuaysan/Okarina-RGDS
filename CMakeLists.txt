@@ -96,7 +96,7 @@ add_library(pica_gl STATIC runtime/pica/replay/png.cpp runtime/pica/replay/egl.c
             runtime/pica/replay/vshader.cpp runtime/pica/replay/fshader.cpp
             runtime/pica/replay/textures.cpp runtime/pica/replay/profile.cpp
             runtime/pica/replay/hud.cpp runtime/pica/replay/pairlink.cpp
-            runtime/pica/replay/calls.cpp)
+            runtime/pica/replay/calls.cpp runtime/pica/replay/glcompat.cpp)
 target_include_directories(pica_gl PUBLIC runtime/pica/replay)
 target_link_libraries(pica_gl PUBLIC pica PkgConfig::MESA_GLES)
 target_compile_options(pica_gl PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
@@ -275,7 +275,7 @@ set_target_properties(app_t_app_player PROPERTIES OUTPUT_NAME t_app_player
 # names that as a skip.
 set(GUEST_NDK "$ENV{ANDROID_NDK}")
 if(NOT GUEST_NDK)
-  set(GUEST_NDK "/home/ben/Tools/android-sdk/ndk/27.2.12479018")
+  set(GUEST_NDK "$ENV{HOME}/Tools/android-sdk/ndk/27.2.12479018")
 endif()
 set(GUEST_CXX "${GUEST_NDK}/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi34-clang++")
 if(EXISTS "${GUEST_CXX}")

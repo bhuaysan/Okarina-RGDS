@@ -8,7 +8,7 @@
 # ~/.android and never enters the repo.
 #        sh app/build.sh --template [--version-code N] <out-dir>
 # The template for the APK builder and the release shell (ROADMAP items 138 and 144,
-# docs/builder.md): package dev.oot3dnative.game, not debuggable, without the synthetic program,
+# docs/builder.md): package dev.okarina.game, not debuggable, without the synthetic program,
 # unsigned and zipaligned, with assets/template.json. The builder adds assets/game/ and
 # assets/settings.properties and signs; `oot3d-builder shell` signs it as it is (the release
 # shell, which imports the ROM on the device). N is the APK's versionCode (default 1): a shell
@@ -35,11 +35,11 @@ OUT=${1:?usage: app/build.sh [--template [--version-code N]] <out-dir>}
 # its version code; the builder refuses a template whose number it does not know. Format 3: the
 # template may come signed as the release shell (builder/oot3d_builder/apk.py).
 TEMPLATE_FORMAT=3
-TEMPLATE_PACKAGE=dev.oot3dnative.game
+TEMPLATE_PACKAGE=dev.okarina.game
 cd "$(dirname "$0")/.."
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
-SDK=${ANDROID_SDK:-/home/ben/Tools/android-sdk}
+SDK=${ANDROID_SDK:-$HOME/Tools/android-sdk}
 BT=$SDK/build-tools/35.0.0
 JAR=$SDK/platforms/android-34/android.jar
 BIN=$SDK/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin
@@ -84,14 +84,14 @@ grep -q -a "$WANT" "$LIB/liboot3d.so" ||
 MANIFEST=app/AndroidManifest.xml
 if [ "$TEMPLATE" -eq 1 ]; then
   # The release manifest is the developer one with three changes: the package, the activity's
-  # class by its full name (the class stays dev.oot3dnative.app.Main, which the native library's
+  # class by its full name (the class stays dev.okarina.app.Main, which the native library's
   # symbols name), and no debuggable flag. Both activities (the game and the settings screen) have
   # the theme the launcher entry is hung on: each gets one.
   MANIFEST=$OUT/AndroidManifest.xml
-  sed -e "s|package=\"dev.oot3dnative.app\" android:versionCode=\"1\"|package=\"$TEMPLATE_PACKAGE\" android:versionCode=\"$TEMPLATE_VERSION_CODE\"|" \
+  sed -e "s|package=\"dev.okarina.app\" android:versionCode=\"1\"|package=\"$TEMPLATE_PACKAGE\" android:versionCode=\"$TEMPLATE_VERSION_CODE\"|" \
       -e 's| android:debuggable="true"||' \
-      -e 's|android:name="\.Main"|android:name="dev.oot3dnative.app.Main"|' \
-      -e 's|android:name="\.SettingsScreen"|android:name="dev.oot3dnative.app.SettingsScreen"|' \
+      -e 's|android:name="\.Main"|android:name="dev.okarina.app.Main"|' \
+      -e 's|android:name="\.SettingsScreen"|android:name="dev.okarina.app.SettingsScreen"|' \
       -e 's|android:label="Okarina RGDS Settings"|android:label="@string/settings_label"|' \
       -e 's|<application |<application android:icon="@mipmap/ic_launcher" |' \
       -e 's|android:theme="@android:style/Theme.NoTitleBar.Fullscreen" />|android:theme="@android:style/Theme.NoTitleBar.Fullscreen">\
@@ -102,10 +102,10 @@ if [ "$TEMPLATE" -eq 1 ]; then
         </activity>|' \
       app/AndroidManifest.xml >"$MANIFEST"
   grep -q "package=\"$TEMPLATE_PACKAGE\"" "$MANIFEST" && ! grep -q debuggable "$MANIFEST" &&
-    grep -q 'android:name="dev.oot3dnative.app.Main"' "$MANIFEST" &&
+    grep -q 'android:name="dev.okarina.app.Main"' "$MANIFEST" &&
     grep -q 'android.intent.category.LAUNCHER' "$MANIFEST" && grep -q '@mipmap/ic_launcher' "$MANIFEST" &&
     [ "$(grep -c 'android.intent.category.LAUNCHER' "$MANIFEST")" -eq 2 ] &&
-    grep -q 'android:name="dev.oot3dnative.app.SettingsScreen"' "$MANIFEST" ||
+    grep -q 'android:name="dev.okarina.app.SettingsScreen"' "$MANIFEST" ||
     { echo "APP TEMPLATE: FAIL the release manifest was not made from app/AndroidManifest.xml"; exit 1; }
 fi
 if [ "$TEMPLATE" -eq 1 ]; then
@@ -128,12 +128,12 @@ else
   "$BT/aapt2" link -o "$OUT/base.apk" --manifest "$MANIFEST" -I "$JAR"
 fi
 javac --release 11 -Xlint:-options -cp "$JAR" -d "$OUT/classes" \
-  app/src/dev/oot3dnative/app/Main.java app/src/dev/oot3dnative/app/Input.java \
-  app/src/dev/oot3dnative/app/Settings.java app/src/dev/oot3dnative/app/Volume.java \
-  app/src/dev/oot3dnative/app/GameImport.java app/src/dev/oot3dnative/app/SettingsScreen.java \
-  app/src/dev/oot3dnative/app/SettingsText.java app/src/dev/oot3dnative/app/Look.java \
-  app/src/dev/oot3dnative/app/Ui.java app/src/dev/oot3dnative/app/Shaders.java \
-  app/src/dev/oot3dnative/app/Pad.java
+  app/src/dev/okarina/app/Main.java app/src/dev/okarina/app/Input.java \
+  app/src/dev/okarina/app/Settings.java app/src/dev/okarina/app/Volume.java \
+  app/src/dev/okarina/app/GameImport.java app/src/dev/okarina/app/SettingsScreen.java \
+  app/src/dev/okarina/app/SettingsText.java app/src/dev/okarina/app/Look.java \
+  app/src/dev/okarina/app/Ui.java app/src/dev/okarina/app/Shaders.java \
+  app/src/dev/okarina/app/Pad.java app/src/dev/okarina/app/SharedFolder.java
 # xargs -0: the path may hold spaces (a checkout under "3DS Port OoT"), which a $(find) would split.
 find "$OUT/classes" -name '*.class' -print0 |
   xargs -0 "$BT/d8" --lib "$JAR" --min-api 26 --output "$OUT/dex"

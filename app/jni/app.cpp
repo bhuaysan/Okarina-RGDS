@@ -108,6 +108,9 @@ struct Options {
   // (game_romfs.h); its image is then <files>/game/code.elf. "" = none. Never with image, romfs
   // or apk_romfs.
   char game_romfs[1300];
+  // ROADMAP item 145: the player's Android language (Main.java, Locale.getLanguage()), passed as
+  // the guest's --language when it is 2 to 8 letters a-z (runtime/guest/title.h); else not passed.
+  char language[16];
   // ROADMAP item 140: a packaged game's save directory in shared storage, a path Main.java made
   // (shared_save.h); "" = <files>/<save> as before. Only with apk_romfs or game_romfs.
   char shared_save[1024];
@@ -124,11 +127,11 @@ struct Options {
   int lever;       // the guest's --lever mask (--ei lever, ROADMAP D39), resolved by resolve_lever; 0: not passed
   int native;       // --ei native, resolved by resolve_native: 1 the screens rendered at the panels' size, 2 at twice theirs (targets.h)
   char state[64];   // --es state: the run starts from <states>/<state>; "" = from the start
-  // Item 140: where the savestates live: <files>/states, or OoT3D-Native/states beside the shared
+  // Item 140: where the savestates live: <files>/states, or Okarina-RGDS/states beside the shared
   // saves (shared_states_path). Set by the start's checks (run()).
   char states[1100];
   // Item 126: where a run that did not end ok leaves its log (end_log.h): <files>/logs, or
-  // OoT3D-Native/logs beside the shared saves (shared_logs_path); "" = none (a path too long).
+  // Okarina-RGDS/logs beside the shared saves (shared_logs_path); "" = none (a path too long).
   char logs[1100];
   motion::Config gyro;  // ROADMAP item 128: --ei gyro, gyrosens, gyroinvert (motion_options)
 };
@@ -1615,6 +1618,9 @@ struct Run {
   uint32_t ask_frame = 0;
   char ask_why[300] = "";
   char load_next[1300] = "";
+  // The guest's "guest: title <US|EUR|JPN> language <n>" line goes to logcat once (title_step).
+  bool title_logged = false;
+  uint32_t title_tries = 0;
 };
 
 // Round 111: frames in a row not shown at most (play(): the newest ready frame is shown).
@@ -1790,7 +1796,7 @@ bool write_log(const Run& r, const char* line, const char* label, char* path, si
 
 // ROADMAP item 158 (D59), the player's mode: each kind of draw the replay left out since the last
 // call (session_left_out_kinds; a kind is its STOP line without the frame) is told once - its
-// STOP line to logcat, a log of it in OoT3D-Native/logs as item 126's (end_log.h), and a short
+// STOP line to logcat, a log of it in Okarina-RGDS/logs as item 126's (end_log.h), and a short
 // note for the player (g_note, shown a few seconds by Main.java). The run goes on.
 #ifdef OOT3D_PLAYER_MODE
 void tell_left_out(Run& r) {
@@ -1837,6 +1843,20 @@ void last_guest_line(const char* path, const char* prefix, char* out, size_t siz
   const char* e = strchr(last, '\n');
   const size_t len = e != nullptr ? size_t(e - last) : strlen(last);
   snprintf(out, size, "%.*s", int(len < size ? len : size - 1), last);
+}
+
+// The guest prints its title row once, before its first frame (runtime/guest/main.cpp); the guest
+// writes only to its log, so the app copies the line to logcat at the first turns of the frame
+// loop. A guest without a row prints none: after kTitleTries turns the app stops looking.
+void title_step(Run& r) {
+  constexpr uint32_t kTitleTries = 30;
+  if (r.title_logged || r.title_tries >= kTitleTries) return;
+  ++r.title_tries;
+  char line[100];
+  last_guest_line(r.guest_log, "guest: title ", line, sizeof line);
+  if (line[0] == '\0') return;
+  r.title_logged = true;
+  LOG("guest: title %s", line);
 }
 
 // At each turn of the frame loop: the guest's answer to the open request, then the player's new
@@ -2155,7 +2175,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     // Item 140: the packaged game's saves in shared storage (shared_save.h).
     if (!shared_save_dir(save, why_dir, sizeof why_dir)) {
       LOG("FAIL save directory %s refused: %s", save, why_dir);
-      return end(r, "start-up: the save folder OoT3D-Native/saves cannot be used");
+      return end(r, "start-up: the save folder Okarina-RGDS/saves cannot be used");
     }
     LOG("save directory: %s (shared storage)", save);
   } else {
@@ -2192,7 +2212,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   else LOG("shader cache: off (%s refused: %s)", shaders, why_dir);
   // Item 131: the savestates live in <states>/<name>/ (docs/savestate.md, "In the app"); a
   // directory that is refused leaves every save and load refused by name, the run goes on.
-  // Item 140: with the shared saves, <states> is OoT3D-Native/states beside them.
+  // Item 140: with the shared saves, <states> is Okarina-RGDS/states beside them.
   snprintf(r.states, sizeof r.states, "%s", g_opt.states);
   if (g_opt.shared_save[0] != '\0') {
     if (!shared_save_dir_at(r.states, why_dir, sizeof why_dir)) {
@@ -2301,7 +2321,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   posix_spawn_file_actions_adddup2(&actions, 1, 2);
   char* argv[] = {guest, image, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
                   nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-                  nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+                  nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
   int argc = 2;
   // The guest's --frames takes 1 to 999999999 and, without it, runs until it is ended
   // (runtime/guest/main.cpp): a player's run (Main.java gives 0 for a packaged game) has no frame
@@ -2334,6 +2354,17 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   if (g_opt.profile != 0) {  // round 089: the guest's stages, every 100 frames, into guest.log
     argv[argc++] = const_cast<char*>("--measure");
     argv[argc++] = const_cast<char*>("100");
+  }
+  // ROADMAP item 145: the player's language, which the guest's cfg:u answers when the game has it
+  // (runtime/guest/title.h). Passed only as the guest accepts it (2 to 8 letters a-z, as
+  // Locale.getLanguage() gives); anything else is named here and left out: the game's default.
+  bool language_ok = strlen(g_opt.language) >= 2 && strlen(g_opt.language) <= 8;
+  for (const char* p = g_opt.language; *p != '\0'; ++p) language_ok = language_ok && *p >= 'a' && *p <= 'z';
+  if (language_ok) {
+    argv[argc++] = const_cast<char*>("--language");
+    argv[argc++] = g_opt.language;
+  } else if (g_opt.language[0] != '\0') {
+    LOG("guest: language '%s' is not 2 to 8 letters a-z: not passed (the game's default)", g_opt.language);
   }
   if (has_romfs) {  // without a container: the synthetic program's run
     argv[argc++] = const_cast<char*>("--romfs");
@@ -2548,6 +2579,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     }
     if (g_quit) break;
     wake_step(r, c);
+    title_step(r);
     state_step(r, c);  // item 131: the player's savestate requests and their answers
     if (!r.wake_counted && now_ns() - r.resumed_ns >= 3000000000ull) {
       r.wake_counted = true;
@@ -3155,7 +3187,7 @@ void* run(void*) {
   if (g_opt.shared_save[0] != '\0' &&
       ((g_opt.apk_romfs[0] == '\0' && g_opt.game_romfs[0] == '\0') ||
        !shared_save_path_ok(g_opt.shared_save))) {
-    LOG("FAIL shared save \"%s\" is not /storage/.../OoT3D-Native/saves or comes without a "
+    LOG("FAIL shared save \"%s\" is not /storage/.../Okarina-RGDS/saves or comes without a "
         "packaged or imported RomFS", g_opt.shared_save);
     LOG("END FAIL: start-up: the save folder is not the app's own shared folder");
     return nullptr;
@@ -3293,7 +3325,7 @@ void release_run(const char* why) {
 // immediate am start; am start --activity-clear-task) - the last one is then on its way out, so
 // its run is ended here ("ended: a newer activity started a run") and released, and the new run
 // starts; that activity's own stop() later finds its number out of date and does nothing.
-extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
+extern "C" JNIEXPORT jlong JNICALL Java_dev_okarina_app_Main_start(
     JNIEnv* env, jclass, jobject top, jobject bottom, jint top_display, jint bottom_display,
     jstring files, jstring libs, jint frames,
     jint interval, jint warmup_s, jint measure_s, jint wait_ms, jint depthcheck, jint profile,
@@ -3305,7 +3337,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
     jstring fault,
     jint quiet_ms, jint skip, jint counter_on, jint place, jint lever, jint native_res,
     jstring state, jint gyro, jint gyro_sens, jint gyro_invert, jstring apk_romfs,
-    jstring source_dir, jstring shared_save, jstring game_romfs, jint stop_frame,
+    jstring source_dir, jstring shared_save, jstring game_romfs, jstring language, jint stop_frame,
     jint pica_stop_frame) {
   if (g_run_id != 0) {
     LOG("start: run %llu is still held by an activity that has not ended: it is ended first",
@@ -3319,15 +3351,16 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
   g_window[1] = ANativeWindow_fromSurface(env, bottom);
   // A string longer than its buffer is refused, not cut (a cut name could name another file).
   const jstring from[] = {files, libs, image, romfs, save, input, fault, state, apk_romfs,
-                          source_dir, shared_save, game_romfs};
+                          source_dir, shared_save, game_romfs, language};
   char* const to[] = {g_opt.files, g_opt.libs, g_opt.image, g_opt.romfs, g_opt.save, g_opt.input,
                       g_opt.fault, g_opt.state, g_opt.apk_romfs, g_opt.source, g_opt.shared_save,
-                      g_opt.game_romfs};
+                      g_opt.game_romfs, g_opt.language};
   const size_t size[] = {sizeof g_opt.files, sizeof g_opt.libs, sizeof g_opt.image,
                          sizeof g_opt.romfs, sizeof g_opt.save, sizeof g_opt.input,
                          sizeof g_opt.fault, sizeof g_opt.state, sizeof g_opt.apk_romfs,
-                         sizeof g_opt.source, sizeof g_opt.shared_save, sizeof g_opt.game_romfs};
-  for (int i = 0; i < 12; ++i) {
+                         sizeof g_opt.source, sizeof g_opt.shared_save, sizeof g_opt.game_romfs,
+                         sizeof g_opt.language};
+  for (int i = 0; i < 13; ++i) {
     const char* s = env->GetStringUTFChars(from[i], nullptr);
     if (size_t(snprintf(to[i], size[i], "%s", s)) >= size[i]) {
       LOG("FAIL an extra or a directory name is longer than %zu bytes: %s", size[i] - 1, s);
@@ -3385,7 +3418,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_oot3dnative_app_Main_start(
 // Whether run `id` is going on (Main.java: a new intent while it is is ignored).
 // Round 150 (ROADMAP item 110): Input.java's R3, on the UI thread: shows or hides the counter of
 // new pictures a second; in a measurement run it stays hidden.
-extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_counter(JNIEnv*, jclass) {
+extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Input_counter(JNIEnv*, jclass) {
   if (!g_counter_allowed.load()) {
     LOG("counter: not in a measurement run (--ei measure, --ei profile or --es input)");
     return;
@@ -3398,7 +3431,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Input_counter(JNIEnv*
 
 // Item 131: the newest line about a savestate (g_note) once, for Main.java to show a few seconds;
 // null when there is none since the last call, or for a run that is not the current one.
-extern "C" JNIEXPORT jstring JNICALL Java_dev_oot3dnative_app_Main_note(JNIEnv* env, jclass,
+extern "C" JNIEXPORT jstring JNICALL Java_dev_okarina_app_Main_note(JNIEnv* env, jclass,
                                                                        jlong id) {
   if (uint64_t(id) != g_run_id) return nullptr;
   static char line[sizeof g_note];  // the UI thread's only (tests/app/fake/jni.h keeps the pointer)
@@ -3411,14 +3444,14 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_oot3dnative_app_Main_note(JNIEnv* 
   return env->NewStringUTF(line);
 }
 
-extern "C" JNIEXPORT jboolean JNICALL Java_dev_oot3dnative_app_Main_running(JNIEnv*, jclass,
+extern "C" JNIEXPORT jboolean JNICALL Java_dev_okarina_app_Main_running(JNIEnv*, jclass,
                                                                           jlong id) {
   return uint64_t(id) == g_run_id && g_running.load() && !g_ended.load() ? 1 : 0;
 }
 
 // Round 118: how run `id` ended, a line for the player (g_end_text); null while it goes on, or
 // for a run that is not the current one.
-extern "C" JNIEXPORT jstring JNICALL Java_dev_oot3dnative_app_Main_ended(JNIEnv* env, jclass,
+extern "C" JNIEXPORT jstring JNICALL Java_dev_okarina_app_Main_ended(JNIEnv* env, jclass,
                                                                         jlong id) {
   if (uint64_t(id) != g_run_id) return nullptr;
   std::lock_guard<std::mutex> l(g_note_mu);
@@ -3431,7 +3464,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_oot3dnative_app_Main_ended(JNIEnv*
 // released under g_present_mu - the render thread presents only while it holds it, and is current
 // on them only then - and the run pauses at the top of its frame loop (park()). Returns once no
 // thread touches either surface: at most the length of one present (two swaps).
-extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_pause(JNIEnv*, jclass, jlong id) {
+extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Main_pause(JNIEnv*, jclass, jlong id) {
   if (uint64_t(id) != g_run_id) return;
   std::lock_guard<std::mutex> l(g_present_mu);
   if (g_paused) return;
@@ -3444,7 +3477,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_pause(JNIEnv*, j
 // Round 107: the activity is back with both surfaces: new windows and window surfaces for them,
 // and the run goes on (park()). Surfaces that cannot be made are logged; the run then fails its
 // presents by name.
-extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_resume(JNIEnv* env, jclass,
+extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Main_resume(JNIEnv* env, jclass,
                                                                       jlong id, jobject top,
                                                                       jobject bottom) {
   if (uint64_t(id) != g_run_id) return;
@@ -3468,7 +3501,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_resume(JNIEnv* e
 // the current one, ends ("ended: the activity ended"; finish() ends the guest and the sink) and
 // what it left is released (release_run()). Round 107: an older run's number does nothing - a
 // newer activity's start() has already ended and released it.
-extern "C" JNIEXPORT void JNICALL Java_dev_oot3dnative_app_Main_stop(JNIEnv*, jclass, jlong id) {
+extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Main_stop(JNIEnv*, jclass, jlong id) {
   if (uint64_t(id) != g_run_id) {
     LOG("stop: run %llu was already ended and released (the current run is %llu)",
         (unsigned long long)id, (unsigned long long)g_run_id);

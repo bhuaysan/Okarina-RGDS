@@ -31,6 +31,25 @@ else
   echo "FAIL: tools/preflight.sh lost one of the gates"; fail=1
 fi
 
+# HLE status lives at the handler (ROADMAP D28): every SVC() line of runtime/hle/svc_list.inc ends
+# with its status, every service srv: hands out has one `// HLE-STATUS [<name>]` line, and every
+# kernel call of docs/hle-services.md is in svc_list.inc. tools/hle-status.py prints the table.
+if res=$(python3 tools/hle-status.py --check 2>&1); then
+  echo "ok:   HLE status lines at the handlers: $res"
+else
+  echo "FAIL: HLE status lines (tools/hle-status.py --check): $res"; fail=1
+fi
+
+# The public mirror (tools/publish/export.sh) carries no process files: no ROADMAP.md, no
+# ledgers, reviews or retros, no .claude/ (tools/publish/public-paths.txt). Every check below
+# reads one of them, so there the area ends here with a named skip, which tools/preflight.sh
+# prints. Both must be missing, so a working checkout that lost only one still fails below.
+if [ ! -f ROADMAP.md ] && [ ! -d .claude ]; then
+  echo "skip docs-process: the process ledgers, reviews and agent hooks are not in this checkout (public mirror)"
+  area_done docs
+  exit 0
+fi
+
 # # Assumption ledger: structural check so it cannot rot into decoration.
 if python3 -c '
 import re, sys
@@ -208,15 +227,6 @@ print(len(bullets), "findings ok")
   echo "ok:   docs/findings.md is tagged lines of at most 200 characters, at most 40, no blocker"
 else
   echo "FAIL: docs/findings.md breaks its form (docs/findings.md header; ROADMAP item 78)"; fail=1
-fi
-
-# HLE status lives at the handler (ROADMAP D28): every SVC() line of runtime/hle/svc_list.inc ends
-# with its status, every service srv: hands out has one `// HLE-STATUS [<name>]` line, and every
-# kernel call of docs/hle-services.md is in svc_list.inc. tools/hle-status.py prints the table.
-if res=$(python3 tools/hle-status.py --check 2>&1); then
-  echo "ok:   HLE status lines at the handlers: $res"
-else
-  echo "FAIL: HLE status lines (tools/hle-status.py --check): $res"; fail=1
 fi
 
 # AGENTS.md references: a page that names an AGENTS.md section must name one that exists (round 127).

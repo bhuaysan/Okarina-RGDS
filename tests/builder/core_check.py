@@ -31,7 +31,7 @@ cut = WORK / "cut.cci"
 cut.write_bytes((B / "aqee.cci").read_bytes()[:0x1000])
 for name, path, want in (("an encrypted ROM", B / "encrypted.cci", "encrypted"),
                          ("another title", B / "foreign.cci", "foreign"),
-                         ("another revision", B / "rev0.cci", "revision"),
+                         ("another build", B / "otherbuild.cci", "revision"),
                          ("a ROM verif refuses", B / "badmerkle.cci", "verif"),
                          ("a file that is no card image", B / "template.apk", "not_card"),
                          ("a file cut short", cut, "cut_short")):

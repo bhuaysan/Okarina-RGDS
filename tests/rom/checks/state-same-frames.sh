@@ -7,8 +7,14 @@
 # uninterrupted run's from frame N on. The title route at 30 and the sword route at 4000 (after
 # the first save file and five anchors, the circle pad in motion), as tests/rom/checks/state-same.sh.
 # expect: state-same-frames: title 30/60 capture SAME, title 30/60 boundary SAME, sword 4000/4600 capture SAME, sword 4000/4600 boundary SAME
+# expect-eur: state-same-frames: title 30/60 capture SAME, title 30/60 boundary SAME
+# expect-jpn: state-same-frames: title 30/60 capture SAME, title 30/60 boundary SAME
+# Other regions (item 145): docs/input/sword.input is a frame-timed recording of the USA title, so
+# the sword case runs for USA only; the title route has no input and runs in every region.
 out=
-for case in title:30:60:capture title:30:60:boundary sword:4000:4600:capture sword:4000:4600:boundary; do
+cases='title:30:60:capture title:30:60:boundary'
+[ "${REGION:-usa}" != usa ] || cases="$cases sword:4000:4600:capture sword:4000:4600:boundary"
+for case in $cases; do
   r=${case%%:*} rest=${case#*:}
   n=${rest%%:*} rest=${rest#*:}
   m=${rest%%:*} mode=${rest#*:}

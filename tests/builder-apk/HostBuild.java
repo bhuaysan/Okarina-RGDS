@@ -2,7 +2,7 @@
 // Usage: HostBuild <template.apk> <settings.properties> <code.elf> <rom> <romfs offset> <romfs size>
 //                  <key.pem> <out.apk> [<icon.png>]
 // Prints "BUILT <bytes> crc <ms> plan <ms> write <ms>"; fails if the file is not plan's size().
-package dev.oot3dnative.builder;
+package dev.okarina.builder;
 
 import java.io.BufferedOutputStream;
 import java.io.FileOutputStream;

@@ -20,7 +20,8 @@ ENTRANCES[entrance + setup] (the end state's setup, else the expected one) and `
 The cutscene setups (item 149): `patch --cutscene N` writes 0xFFF0 + N to NEXT_CUTSCENE and
 nothing else, refuses 13 and numbers past 15; `cutscene_setups` reads a synthetic scene file's
 alternate-header list up to its first entry that is no header; `scene_exits` reads the exit lists
-(code 0x13) of the main and alternate headers, `group_starts` adds the table's run starts, and
+(code 0x13) of the main and alternate headers, `group_starts` adds the table's run starts and its
+spawn-byte changes (`entrance_spawns`), and
 `cutscene_units` picks only group-first entrances whose group (up to the next such entrance) covers
 the setup; `scene_files` takes scenes 0..13 from the dungeon table the MQ byte
 names; a cutscene row names the setup it asked for and `report` marks its place `@<setup>`.
@@ -41,6 +42,17 @@ params; `spawn_writes` puts params at +14; `object_writes` puts -object into the
 and nothing else, none when 19 slots are full or the object is there; `host_stage(obj)` hands the
 guest that state and keeps it only when the slot reads loaded; `spawn-report` prints the abort
 group's class (SPAWN_VERDICTS' over the row's) and the object route's ids.
+Regions (item 145, docs/spikes/S38-regions.md): the USA, EUR and JPN builds hold the same data
+addresses and move their code in bands. `to_region` / `to_us` translate a code address by the
+band table (S38's facts, a band gap is None); the region is told by the image's literal pools
+(`entrances` on an ELF whose pools sit at the EUR / JPN addresses works, a mix of two regions'
+pools is refused, a pool word the band table has no place for is refused); `find-play <state>
+<code.elf>` looks for the play state's two code words of that image's region; a logged pc is
+taken to the USA pc for SPAWN_VERDICTS and GAME_OWN; ROM without a range gets it from
+`romtool romfs-range` (env_paths, tools/rom-range.sh, a fake romtool here) and IMAGE names
+another code.elf; the shell tools that take ROM (state-same, route-compare, golden-check,
+recording) run tools/rom-range.sh on it; tests/rom/run.sh reads the region from the ROM's
+product code, takes `# expect-<region>:` lines and skips `# us-only:` checks outside USA.
 SCENE_SWEEP names the tool (default tools/scene-sweep.py), for the revert experiments.
 Last line: `SCENE SWEEP CHECK: PASS <n> cases` or FAIL.
 """
@@ -208,9 +220,19 @@ def cutscene_checks(work, mod, st, play, heap, pools, blob_of):
 
     # --- group_starts: the run starts of the table and the entrances an exit list names ---
     gs = getattr(mod, "group_starts", lambda *a: None)
-    got = gs(table, {12, 40, -1, 35})
+    got = gs(table, {12, 40, -1, 35}, [0] * 40)
     check("group_starts: run starts, exit-list entrances inside the table, nothing else",
           got == {0, 10, 17, 30, 31, 34, 35, 12}, str(sorted(got or [])))
+    # round 281: a change of the spawn byte inside a run of one scene starts a group (an exit
+    # list need not name it), so a cutscene setup past it is not reached from the group before
+    spawns = [0] * 40
+    spawns[14:17] = [3, 3, 3]
+    got = gs(table, set(), spawns)
+    check("group_starts: a spawn-byte change inside a run starts a group",
+          got == {0, 10, 14, 17, 30, 31, 34, 35}, str(sorted(got or [])))
+    u, m = cu(table, {5: [4, 2]}, [5], True, got)
+    check("cutscene_units: a group ends where the spawn byte changes (10 reaches 2, not 4; 14 its own 2)",
+          u == [(10, 2), (14, 2)] and m == [(5, 4)], str((u, m)))
 
     # --- scene_exits: the exit lists (code 0x13) of the main and the alternate headers ---
     se = getattr(mod, "scene_exits", lambda d, n: None)
@@ -267,6 +289,63 @@ def cutscene_checks(work, mod, st, play, heap, pools, blob_of):
     check("row: a cutscene's row names its own setup, not the end state's", row == (
         "17", "1", "END", "END", "LOST", "adult/day cutscene 2 setup 6",
         "setup=3 age=0 time=0x8000", "6"), str(row))
+
+    # --- GAME_OWN (round 275): scene 89's setups 5 and 6 with the result the game's own overflow
+    # gives read `game-own (...)`; another result, setup or scene stays as the run gave it ---
+    e89 = [bytes([89, 0, 0, 0])] * 12 + [bytes([90, 0, 0, 0])] * 1573
+    elf89 = os.path.join(work, "scene89.elf")
+    make_elf(elf89, pools, e89)
+    t89 = mod.entrance_table(mod.Elf(elf89))
+    e89[5] = bytes([89, 6, 0, 0])
+    elfsp = os.path.join(work, "spawns.elf")
+    make_elf(elfsp, pools, e89)
+    sp = getattr(mod, "entrance_spawns", lambda *a: None)(mod.Elf(elfsp))
+    check("entrance_spawns: byte 1 of each entry, one per entrance",
+          sp is not None and len(sp) == len(t89) and sp[5] == 6 and set(sp[:5] + sp[6:]) == {0},
+          str(sp and sp[:8]))
+    hang, abort = "exit 137", ("guest: STOP data abort at pc 0x00478340 (guest code), address "
+                               "0x0000000f, lr 0x00358320, thread slot 0 (SIGSEGV)")
+
+    def g89(setup, g, entrance=1):
+        m = {"setup": setup, "table": t89, "label": "adult/day cutscene %d setup %d" %
+             (setup - 4, setup), "cutscene": setup - 4}
+        return mod.row_of(m, entrance, g, "END", "-", "-")[2]
+    got = g89(6, hang)
+    check("game-own: 89 setup 6 exit 137", got.startswith("game-own (exit 137): ") and
+          "0x002BB57C" in got, got)
+    got = g89(5, abort)
+    check("game-own: 89 setup 5 data abort at 0x00478340",
+          got.startswith("game-own (" + abort + "): "), got)
+    check("game-own: 89 setup 6 with another result stays", g89(6, "END") == "END")
+    check("game-own: 89 setup 5 with another pc stays",
+          g89(5, "guest: STOP data abort at pc 0x00256c4c") ==
+          "guest: STOP data abort at pc 0x00256c4c")
+    check("game-own: 89 setup 4 exit 137 stays", g89(4, hang) == hang)
+    check("game-own: another scene's setup 6 exit 137 stays", g89(6, hang, entrance=7) == hang)
+    # scene 99's setups 4 (child), 5 and 8 (adult) with their pcs read `game-own (...)`; another
+    # pc or END stays
+    e99 = [bytes([99, 0, 0, 0])] * 12 + [bytes([90, 0, 0, 0])] * 1573
+    elf99 = os.path.join(work, "scene99.elf")
+    make_elf(elf99, pools, e99)
+    t99 = mod.entrance_table(mod.Elf(elf99))
+
+    def g99(setup, g):
+        m = {"setup": setup, "table": t99, "label": "child/day cutscene %d setup %d" %
+             (setup - 4, setup), "cutscene": setup - 4}
+        return mod.row_of(m, 1, g, "END", "-", "-")[2]
+
+    def ab(pc):
+        return ("guest: STOP data abort at pc %s (guest code), address 0x00000030, lr 0x00461794, "
+                "thread slot 0 (SIGSEGV)" % pc)
+    for setup, pc, word in ((4, "0x0024af54", "Link + 0x12B8"), (5, "0x003513f4", "object 26"),
+                            (8, "0x0011800c", "actor 318")):
+        got = g99(setup, ab(pc))
+        check("game-own: 99 setup %d data abort at %s" % (setup, pc),
+              got.startswith("game-own (" + ab(pc) + "): ") and word in got, got)
+    check("game-own: 99 setup 5 END stays", g99(5, "END") == "END")
+    check("game-own: 99 setup 4 with setup 5's pc stays",
+          g99(4, ab("0x003513f4")) == ab("0x003513f4"))
+    check("game-own: 99 setup 6 data abort stays", g99(6, ab("0x0011800c")) == ab("0x0011800c"))
     rc = os.path.join(work, "report-cutscene")
     os.makedirs(rc)
     with open(os.path.join(rc, "sweep.tsv"), "w") as fh:
@@ -693,6 +772,241 @@ def spawn_checks(work, mod, pools):
           lines[-1] == "summary ids 9 hosted 8 nohost 1", o + err)
 
 
+FAKE_ROMTOOL = '#!/bin/sh\n[ "$1" = romfs-range ] || exit 3\n[ -n "$FAKE_FAIL" ] && { echo "romtool: bad" >&2; exit 1; }\necho "$2:0x1000:0x20"\n'
+
+
+def sh(args, env=None, cwd=None):
+    r = subprocess.run(args, capture_output=True, text=True, cwd=cwd, env={**os.environ, **(env or {})})
+    return r.returncode, r.stdout, r.stderr
+
+
+def region_checks(work, mod, pools):
+    rw = os.path.join(work, "region")
+    os.makedirs(rw)
+    # --- the band table: S38's facts (docs/spikes/S38-regions.md, region-match --facts) ---
+    facts = [  # (US address, EUR, JPN)
+        (0x00494BE4, 0x00494C04, 0x00494BBC), (0x0041AF74, 0x0041AF98, 0x0041AF4C),
+        (0x00448FA4, 0x00448FC4, 0x00448F7C), (0x002EAFE4, 0x002EAFE4, 0x002EAAFC),
+        (0x0045238C, 0x004523AC, 0x00452364), (0x002E2E60, 0x002E2E60, 0x002E2978),
+        (0x00378FF8, 0x00378FF8, 0x00378FF8), (0x003FD3C4, 0x003FD3C4, 0x003FD3C4),
+        (0x0031CBD8, 0x0031CBD8, 0x0031C6F0), (0x00478340, 0x00478360, 0x00478318)]
+    ok = all(mod.to_region(u, "usa") == u and mod.to_us(u, "usa") == u and
+             mod.to_region(u, "eur") == e and mod.to_us(e, "eur") == u and
+             mod.to_region(u, "jpn") == j and mod.to_us(j, "jpn") == u for u, e, j in facts)
+    check("regions: S38's facts translate both ways in all three bands", ok)
+    check("regions: an address in a band gap has no translation",
+          mod.to_region(0x00419F00, "eur") is None and mod.to_region(0x002B7000, "jpn") is None and
+          mod.to_us(0x00419F00, "eur") is None)
+
+    # --- scene_files on an image whose scene-pool literals sit at that region's addresses (S38) ---
+    alt = 0x0053CC84 + 4 * 0x18
+    for name, d, moved in (("eur", 32, {0x004487D0: 0x004487F0, 0x004487DC: 0x004487FC}),
+                           ("jpn", -40, {0x004487D0: 0x004487A8, 0x004487DC: 0x004487B4})):
+        sp = {**{k + d: v for k, v in pools.items()}, 0x002EAFE4 + (0 if name == "eur" else -1256): 0x004DC400,
+              0x002EAFE8 + (0 if name == "eur" else -1256): 0x004DCBA8,
+              0x002EAFEC + (0 if name == "eur" else -1256): 0x7A8,
+              0x002EAFF0 + (0 if name == "eur" else -1256): SCENES,
+              0x002EAFE0 + (0 if name == "eur" else -1256): SAVE,
+              0x002E4E8C + (0 if name == "eur" else -1256): 0x0053CC84,
+              alt: 0x00378FF8, 0x00379170: SAVE + 0x1000,
+              moved[0x004487D0]: 0xFFEF, moved[0x004487DC]: 0xFFF0}
+        e = os.path.join(rw, name + "-files.elf")
+        make_elf(e, sp, [bytes(4)] * 4, 0x002E4000,
+                 [(0x004DC400, b"rom:/scene/n0_info.zsi\0"), (SCENES + 0x8C * 20, b"rom:/scene/s20_info.zsi\0")])
+        sf = mod.scene_files(mod.Elf(e), 0)
+        check("regions: scene_files reads the %s image's pools" % name.upper(),
+              sf == {0: "/scene/n0_info.zsi", 20: "/scene/s20_info.zsi"} and mod.REGION == name, str(sf))
+        sp[0x002E4E8C + (0 if name == "eur" else -1256)] = 0x0053CC88
+        make_elf(e, sp, [bytes(4)] * 4, 0x002E4000)
+        code, out, err = sh(["python3", "-c", "import importlib.util as u,sys;s=u.spec_from_file_location('m',sys.argv[1]);m=u.module_from_spec(s);s.loader.exec_module(m);m.scene_files(m.Elf(sys.argv[2]),0)",
+                             TOOL, e])
+        check("regions: a changed scene pool of the %s image is refused" % name.upper(),
+              code == 2 and "another image" in err, err)
+
+    # --- the region is told by the pools; entrances works on each ---
+    entries = [bytes([3, 0, 2, 0x41])] * 5 + [bytes([111, 0, 0, 0])] * 1580
+    for name, d in (("eur", 32), ("jpn", -40)):
+        e = os.path.join(rw, name + ".elf")
+        make_elf(e, {k + d: v for k, v in pools.items()}, entries)
+        code, out, err = tool("entrances", e)
+        check("regions: entrances reads an image whose pools sit at the %s addresses" % name.upper(),
+              code == 0 and out.splitlines()[-1] == "summary scenes 1 entrances 1585", out + err)
+        mixed = dict({k + d: v for k, v in pools.items()})
+        k0 = 0x00448FA8
+        del mixed[k0 + d]
+        mixed[k0] = pools[k0]   # one pool at the USA address, the rest at the region's
+        make_elf(e, mixed, entries)
+        code, out, err = tool("entrances", e)
+        check("regions: pools of two regions mixed are refused (%s)" % name.upper(),
+              code == 2 and "another image" in err, err)
+    us = os.path.join(rw, "us.elf")
+    make_elf(us, pools, entries)
+    code, out, err = tool("entrances", us)
+    check("regions: the USA image is still read", code == 0, err)
+
+    # --- find-play follows the image's region ---
+    def state(name, words):
+        d = os.path.join(rw, name)
+        heap = bytearray(0x1000)
+        struct.pack_into("<II", heap, 4, *words)
+        make_state(d, [(0x0871E000, bytes(heap))])
+        return d
+    for name, d, rname in (("eur", 32, "eur"), ("jpn", -40, "jpn")):
+        e = os.path.join(rw, rname + "-p.elf")
+        make_elf(e, {k + d: v for k, v in pools.items()}, entries)
+        own = state("st-" + name, (0x0045238C + d, 0x0044E290 + d))
+        usw = state("stu-" + name, (0x0045238C, 0x0044E290))
+        code, out, err = tool("find-play", own, e)
+        check("regions: find-play with the %s image finds the %s words" % (name.upper(), name.upper()),
+              code == 0 and out.split() == ["0x0871e000"], out + err)
+        code, out, err = tool("find-play", usw, e)
+        check("regions: find-play with the %s image ignores the USA words" % name.upper(),
+              code == 0 and out.split() == [], out + err)
+        code, out, err = tool("find-play", usw, us)
+        check("regions: find-play with the USA image takes the USA words",
+              code == 0 and out.split() == ["0x0871e000"], out + err)
+
+    # --- a logged pc is the region's: SPAWN_VERDICTS and GAME_OWN read the USA pc ---
+    keep = mod.REGION
+    try:
+        mod.REGION = "jpn"
+        check("regions: jpn pc 0x0031c6f0 is the USA 0x0031CBD8 (id 186: own:parent)",
+              mod.SPAWN_VERDICTS.get((mod.us_pc("0x0031c6f0"), 186)) == "own:parent" and
+              mod.SPAWN_VERDICTS.get((mod.us_pc("0x0031cbd8"), 186)) is None)
+        g = "guest: STOP data abort at pc 0x00478318 (guest code), address 0x10"
+        check("regions: game-own names scene 89 setup 5 by the jpn pc",
+              mod.game_own(89, 5, g).startswith("game-own (" + g + ")"))
+        mod.REGION = "eur"
+        g = "guest: STOP data abort at pc 0x00478360 (guest code), address 0x10"
+        check("regions: game-own names scene 89 setup 5 by the eur pc",
+              mod.game_own(89, 5, g).startswith("game-own (" + g + ")") and
+              mod.game_own(89, 5, g.replace("0x00478360", "0x00478340")) ==
+              g.replace("0x00478360", "0x00478340"))
+        mod.REGION = "usa"
+        g = "guest: STOP data abort at pc 0x00478340 (guest code), address 0x10"
+        check("regions: game-own with the USA region as before",
+              mod.game_own(89, 5, g).startswith("game-own (") and
+              mod.us_pc("0x00419f00") == mod.us_pc("0x00419F00"))
+    finally:
+        mod.REGION = keep
+
+    # --- ROM without a range: romtool romfs-range (tools/rom-range.sh) ---
+    rom = os.path.join(rw, "plain.3ds")
+    with open(rom, "wb") as f:
+        f.write(b"x")
+    fake = os.path.join(rw, "build")
+    for sub in ("guest", "import"):
+        os.makedirs(os.path.join(fake, sub))
+    for f in ("guest/guest", "import/code.elf", "pica-replay", "romtool"):
+        with open(os.path.join(fake, f), "w") as fh:
+            fh.write(FAKE_ROMTOOL if f == "romtool" else "x")
+    os.chmod(os.path.join(fake, "romtool"), 0o755)
+    env = {"BUILD": fake, "ROM": rom}
+    envkeep = {k: os.environ.get(k) for k in ("BUILD", "ROM", "IMAGE")}
+    try:
+        os.environ.update(env)
+        os.environ.pop("IMAGE", None)
+        b, r = mod.env_paths()
+        check("regions: env_paths gives a plain ROM the range romtool prints", r == rom + ":0x1000:0x20", r)
+        os.environ["ROM"] = rom + ":0x2fd800:0x1c00c3f0"
+        os.environ["FAKE_FAIL"] = "1"
+        b, r = mod.env_paths()
+        check("regions: env_paths keeps a given range without calling romtool",
+              r == rom + ":0x2fd800:0x1c00c3f0", r)
+        check("regions: image_path is BUILD's import/code.elf, or IMAGE",
+              mod.image_path(fake) == os.path.join(fake, "import/code.elf"))
+        os.environ["IMAGE"] = "/x/y.elf"
+        check("regions: IMAGE names another code.elf", mod.image_path(fake) == "/x/y.elf")
+        os.environ.pop("IMAGE")
+        os.environ["ROM"] = rom
+        try:
+            mod.env_paths()
+            check("regions: a failing romtool is a refusal", False)
+        except SystemExit as e:
+            check("regions: a failing romtool is a refusal", e.code == 2)
+    finally:
+        for k, v in envkeep.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        os.environ.pop("FAKE_FAIL", None)
+    rr = "tools/rom-range.sh"
+    t = {"ROMTOOL": os.path.join(fake, "romtool")}
+    code, out, err = sh(["sh", rr, rom + ":0x2fd800:0x1c00c3f0"], t)
+    check("rom-range.sh: a spec with a range is printed as it is", code == 0 and
+          out == rom + ":0x2fd800:0x1c00c3f0\n", out + err)
+    code, out, err = sh(["sh", rr, rom], t)
+    check("rom-range.sh: a plain file gets romtool's range", code == 0 and out == rom + ":0x1000:0x20\n",
+          out + err)
+    code, out, err = sh(["sh", rr, rom], {**t, "FAKE_FAIL": "1"})
+    check("rom-range.sh: a failing romtool is exit 2", code == 2 and "rom-range:" in err, err)
+    code, out, err = sh(["sh", rr, rom + ".nosuch"], t)
+    check("rom-range.sh: a missing file is printed as given, for the tool to name",
+          code == 0 and out == rom + ".nosuch\n", out + err)
+    code, out, err = sh(["sh", rr, "stub.bin:0:1"], t)
+    check("rom-range.sh: a decimal range is a range", code == 0 and out == "stub.bin:0:1\n", out + err)
+    code, out, err = sh(["sh", rr, rom], {"ROMTOOL": os.path.join(rw, "nosuch")})
+    check("rom-range.sh: a missing romtool is exit 2", code == 2 and "no romtool" in err, err)
+
+    # --- the shell tools run it: a failing romtool stops each with the helper's message ---
+    bad = {**t, "FAKE_FAIL": "1", "ROM": rom, "BUILD": fake}
+    for name, args in (("state-same.sh", ["title", "1", "2"]), ("golden-check.sh", [os.path.join(rw, "g")]),
+                       ("route-compare.sh", ["title"])):
+        code, out, err = sh(["sh", "tools/" + name, *args], bad)
+        check("%s: ROM goes through rom-range.sh" % name,
+              code == 2 and "rom-range: romtool romfs-range failed" in out + err, "%d %s %s" % (code, out, err))
+    rdir = os.path.join(rw, "recdir")
+    os.makedirs(os.path.join(rdir, "save"))
+    with open(os.path.join(rdir, "play.input"), "w") as fh:
+        fh.write("# --record-input\n# end at frame 10\n")
+    with open(os.path.join(rdir, "guest.lines"), "w") as fh:
+        fh.write("x\n")
+    code, out, err = sh(["sh", "tools/recording.sh", "replay", rdir], bad)
+    check("recording.sh: ROM goes through rom-range.sh",
+          code == 2 and "rom-range: romtool romfs-range failed" in out + err, "%d %s %s" % (code, out, err))
+
+    # --- tests/rom/run.sh: the region from the ROM's product code, per-region expects, US-only skips ---
+    for name, code_, want in (("usa", b"CTR-P-AQEE", "usa"), ("eur", b"CTR-P-AQEP", "eur"),
+                              ("jpn", b"CTR-P-AQEJ", "jpn"), ("bad", b"CTR-P-AQEX", None)):
+        img = os.path.join(rw, name + ".img")
+        d = bytearray(0x400)
+        struct.pack_into("<I", d, 0x120, 1)   # NCSD partition 0 at 0x200
+        d[0x200 + 0x150:0x200 + 0x150 + len(code_)] = code_
+        with open(img, "wb") as f:
+            f.write(d)
+        chk = os.path.join(rw, "checks-" + name)
+        os.makedirs(chk)
+        for fn, body in (("a.sh", '# expect: usa-line\n# expect-eur: eur-line\n# expect-jpn: jpn-line\n'
+                                  'case $REGION in usa) echo usa-line;; eur) echo eur-line;; jpn) echo jpn-line;; esac\n'),
+                         ("b.sh", '# expect: ran-b\n# us-only: the reason\necho ran-b\n'),
+                         ("c.sh", '# expect: ran-c\necho ran-c\n'),
+                         ("d.sh", '# expect: ran-d\n# expect-eur: ran-d-eur\n# us-only: pinned to the USA\n'
+                                  'case $REGION in eur) echo ran-d-eur;; *) echo ran-d;; esac\n')):
+            with open(os.path.join(chk, fn), "w") as f:
+                f.write(body)
+        code, out, err = sh(["sh", "tests/rom/run.sh", "--checks-only"],
+                            {"ROM": img + ":0x1:0x1", "ROM_CHECKS": chk, "ROM_STAGE_DIR": os.path.join(rw, "stage-" + name)})
+        text = out + err
+        if want is None:
+            check("run.sh: an unknown product code is a FAIL naming it",
+                  code == 1 and "CTR-P-AQEX" in text and "ROM STAGE: FAIL" in text, text)
+            continue
+        lines = text.splitlines()
+        exp_a = "ok:   ROM check a: %s-line" % want
+        skip_b = "skip  ROM check b: US-only: the reason (%s)" % want
+        run_b = "ok:   ROM check b: ran-b"
+        run_d = "ok:   ROM check d: ran-d-eur" if want == "eur" else \
+            ("ok:   ROM check d: ran-d" if want == "usa" else "skip  ROM check d: US-only: pinned to the USA (jpn)")
+        check("run.sh: region %s takes its own expect line" % want, code == 0 and exp_a in lines, text)
+        check("run.sh: region %s: a us-only check %s" % (want, "runs" if want == "usa" else "is a named skip"),
+              (run_b if want == "usa" else skip_b) in lines, text)
+        check("run.sh: region %s: a check with neither runs on the USA line, an own expect beats us-only" % want,
+              "ok:   ROM check c: ran-c" in lines and run_d in lines, text)
+        check("run.sh: region %s is named in the notes, the four checks counted" % want,
+              ("note  ROM region: %s" % want) in lines and "note  ROM checks: 4 in %s" % chk in lines, text)
+
+
 def main():
     work = sys.argv[1]
     shutil.rmtree(work, ignore_errors=True)
@@ -1037,6 +1351,7 @@ def main():
     cutscene_checks(work, mod, st, play, heap, pools, blob_of)
     random_checks(work, mod, elf, play, heap)
     spawn_checks(work, mod, pools)
+    region_checks(work, mod, pools)
 
     for f in fails:
         print("FAIL: " + f)

@@ -7,7 +7,7 @@ No keys are handled (ROADMAP D7): an encrypted dump is refused, never decrypted.
 
 Sources (all saved in docs/reference/):
 - NCSD - 3dbrew.html: magic "NCSD" at 0x100, partition table at 0x120 ({offset, size} u32 in
-  media units of 0x200), Card Info Header 0x310 "Title version".
+  media units of 0x200).
 - NCCH - 3dbrew.html: magic "NCCH" at 0x100, 0x150 "Product code" (0x10 bytes), 0x160
   "Extended header SHA-256 hash (SHA256 of 2x Alignment Size, beginning at 0x0 of ExHeader)",
   0x180 exheader size; the exheader follows the 0x200-byte header.
@@ -26,11 +26,19 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-PRODUCT_CODE = "CTR-P-AQEE"
-# ASSUMPTION: Rev 1 of the card is NCSD title version 16 (v1.1.0); read on the owner's USA Rev 1
-# card and its Europe Rev 1 card (docs/rom-layout.md's two images), both 16; flips if a Rev 1 card
-# carries another title version or Rev 0 carries 16.
-TITLE_VERSION_REV1 = 16
+# {product code: (region, SHA-256 of the stored .code from the ExeFS header)}; mirrors kTitles in
+# romtool/src/romtool.cpp. The build is told by its .code, not by the card's title version.
+# The hashes are identifiers of a build only (owner, 2026-12-09), no content; each was measured on
+# the owner's dump of that region (USA Rev 1 .cci, Europe .3ds, Japan .3ds).
+# ASSUMPTION: the card title version does not tell the build: the owner's JPN .3ds reads 0 (card
+# info 0x200 is 0xFFFFFFFF) with the same .code as the eShop title (TMD 16); a .3ds converted
+# from a CIA likely zeroes it for any region. Flips if a Rev 0 and a Rev 1 .code are found to
+# share one ExeFS hash.
+TITLES = {
+    "CTR-P-AQEE": ("USA", "53d792affc60a195e65d196896e3eabcef80b6cca918dcc9f14d92d6275160db"),
+    "CTR-P-AQEP": ("EUR", "fe5830b147f48c4ec01f3c534823625104157c343725b32510acfe5ab3d407f3"),
+    "CTR-P-AQEJ": ("JPN", "d35d0af509a5f2c4db6d6780f01b25c464b427b8be96ea072f0ffe8ac40bd13e"),
+}
 MEDIA_UNIT = 0x200
 EXHEADER_HASHED = 0x400  # "2x Alignment Size" (NCCH page; docs/rom-layout.md: 0x4200..0x45FF)
 
@@ -62,12 +70,13 @@ def _read(f, off: int, n: int) -> bytes:
     return b
 
 
-def check_header(path: Path) -> None:
-    """Refuse anything but a decrypted CTR-P-AQEE Rev 1 card image, by name."""
+def check_header(path: Path) -> str:
+    """Refuse anything but a decrypted Ocarina of Time 3D card image (USA, Europe or Japan, each by its
+    .code), by name; returns the region."""
     with open(path, "rb") as f:
         if _read(f, 0x100, 4) != b"NCSD":
             raise RomError("not a 3DS card image (.cci / .3ds): no NCSD header. "
-                           "A .cia or an encrypted container is not accepted", "not_card")
+                           "A .cia, .cxi or an encrypted container is not accepted", "not_card")
         p0_off, p0_size = struct.unpack("<II", _read(f, 0x120, 8))
         if p0_size == 0:
             raise RomError("the card image has no game partition", "no_game")
@@ -75,9 +84,10 @@ def check_header(path: Path) -> None:
         if _read(f, ncch + 0x100, 4) != b"NCCH":
             raise RomError("the game partition has no NCCH header", "no_game")
         product = _read(f, ncch + 0x150, 0x10).rstrip(b"\0").decode("ascii", "replace")
-        if product != PRODUCT_CODE:
+        if product not in TITLES:
             raise RomError(f"this is {product!r}, not The Legend of Zelda: Ocarina of Time 3D "
-                           f"(USA) - only {PRODUCT_CODE} Rev 1 is supported", "foreign")
+                           f"({', '.join(TITLES)}) - only those are supported", "foreign")
+        region, want_code = TITLES[product]
         # The decryption check comes before the revision: the exheader hash needs no key, and an
         # encrypted dump is the commonest wrong input.
         want = _read(f, ncch + 0x160, 0x20)
@@ -85,10 +95,23 @@ def check_header(path: Path) -> None:
         if hashlib.sha256(exh).digest() != want:
             raise RomError("the ROM is encrypted (or damaged): its extended header does not match "
                            "its hash. Dump the card again as a decrypted image", "encrypted")
-        title_version = struct.unpack("<H", _read(f, 0x310, 2))[0]
-        if title_version != TITLE_VERSION_REV1:
-            raise RomError(f"this is {PRODUCT_CODE} with title version {title_version}, "
-                           f"not Rev 1 ({TITLE_VERSION_REV1}) - only Rev 1 is supported", "revision")
+        # The ExeFS header: ten 16-byte entries (name, offset, size), hashes from 0x200 down
+        # (3dbrew ExeFS); romtool verif later checks the file against its entry.
+        (exefs_off,) = struct.unpack("<I", _read(f, ncch + 0x1A0, 4))
+        exefs = _read(f, ncch + exefs_off * MEDIA_UNIT, 0x200)
+        code_hex = ""
+        for i in range(10):
+            if exefs[i * 16:i * 16 + 8] == b".code\0\0\0":
+                code_hex = exefs[0x200 - 32 * (i + 1):0x200 - 32 * i].hex()
+                break
+        if not code_hex:
+            raise RomError("the game partition has no .code", "no_game")
+        # Test hook, as in romtool.cpp: hashes of synthetic fixtures, unset in the product.
+        extra = os.environ.get("OKARINA_TEST_BUILD_SHA256", "").split(",")
+        if code_hex != want_code and code_hex not in extra:
+            raise RomError(f"the .code of this {product} is not a build this port knows "
+                           "(Rev 1 of the USA, Europe or Japan game)", "revision")
+        return region
 
 
 def _run(romtool: Path, *args: str) -> str:

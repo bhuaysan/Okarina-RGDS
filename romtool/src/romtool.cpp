@@ -2175,12 +2175,42 @@ int cmd_extract(const char* path, const fs::path& out) {
 // NCSD magic at 0x100, partition 0 {offset, size} in media units at 0x120, Card Info Header
 // title version at 0x310; NCCH magic at +0x100, product code at +0x150, exheader hash at +0x160
 // over the exheader's first 0x400 bytes (docs/rom-layout.md, "Decryption check").
-constexpr const char* kProductCode = "CTR-P-AQEE";
-// ASSUMPTION: Rev 1 of the card is NCSD title version 16 (rom.py's TITLE_VERSION_REV1, read on
-// the owner's USA and Europe Rev 1 cards); flips if a Rev 1 card carries another title version.
-constexpr uint16_t kTitleVersionRev1 = 16;
+struct Title {
+  const char* product;
+  const char* region;
+  const char* code_sha256;  // the ExeFS header's SHA-256 of the stored .code, lowercase hex
+};
+// Ocarina of Time 3D, decrypted card images (ROADMAP D52, docs/spikes/S38-regions.md). Mirrors
+// builder/oot3d_builder/rom.py's TITLES, in the same order.
+// The build is told by its .code, not by the card's title version: the hash is read from the
+// ExeFS header (3dbrew ExeFS: each file's SHA-256, entry i's at 0x200 - 32*(i+1); romtool verif
+// later checks the file against it).
+// The hashes are identifiers of a build only (owner, 2026-12-09), no content; each was measured
+// on the owner's dump of that region.
+// ASSUMPTION: the card title version does not tell the build: the owner's JPN .3ds reads 0 (card
+// info 0x200 is 0xFFFFFFFF) with the same .code as the eShop title (TMD 16); a .3ds converted
+// from a CIA likely zeroes it for any region. Flips if a Rev 0 and a Rev 1 .code are found to
+// share one ExeFS hash (then this table cannot tell them apart).
+constexpr Title kTitles[] = {
+    // USA Rev 1, "...(USA) (En,Fr,Es) (Rev 1).cci"
+    {"CTR-P-AQEE", "USA", "53d792affc60a195e65d196896e3eabcef80b6cca918dcc9f14d92d6275160db"},
+    // Europe, "...(Europe).3ds"
+    {"CTR-P-AQEP", "EUR", "fe5830b147f48c4ec01f3c534823625104157c343725b32510acfe5ab3d407f3"},
+    // Japan, "...(Japan).3ds"
+    {"CTR-P-AQEJ", "JPN", "d35d0af509a5f2c4db6d6780f01b25c464b427b8be96ea072f0ffe8ac40bd13e"},
+};
 
-romcore::Kind check_header(std::FILE* f, std::string* detail) {
+// Test hook: OKARINA_TEST_BUILD_SHA256 = comma-separated lowercase hex hashes that count as a
+// known build for any product code. The synthetic fixtures have no game .code, so their tests
+// name their own; unset in the app and the builder.
+bool test_build(const std::string& hex) {
+  const char* e = std::getenv("OKARINA_TEST_BUILD_SHA256");
+  if (e == nullptr) return false;
+  const std::string list = std::string(",") + e + ",";
+  return list.find("," + hex + ",") != std::string::npos;
+}
+
+romcore::Kind check_header(std::FILE* f, std::string* detail, std::string* region) {
   using romcore::Kind;
   uint8_t b[0x400];
   const auto got = [&](uint64_t off, size_t n) { return read_at(f, off, b, n); };
@@ -2203,10 +2233,14 @@ romcore::Kind check_header(std::FILE* f, std::string* detail) {
   if (!got(ncch + 0x150, 0x10)) return Kind::cut_short;
   std::string product(reinterpret_cast<const char*>(b), 0x10);
   while (!product.empty() && product.back() == '\0') product.pop_back();
-  if (product != kProductCode) {
+  const Title* title = nullptr;
+  for (const Title& t : kTitles)
+    if (product == t.product) title = &t;
+  if (title == nullptr) {
     for (char& c : product)
       if (c < 0x20 || c > 0x7e) c = '?';
-    *detail = "product code \"" + product + "\", not " + kProductCode;
+    *detail = "product code \"" + product +
+              "\", not Ocarina of Time 3D (CTR-P-AQEE, CTR-P-AQEP or CTR-P-AQEJ)";
     return Kind::foreign;
   }
   // The decryption check comes before the revision: the exheader hash needs no key, and an
@@ -2221,13 +2255,31 @@ romcore::Kind check_header(std::FILE* f, std::string* detail) {
     *detail = "the extended header does not match its hash";
     return Kind::encrypted;
   }
-  if (!got(0x310, 2)) return Kind::cut_short;
-  const uint16_t version = uint16_t(b[0] | (b[1] << 8));
-  if (version != kTitleVersionRev1) {
-    *detail = "title version " + std::to_string(version) + ", not Rev 1 (" +
-              std::to_string(kTitleVersionRev1) + ")";
+  // The ExeFS header: ten 16-byte entries (name, offset, size), their hashes from 0x200 down.
+  if (!got(ncch + 0x1A0, 4)) return Kind::cut_short;
+  const uint64_t exefs = ncch + uint64_t(u32le(b)) * kMediaUnit;
+  if (!got(exefs, 0x200)) return Kind::cut_short;
+  std::string code_hex;
+  for (int i = 0; i < 10; i++) {
+    if (std::memcmp(b + i * 16, ".code\0\0\0", 8) != 0) continue;
+    static const char* digits = "0123456789abcdef";
+    for (int k = 0; k < 32; k++) {
+      const uint8_t v = b[0x200 - 32 * (i + 1) + k];
+      code_hex += digits[v >> 4];
+      code_hex += digits[v & 15];
+    }
+    break;
+  }
+  if (code_hex.empty()) {
+    *detail = "the game partition has no .code";
+    return Kind::no_game;
+  }
+  if (code_hex != title->code_sha256 && !test_build(code_hex)) {
+    *detail = std::string("the .code of this ") + title->product +
+              " is not a build this port knows (Rev 1 of the USA, Europe or Japan game)";
     return Kind::revision;
   }
+  *region = title->region;
   return Kind::ok;
 }
 
@@ -2243,7 +2295,7 @@ romcore::Check check_rom(const char* path, romcore::ProgressFn fn, void* ctx,
     c.detail = std::strerror(errno);
     return c;
   }
-  c.kind = check_header(f, &c.detail);
+  c.kind = check_header(f, &c.detail, &c.region);
   if (c.kind == Kind::cut_short) c.detail = "the file ends inside a header";
   if (c.kind != Kind::ok) {
     std::fclose(f);
@@ -2366,7 +2418,7 @@ int cmd_check(const char* path) {
 }
 
 // romtool import <rom> --out DIR: the app's import from the command line (its time on the
-// device, docs/perf.md). Prints "IMPORT: ok <size>" or "IMPORT: <kind> <detail>".
+// device, docs/perf.md). Prints "IMPORT: ok <size> <region>" or "IMPORT: <kind> <detail>".
 int cmd_import(const char* path, const char* out) {
   std::error_code ec;
   fs::create_directories(out, ec);
@@ -2375,7 +2427,7 @@ int cmd_import(const char* path, const char* out) {
     std::printf("IMPORT: %s %s\n", romcore::kind_name(c.kind), c.detail.c_str());
     return 1;
   }
-  std::printf("IMPORT: ok %llu\n", (unsigned long long)c.romfs_size);
+  std::printf("IMPORT: ok %llu %s\n", (unsigned long long)c.romfs_size, c.region.c_str());
   return 0;
 }
 

@@ -83,6 +83,7 @@ int main(int argc, char** argv) {
   Seen seen;
   const romcore::Check c = romcore::check(good, on_progress, &seen);
   expect(c.kind == romcore::Kind::ok, "check accepts the CTR-P-AQEE Rev 1 fixture");
+  expect(c.region == "USA", "check names the region of CTR-P-AQEE: USA");
   char line[1200];
   std::snprintf(line, sizeof line, "%s:0x%llx:0x%llx", good, (unsigned long long)c.romfs_offset,
                 (unsigned long long)c.romfs_size);

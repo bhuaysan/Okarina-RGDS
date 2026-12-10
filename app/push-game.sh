@@ -8,7 +8,7 @@
 # they are ROM-derived (AGENTS.md section 1). The input scripts are ours (presses and frame
 # numbers, in git): they go from the host to /data/local/tmp/oot3ds/input/ and from there into
 # the app's storage the same way.
-# Then: adb shell am start -n dev.oot3dnative.app/.Main --es image code.elf \
+# Then: adb shell am start -n dev.okarina.app/.Main --es image code.elf \
 #         --es romfs oot3d.cci:0x2fd800:0x1c00c3f0 --es save <fresh name> --ei frames <n> \
 #         [--es input walk.input]
 # Usage: sh app/push-game.sh [<name>.input ...]   (default: every docs/input/*.input; ADB may
@@ -18,8 +18,8 @@
 # Prints "PUSH GAME: PASS" when every copy has the md5 of its source.
 set -eu
 cd "$(dirname "$0")/.."
-ADB=${ADB:-/home/ben/Tools/android-sdk/platform-tools/adb}
-APP=dev.oot3dnative.app
+ADB=${ADB:-$HOME/Tools/android-sdk/platform-tools/adb}
+APP=dev.okarina.app
 SRC=/data/local/tmp/oot3ds
 # Without adb every command below would fail with nothing on stdout (set -e): say so (round 092).
 [ -x "$ADB" ] || { echo "PUSH GAME: FAIL no adb at $ADB (set ADB)"; exit 2; }

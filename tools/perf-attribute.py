@@ -6,7 +6,7 @@ Usage: python3 tools/perf-attribute.py <profile> <log> [<guest.log>]
          (the second form is tools/perf-check.sh's; see there)
 
 <log> is the app's logcat of the run (`adb logcat -d -s OOT3D`, or the bare lines), <guest.log>
-the guest's log of the same run (`run-as dev.oot3dnative.app cat files/guest.log`), both of a run
+the guest's log of the same run (`run-as dev.okarina.app cat files/guest.log`), both of a run
 with `--ei profile 1` (the WINDOW and MEASURE lines). <profile> is a profile of docs/perf.md's
 Profiles table; it names the scene.
 

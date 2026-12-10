@@ -38,7 +38,7 @@ ta_case "recomp docs" "recomp/isa.cpp"
 ta_case "romtool recomp docs builder" "romtool/src/romtool.cpp"
 ta_case "docs builder builder-apk" "builder/oot3d_builder/sign.py" "tests/builder/run.sh"
 ta_case "docs builder" "tests/builder/run.sh"
-ta_case "docs builder-apk" "builder-apk/src/dev/oot3dnative/builder/V2Signer.java" "tests/builder-apk/run.sh"
+ta_case "docs builder-apk" "builder-apk/src/dev/okarina/builder/V2Signer.java" "tests/builder-apk/run.sh"
 ta_case "pica docs app guest" "runtime/pica/draw.cpp"
 ta_case "pica docs app guest boundary" "runtime/shared/boundary.h"
 ta_case "pica docs" "docs/reference/GPU_Internal Registers - 3dbrew.html"
@@ -594,7 +594,7 @@ rm -rf "$DS"
 # --foreground makes its own process group, which the terminal never signals); the time limit
 # must still end a hung guest. tests/tools/pty-intr.py, over tests/tools/hang.s (a guest that
 # loops without end), once per case.
-GUEST_NDK=${ANDROID_NDK:-/home/ben/Tools/android-sdk/ndk/27.2.12479018}
+GUEST_NDK=${ANDROID_NDK:-$HOME/Tools/android-sdk/ndk/27.2.12479018}
 PTY=$FIX/pty-intr; rm -rf "$PTY"; mkdir -p "$PTY"
 if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
    command -v qemu-arm >/dev/null 2>&1 && unshare -Urpf true 2>/dev/null; then
@@ -714,6 +714,7 @@ fi
 if python3 tests/tools/perf-tools-check.py "$FIX/perf-tools" >"$FIX/perf-tools.txt" 2>&1 &&
    tail -n 1 "$FIX/perf-tools.txt" | grep -q '^PERF TOOLS CHECK: PASS [0-9]* cases$'; then
   echo "ok:   tools/perf-attribute.py and tools/perf-check.sh on synthetic logs: $(tail -n 1 "$FIX/perf-tools.txt" | sed 's/.*PASS //')"
+  grep '^skip ' "$FIX/perf-tools.txt" || true
 else
   echo "FAIL: the perf tools' check:"; sed 's/^/      /' "$FIX/perf-tools.txt" | tail -n 12; fail=1
 fi
@@ -830,6 +831,17 @@ if python3 tests/tools/room-state-check.py "$FIX/room-state" >"$FIX/room-state.t
   echo "ok:   tools/room-state.py: $(tail -n 1 "$FIX/room-state.txt" | sed 's/.*PASS //')"
 else
   echo "FAIL: the room state check:"; sed 's/^/      /' "$FIX/room-state.txt" | tail -n 12; fail=1
+fi
+
+# --- tools/region-match.py (tests/tools/region-match-check.py, spike S38, ROADMAP item 145) -------
+# Two synthetic ELFs, the target's code moved by 8 words: a site with a moved BL and a moved code
+# literal found at +32, a site whose near words repeat found only at a wider window, an
+# overwritten site absent, a table as data, a .bss address through its literals.
+if python3 tests/tools/region-match-check.py "$FIX/region-match" >"$FIX/region-match.txt" 2>&1 &&
+   tail -n 1 "$FIX/region-match.txt" | grep -q '^REGION MATCH CHECK: PASS [0-9]* cases$'; then
+  echo "ok:   tools/region-match.py: $(tail -n 1 "$FIX/region-match.txt" | sed 's/.*PASS //')"
+else
+  echo "FAIL: the region match check:"; sed 's/^/      /' "$FIX/region-match.txt" | tail -n 12; fail=1
 fi
 
 # --- tools/material-sweep.py (tests/tools/material-sweep-check.py, ROADMAP item 132 sweep c) ------

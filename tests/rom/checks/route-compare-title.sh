@@ -4,6 +4,7 @@
 # build/reference/ (frames of the game, never in the repository) is not there. Runs the guest
 # for 601 frames.
 # expect: picture: END
+# us-only: the reference frames (build/reference/azahar-title) are the USA title's
 COMMON=$(git rev-parse --git-common-dir)
 MAIN=$(cd "$COMMON/.." && pwd)
 RF=${REF:-$MAIN/build/reference}

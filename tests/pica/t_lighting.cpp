@@ -13,6 +13,8 @@
 // lights, ambient only, every lookup table off), not the game's values.
 #include <math.h>
 
+#include <initializer_list>
+
 #include "combiner.h"
 #include "lighting.h"
 #include "pica_test.h"
@@ -76,7 +78,6 @@ int main() {
   static const char kLut[] = "enables a lookup table: not implemented";
   static const char kPositional[] = "is a positional light with a diffuse colour: not implemented";
   static const char kInf[] = "has an infinite or NaN component";
-  static const char kZero[] = "is the zero vector: a directional light without a direction";
   static const char kTwoSided[] = "selects two-sided diffuse: not implemented";
   static const char kTwice[] = "names a light twice";
   static const char* const kPrimary = nullptr;  // let through: no stop, no reason
@@ -191,7 +192,7 @@ int main() {
         {kL2 + 1, 1u << 28, kL2 + 1, pica::kNumRegs, kUnlisted},      // SPECULAR1 bit 28
         {kL3, 1u << 8, pica::kNumRegs, pica::kNumRegs, kPrimary},     // light 3: not enabled
         {kL5 + 9, 0, kL5 + 9, pica::kNumRegs, kPosSpec},             // positional
-        {kL5 + 5, 0, kL5 + 4, pica::kNumRegs, kZero},                // no direction
+        {kL5 + 5, 0, pica::kNumRegs, pica::kNumRegs, kPrimary},      // no direction: L^ = 0
         {kL5 + 9, 3, kL5 + 9, kL5 + 9, kTwoSided},
         {0x1D4, 0, 0x1D4, pica::kNumRegs, kUnlisted},
         {0x1C4, kConfig1 & ~(1u << 17), 0x1C4, 0x1C4, kLut},         // D1
@@ -403,8 +404,9 @@ int main() {
         {0, 0, pica::kNumRegs, kPrimary},
         {kL5 + 9, 0, kL5 + 9, kPositional},                    // positional
         {kL2 + 9, 0, pica::kNumRegs, kPrimary},                // light 2 positional, diffuse 0
-        {kL5 + 5, 0, kL5 + 4, kZero},                          // (0, 0, 0)
-        {kL5 + 5, 0x0001, kL5 + 4, kZero},                     // Z exponent 0: zero
+        {kL5 + 5, 0, pica::kNumRegs, kPrimary},                // (0, 0, 0): L^ = 0
+        {kL5 + 5, 0x8000, pica::kNumRegs, kPrimary},           // (0, 0, -0): the same
+        {kL5 + 5, 0x0001, pica::kNumRegs, kPrimary},           // Z exponent 0: zero
         {kL5 + 5, 0x7C00, kL5 + 5, kInf},                      // Z infinite
         {kL5 + 5, 0xFE00, kL5 + 5, kInf},                      // Z NaN
         {kL5 + 4, 0x00007C00, kL5 + 4, kInf},                  // X infinite
@@ -469,6 +471,49 @@ int main() {
     CHECK(pica::combiner_config(g, &c) == pica::kNumRegs);
     CHECK(vec(c.lit_light[0], r3, r3, r3) && c.lit_light[1][3] == 1 && c.lit_light[3][3] == 0);
   }
+  // A light vector of length 0, +0 and -0 in every component (ORACLE-NOTE:
+  // docs/oracle/fragment-lighting.md 11, the port's L^ = 0): light 5 is handed on with the vector
+  // (0, 0, 0), no NaN, its colour marked 1.0, and per fragment it adds no diffuse term, so the
+  // primary colour is light 2's diffuse over the global ambient, the same as with light 5's
+  // diffuse colour 0. The ambients 0, so nothing saturates: R 0x10 + 0x40, G and B 0x10.
+  for (const uint32_t z : {0x0000u, 0x8000u}) {
+    pica::Gpu g;
+    base(g);
+    set(g, kL5 + 3, 0);
+    set(g, kL2 + 3, 0);
+    set(g, kL5 + 2, 0x08010020);  // R 0x80, G 0x40, B 0x20
+    set(g, kL5 + 4, z << 16 | z);
+    set(g, kL5 + 5, z);
+    set(g, kL2 + 2, 0x04000000);  // R 0x40, towards (0, 0, 1)
+    pica::Combiner c;
+    const uint32_t got = pica::combiner_config(g, &c);
+    if (got != pica::kNumRegs)
+      printf("zero 0x%04X: 0x%03X %s\n", z, got, c.stop_why ? c.stop_why : "-");
+    CHECK(got == pica::kNumRegs && c.lit);
+    CHECK(vec(c.lit_light[0], 0, 0, 1) && c.lit_light[1][3] == 1);
+    for (uint32_t k = 0; k < 3; ++k) CHECK(c.lit_light[2][k] == 0 && !isnan(c.lit_light[2][k]));
+    CHECK(vec(c.lit_light[3], 0x80 / 255.0f, 0x40 / 255.0f, 0x20 / 255.0f) &&
+          c.lit_light[3][3] == 1 && c.lit_light[5][3] == 0);
+    const float ups[3][4] = {{0, 0, 1, 0}, {1, 0, 0, 0}, {0.3f, -0.4f, 0.5f, 0.6f}};
+    for (const auto& up : ups) {
+      float out[4];
+      pica::lighting_fragment(c.lit_primary, c.lit_light, up, out);
+      for (uint32_t k = 0; k < 4; ++k) CHECK(!isnan(out[k]));
+      pica::Gpu h;
+      base(h);
+      set(h, kL5 + 3, 0);
+      set(h, kL2 + 3, 0);
+      set(h, kL2 + 2, 0x04000000);
+      pica::Combiner d;
+      CHECK(pica::combiner_config(h, &d) == pica::kNumRegs && d.lit_light[3][3] == 0);
+      float alone[4];
+      pica::lighting_fragment(d.lit_primary, d.lit_light, up, alone);
+      CHECK(rgba(out, alone[0], alone[1], alone[2], alone[3]));
+    }
+    float out[4];
+    pica::lighting_fragment(c.lit_primary, c.lit_light, ups[0], out);
+    CHECK(rgba(out, 0x50 / 255.0f, 0x10 / 255.0f, 0x10 / 255.0f, 1));
+  }
   // A direction along one axis other than Z is not the zero vector: Y alone (0, 1, 0), X alone
   // (1, 0, 0), each with Z 0. And the permutation's order, not the IDs': PERMUTATION 0x25 hands
   // on light 5 first, then light 2.
@@ -500,6 +545,48 @@ int main() {
           vec(c.lit_light[1], 0x80 / 255.0f, 0x40 / 255.0f, 0x20 / 255.0f));
     CHECK(vec(c.lit_light[2], 0, 0, 1) && vec(c.lit_light[3], 1, 0, 0) &&
           c.lit_light[5][3] == 0);
+  }
+  // Falsifier, round 283: the edges of the zero vector (ORACLE-NOTE:
+  // docs/oracle/fragment-lighting.md 11, "Float format of the vector"). f16() reads exponent 0 as
+  // a zero (its ASSUMPTION), so a vector of denormals only is the zero vector and is handed on as
+  // L^ = 0, not normalized to a unit vector; the smallest normal value (exponent 1, 2^-14) is no
+  // zero and normalizes to a unit vector; a -0 beside a non-zero component is no zero vector.
+  {
+    const struct {
+      uint32_t xy, z;
+      float l[3];
+    } edges[] = {
+        {0x00000001, 0x0000, {0, 0, 0}},  // X the smallest denormal, Y, Z +0: zero
+        {0x83FF0000, 0x0000, {0, 0, 0}},  // Y the largest denormal of sign -: zero
+        {0x00000000, 0x8001, {0, 0, 0}},  // Z a denormal of sign -: zero
+        {0x00000400, 0x0000, {1, 0, 0}},  // X 2^-14, the smallest normal value: (1, 0, 0)
+        {0x84000000, 0x8000, {0, -1, 0}},  // Y -2^-14 beside -0: (0, -1, 0)
+        {0x80000000, 0x3C00, {0, 0, 1}},  // Y -0, Z 1: (0, 0, 1)
+    };
+    for (const auto& e : edges) {
+      pica::Gpu g;
+      base(g);
+      set(g, kL5 + 2, 0x01004010);
+      set(g, kL5 + 4, e.xy);
+      set(g, kL5 + 5, e.z);
+      pica::Combiner c;
+      const uint32_t got = pica::combiner_config(g, &c);
+      if (got != pica::kNumRegs || !vec(c.lit_light[0], e.l[0], e.l[1], e.l[2]))
+        printf("edge 0x%08X 0x%04X: 0x%03X %f %f %f\n", e.xy, e.z, got, c.lit_light[0][0],
+               c.lit_light[0][1], c.lit_light[0][2]);
+      CHECK(got == pica::kNumRegs && c.lit);
+      CHECK(vec(c.lit_light[0], e.l[0], e.l[1], e.l[2]) && c.lit_light[1][3] == 1);
+      for (uint32_t k = 0; k < 3; ++k) CHECK(!isnan(c.lit_light[0][k]));
+    }
+    // The order of the vector's checks: a light that adds nothing (the base's diffuse 0, source
+    // 2 not read) is let through before its vector is read, an infinite Z or a NaN Y included.
+    const uint32_t odd[2][2] = {{kL5 + 5, 0x7C00}, {kL5 + 4, 0xFE000000}};
+    for (const auto& o : odd) {
+      const char* why = nullptr;
+      const uint32_t got = judge(o[0], o[1], &why);
+      if (got != pica::kNumRegs) printf("odd 0x%03X: 0x%03X %s\n", o[0], got, why ? why : "-");
+      CHECK(got == pica::kNumRegs);
+    }
   }
   // The normal (lighting_normal()): the quaternion normalized, (0, 0, 1) rotated by q v q*.
   {

@@ -39,7 +39,7 @@ namespace {
 
 constexpr int kRun = 0, kPause = 1, kQuit = 2;
 constexpr int kIdWake = 1, kIdSensors = 2;  // the looper's idents
-constexpr const char* kPackage = "dev.oot3dnative.app";  // app/AndroidManifest.xml
+constexpr const char* kPackage = "dev.okarina.app";  // app/AndroidManifest.xml
 
 std::atomic<int> g_want{kRun};
 int g_wake = -1;  // the eventfd the UI thread writes to wake the thread

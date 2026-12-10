@@ -246,6 +246,20 @@ def expect(name, args, code, last, contains=()):
                      % (name, rc, code, got, last, err.strip()[:200], " / ".join(out)[:600]))
 
 
+# The profile names come from docs/perf.md's Profiles table. The public mirror carries no
+# docs/perf.md (tools/publish/public-paths.txt); there the attribution accepts any name, so the
+# two cases of a refused name are skipped by name instead of failing.
+REAL_PERF_MD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "docs", "perf.md")
+skipped = []
+
+
+def expect_refused(name, args):
+    if os.path.exists(REAL_PERF_MD):
+        expect(name, args, 2, None)
+    else:
+        skipped.append(name)
+
+
 def main():
     global cases
     d = sys.argv[1]
@@ -486,7 +500,7 @@ def main():
             tail(screen("top", 20, 9, 3, 0, 0), good_bottom, 0.05, 0))
     expect("one-second", [P, a, g], 2, "perf: ERROR sword-route-audio missing a second after the "
            "run's first (the first is startup)")
-    expect("bad-profile", ["no-such-profile", a, g], 2, None)
+    expect_refused("bad-profile", ["no-such-profile", a, g])
     a = app("no-window", tail(good_top, good_bottom, 0.05, 0))
     expect("no-window", [P, a, g], 2,
            "perf: ERROR sword-route-audio missing the WINDOW lines (a run with --ei profile 1?)")
@@ -673,7 +687,7 @@ def main():
         lastl = p.stdout.splitlines()[-1] if p.stdout else ""
         if p.returncode != 0 or not lastl.startswith("perf: CHECK " + sc + " same"):
             fails.append("FAIL check-%s: exit %d, last [%s]; %s" % (sc, p.returncode, lastl, p.stderr.strip()[:200]))
-    expect("scene4-refused", ["p5-scene4", a, g], 2, None)
+    expect_refused("scene4-refused", ["p5-scene4", a, g])
 
     # Round 160 (ROADMAP item 117, D36, D37): the LOAD line and D36's transition seconds.
     # load-line: guest = the blocks' busy ms a VBlank (game 7 + compare 0.9 + copy 0.2 + slot 0.1),
@@ -783,6 +797,9 @@ def main():
         print(f)
     if fails:
         return 1
+    if skipped:
+        print("skip perf-profiles: no docs/perf.md in this checkout, the refused-name cases %s not run"
+              % ", ".join(skipped))
     print("PERF TOOLS CHECK: PASS %d cases" % cases)
     return 0
 

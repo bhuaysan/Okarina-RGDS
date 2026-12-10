@@ -4,7 +4,7 @@
 // Usage: HostDumpBuild <template.apk> <rom> <key.pem> <work dir> <out.apk>
 //   (java -Djava.library.path=<dir of liboot3dbuilder.so>)
 // Prints "BUILT <bytes> icon <yes|no>", or "REFUSED <kind> <detail>" with exit 3.
-package dev.oot3dnative.builder;
+package dev.okarina.builder;
 
 import java.io.BufferedOutputStream;
 import java.io.File;
