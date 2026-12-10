@@ -3,6 +3,43 @@
 # Run by tests/run.sh, or alone: sh tests/tools/run.sh
 . "$(dirname "$0")/../lib.sh"
 
+# The independent check scripts (each with its own directory under $FIX and its own output file)
+# start here, at once, and are judged further down in the old order: bgwait <name> returns the
+# check's exit code, its output is in $FIX/<name>.txt. A background job starts with SIGINT and
+# SIGQUIT ignored, so each runs under env --default-signal (the pty and signal cases stay in the
+# foreground). The gate-stamp and device-accept checks run whole, as one job each.
+bgstart() { # bgstart <name> <command...>
+  bg_name=$1; shift
+  rm -f "$FIX/$bg_name.rc"
+  ( bg_rc=0
+    env --default-signal=INT,QUIT "$@" >"$FIX/$bg_name.txt" 2>&1 </dev/null || bg_rc=$?
+    echo "$bg_rc" >"$FIX/$bg_name.rc.tmp"; mv "$FIX/$bg_name.rc.tmp" "$FIX/$bg_name.rc" ) &
+}
+bgwait() { # bgwait <name>: the job's exit code
+  while [ ! -e "$FIX/$1.rc" ]; do sleep 0.1; done
+  return "$(cat "$FIX/$1.rc")"
+}
+bgstart gate-stamp sh tests/tools/gate-stamp-check.sh "$FIX/gate-stamp"
+bgstart device-accept sh tests/tools/device-accept-check.sh "$FIX/device-accept"
+bgstart perf-tools python3 tests/tools/perf-tools-check.py "$FIX/perf-tools"
+bgstart faultbench env FB_OUT="$FIX/faultbench" sh tools/faultbench.sh --host 256 1
+bgstart device-measure sh tests/tools/device-measure-check.sh "$FIX/device-measure"
+bgstart linux-measure sh tests/tools/linux-measure-check.sh "$FIX/linux-measure"
+bgstart device-profile python3 tests/tools/device-profile-check.py "$FIX/device-profile"
+bgstart replay-same python3 tests/tools/replay-same-check.py "$FIX/replay-same"
+bgstart loop python3 tests/tools/loop-check.py "$FIX/loop"
+bgstart loop-falsify python3 tests/tools/loop-falsify.py "$FIX/loop-falsify"
+bgstart stop-inventory python3 tests/tools/stop-inventory-check.py "$FIX/stop-inventory"
+bgstart stop-sweep python3 tests/tools/stop-sweep-check.py "$FIX/stop-sweep"
+bgstart scene-sweep python3 tests/tools/scene-sweep-check.py "$FIX/scene-sweep"
+bgstart room-state python3 tests/tools/room-state-check.py "$FIX/room-state"
+bgstart region-match python3 tests/tools/region-match-check.py "$FIX/region-match"
+bgstart material-sweep python3 tests/tools/material-sweep-check.py "$FIX/material-sweep"
+bgstart ctxb-decode python3 tests/tools/ctxb-decode-check.py "$FIX/ctxb-decode"
+bgstart site-render python3 tests/tools/site-render-check.py "$FIX/site-render"
+bgstart site-release-json python3 tests/tools/site-release-json-check.py "$FIX/site-release-json"
+
+
 # --- round 106 (docs/reviews/198): the gate's stages ----------------------------------------
 # (1) The fast stage's selection (tools/test-areas.sh) fails safe: a path no rule names, or a
 # change to the gate itself, runs every area; the frozen recompiler's tests run only for
@@ -93,7 +130,7 @@ if [ "$(printf '%s\n' "$docsonly" | sh tools/test-areas.sh)" = docs ] && [ "$(pr
 else
   echo "FAIL: test-areas.sh --docs-only names a path beyond the docs area, or too few"; fail=1
 fi
-if sh tests/tools/gate-stamp-check.sh "$FIX/gate-stamp" >"$FIX/gate-stamp.txt" 2>&1 &&
+if bgwait gate-stamp &&
    tail -n 1 "$FIX/gate-stamp.txt" | grep -q '^GATE STAMP CHECK: PASS [0-9]* cases$'; then
   echo "ok:   preflight's gate stamp: reuse, full run on code changes, dirty trees, skips, failures, age, off, worktrees: $(tail -n 1 "$FIX/gate-stamp.txt" | sed 's/.*PASS //')"
 else
@@ -634,7 +671,7 @@ rm -rf "$DS"
 # (tests/tools/device-accept-check.sh): PASS end to end, a 9/10 suite line, DONE missing, differing
 # real logs, END read != published, a wrong depthcheck line, an existing run directory, a dirty tree
 # and the 25-line cap.
-if sh tests/tools/device-accept-check.sh "$FIX/device-accept" >"$FIX/device-accept.txt" 2>&1 &&
+if bgwait device-accept &&
    tail -n 1 "$FIX/device-accept.txt" | grep -q '^DEVICE ACCEPT CHECK: PASS [0-9]* cases$'; then
   echo "ok:   tools/device-accept.sh against a fake adb: $(tail -n 1 "$FIX/device-accept.txt" | sed 's/.*PASS //')"
 else
@@ -765,7 +802,7 @@ fi
 # app's and the guest's, a round-150 log by D31's stand-in, a window ended early, a bad profile
 # and a log with no WINDOW line refused with no perf: line; perf-check.sh against a synthetic
 # perf.md: same, worse, better, and the last row of the profile the one compared.
-if python3 tests/tools/perf-tools-check.py "$FIX/perf-tools" >"$FIX/perf-tools.txt" 2>&1 &&
+if bgwait perf-tools &&
    tail -n 1 "$FIX/perf-tools.txt" | grep -q '^PERF TOOLS CHECK: PASS [0-9]* cases$'; then
   echo "ok:   tools/perf-attribute.py and tools/perf-check.sh on synthetic logs: $(tail -n 1 "$FIX/perf-tools.txt" | sed 's/.*PASS //')"
   grep '^skip ' "$FIX/perf-tools.txt" || true
@@ -776,7 +813,7 @@ fi
 # --- round 164 (ROADMAP item 107): tools/faultbench.c, the write fault's cost, on the host --------
 # --host builds and runs it with the host's cc: the eight lines, each a positive number, and the
 # faults it counted equal the pages it wrote (the program exits 2 otherwise).
-if FB_OUT="$FIX/faultbench" sh tools/faultbench.sh --host 256 1 >"$FIX/faultbench.txt" 2>&1 &&
+if bgwait faultbench &&
    [ "$(grep -c '^faultbench: ' "$FIX/faultbench.txt")" = 9 ] &&
    awk '/^faultbench: (fault_|guard_|memcmp_)/ { if (!($3 > 0)) bad = 1; n++ } END { exit (bad || n != 8) }' "$FIX/faultbench.txt"; then
   echo "ok:   tools/faultbench.sh --host: eight positive timings, the faults counted as written"
@@ -788,7 +825,7 @@ fi
 # (tests/tools/device-measure-check.sh): one device found / none / two, force-stop, wake, unlock and
 # stayon in order and the stayon restored at exit (also after a failed run and on TERM), the thermal
 # wait passing and giving up, END ok pulling both files, FAIL marking the run failed, the retry, --apk.
-if sh tests/tools/device-measure-check.sh "$FIX/device-measure" >"$FIX/device-measure.txt" 2>&1 &&
+if bgwait device-measure &&
    tail -n 1 "$FIX/device-measure.txt" | grep -q '^DEVICE MEASURE CHECK: PASS [0-9]* cases$'; then
   echo "ok:   tools/device-measure.sh against a fake adb: $(tail -n 1 "$FIX/device-measure.txt" | sed 's/.*PASS //')"
 else
@@ -797,7 +834,7 @@ fi
 
 # --- item 147 slice 2c (D63): tools/linux-measure.sh without a device -----------------------------
 # (tests/tools/linux-measure-check.sh): its refusals by name and a scene's steps as --dry-run prints them.
-if sh tests/tools/linux-measure-check.sh "$FIX/linux-measure" >"$FIX/linux-measure.txt" 2>&1 &&
+if bgwait linux-measure &&
    tail -n 1 "$FIX/linux-measure.txt" | grep -q '^LINUX MEASURE CHECK: PASS [0-9]* cases$'; then
   echo "ok:   tools/linux-measure.sh without a device: $(tail -n 1 "$FIX/linux-measure.txt" | sed 's/.*PASS //'): the refusals by name, a scene's ten steps over SSH in order (--dry-run)"
 else
@@ -809,7 +846,7 @@ fi
 # shares, top list and counters per VBlank on synthetic samples, every missing input an ERROR line,
 # the device watcher (fake logcat and simpleperf) attaching to the measured run's pid only, and the
 # whole script against a fake adb.
-if python3 tests/tools/device-profile-check.py "$FIX/device-profile" >"$FIX/device-profile.txt" 2>&1 &&
+if bgwait device-profile &&
    tail -n 1 "$FIX/device-profile.txt" | grep -q '^DEVICE PROFILE CHECK: PASS [0-9]* cases$'; then
   echo "ok:   tools/device-profile.sh and .py on synthetic inputs: $(tail -n 1 "$FIX/device-profile.txt" | sed 's/.*PASS //')"
 else
@@ -821,7 +858,7 @@ fi
 # wrapper rewriting one frame's bottom screen) is EQUIVALENT for one channel by 3, DIFFERENT for one
 # by 40 and for an 8x8 block by 8, and a missing capture or binary, an unknown ref, frames only one
 # build shows and a stopped replay are ERROR (exit 3), never SAME.
-if python3 tests/tools/replay-same-check.py "$FIX/replay-same" >"$FIX/replay-same.txt" 2>&1 &&
+if bgwait replay-same &&
    tail -n 1 "$FIX/replay-same.txt" | grep -q '^REPLAY SAME CHECK: PASS [0-9]* cases$'; then
   echo "ok:   tools/replay-same.sh: SAME, EQUIVALENT, DIFFERENT, ERROR on synthetic recordings: $(tail -n 1 "$FIX/replay-same.txt" | sed 's/.*PASS //')"
 else
@@ -834,7 +871,7 @@ fi
 # the same session, a red gate and a gate without its verdict line aborting the merge, a falsifier
 # blocker blocking; a finished package starts nothing, a STOP file ends the run, check refuses a
 # broken package.
-if python3 tests/tools/loop-check.py "$FIX/loop" >"$FIX/loop.txt" 2>&1 &&
+if bgwait loop &&
    tail -n 1 "$FIX/loop.txt" | grep -q '^LOOP CHECK: PASS [0-9]* cases$'; then
   echo "ok:   tools/loop/loop.py: merge, retry, blocked, seam verdict, resume, red gate on a fake claude: $(tail -n 1 "$FIX/loop.txt" | sed 's/.*PASS //')"
 else
@@ -844,7 +881,7 @@ fi
 # never-touched path, an untracked or uncommitted file done-when needs, runtime/shared/ named in
 # files:, a falsifier commit outside files:, a verdict without its lines, a gate that prints PASS and
 # exits 1, the main checkout on another branch, a run from outside the repository, an interrupted gate.
-if python3 tests/tools/loop-falsify.py "$FIX/loop-falsify" >"$FIX/loop-falsify.txt" 2>&1 &&
+if bgwait loop-falsify &&
    tail -n 1 "$FIX/loop-falsify.txt" | grep -q '^LOOP FALSIFY: PASS [0-9]* cases$'; then
   echo "ok:   tools/loop/loop.py's guards on a fake claude: $(tail -n 1 "$FIX/loop-falsify.txt" | sed 's/.*PASS //')"
 else
@@ -855,7 +892,7 @@ fi
 # The SVC, IPC command, service, PICA handler and expect-stop lines of a synthetic tree, line for
 # line; an unknown make_table() statement or a missing file refused; every kind non-empty on the
 # real tree.
-if python3 tests/tools/stop-inventory-check.py "$FIX/stop-inventory" >"$FIX/stop-inventory.txt" 2>&1 &&
+if bgwait stop-inventory &&
    tail -n 1 "$FIX/stop-inventory.txt" | grep -q '^STOP INVENTORY CHECK: PASS [0-9]* cases$'; then
   echo "ok:   tools/stop-inventory.py implemented: $(tail -n 1 "$FIX/stop-inventory.txt" | sed 's/.*PASS //')"
 else
@@ -866,7 +903,7 @@ fi
 # Synthetic objdump text against a synthetic inventory: an svc gap, an svc above 0xFF dropped, an
 # unused todo, ipc headers via movw/movt, a literal and TLS+0x80, a store at another offset ignored,
 # a known header; the real ELF's summary when build/import/code.elf exists.
-if python3 tests/tools/stop-sweep-check.py "$FIX/stop-sweep" >"$FIX/stop-sweep.txt" 2>&1 &&
+if bgwait stop-sweep &&
    tail -n 1 "$FIX/stop-sweep.txt" | grep -q '^STOP SWEEP CHECK: PASS [0-9]* cases$'; then
   echo "ok:   tools/stop-sweep.py static: $(tail -n 1 "$FIX/stop-sweep.txt" | sed 's/.*PASS //')"
 else
@@ -878,7 +915,7 @@ fi
 # another table refused, the play state found by its two entries, the patch writing exactly the
 # trigger and the s16 entrance (a page the state did not store gets a record of its own), the
 # report grouping a stop over its frame numbers.
-if python3 tests/tools/scene-sweep-check.py "$FIX/scene-sweep" >"$FIX/scene-sweep.txt" 2>&1 &&
+if bgwait scene-sweep &&
    tail -n 1 "$FIX/scene-sweep.txt" | grep -q '^SCENE SWEEP CHECK: PASS [0-9]* cases$'; then
   echo "ok:   tools/scene-sweep.py: $(tail -n 1 "$FIX/scene-sweep.txt" | sed 's/.*PASS //')"
 else
@@ -889,7 +926,7 @@ fi
 # A synthetic ELF and savestate: the entrance and age written, exactly the loaded scene's record
 # zeroed, the HID record script-free with its other fields kept, HIDANCHOR dropped, --scene's
 # entrance, a HID record of another size refused; push against a fake adb.
-if python3 tests/tools/room-state-check.py "$FIX/room-state" >"$FIX/room-state.txt" 2>&1 &&
+if bgwait room-state &&
    tail -n 1 "$FIX/room-state.txt" | grep -q '^ROOM STATE CHECK: PASS [0-9]* cases$'; then
   echo "ok:   tools/room-state.py: $(tail -n 1 "$FIX/room-state.txt" | sed 's/.*PASS //')"
 else
@@ -900,7 +937,7 @@ fi
 # Two synthetic ELFs, the target's code moved by 8 words: a site with a moved BL and a moved code
 # literal found at +32, a site whose near words repeat found only at a wider window, an
 # overwritten site absent, a table as data, a .bss address through its literals.
-if python3 tests/tools/region-match-check.py "$FIX/region-match" >"$FIX/region-match.txt" 2>&1 &&
+if bgwait region-match &&
    tail -n 1 "$FIX/region-match.txt" | grep -q '^REGION MATCH CHECK: PASS [0-9]* cases$'; then
   echo "ok:   tools/region-match.py: $(tail -n 1 "$FIX/region-match.txt" | sed 's/.*PASS //')"
 else
@@ -912,7 +949,7 @@ fi
 # register words as worked out by hand, each verdict as build/material-judge gives it through the
 # renderer's own checks (OK, a SOURCE stop, the lighting-off refusal, BLEND_FUNC, UNDECODED), and
 # the renderer override's words.
-if python3 tests/tools/material-sweep-check.py "$FIX/material-sweep" >"$FIX/material-sweep.txt" 2>&1 &&
+if bgwait material-sweep &&
    tail -n 1 "$FIX/material-sweep.txt" | grep -q '^MATERIAL SWEEP CHECK: PASS [0-9]* cases$'; then
   echo "ok:   tools/material-sweep.py: $(tail -n 1 "$FIX/material-sweep.txt" | sed 's/.*PASS //')"
 else
@@ -923,7 +960,7 @@ fi
 # Synthetic .ctxb files: texel values and tiled order through the renderer's decoder, the game's
 # format map (a pair it does not list, or a size that is not one level, is refused), and the driver
 # keeping ROM-derived output under build/.
-if python3 tests/tools/ctxb-decode-check.py "$FIX/ctxb-decode" >"$FIX/ctxb-decode.txt" 2>&1 &&
+if bgwait ctxb-decode &&
    tail -n 1 "$FIX/ctxb-decode.txt" | grep -q '^CTXB DECODE CHECK: PASS [0-9]* cases$'; then
   echo "ok:   tools/ctxb-decode: $(tail -n 1 "$FIX/ctxb-decode.txt" | sed 's/.*PASS //')"
 else
@@ -969,7 +1006,7 @@ fi
 
 # tools/site-render.py (item 159, the download page): a good release fills every value of
 # site/index.html; a bad fact or a left-over sample value stops the render with nothing written.
-if python3 tests/tools/site-render-check.py "$FIX/site-render" >"$FIX/site-render.txt" 2>&1; then
+if bgwait site-render; then
   cat "$FIX/site-render.txt"
 else
   echo "FAIL: tests/tools/site-render-check.py:"; sed 's/^/      /' "$FIX/site-render.txt" | tail -n 12; fail=1
@@ -977,7 +1014,7 @@ fi
 
 # tools/site-release-json.py (the Pages workflow): the newest published release's APK gives the
 # page's file, size and hash; a missing or ambiguous fact stops with nothing written.
-if python3 tests/tools/site-release-json-check.py "$FIX/site-release-json" >"$FIX/site-release-json.txt" 2>&1; then
+if bgwait site-release-json; then
   cat "$FIX/site-release-json.txt"
 else
   echo "FAIL: tests/tools/site-release-json-check.py:"; sed 's/^/      /' "$FIX/site-release-json.txt" | tail -n 12; fail=1
