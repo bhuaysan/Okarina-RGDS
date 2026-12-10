@@ -35,8 +35,8 @@ page = (out / "index.html").read_text() if r.returncode == 0 else ""
 check(r.returncode == 0, "site-render: a good release renders")
 check("OWNER/REPO" not in page and "Sample entry" not in page and "0" * 64 not in page,
       "site-render: no sample value is left in the page")
-check('href="https://github.com/someone/okarina-rgds/releases/latest/download/okarina-rgds-builder.apk"' in page,
-      "site-render: the download points at the latest release's asset")
+check('href="https://github.com/someone/okarina-rgds/releases/download/v0.2.0/okarina-rgds-builder.apk"' in page,
+      "site-render: the download points at the newest release's asset by its tag (not /latest, which skips pre-releases)")
 check('data-release="version">v0.2.0<' in page and 'data-release="size">11 MB<' in page
       and f'data-release="sha256">{"ab" * 32}<' in page, "site-render: version, size and hash come from the release")
 check(page.count('class="release"') == 2 and "Second &lt;one&gt;." in page and "20 December 2026" in page,

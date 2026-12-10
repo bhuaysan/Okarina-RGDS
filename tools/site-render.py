@@ -68,7 +68,9 @@ def render(page, rel):
         "sha256": rel["sha256"],
     }
     hrefs = {
-        "download": f"{gh}/releases/latest/download/{rel['file']}",
+        # The tag's own asset URL: /releases/latest skips pre-releases and answers 404 while
+        # every release is one (observed 2026-12-10: 404 on /latest, 302 on the tag URL of v0.0.1).
+        "download": f"{gh}/releases/download/{latest['tag']}/{rel['file']}",
         "notes": f"{gh}/releases/tag/{latest['tag']}",
         "all": f"{gh}/releases",
         "repo": gh,
