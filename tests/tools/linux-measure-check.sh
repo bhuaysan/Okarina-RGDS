@@ -1,0 +1,79 @@
+#!/bin/sh
+# tools/linux-measure.sh without a device: its arguments and refusals, and the steps of a run as
+# --dry-run prints them (PLAN: lines; nothing is copied or started). A fake kit and a fake scene
+# under <scratch>. Usage: sh tests/tools/linux-measure-check.sh <scratch>; prints
+# "LINUX MEASURE CHECK: PASS <n> cases" last.
+set -u
+here=$(cd "$(dirname "$0")/../.." && pwd)
+S=${1:?usage: linux-measure-check.sh <scratch>}
+mkdir -p "$S/kit" "$S/scenes/p5-scene1/save" "$S/scenes/p5-scene3/save" "$S/out"
+for f in okarina-linux libguest.so code.elf; do echo fake >"$S/kit/$f"; done
+echo "# end at frame 3100" >"$S/scenes/p5-scene1/play.input"
+echo "# end at frame 6298" >"$S/scenes/p5-scene3/play.input"
+echo fake >"$S/scenes/p5-scene1/save/system.dat"
+# ssh and scp are stand-ins that only note their call and fail: nothing here reaches a device, also
+# when a regression would start a real run.
+mkdir -p "$S/bin"
+for t in ssh scp; do printf '#!/bin/sh\necho "%s $*" >>"%s/calls"\nexit 1\n' "$t" "$S" >"$S/bin/$t"; chmod +x "$S/bin/$t"; done
+: >"$S/calls"
+n=0; fail=0
+lm() { PATH="$S/bin:$PATH" DM_SCENES="$S/scenes" LM_KIT="$S/kit" sh "$here/tools/linux-measure.sh" "$@"; }
+# expect <rc> <text in the output> <what> -- <args>
+expect() {
+  want=$1; text=$2; what=$3; shift 4
+  out=$(lm "$@" 2>&1); rc=$?
+  n=$((n + 1))
+  if [ "$rc" -ne "$want" ] || ! printf '%s\n' "$out" | grep -qF -- "$text"; then
+    echo "FAIL $what (exit $rc, want $want; '$text' not in:)"; printf '%s\n' "$out" | sed 's/^/      /' | tail -n 5
+    fail=1
+  fi
+}
+R=/roms/oot.cci:3135488:470877168
+expect 2 "Usage: sh tools/linux-measure.sh <profile>" "no profile: the usage" --
+expect 2 "unknown profile village" "an unknown profile" -- village --host h --romfs $R
+expect 2 "no device: --host or LM_HOST" "no host" -- p5-scene1 --romfs $R
+expect 2 "must be FILE:OFFSET:SIZE with an absolute FILE" "a relative RomFS" -- p5-scene1 --host h --romfs oot.cci:1:2
+expect 2 "must be FILE:OFFSET:SIZE" "no RomFS" -- p5-scene1 --host h
+expect 2 "--dir must be an absolute path" "a relative directory" -- p5-scene1 --host h --romfs $R --dir okarina
+expect 2 "--port 22x is not a number" "a port that is no number" -- p5-scene1 --host h --romfs $R --port 22x
+expect 2 "--key needs a value" "an option without its value" -- p5-scene1 --host h --romfs $R --key
+expect 2 "unknown option --adb" "an unknown option" -- p5-scene1 --host h --romfs $R --adb
+expect 2 "the kit $S/empty has no okarina-linux" "a kit without the program" -- p5-scene1 --host h --romfs $R --kit "$S/empty"
+expect 2 "p5-scene2 needs $S/scenes/p5-scene2/play.input" "a scene not recorded" -- p5-scene2 --host h --romfs $R
+# The dry run: the steps in order, with the defaults (root, port 22, /tmp/okarina).
+expect 0 "PLAN: ssh -o BatchMode=yes -p 22 root@rgds mkdir -p /tmp/okarina/files /tmp/okarina/libs" \
+  "the dry run's first step with the defaults" -- p5-scene1 --host rgds --romfs $R --dry-run
+out=$(lm p5-scene1 --host rgds --romfs $R --dry-run --out "$S/out" 2>&1)
+n=$((n + 1))
+steps=$(printf '%s\n' "$out" | grep -c '^PLAN: ')
+order=$(printf '%s\n' "$out" | sed -n 's/^PLAN: \([a-z0-9]*\) .*/\1/p' | tr '\n' ' ')
+if [ "$steps" -ne 10 ] || [ "$order" != "ssh scp scp scp scp scp ssh scp scp python3 " ]; then
+  echo "FAIL the dry run's ten steps in order (got $steps: $order)"; fail=1
+fi
+n=$((n + 1))
+run=$(printf '%s\n' "$out" | grep '^PLAN: ssh .*okarina-linux')
+case "$run" in
+  *"timeout 240 ./okarina-linux --files /tmp/okarina/files --libs /tmp/okarina/libs --image code.elf --romfs $R --save lm-"*" --input p5-scene1.input --frames 3100 --profile 1 --warmup 13 --measure 38 2>/tmp/okarina/p5-scene1-1.log"*) ;;
+  *) echo "FAIL the run's command line (p5-scene1's frames, warm-up and window; got: $run)"; fail=1 ;;
+esac
+n=$((n + 1))
+if ! printf '%s\n' "$out" | grep -qF "PLAN: scp -o BatchMode=yes -P 22 $S/scenes/p5-scene1/play.input root@rgds:/tmp/okarina/files/p5-scene1.input" ||
+   ! printf '%s\n' "$out" | grep -qF "PLAN: scp -o BatchMode=yes -P 22 root@rgds:/tmp/okarina/files/guest.log $S/out/p5-scene1-1.guest.log" ||
+   ! printf '%s\n' "$out" | grep -qE "^PLAN: scp -o BatchMode=yes -P 22 -r $S/scenes/p5-scene1/save root@rgds:/tmp/okarina/files/lm-[0-9]{8}-[0-9]{6}$"; then
+  echo "FAIL the scene's input and a fresh save copied, guest.log pulled"; fail=1
+fi
+n=$((n + 1))
+if printf '%s\n' "$out" | grep -q 'rm '; then echo "FAIL the dry run deletes something on the device"; fail=1; fi
+if [ -d "$S/out" ] && [ -n "$(ls -A "$S/out")" ]; then echo "FAIL the dry run wrote into --out"; fail=1; fi
+# The options and the environment: user, key, port, directory; LM_HOST and LM_ROMFS.
+out=$(LM_HOST=10.0.0.5 LM_ROMFS=$R LM_USER=ben LM_KEY=/k/id LM_PORT=2222 LM_DIR=/data/ok lm p5-scene3 --dry-run 2>&1)
+n=$((n + 1))
+if ! printf '%s\n' "$out" | grep -qF "PLAN: ssh -o BatchMode=yes -p 2222 -i /k/id ben@10.0.0.5 mkdir -p /data/ok/files /data/ok/libs" ||
+   ! printf '%s\n' "$out" | grep -qF "PLAN: scp -o BatchMode=yes -P 2222 -i /k/id $S/kit/okarina-linux ben@10.0.0.5:/data/ok/okarina-linux" ||
+   ! printf '%s\n' "$out" | grep -qF -- "--frames 6298 --profile 1 --warmup 25 --measure 79"; then
+  echo "FAIL the environment's user, key, port, directory and p5-scene3's numbers"; printf '%s\n' "$out" | head -3; fail=1
+fi
+n=$((n + 1))
+if [ -s "$S/calls" ]; then echo "FAIL ssh or scp called by a refusal or a dry run:"; sed 's/^/      /' "$S/calls" | head -3; fail=1; fi
+[ "$fail" -eq 0 ] || { echo "LINUX MEASURE CHECK: FAIL"; exit 1; }
+echo "LINUX MEASURE CHECK: PASS $n cases"
