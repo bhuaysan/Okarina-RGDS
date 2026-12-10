@@ -52,7 +52,7 @@ while IFS= read -r p || [ -n "$p" ]; do
     builder/*) add builder builder-apk ;;  # tests/builder-apk compares the Java core with it
     tests/builder/*) add builder ;;
     builder-apk/*|tests/builder-apk/*) add builder-apk ;;
-    tests/tools/*|tools/device-suite.sh|tools/device-runall.sh|tools/faultbench.*) add tools ;;
+    tests/tools/*|tools/device-suite.sh|tools/device-runall.sh|tools/device-accept.sh|tools/faultbench.*) add tools ;;
     tools/perf-attribute.py) add app tools ;;  # round 151: tests/app reads the app's lines with it
     tools/perf-check.sh) add tools ;;
     tools/heavy.sh) add tools ;;  # tests/tools runs it against a scratch lock
