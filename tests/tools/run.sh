@@ -496,16 +496,19 @@ printf '// expect-stop: svc 0x99 unknown\n// save-fifo: fifo.bin\n' >"$DS/src/s_
 printf '// frames: 7\n// romfs: tree\n' >"$DS/src/f_b.c"; printf '1 A\n' >"$DS/src/f_b.input"
 printf '// frames: 3\n' >"$DS/src/f_c.c"
 printf '// save-file: hello 1\n// save-link: link.bin\n' >"$DS/src/t_d.c"
-printf '// vram\n' >"$DS/src/c_e.c"; printf '// fails\n' >"$DS/src/x_f.c"
-for f in guest romfs.bin romfs-tree.bin romfs-tree.range s_a.elf f_b.elf f_c.elf t_d.elf c_e.elf; do : >"$DS/b/$f"; done
+printf '// vram\n' >"$DS/src/c_e.c"; printf '// fails\n' >"$DS/src/x_f.c"; printf '// needs the app\n' >"$DS/src/b_h.c"
+# t_g needs the USA row (as the host's run-one.sh gives every program): its title line is not the first
+printf '#include "x.h"\n// title: usa\n' >"$DS/src/t_g.c"
+for f in t_g.elf guest romfs.bin romfs-tree.bin romfs-tree.range s_a.elf f_b.elf f_c.elf t_d.elf c_e.elf; do : >"$DS/b/$f"; done
 ds_out=$(SRC="$DS/src" sh tools/device-suite.sh "$DS/st" "$DS/b" 2>&1) || true
-if [ "$ds_out" = "device-suite: STAGED $DS/st t 1 s 1 f 2 c 1" ] &&
+if [ "$ds_out" = "device-suite: STAGED $DS/st t 2 s 1 f 2 c 1 not-staged 2" ] &&
    [ "$(cat "$DS/st/expect.lst")" = "s_a|svc 0x99 unknown" ] &&
    [ "$(cat "$DS/st/frames.lst")" = "$(printf 'f_b|7|tree\nf_c|3|')" ] &&
    [ "$(cat "$DS/st/save.lst")" = "$(printf 't_d|hello 1|link.bin|\ns_a|||fifo.bin')" ] &&
-   [ -e "$DS/st/f_b.input" ] && [ -e "$DS/st/runall.sh" ] && [ ! -e "$DS/st/x_f.elf" ] &&
+   [ "$(cat "$DS/st/title.lst")" = "t_g|usa" ] && [ "$(cat "$DS/st/nostage.lst")" = "$(printf 'b_h\nx_f')" ] &&
+   [ -e "$DS/st/f_b.input" ] && [ -e "$DS/st/runall.sh" ] && [ ! -e "$DS/st/x_f.elf" ] && [ ! -e "$DS/st/b_h.elf" ] &&
    sh -n tools/device-runall.sh && ! grep -Eq 'grep +-[a-zA-Z]+ .*\\\|' tools/device-runall.sh; then
-  echo "ok:   device-suite stages expect-stop, frames, romfs tree, save fixtures and inputs from the sources; runall uses no BRE alternation (toybox)"
+  echo "ok:   device-suite stages expect-stop, frames, romfs tree, save fixtures, titles and inputs from the sources, counts b_ and x_ as not staged; runall uses no BRE alternation (toybox)"
 else
   echo "FAIL: device-suite staging: $ds_out"; fail=1
 fi
@@ -546,6 +549,7 @@ case $1 in
   c_nosec.elf) echo "debug: VRAM read"; echo "guest: STOP data abort at pc 0x00100010 (guest code), address 0x00000000, lr 0x00100004, thread slot 0 (SIGSEGV)"; kill -SEGV $$ ;;
   t_tail.elf) for k in 1 2 3 4 5 6 7 8; do echo "line $k"; echo "svc 0x0$k trace"; done; exit 5 ;;
   t_d.elf) [ "$(cat "$5/savedata/read.bin")" = "hello 1" ] && [ -L "$5/savedata/link.bin" ] && echo "debug: PASS d"; exit 0 ;;
+  t_g.elf) [ "$*" = "t_g.elf --romfs romfs.bin:0x1000:0x1800 --save-dir $5 --title usa" ] && echo "debug: PASS g"; exit 0 ;;
   t_bad.elf) echo "debug: PASS bad"; echo "debug: FAIL t_bad.c:1"; exit 0 ;;
   s_a.elf) [ -p "$5/savedata/fifo.bin" ] && echo "guest: STOP svc 0x99 unknown"; exit 3 ;;
   f_b.elf) [ "$*" = "f_b.elf --romfs romfs-tree.bin:0x200:0x350 --save-dir $5 --frames 7 --input-script f_b.input" ] &&
@@ -568,7 +572,7 @@ STUB
 chmod +x "$DS/st/guest"
 REPS=1 sh "$DS/st/runall.sh" >/dev/null 2>&1 || true
 ra_got=$(grep -E '^(T|S|F|C) |^DONE$' "$DS/st/rr.txt" 2>/dev/null | tr '\n' ';')
-ra_want="T t_bad pass=0/1 seccomp=1/1;T t_d pass=1/1 seccomp=1/1;T t_in pass=1/1 seccomp=1/1;T t_nosec pass=0/1 seccomp=0/1;T t_rc pass=0/1 seccomp=1/1;T t_tail pass=0/1 seccomp=1/1;S s_a pass=1/1 seccomp=1/1;S s_rc pass=0/1 seccomp=1/1;S s_pass pass=0/1 seccomp=1/1;S s_nosec pass=0/1 seccomp=0/1;S s_in pass=1/1 seccomp=1/1;F f_b pass=1/1 seccomp=1/1;F f_c pass=1/1 seccomp=1/1;F f_rc pass=0/1 seccomp=1/1;F f_nosec pass=0/1 seccomp=0/1;C c_e killed=1/1 seccomp=1/1;C c_none killed=0/1 seccomp=1/1;C c_nosec killed=0/1 seccomp=0/1;C c_other killed=0/1 seccomp=1/1;C c_rc killed=0/1 seccomp=1/1;C c_two killed=0/1 seccomp=1/1;DONE;"
+ra_want="T t_bad pass=0/1 seccomp=1/1;T t_d pass=1/1 seccomp=1/1;T t_g pass=1/1 seccomp=1/1;T t_in pass=1/1 seccomp=1/1;T t_nosec pass=0/1 seccomp=0/1;T t_rc pass=0/1 seccomp=1/1;T t_tail pass=0/1 seccomp=1/1;S s_a pass=1/1 seccomp=1/1;S s_rc pass=0/1 seccomp=1/1;S s_pass pass=0/1 seccomp=1/1;S s_nosec pass=0/1 seccomp=0/1;S s_in pass=1/1 seccomp=1/1;F f_b pass=1/1 seccomp=1/1;F f_c pass=1/1 seccomp=1/1;F f_rc pass=0/1 seccomp=1/1;F f_nosec pass=0/1 seccomp=0/1;C c_e killed=1/1 seccomp=1/1;C c_none killed=0/1 seccomp=1/1;C c_nosec killed=0/1 seccomp=0/1;C c_other killed=0/1 seccomp=1/1;C c_rc killed=0/1 seccomp=1/1;C c_two killed=0/1 seccomp=1/1;DONE;"
 if [ "$ra_got" = "$ra_want" ]; then
   echo "ok:   device-runall judges t/s/f/c like the host suite (c: exactly one data abort line; none, two, or another STOP fails): fixtures, tree RomFS, input, FAIL beside PASS fails, no seccomp line fails"
 else

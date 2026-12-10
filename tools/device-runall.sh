@@ -33,6 +33,8 @@ sd() {
   fi
   echo $d
 }
+# tt <name>: "--title <row>" when the program's source said "// title: <row>" (title.lst), else nothing.
+tt() { l=$(grep -a "^$1|" title.lst 2>/dev/null | head -n 1); [ -n "$l" ] && echo "--title ${l#*|}"; }
 # sec: count the run's seccomp line; sc=1 when it was there. Every verdict below requires sc=1.
 sec() { if grep -aq '^guest: net seccomp=on' out.txt; then s=$((s+1)); sc=1; else sc=0; fi; }
 fail() {
@@ -41,17 +43,17 @@ fail() {
 }
 
 for e in t_*.elf; do n=${e%.elf}; short=${n#t_}; ok=0; s=0; i=0
-  inp=; [ -e $n.input ] && inp="--input-script $n.input"
+  inp=; [ -e $n.input ] && inp="--input-script $n.input"; ttl=$(tt $n)
   while [ $i -lt $REPS ]; do i=$((i+1)); d=$(sd $n $i)
-    $T ./guest $e --romfs $ROMFS --save-dir $d $inp >out.txt 2>&1; rc=$?; sec
+    $T ./guest $e --romfs $ROMFS --save-dir $d $ttl $inp >out.txt 2>&1; rc=$?; sec
     if [ $sc -eq 1 ] && [ $rc -eq 0 ] && grep -aq "^debug: PASS $short\$" out.txt && ! grep -aqE 'FAIL|STOP' out.txt
     then ok=$((ok+1)); else fail ""; fi
   done; echo "T $n pass=$ok/$REPS seccomp=$s/$REPS" >>$R; done
 
 while IFS='|' read -r n want; do ok=0; s=0; i=0
-  inp=; [ -e $n.input ] && inp="--input-script $n.input"
+  inp=; [ -e $n.input ] && inp="--input-script $n.input"; ttl=$(tt $n)
   while [ $i -lt $REPS ]; do i=$((i+1)); d=$(sd $n $i)
-    $T ./guest $n.elf --romfs $ROMFS --save-dir $d $inp >out.txt 2>&1 </dev/null; rc=$?; sec
+    $T ./guest $n.elf --romfs $ROMFS --save-dir $d $ttl $inp >out.txt 2>&1 </dev/null; rc=$?; sec
     stop=$(grep -a '^guest: STOP ' out.txt | head -n 1)
     if [ $sc -eq 1 ] && [ $rc -eq 3 ] && echo "$stop" | grep -aqF -- "$want" && ! grep -aqE '^debug: PASS|^debug: FAIL' out.txt
     then ok=$((ok+1)); else fail "want=[$want] got=[$stop]"; fi
@@ -59,9 +61,9 @@ while IFS='|' read -r n want; do ok=0; s=0; i=0
 
 while IFS='|' read -r n fr tree; do short=${n#f_}; ok=0; s=0; i=0
   rf=$ROMFS; [ "$tree" = tree ] && rf=$TREE
-  inp=; [ -e $n.input ] && inp="--input-script $n.input"
+  inp=; [ -e $n.input ] && inp="--input-script $n.input"; ttl=$(tt $n)
   while [ $i -lt $REPS ]; do i=$((i+1)); d=$(sd $n $i)
-    $T ./guest $n.elf --romfs $rf --save-dir $d --frames $fr $inp >out.txt 2>&1 </dev/null; rc=$?; sec
+    $T ./guest $n.elf --romfs $rf --save-dir $d --frames $fr $ttl $inp >out.txt 2>&1 </dev/null; rc=$?; sec
     last=$(grep -a '^guest: ' out.txt | tail -n 1)
     if [ $sc -eq 1 ] && [ $rc -eq 4 ] && [ "$last" = "guest: END after $fr frames" ] && grep -aq "^debug: PASS $short\$" out.txt &&
        ! grep -aqE 'FAIL|STOP' out.txt
@@ -73,9 +75,9 @@ while IFS='|' read -r n fr tree; do short=${n#f_}; ok=0; s=0; i=0
 # staged, so it is not compared here.
 abort_re='^guest: STOP data abort at pc 0x[0-9a-f]\{8\} (guest code), address 0x[0-9a-f]\{8\}, lr 0x[0-9a-f]\{8\}, thread slot [0-9]* (SIGSEGV)$'
 for e in c_*.elf; do n=${e%.elf}; ok=0; s=0; i=0
-  inp=; [ -e $n.input ] && inp="--input-script $n.input"
+  inp=; [ -e $n.input ] && inp="--input-script $n.input"; ttl=$(tt $n)
   while [ $i -lt $REPS ]; do i=$((i+1))
-    $T ./guest $e $inp >out.txt 2>&1; rc=$?; sec
+    $T ./guest $e $ttl $inp >out.txt 2>&1; rc=$?; sec
     if [ $sc -eq 1 ] && [ $rc -eq 139 ] && grep -aq '^debug: VRAM read$' out.txt &&
        [ "$(grep -ac '^guest: STOP ' out.txt)" -eq 1 ] && [ "$(grep -ac "$abort_re" out.txt)" -eq 1 ] &&
        ! grep -aqE '^debug: PASS|^debug: FAIL' out.txt

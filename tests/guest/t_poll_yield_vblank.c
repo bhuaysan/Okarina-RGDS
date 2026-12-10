@@ -1,3 +1,4 @@
+// title: usa
 #include "state_test.h"
 
 // The poll yield's idle rule at a VBlank pair that wakes no thread (runtime/hle/threads.cpp

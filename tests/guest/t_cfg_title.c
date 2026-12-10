@@ -1,3 +1,4 @@
+// title: usa
 #include "cfg_test.h"
 
 // The title's cfg:u answers (runtime/guest/title.h, runtime/hle/ipc_cfg.cpp; ROADMAP item 145):

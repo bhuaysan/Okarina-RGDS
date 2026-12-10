@@ -1,3 +1,4 @@
+// title: usa
 #include "cfg_test.h"
 
 // Round 045: cfg:u GetConfigInfoBlk2 of the two blocks the game reads after the region (Config
