@@ -70,4 +70,50 @@ bool present_at(EGLDisplay display, EGLSurface s, int64_t t);
 
 }  // namespace platform
 
+namespace core {
+
+// --- The core's entry points, all on the platform's UI thread (Main.java's, on Android) ------
+// One run at a time, named by the number start() returns; an entry point given another number
+// than the current run's does nothing (an activity a newer one replaced).
+
+// What a run is started with: Main.java's intent extras and directories (docs: Main.java and
+// app.cpp's Options). Strings are not kept past start().
+struct Start {
+  int top_display, bottom_display;  // the display ids, for the log
+  const char *files, *libs;
+  int frames, interval, warmup_s, measure_s, wait_ms, depthcheck, profile, audio, audio_hw;
+  const char *image, *romfs, *save, *input, *fault;
+  int quiet_ms, skip, counter_on, place, lever, native_res;
+  const char* state;
+  int gyro, gyro_sens, gyro_invert;
+  const char *apk_romfs, *source_dir, *shared_save, *game_romfs, *language;
+  int stop_frame, pica_stop_frame;
+};
+
+// A run some activity still holds is ended ("a newer activity started a run") and released;
+// called before the new run's windows are attached.
+void end_older_run();
+// Starts a run on the windows the platform has attached; its number, or 0 when it is refused
+// (a string longer than its buffer: the windows are then released).
+uint64_t start(const Start& a);
+// R3: shows or hides the counter of new pictures a second (not in a measurement run).
+void counter();
+// The newest line about a savestate once (nullptr: none since the last call, or another run).
+// The text stays valid until the next call.
+const char* note(uint64_t id);
+// Whether run `id` goes on.
+bool running(uint64_t id);
+// How run `id` ended, a line for the player (nullptr while it goes on, or another run). The
+// text stays valid until the next call.
+const char* ended(uint64_t id);
+// The screens left: the surfaces are destroyed and the windows released; the run waits.
+void pause(uint64_t id);
+// The screens are back: on the present lock, once the run is found paused, attach(ctx) gives
+// the platform's new windows; the surfaces are made on them and the run goes on.
+void resume(uint64_t id, void (*attach)(void* ctx), void* ctx);
+// The activity ends: the run ends and everything it held is released.
+void stop(uint64_t id);
+
+}  // namespace core
+
 #endif  // APP_JNI_APP_CORE_H

@@ -3291,6 +3291,159 @@ void release_run(const char* why) {
 
 }  // namespace
 
+// --- The core's entry points (app_core.h), on the platform's UI thread ----------------------
+namespace core {
+
+void end_older_run() {
+  if (g_run_id == 0) return;
+  LOG("start: run %llu is still held by an activity that has not ended: it is ended first",
+      (unsigned long long)g_run_id);
+  release_run("a newer activity started a run");
+  LOG("stopped: run %llu, its guest, its sink, the boundary file, EGL and the windows are "
+      "released", (unsigned long long)g_run_id);
+  g_run_id = 0;
+}
+
+uint64_t start(const Start& a) {
+  // A string longer than its buffer is refused, not cut (a cut name could name another file).
+  const char* const from[] = {a.files, a.libs, a.image, a.romfs, a.save, a.input, a.fault,
+                              a.state, a.apk_romfs, a.source_dir, a.shared_save, a.game_romfs,
+                              a.language};
+  char* const to[] = {g_opt.files, g_opt.libs, g_opt.image, g_opt.romfs, g_opt.save, g_opt.input,
+                      g_opt.fault, g_opt.state, g_opt.apk_romfs, g_opt.source, g_opt.shared_save,
+                      g_opt.game_romfs, g_opt.language};
+  const size_t size[] = {sizeof g_opt.files, sizeof g_opt.libs, sizeof g_opt.image,
+                         sizeof g_opt.romfs, sizeof g_opt.save, sizeof g_opt.input,
+                         sizeof g_opt.fault, sizeof g_opt.state, sizeof g_opt.apk_romfs,
+                         sizeof g_opt.source, sizeof g_opt.shared_save, sizeof g_opt.game_romfs,
+                         sizeof g_opt.language};
+  for (int i = 0; i < 13; ++i) {
+    if (size_t(snprintf(to[i], size[i], "%s", from[i])) >= size[i]) {
+      LOG("FAIL an extra or a directory name is longer than %zu bytes: %s", size[i] - 1, from[i]);
+      std::lock_guard<std::mutex> l(g_present_mu);
+      for (int w = 0; w < 2; ++w) platform::release_window(w);
+      return 0;
+    }
+  }
+  g_opt.frames = a.frames, g_opt.interval = a.interval, g_opt.warmup_s = a.warmup_s;
+  g_opt.measure_s = a.measure_s, g_opt.wait_ms = a.wait_ms, g_opt.depthcheck = a.depthcheck;
+  g_opt.profile = a.profile;
+  g_opt.audio = a.audio, g_opt.audio_hw = a.audio_hw;
+  g_opt.quiet_ms = a.quiet_ms;
+  g_opt.skip = a.skip;
+  g_opt.stop_frame = a.stop_frame;
+  g_opt.pica_stop_frame = a.pica_stop_frame;
+  g_opt.place = a.place & (kPlaceNice | kPlaceCores);  // round 155: Place bits, others ignored
+  g_opt.lever = resolve_lever(a.lever, g_opt.image[0] == '\0' && g_opt.game_romfs[0] == '\0');
+  g_opt.native = resolve_native(a.native_res);
+  g_opt.gyro = motion_options(a.gyro, a.gyro_sens, a.gyro_invert);
+  g_opt.display[0] = a.top_display, g_opt.display[1] = a.bottom_display;
+  // Round 150: R3's counter, hidden at the start, and never shown in a measurement run - unless
+  // --ei counter 1 asks for it (the device run's fix brief: item 110's cost row is measured with
+  // it on), which shows it from the start, in any run, and lets R3 toggle it there.
+  g_counter.store(a.counter_on == 1);
+  g_counter_drawn.store(-1);
+  g_counter_allowed.store(a.counter_on == 1 ||
+                          (a.measure_s <= 0 && a.profile == 0 && g_opt.input[0] == '\0'));
+  if (a.counter_on == 1) LOG("counter: shown from the start (--ei counter 1)");
+  g_quit.store(false);
+  g_quit_why.store("the activity ended");
+  g_end_text[0] = '\0';
+  g_ended.store(false);
+  g_state_want.store(0);  // a chord of an earlier run is not this run's
+  {
+    std::lock_guard<std::mutex> l(g_note_mu);
+    g_note[0] = '\0';
+    g_note_shown = g_note_seq;
+  }
+  g_running.store(true);
+  g_thread_live = pthread_create(&g_thread, nullptr, run_thread, nullptr) == 0;
+  if (!g_thread_live) {
+    snprintf(g_end_text, sizeof g_end_text, "The run did not start: no render thread");
+    g_running.store(false);
+    LOG("FAIL start: no render thread");
+  }
+  g_run_id = ++g_runs;  // released by its stop() even without a thread (the windows)
+  // ROADMAP item 128: the gyroscope's thread, for the run's whole life (release_run stops it).
+  if (g_thread_live) motion_start(g_opt.gyro);
+  LOG("run %llu started", (unsigned long long)g_run_id);
+  return g_run_id;
+}
+
+void counter() {
+  if (!g_counter_allowed.load()) {
+    LOG("counter: not in a measurement run (--ei measure, --ei profile or --es input)");
+    return;
+  }
+  const bool on = !g_counter.load();
+  g_counter.store(on);
+  if (on) LOG("counter: shown");
+  else LOG("counter: hidden; it showed %d new pictures a second last", g_counter_drawn.load());
+}
+
+const char* note(uint64_t id) {
+  if (id != g_run_id) return nullptr;
+  static char line[sizeof g_note];  // the UI thread's only (tests/app/fake/jni.h keeps the pointer)
+  {
+    std::lock_guard<std::mutex> l(g_note_mu);
+    if (g_note_seq == g_note_shown) return nullptr;
+    g_note_shown = g_note_seq;
+    snprintf(line, sizeof line, "%s", g_note);
+  }
+  return line;
+}
+
+bool running(uint64_t id) { return id == g_run_id && g_running.load() && !g_ended.load(); }
+
+const char* ended(uint64_t id) {
+  if (id != g_run_id) return nullptr;
+  static char line[sizeof g_end_text];  // the UI thread's only, as note()'s
+  std::lock_guard<std::mutex> l(g_note_mu);
+  if (g_running.load() && !g_ended.load()) return nullptr;
+  snprintf(line, sizeof line, "%s", g_end_text);
+  return line;
+}
+
+void pause(uint64_t id) {
+  if (id != g_run_id) return;
+  std::lock_guard<std::mutex> l(g_present_mu);
+  if (g_paused) return;
+  g_paused = true;
+  drop_surfaces();
+  motion_pause();  // ROADMAP item 128: the sensors off while the game is off the screen
+  LOG("pause: run %llu, the surfaces are released", (unsigned long long)g_run_id);
+}
+
+void resume(uint64_t id, void (*attach)(void* ctx), void* ctx) {
+  if (id != g_run_id) return;
+  {
+    std::lock_guard<std::mutex> l(g_present_mu);
+    if (!g_paused) return;
+    attach(ctx);
+    // Before the render thread has its EGL display it makes the surfaces itself (run()).
+    const bool egl = g_display != EGL_NO_DISPLAY && g_context != EGL_NO_CONTEXT;
+    const bool made = egl && make_surfaces();
+    g_paused = false;
+    motion_resume();  // the sensors on; their first event only re-anchors (motion.h)
+    LOG("resume: run %llu, surfaces %s", (unsigned long long)g_run_id,
+        !egl ? "left to the render thread" : made ? "made" : "FAIL not made");
+  }
+  g_resume_cv.notify_all();
+}
+
+void stop(uint64_t id) {
+  if (id != g_run_id) {
+    LOG("stop: run %llu was already ended and released (the current run is %llu)",
+        (unsigned long long)id, (unsigned long long)g_run_id);
+    return;
+  }
+  release_run("the activity ended");
+  g_run_id = 0;
+  LOG("stopped: the run, its guest, its sink, the boundary file, EGL and the windows are released");
+}
+
+}  // namespace core
+
 // --- Android glue ---------------------------------------------------------------------------
 
 // app_log.h on Android: one liblog line, tag "OOT3D", priority INFO. The line is formatted here
@@ -3412,124 +3565,59 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_okarina_app_Main_start(
     jstring state, jint gyro, jint gyro_sens, jint gyro_invert, jstring apk_romfs,
     jstring source_dir, jstring shared_save, jstring game_romfs, jstring language, jint stop_frame,
     jint pica_stop_frame) {
-  if (g_run_id != 0) {
-    LOG("start: run %llu is still held by an activity that has not ended: it is ended first",
-        (unsigned long long)g_run_id);
-    release_run("a newer activity started a run");
-    LOG("stopped: run %llu, its guest, its sink, the boundary file, EGL and the windows are "
-        "released", (unsigned long long)g_run_id);
-    g_run_id = 0;
-  }
+  core::end_older_run();
   g_window[0] = ANativeWindow_fromSurface(env, top);
   g_window[1] = ANativeWindow_fromSurface(env, bottom);
-  // A string longer than its buffer is refused, not cut (a cut name could name another file).
   const jstring from[] = {files, libs, image, romfs, save, input, fault, state, apk_romfs,
                           source_dir, shared_save, game_romfs, language};
-  char* const to[] = {g_opt.files, g_opt.libs, g_opt.image, g_opt.romfs, g_opt.save, g_opt.input,
-                      g_opt.fault, g_opt.state, g_opt.apk_romfs, g_opt.source, g_opt.shared_save,
-                      g_opt.game_romfs, g_opt.language};
-  const size_t size[] = {sizeof g_opt.files, sizeof g_opt.libs, sizeof g_opt.image,
-                         sizeof g_opt.romfs, sizeof g_opt.save, sizeof g_opt.input,
-                         sizeof g_opt.fault, sizeof g_opt.state, sizeof g_opt.apk_romfs,
-                         sizeof g_opt.source, sizeof g_opt.shared_save, sizeof g_opt.game_romfs,
-                         sizeof g_opt.language};
-  for (int i = 0; i < 13; ++i) {
-    const char* s = env->GetStringUTFChars(from[i], nullptr);
-    if (size_t(snprintf(to[i], size[i], "%s", s)) >= size[i]) {
-      LOG("FAIL an extra or a directory name is longer than %zu bytes: %s", size[i] - 1, s);
-      env->ReleaseStringUTFChars(from[i], s);
-      for (ANativeWindow*& w : g_window) ANativeWindow_release(w), w = nullptr;
-      return 0;
-    }
-    env->ReleaseStringUTFChars(from[i], s);
-  }
-  g_opt.frames = frames, g_opt.interval = interval, g_opt.warmup_s = warmup_s;
-  g_opt.measure_s = measure_s, g_opt.wait_ms = wait_ms, g_opt.depthcheck = depthcheck;
-  g_opt.profile = profile;
-  g_opt.audio = audio, g_opt.audio_hw = audio_hw;
-  g_opt.quiet_ms = quiet_ms;
-  g_opt.skip = skip;
-  g_opt.stop_frame = stop_frame;
-  g_opt.pica_stop_frame = pica_stop_frame;
-  g_opt.place =place & (kPlaceNice | kPlaceCores);  // round 155: Place bits, others ignored
-  g_opt.lever = resolve_lever(lever, g_opt.image[0] == '\0' && g_opt.game_romfs[0] == '\0');
-  g_opt.native = resolve_native(native_res);
-  g_opt.gyro = motion_options(gyro, gyro_sens, gyro_invert);
-  g_opt.display[0] = top_display, g_opt.display[1] = bottom_display;
-  // Round 150: R3's counter, hidden at the start, and never shown in a measurement run - unless
-  // --ei counter 1 asks for it (the device run's fix brief: item 110's cost row is measured with
-  // it on), which shows it from the start, in any run, and lets R3 toggle it there.
-  g_counter.store(counter_on == 1);
-  g_counter_drawn.store(-1);
-  g_counter_allowed.store(counter_on == 1 ||
-                          (measure_s <= 0 && profile == 0 && g_opt.input[0] == '\0'));
-  if (counter_on == 1) LOG("counter: shown from the start (--ei counter 1)");
-  g_quit.store(false);
-  g_quit_why.store("the activity ended");
-  g_end_text[0] = '\0';
-  g_ended.store(false);
-  g_state_want.store(0);  // a chord of an earlier run is not this run's
-  {
-    std::lock_guard<std::mutex> l(g_note_mu);
-    g_note[0] = '\0';
-    g_note_shown = g_note_seq;
-  }
-  g_running.store(true);
-  g_thread_live = pthread_create(&g_thread, nullptr, run_thread, nullptr) == 0;
-  if (!g_thread_live) {
-    snprintf(g_end_text, sizeof g_end_text, "The run did not start: no render thread");
-    g_running.store(false);
-    LOG("FAIL start: no render thread");
-  }
-  g_run_id = ++g_runs;  // released by its stop() even without a thread (the windows)
-  // ROADMAP item 128: the gyroscope's thread, for the run's whole life (release_run stops it).
-  if (g_thread_live) motion_start(g_opt.gyro);
-  LOG("run %llu started", (unsigned long long)g_run_id);
-  return jlong(g_run_id);
+  constexpr int kStrings = sizeof from / sizeof from[0];
+  const char* text[kStrings];
+  for (int i = 0; i < kStrings; ++i) text[i] = env->GetStringUTFChars(from[i], nullptr);
+  core::Start a = {};
+  a.top_display = top_display, a.bottom_display = bottom_display;
+  a.files = text[0], a.libs = text[1];
+  a.frames = frames, a.interval = interval, a.warmup_s = warmup_s, a.measure_s = measure_s;
+  a.wait_ms = wait_ms, a.depthcheck = depthcheck, a.profile = profile;
+  a.audio = audio, a.audio_hw = audio_hw;
+  a.image = text[2], a.romfs = text[3], a.save = text[4], a.input = text[5], a.fault = text[6];
+  a.quiet_ms = quiet_ms, a.skip = skip, a.counter_on = counter_on, a.place = place;
+  a.lever = lever, a.native_res = native_res;
+  a.state = text[7];
+  a.gyro = gyro, a.gyro_sens = gyro_sens, a.gyro_invert = gyro_invert;
+  a.apk_romfs = text[8], a.source_dir = text[9], a.shared_save = text[10];
+  a.game_romfs = text[11], a.language = text[12];
+  a.stop_frame = stop_frame, a.pica_stop_frame = pica_stop_frame;
+  const uint64_t id = core::start(a);
+  for (int i = 0; i < kStrings; ++i) env->ReleaseStringUTFChars(from[i], text[i]);
+  return jlong(id);
 }
 
-// Whether run `id` is going on (Main.java: a new intent while it is is ignored).
 // Round 150 (ROADMAP item 110): Input.java's R3, on the UI thread: shows or hides the counter of
 // new pictures a second; in a measurement run it stays hidden.
 extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Input_counter(JNIEnv*, jclass) {
-  if (!g_counter_allowed.load()) {
-    LOG("counter: not in a measurement run (--ei measure, --ei profile or --es input)");
-    return;
-  }
-  const bool on = !g_counter.load();
-  g_counter.store(on);
-  if (on) LOG("counter: shown");
-  else LOG("counter: hidden; it showed %d new pictures a second last", g_counter_drawn.load());
+  core::counter();
 }
 
 // Item 131: the newest line about a savestate (g_note) once, for Main.java to show a few seconds;
 // null when there is none since the last call, or for a run that is not the current one.
 extern "C" JNIEXPORT jstring JNICALL Java_dev_okarina_app_Main_note(JNIEnv* env, jclass,
                                                                        jlong id) {
-  if (uint64_t(id) != g_run_id) return nullptr;
-  static char line[sizeof g_note];  // the UI thread's only (tests/app/fake/jni.h keeps the pointer)
-  {
-    std::lock_guard<std::mutex> l(g_note_mu);
-    if (g_note_seq == g_note_shown) return nullptr;
-    g_note_shown = g_note_seq;
-    snprintf(line, sizeof line, "%s", g_note);
-  }
-  return env->NewStringUTF(line);
+  const char* line = core::note(uint64_t(id));
+  return line == nullptr ? nullptr : env->NewStringUTF(line);
 }
 
+// Whether run `id` is going on (Main.java: a new intent while it is is ignored).
 extern "C" JNIEXPORT jboolean JNICALL Java_dev_okarina_app_Main_running(JNIEnv*, jclass,
                                                                           jlong id) {
-  return uint64_t(id) == g_run_id && g_running.load() && !g_ended.load() ? 1 : 0;
+  return core::running(uint64_t(id)) ? 1 : 0;
 }
 
 // Round 118: how run `id` ended, a line for the player (g_end_text); null while it goes on, or
 // for a run that is not the current one.
 extern "C" JNIEXPORT jstring JNICALL Java_dev_okarina_app_Main_ended(JNIEnv* env, jclass,
                                                                         jlong id) {
-  if (uint64_t(id) != g_run_id) return nullptr;
-  std::lock_guard<std::mutex> l(g_note_mu);
-  if (g_running.load() && !g_ended.load()) return nullptr;
-  return env->NewStringUTF(g_end_text);
+  const char* line = core::ended(uint64_t(id));
+  return line == nullptr ? nullptr : env->NewStringUTF(line);
 }
 
 // Round 107: the activity has left the screen (paused, or a surface destroyed: Main.java, on the
@@ -3538,36 +3626,29 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_okarina_app_Main_ended(JNIEnv* env
 // on them only then - and the run pauses at the top of its frame loop (park()). Returns once no
 // thread touches either surface: at most the length of one present (two swaps).
 extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Main_pause(JNIEnv*, jclass, jlong id) {
-  if (uint64_t(id) != g_run_id) return;
-  std::lock_guard<std::mutex> l(g_present_mu);
-  if (g_paused) return;
-  g_paused = true;
-  drop_surfaces();
-  motion_pause();  // ROADMAP item 128: the sensors off while the game is off the screen
-  LOG("pause: run %llu, the surfaces are released", (unsigned long long)g_run_id);
+  core::pause(uint64_t(id));
 }
 
 // Round 107: the activity is back with both surfaces: new windows and window surfaces for them,
 // and the run goes on (park()). Surfaces that cannot be made are logged; the run then fails its
-// presents by name.
+// presents by name. The windows are taken on the core's present lock, once it has found the run
+// paused (core::resume calls attach there).
+namespace {
+struct Surfaces {
+  JNIEnv* env;
+  jobject top, bottom;
+};
+void attach_windows(void* ctx) {
+  const Surfaces& s = *static_cast<const Surfaces*>(ctx);
+  g_window[0] = ANativeWindow_fromSurface(s.env, s.top);
+  g_window[1] = ANativeWindow_fromSurface(s.env, s.bottom);
+}
+}  // namespace
 extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Main_resume(JNIEnv* env, jclass,
                                                                       jlong id, jobject top,
                                                                       jobject bottom) {
-  if (uint64_t(id) != g_run_id) return;
-  {
-    std::lock_guard<std::mutex> l(g_present_mu);
-    if (!g_paused) return;
-    g_window[0] = ANativeWindow_fromSurface(env, top);
-    g_window[1] = ANativeWindow_fromSurface(env, bottom);
-    // Before the render thread has its EGL display it makes the surfaces itself (run()).
-    const bool egl = g_display != EGL_NO_DISPLAY && g_context != EGL_NO_CONTEXT;
-    const bool made = egl && make_surfaces();
-    g_paused = false;
-    motion_resume();  // the sensors on; their first event only re-anchors (motion.h)
-    LOG("resume: run %llu, surfaces %s", (unsigned long long)g_run_id,
-        !egl ? "left to the render thread" : made ? "made" : "FAIL not made");
-  }
-  g_resume_cv.notify_all();
+  Surfaces s = {env, top, bottom};
+  core::resume(uint64_t(id), attach_windows, &s);
 }
 
 // The activity ends (round 105, Main.java's onDestroy, on the UI thread): run `id`, if it is still
@@ -3575,12 +3656,5 @@ extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Main_resume(JNIEnv* env, 
 // what it left is released (release_run()). Round 107: an older run's number does nothing - a
 // newer activity's start() has already ended and released it.
 extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Main_stop(JNIEnv*, jclass, jlong id) {
-  if (uint64_t(id) != g_run_id) {
-    LOG("stop: run %llu was already ended and released (the current run is %llu)",
-        (unsigned long long)id, (unsigned long long)g_run_id);
-    return;
-  }
-  release_run("the activity ended");
-  g_run_id = 0;
-  LOG("stopped: the run, its guest, its sink, the boundary file, EGL and the windows are released");
+  core::stop(uint64_t(id));
 }
