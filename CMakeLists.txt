@@ -249,6 +249,17 @@ target_include_directories(app_t_linux_clock PRIVATE app/linux app/jni)
 target_compile_options(app_t_linux_clock PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 set_target_properties(app_t_linux_clock PROPERTIES OUTPUT_NAME t_linux_clock
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+# The core on okarina-linux's platform over a fake DRM device (tests/app/t_linux_core.cpp): app.cpp
+# with platform_linux.cpp, kms.cpp and the Linux stand-ins, EGL and the replay the fakes' as t_app's.
+add_executable(app_t_linux_core tests/app/t_linux_core.cpp tests/app/fake_platform.cpp
+               tests/app/fake_audio.cpp app/jni/app.cpp app/jni/motion_core.cpp
+               app/linux/platform_linux.cpp app/linux/kms.cpp app/linux/standins.cpp)
+target_include_directories(app_t_linux_core PRIVATE tests/app/fake tests/app app/jni app/linux
+                           runtime/pica runtime/pica/replay)
+target_compile_options(app_t_linux_core PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+target_link_libraries(app_t_linux_core PRIVATE pthread)
+set_target_properties(app_t_linux_core PROPERTIES OUTPUT_NAME t_linux_core
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 add_executable(app_t_linux_cli tests/app/t_linux_cli.cpp app/linux/cli.cpp)
 target_include_directories(app_t_linux_cli PRIVATE app/linux app/jni)
 target_compile_options(app_t_linux_cli PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
