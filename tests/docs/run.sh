@@ -46,7 +46,15 @@ fi
 # prints. Both must be missing, so a working checkout that lost only one still fails below.
 if [ ! -f ROADMAP.md ] && [ ! -d .claude ]; then
   echo "skip docs-process: the process ledgers, reviews and agent hooks are not in this checkout (public mirror)"
-  area_done docs
+  # The gate stamp leaves the docs-only paths out of its code state (tools/test-areas.sh --docs-only): no
+# test of another area or tool may read one (round 290: docs/perf.md, read by tests/tools/perf-tools-check.py).
+if res=$(python3 tests/docs/docs-only-readers.py 2>&1); then
+  echo "ok:   no docs-only path is read outside the docs area: $res"
+else
+  echo "FAIL: a docs-only path is read by another area (tests/docs/docs-only-readers.py):"; echo "$res"; fail=1
+fi
+
+area_done docs
   exit 0
 fi
 
@@ -258,6 +266,14 @@ if res=$(python3 tests/docs/writer-limit-check.py 2>&1); then
   echo "ok:   the writer-limit hook: $res"
 else
   echo "FAIL: the writer-limit hook (tests/docs/writer-limit-check.py):"; echo "$res"; fail=1
+fi
+
+# The gate stamp leaves the docs-only paths out of its code state (tools/test-areas.sh --docs-only): no
+# test of another area or tool may read one (round 290: docs/perf.md, read by tests/tools/perf-tools-check.py).
+if res=$(python3 tests/docs/docs-only-readers.py 2>&1); then
+  echo "ok:   no docs-only path is read outside the docs area: $res"
+else
+  echo "FAIL: a docs-only path is read by another area (tests/docs/docs-only-readers.py):"; echo "$res"; fail=1
 fi
 
 area_done docs

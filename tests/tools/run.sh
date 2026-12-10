@@ -30,6 +30,8 @@ ta_case "docs guest" "tests/guest/t_threads_other.c"
 ta_case "docs tools" "tools/device-suite.sh" "tools/device-runall.sh"
 ta_case "docs app tools" "tools/perf-attribute.py"
 ta_case "docs tools" "tools/perf-check.sh"
+ta_case "docs app tools" "docs/perf.md"  # tools/perf-attribute.py reads it: not docs only (round 290)
+ta_case "docs" "docs/assumptions.md"  # its reader is the ROM stage, not an area
 ta_case "docs tools" "tools/loop/loop.py" "tools/loop/start.sh"
 ta_case "docs tools" "tools/scene-sweep.py"
 ta_case "docs tools" "tools/material-sweep.py" "tools/material-judge.cpp"
@@ -78,6 +80,24 @@ if sh tools/install-hooks.sh --print pre-commit | grep -qx 'exec sh tools/prefli
   echo "ok:   the pre-commit hook runs preflight's fast stage, the pre-push hook its full stage"
 else
   echo "FAIL: tools/install-hooks.sh does not write the two stages' hooks"; fail=1
+fi
+# (4a) The full stage's gate stamp (tests/tools/gate-stamp-check.sh, a scratch repository over stub
+# areas): reuse on the same code state, a full run after any non-docs change, no read or write on
+# a dirty tree, no stamp for a skip beyond the allowlist or a failed run, a hit that still fails,
+# the age, the off switch, two worktrees. And its "docs only" is test-areas.sh's: the tracked paths
+# --docs-only names select the docs area alone together, and the ROM stage's are not among them.
+docsonly=$(git ls-files | sh tools/test-areas.sh --docs-only)
+if [ "$(printf '%s\n' "$docsonly" | sh tools/test-areas.sh)" = docs ] && [ "$(printf '%s\n' "$docsonly" | wc -l)" -gt 100 ] &&
+   [ -z "$(printf 'tests/rom/run.sh\nruntime/hle/svc.cpp\ndocs/input/x\n' | sh tools/test-areas.sh --docs-only)" ]; then
+  echo "ok:   test-areas.sh --docs-only names $(printf '%s\n' "$docsonly" | wc -l) tracked paths, all selecting the docs area alone"
+else
+  echo "FAIL: test-areas.sh --docs-only names a path beyond the docs area, or too few"; fail=1
+fi
+if sh tests/tools/gate-stamp-check.sh "$FIX/gate-stamp" >"$FIX/gate-stamp.txt" 2>&1 &&
+   tail -n 1 "$FIX/gate-stamp.txt" | grep -q '^GATE STAMP CHECK: PASS [0-9]* cases$'; then
+  echo "ok:   preflight's gate stamp: reuse, full run on code changes, dirty trees, skips, failures, age, off, worktrees: $(tail -n 1 "$FIX/gate-stamp.txt" | sed 's/.*PASS //')"
+else
+  echo "FAIL: the gate stamp check:"; grep -v '^ok:' "$FIX/gate-stamp.txt" | sed 's/^/      /' | tail -n 20; fail=1
 fi
 expect 1 "tests/run.sh refuses an area it does not have" sh tests/run.sh nosuch-area
 case "$LAST_OUT" in
