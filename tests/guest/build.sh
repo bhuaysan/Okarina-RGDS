@@ -27,17 +27,22 @@ asm panel.s panel 0x4000        # --lever 8's three sites (runtime/guest/main.cp
 # The same at the EUR and JPN rows' sites (runtime/guest/title.cpp: USA's +32 and -40).
 asm panel.s panel-eur 0x4000 -Wa,-defsym,PANEL_SHIFT=32
 asm panel.s panel-jpn 0x4000 -Wa,-defsym,PANEL_SHIFT=-40
+# The C programs are independent of each other: one compile each, as many at once as there are
+# cores (one after the other they were ~30 s of the guest area, the fixture stage's floor).
+# rt.s first: its _start must be the first bytes of .text, at the entry address.
+# -N puts code and data into one segment at 0x00100000: a C program has data, and the
+# loader accepts only page-aligned segments.
+# poll_yield.h: the programs with a copy of the game's poll loop link it at its address.
+export CC TARGET LINK OUT
 for src in t_*.c s_*.c x_*.c c_*.c f_*.c b_*.c; do
-  [ -e "$src" ] || continue
-  # rt.s first: its _start must be the first bytes of .text, at the entry address.
-  # -N puts code and data into one segment at 0x00100000: a C program has data, and the
-  # loader accepts only page-aligned segments.
-  # poll_yield.h: the programs with a copy of the game's poll loop link it at its address.
+  [ -e "$src" ] && printf '%s\n' "$src"
+done | xargs -P "$(nproc)" -n 1 sh -c '
+  src=$1
   extra=""; case $src in *poll_yield*) extra="-Wl,--section-start=.pollsite=0x4946d8" ;; esac
   # shellcheck disable=SC2086
-  $CC $TARGET $LINK -Wl,-N $extra -Wl,-z,stack-size=0x4000 -O1 -ffreestanding -fno-builtin -Wall -Wextra -Werror \
+  exec $CC $TARGET $LINK -Wl,-N $extra -Wl,-z,stack-size=0x4000 -O1 -ffreestanding -fno-builtin -Wall -Wextra -Werror \
     -o "$OUT/${src%.c}.elf" rt.s "$src" rt_mem.c
-done
+' sh
 # t_poll_yield with its loop at the EUR and JPN rows' poll sites (runtime/guest/title.cpp: the
 # resume 0x004946F8 and 0x004946B0, the branch 0x50C on as in USA's).
 for row in eur:0x4946f8 jpn:0x4946b0; do
