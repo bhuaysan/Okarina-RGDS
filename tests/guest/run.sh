@@ -17,6 +17,40 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
   if sh tools/build-guest.sh "$FIX/guest" >"$FIX/guest-build.txt" 2>&1 &&
      sh tests/guest/build.sh "$FIX/guest" >>"$FIX/guest-build.txt" 2>&1; then
     echo "ok:   guest loader and its synthetic programs build"
+    # The savestate scripts (section "savestates" below) work only in their own STATE_DIR and only
+    # read $FIX/guest, which no check of this area writes after the build above. They run here as
+    # two background chains, each one script after the other, beside the checks in between, and
+    # their section waits for the chains and reads their outputs: one after the other inside the area they
+    # were ~70 s of its ~170 s, and the guest area is the fixture stage's floor. Each script starts
+    # only while this area still runs (kill -0 $$), so an area stopped early leaves at most one.
+    state_pid=""
+    if [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$FIX/guest/t_state_memory.elf" ]; then
+      st() {  # <output file> <STATE_DIR> <script> <args...>
+        o=$1; d=$2; shift 2
+        kill -0 $$ 2>/dev/null || return 0
+        STATE_DIR="$d" sh "$@" >"$o" 2>&1 </dev/null || true
+      }
+      # Two chains of about 32 s each (measured alone): state_services and save_kill_syscalls,
+      # ~20 s each, head them.
+      (
+        st "$FIX/state-services.txt" "$FIX/state-services" tests/guest/state_services.sh "$FIX/guest/guest" "$FIX/guest"
+        st "$FIX/state.txt" "$FIX/state-test" tests/guest/state.sh "$FIX/guest/guest" 1 "$FIX/guest"
+        st "$FIX/state-hostile.txt" "$FIX/state-hostile" tests/guest/state_hostile.sh "$FIX/guest/guest" "$FIX/guest"
+        st "$FIX/state-live.txt" "$FIX/state-live" tests/guest/state_live.sh "$FIX/guest/guest" "$FIX/guest"
+        st "$FIX/state-fuse.txt" "$FIX/state-fuse" tests/guest/state_fuse.sh "$FIX/guest/guest" "$FIX/guest"
+        st "$FIX/save-kill-first.txt" "$FIX/save-kill-first" tests/guest/save_kill_first.sh "$FIX/guest/guest" "$FIX/guest"
+      ) &
+      state_pid=$!
+      (
+        st "$FIX/save-kill-syscalls.txt" "$FIX/save-kill-syscalls" tests/guest/save_kill_syscalls.sh "$FIX/guest/guest" "$FIX/guest"
+        if [ -x "$BUILD/pica-live" ] && [ -x "$BUILD/pica-replay" ] && [ -e "$FIX/guest/f_boundary_draw.elf" ]; then
+          st "$FIX/state-frames.txt" "$FIX/state-frames" tests/guest/state_frames.sh "$FIX/guest/guest" "$FIX/guest" "$BUILD"
+        fi
+        st "$FIX/save-kill.txt" "$FIX/save-kill" tests/guest/save_kill.sh "$FIX/guest/guest" "$FIX/guest"
+        st "$FIX/save-lock.txt" "$FIX/save-lock" tests/guest/save_lock.sh "$FIX/guest/guest" "$FIX/guest"
+      ) &
+      state_pid="$state_pid $!"
+    fi
     set +e
     sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" >"$FIX/guest-smoke.txt" 2>&1; g1=$?
     sh tools/run-guest.sh "$FIX/guest/stop.elf" 30 "$FIX/guest/guest" >"$FIX/guest-stop.txt" 2>&1; g2=$?
@@ -1781,8 +1815,10 @@ fi
 # state from another image, cut short, of another version or with a record of the wrong size is
 # refused by name; a save while --record-input records is refused and changes nothing else.
 if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$FIX/guest/t_state_memory.elf" ]; then
+  # The scripts ran as the background chains started after the build (top of this file).
   set +e
-  STATE_DIR="$FIX/state-test" sh tests/guest/state.sh "$FIX/guest/guest" 1 "$FIX/guest" >"$FIX/state.txt" 2>&1
+  # shellcheck disable=SC2086
+  [ -z "${state_pid:-}" ] || wait $state_pid
   set -e
   if grep -q '^STATE: PASS' "$FIX/state.txt"; then
     echo "ok:   savestates: $(sed -n 's/^STATE: PASS //p' "$FIX/state.txt") (tests/guest/state.sh)"
@@ -1791,9 +1827,6 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$
   fi
   # tests/guest/state_hostile.sh: a state whose records are well formed but one of whose stored
   # addresses no run could have stored ends by name before guest memory is touched.
-  set +e
-  STATE_DIR="$FIX/state-hostile" sh tests/guest/state_hostile.sh "$FIX/guest/guest" "$FIX/guest" >"$FIX/state-hostile.txt" 2>&1
-  set -e
   if grep -q '^STATE-HOSTILE: PASS' "$FIX/state-hostile.txt"; then
     echo "ok:   savestates: a stored address no run could have stored is refused by name, $(sed -n 's/^STATE-HOSTILE: PASS //p' "$FIX/state-hostile.txt") (tests/guest/state_hostile.sh)"
   else
@@ -1802,9 +1835,6 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$
   # tests/guest/state_services.sh: programs using the services saved at their frames and loaded
   # in a new process (with an empty --save-dir: the state brings the save files) print the
   # uninterrupted run's lines.
-  set +e
-  STATE_DIR="$FIX/state-services" sh tests/guest/state_services.sh "$FIX/guest/guest" "$FIX/guest" >"$FIX/state-services.txt" 2>&1
-  set -e
   if grep -q '^STATE-SERVICES: PASS' "$FIX/state-services.txt"; then
     echo "ok:   savestates of the services: $(sed -n 's/^STATE-SERVICES: PASS //p' "$FIX/state-services.txt") (tests/guest/state_services.sh)"
   else
@@ -1814,9 +1844,6 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$
   # with --boundary under pica-live, and through the app's requests, shows the pictures of the
   # run that was never stopped; a damaged renderer.bin is refused by name.
   if [ -x "$BUILD/pica-live" ] && [ -x "$BUILD/pica-replay" ] && [ -e "$FIX/guest/f_boundary_draw.elf" ]; then
-    set +e
-    STATE_DIR="$FIX/state-frames" sh tests/guest/state_frames.sh "$FIX/guest/guest" "$FIX/guest" "$BUILD" >"$FIX/state-frames.txt" 2>&1
-    set -e
     if grep -q '^STATE-FRAMES: PASS' "$FIX/state-frames.txt"; then
       echo "ok:   savestates with frame records (--capture, --boundary, the app's requests): $(sed -n 's/^STATE-FRAMES: PASS //p' "$FIX/state-frames.txt") (tests/guest/state_frames.sh)"
     else
@@ -1825,9 +1852,6 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$
   fi
   # tests/guest/state_live.sh: --state-saves live (the app's load on the device, D43) leaves the
   # player's save files byte for byte; copy (the host's, the default) refuses a --save-dir with any.
-  set +e
-  STATE_DIR="$FIX/state-live" sh tests/guest/state_live.sh "$FIX/guest/guest" "$FIX/guest" >"$FIX/state-live.txt" 2>&1
-  set -e
   if grep -q '^STATE-LIVE: PASS' "$FIX/state-live.txt"; then
     echo "ok:   savestates and the player's saves: a live load leaves --save-dir's files byte for byte and brings none of the state's, a copy load refuses a --save-dir with files, $(sed -n 's/^STATE-LIVE: PASS //p' "$FIX/state-live.txt") (tests/guest/state_live.sh)"
   else
@@ -1835,9 +1859,6 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$
   fi
   # tests/guest/state_fuse.sh (ROADMAP item 140): a state replaced without RENAME_EXCHANGE, as on
   # Android's shared storage (FUSE answers EINVAL), and a save killed between its two renames.
-  set +e
-  STATE_DIR="$FIX/state-fuse" sh tests/guest/state_fuse.sh "$FIX/guest/guest" "$FIX/guest" >"$FIX/state-fuse.txt" 2>&1
-  set -e
   if grep -q '^STATE-FUSE: PASS' "$FIX/state-fuse.txt"; then
     echo "ok:   savestates without RENAME_EXCHANGE (FUSE): a second save replaces the first through <dir>.old, a save killed between its renames put back at the next load or save, a foreign <dir>.old refused by name and kept, $(sed -n 's/^STATE-FUSE: PASS //p' "$FIX/state-fuse.txt") (tests/guest/state_fuse.sh)"
   else
@@ -1845,9 +1866,6 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$
   fi
   # tests/guest/save_kill.sh (ROADMAP item 124): a SIGKILL at every step of t_fs_save_kill's two
   # commits, and of the next run's recovery; the next run finds the last commit's files.
-  set +e
-  STATE_DIR="$FIX/save-kill" sh tests/guest/save_kill.sh "$FIX/guest/guest" "$FIX/guest" >"$FIX/save-kill.txt" 2>&1
-  set -e
   if grep -q '^SAVE-KILL-SYNTH: PASS' "$FIX/save-kill.txt"; then
     echo "ok:   the save archive's commit under kills: $(sed -n 's/^SAVE-KILL-SYNTH: PASS //p' "$FIX/save-kill.txt") (tests/guest/save_kill.sh)"
   else
@@ -1855,9 +1873,6 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$
   fi
   # tests/guest/save_kill_first.sh: the same when the first change after a commit is a SetSize
   # of an existing file or a DeleteFile, and a commit with nothing changed.
-  set +e
-  STATE_DIR="$FIX/save-kill-first" sh tests/guest/save_kill_first.sh "$FIX/guest/guest" "$FIX/guest" >"$FIX/save-kill-first.txt" 2>&1
-  set -e
   if grep -q '^SAVE-KILL-FIRST: PASS' "$FIX/save-kill-first.txt"; then
     echo "ok:   the save archive's commit under kills, first change a SetSize or a DeleteFile: $(sed -n 's/^SAVE-KILL-FIRST: PASS //p' "$FIX/save-kill-first.txt") (tests/guest/save_kill_first.sh)"
   else
@@ -1865,9 +1880,6 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$
   fi
   # tests/guest/save_lock.sh (ROADMAP item 124 part B): a guest kept out of a held --save-dir
   # changes nothing there (not even the start's recovery) and stops by name after about 4 s.
-  set +e
-  STATE_DIR="$FIX/save-lock" sh tests/guest/save_lock.sh "$FIX/guest/guest" "$FIX/guest" >"$FIX/save-lock.txt" 2>&1
-  set -e
   if grep -q '^SAVE-LOCK: PASS' "$FIX/save-lock.txt"; then
     echo "ok:   a guest kept out of a held save folder: $(sed -n 's/^SAVE-LOCK: PASS //p' "$FIX/save-lock.txt") (tests/guest/save_lock.sh)"
   else
@@ -1875,9 +1887,6 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$
   fi
   # tests/guest/save_kill_syscalls.sh: kills at every host call that changes the save directory,
   # not only at the hook's steps (strace; a named skip without it).
-  set +e
-  STATE_DIR="$FIX/save-kill-syscalls" sh tests/guest/save_kill_syscalls.sh "$FIX/guest/guest" "$FIX/guest" >"$FIX/save-kill-syscalls.txt" 2>&1
-  set -e
   if grep -q '^SAVE-KILL-SYSCALLS: PASS' "$FIX/save-kill-syscalls.txt"; then
     echo "ok:   the save archive's commit under kills at every host call: $(sed -n 's/^SAVE-KILL-SYSCALLS: PASS //p' "$FIX/save-kill-syscalls.txt") (tests/guest/save_kill_syscalls.sh)"
   elif grep -q '^skip  ' "$FIX/save-kill-syscalls.txt"; then
