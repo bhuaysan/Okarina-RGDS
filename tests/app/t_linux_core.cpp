@@ -12,7 +12,7 @@
 // With `native flip phase frame_ms` (ROADMAP item 147, the RG DS Plus's 12 fps in p5-scene2): the
 // core at --native `native` (2: the 11 ms queue margin), okarina-linux's held flips as --flip
 // `flip`, the bottom panel's vblanks `phase` ns after the top's (two CRTCs not in step), each
-// replayed frame `frame_ms` ms of work; the same checks hold. At 2 1 3900000 9 they hold with the
+// replayed frame `frame_ms` ms of work; the same checks hold. At 2 1 3900000 6 they hold with the
 // flips held together; with each held in its own present (--flip 0) the bottom's refresh comes a
 // refresh after the top's hold and the pictures fall to three or more refreshes apart.
 // Usage: t_linux_core <scratch dir> <fake guest> [native flip phase frame_ms]; prints
