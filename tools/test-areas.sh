@@ -35,7 +35,7 @@ while IFS= read -r p || [ -n "$p" ]; do
     tests/capture-*.py) add guest ;;
     runtime/shared/*) add boundary guest app pica ;;
     tests/boundary/*) add boundary guest ;;
-    app/*|tests/app/*) add app ;;
+    app/*|tests/app/*|tools/linux/*) add app ;;  # tools/linux: okarina-linux cross-build, checked in tests/app
     builder/*) add builder builder-apk ;;  # tests/builder-apk compares the Java core with it
     tests/builder/*) add builder ;;
     builder-apk/*|tests/builder-apk/*) add builder-apk ;;

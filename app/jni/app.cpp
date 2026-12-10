@@ -69,6 +69,7 @@
 #include "input.h"
 #include "motion.h"
 #include "fshader.h"
+#include "glcompat.h"
 #include "pairlink.h"
 #include "private_dir.h"
 #include "shared_save.h"
@@ -1169,7 +1170,7 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   if (picture) clock.swapping(index, display, surface, target);
   clock.queued(index, display, surface);  // round 148
   const uint64_t t = now_ns(), tc = count != nullptr ? cpu_ns() : 0;
-  const bool ok = eglSwapBuffers(display, surface) == EGL_TRUE;
+  const bool ok = platform::swap(index, display, surface);  // eglSwapBuffers, and KMS's flip on Linux
   const uint64_t t1 = now_ns();
   *swap_ns += t1 - t;
   if (count != nullptr) {
@@ -3032,7 +3033,7 @@ void* run(void*) {
   GpuTimer gpu_timer;
   DisplayClock clock;  // round 130
   // --- EGL: one context, a window surface per display --------------------------------------
-  EGLDisplay display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+  EGLDisplay display = platform::egl_display();
   eglInitialize(display, nullptr, nullptr);
   const EGLint config_attribs[] = {EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_SURFACE_TYPE,
                                    EGL_WINDOW_BIT,      EGL_RED_SIZE,        8,
@@ -3062,9 +3063,10 @@ void* run(void*) {
     eglGetConfigAttrib(display, config, EGL_NATIVE_VISUAL_ID, &visual);
     LOG("egl: config R%d G%d B%d A%d native visual %d", r, g, b, a, visual);
   }
-  const EGLint context_attribs[] = {EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 2,
-                                    EGL_NONE};
-  EGLContext context = eglCreateContext(display, config, EGL_NO_CONTEXT, context_attribs);
+  // OpenGL ES 3.2, or 3.1 where 3.2 is refused (glcompat.h; Panfrost under BananaOS offers 3.1
+  // only, spike S28); glcompat::prepare checks the 3.1 context's extensions once it is current.
+  EGLContext context =
+      count == 1 ? glcompat::create_context(display, config, EGL_NO_CONTEXT) : EGL_NO_CONTEXT;
   Screen screen[2];
   // Round 107: the context is current without a surface except while presenting (the globals'
   // comment): EGL_KHR_surfaceless_context, "eglMakeCurrent ... with EGL_NO_SURFACE" for draw and
@@ -3086,6 +3088,11 @@ void* run(void*) {
     return nullptr;
   }
   LOG("GL_RENDERER %s GL_VERSION %s", glGetString(GL_RENDERER), glGetString(GL_VERSION));
+  if (const char* why = nullptr; !glcompat::prepare(&why)) {
+    LOG("FAIL OpenGL ES 3.%d: %s", glcompat::minor(), why);
+    LOG("END FAIL: start-up: the GPU's OpenGL ES lacks what the renderer needs");
+    return nullptr;
+  }
   clock.open(egl_ext);
   {
     // Whether GPU timer queries exist here (round 081: the stage breakdown uses glFinish).

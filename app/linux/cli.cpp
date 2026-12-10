@@ -1,0 +1,116 @@
+// okarina-linux's command line (cli.h).
+#include "cli.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+namespace cli {
+
+namespace {
+bool number(const char* s, int lo, int hi, int* out) {
+  if (s == nullptr || *s == '\0') return false;
+  char* end = nullptr;
+  const long v = strtol(s, &end, 10);
+  if (*end != '\0' || v < lo || v > hi) return false;
+  *out = int(v);
+  return true;
+}
+}  // namespace
+
+const char* usage() {
+  return "usage: okarina-linux --files DIR --image NAME --romfs FILE:OFFSET:SIZE [options]\n"
+         "  --files DIR      the run's directory (boundary file, guest.log, saves, shader cache)\n"
+         "  --libs DIR       the directory holding the guest as libguest.so (default: --files)\n"
+         "  --image NAME     the game's code.elf, a file in --files\n"
+         "  --romfs SPEC     FILE:OFFSET:SIZE, FILE an absolute path (OFFSET and SIZE then decimal)\n"
+         "                   or a name in --files\n"
+         "  --save NAME      the save directory, a name in --files (default: save)\n"
+         "  --card PATH      the DRM device (default: /dev/dri/card0)\n"
+         "  --top NAME       the connector of the 3DS top screen (default: DSI-2)\n"
+         "  --bottom NAME    the connector of the bottom screen (default: DSI-1)\n"
+         "  --frames N       end after N guest frames (default: 0, no limit)\n"
+         "  --language XX    the game's language, 2 to 8 letters a-z (default: the game's)\n"
+         "  --lever N        the levers mask (default: -1, the ship layout)\n"
+         "  --native N       0 1x, 1 the panels' size, 2 twice (default: -1, 2x)\n"
+         "  --place N        the threads' placement bits (default: 3)\n";
+}
+
+int parse(int argc, char** argv, Options* o, char* err, size_t err_size) {
+  *o = Options();
+  for (int i = 1; i < argc; ++i) {
+    const char* a = argv[i];
+    if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) return 1;
+    const char* v = i + 1 < argc ? argv[i + 1] : nullptr;
+    if (v == nullptr) {
+      snprintf(err, err_size, "okarina-linux: %s needs a value", a);
+      return 2;
+    }
+    ++i;
+    if (strcmp(a, "--files") == 0) o->files = v;
+    else if (strcmp(a, "--libs") == 0) o->libs = v;
+    else if (strcmp(a, "--image") == 0) o->image = v;
+    else if (strcmp(a, "--romfs") == 0) o->romfs = v;
+    else if (strcmp(a, "--save") == 0) o->save = v;
+    else if (strcmp(a, "--card") == 0) o->card = v;
+    else if (strcmp(a, "--top") == 0) o->top = v;
+    else if (strcmp(a, "--bottom") == 0) o->bottom = v;
+    else if (strcmp(a, "--language") == 0) o->language = v;
+    else if (strcmp(a, "--frames") == 0 || strcmp(a, "--lever") == 0 ||
+             strcmp(a, "--native") == 0 || strcmp(a, "--place") == 0) {
+      int* to = a[2] == 'f' ? &o->frames : a[2] == 'l' ? &o->lever : a[2] == 'n' ? &o->native
+                                                                                    : &o->place;
+      const int lo = a[2] == 'f' ? 0 : a[2] == 'p' ? 0 : -1;
+      if (!number(v, lo, 999999999, to)) {
+        snprintf(err, err_size, "okarina-linux: %s %s is not a number from %d", a, v, lo);
+        return 2;
+      }
+    } else {
+      snprintf(err, err_size, "okarina-linux: unknown option %s", a);
+      return 2;
+    }
+  }
+  const char* missing = o->files == nullptr ? "--files" : o->image == nullptr ? "--image"
+                        : o->romfs == nullptr ? "--romfs" : nullptr;
+  if (missing != nullptr) {
+    snprintf(err, err_size, "okarina-linux: %s is missing", missing);
+    return 2;
+  }
+  if (o->files[0] != '/') {
+    snprintf(err, err_size, "okarina-linux: --files %s is not an absolute path", o->files);
+    return 2;
+  }
+  if (o->libs == nullptr) o->libs = o->files;
+  return 0;
+}
+
+core::Start start(const Options& o, char* source, size_t source_size) {
+  core::Start a = {};
+  a.top_display = 0, a.bottom_display = 1;
+  a.files = o.files, a.libs = o.libs;
+  // Main.java's values for a player's run (launch()): its intent defaults.
+  a.frames = o.frames, a.interval = 1, a.warmup_s = 0, a.measure_s = 0, a.wait_ms = 1000;
+  a.depthcheck = 0, a.profile = 0;
+  a.audio = 0, a.audio_hw = 8;  // no sink yet: the guest's ring is not read
+  a.image = o.image, a.save = o.save, a.input = "", a.fault = "";
+  a.quiet_ms = 5000, a.skip = 4, a.counter_on = 0, a.place = o.place;
+  a.lever = o.lever, a.native_res = o.native;
+  a.state = "";
+  a.gyro = 0, a.gyro_sens = 100, a.gyro_invert = 0;
+  a.shared_save = "", a.game_romfs = "", a.language = o.language;
+  a.stop_frame = 0, a.pica_stop_frame = 0;
+  source[0] = '\0';
+  a.romfs = o.romfs, a.apk_romfs = "", a.source_dir = source;
+  if (o.romfs[0] == '/') {
+    const char* colon = strchr(o.romfs, ':');
+    const size_t n = colon != nullptr ? size_t(colon - o.romfs) : strlen(o.romfs);
+    if (n < source_size) {
+      memcpy(source, o.romfs, n);
+      source[n] = '\0';
+    }
+    a.romfs = "", a.apk_romfs = o.romfs;  // the core checks its shape (apk_romfs_ok)
+  }
+  return a;
+}
+
+}  // namespace cli

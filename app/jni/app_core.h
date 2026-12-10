@@ -14,6 +14,17 @@
 
 namespace platform {
 
+// --- The EGL display and the presents ------------------------------------------------------
+// The EGL display the run's context and surfaces are made on (once per run, on the render
+// thread): Android's default display; on Linux the display of the GBM device the panels' surfaces
+// come from (EGL_PLATFORM_GBM_KHR).
+EGLDisplay egl_display();
+// Shows what was drawn to surface s of window i: eglSwapBuffers, and on a platform that scans
+// the window's buffers out itself (Linux KMS) the page flip to the swapped buffer. On the render
+// thread, on the core's present lock. False (logged by the platform when it is not EGL's) when
+// the picture cannot be shown; the core logs eglGetError() and fails the present.
+bool swap(int i, EGLDisplay display, EGLSurface s);
+
 // --- The two windows: 0 the 3DS top screen, 1 the bottom screen ---------------------------
 // Each is called on the core's present lock (g_present_mu: the render thread at its start, the
 // core's pause() and resume()), never at the same time as another of them.

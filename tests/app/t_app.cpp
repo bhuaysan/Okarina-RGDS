@@ -38,6 +38,8 @@
 //   takeover-paused  the same while the first run is paused (BACK pauses the run before the new
 //                 activity starts): the second run starts unpaused and shows its frames
 //   no-surfaceless  without EGL_KHR_surfaceless_context the run ends at its start, by name
+//   gles-lacking  a context that lacks what the renderer needs (glcompat::prepare: a 3.1 context
+//                 without its extensions) ends the run at its start, by name, with no guest
 // The window surfaces' EGL config (app.cpp pick_window_config; the fake offers 10/10/10/2,
 // 8/8/8/8, 8/8/8/0 in that order, as the RG DS sorts them):
 //   window-config-pick  pick_window_config case by case: the first 8/8/8/0, else the first
@@ -3931,6 +3933,18 @@ int main(int argc, char** argv) {
     check(fake::log_wait("FAIL EGL: configs 1, EGL_KHR_surfaceless_context no", 5000) != nullptr,
           "no line names the missing extension");
     check(fake::log_wait("END FAIL: start-up: no EGL context or surface", 5000) != nullptr,
+          "the run did not end at its start");
+    check(fake::log_lines("guest started:") == 0, "a guest was started");
+    stop();
+    check_released("after stop()");
+  } else if (strcmp(g_case, "gles-lacking") == 0) {
+    fake::gles_lacking(true);
+    start(Args());
+    check(fake::log_wait("FAIL OpenGL ES 3.1: an OpenGL ES 3.1 context without an extension the "
+                         "renderer needs", 5000) != nullptr,
+          "no line names what the context lacks");
+    check(fake::log_wait("END FAIL: start-up: the GPU's OpenGL ES lacks what the renderer needs",
+                         5000) != nullptr,
           "the run did not end at its start");
     check(fake::log_lines("guest started:") == 0, "a guest was started");
     stop();
