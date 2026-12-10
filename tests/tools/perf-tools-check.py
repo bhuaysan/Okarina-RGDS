@@ -507,6 +507,24 @@ def main():
     a = app("no-audio", seconds(10) + tail(good_top, good_bottom, 0.05, 0)[:-1])
     expect("no-audio", [P, a, g], 2, "perf: ERROR sword-route-audio missing the MEASURE audio "
            "line's silence (a run without sound?)")
+    # A run without sound (okarina-linux before its ALSA output): no audio line and no audio read in
+    # any second, so the verdict is the pictures' and the missing sound is said once. The same log
+    # with audio read in its seconds is the "no-audio" ERROR above; a log that has the audio line
+    # but lacks its counts stays an ERROR too.
+    def mute(ls):
+        return [l.replace("audio read 205, underruns 0, silence 0", "audio read 0, underruns 0")
+                for l in ls]
+    a = app("no-sound", mute(seconds(10)) + tail(good_top, good_bottom, 0.05, 0)[:-1])
+    expect("no-sound", [P, a, g], 0, "perf: END sword-route-audio",
+           contains=("the sound is not measured",))
+    rc, out, err = run([P, a, g])
+    cases += 1
+    if sum(1 for l in out if "the sound is not measured" in l) != 1:
+        fails.append("FAIL no-sound: the missing sound is not said exactly once: " + " / ".join(out)[:300])
+    a = app("no-sound-line", mute(seconds(10)) + tail(good_top, good_bottom, 0.05, 0)[:-1] +
+            ["MEASURE audio over the window (352.0 s): read 0 frames, xruns 0"])
+    expect("no-sound-line", [P, a, g], 2, "perf: ERROR sword-route-audio missing the MEASURE audio "
+           "line's silence (a run without sound?)")
     a = app("no-pictures", seconds(10) + tail(good_top, screen("bottom", 0, 0, 0, 0, 0), 0.05, 0))
     expect("no-pictures", [P, a, g], 2, "perf: ERROR sword-route-audio missing pictures on the "
            "bottom screen's display (none counted)")
