@@ -185,6 +185,7 @@ def parse_window(text):
     s = Second()
     s.label = int(m.group(1))
     s.a, s.b = int(m.group(2)), int(m.group(3))
+    s.audio_read = int(m.group(4))
     s.underruns = int(m.group(5))
     # Output frames of silence in this second; None when the line lacks the count (D35: ERROR).
     s.silent = int(m.group(6)) if m.group(6) is not None else None
@@ -263,7 +264,7 @@ def parse_screen(text):
 
 
 def parse_app(path):
-    run = {"seconds": [], "screens": {}, "silence": None, "silent": None, "output_frames": None,
+    run = {"seconds": [], "screens": {}, "audio_line": False, "silence": None, "silent": None, "output_frames": None,
            "underruns": None, "partial": None,
            "rate": None, "mean_fps": None, "stages": {}, "late": [], "late_cap": False}
     for t in lines_of(path):
@@ -284,6 +285,7 @@ def parse_app(path):
             if s is not None:
                 run["screens"][s["screen"]] = s
         elif t.startswith("MEASURE audio over the window"):
+            run["audio_line"] = True
             run["silence"] = num(r"\(" + NUM + r" %\)", t)
             # Round 151's review: the verdict takes the counts, not the rounded "(x.xx %)".
             c = re.search(r"silence ([0-9]+) of ([0-9]+) output frames", t)
@@ -488,7 +490,16 @@ def verdict(profile, app_log, guest_log):
     for k in ("top", "bottom"):
         if k not in run["screens"]:
             return error("the MEASURE pictures on the display line of the %s screen" % k)
-    if run["silent"] is None or not run["output_frames"]:
+    # A run without sound (okarina-linux before its ALSA output) has no MEASURE audio line and reads
+    # no audio in any second; it is judged on its pictures and says once that the sound is not
+    # measured. A log with audio read, or with an audio line lacking its counts, is still an ERROR.
+    no_sound = not run["audio_line"] and all(s.audio_read == 0 for s in secs)
+    if no_sound:
+        for s in secs:
+            if s.silent is None:
+                s.silent = 0
+        run["silent"], run["output_frames"], run["underruns"] = 0, 0, 0
+    elif run["silent"] is None or not run["output_frames"]:
         return error("the MEASURE audio line's silence (a run without sound?)")
     if any(s.silent is None for s in secs):
         return error("the WINDOW lines' per-second silence counts (D35)")
@@ -569,18 +580,23 @@ def verdict(profile, app_log, guest_log):
         if share < KEEP or late2 > 0:
             pictures_ok = False
     silent, frames = run["silent"], run["output_frames"]
-    silence = 100.0 * silent / frames
+    silence = 100.0 * silent / frames if frames else 0.0
     # D35 as D41 (owner 2026-12-02) widens it: only the silence and the underruns of the seconds
     # outside the transition seconds count - D36's window (the pause's second, the one before and
     # the one after), where D35 left out only the pause's second and the one before.
     counted = sum(secs[i].silent for i in range(n) if not trans[i])
     outside = [i for i in range(n) if secs[i].underruns > 0 and not trans[i]]
     sound_ok = counted * 10000 <= frames * SILENCE_PER_10000 and not outside  # D34: 0.15 %
-    out.append("attribute: silence %.3f %% whole run (%d of %d output frames; for the record), "
-               "counted (D35, D41: seconds outside transition seconds) %.3f %% (%d), underruns "
-               "%s, seconds with underruns outside transition seconds %d" % (silence, silent, frames,
-                                                          100.0 * counted / frames, counted,
-                                                          run["underruns"], len(outside)))
+    if no_sound:
+        sound_ok = True
+        out.append("attribute: the sound is not measured (a run without sound: no MEASURE audio "
+                   "line, no audio read); the verdict is the pictures'")
+    else:
+        out.append("attribute: silence %.3f %% whole run (%d of %d output frames; for the record), "
+                   "counted (D35, D41: seconds outside transition seconds) %.3f %% (%d), underruns "
+                   "%s, seconds with underruns outside transition seconds %d"
+                   % (silence, silent, frames, 100.0 * counted / frames, counted,
+                      run["underruns"], len(outside)))
     out.extend(late_lines(run, new))  # round 153
     if missing:
         out.append("attribute: missing (a log of before round 151): " + "; ".join(missing) +
