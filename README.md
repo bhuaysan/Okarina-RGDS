@@ -138,7 +138,7 @@ Run the full test gate before you send a change:
 sh tools/preflight.sh
 ```
 
-More information: [docs/development.md](docs/development.md).
+More information: [docs/development.md](docs/development.md). How the port works, from the 3DS hardware to the renderer: [docs/architecture/](docs/architecture/README.md).
 
 ## License
 
