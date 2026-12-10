@@ -147,11 +147,22 @@ class Screens {
   static constexpr int64_t kPending = -2, kNotShown = -1;
   static constexpr int kHistory = 64;  // frames whose time is kept per panel
 
-  void open(const Ops& ops, const Panel panels[2]);
+  // How a held flip waits for its time (okarina-linux --flip): kFlipEach holds it in its own
+  // present, so the bottom's present - and its refresh, chosen after the top's hold - comes only
+  // after the top's hold; kFlipPaired (the default) keeps the top's held flip ready and submits
+  // both panels' held flips in the bottom's present, each at its own time, earliest first.
+  // ASSUMPTION: the core presents the top, then the bottom, in one go on its present lock
+  // (app.cpp's render loop, `for (int i = 0; i < 2 ...) present(...)`); flips if a run logs "kms: a
+  // held flip on ... waited for the next present" (the top's flip then goes out one present late).
+  static constexpr int kFlipEach = 0, kFlipPaired = 1;
+  void open(const Ops& ops, const Panel panels[2], int flip = kFlipPaired);
   // Panel i's GBM surface in `format` (the EGL config's EGL_NATIVE_VISUAL_ID); null, logged,
   // when none can be made. Made once until release(i). A new surface's frames count from 1.
   void* surface(int i, uint32_t format);
   // Shows the buffer just swapped on panel i's surface; false, logged by name, when it cannot.
+  // With kFlipPaired a held flip of the top returns at once, its buffer ready; the bottom's present
+  // (or the top's next one, if the bottom's never came) submits it. A present that submits another
+  // panel's held flip fails too when that flip is refused (logged with that panel's name).
   bool present(int i);
   // Panel i's surface is gone (its EGL surface was destroyed): the flip in flight is waited for,
   // every buffer released, the surface destroyed; the next surface sets the mode again.
@@ -178,7 +189,8 @@ class Screens {
   // submitted, at most kMaxHoldNs. False (nothing held) when the last timing() had no grid.
   bool present_at(int i, int64_t t);
 
-  // For the tests: how many buffers panel i holds (scanned out, queued), and its mode sets.
+  // For the tests: how many buffers panel i holds (scanned out, queued or held ready), and its
+  // mode sets.
   int held(int i) const;
   int mode_sets(int i) const { return state_[i].mode_sets; }
 
@@ -203,11 +215,21 @@ class Screens {
     int64_t grid = 0;         // the time of the panel's last flip event (0: none on this surface)
     bool grid_given = false;  // the last timing() gave a deadline on the grid
     int64_t due = 0;          // present_at's time for the next present (0: none)
-    bool refused_logged = false, cut_logged = false;
+    // kFlipPaired: a buffer locked and made a framebuffer whose flip is held until ready_due, not
+    // submitted yet (its frame ready_id is kPending). Only while nothing is queued on the panel:
+    // its previous flip was waited for before the buffer was locked.
+    void* ready = nullptr;
+    uint32_t ready_fb = 0;
+    uint64_t ready_id = 0;
+    int64_t ready_due = 0;
+    bool refused_logged = false, cut_logged = false, late_logged = false;
   };
   void record(State& st, uint64_t id, int64_t t);
   bool wait_flip(int i);
+  bool present_one(int i, int64_t due);
+  bool submit_ready();
   Ops ops_ = {};
+  int flip_ = kFlipPaired;
   Panel panel_[2] = {};
   State state_[2];
 };

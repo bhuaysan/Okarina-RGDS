@@ -24,6 +24,9 @@ struct Options {
   int frames = 0;                // the guest's --frames; 0: no limit
   int lever = -1, native = -1;   // as Settings' defaults: the core's ship layout (D46, D47)
   int place = 3;                 // the threads' placement (Main.java's PLACE)
+  // How a held page flip waits (kms::Screens::open): 1 both panels' together (the default), 0 each
+  // in its own present (round 288's way), for an A/B screening on the device (ROADMAP D39).
+  int flip = 1;
   // A measured run (docs/perf.md "Profiles", Main.java's extras of the same names): the guest's
   // input script (a name in `files`, played from the boot), the profile (1: the WINDOW, LATE and
   // MEASURE lines), the warm-up and the measure window in seconds (0: none).

@@ -34,6 +34,8 @@ const char* usage() {
          "  --lever N        the levers mask (default: -1, the ship layout)\n"
          "  --native N       0 1x, 1 the panels' size, 2 twice (default: -1, 2x)\n"
          "  --place N        the threads' placement bits (default: 3)\n"
+         "  --flip N         1: both panels' held page flips submitted together, 0: each in its own\n"
+         "                   present (default: 1)\n"
          "  --input NAME     the guest's input script, a name in --files (a measured scene)\n"
          "  --profile N      1: the WINDOW, LATE and MEASURE lines of a measured run (default: 0)\n"
          "  --warmup S       seconds before the measure window (default: 0)\n"
@@ -65,13 +67,14 @@ int parse(int argc, char** argv, Options* o, char* err, size_t err_size) {
                        : strcmp(a, "--lever") == 0   ? &o->lever
                        : strcmp(a, "--native") == 0  ? &o->native
                        : strcmp(a, "--place") == 0   ? &o->place
+                       : strcmp(a, "--flip") == 0    ? &o->flip
                        : strcmp(a, "--profile") == 0 ? &o->profile
                        : strcmp(a, "--warmup") == 0  ? &o->warmup
                        : strcmp(a, "--measure") == 0 ? &o->measure
                                                      : nullptr;
              to != nullptr) {
       const int lo = to == &o->lever || to == &o->native ? -1 : 0;
-      const int hi = to == &o->profile ? 2 : 999999999;
+      const int hi = to == &o->profile ? 2 : to == &o->flip ? 1 : 999999999;
       if (!number(v, lo, hi, to)) {
         snprintf(err, err_size, "okarina-linux: %s %s is not a number from %d to %d", a, v, lo, hi);
         return 2;

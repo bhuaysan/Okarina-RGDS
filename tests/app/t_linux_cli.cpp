@@ -40,7 +40,7 @@ int main() {
         "top DSI-2, bottom DSI-1 by default");
   check(strcmp(o.card, "/dev/dri/card0") == 0, "card0 by default");
   check(strcmp(o.libs, "/tmp/okarina") == 0, "the guest in --files by default");
-  check(o.frames == 0 && o.lever == -1 && o.native == -1 && o.place == 3 &&
+  check(o.frames == 0 && o.lever == -1 && o.native == -1 && o.place == 3 && o.flip == 1 &&
             strcmp(o.save, "save") == 0 && strcmp(o.language, "") == 0,
         "the player's defaults");
   char source[1024];
@@ -62,11 +62,11 @@ int main() {
   check(parse({"--files", "/f", "--libs", "/l", "--image", "c.elf", "--romfs", "r.bin:0:9",
                "--save", "s2", "--card", "/dev/dri/card1", "--top", "card0-HDMI-A-1", "--bottom",
                "DSI-3", "--frames", "60", "--language", "de", "--lever", "0", "--native", "1",
-               "--place", "0"}, &o, err, sizeof err) == 0,
+               "--place", "0", "--flip", "0"}, &o, err, sizeof err) == 0,
         "every option parses");
   check(strcmp(o.libs, "/l") == 0 && strcmp(o.card, "/dev/dri/card1") == 0 &&
             strcmp(o.top, "card0-HDMI-A-1") == 0 && strcmp(o.bottom, "DSI-3") == 0 &&
-            o.frames == 60 && o.lever == 0 && o.native == 1 && o.place == 0 &&
+            o.frames == 60 && o.lever == 0 && o.native == 1 && o.place == 0 && o.flip == 0 &&
             strcmp(o.language, "de") == 0 && strcmp(o.save, "s2") == 0,
         "every option's value kept");
   a = cli::start(o, source, sizeof source);
@@ -105,6 +105,10 @@ int main() {
               sizeof err) == 2 &&
             strcmp(err, "okarina-linux: --profile 3 is not a number from 0 to 2") == 0,
         "a profile beyond 2 refused");
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--flip", "2"}, &o, err,
+              sizeof err) == 2 &&
+            strcmp(err, "okarina-linux: --flip 2 is not a number from 0 to 1") == 0,
+        "a flip mode beyond 1 refused");
   check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--measure", "-5"}, &o, err,
               sizeof err) == 2 &&
             strcmp(err, "okarina-linux: --measure -5 is not a number from 0 to 999999999") == 0,

@@ -156,14 +156,14 @@ EGLDisplay const kDpy = reinterpret_cast<EGLDisplay>(intptr_t(1));
 EGLConfig const kCfg = reinterpret_cast<EGLConfig>(intptr_t(2));
 constexpr platform::Stamp kPresent = platform::kDisplayPresentTime;
 
-// A run's start on the fake device: the clock, the top's surface.
-EGLSurface start(int monotonic = 1) {
+// A run's start on the fake device: the clock, the top's surface; held flips as `flip`.
+EGLSurface start(int monotonic = 1, int flip = kms::Screens::kFlipPaired) {
   g = Dev();
   g.monotonic = monotonic;
   g_log.clear();
   kms::Panel p[2];
   panels(p);
-  linux_platform::open(kOps, p);
+  linux_platform::open(kOps, p, flip);
   platform::display_times("");
   return platform::window_surface(0, kDpy, kCfg);
 }
@@ -459,6 +459,106 @@ void test_falsify() {
   }
 }
 
+// Both panels' held flips in one frame, as on the RG DS under BananaOS (docs/perf.md, item 147's
+// p5-scene2 row: a frame at 83 ms): the core presents the top, then the bottom, each queued on its
+// own panel's grid (app.cpp queue_picture: the first refresh whose vblank starts the queue margin
+// after now, two refreshes after the last); the bottom's vblanks 3.9 ms after the top's. With each
+// flip held in its own present (--flip 0) the bottom's refresh is chosen after the top's hold has
+// ended, a refresh later, and the frame waits for both holds in a row; with --flip 1 the top's
+// present returns at once, both refreshes are chosen together and both flips are held together:
+// a frame of 11 ms of work keeps two refreshes a picture on both panels.
+struct Paired {
+  int64_t period;       // the frames' mean spacing in steady state
+  int64_t apart;        // the largest distance of a frame's bottom picture from its top's
+  int64_t top_present;  // the longest top present
+  int top_sleeps;       // the top presents that slept (held their flip themselves)
+  int off_target;       // the pictures not shown at the refresh the core chose
+};
+Paired run_pair(int flip) {
+  constexpr int64_t kWork = 11000000, kDraw = 1000000, kMargin = 11000000, kPhase = 3900000;
+  const EGLSurface top = start(1, flip);
+  const EGLSurface bottom = platform::window_surface(1, kDpy, kCfg);
+  EGLSurface s[2] = {top, bottom};
+  platform::swap(0, kDpy, top);  // the mode sets
+  platform::swap(1, kDpy, bottom);
+  platform::swap(0, kDpy, top);  // the first flips
+  platform::swap(1, kDpy, bottom);
+  g.phase_data = g.pending.back().data;  // the bottom's flips
+  g.phase = kPhase;
+  g.pending.back().at = vblank_after(g.submits.back() - g.phase) + g.phase;
+  Paired r = {0, 0, 0, 0, 0};
+  std::vector<int64_t> targets[2];
+  int64_t last[2] = {0, 0};
+  std::vector<int64_t> starts;
+  std::vector<uint64_t> ids[2];
+  for (int f = 0; f < 40; ++f) {
+    starts.push_back(g.now);
+    g.now += kWork;
+    for (int i = 0; i < 2; ++i) {
+      int64_t v[3] = {};
+      check(platform::compositor_timing(kDpy, s[i], v), "pair: the panel's timing");
+      int64_t T = 0;
+      if (v[0] != 0) {
+        int64_t d = v[0];
+        while (d < g.now + kMargin) d += P;
+        T = d + v[2];
+        while (last[i] != 0 && T < last[i] + 2 * P - P / 2) T += P;
+        check(platform::present_at(kDpy, s[i], T - P / 2), "pair: queued");
+        last[i] = T;
+      }
+      targets[i].push_back(T);
+      ids[i].push_back(linux_platform::screens().next_frame(i));
+      const size_t slept = g.sleeps.size();
+      const int64_t t0 = g.now;
+      check(platform::swap(i, kDpy, s[i]), "pair: presented");
+      if (i == 0 && f >= 20) {
+        if (g.now - t0 > r.top_present) r.top_present = g.now - t0;
+        if (g.sleeps.size() != slept) ++r.top_sleeps;
+      }
+      g.now += kDraw;
+    }
+  }
+  r.period = (starts[39] - starts[20]) / 19;
+  for (int f = 20; f < 38; ++f) {  // frames whose events have come
+    int64_t a = 0, b = 0;
+    check(linux_platform::screens().shown_time(0, ids[0][size_t(f)], &a) &&
+              linux_platform::screens().shown_time(1, ids[1][size_t(f)], &b) && a > 0 && b > 0,
+          "pair: both pictures' present times known");
+    for (int i = 0; i < 2; ++i) {
+      const int64_t d = (i == 0 ? a : b) - targets[i][size_t(f)];
+      if (d < -2000 || d > 2000) ++r.off_target;
+    }
+    if (b - a > r.apart) r.apart = b - a;
+    if (a - b > r.apart) r.apart = a - b;
+  }
+  g.phase_data = nullptr, g.phase = 0;
+  printf("pair --flip %d: a frame every %.3f ms, a frame's pictures up to %.3f ms apart, the top's "
+         "present up to %.3f ms, %d top presents slept, %d pictures off their refresh\n",
+         flip, double(r.period) / 1e6, double(r.apart) / 1e6, double(r.top_present) / 1e6,
+         r.top_sleeps, r.off_target);
+  return r;
+}
+
+void test_paired() {
+  const Paired each = run_pair(kms::Screens::kFlipEach);
+  check(logged("kms: held flips each waited for in its own panel's present (--flip 0)"),
+        "pair: --flip 0 named");
+  const Paired both = run_pair(kms::Screens::kFlipPaired);
+  check(logged("kms: held flips of both panels submitted in the bottom's present, each at its time "
+               "(--flip 1)"),
+        "pair: --flip 1 named");
+  check(each.period > 2 * P + P / 2 && each.apart > P,
+        "pair: --flip 0, round 288's way: a frame longer than two refreshes, its bottom picture a "
+        "refresh after its top's");
+  check(both.period == 2 * P || (both.period > 2 * P - 1000 && both.period < 2 * P + 1000),
+        "pair: --flip 1: a frame every two refreshes");
+  check(each.off_target == 0 && both.off_target == 0,
+        "pair: every held picture shown at the refresh the core chose, either way");
+  check(both.apart < P, "pair: --flip 1: a frame's two pictures less than a refresh apart");
+  check(both.top_sleeps == 0 && both.top_present < P / 4,
+        "pair: --flip 1: the top's present does not hold its flip (no sleep, no flip wait)");
+}
+
 }  // namespace
 
 int main() {
@@ -468,6 +568,7 @@ int main() {
   test_ontime();
   test_refusals();
   test_falsify();
+  test_paired();
   if (g_fail != 0) {
     printf("FAIL linux_clock: %d checks\n", g_fail);
     return 1;

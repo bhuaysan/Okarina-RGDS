@@ -202,6 +202,10 @@ timeout -s KILL 60 "$BUILD/app/t_linux_cli" >"$FIX/t_linux_cli.txt" 2>&1; tlc=$?
 timeout -s KILL 60 "$BUILD/app/t_linux_clock" >"$FIX/t_linux_clock.txt" 2>&1; tlx=$?
 mkdir -p "$FIX/linux-core"
 timeout -s KILL 60 "$BUILD/app/t_linux_core" "$FIX/linux-core" "$BUILD/app/fake_guest" >"$FIX/t_linux_core.txt" 2>&1; tlr=$?
+# ROADMAP item 147 (the RG DS Plus's p5-scene2 at 12 fps): native 2, both held flips together
+# (--flip 1), the bottom's vblanks 3.9 ms after the top's, 6 ms of work a replayed frame.
+mkdir -p "$FIX/linux-core-pair"
+timeout -s KILL 60 "$BUILD/app/t_linux_core" "$FIX/linux-core-pair" "$BUILD/app/fake_guest" 2 1 3900000 6 >"$FIX/t_linux_core_pair.txt" 2>&1; tlp=$?
 set -e
 if [ "$tlk" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_kms.txt")" = "PASS linux_kms" ]; then
   echo "ok:   okarina-linux's panels: top DSI-2 and bottom DSI-1 (or the connectors named, card0- names too), each in its preferred mode on a CRTC of its own (the one driving it now first); a missing, unconnected or doubly named connector, no mode and no free CRTC refused by name; the mode set on a panel's first present, a page flip after, the last flip waited for and its buffer given back (two held), both panels' flips interleaved, a flip that never completes, a refused mode set (DRM master), flip and framebuffer named, the release clean (t_linux_kms)"
@@ -217,6 +221,11 @@ if [ "$tlr" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_core.txt")" = "PASS linux_co
   echo "ok:   the core on okarina-linux's platform over a fake DRM device at 60 Hz: its MEASURE pictures on the display lines from the flips' event times, every present time known, on the grid, the queued pictures at their refresh and none earlier, on time; GPU completion and compositor times named missing (t_linux_core)"
 else
   echo "FAIL: t_linux_core (exit $tlr):"; sed 's/^/      /' "$FIX/t_linux_core.txt" | grep -v '^      log: ' | tail -n 12; fail=1
+fi
+if [ "$tlp" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_core_pair.txt")" = "PASS linux_core" ]; then
+  echo "ok:   the core on okarina-linux at native 2 with the panels 3.9 ms out of step and 6 ms of work a frame: both panels' held flips submitted together (--flip 1), every new picture two refreshes apart and on time on both panels, as at 60 Hz in step (t_linux_core 2 1 3900000 6)"
+else
+  echo "FAIL: t_linux_core 2 1 3900000 6 (exit $tlp):"; sed 's/^/      /' "$FIX/t_linux_core_pair.txt" | grep -v '^      log: ' | tail -n 12; fail=1
 fi
 if [ "$tlc" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_cli.txt")" = "PASS linux_cli" ]; then
   echo "ok:   okarina-linux's command line: the defaults (card0, DSI-2 top, DSI-1 bottom, the ship layout), every option, each refusal by name; the core's Start a player's run without sound or gyro, an absolute RomFS as the packaged one with its file as the source, a name as a file in --files (t_linux_cli)"
