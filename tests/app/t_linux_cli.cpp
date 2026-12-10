@@ -1,0 +1,116 @@
+// okarina-linux's command line on the host (app/linux/cli.cpp): the options, their defaults (the
+// connectors DSI-2 top and DSI-1 bottom, the ship layout's -1s), each refusal by name, and the
+// core's Start it makes - a player's run without sound or gyro, a RomFS by absolute path as the
+// core's packaged RomFS with its file as the source (apk_romfs.h's shape), a RomFS name as a file
+// in --files. Usage: t_linux_cli; prints "PASS linux_cli" last.
+#include <stdio.h>
+#include <string.h>
+
+#include <initializer_list>
+
+#include "apk_romfs.h"
+#include "cli.h"
+
+namespace {
+int g_fail = 0;
+void check(bool ok, const char* what) {
+  if (!ok) {
+    printf("FAIL %s\n", what);
+    ++g_fail;
+  }
+}
+int parse(std::initializer_list<const char*> args, cli::Options* o, char* err, size_t n) {
+  char* argv[32];
+  int argc = 0;
+  argv[argc++] = const_cast<char*>("okarina-linux");
+  for (const char* a : args) argv[argc++] = const_cast<char*>(a);
+  err[0] = '\0';
+  return cli::parse(argc, argv, o, err, n);
+}
+}  // namespace
+
+int main() {
+  cli::Options o;
+  char err[256];
+  // The device's start command with the defaults.
+  check(parse({"--files", "/tmp/okarina", "--image", "code.elf", "--romfs",
+               "/data/roms/oot.cci:3135488:470877168"}, &o, err, sizeof err) == 0,
+        "the start command parses");
+  check(strcmp(o.top, "DSI-2") == 0 && strcmp(o.bottom, "DSI-1") == 0,
+        "top DSI-2, bottom DSI-1 by default");
+  check(strcmp(o.card, "/dev/dri/card0") == 0, "card0 by default");
+  check(strcmp(o.libs, "/tmp/okarina") == 0, "the guest in --files by default");
+  check(o.frames == 0 && o.lever == -1 && o.native == -1 && o.place == 3 &&
+            strcmp(o.save, "save") == 0 && strcmp(o.language, "") == 0,
+        "the player's defaults");
+  char source[1024];
+  core::Start a = cli::start(o, source, sizeof source);
+  check(strcmp(a.apk_romfs, "/data/roms/oot.cci:3135488:470877168") == 0 && strcmp(a.romfs, "") == 0 &&
+            strcmp(a.source_dir, "/data/roms/oot.cci") == 0,
+        "an absolute RomFS goes as the packaged one, its file the source");
+  check(apk_romfs_ok(a.apk_romfs, a.source_dir), "the core's own check takes it");
+  check(strcmp(a.files, "/tmp/okarina") == 0 && strcmp(a.libs, "/tmp/okarina") == 0 &&
+            strcmp(a.image, "code.elf") == 0 && strcmp(a.save, "save") == 0,
+        "files, libs, image and save as given");
+  check(a.audio == 0 && a.gyro == 0 && a.measure_s == 0 && a.profile == 0 && a.input[0] == '\0' &&
+            a.state[0] == '\0' && a.shared_save[0] == '\0' && a.game_romfs[0] == '\0',
+        "a player's run without sound, gyro, measurement, script, state or shared folder");
+  check(a.lever == -1 && a.native_res == -1 && a.frames == 0 && a.quiet_ms == 5000 &&
+            a.skip == 4 && a.wait_ms == 1000 && a.interval == 1 && a.place == 3,
+        "Main.java's values: the ship layout resolved by the core, no frame limit");
+  // Every option.
+  check(parse({"--files", "/f", "--libs", "/l", "--image", "c.elf", "--romfs", "r.bin:0:9",
+               "--save", "s2", "--card", "/dev/dri/card1", "--top", "card0-HDMI-A-1", "--bottom",
+               "DSI-3", "--frames", "60", "--language", "de", "--lever", "0", "--native", "1",
+               "--place", "0"}, &o, err, sizeof err) == 0,
+        "every option parses");
+  check(strcmp(o.libs, "/l") == 0 && strcmp(o.card, "/dev/dri/card1") == 0 &&
+            strcmp(o.top, "card0-HDMI-A-1") == 0 && strcmp(o.bottom, "DSI-3") == 0 &&
+            o.frames == 60 && o.lever == 0 && o.native == 1 && o.place == 0 &&
+            strcmp(o.language, "de") == 0 && strcmp(o.save, "s2") == 0,
+        "every option's value kept");
+  a = cli::start(o, source, sizeof source);
+  check(strcmp(a.romfs, "r.bin:0:9") == 0 && strcmp(a.apk_romfs, "") == 0 && source[0] == '\0',
+        "a RomFS name goes as a file in --files");
+  check(a.frames == 60 && a.lever == 0 && a.native_res == 1 && a.place == 0 &&
+            strcmp(a.language, "de") == 0,
+        "the numbers and the language passed on");
+  // The refusals.
+  check(parse({"--help"}, &o, err, sizeof err) == 1, "--help");
+  check(parse({"--image", "c", "--romfs", "/r:0:1"}, &o, err, sizeof err) == 2 &&
+            strcmp(err, "okarina-linux: --files is missing") == 0,
+        "no --files named");
+  check(parse({"--files", "/f", "--romfs", "/r:0:1"}, &o, err, sizeof err) == 2 &&
+            strcmp(err, "okarina-linux: --image is missing") == 0,
+        "no --image named");
+  check(parse({"--files", "/f", "--image", "c"}, &o, err, sizeof err) == 2 &&
+            strcmp(err, "okarina-linux: --romfs is missing") == 0,
+        "no --romfs named");
+  check(parse({"--files", "rel", "--image", "c", "--romfs", "/r:0:1"}, &o, err, sizeof err) == 2 &&
+            strcmp(err, "okarina-linux: --files rel is not an absolute path") == 0,
+        "a relative --files refused");
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--frames"}, &o, err,
+              sizeof err) == 2 &&
+            strcmp(err, "okarina-linux: --frames needs a value") == 0,
+        "an option without its value");
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--frames", "-1"}, &o, err,
+              sizeof err) == 2 &&
+            strcmp(err, "okarina-linux: --frames -1 is not a number from 0") == 0,
+        "a negative frame count refused");
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--lever", "8x"}, &o, err,
+              sizeof err) == 2 &&
+            strcmp(err, "okarina-linux: --lever 8x is not a number from -1") == 0,
+        "a lever that is no number refused");
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--fullscreen", "1"}, &o, err,
+              sizeof err) == 2 &&
+            strcmp(err, "okarina-linux: unknown option --fullscreen") == 0,
+        "an unknown option refused");
+  check(strstr(cli::usage(), "--top NAME") != nullptr && strstr(cli::usage(), "DSI-2") != nullptr,
+        "the usage names the connector options");
+  if (g_fail != 0) {
+    printf("FAIL linux_cli: %d checks\n", g_fail);
+    return 1;
+  }
+  printf("PASS linux_cli\n");
+  return 0;
+}

@@ -235,6 +235,20 @@ target_link_libraries(app_t_touch PRIVATE m)
 set_target_properties(app_t_touch PROPERTIES OUTPUT_NAME t_touch
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 
+# okarina-linux's glue on the host (ROADMAP item 147, D63): the panels' choice and presents over
+# a fake device (app/linux/kms.cpp), and the command line (app/linux/cli.cpp), as build/app/
+# t_linux_kms and t_linux_cli. The program itself is cross-built for aarch64 (tools/linux/build.sh).
+add_executable(app_t_linux_kms tests/app/t_linux_kms.cpp app/linux/kms.cpp)
+target_include_directories(app_t_linux_kms PRIVATE app/linux app/jni)
+target_compile_options(app_t_linux_kms PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(app_t_linux_kms PROPERTIES OUTPUT_NAME t_linux_kms
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+add_executable(app_t_linux_cli tests/app/t_linux_cli.cpp app/linux/cli.cpp)
+target_include_directories(app_t_linux_cli PRIVATE app/linux app/jni)
+target_compile_options(app_t_linux_cli PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(app_t_linux_cli PROPERTIES OUTPUT_NAME t_linux_cli
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
 # The app's run (app/jni/app.cpp with audio.cpp and input.cpp, round 105): compiled against the
 # stand-ins in tests/app/fake/ (EGL, JNI, the native window, AAudio, liblog, the sensors and their
 # looper; GLES is the host's header with stub definitions), as build/app/t_app; the guest it starts is build/app/fake_guest.

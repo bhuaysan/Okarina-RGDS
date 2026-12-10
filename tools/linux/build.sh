@@ -1,0 +1,55 @@
+#!/bin/sh
+# okarina-linux for the RG DS under BananaOS (ROADMAP item 147, D63): cross-built for aarch64
+# glibc in an arm64 Debian 12 container (glibc 2.36, not newer than BananaOS 0.5.0's 2.41; spike
+# S28's way), libstdc++ and libgcc linked in, so the program needs only the device's libEGL,
+# libGLESv2, libdrm and libgbm (Mesa). The guest is not built here: it is the NDK build,
+# build/guest/guest, unchanged.
+#
+# Usage (from the repository root):
+#   sh tools/linux/build.sh [out-dir]        build <out-dir>/okarina-linux (default build/linux-arm64)
+#   sh tools/linux/build.sh --image          make the container image (once; needs the network)
+#   sh tools/linux/build.sh --check          exit 3 when the image is missing (the gate's skip)
+# The image is localhost/okarina-linux-arm64:12 (tools/linux/Containerfile); podman runs the arm64
+# container through the host's qemu-aarch64 binfmt.
+set -eu
+IMAGE=${OKARINA_LINUX_IMAGE:-localhost/okarina-linux-arm64:12}  # another name: the gate's skip, tried
+here=$(cd "$(dirname "$0")/../.." && pwd)
+command -v podman >/dev/null 2>&1 || { echo "build-linux: no podman" >&2; exit 3; }
+case "${1:-}" in
+  --image)
+    exec podman build --arch arm64 -t "$IMAGE" -f "$here/tools/linux/Containerfile" "$here/tools/linux" ;;
+  --check)
+    podman image exists "$IMAGE" || { echo "build-linux: no image $IMAGE" >&2; exit 3; }
+    exit 0 ;;
+esac
+podman image exists "$IMAGE" || { echo "build-linux: no image $IMAGE (sh tools/linux/build.sh --image)" >&2; exit 3; }
+out=${1:-build/linux-arm64}
+mkdir -p "$here/$out"
+# The sources the APK's library has (app/build.sh) without Android's: the core, runtime/pica and
+# its replay library without its two programs, and the Linux glue in place of app_android.cpp,
+# audio.cpp, input.cpp, motion.cpp, import.cpp and shaders.cpp.
+# shellcheck disable=SC2016
+podman run --rm --arch arm64 --security-opt label=disable -v "$here:/src:ro" -v "$here/$out:/out" \
+  -w /src "$IMAGE" sh -c '
+set -eu
+PICA=$(ls runtime/pica/*.cpp runtime/pica/replay/*.cpp | grep -v -e "/replay/main.cpp$" -e "/replay/live.cpp$")
+mkdir -p /tmp/o
+pids=""
+for f in app/jni/app.cpp app/jni/motion_core.cpp app/linux/main.cpp app/linux/kms.cpp \
+         app/linux/drm_ops.cpp app/linux/cli.cpp app/linux/standins.cpp $PICA; do
+  o=/tmp/o/$(echo "$f" | tr / _).o
+  g++ -std=c++20 -O2 -Wall -Wextra -Werror -Wno-format-truncation -fno-exceptions -fno-rtti \
+    -I app/jni -I app/linux -I runtime/pica -I runtime/pica/replay -I /usr/include/libdrm \
+    -c "$f" -o "$o" &
+  pids="$pids $!"
+done
+st=0
+for p in $pids; do wait "$p" || st=1; done
+[ "$st" -eq 0 ]
+g++ -o /out/okarina-linux /tmp/o/*.o -static-libstdc++ -static-libgcc -Wl,--no-undefined \
+  -lEGL -lGLESv2 -lgbm -ldrm -lpthread -lm
+# It loads and runs on arm64 glibc: its usage, and its named refusal of a device without KMS.
+/out/okarina-linux --help | head -n 1
+/out/okarina-linux --files /tmp --image c --romfs /r:0:1 --card /dev/null 2>&1 | head -n 1
+'
+echo "build-linux: $out/okarina-linux"

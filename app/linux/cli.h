@@ -1,0 +1,44 @@
+// okarina-linux's command line (ROADMAP item 147, D63) and the run it starts: the core's Start
+// (app_core.h) as Main.java fills it for a player's run, from the options instead of an intent.
+#ifndef APP_LINUX_CLI_H
+#define APP_LINUX_CLI_H
+
+#include <stddef.h>
+
+#include "app_core.h"
+
+namespace cli {
+
+struct Options {
+  const char* card = "/dev/dri/card0";
+  // The connectors of the 3DS top and bottom screen (BananaOS's convention on the RG DS: the top
+  // panel is DSI-2; spike S28, docs/spikes/S28-linux-host.md "Panels").
+  const char* top = "DSI-2";
+  const char* bottom = "DSI-1";
+  const char* files = nullptr;   // the run's directory: boundary file, guest log, saves, caches
+  const char* libs = nullptr;    // the directory of the guest, libguest.so; default: files
+  const char* image = nullptr;   // code.elf, a file in `files`
+  const char* romfs = nullptr;   // <file>:<offset>:<size>, the file absolute or a name in `files`
+  const char* save = "save";     // the save directory, a name in `files`
+  const char* language = "";     // the guest's --language (2 to 8 letters a-z); "": the game's
+  int frames = 0;                // the guest's --frames; 0: no limit
+  int lever = -1, native = -1;   // as Settings' defaults: the core's ship layout (D46, D47)
+  int place = 3;                 // the threads' placement (Main.java's PLACE)
+};
+
+// Parses argv into `o`: 0 a run, 1 --help, 2 an error (named in `err`).
+int parse(int argc, char** argv, Options* o, char* err, size_t err_size);
+
+// The usage text.
+const char* usage();
+
+// The core's Start for `o`: a player's run (no measurement, no input script), no sound, no gyro
+// (stand-ins until slices 3 and 4; no IIO gyro under BananaOS, D63). A RomFS file given with an
+// absolute path goes as the core's packaged RomFS ("<file>:<offset>:<size>" with that file as the
+// source, apk_romfs.h's exact shape: both numbers decimal, the core refuses any other by name); a
+// name goes as the RomFS in `files` (the guest checks its numbers).
+core::Start start(const Options& o, char* source, size_t source_size);
+
+}  // namespace cli
+
+#endif  // APP_LINUX_CLI_H

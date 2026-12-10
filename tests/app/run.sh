@@ -44,6 +44,19 @@ if sh tests/app/check-core-portable.sh "$FIX/app-core-portable" >"$FIX/app-core-
 else
   echo "FAIL: the app's core without Android:"; sed 's/^/      /' "$FIX/app-core-portable.txt"; fail=1
 fi
+# --- item 147 slice 2b (D63): okarina-linux cross-built for aarch64 glibc in the arm64 container
+# (tools/linux/build.sh), loaded there: an AArch64 ELF that prints its usage and refuses a device
+# without KMS by name. Skipped by name where the container image is missing.
+if ! sh tools/linux/build.sh --check >/dev/null 2>&1; then
+  echo "skip: okarina-linux cross-build: no arm64 container"
+elif sh tools/linux/build.sh build/linux-arm64 >"$FIX/app-linux-build.txt" 2>&1 &&
+     grep -q '^usage: okarina-linux ' "$FIX/app-linux-build.txt" &&
+     grep -q '^FAIL kms: /dev/null has no KMS resources' "$FIX/app-linux-build.txt" &&
+     [ "$(python3 -c 'import sys; d=open(sys.argv[1],"rb").read(20); print(d[:4]==b"\x7fELF" and d[4]==2 and int.from_bytes(d[18:20],"little")==183)' build/linux-arm64/okarina-linux)" = True ]; then
+  echo "ok:   okarina-linux cross-built for aarch64 glibc (arm64 Debian 12 container): an AArch64 ELF that runs there, prints its usage and refuses a device without KMS by name"
+else
+  echo "FAIL: okarina-linux cross-build:"; sed 's/^/      /' "$FIX/app-linux-build.txt" | tail -n 12; fail=1
+fi
 # --- item 160 (D61): the game and the builder settle the shared folder before they touch or make
 # Okarina-RGDS/, and stop on its refusal (source check; SharedFolderTest checks the rule itself)
 if python3 tests/app/check-shared-folder-order.py >"$FIX/app-shared-order.txt" 2>&1 &&
@@ -179,6 +192,23 @@ if [ "$ttc" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_touch.txt")" = "PASS touch" ]; the
   echo "ok:   the touch mapping: every point of the 640x480 lower panel at 2.0x is bottom-screen pixel (x/2, y/2), the last row and column included, a point off it no touch; other placements exact against an oracle; item 146: the stick clamped by length, a full diagonal at radius 156, never (156, 156) (t_touch)"
 else
   echo "FAIL: t_touch (exit $ttc):"; sed 's/^/      /' "$FIX/t_touch.txt" | tail -n 12; fail=1
+fi
+
+# --- item 147 slice 2b (D63): okarina-linux's panels and command line (tests/app/t_linux_kms.cpp
+# over app/linux/kms.cpp with a fake device, tests/app/t_linux_cli.cpp over app/linux/cli.cpp)
+set +e
+timeout -s KILL 60 "$BUILD/app/t_linux_kms" >"$FIX/t_linux_kms.txt" 2>&1; tlk=$?
+timeout -s KILL 60 "$BUILD/app/t_linux_cli" >"$FIX/t_linux_cli.txt" 2>&1; tlc=$?
+set -e
+if [ "$tlk" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_kms.txt")" = "PASS linux_kms" ]; then
+  echo "ok:   okarina-linux's panels: top DSI-2 and bottom DSI-1 (or the connectors named, card0- names too), each in its preferred mode on a CRTC of its own (the one driving it now first); a missing, unconnected or doubly named connector, no mode and no free CRTC refused by name; the mode set on a panel's first present, a page flip after, the last flip waited for and its buffer given back (two held), both panels' flips interleaved, a flip that never completes, a refused mode set (DRM master), flip and framebuffer named, the release clean (t_linux_kms)"
+else
+  echo "FAIL: t_linux_kms (exit $tlk):"; sed 's/^/      /' "$FIX/t_linux_kms.txt" | tail -n 12; fail=1
+fi
+if [ "$tlc" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_cli.txt")" = "PASS linux_cli" ]; then
+  echo "ok:   okarina-linux's command line: the defaults (card0, DSI-2 top, DSI-1 bottom, the ship layout), every option, each refusal by name; the core's Start a player's run without sound or gyro, an absolute RomFS as the packaged one with its file as the source, a name as a file in --files (t_linux_cli)"
+else
+  echo "FAIL: t_linux_cli (exit $tlc):"; sed 's/^/      /' "$FIX/t_linux_cli.txt" | tail -n 12; fail=1
 fi
 
 # --- ROADMAP item 138 (docs/builder.md): the settings file's precedence and refusals (Settings.java,
