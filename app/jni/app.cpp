@@ -85,8 +85,7 @@
 #include "profile.h"
 #include "replay.h"
 #include "targets.h"
-
-#define LOG(...) __android_log_print(ANDROID_LOG_INFO, "OOT3D", __VA_ARGS__)
+#include "app_log.h"
 
 extern char** environ;
 
@@ -3319,6 +3318,20 @@ void release_run(const char* why) {
 }
 
 }  // namespace
+
+// --- Android glue ---------------------------------------------------------------------------
+
+// app_log.h on Android: one liblog line, tag "OOT3D", priority INFO. The line is formatted here
+// and handed to liblog as "%s", which formats it again into its own buffer (a line longer than
+// that buffer is cut there, as it was when the core called liblog itself).
+void app_log(const char* fmt, ...) {
+  char line[4096];
+  va_list a;
+  va_start(a, fmt);
+  vsnprintf(line, sizeof line, fmt, a);
+  va_end(a);
+  __android_log_print(ANDROID_LOG_INFO, "OOT3D", "%s", line);
+}
 
 // Starts a run on the two surfaces and returns its number (0: none started). Round 107 (review
 // 197 N4): a new activity can be made before the last one's onDestroy (BACK during a run and an
