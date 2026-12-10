@@ -9,12 +9,13 @@
 #   --out     the full logs (default build/accept/<run>/logs); stdout never carries them
 #   --plan    print the order of the calls (PLAN: lines), exit 0, the device untouched
 # Every step ends in one line "device-accept: <step> PASS <numbers>" or "device-accept: <step> FAIL
-# <what>" (+ at most 6 lines of its tail); the last line is DEVICE-ACCEPT: PASS | FAIL <steps>.
+# <what>" (+ at most 6 tail lines of at most 200 characters); the last line is DEVICE-ACCEPT: PASS | FAIL <steps>.
 # At most 25 lines in all. A step that cannot run after a failed one is SKIP; a run with a SKIP is
 # not a PASS. Exit 0 PASS, 1 FAIL, 2 a missing prerequisite, a wrong argument, or FAIL commit.
 # Device rules (AGENTS.md section 1): pushes only below /data/local/tmp/oot3ds/<run>, nothing is
 # deleted there, no pm clear, never dev.okarina.game or oot3d.cci, every adb call has a timeout and
-# every wait is a bounded poll.
+# every wait is a bounded poll. A step that ends by its time limit says "timeout after <s> s".
+# Arguments: <commit> <run> and, anywhere among them, --out <dir> and --plan.
 # Environment (the tests' own): DA_ADB (adb), DA_ROOT (the checkout), DA_POLL (poll seconds, 5),
 # DA_TO (an adb call's timeout, 60), DA_LONG (a suite or program run's, 1800), DA_WAIT (the app's wait, 120),
 # DA_BUILD / DA_STAGE_CMD / DA_APP_BUILD / DA_HOST_CMD (stand-ins for the build, the staging, the app
@@ -24,11 +25,17 @@ ROOT=${DA_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}
 POLL=${DA_POLL:-5}; TO=${DA_TO:-60}; LONG=${DA_LONG:-1800}; WAIT=${DA_WAIT:-120}
 D=/data/local/tmp/oot3ds; APP=dev.okarina.app
 usage() { echo "usage: sh tools/device-accept.sh <commit> <run> [--out <dir>] [--plan]" >&2; exit 2; }
-[ $# -ge 2 ] || usage
-COMMIT=$1; RUN=$2; shift 2; OUT=; PLAN=0
+# --plan and --out may stand anywhere; the other two words are <commit> and <run>, in that order.
+COMMIT=; RUN=; OUT=; PLAN=0
 while [ $# -gt 0 ]; do
-  case $1 in --out) [ $# -ge 2 ] || usage; OUT=$2; shift 2 ;; --plan) PLAN=1; shift ;; *) usage ;; esac
+  case $1 in
+    --out) [ $# -ge 2 ] || usage; OUT=$2; shift 2 ;;
+    --plan) PLAN=1; shift ;;
+    -*) usage ;;
+    *) if [ -z "$COMMIT" ]; then COMMIT=$1; elif [ -z "$RUN" ]; then RUN=$1; else usage; fi; shift ;;
+  esac
 done
+[ -n "$COMMIT" ] && [ -n "$RUN" ] || usage
 case $RUN in ''|.*|*[!A-Za-z0-9._-]*) echo "device-accept: <run> takes letters, digits . _ - only" >&2; exit 2 ;; esac
 case $COMMIT in ''|*[!0-9a-f]*) echo "device-accept: <commit> is a hex hash" >&2; exit 2 ;; esac
 if [ "$PLAN" -eq 1 ]; then
@@ -36,7 +43,7 @@ if [ "$PLAN" -eq 1 ]; then
 PLAN: 1 commit    git rev-parse HEAD = $COMMIT; git status --porcelain empty
 PLAN: 2 build     sh tools/build-guest.sh; sh tests/guest/build.sh build/guest
 PLAN: 3 stage     sh tools/device-suite.sh <tmp>/stage; adb shell [ -e $D/$RUN ] must fail; mkdir; push to $D/$RUN; md5 of guest
-PLAN: 4 suite     adb shell chmod 755 guest; sh runall.sh (10x); read rr.txt: 10/10, DONE last, no FAILRUN
+PLAN: 4 suite     adb shell chmod 755 guest; sh runall.sh (10x, limit ${LONG} s); read rr.txt: DONE last, no FAILRUN, 10/10
 PLAN: 5 real      md5 of $D/code.elf; 3x guest --frames 60 (real-1..3.txt); logs identical; last 13 lines = host run's
 PLAN: 6 app       sh app/build.sh <out>/app; adb install -r; am start -n $APP/.Main --ei frames 60; wait for END
 PLAN: 7 depthcheck am start --ei depthcheck 1; wait for the DEPTHCHECK line
@@ -65,13 +72,16 @@ if [ "$POLL" -gt 0 ]; then tries=$((WAIT / POLL + 1)); else tries=$((WAIT + 1));
 
 # ---- the report: one line per step, a bounded tail on a failure, a 25-line cap ------------------
 NL=0; IDX=0; BAD=
-say() { printf '%s\n' "$1"; NL=$((NL + 1)); }
+say() { printf '%s\n' "$1" | head -n 1 | cut -c1-220; NL=$((NL + 1)); }
 pass() { IDX=$((IDX + 1)); say "device-accept: $1 PASS $2"; }
 fail() { # fail <step> <what> [logfile]: the tail is cut so that every later step and the last line still fit
   IDX=$((IDX + 1)); BAD="$BAD $1"; say "device-accept: $1 FAIL $2"
   if [ -n "${3:-}" ] && [ -s "$3" ]; then
     k=$((25 - NL - (7 - IDX) - 1)); [ "$k" -le 6 ] || k=6
-    if [ "$k" -gt 0 ]; then tail -n "$k" "$3" | tr -d '\r' | cut -c1-200; NL=$((NL + $(tail -n "$k" "$3" | wc -l))); fi
+    if [ "$k" -gt 0 ]; then # what is printed is what is counted (awk's NR counts a last line without a newline too)
+      tail -n "$k" "$3" | tr -d '\r' | cut -c1-200 | head -n "$k" >"$TMP/tail.txt"
+      cat "$TMP/tail.txt"; NL=$((NL + $(awk 'END { print NR }' "$TMP/tail.txt")))
+    fi
   fi
 }
 skip() { IDX=$((IDX + 1)); BAD="$BAD $1"; say "device-accept: $1 SKIP $2"; }
@@ -129,19 +139,24 @@ else fail stage "$(tail -n 1 "$OUT/stage.log")" "$OUT/stage.log"; fi
 
 # ---- 4 suite --------------------------------------------------------------------------------------
 if [ "$STAGED" -ne 1 ]; then skip suite "nothing staged"; else
-  adl shell "chmod 755 $D/$RUN/guest && sh $D/$RUN/runall.sh" >"$OUT/suite.log" 2>&1
+  t0=$(date +%s)
+  adl shell "chmod 755 $D/$RUN/guest && sh $D/$RUN/runall.sh" >"$OUT/suite.log" 2>&1; src=$?
+  el=$(($(date +%s) - t0))
   ad shell "cat $D/$RUN/rr.txt" 2>/dev/null | tr -d '\r' >"$OUT/rr.txt"
-  v=$(awk '
+  v=$(awk -v rc="$src" -v el="$el" '
     /^FAILRUN/ { fr++ }
     /^[TSFC] / { g=$1; n++; split($3, a, /[=\/]/); split($4, b, /[=\/]/)
       if (a[2] == 10 && a[3] == 10 && b[2] == 10 && b[3] == 10) c[g]++; else { bad++; if (!w) w=$2 " " $3 " " $4 } }
     { last=$0 }
-    END { if (fr) { print "FAIL " fr " FAILRUN lines"; exit }
-          if (bad) { print "FAIL " bad " of " n " programs not 10/10, first " w; exit }
-          if (last != "DONE") { print "FAIL DONE is not the last line"; exit }
-          if (!n) { print "FAIL rr.txt has no program lines"; exit }
-          print "PASS t " c["T"]+0 " s " c["S"]+0 " f " c["F"]+0 " c " c["C"]+0 " programs 10/10, seccomp on, DONE" }' "$OUT/rr.txt")
-  case $v in PASS*) pass suite "${v#PASS }" ;; *) fail suite "${v#FAIL }" "$OUT/rr.txt" ;; esac
+    END { if (rc == 124) { print "FAIL timeout after " el " s: rr.txt has " n+0 " program lines" (last == "DONE" ? ", DONE" : ", no DONE"); exit }
+          if (last != "DONE") { print "FAIL no DONE after " el " s (adb exit " rc "): rr.txt has " n+0 " program lines"; exit }
+          if (fr) { print "FAIL " fr " FAILRUN lines (" el " s)"; exit }
+          if (bad) { print "FAIL " bad " of " n " programs not 10/10, first " w " (" el " s)"; exit }
+          if (!n) { print "FAIL rr.txt has no program lines (" el " s)"; exit }
+          print "PASS t " c["T"]+0 " s " c["S"]+0 " f " c["F"]+0 " c " c["C"]+0 " programs 10/10, seccomp on, DONE (" el " s)" }' "$OUT/rr.txt")
+  # what the stage left out: the STAGED line's "not-staged <n>" (b_ and x_ programs), on every verdict
+  ns=$(sed -n 's/.* not-staged \([0-9][0-9]*\)$/\1/p' "$OUT/stage.log" | tail -n 1)
+  case $v in PASS*) pass suite "${v#PASS }; not staged ${ns:-unknown}" ;; *) fail suite "${v#FAIL }; not staged ${ns:-unknown}" "$OUT/rr.txt" ;; esac
 fi
 
 # ---- 5 real ---------------------------------------------------------------------------------------
@@ -152,7 +167,9 @@ real() {
   [ "$hm" = "$dm" ] || { echo "code.elf md5 host $hm device ${dm:-none}"; return 1; }
   RANGE=${ROMFS_RANGE:-0x2fd800:0x1c00c3f0}
   for k in 1 2 3; do
+    t0=$(date +%s)
     adl shell "cd $D/$RUN && ./guest $D/code.elf --romfs $D/oot3d.cci:$RANGE --save-dir $D/$RUN/save-real-$k --frames 60 > real-$k.txt 2>&1"
+    [ $? -ne 124 ] || { echo "timeout after $(($(date +%s) - t0)) s: real run $k did not end"; return 1; }
     ad pull "$D/$RUN/real-$k.txt" "$OUT/real-$k.txt" >/dev/null 2>&1 || { echo "no real-$k.txt on the device"; return 1; }
     grep -aq '^guest: net seccomp=on' "$OUT/real-$k.txt" || { echo "run $k lacks guest: net seccomp=on"; return 1; }
   done
@@ -179,7 +196,7 @@ else
   INSTALLED=1
   ad shell am force-stop $APP >/dev/null 2>&1; ad logcat -c >/dev/null 2>&1
   ad shell am start -n $APP/.Main --ei frames 60 >"$OUT/app-start.log" 2>&1
-  if ! waitlog '(^|[ :])(END|FAIL)( |:|$)' "$OUT/app.log"; then fail app "no END line in ${WAIT}s" "$OUT/app.log"
+  if ! waitlog '(^|[ :])(END|FAIL)( |:|$)' "$OUT/app.log"; then fail app "timeout after ${WAIT} s: no END line" "$OUT/app.log"
   else
     e=$(grep -a 'END ok: frames read [0-9]*, published [0-9]*' "$OUT/app.log" | tail -n 1)
     rd=$(printf '%s' "$e" | sed -n 's/.*frames read \([0-9]*\), published \([0-9]*\).*/\1/p')
@@ -195,8 +212,10 @@ fi
 if [ "$INSTALLED" -ne 1 ]; then skip depthcheck "no installed app"; else
   ad shell am force-stop $APP >/dev/null 2>&1; ad logcat -c >/dev/null 2>&1
   ad shell am start -n $APP/.Main --ei depthcheck 1 >/dev/null 2>&1
-  if ! waitlog 'DEPTHCHECK' "$OUT/depth.log"; then fail depthcheck "no DEPTHCHECK line in ${WAIT}s" "$OUT/depth.log"
-  elif grep -aq 'DEPTHCHECK conversion 0: 16 of 16 parts exact$' "$OUT/depth.log"; then pass depthcheck "conversion 0: 16 of 16 parts exact"
+  if ! waitlog 'DEPTHCHECK' "$OUT/depth.log"; then fail depthcheck "timeout after ${WAIT} s: no DEPTHCHECK line" "$OUT/depth.log"
+  elif grep -a 'DEPTHCHECK conversion' "$OUT/depth.log" | grep -avqE 'DEPTHCHECK conversion 0: 16 of 16 parts exact( \([0-9]+ ms\))?$'; then
+    fail depthcheck "$(grep -a 'DEPTHCHECK' "$OUT/depth.log" | tail -n 1 | cut -c1-120)" "$OUT/depth.log"
+  elif grep -aqE 'DEPTHCHECK conversion 0: 16 of 16 parts exact( \([0-9]+ ms\))?$' "$OUT/depth.log"; then pass depthcheck "conversion 0: 16 of 16 parts exact"
   else fail depthcheck "$(grep -a 'DEPTHCHECK' "$OUT/depth.log" | tail -n 1 | cut -c1-120)" "$OUT/depth.log"; fi
 fi
 finish

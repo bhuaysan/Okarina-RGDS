@@ -26,6 +26,8 @@ case $1 in
   shell)
     shift
     case $* in
+      *runall.sh*) [ -e "$FAKE/hang-suite" ] && sleep 4 ;;
+      *"--frames 60 > real-"*) [ -e "$FAKE/hang-real" ] && sleep 4 ;;
       *"[ -e"*) [ -e "$FAKE/exists" ] && echo EXISTS; echo ok ;;
       *"md5sum"*"/guest") if [ -e "$FAKE/guest-md5" ]; then cat "$FAKE/guest-md5"; else cat "$FAKE/dev/guest-md5"; fi ;;
       *"md5sum"*"code.elf") cat "$FAKE/code-md5" ;;
@@ -48,7 +50,7 @@ g() { env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT
 g -C "$R" init -q . && g -C "$R" add -A && g -C "$R" -c user.name=t -c user.email=t@t commit -qm base
 HEAD=$(g -C "$R" rev-parse HEAD)
 cat >"$W/stage.sh" <<'EOF'
-mkdir -p "$1" && cp "$DA_ROOT/build/guest/guest" "$1/guest" && echo hello >"$1/runall.sh" && echo "device-suite: STAGED $1"
+mkdir -p "$1" && cp "$DA_ROOT/build/guest/guest" "$1/guest" && echo hello >"$1/runall.sh" && echo "device-suite: STAGED $1 t 2 s 1 f 1 c 1 not-staged 3"
 EOF
 cat >"$W/appbuild.sh" <<'EOF'
 mkdir -p "$1" && echo apk >"$1/oot3d.apk" && echo "APP BUILD: PASS $1/oot3d.apk"
@@ -86,12 +88,14 @@ has() { printf '%s\n' "$LAST" | grep -qxF -- "$1"; }
 hasre() { printf '%s\n' "$LAST" | grep -qE -- "$1"; }
 lines_le() { [ "$(printf '%s\n' "$LAST" | wc -l)" -le "$1" ]; }
 rc_is() { [ "$RC" -eq "$1" ]; }
+tails_le6() { printf '%s\n' "$LAST" | awk '/^(device-accept|DEVICE-ACCEPT): /{ if (k > 6) bad = 1; k = 0; next } { k++ } END { exit (bad || k > 6) }'; }
+lines_short() { ! printf '%s\n' "$LAST" | awk 'length($0) > 230 { f = 1 } END { exit !f }'; }
 
 good_state; run
 ck "end to end: PASS, exit 0, the last line DEVICE-ACCEPT: PASS" has "DEVICE-ACCEPT: PASS"
 ck "end to end: exit 0" rc_is 0
 ck "end to end: seven step lines, all PASS" test "$(printf '%s\n' "$LAST" | grep -c '^device-accept: [a-z]* PASS ')" -eq 7
-ck "end to end: the suite line gives the counts per group" hasre '^device-accept: suite PASS t 2 s 1 f 1 c 1 '
+ck "end to end: the suite line gives the counts per group, its seconds and what was not staged" hasre '^device-accept: suite PASS t 2 s 1 f 1 c 1 programs 10/10, seccomp on, DONE \([0-9]+ s\); not staged 3$'
 ck "end to end: the app line gives read and published" hasre '^device-accept: app PASS END ok: frames read 60, published 60, timeouts guest 0 app 0$'
 ck "end to end: pushes stay under /data/local/tmp/oot3ds/run1, nothing is deleted or cleared" sh -c \
   "grep -E '^push ' '$FAKE/calls.txt' | grep -qv ' /data/local/tmp/oot3ds/run1/' && exit 1; ! grep -E 'rm |pm clear|fastboot|dev.okarina.game|oot3d.cci\$' '$FAKE/calls.txt' | grep -v 'romfs'"
@@ -100,6 +104,17 @@ ck "end to end: every adb shell call to the device's run goes through the three 
 # --plan and the arguments
 RC=0; LAST=$(sh "$SCRIPT" "$HEAD" run1 --plan 2>&1) || RC=$?
 ck "--plan prints PLAN: lines, exit 0, no device call" test "$RC" -eq 0 -a "$(printf '%s\n' "$LAST" | grep -c '^PLAN: ')" -eq 7
+planat() { # planat <where>: --plan first, between, or last, with --out; paths may hold spaces
+  case $1 in
+    first) RC=0; LAST=$(sh "$SCRIPT" --plan "$HEAD" run1 2>&1) || RC=$? ;;
+    middle) RC=0; LAST=$(sh "$SCRIPT" "$HEAD" --plan run1 2>&1) || RC=$? ;;
+    last) RC=0; LAST=$(sh "$SCRIPT" --out "$W/po" "$HEAD" run1 --plan 2>&1) || RC=$? ;;
+  esac
+  test "$RC" -eq 0 -a "$(printf '%s\n' "$LAST" | grep -c '^PLAN: ')" -eq 7
+}
+for pos in first middle last; do ck "--plan in the position '$pos': PLAN lines, exit 0" planat $pos; done
+RC=0; LAST=$(sh "$SCRIPT" "$HEAD" 2>&1) || RC=$?
+ck "one positional argument: usage, exit 2" test "$RC" -eq 2
 RC=0; LAST=$(sh "$SCRIPT" "$HEAD" 'bad run' 2>&1) || RC=$?
 ck "a run name with a space is refused, exit 2" rc_is 2
 RC=0; LAST=$(sh "$SCRIPT" 2>&1) || RC=$?
@@ -109,16 +124,26 @@ ck "no adb: exit 2" rc_is 2
 
 # the suite
 good_state; sed -i 's|^T t_a pass=10/10|T t_a pass=9/10|' "$FAKE/rr.txt"; run
-ck "a 9/10 suite line: FAIL suite, exit 1" has "device-accept: suite FAIL 1 of 5 programs not 10/10, first t_a pass=9/10 seccomp=10/10"
+ck "a 9/10 suite line: FAIL suite with its seconds, exit 1" hasre '^device-accept: suite FAIL 1 of 5 programs not 10/10, first t_a pass=9/10 seccomp=10/10 \([0-9]+ s\); not staged 3$'
 ck "a 9/10 suite line: the last line names suite, real and the app still ran" has "DEVICE-ACCEPT: FAIL suite"
 good_state; sed -i 's|seccomp=10/10|seccomp=9/10|;2q' "$FAKE/rr.txt"; echo DONE >>"$FAKE/rr.txt"; run
 ck "seccomp 9/10 fails the suite" hasre '^device-accept: suite FAIL '
 good_state; sed -i '$d' "$FAKE/rr.txt"; run
-ck "DONE missing: FAIL suite" has "device-accept: suite FAIL DONE is not the last line"
+ck "DONE missing (no timeout): FAIL suite names the program lines and the seconds" hasre '^device-accept: suite FAIL no DONE after [0-9]+ s \(adb exit 0\): rr.txt has 5 program lines; not staged 3$'
 good_state; sed -i '1i FAILRUN t_a run3 rc=1 x' "$FAKE/rr.txt"; run
-ck "a FAILRUN line fails the suite" hasre '^device-accept: suite FAIL 1 FAILRUN lines'
+ck "a FAILRUN line fails the suite, with its seconds" hasre '^device-accept: suite FAIL 1 FAILRUN lines \([0-9]+ s\)'
+# the time limit: the suite hangs past DA_LONG with rr.txt cut short, and a FAILRUN line in it must not hide that
+good_state; touch "$FAKE/hang-suite"; sed -i '1i FAILRUN t_a run1 rc=137 x' "$FAKE/rr.txt"; sed -i '$d' "$FAKE/rr.txt"
+DA_LONG=1 run
+ck "the suite's time limit: FAIL suite timeout after <s> s with the program lines and no DONE (before FAILRUN)" hasre '^device-accept: suite FAIL timeout after [0-9]+ s: rr.txt has 5 program lines, no DONE; not staged 3$'
+ck "the suite's time limit: exit 1, the last line names suite" has "DEVICE-ACCEPT: FAIL suite"
+good_state; sed -i '1i FAILRUN t_a run1 rc=1 x' "$FAKE/rr.txt"; sed -i 's|^T t_b pass=10/10|T t_b pass=9/10|' "$FAKE/rr.txt"; run
+ck "FAILRUN comes before a line below 10/10" hasre '^device-accept: suite FAIL 1 FAILRUN lines '
+
 
 # the real program
+good_state; touch "$FAKE/hang-real"; DA_LONG=1 run
+ck "a real run past its time limit: FAIL real, timeout after <s> s" hasre '^device-accept: real FAIL timeout after [0-9]+ s: real run 1 did not end$'
 good_state; sed 's/line 5$/line 5 x/' "$FAKE/real.txt" >"$FAKE/real-2.txt"; run
 ck "differing device logs: FAIL real" has "device-accept: real FAIL the three device logs differ"
 good_state; sed -i 's/line 15$/line 15 other/' "$FAKE/host.txt"; run
@@ -136,11 +161,19 @@ ck "END with read != published: FAIL app" hasre '^device-accept: app FAIL END is
 good_state; printf '12-10 I OOT3D  : END ok: frames read 60, published 60, timeouts guest 1 app 0\n' >"$FAKE/logcat-app.txt"; run
 ck "a timeout in the END line: FAIL app" hasre "^device-accept: app FAIL no 'timeouts guest 0 app 0'"
 good_state; printf '12-10 I OOT3D  : START\n' >"$FAKE/logcat-app.txt"; run
-ck "no END line: FAIL app after the bounded wait" hasre '^device-accept: app FAIL no END line in 3s'
+ck "no END line: FAIL app after the bounded wait, worded as a timeout" hasre '^device-accept: app FAIL timeout after 3 s: no END line$'
 good_state; printf '12-10 I OOT3D  : DEPTHCHECK conversion 0: 15 of 16 parts exact\n' >"$FAKE/logcat-depth.txt"; run
 ck "a wrong depthcheck line: FAIL depthcheck" has "device-accept: depthcheck FAIL 12-10 I OOT3D  : DEPTHCHECK conversion 0: 15 of 16 parts exact"
 good_state; printf '12-10 I OOT3D  : DEPTHCHECK conversion 1: 16 of 16 parts exact\n' >"$FAKE/logcat-depth.txt"; run
-ck "another conversion, even all parts exact: FAIL depthcheck" hasre '^device-accept: depthcheck FAIL '
+ck "conversion 1, even all parts exact: FAIL depthcheck" hasre '^device-accept: depthcheck FAIL '
+good_state; printf '12-10 I OOT3D  : DEPTHCHECK conversion 0: 16 of 16 parts exact (1990 ms)\n' >"$FAKE/logcat-depth.txt"; run
+ck "the device's line with a trailing (<n> ms): depthcheck PASS" has "device-accept: depthcheck PASS conversion 0: 16 of 16 parts exact"
+for tail in 'exact (x ms)' 'exact later' 'exact (12 ms) more' 'exact ()' 'exact (1990 ms'; do
+  good_state; printf '12-10 I OOT3D  : DEPTHCHECK conversion 0: 16 of 16 parts %s\n' "$tail" >"$FAKE/logcat-depth.txt"; run
+  ck "depthcheck line ending '$tail': FAIL" hasre '^device-accept: depthcheck FAIL '
+done
+good_state; printf '12-10 I OOT3D  : DEPTHCHECK conversion 0: 16 of 16 parts exact\n12-10 I OOT3D  : DEPTHCHECK conversion 1: 3 of 16 parts exact\n' >"$FAKE/logcat-depth.txt"; run
+ck "a good line and another conversion's line: FAIL depthcheck" hasre '^device-accept: depthcheck FAIL '
 ck "a wrong depthcheck line: exit 1, last line names it" has "DEVICE-ACCEPT: FAIL depthcheck"
 
 # stage refusals and the commit step
@@ -164,8 +197,22 @@ i=1; while [ $i -le 40 ]; do echo "12-10 I OOT3D  : FAIL line $i"; i=$((i + 1));
 i=1; while [ $i -le 40 ]; do echo "12-10 I OOT3D  : DEPTHCHECK bad $i"; i=$((i + 1)); done >"$FAKE/logcat-depth.txt"
 run
 ck "four long failures: at most 25 lines" lines_le 25
+ck "four long failures: no FAIL prints more than 6 tail lines" tails_le6
 ck "four long failures: the last line still names every failed step" has "DEVICE-ACCEPT: FAIL suite real app depthcheck"
 ck "four long failures: exit 1" rc_is 1
+# every step fails at once but the commit: long logs, 500-character lines, stray carriage returns, no final newline
+long() { awk -v p="$1" 'BEGIN{ for (i = 1; i <= 40; i++) { l = p " " i " "; for (j = 0; j < 50; j++) l = l "0123456789"; printf "%s\r\n", l } printf "last no newline" }'; }
+good_state
+long FAILRUN >"$FAKE/rr.txt"; sed 's/line 5$/line 5 x/' "$FAKE/real.txt" >"$FAKE/real-2.txt"
+long 12-10-I-OOT3D-FAIL >"$FAKE/logcat-app.txt"; long 12-10-DEPTHCHECK-bad >"$FAKE/logcat-depth.txt"
+run
+ck "four 500-character, 40-line failures: at most 25 lines" lines_le 25
+ck "four 500-character, 40-line failures: no line over 230 characters" lines_short
+ck "four 500-character, 40-line failures: the last line names all four" has "DEVICE-ACCEPT: FAIL suite real app depthcheck"
+good_state; long BUILD >"$FAKE/build-log.txt"; DA_BUILD="cat '$FAKE/build-log.txt'; exit 1" run; DA_BUILD="echo built >>'$W/built.txt'"
+ck "a failed build with a 40-line log: at most 25 lines, five SKIPs" test "$(printf '%s\n' "$LAST" | wc -l)" -le 25 -a "$(printf '%s\n' "$LAST" | grep -c ' SKIP ')" -eq 5
+good_state; long STAGE >"$FAKE/stage-log.txt"; printf 'cat "%s"; exit 1\n' "$FAKE/stage-log.txt" >"$W/stagefail.sh"; DA_STAGE_CMD="sh '$W/stagefail.sh'" run; DA_STAGE_CMD="sh '$W/stage.sh'"
+ck "a failed staging with a 40-line log: at most 25 lines" lines_le 25
 
 # A git hook's environment (GIT_DIR, GIT_INDEX_FILE of a worktree) must not reach the scratch repository:
 # run this whole check under it, against a scratch victim repository, never the real one.
