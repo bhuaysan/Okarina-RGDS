@@ -33,7 +33,11 @@ const char* usage() {
          "  --language XX    the game's language, 2 to 8 letters a-z (default: the game's)\n"
          "  --lever N        the levers mask (default: -1, the ship layout)\n"
          "  --native N       0 1x, 1 the panels' size, 2 twice (default: -1, 2x)\n"
-         "  --place N        the threads' placement bits (default: 3)\n";
+         "  --place N        the threads' placement bits (default: 3)\n"
+         "  --input NAME     the guest's input script, a name in --files (a measured scene)\n"
+         "  --profile N      1: the WINDOW, LATE and MEASURE lines of a measured run (default: 0)\n"
+         "  --warmup S       seconds before the measure window (default: 0)\n"
+         "  --measure S      the measure window in seconds (default: 0, none)\n";
 }
 
 int parse(int argc, char** argv, Options* o, char* err, size_t err_size) {
@@ -56,13 +60,20 @@ int parse(int argc, char** argv, Options* o, char* err, size_t err_size) {
     else if (strcmp(a, "--top") == 0) o->top = v;
     else if (strcmp(a, "--bottom") == 0) o->bottom = v;
     else if (strcmp(a, "--language") == 0) o->language = v;
-    else if (strcmp(a, "--frames") == 0 || strcmp(a, "--lever") == 0 ||
-             strcmp(a, "--native") == 0 || strcmp(a, "--place") == 0) {
-      int* to = a[2] == 'f' ? &o->frames : a[2] == 'l' ? &o->lever : a[2] == 'n' ? &o->native
-                                                                                    : &o->place;
-      const int lo = a[2] == 'f' ? 0 : a[2] == 'p' ? 0 : -1;
-      if (!number(v, lo, 999999999, to)) {
-        snprintf(err, err_size, "okarina-linux: %s %s is not a number from %d", a, v, lo);
+    else if (strcmp(a, "--input") == 0) o->input = v;
+    else if (int* to = strcmp(a, "--frames") == 0    ? &o->frames
+                       : strcmp(a, "--lever") == 0   ? &o->lever
+                       : strcmp(a, "--native") == 0  ? &o->native
+                       : strcmp(a, "--place") == 0   ? &o->place
+                       : strcmp(a, "--profile") == 0 ? &o->profile
+                       : strcmp(a, "--warmup") == 0  ? &o->warmup
+                       : strcmp(a, "--measure") == 0 ? &o->measure
+                                                     : nullptr;
+             to != nullptr) {
+      const int lo = to == &o->lever || to == &o->native ? -1 : 0;
+      const int hi = to == &o->profile ? 2 : 999999999;
+      if (!number(v, lo, hi, to)) {
+        snprintf(err, err_size, "okarina-linux: %s %s is not a number from %d to %d", a, v, lo, hi);
         return 2;
       }
     } else {
@@ -89,10 +100,10 @@ core::Start start(const Options& o, char* source, size_t source_size) {
   a.top_display = 0, a.bottom_display = 1;
   a.files = o.files, a.libs = o.libs;
   // Main.java's values for a player's run (launch()): its intent defaults.
-  a.frames = o.frames, a.interval = 1, a.warmup_s = 0, a.measure_s = 0, a.wait_ms = 1000;
-  a.depthcheck = 0, a.profile = 0;
+  a.frames = o.frames, a.interval = 1, a.warmup_s = o.warmup, a.measure_s = o.measure;
+  a.wait_ms = 1000, a.depthcheck = 0, a.profile = o.profile;
   a.audio = 0, a.audio_hw = 8;  // no sink yet: the guest's ring is not read
-  a.image = o.image, a.save = o.save, a.input = "", a.fault = "";
+  a.image = o.image, a.save = o.save, a.input = o.input, a.fault = "";
   a.quiet_ms = 5000, a.skip = 4, a.counter_on = 0, a.place = o.place;
   a.lever = o.lever, a.native_res = o.native;
   a.state = "";

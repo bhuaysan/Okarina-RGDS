@@ -24,6 +24,11 @@ struct Options {
   int frames = 0;                // the guest's --frames; 0: no limit
   int lever = -1, native = -1;   // as Settings' defaults: the core's ship layout (D46, D47)
   int place = 3;                 // the threads' placement (Main.java's PLACE)
+  // A measured run (docs/perf.md "Profiles", Main.java's extras of the same names): the guest's
+  // input script (a name in `files`, played from the boot), the profile (1: the WINDOW, LATE and
+  // MEASURE lines), the warm-up and the measure window in seconds (0: none).
+  const char* input = "";
+  int profile = 0, warmup = 0, measure = 0;
 };
 
 // Parses argv into `o`: 0 a run, 1 --help, 2 an error (named in `err`).
@@ -32,7 +37,8 @@ int parse(int argc, char** argv, Options* o, char* err, size_t err_size);
 // The usage text.
 const char* usage();
 
-// The core's Start for `o`: a player's run (no measurement, no input script), no sound, no gyro
+// The core's Start for `o`: a player's run unless a measurement or an input script is given, no
+// sound, no gyro
 // (stand-ins until slices 3 and 4; no IIO gyro under BananaOS, D63). A RomFS file given with an
 // absolute path goes as the core's packaged RomFS ("<file>:<offset>:<size>" with that file as the
 // source, apk_romfs.h's exact shape: both numbers decimal, the core refuses any other by name); a
