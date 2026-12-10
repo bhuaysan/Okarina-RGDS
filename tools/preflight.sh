@@ -82,6 +82,11 @@ stamp_git() { # stamp_git <git args...>: stdout in $sl.o, or returns 1 with stam
 stamp_state() { # sets stamp_key and stamp_dir, or returns 1 with stamp_why
   stamp_key=""
   if [ -n "${GIT_INDEX_FILE:-}" ]; then stamp_why="GIT_INDEX_FILE is set: not the tree's own index"; return 1; fi
+  # AREA_LIST / AREA_ROOT run stub areas (tests/run.sh): their pass says nothing of this code state,
+  # so only a stamp directory of the test's own (OOT_GATE_STAMPS) may hold it.
+  if { [ -n "${AREA_LIST:-}" ] || [ -n "${AREA_ROOT:-}" ]; } && [ -z "${OOT_GATE_STAMPS:-}" ]; then
+    stamp_why="stub areas"; return 1
+  fi
   sl=$(mktemp) || { stamp_why="mktemp failed"; return 1; }
   stamp_compute
   r=$?

@@ -33,6 +33,13 @@ for a in docs code; do
   A=$(printf '%s' "$a" | tr a-z A-Z)
   printf '#!/bin/sh\necho %s >>"$STUB_LOG"\n[ -z "${STUB_%s_FAIL:-}" ] || { echo "FAIL: stub"; exit 1; }\n[ -z "${STUB_BREAK_GIT:-}" ] || touch "$STUB_BREAK_GIT"\necho "AREA %s: PASS"\n' "$a" "$A" "$a" >"$R/tests/$a/run.sh"
 done
+# The default area list (tests/run.sh's ALL) for the cases that run without AREA_LIST: the other
+# areas pass at once, "tools" is the code stub.
+for a in romtool recomp pica app builder builder-apk guest boundary tools; do
+  mkdir -p "$R/tests/$a"
+  printf '#!/bin/sh\necho "AREA %s: PASS"\n' "$a" >"$R/tests/$a/run.sh"
+done
+cp "$R/tests/code/run.sh" "$R/tests/tools/run.sh"; sed -i 's/^echo "AREA code: PASS"$/echo "AREA tools: PASS"/' "$R/tests/tools/run.sh"
 # The code area runs STUB_MIDRUN (a shell command, in the repository) while the gates run.
 printf '[ -z "${STUB_MIDRUN:-}" ] || sh -c "$STUB_MIDRUN" >/dev/null 2>&1\n' >>"$R/tests/code/run.sh"
 # A stub git first on PATH (only for the cases that set PATH to it): every call fails with 128 when
@@ -63,7 +70,7 @@ printf 'profiles\n' >"$R/docs/perf.md"
 printf 'build/\n' >"$R/.gitignore"
 
 gr() { env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY git -C "$R" -c user.name=t -c user.email=t@t -c commit.gpgsign=false "$@" >/dev/null 2>&1; }
-gr init -q -b main
+gr init -q -b main || { echo "GATE STAMP CHECK: FAIL (git init failed)"; exit 1; }
 gr add -A
 gr commit -q -m base
 mkdir -p "$R/build/guest"; printf '#!/bin/sh\n' >"$R/build/guest/guest"; chmod +x "$R/build/guest/guest"
@@ -281,7 +288,7 @@ g6 "git ls-files --others exits 128" "git ls-files --others" STUB_GIT_FAIL="ls-f
 g6 "git ls-files -s exits 128" "git -c core.quotePath=false ls-files -s exited 128" STUB_GIT_FAIL="ls-files -s"
 g6 "git ls-files -s lists nothing" "git ls-files -s listed no file" STUB_GIT_EMPTY="ls-files -s"
 g6 "git rev-parse --git-common-dir exits 128 (default stamp dir)" "git rev-parse --path-format=absolute --git-common-dir" \
-  STUB_GIT_FAIL="--git-common-dir" OOT_GATE_STAMPS=
+  STUB_GIT_FAIL="--git-common-dir" OOT_GATE_STAMPS= AREA_LIST=
 # The repository breaking while the gates run (an area makes every later git call fail): no stamp.
 printf 'int c6;\n' >>"$R/src/moved.c"; gr commit -q -am c6
 pf "$R" PATH="$GPATH" STUB_BREAK_GIT="$W/gitbroken"
@@ -294,12 +301,28 @@ pf "$R"
 if [ "$RAN" = "$FULL" ] && has '^stamp: none for code state '; then ok "C6 after it the code state still has no stamp"
 else no "C6 after it the code state still has no stamp"; fi
 
+# Stub areas (AREA_LIST or AREA_ROOT, the test driver's) say nothing of the real code state: with
+# either set and no OOT_GATE_STAMPS of the test's own, no stamp is read or written.
+before=$(nstamps "$ST")
+pf "$R" OOT_GATE_STAMPS=
+if [ "$RC" -eq 0 ] && [ "$RAN" = "$FULL" ] && has '^stamp: not used (stub areas)$' && ! has '^stamp: written' &&
+   [ ! -e "$R/.git/oot-gate-stamps" ]; then ok "C7 AREA_LIST set without OOT_GATE_STAMPS: full run, no stamp read or written"
+else no "C7 AREA_LIST set without OOT_GATE_STAMPS: full run, no stamp"; fi
+pf "$R" OOT_GATE_STAMPS= AREA_LIST= AREA_ROOT=tests
+if [ "$RC" -eq 0 ] && [ "$RAN" = "$FULL" ] && has '^stamp: not used (stub areas)$' && ! has '^stamp: written' &&
+   [ ! -e "$R/.git/oot-gate-stamps" ]; then ok "C7 AREA_ROOT set without OOT_GATE_STAMPS: full run, no stamp read or written"
+else no "C7 AREA_ROOT set without OOT_GATE_STAMPS: full run, no stamp"; fi
+pf "$R"
+if [ "$RAN" = "$HIT" ] && ! has 'stub areas' && [ "$(nstamps "$ST")" -eq "$before" ]; then
+  ok "C7 with OOT_GATE_STAMPS set the stub areas still use the stamps (the tests' own directory)"
+else no "C7 with OOT_GATE_STAMPS set the stub areas still use the stamps"; fi
+
 # Two worktrees share the stamps in the repository's git data (no OOT_GATE_STAMPS).
 gr worktree add -q --detach "$WT" main
 mkdir -p "$WT/build/guest"; cp "$R/build/guest/guest" "$WT/build/guest/guest"
-pf "$R" OOT_GATE_STAMPS=
+pf "$R" OOT_GATE_STAMPS= AREA_LIST=
 first=$RAN
-pf "$WT" OOT_GATE_STAMPS=
+pf "$WT" OOT_GATE_STAMPS= AREA_LIST=
 if [ "$first" = "$FULL" ] && [ "$RAN" = "$HIT" ] && [ "$(nstamps "$R/.git/oot-gate-stamps")" -eq 1 ] && [ ! -e "$WT/oot-gate-stamps" ]; then
   ok "two worktrees of one repository share a stamp under its git common dir"
 else no "two worktrees share a stamp"; fi
