@@ -252,4 +252,12 @@ else
   echo "FAIL: the device hook (tests/docs/device-guard-check.py):"; echo "$res"; fail=1
 fi
 
+# The writer's cut (briefs/round.md §2): .claude/settings.json runs the hook after every tool call,
+# and it speaks at calls 100, 120 and every 20th after, to writers only.
+if res=$(python3 tests/docs/writer-limit-check.py 2>&1); then
+  echo "ok:   the writer-limit hook: $res"
+else
+  echo "FAIL: the writer-limit hook (tests/docs/writer-limit-check.py):"; echo "$res"; fail=1
+fi
+
 area_done docs
