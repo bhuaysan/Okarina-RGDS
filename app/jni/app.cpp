@@ -86,6 +86,7 @@
 #include "replay.h"
 #include "targets.h"
 #include "app_log.h"
+#include "app_core.h"
 
 extern char** environ;
 
@@ -135,7 +136,6 @@ struct Options {
   motion::Config gyro;  // ROADMAP item 128: --ei gyro, gyrosens, gyroinvert (motion_options)
 };
 
-ANativeWindow* g_window[2];  // under g_present_mu once the render thread runs
 Options g_opt;
 pthread_t g_thread;
 // Round 107: leaving the screen and coming back (Main.java: pause() when the activity is paused or
@@ -386,8 +386,8 @@ struct Screen {
 bool make_surfaces() {
   bool ok = true;
   for (int i = 0; i < 2; ++i) {
-    if (g_surface[i] != EGL_NO_SURFACE || g_window[i] == nullptr) continue;
-    g_surface[i] = eglCreateWindowSurface(g_display, g_config, g_window[i], nullptr);
+    if (g_surface[i] != EGL_NO_SURFACE || !platform::has_window(i)) continue;
+    g_surface[i] = platform::window_surface(i, g_display, g_config);
     if (g_surface[i] == EGL_NO_SURFACE) {
       LOG("FAIL EGL: no window surface for the %s screen: error 0x%x", i == 0 ? "top" : "bottom",
           eglGetError());
@@ -404,8 +404,7 @@ void drop_surfaces() {
   for (int i = 0; i < 2; ++i) {
     if (g_surface[i] != EGL_NO_SURFACE) eglDestroySurface(g_display, g_surface[i]);
     g_surface[i] = EGL_NO_SURFACE;
-    if (g_window[i] != nullptr) ANativeWindow_release(g_window[i]);
-    g_window[i] = nullptr;
+    platform::release_window(i);
   }
 }
 
@@ -3332,6 +3331,24 @@ void app_log(const char* fmt, ...) {
   va_end(a);
   __android_log_print(ANDROID_LOG_INFO, "OOT3D", "%s", line);
 }
+
+namespace {
+// The windows Main.java's surfaces give (ANativeWindow_fromSurface), under g_present_mu once the
+// render thread runs.
+ANativeWindow* g_window[2];
+}  // namespace
+
+// app_core.h's windows: the native windows and EGL window surfaces on them.
+namespace platform {
+bool has_window(int i) { return g_window[i] != nullptr; }
+EGLSurface window_surface(int i, EGLDisplay display, EGLConfig config) {
+  return eglCreateWindowSurface(display, config, g_window[i], nullptr);
+}
+void release_window(int i) {
+  if (g_window[i] != nullptr) ANativeWindow_release(g_window[i]);
+  g_window[i] = nullptr;
+}
+}  // namespace platform
 
 // Starts a run on the two surfaces and returns its number (0: none started). Round 107 (review
 // 197 N4): a new activity can be made before the last one's onDestroy (BACK during a run and an
