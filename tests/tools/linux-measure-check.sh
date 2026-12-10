@@ -40,31 +40,51 @@ expect 2 "--key needs a value" "an option without its value" -- p5-scene1 --host
 expect 2 "unknown option --adb" "an unknown option" -- p5-scene1 --host h --romfs $R --adb
 expect 2 "the kit $S/empty has no okarina-linux" "a kit without the program" -- p5-scene1 --host h --romfs $R --kit "$S/empty"
 expect 2 "p5-scene2 needs $S/scenes/p5-scene2/play.input" "a scene not recorded" -- p5-scene2 --host h --romfs $R
-# The dry run: the steps in order, with the defaults (root, port 22, /tmp/okarina).
-expect 0 "PLAN: ssh -o BatchMode=yes -p 22 root@rgds mkdir -p /tmp/okarina/files /tmp/okarina/libs" \
+# The dry run: the steps in order, with the defaults (root, port 22, /data/okarina/run, governor performance).
+expect 0 "PLAN: ssh -o BatchMode=yes -p 22 root@rgds mkdir -p /data/okarina/run/files /data/okarina/run/libs /data/okarina/run/cache" \
   "the dry run's first step with the defaults" -- p5-scene1 --host rgds --romfs $R --dry-run
 out=$(lm p5-scene1 --host rgds --romfs $R --dry-run --out "$S/out" 2>&1)
 n=$((n + 1))
 steps=$(printf '%s\n' "$out" | grep -c '^PLAN: ')
 order=$(printf '%s\n' "$out" | sed -n 's/^PLAN: \([a-z0-9]*\) .*/\1/p' | tr '\n' ' ')
-if [ "$steps" -ne 10 ] || [ "$order" != "ssh scp scp scp scp scp ssh scp scp python3 " ]; then
-  echo "FAIL the dry run's ten steps in order (got $steps: $order)"; fail=1
+if [ "$steps" -ne 12 ] || [ "$order" != "ssh scp scp scp scp scp ssh ssh ssh scp scp python3 " ]; then
+  echo "FAIL the dry run's twelve steps in order (got $steps: $order)"; fail=1
 fi
 n=$((n + 1))
 run=$(printf '%s\n' "$out" | grep '^PLAN: ssh .*okarina-linux')
 case "$run" in
-  *"timeout 240 ./okarina-linux --files /tmp/okarina/files --libs /tmp/okarina/libs --image code.elf --romfs $R --save lm-"*" --input p5-scene1.input --frames 3100 --profile 1 --warmup 13 --measure 38 2>/tmp/okarina/p5-scene1-1.log"*) ;;
+  *"MESA_SHADER_CACHE_DIR=/data/okarina/run/cache timeout 240 ./okarina-linux --files /data/okarina/run/files --libs /data/okarina/run/libs --image code.elf --romfs $R --save lm-"*" --input p5-scene1.input --frames 3100 --profile 1 --warmup 13 --measure 38 2>/data/okarina/run/p5-scene1-1.log"*) ;;
   *) echo "FAIL the run's command line (p5-scene1's frames, warm-up and window; got: $run)"; fail=1 ;;
 esac
 n=$((n + 1))
-if ! printf '%s\n' "$out" | grep -qF "PLAN: scp -o BatchMode=yes -P 22 $S/scenes/p5-scene1/play.input root@rgds:/tmp/okarina/files/p5-scene1.input" ||
-   ! printf '%s\n' "$out" | grep -qF "PLAN: scp -o BatchMode=yes -P 22 root@rgds:/tmp/okarina/files/guest.log $S/out/p5-scene1-1.guest.log" ||
-   ! printf '%s\n' "$out" | grep -qE "^PLAN: scp -o BatchMode=yes -P 22 -r $S/scenes/p5-scene1/save root@rgds:/tmp/okarina/files/lm-[0-9]{8}-[0-9]{6}$"; then
+if ! printf '%s\n' "$out" | grep -qF "PLAN: scp -o BatchMode=yes -P 22 $S/scenes/p5-scene1/play.input root@rgds:/data/okarina/run/files/p5-scene1.input" ||
+   ! printf '%s\n' "$out" | grep -qF "PLAN: scp -o BatchMode=yes -P 22 root@rgds:/data/okarina/run/files/guest.log $S/out/p5-scene1-1.guest.log" ||
+   ! printf '%s\n' "$out" | grep -qE "^PLAN: scp -o BatchMode=yes -P 22 -r $S/scenes/p5-scene1/save root@rgds:/data/okarina/run/files/lm-[0-9]{8}-[0-9]{6}$"; then
   echo "FAIL the scene's input and a fresh save copied, guest.log pulled"; fail=1
 fi
 n=$((n + 1))
 if printf '%s\n' "$out" | grep -q 'rm '; then echo "FAIL the dry run deletes something on the device"; fail=1; fi
 if [ -d "$S/out" ] && [ -n "$(ls -A "$S/out")" ]; then echo "FAIL the dry run wrote into --out"; fail=1; fi
+# The GPU governor: set before the run, the old values kept on the device and put back after it,
+# as three steps in that order; the default is performance, --gpu-governor and LM_GPU_GOVERNOR change it,
+# a name with a shell character is refused; nothing under /root, /run/banana or dropbear is named.
+n=$((n + 1))
+gset=$(printf '%s\n' "$out" | grep -n 'for f in /sys/class/devfreq/\*gpu\*/governor' | cut -d: -f1)
+grun=$(printf '%s\n' "$out" | grep -n 'okarina-linux --files' | cut -d: -f1)
+gback=$(printf '%s\n' "$out" | grep -n 'while read f v; do echo \$v >\$f; done </data/okarina/run/gpu-governor.old' | cut -d: -f1)
+if [ -z "$gset" ] || [ -z "$grun" ] || [ -z "$gback" ] || [ "$gset" -ge "$grun" ] || [ "$grun" -ge "$gback" ] ||
+   ! printf '%s\n' "$out" | grep -qF 'echo performance >$f; done' ||
+   ! printf '%s\n' "$out" | grep -qF 'echo "$f $(cat $f)" >>/data/okarina/run/gpu-governor.old'; then
+  echo "FAIL the governor: set (performance, old value kept), run, put back, in that order ($gset $grun $gback)"; fail=1
+fi
+if printf '%s\n' "$out" | grep -qE '/root|/run/banana|dropbear'; then echo "FAIL a step names /root, /run/banana or dropbear"; fail=1; fi
+out2=$(lm p5-scene1 --host rgds --romfs $R --dry-run --gpu-governor powersave 2>&1)
+n=$((n + 1))
+printf '%s\n' "$out2" | grep -qF 'echo powersave >$f; done' || { echo "FAIL --gpu-governor powersave is not written"; fail=1; }
+out2=$(LM_GPU_GOVERNOR=simple_ondemand lm p5-scene1 --host rgds --romfs $R --dry-run 2>&1)
+n=$((n + 1))
+printf '%s\n' "$out2" | grep -qF 'echo simple_ondemand >$f; done' || { echo "FAIL LM_GPU_GOVERNOR is not written"; fail=1; }
+expect 2 "is not a governor name" "a governor name with a shell character" -- p5-scene1 --host h --romfs $R --gpu-governor 'x;reboot'
 # The options and the environment: user, key, port, directory; LM_HOST and LM_ROMFS.
 out=$(LM_HOST=10.0.0.5 LM_ROMFS=$R LM_USER=ben LM_KEY=/k/id LM_PORT=2222 LM_DIR=/data/ok lm p5-scene3 --dry-run 2>&1)
 n=$((n + 1))
