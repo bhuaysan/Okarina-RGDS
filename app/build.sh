@@ -70,7 +70,7 @@ MODE=
 "$BIN/aarch64-linux-android34-clang++" -std=c++20 -O2 -shared -fPIC -Wall -Wextra -Werror \
   -g1 -fno-exceptions -fno-rtti -I runtime/pica -I runtime/pica/replay -I romtool/src \
   -DROMTOOL_NO_MAIN $MODE -Wl,--no-undefined \
-  -o "$OUT/liboot3d.unstripped.so" app/jni/app.cpp app/jni/audio.cpp app/jni/input.cpp \
+  -o "$OUT/liboot3d.unstripped.so" app/jni/app.cpp app/jni/app_android.cpp app/jni/audio.cpp app/jni/input.cpp \
   app/jni/motion.cpp app/jni/motion_core.cpp app/jni/import.cpp app/jni/shaders.cpp romtool/src/romtool.cpp $PICA \
   -landroid -llog -lEGL -lGLESv3 -laaudio -static-libstdc++
 # The APK carries the library without its line tables; the one with them (-g1: function names and

@@ -29,10 +29,10 @@ if sh tests/app/check-back.sh 2>&1 | tee "$FIX/app-back.txt" | grep -qx 'BACK CH
 else
   echo "FAIL: the BACK check:"; sed 's/^/      /' "$FIX/app-back.txt"; fail=1
 fi
-# --- item 126: start() has the same parameters in Main.java, app.cpp and t_app.cpp, the last the
+# --- item 126: start() has the same parameters in Main.java, app_android.cpp and t_app.cpp, the last the
 # intent's stop_frame (source check; JNI binds by name, a missing argument shifts the rest)
 if python3 tests/app/check-jni-start.py >"$FIX/app-jni-start.txt" 2>&1 && grep -q '^JNI START CHECK: PASS' "$FIX/app-jni-start.txt"; then
-  echo "ok:   start() across the JNI line: Main.java, app.cpp and t_app.cpp take the same $(sed -n 's/^JNI START CHECK: PASS \([0-9]*\) parameters$/\1/p' "$FIX/app-jni-start.txt") parameters, the last two the intent's --ei stop_frame and pica_stop_frame (default 0)"
+  echo "ok:   start() across the JNI line: Main.java, app_android.cpp and t_app.cpp take the same $(sed -n 's/^JNI START CHECK: PASS \([0-9]*\) parameters$/\1/p' "$FIX/app-jni-start.txt") parameters, the last two the intent's --ei stop_frame and pica_stop_frame (default 0)"
 else
   echo "FAIL: the JNI start check:"; sed 's/^/      /' "$FIX/app-jni-start.txt"; fail=1
 fi
@@ -261,7 +261,7 @@ else
   echo "FAIL: the template check:"; sed 's/^/      /' "$FIX/app-template.txt" | tail -n 12; fail=1
 fi
 
-# The app's run (tests/app/t_app.cpp over app/jni/app.cpp, audio.cpp and input.cpp with the
+# The app's run (tests/app/t_app.cpp over app/jni/app.cpp, app_android.cpp, audio.cpp and input.cpp with the
 # stand-ins of tests/app/fake.h; the guest is build/app/fake_guest): one process per case.
 TA=$FIX/app-run; rm -rf "$TA"; mkdir -p "$TA"
 nta=0; bta=""
