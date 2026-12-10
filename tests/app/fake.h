@@ -78,6 +78,9 @@ int renderer_saves();
 int egl_misuse();
 // EGL_KHR_surfaceless_context is missing from now on (eglMakeCurrent without a surface fails).
 void no_surfaceless(bool none);
+// From now on the OpenGL ES context lacks what the renderer needs (glcompat::prepare fails: a 3.1
+// context without GL_EXT_copy_image).
+void gles_lacking(bool lacking);
 // Each part of the depth check (--ei depthcheck 1: 16 parts) takes `ms` milliseconds from now on.
 void depth_check_ms(int ms);
 // Round 111: GL_EXT_disjoint_timer_query from now on: 0 missing (the default), 1 present, 2

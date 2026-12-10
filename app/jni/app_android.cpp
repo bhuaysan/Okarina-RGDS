@@ -36,6 +36,9 @@ ANativeWindow* g_window[2];
 
 // app_core.h's windows: the native windows and EGL window surfaces on them.
 namespace platform {
+EGLDisplay egl_display() { return eglGetDisplay(EGL_DEFAULT_DISPLAY); }
+// SurfaceFlinger takes the swapped buffer itself: nothing after eglSwapBuffers.
+bool swap(int, EGLDisplay display, EGLSurface s) { return eglSwapBuffers(display, s) == EGL_TRUE; }
 bool has_window(int i) { return g_window[i] != nullptr; }
 EGLSurface window_surface(int i, EGLDisplay display, EGLConfig config) {
   return eglCreateWindowSurface(display, config, g_window[i], nullptr);

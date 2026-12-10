@@ -26,6 +26,7 @@
 
 #include "fake.h"
 #include "fshader.h"
+#include "glcompat.h"
 #include "pairlink.h"
 #include "profile.h"
 #include "replay.h"
@@ -58,6 +59,7 @@ std::map<EGLSurface, int> g_current;  // surface -> threads that have it current
 thread_local EGLSurface t_current = EGL_NO_SURFACE;
 std::atomic<int> g_misuse{0};
 std::atomic<bool> g_no_surfaceless{false};
+std::atomic<bool> g_gles_lacking{false};  // glcompat::prepare fails
 std::atomic<int> g_depth_check_ms{0};
 std::atomic<int> g_windows{0}, g_surfaces{0}, g_contexts{0}, g_sessions{0}, g_frames{0};
 std::atomic<bool> g_session_fails{false};
@@ -187,6 +189,7 @@ void renderer_save_fails(bool fails) { g_save_fails.store(fails); }
 int renderer_saves() { return g_renderer_saves.load(); }
 int egl_misuse() { return g_misuse.load(); }
 void no_surfaceless(bool none) { g_no_surfaceless.store(none); }
+void gles_lacking(bool lacking) { g_gles_lacking.store(lacking); }
 void depth_check_ms(int ms) { g_depth_check_ms.store(ms); }
 void timer(int mode) { g_timer.store(mode); }
 void swap_ms(int ms) { g_swap_ms.store(ms); }
@@ -939,3 +942,18 @@ void format_changes(char* buf, unsigned long size) {
   if (size > 7) memcpy(buf, "0 draws", 8);
 }
 }  // namespace profile
+
+// runtime/pica/replay/glcompat.h's context: the stand-in EGL's context, called OpenGL ES 3.2 (the
+// fake has every call); the 3.1 path is runtime/pica's own tests'.
+namespace glcompat {
+EGLContext create_context(EGLDisplay display, EGLConfig config, EGLContext share) {
+  const EGLint a32[] = {EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 2, EGL_NONE};
+  return eglCreateContext(display, config, share, a32);
+}
+int minor() { return g_gles_lacking.load() ? 1 : 2; }
+bool prepare(const char** why) {
+  *why = g_gles_lacking.load() ? "an OpenGL ES 3.1 context without an extension the renderer needs"
+                               : nullptr;
+  return *why == nullptr;
+}
+}  // namespace glcompat
