@@ -82,6 +82,10 @@ struct Dev {
   std::vector<Flip> pending;
   std::vector<int64_t> submits, sleeps;
   uint32_t seq = 0;
+  // Falsify round 288: the flips queued with `phase_data` (one panel's) are taken on a grid
+  // `phase` later than the other panel's: two panels on two CRTCs, not in step.
+  void* phase_data = nullptr;
+  int64_t phase = 0;
 };
 Dev g;
 
@@ -104,7 +108,8 @@ int f_set_crtc(void*, const kms::Panel&, uint32_t) { return 0; }
 int f_page_flip(void*, uint32_t, uint32_t, void* data) {
   if (g.flip_result != 0) return g.flip_result;
   g.submits.push_back(g.now);
-  g.pending.push_back(Flip{data, vblank_after(g.now) + g.miss * P});
+  const int64_t ph = data == g.phase_data ? g.phase : 0;
+  g.pending.push_back(Flip{data, vblank_after(g.now - ph) + ph + g.miss * P});
   g.miss = 0;
   return 0;
 }
@@ -345,6 +350,115 @@ void test_refusals() {
   check(logged("kms: a flip event on DSI-2 (the top screen) at "), "the time that went back named");
 }
 
+// Falsify round 288: the seam's claims at their edges - two panels not in step, an event time
+// equal to the last, a new surface after a release, a mode of 59.94 Hz, the times KMS does not
+// give.
+void test_falsify() {
+  // Two panels on two CRTCs, the bottom's vblanks 7 ms after the top's: each panel's deadline is
+  // on its own events' grid (C1 "per panel", C2), and a held bottom flip is shown at the bottom's
+  // refresh (C3).
+  {
+    const EGLSurface top = start();
+    const EGLSurface bottom = platform::window_surface(1, kDpy, kCfg);
+    platform::swap(0, kDpy, top);     // the mode sets
+    platform::swap(1, kDpy, bottom);
+    platform::swap(0, kDpy, top);     // the first flips
+    platform::swap(1, kDpy, bottom);
+    g.phase_data = g.pending.back().data;  // the bottom's flips
+    g.phase = 7000000;
+    g.pending.back().at = vblank_after(g.submits.back() - g.phase) + g.phase;
+    g.now += 3000000;
+    platform::swap(0, kDpy, top);     // the top's first event; its frame 3 flips
+    platform::swap(1, kDpy, bottom);  // the bottom's first event; its frame 3 flips
+    const int64_t gt = shown(top, 2), gb = shown(bottom, 2);
+    const int64_t d = ((gb - gt) % P + P) % P;
+    check(gt > 0 && gb > 0 && d > g.phase - 2000 && d < g.phase + 2000,
+          "falsify: the panels' events 7 ms apart on the fake");
+    int64_t vt[3] = {}, vb[3] = {};
+    check(platform::compositor_timing(kDpy, top, vt) && vt[0] == gt + P - VB,
+          "falsify: the top's deadline on the top's last event");
+    check(platform::compositor_timing(kDpy, bottom, vb) && vb[0] == gb + P - VB,
+          "falsify: the bottom's deadline on the bottom's last event, not the top's");
+    const int64_t T = vb[0] + vb[2] + 2 * P;
+    check(platform::present_at(kDpy, bottom, T - P / 2), "falsify: the bottom's flip queued");
+    const uint64_t id = linux_platform::screens().next_frame(1);
+    platform::swap(1, kDpy, bottom);  // both panels' frame 3 events, then the hold
+    platform::swap(1, kDpy, bottom);  // its event
+    const int64_t off = shown(bottom, id) - T;
+    check(off > -2000 && off < 2000, "falsify: the bottom's held flip shown at the bottom's refresh");
+    check(platform::compositor_timing(kDpy, top, vt) && vt[0] == shown(top, 3) + P - VB,
+          "falsify: the bottom's events leave the top's grid alone");
+    g.phase_data = nullptr, g.phase = 0;
+  }
+  // A flip event whose time equals the panel's last one (a duplicated or stale time): refused,
+  // its picture's time not known - not a second picture in the same refresh (C5) - and the grid
+  // stays the last accepted event's.
+  {
+    const EGLSurface s = start();
+    platform::swap(0, kDpy, s);  // the mode set
+    platform::swap(0, kDpy, s);  // frame 2 flips
+    g.now += 3000000;
+    platform::swap(0, kDpy, s);  // frame 2's event; frame 3 flips
+    const int64_t t2 = shown(s, 2);
+    g.back = g.pending.back().at - t2;  // frame 3's event carries frame 2's time again
+    g.now += 3000000;
+    platform::swap(0, kDpy, s);  // frame 3's event
+    check(t2 > 0 && shown(s, 3) == -9, "falsify: an event time equal to the last: not known");
+    check(logged("kms: a flip event on DSI-2 (the top screen) at "),
+          "falsify: the repeated event time named");
+    int64_t v[3] = {};
+    check(platform::compositor_timing(kDpy, s, v) && v[0] == t2 + P - VB,
+          "falsify: the grid stays the last accepted event's");
+  }
+  // A surface made after a release (a new mode set) has no grid until its own first flip event:
+  // the old surface's events do not queue its first pictures (C2 "no grid, no queue").
+  {
+    const EGLSurface s = start();
+    platform::swap(0, kDpy, s);
+    platform::swap(0, kDpy, s);
+    g.now += 3000000;
+    platform::swap(0, kDpy, s);  // an event: the old surface's grid
+    platform::release_window(0);
+    const EGLSurface s2 = platform::window_surface(0, kDpy, kCfg);
+    int64_t v[3] = {};
+    check(platform::compositor_timing(kDpy, s2, v) && v[0] == 0 &&
+              !platform::present_at(kDpy, s2, g.now + P),
+          "falsify: a new surface has no grid before its own flip events");
+    platform::swap(0, kDpy, s2);  // its mode set
+    check(platform::compositor_timing(kDpy, s2, v) && v[0] == 0 &&
+              !platform::present_at(kDpy, s2, g.now + P),
+          "falsify: nor after its mode set");
+  }
+  // A mode of 59.94 Hz (vrefresh rounded to 60): the frame and its blanking from the timing.
+  {
+    const kms::Mode m = {640, 480, 60, true, 25175, 800, 525};
+    check(kms::frame_ns(m) == 16683217 && kms::vblank_ns(m) == 1429990,
+          "falsify: a 59.94 Hz mode's frame 16683217 ns and blanking 1429990 ns from its timing");
+  }
+  // The times KMS does not give are absent, never filled with the present time.
+  {
+    const EGLSurface s = start();
+    platform::swap(0, kDpy, s);
+    platform::swap(0, kDpy, s);
+    g.now += 3000000;
+    platform::swap(0, kDpy, s);  // frame 2's event
+    check(shown(s, 2) > 0, "falsify: frame 2's present time known");
+    const platform::Stamp absent[] = {platform::kRenderingComplete, platform::kLatch,
+                                      platform::kFirstCompositionStart,
+                                      platform::kCompositionGpuFinished,
+                                      platform::kLastCompositionStart};
+    bool none = true;
+    for (const platform::Stamp name : absent) {
+      int64_t t = 0;
+      if (platform::frame_times(kDpy, s, 2, 1, &name, &t)) none = false;
+    }
+    const platform::Stamp both[2] = {kPresent, platform::kRenderingComplete};
+    int64_t tt[2] = {};
+    check(none && !platform::frame_times(kDpy, s, 2, 2, both, tt),
+          "falsify: GPU completion and compositor times not answered (no number for them)");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -353,6 +467,7 @@ int main() {
   test_timing_and_hold();
   test_ontime();
   test_refusals();
+  test_falsify();
   if (g_fail != 0) {
     printf("FAIL linux_clock: %d checks\n", g_fail);
     return 1;
