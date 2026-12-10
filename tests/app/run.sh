@@ -36,6 +36,14 @@ if python3 tests/app/check-jni-start.py >"$FIX/app-jni-start.txt" 2>&1 && grep -
 else
   echo "FAIL: the JNI start check:"; sed 's/^/      /' "$FIX/app-jni-start.txt"; fail=1
 fi
+# --- item 147 slice 2a (D63): the app's core (app/jni/app.cpp) compiles on the host with no
+# Android include path and pulls in no Android header (a Linux host program reuses it)
+if sh tests/app/check-core-portable.sh "$FIX/app-core-portable" >"$FIX/app-core-portable.txt" 2>&1 &&
+   grep -q '^CORE PORTABLE CHECK: PASS' "$FIX/app-core-portable.txt"; then
+  echo "ok:   the app's core without Android: app.cpp compiles on the host with only its own include paths, none of its $(sed -n 's/^CORE PORTABLE CHECK: PASS \([0-9]*\) headers$/\1/p' "$FIX/app-core-portable.txt") headers an Android one (no android/, aaudio/, jni.h, native window)"
+else
+  echo "FAIL: the app's core without Android:"; sed 's/^/      /' "$FIX/app-core-portable.txt"; fail=1
+fi
 # --- item 160 (D61): the game and the builder settle the shared folder before they touch or make
 # Okarina-RGDS/, and stop on its refusal (source check; SharedFolderTest checks the rule itself)
 if python3 tests/app/check-shared-folder-order.py >"$FIX/app-shared-order.txt" 2>&1 &&
