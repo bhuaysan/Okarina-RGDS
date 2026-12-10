@@ -69,28 +69,63 @@ stamp_key=""   # this tree's code state, when a stamp may be read or written
 stamp_file=""
 stamp_hit=""   # the stamp this run reuses
 stamp_why=""   # why no stamp may be read or written
-stamp_state() { # sets stamp_key, or returns 1 with stamp_why
+stamp_dir=""
+# Every git call fails closed: a git that exits non-zero (a broken repository, a bare flag, a lock)
+# or lists no file means no stamp is read or written, and the stage runs in full.
+stamp_git() { # stamp_git <git args...>: stdout in $sl.o, or returns 1 with stamp_why
+  git "$@" >"$sl.o" 2>"$sl.e"
+  rc=$?
+  [ "$rc" -ne 0 ] || return 0
+  stamp_why="git failed: git $* exited $rc: $(head -n 1 "$sl.e")"
+  return 1
+}
+stamp_state() { # sets stamp_key and stamp_dir, or returns 1 with stamp_why
   stamp_key=""
   if [ -n "${GIT_INDEX_FILE:-}" ]; then stamp_why="GIT_INDEX_FILE is set: not the tree's own index"; return 1; fi
-  git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { stamp_why="not a git work tree"; return 1; }
-  [ -z "$(git ls-files --unmerged)" ] || { stamp_why="unmerged paths"; return 1; }
-  ! git ls-files -v | grep -q '^[a-zS]' || { stamp_why="assume-unchanged or skip-worktree entries"; return 1; }
-  git diff --quiet >/dev/null 2>&1 || { stamp_why="the work tree differs from the index"; return 1; }
-  [ -z "$(git ls-files --others --exclude-standard | head -n 1)" ] || { stamp_why="untracked files"; return 1; }
-  sl=$(mktemp)
+  sl=$(mktemp) || { stamp_why="mktemp failed"; return 1; }
+  stamp_compute
+  r=$?
+  rm -f "$sl" "$sl.o" "$sl.e" "$sl.ls" "$sl.docs"
+  [ "$r" -eq 0 ] || stamp_key=""
+  return "$r"
+}
+stamp_compute() {
+  stamp_git rev-parse --is-inside-work-tree || return 1
+  [ "$(cat "$sl.o")" = true ] || { stamp_why="not a git work tree"; return 1; }
+  stamp_git ls-files --unmerged || return 1
+  [ ! -s "$sl.o" ] || { stamp_why="unmerged paths"; return 1; }
+  stamp_git ls-files -v || return 1
+  ! grep -q '^[a-zS]' "$sl.o" || { stamp_why="assume-unchanged or skip-worktree entries"; return 1; }
+  git diff --quiet >/dev/null 2>"$sl.e"
+  rc=$?
+  case "$rc" in
+    0) ;;
+    1) stamp_why="the work tree differs from the index"; return 1 ;;
+    *) stamp_why="git failed: git diff --quiet exited $rc: $(head -n 1 "$sl.e")"; return 1 ;;
+  esac
+  stamp_git ls-files --others --exclude-standard || return 1
+  [ ! -s "$sl.o" ] || { stamp_why="untracked files"; return 1; }
   # (a path git quotes, with a tab, quote or control character, matches no docs rule: in the key)
-  if git -c core.quotePath=false ls-files -s >"$sl" &&
-     cut -f2- "$sl" | sh tools/test-areas.sh --docs-only >"$sl.docs"; then
-    stamp_key=$(awk -v docs="$sl.docs" 'BEGIN { while ((getline l < docs) > 0) d[l] = 1 }
-      { p = $0; sub(/^[^\t]*\t/, "", p); if (!(p in d)) print }' "$sl" | sha256sum | cut -c1-64)
+  stamp_git -c core.quotePath=false ls-files -s || return 1
+  [ -s "$sl.o" ] || { stamp_why="git failed: git ls-files -s listed no file"; return 1; }
+  mv "$sl.o" "$sl.ls"
+  cut -f2- "$sl.ls" | sh tools/test-areas.sh --docs-only >"$sl.docs" ||
+    { stamp_why="tools/test-areas.sh --docs-only failed"; return 1; }
+  stamp_key=$(awk -v docs="$sl.docs" 'BEGIN { while ((getline l < docs) > 0) d[l] = 1 }
+    { p = $0; sub(/^[^\t]*\t/, "", p); if (!(p in d)) print }' "$sl.ls" | sha256sum | cut -c1-64)
+  [ "${#stamp_key}" -eq 64 ] || { stamp_why="the code state could not be computed"; return 1; }
+  if [ -n "${OOT_GATE_STAMPS:-}" ]; then
+    stamp_dir=$OOT_GATE_STAMPS
+  else
+    stamp_git rev-parse --path-format=absolute --git-common-dir || return 1
+    common=$(cat "$sl.o")
+    [ -d "$common" ] || { stamp_why="git failed: no git common dir ($common)"; return 1; }
+    stamp_dir=$common/oot-gate-stamps
   fi
-  rm -f "$sl" "$sl.docs"
-  [ "${#stamp_key}" -eq 64 ] || { stamp_key=""; stamp_why="the code state could not be computed"; return 1; }
 }
 stamp_field() { sed -n "s/^$1=//p" "$stamp_file" | head -n 1; }
 if [ "$MODE" = full ]; then
   if stamp_state; then
-    stamp_dir=${OOT_GATE_STAMPS:-$(git rev-parse --path-format=absolute --git-common-dir)/oot-gate-stamps}
     stamp_file=$stamp_dir/$stamp_key
     short=$(printf '%.12s' "$stamp_key")
     if [ "${OOT_GATE_STAMP:-}" = off ]; then
@@ -293,8 +328,10 @@ if [ "$MODE" = full ] && [ -n "$stamp_key" ]; then
   was=$stamp_key
   if [ -n "$beyond" ]; then
     say "stamp: not written (skipped beyond \"$STAMP_ALLOW\": ${beyond#; })"
-  elif ! stamp_state || [ "$stamp_key" != "$was" ]; then
-    say "stamp: not written (the tree changed while the gates ran${stamp_why:+: $stamp_why})"
+  elif ! stamp_state; then
+    say "stamp: not written (at the end: $stamp_why)"
+  elif [ "$stamp_key" != "$was" ]; then
+    say "stamp: not written (the code state changed while the gates ran)"
   elif mkdir -p "$stamp_dir" && s_tmp=$(mktemp "$stamp_dir/.tmp.XXXXXX") &&
        printf 'epoch=%s\ndate=%s\nskipped=%s\ntime=%s\n' "$(date +%s)" "$(date -u '+%Y-%m-%d %H:%M UTC')" \
          "${skipped#; }" "$time_line" >"$s_tmp" && mv -f "$s_tmp" "$stamp_file"; then

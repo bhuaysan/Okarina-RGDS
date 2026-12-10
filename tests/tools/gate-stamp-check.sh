@@ -31,8 +31,25 @@ cp "$SRC/tests/run.sh" "$R/tests/run.sh"
 printf '#!/bin/sh\necho guard >>"$STUB_LOG"\n[ -z "${STUB_GUARD_FAIL:-}" ] || { echo "GUARD: stub red"; exit 1; }\necho "GUARD: ok"\n' >"$R/tools/guard-repo.sh"
 for a in docs code; do
   A=$(printf '%s' "$a" | tr a-z A-Z)
-  printf '#!/bin/sh\necho %s >>"$STUB_LOG"\n[ -z "${STUB_%s_FAIL:-}" ] || { echo "FAIL: stub"; exit 1; }\necho "AREA %s: PASS"\n' "$a" "$A" "$a" >"$R/tests/$a/run.sh"
+  printf '#!/bin/sh\necho %s >>"$STUB_LOG"\n[ -z "${STUB_%s_FAIL:-}" ] || { echo "FAIL: stub"; exit 1; }\n[ -z "${STUB_BREAK_GIT:-}" ] || touch "$STUB_BREAK_GIT"\necho "AREA %s: PASS"\n' "$a" "$A" "$a" >"$R/tests/$a/run.sh"
 done
+# A stub git first on PATH (only for the cases that set PATH to it): every call fails with 128 when
+# STUB_GIT_FAIL=ALL or the file $W/gitbroken exists (an area creates it mid-run: the repository
+# breaking while the gates run), a call whose arguments hold STUB_GIT_FAIL fails, one that holds
+# STUB_GIT_EMPTY prints nothing; the rest go to the real git.
+REALGIT=$(command -v git)
+mkdir -p "$W/gitstub"
+cat >"$W/gitstub/git" <<EOF
+#!/bin/sh
+a=" \$* "
+if [ "\${STUB_GIT_FAIL:-}" = ALL ] || [ -e "$W/gitbroken" ]; then echo "fatal: stub broken" >&2; exit 128; fi
+case "\$a" in *"\${STUB_GIT_FAIL:-@none@}"*) echo "fatal: stub" >&2; exit 128 ;; esac
+case "\$a" in *"\${STUB_GIT_EMPTY:-@none@}"*) exit 0 ;; esac
+exec "$REALGIT" "\$@"
+EOF
+chmod +x "$W/gitstub/git"
+rm -f "$W/gitbroken"
+GPATH="$W/gitstub:$PATH"
 printf '#!/bin/sh\necho rom >>"$STUB_LOG"\n[ -z "${STUB_ROM_SKIP:-}" ] || echo "skip  $STUB_ROM_SKIP: stub"\necho "ROM STAGE: PASS (stub)"\n' >"$R/tests/rom/run.sh"
 printf '#!/bin/sh\necho apk >>"$STUB_LOG"\necho "APP BUILD: PASS"\n' >"$R/app/build.sh"
 printf 'cmake_minimum_required(VERSION 3.16)\nproject(stub NONE)\nadd_custom_target(stub ALL COMMAND sh ${CMAKE_SOURCE_DIR}/src/build.sh)\n' >"$R/CMakeLists.txt"
@@ -42,7 +59,7 @@ printf 'int w;\n' >"$R/src/old.c"
 printf 'notes\n' >"$R/docs/notes.md"
 printf 'build/\n' >"$R/.gitignore"
 
-gr() { env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE git -C "$R" -c user.name=t -c user.email=t@t -c commit.gpgsign=false "$@" >/dev/null 2>&1; }
+gr() { env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY git -C "$R" -c user.name=t -c user.email=t@t -c commit.gpgsign=false "$@" >/dev/null 2>&1; }
 gr init -q -b main
 gr add -A
 gr commit -q -m base
@@ -53,7 +70,7 @@ mkdir -p "$R/build/guest"; printf '#!/bin/sh\n' >"$R/build/guest/guest"; chmod +
 pf() {
   d=$1; shift
   : >"$LOG"
-  OUT=$(cd "$d" && env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u BUILD -u OOT_GATE_STAMP \
+  OUT=$(cd "$d" && env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u BUILD -u OOT_GATE_STAMP \
         -u OOT_GATE_STAMPS -u AREA_ROOT -u DEVICE_FRAMES OOT_HEAVY_HELD=1 AREA_LIST="docs code" \
         ANDROID_NDK="$SDK/ndk/27.2.12479018" ANDROID_SDK="$SDK" STUB_LOG="$LOG" OOT_GATE_STAMPS="$ST" \
         "$@" sh tools/preflight.sh 2>&1)
@@ -187,6 +204,37 @@ pf "$R"
 if [ "$RAN" = "$HIT" ]; then ok "a stamp 6 days old is still used"
 else no "a stamp 6 days old is still used"; fi
 
+# C6: a failing git fails closed. On a stamped code state, a git that exits 128 (all calls, or one
+# of them) or lists no file reads no stamp and writes none: a full run with "git failed".
+before=$(nstamps "$ST")
+g6() { # g6 <label> <want line part> <VAR=value...>
+  l=$1; w=$2; shift 2
+  pf "$R" PATH="$GPATH" "$@"
+  if [ "$RC" -eq 0 ] && [ "$RAN" = "$FULL" ] && has "^stamp: not used (git failed: $w" && ! has '^stamp: written' &&
+     [ "$(nstamps "$ST")" -eq "$before" ] && [ ! -e "$R/.git/oot-gate-stamps" ]; then ok "C6 $l: full run, no stamp read or written"
+  else no "C6 $l: full run, no stamp read or written"; fi
+}
+g6 "every git call exits 128" "git rev-parse" STUB_GIT_FAIL=ALL
+g6 "git ls-files --unmerged exits 128" "git ls-files --unmerged exited 128" STUB_GIT_FAIL="ls-files --unmerged"
+g6 "git ls-files -v exits 128" "git ls-files -v exited 128" STUB_GIT_FAIL="ls-files -v"
+g6 "git diff exits 128" "git diff --quiet exited 128" STUB_GIT_FAIL="diff --quiet"
+g6 "git ls-files --others exits 128" "git ls-files --others" STUB_GIT_FAIL="ls-files --others"
+g6 "git ls-files -s exits 128" "git -c core.quotePath=false ls-files -s exited 128" STUB_GIT_FAIL="ls-files -s"
+g6 "git ls-files -s lists nothing" "git ls-files -s listed no file" STUB_GIT_EMPTY="ls-files -s"
+g6 "git rev-parse --git-common-dir exits 128 (default stamp dir)" "git rev-parse --path-format=absolute --git-common-dir" \
+  STUB_GIT_FAIL="--git-common-dir" OOT_GATE_STAMPS=
+# The repository breaking while the gates run (an area makes every later git call fail): no stamp.
+printf 'int c6;\n' >>"$R/src/moved.c"; gr commit -q -am c6
+pf "$R" PATH="$GPATH" STUB_BREAK_GIT="$W/gitbroken"
+rm -f "$W/gitbroken"
+if [ "$RC" -eq 0 ] && [ "$RAN" = "$FULL" ] && has '^stamp: none for code state ' &&
+   has '^stamp: not written (at the end: git failed: ' && [ "$(nstamps "$ST")" -eq "$before" ]; then
+  ok "C6 git breaking while the gates run: the passed run writes no stamp"
+else no "C6 git breaking while the gates run writes no stamp"; fi
+pf "$R"
+if [ "$RAN" = "$FULL" ] && has '^stamp: none for code state '; then ok "C6 after it the code state still has no stamp"
+else no "C6 after it the code state still has no stamp"; fi
+
 # Two worktrees share the stamps in the repository's git data (no OOT_GATE_STAMPS).
 gr worktree add -q --detach "$WT" main
 mkdir -p "$WT/build/guest"; cp "$R/build/guest/guest" "$WT/build/guest/guest"
@@ -196,7 +244,7 @@ pf "$WT" OOT_GATE_STAMPS=
 if [ "$first" = "$FULL" ] && [ "$RAN" = "$HIT" ] && [ "$(nstamps "$R/.git/oot-gate-stamps")" -eq 1 ] && [ ! -e "$WT/oot-gate-stamps" ]; then
   ok "two worktrees of one repository share a stamp under its git common dir"
 else no "two worktrees share a stamp"; fi
-st() { env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE git -C "$1" status --porcelain 2>&1; }
+st() { env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY git -C "$1" status --porcelain 2>&1; }
 if [ -z "$(st "$WT")" ] && [ -z "$(st "$R")" ]; then
   ok "no stamp lands in a work tree"
 else n=$((n + 1)); bad=1; echo "FAIL: a gate run left files in a work tree"; fi
