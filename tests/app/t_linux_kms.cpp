@@ -134,6 +134,8 @@ struct Fake {
   int event_error = 0;         // wait_event's result when not 0 (reading the events failed)
   int waits = 0;
   std::string order;
+  std::vector<uint32_t> crtcs;  // the CRTC of each flip submitted
+  uint32_t fail_crtc = 0;       // flip_result only on this CRTC (0: on every one)
 };
 Fake g;
 
@@ -173,8 +175,9 @@ int f_set_crtc(void*, const kms::Panel&, uint32_t) {
   g.order += "S";
   return g.set_crtc_result;
 }
-int f_page_flip(void*, uint32_t, uint32_t, void* data) {
-  if (g.flip_result != 0) return g.flip_result;
+int f_page_flip(void*, uint32_t crtc, uint32_t, void* data) {
+  if (g.flip_result != 0 && (g.fail_crtc == 0 || g.fail_crtc == crtc)) return g.flip_result;
+  g.crtcs.push_back(crtc);
   ++g.flips;
   g.pending.push_back(data);
   g.order += "F";
@@ -380,12 +383,127 @@ void test_falsify() {
   }
 }
 
+// --flip 1 (Screens::kFlipPaired, the default): a held top flip is kept ready until the bottom's
+// present, which submits both in the order of their times; a ready buffer is counted, given back on
+// a release and on a refused flip (named, never shown), and goes out first when the bottom's
+// present never came (named once). f_now is 0: every time asked is ahead, so every queued flip is
+// held.
+void test_paired() {
+  kms::Panel p[2];
+  panels(p);
+  for (kms::Panel& x : p) x.frame_ns = 16666666, x.vblank_ns = 1000000;
+  // Both panels flipping, each with a flip event: a grid to queue on.
+  const auto begin = [&](kms::Screens& s) {
+    g = Fake();
+    g_log.clear();
+    s.open(kOps, p);
+    s.surface(0, 1), s.surface(1, 1);
+    s.present(0), s.present(1), s.present(0), s.present(1);
+    f_wait_event(nullptr, 0), f_wait_event(nullptr, 0);
+    g.order.clear(), g.crtcs.clear();
+  };
+  const auto queue = [](kms::Screens& s, int i, int64_t t) {
+    int64_t v[3] = {};
+    return s.timing(i, v) && s.present_at(i, t);
+  };
+  {
+    kms::Screens s;
+    begin(s);
+    check(logged("kms: held flips of both panels submitted in the bottom's present, each at its "
+                 "time (--flip 1)"),
+          "paired: the default named");
+    const uint64_t top = s.next_frame(0);
+    int64_t t = 0;
+    check(queue(s, 0, 300) && s.present(0) && g.order == "L" && g.crtcs.empty() && s.held(0) == 2,
+          "paired: the top's held flip kept ready, not submitted, its buffer counted");
+    check(s.shown_time(0, top, &t) && t == kms::Screens::kPending, "paired: the ready frame pending");
+    check(queue(s, 1, 200) && s.present(1) && g.order == "LLFF" && g.crtcs.size() == 2 &&
+              g.crtcs[0] == 52 && g.crtcs[1] == 51,
+          "paired: the bottom's present submits both, the earlier time first");
+    check(s.held(0) == 2 && s.held(1) == 2, "paired: each panel one shown, one queued");
+    f_wait_event(nullptr, 0), f_wait_event(nullptr, 0);
+    check(s.shown_time(0, top, &t) && t > 0, "paired: the top's frame time from its event");
+    s.release(0), s.release(1);
+    check(g.locked.empty() && g.order.find('?') == std::string::npos, "paired: released clean");
+  }
+  {
+    // A present without a time (no hold) flips at once, also on the top.
+    kms::Screens s;
+    begin(s);
+    check(s.present(0) && g.order == "LF", "paired: a top present not held flips at once");
+    s.release(0), s.release(1);
+  }
+  {
+    // The bottom's present never comes: the top's next present sends the ready flip first.
+    kms::Screens s;
+    begin(s);
+    queue(s, 0, 300), s.present(0);
+    check(s.present(0) && g.order == "LFWRLF" && g.crtcs.size() == 2 &&
+              logged("kms: a held flip on DSI-2 (the top screen) waited for the next present"),
+          "paired: a ready flip without its pair goes out first, named");
+    s.release(0), s.release(1);
+    check(g.locked.empty() && g.order.find('?') == std::string::npos, "paired: clean after");
+  }
+  {
+    // A release with a ready buffer: given back, its frame never shown.
+    kms::Screens s;
+    begin(s);
+    const uint64_t top = s.next_frame(0);
+    queue(s, 0, 300), s.present(0);
+    s.release(0);
+    int64_t t = 0;
+    check(g.crtcs.empty() && s.held(0) == 0 && s.shown_time(0, top, &t) &&
+              t == kms::Screens::kNotShown,
+          "paired: a released ready buffer given back, its frame never shown");
+    check(s.present(1) && g.crtcs.size() == 1, "paired: the bottom alone flips");
+    s.release(1);
+    check(g.locked.empty() && g.order.find('?') == std::string::npos, "paired: clean after a release");
+  }
+  {
+    // The top's ready flip refused in the bottom's present: named by the top's panel, its buffer
+    // back, its frame never shown, the bottom's present false; the bottom's own flip still goes.
+    kms::Screens s;
+    begin(s);
+    const uint64_t top = s.next_frame(0);
+    queue(s, 0, 100), s.present(0);
+    g.flip_result = -EINVAL;
+    g.fail_crtc = 51;
+    int64_t t = 0;
+    check(!s.present(1) && logged("FAIL kms: the page flip on DSI-2 (the top screen) was refused: "
+                                  "Invalid argument"),
+          "paired: the top's refused flip fails the bottom's present, named by the top");
+    check(s.shown_time(0, top, &t) && t == kms::Screens::kNotShown && s.held(0) == 1 &&
+              s.held(1) == 2,
+          "paired: the refused top frame never shown, its buffer back; the bottom's flip queued");
+    g.flip_result = 0, g.fail_crtc = 0;
+    f_wait_event(nullptr, 0);
+    s.release(0), s.release(1);
+    check(g.locked.empty() && g.order.find('?') == std::string::npos, "paired: clean after a refusal");
+  }
+  {
+    // --flip 0: round 288's way, the top's held flip in its own present.
+    kms::Screens s;
+    g = Fake();
+    g_log.clear();
+    s.open(kOps, p, kms::Screens::kFlipEach);
+    s.surface(0, 1), s.surface(1, 1);
+    s.present(0), s.present(1), s.present(0), s.present(1);
+    f_wait_event(nullptr, 0), f_wait_event(nullptr, 0);
+    g.crtcs.clear();
+    check(queue(s, 0, 300) && s.present(0) && g.crtcs.size() == 1 && g.crtcs[0] == 51 &&
+              logged("kms: held flips each waited for in its own panel's present (--flip 0)"),
+          "paired: --flip 0 submits the top's held flip in its own present");
+    s.release(0), s.release(1);
+  }
+}
+
 }  // namespace
 
 int main() {
   test_choose();
   test_present();
   test_falsify();
+  test_paired();
   if (g_fail != 0) {
     printf("FAIL linux_kms: %d checks\n", g_fail);
     return 1;

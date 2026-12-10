@@ -100,8 +100,13 @@ bool choose(const Connector* c, int n, const uint32_t* crtc_ids, int ncrtc,
   return true;
 }
 
-void Screens::open(const Ops& ops, const Panel panels[2]) {
+void Screens::open(const Ops& ops, const Panel panels[2], int flip) {
   ops_ = ops;
+  flip_ = flip;
+  LOG("kms: held flips %s (--flip %d)",
+      flip == kFlipPaired ? "of both panels submitted in the bottom's present, each at its time"
+                          : "each waited for in its own panel's present",
+      flip);
   for (int i = 0; i < 2; ++i) {
     panel_[i] = panels[i];
     state_[i] = State();
@@ -202,6 +207,53 @@ bool Screens::present(int i) {
   State& st = state_[i];
   const int64_t due = st.due;
   st.due = 0;
+  if (flip_ != kFlipPaired) return present_one(i, due);
+  bool ok = true;
+  // A held flip of this panel still ready: the present it waited for never came. It goes out
+  // first, so that the panel's flips stay in their order.
+  if (st.ready != nullptr) {
+    if (!st.late_logged)
+      LOG("kms: a held flip on %s (the %s screen) waited for the next present", panel_[i].name,
+          kScreen[i]);
+    st.late_logged = true;
+    ok = submit_ready();
+  }
+  ok = present_one(i, due) && ok;
+  // The top's held flip waits for the bottom's present when the bottom's surface shows by flips;
+  // every other present submits what is held.
+  const bool pair = i == 0 && state_[1].surface != nullptr && state_[1].mode_set;
+  if (!pair) ok = submit_ready() && ok;
+  return ok;
+}
+
+// The held flips, earliest first, each submitted at its time; the panel's frame then waits for its
+// event (kPending), or was never shown (refused).
+bool Screens::submit_ready() {
+  bool ok = true;
+  for (;;) {
+    int i = -1;
+    for (int k = 0; k < 2; ++k)
+      if (state_[k].ready != nullptr && (i < 0 || state_[k].ready_due < state_[i].ready_due)) i = k;
+    if (i < 0) return ok;
+    State& st = state_[i];
+    void* bo = st.ready;
+    st.ready = nullptr;
+    if (ops_.now(ops_.ctx) < st.ready_due) ops_.sleep_until(ops_.ctx, st.ready_due);
+    if (const int r = ops_.page_flip(ops_.ctx, panel_[i].crtc_id, st.ready_fb, &st); r != 0) {
+      LOG("FAIL kms: the page flip on %s (the %s screen) was refused: %s", panel_[i].name,
+          kScreen[i], strerror(-r));
+      ops_.release(ops_.ctx, st.surface, bo);
+      record(st, st.ready_id, kNotShown);
+      ok = false;
+      continue;
+    }
+    st.queued = bo;
+    st.queued_id = st.ready_id;
+  }
+}
+
+bool Screens::present_one(int i, int64_t due) {
+  State& st = state_[i];
   if (st.surface == nullptr) return false;
   // This swap's frame: never shown until its buffer is scanned out or queued.
   const uint64_t id = st.next_id++;
@@ -249,6 +301,12 @@ bool Screens::present(int i) {
       st.cut_logged = true;
       until = now + kMaxHoldNs;
     }
+    // kFlipPaired: held without blocking this present (submit_ready).
+    if (flip_ == kFlipPaired && until > now) {
+      st.ready = bo, st.ready_fb = fb, st.ready_id = id, st.ready_due = until;
+      record(st, id, kPending);
+      return true;
+    }
     if (until > now) ops_.sleep_until(ops_.ctx, until);
   }
   if (const int r = ops_.page_flip(ops_.ctx, panel_[i].crtc_id, fb, &st); r != 0) {
@@ -266,6 +324,11 @@ bool Screens::present(int i) {
 void Screens::release(int i) {
   State& st = state_[i];
   if (st.surface == nullptr) return;
+  if (st.ready != nullptr) {  // a held flip never submitted: never shown
+    ops_.release(ops_.ctx, st.surface, st.ready);
+    st.ready = nullptr;
+    record(st, st.ready_id, kNotShown);
+  }
   if (st.queued != nullptr && !wait_flip(i)) {
     // The flip never completed: its buffer is given back with the rest (the surface goes).
     ops_.release(ops_.ctx, st.surface, st.queued);
@@ -280,7 +343,8 @@ void Screens::release(int i) {
 }
 
 int Screens::held(int i) const {
-  return (state_[i].shown != nullptr ? 1 : 0) + (state_[i].queued != nullptr ? 1 : 0);
+  return (state_[i].shown != nullptr ? 1 : 0) + (state_[i].queued != nullptr ? 1 : 0) +
+         (state_[i].ready != nullptr ? 1 : 0);
 }
 
 }  // namespace kms

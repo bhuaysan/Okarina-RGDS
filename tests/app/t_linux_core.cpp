@@ -9,7 +9,14 @@
 // (none never shown, at most the mode set's one lost per screen), on the refresh grid, the queued
 // ones at their refresh and none earlier, nine in ten or more two refreshes apart and on time
 // against the guest's VBlanks, the GPU completion and compositor times named as missing.
-// Usage: t_linux_core <scratch dir> <fake guest>; prints "PASS linux_core" last.
+// With `native flip phase frame_ms` (ROADMAP item 147, the RG DS Plus's 12 fps in p5-scene2): the
+// core at --native `native` (2: the 11 ms queue margin), okarina-linux's held flips as --flip
+// `flip`, the bottom panel's vblanks `phase` ns after the top's (two CRTCs not in step), each
+// replayed frame `frame_ms` ms of work; the same checks hold. At 2 1 3900000 9 they hold with the
+// flips held together; with each held in its own present (--flip 0) the bottom's refresh comes a
+// refresh after the top's hold and the pictures fall to three or more refreshes apart.
+// Usage: t_linux_core <scratch dir> <fake guest> [native flip phase frame_ms]; prints
+// "PASS linux_core" last.
 #include <EGL/egl.h>
 #include <android/log.h>
 #include <android/native_window_jni.h>
@@ -59,6 +66,8 @@ void check(bool ok, const char* what) {
 // --- the device: vblanks end at kBase + k * P on CLOCK_MONOTONIC --------------------------------
 constexpr int64_t P = 16666666, VB = 1428571;  // the mode below: 800 x 525 at 25200 kHz
 int64_t g_base = 0;
+int64_t g_phase = 0;  // the bottom's vblanks this much after the top's
+constexpr uint32_t kBottomCrtc = 51;  // panels(): the bottom (DSI-1) keeps CRTC 0, id 51
 struct Flip {
   void* data;
   int64_t at;
@@ -93,8 +102,9 @@ int f_framebuffer(void*, void* bo, uint32_t* fb) {
   return 0;
 }
 int f_set_crtc(void*, const kms::Panel&, uint32_t) { return 0; }
-int f_page_flip(void*, uint32_t, uint32_t, void* data) {
-  g_pending.push_back(Flip{data, vblank_after(mono())});
+int f_page_flip(void*, uint32_t crtc, uint32_t, void* data) {
+  const int64_t ph = crtc == kBottomCrtc ? g_phase : 0;
+  g_pending.push_back(Flip{data, vblank_after(mono() - ph) + ph});
   return 0;
 }
 int f_wait_event(void*, int) {
@@ -131,10 +141,14 @@ void panels(kms::Panel p[2]) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 3) {
-    printf("usage: t_linux_core <scratch dir> <fake guest>\n");
+  if (argc != 3 && argc != 7) {
+    printf("usage: t_linux_core <scratch dir> <fake guest> [native flip phase frame_ms]\n");
     return 2;
   }
+  const int native = argc == 7 ? atoi(argv[3]) : 0;
+  const int flip = argc == 7 ? atoi(argv[4]) : kms::Screens::kFlipPaired;
+  g_phase = argc == 7 ? atoll(argv[5]) : 0;
+  if (argc == 7) fake::frame_ms(atoi(argv[6]));
   char dir[1024], files[1200], libs[1200], link[1300], guest[4096];
   snprintf(dir, sizeof dir, "%s/linux-core", argv[1]);
   snprintf(files, sizeof files, "%s/files", dir);
@@ -149,7 +163,8 @@ int main(int argc, char** argv) {
   g_base = mono() + 3000000;
   kms::Panel p[2];
   panels(p);
-  linux_platform::open(kOps, p);
+  check(p[1].crtc_id == kBottomCrtc, "the bottom on CRTC 51");
+  linux_platform::open(kOps, p, flip);
   fake::screen_change_every(2);  // a new picture every second guest frame, as the game draws
 
   core::Start a = {};
@@ -158,7 +173,7 @@ int main(int argc, char** argv) {
   a.frames = 400, a.interval = 1, a.warmup_s = 1, a.measure_s = 3, a.wait_ms = 100;
   a.profile = 1, a.audio = 0, a.audio_hw = 8;
   a.image = "paced", a.romfs = "", a.save = "save", a.input = "", a.fault = "";
-  a.quiet_ms = 5000, a.skip = 4, a.place = 0, a.lever = 0, a.native_res = 0, a.state = "";
+  a.quiet_ms = 5000, a.skip = 4, a.place = 0, a.lever = 0, a.native_res = native, a.state = "";
   a.gyro = 0, a.gyro_sens = 100, a.apk_romfs = "", a.source_dir = "", a.shared_save = "";
   a.game_romfs = "", a.language = "";
   const uint64_t id = core::start(a);

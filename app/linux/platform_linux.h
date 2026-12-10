@@ -9,8 +9,9 @@
 
 namespace linux_platform {
 
-// The panels' screens over `ops`, both windows there: before core::start.
-void open(const kms::Ops& ops, const kms::Panel panels[2]);
+// The panels' screens over `ops`, both windows there, held flips as `flip` (kms::Screens::open):
+// before core::start.
+void open(const kms::Ops& ops, const kms::Panel panels[2], int flip = kms::Screens::kFlipPaired);
 // The screens, for the tests.
 kms::Screens& screens();
 

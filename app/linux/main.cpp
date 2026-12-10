@@ -77,7 +77,7 @@ int main(int argc, char** argv) {
     kms::device_close(g_device);
     return 1;
   }
-  linux_platform::open(kms::ops(g_device), panels);
+  linux_platform::open(kms::ops(g_device), panels, o.flip);
   struct sigaction sa = {};
   sa.sa_handler = on_signal;
   sigaction(SIGINT, &sa, nullptr);

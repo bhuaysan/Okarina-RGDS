@@ -30,8 +30,8 @@ int panel_of(EGLSurface s) {
 }  // namespace
 
 namespace linux_platform {
-void open(const kms::Ops& ops, const kms::Panel panels[2]) {
-  g_screens.open(ops, panels);
+void open(const kms::Ops& ops, const kms::Panel panels[2], int flip) {
+  g_screens.open(ops, panels, flip);
   g_window[0] = g_window[1] = true;
   g_surface[0] = g_surface[1] = EGL_NO_SURFACE;
   g_clock = false;
