@@ -21,6 +21,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <string>
 #include <vector>
 
 #include "fake.h"
@@ -125,6 +126,23 @@ std::atomic<int> g_first_top_w{0}, g_top_textures{0};  // fake::first_top_width
 // ROADMAP item 109 (fake::compositor): the compositor's times; 0: not supported.
 std::atomic<int> g_compositor{0};
 std::map<EGLSurface, FakeTimes> g_times;
+// Falsify round 286 (fake::egl_ext_call): every call of the two extensions' entry points and of
+// eglSurfaceAttrib, in order (under g_egl_mu): "P <name>" a lookup by eglGetProcAddress; with the
+// surface's number (in the order the surfaces first appear here) "A <s> <attribute>",
+// "S <s> <name>" (supported), "C <s> <names...>" (compositor timing), "N <s>" (next frame id),
+// "F <s> <names...>" (frame timestamps), "T <s>" (presentation time); names in hex.
+std::vector<std::string> g_ext_calls;
+std::vector<EGLSurface> g_ext_surfaces;
+void ext_call(char kind, EGLSurface s, const EGLint* names, int n) {  // under g_egl_mu
+  int k = 0;
+  while (k < int(g_ext_surfaces.size()) && g_ext_surfaces[k] != s) ++k;
+  if (k == int(g_ext_surfaces.size())) g_ext_surfaces.push_back(s);
+  char line[160];
+  int at = snprintf(line, sizeof line, "%c %d", kind, k);
+  for (int i = 0; i < n && at < int(sizeof line) - 12; ++i)
+    at += snprintf(line + at, sizeof line - size_t(at), " %x", unsigned(names[i]));
+  g_ext_calls.emplace_back(line);
+}
 int64_t mono_ns() {
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
@@ -205,6 +223,16 @@ void display_hold_screen(const void* surface, int ms) {
 void nice_default(int value) { g_nice_default.store(value); }
 void present_queue(int mode) { g_present_queue.store(mode); }
 int timestamp_names_asked() { return g_names_asked.load(); }
+int egl_ext_calls() {
+  std::lock_guard<std::mutex> l(g_egl_mu);
+  return int(g_ext_calls.size());
+}
+bool egl_ext_call(int k, char* out, size_t n) {
+  std::lock_guard<std::mutex> l(g_egl_mu);
+  if (k < 0 || k >= int(g_ext_calls.size())) return false;
+  snprintf(out, n, "%s", g_ext_calls[size_t(k)].c_str());
+  return true;
+}
 void render_done(int ms) { g_render_done.store(ms); }
 void first_top_width(int w) { g_first_top_w.store(w), g_top_textures.store(0); }
 void compositor(int mode) { g_compositor.store(mode); }
@@ -471,6 +499,7 @@ EGLBoolean eglSwapBuffers(EGLDisplay, EGLSurface s) {
 EGLBoolean eglSurfaceAttrib(EGLDisplay, EGLSurface s, EGLint attribute, EGLint value) {
   std::lock_guard<std::mutex> l(g_egl_mu);
   if (g_live_surfaces.count(s) == 0) ++g_misuse;
+  ext_call('A', s, &attribute, 1);
   if (attribute == 0x3430) g_times[s].on = value == EGL_TRUE;  // EGL_TIMESTAMPS_ANDROID
   return EGL_TRUE;
 }
@@ -480,6 +509,7 @@ EGLBoolean eglSurfaceAttrib(EGLDisplay, EGLSurface s, EGLint attribute, EGLint v
 namespace {
 EGLBoolean fake_next_frame_id(EGLDisplay, EGLSurface s, uint64_t* id) {
   std::lock_guard<std::mutex> l(g_egl_mu);
+  ext_call('N', s, nullptr, 0);
   if (g_live_surfaces.count(s) == 0) {
     ++g_misuse;
     return EGL_FALSE;
@@ -490,6 +520,7 @@ EGLBoolean fake_next_frame_id(EGLDisplay, EGLSurface s, uint64_t* id) {
 EGLBoolean fake_frame_timestamps(EGLDisplay, EGLSurface s, uint64_t id, EGLint n,
                                  const EGLint* names, int64_t* values) {
   std::lock_guard<std::mutex> l(g_egl_mu);
+  ext_call('F', s, names, int(n));
   if (g_live_surfaces.count(s) == 0) {
     ++g_misuse;
     return EGL_FALSE;
@@ -515,7 +546,11 @@ EGLBoolean fake_frame_timestamps(EGLDisplay, EGLSurface s, uint64_t id, EGLint n
   }
   return EGL_TRUE;
 }
-EGLBoolean fake_timestamp_supported(EGLDisplay, EGLSurface, EGLint name) {
+EGLBoolean fake_timestamp_supported(EGLDisplay, EGLSurface s, EGLint name) {
+  {
+    std::lock_guard<std::mutex> l(g_egl_mu);
+    ext_call('S', s, &name, 1);
+  }
   if (name != 0x343A) ++g_names_asked;  // ROADMAP item 111 (a)
   return name == 0x343A || (name == 0x3435 && g_render_done.load() >= 0) ||
                  (name >= 0x3436 && name <= 0x3439 && g_compositor.load() != 0)
@@ -526,6 +561,7 @@ EGLBoolean fake_timestamp_supported(EGLDisplay, EGLSurface, EGLint name) {
 EGLBoolean fake_compositor_timing(EGLDisplay, EGLSurface s, EGLint n, const EGLint* names,
                                   int64_t* values) {
   std::lock_guard<std::mutex> l(g_egl_mu);
+  ext_call('C', s, names, int(n));
   if (g_live_surfaces.count(s) == 0) {
     ++g_misuse;
     return EGL_FALSE;
@@ -542,6 +578,7 @@ EGLBoolean fake_compositor_timing(EGLDisplay, EGLSurface s, EGLint n, const EGLi
 }
 EGLBoolean fake_presentation_time(EGLDisplay, EGLSurface s, int64_t t) {
   std::lock_guard<std::mutex> l(g_egl_mu);
+  ext_call('T', s, nullptr, 0);
   if (g_live_surfaces.count(s) == 0) {
     ++g_misuse;
     return EGL_FALSE;
@@ -567,6 +604,10 @@ void GL_APIENTRY fake_query_u64v(GLuint, GLenum, uint64_t* v) { *v = 0; }
 }  // namespace
 __eglMustCastToProperFunctionPointerType eglGetProcAddress(const char* name) {
   using F = __eglMustCastToProperFunctionPointerType;
+  if (strncmp(name, "egl", 3) == 0 && strstr(name, "ANDROID") != nullptr) {
+    std::lock_guard<std::mutex> l(g_egl_mu);
+    g_ext_calls.push_back(std::string("P ") + name);
+  }
   if (g_frame_timestamps.load() != 0) {  // round 130
     if (strcmp(name, "eglGetNextFrameIdANDROID") == 0) return reinterpret_cast<F>(fake_next_frame_id);
     if (strcmp(name, "eglGetFrameTimestampsANDROID") == 0)
