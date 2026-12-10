@@ -59,6 +59,7 @@ printf '#!/bin/sh\n[ -z "${STUB_BUILD_FAIL:-}" ]\n' >"$R/src/build.sh"
 printf 'int x;\n' >"$R/src/code.c"
 printf 'int w;\n' >"$R/src/old.c"
 printf 'notes\n' >"$R/docs/notes.md"
+printf 'profiles\n' >"$R/docs/perf.md"
 printf 'build/\n' >"$R/.gitignore"
 
 gr() { env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY git -C "$R" -c user.name=t -c user.email=t@t -c commit.gpgsign=false "$@" >/dev/null 2>&1; }
@@ -120,6 +121,8 @@ gr rm -q src/old.c; c2 "a removed code file"
 chmod +x "$R/src/code.c"; c2 "a mode change"
 printf '# expect: x\n' >"$R/tests/rom/check.sh"; c2 "a ROM-stage path (tests/rom/, no area but not docs-only)"
 gr mv src/code.c src/moved.c; c2 "a renamed code file"
+# docs/perf.md is read by tests/tools/perf-tools-check.py (round 290): not docs-only, so a change runs all.
+printf 'renamed profile\n' >"$R/docs/perf.md"; c2 "a changed docs/perf.md (read by a tools test)"
 
 # C3: a dirty or untracked tree neither reads nor writes a stamp; a staged change is the index.
 before=$(nstamps "$ST")

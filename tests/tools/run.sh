@@ -30,6 +30,8 @@ ta_case "docs guest" "tests/guest/t_threads_other.c"
 ta_case "docs tools" "tools/device-suite.sh" "tools/device-runall.sh"
 ta_case "docs app tools" "tools/perf-attribute.py"
 ta_case "docs tools" "tools/perf-check.sh"
+ta_case "docs app tools" "docs/perf.md"  # tools/perf-attribute.py reads it: not docs only (round 290)
+ta_case "docs" "docs/assumptions.md"  # its reader is the ROM stage, not an area
 ta_case "docs tools" "tools/loop/loop.py" "tools/loop/start.sh"
 ta_case "docs tools" "tools/scene-sweep.py"
 ta_case "docs tools" "tools/material-sweep.py" "tools/material-judge.cpp"

@@ -62,6 +62,8 @@ while IFS= read -r p || [ -n "$p" ]; do
     tools/region-match.py) add tools ;;  # tests/tools/region-match-check.py, synthetic ELFs
     tools/material-sweep.py|tools/material-judge.cpp) add tools ;;  # tests/tools/material-sweep-check.py
     tools/ctxb-decode.cpp|tools/extract-ui-assets.py) add tools ;;  # tests/tools/ctxb-decode-check.py
+    docs/perf.md) add app tools ;;  # tools/perf-attribute.py reads its profiles: tests/app and tests/tools run it
+    docs/assumptions.md) ;;  # tests/rom/checks/image-swp-words.sh reads row A32: the ROM stage (not docs only)
     docs/input/*) add guest app ;;
     docs/reference/*) add pica ;;
     docs/*|tests/docs/*|.claude/*|ROADMAP.md|AGENTS.md|PLAN.md|README.md) docsonly=1 ;;
