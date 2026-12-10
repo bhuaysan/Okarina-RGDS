@@ -11,6 +11,11 @@
 #                                  (tools/test-areas.sh; the docs gates always). FAST_PATHS=<file>
 #                                  reads the changed paths from that file instead of the index.
 #
+# The gate stamp (full stage only): a full stage that passed is remembered for its code state, the
+# index without its docs-only paths (tools/test-areas.sh --docs-only). A later full stage on the
+# same code state runs only the build, the docs area and the guard, and its verdict says
+# "reused". OOT_GATE_STAMP=off runs everything; OOT_GATE_STAMPS=<dir> moves the stamps (tests).
+#
 # CI must not be a second, divergent definition of the gates, so .github/workflows/ci.yml calls
 # this script and nothing else; tools/install-hooks.sh wires both stages into git.
 #
@@ -45,6 +50,68 @@ times=""    # ", label N s" per gate, printed in the stage's time line
 t_stage=$(date +%s)
 
 say() { printf '%s\n' "$*"; }
+
+# 0. The gate stamp. A stamp names a code state that passed the full stage: the key is a hash of
+#    the index's entries (mode, blob, path; `git ls-files -s`) without the paths the docs area
+#    alone reads (tools/test-areas.sh --docs-only, the one definition of "docs only"). It is read
+#    and written only when the index is the tree being gated: the work tree equals the index, no
+#    untracked file, no unmerged path, no entry git would not compare (assume-unchanged,
+#    skip-worktree), and no foreign index (GIT_INDEX_FILE). A merge in progress with everything
+#    staged qualifies (the integrator's merge gate). The stamps live beside the repository's git
+#    data, shared by every worktree and never in a work tree.
+#    ASSUMPTION: within 7 days the full stage's verdict depends only on the tracked files; the
+#    toolchain (cmake, the compilers, the NDK/SDK) and the ROM-side inputs under build/ (import,
+#    reference, golden) are not in the key. Flips if a toolchain update or a new build/ input
+#    turns a stamped code state red: then they join the key or the age shrinks.
+STAMP_ALLOW="device goldens"  # the skips a stamped run may have had ("; "-separated, as in the verdict)
+STAMP_MAX_AGE=$((7 * 24 * 3600))
+stamp_key=""   # this tree's code state, when a stamp may be read or written
+stamp_file=""
+stamp_hit=""   # the stamp this run reuses
+stamp_why=""   # why no stamp may be read or written
+stamp_state() { # sets stamp_key, or returns 1 with stamp_why
+  stamp_key=""
+  if [ -n "${GIT_INDEX_FILE:-}" ]; then stamp_why="GIT_INDEX_FILE is set: not the tree's own index"; return 1; fi
+  git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { stamp_why="not a git work tree"; return 1; }
+  [ -z "$(git ls-files --unmerged)" ] || { stamp_why="unmerged paths"; return 1; }
+  ! git ls-files -v | grep -q '^[a-zS]' || { stamp_why="assume-unchanged or skip-worktree entries"; return 1; }
+  git diff --quiet >/dev/null 2>&1 || { stamp_why="the work tree differs from the index"; return 1; }
+  [ -z "$(git ls-files --others --exclude-standard | head -n 1)" ] || { stamp_why="untracked files"; return 1; }
+  sl=$(mktemp)
+  # (a path git quotes, with a tab, quote or control character, matches no docs rule: in the key)
+  if git -c core.quotePath=false ls-files -s >"$sl" &&
+     cut -f2- "$sl" | sh tools/test-areas.sh --docs-only >"$sl.docs"; then
+    stamp_key=$(awk -v docs="$sl.docs" 'BEGIN { while ((getline l < docs) > 0) d[l] = 1 }
+      { p = $0; sub(/^[^\t]*\t/, "", p); if (!(p in d)) print }' "$sl" | sha256sum | cut -c1-64)
+  fi
+  rm -f "$sl" "$sl.docs"
+  [ "${#stamp_key}" -eq 64 ] || { stamp_key=""; stamp_why="the code state could not be computed"; return 1; }
+}
+stamp_field() { sed -n "s/^$1=//p" "$stamp_file" | head -n 1; }
+if [ "$MODE" = full ]; then
+  if stamp_state; then
+    stamp_dir=${OOT_GATE_STAMPS:-$(git rev-parse --path-format=absolute --git-common-dir)/oot-gate-stamps}
+    stamp_file=$stamp_dir/$stamp_key
+    short=$(printf '%.12s' "$stamp_key")
+    if [ "${OOT_GATE_STAMP:-}" = off ]; then
+      say "stamp: not used (OOT_GATE_STAMP=off)"
+    elif [ -f "$stamp_file" ]; then
+      s_epoch=$(stamp_field epoch)
+      case "$s_epoch" in ''|*[!0-9]*) s_epoch=0 ;; esac
+      if [ $(( $(date +%s) - s_epoch )) -gt "$STAMP_MAX_AGE" ]; then
+        rm -f "$stamp_file"
+        say "stamp: not used (code state $short: its stamp is older than 7 days or unreadable; deleted)"
+      else
+        stamp_hit=$stamp_file
+        say "stamp: code state $short passed the full stage $(stamp_field date): build, docs area and guard only"
+      fi
+    else
+      say "stamp: none for code state $short"
+    fi
+  else
+    say "stamp: not used ($stamp_why)"
+  fi
+fi
 took() { times="$times, $1 $(( $(date +%s) - $2 )) s"; }
 
 gate() { # gate <label> <expected verdict substring> <command...>
@@ -120,7 +187,7 @@ fi
 #     It only compiles and writes build/app/{apk,guest,...}, files no test reads, so it runs
 #     beside the fixture tests (round 164, ROADMAP item 120); its verdict is read after them.
 apk_run=0
-if [ "$MODE" = full ]; then
+if [ "$MODE" = full ] && [ -z "$stamp_hit" ]; then
   APP_SDK=${ANDROID_SDK:-$HOME/Tools/android-sdk}
   if [ -x "$APP_SDK/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android34-clang++" ] &&
      [ -x "$APP_SDK/build-tools/35.0.0/aapt2" ] && [ -f "$APP_SDK/platforms/android-34/android.jar" ]; then
@@ -141,7 +208,7 @@ fi
 #     the unique $BUILD/golden-check.XXXXXX. It only reads $BUILD/guest/guest, pica-replay,
 #     romtool, import, build/golden and build/reference, which the fixture areas never write
 #     (they write under build/fixtures; the guest rebuild check builds on a copy there).
-if [ "$MODE" = full ]; then
+if [ "$MODE" = full ] && [ -z "$stamp_hit" ]; then
   rom_t0=$(date +%s)
   rom_out=$(mktemp)
   trap 'rm -f "$log" "${apk_out:-}" "${apk_out:-}.rc" "$rom_out" "$rom_out.rc"' EXIT
@@ -157,12 +224,14 @@ if [ "$MODE" = fast ]; then
   fi
   # shellcheck disable=SC2086
   gate "fixture tests, areas: $areas" "ROMTOOL TESTS: PASS" sh tests/run.sh $areas
+elif [ -n "$stamp_hit" ]; then
+  gate "fixture tests, area docs (full stage reused)" "ROMTOOL TESTS: PASS" sh tests/run.sh docs
 else
   gate "fixture tests (no ROM needed)" "ROMTOOL TESTS: PASS" sh tests/run.sh
 fi
 gate "repository guard" "GUARD: ok" sh tools/guard-repo.sh
 
-if [ "$MODE" = full ]; then
+if [ "$MODE" = full ] && [ -z "$stamp_hit" ]; then
   # 2b. The APK build's verdict (started before the fixture tests).
   if [ "$apk_run" -eq 1 ]; then
     while [ ! -e "$apk_out.rc" ]; do sleep 0.2; done
@@ -188,10 +257,52 @@ if [ "$MODE" = full ]; then
   gate_eval "ROM stage (tests/rom/run.sh)" "ROM STAGE: " "$(cat "$rom_out.rc")" "$(cat "$rom_out")"
 fi
 
-say "time  $MODE stage: $(( $(date +%s) - t_stage )) s (${times#, })"
+time_line="time  $MODE stage: $(( $(date +%s) - t_stage )) s (${stamp_hit:+reused; }${times#, })"
+say "$time_line"
 if [ "$fail" -ne 0 ]; then
+  # A failed run neither writes nor deletes a stamp: the same code state passed before, so a red
+  # gate now is a flaky test or a changed toolchain, a finding of its own.
+  if [ -n "$stamp_file" ] && [ -f "$stamp_file" ]; then
+    say "stamp: kept: code state $short passed the full stage $(stamp_field date); this run failed (a finding, not a stamp matter)"
+  fi
   say "PREFLIGHT: FAIL"
   exit 1
+fi
+if [ -n "$stamp_hit" ]; then
+  say "ok:   full stage reused: code state $short, passed $(stamp_field date)"
+  s_skipped=$(stamp_field skipped)
+  [ -z "$s_skipped" ] || skipped="; $s_skipped$skipped"
+  if [ -n "$skipped" ]; then
+    say "PREFLIGHT: PASS (reused; skipped: ${skipped#; } — not checked, not green)"
+  else
+    say "PREFLIGHT: PASS (reused)"
+  fi
+  exit 0
+fi
+# Write the stamp: a full run of every gate passed with no skip beyond STAMP_ALLOW, and the code
+# state is still the one computed at the start (nothing changed the tree while the gates ran).
+if [ "$MODE" = full ] && [ -n "$stamp_key" ]; then
+  beyond=""
+  rest=$skipped
+  while [ -n "$rest" ]; do
+    rest=${rest#; }
+    name=${rest%%; *}
+    if [ "$name" = "$rest" ]; then rest=""; else rest="; ${rest#*; }"; fi
+    case "; $STAMP_ALLOW; " in *"; $name; "*) ;; *) beyond="$beyond; $name" ;; esac
+  done
+  was=$stamp_key
+  if [ -n "$beyond" ]; then
+    say "stamp: not written (skipped beyond \"$STAMP_ALLOW\": ${beyond#; })"
+  elif ! stamp_state || [ "$stamp_key" != "$was" ]; then
+    say "stamp: not written (the tree changed while the gates ran${stamp_why:+: $stamp_why})"
+  elif mkdir -p "$stamp_dir" && s_tmp=$(mktemp "$stamp_dir/.tmp.XXXXXX") &&
+       printf 'epoch=%s\ndate=%s\nskipped=%s\ntime=%s\n' "$(date +%s)" "$(date -u '+%Y-%m-%d %H:%M UTC')" \
+         "${skipped#; }" "$time_line" >"$s_tmp" && mv -f "$s_tmp" "$stamp_file"; then
+    say "stamp: written for code state $short"
+  else
+    rm -f "${s_tmp:-}"
+    say "stamp: not written (could not write $stamp_dir)"
+  fi
 fi
 if [ "$MODE" = fast ]; then
   # The fast stage covers only its areas, and never the APK or the ROM stage.
