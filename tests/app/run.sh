@@ -317,8 +317,8 @@ fi
 TA=$FIX/app-run; rm -rf "$TA"; mkdir -p "$TA"
 nta=0; bta=""
 # Round 164: the cases that measure time (the display's pictures, the on-time and late counts, the
-# refresh periods, the queue run) run one after the other with nothing else of this area beside
-# them; the rest run in parallel, 2 a core, they mostly wait (each case has its own directory under $TA). Run in parallel,
+# refresh periods, the queue run) run with nothing else of this area beside
+# them (round 291: four at a time, the three display-picture cases alone); the rest run in parallel, 2 a core, they mostly wait (each case has its own directory under $TA). Run in parallel,
 # measure-display failed 1 run in 6 (item 120).
 TA_SERIAL="measure-pictures measure-display measure-ontime measure-late measure-refresh measure-partial late-unmeasured present-queue present-queue-run measure-gpu-done measure-gpu-margin measure-gpu-margin-1x measure-compositor measure-compositor-gpu measure-compositor-display measure-phase measure-phase-off"
 TA_ALL="normal lever exit session-fails session-fault spawn-fails spawn-fault boundary-fails quiet quiet-stubborn slow restart activity-end pause pause-quiet pause-stop pause-early takeover takeover-paused no-surfaceless gles-lacking window-config-pick window-config-run window-config-rgba window-config-none window-config-first stop-in-startup timer-fails present-newest present-cap present-all skip-rules present-changed present-changed-behind pause-changed wake-audio wake-ring wake-held wake-nice wake-held-screen wake-held-late wake-nice-values place-nice place-cores place-both place-order place-mask skip-low skip-high skip-1 skip-2 skip-3 measure-pictures measure-display present-queue present-queue-run measure-gpu-done measure-gpu-margin measure-gpu-margin-1x late-cause measure-compositor measure-compositor-gpu measure-compositor-display measure-compositor-off queue-phase measure-phase measure-phase-off egl-ext-order refused-extra resume-unpaused present-queue-early present-queue-late present-queue-no-timing present-queue-interval0 measure-ontime measure-late measure-refresh late-unmeasured measure-partial ship-layout defaults native-layout native-twice native-first-small native-small native-off panel-layout touch-placed-panel touch-scaled touch-lift touch-placed end-text guest-stop end-log-text stop-frame language left-out pica-stop-frame end-log-refused end-log-file save-repair save-symlink shader-repair shader-symlink record record-prune record-scripted mark focus-lost counter counter-measure counter-scripted counter-restart counter-forced measure-present state-save state-load state-refused state-renderer state-start state-start-bad state-load-busy state-load-input state-stale-chord state-load-exit3 state-load-bad-renderer state-load-after-stop state-load-after-end-none gyro gyro-none gyro-options gyro-bounds gyro-stop-busy gyro-race packaged shared-save imported import-stop"
@@ -330,8 +330,23 @@ printf '%s\n' $TA_PAR | xargs -P "${APP_JOBS:-$(($(nproc) * 2))}" -I{} sh tests/
 # this gate (another worktree's build, a device run); a case that fails twice is a failure. The retry
 # is named in the output, so a case that needs it often shows.
 TA_RETRIED=""
-for c in $TA_SERIAL; do
+# Round 291: the three cases that measure the display's own pictures and the on-time count stay
+# alone; the other timing cases run TA_GROUP (default 4) at a time, and one that fails in the group
+# runs again alone, as before.
+TA_ALONE="measure-pictures measure-display measure-ontime"
+TA_GROUPED=""
+for c in $TA_SERIAL; do case " $TA_ALONE " in *" $c "*) ;; *) TA_GROUPED="$TA_GROUPED $c" ;; esac; done
+for c in $TA_ALONE; do
   sh tests/app/run-case.sh "$c" "$TA"
+  if [ "$(cat "$TA/$c.rc")" != 0 ] || [ "$(tail -n 1 "$TA/$c.txt")" != "PASS $c" ]; then
+    cp "$TA/$c.txt" "$TA/$c.first.txt"
+    TA_RETRIED="$TA_RETRIED $c"
+    sh tests/app/run-case.sh "$c" "$TA"
+  fi
+done
+# shellcheck disable=SC2086
+printf '%s\n' $TA_GROUPED | xargs -P "${TA_GROUP:-4}" -I{} sh tests/app/run-case.sh {} "$TA"
+for c in $TA_GROUPED; do
   if [ "$(cat "$TA/$c.rc")" != 0 ] || [ "$(tail -n 1 "$TA/$c.txt")" != "PASS $c" ]; then
     cp "$TA/$c.txt" "$TA/$c.first.txt"
     TA_RETRIED="$TA_RETRIED $c"
