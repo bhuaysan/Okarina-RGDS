@@ -95,12 +95,31 @@ int main() {
         "an option without its value");
   check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--frames", "-1"}, &o, err,
               sizeof err) == 2 &&
-            strcmp(err, "okarina-linux: --frames -1 is not a number from 0") == 0,
+            strcmp(err, "okarina-linux: --frames -1 is not a number from 0 to 999999999") == 0,
         "a negative frame count refused");
   check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--lever", "8x"}, &o, err,
               sizeof err) == 2 &&
-            strcmp(err, "okarina-linux: --lever 8x is not a number from -1") == 0,
+            strcmp(err, "okarina-linux: --lever 8x is not a number from -1 to 999999999") == 0,
         "a lever that is no number refused");
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--profile", "3"}, &o, err,
+              sizeof err) == 2 &&
+            strcmp(err, "okarina-linux: --profile 3 is not a number from 0 to 2") == 0,
+        "a profile beyond 2 refused");
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--measure", "-5"}, &o, err,
+              sizeof err) == 2 &&
+            strcmp(err, "okarina-linux: --measure -5 is not a number from 0 to 999999999") == 0,
+        "a negative window refused");
+  // A measured scene (docs/perf.md p5-scene1's extras): its script, the profile, the window.
+  check(parse({"--files", "/f", "--image", "c.elf", "--romfs", "r.bin:0:9", "--input",
+               "p5-scene1.input", "--frames", "3100", "--profile", "1", "--warmup", "13",
+               "--measure", "38"}, &o, err, sizeof err) == 0,
+        "a measured scene's options parse");
+  a = cli::start(o, source, sizeof source);
+  check(strcmp(a.input, "p5-scene1.input") == 0 && a.frames == 3100 && a.profile == 1 &&
+            a.warmup_s == 13 && a.measure_s == 38 && a.interval == 1,
+        "the scene's script, profile and window passed on");
+  check(strstr(cli::usage(), "--measure S") != nullptr && strstr(cli::usage(), "--input NAME") != nullptr,
+        "the usage names the measurement options");
   check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--fullscreen", "1"}, &o, err,
               sizeof err) == 2 &&
             strcmp(err, "okarina-linux: unknown option --fullscreen") == 0,

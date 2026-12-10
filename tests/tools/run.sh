@@ -741,6 +741,15 @@ else
   echo "FAIL: the device-measure check:"; sed 's/^/      /' "$FIX/device-measure.txt" | tail -n 12; fail=1
 fi
 
+# --- item 147 slice 2c (D63): tools/linux-measure.sh without a device -----------------------------
+# (tests/tools/linux-measure-check.sh): its refusals by name and a scene's steps as --dry-run prints them.
+if sh tests/tools/linux-measure-check.sh "$FIX/linux-measure" >"$FIX/linux-measure.txt" 2>&1 &&
+   tail -n 1 "$FIX/linux-measure.txt" | grep -q '^LINUX MEASURE CHECK: PASS [0-9]* cases$'; then
+  echo "ok:   tools/linux-measure.sh without a device: $(tail -n 1 "$FIX/linux-measure.txt" | sed 's/.*PASS //'): the refusals by name, a scene's ten steps over SSH in order (--dry-run)"
+else
+  echo "FAIL: the linux-measure check:"; sed 's/^/      /' "$FIX/linux-measure.txt" | tail -n 12; fail=1
+fi
+
 # --- round 160 (ROADMAP item 116): tools/device-profile.sh and .py without a device -------------
 # (tests/tools/device-profile-check.py): code.elf's symbols from an ELF32, the summary's buckets,
 # shares, top list and counters per VBlank on synthetic samples, every missing input an ERROR line,

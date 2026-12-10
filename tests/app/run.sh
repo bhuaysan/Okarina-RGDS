@@ -199,11 +199,24 @@ fi
 set +e
 timeout -s KILL 60 "$BUILD/app/t_linux_kms" >"$FIX/t_linux_kms.txt" 2>&1; tlk=$?
 timeout -s KILL 60 "$BUILD/app/t_linux_cli" >"$FIX/t_linux_cli.txt" 2>&1; tlc=$?
+timeout -s KILL 60 "$BUILD/app/t_linux_clock" >"$FIX/t_linux_clock.txt" 2>&1; tlx=$?
+mkdir -p "$FIX/linux-core"
+timeout -s KILL 60 "$BUILD/app/t_linux_core" "$FIX/linux-core" "$BUILD/app/fake_guest" >"$FIX/t_linux_core.txt" 2>&1; tlr=$?
 set -e
 if [ "$tlk" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_kms.txt")" = "PASS linux_kms" ]; then
   echo "ok:   okarina-linux's panels: top DSI-2 and bottom DSI-1 (or the connectors named, card0- names too), each in its preferred mode on a CRTC of its own (the one driving it now first); a missing, unconnected or doubly named connector, no mode and no free CRTC refused by name; the mode set on a panel's first present, a page flip after, the last flip waited for and its buffer given back (two held), both panels' flips interleaved, a flip that never completes, a refused mode set (DRM master), flip and framebuffer named, the release clean (t_linux_kms)"
 else
   echo "FAIL: t_linux_kms (exit $tlk):"; sed 's/^/      /' "$FIX/t_linux_kms.txt" | tail -n 12; fail=1
+fi
+if [ "$tlx" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_clock.txt")" = "PASS linux_clock" ]; then
+  echo "ok:   okarina-linux's display clock on a fake DRM device: a flip's event time is its picture's present time (a mode set's not known, a refused flip never shown), the mode's frame and blanking the timing, a flip held to the refresh the core chose (100 ms at most, named), missed vblanks counted late and 2+, a refresh early early, a load pause apart (ontime.h), event times not CLOCK_MONOTONIC refused by name (t_linux_clock)"
+else
+  echo "FAIL: t_linux_clock (exit $tlx):"; sed 's/^/      /' "$FIX/t_linux_clock.txt" | tail -n 12; fail=1
+fi
+if [ "$tlr" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_core.txt")" = "PASS linux_core" ]; then
+  echo "ok:   the core on okarina-linux's platform over a fake DRM device at 60 Hz: its MEASURE pictures on the display lines from the flips' event times, every present time known, on the grid, the queued pictures at their refresh and none earlier, on time; GPU completion and compositor times named missing (t_linux_core)"
+else
+  echo "FAIL: t_linux_core (exit $tlr):"; sed 's/^/      /' "$FIX/t_linux_core.txt" | grep -v '^      log: ' | tail -n 12; fail=1
 fi
 if [ "$tlc" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_cli.txt")" = "PASS linux_cli" ]; then
   echo "ok:   okarina-linux's command line: the defaults (card0, DSI-2 top, DSI-1 bottom, the ship layout), every option, each refusal by name; the core's Start a player's run without sound or gyro, an absolute RomFS as the packaged one with its file as the source, a name as a file in --files (t_linux_cli)"

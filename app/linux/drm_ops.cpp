@@ -11,6 +11,7 @@
 #include <poll.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <xf86drm.h>
 #include <xf86drmMode.h>
@@ -79,7 +80,11 @@ int page_flip(void* ctx, uint32_t crtc_id, uint32_t fb, void* data) {
   Device* d = static_cast<Device*>(ctx);
   return drmModePageFlip(d->fd, crtc_id, fb, DRM_MODE_PAGE_FLIP_EVENT, data) == 0 ? 0 : -errno;
 }
-void on_flip(int, unsigned, unsigned, unsigned, void* data) { Screens::flipped(data); }
+// The page-flip handler of drmEventContext version 2: the flip's vblank sequence and time
+// (`docs/reference/drmHandleEvent.3 - libdrm.html`), the panel by its data.
+void on_flip(int, unsigned sequence, unsigned tv_sec, unsigned tv_usec, void* data) {
+  Screens::flipped(data, tv_sec, tv_usec, sequence);
+}
 int wait_event(void* ctx, int timeout_ms) {
   Device* d = static_cast<Device*>(ctx);
   pollfd p = {d->fd, POLLIN, 0};
@@ -92,6 +97,23 @@ int wait_event(void* ctx, int timeout_ms) {
   ev.version = 2;
   ev.page_flip_handler = on_flip;
   return drmHandleEvent(d->fd, &ev) == 0 ? 1 : -EIO;
+}
+// DRM_CAP_TIMESTAMP_MONOTONIC (`docs/reference/drm-uapi (excerpts) - kernel.org.txt`).
+int timestamp_monotonic(void* ctx) {
+  Device* d = static_cast<Device*>(ctx);
+  uint64_t v = 0;
+  if (drmGetCap(d->fd, DRM_CAP_TIMESTAMP_MONOTONIC, &v) != 0) return -errno;
+  return v == 1 ? 1 : 0;
+}
+int64_t now(void*) {
+  timespec t = {};
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return int64_t(t.tv_sec) * 1000000000 + t.tv_nsec;
+}
+void sleep_until(void*, int64_t ns) {
+  const timespec t = {time_t(ns / 1000000000), long(ns % 1000000000)};
+  while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, nullptr) == EINTR) {
+  }
 }
 
 }  // namespace
@@ -125,8 +147,9 @@ Device* device_open(const char* path, char* err, size_t err_size) {
     o.modes = c->count_modes < kMaxModes ? c->count_modes : kMaxModes;
     for (int m = 0; m < o.modes; ++m) {
       d->modes[d->nconn][m] = c->modes[m];
-      o.mode[m] = Mode{c->modes[m].hdisplay, c->modes[m].vdisplay, c->modes[m].vrefresh,
-                       (c->modes[m].type & DRM_MODE_TYPE_PREFERRED) != 0};
+      const drmModeModeInfo& mi = c->modes[m];
+      o.mode[m] = Mode{mi.hdisplay, mi.vdisplay, mi.vrefresh,
+                       (mi.type & DRM_MODE_TYPE_PREFERRED) != 0, mi.clock, mi.htotal, mi.vtotal};
     }
     o.current_crtc = -1;
     for (int e = 0; e < c->count_encoders; ++e) {
@@ -168,8 +191,9 @@ const uint32_t* crtcs(const Device* d, int* n) {
 }
 void* gbm(Device* d) { return d->gbm; }
 Ops ops(Device* d) {
-  return Ops{d, surface_create, surface_destroy, lock_front, release, framebuffer,
-             set_crtc, page_flip, wait_event};
+  return Ops{d,          surface_create, surface_destroy,     lock_front, release,
+             framebuffer, set_crtc,       page_flip,           wait_event, timestamp_monotonic,
+             now,         sleep_until};
 }
 
 }  // namespace kms

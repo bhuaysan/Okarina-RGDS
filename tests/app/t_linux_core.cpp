@@ -1,0 +1,221 @@
+// The app's core (app/jni/app.cpp) on okarina-linux's platform (app/linux/platform_linux.cpp,
+// kms.cpp) over a fake DRM device whose panels refresh at 60 Hz on the real CLOCK_MONOTONIC and
+// whose page flips complete at the first vblank after their submit, with that vblank's time in
+// the event; EGL, GLES and the replay are tests/app/fake_platform.cpp's, sound, input and the gyro
+// the stand-ins of app/linux/standins.cpp, the guest tests/app/fake_guest.cpp ("paced": a frame
+// every refresh, a new picture every second one, the skip rule 4) - t_app's present-queue-run on
+// Android's fake display, here on the panels' flips. A measured run (profile 1): the core's
+// MEASURE and WINDOW lines come from the flip events - every new picture's present time known
+// (none never shown, at most the mode set's one lost per screen), on the refresh grid, the queued
+// ones at their refresh and none earlier, nine in ten or more two refreshes apart and on time
+// against the guest's VBlanks, the GPU completion and compositor times named as missing.
+// Usage: t_linux_core <scratch dir> <fake guest>; prints "PASS linux_core" last.
+#include <EGL/egl.h>
+#include <android/log.h>
+#include <android/native_window_jni.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <vector>
+
+#include "app_core.h"
+#include "app_log.h"
+#include "fake.h"
+#include "kms.h"
+#include "platform_linux.h"
+
+void app_log(const char* fmt, ...) {
+  char line[4096];
+  va_list a;
+  va_start(a, fmt);
+  vsnprintf(line, sizeof line, fmt, a);
+  va_end(a);
+  __android_log_print(ANDROID_LOG_INFO, "OOT3D", "%s", line);
+}
+
+// EGL_PLATFORM_GBM_KHR's window surface on the fake: the "GBM surface" is a fake native window.
+EGLSurface eglCreatePlatformWindowSurface(EGLDisplay d, EGLConfig c, void* native, const EGLAttrib*) {
+  return eglCreateWindowSurface(d, c, static_cast<ANativeWindow*>(native), nullptr);
+}
+
+namespace platform {
+EGLDisplay egl_display() { return eglGetDisplay(EGL_DEFAULT_DISPLAY); }
+}  // namespace platform
+
+namespace {
+int g_fail = 0;
+void check(bool ok, const char* what) {
+  if (!ok) {
+    printf("FAIL %s\n", what);
+    ++g_fail;
+  }
+}
+
+// --- the device: vblanks end at kBase + k * P on CLOCK_MONOTONIC --------------------------------
+constexpr int64_t P = 16666666, VB = 1428571;  // the mode below: 800 x 525 at 25200 kHz
+int64_t g_base = 0;
+struct Flip {
+  void* data;
+  int64_t at;
+};
+std::vector<Flip> g_pending;  // the render thread's alone (the core's present lock)
+int g_bo = 1;
+
+int64_t mono() {
+  timespec t = {};
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return int64_t(t.tv_sec) * 1000000000 + t.tv_nsec;
+}
+void sleep_to(int64_t ns) {
+  const timespec t = {time_t(ns / 1000000000), long(ns % 1000000000)};
+  while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, nullptr) != 0) {
+  }
+}
+// The end of the first vblank that starts after `t`.
+int64_t vblank_after(int64_t t) {
+  int64_t k = (t + VB - g_base) / P + 1;
+  if (g_base + (k - 1) * P - VB > t) --k;
+  return g_base + k * P;
+}
+void* f_surface_create(void*, uint32_t, uint32_t, uint32_t) {
+  return ANativeWindow_fromSurface(nullptr, nullptr);
+}
+void f_surface_destroy(void*, void* s) { ANativeWindow_release(static_cast<ANativeWindow*>(s)); }
+void* f_lock_front(void*, void*) { return reinterpret_cast<void*>(intptr_t(g_bo++)); }
+void f_release(void*, void*, void*) {}
+int f_framebuffer(void*, void* bo, uint32_t* fb) {
+  *fb = uint32_t(reinterpret_cast<intptr_t>(bo));
+  return 0;
+}
+int f_set_crtc(void*, const kms::Panel&, uint32_t) { return 0; }
+int f_page_flip(void*, uint32_t, uint32_t, void* data) {
+  g_pending.push_back(Flip{data, vblank_after(mono())});
+  return 0;
+}
+int f_wait_event(void*, int) {
+  if (g_pending.empty()) return 0;
+  const Flip f = g_pending.front();
+  g_pending.erase(g_pending.begin());
+  sleep_to(f.at);
+  kms::Screens::flipped(f.data, uint32_t(f.at / 1000000000), uint32_t(f.at % 1000000000 / 1000), 0);
+  return 1;
+}
+int f_monotonic(void*) { return 1; }
+int64_t f_now(void*) { return mono(); }
+void f_sleep_until(void*, int64_t t) { sleep_to(t); }
+const kms::Ops kOps = {nullptr,       f_surface_create, f_surface_destroy, f_lock_front, f_release,
+                       f_framebuffer, f_set_crtc,       f_page_flip,       f_wait_event, f_monotonic,
+                       f_now,         f_sleep_until};
+
+void panels(kms::Panel p[2]) {
+  kms::Connector c[2] = {};
+  for (int k = 0; k < 2; ++k) {
+    c[k].id = 70u + uint32_t(k);
+    snprintf(c[k].name, sizeof c[k].name, "DSI-%d", k + 1);
+    c[k].connected = true;
+    c[k].modes = 1;
+    c[k].mode[0] = kms::Mode{640, 480, 60, true, 25200, 800, 525};
+    c[k].possible_crtcs = 0x3;
+    c[k].current_crtc = k;
+  }
+  const uint32_t crtcs[2] = {51, 52};
+  const char* const names[2] = {"DSI-2", "DSI-1"};
+  char err[256];
+  check(kms::choose(c, 2, crtcs, 2, names, p, err, sizeof err), "the panels chosen");
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc != 3) {
+    printf("usage: t_linux_core <scratch dir> <fake guest>\n");
+    return 2;
+  }
+  char dir[1024], files[1200], libs[1200], link[1300], guest[4096];
+  snprintf(dir, sizeof dir, "%s/linux-core", argv[1]);
+  snprintf(files, sizeof files, "%s/files", dir);
+  snprintf(libs, sizeof libs, "%s/libs", dir);
+  mkdir(dir, 0700), mkdir(files, 0700), mkdir(libs, 0700);
+  snprintf(link, sizeof link, "%s/libguest.so", libs);
+  unlink(link);
+  if (realpath(argv[2], guest) == nullptr || symlink(guest, link) != 0) {
+    printf("FAIL linux_core: cannot link the fake guest\n");
+    return 1;
+  }
+  g_base = mono() + 3000000;
+  kms::Panel p[2];
+  panels(p);
+  linux_platform::open(kOps, p);
+  fake::screen_change_every(2);  // a new picture every second guest frame, as the game draws
+
+  core::Start a = {};
+  a.top_display = 0, a.bottom_display = 1;
+  a.files = files, a.libs = libs;
+  a.frames = 400, a.interval = 1, a.warmup_s = 1, a.measure_s = 3, a.wait_ms = 100;
+  a.profile = 1, a.audio = 0, a.audio_hw = 8;
+  a.image = "paced", a.romfs = "", a.save = "save", a.input = "", a.fault = "";
+  a.quiet_ms = 5000, a.skip = 4, a.place = 0, a.lever = 0, a.native_res = 0, a.state = "";
+  a.gyro = 0, a.gyro_sens = 100, a.apk_romfs = "", a.source_dir = "", a.shared_save = "";
+  a.game_romfs = "", a.language = "";
+  const uint64_t id = core::start(a);
+  check(id != 0, "the run started");
+  const char* end = fake::log_wait("END ", 20000);
+  check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run ended ok");
+  core::stop(id);
+
+  check(fake::log_lines("display clock: Linux KMS page-flip events (DRM_CAP_TIMESTAMP_MONOTONIC 1)") == 1,
+        "the run names its display clock");
+  check(fake::log_lines("present: new pictures queued two refreshes apart on the display's clock") == 1,
+        "the core queues its pictures on the panels' clock");
+  check(fake::log_lines("display clock: the top screen's present times collected") >= 1 &&
+            fake::log_lines("display clock: the bottom screen's present times collected") >= 1,
+        "both screens' present times collected");
+  static const char* const kScreens[] = {"top", "bottom"};
+  for (const char* screen : kScreens) {
+    char prefix[80];
+    snprintf(prefix, sizeof prefix, "MEASURE pictures on the display, %s: ", screen);
+    const char* d = fake::log_wait(prefix, 0);
+    unsigned n = 0, c[5] = {}, same = 9, never = 9, lost = 9, at = 0, later = 9, earlier = 9;
+    unsigned on = 0, late = 0, late2 = 0, early = 0, pauses = 0;
+    double off = 9;
+    check(d != nullptr &&
+              sscanf(d + strlen(prefix),
+                     "%u intervals between new pictures shown; in refreshes: 1: %u, 2: %u, 3: %u, "
+                     "4+: %u; in the same refresh %u, never shown %u, present time lost %u; the "
+                     "largest distance of an interval from whole refreshes %lf ms; queued: at "
+                     "their refresh %u, later %u, earlier %u; against the guest's VBlanks: on time "
+                     "%u, late %u (by 2 or more refreshes %u), early %u, load pauses %u",
+                     &n, &c[1], &c[2], &c[3], &c[4], &same, &never, &lost, &off, &at, &later,
+                     &earlier, &on, &late, &late2, &early, &pauses) == 17,
+          "a MEASURE pictures on the display line per screen");
+    printf("linux_core: %s: %u intervals (2: %u), lost %u, off %.3f ms; queued at %u, later %u, "
+           "earlier %u; on time %u, late %u (2+ %u), early %u, pauses %u\n",
+           screen, n, c[2], lost, off, at, later, earlier, on, late, late2, early, pauses);
+    check(n >= 60, "at least 60 intervals between new pictures in the 3 s window");
+    check(never == 0 && lost <= 1, "every picture's present time known but the mode set's");
+    check(off < 0.01, "the present times on the panel's refresh grid (the events' times)");
+    check(at * 10 >= n * 9 && earlier == 0, "the queued pictures at their refresh, none earlier");
+    check(c[2] * 10 >= n * 9 && on * 10 >= (on + late + early) * 9,
+          "nine in ten pictures two refreshes apart and on time against the guest's VBlanks");
+  }
+  check(fake::log_lines("MEASURE gpu done, top: no completion times") == 1,
+        "the GPU's completion named as missing");
+  const char* comp = fake::log_wait("MEASURE compositor, top: ", 0);
+  check(comp != nullptr &&
+            strstr(comp, "times not supported: rendering complete, latch, first composition "
+                         "start, its GPU finished, last composition start") != nullptr,
+        "the compositor's times named as missing");
+  const char* w = fake::log_wait("WINDOW 1 s: ", 0);
+  check(w != nullptr && strstr(w, "on the display top: on time ") != nullptr,
+        "a WINDOW line with the display's counts");
+  if (g_fail != 0) {
+    printf("FAIL linux_core: %d checks\n", g_fail);
+    return 1;
+  }
+  printf("PASS linux_core\n");
+  return 0;
+}

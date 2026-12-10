@@ -50,6 +50,11 @@ EGLSurface eglCreateWindowSurface(EGLDisplay dpy, EGLConfig config, EGLNativeWin
                                   const EGLint* attrib_list);
 EGLBoolean eglMakeCurrent(EGLDisplay dpy, EGLSurface draw, EGLSurface read, EGLContext ctx);
 EGLBoolean eglGetConfigAttrib(EGLDisplay dpy, EGLConfig config, EGLint attribute, EGLint* value);
+// EGL 1.5's platform window surface: okarina-linux's (app/linux/platform_linux.cpp, on a GBM
+// surface); tests/app/t_linux_core.cpp makes it a window surface of the fake's native window.
+typedef intptr_t EGLAttrib;
+EGLSurface eglCreatePlatformWindowSurface(EGLDisplay dpy, EGLConfig config, void* native_window,
+                                          const EGLAttrib* attrib_list);
 EGLint eglGetError(void);
 EGLBoolean eglQuerySurface(EGLDisplay dpy, EGLSurface surface, EGLint attribute, EGLint* value);
 EGLBoolean eglSwapInterval(EGLDisplay dpy, EGLint interval);

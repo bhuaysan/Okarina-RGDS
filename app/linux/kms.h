@@ -26,7 +26,17 @@ constexpr int kMaxModes = 32, kMaxCrtcs = 8, kMaxConnectors = 16;
 struct Mode {
   uint32_t width, height, vrefresh;
   bool preferred;  // DRM_MODE_TYPE_PREFERRED
+  // struct drm_mode_modeinfo's timing: the pixel clock in kHz, the horizontal and vertical totals
+  // (`docs/reference/drm-uapi (excerpts) - kernel.org.txt`); 0 when not known.
+  uint32_t clock_khz, htotal, vtotal;
 };
+
+// The mode's frame duration and its vertical blanking interval in ns, from its timing: a frame is
+// htotal x vtotal pixel clocks, its blanking the (vtotal - vdisplay) lines below the picture
+// (`docs/reference/drm-kms vertical blanking (excerpts) - kernel.org.txt`, the vblank region).
+// Without a timing the frame is 1 / vrefresh and the blanking 0; 0 when neither is known.
+int64_t frame_ns(const Mode& m);
+int64_t vblank_ns(const Mode& m);
 
 // A connector as the device lists it.
 struct Connector {
@@ -48,6 +58,7 @@ struct Panel {
   uint32_t connector_id;
   int mode;
   uint32_t width, height, vrefresh;
+  int64_t frame_ns, vblank_ns;  // frame_ns(), vblank_ns() of the mode
   int crtc;
   uint32_t crtc_id;
   char name[32];
@@ -78,46 +89,123 @@ struct Ops {
   // Scans out `fb` on the panel: its CRTC, its connector, its mode.
   int (*set_crtc)(void* ctx, const Panel& p, uint32_t fb);
   // Queues `fb` on the CRTC at its next vertical blank; when that flip has completed, an event
-  // carries `data` back (wait_event calls Screens::flipped(data)).
+  // carries `data` back with the vblank's time and sequence (wait_event calls
+  // Screens::flipped(data, tv_sec, tv_usec, sequence)).
   int (*page_flip)(void* ctx, uint32_t crtc_id, uint32_t fb, void* data);
   // Waits up to timeout_ms for the device's events and handles them: 1 handled, 0 none came.
   int (*wait_event)(void* ctx, int timeout_ms);
+  // DRM_CAP_TIMESTAMP_MONOTONIC: 1 the events' times are CLOCK_MONOTONIC, 0 CLOCK_REALTIME, or a
+  // negative errno.
+  int (*timestamp_monotonic)(void* ctx);
+  // CLOCK_MONOTONIC now, in ns; and a sleep until CLOCK_MONOTONIC time t (ns).
+  int64_t (*now)(void* ctx);
+  void (*sleep_until)(void* ctx, int64_t t);
 };
 
 // The two panels' surfaces and presents. Not locked: the platform calls it on the core's present
-// lock only (app_core.h: window_surface, swap, release_window).
+// lock only (app_core.h: window_surface, swap, release_window), and its display clock on the
+// render thread (app_core.h: frame_times_on .. present_at), which holds that lock at a present.
+//
+// The display clock (app_core.h "The display's clock", on Linux; platform_linux.cpp): each swap
+// presented on a panel is a frame, numbered from 1 per surface. Its present time is its flip's
+// event time: the kernel reports a completed flip with "a vblank event (see struct
+// drm_event_vblank)" whose time, with DRM_CAP_TIMESTAMP_MONOTONIC 1, is CLOCK_MONOTONIC (`docs/
+// reference/drm-uapi (excerpts) - kernel.org.txt`), taken at the "physical top of display": "the
+// time when the first video scanline of the video frame after the end of vblank will start
+// scanning out" (`docs/reference/drm-kms vertical blanking (excerpts) - kernel.org.txt`) - the
+// meaning EGL_DISPLAY_PRESENT_TIME_ANDROID has on Android ("started to scan out"). A frame shown by
+// a mode set (a surface's first) has no event: its time is not known. A frame not queued (a
+// refused flip, no buffer) was never shown.
+//
+// The queue (compositor_timing, present_at): KMS has no presentation-time queue, and the target
+// vblank of a legacy flip (DRM_CAP_PAGE_FLIP_TARGET) is optional. So a flip is held: the core
+// chooses a refresh T on the grid of the panel's last flip event and the mode's frame duration,
+// asks for "shown no earlier than" T - period / 2, and the flip is submitted at that time, so it
+// is taken at the vblank that ends at T (a flip "schedules your page-flip for the next vblank",
+// `docs/reference/drm-kms.7 - libdrm.html`). Mid-frame leaves half a period of the grid's error
+// on either side. The deadline the core keeps its queue margin from is the start of that vblank
+// (T less the mode's blanking), and the "composite to present" latency is the blanking.
+// ASSUMPTION: a flip submitted, its rendering complete, before the start of a vblank is shown at
+// the end of that vblank; flips if a run's MEASURE line counts queued pictures "later" while the
+// GPU's work is done well within the queue margin (the driver latches later, or waits longer).
+// ASSUMPTION: the panel refreshes every frame_ns() of its mode, to well under a tenth of a period
+// over the few periods since its last flip event; flips if the WINDOW lines' refresh period
+// differs from the mode's frame duration by more than 0.04 ms.
 class Screens {
  public:
   // A flip not completed within this is a display that has gone: the present fails by name.
   // ASSUMPTION: a queued flip completes at the panel's next vertical blank (about 17 ms at
   // 60 Hz); flips if a working panel's flip is reported late by more than this.
   static constexpr int kFlipTimeoutMs = 1000;
+  // The longest a flip is held for its refresh. The core queues a picture at most a few refreshes
+  // ahead (app.cpp picture_refresh: the cadence's spacing, at most one picture waits);
+  // ASSUMPTION: no queued refresh lies more than 100 ms (6 refreshes at 60 Hz) ahead; flips if a
+  // run logs "held ... cut to 100 ms".
+  static constexpr int64_t kMaxHoldNs = 100000000;
+  // A frame's present time not known yet (its flip queued) and never shown: app_core.h's
+  // kStampPending and kStampInvalid.
+  static constexpr int64_t kPending = -2, kNotShown = -1;
+  static constexpr int kHistory = 64;  // frames whose time is kept per panel
 
   void open(const Ops& ops, const Panel panels[2]);
   // Panel i's GBM surface in `format` (the EGL config's EGL_NATIVE_VISUAL_ID); null, logged,
-  // when none can be made. Made once until release(i).
+  // when none can be made. Made once until release(i). A new surface's frames count from 1.
   void* surface(int i, uint32_t format);
   // Shows the buffer just swapped on panel i's surface; false, logged by name, when it cannot.
   bool present(int i);
   // Panel i's surface is gone (its EGL surface was destroyed): the flip in flight is waited for,
   // every buffer released, the surface destroyed; the next surface sets the mode again.
   void release(int i);
-  // The event of a flip queued with `data`.
-  static void flipped(void* data);
+  // The event of a flip queued with `data`: the vblank's time and sequence.
+  static void flipped(void* data, uint32_t tv_sec, uint32_t tv_usec, uint32_t sequence);
+
+  // --- The display clock --------------------------------------------------------------------
+  // Whether the device's event times are CLOCK_MONOTONIC (Ops::timestamp_monotonic): 1 yes,
+  // 0 no (CLOCK_REALTIME), a negative errno when it cannot be asked.
+  int monotonic() const { return ops_.timestamp_monotonic(ops_.ctx); }
+  // The number of the next frame presented on panel i.
+  uint64_t next_frame(int i) const { return state_[i].next_id; }
+  // Frame `id`'s present time on panel i: a CLOCK_MONOTONIC time, kPending or kNotShown. False
+  // when it is not known: past kHistory frames, not presented yet, shown by a mode set, or its
+  // event's time refused (not after the panel's previous one).
+  bool shown_time(int i, uint64_t id, int64_t* t) const;
+  // Panel i's timing for the next picture, app_core.h compositor_timing's v[3]: the next start of
+  // a vblank (the deadline), the frame duration (the interval), the blanking (the latency). v[0]
+  // is 0 when no flip event has given the panel's grid yet; present_at is then refused. False
+  // when the mode has no frame duration.
+  bool timing(int i, int64_t v[3]);
+  // The next present on panel i is held until `t` (CLOCK_MONOTONIC ns) before its flip is
+  // submitted, at most kMaxHoldNs. False (nothing held) when the last timing() had no grid.
+  bool present_at(int i, int64_t t);
 
   // For the tests: how many buffers panel i holds (scanned out, queued), and its mode sets.
   int held(int i) const;
   int mode_sets(int i) const { return state_[i].mode_sets; }
 
  private:
+  // A frame's present time as kept: a time, kPending, kNotShown or kUnknown.
+  static constexpr int64_t kUnknown = -4;
+  struct Frame {
+    uint64_t id;
+    int64_t t;
+  };
   struct State {
     Screens* owner = nullptr;
+    int index = 0;
     void* surface = nullptr;
     void* shown = nullptr;    // the buffer scanned out
     void* queued = nullptr;   // the buffer of the flip in flight
     bool mode_set = false;    // the CRTC scans out this surface's buffers
     int mode_sets = 0;
+    uint64_t next_id = 1;     // the next frame's number
+    uint64_t queued_id = 0;   // the frame of the flip in flight
+    Frame frames[kHistory] = {};  // frame k at k % kHistory
+    int64_t grid = 0;         // the time of the panel's last flip event (0: none on this surface)
+    bool grid_given = false;  // the last timing() gave a deadline on the grid
+    int64_t due = 0;          // present_at's time for the next present (0: none)
+    bool refused_logged = false, cut_logged = false;
   };
+  void record(State& st, uint64_t id, int64_t t);
   bool wait_flip(int i);
   Ops ops_ = {};
   Panel panel_[2] = {};
