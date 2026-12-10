@@ -564,38 +564,25 @@ int late_cause(int64_t target, int64_t latency, int64_t period, const int64_t t[
 namespace {
 
 struct DisplayClock {
-  // The extension's tokens (the page's New Tokens).
-  static constexpr EGLint kTimestamps = 0x3430, kCompositeDeadline = 0x3431,
-                          kCompositeInterval = 0x3432, kCompositeToPresent = 0x3433,
-                          kDisplayPresentTime = 0x343A, kRenderingComplete = 0x3435,
-                          kLatch = 0x3436, kFirstCompositionStart = 0x3437,
-                          kLastCompositionStart = 0x3438, kCompositionGpuFinished = 0x3439;
+  // The times a picture has (platform::Stamp, app_core.h), named as the extension names them.
+  static constexpr platform::Stamp kDisplayPresentTime = platform::kDisplayPresentTime,
+                                   kRenderingComplete = platform::kRenderingComplete;
   static constexpr int64_t kUnsupported = -3;  // late_cause's "not supported"
   // ROADMAP item 109: the compositor's times read per picture (compose()), in late_cause's order
   // with the last composition start after it.
-  static constexpr EGLint kComposeNames[6] = {kRenderingComplete,  kLatch,
-                                              kFirstCompositionStart, kCompositionGpuFinished,
-                                              kDisplayPresentTime, kLastCompositionStart};
+  static constexpr platform::Stamp kComposeNames[6] = {
+      platform::kRenderingComplete, platform::kLatch, platform::kFirstCompositionStart,
+      platform::kCompositionGpuFinished, platform::kDisplayPresentTime,
+      platform::kLastCompositionStart};
   static constexpr int kCauseBins = 500;  // late_cause's delays: 0.1 ms steps up to 50 ms
-  static constexpr int64_t kPending = -2, kInvalid = -1;
+  static constexpr int64_t kPending = platform::kStampPending, kInvalid = platform::kStampInvalid;
   static constexpr int64_t kRefresh = 16666667;  // the RG DS's displays: 60 Hz (docs/device-rgds.md)
   static constexpr int kRing = 32;  // pictures of a screen whose present time is not known yet
   // The GPU's completion after the swap (Screen::done_hist): 0.1 ms steps up to 100 ms, the last
   // step holding everything beyond.
   static constexpr int kDoneBins = 1000;
   static constexpr int64_t kDoneBin = 100000;
-  using NextId = EGLBoolean (*)(EGLDisplay, EGLSurface, uint64_t*);
-  using FrameTimes = EGLBoolean (*)(EGLDisplay, EGLSurface, uint64_t, EGLint, const EGLint*,
-                                    int64_t*);
-  using Supported = EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint);
-  using Compositor = EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint, const EGLint*, int64_t*);
-  using PresentationTime = EGLBoolean (*)(EGLDisplay, EGLSurface, int64_t);
-  NextId next_id = nullptr;
-  FrameTimes frame_times = nullptr;
-  Supported supported = nullptr;
-  Compositor compositor = nullptr;
-  PresentationTime presentation_time = nullptr;
-  bool usable = false;  // the extension and its entry points
+  bool usable = false;  // the platform's per-picture times (platform::display_times)
   // Round 130: new pictures are queued (picture_refresh) when the compositor's timing and
   // EGL_ANDROID_presentation_time are there and the swap interval is 1. The time given to
   // eglPresentationTimeANDROID is half a period before the refresh chosen: Android "uses
@@ -694,21 +681,9 @@ struct DisplayClock {
   } screen[2];
 
   void open(const char* egl_ext) {
-    usable = egl_ext != nullptr && strstr(egl_ext, "EGL_ANDROID_get_frame_timestamps") != nullptr;
-    if (usable) {
-      next_id = reinterpret_cast<NextId>(eglGetProcAddress("eglGetNextFrameIdANDROID"));
-      frame_times = reinterpret_cast<FrameTimes>(eglGetProcAddress("eglGetFrameTimestampsANDROID"));
-      supported = reinterpret_cast<Supported>(
-          eglGetProcAddress("eglGetFrameTimestampSupportedANDROID"));
-      compositor = reinterpret_cast<Compositor>(eglGetProcAddress("eglGetCompositorTimingANDROID"));
-      usable = next_id != nullptr && frame_times != nullptr && supported != nullptr;
-    }
-    LOG("display clock: EGL_ANDROID_get_frame_timestamps %s", usable ? "yes" : "no");
-    const bool pt = egl_ext != nullptr && strstr(egl_ext, "EGL_ANDROID_presentation_time") != nullptr;
-    if (pt)
-      presentation_time =
-          reinterpret_cast<PresentationTime>(eglGetProcAddress("eglPresentationTimeANDROID"));
-    queue = usable && compositor != nullptr && presentation_time != nullptr && g_opt.interval == 1;
+    const platform::DisplayTimes times = platform::display_times(egl_ext);
+    usable = times.frames;
+    queue = usable && times.compositor && times.presentation && g_opt.interval == 1;
     LOG("present: new pictures %s",
         !queue ? "shown as soon as they are ready (no EGL_ANDROID_presentation_time, compositor "
                  "timing or swap interval 1)"
@@ -722,13 +697,12 @@ struct DisplayClock {
     Screen& c = screen[i];
     c.given = 0;
     if (!queue || !c.timing) return 0;
-    const EGLint names[3] = {kCompositeDeadline, kCompositeInterval, kCompositeToPresent};
     int64_t v[3] = {};
-    if (compositor(display, s, 3, names, v) != EGL_TRUE) return 0;
+    if (!platform::compositor_timing(display, s, v)) return 0;
     c.latency = v[2];  // round 153
     const int64_t t = picture_refresh(c.target, int64_t(now_ns()), v[0], v[2], v[1],
                                       picture_spacing(unsigned(g_opt.lever)), queue_margin(g_opt.native));
-    if (t == 0 || presentation_time(display, s, t - v[1] / 2) != EGL_TRUE) return 0;
+    if (t == 0 || !platform::present_at(display, s, t - v[1] / 2)) return 0;
     c.target = t, c.given = t - v[1] / 2;
     return t;
   }
@@ -742,18 +716,19 @@ struct DisplayClock {
     c.recents = 0;                   // round 148
     c.qp.forget(), c.phase_on = false;  // ROADMAP item 111 (a)
     if (!usable) return;
-    c.on = eglSurfaceAttrib(display, s, kTimestamps, EGL_TRUE) == EGL_TRUE &&
-           supported(display, s, kDisplayPresentTime) == EGL_TRUE;
+    c.on = platform::frame_times_on(display, s) &&
+           platform::frame_time_supported(display, s, kDisplayPresentTime);
     LOG("display clock: the %s screen's present times %s", i == 0 ? "top" : "bottom",
         c.on ? "collected" : "not available");
-    c.done_on = c.on && g_opt.profile != 0 && supported(display, s, kRenderingComplete) == EGL_TRUE;
+    c.done_on = c.on && g_opt.profile != 0 &&
+                platform::frame_time_supported(display, s, kRenderingComplete);
     if (g_opt.profile != 0)
       LOG("display clock: the %s screen's GPU completion times %s", i == 0 ? "top" : "bottom",
           c.done_on ? "collected" : "not available");
     c.comp_on = c.on && g_opt.profile != 0;
     c.phase_on = c.on && g_opt.profile != 0;  // ROADMAP item 111 (a)
     for (int k = 0; k < 6; ++k)
-      c.comp_sup[k] = c.comp_on && supported(display, s, kComposeNames[k]) == EGL_TRUE;
+      c.comp_sup[k] = c.comp_on && platform::frame_time_supported(display, s, kComposeNames[k]);
     if (c.comp_on)
       LOG("display clock: the %s screen's compositor times: rendering complete %s, latch %s, "
           "first composition start %s, its GPU finished %s, last composition start %s",
@@ -763,12 +738,10 @@ struct DisplayClock {
           c.comp_sup[3] ? "supported" : "not supported",
           c.comp_sup[5] ? "supported" : "not supported");
     if (!queue) return;
-    // eglGetCompositorTimingSupportedANDROID has no entry in our list; a name the surface does
-    // not support makes the query fail ("If any error is generated the function will return
-    // EGL_FALSE"), which leaves this screen's pictures unqueued.
-    const EGLint names[3] = {kCompositeDeadline, kCompositeInterval, kCompositeToPresent};
+    // A surface without the compositor's timing (platform::compositor_timing false) leaves this
+    // screen's pictures unqueued.
     int64_t v[3] = {};
-    c.timing = compositor(display, s, 3, names, v) == EGL_TRUE && v[1] > 0;
+    c.timing = platform::compositor_timing(display, s, v) && v[1] > 0;
     c.latency = c.timing ? v[2] : 0;  // round 153
     LOG("display clock: the %s screen's compositor timing %s: interval %.3f ms, composite to "
         "present %.3f ms", i == 0 ? "top" : "bottom", c.timing ? "used" : "not available",
@@ -799,7 +772,7 @@ struct DisplayClock {
     Screen& c = screen[i];
     if (!c.on) return;
     uint64_t id = 0;
-    if (next_id(display, s, &id) != EGL_TRUE) return;
+    if (!platform::next_frame(display, s, &id)) return;
     if (c.count == kRing) {  // the oldest never resolved
       c.head = (c.head + 1) % kRing, --c.count, ++c.lost;
       c.last = 0;
@@ -814,7 +787,7 @@ struct DisplayClock {
   void queued(int i, EGLDisplay display, EGLSurface s) {
     Screen& c = screen[i];
     uint64_t id = 0;
-    if (!c.on || next_id(display, s, &id) != EGL_TRUE) return;
+    if (!c.on || !platform::next_frame(display, s, &id)) return;
     c.recent[0] = c.recent[1], c.recent[1] = id;
     if (c.recents < 2) ++c.recents;
   }
@@ -832,10 +805,10 @@ struct DisplayClock {
   bool backed_up(int i, EGLDisplay display, EGLSurface s) {
     const Screen& c = screen[i];
     if (!c.on || c.recents < 2) return false;
-    const EGLint name = kDisplayPresentTime;
+    const platform::Stamp name = kDisplayPresentTime;
     int64_t newer = 0, older = 0;
-    return frame_times(display, s, c.recent[1], 1, &name, &newer) == EGL_TRUE && newer == kPending &&
-           frame_times(display, s, c.recent[0], 1, &name, &older) == EGL_TRUE && older == kPending;
+    return platform::frame_times(display, s, c.recent[1], 1, &name, &newer) && newer == kPending &&
+           platform::frame_times(display, s, c.recent[0], 1, &name, &older) && older == kPending;
   }
   // Resolves screen i's pictures whose present time is known, oldest first (under g_present_mu,
   // the surface current or not: the page calls the query thread safe).
@@ -843,9 +816,9 @@ struct DisplayClock {
     Screen& c = screen[i];
     while (c.on && c.count > 0) {
       const Picture& p = c.ring[c.head];
-      const EGLint name = kDisplayPresentTime;
+      const platform::Stamp name = kDisplayPresentTime;
       int64_t t = 0;
-      if (frame_times(display, s, p.id, 1, &name, &t) != EGL_TRUE) {
+      if (!platform::frame_times(display, s, p.id, 1, &name, &t)) {
         ++c.lost, c.last = 0;
         c.qp.broken();  // ROADMAP item 111 (a)
       } else if (t == kPending) {
@@ -889,9 +862,9 @@ struct DisplayClock {
   // ROADMAP item 109: picture p's GPU completion, once its present time is known (poll()).
   void done(Screen& c, EGLDisplay display, EGLSurface s, const Picture& p) {
     if (!c.done_on) return;
-    const EGLint name = kRenderingComplete;
+    const platform::Stamp name = kRenderingComplete;
     int64_t t = 0;
-    if (frame_times(display, s, p.id, 1, &name, &t) != EGL_TRUE || t < 0) {
+    if (!platform::frame_times(display, s, p.id, 1, &name, &t) || t < 0) {
       ++c.done_unknown;
       return;
     }
@@ -910,13 +883,13 @@ struct DisplayClock {
   // a picture shown later than queued sorted by late_cause.
   void compose(Screen& c, EGLDisplay display, EGLSurface s, const Picture& p) {
     if (!c.comp_on) return;
-    EGLint names[6];
+    platform::Stamp names[6];
     int at[6], n = 0;
     for (int k = 0; k < 6; ++k)
       if (c.comp_sup[k]) at[k] = n, names[n++] = kComposeNames[k];
       else at[k] = -1;
     int64_t got[6] = {};
-    if (n > 0 && frame_times(display, s, p.id, n, names, got) != EGL_TRUE) {
+    if (n > 0 && !platform::frame_times(display, s, p.id, n, names, got)) {
       ++c.comp_failed;
       return;
     }
@@ -3347,6 +3320,76 @@ EGLSurface window_surface(int i, EGLDisplay display, EGLConfig config) {
 void release_window(int i) {
   if (g_window[i] != nullptr) ANativeWindow_release(g_window[i]);
   g_window[i] = nullptr;
+}
+}  // namespace platform
+
+// app_core.h's display clock on Android: EGL_ANDROID_get_frame_timestamps and
+// EGL_ANDROID_presentation_time (`docs/reference/EGL_ANDROID_get_frame_timestamps - Khronos.txt`;
+// the tokens are the page's New Tokens), their entry points from eglGetProcAddress. Each call
+// returns true where the extension's returns EGL_TRUE.
+namespace {
+using NextId = EGLBoolean (*)(EGLDisplay, EGLSurface, uint64_t*);
+using FrameTimes = EGLBoolean (*)(EGLDisplay, EGLSurface, uint64_t, EGLint, const EGLint*,
+                                  int64_t*);
+using Supported = EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint);
+using Compositor = EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint, const EGLint*, int64_t*);
+using PresentationTime = EGLBoolean (*)(EGLDisplay, EGLSurface, int64_t);
+// The render thread's, set by display_times() at each run's start.
+NextId g_next_id = nullptr;
+FrameTimes g_frame_times = nullptr;
+Supported g_supported = nullptr;
+Compositor g_compositor = nullptr;
+PresentationTime g_presentation_time = nullptr;
+constexpr EGLint kTimestamps = 0x3430, kCompositeDeadline = 0x3431, kCompositeInterval = 0x3432,
+                 kCompositeToPresent = 0x3433;
+// platform::Stamp's tokens, in its order.
+constexpr EGLint kStampToken[platform::kStamps] = {0x3435, 0x3436, 0x3437, 0x3439, 0x343A, 0x3438};
+}  // namespace
+
+namespace platform {
+DisplayTimes display_times(const char* egl_ext) {
+  g_next_id = nullptr, g_frame_times = nullptr, g_supported = nullptr;
+  g_compositor = nullptr, g_presentation_time = nullptr;
+  bool usable =
+      egl_ext != nullptr && strstr(egl_ext, "EGL_ANDROID_get_frame_timestamps") != nullptr;
+  if (usable) {
+    g_next_id = reinterpret_cast<NextId>(eglGetProcAddress("eglGetNextFrameIdANDROID"));
+    g_frame_times = reinterpret_cast<FrameTimes>(eglGetProcAddress("eglGetFrameTimestampsANDROID"));
+    g_supported = reinterpret_cast<Supported>(
+        eglGetProcAddress("eglGetFrameTimestampSupportedANDROID"));
+    g_compositor = reinterpret_cast<Compositor>(eglGetProcAddress("eglGetCompositorTimingANDROID"));
+    usable = g_next_id != nullptr && g_frame_times != nullptr && g_supported != nullptr;
+  }
+  LOG("display clock: EGL_ANDROID_get_frame_timestamps %s", usable ? "yes" : "no");
+  const bool pt = egl_ext != nullptr && strstr(egl_ext, "EGL_ANDROID_presentation_time") != nullptr;
+  if (pt)
+    g_presentation_time =
+        reinterpret_cast<PresentationTime>(eglGetProcAddress("eglPresentationTimeANDROID"));
+  return DisplayTimes{usable, g_compositor != nullptr, g_presentation_time != nullptr};
+}
+bool frame_times_on(EGLDisplay display, EGLSurface s) {
+  return eglSurfaceAttrib(display, s, kTimestamps, EGL_TRUE) == EGL_TRUE;
+}
+bool frame_time_supported(EGLDisplay display, EGLSurface s, Stamp name) {
+  return g_supported(display, s, kStampToken[name]) == EGL_TRUE;
+}
+bool next_frame(EGLDisplay display, EGLSurface s, uint64_t* id) {
+  return g_next_id(display, s, id) == EGL_TRUE;
+}
+bool frame_times(EGLDisplay display, EGLSurface s, uint64_t id, int n, const Stamp* names,
+                 int64_t* times) {
+  EGLint tokens[kStamps];
+  for (int k = 0; k < n; ++k) tokens[k] = kStampToken[names[k]];
+  return g_frame_times(display, s, id, n, tokens, times) == EGL_TRUE;
+}
+// eglGetCompositorTimingSupportedANDROID is not asked; a name the surface does not support makes
+// the query fail ("If any error is generated the function will return EGL_FALSE").
+bool compositor_timing(EGLDisplay display, EGLSurface s, int64_t v[3]) {
+  const EGLint names[3] = {kCompositeDeadline, kCompositeInterval, kCompositeToPresent};
+  return g_compositor(display, s, 3, names, v) == EGL_TRUE;
+}
+bool present_at(EGLDisplay display, EGLSurface s, int64_t t) {
+  return g_presentation_time(display, s, t) == EGL_TRUE;
 }
 }  // namespace platform
 
