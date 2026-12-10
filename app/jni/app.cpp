@@ -34,13 +34,10 @@
 // --ei audiohw sets the ring's high-water mark, 1-32 frames of 4.9 ms, default 8). An AUDIO line
 // every 10 s and the END line give the frames read, their rate (204.55 a second is real time),
 // the underruns, the stream's own xruns and the guest's audio timeouts and drops.
-#include <android/log.h>
-#include <android/native_window_jni.h>
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES3/gl32.h>
 #include <fcntl.h>
-#include <jni.h>
 #include <math.h>
 #include <pthread.h>
 #include <sched.h>
@@ -85,8 +82,8 @@
 #include "profile.h"
 #include "replay.h"
 #include "targets.h"
-
-#define LOG(...) __android_log_print(ANDROID_LOG_INFO, "OOT3D", __VA_ARGS__)
+#include "app_log.h"
+#include "app_core.h"
 
 extern char** environ;
 
@@ -136,7 +133,6 @@ struct Options {
   motion::Config gyro;  // ROADMAP item 128: --ei gyro, gyrosens, gyroinvert (motion_options)
 };
 
-ANativeWindow* g_window[2];  // under g_present_mu once the render thread runs
 Options g_opt;
 pthread_t g_thread;
 // Round 107: leaving the screen and coming back (Main.java: pause() when the activity is paused or
@@ -387,8 +383,8 @@ struct Screen {
 bool make_surfaces() {
   bool ok = true;
   for (int i = 0; i < 2; ++i) {
-    if (g_surface[i] != EGL_NO_SURFACE || g_window[i] == nullptr) continue;
-    g_surface[i] = eglCreateWindowSurface(g_display, g_config, g_window[i], nullptr);
+    if (g_surface[i] != EGL_NO_SURFACE || !platform::has_window(i)) continue;
+    g_surface[i] = platform::window_surface(i, g_display, g_config);
     if (g_surface[i] == EGL_NO_SURFACE) {
       LOG("FAIL EGL: no window surface for the %s screen: error 0x%x", i == 0 ? "top" : "bottom",
           eglGetError());
@@ -405,8 +401,7 @@ void drop_surfaces() {
   for (int i = 0; i < 2; ++i) {
     if (g_surface[i] != EGL_NO_SURFACE) eglDestroySurface(g_display, g_surface[i]);
     g_surface[i] = EGL_NO_SURFACE;
-    if (g_window[i] != nullptr) ANativeWindow_release(g_window[i]);
-    g_window[i] = nullptr;
+    platform::release_window(i);
   }
 }
 
@@ -566,38 +561,25 @@ int late_cause(int64_t target, int64_t latency, int64_t period, const int64_t t[
 namespace {
 
 struct DisplayClock {
-  // The extension's tokens (the page's New Tokens).
-  static constexpr EGLint kTimestamps = 0x3430, kCompositeDeadline = 0x3431,
-                          kCompositeInterval = 0x3432, kCompositeToPresent = 0x3433,
-                          kDisplayPresentTime = 0x343A, kRenderingComplete = 0x3435,
-                          kLatch = 0x3436, kFirstCompositionStart = 0x3437,
-                          kLastCompositionStart = 0x3438, kCompositionGpuFinished = 0x3439;
+  // The times a picture has (platform::Stamp, app_core.h), named as the extension names them.
+  static constexpr platform::Stamp kDisplayPresentTime = platform::kDisplayPresentTime,
+                                   kRenderingComplete = platform::kRenderingComplete;
   static constexpr int64_t kUnsupported = -3;  // late_cause's "not supported"
   // ROADMAP item 109: the compositor's times read per picture (compose()), in late_cause's order
   // with the last composition start after it.
-  static constexpr EGLint kComposeNames[6] = {kRenderingComplete,  kLatch,
-                                              kFirstCompositionStart, kCompositionGpuFinished,
-                                              kDisplayPresentTime, kLastCompositionStart};
+  static constexpr platform::Stamp kComposeNames[6] = {
+      platform::kRenderingComplete, platform::kLatch, platform::kFirstCompositionStart,
+      platform::kCompositionGpuFinished, platform::kDisplayPresentTime,
+      platform::kLastCompositionStart};
   static constexpr int kCauseBins = 500;  // late_cause's delays: 0.1 ms steps up to 50 ms
-  static constexpr int64_t kPending = -2, kInvalid = -1;
+  static constexpr int64_t kPending = platform::kStampPending, kInvalid = platform::kStampInvalid;
   static constexpr int64_t kRefresh = 16666667;  // the RG DS's displays: 60 Hz (docs/device-rgds.md)
   static constexpr int kRing = 32;  // pictures of a screen whose present time is not known yet
   // The GPU's completion after the swap (Screen::done_hist): 0.1 ms steps up to 100 ms, the last
   // step holding everything beyond.
   static constexpr int kDoneBins = 1000;
   static constexpr int64_t kDoneBin = 100000;
-  using NextId = EGLBoolean (*)(EGLDisplay, EGLSurface, uint64_t*);
-  using FrameTimes = EGLBoolean (*)(EGLDisplay, EGLSurface, uint64_t, EGLint, const EGLint*,
-                                    int64_t*);
-  using Supported = EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint);
-  using Compositor = EGLBoolean (*)(EGLDisplay, EGLSurface, EGLint, const EGLint*, int64_t*);
-  using PresentationTime = EGLBoolean (*)(EGLDisplay, EGLSurface, int64_t);
-  NextId next_id = nullptr;
-  FrameTimes frame_times = nullptr;
-  Supported supported = nullptr;
-  Compositor compositor = nullptr;
-  PresentationTime presentation_time = nullptr;
-  bool usable = false;  // the extension and its entry points
+  bool usable = false;  // the platform's per-picture times (platform::display_times)
   // Round 130: new pictures are queued (picture_refresh) when the compositor's timing and
   // EGL_ANDROID_presentation_time are there and the swap interval is 1. The time given to
   // eglPresentationTimeANDROID is half a period before the refresh chosen: Android "uses
@@ -696,21 +678,9 @@ struct DisplayClock {
   } screen[2];
 
   void open(const char* egl_ext) {
-    usable = egl_ext != nullptr && strstr(egl_ext, "EGL_ANDROID_get_frame_timestamps") != nullptr;
-    if (usable) {
-      next_id = reinterpret_cast<NextId>(eglGetProcAddress("eglGetNextFrameIdANDROID"));
-      frame_times = reinterpret_cast<FrameTimes>(eglGetProcAddress("eglGetFrameTimestampsANDROID"));
-      supported = reinterpret_cast<Supported>(
-          eglGetProcAddress("eglGetFrameTimestampSupportedANDROID"));
-      compositor = reinterpret_cast<Compositor>(eglGetProcAddress("eglGetCompositorTimingANDROID"));
-      usable = next_id != nullptr && frame_times != nullptr && supported != nullptr;
-    }
-    LOG("display clock: EGL_ANDROID_get_frame_timestamps %s", usable ? "yes" : "no");
-    const bool pt = egl_ext != nullptr && strstr(egl_ext, "EGL_ANDROID_presentation_time") != nullptr;
-    if (pt)
-      presentation_time =
-          reinterpret_cast<PresentationTime>(eglGetProcAddress("eglPresentationTimeANDROID"));
-    queue = usable && compositor != nullptr && presentation_time != nullptr && g_opt.interval == 1;
+    const platform::DisplayTimes times = platform::display_times(egl_ext);
+    usable = times.frames;
+    queue = usable && times.compositor && times.presentation && g_opt.interval == 1;
     LOG("present: new pictures %s",
         !queue ? "shown as soon as they are ready (no EGL_ANDROID_presentation_time, compositor "
                  "timing or swap interval 1)"
@@ -724,13 +694,12 @@ struct DisplayClock {
     Screen& c = screen[i];
     c.given = 0;
     if (!queue || !c.timing) return 0;
-    const EGLint names[3] = {kCompositeDeadline, kCompositeInterval, kCompositeToPresent};
     int64_t v[3] = {};
-    if (compositor(display, s, 3, names, v) != EGL_TRUE) return 0;
+    if (!platform::compositor_timing(display, s, v)) return 0;
     c.latency = v[2];  // round 153
     const int64_t t = picture_refresh(c.target, int64_t(now_ns()), v[0], v[2], v[1],
                                       picture_spacing(unsigned(g_opt.lever)), queue_margin(g_opt.native));
-    if (t == 0 || presentation_time(display, s, t - v[1] / 2) != EGL_TRUE) return 0;
+    if (t == 0 || !platform::present_at(display, s, t - v[1] / 2)) return 0;
     c.target = t, c.given = t - v[1] / 2;
     return t;
   }
@@ -744,18 +713,19 @@ struct DisplayClock {
     c.recents = 0;                   // round 148
     c.qp.forget(), c.phase_on = false;  // ROADMAP item 111 (a)
     if (!usable) return;
-    c.on = eglSurfaceAttrib(display, s, kTimestamps, EGL_TRUE) == EGL_TRUE &&
-           supported(display, s, kDisplayPresentTime) == EGL_TRUE;
+    c.on = platform::frame_times_on(display, s) &&
+           platform::frame_time_supported(display, s, kDisplayPresentTime);
     LOG("display clock: the %s screen's present times %s", i == 0 ? "top" : "bottom",
         c.on ? "collected" : "not available");
-    c.done_on = c.on && g_opt.profile != 0 && supported(display, s, kRenderingComplete) == EGL_TRUE;
+    c.done_on = c.on && g_opt.profile != 0 &&
+                platform::frame_time_supported(display, s, kRenderingComplete);
     if (g_opt.profile != 0)
       LOG("display clock: the %s screen's GPU completion times %s", i == 0 ? "top" : "bottom",
           c.done_on ? "collected" : "not available");
     c.comp_on = c.on && g_opt.profile != 0;
     c.phase_on = c.on && g_opt.profile != 0;  // ROADMAP item 111 (a)
     for (int k = 0; k < 6; ++k)
-      c.comp_sup[k] = c.comp_on && supported(display, s, kComposeNames[k]) == EGL_TRUE;
+      c.comp_sup[k] = c.comp_on && platform::frame_time_supported(display, s, kComposeNames[k]);
     if (c.comp_on)
       LOG("display clock: the %s screen's compositor times: rendering complete %s, latch %s, "
           "first composition start %s, its GPU finished %s, last composition start %s",
@@ -765,12 +735,10 @@ struct DisplayClock {
           c.comp_sup[3] ? "supported" : "not supported",
           c.comp_sup[5] ? "supported" : "not supported");
     if (!queue) return;
-    // eglGetCompositorTimingSupportedANDROID has no entry in our list; a name the surface does
-    // not support makes the query fail ("If any error is generated the function will return
-    // EGL_FALSE"), which leaves this screen's pictures unqueued.
-    const EGLint names[3] = {kCompositeDeadline, kCompositeInterval, kCompositeToPresent};
+    // A surface without the compositor's timing (platform::compositor_timing false) leaves this
+    // screen's pictures unqueued.
     int64_t v[3] = {};
-    c.timing = compositor(display, s, 3, names, v) == EGL_TRUE && v[1] > 0;
+    c.timing = platform::compositor_timing(display, s, v) && v[1] > 0;
     c.latency = c.timing ? v[2] : 0;  // round 153
     LOG("display clock: the %s screen's compositor timing %s: interval %.3f ms, composite to "
         "present %.3f ms", i == 0 ? "top" : "bottom", c.timing ? "used" : "not available",
@@ -801,7 +769,7 @@ struct DisplayClock {
     Screen& c = screen[i];
     if (!c.on) return;
     uint64_t id = 0;
-    if (next_id(display, s, &id) != EGL_TRUE) return;
+    if (!platform::next_frame(display, s, &id)) return;
     if (c.count == kRing) {  // the oldest never resolved
       c.head = (c.head + 1) % kRing, --c.count, ++c.lost;
       c.last = 0;
@@ -816,7 +784,7 @@ struct DisplayClock {
   void queued(int i, EGLDisplay display, EGLSurface s) {
     Screen& c = screen[i];
     uint64_t id = 0;
-    if (!c.on || next_id(display, s, &id) != EGL_TRUE) return;
+    if (!c.on || !platform::next_frame(display, s, &id)) return;
     c.recent[0] = c.recent[1], c.recent[1] = id;
     if (c.recents < 2) ++c.recents;
   }
@@ -834,10 +802,10 @@ struct DisplayClock {
   bool backed_up(int i, EGLDisplay display, EGLSurface s) {
     const Screen& c = screen[i];
     if (!c.on || c.recents < 2) return false;
-    const EGLint name = kDisplayPresentTime;
+    const platform::Stamp name = kDisplayPresentTime;
     int64_t newer = 0, older = 0;
-    return frame_times(display, s, c.recent[1], 1, &name, &newer) == EGL_TRUE && newer == kPending &&
-           frame_times(display, s, c.recent[0], 1, &name, &older) == EGL_TRUE && older == kPending;
+    return platform::frame_times(display, s, c.recent[1], 1, &name, &newer) && newer == kPending &&
+           platform::frame_times(display, s, c.recent[0], 1, &name, &older) && older == kPending;
   }
   // Resolves screen i's pictures whose present time is known, oldest first (under g_present_mu,
   // the surface current or not: the page calls the query thread safe).
@@ -845,9 +813,9 @@ struct DisplayClock {
     Screen& c = screen[i];
     while (c.on && c.count > 0) {
       const Picture& p = c.ring[c.head];
-      const EGLint name = kDisplayPresentTime;
+      const platform::Stamp name = kDisplayPresentTime;
       int64_t t = 0;
-      if (frame_times(display, s, p.id, 1, &name, &t) != EGL_TRUE) {
+      if (!platform::frame_times(display, s, p.id, 1, &name, &t)) {
         ++c.lost, c.last = 0;
         c.qp.broken();  // ROADMAP item 111 (a)
       } else if (t == kPending) {
@@ -891,9 +859,9 @@ struct DisplayClock {
   // ROADMAP item 109: picture p's GPU completion, once its present time is known (poll()).
   void done(Screen& c, EGLDisplay display, EGLSurface s, const Picture& p) {
     if (!c.done_on) return;
-    const EGLint name = kRenderingComplete;
+    const platform::Stamp name = kRenderingComplete;
     int64_t t = 0;
-    if (frame_times(display, s, p.id, 1, &name, &t) != EGL_TRUE || t < 0) {
+    if (!platform::frame_times(display, s, p.id, 1, &name, &t) || t < 0) {
       ++c.done_unknown;
       return;
     }
@@ -912,13 +880,13 @@ struct DisplayClock {
   // a picture shown later than queued sorted by late_cause.
   void compose(Screen& c, EGLDisplay display, EGLSurface s, const Picture& p) {
     if (!c.comp_on) return;
-    EGLint names[6];
+    platform::Stamp names[6];
     int at[6], n = 0;
     for (int k = 0; k < 6; ++k)
       if (c.comp_sup[k]) at[k] = n, names[n++] = kComposeNames[k];
       else at[k] = -1;
     int64_t got[6] = {};
-    if (n > 0 && frame_times(display, s, p.id, n, names, got) != EGL_TRUE) {
+    if (n > 0 && !platform::frame_times(display, s, p.id, n, names, got)) {
       ++c.comp_failed;
       return;
     }
@@ -3320,38 +3288,24 @@ void release_run(const char* why) {
 
 }  // namespace
 
-// Starts a run on the two surfaces and returns its number (0: none started). Round 107 (review
-// 197 N4): a new activity can be made before the last one's onDestroy (BACK during a run and an
-// immediate am start; am start --activity-clear-task) - the last one is then on its way out, so
-// its run is ended here ("ended: a newer activity started a run") and released, and the new run
-// starts; that activity's own stop() later finds its number out of date and does nothing.
-extern "C" JNIEXPORT jlong JNICALL Java_dev_okarina_app_Main_start(
-    JNIEnv* env, jclass, jobject top, jobject bottom, jint top_display, jint bottom_display,
-    jstring files, jstring libs, jint frames,
-    jint interval, jint warmup_s, jint measure_s, jint wait_ms, jint depthcheck, jint profile,
-    jint audio, jint audio_hw,
-    jstring image,
-    jstring romfs,
-    jstring save,
-    jstring input,
-    jstring fault,
-    jint quiet_ms, jint skip, jint counter_on, jint place, jint lever, jint native_res,
-    jstring state, jint gyro, jint gyro_sens, jint gyro_invert, jstring apk_romfs,
-    jstring source_dir, jstring shared_save, jstring game_romfs, jstring language, jint stop_frame,
-    jint pica_stop_frame) {
-  if (g_run_id != 0) {
-    LOG("start: run %llu is still held by an activity that has not ended: it is ended first",
-        (unsigned long long)g_run_id);
-    release_run("a newer activity started a run");
-    LOG("stopped: run %llu, its guest, its sink, the boundary file, EGL and the windows are "
-        "released", (unsigned long long)g_run_id);
-    g_run_id = 0;
-  }
-  g_window[0] = ANativeWindow_fromSurface(env, top);
-  g_window[1] = ANativeWindow_fromSurface(env, bottom);
+// --- The core's entry points (app_core.h), on the platform's UI thread ----------------------
+namespace core {
+
+void end_older_run() {
+  if (g_run_id == 0) return;
+  LOG("start: run %llu is still held by an activity that has not ended: it is ended first",
+      (unsigned long long)g_run_id);
+  release_run("a newer activity started a run");
+  LOG("stopped: run %llu, its guest, its sink, the boundary file, EGL and the windows are "
+      "released", (unsigned long long)g_run_id);
+  g_run_id = 0;
+}
+
+uint64_t start(const Start& a) {
   // A string longer than its buffer is refused, not cut (a cut name could name another file).
-  const jstring from[] = {files, libs, image, romfs, save, input, fault, state, apk_romfs,
-                          source_dir, shared_save, game_romfs, language};
+  const char* const from[] = {a.files, a.libs, a.image, a.romfs, a.save, a.input, a.fault,
+                              a.state, a.apk_romfs, a.source_dir, a.shared_save, a.game_romfs,
+                              a.language};
   char* const to[] = {g_opt.files, g_opt.libs, g_opt.image, g_opt.romfs, g_opt.save, g_opt.input,
                       g_opt.fault, g_opt.state, g_opt.apk_romfs, g_opt.source, g_opt.shared_save,
                       g_opt.game_romfs, g_opt.language};
@@ -3361,36 +3315,34 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_okarina_app_Main_start(
                          sizeof g_opt.source, sizeof g_opt.shared_save, sizeof g_opt.game_romfs,
                          sizeof g_opt.language};
   for (int i = 0; i < 13; ++i) {
-    const char* s = env->GetStringUTFChars(from[i], nullptr);
-    if (size_t(snprintf(to[i], size[i], "%s", s)) >= size[i]) {
-      LOG("FAIL an extra or a directory name is longer than %zu bytes: %s", size[i] - 1, s);
-      env->ReleaseStringUTFChars(from[i], s);
-      for (ANativeWindow*& w : g_window) ANativeWindow_release(w), w = nullptr;
+    if (size_t(snprintf(to[i], size[i], "%s", from[i])) >= size[i]) {
+      LOG("FAIL an extra or a directory name is longer than %zu bytes: %s", size[i] - 1, from[i]);
+      std::lock_guard<std::mutex> l(g_present_mu);
+      for (int w = 0; w < 2; ++w) platform::release_window(w);
       return 0;
     }
-    env->ReleaseStringUTFChars(from[i], s);
   }
-  g_opt.frames = frames, g_opt.interval = interval, g_opt.warmup_s = warmup_s;
-  g_opt.measure_s = measure_s, g_opt.wait_ms = wait_ms, g_opt.depthcheck = depthcheck;
-  g_opt.profile = profile;
-  g_opt.audio = audio, g_opt.audio_hw = audio_hw;
-  g_opt.quiet_ms = quiet_ms;
-  g_opt.skip = skip;
-  g_opt.stop_frame = stop_frame;
-  g_opt.pica_stop_frame = pica_stop_frame;
-  g_opt.place =place & (kPlaceNice | kPlaceCores);  // round 155: Place bits, others ignored
-  g_opt.lever = resolve_lever(lever, g_opt.image[0] == '\0' && g_opt.game_romfs[0] == '\0');
-  g_opt.native = resolve_native(native_res);
-  g_opt.gyro = motion_options(gyro, gyro_sens, gyro_invert);
-  g_opt.display[0] = top_display, g_opt.display[1] = bottom_display;
+  g_opt.frames = a.frames, g_opt.interval = a.interval, g_opt.warmup_s = a.warmup_s;
+  g_opt.measure_s = a.measure_s, g_opt.wait_ms = a.wait_ms, g_opt.depthcheck = a.depthcheck;
+  g_opt.profile = a.profile;
+  g_opt.audio = a.audio, g_opt.audio_hw = a.audio_hw;
+  g_opt.quiet_ms = a.quiet_ms;
+  g_opt.skip = a.skip;
+  g_opt.stop_frame = a.stop_frame;
+  g_opt.pica_stop_frame = a.pica_stop_frame;
+  g_opt.place = a.place & (kPlaceNice | kPlaceCores);  // round 155: Place bits, others ignored
+  g_opt.lever = resolve_lever(a.lever, g_opt.image[0] == '\0' && g_opt.game_romfs[0] == '\0');
+  g_opt.native = resolve_native(a.native_res);
+  g_opt.gyro = motion_options(a.gyro, a.gyro_sens, a.gyro_invert);
+  g_opt.display[0] = a.top_display, g_opt.display[1] = a.bottom_display;
   // Round 150: R3's counter, hidden at the start, and never shown in a measurement run - unless
   // --ei counter 1 asks for it (the device run's fix brief: item 110's cost row is measured with
   // it on), which shows it from the start, in any run, and lets R3 toggle it there.
-  g_counter.store(counter_on == 1);
+  g_counter.store(a.counter_on == 1);
   g_counter_drawn.store(-1);
-  g_counter_allowed.store(counter_on == 1 ||
-                          (measure_s <= 0 && profile == 0 && g_opt.input[0] == '\0'));
-  if (counter_on == 1) LOG("counter: shown from the start (--ei counter 1)");
+  g_counter_allowed.store(a.counter_on == 1 ||
+                          (a.measure_s <= 0 && a.profile == 0 && g_opt.input[0] == '\0'));
+  if (a.counter_on == 1) LOG("counter: shown from the start (--ei counter 1)");
   g_quit.store(false);
   g_quit_why.store("the activity ended");
   g_end_text[0] = '\0';
@@ -3412,13 +3364,10 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_okarina_app_Main_start(
   // ROADMAP item 128: the gyroscope's thread, for the run's whole life (release_run stops it).
   if (g_thread_live) motion_start(g_opt.gyro);
   LOG("run %llu started", (unsigned long long)g_run_id);
-  return jlong(g_run_id);
+  return g_run_id;
 }
 
-// Whether run `id` is going on (Main.java: a new intent while it is is ignored).
-// Round 150 (ROADMAP item 110): Input.java's R3, on the UI thread: shows or hides the counter of
-// new pictures a second; in a measurement run it stays hidden.
-extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Input_counter(JNIEnv*, jclass) {
+void counter() {
   if (!g_counter_allowed.load()) {
     LOG("counter: not in a measurement run (--ei measure, --ei profile or --es input)");
     return;
@@ -3429,11 +3378,8 @@ extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Input_counter(JNIEnv*, jc
   else LOG("counter: hidden; it showed %d new pictures a second last", g_counter_drawn.load());
 }
 
-// Item 131: the newest line about a savestate (g_note) once, for Main.java to show a few seconds;
-// null when there is none since the last call, or for a run that is not the current one.
-extern "C" JNIEXPORT jstring JNICALL Java_dev_okarina_app_Main_note(JNIEnv* env, jclass,
-                                                                       jlong id) {
-  if (uint64_t(id) != g_run_id) return nullptr;
+const char* note(uint64_t id) {
+  if (id != g_run_id) return nullptr;
   static char line[sizeof g_note];  // the UI thread's only (tests/app/fake/jni.h keeps the pointer)
   {
     std::lock_guard<std::mutex> l(g_note_mu);
@@ -3441,31 +3387,22 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_okarina_app_Main_note(JNIEnv* env,
     g_note_shown = g_note_seq;
     snprintf(line, sizeof line, "%s", g_note);
   }
-  return env->NewStringUTF(line);
+  return line;
 }
 
-extern "C" JNIEXPORT jboolean JNICALL Java_dev_okarina_app_Main_running(JNIEnv*, jclass,
-                                                                          jlong id) {
-  return uint64_t(id) == g_run_id && g_running.load() && !g_ended.load() ? 1 : 0;
-}
+bool running(uint64_t id) { return id == g_run_id && g_running.load() && !g_ended.load(); }
 
-// Round 118: how run `id` ended, a line for the player (g_end_text); null while it goes on, or
-// for a run that is not the current one.
-extern "C" JNIEXPORT jstring JNICALL Java_dev_okarina_app_Main_ended(JNIEnv* env, jclass,
-                                                                        jlong id) {
-  if (uint64_t(id) != g_run_id) return nullptr;
+const char* ended(uint64_t id) {
+  if (id != g_run_id) return nullptr;
+  static char line[sizeof g_end_text];  // the UI thread's only, as note()'s
   std::lock_guard<std::mutex> l(g_note_mu);
   if (g_running.load() && !g_ended.load()) return nullptr;
-  return env->NewStringUTF(g_end_text);
+  snprintf(line, sizeof line, "%s", g_end_text);
+  return line;
 }
 
-// Round 107: the activity has left the screen (paused, or a surface destroyed: Main.java, on the
-// UI thread, before surfaceDestroyed returns). The window surfaces are destroyed and the windows
-// released under g_present_mu - the render thread presents only while it holds it, and is current
-// on them only then - and the run pauses at the top of its frame loop (park()). Returns once no
-// thread touches either surface: at most the length of one present (two swaps).
-extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Main_pause(JNIEnv*, jclass, jlong id) {
-  if (uint64_t(id) != g_run_id) return;
+void pause(uint64_t id) {
+  if (id != g_run_id) return;
   std::lock_guard<std::mutex> l(g_present_mu);
   if (g_paused) return;
   g_paused = true;
@@ -3474,18 +3411,12 @@ extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Main_pause(JNIEnv*, jclas
   LOG("pause: run %llu, the surfaces are released", (unsigned long long)g_run_id);
 }
 
-// Round 107: the activity is back with both surfaces: new windows and window surfaces for them,
-// and the run goes on (park()). Surfaces that cannot be made are logged; the run then fails its
-// presents by name.
-extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Main_resume(JNIEnv* env, jclass,
-                                                                      jlong id, jobject top,
-                                                                      jobject bottom) {
-  if (uint64_t(id) != g_run_id) return;
+void resume(uint64_t id, void (*attach)(void* ctx), void* ctx) {
+  if (id != g_run_id) return;
   {
     std::lock_guard<std::mutex> l(g_present_mu);
     if (!g_paused) return;
-    g_window[0] = ANativeWindow_fromSurface(env, top);
-    g_window[1] = ANativeWindow_fromSurface(env, bottom);
+    attach(ctx);
     // Before the render thread has its EGL display it makes the surfaces itself (run()).
     const bool egl = g_display != EGL_NO_DISPLAY && g_context != EGL_NO_CONTEXT;
     const bool made = egl && make_surfaces();
@@ -3497,12 +3428,8 @@ extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Main_resume(JNIEnv* env, 
   g_resume_cv.notify_all();
 }
 
-// The activity ends (round 105, Main.java's onDestroy, on the UI thread): run `id`, if it is still
-// the current one, ends ("ended: the activity ended"; finish() ends the guest and the sink) and
-// what it left is released (release_run()). Round 107: an older run's number does nothing - a
-// newer activity's start() has already ended and released it.
-extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Main_stop(JNIEnv*, jclass, jlong id) {
-  if (uint64_t(id) != g_run_id) {
+void stop(uint64_t id) {
+  if (id != g_run_id) {
     LOG("stop: run %llu was already ended and released (the current run is %llu)",
         (unsigned long long)id, (unsigned long long)g_run_id);
     return;
@@ -3511,3 +3438,5 @@ extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Main_stop(JNIEnv*, jclass
   g_run_id = 0;
   LOG("stopped: the run, its guest, its sink, the boundary file, EGL and the windows are released");
 }
+
+}  // namespace core

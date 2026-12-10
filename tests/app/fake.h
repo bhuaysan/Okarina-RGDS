@@ -5,6 +5,7 @@
 #pragma once
 
 #include <aaudio/AAudio.h>
+#include <stddef.h>
 #include <stdint.h>
 
 namespace fake {
@@ -164,6 +165,11 @@ int queue_leads_below(int64_t ns);
 // ROADMAP item 111 (a): how many times app.cpp asked the frame timestamps (eglGetFrameTimestamps
 // or its supported query) for a name other than the display present time (0x343A).
 int timestamp_names_asked();
+// Falsify round 286: the calls of EGL_ANDROID_get_frame_timestamps' and
+// EGL_ANDROID_presentation_time's entry points and of eglSurfaceAttrib, in order, one line each
+// (fake_platform.cpp, g_ext_calls): how many so far, and line k copied into out.
+int egl_ext_calls();
+bool egl_ext_call(int k, char* out, size_t n);
 // eglChooseConfig returns the configs `first` to `n` - 1 (n 1-3, default 3; first default 0) of
 // 10/10/10/2, 8/8/8/8, 8/8/8/0 (R/G/B/A) in that order; window_config() is the index of the one
 // the last window surface was made with (-1: none yet).

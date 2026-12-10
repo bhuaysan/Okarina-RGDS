@@ -29,12 +29,20 @@ if sh tests/app/check-back.sh 2>&1 | tee "$FIX/app-back.txt" | grep -qx 'BACK CH
 else
   echo "FAIL: the BACK check:"; sed 's/^/      /' "$FIX/app-back.txt"; fail=1
 fi
-# --- item 126: start() has the same parameters in Main.java, app.cpp and t_app.cpp, the last the
+# --- item 126: start() has the same parameters in Main.java, app_android.cpp and t_app.cpp, the last the
 # intent's stop_frame (source check; JNI binds by name, a missing argument shifts the rest)
 if python3 tests/app/check-jni-start.py >"$FIX/app-jni-start.txt" 2>&1 && grep -q '^JNI START CHECK: PASS' "$FIX/app-jni-start.txt"; then
-  echo "ok:   start() across the JNI line: Main.java, app.cpp and t_app.cpp take the same $(sed -n 's/^JNI START CHECK: PASS \([0-9]*\) parameters$/\1/p' "$FIX/app-jni-start.txt") parameters, the last two the intent's --ei stop_frame and pica_stop_frame (default 0)"
+  echo "ok:   start() across the JNI line: Main.java, app_android.cpp and t_app.cpp take the same $(sed -n 's/^JNI START CHECK: PASS \([0-9]*\) parameters$/\1/p' "$FIX/app-jni-start.txt") parameters, the last two the intent's --ei stop_frame and pica_stop_frame (default 0)"
 else
   echo "FAIL: the JNI start check:"; sed 's/^/      /' "$FIX/app-jni-start.txt"; fail=1
+fi
+# --- item 147 slice 2a (D63): the app's core (app/jni/app.cpp) compiles on the host with no
+# Android include path and pulls in no Android header (a Linux host program reuses it)
+if sh tests/app/check-core-portable.sh "$FIX/app-core-portable" >"$FIX/app-core-portable.txt" 2>&1 &&
+   grep -q '^CORE PORTABLE CHECK: PASS' "$FIX/app-core-portable.txt"; then
+  echo "ok:   the app's core without Android: app.cpp compiles on the host with only its own include paths, none of its $(sed -n 's/^CORE PORTABLE CHECK: PASS \([0-9]*\) headers$/\1/p' "$FIX/app-core-portable.txt") headers an Android one (no android/, aaudio/, jni.h, native window)"
+else
+  echo "FAIL: the app's core without Android:"; sed 's/^/      /' "$FIX/app-core-portable.txt"; fail=1
 fi
 # --- item 160 (D61): the game and the builder settle the shared folder before they touch or make
 # Okarina-RGDS/, and stop on its refusal (source check; SharedFolderTest checks the rule itself)
@@ -261,7 +269,7 @@ else
   echo "FAIL: the template check:"; sed 's/^/      /' "$FIX/app-template.txt" | tail -n 12; fail=1
 fi
 
-# The app's run (tests/app/t_app.cpp over app/jni/app.cpp, audio.cpp and input.cpp with the
+# The app's run (tests/app/t_app.cpp over app/jni/app.cpp, app_android.cpp, audio.cpp and input.cpp with the
 # stand-ins of tests/app/fake.h; the guest is build/app/fake_guest): one process per case.
 TA=$FIX/app-run; rm -rf "$TA"; mkdir -p "$TA"
 nta=0; bta=""
@@ -270,7 +278,7 @@ nta=0; bta=""
 # them; the rest run in parallel, 2 a core, they mostly wait (each case has its own directory under $TA). Run in parallel,
 # measure-display failed 1 run in 6 (item 120).
 TA_SERIAL="measure-pictures measure-display measure-ontime measure-late measure-refresh measure-partial late-unmeasured present-queue present-queue-run measure-gpu-done measure-gpu-margin measure-gpu-margin-1x measure-compositor measure-compositor-gpu measure-compositor-display measure-phase measure-phase-off"
-TA_ALL="normal lever exit session-fails session-fault spawn-fails spawn-fault boundary-fails quiet quiet-stubborn slow restart activity-end pause pause-quiet pause-stop pause-early takeover takeover-paused no-surfaceless window-config-pick window-config-run window-config-rgba window-config-none window-config-first stop-in-startup timer-fails present-newest present-cap present-all skip-rules present-changed present-changed-behind pause-changed wake-audio wake-ring wake-held wake-nice wake-held-screen wake-held-late wake-nice-values place-nice place-cores place-both place-order place-mask skip-low skip-high skip-1 skip-2 skip-3 measure-pictures measure-display present-queue present-queue-run measure-gpu-done measure-gpu-margin measure-gpu-margin-1x late-cause measure-compositor measure-compositor-gpu measure-compositor-display measure-compositor-off queue-phase measure-phase measure-phase-off present-queue-early present-queue-late present-queue-no-timing present-queue-interval0 measure-ontime measure-late measure-refresh late-unmeasured measure-partial ship-layout defaults native-layout native-twice native-first-small native-small native-off panel-layout touch-placed-panel touch-scaled touch-lift touch-placed end-text guest-stop end-log-text stop-frame language left-out pica-stop-frame end-log-refused end-log-file save-repair save-symlink shader-repair shader-symlink record record-prune record-scripted mark focus-lost counter counter-measure counter-scripted counter-restart counter-forced measure-present state-save state-load state-refused state-renderer state-start state-start-bad state-load-busy state-load-input state-stale-chord state-load-exit3 state-load-bad-renderer state-load-after-stop state-load-after-end-none gyro gyro-none gyro-options gyro-bounds gyro-stop-busy gyro-race packaged shared-save imported import-stop"
+TA_ALL="normal lever exit session-fails session-fault spawn-fails spawn-fault boundary-fails quiet quiet-stubborn slow restart activity-end pause pause-quiet pause-stop pause-early takeover takeover-paused no-surfaceless window-config-pick window-config-run window-config-rgba window-config-none window-config-first stop-in-startup timer-fails present-newest present-cap present-all skip-rules present-changed present-changed-behind pause-changed wake-audio wake-ring wake-held wake-nice wake-held-screen wake-held-late wake-nice-values place-nice place-cores place-both place-order place-mask skip-low skip-high skip-1 skip-2 skip-3 measure-pictures measure-display present-queue present-queue-run measure-gpu-done measure-gpu-margin measure-gpu-margin-1x late-cause measure-compositor measure-compositor-gpu measure-compositor-display measure-compositor-off queue-phase measure-phase measure-phase-off egl-ext-order refused-extra resume-unpaused present-queue-early present-queue-late present-queue-no-timing present-queue-interval0 measure-ontime measure-late measure-refresh late-unmeasured measure-partial ship-layout defaults native-layout native-twice native-first-small native-small native-off panel-layout touch-placed-panel touch-scaled touch-lift touch-placed end-text guest-stop end-log-text stop-frame language left-out pica-stop-frame end-log-refused end-log-file save-repair save-symlink shader-repair shader-symlink record record-prune record-scripted mark focus-lost counter counter-measure counter-scripted counter-restart counter-forced measure-present state-save state-load state-refused state-renderer state-start state-start-bad state-load-busy state-load-input state-stale-chord state-load-exit3 state-load-bad-renderer state-load-after-stop state-load-after-end-none gyro gyro-none gyro-options gyro-bounds gyro-stop-busy gyro-race packaged shared-save imported import-stop"
 TA_PAR=""
 for c in $TA_ALL; do case " $TA_SERIAL " in *" $c "*) ;; *) TA_PAR="$TA_PAR $c" ;; esac; done
 # shellcheck disable=SC2086

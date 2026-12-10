@@ -3444,6 +3444,90 @@ int main(int argc, char** argv) {
         check(k.p50[4] > 16.65 && k.p50[4] < 16.75 && k.p95[4] > 16.65 && k.p95[4] < 16.75,
               "(d)'s delay not in the 16.6-16.7 ms step");
     }
+  } else if (strcmp(g_case, "egl-ext-order") == 0) {
+    // Falsify round 286: the display clock's EGL extension calls in main's order (57b4775's
+    // DisplayClock::open and surface()): the entry points looked up as get_frame_timestamps'
+    // four, then eglPresentationTimeANDROID; per surface eglSurfaceAttrib(EGL_TIMESTAMPS_ANDROID)
+    // first, then the supported queries - the display present time, the rendering complete
+    // (--ei profile), the six compositor names in late_cause's order - and then the compositor's
+    // timing of the three names, before the surface's first presentation time or frame id.
+    fake::frame_timestamps(1);
+    fake::present_queue(1);
+    fake::render_done(0);
+    fake::compositor(1);
+    Args a;
+    a.image = "paced";
+    a.frames = 20;
+    a.profile = 1;
+    start(a);
+    const char* end = fake::log_wait("END ", 20000);
+    check(end != nullptr && strncmp(end, "END ok", 6) == 0, "the run did not end ok");
+    static const char* const kLookups[] = {
+        "P eglGetNextFrameIdANDROID", "P eglGetFrameTimestampsANDROID",
+        "P eglGetFrameTimestampSupportedANDROID", "P eglGetCompositorTimingANDROID",
+        "P eglPresentationTimeANDROID"};
+    static const char* const kSetup[] = {"A %d 3430", "S %d 343a", "S %d 3435", "S %d 3435",
+                                         "S %d 3436", "S %d 3437", "S %d 3439", "S %d 343a",
+                                         "S %d 3438", "C %d 3431 3432 3433"};
+    constexpr int kLookupCount = int(sizeof kLookups / sizeof kLookups[0]);
+    constexpr int kSetupCount = int(sizeof kSetup / sizeof kSetup[0]);
+    const int n = fake::egl_ext_calls();
+    char line[160];
+    for (int k = 0; k < kLookupCount; ++k) {
+      const bool got = fake::egl_ext_call(k, line, sizeof line);
+      if (!got || strcmp(line, kLookups[k]) != 0) {
+        printf("%s: lookup %d is \"%s\", wanted \"%s\"\n", g_case, k, got ? line : "-",
+               kLookups[k]);
+        check(false, "the entry points not looked up in main's order");
+        break;
+      }
+    }
+    for (int sid = 0; sid < 2; ++sid) {
+      // Surface sid's calls, up to its first presentation time, frame id or frame times.
+      int step = 0;
+      for (int j = kLookupCount; j < n && step < kSetupCount; ++j) {
+        int who = -1;
+        if (!fake::egl_ext_call(j, line, sizeof line) || line[0] == 'P' ||
+            sscanf(line + 1, " %d", &who) != 1 || who != sid)
+          continue;
+        if (line[0] == 'T' || line[0] == 'N' || line[0] == 'F') break;
+        char want[40];
+        snprintf(want, sizeof want, kSetup[step], sid);
+        if (strcmp(line, want) != 0) {
+          printf("%s: surface %d's call %d is \"%s\", wanted \"%s\"\n", g_case, sid, step, line,
+                 want);
+          break;
+        }
+        ++step;
+      }
+      check(step == kSetupCount,
+            "a surface's extension calls not in main's order before its first frame");
+    }
+  } else if (strcmp(g_case, "refused-extra") == 0) {
+    // Falsify round 286: a name longer than its buffer (the image, 256 bytes) is refused by name,
+    // no run starts, and the two windows the start took are released (main's start() released
+    // them before it returned 0).
+    static char longname[400];
+    memset(longname, 'a', sizeof longname - 1);
+    Args a;
+    a.image = longname;
+    check(start(a) == 0, "a start with a 399-byte image name was not refused");
+    check(fake::log_lines("FAIL an extra or a directory name is longer than 255 bytes: ") == 1,
+          "the refusal not logged by name");
+    check(fake::log_lines("guest started:") == 0, "a guest started");
+    check_released("after the refused start");
+  } else if (strcmp(g_case, "resume-unpaused") == 0) {
+    // Falsify round 286: resume() of a run that is not paused takes no windows (main's resume
+    // returned before ANativeWindow_fromSurface): after the run's stop nothing is left.
+    Args a;
+    a.image = "slow";
+    a.frames = 20;
+    start(a);
+    check(fake::log_wait("first frame shown", 5000) != nullptr, "no first frame");
+    resume();
+    check(fake::log_lines("resume: run") == 0, "a resume of a run that is not paused logged");
+    stop();
+    check_released("after the stop of a run resumed unpaused");
   } else if (strcmp(g_case, "present-queue-early") == 0 ||
              strcmp(g_case, "present-queue-late") == 0) {
     // Falsify round 130: the MEASURE line's queued counts are what the device's "later 0,
