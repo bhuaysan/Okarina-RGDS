@@ -497,6 +497,61 @@ void test_paired() {
   }
 }
 
+// --flip 1's edges the paired cases above leave open: a ready flip refused when the top's next
+// present sends it (that present fails, though its own flip is held fine), and a bottom surface
+// made again but not shown yet (no mode set: the top's held flip goes out in its own present).
+void test_paired_edges() {
+  kms::Panel p[2];
+  panels(p);
+  for (kms::Panel& x : p) x.frame_ns = 16666666, x.vblank_ns = 1000000;
+  const auto begin = [&](kms::Screens& s) {
+    g = Fake();
+    g_log.clear();
+    s.open(kOps, p);
+    s.surface(0, 1), s.surface(1, 1);
+    s.present(0), s.present(1), s.present(0), s.present(1);
+    f_wait_event(nullptr, 0), f_wait_event(nullptr, 0);
+    g.order.clear(), g.crtcs.clear();
+  };
+  const auto queue = [](kms::Screens& s, int i, int64_t t) {
+    int64_t v[3] = {};
+    return s.timing(i, v) && s.present_at(i, t);
+  };
+  {
+    kms::Screens s;
+    begin(s);
+    const uint64_t first = s.next_frame(0);
+    queue(s, 0, 300), s.present(0);
+    g.flip_result = -EINVAL, g.fail_crtc = 51;  // the top's CRTC refuses
+    const uint64_t second = s.next_frame(0);
+    int64_t t = 0, t2 = 0;
+    check(queue(s, 0, 400) && !s.present(0) &&
+              logged("FAIL kms: the page flip on DSI-2 (the top screen) was refused: Invalid "
+                     "argument"),
+          "paired edges: a ready flip refused in the top's next present fails that present");
+    check(s.shown_time(0, first, &t) && t == kms::Screens::kNotShown && s.shown_time(0, second, &t2) &&
+              t2 == kms::Screens::kPending && s.held(0) == 2,
+          "paired edges: the refused frame never shown, the next one held ready");
+    g.flip_result = 0, g.fail_crtc = 0;
+    check(s.present(1) && g.crtcs.size() == 2, "paired edges: the bottom's present sends both");
+    f_wait_event(nullptr, 0), f_wait_event(nullptr, 0);
+    s.release(0), s.release(1);
+    check(g.locked.empty() && g.order.find('?') == std::string::npos, "paired edges: clean after");
+  }
+  {
+    kms::Screens s;
+    begin(s);
+    s.release(1);
+    s.surface(1, 1);  // made again, its mode not set until its first present
+    check(queue(s, 0, 300) && s.present(0) && g.crtcs.size() == 1 && g.crtcs[0] == 51 &&
+              s.held(0) == 2,
+          "paired edges: the bottom not shown yet, the top's held flip goes out in its own present");
+    f_wait_event(nullptr, 0);
+    s.release(0), s.release(1);
+    check(g.locked.empty() && g.order.find('?') == std::string::npos, "paired edges: clean after a new bottom");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -504,6 +559,7 @@ int main() {
   test_present();
   test_falsify();
   test_paired();
+  test_paired_edges();
   if (g_fail != 0) {
     printf("FAIL linux_kms: %d checks\n", g_fail);
     return 1;
