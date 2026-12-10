@@ -1,4 +1,3 @@
-// title: usa
 #include "dsp_test.h"
 #include "state_test.h"
 

@@ -1,4 +1,3 @@
-// title: usa
 #include "cfg_test.h"
 
 // Round 045: cfg:u SecureInfoGetRegion, as the game asks at 0x00422D04 (wrapper 0x00435FD8):

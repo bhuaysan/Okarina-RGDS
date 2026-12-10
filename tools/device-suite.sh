@@ -6,11 +6,8 @@
 #   f_<name>.c  first line "// frames: <n>", second line
 #               "// romfs: tree" (optional)                -> frames.lst  <name>|<n>|<tree or empty>
 #   any         "// save-file: / save-link: / save-fifo:"  -> save.lst    <name>|<file>|<link>|<fifo>
-#   any         "// title: <row>" (a line of its own, anywhere
-#               in the source)                             -> title.lst  <name>|<row>
 #   <name>.input next to the source                        -> copied, passed as --input-script
-# The host runs every program as `--title usa` (tests/guest/run-one.sh); the programs that need
-# that row (the poll site, cfg:u's region and language) carry "// title: usa" and get it here too.
+# The host runs every program as `--title usa` (tests/guest/run-one.sh), and so does runall.sh.
 # b_* (needs the app's boundary) and x_* (the host's self-check of CHECK) are not staged: they are
 # named in nostage.lst and counted on the STAGED line as "not-staged <n>", so that "not run on the
 # device" never reads as passed. The host's extra runs of a program (t_cfg_title per row, the
@@ -38,7 +35,7 @@ done
 mkdir -p "$OUT"
 cp "$B/guest" "$B/romfs.bin" "$B/romfs-tree.bin" "$B/romfs-tree.range" "$OUT/"
 cp tools/device-runall.sh "$OUT/runall.sh"
-: >"$OUT/expect.lst"; : >"$OUT/frames.lst"; : >"$OUT/save.lst"; : >"$OUT/title.lst"; : >"$OUT/nostage.lst"
+: >"$OUT/expect.lst"; : >"$OUT/frames.lst"; : >"$OUT/save.lst"; : >"$OUT/nostage.lst"
 nt=0; ns=0; nf=0; nc=0; nn=0
 for src in "$SRC"/b_*.c "$SRC"/x_*.c; do
   [ -e "$src" ] || continue
@@ -64,8 +61,6 @@ for src in "$SRC"/t_*.c "$SRC"/s_*.c "$SRC"/f_*.c "$SRC"/c_*.c; do
   sf=$(sed -n 's|^// save-file: ||p' "$src" | head -n 1)
   sl=$(sed -n 's|^// save-link: ||p' "$src" | head -n 1)
   sp=$(sed -n 's|^// save-fifo: ||p' "$src" | head -n 1)
-  ti=$(sed -n 's|^// title: \([a-z][a-z]*\)$|\1|p' "$src" | head -n 1)
-  if [ -n "$ti" ]; then printf '%s|%s\n' "$n" "$ti" >>"$OUT/title.lst"; fi
   if [ -n "$sf$sl$sp" ]; then printf '%s|%s|%s|%s\n' "$n" "$sf" "$sl" "$sp" >>"$OUT/save.lst"; fi
 done
 echo "device-suite: STAGED $OUT t $nt s $ns f $nf c $nc not-staged $nn"

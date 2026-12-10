@@ -488,6 +488,25 @@ else
   echo "FAIL: app/screen-check.py carries its own unfilter loop"; fail=1
 fi
 
+# Drift guard: per group, the option names tools/device-runall.sh passes to the guest equal those
+# tests/guest/run-one.sh passes (its run() adds --title usa to every call). The one declared
+# difference: c_* also gets --save-dir on the device (the host's default save directory is not
+# writable there). RUNONE / RUNALL name the files, so a revert experiment can point at mutated copies.
+dg_opts() { grep -o -e '--[a-z-]*' | sort -u | tr '\n' ' '; }
+dg_ro=${RUNONE:-tests/guest/run-one.sh}; dg_ra=${RUNALL:-tools/device-runall.sh}
+dg_ok=1; dg_n=0
+for g in t s f c; do
+  dg_n=$((dg_n+1))
+  h=$( { grep -e '^run() .*--title usa' "$dg_ro"
+         awk -v g="$g" '$0 ~ "^  " g "_[*]\\)" {on=1; next} /^  [a-z_]*[*]\)|^  [*]\)/ {on=0} on && /run / {print}' "$dg_ro"
+         [ "$g" = c ] && echo '--save-dir'; } | dg_opts)
+  d=$(grep -a '[.]/guest ' "$dg_ra" | grep -v '^#' | sed -n "${dg_n}p" | sed 's/[$]inp/--input-script/' | dg_opts)
+  if [ -z "$h" ] || [ "$h" != "$d" ]; then echo "FAIL: group $g: host passes [$h] device passes [$d]"; dg_ok=0; fi
+done
+if [ $dg_ok = 1 ]; then
+  echo "ok:   device-runall passes each group the option names run-one.sh passes (--title usa for all; c_* adds --save-dir)"
+else fail=1; fi
+
 # --- tools/device-suite.sh: the device run's lists come from the program sources -------------
 # Synthetic sources and stand-in build files; each list line must be what tests/guest/run.sh
 # would read from the same source, x_ is not staged, and a missing first line is refused.
@@ -497,18 +516,17 @@ printf '// frames: 7\n// romfs: tree\n' >"$DS/src/f_b.c"; printf '1 A\n' >"$DS/s
 printf '// frames: 3\n' >"$DS/src/f_c.c"
 printf '// save-file: hello 1\n// save-link: link.bin\n' >"$DS/src/t_d.c"
 printf '// vram\n' >"$DS/src/c_e.c"; printf '// fails\n' >"$DS/src/x_f.c"; printf '// needs the app\n' >"$DS/src/b_h.c"
-# t_g needs the USA row (as the host's run-one.sh gives every program): its title line is not the first
-printf '#include "x.h"\n// title: usa\n' >"$DS/src/t_g.c"
+printf '#include "x.h"\n' >"$DS/src/t_g.c"
 for f in t_g.elf guest romfs.bin romfs-tree.bin romfs-tree.range s_a.elf f_b.elf f_c.elf t_d.elf c_e.elf; do : >"$DS/b/$f"; done
 ds_out=$(SRC="$DS/src" sh tools/device-suite.sh "$DS/st" "$DS/b" 2>&1) || true
 if [ "$ds_out" = "device-suite: STAGED $DS/st t 2 s 1 f 2 c 1 not-staged 2" ] &&
    [ "$(cat "$DS/st/expect.lst")" = "s_a|svc 0x99 unknown" ] &&
    [ "$(cat "$DS/st/frames.lst")" = "$(printf 'f_b|7|tree\nf_c|3|')" ] &&
    [ "$(cat "$DS/st/save.lst")" = "$(printf 't_d|hello 1|link.bin|\ns_a|||fifo.bin')" ] &&
-   [ "$(cat "$DS/st/title.lst")" = "t_g|usa" ] && [ "$(cat "$DS/st/nostage.lst")" = "$(printf 'b_h\nx_f')" ] &&
+   [ ! -e "$DS/st/title.lst" ] && [ "$(cat "$DS/st/nostage.lst")" = "$(printf 'b_h\nx_f')" ] &&
    [ -e "$DS/st/f_b.input" ] && [ -e "$DS/st/runall.sh" ] && [ ! -e "$DS/st/x_f.elf" ] && [ ! -e "$DS/st/b_h.elf" ] &&
    sh -n tools/device-runall.sh && ! grep -Eq 'grep +-[a-zA-Z]+ .*\\\|' tools/device-runall.sh; then
-  echo "ok:   device-suite stages expect-stop, frames, romfs tree, save fixtures, titles and inputs from the sources, counts b_ and x_ as not staged; runall uses no BRE alternation (toybox)"
+  echo "ok:   device-suite stages expect-stop, frames, romfs tree, save fixtures and inputs from the sources, counts b_ and x_ as not staged; runall uses no BRE alternation (toybox)"
 else
   echo "FAIL: device-suite staging: $ds_out"; fail=1
 fi
@@ -536,8 +554,8 @@ printf 'f_rc|2|\n' >>"$DS/st/frames.lst"
 for f in t_nosec s_nosec f_nosec c_nosec c_none c_two c_other t_tail; do : >"$DS/st/$f.elf"; done
 printf 's_nosec|svc 0x99 unknown\n' >>"$DS/st/expect.lst"
 printf 'f_nosec|2|\n' >>"$DS/st/frames.lst"
-# s_in and t_in only succeed when handed their .input script (as hung s_apt_* did on the device).
-: >"$DS/st/s_in.elf"; : >"$DS/st/s_in.input"; : >"$DS/st/t_in.elf"; : >"$DS/st/t_in.input"
+# s_in only succeed when handed their .input script (as hung s_apt_* did on the device).
+: >"$DS/st/s_in.elf"; : >"$DS/st/s_in.input"; 
 printf 's_in|svc 0x99 unknown\n' >>"$DS/st/expect.lst"
 cat >"$DS/st/guest" <<'STUB'
 #!/bin/sh
@@ -552,16 +570,15 @@ case $1 in
   t_g.elf) [ "$*" = "t_g.elf --romfs romfs.bin:0x1000:0x1800 --save-dir $5 --title usa" ] && echo "debug: PASS g"; exit 0 ;;
   t_bad.elf) echo "debug: PASS bad"; echo "debug: FAIL t_bad.c:1"; exit 0 ;;
   s_a.elf) [ -p "$5/savedata/fifo.bin" ] && echo "guest: STOP svc 0x99 unknown"; exit 3 ;;
-  f_b.elf) [ "$*" = "f_b.elf --romfs romfs-tree.bin:0x200:0x350 --save-dir $5 --frames 7 --input-script f_b.input" ] &&
+  f_b.elf) [ "$*" = "f_b.elf --romfs romfs-tree.bin:0x200:0x350 --save-dir $5 --frames 7 --input-script f_b.input --title usa" ] &&
            echo "debug: PASS b"; echo "guest: END after 7 frames"; exit 4 ;;
   f_c.elf) echo "debug: PASS c"; echo "guest: END after 3 frames"; exit 4 ;;
-  c_e.elf) echo "debug: VRAM read"; echo "guest: STOP data abort at pc 0x00100010 (guest code), address 0x00000000, lr 0x00100004, thread slot 0 (SIGSEGV)"; kill -SEGV $$ ;;
+  c_e.elf) [ "$*" = "c_e.elf --save-dir $3 --title usa" ] && echo "debug: VRAM read"; echo "guest: STOP data abort at pc 0x00100010 (guest code), address 0x00000000, lr 0x00100004, thread slot 0 (SIGSEGV)"; kill -SEGV $$ ;;
   c_none.elf) echo "debug: VRAM read"; kill -SEGV $$ ;;
   c_two.elf) echo "debug: VRAM read"; echo "guest: STOP data abort at pc 0x00100010 (guest code), address 0x00000000, lr 0x00100004, thread slot 0 (SIGSEGV)"; echo "guest: STOP data abort at pc 0x00100010 (guest code), address 0x00000000, lr 0x00100004, thread slot 0 (SIGSEGV)"; kill -SEGV $$ ;;
   c_other.elf) echo "debug: VRAM read"; echo "guest: STOP svc 0x99 unknown"; kill -SEGV $$ ;;
   t_rc.elf) echo "debug: PASS rc"; exit 1 ;;
   s_in.elf) [ "$4" = "--save-dir" ] && [ "$6" = "--input-script" ] && [ "$7" = "s_in.input" ] && echo "guest: STOP svc 0x99 unknown"; exit 3 ;;
-  t_in.elf) [ "$4" = "--save-dir" ] && [ "$6" = "--input-script" ] && [ "$7" = "t_in.input" ] && echo "debug: PASS in"; exit 0 ;;
   s_rc.elf) echo "guest: STOP svc 0x99 unknown"; exit 4 ;;
   s_pass.elf) echo "guest: STOP svc 0x99 unknown"; echo "debug: PASS s"; exit 3 ;;
   f_rc.elf) echo "debug: PASS rc"; echo "guest: END after 2 frames"; exit 0 ;;
@@ -572,7 +589,7 @@ STUB
 chmod +x "$DS/st/guest"
 REPS=1 sh "$DS/st/runall.sh" >/dev/null 2>&1 || true
 ra_got=$(grep -E '^(T|S|F|C) |^DONE$' "$DS/st/rr.txt" 2>/dev/null | tr '\n' ';')
-ra_want="T t_bad pass=0/1 seccomp=1/1;T t_d pass=1/1 seccomp=1/1;T t_g pass=1/1 seccomp=1/1;T t_in pass=1/1 seccomp=1/1;T t_nosec pass=0/1 seccomp=0/1;T t_rc pass=0/1 seccomp=1/1;T t_tail pass=0/1 seccomp=1/1;S s_a pass=1/1 seccomp=1/1;S s_rc pass=0/1 seccomp=1/1;S s_pass pass=0/1 seccomp=1/1;S s_nosec pass=0/1 seccomp=0/1;S s_in pass=1/1 seccomp=1/1;F f_b pass=1/1 seccomp=1/1;F f_c pass=1/1 seccomp=1/1;F f_rc pass=0/1 seccomp=1/1;F f_nosec pass=0/1 seccomp=0/1;C c_e killed=1/1 seccomp=1/1;C c_none killed=0/1 seccomp=1/1;C c_nosec killed=0/1 seccomp=0/1;C c_other killed=0/1 seccomp=1/1;C c_rc killed=0/1 seccomp=1/1;C c_two killed=0/1 seccomp=1/1;DONE;"
+ra_want="T t_bad pass=0/1 seccomp=1/1;T t_d pass=1/1 seccomp=1/1;T t_g pass=1/1 seccomp=1/1;T t_nosec pass=0/1 seccomp=0/1;T t_rc pass=0/1 seccomp=1/1;T t_tail pass=0/1 seccomp=1/1;S s_a pass=1/1 seccomp=1/1;S s_rc pass=0/1 seccomp=1/1;S s_pass pass=0/1 seccomp=1/1;S s_nosec pass=0/1 seccomp=0/1;S s_in pass=1/1 seccomp=1/1;F f_b pass=1/1 seccomp=1/1;F f_c pass=1/1 seccomp=1/1;F f_rc pass=0/1 seccomp=1/1;F f_nosec pass=0/1 seccomp=0/1;C c_e killed=1/1 seccomp=1/1;C c_none killed=0/1 seccomp=1/1;C c_nosec killed=0/1 seccomp=0/1;C c_other killed=0/1 seccomp=1/1;C c_rc killed=0/1 seccomp=1/1;C c_two killed=0/1 seccomp=1/1;DONE;"
 if [ "$ra_got" = "$ra_want" ]; then
   echo "ok:   device-runall judges t/s/f/c like the host suite (c: exactly one data abort line; none, two, or another STOP fails): fixtures, tree RomFS, input, FAIL beside PASS fails, no seccomp line fails"
 else
