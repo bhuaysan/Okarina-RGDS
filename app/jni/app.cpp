@@ -95,6 +95,7 @@ struct Options {
   char files[1024];
   char libs[1024];
   int frames, interval, warmup_s, measure_s, wait_ms, depthcheck, profile;
+  int profile_off;  // core::Start's: the kProfileOff* parts of the profile left out
   int audio, audio_hw;  // round 104: 1 plays the audio ring; its high-water mark in frames
   int quiet_ms;  // round 105: a guest that publishes no frame for this long is ended (0: never)
   int skip;      // round 115: which replayed frames go unshown (SkipRule, --ei skip)
@@ -136,6 +137,9 @@ struct Options {
 };
 
 Options g_opt;
+
+// Whether a measured run's profile has part `p` (one of core::ProfileOff).
+bool profile_has(int p) { return g_opt.profile != 0 && (g_opt.profile_off & p) == 0; }
 pthread_t g_thread;
 // Round 107: leaving the screen and coming back (Main.java: pause() when the activity is paused or
 // a surface is destroyed, resume() when it is resumed with both surfaces). The window surfaces are
@@ -719,13 +723,13 @@ struct DisplayClock {
            platform::frame_time_supported(display, s, kDisplayPresentTime);
     LOG("display clock: the %s screen's present times %s", i == 0 ? "top" : "bottom",
         c.on ? "collected" : "not available");
-    c.done_on = c.on && g_opt.profile != 0 &&
+    c.done_on = c.on && profile_has(core::kProfileOffClock) &&
                 platform::frame_time_supported(display, s, kRenderingComplete);
-    if (g_opt.profile != 0)
+    if (profile_has(core::kProfileOffClock))
       LOG("display clock: the %s screen's GPU completion times %s", i == 0 ? "top" : "bottom",
           c.done_on ? "collected" : "not available");
-    c.comp_on = c.on && g_opt.profile != 0;
-    c.phase_on = c.on && g_opt.profile != 0;  // ROADMAP item 111 (a)
+    c.comp_on = c.on && profile_has(core::kProfileOffClock);
+    c.phase_on = c.on && profile_has(core::kProfileOffClock);  // ROADMAP item 111 (a)
     for (int k = 0; k < 6; ++k)
       c.comp_sup[k] = c.comp_on && platform::frame_time_supported(display, s, kComposeNames[k]);
     if (c.comp_on)
@@ -2334,7 +2338,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     argv[argc++] = const_cast<char*>("--lever");
     argv[argc++] = lever;
   }
-  if (g_opt.profile != 0) {  // round 089: the guest's stages, every 100 frames, into guest.log
+  if (profile_has(core::kProfileOffGuest)) {  // round 089: the guest's stages, every 100 frames, into guest.log
     argv[argc++] = const_cast<char*>("--measure");
     argv[argc++] = const_cast<char*>("100");
   }
@@ -2672,7 +2676,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       window.start_all(sound);
       window.begin(w0, k, sound, clock);
       ledger::render().take();  // the ledger's first second starts with the window
-      if (g_opt.profile != 0) {  // round 153: the LATE lines from here, measured runs only
+      if (profile_has(core::kProfileOffLate)) {  // round 153: the LATE lines from here, measured runs only
         acc = LateAcc();
         sched.start(child);
         clock.sched_ok = sched.usable, clock.threads = sched.n;
@@ -2694,7 +2698,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     if (counted) gpu_timer.start();
     // Round 153: this frame's publish time (boundary.h), and the replay's stages for the LATE lines.
     const uint64_t pub = boundary::published_ns(m, k);
-    const bool late_on = counted && g_opt.profile != 0;
+    const bool late_on = counted && profile_has(core::kProfileOffLate);
     uint64_t st[profile::kStages] = {};
     const uint64_t q0 = profile::query_count, qns0 = profile::query_ns;
     if (late_on) memcpy(st, profile::ns, sizeof st);
@@ -3127,9 +3131,12 @@ void* run(void*) {
     const char* ext = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
     const bool timer = ext != nullptr && strstr(ext, "GL_EXT_disjoint_timer_query") != nullptr;
     LOG("GL_EXT_disjoint_timer_query %s", timer ? "yes" : "no");
-    gpu_timer.open(g_opt.profile != 0, timer);
+    gpu_timer.open(profile_has(core::kProfileOffGpuTimer), timer);
+    if (g_opt.profile != 0 && !profile_has(core::kProfileOffGpuTimer))
+      LOG("GPU timer: left out of this measured run (profile-off %d): no TIME_ELAPSED queries",
+          g_opt.profile_off);
   }
-  profile::on = g_opt.profile != 0;
+  profile::on = profile_has(core::kProfileOffStages);
   profile::finish = g_opt.profile == 2;
   // Bit 4, the top's 2D draws back to 1:1 (pipeline.h kLeverHud), only with the top on the
   // panel (bit 3): without the stretch the squash would make them too small.
@@ -3360,6 +3367,7 @@ uint64_t start(const Start& a) {
   g_opt.frames = a.frames, g_opt.interval = a.interval, g_opt.warmup_s = a.warmup_s;
   g_opt.measure_s = a.measure_s, g_opt.wait_ms = a.wait_ms, g_opt.depthcheck = a.depthcheck;
   g_opt.profile = a.profile;
+  g_opt.profile_off = a.profile_off;
   g_opt.audio = a.audio, g_opt.audio_hw = a.audio_hw;
   g_opt.quiet_ms = a.quiet_ms;
   g_opt.skip = a.skip;

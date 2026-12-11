@@ -99,6 +99,20 @@ struct Start {
   int gyro, gyro_sens, gyro_invert;
   const char *apk_romfs, *source_dir, *shared_save, *game_romfs, *language;
   int stop_frame, pica_stop_frame;
+  // Parts of a measured run's profile (profile 1 or 2) left out, ProfileOff bits (0: all of them).
+  // Android gives 0; okarina-linux kProfileOffGpuTimer unless asked (cli.h).
+  int profile_off;
+};
+
+// The parts of a measured run's profile (Start::profile, 1 or 2) that Start::profile_off leaves
+// out. The display's on-time counts, the WINDOW, LEDGER and MEASURE lines stay with every mask.
+enum ProfileOff : int {
+  kProfileOffGpuTimer = 1,  // the GpuTimer's TIME_ELAPSED queries per replayed frame
+  kProfileOffStages = 2,    // the replay's stage times (profile::on; the WINDOW line's stages read 0)
+  kProfileOffGuest = 4,     // the guest's own stage log (its --measure 100, guest.log)
+  kProfileOffLate = 8,      // the LATE lines' bookkeeping: schedstat reads, the stages per interval
+  kProfileOffClock = 16,    // the display clock's GPU completion, compositor and queue-phase times
+  kProfileOffAll = 31,
 };
 
 // A run some activity still holds is ended ("a newer activity started a run") and released;
