@@ -9,7 +9,7 @@
 // gyro is a stand-in (standins.cpp).
 //
 // This loop is okarina-linux's UI thread (app_core.h: the core's entry points): it ends the run on
-// the home key and pauses it while the lid is closed.
+// the home key held for 1.5 s and pauses it while the lid is closed.
 //   Lid: a design decision as Android's lifecycle does it - the shell closed turns the RG DS's
 //   screen off, Main.java's onPause tells the game SLEEP and pauses the run (core::pause: the
 //   surfaces released, the guest waits on its full frame queue), onResume resumes it. Here the
@@ -18,7 +18,7 @@
 //   opens. A run started with the lid closed is paused at once.
 //   Home: a design decision - Android's HOME and BACK move the task to the back with the run
 //   paused (Main.java), and the launcher shows; okarina-linux has no task to keep in the
-//   background, so the home key ends the run as SIGTERM does and the program exits, back to
+//   background, so the home key, held, ends the run as SIGTERM does and the program exits, back to
 //   whatever started it (BananaOS's menu, slice 6). What the game has not saved is lost, as when
 //   Android ends a task left in the background.
 //   Volume: not read - bananad holds gpio-keys-volume (BananaOS 0.5.0, /proc/<pid>/fd on the
@@ -116,10 +116,13 @@ int main(int argc, char** argv) {
         reader.count());
     reader.start();
     const struct timespec t = {0, 50000000};
-    int home = 0, lid = reader.lid();
+    bool home = false;
+    int lid = reader.lid();
     for (int i = 0; i < o.input_check * 20 && g_signal.load() == 0; ++i) {
       nanosleep(&t, nullptr);
-      if (reader.home() != home) home = reader.home(), LOG("okarina-linux: home key: would end the run");
+      const bool held = reader.home_held(evdev::Reader::monotonic_ns());
+      if (held && !home) LOG("okarina-linux: home key held: would end the run");
+      home = held;
       if (reader.lid() != lid) {
         lid = reader.lid();
         LOG("okarina-linux: lid %s: would %s the run", lid == 1 ? "closed" : "open",
@@ -142,10 +145,12 @@ int main(int argc, char** argv) {
   }
   reader.start();
   const struct timespec tick = {0, 50000000};
-  const int home = reader.home();
   bool paused = false, by_home = false;
   while (core::running(id) && g_signal.load() == 0) {
-    if (reader.home() != home) {
+    // A key held for evdev::kHomeHoldNs ends the run; no event comes while it is held, so each
+    // poll asks the clock (the reader's timestamp is CLOCK_MONOTONIC). Not while the lid is
+    // closed: the run is paused and the reader cleared the hold.
+    if (!paused && reader.home_held(evdev::Reader::monotonic_ns())) {
       by_home = true;
       break;
     }
@@ -162,7 +167,7 @@ int main(int argc, char** argv) {
     nanosleep(&tick, nullptr);
   }
   reader.stop();
-  if (by_home) LOG("okarina-linux: home key: the run is ended");
+  if (by_home) LOG("okarina-linux: home key held %d ms: the run is ended", int(evdev::kHomeHoldNs / 1000000));
   if (g_signal.load() != 0) LOG("okarina-linux: signal %d: the run is ended", g_signal.load());
   const char* end = core::ended(id);
   char line[800];

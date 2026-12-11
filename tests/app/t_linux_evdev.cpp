@@ -169,26 +169,30 @@ int main() {
   const int t = fake(r, "touch", ts, evdev::kTouch);
   const int l = fake(r, "lid", none, evdev::kLid);
   const int h = fake(r, "home", none, evdev::kHome);
-  check(r.lid() == 0 && r.home() == 0, "lid open, no home press at the start");
+  check(r.lid() == 0 && r.home_since() == 0, "lid open, no home key down at the start");
   check(r.start(), "the reader starts");
 
   // Buttons: applied at SYN_REPORT only.
-  send(j, EV_KEY, BTN_SOUTH, 1);
+  send(j, EV_KEY, BTN_EAST, 1);
   settle();
   check(sample().pad == 0, "a key before its SYN_REPORT is not applied");
   syn(j);
-  check(until([] { return sample().pad == 0x001; }), "BTN_SOUTH is the 3DS A");
-  send(j, EV_KEY, BTN_SOUTH, 2);  // a repeat changes nothing
-  send(j, EV_KEY, BTN_WEST, 1);
+  check(until([] { return sample().pad == 0x001; }), "BTN_EAST (the labelled A) is the 3DS A");
+  send(j, EV_KEY, BTN_EAST, 2);  // a repeat changes nothing
+  send(j, EV_KEY, BTN_NORTH, 1);
   send(j, EV_KEY, BTN_TL, 1);
   send(j, EV_KEY, BTN_DPAD_UP, 1);
   syn(j);
   check(until([] { return sample().pad == (0x001 | 0x800 | 0x200 | 0x040); }),
-        "BTN_WEST Y, BTN_TL L, BTN_DPAD_UP up, A still held");
-  send(j, EV_KEY, BTN_SOUTH, 0);
-  send(j, EV_KEY, BTN_WEST, 0);
+        "BTN_NORTH Y, BTN_TL L, BTN_DPAD_UP up, A still held");
+  send(j, EV_KEY, BTN_EAST, 0);
+  send(j, EV_KEY, BTN_NORTH, 0);
   send(j, EV_KEY, BTN_TL, 0);
   send(j, EV_KEY, BTN_DPAD_UP, 0);
+  // The Plus's four labelled buttons: A BTN_EAST, B BTN_SOUTH, X BTN_WEST, Y BTN_NORTH.
+  check(evdev::pad_bit(BTN_EAST) == 0x001 && evdev::pad_bit(BTN_SOUTH) == 0x002 &&
+            evdev::pad_bit(BTN_WEST) == 0x400 && evdev::pad_bit(BTN_NORTH) == 0x800,
+        "the labelled A, B, X, Y are the 3DS A, B, X, Y");
   send(j, EV_KEY, BTN_TR2, 1);  // no 3DS button
   syn(j);
   check(until([] { return sample().pad == 0; }), "all released; BTN_TR2 (ZR) is no 3DS button");
@@ -262,7 +266,7 @@ int main() {
   check(until([] { return sample().touch_down == 0; }), "the finger lifted");
 
   // SYN_DROPPED on a device without EVIOCG*: the held button released, the packet ignored.
-  send(j, EV_KEY, BTN_SOUTH, 1);
+  send(j, EV_KEY, BTN_EAST, 1);
   syn(j);
   check(until([] { return sample().pad == 0x001; }), "A held before the overrun");
   send(j, EV_SYN, SYN_DROPPED, 0);
@@ -272,7 +276,7 @@ int main() {
         "SYN_DROPPED: the state not readable, released; the dropped packet ignored");
 
   // The lid: closed is SLEEP for the game, the buttons released, the main loop's flag.
-  send(j, EV_KEY, BTN_SOUTH, 1);
+  send(j, EV_KEY, BTN_EAST, 1);
   syn(j);
   check(until([] { return sample().pad == 0x001; }), "A held before the lid closes");
   send(l, EV_SW, SW_LID, 1);
@@ -284,18 +288,60 @@ int main() {
   send(l, EV_SW, SW_LID, 0);
   syn(l);
   check(until([&r] { return r.lid() == 0; }), "the lid open again");
-  send(j, EV_KEY, BTN_SOUTH, 0);
+  send(j, EV_KEY, BTN_EAST, 0);
   syn(j);
 
-  // The home key: each press counted for the main loop; a release is no press.
+  // The home key ends the run only when held (evdev::kHomeHoldNs): the reader dates the press, the
+  // main loop asks home_held(now). The hold is checked on synthetic clocks, not by waiting.
+  const int64_t hold = evdev::kHomeHoldNs;
+  check(hold == 1500000000, "the hold is 1.5 s");
+  // A short press and release: nothing is held, at any later time.
   send(h, EV_KEY, BTN_Z, 1);
   syn(h);
+  check(until([&r] { return r.home_since() != 0; }), "the home key's press is dated");
+  const int64_t p1 = r.home_since();
+  check(!r.home_held(p1 + hold - 1) && r.home_held(p1 + hold), "held at 1.5 s, not before");
   send(h, EV_KEY, BTN_Z, 0);
   syn(h);
-  check(until([&r] { return r.home() == 1; }), "the home key's press counted once");
+  check(until([&r] { return r.home_since() == 0; }), "the release clears the press");
+  check(!r.home_held(p1 + 10 * hold), "a released key never counts as held, however late");
+  // Press, release, press: the hold counts from the second press; repeats do not restart it.
+  send(h, EV_KEY, BTN_Z, 1);
+  syn(h);
+  check(until([&r] { return r.home_since() != 0; }), "the second press is dated");
+  const int64_t p2 = r.home_since();
+  check(p2 > p1, "the hold is measured from the second press");
+  check(!r.home_held(p2 + hold - 1) && r.home_held(p2 + hold), "held 1.5 s after the second press");
+  send(h, EV_KEY, BTN_Z, 2);
+  syn(h);
+  settle();
+  check(r.home_since() == p2, "a key repeat does not restart the hold");
+  // The lid closes while it is held: no hold, even after the lid opens; a press with the lid
+  // closed is not counted.
+  send(l, EV_SW, SW_LID, 1);
+  syn(l);
+  check(until([&r] { return r.lid() == 1 && r.home_since() == 0; }),
+        "the lid closed clears a held key");
+  send(h, EV_KEY, BTN_Z, 1);
+  syn(h);
+  settle();
+  check(r.home_since() == 0, "a press while the lid is closed is not counted");
+  send(l, EV_SW, SW_LID, 0);
+  syn(l);
+  check(until([&r] { return r.lid() == 0; }) && !r.home_held(p2 + 100 * hold),
+        "no hold after the lid opens");
+  send(h, EV_KEY, BTN_Z, 0);
+  syn(h);
+  // An overrun (SYN_DROPPED) may lose the release: the key is not held on.
+  send(h, EV_KEY, BTN_Z, 1);
+  syn(h);
+  check(until([&r] { return r.home_since() != 0; }), "pressed again");
+  send(h, EV_SYN, SYN_DROPPED, 0);
+  syn(h);
+  check(until([&r] { return r.home_since() == 0; }), "SYN_DROPPED clears the held key");
 
   // A device that disappears: named, what it held released, the others go on.
-  send(j, EV_KEY, BTN_EAST, 1);
+  send(j, EV_KEY, BTN_SOUTH, 1);
   send(j, EV_ABS, ABS_X, 4096);
   syn(j);
   check(until([] { return sample().pad == 0x002 && sample().cpad != 0; }), "B and the stick held");
@@ -313,9 +359,15 @@ int main() {
   check(until([] { return sample().touch_down == 0; }), "the touchscreen gone: the touch ends");
   close(l);
   check(until([&r] { return r.lid() == -1; }), "the lid gone: no lid");
+  // The home device disappears while its key is down: no hold, no end.
+  send(h, EV_KEY, BTN_Z, 1);
+  syn(h);
+  check(until([&r] { return r.home_since() != 0; }), "the home key down again");
+  close(h);
+  check(until([&r] { return r.home_since() == 0; }) && !r.home_held(r.monotonic_ns() + 100 * hold),
+        "the home device gone while held: no hold");
 
   r.stop();
-  close(h);
   input_attach(nullptr);
   free(g_c);
   if (g_fail != 0) {

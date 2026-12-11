@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "app_log.h"
@@ -59,8 +60,14 @@ int classify(const Caps& c, const char* name, const char* path, const char* touc
 // no 3DS button and are not mapped, as on Android.
 uint32_t pad_bit(int code) {
   switch (code) {
-    case BTN_SOUTH: return 1u << 0;    // A
-    case BTN_EAST: return 1u << 1;     // B
+    // The RG DS Plus's retrogame_joypad sends its labelled buttons as: A BTN_EAST, B BTN_SOUTH,
+    // X BTN_WEST, Y BTN_NORTH (owner's observation 2026-12-11: with the positional mapping A acted
+    // as B and X as Y). The kernel's gamepad specification names BTN_SOUTH/EAST/NORTH/WEST by
+    // position (`docs/reference/Linux gamepad specification - kernel.org.txt`), so this is the
+    // Nintendo-label layout; Android's key layout of the same device (Input.java) is unaffected.
+    // ASSUMPTION: other joypads are not mapped here; flips if okarina-linux must take one.
+    case BTN_EAST: return 1u << 0;     // A
+    case BTN_SOUTH: return 1u << 1;    // B
     case BTN_SELECT: return 1u << 2;   // SELECT
     case BTN_START: return 1u << 3;    // START
     case BTN_DPAD_RIGHT: return 1u << 4;
@@ -69,8 +76,8 @@ uint32_t pad_bit(int code) {
     case BTN_DPAD_DOWN: return 1u << 7;
     case BTN_TR: return 1u << 8;       // R
     case BTN_TL: return 1u << 9;       // L
-    case BTN_NORTH: return 1u << 10;   // X
-    case BTN_WEST: return 1u << 11;    // Y
+    case BTN_WEST: return 1u << 10;    // X
+    case BTN_NORTH: return 1u << 11;   // Y
     default: return 0;
   }
 }
@@ -113,6 +120,7 @@ void Mapper::event(const struct input_event& e) {
   if (e.type == EV_SYN) {
     if (e.code == SYN_DROPPED) {
       dropping = true;
+      if (role == kHome && home != nullptr) home->store(0);  // a release may be lost
       LOG("evdev: %s: events dropped (SYN_DROPPED): the packet is ignored, the device's state "
           "read again",
           role_name(role));
@@ -160,15 +168,25 @@ void Mapper::event(const struct input_event& e) {
             input::lost("lid closed");
             input::system_event(boundary::kEventSleep);
           }
+          if (closed && home != nullptr) home->store(0);  // a held key does not end the paused run
           LOG("evdev: lid %s", closed ? "closed" : "opened");
           lid->store(closed);
         }
       }
       break;
     case kHome:
-      if (e.type == EV_KEY && e.value == 1 && home != nullptr) {  // any key of the home device
-        LOG("evdev: home key pressed");
-        home->fetch_add(1);
+      // Any key of the home device; value 2 is the key's repeat, not a new press. A press while
+      // the lid is closed (the run is paused) is not counted.
+      if (e.type == EV_KEY && home != nullptr && e.value != 2) {
+        if (e.value == 0) {
+          if (home->exchange(0) != 0) LOG("evdev: home key released");
+        } else if (home->load() == 0 && (lid == nullptr || lid->load() != 1)) {
+          const int64_t t = mono_ts && (e.time.tv_sec != 0 || e.time.tv_usec != 0)
+                                ? int64_t(e.time.tv_sec) * 1000000000 + int64_t(e.time.tv_usec) * 1000
+                                : Reader::monotonic_ns();
+          LOG("evdev: home key pressed");
+          home->store(t);
+        }
       }
       break;
     default:
@@ -230,6 +248,7 @@ void Mapper::release() {
 
 void Mapper::gone() {
   dropping = false;
+  if (role == kHome && home != nullptr) home->store(0);
   release();
 }
 
@@ -279,6 +298,12 @@ void read_state(int fd, Mapper& m) {
 }
 }  // namespace
 
+int64_t Reader::monotonic_ns() {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return int64_t(t.tv_sec) * 1000000000 + t.tv_nsec;
+}
+
 bool Reader::add(int fd, const char* name, const Caps& caps, int role, int panel_w, int panel_h) {
   if (n_ >= kMaxDevices || running_) {
     close(fd);
@@ -291,7 +316,7 @@ bool Reader::add(int fd, const char* name, const Caps& caps, int role, int panel
   d.map.role = role;
   d.map.configure(caps, panel_w, panel_h);
   d.map.lid = &lid_;
-  d.map.home = &home_;
+  d.map.home = &home_since_;
   d.have = 0;
   if (role == kLid) lid_.store(0);
   return true;
@@ -355,6 +380,10 @@ int Reader::open_all(const char* dir, const char* touch_path, int panel_w, int p
     char label[80];
     snprintf(label, sizeof label, "%.12s \"%.60s\"", names[k], name);
     if (!add(fd, label, caps, role, panel_w, panel_h)) continue;
+    if (role == kHome) {  // timestamps on the clock the main loop reads
+      int clk = CLOCK_MONOTONIC;
+      dev_[n_ - 1].map.mono_ts = ioctl(fd, EVIOCSCLOCKID, &clk) == 0;
+    }
     if (role == kLid) {  // the lid's state now: a run started with the lid closed waits
       uint8_t sw[SW_CNT / 8 + 1] = {};
       if (ioctl(fd, EVIOCGSW(sizeof sw), sw) >= 0) lid_.store((sw[SW_LID / 8] >> (SW_LID % 8)) & 1);
