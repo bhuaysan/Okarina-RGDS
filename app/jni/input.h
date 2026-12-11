@@ -1,6 +1,8 @@
-// The app's input half (round 082, app/jni/input.cpp): the render thread tells it where the
-// boundary's control page is and where the bottom screen is drawn; Input.java's events arrive on
-// the UI thread and are written into the boundary's input block from there.
+// The app's input half (round 082, app/jni/input_core.cpp): the render thread tells it where the
+// boundary's control page is and where the bottom screen is drawn; the platform's input events
+// (Android: Input.java's on the UI thread, input.cpp; okarina-linux: the evdev reader thread,
+// app/linux/evdev.cpp) arrive through namespace input below and are written into the boundary's
+// input block from there.
 #ifndef APP_JNI_INPUT_H
 #define APP_JNI_INPUT_H
 
@@ -85,5 +87,28 @@ void input_gyro(uint32_t yaw, uint32_t pitch, uint32_t roll, const int32_t grav[
 // corner (x, y), counted from the surface's top left as touches are, and size w x h (the render
 // thread, at the first frame).
 void input_place(int x, int y, int w, int h, int width);
+
+// The platform's input events, each mapped and written into the boundary's input block
+// (input_core.cpp). All are called by one thread, the platform's input thread (Android's UI
+// thread, okarina-linux's evdev reader), which also owns the state they keep between calls.
+namespace input {
+// The 3DS buttons held: PAD bits 0-11 ("PAD State"); bits above are dropped.
+void pad(uint32_t bits);
+// L3 (which 0) or R3 (1) pressed or released (chord.h: the mark, the counter, the savestates).
+void thumb(int which, bool down);
+// The first finger on the bottom screen's surface at (x, y) (from its top left, in surface
+// pixels), or lifted (down false); mapped by touch_pixel onto where input_place said the image is.
+void touch(bool down, float x, float y);
+// The left stick, each axis -1..1, +1 right and down (stick_cpad).
+void stick(float x, float y);
+// The buttons stopped reaching the app (`why` names it in the log): all released, the stick
+// centred, the clicks up with no action; the touch is left alone.
+void lost(const char* why);
+// One mark more for the guest (L3; boundary.h "Marks").
+void mark();
+// HOME (boundary::kEventHome) or SLEEP (kEventSleep) for the game (boundary.h "System events");
+// any other value is refused by name.
+void system_event(uint32_t event);
+}  // namespace input
 
 #endif  // APP_JNI_INPUT_H
