@@ -48,6 +48,7 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
         fi
         st "$FIX/save-kill.txt" "$FIX/save-kill" tests/guest/save_kill.sh "$FIX/guest/guest" "$FIX/guest"
         st "$FIX/save-lock.txt" "$FIX/save-lock" tests/guest/save_lock.sh "$FIX/guest/guest" "$FIX/guest"
+        st "$FIX/save-helper.txt" "$FIX/save-helper" tests/guest/save_helper.sh "$FIX/guest/guest" "$FIX/guest"
       ) &
       state_pid="$state_pid $!"
     fi
@@ -1652,11 +1653,13 @@ PY
 fi
 
 # --- spike S43: --measure's SAVE and STALL lines. t_fs_save_write under --measure 1 changes the
-# save archive once and commits once: one SAVE line for the undo copy and one for the commit, each
-# with its named steps and the thread's rusage. f_measure_stall under --capture --measure 1 spins
-# in frame 1: a STALL line for frame 1 whose process user time is at least half its game time.
-# Without --measure neither line is printed (the t_ loop's own run of t_fs_save_write, and
-# f_measure_stall under --capture alone).
+# save archive once and commits once: a SAVE line for the change (the guest thread's wait for the
+# helper and the view), one for the commit (the guest thread's copy and queue: what the game waits
+# for) and one for the helper's durability work (runtime/hle/ipc_fs.cpp, the commit), each with its
+# named steps and its thread's rusage; the helper's line may come before or after the commit's.
+# f_measure_stall under --capture --measure 1 spins in frame 1: a STALL line for frame 1 whose
+# process user time is at least half its game time. Without --measure neither line is printed
+# (the t_ loop's own run of t_fs_save_write, and f_measure_stall under --capture alone).
 if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/f_measure_stall.elf" ] && [ -e "$FIX/guest/t_fs_save_write.elf" ]; then
   rm -rf "$FIX/cap-mst" "$FIX/cap-mst0"
   set +e
@@ -1666,15 +1669,23 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/f_measure_stall.elf" ] && [ -e 
   set -e
   mst_ok=$(python3 - "$FIX/guest-measure-save.txt" "$FIX/guest-measure-stall.txt" <<'PY'
 import re, sys
-th = r"; thread: \d+ voluntary switches, \d+ involuntary, \d+ major faults, user [0-9.]+ system [0-9.]+ ms$"
-undo = re.compile(r"^guest: SAVE frame 0 undo ([0-9.]+) ms: copy\+fsync ([0-9.]+), fsync dir ([0-9.]+), rename\+fsync save-dir ([0-9.]+)" + th)
-commit = re.compile(r"^guest: SAVE frame 0 commit ([0-9.]+) ms: fsync files ([0-9.]+), fsync dir ([0-9.]+), rename\+fsync save-dir ([0-9.]+), remove undo ([0-9.]+)" + th)
+th = r"; (guest|helper) thread: \d+ voluntary switches, \d+ involuntary, \d+ major faults, user [0-9.]+ system [0-9.]+ ms$"
+kinds = {
+    "change": (re.compile(r"^guest: SAVE frame 0 change ([0-9.]+) ms: wait ([0-9.]+), view ([0-9.]+)" + th), "guest"),
+    "commit": (re.compile(r"^guest: SAVE frame 0 commit ([0-9.]+) ms: copy ([0-9.]+), queue ([0-9.]+)" + th), "guest"),
+    "durable": (re.compile(r"^guest: SAVE frame 0 durable ([0-9.]+) ms: undo copy\+fsync ([0-9.]+), fsync undo dir ([0-9.]+), "
+                           r"rename\+fsync save-dir ([0-9.]+), apply ([0-9.]+), fsync files ([0-9.]+), fsync dir ([0-9.]+), "
+                           r"rename\+fsync save-dir ([0-9.]+), remove undo ([0-9.]+)" + th), "helper"),
+}
 save = [l.rstrip("\n") for l in open(sys.argv[1], errors="replace") if l.startswith("guest: SAVE ")]
-ok = len(save) == 2 and undo.match(save[0]) and commit.match(save[1])
-if ok:
-    for m in (undo.match(save[0]), commit.match(save[1])):
-        steps = [float(x) for x in m.groups()[1:]]
-        ok = ok and abs(sum(steps) - float(m.group(1))) <= 0.01 * len(steps) + 0.01
+ok = len(save) == 3
+for name, (rx, who) in kinds.items():
+    m = [rx.match(l) for l in save if rx.match(l)]
+    ok = ok and len(m) == 1 and m[0].group(m[0].lastindex) == who
+    if ok:
+        g = m[0].groups()
+        steps = [float(x) for x in g[1:-1]]
+        ok = abs(sum(steps) - float(g[0])) <= 0.01 * len(steps) + 0.01
 stall = re.compile(r"^guest: STALL frame (\d+) game ([0-9.]+) ms of ([0-9.]+) \| in it: save ([0-9.]+) dsp ([0-9.]+) "
                    r"write-fault handler ([0-9.]+) ms \| process: \d+ voluntary switches, \d+ involuntary, "
                    r"\d+ major faults, \d+ minor, user ([0-9.]+) system ([0-9.]+) ms$")
@@ -1928,6 +1939,12 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$
     echo "ok:   a guest kept out of a held save folder: $(sed -n 's/^SAVE-LOCK: PASS //p' "$FIX/save-lock.txt") (tests/guest/save_lock.sh)"
   else
     echo "FAIL: a guest kept out of a held save folder (tests/guest/save_lock.sh):"; cat "$FIX/save-lock.txt"; fail=1
+  fi
+  # tests/guest/save_helper.sh: the save's helper thread - a failure stops by name, END waits for it.
+  if grep -q '^SAVE-HELPER: PASS' "$FIX/save-helper.txt"; then
+    echo "ok:   the save's helper thread: $(sed -n 's/^SAVE-HELPER: PASS //p' "$FIX/save-helper.txt") (tests/guest/save_helper.sh)"
+  else
+    echo "FAIL: the save's helper thread (tests/guest/save_helper.sh):"; cat "$FIX/save-helper.txt"; fail=1
   fi
   # tests/guest/save_kill_syscalls.sh: kills at every host call that changes the save directory,
   # not only at the hook's steps (strace; a named skip without it).

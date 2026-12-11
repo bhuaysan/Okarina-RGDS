@@ -261,7 +261,10 @@ void ready_pollers() {
 void end_if_done() {
   if (g_stop_at != 0 && g_frames == g_stop_at)
     hle_stop("forced at frame %u (test)", unsigned(g_frames));
+  fs_save_check();   // a commit the save's helper thread could not make durable stops here
   if (g_frames_max != 0 && g_frames == g_frames_max) {
+    fs_save_drain();
+    fs_save_end();
     hid_input_report_unseen();   // an anchor that never came (round 117)
     fprintf(stderr, "dsp: %u audio frames\n", unsigned(g_audio_frames));
     fprintf(stderr, "guest: END after %u frames\n", unsigned(g_frames));

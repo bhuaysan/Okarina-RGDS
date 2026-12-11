@@ -546,6 +546,7 @@ bool copy_file(const char* from, const char* to) {
 // regular files with names OpenFile admits are there in a run of the game; anything else is
 // the host's and refuses the save by name.
 bool copy_save_out(const char* dir, char* why, size_t size) {
+  fs_save_drain();   // the commits before it are on disk first (ipc_fs.cpp, the commit)
   const char* from = fs_savedata_dir();
   DIR* d = opendir(from);
   if (d == nullptr) {

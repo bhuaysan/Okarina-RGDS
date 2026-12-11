@@ -3,10 +3,11 @@
 // Command headers:
 // docs/reference/Filesystem services - 3dbrew.html; request and reply of each command: its own
 // saved page. Only the commands the game's own run has asked for are answered.
-// HLE-STATUS [fs:USER] partial: RomFS read in place; SaveData as a host directory (D11), its changes reach a later run only through ControlArchive commit (an undo copy, put back at start after a kill); DeleteFile of a closed existing file; savestate: stored, the save files copied, an open one reopened by its name
+// HLE-STATUS [fs:USER] partial: RomFS read in place; SaveData as a host directory (D11), its changes reach a later run only through ControlArchive commit (the run works in a view, a helper thread makes each commit durable behind an undo copy, put back at start after a kill); DeleteFile of a closed existing file; savestate: stored, the save files copied, an open one reopened by its name
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -54,19 +55,39 @@ bool archive_open(uint64_t handle) {
   return false;
 }
 
+// A save file is at most this large: SetSize beyond it stops. The game asks for 0x14DC
+// (ledger A82); the archive's real quota is on no saved page.
+constexpr uint64_t kSaveFileMax = 0x100000;
+
 // --- the commit (ControlArchive action 0, "Commits save data changes":
 // docs/reference/FS_ControlArchive - 3dbrew.html) ----------------------------------------------
-// A later run sees the archive's files as of the last commit, never a mix of committed and
-// uncommitted ones, and never a file torn by a kill between the game's writes. The guest's view
-// stays <save-dir>/savedata, written through (D11), so its own reads see its uncommitted writes.
-// Before its first change after a commit, the archive's files are copied to an undo directory:
-// into savedata.undo.tmp, files and directory fsynced, then renamed to savedata.undo and the
-// rename synced. A commit fsyncs the files and savedata/, then renames savedata.undo to
-// savedata.drop - that rename is the commit point - and removes it. At start (fs_save_recover)
-// what a killed run left is undone: a savedata.undo is put back in place of savedata/. Only a
-// directory renamed to a free name is used: Android's shared storage (a FUSE file system) has no
-// renameat2 RENAME_EXCHANGE (state.cpp, no_exchange). The three names beside savedata/ in
-// --save-dir are the archive's own.
+// A later run sees the archive's files as of the last commit (or, after a kill or a power loss
+// while the commit's durability work still runs, the one before), never a mix of committed and
+// uncommitted ones, and never a file torn by a kill between the game's writes.
+// Two directories: <save-dir>/savedata holds the archive as committed, and only the helper thread
+// below changes it; the guest's view is savedata/ itself until this run's first change, then
+// <save-dir>/savedata.work, a copy made then (without fsync) and kept for the rest of the run
+// (g_view_work). Every change of the game goes to the view; its own reads see it. A commit takes
+// a copy of the view's files into memory (a job) and returns; the helper then makes it durable,
+// in this order, each step on disk before the next (fsync):
+//   1. the archive's files copied to an undo directory: into savedata.undo.tmp, files and
+//      directory fsynced, then renamed to savedata.undo and the rename synced;
+//   2. the job's files written into savedata/ in place, the files it no longer has unlinked;
+//   3. the files and savedata/ fsynced; savedata.undo renamed to savedata.drop - that rename is
+//      the commit point - and the rename synced; savedata.drop removed.
+// So savedata/ is written in place only after its undo copy is durable (step 1 before 2): a power
+// loss at any point leaves either savedata/ as committed before, or savedata.undo beside it,
+// which the next start puts back. At start (fs_save_recover) what a killed run left is undone: a
+// savedata.undo is put back in place of savedata/, savedata.work and the commit's other own
+// names are removed. Only a directory renamed to a free name is used: Android's shared storage
+// (a FUSE file system) has no renameat2 RENAME_EXCHANGE (state.cpp, no_exchange). The four names
+// beside savedata/ in --save-dir are the archive's own.
+// Design (S43, ROADMAP item 147): the game's FS reply never waits for an fsync - on the RG DS
+// Plus's exFAT card one fsync flushes the whole device (sync_blockdev) and held the guest 150-430
+// ms. What it costs: a commit is durable some time after the game was told it succeeded (the
+// helper's time, 50-450 ms measured there); a kill or power loss in that time loses that commit
+// only (the next run sees the one before); and the archive's files are written twice per commit
+// (the view, then savedata/).
 // ASSUMPTION: the game commits after every change it makes to the archive: its only FSFile
 // Write call site, 0x0042CA20 in 0x0042C964 (after OpenFile Write|Create 0x0042C9D0 and SetSize
 // 0x0042C9F0), is followed by the file's Close (0x0042CA3C) and, when every step succeeded, by
@@ -75,18 +96,76 @@ bool archive_open(uint64_t handle) {
 // Read (flags 1). A file select's delete (the owner's recording 20261204-123600, replayed with
 // --svc-trace) sends DeleteFile, ControlArchive action 0, CloseArchive. Flips if a run shows a
 // change the game closes the archive on uncommitted (CloseArchive below stops on it).
-bool g_changed = false;   // savedata.undo exists: savedata/ holds changes no commit has taken
+bool g_changed = false;    // the view holds changes no commit has taken
+bool g_view_work = false;  // the guest's view is savedata.work (from this run's first change on)
 
-// OOT3D_FS_KILL_AT=<n>: the n-th of the steps below (counted from 1 in this process) prints
-// "guest: FS KILL <n> <step>" and the process kills itself (SIGKILL) - the kill tests' way
-// (tests/guest/save_kill.sh, tests/rom/checks/save-kill.sh) to end a run at each step.
+// The helper's queue: the jobs the commits handed over, oldest first, run one at a time in that
+// order. g_q_lock guards everything here; the guest threads (one runs at a time) and the helper
+// are its only users. The helper runs no guest code and touches no guest memory: a job is the
+// files' bytes on the host heap.
+struct SaveFile {
+  char name[260];   // "/" and the name
+  char* data;
+  size_t size;
+};
+struct SaveJob {
+  uint32_t frame;   // the guest frame of its commit, for the --measure line
+  uint32_t n;
+  SaveFile* files;
+  SaveJob* next;
+};
+pthread_mutex_t g_q_lock = PTHREAD_MUTEX_INITIALIZER;
+pthread_cond_t g_q_work = PTHREAD_COND_INITIALIZER;   // the helper waits for a job
+pthread_cond_t g_q_idle = PTHREAD_COND_INITIALIZER;   // a guest thread waits for an empty queue
+SaveJob* g_q_head = nullptr;
+SaveJob** g_q_tail = &g_q_head;
+bool g_q_busy = false;        // the helper runs a job it took off the queue
+bool g_helper_on = false;     // the helper thread exists (made at the first commit)
+char g_failed[4800];          // not empty: a job failed - why; the helper takes no more
+uint32_t g_failed_frame = 0;
+bool g_failed_told = false;   // its STOP line is printed
+thread_local bool t_helper = false;
+
+void job_free(SaveJob* job) {
+  for (uint32_t i = 0; i < job->n; ++i) free(job->files[i].data);
+  free(job->files);
+  free(job);
+}
+
+// Until the helper has nothing queued or running (or has failed).
+void wait_idle() {
+  pthread_mutex_lock(&g_q_lock);
+  while (g_failed[0] == '\0' && (g_q_head != nullptr || g_q_busy))
+    pthread_cond_wait(&g_q_idle, &g_q_lock);
+  pthread_mutex_unlock(&g_q_lock);
+}
+
+bool helper_failed(char* why, size_t size, uint32_t* frame) {
+  pthread_mutex_lock(&g_q_lock);
+  const bool failed = g_failed[0] != '\0';
+  if (failed) {
+    snprintf(why, size, "%s", g_failed);
+    *frame = g_failed_frame;
+  }
+  pthread_mutex_unlock(&g_q_lock);
+  return failed;
+}
+
+// OOT3D_FS_KILL_AT=<n>: the n-th of the steps below (counted from 1 in this process, on the
+// guest threads and the helper together) prints "guest: FS KILL <n> <step>" and the process kills
+// itself (SIGKILL) - the kill tests' way (tests/guest/save_kill.sh, tests/rom/checks/save-kill.sh)
+// to end a run at each step. With it set, a guest thread's step first waits for the helper's
+// queue to empty, so the steps keep one order from run to run (the helper's steps of a commit
+// come before the guest's steps of the next change); without it nothing here waits.
 void kill_point(const char* step) {
   static const uint32_t at = [] {
     const char* e = getenv("OOT3D_FS_KILL_AT");
     return e != nullptr ? uint32_t(strtoul(e, nullptr, 10)) : 0u;
   }();
   static uint32_t n = 0;
-  if (at == 0 || ++n != at) return;
+  if (at == 0) return;
+  if (!t_helper) wait_idle();
+  if (__atomic_add_fetch(&n, 1, __ATOMIC_SEQ_CST) != at) return;
   fprintf(stderr, "guest: FS KILL %u %s\n", unsigned(at), step);
   raise(SIGKILL);
 }
@@ -95,8 +174,13 @@ void archive_path(char* out, size_t size, const char* suffix) {
   snprintf(out, size, "%s/savedata%s", g_save_dir, suffix);
 }
 
-// A directory of the commit's own (savedata.undo.tmp, .drop) removed; false when something
-// that is not a directory of files is at the name (never followed, never removed).
+// The guest's view of the archive: savedata/ until the run's first change, then savedata.work.
+void view_path(char* out, size_t size, const char* name) {
+  snprintf(out, size, "%s/savedata%s%s", g_save_dir, g_view_work ? ".work" : "", name);
+}
+
+// A directory of the commit's own (savedata.undo.tmp, .drop, .work) removed; false when
+// something that is not a directory of files is at the name (never followed, never removed).
 bool remove_own(const char* dir) {
   struct stat64 st;
   if (lstat64(dir, &st) != 0) return errno == ENOENT;
@@ -142,13 +226,15 @@ bool each_save_file(const char* dir, char* bad, size_t bad_size, F each) {
   return ok;
 }
 
-// --measure (spike S43): the undo copy and the commit each print one line, "guest: SAVE frame
-// <f> <undo|commit> <ms> ms: <step> <ms>, ...; thread: <n> voluntary switches, <n> involuntary,
-// <n> major faults, user <ms> system <ms>": the frame the capture records (capture_state_frame),
-// each step's wall time (CLOCK_MONOTONIC) and the calling thread's rusage over the whole
-// (RUSAGE_THREAD; a voluntary switch is one "to await availability of a resource",
-// docs/reference/getrusage(2) - Linux man-pages 6.19.txt). A wall time far above user + system
-// is time the thread was blocked in the kernel. The whole also goes to the frame's STALL line
+// --measure (spike S43): the guest thread's part of a save and the helper's each print one line,
+// "guest: SAVE frame <f> <change|commit|durable> <ms> ms: <step> <ms>, ...; <guest|helper>
+// thread: <n> voluntary switches, <n> involuntary, <n> major faults, user <ms> system <ms>": the
+// frame the capture records (capture_state_frame; the commit's for the helper's line), each
+// step's wall time (CLOCK_MONOTONIC) and the thread's rusage over the whole (RUSAGE_THREAD; a
+// voluntary switch is one "to await availability of a resource", docs/reference/getrusage(2) -
+// Linux man-pages 6.19.txt). "change" and "commit" are the time the game waits for; "durable" is
+// the helper's, beside the game. A wall time far above user + system is time the thread was
+// blocked in the kernel. A guest thread's whole also goes to the frame's STALL line
 // (capture_measure_save). Nothing is read or printed while --measure is off.
 struct SaveSteps {
   bool on = capture_measure_on();
@@ -176,7 +262,7 @@ struct SaveSteps {
     }
     last = t;
   }
-  void end(const char* what) {
+  void end(const char* what, uint32_t frame) {
     if (!on) return;
     rusage r;
     getrusage(RUSAGE_THREAD, &r);
@@ -185,81 +271,282 @@ struct SaveSteps {
       return double(a.tv_sec - b.tv_sec) * 1e3 + double(a.tv_usec - b.tv_usec) / 1e3;
     };
     fprintf(stderr,
-            "guest: SAVE frame %u %s %.3f ms: %s; thread: %ld voluntary switches, %ld involuntary, "
-            "%ld major faults, user %.3f system %.3f ms\n",
-            unsigned(capture_state_frame()), what, double(all) / 1e6, text,
+            "guest: SAVE frame %u %s %.3f ms: %s; %s thread: %ld voluntary switches, %ld "
+            "involuntary, %ld major faults, user %.3f system %.3f ms\n",
+            unsigned(frame), what, double(all) / 1e6, text, t_helper ? "helper" : "guest",
             long(r.ru_nvcsw - r0.ru_nvcsw), long(r.ru_nivcsw - r0.ru_nivcsw),
             long(r.ru_majflt - r0.ru_majflt), ms(r.ru_utime, r0.ru_utime),
             ms(r.ru_stime, r0.ru_stime));
-    capture_measure_save(all);
+    if (!t_helper) capture_measure_save(all);
   }
 };
 
-// Before every change (OpenFile Write|Create, SetSize, Write, DeleteFile): after a commit, the
-// first one makes the undo copy (above). A failure stops: the change would be one no kill undoes.
-void before_change() {
-  if (g_changed) return;
-  char dir[4200], tmp[4300], undo[4300];
+// One file copied, no fsync (the view: nothing durable rests on it). false: errno says why.
+bool copy_plain(const char* from, const char* to) {
+  const int in = open(from, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+  if (in < 0) return false;
+  const int out = open(to, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0644);
+  bool ok = out >= 0;
+  char buf[16384];
+  while (ok) {
+    const ssize_t n = read(in, buf, sizeof buf);
+    if (n <= 0) {
+      ok = n == 0;
+      break;
+    }
+    for (ssize_t done = 0; ok && done < n;) {
+      const ssize_t w = write(out, buf + done, size_t(n - done));
+      ok = w > 0;
+      done += w > 0 ? w : 0;
+    }
+  }
+  const int saved = errno;
+  close(in);
+  if (out >= 0) close(out);
+  errno = saved;
+  return ok;
+}
+
+// `size` bytes from offset 0 of `fd` into `to`, or from `from` into it; false: errno says why.
+bool read_all(int fd, char* to, size_t size) {
+  for (size_t done = 0; done < size;) {
+    const ssize_t n = pread64(fd, to + done, size - done, off64_t(done));
+    if (n <= 0) return false;
+    done += size_t(n);
+  }
+  return true;
+}
+bool write_all(int fd, const char* from, size_t size) {
+  for (size_t done = 0; done < size;) {
+    const ssize_t n = pwrite64(fd, from + done, size - done, off64_t(done));
+    if (n <= 0) return false;
+    done += size_t(n);
+  }
+  return true;
+}
+
+// The helper's part of one commit (the steps 1-3 above). false: why says what failed.
+bool job_run(const SaveJob& job, char* why, size_t size) {
+  SaveSteps steps;
+  char dir[4200], tmp[4300], undo[4300], drop[4300];
   archive_path(dir, sizeof dir, "");
   archive_path(tmp, sizeof tmp, ".undo.tmp");
   archive_path(undo, sizeof undo, ".undo");
-  SaveSteps steps;
-  if (!remove_own(tmp) || mkdir(tmp, 0755) != 0) hle_stop("SaveData: cannot make %s", tmp);
+  archive_path(drop, sizeof drop, ".drop");
+  // 1. The undo copy.
+  if (!remove_own(tmp) || mkdir(tmp, 0755) != 0) {
+    snprintf(why, size, "cannot make %s", tmp);
+    return false;
+  }
   char bad[4600] = "";
-  const bool ok = each_save_file(dir, bad, sizeof bad, [&](const char* name, const char* from) {
+  bool ok = each_save_file(dir, bad, sizeof bad, [&](const char* name, const char* from) {
     char to[4600];
     snprintf(to, sizeof to, "%s%s", tmp, name);
     if (state_copy_file(from, to)) return true;
     snprintf(bad, sizeof bad, "%s cannot be copied: %s", from, strerror(errno));
     return false;
   });
-  if (!ok) hle_stop("SaveData: %s", bad);
-  steps.step("copy+fsync");
-  if (!state_sync_dir(tmp)) hle_stop("SaveData: cannot sync %s", tmp);
-  steps.step("fsync dir");
+  if (!ok) return snprintf(why, size, "%s", bad), false;
+  steps.step("undo copy+fsync");
+  if (!state_sync_dir(tmp)) return snprintf(why, size, "cannot sync %s", tmp), false;
+  steps.step("fsync undo dir");
   kill_point("undo copied");
   if (rename(tmp, undo) != 0 || !state_sync_dir(g_save_dir))
-    hle_stop("SaveData: cannot put %s in place", undo);
+    return snprintf(why, size, "cannot put %s in place", undo), false;
   steps.step("rename+fsync save-dir");
   kill_point("undo in place");
-  g_changed = true;
-  steps.end("undo");
-}
-
-void commit() {
-  if (!g_changed) return;
-  SaveSteps steps;
-  char dir[4200], undo[4300], drop[4300];
-  archive_path(dir, sizeof dir, "");
-  archive_path(undo, sizeof undo, ".undo");
-  archive_path(drop, sizeof drop, ".drop");
-  char bad[4600] = "";
-  const bool ok = each_save_file(dir, bad, sizeof bad, [&](const char*, const char* path) {
+  // 2. The job's files in place; what it no longer has unlinked.
+  ok = each_save_file(dir, bad, sizeof bad, [&](const char* name, const char* path) {
+    for (uint32_t i = 0; i < job.n; ++i)
+      if (strcmp(job.files[i].name, name) == 0) return true;
+    if (unlink(path) == 0) return true;
+    snprintf(bad, sizeof bad, "cannot unlink %s: %s", path, strerror(errno));
+    return false;
+  });
+  for (uint32_t i = 0; ok && i < job.n; ++i) {
+    const SaveFile& f = job.files[i];
+    char path[4600];
+    snprintf(path, sizeof path, "%s%s", dir, f.name);
+    const int fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0644);
+    ok = fd >= 0 && ftruncate64(fd, off64_t(f.size)) == 0 && write_all(fd, f.data, f.size);
+    if (!ok) snprintf(bad, sizeof bad, "cannot write %s: %s", path, strerror(errno));
+    if (fd >= 0) close(fd);
+  }
+  if (!ok) return snprintf(why, size, "%s", bad), false;
+  steps.step("apply");
+  kill_point("applied");
+  // 3. Durable, then the commit point.
+  ok = each_save_file(dir, bad, sizeof bad, [&](const char*, const char* path) {
     const int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     const bool synced = fd >= 0 && fsync(fd) == 0;
     if (fd >= 0) close(fd);
     if (!synced) snprintf(bad, sizeof bad, "%s cannot be synced: %s", path, strerror(errno));
     return synced;
   });
-  if (!ok) hle_stop("ControlArchive commit: %s", bad);
+  if (!ok) return snprintf(why, size, "%s", bad), false;
   steps.step("fsync files");
-  if (!state_sync_dir(dir)) hle_stop("ControlArchive commit: cannot sync %s", dir);
+  if (!state_sync_dir(dir)) return snprintf(why, size, "cannot sync %s", dir), false;
   steps.step("fsync dir");
   kill_point("commit synced");
   if (!remove_own(drop) || rename(undo, drop) != 0 || !state_sync_dir(g_save_dir))
-    hle_stop("ControlArchive commit: cannot move %s aside", undo);
+    return snprintf(why, size, "cannot move %s aside", undo), false;
   steps.step("rename+fsync save-dir");
   kill_point("committed");
-  g_changed = false;
-  if (!remove_own(drop)) hle_stop("ControlArchive commit: cannot remove %s", drop);
+  if (!remove_own(drop)) return snprintf(why, size, "cannot remove %s", drop), false;
   steps.step("remove undo");
   kill_point("undo removed");
-  steps.end("commit");
+  steps.end("durable", job.frame);
+  return true;
 }
 
-// A save file is at most this large: SetSize beyond it stops. The game asks for 0x14DC
-// (ledger A82); the archive's real quota is on no saved page.
-constexpr uint64_t kSaveFileMax = 0x100000;
+void* helper_main(void*) {
+  t_helper = true;
+  pthread_mutex_lock(&g_q_lock);
+  for (;;) {
+    while (g_q_head == nullptr) pthread_cond_wait(&g_q_work, &g_q_lock);
+    SaveJob* job = g_q_head;
+    g_q_head = job->next;
+    if (g_q_head == nullptr) g_q_tail = &g_q_head;
+    g_q_busy = true;
+    pthread_mutex_unlock(&g_q_lock);
+    char why[4600] = "";
+    const bool ok = job_run(*job, why, sizeof why);
+    pthread_mutex_lock(&g_q_lock);
+    g_q_busy = false;
+    if (!ok) {   // the rest is not run: each job rests on the one before it
+      snprintf(g_failed, sizeof g_failed, "%s", why);
+      g_failed_frame = job->frame;
+      while (SaveJob* rest = g_q_head) {
+        g_q_head = rest->next;
+        job_free(rest);
+      }
+      g_q_tail = &g_q_head;
+    }
+    job_free(job);
+    pthread_cond_broadcast(&g_q_idle);
+  }
+}
+
+// The helper is made with every signal blocked, so that it never takes one meant for the process
+// (a guest thread's own fault and service-call signals are sent to that thread).
+void helper_start() {
+  if (g_helper_on) return;
+  sigset_t all, old;
+  sigfillset(&all);
+  pthread_sigmask(SIG_SETMASK, &all, &old);
+  pthread_t t;
+  const int e = pthread_create(&t, nullptr, helper_main, nullptr);
+  pthread_sigmask(SIG_SETMASK, &old, nullptr);
+  if (e != 0) hle_stop("ControlArchive commit: no host thread for the save's durability work");
+  pthread_detach(t);
+  g_helper_on = true;
+  atexit(fs_save_end);
+}
+
+// A guest thread learns of a failed job here: at every fs:USER request, at every VBlank
+// (threads.cpp) and where it waits for the queue. It stops by name.
+void failed_stop() {
+  char why[4800];
+  uint32_t frame = 0;
+  if (!helper_failed(why, sizeof why, &frame)) return;
+  g_failed_told = true;
+  hle_stop("ControlArchive commit of frame %u (on the save's helper thread): %s", unsigned(frame),
+           why);
+}
+
+// Before every change (OpenFile Write|Create of a new file, SetSize, Write, DeleteFile): the
+// first one after a commit waits for the helper's queue (the commits before it are on disk, so
+// savedata/ is the view's last commit), and the run's first one makes the view (above).
+void before_change() {
+  if (g_changed) return;
+  SaveSteps steps;
+  if (g_helper_on) {
+    wait_idle();
+    failed_stop();
+  }
+  steps.step("wait");
+  if (!g_view_work) {
+    char dir[4200], work[4300];
+    archive_path(dir, sizeof dir, "");
+    archive_path(work, sizeof work, ".work");
+    if (!remove_own(work) || mkdir(work, 0755) != 0) hle_stop("SaveData: cannot make %s", work);
+    char bad[4600] = "";
+    const bool ok = each_save_file(dir, bad, sizeof bad, [&](const char* name, const char* from) {
+      char to[4600];
+      snprintf(to, sizeof to, "%s%s", work, name);
+      if (copy_plain(from, to)) return true;
+      snprintf(bad, sizeof bad, "%s cannot be copied: %s", from, strerror(errno));
+      return false;
+    });
+    if (!ok) hle_stop("SaveData: %s", bad);
+    g_view_work = true;
+    // Every save file the game has open now refers to the view's copy, at the same descriptor.
+    for (const KObject* o = objects_first(); o != nullptr; o = o->live_next) {
+      if (o->kind != ObjKind::session || o->a != kServiceFsFile || o->c == 0 || (o->b & 1) != 0)
+        continue;
+      char path[4400];
+      view_path(path, sizeof path, static_cast<const char*>(o->p));
+      const int mode = (o->b >> 1) == 1 ? O_RDONLY : O_WRONLY | O_CREAT;
+      const int fd = open(path, mode | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0644);
+      if (fd < 0 || dup2(fd, int(o->c - 1)) < 0) hle_stop("SaveData: cannot reopen %s", path);
+      close(fd);
+    }
+    steps.step("view");
+  }
+  g_changed = true;
+  steps.end("change", capture_state_frame());
+}
+
+// The guest thread's part of a commit: the view's files into a job, queued. The game's reply
+// waits for nothing else.
+void commit() {
+  if (g_helper_on) failed_stop();
+  if (!g_changed) return;
+  SaveSteps steps;
+  char work[4300];
+  archive_path(work, sizeof work, ".work");
+  SaveJob* job = static_cast<SaveJob*>(calloc(1, sizeof(SaveJob)));
+  if (job == nullptr) hle_stop("ControlArchive commit: out of memory");
+  const uint32_t frame = capture_state_frame();
+  job->frame = frame;
+  uint32_t cap = 0;
+  char bad[4600] = "";
+  const bool ok = each_save_file(work, bad, sizeof bad, [&](const char* name, const char* path) {
+    if (job->n == cap) {
+      cap = cap == 0 ? 8 : cap * 2;
+      SaveFile* more = static_cast<SaveFile*>(realloc(job->files, cap * sizeof(SaveFile)));
+      if (more == nullptr) hle_stop("ControlArchive commit: out of memory");
+      job->files = more;
+    }
+    SaveFile& f = job->files[job->n];
+    f = SaveFile{};
+    snprintf(f.name, sizeof f.name, "%s", name);
+    const int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    struct stat64 st;
+    bool read = fd >= 0 && fstat64(fd, &st) == 0 && S_ISREG(st.st_mode) &&
+                uint64_t(st.st_size) <= kSaveFileMax;
+    if (read) {
+      f.size = size_t(st.st_size);
+      f.data = static_cast<char*>(malloc(f.size != 0 ? f.size : 1));
+      read = f.data != nullptr && read_all(fd, f.data, f.size);
+    }
+    if (fd >= 0) close(fd);
+    ++job->n;   // freed with the job, read or not
+    if (!read) snprintf(bad, sizeof bad, "%s cannot be read: %s", path, strerror(errno));
+    return read;
+  });
+  if (!ok) hle_stop("ControlArchive commit: %s", bad);
+  steps.step("copy");
+  helper_start();
+  pthread_mutex_lock(&g_q_lock);
+  *g_q_tail = job;
+  g_q_tail = &job->next;
+  pthread_cond_signal(&g_q_work);
+  pthread_mutex_unlock(&g_q_lock);
+  g_changed = false;
+  steps.step("queue");
+  steps.end("commit", frame);   // the job may be the helper's or freed by now
+}
 
 // The one path form the game sends to the save archive (OpenFile, DeleteFile): UTF16 (Filesystem
 // services: PathType), "/" and a name of letters, digits, '_', '-' and '.' (not first), then the
@@ -341,15 +628,19 @@ bool fs_save_lock(const char** why) {
 bool fs_save_recover(const char** why) {
   // What a killed run left beside savedata/ (the commit, above): savedata.undo.tmp is an undo
   // copy never put in place, savedata.drop the undo of a finished commit or the changed files
-  // a recovery killed before its second rename moved aside - neither is kept. savedata.undo
-  // holds the files of the last commit: it replaces savedata/, through the free name .drop.
-  char dir[4200], tmp[4300], undo[4300], drop[4300];
+  // a recovery killed before its second rename moved aside, savedata.work a killed run's view -
+  // none is kept. savedata.undo holds the files of the last commit: it replaces savedata/,
+  // through the free name .drop.
+  char dir[4200], tmp[4300], undo[4300], drop[4300], work[4300];
   archive_path(dir, sizeof dir, "");
   archive_path(tmp, sizeof tmp, ".undo.tmp");
   archive_path(undo, sizeof undo, ".undo");
   archive_path(drop, sizeof drop, ".drop");
+  archive_path(work, sizeof work, ".work");
   *why = "savedata.undo.tmp or savedata.drop in --save-dir is not a directory of files";
   if (!remove_own(tmp) || !remove_own(drop)) return false;
+  *why = "savedata.work in --save-dir is not a directory of files";
+  if (!remove_own(work)) return false;
   struct stat64 st;
   if (lstat64(undo, &st) != 0) {
     *why = "cannot read --save-dir";
@@ -369,6 +660,38 @@ bool fs_save_recover(const char** why) {
   fprintf(stderr, "guest: FS save data put back to its last commit (a run was killed before it)\n");
   *why = "savedata.drop in --save-dir cannot be removed";
   return remove_own(drop);
+}
+
+void fs_save_check() {
+  if (g_helper_on) failed_stop();
+}
+
+void fs_save_drain() {
+  if (!g_helper_on) return;
+  wait_idle();
+  failed_stop();
+}
+
+void fs_save_end() {
+  static bool ended = false;
+  if (ended) return;
+  ended = true;
+  if (g_helper_on) {
+    wait_idle();
+    char why[4800];
+    uint32_t frame = 0;
+    if (!g_failed_told && helper_failed(why, sizeof why, &frame)) {
+      g_failed_told = true;
+      fprintf(stderr,
+              "guest: STOP ControlArchive commit of frame %u (on the save's helper thread): %s\n",
+              unsigned(frame), why);
+    }
+  }
+  if (g_view_work) {   // what it holds beyond the last commit is dropped, as a kill drops it
+    char work[4300];
+    archive_path(work, sizeof work, ".work");
+    remove_own(work);
+  }
 }
 
 bool fs_romfs_set(const char* spec, const char** why) {
@@ -493,6 +816,7 @@ bool fs_romfs_file(const char* path, uint64_t* offset, uint64_t* size, const cha
 }
 
 void fs_request(uint32_t* cmd) {
+  fs_save_check();
   switch (cmd[0]) {
     case 0x08010002:  // Initialize (docs/reference/FS_Initialize - 3dbrew.html)
       // Request word 1 "Must be value 32 (ProcessId Header)": descriptor 0x20, "Let kernel set
@@ -612,12 +936,15 @@ void fs_request(uint32_t* cmd) {
       save_path_name("OpenFile", cmd[4], cmd[5], cmd[8], cmd[9], name);
       hid_input_open_seen(name);   // an "@ open" anchor of --input-script (round 113)
       char path[4400];
-      snprintf(path, sizeof path, "%s/savedata%s", g_save_dir, name);
+      view_path(path, sizeof path, name);
       // Never through a link, and never waiting for a writer of a FIFO: either is the host's,
       // not the game's, and stops below (review 102).
       const int mode = flags == 1 ? O_RDONLY : O_WRONLY | O_CREAT;
       struct stat64 st;
-      if (flags != 1 && lstat64(path, &st) != 0) before_change();   // the open makes the file
+      if (flags != 1 && lstat64(path, &st) != 0) {   // the open makes the file
+        before_change();
+        view_path(path, sizeof path, name);
+      }
       const int fd = open(path, mode | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0644);
       if (flags != 1) kill_point("open for writing");
       if (fd < 0) {
@@ -664,7 +991,7 @@ void fs_request(uint32_t* cmd) {
             strcmp(static_cast<const char*>(o->p), name) == 0)
           hle_stop("DeleteFile %s: still open as a file", name);
       char path[4400];
-      snprintf(path, sizeof path, "%s/savedata%s", g_save_dir, name);
+      view_path(path, sizeof path, name);
       struct stat64 st;
       if (lstat64(path, &st) != 0) {
         if (errno == ENOENT) hle_stop("DeleteFile %s: no such file", name);
@@ -672,6 +999,7 @@ void fs_request(uint32_t* cmd) {
       }
       if (!S_ISREG(st.st_mode)) hle_stop("DeleteFile: %s is not a file", path);
       before_change();
+      view_path(path, sizeof path, name);
       if (unlink(path) != 0) hle_stop("DeleteFile: cannot unlink %s", path);
       kill_point("delete");
       cmd[0] = ipc_header(0x804, 1, 0);
@@ -689,6 +1017,7 @@ void fs_request(uint32_t* cmd) {
 // flag Read, SetSize and Write need flag Write; without it they stop (no saved page gives the
 // result a console answers).
 void fs_file_request(KObject* file, uint32_t* cmd) {
+  fs_save_check();
   if ((file->b & 1) != 0) hle_stop("file command 0x%08x after Close", unsigned(cmd[0]));
   const uint32_t flags = file->b >> 1;
   const bool write = cmd[0] == 0x08030102 || cmd[0] == 0x08050080;
@@ -834,7 +1163,7 @@ const char* fs_save_dir() { return g_save_dir; }
 
 const char* fs_savedata_dir() {
   static char dir[4200];
-  snprintf(dir, sizeof dir, "%s/savedata", g_save_dir);
+  view_path(dir, sizeof dir, "");
   return dir;
 }
 
@@ -905,7 +1234,7 @@ const char* fs_state_load(const StateFs& s, const StateFsFile* files, uint32_t f
   for (uint32_t k = 0; k < files_n; ++k) {
     KObject* o = objects[files[k].object];
     char path[4400];
-    snprintf(path, sizeof path, "%s/savedata%s", g_save_dir, files[k].name);
+    view_path(path, sizeof path, files[k].name);
     const int mode = (o->b >> 1) == 1 ? O_RDONLY : O_WRONLY | O_CREAT;
     const int fd = open(path, mode | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0644);
     struct stat64 st;

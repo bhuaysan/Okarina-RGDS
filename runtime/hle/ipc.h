@@ -116,6 +116,16 @@ bool fs_save_lock(const char** why);
 // uncommitted are undone (ipc_fs.cpp, the commit), so the game finds the files of the last
 // ControlArchive commit. false, with *why the reason, if --save-dir holds something else there.
 bool fs_save_recover(const char** why);
+// The save archive's commits are made durable by a helper thread (ipc_fs.cpp, the commit); these
+// are a guest thread's ways to meet it. fs_save_check: a failed commit stops the run by name
+// (hle_stop) - called at every fs:USER request and every VBlank. fs_save_drain: waits until every
+// queued commit is on disk, then the check - before a savestate copies the save files and before
+// END or ExitProcess. fs_save_end: at the process's end (hle_stop, END, ExitProcess, atexit),
+// once: waits as fs_save_drain does, prints a failed commit's STOP line if none was printed, and
+// removes the run's view of the archive; it never exits.
+void fs_save_check();
+void fs_save_drain();
+void fs_save_end();
 // The guest's --input-script argument: a text file of lines "<frame> <buttons>" (the owner's
 // rule D12, docs/guest-process.md §11). Called by main() before the game starts; false, with
 // *why the reason, if the file cannot be read or a line is malformed; ipc_hid.cpp.

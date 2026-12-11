@@ -1,13 +1,15 @@
 # The real program's own save under kills (ROADMAP item 124, runtime/hle/ipc_fs.cpp, the
 # commit): from an empty --save-dir, docs/input/save-files.input takes the game to its save
 # (OpenFile Write|Create, SetSize, Write, Close, ControlArchive commit); tools/save-kill.sh kills
-# it (SIGKILL) at each of the eight steps of that save, and each next run - the real program,
+# it (SIGKILL) at each of the nine steps of that save, and each next run - the real program,
 # 60 frames, which opens the save archive and its save file at its start - must find exactly
 # the empty archive or the committed save00.bin, never a torn or uncommitted one; where an undo
-# waits, the next run is killed at both of its recovery steps first. The step count is the game's save flow:
-# undo copied, undo in place, open for writing, set size, write, commit synced, committed, undo
-# removed (one commit; five steps leave an undo, two recovery kills each).
-# expect: save-kill: PASS 8 steps, 1 commits, 10 recovery kills
+# waits, the next run is killed at both of its recovery steps first. The step count is the game's
+# save flow (runtime/hle/ipc_fs.cpp, the commit): on the guest thread, into the run's view
+# (savedata.work), open for writing, set size, write; on the save's helper thread undo copied, undo
+# in place, applied, commit synced, committed, undo removed (one commit; three steps leave an
+# undo, two recovery kills each).
+# expect: save-kill: PASS 9 steps, 1 commits, 6 recovery kills
 # us-only: docs/input/save-files.input is a frame-timed recording of the USA title's save flow
 printf '%s\n' "$ELF" --romfs "$ROM" --frames 3000 --input-script docs/input/save-files.input >"$OUT/writer.args"
 printf '%s\n' "$ELF" --romfs "$ROM" --frames 60 >"$OUT/reader.args"
