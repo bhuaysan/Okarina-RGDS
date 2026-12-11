@@ -60,8 +60,14 @@ int classify(const Caps& c, const char* name, const char* path, const char* touc
 // no 3DS button and are not mapped, as on Android.
 uint32_t pad_bit(int code) {
   switch (code) {
-    case BTN_SOUTH: return 1u << 0;    // A
-    case BTN_EAST: return 1u << 1;     // B
+    // The RG DS Plus's retrogame_joypad sends its labelled buttons as: A BTN_EAST, B BTN_SOUTH,
+    // X BTN_WEST, Y BTN_NORTH (owner's observation 2026-12-11: with the positional mapping A acted
+    // as B and X as Y). The kernel's gamepad specification names BTN_SOUTH/EAST/NORTH/WEST by
+    // position (`docs/reference/Linux gamepad specification - kernel.org.txt`), so this is the
+    // Nintendo-label layout; Android's key layout of the same device (Input.java) is unaffected.
+    // ASSUMPTION: other joypads are not mapped here; flips if okarina-linux must take one.
+    case BTN_EAST: return 1u << 0;     // A
+    case BTN_SOUTH: return 1u << 1;    // B
     case BTN_SELECT: return 1u << 2;   // SELECT
     case BTN_START: return 1u << 3;    // START
     case BTN_DPAD_RIGHT: return 1u << 4;
@@ -70,8 +76,8 @@ uint32_t pad_bit(int code) {
     case BTN_DPAD_DOWN: return 1u << 7;
     case BTN_TR: return 1u << 8;       // R
     case BTN_TL: return 1u << 9;       // L
-    case BTN_NORTH: return 1u << 10;   // X
-    case BTN_WEST: return 1u << 11;    // Y
+    case BTN_WEST: return 1u << 10;    // X
+    case BTN_NORTH: return 1u << 11;   // Y
     default: return 0;
   }
 }

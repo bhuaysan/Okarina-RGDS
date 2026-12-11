@@ -173,22 +173,26 @@ int main() {
   check(r.start(), "the reader starts");
 
   // Buttons: applied at SYN_REPORT only.
-  send(j, EV_KEY, BTN_SOUTH, 1);
+  send(j, EV_KEY, BTN_EAST, 1);
   settle();
   check(sample().pad == 0, "a key before its SYN_REPORT is not applied");
   syn(j);
-  check(until([] { return sample().pad == 0x001; }), "BTN_SOUTH is the 3DS A");
-  send(j, EV_KEY, BTN_SOUTH, 2);  // a repeat changes nothing
-  send(j, EV_KEY, BTN_WEST, 1);
+  check(until([] { return sample().pad == 0x001; }), "BTN_EAST (the labelled A) is the 3DS A");
+  send(j, EV_KEY, BTN_EAST, 2);  // a repeat changes nothing
+  send(j, EV_KEY, BTN_NORTH, 1);
   send(j, EV_KEY, BTN_TL, 1);
   send(j, EV_KEY, BTN_DPAD_UP, 1);
   syn(j);
   check(until([] { return sample().pad == (0x001 | 0x800 | 0x200 | 0x040); }),
-        "BTN_WEST Y, BTN_TL L, BTN_DPAD_UP up, A still held");
-  send(j, EV_KEY, BTN_SOUTH, 0);
-  send(j, EV_KEY, BTN_WEST, 0);
+        "BTN_NORTH Y, BTN_TL L, BTN_DPAD_UP up, A still held");
+  send(j, EV_KEY, BTN_EAST, 0);
+  send(j, EV_KEY, BTN_NORTH, 0);
   send(j, EV_KEY, BTN_TL, 0);
   send(j, EV_KEY, BTN_DPAD_UP, 0);
+  // The Plus's four labelled buttons: A BTN_EAST, B BTN_SOUTH, X BTN_WEST, Y BTN_NORTH.
+  check(evdev::pad_bit(BTN_EAST) == 0x001 && evdev::pad_bit(BTN_SOUTH) == 0x002 &&
+            evdev::pad_bit(BTN_WEST) == 0x400 && evdev::pad_bit(BTN_NORTH) == 0x800,
+        "the labelled A, B, X, Y are the 3DS A, B, X, Y");
   send(j, EV_KEY, BTN_TR2, 1);  // no 3DS button
   syn(j);
   check(until([] { return sample().pad == 0; }), "all released; BTN_TR2 (ZR) is no 3DS button");
@@ -262,7 +266,7 @@ int main() {
   check(until([] { return sample().touch_down == 0; }), "the finger lifted");
 
   // SYN_DROPPED on a device without EVIOCG*: the held button released, the packet ignored.
-  send(j, EV_KEY, BTN_SOUTH, 1);
+  send(j, EV_KEY, BTN_EAST, 1);
   syn(j);
   check(until([] { return sample().pad == 0x001; }), "A held before the overrun");
   send(j, EV_SYN, SYN_DROPPED, 0);
@@ -272,7 +276,7 @@ int main() {
         "SYN_DROPPED: the state not readable, released; the dropped packet ignored");
 
   // The lid: closed is SLEEP for the game, the buttons released, the main loop's flag.
-  send(j, EV_KEY, BTN_SOUTH, 1);
+  send(j, EV_KEY, BTN_EAST, 1);
   syn(j);
   check(until([] { return sample().pad == 0x001; }), "A held before the lid closes");
   send(l, EV_SW, SW_LID, 1);
@@ -284,7 +288,7 @@ int main() {
   send(l, EV_SW, SW_LID, 0);
   syn(l);
   check(until([&r] { return r.lid() == 0; }), "the lid open again");
-  send(j, EV_KEY, BTN_SOUTH, 0);
+  send(j, EV_KEY, BTN_EAST, 0);
   syn(j);
 
   // The home key ends the run only when held (evdev::kHomeHoldNs): the reader dates the press, the
@@ -337,7 +341,7 @@ int main() {
   check(until([&r] { return r.home_since() == 0; }), "SYN_DROPPED clears the held key");
 
   // A device that disappears: named, what it held released, the others go on.
-  send(j, EV_KEY, BTN_EAST, 1);
+  send(j, EV_KEY, BTN_SOUTH, 1);
   send(j, EV_ABS, ABS_X, 4096);
   syn(j);
   check(until([] { return sample().pad == 0x002 && sample().cpad != 0; }), "B and the stick held");
