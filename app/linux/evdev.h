@@ -22,6 +22,11 @@
 
 namespace evdev {
 
+// Owner 2026-12-11 (ROADMAP item 147, round 308): the home key ends the run only when it is held;
+// a short press does nothing, so a brush loses no unsaved progress. 1.5 s is the integrator's
+// choice for "held".
+constexpr int64_t kHomeHoldNs = 1500000000;
+
 enum Role : int { kNone, kJoypad, kTouch, kLid, kHome };
 const char* role_name(int role);
 
@@ -96,7 +101,12 @@ struct Mapper {
 
   // Lid and home, for the main loop (atomics: the reader writes, the main loop reads).
   std::atomic<int>* lid = nullptr;   // 1 closed, 0 open
-  std::atomic<int>* home = nullptr;  // presses of the home key, counted
+  // When the home key went down (CLOCK_MONOTONIC ns), 0 while it is up: the main loop ends the
+  // run when the key has been down for kHomeHoldNs (Reader::home_held).
+  std::atomic<int64_t>* home = nullptr;
+  // The event timestamps are CLOCK_MONOTONIC (EVIOCSCLOCKID succeeded): the press is dated by its
+  // event; otherwise by the clock when the reader reads it.
+  bool mono_ts = false;
 
   void configure(const Caps& caps, int panel_width, int panel_height);
   void event(const struct input_event& e);
@@ -134,9 +144,19 @@ class Reader {
   }
   ~Reader() { stop(); }
 
-  // For the main loop: the lid (1 closed, 0 open, -1 no lid switch) and the home presses counted.
+  // For the main loop: the lid (1 closed, 0 open, -1 no lid switch) and the home key.
   int lid() const { return lid_.load(); }
-  int home() const { return home_.load(); }
+  // When the home key went down (CLOCK_MONOTONIC ns), 0 while it is up. Cleared when the device
+  // goes, when its events overrun (SYN_DROPPED) and when the lid closes: a key whose release
+  // cannot be seen never counts as held.
+  int64_t home_since() const { return home_since_.load(); }
+  // The key has been down for kHomeHoldNs at `now_ns` (CLOCK_MONOTONIC). No event arrives while it
+  // is held, so the main loop asks again at each of its polls.
+  bool home_held(int64_t now_ns) const {
+    const int64_t s = home_since_.load();
+    return s != 0 && now_ns - s >= kHomeHoldNs;
+  }
+  static int64_t monotonic_ns();
 
  private:
   void run();
@@ -152,7 +172,8 @@ class Reader {
   int wake_[2] = {-1, -1};
   std::thread thread_;
   bool running_ = false;
-  std::atomic<int> lid_{-1}, home_{0};
+  std::atomic<int> lid_{-1};
+  std::atomic<int64_t> home_since_{0};
 };
 
 }  // namespace evdev

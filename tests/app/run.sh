@@ -221,7 +221,7 @@ else
   echo "FAIL: t_linux_kms (exit $tlk):"; sed 's/^/      /' "$FIX/t_linux_kms.txt" | tail -n 12; fail=1
 fi
 if [ "$tle" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_evdev.txt")" = "PASS linux_evdev" ]; then
-  echo "ok:   okarina-linux's input over fake evdev devices: the RG DS Plus's devices by capability (joypad, the touchscreen at fe5e0000.i2c, lid, adc-keys home; volume, power and jack left alone), the joypad's buttons, d-pad and hat as Android maps them, a packet only at SYN_REPORT, a split record, the stick as the circle pad, L3/R3, the touch onto the drawn image and none off it, SYN_DROPPED released, the lid as SLEEP with the buttons released, the home key, a device gone named with what it held released (t_linux_evdev)"
+  echo "ok:   okarina-linux's input over fake evdev devices: the RG DS Plus's devices by capability (joypad, the touchscreen at fe5e0000.i2c, lid, adc-keys home; volume, power and jack left alone), the joypad's buttons, d-pad and hat as Android maps them, a packet only at SYN_REPORT, a split record, the stick as the circle pad, L3/R3, the touch onto the drawn image and none off it, SYN_DROPPED released, the lid as SLEEP with the buttons released, the home key ends the run only when held 1.5 s (a short press, a repeat, a lid closed, SYN_DROPPED and a device gone while held end nothing), a device gone named with what it held released (t_linux_evdev)"
 else
   echo "FAIL: t_linux_evdev (exit $tle):"; sed 's/^/      /' "$FIX/t_linux_evdev.txt" | grep -v '^      log: ' | tail -n 12; fail=1
 fi
