@@ -307,6 +307,7 @@ int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t lat
                         int64_t period, int64_t spacing, int64_t margin);  // app.cpp, round 130
 int64_t queue_margin(int native);                         // app.cpp
 int64_t picture_spacing(unsigned lever);                  // app.cpp, ROADMAP item 111
+int64_t vblank_spacing(int64_t spacing, int64_t distance);  // app.cpp, Start::pace 1
 bool top_fills_panel(unsigned lever);                     // app.cpp, ROADMAP item 111 (b)
 int resolve_lever(int given, bool synthetic = false);                      // app.cpp, ROADMAP D46
 int resolve_native(int given);                            // app.cpp, ROADMAP D46
@@ -2970,6 +2971,19 @@ int main(int argc, char** argv) {
     check(picture_spacing(0) == 2 && picture_spacing(1) == 2 && picture_spacing(4) == 1 &&
               picture_spacing(5) == 1 && picture_spacing(8) == 2,
           "the picture spacing does not follow the guest's divider lever (bit 2) alone");
+    // Start::pace 1: the spacing is the picture's distance in guest VBlanks from the one queued
+    // before it, 1 to 3; 0 (the same frame) and 4 or more (a load pause, D31) keep the cadence's.
+    check(vblank_spacing(2, 1) == 1 && vblank_spacing(2, 2) == 2 && vblank_spacing(2, 3) == 3 &&
+              vblank_spacing(2, 0) == 2 && vblank_spacing(2, 4) == 2 && vblank_spacing(2, -1) == 2 &&
+              vblank_spacing(1, 3) == 3 && vblank_spacing(1, 7) == 1,
+          "the spacing by guest VBlanks is not the distance from 1 to 3, else the cadence's");
+    // A picture 3 VBlanks after the last, ready in time for 2: queued 3 after it, not 2.
+    {
+      ++n;
+      const int64_t got = picture_refresh(E - 2 * P, now, D, L, P, vblank_spacing(2, 3), 4000000);
+      check(got == E + P, "pace 1: a picture 3 guest VBlanks after the last, ready for 2, is not "
+                          "queued 3 refreshes after it");
+    }
     printf("present-queue: %d cases\n", n);
   } else if (strcmp(g_case, "present-queue-run") == 0) {
     fake::frame_timestamps(1);

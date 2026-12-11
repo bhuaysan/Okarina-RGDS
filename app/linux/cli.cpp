@@ -36,6 +36,8 @@ const char* usage() {
          "  --place N        the threads' placement bits (default: 3)\n"
          "  --flip N         1: both panels' held page flips submitted together, 0: each in its own\n"
          "                   present (default: 1)\n"
+         "  --pace N         1: a new picture queued its guest VBlanks after the one before it\n"
+         "                   (1 to 3), 0: two refreshes after it (default: 0)\n"
          "  --input NAME     the guest's input script, a name in --files (a measured scene)\n"
          "  --profile N      1: the WINDOW, LATE and MEASURE lines of a measured run (default: 0)\n"
          "  --profile-off M  the profile's parts left out, a mask: 1 GPU timer queries, 2 replay\n"
@@ -71,6 +73,7 @@ int parse(int argc, char** argv, Options* o, char* err, size_t err_size) {
                        : strcmp(a, "--native") == 0  ? &o->native
                        : strcmp(a, "--place") == 0   ? &o->place
                        : strcmp(a, "--flip") == 0    ? &o->flip
+                       : strcmp(a, "--pace") == 0    ? &o->pace
                        : strcmp(a, "--profile") == 0 ? &o->profile
                        : strcmp(a, "--profile-off") == 0 ? &o->profile_off
                        : strcmp(a, "--warmup") == 0  ? &o->warmup
@@ -78,7 +81,7 @@ int parse(int argc, char** argv, Options* o, char* err, size_t err_size) {
                                                      : nullptr;
              to != nullptr) {
       const int lo = to == &o->lever || to == &o->native ? -1 : 0;
-      const int hi = to == &o->profile ? 2 : to == &o->flip ? 1 : to == &o->profile_off ? int(core::kProfileOffAll) : 999999999;
+      const int hi = to == &o->profile ? 2 : to == &o->flip || to == &o->pace ? 1 : to == &o->profile_off ? int(core::kProfileOffAll) : 999999999;
       if (!number(v, lo, hi, to)) {
         snprintf(err, err_size, "okarina-linux: %s %s is not a number from %d to %d", a, v, lo, hi);
         return 2;
@@ -110,6 +113,7 @@ core::Start start(const Options& o, char* source, size_t source_size) {
   a.frames = o.frames, a.interval = 1, a.warmup_s = o.warmup, a.measure_s = o.measure;
   a.wait_ms = 1000, a.depthcheck = 0, a.profile = o.profile;
   a.profile_off = o.profile_off;
+  a.pace = o.pace;
   a.audio = 0, a.audio_hw = 8;  // no sink yet: the guest's ring is not read
   a.image = o.image, a.save = o.save, a.input = o.input, a.fault = "";
   a.quiet_ms = 5000, a.skip = 4, a.counter_on = 0, a.place = o.place;

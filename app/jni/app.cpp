@@ -96,6 +96,7 @@ struct Options {
   char libs[1024];
   int frames, interval, warmup_s, measure_s, wait_ms, depthcheck, profile;
   int profile_off;  // core::Start's: the kProfileOff* parts of the profile left out
+  int pace;         // core::Start's: 1 queues a new picture by its distance in guest VBlanks
   int audio, audio_hw;  // round 104: 1 plays the audio ring; its high-water mark in frames
   int quiet_ms;  // round 105: a guest that publishes no frame for this long is ended (0: never)
   int skip;      // round 115: which replayed frames go unshown (SkipRule, --ei skip)
@@ -483,6 +484,19 @@ int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t lat
 // kLeverDivider1) makes the game draw every VBlank; its pictures are then queued one refresh apart.
 constexpr unsigned kGuestLeverDivider1 = 1u << 2;
 int64_t picture_spacing(unsigned lever) { return (lever & kGuestLeverDivider1) != 0 ? 1 : 2; }
+// The spacing of one new picture with Start::pace 1: its distance in guest VBlanks from the
+// picture queued before it on its screen (`distance`, the frames between them: one frame record
+// per VBlank pair, ontime.h), when that is 1 to 3; else `spacing` (the cadence's, above). D31 (1)
+// calls a picture on time when its interval in refreshes equals that distance; a distance of
+// ontime::kPauseVBlanks or more is a load pause, left out there, so it keeps the cadence here.
+// Without audio back-pressure (okarina-linux has no sink yet) the guest runs ahead of real time
+// and a picture the game drew 3 VBlanks after the one before it is ready in time for 2: the
+// fixed spacing then shows it a refresh early (about once a second in p5-scene2 on the RG DS
+// Plus, round 299). Outside the anonymous namespace so that tests/app/t_app.cpp checks it
+// (present-queue).
+int64_t vblank_spacing(int64_t spacing, int64_t distance) {
+  return distance >= 1 && distance < ontime::kPauseVBlanks ? distance : spacing;
+}
 // ROADMAP item 111 (b) (docs/spikes/S23-full-panel-top.md): the guest's lever bit 3 (runtime/hle/
 // ipc.h kLeverPanel) widens the game's view to 4:3 squashed into the top's 5:3; the top is then
 // drawn on its whole surface (blit.h fill). One switch for both halves, so neither comes alone.
@@ -640,6 +654,7 @@ struct DisplayClock {
     // Round 130: the refresh the last picture was queued for (0: none on this surface); pictures
     // shown at their queued refresh (within half a period), later, earlier.
     int64_t target = 0;
+    uint32_t target_frame = 0;  // the frame of that picture (Start::pace 1: vblank_spacing)
     uint64_t on_time = 0, later = 0, earlier = 0;
     bool timing = false;  // the compositor's timing on this surface
     int64_t latency = 0;  // round 153: its composite-to-present latency (0: unknown)
@@ -703,10 +718,12 @@ struct DisplayClock {
     int64_t v[3] = {};
     if (!platform::compositor_timing(display, s, v)) return 0;
     c.latency = v[2];  // round 153
-    const int64_t t = picture_refresh(c.target, int64_t(now_ns()), v[0], v[2], v[1],
-                                      picture_spacing(unsigned(g_opt.lever)), queue_margin(g_opt.native));
+    int64_t spacing = picture_spacing(unsigned(g_opt.lever));
+    if (g_opt.pace == 1 && c.target != 0) spacing = vblank_spacing(spacing, int64_t(frame - c.target_frame));
+    const int64_t t = picture_refresh(c.target, int64_t(now_ns()), v[0], v[2], v[1], spacing,
+                                      queue_margin(g_opt.native));
     if (t == 0 || !platform::present_at(display, s, t - v[1] / 2)) return 0;
-    c.target = t, c.given = t - v[1] / 2;
+    c.target = t, c.given = t - v[1] / 2, c.target_frame = frame;
     return t;
   }
   // A new window surface for screen i (under g_present_mu, the render thread): collection on, and
@@ -3368,6 +3385,7 @@ uint64_t start(const Start& a) {
   g_opt.measure_s = a.measure_s, g_opt.wait_ms = a.wait_ms, g_opt.depthcheck = a.depthcheck;
   g_opt.profile = a.profile;
   g_opt.profile_off = a.profile_off;
+  g_opt.pace = a.pace;
   g_opt.audio = a.audio, g_opt.audio_hw = a.audio_hw;
   g_opt.quiet_ms = a.quiet_ms;
   g_opt.skip = a.skip;
