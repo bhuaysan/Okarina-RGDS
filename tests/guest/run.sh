@@ -39,6 +39,7 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
         st "$FIX/state-live.txt" "$FIX/state-live" tests/guest/state_live.sh "$FIX/guest/guest" "$FIX/guest"
         st "$FIX/state-fuse.txt" "$FIX/state-fuse" tests/guest/state_fuse.sh "$FIX/guest/guest" "$FIX/guest"
         st "$FIX/save-kill-first.txt" "$FIX/save-kill-first" tests/guest/save_kill_first.sh "$FIX/guest/guest" "$FIX/guest"
+        st "$FIX/save-order.txt" "$FIX/save-order" tests/guest/save_order.sh "$FIX/guest/guest" "$FIX/guest"
       ) &
       state_pid=$!
       (
@@ -1955,6 +1956,18 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$
   else
     echo "FAIL: the save archive's commit under kills at every host call (tests/guest/save_kill_syscalls.sh):"; cat "$FIX/save-kill-syscalls.txt"; fail=1
   fi
+  # tests/guest/save_order.sh: the helper's fsyncs come in the power-loss order (strace's trace),
+  # which no kill sees.
+  for so in "save-order:SAVE-ORDER:save_order:the save's power-loss order"; do
+    sf=${so%%:*} so=${so#*:}; sk=${so%%:*} so=${so#*:}; sn=${so%%:*} sd=${so#*:}
+    if grep -q "^$sk: PASS" "$FIX/$sf.txt"; then
+      echo "ok:   $sd: $(sed -n "s/^$sk: PASS //p" "$FIX/$sf.txt") (tests/guest/$sn.sh)"
+    elif grep -q '^skip  ' "$FIX/$sf.txt"; then
+      tail -n 1 "$FIX/$sf.txt"
+    else
+      echo "FAIL: $sd (tests/guest/$sn.sh):"; cat "$FIX/$sf.txt"; fail=1
+    fi
+  done
 fi
 
 # --- round 106 (docs/reviews/198): the build builds the guest -----------------------------------
