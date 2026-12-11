@@ -47,9 +47,44 @@ out=$(lm p5-scene1 --host rgds --romfs $R --dry-run --out "$S/out" 2>&1)
 n=$((n + 1))
 steps=$(printf '%s\n' "$out" | grep -c '^PLAN: ')
 order=$(printf '%s\n' "$out" | sed -n 's/^PLAN: \([a-z0-9]*\) .*/\1/p' | tr '\n' ' ')
-if [ "$steps" -ne 12 ] || [ "$order" != "ssh scp scp scp scp scp ssh ssh ssh scp scp python3 " ]; then
-  echo "FAIL the dry run's twelve steps in order (got $steps: $order)"; fail=1
+if [ "$steps" -ne 15 ] || [ "$order" != "ssh scp scp scp scp scp ssh ssh ssh ssh ssh scp scp python3 python3 " ]; then
+  echo "FAIL the dry run's fifteen steps in order (got $steps: $order)"; fail=1
 fi
+# The device's state (spike S39): read after the governor is set and after the run, before the
+# governor goes back, into <out>/<tag>.state-start and -end, only reading sysfs/procfs; then
+# tools/linux-state.py prints their difference.
+n=$((n + 1))
+sstart=$(printf '%s\n' "$out" | grep -n "^PLAN: ssh .*cat \$d/trans_stat.*>$S/out/p5-scene1-1.state-start$" | cut -d: -f1)
+send=$(printf '%s\n' "$out" | grep -n "^PLAN: ssh .*cat \$p/stats/time_in_state.*>$S/out/p5-scene1-1.state-end$" | cut -d: -f1)
+gset=$(printf '%s\n' "$out" | grep -n 'for f in /sys/class/devfreq/\*gpu\*/governor' | cut -d: -f1)
+grun=$(printf '%s\n' "$out" | grep -n 'okarina-linux --files' | cut -d: -f1)
+gback=$(printf '%s\n' "$out" | grep -n 'while read f v' | cut -d: -f1)
+if [ -z "$sstart" ] || [ -z "$send" ] || [ "$gset" -ge "$sstart" ] || [ "$sstart" -ge "$grun" ] ||
+   [ "$grun" -ge "$send" ] || [ "$send" -ge "$gback" ] ||
+   ! printf '%s\n' "$out" | grep -qF "PLAN: python3 $here/tools/linux-state.py $S/out/p5-scene1-1.state-start $S/out/p5-scene1-1.state-end"; then
+  echo "FAIL the device's state: read after the governor is set and after the run, then summed ($gset $sstart $grun $send $gback)"; fail=1
+fi
+n=$((n + 1))
+if printf '%s\n' "$out" | grep 'state-' | grep -qE '>[^>]*/sys|echo [a-z_0-9]+ >'; then
+  echo "FAIL the state command writes to the device"; fail=1
+fi
+# tools/linux-state.py on two synthetic states: the time by frequency over the run (end less start),
+# the governors, the temperatures and banana-ui.
+mkst() {  # <file> <uptime> <gpu ms at 800> <cpu 10ms at 1992> <cpu 10ms at 1800> <temp>
+  { echo "uptime $2"; echo "gpu performance 800000000"; echo gpu-trans
+    echo "     From  :   To"; echo "           : 200000000 800000000   time(ms)"
+    echo "  200000000:         0         1      1000"; echo "* 800000000:         1         0      $3"
+    echo "Total transition : 2"; echo "cpu schedutil 1992000"; echo cpu-time
+    echo "1800000 $5"; echo "1992000 $4"; echo "temp cpu-thermal $6"; echo "banana-ui parked 1 running 0"; } >"$1"
+}
+mkst "$S/st0" 100.5 5000 100 50 40000
+mkst "$S/st1" 220.2 125000 9100 3050 52500
+n=$((n + 1))
+got=$(python3 "$here/tools/linux-state.py" "$S/st0" "$S/st1" 2>&1)
+want="linux-state: uptime 100-220 s; gpu performance 800 MHz at the end, time by MHz 800 100.0 %; cpu schedutil, time by MHz 1992 75.0 % 1800 25.0 %, mean 1944 MHz; temp cpu-thermal 40.0->52.5 C; banana-ui parked 1 running 0"
+[ "$got" = "$want" ] || { echo "FAIL linux-state's line (got: $got)"; fail=1; }
+n=$((n + 1))
+python3 "$here/tools/linux-state.py" "$S/st0" "$S/none" >/dev/null 2>&1; [ $? -eq 2 ] || { echo "FAIL linux-state: a missing file is not exit 2"; fail=1; }
 n=$((n + 1))
 run=$(printf '%s\n' "$out" | grep '^PLAN: ssh .*okarina-linux')
 case "$run" in

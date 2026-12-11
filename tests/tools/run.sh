@@ -836,7 +836,7 @@ fi
 # (tests/tools/linux-measure-check.sh): its refusals by name and a scene's steps as --dry-run prints them.
 if bgwait linux-measure &&
    tail -n 1 "$FIX/linux-measure.txt" | grep -q '^LINUX MEASURE CHECK: PASS [0-9]* cases$'; then
-  echo "ok:   tools/linux-measure.sh without a device: $(tail -n 1 "$FIX/linux-measure.txt" | sed 's/.*PASS //'): the refusals by name, a scene's ten steps over SSH in order (--dry-run)"
+  echo "ok:   tools/linux-measure.sh without a device: $(tail -n 1 "$FIX/linux-measure.txt" | sed 's/.*PASS //'): the refusals by name, a scene's steps over SSH in order with the device's state before and after the run (--dry-run), tools/linux-state.py's line"
 else
   echo "FAIL: the linux-measure check:"; sed 's/^/      /' "$FIX/linux-measure.txt" | tail -n 12; fail=1
 fi

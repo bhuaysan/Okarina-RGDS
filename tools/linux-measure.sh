@@ -28,7 +28,12 @@
 # app's extras of the same names) and --profile-off 1: the GPU timer queries left out, which on Panfrost
 # halved p5-scene2's rate (round 298; the on-time, WINDOW, LEDGER and MEASURE lines stay), its stderr the
 # log. After it: D's log and files/guest.log are copied
-# to <out>/<profile>-1.log and .guest.log, and tools/perf-attribute.py reads them. A run waits at most
+# to <out>/<profile>-1.log and .guest.log, and tools/perf-attribute.py reads them. What could differ
+# between sessions (spike S39) is read on the device just before the run (after the governor is
+# set) and just after it, into <out>/<profile>-1.state-start and .state-end (uptime, the GPU's
+# devfreq governor, frequency and trans_stat, the CPU's cpufreq governor, frequency and
+# time_in_state, the thermal zones, banana-ui parked or running), and tools/linux-state.py prints
+# their difference (a "linux-state:" line); a state not read is named, the run goes on. A run waits at most
 # the profile's length + 120 s (timeout on the device); the save's name is fresh per run, nothing on the
 # device is deleted. The run's MESA_SHADER_CACHE_DIR is D/cache (Mesa's default under /root cannot be
 # created there; a cold link took up to 24 s). Nothing under /root, /run/banana or dropbear is touched. Exit 2: an argument or a scene file missing.
@@ -96,6 +101,12 @@ GOVF="/sys/class/devfreq/*gpu*/governor"
 GOVOLD=$DIR/gpu-governor.old
 GOV_SET="mkdir -p $DIR; : >$GOVOLD; for f in $GOVF; do [ -e \$f ] || continue; echo \"\$f \$(cat \$f)\" >>$GOVOLD; echo $GOV >\$f; done; cat $GOVOLD"
 GOV_BACK="[ -s $GOVOLD ] && while read f v; do echo \$v >\$f; done <$GOVOLD; true"
+# The device's state (tools/linux-state.py reads it): sysfs and procfs files, only read.
+STATE="echo uptime \$(cut -d' ' -f1 /proc/uptime); for d in /sys/class/devfreq/*gpu*; do [ -e \$d/governor ] || continue; echo gpu \$(cat \$d/governor) \$(cat \$d/cur_freq); echo gpu-trans; cat \$d/trans_stat; done; for p in /sys/devices/system/cpu/cpufreq/policy*; do [ -e \$p/scaling_governor ] || continue; echo cpu \$(cat \$p/scaling_governor) \$(cat \$p/scaling_cur_freq); echo cpu-time; cat \$p/stats/time_in_state; done; for z in /sys/class/thermal/thermal_zone*; do echo temp \$(cat \$z/type) \$(cat \$z/temp); done; echo banana-ui parked \$(grep -c ' /usr/bin/banana-ui ' /proc/mounts) running \$(pgrep -x banana-ui | wc -l)"
+state_at() {  # $1: start or end; the state into <out>/<tag>.state-$1
+  if [ "$DRY" -eq 1 ]; then echo "PLAN: ssh $SSH_OPTS $AT $STATE >$OUT/$TAG.state-$1"; return 0; fi
+  ssh $SSH_OPTS "$AT" "$STATE" >"$OUT/$TAG.state-$1" || echo "linux-measure: the device's state ($1) not read" >&2
+}
 RUN="cd $DIR && MESA_SHADER_CACHE_DIR=$DIR/cache timeout $((LEN + 120)) ./okarina-linux --files $DIR/files --libs $DIR/libs --image code.elf --romfs $ROMFS --save $SAVE --input $PROFILE.input --frames $FRAMES --profile 1 --profile-off 1 --warmup $WARMUP --measure $MEASURE${APPARGS:+ $APPARGS} 2>$DIR/$TAG.log; echo exit \$? >>$DIR/$TAG.log"
 
 [ "$DRY" -eq 1 ] || mkdir -p "$OUT"
@@ -106,11 +117,14 @@ step scp $SCP_OPTS "$KIT/code.elf" "$AT:$DIR/files/code.elf"
 step scp $SCP_OPTS "$SCENE/play.input" "$AT:$DIR/files/$PROFILE.input"
 step scp $SCP_OPTS -r "$SCENE/save" "$AT:$DIR/files/$SAVE"
 step ssh $SSH_OPTS "$AT" "$GOV_SET"
+state_at start
 rc=0
 step ssh $SSH_OPTS "$AT" "$RUN" || rc=$?
+state_at end
 step ssh $SSH_OPTS "$AT" "$GOV_BACK"
 [ "$rc" -eq 0 ] || { echo "linux-measure: the run's ssh failed (exit $rc); the governor is put back" >&2; exit "$rc"; }
 step scp $SCP_OPTS "$AT:$DIR/$TAG.log" "$OUT/$TAG.log"
 step scp $SCP_OPTS "$AT:$DIR/files/guest.log" "$OUT/$TAG.guest.log"
 step python3 "$here/perf-attribute.py" "$PROFILE" "$OUT/$TAG.log" "$OUT/$TAG.guest.log" || true
+step python3 "$here/linux-state.py" "$OUT/$TAG.state-start" "$OUT/$TAG.state-end" || true
 [ "$DRY" -eq 1 ] || echo "linux-measure: $OUT/$TAG.log"
