@@ -67,7 +67,14 @@ next "$T/p"; snap "$T/p" >"$T/P"
 [ "$(which_s "$T/P")" = 2 ] || fail "the uninterrupted run's save directory is not S2"
 kills=0 rk=0
 for call in $(echo $SET | tr , ' '); do
-  calls=$(grep -ac "^[0-9]* $call(" "$T/p.tr")
+  # strace counts an injection's calls per tracee (strace(1), --inject: "per system call and per
+  # tracee"): the guest thread and the save's helper thread (runtime/hle/ipc_fs.cpp, the commit)
+  # each count from 1, and when=n kills at whichever of them reaches its n-th call first. So n runs
+  # to the larger of the two counts. Not reached this way: a helper call whose n-th comes after
+  # the guest thread's n-th call of the same kind (the guest's are into savedata.work, the view,
+  # which no later run reads) - tests/guest/save_kill.sh kills at each of the helper's steps.
+  calls=$(grep -a "^[0-9]* $call(" "$T/p.tr" | cut -d' ' -f1 | sort | uniq -c | sort -n | tail -n 1 | awk '{print $1}')
+  calls=${calls:-0}
   prev=0 n=1
   while [ $n -le "$calls" ]; do
     seed "$T/sd"

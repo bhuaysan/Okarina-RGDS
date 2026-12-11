@@ -357,12 +357,22 @@ memory. The buffer that the game names is checked like any other game pointer.
 through to these files, so its own reads see its writes at once.
 
 A later run must never see a save that a kill tore in half. So the archive uses a commit with an
-undo copy:
+undo copy, and the game's reply never waits for an `fsync` (on the RG DS Plus's exFAT card one
+`fsync` held the game up to 430 ms, spike S43):
 
-1. Before the first change after a commit, the archive is copied to `savedata.undo` (via a temporary name, with `fsync`).
-2. The game changes files in `savedata/`.
-3. The game sends `ControlArchive` action 0 (commit). The files are synced, and `savedata.undo` is renamed and removed. The rename is the commit point.
-4. At the start of a run, a `savedata.undo` that a killed run left is put back in place of `savedata/`.
+1. At the run's first change, `savedata/` is copied to `savedata.work`, the run's view. From then on
+   the game's changes and reads go to the view; `savedata/` holds the last commit.
+2. The game sends `ControlArchive` action 0 (commit). The view's files are copied into memory and
+   handed to a helper thread; the reply goes back at once.
+3. The helper, one commit at a time and in order: copies `savedata/` to `savedata.undo` (via a
+   temporary name, with `fsync`), writes the commit's files into `savedata/`, syncs them, and
+   renames `savedata.undo` aside and removes it. The rename is the commit point. A failed step
+   stops the run by name on the guest thread (at its next fs:USER request or VBlank).
+4. Before END, ExitProcess, a STOP and a savestate, the guest waits for the helper; the view is
+   removed at the end.
+5. At the start of a run, a `savedata.undo` that a killed run left is put back in place of
+   `savedata/`, and a left view is removed. A kill or power loss while the helper works loses at
+   most that last commit.
 
 The code assumes that the game commits after every change: the call sites that we read all do. A
 close of the archive with uncommitted changes stops, so a wrong assumption shows as a STOP line.

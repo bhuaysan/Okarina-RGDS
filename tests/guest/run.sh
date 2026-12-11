@@ -39,6 +39,8 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
         st "$FIX/state-live.txt" "$FIX/state-live" tests/guest/state_live.sh "$FIX/guest/guest" "$FIX/guest"
         st "$FIX/state-fuse.txt" "$FIX/state-fuse" tests/guest/state_fuse.sh "$FIX/guest/guest" "$FIX/guest"
         st "$FIX/save-kill-first.txt" "$FIX/save-kill-first" tests/guest/save_kill_first.sh "$FIX/guest/guest" "$FIX/guest"
+        st "$FIX/save-order.txt" "$FIX/save-order" tests/guest/save_order.sh "$FIX/guest/guest" "$FIX/guest"
+        st "$FIX/save-stop-drain.txt" "$FIX/save-stop-drain" tests/guest/save_stop_drain.sh "$FIX/guest/guest" "$FIX/guest"
       ) &
       state_pid=$!
       (
@@ -48,6 +50,7 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
         fi
         st "$FIX/save-kill.txt" "$FIX/save-kill" tests/guest/save_kill.sh "$FIX/guest/guest" "$FIX/guest"
         st "$FIX/save-lock.txt" "$FIX/save-lock" tests/guest/save_lock.sh "$FIX/guest/guest" "$FIX/guest"
+        st "$FIX/save-helper.txt" "$FIX/save-helper" tests/guest/save_helper.sh "$FIX/guest/guest" "$FIX/guest"
       ) &
       state_pid="$state_pid $!"
     fi
@@ -1651,6 +1654,60 @@ PY
   fi
 fi
 
+# --- spike S43: --measure's SAVE and STALL lines. t_fs_save_write under --measure 1 changes the
+# save archive once and commits once: a SAVE line for the change (the guest thread's wait for the
+# helper and the view), one for the commit (the guest thread's copy and queue: what the game waits
+# for) and one for the helper's durability work (runtime/hle/ipc_fs.cpp, the commit), each with its
+# named steps and its thread's rusage; the helper's line may come before or after the commit's.
+# f_measure_stall under --capture --measure 1 spins in frame 1: a STALL line for frame 1 whose
+# process user time is at least half its game time. Without --measure neither line is printed
+# (the t_ loop's own run of t_fs_save_write, and f_measure_stall under --capture alone).
+if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/f_measure_stall.elf" ] && [ -e "$FIX/guest/t_fs_save_write.elf" ]; then
+  rm -rf "$FIX/cap-mst" "$FIX/cap-mst0"
+  set +e
+  sh tools/run-guest.sh "$FIX/guest/t_fs_save_write.elf" 30 "$FIX/guest/guest" --title usa --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --measure 1 >"$FIX/guest-measure-save.txt" 2>&1; msvr=$?
+  sh tools/run-guest.sh "$FIX/guest/f_measure_stall.elf" 60 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-mst" --measure 1 >"$FIX/guest-measure-stall.txt" 2>&1; mstr=$?
+  sh tools/run-guest.sh "$FIX/guest/f_measure_stall.elf" 60 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-mst0" >"$FIX/guest-measure-stall0.txt" 2>&1; mst0r=$?
+  set -e
+  mst_ok=$(python3 - "$FIX/guest-measure-save.txt" "$FIX/guest-measure-stall.txt" <<'PY'
+import re, sys
+th = r"; (guest|helper) thread: \d+ voluntary switches, \d+ involuntary, \d+ major faults, user [0-9.]+ system [0-9.]+ ms$"
+kinds = {
+    "change": (re.compile(r"^guest: SAVE frame 0 change ([0-9.]+) ms: wait ([0-9.]+), view ([0-9.]+)" + th), "guest"),
+    "commit": (re.compile(r"^guest: SAVE frame 0 commit ([0-9.]+) ms: copy ([0-9.]+), queue ([0-9.]+)" + th), "guest"),
+    "durable": (re.compile(r"^guest: SAVE frame 0 durable ([0-9.]+) ms: undo copy\+fsync ([0-9.]+), fsync undo dir ([0-9.]+), "
+                           r"rename\+fsync save-dir ([0-9.]+), apply ([0-9.]+), fsync files ([0-9.]+), fsync dir ([0-9.]+), "
+                           r"rename\+fsync save-dir ([0-9.]+), remove undo ([0-9.]+)" + th), "helper"),
+}
+save = [l.rstrip("\n") for l in open(sys.argv[1], errors="replace") if l.startswith("guest: SAVE ")]
+ok = len(save) == 3
+for name, (rx, who) in kinds.items():
+    m = [rx.match(l) for l in save if rx.match(l)]
+    ok = ok and len(m) == 1 and m[0].group(m[0].lastindex) == who
+    if ok:
+        g = m[0].groups()
+        steps = [float(x) for x in g[1:-1]]
+        ok = abs(sum(steps) - float(g[0])) <= 0.01 * len(steps) + 0.01
+stall = re.compile(r"^guest: STALL frame (\d+) game ([0-9.]+) ms of ([0-9.]+) \| in it: save ([0-9.]+) dsp ([0-9.]+) "
+                   r"write-fault handler ([0-9.]+) ms \| process: \d+ voluntary switches, \d+ involuntary, "
+                   r"\d+ major faults, \d+ minor, user ([0-9.]+) system ([0-9.]+) ms$")
+got = [stall.match(l.rstrip("\n")) for l in open(sys.argv[2], errors="replace") if l.startswith("guest: STALL ")]
+one = [m for m in got if m and m.group(1) == "1"]
+ok = ok and all(got) and len(one) == 1 and float(one[0].group(2)) >= 30 and \
+     float(one[0].group(2)) <= float(one[0].group(3)) and float(one[0].group(4)) == 0 and \
+     float(one[0].group(7)) >= 0.5 * float(one[0].group(2))
+print(1 if ok else 0)
+PY
+)
+  if [ "$msvr" -eq 0 ] && grep -aqx 'debug: PASS fs_save_write' "$FIX/guest-measure-save.txt" && [ "$mst_ok" = 1 ] &&
+     [ "$mstr" -eq 4 ] && grep -aqx 'debug: PASS measure_stall' "$FIX/guest-measure-stall.txt" &&
+     [ "$mst0r" -eq 4 ] && ! grep -aq 'STALL\|SAVE' "$FIX/guest-measure-stall0.txt" && ! grep -aq '^guest: SAVE' "$FIX/guest-t_fs_save_write.txt"; then
+    echo "ok:   --measure names a save's steps and their times, and a frame of 30 ms of game time or more with the process's rusage; nothing without --measure"
+  else
+    echo "FAIL: --measure's SAVE and STALL lines (exit $msvr, $mstr, $mst0r, lines $mst_ok):"; grep -a '^guest: SAVE\|^guest: STALL\|^debug:' "$FIX/guest-measure-save.txt" "$FIX/guest-measure-stall.txt" | tail -n 6; fail=1
+  fi
+fi
+
 # --- capture.cpp's write tracking: fault ahead and the bridged re-guard. f_fault_ahead under
 # --capture --measure 1: each frame's faults and re-guard calls and pages as its header comment
 # says; f_bridge_limit likewise (the bridge spans 8 guarded pages, not 9; the 8th page ahead of a
@@ -1885,6 +1942,12 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$
   else
     echo "FAIL: a guest kept out of a held save folder (tests/guest/save_lock.sh):"; cat "$FIX/save-lock.txt"; fail=1
   fi
+  # tests/guest/save_helper.sh: the save's helper thread - a failure stops by name, END waits for it.
+  if grep -q '^SAVE-HELPER: PASS' "$FIX/save-helper.txt"; then
+    echo "ok:   the save's helper thread: $(sed -n 's/^SAVE-HELPER: PASS //p' "$FIX/save-helper.txt") (tests/guest/save_helper.sh)"
+  else
+    echo "FAIL: the save's helper thread (tests/guest/save_helper.sh):"; cat "$FIX/save-helper.txt"; fail=1
+  fi
   # tests/guest/save_kill_syscalls.sh: kills at every host call that changes the save directory,
   # not only at the hook's steps (strace; a named skip without it).
   if grep -q '^SAVE-KILL-SYSCALLS: PASS' "$FIX/save-kill-syscalls.txt"; then
@@ -1894,6 +1957,18 @@ if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/t_state_kinds.elf" ] && [ -e "$
   else
     echo "FAIL: the save archive's commit under kills at every host call (tests/guest/save_kill_syscalls.sh):"; cat "$FIX/save-kill-syscalls.txt"; fail=1
   fi
+  # tests/guest/save_order.sh: the helper's fsyncs come in the power-loss order (strace's trace),
+  # which no kill sees; tests/guest/save_stop_drain.sh: a STOP during a slowed helper job waits.
+  for so in "save-order:SAVE-ORDER:save_order:the save's power-loss order" "save-stop-drain:SAVE-STOP-DRAIN:save_stop_drain:a STOP drains the save's helper"; do
+    sf=${so%%:*} so=${so#*:}; sk=${so%%:*} so=${so#*:}; sn=${so%%:*} sd=${so#*:}
+    if grep -q "^$sk: PASS" "$FIX/$sf.txt"; then
+      echo "ok:   $sd: $(sed -n "s/^$sk: PASS //p" "$FIX/$sf.txt") (tests/guest/$sn.sh)"
+    elif grep -q '^skip  ' "$FIX/$sf.txt"; then
+      tail -n 1 "$FIX/$sf.txt"
+    else
+      echo "FAIL: $sd (tests/guest/$sn.sh):"; cat "$FIX/$sf.txt"; fail=1
+    fi
+  done
 fi
 
 # --- round 106 (docs/reviews/198): the build builds the guest -----------------------------------

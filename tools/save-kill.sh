@@ -80,7 +80,9 @@ while :; do
     "undo removed")
       [ "$pending" = $((c + 1)) ] || fail "step $n: 'undo removed' without its 'committed'"
       c=$((c + 1)) pending=
-      snap "$W/sd" >"$W/U"   # clean: nothing beside savedata/ to undo
+      # clean: nothing beside savedata/ to undo; the killed run's view of the archive
+      # (savedata.work, runtime/hle/ipc_fs.cpp) is no undo - the next start removes it
+      snap "$W/sd" | grep -vx savedata.work >"$W/U"
       cmp -s "$W/U" "$W/S$c" ||
         fail "step $n: after 'undo removed' the save directory is not what the next run found after 'committed': $(diff "$W/S$c" "$W/U" | head -n 6 | tr '\n' ' ')" ;;
     committed) pending=$((c + 1)) ;;

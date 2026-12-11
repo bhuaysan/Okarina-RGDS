@@ -35,6 +35,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -395,6 +396,52 @@ void frame_end() {
   publish();
 }
 
+// --measure (spike S43): a frame whose game time (its wall time less the stages above, as on the
+// MEASURE line) reaches kStallNs prints "guest: STALL frame <f> game <ms> ms of <ms> | in it:
+// save <ms> dsp <ms> write-fault handler <ms> | process: <n> voluntary switches, <n> involuntary,
+// <n> major faults, <n> minor, user <ms> system <ms>". The rusage is the whole process's
+// (RUSAGE_SELF, docs/reference/getrusage(2) - Linux man-pages 6.19.txt) from frame boundary to
+// frame boundary: a game time far above user + system is time the guest was blocked, not busy.
+// The game's own frame takes 4-8 ms on the RG DS Plus (docs/perf.md, 2026-12-11); at most
+// kStallCap lines a run.
+constexpr uint64_t kStallNs = 30000000;
+constexpr uint32_t kStallCap = 200;
+uint64_t g_stall_t = 0, g_stall_parts = 0, g_stall_dsp = 0, g_stall_fault = 0;
+uint64_t g_save_ns = 0, g_stall_save = 0;   // the save steps' time (capture_measure_save)
+rusage g_stall_ru{};
+uint32_t g_stall_lines = 0;
+uint64_t stage_sum() {
+  uint64_t parts = 0;
+  for (uint64_t v : g_stage) parts += v;
+  return parts;
+}
+void stall_check(uint32_t frame, uint64_t t) {
+  rusage ru;
+  getrusage(RUSAGE_SELF, &ru);
+  if (g_stall_t != 0 && g_stall_lines < kStallCap) {
+    const uint64_t wall = t - g_stall_t, other = stage_sum() - g_stall_parts;
+    const uint64_t game = wall > other ? wall - other : 0;
+    if (game >= kStallNs) {
+      ++g_stall_lines;
+      const auto ms = [](const timeval& a, const timeval& b) {
+        return double(a.tv_sec - b.tv_sec) * 1e3 + double(a.tv_usec - b.tv_usec) / 1e3;
+      };
+      const rusage& r0 = g_stall_ru;
+      fprintf(stderr,
+              "guest: STALL frame %u game %.3f ms of %.3f | in it: save %.3f dsp %.3f write-fault "
+              "handler %.3f ms | process: %ld voluntary switches, %ld involuntary, %ld major "
+              "faults, %ld minor, user %.3f system %.3f ms\n",
+              frame - 1, double(game) / 1e6, double(wall) / 1e6,
+              double(g_save_ns - g_stall_save) / 1e6, double(g_dsp_ns - g_stall_dsp) / 1e6,
+              double(g_fault_ns - g_stall_fault) / 1e6, long(ru.ru_nvcsw - r0.ru_nvcsw),
+              long(ru.ru_nivcsw - r0.ru_nivcsw), long(ru.ru_majflt - r0.ru_majflt),
+              long(ru.ru_minflt - r0.ru_minflt), ms(ru.ru_utime, r0.ru_utime),
+              ms(ru.ru_stime, r0.ru_stime));
+    }
+  }
+  g_stall_t = t, g_stall_ru = ru, g_stall_save = g_save_ns, g_stall_fault = g_fault_ns;
+}
+
 // --measure: at a frame boundary, the line for the window that ends here, every N frames.
 void measure_reset(uint64_t at, uint32_t frame) {
   g_measure_at = at, g_measure_from = frame;
@@ -404,11 +451,17 @@ void measure_reset(uint64_t at, uint32_t frame) {
   g_dsp_ns = 0, g_fault_ns_from = g_fault_ns;   // round 151
   g_shape_from = g_shape;
 }
+void measure_window(uint32_t frame, uint64_t t);
 void measure_frame(uint32_t frame) {
   if (g_measure == 0) return;
   memcpy(g_seen_prev, g_seen_now, sizeof g_seen_now);   // the frame that ends here is the previous one
   memset(g_seen_now, 0, sizeof g_seen_now);
   const uint64_t t = now_ns();
+  stall_check(frame, t);
+  measure_window(frame, t);
+  g_stall_parts = stage_sum(), g_stall_dsp = g_dsp_ns;   // after the window's reset, if any
+}
+void measure_window(uint32_t frame, uint64_t t) {
   if (g_measure_at == 0) return measure_reset(t, frame);   // the first window starts here
   const uint32_t n = frame - g_measure_from;
   if (n < g_measure) return;
@@ -664,6 +717,7 @@ void capture_exit_code(int code) { g_exit_code = code; }
 // files, the boundary's mapping and the frame record being built are not stored either: at the
 // save point the frame record of frame `frame` holds no record yet (capture_frame just began it).
 bool capture_measure_on() { return g_measure != 0; }
+void capture_measure_save(uint64_t ns) { g_save_ns += ns; }
 bool capture_state_on() { return g_on; }
 uint32_t capture_state_frame() { return g_frame; }
 uint32_t capture_shadow_size() { return g_shadow_size; }
