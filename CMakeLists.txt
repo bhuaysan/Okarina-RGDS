@@ -277,6 +277,15 @@ target_compile_options(app_t_linux_evdev PRIVATE -Wall -Wextra -Werror -fno-exce
 target_link_libraries(app_t_linux_evdev PRIVATE pthread m)
 set_target_properties(app_t_linux_evdev PROPERTIES OUTPUT_NAME t_linux_evdev
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+# Falsify round 305: the edges t_linux_evdev leaves open (tests/app/t_linux_evdev_edges.cpp).
+add_executable(app_t_linux_evdev_edges tests/app/t_linux_evdev_edges.cpp app/linux/evdev.cpp
+               app/jni/input_core.cpp)
+target_include_directories(app_t_linux_evdev_edges PRIVATE app/linux app/jni)
+target_compile_options(app_t_linux_evdev_edges PRIVATE -Wall -Wextra -Werror -fno-exceptions
+                       -fno-rtti)
+target_link_libraries(app_t_linux_evdev_edges PRIVATE pthread m)
+set_target_properties(app_t_linux_evdev_edges PROPERTIES OUTPUT_NAME t_linux_evdev_edges
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 add_executable(app_t_linux_cli tests/app/t_linux_cli.cpp app/linux/cli.cpp)
 target_include_directories(app_t_linux_cli PRIVATE app/linux app/jni)
 target_compile_options(app_t_linux_cli PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)

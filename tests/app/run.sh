@@ -200,6 +200,7 @@ set +e
 timeout -s KILL 60 "$BUILD/app/t_linux_kms" >"$FIX/t_linux_kms.txt" 2>&1; tlk=$?
 timeout -s KILL 60 "$BUILD/app/t_linux_cli" >"$FIX/t_linux_cli.txt" 2>&1; tlc=$?
 timeout -s KILL 60 "$BUILD/app/t_linux_evdev" >"$FIX/t_linux_evdev.txt" 2>&1; tle=$?
+timeout -s KILL 60 "$BUILD/app/t_linux_evdev_edges" >"$FIX/t_linux_evdev_edges.txt" 2>&1; tlee=$?
 timeout -s KILL 60 "$BUILD/app/t_linux_clock" >"$FIX/t_linux_clock.txt" 2>&1; tlx=$?
 mkdir -p "$FIX/linux-audio"
 timeout -s KILL 60 "$BUILD/app/t_linux_audio" "$FIX/linux-audio" >"$FIX/t_linux_audio.txt" 2>&1; tla=$?
@@ -223,6 +224,11 @@ if [ "$tle" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_evdev.txt")" = "PASS linux_e
   echo "ok:   okarina-linux's input over fake evdev devices: the RG DS Plus's devices by capability (joypad, the touchscreen at fe5e0000.i2c, lid, adc-keys home; volume, power and jack left alone), the joypad's buttons, d-pad and hat as Android maps them, a packet only at SYN_REPORT, a split record, the stick as the circle pad, L3/R3, the touch onto the drawn image and none off it, SYN_DROPPED released, the lid as SLEEP with the buttons released, the home key, a device gone named with what it held released (t_linux_evdev)"
 else
   echo "FAIL: t_linux_evdev (exit $tle):"; sed 's/^/      /' "$FIX/t_linux_evdev.txt" | grep -v '^      log: ' | tail -n 12; fail=1
+fi
+if [ "$tlee" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_evdev_edges.txt")" = "PASS linux_evdev_edges" ]; then
+  echo "ok:   falsify round 305: SELECT+L3+R3 in one packet loads, never saves; a touchscreen's last value is the image's last pixel; the lid opened tells the game nothing; the hat's d-pad released when the joypad goes; a finger put down again where it was lifted touches (t_linux_evdev_edges)"
+else
+  echo "FAIL: t_linux_evdev_edges (exit $tlee):"; sed 's/^/      /' "$FIX/t_linux_evdev_edges.txt" | grep -v '^      log: ' | tail -n 12; fail=1
 fi
 if [ "$tlx" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_clock.txt")" = "PASS linux_clock" ]; then
   echo "ok:   okarina-linux's display clock on a fake DRM device: a flip's event time is its picture's present time (a mode set's not known, a refused flip never shown), the mode's frame and blanking the timing, a flip held to the refresh the core chose (100 ms at most, named), missed vblanks counted late and 2+, a refresh early early, a load pause apart (ontime.h), event times not CLOCK_MONOTONIC refused by name (t_linux_clock)"
