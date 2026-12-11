@@ -15,7 +15,11 @@
 // replayed frame `frame_ms` ms of work; the same checks hold. At 2 1 3900000 6 they hold with the
 // flips held together; with each held in its own present (--flip 0) the bottom's refresh comes a
 // refresh after the top's hold and the pictures fall to three or more refreshes apart.
-// Usage: t_linux_core <scratch dir> <fake guest> [native flip phase frame_ms]; prints
+// Every run queues as okarina-linux does (core::Start::pace 1, cli.cpp; t_linux_cli pins it).
+// With a seventh argument `every` 3 (falsify round 299): the game draws a new picture every third
+// guest VBlank and nothing for 20 frames once (a load pause): with pace 1 nine in ten intervals are
+// three refreshes, on time, none early; the fixed spacing (pace 0) shows a fifth of them early.
+// Usage: t_linux_core <scratch dir> <fake guest> [native flip phase frame_ms [every]]; prints
 // "PASS linux_core" last.
 #include <EGL/egl.h>
 #include <android/log.h>
@@ -143,14 +147,20 @@ void panels(kms::Panel p[2]) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 3 && argc != 7) {
-    printf("usage: t_linux_core <scratch dir> <fake guest> [native flip phase frame_ms]\n");
+  if (argc != 3 && argc != 7 && argc != 8) {
+    printf("usage: t_linux_core <scratch dir> <fake guest> [native flip phase frame_ms [every]]\n");
     return 2;
   }
-  const int native = argc == 7 ? atoi(argv[3]) : 0;
-  const int flip = argc == 7 ? atoi(argv[4]) : kms::Screens::kFlipPaired;
-  g_phase = argc == 7 ? atoll(argv[5]) : 0;
-  if (argc == 7) fake::frame_ms(atoi(argv[6]));
+  const bool timed = argc >= 7;
+  const int native = timed ? atoi(argv[3]) : 0;
+  const int flip = timed ? atoi(argv[4]) : kms::Screens::kFlipPaired;
+  g_phase = timed ? atoll(argv[5]) : 0;
+  if (timed) fake::frame_ms(atoi(argv[6]));
+  const int every = argc == 8 ? atoi(argv[7]) : 2;
+  if (every != 2 && every != 3) {
+    printf("FAIL linux_core: every is 2 or 3\n");
+    return 2;
+  }
   char dir[1024], files[1200], libs[1200], link[1300], guest[4096];
   snprintf(dir, sizeof dir, "%s/linux-core", argv[1]);
   snprintf(files, sizeof files, "%s/files", dir);
@@ -167,7 +177,8 @@ int main(int argc, char** argv) {
   panels(p);
   check(p[1].crtc_id == kBottomCrtc, "the bottom on CRTC 51");
   linux_platform::open(kOps, p, flip);
-  fake::screen_change_every(2);  // a new picture every second guest frame, as the game draws
+  fake::screen_change_every(every);  // a new picture every second guest frame, as the game draws
+  if (every == 3) fake::screen_pause(150, 20);  // in the measure window: one load pause
 
   core::Start a = {};
   a.top_display = 0, a.bottom_display = 1;
@@ -181,6 +192,7 @@ int main(int argc, char** argv) {
   // okarina-linux's measured run as its command line gives it (cli.h): the GPU timer queries left
   // out, also where the GL has them.
   a.profile_off = cli::Options().profile_off;
+  a.pace = 1;  // okarina-linux's (cli.cpp start; t_linux_cli checks it)
   fake::timer(1);
   const uint64_t id = core::start(a);
   check(id != 0, "the run started");
@@ -216,12 +228,18 @@ int main(int argc, char** argv) {
     printf("linux_core: %s: %u intervals (2: %u), lost %u, off %.3f ms; queued at %u, later %u, "
            "earlier %u; on time %u, late %u (2+ %u), early %u, pauses %u\n",
            screen, n, c[2], lost, off, at, later, earlier, on, late, late2, early, pauses);
-    check(n >= 60, "at least 60 intervals between new pictures in the 3 s window");
+    check(n >= (every == 2 ? 60u : 40u), "at least 60 (40) intervals between new pictures in the 3 s window");
     check(never == 0 && lost <= 1, "every picture's present time known but the mode set's");
     check(off < 0.01, "the present times on the panel's refresh grid (the events' times)");
     check(at * 10 >= n * 9 && earlier == 0, "the queued pictures at their refresh, none earlier");
-    check(c[2] * 10 >= n * 9 && on * 10 >= (on + late + early) * 9,
-          "nine in ten pictures two refreshes apart and on time against the guest's VBlanks");
+    if (every == 2)
+      check(c[2] * 10 >= n * 9 && on * 10 >= (on + late + early) * 9,
+            "nine in ten pictures two refreshes apart and on time against the guest's VBlanks");
+    else
+      check(c[3] * 10 >= (n - pauses) * 9 && on * 10 >= (on + late + early) * 9 && early == 0 &&
+                pauses >= 1,
+            "pace 1: pictures 3 guest VBlanks apart nine in ten 3 refreshes apart and on time, "
+            "none early, the load pause counted apart");
   }
   check(fake::log_lines("MEASURE gpu done, top: no completion times") == 1,
         "the GPU's completion named as missing");

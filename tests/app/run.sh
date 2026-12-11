@@ -206,6 +206,10 @@ timeout -s KILL 60 "$BUILD/app/t_linux_core" "$FIX/linux-core" "$BUILD/app/fake_
 # (--flip 1), the bottom's vblanks 3.9 ms after the top's, 6 ms of work a replayed frame.
 mkdir -p "$FIX/linux-core-pair"
 timeout -s KILL 60 "$BUILD/app/t_linux_core" "$FIX/linux-core-pair" "$BUILD/app/fake_guest" 2 1 3900000 6 >"$FIX/t_linux_core_pair.txt" 2>&1; tlp=$?
+# Falsify round 299 (core::Start::pace 1, okarina-linux's): the same, the game drawing every third
+# guest VBlank with one load pause.
+mkdir -p "$FIX/linux-core-pace3"
+timeout -s KILL 60 "$BUILD/app/t_linux_core" "$FIX/linux-core-pace3" "$BUILD/app/fake_guest" 2 1 3900000 6 3 >"$FIX/t_linux_core_pace3.txt" 2>&1; tl3=$?
 set -e
 if [ "$tlk" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_kms.txt")" = "PASS linux_kms" ]; then
   echo "ok:   okarina-linux's panels: top DSI-2 and bottom DSI-1 (or the connectors named, card0- names too), each in its preferred mode on a CRTC of its own (the one driving it now first); a missing, unconnected or doubly named connector, no mode and no free CRTC refused by name; the mode set on a panel's first present, a page flip after, the last flip waited for and its buffer given back (two held), both panels' flips interleaved, a flip that never completes, a refused mode set (DRM master), flip and framebuffer named, the release clean (t_linux_kms)"
@@ -226,6 +230,11 @@ if [ "$tlp" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_core_pair.txt")" = "PASS lin
   echo "ok:   the core on okarina-linux at native 2 with the panels 3.9 ms out of step and 6 ms of work a frame: both panels' held flips submitted together (--flip 1), every new picture two refreshes apart and on time on both panels, as at 60 Hz in step (t_linux_core 2 1 3900000 6)"
 else
   echo "FAIL: t_linux_core 2 1 3900000 6 (exit $tlp):"; sed 's/^/      /' "$FIX/t_linux_core_pair.txt" | grep -v '^      log: ' | tail -n 12; fail=1
+fi
+if [ "$tl3" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_core_pace3.txt")" = "PASS linux_core" ]; then
+  echo "ok:   okarina-linux's queueing by guest VBlanks (pace 1) with held flips: pictures the game draws 3 VBlanks apart go 3 refreshes apart and on time, none early, a load pause counted apart (t_linux_core 2 1 3900000 6 3)"
+else
+  echo "FAIL: t_linux_core 2 1 3900000 6 3 (exit $tl3):"; sed 's/^/      /' "$FIX/t_linux_core_pace3.txt" | grep -v '^      log: ' | tail -n 12; fail=1
 fi
 if [ "$tlc" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_cli.txt")" = "PASS linux_cli" ]; then
   echo "ok:   okarina-linux's command line: the defaults (card0, DSI-2 top, DSI-1 bottom, the ship layout), every option, each refusal by name; the core's Start a player's run without sound or gyro, an absolute RomFS as the packaged one with its file as the source, a name as a file in --files (t_linux_cli)"
