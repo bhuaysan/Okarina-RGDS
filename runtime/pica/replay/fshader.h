@@ -209,6 +209,20 @@ void set_pair_queue(PairQueue queue);
 // entry then keeps its separable pipeline). Needs the binary directory and a current GLES 3
 // context, of any share group; one call per key at a time.
 Prelinked prelink_pair(uint64_t key, const char* vertex, const char* fragment);
+// The linked pairs' binaries loaded before play (ROADMAP item 147 slice 7): on Panfrost a
+// glProgramBinary of a saved linked pair took 75-154 ms on the render thread, 58 a run of
+// p5-scene2, and every silent or late second held some (docs/perf.md, round 301's attribution).
+// preload() loads the linked pair saved under each of `keys` (as Cache::get loads one: not
+// separable, the driver's link status; a key with no file, a file cut short or refused is skipped,
+// a key given twice is loaded once) and holds it; a later draw's load of that key (Cache::get's
+// "linked" or "linked late") takes the held program instead of reading the file, and is told to
+// set_load_log's log as "linked, preloaded" or "linked late, preloaded" with 0 ms. Returns how many
+// are held; drops those an earlier call held first. preload_drop() deletes the programs no draw
+// took and returns their count. Both need the binary directory set (preload holds none without
+// it) and run on the thread whose context draws, with it current: a held program belongs to that
+// context and is handed only to a draw's load there.
+uint32_t preload(const uint64_t* keys, uint32_t n);
+uint32_t preload_drop();
 // And the fog's (card 076), on a program made with Combiner::fog: pica_fog_colour (Z flip in w),
 // pica_fog_lut, the table's 128 entries two to a vec4.
 void set_fog_uniforms(uint32_t program, const pica::Fog& f);

@@ -18,6 +18,7 @@
 //   linked program - a held draw and its instanced variant each pending or linked, in every mix
 //   - and the picture is the lever's off.
 #include <GLES3/gl32.h>
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -189,6 +190,8 @@ void between(uint32_t i, const pipeline::Pipeline& p) {
 
 }  // namespace
 
+uint32_t g_preloaded_loads = 0;
+
 int main() {
   const char* why = "";
   const bool opened = headless::open(&why);
@@ -257,6 +260,42 @@ int main() {
     // A, B and A's instanced variant.
     CHECK(ok_first && ok_second && links_first == 3 && links_second == 0 && diff2 == 0 &&
           wrong2 == 0);
+
+    // 3b. Preloaded (fshader.h preload): the saved pairs' keys (their file names) and one with
+    // no file are preloaded, then the files are deleted: a third pipeline links nothing, each of
+    // its three pairs is a preloaded program (logged so, no file read), and the picture is the
+    // same; nothing is left to drop. Preloaded once before and not drawn, all three are dropped.
+    uint64_t keys[8];
+    uint32_t nkeys = 0;
+    if (DIR* d = opendir(dir)) {
+      while (const dirent* x = readdir(d))
+        if (x->d_name[0] != '.' && nkeys < 7) keys[nkeys++] = strtoull(x->d_name, nullptr, 16);
+      closedir(d);
+    }
+    keys[nkeys] = 0x5A5A5A5A5A5A5A5Au;  // no file: skipped
+    const uint32_t held_unused = fshader::preload(keys, nkeys + 1);
+    const uint32_t dropped = fshader::preload_drop();
+    const uint32_t held = fshader::preload(keys, nkeys + 1);
+    for (uint32_t k = 0; k < nkeys; ++k) {
+      char path[64];
+      snprintf(path, sizeof path, "%s/%016llx.bin", dir, (unsigned long long)keys[k]);
+      CHECK(unlink(path) == 0);
+    }
+    fshader::set_load_log([](const char* stage, uint64_t, double ms, bool ok) {
+      if (strcmp(stage, "linked, preloaded") == 0 && ok && ms == 0.0) ++g_preloaded_loads;
+    });
+    uint8_t* third;
+    g_links = 0;
+    const bool ok_third = run(draws, n, true, &third, &calls);
+    uint32_t diff3, wrong3;
+    judge(third, on, draws, n, &diff3, &wrong3);
+    const uint32_t left = fshader::preload_drop();
+    printf("preloaded: %u of %u keys held, %u taken by draws, %u linked from source, %u left; "
+           "%u pixels differ\n", held, nkeys + 1, g_preloaded_loads, g_links, left, diff3);
+    CHECK(held_unused == 3 && dropped == 3);
+    CHECK(nkeys == 3 && held == 3 && ok_third && g_preloaded_loads == 3 && g_links == 0 &&
+          left == 0 && diff3 == 0 && wrong3 == 0);
+    fshader::set_load_log(nullptr);
     fshader::set_link_log(nullptr);
     fshader::set_binary_dir(nullptr);
     char cmd[64];
@@ -264,6 +303,7 @@ int main() {
     CHECK(system(cmd) == 0);
     free(first);
     free(second);
+    free(third);
     free(on);
     free(off);
   }

@@ -26,6 +26,15 @@ std::atomic<PairQueue> g_pair_queue{nullptr};
 // binaries again only when it changed (acquire: the file's rename is seen before the count).
 std::atomic<uint32_t> g_pairs_ready{0};
 
+// The linked pairs preload() loaded and no draw has taken yet: render thread only (preload,
+// load_binary's draw loads and preload_drop all run there, on the one context that owns them).
+struct Preloaded {
+  uint64_t key;
+  GLuint program;
+};
+Preloaded* g_preloaded = nullptr;
+uint32_t g_npreloaded = 0;
+
 double now_ms() {
   timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
@@ -50,6 +59,18 @@ void binary_path(char* path, size_t size, uint64_t key) {
 // the lever) the flag is left off, and a program that comes back separable is refused. With
 // `stage` (a draw's load, Cache's) a file that is there is told to set_load_log's log.
 GLuint load_binary(uint64_t key, bool separable_wanted = true, const char* stage = nullptr) {
+  // A linked pair preload() loaded before play is handed over instead of read again (a draw's
+  // load only: `stage` set, on the render thread whose context preloaded it).
+  if (stage != nullptr && !separable_wanted)
+    for (uint32_t i = 0; i < g_npreloaded; ++i)
+      if (g_preloaded[i].key == key) {
+        const GLuint p = g_preloaded[i].program;
+        g_preloaded[i] = g_preloaded[--g_npreloaded];
+        if (const LoadLog log = g_load_log.load())
+          log(strcmp(stage, "linked") == 0 ? "linked, preloaded" : "linked late, preloaded", key,
+              0.0, true);
+        return p;
+      }
   char path[1200];
   binary_path(path, sizeof path, key);
   const int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -546,6 +567,30 @@ void Cache::refresh(uint32_t entry) {
   retired_[nretired_++] = entries_[entry].program.pipeline;
   entries_[entry].program = {0, 0, 0, lp};
   pending_[i] = pending_[--npending_];
+}
+
+uint32_t preload(const uint64_t* keys, uint32_t n) {
+  preload_drop();
+  if (g_binary_dir[0] == '\0' || n == 0) return 0;
+  g_preloaded = static_cast<Preloaded*>(malloc(sizeof(Preloaded) * n));
+  if (g_preloaded == nullptr) return 0;
+  for (uint32_t i = 0; i < n; ++i) {
+    bool twice = false;
+    for (uint32_t k = 0; k < g_npreloaded && !twice; ++k) twice = g_preloaded[k].key == keys[i];
+    if (twice) continue;
+    const GLuint p = load_binary(keys[i], false);
+    if (p != 0) g_preloaded[g_npreloaded++] = {keys[i], p};
+  }
+  return g_npreloaded;
+}
+
+uint32_t preload_drop() {
+  const uint32_t n = g_npreloaded;
+  for (uint32_t i = 0; i < n; ++i) glDeleteProgram(g_preloaded[i].program);
+  free(g_preloaded);
+  g_preloaded = nullptr;
+  g_npreloaded = 0;
+  return n;
 }
 
 void set_uniforms(uint32_t program, const pica::Combiner& c) {
