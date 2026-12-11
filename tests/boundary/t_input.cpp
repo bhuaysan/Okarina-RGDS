@@ -6,6 +6,8 @@
 //              does) writes 2,000,000 samples, each made from one counter c, while this process
 //              reads; every sample read must be one c's whole sample, and c must never go back.
 //              Reads that met the writer mid-write are allowed (they return false) and counted;
+//              every 1000 samples the writer waits until the reader has seen that sample, so the
+//              reads overlap the writes at least 2000 times whatever the scheduler does;
 //     no wait  with input_seq held odd (a writer stopped mid-write), read_input returns false
 //              after its bounded tries instead of waiting, and leaves the old sample alone.
 //     latch    (round 096) a press and release written between two guest reads (write_sample,
@@ -47,10 +49,13 @@
 
 #include "../../app/jni/input.h"
 
+#include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <time.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -311,17 +316,39 @@ int tests(const char* dir) {
         z.cpad == 0 && z.pressed == 0 && z.gyro_yaw == 0 && z.gyro_pitch == 0 && z.gyro_roll == 0 &&
         z.grav_x == 0 && z.grav_y == 0 && z.grav_z == 0);
 
-  // tear: the child writes, this process reads.
+  // tear: the child writes, this process reads. Every kStride samples the writer waits until the
+  // reader has seen that very sample (a word in an anonymous shared page: the reader stores the
+  // last counter it saw, the writer spins on it), so the reads overlap the writes at least
+  // kSamples / kStride times however the scheduler treats the two processes; between two waits
+  // the writer runs free and the reader may or may not keep up (that is where a tear would show).
   constexpr uint32_t kSamples = 2000000;
+  constexpr uint32_t kStride = 1000;
+  void* page = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  CHECK(page != MAP_FAILED);
+  if (page == MAP_FAILED) return 1;
+  uint32_t* seen = static_cast<uint32_t*>(page);
   const pid_t child = fork();
   if (child == 0) {
     Map w;
     const char* wy;
     if (!attach(path, &w, &wy)) _exit(2);
+    timespec t0;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
     for (uint32_t c = 1; c <= kSamples; ++c) {
       write_input(*w.control, make(c));
       for (volatile uint32_t d = 0; d < 64; d = d + 1) {
       }  // a pause, so that reads also fall between writes, not only into them
+      if (c % kStride == 0) {
+        // The wait ends when the reader has seen c; the time bound only keeps a dead reader from
+        // hanging the test (the run is then a failure: exit 3).
+        while (__atomic_load_n(seen, __ATOMIC_ACQUIRE) < c) {
+          sched_yield();
+          timespec t1;
+          clock_gettime(CLOCK_MONOTONIC, &t1);
+          if (t1.tv_sec - t0.tv_sec > 40) _exit(3);
+        }
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+      }
     }
     _exit(0);
   }
@@ -339,7 +366,10 @@ int tests(const char* dir) {
       uint32_t c;
       if (!consistent(in, &c)) ++torn;
       else if (c < last) ++back;
-      else if (c != last) ++changes, last = c;
+      else if (c != last) {
+        ++changes, last = c;
+        __atomic_store_n(seen, c, __ATOMIC_RELEASE);
+      }
     }
     if (ended) {
       CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
@@ -349,7 +379,7 @@ int tests(const char* dir) {
   printf("tear: %u reads, %u met a write, %u changes seen, %u torn, %u went back, last %u\n",
          reads, missed, changes, torn, back, last);
   CHECK(torn == 0 && back == 0 && last == kSamples);
-  CHECK(changes >= 1000);   // the reads overlapped the writes, many times
+  CHECK(changes >= kSamples / kStride);   // the reads overlapped the writes: once per handshake at least
 
   // no wait: input_seq held odd.
   write_input(*m.control, make(77));
