@@ -8,6 +8,7 @@
 
 #include "app_core.h"
 #include "app_log.h"
+#include "ledger.h"
 
 static_assert(kms::Screens::kPending == platform::kStampPending &&
                   kms::Screens::kNotShown == platform::kStampInvalid,
@@ -32,6 +33,7 @@ int panel_of(EGLSurface s) {
 namespace linux_platform {
 void open(const kms::Ops& ops, const kms::Panel panels[2], int flip) {
   g_screens.open(ops, panels, flip);
+  g_screens.set_ledger(&ledger::render());
   g_window[0] = g_window[1] = true;
   g_surface[0] = g_surface[1] = EGL_NO_SURFACE;
   g_clock = false;
@@ -58,7 +60,12 @@ void release_window(int i) {
   g_surface[i] = EGL_NO_SURFACE;
 }
 bool swap(int i, EGLDisplay display, EGLSurface s) {
-  return eglSwapBuffers(display, s) == EGL_TRUE && g_screens.present(i);
+  bool swapped;
+  {
+    ledger::Scope scope(&ledger::render(), ledger::kEgl);
+    swapped = eglSwapBuffers(display, s) == EGL_TRUE;
+  }
+  return swapped && g_screens.present(i);
 }
 
 // The display's clock on KMS (kms.h "The display clock"): each picture's present time is its page

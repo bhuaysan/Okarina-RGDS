@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "app_log.h"
+#include "ledger.h"
 
 namespace kms {
 
@@ -138,11 +139,42 @@ bool Screens::shown_time(int i, uint64_t id, int64_t* t) const {
   return true;
 }
 
+// The device's calls that can wait, each its own part of the render thread's ledger (ledger.h):
+// the held flip's sleep, the event wait, the GBM buffer calls and the DRM calls.
+void Screens::hold_until(int64_t t) {
+  ledger::Scope s(ledger_, ledger::kHold);
+  ops_.sleep_until(ops_.ctx, t);
+}
+int Screens::wait_event(int timeout_ms) {
+  ledger::Scope s(ledger_, ledger::kFlip);
+  return ops_.wait_event(ops_.ctx, timeout_ms);
+}
+void* Screens::lock_front(void* surface) {
+  ledger::Scope s(ledger_, ledger::kGbm);
+  return ops_.lock_front(ops_.ctx, surface);
+}
+void Screens::release_bo(void* surface, void* bo) {
+  ledger::Scope s(ledger_, ledger::kGbm);
+  ops_.release(ops_.ctx, surface, bo);
+}
+int Screens::framebuffer(void* bo, uint32_t* fb) {
+  ledger::Scope s(ledger_, ledger::kDrm);
+  return ops_.framebuffer(ops_.ctx, bo, fb);
+}
+int Screens::set_crtc(const Panel& p, uint32_t fb) {
+  ledger::Scope s(ledger_, ledger::kDrm);
+  return ops_.set_crtc(ops_.ctx, p, fb);
+}
+int Screens::page_flip(uint32_t crtc_id, uint32_t fb, void* data) {
+  ledger::Scope s(ledger_, ledger::kDrm);
+  return ops_.page_flip(ops_.ctx, crtc_id, fb, data);
+}
+
 void Screens::flipped(void* data, uint32_t tv_sec, uint32_t tv_usec, uint32_t) {
   State* st = static_cast<State*>(data);
   if (st->queued == nullptr) return;  // ASSUMPTION: one event per queued flip; flips if never
   Screens* o = st->owner;
-  if (st->shown != nullptr) o->ops_.release(o->ops_.ctx, st->surface, st->shown);
+  if (st->shown != nullptr) o->release_bo(st->surface, st->shown);
   st->shown = st->queued;
   st->queued = nullptr;
   // The vblank's time: tv_sec and tv_usec of struct drm_event_vblank, CLOCK_MONOTONIC (checked
@@ -188,7 +220,7 @@ bool Screens::wait_flip(int i) {
   // Each call waits at most kFlipTimeoutMs; an event of the other panel ends a wait early, so the
   // whole wait is bounded by the count of events, not by time alone.
   for (int events = 0; st.queued != nullptr; ++events) {
-    const int r = ops_.wait_event(ops_.ctx, kFlipTimeoutMs);
+    const int r = wait_event(kFlipTimeoutMs);
     if (r < 0) {
       LOG("FAIL kms: reading the DRM events failed (%s, the %s screen): %s", panel_[i].name,
           kScreen[i], strerror(-r));
@@ -238,11 +270,11 @@ bool Screens::submit_ready() {
     State& st = state_[i];
     void* bo = st.ready;
     st.ready = nullptr;
-    if (ops_.now(ops_.ctx) < st.ready_due) ops_.sleep_until(ops_.ctx, st.ready_due);
-    if (const int r = ops_.page_flip(ops_.ctx, panel_[i].crtc_id, st.ready_fb, &st); r != 0) {
+    if (ops_.now(ops_.ctx) < st.ready_due) hold_until(st.ready_due);
+    if (const int r = page_flip(panel_[i].crtc_id, st.ready_fb, &st); r != 0) {
       LOG("FAIL kms: the page flip on %s (the %s screen) was refused: %s", panel_[i].name,
           kScreen[i], strerror(-r));
-      ops_.release(ops_.ctx, st.surface, bo);
+      release_bo(st.surface, bo);
       record(st, st.ready_id, kNotShown);
       ok = false;
       continue;
@@ -259,29 +291,29 @@ bool Screens::present_one(int i, int64_t due) {
   const uint64_t id = st.next_id++;
   record(st, id, kNotShown);
   if (!wait_flip(i)) return false;
-  void* bo = ops_.lock_front(ops_.ctx, st.surface);
+  void* bo = lock_front(st.surface);
   if (bo == nullptr) {
     LOG("FAIL kms: no front buffer on %s's surface after the swap", panel_[i].name);
     return false;
   }
   uint32_t fb = 0;
-  if (const int r = ops_.framebuffer(ops_.ctx, bo, &fb); r != 0) {
+  if (const int r = framebuffer(bo, &fb); r != 0) {
     LOG("FAIL kms: no framebuffer for %s's buffer: %s", panel_[i].name, strerror(-r));
-    ops_.release(ops_.ctx, st.surface, bo);
+    release_bo(st.surface, bo);
     return false;
   }
   if (!st.mode_set) {
     const Panel& p = panel_[i];
-    if (const int r = ops_.set_crtc(ops_.ctx, p, fb); r != 0) {
+    if (const int r = set_crtc(p, fb); r != 0) {
       LOG("FAIL kms: setting %s (the %s screen) to %ux%u@%u on CRTC %u failed: %s%s", p.name,
           kScreen[i], p.width, p.height, p.vrefresh, p.crtc_id, strerror(-r),
           r == -13 ? " (another program holds the display: DRM master)" : "");
-      ops_.release(ops_.ctx, st.surface, bo);
+      release_bo(st.surface, bo);
       return false;
     }
     LOG("kms: %s (the %s screen) %ux%u@%u on CRTC %u", p.name, kScreen[i], p.width, p.height,
         p.vrefresh, p.crtc_id);
-    if (st.shown != nullptr) ops_.release(ops_.ctx, st.surface, st.shown);
+    if (st.shown != nullptr) release_bo(st.surface, st.shown);
     st.shown = bo;
     st.mode_set = true;
     ++st.mode_sets;
@@ -307,12 +339,12 @@ bool Screens::present_one(int i, int64_t due) {
       record(st, id, kPending);
       return true;
     }
-    if (until > now) ops_.sleep_until(ops_.ctx, until);
+    if (until > now) hold_until(until);
   }
-  if (const int r = ops_.page_flip(ops_.ctx, panel_[i].crtc_id, fb, &st); r != 0) {
+  if (const int r = page_flip(panel_[i].crtc_id, fb, &st); r != 0) {
     LOG("FAIL kms: the page flip on %s (the %s screen) was refused: %s", panel_[i].name,
         kScreen[i], strerror(-r));
-    ops_.release(ops_.ctx, st.surface, bo);
+    release_bo(st.surface, bo);
     return false;
   }
   st.queued = bo;
@@ -325,17 +357,17 @@ void Screens::release(int i) {
   State& st = state_[i];
   if (st.surface == nullptr) return;
   if (st.ready != nullptr) {  // a held flip never submitted: never shown
-    ops_.release(ops_.ctx, st.surface, st.ready);
+    release_bo(st.surface, st.ready);
     st.ready = nullptr;
     record(st, st.ready_id, kNotShown);
   }
   if (st.queued != nullptr && !wait_flip(i)) {
     // The flip never completed: its buffer is given back with the rest (the surface goes).
-    ops_.release(ops_.ctx, st.surface, st.queued);
+    release_bo(st.surface, st.queued);
     st.queued = nullptr;
     record(st, st.queued_id, kUnknown);
   }
-  if (st.shown != nullptr) ops_.release(ops_.ctx, st.surface, st.shown);
+  if (st.shown != nullptr) release_bo(st.surface, st.shown);
   st.shown = nullptr;
   ops_.surface_destroy(ops_.ctx, st.surface);
   st.surface = nullptr;

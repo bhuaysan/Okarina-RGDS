@@ -84,6 +84,7 @@
 #include "replay.h"
 #include "targets.h"
 #include "app_log.h"
+#include "ledger.h"
 #include "app_core.h"
 
 extern char** environ;
@@ -1170,7 +1171,11 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   if (picture) clock.swapping(index, display, surface, target);
   clock.queued(index, display, surface);  // round 148
   const uint64_t t = now_ns(), tc = count != nullptr ? cpu_ns() : 0;
-  const bool ok = platform::swap(index, display, surface);  // eglSwapBuffers, and KMS's flip on Linux
+  bool ok;
+  {
+    ledger::Scope part(&ledger::render(), ledger::kSwap);
+    ok = platform::swap(index, display, surface);  // eglSwapBuffers, and KMS's flip on Linux
+  }
   const uint64_t t1 = now_ns();
   *swap_ns += t1 - t;
   if (count != nullptr) {
@@ -1446,6 +1451,7 @@ struct Window {
   }
   double ms(int stage) const { return double(profile::ns[stage] - snap[stage]) / 1e6; }
   void log(uint64_t t, uint64_t since, uint32_t k, bool sound, const DisplayClock& clock) {
+    const ledger::Sheet sheet = ledger::render().take();  // before any of this line's own work
     audio::Counts a;
     cbtime::Stats cb;
     uint32_t cb_max = 0;
@@ -1496,6 +1502,14 @@ struct Window {
         (unsigned long long)v[1].early, (unsigned long long)v[1].pauses, cb.p50, cb.p95, cb_max,
         cb.count, period[0], (unsigned long long)refreshes[0], period[1],
         (unsigned long long)refreshes[1], span > 0 ? double(vblanks) / span : 0.0, vblanks);
+    // The render thread's whole wall second by part, with its CPU time (ledger.h); the replay's
+    // stages are the ones the WINDOW line shows. Its own line, so that WINDOW's fields keep their
+    // places.
+    uint64_t stage_ns = 0;
+    for (int i = 0; i < profile::kStages; ++i) stage_ns += profile::ns[i] - snap[i];
+    char led[900];
+    ledger::format(led, sizeof led, double(t - since) / 1e9, sheet, double(stage_ns) / 1e6);
+    LOG("%s", led);
   }
   // Round 151: the callback over the measure window, for the MEASURE audio line (after the last
   // part's log()).
@@ -2574,9 +2588,11 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     const uint8_t* record;
     uint32_t size;
     bool bad;
+    ledger::render().enter(ledger::kWait);
     const uint64_t wait0 = now_ns();
     if (waiting_since == 0) waiting_since = wait0;
     const boundary::Next got = boundary::next(m, k, &record, &size, &bad, &why);
+    ledger::render().enter(ledger::kLoop);
     if (got == boundary::Next::kTimeout) {
       wake_step(r, c);
       int status;
@@ -2655,6 +2671,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       if (sound) audio_at_window = audio::counts(), audio_window_from = w0;
       window.start_all(sound);
       window.begin(w0, k, sound, clock);
+      ledger::render().take();  // the ledger's first second starts with the window
       if (g_opt.profile != 0) {  // round 153: the LATE lines from here, measured runs only
         acc = LateAcc();
         sched.start(child);
@@ -2668,6 +2685,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     }
     const bool counted = counting && !stopping;
     if (counted && g_opt.profile != 0 && w0 >= window.next) {
+      ledger::Scope part(&ledger::render(), ledger::kLog);
       window.log(w0, measure_from, k, sound, clock);
       window.begin(w0, k, sound, clock);
       sched.scan(), clock.threads = sched.n;  // round 153: threads the guest started since
@@ -2680,7 +2698,9 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     uint64_t st[profile::kStages] = {};
     const uint64_t q0 = profile::query_count, qns0 = profile::query_ns;
     if (late_on) memcpy(st, profile::ns, sizeof st);
+    ledger::render().enter(ledger::kReplay);
     const int rc = session_frame(session, record, size, k, nullptr);
+    ledger::render().enter(ledger::kLoop);
     gpu_timer.stop();
     if (late_on) {
       uint64_t d[profile::kStages];
@@ -2762,6 +2782,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     const bool picture =
         ((counted && g_opt.profile != 0) || g_counter.load(std::memory_order_relaxed)) && changed;
     {
+      ledger::Scope part(&ledger::render(), ledger::kPresent);
       // Round 107: the surfaces only under the lock, and current only inside it; paused (a
       // pause() between the loop's top and here), the frame is replayed but not shown.
       std::lock_guard<std::mutex> l(g_present_mu);
@@ -2775,7 +2796,11 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
         if (pc != nullptr && same) ++pc->same;
         const uint64_t p0 = now_ns();
         uint32_t tex_w = 0, tex_h = 0;
-        const GLuint image = session_screen_texture(session, i, &rows[i], &tex_w, &tex_h);
+        GLuint image;
+        {
+          ledger::Scope tex(&ledger::render(), ledger::kTexture);
+          image = session_screen_texture(session, i, &rows[i], &tex_w, &tex_h);
+        }
         const uint64_t p1 = now_ns();
         if (image == 0) {
           LOG("FAIL %s", session_line(session));
@@ -2793,7 +2818,10 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
         if (counted) app_shown += p1 - p0, app_present += now_ns() - p1;
       }
       const uint64_t rw = now_ns(), rc0 = late_on ? cpu_ns() : 0;
-      eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context);
+      {
+        ledger::Scope rel(&ledger::render(), ledger::kRelease);
+        eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context);
+      }
       if (late_on && presented)
         ++pcount.frames, pcount.release_wall += now_ns() - rw, pcount.release_cpu += cpu_ns() - rc0;
       if (counted) causes.present += now_ns() - p_all, window.present += now_ns() - p_all;

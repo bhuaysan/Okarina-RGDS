@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "kms.h"
+#include "ledger.h"
 
 namespace {
 std::vector<std::string> g_log;
@@ -554,12 +555,107 @@ void test_paired_edges() {
 
 }  // namespace
 
+
+// --- the render thread's ledger (ledger.h) over a fake clock --------------------------------------
+// Every fake device call advances the wall clock by an amount of its own (and the thread's CPU
+// clock by less, or not at all for a sleep or a wait) and tallies it under the ledger part it
+// belongs to; the ledger's sheet must equal the tally part by part, and sum to the clock's span.
+namespace lt {
+uint64_t wall = 1000, cpu = 500;
+uint64_t want_wall[ledger::kParts], want_cpu[ledger::kParts];
+int tick = 0;
+uint64_t f_wall() { return wall; }
+uint64_t f_cpu() { return cpu; }
+void spend(ledger::Part part, uint64_t w, uint64_t c) {
+  wall += w, cpu += c;
+  want_wall[part] += w, want_cpu[part] += c;
+}
+void* surface_create(void*, uint32_t, uint32_t, uint32_t) { return &wall; }
+void surface_destroy(void*, void*) {}
+void* lock_front(void*, void*) {
+  spend(ledger::kGbm, 3000, 1000);
+  return reinterpret_cast<void*>(intptr_t(++tick));
+}
+void release(void*, void*, void*) { spend(ledger::kGbm, 5000, 500); }
+int framebuffer(void*, void*, uint32_t* fb) {
+  spend(ledger::kDrm, 7000, 2000);
+  *fb = 9;
+  return 0;
+}
+int set_crtc(void*, const kms::Panel&, uint32_t) {
+  spend(ledger::kDrm, 11000, 3000);
+  return 0;
+}
+std::vector<void*> flips;
+int page_flip(void*, uint32_t, uint32_t, void* data) {
+  spend(ledger::kDrm, 13000, 4000);
+  flips.push_back(data);
+  return 0;
+}
+int wait_event(void*, int) {
+  if (flips.empty()) return 0;
+  spend(ledger::kFlip, 17000, 100);
+  void* d = flips.front();
+  flips.erase(flips.begin());
+  kms::Screens::flipped(d, uint32_t(tick), 0, uint32_t(tick));  // its release is the gbm's own
+  return 1;
+}
+int monotonic(void*) { return 1; }
+int64_t now(void*) { return int64_t(wall); }
+void sleep_until(void*, int64_t t) {
+  if (uint64_t(t) > wall) spend(ledger::kHold, uint64_t(t) - wall, 0);
+}
+const kms::Ops kLedgerOps = {nullptr,     surface_create, surface_destroy, lock_front, release,
+                             framebuffer, set_crtc,       page_flip,       wait_event, monotonic,
+                             now,         sleep_until};
+}  // namespace lt
+
+void test_ledger() {
+  kms::Panel p[2];
+  panels(p);
+  for (kms::Panel& x : p) x.frame_ns = 16666666, x.vblank_ns = 1000000;
+  ledger::Ledger led(ledger::Clock{lt::f_wall, lt::f_cpu});
+  kms::Screens s;
+  s.open(lt::kLedgerOps, p, kms::Screens::kFlipEach);
+  s.set_ledger(&led);
+  s.surface(0, 1);
+  led.take();
+  const uint64_t span0 = lt::wall;
+  // The mode set, the first flip, then a flip held 50 ms, then one that waits for its event.
+  lt::wall += 2000, lt::cpu += 2000, lt::want_wall[ledger::kLoop] += 2000,
+      lt::want_cpu[ledger::kLoop] += 2000;  // the loop's own time between presents
+  check(s.present(0) && s.present(0), "ledger: two presents");
+  {
+    ledger::Scope in_wait(&led, ledger::kFlip);  // the event the next present's timing stands on
+    lt::wait_event(nullptr, 0);
+  }
+  int64_t v[3] = {};
+  check(s.timing(0, v) && s.present_at(0, int64_t(lt::wall) + 50000000), "ledger: a flip held");
+  check(s.present(0) && s.present(0), "ledger: a held flip, and one that waits for its event");
+  const ledger::Sheet sh = led.take();
+  bool same = true;
+  for (int k = 0; k < ledger::kParts; ++k)
+    same = same && sh.wall[k] == lt::want_wall[k] && sh.cpu[k] == lt::want_cpu[k];
+  check(same, "ledger: every part is the time its calls took, wall and CPU");
+  check(sh.wall[ledger::kHold] >= 49000000 && sh.wall[ledger::kHold] <= 50000000 &&
+            sh.wall[ledger::kFlip] > 0 && sh.wall[ledger::kGbm] > 0 && sh.wall[ledger::kDrm] > 0,
+        "ledger: the hold, the event wait, gbm and drm are each their own part");
+  check(sh.wall_total() == lt::wall - span0, "ledger: the parts sum to the clock's span");
+  char line[900];
+  ledger::format(line, sizeof line, 1.0, sh, 0.0);
+  check(strstr(line, "LEDGER 1 s: wall total") != nullptr && strstr(line, "hold ") != nullptr &&
+            strstr(line, "; cpu ms loop") != nullptr,
+        "ledger: the line names every part");
+  s.release(0);
+}
+
 int main() {
   test_choose();
   test_present();
   test_falsify();
   test_paired();
   test_paired_edges();
+  test_ledger();
   if (g_fail != 0) {
     printf("FAIL linux_kms: %d checks\n", g_fail);
     return 1;

@@ -34,6 +34,7 @@
 #include "app_log.h"
 #include "fake.h"
 #include "kms.h"
+#include "ledger.h"
 #include "platform_linux.h"
 
 void app_log(const char* fmt, ...) {
@@ -227,6 +228,26 @@ int main(int argc, char** argv) {
   const char* w = fake::log_wait("WINDOW 1 s: ", 0);
   check(w != nullptr && strstr(w, "on the display top: on time ") != nullptr,
         "a WINDOW line with the display's counts");
+  // The render thread's ledger line of the same second: its wall parts sum to its total, which is
+  // the second (ledger.h), each part named.
+  const char* led = fake::log_wait("LEDGER 1 s: ", 0);
+  double total = 0, sum = 0, v = 0;
+  int named = 0;
+  if (led != nullptr && sscanf(led, "LEDGER 1 s: wall total %lf", &total) == 1) {
+    const char* q = strstr(led, "; wall ms") + 9;
+    const char* end = strstr(q, "; cpu ms");
+    for (int p = 0; p < ledger::kParts; ++p) {
+      char key[40];
+      snprintf(key, sizeof key, " %s ", ledger::name(p));
+      const char* f = strstr(q, key);
+      if (f != nullptr && f < end && sscanf(f + strlen(key), "%lf", &v) == 1) sum += v, ++named;
+    }
+  }
+  check(named == ledger::kParts && sum > total - 1.0 && sum < total + 1.0 && total > 900.0 &&
+            total < 1200.0,
+        "a LEDGER line: every part named, the wall parts sum to the second's wall time");
+  check(led != nullptr && strstr(led, "; replay stages ") != nullptr,
+        "the LEDGER line gives the replay's stages beside the replay part");
   if (g_fail != 0) {
     printf("FAIL linux_core: %d checks\n", g_fail);
     return 1;
