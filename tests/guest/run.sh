@@ -1651,6 +1651,50 @@ PY
   fi
 fi
 
+# --- spike S43: --measure's SAVE and STALL lines. t_fs_save_write under --measure 1 changes the
+# save archive once and commits once: one SAVE line for the undo copy and one for the commit, each
+# with its named steps and the thread's rusage. f_measure_stall under --capture --measure 1 spins
+# in frame 1: a STALL line for frame 1 whose process user time is at least half its game time.
+# Without --measure neither line is printed (the t_ loop's own run of t_fs_save_write, and
+# f_measure_stall under --capture alone).
+if [ -x "$FIX/guest/guest" ] && [ -e "$FIX/guest/f_measure_stall.elf" ] && [ -e "$FIX/guest/t_fs_save_write.elf" ]; then
+  rm -rf "$FIX/cap-mst" "$FIX/cap-mst0"
+  set +e
+  sh tools/run-guest.sh "$FIX/guest/t_fs_save_write.elf" 30 "$FIX/guest/guest" --title usa --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --measure 1 >"$FIX/guest-measure-save.txt" 2>&1; msvr=$?
+  sh tools/run-guest.sh "$FIX/guest/f_measure_stall.elf" 60 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-mst" --measure 1 >"$FIX/guest-measure-stall.txt" 2>&1; mstr=$?
+  sh tools/run-guest.sh "$FIX/guest/f_measure_stall.elf" 60 "$FIX/guest/guest" --romfs "$FIX/guest/romfs.bin:0x1000:0x1800" --save-dir "$(mktemp -d)" --frames 4 --capture "$FIX/cap-mst0" >"$FIX/guest-measure-stall0.txt" 2>&1; mst0r=$?
+  set -e
+  mst_ok=$(python3 - "$FIX/guest-measure-save.txt" "$FIX/guest-measure-stall.txt" <<'PY'
+import re, sys
+th = r"; thread: \d+ voluntary switches, \d+ involuntary, \d+ major faults, user [0-9.]+ system [0-9.]+ ms$"
+undo = re.compile(r"^guest: SAVE frame 0 undo ([0-9.]+) ms: copy\+fsync ([0-9.]+), fsync dir ([0-9.]+), rename\+fsync save-dir ([0-9.]+)" + th)
+commit = re.compile(r"^guest: SAVE frame 0 commit ([0-9.]+) ms: fsync files ([0-9.]+), fsync dir ([0-9.]+), rename\+fsync save-dir ([0-9.]+), remove undo ([0-9.]+)" + th)
+save = [l.rstrip("\n") for l in open(sys.argv[1], errors="replace") if l.startswith("guest: SAVE ")]
+ok = len(save) == 2 and undo.match(save[0]) and commit.match(save[1])
+if ok:
+    for m in (undo.match(save[0]), commit.match(save[1])):
+        steps = [float(x) for x in m.groups()[1:]]
+        ok = ok and abs(sum(steps) - float(m.group(1))) <= 0.01 * len(steps) + 0.01
+stall = re.compile(r"^guest: STALL frame (\d+) game ([0-9.]+) ms of ([0-9.]+) \| in it: save ([0-9.]+) dsp ([0-9.]+) "
+                   r"write-fault handler ([0-9.]+) ms \| process: \d+ voluntary switches, \d+ involuntary, "
+                   r"\d+ major faults, \d+ minor, user ([0-9.]+) system ([0-9.]+) ms$")
+got = [stall.match(l.rstrip("\n")) for l in open(sys.argv[2], errors="replace") if l.startswith("guest: STALL ")]
+one = [m for m in got if m and m.group(1) == "1"]
+ok = ok and all(got) and len(one) == 1 and float(one[0].group(2)) >= 30 and \
+     float(one[0].group(2)) <= float(one[0].group(3)) and float(one[0].group(4)) == 0 and \
+     float(one[0].group(7)) >= 0.5 * float(one[0].group(2))
+print(1 if ok else 0)
+PY
+)
+  if [ "$msvr" -eq 0 ] && grep -aqx 'debug: PASS fs_save_write' "$FIX/guest-measure-save.txt" && [ "$mst_ok" = 1 ] &&
+     [ "$mstr" -eq 4 ] && grep -aqx 'debug: PASS measure_stall' "$FIX/guest-measure-stall.txt" &&
+     [ "$mst0r" -eq 4 ] && ! grep -aq 'STALL\|SAVE' "$FIX/guest-measure-stall0.txt" && ! grep -aq '^guest: SAVE' "$FIX/guest-t_fs_save_write.txt"; then
+    echo "ok:   --measure names a save's steps and their times, and a frame of 30 ms of game time or more with the process's rusage; nothing without --measure"
+  else
+    echo "FAIL: --measure's SAVE and STALL lines (exit $msvr, $mstr, $mst0r, lines $mst_ok):"; grep -a '^guest: SAVE\|^guest: STALL\|^debug:' "$FIX/guest-measure-save.txt" "$FIX/guest-measure-stall.txt" | tail -n 6; fail=1
+  fi
+fi
+
 # --- capture.cpp's write tracking: fault ahead and the bridged re-guard. f_fault_ahead under
 # --capture --measure 1: each frame's faults and re-guard calls and pages as its header comment
 # says; f_bridge_limit likewise (the bridge spans 8 guarded pages, not 9; the 8th page ahead of a

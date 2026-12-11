@@ -215,6 +215,7 @@ const char* y2r_state_check(const StateY2r& s, const StateY2rConv& e, const Stat
                             uint32_t n, const StateRange* ranges, uint32_t ranges_n);
 void y2r_state_load(const StateY2r& s, const StateY2rConv& e, KObject* const* objects);
 bool capture_measure_on();                                          // capture.cpp
+void capture_measure_save(uint64_t ns);   // a save step's wall time (ipc_fs.cpp), for STALL
 bool capture_state_on();
 uint32_t capture_state_frame();
 uint32_t capture_shadow_size();

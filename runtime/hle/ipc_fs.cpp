@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -141,6 +142,59 @@ bool each_save_file(const char* dir, char* bad, size_t bad_size, F each) {
   return ok;
 }
 
+// --measure (spike S43): the undo copy and the commit each print one line, "guest: SAVE frame
+// <f> <undo|commit> <ms> ms: <step> <ms>, ...; thread: <n> voluntary switches, <n> involuntary,
+// <n> major faults, user <ms> system <ms>": the frame the capture records (capture_state_frame),
+// each step's wall time (CLOCK_MONOTONIC) and the calling thread's rusage over the whole
+// (RUSAGE_THREAD; a voluntary switch is one "to await availability of a resource",
+// docs/reference/getrusage(2) - Linux man-pages 6.19.txt). A wall time far above user + system
+// is time the thread was blocked in the kernel. The whole also goes to the frame's STALL line
+// (capture_measure_save). Nothing is read or printed while --measure is off.
+struct SaveSteps {
+  bool on = capture_measure_on();
+  uint64_t t0 = 0, last = 0;
+  rusage r0{};
+  char text[512] = "";
+  size_t used = 0;
+  static uint64_t now() {
+    timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return uint64_t(t.tv_sec) * 1000000000ull + uint64_t(t.tv_nsec);
+  }
+  SaveSteps() {
+    if (!on) return;
+    getrusage(RUSAGE_THREAD, &r0);
+    t0 = last = now();
+  }
+  void step(const char* name) {
+    if (!on) return;
+    const uint64_t t = now();
+    if (used < sizeof text) {
+      const int n = snprintf(text + used, sizeof text - used, "%s%s %.3f", used != 0 ? ", " : "",
+                             name, double(t - last) / 1e6);
+      if (n > 0) used += size_t(n);
+    }
+    last = t;
+  }
+  void end(const char* what) {
+    if (!on) return;
+    rusage r;
+    getrusage(RUSAGE_THREAD, &r);
+    const uint64_t all = last - t0;   // the sum of the steps
+    const auto ms = [](const timeval& a, const timeval& b) {
+      return double(a.tv_sec - b.tv_sec) * 1e3 + double(a.tv_usec - b.tv_usec) / 1e3;
+    };
+    fprintf(stderr,
+            "guest: SAVE frame %u %s %.3f ms: %s; thread: %ld voluntary switches, %ld involuntary, "
+            "%ld major faults, user %.3f system %.3f ms\n",
+            unsigned(capture_state_frame()), what, double(all) / 1e6, text,
+            long(r.ru_nvcsw - r0.ru_nvcsw), long(r.ru_nivcsw - r0.ru_nivcsw),
+            long(r.ru_majflt - r0.ru_majflt), ms(r.ru_utime, r0.ru_utime),
+            ms(r.ru_stime, r0.ru_stime));
+    capture_measure_save(all);
+  }
+};
+
 // Before every change (OpenFile Write|Create, SetSize, Write, DeleteFile): after a commit, the
 // first one makes the undo copy (above). A failure stops: the change would be one no kill undoes.
 void before_change() {
@@ -149,6 +203,7 @@ void before_change() {
   archive_path(dir, sizeof dir, "");
   archive_path(tmp, sizeof tmp, ".undo.tmp");
   archive_path(undo, sizeof undo, ".undo");
+  SaveSteps steps;
   if (!remove_own(tmp) || mkdir(tmp, 0755) != 0) hle_stop("SaveData: cannot make %s", tmp);
   char bad[4600] = "";
   const bool ok = each_save_file(dir, bad, sizeof bad, [&](const char* name, const char* from) {
@@ -159,16 +214,21 @@ void before_change() {
     return false;
   });
   if (!ok) hle_stop("SaveData: %s", bad);
+  steps.step("copy+fsync");
   if (!state_sync_dir(tmp)) hle_stop("SaveData: cannot sync %s", tmp);
+  steps.step("fsync dir");
   kill_point("undo copied");
   if (rename(tmp, undo) != 0 || !state_sync_dir(g_save_dir))
     hle_stop("SaveData: cannot put %s in place", undo);
+  steps.step("rename+fsync save-dir");
   kill_point("undo in place");
   g_changed = true;
+  steps.end("undo");
 }
 
 void commit() {
   if (!g_changed) return;
+  SaveSteps steps;
   char dir[4200], undo[4300], drop[4300];
   archive_path(dir, sizeof dir, "");
   archive_path(undo, sizeof undo, ".undo");
@@ -182,14 +242,19 @@ void commit() {
     return synced;
   });
   if (!ok) hle_stop("ControlArchive commit: %s", bad);
+  steps.step("fsync files");
   if (!state_sync_dir(dir)) hle_stop("ControlArchive commit: cannot sync %s", dir);
+  steps.step("fsync dir");
   kill_point("commit synced");
   if (!remove_own(drop) || rename(undo, drop) != 0 || !state_sync_dir(g_save_dir))
     hle_stop("ControlArchive commit: cannot move %s aside", undo);
+  steps.step("rename+fsync save-dir");
   kill_point("committed");
   g_changed = false;
   if (!remove_own(drop)) hle_stop("ControlArchive commit: cannot remove %s", drop);
+  steps.step("remove undo");
   kill_point("undo removed");
+  steps.end("commit");
 }
 
 // A save file is at most this large: SetSize beyond it stops. The game asks for 0x14DC
