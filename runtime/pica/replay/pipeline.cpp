@@ -1044,8 +1044,14 @@ bool Pipeline::find_variant(const pica::Gpu& gpu, const Held& h, fshader::Progra
     uint32_t shader, inputs;
     if (shaders_.get(gpu, v, &shader, &inputs, ubo_slots_) != pica::kNumRegs) return false;
     const uint32_t units = c.sources >> pica::kSrcTexture0 & 7;
+    // The texture units' text of the held draw's own registers, not text_: that is the text of
+    // the last draw set up, which under the slots is often another kind's; a variant made with
+    // it reads units its text does not declare (no compile, and the slot never joins) or samples
+    // at another kind's coordinates.
+    char text[sizeof text_];
+    if (units != 0 && !pica::texunit_glsl(c, v, units, text, sizeof text)) return false;
     fshader::Program p;
-    if (programs_.get(c, v, shader, units != 0 ? text_ : nullptr, &p, f.alpha_func,
+    if (programs_.get(c, v, shader, units != 0 ? text : nullptr, &p, f.alpha_func,
                       pica::kCountNone, &shaders_, linked) != pica::kNumRegs ||
         glGetError() != GL_NO_ERROR)
       return false;

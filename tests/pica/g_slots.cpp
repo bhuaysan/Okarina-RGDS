@@ -17,13 +17,16 @@
 // - a single draw after an instanced call: drawn with its own program, not the variant;
 // - a kind that does not commute between two of another: it closes their slot;
 // - kinds that differ in a fragment uniform (the combiner's constant): each instanced call draws
-//   with the values its held draw had.
+//   with the values its held draw had;
+// - kinds that read different texture units (A unit 0, B unit 1): each variant is made with its
+//   held draw's own texture text, so the repeats join.
 #include <GLES3/gl32.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "egl.h"
 #include "pipeline.h"
+#include "texture.h"
 #include "vsh_test.h"
 #include "vshader.h"
 
@@ -93,6 +96,10 @@ constexpr uint32_t kLess = depth_mask(4, true), kLessEqual = depth_mask(5, true)
 // BLEND_FUNC: One, Zero (opaque); Subtract on both halves with One, One (s - d: the order shows).
 constexpr uint32_t kOpaque = 0x01010000, kBlendSub = 0x11110101;
 
+// With it, kind k's stage 0 replaces with texture unit k % 2 (an 8x8 RGBA8 of its own colour),
+// at texture coordinates o2 (unit 0) and o3 (unit 1), both v1.
+bool g_textured = false;
+
 // A step: draw kind `kind` moved by c20 = (dx, dy, dz) - or, for kind kRead, a read of the colour
 // buffer's memory (a flush point), for kind kRewrite kind 0's vertices written anew, one cell up.
 constexpr uint32_t kRead = 100, kRewrite = 101;
@@ -125,6 +132,24 @@ Result run(bool slots, const Step* steps, uint32_t n, uint32_t depth = kLess,
   pica::Gpu g;
   setup(g, p, depth, blend, alpha_test);
   if (constant) put(g, 0x0F8, 0x000E000E);  // TEXENV5 sources: Constant (RGB and alpha)
+  if (g_textured) {
+    const uint32_t code[] = {f1(kAdd, o(0), c(20), v(0), 0), f1(kMov, o(1), v(1), 0, 0),
+                             f1(kMov, o(2), v(1), 0, 0), f1(kMov, o(3), v(1), 0, 0), kEnd};
+    const uint32_t d = desc(kAll);
+    load(g, code, 5, &d, 1);
+    config(g, 0, 0, 4, kMap);  // o2 texcoord0 u, v; o3 texcoord1 u, v
+    for (uint32_t n = 0; n < 2; ++n) {
+      memset(vram + (0x18200000 + 0x1000 * n - pica::kVramPhysical), n == 0 ? 0x80 : 0xC0, 256);
+      const uint32_t b = n == 0 ? 0x081 : 0x091;  // BORDER_COLOR: DIM, PARAM, LOD, ADDR1 after it
+      put(g, b + 1, 8u << 16 | 8);
+      put(g, b + 2, 0);
+      put(g, b + 3, 0);
+      put(g, b + 4, (0x18200000 + 0x1000 * n) >> 3);
+      put(g, n == 0 ? 0x08E : 0x096, pica::kTexRGBA8);
+    }
+    put(g, 0x080, 0x00011003);  // units 0 and 1 on
+    put(g, 0x064, 1);
+  }
   Result r = {nullptr, 0, 0, true};
   for (uint32_t i = 0; i < n && r.ok; ++i) {
     const Step& s = steps[i];
@@ -141,6 +166,7 @@ Result run(bool slots, const Step* steps, uint32_t n, uint32_t depth = kLess,
     }
     put(g, 0x203, 0x200 + 0x100 * s.kind);
     put(g, 0x101, s.blend != 0 ? s.blend : blend);
+    if (g_textured) put(g, 0x0C0, s.kind % 2 == 0 ? 0x00030003 : 0x00040004);  // texture 0 / 1
     if (constant) {
       const float* q = kPalette[s.kind];
       put(g, 0x0FB, uint32_t(q[0] * 255) | uint32_t(q[1] * 255) << 8 | uint32_t(q[2] * 255) << 16 |
@@ -308,6 +334,18 @@ int main() {
     for (uint32_t i = 0; i < 8; ++i) steps[i] = {i % 2, cx(i), cy(i), 0, 0};
     const Compared c = compare("A B x4, constant colours", steps, 8, kLess, kOpaque, 0, true);
     CHECK(c.ok && c.lit == 8 * 64 && c.diff == 0 && c.joined == 6 && c.calls == 2);
+  }
+
+  // 13. A B A B with A reading texture unit 0 and B unit 1: each repeat joins its kind's held
+  // draw, its variant made with that draw's texture text - the last draw set up is the other
+  // kind's, whose text declares only the other unit (a variant made with it did not compile, and
+  // nothing joined).
+  {
+    g_textured = true;
+    for (uint32_t i = 0; i < 4; ++i) steps[i] = {i % 2, cx(i), cy(i), 0, 0};
+    const Compared c = compare("A B x2, texture units 0 and 1", steps, 4);
+    g_textured = false;
+    CHECK(c.ok && c.lit == 4 * 64 && c.diff == 0 && c.joined == 2 && c.calls == 2);
   }
 
   CHECK(glGetError() == GL_NO_ERROR);
