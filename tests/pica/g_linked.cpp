@@ -275,6 +275,28 @@ int main() {
     keys[nkeys] = 0x5A5A5A5A5A5A5A5Au;  // no file: skipped
     const uint32_t held_unused = fshader::preload(keys, nkeys + 1);
     const uint32_t dropped = fshader::preload_drop();
+    // 3c. The held list's lifetimes (fshader.h preload): a key given twice is held once; a second
+    // preload deletes what the first held; the pair thread's check of a held key (prelink_pair's
+    // binary_loads, no stage) neither takes nor deletes it; preload_drop deletes every held
+    // program, so the context's live program names are as before.
+    auto live = [] {
+      uint32_t count = 0;
+      for (GLuint name = 1; name < 4096; ++name) count += glIsProgram(name) == GL_TRUE ? 1u : 0u;
+      return count;
+    };
+    const uint32_t live_before = live();
+    uint64_t twice[9];
+    for (uint32_t k = 0; k <= nkeys; ++k) twice[k] = keys[k];
+    twice[nkeys + 1] = keys[0];
+    const uint32_t held_twice = fshader::preload(twice, nkeys + 2);
+    const uint32_t held_again = fshader::preload(keys, nkeys + 1);
+    const fshader::Prelinked checked = fshader::prelink_pair(keys[0], "", "");
+    const uint32_t dropped_again = fshader::preload_drop();
+    const uint32_t live_after = live();
+    printf("held lifetimes: %u held with a key twice, %u again, %u dropped; %u live programs "
+           "before, %u after\n", held_twice, held_again, dropped_again, live_before, live_after);
+    CHECK(held_twice == 3 && held_again == 3 && checked == fshader::Prelinked::kCached &&
+          dropped_again == 3 && live_after == live_before);
     const uint32_t held = fshader::preload(keys, nkeys + 1);
     for (uint32_t k = 0; k < nkeys; ++k) {
       char path[64];
