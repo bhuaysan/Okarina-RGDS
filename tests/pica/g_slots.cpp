@@ -19,7 +19,9 @@
 // - kinds that differ in a fragment uniform (the combiner's constant): each instanced call draws
 //   with the values its held draw had;
 // - kinds that read different texture units (A unit 0, B unit 1): each variant is made with its
-//   held draw's own texture text, so the repeats join.
+//   held draw's own texture text, so the repeats join;
+// - kinds that read the same unit at other places of the vertex shader's outputs (B's texcoord0
+//   u and v swapped): each variant samples at its held draw's coordinates, not the other kind's.
 #include <GLES3/gl32.h>
 #include <stdlib.h>
 #include <string.h>
@@ -99,6 +101,12 @@ constexpr uint32_t kOpaque = 0x01010000, kBlendSub = 0x11110101;
 // With it, kind k's stage 0 replaces with texture unit k % 2 (an 8x8 RGBA8 of its own colour),
 // at texture coordinates o2 (unit 0) and o3 (unit 1), both v1.
 bool g_textured = false;
+// With it (and g_textured), both kinds read unit 0, whose texels' first half (Morton order) is
+// 0x80 and second half 0xC0, clamped to the edge, and the texel is the colour (stages 1-5 pass
+// it on; without, the palette's colour is, and the texture text only has to compile); kind 1's output map swaps texcoord0's u and v
+// in o2 (0x1F100C0D), so kind 0 (o2 = (1, 0)) samples one corner and its variant made with kind
+// 1's text the other.
+bool g_swapped = false;
 
 // A step: draw kind `kind` moved by c20 = (dx, dy, dz) - or, for kind kRead, a read of the colour
 // buffer's memory (a flush point), for kind kRewrite kind 0's vertices written anew, one cell up.
@@ -147,6 +155,13 @@ Result run(bool slots, const Step* steps, uint32_t n, uint32_t depth = kLess,
       put(g, b + 4, (0x18200000 + 0x1000 * n) >> 3);
       put(g, n == 0 ? 0x08E : 0x096, pica::kTexRGBA8);
     }
+    if (g_swapped) {
+      memset(vram + (0x18200000 - pica::kVramPhysical), 0x80, 128);
+      memset(vram + (0x18200000 + 128 - pica::kVramPhysical), 0xC0, 128);
+      // TEXENV1-5 sources: Previous (RGB and alpha), so that stage 0's texel is the colour.
+      const uint32_t later[] = {0x0C8, 0x0D0, 0x0D8, 0x0F0, 0x0F8};
+      for (uint32_t r : later) put(g, r, 0x000F000F);
+    }
     put(g, 0x080, 0x00011003);  // units 0 and 1 on
     put(g, 0x064, 1);
   }
@@ -166,7 +181,8 @@ Result run(bool slots, const Step* steps, uint32_t n, uint32_t depth = kLess,
     }
     put(g, 0x203, 0x200 + 0x100 * s.kind);
     put(g, 0x101, s.blend != 0 ? s.blend : blend);
-    if (g_textured) put(g, 0x0C0, s.kind % 2 == 0 ? 0x00030003 : 0x00040004);  // texture 0 / 1
+    if (g_textured) put(g, 0x0C0, s.kind % 2 == 0 || g_swapped ? 0x00030003 : 0x00040004);
+    if (g_swapped) put(g, 0x052, s.kind % 2 == 0 ? kMap[2] : 0x1F100C0Du);  // o2: u v / v u
     if (constant) {
       const float* q = kPalette[s.kind];
       put(g, 0x0FB, uint32_t(q[0] * 255) | uint32_t(q[1] * 255) << 8 | uint32_t(q[2] * 255) << 16 |
@@ -345,6 +361,17 @@ int main() {
     for (uint32_t i = 0; i < 4; ++i) steps[i] = {i % 2, cx(i), cy(i), 0, 0};
     const Compared c = compare("A B x2, texture units 0 and 1", steps, 4);
     g_textured = false;
+    CHECK(c.ok && c.lit == 4 * 64 && c.diff == 0 && c.joined == 2 && c.calls == 2);
+  }
+
+  // 14. A B A B, both reading texture unit 0, B with texcoord0's u and v swapped in o2: A's
+  // variant is made after B was set up (B's text: unit 0 at o2.y, o2.x), so made with it, A's
+  // repeat would sample the other corner - the pictures differ, though it compiles and joins.
+  {
+    g_textured = g_swapped = true;
+    for (uint32_t i = 0; i < 4; ++i) steps[i] = {i % 2, cx(i), cy(i), 0, 0};
+    const Compared c = compare("A B x2, unit 0, B's coordinates swapped", steps, 4);
+    g_textured = g_swapped = false;
     CHECK(c.ok && c.lit == 4 * 64 && c.diff == 0 && c.joined == 2 && c.calls == 2);
   }
 
