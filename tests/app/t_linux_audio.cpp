@@ -17,6 +17,14 @@
 //                 device's rate (the guest stays paced), each period counted as silence
 //   pause         pause() fades out (no step), the stream dropped once, no ring read while paused,
 //                 resume() prepares it and the sound comes back faded in
+// Added by the falsifier of round 300:
+//   startup       the ring empty before the guest's first frame, and empty again once the guest has
+//                 stopped running: neither counted as an underrun
+//   rate-32000    a device that opens at 32000 Hz, not 48000: the guest still paced at 204.55 +-10 % (the
+//                 resampler runs to the rate got; at 44100 a resampler to 48000 stays inside +-10 %)
+//   period-buffer a buffer of exactly one period opens (only a buffer below it is refused)
+//   big-period    a device whose period exceeds the sink's largest write: writes capped at 4096
+//   pause-played  the fade-out has been played, not only written, before the drop discards the buffer
 // Usage: t_linux_audio <scratch dir>; prints "PASS linux_audio" last.
 #include <errno.h>
 #include <pthread.h>
@@ -25,6 +33,7 @@
 #include <string.h>
 #include <time.h>
 
+#include <algorithm>
 #include <atomic>
 #include <mutex>
 #include <string>
@@ -93,6 +102,8 @@ struct Fake {
   bool broken = false;    // every write fails with -EIO
   int recover_result = 0;
   int writes = 0, recovers = 0, drops = 0, prepares = 0, closes = 0;
+  unsigned long max_write = 0;  // the most frames one write was given
+  size_t played_at_drop = 0;    // frames of `left` played (not discarded) at the last drop
   void update() {  // the device plays in real time once started; an empty buffer stops it
     const uint64_t t = now_ns();
     if (started) {
@@ -122,6 +133,7 @@ long f_write(void*, const int16_t* data, unsigned long frames) {
     {
       std::lock_guard<std::mutex> l(g_fake.mu);
       ++g_fake.writes;
+      g_fake.max_write = std::max(g_fake.max_write, frames);
       if (!g_fake.open) return -EBADFD;
       if (g_fake.broken) return -EIO;
       if (g_fake.epipe > 0) {
@@ -150,6 +162,8 @@ int f_recover(void*, int) {
 int f_drop(void*) {
   std::lock_guard<std::mutex> l(g_fake.mu);
   ++g_fake.drops;
+  g_fake.update();
+  g_fake.played_at_drop = g_fake.left.size() - size_t(g_fake.level + 0.5);
   g_fake.started = false, g_fake.level = 0;
   return 0;
 }
@@ -170,6 +184,7 @@ void fake_reset() {
   g_fake.open_result = 0, g_fake.give = pcm::Params();
   g_fake.epipe = 0, g_fake.broken = false, g_fake.recover_result = 0;
   g_fake.writes = g_fake.recovers = g_fake.drops = g_fake.prepares = g_fake.closes = 0;
+  g_fake.max_write = 0, g_fake.played_at_drop = 0;
 }
 int fake_writes() {
   std::lock_guard<std::mutex> l(g_fake.mu);
@@ -415,6 +430,97 @@ int main(int argc, char** argv) {
           "faded in after the resume");
     r.end();
     check(g_fake.closes == 1, "closed");
+  }
+
+  g_case = "startup";
+  {
+    fake_reset();
+    Run r(dir, "startup");
+    check(audio::open() && audio::start(&r.m), "open() and start()");
+    sleep_ms(150);  // the guest runs but has written nothing yet: the ring is empty
+    check(audio::counts().read == 0 && audio::counts().underruns == 0 && audio::counts().silent == 0,
+          "no underrun before the first frame read");
+    r.guest_start();
+    sleep_ms(200);
+    check(audio::counts().read > 20, "the ring read once the guest writes");
+    boundary::store(r.m.control->run_state, boundary::kStopped);  // the guest has ended
+    r.g.writing.store(false);
+    sleep_ms(50);
+    const audio::Counts c0 = audio::counts();
+    sleep_ms(200);
+    const audio::Counts c = audio::counts();
+    check(c.underruns == c0.underruns && c.silent == c0.silent,
+          "no underrun once the guest no longer runs");
+    r.end();
+  }
+
+  g_case = "rate-32000";
+  {
+    fake_reset();
+    g_fake.give.rate = 32000, g_fake.give.period = 320, g_fake.give.buffer = 1280;
+    Run r(dir, "rate-32000");
+    check(audio::open() && logged("AUDIO stream: ALSA fake-pcm, 32000 Hz") && audio::start(&r.m),
+          "open() at 32000 Hz, logged, and start()");
+    r.guest_start();
+    sleep_ms(300);
+    const uint32_t w0 = r.g.written.load();
+    const uint64_t t0 = now_ns();
+    sleep_ms(1000);
+    const double rate = double(r.g.written.load() - w0) * 1e9 / double(now_ns() - t0);
+    char what[200];
+    snprintf(what, sizeof what, "at 32000 Hz the guest wrote %.1f audio frames a second, not %.2f +-10 %%",
+             rate, kFramesASecond);
+    check(rate > kFramesASecond * 0.9 && rate < kFramesASecond * 1.1, what);
+    r.end();
+  }
+
+  g_case = "period-buffer";
+  {
+    fake_reset();
+    g_fake.give.rate = 48000, g_fake.give.period = 480, g_fake.give.buffer = 480;
+    check(audio::open(), "a buffer of exactly one period opens");
+    audio::stop();
+  }
+
+  g_case = "big-period";
+  {
+    fake_reset();
+    g_fake.give.rate = 48000, g_fake.give.period = 8192, g_fake.give.buffer = 16384;
+    Run r(dir, "big-period");
+    check(audio::open() && logged("period 8192 frames (writes of 4096)") && audio::start(&r.m),
+          "open() with a period above the largest write, logged, and start()");
+    r.guest_start();
+    sleep_ms(300);
+    check(g_fake.max_write == 4096, "no write of more than 4096 frames");
+    check(audio::counts().read > 20, "the ring read");
+    r.end();
+  }
+
+  g_case = "pause-played";
+  {
+    fake_reset();
+    Run r(dir, "pause-played");
+    check(audio::open() && audio::start(&r.m), "open() and start()");
+    r.guest_start();
+    sleep_ms(200);
+    audio::pause();
+    const std::vector<int16_t> out = fake_left();
+    size_t played;
+    {
+      std::lock_guard<std::mutex> l(g_fake.mu);
+      played = g_fake.played_at_drop;
+    }
+    check(g_fake.drops == 1 && played > 0 && played <= out.size(), "dropped once, after some sound");
+    // Everything before the drop that was heard: it ends in silence, and no step on its way there.
+    size_t loud = 0;
+    for (size_t i = 0; i < played && i < out.size(); ++i)
+      if (out[i] != 0) loud = i + 1;
+    char what[200];
+    snprintf(what, sizeof what, "the fade-out played before the drop (%zu frames played, the last "
+             "non-silent at %zu, level there %d)", played, loud, loud > 0 ? int(out[loud - 1]) : 0);
+    check(loud > 0 && loud + 100 < played && out[loud - 1] < kNoClick, what);
+    audio::resume();
+    r.end();
   }
 
   if (g_fail == 0) printf("PASS linux_audio\n");
