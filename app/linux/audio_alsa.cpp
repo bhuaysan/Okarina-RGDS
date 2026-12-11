@@ -61,6 +61,7 @@ uint64_t now_ns() {
 pcm::Ops g_ops = {};
 bool g_configured = false;
 const char* g_name = "default";
+unsigned long g_want_buffer = kBuffer;  // configure()'s
 pcm::Params g_got;        // the open stream's
 unsigned long g_chunk = 0;  // frames a write: the period, at most kMaxChunk
 bool g_open = false;      // under g_mu: the device is open
@@ -238,9 +239,10 @@ void* thread_main(void*) {
 
 }  // namespace
 
-void configure(const pcm::Ops& ops, const char* name) {
+void configure(const pcm::Ops& ops, const char* name, unsigned long buffer) {
   std::lock_guard<std::mutex> l(g_mu);
   g_ops = ops, g_name = name, g_configured = true;
+  g_want_buffer = buffer != 0 ? buffer : kBuffer;
 }
 
 bool open() {
@@ -259,7 +261,7 @@ bool open() {
   }
   char err[256] = "";
   pcm::Params want;
-  want.rate = kRate, want.period = kPeriod, want.buffer = kBuffer;
+  want.rate = kRate, want.period = kPeriod, want.buffer = g_want_buffer;
   pcm::Params got;
   const int r = g_ops.open(g_ops.ctx, g_name, want, &got, err, sizeof err);
   if (r < 0) {

@@ -44,7 +44,9 @@ const char* usage() {
          "  --warmup S       seconds before the measure window (default: 0)\n"
          "  --measure S      the measure window in seconds (default: 0, none)\n"
          "  --audio N        1: the game's sound, which paces it in real time; 0: none (default: 1)\n"
-         "  --audio-device NAME  the ALSA playback PCM (default: default, the system's output)\n";
+         "  --audio-device NAME  the ALSA playback PCM (default: default, the system's output)\n"
+         "  --audio-hw N     the guest's sound ahead of the sink, in audio frames (1-32, default: 24)\n"
+         "  --audio-buffer MS  the ALSA buffer asked for (10-500, default: 80)\n";
 }
 
 int parse(int argc, char** argv, Options* o, char* err, size_t err_size) {
@@ -79,10 +81,14 @@ int parse(int argc, char** argv, Options* o, char* err, size_t err_size) {
                        : strcmp(a, "--warmup") == 0  ? &o->warmup
                        : strcmp(a, "--measure") == 0 ? &o->measure
                        : strcmp(a, "--audio") == 0   ? &o->audio
+                       : strcmp(a, "--audio-hw") == 0 ? &o->audio_hw
+                       : strcmp(a, "--audio-buffer") == 0 ? &o->audio_buffer_ms
                                                      : nullptr;
              to != nullptr) {
-      const int lo = to == &o->lever || to == &o->native ? -1 : 0;
-      const int hi = to == &o->profile ? 2 : to == &o->flip || to == &o->audio ? 1 : to == &o->profile_off ? int(core::kProfileOffAll) : 999999999;
+      const int lo = to == &o->lever || to == &o->native ? -1
+                     : to == &o->audio_hw ? 1 : to == &o->audio_buffer_ms ? 10 : 0;
+      const int hi = to == &o->audio_hw ? 32 : to == &o->audio_buffer_ms ? 500
+                     : to == &o->profile ? 2 : to == &o->flip || to == &o->audio ? 1 : to == &o->profile_off ? int(core::kProfileOffAll) : 999999999;
       if (!number(v, lo, hi, to)) {
         snprintf(err, err_size, "okarina-linux: %s %s is not a number from %d to %d", a, v, lo, hi);
         return 2;
@@ -114,7 +120,7 @@ core::Start start(const Options& o, char* source, size_t source_size) {
   a.frames = o.frames, a.interval = 1, a.warmup_s = o.warmup, a.measure_s = o.measure;
   a.wait_ms = 1000, a.depthcheck = 0, a.profile = o.profile;
   a.profile_off = o.profile_off;
-  a.audio = o.audio, a.audio_hw = 8;  // Main.java's audiohw default: 8 audio frames (39 ms)
+  a.audio = o.audio, a.audio_hw = o.audio_hw;  // default 24 frames (117 ms), cli.h
   a.image = o.image, a.save = o.save, a.input = o.input, a.fault = "";
   a.quiet_ms = 5000, a.skip = 4, a.counter_on = 0, a.place = o.place;
   a.lever = o.lever, a.native_res = o.native;

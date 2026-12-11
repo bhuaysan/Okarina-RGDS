@@ -52,8 +52,9 @@ int main() {
   check(strcmp(a.files, "/tmp/okarina") == 0 && strcmp(a.libs, "/tmp/okarina") == 0 &&
             strcmp(a.image, "code.elf") == 0 && strcmp(a.save, "save") == 0,
         "files, libs, image and save as given");
-  check(a.audio == 1 && a.audio_hw == 8 && strcmp(o.audio_device, "default") == 0,
-        "a player's run with sound on the system's ALSA output (\"default\"), high-water 8");
+  check(a.audio == 1 && a.audio_hw == 24 && o.audio_buffer_ms == 80 &&
+            strcmp(o.audio_device, "default") == 0,
+        "a player's run with sound on the system's ALSA output (\"default\"), high-water 24, 80 ms");
   check(a.gyro == 0 && a.measure_s == 0 && a.profile == 0 && a.input[0] == '\0' &&
             a.state[0] == '\0' && a.shared_save[0] == '\0' && a.game_romfs[0] == '\0',
         "a player's run without gyro, measurement, script, state or shared folder");
@@ -115,6 +116,18 @@ int main() {
               sizeof err) == 2 &&
             strcmp(err, "okarina-linux: --flip 2 is not a number from 0 to 1") == 0,
         "a flip mode beyond 1 refused");
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--audio-hw", "24",
+               "--audio-buffer", "80"}, &o, err, sizeof err) == 0 &&
+            o.audio_buffer_ms == 80 && cli::start(o, source, sizeof source).audio_hw == 24,
+        "--audio-hw passed to the core, --audio-buffer kept");
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--audio-hw", "33"}, &o, err,
+              sizeof err) == 2 &&
+            strcmp(err, "okarina-linux: --audio-hw 33 is not a number from 1 to 32") == 0,
+        "a high-water mark beyond the ring refused");
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--audio-buffer", "5"}, &o,
+              err, sizeof err) == 2 &&
+            strcmp(err, "okarina-linux: --audio-buffer 5 is not a number from 10 to 500") == 0,
+        "a buffer below 10 ms refused");
   check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--audio", "2"}, &o, err,
               sizeof err) == 2 &&
             strcmp(err, "okarina-linux: --audio 2 is not a number from 0 to 1") == 0,

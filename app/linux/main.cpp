@@ -81,7 +81,8 @@ int main(int argc, char** argv) {
     return 1;
   }
   linux_platform::open(kms::ops(g_device), panels, o.flip);
-  audio::configure(pcm::alsa(), o.audio_device);
+  audio::configure(pcm::alsa(), o.audio_device,
+                   (unsigned long)o.audio_buffer_ms * audio::kRate / 1000);
   struct sigaction sa = {};
   sa.sa_handler = on_signal;
   sigaction(SIGINT, &sa, nullptr);

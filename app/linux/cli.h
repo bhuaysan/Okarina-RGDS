@@ -44,6 +44,12 @@ struct Options {
   // unpaced. "default" is the output BananaOS has chosen (its /etc/asound.conf).
   int audio = 1;
   const char* audio_device = "default";
+  // The sound's slack against a stall of the guest (a screening lever, ROADMAP D39): the ring's
+  // high-water mark in audio frames of 4.9 ms (the core's audio_hw, 1-32) and the ALSA buffer
+  // asked for in ms (10-500). Default 24 frames and 80 ms (audio_linux.h's ASSUMPTION: the
+  // screening on the RG DS Plus; Android keeps 8 frames). Sound then lags the picture by up to
+  // about 200 ms.
+  int audio_hw = 24, audio_buffer_ms = 80;
 };
 
 // Parses argv into `o`: 0 a run, 1 --help, 2 an error (named in `err`).
