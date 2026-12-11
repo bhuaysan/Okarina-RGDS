@@ -322,6 +322,26 @@ int main(int argc, char** argv) {
     const uint32_t nb = preload_keys_read(keys_path, big, 400);
     check(nb == kPreloadKeys && big[0] == 1299u && big[kPreloadKeys - 1] == 1299u - (kPreloadKeys - 1),
           "preload.keys holds the 256 most recently used keys");
+    // Falsify round 301: a list longer than the reader's cap (a file not written by
+    // preload_keys_write) gives the first `cap` keys and writes nothing past them (play() reads
+    // into an array of kPreloadKeys).
+    FILE* f = fopen(keys_path, "w");
+    check(f != nullptr, "a 300-key list written by hand");
+    if (f != nullptr) {
+      for (uint32_t i = 0; i < 300; ++i) fprintf(f, "%016llx\n", (unsigned long long)(5000u + i));
+      fclose(f);
+    }
+    for (uint32_t i = 0; i < 400; ++i) big[i] = 7u;
+    const uint32_t nc = preload_keys_read(keys_path, big, kPreloadKeys);
+    check(nc == kPreloadKeys && big[0] == 5000u && big[kPreloadKeys - 1] == 5000u + kPreloadKeys - 1 &&
+              big[kPreloadKeys] == 7u,
+          "a list past the cap: its first 256 keys read, nothing written past the cap");
+  } else {
+    // Falsify round 301: a run with core::Start::preload 0 (Android's) never calls
+    // fshader::preload and says so once.
+    uint64_t got[8];
+    check(fake::preloaded(got, 8) == 0xFFFFFFFFu && fake::log_lines("shader preload: off (") == 1,
+          "preload 0: no pair preloaded, the switch's off line logged");
   }
   if (g_fail != 0) {
     printf("FAIL linux_core: %d checks\n", g_fail);
