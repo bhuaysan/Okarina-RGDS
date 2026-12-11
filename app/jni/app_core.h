@@ -102,6 +102,10 @@ struct Start {
   // Parts of a measured run's profile (profile 1 or 2) left out, ProfileOff bits (0: all of them).
   // Android gives 0; okarina-linux kProfileOffGpuTimer unless asked (cli.h).
   int profile_off;
+  // 1: a new picture is queued as many refreshes after the one before it as the guest's VBlanks
+  // between them (1 to 3), 0: at the cadence's fixed spacing (2). Android gives 0 (its guest is
+  // paced by the audio stream, D24), okarina-linux 1 (no sink yet: cli.cpp).
+  int pace;
 };
 
 // The parts of a measured run's profile (Start::profile, 1 or 2) that Start::profile_off leaves

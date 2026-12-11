@@ -1,6 +1,6 @@
 // okarina-linux's command line on the host (app/linux/cli.cpp): the options, their defaults (the
 // connectors DSI-2 top and DSI-1 bottom, the ship layout's -1s), each refusal by name, and the
-// core's Start it makes - a player's run without sound or gyro, a RomFS by absolute path as the
+// core's Start it makes - a player's run with sound and without gyro, a RomFS by absolute path as the
 // core's packaged RomFS with its file as the source (apk_romfs.h's shape), a RomFS name as a file
 // in --files. Usage: t_linux_cli; prints "PASS linux_cli" last.
 #include <stdio.h>
@@ -145,6 +145,11 @@ int main() {
   check(strcmp(a.input, "p5-scene1.input") == 0 && a.frames == 3100 && a.profile == 1 &&
             a.warmup_s == 13 && a.measure_s == 38 && a.interval == 1,
         "the scene's script, profile and window passed on");
+  check(a.pace == 1, "okarina-linux queues a new picture by its distance in guest VBlanks (pace 1)");
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--pace", "0"}, &o, err,
+              sizeof err) == 2 &&
+            strcmp(err, "okarina-linux: unknown option --pace") == 0,
+        "no --pace switch left");
   check(a.profile_off == core::kProfileOffGpuTimer,
         "a measured run leaves the GPU timer queries out by default (they halve the Plus's rate)");
   check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--profile", "1",

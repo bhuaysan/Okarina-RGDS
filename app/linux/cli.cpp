@@ -120,6 +120,15 @@ core::Start start(const Options& o, char* source, size_t source_size) {
   a.frames = o.frames, a.interval = 1, a.warmup_s = o.warmup, a.measure_s = o.measure;
   a.wait_ms = 1000, a.depthcheck = 0, a.profile = o.profile;
   a.profile_off = o.profile_off;
+  // A new picture queued by its distance in guest VBlanks (app.cpp vblank_spacing): without a
+  // sound sink the guest is not paced by real time (D24) and runs ahead of the display, so a
+  // picture the game drew 3 VBlanks after the last is ready for 2 refreshes; the cadence's fixed
+  // spacing showed it a refresh early, about once a second in p5-scene2 on the RG DS Plus (round
+  // 299's screening: on time top 94.2-94.6 % at 2, 95.8-96.5 % by distance).
+  // ASSUMPTION: with the ALSA sink (slice 4) pacing the guest the rule does no harm (Android's
+  // audio-paced guest shows such a picture 3 refreshes after the last at the fixed spacing too);
+  // flips if a Linux run with sound counts more late pictures than one without the rule.
+  a.pace = 1;
   a.audio = o.audio, a.audio_hw = o.audio_hw;  // default 24 frames (117 ms), cli.h
   a.image = o.image, a.save = o.save, a.input = o.input, a.fault = "";
   a.quiet_ms = 5000, a.skip = 4, a.counter_on = 0, a.place = o.place;
