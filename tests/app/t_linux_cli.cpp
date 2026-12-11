@@ -122,14 +122,11 @@ int main() {
   check(strcmp(a.input, "p5-scene1.input") == 0 && a.frames == 3100 && a.profile == 1 &&
             a.warmup_s == 13 && a.measure_s == 38 && a.interval == 1,
         "the scene's script, profile and window passed on");
-  check(a.pace == 0, "pace 0 (two refreshes apart) unless asked");
-  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--pace", "1"}, &o, err,
-              sizeof err) == 0 &&
-            cli::start(o, source, sizeof source).pace == 1,
-        "--pace 1 passed on");
-  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--pace", "2"}, &o, err,
-              sizeof err) == 2,
-        "--pace 2 refused");
+  check(a.pace == 1, "okarina-linux queues a new picture by its distance in guest VBlanks (pace 1)");
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--pace", "0"}, &o, err,
+              sizeof err) == 2 &&
+            strcmp(err, "okarina-linux: unknown option --pace") == 0,
+        "no --pace switch left");
   check(a.profile_off == core::kProfileOffGpuTimer,
         "a measured run leaves the GPU timer queries out by default (they halve the Plus's rate)");
   check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--profile", "1",

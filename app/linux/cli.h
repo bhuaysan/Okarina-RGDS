@@ -27,9 +27,6 @@ struct Options {
   // How a held page flip waits (kms::Screens::open): 1 both panels' together (the default), 0 each
   // in its own present (round 288's way), for an A/B screening on the device (ROADMAP D39).
   int flip = 1;
-  // How a new picture is queued (core::Start::pace): 1 by its distance in guest VBlanks, 0 two
-  // refreshes after the one before it, for an A/B screening on the device (ROADMAP D39).
-  int pace = 0;
   // A measured run (docs/perf.md "Profiles", Main.java's extras of the same names): the guest's
   // input script (a name in `files`, played from the boot), the profile (1: the WINDOW, LATE and
   // MEASURE lines), the warm-up and the measure window in seconds (0: none).
