@@ -4,8 +4,25 @@
 // (`docs/reference/EGL_KHR_platform_gbm - Khronos.txt`), shown by page flips and paced and
 // measured on their events (kms.h, platform_linux.cpp); the log
 // goes to stderr; the run is the core's, started from the command line (cli.h) and ended by its
-// own end, SIGINT or SIGTERM. The sound goes to an ALSA PCM (audio_alsa.cpp); input and the gyro
-// are stand-ins (standins.cpp).
+// own end, SIGINT, SIGTERM or the home key. The sound goes to an ALSA PCM (audio_alsa.cpp); the
+// input comes from evdev (evdev.h; its reader thread is the input thread of app/jni/input.h); the
+// gyro is a stand-in (standins.cpp).
+//
+// This loop is okarina-linux's UI thread (app_core.h: the core's entry points): it ends the run on
+// the home key and pauses it while the lid is closed.
+//   Lid: a design decision as Android's lifecycle does it - the shell closed turns the RG DS's
+//   screen off, Main.java's onPause tells the game SLEEP and pauses the run (core::pause: the
+//   surfaces released, the guest waits on its full frame queue), onResume resumes it. Here the
+//   reader tells the game SLEEP and releases the buttons as the lid closes (evdev.cpp), and this
+//   loop pauses the run then and resumes it (core::resume, linux_platform::attach) when the lid
+//   opens. A run started with the lid closed is paused at once.
+//   Home: a design decision - Android's HOME and BACK move the task to the back with the run
+//   paused (Main.java), and the launcher shows; okarina-linux has no task to keep in the
+//   background, so the home key ends the run as SIGTERM does and the program exits, back to
+//   whatever started it (BananaOS's menu, slice 6). What the game has not saved is lost, as when
+//   Android ends a task left in the background.
+//   Volume: not read - bananad holds gpio-keys-volume (BananaOS 0.5.0, /proc/<pid>/fd on the
+//   RG DS Plus, 2026-12-11) and sets the volume itself; okarina-linux does not fight it.
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <signal.h>
@@ -22,6 +39,8 @@
 #include "audio_linux.h"
 #include "cli.h"
 #include "drm_ops.h"
+#include "evdev.h"
+#include "input.h"
 #include "kms.h"
 #include "pcm.h"
 #include "platform_linux.h"
@@ -80,13 +99,40 @@ int main(int argc, char** argv) {
     kms::device_close(g_device);
     return 1;
   }
-  linux_platform::open(kms::ops(g_device), panels, o.flip);
-  audio::configure(pcm::alsa(), o.audio_device,
-                   (unsigned long)o.audio_buffer_ms * audio::kRate / 1000);
   struct sigaction sa = {};
   sa.sa_handler = on_signal;
   sigaction(SIGINT, &sa, nullptr);
   sigaction(SIGTERM, &sa, nullptr);
+  // The input, on the bottom panel's mode (the touch's surface).
+  evdev::Reader reader;
+  reader.open_all("/dev/input", o.touch, int(panels[1].width), int(panels[1].height));
+  reader.set_verbose(o.input_log != 0 || o.input_check > 0);
+  if (o.input_check > 0) {
+    // The self-check: no game. The bottom screen counts as drawn over the whole panel, so a touch
+    // logs the 3DS pixel it would give at 1:1 (the ship layout scales it to the same place).
+    kms::device_close(g_device);
+    input_place(0, 0, int(panels[1].width), int(panels[1].height), int(boundary::kTouchWidth));
+    LOG("okarina-linux: input check for %d s: %d devices; press, touch, close the lid", o.input_check,
+        reader.count());
+    reader.start();
+    const struct timespec t = {0, 50000000};
+    int home = 0, lid = reader.lid();
+    for (int i = 0; i < o.input_check * 20 && g_signal.load() == 0; ++i) {
+      nanosleep(&t, nullptr);
+      if (reader.home() != home) home = reader.home(), LOG("okarina-linux: home key: would end the run");
+      if (reader.lid() != lid) {
+        lid = reader.lid();
+        LOG("okarina-linux: lid %s: would %s the run", lid == 1 ? "closed" : "open",
+            lid == 1 ? "pause" : "resume");
+      }
+    }
+    reader.stop();
+    LOG("okarina-linux: input check ended");
+    return 0;
+  }
+  linux_platform::open(kms::ops(g_device), panels, o.flip);
+  audio::configure(pcm::alsa(), o.audio_device,
+                   (unsigned long)o.audio_buffer_ms * audio::kRate / 1000);
   char source[1024];
   const core::Start a = cli::start(o, source, sizeof source);
   const uint64_t id = core::start(a);
@@ -94,8 +140,29 @@ int main(int argc, char** argv) {
     kms::device_close(g_device);
     return 1;
   }
-  const struct timespec tick = {0, 100000000};
-  while (core::running(id) && g_signal.load() == 0) nanosleep(&tick, nullptr);
+  reader.start();
+  const struct timespec tick = {0, 50000000};
+  const int home = reader.home();
+  bool paused = false, by_home = false;
+  while (core::running(id) && g_signal.load() == 0) {
+    if (reader.home() != home) {
+      by_home = true;
+      break;
+    }
+    const bool closed = reader.lid() == 1;
+    if (closed && !paused) {
+      LOG("okarina-linux: lid closed: the run is paused");
+      core::pause(id);
+      paused = true;
+    } else if (!closed && paused) {
+      LOG("okarina-linux: lid open: the run is resumed");
+      core::resume(id, linux_platform::attach, nullptr);
+      paused = false;
+    }
+    nanosleep(&tick, nullptr);
+  }
+  reader.stop();
+  if (by_home) LOG("okarina-linux: home key: the run is ended");
   if (g_signal.load() != 0) LOG("okarina-linux: signal %d: the run is ended", g_signal.load());
   const char* end = core::ended(id);
   char line[800];

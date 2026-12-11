@@ -1,13 +1,8 @@
-// okarina-linux's stand-ins for the platform services that have their own seams (app_core.h):
-// no input (input.h; evdev is slice 3), and no gyro - BananaOS has no IIO gyro driver (ROADMAP
-// D63; motion.h's thread is never started, the run has gyro 0). These answer the calls the core
-// still makes: no press, no turn. The sound is audio_alsa.cpp's (slice 4).
-#include "input.h"
+// okarina-linux's stand-in for the gyro, a platform service with its own seam (app_core.h):
+// BananaOS has no IIO gyro driver (ROADMAP D63; motion.h's thread is never started, the run has
+// gyro 0). These answer the calls the core still makes: no turn. The input is the portable input
+// half's (app/jni/input_core.cpp) fed by evdev.cpp; the sound is audio_alsa.cpp's (slice 4).
 #include "motion.h"
-
-void input_attach(boundary::Control*) {}
-void input_gyro(uint32_t, uint32_t, uint32_t, const int32_t*) {}
-void input_place(int, int, int, int, int) {}
 
 void motion_start(const motion::Config&) {}
 void motion_pause() {}

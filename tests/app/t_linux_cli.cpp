@@ -178,6 +178,23 @@ int main() {
         "an unknown option refused");
   check(strstr(cli::usage(), "--top NAME") != nullptr && strstr(cli::usage(), "DSI-2") != nullptr,
         "the usage names the connector options");
+  // The input (item 147 slice 3): the bottom touchscreen's path, the event log, the self-check.
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1"}, &o, err, sizeof err) == 0 &&
+            strcmp(o.touch, "fe5e0000.i2c") == 0 && o.input_log == 0 && o.input_check == 0,
+        "the bottom touchscreen at fe5e0000.i2c by default, no event log, no check");
+  check(parse({"--input-check", "10"}, &o, err, sizeof err) == 0 && o.input_check == 10,
+        "--input-check needs no run's options");
+  check(parse({"--input-check", "0"}, &o, err, sizeof err) == 2 &&
+            strstr(err, "--files is missing") != nullptr,
+        "--input-check 0 is a run, which needs --files");
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--input-log", "2"}, &o, err,
+              sizeof err) == 2 &&
+            strstr(err, "--input-log 2 is not a number from 0 to 1") != nullptr,
+        "--input-log 2 refused by name");
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--touch", "fe5c0000.i2c",
+               "--input-log", "1"}, &o, err, sizeof err) == 0 &&
+            strcmp(o.touch, "fe5c0000.i2c") == 0 && o.input_log == 1,
+        "--touch and --input-log taken");
   if (g_fail != 0) {
     printf("FAIL linux_cli: %d checks\n", g_fail);
     return 1;

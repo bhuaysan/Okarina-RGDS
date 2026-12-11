@@ -50,6 +50,13 @@ struct Options {
   // screening on the RG DS Plus; Android keeps 8 frames). Sound then lags the picture by up to
   // about 200 ms.
   int audio_hw = 24, audio_buffer_ms = 80;
+  // The input (evdev.h, ROADMAP item 147 slice 3): the bottom touchscreen is the one whose sysfs
+  // path holds `touch` (BananaOS's BANANADS_TOUCH default; spike S28); input_log 1 logs every
+  // event of an opened device as it arrives; input_check > 0 runs no game: the devices are
+  // opened and every event logged with what it maps to for that many seconds (a self-check on
+  // the device; --files, --image and --romfs are then not needed).
+  const char* touch = "fe5e0000.i2c";
+  int input_log = 0, input_check = 0;
 };
 
 // Parses argv into `o`: 0 a run, 1 --help, 2 an error (named in `err`).

@@ -27,7 +27,8 @@ out=${1:-build/linux-arm64}
 mkdir -p "$here/$out"
 # The sources the APK's library has (app/build.sh) without Android's: the core, runtime/pica and
 # its replay library without its two programs, and the Linux glue in place of app_android.cpp,
-# audio.cpp (audio_alsa.cpp in its place), input.cpp, motion.cpp, import.cpp and shaders.cpp.
+# audio.cpp (audio_alsa.cpp in its place), input.cpp (evdev.cpp in its place, the portable
+# input_core.cpp kept), motion.cpp, import.cpp and shaders.cpp.
 # shellcheck disable=SC2016
 podman run --rm --arch arm64 --security-opt label=disable -v "$here:/src:ro" -v "$here/$out:/out" \
   -w /src "$IMAGE" sh -c '
@@ -35,7 +36,7 @@ set -eu
 PICA=$(ls runtime/pica/*.cpp runtime/pica/replay/*.cpp | grep -v -e "/replay/main.cpp$" -e "/replay/live.cpp$")
 mkdir -p /tmp/o
 pids=""
-for f in app/jni/app.cpp app/jni/motion_core.cpp app/linux/main.cpp app/linux/kms.cpp app/linux/platform_linux.cpp \
+for f in app/jni/app.cpp app/jni/motion_core.cpp app/jni/input_core.cpp app/linux/evdev.cpp app/linux/main.cpp app/linux/kms.cpp app/linux/platform_linux.cpp \
          app/linux/drm_ops.cpp app/linux/cli.cpp app/linux/standins.cpp app/linux/audio_alsa.cpp \
          app/linux/alsa_ops.cpp $PICA; do
   o=/tmp/o/$(echo "$f" | tr / _).o

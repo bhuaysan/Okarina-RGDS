@@ -16,8 +16,8 @@ static_assert(kms::Screens::kPending == platform::kStampPending &&
 
 namespace {
 kms::Screens g_screens;
-// The windows the core may make surfaces on: both, from the start to the end of the run (there
-// is no pause on Linux yet).
+// The windows the core may make surfaces on: both, from the start of the run until a pause
+// releases them (core::pause, release_window) and again from its resume (attach).
 bool g_window[2] = {false, false};
 // The EGL surface made on each panel (EGL_NO_SURFACE: none), to find a surface's panel.
 EGLSurface g_surface[2] = {EGL_NO_SURFACE, EGL_NO_SURFACE};
@@ -38,6 +38,7 @@ void open(const kms::Ops& ops, const kms::Panel panels[2], int flip) {
   g_surface[0] = g_surface[1] = EGL_NO_SURFACE;
   g_clock = false;
 }
+void attach(void*) { g_window[0] = g_window[1] = true; }
 kms::Screens& screens() { return g_screens; }
 }  // namespace linux_platform
 

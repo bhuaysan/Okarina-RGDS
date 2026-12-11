@@ -12,6 +12,10 @@ namespace linux_platform {
 // The panels' screens over `ops`, both windows there, held flips as `flip` (kms::Screens::open):
 // before core::start.
 void open(const kms::Ops& ops, const kms::Panel panels[2], int flip = kms::Screens::kFlipPaired);
+// core::resume's attach (app_core.h): both panels are there again to make surfaces on, after a
+// core::pause released them (the lid, main.cpp). The screens make a new GBM surface each and set
+// the mode again at its first present (kms::Screens::release, surface).
+void attach(void* ctx);
 // The screens, for the tests.
 kms::Screens& screens();
 
