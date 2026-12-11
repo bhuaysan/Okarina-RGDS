@@ -6,7 +6,10 @@
 // pipeline the stops of a texture read in their order.
 #include <GLES3/gl32.h>
 
+#include <unistd.h>
+
 #include "egl.h"
+#include "profile.h"
 #include "pipeline.h"
 #include "targets.h"
 #include "texture.h"
@@ -346,6 +349,53 @@ int main() {
     glActiveTexture(GL_TEXTURE0);
     if (after != zero) printf("unit 0 holds texture %d, bound %d; unit 1 %d\n", after, zero, one);
     CHECK(zero != 0 && after == zero && one != 0 && one != zero);
+  }
+  // Spike S44 (profile.h, TexMiss): with tex_slow_ns 1 ns every miss is kept, with its texture,
+  // its decode and GL parts within its whole, and the thread's rusage; a hit is not; with
+  // tex_slow_ns 0 nothing is. The memory counters are read when /proc has them.
+  {
+    textures::Cache cache;
+    rgba8(0x18050000);
+    const pica::TexUnit a = unit(0x18050000, pica::kTexRGBA8, 8, 8, 1);
+    const pica::TexUnit b = unit(0x18051000, pica::kTexRGBA8, 16, 16, 2);
+    profile::tex_slow_ns = 0;
+    profile::tex_slow_n = profile::tex_slow_lost = 0;
+    CHECK(cache.bind(0, b, mem(b.addr)) == pica::kNumRegs && profile::tex_slow_n == 0);
+    profile::tex_slow_ns = 1;
+    profile::tex_mem_each = true;
+    CHECK(cache.bind(0, a, mem(a.addr)) == pica::kNumRegs && profile::tex_slow_n == 1);
+    CHECK(cache.bind(0, a, mem(a.addr)) == pica::kNumRegs && profile::tex_slow_n == 1);  // a hit
+    cache.written(b.addr, 4);
+    profile::tex_mem_each = false;
+    profile::tex_mem_mark();
+    CHECK(cache.bind(1, b, mem(b.addr)) == pica::kNumRegs && profile::tex_slow_n == 2);
+    const profile::TexMiss& m = profile::tex_slow[0];
+    const profile::TexMiss& k = profile::tex_slow[1];
+    CHECK(m.addr == a.addr && m.format == pica::kTexRGBA8 && m.width == 8 && m.height == 8 &&
+          m.levels == 1 && m.bytes == 256 && m.mem_each);
+    CHECK(k.addr == b.addr && k.width == 16 && k.height == 16 && k.levels == 2 &&
+          k.bytes == 16 * 16 * 4 + 8 * 8 * 4 && !k.mem_each);
+    const profile::TexMiss* const both[] = {&m, &k};
+    for (const profile::TexMiss* x : both) {
+      CHECK(x->decode_ns > 0 && x->gl_ns > 0 && x->decode_ns + x->gl_ns <= x->total_ns);
+      CHECK(x->storage_ns > 0 && x->storage_ns < x->gl_ns);
+      CHECK(x->minflt >= 0 && x->majflt >= 0 && x->user_ms >= 0 && x->sys_ms >= 0);
+    }
+    profile::MemStat probe;
+    profile::memstat_read(&probe);
+    const bool proc = access("/proc/pressure/memory", R_OK) == 0;
+    CHECK(probe.ok == proc && m.after.ok == proc && k.before.ok == proc);
+    if (proc) CHECK(probe.fault >= m.after.fault && m.after.fault >= m.before.fault &&
+                    probe.free_pages > 0);
+    char line[700];
+    profile::format_tex_miss(line, sizeof line, k);
+    printf("%s\n", line);
+    static const char kHead[] =
+        "TEXMISS addr 0x18051000 format 0 16x16 levels 2 bytes 1280: ms total ";
+    CHECK(strncmp(line, kHead, sizeof kHead - 1) == 0);
+    CHECK(strstr(line, proc ? "; memory since the mark: psi some " : "; memory not read") !=
+          nullptr);
+    profile::tex_slow_ns = 0;
   }
   CHECK(glGetError() == GL_NO_ERROR);
   return pass("textures");

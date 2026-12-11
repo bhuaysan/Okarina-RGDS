@@ -2863,6 +2863,11 @@ int main(int argc, char** argv) {
               sscanf(strstr(w, "draw ") + 5, "%*f (%u draws", &draws) == 1,
           "the WINDOW line has no draw parts");
     printf("%s: WINDOW 1 s guest frames %u-%u, %u draws\n", g_case, from, to, draws);
+    // Spike S44: a measured run watches for texture misses of 50 ms and says how it reads the
+    // memory counters (the fake has none to read).
+    check(fake::log_lines("TEXMISS: texture misses of 50 ms or more logged; the memory counters "
+                          "not readable") == 1,
+          "no TEXMISS line at the start of a measured run");
     // Round 130: the display's present times.
     if (!display) {
       check(fake::log_lines("MEASURE pictures on the display: no present times") == 1,

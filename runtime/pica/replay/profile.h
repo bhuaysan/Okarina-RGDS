@@ -84,6 +84,49 @@ extern DrawChanges changes;
 // mergeable <m>, same arrays <s>; call us <mean>; masks <top 6 as hex:count/us>; sends c <n> (vec4
 // <v> span <s>) b <n> ... buffer <n>".
 void format_changes(char* buf, unsigned long size);
+
+// Spike S44 (docs/spikes/S44-texture-stall.md): what a slow texture miss (kTexUpload) spent its
+// time on. While tex_slow_ns is non-zero, textures::Cache::bind() times each miss's decode (with
+// the rows' reversal) and its GL calls apart and reads the thread's rusage around it
+// (getrusage(2) RUSAGE_THREAD, docs/reference/getrusage(2) - Linux man-pages 6.19.txt); a miss
+// whose whole took tex_slow_ns or more is kept in tex_slow[] for its caller to print and clear
+// (one thread, the replay's). The kernel's memory counters (MemStat) are read after a slow miss,
+// and before it either at each miss (tex_mem_each) or from the last tex_mem_mark() (the caller's,
+// e.g. once a second). 0 (the default): nothing is timed, read or kept.
+struct MemStat {
+  bool ok;                     // both files read
+  uint64_t some_us, full_us;   // /proc/pressure/memory: the "some" and "full" lines' total=
+  // /proc/vmstat: pgscan_direct, pgsteal_direct, pgscan_kswapd, allocstall_* summed,
+  // compact_stall, pgmajfault, pgfault, nr_free_pages (a level, not a count)
+  uint64_t scan_direct, steal_direct, scan_kswapd, allocstall, compact_stall, majfault, fault,
+      free_pages;
+};
+// Reads `m` (m->ok false when either file is missing or unreadable).
+void memstat_read(MemStat* m);
+struct TexMiss {
+  uint32_t addr, format, width, height, levels, bytes;
+  uint64_t decode_ns, gl_ns, total_ns;  // total also holds the buffers' malloc and free
+  uint64_t storage_ns;                  // of gl: glGenTextures to glTexStorage2D's parameters
+  long minflt, majflt, nvcsw, nivcsw;   // the replay thread's, over the miss
+  double user_ms, sys_ms;
+  bool mem_each;                        // `before` was read just before the miss
+  MemStat before, after;
+};
+extern uint64_t tex_slow_ns;
+extern bool tex_mem_each;
+constexpr uint32_t kTexSlowMax = 8;
+extern TexMiss tex_slow[kTexSlowMax];
+extern uint32_t tex_slow_n, tex_slow_lost;  // kept, and those past kTexSlowMax (not kept)
+// The `before` of the next slow miss while tex_mem_each is false: read now.
+void tex_mem_mark();
+const MemStat& tex_mem_marked();
+// One line: "TEXMISS addr 0x<a> format <f> <w>x<h> levels <l> bytes <b>: ms total <t> decode <d>
+// gl <g> (storage <s>); thread faults minor <n> major <n>, switches voluntary <n> involuntary
+// <n>, ms user <u> system <s>; memory <since the miss|since the mark>: psi some <us> full <us>,
+// pgscan direct <n> kswapd <n>, pgsteal direct <n>, allocstall <n>, compact_stall <n>, pgfault
+// <n>, pgmajfault <n>, free pages <before>-><after>" (the counters as differences; "memory not
+// read" when a read failed).
+void format_tex_miss(char* buf, unsigned long size, const TexMiss& m);
 uint64_t now_ns();
 // Clears every stage's sum and count, and the changes.
 void reset();

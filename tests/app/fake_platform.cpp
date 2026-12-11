@@ -981,6 +981,21 @@ DrawChanges changes;  // no pipeline here: nothing counts draws
 void format_changes(char* buf, unsigned long size) {
   if (size > 7) memcpy(buf, "0 draws", 8);
 }
+// Spike S44's slow texture misses: no textures here, so none is kept; the memory counters are
+// never readable, so a measured run says so (t_app measure-pictures).
+uint64_t tex_slow_ns = 0;
+bool tex_mem_each = false;
+TexMiss tex_slow[kTexSlowMax];
+uint32_t tex_slow_n = 0, tex_slow_lost = 0;
+void memstat_read(MemStat* m) { memset(m, 0, sizeof *m); }
+void tex_mem_mark() {}
+const MemStat& tex_mem_marked() {
+  static const MemStat none = {};
+  return none;
+}
+void format_tex_miss(char* buf, unsigned long size, const TexMiss& m) {
+  snprintf(buf, size, "TEXMISS addr 0x%08x", m.addr);
+}
 }  // namespace profile
 
 // runtime/pica/replay/glcompat.h's context: the stand-in EGL's context, called OpenGL ES 3.2 (the

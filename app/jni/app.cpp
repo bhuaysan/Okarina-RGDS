@@ -1510,6 +1510,15 @@ struct Window {
     }
     const uint32_t vblanks = got_k - k0;  // one screen's VBlanks: one per frame (above)
     const double span = double(got_pub - pub0) / 1e9;
+    // Spike S44: the second's slow texture misses (profile.h), before its WINDOW line.
+    for (uint32_t i = 0; i < profile::tex_slow_n; ++i) {
+      char line[700];
+      profile::format_tex_miss(line, sizeof line, profile::tex_slow[i]);
+      LOG("%s", line);
+    }
+    if (profile::tex_slow_lost != 0) LOG("TEXMISS: %u more not kept", profile::tex_slow_lost);
+    profile::tex_slow_n = profile::tex_slow_lost = 0;
+    profile::tex_mem_mark();
     LOG("WINDOW %.0f s: guest frames %u-%u; audio read %u, underruns %u, silence %llu; ms wait "
         "%.1f parse %.1f draw %.1f (%llu draws: arrays %.1f config %.1f gl %.1f rest %.1f) flush "
         "%.1f load %.1f read-back %.1f transfer %.1f shader %.1f "
@@ -3226,6 +3235,22 @@ void* run(void*) {
   }
   profile::on = profile_has(core::kProfileOffStages);
   profile::finish = g_opt.profile == 2;
+  if (profile::on) {
+    // Spike S44 (profile.h, TexMiss): a texture miss of 50 ms or more gets a TEXMISS line. The
+    // memory counters are read before every miss only when a read costs under 0.05 ms here (the
+    // spike's limit; misses come up to ~50 a second); else the WINDOW line's mark is the before.
+    profile::tex_slow_ns = 50000000;
+    profile::MemStat probe;
+    const uint64_t t0 = now_ns();
+    for (int i = 0; i < 16; ++i) profile::memstat_read(&probe);
+    const double us = double(now_ns() - t0) / 16e3;
+    profile::tex_mem_each = probe.ok && us < 50.0;
+    profile::tex_mem_mark();
+    LOG("TEXMISS: texture misses of 50 ms or more logged; the memory counters %s (a read %.1f us)",
+        !probe.ok ? "not readable" : profile::tex_mem_each ? "read before every miss"
+                                                         : "read once a second",
+        us);
+  }
   // Bit 4, the top's 2D draws back to 1:1 (pipeline.h kLeverHud), only with the top on the
   // panel (bit 3): without the stretch the squash would make them too small.
   pipeline::levers = pipeline::renderer_levers(uint32_t(g_opt.lever), top_fills_panel(unsigned(g_opt.lever)));
