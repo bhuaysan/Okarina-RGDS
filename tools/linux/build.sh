@@ -2,7 +2,7 @@
 # okarina-linux for the RG DS under BananaOS (ROADMAP item 147, D63): cross-built for aarch64
 # glibc in an arm64 Debian 12 container (glibc 2.36, not newer than BananaOS 0.5.0's 2.41; spike
 # S28's way), libstdc++ and libgcc linked in, so the program needs only the device's libEGL,
-# libGLESv2, libdrm and libgbm (Mesa). The guest is not built here: it is the NDK build,
+# libGLESv2, libdrm and libgbm (Mesa) and libasound (alsa-lib). The guest is not built here: it is the NDK build,
 # build/guest/guest, unchanged.
 #
 # Usage (from the repository root):
@@ -27,7 +27,7 @@ out=${1:-build/linux-arm64}
 mkdir -p "$here/$out"
 # The sources the APK's library has (app/build.sh) without Android's: the core, runtime/pica and
 # its replay library without its two programs, and the Linux glue in place of app_android.cpp,
-# audio.cpp, input.cpp, motion.cpp, import.cpp and shaders.cpp.
+# audio.cpp (audio_alsa.cpp in its place), input.cpp, motion.cpp, import.cpp and shaders.cpp.
 # shellcheck disable=SC2016
 podman run --rm --arch arm64 --security-opt label=disable -v "$here:/src:ro" -v "$here/$out:/out" \
   -w /src "$IMAGE" sh -c '
@@ -36,7 +36,8 @@ PICA=$(ls runtime/pica/*.cpp runtime/pica/replay/*.cpp | grep -v -e "/replay/mai
 mkdir -p /tmp/o
 pids=""
 for f in app/jni/app.cpp app/jni/motion_core.cpp app/linux/main.cpp app/linux/kms.cpp app/linux/platform_linux.cpp \
-         app/linux/drm_ops.cpp app/linux/cli.cpp app/linux/standins.cpp $PICA; do
+         app/linux/drm_ops.cpp app/linux/cli.cpp app/linux/standins.cpp app/linux/audio_alsa.cpp \
+         app/linux/alsa_ops.cpp $PICA; do
   o=/tmp/o/$(echo "$f" | tr / _).o
   g++ -std=c++20 -O2 -Wall -Wextra -Werror -Wno-format-truncation -fno-exceptions -fno-rtti \
     -I app/jni -I app/linux -I runtime/pica -I runtime/pica/replay -I /usr/include/libdrm \
@@ -47,7 +48,7 @@ st=0
 for p in $pids; do wait "$p" || st=1; done
 [ "$st" -eq 0 ]
 g++ -o /out/okarina-linux /tmp/o/*.o -static-libstdc++ -static-libgcc -Wl,--no-undefined \
-  -lEGL -lGLESv2 -lgbm -ldrm -lpthread -lm
+  -lEGL -lGLESv2 -lgbm -ldrm -lasound -lpthread -lm
 # It loads and runs on arm64 glibc: its usage, and its named refusal of a device without KMS.
 /out/okarina-linux --help | head -n 1
 /out/okarina-linux --files /tmp --image c --romfs /r:0:1 --card /dev/null 2>&1 | head -n 1

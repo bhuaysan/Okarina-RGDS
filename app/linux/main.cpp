@@ -4,7 +4,8 @@
 // (`docs/reference/EGL_KHR_platform_gbm - Khronos.txt`), shown by page flips and paced and
 // measured on their events (kms.h, platform_linux.cpp); the log
 // goes to stderr; the run is the core's, started from the command line (cli.h) and ended by its
-// own end, SIGINT or SIGTERM. Sound, input and the gyro are stand-ins (standins.cpp).
+// own end, SIGINT or SIGTERM. The sound goes to an ALSA PCM (audio_alsa.cpp); input and the gyro
+// are stand-ins (standins.cpp).
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <signal.h>
@@ -18,9 +19,11 @@
 
 #include "app_core.h"
 #include "app_log.h"
+#include "audio_linux.h"
 #include "cli.h"
 #include "drm_ops.h"
 #include "kms.h"
+#include "pcm.h"
 #include "platform_linux.h"
 
 // app_log.h on Linux: one line on stderr, written whole by one write().
@@ -78,6 +81,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   linux_platform::open(kms::ops(g_device), panels, o.flip);
+  audio::configure(pcm::alsa(), o.audio_device);
   struct sigaction sa = {};
   sa.sa_handler = on_signal;
   sigaction(SIGINT, &sa, nullptr);
