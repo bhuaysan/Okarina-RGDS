@@ -42,7 +42,11 @@ const char* usage() {
          "                   stages, 4 guest stage log, 8 LATE lines, 16 display clock extras\n"
          "                   (default: 1; the on-time, WINDOW, LEDGER, MEASURE lines stay)\n"
          "  --warmup S       seconds before the measure window (default: 0)\n"
-         "  --measure S      the measure window in seconds (default: 0, none)\n";
+         "  --measure S      the measure window in seconds (default: 0, none)\n"
+         "  --audio N        1: the game's sound, which paces it in real time; 0: none (default: 1)\n"
+         "  --audio-device NAME  the ALSA playback PCM (default: default, the system's output)\n"
+         "  --audio-hw N     the guest's sound ahead of the sink, in audio frames (1-32, default: 24)\n"
+         "  --audio-buffer MS  the ALSA buffer asked for (10-500, default: 80)\n";
 }
 
 int parse(int argc, char** argv, Options* o, char* err, size_t err_size) {
@@ -66,6 +70,7 @@ int parse(int argc, char** argv, Options* o, char* err, size_t err_size) {
     else if (strcmp(a, "--bottom") == 0) o->bottom = v;
     else if (strcmp(a, "--language") == 0) o->language = v;
     else if (strcmp(a, "--input") == 0) o->input = v;
+    else if (strcmp(a, "--audio-device") == 0) o->audio_device = v;
     else if (int* to = strcmp(a, "--frames") == 0    ? &o->frames
                        : strcmp(a, "--lever") == 0   ? &o->lever
                        : strcmp(a, "--native") == 0  ? &o->native
@@ -75,10 +80,15 @@ int parse(int argc, char** argv, Options* o, char* err, size_t err_size) {
                        : strcmp(a, "--profile-off") == 0 ? &o->profile_off
                        : strcmp(a, "--warmup") == 0  ? &o->warmup
                        : strcmp(a, "--measure") == 0 ? &o->measure
+                       : strcmp(a, "--audio") == 0   ? &o->audio
+                       : strcmp(a, "--audio-hw") == 0 ? &o->audio_hw
+                       : strcmp(a, "--audio-buffer") == 0 ? &o->audio_buffer_ms
                                                      : nullptr;
              to != nullptr) {
-      const int lo = to == &o->lever || to == &o->native ? -1 : 0;
-      const int hi = to == &o->profile ? 2 : to == &o->flip ? 1 : to == &o->profile_off ? int(core::kProfileOffAll) : 999999999;
+      const int lo = to == &o->lever || to == &o->native ? -1
+                     : to == &o->audio_hw ? 1 : to == &o->audio_buffer_ms ? 10 : 0;
+      const int hi = to == &o->audio_hw ? 32 : to == &o->audio_buffer_ms ? 500
+                     : to == &o->profile ? 2 : to == &o->flip || to == &o->audio ? 1 : to == &o->profile_off ? int(core::kProfileOffAll) : 999999999;
       if (!number(v, lo, hi, to)) {
         snprintf(err, err_size, "okarina-linux: %s %s is not a number from %d to %d", a, v, lo, hi);
         return 2;
@@ -119,7 +129,7 @@ core::Start start(const Options& o, char* source, size_t source_size) {
   // audio-paced guest shows such a picture 3 refreshes after the last at the fixed spacing too);
   // flips if a Linux run with sound counts more late pictures than one without the rule.
   a.pace = 1;
-  a.audio = 0, a.audio_hw = 8;  // no sink yet: the guest's ring is not read
+  a.audio = o.audio, a.audio_hw = o.audio_hw;  // default 24 frames (117 ms), cli.h
   a.image = o.image, a.save = o.save, a.input = o.input, a.fault = "";
   a.quiet_ms = 5000, a.skip = 4, a.counter_on = 0, a.place = o.place;
   a.lever = o.lever, a.native_res = o.native;

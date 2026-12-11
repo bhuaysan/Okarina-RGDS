@@ -39,6 +39,17 @@ struct Options {
   // rows of 2026-12-11). ASSUMPTION: a TIME_ELAPSED query's begin, end or availability check waits
   // for the GPU on Panfrost; flips if a run with --profile-off 0 there keeps its frame rate.
   int profile_off = core::kProfileOffGpuTimer;
+  // The sound (audio_alsa.cpp, ROADMAP item 147 slice 4): 1 the guest's sound to the ALSA PCM
+  // `audio_device`, its reading pacing the guest in real time (D24); 0 none, the guest then runs
+  // unpaced. "default" is the output BananaOS has chosen (its /etc/asound.conf).
+  int audio = 1;
+  const char* audio_device = "default";
+  // The sound's slack against a stall of the guest (a screening lever, ROADMAP D39): the ring's
+  // high-water mark in audio frames of 4.9 ms (the core's audio_hw, 1-32) and the ALSA buffer
+  // asked for in ms (10-500). Default 24 frames and 80 ms (audio_linux.h's ASSUMPTION: the
+  // screening on the RG DS Plus; Android keeps 8 frames). Sound then lags the picture by up to
+  // about 200 ms.
+  int audio_hw = 24, audio_buffer_ms = 80;
 };
 
 // Parses argv into `o`: 0 a run, 1 --help, 2 an error (named in `err`).
@@ -47,9 +58,8 @@ int parse(int argc, char** argv, Options* o, char* err, size_t err_size);
 // The usage text.
 const char* usage();
 
-// The core's Start for `o`: a player's run unless a measurement or an input script is given, no
-// sound, no gyro
-// (stand-ins until slices 3 and 4; no IIO gyro under BananaOS, D63). A RomFS file given with an
+// The core's Start for `o`: a player's run unless a measurement or an input script is given, with
+// sound unless --audio 0, no gyro (no IIO gyro under BananaOS, D63). A RomFS file given with an
 // absolute path goes as the core's packaged RomFS ("<file>:<offset>:<size>" with that file as the
 // source, apk_romfs.h's exact shape: both numbers decimal, the core refuses any other by name); a
 // name goes as the RomFS in `files` (the guest checks its numbers).

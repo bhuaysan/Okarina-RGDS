@@ -200,6 +200,8 @@ set +e
 timeout -s KILL 60 "$BUILD/app/t_linux_kms" >"$FIX/t_linux_kms.txt" 2>&1; tlk=$?
 timeout -s KILL 60 "$BUILD/app/t_linux_cli" >"$FIX/t_linux_cli.txt" 2>&1; tlc=$?
 timeout -s KILL 60 "$BUILD/app/t_linux_clock" >"$FIX/t_linux_clock.txt" 2>&1; tlx=$?
+mkdir -p "$FIX/linux-audio"
+timeout -s KILL 60 "$BUILD/app/t_linux_audio" "$FIX/linux-audio" >"$FIX/t_linux_audio.txt" 2>&1; tla=$?
 mkdir -p "$FIX/linux-core"
 timeout -s KILL 60 "$BUILD/app/t_linux_core" "$FIX/linux-core" "$BUILD/app/fake_guest" >"$FIX/t_linux_core.txt" 2>&1; tlr=$?
 # ROADMAP item 147 (the RG DS Plus's p5-scene2 at 12 fps): native 2, both held flips together
@@ -221,6 +223,11 @@ if [ "$tlx" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_clock.txt")" = "PASS linux_c
 else
   echo "FAIL: t_linux_clock (exit $tlx):"; sed 's/^/      /' "$FIX/t_linux_clock.txt" | tail -n 12; fail=1
 fi
+if [ "$tla" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_audio.txt")" = "PASS linux_audio" ]; then
+  echo "ok:   okarina-linux's sound over a fake ALSA PCM: the guest paced at the DSP's real rate (204.55 audio frames a second +-10 %) by the sink's blocking writes, faded in with no step; underruns and their silence counted and ramped; the device's underrun recovered as an xrun; a lost device named, the guest still paced by the clock and every period counted silent; pause faded out, dropped, nothing read, resumed faded in; an unconfigured, refused or misshapen device named (t_linux_audio)"
+else
+  echo "FAIL: t_linux_audio (exit $tla):"; sed 's/^/      /' "$FIX/t_linux_audio.txt" | tail -n 12; fail=1
+fi
 if [ "$tlr" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_core.txt")" = "PASS linux_core" ]; then
   echo "ok:   the core on okarina-linux's platform over a fake DRM device at 60 Hz: its MEASURE pictures on the display lines from the flips' event times, every present time known, on the grid, the queued pictures at their refresh and none earlier, on time; GPU completion and compositor times named missing (t_linux_core)"
 else
@@ -237,7 +244,7 @@ else
   echo "FAIL: t_linux_core 2 1 3900000 6 3 (exit $tl3):"; sed 's/^/      /' "$FIX/t_linux_core_pace3.txt" | grep -v '^      log: ' | tail -n 12; fail=1
 fi
 if [ "$tlc" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_cli.txt")" = "PASS linux_cli" ]; then
-  echo "ok:   okarina-linux's command line: the defaults (card0, DSI-2 top, DSI-1 bottom, the ship layout), every option, each refusal by name; the core's Start a player's run without sound or gyro, an absolute RomFS as the packaged one with its file as the source, a name as a file in --files (t_linux_cli)"
+  echo "ok:   okarina-linux's command line: the defaults (card0, DSI-2 top, DSI-1 bottom, the ship layout), every option, each refusal by name; the core's Start a player's run with sound (--audio, --audio-device) and without gyro, an absolute RomFS as the packaged one with its file as the source, a name as a file in --files (t_linux_cli)"
 else
   echo "FAIL: t_linux_cli (exit $tlc):"; sed 's/^/      /' "$FIX/t_linux_cli.txt" | tail -n 12; fail=1
 fi

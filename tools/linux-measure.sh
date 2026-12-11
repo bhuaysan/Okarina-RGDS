@@ -17,6 +17,8 @@
 #                 build/linux-kit); copied to D, D/libs and D/files
 #   --romfs SPEC  the RomFS on the device, FILE:OFFSET:SIZE with an absolute FILE (LM_ROMFS); required
 #   --out O       where the logs go (default: build/measure/linux-<profile>-<date>)
+#   --app-args A  more okarina-linux options, appended to the run's (LM_APP_ARGS; words of
+#                 letters, digits and - _ : . only), e.g. an A/B lever "--audio-hw 24"
 #   --dry-run     print the steps (PLAN: lines) and exit 0; nothing is copied or started
 #
 # Each scene is its recorded input from the boot and the save as it was (<scenes>/<profile>/play.input
@@ -33,7 +35,7 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 PROFILE=${1:-}
-[ -n "$PROFILE" ] && shift || { sed -n '4,19p' "$0" >&2; exit 2; }
+[ -n "$PROFILE" ] && shift || { sed -n '4,21p' "$0" >&2; exit 2; }
 case "$PROFILE" in
   p5-scene1) FRAMES=3100; WARMUP=13; MEASURE=38; LEN=120 ;;
   p5-scene2) FRAMES=6731; WARMUP=11; MEASURE=101; LEN=200 ;;
@@ -42,17 +44,17 @@ case "$PROFILE" in
 esac
 HOST=${LM_HOST:-}; USER_=${LM_USER:-root}; KEY=${LM_KEY:-}; PORT=${LM_PORT:-22}
 DIR=${LM_DIR:-/data/okarina/run}; GOV=${LM_GPU_GOVERNOR:-performance}; KIT=${LM_KIT:-$here/../build/linux-kit}; ROMFS=${LM_ROMFS:-}
-OUT=; DRY=0
+OUT=; DRY=0; APPARGS=${LM_APP_ARGS:-}
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1; shift; continue ;;
-    --host|--user|--key|--port|--dir|--kit|--romfs|--out|--gpu-governor)
+    --host|--user|--key|--port|--dir|--kit|--romfs|--out|--gpu-governor|--app-args)
       [ $# -ge 2 ] || { echo "linux-measure: $1 needs a value" >&2; exit 2; } ;;
     *) echo "linux-measure: unknown option $1" >&2; exit 2 ;;
   esac
   case "$1" in
     --host) HOST=$2 ;; --user) USER_=$2 ;; --key) KEY=$2 ;; --port) PORT=$2 ;;
-    --dir) DIR=$2 ;; --kit) KIT=$2 ;; --romfs) ROMFS=$2 ;; --out) OUT=$2 ;; --gpu-governor) GOV=$2 ;;
+    --dir) DIR=$2 ;; --kit) KIT=$2 ;; --romfs) ROMFS=$2 ;; --out) OUT=$2 ;; --gpu-governor) GOV=$2 ;; --app-args) APPARGS=$2 ;;
   esac
   shift 2
 done
@@ -66,6 +68,7 @@ case "$DIR" in
   *) echo "linux-measure: --dir must be an absolute path, got '$DIR'" >&2; exit 2 ;;
 esac
 case "$GOV" in ''|*[!a-z_0-9]*) echo "linux-measure: --gpu-governor $GOV is not a governor name (lower case letters, digits, _)" >&2; exit 2 ;; esac
+case "$APPARGS" in *[!a-zA-Z0-9\ ._:-]*) echo "linux-measure: --app-args '$APPARGS' has a character other than letters, digits, space and - _ : ." >&2; exit 2 ;; esac
 case "$PORT" in ''|*[!0-9]*) echo "linux-measure: --port $PORT is not a number" >&2; exit 2 ;; esac
 for f in okarina-linux libguest.so code.elf; do
   [ -f "$KIT/$f" ] || { echo "linux-measure: the kit $KIT has no $f" >&2; exit 2; }
@@ -93,7 +96,7 @@ GOVF="/sys/class/devfreq/*gpu*/governor"
 GOVOLD=$DIR/gpu-governor.old
 GOV_SET="mkdir -p $DIR; : >$GOVOLD; for f in $GOVF; do [ -e \$f ] || continue; echo \"\$f \$(cat \$f)\" >>$GOVOLD; echo $GOV >\$f; done; cat $GOVOLD"
 GOV_BACK="[ -s $GOVOLD ] && while read f v; do echo \$v >\$f; done <$GOVOLD; true"
-RUN="cd $DIR && MESA_SHADER_CACHE_DIR=$DIR/cache timeout $((LEN + 120)) ./okarina-linux --files $DIR/files --libs $DIR/libs --image code.elf --romfs $ROMFS --save $SAVE --input $PROFILE.input --frames $FRAMES --profile 1 --profile-off 1 --warmup $WARMUP --measure $MEASURE 2>$DIR/$TAG.log; echo exit \$? >>$DIR/$TAG.log"
+RUN="cd $DIR && MESA_SHADER_CACHE_DIR=$DIR/cache timeout $((LEN + 120)) ./okarina-linux --files $DIR/files --libs $DIR/libs --image code.elf --romfs $ROMFS --save $SAVE --input $PROFILE.input --frames $FRAMES --profile 1 --profile-off 1 --warmup $WARMUP --measure $MEASURE${APPARGS:+ $APPARGS} 2>$DIR/$TAG.log; echo exit \$? >>$DIR/$TAG.log"
 
 [ "$DRY" -eq 1 ] || mkdir -p "$OUT"
 step ssh $SSH_OPTS "$AT" "mkdir -p $DIR/files $DIR/libs $DIR/cache"

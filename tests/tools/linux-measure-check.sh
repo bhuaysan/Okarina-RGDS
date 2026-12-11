@@ -85,6 +85,14 @@ out2=$(LM_GPU_GOVERNOR=simple_ondemand lm p5-scene1 --host rgds --romfs $R --dry
 n=$((n + 1))
 printf '%s\n' "$out2" | grep -qF 'echo simple_ondemand >$f; done' || { echo "FAIL LM_GPU_GOVERNOR is not written"; fail=1; }
 expect 2 "is not a governor name" "a governor name with a shell character" -- p5-scene1 --host h --romfs $R --gpu-governor 'x;reboot'
+# --app-args (and LM_APP_ARGS): more okarina-linux options at the run's end, an A/B lever; a shell
+# character refused.
+expect 0 "--measure 38 --audio-hw 24 --audio-buffer 80 2>/data/okarina/run/p5-scene1-1.log" \
+  "--app-args appended to the run" -- p5-scene1 --host h --romfs $R --dry-run --app-args "--audio-hw 24 --audio-buffer 80"
+out2=$(LM_APP_ARGS="--audio 0" lm p5-scene1 --host rgds --romfs $R --dry-run 2>&1)
+n=$((n + 1))
+printf '%s\n' "$out2" | grep -qF -- "--measure 38 --audio 0 2>" || { echo "FAIL LM_APP_ARGS is not appended"; fail=1; }
+expect 2 "has a character other than letters" "app args with a shell character" -- p5-scene1 --host h --romfs $R --app-args '--audio 0;reboot'
 # The options and the environment: user, key, port, directory; LM_HOST and LM_ROMFS.
 out=$(LM_HOST=10.0.0.5 LM_ROMFS=$R LM_USER=ben LM_KEY=/k/id LM_PORT=2222 LM_DIR=/data/ok lm p5-scene3 --dry-run 2>&1)
 n=$((n + 1))

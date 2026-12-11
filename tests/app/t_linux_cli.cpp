@@ -1,6 +1,6 @@
 // okarina-linux's command line on the host (app/linux/cli.cpp): the options, their defaults (the
 // connectors DSI-2 top and DSI-1 bottom, the ship layout's -1s), each refusal by name, and the
-// core's Start it makes - a player's run without sound or gyro, a RomFS by absolute path as the
+// core's Start it makes - a player's run with sound and without gyro, a RomFS by absolute path as the
 // core's packaged RomFS with its file as the source (apk_romfs.h's shape), a RomFS name as a file
 // in --files. Usage: t_linux_cli; prints "PASS linux_cli" last.
 #include <stdio.h>
@@ -20,7 +20,7 @@ void check(bool ok, const char* what) {
   }
 }
 int parse(std::initializer_list<const char*> args, cli::Options* o, char* err, size_t n) {
-  char* argv[32];
+  char* argv[48];
   int argc = 0;
   argv[argc++] = const_cast<char*>("okarina-linux");
   for (const char* a : args) argv[argc++] = const_cast<char*>(a);
@@ -52,9 +52,12 @@ int main() {
   check(strcmp(a.files, "/tmp/okarina") == 0 && strcmp(a.libs, "/tmp/okarina") == 0 &&
             strcmp(a.image, "code.elf") == 0 && strcmp(a.save, "save") == 0,
         "files, libs, image and save as given");
-  check(a.audio == 0 && a.gyro == 0 && a.measure_s == 0 && a.profile == 0 && a.input[0] == '\0' &&
+  check(a.audio == 1 && a.audio_hw == 24 && o.audio_buffer_ms == 80 &&
+            strcmp(o.audio_device, "default") == 0,
+        "a player's run with sound on the system's ALSA output (\"default\"), high-water 24, 80 ms");
+  check(a.gyro == 0 && a.measure_s == 0 && a.profile == 0 && a.input[0] == '\0' &&
             a.state[0] == '\0' && a.shared_save[0] == '\0' && a.game_romfs[0] == '\0',
-        "a player's run without sound, gyro, measurement, script, state or shared folder");
+        "a player's run without gyro, measurement, script, state or shared folder");
   check(a.lever == -1 && a.native_res == -1 && a.frames == 0 && a.quiet_ms == 5000 &&
             a.skip == 4 && a.wait_ms == 1000 && a.interval == 1 && a.place == 3,
         "Main.java's values: the ship layout resolved by the core, no frame limit");
@@ -62,8 +65,12 @@ int main() {
   check(parse({"--files", "/f", "--libs", "/l", "--image", "c.elf", "--romfs", "r.bin:0:9",
                "--save", "s2", "--card", "/dev/dri/card1", "--top", "card0-HDMI-A-1", "--bottom",
                "DSI-3", "--frames", "60", "--language", "de", "--lever", "0", "--native", "1",
-               "--place", "0", "--flip", "0"}, &o, err, sizeof err) == 0,
+               "--place", "0", "--flip", "0", "--audio", "0", "--audio-device", "plughw:0"}, &o,
+              err, sizeof err) == 0,
         "every option parses");
+  check(o.audio == 0 && strcmp(o.audio_device, "plughw:0") == 0 &&
+            cli::start(o, source, sizeof source).audio == 0,
+        "--audio 0 and --audio-device kept, a run without sound passed on");
   check(strcmp(o.libs, "/l") == 0 && strcmp(o.card, "/dev/dri/card1") == 0 &&
             strcmp(o.top, "card0-HDMI-A-1") == 0 && strcmp(o.bottom, "DSI-3") == 0 &&
             o.frames == 60 && o.lever == 0 && o.native == 1 && o.place == 0 && o.flip == 0 &&
@@ -109,6 +116,22 @@ int main() {
               sizeof err) == 2 &&
             strcmp(err, "okarina-linux: --flip 2 is not a number from 0 to 1") == 0,
         "a flip mode beyond 1 refused");
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--audio-hw", "24",
+               "--audio-buffer", "80"}, &o, err, sizeof err) == 0 &&
+            o.audio_buffer_ms == 80 && cli::start(o, source, sizeof source).audio_hw == 24,
+        "--audio-hw passed to the core, --audio-buffer kept");
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--audio-hw", "33"}, &o, err,
+              sizeof err) == 2 &&
+            strcmp(err, "okarina-linux: --audio-hw 33 is not a number from 1 to 32") == 0,
+        "a high-water mark beyond the ring refused");
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--audio-buffer", "5"}, &o,
+              err, sizeof err) == 2 &&
+            strcmp(err, "okarina-linux: --audio-buffer 5 is not a number from 10 to 500") == 0,
+        "a buffer below 10 ms refused");
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--audio", "2"}, &o, err,
+              sizeof err) == 2 &&
+            strcmp(err, "okarina-linux: --audio 2 is not a number from 0 to 1") == 0,
+        "an audio switch beyond 1 refused");
   check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--measure", "-5"}, &o, err,
               sizeof err) == 2 &&
             strcmp(err, "okarina-linux: --measure -5 is not a number from 0 to 999999999") == 0,

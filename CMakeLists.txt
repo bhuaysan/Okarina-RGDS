@@ -253,12 +253,20 @@ set_target_properties(app_t_linux_clock PROPERTIES OUTPUT_NAME t_linux_clock
 # with platform_linux.cpp, kms.cpp and the Linux stand-ins, EGL and the replay the fakes' as t_app's.
 add_executable(app_t_linux_core tests/app/t_linux_core.cpp tests/app/fake_platform.cpp
                tests/app/fake_audio.cpp app/jni/app.cpp app/jni/motion_core.cpp
-               app/linux/platform_linux.cpp app/linux/kms.cpp app/linux/standins.cpp)
+               app/linux/platform_linux.cpp app/linux/kms.cpp app/linux/standins.cpp
+               app/linux/audio_alsa.cpp)
 target_include_directories(app_t_linux_core PRIVATE tests/app/fake tests/app app/jni app/linux
                            runtime/pica runtime/pica/replay)
 target_compile_options(app_t_linux_core PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 target_link_libraries(app_t_linux_core PRIVATE pthread)
 set_target_properties(app_t_linux_core PROPERTIES OUTPUT_NAME t_linux_core
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+# okarina-linux's audio sink over a fake ALSA PCM (tests/app/t_linux_audio.cpp, item 147 slice 4).
+add_executable(app_t_linux_audio tests/app/t_linux_audio.cpp app/linux/audio_alsa.cpp)
+target_include_directories(app_t_linux_audio PRIVATE app/linux app/jni)
+target_compile_options(app_t_linux_audio PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+target_link_libraries(app_t_linux_audio PRIVATE pthread)
+set_target_properties(app_t_linux_audio PROPERTIES OUTPUT_NAME t_linux_audio
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 add_executable(app_t_linux_cli tests/app/t_linux_cli.cpp app/linux/cli.cpp)
 target_include_directories(app_t_linux_cli PRIVATE app/linux app/jni)
