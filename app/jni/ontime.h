@@ -64,6 +64,44 @@ struct Counts {
   }
 };
 
+// Why a late picture missed the refresh it was due at (ROADMAP item 147: on Linux the LATE lines'
+// classes left 88 % of the late pictures unknown). Times CLOCK_MONOTONIC ns: `pub` the guest's
+// publish of its frame, `recv` the app's receive of it, `queued` the moment the app chose its
+// refresh (queue_picture, just before the swap), `target` that refresh (0: not queued), `due` the
+// refresh it was due at (the picture before it on the display plus its distance in guest VBlanks),
+// `latency` the display's composite-to-present latency (on Linux the vblank's length: a refresh is
+// reached by a flip submitted before its vblank starts, due - latency), `margin` the queue margin
+// picture_refresh keeps before that start, `period` a refresh. The first that fits:
+//   unqueued  no refresh was chosen for it (no display timing)
+//   flip      queued for its due refresh or before, shown later: the flip missed its vblank
+//   queue     queued in time for its due refresh (margin included) and still given a later one:
+//             the queue's own cadence (picture_refresh counts from the last picture's target,
+//             `due` from its present)
+//   margin    queued after due - latency - margin but not after due - latency: without the margin
+//             it would have been queued for the refresh it was due at
+//   guest     published after due - latency: the guest's frame came too late for any present
+//   backlog   published in time, received after due - latency: the app was still busy before it
+//   render    received in time, queued after due - latency: the app's own work on this picture
+enum Why : int {
+  kWhyUnqueued = 0, kWhyFlip, kWhyQueue, kWhyMargin, kWhyGuest, kWhyBacklog, kWhyRender
+};
+inline const char* why_name(Why w) {
+  static const char* const kNames[] = {"unqueued", "flip",    "queue", "margin",
+                                       "guest",    "backlog", "render"};
+  return kNames[w];
+}
+inline Why why_late(int64_t pub, int64_t recv, int64_t queued, int64_t target, int64_t due,
+                    int64_t latency, int64_t margin, int64_t period) {
+  if (target == 0) return kWhyUnqueued;
+  if (target <= due + period / 2) return kWhyFlip;
+  const int64_t start = due - latency;  // the due refresh's vblank starts
+  if (queued <= start - margin) return kWhyQueue;
+  if (queued <= start) return kWhyMargin;
+  if (pub > start) return kWhyGuest;
+  if (recv > start) return kWhyBacklog;
+  return kWhyRender;
+}
+
 }  // namespace ontime
 
 #endif  // APP_JNI_ONTIME_H

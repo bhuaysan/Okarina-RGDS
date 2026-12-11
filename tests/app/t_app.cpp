@@ -277,6 +277,7 @@
 
 #include "blit.h"
 #include "fake.h"
+#include "ontime.h"  // ROADMAP item 147: the LATE lines' causes
 #include "queue_phase.h"  // ROADMAP item 111 (a)
 #include "pipeline.h"  // pipeline::levers, set by the app (fake_platform.cpp holds it)
 #include "targets.h"   // targets::native_screens, the same
@@ -3732,6 +3733,20 @@ int main(int argc, char** argv) {
                   fabs(qwait - 0.1 * double(queries)) < 0.01 && present >= 0 && swap >= 0 &&
                   buffer >= 0;
         if (n == 19 && pub < 0) ++before;  // falsify round 153: the guest's time, not the receive
+        // ROADMAP item 147: each LATE line ends with when its refresh was chosen, the margin, the
+        // refresh against its due one and the cause (ontime.h why_late), the margin the run's.
+        {
+          const char* q = strstr(l, "threads); queued ");
+          double qd = 0, margin = 0, rel = 0;
+          char cause[16] = {};
+          const bool tail = q != nullptr &&
+                            sscanf(q, "threads); queued %lf ms, margin %lf ms, queued for due %lf "
+                                      "refreshes; cause %15s", &qd, &margin, &rel, cause) == 4;
+          bool known = false;
+          for (int w = 0; w <= ontime::kWhyRender; ++w)
+            known = known || strcmp(cause, ontime::why_name(ontime::Why(w))) == 0;
+          ok = ok && tail && known && (fabs(margin - 4.0) < 1e-9 || fabs(margin - 11.0) < 1e-9);
+        }
         if (schedstat) ok = ok && render >= 0 && main >= 0 && all >= main && threads >= 1;
         else ok = ok && render == -1 && main == -1 && all == -1;
         if (!ok) {

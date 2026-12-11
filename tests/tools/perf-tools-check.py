@@ -145,14 +145,16 @@ def window(label, a, b, underruns=0, wait=500.0, draw=200.0, shader=0.0, texture
 
 
 def late(screen, at, parse=3.0, draw=9.0, present=1.0, swap=1.5, publish=-2.0, due=40.0,
-         latency=16.7, render=0.5, main=0.5, query=0.2):
-    """A LATE line of the app (round 153)."""
+         latency=16.7, render=0.5, main=0.5, query=0.2, cause=None):
+    """A LATE line of the app (round 153; with `cause` the tail of ROADMAP item 147)."""
     return ("LATE %s frame 900 at %.3f s: 1 refreshes late; ms from the app's receive: publish "
             "%.3f, due %.3f, composite-to-present %.3f, shown 57.000; in the interval: parse %.3f "
             "draw %.3f replay rest 0.900 present %.3f swap %.3f buffer wait 0.100 ms; count-path "
             "queries 2 wait %.3f ms; runnable-waiting render %.3f guest main %.3f guest all %.3f "
             "ms (9 threads)" % (screen, at, publish, due, latency, parse, draw, present, swap,
-                                query, render, main, main if main < 0 else main + 1.0))
+                                query, render, main, main if main < 0 else main + 1.0) +
+            ("; queued 31.000 ms, margin 11.000 ms, queued for due +1.00 refreshes; cause %s" %
+             cause if cause else ""))
 
 
 def screen(name, on, late, late2, early, pauses, two=None, intervals=None, later=0, new=True):
@@ -569,6 +571,24 @@ def main():
         "attribute: late pictures 8 (LATE lines 8, the cap reached): app 25.0 % (2), guest 12.5 % "
         "(1), sched 12.5 % (1), query 12.5 % (1), unknown 37.5 % (3)",
         "attribute: unknown 3 late pictures against 1 predicted slips"])
+
+    # ROADMAP item 147: the app's cause on each LATE line, over the run and outside the transition
+    # seconds (a load pause in second 5: seconds 4-6 are transition seconds); a line without a
+    # cause is left out of both; an unknown cause word makes the line unreadable (exit 2 path).
+    lates = [late("top", 1.5, cause="margin"), late("top", 2.5, cause="margin"),
+             late("bottom", 3.5, cause="flip"), late("top", 4.5, cause="backlog"),
+             late("top", 5.5, cause="render"), late("bottom", 8.5, cause="guest"),
+             late("bottom", 9.5)]
+    a = app("late-causes", refreshed(10, 60.0, {5: {"top": (28, 0, 0, 0, 1),
+                                                    "bottom": (28, 0, 0, 0, 1)}}) + lates +
+            tail(screen("top", 2980, 4, 0, 16, 1), screen("bottom", 2990, 3, 0, 6, 1), 0.05, 0))
+    expect_lines("late-causes", [P, a, g], [
+        "attribute: late pictures by the app's cause (LATE lines 6): unqueued 0.0 % (0), flip "
+        "16.7 % (1), queue 0.0 % (0), margin 33.3 % (2), guest 16.7 % (1), backlog 16.7 % (1), "
+        "render 16.7 % (1)",
+        "attribute: late pictures by the app's cause outside transition seconds (LATE lines 4): "
+        "unqueued 0.0 % (0), flip 25.0 % (1), queue 0.0 % (0), margin 50.0 % (2), guest 25.0 % "
+        "(1), backlog 0.0 % (0), render 0.0 % (0)"])
 
     a = app("late-noslip", refreshed(10, 59.7) + [late("top", 2.0), late("top", 5.333)] +
             tail(screen("top", 2980, 2, 0, 18, 0), good_bottom, 0.05, 0))

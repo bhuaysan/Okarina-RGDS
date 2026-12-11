@@ -78,6 +78,27 @@ int main() {
   CHECK(s.on_time == 595 && s.late == 2 && s.late2 == 1 && s.early == 1 && s.pauses == 1);
   CHECK(fabs(s.share() - 100.0 * 595 / 598) < 1e-9);
 
+  // why_late: a picture due at the refresh 100 ms (vblank 1 ms long, so it starts at 99 ms), the
+  // margin 11 ms, so a queue at 88 ms or before reaches it; times in ns.
+  {
+    using ontime::why_late;
+    const int64_t ms = 1000000, P = 16666667, due = 100 * ms, L = 1 * ms, M = 11 * ms;
+    const int64_t later = due + P;
+    CHECK(why_late(10 * ms, 20 * ms, 30 * ms, 0, due, L, M, P) == ontime::kWhyUnqueued);
+    CHECK(why_late(10 * ms, 20 * ms, 30 * ms, due, due, L, M, P) == ontime::kWhyFlip);
+    CHECK(why_late(10 * ms, 20 * ms, 30 * ms, due - P, due, L, M, P) == ontime::kWhyFlip);
+    CHECK(why_late(10 * ms, 20 * ms, 88 * ms, later, due, L, M, P) == ontime::kWhyQueue);
+    CHECK(why_late(10 * ms, 20 * ms, 88 * ms + 1, later, due, L, M, P) == ontime::kWhyMargin);
+    CHECK(why_late(10 * ms, 20 * ms, 99 * ms, later, due, L, M, P) == ontime::kWhyMargin);
+    CHECK(why_late(99 * ms + 1, 99 * ms + 2, 99 * ms + 3, later, due, L, M, P) == ontime::kWhyGuest);
+    CHECK(why_late(99 * ms, 99 * ms + 2, 99 * ms + 3, later, due, L, M, P) == ontime::kWhyBacklog);
+    CHECK(why_late(90 * ms, 99 * ms, 99 * ms + 3, later, due, L, M, P) == ontime::kWhyRender);
+    CHECK(why_late(90 * ms, 99 * ms, 99 * ms + 3, later, due, L, 0, P) == ontime::kWhyRender);
+    CHECK(why_late(90 * ms, 95 * ms, 99 * ms, later, due, L, 0, P) == ontime::kWhyQueue);
+    CHECK(ontime::why_name(ontime::kWhyMargin)[0] == 'm' &&
+          ontime::why_name(ontime::kWhyRender)[0] == 'r');
+  }
+
   if (g_fail != 0) return 1;
   printf("PASS ontime\n");
   return 0;
