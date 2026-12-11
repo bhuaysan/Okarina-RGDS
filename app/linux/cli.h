@@ -32,6 +32,8 @@ struct Options {
   // MEASURE lines), the warm-up and the measure window in seconds (0: none).
   const char* input = "";
   int profile = 0, warmup = 0, measure = 0;
+  // The profile's parts left out (the core's Start::profile_off), for an A/B screening (D39).
+  int profile_off = 0;
 };
 
 // Parses argv into `o`: 0 a run, 1 --help, 2 an error (named in `err`).

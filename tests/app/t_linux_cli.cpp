@@ -122,6 +122,16 @@ int main() {
   check(strcmp(a.input, "p5-scene1.input") == 0 && a.frames == 3100 && a.profile == 1 &&
             a.warmup_s == 13 && a.measure_s == 38 && a.interval == 1,
         "the scene's script, profile and window passed on");
+  check(a.profile_off == 0, "a measured run has every part of the profile by default");
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--profile", "1",
+               "--profile-off", "5"}, &o, err, sizeof err) == 0,
+        "--profile-off parses");
+  a = cli::start(o, source, sizeof source);
+  check(a.profile == 1 && a.profile_off == 5, "the profile's parts left out passed on");
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--profile-off", "32"}, &o,
+              err, sizeof err) == 2 &&
+            strcmp(err, "okarina-linux: --profile-off 32 is not a number from 0 to 31") == 0,
+        "a --profile-off mask with an unknown part refused");
   check(strstr(cli::usage(), "--measure S") != nullptr && strstr(cli::usage(), "--input NAME") != nullptr,
         "the usage names the measurement options");
   check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--fullscreen", "1"}, &o, err,

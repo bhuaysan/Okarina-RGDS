@@ -38,6 +38,9 @@ const char* usage() {
          "                   present (default: 1)\n"
          "  --input NAME     the guest's input script, a name in --files (a measured scene)\n"
          "  --profile N      1: the WINDOW, LATE and MEASURE lines of a measured run (default: 0)\n"
+         "  --profile-off M  the profile's parts left out, a mask: 1 GPU timer queries, 2 replay\n"
+         "                   stages, 4 guest stage log, 8 LATE lines, 16 display clock extras\n"
+         "                   (default: 0)\n"
          "  --warmup S       seconds before the measure window (default: 0)\n"
          "  --measure S      the measure window in seconds (default: 0, none)\n";
 }
@@ -69,12 +72,13 @@ int parse(int argc, char** argv, Options* o, char* err, size_t err_size) {
                        : strcmp(a, "--place") == 0   ? &o->place
                        : strcmp(a, "--flip") == 0    ? &o->flip
                        : strcmp(a, "--profile") == 0 ? &o->profile
+                       : strcmp(a, "--profile-off") == 0 ? &o->profile_off
                        : strcmp(a, "--warmup") == 0  ? &o->warmup
                        : strcmp(a, "--measure") == 0 ? &o->measure
                                                      : nullptr;
              to != nullptr) {
       const int lo = to == &o->lever || to == &o->native ? -1 : 0;
-      const int hi = to == &o->profile ? 2 : to == &o->flip ? 1 : 999999999;
+      const int hi = to == &o->profile ? 2 : to == &o->flip ? 1 : to == &o->profile_off ? 31 : 999999999;
       if (!number(v, lo, hi, to)) {
         snprintf(err, err_size, "okarina-linux: %s %s is not a number from %d to %d", a, v, lo, hi);
         return 2;
@@ -105,6 +109,7 @@ core::Start start(const Options& o, char* source, size_t source_size) {
   // Main.java's values for a player's run (launch()): its intent defaults.
   a.frames = o.frames, a.interval = 1, a.warmup_s = o.warmup, a.measure_s = o.measure;
   a.wait_ms = 1000, a.depthcheck = 0, a.profile = o.profile;
+  a.profile_off = o.profile_off;
   a.audio = 0, a.audio_hw = 8;  // no sink yet: the guest's ring is not read
   a.image = o.image, a.save = o.save, a.input = o.input, a.fault = "";
   a.quiet_ms = 5000, a.skip = 4, a.counter_on = 0, a.place = o.place;

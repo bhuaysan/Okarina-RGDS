@@ -99,6 +99,9 @@ struct Start {
   int gyro, gyro_sens, gyro_invert;
   const char *apk_romfs, *source_dir, *shared_save, *game_romfs, *language;
   int stop_frame, pica_stop_frame;
+  // Parts of a measured run's profile (profile 1 or 2) left out, the core's kProfileOff* bits (0:
+  // all of them, as before): for screening the profile's own cost (ROADMAP D39). Android gives 0.
+  int profile_off;
 };
 
 // A run some activity still holds is ended ("a newer activity started a run") and released;
