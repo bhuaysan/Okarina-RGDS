@@ -53,7 +53,7 @@ fi
 n=$((n + 1))
 run=$(printf '%s\n' "$out" | grep '^PLAN: ssh .*okarina-linux')
 case "$run" in
-  *"MESA_SHADER_CACHE_DIR=/data/okarina/run/cache timeout 240 ./okarina-linux --files /data/okarina/run/files --libs /data/okarina/run/libs --image code.elf --romfs $R --save lm-"*" --input p5-scene1.input --frames 3100 --profile 1 --warmup 13 --measure 38 2>/data/okarina/run/p5-scene1-1.log"*) ;;
+  *"MESA_SHADER_CACHE_DIR=/data/okarina/run/cache timeout 240 ./okarina-linux --files /data/okarina/run/files --libs /data/okarina/run/libs --image code.elf --romfs $R --save lm-"*" --input p5-scene1.input --frames 3100 --profile 1 --profile-off 1 --warmup 13 --measure 38 2>/data/okarina/run/p5-scene1-1.log"*) ;;
   *) echo "FAIL the run's command line (p5-scene1's frames, warm-up and window; got: $run)"; fail=1 ;;
 esac
 n=$((n + 1))
@@ -90,7 +90,7 @@ out=$(LM_HOST=10.0.0.5 LM_ROMFS=$R LM_USER=ben LM_KEY=/k/id LM_PORT=2222 LM_DIR=
 n=$((n + 1))
 if ! printf '%s\n' "$out" | grep -qF "PLAN: ssh -o BatchMode=yes -p 2222 -i /k/id ben@10.0.0.5 mkdir -p /data/ok/files /data/ok/libs" ||
    ! printf '%s\n' "$out" | grep -qF "PLAN: scp -o BatchMode=yes -P 2222 -i /k/id $S/kit/okarina-linux ben@10.0.0.5:/data/ok/okarina-linux" ||
-   ! printf '%s\n' "$out" | grep -qF -- "--frames 6298 --profile 1 --warmup 25 --measure 79"; then
+   ! printf '%s\n' "$out" | grep -qF -- "--frames 6298 --profile 1 --profile-off 1 --warmup 25 --measure 79"; then
   echo "FAIL the environment's user, key, port, directory and p5-scene3's numbers"; printf '%s\n' "$out" | head -3; fail=1
 fi
 n=$((n + 1))

@@ -23,7 +23,9 @@
 # and save/, never in git; <scenes> is DM_SCENES, else build/scenes of this checkout, else of the main
 # checkout). The save goes to D/files/<fresh name>/, the input to D/files/<profile>.input; the run is
 # okarina-linux with the profile's --frames, --warmup and --measure and --profile 1 (docs/perf.md, the
-# app's extras of the same names), its stderr the log. After it: D's log and files/guest.log are copied
+# app's extras of the same names) and --profile-off 1: the GPU timer queries left out, which on Panfrost
+# halved p5-scene2's rate (round 298; the on-time, WINDOW, LEDGER and MEASURE lines stay), its stderr the
+# log. After it: D's log and files/guest.log are copied
 # to <out>/<profile>-1.log and .guest.log, and tools/perf-attribute.py reads them. A run waits at most
 # the profile's length + 120 s (timeout on the device); the save's name is fresh per run, nothing on the
 # device is deleted. The run's MESA_SHADER_CACHE_DIR is D/cache (Mesa's default under /root cannot be
@@ -91,7 +93,7 @@ GOVF="/sys/class/devfreq/*gpu*/governor"
 GOVOLD=$DIR/gpu-governor.old
 GOV_SET="mkdir -p $DIR; : >$GOVOLD; for f in $GOVF; do [ -e \$f ] || continue; echo \"\$f \$(cat \$f)\" >>$GOVOLD; echo $GOV >\$f; done; cat $GOVOLD"
 GOV_BACK="[ -s $GOVOLD ] && while read f v; do echo \$v >\$f; done <$GOVOLD; true"
-RUN="cd $DIR && MESA_SHADER_CACHE_DIR=$DIR/cache timeout $((LEN + 120)) ./okarina-linux --files $DIR/files --libs $DIR/libs --image code.elf --romfs $ROMFS --save $SAVE --input $PROFILE.input --frames $FRAMES --profile 1 --warmup $WARMUP --measure $MEASURE 2>$DIR/$TAG.log; echo exit \$? >>$DIR/$TAG.log"
+RUN="cd $DIR && MESA_SHADER_CACHE_DIR=$DIR/cache timeout $((LEN + 120)) ./okarina-linux --files $DIR/files --libs $DIR/libs --image code.elf --romfs $ROMFS --save $SAVE --input $PROFILE.input --frames $FRAMES --profile 1 --profile-off 1 --warmup $WARMUP --measure $MEASURE 2>$DIR/$TAG.log; echo exit \$? >>$DIR/$TAG.log"
 
 [ "$DRY" -eq 1 ] || mkdir -p "$OUT"
 step ssh $SSH_OPTS "$AT" "mkdir -p $DIR/files $DIR/libs $DIR/cache"

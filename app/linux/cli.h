@@ -32,8 +32,13 @@ struct Options {
   // MEASURE lines), the warm-up and the measure window in seconds (0: none).
   const char* input = "";
   int profile = 0, warmup = 0, measure = 0;
-  // The profile's parts left out (the core's Start::profile_off), for an A/B screening (D39).
-  int profile_off = 0;
+  // The profile's parts left out (core::Start::profile_off, core::ProfileOff bits). Default: the
+  // GPU timer queries. On the RG DS Plus (BananaOS, Panfrost) they kept the render thread asleep
+  // outside every ledger part for ~260 ms a second and halved p5-scene2 to 15 fps; without them it
+  // ran at 30 fps as without --profile, the on-time lines kept (round 298's screening, docs/perf.md
+  // rows of 2026-12-11). ASSUMPTION: a TIME_ELAPSED query's begin, end or availability check waits
+  // for the GPU on Panfrost; flips if a run with --profile-off 0 there keeps its frame rate.
+  int profile_off = core::kProfileOffGpuTimer;
 };
 
 // Parses argv into `o`: 0 a run, 1 --help, 2 an error (named in `err`).

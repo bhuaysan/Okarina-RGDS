@@ -32,6 +32,7 @@
 
 #include "app_core.h"
 #include "app_log.h"
+#include "cli.h"
 #include "fake.h"
 #include "kms.h"
 #include "ledger.h"
@@ -177,6 +178,10 @@ int main(int argc, char** argv) {
   a.quiet_ms = 5000, a.skip = 4, a.place = 0, a.lever = 0, a.native_res = native, a.state = "";
   a.gyro = 0, a.gyro_sens = 100, a.apk_romfs = "", a.source_dir = "", a.shared_save = "";
   a.game_romfs = "", a.language = "";
+  // okarina-linux's measured run as its command line gives it (cli.h): the GPU timer queries left
+  // out, also where the GL has them.
+  a.profile_off = cli::Options().profile_off;
+  fake::timer(1);
   const uint64_t id = core::start(a);
   check(id != 0, "the run started");
   const char* end = fake::log_wait("END ", 20000);
@@ -248,6 +253,11 @@ int main(int argc, char** argv) {
         "a LEDGER line: every part named, the wall parts sum to the second's wall time");
   check(led != nullptr && strstr(led, "; replay stages ") != nullptr,
         "the LEDGER line gives the replay's stages beside the replay part");
+  check(fake::log_lines("GL_EXT_disjoint_timer_query yes") == 1 &&
+            fake::log_lines("GPU timer: left out of this measured run (profile-off 1)") == 1 &&
+            fake::log_lines("GPU timer: TIME_ELAPSED queries") == 0 &&
+            fake::log_lines("MEASURE gpu (timer queries)") == 0,
+        "the GPU timer queries left out of okarina-linux's measured run, the GL having them");
   if (g_fail != 0) {
     printf("FAIL linux_core: %d checks\n", g_fail);
     return 1;

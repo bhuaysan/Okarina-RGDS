@@ -40,7 +40,7 @@ const char* usage() {
          "  --profile N      1: the WINDOW, LATE and MEASURE lines of a measured run (default: 0)\n"
          "  --profile-off M  the profile's parts left out, a mask: 1 GPU timer queries, 2 replay\n"
          "                   stages, 4 guest stage log, 8 LATE lines, 16 display clock extras\n"
-         "                   (default: 0)\n"
+         "                   (default: 1; the on-time, WINDOW, LEDGER, MEASURE lines stay)\n"
          "  --warmup S       seconds before the measure window (default: 0)\n"
          "  --measure S      the measure window in seconds (default: 0, none)\n";
 }
@@ -78,7 +78,7 @@ int parse(int argc, char** argv, Options* o, char* err, size_t err_size) {
                                                      : nullptr;
              to != nullptr) {
       const int lo = to == &o->lever || to == &o->native ? -1 : 0;
-      const int hi = to == &o->profile ? 2 : to == &o->flip ? 1 : to == &o->profile_off ? 31 : 999999999;
+      const int hi = to == &o->profile ? 2 : to == &o->flip ? 1 : to == &o->profile_off ? int(core::kProfileOffAll) : 999999999;
       if (!number(v, lo, hi, to)) {
         snprintf(err, err_size, "okarina-linux: %s %s is not a number from %d to %d", a, v, lo, hi);
         return 2;
