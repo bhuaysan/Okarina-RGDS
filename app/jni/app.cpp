@@ -2135,6 +2135,13 @@ void link_in_play(const char* stage, uint64_t glsl_hash, uint64_t key, double ms
       (unsigned long long)glsl_hash, (unsigned long long)key, ms);
 }
 
+// Each saved program binary a draw loads (fshader.h set_load_log), one line each with its time:
+// on Panfrost a glProgramBinary took 90-1000 ms on the render thread (round 300), on Mali ~1 ms.
+void load_in_play(const char* stage, uint64_t key, double ms, bool ok) {
+  LOG("shader binary load in play: %s file %016llx.bin %s in %.1f ms", stage,
+      (unsigned long long)key, ok ? "loaded" : "REFUSED", ms);
+}
+
 // ROADMAP item 151 (the linked programs, lever bit 5 clear): a linked pair the cache has no binary of is linked on the pair
 // thread (pairlink.h), never by a draw; one line each, and one for the run at its end.
 void link_off_render(uint64_t key, double ms, bool ok) {
@@ -2201,6 +2208,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   if (cd == PrivateDir::kRepaired) LOG("repaired %s: %s, now 700", shaders, why_dir);
   fshader::set_binary_dir(shader_cache ? shaders : nullptr);
   fshader::set_link_log(link_in_play);
+  fshader::set_load_log(load_in_play);
   PairThread pair_thread;
   if (shader_cache && (pipeline::levers & pipeline::kLeverSeparable) == 0) {
     char why_pairs[128];

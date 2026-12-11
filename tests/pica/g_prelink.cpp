@@ -86,6 +86,21 @@ struct Logged {
   double ms = -1;
 } g_logged;
 
+// The binary loads a draw made (set_load_log): how many, how many the driver refused, the
+// stages seen (bit 0 vertex, bit 1 fragment).
+struct Loads {
+  int n, refused;
+  uint32_t stages;
+} g_loads;
+
+void on_load(const char* stage, uint64_t, double ms, bool ok) {
+  ++g_loads.n;
+  if (!ok) ++g_loads.refused;
+  if (strcmp(stage, "vertex") == 0) g_loads.stages |= 1;
+  if (strcmp(stage, "fragment") == 0) g_loads.stages |= 2;
+  if (ms < 0) g_loads.stages |= 0x80;  // a time that cannot be
+}
+
 void on_link(const char* stage, uint64_t glsl, uint64_t key, double ms) {
   ++g_logged.n;
   snprintf(g_logged.stage, sizeof g_logged.stage, "%s", stage);
@@ -148,6 +163,7 @@ int main() {
   CHECK(fshader::prelink(true, vs) == fshader::Prelinked::kFailed);
   fshader::set_binary_dir(dir);
   fshader::set_link_log(on_link);
+  fshader::set_load_log(on_load);
   // The vertex and the fragment program before play: one file each; again: cached, no file.
   CHECK(fshader::prelink(true, vs) == fshader::Prelinked::kLinked && files(dir) == 1);
   CHECK(fshader::prelink(false, fs) == fshader::Prelinked::kLinked && files(dir) == 2);
@@ -170,13 +186,18 @@ int main() {
     CHECK(files(dir) == 2);
   }
   // The draw in a new run: both programs from the files prelink wrote, no compile, no new file,
-  // nothing logged.
+  // nothing logged as a link; both loads logged as loads, taken. prelink's own loads (kCached
+  // above) are no draw's and were not logged.
+  CHECK(g_loads.n == 0);
   Got a = lookup(g, 1);
   CHECK(a.stop == pica::kNumRegs && a.program.pipeline != 0 && !a.vs_compiled);
   CHECK(files(dir) == 2 && g_logged.n == 0);
+  CHECK(g_loads.n == 2 && g_loads.refused == 0 && g_loads.stages == 3);
   // A draw of a source the list did not hold (another alpha function): its fragment program
-  // links in play, logged once with its keys; the vertex program still loads.
+  // links in play, logged once with its keys; the vertex program still loads (a load logged; a
+  // key with no file is not).
   Got b = lookup(g, 2);
+  CHECK(g_loads.n == 3 && g_loads.refused == 0);
   CHECK(b.stop == pica::kNumRegs && b.program.pipeline != 0 && !b.vs_compiled);
   CHECK(files(dir) == 3 && g_logged.n == 1 && strcmp(g_logged.stage, "fragment") == 0);
   CHECK(g_logged.glsl == fnv(fs2) && has(dir, g_logged.key) && g_logged.ms >= 0);
@@ -233,7 +254,9 @@ int main() {
   // whole again - a link, never a failed draw.
   CHECK(cut_all(sub, 0, 1) == 2);
   const int logged = g_logged.n;
+  const Loads loads = g_loads;
   Got k = lookup(g, 1);
+  CHECK(g_loads.n == loads.n + 2 && g_loads.refused == loads.refused + 2);  // logged as refused
   CHECK(k.stop == pica::kNumRegs && k.program.pipeline != 0 && k.vs_compiled);
   CHECK(g_logged.n == logged + 2 && files(sub) == 2 && all_whole(sub));
   dd = opendir(sub);
@@ -247,6 +270,8 @@ int main() {
   CHECK(rmdir(sub) == 0);
   fshader::set_binary_dir(dir);
   fshader::set_link_log(nullptr);
+  fshader::set_load_log(nullptr);
+  CHECK((g_loads.stages & 0x80) == 0);
   free(vs), free(fs), free(fs2);
   dd = opendir(dir);
   while (const dirent* x = readdir(dd)) {

@@ -20,6 +20,7 @@ namespace {
 
 char g_binary_dir[1024] = "";
 std::atomic<LinkLog> g_link_log{nullptr};
+std::atomic<LoadLog> g_load_log{nullptr};
 std::atomic<PairQueue> g_pair_queue{nullptr};
 // Raised (release) after each pair prelink_pair() saved: a cache with a pending pair looks for
 // binaries again only when it changed (acquire: the file's rename is seen before the count).
@@ -46,12 +47,14 @@ void binary_path(char* path, size_t size, uint64_t key) {
 // A separate program from the binary saved under `key`, or 0. Round 126: the program is made
 // separable before the binary is loaded, and one that does not come back separable is refused
 // (the pages do not say whether a binary keeps the flag). With `separable` false (a linked pair,
-// the lever) the flag is left off, and a program that comes back separable is refused.
-GLuint load_binary(uint64_t key, bool separable_wanted = true) {
+// the lever) the flag is left off, and a program that comes back separable is refused. With
+// `stage` (a draw's load, Cache's) a file that is there is told to set_load_log's log.
+GLuint load_binary(uint64_t key, bool separable_wanted = true, const char* stage = nullptr) {
   char path[1200];
   binary_path(path, sizeof path, key);
   const int fd = open(path, O_RDONLY | O_CLOEXEC);
   if (fd < 0) return 0;
+  const double t0 = now_ms();
   char head[16];
   uint32_t format = 0, length = 0;
   void* bytes = nullptr;
@@ -77,6 +80,8 @@ GLuint load_binary(uint64_t key, bool separable_wanted = true) {
   close(fd);
   while (glGetError() != GL_NO_ERROR) {
   }  // a refused binary sets INVALID_ENUM or INVALID_OPERATION: ours, handled, not the game's
+  if (stage != nullptr)
+    if (const LoadLog log = g_load_log.load()) log(stage, key, now_ms() - t0, p != 0);
   return p;
 }
 
@@ -207,6 +212,8 @@ void set_binary_dir(const char* dir) {
 bool binary_dir_set() { return g_binary_dir[0] != '\0'; }
 
 void set_link_log(LinkLog log) { g_link_log.store(log); }
+
+void set_load_log(LoadLog log) { g_load_log.store(log); }
 
 void set_pair_queue(PairQueue queue) { g_pair_queue.store(queue); }
 
@@ -399,7 +406,7 @@ uint32_t Cache::separable(uint32_t vs, const char* source, bool binary, vshader:
   if (vp == 0) {
     const uint64_t hash = vs_cache->source_hash(vs);
     const uint64_t bkey = binary_key("vertex", hash);
-    if (binary && hash != 0) vp = load_binary(bkey);
+    if (binary && hash != 0) vp = load_binary(bkey, true, "vertex");
     if (vp == 0) {
       const double t0 = now_ms();
       if (!vs_cache->ensure_compiled(vs) || (vp = link_separate(vs, binary, "vertex")) == 0)
@@ -417,7 +424,7 @@ uint32_t Cache::separable(uint32_t vs, const char* source, bool binary, vshader:
     if (fragment_[i].key == fhash) fp = fragment_[i].program;
   if (fp == 0) {
     const uint64_t bkey = binary_key("fragment", fhash);
-    if (binary) fp = load_binary(bkey);
+    if (binary) fp = load_binary(bkey, true, "fragment");
     if (fp == 0) {
       const double t0 = now_ms();
       const GLuint fs = glCreateShader(GL_FRAGMENT_SHADER);
@@ -476,7 +483,7 @@ uint32_t Cache::linked_pair(uint32_t vs, const char* source, uint64_t fhash,
   pair = fnv(pair, &fhash, 8);
   const uint64_t bkey = binary_key("linked", pair);
   const bool keyed = binary && vhash != 0;
-  GLuint lp = keyed ? load_binary(bkey, false) : 0;
+  GLuint lp = keyed ? load_binary(bkey, false, "linked") : 0;
   const PairQueue queue = g_pair_queue.load();
   if (lp == 0 && keyed && queue != nullptr) {
     // Off the render thread: queued once per pair of this cache (a pair pending already under
@@ -527,7 +534,7 @@ void Cache::refresh(uint32_t entry) {
   for (uint32_t k = 0; k < np_ && lp == 0; ++k)
     if (pairs_[k].vs == p.vs && pairs_[k].fhash == p.fhash) lp = pairs_[k].program;
   if (lp == 0) {
-    lp = load_binary(p.bkey, false);
+    lp = load_binary(p.bkey, false, "linked late");
     if (lp == 0) return;  // not saved yet, or refused: the separable pipeline stays
     grow(&pairs_, np_, &capp_);
     pairs_[np_++] = {p.vs, p.fhash, lp};

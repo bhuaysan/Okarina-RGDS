@@ -185,6 +185,12 @@ Prelinked prelink(bool vertex, const char* source);
 // its compile, link and save in ms. The app logs each such link in play.
 using LinkLog = void (*)(const char* stage, uint64_t glsl_hash, uint64_t key, double ms);
 void set_link_log(LinkLog log);
+// Each saved binary a Cache's get() reads and gives to glProgramBinary (on the draw's thread) is
+// told to `log`, process-wide, nullptr by default: the stage ("vertex", "fragment", "linked", or
+// "linked late" for a queued pair's binary a later draw found), its file's key, the time of the
+// read and the load in ms, and whether the driver took it. A key with no file is not told.
+using LoadLog = void (*)(const char* stage, uint64_t key, double ms, bool ok);
+void set_load_log(LoadLog log);
 
 // ROADMAP item 151 (the linked programs, Cache::get's `linked`): the linked pairs are not in item 141's
 // list - one vertex shader and its instanced variant with each of ~1000 fragment programs, at
