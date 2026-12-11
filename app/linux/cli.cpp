@@ -46,10 +46,7 @@ const char* usage() {
          "  --audio N        1: the game's sound, which paces it in real time; 0: none (default: 1)\n"
          "  --audio-device NAME  the ALSA playback PCM (default: default, the system's output)\n"
          "  --audio-hw N     the guest's sound ahead of the sink, in audio frames (1-32, default: 24)\n"
-         "  --audio-buffer MS  the ALSA buffer asked for (10-500, default: 80)\n"
-         "  --preload N      1: the linked shader pairs earlier runs drew are loaded before the\n"
-         "                   guest starts (the shader cache's preload.keys); 0: each at its first\n"
-         "                   draw (default: 0)\n";
+         "  --audio-buffer MS  the ALSA buffer asked for (10-500, default: 80)\n";
 }
 
 int parse(int argc, char** argv, Options* o, char* err, size_t err_size) {
@@ -86,13 +83,12 @@ int parse(int argc, char** argv, Options* o, char* err, size_t err_size) {
                        : strcmp(a, "--audio") == 0   ? &o->audio
                        : strcmp(a, "--audio-hw") == 0 ? &o->audio_hw
                        : strcmp(a, "--audio-buffer") == 0 ? &o->audio_buffer_ms
-                       : strcmp(a, "--preload") == 0 ? &o->preload
                                                      : nullptr;
              to != nullptr) {
       const int lo = to == &o->lever || to == &o->native ? -1
                      : to == &o->audio_hw ? 1 : to == &o->audio_buffer_ms ? 10 : 0;
       const int hi = to == &o->audio_hw ? 32 : to == &o->audio_buffer_ms ? 500
-                     : to == &o->profile ? 2 : to == &o->flip || to == &o->audio || to == &o->preload ? 1 : to == &o->profile_off ? int(core::kProfileOffAll) : 999999999;
+                     : to == &o->profile ? 2 : to == &o->flip || to == &o->audio ? 1 : to == &o->profile_off ? int(core::kProfileOffAll) : 999999999;
       if (!number(v, lo, hi, to)) {
         snprintf(err, err_size, "okarina-linux: %s %s is not a number from %d to %d", a, v, lo, hi);
         return 2;
@@ -133,7 +129,12 @@ core::Start start(const Options& o, char* source, size_t source_size) {
   // audio-paced guest shows such a picture 3 refreshes after the last at the fixed spacing too);
   // flips if a Linux run with sound counts more late pictures than one without the rule.
   a.pace = 1;
-  a.preload = o.preload;
+  // The linked pairs earlier runs drew loaded before the guest starts (core::Start::preload,
+  // fshader.h preload): on Panfrost each took 75-154 ms of glProgramBinary on the render thread in
+  // play, and with them loaded first p5-scene2's whole-run silence fell from 2.7 % to 0.06 % and its
+  // on time outside transition seconds rose from 96-98 % to 98.4-98.7 % (round 301's D39 screening,
+  // docs/perf.md 2026-12-11); the start takes about 6 s longer for 58 pairs.
+  a.preload = 1;
   a.audio = o.audio, a.audio_hw = o.audio_hw;  // default 24 frames (117 ms), cli.h
   a.image = o.image, a.save = o.save, a.input = o.input, a.fault = "";
   a.quiet_ms = 5000, a.skip = 4, a.counter_on = 0, a.place = o.place;

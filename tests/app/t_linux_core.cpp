@@ -194,7 +194,7 @@ int main(int argc, char** argv) {
   // out, also where the GL has them.
   a.profile_off = cli::Options().profile_off;
   a.pace = 1;  // okarina-linux's (cli.cpp start; t_linux_cli checks it)
-  // Item 147 slice 7 (the base run): --preload 1 with a list of three keys (one given twice and a
+  // Item 147 slice 7 (the base run): the preload with a list of three keys (one given twice and a
   // broken line after them, which ends the list); the run's draws take the second key preloaded
   // and load a fourth: the list after the run is the fourth, the second, then the first and third.
   static const uint64_t kKeys[4] = {0x1111111111111111u, 0x22222222222222a2u, 0x3333333333333333u,
@@ -214,7 +214,7 @@ int main(int argc, char** argv) {
                  "5555555555555555\n");
       fclose(f);
     }
-    a.preload = 1;
+    a.preload = 1;  // okarina-linux's (cli.cpp start; t_linux_cli checks it)
     fake::preload_draws(kStages, kDrawn, 2);
   }
   fake::timer(1);
@@ -304,7 +304,7 @@ int main(int argc, char** argv) {
     uint64_t got[8];
     const uint32_t n = fake::preloaded(got, 8);
     check(n == 3 && got[0] == kKeys[0] && got[1] == kKeys[1] && got[2] == kKeys[2],
-          "--preload 1: the list's keys preloaded before play, each once, none past a broken line");
+          "preload: the list's keys preloaded before play, each once, none past a broken line");
     check(fake::log_lines("shader preload: 3 of 3 listed pairs loaded before play in ") == 1,
           "the preload logged with its count");
     check(fake::log_lines("shader preload: 1 taken by draws, 2 dropped untaken; 2 pair loads this run") == 1,

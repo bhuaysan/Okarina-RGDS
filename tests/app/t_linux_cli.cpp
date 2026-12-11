@@ -146,15 +146,11 @@ int main() {
             a.warmup_s == 13 && a.measure_s == 38 && a.interval == 1,
         "the scene's script, profile and window passed on");
   check(a.pace == 1, "okarina-linux queues a new picture by its distance in guest VBlanks (pace 1)");
-  check(a.preload == 0, "no preload unless asked (--preload, a screening lever)");
-  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--preload", "1"}, &o, err,
-              sizeof err) == 0 &&
-            cli::start(o, source, sizeof source).preload == 1,
-        "--preload 1 passed on");
-  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--preload", "2"}, &o, err,
+  check(a.preload == 1, "okarina-linux preloads the linked pairs earlier runs drew (preload 1)");
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--preload", "0"}, &o, err,
               sizeof err) == 2 &&
-            strcmp(err, "okarina-linux: --preload 2 is not a number from 0 to 1") == 0,
-        "--preload beyond 1 refused");
+            strcmp(err, "okarina-linux: unknown option --preload") == 0,
+        "no --preload switch left");
   check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--pace", "0"}, &o, err,
               sizeof err) == 2 &&
             strcmp(err, "okarina-linux: unknown option --pace") == 0,

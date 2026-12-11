@@ -107,7 +107,8 @@ struct Start {
   // paced by the audio stream, D24), okarina-linux 1 (no sink yet: cli.cpp).
   int pace;
   // 1: the linked pairs of the shader cache's preload.keys are loaded before the guest starts
-  // (preload_keys.h, fshader.h preload), 0: each when a draw first needs it. Android gives 0.
+  // (preload_keys.h, fshader.h preload), 0: each when a draw first needs it. Android gives 0 (on
+  // its Mali a binary loads in ~1 ms), okarina-linux 1 (cli.cpp: Panfrost's take 75-154 ms).
   int preload;
 };
 
