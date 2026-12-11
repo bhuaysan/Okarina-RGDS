@@ -229,7 +229,12 @@ LATE_RE = re.compile(
     r"shown (-?[0-9.]+); in the interval: parse " + NUM + r" draw " + NUM + r" replay rest " + NUM +
     r" present " + NUM + r" swap " + NUM + r" buffer wait " + NUM + r" ms; count-path queries "
     r"([0-9]+) wait " + NUM + r" ms; runnable-waiting render (-?[0-9.]+) guest main (-?[0-9.]+) "
-    r"guest all (-?[0-9.]+) ms \(([0-9]+) threads\)")
+    r"guest all (-?[0-9.]+) ms \(([0-9]+) threads\)"
+    r"(?:; queued (-?[0-9.]+) ms, margin " + NUM + r" ms, queued for due ([-+][0-9.]+) refreshes; "
+    r"cause ([a-z]+))?")
+# ROADMAP item 147: why each late picture missed the refresh it was due at, named by the app
+# (app/jni/ontime.h why_late); a LATE line of before carries none.
+CAUSES = ("unqueued", "flip", "queue", "margin", "guest", "backlog", "render")
 
 
 def parse_late(text):
@@ -243,6 +248,9 @@ def parse_late(text):
     d = dict(zip(names, g))
     for k in names[1:]:
         d[k] = float(d[k])
+    d["cause"] = g[23]
+    if d["cause"] is not None and d["cause"] not in CAUSES:
+        return None
     return d
 
 
@@ -382,7 +390,7 @@ def classify_late(lates):
     return classes
 
 
-def late_lines(run, new):
+def late_lines(run, new, trans=None):
     """The drift line and the late pictures' classes (round 153), for before the perf: line."""
     out = []
     dr = drift(run["seconds"])
@@ -415,6 +423,22 @@ def late_lines(run, new):
                   for c in order)))
     out.append("attribute: unknown %d late pictures against %s predicted slips" % (
         classes.count("unknown"), dr[5] if dr is not None else "no"))
+    # ROADMAP item 147: the app's own cause on each LATE line (ontime.h why_late), over the run and
+    # outside the transition seconds (D40's share; a LATE line's second is its "at", seconds from
+    # the window's origin as the WINDOW lines count them).
+    def causes(named):
+        return ", ".join("%s %.1f %% (%d)" % (c, 100.0 * named.count(c) / len(named),
+                                             named.count(c)) for c in CAUSES)
+    named = [d["cause"] for d in lates if d["cause"] is not None]
+    if named:
+        out.append("attribute: late pictures by the app's cause (LATE lines %d): %s" % (
+            len(named), causes(named)))
+        if trans is not None:
+            outside = [d["cause"] for d in lates if d["cause"] is not None and
+                       not (0 <= int(d["at"]) < len(trans) and trans[int(d["at"])])]
+            out.append("attribute: late pictures by the app's cause outside transition seconds "
+                       "(LATE lines %d)%s" % (len(outside), ": " + causes(outside) if outside
+                                              else ""))
     return out
 
 
@@ -597,7 +621,7 @@ def verdict(profile, app_log, guest_log):
                    "%s, seconds with underruns outside transition seconds %d"
                    % (silence, silent, frames, 100.0 * counted / frames, counted,
                       run["underruns"], len(outside)))
-    out.extend(late_lines(run, new))  # round 153
+    out.extend(late_lines(run, new, trans))  # round 153
     if missing:
         out.append("attribute: missing (a log of before round 151): " + "; ".join(missing) +
                    ("; D31's stand-in used" if not new else "; the guest's stages without them"))

@@ -623,6 +623,7 @@ struct DisplayClock {
     LateAcc d;
     int64_t swap;  // when its swap was called (CLOCK_MONOTONIC ns; the GPU's completion's origin)
     int64_t given;  // ROADMAP item 111 (a): the presentation time given to its swap (0: none)
+    int64_t queued;  // when its refresh was chosen (queue_picture; 0: not queued): the LATE cause
   };
   // Round 151 (ontime.h): the frame of the picture about to be swapped and its gap, set by play()
   // before the present.
@@ -698,6 +699,7 @@ struct DisplayClock {
     bool phase_on = false;
     QueuePhase qp;
     int64_t given = 0;
+    int64_t queued_at = 0;  // when queue_picture chose the refresh of the picture about to be swapped
   } screen[2];
 
   void open(const char* egl_ext) {
@@ -722,7 +724,8 @@ struct DisplayClock {
     c.latency = v[2];  // round 153
     int64_t spacing = picture_spacing(unsigned(g_opt.lever));
     if (g_opt.pace == 1 && c.target != 0) spacing = vblank_spacing(spacing, int64_t(frame - c.target_frame));
-    const int64_t t = picture_refresh(c.target, int64_t(now_ns()), v[0], v[2], v[1], spacing,
+    c.queued_at = int64_t(now_ns());
+    const int64_t t = picture_refresh(c.target, c.queued_at, v[0], v[2], v[1], spacing,
                                       queue_margin(g_opt.native));
     if (t == 0 || !platform::present_at(display, s, t - v[1] / 2)) return 0;
     c.target = t, c.given = t - v[1] / 2, c.target_frame = frame;
@@ -802,7 +805,8 @@ struct DisplayClock {
     }
     added[i] = (c.head + c.count) % kRing;  // round 153
     c.ring[added[i]] = Picture{id, target, frame, gap, recv, pub, c.latency, LateAcc(),
-                               int64_t(now_ns()), target != 0 ? c.given : 0};
+                               int64_t(now_ns()), target != 0 ? c.given : 0,
+                               target != 0 ? c.queued_at : 0};
     ++c.count;
   }
   // Round 148: before every swap on screen i, the frame's id, the last two kept (backed_up).
@@ -972,15 +976,25 @@ struct DisplayClock {
     const auto rel = [&](int64_t t) { return double(t - int64_t(p.recv)) / 1e6; };
     const auto ms = [](uint64_t v) { return double(v) / 1e6; };
     const LateAcc& d = p.d;
+    // ROADMAP item 147: when its refresh was chosen, which one, and why it missed the one it was
+    // due at (ontime::why_late).
+    const int64_t margin = queue_margin(g_opt.native);
+    const ontime::Why why = ontime::why_late(int64_t(p.pub), int64_t(p.recv), p.queued, p.target,
+                                             due, p.latency, margin, kRefresh);
+    const double target_r =
+        p.target != 0 ? double(p.target - due) / double(kRefresh) : 0.0;
     LOG("LATE %s frame %u at %.3f s: %lld refreshes late; ms from the app's receive: publish %.3f, "
         "due %.3f, composite-to-present %.3f, shown %.3f; in the interval: parse %.3f draw %.3f "
         "replay rest %.3f present %.3f swap %.3f buffer wait %.3f ms; count-path queries %llu wait "
-        "%.3f ms; runnable-waiting render %.3f guest main %.3f guest all %.3f ms (%d threads)",
+        "%.3f ms; runnable-waiting render %.3f guest main %.3f guest all %.3f ms (%d threads); "
+        "queued %.3f ms, margin %.3f ms, queued for due %+.2f refreshes; cause %s",
         i == 0 ? "top" : "bottom", p.frame, double(shown - int64_t(origin)) / 1e9, (long long)by,
         rel(int64_t(p.pub)), rel(due), double(p.latency) / 1e6, rel(shown), ms(d.parse),
         ms(d.draw), ms(d.rest), ms(d.present), ms(d.swap), ms(d.buffer),
         (unsigned long long)d.queries, ms(d.query_ns), sched_ok ? ms(d.render) : -1.0,
-        sched_ok ? ms(d.main) : -1.0, sched_ok ? ms(d.all) : -1.0, threads);
+        sched_ok ? ms(d.main) : -1.0, sched_ok ? ms(d.all) : -1.0, threads,
+        p.queued != 0 ? rel(p.queued) : 0.0, double(margin) / 1e6, target_r,
+        ontime::why_name(why));
   }
   void log() const {
     if (!usable) {
