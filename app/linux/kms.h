@@ -19,6 +19,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+namespace ledger {
+class Ledger;
+}
+
 namespace kms {
 
 constexpr int kMaxModes = 32, kMaxCrtcs = 8, kMaxConnectors = 16;
@@ -173,6 +177,8 @@ class Screens {
   // --- The display clock --------------------------------------------------------------------
   // Whether the device's event times are CLOCK_MONOTONIC (Ops::timestamp_monotonic): 1 yes,
   // 0 no (CLOCK_REALTIME), a negative errno when it cannot be asked.
+  // The ledger the device's waiting calls are timed into (ledger.h); null: none.
+  void set_ledger(ledger::Ledger* l) { ledger_ = l; }
   int monotonic() const { return ops_.timestamp_monotonic(ops_.ctx); }
   // The number of the next frame presented on panel i.
   uint64_t next_frame(int i) const { return state_[i].next_id; }
@@ -228,7 +234,16 @@ class Screens {
   bool wait_flip(int i);
   bool present_one(int i, int64_t due);
   bool submit_ready();
+  // The device's calls that can wait, each timed as its own part of ledger_ (kms.cpp).
+  void hold_until(int64_t t);
+  int wait_event(int timeout_ms);
+  void* lock_front(void* surface);
+  void release_bo(void* surface, void* bo);
+  int framebuffer(void* bo, uint32_t* fb);
+  int set_crtc(const Panel& p, uint32_t fb);
+  int page_flip(uint32_t crtc_id, uint32_t fb, void* data);
   Ops ops_ = {};
+  ledger::Ledger* ledger_ = nullptr;
   int flip_ = kFlipPaired;
   Panel panel_[2] = {};
   State state_[2];
