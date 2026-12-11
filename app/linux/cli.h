@@ -50,6 +50,9 @@ struct Options {
   // screening on the RG DS Plus; Android keeps 8 frames). Sound then lags the picture by up to
   // about 200 ms.
   int audio_hw = 24, audio_buffer_ms = 80;
+  // The linked pairs earlier runs drew loaded before the guest starts (core::Start::preload; a
+  // screening lever, ROADMAP D39, item 147 slice 7): 1 on, 0 off.
+  int preload = 0;
 };
 
 // Parses argv into `o`: 0 a run, 1 --help, 2 an error (named in `err`).

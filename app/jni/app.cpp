@@ -71,6 +71,7 @@
 #include "fshader.h"
 #include "glcompat.h"
 #include "pairlink.h"
+#include "preload_keys.h"
 #include "private_dir.h"
 #include "shared_save.h"
 #include "end_log.h"
@@ -97,6 +98,7 @@ struct Options {
   int frames, interval, warmup_s, measure_s, wait_ms, depthcheck, profile;
   int profile_off;  // core::Start's: the kProfileOff* parts of the profile left out
   int pace;         // core::Start's: 1 queues a new picture by its distance in guest VBlanks
+  int preload;      // core::Start's: 1 loads preload.keys' linked pairs before the guest starts
   int audio, audio_hw;  // round 104: 1 plays the audio ring; its high-water mark in frames
   int quiet_ms;  // round 105: a guest that publishes no frame for this long is ended (0: never)
   int skip;      // round 115: which replayed frames go unshown (SkipRule, --ei skip)
@@ -2135,12 +2137,41 @@ void link_in_play(const char* stage, uint64_t glsl_hash, uint64_t key, double ms
       (unsigned long long)glsl_hash, (unsigned long long)key, ms);
 }
 
+// The linked pairs this run's draws took (load_in_play, render thread), oldest first, for
+// preload.keys at the run's end (PreloadList); past the array's end the oldest half is dropped.
+uint64_t g_used_pairs[1024];
+uint32_t g_nused_pairs = 0, g_preload_taken = 0;
+
 // Each saved program binary a draw loads (fshader.h set_load_log), one line each with its time:
 // on Panfrost a glProgramBinary took 90-1000 ms on the render thread (round 300), on Mali ~1 ms.
 void load_in_play(const char* stage, uint64_t key, double ms, bool ok) {
   LOG("shader binary load in play: %s file %016llx.bin %s in %.1f ms", stage,
       (unsigned long long)key, ok ? "loaded" : "REFUSED", ms);
+  if (!ok || strncmp(stage, "linked", 6) != 0) return;
+  if (strstr(stage, "preloaded") != nullptr) ++g_preload_taken;
+  constexpr uint32_t kCap = sizeof g_used_pairs / sizeof g_used_pairs[0];
+  if (g_nused_pairs == kCap) {
+    memmove(g_used_pairs, g_used_pairs + kCap / 2, sizeof(uint64_t) * (kCap / 2));
+    g_nused_pairs = kCap / 2;
+  }
+  g_used_pairs[g_nused_pairs++] = key;
 }
+
+// ROADMAP item 147 slice 7: the shader cache's preload.keys (preload_keys.h), read at the run's
+// start and, at its end (play()'s return, the context current), written with the pairs the run's
+// draws took first; the preloaded programs no draw took are deleted then.
+struct PreloadList {
+  char path[1300] = "";  // "" without a shader cache: nothing read, held or written
+  uint64_t old[kPreloadKeys];
+  uint32_t nold = 0;
+  ~PreloadList() {
+    if (path[0] == '\0') return;
+    const uint32_t left = fshader::preload_drop();
+    const bool written = preload_keys_write(path, g_used_pairs, g_nused_pairs, old, nold);
+    LOG("shader preload: %u taken by draws, %u dropped untaken; %u pair loads this run, %s %s",
+        g_preload_taken, left, g_nused_pairs, path, written ? "written" : "NOT written");
+  }
+};
 
 // ROADMAP item 151 (the linked programs, lever bit 5 clear): a linked pair the cache has no binary of is linked on the pair
 // thread (pairlink.h), never by a draw; one line each, and one for the run at its end.
@@ -2222,6 +2253,24 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   }
   if (shader_cache) LOG("shader cache: %s", shaders);
   else LOG("shader cache: off (%s refused: %s)", shaders, why_dir);
+  // ROADMAP item 147 slice 7: on Panfrost each saved linked pair a draw loaded took 75-154 ms on
+  // the render thread, and every silent or late second of p5-scene2 held some (docs/perf.md,
+  // round 301's attribution); with g_opt.preload the pairs earlier runs took are loaded here,
+  // before the guest starts, and a draw takes the held program (fshader.h preload).
+  PreloadList preload_list;
+  g_nused_pairs = 0, g_preload_taken = 0;
+  if (shader_cache) {
+    snprintf(preload_list.path, sizeof preload_list.path, "%s/preload.keys", shaders);
+    preload_list.nold = preload_keys_read(preload_list.path, preload_list.old, kPreloadKeys);
+    if (g_opt.preload != 0) {
+      const uint64_t t0 = now_ns();
+      const uint32_t held = fshader::preload(preload_list.old, preload_list.nold);
+      LOG("shader preload: %u of %u listed pairs loaded before play in %.0f ms", held,
+          preload_list.nold, double(now_ns() - t0) / 1e6);
+    } else {
+      LOG("shader preload: off (%u pairs listed)", preload_list.nold);
+    }
+  }
   // Item 131: the savestates live in <states>/<name>/ (docs/savestate.md, "In the app"); a
   // directory that is refused leaves every save and load refused by name, the run goes on.
   // Item 140: with the shared saves, <states> is Okarina-RGDS/states beside them.
@@ -3394,6 +3443,7 @@ uint64_t start(const Start& a) {
   g_opt.profile = a.profile;
   g_opt.profile_off = a.profile_off;
   g_opt.pace = a.pace;
+  g_opt.preload = a.preload;
   g_opt.audio = a.audio, g_opt.audio_hw = a.audio_hw;
   g_opt.quiet_ms = a.quiet_ms;
   g_opt.skip = a.skip;

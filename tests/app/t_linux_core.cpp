@@ -41,6 +41,7 @@
 #include "kms.h"
 #include "ledger.h"
 #include "platform_linux.h"
+#include "preload_keys.h"
 
 void app_log(const char* fmt, ...) {
   char line[4096];
@@ -193,6 +194,29 @@ int main(int argc, char** argv) {
   // out, also where the GL has them.
   a.profile_off = cli::Options().profile_off;
   a.pace = 1;  // okarina-linux's (cli.cpp start; t_linux_cli checks it)
+  // Item 147 slice 7 (the base run): --preload 1 with a list of three keys (one given twice and a
+  // broken line after them, which ends the list); the run's draws take the second key preloaded
+  // and load a fourth: the list after the run is the fourth, the second, then the first and third.
+  static const uint64_t kKeys[4] = {0x1111111111111111u, 0x22222222222222a2u, 0x3333333333333333u,
+                                    0x44444444444444f4u};
+  static const char* const kStages[2] = {"linked, preloaded", "linked"};
+  static const uint64_t kDrawn[2] = {kKeys[1], kKeys[3]};
+  char keys_path[1300];
+  snprintf(keys_path, sizeof keys_path, "%s/shader-cache/preload.keys", files);
+  if (!timed) {
+    char cache[1300];
+    snprintf(cache, sizeof cache, "%s/shader-cache", files);
+    mkdir(cache, 0700);
+    FILE* f = fopen(keys_path, "w");
+    check(f != nullptr, "preload.keys written");
+    if (f != nullptr) {
+      fprintf(f, "1111111111111111\n22222222222222a2\n1111111111111111\n3333333333333333\nzz\n"
+                 "5555555555555555\n");
+      fclose(f);
+    }
+    a.preload = 1;
+    fake::preload_draws(kStages, kDrawn, 2);
+  }
   fake::timer(1);
   const uint64_t id = core::start(a);
   check(id != 0, "the run started");
@@ -276,6 +300,29 @@ int main(int argc, char** argv) {
             fake::log_lines("GPU timer: TIME_ELAPSED queries") == 0 &&
             fake::log_lines("MEASURE gpu (timer queries)") == 0,
         "the GPU timer queries left out of okarina-linux's measured run, the GL having them");
+  if (!timed) {
+    uint64_t got[8];
+    const uint32_t n = fake::preloaded(got, 8);
+    check(n == 3 && got[0] == kKeys[0] && got[1] == kKeys[1] && got[2] == kKeys[2],
+          "--preload 1: the list's keys preloaded before play, each once, none past a broken line");
+    check(fake::log_lines("shader preload: 3 of 3 listed pairs loaded before play in ") == 1,
+          "the preload logged with its count");
+    check(fake::log_lines("shader preload: 1 taken by draws, 2 dropped untaken; 2 pair loads this run") == 1,
+          "the run's end logs the preloaded programs taken and dropped");
+    uint64_t list[8];
+    const uint32_t m = preload_keys_read(keys_path, list, 8);
+    check(m == 4 && list[0] == kKeys[3] && list[1] == kKeys[1] && list[2] == kKeys[0] &&
+              list[3] == kKeys[2],
+          "preload.keys after the run: its draws' pairs newest first, then the earlier keys");
+    // The list's cap: 300 keys used, the newest 256 kept, newest first.
+    uint64_t used[300];
+    for (uint32_t i = 0; i < 300; ++i) used[i] = 1000u + i;
+    check(preload_keys_write(keys_path, used, 300, list, m), "a long list written");
+    uint64_t big[400];
+    const uint32_t nb = preload_keys_read(keys_path, big, 400);
+    check(nb == kPreloadKeys && big[0] == 1299u && big[kPreloadKeys - 1] == 1299u - (kPreloadKeys - 1),
+          "preload.keys holds the 256 most recently used keys");
+  }
   if (g_fail != 0) {
     printf("FAIL linux_core: %d checks\n", g_fail);
     return 1;

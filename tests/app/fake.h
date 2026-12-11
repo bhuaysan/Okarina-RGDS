@@ -219,6 +219,11 @@ int sensor_queues_live();      // event queues made and not destroyed
 int sensor_misuse();
 // Falsify round 211: the next ASensorEventQueue_getEvents call takes `ms` first (a slow HAL).
 void sensor_stall(int ms);
+// Item 147 slice 7: the keys the app gave fshader::preload (its last call; held until the run's
+// end), their count, or 0xFFFFFFFF when it never called it; and the pair loads draws make (told
+// to the app's load log at the run's end, before it writes its list; the arrays must outlive it).
+uint32_t preloaded(uint64_t* keys, uint32_t cap);
+void preload_draws(const char* const* stages, const uint64_t* keys, uint32_t n);
 // Item 141: a link in play as fshader::Cache::get reports one, through the log the app set
 // (fshader::set_link_log); false while none is set.
 bool link_log(const char* stage, uint64_t glsl_hash, uint64_t key, double ms);

@@ -106,6 +106,9 @@ struct Start {
   // between them (1 to 3), 0: at the cadence's fixed spacing (2). Android gives 0 (its guest is
   // paced by the audio stream, D24), okarina-linux 1 (no sink yet: cli.cpp).
   int pace;
+  // 1: the linked pairs of the shader cache's preload.keys are loaded before the guest starts
+  // (preload_keys.h, fshader.h preload), 0: each when a draw first needs it. Android gives 0.
+  int preload;
 };
 
 // The parts of a measured run's profile (Start::profile, 1 or 2) that Start::profile_off leaves

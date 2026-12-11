@@ -885,8 +885,37 @@ namespace fshader {
 void set_binary_dir(const char*) {}
 std::atomic<void (*)(const char*, uint64_t, uint64_t, double)> g_link_log{nullptr};
 void set_link_log(void (*log)(const char*, uint64_t, uint64_t, double)) { g_link_log.store(log); }
-// The log of binary loads in play the app hands fshader; the fake replay loads none.
-void set_load_log(LoadLog) {}
+// The log of binary loads in play the app hands fshader; the fake replay loads none itself.
+std::atomic<LoadLog> g_load_log{nullptr};
+void set_load_log(LoadLog log) { g_load_log.store(log); }
+// Item 147 slice 7: the keys the app preloads are kept (fake::preloaded) and all count as held;
+// at the drop, on the render thread before the app writes its list, the draws' loads set with
+// fake::preload_draws are told to the app's load log (the fake replay draws no pair itself), and
+// the held keys no told "preloaded" load took are the ones dropped.
+uint64_t g_preload_keys[16];
+uint32_t g_npreload = 0, g_preload_calls = 0, g_nheld = 0;
+const char* const* g_draw_stages = nullptr;
+const uint64_t* g_draw_keys = nullptr;
+uint32_t g_ndraws = 0;
+uint32_t preload(const uint64_t* keys, uint32_t n) {
+  ++g_preload_calls;
+  g_npreload = n < 16 ? n : 16;
+  memcpy(g_preload_keys, keys, sizeof(uint64_t) * g_npreload);
+  g_nheld = g_npreload;
+  return g_npreload;
+}
+uint32_t preload_drop() {
+  uint32_t taken = 0;
+  if (const LoadLog log = g_load_log.load())
+    for (uint32_t i = 0; i < g_ndraws; ++i) {
+      log(g_draw_stages[i], g_draw_keys[i], 1.0, true);
+      if (strstr(g_draw_stages[i], "preloaded") != nullptr) ++taken;
+    }
+  g_ndraws = 0;
+  const uint32_t left = g_nheld - (taken < g_nheld ? taken : g_nheld);
+  g_nheld = 0;
+  return left;
+}
 // Item 151: the pair queue the app hands fshader unless lever bit 5 (pairlink.h).
 std::atomic<PairQueue> g_pair_queue{nullptr};
 void set_pair_queue(PairQueue queue) { g_pair_queue.store(queue); }
@@ -911,6 +940,15 @@ namespace fake {
 void pair_thread(int* starts, int* stops, bool* queue_set) {
   *starts = pairlink::g_starts.load(), *stops = pairlink::g_stops.load();
   *queue_set = fshader::g_pair_queue.load() != nullptr;
+}
+uint32_t preloaded(uint64_t* keys, uint32_t cap) {
+  if (fshader::g_preload_calls == 0) return 0xFFFFFFFFu;
+  const uint32_t n = fshader::g_npreload < cap ? fshader::g_npreload : cap;
+  memcpy(keys, fshader::g_preload_keys, sizeof(uint64_t) * n);
+  return n;
+}
+void preload_draws(const char* const* stages, const uint64_t* keys, uint32_t n) {
+  fshader::g_draw_stages = stages, fshader::g_draw_keys = keys, fshader::g_ndraws = n;
 }
 bool link_log(const char* stage, uint64_t glsl_hash, uint64_t key, double ms) {
   const auto log = fshader::g_link_log.load();
