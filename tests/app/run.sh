@@ -214,6 +214,8 @@ set +e
 timeout -s KILL 60 "$BUILD/app/t_linux_kms" >"$FIX/t_linux_kms.txt" 2>&1; tlk=$?
 timeout -s KILL 60 "$BUILD/app/t_linux_cli" >"$FIX/t_linux_cli.txt" 2>&1; tlc=$?
 timeout -s KILL 60 "$BUILD/app/t_linux_text" >"$FIX/t_linux_text.txt" 2>&1; tlt=$?
+mkdir -p "$FIX/linux-prelink"
+timeout -s KILL 60 "$BUILD/app/t_linux_prelink" "$FIX/linux-prelink" >"$FIX/t_linux_prelink.txt" 2>&1; tlpl=$?
 timeout -s KILL 60 "$BUILD/app/t_linux_evdev" >"$FIX/t_linux_evdev.txt" 2>&1; tle=$?
 timeout -s KILL 60 "$BUILD/app/t_linux_evdev_edges" >"$FIX/t_linux_evdev_edges.txt" 2>&1; tlee=$?
 timeout -s KILL 60 "$BUILD/app/t_linux_clock" >"$FIX/t_linux_clock.txt" 2>&1; tlx=$?
@@ -287,6 +289,11 @@ if [ "$tlt" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_text.txt")" = "PASS linux_te
   echo "ok:   okarina-linux's text on a panel: its own 5x7 font (95 printable glyphs, each its own, '?' for any other byte), a player's text normalised (UTF-8 as one '?'), wrapped at spaces with long words cut, drawn at its scale and margin, an overflow ending in ... (t_linux_text)"
 else
   echo "FAIL: t_linux_text (exit $tlt):"; sed 's/^/      /' "$FIX/t_linux_text.txt" | tail -n 12; fail=1
+fi
+if [ "$tlpl" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_prelink.txt")" = "PASS linux_prelink" ]; then
+  echo "ok:   okarina-linux's first-start links without a device: the RomFS spec (an absolute file as given, a name in the files directory, too long refused), the stamp's build identity (FNV-1a 64 of its own file: another build relinks, the same skips, none or empty 0), the panels' progress and the reason of a list not whole (t_linux_prelink)"
+else
+  echo "FAIL: t_linux_prelink (exit $tlpl):"; sed 's/^/      /' "$FIX/t_linux_prelink.txt" | tail -n 12; fail=1
 fi
 
 # --- ROADMAP item 138 (docs/builder.md): the settings file's precedence and refusals (Settings.java,

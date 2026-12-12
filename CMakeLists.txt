@@ -292,6 +292,13 @@ target_include_directories(app_t_linux_text PRIVATE app/linux)
 target_compile_options(app_t_linux_text PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 set_target_properties(app_t_linux_text PROPERTIES OUTPUT_NAME t_linux_text
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+# okarina-linux's first-start links, the parts without a device (tests/app/t_linux_prelink.cpp,
+# item 168): the RomFS spec, the build's identity, the panels' texts.
+add_executable(app_t_linux_prelink tests/app/t_linux_prelink.cpp app/linux/prelink.cpp)
+target_include_directories(app_t_linux_prelink PRIVATE app/linux app/jni)
+target_compile_options(app_t_linux_prelink PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(app_t_linux_prelink PROPERTIES OUTPUT_NAME t_linux_prelink
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 add_executable(app_t_linux_cli tests/app/t_linux_cli.cpp app/linux/cli.cpp app/linux/message.cpp)
 target_include_directories(app_t_linux_cli PRIVATE app/linux app/jni)
 target_compile_options(app_t_linux_cli PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
