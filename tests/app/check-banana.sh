@@ -88,5 +88,51 @@ names=$(cd "$T/pkg/okarina" 2>/dev/null && LC_ALL=C ls | tr '\n' ' ')
 [ "$names" = "README.txt install.sh libguest.so okarina-import okarina-linux pick.sh run.sh " ] && [ -z "$(find "$T/pkg" -mindepth 2 -type d)" ] \
   && ok "package holds exactly the two programs, the guest, the three scripts and README.txt (no .cci, code.elf or RomFS beside them)" || no "package: '$names' $(cat "$T/pe")"
 if sh tools/linux/package.sh --bin "$P" --guest "$P/code.elf" "$T/pkg2" >/dev/null 2>&1; then no "package took code.elf as the guest"; else ok "package refuses a guest that is not a 32-bit ARM ELF"; fi
+# Falsify round 315: the cache's other keys, pick's extension filter, install's section bounds,
+# and no hash read from the dump in a refusal.
+"$IMP" prepare "$ROM" "$T/root" >"$T/f1" 2>"$T/fe1"; dir=$(sed -n 's/^dir=//p' "$T/f1")
+rm -f "$dir/code.elf"
+"$IMP" prepare "$ROM" "$T/root" >/dev/null 2>"$T/fe2"
+grep -q "^import: imported" "$T/fe2" && [ -f "$dir/code.elf" ] && ok "a stamp without code.elf is imported again" || no "stamp without code.elf: $(cat "$T/fe2")"
+cp "$ROM" "$T/zip.cci"; cp "$ROM" "$T/game.zip"
+sh "$B/pick.sh" "$T/zip.cci" >"$T/fz1"; sh "$B/pick.sh" "$T/game.zip" >"$T/fz2"
+[ -s "$T/fz1" ] && [ ! -s "$T/fz2" ] && ok "pick prints nothing for an accepted dump named .zip" || no "pick on game.zip printed '$(cat "$T/fz2")'"
+cp "$ROM" "$T/grow.cci"
+"$IMP" prepare "$T/grow.cci" "$T/root" >/dev/null 2>&1
+touch -r "$T/grow.cci" "$T/ref"; printf x >>"$T/grow.cci"; touch -r "$T/ref" "$T/grow.cci"
+"$IMP" prepare "$T/grow.cci" "$T/root" >/dev/null 2>"$T/fe3"
+! grep -q "^import: reused" "$T/fe3" && ok "a dump of another size with the same mtime is not reused" || no "size change reused: $(cat "$T/fe3")"
+printf '[gba]\npick = /x %%ROM%%\next = gba\n[3dsx]\next = a\npick = /y\n[3ds]\next = sh\n' >"$C/f.conf"
+sh "$B/install.sh" "$C/f.conf" "$C/none" >/dev/null
+printf '[gba]\npick = /x %%ROM%%\next = gba\n[3dsx]\next = a\npick = /y\n[3ds]\npick = %s/pick.sh %%ROM%%\next = sh cci 3ds\n' "$B" >"$T/fwant"
+cmp -s "$C/f.conf" "$T/fwant" && ok "install leaves pick and ext of [gba] and [3dsx] alone" || no "install other sections: $(diff "$T/fwant" "$C/f.conf" | head -5)"
+cp "$ROM" "$T/exefs.cci"
+python3 -c '
+import struct, sys
+d = bytearray(open(sys.argv[1], "rb").read())
+n = struct.unpack_from("<I", d, 0x120)[0] * 0x200
+e = n + struct.unpack_from("<I", d, n + 0x1A0)[0] * 0x200
+d[e + 0xB0] ^= 0x5a
+open(sys.argv[1], "wb").write(d)' "$T/exefs.cci"
+"$IMP" prepare "$T/exefs.cci" "$T/root" >/dev/null 2>"$T/fe4"; rc=$?
+[ "$rc" = 1 ] && grep -q "^okarina: .*the dump is damaged" "$T/fe4" && ! grep -Eq "[0-9a-f]{64}|expected" "$T/fe4" \
+  && ok "a damaged ExeFS is refused without the hashes read from the dump" || no "damaged ExeFS: rc $rc $(cat "$T/fe4")"
+# run.sh with a stand-in okarina-linux that records its arguments: the dump's own RomFS range and
+# the build's folder reach it intact, its exit code is run.sh's, and a refused dump starts nothing.
+cat >"$B/okarina-linux" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$@" >"$(dirname "$0")/args"
+exit 7
+EOF
+chmod +x "$B/okarina-linux"
+mkdir -p "$T/ro ms"; cp "$ROM" "$T/ro ms/-a \$b O'k.cci"
+eval "$(sh "$B/pick.sh" "$T/ro ms/-a \$b O'k.cci")"; rc=$?
+"$IMP" prepare "$T/ro ms/-a \$b O'k.cci" "$B" >"$T/fr" 2>/dev/null
+printf -- '--files\n%s\n--libs\n%s\n--image\ncode.elf\n--romfs\n%s\n--save\nsave\n' "$(sed -n 's/^dir=//p' "$T/fr")" "$B" "$(sed -n 's/^romfs=//p' "$T/fr")" >"$T/fargs"
+[ "$rc" = 7 ] && cmp -s "$B/args" "$T/fargs" && [ -f "$(sed -n 's/^dir=//p' "$T/fr")/code.elf" ] && ls "$B"/logs/okarina-*.log >/dev/null 2>&1 \
+  && ok "run.sh starts okarina-linux on the dump's import (a path with a space, \$, ' and a leading -) and returns its exit" || no "run.sh: rc $rc $(diff "$T/fargs" "$B/args" | head -4)"
+rm -f "$B/args"
+sh "$B/run.sh" "$T/exefs.cci"; rc=$?
+[ "$rc" = 1 ] && [ ! -e "$B/args" ] && ok "run.sh on a refused dump exits 1 and starts nothing" || no "run.sh refused dump: rc $rc, args $(cat "$B/args" 2>/dev/null | tr '\n' ' ')"
 verdict=1
 exit $fail
