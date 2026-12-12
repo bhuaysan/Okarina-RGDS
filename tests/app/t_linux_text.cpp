@@ -38,8 +38,11 @@ int main() {
   check(text::glyph(0x80) == text::glyph('?') && text::glyph(0x07) == text::glyph('?') &&
             text::glyph(0xff) == text::glyph('?'),
         "a byte outside printable ASCII draws as '?'");
-  const uint8_t a_rows[7] = {0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11};
-  check(memcmp(text::glyph('A'), a_rows, 7) == 0, "A's rows");
+  const uint8_t a_rows[9] = {0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11, 0, 0};
+  check(memcmp(text::glyph('A'), a_rows, 9) == 0, "A's rows");
+  check(text::glyph('g')[8] != 0 && text::glyph('y')[7] != 0 && text::glyph('a')[7] == 0 &&
+            text::glyph('9')[7] == 0,
+        "g and y descend below the line, a and 9 do not");
 
   // normalise.
   char n[64];
@@ -67,18 +70,18 @@ int main() {
   many[200] = '\0';
   check(text::wrap(many, 10, l) == text::kMaxLines, "at most kMaxLines lines");
 
-  // draw: 'A' at scale 2, margin 3 on a 40 x 30 canvas.
-  static uint32_t px[40 * 30];
+  // draw: 'A' at scale 2, margin 3 on a 40 x 40 canvas.
+  static uint32_t px[40 * 40];
   for (uint32_t& p : px) p = 0x12345678;
-  text::Canvas c{px, 40, 30, 40};
+  text::Canvas c{px, 40, 40, 40};
   k = text::draw(c, "A", 2, 3, kFg, kBg);
   // A's row 0 is .###.: columns 1-3 lit, each 2 x 2 pixels from (3, 3).
   check(k == 1 && px[3 * 40 + 3] == kBg && px[3 * 40 + 5] == kFg && px[4 * 40 + 6] == kFg &&
-            px[3 * 40 + 11] == kBg && px[3 * 40 + 9] == kFg && px[0] == kBg && px[29 * 40 + 39] == kBg,
+            px[3 * 40 + 11] == kBg && px[3 * 40 + 9] == kFg && px[0] == kBg && px[39 * 40 + 39] == kBg,
         "a glyph's pixels at its scale and margin, the rest cleared");
   // Row 3 (y 3 + 6) is ##### : x 3..12 lit.
   check(px[9 * 40 + 3] == kFg && px[9 * 40 + 12] == kFg && px[9 * 40 + 13] == kBg, "A's bar");
-  // An overflow: a 40 x 30 canvas at scale 1, margin 1 has 6 columns and 3 rows.
+  // An overflow: a 40 x 40 canvas at scale 1, margin 1 has 6 columns and 3 rows.
   k = text::draw(c, "aaa bbb ccc ddd", 1, 1, kFg, kBg);
   check(k == 3, "lines past the bottom are left out");
   // The third line ends in "..." : its last cell (column 5) holds '.', whose pixel is row 6, col 2.

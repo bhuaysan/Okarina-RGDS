@@ -1,8 +1,8 @@
 // Plain text on a panel (ROADMAP item 167, D65): okarina-linux tells the BananaOS player what it
 // cannot do (a refused dump, an install's result, a question) on the panels, since BananaOS's
-// menu shows no message from a game it starts. The glyphs are our own 5x7 bitmap font, defined
-// here: no font file and no font library. Pure: it draws into memory; message.cpp puts that on
-// the panels.
+// menu shows no message from a game it starts. The glyphs are our own 5x7 bitmap font with
+// descenders, defined here: no font file and no font library. Pure: it draws into memory;
+// message_show.cpp puts that on the panels.
 #ifndef APP_LINUX_TEXT_H
 #define APP_LINUX_TEXT_H
 
@@ -11,9 +11,9 @@
 
 namespace text {
 
-// A glyph is kGlyphW x kGlyphH pixels in a cell of kCellW x kCellH (a column and three rows of
-// space), each drawn as a scale x scale square.
-constexpr int kGlyphW = 5, kGlyphH = 7, kCellW = 6, kCellH = 10;
+// A glyph is kGlyphW x kGlyphH pixels - a 5x7 letter and two rows for descenders - in a cell of
+// kCellW x kCellH (a column and three rows of space), each drawn as a scale x scale square.
+constexpr int kGlyphW = 5, kGlyphH = 9, kCellW = 6, kCellH = 12;
 constexpr int kMaxCols = 160, kMaxLines = 64;
 
 // The kGlyphH rows of the glyph of byte c, bit 4 the leftmost column: printable ASCII
