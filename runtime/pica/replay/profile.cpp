@@ -3,9 +3,12 @@
 #include "profile.h"
 
 #include <GLES3/gl32.h>
+#include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 namespace profile {
 namespace {
@@ -18,6 +21,109 @@ uint64_t ns[kStages];
 uint64_t count[kStages];
 uint64_t query_ns = 0, query_count = 0;
 DrawChanges changes;
+
+uint64_t tex_slow_ns = 0;
+bool tex_mem_each = false;
+TexMiss tex_slow[kTexSlowMax];
+uint32_t tex_slow_n = 0, tex_slow_lost = 0;
+
+namespace {
+MemStat g_mark;  // tex_mem_mark()'s
+
+// The whole of `path` (a /proc file: read until 0) into buf, NUL-ended; its length, -1 failed.
+long read_all(const char* path, char* buf, size_t size) {
+  const int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return -1;
+  size_t used = 0;
+  for (;;) {
+    const ssize_t n = read(fd, buf + used, size - 1 - used);
+    if (n < 0) {
+      close(fd);
+      return -1;
+    }
+    if (n == 0 || used + size_t(n) >= size - 1) {
+      used += size_t(n);
+      break;
+    }
+    used += size_t(n);
+  }
+  close(fd);
+  buf[used] = 0;
+  return long(used);
+}
+
+// The number after "<key>" at the start of a line of `text`, 0 when there is none.
+uint64_t field(const char* text, const char* key) {
+  const size_t k = strlen(key);
+  for (const char* p = text; p != nullptr && *p != 0;) {
+    if (strncmp(p, key, k) == 0) return strtoull(p + k, nullptr, 10);
+    p = strchr(p, '\n');
+    if (p != nullptr) ++p;
+  }
+  return 0;
+}
+}  // namespace
+
+void memstat_read(MemStat* m) {
+  memset(m, 0, sizeof *m);
+  // /proc/vmstat: about 190 lines on Linux 7.2 (the RG DS Plus), under 8 KB.
+  char buf[16384];
+  if (read_all("/proc/pressure/memory", buf, sizeof buf) <= 0) return;
+  const char* full = strstr(buf, "full ");
+  const char* some_total = strstr(buf, "total=");
+  const char* full_total = full != nullptr ? strstr(full, "total=") : nullptr;
+  if (some_total == nullptr || full_total == nullptr) return;
+  m->some_us = strtoull(some_total + 6, nullptr, 10);
+  m->full_us = strtoull(full_total + 6, nullptr, 10);
+  if (read_all("/proc/vmstat", buf, sizeof buf) <= 0) return;
+  m->scan_direct = field(buf, "pgscan_direct ");
+  m->steal_direct = field(buf, "pgsteal_direct ");
+  m->scan_kswapd = field(buf, "pgscan_kswapd ");
+  static const char* const kZones[] = {"allocstall_dma ", "allocstall_dma32 ",
+                                       "allocstall_normal ", "allocstall_movable ",
+                                       "allocstall_device "};
+  for (const char* zone : kZones) m->allocstall += field(buf, zone);
+  m->compact_stall = field(buf, "compact_stall ");
+  m->majfault = field(buf, "pgmajfault ");
+  m->fault = field(buf, "pgfault ");
+  m->free_pages = field(buf, "nr_free_pages ");
+  m->ok = true;
+}
+
+void tex_mem_mark() {
+  if (tex_slow_ns != 0 && !tex_mem_each) memstat_read(&g_mark);
+}
+
+// The mark as the next slow miss's `before` (textures.cpp).
+const MemStat& tex_mem_marked() { return g_mark; }
+
+void format_tex_miss(char* buf, unsigned long size, const TexMiss& m) {
+  int at = snprintf(buf, size,
+                    "TEXMISS addr 0x%08x format %u %ux%u levels %u bytes %u: ms total %.3f decode "
+                    "%.3f gl %.3f (storage %.3f); thread faults minor %ld major %ld, switches "
+                    "voluntary %ld involuntary %ld, ms user %.3f system %.3f; ",
+                    m.addr, m.format, m.width, m.height, m.levels, m.bytes,
+                    double(m.total_ns) / 1e6, double(m.decode_ns) / 1e6, double(m.gl_ns) / 1e6,
+                    double(m.storage_ns) / 1e6, m.minflt, m.majflt, m.nvcsw, m.nivcsw, m.user_ms,
+                    m.sys_ms);
+  if (at < 0 || size_t(at) >= size) return;
+  const MemStat &a = m.before, &b = m.after;
+  if (!a.ok || !b.ok) {
+    snprintf(buf + at, size - size_t(at), "memory not read");
+    return;
+  }
+  const auto d = [](uint64_t x, uint64_t y) { return (unsigned long long)(y - x); };
+  snprintf(buf + at, size - size_t(at),
+           "memory %s: psi some %llu full %llu us, pgscan direct %llu kswapd %llu, pgsteal direct "
+           "%llu, allocstall %llu, compact_stall %llu, pgfault %llu, pgmajfault %llu, free pages "
+           "%llu->%llu",
+           m.mem_each ? "since the miss" : "since the mark", d(a.some_us, b.some_us),
+           d(a.full_us, b.full_us), d(a.scan_direct, b.scan_direct),
+           d(a.scan_kswapd, b.scan_kswapd), d(a.steal_direct, b.steal_direct),
+           d(a.allocstall, b.allocstall), d(a.compact_stall, b.compact_stall), d(a.fault, b.fault),
+           d(a.majfault, b.majfault), (unsigned long long)a.free_pages,
+           (unsigned long long)b.free_pages);
+}
 
 uint64_t now_ns() {
   struct timespec t;

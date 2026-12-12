@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 
 #include "profile.h"
 #include "texture.h"
@@ -19,8 +20,13 @@ GLint wrap(uint8_t w) {
 }
 
 // Decodes level after level into a new GL texture; false (nothing kept) when texture_decode()
-// refuses one, with *bad set, or when GL fails.
-bool upload(const pica::TexUnit& t, const uint8_t* src, GLuint* texture, bool* bad) {
+// refuses one, with *bad set, or when GL fails. With `gl_ns` (profile::tex_slow_ns), adds the GL
+// calls' time to *gl_ns (the texture's creation, glGenTextures to glTexStorage2D and its
+// parameters, also to *storage_ns) and the decode's (with the rows' reversal) to *decode_ns.
+bool upload(const pica::TexUnit& t, const uint8_t* src, GLuint* texture, bool* bad,
+            uint64_t* decode_ns = nullptr, uint64_t* gl_ns = nullptr,
+            uint64_t* storage_ns = nullptr) {
+  const auto now = [&]() { return gl_ns != nullptr ? profile::now_ns() : 0; };
   *bad = false;
   uint8_t* rgba = static_cast<uint8_t*>(malloc(size_t(t.width) * t.height * 4));
   uint8_t* row = static_cast<uint8_t*>(malloc(size_t(t.width) * 4));
@@ -29,11 +35,14 @@ bool upload(const pica::TexUnit& t, const uint8_t* src, GLuint* texture, bool* b
     free(row);
     return false;
   }
+  uint64_t t0 = now();
   glGenTextures(1, texture);
   glBindTexture(GL_TEXTURE_2D, *texture);
   glTexStorage2D(GL_TEXTURE_2D, GLsizei(t.levels), GL_RGBA8, GLsizei(t.width), GLsizei(t.height));
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, GLint(t.levels - 1));
   glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+  uint64_t t1 = now();
+  if (gl_ns != nullptr) *gl_ns += t1 - t0, *storage_ns += t1 - t0;
   size_t at = 0;
   bool ok = true;
   for (uint32_t l = 0; ok && l < t.levels; ++l) {
@@ -53,15 +62,25 @@ bool upload(const pica::TexUnit& t, const uint8_t* src, GLuint* texture, bool* b
       memcpy(rgba + y * stride, rgba + (h - 1 - y) * stride, stride);
       memcpy(rgba + (h - 1 - y) * stride, row, stride);
     }
+    t0 = now();
+    if (decode_ns != nullptr) *decode_ns += t0 - t1;
     glTexSubImage2D(GL_TEXTURE_2D, GLint(l), 0, 0, GLsizei(w), GLsizei(h), GL_RGBA,
                     GL_UNSIGNED_BYTE, rgba);
+    t1 = now();
+    if (gl_ns != nullptr) *gl_ns += t1 - t0;
     at += bytes;
   }
   free(rgba);
   free(row);
+  t0 = now();
   if (ok) ok = glGetError() == GL_NO_ERROR;
   if (!ok) glDeleteTextures(1, texture);
+  if (gl_ns != nullptr) *gl_ns += now() - t0;
   return ok;
+}
+
+double ms(const timeval& a, const timeval& b) {
+  return double(b.tv_sec - a.tv_sec) * 1e3 + double(b.tv_usec - a.tv_usec) / 1e3;
 }
 
 }  // namespace
@@ -85,9 +104,37 @@ uint32_t Cache::bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src, cal
     profile::Scope scope(profile::kTexUpload);  // round 111: a miss's decode and upload
     // Round 118: upload() binds the new texture on the active unit; that is unit n, which gets it
     // below anyway. On unit 0 it replaced the texture a draw had just bound there for unit 0.
+    // Spike S44 (profile.h, TexMiss): a slow miss's parts, its thread's rusage and the memory
+    // counters around it; nothing while tex_slow_ns is 0.
+    const bool watch = profile::tex_slow_ns != 0;
+    profile::TexMiss m;
+    rusage r0;
+    uint64_t start = 0;
+    if (watch) {
+      memset(&m, 0, sizeof m);
+      if (profile::tex_mem_each) profile::memstat_read(&m.before);
+      getrusage(RUSAGE_THREAD, &r0);
+      start = profile::now_ns();
+    }
     glActiveTexture(GL_TEXTURE0 + n);
-    const bool uploaded = upload(t, src, &texture, &bad);
+    const bool uploaded =
+        watch ? upload(t, src, &texture, &bad, &m.decode_ns, &m.gl_ns, &m.storage_ns)
+              : upload(t, src, &texture, &bad);
     glActiveTexture(GL_TEXTURE0);
+    if (watch && (m.total_ns = profile::now_ns() - start) >= profile::tex_slow_ns) {
+      rusage r;
+      getrusage(RUSAGE_THREAD, &r);
+      m.addr = t.addr, m.format = t.format, m.width = t.width, m.height = t.height;
+      m.levels = t.levels, m.bytes = t.bytes;
+      m.minflt = r.ru_minflt - r0.ru_minflt, m.majflt = r.ru_majflt - r0.ru_majflt;
+      m.nvcsw = r.ru_nvcsw - r0.ru_nvcsw, m.nivcsw = r.ru_nivcsw - r0.ru_nivcsw;
+      m.user_ms = ms(r0.ru_utime, r.ru_utime), m.sys_ms = ms(r0.ru_stime, r.ru_stime);
+      m.mem_each = profile::tex_mem_each;
+      if (!m.mem_each) m.before = profile::tex_mem_marked();
+      profile::memstat_read(&m.after);
+      if (profile::tex_slow_n < profile::kTexSlowMax) profile::tex_slow[profile::tex_slow_n++] = m;
+      else ++profile::tex_slow_lost;
+    }
     if (!uploaded) return bad ? pica::texunit_reg(n, 4) : 0x111;
     ++decodes_;
     if (n_ == cap_) {
