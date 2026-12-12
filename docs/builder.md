@@ -174,7 +174,7 @@ builder stays; both ways are one app and one template.
 
 ## Slice 4 built (item 144, the settings on the device)
 
-- **Where** (owner 2026-12-05): a second launcher entry, "Okarina RGDS Settings" ("Okarina RGDS
+- **Where** (owner 2026-12-05): a second launcher entry (dropped 2026-12-12, see "The launcher icon"), "Okarina RGDS Settings" ("Okarina RGDS
   Einstellungen" in German, `@string/settings_label`), with its own task (`taskAffinity`), and a
   Settings button beside Play at the import's end. Changes take effect at the game's next start;
   the screen says so.
@@ -320,7 +320,11 @@ for an install). Differs from or adds to the design above:
 - The template is format 2: the activity is MAIN/LAUNCHER, the application's icon is
   `res/mipmap-mdpi-v4/ic_launcher.png` (STORED, `aapt2 compile --no-crunch`), a placeholder of our
   own (`builder/oot3d_builder/icon.py`), and `assets/template.json` names it (`"icon"`). The
-  developer build `dev.okarina.app` stays without a launcher entry.
+  developer build `dev.okarina.app` stays without a launcher entry. The launcher holds exactly two
+  entries (D58): the builder and the game's Main. The game's SettingsScreen is no launcher entry
+  (owner 2026-12-12); the builder's "Game settings" button opens it by class name in the game's
+  process, where it writes `files/settings-override.properties` (the builder's "Build settings"
+  are the defaults of the next build).
 - The builder replaces that entry with the ROM's own Home Menu icon: ExeFS `icon` (SMDH), the
   large 48x48 RGB565 icon as a PNG (owner 2026-12-05: the APK is built from this ROM, so its icon
   may be used; nothing of it is in the repository). A ROM without one keeps the placeholder.

@@ -64,6 +64,15 @@ check(h is not None and 0 <= fr < st < wk and "apply()" not in body[st:wk],
 faces = [f.name for f, t in text.items() if f.name != "Engine.java" and re.search(r"\bwork\(|\brun\(\w+, \w+, (?:true|false)\)", code(t))]
 check(not faces, "(c) no face starts the work past Engine.start" + (": " + ", ".join(faces) if faces else ""))
 
+# (d) The game-settings button: shown only when Flow says so, and it starts the game's own
+# SettingsScreen by explicit component, the package from Engine.game (GameTarget's pin).
+screen = code(next((t for f, t in text.items() if f.name == "BuilderScreen.java"), ""))
+check(len(re.findall(r'if \(FLOW\.gameSettings\(\)\) button\("game_settings"', screen)) == 2,
+      "(d) the game-settings button is gated by FLOW.gameSettings() on READY and DONE")
+check(re.search(r"new ComponentName\(Engine\.game\(this\),\s*GameTarget\.SETTINGS_CLASS\)", screen) is not None
+      and "ActivityNotFoundException" in screen,
+      "(d) the game's settings start by explicit component in the game's package; a missing one is caught")
+
 if fail:
     sys.exit(1)
 print("PASS drive")

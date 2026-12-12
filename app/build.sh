@@ -85,8 +85,8 @@ MANIFEST=app/AndroidManifest.xml
 if [ "$TEMPLATE" -eq 1 ]; then
   # The release manifest is the developer one with three changes: the package, the activity's
   # class by its full name (the class stays dev.okarina.app.Main, which the native library's
-  # symbols name), and no debuggable flag. Both activities (the game and the settings screen) have
-  # the theme the launcher entry is hung on: each gets one.
+  # symbols name), and no debuggable flag. Only Main is a launcher entry (ROADMAP D58: the
+  # builder and the game); SettingsScreen stays exported and is opened from the builder.
   MANIFEST=$OUT/AndroidManifest.xml
   sed -e "s|package=\"dev.okarina.app\" android:versionCode=\"1\"|package=\"$TEMPLATE_PACKAGE\" android:versionCode=\"$TEMPLATE_VERSION_CODE\"|" \
       -e 's| android:debuggable="true"||' \
@@ -94,7 +94,7 @@ if [ "$TEMPLATE" -eq 1 ]; then
       -e 's|android:name="\.SettingsScreen"|android:name="dev.okarina.app.SettingsScreen"|' \
       -e 's|android:label="Okarina RGDS Settings"|android:label="@string/settings_label"|' \
       -e 's|<application |<application android:icon="@mipmap/ic_launcher" |' \
-      -e 's|android:theme="@android:style/Theme.NoTitleBar.Fullscreen" />|android:theme="@android:style/Theme.NoTitleBar.Fullscreen">\
+      -e '/android:name="dev.okarina.app.Main"/,/Fullscreen" \/>/ s|android:theme="@android:style/Theme.NoTitleBar.Fullscreen" />|android:theme="@android:style/Theme.NoTitleBar.Fullscreen">\
             <intent-filter>\
                 <action android:name="android.intent.action.MAIN" />\
                 <category android:name="android.intent.category.LAUNCHER" />\
@@ -104,7 +104,7 @@ if [ "$TEMPLATE" -eq 1 ]; then
   grep -q "package=\"$TEMPLATE_PACKAGE\"" "$MANIFEST" && ! grep -q debuggable "$MANIFEST" &&
     grep -q 'android:name="dev.okarina.app.Main"' "$MANIFEST" &&
     grep -q 'android.intent.category.LAUNCHER' "$MANIFEST" && grep -q '@mipmap/ic_launcher' "$MANIFEST" &&
-    [ "$(grep -c 'android.intent.category.LAUNCHER' "$MANIFEST")" -eq 2 ] &&
+    [ "$(grep -c 'android.intent.category.LAUNCHER' "$MANIFEST")" -eq 1 ] &&
     grep -q 'android:name="dev.okarina.app.SettingsScreen"' "$MANIFEST" ||
     { echo "APP TEMPLATE: FAIL the release manifest was not made from app/AndroidManifest.xml"; exit 1; }
 fi
@@ -114,7 +114,7 @@ if [ "$TEMPLATE" -eq 1 ]; then
   rm -rf "$OUT/res" "$OUT/res.flat.zip"
   mkdir -p "$OUT/res/mipmap-mdpi"
   PYTHONPATH=builder python3 -m oot3d_builder.icon "$OUT/res/mipmap-mdpi/ic_launcher.png"
-  # The settings screen's entry in the app list (item 144 slice 4), English and German.
+  # The settings screen's label (its task title, not a launcher entry), English and German.
   mkdir -p "$OUT/res/values" "$OUT/res/values-de"
   printf '<resources><string name="settings_label">Okarina RGDS Settings</string></resources>\n' \
     >"$OUT/res/values/strings.xml"

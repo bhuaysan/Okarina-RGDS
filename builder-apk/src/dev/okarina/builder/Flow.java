@@ -102,6 +102,15 @@ public final class Flow {
         return env.gameInstalled;
     }
 
+    /**
+     * Whether the "game settings" button is offered: the game is installed (READY) or has just been
+     * installed (DONE). Not on the screens that refuse or work, and never when it is not installed,
+     * where there is no screen to open.
+     */
+    public boolean gameSettings() {
+        return screen == Screen.DONE || (screen == Screen.READY && env.gameInstalled);
+    }
+
     public boolean busy() {
         return screen == Screen.BUILDING || screen == Screen.WAITING || screen == Screen.UNINSTALLING;
     }

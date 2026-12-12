@@ -201,6 +201,24 @@ final class FlowTest {
         check(BuilderText.reinstall(true).equals(InstallDecision.REINSTALL_DE)
               && BuilderText.reinstall(false).equals(InstallDecision.REINSTALL_EN), "the reinstall's words are InstallDecision's");
 
+        // The game's own settings button (the owner's decision 2026-12-12: not a launcher entry).
+        final Flow gs = new Flow();
+        gs.refresh(env(true, ONE, true, ROOM, true));
+        check(gs.screen() == Flow.Screen.READY && gs.gameSettings(), "game settings offered where the game is installed");
+        final Flow gn = new Flow();
+        gn.refresh(env(true, ONE, true, ROOM, false));
+        check(gn.screen() == Flow.Screen.READY && !gn.gameSettings(), "game settings hidden where the game is not installed");
+        final Flow gm = new Flow();
+        gm.refresh(env(false, ONE, true, ROOM, true));
+        check(gm.screen() != Flow.Screen.READY && !gm.gameSettings(), "game settings hidden on a screen that refuses");
+        check(GameTarget.SETTINGS_CLASS.equals("dev.okarina.app.SettingsScreen")
+              && GameTarget.gamePackage(false).equals("dev.okarina.game")
+              && GameTarget.gamePackage(true).equals("dev.okarina.s36game"),
+              "the component: the game's package (debug: s36game) and its SettingsScreen class");
+        check(!BuilderText.get("game_settings", false).equals(BuilderText.get("settings", false))
+              && !BuilderText.get("game_settings", true).equals(BuilderText.get("settings", true)),
+              "game settings and build settings have different labels");
+
         // The settings screen's file as the request's settings.
         final String file = "# Okarina RGDS's settings, written by the settings screen on the device\n"
                 + "native=1\nlever=0\naudio=1\ngyro=1\ngyrosens=150\ngyroinvert=2\ncounter=1\n";

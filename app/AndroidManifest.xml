@@ -6,8 +6,9 @@
      Storage (ROADMAP item 140): a packaged game keeps its saves in shared storage,
      Okarina-RGDS/saves, which an uninstall keeps; API 30+ through "all files access", 26-29
      through WRITE_EXTERNAL_STORAGE with the legacy paths (requestLegacyExternalStorage, read on 29).
-     SettingsScreen (ROADMAP item 144 slice 4): the shell's settings; in the template a second
-     launcher entry with its own task, so it does not land on top of a paused game. -->
+     SettingsScreen (ROADMAP item 144 slice 4): the shell's settings; not a launcher entry (D58:
+     the launcher shows the builder and the game): the builder opens it by class name, in its own
+     task (taskAffinity), so it does not land on top of a paused game; Main's import screen opens it too. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="dev.okarina.app" android:versionCode="1" android:versionName="0.1">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
