@@ -194,5 +194,23 @@ printf -- '--files\n%s\n--libs\n%s\n--image\ncode.elf\n--romfs\n%s\n--save\nsave
 rm -f "$B/args"
 sh "$B/run.sh" "$T/exefs.cci"; rc=$?
 [ "$rc" = 1 ] && [ ! -e "$B/args" ] && ok "run.sh on a refused dump exits 1 and starts nothing" || no "run.sh refused dump: rc $rc, args $(cat "$B/args" 2>/dev/null | tr '\n' ' ')"
+# Falsify round 317: install.sh --uninstall's section bounds, an ext equal to the default's, a word
+# the player took out, and no temporary file left beside the card's file.
+U="$K/f1"; mkdir -p "$U"; cp "$C/systems.conf.default" "$U/"
+printf '[3ds]\next = sh\n' >"$U/systems.conf"; cp "$U/systems.conf" "$T/f1b"
+sh "$B/install.sh" "$U/systems.conf" >/dev/null && sh "$B/install.sh" --uninstall "$U/systems.conf" >/dev/null; t1=$(ls "$U" | grep -c okarina-tmp)
+sh "$B/install.sh" --uninstall "$U/systems.conf" >/dev/null; t2=$(ls "$U" | grep -c okarina-tmp)
+cmp -s "$U/systems.conf" "$T/f1b" && [ "$t1$t2" = 00 ] \
+  && ok "uninstall gives back a card's own ext equal to the default's and leaves no temporary file" || no "uninstall own default ext: $(tr '\n' '|' <"$U/systems.conf") $(ls "$U")"
+U="$K/f2"; mkdir -p "$U"; cp "$C/systems.conf.default" "$U/"
+printf '[gba]\next = gba\npick = /g %%ROM%%\n[3ds]\nname = A\npick = /mine %%ROM%%\n[nds]\npick = /n %%ROM%%\n' >"$U/systems.conf"; cp "$U/systems.conf" "$T/f2b"
+sh "$B/install.sh" "$U/systems.conf" >/dev/null && sh "$B/install.sh" --uninstall "$U/systems.conf" >/dev/null
+cmp -s "$U/systems.conf" "$T/f2b" \
+  && ok "uninstall reads the backup's pick and ext from its [3ds] only (another section's pick and ext do not count)" || no "uninstall backup bounds: $(diff "$T/f2b" "$U/systems.conf" | head -5)"
+U="$K/f3"; mkdir -p "$U"
+printf '[3ds]\next = sh gba\n' >"$U/systems.conf.default"; printf '[3ds]\nname = A\n' >"$U/systems.conf"
+sh "$B/install.sh" "$U/systems.conf" >/dev/null && sed -i 's/^ext = .*/ext = sh cci 3ds/' "$U/systems.conf" && sh "$B/install.sh" --uninstall "$U/systems.conf" >/dev/null
+printf '[3ds]\nname = A\next = sh\n' >"$T/f3want"
+cmp -s "$U/systems.conf" "$T/f3want" && ok "uninstall keeps an ext from which the player took one of the default's words" || no "uninstall player's removal: $(tr '\n' '|' <"$U/systems.conf")"
 verdict=1
 exit $fail
