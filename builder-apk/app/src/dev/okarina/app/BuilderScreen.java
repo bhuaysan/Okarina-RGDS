@@ -11,6 +11,8 @@
 package dev.okarina.app;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -32,10 +34,12 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import dev.okarina.builder.BuildRequest;
 import dev.okarina.builder.BuilderText;
 import dev.okarina.builder.Flow;
+import dev.okarina.builder.GameTarget;
 import dev.okarina.builder.app.Engine;
 
 import java.io.File;
@@ -359,6 +363,7 @@ public final class BuilderScreen extends Activity implements Engine.Sink {
                 button(FLOW.rebuild() ? "rebuild" : "build", true, v -> step(FLOW.build()));
                 button("settings", false, v -> startActivity(new Intent(this, SettingsScreen.class)
                         .putExtra(SettingsScreen.EXTRA_FOR_BUILD, true)));
+                if (FLOW.gameSettings()) button("game_settings", false, v -> openGameSettings());
                 break;
             case NO_SPACE:
                 body.setText(BuilderText.get("no_space", de));
@@ -414,12 +419,25 @@ public final class BuilderScreen extends Activity implements Engine.Sink {
                 doneMark.setVisibility(View.VISIBLE);
                 body.setText(BuilderText.get("done_install", de) + "\n\n" + BuilderText.get("done_keep", de));
                 button("play", true, v -> play());
+                if (FLOW.gameSettings()) button("game_settings", false, v -> openGameSettings());
                 button("back", false, v -> step(FLOW.back()));
                 break;
         }
         body.setVisibility(body.getText().length() == 0 ? View.GONE : View.VISIBLE);
         scroll.scrollTo(0, 0);
         if (first != null && !first.isInTouchMode()) first.requestFocus();
+    }
+
+    // The game's own settings screen, in the game's process and its own task (the game's manifest
+    // exports it with taskAffinity :settings). Not installed or not startable: a plain message.
+    private void openGameSettings() {
+        final Intent i = new Intent().setComponent(new ComponentName(Engine.game(this), GameTarget.SETTINGS_CLASS))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(i);
+        } catch (ActivityNotFoundException | SecurityException e) {
+            Toast.makeText(this, BuilderText.get("game_settings_missing", de), Toast.LENGTH_LONG).show();
+        }
     }
 
     private void play() {

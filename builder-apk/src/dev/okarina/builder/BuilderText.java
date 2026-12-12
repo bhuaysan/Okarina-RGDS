@@ -12,7 +12,7 @@ public final class BuilderText {
 
     /** Every key get() knows (the test checks each in both languages). */
     public static final String[] KEYS = {"title", "storage", "storage_button", "none", "search", "choose", "ready",
-            "build", "rebuild", "settings", "settings_line", "no_space", "install_permission", "install_button",
+            "build", "rebuild", "settings", "game_settings", "game_settings_missing", "settings_line", "no_space", "install_permission", "install_button",
             "checking", "building", "writing", "waiting", "uninstalling", "refused_again", "reinstall_title",
             "reinstall_button", "cancel", "cancelled", "failed", "try_again", "done_install", "done_keep", "play",
             "back", "folder"};
@@ -46,7 +46,11 @@ public final class BuilderText {
                             + "installs it. This takes about half a minute.";
             case "build": return de ? "Bauen und installieren" : "Build and install";
             case "rebuild": return de ? "Mit diesen Einstellungen neu bauen" : "Rebuild with these settings";
-            case "settings": return de ? "Einstellungen" : "Settings";
+            case "settings": return de ? "Bau-Einstellungen" : "Build settings";
+            case "game_settings": return de ? "Spiel-Einstellungen" : "Game settings";
+            case "game_settings_missing":
+                return de ? "Die Spiel-Einstellungen lassen sich nicht öffnen. Ist das Spiel installiert?"
+                          : "The game's settings cannot be opened. Is the game installed?";
             case "settings_line":
                 return de ? "Das Spiel ist installiert. Ein neuer Bau mit anderen Einstellungen wird als "
                             + "Aktualisierung installiert; deine Spielstände bleiben."

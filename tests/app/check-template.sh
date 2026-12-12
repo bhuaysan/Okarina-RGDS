@@ -52,10 +52,15 @@ grep -q "launchable-activity: name='dev.okarina.app.Main'" "$OUT/badging.txt" ||
 grep -q "application: label='Okarina RGDS' icon='res/mipmap-mdpi-v4/ic_launcher.png'" "$OUT/badging.txt" ||
   fail "the template's application has no launcher icon"
 unzip -lv "$TPL" | grep -q " Stored .* res/mipmap-mdpi-v4/ic_launcher.png$" || fail "the template's icon is not STORED"
-# The settings screen (item 144 slice 4): a second launcher entry, its label English and German.
+# The settings screen (item 144 slice 4) is not a launcher entry (D58): exactly one, Main; the
+# builder opens SettingsScreen by class name, so it stays in the manifest and exported.
 grep -q "dev.okarina.app.SettingsScreen" "$OUT/manifest.txt" || fail "the template has no settings screen"
-[ "$(grep -c 'android.intent.category.LAUNCHER' "$OUT/manifest.txt")" -eq 2 ] ||
-  fail "the template does not have two launcher entries (the game, the settings)"
+[ "$(grep -c 'android.intent.category.LAUNCHER' "$OUT/manifest.txt")" -eq 1 ] ||
+  fail "the template does not have exactly one launcher entry (the game)"
+[ "$(grep -c "^launchable-activity:" "$OUT/badging.txt")" -eq 1 ] ||
+  fail "the template's badging does not show exactly one launchable activity"
+awk '/E: activity/{a=""} /dev.okarina.app.SettingsScreen/{a="s"} a=="s" && /android:exported/{print; exit}' "$OUT/manifest.txt" | grep -q ":exported(0x01010010)=true" ||
+  fail "the template's SettingsScreen is not exported"
 "$BT/aapt2" dump strings "$TPL" >"$OUT/strings.txt"
 grep -q "Okarina RGDS Settings" "$OUT/strings.txt" && grep -q "Okarina RGDS Einstellungen" "$OUT/strings.txt" ||
   fail "the settings entry's label is not in English and German"

@@ -18,6 +18,13 @@ public final class GameTarget {
     public static final String RELEASE = GameApk.TEMPLATE_PACKAGE;
     public static final String DEVELOPMENT = "dev.okarina.s36game";
 
+    /**
+     * The game's own run-time settings screen (the app's SettingsScreen, exported in the template's
+     * manifest). It writes files/settings-override.properties in the game's storage, so it must run
+     * in the game's process: the builder starts it by this class name in gamePackage().
+     */
+    public static final String SETTINGS_CLASS = "dev.okarina.app.SettingsScreen";
+
     private GameTarget() {}
 
     /** The one game package a builder may build; debuggable is the builder APK's own flag. */
