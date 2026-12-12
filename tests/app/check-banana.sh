@@ -1,6 +1,7 @@
 #!/bin/sh
-# BananaOS launch (ROADMAP item 147 slices 5-6, D64): okarina-import (host build), pick.sh,
-# install.sh's merge and package.sh's folder, on synthetic dumps and systems.conf files only.
+# BananaOS launch (ROADMAP item 147 slices 5-6, D64; item 167, D65): okarina-import (host build),
+# pick.sh, run.sh, install.sh's merge, package.sh's Okarina.sh and its starts on a card, on synthetic
+# dumps and systems.conf files only.
 # Run by tests/app/run.sh: sh tests/app/check-banana.sh <okarina-import> <scratch dir>
 . "$(dirname "$0")/../lib.sh"
 set +e
@@ -128,38 +129,94 @@ sh "$B/install.sh" "$U/systems.conf" >/dev/null && sh "$B/install.sh" --uninstal
 cmp -s "$U/systems.conf" "$T/u7b" && ok "uninstall gives back a pick with backslashes as it was" || no "uninstall backslash pick: $(cat "$U/systems.conf")"
 sh "$B/install.sh" --uninstall "$K/none/systems.conf" >/dev/null 2>&1; rc=$?
 [ "$rc" = 0 ] && [ ! -e "$K/none" ] && ok "uninstall with no systems.conf changes nothing" || no "uninstall without a file: rc $rc"
-# The shelf's "Install Okarina" and "Uninstall Okarina": install.sh by its fixed folder (here a
-# stand-in that records its arguments), one line on stdout and in logs/install.log, the menu's
-# restart (setsid, a stand-in on PATH) only after a run that worked; no folder: exit 1, no restart.
-S="$K/shelf"; mkdir -p "$S/okarina" "$S/bin"
-printf '#!/bin/sh\necho "restart $*" >>"%s/restart"\n' "$S" >"$S/bin/setsid"; chmod +x "$S/bin/setsid"
-printf 'echo "args:$*" >>"%s/args"\necho "install: done[$*]"\nexit ${STUB_RC:-0}\n' "$S" >"$S/okarina/install.sh"
-for v in Install Uninstall; do
-  (cd / && OKARINA_DIR="$S/okarina" PATH="$S/bin:$PATH" bash "$OLDPWD/tools/linux/banana/$v Okarina.sh" >"$S/out"); rc=$?
-  want="args:"; [ "$v" = Uninstall ] && want="args:--uninstall"; a=${want#args:}
-  [ "$rc" = 0 ] && [ "$(tail -n 1 "$S/args")" = "$want" ] && [ "$(cat "$S/out")" = "$v Okarina: install: done[${want#args:}]" ] &&
-    tail -n 1 "$S/okarina/logs/install.log" | grep -q "^20[0-9-]* [0-9:]* $v Okarina: install: done\\[" && [ "$(wc -l <"$S/restart")" = 1 ] &&
-    grep -q "kill .*pidof banana-ui" "$S/restart" \
-    && ok "$v Okarina runs install.sh${a:+ $a} from its folder, logs one line and restarts the menu" || no "$v Okarina: rc $rc out '$(cat "$S/out")' args '$(cat "$S/args")' restart '$(cat "$S/restart" 2>/dev/null)'"
-  rm -f "$S/restart"
-done
-(OKARINA_DIR="$S/okarina" STUB_RC=1 PATH="$S/bin:$PATH" sh "tools/linux/banana/Install Okarina.sh" >/dev/null); rc=$?
-[ "$rc" = 1 ] && [ ! -e "$S/restart" ] && ok "Install Okarina whose install.sh fails exits 1 and leaves the menu running" || no "failed install: rc $rc, restart $(cat "$S/restart" 2>/dev/null)"
-(OKARINA_DIR="$S/gone" PATH="$S/bin:$PATH" sh "tools/linux/banana/Uninstall Okarina.sh" >"$S/out"); rc=$?
-[ "$rc" = 1 ] && [ ! -e "$S/restart" ] && [ ! -e "$S/gone" ] && grep -q "^Uninstall Okarina: no $S/gone/install.sh" "$S/out" \
-  && ok "without the okarina folder the shelf script says so in one line, exits 1 and restarts nothing" || no "no folder: rc $rc '$(cat "$S/out")'"
-# package.sh: exactly the nine files, whatever else lies beside the programs.
+# package.sh: Okarina.sh and README.txt only; the payload exactly the seven files and VERSION,
+# whatever else lies beside the programs; the same files give the same Okarina.sh.
 P="$T/bin"; mkdir -p "$P"
 python3 -c '
 import sys
 def elf(path, cls, mach): open(path, "wb").write(b"\x7fELF" + bytes([cls]) + bytes(13) + mach.to_bytes(2, "little") + bytes(44))
 elf(sys.argv[1] + "/okarina-linux", 2, 183); elf(sys.argv[1] + "/okarina-import", 2, 183); elf(sys.argv[1] + "/guest", 1, 40); open(sys.argv[1] + "/guest", "ab").write(b"Android")' "$P"
 cp "$ROM" "$P/game.cci"; cp "$dir/code.elf" "$P/code.elf"; : >"$P/romfs.bin"
-sh tools/linux/package.sh --bin "$P" --guest "$P/guest" "$T/pkg/okarina" >/dev/null 2>"$T/pe"
-names=$(cd "$T/pkg/okarina" 2>/dev/null && LC_ALL=C ls | tr '\n' '|')
-[ "$names" = "Install Okarina.sh|README.txt|Uninstall Okarina.sh|install.sh|libguest.so|okarina-import|okarina-linux|pick.sh|run.sh|" ] && [ -z "$(find "$T/pkg" -mindepth 2 -type d)" ] \
-  && ok "package holds exactly the two programs, the guest, the five scripts and README.txt (no .cci, code.elf or RomFS beside them)" || no "package: '$names' $(cat "$T/pe")"
+sh tools/linux/package.sh --bin "$P" --guest "$P/guest" "$T/pkg" >/dev/null 2>"$T/pe"
+names=$(cd "$T/pkg" 2>/dev/null && LC_ALL=C ls -A | tr '\n' '|')
+skip() { sed -n 's/^SKIP=\([0-9]*\) *$/\1/p' "$1" | head -n 1; }
+vers() { sed -n "s/^VERSION='\\(.*\\)'\$/\\1/p" "$1" | head -n 1; }
+list=$(tail -c +$(($(skip "$T/pkg/Okarina.sh") + 1)) "$T/pkg/Okarina.sh" | tar -tzf - | tr '\n' '|')
+[ "$names" = "Okarina.sh|README.txt|" ] && [ "$list" = "okarina-linux|okarina-import|libguest.so|run.sh|pick.sh|install.sh|README.txt|VERSION|" ] &&
+  cmp -s "$T/pkg/README.txt" tools/linux/banana/README.txt \
+  && ok "package makes Okarina.sh and README.txt; the payload is the two programs, the guest, three scripts, README.txt and VERSION (no .cci, code.elf or RomFS)" || no "package: '$names' '$list' $(cat "$T/pe")"
+cp "$T/pkg/Okarina.sh" "$T/A.sh"; mkdir -p "$T/relA"; cp "$P/okarina-linux" "$P/okarina-import" "$T/relA/"; cp "$P/guest" "$T/relA/libguest.so"
+sh tools/linux/package.sh --bin "$P" --guest "$P/guest" "$T/pkg" >/dev/null 2>&1
+cmp -s "$T/A.sh" "$T/pkg/Okarina.sh" && ok "the same files packed twice give the same Okarina.sh" || no "package is not repeatable"
 if sh tools/linux/package.sh --bin "$P" --guest "$P/code.elf" "$T/pkg2" >/dev/null 2>&1; then no "package took code.elf as the guest"; else ok "package refuses a guest that is not a 32-bit ARM ELF"; fi
+# Release B: another okarina-linux, so another version.
+printf 'b' >>"$P/okarina-linux"
+sh tools/linux/package.sh --bin "$P" --guest "$P/guest" "$T/pkg" >/dev/null 2>&1; cp "$T/pkg/Okarina.sh" "$T/B.sh"
+mkdir -p "$T/relB"; cp "$P/okarina-linux" "$P/okarina-import" "$T/relB/"; cp "$P/guest" "$T/relB/libguest.so"
+VA=$(vers "$T/A.sh"); VB=$(vers "$T/B.sh")
+[ -n "$VA" ] && [ -n "$VB" ] && [ "$VA" != "$VB" ] && ok "another program gives another version ($VA / $VB)" || no "versions '$VA' '$VB'"
+(cd / && bash "$OLDPWD/tools/linux/banana/Okarina.sh" >"$T/tpl" 2>&1); rc=$?
+[ "$rc" = 2 ] && grep -q "this is the template" "$T/tpl" && ok "the head alone (not packaged) refuses to run" || no "template: rc $rc $(cat "$T/tpl")"
+# Okarina.sh on a card, started as the shelf starts it (bash, cwd /). OKARINA_SAY stands in for
+# okarina-linux --message: it records the text and answers $STUB_KEY; setsid is a stand-in that
+# records the menu's restart.
+W="$K/card"; O="$W/okarina"; WC="$W/banana/systems.conf"
+mkdir -p "$W/banana" "$W/bin" "$O/0123abcd/save" "$O/0123abcd/mesa-cache" "$O/mesa-cache" "$O/app-shader-cache" "$O/logs"
+printf '[3ds]\next = sh\n' >"$WC.default"; printf '[gba]\nperf = balanced\n' >"$WC"; cp "$WC" "$T/conf0"
+echo save >"$O/0123abcd/save/system.dat"; echo m >"$O/0123abcd/mesa-cache/x"; echo m >"$O/mesa-cache/y"; echo s >"$O/app-shader-cache/z"
+echo old >"$O/logs/okarina-1.log"; echo old317 >"$O/Install Okarina.sh"
+mkdir -p "$O/.okarina-part"; echo junk >"$O/.okarina-part/okarina-linux"
+keep() { (cd "$O" && find 0123abcd mesa-cache app-shader-cache logs/okarina-1.log -type f | LC_ALL=C sort | xargs md5sum); }
+keep >"$T/keep0"
+printf '#!/bin/sh\necho "restart $*" >>"%s/restart"\n' "$W" >"$W/bin/setsid"; chmod +x "$W/bin/setsid"
+printf '#!/bin/sh\nprintf "%%s\\n---\\n" "$2" >>"%s/said"\necho "key=${STUB_KEY:-a}"\n' "$W" >"$W/say"; chmod +x "$W/say"
+start() { rm -f "$W/said" "$W/restart"; (cd / && OKARINA_DIR="$O" OKARINA_CONF="$WC" OKARINA_SAY="$W/say" PATH="$W/bin:$PATH" bash "$1" >"$W/out" 2>&1); }
+is() {  # is REL VERSION: the card's programs are release REL's
+  for f in okarina-linux okarina-import libguest.so; do cmp -s "$T/$1/$f" "$O/$f" || return 1; done
+  for f in run.sh pick.sh install.sh README.txt; do cmp -s "tools/linux/banana/$f" "$O/$f" || return 1; done
+  [ "$(cat "$O/VERSION")" = "$2" ]
+}
+nres() { [ -f "$W/restart" ] && wc -l <"$W/restart" | tr -d ' ' || echo 0; }
+start "$T/A.sh"; rc=$?
+[ "$rc" = 0 ] && is relA "$VA" && [ ! -e "$O/.okarina-part" ] && [ ! -e "$O/Install Okarina.sh" ] && grep -q "^pick = $O/pick.sh %ROM%" "$WC" &&
+  grep -q "Okarina ${VA%% *} is installed" "$W/said" && [ "$(nres)" = 1 ] && grep -q "kill .*pidof banana-ui" "$W/restart" && keep | cmp -s - "$T/keep0" &&
+  tail -n 1 "$O/logs/install.log" | grep -q "Okarina.sh $VA: installed: install: \\[3ds\\]" \
+  && ok "a first start unpacks the programs (a stale part dir and round 317's shelf script gone), puts Okarina on the shelf, says so, restarts the menu once; saves, caches and logs untouched" || no "first start: rc $rc $(cat "$W/out") restart $(nres)"
+cp "$WC" "$T/conf1"; cp "$WC.okarina-state" "$T/state1"; touch -d '2001-02-03 04:05:06' "$O"/okarina-linux "$O"/VERSION "$O"/pick.sh
+STUB_KEY=a start "$T/A.sh"; rc=$?
+[ "$rc" = 0 ] && cmp -s "$WC" "$T/conf1" && cmp -s "$WC.okarina-state" "$T/state1" && [ "$(nres)" = 0 ] && grep -q "^A: back to the menu" "$W/said" &&
+  [ -z "$(find "$O/okarina-linux" "$O/VERSION" "$O/pick.sh" -newer "$T/conf0")" ] && is relA "$VA" \
+  && ok "a second start of the same version unpacks nothing, changes nothing in systems.conf, asks A or Y and, on A, restarts nothing" || no "second start: rc $rc $(cat "$W/out")"
+start "$T/B.sh"; rc=$?
+[ "$rc" = 0 ] && is relB "$VB" && cmp -s "$WC" "$T/conf1" && [ "$(nres)" = 0 ] && grep -q "is installed" "$W/said" && keep | cmp -s - "$T/keep0" \
+  && ok "a newer Okarina.sh replaces the programs, keeps saves and caches, and leaves systems.conf (no menu restart)" || no "update: rc $rc $(cat "$W/out")"
+start "$T/A.sh"; rc=$?
+[ "$rc" = 0 ] && is relA "$VA" && keep | cmp -s - "$T/keep0" && ok "an older Okarina.sh after a newer one installs its own programs; saves and caches stay" || no "older after newer: rc $rc"
+rm -f "$O/VERSION" "$O/pick.sh"; mkdir -p "$O/.okarina-part"
+start "$T/A.sh"; rc=$?
+[ "$rc" = 0 ] && is relA "$VA" && [ ! -e "$O/.okarina-part" ] && grep -q "is installed" "$W/said" \
+  && ok "a set without VERSION (an interrupted start) is unpacked again" || no "interrupted: rc $rc $(cat "$W/out")"
+# A start that stops while the programs are renamed in (here: mv fails on libguest.so, as an
+# unplugged card or a full one would) leaves no VERSION and no pick.sh: the shelf starts nothing of
+# the half-new set, and the next start unpacks it whole.
+mkdir -p "$W/mvbin"; printf '#!/bin/sh\ncase "$*" in *libguest.so*) exit 1 ;; esac\nexec %s "$@"\n' "$(command -v mv)" >"$W/mvbin/mv"; chmod +x "$W/mvbin/mv"
+(cd / && OKARINA_DIR="$O" OKARINA_CONF="$WC" OKARINA_SAY="$W/say" PATH="$W/mvbin:$W/bin:$PATH" bash "$T/B.sh" >"$W/out" 2>&1); rc=$?
+st1=$(ls "$O/VERSION" "$O/pick.sh" 2>/dev/null | wc -l); cmp -s "$T/relB/okarina-linux" "$O/okarina-linux"; half=$?
+start "$T/A.sh"; rc2=$?
+[ "$rc" = 1 ] && [ "$st1" = 0 ] && [ "$half" = 0 ] && [ "$rc2" = 0 ] && is relA "$VA" && keep | cmp -s - "$T/keep0" \
+  && ok "a start stopped halfway through the renames leaves neither VERSION nor pick.sh (nothing runs), and the next start completes" || no "half swap: rc $rc st $st1 half $half rc2 $rc2 $(cat "$W/out")"
+head -c -100 "$T/B.sh" >"$T/Bcut.sh"
+start "$T/Bcut.sh"; rc=$?
+[ "$rc" = 1 ] && is relA "$VA" && grep -q "damaged or was not copied whole" "$W/said" && tail -n 1 "$O/logs/install.log" | grep -q "not installed: this Okarina.sh is damaged" \
+  && ok "a cut-short Okarina.sh changes nothing, says so on the panels and in install.log" || no "cut short: rc $rc $(cat "$W/out")"
+STUB_KEY=y start "$T/A.sh"; rc=$?
+printf '[gba]\nperf = balanced\n\n[3ds]\n' >"$T/conf2"
+gone=1; for f in okarina-linux okarina-import libguest.so run.sh pick.sh install.sh README.txt VERSION; do [ -e "$O/$f" ] && gone=0; done
+[ "$rc" = 0 ] && [ "$gone" = 1 ] && cmp -s "$WC" "$T/conf2" && [ ! -e "$WC.okarina-state" ] && [ "$(nres)" = 1 ] && grep -q "^Okarina is uninstalled" "$W/said" &&
+  keep | cmp -s - "$T/keep0" && tail -n 1 "$O/logs/install.log" | grep -q "uninstalled: install: Okarina's lines taken out" \
+  && ok "Y uninstalls: Okarina's lines out of systems.conf, its programs gone, saves, caches and logs kept, the menu restarted" || no "uninstall: rc $rc $(cat "$W/out") $(tr '\n' '|' <"$WC")"
+start "$T/A.sh"; rc=$?
+[ "$rc" = 0 ] && is relA "$VA" && grep -q "^pick = $O/pick.sh %ROM%" "$WC" && [ "$(nres)" = 1 ] && ok "a start after the uninstall installs again" || no "reinstall: rc $rc"
 # Falsify round 315: the cache's other keys, pick's extension filter, install's section bounds,
 # and no hash read from the dump in a refusal.
 "$IMP" prepare "$ROM" "$T/root" >"$T/f1" 2>"$T/fe1"; dir=$(sed -n 's/^dir=//p' "$T/f1")
