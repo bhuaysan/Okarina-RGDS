@@ -83,18 +83,22 @@ cp "$T/before" "$U/systems.conf"
 sh "$B/install.sh" "$U/systems.conf" >/dev/null && sh "$B/install.sh" --uninstall "$U/systems.conf" >"$T/u1o" && cp "$U/systems.conf" "$T/u1" &&
   sh "$B/install.sh" --uninstall "$U/systems.conf" >"$T/u1o2"
 printf '# mine\n[gba]\nperf = balanced\n\n[3ds]\nperf = steady\npick = /old %%ROM%%\next = sh zip\n[nds]\nname = X\n' >"$T/uwant"
-cmp -s "$T/u1" "$T/uwant" && cmp -s "$U/systems.conf" "$T/u1" && cmp -s "$U/systems.conf.before-okarina" "$T/before" && grep -q "taken out" "$T/u1o" && grep -q "no Okarina lines" "$T/u1o2" \
+cmp -s "$T/u1" "$T/uwant" && cmp -s "$U/systems.conf" "$T/u1" && cmp -s "$U/systems.conf.before-okarina" "$T/before" && grep -q "taken out" "$T/u1o" && grep -q "nothing to take out" "$T/u1o2" && [ ! -e "$U/systems.conf.okarina-state" ] \
   && ok "uninstall gives [3ds] back the card's own pick and ext, keeps the rest, and a second run changes nothing" || no "uninstall: $(diff "$T/uwant" "$U/systems.conf" | head -5) $(cat "$T/u1o" "$T/u1o2")"
 U="$K/u2"; mkdir -p "$U"; cp "$C/systems.conf.default" "$U/"
 sh "$B/install.sh" "$U/systems.conf" >/dev/null && sh "$B/install.sh" --uninstall "$U/systems.conf" >/dev/null
 printf '[3ds]\n' >"$T/u2want"
 cmp -s "$U/systems.conf" "$T/u2want" && ok "uninstall after an install that made the file leaves [3ds] without keys (no empty ext)" || no "uninstall of a made file: $(cat "$U/systems.conf")"
 U="$K/u3"; mkdir -p "$U"; cp "$C/systems.conf.default" "$U/"
-printf '[3dsx]\npick = %s/pick.sh %%ROM%%\next = cci\n[3ds]\npick = /other/pick %%ROM%%\next = sh cci 3ds zip\nrun = y\n' "$B" >"$U/systems.conf"
-sh "$B/install.sh" --uninstall "$U/systems.conf" >/dev/null
-printf '[3dsx]\npick = %s/pick.sh %%ROM%%\next = cci\n[3ds]\npick = /other/pick %%ROM%%\next = sh zip\nrun = y\n' "$B" >"$T/u3want"
-cmp -s "$U/systems.conf" "$T/u3want" && [ ! -e "$U/systems.conf.before-okarina" ] \
-  && ok "uninstall without a backup takes only cci and 3ds out, keeps another pick, a later word and [3dsx]" || no "uninstall without backup: $(diff "$T/u3want" "$U/systems.conf" | head -5)"
+printf '[3dsx]\npick = %s/pick.sh %%ROM%%\next = cci\n[3ds]\npick = /other/pick %%ROM%%\next = sh cci 3ds zip\nrun = y\n' "$B" >"$U/systems.conf"; cp "$U/systems.conf" "$T/u3want"
+sh "$B/install.sh" --uninstall "$U/systems.conf" >"$T/u3o"
+cmp -s "$U/systems.conf" "$T/u3want" && grep -q "nothing to take out" "$T/u3o" \
+  && ok "uninstall with no state file changes nothing (another pick, cci and 3ds of the card's own stay)" || no "uninstall without state: $(diff "$T/u3want" "$U/systems.conf" | head -5)"
+U="$K/u3b"; mkdir -p "$U"; cp "$C/systems.conf.default" "$U/"
+printf '[3dsx]\npick = /x %%ROM%%\next = cci\n[3ds]\npick = /old %%ROM%%\next = sh\n' >"$U/systems.conf"
+sh "$B/install.sh" "$U/systems.conf" >/dev/null && sed -i 's|^pick = .*pick.sh %ROM%|pick = /other/pick %ROM%|' "$U/systems.conf" && sh "$B/install.sh" --uninstall "$U/systems.conf" >/dev/null
+printf '[3dsx]\npick = /x %%ROM%%\next = cci\n[3ds]\npick = /other/pick %%ROM%%\next = sh\n' >"$T/u3bwant"
+cmp -s "$U/systems.conf" "$T/u3bwant" && ok "uninstall leaves a pick the player set after the install, takes out only the recorded words, and leaves [3dsx]" || no "uninstall after the player's pick: $(diff "$T/u3bwant" "$U/systems.conf" | head -5)"
 U="$K/u4"; mkdir -p "$U"; cp "$C/systems.conf.default" "$U/"
 printf '[3ds]\nname = Mine\n' >"$U/systems.conf"; cp "$U/systems.conf" "$T/u4b"
 sh "$B/install.sh" "$U/systems.conf" >/dev/null && sed -i 's/^ext = .*/ext = sh cci 3ds gba/' "$U/systems.conf" && sh "$B/install.sh" --uninstall "$U/systems.conf" >/dev/null
@@ -227,9 +231,30 @@ printf '[3ds]\npick = /mine %%ROM%%\next = sh zip\n' >"$Y/systems.conf"; cp "$Y/
 sh "$B/install.sh" "$Y/systems.conf" >/dev/null && sed -i 's/^ext = .*/ext = sh zip cci/' "$Y/systems.conf" &&
   sh "$B/install.sh" "$Y/systems.conf" >/dev/null && sh "$B/install.sh" --uninstall "$Y/systems.conf" >/dev/null
 cmp -s "$Y/systems.conf" "$T/ymine2" && ok "an install that rewrites a card already holding Okarina's pick keeps the backup of the card before it" || no "repeated install rewrote the backup: $(tr '\n' '|' <"$Y/systems.conf")"
-rm "$Y/systems.conf"
+rm "$Y/systems.conf" "$Y/systems.conf.okarina-state" 2>/dev/null
 sh "$B/install.sh" "$Y/systems.conf" >/dev/null && sh "$B/install.sh" --uninstall "$Y/systems.conf" >/dev/null
-[ ! -e "$Y/systems.conf.before-okarina" ] && printf '[3ds]\n' | cmp -s - "$Y/systems.conf" \
-  && ok "an install that makes the card file drops an older card's backup, and uninstall then leaves [3ds] without keys" || no "stale backup: $(tr '\n' '|' <"$Y/systems.conf")"
+[ ! -e "$Y/systems.conf.okarina-state" ] && printf '[3ds]\n' | cmp -s - "$Y/systems.conf" \
+  && ok "an install that makes the card file uninstalls to [3ds] without keys, and the state file goes" || no "made card: $(tr '\n' '|' <"$Y/systems.conf")"
+# The re-review of round 317: install from two folders (Okarina moved), a second uninstall after
+# the player's edit, a repeated install onto a made card; and a card installed before the state
+# file existed (round 315's install.sh: Okarina's pick, no state).
+B2="$K/moved/okarina"; mkdir -p "$B2"; cp "$B/install.sh" "$B2/"
+Z="$K/rr"; zcard() { rm -rf "$Z"; mkdir -p "$Z"; printf '[3ds]\next = sh\n' >"$Z/systems.conf.default"; }
+zcard; printf '[3ds]\npick = /old %%ROM%%\next = sh zip\n' >"$Z/systems.conf"; cp "$Z/systems.conf" "$T/zw"
+sh "$B/install.sh" "$Z/systems.conf" >/dev/null; sh "$B2/install.sh" "$Z/systems.conf" >/dev/null; sh "$B2/install.sh" --uninstall "$Z/systems.conf" >/dev/null
+cmp -s "$Z/systems.conf" "$T/zw" && ok "install from two folders, then uninstall, gives back the player's card" || no "two folders: $(tr '\n' '|' <"$Z/systems.conf")"
+zcard; printf '[3ds]\npick = /old %%ROM%%\next = sh zip\n' >"$Z/systems.conf"
+sh "$B/install.sh" "$Z/systems.conf" >/dev/null; sh "$B/install.sh" --uninstall "$Z/systems.conf" >/dev/null
+sed -i 's/^ext = .*/ext = sh zip cci/' "$Z/systems.conf"; cp "$Z/systems.conf" "$T/zw"
+sh "$B/install.sh" --uninstall "$Z/systems.conf" >/dev/null
+cmp -s "$Z/systems.conf" "$T/zw" && ok "a second uninstall after the player added cci leaves the card alone" || no "second uninstall: $(tr '\n' '|' <"$Z/systems.conf")"
+zcard
+sh "$B/install.sh" "$Z/systems.conf" >/dev/null; sed -i 's/^ext = .*/ext = sh cci/' "$Z/systems.conf"
+sh "$B/install.sh" "$Z/systems.conf" >/dev/null; sh "$B/install.sh" --uninstall "$Z/systems.conf" >/dev/null
+! grep -q "pick.sh" "$Z/systems.conf" && ok "uninstall after a repeated install onto a made card takes Okarina's pick out" || no "repeated install on a made card: $(tr '\n' '|' <"$Z/systems.conf")"
+zcard; printf '[3ds]\npick = %s/pick.sh %%ROM%%\next = sh cci 3ds\n' "$B" >"$Z/systems.conf"
+sh "$B/install.sh" "$Z/systems.conf" >"$T/zo" && sh "$B/install.sh" --uninstall "$Z/systems.conf" >/dev/null
+grep -q "already has" "$T/zo" && printf '[3ds]\n' | cmp -s - "$Z/systems.conf" \
+  && ok "a card installed before the state file (Okarina's pick, no state): install records it without a write, uninstall then takes it out" || no "pre-state card: $(tr '\n' '|' <"$Z/systems.conf") $(cat "$T/zo")"
 verdict=1
 exit $fail

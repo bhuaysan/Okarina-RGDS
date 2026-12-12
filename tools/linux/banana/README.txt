@@ -17,8 +17,10 @@ Then on the handheld:
 
 4. Open the "Nintendo 3DS" shelf and start "Install Okarina". The menu goes
    away for a moment and comes back: this adds two lines to the [3ds] section
-   of /data/banana/systems.conf (your other settings stay; the old file is
-   kept as systems.conf.before-okarina).
+   of /data/banana/systems.conf (your other settings stay). What it changed
+   is noted in systems.conf.okarina-state beside it, for "Uninstall
+   Okarina": leave that file there. The first install also keeps a copy of
+   your old file as systems.conf.before-okarina (only for you).
 5. Open the "Nintendo 3DS" shelf again: your dump is on it. Start the game.
 
 If the dump is not on the shelf after step 4, look into
@@ -27,8 +29,8 @@ says the lines were added, restart the handheld (Settings, press Y for
 Power, then Restart).
 
 To take Okarina off the shelf, start "Uninstall Okarina" from the same shelf.
-It takes the two lines out again (the rest of systems.conf stays) and
-restarts the menu. Your saves stay in /data/okarina (below): copy them away
+It takes out what the install changed (the rest of systems.conf, and a pick
+or extension you set since, stays) and restarts the menu. Your saves stay in /data/okarina (below): copy them away
 before you delete that folder.
 
 The first start checks the whole dump and takes a few seconds longer; later
