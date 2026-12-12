@@ -148,8 +148,11 @@ void panels(kms::Panel p[2]) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 3 && argc != 7 && argc != 8) {
-    printf("usage: t_linux_core <scratch dir> <fake guest> [native flip phase frame_ms [every]]\n");
+  // Falsify round 318: "unbounded" is the base run with core::Start::preload_reserve_mb 0.
+  const bool unbounded = argc == 4 && strcmp(argv[3], "unbounded") == 0;
+  if (argc != 3 && !unbounded && argc != 7 && argc != 8) {
+    printf("usage: t_linux_core <scratch dir> <fake guest> [unbounded | native flip phase frame_ms "
+           "[every]]\n");
     return 2;
   }
   const bool timed = argc >= 7;
@@ -220,7 +223,8 @@ int main(int argc, char** argv) {
     a.preload = 1;  // okarina-linux's (cli.cpp start; t_linux_cli checks it)
     // Round 318: bounded by MemAvailable as okarina-linux's is (cli.h kPreloadReserveMb), here
     // 1 MB, which the test's host has.
-    a.preload_reserve_mb = bounded_out ? 1 << 20 : 1;
+    // Falsify round 318: the unbounded run gives 0, which passes fshader::preload no room.
+    a.preload_reserve_mb = bounded_out ? 1 << 20 : unbounded ? 0 : 1;
     if (!bounded_out) fake::preload_draws(kStages, kDrawn, 2);
   }
   fake::timer(1);
@@ -313,9 +317,17 @@ int main(int argc, char** argv) {
           "preload: the list's keys preloaded before play, each once, none past a broken line");
     check(fake::log_lines("shader preload: 3 of 3 listed pairs loaded before play in ") == 1,
           "the preload logged with its count");
-    check(fake::preload_room_asks() == 3 &&
-              fake::log_lines("shader preload: within the reserve of 1 MB (MemAvailable ") == 1,
-          "the preload asked the room before each of its 3 pairs, within the reserve");
+    if (!unbounded) {
+      check(fake::preload_room_asks() == 3 &&
+                fake::log_lines("shader preload: within the reserve of 1 MB (MemAvailable ") == 1,
+            "the preload asked the room before each of its 3 pairs, within the reserve");
+    } else {
+      // Falsify round 318 (C2): a reserve of 0 passes no room, every listed pair is loaded and
+      // no reserve line is logged, as before the bound.
+      check(fake::preload_room_asks() == 0 && fake::log_lines("shader preload: within ") == 0 &&
+                fake::log_lines("shader preload: stopped by ") == 0,
+            "reserve 0: no room asked, no reserve logged, all 3 pairs loaded");
+    }
     // Round 318: preload_keys.h's MemAvailable and room, on /proc/meminfo-format files.
     char mi[1300];
     snprintf(mi, sizeof mi, "%s/meminfo", dir);

@@ -220,6 +220,9 @@ timeout -s KILL 60 "$BUILD/app/t_linux_core" "$FIX/linux-core-pair" "$BUILD/app/
 # guest VBlank with one load pause.
 mkdir -p "$FIX/linux-core-pace3"
 timeout -s KILL 60 "$BUILD/app/t_linux_core" "$FIX/linux-core-pace3" "$BUILD/app/fake_guest" 2 1 3900000 6 3 >"$FIX/t_linux_core_pace3.txt" 2>&1; tl3=$?
+# Falsify round 318: the base run with core::Start::preload_reserve_mb 0 (no bound on the preload).
+mkdir -p "$FIX/linux-core-unbounded"
+timeout -s KILL 60 "$BUILD/app/t_linux_core" "$FIX/linux-core-unbounded" "$BUILD/app/fake_guest" unbounded >"$FIX/t_linux_core_unbounded.txt" 2>&1; tlu=$?
 set -e
 if [ "$tlk" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_kms.txt")" = "PASS linux_kms" ]; then
   echo "ok:   okarina-linux's panels: top DSI-2 and bottom DSI-1 (or the connectors named, card0- names too), each in its preferred mode on a CRTC of its own (the one driving it now first); a missing, unconnected or doubly named connector, no mode and no free CRTC refused by name; the mode set on a panel's first present, a page flip after, the last flip waited for and its buffer given back (two held), both panels' flips interleaved, a flip that never completes, a refused mode set (DRM master), flip and framebuffer named, the release clean (t_linux_kms)"
@@ -260,6 +263,11 @@ if [ "$tl3" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_core_pace3.txt")" = "PASS li
   echo "ok:   okarina-linux's queueing by guest VBlanks (pace 1) with held flips: pictures the game draws 3 VBlanks apart go 3 refreshes apart and on time, none early, a load pause counted apart (t_linux_core 2 1 3900000 6 3)"
 else
   echo "FAIL: t_linux_core 2 1 3900000 6 3 (exit $tl3):"; sed 's/^/      /' "$FIX/t_linux_core_pace3.txt" | grep -v '^      log: ' | tail -n 12; fail=1
+fi
+if [ "$tlu" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_core_unbounded.txt")" = "PASS linux_core" ]; then
+  echo "ok:   falsify round 318: a preload with a reserve of 0 asks no room, logs no reserve and loads every listed pair (t_linux_core unbounded)"
+else
+  echo "FAIL: t_linux_core unbounded (exit $tlu):"; sed 's/^/      /' "$FIX/t_linux_core_unbounded.txt" | grep -v '^      log: ' | tail -n 12; fail=1
 fi
 if [ "$tlc" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_cli.txt")" = "PASS linux_cli" ]; then
   echo "ok:   okarina-linux's command line: the defaults (card0, DSI-2 top, DSI-1 bottom, the ship layout), every option, each refusal by name; the core's Start a player's run with sound (--audio, --audio-device) and without gyro, an absolute RomFS as the packaged one with its file as the source, a name as a file in --files (t_linux_cli)"
