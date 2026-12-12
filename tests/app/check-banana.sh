@@ -116,6 +116,26 @@ sh "$B/install.sh" "$U/systems.conf" >/dev/null && sh "$B/install.sh" --uninstal
 cmp -s "$U/systems.conf" "$T/u7b" && ok "uninstall gives back a pick with backslashes as it was" || no "uninstall backslash pick: $(cat "$U/systems.conf")"
 sh "$B/install.sh" --uninstall "$K/none/systems.conf" >/dev/null 2>&1; rc=$?
 [ "$rc" = 0 ] && [ ! -e "$K/none" ] && ok "uninstall with no systems.conf changes nothing" || no "uninstall without a file: rc $rc"
+# The shelf's "Install Okarina" and "Uninstall Okarina": install.sh by its fixed folder (here a
+# stand-in that records its arguments), one line on stdout and in logs/install.log, the menu's
+# restart (setsid, a stand-in on PATH) only after a run that worked; no folder: exit 1, no restart.
+S="$K/shelf"; mkdir -p "$S/okarina" "$S/bin"
+printf '#!/bin/sh\necho "restart $*" >>"%s/restart"\n' "$S" >"$S/bin/setsid"; chmod +x "$S/bin/setsid"
+printf 'echo "args:$*" >>"%s/args"\necho "install: done[$*]"\nexit ${STUB_RC:-0}\n' "$S" >"$S/okarina/install.sh"
+for v in Install Uninstall; do
+  (cd / && OKARINA_DIR="$S/okarina" PATH="$S/bin:$PATH" bash "$OLDPWD/tools/linux/banana/$v Okarina.sh" >"$S/out"); rc=$?
+  want="args:"; [ "$v" = Uninstall ] && want="args:--uninstall"; a=${want#args:}
+  [ "$rc" = 0 ] && [ "$(tail -n 1 "$S/args")" = "$want" ] && [ "$(cat "$S/out")" = "$v Okarina: install: done[${want#args:}]" ] &&
+    tail -n 1 "$S/okarina/logs/install.log" | grep -q "^20[0-9-]* [0-9:]* $v Okarina: install: done\\[" && [ "$(wc -l <"$S/restart")" = 1 ] &&
+    grep -q "kill .*pidof banana-ui" "$S/restart" \
+    && ok "$v Okarina runs install.sh${a:+ $a} from its folder, logs one line and restarts the menu" || no "$v Okarina: rc $rc out '$(cat "$S/out")' args '$(cat "$S/args")' restart '$(cat "$S/restart" 2>/dev/null)'"
+  rm -f "$S/restart"
+done
+(OKARINA_DIR="$S/okarina" STUB_RC=1 PATH="$S/bin:$PATH" sh "tools/linux/banana/Install Okarina.sh" >/dev/null); rc=$?
+[ "$rc" = 1 ] && [ ! -e "$S/restart" ] && ok "Install Okarina whose install.sh fails exits 1 and leaves the menu running" || no "failed install: rc $rc, restart $(cat "$S/restart" 2>/dev/null)"
+(OKARINA_DIR="$S/gone" PATH="$S/bin:$PATH" sh "tools/linux/banana/Uninstall Okarina.sh" >"$S/out"); rc=$?
+[ "$rc" = 1 ] && [ ! -e "$S/restart" ] && [ ! -e "$S/gone" ] && grep -q "^Uninstall Okarina: no $S/gone/install.sh" "$S/out" \
+  && ok "without the okarina folder the shelf script says so in one line, exits 1 and restarts nothing" || no "no folder: rc $rc '$(cat "$S/out")'"
 # package.sh: exactly the seven files, whatever else lies beside the programs.
 P="$T/bin"; mkdir -p "$P"
 python3 -c '
