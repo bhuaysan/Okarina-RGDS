@@ -6,8 +6,8 @@
 #   ext  = sh cci 3ds                     .cci and .3ds are games of the shelf, beside [3ds]'s own
 # ext keeps every word [3ds] has (BananaOS's default and the card's) and adds cci and 3ds. Other
 # sections and other keys of [3ds] stay as they are; a second run changes nothing. The file is
-# written whole to a temporary name and renamed; the first install keeps the old one as
-# systems.conf.before-okarina. The menu reads the file when it starts.
+# written whole to a temporary name and renamed; an install onto a card without Okarina's pick
+# keeps the old file as systems.conf.before-okarina (what --uninstall gives back). The menu reads the file when it starts.
 #   install.sh [--uninstall] [CONF [DEFAULT]]   (default /data/banana/systems.conf and its .default)
 # --uninstall takes Okarina's keys out of [3ds] again (below); the menu needs a restart for either.
 set -eu
@@ -39,8 +39,9 @@ has_key() {
 pick="$here/pick.sh %ROM%"
 tmp="$conf.okarina-tmp"
 if [ "$uninstall" = 1 ]; then
-  # Uninstall: the [3ds] keys install set go back to what the card had before the first install
-  # (systems.conf.before-okarina; without it the card had no file, so no [3ds] keys of its own).
+  # Uninstall: the [3ds] keys install set go back to what the card had before the last install
+  # (systems.conf.before-okarina, renewed by each install onto a card without Okarina's pick;
+  # without it the card had no file, so no [3ds] keys of its own).
   # - ext: the words install added are taken out, the others stay (one the player added since, too).
   #   Added are, when the card set ext, the default's words and "sh cci 3ds" it did not have; when
   #   it did not, "sh cci 3ds" less the default's, and the key goes if what is left is the default's
@@ -48,7 +49,7 @@ if [ "$uninstall" = 1 ]; then
   #   header of systems-merge) comes back as "ext =".
   # - pick goes back to the backup's when it is Okarina's line; anyone else's pick stays.
   # Other keys and sections, and an emptied [3ds] header, stay; a second run changes nothing.
-  # ASSUMPTION: the backup is the card before the first install, as install.sh writes it; flips if
+  # ASSUMPTION: the backup is the card before the last install, as install.sh writes it; flips if
   # the player replaced it by another file (then its [3ds] ext decides what was theirs).
   [ -f "$conf" ] || { echo "install: no $conf: nothing to take out"; exit 0; }
   before="$conf.before-okarina"
@@ -111,6 +112,13 @@ rm -f "$conf.okarina-new"
 if [ -f "$conf" ] && cmp -s "$tmp" "$conf"; then
   rm -f "$tmp"; echo "install: $conf already has Okarina's lines"; exit 0
 fi
-[ -f "$conf" ] && [ ! -e "$conf.before-okarina" ] && cp "$conf" "$conf.before-okarina"
+# The backup is the card right before this install: made anew whenever [3ds] has no Okarina pick
+# (a first install, or one after an uninstall and the player's edits since), kept while it has one
+# (a repeated install). No card file: no backup, and an old one goes (it is not this card's).
+if [ ! -f "$conf" ]; then
+  rm -f "$conf.before-okarina"
+elif [ ! -e "$conf.before-okarina" ] || [ "$(key_of "$conf" pick)" != "$pick" ]; then
+  cp "$conf" "$conf.before-okarina.okarina-tmp" && mv "$conf.before-okarina.okarina-tmp" "$conf.before-okarina"
+fi
 mv "$tmp" "$conf"
 echo "install: [3ds] in $conf: pick = $pick, ext = $words"

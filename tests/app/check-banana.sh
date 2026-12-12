@@ -212,5 +212,24 @@ printf '[3ds]\next = sh gba\n' >"$U/systems.conf.default"; printf '[3ds]\nname =
 sh "$B/install.sh" "$U/systems.conf" >/dev/null && sed -i 's/^ext = .*/ext = sh cci 3ds/' "$U/systems.conf" && sh "$B/install.sh" --uninstall "$U/systems.conf" >/dev/null
 printf '[3ds]\nname = A\next = sh\n' >"$T/f3want"
 cmp -s "$U/systems.conf" "$T/f3want" && ok "uninstall keeps an ext from which the player took one of the default's words" || no "uninstall player's removal: $(tr '\n' '|' <"$U/systems.conf")"
+# Two install/uninstall cycles with the player's edits between them give back the card of the
+# second install (the falsifier's cycle case of round 317); a backup left from a card file that is
+# gone is not used for a new one.
+Y="$K/cycle"; mkdir -p "$Y"; printf '[3ds]\next = sh\n' >"$Y/systems.conf.default"
+printf '[3ds]\npick = /old %%ROM%%\next = sh zip\n' >"$Y/systems.conf"
+sh "$B/install.sh" "$Y/systems.conf" >/dev/null && sh "$B/install.sh" --uninstall "$Y/systems.conf" >/dev/null
+printf '[3ds]\npick = /new %%ROM%%\next = sh zip cci\n' >"$Y/systems.conf"; cp "$Y/systems.conf" "$T/ymine"
+sh "$B/install.sh" "$Y/systems.conf" >/dev/null && sh "$B/install.sh" "$Y/systems.conf" >/dev/null &&
+  sh "$B/install.sh" --uninstall "$Y/systems.conf" >/dev/null && cp "$Y/systems.conf" "$T/y1" && sh "$B/install.sh" --uninstall "$Y/systems.conf" >/dev/null
+cmp -s "$T/y1" "$T/ymine" && cmp -s "$Y/systems.conf" "$T/ymine" \
+  && ok "a second install/uninstall cycle gives back the card as it was before that install (a repeated install or uninstall changes nothing)" || no "second cycle: want '$(tr '\n' '|' <"$T/ymine")', got '$(tr '\n' '|' <"$Y/systems.conf")'"
+printf '[3ds]\npick = /mine %%ROM%%\next = sh zip\n' >"$Y/systems.conf"; cp "$Y/systems.conf" "$T/ymine2"
+sh "$B/install.sh" "$Y/systems.conf" >/dev/null && sed -i 's/^ext = .*/ext = sh zip cci/' "$Y/systems.conf" &&
+  sh "$B/install.sh" "$Y/systems.conf" >/dev/null && sh "$B/install.sh" --uninstall "$Y/systems.conf" >/dev/null
+cmp -s "$Y/systems.conf" "$T/ymine2" && ok "an install that rewrites a card already holding Okarina's pick keeps the backup of the card before it" || no "repeated install rewrote the backup: $(tr '\n' '|' <"$Y/systems.conf")"
+rm "$Y/systems.conf"
+sh "$B/install.sh" "$Y/systems.conf" >/dev/null && sh "$B/install.sh" --uninstall "$Y/systems.conf" >/dev/null
+[ ! -e "$Y/systems.conf.before-okarina" ] && printf '[3ds]\n' | cmp -s - "$Y/systems.conf" \
+  && ok "an install that makes the card file drops an older card's backup, and uninstall then leaves [3ds] without keys" || no "stale backup: $(tr '\n' '|' <"$Y/systems.conf")"
 verdict=1
 exit $fail
