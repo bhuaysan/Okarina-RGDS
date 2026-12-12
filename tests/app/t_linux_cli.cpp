@@ -5,6 +5,8 @@
 // in --files. Usage: t_linux_cli; prints "PASS linux_cli" last.
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
+#include <stdlib.h>
 
 #include <initializer_list>
 
@@ -195,6 +197,37 @@ int main() {
                "--input-log", "1"}, &o, err, sizeof err) == 0 &&
             strcmp(o.touch, "fe5c0000.i2c") == 0 && o.input_log == 1,
         "--touch and --input-log taken");
+  // Mesa's shader cache (spike S44): default <files>/mesa-cache, created; a set environment wins;
+  // an uncreatable directory is one line and no cache.
+  {
+    char base[] = "/tmp/t_linux_cli_XXXXXX";
+    check(mkdtemp(base) != nullptr, "a scratch directory");
+    char dir[256], note[512], want[300];
+    snprintf(want, sizeof want, "%s/mesa-cache", base);
+    check(cli::mesa_cache(base, nullptr, dir, sizeof dir, note, sizeof note) == 1 &&
+              strcmp(dir, want) == 0 && access(want, W_OK) == 0,
+          "MESA_SHADER_CACHE_DIR unset: <files>/mesa-cache, created");
+    check(cli::mesa_cache(base, "", dir, sizeof dir, note, sizeof note) == 1 &&
+              cli::mesa_cache(base, nullptr, dir, sizeof dir, note, sizeof note) == 1,
+          "an empty value counts as unset; an existing directory is taken");
+    dir[0] = '\0';
+    check(cli::mesa_cache(base, "/elsewhere", dir, sizeof dir, note, sizeof note) == 0 &&
+              dir[0] == '\0',
+          "a set MESA_SHADER_CACHE_DIR wins, nothing created");
+    char file[300];
+    snprintf(file, sizeof file, "%s/afile", base);
+    FILE* f = fopen(file, "w");
+    if (f != nullptr) fclose(f);
+    check(cli::mesa_cache(file, nullptr, dir, sizeof dir, note, sizeof note) == 2 &&
+              strstr(note, "no Mesa shader cache") != nullptr && strstr(note, "afile/mesa-cache") != nullptr &&
+              strchr(note, '\n') == nullptr,
+          "a directory that cannot be created: one line naming it");
+    check(cli::mesa_cache("/nonexistent-okarina", nullptr, dir, sizeof dir, note, sizeof note) == 2,
+          "a missing --files: failure, not a crash");
+    rmdir(want);
+    unlink(file);
+    rmdir(base);
+  }
   if (g_fail != 0) {
     printf("FAIL linux_cli: %d checks\n", g_fail);
     return 1;

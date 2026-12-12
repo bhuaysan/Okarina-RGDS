@@ -1,9 +1,11 @@
 // okarina-linux's command line (cli.h).
 #include "cli.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 namespace cli {
 
@@ -164,6 +166,19 @@ core::Start start(const Options& o, char* source, size_t source_size) {
     a.romfs = "", a.apk_romfs = o.romfs;  // the core checks its shape (apk_romfs_ok)
   }
   return a;
+}
+
+int mesa_cache(const char* files, const char* env, char* dir, size_t dir_size, char* note,
+               size_t note_size) {
+  if (env != nullptr && env[0] != '\0') return 0;
+  const int n = snprintf(dir, dir_size, "%s/mesa-cache", files);
+  struct stat st;
+  if (n > 0 && size_t(n) < dir_size &&
+      (mkdir(dir, 0755) == 0 || (errno == EEXIST && stat(dir, &st) == 0 && S_ISDIR(st.st_mode))))
+    return 1;
+  snprintf(note, note_size, "okarina-linux: no Mesa shader cache: %s/mesa-cache cannot be created (%s)",
+           files, n > 0 && size_t(n) >= dir_size ? "path too long" : strerror(errno));
+  return 2;
 }
 
 }  // namespace cli

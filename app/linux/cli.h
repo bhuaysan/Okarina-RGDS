@@ -72,6 +72,17 @@ const char* usage();
 // name goes as the RomFS in `files` (the guest checks its numbers).
 core::Start start(const Options& o, char* source, size_t source_size);
 
+// Mesa's on-disk shader cache for this run (spike S44, docs/spikes/S44-texture-stall.md): on the
+// RG DS Plus Panfrost compiles its AFBC staging blit inside glTexSubImage2D, 3-5 s on the render
+// thread, whenever the cache lacks it; Mesa's default ($HOME/.cache) cannot be created under
+// BananaOS. `env` is the value of MESA_SHADER_CACHE_DIR (nullptr or "" when unset): a set value
+// wins and nothing is done (returns 0). Otherwise `<files>/mesa-cache` is created if missing (one
+// level, `files` exists) and put in `dir`: returns 1, the caller sets the variable before the
+// first EGL/GBM call. A directory that cannot be created returns 2 with one line in `note`; Mesa
+// then runs without a disk cache.
+int mesa_cache(const char* files, const char* env, char* dir, size_t dir_size, char* note,
+               size_t note_size);
+
 }  // namespace cli
 
 #endif  // APP_LINUX_CLI_H

@@ -28,6 +28,7 @@
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -83,6 +84,14 @@ int main(int argc, char** argv) {
     LOG("%s", err);
     fputs(cli::usage(), stderr);
     return 2;
+  }
+  // Before the first EGL/GBM call: Mesa reads MESA_SHADER_CACHE_DIR when the driver loads.
+  if (o.files != nullptr) {
+    char cache[1100], note[1300];
+    const int m = cli::mesa_cache(o.files, getenv("MESA_SHADER_CACHE_DIR"), cache, sizeof cache,
+                                  note, sizeof note);
+    if (m == 1) setenv("MESA_SHADER_CACHE_DIR", cache, 1);
+    if (m == 2) LOG("%s", note);
   }
   g_device = kms::device_open(o.card, err, sizeof err);
   if (g_device == nullptr) {
