@@ -1,7 +1,8 @@
 #!/bin/sh
 # The BananaOS release folder (ROADMAP item 147 slice 6, D64): build/linux-release/okarina/ with
 # exactly okarina-linux, okarina-import, libguest.so (the NDK guest, build/guest/guest), run.sh,
-# pick.sh, install.sh and README.txt (tools/linux/banana/). No game data: the player's dump stays
+# pick.sh, install.sh, "Install Okarina.sh", "Uninstall Okarina.sh" (the player copies those two to
+# the 3DS shelf's folder) and README.txt (tools/linux/banana/). No game data: the player's dump stays
 # theirs, the import makes the rest on the card. Each file is checked for its kind (the two
 # programs AArch64 ELF, the guest 32-bit ARM ELF, the rest text), nothing else is copied.
 #   sh tools/linux/package.sh [--bin DIR] [--guest FILE] [OUT]
@@ -45,12 +46,17 @@ need() {  # need FILE KIND
 need "$bin/okarina-linux" aarch64
 need "$bin/okarina-import" aarch64
 need "$guest" arm32
-for f in run.sh pick.sh install.sh README.txt; do need "$here/tools/linux/banana/$f" text; done
+for f in run.sh pick.sh install.sh "Install Okarina.sh" "Uninstall Okarina.sh" README.txt; do
+  need "$here/tools/linux/banana/$f" text
+done
 rm -rf "$out"
 mkdir -p "$out"
 cp "$bin/okarina-linux" "$bin/okarina-import" "$out/"
 cp "$guest" "$out/libguest.so"
-for f in run.sh pick.sh install.sh README.txt; do cp "$here/tools/linux/banana/$f" "$out/"; done
-chmod 755 "$out/okarina-linux" "$out/okarina-import" "$out/libguest.so" "$out/run.sh" "$out/pick.sh" "$out/install.sh"
+for f in run.sh pick.sh install.sh "Install Okarina.sh" "Uninstall Okarina.sh" README.txt; do
+  cp "$here/tools/linux/banana/$f" "$out/"
+done
+chmod 755 "$out/okarina-linux" "$out/okarina-import" "$out/libguest.so" "$out/run.sh" "$out/pick.sh" "$out/install.sh" \
+  "$out/Install Okarina.sh" "$out/Uninstall Okarina.sh"
 chmod 644 "$out/README.txt"
-echo "package: $out ($(ls "$out" | tr '\n' ' '))"
+echo "package: $out ($(ls "$out" | tr '\n' '|' | sed 's/|$//; s/|/, /g'))"

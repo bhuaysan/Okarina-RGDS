@@ -136,7 +136,7 @@ done
 (OKARINA_DIR="$S/gone" PATH="$S/bin:$PATH" sh "tools/linux/banana/Uninstall Okarina.sh" >"$S/out"); rc=$?
 [ "$rc" = 1 ] && [ ! -e "$S/restart" ] && [ ! -e "$S/gone" ] && grep -q "^Uninstall Okarina: no $S/gone/install.sh" "$S/out" \
   && ok "without the okarina folder the shelf script says so in one line, exits 1 and restarts nothing" || no "no folder: rc $rc '$(cat "$S/out")'"
-# package.sh: exactly the seven files, whatever else lies beside the programs.
+# package.sh: exactly the nine files, whatever else lies beside the programs.
 P="$T/bin"; mkdir -p "$P"
 python3 -c '
 import sys
@@ -144,9 +144,9 @@ def elf(path, cls, mach): open(path, "wb").write(b"\x7fELF" + bytes([cls]) + byt
 elf(sys.argv[1] + "/okarina-linux", 2, 183); elf(sys.argv[1] + "/okarina-import", 2, 183); elf(sys.argv[1] + "/guest", 1, 40); open(sys.argv[1] + "/guest", "ab").write(b"Android")' "$P"
 cp "$ROM" "$P/game.cci"; cp "$dir/code.elf" "$P/code.elf"; : >"$P/romfs.bin"
 sh tools/linux/package.sh --bin "$P" --guest "$P/guest" "$T/pkg/okarina" >/dev/null 2>"$T/pe"
-names=$(cd "$T/pkg/okarina" 2>/dev/null && LC_ALL=C ls | tr '\n' ' ')
-[ "$names" = "README.txt install.sh libguest.so okarina-import okarina-linux pick.sh run.sh " ] && [ -z "$(find "$T/pkg" -mindepth 2 -type d)" ] \
-  && ok "package holds exactly the two programs, the guest, the three scripts and README.txt (no .cci, code.elf or RomFS beside them)" || no "package: '$names' $(cat "$T/pe")"
+names=$(cd "$T/pkg/okarina" 2>/dev/null && LC_ALL=C ls | tr '\n' '|')
+[ "$names" = "Install Okarina.sh|README.txt|Uninstall Okarina.sh|install.sh|libguest.so|okarina-import|okarina-linux|pick.sh|run.sh|" ] && [ -z "$(find "$T/pkg" -mindepth 2 -type d)" ] \
+  && ok "package holds exactly the two programs, the guest, the five scripts and README.txt (no .cci, code.elf or RomFS beside them)" || no "package: '$names' $(cat "$T/pe")"
 if sh tools/linux/package.sh --bin "$P" --guest "$P/code.elf" "$T/pkg2" >/dev/null 2>&1; then no "package took code.elf as the guest"; else ok "package refuses a guest that is not a 32-bit ARM ELF"; fi
 # Falsify round 315: the cache's other keys, pick's extension filter, install's section bounds,
 # and no hash read from the dump in a refusal.
