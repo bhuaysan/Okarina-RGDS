@@ -58,23 +58,31 @@ cp tools/linux/banana/run.sh tools/linux/banana/pick.sh tools/linux/banana/insta
 line=$(sh "$B/pick.sh" "$ROM"); rc=$?
 eval "set -- $line"
 [ "$rc" = 0 ] && [ "$1" = "$B/run.sh" ] && [ "$2" = "$ROM" ] && [ $# = 2 ] && ok "pick prints run.sh's line with the dump's path intact (spaces, commas, a quote)" || no "pick printed '$line'"
-for f in "$T/other.3ds" "$T/x.sh" "$T/good.zip"; do
+for f in "$T/x.sh" "$T/good.zip"; do
   : >>"$f"; out=$(sh "$B/pick.sh" "$f"); rc=$?
   [ "$rc" = 0 ] && [ -z "$out" ] || { no "pick on $f printed '$out' rc $rc"; continue; }
 done
-[ "$fail" = 0 ] && ok "pick prints nothing for a foreign .3ds, a .sh and a .zip"
-# install.sh: idempotent, other sections and keys kept, ext the union with sh cci 3ds.
+[ "$fail" = 0 ] && ok "pick prints nothing for a .sh and a .zip"
+# Every .cci/.3ds/.cia/.cxi goes to run.sh, which says on the panels why one cannot be played.
+pk=0
+for f in "$T/other.3ds" "$T/a.CIA" "$T/b.cxi" "$T/c.3DS"; do
+  : >>"$f"; out=$(sh "$B/pick.sh" "$f"); rc=$?
+  set -- "" ""; [ -n "$out" ] && eval "set -- $out"
+  [ "$rc" = 0 ] && [ "$1" = "$B/run.sh" ] && [ "$2" = "$f" ] || { no "pick on $f printed '$out' rc $rc"; pk=1; }
+done
+[ "$pk" = 0 ] && ok "pick prints run.sh's line for a foreign .3ds, a .CIA, a .cxi and a .3DS (run.sh refuses them on the panels)"
+# install.sh: idempotent, other sections and keys kept, ext the union with sh cci 3ds cia cxi.
 C="$K/banana"; mkdir -p "$C"
 printf '[3ds]\nname = Nintendo 3DS\next = sh\nrun = x %%ROM%%\n\n[gba]\next = gba\n' >"$C/systems.conf.default"
 printf '# mine\n[gba]\nperf = balanced\n\n[3ds]\next = sh zip\npick = /old %%ROM%%\nperf = steady\n[nds]\nname = X\n' >"$C/systems.conf"
 cp "$C/systems.conf" "$T/before"
 sh "$B/install.sh" "$C/systems.conf" >/dev/null && cp "$C/systems.conf" "$T/once" && sh "$B/install.sh" "$C/systems.conf" >/dev/null
-printf '# mine\n[gba]\nperf = balanced\n\n[3ds]\nperf = steady\npick = %s/pick.sh %%ROM%%\next = sh zip cci 3ds\n[nds]\nname = X\n' "$B" >"$T/want"
+printf '# mine\n[gba]\nperf = balanced\n\n[3ds]\nperf = steady\npick = %s/pick.sh %%ROM%%\next = sh zip cci 3ds cia cxi\n[nds]\nname = X\n' "$B" >"$T/want"
 cmp -s "$T/once" "$T/want" && cmp -s "$C/systems.conf" "$T/once" && cmp -s "$C/systems.conf.before-okarina" "$T/before" \
   && ok "install merges pick and ext into [3ds], keeps the rest and a backup, and a second run changes nothing" || no "install: $(diff "$T/want" "$C/systems.conf" | head -5)"
 rm "$C/systems.conf"
 sh "$B/install.sh" "$C/systems.conf" >/dev/null
-printf '[3ds]\npick = %s/pick.sh %%ROM%%\next = sh cci 3ds\n' "$B" >"$T/want2"
+printf '[3ds]\npick = %s/pick.sh %%ROM%%\next = sh cci 3ds cia cxi\n' "$B" >"$T/want2"
 cmp -s "$C/systems.conf" "$T/want2" && ok "install makes the card's systems.conf when it has none" || no "install new: $(cat "$C/systems.conf")"
 # install.sh --uninstall: [3ds]'s pick and ext back to the card's before the first install, the
 # player's later words and anyone else's pick kept, other sections untouched, a second run a no-op.
@@ -101,7 +109,7 @@ printf '[3dsx]\npick = /x %%ROM%%\next = cci\n[3ds]\npick = /other/pick %%ROM%%\
 cmp -s "$U/systems.conf" "$T/u3bwant" && ok "uninstall leaves a pick the player set after the install, takes out only the recorded words, and leaves [3dsx]" || no "uninstall after the player's pick: $(diff "$T/u3bwant" "$U/systems.conf" | head -5)"
 U="$K/u4"; mkdir -p "$U"; cp "$C/systems.conf.default" "$U/"
 printf '[3ds]\nname = Mine\n' >"$U/systems.conf"; cp "$U/systems.conf" "$T/u4b"
-sh "$B/install.sh" "$U/systems.conf" >/dev/null && sed -i 's/^ext = .*/ext = sh cci 3ds gba/' "$U/systems.conf" && sh "$B/install.sh" --uninstall "$U/systems.conf" >/dev/null
+sh "$B/install.sh" "$U/systems.conf" >/dev/null && sed -i 's/^ext = .*/ext = sh cci 3ds cia cxi gba/' "$U/systems.conf" && sh "$B/install.sh" --uninstall "$U/systems.conf" >/dev/null
 printf '[3ds]\nname = Mine\next = sh gba\n' >"$T/u4want"
 cmp -s "$U/systems.conf" "$T/u4want" && ok "uninstall keeps a word the player added to ext after the install" || no "uninstall later word: $(cat "$U/systems.conf")"
 U="$K/u5"; mkdir -p "$U"
@@ -168,7 +176,7 @@ touch -r "$T/grow.cci" "$T/ref"; printf x >>"$T/grow.cci"; touch -r "$T/ref" "$T
 ! grep -q "^import: reused" "$T/fe3" && ok "a dump of another size with the same mtime is not reused" || no "size change reused: $(cat "$T/fe3")"
 printf '[gba]\npick = /x %%ROM%%\next = gba\n[3dsx]\next = a\npick = /y\n[3ds]\next = sh\n' >"$C/f.conf"
 sh "$B/install.sh" "$C/f.conf" "$C/none" >/dev/null
-printf '[gba]\npick = /x %%ROM%%\next = gba\n[3dsx]\next = a\npick = /y\n[3ds]\npick = %s/pick.sh %%ROM%%\next = sh cci 3ds\n' "$B" >"$T/fwant"
+printf '[gba]\npick = /x %%ROM%%\next = gba\n[3dsx]\next = a\npick = /y\n[3ds]\npick = %s/pick.sh %%ROM%%\next = sh cci 3ds cia cxi\n' "$B" >"$T/fwant"
 cmp -s "$C/f.conf" "$T/fwant" && ok "install leaves pick and ext of [gba] and [3dsx] alone" || no "install other sections: $(diff "$T/fwant" "$C/f.conf" | head -5)"
 cp "$ROM" "$T/exefs.cci"
 python3 -c '
@@ -197,7 +205,19 @@ printf -- '--files\n%s\n--libs\n%s\n--image\ncode.elf\n--romfs\n%s\n--save\nsave
   && ok "run.sh starts okarina-linux on the dump's import (a path with a space, \$, ' and a leading -) and returns its exit" || no "run.sh: rc $rc $(diff "$T/fargs" "$B/args" | head -4)"
 rm -f "$B/args"
 sh "$B/run.sh" "$T/exefs.cci"; rc=$?
-[ "$rc" = 1 ] && [ ! -e "$B/args" ] && ok "run.sh on a refused dump exits 1 and starts nothing" || no "run.sh refused dump: rc $rc, args $(cat "$B/args" 2>/dev/null | tr '\n' ' ')"
+# The refusal on the panels: okarina-linux --message with the file's name and import's reason.
+[ "$rc" = 1 ] && [ "$(sed -n 1p "$B/args")" = --message ] && sed -n 2p "$B/args" | grep -q "^Okarina cannot start this file:$" &&
+  sed -n 3p "$B/args" | grep -qx "exefs.cci" && sed -n 5p "$B/args" | grep -q "^the dump is damaged" && [ "$(sed -n 6,7p "$B/args" | tr '\n' ' ')" = "--message-keys any " ] &&
+  ! grep -q -- --files "$B/args" && grep -q "okarina: not started: the dump is damaged" "$(ls -1t "$B"/logs/okarina-*.log | head -n 1)" \
+  && ok "run.sh on a refused dump shows import's reason with the file's name on the panels, logs it, starts no game and exits 1" || no "run.sh refused dump: rc $rc, args $(cat "$B/args" 2>/dev/null | tr '\n' '|')"
+rm -f "$B/args"
+sh "$B/run.sh" "$T/other.3ds"; rc=$?
+[ "$rc" = 1 ] && sed -n 5p "$B/args" | grep -q "^not Ocarina of Time 3D" && ! grep -q -- --files "$B/args" \
+  && ok "run.sh on another game's dump says so on the panels" || no "run.sh other game: rc $rc, args $(cat "$B/args" 2>/dev/null | tr '\n' '|')"
+cp "$ROM" "$T/real.cia"; rm -f "$B/args"
+sh "$B/run.sh" "$T/real.cia"; rc=$?
+[ "$rc" = 1 ] && sed -n 5p "$B/args" | grep -q "^A .cia file is an install package" && ! grep -q -- --files "$B/args" \
+  && ok "run.sh on a .cia (even one holding a good dump) says a .cia is not a card dump and starts nothing" || no "run.sh .cia: rc $rc, args $(cat "$B/args" 2>/dev/null | tr '\n' '|')"
 # Falsify round 317: install.sh --uninstall's section bounds, an ext equal to the default's, a word
 # the player took out, and no temporary file left beside the card's file.
 U="$K/f1"; mkdir -p "$U"; cp "$C/systems.conf.default" "$U/"
@@ -213,7 +233,7 @@ cmp -s "$U/systems.conf" "$T/f2b" \
   && ok "uninstall reads the backup's pick and ext from its [3ds] only (another section's pick and ext do not count)" || no "uninstall backup bounds: $(diff "$T/f2b" "$U/systems.conf" | head -5)"
 U="$K/f3"; mkdir -p "$U"
 printf '[3ds]\next = sh gba\n' >"$U/systems.conf.default"; printf '[3ds]\nname = A\n' >"$U/systems.conf"
-sh "$B/install.sh" "$U/systems.conf" >/dev/null && sed -i 's/^ext = .*/ext = sh cci 3ds/' "$U/systems.conf" && sh "$B/install.sh" --uninstall "$U/systems.conf" >/dev/null
+sh "$B/install.sh" "$U/systems.conf" >/dev/null && sed -i 's/^ext = .*/ext = sh cci 3ds cia cxi/' "$U/systems.conf" && sh "$B/install.sh" --uninstall "$U/systems.conf" >/dev/null
 printf '[3ds]\nname = A\next = sh\n' >"$T/f3want"
 cmp -s "$U/systems.conf" "$T/f3want" && ok "uninstall keeps an ext from which the player took one of the default's words" || no "uninstall player's removal: $(tr '\n' '|' <"$U/systems.conf")"
 # Two install/uninstall cycles with the player's edits between them give back the card of the
@@ -253,8 +273,8 @@ sh "$B/install.sh" "$Z/systems.conf" >/dev/null; sed -i 's/^ext = .*/ext = sh cc
 sh "$B/install.sh" "$Z/systems.conf" >/dev/null; sh "$B/install.sh" --uninstall "$Z/systems.conf" >/dev/null
 ! grep -q "pick.sh" "$Z/systems.conf" && ok "uninstall after a repeated install onto a made card takes Okarina's pick out" || no "repeated install on a made card: $(tr '\n' '|' <"$Z/systems.conf")"
 zcard; printf '[3ds]\npick = %s/pick.sh %%ROM%%\next = sh cci 3ds\n' "$B" >"$Z/systems.conf"
-sh "$B/install.sh" "$Z/systems.conf" >"$T/zo" && sh "$B/install.sh" --uninstall "$Z/systems.conf" >/dev/null
-grep -q "already has" "$T/zo" && printf '[3ds]\n' | cmp -s - "$Z/systems.conf" \
-  && ok "a card installed before the state file (Okarina's pick, no state): install records it without a write, uninstall then takes it out" || no "pre-state card: $(tr '\n' '|' <"$Z/systems.conf") $(cat "$T/zo")"
+sh "$B/install.sh" "$Z/systems.conf" >"$T/zo" && cp "$Z/systems.conf" "$T/zi" && sh "$B/install.sh" --uninstall "$Z/systems.conf" >/dev/null
+printf '[3ds]\npick = %s/pick.sh %%ROM%%\next = sh cci 3ds cia cxi\n' "$B" | cmp -s - "$T/zi" && printf '[3ds]\n' | cmp -s - "$Z/systems.conf" \
+  && ok "a card installed before the state file (round 315: Okarina's pick, sh cci 3ds, no state): install adds cia cxi and records them, uninstall then takes all of Okarina's out" || no "pre-state card: $(tr '\n' '|' <"$Z/systems.conf") $(cat "$T/zo")"
 verdict=1
 exit $fail
