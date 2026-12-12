@@ -43,6 +43,7 @@
 #include "evdev.h"
 #include "input.h"
 #include "kms.h"
+#include "message.h"
 #include "pcm.h"
 #include "platform_linux.h"
 
@@ -107,6 +108,23 @@ int main(int argc, char** argv) {
     LOG("FAIL %s", err);
     kms::device_close(g_device);
     return 1;
+  }
+  if (o.message != nullptr) {
+    // No game (message.h): the text, the answer on stdout, the panels left off for the menu.
+    uint32_t mask = 0, key = 0;
+    message::parse_keys(o.message_keys, &mask);  // checked by cli::parse
+    char keys[160];
+    message::keys_text(mask, keys, sizeof keys);
+    const int r = message::show(g_device, panels, o.message,
+                                o.message_bottom != nullptr ? o.message_bottom : keys, mask,
+                                o.message_timeout, "/dev/input", &key, err, sizeof err);
+    kms::device_close(g_device);
+    if (r < 0) {
+      LOG("FAIL %s", err);
+      return 1;
+    }
+    printf("key=%s\n", message::key_name(key));
+    return r == 1 ? 0 : 3;
   }
   struct sigaction sa = {};
   sa.sa_handler = on_signal;

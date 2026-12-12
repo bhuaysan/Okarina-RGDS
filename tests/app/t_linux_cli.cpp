@@ -12,6 +12,8 @@
 
 #include "apk_romfs.h"
 #include "cli.h"
+#include "evdev.h"
+#include "message.h"
 
 namespace {
 int g_fail = 0;
@@ -199,6 +201,58 @@ int main() {
                "--input-log", "1"}, &o, err, sizeof err) == 0 &&
             strcmp(o.touch, "fe5c0000.i2c") == 0 && o.input_log == 1,
         "--touch and --input-log taken");
+  // --message (item 167): no run's options needed, the keys checked; the answers.
+  check(parse({"--message", "Hello"}, &o, err, sizeof err) == 0 && strcmp(o.message, "Hello") == 0 &&
+            strcmp(o.message_keys, "a") == 0 && o.message_bottom == nullptr &&
+            o.message_timeout == 600,
+        "--message needs no run's options; keys a, 600 s by default");
+  check(parse({"--message", "Q", "--message-keys", "a,y", "--message-bottom", "A keep",
+               "--message-timeout", "0"}, &o, err, sizeof err) == 0 &&
+            strcmp(o.message_keys, "a,y") == 0 && strcmp(o.message_bottom, "A keep") == 0 &&
+            o.message_timeout == 0,
+        "--message-keys, --message-bottom and --message-timeout taken");
+  check(parse({"--message", "Q", "--message-keys", "a,z"}, &o, err, sizeof err) == 2 &&
+            strstr(err, "--message-keys a,z names an unknown key") != nullptr,
+        "an unknown key refused by name");
+  {
+    uint32_t m = 0;
+    check(message::parse_keys("a,y", &m) && m == ((1u << 0) | (1u << 11)) &&
+              message::parse_keys("any", &m) && m == 0xFFFu && !message::parse_keys("", &m) &&
+              !message::parse_keys("a,", &m) && !message::parse_keys("ay", &m),
+          "parse_keys: a,y; any; an empty list, a trailing comma and an unknown name refused");
+    char t[80];
+    message::keys_text((1u << 0) | (1u << 11), t, sizeof t);
+    check(strcmp(t, "Press A or Y") == 0, "keys_text: Press A or Y");
+    message::keys_text((1u << 0) | (1u << 1) | (1u << 11), t, sizeof t);
+    check(strcmp(t, "Press A, B or Y") == 0, "keys_text: Press A, B or Y");
+    message::keys_text(0xFFFu, t, sizeof t);
+    check(strcmp(t, "Press any key") == 0, "keys_text: any");
+    input_event e = {};
+    // The PAD bits as evdev::pad_bit gives them (A bit 0, B bit 1, Y bit 11; t_linux_evdev).
+    const uint32_t a = 1u << 0, b = 1u << 1, y = 1u << 11, ay = a | y;
+    e.type = EV_KEY, e.code = BTN_EAST, e.value = 1;
+    check(message::answer(evdev::kJoypad, e, a, ay) == a && strcmp(message::key_name(a), "a") == 0,
+          "a press of A answers a");
+    e.value = 0;
+    check(message::answer(evdev::kJoypad, e, a, ay) == 0, "a release answers nothing");
+    e.value = 2;
+    check(message::answer(evdev::kJoypad, e, a, ay) == 0, "a repeat answers nothing");
+    e.value = 1;
+    check(message::answer(evdev::kJoypad, e, b, ay) == 0 &&
+              message::answer(evdev::kJoypad, e, 0, ay) == 0,
+          "a key not asked for, or with no 3DS button, answers nothing");
+    check(message::answer(evdev::kJoypad, e, y, ay) == y && strcmp(message::key_name(y), "y") == 0,
+          "Y answers y");
+    check(message::answer(evdev::kHome, e, 0, ay) == message::kHome &&
+              strcmp(message::key_name(message::kHome), "home") == 0 &&
+              strcmp(message::key_name(0), "none") == 0,
+          "the home key always answers home");
+    check(message::answer(evdev::kTouch, e, a, 0xFFFu) == 0 &&
+              message::answer(evdev::kLid, e, a, 0xFFFu) == 0,
+          "the touchscreen and the lid answer nothing");
+    e.type = EV_ABS;
+    check(message::answer(evdev::kJoypad, e, a, ay) == 0, "only key events answer");
+  }
   // Mesa's shader cache (spike S44): default <files>/mesa-cache, created; a set environment wins;
   // an uncreatable directory is one line and no cache.
   {

@@ -39,7 +39,7 @@ mkdir -p /tmp/o
 pids=""
 for f in app/jni/app.cpp app/jni/motion_core.cpp app/jni/input_core.cpp app/linux/evdev.cpp app/linux/main.cpp app/linux/kms.cpp app/linux/platform_linux.cpp \
          app/linux/drm_ops.cpp app/linux/cli.cpp app/linux/standins.cpp app/linux/audio_alsa.cpp \
-         app/linux/alsa_ops.cpp $PICA; do
+         app/linux/alsa_ops.cpp app/linux/text.cpp app/linux/message.cpp app/linux/message_show.cpp $PICA; do
   o=/tmp/o/$(echo "$f" | tr / _).o
   g++ -std=c++20 -O2 -Wall -Wextra -Werror -Wno-format-truncation -fno-exceptions -fno-rtti \
     -I app/jni -I app/linux -I runtime/pica -I runtime/pica/replay -I /usr/include/libdrm \

@@ -11,6 +11,7 @@
 #include <poll.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
 #include <xf86drm.h>
@@ -194,6 +195,48 @@ Ops ops(Device* d) {
   return Ops{d,          surface_create, surface_destroy,     lock_front, release,
              framebuffer, set_crtc,       page_flip,           wait_event, timestamp_monotonic,
              now,         sleep_until};
+}
+
+bool dumb_create(Device* d, uint32_t w, uint32_t h, Dumb* b, char* err, size_t err_size) {
+  *b = Dumb();
+  drm_mode_create_dumb c = {};
+  c.width = w, c.height = h, c.bpp = 32;  // color mode 32: DRM_FORMAT_XRGB8888
+  if (drmIoctl(d->fd, DRM_IOCTL_MODE_CREATE_DUMB, &c) != 0) {
+    snprintf(err, err_size, "kms: no %ux%u dumb buffer (%s)", w, h, strerror(errno));
+    return false;
+  }
+  b->handle = c.handle, b->pitch = c.pitch, b->size = c.size;
+  if (drmModeAddFB(d->fd, w, h, 24, 32, c.pitch, c.handle, &b->fb) != 0) {
+    snprintf(err, err_size, "kms: no framebuffer for a dumb buffer (%s)", strerror(errno));
+    b->fb = 0;
+    dumb_destroy(d, b);
+    return false;
+  }
+  drm_mode_map_dumb m = {};
+  m.handle = c.handle;
+  void* p = MAP_FAILED;
+  if (drmIoctl(d->fd, DRM_IOCTL_MODE_MAP_DUMB, &m) == 0)
+    p = mmap(nullptr, size_t(c.size), PROT_READ | PROT_WRITE, MAP_SHARED, d->fd, off_t(m.offset));
+  if (p == MAP_FAILED) {
+    snprintf(err, err_size, "kms: a dumb buffer cannot be mapped (%s)", strerror(errno));
+    dumb_destroy(d, b);
+    return false;
+  }
+  b->px = static_cast<uint32_t*>(p);
+  return true;
+}
+
+int dumb_show(Device* d, const Panel& p, const Dumb& b) { return set_crtc(d, p, b.fb); }
+
+void dumb_destroy(Device* d, Dumb* b) {
+  if (b->px != nullptr) munmap(b->px, size_t(b->size));
+  if (b->fb != 0) drmModeRmFB(d->fd, b->fb);
+  if (b->handle != 0) {
+    drm_mode_destroy_dumb x = {};
+    x.handle = b->handle;
+    drmIoctl(d->fd, DRM_IOCTL_MODE_DESTROY_DUMB, &x);
+  }
+  *b = Dumb();
 }
 
 }  // namespace kms

@@ -292,7 +292,7 @@ target_include_directories(app_t_linux_text PRIVATE app/linux)
 target_compile_options(app_t_linux_text PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 set_target_properties(app_t_linux_text PROPERTIES OUTPUT_NAME t_linux_text
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
-add_executable(app_t_linux_cli tests/app/t_linux_cli.cpp app/linux/cli.cpp)
+add_executable(app_t_linux_cli tests/app/t_linux_cli.cpp app/linux/cli.cpp app/linux/message.cpp)
 target_include_directories(app_t_linux_cli PRIVATE app/linux app/jni)
 target_compile_options(app_t_linux_cli PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 set_target_properties(app_t_linux_cli PROPERTIES OUTPUT_NAME t_linux_cli

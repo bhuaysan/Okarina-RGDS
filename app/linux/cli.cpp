@@ -7,6 +7,8 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include "message.h"
+
 namespace cli {
 
 namespace {
@@ -52,7 +54,13 @@ const char* usage() {
          "  --touch PATH     the bottom touchscreen: the one whose sysfs path holds PATH\n"
          "                   (default: fe5e0000.i2c)\n"
          "  --input-log N    1: a log line for every input event of the devices used (default: 0)\n"
-         "  --input-check S  no game: log the input devices found and every event for S seconds\n";
+         "  --input-check S  no game: log the input devices found and every event for S seconds\n"
+         "  --message TEXT   no game: TEXT on the top panel until a key answers; prints key=NAME\n"
+         "                   (exit 0), key=none when the time runs out (exit 3)\n"
+         "  --message-keys LIST  the keys that answer: a,b,x,y,l,r,start,select,up,down,left,\n"
+         "                   right or any (default: a); the home key always answers\n"
+         "  --message-bottom TEXT  the bottom panel's text (default: the keys, \"Press A\")\n"
+         "  --message-timeout S  seconds until key=none (default: 600; 0: no limit)\n";
 }
 
 int parse(int argc, char** argv, Options* o, char* err, size_t err_size) {
@@ -78,6 +86,9 @@ int parse(int argc, char** argv, Options* o, char* err, size_t err_size) {
     else if (strcmp(a, "--input") == 0) o->input = v;
     else if (strcmp(a, "--audio-device") == 0) o->audio_device = v;
     else if (strcmp(a, "--touch") == 0) o->touch = v;
+    else if (strcmp(a, "--message") == 0) o->message = v;
+    else if (strcmp(a, "--message-bottom") == 0) o->message_bottom = v;
+    else if (strcmp(a, "--message-keys") == 0) o->message_keys = v;
     else if (int* to = strcmp(a, "--frames") == 0    ? &o->frames
                        : strcmp(a, "--lever") == 0   ? &o->lever
                        : strcmp(a, "--native") == 0  ? &o->native
@@ -92,12 +103,13 @@ int parse(int argc, char** argv, Options* o, char* err, size_t err_size) {
                        : strcmp(a, "--audio-buffer") == 0 ? &o->audio_buffer_ms
                        : strcmp(a, "--input-log") == 0 ? &o->input_log
                        : strcmp(a, "--input-check") == 0 ? &o->input_check
+                       : strcmp(a, "--message-timeout") == 0 ? &o->message_timeout
                                                      : nullptr;
              to != nullptr) {
       const int lo = to == &o->lever || to == &o->native ? -1
                      : to == &o->audio_hw ? 1 : to == &o->audio_buffer_ms ? 10 : 0;
       const int hi = to == &o->audio_hw ? 32 : to == &o->audio_buffer_ms ? 500
-                     : to == &o->input_check ? 3600
+                     : to == &o->input_check || to == &o->message_timeout ? 3600
                      : to == &o->profile ? 2 : to == &o->flip || to == &o->audio || to == &o->input_log ? 1 : to == &o->profile_off ? int(core::kProfileOffAll) : 999999999;
       if (!number(v, lo, hi, to)) {
         snprintf(err, err_size, "okarina-linux: %s %s is not a number from %d to %d", a, v, lo, hi);
@@ -109,6 +121,14 @@ int parse(int argc, char** argv, Options* o, char* err, size_t err_size) {
     }
   }
   if (o->input_check > 0) return 0;  // no run: nothing else is needed
+  if (o->message != nullptr) {
+    uint32_t mask = 0;
+    if (!message::parse_keys(o->message_keys, &mask)) {
+      snprintf(err, err_size, "okarina-linux: --message-keys %s names an unknown key", o->message_keys);
+      return 2;
+    }
+    return 0;  // no run either
+  }
   const char* missing = o->files == nullptr ? "--files" : o->image == nullptr ? "--image"
                         : o->romfs == nullptr ? "--romfs" : nullptr;
   if (missing != nullptr) {
