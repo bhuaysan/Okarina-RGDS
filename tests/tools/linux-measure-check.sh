@@ -47,8 +47,8 @@ out=$(lm p5-scene1 --host rgds --romfs $R --dry-run --out "$S/out" 2>&1)
 n=$((n + 1))
 steps=$(printf '%s\n' "$out" | grep -c '^PLAN: ')
 order=$(printf '%s\n' "$out" | sed -n 's/^PLAN: \([a-z0-9]*\) .*/\1/p' | tr '\n' ' ')
-if [ "$steps" -ne 15 ] || [ "$order" != "ssh scp scp scp scp scp ssh ssh ssh ssh ssh scp scp python3 python3 " ]; then
-  echo "FAIL the dry run's fifteen steps in order (got $steps: $order)"; fail=1
+if [ "$steps" -ne 17 ] || [ "$order" != "ssh scp scp scp scp scp ssh ssh ssh ssh ssh ssh ssh scp scp python3 python3 " ]; then
+  echo "FAIL the dry run's seventeen steps in order (got $steps: $order)"; fail=1
 fi
 # The device's state (spike S39): read after the governor is set and after the run, before the
 # governor goes back, into <out>/<tag>.state-start and -end, only reading sysfs/procfs; then
@@ -98,7 +98,9 @@ if ! printf '%s\n' "$out" | grep -qF "PLAN: scp -o BatchMode=yes -P 22 $S/scenes
   echo "FAIL the scene's input and a fresh save copied, guest.log pulled"; fail=1
 fi
 n=$((n + 1))
-if printf '%s\n' "$out" | grep -q 'rm '; then echo "FAIL the dry run deletes something on the device"; fail=1; fi
+# A rm names only D/files/shader-cache (the run's copy) and, with --cold-mesa, D/cache-cold-<stamp>.
+if printf '%s\n' "$out" | grep -oE 'rm -r [^ ;]*' | grep -qvxF 'rm -r /data/okarina/run/files/shader-cache'; then
+  echo "FAIL the dry run deletes more than the run's own shader-cache copy"; fail=1; fi
 if [ -d "$S/out" ] && [ -n "$(ls -A "$S/out")" ]; then echo "FAIL the dry run wrote into --out"; fail=1; fi
 # The GPU governor: set before the run, the old values kept on the device and put back after it,
 # as three steps in that order; the default is performance, --gpu-governor and LM_GPU_GOVERNOR change it,
@@ -147,6 +149,35 @@ n=$((n + 1))
 printf '%s\n' "$out2" | grep -qF "MESA_SHADER_CACHE_DIR=/data/mc timeout" || { echo "FAIL LM_MESA_CACHE is not used"; fail=1; }
 expect 2 "--mesa-cache must be an absolute path" "a relative Mesa cache" -- p5-scene1 --host h --romfs $R --mesa-cache mc
 expect 2 "take only letters, digits" "a Mesa cache with a shell character" -- p5-scene1 --host h --romfs $R --mesa-cache '/x;reboot'
+# The app's shader cache (round 316): shared across run dirs, copied into D/files/shader-cache before
+# the run (the app refuses a symlink there) and back after it, in that order around the run;
+# --cold-shaders: an empty cache of its own, nothing copied in or back; --cold-mesa's dir is removed.
+out2=$(lm p5-scene1 --host rgds --romfs $R --dry-run --dir /data/okarina/rx 2>&1)
+n=$((n + 1))
+a=$(printf '%s\n' "$out2" | grep -n 'cp -R /data/okarina/app-shader-cache/. /data/okarina/rx/files/shader-cache/' | cut -d: -f1)
+r=$(printf '%s\n' "$out2" | grep -n 'okarina-linux --files' | cut -d: -f1)
+b=$(printf '%s\n' "$out2" | grep -n 'cp -R /data/okarina/rx/files/shader-cache/. /data/okarina/app-shader-cache/' | cut -d: -f1)
+if ! printf '%s\n' "$out2" | grep -qxF "linux-measure: app shader cache: shared /data/okarina/app-shader-cache" ||
+   [ -z "$a" ] || [ -z "$b" ] || [ "$a" -ge "$r" ] || [ "$r" -ge "$b" ] ||
+   ! printf '%s\n' "$out2" | grep -qF -- "rm -r /data/okarina/rx/files/shader-cache; }"; then
+  echo "FAIL the app shader cache is not shared (copy in, run, copy back, remove: $a $r $b)"; fail=1
+fi
+out2=$(lm p5-scene1 --host rgds --romfs $R --dry-run --dir /data/okarina/rx --cold-shaders 2>&1)
+n=$((n + 1))
+if ! printf '%s\n' "$out2" | grep -qxF "linux-measure: app shader cache: cold (empty D/files/shader-cache, shared /data/okarina/app-shader-cache left alone)" ||
+   printf '%s\n' "$out2" | grep -qE 'cp -R|mkdir /data/okarina/rx/files/shader-cache' ||
+   ! printf '%s\n' "$out2" | grep -qF "rm -r /data/okarina/rx/files/shader-cache; }"; then
+  echo "FAIL --cold-shaders copies the shared cache in or back, or leaves the run's own"; fail=1
+fi
+out2=$(lm p5-scene1 --host rgds --romfs $R --dry-run --dir /data/okarina/rx --cold-mesa 2>&1)
+n=$((n + 1))
+printf '%s\n' "$out2" | grep -qE "\[ ! -d /data/okarina/rx/cache-cold-[0-9-]+ \] \|\| rm -r /data/okarina/rx/cache-cold-[0-9-]+; true" ||
+  { echo "FAIL --cold-mesa's own cache dir is not removed after the run"; fail=1; }
+out2=$(LM_APP_CACHE=/data/ac lm p5-scene1 --host rgds --romfs $R --dry-run 2>&1)
+n=$((n + 1))
+printf '%s\n' "$out2" | grep -qF "cp -R /data/ac/. /data/okarina/run/files/shader-cache/" || { echo "FAIL LM_APP_CACHE is not used"; fail=1; }
+expect 2 "--app-cache must be an absolute path" "a relative app cache" -- p5-scene1 --host h --romfs $R --app-cache ac
+expect 2 "take only letters, digits" "an app cache with a shell character" -- p5-scene1 --host h --romfs $R --app-cache '/x;reboot'
 # The options and the environment: user, key, port, directory; LM_HOST and LM_ROMFS.
 out=$(LM_HOST=10.0.0.5 LM_ROMFS=$R LM_USER=ben LM_KEY=/k/id LM_PORT=2222 LM_DIR=/data/ok lm p5-scene3 --dry-run 2>&1)
 n=$((n + 1))
