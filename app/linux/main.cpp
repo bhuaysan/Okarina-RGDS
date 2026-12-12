@@ -46,6 +46,7 @@
 #include "message.h"
 #include "pcm.h"
 #include "platform_linux.h"
+#include "prelink.h"
 
 // app_log.h on Linux: one line on stderr, written whole by one write().
 void app_log(const char* fmt, ...) {
@@ -158,6 +159,16 @@ int main(int argc, char** argv) {
     }
     reader.stop();
     LOG("okarina-linux: input check ended");
+    return 0;
+  }
+  // The first start links item 141's program list before the run (prelink.h, ROADMAP item 168):
+  // after the Mesa cache is set (above) and before the run's KMS and GBM surfaces exist, so its
+  // text has the panels to itself. Whatever it returns, the run starts (a program not linked
+  // ahead links in play), unless a signal came during it.
+  prelink::run(g_device, panels, o.files, o.romfs, o.image, &g_signal);
+  if (g_signal.load() != 0) {
+    LOG("okarina-linux: signal %d before the run: nothing started", g_signal.load());
+    kms::device_close(g_device);
     return 0;
   }
   linux_platform::open(kms::ops(g_device), panels, o.flip);

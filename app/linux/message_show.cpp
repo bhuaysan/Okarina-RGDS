@@ -133,4 +133,54 @@ int show(kms::Device* device, const kms::Panel panels[2], const char* top, const
   return result;
 }
 
+bool board_open(kms::Device* device, const kms::Panel panels[2], Board* board, char* err,
+                size_t err_size) {
+  *board = Board{};
+  for (int i = 0; i < 2; ++i) {
+    board->canvas[i] =
+        static_cast<uint32_t*>(malloc(size_t(panels[i].width) * panels[i].height * 4));
+    if (board->canvas[i] == nullptr ||
+        !kms::dumb_create(device, panels[i].width, panels[i].height, &board->b[i], err,
+                          err_size)) {
+      if (board->canvas[i] == nullptr) snprintf(err, err_size, "message: no memory for a panel");
+      if (i == 1) kms::dumb_destroy(device, &board->b[0]);
+      free(board->canvas[0]), free(board->canvas[1]);
+      *board = Board{};
+      return false;
+    }
+  }
+  board->open = true;
+  board_draw(board, panels, "", "");
+  for (int i = 0; i < 2; ++i) {
+    const int r = kms::dumb_show(device, panels[i], board->b[i]);
+    if (r != 0) {
+      snprintf(err, err_size, "kms: %s cannot be set (%s)", panels[i].name, strerror(-r));
+      board_close(device, board);
+      return false;
+    }
+  }
+  return true;
+}
+
+void board_draw(Board* board, const kms::Panel panels[2], const char* top, const char* bottom) {
+  if (!board->open) return;
+  for (int i = 0; i < 2; ++i) {
+    const int w = int(panels[i].width), h = int(panels[i].height);
+    const text::Canvas c{board->canvas[i], w, h, w};
+    if (i == 0) text::draw(c, top, kTopScale, kMargin, kFg, kBg);
+    else text::draw(c, bottom, kBottomScale, kMargin, kKeysFg, kBg);
+    for (int y = 0; y < h; ++y)
+      memcpy(board->b[i].px + size_t(y) * (board->b[i].pitch / 4), board->canvas[i] + size_t(y) * w,
+             size_t(w) * 4);
+  }
+}
+
+void board_close(kms::Device* device, Board* board) {
+  if (!board->open) return;
+  kms::dumb_destroy(device, &board->b[0]);
+  kms::dumb_destroy(device, &board->b[1]);
+  free(board->canvas[0]), free(board->canvas[1]);
+  *board = Board{};
+}
+
 }  // namespace message
