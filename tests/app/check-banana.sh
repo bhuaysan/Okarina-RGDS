@@ -76,6 +76,46 @@ rm "$C/systems.conf"
 sh "$B/install.sh" "$C/systems.conf" >/dev/null
 printf '[3ds]\npick = %s/pick.sh %%ROM%%\next = sh cci 3ds\n' "$B" >"$T/want2"
 cmp -s "$C/systems.conf" "$T/want2" && ok "install makes the card's systems.conf when it has none" || no "install new: $(cat "$C/systems.conf")"
+# install.sh --uninstall: [3ds]'s pick and ext back to the card's before the first install, the
+# player's later words and anyone else's pick kept, other sections untouched, a second run a no-op.
+U="$K/u1"; mkdir -p "$U"; cp "$C/systems.conf.default" "$U/"
+cp "$T/before" "$U/systems.conf"
+sh "$B/install.sh" "$U/systems.conf" >/dev/null && sh "$B/install.sh" --uninstall "$U/systems.conf" >"$T/u1o" && cp "$U/systems.conf" "$T/u1" &&
+  sh "$B/install.sh" --uninstall "$U/systems.conf" >"$T/u1o2"
+printf '# mine\n[gba]\nperf = balanced\n\n[3ds]\nperf = steady\npick = /old %%ROM%%\next = sh zip\n[nds]\nname = X\n' >"$T/uwant"
+cmp -s "$T/u1" "$T/uwant" && cmp -s "$U/systems.conf" "$T/u1" && cmp -s "$U/systems.conf.before-okarina" "$T/before" && grep -q "taken out" "$T/u1o" && grep -q "no Okarina lines" "$T/u1o2" \
+  && ok "uninstall gives [3ds] back the card's own pick and ext, keeps the rest, and a second run changes nothing" || no "uninstall: $(diff "$T/uwant" "$U/systems.conf" | head -5) $(cat "$T/u1o" "$T/u1o2")"
+U="$K/u2"; mkdir -p "$U"; cp "$C/systems.conf.default" "$U/"
+sh "$B/install.sh" "$U/systems.conf" >/dev/null && sh "$B/install.sh" --uninstall "$U/systems.conf" >/dev/null
+printf '[3ds]\n' >"$T/u2want"
+cmp -s "$U/systems.conf" "$T/u2want" && ok "uninstall after an install that made the file leaves [3ds] without keys (no empty ext)" || no "uninstall of a made file: $(cat "$U/systems.conf")"
+U="$K/u3"; mkdir -p "$U"; cp "$C/systems.conf.default" "$U/"
+printf '[3dsx]\npick = %s/pick.sh %%ROM%%\next = cci\n[3ds]\npick = /other/pick %%ROM%%\next = sh cci 3ds zip\nrun = y\n' "$B" >"$U/systems.conf"
+sh "$B/install.sh" --uninstall "$U/systems.conf" >/dev/null
+printf '[3dsx]\npick = %s/pick.sh %%ROM%%\next = cci\n[3ds]\npick = /other/pick %%ROM%%\next = sh zip\nrun = y\n' "$B" >"$T/u3want"
+cmp -s "$U/systems.conf" "$T/u3want" && [ ! -e "$U/systems.conf.before-okarina" ] \
+  && ok "uninstall without a backup takes only cci and 3ds out, keeps another pick, a later word and [3dsx]" || no "uninstall without backup: $(diff "$T/u3want" "$U/systems.conf" | head -5)"
+U="$K/u4"; mkdir -p "$U"; cp "$C/systems.conf.default" "$U/"
+printf '[3ds]\nname = Mine\n' >"$U/systems.conf"; cp "$U/systems.conf" "$T/u4b"
+sh "$B/install.sh" "$U/systems.conf" >/dev/null && sed -i 's/^ext = .*/ext = sh cci 3ds gba/' "$U/systems.conf" && sh "$B/install.sh" --uninstall "$U/systems.conf" >/dev/null
+printf '[3ds]\nname = Mine\next = sh gba\n' >"$T/u4want"
+cmp -s "$U/systems.conf" "$T/u4want" && ok "uninstall keeps a word the player added to ext after the install" || no "uninstall later word: $(cat "$U/systems.conf")"
+U="$K/u5"; mkdir -p "$U"
+sh "$B/install.sh" "$U/systems.conf" "$U/no.default" >/dev/null && sh "$B/install.sh" --uninstall "$U/systems.conf" "$U/no.default" >/dev/null
+cmp -s "$U/systems.conf" "$T/u2want" && ok "uninstall with no default file writes no empty ext (which would take [3ds]'s extensions away)" || no "uninstall without a default: $(cat "$U/systems.conf")"
+for b in 'ext =' 'ext = zip' 'ext = sh cci'; do
+  U="$K/u6"; rm -rf "$U"; mkdir -p "$U"; cp "$C/systems.conf.default" "$U/"
+  printf '[3ds]\n%s\n' "$b" >"$U/systems.conf"; cp "$U/systems.conf" "$T/u6b"
+  sh "$B/install.sh" "$U/systems.conf" >/dev/null && sh "$B/install.sh" --uninstall "$U/systems.conf" >/dev/null
+  cmp -s "$U/systems.conf" "$T/u6b" || { no "uninstall of a card with '$b': $(cat "$U/systems.conf" | tr '\n' '|')"; u6=1; }
+done
+[ -z "${u6:-}" ] && ok "uninstall gives back a card's own ext exactly: none at all, one without the default's sh, one with cci"
+U="$K/u7"; mkdir -p "$U"; cp "$C/systems.conf.default" "$U/"
+printf '%s\n' '[3ds]' 'pick = /my\tools\pick %ROM%' >"$U/systems.conf"; cp "$U/systems.conf" "$T/u7b"
+sh "$B/install.sh" "$U/systems.conf" >/dev/null && sh "$B/install.sh" --uninstall "$U/systems.conf" >/dev/null
+cmp -s "$U/systems.conf" "$T/u7b" && ok "uninstall gives back a pick with backslashes as it was" || no "uninstall backslash pick: $(cat "$U/systems.conf")"
+sh "$B/install.sh" --uninstall "$K/none/systems.conf" >/dev/null 2>&1; rc=$?
+[ "$rc" = 0 ] && [ ! -e "$K/none" ] && ok "uninstall with no systems.conf changes nothing" || no "uninstall without a file: rc $rc"
 # package.sh: exactly the seven files, whatever else lies beside the programs.
 P="$T/bin"; mkdir -p "$P"
 python3 -c '
