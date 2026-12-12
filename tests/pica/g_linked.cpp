@@ -292,6 +292,16 @@ int main() {
     const uint32_t held_again = fshader::preload(keys, nkeys + 1);
     const fshader::Prelinked checked = fshader::prelink_pair(keys[0], "", "");
     const uint32_t dropped_again = fshader::preload_drop();
+    // Round 318: a room asked before each pair's load ends the preload at its first false; the
+    // pairs after it are not loaded (fshader.h preload).
+    static uint32_t s_asks;
+    s_asks = 0;
+    const uint32_t held_room = fshader::preload(keys, nkeys + 1, [] { return ++s_asks <= 2; });
+    const uint32_t asks_room = s_asks;
+    const uint32_t dropped_room = fshader::preload_drop();
+    printf("room: %u held of %u keys, room asked %u times, %u dropped\n", held_room, nkeys + 1,
+           asks_room, dropped_room);
+    CHECK(held_room == 2 && asks_room == 3 && dropped_room == 2);
     const uint32_t live_after = live();
     printf("held lifetimes: %u held with a key twice, %u again, %u dropped; %u live programs "
            "before, %u after\n", held_twice, held_again, dropped_again, live_before, live_after);

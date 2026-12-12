@@ -110,6 +110,10 @@ struct Start {
   // (preload_keys.h, fshader.h preload), 0: each when a draw first needs it. Android gives 0 (on
   // its Mali a binary loads in ~1 ms), okarina-linux 1 (cli.cpp: Panfrost's take 75-154 ms).
   int preload;
+  // With preload: the pairs are loaded only while /proc/meminfo's MemAvailable is at least this
+  // many MB (preload_keys.h preload_room), 0: every listed pair. Android gives 0, okarina-linux
+  // cli.cpp's kPreloadReserveMb.
+  int preload_reserve_mb;
 };
 
 // The parts of a measured run's profile (Start::profile, 1 or 2) that Start::profile_off leaves

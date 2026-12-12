@@ -203,7 +203,10 @@ int main(int argc, char** argv) {
   static const uint64_t kDrawn[2] = {kKeys[1], kKeys[3]};
   char keys_path[1300];
   snprintf(keys_path, sizeof keys_path, "%s/shader-cache/preload.keys", files);
-  if (!timed) {
+  // Round 318: the pace-3 run preloads the same list under a reserve no device has (1 TB of
+  // MemAvailable): the room is asked once and the preload ends before its first pair.
+  const bool bounded_out = timed && every == 3;
+  if (!timed || bounded_out) {
     char cache[1300];
     snprintf(cache, sizeof cache, "%s/shader-cache", files);
     mkdir(cache, 0700);
@@ -215,7 +218,10 @@ int main(int argc, char** argv) {
       fclose(f);
     }
     a.preload = 1;  // okarina-linux's (cli.cpp start; t_linux_cli checks it)
-    fake::preload_draws(kStages, kDrawn, 2);
+    // Round 318: bounded by MemAvailable as okarina-linux's is (cli.h kPreloadReserveMb), here
+    // 1 MB, which the test's host has.
+    a.preload_reserve_mb = bounded_out ? 1 << 20 : 1;
+    if (!bounded_out) fake::preload_draws(kStages, kDrawn, 2);
   }
   fake::timer(1);
   const uint64_t id = core::start(a);
@@ -307,6 +313,29 @@ int main(int argc, char** argv) {
           "preload: the list's keys preloaded before play, each once, none past a broken line");
     check(fake::log_lines("shader preload: 3 of 3 listed pairs loaded before play in ") == 1,
           "the preload logged with its count");
+    check(fake::preload_room_asks() == 3 &&
+              fake::log_lines("shader preload: within the reserve of 1 MB (MemAvailable ") == 1,
+          "the preload asked the room before each of its 3 pairs, within the reserve");
+    // Round 318: preload_keys.h's MemAvailable and room, on /proc/meminfo-format files.
+    char mi[1300];
+    snprintf(mi, sizeof mi, "%s/meminfo", dir);
+    auto meminfo = [&](const char* text) {
+      FILE* m = fopen(mi, "w");
+      if (m != nullptr) fputs(text, m), fclose(m);
+    };
+    uint64_t kb = 7;
+    meminfo("MemTotal:        1004964 kB\nMemFree:          500000 kB\n"
+            "MemAvailable:     409600 kB\nBuffers:              0 kB\n");
+    check(preload_mem_available_kb(mi, &kb) && kb == 409600u, "MemAvailable read in kB");
+    check(preload_room(mi, 400, &kb) && kb == 409600u, "400 MB available: room under a 400 MB reserve");
+    meminfo("MemTotal:        1004964 kB\nMemAvailable:     409599 kB\n");
+    check(!preload_room(mi, 400, &kb) && kb == 409599u, "1 kB short of the reserve: no room");
+    meminfo("MemTotal:        1004964 kB\nMemFree:          900000 kB\n");
+    check(!preload_room(mi, 1, &kb) && kb == 0u, "no MemAvailable line: no room, 0 kB");
+    unlink(mi);
+    check(!preload_room(mi, 1, &kb) && kb == 0u, "no file: no room");
+    check(preload_mem_available_kb("/proc/meminfo", &kb) && kb > 0u,
+          "this host's /proc/meminfo has MemAvailable");
     check(fake::log_lines("shader preload: 1 taken by draws, 2 dropped untaken; 2 pair loads this run") == 1,
           "the run's end logs the preloaded programs taken and dropped");
     uint64_t list[8];
@@ -336,6 +365,12 @@ int main(int argc, char** argv) {
     check(nc == kPreloadKeys && big[0] == 5000u && big[kPreloadKeys - 1] == 5000u + kPreloadKeys - 1 &&
               big[kPreloadKeys] == 7u,
           "a list past the cap: its first 256 keys read, nothing written past the cap");
+  } else if (bounded_out) {
+    uint64_t got[8];
+    check(fake::preloaded(got, 8) == 0 && fake::preload_room_asks() == 1 &&
+              fake::log_lines("shader preload: 0 of 3 listed pairs loaded before play in ") == 1 &&
+              fake::log_lines("shader preload: stopped by the reserve of 1048576 MB (MemAvailable ") == 1,
+          "a reserve above MemAvailable: the room asked once, no pair preloaded, the stop logged");
   } else {
     // Falsify round 301: a run with core::Start::preload 0 (Android's) never calls
     // fshader::preload and says so once.

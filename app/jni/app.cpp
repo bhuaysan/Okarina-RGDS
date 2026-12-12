@@ -99,6 +99,7 @@ struct Options {
   int profile_off;  // core::Start's: the kProfileOff* parts of the profile left out
   int pace;         // core::Start's: 1 queues a new picture by its distance in guest VBlanks
   int preload;      // core::Start's: 1 loads preload.keys' linked pairs before the guest starts
+  int preload_reserve_mb;  // core::Start's: the MemAvailable the preload leaves (0: no bound)
   int audio, audio_hw;  // round 104: 1 plays the audio ring; its high-water mark in frames
   int quiet_ms;  // round 105: a guest that publishes no frame for this long is ended (0: never)
   int skip;      // round 115: which replayed frames go unshown (SkipRule, --ei skip)
@@ -2196,6 +2197,17 @@ struct PreloadList {
   }
 };
 
+// The preload's bound (core::Start::preload_reserve_mb): asked by fshader::preload before each
+// pair it loads; the MemAvailable it read last, and whether it ended the preload.
+uint64_t g_preload_avail_kb = 0;
+bool g_preload_stopped = false;
+bool preload_room_left() {
+  const bool room = preload_room("/proc/meminfo", uint32_t(g_opt.preload_reserve_mb),
+                                 &g_preload_avail_kb);
+  g_preload_stopped = !room;
+  return room;
+}
+
 // ROADMAP item 151 (the linked programs, lever bit 5 clear): a linked pair the cache has no binary of is linked on the pair
 // thread (pairlink.h), never by a draw; one line each, and one for the run at its end.
 void link_off_render(uint64_t key, double ms, bool ok) {
@@ -2287,9 +2299,19 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     preload_list.nold = preload_keys_read(preload_list.path, preload_list.old, kPreloadKeys);
     if (g_opt.preload != 0) {
       const uint64_t t0 = now_ns();
-      const uint32_t held = fshader::preload(preload_list.old, preload_list.nold);
+      g_preload_stopped = false, g_preload_avail_kb = 0;
+      const bool bounded = g_opt.preload_reserve_mb > 0;
+      const uint32_t held = fshader::preload(preload_list.old, preload_list.nold,
+                                             bounded ? preload_room_left : nullptr);
       LOG("shader preload: %u of %u listed pairs loaded before play in %.0f ms", held,
           preload_list.nold, double(now_ns() - t0) / 1e6);
+      if (bounded) {
+        uint64_t after = 0;
+        preload_mem_available_kb("/proc/meminfo", &after);
+        LOG("shader preload: %s the reserve of %d MB (MemAvailable %llu MB when asked last, %llu "
+            "MB after)", g_preload_stopped ? "stopped by" : "within", g_opt.preload_reserve_mb,
+            (unsigned long long)(g_preload_avail_kb / 1024), (unsigned long long)(after / 1024));
+      }
     } else {
       LOG("shader preload: off (%u pairs listed)", preload_list.nold);
     }
@@ -3488,6 +3510,7 @@ uint64_t start(const Start& a) {
   g_opt.profile_off = a.profile_off;
   g_opt.pace = a.pace;
   g_opt.preload = a.preload;
+  g_opt.preload_reserve_mb = a.preload_reserve_mb;
   g_opt.audio = a.audio, g_opt.audio_hw = a.audio_hw;
   g_opt.quiet_ms = a.quiet_ms;
   g_opt.skip = a.skip;

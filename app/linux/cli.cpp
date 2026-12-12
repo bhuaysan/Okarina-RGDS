@@ -146,6 +146,7 @@ core::Start start(const Options& o, char* source, size_t source_size) {
   // on time outside transition seconds rose from 96-98 % to 98.4-98.7 % (round 301's D39 screening,
   // docs/perf.md 2026-12-11); the start takes about 6 s longer for 58 pairs.
   a.preload = 1;
+  a.preload_reserve_mb = kPreloadReserveMb;
   a.audio = o.audio, a.audio_hw = o.audio_hw;  // default 24 frames (117 ms), cli.h
   a.image = o.image, a.save = o.save, a.input = o.input, a.fault = "";
   a.quiet_ms = 5000, a.skip = 4, a.counter_on = 0, a.place = o.place;

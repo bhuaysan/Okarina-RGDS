@@ -224,6 +224,8 @@ void sensor_stall(int ms);
 // to the app's load log at the run's end, before it writes its list; the arrays must outlive it).
 uint32_t preloaded(uint64_t* keys, uint32_t cap);
 void preload_draws(const char* const* stages, const uint64_t* keys, uint32_t n);
+// How often the last fshader::preload asked the app's room function (0: it gave none).
+uint32_t preload_room_asks();
 // Item 141: a link in play as fshader::Cache::get reports one, through the log the app set
 // (fshader::set_link_log); false while none is set.
 bool link_log(const char* stage, uint64_t glsl_hash, uint64_t key, double ms);

@@ -149,6 +149,8 @@ int main() {
         "the scene's script, profile and window passed on");
   check(a.pace == 1, "okarina-linux queues a new picture by its distance in guest VBlanks (pace 1)");
   check(a.preload == 1, "okarina-linux preloads the linked pairs earlier runs drew (preload 1)");
+  check(a.preload_reserve_mb == 400 && cli::kPreloadReserveMb == 400,
+        "okarina-linux's preload leaves 400 MB of MemAvailable (round 318: 256 pairs were OOM-killed)");
   check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--preload", "0"}, &o, err,
               sizeof err) == 2 &&
             strcmp(err, "okarina-linux: unknown option --preload") == 0,
