@@ -29,7 +29,8 @@ mkdir -p "$here/$out"
 # The sources the APK's library has (app/build.sh) without Android's: the core, runtime/pica and
 # its replay library without its two programs, and the Linux glue in place of app_android.cpp,
 # audio.cpp (audio_alsa.cpp in its place), input.cpp (evdev.cpp in its place, the portable
-# input_core.cpp kept), motion.cpp, import.cpp and shaders.cpp.
+# input_core.cpp kept), motion.cpp, import.cpp and shaders.cpp (its JNI; the links themselves,
+# shader_link.cpp, are built, with prelink.cpp and prelink_run.cpp in place of the JNI).
 # shellcheck disable=SC2016
 podman run --rm --arch arm64 --security-opt label=disable -v "$here:/src:ro" -v "$here/$out:/out" \
   -w /src "$IMAGE" sh -c '
@@ -39,7 +40,8 @@ mkdir -p /tmp/o
 pids=""
 for f in app/jni/app.cpp app/jni/motion_core.cpp app/jni/input_core.cpp app/linux/evdev.cpp app/linux/main.cpp app/linux/kms.cpp app/linux/platform_linux.cpp \
          app/linux/drm_ops.cpp app/linux/cli.cpp app/linux/standins.cpp app/linux/audio_alsa.cpp \
-         app/linux/alsa_ops.cpp app/linux/text.cpp app/linux/message.cpp app/linux/message_show.cpp $PICA; do
+         app/linux/alsa_ops.cpp app/linux/text.cpp app/linux/message.cpp app/linux/message_show.cpp \
+         app/jni/shader_link.cpp app/linux/prelink.cpp app/linux/prelink_run.cpp $PICA; do
   o=/tmp/o/$(echo "$f" | tr / _).o
   g++ -std=c++20 -O2 -Wall -Wextra -Werror -Wno-format-truncation -fno-exceptions -fno-rtti \
     -I app/jni -I app/linux -I runtime/pica -I runtime/pica/replay -I /usr/include/libdrm \

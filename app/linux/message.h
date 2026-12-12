@@ -24,6 +24,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "drm_ops.h"
 #include "kms.h"
 
 namespace kms {
@@ -54,6 +55,22 @@ void keys_text(uint32_t mask, char* out, size_t out_size);
 int show(kms::Device* device, const kms::Panel panels[2], const char* top, const char* bottom,
          uint32_t mask, int timeout_s, const char* input_dir, uint32_t* key, char* err,
          size_t err_size);
+
+// Text on the panels that the program changes while it works (prelink.h: the first start's
+// progress), without waiting for a key: open() makes and shows a dumb buffer on each panel,
+// draw() redraws them, close() removes them (the panels go off, as after show()). Each text is
+// drawn whole into memory first and then copied into the scanned-out buffer, so a panel shows the
+// old text or the new one, never a cleared one between them.
+struct Board {
+  kms::Dumb b[2];
+  uint32_t* canvas[2] = {nullptr, nullptr};
+  bool open = false;
+};
+// False with `err` when the panels cannot be shown (nothing is left made).
+bool board_open(kms::Device* device, const kms::Panel panels[2], Board* board, char* err,
+                size_t err_size);
+void board_draw(Board* board, const kms::Panel panels[2], const char* top, const char* bottom);
+void board_close(kms::Device* device, Board* board);
 
 }  // namespace message
 
