@@ -2210,7 +2210,8 @@ bool test_build(const std::string& hex) {
   return list.find("," + hex + ",") != std::string::npos;
 }
 
-romcore::Kind check_header(std::FILE* f, std::string* detail, std::string* region) {
+romcore::Kind check_header(std::FILE* f, std::string* detail, std::string* region,
+                           std::string* build) {
   using romcore::Kind;
   uint8_t b[0x400];
   const auto got = [&](uint64_t off, size_t n) { return read_at(f, off, b, n); };
@@ -2280,6 +2281,7 @@ romcore::Kind check_header(std::FILE* f, std::string* detail, std::string* regio
     return Kind::revision;
   }
   *region = title->region;
+  *build = code_hex;
   return Kind::ok;
 }
 
@@ -2295,7 +2297,7 @@ romcore::Check check_rom(const char* path, romcore::ProgressFn fn, void* ctx,
     c.detail = std::strerror(errno);
     return c;
   }
-  c.kind = check_header(f, &c.detail, &c.region);
+  c.kind = check_header(f, &c.detail, &c.region, &c.build);
   if (c.kind == Kind::cut_short) c.detail = "the file ends inside a header";
   if (c.kind != Kind::ok) {
     std::fclose(f);
@@ -2504,6 +2506,20 @@ const char* kind_name(Kind k) {
 
 Check check(const char* path, ProgressFn progress, void* ctx) {
   return check_rom(path, progress, ctx);
+}
+
+Check identify(const char* path) {
+  Check c;
+  std::FILE* f = std::fopen(path, "rb");
+  if (!f) {
+    c.kind = Kind::unreadable;
+    c.detail = std::strerror(errno);
+    return c;
+  }
+  c.kind = check_header(f, &c.detail, &c.region, &c.build);
+  if (c.kind == Kind::cut_short) c.detail = "the file ends inside a header";
+  std::fclose(f);
+  return c;
 }
 
 Check import_romfs(const char* rom, const char* out_dir, ProgressFn progress, void* ctx) {

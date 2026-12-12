@@ -2383,20 +2383,25 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   // Round 150: an owner's play (no input script) is recorded (record_begin). Its log is the
   // recording's guest.log, and <files>/guest.log a symlink to it; any other run writes
   // <files>/guest.log itself, made anew (a symlink of an earlier run is removed, never followed).
+  // The core reads the guest's log by its own path (r.guest_log), never through the symlink: on
+  // a file system without symlinks (exFAT, BananaOS's /data: symlink() fails with EPERM) the link
+  // is missing and only the line below says so; the run, its title line and its end log hold.
   char rec[1300], rec_input[1400], rec_log[1400];
   // Item 131: a run from a state is not recorded (the guest refuses it: a recording replays from
   // the start).
   if (g_opt.input[0] == '\0' && r.from[0] != '\0') LOG("record: none, a run from a state is not recorded");
   const bool recorded = g_opt.input[0] == '\0' && r.from[0] == '\0' && record_begin(save, rec, sizeof rec);
   unlink(log);
-  snprintf(r.guest_log, sizeof r.guest_log, "%s", log);  // the recording's through the symlink
+  snprintf(r.guest_log, sizeof r.guest_log, "%s", log);
   if (recorded) {
     snprintf(rec_input, sizeof rec_input, "%s/play.input", rec);
     snprintf(rec_log, sizeof rec_log, "%s/guest.log", rec);
+    snprintf(r.guest_log, sizeof r.guest_log, "%s", rec_log);
     char target[1400];
     snprintf(target, sizeof target, "%s", rec + strlen(g_opt.files) + 1);   // recordings/<name>
     strncat(target, "/guest.log", sizeof target - strlen(target) - 1);
-    if (symlink(target, log) != 0) LOG("FAIL record: %s -> %s: %s", log, target, strerror(errno));
+    if (symlink(target, log) != 0)
+      LOG("record: no link %s -> %s (%s); the guest's log is %s", log, target, strerror(errno), rec_log);
   }
   posix_spawn_file_actions_t actions;
   posix_spawn_file_actions_init(&actions);

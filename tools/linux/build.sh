@@ -6,7 +6,8 @@
 # build/guest/guest, unchanged.
 #
 # Usage (from the repository root):
-#   sh tools/linux/build.sh [out-dir]        build <out-dir>/okarina-linux (default build/linux-arm64)
+#   sh tools/linux/build.sh [out-dir]        build <out-dir>/okarina-linux and okarina-import
+#                                            (default build/linux-arm64)
 #   sh tools/linux/build.sh --image          make the container image (once; needs the network)
 #   sh tools/linux/build.sh --check          exit 3 when the image is missing (the gate's skip)
 # The image is localhost/okarina-linux-arm64:12 (tools/linux/Containerfile); podman runs the arm64
@@ -50,8 +51,21 @@ for p in $pids; do wait "$p" || st=1; done
 [ "$st" -eq 0 ]
 g++ -o /out/okarina-linux /tmp/o/*.o -static-libstdc++ -static-libgcc -Wl,--no-undefined \
   -lEGL -lGLESv2 -lgbm -ldrm -lasound -lpthread -lm
+# okarina-import, the helper of the BananaOS launcher (app/linux/import_cache.h): romcore without
+# the main of romtool, as the APK has it.
+mkdir -p /tmp/i
+pids=""
+for f in app/linux/import_main.cpp app/linux/import_cache.cpp romtool/src/romtool.cpp; do
+  g++ -std=c++20 -O2 -Wall -Wextra -Werror -fno-exceptions -fno-rtti -DROMTOOL_NO_MAIN \
+    -I app/linux -I romtool/src -c "$f" -o /tmp/i/$(basename "$f").o &
+  pids="$pids $!"
+done
+for p in $pids; do wait "$p" || st=1; done
+[ "$st" -eq 0 ]
+g++ -o /out/okarina-import /tmp/i/*.o -static-libstdc++ -static-libgcc -Wl,--no-undefined -lpthread
+/out/okarina-import 2>&1 | head -n 1
 # It loads and runs on arm64 glibc: its usage, and its named refusal of a device without KMS.
 /out/okarina-linux --help | head -n 1
 /out/okarina-linux --files /tmp --image c --romfs /r:0:1 --card /dev/null 2>&1 | head -n 1
 '
-echo "build-linux: $out/okarina-linux"
+echo "build-linux: $out/okarina-linux $out/okarina-import"

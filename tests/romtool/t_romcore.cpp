@@ -84,6 +84,23 @@ int main(int argc, char** argv) {
   const romcore::Check c = romcore::check(good, on_progress, &seen);
   expect(c.kind == romcore::Kind::ok, "check accepts the CTR-P-AQEE Rev 1 fixture");
   expect(c.region == "USA", "check names the region of CTR-P-AQEE: USA");
+  // The build's identifier (D62): the fixture's .code hash, one of the test hook's.
+  const char* known = std::getenv("OKARINA_TEST_BUILD_SHA256");
+  expect(c.build.size() == 64 && c.build.find_first_not_of("0123456789abcdef") == std::string::npos &&
+             known != nullptr && std::string(",").append(known).append(",").find("," + c.build + ",") != std::string::npos,
+         "check names the build by the fixture's .code hash (64 lowercase hex digits)");
+  // identify: the header checks alone - the same kind, region and build, no range.
+  const romcore::Check id = romcore::identify(good);
+  expect(id.kind == romcore::Kind::ok && id.region == "USA" && id.build == c.build &&
+             id.romfs_offset == 0 && id.romfs_size == 0,
+         "identify names the build and region check names, without a range");
+  expect(romcore::identify(argv[6]).kind == romcore::Kind::foreign &&
+             romcore::identify(argv[6]).build.empty(),
+         "identify refuses another product code as foreign, naming no build");
+  expect(romcore::identify(argv[8]).kind == romcore::Kind::ok,
+         "identify reads headers only: a changed RomFS level 3 block passes it (check refuses it)");
+  expect(romcore::identify((scratch + "/no-such.cci").c_str()).kind == romcore::Kind::unreadable,
+         "identify names a missing file unreadable");
   char line[1200];
   std::snprintf(line, sizeof line, "%s:0x%llx:0x%llx", good, (unsigned long long)c.romfs_offset,
                 (unsigned long long)c.romfs_size);
