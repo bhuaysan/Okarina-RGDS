@@ -4133,6 +4133,32 @@ int main(int argc, char** argv) {
       snprintf(want, sizeof want, ", record %s/%s/play.input", d, name);
       check(g != nullptr && strstr(g, want) != nullptr, "the start line does not name the record");
     }
+  } else if (strcmp(g_case, "record-nolink") == 0) {
+    // A recorded run where <files>/guest.log cannot become the symlink (BananaOS's exFAT /data
+    // refuses symlink() with EPERM; here a non-empty directory stands in its way, so unlink and
+    // symlink both fail): the run is recorded and ends ok, one line names the missing link, and
+    // the core still reads the guest's log - its title line reaches logcat (title_step) from the
+    // recording's guest.log.
+    char d[1400], f[1500];
+    snprintf(d, sizeof d, "%s/save", g_files);
+    mkdir(d, 0700);
+    char log[1400];
+    snprintf(log, sizeof log, "%s/guest.log", g_files);
+    check(mkdir(log, 0700) == 0, "cannot plant the directory");
+    snprintf(f, sizeof f, "%s/keep", log);
+    put_file(f, "in the way");
+    Args a;
+    start(a);
+    const char* end = fake::log_wait("END ", 5000);
+    check(end != nullptr && strncmp(end, "END ok:", 7) == 0, "the run did not end ok");
+    check(fake::log_lines("record: no link ") == 1, "the missing link is not named once");
+    check(fake::log_lines("FAIL record") == 0, "the missing link is logged as a FAIL");
+    check(fake::log_lines("guest: title US language 1") == 1,
+          "the guest's title line did not reach logcat without the link");
+    const char* names = recordings();
+    check(strlen(names) == 16, "not exactly one recording");
+    snprintf(f, sizeof f, "%s/recordings/%.15s/guest.log", g_files, names);
+    check(strstr(slurp(f), "fake guest: frames") != nullptr, "the recording has not the guest's log");
   } else if (strcmp(g_case, "measure-present") == 0) {
     // The MEASURE present line (app.cpp PresentCount): a guest whose screens change every second
     // frame, the bottom screen at every third of those changes (fake::bottom_change_every). Each
