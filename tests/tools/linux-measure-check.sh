@@ -41,7 +41,7 @@ expect 2 "unknown option --adb" "an unknown option" -- p5-scene1 --host h --romf
 expect 2 "the kit $S/empty has no okarina-linux" "a kit without the program" -- p5-scene1 --host h --romfs $R --kit "$S/empty"
 expect 2 "p5-scene2 needs $S/scenes/p5-scene2/play.input" "a scene not recorded" -- p5-scene2 --host h --romfs $R
 # The dry run: the steps in order, with the defaults (root, port 22, /data/okarina/run, governor performance).
-expect 0 "PLAN: ssh -o BatchMode=yes -p 22 root@rgds mkdir -p /data/okarina/run/files /data/okarina/run/libs /data/okarina/run/cache" \
+expect 0 "PLAN: ssh -o BatchMode=yes -p 22 root@rgds mkdir -p /data/okarina/run/files /data/okarina/run/libs /data/okarina/mesa-cache" \
   "the dry run's first step with the defaults" -- p5-scene1 --host rgds --romfs $R --dry-run
 out=$(lm p5-scene1 --host rgds --romfs $R --dry-run --out "$S/out" 2>&1)
 n=$((n + 1))
@@ -88,7 +88,7 @@ python3 "$here/tools/linux-state.py" "$S/st0" "$S/none" >/dev/null 2>&1; [ $? -e
 n=$((n + 1))
 run=$(printf '%s\n' "$out" | grep '^PLAN: ssh .*okarina-linux')
 case "$run" in
-  *"MESA_SHADER_CACHE_DIR=/data/okarina/run/cache timeout 240 ./okarina-linux --files /data/okarina/run/files --libs /data/okarina/run/libs --image code.elf --romfs $R --save lm-"*" --input p5-scene1.input --frames 3100 --profile 1 --profile-off 1 --warmup 13 --measure 38 2>/data/okarina/run/p5-scene1-1.log"*) ;;
+  *"MESA_SHADER_CACHE_DIR=/data/okarina/mesa-cache timeout 240 ./okarina-linux --files /data/okarina/run/files --libs /data/okarina/run/libs --image code.elf --romfs $R --save lm-"*" --input p5-scene1.input --frames 3100 --profile 1 --profile-off 1 --warmup 13 --measure 38 2>/data/okarina/run/p5-scene1-1.log"*) ;;
   *) echo "FAIL the run's command line (p5-scene1's frames, warm-up and window; got: $run)"; fail=1 ;;
 esac
 n=$((n + 1))
@@ -128,6 +128,25 @@ out2=$(LM_APP_ARGS="--audio 0" lm p5-scene1 --host rgds --romfs $R --dry-run 2>&
 n=$((n + 1))
 printf '%s\n' "$out2" | grep -qF -- "--measure 38 --audio 0 2>" || { echo "FAIL LM_APP_ARGS is not appended"; fail=1; }
 expect 2 "has a character other than letters" "app args with a shell character" -- p5-scene1 --host h --romfs $R --app-args '--audio 0;reboot'
+# The Mesa cache (spike S44): shared across run dirs by default, named in a "mesa cache:" line;
+# --cold-mesa gives the run an empty cache of its own, --mesa-cache / LM_MESA_CACHE move the shared one.
+out2=$(lm p5-scene1 --host rgds --romfs $R --dry-run --dir /data/okarina/rx 2>&1)
+n=$((n + 1))
+printf '%s\n' "$out2" | grep -qxF "linux-measure: mesa cache: shared /data/okarina/mesa-cache" &&
+  printf '%s\n' "$out2" | grep -qF "MESA_SHADER_CACHE_DIR=/data/okarina/mesa-cache timeout" ||
+  { echo "FAIL a new run dir does not share the Mesa cache"; fail=1; }
+out2=$(lm p5-scene1 --host rgds --romfs $R --dry-run --dir /data/okarina/rx --cold-mesa 2>&1)
+n=$((n + 1))
+printf '%s\n' "$out2" | grep -qE "^linux-measure: mesa cache: cold /data/okarina/rx/cache-cold-[0-9]{8}-[0-9]{6}$" &&
+  printf '%s\n' "$out2" | grep -qE "mkdir -p /data/okarina/rx/files /data/okarina/rx/libs /data/okarina/rx/cache-cold-" &&
+  printf '%s\n' "$out2" | grep -qE "MESA_SHADER_CACHE_DIR=/data/okarina/rx/cache-cold-[0-9-]+ timeout" &&
+  ! printf '%s\n' "$out2" | grep -qF "okarina/mesa-cache" ||
+  { echo "FAIL --cold-mesa does not give the run its own empty cache"; fail=1; }
+out2=$(LM_MESA_CACHE=/data/mc lm p5-scene1 --host rgds --romfs $R --dry-run 2>&1)
+n=$((n + 1))
+printf '%s\n' "$out2" | grep -qF "MESA_SHADER_CACHE_DIR=/data/mc timeout" || { echo "FAIL LM_MESA_CACHE is not used"; fail=1; }
+expect 2 "--mesa-cache must be an absolute path" "a relative Mesa cache" -- p5-scene1 --host h --romfs $R --mesa-cache mc
+expect 2 "take only letters, digits" "a Mesa cache with a shell character" -- p5-scene1 --host h --romfs $R --mesa-cache '/x;reboot'
 # The options and the environment: user, key, port, directory; LM_HOST and LM_ROMFS.
 out=$(LM_HOST=10.0.0.5 LM_ROMFS=$R LM_USER=ben LM_KEY=/k/id LM_PORT=2222 LM_DIR=/data/ok lm p5-scene3 --dry-run 2>&1)
 n=$((n + 1))

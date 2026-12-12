@@ -19,6 +19,11 @@
 #   --out O       where the logs go (default: build/measure/linux-<profile>-<date>)
 #   --app-args A  more okarina-linux options, appended to the run's (LM_APP_ARGS; words of
 #                 letters, digits and - _ : . only), e.g. an A/B lever "--audio-hw 24"
+#   --mesa-cache C  the Mesa shader cache all runs share on the device (LM_MESA_CACHE, default
+#                 /data/okarina/mesa-cache, outside every run dir; created, never emptied here)
+#   --cold-mesa   this run gets an empty Mesa cache of its own, D/cache-cold-<stamp> (the first play's
+#                 case: spike S44, Panfrost compiles its AFBC blit in a texture upload, 3-5 s, once
+#                 per cache); the shared cache is left alone
 #   --dry-run     print the steps (PLAN: lines) and exit 0; nothing is copied or started
 #
 # Each scene is its recorded input from the boot and the save as it was (<scenes>/<profile>/play.input
@@ -35,12 +40,15 @@
 # time_in_state, the thermal zones, banana-ui parked or running), and tools/linux-state.py prints
 # their difference (a "linux-state:" line); a state not read is named, the run goes on. A run waits at most
 # the profile's length + 120 s (timeout on the device); the save's name is fresh per run, nothing on the
-# device is deleted. The run's MESA_SHADER_CACHE_DIR is D/cache (Mesa's default under /root cannot be
-# created there; a cold link took up to 24 s). Nothing under /root, /run/banana or dropbear is touched. Exit 2: an argument or a scene file missing.
+# device is deleted. The run's MESA_SHADER_CACHE_DIR is the shared cache (above; Mesa's default under
+# /root cannot be created there), so a new run dir is not cold, or D/cache-cold-<stamp> with --cold-mesa.
+# The cache state goes to a "linux-measure: mesa cache: ..." line and <out>/<profile>-1.mesa-cache
+# ("shared <path>" or "cold <path>"): a perf row states it ("shared" is warm only after an earlier run
+# on the same device compiled what the scene needs). Nothing under /root, /run/banana or dropbear is touched. Exit 2: an argument or a scene file missing.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 PROFILE=${1:-}
-[ -n "$PROFILE" ] && shift || { sed -n '4,21p' "$0" >&2; exit 2; }
+[ -n "$PROFILE" ] && shift || { sed -n '4,27p' "$0" >&2; exit 2; }
 case "$PROFILE" in
   p5-scene1) FRAMES=3100; WARMUP=13; MEASURE=38; LEN=120 ;;
   p5-scene2) FRAMES=6731; WARMUP=11; MEASURE=101; LEN=200 ;;
@@ -49,17 +57,18 @@ case "$PROFILE" in
 esac
 HOST=${LM_HOST:-}; USER_=${LM_USER:-root}; KEY=${LM_KEY:-}; PORT=${LM_PORT:-22}
 DIR=${LM_DIR:-/data/okarina/run}; GOV=${LM_GPU_GOVERNOR:-performance}; KIT=${LM_KIT:-$here/../build/linux-kit}; ROMFS=${LM_ROMFS:-}
-OUT=; DRY=0; APPARGS=${LM_APP_ARGS:-}
+OUT=; DRY=0; COLD=0; MESA=${LM_MESA_CACHE:-/data/okarina/mesa-cache}; APPARGS=${LM_APP_ARGS:-}
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1; shift; continue ;;
-    --host|--user|--key|--port|--dir|--kit|--romfs|--out|--gpu-governor|--app-args)
+    --cold-mesa) COLD=1; shift; continue ;;
+    --host|--user|--key|--port|--dir|--kit|--romfs|--out|--gpu-governor|--app-args|--mesa-cache)
       [ $# -ge 2 ] || { echo "linux-measure: $1 needs a value" >&2; exit 2; } ;;
     *) echo "linux-measure: unknown option $1" >&2; exit 2 ;;
   esac
   case "$1" in
     --host) HOST=$2 ;; --user) USER_=$2 ;; --key) KEY=$2 ;; --port) PORT=$2 ;;
-    --dir) DIR=$2 ;; --kit) KIT=$2 ;; --romfs) ROMFS=$2 ;; --out) OUT=$2 ;; --gpu-governor) GOV=$2 ;; --app-args) APPARGS=$2 ;;
+    --dir) DIR=$2 ;; --kit) KIT=$2 ;; --romfs) ROMFS=$2 ;; --out) OUT=$2 ;; --gpu-governor) GOV=$2 ;; --app-args) APPARGS=$2 ;; --mesa-cache) MESA=$2 ;;
   esac
   shift 2
 done
@@ -72,6 +81,11 @@ case "$DIR" in
   /*) ;;
   *) echo "linux-measure: --dir must be an absolute path, got '$DIR'" >&2; exit 2 ;;
 esac
+case "$MESA" in
+  /*) ;;
+  *) echo "linux-measure: --mesa-cache must be an absolute path, got '$MESA'" >&2; exit 2 ;;
+esac
+case "$MESA$DIR" in *[!a-zA-Z0-9._/-]*) echo "linux-measure: --mesa-cache and --dir take only letters, digits and . _ / -" >&2; exit 2 ;; esac
 case "$GOV" in ''|*[!a-z_0-9]*) echo "linux-measure: --gpu-governor $GOV is not a governor name (lower case letters, digits, _)" >&2; exit 2 ;; esac
 case "$APPARGS" in *[!a-zA-Z0-9\ ._:-]*) echo "linux-measure: --app-args '$APPARGS' has a character other than letters, digits, space and - _ : ." >&2; exit 2 ;; esac
 case "$PORT" in ''|*[!0-9]*) echo "linux-measure: --port $PORT is not a number" >&2; exit 2 ;; esac
@@ -89,6 +103,8 @@ fi
 STAMP=$(date +%Y%m%d-%H%M%S)
 OUT=${OUT:-$here/../build/measure/linux-$PROFILE-$STAMP}
 SAVE=lm-$STAMP
+if [ "$COLD" -eq 1 ]; then MESADIR=$DIR/cache-cold-$STAMP; MESASTATE="cold $MESADIR"
+else MESADIR=$MESA; MESASTATE="shared $MESADIR"; fi
 TAG=$PROFILE-1
 
 SSH_OPTS="-o BatchMode=yes -p $PORT"; SCP_OPTS="-o BatchMode=yes -P $PORT"
@@ -107,10 +123,11 @@ state_at() {  # $1: start or end; the state into <out>/<tag>.state-$1
   if [ "$DRY" -eq 1 ]; then echo "PLAN: ssh $SSH_OPTS $AT $STATE >$OUT/$TAG.state-$1"; return 0; fi
   ssh $SSH_OPTS "$AT" "$STATE" >"$OUT/$TAG.state-$1" || echo "linux-measure: the device's state ($1) not read" >&2
 }
-RUN="cd $DIR && MESA_SHADER_CACHE_DIR=$DIR/cache timeout $((LEN + 120)) ./okarina-linux --files $DIR/files --libs $DIR/libs --image code.elf --romfs $ROMFS --save $SAVE --input $PROFILE.input --frames $FRAMES --profile 1 --profile-off 1 --warmup $WARMUP --measure $MEASURE${APPARGS:+ $APPARGS} 2>$DIR/$TAG.log; echo exit \$? >>$DIR/$TAG.log"
+RUN="cd $DIR && MESA_SHADER_CACHE_DIR=$MESADIR timeout $((LEN + 120)) ./okarina-linux --files $DIR/files --libs $DIR/libs --image code.elf --romfs $ROMFS --save $SAVE --input $PROFILE.input --frames $FRAMES --profile 1 --profile-off 1 --warmup $WARMUP --measure $MEASURE${APPARGS:+ $APPARGS} 2>$DIR/$TAG.log; echo exit \$? >>$DIR/$TAG.log"
 
-[ "$DRY" -eq 1 ] || mkdir -p "$OUT"
-step ssh $SSH_OPTS "$AT" "mkdir -p $DIR/files $DIR/libs $DIR/cache"
+[ "$DRY" -eq 1 ] || { mkdir -p "$OUT"; echo "$MESASTATE" >"$OUT/$TAG.mesa-cache"; }
+echo "linux-measure: mesa cache: $MESASTATE"
+step ssh $SSH_OPTS "$AT" "mkdir -p $DIR/files $DIR/libs $MESADIR"
 step scp $SCP_OPTS "$KIT/okarina-linux" "$AT:$DIR/okarina-linux"
 step scp $SCP_OPTS "$KIT/libguest.so" "$AT:$DIR/libs/libguest.so"
 step scp $SCP_OPTS "$KIT/code.elf" "$AT:$DIR/files/code.elf"
