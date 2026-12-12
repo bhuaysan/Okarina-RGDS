@@ -9,6 +9,16 @@
 
 namespace cli {
 
+// The MemAvailable okarina-linux's preload of linked pairs leaves to the run (core::Start::
+// preload_reserve_mb). On the RG DS Plus (1 GB, no swap) a preload of all 256 listed pairs got it
+// OOM-killed before play; with 64 preloaded, p5-scene2's play after the preload took 253 MB of
+// MemAvailable (the guest ~86 MB, the app's own growth, the kernel's), its lowest 362 MB
+// (docs/perf.md, round 318). 400 MB is that plus ~150 MB for the pairs a run draws that were not
+// preloaded (~4 MB each; a warm rerun loaded 26, S45).
+// ASSUMPTION: a run needs at most 400 MB of MemAvailable after the preload; flips if a run whose
+// preload stopped at the reserve is OOM-killed, or its MemAvailable falls under ~50 MB in play.
+constexpr int kPreloadReserveMb = 400;
+
 struct Options {
   const char* card = "/dev/dri/card0";
   // The connectors of the 3DS top and bottom screen (BananaOS's convention on the RG DS: the top

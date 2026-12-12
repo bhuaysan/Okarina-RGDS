@@ -220,8 +220,11 @@ Prelinked prelink_pair(uint64_t key, const char* vertex, const char* fragment);
 // are held; drops those an earlier call held first. preload_drop() deletes the programs no draw
 // took and returns their count. Both need the binary directory set (preload holds none without
 // it) and run on the thread whose context draws, with it current: a held program belongs to that
-// context and is handed only to a draw's load there.
-uint32_t preload(const uint64_t* keys, uint32_t n);
+// context and is handed only to a draw's load there. With `room` set, it is asked before each
+// file is loaded and the preload ends at the first false (the keys after it stay unloaded): on the
+// RG DS Plus's 1 GB each held pair took 2.5-4.5 MB and 256 of them got the app OOM-killed before
+// play (docs/perf.md, round 318).
+uint32_t preload(const uint64_t* keys, uint32_t n, bool (*room)() = nullptr);
 uint32_t preload_drop();
 // And the fog's (card 076), on a program made with Combiner::fog: pica_fog_colour (Z flip in w),
 // pica_fog_lut, the table's 128 entries two to a vec4.

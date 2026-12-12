@@ -16,9 +16,37 @@
 #include <unistd.h>
 
 // ASSUMPTION: 256 pairs cover what a player's recent scenes draw (p5-scene2 took 58 a run, round
-// 301) and their programs fit the RG DS Plus's 1 GB beside the game; flips if a run's load log
-// still shows "linked" loads of keys an earlier run took, or the app runs out of memory at start.
+// 301); flips if a run's load log still shows "linked" loads of keys an earlier run took. They do
+// not all fit the RG DS Plus's 1 GB: with 256 listed, okarina-linux was OOM-killed in the preload
+// (anon-rss 879 MB, docs/perf.md round 318), so how many are loaded is bounded by free memory
+// (preload_room, core::Start::preload_reserve_mb), not by this list's length.
 constexpr uint32_t kPreloadKeys = 256;
+
+// MemAvailable of `meminfo` (the format of /proc/meminfo: "MemAvailable:" and a number of kB,
+// proc(5)) into *kb; false when the file or the line is missing.
+inline bool preload_mem_available_kb(const char* meminfo, uint64_t* kb) {
+  FILE* f = fopen(meminfo, "re");
+  if (f == nullptr) return false;
+  char line[128];
+  bool found = false;
+  while (!found && fgets(line, sizeof line, f) != nullptr) {
+    if (strncmp(line, "MemAvailable:", 13) != 0) continue;
+    char* end = nullptr;
+    const unsigned long long v = strtoull(line + 13, &end, 10);
+    found = end != line + 13;
+    if (found) *kb = v;
+  }
+  fclose(f);
+  return found;
+}
+
+// True while another pair may be preloaded: `meminfo`'s MemAvailable (stored in *kb, 0 when
+// unreadable) is at least `reserve_mb`. An unreadable file gives false: no pair is preloaded
+// rather than one past what the device holds (a draw then loads its pair as without the preload).
+inline bool preload_room(const char* meminfo, uint32_t reserve_mb, uint64_t* kb) {
+  *kb = 0;
+  return preload_mem_available_kb(meminfo, kb) && *kb >= uint64_t(reserve_mb) * 1024u;
+}
 
 // The keys of `path`, at most `cap`, a key given twice taken once; their count.
 inline uint32_t preload_keys_read(const char* path, uint64_t* keys, uint32_t cap) {

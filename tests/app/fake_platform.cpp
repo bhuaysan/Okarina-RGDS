@@ -893,14 +893,21 @@ void set_load_log(LoadLog log) { g_load_log.store(log); }
 // fake::preload_draws are told to the app's load log (the fake replay draws no pair itself), and
 // the held keys no told "preloaded" load took are the ones dropped.
 uint64_t g_preload_keys[16];
-uint32_t g_npreload = 0, g_preload_calls = 0, g_nheld = 0;
+uint32_t g_npreload = 0, g_preload_calls = 0, g_nheld = 0, g_room_asks = 0;
 const char* const* g_draw_stages = nullptr;
 const uint64_t* g_draw_keys = nullptr;
 uint32_t g_ndraws = 0;
-uint32_t preload(const uint64_t* keys, uint32_t n) {
+// As fshader.cpp's: `room` is asked before each key is loaded, and the first false ends it.
+uint32_t preload(const uint64_t* keys, uint32_t n, bool (*room)()) {
   ++g_preload_calls;
-  g_npreload = n < 16 ? n : 16;
-  memcpy(g_preload_keys, keys, sizeof(uint64_t) * g_npreload);
+  g_npreload = 0, g_room_asks = 0;
+  for (uint32_t i = 0; i < n && g_npreload < 16; ++i) {
+    if (room != nullptr) {
+      ++g_room_asks;
+      if (!room()) break;
+    }
+    g_preload_keys[g_npreload++] = keys[i];
+  }
   g_nheld = g_npreload;
   return g_npreload;
 }
@@ -941,6 +948,7 @@ void pair_thread(int* starts, int* stops, bool* queue_set) {
   *starts = pairlink::g_starts.load(), *stops = pairlink::g_stops.load();
   *queue_set = fshader::g_pair_queue.load() != nullptr;
 }
+uint32_t preload_room_asks() { return fshader::g_room_asks; }
 uint32_t preloaded(uint64_t* keys, uint32_t cap) {
   if (fshader::g_preload_calls == 0) return 0xFFFFFFFFu;
   const uint32_t n = fshader::g_npreload < cap ? fshader::g_npreload : cap;

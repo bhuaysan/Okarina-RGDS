@@ -569,7 +569,7 @@ void Cache::refresh(uint32_t entry) {
   pending_[i] = pending_[--npending_];
 }
 
-uint32_t preload(const uint64_t* keys, uint32_t n) {
+uint32_t preload(const uint64_t* keys, uint32_t n, bool (*room)()) {
   preload_drop();
   if (g_binary_dir[0] == '\0' || n == 0) return 0;
   g_preloaded = static_cast<Preloaded*>(malloc(sizeof(Preloaded) * n));
@@ -578,6 +578,7 @@ uint32_t preload(const uint64_t* keys, uint32_t n) {
     bool twice = false;
     for (uint32_t k = 0; k < g_npreloaded && !twice; ++k) twice = g_preloaded[k].key == keys[i];
     if (twice) continue;
+    if (room != nullptr && !room()) break;
     const GLuint p = load_binary(keys[i], false);
     if (p != 0) g_preloaded[g_npreloaded++] = {keys[i], p};
   }
