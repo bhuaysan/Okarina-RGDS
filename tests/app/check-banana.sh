@@ -217,6 +217,36 @@ gone=1; for f in okarina-linux okarina-import libguest.so run.sh pick.sh install
   && ok "Y uninstalls: Okarina's lines out of systems.conf, its programs gone, saves, caches and logs kept, the menu restarted" || no "uninstall: rc $rc $(cat "$W/out") $(tr '\n' '|' <"$WC")"
 start "$T/A.sh"; rc=$?
 [ "$rc" = 0 ] && is relA "$VA" && grep -q "^pick = $O/pick.sh %ROM%" "$WC" && [ "$(nres)" = 1 ] && ok "a start after the uninstall installs again" || no "reinstall: rc $rc"
+# Falsify round 319: the uninstall question answered by no key, the home key or a failing
+# uninstall; a program missing beside a right VERSION; a head whose VERSION is not its payload's.
+cp "$WC" "$T/conf3"
+for k in none home; do
+  STUB_KEY=$k start "$T/A.sh"; rc=$?
+  [ "$rc" = 0 ] && is relA "$VA" && cmp -s "$WC" "$T/conf3" && [ "$(nres)" = 0 ] || { no "the A/Y question answered '$k' uninstalled or changed something: rc $rc $(cat "$W/out")"; nk=1; }
+done
+[ -z "${nk:-}" ] && ok "the A/Y question timed out (none) or left by the home key uninstalls nothing"
+# (A read-only banana/ stands for a card that refuses the write; root writes anyway, so not as root.)
+if [ "$(id -u)" = 0 ]; then ok "a failing uninstall keeps the programs (not checked as root)"; else
+printf '#!/bin/sh\ncase "$2" in *"Y: uninstall"*) chmod 555 "%s/banana"; echo key=y ;; *) echo key=a ;; esac\n' "$W" >"$W/sayro"; chmod +x "$W/sayro"
+(cd / && OKARINA_DIR="$O" OKARINA_CONF="$WC" OKARINA_SAY="$W/sayro" PATH="$W/bin:$PATH" bash "$T/A.sh" >"$W/out" 2>&1); rc=$?
+chmod 755 "$W/banana"
+[ "$rc" = 1 ] && is relA "$VA" && [ -f "$O/pick.sh" ] && cmp -s "$WC" "$T/conf3" && tail -n 1 "$O/logs/install.log" | grep -q "not uninstalled" && keep | cmp -s - "$T/keep0" \
+  && ok "an uninstall that cannot take Okarina's lines out of systems.conf keeps the programs the shelf line still points at" || no "failing uninstall: rc $rc $(cat "$W/out")"
+fi
+rm -f "$O/libguest.so"
+start "$T/A.sh"; rc=$?
+[ "$rc" = 0 ] && is relA "$VA" && grep -q "is installed" "$W/said" && ! grep -q "Y: uninstall" "$W/said" \
+  && ok "a program missing beside a VERSION that matches is unpacked again" || no "missing program: rc $rc $(cat "$W/out")"
+python3 -c '
+import sys
+d = open(sys.argv[1], "rb").read()
+i = d.index(b"\nVERSION=\x27") + 10
+j = d.index(b"\x27", i) - 1
+d = d[:j] + (b"0" if d[j:j + 1] != b"0" else b"1") + d[j + 1:]
+open(sys.argv[2], "wb").write(d)' "$T/B.sh" "$T/Bver.sh"
+start "$T/Bver.sh"; rc=$?
+[ "$rc" = 1 ] && is relA "$VA" && [ ! -e "$O/.okarina-part" ] && tail -n 1 "$O/logs/install.log" | grep -q "version does not match" \
+  && ok "a head whose VERSION is not its payload's changes nothing" || no "version mismatch: rc $rc $(cat "$W/out")"
 # Falsify round 315: the cache's other keys, pick's extension filter, install's section bounds,
 # and no hash read from the dump in a refusal.
 "$IMP" prepare "$ROM" "$T/root" >"$T/f1" 2>"$T/fe1"; dir=$(sed -n 's/^dir=//p' "$T/f1")
