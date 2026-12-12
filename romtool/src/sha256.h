@@ -74,7 +74,14 @@ inline void compress_portable(uint32_t* h, const uint8_t* p, size_t blocks) {
 // The same compression on the SHA-256 instructions. SHA256H/SHA256H2 take the state as the
 // vectors {a,b,c,d} and {e,f,g,h} and four schedule words plus constants; SHA256SU0/SU1 extend
 // the schedule four words at a time: W[t..t+3] from W[t-16..t-1].
-__attribute__((target("sha2"))) inline void compress_arm(uint32_t* h, const uint8_t* p,
+// Clang (the NDK) names the extension "sha2", GCC 12 (okarina-import, tools/linux/build.sh) "+crypto"
+// (its arm_neon.h gives the SHA-256 intrinsics under that name).
+#if defined(__clang__)
+#define ROMTOOL_TARGET_SHA2 __attribute__((target("sha2")))
+#else
+#define ROMTOOL_TARGET_SHA2 __attribute__((target("+crypto")))
+#endif
+ROMTOOL_TARGET_SHA2 inline void compress_arm(uint32_t* h, const uint8_t* p,
                                                          size_t blocks) {
   uint32x4_t abcd = vld1q_u32(h), efgh = vld1q_u32(h + 4);
   for (; blocks > 0; --blocks, p += 64) {

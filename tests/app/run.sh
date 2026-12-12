@@ -194,6 +194,12 @@ else
   echo "FAIL: t_touch (exit $ttc):"; sed 's/^/      /' "$FIX/t_touch.txt" | tail -n 12; fail=1
 fi
 
+# --- item 147 slices 5-6 (D64): the BananaOS launch - okarina-import, pick.sh, install.sh, package.sh
+if sh tests/app/check-banana.sh "$BUILD/app/okarina-import" "$FIX/banana" >"$FIX/banana.txt" 2>&1; then
+  grep '^ok:' "$FIX/banana.txt"
+else
+  echo "FAIL: tests/app/check-banana.sh:"; grep -v '^ok:' "$FIX/banana.txt" | sed 's/^/      /' | tail -n 12; fail=1
+fi
 # --- item 147 slice 2b (D63): okarina-linux's panels and command line (tests/app/t_linux_kms.cpp
 # over app/linux/kms.cpp with a fake device, tests/app/t_linux_cli.cpp over app/linux/cli.cpp)
 set +e

@@ -291,6 +291,16 @@ target_include_directories(app_t_linux_cli PRIVATE app/linux app/jni)
 target_compile_options(app_t_linux_cli PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 set_target_properties(app_t_linux_cli PROPERTIES OUTPUT_NAME t_linux_cli
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+# okarina-import, the BananaOS launcher's helper (app/linux/import_cache.h), built for the host
+# as build/app/okarina-import for tests/app/check-banana.sh; the device's is cross-built with
+# okarina-linux (tools/linux/build.sh).
+add_executable(app_okarina_import app/linux/import_main.cpp app/linux/import_cache.cpp
+               romtool/src/romtool.cpp)
+target_include_directories(app_okarina_import PRIVATE app/linux romtool/src)
+target_compile_definitions(app_okarina_import PRIVATE ROMTOOL_NO_MAIN)
+target_compile_options(app_okarina_import PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(app_okarina_import PROPERTIES OUTPUT_NAME okarina-import
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 
 # The app's run (app/jni/app.cpp with audio.cpp and input.cpp, round 105): compiled against the
 # stand-ins in tests/app/fake/ (EGL, JNI, the native window, AAudio, liblog, the sensors and their
