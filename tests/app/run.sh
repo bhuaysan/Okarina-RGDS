@@ -44,6 +44,14 @@ if sh tests/app/check-core-portable.sh "$FIX/app-core-portable" >"$FIX/app-core-
 else
   echo "FAIL: the app's core without Android:"; sed 's/^/      /' "$FIX/app-core-portable.txt"; fail=1
 fi
+# --- item 168: the links before play without Android (app/jni/shader_link.cpp, shared by
+# shaders.cpp's JNI and okarina-linux's shaders_linux.cpp), the same check.
+if sh tests/app/check-core-portable.sh "$FIX/app-shader-link-portable" app/jni/shader_link.cpp >"$FIX/app-shader-link-portable.txt" 2>&1 &&
+   grep -q '^CORE PORTABLE CHECK: PASS' "$FIX/app-shader-link-portable.txt"; then
+  echo "ok:   the links before play without Android: shader_link.cpp compiles on the host with only the core's include paths, no Android header"
+else
+  echo "FAIL: the links before play without Android:"; sed 's/^/      /' "$FIX/app-shader-link-portable.txt"; fail=1
+fi
 # --- item 147 slice 2b (D63): okarina-linux cross-built for aarch64 glibc in the arm64 container
 # (tools/linux/build.sh), loaded there: an AArch64 ELF that prints its usage and refuses a device
 # without KMS by name. Skipped by name where the container image is missing.

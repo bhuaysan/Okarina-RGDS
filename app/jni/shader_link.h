@@ -1,0 +1,50 @@
+// The program list linked before play, without the platform (ROADMAP item 141 slice 2, item 168):
+// the rules (shader_prep.h) given the driver, the list and the links on EGL contexts, for Android
+// (app/jni/shaders.cpp: JNI, Main.java's screen) and okarina-linux (app/linux/shaders_linux.cpp:
+// the panels' text) alike. The platform names its EGL display and how a context is made; the rest
+// - the stamp, the list from the RomFS and the code.elf, the jobs on shader_prep::kThreads
+// workers, the log lines - is this one code on both.
+//
+// Design: each worker has its own EGL context, all in one share group with the first context, as
+// spike S29 measured them on the RG DS (12.0 s for the 1032 fragment programs on four threads;
+// docs/spikes/s29-shader-list/s29-link.cpp) and spike S45 on the RG DS Plus (25.1 s for the 1064
+// programs on four, docs/spikes/S45-linux-prelink.md). The programs themselves are not shared:
+// each is saved as a binary into <files>/shader-cache (the directory the run hands fshader) and
+// deleted, and the run's own context loads the binaries (fshader.h). The display is never
+// terminated: the run's render thread takes the same process-wide EGLDisplay later.
+#pragma once
+
+#include <EGL/egl.h>
+#include <stdint.h>
+
+#include "shader_prep.h"
+
+namespace shader_link {
+
+// The platform's EGL. display(): the EGLDisplay the run will use (not yet initialised: prepare
+// does it). context(): a GLES 3 context on `config` in `share`'s group. name: what context()
+// makes, for the log ("GLES 3.2"). no_surface: where the display offers no pbuffer config, the
+// contexts are made current on no surface (EGL_KHR_surfaceless_context,
+// `docs/reference/EGL_KHR_surfaceless_context - Khronos.txt`); false: a pbuffer config is required.
+struct Egl {
+  EGLDisplay (*display)();
+  EGLContext (*context)(EGLDisplay display, EGLConfig config, EGLContext share);
+  const char* name;
+  bool no_surface;
+};
+
+struct Args {
+  const char* files;     // the run's directory: the cache is <files>/shader-cache
+  const char* romfs;     // the run's RomFS, "<path>:<offset>:<size>" (decimal or 0x hex)
+  const char* code;      // the run's code.elf
+  int64_t version_code;  // the build's identity in the stamp (Android: the APK's versionCode)
+  Egl egl;
+};
+
+// Blocking: shader_prep::prepare with the device's driver, the list and the links, the cache
+// directory checked first (private_dir.h: a refused one links nothing, kFailed); one log line
+// with the outcome (app_log.h). `progress` is updated as it goes; `stop` may end it early.
+shader_prep::Outcome prepare(const Args& a, shader_prep::Progress* progress,
+                             const shader_prep::Stop* stop);
+
+}  // namespace shader_link
