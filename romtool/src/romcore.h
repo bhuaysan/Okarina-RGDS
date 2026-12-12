@@ -20,10 +20,18 @@ const char* kind_name(Kind k);
 struct Check {
   Kind kind = Kind::ok;
   std::string region;         // for ok: "USA", "EUR" or "JPN" (from the product code)
+  std::string build;          // for ok: the build's identifier (ROADMAP D62), the ExeFS
+                              //   header's SHA-256 of .code, 64 lowercase hex digits
   std::string detail;         // for a refusal: what failed, in romtool's words
   uint64_t romfs_offset = 0;  // for ok: the RomFS's level 3 in the file, as `romfs-range`
   uint64_t romfs_size = 0;    //   prints it (the guest's --romfs <file>:<offset>:<size>)
 };
+
+// check()'s header checks alone (card, game partition, title, encryption, revision), none of
+// verif's: reads the headers (a few KiB) and hashes the 0x400-byte exheader, so it answers in
+// milliseconds for any size of ROM. ok names the build (`build`, `region`) but does not prove the
+// ROM intact; romfs_offset and romfs_size stay 0.
+Check identify(const char* path);
 
 // Bytes hashed so far of `total` while the RomFS's hash tree is checked; return false to stop.
 using ProgressFn = bool (*)(void* ctx, uint64_t done, uint64_t total);
