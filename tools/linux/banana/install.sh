@@ -3,8 +3,10 @@
 # section of the card's banana/systems.conf, which BananaOS merges over its own per key (the
 # header of /usr/share/banana's systems.conf.default, copied to /data/banana/systems.conf.default):
 #   pick = <this folder>/pick.sh %ROM%   Okarina plays the dumps pick.sh recognises
-#   ext  = sh cci 3ds                     .cci and .3ds are games of the shelf, beside [3ds]'s own
-# ext keeps every word [3ds] has (BananaOS's default and the card's) and adds cci and 3ds. Other
+#   ext  = sh cci 3ds cia cxi             .cci and .3ds are games of the shelf, beside [3ds]'s own;
+#                                         .cia and .cxi too, so that starting one says on the
+#                                         panels why Okarina cannot play it (run.sh, item 167)
+# ext keeps every word [3ds] has (BananaOS's default and the card's) and adds cci, 3ds, cia, cxi. Other
 # sections and other keys of [3ds] stay as they are; a second run changes nothing. The file is
 # written whole to a temporary name and renamed. What the install changed is kept in
 # systems.conf.okarina-state beside it (below), which --uninstall reads; the first install also
@@ -96,7 +98,7 @@ if [ "$uninstall" = 1 ]; then
   echo "install: Okarina's lines taken out of [3ds] in $conf"
   exit 0
 fi
-words=$( { ext_of "$default"; ext_of "$conf"; echo "sh cci 3ds"; } |
+words=$( { ext_of "$default"; ext_of "$conf"; echo "sh cci 3ds cia cxi"; } |
   tr ' \t' '\n\n' | awk 'NF && !seen[$0]++' | tr '\n' ' ' | sed 's/ $//')
 # The card's ext as the menu has it before this install: its own, else the default's.
 if has_key "$conf" ext; then cext=$(ext_of "$conf" | wordset); cext_set=1; else cext=$dwords; cext_set=0; fi
@@ -108,8 +110,9 @@ if [ "$okarina_pick" = 1 ] && [ -f "$state" ]; then
 elif [ "$okarina_pick" = 1 ]; then
   # ASSUMPTION: Okarina's pick with no state file is an install made before the state file
   # existed (round 315's install.sh, by SSH): the card had no pick, no ext of its own, and the
-  # words added are "sh cci 3ds" less the default's; flips if such a card had its own pick or ext.
-  oldext=0; added=$(minus "sh cci 3ds" "$dwords" | wordset); bpick=0; oldpick=
+  # words added are "sh cci 3ds" less the default's (and what this install adds to the card's ext);
+  # flips if such a card had its own pick or ext.
+  oldext=0; added=$(printf '%s %s' "$(minus "sh cci 3ds" "$dwords")" "$new" | wordset); bpick=0; oldpick=
 else
   oldext=$cext_set; added=$(printf '%s' "$new" | wordset); bpick=$cpick_set; oldpick=$cpick
 fi

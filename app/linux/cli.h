@@ -67,6 +67,14 @@ struct Options {
   // the device; --files, --image and --romfs are then not needed).
   const char* touch = "fe5e0000.i2c";
   int input_log = 0, input_check = 0;
+  // --message TEXT runs no game (message.h, ROADMAP item 167): TEXT on the top panel, the keys
+  // that answer it on the bottom one (message_bottom, else "Press A or Y"), until one of
+  // message_keys ("a,y", "any"; the home key always answers) is pressed or message_timeout
+  // seconds have passed (0: no limit). --files, --image and --romfs are then not needed.
+  const char* message = nullptr;
+  const char* message_bottom = nullptr;
+  const char* message_keys = "a";
+  int message_timeout = 600;
 };
 
 // Parses argv into `o`: 0 a run, 1 --help, 2 an error (named in `err`).

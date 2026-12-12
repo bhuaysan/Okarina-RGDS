@@ -1,18 +1,25 @@
 #!/bin/sh
-# The BananaOS release folder (ROADMAP item 147 slice 6, D64): build/linux-release/okarina/ with
-# exactly okarina-linux, okarina-import, libguest.so (the NDK guest, build/guest/guest), run.sh,
-# pick.sh, install.sh, "Install Okarina.sh", "Uninstall Okarina.sh" (the player copies those two to
-# the 3DS shelf's folder) and README.txt (tools/linux/banana/). No game data: the player's dump stays
-# theirs, the import makes the rest on the card. Each file is checked for its kind (the two
-# programs AArch64 ELF, the guest 32-bit ARM ELF, the rest text), nothing else is copied.
+# The BananaOS release (ROADMAP item 167, D65): build/linux-release/Okarina.sh - one file the
+# player copies into /data/roms/3ds - and README.txt beside it (the release text; the same file is
+# inside). Okarina.sh is tools/linux/banana/Okarina.sh with VERSION, SUM and SKIP filled in and a
+# gzip'd tar appended holding exactly okarina-linux, okarina-import, libguest.so (the NDK guest,
+# build/guest/guest), run.sh, pick.sh, install.sh, README.txt and VERSION. No game data: the
+# player's dump stays theirs, the import makes the rest on the card. Each file is checked for its
+# kind (the two programs AArch64 ELF, the guest 32-bit ARM ELF, the rest text), nothing else is
+# packed. The tar is made the same way each time (names in order, owner 0, mtime 0, gzip -n), so
+# the same files give the same Okarina.sh.
+#   VERSION  "<git describe --always --dirty> <12 hex digits of the files' SHA-256s>": a start of
+#            Okarina.sh unpacks only when /data/okarina/VERSION differs (Okarina.sh's head).
+#   SUM      the SHA-256 of the appended tar (checked on the device before anything is unpacked)
+#   SKIP     the head's length in bytes (the tar starts after it)
 #   sh tools/linux/package.sh [--bin DIR] [--guest FILE] [OUT]
 #     --bin DIR     okarina-linux and okarina-import already built (default: tools/linux/build.sh
 #                   into build/linux-arm64)
 #     --guest FILE  the guest (default build/guest/guest)
-#     OUT           the folder to make (default build/linux-release/okarina; made anew)
+#     OUT           the folder to make (default build/linux-release; made anew)
 set -eu
 here=$(cd "$(dirname "$0")/../.." && pwd)
-bin="" guest="$here/build/guest/guest" out="$here/build/linux-release/okarina"
+bin="" guest="$here/build/guest/guest" out="$here/build/linux-release"
 while [ $# -gt 0 ]; do
   case "$1" in
     --bin) bin=$2; shift 2 ;;
@@ -43,20 +50,45 @@ need() {  # need FILE KIND
   k=$(kind "$1")
   [ "$k" = "$2" ] || { echo "package: $1 is $k, not $2" >&2; exit 1; }
 }
+scripts="run.sh pick.sh install.sh README.txt"
 need "$bin/okarina-linux" aarch64
 need "$bin/okarina-import" aarch64
 need "$guest" arm32
-for f in run.sh pick.sh install.sh "Install Okarina.sh" "Uninstall Okarina.sh" README.txt; do
+for f in $scripts Okarina.sh; do
   need "$here/tools/linux/banana/$f" text
 done
 rm -rf "$out"
-mkdir -p "$out"
-cp "$bin/okarina-linux" "$bin/okarina-import" "$out/"
-cp "$guest" "$out/libguest.so"
-for f in run.sh pick.sh install.sh "Install Okarina.sh" "Uninstall Okarina.sh" README.txt; do
-  cp "$here/tools/linux/banana/$f" "$out/"
-done
-chmod 755 "$out/okarina-linux" "$out/okarina-import" "$out/libguest.so" "$out/run.sh" "$out/pick.sh" "$out/install.sh" \
-  "$out/Install Okarina.sh" "$out/Uninstall Okarina.sh"
-chmod 644 "$out/README.txt"
-echo "package: $out ($(ls "$out" | tr '\n' '|' | sed 's/|$//; s/|/, /g'))"
+mkdir -p "$out/.stage"
+st="$out/.stage"
+cp "$bin/okarina-linux" "$bin/okarina-import" "$st/"
+cp "$guest" "$st/libguest.so"
+for f in $scripts; do cp "$here/tools/linux/banana/$f" "$st/"; done
+files="okarina-linux okarina-import libguest.so run.sh pick.sh install.sh README.txt"
+chmod 755 "$st/okarina-linux" "$st/okarina-import" "$st/libguest.so" "$st/run.sh" "$st/pick.sh" "$st/install.sh"
+chmod 644 "$st/README.txt"
+name=$(git -C "$here" describe --always --dirty 2>/dev/null || echo unknown)
+hash=$(cd "$st" && sha256sum $files | sha256sum | cut -c 1-12)
+version="$name $hash"
+printf '%s\n' "$version" >"$st/VERSION"
+chmod 644 "$st/VERSION"
+tar -C "$st" --format=ustar --owner=0 --group=0 --numeric-owner --mtime=@0 -cf - $files VERSION |
+  gzip -n -9 >"$out/payload.tgz"
+python3 -I - "$here/tools/linux/banana/Okarina.sh" "$out/payload.tgz" "$out/Okarina.sh" "$version" <<'PYEOF'
+import hashlib, sys
+head, payload, dest, version = sys.argv[1:]
+h = open(head, encoding="utf-8").read()
+p = open(payload, "rb").read()
+for k in ("@VERSION@", "@SUM@", "@SKIP@"):
+    assert h.count(k) == 1, k
+h = h.replace("@VERSION@", version).replace("@SUM@", hashlib.sha256(p).hexdigest())
+width = 12
+n = len(h.replace("@SKIP@", " " * width).encode())
+h = h.replace("@SKIP@", str(n).ljust(width))
+b = h.encode()
+assert len(b) == n
+open(dest, "wb").write(b + p)
+PYEOF
+rm -rf "$st" "$out/payload.tgz"
+cp "$here/tools/linux/banana/README.txt" "$out/README.txt"
+chmod 755 "$out/Okarina.sh"
+echo "package: $out/Okarina.sh ($(wc -c <"$out/Okarina.sh") bytes, version $version), $out/README.txt"
