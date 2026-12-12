@@ -299,6 +299,16 @@ target_include_directories(app_t_linux_prelink PRIVATE app/linux app/jni)
 target_compile_options(app_t_linux_prelink PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 set_target_properties(app_t_linux_prelink PROPERTIES OUTPUT_NAME t_linux_prelink
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+# Falsify round 320: the links before play (app/jni/shader_link.cpp) on a stand-in EGL, GL,
+# fshader and vshader, with the real program list over a synthetic RomFS (tests/app/t_shader_link.cpp).
+add_executable(app_t_shader_link tests/app/t_shader_link.cpp app/jni/shader_link.cpp)
+target_include_directories(app_t_shader_link PRIVATE app/jni runtime/pica/replay tests/pica)
+# shader_link.cpp: o.why (256) takes the 1200-byte cache path; host GCC at -O2 warns of the cut.
+target_compile_options(app_t_shader_link PRIVATE -Wall -Wextra -Werror -Wno-format-truncation
+                       -fno-exceptions -fno-rtti)
+target_link_libraries(app_t_shader_link PRIVATE pica_list pthread)
+set_target_properties(app_t_shader_link PROPERTIES OUTPUT_NAME t_shader_link
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 add_executable(app_t_linux_cli tests/app/t_linux_cli.cpp app/linux/cli.cpp app/linux/message.cpp)
 target_include_directories(app_t_linux_cli PRIVATE app/linux app/jni)
 target_compile_options(app_t_linux_cli PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)

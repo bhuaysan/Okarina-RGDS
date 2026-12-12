@@ -216,6 +216,8 @@ timeout -s KILL 60 "$BUILD/app/t_linux_cli" >"$FIX/t_linux_cli.txt" 2>&1; tlc=$?
 timeout -s KILL 60 "$BUILD/app/t_linux_text" >"$FIX/t_linux_text.txt" 2>&1; tlt=$?
 mkdir -p "$FIX/linux-prelink"
 timeout -s KILL 60 "$BUILD/app/t_linux_prelink" "$FIX/linux-prelink" >"$FIX/t_linux_prelink.txt" 2>&1; tlpl=$?
+mkdir -p "$FIX/shader-link"; rm -rf "$FIX/shader-link/files"
+timeout -s KILL 60 "$BUILD/app/t_shader_link" "$FIX/shader-link" >"$FIX/t_shader_link.txt" 2>&1; tshl=$?
 timeout -s KILL 60 "$BUILD/app/t_linux_evdev" >"$FIX/t_linux_evdev.txt" 2>&1; tle=$?
 timeout -s KILL 60 "$BUILD/app/t_linux_evdev_edges" >"$FIX/t_linux_evdev_edges.txt" 2>&1; tlee=$?
 timeout -s KILL 60 "$BUILD/app/t_linux_clock" >"$FIX/t_linux_clock.txt" 2>&1; tlx=$?
@@ -294,6 +296,11 @@ if [ "$tlpl" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_linux_prelink.txt")" = "PASS linu
   echo "ok:   okarina-linux's first-start links without a device: the RomFS spec (an absolute file as given, a name in the files directory, too long refused), the stamp's build identity (FNV-1a 64 of its own file: another build relinks, the same skips, none or empty 0), the panels' progress and the reason of a list not whole (t_linux_prelink)"
 else
   echo "FAIL: t_linux_prelink (exit $tlpl):"; sed 's/^/      /' "$FIX/t_linux_prelink.txt" | tail -n 12; fail=1
+fi
+if [ "$tshl" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_shader_link.txt")" = "PASS shader_link" ]; then
+  echo "ok:   the links before play on a stand-in EGL (falsify round 320): Android's EGL needs a pbuffer config and 16x16 pbuffers, okarina-linux's goes surfaceless without one; every context and surface destroyed; stamp only for a whole list that all linked (t_shader_link)"
+else
+  echo "FAIL: t_shader_link (exit $tshl):"; sed 's/^/      /' "$FIX/t_shader_link.txt" | tail -n 12; fail=1
 fi
 
 # --- ROADMAP item 138 (docs/builder.md): the settings file's precedence and refusals (Settings.java,
