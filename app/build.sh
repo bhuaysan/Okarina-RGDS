@@ -140,7 +140,7 @@ find "$OUT/classes" -name '*.class' -print0 |
 cp "$OUT/dex/classes.dex" "$OUT/apk/"
 cp "$OUT/base.apk" "$OUT/unsigned.apk"
 # The app's own screens' background (docs/builder.md "The look on the device"): the light stone,
-# made from builder/oot3d_builder/stone.jpg by tools/make-stone-light.py. Both builds carry it.
+# made from builder/oot3d_builder/stone.jpg (the one-off script that made it is in the git history). Both builds carry it.
 mkdir -p "$OUT/apk/assets/ui"
 cp app/ui/stone-light.jpg "$OUT/apk/assets/ui/"
 if [ "$TEMPLATE" -eq 1 ]; then

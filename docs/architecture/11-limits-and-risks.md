@@ -162,7 +162,8 @@ What we do about it:
 2. After any firmware update, we run the two reproducers first: the CPU test against
    `qemu-arm -cpu arm11mpcore`, and the app-starts-a-32-bit-process test.
 3. If a firmware stops native execution, the fallback is the recompiler. Its code (`recomp/`,
-   `romtool cfg`) is frozen at commit `eed5df8`, and the work would restart there.
+   `romtool cfg`) is no longer in the tree; the git history has it up to commit `ceead00`, and the
+   work would restart there.
 
 A spike also ran the unchanged guest natively under a Linux firmware for the RG DS (BananaOS,
 Mesa Panfrost, GLES 3.1): 433 of 433 guest test programs passed and the game reached its main

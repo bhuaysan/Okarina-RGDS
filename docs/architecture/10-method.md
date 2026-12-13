@@ -66,7 +66,7 @@ command list we wrote. `tools/guard-repo.sh` checks the history: no ROM, contain
 A fact that the code relies on is saved first, then cited. The saved pages stay in the private
 working repository (212 files on 2026-12-09); `docs/reference/SOURCES.md` lists the public
 address of each: 3dbrew pages, Linux man pages, Android NDK pages, the APK signature
-specification and others. We save them with WebFetch or `tools/fetch-reference.py`.
+specification and others. We save them with WebFetch.
 
 A comment at the code names the page:
 

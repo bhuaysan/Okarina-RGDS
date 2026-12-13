@@ -438,8 +438,8 @@ where it jumps to it.
 ## 10. Sources: what is confirmed, what is not
 
 The owner saved the documentation pages into `docs/reference/` on 2026-11-25. Read a page
-there before relying on a fact; a fact that is not there yet is saved there first (WebFetch or
-`tools/fetch-reference.py`) and cited from there (`AGENTS.md` §1).
+there before relying on a fact; a fact that is not there yet is saved there first (WebFetch)
+and cited from there (`AGENTS.md` §1).
 
 Checked against those pages and found correct: the user address map of section 4 (Memory
 layout), the thread-local block layout (Thread Local Storage), configuration memory

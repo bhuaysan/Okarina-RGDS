@@ -77,7 +77,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 # The two verdict commands: DM_ATTR / DM_CHECK as words, else the tools beside this script.
 # A value that is itself an executable file runs as one word (a path with spaces); else it is split into words.
 attr() { if [ -n "${DM_ATTR:-}" ]; then if [ -x "$DM_ATTR" ] && [ -f "$DM_ATTR" ]; then "$DM_ATTR" "$@"; else $DM_ATTR "$@"; fi; else python3 "$here/perf-attribute.py" "$@"; fi; }
-check() { if [ -n "${DM_CHECK:-}" ]; then if [ -x "$DM_CHECK" ] && [ -f "$DM_CHECK" ]; then "$DM_CHECK" "$@"; else $DM_CHECK "$@"; fi; else sh "$here/perf-check.sh" "$@"; fi; }
+check() { if [ -n "${DM_CHECK:-}" ]; then if [ -x "$DM_CHECK" ] && [ -f "$DM_CHECK" ]; then "$DM_CHECK" "$@"; else $DM_CHECK "$@"; fi; elif [ -f "$here/perf-check.sh" ]; then sh "$here/perf-check.sh" "$@"; fi; }  # no row comparison unless DM_CHECK names one (perf-check.sh was removed 2026-12-13)
 
 usage() { echo "usage: sh tools/device-measure.sh <profile> <n> [--apk <apk>] [--commit <hash>] [--out <dir>] [--cold] [--extra '<am extras>'] [--trace <s>] [--ab '<extras A>' '<extras B>'] [--runs <k>] [--plan]" >&2; exit 2; }
 [ $# -ge 2 ] || usage

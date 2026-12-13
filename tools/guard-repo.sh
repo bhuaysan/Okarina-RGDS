@@ -11,7 +11,7 @@ bad=$(git ls-files | grep -Ei '\.(cci|cia|cxi|3ds|app|ncch|romfs|zar|shbin|bcsar
 [ -n "$bad" ] && die "game data tracked: $bad"
 
 # 2. Generated game code must never be tracked.
-bad=$(git ls-files | grep -E '^(build|gen|recomp/out|runtime/gen|extracted|assets|romfs)/' || true)
+bad=$(git ls-files | grep -E '^(build|gen|runtime/gen|extracted|assets|romfs)/' || true)
 [ -n "$bad" ] && die "derived/build artifacts tracked: $bad"
 
 # 3. No oversized blobs outside docs/ (screenshots of game content, dumps).
@@ -21,7 +21,7 @@ big=$(git ls-files -z | xargs -0 -r ls -l 2>/dev/null | awk '$5 > 1048576 {print
 
 # 3b. A drop folder for the owner's own dumps must be ignored wholly, not just by
 #     extension: a renamed or extension-less dump would otherwise pass rule 1.
-for d in ROMFILE .roms dumps; do
+for d in ROMFILE romfile Savefiles savefiles .roms dumps; do
   [ -d "$d" ] || continue
   bad=$(git ls-files "$d" || true)
   [ -n "$bad" ] && die "files under $d/ are tracked: $bad"
@@ -29,7 +29,7 @@ for d in ROMFILE .roms dumps; do
 done
 
 # 4. No secrets.
-bad=$(git ls-files | grep -Ei '(\.jks|\.keystore|keystore\.properties|^\.env)' || true)
+bad=$(git ls-files | grep -Ei '(\.jks|\.keystore|\.pem|keystore\.properties|^\.env)' || true)
 [ -n "$bad" ] && die "signing material / secrets tracked: $bad"
 
 if [ "$fail" -ne 0 ]; then

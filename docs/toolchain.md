@@ -1,38 +1,50 @@
-# Host toolchain — what is installed, and how each one must be invoked
+# Host toolchain: what a host needs, and how each tool must be invoked
 
-Facts about *this* machine, so a later session does not re-derive them. Versions
-are what the tool prints; do not trim them to a major number here.
+Set up on Fedora 45 on 2026-12-13. Versions are what the tool prints.
 
-| Tool | Version | Needed by | State |
-| --- | --- | --- | --- |
-| `g++` | 16.2.1 (Red Hat 16.2.1-3) | `romtool`, decoder tests | present |
-| `cmake` / `make` / `ninja` | distro | build | present |
-| `python3` | `/usr/bin/python3` | fixtures, gates | present |
-| `qemu-arm` | 11.1.3 (`qemu-user-11.1.3-1.fc45`) | the guest on the host (`tools/run-guest.sh`); `recomp/diff_test`'s oracle | present, 2026-12-06 |
-| Mesa EGL + GLES 3.2 | the system's, through pkg-config (`egl`, `glesv2`) | `pica-replay` and the renderer's tests (ROADMAP D15); the build fails by name without them | present |
-| JDK | `javac` | the app's APK (`app/build.sh`) | present |
-| `clang++` | — | — | **absent**; nothing may depend on it |
-| Android command-line tools | 23.0 (`android` CLI 1.1.16919734) | installing SDK packages | present, 2026-11-25 |
-| Android build-tools | 35.0.0 | `aapt2`, `d8`, `zipalign`, `apksigner` | present, 2026-11-25 |
-| Android platform | `android-34` | `android.jar` | present, 2026-11-25 |
-| Android NDK | 27.2.12479018 (r27c, Clang 18.0.3) | native code for the device | present, 2026-11-25 |
+```bash
+sudo dnf install cmake ninja-build gcc-c++ make binutils podman qemu-user qemu-user-static-aarch64 \
+  java-25-openjdk-devel libglvnd-devel mesa-libEGL-devel python3-cryptography zip tmux rsync
+```
+
+| Tool | Version | Needed by |
+| --- | --- | --- |
+| `g++` | 16.2.1 (Red Hat 16.2.1-3) | `romtool`, the renderer, the host tests |
+| `cmake` / `ninja` | 4.3.0 / 1.13.2 | build |
+| `python3` with `cryptography` | 50.0.0 | fixtures, gates, the builder's signing |
+| `qemu-arm` (`qemu-user`) | 11.1.3 | the guest on the host (`tools/run-guest.sh`) |
+| `podman` with `qemu-user-static-aarch64` | 6.2.1 | the arm64 container of `tools/linux/build.sh` (`--image` makes it once) |
+| Mesa EGL + GLES 3.2 (`libglvnd-devel`, `mesa-libEGL-devel`) | pkg-config `egl` 1.5, `glesv2` 3.2 | `pica-replay` and the renderer's tests; the build fails by name without them |
+| JDK (`java-25-openjdk-devel`) | `javac` 25.0.5 | the APKs (`app/build.sh`, `builder-apk/build.sh`; both compile with `--release 11`) |
+| Android build-tools | 35.0.0 | `aapt2`, `d8`, `zipalign`, `apksigner` |
+| Android platform | `android-34` | `android.jar` |
+| Android NDK | 27.2.12479018 (r27c) | the guest (32-bit) and the app's library |
+| Android platform-tools | `adb` 1.0.41 | the RG DS |
+
+Optional, each a named skip or one failing check without it: `strace` (three save-kill checks of
+`tests/guest`), the address sanitizer's runtime `libasan`/`libubsan` (one run of `tests/pica`),
+`PySide6` for python3 (the builder's window, `tests/builder`).
 
 ## The Android tools: where they are and how they are driven
 
-Everything is under `~/Tools/android-sdk` (not on `PATH`). Two things differ from
-what older notes and tutorials say:
+Everything is under `~/Tools/android-sdk` (not on `PATH`; `adb` is
+`~/Tools/android-sdk/platform-tools/adb`). Installed without root:
 
-1. **`sdkmanager` is a deprecated wrapper.** Packages are installed with
-   `cmdline-tools/latest/bin/android --sdk=<sdk> sdk install <package>/<version>`, and the
-   names use a slash, not a semicolon: `build-tools/35.0.0`, `platforms/android-34`,
-   `ndk/27.2.12479018`. `android sdk list --all` prints them.
-2. **A static 32-bit executable must target the device's API level.** Built with
-   `armv7a-linux-androideabi26-clang -static` it aborts at start ("TLS segment is
-   underaligned"); `androideabi34` works (`docs/spikes/S8-app-launch.md`).
+```bash
+mkdir -p ~/Tools/android-sdk/cmdline-tools
+curl -fsSLO https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+unzip commandlinetools-linux-11076708_latest.zip && mv cmdline-tools ~/Tools/android-sdk/cmdline-tools/latest
+~/Tools/android-sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root=$HOME/Tools/android-sdk --licenses
+~/Tools/android-sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root=$HOME/Tools/android-sdk \
+  platform-tools "build-tools;35.0.0" "platforms;android-34" "ndk;27.2.12479018"
+```
+
+**A static 32-bit executable must target the device's API level.** Built with
+`armv7a-linux-androideabi26-clang -static` it aborts at start ("TLS segment is
+underaligned"); `androideabi34` works.
 
 The app's native library and its APK are built by `sh app/build.sh <out-dir>`: the NDK's
-`clang++` called directly, no Gradle and no CMake toolchain file. `docs/spikes/s8-app-launch/build.sh`
-was the first working example of an APK without Gradle.
+`clang++` called directly, no Gradle and no CMake toolchain file.
 
 ## The guest process: build, run, test
 
@@ -63,8 +75,7 @@ bare `qemu-arm` run would leave a `qemu_*.core` file in the current directory, w
 qemu-arm -cpu arm11mpcore ./prog.arm
 ```
 
-Two things are load-bearing, and both were measured rather than assumed
-(`docs/reviews/010-qemu-oracle.md`):
+Two things are load-bearing, and both were measured rather than assumed:
 
 1. **Pin `-cpu`.** The default CPU accepts instruction encodings the 3DS's ARM11
    MPCore must fault on. A hand-encoded `udiv` — ARMv7-A only, absent from
@@ -80,18 +91,9 @@ Two things are load-bearing, and both were measured rather than assumed
    "the instruction behaved differently" would report a false mismatch; treat a
    silent 1 as a harness bug.
 
-Its one caller today is `recomp/diff_test` (`build/diff_test`): for each straight-line
-sequence it writes a static ELF32 ARM image to `build/diff-test/<name>.arm`, `chmod +x`es it,
-runs `qemu-arm -cpu arm11mpcore FILE` and reads 64 bytes of register file back from stdout
-(r0-r14, then the pc after the block). A short read is reported as a harness bug, not as a
-mismatch.
+It had one caller, the frozen recompiler's differential test (`recomp/diff_test`, in the git
+history up to commit `ceead00`); nothing in the tree calls it today.
 
 What the oracle does **not** settle: it emulates a Linux ARM user process, so its
 syscall surface is Linux, not the 3DS's. It is an oracle for instruction
 semantics and for register/branch behaviour, not for HLE (`svc`) results.
-
-## Related
-
-- `docs/assumptions.md` A15 — this oracle is usable for the differential batch: verified
-  (`recomp/diff_test`).
-- `PLAN.md` §8.3 — where the oracle sits in the test strategy.

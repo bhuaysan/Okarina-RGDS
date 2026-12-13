@@ -16,7 +16,7 @@ We first planned a recompiler: ARM11 code translated to C, then compiled for ARM
 2026-11-25 ran a 32-bit test program at the 3DS text address on the device. Its results were
 identical to `qemu-arm -cpu arm11mpcore` on every word tested. A second spike showed that an
 installed app can start such a process. We then chose native execution and froze the recompiler
-work in `recomp/`.
+work (`recomp/`, in the git history up to commit `ceead00`).
 
 Native execution removes instruction decoding, block recovery and the indirect-jump problem. In
 their place we need a loader and three kinds of rewritten instruction. The price is two

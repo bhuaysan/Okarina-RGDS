@@ -162,7 +162,8 @@ Both spikes ended with "keep".
 We then decided that the game code runs natively and is not recompiled. The decision removed
 instruction decoding, block recovery and the indirect-jump problem from the project. It added a
 loader, three kinds of rewritten instruction and the second process. `recomp/` and `romtool cfg`
-are frozen. They stay in the tree as the fallback if a firmware stops running 32-bit programs.
+were frozen then and left the tree on 2026-12-13. The git history keeps them (last in commit
+`ceead00`) as the fallback if a firmware stops running 32-bit programs.
 
 The lesson was that the plan's first architecture had become the problem statement. Two hours on
 the device answered a question that a phase of recompiler work never asked.
@@ -203,4 +204,4 @@ instructions.
 - `runtime/guest/main.cpp`: `poll_patch` (1 word), `kPanelSites` (3 words), `kDividerWords` (2 words, off by default)
 - `runtime/hle/ipc.h`: lever bits `kLeverDivider1` and `kLeverPanel`
 - `runtime/hle/ipc_dsp.cpp`: the DSP firmware never runs; its work is done once per audio frame
-- `docs/recompiler.md`: the frozen state of `recomp/` and `romtool cfg`
+- the git history up to commit `ceead00`: `docs/recompiler.md`, `recomp/` and `romtool cfg`, the frozen recompiler

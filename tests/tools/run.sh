@@ -7,7 +7,7 @@
 # start here, at once, and are judged further down in the old order: bgwait <name> returns the
 # check's exit code, its output is in $FIX/<name>.txt. A background job starts with SIGINT and
 # SIGQUIT ignored, so each runs under env --default-signal (the pty and signal cases stay in the
-# foreground). The gate-stamp and device-accept checks run whole, as one job each.
+# foreground).
 bgstart() { # bgstart <name> <command...>
   bg_name=$1; shift
   rm -f "$FIX/$bg_name.rc"
@@ -19,21 +19,13 @@ bgwait() { # bgwait <name>: the job's exit code
   while [ ! -e "$FIX/$1.rc" ]; do sleep 0.1; done
   return "$(cat "$FIX/$1.rc")"
 }
-bgstart gate-stamp sh tests/tools/gate-stamp-check.sh "$FIX/gate-stamp"
-bgstart device-accept sh tests/tools/device-accept-check.sh "$FIX/device-accept"
 bgstart perf-tools python3 tests/tools/perf-tools-check.py "$FIX/perf-tools"
-bgstart faultbench env FB_OUT="$FIX/faultbench" sh tools/faultbench.sh --host 256 1
 bgstart device-measure sh tests/tools/device-measure-check.sh "$FIX/device-measure"
 bgstart linux-measure sh tests/tools/linux-measure-check.sh "$FIX/linux-measure"
 bgstart device-profile python3 tests/tools/device-profile-check.py "$FIX/device-profile"
 bgstart replay-same python3 tests/tools/replay-same-check.py "$FIX/replay-same"
-bgstart loop python3 tests/tools/loop-check.py "$FIX/loop"
-bgstart loop-falsify python3 tests/tools/loop-falsify.py "$FIX/loop-falsify"
-bgstart stop-inventory python3 tests/tools/stop-inventory-check.py "$FIX/stop-inventory"
-bgstart stop-sweep python3 tests/tools/stop-sweep-check.py "$FIX/stop-sweep"
 bgstart scene-sweep python3 tests/tools/scene-sweep-check.py "$FIX/scene-sweep"
 bgstart room-state python3 tests/tools/room-state-check.py "$FIX/room-state"
-bgstart region-match python3 tests/tools/region-match-check.py "$FIX/region-match"
 bgstart material-sweep python3 tests/tools/material-sweep-check.py "$FIX/material-sweep"
 bgstart ctxb-decode python3 tests/tools/ctxb-decode-check.py "$FIX/ctxb-decode"
 bgstart site-render python3 tests/tools/site-render-check.py "$FIX/site-render"
@@ -42,8 +34,8 @@ bgstart site-release-json python3 tests/tools/site-release-json-check.py "$FIX/s
 
 # --- round 106 (docs/reviews/198): the gate's stages ----------------------------------------
 # (1) The fast stage's selection (tools/test-areas.sh) fails safe: a path no rule names, or a
-# change to the gate itself, runs every area; the frozen recompiler's tests run only for
-# recomp/ or romtool/; the docs gates run always. Each case is the paths in, the areas out.
+# change to the gate itself, runs every area;
+# the docs gates run always. Each case is the paths in, the areas out.
 ta() { printf '%s\n' "$@" | sh tools/test-areas.sh; }
 ALLA=$(sh tools/test-areas.sh --all)
 ta_ok=1
@@ -57,7 +49,7 @@ ta_case "$ALLA" "runtime/hle/svc.cpp" "nowhere/new-file.txt"
 ta_case "$ALLA" "tests/lib.sh"
 ta_case "$ALLA" "tools/preflight.sh"
 ta_case "$ALLA" "CMakeLists.txt"
-ta_case "docs" "docs/reviews/198-round-106-staged-gate.md" "ROADMAP.md"
+ta_case "docs" "docs/development.md" "README.md"
 ta_case "docs" ""
 ta_case "docs guest" "runtime/hle/svc.cpp"
 ta_case "docs guest" "tools/build-guest.sh"
@@ -66,15 +58,11 @@ ta_case "docs guest tools" "tests/guest/t_threads_handover.c"
 ta_case "docs guest" "tests/guest/t_threads_other.c"
 ta_case "docs tools" "tools/device-suite.sh" "tools/device-runall.sh"
 ta_case "docs app tools" "tools/perf-attribute.py"
-ta_case "docs tools" "tools/perf-check.sh"
 ta_case "docs app tools" "docs/perf.md"  # tools/perf-attribute.py reads it: not docs only (round 290)
 ta_case "docs" "docs/assumptions.md"  # its reader is the ROM stage, not an area
-ta_case "docs tools" "tools/loop/loop.py" "tools/loop/start.sh"
 ta_case "docs tools" "tools/scene-sweep.py"
 ta_case "docs tools" "tools/material-sweep.py" "tools/material-judge.cpp"
-ta_case "docs tools" "tools/faultbench.c" "tools/faultbench.sh"
-ta_case "recomp docs" "recomp/isa.cpp"
-ta_case "romtool recomp docs builder" "romtool/src/romtool.cpp"
+ta_case "romtool docs builder" "romtool/src/romtool.cpp"
 ta_case "docs builder builder-apk" "builder/oot3d_builder/sign.py" "tests/builder/run.sh"
 ta_case "docs builder" "tests/builder/run.sh"
 ta_case "docs builder-apk" "builder-apk/src/dev/okarina/builder/V2Signer.java" "tests/builder-apk/run.sh"
@@ -82,7 +70,7 @@ ta_case "pica docs app guest" "runtime/pica/draw.cpp"
 ta_case "pica docs app guest boundary" "runtime/shared/boundary.h"
 ta_case "pica docs" "docs/reference/GPU_Internal Registers - 3dbrew.html"
 if [ "$ta_ok" -eq 1 ]; then
-  echo "ok:   the fast stage's area selection: unknown paths and gate files run everything, recomp only for recomp/ (27 cases)"
+  echo "ok:   the fast stage's area selection: unknown paths and gate files run everything (23 cases)"
 else
   echo "FAIL: tools/test-areas.sh selects the wrong areas"; fail=1
 fi
@@ -100,7 +88,7 @@ fi
 # (3) No tracked file of code or tests selects the docs gates alone: such a change would commit
 # untested. (tests/docs is the docs area itself; tests/rom runs in the full stage only.)
 nfile=0; bfile=""
-for p in $(git ls-files runtime app builder-apk recomp romtool tests tools | grep -v '^tests/docs/\|^tests/rom/'); do
+for p in $(git ls-files runtime app builder-apk romtool tests tools | grep -v '^tests/docs/\|^tests/rom/'); do
   nfile=$((nfile + 1))
   [ "$(ta "$p")" != docs ] || bfile="$bfile $p"
 done
@@ -117,24 +105,6 @@ if sh tools/install-hooks.sh --print pre-commit | grep -qx 'exec sh tools/prefli
   echo "ok:   the pre-commit hook runs preflight's fast stage, the pre-push hook its full stage"
 else
   echo "FAIL: tools/install-hooks.sh does not write the two stages' hooks"; fail=1
-fi
-# (4a) The full stage's gate stamp (tests/tools/gate-stamp-check.sh, a scratch repository over stub
-# areas): reuse on the same code state, a full run after any non-docs change, no read or write on
-# a dirty tree, no stamp for a skip beyond the allowlist or a failed run, a hit that still fails,
-# the age, the off switch, two worktrees. And its "docs only" is test-areas.sh's: the tracked paths
-# --docs-only names select the docs area alone together, and the ROM stage's are not among them.
-docsonly=$(git ls-files | sh tools/test-areas.sh --docs-only)
-if [ "$(printf '%s\n' "$docsonly" | sh tools/test-areas.sh)" = docs ] && [ "$(printf '%s\n' "$docsonly" | wc -l)" -gt 100 ] &&
-   [ -z "$(printf 'tests/rom/run.sh\nruntime/hle/svc.cpp\ndocs/input/x\n' | sh tools/test-areas.sh --docs-only)" ]; then
-  echo "ok:   test-areas.sh --docs-only names $(printf '%s\n' "$docsonly" | wc -l) tracked paths, all selecting the docs area alone"
-else
-  echo "FAIL: test-areas.sh --docs-only names a path beyond the docs area, or too few"; fail=1
-fi
-if bgwait gate-stamp &&
-   tail -n 1 "$FIX/gate-stamp.txt" | grep -q '^GATE STAMP CHECK: PASS [0-9]* cases$'; then
-  echo "ok:   preflight's gate stamp: reuse, full run on code changes, dirty trees, skips, failures, age, off, worktrees: $(tail -n 1 "$FIX/gate-stamp.txt" | sed 's/.*PASS //')"
-else
-  echo "FAIL: the gate stamp check:"; grep -v '^ok:' "$FIX/gate-stamp.txt" | sed 's/^/      /' | tail -n 20; fail=1
 fi
 expect 1 "tests/run.sh refuses an area it does not have" sh tests/run.sh nosuch-area
 case "$LAST_OUT" in
@@ -173,10 +143,10 @@ else
 fi
 # (4c) The fast stage takes its areas from the mapping: preflight --fast over a docs-only change
 # (FAST_PATHS) runs the docs area alone and names every other area as not run.
-printf 'docs/reviews/README.md\n' >"$FIX/fast-docs.paths"
+printf 'docs/development.md\n' >"$FIX/fast-docs.paths"
 expect 0 "preflight --fast over a docs-only change" env FAST_PATHS="$FIX/fast-docs.paths" sh tools/preflight.sh --fast
 case "$LAST_OUT" in
-  *"ok:   fixture tests, areas: docs"*"time  fast stage: "*"PREFLIGHT: PASS (skipped: test areas romtool recomp pica app builder builder-apk guest boundary tools;"*"the full stage's APK and ROM stage"*)
+  *"ok:   fixture tests, areas: docs"*"time  fast stage: "*"PREFLIGHT: PASS (skipped: test areas romtool pica app builder builder-apk guest boundary tools;"*"the full stage's APK and ROM stage"*)
     echo "ok:   the fast stage runs the mapped areas and names the rest as not run" ;;
   *) echo "FAIL: preflight --fast over a docs-only change:"; printf '%s\n' "$LAST_OUT" | grep -v '^ok:' | sed 's/^/      /'; fail=1 ;;
 esac
@@ -667,17 +637,6 @@ else
 fi
 rm -rf "$DS"
 
-# --- round 289: tools/device-accept.sh against a fake adb, stub builds and a scratch checkout -------
-# (tests/tools/device-accept-check.sh): PASS end to end, a 9/10 suite line, DONE missing, differing
-# real logs, END read != published, a wrong depthcheck line, an existing run directory, a dirty tree
-# and the 25-line cap.
-if bgwait device-accept &&
-   tail -n 1 "$FIX/device-accept.txt" | grep -q '^DEVICE ACCEPT CHECK: PASS [0-9]* cases$'; then
-  echo "ok:   tools/device-accept.sh against a fake adb: $(tail -n 1 "$FIX/device-accept.txt" | sed 's/.*PASS //')"
-else
-  echo "FAIL: the device-accept check:"; sed 's/^/      /' "$FIX/device-accept.txt" | tail -n 12; fail=1
-fi
-
 # --- round 133: tools/run-guest.sh under a pty -------------------------------------------------
 # A terminal's ^C or hangup must end the guest, not only the tool beside it (timeout without
 # --foreground makes its own process group, which the terminal never signals); the time limit
@@ -800,25 +759,13 @@ fi
 # (tests/tools/perf-tools-check.py): END and SLOW by D31 - the worse screen, late by 2+, the
 # silence, underruns only in load-pause seconds - the worst second and its largest stage of the
 # app's and the guest's, a round-150 log by D31's stand-in, a window ended early, a bad profile
-# and a log with no WINDOW line refused with no perf: line; perf-check.sh against a synthetic
-# perf.md: same, worse, better, and the last row of the profile the one compared.
+# and a log with no WINDOW line refused with no perf: line.
 if bgwait perf-tools &&
    tail -n 1 "$FIX/perf-tools.txt" | grep -q '^PERF TOOLS CHECK: PASS [0-9]* cases$'; then
-  echo "ok:   tools/perf-attribute.py and tools/perf-check.sh on synthetic logs: $(tail -n 1 "$FIX/perf-tools.txt" | sed 's/.*PASS //')"
+  echo "ok:   tools/perf-attribute.py on synthetic logs: $(tail -n 1 "$FIX/perf-tools.txt" | sed 's/.*PASS //')"
   grep '^skip ' "$FIX/perf-tools.txt" || true
 else
   echo "FAIL: the perf tools' check:"; sed 's/^/      /' "$FIX/perf-tools.txt" | tail -n 12; fail=1
-fi
-
-# --- round 164 (ROADMAP item 107): tools/faultbench.c, the write fault's cost, on the host --------
-# --host builds and runs it with the host's cc: the eight lines, each a positive number, and the
-# faults it counted equal the pages it wrote (the program exits 2 otherwise).
-if bgwait faultbench &&
-   [ "$(grep -c '^faultbench: ' "$FIX/faultbench.txt")" = 9 ] &&
-   awk '/^faultbench: (fault_|guard_|memcmp_)/ { if (!($3 > 0)) bad = 1; n++ } END { exit (bad || n != 8) }' "$FIX/faultbench.txt"; then
-  echo "ok:   tools/faultbench.sh --host: eight positive timings, the faults counted as written"
-else
-  echo "FAIL: tools/faultbench.sh --host:"; sed 's/^/      /' "$FIX/faultbench.txt" | tail -n 12; fail=1
 fi
 
 # --- round 152 (ROADMAP item 112): tools/device-measure.sh against a fake adb ---------------------
@@ -865,51 +812,6 @@ else
   echo "FAIL: the replay-same check:"; sed 's/^/      /' "$FIX/replay-same.txt" | tail -n 12; fail=1
 fi
 
-# --- the task loop (tools/loop/loop.py) against a fake claude and a fake gate ------------------
-# (tests/tools/loop-check.py): a task merged at once, one after a missed done-when, one blocked for a
-# path outside files:, a seam merged with its falsifier's verdict and test, a usage limit resumed in
-# the same session, a red gate and a gate without its verdict line aborting the merge, a falsifier
-# blocker blocking; a finished package starts nothing, a STOP file ends the run, check refuses a
-# broken package.
-if bgwait loop &&
-   tail -n 1 "$FIX/loop.txt" | grep -q '^LOOP CHECK: PASS [0-9]* cases$'; then
-  echo "ok:   tools/loop/loop.py: merge, retry, blocked, seam verdict, resume, red gate on a fake claude: $(tail -n 1 "$FIX/loop.txt" | sed 's/.*PASS //')"
-else
-  echo "FAIL: the loop check:"; sed 's/^/      /' "$FIX/loop.txt" | tail -n 12; fail=1
-fi
-# (tests/tools/loop-falsify.py): the guards the loop check leaves open - a rename out of a
-# never-touched path, an untracked or uncommitted file done-when needs, runtime/shared/ named in
-# files:, a falsifier commit outside files:, a verdict without its lines, a gate that prints PASS and
-# exits 1, the main checkout on another branch, a run from outside the repository, an interrupted gate.
-if bgwait loop-falsify &&
-   tail -n 1 "$FIX/loop-falsify.txt" | grep -q '^LOOP FALSIFY: PASS [0-9]* cases$'; then
-  echo "ok:   tools/loop/loop.py's guards on a fake claude: $(tail -n 1 "$FIX/loop-falsify.txt" | sed 's/.*PASS //')"
-else
-  echo "FAIL: the loop's guards:"; sed 's/^/      /' "$FIX/loop-falsify.txt" | tail -n 12; fail=1
-fi
-
-# --- tools/stop-inventory.py implemented (tests/tools/stop-inventory-check.py) -----------------
-# The SVC, IPC command, service, PICA handler and expect-stop lines of a synthetic tree, line for
-# line; an unknown make_table() statement or a missing file refused; every kind non-empty on the
-# real tree.
-if bgwait stop-inventory &&
-   tail -n 1 "$FIX/stop-inventory.txt" | grep -q '^STOP INVENTORY CHECK: PASS [0-9]* cases$'; then
-  echo "ok:   tools/stop-inventory.py implemented: $(tail -n 1 "$FIX/stop-inventory.txt" | sed 's/.*PASS //')"
-else
-  echo "FAIL: the stop inventory check:"; sed 's/^/      /' "$FIX/stop-inventory.txt" | tail -n 12; fail=1
-fi
-
-# --- tools/stop-sweep.py static (tests/tools/stop-sweep-check.py) ------------------------------
-# Synthetic objdump text against a synthetic inventory: an svc gap, an svc above 0xFF dropped, an
-# unused todo, ipc headers via movw/movt, a literal and TLS+0x80, a store at another offset ignored,
-# a known header; the real ELF's summary when build/import/code.elf exists.
-if bgwait stop-sweep &&
-   tail -n 1 "$FIX/stop-sweep.txt" | grep -q '^STOP SWEEP CHECK: PASS [0-9]* cases$'; then
-  echo "ok:   tools/stop-sweep.py static: $(tail -n 1 "$FIX/stop-sweep.txt" | sed 's/.*PASS //')"
-else
-  echo "FAIL: the stop sweep check:"; sed 's/^/      /' "$FIX/stop-sweep.txt" | tail -n 12; fail=1
-fi
-
 # --- tools/scene-sweep.py (tests/tools/scene-sweep-check.py, ROADMAP item 132 sweep a) ---------
 # A synthetic ELF and savestate: each scene's first entrance from the entrance table, an image with
 # another table refused, the play state found by its two entries, the patch writing exactly the
@@ -933,17 +835,6 @@ else
   echo "FAIL: the room state check:"; sed 's/^/      /' "$FIX/room-state.txt" | tail -n 12; fail=1
 fi
 
-# --- tools/region-match.py (tests/tools/region-match-check.py, spike S38, ROADMAP item 145) -------
-# Two synthetic ELFs, the target's code moved by 8 words: a site with a moved BL and a moved code
-# literal found at +32, a site whose near words repeat found only at a wider window, an
-# overwritten site absent, a table as data, a .bss address through its literals.
-if bgwait region-match &&
-   tail -n 1 "$FIX/region-match.txt" | grep -q '^REGION MATCH CHECK: PASS [0-9]* cases$'; then
-  echo "ok:   tools/region-match.py: $(tail -n 1 "$FIX/region-match.txt" | sed 's/.*PASS //')"
-else
-  echo "FAIL: the region match check:"; sed 's/^/      /' "$FIX/region-match.txt" | tail -n 12; fail=1
-fi
-
 # --- tools/material-sweep.py (tests/tools/material-sweep-check.py, ROADMAP item 132 sweep c) ------
 # Synthetic models, loose, in a ZAR and in room .zsi files (mesh kinds 0 and 2): each material's
 # register words as worked out by hand, each verdict as build/material-judge gives it through the
@@ -965,43 +856,6 @@ if bgwait ctxb-decode &&
   echo "ok:   tools/ctxb-decode: $(tail -n 1 "$FIX/ctxb-decode.txt" | sed 's/.*PASS //')"
 else
   echo "FAIL: the ctxb decode check:"; sed 's/^/      /' "$FIX/ctxb-decode.txt" | tail -n 12; fail=1
-fi
-
-# tools/heavy.sh: one heavy run at a time. A second run waits for the first (it sees the first's
-# last file), a nested run inside a held lock does not deadlock, the exit code passes through, and
-# the full preflight takes the lock. A scratch lock file, never the machine's.
-HV="$FIX/heavy"; rm -rf "$HV"; mkdir -p "$HV"
-HL="$PWD/$HV/lock"
-OOT_HEAVY_HELD= OOT_HEAVY_LOCK="$HL" sh tools/heavy.sh sh -c "touch '$HV/a'; sleep 2; touch '$HV/b'" &
-hv_pid=$!
-n=0; while [ ! -e "$HV/a" ] && [ $n -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
-hv_second=0
-OOT_HEAVY_HELD= OOT_HEAVY_LOCK="$HL" timeout 30 sh tools/heavy.sh sh -c "test -e '$HV/b'" >"$HV/second.txt" 2>&1 || hv_second=$?
-wait "$hv_pid" || true
-hv_nested=0; hv_code=0
-OOT_HEAVY_HELD= OOT_HEAVY_LOCK="$HL" timeout 10 sh tools/heavy.sh sh tools/heavy.sh true || hv_nested=$?
-OOT_HEAVY_HELD= OOT_HEAVY_LOCK="$HL" sh tools/heavy.sh sh -c 'exit 3' || hv_code=$?
-if [ -e "$HV/a" ] && [ "$hv_second" -eq 0 ] && grep -q '^heavy: waiting for the lock' "$HV/second.txt" &&
-   [ "$hv_nested" -eq 0 ] && [ "$hv_code" -eq 3 ] &&
-   grep -q '^  exec sh tools/heavy.sh sh tools/preflight.sh$' tools/preflight.sh; then
-  echo "ok:   tools/heavy.sh: a second heavy run waits for the first, nested runs do not deadlock, exit codes pass, the full gate takes the lock"
-else
-  echo "FAIL: tools/heavy.sh (second $hv_second, nested $hv_nested, exit $hv_code):"
-  sed 's/^/      /' "$HV/second.txt" 2>/dev/null | tail -n 6; fail=1
-fi
-
-# tools/loop/start.sh against a fake tmux: a package dir with a space and a dot starts one session
-# named oot-loop-<name with both turned into ->, running loop.py on that package (the first version's
-# `tr` range '_-\n' was invalid and ended the script before tmux).
-LS="$FIX/loop-start"; rm -rf "$LS"; mkdir -p "$LS/bin" "$LS/my pkg.2/tasks"
-printf -- '---\ntitle: t\nkind: plain\ndone-when: true\nfiles: src/*\n---\nDo it.\n' >"$LS/my pkg.2/tasks/001-t.md"
-printf '#!/bin/sh\nprintf "%%s\\n" "$@" >>"%s/tmux.args"\n[ "$1" = has-session ] && exit 1\nexit 0\n' "$PWD/$LS" >"$LS/bin/tmux"
-chmod +x "$LS/bin/tmux"
-if PATH="$PWD/$LS/bin:$PATH" sh tools/loop/start.sh "$LS/my pkg.2" >"$LS/out.txt" 2>&1 &&
-   grep -qx 'oot-loop-my-pkg-2' "$LS/tmux.args" && grep -q "loop.py run '.*/my pkg.2'" "$LS/tmux.args"; then
-  echo "ok:   tools/loop/start.sh names the tmux session from the package and runs loop.py on it (fake tmux)"
-else
-  echo "FAIL: tools/loop/start.sh with a fake tmux:"; sed 's/^/      /' "$LS/out.txt" "$LS/tmux.args" 2>/dev/null | tail -n 12; fail=1
 fi
 
 # tools/site-render.py (item 159, the download page): a good release fills every value of

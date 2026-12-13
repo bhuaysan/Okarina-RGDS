@@ -2,8 +2,10 @@
 # Drop folder for the owner's own dumps; ignore it whole so a renamed or
 # extension-less file cannot slip in on the extension rule alone.
 ROMFILE/
+romfile/
 # The owner's own 3DS save files (game data from a console, never in git).
 Savefiles/
+savefiles/
 *.cci
 *.3ds
 *.cia
@@ -49,7 +51,6 @@ CMakeFiles/
 
 # --- generated game code (derivative work, keep out of git) ---
 gen/
-recomp/out/
 runtime/gen/
 
 # --- saves / captures / traces ---
@@ -65,6 +66,7 @@ screenshots/
 runs/
 
 # --- signing ---
+*.pem
 *.jks
 *.keystore
 keystore.properties

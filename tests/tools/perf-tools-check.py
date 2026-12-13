@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Round 151 (ROADMAP item 106): tools/perf-attribute.py and tools/perf-check.sh on synthetic logs.
+"""Round 151 (ROADMAP item 106): tools/perf-attribute.py on synthetic logs.
 
 Usage: python3 tests/tools/perf-tools-check.py <scratch dir>
 Prints "PERF TOOLS CHECK: PASS <n> cases" last, or FAIL lines and exits 1.
@@ -67,16 +67,10 @@ exit code; every perf: verdict must be the last line on stdout. The cases:
   busy-slot      the guest's slot copy counts as its work and tips the sides: guest
   first-second   the run's first second (startup) has the most late pictures: never chosen
   one-second     a run of one second: perf: ERROR ... missing a second after the run's first
-  bad-profile    a profile docs/perf.md does not have: exit 2, no perf: line
   no-window      a log with no WINDOW line: perf: ERROR ... missing the WINDOW lines, exit 2
   no-audio       the review of round 151: no MEASURE audio line (a run without sound), the pictures
                  good: perf: ERROR ... missing the MEASURE audio line's silence, exit 2, never END
   no-pictures    a screen with no picture counted: perf: ERROR, never 100 % on time
-  check-same     perf-check.sh with a run equal to the profile's last row within the tolerances:
-                 perf: CHECK <profile> same, exit 0
-  check-worse    the run's silence 0.10 points above the row (tolerance 0.04): worse, exit 1
-  check-better   the run's draw 1 ms below the row: better, exit 0
-  check-last     two rows of the profile: the last one is compared
 Round 153 (ROADMAP item 113 (d), (e)):
   drift          WINDOW lines with the top display at 16.66667 ms and the guest at 59.94 VBlanks a
                  second: "attribute: drift -1000 ppm", a slip every 16.7 s, 0 in a 10 s window; the
@@ -113,7 +107,6 @@ import sys
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 TOOL = os.path.join(ROOT, "tools", "perf-attribute.py")
-CHECK = os.path.join(ROOT, "tools", "perf-check.sh")
 # Item 117: a round-150 log has no per-second picture counts, so no LOAD line (the stand-in's
 # lines before it are still printed, and checked where a case names them).
 OLD_LOAD = ("the base load's sources (the WINDOW and MEASURE lines' on-time counts, guest.log's "
@@ -246,20 +239,6 @@ def expect(name, args, code, last, contains=()):
     if not ok:
         fails.append("FAIL %s: exit %d (want %d), last line [%s], want [%s]; stderr: %s; stdout: %s"
                      % (name, rc, code, got, last, err.strip()[:200], " / ".join(out)[:600]))
-
-
-# The profile names come from docs/perf.md's Profiles table. The public mirror carries no
-# docs/perf.md (tools/publish/public-paths.txt); there the attribution accepts any name, so the
-# two cases of a refused name are skipped by name instead of failing.
-REAL_PERF_MD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "docs", "perf.md")
-skipped = []
-
-
-def expect_refused(name, args):
-    if os.path.exists(REAL_PERF_MD):
-        expect(name, args, 2, None)
-    else:
-        skipped.append(name)
 
 
 def main():
@@ -502,7 +481,6 @@ def main():
             tail(screen("top", 20, 9, 3, 0, 0), good_bottom, 0.05, 0))
     expect("one-second", [P, a, g], 2, "perf: ERROR sword-route-audio missing a second after the "
            "run's first (the first is startup)")
-    expect_refused("bad-profile", ["no-such-profile", a, g])
     a = app("no-window", tail(good_top, good_bottom, 0.05, 0))
     expect("no-window", [P, a, g], 2,
            "perf: ERROR sword-route-audio missing the WINDOW lines (a run with --ei profile 1?)")
@@ -665,67 +643,11 @@ def main():
         "attribute: late pictures 35 (LATE lines 30): " + "%sunknown 100.0 %% (30)" % "app 0.0 % (0), guest 0.0 % (0), sched 0.0 % (0), query 0.0 % (0), ",
         "attribute: unknown 30 late pictures against 7 predicted slips"])
 
-    # perf-check.sh against a synthetic docs/perf.md.
-    md = os.path.join(d, "perf.md")
-    row = ("| 2026-11-30 | `abc1234` (a run) | M5 | the sword route; 204.20 audio frames/s, 50 "
-           "underruns, 0.09 %% silence; on the display top 99.20 %% (3 late), bottom 99.30 %% (0); "
-           "present 1.20, swap 1.56, draw %s ms per guest frame, wait 8.31 | `sword-route-audio` "
-           "with `--ei profile 1` | 29.77 presents/s; mean 29.77 | 22.81 | 43.8 ms | app 1 kB | 50 "
-           "| no |\n")
-    with open(md, "w") as f:
-        f.write("## Log\n\n| Date | Commit | Milestone | Scene | Setting | fps p50 | fps p95 | "
-                "frame p95 | RSS | GPU | Throttled |\n")
-        f.write(row % "9.99")
-        f.write(row % "4.08")
-
-    def check_run(name, silence, draw, code, last_word):
-        global cases
-        cases += 1
-        a = app(name, seconds(3) + tail(screen("top", 9920, 50, 0, 30, 3, two=9920, intervals=10000),
-                                        screen("bottom", 9930, 40, 0, 30, 3, two=9930,
-                                               intervals=10000),
-                                        silence, 52, stages=(8.31, draw, 1.20, 1.56), fps=29.77))
-        env = dict(os.environ, PERF_MD=md)
-        p = subprocess.run(["sh", CHECK, "sword-route-audio", a], capture_output=True, text=True,
-                           env=env)
-        out = p.stdout.splitlines()
-        lastl = out[-1] if out else ""
-        if p.returncode != code or not lastl.startswith("perf: CHECK sword-route-audio " + last_word):
-            fails.append("FAIL %s: exit %d (want %d), last [%s], want [perf: CHECK ... %s]; %s"
-                         % (name, p.returncode, code, lastl, last_word, p.stderr.strip()[:200]))
-        return out
-
-    check_run("check-same", 0.09, 4.08, 0, "same")
-    check_run("check-worse", 0.19, 4.08, 1, "worse: silence")
-    check_run("check-better", 0.09, 3.08, 0, "better: draw")
-    out = check_run("check-last", 0.09, 4.08, 0, "same")
-    if not any("draw same" in l or "same draw" in l for l in out):
-        fails.append("FAIL check-last: the draw was not compared with the last row's 4.08: %s"
-                     % " / ".join(out)[:400])
-
-    # Round 156: the owner's scenes are profiles of docs/perf.md like the others: attribution accepts
-    # them (the tool reads the names from that file's Profiles table), perf-check compares against
-    # the last Log row whose Setting starts with the scene's name, and a fourth scene is refused.
-    for sc in ("p5-scene1", "p5-scene2", "p5-scene3"):
+    # Any scene name is a profile: the verdict names it.
+    for sc in ("p5-scene1", "p5-scene2", "p5-scene3", "kokiri-1"):
         a = app("end-" + sc, seconds(10, {3: {"underruns": 2}, 4: {"top": (28, 0, 0, 0, 1)}}) +
                 tail(good_top, good_bottom, 0.05, 2))
         expect("end-" + sc, [sc, a, g], 0, "perf: END " + sc)
-        md_sc = os.path.join(d, "perf-" + sc + ".md")
-        with open(md_sc, "w") as f:
-            f.write("## Log\n\n| Date | Commit | Milestone | Scene | Setting | fps p50 | fps p95 | "
-                    "frame p95 | RSS | GPU | Throttled |\n")
-            f.write((row % "4.08").replace("`sword-route-audio`", "`" + sc + "`"))
-        cases += 1
-        a = app("check-" + sc, seconds(3) + tail(screen("top", 9920, 50, 0, 30, 3, two=9920, intervals=10000),
-                                                  screen("bottom", 9930, 40, 0, 30, 3, two=9930,
-                                                         intervals=10000),
-                                                  0.09, 52, stages=(8.31, 4.08, 1.20, 1.56), fps=29.77))
-        p = subprocess.run(["sh", CHECK, sc, a], capture_output=True, text=True,
-                           env=dict(os.environ, PERF_MD=md_sc))
-        lastl = p.stdout.splitlines()[-1] if p.stdout else ""
-        if p.returncode != 0 or not lastl.startswith("perf: CHECK " + sc + " same"):
-            fails.append("FAIL check-%s: exit %d, last [%s]; %s" % (sc, p.returncode, lastl, p.stderr.strip()[:200]))
-    expect_refused("scene4-refused", ["p5-scene4", a, g])
 
     # Round 160 (ROADMAP item 117, D36, D37): the LOAD line and D36's transition seconds.
     # load-line: guest = the blocks' busy ms a VBlank (game 7 + compare 0.9 + copy 0.2 + slot 0.1),
@@ -835,9 +757,6 @@ def main():
         print(f)
     if fails:
         return 1
-    if skipped:
-        print("skip perf-profiles: no docs/perf.md in this checkout, the refused-name cases %s not run"
-              % ", ".join(skipped))
     print("PERF TOOLS CHECK: PASS %d cases" % cases)
     return 0
 
