@@ -50,7 +50,7 @@ while IFS= read -r p || [ -n "$p" ]; do
     docs/assumptions.md) ;;  # tests/rom/checks/image-swp-words.sh reads row A32: the ROM stage (not docs only)
     docs/input/*) add guest app ;;
     docs/reference/*) add pica ;;
-    docs/*|tests/docs/*|README.md|.gitignore|LICENSE) ;;  # the docs area alone (always run)
+    docs/*|tests/docs/*|README.md|CLAUDE.md|.gitignore|LICENSE) ;;  # the docs area alone (always run)
     *) everything=1 ;;
   esac
 done
