@@ -46,6 +46,9 @@ int64_t build_id(const char* path);
 // `total` jobs, `seconds` since the start.
 void progress_text(uint32_t phase, uint32_t done, uint32_t total, int seconds, char* out,
                    size_t out_size);
+// The top panel's text while the vertex programs of vertex.keys are loaded ahead (run(): `done` of
+// `total`, `seconds` since that began).
+void vertex_text(uint32_t done, uint32_t total, int seconds, char* out, size_t out_size);
 // The top panel's text when the outcome is neither current nor complete (the run starts anyway):
 // the reason and what it means for the play. Empty for current and complete.
 void outcome_text(const shader_prep::Outcome& o, char* out, size_t out_size);
@@ -55,6 +58,33 @@ void outcome_text(const shader_prep::Outcome& o, char* out, size_t out_size);
 // the list is made and the reason for ~5 s when the outcome is not whole. A `signal` that turns
 // non-zero stops it before its next link (no stamp). Never stops the run: whatever it returns,
 // the caller starts the run (a program not linked here links in play). Blocking.
+// Then the vertex programs earlier runs' draws took (<files>/shader-cache/vertex.keys, app.cpp
+// PreloadList) are each loaded once from their binaries, on threads of their own, and each pays
+// here what Mesa on Panfrost otherwise makes the play pay with its own shader cache
+// (<files>/mesa-cache) cold: the first texture upload after a draw with the program took 21.0 and
+// 22.6 s, once for each of the game's two vertex programs (RG DS Plus, 2026-12-13: a 128x128
+// RGBA8 glTexSubImage2D; every later upload 1-2 ms, and uploads before any such draw 0.1-15 ms
+// whatever their size or levels). So each program is drawn with once - in a pipeline with a
+// fragment program of fragment.keys, the one a run first drew it with - and one texture is
+// uploaded after it. In play that was a freeze; here it is a wait behind the progress text, which
+// is shown only once the loads take longer than about a second (with a warm Mesa cache both took
+// 201 ms together).
+// ASSUMPTION: what Mesa compiles there depends on the vertex program only, not on the fragment
+// program or the texture's size (after the two waits here a cold replay of 3000 frames had no
+// freeze); flips if a TEXMISS line of seconds shows up in a run whose vertex programs were all
+// "loaded and drawn ahead".
+// A program drawn ahead is named in <Mesa's cache>/okarina-vertex.done and left out by the next
+// starts, which then make no context here and save the 201 ms. The pacing gives no reason either
+// way: on a replay of Hyrule Field the count of top pictures three or more refreshes apart (of
+// ~5680) was 15 in the start that waited here with a cold cache, and 39, 354 and 1150 in starts
+// that left the programs out (RG DS Plus, 2026-12-13); the spread between equal starts is larger
+// than any difference between the two kinds.
+// With the stamp current and Mesa's cache cold (a cache folder removed) the wait here was 45.3 s:
+// the links above then compile nothing, and each program's whole compile is paid here.
+// A first start has no run behind it: the links above name the list's two vertex programs and
+// its first fragment programs in the two key files themselves (shader_link.cpp prepare). A start
+// from a folder with only its code.elf then waited 23.0 s here after 26.8 s of links and its
+// 3000 frames had no freeze (RG DS Plus, 2026-12-13).
 shader_prep::Outcome run(kms::Device* device, const kms::Panel panels[2], const char* files,
                          const char* romfs, const char* image, const std::atomic<int>* signal);
 

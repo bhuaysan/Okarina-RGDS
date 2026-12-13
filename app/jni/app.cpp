@@ -2156,9 +2156,35 @@ bool record_begin(const char* save, char* dir, size_t dir_size) {
 // ROADMAP item 141: a stage program the draw path links from source in play (its binary was not
 // in the cache: a material the list before play did not hold, or a cache the first start did not
 // fill), one line each with its keys and time (fshader.h set_link_log).
+// The vertex programs this run's draws loaded or linked (load_in_play, link_in_play: render
+// thread), for vertex.keys at the run's end (PreloadList): okarina-linux loads them once before
+// play (app/linux/prelink.h run), because Mesa on Panfrost took 21.6-23.3 s to load one
+// with its own shader cache cold (RG DS Plus, 2026-12-13, a replay of a played run).
+// And for fragment.keys the fragment program each of them was first drawn with (the stage load
+// or link that follows the vertex program's, fshader.cpp separable()): prelink draws once with
+// such a pair.
+uint64_t g_used_vertex[64], g_used_fragment[64];
+uint32_t g_nused_vertex = 0, g_nused_fragment = 0;
+bool g_fragment_wanted = false;
+void used_vertex(uint64_t key) {
+  for (uint32_t i = 0; i < g_nused_vertex; ++i)
+    if (g_used_vertex[i] == key) return;
+  if (g_nused_vertex < sizeof g_used_vertex / sizeof g_used_vertex[0])
+    g_used_vertex[g_nused_vertex++] = key, g_fragment_wanted = true;
+}
+void used_fragment(uint64_t key) {
+  if (!g_fragment_wanted) return;
+  g_fragment_wanted = false;
+  for (uint32_t i = 0; i < g_nused_fragment; ++i)
+    if (g_used_fragment[i] == key) return;
+  g_used_fragment[g_nused_fragment++] = key;  // at most one a vertex key: 64
+}
+
 void link_in_play(const char* stage, uint64_t glsl_hash, uint64_t key, double ms) {
   LOG("shader link in play: %s glsl %016llx file %016llx.bin in %.1f ms", stage,
       (unsigned long long)glsl_hash, (unsigned long long)key, ms);
+  if (strcmp(stage, "vertex") == 0) used_vertex(key);
+  if (strcmp(stage, "fragment") == 0) used_fragment(key);
 }
 
 // The linked pairs this run's draws took (load_in_play, render thread), oldest first, for
@@ -2171,6 +2197,8 @@ uint32_t g_nused_pairs = 0, g_preload_taken = 0;
 void load_in_play(const char* stage, uint64_t key, double ms, bool ok) {
   LOG("shader binary load in play: %s file %016llx.bin %s in %.1f ms", stage,
       (unsigned long long)key, ok ? "loaded" : "REFUSED", ms);
+  if (ok && strcmp(stage, "vertex") == 0) used_vertex(key);
+  if (ok && strcmp(stage, "fragment") == 0) used_fragment(key);
   if (!ok || strncmp(stage, "linked", 6) != 0) return;
   if (strstr(stage, "preloaded") != nullptr) ++g_preload_taken;
   constexpr uint32_t kCap = sizeof g_used_pairs / sizeof g_used_pairs[0];
@@ -2184,8 +2212,10 @@ void load_in_play(const char* stage, uint64_t key, double ms, bool ok) {
 // ROADMAP item 147 slice 7: the shader cache's preload.keys (preload_keys.h), read at the run's
 // start and, at its end (play()'s return, the context current), written with the pairs the run's
 // draws took first; the preloaded programs no draw took are deleted then.
+// The same for vertex.keys (vpath), the vertex programs the run's draws loaded or linked first.
 struct PreloadList {
   char path[1300] = "";  // "" without a shader cache: nothing read, held or written
+  char vpath[1300] = "", fpath[1300] = "";
   uint64_t old[kPreloadKeys];
   uint32_t nold = 0;
   ~PreloadList() {
@@ -2194,6 +2224,15 @@ struct PreloadList {
     const bool written = preload_keys_write(path, g_used_pairs, g_nused_pairs, old, nold);
     LOG("shader preload: %u taken by draws, %u dropped untaken; %u pair loads this run, %s %s",
         g_preload_taken, left, g_nused_pairs, path, written ? "written" : "NOT written");
+    if (vpath[0] == '\0') return;
+    uint64_t vold[kPreloadKeys];
+    const uint32_t nvold = preload_keys_read(vpath, vold, kPreloadKeys);
+    const bool vwritten = preload_keys_write(vpath, g_used_vertex, g_nused_vertex, vold, nvold);
+    const uint32_t nfold = preload_keys_read(fpath, vold, kPreloadKeys);
+    const bool fwritten = preload_keys_write(fpath, g_used_fragment, g_nused_fragment, vold, nfold);
+    LOG("shader vertex keys: %u vertex programs this run, %s %s; %u fragment programs first drawn "
+        "with them, %s %s", g_nused_vertex, vpath, vwritten ? "written" : "NOT written",
+        g_nused_fragment, fpath, fwritten ? "written" : "NOT written");
   }
 };
 
@@ -2293,9 +2332,12 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   // round 301's attribution); with g_opt.preload the pairs earlier runs took are loaded here,
   // before the guest starts, and a draw takes the held program (fshader.h preload).
   PreloadList preload_list;
-  g_nused_pairs = 0, g_preload_taken = 0;
+  g_nused_pairs = 0, g_preload_taken = 0, g_nused_vertex = 0, g_nused_fragment = 0;
+  g_fragment_wanted = false;
   if (shader_cache) {
     snprintf(preload_list.path, sizeof preload_list.path, "%s/preload.keys", shaders);
+    snprintf(preload_list.vpath, sizeof preload_list.vpath, "%s/vertex.keys", shaders);
+    snprintf(preload_list.fpath, sizeof preload_list.fpath, "%s/fragment.keys", shaders);
     preload_list.nold = preload_keys_read(preload_list.path, preload_list.old, kPreloadKeys);
     if (g_opt.preload != 0) {
       const uint64_t t0 = now_ns();

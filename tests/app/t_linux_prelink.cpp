@@ -67,6 +67,10 @@ int main(int argc, char** argv) {
   prelink::progress_text(shader_prep::kList, 0, 0, 3, t, sizeof t);
   check(strstr(t, "Reading the game's materials") != nullptr && strstr(t, " of ") == nullptr,
         "before the links: the reading, no count");
+  prelink::vertex_text(1, 2, 21, t, sizeof t);
+  check(strstr(t, "Vertex programs: 1 of 2") != nullptr && strstr(t, "(21 s)") != nullptr &&
+            strstr(t, "Preparing the shaders") != nullptr,
+        "the vertex programs' progress names done of total and the seconds");
   shader_prep::Outcome o = {};
   o.result = shader_prep::kIncomplete;
   snprintf(o.why, sizeof o.why, "1063 of 1064 ran, 1 failed, 0 materials undecoded");

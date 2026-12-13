@@ -45,6 +45,11 @@ void progress_text(uint32_t phase, uint32_t done, uint32_t total, int seconds, c
              kOnce);
 }
 
+void vertex_text(uint32_t done, uint32_t total, int seconds, char* out, size_t out_size) {
+  snprintf(out, out_size, "%s\n\nVertex programs: %u of %u   (%d s)\n\n%s", kHead, done, total,
+           seconds, kOnce);
+}
+
 void outcome_text(const shader_prep::Outcome& o, char* out, size_t out_size) {
   if (o.result == shader_prep::kCurrent || o.result == shader_prep::kComplete) {
     if (out_size > 0) out[0] = '\0';
