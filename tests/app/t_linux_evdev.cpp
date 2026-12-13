@@ -183,15 +183,15 @@ int main() {
   send(j, EV_KEY, BTN_TL, 1);
   send(j, EV_KEY, BTN_DPAD_UP, 1);
   syn(j);
-  check(until([] { return sample().pad == (0x001 | 0x800 | 0x200 | 0x040); }),
-        "BTN_NORTH Y, BTN_TL L, BTN_DPAD_UP up, A still held");
+  check(until([] { return sample().pad == (0x001 | 0x400 | 0x200 | 0x040); }),
+        "BTN_NORTH X, BTN_TL L, BTN_DPAD_UP up, A still held");
   send(j, EV_KEY, BTN_EAST, 0);
   send(j, EV_KEY, BTN_NORTH, 0);
   send(j, EV_KEY, BTN_TL, 0);
   send(j, EV_KEY, BTN_DPAD_UP, 0);
-  // The Plus's four labelled buttons: A BTN_EAST, B BTN_SOUTH, X BTN_WEST, Y BTN_NORTH.
+  // The Plus's four labelled buttons: A BTN_EAST, B BTN_SOUTH, X BTN_NORTH, Y BTN_WEST.
   check(evdev::pad_bit(BTN_EAST) == 0x001 && evdev::pad_bit(BTN_SOUTH) == 0x002 &&
-            evdev::pad_bit(BTN_WEST) == 0x400 && evdev::pad_bit(BTN_NORTH) == 0x800,
+            evdev::pad_bit(BTN_NORTH) == 0x400 && evdev::pad_bit(BTN_WEST) == 0x800,
         "the labelled A, B, X, Y are the 3DS A, B, X, Y");
   send(j, EV_KEY, BTN_TR2, 1);  // no 3DS button
   syn(j);
