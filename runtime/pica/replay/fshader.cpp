@@ -265,6 +265,11 @@ Prelinked prelink_pair(uint64_t key, const char* vertex, const char* fragment) {
   return Prelinked::kLinked;
 }
 
+uint64_t prelink_key(bool vertex, const char* source) {
+  return binary_key(vertex ? "vertex" : "fragment",
+                    fnv(0xCBF29CE484222325u, source, strlen(source)));
+}
+
 Prelinked prelink(bool vertex, const char* source) {
   if (g_binary_dir[0] == '\0') return Prelinked::kFailed;
   const char* stage = vertex ? "vertex" : "fragment";

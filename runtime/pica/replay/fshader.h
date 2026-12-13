@@ -178,6 +178,9 @@ bool binary_dir_set();
 // its own context, must pass distinct sources (each file is written through its own .part).
 enum class Prelinked : uint8_t { kCached, kLinked, kFailed };
 Prelinked prelink(bool vertex, const char* source);
+// The key prelink() saves `source`'s program under: the name of its file in the binary directory
+// (<key as 16 hex digits>.bin). Needs a current context (the driver's strings are in the key).
+uint64_t prelink_key(bool vertex, const char* source);
 
 // Item 141: every stage program get() links from source (no binary to load: a draw met a source
 // the list did not link) is told to `log`, process-wide, nullptr by default: the stage's name,

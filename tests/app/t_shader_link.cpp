@@ -131,6 +131,12 @@ Prelinked prelink(bool vertex, const char* source) {
   if (g_fail_job_text.load() && strstr(source, "INSTANCED") != nullptr) return Prelinked::kFailed;
   return Prelinked::kLinked;
 }
+// The fake's keys: the vertex program 0x1111, its instanced variant 0x2222, a fragment program
+// 0x3000 and its text's length.
+uint64_t prelink_key(bool vertex, const char* source) {
+  if (!vertex) return 0x3000 + strlen(source);
+  return strstr(source, "INSTANCED") != nullptr ? 0x2222 : 0x1111;
+}
 }  // namespace fshader
 namespace vshader {
 uint32_t instance_slots(uint32_t* align) {
@@ -380,6 +386,21 @@ int main(int argc, char** argv) {
     snprintf(want, sizeof want, "%u programs, %u linked, 0 already saved, 0 failed, 0 not reached; "
                                 "stamp written", n, n);
     CHECK(logged("shaders: first start complete in ") && logged(want));
+  }
+  {
+    // The key files a first start leaves for okarina-linux's draws ahead (app/linux/prelink.h):
+    // both vertex programs, and at least one fragment program to draw them with.
+    char buf[256] = "";
+    int fd = open((files + "/shader-cache/vertex.keys").c_str(), O_RDONLY);
+    CHECK(fd >= 0 && read(fd, buf, sizeof buf - 1) == 34);
+    close(fd);
+    CHECK(strstr(buf, "0000000000001111\n") != nullptr &&
+          strstr(buf, "0000000000002222\n") != nullptr);
+    memset(buf, 0, sizeof buf);
+    fd = open((files + "/shader-cache/fragment.keys").c_str(), O_RDONLY);
+    const ssize_t got = fd >= 0 ? read(fd, buf, sizeof buf - 1) : 0;
+    close(fd);
+    CHECK(got >= 17 && got <= 4 * 17 && got % 17 == 0 && strncmp(buf, "0000000000003", 13) == 0);
   }
   // 2. The same again: current, nothing linked; another versionCode: linked again.
   o = run(files, spec, code, false, 42);

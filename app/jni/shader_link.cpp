@@ -20,6 +20,7 @@
 
 #include "app_log.h"
 #include "fshader.h"
+#include "preload_keys.h"
 #include "private_dir.h"
 #include "shaderlist.h"
 #include "vshader.h"
@@ -49,6 +50,10 @@ struct Device {
   const char* code = nullptr;   // the run's code.elf
   shaderlist::List* list = nullptr;
   std::atomic<uint32_t> linked{0}, cached{0};
+  // The keys of the vertex programs (jobs 0 and 1) and of the list's first fragment programs
+  // (jobs 2 to 2 + kFragmentKeys - 1), 0 while not linked or loaded: prepare()'s key files.
+  static constexpr uint32_t kFragmentKeys = 4;
+  std::atomic<uint64_t> key[2 + kFragmentKeys] = {};
   double list_ms = 0, link_from = 0;
 };
 
@@ -203,6 +208,8 @@ bool job(void* c, int, uint32_t i) {
   }
   const fshader::Prelinked r =
       text != nullptr ? fshader::prelink(i <= 1, text) : fshader::Prelinked::kFailed;
+  if (r != fshader::Prelinked::kFailed && i < 2 + Device::kFragmentKeys)
+    d.key[i].store(fshader::prelink_key(i <= 1, text));
   free(source);
   if (r == fshader::Prelinked::kLinked) d.linked.fetch_add(1);
   if (r == fshader::Prelinked::kCached) d.cached.fetch_add(1);
@@ -244,6 +251,30 @@ shader_prep::Outcome prepare(const Args& a, shader_prep::Progress* progress,
     fshader::set_binary_dir(dir);
     const shader_prep::Io io = {&d, driver, make_list, shader_prep::Worker{&d, begin, job, end}};
     o = shader_prep::prepare(stamp, a.version_code, kThreads, io, progress, stop);
+  }
+  // The vertex programs' keys into vertex.keys and the first fragment programs' into
+  // fragment.keys, where a run's end writes those its draws took (app.cpp PreloadList):
+  // okarina-linux draws once with each vertex program before play (app/linux/prelink.h), which
+  // on a first start no run has named yet.
+  uint64_t keys[2 + Device::kFragmentKeys], old[kPreloadKeys];
+  uint32_t nv = 0, nf = 0;
+  for (uint32_t i = 0; i < 2 + Device::kFragmentKeys; ++i)
+    if (const uint64_t k = d.key[i].load(); k != 0) (i < 2 ? keys[nv++] : keys[2 + nf++]) = k;
+  char keyfile[1300];
+  if (nv > 0) {
+    snprintf(keyfile, sizeof keyfile, "%s/vertex.keys", dir);
+    const uint32_t nold = preload_keys_read(keyfile, old, kPreloadKeys);
+    if (!preload_keys_write(keyfile, keys, nv, old, nold)) LOG("shaders: %s NOT written", keyfile);
+  }
+  if (nf > 0) {
+    snprintf(keyfile, sizeof keyfile, "%s/fragment.keys", dir);
+    const uint32_t nold = preload_keys_read(keyfile, old, kPreloadKeys);
+    // After a run's own: the fragment programs its draws took with them stay first.
+    uint64_t all[kPreloadKeys];
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < nold && n < kPreloadKeys; ++i) all[n++] = old[i];
+    for (uint32_t i = 0; i < nf && n < kPreloadKeys; ++i) all[n++] = keys[2 + i];
+    if (!preload_keys_write(keyfile, nullptr, 0, all, n)) LOG("shaders: %s NOT written", keyfile);
   }
   if (d.root != EGL_NO_CONTEXT) release(d, &d.root, &d.root_surface);
   if (d.display != EGL_NO_DISPLAY) eglReleaseThread();
