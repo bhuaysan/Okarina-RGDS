@@ -87,7 +87,12 @@ int main(int argc, char** argv) {
     fputs(cli::usage(), stderr);
     return 2;
   }
-  // Before the first EGL/GBM call: Mesa reads MESA_SHADER_CACHE_DIR when the driver loads.
+  // Before the first EGL/GBM call: Mesa reads PAN_MESA_DEBUG and MESA_SHADER_CACHE_DIR when the
+  // driver loads.
+  if (strcmp(o.pan_debug, "-") != 0) {
+    setenv("PAN_MESA_DEBUG", o.pan_debug, 1);
+    LOG("okarina-linux: PAN_MESA_DEBUG=%s (--pan-debug)", o.pan_debug);
+  }
   if (o.files != nullptr) {
     char cache[1100], note[1300];
     const int m = cli::mesa_cache(o.files, getenv("MESA_SHADER_CACHE_DIR"), cache, sizeof cache,

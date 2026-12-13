@@ -41,6 +41,8 @@ const char* usage() {
          "  --flip N         2: held page flips submitted by a thread of their own, 1: both panels'\n"
          "                   together in the bottom's present, 0: each in its own (default: 2)\n"
          "  --input NAME     the guest's input script, a name in --files (a measured scene)\n"
+         "  --pan-debug S    PAN_MESA_DEBUG for the Panfrost driver; -: the environment's\n"
+         "                   (default: -), e.g. noafbc\n"
          "  --profile N      1: the WINDOW, LATE and MEASURE lines of a measured run (default: 0)\n"
          "  --profile-off M  the profile's parts left out, a mask: 1 GPU timer queries, 2 replay\n"
          "                   stages, 4 guest stage log, 8 LATE lines, 16 display clock extras\n"
@@ -85,6 +87,7 @@ int parse(int argc, char** argv, Options* o, char* err, size_t err_size) {
     else if (strcmp(a, "--language") == 0) o->language = v;
     else if (strcmp(a, "--input") == 0) o->input = v;
     else if (strcmp(a, "--audio-device") == 0) o->audio_device = v;
+    else if (strcmp(a, "--pan-debug") == 0) o->pan_debug = v;
     else if (strcmp(a, "--touch") == 0) o->touch = v;
     else if (strcmp(a, "--message") == 0) o->message = v;
     else if (strcmp(a, "--message-bottom") == 0) o->message_bottom = v;

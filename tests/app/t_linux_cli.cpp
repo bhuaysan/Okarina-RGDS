@@ -57,7 +57,7 @@ int main() {
             strcmp(a.image, "code.elf") == 0 && strcmp(a.save, "save") == 0,
         "files, libs, image and save as given");
   check(a.audio == 1 && a.audio_hw == 24 && o.audio_buffer_ms == 80 &&
-            strcmp(o.audio_device, "default") == 0,
+            strcmp(o.audio_device, "default") == 0 && strcmp(o.pan_debug, "-") == 0,
         "a player's run with sound on the system's ALSA output (\"default\"), high-water 24, 80 ms");
   check(a.gyro == 0 && a.measure_s == 0 && a.profile == 0 && a.input[0] == '\0' &&
             a.state[0] == '\0' && a.shared_save[0] == '\0' && a.game_romfs[0] == '\0',
@@ -123,6 +123,9 @@ int main() {
   check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--flip", "2"}, &o, err,
               sizeof err) == 0 && o.flip == 2,
         "flip mode 2 (the flip thread) taken");
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--pan-debug", "noafbc"}, &o,
+              err, sizeof err) == 0 && strcmp(o.pan_debug, "noafbc") == 0,
+        "--pan-debug noafbc taken");
   check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--flip", "3"}, &o, err,
               sizeof err) == 2 &&
             strcmp(err, "okarina-linux: --flip 3 is not a number from 0 to 2") == 0,

@@ -72,6 +72,14 @@ struct Options {
   // unpaced. "default" is the output BananaOS has chosen (its /etc/asound.conf).
   int audio = 1;
   const char* audio_device = "default";
+  // PAN_MESA_DEBUG for the Panfrost driver, set before it loads (main.cpp); "-" (the default)
+  // leaves the environment's. noafbc turns Mesa's AFBC off, which also removed the 20 s freezes
+  // of a cold Mesa shader cache in the first texture upload after a draw with a vertex program
+  // (prelink.h; RG DS Plus, a played run's replay, 2026-12-13: two with AFBC, none with noafbc).
+  // Not the default: on the boss replay (seconds 150-215) noafbc had the bottom on time 94.7 %
+  // against 97.6 %, and 922 top pictures queued "later" against 333 (2026-12-13, one A/B pair).
+  // prelink pays those waits before play instead.
+  const char* pan_debug = "-";
   // The sound's slack against a stall of the guest (a screening lever, ROADMAP D39): the ring's
   // high-water mark in audio frames of 4.9 ms (the core's audio_hw, 1-32) and the ALSA buffer
   // asked for in ms (10-500). Default 24 frames and 80 ms (audio_linux.h's ASSUMPTION: the
