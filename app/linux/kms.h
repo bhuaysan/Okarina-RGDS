@@ -19,6 +19,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+
 namespace ledger {
 class Ledger;
 }
@@ -106,9 +110,12 @@ struct Ops {
   void (*sleep_until)(void* ctx, int64_t t);
 };
 
-// The two panels' surfaces and presents. Not locked: the platform calls it on the core's present
-// lock only (app_core.h: window_surface, swap, release_window), and its display clock on the
-// render thread (app_core.h: frame_times_on .. present_at), which holds that lock at a present.
+// The two panels' surfaces and presents. The platform calls it on the core's present lock only
+// (app_core.h: window_surface, swap, release_window), and its display clock on the render thread
+// (app_core.h: frame_times_on .. present_at), which holds that lock at a present. With kFlipThread
+// a thread of its own submits the held flips; the panels' state is then shared with it under mu_.
+// Every GBM call and every read of the device's events stays on the calling (render) thread: the
+// flip thread only sleeps, reads the clock and submits page flips.
 //
 // The display clock (app_core.h "The display's clock", on Linux; platform_linux.cpp): each swap
 // presented on a panel is a frame, numbered from 1 per surface. Its present time is its flip's
@@ -153,12 +160,29 @@ class Screens {
 
   // How a held flip waits for its time (okarina-linux --flip): kFlipEach holds it in its own
   // present, so the bottom's present - and its refresh, chosen after the top's hold - comes only
-  // after the top's hold; kFlipPaired (the default) keeps the top's held flip ready and submits
+  // after the top's hold; kFlipPaired (Screens::open's default; okarina-linux's until 2026-12-13) keeps the top's held flip ready and submits
   // both panels' held flips in the bottom's present, each at its own time, earliest first.
   // ASSUMPTION: the core presents the top, then the bottom, in one go on its present lock
   // (app.cpp's render loop, `for (int i = 0; i < 2 ...) present(...)`); flips if a run logs "kms: a
   // held flip on ... waited for the next present" (the top's flip then goes out one present late).
-  static constexpr int kFlipEach = 0, kFlipPaired = 1;
+  // kFlipThread (--flip 2): a held flip is handed to the flip thread, which submits each panel's
+  // held flip at its time, earliest first; the present returns at once, and the render thread
+  // waits only at the panel's next present, for that flip's event, before it locks a new buffer.
+  // Measured on the RG DS Plus (boss replay, seconds 150-215, --flip 1, 2026-12-13): the render
+  // thread slept 310-430 ms a second holding flips while the guest waited about 10 ms a frame for
+  // a free frame slot and ran 46-55 VBlanks a second.
+  // The same replay with --flip 2 (2026-12-13): no 10 s window under 99 % of real time against 7
+  // down to 87.5 % with --flip 1, underruns 23 against 1256, 29.8 pictures a second against 25.9
+  // (profiled, seconds 150-215). okarina-linux's default (cli.h).
+  // ASSUMPTION: the flip thread wakes within a few ms of a held flip's time (it runs at nice
+  // kFlipNice on any core); flips if a --flip 2 run counts more queued pictures "later" than a
+  // --flip 1 run of the same replay.
+  static constexpr int kFlipEach = 0, kFlipPaired = 1, kFlipThread = 2;
+  static constexpr int kFlipNice = -16;  // app.cpp kRunNice, the render thread's own
+  Screens() = default;
+  Screens(const Screens&) = delete;
+  Screens& operator=(const Screens&) = delete;
+  ~Screens();
   void open(const Ops& ops, const Panel panels[2], int flip = kFlipPaired);
   // Panel i's GBM surface in `format` (the EGL config's EGL_NATIVE_VISUAL_ID); null, logged,
   // when none can be made. Made once until release(i). A new surface's frames count from 1.
@@ -167,6 +191,8 @@ class Screens {
   // With kFlipPaired a held flip of the top returns at once, its buffer ready; the bottom's present
   // (or the top's next one, if the bottom's never came) submits it. A present that submits another
   // panel's held flip fails too when that flip is refused (logged with that panel's name).
+  // With kFlipThread a held flip that the flip thread found refused fails the panel's next
+  // present (logged by the flip thread with the panel's name), its buffer given back there.
   bool present(int i);
   // Panel i's surface is gone (its EGL surface was destroyed): the flip in flight is waited for,
   // every buffer released, the surface destroyed; the next surface sets the mode again.
@@ -199,6 +225,8 @@ class Screens {
   // mode sets.
   int held(int i) const;
   int mode_sets(int i) const { return state_[i].mode_sets; }
+  // For the tests: until panel i has no held flip left to submit (kFlipThread), at most 1 s.
+  bool drained(int i);
 
  private:
   // A frame's present time as kept: a time, kPending, kNotShown or kUnknown.
@@ -228,12 +256,18 @@ class Screens {
     uint32_t ready_fb = 0;
     uint64_t ready_id = 0;
     int64_t ready_due = 0;
+    // kFlipThread: a held flip's buffer whose flip the flip thread found refused; given back, and
+    // the present failed, by the panel's next present (or its release).
+    void* refused = nullptr;
     bool refused_logged = false, cut_logged = false, late_logged = false;
   };
+  using Lock = std::unique_lock<std::mutex>;
   void record(State& st, uint64_t id, int64_t t);
-  bool wait_flip(int i);
-  bool present_one(int i, int64_t due);
+  bool wait_flip(Lock& l, int i);
+  bool present_one(Lock& l, int i, int64_t due);
   bool submit_ready();
+  void flip_loop();
+  void stop_thread();
   // The device's calls that can wait, each timed as its own part of ledger_ (kms.cpp).
   void hold_until(int64_t t);
   int wait_event(int timeout_ms);
@@ -247,6 +281,12 @@ class Screens {
   int flip_ = kFlipPaired;
   Panel panel_[2] = {};
   State state_[2];
+  // The panels' state between the calling thread and the flip thread (kFlipThread); cv_ wakes
+  // the flip thread for a new held flip and the calling thread for a held flip submitted.
+  mutable std::mutex mu_;
+  std::condition_variable cv_;
+  std::thread flipper_;
+  bool stop_ = false;
 };
 
 }  // namespace kms

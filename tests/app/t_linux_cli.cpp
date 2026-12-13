@@ -44,7 +44,7 @@ int main() {
         "top DSI-2, bottom DSI-1 by default");
   check(strcmp(o.card, "/dev/dri/card0") == 0, "card0 by default");
   check(strcmp(o.libs, "/tmp/okarina") == 0, "the guest in --files by default");
-  check(o.frames == 0 && o.lever == -1 && o.native == -1 && o.place == 3 && o.flip == 1 &&
+  check(o.frames == 0 && o.lever == -1 && o.native == -1 && o.place == 3 && o.flip == 2 &&
             strcmp(o.save, "save") == 0 && strcmp(o.language, "") == 0,
         "the player's defaults");
   char source[1024];
@@ -121,9 +121,12 @@ int main() {
             strcmp(err, "okarina-linux: --profile 3 is not a number from 0 to 2") == 0,
         "a profile beyond 2 refused");
   check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--flip", "2"}, &o, err,
+              sizeof err) == 0 && o.flip == 2,
+        "flip mode 2 (the flip thread) taken");
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--flip", "3"}, &o, err,
               sizeof err) == 2 &&
-            strcmp(err, "okarina-linux: --flip 2 is not a number from 0 to 1") == 0,
-        "a flip mode beyond 1 refused");
+            strcmp(err, "okarina-linux: --flip 3 is not a number from 0 to 2") == 0,
+        "a flip mode beyond 2 refused");
   check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--audio-hw", "24",
                "--audio-buffer", "80"}, &o, err, sizeof err) == 0 &&
             o.audio_buffer_ms == 80 && cli::start(o, source, sizeof source).audio_hw == 24,

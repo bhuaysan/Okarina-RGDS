@@ -38,8 +38,8 @@ const char* usage() {
          "  --lever N        the levers mask (default: -1, the ship layout, 56; 24: linked pairs)\n"
          "  --native N       0 1x, 1 the panels' size, 2 twice (default: -1, 2x)\n"
          "  --place N        the threads' placement bits (default: 3)\n"
-         "  --flip N         1: both panels' held page flips submitted together, 0: each in its own\n"
-         "                   present (default: 1)\n"
+         "  --flip N         2: held page flips submitted by a thread of their own, 1: both panels'\n"
+         "                   together in the bottom's present, 0: each in its own (default: 2)\n"
          "  --input NAME     the guest's input script, a name in --files (a measured scene)\n"
          "  --profile N      1: the WINDOW, LATE and MEASURE lines of a measured run (default: 0)\n"
          "  --profile-off M  the profile's parts left out, a mask: 1 GPU timer queries, 2 replay\n"
@@ -110,7 +110,7 @@ int parse(int argc, char** argv, Options* o, char* err, size_t err_size) {
                      : to == &o->audio_hw ? 1 : to == &o->audio_buffer_ms ? 10 : 0;
       const int hi = to == &o->audio_hw ? 32 : to == &o->audio_buffer_ms ? 500
                      : to == &o->input_check || to == &o->message_timeout ? 3600
-                     : to == &o->profile ? 2 : to == &o->flip || to == &o->audio || to == &o->input_log ? 1 : to == &o->profile_off ? int(core::kProfileOffAll) : 999999999;
+                     : to == &o->profile || to == &o->flip ? 2 : to == &o->audio || to == &o->input_log ? 1 : to == &o->profile_off ? int(core::kProfileOffAll) : 999999999;
       if (!number(v, lo, hi, to)) {
         snprintf(err, err_size, "okarina-linux: %s %s is not a number from %d to %d", a, v, lo, hi);
         return 2;

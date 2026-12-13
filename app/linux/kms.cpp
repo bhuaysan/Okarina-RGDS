@@ -2,8 +2,14 @@
 // mode set and page flip (kms.h).
 #include "kms.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+#include <chrono>
 
 #include "app_log.h"
 #include "ledger.h"
@@ -101,12 +107,28 @@ bool choose(const Connector* c, int n, const uint32_t* crtc_ids, int ncrtc,
   return true;
 }
 
+Screens::~Screens() { stop_thread(); }
+
+void Screens::stop_thread() {
+  if (!flipper_.joinable()) return;
+  {
+    Lock l(mu_);
+    stop_ = true;
+  }
+  cv_.notify_all();
+  flipper_.join();
+}
+
 void Screens::open(const Ops& ops, const Panel panels[2], int flip) {
+  stop_thread();
+  Lock l(mu_);
   ops_ = ops;
   flip_ = flip;
+  stop_ = false;
   LOG("kms: held flips %s (--flip %d)",
-      flip == kFlipPaired ? "of both panels submitted in the bottom's present, each at its time"
-                          : "each waited for in its own panel's present",
+      flip == kFlipThread   ? "submitted by a thread of their own, each at its time"
+      : flip == kFlipPaired ? "of both panels submitted in the bottom's present, each at its time"
+                            : "each waited for in its own panel's present",
       flip);
   for (int i = 0; i < 2; ++i) {
     panel_[i] = panels[i];
@@ -114,9 +136,56 @@ void Screens::open(const Ops& ops, const Panel panels[2], int flip) {
     state_[i].owner = this;
     state_[i].index = i;
   }
+  if (flip == kFlipThread) flipper_ = std::thread(&Screens::flip_loop, this);
+}
+
+// kFlipThread: the held flips, earliest first, each submitted at its time. The wait for a time
+// ends early for a new held flip, a release or the stop, and the earliest is chosen again. Only
+// the clock, the sleep and the page flip are called here; a refused flip's buffer is given back
+// by the panel's next present (GBM stays on the render thread).
+void Screens::flip_loop() {
+  errno = 0;
+  if (setpriority(PRIO_PROCESS, id_t(syscall(SYS_gettid)), kFlipNice) != 0)
+    LOG("kms: the flip thread's nice %d was refused: %s (it keeps the one it inherited)",
+        kFlipNice, strerror(errno));
+  Lock l(mu_);
+  while (!stop_) {
+    int i = -1;
+    for (int k = 0; k < 2; ++k)
+      if (state_[k].ready != nullptr && (i < 0 || state_[k].ready_due < state_[i].ready_due)) i = k;
+    if (i < 0) {
+      cv_.wait(l);
+      continue;
+    }
+    State& st = state_[i];
+    const int64_t wait = st.ready_due - ops_.now(ops_.ctx);
+    // The wait's clock is CLOCK_MONOTONIC too (std::chrono::steady_clock on Linux); a wait that
+    // runs out is the held flip's time, whatever ops_.now says (the host tests' clock stands).
+    if (wait > 0 && cv_.wait_for(l, std::chrono::nanoseconds(wait)) == std::cv_status::no_timeout)
+      continue;
+    if (st.ready == nullptr) continue;  // taken back by a release while this waited
+    void* bo = st.ready;
+    st.ready = nullptr;
+    if (const int r = ops_.page_flip(ops_.ctx, panel_[i].crtc_id, st.ready_fb, &st); r != 0) {
+      LOG("FAIL kms: the page flip on %s (the %s screen) was refused: %s", panel_[i].name,
+          kScreen[i], strerror(-r));
+      st.refused = bo;
+      record(st, st.ready_id, kNotShown);
+    } else {
+      st.queued = bo;
+      st.queued_id = st.ready_id;
+    }
+    cv_.notify_all();
+  }
+}
+
+bool Screens::drained(int i) {
+  Lock l(mu_);
+  return cv_.wait_for(l, std::chrono::seconds(1), [&] { return state_[i].ready == nullptr; });
 }
 
 void* Screens::surface(int i, uint32_t format) {
+  Lock l(mu_);
   State& st = state_[i];
   if (st.surface != nullptr) return st.surface;
   // A new surface: its frames count from 1, and the grid is the next mode set's.
@@ -133,6 +202,7 @@ void* Screens::surface(int i, uint32_t format) {
 void Screens::record(State& st, uint64_t id, int64_t t) { st.frames[id % kHistory] = Frame{id, t}; }
 
 bool Screens::shown_time(int i, uint64_t id, int64_t* t) const {
+  Lock l(mu_);
   const Frame& f = state_[i].frames[id % kHistory];
   if (id == 0 || f.id != id || f.t == kUnknown) return false;
   *t = f.t;
@@ -172,6 +242,7 @@ int Screens::page_flip(uint32_t crtc_id, uint32_t fb, void* data) {
 
 void Screens::flipped(void* data, uint32_t tv_sec, uint32_t tv_usec, uint32_t) {
   State* st = static_cast<State*>(data);
+  Lock l(st->owner->mu_);
   if (st->queued == nullptr) return;  // ASSUMPTION: one event per queued flip; flips if never
   Screens* o = st->owner;
   if (st->shown != nullptr) o->release_bo(st->surface, st->shown);
@@ -195,6 +266,7 @@ void Screens::flipped(void* data, uint32_t tv_sec, uint32_t tv_usec, uint32_t) {
 }
 
 bool Screens::timing(int i, int64_t v[3]) {
+  Lock l(mu_);
   State& st = state_[i];
   const Panel& p = panel_[i];
   st.grid_given = false;
@@ -208,6 +280,7 @@ bool Screens::timing(int i, int64_t v[3]) {
 }
 
 bool Screens::present_at(int i, int64_t t) {
+  Lock l(mu_);
   State& st = state_[i];
   if (!st.grid_given) return false;
   st.grid_given = false;
@@ -215,12 +288,29 @@ bool Screens::present_at(int i, int64_t t) {
   return true;
 }
 
-bool Screens::wait_flip(int i) {
+// The lock is let go while the device's events are read: their handler (flipped) takes it.
+bool Screens::wait_flip(Lock& l, int i) {
   State& st = state_[i];
+  // kFlipThread: a held flip of this panel is submitted by the flip thread first.
+  while (flip_ == kFlipThread && st.ready != nullptr) {
+    bool sent;
+    {
+      ledger::Scope s(ledger_, ledger::kFlip);
+      sent = cv_.wait_for(l, std::chrono::milliseconds(kFlipTimeoutMs),
+                          [&] { return st.ready == nullptr; });
+    }
+    if (!sent) {
+      LOG("FAIL kms: the held flip on %s (the %s screen) was not submitted within %d ms",
+          panel_[i].name, kScreen[i], kFlipTimeoutMs);
+      return false;
+    }
+  }
   // Each call waits at most kFlipTimeoutMs; an event of the other panel ends a wait early, so the
   // whole wait is bounded by the count of events, not by time alone.
   for (int events = 0; st.queued != nullptr; ++events) {
+    l.unlock();
     const int r = wait_event(kFlipTimeoutMs);
+    l.lock();
     if (r < 0) {
       LOG("FAIL kms: reading the DRM events failed (%s, the %s screen): %s", panel_[i].name,
           kScreen[i], strerror(-r));
@@ -236,10 +326,20 @@ bool Screens::wait_flip(int i) {
 }
 
 bool Screens::present(int i) {
+  Lock l(mu_);
   State& st = state_[i];
   const int64_t due = st.due;
   st.due = 0;
-  if (flip_ != kFlipPaired) return present_one(i, due);
+  if (flip_ == kFlipThread) {
+    bool ok = true;
+    if (st.refused != nullptr) {  // named by the flip thread
+      release_bo(st.surface, st.refused);
+      st.refused = nullptr;
+      ok = false;
+    }
+    return present_one(l, i, due) && ok;
+  }
+  if (flip_ != kFlipPaired) return present_one(l, i, due);
   bool ok = true;
   // A held flip of this panel still ready: the present it waited for never came. It goes out
   // first, so that the panel's flips stay in their order.
@@ -250,7 +350,7 @@ bool Screens::present(int i) {
     st.late_logged = true;
     ok = submit_ready();
   }
-  ok = present_one(i, due) && ok;
+  ok = present_one(l, i, due) && ok;
   // The top's held flip waits for the bottom's present when the bottom's surface shows by flips;
   // every other present submits what is held.
   const bool pair = i == 0 && state_[1].surface != nullptr && state_[1].mode_set;
@@ -284,13 +384,13 @@ bool Screens::submit_ready() {
   }
 }
 
-bool Screens::present_one(int i, int64_t due) {
+bool Screens::present_one(Lock& l, int i, int64_t due) {
   State& st = state_[i];
   if (st.surface == nullptr) return false;
   // This swap's frame: never shown until its buffer is scanned out or queued.
   const uint64_t id = st.next_id++;
   record(st, id, kNotShown);
-  if (!wait_flip(i)) return false;
+  if (!wait_flip(l, i)) return false;
   void* bo = lock_front(st.surface);
   if (bo == nullptr) {
     LOG("FAIL kms: no front buffer on %s's surface after the swap", panel_[i].name);
@@ -333,10 +433,12 @@ bool Screens::present_one(int i, int64_t due) {
       st.cut_logged = true;
       until = now + kMaxHoldNs;
     }
-    // kFlipPaired: held without blocking this present (submit_ready).
-    if (flip_ == kFlipPaired && until > now) {
+    // kFlipPaired: held without blocking this present (submit_ready); kFlipThread: handed to
+    // the flip thread (flip_loop).
+    if ((flip_ == kFlipPaired || flip_ == kFlipThread) && until > now) {
       st.ready = bo, st.ready_fb = fb, st.ready_id = id, st.ready_due = until;
       record(st, id, kPending);
+      if (flip_ == kFlipThread) cv_.notify_all();
       return true;
     }
     if (until > now) hold_until(until);
@@ -354,14 +456,20 @@ bool Screens::present_one(int i, int64_t due) {
 }
 
 void Screens::release(int i) {
+  Lock l(mu_);
   State& st = state_[i];
   if (st.surface == nullptr) return;
   if (st.ready != nullptr) {  // a held flip never submitted: never shown
     release_bo(st.surface, st.ready);
     st.ready = nullptr;
     record(st, st.ready_id, kNotShown);
+    cv_.notify_all();
   }
-  if (st.queued != nullptr && !wait_flip(i)) {
+  if (st.refused != nullptr) {  // kFlipThread: a refused flip's buffer, its present not come
+    release_bo(st.surface, st.refused);
+    st.refused = nullptr;
+  }
+  if (st.queued != nullptr && !wait_flip(l, i)) {
     // The flip never completed: its buffer is given back with the rest (the surface goes).
     release_bo(st.surface, st.queued);
     st.queued = nullptr;
@@ -375,8 +483,9 @@ void Screens::release(int i) {
 }
 
 int Screens::held(int i) const {
+  Lock l(mu_);
   return (state_[i].shown != nullptr ? 1 : 0) + (state_[i].queued != nullptr ? 1 : 0) +
-         (state_[i].ready != nullptr ? 1 : 0);
+         (state_[i].ready != nullptr ? 1 : 0) + (state_[i].refused != nullptr ? 1 : 0);
 }
 
 }  // namespace kms
