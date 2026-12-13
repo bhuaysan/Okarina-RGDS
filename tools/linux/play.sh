@@ -4,8 +4,11 @@
 #
 #   sh tools/linux/play.sh status              what is installed, the saves, the recordings
 #   sh tools/linux/play.sh install             build/linux-release/Okarina.sh (tools/linux/package.sh)
-#                                              into roms/3ds and started through the menu; the
-#                                              panels then ask for A
+#                                              into roms/3ds and run there over SSH: the programs
+#                                              are unpacked as a player's start unpacks them, with
+#                                              no text on the panels and no key asked for
+#   sh tools/linux/play.sh install --menu      the same file started through the menu, as a
+#                                              player starts it; the panels then ask for A
 #   sh tools/linux/play.sh save <dir>          the device's save is kept (on the device under
 #                                              /data/okarina/save-backups/<time>/ and on the host
 #                                              under <out>/saves/<time>/), then <dir>'s save0N.bin
@@ -17,6 +20,18 @@
 #                                              (home key held 1.5 s), fetch
 #   sh tools/linux/play.sh fetch <name>        the newest recording, the run's logs and a summary
 #                                              into <out>/<recording's time>-<name>/
+#   sh tools/linux/play.sh replay <run> <name> [options]
+#                                              <run>'s recording (a folder fetch made) played
+#                                              again by the game itself, with okarina-linux's
+#                                              [options] added (an A/B: --lever 56); the log, the
+#                                              memory lines and a summary into
+#                                              <out>/replays/<time>-<name>/. It runs in a folder of
+#                                              its own, /data/okarina/replay/<tag> (REPLAY_TAG,
+#                                              default base), seeded once with the game's code.elf
+#                                              and shader caches: the player's folder is not
+#                                              touched. The options go to the game through
+#                                              /data/okarina/next-run.txt, which run.sh reads for
+#                                              one start.
 #
 # Nothing here stops the menu or a game. A game is started the way BananaOS's own apps start one:
 # the game's path written into /run/banana/launch, which the menu reads (its log then says
@@ -52,6 +67,30 @@ $script
 EOF
 }
 stamp() { date +%Y%m%d-%H%M%S; }
+# The device's loop while game $1 runs: a memory line every 10 s. $2, when given, is the longest
+# the run may take in seconds; after it the game (started here) gets SIGTERM.
+SAMPLER='
+G=$1; MAX=${2:-0}; T=0
+while kill -0 "$G" 2>/dev/null; do
+  q=$(pgrep -f libguest.so | head -n 1)
+  echo "mem $(cut -d " " -f 1 /proc/uptime) avail $(sed -n "s/^MemAvailable: *\([0-9]*\).*/\1/p" /proc/meminfo) free $(sed -n "s/^MemFree: *\([0-9]*\).*/\1/p" /proc/meminfo) shmem $(sed -n "s/^Shmem: *\([0-9]*\).*/\1/p" /proc/meminfo) cmafree $(sed -n "s/^CmaFree: *\([0-9]*\).*/\1/p" /proc/meminfo) app-rss $(sed -n "s/^VmRSS:[^0-9]*\([0-9]*\).*/\1/p" /proc/$G/status 2>/dev/null) guest-rss $(sed -n "s/^VmRSS:[^0-9]*\([0-9]*\).*/\1/p" /proc/${q:-0}/status 2>/dev/null) temp $(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null) gpu $(cat /sys/class/devfreq/*gpu*/governor 2>/dev/null) $(cat /sys/class/devfreq/*gpu*/cur_freq 2>/dev/null) cpu $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null) $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq 2>/dev/null)"
+  sleep 10; T=$((T + 10))
+  if [ "$MAX" -gt 0 ] && [ "$T" -ge "$MAX" ]; then echo "play: longer than $MAX s: ended" >&2; kill "$G"; break; fi
+done
+'
+# summary <dir>: the run's verdict lines, its speed and its memory from <dir>/okarina.log and mem.txt.
+summary() {
+  grep -E '^(END |pica: STOP|MESA: error|okarina: exit|okarina-linux: |Killed)' "$1/okarina.log" | cut -c1-260 | sed 's/^/  /'
+  echo "  shader pairs loaded before play: $(sed -n 's/^shader preload: \([0-9]* of [0-9]*\) listed.*/\1/p' "$1/okarina.log" | tail -n 1); loaded in play $(grep -c '^shader binary load in play' "$1/okarina.log" || true), linked in play $(grep -c '^shader pair linked' "$1/okarina.log" || true)"
+  # the game's speed: audio frames a second per 10 s, 200 is real time
+  sed -n 's/^AUDIO at \([0-9]*\) s: read [0-9]* (\([0-9.]*\) a second.*underruns \([0-9]*\).*/\1 \2 \3/p' "$1/okarina.log" |
+    awk 'NR > 1 { n++; if ($2 < 190) slow++; if (min == 0 || $2 < min) min = $2; sum += $2 } { u = $3 }
+         END { if (n) printf "  speed after the first 10 s: mean %.0f %% of real time, lowest %.0f %%, %d of %d ten-second windows under 95 %%; underruns %d\n", sum / n / 2.04, min / 2.04, slow, n, u }'
+  if [ -s "$1/mem.txt" ]; then
+    awk '$1 == "mem" && $12 != "guest-rss" { n++; a = $4; r = $12; s = $8; if (n == 1) { a0 = a; r0 = r; s0 = s; amin = a } if (a < amin) amin = a; if (r > rmax) rmax = r }
+         END { if (n) printf "  memory over %d samples: available %d -> %d MB (lowest %d), app %d -> %d MB (highest %d), shmem %d -> %d MB\n", n, a0/1024, a/1024, amin/1024, r0/1024, r/1024, rmax/1024, s0/1024, s/1024 }' "$1/mem.txt"
+  fi
+}
 
 cmd=${1:-}
 [ $# -gt 0 ] && shift
@@ -79,9 +118,15 @@ install)
   dev '
 [ "$(sha256sum "$SHELF/Okarina.sh.part" | cut -d " " -f 1)" = "$1" ] || { rm -f "$SHELF/Okarina.sh.part"; echo "play: the copy on the card differs from the package" >&2; exit 1; }
 mv -f "$SHELF/Okarina.sh.part" "$SHELF/Okarina.sh" && sync
-printf "%s\n" "$SHELF/Okarina.sh" >/run/banana/launch.tmp && mv /run/banana/launch.tmp /run/banana/launch
-' "$sum"
-  echo "play: Okarina.sh is on the shelf and started. On the device: read the panels, press A."
+if [ "$2" = --menu ]; then
+  printf "%s\n" "$SHELF/Okarina.sh" >/run/banana/launch.tmp && mv /run/banana/launch.tmp /run/banana/launch
+else
+  # OKARINA_SAY names the program that shows the text on the panels; with no such file nothing is
+  # shown and no key is asked for (Okarina.sh, say)
+  OKARINA_SAY=/data/okarina/.no-panels sh "$SHELF/Okarina.sh" >/dev/null 2>&1 || echo "play: Okarina.sh exited $?" >&2
+fi
+' "$sum" "${1:-}"
+  [ "${1:-}" = --menu ] && echo "play: Okarina.sh is on the shelf and started. On the device: read the panels, press A."
   n=0
   while [ "$n" -lt 90 ]; do
     have=$(dev 'cat "$O/VERSION" 2>/dev/null; true')
@@ -161,14 +206,7 @@ echo "play: asked the menu for $d"
   mkdir -p "$OUT/.running"
   echo "play: the game runs (pid $g). Play; hold the home key 1.5 s to end. A memory line every 10 s:"
   # One connection for the whole run; when it breaks, the game goes on and fetch still works.
-  dev '
-G=$1
-while kill -0 "$G" 2>/dev/null; do
-  q=$(pgrep -f libguest.so | head -n 1)
-  echo "mem $(cut -d " " -f 1 /proc/uptime) avail $(sed -n "s/^MemAvailable: *\([0-9]*\).*/\1/p" /proc/meminfo) free $(sed -n "s/^MemFree: *\([0-9]*\).*/\1/p" /proc/meminfo) shmem $(sed -n "s/^Shmem: *\([0-9]*\).*/\1/p" /proc/meminfo) cmafree $(sed -n "s/^CmaFree: *\([0-9]*\).*/\1/p" /proc/meminfo) app-rss $(sed -n "s/^VmRSS:[^0-9]*\([0-9]*\).*/\1/p" /proc/$G/status 2>/dev/null) guest-rss $(sed -n "s/^VmRSS:[^0-9]*\([0-9]*\).*/\1/p" /proc/${q:-0}/status 2>/dev/null) temp $(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null) gpu $(cat /sys/class/devfreq/*gpu*/governor 2>/dev/null) $(cat /sys/class/devfreq/*gpu*/cur_freq 2>/dev/null) cpu $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null) $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq 2>/dev/null)"
-  sleep 10
-done
-' "$g" | tee "$OUT/.running/mem.txt" || echo "play: the connection broke; the game goes on (play.sh fetch $name when it has ended)"
+  dev "$SAMPLER" "$g" | tee "$OUT/.running/mem.txt" || echo "play: the connection broke; the game goes on (play.sh fetch $name when it has ended)"
   if [ -n "$(dev 'game; true')" ]; then
     echo "play: the game still runs; sh tools/linux/play.sh fetch $name when it has ended"
     exit 0
@@ -196,15 +234,68 @@ l=$(ls -1t "$O"/logs/okarina-*.log 2>/dev/null | head -n 1); [ -n "$l" ] && cat 
   echo "play: $dst"
   echo "  recording: $(ls "$dst/recording" | tr '\n' ' ') (play.input $(wc -c <"$dst/recording/play.input" 2>/dev/null || echo 0) bytes)"
   echo "  start: $(sed -n '1p' "$dst/okarina.log" | cut -c1-60)"
-  grep -E '^(END |pica: STOP|MESA: error|okarina: exit|okarina-linux: )' "$dst/okarina.log" | cut -c1-260 | sed 's/^/  /'
-  echo "  shader lines: $(grep -c '^shader' "$dst/okarina.log" || true), AUDIO lines: $(grep -c '^AUDIO' "$dst/okarina.log" || true)"
-  if [ -s "$dst/mem.txt" ]; then
-    awk '$1 == "mem" { n++; a = $4; r = $12; s = $8; if (n == 1) { a0 = a; r0 = r; s0 = s; amin = a } if (a < amin) amin = a; if (r > rmax) rmax = r }
-         END { if (n) printf "  memory over %d samples: available %d -> %d MB (lowest %d), app %d -> %d MB (highest %d), shmem %d -> %d MB\n", n, a0/1024, a/1024, amin/1024, r0/1024, r/1024, rmax/1024, s0/1024, s/1024 }' "$dst/mem.txt"
+  summary "$dst"
+  ;;
+replay)
+  run=${1:-}; name=${2:-}
+  [ -n "$run" ] && [ -n "$name" ] || err "replay <run> <name> [okarina-linux options]" 2
+  shift 2
+  args=$*
+  case "$name" in *[!A-Za-z0-9._-]*) err "the name takes letters, digits, . _ - only" 2 ;; esac
+  case "$args" in *[!A-Za-z0-9\ ._:-]*) err "the options take letters, digits, space . _ : - only" 2 ;; esac
+  tag=${REPLAY_TAG:-base}
+  case "$tag" in *[!A-Za-z0-9._-]*) err "REPLAY_TAG takes letters, digits, . _ - only" 2 ;; esac
+  in=$run/recording/play.input
+  [ -f "$in" ] && [ -d "$run/recording/save" ] || err "no recording/play.input and recording/save in $run" 2
+  frames=$(sed -n 's/^# end at frame \([0-9]*\)$/\1/p' "$in" | tail -n 1)
+  [ -n "$frames" ] || err "$in has no '# end at frame N' line (the run did not end by itself)" 2
+  R=$O/replay/$tag
+  dev '
+g=$(game); [ -z "$g" ] || { echo "play: a game is running (pid $g); end it first" >&2; exit 1; }
+[ -x "$O/okarina-linux" ] || { echo "play: Okarina is not installed (play.sh install)" >&2; exit 1; }
+B=$(build); [ -n "$B" ] || { echo "play: no game folder under $O yet" >&2; exit 1; }
+R=$1; mkdir -p "$R"
+if [ ! -f "$R/code.elf" ]; then
+  cp "$B/code.elf" "$R/code.elf.part" && mv "$R/code.elf.part" "$R/code.elf"
+  for c in shader-cache mesa-cache; do [ -d "$B/$c" ] && cp -r "$B/$c" "$R/$c"; done
+  chmod 700 "$R/shader-cache" 2>/dev/null
+  sync; echo "play: $R seeded from $B ($(ls "$R/shader-cache" 2>/dev/null | wc -l) shader files)"
+fi
+rm -rf "$R/replay-save" "$R/play.input"; mkdir -p "$R/replay-save"
+' "$R"
+  tar -cf - -C "$run/recording/save" . | ssh -o BatchMode=yes "$PLUS" "tar -xf - -C $R/replay-save"
+  scp -q -o BatchMode=yes "$in" "$PLUS:$R/play.input"
+  dev '
+grep -q next-run.txt "$O/run.sh" || { echo "play: the installed run.sh reads no next-run.txt (install the current package)" >&2; exit 1; }
+d=$(dump); [ -f "$d" ] || { echo "play: no .cci or .3ds in $SHELF" >&2; exit 1; }
+R=$1; F=$2; shift 2   # the options arrive as words of their own (ssh joins, the shell splits)
+echo "--files $R --save replay-save --input play.input --frames $F $*" >"$O/next-run.txt" && sync
+printf "%s\n" "$d" >/run/banana/launch.tmp && mv /run/banana/launch.tmp /run/banana/launch
+' "$R" "$frames" "$args"
+  echo "play: replay of $frames frames asked of the menu${args:+, with $args}"
+  n=0; g=
+  while [ "$n" -lt 60 ]; do
+    g=$(dev 'game; true')
+    [ -n "$g" ] && break
+    sleep 2; n=$((n + 1))
+  done
+  dst=$OUT/replays/$(stamp)-$name
+  mkdir -p "$dst"
+  if [ -z "$g" ]; then
+    dev 'rm -f "$O/next-run.txt"; tail -n 4 /data/banana/logs/banana-ui.log'
+    err "the replay did not start within 2 minutes"
   fi
+  dev "$SAMPLER" "$g" $((frames / 20 + 300)) | tee "$dst/mem.txt" || echo "play: the connection broke"
+  sleep 2
+  dev 'l=$(ls -1t "$O"/logs/okarina-*.log 2>/dev/null | head -n 1); [ -n "$l" ] && cat "$l"' >"$dst/okarina.log"
+  dev 'cat "$1/guest.log" 2>/dev/null; true' "$R" >"$dst/guest.log"
+  dev 'tail -n 6 /data/banana/logs/banana-ui.log; dmesg 2>/dev/null | grep -i -E "out of memory|oom-kill" | tail -n 3; true' >"$dst/device.txt"
+  printf '%s\n' "run $run" "options $args" "tag $tag" "frames $frames" >"$dst/replay.txt"
+  echo "play: $dst"
+  summary "$dst"
   ;;
 *)
-  sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
   ;;
 esac

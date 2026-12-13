@@ -41,7 +41,17 @@ if [ "$rc" != 0 ]; then
 fi
 dir=$(printf '%s\n' "$out" | sed -n 's/^dir=//p')
 romfs=$(printf '%s\n' "$out" | sed -n 's/^romfs=//p')
-"$here/okarina-linux" --files "$dir" --libs "$here" --image code.elf --romfs "$romfs" --save save
+# One start with other options: the first line of <this folder>/next-run.txt, okarina-linux
+# options without spaces in their values, added after this start's (a later option wins) and the
+# file removed before the game starts. tools/linux/play.sh replay writes it for a measured run.
+extra=
+if [ -f "$here/next-run.txt" ]; then
+  extra=$(head -n 1 "$here/next-run.txt")
+  rm -f "$here/next-run.txt"
+  echo "okarina: this start's own options: $extra" >&2
+fi
+# shellcheck disable=SC2086
+"$here/okarina-linux" --files "$dir" --libs "$here" --image code.elf --romfs "$romfs" --save save $extra
 rc=$?
 echo "okarina: exit $rc" >&2
 exit "$rc"
