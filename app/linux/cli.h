@@ -19,6 +19,23 @@ namespace cli {
 // preload stopped at the reserve is OOM-killed, or its MemAvailable falls under ~50 MB in play.
 constexpr int kPreloadReserveMb = 400;
 
+// The lever mask of a start without --lever: the core's ship layout (the top on its whole panel
+// and its 2D draws 1:1, app.cpp resolve_lever: bits 3 and 4) with each draw's two shaders as
+// separable programs (pipeline.h kLeverSeparable, bit 5) instead of one linked pair.
+// Measured on the RG DS Plus (981 MB, no swap) on 2026-12-13 with tools/linux/play.sh replay on
+// a played boss fight of 13184 frames: with linked pairs the app grew by about 3.5 MB a pair to
+// 544 MB and Panfrost's buffer allocation failed at frame 9777 (a played run was OOM-killed);
+// with separable programs and no preload the run ended at 76 MB. In play a fragment program's
+// binary loaded in 1-2 ms, a linked pair's in 110-135 ms on the render thread.
+// ASSUMPTION: on Panfrost a draw with a program pipeline object costs no more than the device
+// can afford (the linked pairs were chosen for the RG DS's Mali driver, 40 against 21 us a draw);
+// flips if a scene that held 30 pictures a second with --lever 24 does not with this mask.
+constexpr int kShipLever = (1 << 3) | (1 << 4) | (1 << 5);
+// True when a start with this --lever (-1: none given) draws with separable programs. Such a
+// start preloads no linked pairs (cli.cpp start). The first start's list (prelink.h) is linked
+// either way: its programs are the single stages, which the separable programs load.
+constexpr bool separable(int lever) { return ((lever < 0 ? kShipLever : lever) & (1 << 5)) != 0; }
+
 struct Options {
   const char* card = "/dev/dri/card0";
   // The connectors of the 3DS top and bottom screen (BananaOS's convention on the RG DS: the top
@@ -32,7 +49,7 @@ struct Options {
   const char* save = "save";     // the save directory, a name in `files`
   const char* language = "";     // the guest's --language (2 to 8 letters a-z); "": the game's
   int frames = 0;                // the guest's --frames; 0: no limit
-  int lever = -1, native = -1;   // as Settings' defaults: the core's ship layout (D46, D47)
+  int lever = -1, native = -1;   // -1: kShipLever (above) and the core's 2x
   int place = 3;                 // the threads' placement (Main.java's PLACE)
   // How a held page flip waits (kms::Screens::open): 1 both panels' together (the default), 0 each
   // in its own present (round 288's way), for an A/B screening on the device (ROADMAP D39).

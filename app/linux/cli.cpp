@@ -35,7 +35,7 @@ const char* usage() {
          "  --bottom NAME    the connector of the bottom screen (default: DSI-1)\n"
          "  --frames N       end after N guest frames (default: 0, no limit)\n"
          "  --language XX    the game's language, 2 to 8 letters a-z (default: the game's)\n"
-         "  --lever N        the levers mask (default: -1, the ship layout)\n"
+         "  --lever N        the levers mask (default: -1, the ship layout, 56; 24: linked pairs)\n"
          "  --native N       0 1x, 1 the panels' size, 2 twice (default: -1, 2x)\n"
          "  --place N        the threads' placement bits (default: 3)\n"
          "  --flip N         1: both panels' held page flips submitted together, 0: each in its own\n"
@@ -165,12 +165,14 @@ core::Start start(const Options& o, char* source, size_t source_size) {
   // play, and with them loaded first p5-scene2's whole-run silence fell from 2.7 % to 0.06 % and its
   // on time outside transition seconds rose from 96-98 % to 98.4-98.7 % (round 301's D39 screening,
   // docs/perf.md 2026-12-11); the start takes about 6 s longer for 58 pairs.
-  a.preload = 1;
+  // Only a start with linked pairs (--lever without bit 5) preloads them: separable programs take
+  // none of them, and 82 preloaded pairs held about 250 MB for nothing (cli.h kShipLever).
+  a.preload = separable(o.lever) ? 0 : 1;
   a.preload_reserve_mb = kPreloadReserveMb;
   a.audio = o.audio, a.audio_hw = o.audio_hw;  // default 24 frames (117 ms), cli.h
   a.image = o.image, a.save = o.save, a.input = o.input, a.fault = "";
   a.quiet_ms = 5000, a.skip = 4, a.counter_on = 0, a.place = o.place;
-  a.lever = o.lever, a.native_res = o.native;
+  a.lever = o.lever < 0 ? kShipLever : o.lever, a.native_res = o.native;
   a.state = "";
   a.gyro = 0, a.gyro_sens = 100, a.gyro_invert = 0;
   a.shared_save = "", a.game_romfs = "", a.language = o.language;

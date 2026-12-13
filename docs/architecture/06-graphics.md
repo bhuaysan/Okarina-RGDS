@@ -373,6 +373,15 @@ now linked pairs again. A pair that has no saved binary yet is linked on a separ
 the draw uses the separable programs meanwhile. That thread has its own EGL context and runs at
 nice 19. On the device a pair takes 1.6-6.1 s to link.
 
+The RG DS Plus draws with the separable programs again (`app/linux/cli.h`, `kShipLever`). Under
+Panfrost each linked pair held about 3.5 MB of the app's memory, and nothing ever freed a pair.
+The Plus has 981 MB and no swap. A played boss fight grew the app to 544 MB, and the driver's
+next buffer allocation failed. The same recording, played again with separable programs and no
+preloaded pairs, ended at 76 MB. The draw cost did not rise on Panfrost: a replayed ride across
+Hyrule Field took 2.9-3.1 ms of GL calls for 57 draws a frame, against 3.3 ms with linked pairs
+(2026-12-13). A fragment program's binary loads in 1-2 ms in play; a pair's took 110-135 ms on
+the render thread. `--lever 24` brings the linked pairs back for a comparison.
+
 ### The program binary cache
 
 The renderer saves each linked program's binary in the app's private directory `shader-cache`.

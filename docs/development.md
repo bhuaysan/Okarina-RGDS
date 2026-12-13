@@ -28,9 +28,10 @@ and hands on only notes in its own words (`docs/architecture/10-method.md`).
   their own dump into an APK (command line only for now), or the shell APK imports the dump on
   the device.
 - **The RG DS Plus runs the game, but not yet well enough.** One file, `Okarina.sh`, installs
-  it from BananaOS's menu. An 18-minute session on 2026-12-12 ended when the graphics driver
-  could not allocate memory, and the sound had gaps while shaders were linked in play. This is
-  the current work.
+  it from BananaOS's menu. Until 2026-12-13 the app ran out of memory within minutes in heavy
+  scenes; separable shader programs fixed that (`docs/architecture/06-graphics.md`). Still open:
+  the picture rate is 26 to 28 a second in a boss fight and on Hyrule Field where it should be
+  30, and a first start with empty shader caches has not been measured.
 - **Not finished:** places and events no run has reached yet, fragment lighting beyond its first
   slices, and other regions and file kinds (only `CTR-P-AQEE` Rev 1 as `.cci` is accepted
   today).
@@ -100,6 +101,7 @@ sh tools/linux/play.sh status      # what is installed, the saves, the recording
 sh tools/linux/play.sh install     # copy the package to roms/3ds and start it; press A on the device
 sh tools/linux/play.sh save DIR    # keep the device's save, then put DIR's save files in
 sh tools/linux/play.sh start NAME  # start the game as the menu does; play; hold home 1.5 s to end
+sh tools/linux/play.sh replay build/plus-runs/RUN NAME [--lever 56]   # play a recording again
 ```
 
 `start` asks BananaOS's menu to start the game, so the run gets the same clock profile and
@@ -108,8 +110,9 @@ launcher as a player's. It never stops the menu. While you play it prints one me
 from, `guest.log`), the run's log and the memory lines into `build/plus-runs/<time>-NAME/`.
 That folder holds game data and stays out of git.
 
-`tools/linux-measure.sh` replays a recording on the device and prints a verdict. Today it knows
-only three fixed scenes.
+`replay` plays a fetched recording again without anyone at the device, with extra options for
+an A/B comparison. It runs in its own folder on the device, so the player's saves and caches
+are not touched, and it prints the same summary: the end line, the game's speed and the memory.
 
 ## Build the game APK with the CLI
 

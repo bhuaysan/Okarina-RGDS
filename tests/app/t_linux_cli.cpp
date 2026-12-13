@@ -62,9 +62,13 @@ int main() {
   check(a.gyro == 0 && a.measure_s == 0 && a.profile == 0 && a.input[0] == '\0' &&
             a.state[0] == '\0' && a.shared_save[0] == '\0' && a.game_romfs[0] == '\0',
         "a player's run without gyro, measurement, script, state or shared folder");
-  check(a.lever == -1 && a.native_res == -1 && a.frames == 0 && a.quiet_ms == 5000 &&
-            a.skip == 4 && a.wait_ms == 1000 && a.interval == 1 && a.place == 3,
-        "Main.java's values: the ship layout resolved by the core, no frame limit");
+  check(a.lever == 56 && cli::kShipLever == 56 && a.native_res == -1 && a.frames == 0 &&
+            a.quiet_ms == 5000 && a.skip == 4 && a.wait_ms == 1000 && a.interval == 1 &&
+            a.place == 3,
+        "the ship layout with separable programs (lever 56), 2x by the core, no frame limit");
+  check(a.preload == 0 && cli::separable(-1) && cli::separable(56) && !cli::separable(24) &&
+            !cli::separable(0),
+        "a start with separable programs preloads no linked pairs");
   // Every option.
   check(parse({"--files", "/f", "--libs", "/l", "--image", "c.elf", "--romfs", "r.bin:0:9",
                "--save", "s2", "--card", "/dev/dri/card1", "--top", "card0-HDMI-A-1", "--bottom",
@@ -150,7 +154,13 @@ int main() {
             a.warmup_s == 13 && a.measure_s == 38 && a.interval == 1,
         "the scene's script, profile and window passed on");
   check(a.pace == 1, "okarina-linux queues a new picture by its distance in guest VBlanks (pace 1)");
-  check(a.preload == 1, "okarina-linux preloads the linked pairs earlier runs drew (preload 1)");
+  check(a.preload == 0, "a measured scene without --lever preloads no linked pairs either");
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--lever", "24"}, &o, err,
+              sizeof err) == 0,
+        "--lever 24 parses");
+  a = cli::start(o, source, sizeof source);
+  check(a.lever == 24 && a.preload == 1,
+        "with linked pairs (--lever 24) the pairs earlier runs drew are preloaded (preload 1)");
   check(a.preload_reserve_mb == 400 && cli::kPreloadReserveMb == 400,
         "okarina-linux's preload leaves 400 MB of MemAvailable (round 318: 256 pairs were OOM-killed)");
   check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--preload", "0"}, &o, err,
