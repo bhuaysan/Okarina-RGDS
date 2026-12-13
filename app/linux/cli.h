@@ -110,8 +110,8 @@ int parse(int argc, char** argv, Options* o, char* err, size_t err_size);
 const char* usage();
 
 // The core's Start for `o`: a player's run unless a measurement or an input script is given, with
-// sound unless --audio 0, no gyro (no IIO gyro under BananaOS, D63). A RomFS file given with an
-// absolute path goes as the core's packaged RomFS ("<file>:<offset>:<size>" with that file as the
+// sound unless --audio 0, no gyro (the RG DS Plus has no motion sensor, standins.cpp). A RomFS
+// file given with an absolute path goes as the core's packaged RomFS ("<file>:<offset>:<size>" with that file as the
 // source, apk_romfs.h's exact shape: both numbers decimal, the core refuses any other by name); a
 // name goes as the RomFS in `files` (the guest checks its numbers).
 core::Start start(const Options& o, char* source, size_t source_size);
