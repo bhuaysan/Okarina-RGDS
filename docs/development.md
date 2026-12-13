@@ -1,7 +1,8 @@
 # Okarina RGDS
 
 Clean-room native port of **The Legend of Zelda: Ocarina of Time 3D**
-(Nintendo 3DS, `CTR-P-AQEE` Rev 1) to the **Anbernic RG DS** — both screens, no
+(Nintendo 3DS, `CTR-P-AQEE` Rev 1) to the **Anbernic RG DS** (Android) and **RG DS Plus**
+(BananaOS, Linux). Both screens, no
 emulator and no recompiler: the device's CPU executes the game's own 32-bit ARM
 code directly.
 
@@ -10,34 +11,36 @@ hand-written HLE layer for the 3DS kernel and services, and a PICA200 command-st
 translator targeting GLES 3.1. It is written from hardware documentation and from
 behaviour notes. No 3DS recompilation or decompilation project is used, and nobody who
 writes the port's code reads emulator source: a separate oracle agent may read Azahar's
-and hands on only notes in its own words (`AGENTS.md` §1, `ROADMAP.md` D54).
+and hands on only notes in its own words (`docs/architecture/10-method.md`).
 
 ---
 
 ## Status
 
-Phases P0 to P5 are done; P6 (the product) is under way. The live state, with the evidence for
-each row, is `ROADMAP.md` ("State at a glance", "Phases") — this section only says what exists.
-
 - **The game plays on the RG DS.** A small 32-bit process maps the decoded program at the
-  addresses the 3DS uses and runs it (`docs/guest-process.md`); our implementation of the 3DS
+  addresses the 3DS uses and runs it (`docs/guest-process.md`). Our implementation of the 3DS
   kernel calls and services carries it, and the app draws both screens through our PICA200
   translation (`runtime/pica`), with buttons, touch, circle pad, motion, sound, saves and
   savestates (`docs/savestate.md`).
-- **30 fps locked** in the owner's three scenes, accepted on the device on 2026-12-02 (P5's gate,
-  `docs/perf.md`). The default is 2x internal resolution with the top screen on its whole panel.
-- **Two ways onto the device** (`docs/builder.md`): a builder on the player's computer packages
+- **30 fps** in three measured scenes on the RG DS, accepted on the device on 2026-12-02. The
+  default is 2x internal resolution with the top screen on its whole panel.
+- **Two ways onto the RG DS** (`docs/builder.md`): a builder on the player's computer packages
   their own dump into an APK (command line only for now), or the shell APK imports the dump on
-  the RG DS.
-- **Not finished:** places and events no run has reached yet (the sweeps of `ROADMAP.md` item
-  149), fragment lighting beyond its first slices (item 136), other regions and file kinds (only
-  `CTR-P-AQEE` Rev 1 as `.cci` is accepted today, item 145), and the rest of P6.
+  the device.
+- **The RG DS Plus runs the game, but not yet well enough.** One file, `Okarina.sh`, installs
+  it from BananaOS's menu. An 18-minute session on 2026-12-12 ended when the graphics driver
+  could not allocate memory, and the sound had gaps while shaders were linked in play. This is
+  the current work.
+- **Not finished:** places and events no run has reached yet, fragment lighting beyond its first
+  slices, and other regions and file kinds (only `CTR-P-AQEE` Rev 1 as `.cci` is accepted
+  today).
 
 ## Try it
 
 Requires `cmake`, `ninja`, a C++20 compiler, and your own legally obtained
 decrypted dump (`.cci`). The guest and the app also need the Android NDK and SDK
-(`docs/toolchain.md`); without them the gate names those parts as skipped.
+(`docs/toolchain.md`); without them the gate names those parts as skipped. The Linux build
+for the RG DS Plus needs `podman`.
 
 ```bash
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
@@ -66,14 +69,47 @@ Everything ROM-derived lands in `build/` and stays out of git by design.
 
 ### Checking your work
 
-`tools/preflight.sh` is the single definition of "green", in two stages. `--fast` (the commit
-hook) builds, runs the guard and the test areas the staged change touches. Without an argument
-(before a merge) it runs every test area (`tests/run.sh`: synthetic fixtures and synthetic guest
-programs only — **no ROM needed**), `tools/guard-repo.sh`, the app's APK build and, when the
-owner's ROM is present, the ROM stage (`tests/rom/`). It asserts each gate's verdict line as well
-as its exit code, because a check that exits 0 without printing anything is its own failure
-class, and its verdict names every part it skipped. `.github/workflows/ci.yml` calls the same
-script, so CI is a backstop rather than a second, weaker copy.
+There are two levels.
+
+**Fast**, before a commit: `sh tools/preflight.sh --fast` builds, runs the guard and runs the
+test areas the staged change touches (`tools/test-areas.sh` maps paths to areas). A docs-only
+change takes seconds.
+
+**Full**, before a merge: `sh tools/preflight.sh` runs every test area (`tests/run.sh`:
+synthetic fixtures and synthetic guest programs, no ROM needed), `tools/guard-repo.sh`, the
+app's APK build and the ROM stage (`tests/rom/`). The ROM stage looks for the USA dump in
+`romfile/` and is a named skip without it. On the development host the full level takes about
+six minutes.
+
+The script checks each gate's verdict line as well as its exit code. A check that exits 0
+without printing anything once passed here while testing two files that never existed.
+`.github/workflows/ci.yml` calls the same script.
+
+A test proves the code does what it did yesterday. It does not prove the game plays well. For
+that we measure on the device, and a finding there decides what we work on next.
+
+## The RG DS Plus
+
+The Plus is reached over SSH (`ssh banana`; the host name is `PLUS=` in the scripts).
+
+```bash
+sh tools/linux/build.sh --image    # once: the arm64 Debian 12 container
+sh tools/linux/package.sh          # build/linux-release/Okarina.sh, the one file a player copies
+
+sh tools/linux/play.sh status      # what is installed, the saves, the recordings
+sh tools/linux/play.sh install     # copy the package to roms/3ds and start it; press A on the device
+sh tools/linux/play.sh save DIR    # keep the device's save, then put DIR's save files in
+sh tools/linux/play.sh start NAME  # start the game as the menu does; play; hold home 1.5 s to end
+```
+
+`start` asks BananaOS's menu to start the game, so the run gets the same clock profile and
+launcher as a player's. It never stops the menu. While you play it prints one memory line every
+10 seconds. When the game ends it copies the recording (`play.input`, the save the run started
+from, `guest.log`), the run's log and the memory lines into `build/plus-runs/<time>-NAME/`.
+That folder holds game data and stays out of git.
+
+`tools/linux-measure.sh` replays a recording on the device and prints a verdict. Today it knows
+only three fixed scenes.
 
 ## Build the game APK with the CLI
 
@@ -106,33 +142,20 @@ adb uninstall dev.oot3dnative.game
 
 | File | What it gives you |
 | --- | --- |
-| **`docs/architecture/`** | the technical reference: how the 3DS, the RG DS and the port work, and how we know it |
-| **`ROADMAP.md`** | the live queue, phase gates, decisions already taken — **start here** |
-| `PLAN.md` | design: architecture, dual-screen mapping, RG-DS performance plan, risk register |
-| `AGENTS.md` | binding rules for humans and agents (clean-room, legal, code, device) |
+| `docs/architecture/` | the technical reference: how the 3DS, the two handhelds and the port work, and how we know it |
+| `docs/architecture/10-method.md` | the rules: clean room, no game data in git, stop by name instead of guessing |
 | `docs/guest-process.md` | the 32-bit process that runs the game: loader, rewriting, memory map, threads |
 | `docs/hle-services.md` | what the game sends each kernel call and service; status: `python3 tools/hle-status.py` |
 | `docs/pica-capture.md` | the recording of a run's PICA200 commands that `pica-replay` renders |
 | `docs/savestate.md` | savestates: what is written, how a state is loaded |
 | `docs/builder.md` | the APK builder and the import on the device |
-| `docs/device-rgds.md` | measured hardware facts: RK3568, Mali-G52, **two independent 640×480 displays** |
+| `docs/device-rgds.md` | measured hardware facts of the RG DS: RK3568, Mali-G52, two independent 640×480 displays |
 | `docs/rom-layout.md` | verified `.cci` offsets, ExeFS/RomFS/FST structure |
-| `docs/toolchain.md` | what is installed and how each tool must be invoked |
-| `docs/rea-setup.md` | the REA analysis backend, and what it needs to be useful |
-| `docs/perf.md` | the measurement log — one row per run, no claim without one |
-| `docs/oracle/` | behaviour notes from the oracle, the second team of the clean room (`AGENTS.md` §1) |
-| `docs/reviews/README.md` | how a round of work is closed and falsified (the numbered files beside it are history) |
-| `docs/findings.md` | non-blocking findings not yet scheduled |
-| `docs/learnings.md` | ≤10 rules distilled from past milestones, read at every session start |
-| `docs/retros/` | one 20-line retro per closed phase — why the rules exist |
-| `docs/spikes/` | timeboxed questions and their keep/kill verdicts |
-| `docs/assumptions.md` | the closed ledger of load-bearing claims (no new rows; `ASSUMPTION:` comments and checks instead) |
+| `docs/toolchain.md` | what a host needs and how each tool must be invoked |
 
-## Handover
-
-There is no `START.md` to go stale. `AGENTS.md` carries the rules (loaded
-automatically), `ROADMAP.md` the live queue, `docs/learnings.md` the rules
-retros merged. A session reads them at its start.
+Older text and code comments name `ROADMAP.md`, `AGENTS.md`, review files and round numbers.
+Those belonged to an earlier way of working and are not in this repository. We fix such a
+reference when we touch the file it is in.
 
 ## Target hardware
 
@@ -141,6 +164,11 @@ GLES 3.2, 2.9 GiB RAM, and two 640×480@60 Hz panels exposed as separate Android
 displays. By default the top screen is rendered at 2x with the game's view widened to
 fill its 640×480 panel (letterboxed 400×240 → 1.6×, 640×384, by a setting); the bottom
 screen is 320×240 → 2.0× (640×480, fullscreen, and it is the touch surface).
+
+Anbernic RG DS Plus (BananaOS 0.7.0, kernel 7.2.7, read on 2026-12-13): the same RK3568, Mesa
+25.0.7 Panfrost with GLES 3.1, 981 MB RAM without swap, and two 1024×768@60 Hz panels. The
+game's pictures are scaled up to the panels by factors that are not whole numbers (1.28 and
+1.6). The port reads no motion sensor there yet.
 
 ## Legal
 
