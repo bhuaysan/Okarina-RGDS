@@ -84,8 +84,9 @@ The RG DS is reached with `~/Tools/android-sdk/platform-tools/adb`.
 
 1. The Plus shows 26 to 28 pictures a second in the boss fight and on Hyrule Field. About one
    picture in ten comes a refresh late; the verdict tool names the app's swap.
-2. A first start with empty shader caches is not measured. One replay with a cold driver cache
-   hung for about 20 seconds at its start.
+2. A first start with empty shader caches waits about 50 seconds behind the progress text
+   (26.8 s of links, 23.0 s for the two vertex programs), then plays without a freeze. That is
+   a replay's result; the maintainer has not played a first start on the device yet.
 3. The Linux build is a developer build: a renderer STOP ends the game.
 4. The pictures are scaled to the Plus's panels by 1.28 and 1.6. `--native 1` renders at the
    panels' size and is not judged yet.

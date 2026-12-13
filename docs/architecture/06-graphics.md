@@ -407,6 +407,38 @@ that the plays met (94.7 %). The link took 33.7 s on one thread and 12.0 s on fo
 with a matching stamp links nothing. A program that the list missed links in play, and the app
 logs it.
 
+### Mesa's own cache on the RG DS Plus
+
+Under Panfrost a program binary is not the whole of it. Mesa keeps a shader cache of its own, in
+`<files>/mesa-cache`. While that cache is cold, two things take long for each of the game's two
+vertex programs (the plain one and its instanced variant):
+
+| What, with Mesa's cache cold (2026-12-13) | Time |
+| --- | --- |
+| the first texture upload after a draw with the program | 21.0 s and 22.6 s |
+| the same after a start that linked nothing (stamp current, cache folder removed) | 42.6 s and 45.3 s |
+| every later upload | 1-2 ms |
+| an upload in a context that has not drawn with the program, any size or levels | 0.1-15 ms |
+
+In play this was a freeze of about 20 s with no sound, twice. It is not an upload shader of
+Mesa's: only a draw with the vertex program before the upload makes it slow. What Mesa compiles
+there we have not read; the measurement is all we have. `PAN_MESA_DEBUG=noafbc` removes the
+freeze too, so it belongs to uploads into AFBC textures.
+
+So `okarina-linux` pays it before play (`app/linux/prelink.h`). After the links it loads each
+vertex program named in `shader-cache/vertex.keys`, draws once with it and a fragment program
+from `fragment.keys`, uploads one 128x128 texture and waits for the GPU. The links write both
+key files, and so does each run at its end. A program handled this way is named in
+`mesa-cache/okarina-vertex.done`, and later starts skip it.
+
+| Replay from a folder with only `code.elf` (2026-12-13) | Links | Vertex programs | Freezes in play |
+| --- | --- | --- | --- |
+| first start | 26.8 s | 23.0 s | none |
+| second start | none (17 ms) | skipped | none |
+
+Android does not use this: the RG DS has the Mali driver, and the two key files are written
+there but not read.
+
 ## Development on the host first
 
 We built the renderer on the host before it ran on the device:
