@@ -82,11 +82,10 @@ int main(int argc, char** argv) {
     EXPECT(press(s, kKeyRight, 2) == kSetting && s.set.render == 0);
     EXPECT(press(s, kKeyLeft) == kSetting && s.set.render == kRenders - 1);
     EXPECT(press(s, kKeyAccept) == kNone);
-    s.sel = kSmooth;
-    EXPECT(press(s, kKeyAccept) == kSetting && s.set.smooth == 1);
-    EXPECT(press(s, kKeyLeft) == kSetting && s.set.smooth == 0);
     s.sel = kCounter;
     EXPECT(press(s, kKeyRight) == kSetting && s.set.counter == 1);
+    EXPECT(press(s, kKeyAccept) == kSetting && s.set.counter == 0);
+    EXPECT(press(s, kKeyLeft) == kSetting && s.set.counter == 1);
     s.sel = kBrightness;
     EXPECT(press(s, kKeyRight) == kSetting && s.brightness == 20);
     EXPECT(press(s, kKeyLeft, 10) == kSetting && s.brightness == kBrightnessMin);
@@ -120,18 +119,22 @@ int main(int argc, char** argv) {
   }
   {  // the settings file: written, read back, an unknown name and a value out of range left out
     Settings a;
-    a.render = 2, a.smooth = 1, a.counter = 1, a.dead_zone = 25;
+    a.render = 2, a.counter = 1, a.dead_zone = 25;
     char path[600];
     snprintf(path, sizeof path, "%s/settings.txt", argv[1]);
     EXPECT(save(path, a));
     Settings b;
     EXPECT(load(path, &b));
-    EXPECT(b.render == 2 && b.smooth == 1 && b.counter == 1 && b.dead_zone == 25);
+    EXPECT(b.render == 2 && b.counter == 1 && b.dead_zone == 25);
     EXPECT(b.language == 0);
     a.language = 3;
     EXPECT(save(path, a) && load(path, &b) && b.language == 3);
-    parse("render=7\nsmooth=2\nfoo=1\ndead_zone=12\ncounter=1\nlanguage=6\n", &b);
-    EXPECT(b.render == 0 && b.smooth == 0 && b.counter == 1 && b.dead_zone == 10 && b.language == 0);
+    // "smooth" was the menu's smoothing until 2026-12-14: an unknown name now, as "foo".
+    parse("render=7\nsmooth=1\nfoo=1\ndead_zone=12\ncounter=1\nlanguage=6\n", &b);
+    EXPECT(b.render == 0 && b.counter == 1 && b.dead_zone == 10 && b.language == 0);
+    char text[200];
+    format(b, text, sizeof text);
+    EXPECT(strstr(text, "smooth") == nullptr);
     parse("language=5\n", &b);
     EXPECT(b.language == 5);
     snprintf(path, sizeof path, "%s/none.txt", argv[1]);
@@ -216,11 +219,11 @@ int main(int argc, char** argv) {
     EXPECT(int(strlen(hint(s, v))) <= cols && strstr(hint(s, v), "next start") != nullptr);
     EXPECT((kItems + 1) * row_of(bottom) + 2 * 2 <= bottom.h);  // the list and the hint line
     // The chosen row is one bar of the accent colour, as wide as the canvas.
-    s.sel = kSmooth;
+    s.sel = kCounter;
     paint_bottom(s, v, bottom);
     EXPECT(count(bottom, kChosen) > 512 * 28 * 3 / 4 && count(bottom, kChosen) < 512 * 28);
-    EXPECT(bottom.px[(2 * 2 + kSmooth * 28 + 1) * 512] == kChosen);
-    EXPECT(bottom.px[(2 * 2 + kCounter * 28 + 5) * 512] == kPanel);
+    EXPECT(bottom.px[(2 * 2 + kCounter * 28 + 1) * 512] == kChosen);
+    EXPECT(bottom.px[(2 * 2 + kBrightness * 28 + 5) * 512] == kPanel);
     EXPECT(count(bottom, kText) > 0 && count(bottom, kDanger) > 0);
     // The top: the game's picture shows through everywhere but the bars.
     say(s, "Slot 2 is empty.");

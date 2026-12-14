@@ -26,8 +26,8 @@ enum Key : int { kKeyUp, kKeyDown, kKeyLeft, kKeyRight, kKeyAccept, kKeyBack, kK
 // end the run, or take State::set and State::brightness as they now are.
 enum Action : int { kNone, kRedraw, kClose, kSave, kLoad, kShot, kQuit, kSetting };
 enum Item : int {
-  kResume, kSaveState, kLoadState, kRender, kSmooth, kCounter, kBrightness, kDeadZone,
-  kLanguage, kScreenshot, kInfo, kQuitGame, kItems
+  kResume, kSaveState, kLoadState, kRender, kCounter, kBrightness, kDeadZone, kLanguage,
+  kScreenshot, kInfo, kQuitGame, kItems
 };
 
 constexpr int kSlots = 4;  // savestates <states>/slot1 .. slot4; the chords keep <states>/quick
@@ -92,7 +92,6 @@ inline int region_of_title(const char* line) {
 // The settings the menu keeps from one start to the next, in <files>/settings.txt.
 struct Settings {
   int render = 0;      // index into kRenderList
-  int smooth = 0;      // core::Start::smooth
   int counter = 0;     // the counter of new pictures a second shown
   int dead_zone = 10;  // the stick's dead zone in percent of its range (input.h): 0..30 by 5
   int language = 0;    // the game's language at the next start (language_name): 0 Auto, 1..5
@@ -100,7 +99,10 @@ struct Settings {
 constexpr int kDeadZoneMax = 30, kDeadZoneStep = 5;
 constexpr int kBrightnessMin = 5, kBrightnessStep = 5;
 
-// "name=value" lines; an unknown name or a value out of range leaves the default.
+// "name=value" lines; an unknown name or a value out of range leaves the default. A file of
+// before 2026-12-14 may hold "smooth=": the menu's smoothing, taken out that day (the smoothed
+// upscale cost the GPU time the fight against Ganondorf did not have, docs/architecture/
+// 07-audio.md); the name is unknown now. okarina-linux --smooth 1 still draws it.
 inline void parse(const char* text, Settings* s) {
   *s = Settings();
   for (const char* p = text; p != nullptr && *p != '\0';) {
@@ -108,7 +110,6 @@ inline void parse(const char* text, Settings* s) {
     int v = 0;
     if (sscanf(p, "%15[a-z_]=%d", name, &v) == 2) {
       if (strcmp(name, "render") == 0 && v >= 0 && v < kRenders) s->render = v;
-      else if (strcmp(name, "smooth") == 0 && (v == 0 || v == 1)) s->smooth = v;
       else if (strcmp(name, "counter") == 0 && (v == 0 || v == 1)) s->counter = v;
       else if (strcmp(name, "dead_zone") == 0 && v >= 0 && v <= kDeadZoneMax && v % kDeadZoneStep == 0)
         s->dead_zone = v;
@@ -119,8 +120,8 @@ inline void parse(const char* text, Settings* s) {
   }
 }
 inline void format(const Settings& s, char* out, size_t size) {
-  snprintf(out, size, "render=%d\nsmooth=%d\ncounter=%d\ndead_zone=%d\nlanguage=%d\n", s.render,
-           s.smooth, s.counter, s.dead_zone, s.language);
+  snprintf(out, size, "render=%d\ncounter=%d\ndead_zone=%d\nlanguage=%d\n", s.render, s.counter,
+           s.dead_zone, s.language);
 }
 // False when the file is not there or cannot be read; *s is then the defaults.
 inline bool load(const char* path, Settings* s) {
@@ -213,9 +214,6 @@ inline Action key(State& s, Key k) {
           if (!s.sizes) return kNone;
           s.set.render = (s.set.render + kRenders + d) % kRenders;
           return kSetting;
-        case kSmooth:
-          s.set.smooth ^= 1;
-          return kSetting;
         case kCounter:
           s.set.counter ^= 1;
           return kSetting;
@@ -237,9 +235,6 @@ inline Action key(State& s, Key k) {
         case kResume: return kClose;
         case kSaveState: return kSave;
         case kLoadState: return kLoad;
-        case kSmooth:
-          s.set.smooth ^= 1;
-          return kSetting;
         case kCounter:
           s.set.counter ^= 1;
           return kSetting;
@@ -266,7 +261,6 @@ struct View {
   char clock[8] = "";            // "12:41"; "" when the time is not known
   int battery = -1;              // percent; -1: none
   char slot[kSlots][20] = {};    // when each slot was saved ("12-14 12:31"); "" empty
-  bool enlarged = true;          // a screen is drawn larger than it was rendered
   int render_now = 0;            // the kRenderList entry this run renders at; -1: none of them
   int language_now = 0;          // Settings::language as this run started with it
   int language_auto = 1;         // the language Auto gives this run (language_of the platform's)
@@ -310,8 +304,8 @@ inline int row_of(const Canvas& c) { return 14 * scale_of(c); }
 
 inline const char* label(int item) {
   static const char* const names[kItems] = {
-      "Resume", "Save state", "Load state", "Top screen size", "Smoothing", "Frame counter",
-      "Brightness", "Stick dead zone", "Game language", "Screenshot", "Info", "Quit game"};
+      "Resume", "Save state", "Load state", "Top screen size", "Frame counter", "Brightness",
+      "Stick dead zone", "Game language", "Screenshot", "Info", "Quit game"};
   return item >= 0 && item < kItems ? names[item] : "";
 }
 inline void value(const State& s, const View& v, int item, char* out, size_t size) {
@@ -327,7 +321,6 @@ inline void value(const State& s, const View& v, int item, char* out, size_t siz
       if (!s.sizes) snprintf(out, size, "not available");
       else snprintf(out, size, "< %s >", kRenderList[s.set.render].name);
       break;
-    case kSmooth: snprintf(out, size, "< %s >", s.set.smooth ? "on" : "off"); break;
     case kCounter: snprintf(out, size, "< %s >", s.set.counter ? "on" : "off"); break;
     case kBrightness:
       if (s.brightness < 0) snprintf(out, size, "not available");
@@ -357,9 +350,6 @@ inline const char* hint(const State& s, const View& v) {
     case kBrightness:
       return s.brightness < 0 ? "Set it in the system's quick settings."
                               : "D-pad: choose   A: select   B: back";
-    case kSmooth:
-      return v.enlarged ? "Softens a screen drawn enlarged."
-                        : "No effect: no screen is enlarged.";
     case kLanguage: {
       const int* list;
       if (s.region < 0) return "Known once the game has started.";

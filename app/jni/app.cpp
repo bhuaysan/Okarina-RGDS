@@ -218,7 +218,6 @@ std::condition_variable g_menu_cv;
 int g_menu_keys[16];
 int g_menu_nkeys = 0;  // under g_menu_mu
 menu::State g_menu;
-std::atomic<bool> g_enlarged[2];  // present(): the screen's image is smaller than its place
 int g_menu_render_now = 0;  // the menu::kRenderList entry this run renders at; -1 none of them
 int g_menu_language_now = 0;  // menu::Settings::language as this run started with it
 constexpr const char* kMenuQuit = "the player ended the game from the menu";
@@ -1374,7 +1373,6 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   glBindTexture(GL_TEXTURE_2D, image);
   const int filter = blit::filter({s.x, s.y, s.w, s.h}, int(tex_h), int(tex_w), g_opt.native == 2,
                                   g_opt.smooth != 0);
-  g_enlarged[index].store(blit::smooths({s.x, s.y, s.w, s.h}, int(tex_h), int(tex_w)));
   // blit.h's `reduce` 2 reads through a linear sampler, made once in each context.
   static GLuint linear = 0;
   static EGLContext linear_in = EGL_NO_CONTEXT;  // a later run's context has no such sampler
@@ -2375,7 +2373,6 @@ void menu_settings_path(char* path, size_t size) { snprintf(path, size, "%s/sett
 // The menu's settings as they now are, into the run. The top screen's size is only kept: the
 // render targets are made at a run's start.
 void menu_apply(const menu::State& s, int brightness_before) {
-  g_opt.smooth = s.set.smooth;
   g_counter.store(s.set.counter != 0);
   input_dead_zone(s.set.dead_zone);
   if (s.brightness >= 0 && s.brightness != brightness_before) platform::set_brightness(s.brightness);
@@ -2391,7 +2388,6 @@ void menu_view(const Run& r, const Screen* screen, menu::View* v) {
   v->render_now = g_menu_render_now;
   v->language_now = g_menu_language_now;
   v->language_auto = menu::language_of(g_menu.region, g_opt.language);
-  v->enlarged = g_enlarged[0].load() || g_enlarged[1].load();
   for (int i = 0; i < menu::kSlots && r.states[0] != '\0'; ++i) {
     char dir[1300];
     struct stat st;
@@ -4092,8 +4088,8 @@ uint64_t start(const Start& a) {
   g_ended.store(false);
   g_state_want.store(0);  // a chord of an earlier run is not this run's
   // The in-game menu: its settings file gives the stick's dead zone and the top screen's size the
-  // player chose for the next start; smoothing and the counter are this run's as the platform
-  // started it (okarina-linux reads the same file for them, main.cpp).
+  // player chose for the next start; the counter is this run's as the platform started it
+  // (okarina-linux reads the same file for it, main.cpp).
   {
     std::lock_guard<std::mutex> l(g_menu_mu);
     g_menu_open.store(false);
@@ -4104,7 +4100,6 @@ uint64_t start(const Start& a) {
   menu_settings_path(settings, sizeof settings);
   g_menu = menu::State();
   menu::load(settings, &g_menu.set);
-  g_menu.set.smooth = a.smooth != 0 ? 1 : 0;
   g_menu.set.counter = a.counter_on == 1 ? 1 : 0;
   input_dead_zone(g_menu.set.dead_zone);
   g_menu_language_now = g_menu.set.language;
