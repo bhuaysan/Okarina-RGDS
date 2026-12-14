@@ -12,13 +12,20 @@
 // drmHandleEvent): `docs/reference/drm-kms.7 - libdrm.html` (Page-Flipping),
 // `docs/reference/drmHandleEvent.3 - libdrm.html`. A buffer goes back to the
 // surface once the flip that replaced it on the panel has completed: at most three of a surface's
-// buffers are held - the one scanned out, the one queued, the one being drawn.
+// buffers are held - the one scanned out, the one queued, the one being drawn. With the flip
+// thread (kFlipThread, okarina-linux's default) a present does not wait for the flip in flight:
+// its flip is held behind that one, so a fourth buffer is in use (scanned out, in flight, held,
+// being drawn), and the present waits only while a flip is still held behind the one in flight.
+// ASSUMPTION: a GBM surface has four buffers (Mesa's count, not read from a page of ours); flips
+// if a run logs "FAIL kms: no front buffer" or EGL refuses a swap with EGL_BAD_ALLOC. None of
+// the 2026-12-14 replays on the RG DS Plus did (Mesa 25.0.7, 21 runs of 220-330 s).
 #ifndef APP_LINUX_KMS_H
 #define APP_LINUX_KMS_H
 
 #include <stddef.h>
 #include <stdint.h>
 
+#include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -165,9 +172,15 @@ class Screens {
   // ASSUMPTION: the core presents the top, then the bottom, in one go on its present lock
   // (app.cpp's render loop, `for (int i = 0; i < 2 ...) present(...)`); flips if a run logs "kms: a
   // held flip on ... waited for the next present" (the top's flip then goes out one present late).
-  // kFlipThread (--flip 2): a held flip is handed to the flip thread, which submits each panel's
-  // held flip at its time, earliest first; the present returns at once, and the render thread
-  // waits only at the panel's next present, for that flip's event, before it locks a new buffer.
+  // kFlipThread (--flip 2): every flip is handed to the flip thread, which submits each panel's
+  // held flip at its time once the panel's flip in flight has completed, earliest first, and
+  // reads the device's events; the present returns at once, and the render thread waits at the
+  // panel's next present only while that flip is still held behind one in flight.
+  // Until 2026-12-14 the next present waited for the flip's event itself. Measured on the RG DS
+  // Plus that day (the replay of the fight against Ganondorf, 2x, --smooth 0, seconds 225-300):
+  // the render thread waited 311 and 314 ms a second for flip events (2 runs); without that wait
+  // 54-120 ms (7 runs). A picture whose GPU work misses its refresh no longer stops the replay
+  // of the next one.
   // Measured on the RG DS Plus (boss replay, seconds 150-215, --flip 1, 2026-12-13): the render
   // thread slept 310-430 ms a second holding flips while the guest waited about 10 ms a frame for
   // a free frame slot and ran 46-55 VBlanks a second.
@@ -179,6 +192,10 @@ class Screens {
   // --flip 1 run of the same replay.
   static constexpr int kFlipEach = 0, kFlipPaired = 1, kFlipThread = 2;
   static constexpr int kFlipNice = -16;  // app.cpp kRunNice, the render thread's own
+  // kFlipThread: the longest the flip thread reads the device's events in one go, so that a flip
+  // handed over meanwhile is submitted at most this late. A held flip is due half a refresh
+  // (8.3 ms at 60 Hz) before the refresh it is for (app.cpp queue_picture).
+  static constexpr int kEventSliceMs = 2;
   Screens() = default;
   Screens(const Screens&) = delete;
   Screens& operator=(const Screens&) = delete;
@@ -259,11 +276,19 @@ class Screens {
     // kFlipThread: a held flip's buffer whose flip the flip thread found refused; given back, and
     // the present failed, by the panel's next present (or its release).
     void* refused = nullptr;
+    // kFlipThread: when the held flip is due on the real clock (ready_due, as the flip thread
+    // waits for it), and the buffers completed flips took off the panel, until the render thread
+    // gives them back (give_back; at most one a flip, two between presents).
+    std::chrono::steady_clock::time_point ready_at;
+    void* gone[4] = {};
+    int gones = 0;
     bool refused_logged = false, cut_logged = false, late_logged = false;
   };
   using Lock = std::unique_lock<std::mutex>;
   void record(State& st, uint64_t id, int64_t t);
   bool wait_flip(Lock& l, int i);
+  bool wait_thread(Lock& l, int i, bool flight);
+  void give_back(State& st);
   bool present_one(Lock& l, int i, int64_t due);
   bool submit_ready();
   void flip_loop();
@@ -287,6 +312,7 @@ class Screens {
   std::condition_variable cv_;
   std::thread flipper_;
   bool stop_ = false;
+  bool events_failed_ = false;  // kFlipThread: the flip thread could not read the device's events
 };
 
 }  // namespace kms
