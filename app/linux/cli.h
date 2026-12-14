@@ -87,10 +87,11 @@ struct Options {
   const char* pan_debug = "-";
   // The sound's slack against a stall of the guest (a screening lever, ROADMAP D39): the ring's
   // high-water mark in audio frames of 4.9 ms (the core's audio_hw, 1-32) and the ALSA buffer
-  // asked for in ms (10-500). Default 24 frames and 80 ms (audio_linux.h's ASSUMPTION: the
-  // screening on the RG DS Plus; Android keeps 8 frames). Sound then lags the picture by up to
-  // about 200 ms.
-  int audio_hw = 24, audio_buffer_ms = 80;
+  // asked for in ms (10-500). Default 16 frames and 40 ms (audio_linux.h's ASSUMPTION: the
+  // screening on the RG DS Plus of 2026-12-14; Android keeps 8 frames). Sound then lags the
+  // picture by up to about 120 ms (it was 24 frames and 80 ms, about 200 ms, before the flip
+  // thread).
+  int audio_hw = 16, audio_buffer_ms = 40;
   // The input (evdev.h, ROADMAP item 147 slice 3): the bottom touchscreen is the one whose sysfs
   // path holds `touch` (BananaOS's BANANADS_TOUCH default; spike S28); input_log 1 logs every
   // event of an opened device as it arrives; input_check > 0 runs no game: the devices are

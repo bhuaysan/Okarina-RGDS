@@ -33,3 +33,11 @@ here.
    day: it works, a save and a load too; the system's focus move at the key shows but does not
    disturb. Open: the brightness on the RG DS (an app reaches the bottom panel only), touch in
    the menu, a picture per slot.
+8. The Plus's sound lags the picture by up to about 120 ms since 2026-12-14 (16 ring entries and
+   a 40 ms ALSA buffer, `docs/architecture/07-audio.md`); it was about 200 ms. Replays of the
+   boss fight, Hyrule Field and the village stayed under 0.1 % silence. The maintainer played
+   the fight against Ganondorf with it the same day: the sound matched the picture. It still
+   crackles where many effects are on screen (the lightning ball, the spin attack). There the
+   game falls to 95 % of real time and the ring runs empty, 0.37 % silence with the old setting
+   and 0.49 % with the new one (`docs/architecture/07-audio.md`). Open: what stalls the game in
+   those moments.

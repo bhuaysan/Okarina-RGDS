@@ -58,8 +58,8 @@ const char* usage() {
          "  --measure S      the measure window in seconds (default: 0, none)\n"
          "  --audio N        1: the game's sound, which paces it in real time; 0: none (default: 1)\n"
          "  --audio-device NAME  the ALSA playback PCM (default: default, the system's output)\n"
-         "  --audio-hw N     the guest's sound ahead of the sink, in audio frames (1-32, default: 24)\n"
-         "  --audio-buffer MS  the ALSA buffer asked for (10-500, default: 80)\n"
+         "  --audio-hw N     the guest's sound ahead of the sink, in audio frames (1-32, default: 16)\n"
+         "  --audio-buffer MS  the ALSA buffer asked for (10-500, default: 40)\n"
          "  --touch PATH     the bottom touchscreen: the one whose sysfs path holds PATH\n"
          "                   (default: fe5e0000.i2c)\n"
          "  --input-log N    1: a log line for every input event of the devices used (default: 0)\n"
@@ -192,7 +192,7 @@ core::Start start(const Options& o, char* source, size_t source_size) {
   // none of them, and 82 preloaded pairs held about 250 MB for nothing (cli.h kShipLever).
   a.preload = separable(o.lever) ? 0 : 1;
   a.preload_reserve_mb = kPreloadReserveMb;
-  a.audio = o.audio, a.audio_hw = o.audio_hw;  // default 24 frames (117 ms), cli.h
+  a.audio = o.audio, a.audio_hw = o.audio_hw;  // default 16 frames (78 ms), cli.h
   a.image = o.image, a.save = o.save, a.input = o.input, a.fault = "";
   a.quiet_ms = 5000, a.skip = 4, a.counter_on = 0, a.place = o.place;
   a.lever = o.lever < 0 ? kShipLever : o.lever, a.native_res = o.native;
