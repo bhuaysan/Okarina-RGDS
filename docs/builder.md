@@ -40,6 +40,7 @@ rom.cci  ─► romtool verif / elf / romfs-range ─► assets/game/code.elf   
    | 4:3 aspect ratio (the top picture on the whole panel, the HUD at 1:1 with it) | on, off | `lever` 24 / 0 |
    | Aim by motion | on, off; sensitivity; inverted | `gyro`, `gyrosens`, `gyroinvert` |
    | Frame counter on R3 | off, on | `counter` |
+   | Game language (if the version has it, else English) | the device's, English, French, German, Italian, Spanish | `lang` = 0 / 1-5 (cfg:u's byte) |
 
    Pacing, placement and debug values (`interval`, `skip`, `place`, `profile`, …) are not offered.
    The defaults are D46/D47's.
@@ -179,10 +180,11 @@ builder stays; both ways are one app and one template.
   Settings button beside Play at the import's end. Changes take effect at the game's next start;
   the screen says so.
 - **What** (`SettingsScreen.java`): resolution (2x, Panel, 3DS), 4:3, aim by motion with its
-  sensitivity (10-300 % in steps of 5, a bar) and invert, the frame counter; each one button that
+  sensitivity (10-300 % in steps of 5, a bar) and invert, the frame counter, the game's language;
+  each one button that
   steps through its values, with `gui.py`'s words and help lines (EN/DE, compared by
   `tests/app/check-settings-words.py`). Every change writes the whole file
-  (`Settings.fileText`: the seven keys of the table above, `audio=1`) through
+  (`Settings.fileText`: the eight keys of the table above, `audio=1`) through
   `settings.properties.tmp`, synced and renamed.
 - **Which file counts** (`Main.settingsFile`): `assets/settings.properties` (a built APK), else
   `files/settings.properties`, read only by the package `dev.okarina.game`; the developer
@@ -278,7 +280,9 @@ Differs from the design above:
   (package, no `debuggable`, the activity by its full class name), not a second file.
 - `settings.properties` is checked: a value outside its range, not a whole number, or a key that
   is no setting refuses the start by name on the lower panel (the run does not start). Ranges:
-  native 0-2, lever 0-255, audio 0-1, gyro 0-1, gyrosens 1-1000, gyroinvert 0-3, counter 0-1.
+  native 0-2, lever 0-255, audio 0-1, gyro 0-1, gyrosens 1-1000, gyroinvert 0-3, counter 0-1,
+  lang 0-5. The key is `lang`, not `language`: `language` is the start's string extra, the
+  guest's `--language` itself, and an extra of a settings key must be a whole number.
   Extras keep their old leniency.
 - `code.elf` is unpacked to `files/game-code.elf`; its stamp (`game-code.elf.stamp`) holds the
   package's update time, size and CRC-32, so a new APK or a damaged file unpacks again.
@@ -296,6 +300,9 @@ for an install). Differs from or adds to the design above:
 - The run's `guest: title <US|EUR|JPN> language <n>` line says which version the game took and the
   language byte cfg:u answers (0 Japanese, 1 English, 2 French, 3 German, 4 Italian, 5 Spanish; US en/fr/es,
   Europe en/fr/de/it/es, Japan Japanese, anything else English); the app copies it to logcat (tag `OOT3D`).
+  Which code the guest gets: the in-game menu's "Game language" (`settings.txt`, `language=1-5`)
+  wins; with Auto (`language=0`, or no file) the APK's `lang` setting, and with `lang=0` the
+  device's `Locale.getLanguage()`.
 - The ROM is checked in `rom.py` before romtool runs: NCSD magic, product code `CTR-P-AQEE`, `CTR-P-AQEP` or `CTR-P-AQEJ`,
   the exheader hash (an encrypted ROM is named so), the build as the ExeFS header's SHA-256 of `.code`, against a table of the three known builds
   (the card's title version is not used: a converted .3ds zeroes it). Then `romtool verif`, `elf`, `romfs-range`. The RomFS is
@@ -312,7 +319,8 @@ for an install). Differs from or adds to the design above:
   `build/romtool` of the checkout (romtool on PATH otherwise).
 - Settings: `--resolution 2x|native|1x`, `--aspect-4-3/--no-aspect-4-3` (lever 24 or 0; slice 3
   replaced `--panel`, `--hud` and `--sound`), `--gyro`, `--gyro-sens 1-1000`, `--gyro-invert
-  none|yaw|pitch|both`, `--counter`; all seven keys are always written, `audio` always 1.
+  none|yaw|pitch|both`, `--counter`, `--language device|en|fr|de|it|es`; all eight keys are
+  always written, `audio` always 1.
 - Tests: `tests/builder/` (area `builder`, needs the SDK's apksigner and zipalign).
 
 ## The launcher icon (round 222)

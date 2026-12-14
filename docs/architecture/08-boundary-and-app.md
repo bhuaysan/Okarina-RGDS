@@ -363,6 +363,7 @@ so the A that chose "Resume" does not also act in the game.
 | Frame counter | R3's counter, at once |
 | Brightness | both panels, in steps of 5 % |
 | Stick dead zone | 0 to 30 % of the stick's range |
+| Game language | Auto or one of the languages the version has (USA English, French, Spanish; Europe English, French, German, Italian, Spanish; Japan only Japanese); takes effect at the next start |
 | Screenshot | both screens without the menu, top above bottom, as a PNG in `screenshots/` |
 | Info | the build, the sizes the screens are rendered at, the run's folder |
 | Quit game | asks once, then ends the run as the held home key does |
@@ -381,6 +382,13 @@ opens in any viewer.
 The settings live in `settings.txt` in the run's folder. `okarina-linux` reads it at the
 start; an explicit `--native` or `--render` wins over the file's size. Brightness is not kept:
 it is the system's value, and the menu only changes it.
+
+The game asks cfg:u for its language once, at its start, so the menu's choice waits for the
+next start. The menu learns the version from the guest's `guest: title <US|EUR|JPN>` line and
+says "not known yet" before it. A chosen language goes to the guest as `--language`; Auto passes
+what the platform gives: on Android the APK's `lang` setting or the device's language, on the
+Plus nothing, which is English (BananaOS sets no `LANG`, checked 2026-12-14). The menu's own
+words stay English: its font has ASCII only.
 
 On the RG DS (Android) the same key is scancode 68, `KEYCODE_F10` through the joypad's key
 layout, and the system already uses it: at every press `system_server` moves the key focus to

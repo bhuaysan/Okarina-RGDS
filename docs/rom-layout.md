@@ -351,8 +351,9 @@ Three builds are accepted (ROADMAP D52); the tables above are the US Rev 1's.
   therefore named by the SHA-256 of its ExeFS `.code` (D62); `romtool` and the builder hold
   those hashes as identifiers, never content.
 * Accepted containers: NCSD (`.3ds`, `.cci`), decrypted. `.cia` and `.cxi` are refused by name.
-* Language: the guest answers cfg:u's language block from the build's row and the device
-  language (US en/fr/es, Europe en/fr/de/it/es, Japan Japanese; otherwise English).
+* Language: the guest answers cfg:u's language block from the build's row and the language the
+  app passes (US en/fr/es, Europe en/fr/de/it/es, Japan Japanese; otherwise English): the
+  in-game menu's choice, else the builder's, else the device's (`docs/builder.md`).
 
 ## Tooling rules
 

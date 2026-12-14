@@ -42,3 +42,11 @@ here.
    day: it works, a save and a load too; the system's focus move at the key shows but does not
    disturb. Open: the brightness on the RG DS (an app reaches the bottom panel only), touch in
    the menu, a picture per slot.
+8. The game's language can be chosen since 2026-12-14: "Game language" in the in-game menu on
+   both handhelds (`settings.txt`, at the next start), and `lang` in both builders for the RG DS
+   (`docs/builder.md`). On the Plus, two replays of the Kokiri recording (2026-12-14, 20173
+   frames each, both END ok): without `settings.txt` the guest says `title US language 1`, with
+   `language=2` `title US language 2` ("language fr, the menu's choice"). Open: the menu entry
+   used at the device, the text on the panels seen in French, and the RG DS (builder's `lang`,
+   device language). The Plus's dump is the USA version (English, French, Spanish), so a German
+   game needs a European dump.
