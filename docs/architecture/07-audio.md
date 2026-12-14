@@ -278,6 +278,54 @@ The app's sound output is one AAudio output stream (`app/jni/audio.cpp`):
 The RG DS's mixer runs at 48000 Hz with 960-frame bursts (20 ms). It has no fast mixer, so AAudio
 takes its normal path. The total output latency was not measured.
 
+### On the RG DS Plus
+
+On the RG DS Plus the sink is a thread of its own that writes to an ALSA playback PCM
+(`app/linux/audio_alsa.cpp`), one 10 ms period at a time. Its blocking write is the clock that
+paces the game. Two settings decide how much sound waits between the guest process and the speaker:
+
+| Setting | Default | Option |
+| --- | --- | --- |
+| ring high-water mark | 16 entries, 78 ms | `--audio-hw` (1-32) |
+| ALSA buffer | 40 ms | `--audio-buffer` (10-500) |
+
+The game makes sound until both are full, so the sound lags the picture by up to about 120 ms.
+Before the flip thread, the defaults were 24 entries and 80 ms, about 200 ms of lag. With less,
+the guest process's stalls ran the ring empty.
+
+Replays on the device on 2026-12-14 (`tools/linux/play.sh replay`, silence counted after the
+first 10 seconds):
+
+| Scene | 24 / 80 ms | 16 / 40 ms | 12 / 40 ms | 8 / 40 ms |
+| --- | --- | --- | --- | --- |
+| boss fight, 220 s | 27 ms | 78, 82 ms | 192, 220 ms | 273 ms |
+| Hyrule field, 230 s | 0 ms | 0 ms | 18 ms | |
+| village, 330 s | | 0 ms | | |
+
+Most of the boss fight's silence falls in its scene change at about 150 seconds. With 16 / 40 ms
+the boss fight stays at 0.04 % silence, under the 0.1 % limit. With 12 / 40 ms it reaches 0.1 %.
+
+The maintainer played the last fight against Ganondorf with 16 / 40 ms on 2026-12-14. The sound
+matched the picture, but crackled where many effects were on screen: the lightning ball, the
+spin attack, Ganondorf hit by his own lightning. That run's replay counted 1418 ms of silence
+(0.49 %), and 1070 ms (0.37 %) with 24 / 80 ms. In both, the worst ten seconds held 475 ms. There
+the game ran at down to 95 % of real time, a stall longer than either setting covers. The smaller
+setting adds about 350 ms in shorter gaps around it.
+
+The stall is the GPU's. A replay with `--profile 1` showed it in those seconds: the render
+thread never waited for a frame and spent about 430 ms a second in the swap, and the guest
+process waited for a free frame slot, not for the sound. It made 52-54 guest frames a second
+instead of 60, so it made too little sound. The same replay with 16 / 40 ms and one change:
+
+| Run | Silence after 10 s |
+| --- | --- |
+| as played: 2x, `--smooth 1` | 1418 ms (0.49 %) |
+| 2x, `--smooth 0` | 536 ms (0.19 %) |
+| 1x (`--native 0`), `--smooth 1` | 0 ms |
+
+The crackle is the picture's cost, not the sound's: the lightning's effects fill more than the
+GPU can at 2x, and the smoothing adds to it.
+
 ### The callback
 
 The data callback reads the ring and resamples from 32728 Hz to the stream's rate. It uses a

@@ -56,9 +56,9 @@ int main() {
   check(strcmp(a.files, "/tmp/okarina") == 0 && strcmp(a.libs, "/tmp/okarina") == 0 &&
             strcmp(a.image, "code.elf") == 0 && strcmp(a.save, "save") == 0,
         "files, libs, image and save as given");
-  check(a.audio == 1 && a.audio_hw == 24 && o.audio_buffer_ms == 80 &&
+  check(a.audio == 1 && a.audio_hw == 16 && o.audio_buffer_ms == 40 &&
             strcmp(o.audio_device, "default") == 0 && strcmp(o.pan_debug, "-") == 0,
-        "a player's run with sound on the system's ALSA output (\"default\"), high-water 24, 80 ms");
+        "a player's run with sound on the system's ALSA output (\"default\"), high-water 16, 40 ms");
   check(a.gyro == 0 && a.measure_s == 0 && a.profile == 0 && a.input[0] == '\0' &&
             a.state[0] == '\0' && a.shared_save[0] == '\0' && a.game_romfs[0] == '\0',
         "a player's run without gyro, measurement, script, state or shared folder");

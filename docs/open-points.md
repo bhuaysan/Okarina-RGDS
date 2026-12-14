@@ -21,7 +21,8 @@ here.
 4. The Plus's panels are filled from 800x480 and 640x480, scaled by 1.28 x 1.6 and by 1.6 with
    nearest sampling. Rendering larger (`--native 1`, `--render`) costs pictures in the boss
    replay at every size tried (2026-12-14, `docs/architecture/09-performance.md`), so the
-   default stays. `--smooth 1` blends the unequal pixels at almost no cost in the replays; the
+   default stays. `--smooth 1` blends the unequal pixels at almost no cost in the replays (but
+   not in the lightning of the fight against Ganondorf, point 9); the
    maintainer compared captures of the panels' pictures on 2026-12-14 and keeps the sharp
    default. The option stays. The maintainer played the top at 1024x576 on 2026-12-14
    (`--native 1 --render 1024x576:640x480`): fine except in the boss fight's lightning, which
@@ -50,3 +51,13 @@ here.
    used at the device, the text on the panels seen in French, and the RG DS (builder's `lang`,
    device language). The Plus's dump is the USA version (English, French, Spanish), so a German
    game needs a European dump.
+9. The Plus's sound lags the picture by up to about 120 ms since 2026-12-14 (16 ring entries and
+   a 40 ms ALSA buffer, `docs/architecture/07-audio.md`); it was about 200 ms. Replays of the
+   boss fight, Hyrule Field and the village stayed under 0.1 % silence. The maintainer played
+   the fight against Ganondorf with it the same day: the sound matched the picture. It still
+   crackles where many effects are on screen (the lightning ball, the spin attack). There the
+   game falls to 95 % of real time and the ring runs empty, 0.37 % silence with the old setting
+   and 0.49 % with the new one (`docs/architecture/07-audio.md`). The stall is the GPU's fill:
+   the same replay counted 0.19 % silence with `--smooth 0` and none at 1x (`--native 0`). Open:
+   how the picture gets cheaper in those moments, and whether the menu's smoothing stays a
+   setting a player can pick.

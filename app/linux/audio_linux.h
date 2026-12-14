@@ -13,13 +13,16 @@ namespace audio {
 void configure(const pcm::Ops& ops, const char* name, unsigned long buffer = 0);
 
 // The period and buffer the sink asks the device for, in frames at kRate (pcm.h's Params).
-// ASSUMPTION: a 10 ms period and an 80 ms buffer, with the ring's high-water mark at 24 audio
-// frames (117 ms, cli.h), carry the sound over the RG DS Plus's stalls of the guest outside load
-// pauses (program-binary loads on Panfrost, 100-230 ms); round 300's screening (docs/perf.md
-// 2026-12-11): 40 ms and 8 frames counted 0.25-0.66 % silence outside transition seconds, 80 ms
-// and 24 frames 0.04-0.09 %; flips if a measured run counts more than D31's 0.1 % again.
+// ASSUMPTION: a 10 ms period and a 40 ms buffer, with the ring's high-water mark at 16 audio
+// frames (78 ms, cli.h), carry the sound over the RG DS Plus's stalls of the guest; sound then
+// lags the picture by up to about 120 ms. Measured on the RG DS Plus on 2026-12-14 with
+// tools/linux/play.sh replay (the flip thread in, silence after the first 10 s): the boss fight
+// 78 and 82 ms (0.04 %), mostly in its scene change at ~150 s, against 27 ms with 24 frames and
+// 80 ms; Hyrule field 0 against 0 ms; the village 0 ms. 12 frames and 40 ms counted 0.09-0.11 %
+// on the boss fight, 8 frames and 40 ms 0.13 %. Flips if a measured run counts more than D31's
+// 0.1 % silence.
 constexpr unsigned kRate = 48000;
-constexpr unsigned long kPeriod = 480, kBuffer = 3840;
+constexpr unsigned long kPeriod = 480, kBuffer = 1920;
 
 }  // namespace audio
 

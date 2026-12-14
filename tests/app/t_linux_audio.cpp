@@ -297,7 +297,7 @@ int main(int argc, char** argv) {
     fake_reset();
     Run r(dir, "pace");
     check(audio::open() && logged("AUDIO stream: ALSA fake-pcm, 48000 Hz, S16_LE, 2 channels, period 480 "
-                                  "frames (writes of 480), buffer 3840 frames (80.0 ms)"),
+                                  "frames (writes of 480), buffer 1920 frames (40.0 ms)"),
           "the stream opened with the sink's period and buffer, logged");
     check(audio::start(&r.m) && logged("AUDIO started: the sink's thread runs"), "start()");
     r.guest_start();
