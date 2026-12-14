@@ -43,6 +43,7 @@
 #include "evdev.h"
 #include "input.h"
 #include "kms.h"
+#include "menu.h"
 #include "message.h"
 #include "pcm.h"
 #include "platform_linux.h"
@@ -180,7 +181,25 @@ int main(int argc, char** argv) {
   audio::configure(pcm::alsa(), o.audio_device,
                    (unsigned long)o.audio_buffer_ms * audio::kRate / 1000);
   char source[1024];
+  // The in-game menu's settings (menu.h, <files>/settings.txt): the top screen's size unless the
+  // command line gives one (--native or --render), smoothing and the counter when the file has
+  // them on. The core reads the rest (the stick's dead zone) itself.
+  menu::Settings chosen;
+  char settings[1200];
+  snprintf(settings, sizeof settings, "%s/settings.txt", o.files);
+  const bool have_settings = menu::load(settings, &chosen);
+  if (have_settings) {
+    if (o.native < 0 && o.render[0] == 0) {
+      const menu::Render& r = menu::kRenderList[chosen.render];
+      o.native = r.native;
+      for (int i = 0; i < 4; ++i) o.render[i] = r.render[i];
+    }
+    if (chosen.smooth != 0) o.smooth = 1;
+    LOG("okarina-linux: %s: top screen %s, smoothing %d, counter %d, dead zone %d %%", settings,
+        menu::kRenderList[chosen.render].name, chosen.smooth, chosen.counter, chosen.dead_zone);
+  }
   core::Start a = cli::start(o, source, sizeof source);
+  if (have_settings && chosen.counter != 0) a.counter_on = 1;
   const uint32_t panel_w[2] = {panels[0].width, panels[1].width},
                  panel_h[2] = {panels[0].height, panels[1].height};
   cli::screens(&a, o, panel_w, panel_h);

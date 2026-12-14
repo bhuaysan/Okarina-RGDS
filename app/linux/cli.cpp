@@ -42,6 +42,8 @@ const char* usage() {
          "  --smooth N       1: an upscaled screen's panel pixels are area means (default: 0, sharp)\n"
          "  --shot N         from guest frame N each panel's picture once into --files, as\n"
          "                   shot-top.ppm and shot-bottom.ppm (default: 0, none)\n"
+         "                   and the in-game menu's pictures, each time it is drawn, as\n"
+         "                   shot-menu-top.ppm and shot-menu-bottom.ppm\n"
          "  --place N        the threads' placement bits (default: 3)\n"
          "  --flip N         2: held page flips submitted by a thread of their own, 1: both panels'\n"
          "                   together in the bottom's present, 0: each in its own (default: 2)\n"

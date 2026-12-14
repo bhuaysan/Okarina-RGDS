@@ -43,6 +43,9 @@ std::atomic<uint32_t> g_state{0};
 void state_want(uint32_t kind) { g_state.store(kind); }
 namespace core {
 void counter() {}
+bool menu_toggle() { return false; }
+bool menu_showing() { return false; }
+void menu_key(int) {}
 }  // namespace core
 
 namespace {

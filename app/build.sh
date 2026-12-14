@@ -71,7 +71,7 @@ MODE=
   -g1 -fno-exceptions -fno-rtti -I runtime/pica -I runtime/pica/replay -I romtool/src \
   -DROMTOOL_NO_MAIN $MODE -Wl,--no-undefined \
   -o "$OUT/liboot3d.unstripped.so" app/jni/app.cpp app/jni/app_android.cpp app/jni/audio.cpp app/jni/input.cpp app/jni/input_core.cpp \
-  app/jni/motion.cpp app/jni/motion_core.cpp app/jni/import.cpp app/jni/shaders.cpp app/jni/shader_link.cpp romtool/src/romtool.cpp $PICA \
+  app/jni/motion.cpp app/jni/motion_core.cpp app/jni/import.cpp app/jni/shaders.cpp app/jni/shader_link.cpp romtool/src/romtool.cpp app/linux/text.cpp $PICA \
   -landroid -llog -lEGL -lGLESv3 -laaudio -static-libstdc++
 # The APK carries the library without its line tables; the one with them (-g1: function names and
 # source lines, no change to the code) stays beside it for tools/device-profile.sh --target app.

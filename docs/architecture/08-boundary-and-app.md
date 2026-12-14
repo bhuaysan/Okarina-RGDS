@@ -341,6 +341,52 @@ The stick clicks are free on the 3DS layout, so the port uses them:
 A chord fires once, at the press that completes it. A held chord does not repeat. SELECT is
 kept from the game while a load's chord holds it. L3 and R3 alone act on their release.
 
+### The menu
+
+The RG DS Plus has a key with Anbernic's mark beside the home key. It opens a menu over the
+game. The key is the joypad's `BTN_MODE` (316), read at the device on 2026-12-14; the home key
+is another device (`adc-keys-back`, 309), so the two cannot be confused.
+
+While the menu is open the game stands still. The render thread reads no frame, so the guest
+process waits on the full frame queue, as it does while the app is away, and the sound is
+paused. The top screen keeps its last picture, dimmed, under a line with the time and the
+battery. The bottom screen shows the list. The d-pad, A and B go to the menu and the game gets
+no input. A button still held when the menu closes stays up for the game until it is released,
+so the A that chose "Resume" does not also act in the game.
+
+| Entry | What it does |
+| --- | --- |
+| Resume | closes the menu; B and the menu key do the same |
+| Save state, Load state | one of four slots, `states/slot1` to `slot4`; left and right choose the slot |
+| Top screen size | 800x480, 1024x576 or 1024x768; takes effect at the next start |
+| Smoothing | the smoothed upscale (`docs/architecture/06-graphics.md`), at once |
+| Frame counter | R3's counter, at once |
+| Brightness | both panels, in steps of 5 % |
+| Stick dead zone | 0 to 30 % of the stick's range |
+| Screenshot | both screens without the menu, top above bottom, as a PNG in `screenshots/` |
+| Info | the build, the sizes the screens are rendered at, the run's folder |
+| Quit game | asks once, then ends the run as the held home key does |
+
+A save or a load closes the menu first: the guest process must run to answer it. A load starts
+a new guest process from the slot, which takes some seconds. The chords of the stick clicks
+keep their own state, `states/quick`.
+
+The menu's picture is drawn on the CPU with the port's own 5x7 font into a canvas of half the
+panel's size, uploaded as a texture and blended over the screen. We did not render text with
+GL draws per glyph: the menu changes only at a key press, so one upload per change is cheaper
+and the same code paints the picture in the host test. The screenshot's PNG stores its pixels
+uncompressed (4.7 MB for both panels), because the port has no compressor and a stored PNG
+opens in any viewer.
+
+The settings live in `settings.txt` in the run's folder. `okarina-linux` reads it at the
+start; an explicit `--native` or `--render` wins over the file's size. Brightness is not kept:
+it is the system's value, and the menu only changes it.
+
+Known limits. The menu opens only on the Plus: no key opens it on the RG DS (Android) yet,
+where the battery and the brightness are also not read. It does not take touches. The slots
+show the time of their save, not a picture. A slot takes about 45 MB (measured on the Plus on
+2026-12-14, one save in the Kokiri replay).
+
 ### HOME and SLEEP
 
 A 3DS tells an application when the player presses HOME or closes the shell. The app does the

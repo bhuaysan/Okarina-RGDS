@@ -143,6 +143,17 @@ else
   echo "FAIL: t_chord (exit $tch):"; sed 's/^/      /' "$FIX/t_chord.txt" | tail -n 12; fail=1
 fi
 
+# --- The in-game menu without the run (tests/app/t_menu.cpp over app/jni/menu.h and png_store.h)
+mkdir -p "$FIX/menu"
+set +e
+timeout -s KILL 60 "$BUILD/app/t_menu" "$FIX/menu" >"$FIX/t_menu.txt" 2>&1; tmn=$?
+set -e
+if [ "$tmn" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_menu.txt")" = "PASS menu" ]; then
+  echo "ok:   the in-game menu: the list wraps, A on Resume, B and the menu key close it, the slot chosen on either savestate entry, each setting told and kept in its range, Quit game only at the second A, the settings file read back with bad lines left out, every line within the RG DS Plus's 40 columns, the chosen row and the top's bars painted, the screenshot's PNG read back block by block (t_menu)"
+else
+  echo "FAIL: t_menu (exit $tmn):"; sed 's/^/      /' "$FIX/t_menu.txt" | tail -n 12; fail=1
+fi
+
 # --- ROADMAP item 128 (D42): aiming by motion's pure half (tests/app/t_motion.cpp over app/jni/motion_core.cpp)
 set +e
 timeout -s KILL 60 "$BUILD/app/t_motion" >"$FIX/t_motion.txt" 2>&1; tmo=$?

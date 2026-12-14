@@ -47,6 +47,11 @@ void release_window(int i) {
   if (g_window[i] != nullptr) ANativeWindow_release(g_window[i]);
   g_window[i] = nullptr;
 }
+// The in-game menu's battery and brightness: Android's own status bar and settings have them,
+// and no key opens the menu here yet.
+int battery() { return -1; }
+int brightness() { return -1; }
+void set_brightness(int) {}
 }  // namespace platform
 
 // app_core.h's display clock on Android: EGL_ANDROID_get_frame_timestamps and

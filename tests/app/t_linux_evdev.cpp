@@ -15,6 +15,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -22,6 +23,7 @@
 #include "app_core.h"
 #include "evdev.h"
 #include "input.h"
+#include "menu.h"
 
 namespace {
 std::mutex g_log_mu;
@@ -54,8 +56,22 @@ void app_log(const char* fmt, ...) {
 // The core's two calls the input half makes (app.cpp): counted here.
 int g_counter = 0, g_state = 0;
 void state_want(uint32_t kind) { g_state = int(kind); }
+// The core's menu (app.cpp), as far as the input half sees it: the menu key opens and closes it,
+// its keys are kept in order.
+std::atomic<bool> g_menu{false};
+std::mutex g_menu_mu;
+std::vector<int> g_menu_keys;
 namespace core {
 void counter() { ++g_counter; }
+bool menu_toggle() {
+  g_menu.store(!g_menu.load());
+  return g_menu.load();
+}
+bool menu_showing() { return g_menu.load(); }
+void menu_key(int key) {
+  std::lock_guard<std::mutex> l(g_menu_mu);
+  g_menu_keys.push_back(key);
+}
 }  // namespace core
 
 namespace {
@@ -196,6 +212,44 @@ int main() {
   send(j, EV_KEY, BTN_TR2, 1);  // no 3DS button
   syn(j);
   check(until([] { return sample().pad == 0; }), "all released; BTN_TR2 (ZR) is no 3DS button");
+  // The menu key (BTN_MODE, the RG DS Plus's key with Anbernic's mark): its press opens the menu,
+  // and what the game held is released for it.
+  send(j, EV_KEY, BTN_EAST, 1);
+  syn(j);
+  check(until([] { return sample().pad == 0x001; }), "A held before the menu");
+  send(j, EV_KEY, BTN_MODE, 1);
+  syn(j);
+  check(until([] { return g_menu.load() && sample().pad == 0; }),
+        "BTN_MODE opens the menu; the held A is released for the game");
+  send(j, EV_KEY, BTN_MODE, 0);
+  send(j, EV_KEY, BTN_EAST, 0);
+  syn(j);
+  // Under the menu the pad's presses are the menu's keys and the game gets none.
+  send(j, EV_KEY, BTN_DPAD_DOWN, 1);
+  syn(j);
+  send(j, EV_KEY, BTN_DPAD_DOWN, 0);
+  send(j, EV_KEY, BTN_EAST, 1);
+  syn(j);
+  check(until([] {
+          std::lock_guard<std::mutex> lk(g_menu_mu);
+          return g_menu_keys == std::vector<int>{menu::kKeyDown, menu::kKeyAccept};
+        }) && sample().pad == 0 && g_menu.load(),
+        "under the menu: down and A are its keys, a release is none, the game's pad stays 0");
+  // The core closes the menu itself ("Resume") while A is still down: A stays up for the game
+  // until it is released; another button is the game's at once.
+  g_menu.store(false);
+  send(j, EV_KEY, BTN_NORTH, 1);
+  syn(j);
+  check(until([] { return sample().pad == 0x400; }), "the menu closed: X is the game's, the held A is not");
+  send(j, EV_KEY, BTN_EAST, 0);
+  syn(j);
+  send(j, EV_KEY, BTN_EAST, 1);
+  syn(j);
+  check(until([] { return sample().pad == 0x401; }), "A released and pressed again is the game's");
+  send(j, EV_KEY, BTN_EAST, 0);
+  send(j, EV_KEY, BTN_NORTH, 0);
+  syn(j);
+  check(until([] { return sample().pad == 0; }), "all released after the menu");
   // The hat as the d-pad; a record split over two writes.
   {
     struct input_event e{};

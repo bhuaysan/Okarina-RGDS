@@ -167,6 +167,14 @@ target_compile_options(app_t_chord PRIVATE -Wall -Wextra -Werror -fno-exceptions
 set_target_properties(app_t_chord PROPERTIES OUTPUT_NAME t_chord
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 
+# The in-game menu without the run (app/jni/menu.h) and its screenshot's PNG (app/jni/png_store.h),
+# as build/app/t_menu.
+add_executable(app_t_menu tests/app/t_menu.cpp app/linux/text.cpp)
+target_include_directories(app_t_menu PRIVATE app/jni)
+target_compile_options(app_t_menu PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
+set_target_properties(app_t_menu PROPERTIES OUTPUT_NAME t_menu
+                      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
+
 # The on-time count (app/jni/ontime.h, round 151), as build/app/t_ontime.
 add_executable(app_t_ontime tests/app/t_ontime.cpp)
 target_include_directories(app_t_ontime PRIVATE app/jni)
@@ -226,7 +234,7 @@ set_target_properties(app_t_linux_clock PROPERTIES OUTPUT_NAME t_linux_clock
 add_executable(app_t_linux_core tests/app/t_linux_core.cpp tests/app/fake_platform.cpp
                tests/app/fake_audio.cpp app/jni/app.cpp app/jni/motion_core.cpp
                app/linux/platform_linux.cpp app/linux/kms.cpp app/linux/standins.cpp
-               app/linux/audio_alsa.cpp app/jni/input_core.cpp)
+               app/linux/audio_alsa.cpp app/jni/input_core.cpp app/linux/text.cpp)
 target_include_directories(app_t_linux_core PRIVATE tests/app/fake tests/app app/jni app/linux
                            runtime/pica runtime/pica/replay)
 target_compile_options(app_t_linux_core PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
@@ -308,7 +316,7 @@ add_executable(app_t_app tests/app/t_app.cpp tests/app/fake_audio.cpp tests/app/
                tests/app/fake_sensor.cpp app/jni/app.cpp app/jni/app_android.cpp app/jni/audio.cpp
                app/jni/input.cpp app/jni/input_core.cpp
                app/jni/motion.cpp app/jni/motion_core.cpp app/jni/import.cpp
-               romtool/src/romtool.cpp)
+               romtool/src/romtool.cpp app/linux/text.cpp)
 target_include_directories(app_t_app PRIVATE tests/app/fake tests/app app/jni runtime/pica
                            runtime/pica/replay romtool/src)
 target_compile_definitions(app_t_app PRIVATE ROMTOOL_NO_MAIN)  # romtool's core, as the APK has it
@@ -322,7 +330,7 @@ add_executable(app_t_app_player tests/app/t_app.cpp tests/app/fake_audio.cpp
                tests/app/fake_platform.cpp tests/app/fake_sensor.cpp app/jni/app.cpp
                app/jni/app_android.cpp
                app/jni/audio.cpp app/jni/input.cpp app/jni/input_core.cpp app/jni/motion.cpp app/jni/motion_core.cpp
-               app/jni/import.cpp romtool/src/romtool.cpp)
+               app/jni/import.cpp romtool/src/romtool.cpp app/linux/text.cpp)
 target_include_directories(app_t_app_player PRIVATE tests/app/fake tests/app app/jni runtime/pica
                            runtime/pica/replay romtool/src)
 target_compile_definitions(app_t_app_player PRIVATE ROMTOOL_NO_MAIN OOT3D_PLAYER_MODE=1)

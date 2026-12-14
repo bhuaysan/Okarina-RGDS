@@ -29,12 +29,14 @@
 // called by one thread, the platform's input thread (input.h).
 #include <math.h>
 
+#include <atomic>
 #include <mutex>
 
 #include "app_core.h"
 #include "app_log.h"
 #include "chord.h"
 #include "input.h"
+#include "menu.h"
 
 namespace {
 
@@ -46,6 +48,14 @@ boundary::Input g_sample;                // the input thread's latest sample
 boundary::Latch g_latch;                 // the buttons latched for the guest (input thread only)
 Chord g_chord;                           // the stick clicks (input thread only, chord.h)
 uint32_t g_pad_held = 0;                 // the pad as the platform gave it last, SELECT included
+// The in-game menu (menu.h; input thread only). While it is open the game gets nothing: at its
+// opening the buttons, the stick and the touch are released for the game, and the pad's presses
+// become the menu's keys. g_menu_mask holds the buttons that were down when it closed: they stay
+// up for the game until released, so the A that chose "Resume" is not the game's A.
+bool g_menu_was = false;
+uint32_t g_menu_mask = 0;
+float g_stick[2] = {0, 0};               // the stick as the platform gave it last
+std::atomic<int> g_dead_zone{10};        // percent (input_dead_zone)
 
 // Changes the sample by `set` and writes it, under g_mu.
 template <class F>
@@ -58,10 +68,40 @@ void publish(F set) {
 
 // The game's pad from the held one: SELECT left out while a load's chord holds it (chord.h).
 void set_pad(uint32_t held) {
-  const uint32_t pad = g_chord.pad(held, kPadSelect);
+  const uint32_t pad = g_chord.pad(held & ~g_menu_mask, kPadSelect);
   if (pad == g_sample.pad) return;
   publish([pad](boundary::Input& in) { in.pad = pad; });
   LOG("input: pad 0x%03x", unsigned(pad));
+}
+
+uint32_t cpad_now() {
+  return stick_cpad(g_stick[0], g_stick[1], float(g_dead_zone.load(std::memory_order_relaxed)) / 100.0f);
+}
+
+// Whether the menu has the input, with what its opening and closing do to the game's sample.
+// Called at each event: the render thread closes the menu by itself ("Resume"), so its closing
+// is seen at the first event after it.
+bool menu_has_input() {
+  const bool open = core::menu_showing();
+  if (open && !g_menu_was) {
+    g_menu_was = true;
+    g_chord.release();
+    g_chord.pad(0, kPadSelect);
+    publish([](boundary::Input& in) {
+      in.pad = 0;
+      in.cpad = 0;
+      in.touch_down = 0;
+    });
+    LOG("input: the menu is open: the buttons, the stick and the touch released for the game");
+  } else if (!open && g_menu_was) {
+    g_menu_was = false;
+    g_menu_mask = g_pad_held;
+    const uint32_t cpad = cpad_now();
+    if (cpad != g_sample.cpad) publish([cpad](boundary::Input& in) { in.cpad = cpad; });
+    LOG("input: the menu is closed: the game has the input again (held 0x%03x kept up until released)",
+        unsigned(g_menu_mask));
+  }
+  return open;
 }
 
 }  // namespace
@@ -91,17 +131,42 @@ void input_place(int x, int y, int w, int h, int width) {
       w, h);
 }
 
+void input_dead_zone(int percent) {
+  g_dead_zone.store(percent < 0 ? 0 : percent > 100 ? 100 : percent, std::memory_order_relaxed);
+}
+
 namespace input {
 
 void pad(uint32_t bits) {
-  g_pad_held = bits & boundary::kPadMask;
+  bits &= boundary::kPadMask;
+  if (menu_has_input()) {
+    // PAD bits ("PAD State"): A 0, B 1, right 4, left 5, up 6, down 7.
+    static const struct { uint32_t bit; int key; } keys[] = {
+        {1u << 6, menu::kKeyUp},   {1u << 7, menu::kKeyDown},  {1u << 5, menu::kKeyLeft},
+        {1u << 4, menu::kKeyRight}, {1u << 0, menu::kKeyAccept}, {1u << 1, menu::kKeyBack}};
+    const uint32_t pressed = bits & ~g_pad_held;
+    g_pad_held = bits;
+    for (const auto& k : keys)
+      if ((pressed & k.bit) != 0) core::menu_key(k.key);
+    return;
+  }
+  g_menu_mask &= bits;  // a button released is the game's again
+  g_pad_held = bits;
   set_pad(g_pad_held);
+}
+
+void menu_button(bool down) {
+  if (!down) return;
+  const bool open = core::menu_toggle();
+  LOG("input: the menu key: the menu %s", open ? "opens" : "closes, or cannot open yet");
+  menu_has_input();
 }
 
 // ROADMAP item 131 (chord.h): L3 (0) and R3 (1), pressed or released: a mark, R3's counter, or a
 // savestate's save or load for the render thread (app.cpp, state_want), which asks the guest at
 // its next frame.
 void thumb(int which, bool down) {
+  if (menu_has_input()) return;  // no mark, counter or savestate chord under the menu
   const bool select = (g_pad_held & kPadSelect) != 0;
   switch (g_chord.click(which, down, select)) {
     case ChordAction::kNone:
@@ -125,6 +190,7 @@ void thumb(int which, bool down) {
 }
 
 void touch(bool down, float x, float y) {
+  if (menu_has_input()) return;
   uint32_t xy = 0, touched = 0;
   if (down && __atomic_load_n(&g_placed, __ATOMIC_ACQUIRE) != 0) {
     int p[5];
@@ -142,7 +208,9 @@ void touch(bool down, float x, float y) {
 }
 
 void stick(float x, float y) {
-  const uint32_t cpad = stick_cpad(x, y);
+  g_stick[0] = x, g_stick[1] = y;
+  if (menu_has_input()) return;
+  const uint32_t cpad = cpad_now();
   if (cpad == g_sample.cpad) return;
   if (cpad == 0 || g_sample.cpad == 0)  // a line when the stick leaves or reaches the centre
     LOG("input: stick %.2f %.2f -> cpad %d %d", double(x), double(y), int(int16_t(cpad & 0xFFFF)),

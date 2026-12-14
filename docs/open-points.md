@@ -16,10 +16,17 @@ here.
    maintainer compared captures of the panels' pictures on 2026-12-14 and keeps the sharp
    default. The option stays. The maintainer played the top at 1024x576 on 2026-12-14
    (`--native 1 --render 1024x576:640x480`): fine except in the boss fight's lightning, which
-   lagged. To do: offer the resolution to the player as a setting. The Linux build has no
-   settings a player can reach yet, only `okarina-linux`'s options and `next-run.txt`.
+   lagged. The in-game menu offers the top screen's size as a setting since 2026-12-14
+   (800x480, 1024x576, 1024x768); it takes effect at the next start.
 5. The Plus has no motion sensor, so there is no aiming by motion on it. Measured on the device
    on 2026-12-14: no chip answers on I2C buses 0, 2 and 5, and none on the free I2C-capable
    pins (GPIO1_A0/A1, GPIO2_B1/B2, GPIO0_B5/B6), which carry no pull-ups either. The RG DS
    has its sensor on bus 2 at 0x68.
 6. The RG DS needs a check that it still behaves as before.
+7. The in-game menu (`docs/architecture/08-boundary-and-app.md`, "The menu") was checked on the
+   Plus on 2026-12-14 with replays and injected key presses: opening, the settings, a screenshot,
+   a save to a slot, a load from it and the quit. The maintainer used it at the device the same
+   day and found nothing wrong; the counter switched on from the menu showed at once, the
+   menu came back after the lid was closed and opened, and the line over the game after a save
+   appeared.
+   Open: a key for it on the RG DS, touch in the menu, a picture per slot.

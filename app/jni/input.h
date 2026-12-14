@@ -25,12 +25,13 @@
 // beyond kCpadMax steps its larger axis one unit toward 0 until it is inside. Clamping each axis
 // instead would put a full diagonal at (156, 156), radius 220, which no 3DS reports. An
 // infinite axis is taken as 2 of its sign first, so its direction survives the shortening.
+// `dead` is that radius: the menu's "Stick dead zone" sets it for the run (input_dead_zone).
 constexpr float kStickDeadZone = 0.10f;
-inline uint32_t stick_cpad(float x, float y) {
+inline uint32_t stick_cpad(float x, float y, float dead = kStickDeadZone) {
   if (!(x == x) || !(y == y)) return 0;
   x = x < -2.0f ? -2.0f : x > 2.0f ? 2.0f : x;
   y = y < -2.0f ? -2.0f : y > 2.0f ? 2.0f : y;
-  if (x * x + y * y < kStickDeadZone * kStickDeadZone) return 0;
+  if (x * x + y * y < dead * dead) return 0;
   const int32_t m = boundary::kCpadMax;
   float fx = x, fy = -y;
   const double len2 = double(x) * x + double(y) * y;
@@ -87,6 +88,10 @@ void input_gyro(uint32_t yaw, uint32_t pitch, uint32_t roll, const int32_t grav[
 // corner (x, y), counted from the surface's top left as touches are, and size w x h (the render
 // thread, at the first frame).
 void input_place(int x, int y, int w, int h, int width);
+// The stick's dead zone in percent of its range (0..100; kStickDeadZone is 10), from the menu's
+// settings (app.cpp: at the run's start and when the player changes it). The stick's next event
+// is mapped with it.
+void input_dead_zone(int percent);
 
 // The platform's input events, each mapped and written into the boundary's input block
 // (input_core.cpp). All are called by one thread, the platform's input thread (Android's UI
@@ -104,6 +109,11 @@ void stick(float x, float y);
 // The buttons stopped reaching the app (`why` names it in the log): all released, the stick
 // centred, the clicks up with no action; the touch is left alone.
 void lost(const char* why);
+// The menu key pressed or released (okarina-linux: the joypad's BTN_MODE). A press opens the
+// in-game menu or closes it (core::menu_toggle). While the menu is open the game gets no button,
+// stick or touch: the d-pad, A and B go to the menu as keys (menu.h), and a button still held
+// when the menu closes stays up for the game until it is released.
+void menu_button(bool down);
 // One mark more for the guest (L3; boundary.h "Marks").
 void mark();
 // HOME (boundary::kEventHome) or SLEEP (kEventSleep) for the game (boundary.h "System events");

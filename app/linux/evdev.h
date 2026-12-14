@@ -98,6 +98,8 @@ struct Mapper {
   int sent_tx = -1, sent_ty = -1;
   bool thumb_down[2] = {false, false};
   bool thumb_now[2] = {false, false};
+  // The menu key (BTN_MODE: the key with Anbernic's mark on the RG DS Plus, pad_bit's comment).
+  bool mode_down = false, mode_now = false;
 
   // Lid and home, for the main loop (atomics: the reader writes, the main loop reads).
   std::atomic<int>* lid = nullptr;   // 1 closed, 0 open

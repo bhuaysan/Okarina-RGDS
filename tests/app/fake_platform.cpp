@@ -685,6 +685,15 @@ void GL_APIENTRY glActiveTexture(GLenum) {}
 void GL_APIENTRY glBindTexture(GLenum, GLuint) {}
 void GL_APIENTRY glBindSampler(GLuint, GLuint) {}
 void GL_APIENTRY glGenSamplers(GLsizei n, GLuint* out) { for (GLsizei i = 0; i < n; ++i) out[i] = 1; }
+// The in-game menu's overlay (app.cpp overlay_upload, overlay_draw): its texture and its blending.
+void GL_APIENTRY glGenTextures(GLsizei n, GLuint* out) { for (GLsizei i = 0; i < n; ++i) out[i] = 1; }
+void GL_APIENTRY glTexParameteri(GLenum, GLenum, GLint) {}
+void GL_APIENTRY glTexImage2D(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*) {}
+void GL_APIENTRY glBindBuffer(GLenum, GLuint) {}
+void GL_APIENTRY glBlendEquation(GLenum) {}
+void GL_APIENTRY glBlendEquationSeparate(GLenum, GLenum) {}
+void GL_APIENTRY glBlendFunc(GLenum, GLenum) {}
+void GL_APIENTRY glBlendFuncSeparate(GLenum, GLenum, GLenum, GLenum) {}
 void GL_APIENTRY glSamplerParameteri(GLuint, GLenum, GLint) {}
 void GL_APIENTRY glPixelStorei(GLenum, GLint) {}
 void GL_APIENTRY glReadPixels(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*) {}

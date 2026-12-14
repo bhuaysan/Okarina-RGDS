@@ -79,6 +79,15 @@ bool compositor_timing(EGLDisplay display, EGLSurface s, int64_t v[3]);
 // The next swap on s is shown no earlier than `t`.
 bool present_at(EGLDisplay display, EGLSurface s, int64_t t);
 
+// --- What the in-game menu shows and sets (menu.h) -----------------------------------------
+// All on the render thread. A platform that has none of it returns -1 and does nothing.
+// The battery's charge in percent, or -1.
+int battery();
+// The panels' brightness in percent of their range (1..100), or -1.
+int brightness();
+// Sets both panels to `percent` (1..100).
+void set_brightness(int percent);
+
 }  // namespace platform
 
 namespace core {
@@ -145,6 +154,14 @@ void end_older_run();
 uint64_t start(const Start& a);
 // R3: shows or hides the counter of new pictures a second (not in a measurement run).
 void counter();
+// The in-game menu (menu.h), for the platform's input thread (input_core.cpp).
+// The menu key: opens the menu, or closes it when it is open. True when the menu is open after
+// the call; false also when there is no picture to stand behind it yet (nothing opens).
+bool menu_toggle();
+// Whether the menu is open: the input then goes to menu_key, not to the game.
+bool menu_showing();
+// A key for the open menu (menu::Key); dropped when the menu is closed.
+void menu_key(int key);
 // The newest line about a savestate once (nullptr: none since the last call, or another run).
 // The text stays valid until the next call.
 const char* note(uint64_t id);
