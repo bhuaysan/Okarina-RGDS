@@ -534,7 +534,14 @@ today.
 The RG DS Plus scales by 1.28 x 1.6 and 1.6, so nearest gives image pixels of unequal width
 there. `okarina-linux --smooth 1` draws each panel pixel as the mean of the image pixels under it,
 weighted by area: a panel pixel inside one image pixel is unchanged, one across a border is a
-blend. It is off by default; [Performance](09-performance.md) has its cost.
+blend. It is off, and since 2026-12-14 only this option turns it on (the in-game menu's entry is
+gone); [Performance](09-performance.md) and [Audio](07-audio.md) have its cost.
+
+The sharp picture costs one texture read per panel pixel: the fragment reads through a nearest
+sampler at a coordinate the vertex shader gives (`app/jni/blit.h`). The DisplayTransfer's copy
+before it costs one read per pixel too, into a texture cleared first
+(`runtime/pica/replay/targets.cpp`). Both passes run for each screen and picture, on 1.57 million
+panel pixels and 0.69 million image pixels at 2x, so their cost per pixel counts.
 
 `okarina-linux --shot N` writes each panel's picture once, from guest frame N on, as the panel
 gets it: `shot-top.ppm` and `shot-bottom.ppm` in the run's folder. It is for comparing the scaling's

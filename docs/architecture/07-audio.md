@@ -326,6 +326,73 @@ instead of 60, so it made too little sound. The same replay with 16 / 40 ms and 
 The crackle is the picture's cost, not the sound's: the lightning's effects fill more than the
 GPU can at 2x, and the smoothing adds to it.
 
+### The fight against Ganondorf without the crackle
+
+Three changes of 2026-12-14 took the cost out at 2x. Each row is the same replay
+(`build/plus-runs/20261214-190634-audio-16-40`, 16 / 40 ms, 2x, `--smooth 0`, `--profile 1`),
+with nothing else measuring on the device and a start at 56 °C or cooler. "Slow seconds" are
+the seconds of the heavy stretch, 225 to 300, in which the guest made fewer than 59 VBlanks.
+
+| Build | Silence after 10 s | Silence, seconds 225-300 | Slow seconds of 75 | Wait for flips, ms a second |
+| --- | --- | --- | --- | --- |
+| `main` (cd69b92), 2 runs | 580, 781 ms | 445, 598 ms | 15, 16 | 311, 314 |
+| the flip thread and the transfer's pass, 3 runs | 547, 133, 175 ms | 196, 112, 133 ms | 6, 3, 4 | 54, 115, 66 |
+| and the present's sampler, 4 runs | 0, 0, 0, 0 ms | 0, 0, 0, 0 ms | 1, 2, 0, 1 | 105, 73, 120, 71 |
+
+The first run of the second row has 309 of its 547 ms in one second outside the stretch (second
+60): the guest made 40 VBlanks there while the render thread waited for frames, so that pause
+was not the picture's.
+
+1. **A present no longer waits for the flip in flight** (`app/linux/kms.cpp`, the flip thread).
+   The render thread used to wait at each present for the event of the panel's previous flip.
+   A picture whose GPU work missed its refresh came one refresh later, and the render thread,
+   which needs 22-34 ms of CPU a picture, lost that time. Now one flip may be in flight and one
+   held behind it; the flip thread submits the held one and reads the events.
+2. **The DisplayTransfer's copy costs one read per pixel** (`runtime/pica/replay/targets.cpp`).
+   Without the 2x1 downscale the pass copies a texel; it now does only that, into a texture
+   cleared first so that the GPU does not load the old picture before it overwrites it.
+3. **The sharp present costs one read per panel pixel** (`app/jni/blit.h`). The fragment
+   computed its texel with integer arithmetic and fetched it; it now reads through a nearest
+   sampler at a coordinate from the vertex shader. Both panels' captures of frame 16300, in the
+   lightning, are equal byte for byte before and after. This pass covers both panels,
+   1.57 million pixels a picture.
+
+With all three the lightning's seconds (271-275) held at least 57.9 guest VBlanks a second in
+the four runs, against as few as 54.8 before the third. The render thread still waits 248-361 ms
+a second in `eglSwapBuffers` in seconds 272-274, and 348-430 ms in second 113, so the GPU is at
+its limit in those seconds; the margin is small. The slow seconds left are those: the guest made
+57.3-58.8 VBlanks in them and the ring did not run empty.
+
+The in-game menu's "Smoothing" is gone with these changes: the maintainer allowed it, and the
+filter costs GPU time exactly where none is left. The same replay with all three changes and
+`--smooth 1` counted 792 ms of silence, 668 ms of it in seconds 225-300 (one run, throttled to a
+mean of 1690 MHz in that stretch). `okarina-linux --smooth 1` still draws it.
+
+The other recordings with all three changes, one run each (`--profile 1`, the default
+`--smooth 0`): the boss fight counted 0 ms of silence after the first 10 seconds (78 and 82 ms
+in the table above), Hyrule field 0 ms and the village 0 ms, with 52 of 1965, 7 of 6578 and
+13 of 9556 top pictures late.
+
+The maintainer played the fight with the three changes on 2026-12-15 (312 seconds, 44 °C at
+the start and 65 °C at the end, never throttled): no crackle, and the game ran smoothly. The
+run's log counts 25 ms of silence after the first 10 seconds, in four underruns between seconds
+110 and 120, and none in the 190 seconds after. A replay of that run (`--profile 1`, one run)
+counted 24 ms, in seconds 187 and 188 of the lightning, where the guest made 57.2 VBlanks and
+the render thread waited 351 ms in `eglSwapBuffers`. So the heaviest second can still cost
+about 25 ms of sound; nobody heard it.
+
+What we tried on the device and dropped, each with the same replay: Bifrost without IDVS
+(`BIFROST_MESA_DEBUG=noidvs`) changed nothing; clearing the scene's buffers after each transfer,
+so that the next frame loads nothing, left the lightning's seconds as they were; a CPU clock
+held at 1800 MHz reached the thermal trip all the same.
+
+**When the device throttles.** BananaOS lowers the CPU's clock once the SoC reaches 70 °C
+([Performance](09-performance.md), "Heat, power and battery"). The fight runs at 66-70 °C, so
+some runs throttle and some do not. The second run of the last row throttled for most of the
+stretch (mean clock 1635 MHz) and still counted no silence. A run started hot, at a mean of 1509 MHz
+and down to 1104 MHz, counted 234 ms in seconds 237-239: 11500-12800 draws a second there take
+all of the render thread's core at that clock. That is the CPU's cost per draw, not the GPU's.
+
 ### The callback
 
 The data callback reads the ring and resamples from 32728 Hz to the stream's rate. It uses a
