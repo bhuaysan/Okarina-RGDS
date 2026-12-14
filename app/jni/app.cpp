@@ -1386,7 +1386,18 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
     glSamplerParameteri(linear, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glSamplerParameteri(linear, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
   }
-  glBindSampler(0, filter == 2 ? linear : 0);
+  // blit.h's `reduce` 0 reads through a nearest sampler, whatever the image's own filter is.
+  static GLuint nearest = 0;
+  static EGLContext nearest_in = EGL_NO_CONTEXT;
+  if (filter == 0 && (nearest == 0 || nearest_in != context)) {
+    nearest_in = context;
+    glGenSamplers(1, &nearest);
+    glSamplerParameteri(nearest, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glSamplerParameteri(nearest, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glSamplerParameteri(nearest, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glSamplerParameteri(nearest, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  }
+  glBindSampler(0, filter == 2 ? linear : filter == 0 ? nearest : 0);
   glViewport(s.x, s.y, s.w, s.h);
   glUseProgram(program);
   glUniform2i(glGetUniformLocation(program, "size"), GLint(tex_w), GLint(tex_h));
