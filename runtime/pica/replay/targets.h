@@ -298,7 +298,7 @@ class Targets final : public pica::Renderer {
   uint32_t down_program_ = 0;  // the reduction of a scaled colour buffer to 1x (read_colour)
   uint32_t pack_width_[kPacks] = {}, pack_height_[kPacks] = {}, pack_next_ = 0;
   // The transfer's program (round 081) and the screens' own textures (screen_texture()).
-  uint32_t transfer_program_ = 0, screen_[2] = {};
+  uint32_t transfer_program_ = 0, transfer_copy_program_ = 0, screen_[2] = {};
   uint8_t* vram_;
   uint8_t* fcram_;
   Set set_[kSets];

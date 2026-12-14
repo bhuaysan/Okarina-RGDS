@@ -144,6 +144,20 @@ const char* const kTransferFragment =
     "      ? uvec3(round(texelFetch(transfer_in, a + ivec2(1, 0), 0).rgb * 255.0)) : p;\n"
     "  transfer_out = vec4(vec3((p + q) / 2u) / 255.0, 1.0);\n"
     "}\n";
+// The same transfer without the 2x1 downscale: p == q above, so the output byte is the input's
+// byte b, and the texel's b / 255 written into a UNORM8 channel stores b (the pack pass's
+// premise). One fetch and no arithmetic per fragment; the pass runs once per screen and picture.
+const char* const kTransferCopyFragment =
+    "#version 310 es\n"
+    "precision highp float;\n"
+    "precision highp int;\n"
+    "uniform highp sampler2D transfer_in;\n"
+    "uniform int transfer_rows;\n"
+    "out vec4 transfer_out;\n"
+    "void main() {\n"
+    "  ivec2 o = ivec2(gl_FragCoord.xy);\n"
+    "  transfer_out = vec4(texelFetch(transfer_in, ivec2(o.x, transfer_rows - 1 - o.y), 0).rgb, 1.0);\n"
+    "}\n";
 
 // A colour buffer held at a scale, reduced to 1x before it reaches memory (ROADMAP item 109's
 // rule: what leaves GL for guest memory is first reduced on the GPU, taking the scaled pixel
@@ -300,9 +314,10 @@ bool Targets::passes() {
   pack_program_[0] = pack_program(kPackFragment[0]);
   pack_program_[1] = pack_program(kPackFragment[1]);
   transfer_program_ = pack_program(kTransferFragment);
+  transfer_copy_program_ = pack_program(kTransferCopyFragment);
   down_program_ = pack_program(kDownFragment);
   if (pack_program_[0] == 0 || pack_program_[1] == 0 || transfer_program_ == 0 ||
-      down_program_ == 0) {
+      transfer_copy_program_ == 0 || down_program_ == 0) {
     gl_failure_ = "the depth/stencil read-back's or the transfer's shaders do not compile or link";
     return false;
   }
@@ -463,6 +478,7 @@ Targets::~Targets() {
     glDeleteProgram(pack_program_[0]);
     glDeleteProgram(pack_program_[1]);
     glDeleteProgram(transfer_program_);
+    glDeleteProgram(transfer_copy_program_);
     glDeleteProgram(down_program_);
     glDeleteVertexArrays(1, &pack_vao_);
     glDeleteTextures(kPacks, pack_texture_);
@@ -858,11 +874,24 @@ bool Targets::transfer(const pica::Transfer& t, uint32_t src, uint32_t in_bytes,
   glViewport(0, 0, GLsizei(gw), GLsizei(gh));
   pass_state(pack_vao_, set_[i].colour);
   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-  glUseProgram(transfer_program_);
-  glUniform1i(glGetUniformLocation(transfer_program_, "transfer_in"), GLint(kPackUnit));
-  glUniform1i(glGetUniformLocation(transfer_program_, "transfer_half"), gl_half ? 1 : 0);
-  glUniform1i(glGetUniformLocation(transfer_program_, "transfer_rows"), GLint(set_[i].gh));
-
+  const GLuint program = gl_half ? transfer_program_ : transfer_copy_program_;
+  glUseProgram(program);
+  glUniform1i(glGetUniformLocation(program, "transfer_in"), GLint(kPackUnit));
+  if (gl_half) glUniform1i(glGetUniformLocation(program, "transfer_half"), 1);
+  glUniform1i(glGetUniformLocation(program, "transfer_rows"), GLint(set_[i].gh));
+  // The pass writes every pixel of the output (the viewport is the whole texture, no scissor, no
+  // blend, all channels: pass_state and the mask above), so what the texture held is cleared
+  // first; the picture is the same with and without the clear. glClearBufferfv leaves the clear
+  // colour's state alone.
+  // ASSUMPTION: without a clear the Mali's driver loads the texture's old picture into each tile
+  // before the draw, a second fetch per pixel that the clear saves; flips if a replay on the
+  // RG DS Plus shows no difference with the clear taken out.
+  // Measured on the RG DS Plus on 2026-12-14, the clear and the plain copy (kTransferCopyFragment)
+  // together: the replay of the fight against Ganondorf (2x, --smooth 0, seconds 225-300,
+  // Panfrost's profiling on in every run) counted 627-947 ms of silence before (4 runs) and 171
+  // and 173 ms after.
+  const GLfloat none[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  if (ok) glClearBufferfv(GL_COLOR, 0, none);
   if (ok) glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   ok = gl_ok() && ok;
   restore(saved);
