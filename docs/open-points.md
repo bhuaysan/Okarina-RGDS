@@ -13,8 +13,11 @@ here.
    top screen), and the game plays on; a guest STOP still ends it. Checked with two kokiri
    replays on the Plus (`--pica-stop-frame 1500` and `6000`): both ran to `END ok` at 100 % of
    real time, and the panel picture 40 frames after the stop shows the game with the line.
-   Open: no real renderer STOP has been seen in play yet, and the mode is still not checked on
-   the RG DS's device.
+   On the RG DS the release build (template, built with the builder, installed over the
+   maintainer's with the same key) was checked on 2026-12-14 with `--ei pica_stop_frame 2000`
+   from the title, twice: the draw left out, its log in `Okarina-RGDS/logs/`, the long note on
+   the bottom panel and the short line on the top one both shown, the title going on.
+   Open: no real renderer STOP has been seen in play yet.
 4. The Plus's panels are filled from 800x480 and 640x480, scaled by 1.28 x 1.6 and by 1.6 with
    nearest sampling. Rendering larger (`--native 1`, `--render`) costs pictures in the boss
    replay at every size tried (2026-12-14, `docs/architecture/09-performance.md`), so the
