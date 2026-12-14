@@ -27,7 +27,7 @@ enum Key : int { kKeyUp, kKeyDown, kKeyLeft, kKeyRight, kKeyAccept, kKeyBack, kK
 enum Action : int { kNone, kRedraw, kClose, kSave, kLoad, kShot, kQuit, kSetting };
 enum Item : int {
   kResume, kSaveState, kLoadState, kRender, kSmooth, kCounter, kBrightness, kDeadZone,
-  kScreenshot, kInfo, kQuitGame, kItems
+  kLanguage, kScreenshot, kInfo, kQuitGame, kItems
 };
 
 constexpr int kSlots = 4;  // savestates <states>/slot1 .. slot4; the chords keep <states>/quick
@@ -49,12 +49,53 @@ constexpr Render kRenderList[kRenders] = {
     {"1024x768", 1, {0, 0, 0, 0}},
 };
 
+// The game's language: cfg:u's language byte (runtime/guest/title.cpp: 1 EN, 2 FR, 3 DE, 4 IT,
+// 5 ES), 0 Auto - what the platform passes (Android: the builder's choice, else the device's
+// language; okarina-linux: none, the game's default, English). The game asks once, at its start,
+// so a choice applies at the next start. Which languages each region's game offers is
+// title.cpp's table again (tests/app/t_menu.cpp compares the two): USA EN FR ES, EUR EN FR DE
+// IT ES, JPN only Japanese.
+constexpr int kLanguageMax = 5;
+inline const char* language_name(int v) {
+  static const char* const names[kLanguageMax + 1] = {"Auto",   "English", "French",
+                                                      "German", "Italian", "Spanish"};
+  return v >= 0 && v <= kLanguageMax ? names[v] : "";
+}
+// The code the guest's --language takes for byte v (1..5); "" for Auto or anything else.
+inline const char* language_code(int v) {
+  static const char* const codes[kLanguageMax + 1] = {"", "en", "fr", "de", "it", "es"};
+  return v >= 0 && v <= kLanguageMax ? codes[v] : "";
+}
+// The languages the game of cfg region `region` (0 JPN, 1 USA, 2 EUR) offers, in the order the
+// menu steps through them; 0 for JPN or a region not known.
+inline int languages(int region, const int** list) {
+  static const int kUsa[] = {1, 2, 5}, kEur[] = {1, 2, 3, 4, 5};
+  *list = region == 1 ? kUsa : region == 2 ? kEur : nullptr;
+  return region == 1 ? 3 : region == 2 ? 5 : 0;
+}
+// The byte the game of `region` answers for the code `code` (the guest's --language): the
+// region's own for a language it offers, else 1 English (title.cpp's language_default).
+inline int language_of(int region, const char* code) {
+  const int* list;
+  const int n = languages(region, &list);
+  for (int i = 0; i < n && code != nullptr; ++i)
+    if (strcmp(language_code(list[i]), code) == 0) return list[i];
+  return 1;
+}
+// The cfg region of the guest's title line ("guest: title <US|EUR|JPN> language <n>", the text
+// after "guest: title "); -1 for anything else.
+inline int region_of_title(const char* line) {
+  return strncmp(line, "US ", 3) == 0 ? 1 : strncmp(line, "EUR ", 4) == 0 ? 2
+         : strncmp(line, "JPN ", 4) == 0 ? 0 : -1;
+}
+
 // The settings the menu keeps from one start to the next, in <files>/settings.txt.
 struct Settings {
   int render = 0;      // index into kRenderList
   int smooth = 0;      // core::Start::smooth
   int counter = 0;     // the counter of new pictures a second shown
   int dead_zone = 10;  // the stick's dead zone in percent of its range (input.h): 0..30 by 5
+  int language = 0;    // the game's language at the next start (language_name): 0 Auto, 1..5
 };
 constexpr int kDeadZoneMax = 30, kDeadZoneStep = 5;
 constexpr int kBrightnessMin = 5, kBrightnessStep = 5;
@@ -71,14 +112,15 @@ inline void parse(const char* text, Settings* s) {
       else if (strcmp(name, "counter") == 0 && (v == 0 || v == 1)) s->counter = v;
       else if (strcmp(name, "dead_zone") == 0 && v >= 0 && v <= kDeadZoneMax && v % kDeadZoneStep == 0)
         s->dead_zone = v;
+      else if (strcmp(name, "language") == 0 && v >= 0 && v <= kLanguageMax) s->language = v;
     }
     p = strchr(p, '\n');
     if (p != nullptr) ++p;
   }
 }
 inline void format(const Settings& s, char* out, size_t size) {
-  snprintf(out, size, "render=%d\nsmooth=%d\ncounter=%d\ndead_zone=%d\n", s.render, s.smooth,
-           s.counter, s.dead_zone);
+  snprintf(out, size, "render=%d\nsmooth=%d\ncounter=%d\ndead_zone=%d\nlanguage=%d\n", s.render,
+           s.smooth, s.counter, s.dead_zone, s.language);
 }
 // False when the file is not there or cannot be read; *s is then the defaults.
 inline bool load(const char* path, Settings* s) {
@@ -112,6 +154,7 @@ struct State {
   int brightness = -1;   // the panels' brightness in percent; -1: the platform has none
   bool sizes = true;     // the platform takes Settings::render at its start (Android: the APK's own)
   bool confirm = false;  // "Quit game" was chosen once: the next A ends the run
+  int region = -1;       // the game's cfg region (languages()); -1 until the guest's title line
   char message[64] = ""; // one line for the player on the top screen ("" none)
 };
 
@@ -120,6 +163,20 @@ inline void say(State& s, const char* text) { snprintf(s.message, sizeof s.messa
 inline int step(int v, int by, int lo, int hi) {
   v += by;
   return v < lo ? lo : v > hi ? hi : v;
+}
+
+// The next language of the game's region after s.set.language, by d (+1 or -1): Auto, then the
+// region's in languages() order, round. False when the region offers no choice.
+inline bool step_language(State& s, int d) {
+  const int* list;
+  const int n = languages(s.region, &list);
+  if (n == 0) return false;
+  int at = 0;  // 0 Auto, i + 1 list[i]; a value the region does not offer counts as Auto
+  for (int i = 0; i < n; ++i)
+    if (list[i] == s.set.language) at = i + 1;
+  at = (at + n + 1 + d) % (n + 1);
+  s.set.language = at == 0 ? 0 : list[at - 1];
+  return true;
 }
 
 // One key. The menu is open; kKeyToggle and B close it.
@@ -169,6 +226,8 @@ inline Action key(State& s, Key k) {
         case kDeadZone:
           s.set.dead_zone = step(s.set.dead_zone, d * kDeadZoneStep, 0, kDeadZoneMax);
           return kSetting;
+        case kLanguage:
+          return step_language(s, d) ? kSetting : kNone;
         default:
           return was_confirm ? kRedraw : kNone;
       }
@@ -184,6 +243,7 @@ inline Action key(State& s, Key k) {
         case kCounter:
           s.set.counter ^= 1;
           return kSetting;
+        case kLanguage: return step_language(s, 1) ? kSetting : kNone;
         case kScreenshot: return kShot;
         case kInfo:
           s.page = 1;
@@ -208,6 +268,8 @@ struct View {
   char slot[kSlots][20] = {};    // when each slot was saved ("12-14 12:31"); "" empty
   bool enlarged = true;          // a screen is drawn larger than it was rendered
   int render_now = 0;            // the kRenderList entry this run renders at; -1: none of them
+  int language_now = 0;          // Settings::language as this run started with it
+  int language_auto = 1;         // the language Auto gives this run (language_of the platform's)
   char info[kInfoLines][kInfoCols] = {};
 };
 
@@ -249,7 +311,7 @@ inline int row_of(const Canvas& c) { return 14 * scale_of(c); }
 inline const char* label(int item) {
   static const char* const names[kItems] = {
       "Resume", "Save state", "Load state", "Top screen size", "Smoothing", "Frame counter",
-      "Brightness", "Stick dead zone", "Screenshot", "Info", "Quit game"};
+      "Brightness", "Stick dead zone", "Game language", "Screenshot", "Info", "Quit game"};
   return item >= 0 && item < kItems ? names[item] : "";
 }
 inline void value(const State& s, const View& v, int item, char* out, size_t size) {
@@ -272,6 +334,14 @@ inline void value(const State& s, const View& v, int item, char* out, size_t siz
       else snprintf(out, size, "< %d %% >", s.brightness);
       break;
     case kDeadZone: snprintf(out, size, "< %d %% >", s.set.dead_zone); break;
+    case kLanguage: {
+      const int* list;
+      if (s.region < 0) snprintf(out, size, "not known yet");
+      else if (languages(s.region, &list) == 0) snprintf(out, size, "Japanese");
+      else if (s.set.language == 0) snprintf(out, size, "< Auto: %s >", language_name(v.language_auto));
+      else snprintf(out, size, "< %s >", language_name(s.set.language));
+      break;
+    }
     default: break;
   }
 }
@@ -290,6 +360,13 @@ inline const char* hint(const State& s, const View& v) {
     case kSmooth:
       return v.enlarged ? "Softens a screen drawn enlarged."
                         : "No effect: no screen is enlarged.";
+    case kLanguage: {
+      const int* list;
+      if (s.region < 0) return "Known once the game has started.";
+      if (languages(s.region, &list) == 0) return "This version is always in Japanese.";
+      return s.set.language != v.language_now ? "Applies at the next start."
+                                              : "The language of the game's text.";
+    }
     case kScreenshot: return "A: both screens into one picture";
     default: return "D-pad: choose   A: select   B: back";
   }

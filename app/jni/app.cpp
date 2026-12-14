@@ -220,6 +220,7 @@ int g_menu_nkeys = 0;  // under g_menu_mu
 menu::State g_menu;
 std::atomic<bool> g_enlarged[2];  // present(): the screen's image is smaller than its place
 int g_menu_render_now = 0;  // the menu::kRenderList entry this run renders at; -1 none of them
+int g_menu_language_now = 0;  // menu::Settings::language as this run started with it
 constexpr const char* kMenuQuit = "the player ended the game from the menu";
 // A line shown over the game for kToastNs after a savestate's answer or a left-out draw (the
 // render thread's).
@@ -2117,6 +2118,7 @@ void title_step(Run& r) {
   if (line[0] == '\0') return;
   r.title_logged = true;
   LOG("guest: title %s", line);
+  g_menu.region = menu::region_of_title(line);  // the languages the menu offers (menu.h)
 }
 
 // At each turn of the frame loop: the guest's answer to the open request, then the player's new
@@ -2376,6 +2378,8 @@ void menu_view(const Run& r, const Screen* screen, menu::View* v) {
   if (now > 0 && localtime_r(&now, &tm) != nullptr) strftime(v->clock, sizeof v->clock, "%H:%M", &tm);
   v->battery = platform::battery();
   v->render_now = g_menu_render_now;
+  v->language_now = g_menu_language_now;
+  v->language_auto = menu::language_of(g_menu.region, g_opt.language);
   v->enlarged = g_enlarged[0].load() || g_enlarged[1].load();
   for (int i = 0; i < menu::kSlots && r.states[0] != '\0'; ++i) {
     char dir[1300];
@@ -2985,15 +2989,20 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     argv[argc++] = const_cast<char*>("100");
   }
   // ROADMAP item 145: the player's language, which the guest's cfg:u answers when the game has it
-  // (runtime/guest/title.h). Passed only as the guest accepts it (2 to 8 letters a-z, as
-  // Locale.getLanguage() gives); anything else is named here and left out: the game's default.
-  bool language_ok = strlen(g_opt.language) >= 2 && strlen(g_opt.language) <= 8;
-  for (const char* p = g_opt.language; *p != '\0'; ++p) language_ok = language_ok && *p >= 'a' && *p <= 'z';
+  // (runtime/guest/title.h). The in-game menu's choice (menu.h, settings.txt) wins; with Auto it
+  // is the platform's (Android: the builder's choice, else Locale.getLanguage(); okarina-linux:
+  // --language, else none). Passed only as the guest accepts it (2 to 8 letters a-z); anything
+  // else is named here and left out: the game's default.
+  const char* language = menu::language_code(g_menu.set.language);
+  if (language[0] != '\0') LOG("guest: language %s, the menu's choice", language);
+  else language = g_opt.language;
+  bool language_ok = strlen(language) >= 2 && strlen(language) <= 8;
+  for (const char* p = language; *p != '\0'; ++p) language_ok = language_ok && *p >= 'a' && *p <= 'z';
   if (language_ok) {
     argv[argc++] = const_cast<char*>("--language");
-    argv[argc++] = g_opt.language;
-  } else if (g_opt.language[0] != '\0') {
-    LOG("guest: language '%s' is not 2 to 8 letters a-z: not passed (the game's default)", g_opt.language);
+    argv[argc++] = const_cast<char*>(language);
+  } else if (language[0] != '\0') {
+    LOG("guest: language '%s' is not 2 to 8 letters a-z: not passed (the game's default)", language);
   }
   if (has_romfs) {  // without a container: the synthetic program's run
     argv[argc++] = const_cast<char*>("--romfs");
@@ -4087,6 +4096,7 @@ uint64_t start(const Start& a) {
   g_menu.set.smooth = a.smooth != 0 ? 1 : 0;
   g_menu.set.counter = a.counter_on == 1 ? 1 : 0;
   input_dead_zone(g_menu.set.dead_zone);
+  g_menu_language_now = g_menu.set.language;
   g_menu_render_now = g_opt.native != 1 ? 0 : -1;
   for (int i = 0; i < menu::kRenders && g_opt.native == 1; ++i) {
     const menu::Render& m = menu::kRenderList[i];

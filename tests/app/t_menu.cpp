@@ -8,6 +8,7 @@
 
 #include "menu.h"
 #include "png_store.h"
+#include "title.h"
 
 namespace {
 int failures = 0;
@@ -126,10 +127,69 @@ int main(int argc, char** argv) {
     Settings b;
     EXPECT(load(path, &b));
     EXPECT(b.render == 2 && b.smooth == 1 && b.counter == 1 && b.dead_zone == 25);
-    parse("render=7\nsmooth=2\nfoo=1\ndead_zone=12\ncounter=1\n", &b);
-    EXPECT(b.render == 0 && b.smooth == 0 && b.counter == 1 && b.dead_zone == 10);
+    EXPECT(b.language == 0);
+    a.language = 3;
+    EXPECT(save(path, a) && load(path, &b) && b.language == 3);
+    parse("render=7\nsmooth=2\nfoo=1\ndead_zone=12\ncounter=1\nlanguage=6\n", &b);
+    EXPECT(b.render == 0 && b.smooth == 0 && b.counter == 1 && b.dead_zone == 10 && b.language == 0);
+    parse("language=5\n", &b);
+    EXPECT(b.language == 5);
     snprintf(path, sizeof path, "%s/none.txt", argv[1]);
     EXPECT(!load(path, &b) && b.render == 0 && b.dead_zone == 10);
+  }
+  {  // the game's language: offered only once the region is known, Auto then the region's own
+    State s = opened();
+    s.sel = kLanguage;
+    EXPECT(press(s, kKeyRight) == kNone && s.set.language == 0);  // no title line yet
+    s.region = 0;                                                  // JPN: always Japanese
+    EXPECT(press(s, kKeyRight) == kNone && press(s, kKeyAccept) == kNone && s.set.language == 0);
+    s.region = 1;  // USA: Auto, English, French, Spanish, round
+    EXPECT(press(s, kKeyRight) == kSetting && s.set.language == 1);
+    EXPECT(press(s, kKeyRight) == kSetting && s.set.language == 2);
+    EXPECT(press(s, kKeyAccept) == kSetting && s.set.language == 5);
+    EXPECT(press(s, kKeyRight) == kSetting && s.set.language == 0);
+    EXPECT(press(s, kKeyLeft) == kSetting && s.set.language == 5);
+    s.set.language = 3;  // German from another dump counts as Auto on a USA game
+    EXPECT(press(s, kKeyRight) == kSetting && s.set.language == 1);
+    s.region = 2;  // EUR: all five
+    s.set.language = 0;
+    EXPECT(press(s, kKeyLeft) == kSetting && s.set.language == 5);
+    EXPECT(press(s, kKeyLeft) == kSetting && s.set.language == 4);
+    EXPECT(press(s, kKeyLeft) == kSetting && s.set.language == 3);
+    // The guest's title line names the region; Auto shows what the platform's code gives.
+    EXPECT(region_of_title("US language 1") == 1 && region_of_title("EUR language 3") == 2 &&
+           region_of_title("JPN language 0") == 0 && region_of_title("USA") == -1);
+    EXPECT(language_of(2, "de") == 3 && language_of(1, "de") == 1 && language_of(2, "") == 1 &&
+           language_of(2, nullptr) == 1 && language_of(0, "ja") == 1);
+    EXPECT(strcmp(language_code(3), "de") == 0 && language_code(0)[0] == '\0');
+    // Each region's list is title.cpp's (runtime/guest/title.cpp), value and code alike.
+    for (const char* opt : {"usa", "eur", "jpn"}) {
+      const Title* t = title_by_option(opt);
+      EXPECT(t != nullptr);
+      if (t == nullptr) continue;
+      const int* list;
+      const int n = languages(t->cfg_region, &list);
+      EXPECT(n == int(t->language_count));
+      for (int i = 0; i < n && i < int(t->language_count); ++i)
+        EXPECT(list[i] == int(t->languages[i].value) &&
+               strcmp(language_code(list[i]), t->languages[i].code) == 0);
+      EXPECT(t->language_count == 0 || t->language_default == 1);
+    }
+    // What the entry says.
+    View v;
+    char val[48];
+    s.region = -1;
+    value(s, v, kLanguage, val, sizeof val);
+    EXPECT(strcmp(val, "not known yet") == 0);
+    s.region = 0;
+    value(s, v, kLanguage, val, sizeof val);
+    EXPECT(strcmp(val, "Japanese") == 0 && strstr(hint(s, v), "Japanese") != nullptr);
+    s.region = 2, s.set.language = 0, v.language_auto = 4, v.language_now = 0;
+    value(s, v, kLanguage, val, sizeof val);
+    EXPECT(strcmp(val, "< Auto: Italian >") == 0 && strstr(hint(s, v), "next start") == nullptr);
+    s.set.language = 3;
+    value(s, v, kLanguage, val, sizeof val);
+    EXPECT(strcmp(val, "< German >") == 0 && strstr(hint(s, v), "next start") != nullptr);
   }
   {  // the picture on the RG DS Plus's canvas (half of 1024x768): every line fits its 40 columns
     std::vector<uint32_t> a(512 * 384), b(512 * 384);
@@ -141,13 +201,16 @@ int main(int argc, char** argv) {
     snprintf(v.clock, sizeof v.clock, "12:41");
     v.battery = 100;
     for (int i = 0; i < kSlots; ++i) snprintf(v.slot[i], sizeof v.slot[i], "12-14 12:31");
-    for (int i = 0; i < kItems; ++i) {
-      char val[48];
-      s.sel = i;
-      value(s, v, i, val, sizeof val);
-      EXPECT(int(strlen(label(i)) + strlen(val)) + 1 <= cols);
-      EXPECT(int(strlen(hint(s, v))) <= cols);
-    }
+    for (int region = -1; region <= 2; ++region)
+      for (int lang = 0; lang <= kLanguageMax; ++lang)
+        for (int i = 0; i < kItems; ++i) {
+          char val[48];
+          s.sel = i, s.region = region, s.set.language = lang;
+          value(s, v, i, val, sizeof val);
+          EXPECT(int(strlen(label(i)) + strlen(val)) + 1 <= cols);
+          EXPECT(int(strlen(hint(s, v))) <= cols);
+        }
+    s.region = -1, s.set.language = 0;
     s.set.render = 1;
     s.sel = kRender;
     EXPECT(int(strlen(hint(s, v))) <= cols && strstr(hint(s, v), "next start") != nullptr);

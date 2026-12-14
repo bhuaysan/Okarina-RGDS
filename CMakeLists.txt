@@ -168,9 +168,9 @@ set_target_properties(app_t_chord PROPERTIES OUTPUT_NAME t_chord
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")
 
 # The in-game menu without the run (app/jni/menu.h) and its screenshot's PNG (app/jni/png_store.h),
-# as build/app/t_menu.
-add_executable(app_t_menu tests/app/t_menu.cpp app/linux/text.cpp)
-target_include_directories(app_t_menu PRIVATE app/jni)
+# as build/app/t_menu; with the guest's title table, which the menu's languages are compared to.
+add_executable(app_t_menu tests/app/t_menu.cpp app/linux/text.cpp runtime/guest/title.cpp)
+target_include_directories(app_t_menu PRIVATE app/jni runtime/guest)
 target_compile_options(app_t_menu PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti)
 set_target_properties(app_t_menu PROPERTIES OUTPUT_NAME t_menu
                       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/app")

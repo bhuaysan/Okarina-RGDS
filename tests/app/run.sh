@@ -149,7 +149,7 @@ set +e
 timeout -s KILL 60 "$BUILD/app/t_menu" "$FIX/menu" >"$FIX/t_menu.txt" 2>&1; tmn=$?
 set -e
 if [ "$tmn" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_menu.txt")" = "PASS menu" ]; then
-  echo "ok:   the in-game menu: the list wraps, A on Resume, B and the menu key close it, the slot chosen on either savestate entry, each setting told and kept in its range, Quit game only at the second A, the settings file read back with bad lines left out, every line within the RG DS Plus's 40 columns, the chosen row and the top's bars painted, the screenshot's PNG read back block by block (t_menu)"
+  echo "ok:   the in-game menu: the list wraps, A on Resume, B and the menu key close it, the slot chosen on either savestate entry, each setting told and kept in its range, the game language offered per region as title.cpp has it, Quit game only at the second A, the settings file read back with bad lines left out, every line within the RG DS Plus's 40 columns, the chosen row and the top's bars painted, the screenshot's PNG read back block by block (t_menu)"
 else
   echo "FAIL: t_menu (exit $tmn):"; sed 's/^/      /' "$FIX/t_menu.txt" | tail -n 12; fail=1
 fi

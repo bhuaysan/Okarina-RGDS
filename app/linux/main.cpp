@@ -195,8 +195,9 @@ int main(int argc, char** argv) {
       for (int i = 0; i < 4; ++i) o.render[i] = r.render[i];
     }
     if (chosen.smooth != 0) o.smooth = 1;
-    LOG("okarina-linux: %s: top screen %s, smoothing %d, counter %d, dead zone %d %%", settings,
-        menu::kRenderList[chosen.render].name, chosen.smooth, chosen.counter, chosen.dead_zone);
+    LOG("okarina-linux: %s: top screen %s, smoothing %d, counter %d, dead zone %d %%, language %s",
+        settings, menu::kRenderList[chosen.render].name, chosen.smooth, chosen.counter,
+        chosen.dead_zone, menu::language_name(chosen.language));
   }
   core::Start a = cli::start(o, source, sizeof source);
   if (have_settings && chosen.counter != 0) a.counter_on = 1;
