@@ -221,7 +221,8 @@ menu::State g_menu;
 std::atomic<bool> g_enlarged[2];  // present(): the screen's image is smaller than its place
 int g_menu_render_now = 0;  // the menu::kRenderList entry this run renders at; -1 none of them
 constexpr const char* kMenuQuit = "the player ended the game from the menu";
-// A line shown over the game for kToastNs after a savestate's answer (the render thread's).
+// A line shown over the game for kToastNs after a savestate's answer or a left-out draw (the
+// render thread's).
 constexpr uint64_t kToastNs = 2500000000ull;
 char g_toast[64] = "";
 uint64_t g_toast_until = 0;
@@ -2022,6 +2023,7 @@ __attribute__((format(printf, 1, 2))) void toast(const char* fmt, ...) {
   va_start(ap, fmt);
   vsnprintf(g_toast, sizeof g_toast, fmt, ap);
   va_end(ap);
+  LOG("toast: %s", g_toast);
   g_toast_until = now_ns() + kToastNs;
   ++g_toast_seq;
 }
@@ -2051,8 +2053,10 @@ bool write_log(const Run& r, const char* line, const char* label, char* path, si
 
 // ROADMAP item 158 (D59), the player's mode: each kind of draw the replay left out since the last
 // call (session_left_out_kinds; a kind is its STOP line without the frame) is told once - its
-// STOP line to logcat, a log of it in Okarina-RGDS/logs as item 126's (end_log.h), and a short
-// note for the player (g_note, shown a few seconds by Main.java). The run goes on.
+// STOP line to logcat, a log of it in Okarina-RGDS/logs as item 126's (end_log.h), a short
+// note for the player (g_note, shown a few seconds by Main.java) and a line over the game
+// (toast(); okarina-linux shows no g_note, so on the Plus this line is the player's only sign).
+// The run goes on.
 #ifdef OOT3D_PLAYER_MODE
 void tell_left_out(Run& r) {
   const uint32_t kinds = session_left_out_kinds(r.session);
@@ -2067,6 +2071,7 @@ void tell_left_out(Run& r) {
     snprintf(text, sizeof text, "Part of the picture is missing: the renderer cannot draw it yet; "
              "the game goes on. %s%s", logged ? "The log: " : "", logged && name ? name + 1 : "");
     LOG("note: %s", text);
+    toast("Part of the picture is missing.");  // 31 of the 41 characters the Plus's top shows
     std::lock_guard<std::mutex> l(g_note_mu);
     snprintf(g_note, sizeof g_note, "%s", text);
     ++g_note_seq;
@@ -2900,8 +2905,8 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     return end(r, "start-up: no replay session");
   }
   // ROADMAP item 158 (D59): the mode follows the build, nothing else (owner 2026-12-09). The
-  // release build (app/build.sh --template, every app the builder makes from it) is the
-  // player's: a draw that would stop is left out and the game plays on (tell_left_out). The
+  // release build (app/build.sh --template, every app the builder makes from it, and
+  // okarina-linux, tools/linux/build.sh) is the player's: a draw that would stop is left out and the game plays on (tell_left_out). The
   // developer build keeps the hard STOP, as every host tool does. A guest's STOP stays hard in
   // both (AGENTS.md §1).
 #ifdef OOT3D_PLAYER_MODE

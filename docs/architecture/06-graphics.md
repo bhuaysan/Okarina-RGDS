@@ -547,16 +547,23 @@ The app has two modes, and the build selects the mode:
 | Build | A renderer STOP | A guest STOP |
 | --- | --- | --- |
 | developer build (`app/build.sh <out>`), `pica-replay`, the test tools | ends the run with the STOP line | ends the run |
-| every release build and every game APK that the builder makes | leaves out that one draw; the game plays on | ends the run |
+| every release build, every game APK that the builder makes, and `okarina-linux` (`tools/linux/build.sh`) | leaves out that one draw; the game plays on | ends the run |
 
 In the player's mode, a draw that would stop is left out, and the renderer goes on with the next
-command. The first time a kind of STOP comes, the app does three things:
+command. The first time a kind of STOP comes, the app does four things:
 
 1. It writes the STOP line to logcat, with "(player mode: the draw is left out, the game plays
    on)".
-2. It writes a log file into `OoT3D-Native/logs/`.
+2. It writes a log file into `Okarina-RGDS/logs/` on Android, into the game folder's `logs/` on
+   the Plus.
 3. It shows a short note on the screen for a few seconds: "Part of the picture is missing: the
-   renderer cannot draw it yet; the game goes on."
+   renderer cannot draw it yet; the game goes on." (Android only.)
+4. It draws a line over the top screen for 2.5 seconds, as after a save: "Part of the picture is
+   missing." On the Plus this line is the only sign. A longer line was cut off at the top
+   panel's right edge (replay on the Plus, 2026-12-14).
+
+`okarina-linux --pica-stop-frame N` (and the app's `--ei pica_stop_frame N`) makes the first draw
+at or after frame N stop, to see the mode on the device with a replay.
 
 A kind is the STOP line without its frame number, so each kind is told once. Only draws are left
 out. Every other renderer STOP, and every GL failure, still ends the run.

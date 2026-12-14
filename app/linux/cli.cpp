@@ -44,6 +44,8 @@ const char* usage() {
          "                   shot-top.ppm and shot-bottom.ppm (default: 0, none)\n"
          "                   and the in-game menu's pictures, each time it is drawn, as\n"
          "                   shot-menu-top.ppm and shot-menu-bottom.ppm\n"
+         "  --pica-stop-frame N  the first draw at or after guest frame N stops as one the\n"
+         "                   renderer cannot draw: a test of the player's mode (default: 0, none)\n"
          "  --place N        the threads' placement bits (default: 3)\n"
          "  --flip N         2: held page flips submitted by a thread of their own, 1: both panels'\n"
          "                   together in the bottom's present, 0: each in its own (default: 2)\n"
@@ -115,6 +117,7 @@ int parse(int argc, char** argv, Options* o, char* err, size_t err_size) {
                        : strcmp(a, "--native") == 0  ? &o->native
                        : strcmp(a, "--smooth") == 0  ? &o->smooth
                        : strcmp(a, "--shot") == 0  ? &o->shot
+                       : strcmp(a, "--pica-stop-frame") == 0 ? &o->pica_stop_frame
                        : strcmp(a, "--place") == 0   ? &o->place
                        : strcmp(a, "--flip") == 0    ? &o->flip
                        : strcmp(a, "--profile") == 0 ? &o->profile
@@ -201,7 +204,7 @@ core::Start start(const Options& o, char* source, size_t source_size) {
   a.state = "";
   a.gyro = 0, a.gyro_sens = 100, a.gyro_invert = 0;
   a.shared_save = "", a.game_romfs = "", a.language = o.language;
-  a.stop_frame = 0, a.pica_stop_frame = 0;
+  a.stop_frame = 0, a.pica_stop_frame = o.pica_stop_frame;
   source[0] = '\0';
   a.romfs = o.romfs, a.apk_romfs = "", a.source_dir = source;
   if (o.romfs[0] == '/') {

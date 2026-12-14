@@ -463,7 +463,7 @@ for c in left-out pica-stop-frame; do
   [ "$rtp" -eq 0 ] && [ "$(tail -n 1 "$TP/$c.txt")" = "PASS $c" ] || btp="$btp $c"
 done
 if [ -z "$btp" ]; then
-  echo "ok:   the player's build (t_app_player): a renderer's draw STOP and the pica_stop_frame hook are left out, each kind told once (its STOP line in logcat, a log in <files>/logs, a note), the run ends ok; the developer build ends FAIL on the same stops (left-out, pica-stop-frame)"
+  echo "ok:   the player's build (t_app_player): a renderer's draw STOP and the pica_stop_frame hook are left out, each kind told once (its STOP line in logcat, a log in <files>/logs, a note, a line over the game), the run ends ok; the developer build ends FAIL on the same stops (left-out, pica-stop-frame)"
 else
   echo "FAIL: t_app_player:$btp"; for c in $btp; do sed 's/^/      /' "$TP/$c.txt" | tail -n 8; done; fail=1
 fi

@@ -222,6 +222,13 @@ int main() {
   check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1"}, &o, err, sizeof err) == 0 &&
             cli::start(o, source, sizeof source).shot == 0,
         "no shot by default");
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--pica-stop-frame", "900"}, &o,
+              err, sizeof err) == 0 &&
+            cli::start(o, source, sizeof source).pica_stop_frame == 900,
+        "--pica-stop-frame is the core's pica_stop_frame");
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1"}, &o, err, sizeof err) == 0 &&
+            cli::start(o, source, sizeof source).pica_stop_frame == 0,
+        "no forced draw stop by default");
   check(strstr(cli::usage(), "--measure S") != nullptr && strstr(cli::usage(), "--input NAME") != nullptr,
         "the usage names the measurement options");
   check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--fullscreen", "1"}, &o, err,

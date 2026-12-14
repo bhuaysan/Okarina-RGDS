@@ -2746,6 +2746,8 @@ int main(int argc, char** argv) {
     check(hook || fake::log_lines("pica: STOP fake draw kind 2 frame 6 (player mode") == 1,
           "the second kind's STOP line is not in logcat once");
     check(fake::log_lines("note: Part of the picture is missing") == kinds, "not one note per kind");
+    check(fake::log_lines("toast: Part of the picture is missing.") == kinds,
+          "not one line over the game per kind (the Plus's only sign)");
     char named[1400];
     snprintf(named, sizeof named, "end log: %s/logs/", g_files);
     check(fake::log_lines(named) == kinds && logs == kinds, "not one log per kind");

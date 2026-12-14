@@ -8,7 +8,13 @@ here.
 2. A first start with empty shader caches waits about 50 seconds behind the progress text
    (26.8 s of links, 23.0 s for the two vertex programs), then plays without a freeze. That is
    a replay's result; the maintainer has not played a first start on the device yet.
-3. The Linux build is a developer build: a renderer STOP ends the game.
+3. The Linux build is the player's mode since 2026-12-14: a draw the renderer cannot make is
+   left out, told once per kind (log line, a log in the game folder's `logs/`, a line over the
+   top screen), and the game plays on; a guest STOP still ends it. Checked with two kokiri
+   replays on the Plus (`--pica-stop-frame 1500` and `6000`): both ran to `END ok` at 100 % of
+   real time, and the panel picture 40 frames after the stop shows the game with the line.
+   Open: no real renderer STOP has been seen in play yet, and the mode is still not checked on
+   the RG DS's device.
 4. The Plus's panels are filled from 800x480 and 640x480, scaled by 1.28 x 1.6 and by 1.6 with
    nearest sampling. Rendering larger (`--native 1`, `--render`) costs pictures in the boss
    replay at every size tried (2026-12-14, `docs/architecture/09-performance.md`), so the

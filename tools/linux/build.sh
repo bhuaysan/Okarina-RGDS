@@ -31,6 +31,10 @@ mkdir -p "$here/$out"
 # audio.cpp (audio_alsa.cpp in its place), input.cpp (evdev.cpp in its place, the portable
 # input_core.cpp kept), motion.cpp, import.cpp and shaders.cpp (its JNI; the links themselves,
 # shader_link.cpp, are built, with prelink.cpp and prelink_run.cpp in place of the JNI).
+# OOT3D_PLAYER_MODE: okarina-linux is the Plus's release build, so it is the player's mode as
+# app/build.sh --template is (ROADMAP item 158, D59): a renderer's draw STOP leaves that draw out,
+# tells it once per kind (log line, a log in <files>/logs, a line over the game) and the game
+# plays on. A guest STOP still ends the run. The host tools keep the hard STOP.
 # shellcheck disable=SC2016
 podman run --rm --arch arm64 --security-opt label=disable -v "$here:/src:ro" -v "$here/$out:/out" \
   -w /src "$IMAGE" sh -c '
@@ -45,7 +49,7 @@ for f in app/jni/app.cpp app/jni/motion_core.cpp app/jni/input_core.cpp app/linu
   o=/tmp/o/$(echo "$f" | tr / _).o
   g++ -std=c++20 -O2 -Wall -Wextra -Werror -Wno-format-truncation -fno-exceptions -fno-rtti \
     -I app/jni -I app/linux -I runtime/pica -I runtime/pica/replay -I /usr/include/libdrm \
-    -c "$f" -o "$o" &
+    -DOOT3D_PLAYER_MODE=1 -c "$f" -o "$o" &
   pids="$pids $!"
 done
 st=0
@@ -53,6 +57,9 @@ for p in $pids; do wait "$p" || st=1; done
 [ "$st" -eq 0 ]
 g++ -o /out/okarina-linux /tmp/o/*.o -static-libstdc++ -static-libgcc -Wl,--no-undefined \
   -lEGL -lGLESv2 -lgbm -ldrm -lasound -lpthread -lm
+# The program'"'"'s mode, by the line only that mode'"'"'s code logs at a run'"'"'s start (app.cpp).
+grep -q "player mode: a draw the renderer cannot make is left out" /out/okarina-linux ||
+  { echo "build-linux: okarina-linux is not the player'"'"'s mode" >&2; exit 1; }
 # okarina-import, the helper of the BananaOS launcher (app/linux/import_cache.h): romcore without
 # the main of romtool, as the APK has it.
 mkdir -p /tmp/i

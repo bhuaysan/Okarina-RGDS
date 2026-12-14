@@ -73,8 +73,8 @@ uint32_t session_screen_changes_of(const Session* session, int screen);
 void session_close(Session* session);
 
 // ROADMAP item 158 (D59), the player's mode, which only the app's release build turns on (the
-// compile-time flag OOT3D_PLAYER_MODE, app/build.sh --template); every host tool keeps the hard
-// STOP. From this call on, a draw of `session` that would stop - a GPUREG_DRAWELEMENTS write of
+// compile-time flag OOT3D_PLAYER_MODE: app/build.sh --template and tools/linux/build.sh); every
+// host tool keeps the hard STOP. From this call on, a draw of `session` that would stop - a GPUREG_DRAWELEMENTS write of
 // the game's form whose register, vertex shader or renderer case has no implementation (rc 3,
 // the line the replay would end with) - is left out and the frame goes on: the draw changes no
 // pixel, the register file keeps what was written. Every other STOP (a register write that is

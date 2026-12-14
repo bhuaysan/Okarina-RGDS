@@ -55,6 +55,9 @@ struct Options {
   int render[4] = {0, 0, 0, 0};
   int smooth = 0;                // --smooth: core::Start::smooth
   int shot = 0;                  // --shot: core::Start::shot
+  // --pica-stop-frame: core::Start::pica_stop_frame, the replay's test hook (a draw that stops),
+  // to see the player's mode on the device; 0 or less: none
+  int pica_stop_frame = 0;
   int place = 3;                 // the threads' placement (Main.java's PLACE)
   // How a held page flip waits (kms::Screens::open): 2 submitted by a thread of their own
   // (kms::Screens::kFlipThread, the default since 2026-12-13), 1 both panels' together in the
