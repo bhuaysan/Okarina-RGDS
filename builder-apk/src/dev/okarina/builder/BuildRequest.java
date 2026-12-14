@@ -85,8 +85,8 @@ public final class BuildRequest {
     // settings.properties as the PC builder writes it (builder/oot3d_builder/settings.py): the same
     // keys in the same order, its defaults (D46/D47: 2x, 4:3 with the 1:1 HUD, aim by motion on,
     // counter hidden, sound always on) and its ranges; the app (Settings.java) refuses any other.
-    static final String[] KEYS = {"native", "lever", "audio", "gyro", "gyrosens", "gyroinvert", "counter"};
-    static final long[] DEFAULTS = {2, 24, 1, 1, 100, 0, 0};
+    static final String[] KEYS = {"native", "lever", "audio", "gyro", "gyrosens", "gyroinvert", "counter", "lang"};
+    static final long[] DEFAULTS = {2, 24, 1, 1, 100, 0, 0, 0};
 
     static boolean allowed(String key, long v) {
         switch (key) {
@@ -96,6 +96,7 @@ public final class BuildRequest {
             case "gyro": case "counter": return v == 0 || v == 1;
             case "gyrosens": return v >= 1 && v <= 1000;
             case "gyroinvert": return v >= 0 && v <= 3;    // none, yaw, pitch, both
+            case "lang": return v >= 0 && v <= 5;          // 0 the device's, 1-5 EN FR DE IT ES
             default: return false;
         }
     }

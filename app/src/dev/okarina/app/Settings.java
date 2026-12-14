@@ -30,11 +30,23 @@ final class Settings {
 
     // name, default (today's constant; -1: the native side decides, resolve_lever/resolve_native),
     // the file's smallest and largest value.
+    // lang (not "language", which is the start's string extra for the guest's --language, Main.java):
+    // 0 the device's (Locale.getLanguage()), 1-5 cfg:u's byte (runtime/guest/title.cpp:
+    // 1 English, 2 French, 3 German, 4 Italian, 5 Spanish; languageCode()); the in-game menu's
+    // choice (app/jni/menu.h, files/settings.txt) wins over it.
     private static final String[] KEYS = {"native", "lever", "audio", "gyro", "gyrosens",
-                                          "gyroinvert", "counter"};
-    private static final int[] DEFAULT = {-1, -1, 1, 1, 100, 0, 0};
-    private static final int[] MIN = {0, 0, 0, 0, 1, 0, 0};
-    private static final int[] MAX = {2, 255, 1, 1, 1000, 3, 1};
+                                          "gyroinvert", "counter", "lang"};
+    private static final int[] DEFAULT = {-1, -1, 1, 1, 100, 0, 0, 0};
+    private static final int[] MIN = {0, 0, 0, 0, 1, 0, 0, 0};
+    private static final int[] MAX = {2, 255, 1, 1, 1000, 3, 1, 5};
+    // The language setting's values (0 the device's, then 1-5).
+    static final int LANGUAGES = 6;
+
+    // The guest's --language for a language setting of 1-5; for 0 (or anything else) `device`.
+    static String languageCode(int language, String device) {
+        final String[] codes = {"en", "fr", "de", "it", "es"};
+        return language >= 1 && language <= 5 ? codes[language - 1] : device;
+    }
 
     static final String EXTRA = "extra", FILE = "file", FALLBACK = "default", OVERRIDE = "override";
     // The override file in the game's files/ and the suffix of a key's recorded default.
@@ -208,8 +220,9 @@ final class Settings {
     // --- The settings screen (ROADMAP item 144 slice 4, SettingsScreen.java) -------------------
     // The screen offers the builder window's settings (docs/builder.md, "Settings"): resolution,
     // 4:3, aim by motion with its sensitivity (10-300 % in steps of 5, the window's slider) and
-    // inversion, the frame counter; sound is always on (audio 1). What it writes is a whole file:
-    // all seven keys, so no key falls back to a constant behind the player's back.
+    // inversion, the frame counter, the game's language; sound is always on (audio 1). What it
+    // writes is a whole file: all eight keys, so no key falls back to a constant behind the
+    // player's back.
     static final int SENS_MIN = 10, SENS_MAX = 300, SENS_STEP = 5;
     // The lever with 4:3 on (D47: the top on the whole panel, its 2D draws at 1:1) and off.
     static final int LEVER_ASPECT = 24, LEVER_LETTERBOX = 0;
@@ -258,8 +271,9 @@ final class Settings {
 
     // files/settings.properties as the screen writes it; resolve() reads it back to these values.
     static String fileText(int resolution, boolean aspect, boolean gyro, int sensitivity,
-                           int invert, boolean counter) {
+                           int invert, boolean counter, int language) {
         if (resolution < 0 || resolution > 2 || invert < 0 || invert > 3
+                || language < 0 || language >= LANGUAGES
                 || sensitivity < SENS_MIN || sensitivity > SENS_MAX) {
             throw new IllegalArgumentException("a setting out of the screen's range");
         }
@@ -270,7 +284,8 @@ final class Settings {
                + "gyro=" + (gyro ? 1 : 0) + "\n"
                + "gyrosens=" + sensitivity + "\n"
                + "gyroinvert=" + invert + "\n"
-               + "counter=" + (counter ? 1 : 0) + "\n";
+               + "counter=" + (counter ? 1 : 0) + "\n"
+               + "lang=" + language + "\n";
     }
 
     // files/settings-override.properties as the screen writes it in a built APK: only the keys
@@ -280,9 +295,9 @@ final class Settings {
     // default changed) is not carried on, since the screen then shows the builder's value. Sound
     // is not on the screen and never overridden.
     static String overrideText(Settings defaults, int resolution, boolean aspect, boolean gyro,
-                               int sensitivity, int invert, boolean counter) {
+                               int sensitivity, int invert, boolean counter, int language) {
         // Checks the ranges as fileText does.
-        fileText(resolution, aspect, gyro, sensitivity, invert, counter);
+        fileText(resolution, aspect, gyro, sensitivity, invert, counter, language);
         final StringBuilder b = new StringBuilder(
                 "# Okarina RGDS's settings changed in the game; key" + BASE + " is the builder's value it overrode\n");
         line(b, defaults, "native", resolution != defaults.resolution(), resolution);
@@ -291,6 +306,7 @@ final class Settings {
         line(b, defaults, "gyrosens", sensitivity != defaults.sensitivity(), sensitivity);
         line(b, defaults, "gyroinvert", invert != (defaults.get("gyroinvert") & 3), invert);
         line(b, defaults, "counter", counter != (defaults.get("counter") != 0), counter ? 1 : 0);
+        line(b, defaults, "lang", language != defaults.get("lang"), language);
         return b.toString();
     }
 

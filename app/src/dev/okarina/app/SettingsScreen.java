@@ -52,7 +52,7 @@ public final class SettingsScreen extends Activity {
     private final boolean de = GameImport.german(Locale.getDefault());
     private boolean built;  // the APK carries the builder's assets/settings.properties
     private Settings defaults;  // built: the builder's values (Settings.overrideText)
-    private int resolution, sensitivity, invert;
+    private int resolution, sensitivity, invert, language;
     private boolean aspect, gyro, counter;
     private TextView status;
     private final List<Row> rows = new ArrayList<>();
@@ -152,6 +152,62 @@ public final class SettingsScreen extends Activity {
         }
     }
 
+    // A setting of `count` values shown as < value >: left/right move it one place and stop at
+    // its ends, A moves it one place right and wraps.
+    private final class ChoiceRow extends Row {
+        private final TextView value = Ui.text(SettingsScreen.this, "", 14, Look.ACCENT_DARK, Ui.MONO);
+        private final TextView left = Ui.text(SettingsScreen.this, "‹", 22, Look.ACCENT_DARK, Ui.SANS);
+        private final TextView right = Ui.text(SettingsScreen.this, "›", 22, Look.ACCENT_DARK, Ui.SANS);
+        private final int count;
+        private final java.util.function.IntSupplier get;
+        private final java.util.function.IntConsumer set;
+        private final java.util.function.IntFunction<String> label;
+
+        ChoiceRow(LinearLayout to, String key, String help, boolean sub, int count,
+                  java.util.function.IntSupplier get, java.util.function.IntConsumer set,
+                  java.util.function.IntFunction<String> label) {
+            super(to, SettingsText.get(key, de), help, sub);
+            this.count = count;
+            this.get = get;
+            this.set = set;
+            this.label = label;
+            final LinearLayout box = new LinearLayout(SettingsScreen.this);
+            box.setOrientation(LinearLayout.HORIZONTAL);
+            box.setGravity(Gravity.CENTER_VERTICAL);
+            for (TextView arrow : new TextView[] {left, right}) {
+                arrow.setGravity(Gravity.CENTER);
+                arrow.setPadding(Ui.dp(SettingsScreen.this, 6), 0, Ui.dp(SettingsScreen.this, 6), 0);
+            }
+            left.setOnClickListener(x -> {
+                step(-1);
+                changed();
+            });
+            right.setOnClickListener(x -> {
+                step(1);
+                changed();
+            });
+            left.setFocusable(false);  // touch only; the d-pad's unit is the row
+            right.setFocusable(false);
+            value.setGravity(Gravity.CENTER);
+            box.addView(left);
+            box.addView(value, new LinearLayout.LayoutParams(Ui.dp(SettingsScreen.this, 128), Ui.WRAP));
+            box.addView(right);
+            control(box);
+        }
+
+        @Override void step(int dir) {
+            set.accept(Settings.step(get.getAsInt(), count, dir, false));
+        }
+
+        @Override void press() {
+            set.accept(Settings.step(get.getAsInt(), count, 1, true));
+        }
+
+        @Override void update() {
+            value.setText(label.apply(get.getAsInt()));
+        }
+    }
+
     private boolean builderFile() throws IOException {
         for (String f : getAssets().list("")) if (f.equals(FILE)) return true;
         return false;
@@ -221,6 +277,7 @@ public final class SettingsScreen extends Activity {
         sensitivity = s.sensitivity();
         invert = s.get("gyroinvert") & 3;
         counter = s.get("counter") != 0;
+        language = s.get("lang");
         written = null;
         Log.i(TAG, "settings screen: " + (built ? "the builder's file with the player's overrides" : "the shell's file")
                    + "; " + s.describe());
@@ -235,8 +292,8 @@ public final class SettingsScreen extends Activity {
 
     private void save() {
         final String text = built
-                ? Settings.overrideText(defaults, resolution, aspect, gyro, sensitivity, invert, counter)
-                : Settings.fileText(resolution, aspect, gyro, sensitivity, invert, counter);
+                ? Settings.overrideText(defaults, resolution, aspect, gyro, sensitivity, invert, counter, language)
+                : Settings.fileText(resolution, aspect, gyro, sensitivity, invert, counter, language);
         if (text.equals(written)) return;
         final String name = built ? Settings.OVERRIDE_FILE : FILE;
         final File tmp = new File(getFilesDir(), name + ".tmp");
@@ -391,49 +448,13 @@ public final class SettingsScreen extends Activity {
         };
 
         // Invert: < value >, four values (four segments do not fit beside the name).
-        invertRow = new Row(list, SettingsText.get("invert", de), null, true) {
-            private final TextView value = Ui.text(SettingsScreen.this, "", 14, Look.ACCENT_DARK, Ui.MONO);
-            private final TextView left = Ui.text(SettingsScreen.this, "‹", 22, Look.ACCENT_DARK, Ui.SANS);
-            private final TextView right = Ui.text(SettingsScreen.this, "›", 22, Look.ACCENT_DARK, Ui.SANS);
-
-            {
-                final LinearLayout box = new LinearLayout(SettingsScreen.this);
-                box.setOrientation(LinearLayout.HORIZONTAL);
-                box.setGravity(Gravity.CENTER_VERTICAL);
-                for (TextView arrow : new TextView[] {left, right}) {
-                    arrow.setGravity(Gravity.CENTER);
-                    arrow.setPadding(Ui.dp(SettingsScreen.this, 6), 0, Ui.dp(SettingsScreen.this, 6), 0);
-                }
-                left.setOnClickListener(x -> {
-                    step(-1);
-                    changed();
-                });
-                right.setOnClickListener(x -> {
-                    step(1);
-                    changed();
-                });
-                left.setFocusable(false);  // touch only; the d-pad's unit is the row
-                right.setFocusable(false);
-                value.setGravity(Gravity.CENTER);
-                box.addView(left);
-                box.addView(value, new LinearLayout.LayoutParams(Ui.dp(SettingsScreen.this, 128), Ui.WRAP));
-                box.addView(right);
-                control(box);
-            }
-
-            @Override void step(int dir) {
-                invert = Settings.step(invert, 4, dir, false);
-            }
-
-            @Override void press() {
-                invert = Settings.step(invert, 4, 1, true);
-            }
-
-            @Override void update() {
-                value.setText(SettingsText.invertLabel(invert, de));
-            }
-        };
+        invertRow = new ChoiceRow(list, "invert", null, true, 4, () -> invert, v -> invert = v,
+                                  v -> SettingsText.invertLabel(v, de));
         new SwitchRow(list, "counter", () -> counter, v -> counter = v);
+        // The game's language: the device's, or one of the five (Settings.LANGUAGES).
+        new ChoiceRow(list, "language", SettingsText.get("language_help", de), false,
+                      Settings.LANGUAGES,
+                      () -> language, v -> language = v, v -> SettingsText.languageLabel(v, de));
 
         // The footer: the status and Done.
         root.addView(Ui.line(this, Look.HEADER_LINE), new LinearLayout.LayoutParams(Ui.MATCH, Ui.dp(this, 1)));

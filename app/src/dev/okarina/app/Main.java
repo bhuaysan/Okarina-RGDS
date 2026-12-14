@@ -5,8 +5,8 @@
 // both surfaces exist the native library (app/jni/app.cpp) takes them, starts the guest and
 // renders its frames.
 // Defaults from the APK (ROADMAP item 138, docs/builder.md): assets/settings.properties, when
-// present, gives the defaults of the extras native, lever, audio, gyro, gyrosens, gyroinvert and
-// counter below (Settings.java: extra > file > the constant named here; a bad value is refused by
+// present, gives the defaults of the extras native, lever, audio, gyro, gyrosens, gyroinvert,
+// counter and lang below (Settings.java: extra > file > the constant named here; a bad value is refused by
 // name, the run does not start). With assets/game/code.elf and assets/game/romfs.bin, and no
 // `image` extra, the game is the one the APK carries: code.elf is unpacked once into files/
 // (game-code.elf) and the guest reads the RomFS in place from the installed APK, which must hold
@@ -90,8 +90,9 @@
 //   fault    a start-up failure to force on the device (round 105): session (no replay
 //            session) or spawn (posix_spawn fails); the run ends by name (default: none)
 //   language ROADMAP item 145: the guest's --language, the language the game is asked for when
-//            it has it (runtime/guest/title.h), e.g. de (default: the system's,
-//            Locale.getDefault().getLanguage())
+//            it has it (runtime/guest/title.h), e.g. de (default: settings' lang, 1-5 one
+//            the builder chose, 0 the system's, Locale.getDefault().getLanguage()). The in-game
+//            menu's choice (app/jni/menu.h, files/settings.txt) wins over both (app.cpp)
 //   state    ROADMAP item 131 (D43): the run starts from the savestate states/<state> (L3+R3
 //            saves into states/quick; docs/savestate.md, "In the app"), with the save as it is
 //            in `save` (default: none, the run starts from the beginning). A packaged game with
@@ -1199,7 +1200,8 @@ public final class Main extends Activity {
               cfg.get("lever"), cfg.get("native"), text(i, "state", ""),
               cfg.get("gyro"), cfg.get("gyrosens"), cfg.get("gyroinvert"), apkRomfs,
               getApplicationInfo().sourceDir, sharedSave, gameRomfs,
-              text(i, "language", Locale.getDefault().getLanguage()),
+              text(i, "language", Settings.languageCode(cfg.get("lang"),
+                                                        Locale.getDefault().getLanguage())),
               i.getIntExtra("stop_frame", 0), i.getIntExtra("pica_stop_frame", 0));
         poll.postDelayed(check, 1000);
     }

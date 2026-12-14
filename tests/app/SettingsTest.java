@@ -115,29 +115,42 @@ public final class SettingsTest {
                   && Settings.resolve(null, props("gyrosens", "1000")).sensitivity() == 300
                   && Settings.resolve(null, props("gyrosens", "103")).sensitivity() == 105,
               "the CLI's 1-1000 is clamped to 10-300 and snapped to steps of 5");
-        // ... and what it writes: all seven keys, read back to the same values, sound on.
+        // ... and what it writes: all eight keys, read back to the same values, sound on.
         for (int res = 0; res <= 2; ++res)
             for (int inv = 0; inv <= 3; ++inv)
                 for (boolean flag : new boolean[] {false, true}) {
                     final Properties w = new Properties();
                     w.load(new java.io.StringReader(
-                            Settings.fileText(res, flag, !flag, 10 + 5 * inv, inv, flag)));
-                    check(w.stringPropertyNames().size() == 7, "the screen writes all seven keys");
+                            Settings.fileText(res, flag, !flag, 10 + 5 * inv, inv, flag, res + inv)));
+                    check(w.stringPropertyNames().size() == 8, "the screen writes all eight keys");
                     final Settings back = Settings.resolve(null, w);
                     check(back.resolution() == res && back.aspect() == flag
                               && (back.get("gyro") != 0) == !flag
                               && back.sensitivity() == 10 + 5 * inv && back.get("gyroinvert") == inv
                               && (back.get("counter") != 0) == flag && back.get("audio") == 1
-                              && back.from("native").equals("file"),
+                              && back.get("lang") == res + inv && back.from("native").equals("file"),
                           "the screen's file reads back to its values (" + res + ", " + inv + ")");
                 }
         boolean refused = false;
         try {
-            Settings.fileText(0, true, true, 301, 0, false);
+            Settings.fileText(0, true, true, 301, 0, false, 0);
         } catch (IllegalArgumentException x) {
             refused = true;
         }
         check(refused, "a sensitivity out of the screen's range is not written");
+        refused = false;
+        try {
+            Settings.fileText(0, true, true, 100, 0, false, Settings.LANGUAGES);
+        } catch (IllegalArgumentException x) {
+            refused = true;
+        }
+        check(refused, "a language out of the screen's range is not written");
+        // The language: the builder's 1-5 is the guest's code, 0 (or anything else) the device's.
+        check(Settings.languageCode(0, "de").equals("de") && Settings.languageCode(1, "de").equals("en")
+                  && Settings.languageCode(3, "fr").equals("de") && Settings.languageCode(5, "").equals("es")
+                  && Settings.languageCode(6, "it").equals("it"),
+              "the language setting is not the guest's code");
+        check(Settings.resolve(null, null).get("lang") == 0, "the language's default is not the device's");
 
         // The gamepad on the screen's rows: left/right stop at the ends, A wraps.
         check(Settings.step(0, 3, -1, false) == 0 && Settings.step(2, 3, 1, false) == 2
@@ -183,13 +196,15 @@ public final class SettingsTest {
         final Settings now = start(null, asset, override, new StringBuilder());
         int res = now.resolution(), sens = now.sensitivity(), inv = now.get("gyroinvert") & 3;
         boolean aspect = now.aspect(), gyro = now.get("gyro") != 0, counter = now.get("counter") != 0;
+        int lang = now.get("lang");
+        if (change.equals("lang")) lang = 3;
         if (change.equals("counter")) counter = !counter;
         if (change.equals("native1")) res = 1;
         if (change.equals("native2")) res = 2;
         if (change.equals("aspect")) aspect = !aspect;
         if (change.equals("sens+")) sens = Settings.sensStep(sens, 1);
         if (change.equals("sens-")) sens = Settings.sensStep(sens, -1);
-        return Settings.overrideText(defaults, res, aspect, gyro, sens, inv, counter);
+        return Settings.overrideText(defaults, res, aspect, gyro, sens, inv, counter, lang);
     }
 
     private static Properties keys(String text) throws Exception {
@@ -253,6 +268,9 @@ public final class SettingsTest {
         s = start(null, asset, one, refused);
         check(s.get("counter") == 1 && s.from("counter").equals("override") && s.from("native").equals("file"),
               "the screen's override reads back");
+        final String lang = screenWrite(asset, null, "lang");
+        check(keys(lang).size() == 2 && "3".equals(keys(lang).getProperty("lang"))
+                  && "0".equals(keys(lang).getProperty("lang.builder")), "the language's override: " + lang);
         // Reset: back to the builder's value removes the key.
         check(keys(screenWrite(asset, one, "counter")).isEmpty(), "a reset to the builder's value stays written");
         check(keys(screenWrite(asset, "native=1\nnative.builder=2\n", "native2")).isEmpty(),
@@ -263,12 +281,13 @@ public final class SettingsTest {
         check("15".equals(keys(up).getProperty("gyrosens")) && "7".equals(keys(up).getProperty("gyrosens.builder")),
               "the sensitivity's override records the builder's 7: " + up);
         check(keys(screenWrite(odd, up, "sens-")).isEmpty(), "the sensitivity back to 10 % stays written");
-        // Every row changed from the constants: six keys, each reads back to the screen's value.
-        final String all = Settings.overrideText(Settings.resolve(null, null), 0, false, false, 300, 3, true);
-        check(keys(all).size() == 12, "every changed row is not written: " + all);
+        // Every row changed from the constants: seven keys, each reads back to the screen's value.
+        final String all = Settings.overrideText(Settings.resolve(null, null), 0, false, false, 300, 3, true, 4);
+        check(keys(all).size() == 14, "every changed row is not written: " + all);
         s = Settings.forStart(null, true, null, text(all), refused);
         check(s.resolution() == 0 && !s.aspect() && s.get("gyro") == 0 && s.sensitivity() == 300
                   && s.get("gyroinvert") == 3 && s.get("counter") == 1 && s.get("audio") == 1
+                  && s.get("lang") == 4
                   && s.from("audio").equals("default") && s.from("gyroinvert").equals("override"),
               "the screen's full override does not read back: " + s.describe());
 

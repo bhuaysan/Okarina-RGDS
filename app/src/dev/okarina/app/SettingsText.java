@@ -13,7 +13,8 @@ final class SettingsText {
     // compares them.
     static final String[] FROM_GUI = {"resolution", "resolution_help", "aspect", "aspect_help",
             "gyro", "gyro_help", "sens", "invert", "inv_none", "inv_yaw", "inv_pitch", "inv_both",
-            "counter", "counter_help"};
+            "counter", "counter_help", "language", "language_help", "lang_device", "lang_en", "lang_fr",
+            "lang_de", "lang_it", "lang_es"};
 
     static String get(String key, boolean de) {
         switch (key) {
@@ -37,6 +38,16 @@ final class SettingsText {
             case "counter_help":
                 return de ? "Den Bildzähler von Anfang an zeigen. R3 schaltet ihn um."
                           : "Show the frame counter from the start. R3 toggles it.";
+            case "language": return de ? "Sprache des Spiels" : "Game language";
+            case "language_help":
+                return de ? "Wenn deine Version sie hat, sonst Englisch. Das Menü im Spiel kann sie ändern."
+                          : "If your version has it, else English. The in-game menu can change it.";
+            case "lang_device": return de ? "Gerät" : "Device";
+            case "lang_en": return de ? "Englisch" : "English";
+            case "lang_fr": return de ? "Französisch" : "French";
+            case "lang_de": return de ? "Deutsch" : "German";
+            case "lang_it": return de ? "Italienisch" : "Italian";
+            case "lang_es": return de ? "Spanisch" : "Spanish";
             // The screen's own words.
             case "title": return de ? "Einstellungen" : "Settings";
             case "on": return de ? "An" : "On";
@@ -68,6 +79,12 @@ final class SettingsText {
     }
 
     // gyroinvert 0-3: none, left/right (bit 0, yaw), up/down (bit 1, pitch), both.
+    // language 0-5 (Settings.LANGUAGES): the device's, English, French, German, Italian, Spanish.
+    static String languageLabel(int language, boolean de) {
+        final String[] k = {"lang_device", "lang_en", "lang_fr", "lang_de", "lang_it", "lang_es"};
+        return get(k[language >= 0 && language < k.length ? language : 0], de);
+    }
+
     static String invertLabel(int invert, boolean de) {
         final String[] k = {"inv_none", "inv_yaw", "inv_pitch", "inv_both"};
         return get(k[invert & 3], de);

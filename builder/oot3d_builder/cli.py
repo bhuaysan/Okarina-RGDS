@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 from . import apk, build, keys, rom, sign
-from .settings import GYRO_INVERT, RESOLUTIONS, Settings, SettingsError
+from .settings import GYRO_INVERT, LANGUAGES, RESOLUTIONS, Settings, SettingsError
 
 # In a checkout the template and romtool are where app/build.sh --template and the CMake build
 # put them; elsewhere they are given or found on PATH.
@@ -50,6 +50,9 @@ def _parser() -> argparse.ArgumentParser:
                    help="turn yaw, pitch or both the other way (default none)")
     b.add_argument("--counter", action=argparse.BooleanOptionalAction, default=d.counter,
                    help="show the frame counter from the start (R3 toggles it; default off)")
+    b.add_argument("--language", choices=list(LANGUAGES), default=d.language,
+                   help="the game's language if the version has it, else English (default: the "
+                        "device's; the in-game menu can change it)")
     sh = sub.add_parser("shell", help="sign the template as the release shell, which imports "
                                       "the ROM on the device (no game data)")
     sh.add_argument("--out", required=True, type=Path, help="the shell APK to write")
@@ -97,7 +100,8 @@ def main(argv: list[str] | None = None) -> int:
         return _shell(a)
     try:
         s = Settings(resolution=a.resolution, aspect_4_3=a.aspect_4_3, gyro=a.gyro,
-                     gyro_sens=a.gyro_sens, gyro_invert=a.gyro_invert, counter=a.counter)
+                     gyro_sens=a.gyro_sens, gyro_invert=a.gyro_invert, counter=a.counter,
+                     language=a.language)
         s.validate()
         template = a.template or DEFAULT_TEMPLATE
         if not template.is_file():

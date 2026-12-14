@@ -34,7 +34,7 @@ bld() { # bld <out.apk> <rom> [settings...]: the CLI with the fixture template, 
   python3 "$BUILDER/oot3d-builder" build --rom "$r" --out "$o" --template "$B/template.apk" \
     --romtool "$ROMTOOL" --key-dir "$KEYS" "$@"
 }
-DEFAULTS="native=2,lever=24,audio=1,gyro=1,gyrosens=100,gyroinvert=0,counter=0"
+DEFAULTS="native=2,lever=24,audio=1,gyro=1,gyrosens=100,gyroinvert=0,counter=0,lang=0"
 check() { # check <label> <apk> <expected settings> [--cert-out f]
   label=$1; a=$2; w=$3; shift 3
   if python3 tests/builder/check_apk.py "$a" "$B/template.apk" "$B/aqee.cci" "$OFF" "$SIZE" \
@@ -77,9 +77,9 @@ key_sum=$(sha256sum "$KEYS/signing-key.pem" | cut -d' ' -f1)
 # (2) A second build with other settings: the same key and certificate (an update keeps the
 # saves), the settings in the file.
 expect 0 "a second build with other settings passes" bld "$B/out/b.apk" "$B/aqee.cci" \
-  --resolution 1x --no-aspect-4-3 --no-gyro --gyro-sens 50 --gyro-invert both --counter
+  --resolution 1x --no-aspect-4-3 --no-gyro --gyro-sens 50 --gyro-invert both --counter --language de
 case "$LAST_OUT" in *"made a new signing key"*) echo "FAIL: the second build made another key"; fail=1 ;; esac
-check "other settings" "$B/out/b.apk" "native=0,lever=0,audio=1,gyro=0,gyrosens=50,gyroinvert=3,counter=1" --cert-out "$B/cert-b.der" --icon rom
+check "other settings" "$B/out/b.apk" "native=0,lever=0,audio=1,gyro=0,gyrosens=50,gyroinvert=3,counter=1,lang=3" --cert-out "$B/cert-b.der" --icon rom
 verify "second build" "$B/out/b.apk"
 if [ "$(sha256sum "$KEYS/signing-key.pem" | cut -d' ' -f1)" = "$key_sum" ] && cmp -s "$B/cert-a.der" "$B/cert-b.der" && [ -s "$B/cert-a.der" ]; then
   echo "ok:   the second build reuses the key: key file unchanged, the same certificate in both APKs"
@@ -87,7 +87,7 @@ else
   echo "FAIL: the second build's key or certificate differs"; fail=1
 fi
 expect 0 "native resolution, the 3DS's shape" bld "$B/out/c.apk" "$B/aqee.cci" --resolution native --no-aspect-4-3
-check "native without 4:3" "$B/out/c.apk" "native=1,lever=0,audio=1,gyro=1,gyrosens=100,gyroinvert=0,counter=0" --icon rom
+check "native without 4:3" "$B/out/c.apk" "native=1,lever=0,audio=1,gyro=1,gyrosens=100,gyroinvert=0,counter=0,lang=0" --icon rom
 # A dump without an ExeFS icon: the build passes and keeps the template's placeholder.
 expect 0 "a dump without an icon builds" bld "$B/out/n.apk" "$B/aqee-noicon.cci"
 case "$LAST_OUT" in

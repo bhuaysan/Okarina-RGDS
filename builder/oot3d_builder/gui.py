@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QCom
                                QProgressBar, QPushButton, QSlider, QVBoxLayout, QWidget)
 
 from . import apk, build, icon, keys, rom, sign
-from .settings import Settings, SettingsError
+from .settings import LANGUAGES, Settings, SettingsError
 
 GOLD, GOLD_LIGHT, TEXT, DIM, RED = "#C6A15B", "#E9D3A1", "#E8E4DA", "#9A968C", "#EFA28C"
 # The mockup's stone (generated for this project, owner 2026-12-05), at the 1024 px it showed it at.
@@ -52,6 +52,10 @@ T = {
         "inv_none": "None", "inv_yaw": "Left / right", "inv_pitch": "Up / down", "inv_both": "Both",
         "counter": "Frame counter",
         "counter_help": "Show the frame counter from the start. R3 toggles it.",
+        "language": "Game language",
+        "language_help": "If your version has it, else English. The in-game menu can change it.",
+        "lang_device": "Device", "lang_en": "English", "lang_fr": "French", "lang_de": "German",
+        "lang_it": "Italian", "lang_es": "Spanish",
         "empty_title": "Choose your ROM",
         "empty_body": "A decrypted .cci or .3ds of Ocarina of Time 3D (US, Europe or Japan), dumped "
                       "from your own game card. A .cia or .cxi is not accepted.",
@@ -141,6 +145,10 @@ T = {
         "inv_both": "Beides",
         "counter": "Bildzähler",
         "counter_help": "Den Bildzähler von Anfang an zeigen. R3 schaltet ihn um.",
+        "language": "Sprache des Spiels",
+        "language_help": "Wenn deine Version sie hat, sonst Englisch. Das Menü im Spiel kann sie ändern.",
+        "lang_device": "Gerät", "lang_en": "Englisch", "lang_fr": "Französisch", "lang_de": "Deutsch",
+        "lang_it": "Italienisch", "lang_es": "Spanisch",
         "empty_title": "Wähle dein ROM",
         "empty_body": "Eine entschlüsselte .cci oder .3ds von Ocarina of Time 3D (USA, Europa oder Japan), "
                       "von deiner eigenen Spielkarte. Eine .cia oder .cxi wird nicht genommen.",
@@ -549,6 +557,12 @@ class Window(QWidget):
         self.counter = Switch()
         row, self.counter_name, self.counter_help, _ = self._setting_row(self.counter)
         set_box.addWidget(row)
+
+        self.language = QComboBox()
+        for key in LANGUAGES:
+            self.language.addItem("", key)
+        row, self.lang_name, self.lang_help, _ = self._setting_row(self.language)
+        set_box.addWidget(row)
         iv.addLayout(set_box)
 
         out_box = QVBoxLayout()
@@ -694,12 +708,16 @@ class Window(QWidget):
         for name, helpl, key in ((self.res_name, self.res_help, "resolution"),
                                  (self.aspect_name, self.aspect_help, "aspect"),
                                  (self.gyro_name, self.gyro_help, "gyro"),
-                                 (self.counter_name, self.counter_help, "counter")):
+                                 (self.counter_name, self.counter_help, "counter"),
+                                 (self.lang_name, self.lang_help, "language")):
             name.setText(t(key))
             helpl.setText(t(key + "_help"))
         self.aspect.setAccessibleName(t("aspect"))
         self.gyro.setAccessibleName(t("gyro"))
         self.counter.setAccessibleName(t("counter"))
+        self.language.setAccessibleName(t("language"))
+        for i, key in enumerate(LANGUAGES):
+            self.language.setItemText(i, t("lang_" + key))
         self.sens_name.setText(t("sens"))
         self.sens_value.setText(f"{self.sens.value()}%")
         self.inv_name.setText(t("invert"))
@@ -732,7 +750,7 @@ class Window(QWidget):
         self.out_label.setText(fm.elidedText(self._display_path(self.out_path), Qt.ElideMiddle, 250))
         self.out_label.setToolTip(str(self.out_path))
         for w in (self.drop_btn, self.rom_change, self.out_change, self.aspect, self.gyro,
-                  self.counter, self.sens, self.invert, *self.res_buttons.values()):
+                  self.counter, self.sens, self.invert, self.language, *self.res_buttons.values()):
             w.setEnabled(not locked)
 
         # Status card.
@@ -827,7 +845,8 @@ class Window(QWidget):
         res = next(k for k, b in self.res_buttons.items() if b.isChecked())
         return Settings(resolution=res, aspect_4_3=self.aspect.isChecked(),
                         gyro=self.gyro.isChecked(), gyro_sens=self.sens.value(),
-                        gyro_invert=self.invert.currentData(), counter=self.counter.isChecked())
+                        gyro_invert=self.invert.currentData(), counter=self.counter.isChecked(),
+                        language=self.language.currentData())
 
     def _on_sens(self, v: int) -> None:
         snapped = round(v / SENS_STEP) * SENS_STEP

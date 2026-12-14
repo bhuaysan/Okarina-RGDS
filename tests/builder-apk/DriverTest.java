@@ -127,11 +127,11 @@ final class DriverTest {
         // Settings: the PC builder's defaults; values over them; unknown keys and ranges refused.
         final String def = new String(BuildRequest.parse(extras(GOOD)).settings, StandardCharsets.US_ASCII);
         Files.write(Path.of(args[0]), def.getBytes(StandardCharsets.US_ASCII));
-        check(def.endsWith("native=2\nlever=24\naudio=1\ngyro=1\ngyrosens=100\ngyroinvert=0\ncounter=0\n"),
+        check(def.endsWith("native=2\nlever=24\naudio=1\ngyro=1\ngyrosens=100\ngyroinvert=0\ncounter=0\nlang=0\n"),
               "default settings: native 2, lever 24, audio, gyro on, 100 %, no invert, no counter");
         final String panel = new String(BuildRequest.parse(extras(with("settings", "native=1,gyro=0"))).settings,
                 StandardCharsets.US_ASCII);
-        check(panel.endsWith("native=1\nlever=24\naudio=1\ngyro=0\ngyrosens=100\ngyroinvert=0\ncounter=0\n"),
+        check(panel.endsWith("native=1\nlever=24\naudio=1\ngyro=0\ngyrosens=100\ngyroinvert=0\ncounter=0\nlang=0\n"),
               "settings native=1,gyro=0 over the defaults, in the same key order");
         refuses("an unknown setting is refused", "is not one of", () -> BuildRequest.parse(extras(with("settings", "skip=1"))));
         refuses("a setting out of range is refused", "out of its range", () -> BuildRequest.parse(extras(with("settings", "lever=8"))));

@@ -221,16 +221,16 @@ final class FlowTest {
 
         // The settings screen's file as the request's settings.
         final String file = "# Okarina RGDS's settings, written by the settings screen on the device\n"
-                + "native=1\nlever=0\naudio=1\ngyro=1\ngyrosens=150\ngyroinvert=2\ncounter=1\n";
+                + "native=1\nlever=0\naudio=1\ngyro=1\ngyrosens=150\ngyroinvert=2\ncounter=1\nlang=3\n";
         final String spec = BuildRequest.specFrom(file);
-        check(spec.equals("native=1,lever=0,audio=1,gyro=1,gyrosens=150,gyroinvert=2,counter=1"), "the file as a spec: " + spec);
+        check(spec.equals("native=1,lever=0,audio=1,gyro=1,gyrosens=150,gyroinvert=2,counter=1,lang=3"), "the file as a spec: " + spec);
         final Map<String, String> x = new HashMap<>();
         x.put("request", "5");
         x.put("cmd", "build");
         x.put("rom", "/x/oot3d.cci");
         x.put("settings", spec);
         final String props = new String(BuildRequest.parse(x::get).settings, StandardCharsets.US_ASCII);
-        check(props.endsWith("native=1\nlever=0\naudio=1\ngyro=1\ngyrosens=150\ngyroinvert=2\ncounter=1\n"),
+        check(props.endsWith("native=1\nlever=0\naudio=1\ngyro=1\ngyrosens=150\ngyroinvert=2\ncounter=1\nlang=3\n"),
               "the screens' request carries the settings screen's values");
 
         if (failed) System.exit(1);

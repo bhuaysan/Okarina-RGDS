@@ -119,6 +119,7 @@ w.aspect.setChecked(False)
 w.sens.setValue(57)  # snaps to the slider's 5 % steps
 w.invert.setCurrentIndex(3)
 w.counter.setChecked(True)
+w.language.setCurrentIndex(3)  # German
 ok(w.sens.value() == 55, "the sensitivity snaps to 5 % steps", w.sens.value())
 w._start_build()
 ok(w.state == "building" and not inputs_enabled(w), "while building every input is locked",
@@ -129,14 +130,15 @@ shot(w, "4-building")
 w.res_buttons["2x"].setChecked(True)
 w.aspect.setChecked(True)
 w.counter.setChecked(False)
+w.language.setCurrentIndex(0)
 settle(w)
 ok(w.state == "done", "the build ends done", w.state)
 got = props(w.out_path) if w.out_path.exists() else {}
 want = {"native": "0", "lever": "0", "audio": "1", "gyro": "1", "gyrosens": "55",
-        "gyroinvert": "3", "counter": "1"}
+        "gyroinvert": "3", "counter": "1", "lang": "3"}
 ok(got == want, "the APK holds the settings as they were when Build was pressed", got)
 log = w.console.toPlainText()
-ok("settings: native=0 lever=0 audio=1 gyro=1 gyrosens=55 gyroinvert=3 counter=1" in log,
+ok("settings: native=0 lever=0 audio=1 gyro=1 gyrosens=55 gyroinvert=3 counter=1 lang=3" in log,
    "the console prints the build's settings, not the widgets'", log[:200])
 ok("signing key: " in log and "BUILD: PASS" in log, "the console ends signing key / BUILD: PASS")
 ok(w.own_use.isVisible() and w.own_use.text() == EN["own_use"], "done: the own-use note is shown")
