@@ -7,6 +7,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include "blit.h"
 #include "message.h"
 
 namespace cli {
@@ -36,7 +37,11 @@ const char* usage() {
          "  --frames N       end after N guest frames (default: 0, no limit)\n"
          "  --language XX    the game's language, 2 to 8 letters a-z (default: the game's)\n"
          "  --lever N        the levers mask (default: -1, the ship layout, 56; 24: linked pairs)\n"
-         "  --native N       0 1x, 1 the panels' size, 2 twice (default: -1, 2x)\n"
+         "  --native N       0 1x, 1 each screen at its size on its panel, 2 twice (default: -1, 2x)\n"
+         "  --render TWxTH:BWxBH  with --native 1: the top's and the bottom's size instead\n"
+         "  --smooth N       1: an upscaled screen's panel pixels are area means (default: 0, sharp)\n"
+         "  --shot N         from guest frame N each panel's picture once into --files, as\n"
+         "                   shot-top.ppm and shot-bottom.ppm (default: 0, none)\n"
          "  --place N        the threads' placement bits (default: 3)\n"
          "  --flip N         2: held page flips submitted by a thread of their own, 1: both panels'\n"
          "                   together in the bottom's present, 0: each in its own (default: 2)\n"
@@ -89,12 +94,25 @@ int parse(int argc, char** argv, Options* o, char* err, size_t err_size) {
     else if (strcmp(a, "--audio-device") == 0) o->audio_device = v;
     else if (strcmp(a, "--pan-debug") == 0) o->pan_debug = v;
     else if (strcmp(a, "--touch") == 0) o->touch = v;
+    else if (strcmp(a, "--render") == 0) {
+      int r[4] = {0, 0, 0, 0}, used = 0;
+      const bool ok = sscanf(v, "%4dx%4d:%4dx%4d%n", &r[0], &r[1], &r[2], &r[3], &used) == 4 &&
+                      v[used] == '\0';
+      for (int k = 0; k < 4; ++k)
+        if (!ok || r[k] < 240 || r[k] > 2048) {
+          snprintf(err, err_size, "okarina-linux: --render %s is not TWxTH:BWxBH with sizes from 240 to 2048", v);
+          return 2;
+        }
+      memcpy(o->render, r, sizeof r);
+    }
     else if (strcmp(a, "--message") == 0) o->message = v;
     else if (strcmp(a, "--message-bottom") == 0) o->message_bottom = v;
     else if (strcmp(a, "--message-keys") == 0) o->message_keys = v;
     else if (int* to = strcmp(a, "--frames") == 0    ? &o->frames
                        : strcmp(a, "--lever") == 0   ? &o->lever
                        : strcmp(a, "--native") == 0  ? &o->native
+                       : strcmp(a, "--smooth") == 0  ? &o->smooth
+                       : strcmp(a, "--shot") == 0  ? &o->shot
                        : strcmp(a, "--place") == 0   ? &o->place
                        : strcmp(a, "--flip") == 0    ? &o->flip
                        : strcmp(a, "--profile") == 0 ? &o->profile
@@ -113,7 +131,7 @@ int parse(int argc, char** argv, Options* o, char* err, size_t err_size) {
                      : to == &o->audio_hw ? 1 : to == &o->audio_buffer_ms ? 10 : 0;
       const int hi = to == &o->audio_hw ? 32 : to == &o->audio_buffer_ms ? 500
                      : to == &o->input_check || to == &o->message_timeout ? 3600
-                     : to == &o->profile || to == &o->flip ? 2 : to == &o->audio || to == &o->input_log ? 1 : to == &o->profile_off ? int(core::kProfileOffAll) : 999999999;
+                     : to == &o->profile || to == &o->flip ? 2 : to == &o->audio || to == &o->input_log || to == &o->smooth ? 1 : to == &o->profile_off ? int(core::kProfileOffAll) : 999999999;
       if (!number(v, lo, hi, to)) {
         snprintf(err, err_size, "okarina-linux: %s %s is not a number from %d to %d", a, v, lo, hi);
         return 2;
@@ -176,6 +194,8 @@ core::Start start(const Options& o, char* source, size_t source_size) {
   a.image = o.image, a.save = o.save, a.input = o.input, a.fault = "";
   a.quiet_ms = 5000, a.skip = 4, a.counter_on = 0, a.place = o.place;
   a.lever = o.lever < 0 ? kShipLever : o.lever, a.native_res = o.native;
+  a.smooth = o.smooth;
+  a.shot = o.shot;
   a.state = "";
   a.gyro = 0, a.gyro_sens = 100, a.gyro_invert = 0;
   a.shared_save = "", a.game_romfs = "", a.language = o.language;
@@ -192,6 +212,17 @@ core::Start start(const Options& o, char* source, size_t source_size) {
     a.romfs = "", a.apk_romfs = o.romfs;  // the core checks its shape (apk_romfs_ok)
   }
   return a;
+}
+
+void screens(core::Start* a, const Options& o, const uint32_t panel_w[2], const uint32_t panel_h[2]) {
+  const int widths[2] = {400, 320};
+  for (int i = 0; i < 2; ++i) {
+    const int w = int(panel_w[i]), h = int(panel_h[i]);
+    const blit::Place p = i == 0 && (a->lever & (1 << 3)) != 0 ? blit::fill(w, h)
+                                                               : blit::place(w, h, widths[i]);
+    a->screen_w[i] = p.w, a->screen_h[i] = p.h;
+    if (o.render[2 * i] > 0) a->screen_w[i] = o.render[2 * i], a->screen_h[i] = o.render[2 * i + 1];
+  }
 }
 
 int mesa_cache(const char* files, const char* env, char* dir, size_t dir_size, char* note,

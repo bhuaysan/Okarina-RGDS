@@ -494,6 +494,11 @@ memory. Guest memory always holds the 1x bytes in the 1x layout. Viewports are s
 rounding so that neighbouring viewports meet without a gap. These modes drop the game's own 2x supersampling of the top screen. The buffer is held at the
 target size, and the 2x1 downscale becomes a 1:1 copy in GL.
 
+On the RG DS Plus (two 1024x768 panels) `--native 1` renders each screen at its place on its
+panel: 1024x768 for both with the default levers. `--render TWxTH:BWxBH` gives other sizes, which
+the app then draws on the same places. Neither is the default there: see
+[Performance](09-performance.md), "A higher resolution on the RG DS Plus".
+
 At 2x the top screen's 800 columns do not fit the panel's 640. The app reduces them with a box
 filter: each panel pixel shows the mean of the image pixels under it, weighted by area.
 
@@ -525,6 +530,15 @@ Upscaling is nearest only. Each panel pixel shows the image pixel that its centr
 2.0x this is exact pixel doubling. There is no filter setting. A spike found that sharp sampling
 of the 2D layer's linear textures gives 5-17 % more edge sharpness. It is not in the renderer
 today.
+
+The RG DS Plus scales by 1.28 x 1.6 and 1.6, so nearest gives image pixels of unequal width
+there. `okarina-linux --smooth 1` draws each panel pixel as the mean of the image pixels under it,
+weighted by area: a panel pixel inside one image pixel is unchanged, one across a border is a
+blend. It is off by default; [Performance](09-performance.md) has its cost.
+
+`okarina-linux --shot N` writes each panel's picture once, from guest frame N on, as the panel
+gets it: `shot-top.ppm` and `shot-bottom.ppm` in the run's folder. It is for comparing the scaling's
+variants by eye in a replay.
 
 ## Effects the renderer does not have
 

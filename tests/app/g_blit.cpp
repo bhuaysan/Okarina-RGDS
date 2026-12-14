@@ -78,7 +78,7 @@ void write_png(const char* name, int rows, int w, int h, const uint8_t* top_firs
 // Draws an image of `rows` x `cols` random pixels (a screen: rows x 240 at 1x; at native
 // resolution, ROADMAP item 109, the panel's 640x384 or 640x480) at blit::place on a 640x480 colour
 // buffer, reads it back and compares every pixel. Returns the pixels that differ.
-int run(int rows, int cols = 240, bool fill = false) {
+int run(int rows, int cols = 240, bool fill = false, bool smooth = false) {
   constexpr int kW = 640, kH = 480;
   std::vector<uint8_t> img(size_t(rows) * cols * 4);  // image pixel (x, y) at (y * rows + x) * 4
   for (uint8_t& b : img) b = rnd();
@@ -119,15 +119,24 @@ int run(int rows, int cols = 240, bool fill = false) {
   glGenVertexArrays(1, &vao);
   const blit::Place p = fill ? blit::fill(kW, kH) : blit::place(kW, kH, rows, cols);
   // As app.cpp's present(): reduced when larger than the place (ROADMAP item 111).
-  const bool reduce = blit::reduces(p, rows, cols);
+  const int mode = blit::filter(p, rows, cols, true, smooth);
+  const bool reduce = mode != 0;  // either area filter: the check below is the same mean
   glUniform2i(glGetUniformLocation(program, "place"), p.w, p.h);
-  glUniform1i(glGetUniformLocation(program, "reduce"), reduce ? 1 : 0);
+  glUniform1i(glGetUniformLocation(program, "reduce"), mode);
   glViewport(0, 0, kW, kH);
   glClearColor(1, 0, 1, 1);  // a colour no blit pixel has (alpha 255, the image's random)
   glClear(GL_COLOR_BUFFER_BIT);
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, t);
-  glBindSampler(0, 0);  // as app.cpp
+  GLuint linear = 0;  // as app.cpp: the smoothed upscale reads through a linear sampler
+  if (mode == 2) {
+    glGenSamplers(1, &linear);
+    glSamplerParameteri(linear, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glSamplerParameteri(linear, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glSamplerParameteri(linear, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glSamplerParameteri(linear, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  }
+  glBindSampler(0, linear);
   glViewport(p.x, p.y, p.w, p.h);
   glBindVertexArray(vao);
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
@@ -135,7 +144,7 @@ int run(int rows, int cols = 240, bool fill = false) {
   glReadPixels(0, 0, kW, kH, GL_RGBA, GL_UNSIGNED_BYTE, got.data());
   check(glGetError() == GL_NO_ERROR, "GL failed");
 
-  if (g_out != nullptr && cols == 240 && !fill) {  // the ship layout's pictures only
+  if (g_out != nullptr && cols == 240 && !fill && !smooth) {  // the ship layout's pictures only
     std::vector<uint8_t> flip(got.size());
     for (int y = 0; y < kH; ++y)
       memcpy(&flip[size_t(y) * kW * 4], &got[size_t(kH - 1 - y) * kW * 4], size_t(kW) * 4);
@@ -161,7 +170,10 @@ int run(int rows, int cols = 240, bool fill = false) {
             for (int c = 0; c < 3; ++c) sum[c] += wx * wy * img[(size_t(y) * rows + size_t(x)) * 4 + size_t(c)];
           }
         bool near = true;
-        for (int c = 0; c < 3; ++c) near &= std::abs(sum[c] / (rx * ry) - g[c]) <= 1.0;
+        // The smoothed upscale's mean is GL_LINEAR's, whose weight has 8 bits ("subtexel
+        // precision", GLES 3.0 at least 4): a 1/256 step of 255 levels is one more level.
+        const double within = mode == 2 ? 2.0 : 1.0;
+        for (int c = 0; c < 3; ++c) near &= std::abs(sum[c] / (rx * ry) - g[c]) <= within;
         if (!near) {
           if (bad < 4)
             printf("  %dx%d reduced pixel (%d, %d): got %u %u %u, want %.1f %.1f %.1f\n", rows, cols,
@@ -269,6 +281,22 @@ int main(int argc, char** argv) {
       ++failures;
     } else {
       printf("ok fill %dx%d onto 640x480: every pixel%s\n", r, c, c == 240 ? " (rows doubled)" : "");
+    }
+  }
+  // okarina-linux's --smooth 1 (blit.h, reduce 2): an upscaled image's place pixels are the area
+  // means, at 1.6 x 2.0 (the top filling the panel) and at 1.6 (letterboxed).
+  check(blit::filter(blit::fill(640, 480), 400, 240, true, true) == 2 &&
+            blit::filter(blit::fill(640, 480), 400, 240, true, false) == 0 &&
+            blit::filter(blit::fill(640, 480), 640, 480, true, true) == 0 &&
+            blit::filter(blit::place(640, 480, 800, 480), 800, 480, true, true) == 1,
+        "the filter chosen is not 2 for a smoothed upscale, 0 at 1:1, 1 for the reduced 2x top");
+  for (bool fill : {true, false}) {
+    const int bad = run(400, 240, fill, true);
+    if (bad != 0) {
+      printf("FAIL smooth 400x240 %s: %d pixels wrong\n", fill ? "filling 640x480" : "at 1.6", bad);
+      ++failures;
+    } else {
+      printf("ok smooth 400x240 %s: every pixel the area mean within 2\n", fill ? "filling 640x480" : "at 1.6");
     }
   }
   // ROADMAP item 111 (D45, --ei native 2): the top at twice its size, 800x480, box-filtered onto

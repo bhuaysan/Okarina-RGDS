@@ -180,7 +180,10 @@ int main(int argc, char** argv) {
   audio::configure(pcm::alsa(), o.audio_device,
                    (unsigned long)o.audio_buffer_ms * audio::kRate / 1000);
   char source[1024];
-  const core::Start a = cli::start(o, source, sizeof source);
+  core::Start a = cli::start(o, source, sizeof source);
+  const uint32_t panel_w[2] = {panels[0].width, panels[1].width},
+                 panel_h[2] = {panels[0].height, panels[1].height};
+  cli::screens(&a, o, panel_w, panel_h);
   const uint64_t id = core::start(a);
   if (id == 0) {
     kms::device_close(g_device);

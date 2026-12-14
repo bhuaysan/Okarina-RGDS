@@ -71,6 +71,16 @@ constexpr const char* kVertex =
 // the image pixels under it weighted by the area each covers (a box filter: at 1.25 each covers
 // one or two pixels per axis, by quarters). Up to 4 pixels per axis, so r <= 3. With `reduce` 0
 // (the uniform's default) the text above runs unchanged.
+//
+// `reduce` 2 (the RG DS Plus, okarina-linux's --smooth 1): the image is smaller than its place
+// along both axes. Each place pixel covers less than one image pixel per axis, so it lies in one
+// image pixel or across the border of two; it shows the mean of those weighted by the area each
+// covers, as `reduce` 1 does. A place pixel inside one image pixel shows that pixel unchanged: at
+// 1.6 three place pixels of eight are blends, at an exact 2.0 none. It is one fetch: the caller
+// binds a sampler with GL_LINEAR and GL_CLAMP_TO_EDGE, and the fetch is placed between the two
+// pixels' centres by the second one's share, which is the mean GL_LINEAR then takes. Measured
+// on the RG DS Plus on 2026-12-14 (boss replay): the same mean from four texelFetch calls cost
+// two pictures a second (27.06 and 27.73 against 29.75).
 constexpr const char* kFragment =
     "#version 300 es\n"
     "precision highp float;\n"
@@ -102,6 +112,14 @@ constexpr const char* kFragment =
     "    colour = vec4(sum / (r.x * r.y), 1.0);\n"
     "    return;\n"
     "  }\n"
+    "  if (reduce == 2) {\n"
+    "    vec2 r = vec2(float(size.y), float(size.x)) / vec2(place);\n"
+    "    vec2 o = floor(uv * vec2(place));\n"
+    "    vec2 f = floor(o * r);\n"
+    "    vec2 at = f + 0.5 + max((o + 1.0) * r - (f + 1.0), vec2(0.0)) / r;\n"
+    "    colour = vec4(texture(image, vec2(float(size.x) - at.y, at.x) / vec2(size)).rgb, 1.0);\n"
+    "    return;\n"
+    "  }\n"
     "  ivec2 i = clamp(ivec2(floor(uv * vec2(float(size.y), float(size.x)))), ivec2(0),\n"
     "                  ivec2(size.y - 1, size.x - 1));\n"
     "  colour = vec4(texelFetch(image, ivec2(size.x - 1 - i.y, i.x), 0).rgb, 1.0);\n"
@@ -110,6 +128,15 @@ constexpr const char* kFragment =
 // Whether an image of `width` x `height` drawn at `p` is reduced (kFragment's `reduce`): larger
 // than its place along either axis.
 inline bool reduces(const Place& p, int width, int height) { return width > p.w || height > p.h; }
+// Whether it is smoothed when asked for (kFragment's `reduce` 2): smaller than its place along
+// both axes.
+inline bool smooths(const Place& p, int width, int height) { return width < p.w && height < p.h; }
+// kFragment's `reduce` for an image of `width` x `height` drawn at `p`: `twice` the app runs
+// --ei native 2 (the only setting that reduces), `smooth` the app was asked to smooth upscales.
+inline int filter(const Place& p, int width, int height, bool twice, bool smooth) {
+  if (twice && reduces(p, width, height)) return 1;
+  return smooth && smooths(p, width, height) ? 2 : 0;
+}
 }  // namespace blit
 
 #endif  // APP_JNI_BLIT_H

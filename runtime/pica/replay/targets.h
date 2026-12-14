@@ -45,6 +45,12 @@ constexpr uint32_t kFcramPhysical = 0x20000000, kFcramBytes = 0x08000000;
 // that supersampling is dropped and the transfer copies the GL pixels 1:1 (Targets::transfer()).
 // Every other pair stays 1x. Set before the first bind and not changed while a Targets is in use.
 extern bool native_screens;
+// The size native_screens holds each screen at, in GL pixels: screen_size[screen][0] along the
+// screen's 240 axis, [1] along its rows (400 the top's, 320 the bottom's). The default is the RG
+// DS's placement, 384x640 and 480x640. The RG DS Plus's app sets its panels' 768x1024 for both
+// (app/linux/cli.cpp start): 240x400 then at 16/5 and 64/25, 240x320 at 16/5. Not used with
+// twice_screens. Set as native_screens is.
+extern uint32_t screen_size[2][2];
 // 2x (ROADMAP item 111, D45; the app's --ei native 2, pica-replay's PICA_REPLAY_NATIVE=2): with
 // native_screens on and twice_screens on, the same pairs are held at twice each screen's size along
 // both axes instead of the panel's: 240x400 and 240x320 at 2/1 (480x800, 480x640), 480x400 and

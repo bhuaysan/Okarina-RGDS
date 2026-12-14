@@ -192,6 +192,36 @@ int main() {
               err, sizeof err) == 2 &&
             strcmp(err, "okarina-linux: --profile-off 32 is not a number from 0 to 31") == 0,
         "a --profile-off mask with an unknown part refused");
+  {
+    // --native 1's sizes on the RG DS Plus's 1024x768 panels: with the ship lever both screens
+    // on the whole panel, without the panel bit the top at the largest 5:3 place.
+    const uint32_t w[2] = {1024, 1024}, h[2] = {768, 768};
+    core::Start s = {};
+    s.lever = cli::kShipLever;
+    cli::screens(&s, cli::Options(), w, h);
+    check(s.screen_w[0] == 1024 && s.screen_h[0] == 768 && s.screen_w[1] == 1024 && s.screen_h[1] == 768,
+          "with the ship lever both screens are the whole 1024x768 panel");
+    s.lever = 0;
+    cli::screens(&s, cli::Options(), w, h);
+    check(s.screen_w[0] == 1024 && s.screen_h[0] == 614 && s.screen_w[1] == 1024 && s.screen_h[1] == 768,
+          "without the panel bit the top is 1024x614");
+    check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--native", "1", "--render",
+                 "1024x576:640x480"}, &o, err, sizeof err) == 0, "--render parses");
+    cli::screens(&s, o, w, h);
+    check(s.screen_w[0] == 1024 && s.screen_h[0] == 576 && s.screen_w[1] == 640 && s.screen_h[1] == 480,
+          "--render's sizes replace the panels'");
+    check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--render", "1024x576"}, &o,
+                err, sizeof err) == 2 &&
+              strcmp(err, "okarina-linux: --render 1024x576 is not TWxTH:BWxBH with sizes from 240 to 2048") == 0,
+          "a --render without the bottom's size refused");
+  }
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--shot", "6000"}, &o, err,
+              sizeof err) == 0 && o.shot == 6000,
+        "--shot parses");
+  check(cli::start(o, source, sizeof source).shot == 6000, "--shot is the core's shot frame");
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1"}, &o, err, sizeof err) == 0 &&
+            cli::start(o, source, sizeof source).shot == 0,
+        "no shot by default");
   check(strstr(cli::usage(), "--measure S") != nullptr && strstr(cli::usage(), "--input NAME") != nullptr,
         "the usage names the measurement options");
   check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--fullscreen", "1"}, &o, err,

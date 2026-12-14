@@ -12,6 +12,7 @@ namespace targets {
 
 bool native_screens = false;
 bool twice_screens = false;
+uint32_t screen_size[2][2] = {{384, 640}, {480, 640}};
 
 namespace {
 
@@ -482,19 +483,29 @@ Targets::~Targets() {
 }
 
 // With native_screens on, only a pair whose memory size is a screen's, or exactly twice a
-// screen's along the 240 axis, is held at the panel's size (targets.h): the RG DS's 640x384 top
-// placement and 640x480 bottom one (app/jni/blit.h, place: 1.6 and 2.0 of 400x240 and 320x240).
-// The panel's 240-axis size over the pair's width: 384 / 240 = 8/5, 384 / 480 = 4/5, 480 / 240 =
-// 2/1, 480 / 480 = 1/1; along the rows 640 / 400 = 8/5, 640 / 320 = 2/1.
+// screen's along the 240 axis, is held at the panel's size (targets.h, screen_size). With the
+// default, the RG DS's 640x384 top placement and 640x480 bottom one (app/jni/blit.h, place: 1.6
+// and 2.0 of 400x240 and 320x240), the panel's 240-axis size over the pair's width is 384 / 240 =
+// 8/5, 384 / 480 = 4/5, 480 / 240 = 2/1, 480 / 480 = 1/1; along the rows 640 / 400 = 8/5, 640 /
+// 320 = 2/1. Each fraction is reduced, so equal scales compare equal.
 Scale Targets::scale_of(uint32_t w, uint32_t h) {
   if (!native_screens || (w != 240 && w != 480)) return Scale();
   const bool twice = w == 480;
   // twice_screens (targets.h): twice the screen's size along both axes, 480 GL pixels along the
   // 240 axis whatever the pair's width.
   if (twice_screens && (h == 400 || h == 320)) return twice ? Scale{1, 1, 2, 1} : Scale::k(2, 1);
-  if (h == 400) return twice ? Scale{4, 5, 8, 5} : Scale::k(8, 5);
-  if (h == 320) return twice ? Scale{1, 1, 2, 1} : Scale::k(2, 1);
-  return Scale();
+  if (h != 400 && h != 320) return Scale();
+  const uint32_t* size = screen_size[h == 400 ? 0 : 1];
+  if (size[0] == 0 || size[1] == 0) return Scale();
+  const auto gcd = [](uint32_t a, uint32_t b) {
+    while (b != 0) {
+      const uint32_t t = a % b;
+      a = b, b = t;
+    }
+    return a;
+  };
+  const uint32_t gx = gcd(size[0], w), gy = gcd(size[1], h);
+  return {size[0] / gx, w / gx, size[1] / gy, h / gy};
 }
 
 uint32_t Targets::moved(const Set& s, const pica::Framebuffer& fb) const {

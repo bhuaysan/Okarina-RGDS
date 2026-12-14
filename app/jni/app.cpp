@@ -130,6 +130,9 @@ struct Options {
   int pica_stop_frame;
   int lever;       // the guest's --lever mask (--ei lever, ROADMAP D39), resolved by resolve_lever; 0: not passed
   int native;       // --ei native, resolved by resolve_native: 1 the screens rendered at the panels' size, 2 at twice theirs (targets.h)
+  int smooth;       // core::Start's: 1 an upscaled screen is drawn with blit.h's area filter
+  int shot;         // core::Start's: the guest frame from which each panel's picture is written once
+  int screen_w[2], screen_h[2];  // core::Start's: the screens' sizes at native 1; 0 the RG DS's
   char state[64];   // --es state: the run starts from <states>/<state>; "" = from the start
   // Item 140: where the savestates live: <files>/states, or Okarina-RGDS/states beside the shared
   // saves (shared_states_path). Set by the start's checks (run()).
@@ -1119,6 +1122,30 @@ struct DisplayClock {
 // driver waits for a free buffer of the surface (round 148: the present "waits in its first draw
 // for a free buffer ... (glClear: the buffer is dequeued there)").
 // `count`: the present's parts are added to it (PresentCount), nullptr outside a measured run.
+// --shot (core::Start::shot): the panel's picture as it was just drawn, the whole surface, into
+// <files>/shot-top.ppm or shot-bottom.ppm (binary PPM, top row first). For comparing the
+// scaling's variants by eye; the read waits for the GPU, so the run's times after it are not a
+// measurement's.
+bool g_shot_due[2] = {false, false};
+void write_shot(int index, int width, int height) {
+  const size_t row = size_t(width) * 4;
+  uint8_t* px = static_cast<uint8_t*>(malloc(row * size_t(height)));
+  if (px == nullptr) return;
+  glPixelStorei(GL_PACK_ALIGNMENT, 1);
+  glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, px);
+  char path[1200];
+  snprintf(path, sizeof path, "%s/shot-%s.ppm", g_opt.files, index == 0 ? "top" : "bottom");
+  FILE* f = fopen(path, "wb");
+  if (f != nullptr) {
+    fprintf(f, "P6\n%d %d\n255\n", width, height);
+    for (int y = height - 1; y >= 0; --y)  // GL's rows count from the bottom
+      for (int x = 0; x < width; ++x) fwrite(px + size_t(y) * row + size_t(x) * 4, 1, 3, f);
+    fclose(f);
+  }
+  LOG("shot: %s %s, %dx%d", path, f != nullptr ? "written" : "not written", width, height);
+  free(px);
+}
+
 bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, uint32_t width,
              uint32_t tex_w, uint32_t tex_h, GLuint program, GLuint vao, int index,
              uint64_t* swap_ns, DisplayClock& clock, bool picture, uint64_t* buffer_ns,
@@ -1172,7 +1199,20 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   *buffer_ns += buffer;
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, image);
-  glBindSampler(0, 0);
+  const int filter = blit::filter({s.x, s.y, s.w, s.h}, int(tex_h), int(tex_w), g_opt.native == 2,
+                                  g_opt.smooth != 0);
+  // blit.h's `reduce` 2 reads through a linear sampler, made once in each context.
+  static GLuint linear = 0;
+  static EGLContext linear_in = EGL_NO_CONTEXT;  // a later run's context has no such sampler
+  if (filter == 2 && (linear == 0 || linear_in != context)) {
+    linear_in = context;
+    glGenSamplers(1, &linear);
+    glSamplerParameteri(linear, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glSamplerParameteri(linear, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glSamplerParameteri(linear, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glSamplerParameteri(linear, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  }
+  glBindSampler(0, filter == 2 ? linear : 0);
   glViewport(s.x, s.y, s.w, s.h);
   glUseProgram(program);
   glUniform2i(glGetUniformLocation(program, "size"), GLint(tex_w), GLint(tex_h));
@@ -1180,8 +1220,7 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   glUniform2i(glGetUniformLocation(program, "place"), s.w, s.h);
   // Only with --ei native 2: at 1x and native 1 an image larger than a small surface keeps the
   // nearest pick it always had.
-  glUniform1i(glGetUniformLocation(program, "reduce"),
-              g_opt.native == 2 && blit::reduces({s.x, s.y, s.w, s.h}, int(tex_h), int(tex_w)) ? 1 : 0);
+  glUniform1i(glGetUniformLocation(program, "reduce"), filter);
   glBindVertexArray(vao);
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   // Round 150 (ROADMAP item 110): R3's counter, the top screen's new pictures in the last whole
@@ -1203,6 +1242,7 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
       glDisable(GL_SCISSOR_TEST);
     }
   }
+  if (g_shot_due[index]) g_shot_due[index] = false, write_shot(index, s.width, s.height);
   if (g_opt.profile == 2) glFinish();
   const uint64_t blit_end_w = now_ns(), blit_end_c = count != nullptr ? cpu_ns() : 0;
   const int64_t target = clock.queue_picture(index, display, surface);  // round 130
@@ -1584,6 +1624,7 @@ struct Run {
   bool exited = false; // waited for (code is its end)
   int code = -1;
   uint32_t k = 0;      // frames read
+  uint32_t shot_done = 0;  // --shot: bit i, screen i's picture was written
   bool ok = true;
   // Round 141: the run ended because the activity did (BACK); the guest's frames still in the
   // queue when it stopped were never read and are counted, not failed (finish()).
@@ -2977,6 +3018,8 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
           shown = false;
           continue;
         }
+        if (g_opt.shot > 0 && r.k >= uint32_t(g_opt.shot) && (r.shot_done & (1u << i)) == 0)
+          r.shot_done |= 1u << i, g_shot_due[i] = true;
         // Round 150: with R3's counter on, every new picture's present time is collected too
         // (never in a measurement run: the counter is off there).
         if (!present(display, context, screen[i], image, rows[i], tex_w, tex_h, program, vao, i,
@@ -3326,7 +3369,13 @@ void* run(void*) {
   // Before the session's first bind (targets.h: not changed while a Targets is in use).
   targets::native_screens = g_opt.native == 1 || g_opt.native == 2;
   targets::twice_screens = g_opt.native == 2;
-  if (g_opt.native == 1) LOG("native: the screens rendered at the panels' size (--ei native 1)");
+  for (int i = 0; i < 2; ++i)
+    if (g_opt.native == 1 && g_opt.screen_w[i] > 0 && g_opt.screen_h[i] > 0)
+      targets::screen_size[i][0] = uint32_t(g_opt.screen_h[i]), targets::screen_size[i][1] = uint32_t(g_opt.screen_w[i]);
+  if (g_opt.native == 1)
+    LOG("native: the screens rendered at the panels' size, top %ux%u bottom %ux%u (--ei native 1)",
+        targets::screen_size[0][1], targets::screen_size[0][0], targets::screen_size[1][1],
+        targets::screen_size[1][0]);
   if (g_opt.native == 2) LOG("native: each screen rendered at twice its size, the top reduced to its place (--ei native 2)");
   if (g_opt.depthcheck != 0) {
     // The read-back of runtime/pica's depth/stencil buffers on this GPU (targets.h): all 2^24
@@ -3561,6 +3610,9 @@ uint64_t start(const Start& a) {
   g_opt.place = a.place & (kPlaceNice | kPlaceCores);  // round 155: Place bits, others ignored
   g_opt.lever = resolve_lever(a.lever, g_opt.image[0] == '\0' && g_opt.game_romfs[0] == '\0');
   g_opt.native = resolve_native(a.native_res);
+  for (int i = 0; i < 2; ++i) g_opt.screen_w[i] = a.screen_w[i], g_opt.screen_h[i] = a.screen_h[i];
+  g_opt.smooth = a.smooth;
+  g_opt.shot = a.shot;
   g_opt.gyro = motion_options(a.gyro, a.gyro_sens, a.gyro_invert);
   g_opt.display[0] = a.top_display, g_opt.display[1] = a.bottom_display;
   // Round 150: R3's counter, hidden at the start, and never shown in a measurement run - unless

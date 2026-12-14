@@ -479,6 +479,26 @@ int main() {
     CHECK(t.screen_texture(0x18300000, 400, 0, &gw, &gh) != 0 && gw == 480 && gh == 800);
   }
   targets::twice_screens = false;
+  // screen_size (targets.h): the RG DS Plus's 1024x768 panels, both screens on the whole panel.
+  // 240x400 at 16/5 and 64/25, the pair twice as wide at 8/5 and 64/25, the bottom at 16/5.
+  {
+    const uint32_t rgds[2][2] = {{384, 640}, {480, 640}};
+    for (auto& z : targets::screen_size) z[0] = 768, z[1] = 1024;
+    const uint32_t sizes[][8] = {
+        {240, 400, 768, 1024, 16, 5, 64, 25}, {480, 400, 768, 1024, 8, 5, 64, 25},
+        {240, 320, 768, 1024, 16, 5, 16, 5},  {480, 320, 768, 1024, 8, 5, 16, 5},
+        {240, 240, 240, 240, 1, 1, 1, 1}};
+    for (const auto& z : sizes) {
+      pica::Gpu g;
+      targets::Targets t(vram);
+      setup_at(g, z[0], z[1], 0x18000000, 0x18100000);
+      CHECK(t.bind(g) == pica::kNumRegs);
+      CHECK(t.bound_gl_width() == z[2] && t.bound_gl_height() == z[3]);
+      const targets::Scale k = t.bound_scale();
+      CHECK(k.xn == z[4] && k.xd == z[5] && k.yn == z[6] && k.yd == z[7]);
+    }
+    memcpy(targets::screen_size, rgds, sizeof rgds);
+  }
   targets::native_screens = false;
   return pass("native");
 }

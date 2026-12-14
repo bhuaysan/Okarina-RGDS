@@ -50,6 +50,11 @@ struct Options {
   const char* language = "";     // the guest's --language (2 to 8 letters a-z); "": the game's
   int frames = 0;                // the guest's --frames; 0: no limit
   int lever = -1, native = -1;   // -1: kShipLever (above) and the core's 2x
+  // --render TWxTH:BWxBH: with --native 1, the size the top and the bottom screen are rendered
+  // at instead of their place on the panel (cli.cpp screens); the app draws each on its place.
+  int render[4] = {0, 0, 0, 0};
+  int smooth = 0;                // --smooth: core::Start::smooth
+  int shot = 0;                  // --shot: core::Start::shot
   int place = 3;                 // the threads' placement (Main.java's PLACE)
   // How a held page flip waits (kms::Screens::open): 2 submitted by a thread of their own
   // (kms::Screens::kFlipThread, the default since 2026-12-13), 1 both panels' together in the
@@ -115,6 +120,13 @@ const char* usage();
 // source, apk_romfs.h's exact shape: both numbers decimal, the core refuses any other by name); a
 // name goes as the RomFS in `files` (the guest checks its numbers).
 core::Start start(const Options& o, char* source, size_t source_size);
+
+// The size each screen is rendered at with --native 1 (core::Start::screen_w, screen_h): the
+// place it has on its panel of panel_w[i] x panel_h[i] (0 top, 1 bottom). The top takes the whole
+// panel when a's lever has the panel bit (bit 3), else the largest 5:3 place; the bottom the
+// largest 4:3 place (app/jni/blit.h). On the RG DS Plus's 1024x768 panels: 1024x768 for both with
+// the ship lever, 1024x614 for the top without the panel bit. --render's sizes replace them.
+void screens(core::Start* a, const Options& o, const uint32_t panel_w[2], const uint32_t panel_h[2]);
 
 // Mesa's on-disk shader cache for this run (spike S44, docs/spikes/S44-texture-stall.md): on the
 // RG DS Plus Panfrost compiles its AFBC staging blit inside glTexSubImage2D, 3-5 s on the render

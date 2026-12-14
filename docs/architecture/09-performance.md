@@ -258,6 +258,42 @@ time unchanged. On the display, 85-117 pictures a run then came one refresh late
 failed in 3 of 9 runs. The later 2x setting with a larger present queue margin passed, so
 `native 1` stays a setting.
 
+### A higher resolution on the RG DS Plus
+
+The Plus has two 1024x768 panels. The default draws the top's 800x480 and the bottom's 640x480 on
+the whole panels, scaled by 1.28 x 1.6 and by 1.6. On 2026-12-14 we replayed the played boss
+fight (`build/plus-runs/20261213-170701-boss`, 150 s warm-up, 65 s measured) with the screens
+rendered larger (`--native 1 --render`). "Late" counts the top's pictures shown after the guest's
+VBlank they belong to, of about 1900.
+
+| Top | Bottom | Pictures a second, mean | Late |
+| --- | --- | --- | --- |
+| 800x480 (default, three runs) | 640x480 | 29.71, 29.86, 29.87 | 36, 35, 32 |
+| 720x540 | 640x480 | 29.67 | 134 |
+| 1024x480 (two runs) | 640x480 | 29.03, 29.45 | 100, 153 |
+| 1024x576 (two runs) | 640x480 | 28.81, 28.30 | 111, 142 |
+| 800x480 | 1024x768 | 28.00 | 168 |
+| 1024x768 | 640x480 | 25.51 | 383 |
+| 1024x768 | 1024x768 | 23.59 | 680 |
+
+Every larger size shows more late pictures; the panels' own size on both loses six pictures a
+second. The CPU's frame work stayed at 12.1-13.3 ms (p50), so the cost is the GPU's. The default
+stays. 720x540 holds about the top's pixel count and still came late more often; we have not
+found out why (it runs the `native 1` path, not the 2x one).
+
+The same day we tried a smoother upscale of the default's pictures (`--smooth 1`, the area mean
+of `app/jni/blit.h`). "Late" is again the top's.
+
+| Upscale | Boss: pictures a second, late | Hyrule Field: pictures a second, late of about 5680 |
+| --- | --- | --- |
+| nearest (default) | 29.75, 29.79; 93, 41 | 29.93; 8 |
+| area mean, four fetches a pixel | 27.06, 27.73; 240, 252 | not run |
+| area mean, one linear fetch | 29.36, 29.62; 40, 58 | 29.93; 24 |
+
+The one-fetch filter holds the rate within what two runs of the default differ by, but on Hyrule
+Field 118 pictures came a refresh early and 120 a refresh late against 32 and 35. It is a
+setting, off by default, until someone has looked at it on the device.
+
 ### ETC1 textures
 
 ETC1 and ETC1A4 are 58 % of the texture formats up to the title screen. Three ways to upload
