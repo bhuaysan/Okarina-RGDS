@@ -1,0 +1,25 @@
+# Open points
+
+What is known to be open, as of 2026-12-13 unless a point names a later date. `CLAUDE.md` points
+here.
+
+1. The Plus shows 26 to 28 pictures a second in the boss fight and on Hyrule Field. About one
+   picture in ten comes a refresh late; the verdict tool names the app's swap.
+2. A first start with empty shader caches waits about 50 seconds behind the progress text
+   (26.8 s of links, 23.0 s for the two vertex programs), then plays without a freeze. That is
+   a replay's result; the maintainer has not played a first start on the device yet.
+3. The Linux build is a developer build: a renderer STOP ends the game.
+4. The Plus's panels are filled from 800x480 and 640x480, scaled by 1.28 x 1.6 and by 1.6 with
+   nearest sampling. Rendering larger (`--native 1`, `--render`) costs pictures in the boss
+   replay at every size tried (2026-12-14, `docs/architecture/09-performance.md`), so the
+   default stays. `--smooth 1` blends the unequal pixels at almost no cost in the replays; the
+   maintainer compared captures of the panels' pictures on 2026-12-14 and keeps the sharp
+   default. The option stays. The maintainer played the top at 1024x576 on 2026-12-14
+   (`--native 1 --render 1024x576:640x480`): fine except in the boss fight's lightning, which
+   lagged. To do: offer the resolution to the player as a setting. The Linux build has no
+   settings a player can reach yet, only `okarina-linux`'s options and `next-run.txt`.
+5. The Plus has no motion sensor, so there is no aiming by motion on it. Measured on the device
+   on 2026-12-14: no chip answers on I2C buses 0, 2 and 5, and none on the free I2C-capable
+   pins (GPIO1_A0/A1, GPIO2_B1/B2, GPIO0_B5/B6), which carry no pull-ups either. The RG DS
+   has its sensor on bus 2 at 0x68.
+6. The RG DS needs a check that it still behaves as before.

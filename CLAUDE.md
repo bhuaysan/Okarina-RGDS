@@ -80,18 +80,7 @@ The RG DS is reached with `~/Tools/android-sdk/platform-tools/adb`.
 - Older text names `ROADMAP.md`, `AGENTS.md`, review files and round numbers. They are not in
   this repository. Fix such a reference when you touch its file, not in a sweep.
 
-## Open points (2026-12-13)
+## Open points
 
-1. The Plus shows 26 to 28 pictures a second in the boss fight and on Hyrule Field. About one
-   picture in ten comes a refresh late; the verdict tool names the app's swap.
-2. A first start with empty shader caches waits about 50 seconds behind the progress text
-   (26.8 s of links, 23.0 s for the two vertex programs), then plays without a freeze. That is
-   a replay's result; the maintainer has not played a first start on the device yet.
-3. The Linux build is a developer build: a renderer STOP ends the game.
-4. The pictures are scaled to the Plus's panels by 1.28 and 1.6. `--native 1` renders at the
-   panels' size and is not judged yet.
-5. The Plus has no motion sensor, so there is no aiming by motion on it. Measured on the device
-   on 2026-12-14: no chip answers on I2C buses 0, 2 and 5, and none on the free I2C-capable
-   pins (GPIO1_A0/A1, GPIO2_B1/B2, GPIO0_B5/B6), which carry no pull-ups either. The RG DS
-   has its sensor on bus 2 at 0x68.
-6. The RG DS needs a check that it still behaves as before.
+`docs/open-points.md` lists what is open. Read it before picking the next step, and update it
+when a point changes.
