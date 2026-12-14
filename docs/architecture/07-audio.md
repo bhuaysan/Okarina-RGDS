@@ -312,6 +312,20 @@ spin attack, Ganondorf hit by his own lightning. That run's replay counted 1418 
 the game ran at down to 95 % of real time, a stall longer than either setting covers. The smaller
 setting adds about 350 ms in shorter gaps around it.
 
+The stall is the GPU's. A replay with `--profile 1` showed it in those seconds: the render
+thread never waited for a frame and spent about 430 ms a second in the swap, and the guest
+process waited for a free frame slot, not for the sound. It made 52-54 guest frames a second
+instead of 60, so it made too little sound. The same replay with 16 / 40 ms and one change:
+
+| Run | Silence after 10 s |
+| --- | --- |
+| as played: 2x, `--smooth 1` | 1418 ms (0.49 %) |
+| 2x, `--smooth 0` | 536 ms (0.19 %) |
+| 1x (`--native 0`), `--smooth 1` | 0 ms |
+
+The crackle is the picture's cost, not the sound's: the lightning's effects fill more than the
+GPU can at 2x, and the smoothing adds to it.
+
 ### The callback
 
 The data callback reads the ring and resamples from 32728 Hz to the stream's rate. It uses a

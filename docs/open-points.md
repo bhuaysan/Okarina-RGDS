@@ -12,7 +12,8 @@ here.
 4. The Plus's panels are filled from 800x480 and 640x480, scaled by 1.28 x 1.6 and by 1.6 with
    nearest sampling. Rendering larger (`--native 1`, `--render`) costs pictures in the boss
    replay at every size tried (2026-12-14, `docs/architecture/09-performance.md`), so the
-   default stays. `--smooth 1` blends the unequal pixels at almost no cost in the replays; the
+   default stays. `--smooth 1` blends the unequal pixels at almost no cost in the replays (but
+   not in the lightning of the fight against Ganondorf, point 8); the
    maintainer compared captures of the panels' pictures on 2026-12-14 and keeps the sharp
    default. The option stays. The maintainer played the top at 1024x576 on 2026-12-14
    (`--native 1 --render 1024x576:640x480`): fine except in the boss fight's lightning, which
@@ -39,5 +40,7 @@ here.
    the fight against Ganondorf with it the same day: the sound matched the picture. It still
    crackles where many effects are on screen (the lightning ball, the spin attack). There the
    game falls to 95 % of real time and the ring runs empty, 0.37 % silence with the old setting
-   and 0.49 % with the new one (`docs/architecture/07-audio.md`). Open: what stalls the game in
-   those moments.
+   and 0.49 % with the new one (`docs/architecture/07-audio.md`). The stall is the GPU's fill:
+   the same replay counted 0.19 % silence with `--smooth 0` and none at 1x (`--native 0`). Open:
+   how the picture gets cheaper in those moments, and whether the menu's smoothing stays a
+   setting a player can pick.
