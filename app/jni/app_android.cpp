@@ -9,6 +9,7 @@
 #include <EGL/egl.h>
 #include <jni.h>
 #include <stdarg.h>
+#include <atomic>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -32,6 +33,7 @@ namespace {
 // The windows Main.java's surfaces give (ANativeWindow_fromSurface), under g_present_mu once the
 // render thread runs.
 ANativeWindow* g_window[2];
+std::atomic<int> g_battery{-1};
 }  // namespace
 
 // app_core.h's windows: the native windows and EGL window surfaces on them.
@@ -47,12 +49,20 @@ void release_window(int i) {
   if (g_window[i] != nullptr) ANativeWindow_release(g_window[i]);
   g_window[i] = nullptr;
 }
-// The in-game menu's battery and brightness: Android's own status bar and settings have them,
-// and no key opens the menu here yet.
-int battery() { return -1; }
+// The in-game menu's battery: only Java reaches it on Android, so Main.java's poll brings it
+// (menuStatus). No brightness: a window's brightness moves the bottom panel alone on the RG DS
+// (backlight 255 -> 179 at 70 %, backlight1 stayed 255; read at the device on 2026-12-14), and
+// the backlights' files are the system's. The resolution is the APK's setting
+// (docs/architecture/08-boundary-and-app.md, "Settings").
+int battery() { return g_battery.load(); }
 int brightness() { return -1; }
 void set_brightness(int) {}
+bool chooses_size() { return false; }
 }  // namespace platform
+
+extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Main_menuStatus(JNIEnv*, jclass, jint battery) {
+  g_battery.store(int(battery));
+}
 
 // app_core.h's display clock on Android: EGL_ANDROID_get_frame_timestamps and
 // EGL_ANDROID_presentation_time (`docs/reference/EGL_ANDROID_get_frame_timestamps - Khronos.txt`;

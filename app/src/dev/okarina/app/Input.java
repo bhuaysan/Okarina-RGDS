@@ -29,6 +29,7 @@ final class Input {
     static native void touch(boolean down, float x, float y);
     static native void stick(float x, float y);
     static native void thumb(int which, boolean down);
+    static native void menu(boolean down);
     static native void lost();
 
     // Item 146: the activity's window lost the focus (Main.onWindowFocusChanged). No key or
@@ -86,6 +87,16 @@ final class Input {
             final int which = e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_THUMBL ? 0 : 1;
             if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) thumb(which, true);
             else if (e.getAction() == KeyEvent.ACTION_UP) thumb(which, false);
+            return true;
+        }
+        // The key with Anbernic's mark opens the menu (docs/architecture/08-boundary-and-app.md,
+        // "The menu"). On the RG DS it is scancode 68, KEYCODE_F10 through the joypad's key layout
+        // (read at the device on 2026-12-14); BUTTON_MODE is the same key's name on the Plus. The
+        // press and the release are both consumed.
+        if (e.getKeyCode() == KeyEvent.KEYCODE_F10
+                || e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_MODE) {
+            if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) menu(true);
+            else if (e.getAction() == KeyEvent.ACTION_UP) menu(false);
             return true;
         }
         final int b = bit(e.getKeyCode());

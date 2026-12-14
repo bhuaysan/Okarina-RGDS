@@ -177,6 +177,8 @@ int brightness() {
   return percent;
 }
 
+bool chooses_size() { return true; }
+
 void set_brightness(int percent) {
   if (percent < 1) percent = 1;
   if (percent > 100) percent = 100;

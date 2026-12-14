@@ -29,4 +29,7 @@ here.
    day and found nothing wrong; the counter switched on from the menu showed at once, the
    menu came back after the lid was closed and opened, and the line over the game after a save
    appeared.
-   Open: a key for it on the RG DS, touch in the menu, a picture per slot.
+   On the RG DS the key opens the menu since 2026-12-14. The maintainer used it there the same
+   day: it works, a save and a load too; the system's focus move at the key shows but does not
+   disturb. Open: the brightness on the RG DS (an app reaches the bottom panel only), touch in
+   the menu, a picture per slot.

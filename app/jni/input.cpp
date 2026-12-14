@@ -15,6 +15,10 @@ extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Input_thumb(JNIEnv*, jcla
   input::thumb(int(which), down != 0);
 }
 
+extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Input_menu(JNIEnv*, jclass, jboolean down) {
+  input::menu_button(down != 0);
+}
+
 extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Input_touch(JNIEnv*, jclass,
                                                                        jboolean down, jfloat x,
                                                                        jfloat y) {

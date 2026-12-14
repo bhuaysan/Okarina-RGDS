@@ -343,8 +343,8 @@ kept from the game while a load's chord holds it. L3 and R3 alone act on their r
 
 ### The menu
 
-The RG DS Plus has a key with Anbernic's mark beside the home key. It opens a menu over the
-game. The key is the joypad's `BTN_MODE` (316), read at the device on 2026-12-14; the home key
+Both devices have a key with Anbernic's mark beside the home key. It opens a menu over the
+game. On the Plus the key is the joypad's `BTN_MODE` (316), read at the device on 2026-12-14; the home key
 is another device (`adc-keys-back`, 309), so the two cannot be confused.
 
 While the menu is open the game stands still. The render thread reads no frame, so the guest
@@ -382,10 +382,22 @@ The settings live in `settings.txt` in the run's folder. `okarina-linux` reads i
 start; an explicit `--native` or `--render` wins over the file's size. Brightness is not kept:
 it is the system's value, and the menu only changes it.
 
-Known limits. The menu opens only on the Plus: no key opens it on the RG DS (Android) yet,
-where the battery and the brightness are also not read. It does not take touches. The slots
-show the time of their save, not a picture. A slot takes about 45 MB (measured on the Plus on
-2026-12-14, one save in the Kokiri replay).
+On the RG DS (Android) the same key is scancode 68, `KEYCODE_F10` through the joypad's key
+layout, and the system already uses it: at every press `system_server` moves the key focus to
+the other display (`KEYCODE_F10: switchFocusedScreen` in logcat, 2026-12-14). The app cannot
+stop that; consuming the key does not. So the app takes the key for the menu and makes the
+focus move harmless: the window on the second display takes the focus too and hands its keys
+and joystick events to the activity. Before, that window refused the focus and the buttons
+were dead after every second press of the key.
+
+Known limits. On the RG DS two entries say "not available". The top screen's size is the
+APK's setting there ("Settings" below). The brightness cannot be set for both panels from an
+app: a window's brightness moved the bottom panel alone (backlight 255 to 179 at 70 %, the top
+panel's stayed 255, read on 2026-12-14), and the backlights' files belong to the system.
+Smoothing acts only on a screen drawn larger than it was rendered; with the RG DS's default
+resolution none is, and the menu's hint line says so. The menu does not take
+touches. The slots show the time of their save, not a picture. A slot takes about 45 MB
+(measured on the Plus on 2026-12-14, one save in the Kokiri replay).
 
 ### HOME and SLEEP
 

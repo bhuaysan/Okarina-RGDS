@@ -218,6 +218,7 @@ std::condition_variable g_menu_cv;
 int g_menu_keys[16];
 int g_menu_nkeys = 0;  // under g_menu_mu
 menu::State g_menu;
+std::atomic<bool> g_enlarged[2];  // present(): the screen's image is smaller than its place
 int g_menu_render_now = 0;  // the menu::kRenderList entry this run renders at; -1 none of them
 constexpr const char* kMenuQuit = "the player ended the game from the menu";
 // A line shown over the game for kToastNs after a savestate's answer (the render thread's).
@@ -1371,6 +1372,7 @@ bool present(EGLDisplay display, EGLContext context, Screen& s, GLuint image, ui
   glBindTexture(GL_TEXTURE_2D, image);
   const int filter = blit::filter({s.x, s.y, s.w, s.h}, int(tex_h), int(tex_w), g_opt.native == 2,
                                   g_opt.smooth != 0);
+  g_enlarged[index].store(blit::smooths({s.x, s.y, s.w, s.h}, int(tex_h), int(tex_w)));
   // blit.h's `reduce` 2 reads through a linear sampler, made once in each context.
   static GLuint linear = 0;
   static EGLContext linear_in = EGL_NO_CONTEXT;  // a later run's context has no such sampler
@@ -2369,6 +2371,7 @@ void menu_view(const Run& r, const Screen* screen, menu::View* v) {
   if (now > 0 && localtime_r(&now, &tm) != nullptr) strftime(v->clock, sizeof v->clock, "%H:%M", &tm);
   v->battery = platform::battery();
   v->render_now = g_menu_render_now;
+  v->enlarged = g_enlarged[0].load() || g_enlarged[1].load();
   for (int i = 0; i < menu::kSlots && r.states[0] != '\0'; ++i) {
     char dir[1300];
     struct stat st;
@@ -2449,6 +2452,7 @@ bool menu_hold(Run& r, bool sound, const boundary::Control& c, EGLDisplay displa
   s.open = true, s.page = 0, s.sel = menu::kResume, s.confirm = false, s.message[0] = '\0';
   s.set.counter = g_counter.load() ? 1 : 0;  // R3 may have changed it
   s.brightness = platform::brightness();
+  s.sizes = platform::chooses_size();
   const uint64_t t0 = now_ns();
   const uint32_t gt = boundary::load(c.guest_timeouts), at = boundary::load(c.audio_timeouts);
   LOG("MENU opened after frame %u: no frame is read until it closes; the guest waits on the full "

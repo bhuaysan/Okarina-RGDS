@@ -118,6 +118,7 @@ import android.text.style.ForegroundColorSpan;
 import android.text.SpannableStringBuilder;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
+import android.os.BatteryManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -239,6 +240,8 @@ public final class Main extends Activity {
     // Item 131: the newest line about a savestate ("saved: ...", "load refused: ..."), once;
     // null when there is no new one. Shown over the lower panel for NOTE_MS.
     private static native String note(long run);
+    // The in-game menu (app_android.cpp): the battery in percent for its status line.
+    private static native void menuStatus(int battery);
     private static final int NOTE_MS = 3000;
     // Round 138 (ROADMAP item 74): a system event for the game, written into the boundary's
     // app_event word (runtime/shared/boundary.h, "System events"; app/jni/input.cpp): HOME (1) or
@@ -576,10 +579,19 @@ public final class Main extends Activity {
     private TextView noteText;  // item 131: a savestate's line, for NOTE_MS
     private final Runnable hideNote = () -> noteText.setVisibility(View.GONE);
     private final Handler poll = new Handler(Looper.getMainLooper());
+    private int statusTick;
+
+    private int batteryPercent() {
+        final BatteryManager bm = getSystemService(BatteryManager.class);
+        final int p = bm == null ? -1 : bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+        return p >= 0 && p <= 100 ? p : -1;
+    }
+
     private final Runnable check = new Runnable() {
         @Override public void run() {
             if (!started) return;
             final String why = running(run) ? null : ended(run);
+            if (statusTick++ % 40 == 0) menuStatus(batteryPercent());
             final String n = note(run);
             if (n != null) {
                 noteText.setText(n);
@@ -1246,12 +1258,25 @@ public final class Main extends Activity {
             Log.i(TAG, "FAIL no presentation display: one screen has nowhere to go");
             return;
         }
-        presentation = new Presentation(this, ds[0]);
+        // The RG DS's system moves the key focus to the other display at every press of the key
+        // with Anbernic's mark (system_server's "KEYCODE_F10: switchFocusedScreen" in logcat,
+        // 2026-12-14), also when the app consumes the key. So the presentation takes the focus
+        // too and hands its keys and joystick events to the activity: the buttons arrive
+        // whichever display has the focus.
+        presentation = new Presentation(this, ds[0]) {
+            @Override
+            public boolean dispatchKeyEvent(KeyEvent key) {
+                return Main.this.dispatchKeyEvent(key);
+            }
+
+            @Override
+            public boolean dispatchGenericMotionEvent(MotionEvent motion) {
+                return Main.this.dispatchGenericMotionEvent(motion);
+            }
+        };
         SurfaceView other = new SurfaceView(presentation.getContext());
         other.getHolder().addCallback(new Holder(onPresentation));
         presentation.setContentView(other);
-        // Round 082: the presentation never takes the key focus: the buttons reach the activity.
-        presentation.getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
         presentation.show();
         displayId[onPresentation] = ds[0].getDisplayId();
         Log.i(TAG, "presentation on display " + ds[0].getDisplayId() + "; top screen on display "

@@ -91,6 +91,12 @@ int main(int argc, char** argv) {
     EXPECT(press(s, kKeyLeft, 10) == kSetting && s.brightness == kBrightnessMin);
     EXPECT(press(s, kKeyRight, 30) == kSetting && s.brightness == 100);
     s.brightness = -1;  // a platform without it: nothing moves
+    s.sizes = false;    // a platform that sets the size elsewhere: nothing moves either
+    s.sel = kRender;
+    const int render = s.set.render;
+    EXPECT(press(s, kKeyRight) == kNone && s.set.render == render);
+    s.sizes = true;
+    s.sel = kBrightness;
     EXPECT(press(s, kKeyRight) == kNone && s.brightness == -1);
     s.sel = kDeadZone;
     EXPECT(s.set.dead_zone == 10);

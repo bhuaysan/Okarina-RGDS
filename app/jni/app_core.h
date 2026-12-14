@@ -87,6 +87,8 @@ int battery();
 int brightness();
 // Sets both panels to `percent` (1..100).
 void set_brightness(int percent);
+// Whether the platform's start reads the menu's size of the top screen (menu.h, Settings::render).
+bool chooses_size();
 
 }  // namespace platform
 

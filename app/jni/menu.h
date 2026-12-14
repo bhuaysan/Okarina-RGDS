@@ -110,6 +110,7 @@ struct State {
   int slot = 1;  // 1..kSlots
   Settings set;
   int brightness = -1;   // the panels' brightness in percent; -1: the platform has none
+  bool sizes = true;     // the platform takes Settings::render at its start (Android: the APK's own)
   bool confirm = false;  // "Quit game" was chosen once: the next A ends the run
   char message[64] = ""; // one line for the player on the top screen ("" none)
 };
@@ -152,6 +153,7 @@ inline Action key(State& s, Key k) {
           s.slot = (s.slot - 1 + kSlots + d) % kSlots + 1;
           return kRedraw;
         case kRender:
+          if (!s.sizes) return kNone;
           s.set.render = (s.set.render + kRenders + d) % kRenders;
           return kSetting;
         case kSmooth:
@@ -204,6 +206,7 @@ struct View {
   char clock[8] = "";            // "12:41"; "" when the time is not known
   int battery = -1;              // percent; -1: none
   char slot[kSlots][20] = {};    // when each slot was saved ("12-14 12:31"); "" empty
+  bool enlarged = true;          // a screen is drawn larger than it was rendered
   int render_now = 0;            // the kRenderList entry this run renders at; -1: none of them
   char info[kInfoLines][kInfoCols] = {};
 };
@@ -258,7 +261,10 @@ inline void value(const State& s, const View& v, int item, char* out, size_t siz
       snprintf(out, size, "< Slot %d: %s >", s.slot, at[0] != '\0' ? at : "empty");
       break;
     }
-    case kRender: snprintf(out, size, "< %s >", kRenderList[s.set.render].name); break;
+    case kRender:
+      if (!s.sizes) snprintf(out, size, "not available");
+      else snprintf(out, size, "< %s >", kRenderList[s.set.render].name);
+      break;
     case kSmooth: snprintf(out, size, "< %s >", s.set.smooth ? "on" : "off"); break;
     case kCounter: snprintf(out, size, "< %s >", s.set.counter ? "on" : "off"); break;
     case kBrightness:
@@ -275,8 +281,15 @@ inline const char* hint(const State& s, const View& v) {
     case kLoadState: return "A: load. The game restarts from it.";
     case kSaveState: return "A: save   Left/Right: slot";
     case kRender:
+      if (!s.sizes) return "Set in this build's own settings.";
       return s.set.render != v.render_now ? "Applies at the next start."
                                           : "Larger sizes can cost speed.";
+    case kBrightness:
+      return s.brightness < 0 ? "Set it in the system's quick settings."
+                              : "D-pad: choose   A: select   B: back";
+    case kSmooth:
+      return v.enlarged ? "Softens a screen drawn enlarged."
+                        : "No effect: no screen is enlarged.";
     case kScreenshot: return "A: both screens into one picture";
     default: return "D-pad: choose   A: select   B: back";
   }
