@@ -3,11 +3,17 @@
 What is known to be open, as of 2026-12-13 unless a point names a later date. `CLAUDE.md` points
 here.
 
-1. The Plus shows 26 to 28 pictures a second in the boss fight and on Hyrule Field. About one
-   picture in ten comes a refresh late; the verdict tool names the app's swap.
-2. A first start with empty shader caches waits about 50 seconds behind the progress text
-   (26.8 s of links, 23.0 s for the two vertex programs), then plays without a freeze. That is
-   a replay's result; the maintainer has not played a first start on the device yet.
+1. The Plus fails its rate criterion P1 by one picture (2026-12-15, the installed
+   `v0.0.1-171-ga461c07-dirty`, `docs/architecture/09-performance.md`, "The result on the RG DS
+   Plus"). `kokiri` and `hyrule` are locked in 3 of 3 replays each, `boss` in none of 3. There
+   guest frame 5109, about 85 s into the recording, comes 3 or 4 refreshes late on both panels
+   in every run: that second uploads 41 textures (52-54 ms) and loads 4 shader binaries (5-6 ms).
+   As a whole `boss` is 99.82-99.94 % on time at 29.85 pictures a second. The 26 to 28
+   pictures a second seen on 2026-12-13 are gone in both scenes.
+2. A first start with empty shader caches waited 13 s behind the progress text on 2026-12-15,
+   then played locked (P5 passes; it was about 50 s on 2026-12-13). The text still says "about
+   half a minute". That is a replay's result; the maintainer has not played a first start on
+   the device yet.
 3. The Linux build is the player's mode since 2026-12-14: a draw the renderer cannot make is
    left out, told once per kind (log line, a log in the game folder's `logs/`, a line over the
    top screen), and the game plays on; a guest STOP still ends it. Checked with two kokiri
@@ -120,3 +126,13 @@ here.
    Not done: the shader cache keeps the binaries that an older build made. Their keys hold the
    GLSL text, so a changed translation leaves the old files behind. With the pairs the cache is
    90 MB a build.
+11. The Plus fails its heat criterion P2 for the same picture as point 1, not for heat
+   (2026-12-15). In both chains, on the charger and on battery, round 2's `hyrule` is locked and
+   its `boss` is not: 99.92 and 99.73 % on time, one picture 2 or more refreshes late on each
+   panel. The CPU sensor reached 64.4 and 63.9 °C in 26.6 minutes and nothing was throttled.
+   `boss` in round 1 on the charger had the worst minute of all runs, 98.90 % on time on one
+   panel; no other run repeated it (99.42 % or more).
+12. In the maintainer's played run on the Plus (2026-12-15, 34 minutes, nothing wrong at the
+   device) the app's RSS rose steadily from 106 MB after two minutes to 132 MB at the end, and
+   the available memory fell from 503 to 472 MB. The floor of P3 is 256 MB, so a session of that
+   length is far from it. Not known: what grows, and whether it stops.

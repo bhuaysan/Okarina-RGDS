@@ -53,11 +53,49 @@ maintainer set that single picture aside for the gate pack.
 
 ### The rest of the ship gate
 
-| Criterion | Rule |
+This table and the gate above are the RG DS's. The Plus has its own, in the next section.
+
+| Criterion on the RG DS | Rule |
 | --- | --- |
 | frame rate | 30 fps locked, as above |
 | memory | RSS under 900 MiB |
 | heat | no throttle in a 20-minute run: Thermal Status 0 throughout, no CPU or GPU frequency ceiling lowered by the kernel |
+
+### The ship gate on the RG DS Plus
+
+The maintainer set these criteria on 2026-12-14. Two of the RG DS's rules say nothing on the Plus.
+RSS leaves out the GPU's buffers, and the one crash from lack of memory came at 544 MB of RSS
+with 4 MB available. BananaOS has no Thermal Status, and its first trip point is 70 °C.
+
+All of them hold for the default settings: the top at 800x480, the bottom at 640x480, sharp
+(`--smooth 0`), sound on, the brightness and volume as they are set.
+
+| Criterion | Rule |
+| --- | --- |
+| P1 rate | `kokiri`, `hyrule` and `boss` replayed three times each, after one run each that does not count: all 9 runs locked, by the rule above |
+| P2 heat | `kokiri, hyrule, boss` twice in a row without a pause, about 26 minutes: the last two replays locked. Once on the charger and once on battery. Throttling does not fail the chain |
+| P3 memory | `MemAvailable` never under 256 MB in any acceptance run; in the chain each scene's lowest value in round 2 at most 32 MB under round 1's; no out-of-memory line in `dmesg`. CMA, shmem and RSS are written down without a limit |
+| P4 stability | every run ends with `END ok`, and its log has no `pica: STOP`, `Killed` or `MESA: error` and no draw left out |
+| P5 first start | a `kokiri` replay with empty shader caches: P4, locked after the wait, and the progress text on the panels while it waits. The wait's length has no limit |
+| P6 played run | the maintainer plays freely for about 20 minutes and finds nothing wrong; P3's floor and P4 hold |
+| P7 battery | a measurement without a limit: the power, and the hours it gives |
+
+`sh tools/linux/accept.sh` makes the runs, and its `report` judges them (`docs/development.md`,
+"The RG DS Plus"). A criterion that asks for a run nobody made is "not measured", never a pass.
+
+**The window.** Each replay warms up for 30 s and is measured up to 5 s before its recording
+ends: 300 s of `kokiri`, 200 s of `hyrule`, 185 s of `boss`. The 30 s hold the boot, the title
+and the save's load. A long window thins out a short bad stretch, so the report also prints the
+lowest on-time share of any 60 seconds in a row. That number is not judged.
+
+**What the chain does not show.** Each replay is a process of its own and gives its memory back
+at its end. Round 2 against round 1 therefore shows only what outlives a process. A leak inside
+one process is caught by the 256 MB floor alone. The restarts also cool the device a little, so
+the chain is milder than 26 minutes of play.
+
+ASSUMPTION: 256 MB and 32 MB are set, not derived from a failure. The lowest value seen before
+they were set was 488 MB. A run that stays above the floor and still runs out of memory would
+prove them wrong.
 
 ## The result
 
@@ -74,6 +112,36 @@ Measured on the RG DS (measurement log):
 
 Memory at the gate (2026-12-02): the app process 264-275 MB RSS, the guest process 85-91 MB.
 At 2x the app process reached 327-334 MB (2026-12-08). Both are far under 900 MiB.
+
+### The result on the RG DS Plus
+
+Measured on 2026-12-15 with the installed `v0.0.1-171-ga461c07-dirty`: commit a461c07 and changes
+not committed when it was built. Kernel 7.2.7-banana, brightness 499 of 1666 on both panels,
+speaker level 100 %. The chain on battery ran at 20.9 °C in the room; for the runs on the charger
+nobody read it. "On time" is the share outside the transition seconds, the worse panel first to last over
+the runs.
+
+| Criterion | Verdict | Numbers |
+| --- | --- | --- |
+| P1 rate | **fail** | `kokiri` locked in 3 of 3 (99.96-99.98 % on time), `hyrule` in 3 of 3 (99.98-100 %), `boss` in 0 of 3 (99.82-99.94 %, but one picture 2 or more refreshes late on each panel in every run) |
+| P2 heat, charger | **fail** | 26.6 minutes; round 2: `hyrule` locked (99.97 %), `boss` not (99.92 %, the same one picture). CPU sensor at most 64.4 °C, GPU sensor 63.3 °C; never throttled, CPU 1992 MHz and GPU 800 MHz throughout |
+| P2 heat, battery | **fail** | 26.6 minutes; round 2: `hyrule` locked (99.98 %), `boss` not (99.73 %, the same one picture). CPU sensor 45.6 to at most 63.9 °C, GPU sensor 62.8 °C; never throttled |
+| P3 memory | **pass** | lowest available 456 MB over 26 runs (in the played run; 489 MB in the replays); round 2 at most 6 MB under round 1 (`kokiri` on the charger); no out-of-memory line |
+| P4 stability | **pass** | 26 of 26 runs clean |
+| P5 first start | **pass** | 13 s from the program's start to the first picture, the progress text captured on the panels ("905 of 1064 (9 s)"), then locked (99.96 %) |
+| P6 played run | **pass** | 34 minutes on battery, the maintainer found nothing wrong; lowest available 456 MB, `END ok`; CPU sensor at most 65.0 °C, never throttled |
+| P7 battery | measured | 3.55 W on average, 5.0 hours from 4247 mAh at that mean current; the charge fell from 100 to 91 % in 26.6 minutes, which gives 4.9 hours |
+
+No replay had silence or an underrun outside the transition seconds. The lowest on-time share of any
+60 seconds was 98.90 %, in `boss` of round 1 of the chain; in the nine counted runs of P1 it was
+99.68 %. Written down without a limit: CMA free 72-254 MB, shmem up to 152 MB, the app's RSS up
+to 133 MB, the guest's up to 94 MB. The played run had 547 ms of silence in all, 241 ms of it
+between seconds 480 and 490; it has no on-time share, because a played run is not profiled.
+
+**What fails `boss`.** It is one picture, guest frame 5109, about 85 s into the recording. In that
+second the app uploads 41 textures (52-54 ms) and loads 4 shader binaries (5-6 ms), and the
+picture comes 3 or 4 refreshes late. The game draws on meanwhile, so the rule sees no load pause.
+The window of the earlier boss measurements (150 s warm-up, 65 s measured) began after it.
 
 ## Where the time goes
 
@@ -358,8 +426,18 @@ at least six of the seven samples of seconds 225-300, and four were throttled in
 to a mean of 1509-1690 MHz. Two of the four started without a pause to cool; the other two
 started at 54 °C. [Audio](07-audio.md) has what throttling costs the sound.
 
-Open: a player reaches that fight after a long session, not from a start at 55 °C. No replay
-shows what the temperature is then; only a played session does.
+The acceptance chain of 2026-12-15 (26.6 minutes of `kokiri`, `hyrule` and `boss` twice, on the
+charger) rose from 55.0 to at most 64.4 °C and was never throttled. The same chain on battery rose
+from 45.6 to 63.9 °C, at 20.9 °C in the room.
+
+Open: a player reaches the fight against Ganondorf after a long session, not from a start at
+55 °C. The chain does not hold that fight, so no run shows what the temperature is then.
+
+The battery is 4247 mAh (`charge_full_design`). In the chain on battery the game drew 3.55 W on
+average, 815-892 mA a replay (2026-12-15, brightness 499 of 1666, WLAN on for SSH). `current_avg`
+is in µA and negative while the battery discharges: `charge_now` fell by 389 mAh over the chain,
+which is the same current. The played run of the same day had both panels at full brightness
+(1666) and drew 5.46 W on average, 89 to 70 % in 34 minutes: about 3 hours from a full battery.
 
 **Measuring heats the device.** Panfrost's job times (`profiling` in the GPU's sysfs folder,
 read from each DRM client's fdinfo once a second over SSH) throttled the CPU in most runs:
