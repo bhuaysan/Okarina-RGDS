@@ -120,3 +120,7 @@ here.
    Not done: the shader cache keeps the binaries that an older build made. Their keys hold the
    GLSL text, so a changed translation leaves the old files behind. With the pairs the cache is
    90 MB a build.
+
+   The 16.9 minutes can be skipped with a cache pulled from a device (`docs/builder.md`, "The
+   shader cache in the APK"): 5.4 s on the RG DS (2026-12-15). Only the builder on the PC can pack
+   one. Open: the first start of a player who has no such cache still takes the whole time.

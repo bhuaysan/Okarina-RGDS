@@ -9,7 +9,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import apk, build, keys, rom, sign
+from . import apk, build, keys, rom, shaderpack, sign
 from .settings import GYRO_INVERT, LANGUAGES, RESOLUTIONS, Settings, SettingsError
 
 # In a checkout the template and romtool are where app/build.sh --template and the CMake build
@@ -53,6 +53,10 @@ def _parser() -> argparse.ArgumentParser:
     b.add_argument("--language", choices=list(LANGUAGES), default=d.language,
                    help="the game's language if the version has it, else English (default: the "
                         "device's; the in-game menu can change it)")
+    b.add_argument("--shader-cache", type=Path, default=None, metavar="DIR",
+                   help="a shader cache pulled from an RG DS (tools/shader-cache.sh pull): the "
+                        "first start copies it instead of building the shaders for about 17 "
+                        "minutes, as long as the device has the same graphics driver")
     sh = sub.add_parser("shell", help="sign the template as the release shell, which imports "
                                       "the ROM on the device (no game data)")
     sh.add_argument("--out", required=True, type=Path, help="the shell APK to write")
@@ -108,9 +112,10 @@ def main(argv: list[str] | None = None) -> int:
             raise apk.ApkError(f"no template APK at {template}: give --template "
                                "(sh app/build.sh --template <dir> makes one)")
         print(OWN_USE)
-        r = build.build(a.rom, a.out, template, _romtool(a.romtool), s, a.key_dir)
+        r = build.build(a.rom, a.out, template, _romtool(a.romtool), s, a.key_dir,
+                        shader_cache=a.shader_cache)
     except (SettingsError, rom.RomError, apk.ApkError, sign.SignError, keys.KeyFileError,
-            OSError) as e:
+            shaderpack.PackError, OSError) as e:
         print(f"oot3d-builder: {e}", file=sys.stderr)
         print("BUILD: FAIL", file=sys.stderr)
         return 1

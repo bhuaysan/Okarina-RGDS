@@ -128,6 +128,10 @@ You can build the game APK on a Linux computer. Then you install it with `adb`.
 
 The first build makes a signing key in `~/.config/oot3d-builder/`. Keep this key.
 
+The first start of the game builds its shaders, which takes about 20 minutes. You can keep the
+result for a later installation on an RG DS with the same graphics driver. Get it from the device
+with `sh tools/shader-cache.sh pull`. Then build the APK with `--shader-cache build/shader-cache`.
+
 The options of the `build` command and the signing key: [docs/development.md](docs/development.md#build-the-game-apk-with-the-cli).
 
 ### Tests

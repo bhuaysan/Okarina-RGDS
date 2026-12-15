@@ -34,7 +34,7 @@ public final class ShadersTest {
         check(Shaders.progress(412, 1036, false).equals("412 of 1036 shaders"), "progress en");
         check(Shaders.progress(412, 1036, true).equals("412 von 1036 Shadern"), "progress de");
         for (boolean de : new boolean[] {false, true}) {
-            for (String k : new String[] {"title", "body", "list"}) {
+            for (String k : new String[] {"title", "body", "packed", "list"}) {
                 final String t = Shaders.text(k, de);
                 check(t != null && !t.isEmpty(), k + " empty");
             }

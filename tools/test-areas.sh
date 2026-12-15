@@ -42,6 +42,7 @@ while IFS= read -r p || [ -n "$p" ]; do
     builder-apk/*|tests/builder-apk/*) add builder-apk ;;
     tests/tools/*|tools/device-suite.sh|tools/device-runall.sh) add tools ;;
     tools/perf-attribute.py) add app tools ;;  # round 151: tests/app reads the app's lines with it
+    tools/shader-cache.sh) add tools ;;  # tests/tools/shader-cache-check.sh, a fake adb
     tools/scene-sweep.py) add tools ;;  # tests/tools/scene-sweep-check.py, synthetic inputs
     tools/room-state.py) add tools ;;  # tests/tools/room-state-check.py, synthetic inputs
     tools/material-sweep.py|tools/material-judge.cpp) add tools ;;  # tests/tools/material-sweep-check.py

@@ -31,25 +31,29 @@ EGLContext context32(EGLDisplay display, EGLConfig config, EGLContext share) {
 
 // "<result>\n<why>" (shader_prep::result_name; why empty for current and complete). Blocking:
 // Main.java calls it on a thread of its own. `files` is the app's files directory, `romfs` the
-// run's RomFS spec, `code` the run's code.elf, `version_code` the APK's versionCode.
+// run's RomFS spec, `code` the run's code.elf, `pack` the APK's shader pack as such a spec or empty
+// (shader_pack.h), `version_code` the APK's versionCode.
 extern "C" JNIEXPORT jstring JNICALL Java_dev_okarina_app_Main_shaderPrepare(
-    JNIEnv* env, jclass, jstring files, jstring romfs, jstring code, jlong version_code, jlong id) {
+    JNIEnv* env, jclass, jstring files, jstring romfs, jstring code, jstring pack,
+    jlong version_code, jlong id) {
   const char* f = env->GetStringUTFChars(files, nullptr);
   const char* r = env->GetStringUTFChars(romfs, nullptr);
   const char* e = env->GetStringUTFChars(code, nullptr);
+  const char* p = env->GetStringUTFChars(pack, nullptr);
   static thread_local char result[400];  // tests/app's NewStringUTF keeps the pointer
   {
     std::lock_guard<std::mutex> l(g_mu);
     const shader_prep::Stop stop{&g_stops, int64_t(id)};
     const shader_link::Args a = {f, r, e, int64_t(version_code),
                                  shader_link::Egl{default_display, context32, "GLES 3.2", false},
-                                 true};
+                                 true, p};
     const shader_prep::Outcome o = shader_link::prepare(a, &g_progress, &stop);
     snprintf(result, sizeof result, "%s\n%s", shader_prep::result_name(o.result), o.why);
   }
   env->ReleaseStringUTFChars(files, f);
   env->ReleaseStringUTFChars(romfs, r);
   env->ReleaseStringUTFChars(code, e);
+  env->ReleaseStringUTFChars(pack, p);
   return env->NewStringUTF(result);
 }
 

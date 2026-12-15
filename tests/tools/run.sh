@@ -22,6 +22,7 @@ bgwait() { # bgwait <name>: the job's exit code
 bgstart perf-tools python3 tests/tools/perf-tools-check.py "$FIX/perf-tools"
 bgstart device-measure sh tests/tools/device-measure-check.sh "$FIX/device-measure"
 bgstart linux-measure sh tests/tools/linux-measure-check.sh "$FIX/linux-measure"
+bgstart shader-cache sh tests/tools/shader-cache-check.sh "$FIX/shader-cache"
 bgstart device-profile python3 tests/tools/device-profile-check.py "$FIX/device-profile"
 bgstart replay-same python3 tests/tools/replay-same-check.py "$FIX/replay-same"
 bgstart scene-sweep python3 tests/tools/scene-sweep-check.py "$FIX/scene-sweep"
@@ -781,6 +782,11 @@ fi
 
 # --- item 147 slice 2c (D63): tools/linux-measure.sh without a device -----------------------------
 # (tests/tools/linux-measure-check.sh): its refusals by name and a scene's steps as --dry-run prints them.
+if bgwait shader-cache && [ "$(tail -n 1 "$FIX/shader-cache.txt")" = "SHADER CACHE CHECK: PASS" ]; then
+  echo "ok:   tools/shader-cache.sh against a fake adb: $(grep -c '^ok:' "$FIX/shader-cache.txt") cases (a pull by root and by run-as, a second one, the refusals)"
+else
+  echo "FAIL: the shader-cache check:"; sed 's/^/      /' "$FIX/shader-cache.txt" | tail -n 12; fail=1
+fi
 if bgwait linux-measure &&
    tail -n 1 "$FIX/linux-measure.txt" | grep -q '^LINUX MEASURE CHECK: PASS [0-9]* cases$'; then
   echo "ok:   tools/linux-measure.sh without a device: $(tail -n 1 "$FIX/linux-measure.txt" | sed 's/.*PASS //'): the refusals by name, a scene's steps over SSH in order with the device's state before and after the run (--dry-run), tools/linux-state.py's line"

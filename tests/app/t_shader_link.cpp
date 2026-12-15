@@ -124,6 +124,12 @@ const GLubyte* glGetString(GLenum name) {
 
 namespace fshader {
 void set_binary_dir(const char* dir) { g_binary_dir = dir; }
+// Whether the cache holds the file of `key`, as fshader.cpp names it: then the program is cached.
+static bool on_disk(uint64_t key) {
+  char name[32];
+  snprintf(name, sizeof name, "/%016llx.bin", (unsigned long long)key);
+  return access((g_binary_dir + name).c_str(), F_OK) == 0;
+}
 Prelinked prelink(bool vertex, const char* source) {
   if (t_current == EGL_NO_CONTEXT) g_misuse.fetch_add(1);
   g_prelinks.fetch_add(1);
@@ -132,7 +138,7 @@ Prelinked prelink(bool vertex, const char* source) {
     g_texts.push_back(std::string(vertex ? "V:" : "F:") + source);
   }
   if (g_fail_job_text.load() && strstr(source, "INSTANCED") != nullptr) return Prelinked::kFailed;
-  return Prelinked::kLinked;
+  return on_disk(prelink_key(vertex, source)) ? Prelinked::kCached : Prelinked::kLinked;
 }
 // The fake's keys: the vertex program 0x1111, its instanced variant 0x2222, a fragment program
 // 0x3000 and its text's length.
@@ -149,7 +155,7 @@ Prelinked prelink_pair(uint64_t key, const char* vertex, const char* fragment) {
   g_pair_links.fetch_add(1);
   std::lock_guard<std::mutex> l(g_mu);
   g_pairs.push_back(std::string(key >> 32 == 0x2222 ? "I:" : "P:") + fragment);
-  return Prelinked::kLinked;
+  return on_disk(key) ? Prelinked::kCached : Prelinked::kLinked;
 }
 }  // namespace fshader
 namespace vshader {
@@ -320,13 +326,14 @@ EGLContext context32(EGLDisplay d, EGLConfig c, EGLContext s) { return fake_cont
 
 shader_prep::Outcome run(const std::string& files, const std::string& romfs,
                          const std::string& code, bool no_surface, int64_t version,
-                         const shader_prep::Stop* stop = nullptr, bool pairs = false) {
+                         const shader_prep::Stop* stop = nullptr, bool pairs = false,
+                         const char* pack = nullptr) {
   reset();
   shader_prep::Progress p;
   const shader_link::Args a = {files.c_str(), romfs.c_str(), code.c_str(), version,
                                shader_link::Egl{fake_display, context32,
                                                 no_surface ? "GLES 3" : "GLES 3.2", no_surface},
-                               pairs};
+                               pairs, pack};
   const shader_prep::Outcome o = shader_link::prepare(a, &p, stop);
   CHECK(p.phase.load() == shader_prep::kDone);
   // Lifetimes: every context and surface the links made is gone, whatever the outcome.
@@ -500,6 +507,104 @@ int main(int argc, char** argv) {
   const shader_prep::Stop stop{&stops, 1};
   o = run(files, spec, code, true, 12, &stop);
   CHECK(o.result == shader_prep::kStopped && g_prelinks.load() == 0 && !exists(stamp));
+
+  // 9. The APK's shader pack (shader_pack.h): a program it has is copied into the cache and not
+  //    linked, the others link; then the pack's files beside the list are copied too.
+  {
+    const std::string dir = files + "/shader-cache/";
+    auto name = [&](uint64_t k) {
+      char s[32];
+      snprintf(s, sizeof s, "%016llx.bin", (unsigned long long)k);
+      return dir + s;
+    };
+    auto slurp = [](const std::string& p) {
+      std::string s(64, '\0');
+      const int fd = open(p.c_str(), O_RDONLY);
+      const ssize_t got = fd >= 0 ? read(fd, s.data(), s.size()) : 0;
+      if (fd >= 0) close(fd);
+      s.resize(size_t(got > 0 ? got : 0));
+      return s;
+    };
+    // A pack of `keys` (sorted), each file's bytes "file <key>", behind 5 bytes of something else.
+    auto pack = [&](const std::vector<uint64_t>& keys) {
+      Bytes b;
+      const char* magic = "OKSHPAK1";
+      for (int i = 0; i < 8; ++i) b.push_back(uint8_t(magic[i]));
+      p32(b, 8, uint32_t(keys.size())), p32(b, 12, 0);
+      uint32_t at = uint32_t(16 + 16 * keys.size());
+      std::string data;
+      for (size_t i = 0; i < keys.size(); ++i) {
+        const std::string t = "file " + std::to_string(keys[i]);
+        p32(b, 16 + 16 * i, uint32_t(keys[i])), p32(b, 20 + 16 * i, uint32_t(keys[i] >> 32));
+        p32(b, 24 + 16 * i, at), p32(b, 28 + 16 * i, uint32_t(t.size()));
+        at += uint32_t(t.size()), data += t;
+      }
+      b.insert(b.end(), data.begin(), data.end());
+      return b;
+    };
+    const std::string apk = root + "/fake.apk";
+    auto write_apk = [&](const Bytes& p) {  // its spec
+      Bytes b(5 + p.size(), 0xEE);
+      std::copy(p.begin(), p.end(), b.begin() + 5);
+      put(apk, b);
+      return apk + ":5:" + std::to_string(p.size());
+    };
+    // A fragment program whose length no other shares: the fake's keys are lengths.
+    uint64_t frag = 0;
+    {
+      o = run(files, spec, code, true, 13);
+      std::lock_guard<std::mutex> l(g_mu);
+      for (const std::string& t : g_texts) {
+        if (t[0] != 'F') continue;
+        int same = 0;
+        for (const std::string& u : g_texts) same += u[0] == 'F' && u.size() == t.size();
+        if (same == 1) frag = 0x3000 + t.size() - 2;
+      }
+    }
+    CHECK(frag != 0);
+    const uint64_t pair = uint64_t(0x1111) << 32 | frag, beside = 0xFFFFFFFFFFFF0001u;
+    const std::vector<uint64_t> keys = {0x1111, 0x2222, frag, pair, beside};
+    std::string at = write_apk(pack(keys));
+    put(name(0x2222), Bytes(3, 'x'));  // the cache's own file is kept
+    o = run(files, spec, code, false, 14, nullptr, true, at.c_str());
+    CHECK(o.result == shader_prep::kComplete && exists(stamp));
+    for (const uint64_t k : keys)
+      CHECK(slurp(name(k)) == (k == 0x2222 ? "xxx" : "file " + std::to_string(k)));
+    char want[160];
+    snprintf(want, sizeof want, "%u programs, %u linked, 4 already saved, 0 failed", o.jobs,
+             o.jobs - 4);
+    CHECK(logged(want));
+    CHECK(logged("3 of the programs came from the APK's pack of 5 files"));
+    CHECK(logged("shaders: 1 files of the APK's pack beside the list copied too"));
+    for (const uint64_t k : keys) unlink(name(k).c_str());
+
+    // Another driver's pack: none of its keys is asked for, every program links, nothing copied.
+    at = write_apk(pack({0x77, 0x88}));
+    o = run(files, spec, code, false, 15, nullptr, true, at.c_str());
+    CHECK(o.result == shader_prep::kComplete && !exists(name(0x77)) && !exists(name(0x88)));
+    CHECK(logged("0 of the programs came from the APK's pack of 2 files: it is another driver's"));
+
+    // A pack that cannot be used is told, and the start links as without one: no file, a wrong
+    // magic, a table or a file past the end, keys out of order.
+    const Bytes good = pack({0x1111, 0x2222});
+    Bytes magic = good, table = good, past = good, order = pack({0x2222, 0x1111});
+    magic[7] = '2';
+    p32(table, 8, 1000);
+    p32(past, 28, 1000);
+    int64_t version = 16;
+    auto refused = [&](const std::string& bad) {
+      o = run(files, spec, code, false, version++, nullptr, true, bad.c_str());
+      CHECK(o.result == shader_prep::kComplete && !exists(name(0x1111)));
+      CHECK(logged("shaders: the APK's shader pack is NOT used: "));
+    };
+    refused(root + "/none.apk:0:100");
+    refused("nospec");
+    for (const Bytes* b : {&magic, &table, &past, &order}) refused(write_apk(*b));
+    // The good one, by the same way, is used.
+    at = write_apk(good);
+    o = run(files, spec, code, false, version++, nullptr, true, at.c_str());
+    CHECK(o.result == shader_prep::kComplete && exists(name(0x1111)) && exists(name(0x2222)));
+  }
 
   puts("PASS shader_link");
   return 0;
