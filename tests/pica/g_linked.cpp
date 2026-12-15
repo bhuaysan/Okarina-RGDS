@@ -160,6 +160,13 @@ void judge(const uint8_t* on, const uint8_t* off, const Draw* draws, uint32_t n,
 }
 
 uint32_t g_links = 0;
+// What set_pair_log was told in one run: how many pairs of the vertex program itself and of its
+// instanced variant, and a sum over their hashes that does not depend on the order.
+struct Told {
+  uint32_t plain, instanced;
+  uint64_t sum;
+};
+Told g_told = {};
 
 // Case 4's pair queue: what Cache::get queued, in order; save(q) saves the q-th.
 struct Queued {
@@ -245,14 +252,21 @@ int main() {
     fshader::set_link_log([](const char* stage, uint64_t, uint64_t, double) {
       if (strcmp(stage, "linked") == 0) ++g_links;
     });
+    fshader::set_pair_log([](uint64_t vertex, uint32_t instances, uint64_t fragment) {
+      (instances == 0 ? g_told.plain : g_told.instanced) += 1;
+      g_told.sum += vertex * 3 + fragment;
+    });
     uint8_t *first, *second;
     uint64_t calls;
     g_links = 0;
     const bool ok_first = run(draws, n, true, &first, &calls);
     const uint32_t links_first = g_links;
-    g_links = 0;
+    const Told told_first = g_told;
+    g_links = 0, g_told = {};
     const bool ok_second = run(draws, n, true, &second, &calls);
     const uint32_t links_second = g_links;
+    const Told told_second = g_told;
+    fshader::set_pair_log(nullptr);
     uint32_t diff2, wrong2;
     judge(second, on, draws, n, &diff2, &wrong2);
     printf("binaries: %u linked from source, then %u; %u pixels differ\n", links_first,
@@ -260,6 +274,9 @@ int main() {
     // A, B and A's instanced variant.
     CHECK(ok_first && ok_second && links_first == 3 && links_second == 0 && diff2 == 0 &&
           wrong2 == 0);
+    // The pair log tells the same three whether they are linked or loaded, the variant apart.
+    CHECK(told_first.plain == 2 && told_first.instanced == 1 && told_second.plain == 2 &&
+          told_second.instanced == 1 && told_first.sum == told_second.sum);
 
     // 3b. Preloaded (fshader.h preload): the saved pairs' keys (their file names) and one with
     // no file are preloaded, then the files are deleted: a third pipeline links nothing, each of

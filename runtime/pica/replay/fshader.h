@@ -188,6 +188,14 @@ uint64_t prelink_key(bool vertex, const char* source);
 // its compile, link and save in ms. The app logs each such link in play.
 using LinkLog = void (*)(const char* stage, uint64_t glsl_hash, uint64_t key, double ms);
 void set_link_log(LinkLog log);
+// Each linked pair the draws of a Cache ask for (linked from source, loaded from its binary or
+// queued for the pair thread) is told once to `log`, process-wide, nullptr by default: the FNV-1a of the vertex shader's GLSL, the
+// instances of its variant (0: the vertex program itself, vshader::Cache::instances) and the
+// FNV-1a of the fragment shader's GLSL, the hash the program list names (shaderlist.h). The text
+// of the variant, and so its hash and the pair's, depends on the GL's uniform block size; the
+// instances tell the two kinds of pair apart on any GL.
+using PairLog = void (*)(uint64_t vertex_hash, uint32_t instances, uint64_t fragment_hash);
+void set_pair_log(PairLog log);
 // Each saved binary a Cache's get() reads and gives to glProgramBinary (on the draw's thread) is
 // told to `log`, process-wide, nullptr by default: the stage ("vertex", "fragment", "linked", or
 // "linked late" for a queued pair's binary a later draw found), its file's key, the time of the

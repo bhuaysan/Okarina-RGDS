@@ -104,7 +104,7 @@ uint32_t Cache::get(const pica::Gpu& gpu, const pica::VshConfig& v, uint32_t* sh
     entries_ = static_cast<Entry*>(realloc(entries_, cap_ * sizeof *entries_));
     if (entries_ == nullptr) abort();
   }
-  entries_[n_] = {key, s, *inputs, hash, false};
+  entries_[n_] = {key, s, *inputs, hash, false, instances};
   if (!lazy_ && !ensure_compiled(s)) {
     glDeleteShader(s);
     return 0x111;
@@ -138,6 +138,12 @@ bool Cache::ensure_compiled(uint32_t shader) {
 uint64_t Cache::source_hash(uint32_t shader) const {
   for (uint32_t i = 0; i < n_; ++i)
     if (entries_[i].shader == shader) return entries_[i].source_hash;
+  return 0;
+}
+
+uint32_t Cache::instances(uint32_t shader) const {
+  for (uint32_t i = 0; i < n_; ++i)
+    if (entries_[i].shader == shader) return entries_[i].instances;
   return 0;
 }
 

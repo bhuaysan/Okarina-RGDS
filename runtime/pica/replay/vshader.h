@@ -38,6 +38,9 @@ class Cache {
   void set_lazy(bool lazy) { lazy_ = lazy; }
   bool ensure_compiled(uint32_t shader);
   uint64_t source_hash(uint32_t shader) const;
+  // The `instances` the shader was made with: 0 for a program itself (and for a shader this cache
+  // did not make), else its instanced variant's.
+  uint32_t instances(uint32_t shader) const;
 
  private:
   struct Entry {
@@ -45,6 +48,7 @@ class Cache {
     uint32_t shader, inputs;
     uint64_t source_hash;
     bool compiled;
+    uint32_t instances;
   };
   bool lazy_ = false;
   Entry* entries_ = nullptr;

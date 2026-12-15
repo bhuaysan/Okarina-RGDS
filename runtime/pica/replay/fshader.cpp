@@ -20,6 +20,7 @@ namespace {
 
 char g_binary_dir[1024] = "";
 std::atomic<LinkLog> g_link_log{nullptr};
+std::atomic<PairLog> g_pair_log{nullptr};
 std::atomic<LoadLog> g_load_log{nullptr};
 std::atomic<PairQueue> g_pair_queue{nullptr};
 // Raised (release) after each pair prelink_pair() saved: a cache with a pending pair looks for
@@ -240,6 +241,8 @@ void set_binary_dir(const char* dir) {
 bool binary_dir_set() { return g_binary_dir[0] != '\0'; }
 
 void set_link_log(LinkLog log) { g_link_log.store(log); }
+
+void set_pair_log(PairLog log) { g_pair_log.store(log); }
 
 void set_load_log(LoadLog log) { g_load_log.store(log); }
 
@@ -530,6 +533,7 @@ uint32_t Cache::linked_pair(uint32_t vs, const char* source, uint64_t fhash,
     bool pending = false;
     for (uint32_t i = 0; i < npending_ && !pending; ++i) pending = pending_[i].bkey == bkey;
     if (!pending) {
+      if (const PairLog log = g_pair_log.load()) log(vhash, vs_cache->instances(vs), fhash);
       GLint length = 0;
       glGetShaderiv(vs, GL_SHADER_SOURCE_LENGTH, &length);
       char* vertex = length > 0 ? static_cast<char*>(malloc(size_t(length))) : nullptr;
@@ -557,6 +561,7 @@ uint32_t Cache::linked_pair(uint32_t vs, const char* source, uint64_t fhash,
   }
   grow(&pairs_, np_, &capp_);
   pairs_[np_++] = {vs, fhash, lp};
+  if (const PairLog log = g_pair_log.load()) log(vhash, vs_cache->instances(vs), fhash);
   return lp;
 }
 
