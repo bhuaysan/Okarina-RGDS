@@ -46,6 +46,9 @@ struct Args {
   // linked in play, 16.1 s of silence). okarina-linux: false, it draws with the separable
   // programs (app/linux/cli.h kShipLever) and never asks for a pair.
   bool pairs;
+  // The APK's shader pack, "<path>:<offset>:<size>" (shader_pack.h): a program it has is taken
+  // from it instead of linked. nullptr or empty: none.
+  const char* pack = nullptr;
 };
 
 // Blocking: shader_prep::prepare with the device's driver, the list and the links, the cache

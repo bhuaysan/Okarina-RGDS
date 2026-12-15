@@ -22,6 +22,7 @@
 #include "fshader.h"
 #include "preload_keys.h"
 #include "private_dir.h"
+#include "shader_pack.h"
 #include "shaderlist.h"
 #include "vshader.h"
 
@@ -54,6 +55,9 @@ struct Device {
   bool instanced_made[kThreads] = {};
   std::atomic<uint32_t> linked{0}, cached{0};
   std::atomic<uint32_t> pairs_linked{0}, pairs_cached{0};
+  const char* dir = nullptr;                  // the shader cache
+  const shader_pack::Pack* pack = nullptr;    // Args::pack, nullptr for none
+  std::atomic<uint32_t> packed{0};            // jobs whose binary came from it
   // The keys of the vertex programs (jobs 0 and 1) and of the list's first fragment programs
   // (jobs 2 to 2 + kFragmentKeys - 1), 0 while not linked or loaded: prepare()'s key files.
   static constexpr uint32_t kFragmentKeys = 4;
@@ -193,6 +197,12 @@ bool begin(void* c, int w) {
   return false;
 }
 
+// The binary of `key` out of the APK's pack when the cache has none: the link after it then finds
+// the file (or, when the driver refuses it, links as without a pack).
+void unpack(Device& d, uint64_t key) {
+  if (d.pack != nullptr && d.pack->take(d.dir, key)) d.packed.fetch_add(1);
+}
+
 // Job `i` past the fragment programs: the pair of fragment program p % size with the vertex
 // program (p < size) or its instanced variant, p = i - 2 - size. The plain pairs come first: of
 // the 120 listed pairs the fight against Ganondorf drew, 100 were plain (2026-12-15), so a
@@ -212,8 +222,11 @@ bool pair_job(Device& d, int w, uint32_t p) {
   }
   char* fragment = nullptr;
   fshader::Prelinked r = fshader::Prelinked::kFailed;
-  if (d.list->glsl(f, &fragment))
-    r = fshader::prelink_pair(fshader::prelink_pair_key(vertex, fragment), vertex, fragment);
+  if (d.list->glsl(f, &fragment)) {
+    const uint64_t key = fshader::prelink_pair_key(vertex, fragment);
+    unpack(d, key);
+    r = fshader::prelink_pair(key, vertex, fragment);
+  }
   free(fragment);
   if (r == fshader::Prelinked::kLinked) d.linked.fetch_add(1), d.pairs_linked.fetch_add(1);
   if (r == fshader::Prelinked::kCached) d.cached.fetch_add(1), d.pairs_cached.fetch_add(1);
@@ -245,6 +258,7 @@ bool job(void* c, int w, uint32_t i) {
     hash = (*d.list)[i - 2].glsl_hash;
     if (d.list->glsl(i - 2, &source)) text = source;
   }
+  if (text != nullptr) unpack(d, fshader::prelink_key(i <= 1, text));
   const fshader::Prelinked r =
       text != nullptr ? fshader::prelink(i <= 1, text) : fshader::Prelinked::kFailed;
   if (r != fshader::Prelinked::kFailed && i < 2 + Device::kFragmentKeys)
@@ -280,6 +294,8 @@ shader_prep::Outcome prepare(const Args& a, shader_prep::Progress* progress,
   d.romfs = a.romfs;
   d.code = a.code;
   d.pairs = a.pairs;
+  d.dir = dir;
+  shader_pack::Pack pack;
   // The directory the run takes (round 128: the app's own, 0700); refused, the cache is off and
   // nothing is linked here.
   const PrivateDir pd = private_dir(dir, why, sizeof why);
@@ -291,8 +307,18 @@ shader_prep::Outcome prepare(const Args& a, shader_prep::Progress* progress,
   } else {
     if (pd == PrivateDir::kRepaired) LOG("repaired %s: %s, now 700", dir, why);
     fshader::set_binary_dir(dir);
+    // A pack that cannot be read is told and left alone: every program links, as without one.
+    if (a.pack != nullptr && a.pack[0] != '\0') {
+      if (pack.open(a.pack, why, sizeof why)) d.pack = &pack;
+      else LOG("shaders: the APK's shader pack is NOT used: %s", why);
+    }
     const shader_prep::Io io = {&d, driver, make_list, shader_prep::Worker{&d, begin, job, end}};
     o = shader_prep::prepare(stamp, a.version_code, kThreads, io, progress, stop);
+    // The pack is a whole cache, so it also has the programs that the list misses and a run
+    // linked in play. One that had nothing for the list is another driver's or another
+    // translation's: the rest of it is of no use either.
+    if (o.result == shader_prep::kComplete && d.packed.load() > 0)
+      LOG("shaders: %u files of the APK's pack beside the list copied too", pack.take_all(dir));
   }
   // The vertex programs' keys into vertex.keys and the first fragment programs' into
   // fragment.keys, where a run's end writes those its draws took (app.cpp PreloadList):
@@ -337,6 +363,9 @@ shader_prep::Outcome prepare(const Args& a, shader_prep::Progress* progress,
     if (d.pairs)
       LOG("shaders: of them %u linked pairs made and %u already saved",
           d.pairs_linked.load(), d.pairs_cached.load());
+    if (d.pack != nullptr)
+      LOG("shaders: %u of the programs came from the APK's pack of %u files%s", d.packed.load(),
+          pack.count(), d.packed.load() == 0 && d.linked.load() > 0 ? ": it is another driver's or another build's" : "");
   }
   return o;
 }

@@ -222,7 +222,7 @@ public final class Main extends Activity {
     // (Shaders.IDLE..DONE) and its programs done of all; shaderStop(id) stops prepare `id` and
     // any earlier one before its next link.
     private static native String shaderPrepare(String files, String romfs, String code,
-                                               long versionCode, long id);
+                                               String pack, long versionCode, long id);
     private static native int shaderPhase();
     private static native int shaderDone();
     private static native int shaderTotal();
@@ -505,6 +505,23 @@ public final class Main extends Activity {
             throw new IOException("game/romfs.bin is compressed in the APK; it must be STORED", x);
         }
     }
+
+    // "<sourceDir>:<offset>:<size>" for the shader pack the builder may have put into the APK
+    // (docs/builder.md, "The shader cache in the APK"), or "": without one the first start links
+    // every program. A pack that cannot be read in place never stops the start.
+    private String packedShaders() {
+        try {
+            if (!hasAsset("game", SHADER_PACK)) return "";
+            try (AssetFileDescriptor fd = getAssets().openFd("game/" + SHADER_PACK)) {
+                return getApplicationInfo().sourceDir + ":" + fd.getStartOffset() + ":"
+                       + fd.getDeclaredLength();
+            }
+        } catch (IOException x) {
+            Log.e(TAG, "shaders: " + SHADER_PACK + " is NOT used: " + x.getMessage());
+            return "";
+        }
+    }
+    private static final String SHADER_PACK = "shader-cache.pack";
 
     // ROADMAP item 144: only the template imports; the developer build keeps its extras.
     static final String IMPORT_PACKAGE = "dev.okarina.game";
@@ -1044,6 +1061,7 @@ public final class Main extends Activity {
     // stops them (no stamp then, the next start links what is missing).
     private boolean shadersChecked;   // this activity has prepared (whatever the result)
     private long shaderId;            // the running prepare's id (0: none)
+    private String shaderPack = "";   // the running prepare's pack (packedShaders)
     private Runnable pendingLaunch;   // the run to start once the surfaces are there
     private final Runnable shaderPoll = new Runnable() {
         @Override public void run() {
@@ -1051,7 +1069,8 @@ public final class Main extends Activity {
             final int phase = shaderPhase();
             if (Shaders.screen(phase)) {
                 if (!importing) {
-                    importScreen(Shaders.text("title", de), Shaders.text("body", de));
+                    importScreen(Shaders.text("title", de), Shaders.text(
+                            shaderPack.isEmpty() ? "body" : "packed", de));
                     progressBox.setVisibility(View.VISIBLE);
                     importBar.setMax(1000);
                 }
@@ -1076,12 +1095,13 @@ public final class Main extends Activity {
     private void prepareShaders(String spec, String elf, long code, Runnable then) {
         final long id = SHADER_IDS.incrementAndGet();
         shaderId = id;
-        final String files = getFilesDir().getPath();
+        shaderPack = packedShaders();
+        final String files = getFilesDir().getPath(), pack = shaderPack;
         final long t0 = android.os.SystemClock.elapsedRealtime();
         Log.i(TAG, "shaders: prepare " + id + " for versionCode " + code);
         poll.postDelayed(shaderPoll, 100);
         new Thread(() -> {
-            final String result = shaderPrepare(files, spec, elf, code, id);
+            final String result = shaderPrepare(files, spec, elf, pack, code, id);
             runOnUiThread(() -> {
                 if (isDestroyed() || shaderId != id) return;
                 shaderId = 0;

@@ -309,7 +309,7 @@ else
   echo "FAIL: t_linux_prelink (exit $tlpl):"; sed 's/^/      /' "$FIX/t_linux_prelink.txt" | tail -n 12; fail=1
 fi
 if [ "$tshl" -eq 0 ] && [ "$(tail -n 1 "$FIX/t_shader_link.txt")" = "PASS shader_link" ]; then
-  echo "ok:   the links before play on a stand-in EGL (falsify round 320): Android's EGL needs a pbuffer config and 16x16 pbuffers, okarina-linux's goes surfaceless without one; every context and surface destroyed; stamp only for a whole list that all linked (t_shader_link)"
+  echo "ok:   the links before play on a stand-in EGL (falsify round 320): Android's EGL needs a pbuffer config and 16x16 pbuffers, okarina-linux's goes surfaceless without one; every context and surface destroyed; stamp only for a whole list that all linked; the APK's shader pack: what it has is copied and not linked, another driver's or a damaged one changes nothing (t_shader_link)"
 else
   echo "FAIL: t_shader_link (exit $tshl):"; sed 's/^/      /' "$FIX/t_shader_link.txt" | tail -n 12; fail=1
 fi

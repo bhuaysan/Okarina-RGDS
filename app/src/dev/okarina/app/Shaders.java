@@ -34,6 +34,18 @@ final class Shaders {
                           : "The shaders are built once for this device, so that the game does "
                             + "not stutter later. This takes about 20 minutes. Keep the device "
                             + "on until then; later starts skip it.";
+            case "packed":
+                // An APK with a shader pack (app/jni/shader_pack.h): the RG DS took all 3188
+                // programs from it in 5.4 s (2026-12-15). With a pack of another driver or build
+                // the links are the ones of "body".
+                return de ? "Die mitgelieferten Shader werden einmal auf das Gerät kopiert. Das "
+                            + "dauert nur ein paar Sekunden. Passen sie nicht zu diesem Gerät, "
+                            + "werden sie neu übersetzt: Das dauert etwa 20 Minuten. Lass das "
+                            + "Gerät so lange an."
+                          : "The shaders that came with the game are copied to the device once. "
+                            + "This takes a few seconds. If they do not fit this device, they are "
+                            + "built again, which takes about 20 minutes. Keep the device on "
+                            + "until then.";
             case "list": return de ? "Lese die Materialien …" : "Reading the materials …";
             default: throw new IllegalArgumentException(key);
         }
