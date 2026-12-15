@@ -33,7 +33,23 @@ here.
    on 2026-12-14: no chip answers on I2C buses 0, 2 and 5, and none on the free I2C-capable
    pins (GPIO1_A0/A1, GPIO2_B1/B2, GPIO0_B5/B6), which carry no pull-ups either. The RG DS
    has its sensor on bus 2 at 0x68.
-6. The RG DS needs a check that it still behaves as before.
+6. The RG DS needs a check that it still behaves as before. Checked on 2026-12-15 for the
+   changes of point 9 (the transfer's copy, the present's sampler, the menu without smoothing),
+   `main` (cd69b92) against the branch (c300408), the developer app at its default picture (2x):
+   - Pictures: both panels captured after a run's last frame (`screencap`) are equal byte for
+     byte between the two builds: the title at frame 1500 at 2x and at 1x (`--ei native 0
+     --ei lever 0`), and the end of `sword.input`'s route at frame 21129 at 2x.
+   - Speed, `tools/device-measure.sh sword-route-audio` with `--ei native -1 --ei lever -1`, in
+     the order branch, main, main, branch: top pictures on time 99.61 and 99.60 % (`main`),
+     99.62 and 99.65 % (branch); `perf: LOAD` app 12.8 and 12.8 ms against 12.4 and 12.4 ms,
+     guest 6.1 ms in all four; silence after the first 10 seconds 820 and 820 frames against
+     812 and 820 (25 ms, at the two loads). No run throttled (GPU 50 to 62 °C).
+   - The menu opened by an injected key shows no "Smoothing", moves and closes; the player's
+     APK built from the branch installs over the installed game and starts with a
+     `settings.txt` that still holds `smooth=1`.
+   The maintainer played the boss fight on the RG DS with the branch on 2026-12-15 (the 100 %
+   save, 29924 frames): it stutters when the light arrow hits Ganondorf. That is point 10, not
+   these changes.
 7. The in-game menu (`docs/architecture/08-boundary-and-app.md`, "The menu") was checked on the
    Plus on 2026-12-14 with replays and injected key presses: opening, the settings, a screenshot,
    a save to a slot, a load from it and the quit. The maintainer used it at the device the same
@@ -79,3 +95,23 @@ here.
      (`docs/architecture/09-performance.md`, "The RG DS Plus"). A replay throttled to a mean
      of 1635 MHz counted no silence; one down to 1104 MHz counted 234 ms in the seconds with
      11500-12800 draws. What the temperature is after a long played session is not measured.
+10. On the RG DS an effect stutters the first time the device shows it. The RG DS draws with
+   linked pairs of a vertex and a fragment program (`docs/architecture/06-graphics.md`); a pair
+   with no saved binary is linked in play on the pair thread, and its draws use the separable
+   programs until it is there. In the fight against Ganondorf that is too slow. The maintainer's
+   played run of 2026-12-15 linked 64 pairs in play, 3.4 to 10 s each, one after another from
+   second 204 to the end, and counted 16.1 s of silence. Replays of that run's recording by the
+   developer app (`--ei profile 1`, the branch's build, the shader cache kept between them):
+
+   | Replay | Pairs linked in play | Silence |
+   | --- | --- | --- |
+   | first | 54 | 18.7 s |
+   | second | 29 | 1.7 s |
+   | third | 3 | 0.12 s after the first 10 s, no second of the fight under 58 guest frames |
+
+   While pairs were pending a second with 10743 draws took 353 ms of GL calls (33 µs a draw)
+   and the guest made 45 frames; with the pairs there a second with 13524 draws took 247 ms
+   (18 µs). The fight uses about 122 pairs and two vertex programs. So a player's first fight
+   stutters and a later one does not; each replay found pairs the one before had not reached.
+   Open: link the pairs before play, as the fragment programs are (the first start's list). Not
+   measured: how many pairs the list would hold and how long the device takes for them.
