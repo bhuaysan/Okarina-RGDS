@@ -160,6 +160,13 @@ uint64_t binary_key(const char* stage, uint64_t hash) {
   return k;
 }
 
+// The binary cache's key of a linked pair: both stages' GLSL by their FNV-1a hashes.
+uint64_t pair_binary_key(uint64_t vhash, uint64_t fhash) {
+  uint64_t pair = fnv(0xCBF29CE484222325u, &vhash, 8);
+  pair = fnv(pair, &fhash, 8);
+  return binary_key("linked", pair);
+}
+
 // A separate program of `shader` (compiled), linked; 0 and the info log on stderr when it does
 // not link. The shader is detached again: the program keeps its executable (glUseProgram -
 // Khronos (OpenGL ES 3).html: detaching "will not affect the executables").
@@ -263,6 +270,11 @@ Prelinked prelink_pair(uint64_t key, const char* vertex, const char* fragment) {
   if (access(path, F_OK) != 0) return Prelinked::kFailed;
   g_pairs_ready.fetch_add(1, std::memory_order_release);
   return Prelinked::kLinked;
+}
+
+uint64_t prelink_pair_key(const char* vertex, const char* fragment) {
+  return pair_binary_key(fnv(0xCBF29CE484222325u, vertex, strlen(vertex)),
+                         fnv(0xCBF29CE484222325u, fragment, strlen(fragment)));
 }
 
 uint64_t prelink_key(bool vertex, const char* source) {
@@ -507,7 +519,7 @@ uint32_t Cache::linked_pair(uint32_t vs, const char* source, uint64_t fhash,
   const uint64_t vhash = vs_cache->source_hash(vs);
   uint64_t pair = fnv(0xCBF29CE484222325u, &vhash, 8);
   pair = fnv(pair, &fhash, 8);
-  const uint64_t bkey = binary_key("linked", pair);
+  const uint64_t bkey = pair_binary_key(vhash, fhash);
   const bool keyed = binary && vhash != 0;
   GLuint lp = keyed ? load_binary(bkey, false, "linked") : 0;
   const PairQueue queue = g_pair_queue.load();

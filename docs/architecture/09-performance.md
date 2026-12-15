@@ -196,6 +196,8 @@ equal depth. On the Ganondorf recording that changes 76 pixels in 74 frames, 1 o
 | a render pass's GL calls recorded and issued back to back | the driver's cache misses from our own work between draws disappear | 2026-12-08 |
 | several held draws, so interleaved kinds of draw join into instanced calls | Ganondorf fight 99.48-99.61 %; GL draw calls a run 2.75 M → 1.85 M | 2026-12-08 |
 | RG DS Plus: held page flips submitted by a flip thread of their own (`--flip 2`), so the render thread replays the next frames instead of sleeping until a flip's time | boss replay: 10 s windows under 99 % of real time 7 → 0, sound underruns after the first 10 s 1229 → 0; seconds 150-215: 25.9 → 29.8 pictures a second, top on time 76.2 → 86.3 %; Hyrule Field on time 86.8 → 99.6 % (top) | 2026-12-13 |
+| RG DS Plus: a present no longer waits for the flip in flight; one flip in flight and one held behind it (`app/linux/kms.cpp`) | replay of the fight against Ganondorf, seconds 225-300: the render thread's wait for flip events 311, 314 → 54-115 ms a second | 2026-12-14 |
+| RG DS Plus: the DisplayTransfer's copy and the sharp present read one texel per pixel and nothing else (`runtime/pica/replay/targets.cpp`, `app/jni/blit.h`) | the same replay, with the row above: silence after 10 s 580, 781 → 0 ms in four runs; seconds under 59 guest VBlanks 15, 16 → 0-2 of 75 ([Audio](07-audio.md) has the steps) | 2026-12-14 |
 
 The base load of the guest process fell from 11-12 ms to 7.7-8.2 ms a VBlank during the work on
 the gate.
@@ -291,8 +293,11 @@ of `app/jni/blit.h`). "Late" is again the top's.
 | area mean, one linear fetch | 29.36, 29.62; 40, 58 | 29.93; 24 |
 
 The one-fetch filter holds the rate within what two runs of the default differ by, but on Hyrule
-Field 118 pictures came a refresh early and 120 a refresh late against 32 and 35. It is a
-setting, off by default, until someone has looked at it on the device.
+Field 118 pictures came a refresh early and 120 a refresh late against 32 and 35. It was a
+setting in the in-game menu for a day. The maintainer played the fight against Ganondorf with it
+on 2026-12-14 and the sound crackled; the replay of that run counted 1418 ms of silence with the
+filter and 536 ms without ([Audio](07-audio.md)). The menu's entry is gone; `--smooth 1` stays
+for replays.
 
 ### ETC1 textures
 
@@ -337,6 +342,31 @@ A scene at the default drew about 2.8-3.2 W on average from the battery (2026-12
 2026-12-09). On the
 PC's USB port the device still discharged, about 0.7 A during a scene. For long series of runs
 we use a wall charger and adb over WLAN.
+
+### The RG DS Plus
+
+The numbers above are the RG DS's. BananaOS on the Plus has two thermal zones, `cpu-thermal`
+and `gpu-thermal`, both `step_wise` with trip points at 70, 75 and 95 °C (read from
+`/sys/class/thermal` on 2026-12-14). At 70 °C it lowers the CPU's clock from 1992 MHz in steps;
+we saw 1800, 1608, 1416 and 1104 MHz. The GPU stayed at 800 MHz. The device cooled from 70 to
+49 °C in about two minutes after a run.
+
+The replay of the fight against Ganondorf (300 s, 2x) ends at 66-70 °C, so it sits at the trip
+point. `play.sh replay` logs the temperature and the clock every 10 seconds in `mem.txt`. Of
+twelve replays in the night of 2026-12-14 with nothing else measuring, eight kept 1992 MHz in
+at least six of the seven samples of seconds 225-300, and four were throttled in six or seven of them, down
+to a mean of 1509-1690 MHz. Two of the four started without a pause to cool; the other two
+started at 54 °C. [Audio](07-audio.md) has what throttling costs the sound.
+
+Open: a player reaches that fight after a long session, not from a start at 55 °C. No replay
+shows what the temperature is then; only a played session does.
+
+**Measuring heats the device.** Panfrost's job times (`profiling` in the GPU's sysfs folder,
+read from each DRM client's fdinfo once a second over SSH) throttled the CPU in most runs:
+of fifteen replays with it on, thirteen were throttled in at least four of the seven samples.
+Its job times also count the time a job waits, so their sum per second is no measure of how
+busy the GPU is. For a number that is to stand for the player's device, run the replay plain
+and read `mem.txt` for the clock; switch `profiling` back to 0 after a run that used it.
 
 ## Sources
 

@@ -54,9 +54,11 @@ inline Place fill(int surface_w, int surface_h) {
 constexpr const char* kVertex =
     "#version 300 es\n"
     "out vec2 uv;\n"
+    "out vec2 tc;\n"
     "void main() {\n"
     "  vec2 p = vec2(gl_VertexID & 1, gl_VertexID >> 1);\n"
     "  uv = vec2(p.x, 1.0 - p.y);\n"  // image row 0 at the top of the viewport
+    "  tc = vec2(p.y, p.x);\n"        // uv's place in the texture: (1 - uv.y, uv.x), kFragment
     "  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
     "}\n";
 // Each fragment is the image pixel (x, y) (y from the top, size.y x size.x) that screen_shown()
@@ -64,6 +66,20 @@ constexpr const char* kVertex =
 // texture (session_screen_texture: texel (p, r) pixel p of row r; `size` its size, 240 x rows at
 // 1x). The pixel is the one GL_NEAREST picks from uv on a size.y x size.x image (round 079's
 // blit); drawn at the image's own size (native resolution) that is the image's own pixel.
+// With `reduce` 0 (the uniform's default) it is read through a GL_NEAREST sampler (app.cpp's
+// present() binds one) at uv's place in the texture, `tc` from kVertex: (1 - uv.y, uv.x), whose
+// nearest texel is (size.x - 1 - floor(uv.y * size.x), floor(uv.x * size.y)) wherever those
+// products are not whole numbers. One read and no arithmetic per panel pixel; until 2026-12-14
+// the fragment computed that texel itself and fetched it (texelFetch), the same picture.
+// Measured on the RG DS Plus on 2026-12-14 (the replay of the fight against Ganondorf, 2x,
+// --smooth 0, seconds 225-300): 112-196 ms of silence with the fetch (3 runs), none with the
+// sampler (4 runs); the render thread waited 85-96 ms a second in eglSwapBuffers before and
+// 32-36 after. Both panels' captures of frame 16300 (--shot) are equal byte for byte.
+// ASSUMPTION: the sampler's own arithmetic is exact to well under the smallest distance of a
+// panel pixel's centre from a texel's edge in the layouts we ship (1/64 of a texel: 800 pixels on
+// 1024; 1/2 at 1:1); flips if tests/app/g_blit.cpp or a capture of a panel shows a neighbour.
+// A pixel centre exactly on a texel's edge (an image reduced by a whole factor without `reduce`
+// 1) reads either neighbour, as it did by floor() of a rounded product.
 //
 // `reduce` 1 (ROADMAP item 111, D45: the 2x top's 800x480 on its 640x384 place): the image is
 // larger than its place (`place`, the viewport's w x h). Each place pixel (ox, oy) covers the image
@@ -90,8 +106,13 @@ constexpr const char* kFragment =
     "uniform ivec2 place;\n"
     "uniform int reduce;\n"
     "in vec2 uv;\n"
+    "in vec2 tc;\n"
     "out vec4 colour;\n"
     "void main() {\n"
+    "  if (reduce == 0) {\n"
+    "    colour = vec4(texture(image, tc).rgb, 1.0);\n"
+    "    return;\n"
+    "  }\n"
     "  if (reduce == 1) {\n"
     "    vec2 r = vec2(float(size.y), float(size.x)) / vec2(place);\n"
     "    vec2 o = floor(uv * vec2(place));\n"
@@ -120,9 +141,7 @@ constexpr const char* kFragment =
     "    colour = vec4(texture(image, vec2(float(size.x) - at.y, at.x) / vec2(size)).rgb, 1.0);\n"
     "    return;\n"
     "  }\n"
-    "  ivec2 i = clamp(ivec2(floor(uv * vec2(float(size.y), float(size.x)))), ivec2(0),\n"
-    "                  ivec2(size.y - 1, size.x - 1));\n"
-    "  colour = vec4(texelFetch(image, ivec2(size.x - 1 - i.y, i.x), 0).rgb, 1.0);\n"
+    "  colour = vec4(0.0, 0.0, 0.0, 1.0);\n"
     "}\n";
 
 // Whether an image of `width` x `height` drawn at `p` is reduced (kFragment's `reduce`): larger

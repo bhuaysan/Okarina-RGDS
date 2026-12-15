@@ -1152,7 +1152,12 @@ public final class Main extends Activity {
         answeredStorage();
         // Item 141: a packaged or imported game links its program list before its first run in
         // this activity (shaders.cpp: nothing when the stamp matches); the run starts after.
-        final String gameSpec = !apkRomfs.isEmpty() ? apkRomfs : gameRomfs;
+        // A developer's run of an image and a RomFS in files/ (extras image and romfs) links the
+        // list too when asked with --ei shaders 1: the first start, measured without a package.
+        final boolean devList = i.getIntExtra("shaders", 0) == 1 && !image.isEmpty()
+                && !romfs.isEmpty() && apkRomfs.isEmpty() && gameRomfs.isEmpty();
+        final String gameSpec = !apkRomfs.isEmpty() ? apkRomfs
+                : devList ? new File(getFilesDir(), romfs).getPath() : gameRomfs;
         if (!shadersChecked && !gameSpec.isEmpty()) {
             final String fImage = image, fRomfs = romfs, fApk = apkRomfs, fShared = sharedSave;
             final String fGame = gameRomfs;
@@ -1168,6 +1173,7 @@ public final class Main extends Activity {
             // packaged one unpacked into files/, or the imported one).
             final String elf = !apkRomfs.isEmpty()
                     ? new File(getFilesDir(), PACKED_IMAGE).getPath()
+                    : devList ? new File(getFilesDir(), image).getPath()
                     : new File(gameDir(), "code.elf").getPath();
             prepareShaders(gameSpec, elf, code,
                            () -> launch(i, cfg, fImage, fRomfs, fApk, fShared, fGame, fPackaged));

@@ -42,7 +42,8 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_okarina_app_Main_shaderPrepare(
     std::lock_guard<std::mutex> l(g_mu);
     const shader_prep::Stop stop{&g_stops, int64_t(id)};
     const shader_link::Args a = {f, r, e, int64_t(version_code),
-                                 shader_link::Egl{default_display, context32, "GLES 3.2", false}};
+                                 shader_link::Egl{default_display, context32, "GLES 3.2", false},
+                                 true};
     const shader_prep::Outcome o = shader_link::prepare(a, &g_progress, &stop);
     snprintf(result, sizeof result, "%s\n%s", shader_prep::result_name(o.result), o.why);
   }

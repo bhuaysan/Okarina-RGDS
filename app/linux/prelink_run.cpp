@@ -241,7 +241,8 @@ shader_prep::Outcome run(kms::Device* device, const kms::Panel panels[2], const 
   }
   j.args = shader_link::Args{files, spec, code, id,
                              shader_link::Egl{platform::egl_display, glcompat::create_context,
-                                              "GLES 3", true}};
+                                              "GLES 3", true},
+                             false};
   pthread_t t;
   if (pthread_create(&t, nullptr, thread, &j) != 0) {
     j.outcome.result = shader_prep::kFailed;

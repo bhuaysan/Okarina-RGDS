@@ -24,7 +24,8 @@ here.
    default stays. `--smooth 1` blends the unequal pixels at almost no cost in the replays (but
    not in the lightning of the fight against Ganondorf, point 9); the
    maintainer compared captures of the panels' pictures on 2026-12-14 and keeps the sharp
-   default. The option stays. The maintainer played the top at 1024x576 on 2026-12-14
+   default. The command line's option stays for replays; the in-game menu's entry is gone
+   since 2026-12-14 (point 9). The maintainer played the top at 1024x576 on 2026-12-14
    (`--native 1 --render 1024x576:640x480`): fine except in the boss fight's lightning, which
    lagged. The in-game menu offers the top screen's size as a setting since 2026-12-14
    (800x480, 1024x576, 1024x768); it takes effect at the next start.
@@ -32,7 +33,23 @@ here.
    on 2026-12-14: no chip answers on I2C buses 0, 2 and 5, and none on the free I2C-capable
    pins (GPIO1_A0/A1, GPIO2_B1/B2, GPIO0_B5/B6), which carry no pull-ups either. The RG DS
    has its sensor on bus 2 at 0x68.
-6. The RG DS needs a check that it still behaves as before.
+6. The RG DS needs a check that it still behaves as before. Checked on 2026-12-15 for the
+   changes of point 9 (the transfer's copy, the present's sampler, the menu without smoothing),
+   `main` (cd69b92) against the branch (c300408), the developer app at its default picture (2x):
+   - Pictures: both panels captured after a run's last frame (`screencap`) are equal byte for
+     byte between the two builds: the title at frame 1500 at 2x and at 1x (`--ei native 0
+     --ei lever 0`), and the end of `sword.input`'s route at frame 21129 at 2x.
+   - Speed, `tools/device-measure.sh sword-route-audio` with `--ei native -1 --ei lever -1`, in
+     the order branch, main, main, branch: top pictures on time 99.61 and 99.60 % (`main`),
+     99.62 and 99.65 % (branch); `perf: LOAD` app 12.8 and 12.8 ms against 12.4 and 12.4 ms,
+     guest 6.1 ms in all four; silence after the first 10 seconds 820 and 820 frames against
+     812 and 820 (25 ms, at the two loads). No run throttled (GPU 50 to 62 °C).
+   - The menu opened by an injected key shows no "Smoothing", moves and closes; the player's
+     APK built from the branch installs over the installed game and starts with a
+     `settings.txt` that still holds `smooth=1`.
+   The maintainer played the boss fight on the RG DS with the branch on 2026-12-15 (the 100 %
+   save, 29924 frames): it stutters when the light arrow hits Ganondorf. That is point 10, not
+   these changes.
 7. The in-game menu (`docs/architecture/08-boundary-and-app.md`, "The menu") was checked on the
    Plus on 2026-12-14 with replays and injected key presses: opening, the settings, a screenshot,
    a save to a slot, a load from it and the quit. The maintainer used it at the device the same
@@ -57,7 +74,49 @@ here.
    the fight against Ganondorf with it the same day: the sound matched the picture. It still
    crackles where many effects are on screen (the lightning ball, the spin attack). There the
    game falls to 95 % of real time and the ring runs empty, 0.37 % silence with the old setting
-   and 0.49 % with the new one (`docs/architecture/07-audio.md`). The stall is the GPU's fill:
-   the same replay counted 0.19 % silence with `--smooth 0` and none at 1x (`--native 0`). Open:
-   how the picture gets cheaper in those moments, and whether the menu's smoothing stays a
-   setting a player can pick.
+   and 0.49 % with the new one (`docs/architecture/07-audio.md`). The stall was the picture's:
+   the same replay counted 0.19 % silence with `--smooth 0` and none at 1x (`--native 0`).
+   Three changes of 2026-12-14 keep 2x and take the stall out of that replay (`--smooth 0`):
+   silence after the first 10 seconds 580 and 781 ms before (two runs), 0 ms after (four runs).
+   A present no longer waits for the flip in flight, and the DisplayTransfer's copy and the
+   sharp present read one texel per pixel (`docs/architecture/07-audio.md`, "The fight against
+   Ganondorf without the crackle"). The menu's smoothing is gone; `--smooth 1` stays for
+   replays.
+   The maintainer played the fight with these changes on 2026-12-15, 312 seconds from a cool
+   start (44 °C, 65 °C at the end, never throttled): a clear improvement, no crackle, and it
+   ran smoothly. That run's log counts 25 ms of silence after the first 10 seconds, all between
+   seconds 110 and 120, and none after (`build/plus-runs/20261215-002016-gfx-2x-played`); its
+   replay counts 24 ms, in seconds 187 and 188.
+   Open:
+   - The GPU is still at its limit in the lightning (the render thread waits 248-406 ms a
+     second in `eglSwapBuffers` there), so the margin is small: the played run and its replay
+     each lost about 25 ms of sound in one such second, which the maintainer did not hear.
+   - BananaOS throttles the CPU at 70 °C and the fight ends at 66-70 °C
+     (`docs/architecture/09-performance.md`, "The RG DS Plus"). A replay throttled to a mean
+     of 1635 MHz counted no silence; one down to 1104 MHz counted 234 ms in the seconds with
+     11500-12800 draws. What the temperature is after a long played session is not measured.
+10. On the RG DS two fragment programs still link in play at a first start, because the program
+   list does not hold them. They are `304b9c3cbbdb1c6f` and `411e2bb1c3a09f67` (the hashes of
+   their GLSL), met 12 s into the recording of the fight against Ganondorf, before the fight.
+   Each took about 100 ms on the render thread; that second made 47 guest frames and 0.33 s of
+   silence (2026-12-15). Their three pairs then link on the pair thread, about 2 s each. A later
+   start loads all of them. Open: find the materials they come from (`tools/shader-list.cpp
+   --capture` names a miss with its registers) and add them to the list.
+
+   What was the larger point here is closed: the first start on Android now links the list's
+   2124 pairs before play (`docs/architecture/06-graphics.md`, "The program list, linked before
+   play"). The same recording, replayed by the developer app (`--ei profile 1`):
+
+   | Run (2026-12-15) | Pairs linked in play | Seconds of the fight under 58 guest frames | Silence after the first 10 s |
+   | --- | --- | --- | --- |
+   | before, the maintainer's played run | 64 | not logged | 16.1 s in all |
+   | before, first replay, the cache kept from the played run | 54 | 38, down to 36 | 18.5 s |
+   | after, a first start from an empty cache (16.9 min), then the replay | 3 | none | 0.49 s, 0.46 s of it in seconds 12 and 16 |
+   | after, the replay again | 0 | none | 0.02 s |
+
+   With every pair there, the busiest second of the fight had 14424 draws in 234 ms of GL calls
+   (16 µs a draw) and 62 guest frames.
+
+   Not done: the shader cache keeps the binaries that an older build made. Their keys hold the
+   GLSL text, so a changed translation leaves the old files behind. With the pairs the cache is
+   90 MB a build.

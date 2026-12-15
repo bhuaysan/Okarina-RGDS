@@ -1,13 +1,17 @@
 // okarina-linux's panels on the host (app/linux/kms.cpp over a fake device): which connector,
 // mode and CRTC each 3DS screen gets, every refusal by name, and the presents - the mode set on a
 // panel's first present, page flips after it, a flip waited for before the next, the buffers
-// given back, a flip that never completes, a refused mode set (DRM master), the release.
+// given back, a flip that never completes, a refused mode set (DRM master), the release; and the
+// flip thread (--flip 2): a present that returns while a flip is in flight, its flip held behind
+// that one, the events read by the thread.
 // Usage: t_linux_kms; prints "PASS linux_kms" last.
 #include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -139,18 +143,26 @@ struct Fake {
   uint32_t fail_crtc = 0;       // flip_result only on this CRTC (0: on every one)
 };
 Fake g;
+// --flip 2: the flip thread calls f_page_flip and f_wait_event while the test's thread makes the
+// other calls and reads `g`. Never held across kms::Screens::flipped (it takes the screens' lock,
+// which the test's thread holds when it calls in here).
+std::mutex g_mu;
+using Guard = std::lock_guard<std::mutex>;
 
 void* f_surface_create(void*, uint32_t, uint32_t, uint32_t format) {
+  Guard lock(g_mu);
   if (g.no_surface) return nullptr;
   ++g.surfaces, ++g.live_surfaces;
   g.last_format = format;
   return &g;
 }
 void f_surface_destroy(void*, void*) {
+  Guard lock(g_mu);
   --g.live_surfaces;
   g.order += "D";
 }
 void* f_lock_front(void*, void*) {
+  Guard lock(g_mu);
   if (g.no_front) return nullptr;
   const int b = g.next_bo++;
   g.locked.push_back(b);
@@ -158,6 +170,7 @@ void* f_lock_front(void*, void*) {
   return reinterpret_cast<void*>(intptr_t(b));
 }
 void f_release(void*, void*, void* bo) {
+  Guard lock(g_mu);
   const int b = int(reinterpret_cast<intptr_t>(bo));
   for (size_t k = 0; k < g.locked.size(); ++k)
     if (g.locked[k] == b) {
@@ -168,15 +181,18 @@ void f_release(void*, void*, void* bo) {
   g.order += "?";  // a buffer given back twice or never handed out
 }
 int f_framebuffer(void*, void* bo, uint32_t* fb) {
+  Guard lock(g_mu);
   *fb = 1000 + uint32_t(reinterpret_cast<intptr_t>(bo));
   return g.fb_result;
 }
 int f_set_crtc(void*, const kms::Panel&, uint32_t) {
+  Guard lock(g_mu);
   ++g.set_crtc_calls;
   g.order += "S";
   return g.set_crtc_result;
 }
 int f_page_flip(void*, uint32_t crtc, uint32_t, void* data) {
+  Guard lock(g_mu);
   if (g.flip_result != 0 && (g.fail_crtc == 0 || g.fail_crtc == crtc)) return g.flip_result;
   g.crtcs.push_back(crtc);
   ++g.flips;
@@ -185,15 +201,25 @@ int f_page_flip(void*, uint32_t crtc, uint32_t, void* data) {
   return 0;
 }
 int f_wait_event(void*, int) {
-  ++g.waits;
-  g.order += "W";
-  if (g.event_error != 0) return g.event_error;
-  if (g.stall || g.pending.empty()) return 0;
-  void* d = g.pending.front();
-  g.pending.erase(g.pending.begin());
-  static uint32_t tick = 0;  // the events' times: one a second, after each other
-  ++tick;
-  kms::Screens::flipped(d, tick, 0, tick);
+  void* d = nullptr;
+  uint32_t at = 0;
+  {
+    Guard lock(g_mu);
+    ++g.waits;
+    g.order += "W";
+    if (g.event_error != 0) return g.event_error;
+    if (!g.stall && !g.pending.empty()) {
+      d = g.pending.front();
+      g.pending.erase(g.pending.begin());
+      static uint32_t tick = 0;  // the events' times: one a second, after each other
+      at = ++tick;
+    }
+  }
+  if (d == nullptr) {
+    usleep(200);  // the device's wait for an event that does not come (the flip thread asks again)
+    return 0;
+  }
+  kms::Screens::flipped(d, at, 0, at);
   return 1;
 }
 int f_monotonic(void*) { return 1; }
@@ -649,22 +675,53 @@ void test_ledger() {
   s.release(0);
 }
 
-// --flip 2 (Screens::kFlipThread): a held flip is handed to the flip thread, which submits it at
-// its time; the present returns at once, the panel's next present waits for its event; a refused
-// flip is named by the thread and fails the panel's next present, its buffer given back there; a
-// release takes a held flip back before its time. f_now is 0: the thread's wait for a time is the
-// real clock's (a time of 300 ns has passed by the next check, one of 10 s has not).
+// --flip 2 (Screens::kFlipThread): every flip of a surface after its mode set is handed to the
+// flip thread, which submits it at its time once the panel's flip in flight has completed, and
+// reads the device's events; a present returns at once while one flip is in flight, and waits
+// only while a second one is held behind it; the buffers the completed flips took off the panel
+// go back at the panel's next present; a refused flip is named by the thread and fails the
+// panel's next present, its buffer given back there; a release takes a held flip back before its
+// time. f_now is 0: the thread's wait for a time is the real clock's (a time of 300 ns has passed
+// by the next check, one of 10 s has not).
 void test_thread() {
   kms::Panel p[2];
   panels(p);
   for (kms::Panel& x : p) x.frame_ns = 16666666, x.vblank_ns = 1000000;
+  // Until the thread has submitted every held flip and delivered every event (at most 2 s).
+  const auto settle = [](kms::Screens& s) {
+    for (int n = 0; n < 2000; ++n) {
+      const bool sent = s.drained(0) && s.drained(1);
+      {
+        Guard lock(g_mu);
+        if (sent && (g.pending.empty() || g.stall)) return true;
+      }
+      usleep(1000);
+    }
+    return false;
+  };
+  const auto flips = [] {
+    Guard lock(g_mu);
+    return g.crtcs;
+  };
+  const auto held_buffers = [] {
+    Guard lock(g_mu);
+    return g.locked.size();
+  };
+  const auto stall = [](bool on) {
+    Guard lock(g_mu);
+    g.stall = on;
+  };
   const auto begin = [&](kms::Screens& s) {
-    g = Fake();
+    {
+      Guard lock(g_mu);
+      g = Fake();
+    }
     g_log.clear();
     s.open(kOps, p, kms::Screens::kFlipThread);
     s.surface(0, 1), s.surface(1, 1);
     s.present(0), s.present(1), s.present(0), s.present(1);
-    f_wait_event(nullptr, 0), f_wait_event(nullptr, 0);
+    settle(s);
+    Guard lock(g_mu);
     g.order.clear(), g.crtcs.clear();
   };
   const auto queue = [](kms::Screens& s, int i, int64_t t) {
@@ -677,18 +734,48 @@ void test_thread() {
     check(logged("kms: held flips submitted by a thread of their own, each at its time (--flip 2)"),
           "thread: named");
     const uint64_t top = s.next_frame(0);
-    check(queue(s, 0, 300) && s.present(0) && s.drained(0) && g.order == "LF" &&
-              g.crtcs.size() == 1 && g.crtcs[0] == 51 && s.held(0) == 2,
-          "thread: the top's held flip submitted by the thread, one shown, one queued");
-    check(queue(s, 1, 200) && s.present(1) && s.drained(1) && g.crtcs.size() == 2 &&
-              g.crtcs[1] == 52,
+    check(queue(s, 0, 300) && s.present(0) && settle(s) && flips().size() == 1 &&
+              flips()[0] == 51 && s.held(0) == 2,
+          "thread: the top's held flip submitted by the thread; its old buffer waits to go back");
+    check(queue(s, 1, 200) && s.present(1) && settle(s) && flips().size() == 2 &&
+              flips()[1] == 52,
           "thread: the bottom's held flip submitted by the thread");
     int64_t t = 0;
-    check(queue(s, 0, 300) && s.present(0) && s.drained(0) && s.held(0) == 2 &&
-              s.shown_time(0, top, &t) && t > 0,
-          "thread: the next present waits for the flip's event, its time known");
+    check(s.shown_time(0, top, &t) && t > 0, "thread: the flip's time from the event the thread read");
+    check(queue(s, 0, 300) && s.present(0) && settle(s) && s.held(0) == 2 && held_buffers() == 4,
+          "thread: the next present gives the old buffer back");
     s.release(0), s.release(1);
     check(g.locked.empty() && g.order.find('?') == std::string::npos, "thread: released clean");
+  }
+  {
+    // A flip in flight (its event not come): the next present does not wait for it, its flip is
+    // held behind it; the one after that waits. The events then come: both flips complete, in
+    // their order, and the buffers go back at the next present.
+    kms::Screens s;
+    begin(s);
+    stall(true);
+    const uint64_t first = s.next_frame(0);
+    check(s.present(0) && settle(s) && flips().size() == 1 && s.held(0) == 2,
+          "thread: a flip in flight");
+    check(s.present(0) && flips().size() == 1 && s.held(0) == 3,
+          "thread: a present behind a flip in flight returns, its flip held, not submitted");
+    int64_t t = 0, t2 = 0;
+    check(s.shown_time(0, first, &t) && t == kms::Screens::kPending &&
+              s.shown_time(0, first + 1, &t2) && t2 == kms::Screens::kPending,
+          "thread: both frames pending");
+    check(!s.present(0) &&
+              logged("FAIL kms: the page flip on DSI-2 (the top screen) did not complete within 1000 ms"),
+          "thread: a third present behind a flip that never completes fails by name");
+    stall(false);
+    check(settle(s) && flips().size() == 2 && flips()[1] == 51,
+          "thread: the held flip submitted once the one in flight completed");
+    check(s.shown_time(0, first, &t) && s.shown_time(0, first + 1, &t2) && t > 0 && t2 > t,
+          "thread: both frames' times, in their order");
+    check(s.held(0) == 3 && s.present(0) && settle(s) && s.held(0) == 2,
+          "thread: the two old buffers given back by the next present");
+    s.release(0), s.release(1);
+    check(g.locked.empty() && g.order.find('?') == std::string::npos,
+          "thread: clean after flips in flight");
   }
   {
     // A held flip refused: named by the thread, the panel's next present false and the buffer
@@ -696,14 +783,21 @@ void test_thread() {
     kms::Screens s;
     begin(s);
     const uint64_t top = s.next_frame(0);
-    g.flip_result = -EINVAL;
+    {
+      Guard lock(g_mu);
+      g.flip_result = -EINVAL;
+    }
     check(queue(s, 0, 300) && s.present(0) && s.drained(0) && s.held(0) == 2 &&
               logged("FAIL kms: the page flip on DSI-2 (the top screen) was refused: Invalid argument"),
           "thread: a refused flip named by the thread, its buffer still held");
     int64_t t = 0;
     check(s.shown_time(0, top, &t) && t == kms::Screens::kNotShown, "thread: its frame never shown");
-    g.flip_result = 0;
-    check(!s.present(0) && g.crtcs.size() == 1, "thread: the next present fails, then flips at once");
+    {
+      Guard lock(g_mu);
+      g.flip_result = 0;
+    }
+    check(!s.present(0) && settle(s) && flips().size() == 1,
+          "thread: the next present fails, and its own flip goes out");
     s.release(0), s.release(1);
     check(g.locked.empty() && g.order.find('?') == std::string::npos, "thread: clean after a refusal");
   }
@@ -715,11 +809,29 @@ void test_thread() {
     queue(s, 0, 10000000000), s.present(0);
     s.release(0);
     int64_t t = 0;
-    check(g.crtcs.empty() && s.held(0) == 0 && s.shown_time(0, top, &t) &&
+    check(flips().empty() && s.held(0) == 0 && s.shown_time(0, top, &t) &&
               t == kms::Screens::kNotShown,
           "thread: a release takes the held flip back, its frame never shown");
     s.release(1);
     check(g.locked.empty() && g.order.find('?') == std::string::npos, "thread: clean after a release");
+  }
+  {
+    // The events cannot be read: named by the thread, the present behind the flip in flight
+    // fails, and the release still gives everything back.
+    kms::Screens s;
+    begin(s);
+    {
+      Guard lock(g_mu);
+      g.event_error = -EIO;
+    }
+    s.present(0);
+    s.drained(0);
+    check(!(s.present(0) && s.present(0)) &&
+              logged("FAIL kms: reading the DRM events failed: "),
+          "thread: a failed read of the events fails the present, by name");
+    s.release(0), s.release(1);
+    check(g.locked.empty() && g.order.find('?') == std::string::npos,
+          "thread: clean after a failed read");
   }
 }
 

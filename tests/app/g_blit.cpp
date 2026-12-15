@@ -128,11 +128,14 @@ int run(int rows, int cols = 240, bool fill = false, bool smooth = false) {
   glClear(GL_COLOR_BUFFER_BIT);
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, t);
-  GLuint linear = 0;  // as app.cpp: the smoothed upscale reads through a linear sampler
-  if (mode == 2) {
+  // As app.cpp: the smoothed upscale reads through a linear sampler, the sharp picture (mode 0)
+  // through a nearest one; the box filter (mode 1) fetches texels and needs none.
+  GLuint linear = 0;
+  if (mode == 2 || mode == 0) {
+    const GLint f = mode == 2 ? GL_LINEAR : GL_NEAREST;
     glGenSamplers(1, &linear);
-    glSamplerParameteri(linear, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glSamplerParameteri(linear, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glSamplerParameteri(linear, GL_TEXTURE_MIN_FILTER, f);
+    glSamplerParameteri(linear, GL_TEXTURE_MAG_FILTER, f);
     glSamplerParameteri(linear, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glSamplerParameteri(linear, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
   }

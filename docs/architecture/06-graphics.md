@@ -238,6 +238,29 @@ The translator supports the 16 opcodes that the game's program uses: `ADD`, `DP3
 other opcode stops by name. Some float uniforms come in a 24-bit float format: 1 sign bit, 7 exponent bits
 with bias 63, 16 mantissa bits. The renderer converts them to 32-bit floats at upload.
 
+The shape of the GLSL decides how long the driver takes to link a program, and the Mali takes
+long. Three things in the translation are there for that (`runtime/pica/vsh.cpp`):
+
+- The PICA's product of 0 and an infinity is 0, not NaN. The test for it wraps a product only
+  where a factor can be infinite at that point of the program. The translator follows the
+  program's paths for that: only `RCP` and `RSQ` make an infinity, and a register written from
+  finite values is finite again.
+- Where only one factor can be infinite, the test looks at that factor alone.
+- `if (a) X else { if (b) X else Y }` is written as `if (a || b) X else Y`. The game's program
+  calls its main function from both places, and the driver compiled it twice.
+
+| Vertex program text, one linked pair on the RG DS (2026-12-15, six pairs, one idle thread) | Time |
+| --- | --- |
+| one set of maybe-infinite components for the whole program (before) | 5.5 s |
+| the set follows the paths | 2.9 s |
+| and one `IF` for two | 1.66 s |
+| and the one-sided test (measured on a hand-edited text) | 1.35 s |
+| no test at all (wrong picture, the floor) | 0.9 s |
+
+The RG DS Plus gains too. Its two vertex programs, loaded and drawn before play, took 845 ms and
+607 ms after this change (2026-12-15, the Mesa cache did not hold them), against the 21.0 s and
+22.6 s in the table under "Mesa's own cache on the RG DS Plus".
+
 ### Combiner and texture units
 
 The combiner has six stages. Each stage has an RGB half and an alpha half. Each half takes three
@@ -369,9 +392,12 @@ program pipeline object. A new fragment shader then linked alone.
 
 A later spike measured the draw call itself on the Mali. A draw with a program pipeline object
 cost the driver 40-41 µs of CPU. A draw with one linked program cost 21-23 µs. So the default is
-now linked pairs again. A pair that has no saved binary yet is linked on a separate thread, and
-the draw uses the separable programs meanwhile. That thread has its own EGL context and runs at
-nice 19. On the device a pair takes 1.6-6.1 s to link.
+now linked pairs again. On Android the first start links the pairs before play (see "The program
+list, linked before play"). A pair that still has no saved binary is linked on a separate thread,
+and the draw uses the separable programs meanwhile. That thread has its own EGL context and runs
+at nice 19. This is too slow to rely on: the maintainer's first fight against Ganondorf linked 64
+pairs in play, 3.4-10 s each, and counted 16.1 s of silence (2026-12-15, before the pairs were
+linked at the first start).
 
 The RG DS Plus draws with the separable programs again (`app/linux/cli.h`, `kShipLever`). Under
 Panfrost each linked pair held about 3.5 MB of the app's memory, and nothing ever freed a pair.
@@ -398,14 +424,35 @@ The first start links every program that the game can need before play starts:
 1. The app walks the RomFS and decodes every material of every model.
 2. It sends each material's register words through the renderer's own decoders, so each list
    entry is exactly what a draw of that material asks for.
-3. It links about 1030 fragment programs into the cache on four threads, each thread with its own
+3. It links the 1062 fragment programs into the cache on four threads, each thread with its own
    EGL context in one share group.
-4. It writes a stamp with the app's version code and the driver strings.
+4. On Android it links the pairs too: each fragment program with the vertex program, then each
+   with the vertex program's instanced variant, 2124 pairs. `okarina-linux` links none, because
+   it draws with the separable programs.
+5. It writes a stamp with the app's version code and the driver strings.
 
 A spike measured the list against nine recorded plays. It held 125 of the 132 fragment programs
 that the plays met (94.7 %). The link took 33.7 s on one thread and 12.0 s on four. A later start
 with a matching stamp links nothing. A program that the list missed links in play, and the app
 logs it.
+
+The pairs are the long part, because each pair's link compiles the vertex program again.
+
+| First start on the RG DS, 3188 programs on four threads (2026-12-15) | Time |
+| --- | --- |
+| the list | 2.4 s |
+| the links, 2124 of them pairs | 16.8 min |
+| the shader cache afterwards | 90 MB |
+
+Before the vertex program's text was made quicker to link (see "Vertex shaders, translated at run
+time"), a sample of 32 pairs took 64.5 s on four threads, which is about 71 minutes for all of
+them. The same sample took 15.5 s afterwards.
+
+The pairs come after the fragment programs, the plain ones before the instanced ones. A start
+that is cut short has then made the more useful part, and the next start loads what is there and
+links the rest. Of the 123 pairs that the fight against Ganondorf drew, 120 are in the list. The
+other three come from fragment programs that the list does not hold, and they link in play on
+the pair thread.
 
 ### Mesa's own cache on the RG DS Plus
 
@@ -435,6 +482,7 @@ key files, and so does each run at its end. A program handled this way is named 
 | --- | --- | --- | --- |
 | first start | 26.8 s | 23.0 s | none |
 | second start | none (17 ms) | skipped | none |
+| first start, 2026-12-15, with the vertex program's quicker text, both caches removed | 10.2 s | 0.9 s | none |
 
 Android does not use this: the RG DS has the Mali driver, and the two key files are written
 there but not read.
@@ -534,7 +582,14 @@ today.
 The RG DS Plus scales by 1.28 x 1.6 and 1.6, so nearest gives image pixels of unequal width
 there. `okarina-linux --smooth 1` draws each panel pixel as the mean of the image pixels under it,
 weighted by area: a panel pixel inside one image pixel is unchanged, one across a border is a
-blend. It is off by default; [Performance](09-performance.md) has its cost.
+blend. It is off, and since 2026-12-14 only this option turns it on (the in-game menu's entry is
+gone); [Performance](09-performance.md) and [Audio](07-audio.md) have its cost.
+
+The sharp picture costs one texture read per panel pixel: the fragment reads through a nearest
+sampler at a coordinate the vertex shader gives (`app/jni/blit.h`). The DisplayTransfer's copy
+before it costs one read per pixel too, into a texture cleared first
+(`runtime/pica/replay/targets.cpp`). Both passes run for each screen and picture, on 1.57 million
+panel pixels and 0.69 million image pixels at 2x, so their cost per pixel counts.
 
 `okarina-linux --shot N` writes each panel's picture once, from guest frame N on, as the panel
 gets it: `shot-top.ppm` and `shot-bottom.ppm` in the run's folder. It is for comparing the scaling's

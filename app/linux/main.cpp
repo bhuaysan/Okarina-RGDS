@@ -182,8 +182,7 @@ int main(int argc, char** argv) {
                    (unsigned long)o.audio_buffer_ms * audio::kRate / 1000);
   char source[1024];
   // The in-game menu's settings (menu.h, <files>/settings.txt): the top screen's size unless the
-  // command line gives one (--native or --render), smoothing and the counter when the file has
-  // them on. The core reads the rest (the stick's dead zone) itself.
+  // command line gives one (--native or --render), and the counter when the file has it on. The core reads the rest (the stick's dead zone) itself.
   menu::Settings chosen;
   char settings[1200];
   snprintf(settings, sizeof settings, "%s/settings.txt", o.files);
@@ -194,9 +193,8 @@ int main(int argc, char** argv) {
       o.native = r.native;
       for (int i = 0; i < 4; ++i) o.render[i] = r.render[i];
     }
-    if (chosen.smooth != 0) o.smooth = 1;
-    LOG("okarina-linux: %s: top screen %s, smoothing %d, counter %d, dead zone %d %%, language %s",
-        settings, menu::kRenderList[chosen.render].name, chosen.smooth, chosen.counter,
+    LOG("okarina-linux: %s: top screen %s, counter %d, dead zone %d %%, language %s", settings,
+        menu::kRenderList[chosen.render].name, chosen.counter,
         chosen.dead_zone, menu::language_name(chosen.language));
   }
   core::Start a = cli::start(o, source, sizeof source);

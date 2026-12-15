@@ -359,7 +359,6 @@ so the A that chose "Resume" does not also act in the game.
 | Resume | closes the menu; B and the menu key do the same |
 | Save state, Load state | one of four slots, `states/slot1` to `slot4`; left and right choose the slot |
 | Top screen size | 800x480, 1024x576 or 1024x768; takes effect at the next start |
-| Smoothing | the smoothed upscale (`docs/architecture/06-graphics.md`), at once |
 | Frame counter | R3's counter, at once |
 | Brightness | both panels, in steps of 5 % |
 | Stick dead zone | 0 to 30 % of the stick's range |
@@ -402,8 +401,10 @@ Known limits. On the RG DS two entries say "not available". The top screen's siz
 APK's setting there ("Settings" below). The brightness cannot be set for both panels from an
 app: a window's brightness moved the bottom panel alone (backlight 255 to 179 at 70 %, the top
 panel's stayed 255, read on 2026-12-14), and the backlights' files belong to the system.
-Smoothing acts only on a screen drawn larger than it was rendered; with the RG DS's default
-resolution none is, and the menu's hint line says so. The menu does not take
+The menu had a "Smoothing" entry until 2026-12-14 (the smoothed upscale of
+`docs/architecture/06-graphics.md`). It is gone: the filter cost GPU time that the fight against
+Ganondorf does not have (`docs/architecture/07-audio.md`). A `smooth=` line in an older
+`settings.txt` is ignored. The menu does not take
 touches. The slots show the time of their save, not a picture. A slot takes about 45 MB
 (measured on the Plus on 2026-12-14, one save in the Kokiri replay).
 
