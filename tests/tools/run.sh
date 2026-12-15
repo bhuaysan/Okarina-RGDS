@@ -22,6 +22,7 @@ bgwait() { # bgwait <name>: the job's exit code
 bgstart perf-tools python3 tests/tools/perf-tools-check.py "$FIX/perf-tools"
 bgstart device-measure sh tests/tools/device-measure-check.sh "$FIX/device-measure"
 bgstart linux-measure sh tests/tools/linux-measure-check.sh "$FIX/linux-measure"
+bgstart linux-accept sh tests/tools/linux-accept-check.sh "$FIX/linux-accept"
 bgstart device-profile python3 tests/tools/device-profile-check.py "$FIX/device-profile"
 bgstart replay-same python3 tests/tools/replay-same-check.py "$FIX/replay-same"
 bgstart scene-sweep python3 tests/tools/scene-sweep-check.py "$FIX/scene-sweep"
@@ -786,6 +787,15 @@ if bgwait linux-measure &&
   echo "ok:   tools/linux-measure.sh without a device: $(tail -n 1 "$FIX/linux-measure.txt" | sed 's/.*PASS //'): the refusals by name, a scene's steps over SSH in order with the device's state before and after the run (--dry-run), tools/linux-state.py's line"
 else
   echo "FAIL: the linux-measure check:"; sed 's/^/      /' "$FIX/linux-measure.txt" | tail -n 12; fail=1
+fi
+
+# --- tools/linux/accept.sh and accept.py without a device -----------------------------------------
+# (tests/tools/linux-accept-check.sh): the RG DS Plus's acceptance, docs/architecture/09-performance.md.
+if bgwait linux-accept &&
+   tail -n 1 "$FIX/linux-accept.txt" | grep -q '^LINUX ACCEPT CHECK: PASS [0-9]* cases$'; then
+  echo "ok:   tools/linux/accept.sh without a device: $(tail -n 1 "$FIX/linux-accept.txt" | sed 's/.*PASS //'): the refusals, each command's replays over a fake ssh, report's verdicts on fixed logs and memory lines"
+else
+  echo "FAIL: the linux-accept check:"; sed 's/^/      /' "$FIX/linux-accept.txt" | tail -n 12; fail=1
 fi
 
 # --- round 160 (ROADMAP item 116): tools/device-profile.sh and .py without a device -------------

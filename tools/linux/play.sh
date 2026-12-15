@@ -68,12 +68,15 @@ EOF
 }
 stamp() { date +%Y%m%d-%H%M%S; }
 # The device's loop while game $1 runs: a memory line every 10 s. $2, when given, is the longest
-# the run may take in seconds; after it the game (started here) gets SIGTERM.
+# the run may take in seconds; after it the game (started here) gets SIGTERM. summary reads the
+# line by fixed columns, tools/linux/accept.py by the names: a new field goes to the line's end,
+# and v() gives it a value without a space always (- when the device has none).
 SAMPLER='
+v() { x=$(cat "$1" 2>/dev/null | tr " " "_"); echo "${x:--}"; }
 G=$1; MAX=${2:-0}; T=0
 while kill -0 "$G" 2>/dev/null; do
   q=$(pgrep -f libguest.so | head -n 1)
-  echo "mem $(cut -d " " -f 1 /proc/uptime) avail $(sed -n "s/^MemAvailable: *\([0-9]*\).*/\1/p" /proc/meminfo) free $(sed -n "s/^MemFree: *\([0-9]*\).*/\1/p" /proc/meminfo) shmem $(sed -n "s/^Shmem: *\([0-9]*\).*/\1/p" /proc/meminfo) cmafree $(sed -n "s/^CmaFree: *\([0-9]*\).*/\1/p" /proc/meminfo) app-rss $(sed -n "s/^VmRSS:[^0-9]*\([0-9]*\).*/\1/p" /proc/$G/status 2>/dev/null) guest-rss $(sed -n "s/^VmRSS:[^0-9]*\([0-9]*\).*/\1/p" /proc/${q:-0}/status 2>/dev/null) temp $(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null) gpu $(cat /sys/class/devfreq/*gpu*/governor 2>/dev/null) $(cat /sys/class/devfreq/*gpu*/cur_freq 2>/dev/null) cpu $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null) $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq 2>/dev/null)"
+  echo "mem $(cut -d " " -f 1 /proc/uptime) avail $(sed -n "s/^MemAvailable: *\([0-9]*\).*/\1/p" /proc/meminfo) free $(sed -n "s/^MemFree: *\([0-9]*\).*/\1/p" /proc/meminfo) shmem $(sed -n "s/^Shmem: *\([0-9]*\).*/\1/p" /proc/meminfo) cmafree $(sed -n "s/^CmaFree: *\([0-9]*\).*/\1/p" /proc/meminfo) app-rss $(sed -n "s/^VmRSS:[^0-9]*\([0-9]*\).*/\1/p" /proc/$G/status 2>/dev/null) guest-rss $(sed -n "s/^VmRSS:[^0-9]*\([0-9]*\).*/\1/p" /proc/${q:-0}/status 2>/dev/null) temp $(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null) gpu $(cat /sys/class/devfreq/*gpu*/governor 2>/dev/null) $(cat /sys/class/devfreq/*gpu*/cur_freq 2>/dev/null) cpu $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null) $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq 2>/dev/null) gputemp $(v /sys/class/thermal/thermal_zone1/temp) cool $(v /sys/class/thermal/cooling_device0/cur_state) $(v /sys/class/thermal/cooling_device1/cur_state) cpumax $(v /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq) gpumax $(v /sys/class/devfreq/*gpu*/max_freq) bat $(v /sys/class/power_supply/battery/status) $(v /sys/class/power_supply/battery/capacity) $(v /sys/class/power_supply/battery/current_avg) $(v /sys/class/power_supply/battery/voltage_avg) charger $(v /sys/class/power_supply/charger/online) light $(v /sys/class/backlight/backlight0/brightness) $(v /sys/class/backlight/backlight1/brightness)"
   sleep 10; T=$((T + 10))
   if [ "$MAX" -gt 0 ] && [ "$T" -ge "$MAX" ]; then echo "play: longer than $MAX s: ended" >&2; kill "$G"; break; fi
 done
