@@ -214,9 +214,19 @@ int main(int argc, char** argv) {
           EXPECT(int(strlen(hint(s, v))) <= cols);
         }
     s.region = -1, s.set.language = 0;
-    s.set.render = 1;
+    // The size: every entry but the default says it can cost speed, chosen for the next start or
+    // running already; a change says when it applies.
     s.sel = kRender;
-    EXPECT(int(strlen(hint(s, v))) <= cols && strstr(hint(s, v), "next start") != nullptr);
+    for (int now = -1; now < kRenders; ++now)
+      for (int r = 0; r < kRenders; ++r) {
+        s.set.render = r, v.render_now = now;
+        const char* h = hint(s, v);
+        EXPECT(int(strlen(h)) <= cols);
+        EXPECT((strstr(h, "next start") != nullptr) == (r != now));
+        EXPECT(kRenderList[r].costs == (r != 0));
+        if (r != 0 || now == 0) EXPECT(strstr(h, "can cost speed") != nullptr || strstr(h, "Can cost speed") != nullptr);
+      }
+    s.set.render = 1, v.render_now = 0;
     EXPECT((kItems + 1) * row_of(bottom) + 2 * 2 <= bottom.h);  // the list and the hint line
     // The chosen row is one bar of the accent colour, as wide as the canvas.
     s.sel = kCounter;
