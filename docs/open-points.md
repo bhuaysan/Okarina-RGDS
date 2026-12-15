@@ -95,13 +95,20 @@ here.
      (`docs/architecture/09-performance.md`, "The RG DS Plus"). A replay throttled to a mean
      of 1635 MHz counted no silence; one down to 1104 MHz counted 234 ms in the seconds with
      11500-12800 draws. What the temperature is after a long played session is not measured.
-10. On the RG DS two fragment programs still link in play at a first start, because the program
-   list does not hold them. They are `304b9c3cbbdb1c6f` and `411e2bb1c3a09f67` (the hashes of
-   their GLSL), met 12 s into the recording of the fight against Ganondorf, before the fight.
-   Each took about 100 ms on the render thread; that second made 47 guest frames and 0.33 s of
+10. On the RG DS three fragment programs still link in play at a first start, because the program
+   list does not hold them. They are `304b9c3cbbdb1c6f`, `411e2bb1c3a09f67` and
+   `09d3bd8d12e6bf5f` (the hashes of their GLSL), met 12 s into the recording of the fight against
+   Ganondorf, before the fight. Each took about 100 ms on the render thread; that second made 47 guest frames and 0.33 s of
    silence (2026-12-15). Their three pairs then link on the pair thread, about 2 s each. A later
-   start loads all of them. Open: find the materials they come from (`tools/shader-list.cpp
-   --capture` names a miss with its registers) and add them to the list.
+   start loads all of them. They are drawn from frame 905 of `docs/input/load-file1.input` on, as
+   file 1 is loaded; `shader-list --capture` of that run names their registers.
+   The sweeps and replays of 2026-12-15 (`docs/architecture/06-graphics.md`, "How many of the pairs
+   the game draws") met eleven more that the list does not hold: `e8a90c3c9cc9ba6e` (scene 92, 282
+   runs), `92fcf5dac85a0ed2` (a new game as a child, entrances 1047 and on), `9c7474cf77461add`,
+   `b4a962c247d52de7` and `c4640a999c1bc2bd` (cutscenes), `827d8e8ad42275aa` (entrance 242),
+   `4a5ea7c4056ec4a1`, `4f36ab2328a14557` and `d67fb8c6d1c210fd` (actors 395, 124 and 289),
+   `dff36a5e5b476d27` (entrance 1045 from a new game, played at random) and `8c1798d903ab6665`
+   (frame 107562 of the recording of 2026-12-15, 13:24). Open: find the materials or the code they come from and add them to the list.
 
    What was the larger point here is closed: the first start on Android now links the list's
    2124 pairs before play (`docs/architecture/06-graphics.md`, "The program list, linked before
@@ -124,3 +131,11 @@ here.
    The 16.9 minutes can be skipped with a cache pulled from a device (`docs/builder.md`, "The
    shader cache in the APK"): 5.4 s on the RG DS (2026-12-15). Only the builder on the PC can pack
    one. Open: the first start of a player who has no such cache still takes the whole time.
+11. The first start on Android could link fewer pairs. `docs/architecture/06-graphics.md` ("How many
+   of the pairs the game draws") has the count and what each shorter choice would miss. Open: the
+   maintainer's decision; nothing in the app is shortened yet.
+12. Runs played at random from a new game end in a data abort at pc 0x003EF278 (address 0x98C, lr
+   0x00461794) in scene 62 and, three times each, scene 60: 47 as a child and 41 as an adult (2026-12-15, `scene-sweep.py run
+   --every --random 11` and `12`, 1800 frames, the village base). The same scenes stand 300 frames
+   without it, and the 100 % save's random runs did not meet it. Open: whether it is the sweep's
+   forced entrance or a fault a player can reach.

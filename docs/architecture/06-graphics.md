@@ -458,6 +458,50 @@ links the rest. Of the 123 pairs that the fight against Ganondorf drew, 120 are 
 other three come from fragment programs that the list does not hold, and they link in play on
 the pair thread.
 
+### How many of the pairs the game draws
+
+The first start makes 2124 pairs because nobody knew which ones the game draws. `pica-replay`
+counts them on the PC: with `PICA_REPLAY_PAIR_LOG=<file>` each replay appends the pairs it drew,
+and `tools/shader-usage.py` adds up the files and holds them against the list. The app's own
+settings are `GUEST_LEVER=8 PICA_REPLAY_HUD=1 PICA_REPLAY_NATIVE=2`. The host's GL has room for 32
+instances as the RG DS has, so both vertex programs have the hashes they have there.
+
+The count is the device's. Three recordings played on the Plus with linked pairs (2026-12-13) name
+243 pairs in their logs, and the replays on the PC drew every one of them.
+
+`tools/scene-sweep.py` made 30 passes on 2026-12-15, 18,098 replays with the
+five input scripts of `docs/input`: every entrance as a child
+and an adult, the cutscenes, played at random, every actor, from the 100 % save and from a new
+game. Two passes measured nothing (the sweep set Link's age wrongly; corrected since).
+
+| Of the list's 1062 each | Plain pairs | Instanced pairs |
+| --- | --- | --- |
+| drawn in the sweep | 455 | 85 |
+| drawn in ten played recordings and the device logs | 238 | 51 |
+| of those, drawn in the sweep too | 203 | 42 |
+
+The sweep is not enough to shorten the list by. Its last eight passes brought 8 new pairs in
+3822 runs, and still 45 pairs that were drawn in play are missing from it, one of them of a
+fragment program the list does not hold. They come from what random play does not reach: the fights
+against Ganondorf and Ganon, the models in the Items and Gear menus, and dungeon rooms that no
+entrance leads into. New kinds of run found more than more runs of the same kind did: eight seeds
+from the 100 % save brought 8 pairs, the first pass from a new game 29.
+
+One recording, 69 minutes long, was held back until the rules below were fixed. It drew 210 listed
+pairs. The times are computed, not measured: 0.47 s a pair, 16 s for the fragment programs and 2.4 s
+for the list. They count the 14 fragment programs below.
+
+| Linked before play | Listed pairs | First start | Pairs the recording drew that are missing |
+| --- | --- | --- | --- |
+| every pair (now) | 2124 | 16.9 min (measured, without the 14) | 0 |
+| every plain pair, the instanced ones seen | 1153 | 9.4 min | 2 |
+| seen, and every plain pair of bosses, item models and rooms | 855 | 7.1 min | 4 |
+| seen, and every plain pair of bosses and item models | 724 | 6.1 min | 8 |
+| seen in the sweep or in play | 562 | 4.8 min | 19 |
+
+The row with the rooms was added after the recording had shown that they are missing, so its 4 is
+no independent result.
+
 ### Mesa's own cache on the RG DS Plus
 
 Under Panfrost a program binary is not the whole of it. Mesa keeps a shader cache of its own, in
