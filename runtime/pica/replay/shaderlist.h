@@ -34,7 +34,7 @@ struct Word {
   uint16_t reg;
   uint32_t value;
 };
-constexpr uint32_t kMaxWords = 40;  // 2 lighting + 6 stages x 5 + 6 fragment words = 38 at most
+constexpr uint32_t kMaxWords = 44;  // 6 lighting + 6 stages x 5 + 6 fragment words = 42 at most
 
 // One row of the walk, as tools/material-sweep.py writes it to materials.tsv, for one variant:
 // `override` false is the material's own fragment state, true the renderer's override flag.

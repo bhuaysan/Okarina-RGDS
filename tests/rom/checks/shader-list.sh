@@ -16,8 +16,9 @@
 #          shaderlist.cpp);
 #   code   with code.elf's materials (List::add_code: the record groups static initializers copy,
 #          the templates of the table at 0x004FA640, of sub_0033AB60 and of sub_002925AC, the
-#          record sub_002DA99C builds; ROADMAP item 141 slice 3): 1062 programs, 14 of them from
-#          15 code materials (36 templates filled at start, none undecoded). They hold the six
+#          record sub_002DA99C builds, seven templates found by their draws and a colour filter
+#          of five stages): 1078 programs, 30 of them from 23 code materials (36 templates filled
+#          at start, none undecoded). They hold the six
 #          combiners of code materials the owner's 9 recordings met that the RomFS's materials do
 #          not give (tools/shader-list --capture on their replays, the commit body): the group
 #          from 0x004FA528 (3 stages), the one from 0x004FA5A0 (3), the record at 0x004FA618 (1,
@@ -25,7 +26,7 @@
 #          operand 0x0302 (1) and the template at 0x005246E0 (2, texture 1, the alpha test on).
 #          Those recordings are not in this check; on its 300-frame capture the title's draw 5606
 #          is the one program the RomFS's list misses, and with the code's materials none is.
-# expect: shader-list: words equal (22346 variants of 11173 materials, undecoded 0); 1048 programs (0 count programs); 300 frames: every draw's output map and vertex GLSL the list's; with code.elf 1062 programs (14 from 15 code materials), the title's code-set program listed
+# expect: shader-list: words equal (22346 variants of 11173 materials, undecoded 0); 1048 programs (0 count programs); 300 frames: every draw's output map and vertex GLSL the list's; with code.elf 1078 programs (30 from 23 code materials), the title's code-set program listed
 set -eu
 ROMFILE=${ROM%:*:*}
 BUILD=$(dirname "$(dirname "$ELF")")

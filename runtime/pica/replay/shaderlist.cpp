@@ -289,6 +289,40 @@ bool stage_words(const uint8_t* rec, uint32_t out[4], Why* why) {
   return true;
 }
 
+// What a lit material (byte +0x0 not 0) itself says of its lighting, of which its program's text
+// depends: LIGHTING_CONFIG0 (0x1C3), CONFIG1 (0x1C4), LUTINPUT_SELECT (0x1D1) and
+// LUTINPUT_SCALE (0x1D2), the rest of them as every lit draw seen has it (CONFIG0 bits 8-11 4
+// and bit 31, CONFIG1 0xFF7FFFFF). The fields, GL-style enums: +0xDC the normal map's texture
+// unit (0x84C0 + n: CONFIG0 bits 22-23), +0xDE the bump mode (0x62C8 none, 0x62C9 a normal map:
+// bits 28-29 1), +0xE0 not 0: the normal is renormalized (bit 30 0), +0xEB not 0: the table D0 is
+// on (CONFIG1 bit 16 0), +0xF2 its input (0x62A0 the normal and the half vector: 0; 0x62A2 the
+// normal and the view vector: 2), +0xF4 its scale, an f32. Read off the registers of six draws
+// beside their materials (menu_link omote 0, 1 and 2, frezad 0, lightbox4 0, morpha 0; 2026-12-15
+// on the PC): their programs, which the list missed while it took every lit material with D0 and
+// the normal map off, are in it since. Other values of +0xDC, +0xDE, +0xF2 and +0xF4: UNDECODED.
+// ASSUMPTION: +0xEA not 0 is "clamp highlights" (CONFIG0 bit 27); one lit material has it
+// (zelda_gi_map 1), whose draw was not seen; flips if that draw meets a program the list misses.
+template <typename Put>
+bool light_words(const uint8_t* m, Put put, Why* why) {
+  const uint32_t unit = le16(m + 0xDC) - 0x84C0u, mode = le16(m + 0xDE) - 0x62C8u;
+  const uint32_t input = le16(m + 0xF2);
+  const bool d0 = m[0xEB] != 0;
+  if (unit > 2 || mode > 1 ||
+      (d0 && ((input != 0x62A0 && input != 0x62A2) || le32(m + 0xF4) != 0x3F800000u))) {
+    say(why->text, sizeof why->text,
+        "lighting: unit 0x%04x, bump mode 0x%04x, D0 %d of input 0x%04x, scale 0x%08x",
+        le16(m + 0xDC), le16(m + 0xDE), d0, input, le32(m + 0xF4));
+    return why->set = true, false;
+  }
+  uint32_t config0 = 0x80000400u | (m[0xEA] != 0 ? 1u << 27 : 0);
+  if (mode == 1) config0 |= 1u << 28 | unit << 22 | (m[0xE0] != 0 ? 0 : 1u << 30);
+  put(0x1C3, config0);
+  put(0x1C4, d0 ? 0xFF7EFFFFu : 0xFF7FFFFFu);
+  put(0x1D1, d0 ? input - 0x62A0 : 0);
+  put(0x1D2, 0);
+  return true;
+}
+
 // The words of material i of the chunk at `mats` (`m` its 0x15C bytes, `count` the chunk's
 // material count), the sweep's material_words(): CmbRenderer, the material bind sub_003F9B5C and
 // the fragment state sub_003FAD68, called through the vtable at 0x004EBD98.
@@ -302,6 +336,7 @@ bool material_words(const Model& md, uint64_t mats, uint32_t count, const uint8_
   const bool on = m[0] != 0;
   put(0x08F, on ? 1 : 0);
   put(0x1C6, on ? 0 : 1);
+  if (on && !light_words(m, put, why)) return false;
   // Stages 0-5 (sub_003F9B5C 0x003F9CA0-0x003F9CF0): stage i < the s32 at +0x120 takes record
   // s16[+0x124 + 2i]; stage i >= the count: sub_0031466C, SOURCE 0x0FFF0FFF (stage 0: 0),
   // OPERAND 0, COMBINER 0, COLOR 0xFFFFFFFF, SCALE 0. TEXENV_UPDATE_BUFFER (0x0E0) bits 8-11
@@ -815,8 +850,8 @@ bool List::add_program(const pica::Combiner& c, const char* text, uint8_t alpha_
 
 // The lighting registers each variant starts from (tools/material-judge.cpp's kLights, the setup
 // pica::lighting_check() lets through: one light, ambient only, nothing else enabled), so that a
-// lit material's combiner is decoded with what the material itself selects; the scene's lights
-// are uniforms of the program, not its text.
+// lit material's combiner is decoded with what the material itself selects (light_words()); the
+// scene's lights are uniforms of the program, not its text.
 // Round 238: with TEXUNIT_CONFIG (0x080) 0x7, which no material writes: units 0-2 on, so that a
 // material's texture sources are read as the game's draws read them (a unit that is off reads
 // (0, 0, 0, 0), combiner_config()); texture 3 off, as in the game's draws seen (0x00011001).
@@ -984,16 +1019,22 @@ constexpr uint32_t kGroupSize[] = {3, 3, 1};
 // (0x0033AC64, 0x0033ACA0). sub_003432D4 is a second constructor, sub_00348F34 without its
 // setting of the template's flag bits 0x40 and 0x80 (0x00348FB0): sub_004A3638 hands it
 // entries 15, 46 and 47 (0x004A3680-0x004A368C), sub_002925AC the template at 0x005246E0
-// (0x00292608). ASSUMPTION: a draw of a second-class template has the alpha test off or on with
-// Greater (the recorded draws of 0x005246E0: on, Greater; of first-class ones: off); both are
-// listed; flips if a draw of one meets a program the list does not hold.
+// (0x00292608). The seven after it in kTemplates were found from the other side (2026-12-15):
+// replays met seven programs the list missed, whose stages are those templates' records, and one
+// literal names each template (0x004509FC, 0x00472D78, 0x0044F9F4, 0x001A7B44, 0x0024C63C,
+// 0x00231CB8, 0x003F80D0). ASSUMPTION: a draw of a second-class template has the alpha test off
+// or on with Greater (the recorded draws of 0x005246E0: on, Greater; of first-class ones: off);
+// both are listed; flips if a draw of one meets a program the list does not hold.
 constexpr uint32_t kTemplateTable = 0x004FA640, kTemplateTableEntries = 79;
 constexpr uint32_t kSecondClassEntries[] = {15, 46, 47};
 struct Named {
   uint32_t va;
   bool second;
 };
-constexpr Named kTemplates[] = {{0x0051D10C, false}, {0x0051D224, false}, {0x005246E0, true}};
+constexpr Named kTemplates[] = {{0x0051D10C, false}, {0x0051D224, false}, {0x005246E0, true},
+                                {0x004DAB68, false}, {0x004DB3A8, false}, {0x004DD954, false},
+                                {0x00516044, false}, {0x00529F44, false}, {0x00535E9C, false},
+                                {0x004D76E8, false}};
 constexpr uint32_t kNamedTemplates = sizeof kTemplates / sizeof kTemplates[0];
 // FRAGOP_ALPHA_TEST of a code material: off, and on with Greater (6) and the reference 0 (the
 // reference is a uniform, not part of the program).
@@ -1007,6 +1048,23 @@ constexpr uint16_t kBuiltRecord[2][20] = {
      0x8577, 0x84C0, 0x8576, 0x0302, 0x0302, 0x0302, 0, 0},
     {0x2100, 0x2100, 1, 1, 0x8579, 0x8579, 0x8577, 0x84C0, 0x8576, 0x0300, 0x0302, 0x0300,
      0x8577, 0x84C0, 0x8576, 0x0302, 0x0302, 0x0302, 0, 0}};
+// A colour filter of five stages, drawn over the picture in two cutscenes (entrance 1024 with
+// setup 4 and 1563 with setup 13, tools/scene-sweep.py, 2026-12-15): red, green and blue each
+// times a constant and summed, times the primary colour, mixed with the texture. Its records are
+// worked back from that draw's registers. ASSUMPTION: code builds it; neither code.elf nor the
+// RomFS holds its first record, and the code that writes it was not found; flips if a template
+// with these stages turns up (it then belongs in kTemplates).
+constexpr uint16_t kBuiltFilter[5][20] = {
+    {0x2100, 0x2100, 1, 1, 0x8579, 0x8579, 0x84C0, 0x8576, 0x8576, 0x8580, 0x8580, 0x0300,
+     0x84C0, 0x8577, 0x8576, 0x0302, 0x0302, 0x0302, 0, 0},
+    {0x6401, 0x1E01, 1, 1, 0x8579, 0x8579, 0x84C0, 0x8576, 0x8578, 0x8581, 0x8581, 0x0300,
+     0x8578, 0x8576, 0x8576, 0x0302, 0x0302, 0x0302, 0, 0},
+    {0x6401, 0x1E01, 1, 1, 0x8579, 0x8579, 0x84C0, 0x8576, 0x8578, 0x8582, 0x8582, 0x0300,
+     0x8578, 0x8576, 0x8576, 0x0302, 0x0302, 0x0302, 0, 0},
+    {0x2100, 0x1E01, 1, 1, 0x8579, 0x8579, 0x8578, 0x8577, 0x8576, 0x0300, 0x0300, 0x0300,
+     0x8578, 0x8576, 0x8576, 0x0302, 0x0302, 0x0302, 0, 0},
+    {0x8575, 0x1E01, 1, 1, 0x8579, 0x8579, 0x8578, 0x84C0, 0x8576, 0x0300, 0x0300, 0x0302,
+     0x8578, 0x8576, 0x8576, 0x0302, 0x0302, 0x0302, 0, 0}};
 
 // The register words of a code material of `count` stages (`recs`, 0x28 bytes each), its
 // FRAGOP_ALPHA_TEST `alpha`. The bind writes the stages as the CMB's does; the rest is what the
@@ -1124,12 +1182,19 @@ bool List::add_code(const uint8_t* elf, size_t size, char* err, size_t err_size)
     for (int32_t s = 0; s < count; ++s) recs[s] = t + 0x28 + kRecSize * uint32_t(s);
     material(recs, uint32_t(count), templates[i].second);
   }
+  auto bytes = [](const uint16_t (&r)[20], uint8_t* b) {
+    for (uint32_t i = 0; i < 20; ++i) b[2 * i] = uint8_t(r[i]), b[2 * i + 1] = uint8_t(r[i] >> 8);
+  };
   for (const auto& r : kBuiltRecord) {
     uint8_t b[kRecSize];
-    for (uint32_t i = 0; i < 20; ++i) b[2 * i] = uint8_t(r[i]), b[2 * i + 1] = uint8_t(r[i] >> 8);
+    bytes(r, b);
     const uint8_t* recs[1] = {b};
     material(recs, 1);
   }
+  uint8_t filter[5][kRecSize];
+  const uint8_t* recs[5];
+  for (uint32_t s = 0; s < 5; ++s) bytes(kBuiltFilter[s], filter[s]), recs[s] = filter[s];
+  material(recs, 5);
   code_programs_ += n_ - before;
   if (failed_) return say(err, err_size, "no memory for the list"), false;
   return true;

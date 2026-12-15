@@ -431,14 +431,15 @@ void code_materials(const shaderlist::List& base, int fd, const shaderlist::RomF
   CHECK(list.size() == base.size() && list.code_programs() == 0);
   CHECK(list.add_code(e.data(), e.size(), err, sizeof err));
   // Materials: groups A, B, C, T1, T1 of the second class, 0x0051D10C, 0x0051D224 (undecoded),
-  // 0x005246E0 and the two built ones; filled: T2 of each class (entries 46 and 47 are T2) and
-  // the template outside the image. Programs:
-  // A (= B), C, T1 (= the first built one), 0x0051D10C and the second built one with the alpha
-  // test off; T1 and 0x005246E0 with it on (Greater), 0x005246E0 with it off; each with the fog
+  // 0x005246E0, the two built ones, the built filter and the four templates below 0x004F9000,
+  // which this image has not (undecoded); filled: T2 of each class (entries 46 and 47 are T2),
+  // the template outside the image and the three templates above it left at count 0. Programs:
+  // A (= B), C, T1 (= the first built one), 0x0051D10C, the second built one and the filter with
+  // the alpha test off; T1 and 0x005246E0 with it on (Greater), 0x005246E0 with it off; each with the fog
   // off and on.
   const shaderlist::List::CodeCounts& cc = list.code_counts();
-  CHECK(cc.materials == 10 && cc.filled == 3 && cc.undecoded == 1);
-  CHECK(list.code_programs() == 16 && list.size() == base.size() + 16);
+  CHECK(cc.materials == 15 && cc.filled == 6 && cc.undecoded == 5);
+  CHECK(list.code_programs() == 18 && list.size() == base.size() + 18);
   uint32_t three = 0, fog = 0, textured = 0, greater = 0;
   for (uint32_t i = base.size(); i < list.size(); ++i) {
     const shaderlist::Program& p = list[i];
@@ -455,7 +456,7 @@ void code_materials(const shaderlist::List& base, int fd, const shaderlist::RomF
     free(src);
     CHECK(h == p.glsl_hash);
   }
-  CHECK(fog == 8 && three == 2 && textured == 14 && greater == 4);
+  CHECK(fog == 9 && three == 2 && textured == 16 && greater == 4);
   // Stage 0 of the second built record reads texture 0's alpha as its second RGB operand.
   bool alpha_operand = false;
   for (uint32_t i = base.size(); i < list.size(); ++i)
@@ -463,12 +464,12 @@ void code_materials(const shaderlist::List& base, int fd, const shaderlist::RomF
   CHECK(alpha_operand);
 
   // Without the segment every table is missing: the bytes are an ELF, the code materials all
-  // undecoded (groups A, B, C, the table, 0x0051D10C, 0x0051D224, 0x005246E0), the built ones
+  // undecoded (groups A, B, C, the table, the ten templates named by address), the built ones
   // listed.
   const Bytes other = code_elf(0x00100000, 0x1000);
   shaderlist::List list2;
   CHECK(list2.make(fs, err, sizeof err) && list2.add_code(other.data(), other.size(), err, sizeof err));
-  CHECK(list2.code_counts().undecoded == 7 && list2.code_counts().filled == 0);
+  CHECK(list2.code_counts().undecoded == 14 && list2.code_counts().filled == 0);
   // Bytes that are no ELF, and an ELF whose segment runs past its end: refused.
   shaderlist::List list3;
   CHECK(list3.make(fs, err, sizeof err));
@@ -496,25 +497,75 @@ void code_materials(const shaderlist::List& base, int fd, const shaderlist::RomF
                                                   {kPrevious, kConst, kConst}});
     shaderlist::List l;
     CHECK(l.make(fs, err, sizeof err) && l.add_code(bad.data(), bad.size(), err, sizeof err));
-    CHECK(l.code_counts().materials == 10 && l.code_counts().undecoded == 2);
+    CHECK(l.code_counts().materials == 15 && l.code_counts().undecoded == 6);
   }
   // A segment that ends where the template at 0x005246E0 ends: that template is in the image
-  // (the same counts and programs as the whole segment).
+  // (the same programs as the whole segment; the two templates behind it are undecoded).
   {
     constexpr uint32_t kEnd = 0x005246E0 + 0x118 - kSeg;
     Bytes cut(e.begin(), e.begin() + 0x54 + kEnd);
     p32(cut, 0x44, kEnd), p32(cut, 0x48, kEnd);
     shaderlist::List l;
     CHECK(l.make(fs, err, sizeof err) && l.add_code(cut.data(), cut.size(), err, sizeof err));
-    CHECK(l.code_counts().materials == 10 && l.code_counts().filled == 3 &&
-          l.code_counts().undecoded == 1 && l.code_programs() == 16);
+    CHECK(l.code_counts().materials == 17 && l.code_counts().filled == 4 &&
+          l.code_counts().undecoded == 7 && l.code_programs() == 18);
   }
   (void)fd;
+}
+
+// A lit material's own lighting (light_words()): the plain one, a normal map in unit 1 with D0 by
+// the view vector, one renormalized in unit 2 with clamped highlights; a bump mode and a D0 input
+// that are not listed are UNDECODED; a material with the lighting off has none of these words.
+struct Lit {
+  uint32_t n = 0, undecoded = 0;
+  uint32_t config0[8], config1[8], select[8], scale[8];
+};
+void lit_row(void* ctx, const shaderlist::Row& r) {
+  Lit& l = *static_cast<Lit*>(ctx);
+  if (r.override) return;
+  if (r.why != nullptr) {
+    l.undecoded += strstr(r.why, "lighting: ") != nullptr;
+    return;
+  }
+  if (l.n == 8) return;
+  l.config0[l.n] = value(r.words, r.n, 0x1C3), l.config1[l.n] = value(r.words, r.n, 0x1C4);
+  l.select[l.n] = value(r.words, r.n, 0x1D1), l.scale[l.n++] = value(r.words, r.n, 0x1D2);
+}
+void lit_materials() {
+  Mat m = kM1;
+  m.lit = 1;
+  Bytes b = model({m, m, m, m, m, kM1}, kRecs);
+  // unit, bump mode, renormalize, clamp, D0, its input.
+  const uint32_t f[6][6] = {{0x84C0, 0x62C8, 0, 0, 0, 0x62A0}, {0x84C1, 0x62C9, 0, 0, 1, 0x62A2},
+                            {0x84C2, 0x62C9, 1, 1, 1, 0x62A0}, {0x84C0, 0x62CA, 0, 0, 0, 0x62A0},
+                            {0x84C0, 0x62C8, 0, 0, 1, 0x62A1}, {0, 0, 0, 0, 0, 0}};
+  for (uint32_t i = 0; i < 6; ++i) {
+    const size_t at = 0x40 + 0xC + 0x15C * i;
+    p16(b, at + 0xDC, f[i][0]), p16(b, at + 0xDE, f[i][1]), p8(b, at + 0xE0, f[i][2]);
+    p8(b, at + 0xEA, f[i][3]), p8(b, at + 0xEB, f[i][4]), p16(b, at + 0xF2, f[i][5]);
+    pf(b, at + 0xF4, 1.0f);
+  }
+  char path[] = "/tmp/t_shaderlist-XXXXXX";
+  const int fd = mkstemp(path);
+  CHECK(fd >= 0);
+  unlink(path);
+  Lit l;
+  shaderlist::Counts c;
+  char err[160] = "";
+  CHECK(shaderlist::walk(put_image(fd, image({{"m.cmb", b, 0}})), lit_row, &l, &c, err, sizeof err));
+  close(fd);
+  CHECK(l.n == 4 && l.undecoded == 2);
+  CHECK(l.config0[0] == 0x80000400 && l.config1[0] == 0xFF7FFFFF && l.select[0] == 0);
+  CHECK(l.config0[1] == 0xD0400400 && l.config1[1] == 0xFF7EFFFF && l.select[1] == 2);
+  CHECK(l.config0[2] == 0x98800400 && l.config1[2] == 0xFF7EFFFF && l.select[2] == 0);
+  CHECK(l.scale[0] == 0 && l.scale[1] == 0 && l.scale[2] == 0);
+  CHECK(l.config0[3] == 0xDEADBEEF && l.config1[3] == 0xDEADBEEF);
 }
 
 }  // namespace
 
 int main() {
+  lit_materials();
   Bytes bad(0x40, 0);
   p16(bad, 0x8, 1), p32(bad, 0xC, 0x1000);  // a type table past the end
   const std::vector<File> files = {

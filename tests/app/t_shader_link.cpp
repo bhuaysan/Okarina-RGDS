@@ -238,8 +238,9 @@ Bytes image() {
 }
 
 // A combiner record and the code's materials laid out as tests/pica/t_shaderlist.cpp's
-// code_materials() writes them (one loaded segment from 0x004F9000), every one decodable here (its
-// undecoded record 0x0051D224 given a known combine mode), so the list is whole.
+// code_materials() writes them, in one loaded segment from 0x004CA000 that also holds the templates
+// below 0x004F9000 (with no stage, as those above it), every one decodable here (its undecoded
+// record 0x0051D224 given a known combine mode), so the list is whole.
 struct Rec {
   uint16_t rgb, alpha, buf_rgb, buf_alpha, src[3], src_a[3];
 };
@@ -257,7 +258,7 @@ constexpr uint16_t kReplace = 0x1E01, kModulate = 0x2100, kPrimary = 0x8577, kTe
                    kPrevious = 0x8578, kNoBuf = 0x8579, kConst = 0x8576, kAdd = 0x0104;
 
 Bytes code_elf() {
-  constexpr uint32_t kSeg = 0x004F9000, kSize = 0x61220;
+  constexpr uint32_t kSeg = 0x004CA000, kSize = 0x90220;
   Bytes e(0x54 + kSize, 0);
   memcpy(e.data(), "\x7F" "ELF", 4);
   p8(e, 4, 1), p8(e, 5, 1), p8(e, 6, 1);

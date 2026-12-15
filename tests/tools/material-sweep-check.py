@@ -52,6 +52,7 @@ def record(comb=(MODULATE, MODULATE), scale=(1, 1), buf=(NO_BUF, NO_BUF),
 def material(light=0, stages=(0,), alpha=(0, 0, ALWAYS), blend=None):
     m = bytearray(0x15C)
     m[0] = light
+    struct.pack_into("<HH", m, 0xDC, 0x84C0, 0x62C8)   # its lighting: no normal map, no table
     struct.pack_into("<i", m, 0x120, len(stages))
     for k, s in enumerate(stages):
         struct.pack_into("<h", m, 0x124 + 2 * k, s)
