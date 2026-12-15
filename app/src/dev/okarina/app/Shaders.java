@@ -27,9 +27,8 @@ final class Shaders {
             case "title": return de ? "Spiel vorbereiten" : "Preparing the game";
             case "body":
                 // The time: the USA Rev 1 list is 2252 programs, 1172 of them linked pairs.
-                // ASSUMPTION: 9.5 minutes, computed from the 0.47 s a pair that the RG DS took
-                // for 2124 pairs on four threads (2026-12-15, 16.9 minutes in all); flips if
-                // the log of a first start ("shaders: first start complete in") says otherwise.
+                // The RG DS took 9 min 23 s for them on four threads, from an empty cache
+                // (2026-12-15, the log's "shaders: first start complete in").
                 return de ? "Die Shader werden einmal für dieses Gerät übersetzt, damit das Spiel "
                             + "später nicht ruckelt. Das dauert etwa 10 Minuten. Lass das Gerät "
                             + "so lange an; die nächsten Starts überspringen es."

@@ -442,13 +442,15 @@ logs it.
 
 The pairs are the long part, because each pair's link compiles the vertex program again.
 
-This start still linked every instanced pair:
+One first start each, before and after the instanced pairs were cut to those seen:
 
-| First start on the RG DS, 3188 programs on four threads (2026-12-15) | Time |
-| --- | --- |
-| the list | 2.4 s |
-| the links, 2124 of them pairs | 16.8 min |
-| the shader cache afterwards | 90 MB |
+| First start on the RG DS, four threads, empty cache (2026-12-15) | Every pair | Plain pairs and the 94 |
+| --- | --- | --- |
+| programs, pairs among them | 3188, 2124 | 2252, 1172 |
+| the list | 2.4 s | 4.0 s |
+| the links | 16.8 min | 9.3 min |
+| in all | 16.9 min | 9.4 min |
+| the shader cache afterwards | 90 MB | 51 MB |
 
 Before the vertex program's text was made quicker to link (see "Vertex shaders, translated at run
 time"), a sample of 32 pairs took 64.5 s on four threads, which is about 71 minutes for all of
@@ -508,9 +510,10 @@ no independent result.
 
 The app links the second row's choice, with the 3 instanced pairs that the recordings replayed last
 added: 94. The list has since got the 14 programs, so that it holds each of the 504 fragment
-programs that any of these runs drew. With 1078 plain pairs a first start is 1172 pairs and 9.5
-minutes, computed, not yet measured on the RG DS. An instanced pair that nobody saw can still link
-in play.
+programs that any of these runs drew. With 1078 plain pairs a first start is 1172 pairs, and
+it took 9.4 minutes on the RG DS. The fight against Ganondorf, replayed there after it, linked
+nothing in play (2026-12-15). The device logs of that same fight are among the sources of the 94, so
+it does not test the choice. An instanced pair that nobody saw can still link in play.
 
 The table names programs by the hash of their GLSL. When the translation changes, the table no longer
 fits. The app then links every instanced pair and says so in its log, and

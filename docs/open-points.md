@@ -95,11 +95,10 @@ here.
      (`docs/architecture/09-performance.md`, "The RG DS Plus"). A replay throttled to a mean
      of 1635 MHz counted no silence; one down to 1104 MHz counted 234 ms in the seconds with
      11500-12800 draws. What the temperature is after a long played session is not measured.
-10. Shaders linked in play on the RG DS. Closed on the PC, not yet seen on the device: the list now
-   holds the three fragment programs that linked in play 12 s into the recording of the fight
-   against Ganondorf (about 100 ms each on the render thread, 0.33 s of silence, 2026-12-15), and the
-   eleven more that the sweeps and replays met. Open: the same replay after a first start with this
-   list, which should link nothing in play.
+10. Shaders linked in play on the RG DS. The fight against Ganondorf links none any more, seen on the
+   device (2026-12-15): the list holds the three fragment programs that linked in play 12 s into its
+   recording (about 100 ms each on the render thread, 0.33 s of silence), and the eleven more that
+   the sweeps and replays met.
 
    The first start on Android links the list's pairs before play (`docs/architecture/06-graphics.md`,
    "The program list, linked before play"). The same recording, replayed by the developer app (`--ei profile 1`):
@@ -110,20 +109,24 @@ here.
    | before, first replay, the cache kept from the played run | 54 | 38, down to 36 | 18.5 s |
    | after, a first start with 2124 pairs from an empty cache (16.9 min), then the replay | 3 | none | 0.49 s, 0.46 s of it in seconds 12 and 16 |
    | after, the replay again | 0 | none | 0.02 s |
+   | a first start with 1172 pairs and the 14 programs from an empty cache (9 min 23 s), then the replay | 0 | none | 0.10 s, in seconds 12, 15, 16, 85 and 134 |
+
+   The 0.10 s is not from links. What it is from is not measured.
 
    With every pair there, the busiest second of the fight had 14424 draws in 234 ms of GL calls
    (16 µs a draw) and 62 guest frames.
 
    Not done: the shader cache keeps the binaries that an older build made. Their keys hold the
-   GLSL text, so a changed translation leaves the old files behind. With the pairs the cache is
-   90 MB a build.
+   GLSL text, so a changed translation leaves the old files behind. With 1172 pairs the cache
+   is 51 MB a build.
 
    The first start's time can be skipped with a cache pulled from a device (`docs/builder.md`, "The
    shader cache in the APK"): 5.4 s on the RG DS (2026-12-15). Only the builder on the PC can pack
    one. Open: the first start of a player who has no such cache still takes the whole time.
 11. The first start on Android links 1172 pairs since the instanced ones are only those seen
-   (`docs/architecture/06-graphics.md`, "How many of the pairs the game draws"). Open: its time on the
-   RG DS. 9.5 minutes is computed, and the app's text says "about 10 minutes" on that ground.
+   (`docs/architecture/06-graphics.md`, "How many of the pairs the game draws"). Open: whether a
+   player meets an instanced pair outside the 94. It would link in play on the pair thread, and the
+   app's log names it.
 12. Runs played at random from a new game end in a data abort at pc 0x003EF278 (address 0x98C, lr
    0x00461794) in scene 62 and, three times each, scene 60: 47 as a child and 41 as an adult (2026-12-15, `scene-sweep.py run
    --every --random 11` and `12`, 1800 frames, the village base). The same scenes stand 300 frames
