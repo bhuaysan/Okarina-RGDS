@@ -151,7 +151,7 @@ int main(int argc, char** argv) {
   {
     char t[1200];
     CHECK(stamp_text(t, sizeof t, 3, "Mali-G52", "OpenGL ES 3.2 v1", 1036));
-    CHECK(strcmp(t, "shader-list 1\nversionCode 3\nGL_RENDERER Mali-G52\n"
+    CHECK(strcmp(t, "shader-list 2\nversionCode 3\nGL_RENDERER Mali-G52\n"
                     "GL_VERSION OpenGL ES 3.2 v1\nprograms 1036\n") == 0);
     CHECK(stamp_current(t, 3, "Mali-G52", "OpenGL ES 3.2 v1"));
     CHECK(!stamp_current(t, 4, "Mali-G52", "OpenGL ES 3.2 v1"));
@@ -166,7 +166,11 @@ int main(int argc, char** argv) {
     CHECK(stamp_text(t, sizeof t, 3, "Mali-G52", "OpenGL ES 3.2 v1", 0));
     CHECK(!stamp_current(t, 3, "Mali-G52", "OpenGL ES 3.2 v1"));  // no programs: not a list
     CHECK(!stamp_text(t, sizeof t, 3, "Mali\nG52", "v1", 1));
-    CHECK(!stamp_current("shader-list 1\nversionCode 3\n", 3, "Mali\nG52", "v1"));
+    CHECK(!stamp_current("shader-list 2\nversionCode 3\n", 3, "Mali\nG52", "v1"));
+    // A stamp from before the linked pairs were made at the first start is not current.
+    CHECK(!stamp_current("shader-list 1\nversionCode 3\nGL_RENDERER Mali-G52\n"
+                         "GL_VERSION OpenGL ES 3.2 v1\nprograms 1036\n", 3, "Mali-G52",
+                         "OpenGL ES 3.2 v1"));
     CHECK(!stamp_text(t, 20, 3, "Mali-G52", "v1", 1));  // does not fit
     char buf[64];
     CHECK(stamp_read(stamp, buf, sizeof buf) == nullptr);

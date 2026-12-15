@@ -2,7 +2,7 @@
 // from a context made for them; the list (shaderlist.h) from the RomFS the run will read and the
 // code's materials from the code.elf it will run (a code.elf that cannot be read or whose tables
 // do not decode leaves the list not whole: not stamped); each program linked by fshader::prelink
-// under the key a draw looks up.
+// under the key a draw looks up, and with Args::pairs each linked pair by fshader::prelink_pair.
 // ASSUMPTION: the driver links in several contexts of one share group at once without
 // serialising them; flips if the first start's log shows the links' wall time near their sum
 // (S29 measured 2.8x faster on four threads on the RG DS's Mali, S45 2.7x on the Plus's Panfrost).
@@ -49,7 +49,11 @@ struct Device {
   const char* romfs = nullptr;  // "<path>:<offset>:<size>"
   const char* code = nullptr;   // the run's code.elf
   shaderlist::List* list = nullptr;
+  bool pairs = false;               // Args::pairs
+  char* instanced[kThreads] = {};   // each worker's text of the instanced variant (job())
+  bool instanced_made[kThreads] = {};
   std::atomic<uint32_t> linked{0}, cached{0};
+  std::atomic<uint32_t> pairs_linked{0}, pairs_cached{0};
   // The keys of the vertex programs (jobs 0 and 1) and of the list's first fragment programs
   // (jobs 2 to 2 + kFragmentKeys - 1), 0 while not linked or loaded: prepare()'s key files.
   static constexpr uint32_t kFragmentKeys = 4;
@@ -173,7 +177,10 @@ bool make_list(void* c, uint32_t* jobs, uint32_t* undecoded, char* err, size_t e
   if (n.undecoded_rows + code_undecoded > 0)
     LOG("shader list: %u materials undecoded: the list is not whole, it is linked but not "
         "stamped", n.undecoded_rows + code_undecoded);
-  *jobs = d.list->size() + 2;  // job 0 the vertex program, job 1 its instanced variant
+  // Job 0 the vertex program, job 1 its instanced variant, then the fragment programs; with
+  // d.pairs after them each fragment program's pair with the vertex program, then each one's
+  // with the instanced variant (pair_job()).
+  *jobs = d.list->size() * (d.pairs ? 3 : 1) + 2;
   *undecoded = n.undecoded_rows + code_undecoded;
   d.link_from = now_ms();
   return true;
@@ -186,8 +193,40 @@ bool begin(void* c, int w) {
   return false;
 }
 
-bool job(void* c, int, uint32_t i) {
+// Job `i` past the fragment programs: the pair of fragment program p % size with the vertex
+// program (p < size) or its instanced variant, p = i - 2 - size. The plain pairs come first: of
+// the 120 listed pairs the fight against Ganondorf drew, 100 were plain (2026-12-15), so a
+// start that is cut short has made the more useful half.
+bool pair_job(Device& d, int w, uint32_t p) {
+  const uint32_t n = d.list->size(), f = p % n;
+  const bool instanced = p >= n;
+  const char* vertex = d.list->vertex_glsl();
+  if (instanced) {
+    if (!d.instanced_made[w]) {
+      const uint32_t slots = vshader::instance_slots();
+      d.instanced[w] = slots != 0 ? vshader::instanced_source(vertex, slots) : nullptr;
+      d.instanced_made[w] = true;
+    }
+    vertex = d.instanced[w];
+    if (vertex == nullptr) return true;  // no instanced variant on this GL (job 1): no pair
+  }
+  char* fragment = nullptr;
+  fshader::Prelinked r = fshader::Prelinked::kFailed;
+  if (d.list->glsl(f, &fragment))
+    r = fshader::prelink_pair(fshader::prelink_pair_key(vertex, fragment), vertex, fragment);
+  free(fragment);
+  if (r == fshader::Prelinked::kLinked) d.linked.fetch_add(1), d.pairs_linked.fetch_add(1);
+  if (r == fshader::Prelinked::kCached) d.cached.fetch_add(1), d.pairs_cached.fetch_add(1);
+  if (r != fshader::Prelinked::kFailed) return true;
+  LOG("shaders: FAIL the pair of the %svertex program and fragment glsl %016llx (list entry %u) "
+      "was not linked and saved", instanced ? "instanced " : "",
+      (unsigned long long)(*d.list)[f].glsl_hash, f);
+  return false;
+}
+
+bool job(void* c, int w, uint32_t i) {
   Device& d = *static_cast<Device*>(c);
+  if (i >= 2 + d.list->size()) return pair_job(d, w, i - 2 - d.list->size());
   char* source = nullptr;
   const char* text = nullptr;
   uint64_t hash = 0;
@@ -221,6 +260,8 @@ bool job(void* c, int, uint32_t i) {
 
 void end(void* c, int w) {
   Device& d = *static_cast<Device*>(c);
+  free(d.instanced[w]);
+  d.instanced[w] = nullptr, d.instanced_made[w] = false;
   release(d, &d.ctx[w], &d.surface[w]);
   eglReleaseThread();
 }
@@ -238,6 +279,7 @@ shader_prep::Outcome prepare(const Args& a, shader_prep::Progress* progress,
   d.egl = a.egl;
   d.romfs = a.romfs;
   d.code = a.code;
+  d.pairs = a.pairs;
   // The directory the run takes (round 128: the app's own, 0700); refused, the cache is off and
   // nothing is linked here.
   const PrivateDir pd = private_dir(dir, why, sizeof why);
@@ -292,6 +334,9 @@ shader_prep::Outcome prepare(const Args& a, shader_prep::Progress* progress,
         o.jobs, d.linked.load(), d.cached.load(), o.failed, o.jobs - o.ran,
         o.result == shader_prep::kComplete ? "written" : "not written",
         o.why[0] != '\0' ? ": " : "", o.why);
+    if (d.pairs)
+      LOG("shaders: of them %u linked pairs made and %u already saved",
+          d.pairs_linked.load(), d.pairs_cached.load());
   }
   return o;
 }

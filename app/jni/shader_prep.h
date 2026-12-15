@@ -57,7 +57,8 @@ struct Stop {
 };
 
 // --- the stamp ---------------------------------------------------------------------------------
-// One text file in the shader cache, "shader-list 1" and one line each for the versionCode, the
+// One text file in the shader cache, "shader-list 2" (1: before the first start made Android's
+// linked pairs; a stamp of that kind is not current, so the start after the update makes them) and one line each for the versionCode, the
 // driver's GL_RENDERER and GL_VERSION (the strings fshader.cpp's binary keys hold), and the
 // number of programs linked. False when a string holds a line break (it could not be read back
 // as written) or the text does not fit.
@@ -65,7 +66,7 @@ inline bool stamp_text(char* out, size_t size, int64_t version_code, const char*
                        const char* version, uint32_t programs) {
   if (strpbrk(renderer, "\r\n") != nullptr || strpbrk(version, "\r\n") != nullptr) return false;
   const int n = snprintf(out, size,
-                         "shader-list 1\nversionCode %lld\nGL_RENDERER %s\nGL_VERSION %s\n"
+                         "shader-list 2\nversionCode %lld\nGL_RENDERER %s\nGL_VERSION %s\n"
                          "programs %u\n",
                          (long long)version_code, renderer, version, programs);
   return n > 0 && size_t(n) < size;

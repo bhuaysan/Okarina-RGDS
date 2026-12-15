@@ -26,12 +26,14 @@ final class Shaders {
         switch (key) {
             case "title": return de ? "Spiel vorbereiten" : "Preparing the game";
             case "body":
+                // The time: the RG DS made the 3188 programs of the USA Rev 1 list, 2124 of them
+                // linked pairs, in 16.9 minutes on four threads (2026-12-15).
                 return de ? "Die Shader werden einmal für dieses Gerät übersetzt, damit das Spiel "
-                            + "später nicht ruckelt. Das dauert etwa eine halbe Minute; die "
-                            + "nächsten Starts überspringen es."
+                            + "später nicht ruckelt. Das dauert etwa 20 Minuten. Lass das Gerät "
+                            + "so lange an; die nächsten Starts überspringen es."
                           : "The shaders are built once for this device, so that the game does "
-                            + "not stutter later. This takes about half a minute; later starts "
-                            + "skip it.";
+                            + "not stutter later. This takes about 20 minutes. Keep the device "
+                            + "on until then; later starts skip it.";
             case "list": return de ? "Lese die Materialien …" : "Reading the materials …";
             default: throw new IllegalArgumentException(key);
         }

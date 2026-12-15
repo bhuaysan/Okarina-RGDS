@@ -195,11 +195,11 @@ void set_link_log(LinkLog log);
 using LoadLog = void (*)(const char* stage, uint64_t key, double ms, bool ok);
 void set_load_log(LoadLog log);
 
-// ROADMAP item 151 (the linked programs, Cache::get's `linked`): the linked pairs are not in item 141's
-// list - one vertex shader and its instanced variant with each of ~1000 fragment programs, at
-// 1.6-6.1 s a link on the RG DS, is far too much for the first start - so with `queue` set (the
-// app's and pica-replay's pair thread, pairlink.h; nullptr by default) a pair without a saved
-// binary is handed to it instead of linked by the draw: its binary key, the vertex shader's GLSL
+// The linked programs (Cache::get's `linked`): on Android the first start links the list's pairs
+// before play (app/jni/shader_link.h, Args::pairs). A pair that start did not make - a fragment
+// program the list does not hold, a start that was cut short - is not linked by the draw: with
+// `queue` set (the app's and pica-replay's pair thread, pairlink.h; nullptr by default) a pair
+// without a saved binary is handed to it: its binary key, the vertex shader's GLSL
 // and the fragment shader's (both only for the call: the queue copies what it keeps). The draw
 // path never links a pair then. Called on the render thread, inside Cache::get.
 using PairQueue = void (*)(uint64_t key, const char* vertex, const char* fragment);
@@ -212,6 +212,10 @@ void set_pair_queue(PairQueue queue);
 // entry then keeps its separable pipeline). Needs the binary directory and a current GLES 3
 // context, of any share group; one call per key at a time.
 Prelinked prelink_pair(uint64_t key, const char* vertex, const char* fragment);
+// The key a draw looks the pair of these two GLSL texts up by (Cache::get's "linked" binary):
+// what the links before play (app/jni/shader_link.cpp) give prelink_pair. Needs a current
+// context (the driver's strings are in the key).
+uint64_t prelink_pair_key(const char* vertex, const char* fragment);
 // The linked pairs' binaries loaded before play (ROADMAP item 147 slice 7): on Panfrost a
 // glProgramBinary of a saved linked pair took 75-154 ms on the render thread, 58 a run of
 // p5-scene2, and every silent or late second held some (docs/perf.md, round 301's attribution).

@@ -22,6 +22,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <mutex>
 #include <string>
@@ -41,6 +42,8 @@ int g_display_tag;
 bool g_pbuffer_configs = true;     // the display offers a pbuffer config
 std::atomic<int> g_contexts{0}, g_surfaces{0}, g_pbuffers_made{0}, g_current_no_surface{0};
 std::atomic<int> g_made_current{0}, g_misuse{0};
+std::atomic<int> g_pair_links{0};
+std::vector<std::string> g_pairs;  // under g_mu: each pair linked, "<P|I>:<fragment text>"
 std::atomic<int> g_prelinks{0}, g_fail_job_text{0};  // fail the prelink of a text holding "FAILME"
 std::vector<std::string> g_texts;  // under g_mu: each prelinked text, with its kind
 std::vector<std::string> g_log;    // under g_mu
@@ -136,6 +139,17 @@ Prelinked prelink(bool vertex, const char* source) {
 uint64_t prelink_key(bool vertex, const char* source) {
   if (!vertex) return 0x3000 + strlen(source);
   return strstr(source, "INSTANCED") != nullptr ? 0x2222 : 0x1111;
+}
+// A pair's key: its vertex program's key in the high half, its fragment program's in the low.
+uint64_t prelink_pair_key(const char* vertex, const char* fragment) {
+  return prelink_key(true, vertex) << 32 | prelink_key(false, fragment);
+}
+Prelinked prelink_pair(uint64_t key, const char* vertex, const char* fragment) {
+  if (t_current == EGL_NO_CONTEXT || key != prelink_pair_key(vertex, fragment)) g_misuse.fetch_add(1);
+  g_pair_links.fetch_add(1);
+  std::lock_guard<std::mutex> l(g_mu);
+  g_pairs.push_back(std::string(key >> 32 == 0x2222 ? "I:" : "P:") + fragment);
+  return Prelinked::kLinked;
 }
 }  // namespace fshader
 namespace vshader {
@@ -289,7 +303,8 @@ bool exists(const std::string& p) { return access(p.c_str(), F_OK) == 0; }
 
 void reset() {
   std::lock_guard<std::mutex> l(g_mu);
-  g_texts.clear(), g_log.clear();
+  g_texts.clear(), g_log.clear(), g_pairs.clear();
+  g_pair_links.store(0);
   g_prelinks.store(0), g_made_current.store(0), g_current_no_surface.store(0);
   g_pbuffers_made.store(0);
 }
@@ -305,12 +320,13 @@ EGLContext context32(EGLDisplay d, EGLConfig c, EGLContext s) { return fake_cont
 
 shader_prep::Outcome run(const std::string& files, const std::string& romfs,
                          const std::string& code, bool no_surface, int64_t version,
-                         const shader_prep::Stop* stop = nullptr) {
+                         const shader_prep::Stop* stop = nullptr, bool pairs = false) {
   reset();
   shader_prep::Progress p;
   const shader_link::Args a = {files.c_str(), romfs.c_str(), code.c_str(), version,
                                shader_link::Egl{fake_display, context32,
-                                                no_surface ? "GLES 3" : "GLES 3.2", no_surface}};
+                                                no_surface ? "GLES 3" : "GLES 3.2", no_surface},
+                               pairs};
   const shader_prep::Outcome o = shader_link::prepare(a, &p, stop);
   CHECK(p.phase.load() == shader_prep::kDone);
   // Lifetimes: every context and surface the links made is gone, whatever the outcome.
@@ -377,7 +393,7 @@ int main(int argc, char** argv) {
     CHECK(fd >= 0 && read(fd, buf, sizeof buf - 1) > 0);
     close(fd);
     char want[256];
-    snprintf(want, sizeof want, "shader-list 1\nversionCode 42\nGL_RENDERER Fake GPU\nGL_VERSION "
+    snprintf(want, sizeof want, "shader-list 2\nversionCode 42\nGL_RENDERER Fake GPU\nGL_VERSION "
                                 "OpenGL ES 3.2 fake\nprograms %u\n", n);
     CHECK(strcmp(buf, want) == 0);
   }
@@ -408,6 +424,32 @@ int main(int argc, char** argv) {
   CHECK(logged("shaders: current for versionCode 42, Fake GPU, OpenGL ES 3.2 fake: nothing linked"));
   o = run(files, spec, code, false, 43);
   CHECK(o.result == shader_prep::kComplete && g_prelinks.load() == int(n));
+
+  // 2b. With the linked pairs (Android): after the list's programs each fragment program's pair
+  //     with the vertex program, then each one's with the instanced variant, every pair once,
+  //     under the key a draw looks it up by; without them (above, okarina-linux) no pair at all.
+  CHECK(g_pair_links.load() == 0);
+  o = run(files, spec, code, false, 44, nullptr, true);
+  CHECK(o.result == shader_prep::kComplete && o.failed == 0);
+  CHECK(o.jobs == 3 * (n - 2) + 2 && o.ran == o.jobs);
+  CHECK(g_prelinks.load() == int(n) && g_pair_links.load() == int(2 * (n - 2)));
+  {
+    std::lock_guard<std::mutex> l(g_mu);
+    std::vector<std::string> plain, inst, fragments;
+    for (const std::string& t : g_pairs) (t[0] == 'P' ? plain : inst).push_back(t.substr(2));
+    for (const std::string& t : g_texts)
+      if (t.rfind("F:", 0) == 0) fragments.push_back(t.substr(2));
+    std::sort(plain.begin(), plain.end()), std::sort(inst.begin(), inst.end());
+    std::sort(fragments.begin(), fragments.end());
+    CHECK(plain == fragments && inst == fragments);
+    CHECK(std::adjacent_find(fragments.begin(), fragments.end()) == fragments.end());
+  }
+  {
+    char want[120];
+    snprintf(want, sizeof want, "shaders: of them %u linked pairs made and 0 already saved",
+             2 * (n - 2));
+    CHECK(logged(want));
+  }
 
   // 3. Android's EGL on a display without pbuffer configs: failed by name, as before the split
   //    (no surfaceless contexts on Android), nothing linked; the old stamp gone is not needed

@@ -95,23 +95,28 @@ here.
      (`docs/architecture/09-performance.md`, "The RG DS Plus"). A replay throttled to a mean
      of 1635 MHz counted no silence; one down to 1104 MHz counted 234 ms in the seconds with
      11500-12800 draws. What the temperature is after a long played session is not measured.
-10. On the RG DS an effect stutters the first time the device shows it. The RG DS draws with
-   linked pairs of a vertex and a fragment program (`docs/architecture/06-graphics.md`); a pair
-   with no saved binary is linked in play on the pair thread, and its draws use the separable
-   programs until it is there. In the fight against Ganondorf that is too slow. The maintainer's
-   played run of 2026-12-15 linked 64 pairs in play, 3.4 to 10 s each, one after another from
-   second 204 to the end, and counted 16.1 s of silence. Replays of that run's recording by the
-   developer app (`--ei profile 1`, the branch's build, the shader cache kept between them):
+10. On the RG DS two fragment programs still link in play at a first start, because the program
+   list does not hold them. They are `304b9c3cbbdb1c6f` and `411e2bb1c3a09f67` (the hashes of
+   their GLSL), met 12 s into the recording of the fight against Ganondorf, before the fight.
+   Each took about 100 ms on the render thread; that second made 47 guest frames and 0.33 s of
+   silence (2026-12-15). Their three pairs then link on the pair thread, about 2 s each. A later
+   start loads all of them. Open: find the materials they come from (`tools/shader-list.cpp
+   --capture` names a miss with its registers) and add them to the list.
 
-   | Replay | Pairs linked in play | Silence |
-   | --- | --- | --- |
-   | first | 54 | 18.7 s |
-   | second | 29 | 1.7 s |
-   | third | 3 | 0.12 s after the first 10 s, no second of the fight under 58 guest frames |
+   What was the larger point here is closed: the first start on Android now links the list's
+   2124 pairs before play (`docs/architecture/06-graphics.md`, "The program list, linked before
+   play"). The same recording, replayed by the developer app (`--ei profile 1`):
 
-   While pairs were pending a second with 10743 draws took 353 ms of GL calls (33 µs a draw)
-   and the guest made 45 frames; with the pairs there a second with 13524 draws took 247 ms
-   (18 µs). The fight uses about 122 pairs and two vertex programs. So a player's first fight
-   stutters and a later one does not; each replay found pairs the one before had not reached.
-   Open: link the pairs before play, as the fragment programs are (the first start's list). Not
-   measured: how many pairs the list would hold and how long the device takes for them.
+   | Run (2026-12-15) | Pairs linked in play | Seconds of the fight under 58 guest frames | Silence after the first 10 s |
+   | --- | --- | --- | --- |
+   | before, the maintainer's played run | 64 | not logged | 16.1 s in all |
+   | before, first replay, the cache kept from the played run | 54 | 38, down to 36 | 18.5 s |
+   | after, a first start from an empty cache (16.9 min), then the replay | 3 | none | 0.49 s, 0.46 s of it in seconds 12 and 16 |
+   | after, the replay again | 0 | none | 0.02 s |
+
+   With every pair there, the busiest second of the fight had 14424 draws in 234 ms of GL calls
+   (16 µs a draw) and 62 guest frames.
+
+   Not done: the shader cache keeps the binaries that an older build made. Their keys hold the
+   GLSL text, so a changed translation leaves the old files behind. With the pairs the cache is
+   90 MB a build.
