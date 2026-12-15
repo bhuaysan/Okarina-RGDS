@@ -53,9 +53,9 @@ STOP line, `run` then makes no recording and the pica column reads `-` (guest si
 (pica-replay digest --load). Rows
 go to <work>/sweep.tsv, one per run:
   scene  entrance  guest(first STOP | END | exit n)  pica(first STOP | END | -)  loaded(yes|LOST|-)
-With --age / --time (item 149) each run's state also gets Link's age and the time of day in its
-save block (AGE, TIME and NIGHT below: child 1, adult 0; day 0x8000, night 0, or a raw TIME; the
-age also in the play state's AGE_NEXT, which the scene change copies into AGE), so
+With --age / --time (item 149) each run's state also gets the time of day in its save block (TIME
+and NIGHT below: day 0x8000, night 0, or a raw TIME) and Link's age in the play state's AGE_NEXT
+(child 1, adult 0), which the scene change copies into the save block's AGE, so
 the scene loads the setup of that variant; the base's own value stands for an option left out,
 and a base whose save block would make the game ignore them is refused. Since item 149 a row has
 three more columns:
@@ -310,8 +310,11 @@ SAVE = 0x00587958
 # 0x001927E0-0x001927EC, `ldrb [0x5C00 + r9]` (r9 the function's second argument), `str` to
 # SAVE + 4 (ev_475a97f447741076); the game's own scene changes in 0x00491364 store 0 or 1 there just
 # before they call 0x003716F0 with the play state, an entrance and 20 (0x004928FC-0x00492914,
-# ev_dd7de60f743a5a4d). So the patch writes both; with AGE alone the runs of round 237 read back
-# AGE 0 and setup 2/3 (Kakariko, scenes 42 and 82). Flips if a run with both 1 reads back AGE 0.
+# ev_dd7de60f743a5a4d). So the patch writes AGE_NEXT; with AGE alone the runs of round 237 read
+# back AGE 0 and setup 2/3 (Kakariko, scenes 42 and 82). It leaves AGE: until the change the old
+# scene still draws Link at his old age, and with AGE written too every one of 1579 runs from a new
+# game's base (a child) asked for an adult ended in a data abort at pc 0x003586F4 in its first
+# frame (2026-12-15); with AGE_NEXT alone they load. Flips if a run with AGE_NEXT 1 reads back AGE 0.
 # ASSUMPTION: TIME = SAVE + 0xC, an unsigned halfword: the init reads it with ldrh (0x00448680) and
 # sets NIGHT = SAVE + 0x10 (a word) to 0 when TIME - 0x4555 < 0x7AAC unsigned (day: 0x4555 <=
 # TIME < 0xC001, 0x00448684-0x0044869C, the literal 0x004487D4) and to 1 else; the play update
@@ -743,14 +746,14 @@ def is_night(t):
 
 
 def variant_writes(play, variant, cutscene=None):
-    """The (address, bytes) the variant writes: AGE in SAVE and AGE_NEXT in the play state, TIME
-    with its NIGHT in SAVE; a cutscene its index in NEXT_CUTSCENE."""
+    """The (address, bytes) the variant writes: AGE_NEXT in the play state, TIME with its NIGHT in
+    SAVE; a cutscene its index in NEXT_CUTSCENE."""
     a, t = variant
     out = []
     if cutscene is not None:
         out.append((SAVE + NEXT_CUTSCENE, struct.pack("<H", CUTSCENE_FIRST + cutscene)))
     if a is not None:
-        out += [(SAVE + AGE, struct.pack("<I", a)), (play + AGE_NEXT, struct.pack("<B", a))]
+        out.append((play + AGE_NEXT, struct.pack("<B", a)))
     if t is not None:
         out += [(SAVE + TIME, struct.pack("<H", t)), (SAVE + NIGHT, struct.pack("<I", is_night(t)))]
     return out

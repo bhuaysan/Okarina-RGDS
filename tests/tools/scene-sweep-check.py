@@ -13,7 +13,7 @@ as it was, and give a page the state did not store a PAGES record of its own (re
 `peek`); `report` must group rows by their STOP line without its frame number and count LOST
 rows; `classify` (imported) must read a row as END / END / yes only on each part's own evidence;
 `patch` must refuse to overwrite its source or a dir that is not a state; `patch --age/--time` must
-write AGE, AGE_NEXT, TIME and NIGHT with the values of each option (NIGHT by the day range's
+write AGE_NEXT, TIME and NIGHT with the values of each option (NIGHT by the day range's
 edges) and nothing else, and refuse a bad option value; `variant_label`/`variant_blockers` and the
 report's variant line read the 7-column rows, a 5-column row still reads; a row's scene is the scene byte of
 ENTRANCES[entrance + setup] (the end state's setup, else the expected one) and `first_entrances` takes it too.
@@ -1230,8 +1230,8 @@ def main():
     code, out, err = tool("base", wr, "--bogus", "1")
     check("base: an unknown option refused", code == 2, err)
 
-    # --- the variant (item 149): --age / --time write AGE (SAVE+4, a word) and AGE_NEXT (P+0x5C00, a
-    # byte), TIME (SAVE+0xC, a halfword) and NIGHT (SAVE+0x10, a word), nothing else ---
+    # --- the variant (item 149): --age / --time write AGE_NEXT (P+0x5C00, a byte; not AGE, SAVE+4),
+    # TIME (SAVE+0xC, a halfword) and NIGHT (SAVE+0x10, a word), nothing else ---
     def blob_of(d):
         with open(os.path.join(d, "guest.bin"), "rb") as fh:
             return fh.read()
@@ -1254,7 +1254,6 @@ def main():
         want_play[0x5C2D] = 20
         want_play[0x5C32:0x5C34] = struct.pack("<h", 361)
         if age is not None:
-            want_save[0x95C:0x960] = struct.pack("<I", age)
             want_play[0x5C00] = age
         if time is not None:
             want_save[0x964:0x966] = struct.pack("<H", time)
