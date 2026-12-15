@@ -252,6 +252,14 @@ a recording, `--load <file>` replays a recording made after a load from it.
   100 % save) into a state that changes to an entrance on its first frame, with Link's age, the
   room's save record reset (a beaten boss fights again) and the HID record of a run without
   `--input-script` (the app has none); `push` puts it into `files/states/<name>` for `--es state`.
+- **On the RG DS Plus**: `okarina-linux --state <name>` starts from `<files>/states/<name>` (not with
+  `--input`). `tools/linux/play.sh state <state> <save> <name>` copies a state and a save into
+  `/data/okarina/replay/boss` and starts the game there, as slot 1 of the in-game menu.
+- **A boss again**: `python3 tools/boss.py` is a window with the eight dungeon bosses; a click makes
+  the state from the 100 % save with the two tools above and starts it on the Plus, with Link's
+  right age and that age's equipment. Only the room's record is reset, not the story's flags, so
+  an introduction the save has seen can be shorter. On 2026-12-15 all eight ran on the Plus to
+  their `--frames` (3200, Gohma 3500) with `END ok`, and a load of slot 1 started the fight again.
 - A state survives the app's end: it is a directory of files in the app's private storage. A
   packaged game (the builder's APK, ROADMAP item 140) keeps its states in shared storage instead,
   `Okarina-RGDS/states/` beside `Okarina-RGDS/saves/`, so they also survive an uninstall; states in

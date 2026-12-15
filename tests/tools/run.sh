@@ -23,11 +23,13 @@ bgstart perf-tools python3 tests/tools/perf-tools-check.py "$FIX/perf-tools"
 bgstart device-measure sh tests/tools/device-measure-check.sh "$FIX/device-measure"
 bgstart linux-measure sh tests/tools/linux-measure-check.sh "$FIX/linux-measure"
 bgstart shader-cache sh tests/tools/shader-cache-check.sh "$FIX/shader-cache"
+bgstart linux-accept sh tests/tools/linux-accept-check.sh "$FIX/linux-accept"
 bgstart device-profile python3 tests/tools/device-profile-check.py "$FIX/device-profile"
 bgstart replay-same python3 tests/tools/replay-same-check.py "$FIX/replay-same"
 bgstart scene-sweep python3 tests/tools/scene-sweep-check.py "$FIX/scene-sweep"
 bgstart shader-usage python3 tests/tools/shader-usage-check.py "$FIX/shader-usage"
 bgstart room-state python3 tests/tools/room-state-check.py "$FIX/room-state"
+bgstart boss python3 tests/tools/boss-check.py "$FIX/boss"
 bgstart material-sweep python3 tests/tools/material-sweep-check.py "$FIX/material-sweep"
 bgstart ctxb-decode python3 tests/tools/ctxb-decode-check.py "$FIX/ctxb-decode"
 bgstart site-render python3 tests/tools/site-render-check.py "$FIX/site-render"
@@ -64,6 +66,8 @@ ta_case "docs app tools" "docs/perf.md"  # tools/perf-attribute.py reads it: not
 ta_case "docs" "docs/assumptions.md"  # its reader is the ROM stage, not an area
 ta_case "docs tools" "tools/scene-sweep.py"
 ta_case "docs tools" "tools/shader-usage.py"
+ta_case "docs tools" "tools/boss.py"
+ta_case "docs app tools" "tools/linux/play.sh"
 ta_case "docs tools" "tools/material-sweep.py" "tools/material-judge.cpp"
 ta_case "romtool docs builder" "romtool/src/romtool.cpp"
 ta_case "docs builder builder-apk" "builder/oot3d_builder/sign.py" "tests/builder/run.sh"
@@ -796,6 +800,15 @@ else
   echo "FAIL: the linux-measure check:"; sed 's/^/      /' "$FIX/linux-measure.txt" | tail -n 12; fail=1
 fi
 
+# --- tools/linux/accept.sh and accept.py without a device -----------------------------------------
+# (tests/tools/linux-accept-check.sh): the RG DS Plus's acceptance, docs/architecture/09-performance.md.
+if bgwait linux-accept &&
+   tail -n 1 "$FIX/linux-accept.txt" | grep -q '^LINUX ACCEPT CHECK: PASS [0-9]* cases$'; then
+  echo "ok:   tools/linux/accept.sh without a device: $(tail -n 1 "$FIX/linux-accept.txt" | sed 's/.*PASS //'): the refusals, each command's replays over a fake ssh, report's verdicts on fixed logs and memory lines"
+else
+  echo "FAIL: the linux-accept check:"; sed 's/^/      /' "$FIX/linux-accept.txt" | tail -n 12; fail=1
+fi
+
 # --- round 160 (ROADMAP item 116): tools/device-profile.sh and .py without a device -------------
 # (tests/tools/device-profile-check.py): code.elf's symbols from an ELF32, the summary's buckets,
 # shares, top list and counters per VBlank on synthetic samples, every missing input an ERROR line,
@@ -849,6 +862,13 @@ if bgwait room-state &&
   echo "ok:   tools/room-state.py: $(tail -n 1 "$FIX/room-state.txt" | sed 's/.*PASS //')"
 else
   echo "FAIL: the room state check:"; sed 's/^/      /' "$FIX/room-state.txt" | tail -n 12; fail=1
+fi
+
+# --- tools/boss.py and tools/linux/play.sh state (tests/tools/boss-check.py) ----------------------
+if bgwait boss && tail -n 1 "$FIX/boss.txt" | grep -q '^BOSS CHECK: PASS [0-9]* cases$'; then
+  echo "ok:   tools/boss.py and play.sh state: $(tail -n 1 "$FIX/boss.txt" | sed 's/.*PASS //')"
+else
+  echo "FAIL: the boss check:"; sed 's/^/      /' "$FIX/boss.txt" | tail -n 12; fail=1
 fi
 
 # --- tools/material-sweep.py (tests/tools/material-sweep-check.py, ROADMAP item 132 sweep c) ------

@@ -32,6 +32,18 @@
 #                                              touched. The options go to the game through
 #                                              /data/okarina/next-run.txt, which run.sh reads for
 #                                              one start.
+#   sh tools/linux/play.sh state <state> <save> <name> [options]
+#                                              the game started from the savestate folder <state>
+#                                              (guest.bin, renderer.bin: tools/room-state.py make,
+#                                              tools/boss.py) with a fresh copy of <save>'s
+#                                              save0N.bin and system.dat; played as after start,
+#                                              the log, the memory lines and a summary into
+#                                              <out>/<tag>/<time>-<name>/ (no recording: a run from
+#                                              a state makes none). It runs in
+#                                              /data/okarina/replay/<tag> as replay does (REPLAY_TAG,
+#                                              default boss); the state is that folder's slot 1, so
+#                                              the in-game menu's load of slot 1 starts it again. A
+#                                              save the player made there into slot 1 is replaced.
 #
 # Nothing here stops the menu or a game. A game is started the way BananaOS's own apps start one:
 # the game's path written into /run/banana/launch, which the menu reads (its log then says
@@ -68,16 +80,42 @@ EOF
 }
 stamp() { date +%Y%m%d-%H%M%S; }
 # The device's loop while game $1 runs: a memory line every 10 s. $2, when given, is the longest
-# the run may take in seconds; after it the game (started here) gets SIGTERM.
+# the run may take in seconds; after it the game (started here) gets SIGTERM. summary reads the
+# line by fixed columns, tools/linux/accept.py by the names: a new field goes to the line's end,
+# and v() gives it a value without a space always (- when the device has none).
 SAMPLER='
+v() { x=$(cat "$1" 2>/dev/null | tr " " "_"); echo "${x:--}"; }
 G=$1; MAX=${2:-0}; T=0
 while kill -0 "$G" 2>/dev/null; do
   q=$(pgrep -f libguest.so | head -n 1)
-  echo "mem $(cut -d " " -f 1 /proc/uptime) avail $(sed -n "s/^MemAvailable: *\([0-9]*\).*/\1/p" /proc/meminfo) free $(sed -n "s/^MemFree: *\([0-9]*\).*/\1/p" /proc/meminfo) shmem $(sed -n "s/^Shmem: *\([0-9]*\).*/\1/p" /proc/meminfo) cmafree $(sed -n "s/^CmaFree: *\([0-9]*\).*/\1/p" /proc/meminfo) app-rss $(sed -n "s/^VmRSS:[^0-9]*\([0-9]*\).*/\1/p" /proc/$G/status 2>/dev/null) guest-rss $(sed -n "s/^VmRSS:[^0-9]*\([0-9]*\).*/\1/p" /proc/${q:-0}/status 2>/dev/null) temp $(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null) gpu $(cat /sys/class/devfreq/*gpu*/governor 2>/dev/null) $(cat /sys/class/devfreq/*gpu*/cur_freq 2>/dev/null) cpu $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null) $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq 2>/dev/null)"
+  echo "mem $(cut -d " " -f 1 /proc/uptime) avail $(sed -n "s/^MemAvailable: *\([0-9]*\).*/\1/p" /proc/meminfo) free $(sed -n "s/^MemFree: *\([0-9]*\).*/\1/p" /proc/meminfo) shmem $(sed -n "s/^Shmem: *\([0-9]*\).*/\1/p" /proc/meminfo) cmafree $(sed -n "s/^CmaFree: *\([0-9]*\).*/\1/p" /proc/meminfo) app-rss $(sed -n "s/^VmRSS:[^0-9]*\([0-9]*\).*/\1/p" /proc/$G/status 2>/dev/null) guest-rss $(sed -n "s/^VmRSS:[^0-9]*\([0-9]*\).*/\1/p" /proc/${q:-0}/status 2>/dev/null) temp $(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null) gpu $(cat /sys/class/devfreq/*gpu*/governor 2>/dev/null) $(cat /sys/class/devfreq/*gpu*/cur_freq 2>/dev/null) cpu $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null) $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq 2>/dev/null) gputemp $(v /sys/class/thermal/thermal_zone1/temp) cool $(v /sys/class/thermal/cooling_device0/cur_state) $(v /sys/class/thermal/cooling_device1/cur_state) cpumax $(v /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq) gpumax $(v /sys/class/devfreq/*gpu*/max_freq) bat $(v /sys/class/power_supply/battery/status) $(v /sys/class/power_supply/battery/capacity) $(v /sys/class/power_supply/battery/current_avg) $(v /sys/class/power_supply/battery/voltage_avg) charger $(v /sys/class/power_supply/charger/online) light $(v /sys/class/backlight/backlight0/brightness) $(v /sys/class/backlight/backlight1/brightness)"
   sleep 10; T=$((T + 10))
   if [ "$MAX" -gt 0 ] && [ "$T" -ge "$MAX" ]; then echo "play: longer than $MAX s: ended" >&2; kill "$G"; break; fi
 done
 '
+# A replay's or a state's folder on the device, $1: no game may run; made once with the game's
+# code.elf and shader caches. $B is the player's folder, only read.
+PREPARE='
+g=$(game); [ -z "$g" ] || { echo "play: a game is running (pid $g); end it first" >&2; exit 1; }
+[ -x "$O/okarina-linux" ] || { echo "play: Okarina is not installed (play.sh install)" >&2; exit 1; }
+B=$(build); [ -n "$B" ] || { echo "play: no game folder under $O yet" >&2; exit 1; }
+R=$1; mkdir -p "$R"
+if [ ! -f "$R/code.elf" ]; then
+  cp "$B/code.elf" "$R/code.elf.part" && mv "$R/code.elf.part" "$R/code.elf"
+  for c in shader-cache mesa-cache; do [ -d "$B/$c" ] && cp -r "$B/$c" "$R/$c"; done
+  chmod 700 "$R/shader-cache" 2>/dev/null
+  sync; echo "play: $R seeded from $B ($(ls "$R/shader-cache" 2>/dev/null | wc -l) shader files)"
+fi
+'
+# wait_game: waits up to 2 minutes for a game on the device; g is its pid, or empty.
+wait_game() {
+  n=0; g=
+  while [ "$n" -lt 60 ]; do
+    g=$(dev 'game; true')
+    [ -n "$g" ] && break
+    sleep 2; n=$((n + 1))
+  done
+}
 # summary <dir>: the run's verdict lines, its speed and its memory from <dir>/okarina.log and mem.txt.
 summary() {
   grep -E '^(END |pica: STOP|MESA: error|okarina: exit|okarina-linux: |Killed)' "$1/okarina.log" | cut -c1-260 | sed 's/^/  /'
@@ -193,12 +231,7 @@ d=$(dump); [ -f "$d" ] || { echo "play: no .cci or .3ds in $SHELF" >&2; exit 1; 
 printf "%s\n" "$d" >/run/banana/launch.tmp && mv /run/banana/launch.tmp /run/banana/launch
 echo "play: asked the menu for $d"
 '
-  n=0; g=
-  while [ "$n" -lt 60 ]; do
-    g=$(dev 'game; true')
-    [ -n "$g" ] && break
-    sleep 2; n=$((n + 1))
-  done
+  wait_game
   if [ -z "$g" ]; then
     dev 'tail -n 4 /data/banana/logs/banana-ui.log; l=$(ls -1t "$O"/logs/okarina-*.log 2>/dev/null | head -n 1); [ -n "$l" ] && tail -n 5 "$l"'
     err "the game did not start within 2 minutes"
@@ -250,17 +283,7 @@ replay)
   frames=$(sed -n 's/^# end at frame \([0-9]*\)$/\1/p' "$in" | tail -n 1)
   [ -n "$frames" ] || err "$in has no '# end at frame N' line (the run did not end by itself)" 2
   R=$O/replay/$tag
-  dev '
-g=$(game); [ -z "$g" ] || { echo "play: a game is running (pid $g); end it first" >&2; exit 1; }
-[ -x "$O/okarina-linux" ] || { echo "play: Okarina is not installed (play.sh install)" >&2; exit 1; }
-B=$(build); [ -n "$B" ] || { echo "play: no game folder under $O yet" >&2; exit 1; }
-R=$1; mkdir -p "$R"
-if [ ! -f "$R/code.elf" ]; then
-  cp "$B/code.elf" "$R/code.elf.part" && mv "$R/code.elf.part" "$R/code.elf"
-  for c in shader-cache mesa-cache; do [ -d "$B/$c" ] && cp -r "$B/$c" "$R/$c"; done
-  chmod 700 "$R/shader-cache" 2>/dev/null
-  sync; echo "play: $R seeded from $B ($(ls "$R/shader-cache" 2>/dev/null | wc -l) shader files)"
-fi
+  dev "$PREPARE"'
 rm -rf "$R/replay-save" "$R/play.input"; mkdir -p "$R/replay-save"
 ' "$R"
   tar -cf - -C "$run/recording/save" . | ssh -o BatchMode=yes "$PLUS" "tar -xf - -C $R/replay-save"
@@ -273,12 +296,7 @@ echo "--files $R --save replay-save --input play.input --frames $F $*" >"$O/next
 printf "%s\n" "$d" >/run/banana/launch.tmp && mv /run/banana/launch.tmp /run/banana/launch
 ' "$R" "$frames" "$args"
   echo "play: replay of $frames frames asked of the menu${args:+, with $args}"
-  n=0; g=
-  while [ "$n" -lt 60 ]; do
-    g=$(dev 'game; true')
-    [ -n "$g" ] && break
-    sleep 2; n=$((n + 1))
-  done
+  wait_game
   dst=$OUT/replays/$(stamp)-$name
   mkdir -p "$dst"
   if [ -z "$g" ]; then
@@ -294,8 +312,68 @@ printf "%s\n" "$d" >/run/banana/launch.tmp && mv /run/banana/launch.tmp /run/ban
   echo "play: $dst"
   summary "$dst"
   ;;
+state)
+  state=${1:-}; save=${2:-}; name=${3:-}
+  [ -n "$state" ] && [ -n "$save" ] && [ -n "$name" ] || err "state <state> <save> <name> [okarina-linux options]" 2
+  shift 3
+  args=$*
+  case "$name" in *[!A-Za-z0-9._-]*) err "the name takes letters, digits, . _ - only" 2 ;; esac
+  case "$args" in *[!A-Za-z0-9\ ._:-]*) err "the options take letters, digits, space . _ : - only" 2 ;; esac
+  tag=${REPLAY_TAG:-boss}
+  case "$tag" in *[!A-Za-z0-9._-]*) err "REPLAY_TAG takes letters, digits, . _ - only" 2 ;; esac
+  [ -f "$state/guest.bin" ] && [ -f "$state/renderer.bin" ] || err "$state holds no guest.bin and renderer.bin" 2
+  ls "$save"/save0?.bin >/dev/null 2>&1 || err "$save holds no save0N.bin" 2
+  R=$O/replay/$tag
+  want=$(cat "$state/guest.bin" "$state/renderer.bin" | sha256sum | cut -d ' ' -f 1)
+  # The state that is there is hashed each time: the player can save over slot 1 from the menu.
+  dev "$PREPARE"'
+cmp -s "$B/code.elf" "$R/code.elf" || { cp "$B/code.elf" "$R/code.elf.part" && mv "$R/code.elf.part" "$R/code.elf"; }
+rm -rf "$R/state-save" "$R/states/in"; mkdir -p "$R/state-save/savedata" "$R/states"
+' "$R"
+  have=$(dev 'cat "$1/states/slot1/guest.bin" "$1/states/slot1/renderer.bin" 2>/dev/null | sha256sum | cut -d " " -f 1' "$R")
+  if [ "$have" != "$want" ]; then
+    echo "play: copying the state ($(du -sm "$state" | cut -f 1) MB)"
+    tar -czf - -C "$state" . | ssh -o BatchMode=yes "$PLUS" "mkdir -p $R/states/in && tar -xzf - -C $R/states/in"
+    dev '
+S="$1/states"
+[ "$(cat "$S/in/guest.bin" "$S/in/renderer.bin" | sha256sum | cut -d " " -f 1)" = "$2" ] || { rm -rf "$S/in"; echo "play: the state on the card differs from the host'"'"'s" >&2; exit 1; }
+rm -rf "$S/slot1" && mv "$S/in" "$S/slot1" && sync
+' "$R" "$want"
+  fi
+  # shellcheck disable=SC2046
+  tar -cf - -C "$save" $(cd "$save" && ls save0?.bin system.dat 2>/dev/null) |
+    ssh -o BatchMode=yes "$PLUS" "tar -xf - -C $R/state-save/savedata"
+  dev '
+grep -q next-run.txt "$O/run.sh" || { echo "play: the installed run.sh reads no next-run.txt (install the current package)" >&2; exit 1; }
+d=$(dump); [ -f "$d" ] || { echo "play: no .cci or .3ds in $SHELF" >&2; exit 1; }
+R=$1; shift
+echo "--files $R --save state-save --state slot1 $*" >"$O/next-run.txt" && sync
+printf "%s\n" "$d" >/run/banana/launch.tmp && mv /run/banana/launch.tmp /run/banana/launch
+' "$R" "$args"
+  echo "play: $name asked of the menu${args:+, with $args}"
+  wait_game
+  dst=$OUT/$tag/$(stamp)-$name
+  mkdir -p "$dst"
+  if [ -z "$g" ]; then
+    dev 'rm -f "$O/next-run.txt"; tail -n 4 /data/banana/logs/banana-ui.log'
+    err "the game did not start within 2 minutes"
+  fi
+  echo "play: the game runs (pid $g). Play; hold the home key 1.5 s to end. Slot 1 of the in-game menu starts it again."
+  dev "$SAMPLER" "$g" | tee "$dst/mem.txt" || echo "play: the connection broke"
+  if [ -n "$(dev 'game; true')" ]; then
+    echo "play: the game still runs; its log stays in $O/logs on the device"
+    exit 0
+  fi
+  sleep 2
+  dev 'l=$(ls -1t "$O"/logs/okarina-*.log 2>/dev/null | head -n 1); [ -n "$l" ] && cat "$l"' >"$dst/okarina.log"
+  dev 'cat "$1/guest.log" 2>/dev/null; true' "$R" >"$dst/guest.log"
+  printf '%s\n' "state $state $want" "save $save" "options $args" "tag $tag" >"$dst/state.txt"
+  echo "play: $dst"
+  grep -a -E 'state: load refused|^FAIL |guest: (STOP|FAIL)' "$dst/okarina.log" "$dst/guest.log" | cut -c1-260 | sed 's/^/  /' || true
+  summary "$dst"
+  ;;
 *)
-  sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,46p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
   ;;
 esac

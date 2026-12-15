@@ -41,12 +41,14 @@ struct Render {
   const char* name;
   int native;     // cli::Options::native
   int render[4];  // cli::Options::render
+  bool costs;     // it can show fewer pictures a second (docs/architecture/09-performance.md,
+                  // "A higher resolution on the RG DS Plus"): hint() says so
 };
 constexpr int kRenders = 3;
 constexpr Render kRenderList[kRenders] = {
-    {"800x480", -1, {0, 0, 0, 0}},
-    {"1024x576", 1, {1024, 576, 640, 480}},
-    {"1024x768", 1, {0, 0, 0, 0}},
+    {"800x480", -1, {0, 0, 0, 0}, false},
+    {"1024x576", 1, {1024, 576, 640, 480}, true},
+    {"1024x768", 1, {0, 0, 0, 0}, true},
 };
 
 // The game's language: cfg:u's language byte (runtime/guest/title.cpp: 1 EN, 2 FR, 3 DE, 4 IT,
@@ -345,8 +347,11 @@ inline const char* hint(const State& s, const View& v) {
     case kSaveState: return "A: save   Left/Right: slot";
     case kRender:
       if (!s.sizes) return "Set in this build's own settings.";
-      return s.set.render != v.render_now ? "Applies at the next start."
-                                          : "Larger sizes can cost speed.";
+      if (s.set.render != v.render_now)
+        return kRenderList[s.set.render].costs ? "At the next start. Can cost speed."
+                                               : "Applies at the next start.";
+      return kRenderList[s.set.render].costs ? "This size can cost speed."
+                                             : "Larger sizes can cost speed.";
     case kBrightness:
       return s.brightness < 0 ? "Set it in the system's quick settings."
                               : "D-pad: choose   A: select   B: back";

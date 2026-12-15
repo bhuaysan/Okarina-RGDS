@@ -114,6 +114,24 @@ That folder holds game data and stays out of git.
 an A/B comparison. It runs in its own folder on the device, so the player's saves and caches
 are not touched, and it prints the same summary: the end line, the game's speed and the memory.
 
+The acceptance runs (`docs/architecture/09-performance.md`, "The ship gate on the RG DS Plus")
+are replays too. They measure the version that is installed and install nothing:
+
+```bash
+sh tools/linux/accept.sh rate --room 21     # P1: 12 replays, about an hour
+sh tools/linux/accept.sh first --room 21    # P5: a first start with empty shader caches
+sh tools/linux/accept.sh heat --room 21     # P2, P3, P7: about 26 minutes; run it once on the
+                                            # charger and once on battery
+sh tools/linux/play.sh start accept-played  # P6: the maintainer plays for about 20 minutes
+sh tools/linux/accept.sh report --played ok # P1 to P7; --played keeps the player's word on P6
+sh tools/linux/accept.sh report             # the same, later
+```
+
+`--room` is the room's temperature in °C; leave it out when nobody read it. The runs are kept in
+`build/plus-runs/accept/<time>-<kind>/`, with the conditions in `conditions.txt`. `first` saves
+pictures of the panels there; look at them and write `yes` or `no` into `text-seen.txt`. From
+another worktree, set `PLAY_OUT` to the folder that holds the recordings.
+
 ## Build the game APK with the CLI
 
 The steps are in the [README](../README.md#for-developers-build-with-the-cli). This section gives the options and the signing key.

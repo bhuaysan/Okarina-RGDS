@@ -31,6 +31,7 @@ const char* usage() {
          "  --romfs SPEC     FILE:OFFSET:SIZE, FILE an absolute path (OFFSET and SIZE then decimal)\n"
          "                   or a name in --files\n"
          "  --save NAME      the save directory, a name in --files (default: save)\n"
+         "  --state NAME     start from the savestate NAME in --files' states/ (default: the boot)\n"
          "  --card PATH      the DRM device (default: /dev/dri/card0)\n"
          "  --top NAME       the connector of the 3DS top screen (default: DSI-2)\n"
          "  --bottom NAME    the connector of the bottom screen (default: DSI-1)\n"
@@ -90,6 +91,7 @@ int parse(int argc, char** argv, Options* o, char* err, size_t err_size) {
     else if (strcmp(a, "--image") == 0) o->image = v;
     else if (strcmp(a, "--romfs") == 0) o->romfs = v;
     else if (strcmp(a, "--save") == 0) o->save = v;
+    else if (strcmp(a, "--state") == 0) o->state = v;
     else if (strcmp(a, "--card") == 0) o->card = v;
     else if (strcmp(a, "--top") == 0) o->top = v;
     else if (strcmp(a, "--bottom") == 0) o->bottom = v;
@@ -165,6 +167,11 @@ int parse(int argc, char** argv, Options* o, char* err, size_t err_size) {
     snprintf(err, err_size, "okarina-linux: --files %s is not an absolute path", o->files);
     return 2;
   }
+  if (o->state[0] != '\0' && o->input[0] != '\0') {
+    snprintf(err, err_size, "okarina-linux: --state and --input exclude each other: the state "
+             "holds no input script");
+    return 2;
+  }
   if (o->libs == nullptr) o->libs = o->files;
   return 0;
 }
@@ -201,7 +208,7 @@ core::Start start(const Options& o, char* source, size_t source_size) {
   a.lever = o.lever < 0 ? kShipLever : o.lever, a.native_res = o.native;
   a.smooth = o.smooth;
   a.shot = o.shot;
-  a.state = "";
+  a.state = o.state;
   a.gyro = 0, a.gyro_sens = 100, a.gyro_invert = 0;
   a.shared_save = "", a.game_romfs = "", a.language = o.language;
   a.stop_frame = 0, a.pica_stop_frame = o.pica_stop_frame;

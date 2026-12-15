@@ -3,11 +3,17 @@
 What is known to be open, as of 2026-12-13 unless a point names a later date. `CLAUDE.md` points
 here.
 
-1. The Plus shows 26 to 28 pictures a second in the boss fight and on Hyrule Field. About one
-   picture in ten comes a refresh late; the verdict tool names the app's swap.
-2. A first start with empty shader caches waits about 50 seconds behind the progress text
-   (26.8 s of links, 23.0 s for the two vertex programs), then plays without a freeze. That is
-   a replay's result; the maintainer has not played a first start on the device yet.
+1. The Plus fails its rate criterion P1 by one picture (2026-12-15, the installed
+   `v0.0.1-171-ga461c07-dirty`, `docs/architecture/09-performance.md`, "The result on the RG DS
+   Plus"). `kokiri` and `hyrule` are locked in 3 of 3 replays each, `boss` in none of 3. There
+   guest frame 5109, about 85 s into the recording, comes 3 or 4 refreshes late on both panels
+   in every run: that second uploads 41 textures (52-54 ms) and loads 4 shader binaries (5-6 ms).
+   As a whole `boss` is 99.82-99.94 % on time at 29.85 pictures a second. The 26 to 28
+   pictures a second seen on 2026-12-13 are gone in both scenes.
+2. A first start with empty shader caches waited 13 s behind the progress text on 2026-12-15,
+   then played locked (P5 passes; it was about 50 s on 2026-12-13). The text still says "about
+   half a minute". That is a replay's result; the maintainer has not played a first start on
+   the device yet.
 3. The Linux build is the player's mode since 2026-12-14: a draw the renderer cannot make is
    left out, told once per kind (log line, a log in the game folder's `logs/`, a line over the
    top screen), and the game plays on; a guest STOP still ends it. Checked with two kokiri
@@ -123,12 +129,30 @@ here.
    The first start's time can be skipped with a cache pulled from a device (`docs/builder.md`, "The
    shader cache in the APK"): 5.4 s on the RG DS (2026-12-15). Only the builder on the PC can pack
    one. Open: the first start of a player who has no such cache still takes the whole time.
-11. The first start on Android links 1172 pairs since the instanced ones are only those seen
-   (`docs/architecture/06-graphics.md`, "How many of the pairs the game draws"). Open: whether a
-   player meets an instanced pair outside the 94. It would link in play on the pair thread, and the
-   app's log names it.
-12. Runs played at random from a new game end in a data abort at pc 0x003EF278 (address 0x98C, lr
-   0x00461794) in scene 62 and, three times each, scene 60: 47 as a child and 41 as an adult (2026-12-15, `scene-sweep.py run
-   --every --random 11` and `12`, 1800 frames, the village base). The same scenes stand 300 frames
-   without it, and the 100 % save's random runs did not meet it. Open: whether it is the sweep's
-   forced entrance or a fault a player can reach.
+
+11. The Plus fails its heat criterion P2 for the same picture as point 1, not for heat
+   (2026-12-15). In both chains, on the charger and on battery, round 2's `hyrule` is locked and
+   its `boss` is not: 99.92 and 99.73 % on time, one picture 2 or more refreshes late on each
+   panel. The CPU sensor reached 64.4 and 63.9 °C in 26.6 minutes and nothing was throttled.
+   `boss` in round 1 on the charger had the worst minute of all runs, 98.90 % on time on one
+   panel; no other run repeated it (99.42 % or more).
+12. In the maintainer's played run on the Plus (2026-12-15, 34 minutes, nothing wrong at the
+   device) the app's RSS rose steadily from 106 MB after two minutes to 132 MB at the end, and
+   the available memory fell from 503 to 472 MB. The floor of P3 is 256 MB, so a session of that
+   length is far from it. Not known: what grows, and whether it stops.
+13. Morpha's room on the Plus linked two fragment programs in play that the program list did not
+    hold: `dff36a5e5b476d27` took 1955 ms and `92fcf5dac85a0ed2` 25 ms (the hashes of their GLSL,
+    2026-12-15, the first `python3 tools/boss.py start morpha`). The run counted 109690 frames of
+    silence, the other seven boss rooms 20410-22330. The list holds both now, with the programs of
+    point 10. Open: the same start on the Plus with an empty cache, which should link neither in
+    play. The runs stood where Link enters each room; the fights were not played, so they may link
+    more.
+14. The first start on Android links 1172 pairs since the instanced ones are only those seen
+    (`docs/architecture/06-graphics.md`, "How many of the pairs the game draws"). Open: whether a
+    player meets an instanced pair outside the 94. It would link in play on the pair thread, and the
+    app's log names it.
+15. Runs played at random from a new game end in a data abort at pc 0x003EF278 (address 0x98C, lr
+    0x00461794) in scene 62 and, three times each, scene 60: 47 as a child and 41 as an adult (2026-12-15, `scene-sweep.py run
+    --every --random 11` and `12`, 1800 frames, the village base). The same scenes stand 300 frames
+    without it, and the 100 % save's random runs did not meet it. Open: whether it is the sweep's
+    forced entrance or a fault a player can reach.

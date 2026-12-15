@@ -68,7 +68,7 @@ L3 and R3 are the stick clicks. There is one save state. A new one replaces the 
 
 Open **Okarina RGDS Settings** in the app list. You can change these settings:
 
-- Resolution.
+- Resolution. A larger size can cost speed; the menu says so.
 - Top screen: full panel, or the 3DS shape.
 - Aim by motion: on or off, sensitivity, direction.
 - Frame counter at start.
