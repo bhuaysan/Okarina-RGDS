@@ -51,6 +51,10 @@ struct Device {
   const char* code = nullptr;   // the run's code.elf
   shaderlist::List* list = nullptr;
   bool pairs = false;               // Args::pairs
+  const uint64_t* seen = nullptr;   // Args::seen
+  uint32_t nseen = 0;
+  uint32_t* instance = nullptr;     // the list's entries whose instanced pairs are linked
+  uint32_t ninstance = 0;
   char* instanced[kThreads] = {};   // each worker's text of the instanced variant (job())
   bool instanced_made[kThreads] = {};
   std::atomic<uint32_t> linked{0}, cached{0};
@@ -132,6 +136,29 @@ bool add_code(shaderlist::List* list, const char* path, char* err, size_t es) {
   return ok;
 }
 
+// The list's entries that Args::seen names, for the instanced pairs; every entry when one of the
+// names is not in the list: the table is then of another translation or another list, and which of
+// its pairs the game draws is not known.
+bool choose_instanced(Device& d) {
+  const uint32_t n = d.list->size();
+  d.instance = static_cast<uint32_t*>(malloc((n + 1) * sizeof *d.instance));
+  if (d.instance == nullptr) return false;
+  for (uint32_t i = 0; i < n; ++i)
+    for (uint32_t k = 0; k < d.nseen; ++k)
+      if ((*d.list)[i].glsl_hash == d.seen[k]) {
+        d.instance[d.ninstance++] = i;
+        break;
+      }
+  if (d.ninstance != d.nseen) {
+    LOG("shader list: %u of the %u programs seen instanced are not in it: every instanced pair "
+        "is linked", d.nseen - d.ninstance, d.nseen);
+    for (uint32_t i = 0; i < n; ++i) d.instance[i] = i;
+    d.ninstance = n;
+  }
+  LOG("shader list: %u pairs, %u of them instanced", n + d.ninstance, d.ninstance);
+  return true;
+}
+
 // The list from the RomFS spec "<path>:<offset>:<size>" (apk_romfs.h, game_romfs.h; decimal or
 // 0x hex) and the code's materials from d.code, logged as slice 1 logged it at start. Code
 // materials that cannot be read count as undecoded materials (shader_prep: no stamp).
@@ -182,9 +209,10 @@ bool make_list(void* c, uint32_t* jobs, uint32_t* undecoded, char* err, size_t e
     LOG("shader list: %u materials undecoded: the list is not whole, it is linked but not "
         "stamped", n.undecoded_rows + code_undecoded);
   // Job 0 the vertex program, job 1 its instanced variant, then the fragment programs; with
-  // d.pairs after them each fragment program's pair with the vertex program, then each one's
-  // with the instanced variant (pair_job()).
-  *jobs = d.list->size() * (d.pairs ? 3 : 1) + 2;
+  // d.pairs after them each fragment program's pair with the vertex program, then the pairs with
+  // the instanced variant of those seen with it (pair_job()).
+  if (d.pairs && !choose_instanced(d)) return snprintf(err, es, "no memory for the pairs"), false;
+  *jobs = d.list->size() * (d.pairs ? 2 : 1) + d.ninstance + 2;
   *undecoded = n.undecoded_rows + code_undecoded;
   d.link_from = now_ms();
   return true;
@@ -203,13 +231,17 @@ void unpack(Device& d, uint64_t key) {
   if (d.pack != nullptr && d.pack->take(d.dir, key)) d.packed.fetch_add(1);
 }
 
-// Job `i` past the fragment programs: the pair of fragment program p % size with the vertex
-// program (p < size) or its instanced variant, p = i - 2 - size. The plain pairs come first: of
+// Job `i` past the fragment programs, p = i - 2 - size: the pair of fragment program p with the
+// vertex program (p < size), else of d.instance[p - size] with its instanced variant. Every plain
+// pair is made, though 2 of 3 were never seen drawn: a list of the seen ones alone missed 19 of
+// the 210 pairs of a recording it did not know, all plain with the seen instanced ones 2
+// (2026-12-15, docs/architecture/06-graphics.md). The plain pairs come first: of
 // the 120 listed pairs the fight against Ganondorf drew, 100 were plain (2026-12-15), so a
 // start that is cut short has made the more useful half.
 bool pair_job(Device& d, int w, uint32_t p) {
-  const uint32_t n = d.list->size(), f = p % n;
+  const uint32_t n = d.list->size();
   const bool instanced = p >= n;
+  const uint32_t f = instanced ? d.instance[p - n] : p;
   const char* vertex = d.list->vertex_glsl();
   if (instanced) {
     if (!d.instanced_made[w]) {
@@ -294,6 +326,7 @@ shader_prep::Outcome prepare(const Args& a, shader_prep::Progress* progress,
   d.romfs = a.romfs;
   d.code = a.code;
   d.pairs = a.pairs;
+  d.seen = a.seen, d.nseen = a.nseen;
   d.dir = dir;
   shader_pack::Pack pack;
   // The directory the run takes (round 128: the app's own, 0700); refused, the cache is off and
@@ -347,6 +380,7 @@ shader_prep::Outcome prepare(const Args& a, shader_prep::Progress* progress,
   if (d.root != EGL_NO_CONTEXT) release(d, &d.root, &d.root_surface);
   if (d.display != EGL_NO_DISPLAY) eglReleaseThread();
   delete d.list;
+  free(d.instance);
   const double ms = now_ms() - t0;
   if (o.result == shader_prep::kCurrent) {
     LOG("shaders: current for versionCode %lld, %s, %s: nothing linked (%.0f ms)",
