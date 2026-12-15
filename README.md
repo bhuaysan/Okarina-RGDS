@@ -68,7 +68,7 @@ L3 and R3 are the stick clicks. There is one save state. A new one replaces the 
 
 Open **Okarina RGDS Settings** in the app list. You can change these settings:
 
-- Resolution.
+- Resolution. A larger size can cost speed; the menu says so.
 - Top screen: full panel, or the 3DS shape.
 - Aim by motion: on or off, sensitivity, direction.
 - Frame counter at start.
@@ -128,7 +128,7 @@ You can build the game APK on a Linux computer. Then you install it with `adb`.
 
 The first build makes a signing key in `~/.config/oot3d-builder/`. Keep this key.
 
-The first start of the game builds its shaders, which takes about 20 minutes. You can keep the
+The first start of the game builds its shaders, which takes about 17 minutes. You can keep the
 result for a later installation on an RG DS with the same graphics driver. Get it from the device
 with `sh tools/shader-cache.sh pull`. Then build the APK with `--shader-cache build/shader-cache`.
 
