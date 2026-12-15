@@ -1,5 +1,5 @@
 // The vertex shader's products of 0 and an infinity (round 123; runtime/pica/vsh.cpp,
-// statement(), may_be_infinite()): GPU_Shader Instruction Set - 3dbrew.html, "Floating-Point
+// statement(), taint_after()): GPU_Shader Instruction Set - 3dbrew.html, "Floating-Point
 // Behavior", gives "inf * 0" = "0", "Including inside MUL, MAD, DP4, etc.", and "NaN * 0" =
 // "NaN". Each output is checked against the values worked out by hand from the page.
 //   Program A, the reference interpreter vsh_run(): MUL, MAD, DP4, DP3 with infinite inputs and
@@ -11,6 +11,12 @@
 //     "rcp(-0)", "rsq(-0)" and "rcp(0)" (IEEE gives -inf for -0); of -2 and 4 their usual values.
 //   Program C: a program with no RCP or RSQ translates every product to GL's own (no pmul call),
 //     the cost the translation avoids on the RG DS (statement()).
+//   Program F, vsh_run() and GL: the set of components that may be infinite follows the path. A
+//     product before the RCP and one after a MOV has made the register finite again are GL's
+//     own; one with a single infinite factor is the half form with the finite factor first; one
+//     with two is pmul().
+//   Program G, vsh_run() and GL: "if (a) X else { if (b) X else Y }" with a NOP after the second
+//     IF is written as one IF, and runs the same for every value of the two bools.
 #include "egl.h"
 #include "glsl_test.h"
 
@@ -105,6 +111,50 @@ const uint32_t kCodeE[] = {f1(kMov, o(0), v(1), 0, 0), f1(kRcp, o(1), c(5), 0, 0
                            f1(kRsq, o(2), c(5), 0, 0), f1(kRcp, o(3), c(2), 0, 0),
                            f1(kRsq, o(4), c(2), 0, 0), f1(kRcp, o(5), c(6), 0, 0),
                            f1(kRsq, o(6), c(7), 0, 0), kEnd};
+
+// c2 = 0, c3 = (0, 2, 0, -1), v1 = (1, 2, 3, 4).
+//   0  MOV o0, v1           the position
+//   1  MUL o1, c3, v1       (0, 4, 0, -4): no infinity yet, GL's own product
+//   2  RCP r0, c2           inf
+//   3  MUL o2, c2, r0       0: one infinite factor
+//   4  MUL r1, r0, r0       inf: two
+//   5  MOV r5, c2           0, finite
+//   6  MUL o3, r1, r5       0: the infinite factor is SRC1, the finite one is written first
+//   7  MOV r0, v1           r0 is finite again
+//   8  MUL o4, c3, r0       (0, 4, 0, -4): GL's own product
+//   9  DP4 o5, c2, r1       0
+//  10  MOV o6, r0           (1, 2, 3, 4)
+//  11  END
+const uint32_t kCodeF[] = {f1(kMov, o(0), v(1), 0, 0),    f1(kMul, o(1), c(3), v(1), 0),
+                           f1(kRcp, r(0), c(2), 0, 0),    f1(kMul, o(2), c(2), r(0), 0),
+                           f1(kMul, r(1), r(0), r(0), 0), f1(kMov, r(5), c(2), 0, 0),
+                           f1(kMul, o(3), r(1), r(5), 0), f1(kMov, r(0), v(1), 0, 0),
+                           f1(kMul, o(4), c(3), r(0), 0), f1(kDp4, o(5), c(2), r(1), 0),
+                           f1(kMov, o(6), r(0), 0, 0),    kEnd};
+
+//   0  MOV o0, v1           the position
+//   1  IFU b0               body [2, 4), else part [4, 9)
+//   2    CALL 11, 2
+//   3    NOP                (a CALL that ends an IF's body returns into the else part: a stop)
+//   4    IFU b1             body [5, 7), else part [7, 8)
+//   5      CALL 11, 2
+//   6      NOP
+//   7      MOV o2, v1
+//   8    NOP
+//   9  MOV o3, v1
+//  10  END
+//  11  MOV o1, v1           the function [11, 13)
+//  12  MOV o4, v1
+const uint32_t kCodeG[] = {f1(kMov, o(0), v(1), 0, 0), ifu(0, 4, 5), call(11, 2), kNop,
+                           ifu(1, 7, 1), call(11, 2), kNop, f1(kMov, o(2), v(1), 0, 0), kNop,
+                           f1(kMov, o(3), v(1), 0, 0), kEnd, f1(kMov, o(1), v(1), 0, 0),
+                           f1(kMov, o(4), v(1), 0, 0)};
+
+uint32_t count(const char* text, const char* what) {
+  uint32_t n = 0;
+  for (const char* p = text; (p = strstr(p, what)) != nullptr; p += strlen(what)) ++n;
+  return n;
+}
 
 bool is(const float* got, float x, float y, float z, float w) {
   const float want[4] = {x, y, z, w};
@@ -239,5 +289,55 @@ int main() {
   CHECK(body != nullptr && strstr(body, "pmul(") == nullptr && strstr(body, "pdot") == nullptr);
   CHECK(strstr(body, "dot(") != nullptr && strstr(body, ") * (") != nullptr);
   free(src);
+
+  // Program F: the set follows the path.
+  pica::Gpu pf;
+  setup(pf, kCodeF, sizeof kCodeF / 4);
+  CHECK(pica::vsh_config(pf, &cfg) == pica::kNumRegs);
+  CHECK(pica::vsh_run(pf, cfg, fin[0], out) == pica::kNumRegs);
+  CHECK(is(out[1], 0, 4, 0, -4) && is(out[4], 0, 4, 0, -4) && is(out[6], 1, 2, 3, 4));
+  CHECK(is(out[2], 0, 0, 0, 0) && is(out[3], 0, 0, 0, 0) && is(out[5], 0, 0, 0, 0));
+  vshader::Cache cache_f;
+  CHECK(cache_f.get(pf, cfg, &shader, &inputs) == pica::kNumRegs && inputs == 2);
+  run_gl(shader, cfg, -1, 0, 1, fin, got);
+  CHECK(is(got[0][1], 0, 4, 0, -4) && is(got[0][4], 0, 4, 0, -4) && is(got[0][6], 1, 2, 3, 4));
+  CHECK(is(got[0][2], 0, 0, 0, 0) && is(got[0][3], 0, 0, 0, 0) && is(got[0][5], 0, 0, 0, 0));
+  CHECK(matches(pf, cfg, -1, 0, 1, fin, got));
+  CHECK(pica::vsh_glsl(pf, cfg, &src, &inputs) == pica::kNumRegs && src != nullptr);
+  body = strstr(src, "void main()");
+  CHECK(body != nullptr);
+  CHECK(count(body, ") * (") == 2);                              // instructions 1 and 8
+  CHECK(count(body, "pmul(") == 1 && strstr(body, "pmul(r[0].xyzw, r[0].xyzw)") != nullptr);
+  CHECK(count(body, "pmulf(") == 2 && strstr(body, "pmulf(c[2].xyzw, r[0].xyzw)") != nullptr);
+  CHECK(strstr(body, "pmulf(r[5].xyzw, r[1].xyzw)") != nullptr);  // the finite factor first
+  CHECK(count(body, "pdot4f(c[2].xyzw, r[1].xyzw)") == 1 && count(body, "pdot4(") == 0);
+  free(src);
+
+  // Program G: one IF for two, the same for every value of the bools.
+  for (uint32_t bools = 0; bools < 4; ++bools) {
+    pica::Gpu pg;
+    setup(pg, kCodeG, sizeof kCodeG / 4);
+    config(pg, 0, bools, 7, kMap);
+    CHECK(pica::vsh_config(pg, &cfg) == pica::kNumRegs);
+    CHECK(pica::vsh_run(pg, cfg, fin[0], out) == pica::kNumRegs);
+    const bool fn = bools != 0;  // the function ran; else the second IF's else part
+    CHECK(fn ? is(out[1], 1, 2, 3, 4) && is(out[2], 0, 0, 0, 0)
+             : is(out[1], 0, 0, 0, 0) && is(out[2], 1, 2, 3, 4));
+    CHECK(is(out[3], 1, 2, 3, 4));
+    vshader::Cache cache_g;
+    CHECK(cache_g.get(pg, cfg, &shader, &inputs) == pica::kNumRegs && inputs == 2);
+    run_gl(shader, cfg, -1, 0, 1, fin, got);
+    CHECK(matches(pg, cfg, -1, 0, 1, fin, got));
+    CHECK(pica::vsh_glsl(pg, cfg, &src, &inputs) == pica::kNumRegs && src != nullptr);
+    body = strstr(src, "void main()");
+    const char* end = body != nullptr ? strstr(body, "\n}\n") : nullptr;
+    CHECK(end != nullptr);
+    CHECK(strstr(body, "if (((pica_b & 1) != 0) || ((pica_b & 2) != 0)) {") != nullptr);
+    const char* call1 = strstr(body, "f11_2();");
+    CHECK(call1 != nullptr && call1 < end);
+    const char* call2 = strstr(call1 + 1, "f11_2();");
+    CHECK(call2 == nullptr || call2 > end);  // called once in main()
+    free(src);
+  }
   return pass("infzero");
 }

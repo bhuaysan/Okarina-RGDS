@@ -197,6 +197,15 @@ __attribute__((format(printf, 2, 3))) void put(Text& t, const char* format, ...)
   }
 }
 
+// `t` becomes a copy of `from`; whether two texts are the same (an empty one has no bytes).
+void copy(Text& t, const Text& from) {
+  t.n = 0;
+  if (from.n != 0) put(t, "%s", from.p);
+}
+bool same(const Text& a, const Text& b) {
+  return a.n == b.n && (a.n == 0 || memcmp(a.p, b.p, a.n) == 0);
+}
+
 const char kXyzw[] = "xyzw";
 
 // Source `s` of `i` in GLSL: register, swizzle, negation. The address register's offset goes
@@ -230,11 +239,13 @@ void source(Text& t, const Ins& i, uint32_t s, uint32_t* inputs) {
 // SRC1 * SRC2 + SRC3, MOVA "Casts the float value given by SRC1 to an integer (truncating the
 // fractional part) and assigns the result to (a0.x, a0.y, _, _), respecting the destination
 // component mask".
-// Round 123: the components of r0-r15 that may hold an infinity (bit 4 * reg + component, x
-// first), from may_be_infinite(). A product reads through pmul()/pdot3()/pdot4() only when one of
-// the components it multiplies is among them; any other product is the GPU's own (on the RG DS
-// every wrapped product made the program's link slower: the game's program took 4.3 s with all
-// products wrapped, 1.25 s with none, round 123's device measurement).
+// The components of r0-r15 that may hold an infinity where the instruction runs (bit 4 * reg +
+// component, x first; taint_after() below). A product reads through pmul()/pdot3()/pdot4() only
+// when both factors have a component among them, through pmulf()/pdot3f()/pdot4f() when one
+// has (the other is finite, so it cannot be the infinity); any other product is the GPU's own.
+// Each wrapped product makes the program's link slower on the RG DS's Mali: a linked pair with
+// the game's program took 5.5 s with the 94 products that one set of components for the whole
+// program wraps, and 1.8 s with none wrapped (2026-12-15, six pairs on one idle thread).
 bool tainted(const Ins& i, uint32_t s, uint32_t comps, uint64_t taint) {
   const uint32_t raw = i.src[s];
   if (raw < 0x10 || raw >= 0x20) return false;
@@ -280,6 +291,11 @@ void statement(Text& t, const Ins& i, uint32_t* inputs, uint64_t taint) {
   static const char* const kRsqParts[] = {"vec4(prsq((", ").x))"};
   static const char* const kMovParts[] = {"", ""};
   static const char* const kMadParts[] = {"pmul(", ", ", ") + (", ")"};
+  // One factor finite (written first): only the other one's infinity is looked for.
+  static const char* const kDp3Half[] = {"vec4(pdot3f(", ", ", "))"};
+  static const char* const kDp4Half[] = {"vec4(pdot4f(", ", ", "))"};
+  static const char* const kMulHalf[] = {"pmulf(", ", ", ")"};
+  static const char* const kMadHalf[] = {"pmulf(", ", ", ") + (", ")"};
   static const char* const kDp3Ieee[] = {"vec4(dot((", ").xyz, (", ").xyz))"};
   static const char* const kDp4Ieee[] = {"vec4(dot(", ", ", "))"};
   static const char* const kMulIeee[] = {"(", ") * (", ")"};
@@ -288,21 +304,26 @@ void statement(Text& t, const Ins& i, uint32_t* inputs, uint64_t taint) {
   const uint32_t read = i.op == kDp3 ? 0x7 : i.op == kDp4 ? 0xF
                         : uint32_t((i.mask >> 3 & 1) | (i.mask >> 1 & 2) | (i.mask << 1 & 4) |
                                    (i.mask << 3 & 8));
-  const bool exact = tainted(i, 0, read, taint) || tainted(i, 1, read, taint);
+  const bool inf0 = tainted(i, 0, read, taint), inf1 = tainted(i, 1, read, taint);
+  const bool product = i.op == kDp3 || i.op == kDp4 || i.op == kMul || i.op == kMad;
+  const bool exact = inf0 && inf1, half = product && inf0 != inf1;
+  // The order the factors are written in: the finite one first for the half forms (a product
+  // is the same either way round).
+  const uint32_t order[3] = {half && inf0 ? 1u : 0u, half && inf0 ? 0u : 1u, 2};
   switch (i.op) {
     case kAdd: parts = kAddParts; break;
-    case kDp3: parts = exact ? kDp3Parts : kDp3Ieee; break;
-    case kDp4: parts = exact ? kDp4Parts : kDp4Ieee; break;
-    case kMul: parts = exact ? kMulParts : kMulIeee; break;
+    case kDp3: parts = exact ? kDp3Parts : half ? kDp3Half : kDp3Ieee; break;
+    case kDp4: parts = exact ? kDp4Parts : half ? kDp4Half : kDp4Ieee; break;
+    case kMul: parts = exact ? kMulParts : half ? kMulHalf : kMulIeee; break;
     case kMax: parts = kMaxParts; break;
     case kRcp: parts = kRcpParts; break;
     case kRsq: parts = kRsqParts; break;
     case kMov: parts = kMovParts; break;
-    default: parts = exact ? kMadParts : kMadIeee; break;
+    default: parts = exact ? kMadParts : half ? kMadHalf : kMadIeee; break;
   }
   for (uint32_t s = 0; s < i.n; ++s) {
     put(t, "%s", parts[s]);
-    source(t, i, s, inputs);
+    source(t, i, i.n >= 2 ? order[s] : s, inputs);
   }
   put(t, "%s).%s;\n", parts[i.n], mask);
 }
@@ -427,57 +448,66 @@ constexpr uint32_t kSteps = 1u << 16;
 // the program stops at that instruction (ledger A136).
 enum : int { kFail, kEnded, kOn };
 
-// Round 123: which components of r0-r15 may hold an infinity, flow-insensitively over every
-// instruction in the code memory (so a superset of any path's). The page's "Floating-Point
-// Behavior" gives the infinities of finite operands: "rcp(0)" and "rcp(-0)" = "+inf", "rsq(-0)"
-// = "+inf" (and rsq(0)); of the implemented opcodes only RCP and RSQ make one, so their results
-// are infinite-capable, and every ADD, DP3, DP4, MUL, MAD, MAX or MOV component that reads one
-// is too (an infinity carries through them: "max(0, +inf)" = "+inf"), through swizzles and
-// whatever the mask writes. ASSUMPTION: the inputs v0-v15 and the uniforms c0-c95 are finite, and
-// no sum or product of finite values overflows to infinity; flips if a draw's attribute or
-// uniform is +-inf or NaN (vsh_run() then differs from the GL program), or a program scales
-// values past 3.4e38 (the GL float's range: an IEEE overflow to inf before a product with 0).
-uint64_t may_be_infinite(const ShaderMemory& m) {
-  uint64_t taint = 0;
-  for (bool changed = true; changed;) {
-    changed = false;
-    for (uint32_t pc = 0; pc < kShaderCodeWords; ++pc) {
-      Ins i;
-      if (!decode(m, pc, &i) || i.dst < 0x10 || i.dst >= 0x20 || i.mask == 0) continue;
-      uint32_t comps = 0;   // the result's components (x = bit 0) that may be infinite
-      switch (i.op) {
-        case kRcp: case kRsq:
-          comps = 0xF;
-          break;
-        case kDp3: case kDp4: {
-          const uint32_t read = i.op == kDp3 ? 0x7 : 0xF;
-          if (tainted(i, 0, read, taint) || tainted(i, 1, read, taint)) comps = 0xF;
-          break;
-        }
-        case kAdd: case kMul: case kMax: case kMov: case kMad:
-          for (uint32_t c = 0; c < 4; ++c)
-            for (uint32_t s = 0; s < i.n; ++s)
-              if (tainted(i, s, 1u << c, taint)) comps |= 1u << c;
-          break;
-        default:
-          continue;
-      }
-      const uint32_t mask = (i.mask >> 3 & 1) | (i.mask >> 1 & 2) | (i.mask << 1 & 4) | (i.mask << 3 & 8);
-      const uint64_t add = uint64_t(comps & mask) << (4 * (i.dst - 0x10));
-      if ((taint | add) != taint) taint |= add, changed = true;
+// Which components of r0-r15 may hold an infinity after instruction `i`, given those that may
+// before it (`taint`). The page's "Floating-Point Behavior" gives the infinities of finite
+// operands: "rcp(0)" and "rcp(-0)" = "+inf", "rsq(-0)" = "+inf" (and rsq(0)); of the implemented
+// opcodes only RCP and RSQ make one, so what they write may be infinite, and so may every ADD,
+// DP3, DP4, MUL, MAD, MAX or MOV component that reads one (an infinity carries through them:
+// "max(0, +inf)" = "+inf"), through swizzles. A component written from none of these is finite
+// again. block() carries the set along the paths it walks: the registers start as zeros, an IF
+// leaves what either part leaves, a CALL's function is walked from each call's own set.
+// ASSUMPTION: the inputs v0-v15 and the uniforms c0-c95 are finite, and no sum or product of
+// finite values overflows to infinity; flips if a draw's attribute or uniform is +-inf or NaN
+// (vsh_run() then differs from the GL program), or a program scales values past 3.4e38 (the GL
+// float's range: an IEEE overflow to inf before a product with 0).
+uint64_t taint_after(const Ins& i, uint64_t taint) {
+  if (i.dst < 0x10 || i.dst >= 0x20 || i.mask == 0) return taint;
+  uint32_t comps = 0;  // the result's components (x = bit 0) that may be infinite
+  switch (i.op) {
+    case kRcp: case kRsq:
+      comps = 0xF;
+      break;
+    case kDp3: case kDp4: {
+      const uint32_t read = i.op == kDp3 ? 0x7 : 0xF;
+      if (tainted(i, 0, read, taint) || tainted(i, 1, read, taint)) comps = 0xF;
+      break;
     }
+    case kAdd: case kMul: case kMax: case kMov: case kMad:
+      for (uint32_t c = 0; c < 4; ++c)
+        for (uint32_t s = 0; s < i.n; ++s)
+          if (tainted(i, s, 1u << c, taint)) comps |= 1u << c;
+      break;
+    default:
+      return taint;
   }
-  return taint;
+  const uint64_t mask = (i.mask >> 3 & 1) | (i.mask >> 1 & 2) | (i.mask << 1 & 4) | (i.mask << 3 & 8);
+  const uint32_t at = 4 * (i.dst - 0x10);
+  return (taint & ~(mask << at)) | (uint64_t(comps) & mask) << at;
 }
 
 struct Walk {
   const ShaderMemory& m;
   uint32_t* inputs;
   uint32_t steps = 0, stop = kNumRegs, functions = 0;
-  uint64_t taint = 0;  // may_be_infinite()
+  uint64_t taint = 0;  // taint_after(): the set where the walk is
   uint32_t fn_at[kShaderCodeWords] = {}, fn_num[kShaderCodeWords] = {};
+  // Per function: the sets of all its calls together. A function's text is written once, at its
+  // first call, and has to hold for every call; so vsh_glsl() walks twice, and the second walk
+  // (`known` the first one) writes each function from what the first walk met at all its calls.
+  uint64_t fn_taint[kShaderCodeWords] = {};
+  const Walk* known = nullptr;
   Text fn[kShaderCodeWords];
+  // The IF written last: its instruction, where its else part ends, and its three texts
+  // (block(), "one IF for two").
+  uint32_t if_pc = kNoJump, if_end = 0;
+  Text if_cond, if_then, if_else;
   Walk(const ShaderMemory& memory, uint32_t* in) : m(memory), inputs(in) {}
+  uint64_t all_calls(uint32_t at, uint32_t num) const {
+    if (known == nullptr) return 0;  // the first walk: this call's own set
+    for (uint32_t k = 0; k < known->functions; ++k)
+      if (known->fn_at[k] == at && known->fn_num[k] == num) return known->fn_taint[k];
+    return ~uint64_t(0);  // not met by the first walk: every product wrapped
+  }
   int fail(uint32_t pc) {
     stop = vsh_stop(pc, m.code[pc] >> 26);
     return kFail;
@@ -503,17 +533,40 @@ int block(Walk& w, Text* t, uint32_t start, uint32_t end, uint32_t cont, Flow& f
       Flow ft = f, ff = f;
       if (!push_if(ft, d, e) || next_pc(ft, pc, kNoJump) != pc + 1) return w.fail(pc);
       if (next_pc(ff, pc, d) != (i.num ? d : next)) return w.fail(pc);
-      if (t) {
-        put(*t, "  if (");
-        condition(*t, i);
-        put(*t, ") {\n");
-      }
-      const int rt = block(w, t, pc + 1, d, next, ft, call);
+      // The two parts are written apart and put together below.
+      Text cond, then_text, else_text;
+      if (t) condition(cond, i);
+      const uint64_t before = w.taint;
+      const int rt = block(w, t ? &then_text : nullptr, pc + 1, d, next, ft, call);
       if (rt == kFail) return kFail;
-      if (t && i.num) put(*t, "  } else {\n");
-      const int rf = i.num ? block(w, t, d, e, next, ff, call) : kOn;
+      const uint64_t taint_t = w.taint;
+      w.taint = before;
+      w.if_pc = kNoJump;
+      const int rf = i.num ? block(w, t ? &else_text : nullptr, d, e, next, ff, call) : kOn;
       if (rf == kFail) return kFail;
-      if (t) put(*t, "  }\n");
+      if (t) {
+        // One IF for two: "if (a) X else { if (b) X else Y }", the else part nothing but that
+        // second IF (and NOPs after it) and both X the same text, is written "if (a || b) X else Y". The conditions
+        // only read (cmp, a bool uniform), so it runs the same instructions. Written twice, the
+        // driver compiles X twice: the game's program calls its main function from both, and a
+        // linked pair took the RG DS's Mali 2.9 s that way and 1.65 s this way (2026-12-15, six
+        // pairs on one idle thread).
+        bool alone = i.num != 0 && w.if_pc == d && w.if_end <= e;  // NOPs may follow it
+        for (uint32_t k = w.if_end; alone && k < e; ++k) alone = w.m.code[k] >> 26 == kNop;
+        if (alone && same(w.if_then, then_text)) {
+          Text both;
+          put(both, "(%s) || (%s)", cond.p, w.if_cond.p);
+          copy(cond, both);
+          copy(else_text, w.if_else);
+        }
+        put(*t, "  if (%s) {\n%s", cond.p, then_text.n ? then_text.p : "");
+        if (else_text.n != 0) put(*t, "  } else {\n%s", else_text.p);
+        put(*t, "  }\n");
+        w.if_pc = pc, w.if_end = e;
+        copy(w.if_cond, cond), copy(w.if_then, then_text), copy(w.if_else, else_text);
+      }
+      // What goes on after the IF: either part's, but not that of a part that ended the vertex.
+      w.taint = (rt == kOn ? taint_t : 0) | (rf == kOn ? w.taint : 0);
       if (rt == kEnded && rf == kEnded) return kEnded;
       if (rt == kOn && rf == kOn && !same(ft, ff)) return w.fail(pc);
       f = rt == kOn ? ft : ff;
@@ -532,6 +585,10 @@ int block(Walk& w, Text* t, uint32_t start, uint32_t end, uint32_t cont, Flow& f
         w.fn_num[k] = i.num;
         body = &w.fn[w.functions++];
       }
+      w.fn_taint[k] |= w.taint;
+      // The walk that writes the function's text starts from all its calls' sets (and so goes on
+      // from what any of them may leave); every other walk from this call's own.
+      if (body != nullptr) w.taint |= w.all_calls(d, i.num);
       if (block(w, body, d, e, after, fc, true) != kOn) return kFail;
       if (t) put(*t, "  f%u_%u();\n", d, i.num);
       f = fc;
@@ -539,6 +596,7 @@ int block(Walk& w, Text* t, uint32_t start, uint32_t end, uint32_t cont, Flow& f
       continue;
     }
     if (t && i.op != kNop) statement(*t, i, w.inputs, w.taint);
+    w.taint = taint_after(i, w.taint);
     if (next_pc(f, pc, kNoJump) != after) return w.fail(pc);
     ++pc;
   }
@@ -603,12 +661,22 @@ uint32_t vsh_config(const Gpu& g, VshConfig* v) {
 uint32_t vsh_glsl(const Gpu& g, const VshConfig& v, char** source, uint32_t* inputs) {
   *source = nullptr;
   *inputs = 0;
-  Walk* w = new Walk(g.vsh(), inputs);
-  w->taint = may_be_infinite(g.vsh());
+  // The first walk only finds each function's calls (Walk::fn_taint); its text is dropped.
+  Walk* first = new Walk(g.vsh(), inputs);
   Text body;
   Flow f = {};
-  const int r = block(*w, &body, v.entry, kShaderCodeWords, kShaderCodeWords, f, false);
+  int r = block(*first, &body, v.entry, kShaderCodeWords, kShaderCodeWords, f, false);
+  Walk* w = first;
+  if (r == kEnded) {
+    w = new Walk(g.vsh(), inputs);
+    w->known = first;
+    body.n = 0;
+    f = {};
+    *inputs = 0;
+    r = block(*w, &body, v.entry, kShaderCodeWords, kShaderCodeWords, f, false);
+  }
   const uint32_t stop = r == kEnded ? kNumRegs : r == kOn ? vsh_stop(kShaderCodeWords, 0) : w->stop;
+  if (w != first) delete first;
   if (stop != kNumRegs) {
     delete w;
     return stop;
@@ -646,6 +714,16 @@ uint32_t vsh_glsl(const Gpu& g, const VshConfig& v, char** source, uint32_t* inp
       "}\n"
       "float pdot3(vec4 a, vec4 b) { vec4 m = pmul(a, b); return m.x + m.y + m.z; }\n"
       "float pdot4(vec4 a, vec4 b) { vec4 m = pmul(a, b); return m.x + m.y + m.z + m.w; }\n"
+      // The same products where `f` is finite (statement(): not among the components that may
+      // hold an infinity), so only 0 in f times an infinity in x is looked for. Half the tests:
+      // a linked pair took the RG DS's Mali 1.66 s with pmul() at every such product and 1.35 s
+      // with these (2026-12-15, six pairs on one idle thread).
+      "vec4 pmulf(vec4 f, vec4 x) {\n"
+      "  vec4 z = vec4(equal(f, vec4(0.0))) * vec4(isinf(x));\n"
+      "  return mix(f * x, vec4(0.0), greaterThan(z, vec4(0.0)));\n"
+      "}\n"
+      "float pdot3f(vec4 f, vec4 x) { vec4 m = pmulf(f, x); return m.x + m.y + m.z; }\n"
+      "float pdot4f(vec4 f, vec4 x) { vec4 m = pmulf(f, x); return m.x + m.y + m.z + m.w; }\n"
       // RCP and RSQ of 0 and of -0 are +inf: GPU_Shader Instruction Set - 3dbrew.html,
       // "Floating-Point Behavior": "rcp(-0)" "+inf" "no -0 so differs from IEEE where rcp(-0) =
       // -inf", "rcp(0)" "+inf", "rsq(-0)" "+inf" (the same note). IEEE's 1 / x gives -inf for -0,
