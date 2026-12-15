@@ -57,6 +57,7 @@ sh tools/linux/play.sh install                         # unpack it on the device
 sh tools/linux/play.sh status
 sh tools/linux/play.sh start NAME                      # the maintainer plays; home key 1.5 s ends
 sh tools/linux/play.sh replay build/plus-runs/RUN NAME [okarina-linux options]
+python3 tools/boss.py                                  # a window: pick a boss, fight it on the Plus
 ```
 
 - Recordings and replays land in `build/plus-runs/`. Three played scenes from 2026-12-13 are
