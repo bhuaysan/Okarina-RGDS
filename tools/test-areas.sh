@@ -36,6 +36,7 @@ while IFS= read -r p || [ -n "$p" ]; do
     tests/capture-*.py) add guest ;;
     runtime/shared/*) add boundary guest app pica ;;
     tests/boundary/*) add boundary guest ;;
+    tools/linux/play.sh) add app tools ;;  # tests/tools/boss-check.py runs its state command
     app/*|tests/app/*|tools/linux/*) add app ;;  # tools/linux: okarina-linux cross-build, checked in tests/app
     builder/*) add builder builder-apk ;;  # tests/builder-apk compares the Java core with it
     tests/builder/*) add builder ;;
@@ -43,6 +44,7 @@ while IFS= read -r p || [ -n "$p" ]; do
     tests/tools/*|tools/device-suite.sh|tools/device-runall.sh) add tools ;;
     tools/perf-attribute.py) add app tools ;;  # round 151: tests/app reads the app's lines with it
     tools/scene-sweep.py) add tools ;;  # tests/tools/scene-sweep-check.py, synthetic inputs
+    tools/boss.py) add tools ;;  # tests/tools/boss-check.py, a fake device
     tools/room-state.py) add tools ;;  # tests/tools/room-state-check.py, synthetic inputs
     tools/material-sweep.py|tools/material-judge.cpp) add tools ;;  # tests/tools/material-sweep-check.py
     tools/ctxb-decode.cpp|tools/extract-ui-assets.py) add tools ;;  # tests/tools/ctxb-decode-check.py

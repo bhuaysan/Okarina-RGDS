@@ -47,6 +47,10 @@ struct Options {
   const char* image = nullptr;   // code.elf, a file in `files`
   const char* romfs = nullptr;   // <file>:<offset>:<size>, the file absolute or a name in `files`
   const char* save = "save";     // the save directory, a name in `files`
+  // --state: the run starts from the savestate <files>/states/<state> (docs/savestate.md, "In the
+  // app"), with `save` as it is; "": from the boot. Not with --input: the guest refuses a state
+  // saved with another input script than the run's, and such a state has none.
+  const char* state = "";
   const char* language = "";     // the guest's --language (2 to 8 letters a-z); "": the game's
   int frames = 0;                // the guest's --frames; 0: no limit
   int lever = -1, native = -1;   // -1: kShipLever (above) and the core's 2x

@@ -229,6 +229,19 @@ int main() {
   check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1"}, &o, err, sizeof err) == 0 &&
             cli::start(o, source, sizeof source).pica_stop_frame == 0,
         "no forced draw stop by default");
+  // --state: a start from a savestate; its HID record has no script, so not with --input.
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--state", "slot1"}, &o, err,
+              sizeof err) == 0 &&
+            strcmp(cli::start(o, source, sizeof source).state, "slot1") == 0,
+        "--state is the core's state");
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1"}, &o, err, sizeof err) == 0 &&
+            strcmp(cli::start(o, source, sizeof source).state, "") == 0,
+        "a start from the boot by default");
+  check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--state", "slot1", "--input",
+               "a.input"}, &o, err, sizeof err) == 2 &&
+            strcmp(err, "okarina-linux: --state and --input exclude each other: the state holds no "
+                        "input script") == 0,
+        "--state with --input refused");
   check(strstr(cli::usage(), "--measure S") != nullptr && strstr(cli::usage(), "--input NAME") != nullptr,
         "the usage names the measurement options");
   check(parse({"--files", "/f", "--image", "c", "--romfs", "/r:0:1", "--fullscreen", "1"}, &o, err,

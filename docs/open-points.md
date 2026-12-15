@@ -136,3 +136,10 @@ here.
    device) the app's RSS rose steadily from 106 MB after two minutes to 132 MB at the end, and
    the available memory fell from 503 to 472 MB. The floor of P3 is 256 MB, so a session of that
    length is far from it. Not known: what grows, and whether it stops.
+13. Morpha's room on the Plus links two fragment programs in play that the program list does not
+    hold: `dff36a5e5b476d27` took 1955 ms and `92fcf5dac85a0ed2` 25 ms (the hashes of their GLSL,
+    2026-12-15, the first `python3 tools/boss.py start morpha`). The run counted 109690 frames of
+    silence, the other seven boss rooms 20410-22330. The player's shader cache lacks both, so a
+    player's first visit stalls for about 2 s. The runs stood where Link enters each room; the
+    fights were not played, so they may link more. Open: find the materials (as in point 10) and
+    add them to the list.

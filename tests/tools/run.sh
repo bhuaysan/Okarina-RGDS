@@ -27,6 +27,7 @@ bgstart device-profile python3 tests/tools/device-profile-check.py "$FIX/device-
 bgstart replay-same python3 tests/tools/replay-same-check.py "$FIX/replay-same"
 bgstart scene-sweep python3 tests/tools/scene-sweep-check.py "$FIX/scene-sweep"
 bgstart room-state python3 tests/tools/room-state-check.py "$FIX/room-state"
+bgstart boss python3 tests/tools/boss-check.py "$FIX/boss"
 bgstart material-sweep python3 tests/tools/material-sweep-check.py "$FIX/material-sweep"
 bgstart ctxb-decode python3 tests/tools/ctxb-decode-check.py "$FIX/ctxb-decode"
 bgstart site-render python3 tests/tools/site-render-check.py "$FIX/site-render"
@@ -62,6 +63,8 @@ ta_case "docs app tools" "tools/perf-attribute.py"
 ta_case "docs app tools" "docs/perf.md"  # tools/perf-attribute.py reads it: not docs only (round 290)
 ta_case "docs" "docs/assumptions.md"  # its reader is the ROM stage, not an area
 ta_case "docs tools" "tools/scene-sweep.py"
+ta_case "docs tools" "tools/boss.py"
+ta_case "docs app tools" "tools/linux/play.sh"
 ta_case "docs tools" "tools/material-sweep.py" "tools/material-judge.cpp"
 ta_case "romtool docs builder" "romtool/src/romtool.cpp"
 ta_case "docs builder builder-apk" "builder/oot3d_builder/sign.py" "tests/builder/run.sh"
@@ -843,6 +846,13 @@ if bgwait room-state &&
   echo "ok:   tools/room-state.py: $(tail -n 1 "$FIX/room-state.txt" | sed 's/.*PASS //')"
 else
   echo "FAIL: the room state check:"; sed 's/^/      /' "$FIX/room-state.txt" | tail -n 12; fail=1
+fi
+
+# --- tools/boss.py and tools/linux/play.sh state (tests/tools/boss-check.py) ----------------------
+if bgwait boss && tail -n 1 "$FIX/boss.txt" | grep -q '^BOSS CHECK: PASS [0-9]* cases$'; then
+  echo "ok:   tools/boss.py and play.sh state: $(tail -n 1 "$FIX/boss.txt" | sed 's/.*PASS //')"
+else
+  echo "FAIL: the boss check:"; sed 's/^/      /' "$FIX/boss.txt" | tail -n 12; fail=1
 fi
 
 # --- tools/material-sweep.py (tests/tools/material-sweep-check.py, ROADMAP item 132 sweep c) ------
