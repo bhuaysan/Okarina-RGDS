@@ -431,6 +431,10 @@ The first start links every program that the game can need before play starts:
    it draws with the separable programs.
 5. It writes a stamp with the app's version code and the driver strings.
 
+An APK can carry the cache of an earlier first start. Steps 3 and 4 then copy each program from it,
+which took 5.4 s in all on the RG DS instead of 16.9 minutes (2026-12-15). [The builder's
+page](../builder.md) has the details ("The shader cache in the APK").
+
 A spike measured the list against nine recorded plays. It held 125 of the 132 fragment programs
 that the plays met (94.7 %). The link took 33.7 s on one thread and 12.0 s on four. A later start
 with a matching stamp links nothing. A program that the list missed links in play, and the app

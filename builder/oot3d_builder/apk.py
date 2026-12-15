@@ -1,4 +1,5 @@
-"""The APK's zip: the template's entries as they are, plus the game's three assets.
+"""The APK's zip: the template's entries as they are, plus the game's three assets and, when given,
+its shader pack.
 
 The format is PKWARE's APPNOTE (local file header 0x04034b50, central directory header 0x02014b50,
 end of central directory 0x06054b50; extra fields are {id u16, size u16, data} blocks a reader
@@ -36,6 +37,7 @@ TEMPLATE_PACKAGE = "dev.okarina.game"
 SETTINGS_NAME = "assets/settings.properties"
 ELF_NAME = "assets/game/code.elf"
 ROMFS_NAME = "assets/game/romfs.bin"
+SHADERS_NAME = "assets/game/shader-cache.pack"
 RESERVED_PREFIXES = ("assets/game/", "META-INF/")
 
 LOCAL_SIG = 0x04034B50
@@ -237,10 +239,12 @@ def template_icon(template: zipfile.ZipFile) -> str:
 
 def assemble(out: BinaryIO, template: zipfile.ZipFile, template_file: BinaryIO, settings: bytes,
              elf: Path, rom: Path, romfs_offset: int, romfs_size: int,
-             icon_png: bytes | None = None, progress: Progress | None = None) -> None:
+             icon_png: bytes | None = None, progress: Progress | None = None,
+             shaders: Path | None = None) -> None:
     """The unsigned APK: the template's entries (its launcher icon replaced by icon_png when
     given, STORED like aapt2's), settings, code.elf (deflated), romfs.bin (STORED, streamed from
-    the dump's RomFS range)."""
+    the dump's RomFS range), then the shader pack (shaderpack.py) when given, STORED: the app reads
+    both in place."""
     w = ZipWriter(out)
     icon = template_icon(template)
     for info in template.infolist():
@@ -254,4 +258,7 @@ def assemble(out: BinaryIO, template: zipfile.ZipFile, template_file: BinaryIO, 
     with open(rom, "rb") as f:
         f.seek(romfs_offset)
         w.add_stream(ROMFS_NAME, STORED, f, romfs_size, progress)
+    if shaders is not None:
+        with open(shaders, "rb") as f:
+            w.add_stream(SHADERS_NAME, STORED, f, shaders.stat().st_size)
     w.finish()

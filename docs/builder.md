@@ -464,3 +464,43 @@ overridden in the game's own storage; the builder's values stay the defaults.
   development package `dev.okarina.s36game` behave alike. The shell (no asset) reads no
   override and keeps `files/settings.properties` as before; so does the builder APK's own screen.
 - Not seen yet: any of it on the RG DS.
+
+## The shader cache in the APK
+
+The first start on the RG DS builds 3188 shader programs, which took 16.9 minutes on 2026-12-15.
+A PC cannot do that work: only the device's own Mali driver makes binaries that it loads again. But
+a cache that one start has made can go into the next APK:
+
+```bash
+sh tools/shader-cache.sh pull                       # from dev.okarina.game to build/shader-cache
+python3 builder/oot3d-builder build --rom <rom> --out <apk> --shader-cache build/shader-cache
+```
+
+- The pull only reads. It needs a game that has finished its first start, and a root shell over
+  adb (the RG DS has one) or a debuggable app.
+- The builder writes `assets/game/shader-cache.pack`, STORED (`builder/oot3d_builder/shaderpack.py`;
+  the layout is in `app/jni/shader_pack.h`). The APK grows by the cache's size, 101 MB in the
+  measurement below. The binaries would deflate to less than half, but reading them would bring
+  zlib into the app.
+- Before each link the app looks the program's key up in the pack and copies the file. After a
+  whole list it copies the rest of the pack too: programs that the list misses and an earlier run
+  linked in play.
+- A key holds the program's text and the driver's strings. With another graphics driver, or after a
+  change to our shader translation, the app does not find its keys and builds the programs itself.
+  Pull again after such a first start.
+- The pack holds what the pulled cache holds, the leftovers of older builds too (127 of 3315 files
+  in the measurement).
+- The shaders come from the game. The cache stays out of git, and the APK is for the player's own
+  use, as before.
+
+| First start on the RG DS, USA Rev 1, empty cache (2026-12-15) | Time to the run's start |
+| --- | --- |
+| without a pack | 16.9 min |
+| with the pack of the same driver: 3188 of 3188 programs from it, none linked | 5.4 s |
+| the second start | 0.2 s |
+
+With a pack whose keys were changed, as another driver's are, the same start linked its programs
+itself (1115 of 3188 after about 45 s, then we ended it).
+
+The command line has this option. The frozen window, the builder on the RG DS and the import on the
+device do not.

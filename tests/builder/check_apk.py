@@ -5,8 +5,10 @@ source.android.com.html; apksigner is the judge of the signature itself).
 
 Usage: check_apk.py <apk> <template.apk> <rom> <romfs offset> <romfs size> <code.elf>
                     <expected settings, k=v,...> [--cert-out FILE] [--icon rom|placeholder]
+                    [--shaders DIR]
 --icon rom: the launcher icon is a 48x48 PNG of make_fixture.py's synthetic pattern (icon_pixel);
 placeholder (default): the template's icon entry, unchanged.
+--shaders DIR: the APK ends with a shader pack (app/jni/shader_pack.h) of exactly DIR's files.
 Prints one "ok:" line per check and "APK CHECK: PASS", or the first "FAIL:" and exits 1.
 """
 import json
@@ -75,6 +77,9 @@ def main() -> int:
     t = zipfile.ZipFile(tpl)
     tnames = [i.filename for i in t.infolist()]
     want_names = tnames + ["assets/settings.properties", "assets/game/code.elf", "assets/game/romfs.bin"]
+    shaders = sys.argv[sys.argv.index("--shaders") + 1] if "--shaders" in sys.argv else None
+    if shaders:
+        want_names.append("assets/game/shader-cache.pack")
     if names != want_names:
         fail(f"entries {names}, want {want_names}")
     for i in t.infolist():
@@ -131,6 +136,17 @@ def main() -> int:
     if r.file_size != size or data[d0:d0 + size] != romfs:
         fail("romfs.bin's bytes in place are not the dump's RomFS range")
     print(f"ok:   romfs.bin STORED, its {size} bytes in place at {d0:#x} equal the dump's RomFS")
+    if shaders:
+        s = z.getinfo("assets/game/shader-cache.pack")
+        p = data[data_off(s):data_off(s) + s.file_size]
+        n = u32(p, 8)
+        if s.compress_type != 0 or p[:8] != b"OKSHPAK1" or u32(p, 12) != 0:
+            fail("the shader pack is not STORED or has another head")
+        recs = [struct.unpack_from("<QII", p, 16 + 16 * i) for i in range(n)]
+        got = {f"{k:016x}.bin": p[o:o + m] for k, o, m in recs}
+        if recs != sorted(recs) or got != {f.name: f.read_bytes() for f in Path(shaders).glob("*.bin")}:
+            fail(f"the shader pack's files {sorted(got)} are not {shaders}'s, sorted by key")
+        print(f"ok:   the shader pack STORED in place, its {n} files equal the cache's")
     e = z.getinfo("assets/game/code.elf")
     if e.compress_type != 8 or z.read(e.filename) != Path(elf).read_bytes():
         fail("code.elf is not deflated or not romtool's code.elf")
