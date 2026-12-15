@@ -17,6 +17,7 @@
 #include <EGL/egl.h>
 #include <stdint.h>
 
+#include "seen_instanced.h"
 #include "shader_prep.h"
 
 namespace shader_link {
@@ -40,8 +41,8 @@ struct Args {
   int64_t version_code;  // the build's identity in the stamp (Android: the APK's versionCode)
   Egl egl;
   // Whether the linked pairs are made too: each fragment program of the list with the vertex
-  // program, then each with its instanced variant, saved under the key a draw looks a pair up by
-  // (fshader::prelink_pair). Android: true, its renderer draws with linked pairs, and a pair
+  // program, then those of `seen` with its instanced variant, saved under the key a draw looks a
+  // pair up by (fshader::prelink_pair). Android: true, its renderer draws with linked pairs, and a pair
   // linked in play stutters (the RG DS in the fight against Ganondorf, 2026-12-15: 64 pairs
   // linked in play, 16.1 s of silence). okarina-linux: false, it draws with the separable
   // programs (app/linux/cli.h kShipLever) and never asks for a pair.
@@ -49,6 +50,10 @@ struct Args {
   // The APK's shader pack, "<path>:<offset>:<size>" (shader_pack.h): a program it has is taken
   // from it instead of linked. nullptr or empty: none.
   const char* pack = nullptr;
+  // The fragment programs whose instanced pairs are made (seen_instanced.h), by GLSL hash, each
+  // once. One that the list does not hold: the table is stale and every instanced pair is made.
+  const uint64_t* seen = kSeenInstanced;
+  uint32_t nseen = kSeenInstancedCount;
 };
 
 // Blocking: shader_prep::prepare with the device's driver, the list and the links, the cache

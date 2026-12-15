@@ -96,6 +96,7 @@ def make_base(work, hid=None, words=(0x0045238C, 0x0044E290)):
     struct.pack_into("<H", save, s + 0x15A4, 0xFFFF)
     struct.pack_into("<H", save, s + 0x15A0, 0xFFEF)
     play = bytearray(0x6000)
+    play[0x5C00] = 1                             # AGE_NEXT child
     struct.pack_into("<II", play, 4, *words)
     blob = b"OOT3DSST" + struct.pack("<IIQ", 4, 1700, 0x1234)
     blob += rec(2, struct.pack("<I", 0x587000) + bytes(save))
@@ -156,7 +157,8 @@ def main():
     b = read(os.path.join(out, "guest.bin"))
     check("the entrance and the trigger", mem(b, PLAY + 0x5C32, 2) == struct.pack("<h", 8) and
           mem(b, PLAY + 0x5C2D, 1) == bytes([20]))
-    check("adult: AGE 0", mem(b, SAVE + 4, 4) == bytes(4))
+    check("adult: AGE_NEXT 0, AGE left to the scene change", mem(b, PLAY + 0x5C00, 1) == bytes(1) and
+          mem(b, SAVE + 4, 4) == mem(base, SAVE + 4, 4))
     check("scene 7's record zeroed", mem(b, RECORD + 28 * 7, 28) == bytes(28))
     check("records 6 and 8 and the rest of SAVE as they were",
           mem(b, SAVE + 0x14, 0xDC + 28 * 7) == mem(base, SAVE + 0x14, 0xDC + 28 * 7) and

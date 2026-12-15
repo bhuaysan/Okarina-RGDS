@@ -27,6 +27,7 @@ bgstart linux-accept sh tests/tools/linux-accept-check.sh "$FIX/linux-accept"
 bgstart device-profile python3 tests/tools/device-profile-check.py "$FIX/device-profile"
 bgstart replay-same python3 tests/tools/replay-same-check.py "$FIX/replay-same"
 bgstart scene-sweep python3 tests/tools/scene-sweep-check.py "$FIX/scene-sweep"
+bgstart shader-usage python3 tests/tools/shader-usage-check.py "$FIX/shader-usage"
 bgstart room-state python3 tests/tools/room-state-check.py "$FIX/room-state"
 bgstart boss python3 tests/tools/boss-check.py "$FIX/boss"
 bgstart material-sweep python3 tests/tools/material-sweep-check.py "$FIX/material-sweep"
@@ -64,6 +65,7 @@ ta_case "docs app tools" "tools/perf-attribute.py"
 ta_case "docs app tools" "docs/perf.md"  # tools/perf-attribute.py reads it: not docs only (round 290)
 ta_case "docs" "docs/assumptions.md"  # its reader is the ROM stage, not an area
 ta_case "docs tools" "tools/scene-sweep.py"
+ta_case "docs tools" "tools/shader-usage.py"
 ta_case "docs tools" "tools/boss.py"
 ta_case "docs app tools" "tools/linux/play.sh"
 ta_case "docs tools" "tools/material-sweep.py" "tools/material-judge.cpp"
@@ -841,6 +843,14 @@ if bgwait scene-sweep &&
   echo "ok:   tools/scene-sweep.py: $(tail -n 1 "$FIX/scene-sweep.txt" | sed 's/.*PASS //')"
 else
   echo "FAIL: the scene sweep check:"; sed 's/^/      /' "$FIX/scene-sweep.txt" | tail -n 12; fail=1
+fi
+
+# --- tools/shader-usage.py (tests/tools/shader-usage-check.py): the pairs drawn, over many replays ---
+if bgwait shader-usage &&
+   tail -n 1 "$FIX/shader-usage.txt" | grep -q '^SHADER USAGE CHECK: PASS [0-9]* cases$'; then
+  echo "ok:   tools/shader-usage.py: $(tail -n 1 "$FIX/shader-usage.txt" | sed 's/.*PASS //')"
+else
+  echo "FAIL: the shader usage check:"; sed 's/^/      /' "$FIX/shader-usage.txt" | tail -n 12; fail=1
 fi
 
 # --- tools/room-state.py (tests/tools/room-state-check.py): a savestate starting in a chosen room ---

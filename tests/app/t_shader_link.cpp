@@ -238,8 +238,9 @@ Bytes image() {
 }
 
 // A combiner record and the code's materials laid out as tests/pica/t_shaderlist.cpp's
-// code_materials() writes them (one loaded segment from 0x004F9000), every one decodable here (its
-// undecoded record 0x0051D224 given a known combine mode), so the list is whole.
+// code_materials() writes them, in one loaded segment from 0x004CA000 that also holds the templates
+// below 0x004F9000 (with no stage, as those above it), every one decodable here (its undecoded
+// record 0x0051D224 given a known combine mode), so the list is whole.
 struct Rec {
   uint16_t rgb, alpha, buf_rgb, buf_alpha, src[3], src_a[3];
 };
@@ -257,7 +258,7 @@ constexpr uint16_t kReplace = 0x1E01, kModulate = 0x2100, kPrimary = 0x8577, kTe
                    kPrevious = 0x8578, kNoBuf = 0x8579, kConst = 0x8576, kAdd = 0x0104;
 
 Bytes code_elf() {
-  constexpr uint32_t kSeg = 0x004F9000, kSize = 0x61220;
+  constexpr uint32_t kSeg = 0x004CA000, kSize = 0x90220;
   Bytes e(0x54 + kSize, 0);
   memcpy(e.data(), "\x7F" "ELF", 4);
   p8(e, 4, 1), p8(e, 5, 1), p8(e, 6, 1);
@@ -327,13 +328,14 @@ EGLContext context32(EGLDisplay d, EGLConfig c, EGLContext s) { return fake_cont
 shader_prep::Outcome run(const std::string& files, const std::string& romfs,
                          const std::string& code, bool no_surface, int64_t version,
                          const shader_prep::Stop* stop = nullptr, bool pairs = false,
-                         const char* pack = nullptr) {
+                         const char* pack = nullptr, const std::vector<uint64_t>* seen = nullptr) {
   reset();
   shader_prep::Progress p;
-  const shader_link::Args a = {files.c_str(), romfs.c_str(), code.c_str(), version,
+  shader_link::Args a = {files.c_str(), romfs.c_str(), code.c_str(), version,
                                shader_link::Egl{fake_display, context32,
                                                 no_surface ? "GLES 3" : "GLES 3.2", no_surface},
                                pairs, pack};
+  if (seen != nullptr) a.seen = seen->data(), a.nseen = uint32_t(seen->size());
   const shader_prep::Outcome o = shader_link::prepare(a, &p, stop);
   CHECK(p.phase.load() == shader_prep::kDone);
   // Lifetimes: every context and surface the links made is gone, whatever the outcome.
@@ -435,6 +437,8 @@ int main(int argc, char** argv) {
   // 2b. With the linked pairs (Android): after the list's programs each fragment program's pair
   //     with the vertex program, then each one's with the instanced variant, every pair once,
   //     under the key a draw looks it up by; without them (above, okarina-linux) no pair at all.
+  //     The app's table of programs seen instanced names none of this list: it is stale, so the
+  //     instanced pairs are all made, and the log says so.
   CHECK(g_pair_links.load() == 0);
   o = run(files, spec, code, false, 44, nullptr, true);
   CHECK(o.result == shader_prep::kComplete && o.failed == 0);
@@ -456,6 +460,36 @@ int main(int argc, char** argv) {
     snprintf(want, sizeof want, "shaders: of them %u linked pairs made and 0 already saved",
              2 * (n - 2));
     CHECK(logged(want));
+  }
+  CHECK(logged("programs seen instanced are not in it: every instanced pair is linked"));
+
+  // 2c. With a table the list holds: every plain pair, and the instanced pairs of the table's
+  //     programs alone; with one name more that the list does not hold, every one again.
+  {
+    std::vector<std::string> fragments;
+    {
+      std::lock_guard<std::mutex> l(g_mu);
+      for (const std::string& t : g_texts)
+        if (t.rfind("F:", 0) == 0) fragments.push_back(t.substr(2));
+    }
+    std::sort(fragments.begin(), fragments.end());
+    uint64_t h = 0xCBF29CE484222325u;
+    for (const char ch : fragments.back()) h = (h ^ uint8_t(ch)) * 0x100000001B3u;
+    std::vector<uint64_t> seen = {h};
+    o = run(files, spec, code, false, 45, nullptr, true, nullptr, &seen);
+    CHECK(o.result == shader_prep::kComplete && o.failed == 0);
+    CHECK(o.jobs == 2 * (n - 2) + 1 + 2 && o.ran == o.jobs && g_pair_links.load() == int(n - 1));
+    CHECK(!logged("every instanced pair is linked"));
+    std::vector<std::string> plain, inst;
+    {
+      std::lock_guard<std::mutex> l(g_mu);
+      for (const std::string& t : g_pairs) (t[0] == 'P' ? plain : inst).push_back(t.substr(2));
+    }
+    std::sort(plain.begin(), plain.end());
+    CHECK(plain == fragments && inst.size() == 1 && inst[0] == fragments.back());
+    seen.push_back(h ^ 1);
+    o = run(files, spec, code, false, 46, nullptr, true, nullptr, &seen);
+    CHECK(o.jobs == 3 * (n - 2) + 2 && logged("1 of the 2 programs seen instanced are not in it"));
   }
 
   // 3. Android's EGL on a display without pbuffer configs: failed by name, as before the split

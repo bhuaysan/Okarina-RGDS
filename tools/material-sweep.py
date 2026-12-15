@@ -60,6 +60,9 @@ A material's words (CmbRenderer, the material bind sub_003F9B5C and the fragment
 sub_003FAD68, called through the vtable at 0x004EBD98):
 - LIGHTING_ENABLE0 (0x08F), LIGHTING_ENABLE1 (0x1C6): byte +0x0 zero: the block at 0x004E2F54
   (0x08F := 0, 0x1C6 := 1), else the one at 0x004E2F44 (1, 0) (sub_003FA34C, 0x003FA368).
+- A lit material's LIGHTING_CONFIG0 (0x1C3), CONFIG1 (0x1C4), LUTINPUT_SELECT (0x1D1) and
+  LUTINPUT_SCALE (0x1D2): the fields at +0xDC-+0xF4, which runtime/pica/replay/shaderlist.cpp's
+  light_words() lists with where they were read; another value than it names is UNDECODED.
 - Stages 0-5 (sub_003F9B5C 0x003F9CA0-0x003F9CF0): stage i < the s32 at +0x120 takes record
   s16[+0x124 + 2i]; sub_003146E4 writes SOURCE, OPERAND, COMBINER (three consecutive) and SCALE:
   SOURCE = rgb sources | alpha sources << 16 (4 bits each), OPERAND = rgb operands (4 bits) |
@@ -227,6 +230,21 @@ def stage_words(rec, d):
     return src, op, comb, scale
 
 
+def light_words(d, m):
+    """A lit material's own lighting words (shaderlist.cpp's light_words(), which names the fields)."""
+    unit, mode, sel = u16(d, m + 0xDC) - 0x84C0, u16(d, m + 0xDE) - 0x62C8, u16(d, m + 0xF2)
+    d0, scale = d[m + 0xEB] != 0, u32(d, m + 0xF4)
+    if unit not in (0, 1, 2) or mode not in (0, 1) or \
+            (d0 and (sel not in (0x62A0, 0x62A2) or scale != 0x3F800000)):
+        raise Undecoded("lighting: unit 0x%04x, bump mode 0x%04x, D0 %d of input 0x%04x, scale 0x%08x"
+                        % (unit + 0x84C0, mode + 0x62C8, d0, sel, scale))
+    config0 = 0x80000400 | (d[m + 0xEA] != 0) << 27
+    if mode == 1:
+        config0 |= 1 << 28 | unit << 22 | (d[m + 0xE0] == 0) << 30
+    return [(0x1C3, config0), (0x1C4, 0xFF7EFFFF if d0 else 0xFF7FFFFF),
+            (0x1D1, sel - 0x62A0 if d0 else 0), (0x1D2, 0)]
+
+
 def material_words(d, mats, i, override=False):
     """[(register, value)] for material i of the chunk at `mats` (see the docstring)."""
     count = u32(d, mats + 0x8)
@@ -236,6 +254,8 @@ def material_words(d, mats, i, override=False):
     words = []
     on = d[m] != 0
     words += [(0x08F, 1 if on else 0), (0x1C6, 0 if on else 1)]
+    if on:
+        words += light_words(d, m)
     stages = struct.unpack_from("<i", d, m + 0x120)[0]
     buf = [0, 0]
     for s in range(6):

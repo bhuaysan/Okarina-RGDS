@@ -26,25 +26,26 @@ final class Shaders {
         switch (key) {
             case "title": return de ? "Spiel vorbereiten" : "Preparing the game";
             case "body":
-                // The time: the RG DS made the 3188 programs of the USA Rev 1 list, 2124 of them
-                // linked pairs, in 16.9 minutes on four threads (2026-12-15).
+                // The time: the USA Rev 1 list is 2252 programs, 1172 of them linked pairs.
+                // The RG DS took 9 min 23 s for them on four threads, from an empty cache
+                // (2026-12-15, the log's "shaders: first start complete in").
                 return de ? "Die Shader werden einmal für dieses Gerät übersetzt, damit das Spiel "
-                            + "später nicht ruckelt. Das dauert etwa 20 Minuten. Lass das Gerät "
+                            + "später nicht ruckelt. Das dauert etwa 10 Minuten. Lass das Gerät "
                             + "so lange an; die nächsten Starts überspringen es."
                           : "The shaders are built once for this device, so that the game does "
-                            + "not stutter later. This takes about 20 minutes. Keep the device "
+                            + "not stutter later. This takes about 10 minutes. Keep the device "
                             + "on until then; later starts skip it.";
             case "packed":
-                // An APK with a shader pack (app/jni/shader_pack.h): the RG DS took all 3188
-                // programs from it in 5.4 s (2026-12-15). With a pack of another driver or build
-                // the links are the ones of "body".
+                // An APK with a shader pack (app/jni/shader_pack.h): the RG DS took the 3188
+                // programs of the longer list then from it in 5.4 s (2026-12-15). With a pack of
+                // another driver or build the links are the ones of "body".
                 return de ? "Die mitgelieferten Shader werden einmal auf das Gerät kopiert. Das "
                             + "dauert nur ein paar Sekunden. Passen sie nicht zu diesem Gerät, "
-                            + "werden sie neu übersetzt: Das dauert etwa 20 Minuten. Lass das "
+                            + "werden sie neu übersetzt: Das dauert etwa 10 Minuten. Lass das "
                             + "Gerät so lange an."
                           : "The shaders that came with the game are copied to the device once. "
                             + "This takes a few seconds. If they do not fit this device, they are "
-                            + "built again, which takes about 20 minutes. Keep the device on "
+                            + "built again, which takes about 10 minutes. Keep the device on "
                             + "until then.";
             case "list": return de ? "Lese die Materialien …" : "Reading the materials …";
             default: throw new IllegalArgumentException(key);

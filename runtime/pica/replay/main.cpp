@@ -32,7 +32,10 @@
 //   Env: PICA_REPLAY_DIRECT=1 each draw's GL calls made at once (pipeline.h kLeverDirect; the default lists them); PICA_REPLAY_SINGLE=1 one held draw at a time (pipeline.h kLeverSingle; the default holds several); PICA_REPLAY_DEFER_LOG=1 a line "pica-replay: deferred ..." on stderr at the end (the lists made); PICA_REPLAY_SEPARABLE=1 each draw's
 //   shaders as two separable programs in a pipeline object (pipeline.h kLeverSeparable; the default
 //   is one linked program each); PICA_REPLAY_LINK_LOG=1 a line "pica-replay: link ..." on stderr
-//   per program linked from source; PICA_REPLAY_BINARY_DIR=<dir> the program-binary cache
+//   per program linked from source; PICA_REPLAY_PAIR_LOG=<file> one line appended to <file> per
+//   linked pair the recording draws with, "pair <glsl-fnv of the vertex shader> instances <n>
+//   fragment <glsl-fnv> in <capture-dir>" (n 0: the vertex program itself, else its variant), so
+//   many replays can share one file (tools/shader-usage.py); PICA_REPLAY_BINARY_DIR=<dir> the program-binary cache
 //   in <dir> (fshader.h set_binary_dir, as the app's shader-cache), and PICA_REPLAY_PAIRS=<ms>
 //   (with the directory) the pairs linked off the render thread as the app links them
 //   (pairlink.h), <ms> waited before each (0: none), a line "pica-replay: pairs ..." on stderr at
@@ -52,9 +55,11 @@
 // Exit 0 done, 1 the images differ, 2 a usage error or a named failure ("pica-replay: FAIL ..."),
 // 3 a replay stopped.
 #include <EGL/egl.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "egl.h"
 #include "fshader.h"
@@ -394,6 +399,25 @@ int main(int argc, char** argv) {
     fshader::set_link_log([](const char* stage, uint64_t hash, uint64_t key, double ms) {
       fprintf(stderr, "pica-replay: link %s %016llx key %016llx %.1f ms\n", stage,
               (unsigned long long)hash, (unsigned long long)key, ms);
+    });
+  }
+  // The pairs drawn with (fshader.h set_pair_log), one write(2) a line on an O_APPEND file: replays
+  // that run at once do not cut each other's lines.
+  static int pair_log = -1;
+  static const char* pair_log_of = "";
+  if (const char* path = getenv("PICA_REPLAY_PAIR_LOG"); path != nullptr && *path != '\0') {
+    pair_log = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+    if (pair_log < 0) return fail(path, "cannot open the pair log");
+    if (argc > 2) pair_log_of = argv[2];
+    fshader::set_pair_log([](uint64_t vertex, uint32_t instances, uint64_t fragment) {
+      char line[4400];
+      const int n = snprintf(line, sizeof line, "pair %016llx instances %u fragment %016llx in %s\n",
+                             (unsigned long long)vertex, instances, (unsigned long long)fragment,
+                             pair_log_of);
+      if (n <= 0 || n >= int(sizeof line) || write(pair_log, line, size_t(n)) != n) {
+        fprintf(stderr, "pica-replay: FAIL the pair log: a line was not written\n");
+        _exit(2);
+      }
     });
   }
   // One held draw at a time (pipeline.h kLeverSingle), as the app's --ei lever bit 6; the default

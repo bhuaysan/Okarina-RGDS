@@ -16,8 +16,9 @@
 #          shaderlist.cpp);
 #   code   with code.elf's materials (List::add_code: the record groups static initializers copy,
 #          the templates of the table at 0x004FA640, of sub_0033AB60 and of sub_002925AC, the
-#          record sub_002DA99C builds; ROADMAP item 141 slice 3): 1062 programs, 14 of them from
-#          15 code materials (36 templates filled at start, none undecoded). They hold the six
+#          record sub_002DA99C builds, seven templates found by their draws and a colour filter
+#          of five stages): 1078 programs, 30 of them from 23 code materials (36 templates filled
+#          at start, none undecoded). They hold the six
 #          combiners of code materials the owner's 9 recordings met that the RomFS's materials do
 #          not give (tools/shader-list --capture on their replays, the commit body): the group
 #          from 0x004FA528 (3 stages), the one from 0x004FA5A0 (3), the record at 0x004FA618 (1,
@@ -25,7 +26,9 @@
 #          operand 0x0302 (1) and the template at 0x005246E0 (2, texture 1, the alpha test on).
 #          Those recordings are not in this check; on its 300-frame capture the title's draw 5606
 #          is the one program the RomFS's list misses, and with the code's materials none is.
-# expect: shader-list: words equal (22346 variants of 11173 materials, undecoded 0); 1048 programs (0 count programs); 300 frames: every draw's output map and vertex GLSL the list's; with code.elf 1062 programs (14 from 15 code materials), the title's code-set program listed
+#   seen   each of the 94 programs of app/jni/seen_instanced.h is in the list. One is not: the
+#          translation to GLSL changed and the table must be measured again (its comment).
+# expect: shader-list: words equal (22346 variants of 11173 materials, undecoded 0); 1048 programs (0 count programs); 300 frames: every draw's output map and vertex GLSL the list's; with code.elf 1078 programs (30 from 23 code materials), the title's code-set program listed, 94 of 94 seen instanced listed
 set -eu
 ROMFILE=${ROM%:*:*}
 BUILD=$(dirname "$(dirname "$ELF")")
@@ -78,4 +81,7 @@ missc=$(echo "$capc" | grep -c '^miss ' || true)
 title=$(echo "$cap" | grep '^miss ' | grep -c ' draw 5606 ' || true)
 [ "$rc" -eq 0 ] && [ "$miss" -eq 1 ] && [ "$title" -eq 1 ] && [ "$missc" -eq 0 ] ||
   { echo "the capture with code.elf: exit $rc, misses $miss without (the title's: $title), $missc with"; exit 1; }
-echo "shader-list: words equal ($rows variants of $mats materials, undecoded $undec); $n programs ($k count programs); $((frames - 1)) frames: every draw's output map and vertex GLSL the list's; with code.elf $cn programs ($cprog from $cm code materials), the title's code-set program listed"
+seen=$(sed -n '/^constexpr uint64_t kSeenInstanced/,/^};/p' app/jni/seen_instanced.h | grep -o '0x[0-9a-f]*' | sed 's/^0x//')
+nseen=$(echo "$seen" | wc -l)
+held=$(echo "$seen" | while read -r h; do grep "^P $h " "$OUT/code.txt" || true; done | wc -l)
+echo "shader-list: words equal ($rows variants of $mats materials, undecoded $undec); $n programs ($k count programs); $((frames - 1)) frames: every draw's output map and vertex GLSL the list's; with code.elf $cn programs ($cprog from $cm code materials), the title's code-set program listed, $held of $nseen seen instanced listed"

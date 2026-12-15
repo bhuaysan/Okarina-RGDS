@@ -424,16 +424,16 @@ The first start links every program that the game can need before play starts:
 1. The app walks the RomFS and decodes every material of every model.
 2. It sends each material's register words through the renderer's own decoders, so each list
    entry is exactly what a draw of that material asks for.
-3. It links the 1062 fragment programs into the cache on four threads, each thread with its own
+3. It links the 1078 fragment programs into the cache on four threads, each thread with its own
    EGL context in one share group.
-4. On Android it links the pairs too: each fragment program with the vertex program, then each
-   with the vertex program's instanced variant, 2124 pairs. `okarina-linux` links none, because
-   it draws with the separable programs.
+4. On Android it links the pairs too: each fragment program with the vertex program, then the 94
+   that were seen with the vertex program's instanced variant (`app/jni/seen_instanced.h`), 1172
+   pairs. `okarina-linux` links none, because it draws with the separable programs.
 5. It writes a stamp with the app's version code and the driver strings.
 
 An APK can carry the cache of an earlier first start. Steps 3 and 4 then copy each program from it,
-which took 5.4 s in all on the RG DS instead of 16.9 minutes (2026-12-15). [The builder's
-page](../builder.md) has the details ("The shader cache in the APK").
+which took 5.4 s in all on the RG DS for the 3188 programs of the list then (2026-12-15). [The
+builder's page](../builder.md) has the details ("The shader cache in the APK").
 
 A spike measured the list against nine recorded plays. It held 125 of the 132 fragment programs
 that the plays met (94.7 %). The link took 33.7 s on one thread and 12.0 s on four. A later start
@@ -442,11 +442,15 @@ logs it.
 
 The pairs are the long part, because each pair's link compiles the vertex program again.
 
-| First start on the RG DS, 3188 programs on four threads (2026-12-15) | Time |
-| --- | --- |
-| the list | 2.4 s |
-| the links, 2124 of them pairs | 16.8 min |
-| the shader cache afterwards | 90 MB |
+One first start each, before and after the instanced pairs were cut to those seen:
+
+| First start on the RG DS, four threads, empty cache (2026-12-15) | Every pair | Plain pairs and the 94 |
+| --- | --- | --- |
+| programs, pairs among them | 3188, 2124 | 2252, 1172 |
+| the list | 2.4 s | 4.0 s |
+| the links | 16.8 min | 9.3 min |
+| in all | 16.9 min | 9.4 min |
+| the shader cache afterwards | 90 MB | 51 MB |
 
 Before the vertex program's text was made quicker to link (see "Vertex shaders, translated at run
 time"), a sample of 32 pairs took 64.5 s on four threads, which is about 71 minutes for all of
@@ -454,9 +458,66 @@ them. The same sample took 15.5 s afterwards.
 
 The pairs come after the fragment programs, the plain ones before the instanced ones. A start
 that is cut short has then made the more useful part, and the next start loads what is there and
-links the rest. Of the 123 pairs that the fight against Ganondorf drew, 120 are in the list. The
-other three come from fragment programs that the list does not hold, and they link in play on
-the pair thread.
+links the rest. A pair that was not linked before play links in play on the pair thread, in about
+2 s, while the separable programs draw.
+
+What a lit material says of its own lighting is part of its program: a normal map, its unit, and the
+D0 table. The list takes it from the material (`light_words()` in `runtime/pica/replay/shaderlist.cpp`).
+The stages that code sets, not a material, come from templates in `code.elf` (`List::add_code`).
+
+### How many of the pairs the game draws
+
+The first start made 2124 pairs while nobody knew which ones the game draws. `pica-replay`
+counts them on the PC: with `PICA_REPLAY_PAIR_LOG=<file>` each replay appends the pairs it drew,
+and `tools/shader-usage.py` adds up the files and holds them against the list. The app's own
+settings are `GUEST_LEVER=8 PICA_REPLAY_HUD=1 PICA_REPLAY_NATIVE=2`. The host's GL has room for 32
+instances as the RG DS has, so both vertex programs have the hashes they have there.
+
+The count is the device's. Three recordings played on the Plus with linked pairs (2026-12-13) name
+243 pairs in their logs, and the replays on the PC drew every one of them.
+
+`tools/scene-sweep.py` made 30 passes on 2026-12-15, 18,098 replays with the
+five input scripts of `docs/input`: every entrance as a child
+and an adult, the cutscenes, played at random, every actor, from the 100 % save and from a new
+game. Two passes measured nothing (the sweep set Link's age wrongly; corrected since).
+
+| Of the 1062 each that the list had then | Plain pairs | Instanced pairs |
+| --- | --- | --- |
+| drawn in the sweep | 455 | 85 |
+| drawn in ten played recordings and the device logs | 238 | 51 |
+| of those, drawn in the sweep too | 203 | 42 |
+
+The sweep is not enough to shorten the list by. Its last eight passes brought 8 new pairs in 3822
+runs, and still 45 pairs that were drawn in play are missing from it. They come from what random
+play does not reach: the fights against Ganondorf and Ganon, the models in the Items and Gear menus,
+and dungeon rooms that no entrance leads into. New kinds of run found more than more runs of the
+same kind did: eight seeds from the 100 % save brought 8 pairs, the first pass from a new game 29.
+
+One recording, 69 minutes long, was held back until the rules below were fixed. It drew 210 listed
+pairs. The times are computed, not measured: 0.47 s a pair, 16 s for the fragment programs and 2.4 s
+for the list. They count 14 fragment programs that the runs met and the list then did not hold.
+
+| Linked before play | Listed pairs | First start | Pairs the recording drew that are missing |
+| --- | --- | --- | --- |
+| every pair | 2124 | 16.9 min (measured, without the 14) | 0 |
+| every plain pair, the instanced ones seen | 1153 | 9.4 min | 2 |
+| seen, and every plain pair of bosses, item models and rooms | 855 | 7.1 min | 4 |
+| seen, and every plain pair of bosses and item models | 724 | 6.1 min | 8 |
+| seen in the sweep or in play | 562 | 4.8 min | 19 |
+
+The row with the rooms was added after the recording had shown that they are missing, so its 4 is
+no independent result.
+
+The app links the second row's choice, with the 3 instanced pairs that the recordings replayed last
+added: 94. The list has since got the 14 programs, so that it holds each of the 504 fragment
+programs that any of these runs drew. With 1078 plain pairs a first start is 1172 pairs, and
+it took 9.4 minutes on the RG DS. The fight against Ganondorf, replayed there after it, linked
+nothing in play (2026-12-15). The device logs of that same fight are among the sources of the 94, so
+it does not test the choice. An instanced pair that nobody saw can still link in play.
+
+The table names programs by the hash of their GLSL. When the translation changes, the table no longer
+fits. The app then links every instanced pair and says so in its log, and
+`tests/rom/checks/shader-list.sh` fails until the table is measured again.
 
 ### Mesa's own cache on the RG DS Plus
 

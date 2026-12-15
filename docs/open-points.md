@@ -101,33 +101,32 @@ here.
      (`docs/architecture/09-performance.md`, "The RG DS Plus"). A replay throttled to a mean
      of 1635 MHz counted no silence; one down to 1104 MHz counted 234 ms in the seconds with
      11500-12800 draws. What the temperature is after a long played session is not measured.
-10. On the RG DS two fragment programs still link in play at a first start, because the program
-   list does not hold them. They are `304b9c3cbbdb1c6f` and `411e2bb1c3a09f67` (the hashes of
-   their GLSL), met 12 s into the recording of the fight against Ganondorf, before the fight.
-   Each took about 100 ms on the render thread; that second made 47 guest frames and 0.33 s of
-   silence (2026-12-15). Their three pairs then link on the pair thread, about 2 s each. A later
-   start loads all of them. Open: find the materials they come from (`tools/shader-list.cpp
-   --capture` names a miss with its registers) and add them to the list.
+10. Shaders linked in play on the RG DS. The fight against Ganondorf links none any more, seen on the
+   device (2026-12-15): the list holds the three fragment programs that linked in play 12 s into its
+   recording (about 100 ms each on the render thread, 0.33 s of silence), and the eleven more that
+   the sweeps and replays met.
 
-   What was the larger point here is closed: the first start on Android now links the list's
-   2124 pairs before play (`docs/architecture/06-graphics.md`, "The program list, linked before
-   play"). The same recording, replayed by the developer app (`--ei profile 1`):
+   The first start on Android links the list's pairs before play (`docs/architecture/06-graphics.md`,
+   "The program list, linked before play"). The same recording, replayed by the developer app (`--ei profile 1`):
 
    | Run (2026-12-15) | Pairs linked in play | Seconds of the fight under 58 guest frames | Silence after the first 10 s |
    | --- | --- | --- | --- |
    | before, the maintainer's played run | 64 | not logged | 16.1 s in all |
    | before, first replay, the cache kept from the played run | 54 | 38, down to 36 | 18.5 s |
-   | after, a first start from an empty cache (16.9 min), then the replay | 3 | none | 0.49 s, 0.46 s of it in seconds 12 and 16 |
+   | after, a first start with 2124 pairs from an empty cache (16.9 min), then the replay | 3 | none | 0.49 s, 0.46 s of it in seconds 12 and 16 |
    | after, the replay again | 0 | none | 0.02 s |
+   | a first start with 1172 pairs and the 14 programs from an empty cache (9 min 23 s), then the replay | 0 | none | 0.10 s, in seconds 12, 15, 16, 85 and 134 |
+
+   The 0.10 s is not from links. What it is from is not measured.
 
    With every pair there, the busiest second of the fight had 14424 draws in 234 ms of GL calls
    (16 µs a draw) and 62 guest frames.
 
    Not done: the shader cache keeps the binaries that an older build made. Their keys hold the
-   GLSL text, so a changed translation leaves the old files behind. With the pairs the cache is
-   90 MB a build.
+   GLSL text, so a changed translation leaves the old files behind. With 1172 pairs the cache
+   is 51 MB a build.
 
-   The 16.9 minutes can be skipped with a cache pulled from a device (`docs/builder.md`, "The
+   The first start's time can be skipped with a cache pulled from a device (`docs/builder.md`, "The
    shader cache in the APK"): 5.4 s on the RG DS (2026-12-15). Only the builder on the PC can pack
    one. Open: the first start of a player who has no such cache still takes the whole time.
 
@@ -141,10 +140,19 @@ here.
    device) the app's RSS rose steadily from 106 MB after two minutes to 132 MB at the end, and
    the available memory fell from 503 to 472 MB. The floor of P3 is 256 MB, so a session of that
    length is far from it. Not known: what grows, and whether it stops.
-13. Morpha's room on the Plus links two fragment programs in play that the program list does not
+13. Morpha's room on the Plus linked two fragment programs in play that the program list did not
     hold: `dff36a5e5b476d27` took 1955 ms and `92fcf5dac85a0ed2` 25 ms (the hashes of their GLSL,
     2026-12-15, the first `python3 tools/boss.py start morpha`). The run counted 109690 frames of
-    silence, the other seven boss rooms 20410-22330. The player's shader cache lacks both, so a
-    player's first visit stalls for about 2 s. The runs stood where Link enters each room; the
-    fights were not played, so they may link more. Open: find the materials (as in point 10) and
-    add them to the list.
+    silence, the other seven boss rooms 20410-22330. The list holds both now, with the programs of
+    point 10. Open: the same start on the Plus with an empty cache, which should link neither in
+    play. The runs stood where Link enters each room; the fights were not played, so they may link
+    more.
+14. The first start on Android links 1172 pairs since the instanced ones are only those seen
+    (`docs/architecture/06-graphics.md`, "How many of the pairs the game draws"). Open: whether a
+    player meets an instanced pair outside the 94. It would link in play on the pair thread, and the
+    app's log names it.
+15. Runs played at random from a new game end in a data abort at pc 0x003EF278 (address 0x98C, lr
+    0x00461794) in scene 62 and, three times each, scene 60: 47 as a child and 41 as an adult (2026-12-15, `scene-sweep.py run
+    --every --random 11` and `12`, 1800 frames, the village base). The same scenes stand 300 frames
+    without it, and the 100 % save's random runs did not meet it. Open: whether it is the sweep's
+    forced entrance or a fault a player can reach.

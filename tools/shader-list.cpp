@@ -26,8 +26,8 @@
 //         other <e>; fragment programs met <m> listed <l>
 //       ("other" names draws whose vertex shader stops too), and above it one line per program
 //       met that the list does not hold, with the registers it came from:
-//         miss <glsl-fnv> frame <f> draw <d> fog<0|1> count<0|2> lit <0x08F>/<0x1C6> buf <0x0E0>
-//         alpha <0x104> stages <SOURCE>.<OPERAND>.<COMBINER>.<SCALE> x6
+//         miss <glsl-fnv> frame <f> draw <d> fog<0|1> count<0|2> lit <0x08F>/<0x1C6> units <0x080>
+//         buf <0x0E0> alpha <0x104> stages <SOURCE>.<OPERAND>.<COMBINER>.<SCALE> x6
 //       No GL, no memory: only registers.
 //
 // Exit 0, 1 when --capture meets a draw whose output map or vertex GLSL is not the list's, 2 on a
@@ -122,8 +122,9 @@ struct Check : pica::Renderer {
     return false;
   }
   // A program met for the first time; one not in the list is printed with the registers it
-  // came from (the six stages' SOURCE, OPERAND, COMBINER and SCALE, TEXENV_UPDATE_BUFFER,
-  // FRAGOP_ALPHA_TEST, the lighting enables), so that a miss can be traced to what set them.
+  // came from (the six stages' SOURCE, OPERAND, COMBINER and SCALE, TEXUNIT_CONFIG,
+  // TEXENV_UPDATE_BUFFER, FRAGOP_ALPHA_TEST, the lighting enables), so that a miss can be traced
+  // to what set them.
   void meet(uint64_t h, const pica::Gpu& g, bool fog, uint32_t count) {
     for (uint32_t i = 0; i < nmet; ++i)
       if (met[i] == h) return;
@@ -134,9 +135,9 @@ struct Check : pica::Renderer {
     }
     met[nmet++] = h;
     if (in_list(h)) return void(++listed);
-    printf("miss %016llx frame %u draw %u fog%d count%u lit %x/%x buf %08x alpha %08x stages",
+    printf("miss %016llx frame %u draw %u fog%d count%u lit %x/%x units %08x buf %08x alpha %08x stages",
            (unsigned long long)h, frame, draws, fog ? 1 : 0, count, g.reg(0x08F), g.reg(0x1C6),
-           g.reg(0x0E0), g.reg(0x104));
+           g.reg(0x080), g.reg(0x0E0), g.reg(0x104));
     for (uint32_t s = 0; s < 6; ++s) {
       const uint32_t r = pica::texenv_reg(s);
       printf(" %08x.%08x.%08x.%08x", g.reg(r), g.reg(r + 1), g.reg(r + 2), g.reg(r + 4));
