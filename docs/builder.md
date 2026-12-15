@@ -467,7 +467,8 @@ overridden in the game's own storage; the builder's values stay the defaults.
 
 ## The shader cache in the APK
 
-The first start on the RG DS builds 3188 shader programs, which took 16.9 minutes on 2026-12-15.
+The first start on the RG DS builds 2252 shader programs, which takes about 9.5 minutes. That time is
+computed: the measurements below are of the 3188 programs the list had on 2026-12-15.
 A PC cannot do that work: only the device's own Mali driver makes binaries that it loads again. But
 a cache that one start has made can go into the next APK:
 
