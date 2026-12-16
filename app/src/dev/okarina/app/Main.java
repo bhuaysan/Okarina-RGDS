@@ -1,7 +1,7 @@
 // The app (round 078-c, PLAN.md §4.5; Java as spikes S8, S11 and S13 built it, not Kotlin: the
 // APK is built without Gradle, docs/reviews/178). One activity on display 0 and a Presentation on
 // the presentation display (display 2 on the RG DS, docs/spikes/S13-display2-surface-touch.md)
-// each hold a SurfaceView; TOP_ON_PRESENTATION says which of them shows the 3DS top screen. Once
+// each hold a SurfaceView; topOnPresentation() says which of them shows the 3DS top screen. Once
 // both surfaces exist the native library (app/jni/app.cpp) takes them, starts the guest and
 // renders its frames.
 // Defaults from the APK (ROADMAP item 138, docs/builder.md): assets/settings.properties, when
@@ -168,7 +168,19 @@ public final class Main extends Activity {
     // screen on display 0) show the 3DS top screen on the lower panel (2026-11-26, ledger A168,
     // A103 invalidated). So the 3DS top screen goes to the presentation display (2) and the bottom
     // screen, the one with touch on a 3DS, to the activity's display (0).
-    private static final boolean TOP_ON_PRESENTATION = true;
+    // The RG DDS has it the other way round, and its panels tell: display 0 is 1200x720 (5:3, three
+    // times the 3DS top screen), display 2 is 960x720 (4:3, three times the bottom one), read with
+    // dumpsys display on 2026-12-16. So the top screen goes to the activity's display when that one
+    // is the longer shape, and to the presentation otherwise (the RG DS: both 640x480).
+    private static boolean topOnPresentation(Display activity, Display other) {
+        final Display.Mode a = activity.getMode(), p = other.getMode();
+        // A mode is the panel's own, upright on the RG DDS (720x1200): long side against short side.
+        final long al = Math.max(a.getPhysicalWidth(), a.getPhysicalHeight());
+        final long as = Math.min(a.getPhysicalWidth(), a.getPhysicalHeight());
+        final long pl = Math.max(p.getPhysicalWidth(), p.getPhysicalHeight());
+        final long ps = Math.min(p.getPhysicalWidth(), p.getPhysicalHeight());
+        return al * ps <= pl * as;
+    }
 
     // Round 107: the boundary's wait timeout by default, ms (the "wait" extra). S11's 100 ms is
     // shorter than waits that are no stall: on the RG DS the first frame's wait (the guest's
@@ -1233,7 +1245,11 @@ public final class Main extends Activity {
         super.onCreate(state);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         fullscreen(getWindow());
-        final int onActivity = TOP_ON_PRESENTATION ? 1 : 0, onPresentation = 1 - onActivity;
+        final DisplayManager dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+        final Display[] ds = dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION);
+        final boolean topOnPresentation = ds.length == 0
+                || topOnPresentation(getWindowManager().getDefaultDisplay(), ds[0]);
+        final int onActivity = topOnPresentation ? 1 : 0, onPresentation = 1 - onActivity;
         SurfaceView own = new SurfaceView(this);
         own.getHolder().addCallback(new Holder(onActivity));
         // Round 118: the line of how the run ended, over the picture, hidden until then.
@@ -1259,15 +1275,13 @@ public final class Main extends Activity {
         layout.addView(makeImportView(), new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(layout);
-        own.setOnTouchListener(Input.TOUCH);  // round 082: the bottom screen's touches
+        if (onActivity == 1) own.setOnTouchListener(Input.TOUCH);  // round 082: the bottom screen's touches
         if (Build.VERSION.SDK_INT >= 33) {
             final OnBackInvokedCallback cb = this::back;
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb);
         }
         displayId[onActivity] = getWindowManager().getDefaultDisplay().getDisplayId();  // API 26
-        DisplayManager dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
-        Display[] ds = dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION);
         if (ds.length == 0) {
             Log.i(TAG, "FAIL no presentation display: one screen has nowhere to go");
             return;
@@ -1290,6 +1304,7 @@ public final class Main extends Activity {
         };
         SurfaceView other = new SurfaceView(presentation.getContext());
         other.getHolder().addCallback(new Holder(onPresentation));
+        if (onPresentation == 1) other.setOnTouchListener(Input.TOUCH);
         presentation.setContentView(other);
         presentation.show();
         displayId[onPresentation] = ds[0].getDisplayId();

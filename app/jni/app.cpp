@@ -1,6 +1,6 @@
 // The app's native library (round 078-c, PLAN.md §4.5, ROADMAP D17): one render thread that owns
 // the one EGL context, with a window surface for the 3DS top screen and one for the bottom screen,
-// on the displays Main.java chooses (TOP_ON_PRESENTATION; since round 079 the top screen on
+// on the displays Main.java chooses (topOnPresentation(); since round 079 the top screen on
 // display 2, the RG DS's upper panel, and the bottom on display 0). It creates the
 // boundary file (runtime/shared/boundary.h) in the app's private storage, starts the 32-bit
 // guest from the native-library directory (docs/spikes/S8-app-launch.md), and for each frame the
