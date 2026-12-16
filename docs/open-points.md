@@ -3,13 +3,15 @@
 What is known to be open, as of 2026-12-13 unless a point names a later date. `CLAUDE.md` points
 here.
 
-1. The Plus fails its rate criterion P1 by one picture (2026-12-15, the installed
-   `v0.0.1-171-ga461c07-dirty`, `docs/architecture/09-performance.md`, "The result on the RG DS
-   Plus"). `kokiri` and `hyrule` are locked in 3 of 3 replays each, `boss` in none of 3. There
-   guest frame 5109, about 85 s into the recording, comes 3 or 4 refreshes late on both panels
-   in every run: that second uploads 41 textures (52-54 ms) and loads 4 shader binaries (5-6 ms).
-   As a whole `boss` is 99.82-99.94 % on time at 29.85 pictures a second. The 26 to 28
-   pictures a second seen on 2026-12-13 are gone in both scenes.
+1. The Plus failed its rate criterion P1 by one picture of `boss` (2026-12-15), guest frame 5109,
+   3 or 4 refreshes late. The cause is fixed since 2026-12-16: frame 5108 brings 41 new textures,
+   which took 53 ms and now take 17 (`docs/architecture/09-performance.md`, "What failed `boss`").
+   The picture now comes 1 refresh late, which the rule allows, and the `boss` replay is locked.
+   Open:
+   - A whole P1 with the change. The one begun on 2026-12-16 had `kokiri` locked in 3 of 3 and
+     `hyrule` in 2 of 3 when this was written, `boss` not yet run. The third `hyrule` failed by
+     point 16, not by textures, so that P1 fails.
+   - The RG DS uses the new ETC1 decode too. It is tested on arm64, not on the device.
 2. A first start with empty shader caches waited 13 s behind the progress text on 2026-12-15,
    then played locked (P5 passes; it was about 50 s on 2026-12-13). The text still says "about
    half a minute". That is a replay's result; the maintainer has not played a first start on
@@ -114,12 +116,10 @@ here.
    - `okarina-linux` shares the deletion and the build's identity. Its build and tests pass; it has
      not run on the Plus with this change.
 
-11. The Plus fails its heat criterion P2 for the same picture as point 1, not for heat
-   (2026-12-15). In both chains, on the charger and on battery, round 2's `hyrule` is locked and
-   its `boss` is not: 99.92 and 99.73 % on time, one picture 2 or more refreshes late on each
-   panel. The CPU sensor reached 64.4 and 63.9 °C in 26.6 minutes and nothing was throttled.
-   `boss` in round 1 on the charger had the worst minute of all runs, 98.90 % on time on one
-   panel; no other run repeated it (99.42 % or more).
+11. The Plus failed its heat criterion P2 for the same picture as point 1, not for heat
+   (2026-12-15): in both chains, on the charger and on battery, round 2's `hyrule` was locked and
+   its `boss` was not. The CPU sensor reached 64.4 and 63.9 °C in 26.6 minutes and nothing was
+   throttled. The picture's cause is fixed (point 1). Open: both chains again with the change.
 12. In the maintainer's played run on the Plus (2026-12-15, 34 minutes, nothing wrong at the
    device) the app's RSS rose steadily from 106 MB after two minutes to 132 MB at the end, and
    the available memory fell from 503 to 472 MB. The floor of P3 is 256 MB, so a session of that
@@ -146,3 +146,10 @@ here.
       adult: the game fills the place itself, 39 runs walk out to Kakariko, 9 are still inside at
       the end, none aborts. Scene 60 was not entered through its hole.
     The sweep and `room-state.py` now fill the place for these entrances.
+16. A log line can block the render thread on the Plus. In the third `hyrule` of P1 on 2026-12-16
+    the second of guest frames 2966-3025 counts 86.6 ms in the log's writes and 0.6 ms of CPU for
+    them (`LEDGER`, "log"), and frame 2968 came 2 refreshes late. Six earlier runs of 2026-12-14
+    and 2026-12-15 have a second with 14 to 267 ms there, of about 120 runs with a ledger. The log goes
+    to a file on the card. ASSUMPTION: the write waits for the card's write-back; a run with the
+    log in memory that still shows such a second would prove it wrong. A measured run writes
+    several lines a second; a player's run writes few, and whether it stalls there is not measured.

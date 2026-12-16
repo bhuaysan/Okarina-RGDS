@@ -1,7 +1,9 @@
 // The replay's textures (textures.h).
 #include "textures.h"
 
+#include <EGL/egl.h>
 #include <GLES3/gl32.h>
+#include <GLES2/gl2ext.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,35 +13,93 @@
 #include "texture.h"
 
 namespace textures {
-namespace {
 
+Storage storage = Storage::kAuto;
+
+namespace {
+// glTextureView as this driver's extension names it, or null (textures.h, Storage). Looked up once
+// with a context current: a process has one driver.
+struct View {
+  PFNGLTEXTUREVIEWEXTPROC make;
+  bool panfrost;
+};
+const View& view() {
+  static const View v = [] {
+    View r = {nullptr, false};
+    const char* ext = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+    const char* renderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+    if (ext != nullptr && strstr(ext, "GL_EXT_texture_view") != nullptr)
+      r.make = reinterpret_cast<PFNGLTEXTUREVIEWEXTPROC>(eglGetProcAddress("glTextureViewEXT"));
+    else if (ext != nullptr && strstr(ext, "GL_OES_texture_view") != nullptr)
+      r.make = reinterpret_cast<PFNGLTEXTUREVIEWEXTPROC>(eglGetProcAddress("glTextureViewOES"));
+    r.panfrost = renderer != nullptr && strstr(renderer, "Panfrost") != nullptr;
+    return r;
+  }();
+  return v;
+}
+
+}  // namespace
+
+bool through_view() {
+  return storage != Storage::kRgba8 && view().make != nullptr &&
+         (storage == Storage::kView || view().panfrost);
+}
+
+namespace {
 // GPUREG_TEXUNITi_PARAM's wraps as GL's (texunit.h): 0 clamp to edge, 2 repeat, 3 mirrored.
 GLint wrap(uint8_t w) {
   return w == pica::kWrapRepeat ? GL_REPEAT : w == pica::kWrapMirror ? GL_MIRRORED_REPEAT
                                                                      : GL_CLAMP_TO_EDGE;
 }
 
+// A texture of `levels` levels as GL_RGBA8UI storage and the GL_RGBA8 view of it, left bound.
+Cache::Viewed make_viewed(uint32_t levels, uint32_t width, uint32_t height) {
+  Cache::Viewed v = {};
+  glGenTextures(1, &v.made);
+  glBindTexture(GL_TEXTURE_2D, v.made);
+  glTexStorage2D(GL_TEXTURE_2D, GLsizei(levels), GL_RGBA8UI, GLsizei(width), GLsizei(height));
+  glGenTextures(1, &v.view);
+  view().make(v.view, GL_TEXTURE_2D, v.made, GL_RGBA8, 0, levels, 0, 1);
+  glBindTexture(GL_TEXTURE_2D, v.view);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, GLint(levels - 1));
+  return v;
+}
+
 // Decodes level after level into a new GL texture; false (nothing kept) when texture_decode()
 // refuses one, with *bad set, or when GL fails. With `gl_ns` (profile::tex_slow_ns), adds the GL
 // calls' time to *gl_ns (the texture's creation, glGenTextures to glTexStorage2D and its
-// parameters, also to *storage_ns) and the decode's (with the rows' reversal) to *decode_ns.
-bool upload(const pica::TexUnit& t, const uint8_t* src, GLuint* texture, bool* bad,
+// parameters, also to *storage_ns) and the decode's to *decode_ns. `spare`: the texture to use
+// (Cache::take), or null.
+bool upload(const pica::TexUnit& t, const uint8_t* src, const Cache::Viewed* spare,
+            GLuint* texture, bool* bad,
             uint64_t* decode_ns = nullptr, uint64_t* gl_ns = nullptr,
             uint64_t* storage_ns = nullptr) {
   const auto now = [&]() { return gl_ns != nullptr ? profile::now_ns() : 0; };
   *bad = false;
-  uint8_t* rgba = static_cast<uint8_t*>(malloc(size_t(t.width) * t.height * 4));
-  uint8_t* row = static_cast<uint8_t*>(malloc(size_t(t.width) * 4));
-  if (rgba == nullptr || row == nullptr) {
+  // One buffer for every upload, grown as needed: one made anew for each took the kernel's zeroed
+  // pages each time. Only the replay's thread uploads.
+  static uint8_t* rgba = nullptr;
+  static size_t room = 0;
+  if (const size_t need = size_t(t.width) * t.height * 4; need > room) {
     free(rgba);
-    free(row);
-    return false;
+    rgba = static_cast<uint8_t*>(malloc(need));
+    room = rgba != nullptr ? need : 0;
+    if (rgba == nullptr) return false;
   }
   uint64_t t0 = now();
-  glGenTextures(1, texture);
-  glBindTexture(GL_TEXTURE_2D, *texture);
-  glTexStorage2D(GL_TEXTURE_2D, GLsizei(t.levels), GL_RGBA8, GLsizei(t.width), GLsizei(t.height));
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, GLint(t.levels - 1));
+  const bool viewed = spare != nullptr || through_view();
+  Cache::Viewed v = {};
+  if (viewed) {
+    v = spare != nullptr ? *spare : make_viewed(t.levels, t.width, t.height);
+    *texture = v.view;
+    glBindTexture(GL_TEXTURE_2D, v.made);
+  } else {
+    glGenTextures(1, texture);
+    glBindTexture(GL_TEXTURE_2D, *texture);
+    glTexStorage2D(GL_TEXTURE_2D, GLsizei(t.levels), GL_RGBA8, GLsizei(t.width), GLsizei(t.height));
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, GLint(t.levels - 1));
+  }
+  const GLenum format = viewed ? GL_RGBA_INTEGER : GL_RGBA;
   glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
   uint64_t t1 = now();
   if (gl_ns != nullptr) *gl_ns += t1 - t0, *storage_ns += t1 - t0;
@@ -48,31 +108,27 @@ bool upload(const pica::TexUnit& t, const uint8_t* src, GLuint* texture, bool* b
   for (uint32_t l = 0; ok && l < t.levels; ++l) {
     const uint32_t w = t.width >> l, h = t.height >> l;
     const size_t bytes = pica::texture_bytes(t.format, w, h);
-    if (pica::texture_decode(t.format, w, h, src + at, t.bytes - at, rgba) !=
+    // Row 0 of the decoded image is the first row in memory; GL's first row is t = 0, which is
+    // the last row in memory (A151), so the rows are asked for last first.
+    if (pica::texture_decode(t.format, w, h, src + at, t.bytes - at, rgba, true) !=
         pica::TexResult::kOk) {
       *bad = true;
       ok = false;
       break;
     }
-    // Row 0 of the decoded image is the first row in memory; GL's first row is t = 0, which is
-    // the last row in memory (A151), so the rows are reversed.
-    const size_t stride = size_t(w) * 4;
-    for (uint32_t y = 0; y < h / 2; ++y) {
-      memcpy(row, rgba + y * stride, stride);
-      memcpy(rgba + y * stride, rgba + (h - 1 - y) * stride, stride);
-      memcpy(rgba + (h - 1 - y) * stride, row, stride);
-    }
     t0 = now();
     if (decode_ns != nullptr) *decode_ns += t0 - t1;
-    glTexSubImage2D(GL_TEXTURE_2D, GLint(l), 0, 0, GLsizei(w), GLsizei(h), GL_RGBA,
+    glTexSubImage2D(GL_TEXTURE_2D, GLint(l), 0, 0, GLsizei(w), GLsizei(h), format,
                     GL_UNSIGNED_BYTE, rgba);
     t1 = now();
     if (gl_ns != nullptr) *gl_ns += t1 - t0;
     at += bytes;
   }
-  free(rgba);
-  free(row);
   t0 = now();
+  if (viewed) {  // the view holds the storage: the name it was made with can go
+    glBindTexture(GL_TEXTURE_2D, v.view);
+    glDeleteTextures(1, &v.made);
+  }
   if (ok) ok = glGetError() == GL_NO_ERROR;
   if (!ok) glDeleteTextures(1, texture);
   if (gl_ns != nullptr) *gl_ns += now() - t0;
@@ -87,8 +143,68 @@ double ms(const timeval& a, const timeval& b) {
 
 Cache::~Cache() {
   for (uint32_t i = 0; i < n_; ++i) glDeleteTextures(1, &entries_[i].texture);
+  for (uint32_t i = 0; i < sizes_n_; ++i)
+    for (uint32_t k = 0; k < sizes_[i].n; ++k) {
+      glDeleteTextures(1, &sizes_[i].spare[k].view);
+      glDeleteTextures(1, &sizes_[i].spare[k].made);
+    }
   if (samplers_[0] != 0) glDeleteSamplers(3, samplers_);
   free(entries_);
+}
+
+Cache::Size* Cache::size_of(uint32_t width, uint32_t height, uint32_t levels) {
+  for (uint32_t i = 0; i < sizes_n_; ++i)
+    if (Size& z = sizes_[i]; z.width == width && z.height == height && z.levels == levels) return &z;
+  if (sizes_n_ == kSizes || width * height > kSpareMax) return nullptr;
+  Size& z = sizes_[sizes_n_++];
+  z = {};
+  z.width = width, z.height = height, z.levels = levels;
+  for (uint32_t l = 0; l < levels; ++l) z.bytes += (width >> l) * (height >> l) * 4;
+  return &z;
+}
+
+bool Cache::take(const pica::TexUnit& t, Viewed* v) {
+  if (!through_view()) return false;
+  Size* z = size_of(t.width, t.height, t.levels);
+  if (z == nullptr) return false;
+  constexpr uint32_t kMost = sizeof z->spare / sizeof z->spare[0];
+  if (++z->frame > z->want && z->want < kMost) ++z->want;
+  if (z->n == 0) return false;
+  *v = z->spare[--z->n];
+  --spares_, spare_bytes_ -= z->bytes, ++spares_used_;
+  return true;
+}
+
+void Cache::new_frame() {
+  for (uint32_t i = 0; i < sizes_n_; ++i) sizes_[i].frame = 0;
+}
+
+void Cache::idle(uint64_t budget_ns) {
+  static const uint8_t* zeros = nullptr;
+  const uint64_t until = profile::now_ns() + budget_ns;
+  for (uint32_t i = 0; i < sizes_n_; ++i) {
+    Size& z = sizes_[i];
+    while (z.n < z.want && spare_bytes_ + z.bytes <= kSpareBytes) {
+      if (zeros == nullptr) zeros = static_cast<const uint8_t*>(calloc(kSpareMax, 4));
+      if (zeros == nullptr) return;
+      const Viewed v = make_viewed(z.levels, z.width, z.height);
+      // Written once, so that the kernel has given the pages before the texture is needed.
+      glBindTexture(GL_TEXTURE_2D, v.made);
+      glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+      for (uint32_t l = 0; l < z.levels; ++l)
+        glTexSubImage2D(GL_TEXTURE_2D, GLint(l), 0, 0, GLsizei(z.width >> l), GLsizei(z.height >> l),
+                        GL_RGBA_INTEGER, GL_UNSIGNED_BYTE, zeros);
+      if (glGetError() != GL_NO_ERROR) {  // no memory for it: the size goes without more
+        glDeleteTextures(1, &v.view);
+        glDeleteTextures(1, &v.made);
+        z.want = z.n;
+        return;
+      }
+      z.spare[z.n++] = v;
+      ++spares_, spare_bytes_ += z.bytes;
+      if (profile::now_ns() >= until) return;
+    }
+  }
 }
 
 uint32_t Cache::bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src, calls::Log& gl) {
@@ -117,11 +233,21 @@ uint32_t Cache::bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src, cal
       start = profile::now_ns();
     }
     glActiveTexture(GL_TEXTURE0 + n);
+    Viewed spare;
+    const Viewed* const from = take(t, &spare) ? &spare : nullptr;
     const bool uploaded =
-        watch ? upload(t, src, &texture, &bad, &m.decode_ns, &m.gl_ns, &m.storage_ns)
-              : upload(t, src, &texture, &bad);
+        watch ? upload(t, src, from, &texture, &bad, &m.decode_ns, &m.gl_ns, &m.storage_ns)
+              : upload(t, src, from, &texture, &bad);
     glActiveTexture(GL_TEXTURE0);
-    if (watch && (m.total_ns = profile::now_ns() - start) >= profile::tex_slow_ns) {
+    if (watch) {
+      m.total_ns = profile::now_ns() - start;
+      profile::TexFrame& f = profile::tex_frame;
+      f.spares += from != nullptr;
+      ++f.n, ++f.by_n[t.format & 15], f.by_texels[t.format & 15] += t.width * t.height;
+      f.total_ns += m.total_ns, f.decode_ns += m.decode_ns;
+      f.gl_ns += m.gl_ns, f.storage_ns += m.storage_ns;
+    }
+    if (watch && m.total_ns >= profile::tex_slow_ns) {
       rusage r;
       getrusage(RUSAGE_THREAD, &r);
       m.addr = t.addr, m.format = t.format, m.width = t.width, m.height = t.height;

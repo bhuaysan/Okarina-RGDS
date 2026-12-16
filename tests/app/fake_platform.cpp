@@ -31,6 +31,7 @@
 #include "profile.h"
 #include "replay.h"
 #include "targets.h"
+#include "textures.h"
 
 struct ANativeWindow {
   int refs = 0;
@@ -803,6 +804,7 @@ const char* session_left_out_line(const Session* s, uint32_t i) {
   return i < s->kinds ? s->kind[i] : nullptr;
 }
 uint64_t session_left_out_draws(const Session* s) { return s->left_out; }
+void session_idle(Session*, uint64_t) {}
 void session_force_draw_stop(Session* s, uint32_t frame) { s->force = frame, s->forced = false; }
 // Item 131: the renderer's part as one line "fake renderer <frame>", the frame the session takes
 // next (as session_save writes it: through <path>.tmp and a rename).
@@ -989,6 +991,11 @@ bool twice_screens = false;   // the same
 uint32_t screen_size[2][2] = {{384, 640}, {480, 640}};  // the same
 }  // namespace targets
 
+namespace textures {
+Storage storage = Storage::kAuto;  // textures.h's switch; the app sets it
+bool through_view() { return false; }
+}  // namespace textures
+
 namespace profile {
 bool on = false, finish = false;
 uint64_t ns[kStages];
@@ -1009,6 +1016,10 @@ uint64_t tex_slow_ns = 0;
 bool tex_mem_each = false;
 TexMiss tex_slow[kTexSlowMax];
 uint32_t tex_slow_n = 0, tex_slow_lost = 0;
+TexFrame tex_frame;
+void format_tex_frame(char* buf, unsigned long size, const TexFrame& f) {
+  snprintf(buf, size, "%u textures", f.n);
+}
 void memstat_read(MemStat* m) { memset(m, 0, sizeof *m); }
 void tex_mem_mark() {}
 const MemStat& tex_mem_marked() {

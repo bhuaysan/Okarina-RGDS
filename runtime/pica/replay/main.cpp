@@ -424,6 +424,9 @@ int main(int argc, char** argv) {
   // holds several.
   if (const char* l = getenv("PICA_REPLAY_SINGLE"); l != nullptr && strcmp(l, "1") == 0)
     pipeline::levers |= pipeline::kLeverSingle;
+  // The textures through a view (textures.h Storage), as on the RG DS Plus.
+  if (const char* v = getenv("PICA_REPLAY_TEXVIEW"); v != nullptr && strcmp(v, "1") == 0)
+    textures::storage = textures::Storage::kView;
   if (const char* dir = getenv("PICA_REPLAY_BINARY_DIR"); dir != nullptr && *dir != '\0')
     fshader::set_binary_dir(dir);
   // The pair thread starts with the first pair queued, on the display of the replay's context

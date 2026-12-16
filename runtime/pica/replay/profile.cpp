@@ -26,6 +26,7 @@ uint64_t tex_slow_ns = 0;
 bool tex_mem_each = false;
 TexMiss tex_slow[kTexSlowMax];
 uint32_t tex_slow_n = 0, tex_slow_lost = 0;
+TexFrame tex_frame;
 
 namespace {
 MemStat g_mark;  // tex_mem_mark()'s
@@ -123,6 +124,17 @@ void format_tex_miss(char* buf, unsigned long size, const TexMiss& m) {
            d(a.allocstall, b.allocstall), d(a.compact_stall, b.compact_stall), d(a.fault, b.fault),
            d(a.majfault, b.majfault), (unsigned long long)a.free_pages,
            (unsigned long long)b.free_pages);
+}
+
+void format_tex_frame(char* buf, unsigned long size, const TexFrame& f) {
+  int at = snprintf(buf, size, "%u textures, %u into spares: ms total %.3f decode %.3f gl %.3f "
+                    "(storage %.3f);", f.n, f.spares,
+                    double(f.total_ns) / 1e6, double(f.decode_ns) / 1e6, double(f.gl_ns) / 1e6,
+                    double(f.storage_ns) / 1e6);
+  for (uint32_t i = 0; i < 16; ++i)
+    if (f.by_n[i] != 0 && at > 0 && size_t(at) < size)
+      at += snprintf(buf + at, size - size_t(at), " format %u: %u (%u K)", i, f.by_n[i],
+                     f.by_texels[i] / 1024);
 }
 
 uint64_t now_ns() {
