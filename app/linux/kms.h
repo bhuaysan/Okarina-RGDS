@@ -196,6 +196,21 @@ class Screens {
   // handed over meanwhile is submitted at most this late. A held flip is due half a refresh
   // (8.3 ms at 60 Hz) before the refresh it is for (app.cpp queue_picture).
   static constexpr int kEventSliceMs = 2;
+  // kFlipThread: a flip the kernel answers with EBUSY stays held and is tried again every
+  // kBusyRetryMs; still EBUSY kBusyLimitMs after the first refusal, it is refused for good, as
+  // any other error is at once. Documented: the page_flip callback returns -EBUSY "if a page flip
+  // operation is already pending", a nonblocking commit when an earlier update is pending
+  // (docs.kernel.org/gpu/drm-kms.html: struct drm_crtc_funcs page_flip, struct
+  // drm_mode_config_funcs atomic_commit). Seen once in 268 kept runs on the RG DS Plus, on DSI-1's
+  // first flip after its mode set (2026-12-16).
+  // ASSUMPTION: the pending update was the mode set's own commit, which drmModeSetCrtc left
+  // unfinished (the documentation does not say that it can); a "was busy" line for a frame other
+  // than a surface's second proves it wrong.
+  // ASSUMPTION: what is pending ends within a few refreshes, so 100 ms (6 at 60 Hz) is enough; a
+  // run that logs a flip refused as busy "for 100 ms" proves it wrong. The limit stays below
+  // kFlipTimeoutMs, so that a present waiting behind the flip sees it refused by its own name.
+  static constexpr int kBusyRetryMs = 2, kBusyLimitMs = 100;
+  static constexpr int kBusyLines = 8;  // a panel's "was busy" lines in one run, at most
   Screens() = default;
   Screens(const Screens&) = delete;
   Screens& operator=(const Screens&) = delete;
@@ -280,6 +295,11 @@ class Screens {
     // waits for it), and the buffers completed flips took off the panel, until the render thread
     // gives them back (give_back; at most one a flip, two between presents).
     std::chrono::steady_clock::time_point ready_at;
+    // kFlipThread: how often the kernel answered the held flip with EBUSY, and when first;
+    // ready_at is then its next try.
+    int busy = 0;
+    std::chrono::steady_clock::time_point busy_since;
+    int busy_lines = 0;
     void* gone[4] = {};
     int gones = 0;
     bool refused_logged = false, cut_logged = false, late_logged = false;

@@ -143,7 +143,9 @@ void Screens::open(const Ops& ops, const Panel panels[2], int flip) {
 // kFlipThread: the held flips, each submitted at its time once its panel's flip in flight has
 // completed (a CRTC takes one flip at a time), earliest first; and the device's events, read here
 // while a flip is in flight. The wait for a time ends early for a new held flip, a release or the
-// stop, and the choice is made again. Only the clock, the page flip and the event read are called
+// stop, and the choice is made again. A flip answered with EBUSY stays held, due again
+// kBusyRetryMs later: the panel's next flip stays behind it, the other panel's goes out at its own
+// time meanwhile. Only the clock, the page flip and the event read are called
 // here: a buffer a completed flip took off the panel (flipped) and a refused flip's buffer are
 // given back by the panel's next present (GBM stays on the render thread).
 void Screens::flip_loop() {
@@ -168,16 +170,35 @@ void Screens::flip_loop() {
     const Clock::time_point now = Clock::now();
     if (i >= 0 && state_[i].ready_at <= now) {
       State& st = state_[i];
+      const int r = ops_.page_flip(ops_.ctx, panel_[i].crtc_id, st.ready_fb, &st);
+      const Clock::time_point after = Clock::now();
+      if (r == -EBUSY) {
+        if (st.busy++ == 0) st.busy_since = after;
+        if (after - st.busy_since < std::chrono::milliseconds(kBusyLimitMs)) {
+          st.ready_at = after + std::chrono::milliseconds(kBusyRetryMs);
+          continue;
+        }
+      }
+      const double busy_ms =
+          st.busy == 0 ? 0 : std::chrono::duration<double, std::milli>(after - st.busy_since).count();
       void* bo = st.ready;
       st.ready = nullptr;
-      if (const int r = ops_.page_flip(ops_.ctx, panel_[i].crtc_id, st.ready_fb, &st); r != 0) {
-        LOG("FAIL kms: the page flip on %s (the %s screen) was refused: %s", panel_[i].name,
-            kScreen[i], strerror(-r));
+      if (r != 0) {
+        char tried[64] = "";
+        if (r == -EBUSY) snprintf(tried, sizeof tried, " (for %.0f ms, %d tries)", busy_ms, st.busy);
+        LOG("FAIL kms: the page flip on %s (the %s screen) was refused: %s%s", panel_[i].name,
+            kScreen[i], strerror(-r), tried);
         st.refused = bo;
         record(st, st.ready_id, kNotShown);
       } else {
         st.queued = bo;
         st.queued_id = st.ready_id;
+        if (st.busy != 0 && st.busy_lines < kBusyLines) {
+          ++st.busy_lines;
+          LOG("kms: the page flip on %s (the %s screen) for frame %llu was busy %d times, taken "
+              "%.1f ms after the first", panel_[i].name, kScreen[i],
+              (unsigned long long)st.ready_id, st.busy, busy_ms);
+        }
       }
       cv_.notify_all();
       continue;
@@ -383,15 +404,6 @@ bool Screens::present(int i) {
   State& st = state_[i];
   const int64_t due = st.due;
   st.due = 0;
-  if (flip_ == kFlipThread) {
-    bool ok = true;
-    if (st.refused != nullptr) {  // named by the flip thread
-      release_bo(st.surface, st.refused);
-      st.refused = nullptr;
-      ok = false;
-    }
-    return present_one(l, i, due) && ok;
-  }
   if (flip_ != kFlipPaired) return present_one(l, i, due);
   bool ok = true;
   // A held flip of this panel still ready: the present it waited for never came. It goes out
@@ -443,6 +455,7 @@ bool Screens::present_one(Lock& l, int i, int64_t due) {
   // This swap's frame: never shown until its buffer is scanned out or queued.
   const uint64_t id = st.next_id++;
   record(st, id, kNotShown);
+  bool ok = true;
   if (flip_ == kFlipThread) {
     // One flip may be in flight and one held behind it; this present's goes behind those, so it
     // waits only for the held one to be submitted (the flip before it completed). The buffers
@@ -450,6 +463,13 @@ bool Screens::present_one(Lock& l, int i, int64_t due) {
     // for the next picture.
     if (!wait_thread(l, i, false)) return false;
     give_back(st);
+    // A refused flip, named by the flip thread, fails this present. Taken after the wait, which
+    // the refusal may have ended: this present's flip may be refused too, and st.refused holds one.
+    if (st.refused != nullptr) {
+      release_bo(st.surface, st.refused);
+      st.refused = nullptr;
+      ok = false;
+    }
   } else if (!wait_flip(l, i)) {
     return false;
   }
@@ -498,9 +518,10 @@ bool Screens::present_one(Lock& l, int i, int64_t due) {
     st.ready = bo, st.ready_fb = fb, st.ready_id = id, st.ready_due = until;
     st.ready_at = std::chrono::steady_clock::now() +
                   std::chrono::nanoseconds(until > now ? until - now : 0);
+    st.busy = 0;
     record(st, id, kPending);
     cv_.notify_all();
-    return true;
+    return ok;
   }
   // Held until the time the core asked (present_at): submitted then, the flip is taken at the
   // next vblank's start, never before it.

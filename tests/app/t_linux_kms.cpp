@@ -11,6 +11,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <chrono>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -141,6 +142,9 @@ struct Fake {
   std::string order;
   std::vector<uint32_t> crtcs;  // the CRTC of each flip submitted
   uint32_t fail_crtc = 0;       // flip_result only on this CRTC (0: on every one)
+  int fail_times = -1;          // flip_result only this many times (-1: always)
+  int refusals = 0;             // the flips refused so far
+  std::vector<int> refusals_at;  // `refusals` when each flip of `crtcs` was submitted
 };
 Fake g;
 // --flip 2: the flip thread calls f_page_flip and f_wait_event while the test's thread makes the
@@ -193,8 +197,13 @@ int f_set_crtc(void*, const kms::Panel&, uint32_t) {
 }
 int f_page_flip(void*, uint32_t crtc, uint32_t, void* data) {
   Guard lock(g_mu);
-  if (g.flip_result != 0 && (g.fail_crtc == 0 || g.fail_crtc == crtc)) return g.flip_result;
+  if (g.flip_result != 0 && (g.fail_crtc == 0 || g.fail_crtc == crtc) && g.fail_times != 0) {
+    if (g.fail_times > 0) --g.fail_times;
+    ++g.refusals;
+    return g.flip_result;
+  }
   g.crtcs.push_back(crtc);
+  g.refusals_at.push_back(g.refusals);
   ++g.flips;
   g.pending.push_back(data);
   g.order += "F";
@@ -680,7 +689,8 @@ void test_ledger() {
 // reads the device's events; a present returns at once while one flip is in flight, and waits
 // only while a second one is held behind it; the buffers the completed flips took off the panel
 // go back at the panel's next present; a refused flip is named by the thread and fails the
-// panel's next present, its buffer given back there; a release takes a held flip back before its
+// panel's next present, its buffer given back there; a flip answered with EBUSY is tried again,
+// for a bounded time; a release takes a held flip back before its
 // time. f_now is 0: the thread's wait for a time is the real clock's (a time of 300 ns has passed
 // by the next check, one of 10 s has not).
 void test_thread() {
@@ -800,6 +810,129 @@ void test_thread() {
           "thread: the next present fails, and its own flip goes out");
     s.release(0), s.release(1);
     check(g.locked.empty() && g.order.find('?') == std::string::npos, "thread: clean after a refusal");
+  }
+  const auto refuse = [](int result, uint32_t crtc, int times) {
+    Guard lock(g_mu);
+    g.flip_result = result, g.fail_crtc = crtc, g.fail_times = times, g.refusals = 0;
+  };
+  const auto refusals = [] {
+    Guard lock(g_mu);
+    return g.refusals;
+  };
+  {
+    // The bottom's first flip after its mode set answered with EBUSY once (the RG DS Plus,
+    // 2026-12-16): the same flip is tried again and taken; no present fails, nothing is dropped,
+    // and the flip after it stays behind it.
+    kms::Screens s;
+    {
+      Guard lock(g_mu);
+      g = Fake();
+    }
+    g_log.clear();
+    s.open(kOps, p, kms::Screens::kFlipThread);
+    s.surface(0, 1), s.surface(1, 1);
+    s.present(0), s.present(1);  // the mode sets
+    refuse(-EBUSY, 52, 1);
+    const uint64_t first = s.next_frame(1);
+    check(s.present(1) && s.present(1) && settle(s) && refusals() == 1 && flips().size() == 2,
+          "thread: a flip busy once is tried again, the next one behind it, both presents true");
+    int64_t t = 0, t2 = 0;
+    check(s.shown_time(1, first, &t) && s.shown_time(1, first + 1, &t2) && t > 0 && t2 > t,
+          "thread: the busy flip's frame shown, before the one behind it");
+    check(logged("kms: the page flip on DSI-1 (the bottom screen) for frame 2 was busy 1 times") &&
+              !logged("FAIL"),
+          "thread: a busy flip taken later is named, not failed");
+    check(s.present(1) && settle(s) && s.held(1) == 2, "thread: the present after it true too");
+    s.release(0), s.release(1);
+    check(g.locked.empty() && g.order.find('?') == std::string::npos, "thread: clean after a busy flip");
+  }
+  {
+    // EBUSY for good on the top: refused by name once the limit is over, as any other error; the
+    // bottom's flip goes out while the top's is still being tried.
+    kms::Screens s;
+    begin(s);
+    const uint64_t top = s.next_frame(0);
+    {
+      Guard lock(g_mu);
+      g.refusals_at.clear();
+    }
+    refuse(-EBUSY, 51, -1);
+    const auto start = std::chrono::steady_clock::now();
+    check(s.present(0) && s.present(1), "thread: both presents return while the top's flip is busy");
+    check(s.drained(0) && s.drained(1), "thread: a flip busy for good is given up");
+    const auto took = std::chrono::steady_clock::now() - start;
+    check(took >= std::chrono::milliseconds(kms::Screens::kBusyLimitMs) && refusals() > 1,
+          "thread: not before the limit, after more than one try");
+    {
+      Guard lock(g_mu);
+      check(g.crtcs.size() == 1 && g.crtcs[0] == 52 && g.refusals_at[0] < g.refusals,
+            "thread: the bottom's flip not kept back by the top's busy one");
+    }
+    check(logged("FAIL kms: the page flip on DSI-2 (the top screen) was refused: "
+                 "Device or resource busy (for "),
+          "thread: a flip busy for good named");
+    int64_t t = 0;
+    check(s.shown_time(0, top, &t) && t == kms::Screens::kNotShown && s.held(0) == 2,
+          "thread: its frame never shown, its buffer held until the next present");
+    refuse(0, 0, -1);
+    check(!s.present(0) && settle(s) && flips().size() == 2 && flips()[1] == 51,
+          "thread: the next present fails, and its own flip goes out");
+    check(s.present(0) && settle(s), "thread: the present after that is true");
+    s.release(0), s.release(1);
+    check(g.locked.empty() && g.order.find('?') == std::string::npos,
+          "thread: clean after a flip busy for good");
+  }
+  {
+    // A present that waits behind a flip busy for good fails when that one is given up; its own
+    // is refused next. Both buffers go back, each once.
+    kms::Screens s;
+    begin(s);
+    const size_t before = held_buffers();
+    refuse(-EBUSY, 51, -1);
+    check(s.present(0) && !s.present(0) && s.drained(0),
+          "thread: a present waiting behind a flip busy for good fails");
+    refuse(0, 0, -1);
+    check(!s.present(0) && settle(s) && s.present(0) && settle(s) && held_buffers() == before,
+          "thread: two flips refused in a row, no buffer kept");
+    s.release(0), s.release(1);
+    check(g.locked.empty() && g.order.find('?') == std::string::npos,
+          "thread: clean after two refused flips");
+  }
+  {
+    // Another error after EBUSY ends the tries at once, by its own name.
+    kms::Screens s;
+    begin(s);
+    refuse(-EBUSY, 51, -1);
+    s.present(0);
+    for (int n = 0; n < 1000 && refusals() == 0; ++n) usleep(100);
+    refuse(-EINVAL, 51, -1);
+    check(s.drained(0) && refusals() == 1 &&
+              logged("FAIL kms: the page flip on DSI-2 (the top screen) was refused: Invalid argument"),
+          "thread: another error after a busy one is not tried again");
+    refuse(0, 0, -1);
+    s.release(0), s.release(1);
+    check(g.locked.empty() && g.order.find('?') == std::string::npos,
+          "thread: clean after busy, then refused");
+  }
+  {
+    // A release while the flip is busy: taken back, never submitted, not failed; the new
+    // surface's flips start with the whole limit again.
+    kms::Screens s;
+    begin(s);
+    refuse(-EBUSY, 51, -1);
+    s.present(0);
+    for (int n = 0; n < 1000 && refusals() == 0; ++n) usleep(100);
+    s.release(0);
+    check(flips().empty() && s.held(0) == 0 && !logged("FAIL"),
+          "thread: a release takes a busy flip back");
+    refuse(-EBUSY, 51, 1);
+    s.surface(0, 1);
+    check(s.present(0) && s.present(0) && settle(s) && flips().size() == 1 &&
+              logged("for frame 2 was busy 1 times"),
+          "thread: a new surface's busy flip is counted from its own first refusal");
+    s.release(0), s.release(1);
+    check(g.locked.empty() && g.order.find('?') == std::string::npos,
+          "thread: clean after a release while busy");
   }
   {
     // A release before the held flip's time: taken back, never shown, never submitted.
