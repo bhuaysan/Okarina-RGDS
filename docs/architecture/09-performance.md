@@ -174,7 +174,8 @@ Two changes since the round before:
   `measure-ontime`, 77.9 % on time against 88.5 %.
 
 The uncounted `kokiri` ended with `END FAIL` although it played to its end and is locked: a page
-flip was refused at the start (open point 17). So P4 does not hold for this round.
+flip was refused at the start (open point 17, fixed the day after). So P4 does not hold for this
+round.
 
 **P2 on battery**, the same build, 23:00 the same day: **pass**. All six replays are locked in
 26.6 minutes; round 2: `hyrule` 100 %, `boss` 99.90 % on time (the worse panel). CPU sensor 45.0 to

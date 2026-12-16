@@ -151,8 +151,10 @@ here.
     log in memory that still shows such a second would prove it wrong. A measured run writes
     several lines a second; a player's run writes few, and whether it stalls there is not measured.
     In the 12 runs of P1 that evening no second had more than 3.8 ms there, so it is rare, not gone.
-17. The first page flip after a panel's mode set can be refused on the Plus: "Device or resource
-    busy" on DSI-1 in the uncounted `kokiri` of 2026-12-16 22:04, the only one of 268 kept runs. One
-    picture of the bottom panel is dropped, the game plays on, but the run ends `END FAIL`, so P4
-    fails. `app/linux/kms.cpp`, `flip_loop`, drops a refused flip and does not try again. ASSUMPTION: the
-    mode set's own commit was still pending; a refusal later in a run would prove it wrong.
+17. Closed on 2026-12-17: the first page flip after a panel's mode set can be refused on the Plus,
+    "Device or resource busy" on DSI-1. It ended the uncounted `kokiri` of 2026-12-16 22:04 with
+    `END FAIL`, the only one of 268 kept runs. Such a flip is now tried again every 2 ms for up to
+    100 ms (`app/linux/kms.cpp`, `flip_loop`). On the Plus (`v0.0.1-208-g997a783-dirty`) 40 short starts
+    ended `END ok`; in the 28th the flip of frame 2 on DSI-1 was busy once and taken 2.3 ms later.
+    One replay each of `kokiri`, `hyrule` and `boss` was locked. P4 is judged again by the next
+    acceptance round.
