@@ -102,6 +102,33 @@ inline Why why_late(int64_t pub, int64_t recv, int64_t queued, int64_t target, i
   return kWhyRender;
 }
 
+// A queued picture shown one refresh after its own: its GPU work outlasted the queue margin, or its
+// flip was not taken. The cadence then goes on from where it was shown (take(): what to add to the
+// last queued refresh), so the pictures after it have that refresh more for their work. Left where
+// it was, it kept every picture at the margin: with the fragment programs held (fshader.h
+// hold_open), the boss replay on the RG DS Plus had 11 to 34 pictures flipped a refresh late in six
+// runs, and 2 to 7 in five with the move (2026-12-16). picture_refresh() (app.cpp) still bounds how
+// far ahead a picture waits.
+// A picture later than that is a hitch, not the margin: moving for it only adds a second uneven
+// interval (tests/app measure-ontime: 77.9 % on time with such moves, 88.5 % without). And at most
+// one move in kSlipRest VBlanks: GPU work longer than the bound allows for would else move the
+// cadence and have it pulled back at every picture.
+constexpr int32_t kSlipRest = 120;  // 2 s
+struct Slip {
+  int64_t by = 0;
+  uint32_t moved = 0;  // the last frame queued before the move
+  bool any = false;
+  void shown(uint32_t frame, int64_t target, int64_t at, int64_t period) {
+    if (any && int32_t(frame - moved) <= kSlipRest) return;
+    if (at > target + period / 2 && at <= target + period + period / 2) by = period;
+  }
+  int64_t take(uint32_t last_frame) {
+    const int64_t d = by;
+    if (d != 0) moved = last_frame, any = true, by = 0;
+    return d;
+  }
+};
+
 }  // namespace ontime
 
 #endif  // APP_JNI_ONTIME_H

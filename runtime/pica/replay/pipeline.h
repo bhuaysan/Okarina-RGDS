@@ -74,14 +74,17 @@ constexpr uint32_t kLeverSingle = 1u << 6;
 // kept for A/B; clear (every default): textures.h Storage::kAuto, a view on Panfrost. The app sets
 // textures::storage from it; pica-replay sets Storage::kView with PICA_REPLAY_TEXVIEW=1.
 constexpr uint32_t kLeverTexRgba8 = 1u << 7;
+// Bit 8 set: no fragment programs are loaded ahead for the separable pipelines (fshader.h
+// hold_open), the path before 2026-12-16, for A/B. The app reads it.
+constexpr uint32_t kLeverNoHold = 1u << 8;
 // The bits of the app's --ei lever mask that are the renderer's, not the guest's.
 constexpr uint32_t kRendererLevers =
-    kLeverDirect | kLeverHud | kLeverSeparable | kLeverSingle | kLeverTexRgba8;
-// The renderer's levers of the app's mask `lever`: bits 0, 5, 6 and 7 as given, bit 4 only when the
+    kLeverDirect | kLeverHud | kLeverSeparable | kLeverSingle | kLeverTexRgba8 | kLeverNoHold;
+// The renderer's levers of the app's mask `lever`: bits 0 and 5 to 8 as given, bit 4 only when the
 // top is stretched onto the panel (`top_fills_panel`: the guest's bit 3, ipc.h kLeverPanel, as
 // the app's top_fills_panel() reads it).
 constexpr uint32_t renderer_levers(uint32_t lever, bool top_fills_panel) {
-  return (lever & (kLeverDirect | kLeverSeparable | kLeverSingle | kLeverTexRgba8)) |
+  return (lever & (kLeverDirect | kLeverSeparable | kLeverSingle | kLeverTexRgba8 | kLeverNoHold)) |
          (top_fills_panel ? lever & kLeverHud : 0u);
 }
 extern uint32_t levers;

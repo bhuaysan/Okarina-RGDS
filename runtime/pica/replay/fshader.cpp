@@ -36,6 +36,12 @@ struct Preloaded {
 Preloaded* g_preloaded = nullptr;
 uint32_t g_npreloaded = 0;
 
+// The fragment programs held for a draw (fshader.h hold_open): render thread only, as above.
+// `program` 0: not loaded, refused, or with a draw. Those before g_hold_next are done with.
+Preloaded* g_hold = nullptr;
+uint32_t g_hold_next = 0;
+HoldCounts g_hold_n = {};
+
 double now_ms() {
   timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
@@ -72,6 +78,16 @@ GLuint load_binary(uint64_t key, bool separable_wanted = true, const char* stage
               0.0, true);
         return p;
       }
+  if (stage != nullptr && separable_wanted)
+    for (uint32_t i = 0; i < g_hold_n.listed; ++i) {
+      if (g_hold[i].key != key) continue;
+      const GLuint p = g_hold[i].program;
+      g_hold[i] = {0, 0};  // the draw's from here on, held or loaded below
+      if (p == 0) break;
+      ++g_hold_n.taken;
+      if (const LoadLog log = g_load_log.load()) log("fragment, held", key, 0.0, true);
+      return p;
+    }
   char path[1200];
   binary_path(path, sizeof path, key);
   const int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -614,6 +630,40 @@ uint32_t preload_drop() {
   g_preloaded = nullptr;
   g_npreloaded = 0;
   return n;
+}
+
+uint32_t hold_open(const uint64_t* keys, uint32_t n) {
+  hold_drop();
+  if (g_binary_dir[0] == '\0' || n == 0) return 0;
+  g_hold = static_cast<Preloaded*>(malloc(sizeof(Preloaded) * n));
+  if (g_hold == nullptr) return 0;
+  for (uint32_t i = 0; i < n; ++i) g_hold[i] = {keys[i], 0};
+  return g_hold_n.listed = n;
+}
+
+bool hold_step(bool (*room)()) {
+  while (g_hold_next < g_hold_n.listed && g_hold[g_hold_next].key == 0) ++g_hold_next;
+  if (g_hold_next == g_hold_n.listed) return false;
+  if (room != nullptr && !room()) {
+    g_hold_n.stopped = true;
+    g_hold_next = g_hold_n.listed;
+    return false;
+  }
+  Preloaded& h = g_hold[g_hold_next++];
+  h.program = load_binary(h.key);
+  if (h.program != 0) ++g_hold_n.held;
+  return true;
+}
+
+HoldCounts hold_counts() { return g_hold_n; }
+
+void hold_drop() {
+  for (uint32_t i = 0; i < g_hold_n.listed; ++i)
+    if (g_hold[i].program != 0) glDeleteProgram(g_hold[i].program);
+  free(g_hold);
+  g_hold = nullptr;
+  g_hold_next = 0;
+  g_hold_n = {};
 }
 
 void set_uniforms(uint32_t program, const pica::Combiner& c) {
