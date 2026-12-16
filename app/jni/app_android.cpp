@@ -16,6 +16,7 @@
 
 #include "app_core.h"
 #include "app_log.h"
+#include "blit.h"
 
 // app_log.h on Android: one liblog line, tag "OOT3D", priority INFO. The line is formatted here
 // and handed to liblog as "%s", which formats it again into its own buffer (a line longer than
@@ -170,6 +171,14 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_okarina_app_Main_start(
   a.image = text[2], a.romfs = text[3], a.save = text[4], a.input = text[5], a.fault = text[6];
   a.quiet_ms = quiet_ms, a.skip = skip, a.counter_on = counter_on, a.place = place;
   a.lever = lever, a.native_res = native_res;
+  // For native 1: each screen at the size it has on its window (blit.h place): 640x384 and 640x480
+  // on the RG DS, 1200x720 and 960x720 on the RG DDS.
+  for (int i = 0; i < 2; ++i) {
+    if (g_window[i] == nullptr) continue;
+    const blit::Place p = blit::place(ANativeWindow_getWidth(g_window[i]),
+                                      ANativeWindow_getHeight(g_window[i]), i == 0 ? 400 : 320);
+    a.screen_w[i] = p.w, a.screen_h[i] = p.h;
+  }
   a.state = text[7];
   a.gyro = gyro, a.gyro_sens = gyro_sens, a.gyro_invert = gyro_invert;
   a.apk_romfs = text[8], a.source_dir = text[9], a.shared_save = text[10];
