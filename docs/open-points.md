@@ -3,14 +3,15 @@
 What is known to be open, as of 2026-12-13 unless a point names a later date. `CLAUDE.md` points
 here.
 
-1. The Plus failed its rate criterion P1 by one picture of `boss` (2026-12-15), guest frame 5109,
-   3 or 4 refreshes late. The cause is fixed since 2026-12-16: frame 5108 brings 41 new textures,
-   which took 53 ms and now take 17 (`docs/architecture/09-performance.md`, "What failed `boss`").
-   The picture now comes 1 refresh late, which the rule allows, and the `boss` replay is locked.
-   Open:
-   - A whole P1 with the change. The one begun on 2026-12-16 had `kokiri` locked in 3 of 3 and
-     `hyrule` in 2 of 3 when this was written, `boss` not yet run. The third `hyrule` failed by
-     point 16, not by textures, so that P1 fails.
+1. The Plus fails its rate criterion P1 (2026-12-16, `v0.0.1-199-gcc29621-dirty`,
+   `docs/architecture/09-performance.md`, "The round of 2026-12-16"): `kokiri` is locked in 3 of 3
+   replays, `hyrule` in 2 of 3, `boss` in 2 of 3. On 2026-12-15 `boss` was locked in none.
+   - `boss`: guest frame 5109 again, 2 refreshes late on the top panel in one run. The 41 new
+     textures of frame 5108 take 17 ms instead of 53, but the picture is still published about
+     37 to 39 ms after the app received it, and the display's phase decides between 1 and 2
+     refreshes. Of seven replays with the change six are locked. Four shader binaries
+     load in the same second (6.7 ms); that they belong to the same frame is not checked.
+   - `hyrule`: point 16, not textures.
    - The RG DS uses the new ETC1 decode too. It is tested on arm64, not on the device.
 2. A first start with empty shader caches waited 13 s behind the progress text on 2026-12-15,
    then played locked (P5 passes; it was about 50 s on 2026-12-13). The text still says "about
@@ -116,10 +117,9 @@ here.
    - `okarina-linux` shares the deletion and the build's identity. Its build and tests pass; it has
      not run on the Plus with this change.
 
-11. The Plus failed its heat criterion P2 for the same picture as point 1, not for heat
-   (2026-12-15): in both chains, on the charger and on battery, round 2's `hyrule` was locked and
-   its `boss` was not. The CPU sensor reached 64.4 and 63.9 °C in 26.6 minutes and nothing was
-   throttled. The picture's cause is fixed (point 1). Open: both chains again with the change.
+11. The Plus's heat criterion P2 is passed on the charger (2026-12-16): all six replays locked, the
+   CPU sensor at most 63.3 °C in 26.6 minutes, nothing throttled. Open: the chain on battery with the
+   change. The one of 2026-12-15 failed by point 1's picture, not by heat.
 12. In the maintainer's played run on the Plus (2026-12-15, 34 minutes, nothing wrong at the
    device) the app's RSS rose steadily from 106 MB after two minutes to 132 MB at the end, and
    the available memory fell from 503 to 472 MB. The floor of P3 is 256 MB, so a session of that

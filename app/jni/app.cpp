@@ -3371,7 +3371,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     profile::tex_frame = {};
     const int rc = session_frame(session, record, size, k, nullptr);
     // A frame whose new textures took about a quarter of a picture's 33.3 ms (guest frame 5108 of the
-    // boss replay on the RG DS Plus: docs/architecture/09-performance.md, "What failed boss").
+    // boss replay on the RG DS Plus: docs/architecture/09-performance.md, "What fails boss").
     if (profile::tex_frame.total_ns >= 8000000) {
       char burst[400];
       profile::format_tex_frame(burst, sizeof burst, profile::tex_frame);

@@ -138,7 +138,21 @@ No replay had silence or an underrun outside the transition seconds. The lowest 
 to 133 MB, the guest's up to 94 MB. The played run had 547 ms of silence in all, 241 ms of it
 between seconds 480 and 490; it has no on-time share, because a played run is not profiled.
 
-**What failed `boss`.** It was one picture, guest frame 5109, about 85 s into the recording. The
+**The round of 2026-12-16.** Rate and the chain on the charger again, with
+`v0.0.1-199-gcc29621-dirty`, the same brightness, speaker level and kernel; nobody read the room's
+temperature. The table above stays the last whole round.
+
+| Criterion | Verdict | Numbers |
+| --- | --- | --- |
+| P1 rate | **fail** | `kokiri` locked in 3 of 3 (99.96-100 % on time), `hyrule` in 2 of 3 (99.95-100 %), `boss` in 2 of 3 (99.12-99.92 %) |
+| P2 heat, charger | **pass** | 26.6 minutes, all six replays locked; round 2: `hyrule` 100 %, `boss` 99.86 %. CPU sensor at most 63.3 °C, GPU sensor 62.2 °C; never throttled |
+
+The third `hyrule` lost frame 2968 to a log write that blocked the render thread (open point 16).
+The first `boss` lost frame 5109 on the top panel, below. The second `boss` is locked and has the
+lowest on-time share, 97.42 % in its worst 60 seconds: many single pictures 1 refresh late, most of
+them published in time. Why is not examined.
+
+**What fails `boss`.** It is one picture, guest frame 5109, about 85 s into the recording. The
 frame before it, 5108, brings 41 new textures. The game draws on meanwhile, so the rule sees no load
 pause. The texture work of that frame, step by step (2026-12-16, one replay each, the `TEXFRAME`
 line of a measured run):
@@ -150,7 +164,11 @@ line of a measured run):
 | and the decode with NEON, into one kept buffer | 25.7 ms | 6.7 ms | 18.9 ms | 1 |
 | and spare textures made ahead | 17.1 ms | 6.7 ms | 10.3 ms | 1 |
 
-The last two are locked (`perf: END boss`). [Graphics](06-graphics.md) has the how, under "Textures:
+The last two were locked (`perf: END boss`), but the margin is thin. In the acceptance of the same
+day the last build was locked in 5 of 6 `boss` replays, the uncounted one included. In the sixth 5109
+came 2 refreshes late on the top panel, with the same texture time (17.6 ms) and the same publish
+time (38.5 ms after the receive, 36.7 to 38.8 in the other runs where it was late). So the display's
+phase decides, and the frame has to become shorter still. [Graphics](06-graphics.md) has the how, under "Textures:
 decoded on the CPU". The replay of the fight against Ganondorf, new, old (`--lever 184`), old, new:
 locked, not, not, locked; the top on time 99.99, 99.77, 99.44 and 99.99 %. Panel pictures of the two
 paths are equal byte for byte at frames 5114, 5150 and 8100 of `boss` and 6000 of `kokiri`. At 5150
@@ -282,7 +300,7 @@ equal depth. On the Ganondorf recording that changes 76 pixels in 74 frames, 1 o
 | RG DS Plus: held page flips submitted by a flip thread of their own (`--flip 2`), so the render thread replays the next frames instead of sleeping until a flip's time | boss replay: 10 s windows under 99 % of real time 7 → 0, sound underruns after the first 10 s 1229 → 0; seconds 150-215: 25.9 → 29.8 pictures a second, top on time 76.2 → 86.3 %; Hyrule Field on time 86.8 → 99.6 % (top) | 2026-12-13 |
 | RG DS Plus: a present no longer waits for the flip in flight; one flip in flight and one held behind it (`app/linux/kms.cpp`) | replay of the fight against Ganondorf, seconds 225-300: the render thread's wait for flip events 311, 314 → 54-115 ms a second | 2026-12-14 |
 | RG DS Plus: the DisplayTransfer's copy and the sharp present read one texel per pixel and nothing else (`runtime/pica/replay/targets.cpp`, `app/jni/blit.h`) | the same replay, with the row above: silence after 10 s 580, 781 → 0 ms in four runs; seconds under 59 guest VBlanks 15, 16 → 0-2 of 75 ([Audio](07-audio.md) has the steps) | 2026-12-14 |
-| RG DS Plus: the game's textures stored outside AFBC through a view, ETC1 decoded with NEON, spare textures made in idle time (`runtime/pica/replay/textures.h`) | the 41 new textures of the boss replay's frame 5108: 53 → 17 ms; that replay locked | 2026-12-16 |
+| RG DS Plus: the game's textures stored outside AFBC through a view, ETC1 decoded with NEON, spare textures made in idle time (`runtime/pica/replay/textures.h`) | the 41 new textures of the boss replay's frame 5108: 53 → 17 ms; that replay locked in 6 of 7, before in 0 of 3 | 2026-12-16 |
 
 The base load of the guest process fell from 11-12 ms to 7.7-8.2 ms a VBlank during the work on
 the gate.
