@@ -660,6 +660,15 @@ public final class Main extends Activity {
         @Override public void surfaceChanged(SurfaceHolder h, int format, int w, int hh) {
             Log.i(TAG, "surface " + screen + " " + w + "x" + hh);
             surface[screen] = h.getSurface();
+            // The game draws 30 pictures a second. Android 16 on the RG DDS takes that for a reason
+            // to compose at 30 Hz too: after some 14 s of the title the compositor's interval went
+            // from 16.7 to 33.3 ms, and the app, which places each picture two intervals after the
+            // last (app.cpp picture_refresh), showed 15 a second (2026-12-16). So both windows ask
+            // for 60 Hz, what every panel here has.
+            // The RG DS (Android 14, the one rate) is the same with and without it: the boss replay
+            // three times each on 2026-12-16, 30.1 pictures a second and 98.9-99.4 % on time both.
+            if (Build.VERSION.SDK_INT >= 30)
+                surface[screen].setFrameRate(60f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
             update();
         }
 
