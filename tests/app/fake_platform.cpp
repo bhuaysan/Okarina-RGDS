@@ -938,6 +938,11 @@ uint32_t preload_drop() {
   g_nheld = 0;
   return left;
 }
+// The fragment programs held while waiting: the fake has none.
+uint32_t hold_open(const uint64_t*, uint32_t) { return 0; }
+bool hold_step(bool (*)()) { return false; }
+HoldCounts hold_counts() { return {}; }
+void hold_drop() {}
 // Item 151: the pair queue the app hands fshader unless lever bit 5 (pairlink.h).
 std::atomic<PairQueue> g_pair_queue{nullptr};
 void set_pair_queue(PairQueue queue) { g_pair_queue.store(queue); }

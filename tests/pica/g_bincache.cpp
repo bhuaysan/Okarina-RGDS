@@ -241,6 +241,50 @@ int main(int argc, char** argv) {
   Got e4 = lookup(g2, 1);   // the bad head: linked from source, rewritten
   CHECK(e4.stop == pica::kNumRegs && linked(e4.program) && e4.vs_compiled);
   CHECK(glGetError() == GL_NO_ERROR);
+  // Held ahead (fshader.h hold_open), the two fragment programs and a key with no file: a draw
+  // takes one once, told so, and the next cache loads the file again. A key a draw loaded before
+  // its turn is not loaded again. No room ends it; the drop leaves nothing.
+  static uint32_t told, held_told, nkeys;
+  static uint64_t keys[3];
+  fshader::set_load_log([](const char* stage, uint64_t key, double, bool) {
+    if (strcmp(stage, "fragment") == 0) keys[nkeys++] = key;
+  });
+  lookup(g, 1), lookup(g, 2);
+  CHECK(nkeys == 2 && keys[0] != keys[1]);
+  keys[2] = 0x5A5A5A5A5A5A5A5Au;
+  fshader::set_load_log([](const char* stage, uint64_t, double, bool ok) {
+    told += ok ? 1 : 0;
+    held_told += strcmp(stage, "fragment, held") == 0 ? 1 : 0;
+  });
+  auto live = [] {
+    uint32_t count = 0;
+    for (GLuint name = 1; name < 4096; ++name) count += glIsProgram(name) == GL_TRUE ? 1u : 0u;
+    return count;
+  };
+  const uint32_t live_before = live();
+  CHECK(fshader::hold_open(keys, 3) == 3);
+  while (fshader::hold_step()) {
+  }
+  CHECK(fshader::hold_counts().held == 2 && live() == live_before + 2 && told == 0);
+  Got h1 = lookup(g, 1);
+  CHECK(linked(h1.program) && held_told == 1 && told == 2 && fshader::hold_counts().taken == 1);
+  Got h2 = lookup(g, 1);
+  CHECK(linked(h2.program) && held_told == 1 && told == 4);
+  fshader::hold_drop();
+  CHECK(glIsProgram(h1.program.fragment) == GL_TRUE);  // a draw's: not the drop's to delete
+  const uint32_t live_after = live();
+  CHECK(live_after == live_before + 4);  // h1's and h2's two each
+  CHECK(fshader::hold_open(keys, 3) == 3);
+  Got h3 = lookup(g, 2);  // loaded by the draw first: its key is out of the list
+  while (fshader::hold_step()) {
+  }
+  CHECK(linked(h3.program) && held_told == 1 && fshader::hold_counts().held == 1);
+  fshader::hold_drop();
+  CHECK(fshader::hold_open(keys, 3) == 3 && !fshader::hold_step([] { return false; }));
+  CHECK(fshader::hold_counts().stopped && !fshader::hold_step());
+  fshader::hold_drop();
+  CHECK(live() == live_after + 2 && glGetError() == GL_NO_ERROR);
+  fshader::set_load_log(nullptr);
   // No directory: nothing written.
   fshader::set_binary_dir(nullptr);
   CHECK(!fshader::binary_dir_set());

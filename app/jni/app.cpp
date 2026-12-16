@@ -2667,11 +2667,24 @@ void used_fragment(uint64_t key) {
   g_used_fragment[g_nused_fragment++] = key;  // at most one a vertex key: 64
 }
 
+// The fragment programs this run's draws took, loaded or linked (the same two logs), oldest first,
+// for drawn.keys at the run's end (PreloadList); past the array's end the oldest half is dropped.
+uint64_t g_drawn[1024];
+uint32_t g_ndrawn = 0;
+void drawn_fragment(uint64_t key) {
+  constexpr uint32_t kCap = sizeof g_drawn / sizeof g_drawn[0];
+  if (g_ndrawn == kCap) {
+    memmove(g_drawn, g_drawn + kCap / 2, sizeof(uint64_t) * (kCap / 2));
+    g_ndrawn = kCap / 2;
+  }
+  g_drawn[g_ndrawn++] = key;
+}
+
 void link_in_play(const char* stage, uint64_t glsl_hash, uint64_t key, double ms) {
   LOG("shader link in play: %s glsl %016llx file %016llx.bin in %.1f ms", stage,
       (unsigned long long)glsl_hash, (unsigned long long)key, ms);
   if (strcmp(stage, "vertex") == 0) used_vertex(key);
-  if (strcmp(stage, "fragment") == 0) used_fragment(key);
+  if (strcmp(stage, "fragment") == 0) used_fragment(key), drawn_fragment(key);
 }
 
 // The linked pairs this run's draws took (load_in_play, render thread), oldest first, for
@@ -2682,10 +2695,14 @@ uint32_t g_nused_pairs = 0, g_preload_taken = 0;
 // Each saved program binary a draw loads (fshader.h set_load_log), one line each with its time:
 // on Panfrost a glProgramBinary took 90-1000 ms on the render thread (round 300), on Mali ~1 ms.
 void load_in_play(const char* stage, uint64_t key, double ms, bool ok) {
+  if (strcmp(stage, "fragment, held") == 0) {  // no file read: counted at the run's end
+    used_fragment(key), drawn_fragment(key);
+    return;
+  }
   LOG("shader binary load in play: %s file %016llx.bin %s in %.1f ms", stage,
       (unsigned long long)key, ok ? "loaded" : "REFUSED", ms);
   if (ok && strcmp(stage, "vertex") == 0) used_vertex(key);
-  if (ok && strcmp(stage, "fragment") == 0) used_fragment(key);
+  if (ok && strcmp(stage, "fragment") == 0) used_fragment(key), drawn_fragment(key);
   if (!ok || strncmp(stage, "linked", 6) != 0) return;
   if (strstr(stage, "preloaded") != nullptr) ++g_preload_taken;
   constexpr uint32_t kCap = sizeof g_used_pairs / sizeof g_used_pairs[0];
@@ -2703,10 +2720,24 @@ void load_in_play(const char* stage, uint64_t key, double ms, bool ok) {
 struct PreloadList {
   char path[1300] = "";  // "" without a shader cache: nothing read, held or written
   char vpath[1300] = "", fpath[1300] = "";
+  // drawn.keys, the fragment programs the runs' draws took, held while waiting (fshader.h
+  // hold_open); "" without the separable pipelines or with lever bit 8.
+  char dpath[1300] = "";
+  uint64_t drawn[kPreloadKeys];
+  uint32_t ndrawn = 0;
   uint64_t old[kPreloadKeys];
   uint32_t nold = 0;
   ~PreloadList() {
     if (path[0] == '\0') return;
+    if (dpath[0] != '\0') {
+      const fshader::HoldCounts held = fshader::hold_counts();
+      fshader::hold_drop();
+      const bool kept = preload_keys_write(dpath, g_drawn, g_ndrawn, drawn, ndrawn);
+      LOG("shader fragments: %u listed, %u loaded while waiting%s, %u of them taken by draws; %u "
+          "drawn this run, %s %s", held.listed, held.held,
+          held.stopped ? " (stopped by the memory reserve)" : "", held.taken, g_ndrawn, dpath,
+          kept ? "written" : "NOT written");
+    }
     const uint32_t left = fshader::preload_drop();
     const bool written = preload_keys_write(path, g_used_pairs, g_nused_pairs, old, nold);
     LOG("shader preload: %u taken by draws, %u dropped untaken; %u pair loads this run, %s %s",
@@ -2820,7 +2851,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   // before the guest starts, and a draw takes the held program (fshader.h preload).
   PreloadList preload_list;
   g_nused_pairs = 0, g_preload_taken = 0, g_nused_vertex = 0, g_nused_fragment = 0;
-  g_fragment_wanted = false;
+  g_fragment_wanted = false, g_ndrawn = 0;
   if (shader_cache) {
     snprintf(preload_list.path, sizeof preload_list.path, "%s/preload.keys", shaders);
     snprintf(preload_list.vpath, sizeof preload_list.vpath, "%s/vertex.keys", shaders);
@@ -2843,6 +2874,13 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       }
     } else {
       LOG("shader preload: off (%u pairs listed)", preload_list.nold);
+    }
+    if ((pipeline::levers & pipeline::kLeverSeparable) != 0 &&
+        (pipeline::levers & pipeline::kLeverNoHold) == 0) {
+      snprintf(preload_list.dpath, sizeof preload_list.dpath, "%s/drawn.keys", shaders);
+      preload_list.ndrawn = preload_keys_read(preload_list.dpath, preload_list.drawn, kPreloadKeys);
+      LOG("shader fragments: %u to load while waiting",
+          fshader::hold_open(preload_list.drawn, preload_list.ndrawn));
     }
   }
   // Item 131: the savestates live in <states>/<name>/ (docs/savestate.md, "In the app"); a
@@ -3253,7 +3291,15 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     }
     // Nothing to replay yet: a millisecond of work ahead. The guest publishes a frame a VBlank,
     // 16.7 ms.
-    if (boundary::load(c.frame_seq) == k) session_idle(session, 1000000);
+    // And one fragment program (fshader.h hold_step: 1.5 ms at p50). Before the first frame there
+    // is nothing to be late for: 50 ms of them at a time, the loop's other work in between.
+    if (boundary::load(c.frame_seq) == k) {
+      session_idle(session, 1000000);
+      const uint64_t until = now_ns() + (k == r.first ? 50000000u : 0u);
+      while (fshader::hold_step(g_opt.preload_reserve_mb > 0 ? preload_room_left : nullptr) &&
+             now_ns() < until && boundary::load(c.frame_seq) == k && !g_quit) {
+      }
+    }
     const uint8_t* record;
     uint32_t size;
     bool bad;

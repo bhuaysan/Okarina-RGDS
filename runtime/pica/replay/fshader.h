@@ -240,6 +240,26 @@ uint64_t prelink_pair_key(const char* vertex, const char* fragment);
 // play (docs/perf.md, round 318).
 uint32_t preload(const uint64_t* keys, uint32_t n, bool (*room)() = nullptr);
 uint32_t preload_drop();
+// The same for the fragment programs of the separable pipelines, loaded while the renderer waits
+// (pipeline.h kLeverSeparable set; the RG DS Plus). A draw's load of one takes 1.5 ms there (p50 of
+// 1078, 2.3 at p95, 2026-12-16), and the boss replay's frame 5108 had three of them beside 41 new
+// textures. hold_open() takes the keys of the binaries; hold_step() loads one and holds it, and
+// returns false when nothing is left. A draw's "fragment" load of a held key takes the program,
+// told to set_load_log's log as "fragment, held" with 0 ms; a key a draw loaded itself is not
+// loaded again, a key with no file or a refused one is skipped. `room` is asked before each load,
+// and its first false ends the holding. hold_drop() deletes what no draw took. The same thread and
+// context as preload().
+// Not every program of the shader cache: the 1078 took 114 MB, and five boss replays with all of
+// them held had 9 to 28 pictures queued in time and flipped a refresh late, where eleven without
+// had 0 to 9 and once 34 (2026-12-16).
+struct HoldCounts {
+  uint32_t listed, held, taken;  // `held`: loaded by hold_step() in all, taken or not
+  bool stopped;                  // by `room`
+};
+uint32_t hold_open(const uint64_t* keys, uint32_t n);
+bool hold_step(bool (*room)() = nullptr);
+HoldCounts hold_counts();
+void hold_drop();
 // And the fog's (card 076), on a program made with Combiner::fog: pica_fog_colour (Z flip in w),
 // pica_fog_lut, the table's 128 entries two to a vec4.
 void set_fog_uniforms(uint32_t program, const pica::Fog& f);
