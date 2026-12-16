@@ -6,11 +6,13 @@
 // and stops Main.java reads and asks, and the EGL of Android - the default display, a GLES 3.2
 // context on a 16x16 pbuffer.
 #include <EGL/egl.h>
+#include <dlfcn.h>
 #include <jni.h>
 #include <stdio.h>
 
 #include <mutex>
 
+#include "app_log.h"
 #include "shader_link.h"
 #include "shader_prep.h"
 
@@ -27,15 +29,27 @@ EGLContext context32(EGLDisplay display, EGLConfig config, EGLContext share) {
   return eglCreateContext(display, config, share, xa);
 }
 
+// The build's identity (shader_prep::build_id) from the library this code was loaded from, which
+// the installer extracts (app/build.sh). Read once a process.
+int64_t own_build() {
+  static const int64_t id = [] {
+    Dl_info at;
+    return dladdr(reinterpret_cast<void*>(&default_display), &at) != 0 && at.dli_fname != nullptr
+               ? shader_prep::build_id(at.dli_fname)
+               : int64_t(0);
+  }();
+  return id;
+}
+
 }  // namespace
 
 // "<result>\n<why>" (shader_prep::result_name; why empty for current and complete). Blocking:
 // Main.java calls it on a thread of its own. `files` is the app's files directory, `romfs` the
 // run's RomFS spec, `code` the run's code.elf, `pack` the APK's shader pack as such a spec or empty
-// (shader_pack.h), `version_code` the APK's versionCode.
+// (shader_pack.h).
 extern "C" JNIEXPORT jstring JNICALL Java_dev_okarina_app_Main_shaderPrepare(
     JNIEnv* env, jclass, jstring files, jstring romfs, jstring code, jstring pack,
-    jlong version_code, jlong id) {
+    jlong id) {
   const char* f = env->GetStringUTFChars(files, nullptr);
   const char* r = env->GetStringUTFChars(romfs, nullptr);
   const char* e = env->GetStringUTFChars(code, nullptr);
@@ -44,11 +58,19 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_okarina_app_Main_shaderPrepare(
   {
     std::lock_guard<std::mutex> l(g_mu);
     const shader_prep::Stop stop{&g_stops, int64_t(id)};
-    const shader_link::Args a = {f, r, e, int64_t(version_code),
-                                 shader_link::Egl{default_display, context32, "GLES 3.2", false},
-                                 true, p};
-    const shader_prep::Outcome o = shader_link::prepare(a, &g_progress, &stop);
-    snprintf(result, sizeof result, "%s\n%s", shader_prep::result_name(o.result), o.why);
+    if (const int64_t build = own_build(); build != 0) {
+      const shader_link::Args a = {f, r, e, build,
+                                   shader_link::Egl{default_display, context32, "GLES 3.2", false},
+                                   false, p};
+      const shader_prep::Outcome o = shader_link::prepare(a, &g_progress, &stop);
+      snprintf(result, sizeof result, "%s\n%s", shader_prep::result_name(o.result), o.why);
+    } else {
+      const char* why = "the app cannot read its own library";
+      LOG("shaders: failed: %s: nothing linked ahead", why);
+      g_progress.reset();
+      g_progress.phase.store(shader_prep::kDone);
+      snprintf(result, sizeof result, "%s\n%s", shader_prep::result_name(shader_prep::kFailed), why);
+    }
   }
   env->ReleaseStringUTFChars(files, f);
   env->ReleaseStringUTFChars(romfs, r);

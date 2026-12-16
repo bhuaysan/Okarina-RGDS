@@ -430,7 +430,7 @@ int main(int argc, char** argv) {
   // 2. The same again: current, nothing linked; another versionCode: linked again.
   o = run(files, spec, code, false, 42);
   CHECK(o.result == shader_prep::kCurrent && g_prelinks.load() == 0);
-  CHECK(logged("shaders: current for versionCode 42, Fake GPU, OpenGL ES 3.2 fake: nothing linked"));
+  CHECK(logged("shaders: current for build 42, Fake GPU, OpenGL ES 3.2 fake: nothing linked"));
   o = run(files, spec, code, false, 43);
   CHECK(o.result == shader_prep::kComplete && g_prelinks.load() == int(n));
 
@@ -638,6 +638,46 @@ int main(int argc, char** argv) {
     at = write_apk(good);
     o = run(files, spec, code, false, version++, nullptr, true, at.c_str());
     CHECK(o.result == shader_prep::kComplete && exists(name(0x1111)) && exists(name(0x2222)));
+  }
+
+  // 10. After a whole list the cache holds no binary that this build cannot look up: another
+  //     translation's or driver's goes; the list's programs stay, and so do the pairs of its
+  //     programs with either vertex program, which play made (pairs false: none is made here).
+  //     Files of another name stay. A list that is not whole deletes nothing.
+  {
+    const std::string dir = files + "/shader-cache/";
+    auto bin = [&](uint64_t k) {
+      char s[32];
+      snprintf(s, sizeof s, "%016llx.bin", (unsigned long long)k);
+      return dir + s;
+    };
+    o = run(files, spec, code, false, 101);
+    uint64_t frag = 0;
+    {
+      std::lock_guard<std::mutex> l(g_mu);
+      for (const std::string& t : g_texts)
+        if (t[0] == 'F') frag = 0x3000 + t.size() - 2;
+    }
+    const uint64_t ours[] = {0x1111, 0x2222, frag, uint64_t(0x1111) << 32 | frag,
+                             uint64_t(0x2222) << 32 | frag};
+    const uint64_t others[] = {0, 0x99, uint64_t(0x1112) << 32 | frag, 0xFFFFFFFFFFFF0001u};
+    for (const uint64_t k : ours) put(bin(k), Bytes(3, 'x'));
+    for (const uint64_t k : others) put(bin(k), Bytes(3, 'y'));
+    put(dir + "preload.keys", Bytes(1, '\n'));
+    put(dir + "0000000000000099.bin.keep", Bytes(1, 'z'));
+    o = run(files, spec, files + "/no-such.elf", false, 102);
+    CHECK(o.result == shader_prep::kIncomplete);
+    for (const uint64_t k : others) CHECK(exists(bin(k)));
+    o = run(files, spec, code, false, 103);
+    CHECK(o.result == shader_prep::kComplete && g_pair_links.load() == 0);
+    for (const uint64_t k : ours) CHECK(exists(bin(k)));
+    for (const uint64_t k : others) CHECK(!exists(bin(k)));
+    CHECK(exists(dir + "preload.keys") && exists(dir + "0000000000000099.bin.keep"));
+    CHECK(exists(dir + "vertex.keys") && exists(stamp));
+    CHECK(logged("shaders: 4 binaries of other builds deleted, 5 kept"));
+    put(bin(0x99), Bytes(3, 'y'));
+    o = run(files, spec, code, false, 103);  // the stamp is current: nothing is looked at
+    CHECK(o.result == shader_prep::kCurrent && exists(bin(0x99)));
   }
 
   puts("PASS shader_link");

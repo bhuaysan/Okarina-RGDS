@@ -101,34 +101,18 @@ here.
      (`docs/architecture/09-performance.md`, "The RG DS Plus"). A replay throttled to a mean
      of 1635 MHz counted no silence; one down to 1104 MHz counted 234 ms in the seconds with
      11500-12800 draws. What the temperature is after a long played session is not measured.
-10. Shaders linked in play on the RG DS. The fight against Ganondorf links none any more, seen on the
-   device (2026-12-15): the list holds the three fragment programs that linked in play 12 s into its
-   recording (about 100 ms each on the render thread, 0.33 s of silence), and the eleven more that
-   the sweeps and replays met.
+10. The first start on the RG DS and the pairs linked in play. The first start links the 1080 stage
+   programs in 18 s (9.4 minutes with the pairs before play), and the pairs link in play
+   (`docs/architecture/06-graphics.md`, "The pairs, linked in play"). Nine replays from empty caches
+   on 2026-12-16 had at most three seconds under 58 guest frames and 0.29 s of silence each.
+   The next start of a new build deletes the binaries of older ones ("After an update").
 
-   The first start on Android links the list's pairs before play (`docs/architecture/06-graphics.md`,
-   "The program list, linked before play"). The same recording, replayed by the developer app (`--ei profile 1`):
-
-   | Run (2026-12-15) | Pairs linked in play | Seconds of the fight under 58 guest frames | Silence after the first 10 s |
-   | --- | --- | --- | --- |
-   | before, the maintainer's played run | 64 | not logged | 16.1 s in all |
-   | before, first replay, the cache kept from the played run | 54 | 38, down to 36 | 18.5 s |
-   | after, a first start with 2124 pairs from an empty cache (16.9 min), then the replay | 3 | none | 0.49 s, 0.46 s of it in seconds 12 and 16 |
-   | after, the replay again | 0 | none | 0.02 s |
-   | a first start with 1172 pairs and the 14 programs from an empty cache (9 min 23 s), then the replay | 0 | none | 0.10 s, in seconds 12, 15, 16, 85 and 134 |
-
-   The 0.10 s is not from links. What it is from is not measured.
-
-   With every pair there, the busiest second of the fight had 14424 draws in 234 ms of GL calls
-   (16 µs a draw) and 62 guest frames.
-
-   Not done: the shader cache keeps the binaries that an older build made. Their keys hold the
-   GLSL text, so a changed translation leaves the old files behind. With 1172 pairs the cache
-   is 51 MB a build.
-
-   The first start's time can be skipped with a cache pulled from a device (`docs/builder.md`, "The
-   shader cache in the APK"): 5.4 s on the RG DS (2026-12-15). Only the builder on the PC can pack
-   one. Open: the first start of a player who has no such cache still takes the whole time.
+   Open:
+   - Nobody has played a first start of this build. The replays cover the fight against Ganondorf,
+     Hyrule Field and Kokiri Forest; other places link other pairs.
+   - That a changed translation's files are deleted was seen in the test, not on the device.
+   - `okarina-linux` shares the deletion and the build's identity. Its build and tests pass; it has
+     not run on the Plus with this change.
 
 11. The Plus fails its heat criterion P2 for the same picture as point 1, not for heat
    (2026-12-15). In both chains, on the charger and on battery, round 2's `hyrule` is locked and
@@ -147,10 +131,8 @@ here.
     point 10. Open: the same start on the Plus with an empty cache, which should link neither in
     play. The runs stood where Link enters each room; the fights were not played, so they may link
     more.
-14. The first start on Android links 1172 pairs since the instanced ones are only those seen
-    (`docs/architecture/06-graphics.md`, "How many of the pairs the game draws"). Open: whether a
-    player meets an instanced pair outside the 94. It would link in play on the pair thread, and the
-    app's log names it.
+14. Closed on 2026-12-16: the first start no longer links pairs, so no choice of instanced pairs can
+    be too short (point 10).
 15. Runs played at random from a new game end in a data abort at pc 0x003EF278 (address 0x98C, lr
     0x00461794) in scene 62 and, three times each, scene 60: 47 as a child and 41 as an adult (2026-12-15, `scene-sweep.py run
     --every --random 11` and `12`, 1800 frames, the village base). The same scenes stand 300 frames

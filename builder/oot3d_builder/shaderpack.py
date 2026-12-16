@@ -1,7 +1,7 @@
 """The shader pack: the program binaries of an RG DS's shader cache in one STORED asset of the APK.
 
-The first start on the RG DS links 2252 shader programs, which takes about 9.5 minutes, and only
-the device's own driver can make them. A cache pulled from a device that has done it
+The first start on the RG DS links 1080 shader programs in about 18 s, play links their pairs at
+about 1.8 s each, and only the device's own driver can make them. A cache pulled from a device
 (tools/shader-cache.sh pull) goes into the APK, and the first start then takes each program from
 there. app/jni/shader_pack.h has the layout and reads it.
 

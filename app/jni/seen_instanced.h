@@ -1,14 +1,14 @@
 // The fragment programs the game was seen to draw with the vertex program's instanced variant
 // (pipeline.h, repeats), by the FNV-1a of their GLSL as the program list names them (shaderlist.h,
-// Program::glsl_hash): the first start links the instanced pairs of these, not of the whole list
-// (shader_link.cpp). 94 programs, measured on 2026-12-15 on the PC with the app's settings
+// Program::glsl_hash): a start that links the pairs before play (shader_link.h, Args::pairs; no
+// handheld does since 2026-12-16) links the instanced pairs of these, not of the whole list. 94 programs, measured on 2026-12-15 on the PC with the app's settings
 // (PICA_REPLAY_PAIR_LOG, tools/shader-usage.py): 18098 runs of tools/scene-sweep.py, the
 // maintainer's 10 recordings and the pairs the RG DS logged; docs/architecture/06-graphics.md
 // ("How many of the pairs the game draws") has how sure that is.
 //
 // The hashes are of the GLSL text. A change of the translation (runtime/pica/combiner.cpp and
 // what it calls) changes them: tests/rom/checks/shader-list.sh then fails, and until the table is
-// measured again the first start links every instanced pair, as if there were no table.
+// measured again such a start links every instanced pair, as if there were no table.
 #pragma once
 
 #include <stdint.h>

@@ -9,12 +9,14 @@
 #include "shader_link.h"
 
 #include <GLES3/gl32.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <new>
 
@@ -66,6 +68,11 @@ struct Device {
   // (jobs 2 to 2 + kFragmentKeys - 1), 0 while not linked or loaded: prepare()'s key files.
   static constexpr uint32_t kFragmentKeys = 4;
   std::atomic<uint64_t> key[2 + kFragmentKeys] = {};
+  // Every key this build can look a program of the list up by, for sweep(): the two vertex
+  // programs' (slots 0 and 1), then per fragment program its own, its plain and its instanced
+  // pair's. 0 where there is none. Each job writes its own slots.
+  uint64_t* keep = nullptr;
+  uint32_t nkeep = 0;
   double list_ms = 0, link_from = 0;
 };
 
@@ -214,6 +221,9 @@ bool make_list(void* c, uint32_t* jobs, uint32_t* undecoded, char* err, size_t e
   if (d.pairs && !choose_instanced(d)) return snprintf(err, es, "no memory for the pairs"), false;
   *jobs = d.list->size() * (d.pairs ? 2 : 1) + d.ninstance + 2;
   *undecoded = n.undecoded_rows + code_undecoded;
+  d.nkeep = 2 + 3 * d.list->size();
+  d.keep = static_cast<uint64_t*>(calloc(d.nkeep, sizeof *d.keep));
+  if (d.keep == nullptr) return snprintf(err, es, "no memory for the keys"), false;
   d.link_from = now_ms();
   return true;
 }
@@ -231,6 +241,18 @@ void unpack(Device& d, uint64_t key) {
   if (d.pack != nullptr && d.pack->take(d.dir, key)) d.packed.fetch_add(1);
 }
 
+// Worker `w`'s text of the vertex program's instanced variant, made once; nullptr on a GL without
+// room for two instances.
+const char* instanced_text(Device& d, int w) {
+  if (!d.instanced_made[w]) {
+    const uint32_t slots = vshader::instance_slots();
+    d.instanced[w] =
+        slots != 0 ? vshader::instanced_source(d.list->vertex_glsl(), slots) : nullptr;
+    d.instanced_made[w] = true;
+  }
+  return d.instanced[w];
+}
+
 // Job `i` past the fragment programs, p = i - 2 - size: the pair of fragment program p with the
 // vertex program (p < size), else of d.instance[p - size] with its instanced variant. Every plain
 // pair is made, though 2 of 3 were never seen drawn: a list of the seen ones alone missed 19 of
@@ -244,12 +266,7 @@ bool pair_job(Device& d, int w, uint32_t p) {
   const uint32_t f = instanced ? d.instance[p - n] : p;
   const char* vertex = d.list->vertex_glsl();
   if (instanced) {
-    if (!d.instanced_made[w]) {
-      const uint32_t slots = vshader::instance_slots();
-      d.instanced[w] = slots != 0 ? vshader::instanced_source(vertex, slots) : nullptr;
-      d.instanced_made[w] = true;
-    }
-    vertex = d.instanced[w];
+    vertex = instanced_text(d, w);
     if (vertex == nullptr) return true;  // no instanced variant on this GL (job 1): no pair
   }
   char* fragment = nullptr;
@@ -290,7 +307,19 @@ bool job(void* c, int w, uint32_t i) {
     hash = (*d.list)[i - 2].glsl_hash;
     if (d.list->glsl(i - 2, &source)) text = source;
   }
-  if (text != nullptr) unpack(d, fshader::prelink_key(i <= 1, text));
+  if (text != nullptr) {
+    const uint64_t key = fshader::prelink_key(i <= 1, text);
+    if (i <= 1) {
+      d.keep[i] = key;
+    } else {
+      uint64_t* k = d.keep + 2 + 3 * (i - 2);
+      const char* instanced = instanced_text(d, w);
+      k[0] = key;
+      k[1] = fshader::prelink_pair_key(d.list->vertex_glsl(), text);
+      if (instanced != nullptr) k[2] = fshader::prelink_pair_key(instanced, text);
+    }
+    unpack(d, key);
+  }
   const fshader::Prelinked r =
       text != nullptr ? fshader::prelink(i <= 1, text) : fshader::Prelinked::kFailed;
   if (r != fshader::Prelinked::kFailed && i < 2 + Device::kFragmentKeys)
@@ -310,6 +339,31 @@ void end(void* c, int w) {
   d.instanced[w] = nullptr, d.instanced_made[w] = false;
   release(d, &d.ctx[w], &d.surface[w]);
   eglReleaseThread();
+}
+
+// Deletes the binaries <16 hex digits>.bin in the cache whose key is not in d.keep. Called after a
+// whole list, before the run. What goes is of an older translation or another driver, and a program
+// that the list misses and a run linked in play: that one links in play once more.
+void sweep(Device& d) {
+  std::sort(d.keep, d.keep + d.nkeep);
+  DIR* dir = opendir(d.dir);
+  if (dir == nullptr) return LOG("shaders: %s cannot be listed: nothing deleted", d.dir);
+  uint32_t gone = 0, left = 0;
+  while (const dirent* e = readdir(dir)) {
+    uint64_t key = 0;
+    int i = 0;
+    for (; i < 16; ++i) {
+      const char c = e->d_name[i];
+      if (c >= '0' && c <= '9') key = key << 4 | uint64_t(c - '0');
+      else if (c >= 'a' && c <= 'f') key = key << 4 | uint64_t(c - 'a' + 10);
+      else break;
+    }
+    if (i != 16 || strcmp(e->d_name + 16, ".bin") != 0) continue;
+    if (key != 0 && std::binary_search(d.keep, d.keep + d.nkeep, key)) ++left;
+    else if (unlinkat(dirfd(dir), e->d_name, 0) == 0) ++gone;
+  }
+  closedir(dir);
+  LOG("shaders: %u binaries of other builds deleted, %u kept", gone, left);
 }
 
 }  // namespace
@@ -347,9 +401,10 @@ shader_prep::Outcome prepare(const Args& a, shader_prep::Progress* progress,
     }
     const shader_prep::Io io = {&d, driver, make_list, shader_prep::Worker{&d, begin, job, end}};
     o = shader_prep::prepare(stamp, a.version_code, kThreads, io, progress, stop);
-    // The pack is a whole cache, so it also has the programs that the list misses and a run
-    // linked in play. One that had nothing for the list is another driver's or another
-    // translation's: the rest of it is of no use either.
+    if (o.result == shader_prep::kComplete) sweep(d);
+    // The pack is a whole cache, so it also has the pairs its game drew, and the programs that the
+    // list misses and a run linked in play. One that had nothing for the list is another driver's
+    // or another translation's: the rest of it is of no use either.
     if (o.result == shader_prep::kComplete && d.packed.load() > 0)
       LOG("shaders: %u files of the APK's pack beside the list copied too", pack.take_all(dir));
   }
@@ -381,9 +436,10 @@ shader_prep::Outcome prepare(const Args& a, shader_prep::Progress* progress,
   if (d.display != EGL_NO_DISPLAY) eglReleaseThread();
   delete d.list;
   free(d.instance);
+  free(d.keep);
   const double ms = now_ms() - t0;
   if (o.result == shader_prep::kCurrent) {
-    LOG("shaders: current for versionCode %lld, %s, %s: nothing linked (%.0f ms)",
+    LOG("shaders: current for build %lld, %s, %s: nothing linked (%.0f ms)",
         (long long)a.version_code, o.renderer, o.version, ms);
   } else if (o.jobs == 0) {
     LOG("shaders: %s in %.0f ms: %s", shader_prep::result_name(o.result), ms, o.why);

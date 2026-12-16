@@ -38,14 +38,16 @@ struct Args {
   const char* files;     // the run's directory: the cache is <files>/shader-cache
   const char* romfs;     // the run's RomFS, "<path>:<offset>:<size>" (decimal or 0x hex)
   const char* code;      // the run's code.elf
-  int64_t version_code;  // the build's identity in the stamp (Android: the APK's versionCode)
+  int64_t version_code;  // the build's identity in the stamp (shader_prep::build_id)
   Egl egl;
   // Whether the linked pairs are made too: each fragment program of the list with the vertex
   // program, then those of `seen` with its instanced variant, saved under the key a draw looks a
-  // pair up by (fshader::prelink_pair). Android: true, its renderer draws with linked pairs, and a pair
-  // linked in play stutters (the RG DS in the fight against Ganondorf, 2026-12-15: 64 pairs
-  // linked in play, 16.1 s of silence). okarina-linux: false, it draws with the separable
-  // programs (app/linux/cli.h kShipLever) and never asks for a pair.
+  // pair up by (fshader::prelink_pair). false on both handhelds. okarina-linux draws with the
+  // separable programs (app/linux/cli.h kShipLever). Android links a pair the first time a draw
+  // asks for it, on the pair thread (pairlink.h), and draws with the separable programs until it
+  // is there: the fight against Ganondorf linked 115 pairs so, 1.9 s each, with one to three
+  // seconds under 58 guest frames and 0.25-0.29 s of silence after the first 10 s (RG DS, three
+  // replays from empty caches, 2026-12-16), where all the pairs before play took 9.3 minutes.
   bool pairs;
   // The APK's shader pack, "<path>:<offset>:<size>" (shader_pack.h): a program it has is taken
   // from it instead of linked. nullptr or empty: none.
@@ -58,7 +60,9 @@ struct Args {
 
 // Blocking: shader_prep::prepare with the device's driver, the list and the links, the cache
 // directory checked first (private_dir.h: a refused one links nothing, kFailed); one log line
-// with the outcome (app_log.h). `progress` is updated as it goes; `stop` may end it early.
+// with the outcome (app_log.h). After a whole list the cache's binaries that neither the list nor
+// a pair of its programs uses are deleted: an older build's, whose GLSL differed, and another
+// driver's. `progress` is updated as it goes; `stop` may end it early.
 shader_prep::Outcome prepare(const Args& a, shader_prep::Progress* progress,
                              const shader_prep::Stop* stop);
 
