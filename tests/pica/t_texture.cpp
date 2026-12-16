@@ -438,5 +438,20 @@ int main() {
           CHECK(got[0] == 0x5A && got[size_t(w) * h * 4 - 1] == 0x5A);
         }
   }
+  // last_first: the same rows the other way round, for every format, on random bytes.
+  {
+    static uint8_t src[32 * 24 * 4], down[32 * 24 * 4], up[32 * 24 * 4];
+    uint32_t r = 7;
+    for (uint32_t f = 0; f <= pica::kTexETC1A4; ++f) {
+      for (uint8_t& b : src) r = r * 1103515245 + 12345, b = uint8_t(r >> 16);
+      if (f >= pica::kTexETC1)  // individual mode only: no block the decoder refuses
+        for (size_t i = f == pica::kTexETC1A4 ? 8 : 0; i < sizeof src; i += f == pica::kTexETC1A4 ? 16 : 8)
+          src[i + 4] &= uint8_t(~2u);
+      CHECK(pica::texture_decode(f, 32, 24, src, sizeof src, down) == TexResult::kOk);
+      CHECK(pica::texture_decode(f, 32, 24, src, sizeof src, up, true) == TexResult::kOk);
+      for (uint32_t y = 0; y < 24; ++y)
+        CHECK(memcmp(down + y * 32 * 4, up + (23 - y) * 32 * 4, 32 * 4) == 0);
+    }
+  }
   return pass("texture");
 }

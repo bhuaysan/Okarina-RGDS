@@ -32,7 +32,8 @@ size_t texture_bytes(uint32_t format, uint32_t w, uint32_t h);
 // the first axis, then the next row of tiles; inside a tile the pixels interleaved as
 // tiled_index() has it, for ETC1 and ETC1A4 the four 4x4 blocks in the same order (gbatek).
 // Writes w * h RGBA pixels to `dst`, bytes R, G, B, A, row 0 being the first row in memory (which
-// way the sampler counts rows is the texture unit's business). Writes nothing unless it returns
+// way the sampler counts rows is the texture unit's business), or the last one with `last_first`,
+// the order a GL upload wants (textures.cpp). Writes nothing unless it returns
 // kOk. Formats: RGBA8 and RGB8 as 32 and 24 bit words, little endian, so the bytes in memory are
 // A, B, G, R and B, G, R; RGBA4, RGB565 and IA8 likewise as 16 bit words (IA8: alpha in bits
 // 0-7, intensity in bits 8-15); I8 is grey with alpha FF; A8 is black with the byte as alpha;
@@ -44,6 +45,6 @@ size_t texture_bytes(uint32_t format, uint32_t w, uint32_t h);
 // A bit 0 (0 or FF); HILO8 as a 16 bit word, R bits 15-8, G bits 7-0, B 00, A FF; I4 (gbatek's
 // "L4") two pixels to a byte in A4's order (A361), grey from the 4 bits, alpha FF.
 TexResult texture_decode(uint32_t format, uint32_t w, uint32_t h, const uint8_t* src,
-                         size_t src_len, uint8_t* dst);
+                         size_t src_len, uint8_t* dst, bool last_first = false);
 
 }  // namespace pica
