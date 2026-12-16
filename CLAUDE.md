@@ -26,6 +26,7 @@ Talk to the maintainer in German. Code, comments, commit messages and docs are E
 | Path | What it is |
 | --- | --- |
 | `runtime/guest`, `runtime/hle` | the 32-bit process: loader, kernel calls, services, DSP |
+| `runtime/guest64` | the translator of the 64-bit guest, for devices without a 32-bit CPU state (RG DDS) |
 | `runtime/pica` | the PICA200 command processor and its GLES renderer (`replay/`) |
 | `runtime/shared/boundary.h` | the shared file between the guest and the app |
 | `app/jni` | the 64-bit app's core, shared by Android and Linux |
@@ -40,7 +41,7 @@ Talk to the maintainer in German. Code, comments, commit messages and docs are E
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo && cmake --build build
 sh tools/preflight.sh --fast     # before a commit: build, guard, the areas the staged change touches
 sh tools/preflight.sh            # before a merge: everything, about 6 minutes
-sh tests/run.sh app tools        # single areas: romtool pica docs app builder builder-apk guest boundary tools
+sh tests/run.sh app tools        # single areas: romtool pica docs app builder builder-apk guest guest64 boundary tools
 ```
 
 `docs/toolchain.md` lists what the host needs. The Android SDK and NDK are in

@@ -59,7 +59,7 @@ void dsp_memory_map() {
   if (!guest_range_free(kDspMemory, kDspMemorySize)) hle_stop("DSP memory is mapped already");
   void* mapped = mmap(reinterpret_cast<void*>(kDspMemory), kDspMemorySize,
                       PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
-  if (reinterpret_cast<uint32_t>(mapped) != kDspMemory) hle_stop("DSP memory mmap failed");
+  if (reinterpret_cast<uintptr_t>(mapped) != kDspMemory) hle_stop("DSP memory mmap failed");
   guest_range_add(kDspMemory, kDspMemorySize, true);
   g_memory = true;
 }

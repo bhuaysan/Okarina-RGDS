@@ -362,6 +362,37 @@ With `--capture` or `--boundary` there is a second `SIGSEGV` handler. It write-p
 the linear heap and catches the first write to each one. It gives every fault that is not its own
 to the fault handler. [Boundary and app](08-boundary-and-app.md) explains why.
 
+## The 64-bit guest: translated code
+
+The CPU of the RG DDS (Snapdragon SG6275P) has no 32-bit state, so it cannot execute the game code.
+For it there is a second guest process, `tools/build-guest64.sh`: the same loader, HLE and title
+patches, with `runtime/guest64/jit.cpp` in the place of `entry.s`, `patch.cpp` and `trap.cpp`. It
+translates ARMv6K and VFPv2 code to AArch64 when the game first reaches it, one block at a time,
+and keeps the result. The head of `jit.cpp` lists which host register holds what.
+
+- **Nothing is patched for calls.** A `svc`, the thread register and the barriers are translated.
+  The title patches still write into the image and the stub area, before anything is translated.
+- **The addresses are the same.** The process is linked above 4 GB, so the game's whole address
+  space is free and a guest address is a host address.
+- **Unknown code ends the run by name** when the game reaches it, not when a block is translated up
+  to it: `guest: STOP jit: <what> at 0x<address> word 0x<word>`. Data can follow a block's exits.
+  Thumb, `SWP`, `MSR` with a constant, the `QADD` family, and FPSCR vectors and traps are not
+  built. The .text of the USA image has none of them (searched on 2026-12-16); the other titles'
+  images were not searched.
+- **The CPU needs FlagM** (ARMv8.4); the guest refuses to start without it.
+- **A data abort names the game's address**, as on the 32-bit guest. There is no safety net for
+  calls (`seccomp=off` in the log): no untranslated `svc` can run.
+- **Savestates** work, but not across the two guests: the image's bytes differ, and the load is
+  refused by name.
+
+The 32-bit guest of the RG DS and the RG DS Plus is not touched by this. The shared sources have
+`#if defined(__aarch64__)` in three files, and its stripped binary was byte for byte the same
+before and after (2026-12-16).
+
+`tests/guest64` runs every synthetic program, random code and the savestate scripts under both
+guests and compares them. Measured on the RG DDS on 2026-12-16 with 6000 frames of the boss
+recording: 0.69 to 0.94 ms a frame, the mean of each 600.
+
 ## Title patches
 
 A title patch changes a word of the game code at a fixed address of USA Rev 1. Each one first

@@ -55,11 +55,12 @@ ta_case "$ALLA" "tools/preflight.sh"
 ta_case "$ALLA" "CMakeLists.txt"
 ta_case "docs" "docs/development.md" "README.md"
 ta_case "docs" ""
-ta_case "docs guest" "runtime/hle/svc.cpp"
-ta_case "docs guest" "tools/build-guest.sh"
-ta_case "docs guest tools" "tools/run-guest.sh"
-ta_case "docs guest tools" "tests/guest/t_threads_handover.c"
-ta_case "docs guest" "tests/guest/t_threads_other.c"
+ta_case "docs guest guest64" "runtime/hle/svc.cpp"
+ta_case "docs guest guest64" "tools/build-guest.sh"
+ta_case "docs guest64" "runtime/guest64/jit.cpp" "tests/guest64/run.sh" "tools/build-guest64.sh"
+ta_case "docs guest guest64 tools" "tools/run-guest.sh"
+ta_case "docs guest guest64 tools" "tests/guest/t_threads_handover.c"
+ta_case "docs guest guest64" "tests/guest/t_threads_other.c"
 ta_case "docs tools" "tools/device-suite.sh" "tools/device-runall.sh"
 ta_case "docs app tools" "tools/perf-attribute.py"
 ta_case "docs app tools" "docs/perf.md"  # tools/perf-attribute.py reads it: not docs only (round 290)
@@ -74,10 +75,10 @@ ta_case "docs builder builder-apk" "builder/oot3d_builder/sign.py" "tests/builde
 ta_case "docs builder" "tests/builder/run.sh"
 ta_case "docs builder-apk" "builder-apk/src/dev/okarina/builder/V2Signer.java" "tests/builder-apk/run.sh"
 ta_case "pica docs app guest" "runtime/pica/draw.cpp"
-ta_case "pica docs app guest boundary" "runtime/shared/boundary.h"
+ta_case "pica docs app guest guest64 boundary" "runtime/shared/boundary.h"
 ta_case "pica docs" "docs/reference/GPU_Internal Registers - 3dbrew.html"
 if [ "$ta_ok" -eq 1 ]; then
-  echo "ok:   the fast stage's area selection: unknown paths and gate files run everything (23 cases)"
+  echo "ok:   the fast stage's area selection: unknown paths and gate files run everything (24 cases)"
 else
   echo "FAIL: tools/test-areas.sh selects the wrong areas"; fail=1
 fi
@@ -153,7 +154,7 @@ fi
 printf 'docs/development.md\n' >"$FIX/fast-docs.paths"
 expect 0 "preflight --fast over a docs-only change" env FAST_PATHS="$FIX/fast-docs.paths" sh tools/preflight.sh --fast
 case "$LAST_OUT" in
-  *"ok:   fixture tests, areas: docs"*"time  fast stage: "*"PREFLIGHT: PASS (skipped: test areas romtool pica app builder builder-apk guest boundary tools;"*"the full stage's APK and ROM stage"*)
+  *"ok:   fixture tests, areas: docs"*"time  fast stage: "*"PREFLIGHT: PASS (skipped: test areas romtool pica app builder builder-apk guest guest64 boundary tools;"*"the full stage's APK and ROM stage"*)
     echo "ok:   the fast stage runs the mapped areas and names the rest as not run" ;;
   *) echo "FAIL: preflight --fast over a docs-only change:"; printf '%s\n' "$LAST_OUT" | grep -v '^ok:' | sed 's/^/      /'; fail=1 ;;
 esac

@@ -244,13 +244,26 @@ struct sigaction g_fatal_old[NSIG];
 // hle_stop line.
 void fault_line(int sig, const siginfo_t* info, const void* raw) {
   const ucontext_t* uc = static_cast<const ucontext_t*>(raw);
+#if defined(__aarch64__)
+  // The 64-bit guest (runtime/guest64): the fault is in translated code, whose word's address is
+  // the pc and whose w14 is the game's lr, or in our own, named by the low words of pc and x30.
+  const uint32_t word = uc != nullptr ? translated_pc(uc->uc_mcontext.pc) : 0;
+  const bool in_guest = word != 0;
+  const uint32_t pc = in_guest ? word : uc != nullptr ? uint32_t(uc->uc_mcontext.pc) : 0;
+  const uint32_t lr = uc != nullptr ? uint32_t(uc->uc_mcontext.regs[in_guest ? 14 : 30]) : 0;
+#else
   const uint32_t pc = uc != nullptr ? uint32_t(uc->uc_mcontext.arm_pc) : 0;
   const uint32_t lr = uc != nullptr ? uint32_t(uc->uc_mcontext.arm_lr) : 0;
+#endif
   const uint32_t addr = uint32_t(reinterpret_cast<uintptr_t>(info->si_addr));
   const int slot = thread_current_slot_or_none();
   Out o;
   o.str("guest: STOP data abort at pc 0x"), o.hex(pc, 8);
+#if defined(__aarch64__)
+  o.str(in_guest ? " (guest code)" : " (host code)");
+#else
   o.str(pc >= kGuestBase && pc < kGuestEnd ? " (guest code)" : " (host code)");
+#endif
   o.str(", address 0x"), o.hex(addr, 8), o.str(", lr 0x"), o.hex(lr, 8);
   o.str(", thread slot ");
   if (slot < 0) o.str("-1");

@@ -117,6 +117,13 @@ bool poll_patch(const Image& image, const Title* title, unsigned stub_bytes, con
     *why = "poll yield: the stub area's last page is in use";
     return false;
   }
+#if defined(__aarch64__)
+  // The 64-bit guest translates the stub as it does the game: the call, then the branch back.
+  const uint32_t code[] = {
+      0xEF000000u | kSvcPollYield,
+      0xEA000000u | (((resume - (kPollStub + 4 + 8)) >> 2) & 0x00FFFFFFu),
+  };
+#else
   const uint32_t code[] = {
       0xE52DE004u,   // push {lr}
       0xE59FE000u,   // ldr lr, [pc, #0]   -> the word at +0x0C
@@ -125,6 +132,7 @@ bool poll_patch(const Image& image, const Title* title, unsigned stub_bytes, con
       resume,   // where the game goes on: the branch's target
       kSvcPollYield,
   };
+#endif
   void* page = reinterpret_cast<void*>(kPollStub & ~(kPage - 1));
   if (mprotect(page, kPage, PROT_READ | PROT_WRITE) != 0) {
     *why = "poll yield: cannot open the stub page for writing";

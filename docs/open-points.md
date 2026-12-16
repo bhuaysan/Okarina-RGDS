@@ -153,3 +153,8 @@ here.
     to a file on the card. ASSUMPTION: the write waits for the card's write-back; a run with the
     log in memory that still shows such a second would prove it wrong. A measured run writes
     several lines a second; a player's run writes few, and whether it stalls there is not measured.
+17. The RG DDS (Android 16, no 32-bit CPU state) is not supported yet. Its guest is in the tree
+    (`runtime/guest64`, `docs/architecture/04-native-execution.md`), but no APK carries it.
+    Open: the app's part (which display shows which screen, 60 Hz composition, the size of the
+    picture, the sensors' axes), both guests in one APK with the choice made on the device, and
+    savestates in the app there.
