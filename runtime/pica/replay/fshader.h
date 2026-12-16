@@ -203,9 +203,8 @@ void set_pair_log(PairLog log);
 using LoadLog = void (*)(const char* stage, uint64_t key, double ms, bool ok);
 void set_load_log(LoadLog log);
 
-// The linked programs (Cache::get's `linked`): on Android the first start links the list's pairs
-// before play (app/jni/shader_link.h, Args::pairs). A pair that start did not make - a fragment
-// program the list does not hold, a start that was cut short - is not linked by the draw: with
+// The linked programs (Cache::get's `linked`): no start links them before play
+// (app/jni/shader_link.h, Args::pairs). A pair is not linked by the draw that asks for it: with
 // `queue` set (the app's and pica-replay's pair thread, pairlink.h; nullptr by default) a pair
 // without a saved binary is handed to it: its binary key, the vertex shader's GLSL
 // and the fragment shader's (both only for the call: the queue copies what it keeps). The draw

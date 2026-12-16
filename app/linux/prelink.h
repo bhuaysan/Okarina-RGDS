@@ -34,12 +34,8 @@ namespace prelink {
 // fit.
 bool romfs_spec(const char* files, const char* romfs, char* out, size_t out_size);
 
-// The stamp's build identity (shader_prep.h's versionCode on Android, where the APK's versionCode
-// changes with every release): the FNV-1a 64 of the file at `path` - okarina-linux's own,
-// /proc/self/exe - with the top bit cleared, so every other build links the list again (its GLSL
-// may differ; the binaries' keys hold the GLSL's hash, a stamp does not). 0 when the file cannot
-// be read (a hash of 0 is returned as 1): run() then links nothing ahead and says so, since a
-// stamp without the build's identity could match the next build.
+// The stamp's build identity, shader_prep::build_id of okarina-linux's own file (/proc/self/exe);
+// 0: run() then links nothing ahead and says so.
 int64_t build_id(const char* path);
 
 // The top panel's text while the list is made or linked: `phase` shader_prep::Phase, `done` of

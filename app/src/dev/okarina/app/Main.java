@@ -19,7 +19,7 @@
 // The shaders (ROADMAP item 141 slice 2): before the first run of a packaged or imported game in
 // an activity, the program list made from its RomFS is linked into files/shader-cache on four
 // threads behind a screen in the import's look (app/jni/shaders.cpp; Shaders.java); a stamp there
-// (versionCode, GL_RENDERER, GL_VERSION) makes later starts skip it without a screen.
+// (the build, GL_RENDERER, GL_VERSION) makes later starts skip it without a screen.
 // The shell's settings (item 144 slice 4): without assets/settings.properties the defaults come
 // from files/settings.properties, which SettingsScreen.java writes. With it, the screen writes the
 // player's changes to files/settings-override.properties, over the builder's values (item 155).
@@ -222,7 +222,7 @@ public final class Main extends Activity {
     // (Shaders.IDLE..DONE) and its programs done of all; shaderStop(id) stops prepare `id` and
     // any earlier one before its next link.
     private static native String shaderPrepare(String files, String romfs, String code,
-                                               String pack, long versionCode, long id);
+                                               String pack, long id);
     private static native int shaderPhase();
     private static native int shaderDone();
     private static native int shaderTotal();
@@ -1085,23 +1085,16 @@ public final class Main extends Activity {
         }
     };
 
-    @SuppressWarnings("deprecation")
-    private long versionCode() throws PackageManager.NameNotFoundException {
-        final android.content.pm.PackageInfo p =
-                getPackageManager().getPackageInfo(getPackageName(), 0);
-        return Build.VERSION.SDK_INT >= 28 ? p.getLongVersionCode() : p.versionCode;
-    }
-
-    private void prepareShaders(String spec, String elf, long code, Runnable then) {
+    private void prepareShaders(String spec, String elf, Runnable then) {
         final long id = SHADER_IDS.incrementAndGet();
         shaderId = id;
         shaderPack = packedShaders();
         final String files = getFilesDir().getPath(), pack = shaderPack;
         final long t0 = android.os.SystemClock.elapsedRealtime();
-        Log.i(TAG, "shaders: prepare " + id + " for versionCode " + code);
+        Log.i(TAG, "shaders: prepare " + id);
         poll.postDelayed(shaderPoll, 100);
         new Thread(() -> {
-            final String result = shaderPrepare(files, spec, elf, pack, code, id);
+            final String result = shaderPrepare(files, spec, elf, pack, id);
             runOnUiThread(() -> {
                 if (isDestroyed() || shaderId != id) return;
                 shaderId = 0;
@@ -1182,20 +1175,13 @@ public final class Main extends Activity {
             final String fImage = image, fRomfs = romfs, fApk = apkRomfs, fShared = sharedSave;
             final String fGame = gameRomfs;
             final boolean fPackaged = packaged;
-            final long code;
-            try {
-                code = versionCode();
-            } catch (PackageManager.NameNotFoundException x) {
-                refuse(x.getMessage());
-                return;
-            }
             // Item 141 slice 3: the code's materials from the code.elf the run will take (the
             // packaged one unpacked into files/, or the imported one).
             final String elf = !apkRomfs.isEmpty()
                     ? new File(getFilesDir(), PACKED_IMAGE).getPath()
                     : devList ? new File(getFilesDir(), image).getPath()
                     : new File(gameDir(), "code.elf").getPath();
-            prepareShaders(gameSpec, elf, code,
+            prepareShaders(gameSpec, elf,
                            () -> launch(i, cfg, fImage, fRomfs, fApk, fShared, fGame, fPackaged));
             return;
         }

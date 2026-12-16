@@ -1,7 +1,7 @@
 #!/bin/sh
 # The shader cache of a game on the RG DS, for the builder's --shader-cache (docs/builder.md, "The
 # shader cache in the APK"): the first start of a build that carries it copies the programs instead
-# of building them for about 9.5 minutes. Only reads on the device.
+# of building them, and has the pairs that play made there. Only reads on the device.
 #
 # Usage: sh tools/shader-cache.sh pull [--package <name>] [<dir>]
 #   <name>  the app whose cache is taken (default dev.okarina.game; dev.okarina.app is the

@@ -467,8 +467,11 @@ overridden in the game's own storage; the builder's values stay the defaults.
 
 ## The shader cache in the APK
 
-The first start on the RG DS builds 2252 shader programs, which took 9 min 23 s from an empty
-cache (2026-12-15). The measurements below are older, of the 3188 programs the list had before.
+The first start on the RG DS builds 1080 shader programs, which takes 18 s from an empty cache
+(2026-12-16). The game links the pairs of them while it is played, 1.8 s each on a thread of their
+own ([graphics](architecture/06-graphics.md), "The pairs, linked in play"). A pack saves both: the
+wait, and the pairs that the pulled cache already has. The measurements below are older, when the
+first start linked 3188 programs, pairs among them.
 A PC cannot do that work: only the device's own Mali driver makes binaries that it loads again. But
 a cache that one start has made can go into the next APK:
 
@@ -489,8 +492,9 @@ python3 builder/oot3d-builder build --rom <rom> --out <apk> --shader-cache build
 - A key holds the program's text and the driver's strings. With another graphics driver, or after a
   change to our shader translation, the app does not find its keys and builds the programs itself.
   Pull again after such a first start.
-- The pack holds what the pulled cache holds, the leftovers of older builds too (127 of 3315 files
-  in the measurement).
+- The pack holds what the pulled cache holds. Since 2026-12-16 the first start of a new build
+  deletes the binaries of older ones, so a cache pulled after it has no leftovers (before: 127 of
+  3315 files in the measurement).
 - The shaders come from the game. The cache stays out of git, and the APK is for the player's own
   use, as before.
 

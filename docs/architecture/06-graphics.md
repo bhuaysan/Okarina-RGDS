@@ -392,12 +392,15 @@ program pipeline object. A new fragment shader then linked alone.
 
 A later spike measured the draw call itself on the Mali. A draw with a program pipeline object
 cost the driver 40-41 µs of CPU. A draw with one linked program cost 21-23 µs. So the default is
-now linked pairs again. On Android the first start links the pairs before play (see "The program
-list, linked before play"). A pair that still has no saved binary is linked on a separate thread,
-and the draw uses the separable programs meanwhile. That thread has its own EGL context and runs
-at nice 19. This is too slow to rely on: the maintainer's first fight against Ganondorf linked 64
-pairs in play, 3.4-10 s each, and counted 16.1 s of silence (2026-12-15, before the pairs were
-linked at the first start).
+now linked pairs again on Android. A pair that has no saved binary is linked on a separate thread
+the first time a draw asks for it, and the draw uses the separable programs meanwhile. That thread
+has its own EGL context and runs at nice 19. The binary is saved, so a pair is linked once.
+
+This was too slow once: the maintainer's first fight against Ganondorf linked 64 pairs in play,
+3.4-10 s each, and counted 16.1 s of silence (2026-12-15). For a day the first start linked the
+pairs before play instead, which took 9.4 minutes. Since the vertex program's text is quicker to
+link and the list holds every fragment program that the runs drew, a pair takes 1.8 s beside the
+game and the fight runs without a stutter. "The pairs, linked in play" has the measurement.
 
 The RG DS Plus draws with the separable programs again (`app/linux/cli.h`, `kShipLever`). Under
 Panfrost each linked pair held about 3.5 MB of the app's memory, and nothing ever freed a pair.
@@ -413,26 +416,26 @@ the render thread. `--lever 24` brings the linked pairs back for a comparison.
 The renderer saves each linked program's binary in the app's private directory `shader-cache`.
 The key is a 64-bit FNV-1a hash of the program's GLSL plus the driver's `GL_RENDERER` and
 `GL_VERSION` strings. A later start loads the binary with `glProgramBinary` in about 1 ms. The
-Mali driver does not keep these programs between runs by itself. They are larger than the 64 KB
-that its own cache takes per entry. The binaries are driver-specific, so the app makes them on
+binaries are driver-specific, so the app makes them on
 the device, not at build time.
 
 ### The program list, linked before play
 
-The first start links every program that the game can need before play starts:
+The first start links the stage programs that the game can need before play starts:
 
 1. The app walks the RomFS and decodes every material of every model.
 2. It sends each material's register words through the renderer's own decoders, so each list
    entry is exactly what a draw of that material asks for.
 3. It links the 1078 fragment programs into the cache on four threads, each thread with its own
    EGL context in one share group.
-4. On Android it links the pairs too: each fragment program with the vertex program, then the 94
-   that were seen with the vertex program's instanced variant (`app/jni/seen_instanced.h`), 1172
-   pairs. `okarina-linux` links none, because it draws with the separable programs.
-5. It writes a stamp with the app's version code and the driver strings.
+4. It deletes the binaries that this build cannot look up (see "After an update").
+5. It writes a stamp with the build's identity and the driver strings.
 
-An APK can carry the cache of an earlier first start. Steps 3 and 4 then copy each program from it,
-which took 5.4 s in all on the RG DS for the 3188 programs of the list then (2026-12-15). [The
+No handheld links pairs here. `shader_link::Args::pairs` still turns that on, for a comparison.
+
+An APK can carry the cache of an earlier start. Step 3 then copies each program from it, and the
+pairs in it after the list, which took 5.4 s in all on the RG DS for a cache of 3188 programs
+(2026-12-15). [The
 builder's page](../builder.md) has the details ("The shader cache in the APK").
 
 A spike measured the list against nine recorded plays. It held 125 of the 132 fragment programs
@@ -440,32 +443,62 @@ that the plays met (94.7 %). The link took 33.7 s on one thread and 12.0 s on fo
 with a matching stamp links nothing. A program that the list missed links in play, and the app
 logs it.
 
-The pairs are the long part, because each pair's link compiles the vertex program again.
+On the RG DS, nine first starts with both shader caches empty (2026-12-16) took 18.1-18.6 s: the
+list 2.5 s, the 1080 links 15.5-15.9 s. With the pairs before play the same took 9.4 minutes, and
+16.9 minutes with every instanced pair. After such a start and one of the
+replays below the shader cache has 7-9 MB; with the pairs before play it had 51 MB.
 
-One first start each, before and after the instanced pairs were cut to those seen:
+### The pairs, linked in play
 
-| First start on the RG DS, four threads, empty cache (2026-12-15) | Every pair | Plain pairs and the 94 |
-| --- | --- | --- |
-| programs, pairs among them | 3188, 2124 | 2252, 1172 |
-| the list | 2.4 s | 4.0 s |
-| the links | 16.8 min | 9.3 min |
-| in all | 16.9 min | 9.4 min |
-| the shader cache afterwards | 90 MB | 51 MB |
+The RG DS's developer app replayed three recordings, each three times, and each time as a first
+start with both shader caches empty (2026-12-16, `--ei shaders 1 --ei profile 1`). "After 10 s"
+leaves out the first ten seconds of the run. 32728 silent samples count as one second.
+
+| Recording | Pairs linked in play | Seconds under 58 guest frames after 10 s | The worst second | Silence after 10 s |
+| --- | --- | --- | --- | --- |
+| the fight against Ganondorf, 498 s | 115, median 1.8-1.9 s, at most 3.1 s | 3, 1, 2 | 57 | 0.29, 0.27, 0.25 s |
+| Hyrule Field, 235 s | 84, median 1.7-1.8 s, at most 2.8 s | 1, 2, 1 | 54 | 0.16, 0.19, 0.18 s |
+| Kokiri Forest, 335 s | 71, median 1.7-1.8 s, at most 2.7 s | 0, 0, 0 | 58 | 0.09, 0.15, 0.08 s |
+
+The same recordings with the cache that a run before had left, one run each: 1-8 pairs linked, no
+second under 58 frames, and 0.05, 0.07 and 0.02 s of silence. So the first visit to a place costs a little that the
+next does not. The longest silence in one second was 0.09 s. These are replays; nobody has played a
+first start of this build yet.
+
+Android has a blob cache of its own for each app, at most 2 MB (`com.android.opengl.shaders_cache`
+in the app's device-protected cache folder). It survives the removal of `shader-cache`, and a pair
+found in it "links" in 4 ms instead of 1.8 s. A measurement of a first start must remove both.
 
 Before the vertex program's text was made quicker to link (see "Vertex shaders, translated at run
-time"), a sample of 32 pairs took 64.5 s on four threads, which is about 71 minutes for all of
-them. The same sample took 15.5 s afterwards.
+time"), a sample of 32 pairs took 64.5 s on four threads. The same sample took 15.5 s afterwards.
 
-The pairs come after the fragment programs, the plain ones before the instanced ones. A start
-that is cut short has then made the more useful part, and the next start loads what is there and
-links the rest. A pair that was not linked before play links in play on the pair thread, in about
-2 s, while the separable programs draw.
+### After an update
+
+A binary's key holds the GLSL and the driver's strings, so a changed translation or a new driver
+never loads a wrong binary. Two things did go wrong until 2026-12-16:
+
+- The stamp named the APK's `versionCode`, which is 1 unless `app/build.sh` is told otherwise. After
+  an update the old stamp counted as current, and the new programs linked in play. The stamp now
+  names the build by a hash of the app's own library (`shader_prep::build_id`), as `okarina-linux`
+  did already with its own file.
+- Nothing deleted the old files. Now the first start of a new build does, after the whole list is
+  linked: it keeps each binary whose key belongs to a program of the list or to one of that
+  program's two pairs, and deletes the other `<16 hex digits>.bin` files. So an update that leaves
+  the shaders alone keeps the pairs that play has made.
+
+On the RG DS the start after an update with unchanged shaders took 2.9 s and kept all 2252 binaries
+(2026-12-16). That a changed translation's files go is checked in `tests/app/t_shader_link.cpp`;
+the device had none. A program that the list does not hold and a run linked in play is deleted too,
+and links once more after each update.
 
 What a lit material says of its own lighting is part of its program: a normal map, its unit, and the
 D0 table. The list takes it from the material (`light_words()` in `runtime/pica/replay/shaderlist.cpp`).
 The stages that code sets, not a material, come from templates in `code.elf` (`List::add_code`).
 
 ### How many of the pairs the game draws
+
+This count chose the pairs while the first start linked them before play. It no longer decides what
+a player waits for, but it says how many pairs play can ask for.
 
 The first start made 2124 pairs while nobody knew which ones the game draws. `pica-replay`
 counts them on the PC: with `PICA_REPLAY_PAIR_LOG=<file>` each replay appends the pairs it drew,
@@ -508,15 +541,15 @@ for the list. They count 14 fragment programs that the runs met and the list the
 The row with the rooms was added after the recording had shown that they are missing, so its 4 is
 no independent result.
 
-The app links the second row's choice, with the 3 instanced pairs that the recordings replayed last
+The app linked the second row's choice until 2026-12-16, with the 3 instanced pairs that the recordings replayed last
 added: 94. The list has since got the 14 programs, so that it holds each of the 504 fragment
-programs that any of these runs drew. With 1078 plain pairs a first start is 1172 pairs, and
+programs that any of these runs drew. With 1078 plain pairs a first start was 1172 pairs, and
 it took 9.4 minutes on the RG DS. The fight against Ganondorf, replayed there after it, linked
 nothing in play (2026-12-15). The device logs of that same fight are among the sources of the 94, so
-it does not test the choice. An instanced pair that nobody saw can still link in play.
+it does not test the choice.
 
 The table names programs by the hash of their GLSL. When the translation changes, the table no longer
-fits. The app then links every instanced pair and says so in its log, and
+fits. A start with `Args::pairs` then links every instanced pair and says so in its log, and
 `tests/rom/checks/shader-list.sh` fails until the table is measured again.
 
 ### Mesa's own cache on the RG DS Plus

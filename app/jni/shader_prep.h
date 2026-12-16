@@ -4,7 +4,7 @@
 // device's driver, the list (runtime/pica/replay/shaderlist.h) and the links
 // (fshader::prelink); Main.java shows the progress.
 //
-// The first start (and a start after a new versionCode or another GL_RENDERER / GL_VERSION)
+// The first start (and a start after another build or another GL_RENDERER / GL_VERSION)
 // makes the list from the RomFS and links every program of it into the shader cache on
 // kThreads threads; then it writes the stamp, and only when the list was whole and every link
 // went in: a list with an undecoded material (a cut RomFS) or a link that failed is never stamped
@@ -56,11 +56,35 @@ struct Stop {
   bool now() const { return stops != nullptr && stops->asked(id); }
 };
 
+// The build's identity in the stamp: the FNV-1a 64 of the file at `path` - the app's own code
+// (Android: liboot3d.so, okarina-linux: /proc/self/exe) - with the top bit cleared, so the start
+// after any other build goes through the list again, as its GLSL may differ. The APK's versionCode
+// does not say that: it is 1 unless app/build.sh is told otherwise, and an update with another
+// translation kept the old stamp and linked in play (found 2026-12-15). 0 when the file cannot be
+// read or is empty (a hash of 0 is returned as 1): the caller then links nothing ahead, since a
+// stamp without the build's identity could match the next build.
+inline int64_t build_id(const char* path) {
+  const int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return 0;
+  uint64_t h = 0xCBF29CE484222325u;
+  uint8_t buf[1 << 14];
+  ssize_t n;
+  bool any = false;
+  while ((n = read(fd, buf, sizeof buf)) > 0) {
+    any = true;
+    for (ssize_t i = 0; i < n; ++i) h = (h ^ buf[i]) * 0x100000001B3u;
+  }
+  close(fd);
+  if (n < 0 || !any) return 0;
+  const int64_t id = int64_t(h & 0x7FFFFFFFFFFFFFFFu);
+  return id != 0 ? id : 1;
+}
+
 // --- the stamp ---------------------------------------------------------------------------------
 // One text file in the shader cache, "shader-list 2" (1: before the first start made Android's
-// linked pairs; a stamp of that kind is not current, so the start after the update makes them) and one line each for the versionCode, the
-// driver's GL_RENDERER and GL_VERSION (the strings fshader.cpp's binary keys hold), and the
-// number of programs linked. False when a string holds a line break (it could not be read back
+// linked pairs) and one line each for the build ("versionCode", the line's first use; now
+// build_id()), the driver's GL_RENDERER and GL_VERSION (the strings fshader.cpp's binary keys
+// hold), and the number of programs linked. False when a string holds a line break (it could not be read back
 // as written) or the text does not fit.
 inline bool stamp_text(char* out, size_t size, int64_t version_code, const char* renderer,
                        const char* version, uint32_t programs) {

@@ -55,8 +55,8 @@ def _parser() -> argparse.ArgumentParser:
                         "device's; the in-game menu can change it)")
     b.add_argument("--shader-cache", type=Path, default=None, metavar="DIR",
                    help="a shader cache pulled from an RG DS (tools/shader-cache.sh pull): the "
-                        "first start copies it instead of building the shaders for about 17 "
-                        "minutes, as long as the device has the same graphics driver")
+                        "first start copies it instead of building the shaders, as long as "
+                        "the device has the same graphics driver")
     sh = sub.add_parser("shell", help="sign the template as the release shell, which imports "
                                       "the ROM on the device (no game data)")
     sh.add_argument("--out", required=True, type=Path, help="the shell APK to write")
