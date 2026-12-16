@@ -73,6 +73,9 @@ for p in $pids; do wait "$p" || st=1; done
 [ "$st" -eq 0 ]
 g++ -o /out/okarina-import /tmp/i/*.o -static-libstdc++ -static-libgcc -Wl,--no-undefined -lpthread
 /out/okarina-import 2>&1 | head -n 1
+# The ETC1 decode with NEON exists on arm64 only (runtime/pica/texture.cpp): its test runs here.
+g++ -std=c++20 -O2 -I runtime/pica -I tests/pica -o /tmp/t_texture tests/pica/t_texture.cpp runtime/pica/*.cpp
+/tmp/t_texture
 # It loads and runs on arm64 glibc: its usage, and its named refusal of a device without KMS.
 /out/okarina-linux --help | head -n 1
 /out/okarina-linux --files /tmp --image c --romfs /r:0:1 --card /dev/null 2>&1 | head -n 1

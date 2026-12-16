@@ -89,6 +89,7 @@ void cpu() {
   CHECK(pipeline::renderer_levers(1, false) == 1 && pipeline::renderer_levers(16, false) == 0);
   CHECK(pipeline::renderer_levers(24, true) == 16 && pipeline::renderer_levers(25, true) == 17);
   CHECK(pipeline::renderer_levers(8, true) == 0 && pipeline::renderer_levers(17, false) == 1);
+  CHECK(pipeline::renderer_levers(184, true) == 176 && pipeline::renderer_levers(128, false) == 128);
   CHECK((pipeline::kRendererLevers & 12u) == 0);  // never the guest's bits 2, 3
   CHECK(pipeline::renderer_levers(56, true) == 48 && pipeline::renderer_levers(32, false) == 32);
   // Bit 0 (kLeverDirect) as given: the defaults 0 and 24 keep it clear (the deferral).

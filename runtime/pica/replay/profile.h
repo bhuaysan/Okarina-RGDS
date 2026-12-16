@@ -127,6 +127,16 @@ const MemStat& tex_mem_marked();
 // <n>, pgmajfault <n>, free pages <before>-><after>" (the counters as differences; "memory not
 // read" when a read failed).
 void format_tex_miss(char* buf, unsigned long size, const TexMiss& m);
+// One guest frame's texture misses, summed while tex_slow_ns is non-zero (textures.cpp adds, the
+// app clears it before a frame and logs one that took long). `by`: misses and their texels by
+// PICA format number.
+struct TexFrame {
+  uint32_t n, spares, by_n[16], by_texels[16];  // spares: those into one (textures.h)
+  uint64_t total_ns, decode_ns, gl_ns, storage_ns;
+};
+extern TexFrame tex_frame;
+// "<n> textures, <s> into spares: ms total <t> decode <d> gl <g> (storage <s>); format <f>: <n> (<kilotexels> K)..."
+void format_tex_frame(char* buf, unsigned long size, const TexFrame& f);
 uint64_t now_ns();
 // Clears every stage's sum and count, and the changes.
 void reset();

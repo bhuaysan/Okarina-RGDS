@@ -17,6 +17,23 @@
 
 namespace textures {
 
+// How a new texture's memory is made. Panfrost keeps a GL_RGBA8 texture in AFBC, Arm's framebuffer
+// compression, and takes every glTexSubImage2D level through a staging buffer and a GPU blit. With
+// the storage made as GL_RGBA8UI, a format it does not compress, and drawn through a GL_RGBA8 view
+// of it (GL_EXT_texture_view or GL_OES_texture_view; same bits, GL_VIEW_CLASS_32_BITS), it writes
+// the texels straight into the texture. On the RG DS Plus (Mesa 25.0.7, 2026-12-16) a bench of 41
+// textures with 172 levels, 3.09 MB, took 39.7 ms the first way and 11.0 ms the second, every
+// level read back equal.
+// Only the textures leave AFBC; the render targets (targets.cpp) keep it.
+enum class Storage {
+  kAuto,  // the view on Panfrost with one of the two extensions, else GL_RGBA8 (the default)
+  kRgba8,  // GL_RGBA8 always: the path before, for A/B (pipeline.h kLeverTexRgba8)
+  kView    // the view wherever an extension gives it: the host's tests
+};
+extern Storage storage;  // read at each upload; set before the first
+// Whether an upload goes through a view now. Needs a current GLES context.
+bool through_view();
+
 class Cache final : public targets::Watcher {
  public:
   Cache() = default;
@@ -34,6 +51,22 @@ class Cache final : public targets::Watcher {
   uint32_t bind(uint32_t n, const pica::TexUnit& t, const uint8_t* src,
                 calls::Log& gl = calls::direct());
 
+  // Spares: GL textures with their storage made and written once, for the next textures of their
+  // size, so that a burst of new ones pays neither glTexStorage2D nor the kernel's fresh pages.
+  // Only with through_view(); elsewhere none is made. On the RG DS Plus (2026-12-16) a bench's
+  // burst of 41 textures took 12.0 ms with storage made at use (1687 page faults) and 3.5 ms
+  // with spares.
+  // How many: for each size, the most one frame has needed so far (want), kSpareBytes in all. The
+  // game's bursts are a scene's textures seen anew, in much the same sizes each time.
+  // new_frame(): a frame record begins. idle(): between frames, with time to spare: makes missing
+  // spares until `budget_ns` has passed, one at least. Binds GL_TEXTURE_2D of the active unit.
+  void new_frame();
+  void idle(uint64_t budget_ns);
+  uint32_t spares() const { return spares_; }        // held now
+  uint32_t spares_used() const { return spares_used_; }  // so far
+  static constexpr uint32_t kSpareBytes = 8u << 20;  // of all spares held, every level
+  static constexpr uint32_t kSpareMax = 256 * 256;   // texels of the largest size kept: about 1 ms
+
   // Physical [addr, addr + size) was written: the textures made from any of those bytes go.
   void written(uint32_t addr, uint32_t size) override;
   // True when a texture held was made from a byte of physical [addr, addr + size): written()
@@ -47,7 +80,24 @@ class Cache final : public targets::Watcher {
   uint32_t bound(uint32_t n) const { return bound_[n]; }
   uint32_t sampler_calls() const { return sampler_calls_; }
 
+  // A texture's two names: `made` holds GL_RGBA8UI storage, `view` is drawn with.
+  struct Viewed {
+    uint32_t made, view;
+  };
+
  private:
+  // A size seen: its misses in this frame, the most in one frame, and its spares.
+  struct Size {
+    uint32_t width, height, levels, bytes;
+    uint32_t frame, want, n;
+    Viewed spare[32];
+  };
+  Size* size_of(uint32_t width, uint32_t height, uint32_t levels);
+  bool take(const pica::TexUnit& t, Viewed* v);
+  static constexpr uint32_t kSizes = 48;  // more sizes than that go without spares
+  Size sizes_[kSizes] = {};
+  uint32_t sizes_n_ = 0, spares_ = 0, spares_used_ = 0, spare_bytes_ = 0;
+
   struct Entry {
     uint32_t addr, bytes, format, width, height, levels, texture;
   };

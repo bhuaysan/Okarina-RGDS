@@ -138,9 +138,25 @@ No replay had silence or an underrun outside the transition seconds. The lowest 
 to 133 MB, the guest's up to 94 MB. The played run had 547 ms of silence in all, 241 ms of it
 between seconds 480 and 490; it has no on-time share, because a played run is not profiled.
 
-**What fails `boss`.** It is one picture, guest frame 5109, about 85 s into the recording. In that
-second the app uploads 41 textures (52-54 ms) and loads 4 shader binaries (5-6 ms), and the
-picture comes 3 or 4 refreshes late. The game draws on meanwhile, so the rule sees no load pause.
+**What failed `boss`.** It was one picture, guest frame 5109, about 85 s into the recording. The
+frame before it, 5108, brings 41 new textures. The game draws on meanwhile, so the rule sees no load
+pause. The texture work of that frame, step by step (2026-12-16, one replay each, the `TEXFRAME`
+line of a measured run):
+
+| Build | Textures of frame 5108 | Decode | GL | 5109, top |
+| --- | --- | --- | --- | --- |
+| before | 53.0 ms | 14.1 ms | 38.4 ms | 2 refreshes late (3 or 4 in P1 of 2026-12-15) |
+| textures stored outside AFBC | 33.5 ms | 13.9 ms | 19.3 ms | 2 |
+| and the decode with NEON, into one kept buffer | 25.7 ms | 6.7 ms | 18.9 ms | 1 |
+| and spare textures made ahead | 17.1 ms | 6.7 ms | 10.3 ms | 1 |
+
+The last two are locked (`perf: END boss`). [Graphics](06-graphics.md) has the how, under "Textures:
+decoded on the CPU". The replay of the fight against Ganondorf, new, old (`--lever 184`), old, new:
+locked, not, not, locked; the top on time 99.99, 99.77, 99.44 and 99.99 %. Panel pictures of the two
+paths are equal byte for byte at frames 5114, 5150 and 8100 of `boss` and 6000 of `kokiri`. At 5150
+the old path alone gives two pictures from run to run, because `--shot` takes the next picture
+shown; one of them is the new path's. At 5112 the two captures differ and no repeat was made.
+
 The window of the earlier boss measurements (150 s warm-up, 65 s measured) began after it.
 
 ## Where the time goes
@@ -266,6 +282,7 @@ equal depth. On the Ganondorf recording that changes 76 pixels in 74 frames, 1 o
 | RG DS Plus: held page flips submitted by a flip thread of their own (`--flip 2`), so the render thread replays the next frames instead of sleeping until a flip's time | boss replay: 10 s windows under 99 % of real time 7 → 0, sound underruns after the first 10 s 1229 → 0; seconds 150-215: 25.9 → 29.8 pictures a second, top on time 76.2 → 86.3 %; Hyrule Field on time 86.8 → 99.6 % (top) | 2026-12-13 |
 | RG DS Plus: a present no longer waits for the flip in flight; one flip in flight and one held behind it (`app/linux/kms.cpp`) | replay of the fight against Ganondorf, seconds 225-300: the render thread's wait for flip events 311, 314 → 54-115 ms a second | 2026-12-14 |
 | RG DS Plus: the DisplayTransfer's copy and the sharp present read one texel per pixel and nothing else (`runtime/pica/replay/targets.cpp`, `app/jni/blit.h`) | the same replay, with the row above: silence after 10 s 580, 781 → 0 ms in four runs; seconds under 59 guest VBlanks 15, 16 → 0-2 of 75 ([Audio](07-audio.md) has the steps) | 2026-12-14 |
+| RG DS Plus: the game's textures stored outside AFBC through a view, ETC1 decoded with NEON, spare textures made in idle time (`runtime/pica/replay/textures.h`) | the 41 new textures of the boss replay's frame 5108: 53 → 17 ms; that replay locked | 2026-12-16 |
 
 The base load of the guest process fell from 11-12 ms to 7.7-8.2 ms a VBlank during the work on
 the gate.

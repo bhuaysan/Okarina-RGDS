@@ -2984,7 +2984,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   argv[argc++] = const_cast<char*>("--boundary");
   argv[argc++] = path;
   char lever[16];
-  // Bits 0, 4, 5 and 6 (pipeline::kRendererLevers) are the renderer's, kept here; the other bits are
+  // Bits 0, 4, 5, 6 and 7 (pipeline::kRendererLevers) are the renderer's, kept here; the other bits are
   // the guest's, which refuses a bit no lever has (exit 2, its log says why).
   if (const unsigned guest_levers = unsigned(g_opt.lever) & ~pipeline::kRendererLevers; guest_levers != 0) {
     snprintf(lever, sizeof lever, "%u", guest_levers);
@@ -3251,6 +3251,9 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       audio_read_before = a.read;
       audio_next += 10000000000ull;
     }
+    // Nothing to replay yet: a millisecond of work ahead. The guest publishes a frame a VBlank,
+    // 16.7 ms.
+    if (boundary::load(c.frame_seq) == k) session_idle(session, 1000000);
     const uint8_t* record;
     uint32_t size;
     bool bad;
@@ -3365,7 +3368,15 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     const uint64_t q0 = profile::query_count, qns0 = profile::query_ns;
     if (late_on) memcpy(st, profile::ns, sizeof st);
     ledger::render().enter(ledger::kReplay);
+    profile::tex_frame = {};
     const int rc = session_frame(session, record, size, k, nullptr);
+    // A frame whose new textures took about a quarter of a picture's 33.3 ms (guest frame 5108 of the
+    // boss replay on the RG DS Plus: docs/architecture/09-performance.md, "What failed boss").
+    if (profile::tex_frame.total_ns >= 8000000) {
+      char burst[400];
+      profile::format_tex_frame(burst, sizeof burst, profile::tex_frame);
+      LOG("TEXFRAME %u: %s", k, burst);
+    }
     ledger::render().enter(ledger::kLoop);
     gpu_timer.stop();
     if (late_on) {
@@ -3825,6 +3836,8 @@ void* run(void*) {
   // Bit 4, the top's 2D draws back to 1:1 (pipeline.h kLeverHud), only with the top on the
   // panel (bit 3): without the stretch the squash would make them too small.
   pipeline::levers = pipeline::renderer_levers(uint32_t(g_opt.lever), top_fills_panel(unsigned(g_opt.lever)));
+  if ((pipeline::levers & pipeline::kLeverTexRgba8) != 0) textures::storage = textures::Storage::kRgba8;
+  LOG("textures: stored as %s (textures.h, Storage)", textures::through_view() ? "RGBA8UI, drawn through an RGBA8 view" : "RGBA8");
   // Before the session's first bind (targets.h: not changed while a Targets is in use).
   targets::native_screens = g_opt.native == 1 || g_opt.native == 2;
   targets::twice_screens = g_opt.native == 2;

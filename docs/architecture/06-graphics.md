@@ -348,7 +348,26 @@ GLES can sample ETC1 directly, so we tried to keep it compressed:
    merged.
 
 What remains is a faster CPU decoder: it decodes each ETC1 block's eight colours once, straight
-into the image. That made the ETC1 decode 4.3 times faster (measurement log, 2026-12-01).
+into the image. That made the ETC1 decode 4.3 times faster (measurement log, 2026-12-01). On arm64
+it uses NEON since 2026-12-16, and every format is decoded with its rows already in GL's order.
+
+**On Panfrost the upload was the main cost.** The driver keeps a `GL_RGBA8` texture in AFBC, Arm's
+framebuffer compression. On the RG DS Plus a bench of 41 textures with 172 levels took 39.7 ms to
+upload, and 10.0 ms with `PAN_MESA_DEBUG=noafbc`. That switch also takes the render targets out of
+AFBC, which had cost pictures in the boss replay. So the renderer makes only the game's textures
+without it (`runtime/pica/replay/textures.h`, `Storage`): the storage is `GL_RGBA8UI`, which the
+driver does not compress, and the draws sample a `GL_RGBA8` view of it (`GL_EXT_texture_view`).
+The bits are the same. The bench took 11.0 ms this way, with every level read back equal. Other
+ways tried in the same bench on 2026-12-16: a pixel buffer 61-63 ms, `GL_BGRA8_EXT` 45.6 ms, an
+array texture with a view 43.4 ms, binding the texture as an image first 19.9 ms.
+
+**Spare textures.** Of those 11-12 ms about 8 are the kernel's fresh pages and the storage's
+creation. The renderer therefore keeps spare textures, made and written once while it waits for the
+next frame (`Cache::idle`, one millisecond a frame, 8 MB at most). For each size it holds as many
+as one frame has needed so far. The bench's burst took 3.5 ms into spares.
+
+Both apply on Panfrost only. The RG DS keeps the plain `GL_RGBA8` path; whether its driver gains
+from a view is not measured. Lever bit 7 (`--lever 184` on the Plus) is the plain path, for A/B.
 
 ### Framebuffers as a cache of VRAM
 

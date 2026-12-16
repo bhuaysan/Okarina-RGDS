@@ -566,6 +566,7 @@ bool one_frame(State& s, const uint8_t* frame, uint32_t size, uint32_t k, const 
   // Round 152: between two frames the app draws its own (the present); the pipeline's record of
   // the GL state it set is not to be trusted after that.
   s.pipeline->forget_gl_state();
+  s.pipeline->new_frame();
   for (uint32_t p = 16, n = 0; ok && p < size; p += u32(frame + p + 4), ++n)
     ok = act(s, frame + p, k, n, stop);
   // The draw the pipeline holds (pipeline.h, repeats) is drawn before the frame ends:
@@ -948,6 +949,8 @@ Session* session_open_state(const char* path, uint32_t* frame) {
   *frame = head[1];
   return session;
 }
+
+void session_idle(Session* session, uint64_t budget_ns) { session->s.pipeline->idle(budget_ns); }
 
 uint32_t session_next(const Session* session) { return session->next; }
 

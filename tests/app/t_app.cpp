@@ -711,12 +711,12 @@ int main(int argc, char** argv) {
     // Bit 0 (pipeline.h kLeverDirect: the direct GL path; clear is the deferral), bit 5
     // (kLeverSeparable) and bit 6 (kLeverSingle: one held draw; clear is the slots) are the renderer's too: 1 and 32 alone, 25, 56
     // and 88 with the panel and HUD; 0, 24 and the default -1 (24) leave them clear.
-    const int masks[9] = {0, 5, 1, 16, 24, 25, 32, 56, 88};
-    const char* const guest[9] = {nullptr, "4", nullptr, nullptr, "8", "8", nullptr, "8", "8"};
-    const uint32_t renderer[9] = {0, 1, 1, 0, 16, 17, 32, 48, 80};
+    const int masks[10] = {0, 5, 1, 16, 24, 25, 32, 56, 88, 184};
+    const char* const guest[10] = {nullptr, "4", nullptr, nullptr, "8", "8", nullptr, "8", "8", "8"};
+    const uint32_t renderer[10] = {0, 1, 1, 0, 16, 17, 32, 48, 80, 176};
     int starts = 0, stops = 0;
     bool queue_set = false;
-    for (int i = 0; i < 9; ++i) {
+    for (int i = 0; i < 10; ++i) {
       int from = 0;
       while (fake::log_line(from) != nullptr) ++from;
       Args a;
@@ -735,9 +735,9 @@ int main(int argc, char** argv) {
       if (guest[i] == nullptr)
         check(strstr(text, "fake guest: lever") == nullptr, "--ei lever 0, 1, 16 or 32 passed --lever on");
       else
-        check(strstr(text, line) != nullptr, "--ei lever 5, 24, 25, 56 or 88 is not the guest's --lever 4 or 8");
+        check(strstr(text, line) != nullptr, "--ei lever 5, 24, 25, 56, 88 or 184 is not the guest's --lever 4 or 8");
       check(pipeline::levers == renderer[i],
-            "the renderer's levers are not bits 0, 5 and 6 and, with bit 3, bit 4 of the mask");
+            "the renderer's levers are not bits 0, 5, 6 and 7 and, with bit 3, bit 4 of the mask");
       // Item 151: without bit 5 (the linked programs, the default) the run has a pair thread
       // (pairlink.h) and the pair queue, both gone at its end; with it (separable) neither.
       int s = 0, e = 0;

@@ -6,6 +6,7 @@
 // pipeline the stops of a texture read in their order.
 #include <GLES3/gl32.h>
 
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "egl.h"
@@ -90,13 +91,8 @@ void draw(pica::Gpu& g, pipeline::Pipeline& p) {
   put(g, 0x22F, 1);
 }
 
-}  // namespace
-
-int main() {
-  const char* why = "";
-  const bool opened = headless::open(&why);
-  if (!opened) printf("no GLES 3.2 context: %s\n", why);
-  CHECK(opened);
+// Every check, with the textures stored as textures::storage says.
+void checks() {
   uint8_t px[32 * 16 * 4];
 
   // An 8x8 RGBA8 texture: GL's row r is the memory's row 7 - r; decoded once, then reused.
@@ -397,6 +393,93 @@ int main() {
           nullptr);
     profile::tex_slow_ns = 0;
   }
+  // Spares (textures.h): none without the view path. With it a frame's two misses of one size are
+  // the stock of that size, made in idle(), used by the next misses - the texture then shows its
+  // own texels, on every level - and made again; new_frame() starts the count anew, so a frame
+  // with one miss does not raise the stock to three. Budget 0: one a call.
+  {
+    textures::Cache cache;
+    rgba8(0x18050000);
+    memcpy(mem(0x18052000), mem(0x18050000), 256);
+    memset(mem(0x18060000), 0x44, 16 * 16 * 4);
+    memset(mem(0x18060400), 0x55, 8 * 8 * 4);
+    const pica::TexUnit a = unit(0x18050000, pica::kTexRGBA8, 8, 8, 1);
+    const pica::TexUnit b = unit(0x18052000, pica::kTexRGBA8, 8, 8, 1);
+    const pica::TexUnit two = unit(0x18060000, pica::kTexRGBA8, 16, 16, 2);
+    const bool on = textures::through_view();
+    cache.new_frame();
+    CHECK(cache.bind(0, a, mem(a.addr)) == pica::kNumRegs);
+    CHECK(cache.bind(0, b, mem(b.addr)) == pica::kNumRegs);
+    CHECK(cache.bind(0, two, mem(two.addr)) == pica::kNumRegs);
+    CHECK(cache.spares() == 0 && cache.spares_used() == 0);
+    cache.idle(0);
+    CHECK(cache.spares() == (on ? 1 : 0));
+    for (int i = 0; i < 4; ++i) cache.idle(0);
+    CHECK(cache.spares() == (on ? 3 : 0));
+    cache.written(0x18050000, 0x20000);
+    CHECK(cache.size() == 0);
+    cache.new_frame();
+    CHECK(cache.bind(1, a, mem(a.addr)) == pica::kNumRegs);
+    CHECK(cache.spares_used() == (on ? 1 : 0));
+    read_level(bound(1), 0, 8, 8, px);
+    for (uint32_t r = 0; r < 8; ++r)
+      for (uint32_t x = 0; x < 8; ++x) CHECK(px[4 * (8 * r + x)] == 16 * x + (7 - r));
+    CHECK(cache.bind(1, two, mem(two.addr)) == pica::kNumRegs);
+    CHECK(cache.spares_used() == (on ? 2 : 0) && cache.spares() == (on ? 1 : 0));
+    read_level(bound(1), 0, 16, 16, px);
+    CHECK(px[0] == 0x44 && px[16 * 16 * 4 - 1] == 0x44);
+    read_level(bound(1), 1, 8, 8, px);
+    CHECK(px[0] == 0x55 && px[8 * 8 * 4 - 1] == 0x55);
+    cache.idle(1000000000);
+    CHECK(cache.spares() == (on ? 3 : 0) && glGetError() == GL_NO_ERROR);
+  }
+  // One whole frame's misses on one line (profile.h, TexFrame).
+  {
+    profile::tex_frame = {};
+    profile::tex_slow_ns = 1;
+    textures::Cache cache;
+    CHECK(cache.bind(0, unit(0x18050000, pica::kTexRGBA8, 8, 8, 1), mem(0x18050000)) == pica::kNumRegs);
+    CHECK(cache.bind(0, unit(0x18051000, pica::kTexA8, 64, 32, 1), mem(0x18051000)) == pica::kNumRegs);
+    profile::tex_slow_ns = 0;
+    profile::tex_slow_n = profile::tex_slow_lost = 0;
+    const profile::TexFrame& f = profile::tex_frame;
+    CHECK(f.n == 2 && f.by_n[0] == 1 && f.by_n[8] == 1 && f.by_texels[8] == 2048);
+    CHECK(f.total_ns >= f.decode_ns + f.gl_ns && f.gl_ns > f.storage_ns);
+    char line[400];
+    profile::format_tex_frame(line, sizeof line, f);
+    CHECK(strncmp(line, "2 textures, 0 into spares: ms total ", 36) == 0);
+    CHECK(strstr(line, "; format 0: 1 (0 K) format 8: 1 (2 K)") != nullptr);
+  }
   CHECK(glGetError() == GL_NO_ERROR);
+}
+
+}  // namespace
+
+// The checks run twice, each in a process and a context of its own (the second run in one context
+// found GL state the first had left): off Panfrost Storage::kAuto is the plain RGBA8 storage, and
+// through a view, as on the RG DS Plus (textures.h, Storage), where this driver has the extension.
+int main() {
+  fflush(stdout);
+  const pid_t child = fork();
+  CHECK(child >= 0);
+  const char* why = "";
+  const bool opened = headless::open(&why);
+  if (!opened) printf("no GLES 3.2 context: %s\n", why);
+  CHECK(opened);
+  if (child == 0) {
+    CHECK(!textures::through_view());
+    checks();
+    fflush(stdout);
+    _exit(0);
+  }
+  int status = 0;
+  CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  const char* ext = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+  const bool has_view = strstr(ext, "GL_EXT_texture_view") != nullptr ||
+                        strstr(ext, "GL_OES_texture_view") != nullptr;
+  textures::storage = textures::Storage::kView;
+  CHECK(textures::through_view() == has_view);
+  printf("texture view extension: %s\n", has_view ? "yes" : "no");
+  checks();
   return pass("textures");
 }
