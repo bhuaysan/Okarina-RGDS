@@ -10,7 +10,7 @@
 # area that reads the path, not only the one named after it: runtime/pica is replayed by the
 # guest's tests and linked into the app's.
 set -eu
-ALL="romtool pica docs app builder builder-apk guest boundary tools"  # tests/run.sh's order (tests/tools checks)
+ALL="romtool pica docs app builder builder-apk guest guest64 boundary tools"  # tests/run.sh's order (tests/tools checks)
 case "${1:-}" in
   --all) echo "$ALL"; exit 0 ;;
   "") ;;
@@ -29,12 +29,13 @@ while IFS= read -r p || [ -n "$p" ]; do
     romtool/*|tests/fixtures/*) add romtool builder ;;  # tests/builder runs romtool on make_fixture's images
     tests/romtool/*|tests/elf-symtab.py) add romtool ;;
     runtime/pica/*|tests/pica/*|tools/gen-pica-names.py) add pica guest app ;;
-    tools/run-guest.sh) add guest tools ;;  # round 133: tests/tools runs it under a pty
-    tests/guest/t_threads_handover.c) add guest tools ;;  # tests/tools builds and runs it
+    runtime/guest64/*|tests/guest64/*|tools/build-guest64.sh) add guest64 ;;
+    tools/run-guest.sh) add guest guest64 tools ;;  # round 133: tests/tools runs it under a pty
+    tests/guest/t_threads_handover.c) add guest guest64 tools ;;  # tests/tools builds and runs it
     runtime/guest/*|runtime/hle/*|tests/guest/*|tools/build-guest.sh|\
     tools/trace-diff.py|tools/azahar-svctrace.py|\
-    tests/capture-*.py) add guest ;;
-    runtime/shared/*) add boundary guest app pica ;;
+    tests/capture-*.py) add guest guest64 ;;  # guest64 is built from the same sources, against the 32-bit guest
+    runtime/shared/*) add boundary guest guest64 app pica ;;
     tests/boundary/*) add boundary guest ;;
     tools/linux/play.sh) add app tools ;;  # tests/tools/boss-check.py runs its state command
     app/*|tests/app/*|tools/linux/*) add app ;;  # tools/linux: okarina-linux cross-build, checked in tests/app

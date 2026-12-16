@@ -1,11 +1,14 @@
 #!/bin/sh
-# Run the guest loader on this host, under qemu-arm.
+# Run the guest loader on this host, under qemu-arm; the 64-bit guest (tools/build-guest64.sh)
+# under qemu-aarch64, by the binary's ELF class.
 # Usage: sh tools/run-guest.sh <image.elf> [seconds] [guest-binary] [guest options...]
 #        defaults: 30 seconds, build/guest/guest; options (e.g. --romfs <file>:<offset>:<size>)
 #        go to the guest after the image, so seconds and guest-binary must be given first.
 #        The real program runs its main loop without end: give it --frames <n> (exit 4).
 #        GUEST_LEVER=<mask> in the environment appends --lever <mask> to the guest's options
 #        (ROADMAP D39, the app's --ei lever): a whole suite runs with a lever on by setting it once.
+#        GUEST_SAVE_DIR=<dir> appends --save-dir <dir> when the options name none: suites that run
+#        at once do not wait for each other's lock on the default, build/save.
 # Exit code: the guest's own (docs/guest-process.md §3: 0 EXIT, 2 refused, 3 STOP, 4 END
 # after --frames), or 137 when the time limit killed it.
 #
@@ -34,7 +37,12 @@ if [ -z "${3:-}" ] && [ -e "$GUEST" ] &&
   echo "run-guest: warning: $GUEST is older than runtime/ sources — run sh tools/build-guest.sh" >&2
 fi
 if [ $# -gt 3 ]; then shift 3; else shift $#; fi
+if [ -n "${GUEST_SAVE_DIR:-}" ]; then
+  case " $* " in *" --save-dir "*) ;; *) set -- "$@" --save-dir "$GUEST_SAVE_DIR" ;; esac
+fi
 if [ -n "${GUEST_LEVER:-}" ]; then set -- "$@" --lever "$GUEST_LEVER"; fi
+QEMU=qemu-arm
+[ "$(od -An -tu1 -j4 -N1 "$GUEST" 2>/dev/null | tr -d ' ')" != 2 ] || QEMU=qemu-aarch64
 exec unshare -Urpf --mount-proc sh -c \
-  'g=$1 i=$2 s=$3; shift 3; timeout --foreground -s KILL "$s" qemu-arm "$g" "$i" "$@"; exit $?' \
-  run-guest "$GUEST" "$IMAGE" "$SECONDS_LIMIT" "$@"
+  'q=$1 g=$2 i=$3 s=$4; shift 4; timeout --foreground -s KILL "$s" "$q" "$g" "$i" "$@"; exit $?' \
+  run-guest "$QEMU" "$GUEST" "$IMAGE" "$SECONDS_LIMIT" "$@"
