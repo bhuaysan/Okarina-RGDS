@@ -155,6 +155,20 @@ here.
     several lines a second; a player's run writes few, and whether it stalls there is not measured.
 17. The RG DDS (Android 16, no 32-bit CPU state) is not supported yet. Its guest is in the tree
     (`runtime/guest64`, `docs/architecture/04-native-execution.md`), but no APK carries it.
-    Open: the app's part (which display shows which screen, 60 Hz composition, the size of the
-    picture, the sensors' axes), both guests in one APK with the choice made on the device, and
-    savestates in the app there.
+    The app's part is in since 2026-12-17: which display shows which screen, 60 Hz composition, the
+    size of the picture, the sensors' axes. The maintainer played it on the RG DDS on 2026-12-16.
+    The RG DS runs as before: replays in the developer app, the app before against the app with the
+    change, default settings, after the first 10 s:
+
+    | Replay | App | Pictures a second | On time, top screen | Pictures late, top | Silence |
+    | --- | --- | --- | --- | --- | --- |
+    | `boss`, 3 runs each | before | 30.1 | 98.86-99.26 % | 30-43 | 28-35 ms |
+    | `boss` | with it | 30.1 | 99.16-99.42 % | 26-33 | 28-50 ms |
+    | `hyrule`, 2 runs each | before | 30.2 | 99.61-99.63 % | 19-20 | 47-51 ms |
+    | `hyrule` | with it | 30.2 | 99.52-99.57 % | 21 | 51-53 ms |
+
+    There each screen is on its panel, a touch on the lower panel reaches the game and one on the
+    upper does not, and `Display.getRotation()` is 0, so the sensors' axes stay as they were.
+    Aiming by hand with this build was not tried on the RG DS.
+    Open: both guests in one APK with the choice made on the device, and savestates in the app on
+    the RG DDS (checked on the host only).
