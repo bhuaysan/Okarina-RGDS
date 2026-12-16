@@ -65,6 +65,7 @@
 #include "../../runtime/shared/boundary.h"
 #include "apk_romfs.h"
 #include "game_romfs.h"
+#include "guest_pick.h"
 #include "audio.h"
 #include "blit.h"
 #include "input.h"
@@ -2761,7 +2762,8 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       g_opt.romfs[0] != '\0' || g_opt.apk_romfs[0] != '\0' || g_opt.game_romfs[0] != '\0';
   char input[1300];
   snprintf(path, sizeof path, "%s/boundary.bin", g_opt.files);
-  snprintf(guest, sizeof guest, "%s/libguest.so", g_opt.libs);
+  if (const int e = guest_pick::pick(g_opt.libs, guest, sizeof guest); e != 0)
+    LOG("guest: the 32-bit guest does not execute here (%s), starting %s", strerror(e), guest);
   if (g_opt.game_romfs[0] != '\0') snprintf(image, sizeof image, "%s/game/code.elf", g_opt.files);
   else if (g_opt.image[0] == '\0') snprintf(image, sizeof image, "%s/libf_boundary_draw.so", g_opt.libs);
   else snprintf(image, sizeof image, "%s/%s", g_opt.files, g_opt.image);

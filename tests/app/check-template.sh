@@ -68,6 +68,8 @@ if grep -q "debuggable" "$OUT/manifest.txt"; then fail "the manifest names debug
 unzip -l "$TPL" >"$OUT/template.list"
 if grep -q "libf_boundary_draw" "$OUT/template.list"; then fail "the template carries libf_boundary_draw.so"; fi
 grep -q "lib/arm64-v8a/libguest.so" "$OUT/template.list" || fail "the template has no libguest.so"
+unzip -p "$TPL" lib/arm64-v8a/libguest.so | file - | grep -q "ELF 32-bit LSB executable, ARM" || fail "libguest.so is not the 32-bit guest"
+unzip -p "$TPL" lib/arm64-v8a/libguest64.so 2>/dev/null | file - | grep -q "ELF 64-bit LSB executable, ARM aarch64" || fail "the template has no 64-bit libguest64.so"
 grep -q "lib/arm64-v8a/liboot3d.so" "$OUT/template.list" || fail "the template has no liboot3d.so"
 grep -q "classes.dex" "$OUT/template.list" || fail "the template has no classes.dex"
 if grep -q "META-INF" "$OUT/template.list"; then fail "the template is signed (META-INF)"; fi
@@ -122,6 +124,7 @@ apk, elf, romfs, props = sys.argv[1:5]
 z = zipfile.ZipFile(apk)
 names = set(z.namelist())
 for n in ("assets/template.json", "classes.dex", "lib/arm64-v8a/liboot3d.so", "lib/arm64-v8a/libguest.so",
+          "lib/arm64-v8a/libguest64.so",
           "assets/game/code.elf", "assets/game/romfs.bin", "assets/settings.properties",
           "assets/ui/stone-light.jpg"):
     assert n in names, "missing " + n
