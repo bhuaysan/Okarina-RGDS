@@ -430,6 +430,15 @@ Hyrule Field took 2.9-3.1 ms of GL calls for 57 draws a frame, against 3.3 ms wi
 (2026-12-13). A fragment program's binary loads in 1-2 ms in play; a pair's took 110-135 ms on
 the render thread. `--lever 24` brings the linked pairs back for a comparison.
 
+The Plus also loads fragment programs ahead (`fshader.h`, `hold_open`). At a run's end the app
+writes the programs its draws took to `drawn.keys` in the shader cache. The next run loads them
+while it waits for the guest's frames, most of them before the first one, and a draw takes the
+loaded program. So this helps from the second visit to a place on; a first visit loads in the draw
+as before. Frame 5108 of the boss replay is published about 31 ms after the app received it,
+against 37 ms without (2026-12-16). The loading stops when `MemAvailable` falls under 400 MB
+(`cli.h`, `kPreloadReserveMb`). Holding all 1078 programs of the cache took 114 MB, so only drawn ones
+are listed. `--lever 312` turns it off for a comparison.
+
 ### The program binary cache
 
 The renderer saves each linked program's binary in the app's private directory `shader-cache`.

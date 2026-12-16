@@ -150,7 +150,39 @@ temperature. The table above stays the last whole round.
 The third `hyrule` lost frame 2968 to a log write that blocked the render thread (open point 16).
 The first `boss` lost frame 5109 on the top panel, below. The second `boss` is locked and has the
 lowest on-time share, 97.42 % in its worst 60 seconds: many single pictures 1 refresh late, most of
-them published in time. Why is not examined.
+them published in time. Their cadence stood at the queue margin; the next round has the change.
+
+**P1 again, the evening of 2026-12-16**, with `v0.0.1-204-gc5d4337-dirty` (package `8804dba7c0a2`,
+on the charger): **pass**. All 9 counted runs are locked and the 3 uncounted ones too, none with a
+picture 2 or more refreshes late outside the transition seconds.
+
+| Scene | On time, the worse panel | Worst 60 seconds |
+| --- | --- | --- |
+| `kokiri` | 99.96-99.99 % | 99.82 % |
+| `hyrule` | 100 % | 100 % |
+| `boss` | 99.86-99.90 % | 99.65 % |
+
+Two changes since the round before:
+- The fragment programs that earlier runs drew are loaded while the app waits
+  ([Graphics](06-graphics.md), `hold_open`). Frame 5108 is published about 31 ms after the receive
+  instead of 37, and 5109 came at most 1 refresh late in all four `boss` runs.
+- A picture that is shown one refresh after its own moves the cadence by that refresh
+  (`app/jni/ontime.h`, `Slip`). With the programs held and no such move, 11 to 34 pictures of a
+  `boss` run were flipped a refresh late (six runs, one of them not locked). With it 2 to 6 were
+  (the four runs of this round). It moves for one refresh only and at most once in 2 s: a first
+  version without these limits made single longer hitches worse in the host test
+  `measure-ontime`, 77.9 % on time against 88.5 %.
+
+The uncounted `kokiri` ended with `END FAIL` although it played to its end and is locked: a page
+flip was refused at the start (open point 17). So P4 does not hold for this round.
+
+**P2 on battery**, the same build, 23:00 the same day: **pass**. All six replays are locked in
+26.6 minutes; round 2: `hyrule` 100 %, `boss` 99.90 % on time (the worse panel). CPU sensor 45.0 to
+at most 64.4 °C, GPU sensor 63.9 °C; never throttled, CPU 1992 MHz and GPU 800 MHz throughout.
+Nobody read the room's temperature. Both panels stood at full brightness, 1666 of 1666, against
+499 in every chain before. So its power is no comparison with P7 above: 4.89 W on average, 3.5
+hours from 4247 mAh, the charge from 100 to 87 %. The chain on the charger was not repeated with
+this build; its pass is the one of `v0.0.1-199-gcc29621-dirty`.
 
 **What fails `boss`.** It is one picture, guest frame 5109, about 85 s into the recording. The
 frame before it, 5108, brings 41 new textures. The game draws on meanwhile, so the rule sees no load

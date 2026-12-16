@@ -3,16 +3,13 @@
 What is known to be open, as of 2026-12-13 unless a point names a later date. `CLAUDE.md` points
 here.
 
-1. The Plus fails its rate criterion P1 (2026-12-16, `v0.0.1-199-gcc29621-dirty`,
-   `docs/architecture/09-performance.md`, "The round of 2026-12-16"): `kokiri` is locked in 3 of 3
-   replays, `hyrule` in 2 of 3, `boss` in 2 of 3. On 2026-12-15 `boss` was locked in none.
-   - `boss`: guest frame 5109 again, 2 refreshes late on the top panel in one run. The 41 new
-     textures of frame 5108 take 17 ms instead of 53, but the picture is still published about
-     37 to 39 ms after the app received it, and the display's phase decides between 1 and 2
-     refreshes. Of seven replays with the change six are locked. Four shader binaries
-     load in the same second (6.7 ms); that they belong to the same frame is not checked.
-   - `hyrule`: point 16, not textures.
-   - The RG DS uses the new ETC1 decode too. It is tested on arm64, not on the device.
+1. The Plus passes its rate criterion P1 since the evening of 2026-12-16
+   (`v0.0.1-204-gc5d4337-dirty`, `docs/architecture/09-performance.md`, "P1 again"): 9 of 9 counted
+   runs locked, guest frame 5109 of `boss` at most 1 refresh late. Open:
+   - Programs are held only for places the device has drawn before. A first visit loads them in the
+     draw, so frame 5108 would take about 6 ms longer there; that was locked in most runs, not all.
+   - The moved cadence (`ontime.h` `Slip`) also runs on the RG DS and is not measured there. Nor is
+     the new ETC1 decode, which is tested on arm64 only.
 2. A first start with empty shader caches waited 13 s behind the progress text on 2026-12-15,
    then played locked (P5 passes; it was about 50 s on 2026-12-13). The text still says "about
    half a minute". That is a replay's result; the maintainer has not played a first start on
@@ -117,9 +114,9 @@ here.
    - `okarina-linux` shares the deletion and the build's identity. Its build and tests pass; it has
      not run on the Plus with this change.
 
-11. The Plus's heat criterion P2 is passed on the charger (2026-12-16): all six replays locked, the
-   CPU sensor at most 63.3 °C in 26.6 minutes, nothing throttled. Open: the chain on battery with the
-   change. The one of 2026-12-15 failed by point 1's picture, not by heat.
+11. Closed on 2026-12-16: the Plus passes its heat criterion P2, on the charger (the build before
+    point 1's last changes) and on battery (with them, at full brightness). All twelve replays locked,
+    the CPU sensor at most 64.4 °C, nothing throttled (`docs/architecture/09-performance.md`).
 12. In the maintainer's played run on the Plus (2026-12-15, 34 minutes, nothing wrong at the
    device) the app's RSS rose steadily from 106 MB after two minutes to 132 MB at the end, and
    the available memory fell from 503 to 472 MB. The floor of P3 is 256 MB, so a session of that
@@ -153,3 +150,9 @@ here.
     to a file on the card. ASSUMPTION: the write waits for the card's write-back; a run with the
     log in memory that still shows such a second would prove it wrong. A measured run writes
     several lines a second; a player's run writes few, and whether it stalls there is not measured.
+    In the 12 runs of P1 that evening no second had more than 3.8 ms there, so it is rare, not gone.
+17. The first page flip after a panel's mode set can be refused on the Plus: "Device or resource
+    busy" on DSI-1 in the uncounted `kokiri` of 2026-12-16 22:04, the only one of 268 kept runs. One
+    picture of the bottom panel is dropped, the game plays on, but the run ends `END FAIL`, so P4
+    fails. `app/linux/kms.cpp`, `flip_loop`, drops a refused flip and does not try again. ASSUMPTION: the
+    mode set's own commit was still pending; a refusal later in a run would prove it wrong.
