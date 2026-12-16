@@ -100,6 +100,11 @@ struct PatchStats {
   unsigned stub_bytes = 0;
 };
 bool apply_patches(const Image& image, PatchStats* out, const char** why);
+#if defined(__aarch64__)
+// runtime/guest64/jit.cpp: the address of the game's word that the translated code at host_pc
+// belongs to, 0 when host_pc is not in translated code. Safe in a signal handler.
+uint32_t translated_pc(uint64_t host_pc);
+#endif
 
 // --- trap.cpp -----------------------------------------------------------------------------
 // The safety net for a guest svc that was not rewritten. Returns false when the kernel
