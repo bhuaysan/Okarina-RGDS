@@ -31,7 +31,8 @@ nine code references to the entrance table), ev_8e58109d69714c0e; addresses, nev
   P + 0x5C32 the s16 entrance it goes to (0x002E3084, the table read of the change's first step).
 The sweep patches a savestate (docs/savestate.md: PAGES records are guest memory, read by the load
 as they stand): P + 0x5C32 := the entrance, P + 0x5C2D := 20; the loaded game then changes scene
-as if Link had walked into an exit. One run per scene, with that scene's first entrance (or, with
+as if Link had walked into an exit (a grotto also gets the place its exit leads back to, as from a
+hole: return_writes). One run per scene, with that scene's first entrance (or, with
 --every, one per entrance); the run's end state is saved, and its SAVE word 0 must be the entrance,
 else the row says LOST (`-`: the run left no end state).
 
@@ -815,14 +816,55 @@ def write_state(dst, blob):
         f.write(blob)
 
 
+# The way back out of a grotto (read from code.elf with llvm-objdump; addresses, never bytes). The
+# save block holds three 28-byte return places at SAVE + 0x14F0 (the constructor 0x00413554):
+# position, yaw, Link's params, entrance, room, a byte and two words. The grottos (scene 62) and
+# the fairy fountain below a hole (scene 60) are the only scenes whose floor has the exit 0x7FFF,
+# which goes to the entrance of place 1 (0x003366FC-0x0033671C). The game enters them only through
+# a hole (actor 0x9B; its table 0x004D87DC names the first entrance of every group of both scenes),
+# and the hole fills place 1 first (0x003F2200-0x003F2230, the writer 0x0036C494). An entrance the
+# sweep forces skips the hole: with place 1 empty, the exit led to entrance 0 (scene 0) with Link
+# at (0, 0, 0) and params 0. His init spawns no companion for start mode 0 (0x00192428), so
+# Link + 0x1724 stayed null, and the actor 0x11B he stood in wrote through it: the data abort at
+# pc 0x003EF278. Measured 2026-12-16 on the 88 aborted rows of `run --every --random 11` (child)
+# and `12` (adult) from the village base: 88 aborts with place 1 empty, none with it filled.
+RETURN_1 = SAVE + 0x150C                        # place 1 of the three
+RETURN_PARAMS = 0x4FF                           # the params the hole gives (0x003F21F4)
+HOLE_ENTRANCES = frozenset([*range(0x3F, 0x43), *range(0x36D, 0x371), *range(0x598, 0x5C8),
+                            *range(0x5FC, 0x600)])   # the table's 15 groups of four setups
+HOLE_SCENES = (60, 62)                          # the writer leaves place 1 alone there
+PLAY_SCENE, PLAY_LINK, PLAY_ROOM = 0x104, 0x20AC, 0x4C30
+PLAY_FLAGS = (0x222C, 0x2248)                   # the two words the writer keeps
+LINK_POS, LINK_YAW = 40, 0xBE
+
+
+def return_writes(blob, play, entrance, setup):
+    """The write that fills return place 1 with where Link stands in blob, as a hole does, when
+    ENTRANCES[entrance + setup] is a grotto's; else none."""
+    if entrance + setup not in HOLE_ENTRANCES:
+        return []
+    if struct.unpack("<h", peek_blob(blob, play + PLAY_SCENE, 2))[0] in HOLE_SCENES:
+        return []
+    link, = struct.unpack("<I", peek_blob(blob, play + PLAY_LINK, 4))
+    if link == 0:
+        die("the base has no Link: no return place for the grotto entrance %d" % entrance)
+    return [(RETURN_1, peek_blob(blob, link + LINK_POS, 12) + peek_blob(blob, link + LINK_YAW, 2)
+             + struct.pack("<H", RETURN_PARAMS) + peek_blob(blob, SAVE, 2)
+             + peek_blob(blob, play + PLAY_ROOM, 1) + bytes([RETURN_PARAMS & 0xFF])
+             + b"".join(peek_blob(blob, play + o, 4) for o in PLAY_FLAGS))]
+
+
 def patch_state(src, dst, play, entrance, variant=(None, None), cutscene=None):
     """dst := a copy of the state dir src (copy_state) whose game changes to `entrance` on its next
     frame, with the variant's AGE / TIME (parse_variant) and the cutscene's index in its save
-    block."""
+    block, and for a grotto the place its exit leads back to (return_writes)."""
     copy_state(src, dst)
-    write_state(dst, patch_blob(load_state(src), [(play + NEXT, struct.pack("<h", entrance)),
-                                                  (play + TRIGGER, struct.pack("<b", TRIGGER_GO))]
-                                + variant_writes(play, variant, cutscene)))
+    blob = load_state(src)
+    setup = variant_setup(blob, variant, cutscene)[2]
+    write_state(dst, patch_blob(blob, [(play + NEXT, struct.pack("<h", entrance)),
+                                       (play + TRIGGER, struct.pack("<b", TRIGGER_GO))]
+                                + variant_writes(play, variant, cutscene)
+                                + return_writes(blob, play, entrance, setup)))
 
 
 # --- seeded random input (item 149, step 2) ----------------------------------------------------
