@@ -12,6 +12,7 @@ write the s16 entrance at P+0x5C32 and 20 at P+0x5C2D inside a stored run, leave
 as it was, and give a page the state did not store a PAGES record of its own (read back by
 `peek`); `report` must group rows by their STOP line without its frame number and count LOST
 rows; `classify` (imported) must read a row as END / END / yes only on each part's own evidence;
+a grotto's entrance must also fill return place 1 with Link's place in the base, no other one;
 `patch` must refuse to overwrite its source or a dir that is not a state; `patch --age/--time` must
 write AGE_NEXT, TIME and NIGHT with the values of each option (NIGHT by the day range's
 edges) and nothing else, and refuse a bad option value; `variant_label`/`variant_blockers` and the
@@ -1229,6 +1230,56 @@ def main():
     check("base: a frame of 0 refused", code == 2, err)
     code, out, err = tool("base", wr, "--bogus", "1")
     check("base: an unknown option refused", code == 2, err)
+
+    # --- a grotto's entrance also gets return place 1 (SAVE + 0x150C), as from a hole ---
+    link = play + 0x7100
+    hp, lk = bytearray(heap), bytearray(0x200)
+    struct.pack_into("<h", hp, 0x104, 85)
+    struct.pack_into("<I", hp, 0x20AC, link)
+    hp[0x4C30] = 7
+    struct.pack_into("<I", hp, 0x222C, 0xA1A2A3A4)
+    struct.pack_into("<I", hp, 0x2248, 0xB1B2B3B4)
+    struct.pack_into("<3f", lk, 40, 1.5, -2.0, 3.25)
+    struct.pack_into("<H", lk, 0xBE, 0x99FF)
+    hp[0x7100:0x7300] = lk
+
+    def grotto_state(name, scene=85, at=link):
+        h = bytearray(hp)
+        struct.pack_into("<h", h, 0x104, scene)
+        struct.pack_into("<I", h, 0x20AC, at)
+        d = os.path.join(work, name)
+        make_state(d, [(0x00587000, bytes(0x958) + bytes([0x11, 0x02, 0, 0]) + bytes(PAGE - 0x95C)),
+                       (play, bytes(h[:0x6000])), (play + 0x7000, bytes(h[0x7000:0x8000]))])
+        return d
+
+    def place_1(src, entrance, *opts):
+        """The exit code and the page of the return places after a patch to `entrance`."""
+        d = os.path.join(work, "grotto-out.state")
+        code, _, err = tool("patch", src, d, "0x%x" % play, str(entrance), *opts)
+        if code != 0:
+            return code, err
+        with open(os.path.join(d, "guest.bin"), "rb") as fh:
+            return code, mod.peek_blob(fh.read(), 0x00588000, PAGE)
+    gr = grotto_state("grotto.state")
+    full = bytearray(PAGE)
+    full[0xE64:0xE80] = (struct.pack("<3fHHhBB", 1.5, -2.0, 3.25, 0x99FF, 0x4FF, 0x211, 7, 0xFF)
+                         + struct.pack("<II", 0xA1A2A3A4, 0xB1B2B3B4))
+    child, adult = ("--age", "child", "--time", "day"), ("--age", "adult", "--time", "day")
+    for ent, opts, filled in ((0x3F, child, True), (0x3E, child, False), (0x42, child, True),
+                              (0x43, child, False), (0x3D, adult, True), (0x41, adult, False),
+                              (0x36D, child, True), (0x371, child, False), (0x598, child, True),
+                              (0x5C7, child, True), (0x5C8, child, False), (0x5FC, child, True),
+                              (0x600, child, False), (361, child, False)):
+        code, got = place_1(gr, ent, *opts)
+        check("return place 1 for entrance 0x%x %s: %s" % (ent, opts[1], filled),
+              code == 0 and got == bytes(full if filled else PAGE), str(got)[:200])
+    for scene in (60, 62):
+        code, got = place_1(grotto_state("in%d.state" % scene, scene), 0x3F, *child)
+        check("return place 1 is kept when the base stands in scene %d" % scene,
+              code == 0 and got == bytes(PAGE), str(got)[:200])
+    code, got = place_1(grotto_state("nolink.state", at=0), 0x3F, *child)
+    check("a grotto's entrance without Link in the base refused", code == 2 and "no Link" in got,
+          str(got)[:200])
 
     # --- the variant (item 149): --age / --time write AGE_NEXT (P+0x5C00, a byte; not AGE, SAVE+4),
     # TIME (SAVE+0xC, a halfword) and NIGHT (SAVE+0x10, a word), nothing else ---

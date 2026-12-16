@@ -133,8 +133,16 @@ here.
     more.
 14. Closed on 2026-12-16: the first start no longer links pairs, so no choice of instanced pairs can
     be too short (point 10).
-15. Runs played at random from a new game end in a data abort at pc 0x003EF278 (address 0x98C, lr
-    0x00461794) in scene 62 and, three times each, scene 60: 47 as a child and 41 as an adult (2026-12-15, `scene-sweep.py run
-    --every --random 11` and `12`, 1800 frames, the village base). The same scenes stand 300 frames
-    without it, and the 100 % save's random runs did not meet it. Open: whether it is the sweep's
-    forced entrance or a fault a player can reach.
+15. Closed on 2026-12-16: the data abort at pc 0x003EF278 (address 0x98C, lr 0x00461794) in random
+    runs through scenes 62 and 60 came from the sweep's forced entrance; no way for a player to
+    reach it was found. The fault is in the game's own code, in scene 0, after Link has walked out.
+    The exit of both scenes leads to a return place in the save block. The game enters them only
+    through a hole, which fills that place first; the sweep skipped the hole, so the exit led to
+    entrance 0 without Link's companion, and an actor there wrote through the null pointer
+    (`tools/scene-sweep.py`, at `RETURN_1`). Measured from the village base:
+    - The 88 aborted rows run again: 88 aborts with the place empty, none with it filled as the
+      hole does. All 88 then walk back into the village.
+    - Link dropped into the real hole in Kakariko (scene 62), 24 runs each as a child and as an
+      adult: the game fills the place itself, 39 runs walk out to Kakariko, 9 are still inside at
+      the end, none aborts. Scene 60 was not entered through its hole.
+    The sweep and `room-state.py` now fill the place for these entrances.
