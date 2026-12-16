@@ -203,7 +203,14 @@ The file is not a shared library. It is a static 32-bit executable with a librar
 app's native code starts it with `posix_spawn` from the native-library directory, with the
 boundary file's path as `--boundary <path>`.
 
-The guest program is linked statically against the NDK's 32-bit C library for API level 34. A
+The APK carries a second guest, `libguest64.so`, for a CPU without 32-bit state
+([Native execution](04-native-execution.md)). Before each run the app executes `libguest.so` once
+without arguments, which prints its usage and exits. Only when the kernel answers `ENOEXEC` does it
+start `libguest64.so` (`app/jni/guest_pick.h`). The try takes 2 ms on the RG DS and under 1 ms on the
+RG DDS. Android's ABI list cannot decide this: `ro.product.cpu.abilist32` is empty on both devices
+(read on 2026-12-17). The package of the RG DS Plus has no second guest, and nothing is tried there.
+
+The 32-bit guest program is linked statically against the NDK's 32-bit C library for API level 34. A
 build for API level 26 aborted at start with "TLS segment is underaligned".
 
 The guest's standard output and standard error go to a log file in the app's storage. The

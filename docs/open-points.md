@@ -153,8 +153,12 @@ here.
     to a file on the card. ASSUMPTION: the write waits for the card's write-back; a run with the
     log in memory that still shows such a second would prove it wrong. A measured run writes
     several lines a second; a player's run writes few, and whether it stalls there is not measured.
-17. The RG DDS (Android 16, no 32-bit CPU state) is not supported yet. Its guest is in the tree
-    (`runtime/guest64`, `docs/architecture/04-native-execution.md`), but no APK carries it.
+17. The RG DDS (Android 16, no 32-bit CPU state) is not supported yet. Its guest
+    (`runtime/guest64`, `docs/architecture/04-native-execution.md`) is in every APK since 2026-12-17,
+    beside the 32-bit one, and the app picks on the device (`app/jni/guest_pick.h`). The APK is
+    0.5 MB larger. The RG DS takes the 32-bit guest and runs as before (`boss` 99.37 %, `hyrule`
+    99.61 % on time, one run each). On the RG DDS the choice was checked with a small program, not yet
+    in the app.
     The app's part is in since 2026-12-17: which display shows which screen, 60 Hz composition, the
     size of the picture, the sensors' axes. The maintainer played it on the RG DDS on 2026-12-16.
     The RG DS runs as before: replays in the developer app, the app before against the app with the
@@ -170,5 +174,5 @@ here.
     There each screen is on its panel, a touch on the lower panel reaches the game and one on the
     upper does not, and `Display.getRotation()` is 0, so the sensors' axes stay as they were.
     Aiming by hand with this build was not tried on the RG DS.
-    Open: both guests in one APK with the choice made on the device, and savestates in the app on
-    the RG DDS (checked on the host only).
+    Open: a run of the one APK on the RG DDS, savestates in the app there (checked on the host
+    only), and its documentation.
