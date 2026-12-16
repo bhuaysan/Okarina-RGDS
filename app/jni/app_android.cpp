@@ -17,6 +17,7 @@
 #include "app_core.h"
 #include "app_log.h"
 #include "blit.h"
+#include "motion.h"
 
 // app_log.h on Android: one liblog line, tag "OOT3D", priority INFO. The line is formatted here
 // and handed to liblog as "%s", which formats it again into its own buffer (a line longer than
@@ -63,6 +64,11 @@ bool chooses_size() { return false; }
 
 extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Main_menuStatus(JNIEnv*, jclass, jint battery) {
   g_battery.store(int(battery));
+}
+
+// The lower screen's rotation for aiming by motion (motion_core.h, to_screen), before start().
+extern "C" JNIEXPORT void JNICALL Java_dev_okarina_app_Main_motionRotation(JNIEnv*, jclass, jint rotation) {
+  motion_rotation(int(rotation));
 }
 
 // app_core.h's display clock on Android: EGL_ANDROID_get_frame_timestamps and

@@ -255,6 +255,9 @@ public final class Main extends Activity {
     private static native String note(long run);
     // The in-game menu (app_android.cpp): the battery in percent for its status line.
     private static native void menuStatus(int battery);
+    // The lower screen's Display.getRotation() (app/jni/motion_core.h, to_screen), before start():
+    // the sensors' axes do not turn with the picture.
+    private static native void motionRotation(int rotation);
     private static final int NOTE_MS = 3000;
     // Round 138 (ROADMAP item 74): a system event for the game, written into the boundary's
     // app_event word (runtime/shared/boundary.h, "System events"; app/jni/input.cpp): HOME (1) or
@@ -1220,6 +1223,8 @@ public final class Main extends Activity {
                 ? "synthetic" : "files") + "; frames " + (frames > 0 ? frames : "no limit"));
         started = true;
         shown = true;
+        final Display lower = getSystemService(DisplayManager.class).getDisplay(displayId[1]);
+        motionRotation(lower != null ? lower.getRotation() : 0);
         run = start(surface[0], surface[1], displayId[0], displayId[1], getFilesDir().getPath(),
               getApplicationInfo().nativeLibraryDir, frames,
               i.getIntExtra("interval", 1), i.getIntExtra("warmup", 0),

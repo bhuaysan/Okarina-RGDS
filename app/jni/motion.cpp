@@ -42,6 +42,7 @@ constexpr int kIdWake = 1, kIdSensors = 2;  // the looper's idents
 constexpr const char* kPackage = "dev.okarina.app";  // app/AndroidManifest.xml
 
 std::atomic<int> g_want{kRun};
+std::atomic<int> g_rotation{0};  // motion_rotation()
 int g_wake = -1;  // the eventfd the UI thread writes to wake the thread
 pthread_t g_thread;
 bool g_live = false;  // the UI thread's: a thread to join
@@ -121,6 +122,8 @@ void* motion_thread(void*) {
   }
   if (s.accel == nullptr) LOG("motion: no accelerometer: stillness from the gyroscope alone");
   motion::Core core(g_cfg);
+  const int rotation = g_rotation.load();
+  LOG("motion: the screen is turned by %d degrees against the sensors", rotation * 90);
   bool on = false;
   // The "motion:" line once a second while the sensors are on (Core::describe): the gyro events a
   // second, the bias, stillness, gravity and the angles, for the device run and the pose check.
@@ -163,13 +166,15 @@ void* motion_thread(void*) {
       while ((n = ASensorEventQueue_getEvents(s.queue, ev, 16)) > 0) {
         for (ssize_t i = 0; i < n; ++i) {
           if (!on) continue;  // an event queued before the sensors went off
+          float v[3];
+          motion::to_screen(rotation, ev[i].data, v);
           if (ev[i].type == ASENSOR_TYPE_GYROSCOPE) {
-            core.gyro(ev[i].timestamp, ev[i].data);
+            core.gyro(ev[i].timestamp, v);
             int32_t grav[3];
             core.gravity_words(grav);
             input_gyro(core.angle(0), core.angle(1), core.angle(2), grav);
           } else if (ev[i].type == ASENSOR_TYPE_ACCELEROMETER) {
-            core.accel(ev[i].timestamp, ev[i].data);
+            core.accel(ev[i].timestamp, v);
           }
         }
       }
@@ -183,6 +188,8 @@ void* motion_thread(void*) {
 }
 
 }  // namespace
+
+void motion_rotation(int rotation) { g_rotation.store(rotation & 3); }
 
 void motion_start(const motion::Config& cfg) {
   motion_stop();

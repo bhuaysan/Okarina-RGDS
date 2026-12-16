@@ -311,7 +311,10 @@ accumulated angles (yaw, pitch, roll) and a low-passed gravity vector into the i
 | `input_grav_x`, `_y`, `_z` | 1/512 g | in the lower panel's frame; all three 0 means no sensor |
 
 The axes are the player's: yaw is positive when the device turns left, roll is positive when
-it rolls clockwise. A thread of its own keeps the sensor events out of the queue of the UI
+it rolls clockwise. Android reports the sensors in the device's natural orientation and does not turn
+them with the picture. The app therefore turns each event by the lower screen's
+`Display.getRotation()` (`app/jni/motion_core.h`, `to_screen`). The RG DS reports 0, so nothing
+changes there. The panels of the RG DDS are portrait by nature and report 1. A thread of its own keeps the sensor events out of the queue of the UI
 thread and the render thread.
 
 The guest's `hid:USER` turns the angles into ring entries. We read from the game code how the

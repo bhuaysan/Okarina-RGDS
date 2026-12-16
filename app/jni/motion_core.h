@@ -49,8 +49,8 @@
 
 namespace motion {
 
-// ASSUMPTION: the IMU's axes are the lower panel's natural Android frame (X right, Y up the
-// screen, Z out of the screen; `SensorEvent - Android Developers.txt`, the coordinate system;
+// ASSUMPTION: the IMU's axes, turned by to_screen(), are the lower panel's Android frame (X right,
+// Y up the screen, Z out of the screen; `SensorEvent - Android Developers.txt`, the coordinate system;
 // confirmed by the owner's pose check 2026-12-04: the IMU is in the lower half) and the player
 // holds the lower half as a 3DS's, its screen facing up towards them; then turning left
 // (counter-clockwise from above) is +Z, the top edge coming towards the player (the view looks
@@ -81,6 +81,25 @@ constexpr int kReacquireMax = 120;          // and at the most (60 s)
 // 7 ms on the RG DS), so that the guest's one read a frame gets a mean, not one noisy event.
 constexpr int64_t kGravityTauNs = 50'000'000;
 constexpr double kStandardGravity = 9.81;   // m/s^2 per g (the SensorEvent page's "g = 9.81")
+
+// The sensors report in the device's natural orientation, whatever way the picture is turned
+// (`SensorEvent - Android Developers.txt`, the coordinate system: the axes are not swapped when
+// the screen's orientation changes). This turns a gyroscope or accelerometer event about Z into
+// the axes of the screen as the player sees it, which is what Core takes. `rotation` is Android's
+// Display.getRotation(): 0-3, the quarter turns of the picture against the natural orientation.
+// The RG DS's panels are landscape by nature (0: nothing changes). The RG DDS's are portrait and
+// run at 1: held to play on 2026-12-16 its accelerometer read +4.20 +0.28 +8.52 m/s^2, the top
+// edge's share of gravity on the sensor's X, and tilting the device rolled the view.
+inline void to_screen(int rotation, const float v[3], float out[3]) {
+  const float x = v[0], y = v[1];
+  out[2] = v[2];
+  switch (rotation & 3) {
+    case 0: out[0] = x, out[1] = y; break;
+    case 1: out[0] = -y, out[1] = x; break;
+    case 2: out[0] = -x, out[1] = -y; break;
+    case 3: out[0] = y, out[1] = -x; break;
+  }
+}
 
 struct Config {
   bool enable = true;   // false: the angles stay 0
