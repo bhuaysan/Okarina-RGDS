@@ -12,7 +12,7 @@ sudo dnf install cmake ninja-build gcc-c++ make binutils podman qemu-user qemu-u
 | `g++` | 16.2.1 (Red Hat 16.2.1-3) | `romtool`, the renderer, the host tests |
 | `cmake` / `ninja` | 4.3.0 / 1.13.2 | build |
 | `python3` with `cryptography` | 50.0.0 | fixtures, gates, the builder's signing |
-| `qemu-arm` (`qemu-user`) | 11.1.3 | the guest on the host (`tools/run-guest.sh`) |
+| `qemu-arm`, `qemu-aarch64` (`qemu-user`) | 11.1.3 | the guests on the host (`tools/run-guest.sh`) |
 | `podman` with `qemu-user-static-aarch64` | 6.2.1 | the arm64 container of `tools/linux/build.sh` (`--image` makes it once) |
 | Mesa EGL + GLES 3.2 (`libglvnd-devel`, `mesa-libEGL-devel`) | pkg-config `egl` 1.5, `glesv2` 3.2 | `pica-replay` and the renderer's tests; the build fails by name without them |
 | JDK (`java-25-openjdk-devel`) | `javac` 25.0.5 | the APKs (`app/build.sh`, `builder-apk/build.sh`; both compile with `--release 11`) |
@@ -51,8 +51,9 @@ The app's native library and its APK are built by `sh app/build.sh <out-dir>`: t
 | Command | What it does | Verdict line |
 | --- | --- | --- |
 | `sh tools/build-guest.sh [out-dir]` | builds the 32-bit guest process (`runtime/guest` + `runtime/hle`) with the NDK | `GUEST BUILD: PASS <path>` |
+| `sh tools/build-guest64.sh [out-dir]` | builds the 64-bit guest process, which translates the game's code (`runtime/guest64` + `runtime/guest` + `runtime/hle`) | `GUEST64 BUILD: PASS <path>` |
 | `sh tests/guest/build.sh <out-dir>` | builds the synthetic ARMv6K test programs | `GUEST FIXTURES: PASS <path>` |
-| `sh tools/run-guest.sh <image.elf> [seconds] [guest]` | runs the guest process on this host under `qemu-arm`, in a pid namespace, with a time limit | the guest's exit code; 137 if the limit killed it |
+| `sh tools/run-guest.sh <image.elf> [seconds] [guest]` | runs the guest process on this host under `qemu-arm` (the 64-bit guest under `qemu-aarch64`), in a pid namespace, with a time limit | the guest's exit code; 137 if the limit killed it |
 
 Three things about this that cost time once and need not again:
 
