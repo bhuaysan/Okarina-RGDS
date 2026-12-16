@@ -687,6 +687,7 @@ struct DisplayClock {
     // shown at their queued refresh (within half a period), later, earlier.
     int64_t target = 0;
     uint32_t target_frame = 0;  // the frame of that picture (Start::pace 1: vblank_spacing)
+    ontime::Slip slip;  // a queued picture that missed its refresh moves the cadence
     uint64_t on_time = 0, later = 0, earlier = 0;
     bool timing = false;  // the compositor's timing on this surface
     int64_t latency = 0;  // round 153: its composite-to-present latency (0: unknown)
@@ -754,6 +755,7 @@ struct DisplayClock {
     int64_t spacing = picture_spacing(unsigned(g_opt.lever));
     if (g_opt.pace == 1 && c.target != 0) spacing = vblank_spacing(spacing, int64_t(frame - c.target_frame));
     c.queued_at = int64_t(now_ns());
+    if (c.target != 0) c.target += c.slip.take(c.target_frame);
     const int64_t t = picture_refresh(c.target, c.queued_at, v[0], v[2], v[1], spacing,
                                       queue_margin(g_opt.native));
     if (t == 0 || !platform::present_at(display, s, t - v[1] / 2)) return 0;
@@ -767,6 +769,7 @@ struct DisplayClock {
     c.lost += uint64_t(c.count);
     c.count = 0, c.last = 0, c.on = false;
     c.target = 0, c.timing = false;  // round 130: the next picture goes to the first refresh
+    c.slip = {};
     c.recents = 0;                   // round 148
     c.qp.forget(), c.phase_on = false;  // ROADMAP item 111 (a)
     if (!usable) return;
@@ -903,6 +906,7 @@ struct DisplayClock {
           if (t < p.target - kRefresh / 2) ++c.earlier;
           else if (t > p.target + kRefresh / 2) ++c.later;
           else ++c.on_time;
+          c.slip.shown(p.frame, p.target, t, kRefresh);
         }
         // ROADMAP item 111 (a): where it landed against its queued refresh (QueuePhase).
         if (c.phase_on && p.target != 0) {

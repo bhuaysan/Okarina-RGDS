@@ -100,9 +100,10 @@
 //   measure-gpu-margin, measure-gpu-margin-1x  frames completing 26 ms after their swap: at the
 //                 4 ms queue margin (1x) some pictures complete after the composition queued for,
 //                 at --ei native 2 (11 ms) none
-//   measure-gpu-done  the run of present-queue-run on a fake display whose frames complete 30 ms
-//                 after their swap: per screen the MEASURE gpu done line counts every new picture
-//                 shown, p50 and p95 in the 30.0-30.1 ms step, the largest at least 30 ms, and
+//   measure-gpu-done  the run of present-queue-run on a fake display whose frames complete 60 ms
+//                 after their swap (longer than a moved cadence leaves them, ontime.h Slip: at
+//                 30 ms only the first ones were late): per screen the MEASURE gpu done line counts every new picture
+//                 shown, p50 and p95 in the 60.0-60.1 ms step, the largest at least 60 ms, and
 //                 more than half of the queued ones completed after the composition queued for
 //                 (it starts 4-21 ms after the swap), as many as the display line's "later" (the
 //                 fake shows a frame at the first composition after its completion);
@@ -114,7 +115,7 @@
 //   late-cause    case by case: not late, not queued, never shown; (a) before (b) before (c)
 //                 before (d), (e), and undecided whenever a time a check needs is not supported
 //                 or pending, with the decisive delay of each
-//   measure-compositor  the queued run, completion 30 ms after the swap, composed by the
+//   measure-compositor  the queued run, completion 60 ms after the swap, composed by the
 //                 display: per screen the MEASURE compositor line reads every picture shown, all
 //                 composed by the display, and every one later than queued is (a)
 //   measure-compositor-gpu  the GPU composition ends 5 ms after its refresh and the fake shows
@@ -2992,6 +2993,45 @@ int main(int argc, char** argv) {
       check(got == E + P, "pace 1: a picture 3 guest VBlanks after the last, ready for 2, is not "
                           "queued 3 refreshes after it");
     }
+    // A queued picture that misses its refresh moves the cadence once (ontime.h Slip). 60 pictures
+    // two refreshes apart, each swapped 12 ms before the vblank of the refresh it is due at, so just
+    // outside the 11 ms margin; every fifth needs 15 ms of GPU work, the others 8, and one whose work
+    // ends after its vblank is shown a refresh later. Its present time is known at the next picture's
+    // swap. Without the move each fifth picture misses (12); with it the first one does, alone.
+    const auto missed = [&](bool moves) {
+      ontime::Slip slip;
+      int64_t target = 0, shown = 0;
+      uint32_t misses = 0, frame = 0;
+      for (int k = 0; k < 60; ++k) {
+        const int64_t swap = E + 2 * k * P - 12000000;
+        if (k != 0) slip.shown(frame, target, shown, P);
+        if (k != 0 && moves) target += slip.take(frame);
+        target = picture_refresh(target, swap, E, 0, P, 2, 11000000);
+        frame = uint32_t(2 * k);
+        const int64_t work = k % 5 == 4 ? 15000000 : 8000000;
+        shown = swap + work > target ? target + P : target;
+        misses += shown != target ? 1 : 0;
+      }
+      return misses;
+    };
+    check(missed(false) == 12 && missed(true) == 1,
+          "a missed refresh does not move the cadence, or moves it more than once");
+    // Pictures queued before the first miss was known make one move, and none follows it for
+    // kSlipRest VBlanks; a picture at its refresh, early, under half a period late or two refreshes
+    // late (a hitch) makes none.
+    {
+      ontime::Slip slip;
+      slip.shown(2, E, E, P), slip.shown(4, E, E - P, P), slip.shown(6, E, E + P / 3, P);
+      slip.shown(6, E, E + 2 * P, P);
+      const bool none = slip.take(6) == 0;
+      slip.shown(8, E, E + P + 1000, P);
+      const bool one = slip.take(10) == P;
+      slip.shown(10, E, E + P, P), slip.shown(10 + ontime::kSlipRest, E, E + P, P);
+      const bool rest = slip.take(12 + ontime::kSlipRest) == 0;
+      slip.shown(12 + ontime::kSlipRest, E, E + P, P);
+      check(none && one && rest && slip.take(14 + ontime::kSlipRest) == P,
+            "the cadence does not move once for a picture one refresh late, then rest");
+    }
     printf("present-queue: %d cases\n", n);
   } else if (strcmp(g_case, "present-queue-run") == 0) {
     fake::frame_timestamps(1);
@@ -3100,7 +3140,7 @@ int main(int argc, char** argv) {
   } else if (strcmp(g_case, "measure-gpu-done") == 0) {
     fake::frame_timestamps(1);
     fake::present_queue(1);
-    fake::render_done(30);
+    fake::render_done(60);
     fake::screen_change_every(2);
     Args a;
     a.image = "paced";
@@ -3142,9 +3182,9 @@ int main(int argc, char** argv) {
              p95, max, late, queued, unknown, later);
       check(n == m || n == m + 1, "not every new picture shown has its completion counted");
       check(unknown == 0, "a completion not known");
-      check(p50 > 30.05 && p50 < 30.15 && p95 > 30.05 && p95 < 30.15,
-            "p50 or p95 not in the 30.0-30.1 ms step");
-      check(max >= 30.0 && max < 40.0, "the largest completion not 30 ms after its swap");
+      check(p50 > 60.05 && p50 < 60.15 && p95 > 60.05 && p95 < 60.15,
+            "p50 or p95 not in the 60.0-60.1 ms step");
+      check(max >= 60.0 && max < 70.0, "the largest completion not 60 ms after its swap");
       check(queued == n, "not every picture counted as queued");
       check(late * 2 > queued, "not more than half the pictures completed after their composition");
       // The fake shows a frame at the first composition after its completion: those completed
@@ -3390,7 +3430,7 @@ int main(int argc, char** argv) {
              strcmp(g_case, "measure-compositor-display") == 0 ||
              strcmp(g_case, "measure-compositor-off") == 0) {
     // ROADMAP item 109: the queued run of measure-gpu-done on a fake display with the
-    // compositor's times. compositor: completion 30 ms after the swap, composed by the display:
+    // compositor's times. compositor: completion 60 ms after the swap, composed by the display:
     // every picture later than queued is (a); -gpu: completion at the swap, a GPU composition
     // that ends 5 ms after its refresh and the picture a refresh later: every one (c), 5.0-5.1 ms;
     // -display: GPU composition in time (2 ms), the display shows each a refresh later: every one
@@ -3400,7 +3440,7 @@ int main(int argc, char** argv) {
                off = strcmp(g_case, "measure-compositor-off") == 0;
     fake::frame_timestamps(1);
     fake::present_queue(display ? 3 : 1);
-    fake::render_done(gpu || display ? 0 : 30);
+    fake::render_done(gpu || display ? 0 : 60);
     fake::compositor(gpu ? 3 : display ? 2 : 1);
     fake::screen_change_every(2);
     Args a;
