@@ -437,6 +437,43 @@ The guest's own time a frame (its MEASURE lines, frames 10001-19200) was 5.17 ms
 and 4.93 ms with the lever: the 6.6 ms a picture in between of the host did not show there, and why
 is not known.
 
+On the RG DS Plus (2026-12-17, the build of `main` d9c7335, the recordings `hyrule` and `boss`
+replayed with `--profile 1 --profile-off 1` and the acceptance's windows, `--lever 56` against
+`1080`, on battery, never throttled, 1992 MHz):
+
+| | hyrule 56 | hyrule 1080 | boss 1080 | boss 56 |
+| --- | --- | --- | --- | --- |
+| top pictures on time | 99.97 % | 99.12 % | 93.49 % | 99.65 % |
+| top pictures 2 or more refreshes late | 0 | 1 | 61 | 3 |
+| guest VBlanks a second | 60.00 | 59.94 | 57.12 | 60.00 |
+| lowest speed, 10-second windows | 100 % | 99 % | 75 % | 100 % |
+| silence (audio frames) | 4001 | 13018 | 426930 | 4001 |
+| `perf: LOAD` guest / app | 6.8 / 14.3 ms | 10.5 / 16.5 ms | 9.2 / 17.9 ms | 5.8 / 14.3 ms |
+
+In the worst second of `boss` with the lever the app was busy 1012 ms (681 ms drawing) and the
+guest 863 ms. The guest counted 0 late steps: it waited for free frame slots, so its VBlanks
+slowed with the app and every step looked on time. The render thread is the limit on the Plus.
+
+Since then the step also asks how many published frames the app has not read, and leaves the
+picture in between out while that queue is full (3 frames), and for the 8 steps after
+(`runtime/hle/interp.cpp`, the app's load). The same replays with `--lever 1080`, one each, with
+the threshold and the wait tried:
+
+| | none | backlog 2, 8 steps | backlog 3, 8 steps (taken) | backlog 2, 2 steps |
+| --- | --- | --- | --- | --- |
+| hyrule: steps with a picture in between | 99 % | 38 % | 92 % | 40 % |
+| hyrule: top pictures on time | 99.12 % | 99.90 % | 99.29 % | 99.69 % |
+| boss: steps with a picture in between | 98 % | 47 % | 74 % | 60 % |
+| boss: top pictures on time | 93.49 % | 99.69 % | 97.14 % | 97.50 % |
+| boss: 2 or more refreshes late | 61 | 3 | 18 | 3 |
+| boss: guest VBlanks a second | 57.12 | 60.00 | 59.93 | 60.00 |
+| boss: silence (audio frames) | 426930 | 4001 | 14136 | 4001 |
+
+With the pictures in between a backlog of 2 is the normal state, so 2 leaves out most of them in a
+scene that keeps time. 3 keeps them where the Plus has room and catches the boss fight's loss of
+speed, but not all of its late pictures. Two replays of the same build (backlog 2, 8 steps) showed
+6972 and 8062 top pictures in `hyrule`, so one replay each is a coarse comparison.
+
 ### Dynamic resolution: out
 
 The plan had dynamic resolution from the start (1.6x to 1.0x with hysteresis). We took it out

@@ -199,7 +199,13 @@ here.
     Open:
     - Nobody has played it. Particles, effects with their own vertices, texture animations and the
       HUD still change at 30 Hz. Whether that shows in motion has not been judged.
-    - The RG DS and the Plus have not run it; their render threads have less room.
+    - The Plus does not hold it (2026-12-17, replays, [Performance](architecture/09-performance.md)):
+      `hyrule` 99.12 % of the top pictures on time, `boss` 93.49 % with the game at 57.1 VBlanks a
+      second and 426930 audio frames of silence. The render thread is the limit, and the guest's
+      own lateness check did not see it. Since then a full frame queue leaves the picture in
+      between out for 8 steps: `boss` 97.14 % on time, 14136 frames of silence, 74 % of its steps
+      blended; `hyrule` 99.29 %, 92 % blended (one replay each). Not yet at the acceptance's
+      level; a sign that comes sooner than a full queue would help. The RG DS has not run it.
     - The limits for a cut and a jump come from the boss recording alone.
     - EUR and JPN are refused: their addresses have not been looked up.
     - Random effects such as the lightning's flicker run faster.
