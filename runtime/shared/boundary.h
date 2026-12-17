@@ -61,7 +61,9 @@
 // accelerometer correction keeps its "up" true. See "Motion" below. 2026-12-17 (the maintainer's
 // approval; layout version 11): app_busy_us (0x480, a cache line of its own), the render
 // thread's CPU time, so the guest's picture in between can see an app that falls behind
-// before its frame queue is full (runtime/hle/interp.cpp).
+// before its frame queue is full (runtime/hle/interp.cpp); app_interp (0x484), whether the player
+// wants the pictures in between now (the menu switches it while the game runs), and guest_interp
+// (0x4c0, a cache line of its own), whether the guest has them for this title.
 #ifndef RUNTIME_SHARED_BOUNDARY_H
 #define RUNTIME_SHARED_BOUNDARY_H
 
@@ -130,6 +132,8 @@ constexpr uint32_t kDefaultWaitMs = 100;
 
 // run_state (guest) and app_request (app).
 constexpr uint32_t kStarting = 0, kRunning = 1, kStopped = 2;
+// guest_interp: the guest placed the hooks for the pictures in between, or the title has none.
+constexpr uint32_t kInterpAvailable = 1, kInterpUnavailable = 2;
 constexpr uint32_t kRun = 0, kStop = 1;
 
 struct Control {              // offset 0, one page
@@ -220,7 +224,10 @@ struct Control {              // offset 0, one page
   uint8_t pad14[0x480 - 0x448];
   uint32_t app_busy_us;       // 0x480 app: its render thread's CPU time in microseconds
                               //       (CLOCK_THREAD_CPUTIME_ID), after each frame; wraps (layout 11)
-  uint8_t pad14a[0x500 - 0x484];
+  uint32_t app_interp;        // 0x484 app: 1 the pictures in between wanted, 0 not; read each step
+  uint8_t pad14a[0x4c0 - 0x488];
+  uint32_t guest_interp;      // 0x4c0 guest: 0 not told, kInterpAvailable or kInterpUnavailable
+  uint8_t pad14b[0x500 - 0x4c4];
   char app_state_path[512];   // 0x500 app: the directory of app_state, NUL-terminated
   char renderer_path[512];    // 0x700 guest: the directory renderer.bin goes into, NUL-terminated
   uint8_t pad15[0x1000 - 0x900];
@@ -263,7 +270,8 @@ static_assert(offsetof(Control, audio_timeouts) == 0x300 && offsetof(Control, au
 static_assert(offsetof(Control, first_frame) == 0x340 && offsetof(Control, app_state) == 0x380);
 static_assert(offsetof(Control, renderer_done) == 0x3c0 && offsetof(Control, guest_state) == 0x400);
 static_assert(offsetof(Control, renderer_ask) == 0x440 && offsetof(Control, renderer_frame) == 0x444);
-static_assert(offsetof(Control, app_busy_us) == 0x480);
+static_assert(offsetof(Control, app_busy_us) == 0x480 && offsetof(Control, app_interp) == 0x484);
+static_assert(offsetof(Control, guest_interp) == 0x4c0);
 static_assert(offsetof(Control, app_state_path) == 0x500 && offsetof(Control, renderer_path) == 0x700);
 static_assert(kAudioFrameBytes == 640 && kAudioRingOffset == 0x1801000 && kAudioRingBytes == 0x5000);
 static_assert(kAudioRingOffset % kPage == 0 && kAudioRingBytes % kPage == 0 && kFileBytes == 0x1806000);

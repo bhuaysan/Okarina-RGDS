@@ -234,6 +234,23 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     else
       echo "FAIL: interp.elf (exit $gc, $gd, as eur $ge)"; grep -a -h -e '^debug' -e '^guest: FAIL' -e '^guest: STOP' "$FIX/guest-interp-plain.txt" "$FIX/guest-interp-lever.txt" "$FIX/guest-interp-eur.txt"; fail=1
     fi
+    # --interp-offer 1 (the app's game run): the hooks placed but the pictures in between off
+    # until the app's word says on - without the boundary that is never: one picture a step. As
+    # the EUR row the run goes on without them, naming why.
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/interp.elf" 30 "$FIX/guest/guest" --title usa --interp-offer 1 >"$FIX/guest-interp-offer.txt" 2>&1; go=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --title eur --interp-offer 1 >"$FIX/guest-interp-offer-eur.txt" 2>&1; goe=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --title usa --interp-offer 2 >"$FIX/guest-interp-offer-2.txt" 2>&1; go2=$?
+    set -e
+    if [ "$go" -eq 0 ] && [ "$goe" -eq 0 ] && [ "$go2" -eq 2 ] &&
+       [ "$(grep -a '^debug: ' "$FIX/guest-interp-offer.txt" | tr '\n' ' ')" = "debug: interp: one picture a step debug: PASS interp " ] &&
+       grep -q '^guest: interp offered$' "$FIX/guest-interp-offer.txt" &&
+       grep -q "^guest: interp not offered: interp: the draw's call is not known for EUR$" "$FIX/guest-interp-offer-eur.txt" &&
+       grep -q '^guest: FAIL interp-offer: 2 is not 1$' "$FIX/guest-interp-offer-2.txt"; then
+      echo "ok:   --interp-offer 1 places the hooks and draws one picture a step until the app switches them on; as EUR the run goes on without them, named; a value other than 1 refused"
+    else
+      echo "FAIL: --interp-offer (exit $go, as eur $goe, value 2 $go2)"; grep -a -h -e '^debug' -e '^guest: FAIL' -e '^guest: interp' "$FIX/guest-interp-offer.txt" "$FIX/guest-interp-offer-eur.txt" "$FIX/guest-interp-offer-2.txt"; fail=1
+    fi
     # The title rows (runtime/guest/title.h, ROADMAP item 145): t_poll_yield with its loop at the
     # EUR and JPN rows' poll sites passes as those rows (as the USA row, whose site holds no
     # branch in it, it is refused by name); t_cfg_title answers each row's region and language

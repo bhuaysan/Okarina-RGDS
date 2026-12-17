@@ -124,7 +124,7 @@ bool g_camera_blended = false, g_scene_blended = false;
 uint32_t g_elapsed = 0, g_earliest = 0, g_smoothed = 0;
 
 struct {
-  uint64_t steps, between, late, cut, behind, models, bones, moved, fresh, jumped;
+  uint64_t steps, between, late, cut, behind, off, models, bones, moved, fresh, jumped;
   uint64_t backlog[kBacklogKinds];
 } g_count;
 uint32_t g_calm = kCalmSteps;   // steps in a row whose backlog was below kBehind
@@ -408,6 +408,16 @@ void interp_set(uint32_t vblank_count) { g_vblank_count = vblank_count; }
 void interp_begin(GuestCpu* cpu) {
   const uint32_t r = cpu->r[0];
   cpu->r[2] = 0;
+  // Switched off (the app's menu, boundary.h app_interp; without the boundary: unless --lever
+  // asked for them): the step is drawn as the game draws it, and nothing is kept, so the first
+  // step after switching on again is one picture, as after a cut.
+  if (!capture_interp_wanted((lever_mask() & kLeverInterp) != 0)) {
+    g_step = Step::idle;
+    g_now->valid = g_before->valid = false;
+    g_busy_have = 0;
+    ++g_count.steps, ++g_count.off;
+    return;
+  }
   History* last = g_now;
   g_now = g_before;
   g_before = last;
@@ -499,10 +509,11 @@ void interp_report() {
   fprintf(stderr, "guest: interp app CPU share over %u steps by tenths, 0-9 %% to 110 %%+: %s; "
           "%llu steps behind by the share alone\n", kBusySteps, busy, (unsigned long long)g_busy_steps);
   fprintf(stderr,
-          "guest: interp %llu steps, %llu in between, %llu late, %llu without (cut or no camera), "
+          "guest: interp %llu steps, %llu switched off, %llu in between, %llu late, %llu without (cut or no camera), "
           "%llu with the app behind (backlog 0/1/2/3: %llu/%llu/%llu/%llu); "
           "models %llu (%llu new, %llu jumped), matrices %llu (%llu blended)\n",
-          (unsigned long long)g_count.steps, (unsigned long long)g_count.between,
+          (unsigned long long)g_count.steps, (unsigned long long)g_count.off,
+          (unsigned long long)g_count.between,
           (unsigned long long)g_count.late, (unsigned long long)g_count.cut,
           (unsigned long long)g_count.behind, (unsigned long long)g_count.backlog[0],
           (unsigned long long)g_count.backlog[1], (unsigned long long)g_count.backlog[2],

@@ -350,6 +350,17 @@ uint32_t capture_backlog() {
   return g_frame - boundary::load(g_boundary.control->frame_done);
 }
 
+uint32_t g_interp_told = 0;   // capture_interp_tell's word, for a boundary set after it
+
+bool capture_interp_wanted(bool otherwise) {
+  return g_boundary.control == nullptr ? otherwise : boundary::load(g_boundary.control->app_interp) != 0;
+}
+
+void capture_interp_tell(uint32_t word) {
+  g_interp_told = word;
+  if (g_boundary.control != nullptr) boundary::store(g_boundary.control->guest_interp, word);
+}
+
 uint32_t capture_app_busy_us() {
   return g_boundary.control == nullptr ? 0 : boundary::load(g_boundary.control->app_busy_us);
 }
@@ -671,6 +682,7 @@ bool capture_boundary_set(const char* path, const char** why) {
     return false;
   }
   boundary::set_state(g_boundary, boundary::kRunning, 0);
+  if (g_interp_told != 0) boundary::store(g_boundary.control->guest_interp, g_interp_told);
   start();
   return true;
 }
