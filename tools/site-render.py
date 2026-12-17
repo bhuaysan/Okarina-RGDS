@@ -9,6 +9,7 @@ release.json (written by the release workflow from the GitHub release):
       "file": "okarina-rgds-builder.apk",
       "size": 11534336,                  # bytes of the APK
       "sha256": "<64 hex>",
+      "plus": {"file": "Okarina.sh", "size": 9437184, "sha256": "<64 hex>"},   # the RG DS Plus's
       "releases": [                      # newest first
         {"tag": "v0.1.0", "date": "2026-12-09", "prerelease": true, "notes": ["...", "..."]}
       ]
@@ -50,6 +51,13 @@ def render(page, rel):
         fail("file must be an .apk name")
     if not isinstance(rel.get("size"), int) or rel["size"] <= 0:
         fail("size must be a positive byte count")
+    plus = rel.get("plus") or {}
+    if plus.get("file") != "Okarina.sh":
+        fail("plus.file must be Okarina.sh")
+    if not re.fullmatch(r"[0-9a-f]{64}", plus.get("sha256", "")):
+        fail("plus.sha256 must be 64 lowercase hex digits")
+    if not isinstance(plus.get("size"), int) or plus["size"] <= 0:
+        fail("plus.size must be a positive byte count")
     releases = rel.get("releases") or []
     if not releases:
         fail("releases is empty")
@@ -66,11 +74,15 @@ def render(page, rel):
         "size": size_text(rel["size"]),
         "file": rel["file"],
         "sha256": rel["sha256"],
+        "plusfile": plus["file"],
+        "plussize": size_text(plus["size"]),
+        "plussha256": plus["sha256"],
     }
     hrefs = {
         # The tag's own asset URL: /releases/latest skips pre-releases and answers 404 while
         # every release is one (observed 2026-12-10: 404 on /latest, 302 on the tag URL of v0.0.1).
         "download": f"{gh}/releases/download/{latest['tag']}/{rel['file']}",
+        "plusdownload": f"{gh}/releases/download/{latest['tag']}/{plus['file']}",
         "notes": f"{gh}/releases/tag/{latest['tag']}",
         "all": f"{gh}/releases",
         "repo": gh,

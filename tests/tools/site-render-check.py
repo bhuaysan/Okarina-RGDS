@@ -13,6 +13,7 @@ fail = 0
 
 GOOD = {"repo": "someone/okarina-rgds", "file": "okarina-rgds-builder.apk", "size": 11534336,
         "sha256": "ab" * 32,
+        "plus": {"file": "Okarina.sh", "size": 9437184, "sha256": "cd" * 32},
         "releases": [{"tag": "v0.2.0", "date": "2026-12-20", "prerelease": True, "notes": ["Second <one>."]},
                      {"tag": "v0.1.0", "date": "2026-12-10", "prerelease": True, "notes": ["First."]}]}
 
@@ -39,6 +40,9 @@ check('href="https://github.com/someone/okarina-rgds/releases/download/v0.2.0/ok
       "site-render: the download points at the newest release's asset by its tag (not /latest, which skips pre-releases)")
 check('data-release="version">v0.2.0<' in page and 'data-release="size">11 MB<' in page
       and f'data-release="sha256">{"ab" * 32}<' in page, "site-render: version, size and hash come from the release")
+check('href="https://github.com/someone/okarina-rgds/releases/download/v0.2.0/Okarina.sh"' in page
+      and 'data-release="plussize">9.0 MB<' in page and f'data-release="plussha256">{"cd" * 32}<' in page,
+      "site-render: the RG DS Plus's download, size and hash come from the release")
 check(page.count('class="release"') == 2 and "Second &lt;one&gt;." in page and "20 December 2026" in page,
       "site-render: the changelog lists both releases, newest first, notes escaped")
 check((out / "style.css").exists() and (out / "fonts").is_dir(), "site-render: the stylesheet and fonts are copied")
@@ -54,6 +58,8 @@ bad_cases = {
     "a tag that is not vX.Y.Z": {**GOOD, "releases": [{"tag": "latest", "date": "2026-12-10", "notes": []}]},
     "a repo that is not owner/name": {**GOOD, "repo": "javascript:alert(1)"},
     "a file that is not an .apk": {**GOOD, "file": "game.cci"},
+    "no RG DS Plus file": {k: v for k, v in GOOD.items() if k != "plus"},
+    "a short RG DS Plus hash": {**GOOD, "plus": {**GOOD["plus"], "sha256": "cd"}},
 }
 for label, rel in bad_cases.items():
     o = work / re.sub(r"\W+", "-", label)

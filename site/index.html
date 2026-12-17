@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Okarina RGDS: download the builder</title>
-<meta name="description" content="A native port of The Legend of Zelda: Ocarina of Time 3D for the Anbernic RG DS. Bring your own copy of the game; the builder turns it into an app. No game data included.">
+<title>Okarina RGDS: download</title>
+<meta name="description" content="A native port of The Legend of Zelda: Ocarina of Time 3D for the Anbernic RG DS, RG DS Plus and RG DDS. Bring your own copy of the game. No game data included.">
 <meta name="color-scheme" content="dark">
 <link rel="preload" href="fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
@@ -41,15 +41,22 @@
   <section class="hero" aria-labelledby="hero-title">
     <div class="hero-copy">
       <p class="logo" aria-label="Okarina RGDS"><span class="logo-word" aria-hidden="true">Okarina</span><span class="logo-line" aria-hidden="true"><span class="logo-tag">RGDS</span></span></p>
-      <h1 id="hero-title">A native port of <cite>The Legend of Zelda: Ocarina of Time&nbsp;3D</cite> for the RG&nbsp;DS.</h1>
-      <p class="lede">Made to play smoothly on the RG DS.</p>
+      <h1 id="hero-title">A native port of <cite>The Legend of Zelda: Ocarina of Time&nbsp;3D</cite> for the RG&nbsp;DS, RG&nbsp;DS&nbsp;Plus and RG&nbsp;DDS.</h1>
+      <p class="lede">Made to play smoothly on Anbernic&rsquo;s two-screen handhelds. 60&nbsp;fps on the RG&nbsp;DDS.</p>
 
       <div class="get">
         <a class="download" data-release-href="download" href="https://github.com/OWNER/REPO/releases/download/v0.0.0/okarina-rgds-builder.apk">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19.5h14"/></svg>
           <span class="download-text">
-            <span class="download-title">Download the builder</span>
-            <span class="download-meta"><span data-release="version">v0.1.0</span> <span data-release="channel">pre-release</span> · <span data-release="size">11 MB</span> · Android APK</span>
+            <span class="download-title">RG DS and RG DDS</span>
+            <span class="download-meta"><span data-release="version">v0.1.0</span> <span data-release="channel">pre-release</span> · <span data-release="size">11 MB</span> · Android, the builder</span>
+          </span>
+        </a>
+        <a class="download" data-release-href="plusdownload" href="https://github.com/OWNER/REPO/releases/download/v0.0.0/Okarina.sh">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19.5h14"/></svg>
+          <span class="download-text">
+            <span class="download-title">RG DS Plus</span>
+            <span class="download-meta"><span data-release="plussize">9 MB</span> · BananaOS, <span data-release="plusfile">Okarina.sh</span></span>
           </span>
         </a>
         <a class="quiet-link" data-release-href="notes" href="https://github.com/OWNER/REPO/releases/latest">Release notes</a>
@@ -65,11 +72,11 @@
       <h2 id="features-title">Features</h2>
     </header>
     <dl class="needs">
-      <div><dt>2&times; resolution</dt><dd>The game is drawn at twice the 3DS resolution.</dd></div>
-      <div><dt>4:3 on the whole top screen</dt><dd>The view is widened to fill the panel. No black bars, nothing stretched.</dd></div>
-      <div><dt>Steady 30&nbsp;fps</dt><dd>The game's own frame rate, held while you play.</dd></div>
-      <div><dt>Save states</dt><dd>Save anywhere and pick up from there.</dd></div>
-      <div><dt>Aim by motion</dt><dd>Tilt the RG DS to aim, as with the 3DS gyro. Switch it on or off and set its sensitivity.</dd></div>
+      <div><dt>60&nbsp;fps on the RG&nbsp;DDS</dt><dd>A picture in between each two of the game's own. The RG&nbsp;DS and RG&nbsp;DS&nbsp;Plus hold a steady 30&nbsp;fps. &ldquo;Pictures a second&rdquo; in the in-game menu switches between 30 and 60.</dd></div>
+      <div><dt>Sharper picture</dt><dd>Three times the 3DS resolution on the RG&nbsp;DDS, twice on the RG&nbsp;DS and RG&nbsp;DS&nbsp;Plus.</dd></div>
+      <div><dt>The whole top screen</dt><dd>On the RG&nbsp;DS and RG&nbsp;DS&nbsp;Plus the view is widened to 4:3. The RG&nbsp;DDS's top panel has the 3DS's own shape. No black bars, nothing stretched.</dd></div>
+      <div><dt>Save states</dt><dd>Save anywhere and pick up from there. On the RG&nbsp;DS.</dd></div>
+      <div><dt>Aim by motion</dt><dd>Tilt the handheld to aim, as with the 3DS gyro. Switch it on or off and set its sensitivity. On the RG&nbsp;DS and RG&nbsp;DDS; the RG&nbsp;DS&nbsp;Plus has no motion sensor.</dd></div>
     </dl>
   </section>
 
@@ -78,16 +85,16 @@
       <h2 id="need-title">What you need</h2>
     </header>
     <dl class="needs">
-      <div><dt>An Anbernic RG DS</dt><dd>Other devices are not supported.</dd></div>
+      <div><dt>An Anbernic RG DS, RG DS Plus or RG DDS</dt><dd>The RG DS and RG DDS with their Android, the RG DS Plus with BananaOS. Other devices are not supported.</dd></div>
       <div><dt>Your own copy of the game</dt><dd>The US (Rev&nbsp;1), European or Japanese version as a decrypted <code>.cci</code> or <code>.3ds</code> file, made from your own cartridge.</dd></div>
-      <div><dt>1.5 GB of free storage</dt><dd>For the build. The finished game takes about 500 MB.</dd></div>
+      <div><dt>1.5 GB of free storage</dt><dd>For the build on Android. The finished game takes about 500 MB.</dd></div>
     </dl>
   </section>
 
   <section class="block" id="install" aria-labelledby="install-title">
     <header class="block-head">
       <h2 id="install-title">Install</h2>
-      <p>On the RG DS. No computer needed.</p>
+      <p>On the RG DS and RG DDS. No computer needed.</p>
     </header>
     <ol class="steps">
       <li><h3>Install the builder</h3><p>Open the downloaded APK and confirm. Android may ask you to allow installs from your browser or file manager.</p></li>
@@ -96,6 +103,17 @@
       <li><h3>Play</h3><p>Confirm the install. The game is now its own app; you can remove the builder.</p></li>
     </ol>
     <p class="aside">To change settings, build again. It installs as an update.</p>
+
+    <header class="block-head block-sub" id="install-plus">
+      <h3>On the RG DS Plus</h3>
+      <p>With a computer that can write to the handheld's card.</p>
+    </header>
+    <ol class="steps">
+      <li><h3>Copy two files to the card</h3><p><code>Okarina.sh</code> and your game file go into the folder <code>roms/3ds</code>.</p></li>
+      <li><h3>Install</h3><p>On the handheld, open the &ldquo;Nintendo 3DS&rdquo; shelf, start &ldquo;Okarina&rdquo; and press A when it says it is installed. The menu restarts.</p></li>
+      <li><h3>Play</h3><p>Start your game from the &ldquo;Nintendo 3DS&rdquo; shelf. The first start checks the whole file and takes a few seconds longer. Hold the home key for 1.5&nbsp;seconds to go back to the menu.</p></li>
+    </ol>
+    <p class="aside">To update, copy the newer <code>Okarina.sh</code> over the old one and start &ldquo;Okarina&rdquo; again. Your saves stay.</p>
   </section>
 
   <section class="block" id="faq" aria-labelledby="faq-title">
@@ -108,16 +126,20 @@
         <p>Okarina RGDS is open source (GPL-3.0-or-later) and contains no game data and nothing from Nintendo. You need a copy you dumped from your own cartridge. We don't share or link to game files, and downloading the game instead is piracy.</p>
       </details>
       <details>
-        <summary><span>What does "natively" mean?</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6l4.5 4.5L12.5 6"/></svg></summary>
-        <p>The game's code runs directly on the RG DS's processor, not inside an emulator. Graphics are translated to OpenGL ES.</p>
+        <summary><span>What does "native" mean?</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6l4.5 4.5L12.5 6"/></svg></summary>
+        <p>The game's code runs directly on the handheld's processor, not inside an emulator. Graphics are translated to OpenGL ES. The RG DDS's processor cannot run the game's 32-bit code as it is, so there the port translates it first.</p>
       </details>
       <details>
         <summary><span>Which game files work?</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6l4.5 4.5L12.5 6"/></svg></summary>
         <p>The US version (Rev&nbsp;1), the European version or the Japanese version, decrypted, as <code>.cci</code> or <code>.3ds</code>. <code>.cia</code> and <code>.cxi</code> files are not accepted. The builder checks the file before it builds.</p>
       </details>
       <details>
-        <summary><span>Why only the RG DS?</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6l4.5 4.5L12.5 6"/></svg></summary>
-        <p>The RG DS is an affordable handheld with two screens, and it is fast enough for 3DS games once they are optimized for it. This port is tuned for that one device.</p>
+        <summary><span>Why only these handhelds?</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6l4.5 4.5L12.5 6"/></svg></summary>
+        <p>They have two screens like the 3DS, and they are fast enough for the game once it is optimized for them. The port is tuned and tested on each of the three.</p>
+      </details>
+      <details>
+        <summary><span>Why 60&nbsp;fps only on the RG DDS?</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6l4.5 4.5L12.5 6"/></svg></summary>
+        <p>The game itself runs at 30. For 60, the port draws a picture in between each two of the game's, which is nearly twice the drawing work. The RG DDS has room for it. On the RG DS and RG DS Plus it does not run smoothly enough, so they keep 30; you can still try 60 in the in-game menu.</p>
       </details>
       <details>
         <summary><span>Something looks or plays wrong.</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 6l4.5 4.5L12.5 6"/></svg></summary>
@@ -146,11 +168,16 @@
     </header>
     <div class="source">
       <p>Written clean-room from public documentation and observed behaviour. No code is taken from emulators or decompilations.</p>
-      <p><strong>Made with AI.</strong> The code is written by AI agents (Claude). A person directs the work and tests it on the RG DS. The forest in the background is AI-generated too (Google Gemini).</p>
+      <p><strong>Made with AI.</strong> The code is written by AI agents (Claude). A person directs the work and tests it on each handheld. The forest in the background is AI-generated too (Google Gemini).</p>
       <div class="check">
         <span class="check-label">SHA-256 of <span data-release="file">okarina-rgds-builder.apk</span></span>
-        <code class="hash" data-release="sha256">0000000000000000000000000000000000000000000000000000000000000000</code>
-        <button type="button" class="copy" data-copy=".hash">Copy</button>
+        <code class="hash hash-apk" data-release="sha256">0000000000000000000000000000000000000000000000000000000000000000</code>
+        <button type="button" class="copy" data-copy=".hash-apk">Copy</button>
+      </div>
+      <div class="check">
+        <span class="check-label">SHA-256 of <span data-release="plusfile">Okarina.sh</span></span>
+        <code class="hash hash-plus" data-release="plussha256">0000000000000000000000000000000000000000000000000000000000000000</code>
+        <button type="button" class="copy" data-copy=".hash-plus">Copy</button>
       </div>
       <p class="links"><a data-release-href="repo" href="https://github.com/OWNER/REPO">Source on GitHub</a> <a data-release-href="license" href="https://github.com/OWNER/REPO/blob/main/LICENSE">GPL-3.0-or-later licence</a></p>
     </div>
