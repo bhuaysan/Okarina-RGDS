@@ -3548,6 +3548,11 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
         const bool same = !fresh && of == r.shown_of[i] && screen[i].made == g_surfaces_made;
         PresentCount::Screen* pc = late_on ? &pcount.screen[i] : nullptr;
         if (pc != nullptr && same) ++pc->same;
+        // With the pictures one refresh apart (guest lever divider 1 or interp) a screen whose
+        // picture is the one it shows already is not presented again: the display keeps it. In
+        // the boss replay with --lever 1080 on the RG DS Plus (2026-12-17) that was the bottom
+        // screen in 3181 of 7588 frames, about 0.65 ms each (dequeue, blit, swap).
+        if (same && picture_spacing(unsigned(g_opt.lever)) == 1) continue;
         const uint64_t p0 = now_ns();
         uint32_t tex_w = 0, tex_h = 0;
         GLuint image;
