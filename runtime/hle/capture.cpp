@@ -350,6 +350,10 @@ uint32_t capture_backlog() {
   return g_frame - boundary::load(g_boundary.control->frame_done);
 }
 
+uint32_t capture_app_busy_us() {
+  return g_boundary.control == nullptr ? 0 : boundary::load(g_boundary.control->app_busy_us);
+}
+
 namespace {
 
 // --boundary: the finished frame record into the next slot (boundary.h, publish()).

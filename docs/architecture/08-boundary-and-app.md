@@ -56,7 +56,7 @@ Rules of the layout:
   version with every change. The guest refuses a file whose magic, version or sizes are not
   its own.
 
-The layout version is 10 today. It grew one region at a time, as the work needed it:
+The layout version is 11 today. It grew one region at a time, as the work needed it:
 
 | Version | Added |
 | --- | --- |
@@ -70,6 +70,7 @@ The layout version is 10 today. It grew one region at a time, as the work needed
 | 8 | savestate requests and answers |
 | 9 | the gyroscope's turn angles |
 | 10 | the gravity from the accelerometer |
+| 11 | the render thread's CPU time (`app_busy_us`), for the picture in between |
 
 ### Regions
 
@@ -82,7 +83,8 @@ offset 0x0000    control page (4 KiB)
                    0x180  app_event      (HOME, SLEEP)
                    0x1c0  app_mark       (the player's marks)
                    0x200  audio ring counters and constants
-                   0x340  savestate words and two 512-byte paths
+                   0x340  savestate words (0x340-0x447) and two 512-byte paths (0x500)
+                   0x480  app_busy_us    (the render thread's CPU time)
 offset 0x1000    frame slot 0   (8 MiB)
                  frame slot 1   (8 MiB)
                  frame slot 2   (8 MiB)
@@ -629,7 +631,7 @@ frame where the player saw a stutter.
 
 ## Sources
 
-- `runtime/shared/boundary.h`: layout version 10, offsets, futex words, lock, input, events, savestate words
+- `runtime/shared/boundary.h`: layout version 11, offsets, futex words, lock, input, events, savestate words
 - `app/jni/app.cpp`, `app/build.sh`: `posix_spawn`, `libguest.so`, `boundary.bin`
 - `app/jni/input.h`, `app/jni/input.cpp`, `app/jni/motion.cpp`: dead zone, circle pad, touch mapping, sensor thread
 - `app/src/dev/okarina/app/Main.java`: the `FAIL no presentation display` line

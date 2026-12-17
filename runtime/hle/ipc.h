@@ -245,6 +245,9 @@ uint32_t capture_boundary_mark();
 // boundary::kFrameSlots; at kFrameSlots the next publish waits); 0 without the boundary.
 // capture.cpp.
 uint32_t capture_backlog();
+// --boundary's app_busy_us: the app's render thread's time at work in microseconds, wrapping;
+// 0 without the boundary. capture.cpp.
+uint32_t capture_app_busy_us();
 // A GX command about to run: unless it is FlushCacheRegions, first the linear-heap bytes changed
 // since they were last recorded (ledger A111), then its 8 words.
 void capture_gx(const uint32_t* entry);

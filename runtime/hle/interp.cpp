@@ -32,6 +32,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "ipc.h"
 #include "svc_handlers.h"
@@ -70,6 +71,20 @@ constexpr float kAnyTurn = -2.0f;
 // lever and not without it.
 constexpr uint32_t kBehind = 3, kCalmSteps = 8;
 constexpr uint32_t kBacklogKinds = 4;   // interp_report's counts: backlog 0, 1, 2, 3 or more
+// The sooner sign: the app's render thread's share of CPU time (boundary.h app_busy_us) over the
+// last kBusySteps steps. At kBusyPercent or more the step counts as behind, as a full queue does.
+// CPU time, not wall time: the Plus's render thread waits in its swap for a buffer the display
+// holds, about 5 ms a picture with the pictures in between (2026-12-17, boss, --lever 1080), and
+// a share of wall time put 1739 of hyrule's 6882 steps over 90 % in a replay that kept time.
+// With it (two replays each, 2026-12-17, --lever 1080): boss 97.64 and 97.57 % of the top pictures
+// on time, 7 late by 2 or more refreshes in each, no silence in the window, 69 and 70 % of the
+// steps blended; hyrule 99.70 and 99.69 %, 69 and 74 % blended. kCalmSteps 4 in place of 8 gave
+// hyrule 61 % and boss 76 % blended at 99.48 and 97.22 %: no gain, so 8 stays.
+// ASSUMPTION: the CPU is the Plus's limit and 90 % of it leaves room for the picture in between;
+// flips if the share's counts of interp_report show the boss replay's late pictures at a lower
+// share, or a scene that keeps time with the lever losing most of its pictures in between.
+constexpr uint32_t kBusyPercent = 90, kBusySteps = 4;
+constexpr uint32_t kBusyKinds = 12;   // interp_report's counts: 0-9 %, ..., 100-109 %, 110 % or more
 
 // Renderer and camera offsets (above).
 constexpr uint32_t kCamera = 0xFC, kElapsed = 0x88, kEarliest = 0x8C, kSmoothed = 356, kQueue = 0x180;
@@ -113,6 +128,33 @@ struct {
   uint64_t backlog[kBacklogKinds];
 } g_count;
 uint32_t g_calm = kCalmSteps;   // steps in a row whose backlog was below kBehind
+uint64_t g_busy_count[kBusyKinds];   // steps by the app's busy share
+uint64_t g_busy_steps = 0;           // steps left out for the busy share alone
+struct BusySample {
+  uint64_t ns;    // a step's begin, CLOCK_MONOTONIC
+  uint32_t busy;  // app_busy_us then
+};
+BusySample g_busy_ring[kBusySteps];
+uint32_t g_busy_next = 0, g_busy_have = 0;
+
+// The app's CPU share over the last kBusySteps steps, in percent; -1 while there are fewer, or
+// when they span a second or more (a pause or a load), which starts the count again.
+int busy_percent() {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  const BusySample now = {uint64_t(t.tv_sec) * 1000000000ull + uint64_t(t.tv_nsec), capture_app_busy_us()};
+  BusySample& oldest = g_busy_ring[g_busy_next];
+  int share = -1;
+  if (g_busy_have == kBusySteps) {
+    const uint64_t wall_us = (now.ns - oldest.ns) / 1000;
+    if (wall_us > 0 && wall_us < 1000000) share = int(uint64_t(uint32_t(now.busy - oldest.busy)) * 100 / wall_us);
+    else g_busy_have = 0;
+  }
+  oldest = now;
+  g_busy_next = (g_busy_next + 1) % kBusySteps;
+  if (g_busy_have < kBusySteps) ++g_busy_have;
+  return share;
+}
 
 uint32_t& word(uint32_t at) { return *reinterpret_cast<uint32_t*>(uintptr_t(at)); }
 void* guest(uint32_t at) { return reinterpret_cast<void*>(uintptr_t(at)); }
@@ -377,7 +419,11 @@ void interp_begin(GuestCpu* cpu) {
   ++g_count.steps;
   const uint32_t backlog = capture_backlog();
   ++g_count.backlog[backlog < kBacklogKinds ? backlog : kBacklogKinds - 1];
-  g_calm = backlog >= kBehind ? 0 : g_calm < kCalmSteps ? g_calm + 1 : kCalmSteps;
+  const int busy = busy_percent();
+  if (busy >= 0) ++g_busy_count[uint32_t(busy) / 10 < kBusyKinds ? uint32_t(busy) / 10 : kBusyKinds - 1];
+  const bool full = backlog >= kBehind, busy_behind = busy >= int(kBusyPercent);
+  if (busy_behind && !full) ++g_busy_steps;
+  g_calm = full || busy_behind ? 0 : g_calm < kCalmSteps ? g_calm + 1 : kCalmSteps;
   if (camera == 0 || !guest_range_writable(camera, kCamEye + sizeof g_now->cam)) return;
   g_now->camera = camera;
   memcpy(g_now->cam, guest(camera + kCamEye), sizeof g_now->cam);
@@ -446,6 +492,12 @@ const char* interp_state_refusal() {
 
 void interp_report() {
   if (g_vblank_count == 0) return;
+  char busy[160];
+  int at = 0;
+  for (uint32_t i = 0; i < kBusyKinds && at < int(sizeof busy); ++i)
+    at += snprintf(busy + at, sizeof busy - at, "%s%llu", i == 0 ? "" : "/", (unsigned long long)g_busy_count[i]);
+  fprintf(stderr, "guest: interp app CPU share over %u steps by tenths, 0-9 %% to 110 %%+: %s; "
+          "%llu steps behind by the share alone\n", kBusySteps, busy, (unsigned long long)g_busy_steps);
   fprintf(stderr,
           "guest: interp %llu steps, %llu in between, %llu late, %llu without (cut or no camera), "
           "%llu with the app behind (backlog 0/1/2/3: %llu/%llu/%llu/%llu); "

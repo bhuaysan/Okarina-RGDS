@@ -3265,7 +3265,17 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
           gpu_timer.frames, gpu_timer.disjoint, gpu_timer.skipped);
     }
   };
+  // The render thread's CPU time, for the guest's picture in between (boundary.h app_busy_us):
+  // written after each frame it took. Not wall time: a swap that waits for a buffer the display
+  // still holds is the display's pace, not work.
+  bool busy_due = false;
   while (!g_quit) {
+    if (busy_due) {
+      struct timespec cpu;
+      clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu);
+      boundary::store(c.app_busy_us, uint32_t(uint64_t(cpu.tv_sec) * 1000000ull + uint64_t(cpu.tv_nsec) / 1000));
+      busy_due = false;
+    }
     // Round 107: paused (the app has left the screen) the thread waits here; review 197 N6: the
     // quiet time is CLOCK_MONOTONIC, which also runs while the app is paused or frozen, so a wait
     // for a frame that began before the pause starts again after it.
@@ -3389,6 +3399,7 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       break;
     }
     const uint64_t w0 = now_ns();
+    busy_due = true;
     window.got(k, boundary::published_ns(m, k));  // round 153
     if (k == r.first) r.first_wait_ns = w0 - waiting_since;
     else if (w0 - waiting_since > r.longest_wait_ns) r.longest_wait_ns = w0 - waiting_since;
