@@ -164,13 +164,13 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     else
       echo "FAIL: guest --lever option (exit $g9, $g10)"; tail -n 2 "$FIX/guest-twolever.txt" "$FIX/guest-lever-smoke.txt"; fail=1
     fi
-    # kLeverDivider1 (bit 2, runtime/guest/main.cpp divider_patch) and kLeverPanel (bit 3,
-    # panel_patch) change words of a title's code.elf (runtime/guest/title.h): an image whose hash
+    # kLeverDivider1 (bit 2, runtime/guest/main.cpp divider_patch), kLeverPanel (bit 3,
+    # panel_patch) and kLeverInterp (bit 9, interp_patch) change words of a title's code.elf (runtime/guest/title.h): an image whose hash
     # is in no row is refused by name with its hash, and with --title usa (the row named) an image
     # without the row's words is refused by the word check, before it runs. The real program's
     # side is tests/rom/checks/divider-lever*.sh, panel-lever*.sh and title-images.sh.
     lv_ok=1
-    for lv in "4:divider 1:the divider's words" "8:panel:the camera's words"; do
+    for lv in "4:divider 1:the divider's words" "8:panel:the camera's words" "1024:interp:the draw's words"; do
       bit=${lv%%:*} rest=${lv#*:}; what=${rest%%:*} words=${rest#*:}
       set +e
       sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --lever "$bit" >"$FIX/guest-lever-unknown.txt" 2>&1; ga=$?
@@ -186,7 +186,7 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
       fi
     done
     [ "$lv_ok" -eq 1 ] &&
-      echo "ok:   guest refuses --lever 4 (divider 1) and 8 (panel) on an image without a title row (its hash named) and, as the USA row, on one without its words"
+      echo "ok:   guest refuses --lever 4 (divider 1), 8 (panel) and 1024 (interp) on an image without a title row (its hash named) and, as the USA row, on one without its words"
     # The stub panel_patch's three sites call (falsify item 111 panel): panel.s carries the sites'
     # instruction at their addresses and checks around each that r0-r12, sp, s0-s31, the CPSR and
     # the FPSCR come back intact; it reports what each site stored (5.0 without the lever, 4.0 =
@@ -218,6 +218,22 @@ if [ -x "$GUEST_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] &&
     fi
     [ "$pn_ok" -eq 1 ] &&
       echo "ok:   --lever 8 turns each of its three sites into 0.8 * y at r5 + 20 and keeps r0-r12, sp, s0-s31, the flags and the FPSCR, at the USA, EUR and JPN rows' sites (panel*.elf); USA's sites as EUR refused"
+    # --lever 1024 (interp_patch, runtime/hle/interp.cpp): interp.c checks by itself what each picture
+    # shows and says how many a step has. As the EUR row, whose addresses are not known, refused.
+    set +e
+    sh tools/run-guest.sh "$FIX/guest/interp.elf" 30 "$FIX/guest/guest" --title usa >"$FIX/guest-interp-plain.txt" 2>&1; gc=$?
+    sh tools/run-guest.sh "$FIX/guest/interp.elf" 30 "$FIX/guest/guest" --title usa --lever 1024 >"$FIX/guest-interp-lever.txt" 2>&1; gd=$?
+    sh tools/run-guest.sh "$FIX/guest/smoke.elf" 30 "$FIX/guest/guest" --title eur --lever 1024 >"$FIX/guest-interp-eur.txt" 2>&1; ge=$?
+    set -e
+    if [ "$gc" -eq 0 ] && [ "$gd" -eq 0 ] && [ "$ge" -eq 2 ] &&
+       [ "$(grep -a '^debug: ' "$FIX/guest-interp-plain.txt" | tr '\n' ' ')" = "debug: interp: one picture a step debug: PASS interp " ] &&
+       [ "$(grep -a '^debug: ' "$FIX/guest-interp-lever.txt" | tr '\n' ' ')" = "debug: interp: two pictures a step debug: PASS interp " ] &&
+       ! grep -q '^guest: lever interp$' "$FIX/guest-interp-plain.txt" && grep -q '^guest: lever interp$' "$FIX/guest-interp-lever.txt" &&
+       [ "$(grep -a '^guest: FAIL' "$FIX/guest-interp-eur.txt")" = "guest: FAIL lever: interp: the draw's call is not known for EUR" ]; then
+      echo "ok:   --lever 1024 draws each step twice, first half way from the last one, then as it is; the step's own work once, one picture at a cut (interp.c); refused as EUR"
+    else
+      echo "FAIL: interp.elf (exit $gc, $gd, as eur $ge)"; grep -a -h -e '^debug' -e '^guest: FAIL' -e '^guest: STOP' "$FIX/guest-interp-plain.txt" "$FIX/guest-interp-lever.txt" "$FIX/guest-interp-eur.txt"; fail=1
+    fi
     # The title rows (runtime/guest/title.h, ROADMAP item 145): t_poll_yield with its loop at the
     # EUR and JPN rows' poll sites passes as those rows (as the USA row, whose site holds no
     # branch in it, it is refused by name); t_cfg_title answers each row's region and language

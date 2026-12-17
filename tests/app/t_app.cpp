@@ -3001,8 +3001,9 @@ int main(int argc, char** argv) {
                double(got - E) / 1e6, double(c.want - E) / 1e6);
       check(false, what);
     }
-    // ROADMAP item 111: with the guest's divider lever (bit 2) every VBlank is a picture, queued
-    // one refresh after the last; without it (any other bit, none) two.
+    // ROADMAP item 111: with the guest's divider lever (bit 2) or its picture in between (bit 10)
+    // every VBlank is a picture, queued one refresh after the last; without them (any other bit,
+    // the renderer's bit 9 included, none) two.
     const C one[] = {
         {"spacing 1, the first picture: E", 0, now, D, L, P, E},
         {"spacing 1, the last queued 1 refresh before E: E (the cadence)", E - P, now, D, L, P, E},
@@ -3021,8 +3022,9 @@ int main(int argc, char** argv) {
       check(false, what);
     }
     check(picture_spacing(0) == 2 && picture_spacing(1) == 2 && picture_spacing(4) == 1 &&
-              picture_spacing(5) == 1 && picture_spacing(8) == 2,
-          "the picture spacing does not follow the guest's divider lever (bit 2) alone");
+              picture_spacing(5) == 1 && picture_spacing(8) == 2 && picture_spacing(512) == 2 &&
+              picture_spacing(1024) == 1 && picture_spacing(1024 | 8) == 1,
+          "the picture spacing does not follow the guest's divider (bit 2) and interp (bit 10) levers alone");
     // Start::pace 1: the spacing is the picture's distance in guest VBlanks from the one queued
     // before it, 1 to 3; 0 (the same frame) and 4 or more (a load pause, D31) keep the cadence's.
     check(vblank_spacing(2, 1) == 1 && vblank_spacing(2, 2) == 2 && vblank_spacing(2, 3) == 3 &&

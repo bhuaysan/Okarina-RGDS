@@ -50,6 +50,10 @@ for row in eur:0x4946f8 jpn:0x4946b0; do
     -ffreestanding -fno-builtin -Wall -Wextra -Werror \
     -o "$OUT/t_poll_yield-${row%%:*}.elf" rt.s t_poll_yield.c rt_mem.c
 done
+# --lever 512's program (runtime/guest/main.cpp interp_patch) with its draw at the USA row's places.
+$CC $TARGET $LINK -Wl,-N -Wl,--section-start=.drawcall=0x416390 -Wl,--section-start=.draw=0x418b88 \
+  -Wl,--section-start=.pollsite=0x494be4 -Wl,--section-start=.vblanks=0x54cc3c -Wl,-z,stack-size=0x4000 -O1 \
+  -ffreestanding -fno-builtin -Wall -Wextra -Werror -o "$OUT/interp.elf" rt.s interp.c rt_mem.c
 # The synthetic RomFS file tests/run.sh passes with --romfs: 0x3000 bytes, byte p is
 # (p ^ (p >> 8)) & 0xFF. Our own pattern, generated here and never committed.
 python3 -c 'import sys; open(sys.argv[1], "wb").write(bytes((p ^ (p >> 8)) & 0xFF for p in range(0x3000)))' "$OUT/romfs.bin"

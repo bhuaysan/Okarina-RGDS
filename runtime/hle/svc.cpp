@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include "../guest/guest.h"
+#include "interp.h"
 #include "ipc.h"
 #include "svc_handlers.h"
 #include "threads.h"
@@ -125,10 +126,20 @@ uint64_t g_svc_calls = 0;
 bool g_svc_in_memory = false;
 FILE* g_svc_trace = nullptr;   // --svc-trace
 
+// The stubs' calls (svc_handlers.h), from kSvcInterpBegin on.
+constexpr Entry kInterp[] = {
+    {"InterpBegin", interp_begin},     {"InterpSort", interp_sort},   {"InterpCamera", interp_camera},
+    {"InterpUpdates", interp_updates}, {"InterpScene", interp_scene}, {"InterpBottom", interp_bottom},
+    {"InterpEnd", interp_end}};
+
+const char* svc_name(uint32_t svc) {
+  if (svc == kSvcPollYield) return "PollYield";
+  if (svc >= kSvcInterpBegin && svc <= kSvcInterpEnd) return kInterp[svc - kSvcInterpBegin].name;
+  return svc < 0x80 && kSvc[svc].name ? kSvc[svc].name : "unknown";
+}
+
 void svc_line(const SvcCall& c) {
-  const char* name = c.svc == kSvcPollYield ? "PollYield"
-                     : c.svc < 0x80 && kSvc[c.svc].name ? kSvc[c.svc].name
-                                                         : "unknown";
+  const char* name = svc_name(c.svc);
   fprintf(stderr, "svc 0x%02x %s r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x lr=%08x site=%08x\n",
           unsigned(c.svc), name, unsigned(c.r[0]), unsigned(c.r[1]), unsigned(c.r[2]),
           unsigned(c.r[3]), unsigned(c.r[4]), unsigned(c.lr), unsigned(c.site));
@@ -186,9 +197,7 @@ void svc_kept_write_raw() {
   static const char* const kReg[5] = {" r0=", " r1=", " r2=", " r3=", " r4="};
   for (uint64_t k = calls - n; k < calls; ++k) {
     const SvcCall& c = g_svc_kept[k % kSvcKept];
-    const char* name = c.svc == kSvcPollYield ? "PollYield"
-                     : c.svc < 0x80 && kSvc[c.svc].name ? kSvc[c.svc].name
-                                                         : "unknown";
+    const char* name = svc_name(c.svc);
     o.str("svc 0x"), o.hex(c.svc, 2), o.str(" "), o.str(name);
     for (int i = 0; i < 5; ++i) o.str(kReg[i]), o.hex(c.r[i], 8);
     o.str(" lr="), o.hex(c.lr, 8), o.str(" site="), o.hex(c.site, 8), o.str("\n");
@@ -359,13 +368,16 @@ void svc_trace_return(const GuestCpu* cpu, uint32_t site) {
 
 extern "C" void svc_dispatch(GuestCpu* cpu) {
   static const Entry kPollYield = {"PollYield", [](GuestCpu*) { threads_poll_yield(); }};
-  const Entry& e = cpu->svc == kSvcPollYield ? kPollYield : kSvc[cpu->svc & 0x7Fu];
-  const char* name = (cpu->svc < 0x80 || cpu->svc == kSvcPollYield) && e.name ? e.name : "unknown";
+  const bool ours = cpu->svc >= kSvcPollYield && cpu->svc <= kSvcInterpEnd;   // a patch's stub
+  const Entry& e = cpu->svc == kSvcPollYield ? kPollYield
+                   : ours                    ? kInterp[cpu->svc - kSvcInterpBegin]
+                                             : kSvc[cpu->svc & 0x7Fu];
+  const char* name = (cpu->svc < 0x80 || ours) && e.name ? e.name : "unknown";
   const SvcCall call = {cpu->svc, {cpu->r[0], cpu->r[1], cpu->r[2], cpu->r[3], cpu->r[4]},
                         cpu->lr, cpu->svc_site};
   if (g_svc_in_memory) g_svc_kept[g_svc_calls++ % kSvcKept] = call;
   else svc_line(call);
-  if ((cpu->svc >= 0x80 && cpu->svc != kSvcPollYield) || e.handler == nullptr) {
+  if ((cpu->svc >= 0x80 && !ours) || e.handler == nullptr) {
     // Stop instead of guessing a return value: a wrong answer here surfaces thousands of
     // instructions later as a crash nobody can trace back.
     hle_stop("unimplemented svc 0x%02x %s at site 0x%08x", unsigned(cpu->svc), name,

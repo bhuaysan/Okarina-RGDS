@@ -186,3 +186,14 @@ here.
     ended `END ok`; in the 28th the flip of frame 2 on DSI-1 was busy once and taken 2.3 ms later.
     One replay each of `kokiri`, `hyrule` and `boss` was locked. P4 is judged again by the next
     acceptance round.
+19. The picture in between (`--lever 1024`, 2026-12-17) is a prototype, off by default
+    (`docs/architecture/04-native-execution.md`, "Picture-in-between lever"). The app passes it on
+    and queues its pictures one refresh apart. On the RG DDS a replay of a played recording showed
+    59.5 pictures a second against 29.9 without it ([Performance](architecture/09-performance.md)).
+    Open:
+    - Nobody has played it. Particles, effects with their own vertices, texture animations and the
+      HUD still change at 30 Hz. Whether that shows in motion has not been judged.
+    - The RG DS and the Plus have not run it; their render threads have less room.
+    - The limits for a cut and a jump come from the boss recording alone.
+    - EUR and JPN are refused: their addresses have not been looked up.
+    - Random effects such as the lightning's flicker run faster.

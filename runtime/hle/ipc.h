@@ -185,7 +185,12 @@ constexpr uint32_t kLeverDivider1 = 1u << 2;
 // perspective covers 1.25 times more along the top screen's vertical axis, for the app to stretch
 // the 5:3 top onto a 4:3 panel; runtime/guest/main.cpp.
 constexpr uint32_t kLeverPanel = 1u << 3;
-constexpr uint32_t kLeversKnown = kLeverDivider1 | kLeverPanel;
+// Bit 10, kLeverInterp: each step of the game's logic is drawn twice, first half way between the last
+// step and this one (interp.cpp): 60 pictures a second, the game at its own speed. A prototype.
+// Bits 0 and 4 to 9 are the renderer's (runtime/pica/replay/pipeline.h kRendererLevers): the app
+// has one mask for both.
+constexpr uint32_t kLeverInterp = 1u << 10;
+constexpr uint32_t kLeversKnown = kLeverDivider1 | kLeverPanel | kLeverInterp;
 // The mask --lever gave (threads.cpp), for main() to apply what is not the scheduler's.
 uint32_t lever_mask();
 bool lever_set(const char* text, const char** why);
