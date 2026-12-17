@@ -1,7 +1,7 @@
 // The app (round 078-c, PLAN.md §4.5; Java as spikes S8, S11 and S13 built it, not Kotlin: the
 // APK is built without Gradle, docs/reviews/178). One activity on display 0 and a Presentation on
 // the presentation display (display 2 on the RG DS, docs/spikes/S13-display2-surface-touch.md)
-// each hold a SurfaceView; TOP_ON_PRESENTATION says which of them shows the 3DS top screen. Once
+// each hold a SurfaceView; topOnPresentation() says which of them shows the 3DS top screen. Once
 // both surfaces exist the native library (app/jni/app.cpp) takes them, starts the guest and
 // renders its frames.
 // Defaults from the APK (ROADMAP item 138, docs/builder.md): assets/settings.properties, when
@@ -61,7 +61,8 @@
 //            1:1 (ROADMAP item 109, runtime/pica/replay/targets.h); 2: each at twice its 3DS size,
 //            800x480 and 640x480, the top box-filtered to its 640x384 place (item 111, D45,
 //            app/jni/blit.h); any other value, 0 included: 1x (default 2, ROADMAP D46: 2x with the
-//            top on the whole panel; --ei native 0 --ei lever 0 is the picture before it)
+//            top on the whole panel; on the RG DDS 1 with lever 0, exactly 3x; --ei native 0
+//            --ei lever 0 is the picture before it)
 //   gyro     ROADMAP item 128: 1 aims by motion, the gyroscope's turn given to the game
 //            (app/jni/motion.cpp); 0 off, the angles stay 0 (default 1)
 //   gyrosens the turn given per turn of the device in percent, 1-1000; out of range: off for the
@@ -168,7 +169,19 @@ public final class Main extends Activity {
     // screen on display 0) show the 3DS top screen on the lower panel (2026-11-26, ledger A168,
     // A103 invalidated). So the 3DS top screen goes to the presentation display (2) and the bottom
     // screen, the one with touch on a 3DS, to the activity's display (0).
-    private static final boolean TOP_ON_PRESENTATION = true;
+    // The RG DDS has it the other way round, and its panels tell: display 0 is 1200x720 (5:3, three
+    // times the 3DS top screen), display 2 is 960x720 (4:3, three times the bottom one), read with
+    // dumpsys display on 2026-12-16. So the top screen goes to the activity's display when that one
+    // is the longer shape, and to the presentation otherwise (the RG DS: both 640x480).
+    private static boolean topOnPresentation(Display activity, Display other) {
+        final Display.Mode a = activity.getMode(), p = other.getMode();
+        // A mode is the panel's own, upright on the RG DDS (720x1200): long side against short side.
+        final long al = Math.max(a.getPhysicalWidth(), a.getPhysicalHeight());
+        final long as = Math.min(a.getPhysicalWidth(), a.getPhysicalHeight());
+        final long pl = Math.max(p.getPhysicalWidth(), p.getPhysicalHeight());
+        final long ps = Math.min(p.getPhysicalWidth(), p.getPhysicalHeight());
+        return al * ps <= pl * as;
+    }
 
     // Round 107: the boundary's wait timeout by default, ms (the "wait" extra). S11's 100 ms is
     // shorter than waits that are no stall: on the RG DS the first frame's wait (the guest's
@@ -243,6 +256,9 @@ public final class Main extends Activity {
     private static native String note(long run);
     // The in-game menu (app_android.cpp): the battery in percent for its status line.
     private static native void menuStatus(int battery);
+    // The lower screen's Display.getRotation() (app/jni/motion_core.h, to_screen), before start():
+    // the sensors' axes do not turn with the picture.
+    private static native void motionRotation(int rotation);
     private static final int NOTE_MS = 3000;
     // Round 138 (ROADMAP item 74): a system event for the game, written into the boundary's
     // app_event word (runtime/shared/boundary.h, "System events"; app/jni/input.cpp): HOME (1) or
@@ -648,6 +664,15 @@ public final class Main extends Activity {
         @Override public void surfaceChanged(SurfaceHolder h, int format, int w, int hh) {
             Log.i(TAG, "surface " + screen + " " + w + "x" + hh);
             surface[screen] = h.getSurface();
+            // The game draws 30 pictures a second. Android 16 on the RG DDS takes that for a reason
+            // to compose at 30 Hz too: after some 14 s of the title the compositor's interval went
+            // from 16.7 to 33.3 ms, and the app, which places each picture two intervals after the
+            // last (app.cpp picture_refresh), showed 15 a second (2026-12-16). So both windows ask
+            // for 60 Hz, what every panel here has.
+            // The RG DS (Android 14, the one rate) is the same with and without it: the boss replay
+            // three times each on 2026-12-16, 30.1 pictures a second and 98.9-99.4 % on time both.
+            if (Build.VERSION.SDK_INT >= 30)
+                surface[screen].setFrameRate(60f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
             update();
         }
 
@@ -1199,6 +1224,8 @@ public final class Main extends Activity {
                 ? "synthetic" : "files") + "; frames " + (frames > 0 ? frames : "no limit"));
         started = true;
         shown = true;
+        final Display lower = getSystemService(DisplayManager.class).getDisplay(displayId[1]);
+        motionRotation(lower != null ? lower.getRotation() : 0);
         run = start(surface[0], surface[1], displayId[0], displayId[1], getFilesDir().getPath(),
               getApplicationInfo().nativeLibraryDir, frames,
               i.getIntExtra("interval", 1), i.getIntExtra("warmup", 0),
@@ -1209,7 +1236,7 @@ public final class Main extends Activity {
               romfs, text(i, "save", "save"), text(i, "input", ""),
               text(i, "fault", ""), i.getIntExtra("quiet", 5000), i.getIntExtra("skip", SKIP),
               cfg.get("counter"), i.getIntExtra("place", PLACE),
-              cfg.get("lever"), cfg.get("native"), text(i, "state", ""),
+              cfg.forStart("lever"), cfg.forStart("native"), text(i, "state", ""),
               cfg.get("gyro"), cfg.get("gyrosens"), cfg.get("gyroinvert"), apkRomfs,
               getApplicationInfo().sourceDir, sharedSave, gameRomfs,
               text(i, "language", Settings.languageCode(cfg.get("lang"),
@@ -1233,7 +1260,11 @@ public final class Main extends Activity {
         super.onCreate(state);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         fullscreen(getWindow());
-        final int onActivity = TOP_ON_PRESENTATION ? 1 : 0, onPresentation = 1 - onActivity;
+        final DisplayManager dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+        final Display[] ds = dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION);
+        final boolean topOnPresentation = ds.length == 0
+                || topOnPresentation(getWindowManager().getDefaultDisplay(), ds[0]);
+        final int onActivity = topOnPresentation ? 1 : 0, onPresentation = 1 - onActivity;
         SurfaceView own = new SurfaceView(this);
         own.getHolder().addCallback(new Holder(onActivity));
         // Round 118: the line of how the run ended, over the picture, hidden until then.
@@ -1259,15 +1290,13 @@ public final class Main extends Activity {
         layout.addView(makeImportView(), new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(layout);
-        own.setOnTouchListener(Input.TOUCH);  // round 082: the bottom screen's touches
+        if (onActivity == 1) own.setOnTouchListener(Input.TOUCH);  // round 082: the bottom screen's touches
         if (Build.VERSION.SDK_INT >= 33) {
             final OnBackInvokedCallback cb = this::back;
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb);
         }
         displayId[onActivity] = getWindowManager().getDefaultDisplay().getDisplayId();  // API 26
-        DisplayManager dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
-        Display[] ds = dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION);
         if (ds.length == 0) {
             Log.i(TAG, "FAIL no presentation display: one screen has nowhere to go");
             return;
@@ -1290,6 +1319,7 @@ public final class Main extends Activity {
         };
         SurfaceView other = new SurfaceView(presentation.getContext());
         other.getHolder().addCallback(new Holder(onPresentation));
+        if (onPresentation == 1) other.setOnTouchListener(Input.TOUCH);
         presentation.setContentView(other);
         presentation.show();
         displayId[onPresentation] = ds[0].getDisplayId();

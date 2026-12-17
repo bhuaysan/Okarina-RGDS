@@ -10,6 +10,9 @@
 // cfg.enable is false (then there is no thread and the angles stay 0). A thread of an earlier run
 // is stopped first.
 void motion_start(const motion::Config& cfg);
+// The lower screen's Display.getRotation() (0-3), for motion::to_screen; set before the run starts,
+// taken by motion_start's thread. 0 until it is set.
+void motion_rotation(int rotation);
 // The activity left the screen (Main.java pause()): the sensors are turned off.
 void motion_pause();
 // It is back (Main.java resume()): the sensors are turned on again; their first event only

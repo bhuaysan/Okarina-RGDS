@@ -1,6 +1,6 @@
 // The app's native library (round 078-c, PLAN.md §4.5, ROADMAP D17): one render thread that owns
 // the one EGL context, with a window surface for the 3DS top screen and one for the bottom screen,
-// on the displays Main.java chooses (TOP_ON_PRESENTATION; since round 079 the top screen on
+// on the displays Main.java chooses (topOnPresentation(); since round 079 the top screen on
 // display 2, the RG DS's upper panel, and the bottom on display 0). It creates the
 // boundary file (runtime/shared/boundary.h) in the app's private storage, starts the 32-bit
 // guest from the native-library directory (docs/spikes/S8-app-launch.md), and for each frame the
@@ -65,6 +65,7 @@
 #include "../../runtime/shared/boundary.h"
 #include "apk_romfs.h"
 #include "game_romfs.h"
+#include "guest_pick.h"
 #include "audio.h"
 #include "blit.h"
 #include "input.h"
@@ -533,6 +534,11 @@ int64_t vblank_spacing(int64_t spacing, int64_t distance) {
 // drawn on its whole surface (blit.h fill). One switch for both halves, so neither comes alone.
 constexpr unsigned kGuestLeverPanel = 1u << 3;
 bool top_fills_panel(unsigned lever) { return (lever & kGuestLeverPanel) != 0; }
+// The RG DDS, told by the places its screens have on their windows (core::Start screen_w, screen_h):
+// 1200x720 and 960x720, three times the 3DS's on both. No other handheld we ship for has these.
+bool rg_dds(const int w[2], const int h[2]) {
+  return w[0] == 1200 && h[0] == 720 && w[1] == 960 && h[1] == 720;
+}
 // ROADMAP D46 (the owner, 2026-12-03): the app's default is 2x with the top on the whole panel;
 // D47 (the owner, 2026-12-04, after playing his save): the default lever mask is also the top's
 // 2D draws back to 1:1 (pipeline::kLeverHud, only effective with the panel bit). Main.java passes
@@ -542,11 +548,16 @@ bool top_fills_panel(unsigned lever) { return (lever & kGuestLeverPanel) != 0; }
 // The panel lever patches the game's code (guest: "panel: ... USA Rev 1's code.elf only", exit 2),
 // so the default start, which runs the synthetic program (`synthetic`, no image extra), has no
 // default lever; an explicit mask is still the whole mask and the guest still refuses it there.
-int resolve_lever(int given, bool synthetic = false) {
+// On the RG DDS the default lever is 0: its top panel has the 3DS screen's own shape (5:3), so there
+// are no bars for the panel lever to fill.
+int resolve_lever(int given, bool synthetic = false, bool dds = false) {
   if (given >= 0) return given;
-  return synthetic ? 0 : int(kGuestLeverPanel | pipeline::kLeverHud);
+  return synthetic || dds ? 0 : int(kGuestLeverPanel | pipeline::kLeverHud);
 }
-int resolve_native(int given) { return given < 0 ? 2 : given; }
+// On the RG DDS the default is 1, the panels' own size, exactly 3x. Twice that, reduced to the
+// panel (6x), was built and measured there and the maintainer chose 3x after playing both
+// (2026-12-17, docs/architecture/06-graphics.md, "Internal resolution").
+int resolve_native(int given, bool dds = false) { return given < 0 ? (dds ? 1 : 2) : given; }
 
 // Which of `n` EGL configs, given as their R, G, B and A sizes in eglChooseConfig's order, the
 // window surfaces use: the first with 8-bit R, G and B and no alpha, else the first with 8-bit R,
@@ -2796,7 +2807,8 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
       g_opt.romfs[0] != '\0' || g_opt.apk_romfs[0] != '\0' || g_opt.game_romfs[0] != '\0';
   char input[1300];
   snprintf(path, sizeof path, "%s/boundary.bin", g_opt.files);
-  snprintf(guest, sizeof guest, "%s/libguest.so", g_opt.libs);
+  if (const int e = guest_pick::pick(g_opt.libs, guest, sizeof guest); e != 0)
+    LOG("guest: the 32-bit guest does not execute here (%s), starting %s", strerror(e), guest);
   if (g_opt.game_romfs[0] != '\0') snprintf(image, sizeof image, "%s/game/code.elf", g_opt.files);
   else if (g_opt.image[0] == '\0') snprintf(image, sizeof image, "%s/libf_boundary_draw.so", g_opt.libs);
   else snprintf(image, sizeof image, "%s/%s", g_opt.files, g_opt.image);
@@ -3887,6 +3899,7 @@ void* run(void*) {
   // panel (bit 3): without the stretch the squash would make them too small.
   pipeline::levers = pipeline::renderer_levers(uint32_t(g_opt.lever), top_fills_panel(unsigned(g_opt.lever)));
   if ((pipeline::levers & pipeline::kLeverTexRgba8) != 0) textures::storage = textures::Storage::kRgba8;
+  persist::mode = (pipeline::levers & pipeline::kLeverNoRing) != 0 ? persist::Mode::kOff : persist::Mode::kAuto;
   LOG("textures: stored as %s (textures.h, Storage)", textures::through_view() ? "RGBA8UI, drawn through an RGBA8 view" : "RGBA8");
   // Before the session's first bind (targets.h: not changed while a Targets is in use).
   targets::native_screens = g_opt.native == 1 || g_opt.native == 2;
@@ -4130,8 +4143,9 @@ uint64_t start(const Start& a) {
   g_opt.stop_frame = a.stop_frame;
   g_opt.pica_stop_frame = a.pica_stop_frame;
   g_opt.place = a.place & (kPlaceNice | kPlaceCores);  // round 155: Place bits, others ignored
-  g_opt.lever = resolve_lever(a.lever, g_opt.image[0] == '\0' && g_opt.game_romfs[0] == '\0');
-  g_opt.native = resolve_native(a.native_res);
+  const bool dds = rg_dds(a.screen_w, a.screen_h);
+  g_opt.lever = resolve_lever(a.lever, g_opt.image[0] == '\0' && g_opt.game_romfs[0] == '\0', dds);
+  g_opt.native = resolve_native(a.native_res, dds);
   for (int i = 0; i < 2; ++i) g_opt.screen_w[i] = a.screen_w[i], g_opt.screen_h[i] = a.screen_h[i];
   g_opt.smooth = a.smooth;
   g_opt.shot = a.shot;

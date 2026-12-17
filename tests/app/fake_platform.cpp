@@ -30,6 +30,7 @@
 #include "pairlink.h"
 #include "profile.h"
 #include "replay.h"
+#include "persist.h"
 #include "targets.h"
 #include "textures.h"
 
@@ -1000,6 +1001,10 @@ namespace textures {
 Storage storage = Storage::kAuto;  // textures.h's switch; the app sets it
 bool through_view() { return false; }
 }  // namespace textures
+
+namespace persist {
+Mode mode = Mode::kAuto;  // persist.h's switch; the app sets it
+}  // namespace persist
 
 namespace profile {
 bool on = false, finish = false;

@@ -67,7 +67,9 @@ The port puts the 3DS top screen on the upper panel and the bottom screen on the
 
 1. The app finds the presentation display once at its start, with
    `DisplayManager.getDisplays(DISPLAY_CATEGORY_PRESENTATION)`. There is exactly one: display 2.
-2. It shows a `Presentation` on display 2 for the top screen.
+2. It shows a `Presentation` on display 2 for the top screen. `Main.java`'s `topOnPresentation()`
+   decides this by the panels' shapes: the top screen goes to the activity's display only when that
+   panel is the longer one, as on the RG DDS. The two panels of the RG DS are equal.
 3. It uses the activity's own window on display 0 for the bottom screen.
 4. It maps a touch on the lower panel from 640x480 to the 320x240 bottom screen.
 

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build the app's APK without Gradle, as spikes S8, S11 and S13 did (aapt2 -> javac -> d8 -> zip
 # -> zipalign -> apksigner), plus the native library (NDK aarch64, runtime/pica and its GL half)
-# and, in the arm64 library directory the installer extracts (S8), the 32-bit guest and the
+# and, in the arm64 library directory the installer extracts (S8), both guests and the
 # synthetic program it runs (tests/guest/f_boundary_draw.c; no game data).
 # Usage: sh app/build.sh <out-dir>     (ANDROID_SDK may override the SDK)
 # Prints "APP BUILD: PASS <out-dir>/oot3d.apk". The debug keystore is the SDK's standard one in
@@ -50,6 +50,10 @@ mkdir -p "$OUT/classes" "$OUT/dex" "$LIB" "$OUT/guest"
 # The guest and its program, built the way tests/run.sh builds them.
 sh tools/build-guest.sh "$OUT/guest" >/dev/null
 cp "$OUT/guest/guest" "$LIB/libguest.so"
+# The one for a CPU without 32-bit state (the RG DDS), which translates the game's code; the app
+# picks on the device (app/jni/guest_pick.h). Without its debug information: 1.2 MB, not 4.
+sh tools/build-guest64.sh "$OUT/guest" >/dev/null
+"$BIN/llvm-strip" --strip-debug -o "$LIB/libguest64.so" "$OUT/guest/guest64"
 if [ "$TEMPLATE" -eq 0 ]; then
   sh tests/guest/build.sh "$OUT/guest" >/dev/null
   cp "$OUT/guest/f_boundary_draw.elf" "$LIB/libf_boundary_draw.so"

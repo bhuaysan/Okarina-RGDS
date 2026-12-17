@@ -151,11 +151,34 @@ here.
     log in memory that still shows such a second would prove it wrong. A measured run writes
     several lines a second; a player's run writes few, and whether it stalls there is not measured.
     In the 12 runs of P1 that evening no second had more than 3.8 ms there, so it is rare, not gone.
-17. The RG DDS (Android 16, no 32-bit CPU state) is not supported yet. Its guest is in the tree
-    (`runtime/guest64`, `docs/architecture/04-native-execution.md`), but no APK carries it.
-    Open: the app's part (which display shows which screen, 60 Hz composition, the size of the
-    picture, the sensors' axes), both guests in one APK with the choice made on the device, and
-    savestates in the app there.
+17. The RG DDS (Android 16, no 32-bit CPU state) is not supported yet. Its guest
+    (`runtime/guest64`, `docs/architecture/04-native-execution.md`) is in every APK since 2026-12-17,
+    beside the 32-bit one, and the app picks on the device (`app/jni/guest_pick.h`). The APK is
+    0.5 MB larger. The RG DS takes the 32-bit guest and runs as before (`boss` 99.37 %, `hyrule`
+    99.61 % on time, one run each). On the RG DDS the app picks the 64-bit one: the developer APK
+    replayed a played recording there on 2026-12-17 to `END ok`, 325 s with 99.41 % of the top
+    pictures on time and no silence. A game built with the builder's default settings started there
+    the same day to its title, at 3x.
+    The app's part is in since 2026-12-17: which display shows which screen, 60 Hz composition, the
+    size of the picture, the sensors' axes. The maintainer played it on the RG DDS on 2026-12-16.
+    The RG DS runs as before: replays in the developer app, the app before against the app with the
+    change, default settings, after the first 10 s:
+
+    | Replay | App | Pictures a second | On time, top screen | Pictures late, top | Silence |
+    | --- | --- | --- | --- | --- | --- |
+    | `boss`, 3 runs each | before | 30.1 | 98.86-99.26 % | 30-43 | 28-35 ms |
+    | `boss` | with it | 30.1 | 99.16-99.42 % | 26-33 | 28-50 ms |
+    | `hyrule`, 2 runs each | before | 30.2 | 99.61-99.63 % | 19-20 | 47-51 ms |
+    | `hyrule` | with it | 30.2 | 99.52-99.57 % | 21 | 51-53 ms |
+
+    There each screen is on its panel, a touch on the lower panel reaches the game and one on the
+    upper does not, and `Display.getRotation()` is 0, so the sensors' axes stay as they were.
+    Aiming by hand with this build was not tried on the RG DS.
+    The RG DDS renders at 3x without options since 2026-12-17 (`docs/architecture/06-graphics.md`,
+    "Internal resolution"), and its instanced effects no longer stall the render thread (there,
+    "Vertex fetch and draws"). The maintainer played that for six minutes and found it smooth.
+    Open: savestates in the app there (checked on the host only), its documentation, and the
+    words of the builders and the settings screen, which say 2x and 4:3 for what is 3x and 5:3 there.
 18. Closed on 2026-12-17: the first page flip after a panel's mode set can be refused on the Plus,
     "Device or resource busy" on DSI-1. It ended the uncounted `kokiri` of 2026-12-16 22:04 with
     `END FAIL`, the only one of 268 kept runs. Such a flip is now tried again every 2 ms for up to

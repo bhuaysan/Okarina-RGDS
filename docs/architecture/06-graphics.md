@@ -216,6 +216,22 @@ No range is written twice before the stream gets new storage. Earlier, each draw
 buffers with `glBufferData`. On the device those uploads and the draw call were most of a draw's
 CPU time.
 
+The Adreno driver of the RG DDS does not keep such a write cheap. There each stream is a ring of
+three buffers, mapped once for good (`GL_EXT_buffer_storage`, `runtime/pica/replay/persist.h`),
+with a fence for each buffer left behind. Only that driver gets it; the RG DS and the Plus write as
+before. Measured
+on the RG DDS on 2026-12-17 with one build, a played recording of 325 s whose guest frames
+17020-17680 draw many instanced effects:
+
+| Streams | A draw call in that scene | Silence | Top pictures on time |
+| --- | --- | --- | --- |
+| mapped per write | 140 µs | 0.72 % | 97.69 % |
+| ring | 28 µs | none | 99.46 % |
+
+The boss replay (200 s) had 99.43 % on time and no silence with the ring, 98.97 % and 0.06 % in the
+build before it. The ring costs memory: the app's RSS was 364 MB against 291 MB.
+Lever bit 9 (`--ei lever 512`) turns the ring off, for A/B.
+
 The renderer makes one GL draw call per PICA200 draw, with one exception. The game sometimes
 draws the same thing many times in a row, and only the vertex shader's float uniforms change. The
 light ball and light arrow hits in the Ganondorf fight draw about 250 such quads per picture. The
@@ -672,6 +688,13 @@ On the RG DS Plus (two 1024x768 panels) `--native 1` renders each screen at its 
 panel: 1024x768 for both with the default levers. `--render TWxTH:BWxBH` gives other sizes, which
 the app then draws on the same places. Neither is the default there: see
 [Performance](09-performance.md), "A higher resolution on the RG DS Plus".
+
+The RG DDS has larger panels, where the screens stand at 1200x720 and 960x720, exactly 3x. The app
+knows it by these two sizes (`app/jni/app.cpp`, `rg_dds`). Its default there is `native 1`, and its
+default lever is 0, because the top panel has the 3DS screen's own shape and leaves no bars. Twice
+that size, each panel pixel the mean of 2x2, was tried on 2026-12-17: it cost 1.66 instead of
+0.53 ms of GPU time a guest frame in the boss replay, with as many pictures on time, but the
+maintainer played it and chose 3x.
 
 At 2x the top screen's 800 columns do not fit the panel's 640. The app reduces them with a box
 filter: each panel pixel shows the mean of the image pixels under it, weighted by area.

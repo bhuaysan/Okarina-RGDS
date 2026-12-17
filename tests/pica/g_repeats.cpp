@@ -199,6 +199,12 @@ int main() {
   const bool opened = headless::open(&why);
   if (!opened) printf("no GLES 3.2 context: %s\n", why);
   CHECK(opened);
+  // PICA_TEST_RING=1 (run.sh, job ring): the same cases with the streams as rings (persist.h).
+  if (const char* r = getenv("PICA_TEST_RING"); r != nullptr && strcmp(r, "1") == 0) {
+    persist::mode = persist::Mode::kOn;
+    CHECK(persist::wanted());
+    printf("the streams are rings\n");
+  }
   const uint32_t slots = vshader::instance_slots();
   CHECK(slots >= 2);
   const float ortho[4] = {0, 0, 0, 1};

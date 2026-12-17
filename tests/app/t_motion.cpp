@@ -79,6 +79,33 @@ int main() {
     EXPECT(c.angle(0) == 0 && c.angle(1) == 0);
   }
 
+  // The screen turned against the sensors (to_screen), for each Display.getRotation(): a vector up
+  // the screen comes out as +Y and one to its right as +X; Z stays. Rotation 1 with the RG DDS's
+  // reading in the player's hands; and through Core, tilting it (a turn about the sensor's -Y) is
+  // pitch alone.
+  {
+    const float up[4][3] = {{0, 1, 2}, {1, 0, 2}, {0, -1, 2}, {-1, 0, 2}};
+    const float right[4][3] = {{1, 0, 2}, {0, -1, 2}, {-1, 0, 2}, {0, 1, 2}};
+    for (int r = 0; r < 4; ++r) {
+      float o[3];
+      motion::to_screen(r, up[r], o);
+      EXPECT(o[0] == 0 && o[1] == 1 && o[2] == 2);
+      motion::to_screen(r, right[r], o);
+      EXPECT(o[0] == 1 && o[1] == 0 && o[2] == 2);
+    }
+    const float held[3] = {4.20f, 0.28f, 8.52f};
+    float g[3];
+    motion::to_screen(1, held, g);
+    EXPECT(g[0] == -0.28f && g[1] == 4.20f && g[2] == 8.52f);
+    motion::Core c(motion::Config{});
+    const float w[3] = {0, -1, 0};
+    float s[3];
+    motion::to_screen(1, w, s);
+    for (int i = 0; i <= 100; ++i) c.gyro(1000 + int64_t(i) * 5'000'000, s);
+    EXPECT(near(c.degrees(1), 0.5 * 180.0 / kPi, kUnit));
+    EXPECT(c.angle(0) == 0 && c.angle(2) == 0);
+  }
+
   // At rest with a constant bias (the RG DS's -0.01 rad/s on one axis, smaller ones on the others)
   // and noise (0.002 rad/s, the accelerometer's 0.02 m/s^2): the bias is estimated, and from that
   // moment on the angles drift less than 0.5 degree over 60 s. Uncorrected it would be 34 degrees.

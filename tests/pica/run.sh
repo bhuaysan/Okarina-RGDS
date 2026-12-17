@@ -617,6 +617,26 @@ done
 # pipeline.cpp's glCopyImageSubData is in a path no draw reaches any more (nothing sets
 # Combiner::unknown_alpha since round 238), so no test could tell its revert; this does.
 exit "$fail" ) >"$J/digest-single.out" 2>&1 && echo 0 >"$J/digest-single.rc.tmp" || echo $? >"$J/digest-single.rc.tmp"; mv "$J/digest-single.rc.tmp" "$J/digest-single.rc"; } &
+{ ( fail=0; pj_need fragment equation mask textured orient triangle  # job ring
+# The streams as persistent rings (persist.h; the RG DDS's path): the repeats' cases, one of which
+# fills the instances' uniform buffer past its end, and the synthetic recordings' digests.
+set +e
+out=$(PICA_TEST_RING=1 LIBGL_ALWAYS_SOFTWARE=1 "$BUILD/pica/g_repeats" 2>&1); prc=$?
+set -e
+if [ "$prc" -eq 0 ] && printf '%s\n' "$out" | grep -qx 'the streams are rings' &&
+   [ "$(printf '%s\n' "$out" | tail -n 1)" = "PASS repeats" ] && ! printf '%s\n' "$out" | grep -q 'FAIL'; then
+  echo "ok:   pica test repeats with the streams as rings"
+else
+  echo "FAIL: pica test repeats with the streams as rings (exit $prc):"; printf '%s\n' "$out" | tail -5 | sed 's/^/      /'; fail=1
+fi
+same=1
+for rec in rec-fragment rec-equation rec-mask rec-textured rec-orient rec-triangle; do
+  d0=$(LIBGL_ALWAYS_SOFTWARE=1 "$PR" digest "$FIX/$rec" 2>&1 | grep '^frame ')
+  d1=$(PICA_REPLAY_RING=1 LIBGL_ALWAYS_SOFTWARE=1 "$PR" digest "$FIX/$rec" 2>&1 | grep '^frame ')
+  if [ -z "$d0" ] || [ "$d0" != "$d1" ]; then echo "FAIL: pica-replay digests of $rec differ with PICA_REPLAY_RING=1"; same=0; fail=1; fi
+done
+[ "$same" -eq 1 ] && echo "ok:   pica-replay's digests are equal with and without the streams as rings (6 synthetic recordings)"
+exit "$fail" ) >"$J/ring.out" 2>&1 && echo 0 >"$J/ring.rc.tmp" || echo $? >"$J/ring.rc.tmp"; mv "$J/ring.rc.tmp" "$J/ring.rc"; } &
 { ( fail=0  # job glcompat
 direct=$(grep -nE '\bgl(CopyImageSubData|Enablei|Disablei|ColorMaski|IsEnabledi)\b' runtime/pica/replay/*.cpp |
          grep -v '^runtime/pica/replay/glcompat.cpp:' || true)
@@ -869,6 +889,7 @@ pj_join mask
 pj_join changes
 pj_join digest-direct
 pj_join digest-single
+pj_join ring
 pj_join glcompat
 pj_join digest-es31
 pj_join capture-check
