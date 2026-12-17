@@ -33,6 +33,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "ipc.h"
 #include "svc_handlers.h"
 
 namespace {
@@ -52,6 +53,23 @@ constexpr float kCameraTurnCos = 0.5f;   // 60 degrees
 // A model's turn has no such limit: debris turns 115 degrees a step, evenly, and the middle of the
 // shorter way is right up to 180.
 constexpr float kAnyTurn = -2.0f;
+
+// The app's load. The guest's own lateness (the earliest VBlank above) does not see an app that
+// falls behind: the guest then waits for a free frame slot, its VBlanks slow with it, and every step
+// looks on time. On the RG DS Plus (2026-12-17, the boss recording replayed with --lever 1080) the
+// guest ran at 57.1 VBlanks a second, 93.5 % of the top pictures were on time and 8.9 s of sound
+// were lost, with "0 late". So the step also asks how many published frames the app has not read
+// (capture_backlog): at kBehind or more the step has one picture, and the pictures in between come
+// back after kCalmSteps steps in a row below it, so the rate does not flip at every step.
+// Measured on the Plus (2026-12-17, hyrule and boss with --lever 1080, one replay each): with the
+// pictures in between a backlog of 2 is the normal state (5651 of 6881 steps in hyrule), so 2 as
+// kBehind left 38 % of hyrule's steps blended; 3 (the slots full, the next publish waits) left 92 %
+// in hyrule and 74 % in boss. Boss then had 97.1 % of the top pictures on time and 14136 audio
+// frames of silence, against 93.5 % and 426930 without this check.
+// ASSUMPTION: a full queue is a soon enough sign; flips if a scene loses sound or speed with the
+// lever and not without it.
+constexpr uint32_t kBehind = 3, kCalmSteps = 8;
+constexpr uint32_t kBacklogKinds = 4;   // interp_report's counts: backlog 0, 1, 2, 3 or more
 
 // Renderer and camera offsets (above).
 constexpr uint32_t kCamera = 0xFC, kElapsed = 0x88, kEarliest = 0x8C, kSmoothed = 356, kQueue = 0x180;
@@ -91,8 +109,10 @@ bool g_camera_blended = false, g_scene_blended = false;
 uint32_t g_elapsed = 0, g_earliest = 0, g_smoothed = 0;
 
 struct {
-  uint64_t steps, between, late, cut, models, bones, moved, fresh, jumped;
+  uint64_t steps, between, late, cut, behind, models, bones, moved, fresh, jumped;
+  uint64_t backlog[kBacklogKinds];
 } g_count;
+uint32_t g_calm = kCalmSteps;   // steps in a row whose backlog was below kBehind
 
 uint32_t& word(uint32_t at) { return *reinterpret_cast<uint32_t*>(uintptr_t(at)); }
 void* guest(uint32_t at) { return reinterpret_cast<void*>(uintptr_t(at)); }
@@ -355,6 +375,9 @@ void interp_begin(GuestCpu* cpu) {
   g_step = Step::idle;
   const uint32_t camera = word(r + kCamera);
   ++g_count.steps;
+  const uint32_t backlog = capture_backlog();
+  ++g_count.backlog[backlog < kBacklogKinds ? backlog : kBacklogKinds - 1];
+  g_calm = backlog >= kBehind ? 0 : g_calm < kCalmSteps ? g_calm + 1 : kCalmSteps;
   if (camera == 0 || !guest_range_writable(camera, kCamEye + sizeof g_now->cam)) return;
   g_now->camera = camera;
   memcpy(g_now->cam, guest(camera + kCamEye), sizeof g_now->cam);
@@ -367,6 +390,10 @@ void interp_begin(GuestCpu* cpu) {
   g_earliest = word(r + kEarliest);
   if (g_earliest != word(g_vblank_count) + 2) {   // a VBlank has passed since the step began
     ++g_count.late;
+    return;
+  }
+  if (g_calm < kCalmSteps) {   // the app is behind, or was a moment ago
+    ++g_count.behind;
     return;
   }
   g_smoothed = word(r + kSmoothed);
@@ -420,10 +447,14 @@ const char* interp_state_refusal() {
 void interp_report() {
   if (g_vblank_count == 0) return;
   fprintf(stderr,
-          "guest: interp %llu steps, %llu in between, %llu late, %llu without (cut or no camera); "
+          "guest: interp %llu steps, %llu in between, %llu late, %llu without (cut or no camera), "
+          "%llu with the app behind (backlog 0/1/2/3: %llu/%llu/%llu/%llu); "
           "models %llu (%llu new, %llu jumped), matrices %llu (%llu blended)\n",
           (unsigned long long)g_count.steps, (unsigned long long)g_count.between,
           (unsigned long long)g_count.late, (unsigned long long)g_count.cut,
+          (unsigned long long)g_count.behind, (unsigned long long)g_count.backlog[0],
+          (unsigned long long)g_count.backlog[1], (unsigned long long)g_count.backlog[2],
+          (unsigned long long)g_count.backlog[3],
           (unsigned long long)g_count.models, (unsigned long long)g_count.fresh,
           (unsigned long long)g_count.jumped, (unsigned long long)g_count.bones,
           (unsigned long long)g_count.moved);

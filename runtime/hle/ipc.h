@@ -241,6 +241,10 @@ uint32_t capture_boundary_event(uint32_t frame, bool can_take);
 // Round 150: --boundary's app_mark, the count of the player's marks the app wrote last
 // (boundary.h, "Marks"); 0 without the boundary. capture.cpp.
 uint32_t capture_boundary_mark();
+// --boundary's backlog: the frames published that the app has not finished reading (0 to
+// boundary::kFrameSlots; at kFrameSlots the next publish waits); 0 without the boundary.
+// capture.cpp.
+uint32_t capture_backlog();
 // A GX command about to run: unless it is FlushCacheRegions, first the linear-heap bytes changed
 // since they were last recorded (ledger A111), then its 8 words.
 void capture_gx(const uint32_t* entry);

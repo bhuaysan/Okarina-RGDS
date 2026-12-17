@@ -42,6 +42,7 @@
 
 #include "../guest/guest.h"
 #include "../shared/boundary.h"
+#include "interp.h"
 #include "ipc.h"
 #include "svc_handlers.h"
 
@@ -331,6 +332,7 @@ void fbinfo() {
 // ended: the frame being recorded was ended before (a publish); an end at an audio frame comes
 // in the middle of one, which at_exit ends as at any other exit.
 void boundary_end(int code, const char* line, bool ended = true) {
+  if (!g_exiting) interp_report();   // a replay the app stops ends here, not at --frames
   fprintf(stderr, "%s\n", line);
   if (!g_exiting) g_exit_code = code;   // in at_exit the process ends with the code it has
   boundary::set_state(g_boundary, boundary::kStopped, g_exit_code);
@@ -340,6 +342,15 @@ void boundary_end(int code, const char* line, bool ended = true) {
   g_frame_ended = ended;
   if (!g_exiting) exit(code);
 }
+
+}  // namespace
+
+uint32_t capture_backlog() {
+  if (g_boundary.control == nullptr) return 0;
+  return g_frame - boundary::load(g_boundary.control->frame_done);
+}
+
+namespace {
 
 // --boundary: the finished frame record into the next slot (boundary.h, publish()).
 void publish() {

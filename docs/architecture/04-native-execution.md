@@ -478,7 +478,9 @@ numbers from `0x101` on, like the poll yield's. The work is in `runtime/hle/inte
   animations). These run in the picture in between and are left out of the true one. Run twice,
   the game crashed at a scene change. The bottom screen is drawn with the true picture only.
 - **No blend.** At a camera cut, without a camera, or when a VBlank has passed already, the step has
-  one picture, as without the lever. A model that was put somewhere else is drawn where it is now.
+  one picture, as without the lever. So it has while the app has not read three published frames
+  (the queue full: `capture_backlog`), and for the eight steps after: an app that falls behind
+  slows the guest's VBlanks, which the VBlank check does not see. A model that was put somewhere else is drawn where it is now.
 - **Savestates.** None is made while blended values are in memory. A request waits for the next
   VBlank pair.
 
