@@ -26,7 +26,7 @@ enum Key : int { kKeyUp, kKeyDown, kKeyLeft, kKeyRight, kKeyAccept, kKeyBack, kK
 // end the run, or take State::set and State::brightness as they now are.
 enum Action : int { kNone, kRedraw, kClose, kSave, kLoad, kShot, kQuit, kSetting };
 enum Item : int {
-  kResume, kSaveState, kLoadState, kRender, kCounter, kBrightness, kDeadZone, kLanguage,
+  kResume, kSaveState, kLoadState, kFps60, kRender, kCounter, kBrightness, kDeadZone, kLanguage,
   kScreenshot, kInfo, kQuitGame, kItems
 };
 
@@ -97,6 +97,8 @@ struct Settings {
   int counter = 0;     // the counter of new pictures a second shown
   int dead_zone = 10;  // the stick's dead zone in percent of its range (input.h): 0..30 by 5
   int language = 0;    // the game's language at the next start (language_name): 0 Auto, 1..5
+  int fps60 = -1;      // the pictures in between (app.cpp interp_default): 1 on, 0 off, -1 not
+                       // chosen, the device's default; switched at once, while the game runs
 };
 constexpr int kDeadZoneMax = 30, kDeadZoneStep = 5;
 constexpr int kBrightnessMin = 5, kBrightnessStep = 5;
@@ -116,14 +118,17 @@ inline void parse(const char* text, Settings* s) {
       else if (strcmp(name, "dead_zone") == 0 && v >= 0 && v <= kDeadZoneMax && v % kDeadZoneStep == 0)
         s->dead_zone = v;
       else if (strcmp(name, "language") == 0 && v >= 0 && v <= kLanguageMax) s->language = v;
+      else if (strcmp(name, "fps") == 0 && (v == 30 || v == 60)) s->fps60 = v == 60 ? 1 : 0;
     }
     p = strchr(p, '\n');
     if (p != nullptr) ++p;
   }
 }
 inline void format(const Settings& s, char* out, size_t size) {
-  snprintf(out, size, "render=%d\ncounter=%d\ndead_zone=%d\nlanguage=%d\n", s.render, s.counter,
-           s.dead_zone, s.language);
+  const int n = snprintf(out, size, "render=%d\ncounter=%d\ndead_zone=%d\nlanguage=%d\n", s.render,
+                         s.counter, s.dead_zone, s.language);
+  if (s.fps60 >= 0 && n > 0 && size_t(n) < size)
+    snprintf(out + n, size - size_t(n), "fps=%d\n", s.fps60 == 1 ? 60 : 30);
 }
 // False when the file is not there or cannot be read; *s is then the defaults.
 inline bool load(const char* path, Settings* s) {
@@ -158,10 +163,14 @@ struct State {
   bool sizes = true;     // the platform takes Settings::render at its start (Android: the APK's own)
   bool confirm = false;  // "Quit game" was chosen once: the next A ends the run
   int region = -1;       // the game's cfg region (languages()); -1 until the guest's title line
+  int fps60_default = 0; // Settings::fps60's meaning at -1: the device's (app.cpp interp_default)
   char message[64] = ""; // one line for the player on the top screen ("" none)
 };
 
 inline void say(State& s, const char* text) { snprintf(s.message, sizeof s.message, "%s", text); }
+
+// Whether the pictures in between are on as the menu now has them.
+inline bool fps60_on(const State& s) { return s.set.fps60 >= 0 ? s.set.fps60 == 1 : s.fps60_default == 1; }
 
 inline int step(int v, int by, int lo, int hi) {
   v += by;
@@ -219,6 +228,9 @@ inline Action key(State& s, Key k) {
         case kCounter:
           s.set.counter ^= 1;
           return kSetting;
+        case kFps60:
+          s.set.fps60 = fps60_on(s) ? 0 : 1;
+          return kSetting;
         case kBrightness:
           if (s.brightness < 0) return kNone;
           s.brightness = step(s.brightness, d * kBrightnessStep, kBrightnessMin, 100);
@@ -239,6 +251,9 @@ inline Action key(State& s, Key k) {
         case kLoadState: return kLoad;
         case kCounter:
           s.set.counter ^= 1;
+          return kSetting;
+        case kFps60:
+          s.set.fps60 = fps60_on(s) ? 0 : 1;
           return kSetting;
         case kLanguage: return step_language(s, 1) ? kSetting : kNone;
         case kScreenshot: return kShot;
@@ -266,6 +281,8 @@ struct View {
   int render_now = 0;            // the kRenderList entry this run renders at; -1: none of them
   int language_now = 0;          // Settings::language as this run started with it
   int language_auto = 1;         // the language Auto gives this run (language_of the platform's)
+  int fps60 = 0;                 // the guest's word on the pictures in between (boundary.h
+                                 // guest_interp): 0 not told yet, 1 available, 2 not available
   char info[kInfoLines][kInfoCols] = {};
 };
 
@@ -306,7 +323,8 @@ inline int row_of(const Canvas& c) { return 14 * scale_of(c); }
 
 inline const char* label(int item) {
   static const char* const names[kItems] = {
-      "Resume", "Save state", "Load state", "Top screen size", "Frame counter", "Brightness",
+      "Resume", "Save state", "Load state", "Pictures a second", "Top screen size", "Frame counter",
+      "Brightness",
       "Stick dead zone", "Game language", "Screenshot", "Info", "Quit game"};
   return item >= 0 && item < kItems ? names[item] : "";
 }
@@ -324,6 +342,10 @@ inline void value(const State& s, const View& v, int item, char* out, size_t siz
       else snprintf(out, size, "< %s >", kRenderList[s.set.render].name);
       break;
     case kCounter: snprintf(out, size, "< %s >", s.set.counter ? "on" : "off"); break;
+    case kFps60:
+      if (v.fps60 == 2) snprintf(out, size, "30");
+      else snprintf(out, size, "< %s >", fps60_on(s) ? "60" : "30");
+      break;
     case kBrightness:
       if (s.brightness < 0) snprintf(out, size, "not available");
       else snprintf(out, size, "< %d %% >", s.brightness);
@@ -362,6 +384,9 @@ inline const char* hint(const State& s, const View& v) {
       return s.set.language != v.language_now ? "Applies at the next start."
                                               : "The language of the game's text.";
     }
+    case kFps60:
+      if (v.fps60 == 2) return "This game version has 30 only.";
+      return fps60_on(s) ? "60: a picture between the game's steps." : "30: the game's own pictures.";
     case kScreenshot: return "A: both screens into one picture";
     default: return "D-pad: choose   A: select   B: back";
   }

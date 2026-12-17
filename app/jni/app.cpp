@@ -133,6 +133,7 @@ struct Options {
   // player's mode (OOT3D_PLAYER_MODE), ending the run otherwise; 0 or less: none.
   int pica_stop_frame;
   int lever;       // the guest's --lever mask (--ei lever, ROADMAP D39), resolved by resolve_lever; 0: not passed
+  bool interp_offer;  // the guest's --interp-offer 1: the game's run (app.cpp picture_spacing)
   int native;       // --ei native, resolved by resolve_native: 1 the screens rendered at the panels' size, 2 at twice theirs (targets.h)
   int smooth;       // core::Start's: 1 an upscaled screen is drawn with blit.h's area filter
   int shot;         // core::Start's: the guest frame from which each panel's picture is written once
@@ -516,9 +517,22 @@ int64_t picture_refresh(int64_t last, int64_t now, int64_t deadline, int64_t lat
 // kLeverDivider1) makes the game draw every VBlank; its pictures are then queued one refresh apart.
 // So does bit 10 (kLeverInterp, docs/architecture/04-native-execution.md "Picture-in-between
 // lever"): a picture in between at one VBlank, the step's own at the next.
+// The game's run also has the hooks offered (the guest's --interp-offer 1, Options::interp_offer):
+// the player's menu switches the pictures in between on and off while the game runs (g_interp_on,
+// boundary.h app_interp). Pictures go one refresh apart while they are on and the guest has them:
+// with bit 10 it has (it ends the run otherwise), offered only once it says so (g_interp_word).
 constexpr unsigned kGuestLeverDivider1 = 1u << 2, kGuestLeverInterp = 1u << 10;
+std::atomic<bool> g_interp_on{true};      // interp_default's at each start
+std::atomic<bool> g_interp_offered{false};  // this run's Options::interp_offer
+std::atomic<uint32_t> g_interp_word{0};  // the run's guest_interp (boundary.h): 0 not told yet
 int64_t picture_spacing(unsigned lever) {
-  return (lever & (kGuestLeverDivider1 | kGuestLeverInterp)) != 0 ? 1 : 2;
+  if ((lever & kGuestLeverDivider1) != 0) return 1;
+  if (!g_interp_on.load(std::memory_order_relaxed)) return 2;
+  if ((lever & kGuestLeverInterp) != 0) return 1;
+  return g_interp_offered.load(std::memory_order_relaxed) &&
+                 g_interp_word.load(std::memory_order_relaxed) == boundary::kInterpAvailable
+             ? 1
+             : 2;
 }
 // The spacing of one new picture with Start::pace 1: its distance in guest VBlanks from the
 // picture queued before it on its screen (`distance`, the frames between them: one frame record
@@ -557,6 +571,15 @@ bool rg_dds(const int w[2], const int h[2]) {
 int resolve_lever(int given, bool synthetic = false, bool dds = false) {
   if (given >= 0) return given;
   return synthetic || dds ? 0 : int(kGuestLeverPanel | pipeline::kLeverHud);
+}
+// Whether the pictures in between are on at a start: an explicit mask with bit 10 asks for them;
+// else the menu's choice (menu::Settings::fps60, -1 none); else the device's default, the
+// maintainer's of 2026-12-17: on on the RG DDS, off on the RG DS and the RG DS Plus (whose render
+// threads do not hold 60 pictures a second in every scene, docs/architecture/09-performance.md).
+bool interp_default(int given_lever, int fps60, bool dds) {
+  if (given_lever >= 0 && (unsigned(given_lever) & kGuestLeverInterp) != 0) return true;
+  if (fps60 >= 0) return fps60 == 1;
+  return dds;
 }
 // On the RG DDS the default is 1, the panels' own size, exactly 3x. Twice that, reduced to the
 // panel (6x), was built and measured there and the maintainer chose 3x after playing both
@@ -757,6 +780,9 @@ struct DisplayClock {
         : picture_spacing(unsigned(g_opt.lever)) == 1
             ? "queued one refresh apart on the display's clock (guest lever divider 1 or interp)"
             : "queued two refreshes apart on the display's clock");
+    if (queue && g_opt.interp_offer && (unsigned(g_opt.lever) & (kGuestLeverDivider1 | kGuestLeverInterp)) == 0)
+      LOG("present: one refresh apart while the menu's pictures in between are on (%s at the start)",
+          g_interp_on.load() ? "on" : "off");
   }
   // Round 130: before the swap of a picture on screen i, when queueing: the refresh it goes to
   // (picture_refresh), given to the swap as its presentation time. 0 when it is not queued.
@@ -2393,6 +2419,7 @@ void menu_settings_path(char* path, size_t size) { snprintf(path, size, "%s/sett
 // render targets are made at a run's start.
 void menu_apply(const menu::State& s, int brightness_before) {
   g_counter.store(s.set.counter != 0);
+  g_interp_on.store(menu::fps60_on(s));
   input_dead_zone(s.set.dead_zone);
   if (s.brightness >= 0 && s.brightness != brightness_before) platform::set_brightness(s.brightness);
 }
@@ -2406,6 +2433,9 @@ void menu_view(const Run& r, const Screen* screen, menu::View* v) {
   v->battery = platform::battery();
   v->render_now = g_menu_render_now;
   v->language_now = g_menu_language_now;
+  v->fps60 = (unsigned(g_opt.lever) & kGuestLeverInterp) != 0 ? int(boundary::kInterpAvailable)
+             : !g_opt.interp_offer ? int(boundary::kInterpUnavailable)
+                                   : int(g_interp_word.load());
   v->language_auto = menu::language_of(g_menu.region, g_opt.language);
   for (int i = 0; i < menu::kSlots && r.states[0] != '\0'; ++i) {
     char dir[1300];
@@ -2958,6 +2988,9 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     m.control = nullptr;  // create() may fail after the mapping: the run has no control page
     return end(r, "start-up: the boundary file could not be made");
   }
+  // Before the guest starts: its first step reads it (interp.cpp).
+  boundary::store(m.control->app_interp, g_interp_on.load() ? 1u : 0u);
+  g_interp_word.store(0);  // until this run's guest says
   if (sound && !audio::start(&m)) {
     m.control->audio_consumer = 0;  // before the guest starts: it never waits on a silent stream
     sound = false;
@@ -3019,7 +3052,8 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   posix_spawn_file_actions_adddup2(&actions, 1, 2);
   char* argv[] = {guest, image, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
                   nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-                  nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+                  nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                  nullptr, nullptr};
   int argc = 2;
   // The guest's --frames takes 1 to 999999999 and, without it, runs until it is ended
   // (runtime/guest/main.cpp): a player's run (Main.java gives 0 for a packaged game) has no frame
@@ -3048,6 +3082,10 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
     snprintf(lever, sizeof lever, "%u", guest_levers);
     argv[argc++] = const_cast<char*>("--lever");
     argv[argc++] = lever;
+  }
+  if (g_opt.interp_offer) {  // the pictures in between for the menu's switch (picture_spacing)
+    argv[argc++] = const_cast<char*>("--interp-offer");
+    argv[argc++] = const_cast<char*>("1");
   }
   if (profile_has(core::kProfileOffGuest)) {  // round 089: the guest's stages, every 100 frames, into guest.log
     argv[argc++] = const_cast<char*>("--measure");
@@ -3269,7 +3307,15 @@ void play(Run& r, EGLDisplay display, EGLContext context, Screen* screen, GLuint
   // written after each frame it took. Not wall time: a swap that waits for a buffer the display
   // still holds is the display's pace, not work.
   bool busy_due = false;
+  uint32_t interp_stored = boundary::load(c.app_interp);
   while (!g_quit) {
+    // The pictures in between: the menu's switch to the guest, the guest's word to the menu.
+    if (const uint32_t want = g_interp_on.load() ? 1u : 0u; want != interp_stored) {
+      boundary::store(c.app_interp, want);
+      interp_stored = want;
+      LOG("interp: the pictures in between switched %s", want != 0 ? "on" : "off");
+    }
+    g_interp_word.store(boundary::load(c.guest_interp), std::memory_order_relaxed);
     if (busy_due) {
       struct timespec cpu;
       clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu);
@@ -4198,6 +4244,11 @@ uint64_t start(const Start& a) {
   g_menu = menu::State();
   menu::load(settings, &g_menu.set);
   g_menu.set.counter = a.counter_on == 1 ? 1 : 0;
+  g_menu.fps60_default = dds ? 1 : 0;
+  g_interp_on.store(interp_default(a.lever, g_menu.set.fps60, dds));
+  // The game, not the synthetic program, has the hooks offered for the menu (guest --interp-offer).
+  g_opt.interp_offer = !(g_opt.image[0] == '\0' && g_opt.game_romfs[0] == '\0');
+  g_interp_offered.store(g_opt.interp_offer);
   input_dead_zone(g_menu.set.dead_zone);
   g_menu_language_now = g_menu.set.language;
   g_menu_render_now = g_opt.native != 1 ? 0 : -1;
