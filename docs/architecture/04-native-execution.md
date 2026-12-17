@@ -461,8 +461,13 @@ explains the renderer side. The guest prints `guest: lever panel` when the full 
 
 ### Picture-in-between lever
 
-A prototype, off by default: lever bit 10 (`--ei lever 1024` in the app, which then queues the
-pictures one refresh apart). The logic still steps at 30 Hz. Each step
+Lever bit 10 (`--ei lever 1024` in the app, which then queues the pictures one refresh apart)
+asks for it, and a title without the hooks ends the run. The player's game has it offered
+instead: the app gives the guest `--interp-offer 1`, the guest places the hooks when the title has
+them (`guest: interp offered`, else `guest: interp not offered: <why>` and the game plays on at 30),
+and the in-game menu's "Pictures a second" switches the pictures in between on and off while the
+game runs (boundary.h `app_interp`, read at each step). The default is on on the RG DDS and off on
+the RG DS and the RG DS Plus. The logic still steps at 30 Hz. Each step
 is drawn twice: first with the camera and the model matrices half way between the last step and
 this one, then as the game draws it. The top screen gets a picture at every VBlank.
 

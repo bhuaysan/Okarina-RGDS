@@ -70,7 +70,7 @@ The layout version is 11 today. It grew one region at a time, as the work needed
 | 8 | savestate requests and answers |
 | 9 | the gyroscope's turn angles |
 | 10 | the gravity from the accelerometer |
-| 11 | the render thread's CPU time (`app_busy_us`), for the picture in between |
+| 11 | the render thread's CPU time (`app_busy_us`), the player's switch for the pictures in between (`app_interp`) and the guest's word whether it has them (`guest_interp`) |
 
 ### Regions
 
@@ -85,6 +85,8 @@ offset 0x0000    control page (4 KiB)
                    0x200  audio ring counters and constants
                    0x340  savestate words (0x340-0x447) and two 512-byte paths (0x500)
                    0x480  app_busy_us    (the render thread's CPU time)
+                   0x484  app_interp     (the pictures in between wanted)
+                   0x4c0  guest_interp   (the guest has them for this title)
 offset 0x1000    frame slot 0   (8 MiB)
                  frame slot 1   (8 MiB)
                  frame slot 2   (8 MiB)
@@ -370,6 +372,7 @@ so the A that chose "Resume" does not also act in the game.
 | --- | --- |
 | Resume | closes the menu; B and the menu key do the same |
 | Save state, Load state | one of four slots, `states/slot1` to `slot4`; left and right choose the slot |
+| Pictures a second | 30 or 60, at once while the game runs: 60 draws a picture between two steps of the game's logic ([Native execution](04-native-execution.md#picture-in-between-lever)). The default is 60 on the RG DDS and 30 on the RG DS and the RG DS Plus (the maintainer, 2026-12-17); a choice is kept as `fps=30` or `fps=60`. A version without the hooks (EUR, JPN) shows 30 only |
 | Top screen size | 800x480, 1024x576 or 1024x768; takes effect at the next start |
 | Frame counter | R3's counter, at once |
 | Brightness | both panels, in steps of 5 % |
@@ -390,7 +393,8 @@ and the same code paints the picture in the host test. The screenshot's PNG stor
 uncompressed (4.7 MB for both panels), because the port has no compressor and a stored PNG
 opens in any viewer.
 
-The settings live in `settings.txt` in the run's folder. `okarina-linux` reads it at the
+The settings live in `settings.txt` in the run's folder. Without an `fps` line the device's default
+holds, so a choice made on one device is not carried as a default to another. `okarina-linux` reads it at the
 start; an explicit `--native` or `--render` wins over the file's size. Brightness is not kept:
 it is the system's value, and the menu only changes it.
 
