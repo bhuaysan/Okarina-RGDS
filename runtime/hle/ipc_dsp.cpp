@@ -139,9 +139,10 @@ struct DspInput {
 };
 DspInput g_inputs[kInputs];
 // OKARINA_DSP_TRACE in the environment (any value): a line on stderr for each input whose
-// configuration starts, stops, queues or (de)activates it ("dsptrace"), and once every 205 audio
-// frames, about a second, the inputs playing ("dspbusy"). For finding which sounds the game
-// starts; off, it changes nothing (docs/architecture/07-audio.md, "Tracing the voices").
+// configuration starts, stops, queues or (de)activates it ("dsptrace"), its gains after they or
+// its buffer changed ("dspgain"), and once every 205 audio frames, about a second, the inputs
+// playing ("dspbusy"). For finding which sounds the game starts and how loud; off, it changes
+// nothing (docs/architecture/07-audio.md, "Tracing the voices").
 uint32_t g_trace_frame = 0;   // audio frames run by dsp_voices_frame
 int g_trace = -1;
 bool dsp_trace() {
@@ -407,6 +408,11 @@ void dsp_input_apply(uint32_t i, uint8_t* c, const uint8_t* coefficients) {
   if (dirty & kDirtyGains) memcpy(in.gains, c + 4, 48);
   if (dirty & kDirtySync) memcpy(&in.sync, c + 162, 2);
   if (dirty & kDirtyActive) in.active = c[160];   // the game writes the low byte (0x004A3968)
+  if (dsp_trace() && (dirty & (kDirtyGains | kDirtyEmbedded)))
+    fprintf(stderr, "dspgain %u in %u addr %08x gain %.4f %.4f %.4f %.4f aux %.4f %.4f\n",
+            unsigned(g_trace_frame), unsigned(i), unsigned(in.playing.address),
+            double(in.gains[0]), double(in.gains[1]), double(in.gains[2]), double(in.gains[3]),
+            double(in.gains[4]), double(in.gains[8]));
   memset(c, 0, 4);
 }
 
