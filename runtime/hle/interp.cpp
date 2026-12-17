@@ -414,7 +414,7 @@ void interp_end(GuestCpu* cpu) {
 }
 
 const char* interp_state_refusal() {
-  return g_step == Step::idle ? nullptr : "the picture in between is being drawn (--lever 512)";
+  return g_step == Step::idle ? nullptr : "the picture in between is being drawn (--lever 1024)";
 }
 
 void interp_report() {

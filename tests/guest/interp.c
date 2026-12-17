@@ -1,4 +1,4 @@
-// A synthetic image for --lever 512 (kLeverInterp, runtime/guest/main.cpp interp_patch and
+// A synthetic image for --lever 1024 (kLeverInterp, runtime/guest/main.cpp interp_patch and
 // runtime/hle/interp.cpp), nothing ROM-derived: a small program shaped like the game's draw. It has
 // the words interp_patch checks at the USA row's addresses, a renderer with a camera and two models,
 // and steps them by hand. It knows what each picture must show, so it checks:

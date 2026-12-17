@@ -1,4 +1,4 @@
-// The picture in between (--lever 512, kLeverInterp): the game's logic steps at 30 Hz and the top
+// The picture in between (--lever 1024, kLeverInterp): the game's logic steps at 30 Hz and the top
 // screen gets a picture at every VBlank, the first of each step half way between the last step and
 // this one. interp.cpp says how; runtime/guest/main.cpp interp_patch places the calls.
 #ifndef RUNTIME_HLE_INTERP_H
