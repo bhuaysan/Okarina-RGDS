@@ -192,14 +192,29 @@ here.
     ended `END ok`; in the 28th the flip of frame 2 on DSI-1 was busy once and taken 2.3 ms later.
     One replay each of `kokiri`, `hyrule` and `boss` was locked. P4 passes in the acceptance round of
     2026-12-17: 19 of 19 runs clean, none with a busy flip.
-19. The picture in between (`--lever 1024`, 2026-12-17) is a prototype, off by default
+19. The picture in between (`--lever 1024`, 2026-12-17): since 2026-12-17 the in-game menu's
+    "Pictures a second" switches it while the game runs, 60 by default on the RG DDS and 30 on the
+    RG DS and the Plus (checked on the Plus with injected keys: on at frame 4559 of the boss replay,
+    off again later). Played on 2026-12-17 (the maintainer): the RG DDS started at 60, the menu
+    switched 30 and 60 at once; 95 % of 27591 steps blended, 48 left out with the app behind, no
+    audio silence (log `END ok` of the run). The RG DS started at 30 and switched to 60; the
+    maintainer judged 60 there too slow, as on the Plus, and keeps 30 its default. It was a prototype, off by default
     (`docs/architecture/04-native-execution.md`, "Picture-in-between lever"). The app passes it on
     and queues its pictures one refresh apart. On the RG DDS a replay of a played recording showed
     59.5 pictures a second against 29.9 without it ([Performance](architecture/09-performance.md)).
     Open:
     - Nobody has played it. Particles, effects with their own vertices, texture animations and the
       HUD still change at 30 Hz. Whether that shows in motion has not been judged.
-    - The RG DS and the Plus have not run it; their render threads have less room.
+    - The Plus does not hold it (2026-12-17, replays, [Performance](architecture/09-performance.md)):
+      `hyrule` 99.12 % of the top pictures on time, `boss` 93.49 % with the game at 57.1 VBlanks a
+      second and 426930 audio frames of silence. The render thread is the limit, and the guest's
+      own lateness check did not see it. Since then a full frame queue leaves the picture in
+      between out for 8 steps: `boss` 97.14 % on time, 14136 frames of silence, 74 % of its steps
+      blended; `hyrule` 99.29 %, 92 % blended (one replay each). Since then the render thread's
+      CPU share is the sooner sign: `boss` 97.6 % on time, no silence, 7 pictures 2+ late;
+      `hyrule` 99.7 %, about 70 % blended (two replays each). The rest of the late pictures come
+      from the flip and the queue margin at one refresh apart, not from the CPU or, on the
+      average, the GPU. That present path is the next step.
     - The limits for a cut and a jump come from the boss recording alone.
     - EUR and JPN are refused: their addresses have not been looked up.
     - Random effects such as the lightning's flicker run faster.

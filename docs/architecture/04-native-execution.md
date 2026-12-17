@@ -461,8 +461,13 @@ explains the renderer side. The guest prints `guest: lever panel` when the full 
 
 ### Picture-in-between lever
 
-A prototype, off by default: lever bit 10 (`--ei lever 1024` in the app, which then queues the
-pictures one refresh apart). The logic still steps at 30 Hz. Each step
+Lever bit 10 (`--ei lever 1024` in the app, which then queues the pictures one refresh apart)
+asks for it, and a title without the hooks ends the run. The player's game has it offered
+instead: the app gives the guest `--interp-offer 1`, the guest places the hooks when the title has
+them (`guest: interp offered`, else `guest: interp not offered: <why>` and the game plays on at 30),
+and the in-game menu's "Pictures a second" switches the pictures in between on and off while the
+game runs (boundary.h `app_interp`, read at each step). The default is on on the RG DDS and off on
+the RG DS and the RG DS Plus. The logic still steps at 30 Hz. Each step
 is drawn twice: first with the camera and the model matrices half way between the last step and
 this one, then as the game draws it. The top screen gets a picture at every VBlank.
 
@@ -478,7 +483,10 @@ numbers from `0x101` on, like the poll yield's. The work is in `runtime/hle/inte
   animations). These run in the picture in between and are left out of the true one. Run twice,
   the game crashed at a scene change. The bottom screen is drawn with the true picture only.
 - **No blend.** At a camera cut, without a camera, or when a VBlank has passed already, the step has
-  one picture, as without the lever. A model that was put somewhere else is drawn where it is now.
+  one picture, as without the lever. So it has while the app has not read three published frames
+  (the queue full: `capture_backlog`), or while the app's render thread used 90 % or more of the
+  CPU time over the last four steps (`app_busy_us`, boundary layout 11), and for the eight steps
+  after: an app that falls behind slows the guest's VBlanks, which the VBlank check does not see. A model that was put somewhere else is drawn where it is now.
 - **Savestates.** None is made while blended values are in memory. A request waits for the next
   VBlank pair.
 

@@ -68,6 +68,7 @@
 
 #include "../hle/interp.h"
 #include "../hle/ipc.h"
+#include "../shared/boundary.h"
 #include "../hle/state.h"
 #include "../hle/svc_handlers.h"
 #include "guest.h"
@@ -466,7 +467,7 @@ int main(int argc, char** argv) {
   // Options after the image, each with its value, each at most once, in any order.
   const char* why = "";
   bool romfs = false, save_dir = false, frames = false, stop_at = false, input = false, measure = false,
-       audio_out = false, record = false, gx_hash = false, lever = false;
+       audio_out = false, record = false, gx_hash = false, lever = false, interp_offer = false;
   const char* capture = nullptr;
   const char* boundary = nullptr;
   bool svc_trace = false;
@@ -545,6 +546,12 @@ int main(int argc, char** argv) {
         fprintf(stderr, "guest: FAIL audio-out: %s\n", why);
         return 2;
       }
+    } else if (strcmp(argv[i], "--interp-offer") == 0 && !interp_offer) {
+      if (strcmp(argv[i + 1], "1") != 0) {
+        fprintf(stderr, "guest: FAIL interp-offer: %s is not 1\n", argv[i + 1]);
+        return 2;
+      }
+      interp_offer = true;   // runtime/hle/ipc.h kLeverInterp: the hooks offered to the app's menu
     } else if (strcmp(argv[i], "--lever") == 0 && !lever) {
       lever = true;   // nothing printed: the log is the same with and without a lever
       if (!lever_set(argv[i + 1], &why)) {
@@ -605,7 +612,7 @@ int main(int argc, char** argv) {
                     "[--boundary <file>] [--measure <n>] [--audio-out <file.wav>] [--svc-trace <file>] "
                     "[--record-input <file>] [--gx-hash <n>] [--lever <mask>] "
                     "[--state-save-at <frame> <dir>] [--state-load <dir>] [--state-saves live|copy] "
-                    "[--title usa|eur|jpn] [--language <code>]\n");
+                    "[--title usa|eur|jpn] [--language <code>] [--interp-offer 1]\n");
     return 2;
   }
   Image image;
@@ -676,6 +683,16 @@ int main(int argc, char** argv) {
       return 2;
     }
     fprintf(stderr, "guest: lever interp\n");
+    capture_interp_tell(boundary::kInterpAvailable);
+  } else if (interp_offer) {
+    // Offered, not asked for: a title without the hooks plays on at 30 pictures a second.
+    if (interp_patch(image, title, image_hash, st.stub_bytes, &why)) {
+      fprintf(stderr, "guest: interp offered\n");
+      capture_interp_tell(boundary::kInterpAvailable);
+    } else {
+      fprintf(stderr, "guest: interp not offered: %s\n", why);
+      capture_interp_tell(boundary::kInterpUnavailable);
+    }
   }
   if (!fs_save_lock(&why) || !fs_save_recover(&why)) {
     fprintf(stderr, "guest: FAIL save-dir: %s\n", why);

@@ -32,7 +32,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
+#include "ipc.h"
 #include "svc_handlers.h"
 
 namespace {
@@ -52,6 +54,37 @@ constexpr float kCameraTurnCos = 0.5f;   // 60 degrees
 // A model's turn has no such limit: debris turns 115 degrees a step, evenly, and the middle of the
 // shorter way is right up to 180.
 constexpr float kAnyTurn = -2.0f;
+
+// The app's load. The guest's own lateness (the earliest VBlank above) does not see an app that
+// falls behind: the guest then waits for a free frame slot, its VBlanks slow with it, and every step
+// looks on time. On the RG DS Plus (2026-12-17, the boss recording replayed with --lever 1080) the
+// guest ran at 57.1 VBlanks a second, 93.5 % of the top pictures were on time and 8.9 s of sound
+// were lost, with "0 late". So the step also asks how many published frames the app has not read
+// (capture_backlog): at kBehind or more the step has one picture, and the pictures in between come
+// back after kCalmSteps steps in a row below it, so the rate does not flip at every step.
+// Measured on the Plus (2026-12-17, hyrule and boss with --lever 1080, one replay each): with the
+// pictures in between a backlog of 2 is the normal state (5651 of 6881 steps in hyrule), so 2 as
+// kBehind left 38 % of hyrule's steps blended; 3 (the slots full, the next publish waits) left 92 %
+// in hyrule and 74 % in boss. Boss then had 97.1 % of the top pictures on time and 14136 audio
+// frames of silence, against 93.5 % and 426930 without this check.
+// ASSUMPTION: a full queue is a soon enough sign; flips if a scene loses sound or speed with the
+// lever and not without it.
+constexpr uint32_t kBehind = 3, kCalmSteps = 8;
+constexpr uint32_t kBacklogKinds = 4;   // interp_report's counts: backlog 0, 1, 2, 3 or more
+// The sooner sign: the app's render thread's share of CPU time (boundary.h app_busy_us) over the
+// last kBusySteps steps. At kBusyPercent or more the step counts as behind, as a full queue does.
+// CPU time, not wall time: the Plus's render thread waits in its swap for a buffer the display
+// holds, about 5 ms a picture with the pictures in between (2026-12-17, boss, --lever 1080), and
+// a share of wall time put 1739 of hyrule's 6882 steps over 90 % in a replay that kept time.
+// With it (two replays each, 2026-12-17, --lever 1080): boss 97.64 and 97.57 % of the top pictures
+// on time, 7 late by 2 or more refreshes in each, no silence in the window, 69 and 70 % of the
+// steps blended; hyrule 99.70 and 99.69 %, 69 and 74 % blended. kCalmSteps 4 in place of 8 gave
+// hyrule 61 % and boss 76 % blended at 99.48 and 97.22 %: no gain, so 8 stays.
+// ASSUMPTION: the CPU is the Plus's limit and 90 % of it leaves room for the picture in between;
+// flips if the share's counts of interp_report show the boss replay's late pictures at a lower
+// share, or a scene that keeps time with the lever losing most of its pictures in between.
+constexpr uint32_t kBusyPercent = 90, kBusySteps = 4;
+constexpr uint32_t kBusyKinds = 12;   // interp_report's counts: 0-9 %, ..., 100-109 %, 110 % or more
 
 // Renderer and camera offsets (above).
 constexpr uint32_t kCamera = 0xFC, kElapsed = 0x88, kEarliest = 0x8C, kSmoothed = 356, kQueue = 0x180;
@@ -91,8 +124,37 @@ bool g_camera_blended = false, g_scene_blended = false;
 uint32_t g_elapsed = 0, g_earliest = 0, g_smoothed = 0;
 
 struct {
-  uint64_t steps, between, late, cut, models, bones, moved, fresh, jumped;
+  uint64_t steps, between, late, cut, behind, off, models, bones, moved, fresh, jumped;
+  uint64_t backlog[kBacklogKinds];
 } g_count;
+uint32_t g_calm = kCalmSteps;   // steps in a row whose backlog was below kBehind
+uint64_t g_busy_count[kBusyKinds];   // steps by the app's busy share
+uint64_t g_busy_steps = 0;           // steps left out for the busy share alone
+struct BusySample {
+  uint64_t ns;    // a step's begin, CLOCK_MONOTONIC
+  uint32_t busy;  // app_busy_us then
+};
+BusySample g_busy_ring[kBusySteps];
+uint32_t g_busy_next = 0, g_busy_have = 0;
+
+// The app's CPU share over the last kBusySteps steps, in percent; -1 while there are fewer, or
+// when they span a second or more (a pause or a load), which starts the count again.
+int busy_percent() {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  const BusySample now = {uint64_t(t.tv_sec) * 1000000000ull + uint64_t(t.tv_nsec), capture_app_busy_us()};
+  BusySample& oldest = g_busy_ring[g_busy_next];
+  int share = -1;
+  if (g_busy_have == kBusySteps) {
+    const uint64_t wall_us = (now.ns - oldest.ns) / 1000;
+    if (wall_us > 0 && wall_us < 1000000) share = int(uint64_t(uint32_t(now.busy - oldest.busy)) * 100 / wall_us);
+    else g_busy_have = 0;
+  }
+  oldest = now;
+  g_busy_next = (g_busy_next + 1) % kBusySteps;
+  if (g_busy_have < kBusySteps) ++g_busy_have;
+  return share;
+}
 
 uint32_t& word(uint32_t at) { return *reinterpret_cast<uint32_t*>(uintptr_t(at)); }
 void* guest(uint32_t at) { return reinterpret_cast<void*>(uintptr_t(at)); }
@@ -346,6 +408,16 @@ void interp_set(uint32_t vblank_count) { g_vblank_count = vblank_count; }
 void interp_begin(GuestCpu* cpu) {
   const uint32_t r = cpu->r[0];
   cpu->r[2] = 0;
+  // Switched off (the app's menu, boundary.h app_interp; without the boundary: unless --lever
+  // asked for them): the step is drawn as the game draws it, and nothing is kept, so the first
+  // step after switching on again is one picture, as after a cut.
+  if (!capture_interp_wanted((lever_mask() & kLeverInterp) != 0)) {
+    g_step = Step::idle;
+    g_now->valid = g_before->valid = false;
+    g_busy_have = 0;
+    ++g_count.steps, ++g_count.off;
+    return;
+  }
   History* last = g_now;
   g_now = g_before;
   g_before = last;
@@ -355,6 +427,13 @@ void interp_begin(GuestCpu* cpu) {
   g_step = Step::idle;
   const uint32_t camera = word(r + kCamera);
   ++g_count.steps;
+  const uint32_t backlog = capture_backlog();
+  ++g_count.backlog[backlog < kBacklogKinds ? backlog : kBacklogKinds - 1];
+  const int busy = busy_percent();
+  if (busy >= 0) ++g_busy_count[uint32_t(busy) / 10 < kBusyKinds ? uint32_t(busy) / 10 : kBusyKinds - 1];
+  const bool full = backlog >= kBehind, busy_behind = busy >= int(kBusyPercent);
+  if (busy_behind && !full) ++g_busy_steps;
+  g_calm = full || busy_behind ? 0 : g_calm < kCalmSteps ? g_calm + 1 : kCalmSteps;
   if (camera == 0 || !guest_range_writable(camera, kCamEye + sizeof g_now->cam)) return;
   g_now->camera = camera;
   memcpy(g_now->cam, guest(camera + kCamEye), sizeof g_now->cam);
@@ -367,6 +446,10 @@ void interp_begin(GuestCpu* cpu) {
   g_earliest = word(r + kEarliest);
   if (g_earliest != word(g_vblank_count) + 2) {   // a VBlank has passed since the step began
     ++g_count.late;
+    return;
+  }
+  if (g_calm < kCalmSteps) {   // the app is behind, or was a moment ago
+    ++g_count.behind;
     return;
   }
   g_smoothed = word(r + kSmoothed);
@@ -419,11 +502,22 @@ const char* interp_state_refusal() {
 
 void interp_report() {
   if (g_vblank_count == 0) return;
+  char busy[160];
+  int at = 0;
+  for (uint32_t i = 0; i < kBusyKinds && at < int(sizeof busy); ++i)
+    at += snprintf(busy + at, sizeof busy - at, "%s%llu", i == 0 ? "" : "/", (unsigned long long)g_busy_count[i]);
+  fprintf(stderr, "guest: interp app CPU share over %u steps by tenths, 0-9 %% to 110 %%+: %s; "
+          "%llu steps behind by the share alone\n", kBusySteps, busy, (unsigned long long)g_busy_steps);
   fprintf(stderr,
-          "guest: interp %llu steps, %llu in between, %llu late, %llu without (cut or no camera); "
+          "guest: interp %llu steps, %llu switched off, %llu in between, %llu late, %llu without (cut or no camera), "
+          "%llu with the app behind (backlog 0/1/2/3: %llu/%llu/%llu/%llu); "
           "models %llu (%llu new, %llu jumped), matrices %llu (%llu blended)\n",
-          (unsigned long long)g_count.steps, (unsigned long long)g_count.between,
+          (unsigned long long)g_count.steps, (unsigned long long)g_count.off,
+          (unsigned long long)g_count.between,
           (unsigned long long)g_count.late, (unsigned long long)g_count.cut,
+          (unsigned long long)g_count.behind, (unsigned long long)g_count.backlog[0],
+          (unsigned long long)g_count.backlog[1], (unsigned long long)g_count.backlog[2],
+          (unsigned long long)g_count.backlog[3],
           (unsigned long long)g_count.models, (unsigned long long)g_count.fresh,
           (unsigned long long)g_count.jumped, (unsigned long long)g_count.bones,
           (unsigned long long)g_count.moved);

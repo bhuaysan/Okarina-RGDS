@@ -42,6 +42,7 @@
 
 #include "../guest/guest.h"
 #include "../shared/boundary.h"
+#include "interp.h"
 #include "ipc.h"
 #include "svc_handlers.h"
 
@@ -331,6 +332,7 @@ void fbinfo() {
 // ended: the frame being recorded was ended before (a publish); an end at an audio frame comes
 // in the middle of one, which at_exit ends as at any other exit.
 void boundary_end(int code, const char* line, bool ended = true) {
+  if (!g_exiting) interp_report();   // a replay the app stops ends here, not at --frames
   fprintf(stderr, "%s\n", line);
   if (!g_exiting) g_exit_code = code;   // in at_exit the process ends with the code it has
   boundary::set_state(g_boundary, boundary::kStopped, g_exit_code);
@@ -340,6 +342,30 @@ void boundary_end(int code, const char* line, bool ended = true) {
   g_frame_ended = ended;
   if (!g_exiting) exit(code);
 }
+
+}  // namespace
+
+uint32_t capture_backlog() {
+  if (g_boundary.control == nullptr) return 0;
+  return g_frame - boundary::load(g_boundary.control->frame_done);
+}
+
+uint32_t g_interp_told = 0;   // capture_interp_tell's word, for a boundary set after it
+
+bool capture_interp_wanted(bool otherwise) {
+  return g_boundary.control == nullptr ? otherwise : boundary::load(g_boundary.control->app_interp) != 0;
+}
+
+void capture_interp_tell(uint32_t word) {
+  g_interp_told = word;
+  if (g_boundary.control != nullptr) boundary::store(g_boundary.control->guest_interp, word);
+}
+
+uint32_t capture_app_busy_us() {
+  return g_boundary.control == nullptr ? 0 : boundary::load(g_boundary.control->app_busy_us);
+}
+
+namespace {
 
 // --boundary: the finished frame record into the next slot (boundary.h, publish()).
 void publish() {
@@ -656,6 +682,7 @@ bool capture_boundary_set(const char* path, const char** why) {
     return false;
   }
   boundary::set_state(g_boundary, boundary::kRunning, 0);
+  if (g_interp_told != 0) boundary::store(g_boundary.control->guest_interp, g_interp_told);
   start();
   return true;
 }

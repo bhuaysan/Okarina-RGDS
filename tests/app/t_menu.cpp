@@ -140,6 +140,35 @@ int main(int argc, char** argv) {
     snprintf(path, sizeof path, "%s/none.txt", argv[1]);
     EXPECT(!load(path, &b) && b.render == 0 && b.dead_zone == 10);
   }
+  {  // pictures a second: the device's default until chosen, switched at once, kept as fps=30/60
+    State s = opened();
+    s.sel = kFps60;
+    EXPECT(!fps60_on(s));                       // the RG DS and the Plus: 30
+    s.fps60_default = 1;                        // the RG DDS: 60
+    EXPECT(fps60_on(s) && s.set.fps60 == -1);
+    EXPECT(press(s, kKeyRight) == kSetting && s.set.fps60 == 0 && !fps60_on(s));
+    EXPECT(press(s, kKeyAccept) == kSetting && s.set.fps60 == 1 && fps60_on(s));
+    EXPECT(press(s, kKeyLeft) == kSetting && s.set.fps60 == 0);
+    Settings b;
+    char text[200];
+    format(b, text, sizeof text);
+    EXPECT(strstr(text, "fps=") == nullptr);    // not chosen: not written
+    b.fps60 = 1;
+    format(b, text, sizeof text);
+    EXPECT(strstr(text, "fps=60\n") != nullptr);
+    parse("fps=30\n", &b);
+    EXPECT(b.fps60 == 0);
+    parse("fps=45\n", &b);
+    EXPECT(b.fps60 == -1);
+    View v;
+    v.fps60 = 2;                                // the guest has no hooks for this title
+    char val[48];
+    value(s, v, kFps60, val, sizeof val);
+    EXPECT(strcmp(val, "30") == 0);
+    v.fps60 = 1;
+    value(s, v, kFps60, val, sizeof val);
+    EXPECT(strcmp(val, "< 30 >") == 0);
+  }
   {  // the game's language: offered only once the region is known, Auto then the region's own
     State s = opened();
     s.sel = kLanguage;

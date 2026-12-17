@@ -190,6 +190,10 @@ constexpr uint32_t kLeverPanel = 1u << 3;
 // Bits 0 and 4 to 9 are the renderer's (runtime/pica/replay/pipeline.h kRendererLevers): the app
 // has one mask for both.
 constexpr uint32_t kLeverInterp = 1u << 10;
+// The guest's --interp-offer 1 places the same hooks, offered rather than asked for: when the title
+// has them, and the run goes on without them when it has not ("guest: interp not offered: <why>");
+// whether the pictures in between are drawn is then the app's word at each step (boundary.h
+// app_interp), so its menu can switch them while the game runs. The app gives it for the game.
 constexpr uint32_t kLeversKnown = kLeverDivider1 | kLeverPanel | kLeverInterp;
 // The mask --lever gave (threads.cpp), for main() to apply what is not the scheduler's.
 uint32_t lever_mask();
@@ -241,6 +245,19 @@ uint32_t capture_boundary_event(uint32_t frame, bool can_take);
 // Round 150: --boundary's app_mark, the count of the player's marks the app wrote last
 // (boundary.h, "Marks"); 0 without the boundary. capture.cpp.
 uint32_t capture_boundary_mark();
+// --boundary's backlog: the frames published that the app has not finished reading (0 to
+// boundary::kFrameSlots; at kFrameSlots the next publish waits); 0 without the boundary.
+// capture.cpp.
+uint32_t capture_backlog();
+// --boundary's app_busy_us: the app's render thread's time at work in microseconds, wrapping;
+// 0 without the boundary. capture.cpp.
+uint32_t capture_app_busy_us();
+// Whether the app wants the pictures in between now (boundary.h app_interp); without the boundary
+// `otherwise`. capture.cpp.
+bool capture_interp_wanted(bool otherwise);
+// The guest's word on them for the app (boundary.h guest_interp: kInterpAvailable or
+// kInterpUnavailable), kept and written once the boundary is set. capture.cpp.
+void capture_interp_tell(uint32_t word);
 // A GX command about to run: unless it is FlushCacheRegions, first the linear-heap bytes changed
 // since they were last recorded (ledger A111), then its 8 words.
 void capture_gx(const uint32_t* entry);
