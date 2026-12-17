@@ -313,8 +313,9 @@ int64_t queue_margin(int native);                         // app.cpp
 int64_t picture_spacing(unsigned lever);                  // app.cpp, ROADMAP item 111
 int64_t vblank_spacing(int64_t spacing, int64_t distance);  // app.cpp, Start::pace 1
 bool top_fills_panel(unsigned lever);                     // app.cpp, ROADMAP item 111 (b)
-int resolve_lever(int given, bool synthetic = false);                      // app.cpp, ROADMAP D46
-int resolve_native(int given);                            // app.cpp, ROADMAP D46
+int resolve_lever(int given, bool synthetic = false, bool dds = false);    // app.cpp, ROADMAP D46
+int resolve_native(int given, bool dds = false);          // app.cpp, ROADMAP D46
+bool rg_dds(const int w[2], const int h[2]);              // app.cpp
 int pick_window_config(const EGLint (*rgba)[4], int n);  // app.cpp
 int late_cause(int64_t target, int64_t latency, int64_t period, const int64_t t[5],
                int64_t* delay);  // app.cpp, ROADMAP item 109
@@ -1745,6 +1746,14 @@ int main(int argc, char** argv) {
     check(resolve_native(0) == 0 && resolve_native(1) == 1 && resolve_native(2) == 2 &&
               resolve_lever(0) == 0 && resolve_lever(4) == 4 && resolve_lever(1) == 1,
           "a value given is not kept as it is");
+    // The RG DDS alone, by its screens' places: native 1 (the place's size) and no panel lever.
+    const int dw[2] = {1200, 960}, dh[2] = {720, 720}, sw[2] = {640, 640}, sh[2] = {384, 480};
+    const int pw[2] = {1024, 1024}, ph[2] = {768, 768}, zero[2] = {0, 0}, half[2] = {1200, 640};
+    check(rg_dds(dw, dh) && !rg_dds(sw, sh) && !rg_dds(pw, ph) && !rg_dds(zero, zero) && !rg_dds(half, dh),
+          "the RG DDS is not told by its two screens' places");
+    check(resolve_native(-1, true) == 1 && resolve_lever(-1, false, true) == 0 &&
+              resolve_native(0, true) == 0 && resolve_native(2, true) == 2 && resolve_lever(24, false, true) == 24,
+          "the RG DDS's defaults are not native 1 and lever 0, or replace a value given");
     char log[1300];
     snprintf(log, sizeof log, "%s/guest.log", g_files);
     Args a;

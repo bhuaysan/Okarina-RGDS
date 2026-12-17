@@ -157,8 +157,9 @@ here.
     (`runtime/guest64`, `docs/architecture/04-native-execution.md`) is in every APK since 2026-12-17,
     beside the 32-bit one, and the app picks on the device (`app/jni/guest_pick.h`). The APK is
     0.5 MB larger. The RG DS takes the 32-bit guest and runs as before (`boss` 99.37 %, `hyrule`
-    99.61 % on time, one run each). On the RG DDS the choice was checked with a small program, not yet
-    in the app.
+    99.61 % on time, one run each). On the RG DDS the app picks the 64-bit one: the developer APK
+    replayed a played recording there on 2026-12-17 to `END ok`, 325 s with 99.41 % of the top
+    pictures on time and no silence.
     The app's part is in since 2026-12-17: which display shows which screen, 60 Hz composition, the
     size of the picture, the sensors' axes. The maintainer played it on the RG DDS on 2026-12-16.
     The RG DS runs as before: replays in the developer app, the app before against the app with the
@@ -174,5 +175,8 @@ here.
     There each screen is on its panel, a touch on the lower panel reaches the game and one on the
     upper does not, and `Display.getRotation()` is 0, so the sensors' axes stay as they were.
     Aiming by hand with this build was not tried on the RG DS.
-    Open: a run of the one APK on the RG DDS, savestates in the app there (checked on the host
-    only), and its documentation.
+    The RG DDS renders at 3x without options since 2026-12-17 (`docs/architecture/06-graphics.md`,
+    "Internal resolution").
+    Open: savestates in the app there (checked on the host only), its documentation, and the
+    builder's settings: it always writes `native=2` and `lever=24`
+    (`builder/oot3d_builder/settings.py`), so a built game does not get the 3x there.

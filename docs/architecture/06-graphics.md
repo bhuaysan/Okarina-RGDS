@@ -664,6 +664,13 @@ panel: 1024x768 for both with the default levers. `--render TWxTH:BWxBH` gives o
 the app then draws on the same places. Neither is the default there: see
 [Performance](09-performance.md), "A higher resolution on the RG DS Plus".
 
+The RG DDS has larger panels, where the screens stand at 1200x720 and 960x720, exactly 3x. The app
+knows it by these two sizes (`app/jni/app.cpp`, `rg_dds`). Its default there is `native 1`, and its
+default lever is 0, because the top panel has the 3DS screen's own shape and leaves no bars. Twice
+that size, each panel pixel the mean of 2x2, was tried on 2026-12-17: it cost 1.66 instead of
+0.53 ms of GPU time a guest frame in the boss replay, with as many pictures on time, but the
+maintainer played it and chose 3x.
+
 At 2x the top screen's 800 columns do not fit the panel's 640. The app reduces them with a box
 filter: each panel pixel shows the mean of the image pixels under it, weighted by area.
 

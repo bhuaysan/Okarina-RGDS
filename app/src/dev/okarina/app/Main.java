@@ -61,7 +61,8 @@
 //            1:1 (ROADMAP item 109, runtime/pica/replay/targets.h); 2: each at twice its 3DS size,
 //            800x480 and 640x480, the top box-filtered to its 640x384 place (item 111, D45,
 //            app/jni/blit.h); any other value, 0 included: 1x (default 2, ROADMAP D46: 2x with the
-//            top on the whole panel; --ei native 0 --ei lever 0 is the picture before it)
+//            top on the whole panel; on the RG DDS 1 with lever 0, exactly 3x; --ei native 0
+//            --ei lever 0 is the picture before it)
 //   gyro     ROADMAP item 128: 1 aims by motion, the gyroscope's turn given to the game
 //            (app/jni/motion.cpp); 0 off, the angles stay 0 (default 1)
 //   gyrosens the turn given per turn of the device in percent, 1-1000; out of range: off for the

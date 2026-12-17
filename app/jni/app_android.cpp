@@ -178,7 +178,8 @@ extern "C" JNIEXPORT jlong JNICALL Java_dev_okarina_app_Main_start(
   a.quiet_ms = quiet_ms, a.skip = skip, a.counter_on = counter_on, a.place = place;
   a.lever = lever, a.native_res = native_res;
   // For native 1: each screen at the size it has on its window (blit.h place): 640x384 and 640x480
-  // on the RG DS, 1200x720 and 960x720 on the RG DDS.
+  // on the RG DS, 1200x720 and 960x720 on the RG DDS, whose defaults app.cpp takes from them
+  // (rg_dds).
   for (int i = 0; i < 2; ++i) {
     if (g_window[i] == nullptr) continue;
     const blit::Place p = blit::place(ANativeWindow_getWidth(g_window[i]),

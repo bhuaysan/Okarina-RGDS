@@ -534,6 +534,11 @@ int64_t vblank_spacing(int64_t spacing, int64_t distance) {
 // drawn on its whole surface (blit.h fill). One switch for both halves, so neither comes alone.
 constexpr unsigned kGuestLeverPanel = 1u << 3;
 bool top_fills_panel(unsigned lever) { return (lever & kGuestLeverPanel) != 0; }
+// The RG DDS, told by the places its screens have on their windows (core::Start screen_w, screen_h):
+// 1200x720 and 960x720, three times the 3DS's on both. No other handheld we ship for has these.
+bool rg_dds(const int w[2], const int h[2]) {
+  return w[0] == 1200 && h[0] == 720 && w[1] == 960 && h[1] == 720;
+}
 // ROADMAP D46 (the owner, 2026-12-03): the app's default is 2x with the top on the whole panel;
 // D47 (the owner, 2026-12-04, after playing his save): the default lever mask is also the top's
 // 2D draws back to 1:1 (pipeline::kLeverHud, only effective with the panel bit). Main.java passes
@@ -543,11 +548,16 @@ bool top_fills_panel(unsigned lever) { return (lever & kGuestLeverPanel) != 0; }
 // The panel lever patches the game's code (guest: "panel: ... USA Rev 1's code.elf only", exit 2),
 // so the default start, which runs the synthetic program (`synthetic`, no image extra), has no
 // default lever; an explicit mask is still the whole mask and the guest still refuses it there.
-int resolve_lever(int given, bool synthetic = false) {
+// On the RG DDS the default lever is 0: its top panel has the 3DS screen's own shape (5:3), so there
+// are no bars for the panel lever to fill.
+int resolve_lever(int given, bool synthetic = false, bool dds = false) {
   if (given >= 0) return given;
-  return synthetic ? 0 : int(kGuestLeverPanel | pipeline::kLeverHud);
+  return synthetic || dds ? 0 : int(kGuestLeverPanel | pipeline::kLeverHud);
 }
-int resolve_native(int given) { return given < 0 ? 2 : given; }
+// On the RG DDS the default is 1, the panels' own size, exactly 3x. Twice that, reduced to the
+// panel (6x), was built and measured there and the maintainer chose 3x after playing both
+// (2026-12-17, docs/architecture/06-graphics.md, "Internal resolution").
+int resolve_native(int given, bool dds = false) { return given < 0 ? (dds ? 1 : 2) : given; }
 
 // Which of `n` EGL configs, given as their R, G, B and A sizes in eglChooseConfig's order, the
 // window surfaces use: the first with 8-bit R, G and B and no alpha, else the first with 8-bit R,
@@ -4082,8 +4092,9 @@ uint64_t start(const Start& a) {
   g_opt.stop_frame = a.stop_frame;
   g_opt.pica_stop_frame = a.pica_stop_frame;
   g_opt.place = a.place & (kPlaceNice | kPlaceCores);  // round 155: Place bits, others ignored
-  g_opt.lever = resolve_lever(a.lever, g_opt.image[0] == '\0' && g_opt.game_romfs[0] == '\0');
-  g_opt.native = resolve_native(a.native_res);
+  const bool dds = rg_dds(a.screen_w, a.screen_h);
+  g_opt.lever = resolve_lever(a.lever, g_opt.image[0] == '\0' && g_opt.game_romfs[0] == '\0', dds);
+  g_opt.native = resolve_native(a.native_res, dds);
   for (int i = 0; i < 2; ++i) g_opt.screen_w[i] = a.screen_w[i], g_opt.screen_h[i] = a.screen_h[i];
   g_opt.smooth = a.smooth;
   g_opt.shot = a.shot;
